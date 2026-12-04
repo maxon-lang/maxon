@@ -1,0 +1,88 @@
+// Searches over the code tokens of a line.
+
+// Warner adds a warning to a line of a file: a // TODO in front of it, and a warning of the run, once per message and line.
+type Warner
+	export var file as String
+	export var warnings as Warnings
+
+	static function of(consumes file String) returns Warner
+		return Warner{file: file, warnings: Warnings.create(0)}
+	end 'of'
+
+	function warn(mutates self, mutates line SourceLine, message String)
+		if line.todos.contains(message) then return
+		line.todos.push(message.clone())
+		warnings.push(Warning.make(file.clone(), line: line.origLine, message: message.clone()))
+	end 'warn'
+end 'Warner'
+
+function skipModifiers(toks Tokens) returns Count
+	var i = 0 as Count
+	while i < toks.count() 'modifiers'
+		let kind = kindAt(toks, at: i)
+		let text = textAt(toks, at: i)
+		if kind == TokKind.annot or (kind == TokKind.ident and (text == "export" or text == "public" or text == "static")) 'modifier'
+			i = i + 1
+			continue 'modifiers'
+		end 'modifier'
+		break 'modifiers'
+	end 'modifiers'
+	return i
+end 'skipModifiers'
+
+function funcKeywordIndex(toks Tokens) returns Found
+	let idx = skipModifiers(toks)
+	if isWordAt(toks, at: idx, word: "function") then return Found.of(idx)
+	return Found.nowhere()
+end 'funcKeywordIndex'
+
+// declaresNoFunction is whether the `function` at fnIdx declares none: a closure, `function(...) gives ...` with no name after
+// `function`, or a case named `function`, which an arm (`function gives ...`) or a case list names with no `(` after a name.
+function declaresNoFunction(toks Tokens, fnIdx Count) returns bool
+	let next = try fnIdx + 1 otherwise panic("out of range")
+	return textAt(toks, at: next) == "(" or textAt(toks, at: try next + 1 otherwise panic("out of range")) != "("
+end 'declaresNoFunction'
+
+function findToken(toks Tokens, from Count, text String) returns Found
+	var i = from
+	while i < toks.count() 'scan'
+		if textAt(toks, at: i) == text then return Found.of(i)
+		i = i + 1
+	end 'scan'
+	return Found.nowhere()
+end 'findToken'
+
+function findMatchingParen(toks Tokens, openIdx Count) returns Found
+	var depth = 0 as Count
+	var i = openIdx
+	while i < toks.count() 'scan'
+		let text = textAt(toks, at: i)
+		if text == "(" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if text == ")" 'close'
+			if depth == 0 then return Found.nowhere()
+			depth = depth - 1
+			if depth == 0 then return Found.of(i)
+		end 'close'
+		i = i + 1
+	end 'scan'
+	return Found.nowhere()
+end 'findMatchingParen'
+
+// hasToken is whether a token of toks has the text.
+function hasText(toks Tokens, text String) returns bool
+	for t in toks 'each'
+		if t.text == text then return true
+	end 'each'
+	return false
+end 'hasText'
+
+// punct is a punctuation token that a rewrite writes.
+function punct(text String) returns Token
+	return Token.of(TokKind.punct, text: text.clone())
+end 'punct'
+
+// ident is an identifier token that a rewrite writes.
+function ident(text String) returns Token
+	return Token.of(TokKind.ident, text: text.clone())
+end 'ident'

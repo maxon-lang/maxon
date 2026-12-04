@@ -38,11 +38,11 @@ end 'Op'
 typealias Integer = int(i64.min to i64.max)
 
 function doubleFn(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 function tripleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'tripleFn'
 
 enum Op
@@ -52,7 +52,7 @@ end 'Op'
 
 function main() returns ExitCode
 	let f = Op.doubleOp.rawValue
-	return f(21)
+	return try f(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -65,11 +65,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function doubleFn(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 function tripleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'tripleFn'
 
 enum Op
@@ -80,7 +80,7 @@ end 'Op'
 function main() returns ExitCode
 	let dFn = Op.doubleOp.rawValue
 	let tFn = Op.tripleOp.rawValue
-	return dFn(5) + tFn(10)
+	return try dFn(5) + tFn(10) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -93,11 +93,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function doubleFn(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 function tripleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'tripleFn'
 
 enum Op
@@ -111,7 +111,7 @@ function apply(op Op, x Integer) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	return apply(Op.tripleOp, x: 14)
+	return try apply(Op.tripleOp, x: 14) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -124,11 +124,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function addFn(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'addFn'
 
 function subFn(a Integer, b Integer) returns Integer
-	return a - b
+	return try a - b otherwise panic("out of range")
 end 'subFn'
 
 enum BinOp
@@ -139,7 +139,7 @@ end 'BinOp'
 function main() returns ExitCode
 	let addF = BinOp.add.rawValue
 	let subF = BinOp.sub.rawValue
-	return addF(30, 15) - subF(5, 2)
+	return try addF(30, 15) - subF(5, 2) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -160,16 +160,16 @@ enum Op
 end 'Op'
 
 function doubleFn(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 function tripleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'tripleFn'
 
 function main() returns ExitCode
 	let f = Op.doubleOp.rawValue
-	return f(21)
+	return try f(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -184,11 +184,11 @@ Function-backed enums may reference functions defined in other files.
 typealias Integer = int(i64.min to i64.max)
 
 function doubleFn(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 function tripleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'tripleFn'
 
 // --- file: api/dispatch.maxon
@@ -199,8 +199,8 @@ end 'Op'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let f = Op.tripleOp.rawValue
-	return f(14)
+	let f = api.Op.tripleOp.rawValue
+	return try f(14) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -208,6 +208,7 @@ end 'main'
 ```
 
 <!-- test: function-backing.contested-name-resolves-at-the-declaring-file -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
 A case's function name is resolved where the ENUM is declared, under the bare-call rule: `doubleFn` is
 declared in `alpha/` (unmarked) and in `beta/` (exported), so from `api/dispatch.maxon` it means
 beta's. The read happens inside `alpha/a.maxon`, where alpha's own `doubleFn` is visible — so a name
@@ -246,6 +247,7 @@ end 'main'
 ```
 
 <!-- test: function-backing.error.contested-name-with-two-visible-candidates -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 Two visible declarations of the case's function name are an ambiguity at the enum's declaration, and
 the case is refused rather than bound to either.
 
@@ -278,6 +280,7 @@ error E3095: api/<fragment>:16:13: Ambiguous bare function name 'doubleFn' backi
 ```
 
 <!-- test: function-backing.error.contested-name-with-different-results-is-called-from-another-file -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 When the candidates disagree about the result, calling the refused case's value from another file reports
 the ambiguity alone — the call's result is not typed from either candidate.
 
@@ -310,6 +313,7 @@ error E3095: api/<fragment>:16:13: Ambiguous bare function name 'doubleFn' backi
 ```
 
 <!-- test: function-backing.error.undeclared-name-is-called-from-another-file -->
+<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the undeclared name is refused at the name here and at the start of its statement in maxon (README, Where it differs from Maxon: where maxon's place for a diagnostic is not the offending token) -->
 A case backed by a function no file declares is refused where it is declared, and calling its value from
 another file adds nothing to that refusal.
 
@@ -340,12 +344,12 @@ the declaration that directory holds.
 export typealias Integer = int(i64.min to i64.max)
 
 export function doubleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'doubleFn'
 
 // --- file: beta/ops.maxon
-export function doubleFn(x Integer) returns Integer
-	return x * 2
+export function doubleFn(x alpha.Integer) returns alpha.Integer
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 // --- file: api/dispatch.maxon
@@ -356,9 +360,9 @@ end 'Op'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let f = Op.doubleOp.rawValue
-	let g = Op.tripleOp.rawValue
-	return (f(10) + g(1)) as ExitCode
+	let f = api.Op.doubleOp.rawValue
+	let g = api.Op.tripleOp.rawValue
+	return try (f(10) + g(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -366,6 +370,7 @@ end 'main'
 ```
 
 <!-- test: function-backing.error.a-throwing-backing-function-is-refused-by-the-name-it-was-written-as -->
+<!-- positions: moved -->
 The case's refusal quotes the function name the declaration wrote, though it resolves to beta's declaration.
 
 ```maxon
@@ -373,7 +378,7 @@ The case's refusal quotes the function name the declaration wrote, though it res
 export typealias Integer = int(i64.min to i64.max)
 
 function doubleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'doubleFn'
 
 export function viaAlpha() returns Integer
@@ -385,23 +390,22 @@ export enum OpError implements Error
 	overflow
 end 'OpError'
 
-export function doubleFn(x Integer) returns Integer throws OpError
+export function doubleFn(x alpha.Integer) returns alpha.Integer throws OpError
 	if x > 1000 'tooBig'
 		throw OpError.overflow
 	end 'tooBig'
-
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 // --- file: api/dispatch.maxon
 export enum Op
-	doubleOp = doubleFn
+	doubleOp = beta.doubleFn
 end 'Op'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let f = Op.doubleOp.rawValue
-	return (f(10) + viaAlpha()) as ExitCode
+	let f = api.Op.doubleOp.rawValue
+	return (f(10) + alpha.viaAlpha()) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -409,6 +413,7 @@ error E3101: api/<fragment>:28:2: Cannot use throwing function 'doubleFn' as a v
 ```
 
 <!-- test: function-backing.error.a-type-method-does-not-back-a-case -->
+<!-- positions: moved -->
 A dotted name backs a case only where it would read as a function value: `beta.doubleFn` names a function in a
 directory, and `Box.make` names a type's method, which `let f = Box.make` does not read as one either.
 
@@ -417,7 +422,7 @@ type Box
 	export var n as Integer
 
 	static function make(value Integer) returns Integer
-		return value * 2
+		return try value * 2 otherwise panic("out of range")
 	end 'make'
 end 'Box'
 
@@ -430,6 +435,7 @@ function main() returns ExitCode
 	print("{f(21)}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr

@@ -1,0 +1,286 @@
+// Dead code removal over the machine IR that selection wrote, before allocation. A rule that fuses an operation into
+// the one that reads it (a constant into an immediate, a comparison into a branch) leaves the operation's own code,
+// which was selected at its place first: the instructions whose only effect is a register nothing reads, or flags that
+// nothing reads before they are written again, are left out here.
+
+// DeadCode removes the dead instructions of each function; its lists are reused from one function to the next.
+export type DeadCode
+	// readCount counts the reads of each virtual register, from firstVirtual.
+	var readCount as project.CountList
+	// defAt is the instruction that defines each virtual register, or noDefinition for a block's parameter.
+	var defAt as project.CountList
+	var dead as BoolList
+	// sweepAt is the instruction the sweep is at, and again whether a removal left a register with no reader whose
+	// definition the sweep has passed, which only another sweep removes: a loop's.
+	var sweepAt as Count
+	var again as bool
+	// flagsLiveIn is whether a block may read the flags it is entered with, and flagsPass whether it neither reads nor
+	// writes them (findFlagsLiveIn).
+	var flagsLiveIn as BoolList
+	var flagsPass as BoolList
+	var written as BoolList
+	var order as project.CountList
+	var listed as BoolList
+	var outSpans as ir.SpanList
+	// alias is the register each virtual register's reads read once copies are propagated: its own, or the one a copy
+	// copied into it.
+	var alias as MRegList
+
+	static function new() returns DeadCode
+		return DeadCode{readCount: project.CountList.create(0), defAt: project.CountList.create(0), dead: BoolList.create(0), sweepAt: 0, again: false, flagsLiveIn: BoolList.create(0), flagsPass: BoolList.create(0), written: BoolList.create(0), order: project.CountList.create(0), listed: BoolList.create(0), outSpans: ir.SpanList.create(0), alias: MRegList.create(0)}
+	end 'new'
+
+	// remove leaves out the dead instructions of fn, until none is left, and writes its blocks in the order of its layout.
+	// Selection writes the blocks in that order, so a sweep from the last block back meets every use before its
+	// definition but along a loop's back edge.
+	function remove(mutates self, mutates fn MirFunction)
+		fn.endBlock()
+		self.propagateCopies(fn)
+		self.countUses(fn)
+		findFlagsLiveIn(fn, liveIn: flagsLiveIn, passes: flagsPass)
+		ir.resetFlags(dead, n: fn.instrs.count())
+		var any = false
+		again = true
+		while again 'rounds'
+			again = false
+			var o = fn.order.count()
+			while o > 0 'blocks'
+				o = prevCount(o)
+				if self.sweepBlock(fn, b: fn.orderAt(o) as Count) then any = true
+			end 'blocks'
+		end 'rounds'
+		if any then self.compact(fn)
+	end 'remove'
+
+	// propagateCopies has every read of a virtual register that a copy of another one defines read that one instead: in
+	// SSA form the two hold the same value wherever the copy's is live, so no point holds more values than before, and the
+	// copy is left with no reader.
+	function propagateCopies(mutates self, mutates fn MirFunction)
+		alias.clear()
+		for v in 0 upto fn.vregCount() 'identity'
+			alias.push(vregAt(v))
+		end 'identity'
+		var any = false
+		for k in 0 upto fn.instrs.count() 'copies'
+			if fn.instrs.get(k).kind == MKind.copy and isVirtual(fn.instrs.get(k).a) and isVirtual(fn.instrs.get(k).b) 'copy'
+				let target = vregIndex(fn.instrs.get(k).a)
+				let source = vregIndex(fn.instrs.get(k).b)
+				if fn.classAt(target) == fn.classAt(source) 'sameClass'
+					try alias.set(target, value: fn.instrs.get(k).b) otherwise panic("alias: index out of range")
+					any = true
+				end 'sameClass'
+			end 'copy'
+		end 'copies'
+		if not any then return
+		for k in 0 upto fn.instrs.count() 'instrs'
+			var start = 0 as Count
+			if defines(fn.instrs.get(k)) then start = 1
+			for i in start upto operandCount(fn.instrs.get(k)) 'operands'
+				let r = operandAt(fn.instrs.get(k), index: i)
+				if isVirtual(r) then setOperand(fn.instrs.get(k), index: i, r: self.root(r))
+			end 'operands'
+		end 'instrs'
+		for i in 0 upto fn.edgeArgs.count() 'args'
+			let r = fn.edgeArgs.get(i)
+			if isVirtual(r) then fn.edgeArgs.set(i, value: self.root(r))
+		end 'args'
+	end 'propagateCopies'
+
+	// root is the register a read of r reads once copies are propagated, at the end of a chain of copies.
+	function root(r MReg) returns MReg
+		var at = r
+		while (try alias.get(vregIndex(at)) otherwise panic("alias: index out of range")) != at 'chain'
+			at = try alias.get(vregIndex(at)) otherwise panic("alias: index out of range")
+		end 'chain'
+		return at
+	end 'root'
+
+	function countUses(mutates self, fn MirFunction)
+		ir.resetCounts(readCount, n: fn.vregCount())
+		ir.resetCounts(defAt, n: fn.vregCount())
+		for v in 0 upto fn.vregCount() 'none'
+			try defAt.set(v, value: noDefinition) otherwise panic("defAt: index out of range")
+		end 'none'
+		for k in 0 upto fn.instrs.count() 'instrs'
+			self.countOperands(fn, x: fn.instrs.get(k), adds: true)
+			if defines(fn.instrs.get(k)) and isVirtual(fn.instrs.get(k).a) then try defAt.set(vregIndex(fn.instrs.get(k).a), value: k) otherwise panic("defAt: index out of range")
+		end 'instrs'
+	end 'countUses'
+
+	// countOperands counts a read of each virtual register an instruction reads, its edge's arguments too, or with adds
+	// false takes the reads back.
+	function countOperands(mutates self, fn MirFunction, x MInstr, adds bool)
+		var start = 0 as Count
+		if defines(x) then start = 1
+		for i in start upto operandCount(x) 'operands'
+			self.countRead(operandAt(x, index: i), adds: adds)
+		end 'operands'
+		if x.kind == MKind.parallelCopy 'copies'
+			let first = refIndex(x)
+			let stop = try first + copyCount(x) otherwise panic("backend: copies past memory")
+			for i in first upto stop 'each'
+				self.countRead(fn.copyAt(i).src, adds: adds)
+			end 'each'
+		end 'copies'
+		if x.ref == MRef.edge 'edge'
+			let e = refIndex(x)
+			let first = fn.edgeAt(e).args
+			let stop = try first + fn.edgeAt(e).argCount otherwise panic("backend: arguments past memory")
+			for i in first upto stop 'args'
+				self.countRead(fn.edgeArgAt(i), adds: adds)
+			end 'args'
+		end 'edge'
+	end 'countOperands'
+
+	function countRead(mutates self, r MReg, adds bool)
+		if not isVirtual(r) then return
+		let at = vregIndex(r)
+		if adds 'add'
+			try readCount.set(at, value: nextCount(try readCount.get(at) otherwise panic("readCount: index out of range"))) otherwise panic("readCount: index out of range")
+		end 'add' else 'drop'
+			try readCount.set(at, value: prevCount(try readCount.get(at) otherwise panic("readCount: index out of range"))) otherwise panic("readCount: index out of range")
+			if (try readCount.get(at) otherwise panic("readCount: index out of range")) == 0 and (try defAt.get(at) otherwise panic("defAt: index out of range")) != noDefinition and (try defAt.get(at) otherwise panic("defAt: index out of range")) > sweepAt then again = true
+		end 'drop'
+	end 'countRead'
+
+	// sweepBlock marks the dead instructions of block b from its end, and is whether it marked any.
+	function sweepBlock(mutates self, fn MirFunction, b Count) returns bool
+		var flagsLive = flagsLiveOut(fn, b: b, liveIn: flagsLiveIn)
+		var removed = false
+		var k = fn.blockAt(b).endAt
+		while k > fn.blockAt(b).first 'instrs'
+			k = prevCount(k)
+			if (try dead.get(k) otherwise panic("dead: index out of range")) then continue
+			sweepAt = k
+			if self.isDead(fn.instrAt(k), flagsLive: flagsLive) 'dead'
+				try dead.set(k, value: true) otherwise panic("dead: index out of range")
+				removed = true
+				self.countOperands(fn, x: fn.instrAt(k), adds: false)
+				continue
+			end 'dead'
+			if killsFlags(fn.instrAt(k)) then flagsLive = false
+			if readsFlagsOf(fn.instrAt(k)) then flagsLive = true
+		end 'instrs'
+		return removed
+	end 'sweepBlock'
+
+	// isDead is whether an instruction does nothing that is read: it defines a register nothing reads, or only writes
+	// the flags, and the flags it writes are not read, and it has no other effect.
+	function isDead(x MInstr, flagsLive bool) returns bool
+		return match x.kind 'kind'
+			copy gives isVirtual(x.a) and (try readCount.get(vregIndex(x.a)) otherwise panic("readCount: index out of range")) == 0
+			target gives self.isDeadTarget(x, flagsLive: flagsLive)
+			parallelCopy or
+			spill or
+			reload or
+			restore or
+			frameSetup or
+			frameTeardown gives false
+		end 'kind'
+	end 'isDead'
+
+	function isDeadTarget(x MInstr, flagsLive bool) returns bool
+		let form = x.form
+		if definesOperand(form) 'defines'
+			if not isVirtual(x.a) or (try readCount.get(vregIndex(x.a)) otherwise panic("readCount: index out of range")) != 0 then return false
+		end 'defines' else if not setsFlags(form) or flagsLive 'effect'
+			return false
+		end 'effect'
+		if setsFlags(form) and flagsLive then return false
+		return not writesMemory(form) and not isCall(form) and not isReturn(form) and formWrites(form) == 0 and x.ref != MRef.edge and x.ref != MRef.importSlot
+	end 'isDeadTarget'
+
+	// compact writes the instructions of fn that are not dead in the order of its layout; a block the layout leaves out is
+	// left empty. order lists them, and the others are dropped.
+	function compact(mutates self, mutates fn MirFunction)
+		order.clear()
+		order.reserve(fn.instrs.count())
+		outSpans.clear()
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.order.get(o) as Count
+			let first = order.count()
+			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+				if not (try dead.get(k) otherwise panic("dead: index out of range")) 'live'
+					order.push(k)
+					keepSpan(outSpans, fn: fn, k: k)
+				end 'live'
+			end 'instrs'
+			fn.blockAt(b).first = first
+			fn.blockAt(b).endAt = order.count()
+		end 'blocks'
+		ir.resetFlags(written, n: fn.blocks.count())
+		for o in 0 upto fn.order.count() 'placed'
+			try written.set(fn.order.get(o) as Count, value: true) otherwise panic("written: index out of range")
+		end 'placed'
+		for b in 0 upto fn.blocks.count() 'unwritten'
+			if not (try written.get(b) otherwise panic("written: index out of range")) 'empty'
+				fn.blocks.get(b).first = order.count()
+				fn.blocks.get(b).endAt = order.count()
+			end 'empty'
+		end 'unwritten'
+		table.arrange(fn.instrs, source: order, taken: listed)
+		if fn.keepsSpans 'spans'
+			let keptSpans = exchange(outSpans, value: ir.SpanList.create(0))
+			outSpans = exchange(fn.spans, value: keptSpans)
+		end 'spans'
+	end 'compact'
+end 'DeadCode'
+
+// noDefinition is the definition of a virtual register that no instruction defines: a block parameter.
+let noDefinition = 2147483647 as Count
+
+// killsFlags is whether an instruction leaves the flags holding nothing an instruction before it wrote: it writes them,
+// or it is a call or a return, after which they hold nothing the code reads.
+function killsFlags(x MInstr) returns bool
+	return x.kind == MKind.target and (setsFlags(x.form) or isCall(x.form) or isReturn(x.form))
+end 'killsFlags'
+
+function readsFlagsOf(x MInstr) returns bool
+	return x.kind == MKind.target and readsFlags(x.form)
+end 'readsFlagsOf'
+
+// findFlagsLiveIn finds whether each block may read the flags it is entered with: its first instruction that reads or
+// writes them reads them, or none does and a block it branches to may read them. passes is whether a block is of the
+// second kind, which takes what its successors say, round after round until no answer changes: an answer only goes from
+// false to true, so the rounds end.
+function findFlagsLiveIn(fn MirFunction, mutates liveIn BoolList, mutates passes BoolList)
+	ir.resetFlags(liveIn, n: fn.blocks.count())
+	ir.resetFlags(passes, n: fn.blocks.count())
+	for b in 0 upto fn.blocks.count() 'blocks'
+		var touches = false
+		var k = fn.blocks.get(b).first
+		while k < fn.blocks.get(b).endAt 'instrs'
+			if readsFlagsOf(fn.instrAt(k)) 'reads'
+				try liveIn.set(b, value: true) otherwise panic("liveIn: index out of range")
+				touches = true
+				break
+			end 'reads'
+			if killsFlags(fn.instrAt(k)) 'writes'
+				touches = true
+				break
+			end 'writes'
+			k = nextCount(k)
+		end 'instrs'
+		try passes.set(b, value: not touches) otherwise panic("passes: index out of range")
+	end 'blocks'
+	var changed = true
+	while changed 'rounds'
+		changed = false
+		var b = fn.blocks.count()
+		while b > 0 'blocks'
+			b = prevCount(b)
+			if (try passes.get(b) otherwise panic("passes: index out of range")) and not (try liveIn.get(b) otherwise panic("liveIn: index out of range")) and flagsLiveOut(fn, b: b, liveIn: liveIn) 'reads'
+				try liveIn.set(b, value: true) otherwise panic("liveIn: index out of range")
+				changed = true
+			end 'reads'
+		end 'blocks'
+	end 'rounds'
+end 'findFlagsLiveIn'
+
+// flagsLiveOut is whether a block that branches along its edges to blocks of which liveIn says so leaves the flags read.
+function flagsLiveOut(fn MirFunction, b Count, liveIn BoolList) returns bool
+	for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'successors'
+		if fn.instrAt(k).ref == MRef.edge and (try liveIn.get(fn.edgeAt(refIndex(fn.instrAt(k))).target as Count) otherwise panic("liveIn: index out of range")) then return true
+	end 'successors'
+	return false
+end 'flagsLiveOut'

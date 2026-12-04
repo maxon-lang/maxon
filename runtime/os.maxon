@@ -1,0 +1,1921 @@
+// The OS entries for files, directories, paths, the environment and the command line. On Windows each calls Win32's `W`
+// functions with UTF-16 that it converts from the program's UTF-8 (text.maxon), and on Linux the kernel (linux.maxon), and
+// each reports a failure so: an entry that can fail takes last the address of a word of the caller's, which it sets to the
+// case of the error that the operation throws plus 1, or to 0 when it did not fail. What such an entry returns on a failure
+// is nothing to read.
+
+// What the entries read of an array and of a byte array until the array routines' layouts are in layout.maxon.
+let osArrayHeaderBytes = 24 as Count
+
+let osArrayLengthOffset = 0 as Count
+
+let osArrayCapacityOffset = 8 as Count
+
+let osArrayDataOffset = 16 as Count
+
+let osArrayLimit = 0x100000000
+
+let osBytesLengthOffset = 0 as Count
+
+let osBytesDataOffset = 16 as Count
+
+#if os(Windows)
+	// The Win32 values the entries use.
+	let genericRead = 0x80000000
+
+	let genericWrite = 0x40000000
+
+	let fileShareRead = 1
+
+	let noSharing = 0
+
+	let createNew = 1
+
+	let createAlways = 2
+
+	let openExisting = 3
+
+	// openAlways is OPEN_ALWAYS: the file opened, or made where it is not there.
+	let openAlways = 4
+
+	// fileShareReadWrite is FILE_SHARE_READ | FILE_SHARE_WRITE, the sharing of every file Go's syscall.Open opens.
+	let fileShareReadWrite = 3
+
+	// appendAccess is Go's access of an O_APPEND open: FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA |
+	// STANDARD_RIGHTS_WRITE | SYNCHRONIZE, GENERIC_WRITE's rights but FILE_WRITE_DATA, so the system writes each write at the end.
+	let appendAccess = 0x120114
+
+	// lockAccess is GENERIC_READ | GENERIC_WRITE, the access of Go's O_RDWR open, which LockFileEx asks of a handle it locks.
+	let lockAccess = 0xC0000000
+
+	let fileAttributeNormal = 0x80
+
+	let fileAttributeDirectory = 0x10
+
+	let invalidHandle = 0xFFFFFFFFFFFFFFFF as Count
+
+	let invalidFileAttributes = 0xFFFFFFFF
+
+	let moveFileReplaceExisting = 1
+
+	// moveFileWriteThrough is MOVEFILE_WRITE_THROUGH: MoveFileExW returns once the move is on the disk, as maxon's renameNew asks.
+	let moveFileWriteThrough = 8
+
+	// fileShareAll is FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: a handle that keeps no other one from the file.
+	let fileShareAll = 7
+
+	// noAccess asks CreateFileW for no access to the file, which opens one the process may not read for naming it alone.
+	let noAccess = 0
+
+	// fileFlagBackupSemantics is FILE_FLAG_BACKUP_SEMANTICS, without which CreateFileW opens no directory.
+	let fileFlagBackupSemantics = 0x02000000
+
+	// finalPathNormalized is FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, GetFinalPathNameByHandleW's path with a drive letter.
+	let finalPathNormalized = 0
+
+	let dwordMask = 0xFFFFFFFF
+
+	// dwordBits is the width of a DWORD, which the high half of a 64-bit quantity that Windows gives in two is shifted by.
+	let dwordBits = 32
+
+	let noSecurity = 0
+
+	let noTemplate = 0
+
+	let noTarget = 0
+
+	let noBytes = 0
+
+	// The Win32 errors that are told apart, and the failures they are.
+	let win32FileNotFound = 2
+
+	let win32PathNotFound = 3
+
+	let win32AccessDenied = 5
+
+	let win32SharingViolation = 32
+
+	let win32FileExists = 80
+
+	let win32DirNotEmpty = 145
+
+	// win32AlreadyExists is ERROR_ALREADY_EXISTS, which MoveFileExW without MOVEFILE_REPLACE_EXISTING fails with where the
+	// destination is there.
+	let win32AlreadyExists = 183
+#endif
+
+let failureNotFound = 0
+
+let failureAccessDenied = 1
+
+let failureBusy = 2
+
+let failureAlreadyExists = 3
+
+let failureOther = 4
+
+// caseBits is the width of the field of a failure's case in a table of failures.
+let caseBits = 8
+
+let caseMask = 0xFF
+
+// caseSpan is the number of values a field of a table of failures takes.
+let caseSpan = 256
+
+// The cases of the errors that the entries throw, by their position in the enum.
+let pathInvalidCharacter = 0
+
+let pathNotFileURL = 1
+
+let pathMalformedURL = 2
+
+let pathUnavailable = 0
+
+let variableUnset = 1
+
+let readNotFound = 0
+
+let readAccessDenied = 1
+
+let readBusy = 2
+
+let readFailed = 3
+
+let writeFailed = 0
+
+let writeNotFound = 1
+
+let writeAccessDenied = 2
+
+let writeAlreadyExists = 3
+
+let writeBusy = 4
+
+let writePartialFileLeft = 5
+
+let renameFailed = 0
+
+let renameNotFound = 1
+
+let renameAccessDenied = 2
+
+let renameBusy = 3
+
+let renameAlreadyExists = 4
+
+let deleteNotFound = 0
+
+let deleteAccessDenied = 1
+
+let deleteBusy = 2
+
+let deleteFailed = 3
+
+let infoNotFound = 0
+
+let infoAccessDenied = 1
+
+let infoBusy = 2
+
+let infoFailed = 3
+
+let listNotFound = 0
+
+let listAccessDenied = 1
+
+let listFailed = 2
+
+let directoryDeleteNotFound = 0
+
+let directoryDeleteNotEmpty = 1
+
+let directoryDeleteFailed = 2
+
+// The cases of __ManagedDirectoryError that a resolve of a path fails with, by their position in the enum.
+let managedDirectoryNotFound = 0
+
+let managedDirectoryAccessDenied = 1
+
+let managedDirectoryResolveFailed = 10
+
+// The cases of FileLinkError, by their position in the enum.
+let linkNotFound = 0
+
+let linkAccessDenied = 1
+
+let linkNotALink = 2
+
+let linkFailed = 3
+
+// The word osFileMode gives, which the library's File.mode reads (stdlib/system/file): the permission bits low, the kind
+// from modeKindShift on, and modeNoPermissionsFlag where the system has no permission bits.
+let modeKindShift = 12
+
+// ModeKind is a kind of file as osFileMode writes it.
+typealias ModeKind = int(0 to 7)
+
+let modeNoPermissionsFlag = 0x10000
+
+let modeKindRegular = 0
+
+let modeKindDirectory = 1
+
+let modeKindSymbolicLink = 2
+
+let modeKindNamedPipe = 3
+
+let modeKindSocket = 4
+
+let modeKindDevice = 5
+
+let modeKindCharacterDevice = 6
+
+let modeKindIrregular = 7
+
+// The bits of a POSIX st_mode, the same on Linux and macOS: the type in posixModeTypeMask and the permission bits, with
+// set-user-ID, set-group-ID and sticky, in posixModePermissionMask.
+let posixModeTypeMask = 0xF000
+
+let posixModePermissionMask = 0xFFF
+
+let posixModeFifo = 0x1000
+
+let posixModeCharacterDevice = 0x2000
+
+let posixModeDirectory = 0x4000
+
+let posixModeBlockDevice = 0x6000
+
+let posixModeRegular = 0x8000
+
+let posixModeSymbolicLink = 0xA000
+
+let posixModeSocket = 0xC000
+
+// posixModeWord is the word of osFileMode for a POSIX st_mode.
+function posixModeWord(mode Count) returns Count
+	let kind = posixModeKind(mode and posixModeTypeMask)
+	return (mode and posixModePermissionMask) or ((kind as Count) shl modeKindShift)
+end 'posixModeWord'
+
+function posixModeKind(fileType Count) returns ModeKind
+	if fileType == posixModeRegular then return modeKindRegular
+	if fileType == posixModeDirectory then return modeKindDirectory
+	if fileType == posixModeSymbolicLink then return modeKindSymbolicLink
+	if fileType == posixModeFifo then return modeKindNamedPipe
+	if fileType == posixModeSocket then return modeKindSocket
+	if fileType == posixModeBlockDevice then return modeKindDevice
+	if fileType == posixModeCharacterDevice then return modeKindCharacterDevice
+	return modeKindIrregular
+end 'posixModeKind'
+
+// The bits of the attributes word that osFileStat gives, which lowering reads FileInfo's flags from.
+let infoDirectoryFlag = 1
+
+let infoReadOnlyFlag = 2
+
+// infoNotReportedFlag is set when the system does not say when the file was made, which Linux's file systems may not.
+let infoNotReportedFlag = 4
+
+#if os(Windows)
+	// What FilePath.from refuses: the control characters and these. A path's native separator is a backslash.
+	let lastControlByte = 31
+
+	let invalidPathBytes = "<>\"|?*"
+
+	let pathSeparator = 0x5C
+
+	let otherSeparator = 0x2F
+
+	// pipePrefix is how a path that names a named pipe starts, as isPipePath reads it: backslashes and a lower-case pipe.
+	let pipePrefix = "\\\\.\\pipe\\"
+
+	let pipePrefixBytes = 9 as Count
+
+	let asciiUpperA = 0x41
+
+	let asciiUpperZ = 0x5A
+
+	let asciiCaseOffset = 0x20
+
+	let dotByte = 0x2E
+
+	let listPatternSuffix = "\\*"
+
+	// WIN32_FIND_DATAW: the size of the structure, and where it holds the entry's name.
+	let findDataBytes = 592
+
+	let findDataNameOffset = 44
+
+	// Where WIN32_FIND_DATAW holds the attributes (a DWORD), the three FILETIMEs and the two halves of the size, the high
+	// one first. The FILETIMEs sit at offsets that are not multiples of 8, which a word load on x64 does not mind.
+	let findDataAttributesOffset = 0
+
+	let findDataCreatedOffset = 4
+
+	let findDataAccessedOffset = 12
+
+	let findDataModifiedOffset = 20
+
+	let findDataSizeHighOffset = 28
+
+	let findDataSizeLowOffset = 32
+
+	let fileAttributeReadOnly = 0x1
+
+	// findDataReserved0Offset is where WIN32_FIND_DATAW holds the reparse tag of a file whose attributes have
+	// fileAttributeReparsePoint.
+	let findDataReserved0Offset = 36
+
+	let fileAttributeReparsePoint = 0x400
+
+	// The reparse tags that a file's kind turns on, as Go's os.Lstat reads them: a symbolic link, a Unix socket, a file that
+	// deduplication keeps (a regular file still), and a mount point, which with every other tag is irregular.
+	let ioReparseTagSymlink = 0xA000000C
+
+	let ioReparseTagMountPoint = 0xA0000003
+
+	let ioReparseTagAfUnix = 0x80000023
+
+	let ioReparseTagDedup = 0x80000013
+
+	// fileFlagOpenReparsePoint is FILE_FLAG_OPEN_REPARSE_POINT: CreateFileW opens a link itself, not what it names.
+	let fileFlagOpenReparsePoint = 0x00200000
+
+	// fsctlGetReparsePoint is FSCTL_GET_REPARSE_POINT, which DeviceIoControl answers with the REPARSE_DATA_BUFFER of a link.
+	let fsctlGetReparsePoint = 0x000900A8
+
+	// maximumReparseDataBytes is MAXIMUM_REPARSE_DATA_BUFFER_SIZE, room for any reparse point's data.
+	let maximumReparseDataBytes = 16384
+
+	// win32NotAReparsePoint is ERROR_NOT_A_REPARSE_POINT: the path names something that is no link.
+	let win32NotAReparsePoint = 4390
+
+	// Where a REPARSE_DATA_BUFFER holds the substitute name's offset and length in bytes, a symbolic link's flags, and the
+	// names themselves: after the flags for a symbolic link, after the lengths for a mount point.
+	let reparseSubstituteOffsetOffset = 8
+
+	let reparseSubstituteLengthOffset = 10
+
+	let reparseSymlinkFlagsOffset = 16
+
+	let reparseSymlinkPathOffset = 20
+
+	let reparseMountPointPathOffset = 16
+
+	// symlinkFlagRelative is SYMLINK_FLAG_RELATIVE: the link's text is a relative path, which is given as it is.
+	let symlinkFlagRelative = 1
+
+	// fileTypePipe is GetFileType's answer for a named pipe.
+	let fileTypePipe = 3
+
+	// byHandleInformationBytes is the size of BY_HANDLE_FILE_INFORMATION, whose first DWORD is the file's attributes.
+	let byHandleInformationBytes = 52
+
+	// Where BY_HANDLE_FILE_INFORMATION holds dwVolumeSerialNumber, nFileIndexHigh and nFileIndexLow, a DWORD each: together the
+	// file's identity, as Go's os.SameFile reads it.
+	let byHandleVolumeSerialOffset = 28
+
+	let byHandleFileIndexHighOffset = 44
+
+	let byHandleFileIndexLowOffset = 48
+
+	// The UTF-16 units of the `UNC` of a share that an absolute link's substitute name may hold after the object manager's
+	// prefix, and how long the prefix is with and without it.
+	let upperUUnit = 85
+
+	let upperNUnit = 78
+
+	let upperCUnit = 67
+
+	let objectManagerPrefixUnits = 4
+
+	let uncPrefixUnits = 8
+
+	// A FILETIME counts 100-nanosecond ticks from 1601: these make it Unix seconds.
+	let fileTimeTicksPerSecond = 10000000
+
+	// longPathUnits is the longest path Windows has, which a buffer for the executable's path or the working directory is
+	// made to hold.
+	let longPathUnits = 32768
+
+	// A drive's root, `C:\`, is the one path whose separator at the end osTemporaryPath keeps: its units, and where its colon is.
+	let driveRootUnits = 3 as Count
+
+	let driveRootColonIndex = 1 as Count
+
+	let driveColonUnit = 0x3A as Count
+
+	// maxEnvironmentReads is how many times a variable's value is read again when it grows between the call that sizes it
+	// and the one that reads it.
+	let maxEnvironmentReads = 4
+#endif
+
+#if os(Windows)
+	// win32Error is the error of the last Win32 call that failed.
+	function win32Error() returns Count
+		return __Raw.callImport0("GetLastError")
+	end 'win32Error'
+
+	// dword is the low 32 bits of what a Win32 function returns, which is all that a DWORD or a BOOL has.
+	function dword(value Count) returns Count
+		return value and dwordMask
+	end 'dword'
+
+	// ntStatusSeverityBit is the top bit of an NTSTATUS, which is set for a warning and an error.
+	let ntStatusSeverityBit = 0x80000000
+
+	// ntSuccess is NT_SUCCESS: whether an NTSTATUS, of which a function gives the low 32 bits of a 64-bit register, says success
+	// or information, which is every status below the severity bit and not only STATUS_SUCCESS.
+	function ntSuccess(status Count) returns bool
+		return dword(status) < ntStatusSeverityBit
+	end 'ntSuccess'
+
+	function closeHandle(handle Count)
+		_ = __Raw.callImport1("CloseHandle", arg1: handle)
+	end 'closeHandle'
+#endif
+
+// Failure is one of the failures above.
+typealias Failure = int(0 to 4)
+
+// FailureCase is a case of an error enum, which a table of failures keeps a field of caseBits for.
+typealias FailureCase = int(0 to 255)
+
+#if os(Windows)
+	// failureOf is the failure that a Win32 error is.
+	function failureOf(win32 Count) returns Failure
+		if win32 == win32FileNotFound or win32 == win32PathNotFound then return failureNotFound
+		if win32 == win32AccessDenied then return failureAccessDenied
+		if win32 == win32SharingViolation then return failureBusy
+		if win32 == win32FileExists or win32 == win32DirNotEmpty or win32 == win32AlreadyExists 'exists'
+			return failureAlreadyExists
+		end 'exists'
+		return failureOther
+	end 'failureOf'
+#endif
+
+// failureCases is a table of the case that each failure is for one operation, a field of caseBits for each failure.
+function failureCases(notFound FailureCase, accessDenied FailureCase, busy FailureCase, alreadyExists FailureCase, other FailureCase) returns Count
+	let low = notFound + accessDenied * caseSpan + busy * caseSpan * caseSpan
+	return low + alreadyExists * caseSpan * caseSpan * caseSpan + other * caseSpan * caseSpan * caseSpan * caseSpan
+end 'failureCases'
+
+function readFailures() returns Count
+	return failureCases(readNotFound, accessDenied: readAccessDenied, busy: readBusy, alreadyExists: readFailed, other: readFailed)
+end 'readFailures'
+
+function writeFailures() returns Count
+	return failureCases(writeNotFound, accessDenied: writeAccessDenied, busy: writeBusy, alreadyExists: writeAlreadyExists, other: writeFailed)
+end 'writeFailures'
+
+function renameFailures() returns Count
+	return failureCases(renameNotFound, accessDenied: renameAccessDenied, busy: renameBusy, alreadyExists: renameAlreadyExists, other: renameFailed)
+end 'renameFailures'
+
+// resolveFailures is the table of a resolve of a path, whose error is a __ManagedDirectoryError: what names nothing, what the
+// process may not look up, and every other refusal.
+function resolveFailures() returns Count
+	return failureCases(managedDirectoryNotFound, accessDenied: managedDirectoryAccessDenied, busy: managedDirectoryResolveFailed, alreadyExists: managedDirectoryResolveFailed, other: managedDirectoryResolveFailed)
+end 'resolveFailures'
+
+function deleteFailures() returns Count
+	return failureCases(deleteNotFound, accessDenied: deleteAccessDenied, busy: deleteBusy, alreadyExists: deleteFailed, other: deleteFailed)
+end 'deleteFailures'
+
+function infoFailures() returns Count
+	return failureCases(infoNotFound, accessDenied: infoAccessDenied, busy: infoBusy, alreadyExists: infoFailed, other: infoFailed)
+end 'infoFailures'
+
+function linkFailures() returns Count
+	return failureCases(linkNotFound, accessDenied: linkAccessDenied, busy: linkFailed, alreadyExists: linkFailed, other: linkFailed)
+end 'linkFailures'
+
+function listFailures() returns Count
+	return failureCases(listNotFound, accessDenied: listAccessDenied, busy: listFailed, alreadyExists: listFailed, other: listFailed)
+end 'listFailures'
+
+// directoryDeleteFailures is the table of Directory.delete: a directory that still holds an entry is the failure that a name
+// already taken is, which is how every system tells it.
+function directoryDeleteFailures() returns Count
+	return failureCases(directoryDeleteNotFound, accessDenied: directoryDeleteFailed, busy: directoryDeleteFailed, alreadyExists: directoryDeleteNotEmpty, other: directoryDeleteFailed)
+end 'directoryDeleteFailures'
+
+// endDirectoryDelete ends osDeleteDirectory on a system whose rmdir answers ENOTDIR both for a path that is a file or a link
+// and for one that passes through a file: Directory.delete says deleteFailed for the first and notFound for the second, as
+// RemoveDirectoryW tells them apart, so a path that has a status is the first.
+function endDirectoryDelete(errorAddress Count, osError Count, notDirectory Count, path String)
+	// An entry that is no directory, a symbolic link whose target is gone among them, is refused, and only where nothing is
+	// at the path is it not found.
+	if osError == notDirectory and osEntryExists(path) 'file'
+		failWith(errorAddress, errorCase: directoryDeleteFailed)
+		return
+	end 'file'
+	if osError == notDirectory 'throughFile'
+		failWith(errorAddress, errorCase: directoryDeleteNotFound)
+		return
+	end 'throughFile'
+	endWithError(errorAddress, osError: osError, table: directoryDeleteFailures())
+end 'endDirectoryDelete'
+
+// urlSchemeEnd is where the '://' of the text of a FilePath starts, or length where it holds none and is a path itself.
+function urlSchemeEnd(source Count, length Count) returns Count
+	if length < 3 then return length
+	for i in 0 upto length - 2 'scan'
+		if __Raw.loadByte(source, offset: i) == 0x3A and __Raw.loadByte(source, offset: __Raw.wrappingAdd(i, right: 1)) == 0x2F and __Raw.loadByte(source, offset: __Raw.wrappingAdd(i, right: 2)) == 0x2F then return i
+	end 'scan'
+	return length
+end 'urlSchemeEnd'
+
+// isSchemeByte is whether byte may stand in a URL's scheme past its first letter.
+function isSchemeByte(byte Count, first bool) returns bool
+	let letter = (byte >= 0x41 and byte <= 0x5A) or (byte >= 0x61 and byte <= 0x7A)
+	if first then return letter
+	return letter or (byte >= 0x30 and byte <= 0x39) or byte == 0x2B or byte == 0x2D or byte == 0x2E
+end 'isSchemeByte'
+
+// fileURLFailure is the failure that maxon's FilePath.create gives the text of a FilePath that holds '://' and is no file URL
+// it resolves, as a case of FilePathError plus one (failWith's word), or 0: a scheme that does not parse, or an authority with
+// a '[' its ']' does not close, is malformedURL, and a scheme other than file is notFileURL.
+function fileURLFailure(source Count, length Count) returns Count
+	let schemeEnd = urlSchemeEnd(source, length: length)
+	if schemeEnd == length then return 0
+	if schemeEnd == 0 then return pathMalformedURL + 1
+	for i in 0 upto schemeEnd 'scheme'
+		if not isSchemeByte(__Raw.loadByte(source, offset: i) as Count, first: i == 0) then return pathMalformedURL + 1
+	end 'scheme'
+	var open = false
+	for i in __Raw.wrappingAdd(schemeEnd, right: 3) upto length 'authority'
+		let byte = __Raw.loadByte(source, offset: i)
+		if byte == 0x2F and not open then break 'authority'
+		if byte == 0x5B then open = true
+		if byte == 0x5D then open = false
+	end 'authority'
+	if open then return pathMalformedURL + 1
+	if schemeEnd != 4 then return pathNotFileURL + 1
+	for i in 0 upto 4 'file'
+		var byte = __Raw.loadByte(source, offset: i) as Count
+		if byte >= 0x41 and byte <= 0x5A then byte = byte + 0x20
+		if byte != (__Raw.loadByte(__Raw.stringBytes("file"), offset: i) as Count) then return pathNotFileURL + 1
+	end 'file'
+	return 0
+end 'fileURLFailure'
+
+// fileURLPathStart is where the path of the text of a FilePath begins: 0 for a text that is a path itself, and for a file URL
+// the '/' past its authority (or its end, for a URL with no path).
+function fileURLPathStart(source Count, length Count) returns Count
+	let schemeEnd = urlSchemeEnd(source, length: length)
+	if schemeEnd == length then return 0
+	for i in __Raw.wrappingAdd(schemeEnd, right: 3) upto length 'authority'
+		if __Raw.loadByte(source, offset: i) == 0x2F then return i
+	end 'authority'
+	return length
+end 'fileURLPathStart'
+
+// hexValue is the value of an ASCII hexadecimal digit, or 16 for any other byte.
+function hexValue(byte Count) returns Count
+	if byte >= 0x30 and byte <= 0x39 then return byte - 0x30
+	if byte >= 0x41 and byte <= 0x46 then return byte - 0x37
+	if byte >= 0x61 and byte <= 0x66 then return byte - 0x57
+	return 16
+end 'hexValue'
+
+// copyPathBytes copies the bytes of a path from source, from at to length, into dest, the native separator in place of
+// other, and a URL's percent escapes decoded where decodes says so; it gives how many bytes it wrote.
+function copyPathBytes(source Count, at Count, length Count, dest Count, other Count, native Count, decodes bool) returns Count
+	var i = at
+	var out = 0 as Count
+	while i < length 'copy'
+		var byte = __Raw.loadByte(source, offset: i) as Count
+		i = __Raw.wrappingAdd(i, right: 1)
+		if decodes and byte == 0x25 and __Raw.wrappingAdd(i, right: 1) < length 'escape'
+			let high = hexValue(__Raw.loadByte(source, offset: i) as Count)
+			let low = hexValue(__Raw.loadByte(source, offset: __Raw.wrappingAdd(i, right: 1)) as Count)
+			if high < 16 and low < 16 'hex'
+				byte = __Raw.wrappingAdd(high * 16, right: low)
+				i = __Raw.wrappingAdd(i, right: 2)
+			end 'hex'
+		end 'escape'
+		__Raw.storeByte(dest, offset: out, value: try (native if byte == other else byte) as Byte otherwise 0)
+		out = __Raw.wrappingAdd(out, right: 1)
+	end 'copy'
+	return out
+end 'copyPathBytes'
+
+// asciiBytes is whether each of the length bytes at bytes is below 0x80.
+function asciiBytes(bytes Count, length Count) returns bool
+	for i in 0 upto length 'each'
+		if (__Raw.loadByte(bytes, offset: i) as Count) >= 0x80 then return false
+	end 'each'
+	return true
+end 'asciiBytes'
+
+// succeed clears the error word of an entry that did not fail.
+function succeed(errorAddress Count)
+	__Raw.storeWord(errorAddress, offset: 0, value: 0)
+end 'succeed'
+
+// failWith sets the error word of an entry to a case of its error.
+function failWith(errorAddress Count, errorCase Count)
+	__Raw.storeWord(errorAddress, offset: 0, value: __Raw.wrappingAdd(errorCase, right: 1))
+end 'failWith'
+
+// endWithError ends an entry that did one call of the system: it did not fail when the system's error, a Win32 error or
+// an errno, is 0, and otherwise it fails with the case that the failure of the error has in a table.
+function endWithError(errorAddress Count, osError Count, table Count)
+	if osError == 0 'none'
+		succeed(errorAddress)
+		return
+	end 'none'
+	failWith(errorAddress, errorCase: (table shr (failureOf(osError) * caseBits)) and caseMask)
+end 'endWithError'
+
+// noString is what an entry that returns a string gives when it failed: a literal, which nothing frees.
+function noString() returns String
+	return ""
+end 'noString'
+
+// stringArrayNew is a new array with no strings.
+function stringArrayNew() returns Count
+	return alloc(osArrayHeaderBytes)
+end 'stringArrayNew'
+
+// stringArrayPush puts the string that owns room (__Raw.stringRoom) of a length at the end of an array of strings, which
+// grows by the growth policy (arrays.maxon).
+function stringArrayPush(array Count, room Count, textLength Count)
+	let elementBytes = __Raw.stringSize()
+	let length = __Raw.loadWord(array, offset: osArrayLengthOffset)
+	let capacity = __Raw.loadWord(array, offset: osArrayCapacityOffset)
+	if length >= osArrayLimit then panic("array too long to build")
+	if length == capacity 'grow'
+		let grown = grownCapacity(capacity, required: length + 1)
+		let data = alloc(collectionBytes(grown, elementBytes: elementBytes))
+		let old = __Raw.loadWord(array, offset: osArrayDataOffset)
+		if length != 0 then copyBytes(old, target: data, count: collectionBytes(length, elementBytes: elementBytes))
+		// A buffer the box holds itself (heldInBox), as a copy of the array may, stays in it unused.
+		if not heldInBox(array, buffer: old) then free(old)
+		__Raw.storeWord(array, offset: osArrayDataOffset, value: data)
+		__Raw.storeWord(array, offset: osArrayCapacityOffset, value: grown)
+	end 'grow'
+	let data = __Raw.loadWord(array, offset: osArrayDataOffset)
+	storeOwnedString(data, offset: collectionBytes(length, elementBytes: elementBytes), bytes: room, length: textLength, ascii: false)
+	__Raw.storeWord(array, offset: osArrayLengthOffset, value: length + 1)
+end 'stringArrayPush'
+
+// pushBytes puts a new string of a copy of a number of bytes at an address at the end of an array of strings.
+function pushBytes(array Count, address Count, length Count)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(address, target: room, count: length)
+	stringArrayPush(array, room: room, textLength: length)
+end 'pushBytes'
+
+// nanosPerSecond is what a count of whole seconds is scaled to.
+let nanosPerSecond = 1000000000 as Count
+
+// osClockMillis is the monotonic clock in whole milliseconds.
+function osClockMillis() returns Count
+	return osClockNanos() / nanosPerMilli
+end 'osClockMillis'
+
+// osUnixSeconds is the whole seconds since 1970-01-01 UTC.
+function osUnixSeconds() returns Count
+	return osUnixNanos() / nanosPerSecond
+end 'osUnixSeconds'
+
+// fileTimeAtUnixEpoch is 1970-01-01 in FILETIME's 100 ns steps since 1601-01-01, and nanosPerFileTimeStep the nanoseconds
+// of one step.
+let fileTimeAtUnixEpoch = 116444736000000000 as Count
+
+let nanosPerFileTimeStep = 100 as Count
+
+#if os(Windows)
+	// osArgs is the program's arguments, the program's own name first, as the command line splits by the C runtime's rules.
+	function osArgs() returns Count
+		let wideLine = __Raw.callImport0("GetCommandLineW")
+		let units = wideLength(wideLine)
+		if units >= textUnitLimit then panic("command line too long to split")
+		let line = alloc(units * maxUtf8BytesPerUnit + 1)
+		let length = utf8FromUtf16(wideLine, units: units, dst: line)
+		let scratch = alloc(__Raw.wrappingAdd(length, right: wordBytes))
+		let args = stringArrayNew()
+		var position = skipSeparators(line, length: length, position: 0)
+		while position < length 'each'
+			let next = scanArgument(line, length: length, position: position, scratch: scratch)
+			pushBytes(args, address: __Raw.wrappingAdd(scratch, right: wordBytes), length: __Raw.loadWord(scratch, offset: 0))
+			position = skipSeparators(line, length: length, position: next)
+		end 'each'
+		free(scratch)
+		free(line)
+		return args
+	end 'osArgs'
+
+	// osEnvironmentVariable is the value of a variable of the environment, which a variable that is not set has none of.
+	function osEnvironmentVariable(name String, errorAddress Count) returns String
+		let wideName = wideOf(name)
+		var capacity = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0))
+		var reads = 0 as Count
+		while capacity != 0 and reads < maxEnvironmentReads 'read'
+			if capacity >= textUnitLimit then panic("environment variable too long to read")
+			let value = alloc(capacity * wideUnitBytes)
+			let units = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: value, arg3: capacity))
+			if units < capacity 'fits'
+				let text = stringOfUnits(value, units: units)
+				free(value)
+				free(wideName)
+				succeed(errorAddress)
+				return text
+			end 'fits'
+			free(value)
+			capacity = units
+			reads = reads + 1
+		end 'read'
+		free(wideName)
+		failWith(errorAddress, errorCase: variableUnset)
+		return noString()
+	end 'osEnvironmentVariable'
+
+	// osEnvironmentBytes writes the first bytes of the value of a variable to room, as UTF-8, at most capacity of them, and
+	// gives how many: 0 for a variable that is not set and for an empty one. Unlike osEnvironmentVariable it allocates nothing
+	// from the program's heap: its working memory is the runtime's own.
+	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
+		let nameLength = __Raw.stringLength(name)
+		if nameLength >= textUnitLimit then panic("environment variable name too long to read")
+		let nameBytes = (nameLength + 1) * wideUnitBytes
+		let wideName = keep(nameBytes)
+		_ = utf16FromUtf8(__Raw.stringBytes(name), byteLength: nameLength, dst: wideName)
+		var length = 0 as Count
+		var needed = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0))
+		var reads = 0 as Count
+		while needed != 0 and reads < maxEnvironmentReads 'read'
+			if needed >= textUnitLimit then panic("environment variable too long to read")
+			let valueBytes = needed * wideUnitBytes
+			let blockBytes = valueBytes + needed * maxUtf8BytesPerUnit
+			let block = keep(blockBytes)
+			let units = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: block, arg3: needed))
+			if units < needed 'fits'
+				let staging = __Raw.wrappingAdd(block, right: valueBytes)
+				length = utf8FromUtf16(block, units: units, dst: staging)
+				if length > capacity then length = capacity
+				if length != 0 then copyBytes(staging, target: room, count: length)
+				needed = 0
+			end 'fits' else 'grown'
+				needed = units
+				reads = reads + 1
+			end 'grown'
+			unkeep(block, bytes: blockBytes)
+		end 'read'
+		unkeep(wideName, bytes: nameBytes)
+		return length
+	end 'osEnvironmentBytes'
+
+	// osExecutablePath is the full path of the running executable, which Windows may not be able to give.
+	function osExecutablePath(errorAddress Count) returns String
+		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
+		enterBlocking()
+		let units = dword(__Raw.callImport3("GetModuleFileNameW", arg1: noBytes, arg2: buffer, arg3: longPathUnits))
+		exitBlocking()
+		if units == 0 or units == longPathUnits 'failed'
+			freeUncounted(buffer)
+			failWith(errorAddress, errorCase: pathUnavailable)
+			return noString()
+		end 'failed'
+		let text = stringOfUnits(buffer, units: units)
+		freeUncounted(buffer)
+		succeed(errorAddress)
+		return text
+	end 'osExecutablePath'
+
+	// osCurrentPath is the working directory, which stops the program when Windows cannot give it.
+	function osCurrentPath() returns String
+		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
+		enterBlocking()
+		let units = dword(__Raw.callImport2("GetCurrentDirectoryW", arg1: longPathUnits, arg2: buffer))
+		exitBlocking()
+		if units == 0 or units >= longPathUnits 'failed'
+			freeUncounted(buffer)
+			panic("Directory.currentPath: GetCurrentDirectory failed")
+		end 'failed'
+		let text = stringOfUnits(buffer, units: units)
+		freeUncounted(buffer)
+		return text
+	end 'osCurrentPath'
+
+	// osTemporaryPath is the directory of temporary files as GetTempPathW names it, which Go's os.TempDir asks: without the
+	// separator at its end unless it is a drive's root. GetTempPath2W is not asked, since older Windows lacks it and an import
+	// is bound when the program loads.
+	function osTemporaryPath(errorAddress Count) returns String
+		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
+		enterBlocking()
+		var units = dword(__Raw.callImport2("GetTempPathW", arg1: longPathUnits, arg2: buffer))
+		exitBlocking()
+		if units == 0 or units >= longPathUnits 'failed'
+			freeUncounted(buffer)
+			failWith(errorAddress, errorCase: pathUnavailable)
+			return noString()
+		end 'failed'
+		let isDriveRoot = units == driveRootUnits and unitAt(buffer, index: driveRootColonIndex) == driveColonUnit
+		if not isDriveRoot and unitAt(buffer, index: units - 1) == pathSeparator then units = units - 1
+		let text = stringOfUnits(buffer, units: units)
+		freeUncounted(buffer)
+		succeed(errorAddress)
+		return text
+	end 'osTemporaryPath'
+
+	// The clocks that a program reads bracket their calls into kernel32: the monitor never stops a thread in a DLL's code, so
+	// a green thread that reads the clock over and over would seldom take its ask, and in the bracket the monitor takes its
+	// processor instead once it has held it for a slice (retake).
+
+	// osClockNanos is the monotonic clock in nanoseconds.
+	function osClockNanos() returns Count
+		enterBlocking()
+		let nanos = monotonicNanos()
+		exitBlocking()
+		return nanos
+	end 'osClockNanos'
+
+	// monotonicNanos is the monotonic clock in nanoseconds as the runtime's own code reads it, outside any bracket, from the
+	// performance counter. The seconds and the remainder of a second are scaled apart so that neither product passes a word
+	// whatever the counter's rate is.
+	function monotonicNanos() returns Count
+		var ticks = 0 as Count
+		var frequency = 0 as Count
+		_ = __Raw.callImport1("QueryPerformanceFrequency", arg1: __Raw.addressOf(frequency))
+		_ = __Raw.callImport1("QueryPerformanceCounter", arg1: __Raw.addressOf(ticks))
+		if frequency <= 0 then panic("the performance counter has no frequency")
+		let wholeSeconds = ticks / frequency
+		let remainder = ticks mod frequency
+		let wholeNanos = try wholeSeconds * nanosPerSecond otherwise panic("the monotonic clock is past a word of nanoseconds")
+		let partNanos = try remainder * nanosPerSecond otherwise panic("the performance counter's rate is past a word of nanoseconds")
+		return try wholeNanos + partNanos / frequency otherwise panic("the monotonic clock is past a word of nanoseconds")
+	end 'monotonicNanos'
+
+	// osTickMillis is the milliseconds since the machine booted.
+	function osTickMillis() returns Count
+		enterBlocking()
+		let millis = __Raw.callImport0("GetTickCount64")
+		exitBlocking()
+		return millis
+	end 'osTickMillis'
+
+	// threadCpuTime is the CPU cycles the running thread has used, which is the unit that maxon's clock gives on Windows, as
+	// the runtime's own code reads it, outside any bracket, on the thread whose context is context.
+	function threadCpuTime(context Count) returns Count
+		return threadCycles(__Raw.callImport0("GetCurrentThread"))
+	end 'threadCpuTime'
+
+	// noCycles is what threadCycles gives when the system does not count a thread's cycles.
+	let noCycles = 0 as Count
+
+	// threadCycles is the count of CPU cycles a thread has run, from a handle with the access to query it.
+	function threadCycles(handle Count) returns Count
+		var cycles = noCycles
+		if dword(__Raw.callImport2("QueryThreadCycleTime", arg1: handle, arg2: __Raw.addressOf(cycles))) == 0 'unread'
+			return noCycles
+		end 'unread'
+		return cycles
+	end 'threadCycles'
+
+	// osUnixNanos is the nanoseconds since 1970-01-01 UTC, from the calendar's FILETIME, the 100 ns steps since 1601.
+	function osUnixNanos() returns Count
+		enterBlocking()
+		let nanos = wallNanos()
+		exitBlocking()
+		return nanos
+	end 'osUnixNanos'
+
+	// wallNanos is the calendar in nanoseconds since 1970 as the runtime's own code reads it, outside any bracket.
+	function wallNanos() returns Count
+		var fileTime = 0 as Count
+		_ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: __Raw.addressOf(fileTime))
+		return try (__Raw.wrappingSub(fileTime, right: fileTimeAtUnixEpoch)) * nanosPerFileTimeStep otherwise panic("the calendar is past a word of nanoseconds")
+	end 'wallNanos'
+
+	// osProcessId is the id of the running process, which Windows answers as a DWORD.
+	function osProcessId() returns Count
+		return dword(__Raw.callImport0("GetCurrentProcessId"))
+	end 'osProcessId'
+
+	// belowNormalPriorityClass is BELOW_NORMAL_PRIORITY_CLASS, which a process inherits to the processes it starts.
+	let belowNormalPriorityClass = 0x4000 as Count
+
+	// osEnterBackgroundPriority lowers the process's priority class and answers the class that Windows reports then, which is a
+	// second reading of it and not the value written.
+	function osEnterBackgroundPriority() returns Count
+		let process = __Raw.callImport0("GetCurrentProcess")
+		_ = __Raw.callImport2("SetPriorityClass", arg1: process, arg2: belowNormalPriorityClass)
+		return dword(__Raw.callImport1("GetPriorityClass", arg1: process))
+	end 'osEnterBackgroundPriority'
+
+	// errorAccessDenied is ERROR_ACCESS_DENIED, which SetPriorityClass answers for a class the process may not take.
+	let errorAccessDenied = 5 as Count
+
+	// osSetPriority sets the process's priority class, which Windows keeps for the process and its threads take, and gives 0, or
+	// 1 where Windows refuses it for want of rights, or 2 where it refuses it otherwise, as Linux's osSetPriority does.
+	function osSetPriority(priorityClass Count) returns Count
+		if dword(__Raw.callImport2("SetPriorityClass", arg1: __Raw.callImport0("GetCurrentProcess"), arg2: priorityClass)) != 0 then return 0
+		if dword(__Raw.callImport0("GetLastError")) == errorAccessDenied then return 1
+		return 2
+	end 'osSetPriority'
+
+	// osPriority is the process's priority class.
+	function osPriority() returns Count
+		return dword(__Raw.callImport1("GetPriorityClass", arg1: __Raw.callImport0("GetCurrentProcess")))
+	end 'osPriority'
+
+	// The form in which a path reaches Win32, as maxon's runtime gives it. Win32 reads a path of 260 units or more, and one
+	// with a `.` or `..` part, only in the extended form that begins \\?\, which it takes as it is. So a path of
+	// extendedPathThresholdUnits or more, and a path that is not rooted at a drive or a share, is resolved to its full path
+	// first, and a full path of that length or more takes the prefix. A path of the device form is never resolved, since
+	// GetFullPathNameW would collapse a `..` even inside \\?\.
+	let extendedPathThresholdUnits = 248 as Count
+
+	let extendedPrefix = "\\\\?\\"
+
+	let extendedSharePrefix = "\\\\?\\UNC\\"
+
+	// extendedPrefixUnits is the length of extendedPrefix.
+	let extendedPrefixUnits = 4 as Count
+
+	// shareSkippedUnits is how many units of a share's path the extended form drops: \\server becomes \\?\UNC\server.
+	let shareSkippedUnits = 2 as Count
+
+	// extendedPrefixSlackUnits is how many units more than the full path the buffer of its extension holds: the longer of the
+	// two prefixes, less the units a share drops.
+	let extendedPrefixSlackUnits = 6 as Count
+
+	// rootProbeUnits is how many units a drive's or a share's root is read from.
+	let rootProbeUnits = 3 as Count
+
+	let questionMarkByte = 0x3F
+
+	// maxPathReads is how many times a full path is read again when the working directory grows between the call that sizes it
+	// and the one that reads it.
+	let maxPathReads = 4 as Count
+
+	// The kinds of root that a path has (widePathRootOf).
+	let widePathRelative = 0 as Count
+
+	let widePathDrive = 1 as Count
+
+	let widePathShare = 2 as Count
+
+	let widePathDevice = 3 as Count
+
+	// isSeparatorUnit is whether a unit is either separator.
+	function isSeparatorUnit(unit Count) returns bool
+		return unit == pathSeparator or unit == otherSeparator
+	end 'isSeparatorUnit'
+
+	// isLetterUnit is whether a unit is a letter of the alphabet, in either case.
+	function isLetterUnit(unit Count) returns bool
+		let folded = unit or asciiCaseOffset
+		return folded >= asciiUpperA + asciiCaseOffset and folded <= asciiUpperZ + asciiCaseOffset
+	end 'isLetterUnit'
+
+	// hasDevicePrefix is whether a zero-terminated UTF-16 path of units units begins \\?\ or \\.\.
+	function hasDevicePrefix(text Count, units Count) returns bool
+		if units < extendedPrefixUnits then return false
+		let marker = unitAt(text, index: 2)
+		return unitAt(text, index: 0) == pathSeparator and unitAt(text, index: 1) == pathSeparator and (marker == questionMarkByte or marker == dotByte) and unitAt(text, index: 3) == pathSeparator
+	end 'hasDevicePrefix'
+
+	// widePathRootOf is the kind of root that a zero-terminated UTF-16 path of units units has: widePathDevice for \\?\ or
+	// \\.\, widePathShare for two separators, widePathDrive for a letter, a colon and a separator, and otherwise
+	// widePathRelative.
+	function widePathRootOf(text Count, units Count) returns Count
+		if hasDevicePrefix(text, units: units) then return widePathDevice
+		if units < rootProbeUnits then return widePathRelative
+		let first = unitAt(text, index: 0)
+		let second = unitAt(text, index: 1)
+		if isSeparatorUnit(first) and isSeparatorUnit(second) then return widePathShare
+		if isLetterUnit(first) and second == driveColonByte and isSeparatorUnit(unitAt(text, index: 2)) 'drive'
+			return widePathDrive
+		end 'drive'
+		return widePathRelative
+	end 'widePathRootOf'
+
+	// fullWidePath is a new zero-terminated UTF-16 full path of the zero-terminated UTF-16 path at an address, in a buffer that
+	// holds slack units more than the text, or 0 when Windows gives none.
+	function fullWidePath(wide Count, slack Count) returns Count
+		var needed = dword(__Raw.callImport4("GetFullPathNameW", arg1: wide, arg2: 0, arg3: 0, arg4: 0))
+		var reads = 0 as Count
+		while needed != 0 and reads < maxPathReads 'read'
+			let capacity = __Raw.wrappingAdd(needed, right: slack)
+			if capacity >= textUnitLimit then return 0
+			let buffer = alloc(capacity * wideUnitBytes)
+			let written = dword(__Raw.callImport4("GetFullPathNameW", arg1: wide, arg2: capacity, arg3: buffer, arg4: 0))
+			if written != 0 and __Raw.wrappingAdd(written, right: slack) < capacity then return buffer
+			free(buffer)
+			needed = __Raw.wrappingAdd(written, right: 1) if written != 0 else 0
+			reads = reads + 1
+		end 'read'
+		return 0
+	end 'fullWidePath'
+
+	// extendWidePath puts the extended prefix before a full path of drive or share root in the buffer that holds it and the
+	// slack of extendedPrefixSlackUnits.
+	function extendWidePath(text Count, units Count, root Count)
+		var prefix = extendedPrefix
+		var skipped = 0 as Count
+		if root == widePathShare 'share'
+			prefix = extendedSharePrefix
+			skipped = shareSkippedUnits
+		end 'share'
+		let prefixUnits = stringLength(prefix)
+		let shift = __Raw.wrappingSub(prefixUnits, right: skipped)
+		for step in 0 upto __Raw.wrappingSub(__Raw.wrappingAdd(units, right: 1), right: skipped) 'move'
+			let unit = __Raw.wrappingSub(units, right: step)
+			storeUnit(text, index: __Raw.wrappingAdd(unit, right: shift), value: unitAt(text, index: unit))
+		end 'move'
+		for i in 0 upto prefixUnits 'prefix'
+			storeUnit(text, index: i, value: stringByteAt(prefix, index: i) as Count)
+		end 'prefix'
+	end 'extendWidePath'
+
+	// widePathOfBytes is a new zero-terminated UTF-16 copy of the length bytes of a path at an address in the form that Win32
+	// takes (above), which the caller frees. A path that holds a NUL is the empty path (`pathExtentOf`). A path that Windows
+	// cannot resolve goes as it is, for the call that uses it to report its own error.
+	function widePathOfBytes(source Count, length Count) returns Count
+		let wide = wideOfBytes(source, length: pathExtentOf(source, length: length))
+		let units = wideLength(wide)
+		let root = widePathRootOf(wide, units: units)
+		if root == widePathDevice or (units < extendedPathThresholdUnits and root != widePathRelative) then return wide
+		let full = fullWidePath(wide, slack: extendedPrefixSlackUnits)
+		if full == 0 then return wide
+		free(wide)
+		let fullUnits = wideLength(full)
+		let fullRoot = widePathRootOf(full, units: fullUnits)
+		if fullUnits >= extendedPathThresholdUnits and fullRoot != widePathDevice 'extend'
+			if fullRoot == widePathRelative then panic("a resolved path has no extended form")
+			extendWidePath(full, units: fullUnits, root: fullRoot)
+		end 'extend'
+		return full
+	end 'widePathOfBytes'
+
+	// widePathOf is widePathOfBytes of a string.
+	function widePathOf(path String) returns Count
+		return widePathOfBytes(__Raw.stringBytes(path), length: __Raw.stringLength(path))
+	end 'widePathOf'
+
+	// osPathFrom is a path with the native separator in place of the other one, which refuses a character that Windows does
+	// not allow in a path.
+	function osPathFrom(path String, errorAddress Count) returns String
+		let length = __Raw.stringLength(path)
+		let source = __Raw.stringBytes(path)
+		for i in 0 upto length 'check'
+			let byte = __Raw.loadByte(source, offset: i)
+			if byte <= lastControlByte 'control'
+				failWith(errorAddress, errorCase: pathInvalidCharacter)
+				return noString()
+			end 'control'
+			for j in 0 upto stringLength(invalidPathBytes) 'invalid'
+				if byte == stringByteAt(invalidPathBytes, index: j) 'refused'
+					failWith(errorAddress, errorCase: pathInvalidCharacter)
+					return noString()
+				end 'refused'
+			end 'invalid'
+		end 'check'
+		let failure = fileURLFailure(source, length: length)
+		if failure != 0 'url'
+			__Raw.storeWord(errorAddress, offset: 0, value: failure)
+			return noString()
+		end 'url'
+		let start = fileURLPathStart(source, length: length)
+		let dest = __Raw.stringRoom(length)
+		var written = copyPathBytes(source, at: start, length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: start > 0)
+		if start > 0 and startsWithDrive(dest, length: written, at: 1) 'drive'
+			// file:///C:/path is the path C:\path: the slash before the drive letter is not part of it, the colon escaped or not.
+			written = copyPathBytes(source, at: __Raw.wrappingAdd(start, right: 1), length: length, dest: dest, other: otherSeparator as Count, native: pathSeparator as Count, decodes: true)
+		end 'drive'
+		succeed(errorAddress)
+		return ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
+	end 'osPathFrom'
+
+	// startsWithDrive is whether the length bytes at bytes, from the index at, open with a drive letter and its colon.
+	function startsWithDrive(bytes Count, length Count, at Count) returns bool
+		if length < __Raw.wrappingAdd(at, right: 2) then return false
+		let letter = __Raw.loadByte(bytes, offset: at) as Count
+		return isLetterUnit(letter) and (__Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: 1)) as Count) == driveColonByte
+	end 'startsWithDrive'
+
+	// openFile is the handle of a file that CreateFileW opened, or invalidHandle with the Win32 error stored at win32Address.
+	// The error is read before anything else runs, since another call would replace it, and before exitBlocking, which may
+	// move the green thread to another thread, whose last error is its own; every call that may block reads it so.
+	function openFile(path String, access Count, share Count, disposition Count, win32Address Count) returns Count
+		return openWide(widePathOf(path), access: access, share: share, disposition: disposition, flags: fileAttributeNormal, win32Address: win32Address)
+	end 'openFile'
+
+	// openFileBytes is the HANDLE of an owned file handle (file.maxon), the file that the bytes of a path name opened in a way, which
+	// no child inherits; or it stores the Win32 error at osErrorAddress and gives 0. A file open to read shares reading, and one open
+	// to write shares nothing, as the whole-file reads and writes do.
+	function openFileBytes(path Count, length Count, how Count, osErrorAddress Count) returns Count
+		var access = genericWrite as Count
+		var share = noSharing as Count
+		var disposition = createAlways as Count
+		if how == openToRead 'read'
+			access = genericRead
+			share = fileShareRead
+			disposition = openExisting
+		end 'read' else if how == openToCreate 'create'
+			disposition = createNew
+		end 'create' else if how == openToAppend 'append'
+			// Go's syscall.Open for O_APPEND without O_TRUNC: every right of GENERIC_WRITE but FILE_WRITE_DATA, so each write goes to
+			// the end, read and write sharing, and the file made where it is not there.
+			access = appendAccess
+			share = fileShareReadWrite
+			disposition = openAlways
+		end 'append' else if how == openToLock 'lock'
+			access = lockAccess
+			share = fileShareReadWrite
+			disposition = openAlways
+		end 'lock'
+		// A named pipe is opened overlapped, so that its reads and writes wait on the completion port (fileEntryOf).
+		let flags = fileFlagOverlapped if isPipePath(path, length: length) else fileAttributeNormal
+		let file = openWide(widePathOfBytes(path, length: length), access: access, share: share, disposition: disposition, flags: flags, win32Address: osErrorAddress)
+		if file == invalidHandle then return 0
+		return file
+	end 'openFileBytes'
+
+	// openLogFile is the HANDLE of a log sink's file (logsinks.maxon), the file that the bytes of a path name opened to append and
+	// made where it is not there, as Go's syscall.Open for O_APPEND opens it, read and write shared, which no child inherits; or it
+	// stores the Win32 error at osErrorAddress and gives 0. It is never opened overlapped, since its writes are plain calls.
+	function openLogFile(path Count, length Count, osErrorAddress Count) returns Count
+		let file = openWide(widePathOfBytes(path, length: length), access: appendAccess, share: fileShareReadWrite, disposition: openAlways, flags: fileAttributeNormal, win32Address: osErrorAddress)
+		if file == invalidHandle then return 0
+		return file
+	end 'openLogFile'
+
+	// logFileIdentity writes the identity of the file of a HANDLE, its volume's serial number and its file index
+	// (GetFileInformationByHandle), as two words at identity, and gives the Win32 error, read before exitBlocking, or 0.
+	function logFileIdentity(file Count, identity Count) returns Count
+		var win32 = 0 as Count
+		let info = allocUncounted(byHandleInformationBytes)
+		enterBlocking()
+		if dword(__Raw.callImport2("GetFileInformationByHandle", arg1: file, arg2: info)) == 0 then win32 = win32Error()
+		exitBlocking()
+		__Raw.storeWord(identity, offset: 0, value: __Raw.loadWord32(info, offset: byHandleVolumeSerialOffset))
+		__Raw.storeWord(identity, offset: wordBytes, value: (((__Raw.loadWord32(info, offset: byHandleFileIndexHighOffset) as Word64) shl 32) as Count) or __Raw.loadWord32(info, offset: byHandleFileIndexLowOffset))
+		freeUncounted(info)
+		return win32
+	end 'logFileIdentity'
+
+	// closeFileHandle closes the HANDLE of an owned file handle in the blocking bracket, since a close may wait on its file system
+	// (an SMB server's), and gives its Win32 error, read before exitBlocking, or 0.
+	// A child that CreateProcessW makes inherits only the handles its attribute list names, so a writer's close has no child to
+	// wait for, and writes is not read.
+	function closeFileHandle(file Count, writes bool) returns Count
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport1("CloseHandle", arg1: file)) == 0 then win32 = win32Error()
+		exitBlocking()
+		return win32
+	end 'closeFileHandle'
+
+	// fileEntryOf is the event entry of an open file's HANDLE that waits on the event queue: a named pipe's, which only its path
+	// tells, before the open, so that openFileBytes opened it overlapped, and which the completion port takes; any other file
+	// has none. A pipe the port refuses cannot be read or written without an OVERLAPPED, so its open is unwaited.
+	function fileEntryOf(file Count, path Count, length Count, unwaitedAddress Count) returns Count
+		if not isPipePath(path, length: length) then return noEntry
+		let entry = eventRegister(file)
+		if entry == noEntry then __Raw.storeWord(unwaitedAddress, offset: 0, value: 1)
+		return entry
+	end 'fileEntryOf'
+
+	// isPipePath is whether the bytes of a path name a named pipe, \\.\pipe\ and its name, either separator and any case of
+	// pipe, as Windows reads them.
+	function isPipePath(path Count, length Count) returns bool
+		if length <= pipePrefixBytes then return false
+		for i in 0 upto pipePrefixBytes 'prefix'
+			var byte = __Raw.loadByte(path, offset: i)
+			if byte == otherSeparator then byte = pathSeparator
+			if byte >= asciiUpperA and byte <= asciiUpperZ then byte = byte + asciiCaseOffset
+			if byte != stringByteAt(pipePrefix, index: i) then return false
+		end 'prefix'
+		return true
+	end 'isPipePath'
+
+	// readFileHandle is one read of up to length bytes of an open file's HANDLE that does not wait on the event queue, in the
+	// blocking bracket: its count, 0 at the end of the file, or 0 with the Win32 error at osErrorAddress, read before
+	// exitBlocking.
+	function readFileHandle(file Count, buffer Count, length Count, osErrorAddress Count) returns Count
+		var got = 0 as Count
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport5("ReadFile", arg1: file, arg2: buffer, arg3: dword(length), arg4: __Raw.addressOf(got), arg5: noOverlapped)) == 0 'failed'
+			win32 = dword(win32Error())
+		end 'failed'
+		exitBlocking()
+		if win32 == errorHandleEof or win32 == errorBrokenPipe then return 0
+		if win32 != 0 'refused'
+			__Raw.storeWord(osErrorAddress, offset: 0, value: win32)
+			return 0
+		end 'refused'
+		return dword(got)
+	end 'readFileHandle'
+
+	// writeFileHandle writes length bytes to an open file's HANDLE that does not wait on the event queue, all of them, in the
+	// blocking bracket, and gives the Win32 error that stopped it, or 0.
+	function writeFileHandle(file Count, buffer Count, length Count) returns Count
+		var win32 = 0 as Count
+		var done = 0 as Count
+		enterBlocking()
+		while done < length and win32 == 0 'write'
+			var written = 0 as Count
+			let ok = __Raw.callImport5("WriteFile", arg1: file, arg2: __Raw.wrappingAdd(buffer, right: done), arg3: dword(length - done), arg4: __Raw.addressOf(written), arg5: noOverlapped)
+			if dword(ok) == 0 'failed'
+				win32 = win32Error()
+			end 'failed' else 'more'
+				done = __Raw.wrappingAdd(done, right: dword(written))
+			end 'more'
+		end 'write'
+		exitBlocking()
+		return win32
+	end 'writeFileHandle'
+
+	// syncFileHandle is FlushFileBuffers of an open file's HANDLE, as Go's File.Sync makes it, in the blocking bracket since a
+	// file system may hold it: its Win32 error, read before exitBlocking, or 0. A handle that was not opened to write and a console
+	// are refused, and the system's error is the one given.
+	function syncFileHandle(file Count) returns Count
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport1("FlushFileBuffers", arg1: file)) == 0 then win32 = win32Error()
+		exitBlocking()
+		return win32
+	end 'syncFileHandle'
+
+	// sizeOfFileHandle stores the size of an open file's HANDLE, by GetFileSizeEx, at sizeAddress: its Win32 error, read before
+	// exitBlocking, or 0.
+	function sizeOfFileHandle(file Count, sizeAddress Count) returns Count
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: sizeAddress)) == 0 then win32 = win32Error()
+		exitBlocking()
+		return win32
+	end 'sizeOfFileHandle'
+
+	// positionOfFileHandle stores the position of an open file's HANDLE, by a SetFilePointerEx of 0 from FILE_CURRENT, at
+	// positionAddress: its Win32 error, read before exitBlocking, or 0.
+	function positionOfFileHandle(file Count, positionAddress Count) returns Count
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport4("SetFilePointerEx", arg1: file, arg2: 0, arg3: positionAddress, arg4: fileCurrent)) == 0 'failed'
+			win32 = win32Error()
+		end 'failed'
+		exitBlocking()
+		return win32
+	end 'positionOfFileHandle'
+
+	// The flags of LockFileEx: LOCKFILE_EXCLUSIVE_LOCK, a lock that keeps every other one out (a shared one has neither), and
+	// LOCKFILE_FAIL_IMMEDIATELY, a lock that another holds failing with ERROR_LOCK_VIOLATION rather than waiting.
+	let lockfileExclusiveLock = 2 as Count
+
+	let lockfileFailImmediately = 1 as Count
+
+	let errorLockViolation = 33 as Count
+
+	// lockEveryByte is the low and the high DWORD of the length of a lock of every byte of a file, from its offset 0, as Go's
+	// filelock locks a whole file: a range, since Windows has no lock of the file itself, and the same one at every lock and
+	// unlock, since UnlockFileEx gives up only a range that a lock took.
+	let lockEveryByte = 0xFFFFFFFF as Count
+
+	// lockFileHandle is LockFileEx of every byte of an open file's HANDLE, as Go's filelock takes the lock: exclusive or shared,
+	// waiting for a lock that another holds or failing at once, in the blocking bracket, since a wait may be long. Its OVERLAPPED,
+	// zeroed, holds the range's offset, 0; the handle is never one that completes on the port, so the call ends when the lock is
+	// taken or refused. It gives the Win32 error, read before exitBlocking, or 0.
+	function lockFileHandle(file Count, exclusive bool, wait bool) returns Count
+		var flags = 0 as Count
+		if exclusive then flags = flags or lockfileExclusiveLock
+		if not wait then flags = flags or lockfileFailImmediately
+		let overlapped = allocUncounted(overlappedBytes)
+		zeroRange(overlapped, from: 0, count: overlappedBytes as ZeroedBytes)
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport6("LockFileEx", arg1: file, arg2: flags, arg3: 0, arg4: lockEveryByte, arg5: lockEveryByte, arg6: overlapped)) == 0 then win32 = win32Error()
+		exitBlocking()
+		freeUncounted(overlapped)
+		return win32
+	end 'lockFileHandle'
+
+	// lockHeldByAnother is whether a lock's Win32 error says that another handle holds a lock that keeps it out.
+	function lockHeldByAnother(win32 Count) returns bool
+		return win32 == errorLockViolation
+	end 'lockHeldByAnother'
+
+	// unlockFileHandle is UnlockFileEx of the range lockFileHandle locks, as Go's filelock gives the lock up: its Win32 error or 0.
+	function unlockFileHandle(file Count) returns Count
+		let overlapped = allocUncounted(overlappedBytes)
+		zeroRange(overlapped, from: 0, count: overlappedBytes as ZeroedBytes)
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport5("UnlockFileEx", arg1: file, arg2: 0, arg3: lockEveryByte, arg4: lockEveryByte, arg5: overlapped)) == 0 then win32 = win32Error()
+		exitBlocking()
+		freeUncounted(overlapped)
+		return win32
+	end 'unlockFileHandle'
+
+	// openWide is openFile of a zero-terminated UTF-16 path, which it frees.
+	function openWide(widePath Count, access Count, share Count, disposition Count, flags Count, win32Address Count) returns Count
+		enterBlocking()
+		let file = __Raw.callImport7("CreateFileW", arg1: widePath, arg2: access, arg3: share, arg4: noSecurity, arg5: disposition, arg6: flags, arg7: noTemplate)
+		if file == invalidHandle then __Raw.storeWord(win32Address, offset: 0, value: win32Error())
+		exitBlocking()
+		free(widePath)
+		return file
+	end 'openWide'
+
+	// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the
+	// stream, which a closed handle, a broken pipe and a failure are as well, as maxon's runtime does not tell them apart.
+	function readStandardInput(room Count, count Count) returns Count
+		let input = __Raw.callImport1("GetStdHandle", arg1: stdInputHandle)
+		var got = 0 as Count
+		enterBlocking()
+		let ok = __Raw.callImport5("ReadFile", arg1: input, arg2: room, arg3: count, arg4: __Raw.addressOf(got), arg5: noOverlapped)
+		exitBlocking()
+		if dword(ok) == 0 then return 0
+		return dword(got)
+	end 'readStandardInput'
+
+	// fileTypeChar is GetFileType's answer for a character device: a console, which a redirect to a file or a pipe is not.
+	let fileTypeChar = 2
+
+	function stdoutIsCharacterDevice() returns bool
+		return dword(__Raw.callImport1("GetFileType", arg1: __Raw.callImport1("GetStdHandle", arg1: stdOutputHandle))) == fileTypeChar
+	end 'stdoutIsCharacterDevice'
+
+	// readFileRoom is the whole content of a file in a string room that the caller owns: it stores the length at lengthAddress and
+	// gives the room, or sets the error word and gives nothing to use.
+	function readFileRoom(path String, lengthAddress Count, errorAddress Count) returns Count
+		var win32 = 0 as Count
+		let file = openFile(path, access: genericRead, share: fileShareRead, disposition: openExisting, win32Address: __Raw.addressOf(win32))
+		if file == invalidHandle 'open'
+			endWithError(errorAddress, osError: win32, table: readFailures())
+			return 0
+		end 'open'
+		var size = 0 as Count
+		var sizeError = 0 as Count
+		enterBlocking()
+		let sized = dword(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: __Raw.addressOf(size))) != 0
+		if not sized then sizeError = win32Error()
+		exitBlocking()
+		if not sized 'sized'
+			closeHandle(file)
+			endWithError(errorAddress, osError: sizeError, table: readFailures())
+			return 0
+		end 'sized'
+		let room = readRoomToEnd(file, size: size, lengthAddress: lengthAddress, errorAddress: errorAddress)
+		closeHandle(file)
+		return room
+	end 'readFileRoom'
+
+	// writeFile replaces a file with bytes at an address, and gives the Win32 error that stopped it, or 0. Windows has no
+	// executable mode, so executable is not read, as maxon's is not.
+	function writeFile(path String, data Count, length Count, executable bool) returns Count
+		var win32 = 0 as Count
+		let file = openFile(path, access: genericWrite, share: noSharing, disposition: createAlways, win32Address: __Raw.addressOf(win32))
+		if file == invalidHandle then return win32
+		var done = 0 as Count
+		enterBlocking()
+		while done < length and win32 == 0 'write'
+			var written = 0 as Count
+			let ok = __Raw.callImport5("WriteFile", arg1: file, arg2: __Raw.wrappingAdd(data, right: done), arg3: length - done, arg4: __Raw.addressOf(written), arg5: noOverlapped)
+			if dword(ok) == 0 'failed'
+				win32 = win32Error()
+			end 'failed' else 'more'
+				done = __Raw.wrappingAdd(done, right: written)
+			end 'more'
+		end 'write'
+		exitBlocking()
+		closeHandle(file)
+		return win32
+	end 'writeFile'
+#endif
+
+// writeContent writes a file whole, as osWriteTextMode and osWriteBinaryMode do, and ends the entry.
+function writeContent(path String, data Count, length Count, executable bool, errorAddress Count)
+	let osError = writeFile(path, data: data, length: length, executable: executable)
+	endWithError(errorAddress, osError: osError, table: writeFailures())
+end 'writeContent'
+
+// osWriteTextMode replaces a file with a string. A file that it creates gets the executable mode when executable is set.
+function osWriteTextMode(path String, content String, executable bool, errorAddress Count)
+	writeContent(path, data: __Raw.stringBytes(content), length: __Raw.stringLength(content), executable: executable, errorAddress: errorAddress)
+end 'osWriteTextMode'
+
+// osWriteBinaryModeSpan replaces a file with the count bytes of a byte array from at, a span that lies in it, as
+// osWriteTextMode does.
+function osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable bool, errorAddress Count)
+	let data = __Raw.wrappingAdd(__Raw.loadWord(content, offset: osBytesDataOffset), right: at)
+	writeContent(path, data: data, length: count, executable: executable, errorAddress: errorAddress)
+end 'osWriteBinaryModeSpan'
+
+// readRoomToEnd is the content of an open file from where it stands to its end, in a string room that the caller owns, as
+// readFileRoom gives it. The size the system reports is only where the room starts: a file of /proc reports 0 and still
+// holds text, and a file may grow while it is read, so the reads go on, the room growing as it fills, until one reads
+// nothing. The room starts a byte past the size, so a file that holds what it reports ends with no growth.
+function readRoomToEnd(handle Count, size Count, lengthAddress Count, errorAddress Count) returns Count
+	var room = allocUnzeroed(try size + 1 otherwise panic("file size overflows"))
+	var capacity = boxCapacity(room)
+	var done = 0 as Count
+	var osError = 0 as Count
+	var reading = true
+	while reading 'read'
+		if done == capacity 'full'
+			let grown = grownCapacity(capacity, required: try capacity + 1 otherwise panic("file size overflows"))
+			let moved = grownBox(room, held: capacity, kept: done, bytes: grown)
+			if moved != room then free(room)
+			room = moved
+			capacity = boxCapacity(room)
+		end 'full'
+		let chunk = readFileHandle(handle, buffer: __Raw.wrappingAdd(room, right: done), length: __Raw.wrappingSub(capacity, right: done), osErrorAddress: __Raw.addressOf(osError))
+		if chunk == 0 'end'
+			reading = false
+		end 'end' else 'more'
+			done = __Raw.wrappingAdd(done, right: chunk)
+		end 'more'
+	end 'read'
+	if osError != 0 'failed'
+		free(room)
+		endWithError(errorAddress, osError: osError, table: readFailures())
+		return 0
+	end 'failed'
+	succeed(errorAddress)
+	__Raw.storeWord(lengthAddress, offset: 0, value: done)
+	return room
+end 'readRoomToEnd'
+
+// osReadText is the whole content of a file as a String: the bytes of readFileRoom, which each system has its own.
+function osReadText(path String, errorAddress Count) returns String
+	var length = 0 as Count
+	let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
+	if __Raw.loadWord(errorAddress, offset: 0) != 0 then return noString()
+	return stringOfRoom(room, length: length)
+end 'osReadText'
+
+// osReadBinary is the whole content of a file as a new byte array, read as osReadText reads it: the bytes of the string room
+// are copied to the array and the room is freed.
+function osReadBinary(path String, errorAddress Count) returns Count
+	var length = 0 as Count
+	let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
+	if __Raw.loadWord(errorAddress, offset: 0) != 0 then return 0
+	let bytes = bytesNew()
+	if length > 0 'some'
+		copyBytes(room, target: collectionExtend(bytes, count: length, elementBytes: byteBytes), count: length)
+	end 'some'
+	__Raw.freeStringRoom(room)
+	return bytes
+end 'osReadBinary'
+
+#if os(Windows)
+	// osRename moves a file or a directory, and replaces what is at the destination.
+	function osRename(source String, destination String, errorAddress Count)
+		let wideSource = widePathOf(source)
+		let wideDestination = widePathOf(destination)
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport3("MoveFileExW", arg1: wideSource, arg2: wideDestination, arg3: moveFileReplaceExisting)) == 0 'failed'
+			win32 = win32Error()
+		end 'failed'
+		exitBlocking()
+		free(wideSource)
+		free(wideDestination)
+		endWithError(errorAddress, osError: win32, table: renameFailures())
+	end 'osRename'
+
+	// osRenameNew moves a file or a directory to a destination that must not be there, the check and the move one step:
+	// MoveFileExW without MOVEFILE_REPLACE_EXISTING, which fails ERROR_ALREADY_EXISTS where it is there, written through, as
+	// maxon's runtime asks.
+	function osRenameNew(source String, destination String, errorAddress Count)
+		let wideSource = widePathOf(source)
+		let wideDestination = widePathOf(destination)
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport3("MoveFileExW", arg1: wideSource, arg2: wideDestination, arg3: moveFileWriteThrough)) == 0 'failed'
+			win32 = win32Error()
+		end 'failed'
+		exitBlocking()
+		free(wideSource)
+		free(wideDestination)
+		endWithError(errorAddress, osError: win32, table: renameFailures())
+	end 'osRenameNew'
+
+	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array of its UTF-8:
+	// the file opened for naming alone (no access asked, a directory opened as a file is) and its handle asked for its final
+	// path, every link and junction followed, by GetFinalPathNameByHandleW, which spells it \\?\ and a drive letter or
+	// \\?\UNC\ and a share (FilePath.dosSpellingOf drops the prefix). It sets the error word with a __ManagedDirectoryError's case
+	// and gives 0 where the open is refused or the path does not fit.
+	function directoryResolve(path Count, errorAddress Count) returns Count
+		let wide = widePathOfBytes(__Raw.loadWord(path, offset: osBytesDataOffset), length: __Raw.loadWord(path, offset: osBytesLengthOffset))
+		var win32 = 0 as Count
+		let handle = openWide(wide, access: noAccess, share: fileShareAll, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		if handle == invalidHandle 'refused'
+			endWithError(errorAddress, osError: win32, table: resolveFailures())
+			return 0
+		end 'refused'
+		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
+		enterBlocking()
+		let units = dword(__Raw.callImport4("GetFinalPathNameByHandleW", arg1: handle, arg2: buffer, arg3: longPathUnits, arg4: finalPathNormalized))
+		exitBlocking()
+		closeHandle(handle)
+		if units == 0 or units >= longPathUnits 'unnamed'
+			freeUncounted(buffer)
+			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
+			return 0
+		end 'unnamed'
+		let room = alloc(units * maxUtf8BytesPerUnit)
+		let length = utf8FromUtf16(buffer, units: units, dst: room)
+		freeUncounted(buffer)
+		let bytes = bytesNew()
+		appendBytesOf(bytes, address: room, length: length)
+		free(room)
+		succeed(errorAddress)
+		return bytes
+	end 'directoryResolve'
+
+	// osDelete deletes a file, which a directory is not: DeleteFileW refuses it.
+	function osDelete(path String, errorAddress Count)
+		let widePath = widePathOf(path)
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport1("DeleteFileW", arg1: widePath)) == 0 then win32 = win32Error()
+		exitBlocking()
+		free(widePath)
+		endWithError(errorAddress, osError: win32, table: deleteFailures())
+	end 'osDelete'
+
+	// osDeleteDirectory removes an empty directory: RemoveDirectoryW refuses one that holds an entry, and a file or a link.
+	function osDeleteDirectory(path String, errorAddress Count)
+		let widePath = widePathOf(path)
+		var win32 = 0 as Count
+		enterBlocking()
+		if dword(__Raw.callImport1("RemoveDirectoryW", arg1: widePath)) == 0 then win32 = win32Error()
+		exitBlocking()
+		free(widePath)
+		endWithError(errorAddress, osError: win32, table: directoryDeleteFailures())
+	end 'osDeleteDirectory'
+
+	// secondsFrom1601To1970 is how many seconds a FILETIME's 1601 is before the Unix epoch.
+	let secondsFrom1601To1970 = 11644473600
+
+	// largestFileTime is the latest FILETIME that Windows takes, a signed 64-bit count of ticks, and largestFileTimeSeconds the
+	// whole seconds of it.
+	let largestFileTime = 0x7FFFFFFFFFFFFFFF
+
+	let largestFileTimeSeconds = 922337203685
+
+	// fileTimeUnixSeconds is the whole Unix seconds of the FILETIME at an offset of a record, a signed word: negative before 1970.
+	function fileTimeUnixSeconds(record Count, offset Count) returns Count
+		let ticks = __Raw.loadWord(record, offset: offset)
+		return __Raw.wrappingSub(ticks / fileTimeTicksPerSecond, right: secondsFrom1601To1970)
+	end 'fileTimeUnixSeconds'
+
+	// fileTimeNanos is the nanoseconds past the whole second of the FILETIME at an offset of a record: a FILETIME counts 100 ns
+	// ticks, so they are a multiple of 100.
+	function fileTimeNanos(record Count, offset Count) returns Count
+		let ticks = __Raw.loadWord(record, offset: offset)
+		return (ticks mod fileTimeTicksPerSecond) * nanosPerFileTimeStep
+	end 'fileTimeNanos'
+
+	// osFileStat gives the time a file was last written as the Unix seconds it returns, and stores its nanoseconds, the size, the times
+	// it was made and last read (each as its seconds and the nanoseconds past them) and a word of its attributes (infoDirectoryFlag,
+	// infoReadOnlyFlag) at the addresses given. A time before 1970 is a negative count of seconds, as Go keeps it. FindFirstFileW
+	// reads the directory's record of the file, as maxon does, so a file that another process holds open is no failure.
+	function osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) returns Count
+		let widePath = widePathOf(path)
+		let findData = alloc(findDataBytes)
+		var win32 = 0 as Count
+		let search = findFirst(widePath, findData: findData, win32Address: __Raw.addressOf(win32))
+		if search == invalidHandle 'missing'
+			free(widePath)
+			free(findData)
+			endWithError(errorAddress, osError: win32, table: infoFailures())
+			return 0
+		end 'missing'
+		_ = __Raw.callImport1("FindClose", arg1: search)
+		free(widePath)
+		let high = dword(__Raw.loadWord(findData, offset: findDataSizeHighOffset))
+		let low = dword(__Raw.loadWord(findData, offset: findDataSizeLowOffset))
+		let highPart = try high shl dwordBits otherwise panic("a file's size is past a word")
+		__Raw.storeWord(size, offset: 0, value: highPart or low)
+		__Raw.storeWord(created, offset: 0, value: fileTimeUnixSeconds(findData, offset: findDataCreatedOffset))
+		__Raw.storeWord(createdNanos, offset: 0, value: fileTimeNanos(findData, offset: findDataCreatedOffset))
+		__Raw.storeWord(accessed, offset: 0, value: fileTimeUnixSeconds(findData, offset: findDataAccessedOffset))
+		__Raw.storeWord(accessedNanos, offset: 0, value: fileTimeNanos(findData, offset: findDataAccessedOffset))
+		let raw = dword(__Raw.loadWord(findData, offset: findDataAttributesOffset))
+		var flags = 0 as Count
+		if (raw and fileAttributeDirectory) != 0 then flags = flags or infoDirectoryFlag
+		if (raw and fileAttributeReadOnly) != 0 then flags = flags or infoReadOnlyFlag
+		__Raw.storeWord(attributes, offset: 0, value: flags)
+		__Raw.storeWord(modifiedNanos, offset: 0, value: fileTimeNanos(findData, offset: findDataModifiedOffset))
+		let modified = fileTimeUnixSeconds(findData, offset: findDataModifiedOffset)
+		free(findData)
+		succeed(errorAddress)
+		return modified
+	end 'osFileStat'
+
+	// fileWriteAttributes is FILE_WRITE_ATTRIBUTES, the right to set a file's times, which is all that Go's os.Chtimes opens a file
+	// for.
+	let fileWriteAttributes = 0x100
+
+	// fileTimePairBytes is the room of the two FILETIMEs that osSetTimes gives SetFileTime.
+	let fileTimePairBytes = 16
+
+	// noCreationTime is the null pointer that SetFileTime takes for the time the file was made, which is left as it is.
+	let noCreationTime = 0
+
+	// storeFileTime stores at an address the FILETIME of a time, the Unix seconds of a signed word and the nanoseconds past them
+	// cut to the 100 ns that a FILETIME keeps, and is whether it could: a time before 1601 or past largestFileTime cannot.
+	function storeFileTime(seconds Count, nanos Count, at Count) returns bool
+		// A second before 1601 wraps to a word past every FILETIME's seconds.
+		let sinceEpoch1601 = __Raw.wrappingAdd(seconds, right: secondsFrom1601To1970)
+		if sinceEpoch1601 > largestFileTimeSeconds then return false
+		let wholeTicks = sinceEpoch1601 * fileTimeTicksPerSecond
+		let fileTime = wholeTicks + nanos / nanosPerFileTimeStep
+		if fileTime > largestFileTime then return false
+		__Raw.storeWord(at, offset: 0, value: fileTime)
+		return true
+	end 'storeFileTime'
+
+	// osSetTimes sets the times a file was last read and written, as Go's os.Chtimes does: the file a link names opened for
+	// FILE_WRITE_ATTRIBUTES, a directory too, and SetFileTime on its handle, which keeps 100 ns. A time past a FILETIME fails.
+	function osSetTimes(path String, accessed Count, accessedNanos Count, modified Count, modifiedNanos Count, errorAddress Count)
+		let times = allocUncounted(fileTimePairBytes)
+		if not storeFileTime(accessed, nanos: accessedNanos, at: times) or not storeFileTime(modified, nanos: modifiedNanos, at: __Raw.wrappingAdd(times, right: wordBytes)) 'range'
+			freeUncounted(times)
+			failWith(errorAddress, errorCase: infoFailed)
+			return
+		end 'range'
+		var win32 = 0 as Count
+		let handle = openWide(widePathOf(path), access: fileWriteAttributes, share: fileShareAll, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		if handle == invalidHandle 'refused'
+			freeUncounted(times)
+			endWithError(errorAddress, osError: win32, table: infoFailures())
+			return
+		end 'refused'
+		enterBlocking()
+		if dword(__Raw.callImport4("SetFileTime", arg1: handle, arg2: noCreationTime, arg3: times, arg4: __Raw.wrappingAdd(times, right: wordBytes))) == 0 then win32 = win32Error()
+		exitBlocking()
+		freeUncounted(times)
+		closeHandle(handle)
+		endWithError(errorAddress, osError: win32, table: infoFailures())
+	end 'osSetTimes'
+
+	// osFileMode is the word of a file's kind (see modeKindShift), its permission bits not reported, which Windows has none
+	// of: the file a link names opened as directoryResolve opens it and asked its type and attributes, or, where followLinks
+	// is false, the directory's record of the link itself (linkModeOf).
+	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
+		if not followLinks then return linkModeOf(path, errorAddress: errorAddress)
+		var win32 = 0 as Count
+		let handle = openWide(widePathOf(path), access: noAccess, share: fileShareAll, disposition: openExisting, flags: fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		if handle == invalidHandle 'refused'
+			endWithError(errorAddress, osError: win32, table: infoFailures())
+			return 0
+		end 'refused'
+		let info = allocUncounted(byHandleInformationBytes)
+		enterBlocking()
+		let fileType = dword(__Raw.callImport1("GetFileType", arg1: handle))
+		let read = dword(__Raw.callImport2("GetFileInformationByHandle", arg1: handle, arg2: info))
+		if read == 0 then win32 = win32Error()
+		exitBlocking()
+		closeHandle(handle)
+		let attributes = dword(__Raw.loadWord(info, offset: 0))
+		freeUncounted(info)
+		var kind = modeKindRegular as ModeKind
+		if fileType == fileTypeChar 'character'
+			kind = modeKindCharacterDevice
+		end 'character' else if fileType == fileTypePipe 'pipe'
+			kind = modeKindNamedPipe
+		end 'pipe' else if read == 0 'unread'
+			endWithError(errorAddress, osError: win32, table: infoFailures())
+			return 0
+		end 'unread' else if (attributes and fileAttributeDirectory) != 0 'directory'
+			kind = modeKindDirectory
+		end 'directory'
+		succeed(errorAddress)
+		return ((kind as Count) shl modeKindShift) or modeNoPermissionsFlag
+	end 'osFileMode'
+
+	// linkModeOf is osFileMode of the directory's record of a path (FindFirstFileW, which follows no link), as Go's os.Lstat
+	// reads its attributes and reparse tag.
+	function linkModeOf(path String, errorAddress Count) returns Count
+		let widePath = widePathOf(path)
+		let findData = alloc(findDataBytes)
+		var win32 = 0 as Count
+		let search = findFirst(widePath, findData: findData, win32Address: __Raw.addressOf(win32))
+		free(widePath)
+		if search == invalidHandle 'missing'
+			free(findData)
+			endWithError(errorAddress, osError: win32, table: infoFailures())
+			return 0
+		end 'missing'
+		_ = __Raw.callImport1("FindClose", arg1: search)
+		let attributes = dword(__Raw.loadWord(findData, offset: findDataAttributesOffset))
+		let tag = dword(__Raw.loadWord(findData, offset: findDataReserved0Offset))
+		free(findData)
+		succeed(errorAddress)
+		return ((recordKind(attributes, tag: tag) as Count) shl modeKindShift) or modeNoPermissionsFlag
+	end 'linkModeOf'
+
+	// recordKind is the kind of a file of the attributes and the reparse tag of its directory record.
+	function recordKind(attributes Count, tag Count) returns ModeKind
+		if (attributes and fileAttributeReparsePoint) != 0 and tag != ioReparseTagDedup 'reparse'
+			if tag == ioReparseTagSymlink then return modeKindSymbolicLink
+			if tag == ioReparseTagAfUnix then return modeKindSocket
+			return modeKindIrregular
+		end 'reparse'
+		if (attributes and fileAttributeDirectory) != 0 then return modeKindDirectory
+		return modeKindRegular
+	end 'recordKind'
+
+	// osReadLink is the text a symbolic link or a mount point holds, its substitute name, as Go's os.Readlink reads it: a
+	// relative link's as it is, and an absolute one's without the object manager's prefix (linkText). A path that is no
+	// reparse point, or one of another tag, is notALink.
+	function osReadLink(path String, errorAddress Count) returns String
+		var win32 = 0 as Count
+		let handle = openWide(widePathOf(path), access: noAccess, share: fileShareAll, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
+		if handle == invalidHandle 'refused'
+			endWithError(errorAddress, osError: win32, table: linkFailures())
+			return noString()
+		end 'refused'
+		let buffer = allocUncounted(maximumReparseDataBytes)
+		var returned = 0 as Count
+		enterBlocking()
+		let done = dword(__Raw.callImport8("DeviceIoControl", arg1: handle, arg2: fsctlGetReparsePoint, arg3: 0, arg4: 0, arg5: buffer, arg6: maximumReparseDataBytes, arg7: __Raw.addressOf(returned), arg8: 0))
+		if done == 0 then win32 = win32Error()
+		exitBlocking()
+		closeHandle(handle)
+		if done == 0 'unread'
+			freeUncounted(buffer)
+			if win32 == win32NotAReparsePoint 'notALink'
+				failWith(errorAddress, errorCase: linkNotALink)
+				return noString()
+			end 'notALink'
+			endWithError(errorAddress, osError: win32, table: linkFailures())
+			return noString()
+		end 'unread'
+		let tag = dword(__Raw.loadWord(buffer, offset: 0))
+		var names = 0 as Count
+		var relative = false
+		if tag == ioReparseTagSymlink 'symlink'
+			names = __Raw.wrappingAdd(buffer, right: reparseSymlinkPathOffset)
+			relative = (dword(__Raw.loadWord(buffer, offset: reparseSymlinkFlagsOffset)) and symlinkFlagRelative) != 0
+		end 'symlink' else if tag == ioReparseTagMountPoint 'mountPoint'
+			names = __Raw.wrappingAdd(buffer, right: reparseMountPointPathOffset)
+		end 'mountPoint' else 'other'
+			freeUncounted(buffer)
+			failWith(errorAddress, errorCase: linkNotALink)
+			return noString()
+		end 'other'
+		let start = __Raw.wrappingAdd(names, right: __Raw.loadWord16(buffer, offset: reparseSubstituteOffsetOffset))
+		let units = __Raw.loadWord16(buffer, offset: reparseSubstituteLengthOffset) / wideUnitBytes
+		let text = linkText(start, units: units, relative: relative)
+		freeUncounted(buffer)
+		succeed(errorAddress)
+		return text
+	end 'osReadLink'
+
+	// linkText is the UTF-8 of a link's substitute name of units UTF-16 units at start, as osReadLink gives it: an absolute
+	// one starts with the object manager's prefix, which is dropped before a drive (`C:\x`), and which with a share's `UNC`
+	// becomes the two backslashes of a UNC path (`\\server\share`).
+	function linkText(start Count, units Count, relative bool) returns String
+		var skip = 0 as Count
+		var share = false
+		if not relative and units >= objectManagerPrefixUnits and unitAt(start, index: 0) == pathSeparator and unitAt(start, index: 1) == questionMarkByte and unitAt(start, index: 2) == questionMarkByte and unitAt(start, index: 3) == pathSeparator 'objectManager'
+			if units > objectManagerPrefixUnits + 1 and unitAt(start, index: objectManagerPrefixUnits + 1) == driveColonByte 'drive'
+				skip = objectManagerPrefixUnits
+			end 'drive' else if units >= uncPrefixUnits and unitAt(start, index: 4) == upperUUnit and unitAt(start, index: 5) == upperNUnit and unitAt(start, index: 6) == upperCUnit and unitAt(start, index: 7) == pathSeparator 'unc'
+				// The backslash that ends `UNC\` is the second of the two, after the one written first.
+				skip = uncPrefixUnits - 1
+				share = true
+			end 'unc'
+		end 'objectManager'
+		let kept = __Raw.wrappingSub(units, right: skip)
+		if kept >= textUnitLimit then panic("link text too long to convert")
+		let room = __Raw.stringRoom(__Raw.wrappingAdd(kept * maxUtf8BytesPerUnit, right: 1))
+		var at = 0 as Count
+		if share then at = storeNextByte(room, offset: at, value: pathSeparator)
+		at = __Raw.wrappingAdd(at, right: utf8FromUtf16(__Raw.wrappingAdd(start, right: skip * wideUnitBytes), units: kept, dst: __Raw.wrappingAdd(room, right: at)))
+		return stringOfRoom(room, length: at)
+	end 'linkText'
+
+	// findFirst is the search handle of the first file a zero-terminated UTF-16 pattern names, its record at findData, or
+	// invalidHandle with the Win32 error stored at win32Address.
+	function findFirst(widePattern Count, findData Count, win32Address Count) returns Count
+		enterBlocking()
+		let search = __Raw.callImport2("FindFirstFileW", arg1: widePattern, arg2: findData)
+		if search == invalidHandle then __Raw.storeWord(win32Address, offset: 0, value: win32Error())
+		exitBlocking()
+		return search
+	end 'findFirst'
+
+	// attributesAt is the attributes of what a zero-terminated UTF-16 path names, or invalidFileAttributes.
+	function attributesAt(widePath Count) returns Count
+		enterBlocking()
+		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: widePath))
+		exitBlocking()
+		return attributes
+	end 'attributesAt'
+
+	// directoryAt is whether a zero-terminated UTF-16 path names a directory.
+	function directoryAt(widePath Count) returns bool
+		let attributes = attributesAt(widePath)
+		return attributes != invalidFileAttributes and (attributes and fileAttributeDirectory) != 0
+	end 'directoryAt'
+
+	function osIsDirectory(path String) returns bool
+		let widePath = widePathOf(path)
+		let there = directoryAt(widePath)
+		free(widePath)
+		return there
+	end 'osIsDirectory'
+
+	// osExists is whether a file or a directory is at a path: it has attributes.
+	function osExists(path String) returns bool
+		let widePath = widePathOf(path)
+		let attributes = attributesAt(widePath)
+		free(widePath)
+		return attributes != invalidFileAttributes
+	end 'osExists'
+
+	// osEntryExists is osExists: a directory delete does not ask it on Windows.
+	function osEntryExists(path String) returns bool
+		return osExists(path)
+	end 'osEntryExists'
+
+	// createDirectoryAt makes the directory that a zero-terminated UTF-16 path names, if it is not there.
+	function createDirectoryAt(widePath Count)
+		enterBlocking()
+		_ = __Raw.callImport2("CreateDirectoryW", arg1: widePath, arg2: noSecurity)
+		exitBlocking()
+	end 'createDirectoryAt'
+
+	// osCreateDirectory makes a directory and the parents it is missing, each prefix that ends before a separator first,
+	// and gives whether the directory is there after it. A directory that is there already fails to be made, which is no
+	// matter.
+	function osCreateDirectory(path String) returns bool
+		let widePath = widePathOf(path)
+		let units = wideLength(widePath)
+		for i in 1 upto units 'prefixes'
+			let unit = unitAt(widePath, index: i)
+			if unit == pathSeparator or unit == otherSeparator 'separator'
+				storeUnit(widePath, index: i, value: 0)
+				createDirectoryAt(widePath)
+				storeUnit(widePath, index: i, value: unit)
+			end 'separator'
+		end 'prefixes'
+		createDirectoryAt(widePath)
+		let there = directoryAt(widePath)
+		free(widePath)
+		return there
+	end 'osCreateDirectory'
+
+	// isDotEntry is whether the name of a directory entry is `.` or `..`, which a listing leaves out.
+	function isDotEntry(name Count, units Count) returns bool
+		if units == 1 then return unitAt(name, index: 0) == dotByte
+		return units == 2 and unitAt(name, index: 0) == dotByte and unitAt(name, index: 1) == dotByte
+	end 'isDotEntry'
+
+	// pushEntryPath puts a new string of the path joined to the name of an entry at the end of an array of strings: a
+	// separator goes between them unless the path is empty or ends with one.
+	function pushEntryPath(entries Count, path String, name Count, units Count)
+		let pathLength = __Raw.stringLength(path)
+		let pathBytes = __Raw.stringBytes(path)
+		let separate = pathLength != 0 and __Raw.loadByte(pathBytes, offset: __Raw.wrappingSub(pathLength, right: 1)) != pathSeparator
+		if units >= textUnitLimit then panic("entry name too long to list")
+		let bytes = __Raw.stringRoom(__Raw.wrappingAdd(__Raw.wrappingAdd(pathLength, right: 1), right: units * maxUtf8BytesPerUnit))
+		if pathLength != 0 then copyBytes(pathBytes, target: bytes, count: pathLength)
+		var at = pathLength
+		if separate then at = storeNextByte(bytes, offset: at, value: pathSeparator)
+		at = __Raw.wrappingAdd(at, right: utf8FromUtf16(name, units: units, dst: __Raw.wrappingAdd(bytes, right: at)))
+		stringArrayPush(entries, room: bytes, textLength: at)
+	end 'pushEntryPath'
+
+	// osList is the path joined to the name of each entry of a directory, `.` and `..` left out, in the order Windows gives.
+	function osList(path String, errorAddress Count) returns Count
+		let pattern = concat(path, right: listPatternSuffix)
+		let widePattern = widePathOf(pattern)
+		let findData = allocUncounted(findDataBytes)
+		var win32 = 0 as Count
+		let search = findFirst(widePattern, findData: findData, win32Address: __Raw.addressOf(win32))
+		if search == invalidHandle 'open'
+			free(widePattern)
+			freeUncounted(findData)
+			endWithError(errorAddress, osError: win32, table: listFailures())
+			return noBox
+		end 'open'
+		free(widePattern)
+		let entries = stringArrayNew()
+		let name = __Raw.wrappingAdd(findData, right: findDataNameOffset)
+		var more = true
+		while more 'entries'
+			let units = wideLength(name)
+			if not isDotEntry(name, units: units) then pushEntryPath(entries, path: path, name: name, units: units)
+			enterBlocking()
+			more = dword(__Raw.callImport2("FindNextFileW", arg1: search, arg2: findData)) != 0
+			exitBlocking()
+		end 'entries'
+		_ = __Raw.callImport1("FindClose", arg1: search)
+		freeUncounted(findData)
+		succeed(errorAddress)
+		return entries
+	end 'osList'
+#endif

@@ -1,0 +1,414 @@
+// maxon's helpers/tls/TlsRecordLayer.maxon, written here: maxon's tlsOpenProtected takes the protection of either version as a
+// `mutates` parameter of the interface TlsRecordOpener, which maxon monomorphizes for each argument, where minimaxon's
+// `mutates` parameter of an interface type takes only an interface value (README, "Where it differs from Maxon"), so here it
+// is generic over the protection, bounded by the interface. installStagedCipher moves the staged cipher out of its field
+// with `exchange` before it installs it, where maxon's installs the one it matched and empties the field after. accept moves
+// an opened record's plaintext out (TlsOpenedRecord.takePlaintext) and hands it on to the event that carries it, where maxon's
+// shares it. The rest is the conversion's, and the names and the behaviour are maxon's.
+
+let tlsHandshakeHeaderBytes = 4
+
+let tlsHandshakeLengthOffset = 1
+
+let tlsHandshakeLengthBytes = 3
+
+let tlsAlertBodyBytes = 2
+
+let tlsChangeCipherSpecBody = 1
+
+let tlsChangeCipherSpecBytes = 1
+
+let tlsAlertLevelOffset = 0
+
+let tlsAlertDescriptionOffset = 1
+
+let tlsFirstBodyByte = 0
+
+let tlsHandshakeTypeOffset = 0
+
+let tlsMaxHandshakeBytes = 65536
+
+let tlsMaxCertificateMessageBytes = 262144
+
+let tlsMaxUselessRecords = 16
+
+export enum TlsAlertLevel
+	warning = 1
+	fatal = 2
+end 'TlsAlertLevel'
+
+export enum TlsInboundVersion
+	undecided
+	tls13
+	tls12
+end 'TlsInboundVersion'
+
+export interface TlsRecordCipher requires service
+	function seal(mutates self, contentType TlsContentType, plaintext ArrayView with Byte) returns ByteArray throws TlsRecordError
+	function open(mutates self, record ByteArray) returns TlsOpenedRecord throws TlsRecordError
+	// openIn is open of the record that lies in buffer from from to until, which a protected record is opened in place of.
+	function openIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) returns TlsOpenedRecord throws TlsRecordError
+end 'TlsRecordCipher'
+
+type TlsPlaintextCipher implements TlsRecordCipher
+	var nextVersion as TlsRecordVersion
+
+	export static function create(firstVersion TlsRecordVersion) returns TlsPlaintextCipher
+		return Self{nextVersion: firstVersion}
+	end 'create'
+
+	function seal(mutates self, contentType TlsContentType, plaintext ArrayView with Byte) returns ByteArray throws TlsRecordError
+		if plaintext.count() > tlsMaxPlaintextBytes then throw TlsRecordError.recordOverflow
+		var record = tlsRecordHeader(contentType, version: nextVersion, bodyBytes: plaintext.count())
+		record.append(plaintext.toArray())
+		nextVersion = tlsRecordVersion
+		return record
+	end 'seal'
+
+	function open(mutates self, record ByteArray) returns TlsOpenedRecord throws TlsRecordError
+		return try tlsOpenPlaintext(record)
+	end 'open'
+
+	function openIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) returns TlsOpenedRecord throws TlsRecordError
+		return try tlsOpenPlaintext(tlsRecordPart(buffer, start: from, endIndex: until))
+	end 'openIn'
+end 'TlsPlaintextCipher'
+
+export type TlsTls13Cipher implements TlsRecordCipher
+	var protection as Tls13RecordProtection
+
+	export static function create(suite Tls13CipherSuite, keys Tls13TrafficKeys) returns TlsTls13Cipher throws TlsHandshakeError
+		let protection = try Tls13RecordProtection.create(suite, key: keys.key, iv: keys.iv) otherwise (failure) 'refused'
+			throw tlsRecordFailure(failure)
+		end 'refused'
+		return Self{protection: protection}
+	end 'create'
+
+	function seal(mutates self, contentType TlsContentType, plaintext ArrayView with Byte) returns ByteArray throws TlsRecordError
+		return try protection.seal(contentType, plaintext: plaintext)
+	end 'seal'
+
+	function open(mutates self, record ByteArray) returns TlsOpenedRecord throws TlsRecordError
+		return try tlsOpenProtected(protection, record: record)
+	end 'open'
+
+	function openIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) returns TlsOpenedRecord throws TlsRecordError
+		return try tlsOpenProtectedIn(protection, buffer: buffer, from: from, until: until)
+	end 'openIn'
+end 'TlsTls13Cipher'
+
+export type TlsTls12Cipher implements TlsRecordCipher
+	var protection as Tls12RecordProtection
+
+	export static function create(suite Tls12CipherSuite, key ByteArray, iv ByteArray) returns TlsTls12Cipher throws TlsHandshakeError
+		let protection = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise (failure) 'refused'
+			throw tlsRecordFailure(failure)
+		end 'refused'
+		return Self{protection: protection}
+	end 'create'
+
+	function seal(mutates self, contentType TlsContentType, plaintext ArrayView with Byte) returns ByteArray throws TlsRecordError
+		return try protection.seal(contentType, plaintext: plaintext)
+	end 'seal'
+
+	function open(mutates self, record ByteArray) returns TlsOpenedRecord throws TlsRecordError
+		return try tlsOpenProtected(protection, record: record)
+	end 'open'
+
+	function openIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) returns TlsOpenedRecord throws TlsRecordError
+		return try tlsOpenProtectedIn(protection, buffer: buffer, from: from, until: until)
+	end 'openIn'
+end 'TlsTls12Cipher'
+
+function tlsOpenProtected(mutates opener Opener, record ByteArray) uses Opener returns TlsOpenedRecord throws TlsRecordError where Opener implements TlsRecordOpener
+	if tlsIsChangeCipherSpec(record) then return try tlsOpenPlaintext(record)
+	return try opener.open(record)
+end 'tlsOpenProtected'
+
+// tlsOpenProtectedIn is tlsOpenProtected of the record that lies in buffer from from to until: a change_cipher_spec is cut
+// out and read as plaintext, and a protected record opened where it lies.
+function tlsOpenProtectedIn(mutates opener Opener, mutates buffer ByteArray, from ElementIndex, until ElementIndex) uses Opener returns TlsOpenedRecord throws TlsRecordError where Opener implements TlsRecordOpener
+	// The header is read where it lies, a view whose borrow ends with the test, before the opener changes the buffer.
+	if (try until - from otherwise panic("out of range")) >= tlsRecordHeaderBytes and tlsIsChangeCipherSpec(try buffer.slice(from, endIndex: from + tlsRecordHeaderBytes) otherwise panic("tlsOpenProtectedIn: the header lies in the buffer")) then return try tlsOpenPlaintext(tlsRecordPart(buffer, start: from, endIndex: until))
+	return try opener.openIn(buffer, from: from, until: until)
+end 'tlsOpenProtectedIn'
+
+function tlsIsChangeCipherSpec(record ArrayView with Byte) returns bool
+	if record.count() <= tlsRecordTypeOffset then return false
+	let contentType = try TlsContentType.fromRawValue(tlsRecordByte(record, offset: tlsRecordTypeOffset)) otherwise return false
+	return contentType == TlsContentType.changeCipherSpec
+end 'tlsIsChangeCipherSpec'
+
+function tlsOpenPlaintext(record ByteArray) returns TlsOpenedRecord throws TlsRecordError
+	try tlsRequireFraming(record)
+	if (try record.count() - tlsRecordHeaderBytes otherwise panic("out of range")) > tlsMaxPlaintextBytes 'overflow'
+		throw TlsRecordError.recordOverflow
+	end 'overflow'
+	let contentType = try TlsContentType.fromRawValue(tlsRecordByte(record, offset: tlsRecordTypeOffset)) otherwise throw TlsRecordError.unexpectedMessage
+	return TlsOpenedRecord.create(contentType, plaintext: tlsRecordPart(record, start: tlsRecordHeaderBytes, endIndex: record.count()))
+end 'tlsOpenPlaintext'
+
+export type TlsRecordWriter
+	export var cipher as TlsRecordCipher
+	var records as ByteArrays
+	var changeCipherSpecWritten as bool
+
+	export static function create(firstVersion TlsRecordVersion) returns TlsRecordWriter
+		return Self{cipher: TlsPlaintextCipher.create(firstVersion), records: ByteArrays.create(0), changeCipherSpecWritten: false}
+	end 'create'
+
+	export function install(mutates self, consumes next TlsRecordCipher)
+		cipher = next
+	end 'install'
+
+	export function writeHandshake(mutates self, messages ByteArray) throws TlsHandshakeError
+		try writeFragments(TlsContentType.handshake, data: messages)
+	end 'writeHandshake'
+
+	export function writeApplicationData(mutates self, data ByteArray) throws TlsHandshakeError
+		try writeFragments(TlsContentType.applicationData, data: data)
+	end 'writeApplicationData'
+
+	export function writeAlert(mutates self, level TlsAlertLevel, alert tlserror.TlsAlert) throws TlsHandshakeError
+		var body = ByteArray.create(0)
+		body.push(try level.rawValue as Byte otherwise panic("out of range"))
+		body.push(try alert.rawValue as Byte otherwise panic("out of range"))
+		try writeFragments(TlsContentType.alert, data: body)
+	end 'writeAlert'
+
+	export function writeChangeCipherSpecOnce(mutates self)
+		if changeCipherSpecWritten then return
+		var record = tlsRecordHeader(TlsContentType.changeCipherSpec, version: tlsRecordVersion, bodyBytes: tlsChangeCipherSpecBytes)
+		record.push(tlsChangeCipherSpecBody as Byte)
+		records.push(record)
+		changeCipherSpecWritten = true
+	end 'writeChangeCipherSpecOnce'
+
+	export function takeRecords(mutates self) returns ByteArrays
+		return exchange(records, value: ByteArrays.create(0))
+	end 'takeRecords'
+
+	function writeFragments(mutates self, contentType TlsContentType, data ByteArray) throws TlsHandshakeError
+		var start = 0 as ElementIndex
+		while true 'eachFragment'
+			var stop = try start + tlsMaxPlaintextBytes otherwise panic("out of range")
+			if stop > data.count() then stop = data.count()
+			// Each fragment is sealed from where it lies in the data, a view: no copy of it is cut out first.
+			let sealed = try cipher.seal(contentType, plaintext: try data.slice(start, endIndex: stop) otherwise panic("writeFragments: a fragment lies in the data")) otherwise (failure) 'refused'
+				throw tlsRecordFailure(failure)
+			end 'refused'
+			records.push(sealed)
+			start = stop
+			if start == data.count() then return
+		end 'eachFragment'
+	end 'writeFragments'
+end 'TlsRecordWriter'
+
+type TlsRecordReader
+	export var cipher as TlsRecordCipher
+
+	export static function create() returns TlsRecordReader
+		return Self{cipher: TlsPlaintextCipher.create(tlsRecordVersion)}
+	end 'create'
+
+	export function install(mutates self, consumes next TlsRecordCipher)
+		cipher = next
+	end 'install'
+
+	export function read(mutates self, record ByteArray) returns TlsOpenedRecord throws TlsHandshakeError
+		return try cipher.open(record) otherwise (failure) 'refused'
+			throw tlsRecordFailure(failure)
+		end 'refused'
+	end 'read'
+
+	export function readIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) returns TlsOpenedRecord throws TlsHandshakeError
+		return try cipher.openIn(buffer, from: from, until: until) otherwise (failure) 'refused'
+			throw tlsRecordFailure(failure)
+		end 'refused'
+	end 'readIn'
+end 'TlsRecordReader'
+
+union TlsInboundEvent
+	handshakeData
+	applicationData(data ByteArray)
+	closeNotify
+	ignored
+end 'TlsInboundEvent'
+
+union TlsHandshakeSlot
+	complete(message ByteArray)
+	incomplete
+end 'TlsHandshakeSlot'
+
+union TlsStagedCipher
+	none
+	staged(cipher TlsTls12Cipher)
+end 'TlsStagedCipher'
+
+public union TlsReceivedAlert
+	none
+	described(code Byte)
+end 'TlsReceivedAlert'
+
+public type TlsRecordInput
+	var reader as TlsRecordReader
+	var buffer as ByteArray
+	var consumed as Count
+	var uselessRecords as Count
+	var stagedCipher as TlsStagedCipher
+	export var version as TlsInboundVersion
+	export var established as bool
+	export var changeCipherSpecAllowed as bool
+	public var receivedAlert as TlsReceivedAlert
+
+	export static function create() returns TlsRecordInput
+		return Self{reader: TlsRecordReader.create(), buffer: ByteArray.create(0), consumed: 0, uselessRecords: 0, stagedCipher: TlsStagedCipher.none, version: TlsInboundVersion.undecided, established: false, changeCipherSpecAllowed: false, receivedAlert: TlsReceivedAlert.none}
+	end 'create'
+
+	export function install(mutates self, consumes next TlsRecordCipher)
+		reader.install(next)
+	end 'install'
+
+	export function expectChangeCipherSpec(mutates self, consumes next TlsTls12Cipher) throws TlsHandshakeError
+		try requireKeyBoundary()
+		stagedCipher = TlsStagedCipher.staged(next)
+		changeCipherSpecAllowed = true
+	end 'expectChangeCipherSpec'
+
+	function awaitsStagedCipher() returns bool
+		return match stagedCipher 'staged'
+			staged gives true
+			none gives false
+		end 'staged'
+	end 'awaitsStagedCipher'
+
+	export function accept(mutates self, record ByteArray) returns TlsInboundEvent throws TlsHandshakeError
+		let opened = try reader.read(record)
+		return try acceptOpened(opened)
+	end 'accept'
+
+	// acceptIn is accept of the record that lies in bytes from from to until, which a protected record is opened in place of.
+	export function acceptIn(mutates self, mutates bytes ByteArray, from ElementIndex, until ElementIndex) returns TlsInboundEvent throws TlsHandshakeError
+		let opened = try reader.readIn(bytes, from: from, until: until)
+		return try acceptOpened(opened)
+	end 'acceptIn'
+
+	function acceptOpened(mutates self, consumes opened TlsOpenedRecord) returns TlsInboundEvent throws TlsHandshakeError
+		let contentType = opened.contentType
+		let body = opened.takePlaintext()
+		return match contentType 'contentType'
+			changeCipherSpec gives try acceptChangeCipherSpec(body)
+			alert gives try acceptAlert(body)
+			handshake gives try acceptHandshake(body)
+			applicationData gives try acceptApplicationData(body)
+		end 'contentType'
+	end 'acceptOpened'
+
+	function pendingBytes() returns Count
+		return try buffer.count() - consumed otherwise panic("out of range")
+	end 'pendingBytes'
+
+	function isHandshakeType(messageType Byte, expected TlsHandshakeType) returns bool
+		let kind = try TlsHandshakeType.fromRawValue(messageType) otherwise return false
+		return kind == expected
+	end 'isHandshakeType'
+
+	function maxMessageBytes(messageType Byte) returns Count
+		if isHandshakeType(messageType, expected: TlsHandshakeType.certificate) 'certificate'
+			return tlsMaxCertificateMessageBytes
+		end 'certificate'
+		return tlsMaxHandshakeBytes
+	end 'maxMessageBytes'
+
+	export function nextMessage(mutates self) returns TlsHandshakeSlot throws TlsHandshakeError
+		if pendingBytes() < tlsHandshakeHeaderBytes then return TlsHandshakeSlot.incomplete
+		let messageType = tlsRecordByte(buffer, offset: consumed + tlsHandshakeTypeOffset)
+		let length = _helpers.readOrderedWord(buffer, off: try consumed + tlsHandshakeLengthOffset otherwise panic("out of range"), width: tlsHandshakeLengthBytes, limit: buffer.count(), order: _helpers.ByteOrder.bigEndian) as Count
+		// Refused from the header alone: waiting for the body would let an unauthenticated peer make the
+		// connection buffer up to 16 MiB. The canra tls-handshake vectors pin the alert, internal_error.
+		if length > maxMessageBytes(messageType) then throw TlsHandshakeError.internalError
+		let total = try tlsHandshakeHeaderBytes + length otherwise panic("out of range")
+		if pendingBytes() < total then return TlsHandshakeSlot.incomplete
+		let message = tlsRecordPart(buffer, start: consumed, endIndex: try consumed + total otherwise panic("out of range"))
+		consumed = try consumed + total otherwise panic("out of range")
+		if consumed == buffer.count() 'drained'
+			buffer.clear()
+			consumed = 0
+		end 'drained'
+		if not isHandshakeType(messageType, expected: TlsHandshakeType.helloRequest) then uselessRecords = 0
+		return TlsHandshakeSlot.complete(message)
+	end 'nextMessage'
+
+	export function noteUseless(mutates self) throws TlsHandshakeError
+		uselessRecords = try uselessRecords + 1 otherwise panic("out of range")
+		if uselessRecords > tlsMaxUselessRecords then throw TlsHandshakeError.unexpectedMessage
+	end 'noteUseless'
+
+	function ignoredRecord(mutates self) returns TlsInboundEvent throws TlsHandshakeError
+		try noteUseless()
+		return TlsInboundEvent.ignored
+	end 'ignoredRecord'
+
+	export function requireKeyBoundary() throws TlsHandshakeError
+		if pendingBytes() != 0 then throw TlsHandshakeError.unexpectedMessage
+	end 'requireKeyBoundary'
+
+	function acceptChangeCipherSpec(mutates self, body ByteArray) returns TlsInboundEvent throws TlsHandshakeError
+		if not changeCipherSpecAllowed or body.count() != tlsChangeCipherSpecBytes or tlsRecordByte(body, offset: tlsFirstBodyByte) != tlsChangeCipherSpecBody or pendingBytes() != 0 'misplaced'
+			throw TlsHandshakeError.unexpectedMessage
+		end 'misplaced'
+		match version 'version'
+			tls13 then return try ignoredRecord()
+			tls12 then return try installStagedCipher()
+			undecided then throw TlsHandshakeError.unexpectedMessage
+		end 'version'
+	end 'acceptChangeCipherSpec'
+
+	function installStagedCipher(mutates self) returns TlsInboundEvent throws TlsHandshakeError
+		match consumes exchange(stagedCipher, value: TlsStagedCipher.none) 'staged'
+			staged(cipher) then reader.install(cipher)
+			none then throw TlsHandshakeError.unexpectedMessage
+		end 'staged'
+		changeCipherSpecAllowed = false
+		return TlsInboundEvent.ignored
+	end 'installStagedCipher'
+
+	function acceptAlert(mutates self, body ByteArray) returns TlsInboundEvent throws TlsHandshakeError
+		if pendingBytes() != 0 then throw TlsHandshakeError.unexpectedMessage
+		if body.count() != tlsAlertBodyBytes then throw TlsHandshakeError.decodeError
+		let level = tlsRecordByte(body, offset: tlsAlertLevelOffset)
+		let description = tlsRecordByte(body, offset: tlsAlertDescriptionOffset)
+		receivedAlert = TlsReceivedAlert.described(description)
+		let alert = try tlserror.TlsAlert.fromRawValue(description) otherwise return try acceptOtherAlert(level)
+		if alert == tlserror.TlsAlert.closeNotify 'closing'
+			if not established then throw TlsHandshakeError.alertReceived
+			return TlsInboundEvent.closeNotify
+		end 'closing'
+		if version == TlsInboundVersion.tls13 and alert == tlserror.TlsAlert.userCanceled 'canceled'
+			return try ignoredRecord()
+		end 'canceled'
+		return try acceptOtherAlert(level)
+	end 'acceptAlert'
+
+	function acceptOtherAlert(mutates self, level Byte) returns TlsInboundEvent throws TlsHandshakeError
+		let parsed = try TlsAlertLevel.fromRawValue(level) otherwise throw TlsHandshakeError.alertReceived
+		if version == TlsInboundVersion.tls12 and parsed == TlsAlertLevel.warning then return try ignoredRecord()
+		throw TlsHandshakeError.alertReceived
+	end 'acceptOtherAlert'
+
+	function acceptHandshake(mutates self, body ByteArray) returns TlsInboundEvent throws TlsHandshakeError
+		if body.count() == 0 or awaitsStagedCipher() then throw TlsHandshakeError.unexpectedMessage
+		if consumed > 0 'compact'
+			buffer = tlsRecordPart(buffer, start: consumed, endIndex: buffer.count())
+			consumed = 0
+		end 'compact'
+		buffer.append(body.clone())
+		return TlsInboundEvent.handshakeData
+	end 'acceptHandshake'
+
+	function acceptApplicationData(mutates self, consumes body ByteArray) returns TlsInboundEvent throws TlsHandshakeError
+		if not established or pendingBytes() != 0 then throw TlsHandshakeError.unexpectedMessage
+		uselessRecords = 0
+		return TlsInboundEvent.applicationData(body)
+	end 'acceptApplicationData'
+end 'TlsRecordInput'

@@ -1,0 +1,1154 @@
+// The interpreter's OS entries do what the native ones do, through the OS functions of this compiler's own runtime. An entry
+// that can fail has the address of its error word last: the case plus 1 of the error, or 0 for none.
+
+// errorWord sets the error word of an entry that can fail.
+function errorWord(mutates vm Vm, f ir.IrFunction, x ir.Instr, word ir.Word) throws Halt
+	let last = try ir.callRuntimeArgsCount(x) - 1 otherwise panic("interp: an entry that can fail has no arguments")
+	let cell = try target(vm, addr: argAt(f, x: x, i: last), what: "an OS entry's error")
+	try changed(vm, c: cell, o: 0)
+	try vm.h.cellN.set(cell, value: word) otherwise panic("Heap.cellN: an index past the end")
+	try vm.h.cellR.set(cell, value: 0) otherwise panic("Heap.cellR: an index past the end")
+end 'errorWord'
+
+// caseWord is the error word of a failure that is a case of the operation's error.
+function caseWord(errorCase Count) returns ir.Word
+	return try (errorCase + 1) as ir.Word otherwise panic("interp: an error case past a word")
+end 'caseWord'
+
+// pathOf is the path that a string names: the paths the program gives are the ones FilePath.from made already. One that holds a
+// NUL (a joined path may, where `from` refuses it on Windows) names no file or directory, so it is the empty name, as the runtime
+// reads it, and never the one that its bytes before the NUL name.
+function pathOf(text String) returns FilePath
+	var name = text.clone()
+	if text.contains("\0") then name = ""
+	return try FilePath.from(name) otherwise panic("interp: the program gave an OS entry a path that is no path")
+end 'pathOf'
+
+// programPath is the file that the path a program names is: as the process that an executable of the program is reads it, relative
+// to the working directory of the run (workingDirectory) when it has one, and as it reads itself when it has none.
+function programPath(vm Vm, text String) returns FilePath
+	if vm.workingDirectory == "" or text == "" or text.contains("\0") then return pathOf(text)
+	return pathOf(anchored(vm.workingDirectory, text: text))
+end 'programPath'
+
+let colonByte = 58 as Byte
+
+let slashByte = 47 as Byte
+
+let backslashByte = 92 as Byte
+
+function isSeparatorByte(b Byte, windows bool) returns bool
+	return b == slashByte or (windows and b == backslashByte)
+end 'isSeparatorByte'
+
+// hasDrive is whether a path starts with a drive's letter and a colon, which only Windows reads so.
+function hasDrive(text String, windows bool) returns bool
+	if not windows or text.byteLength() < 2 or text.byteAt(1) != colonByte then return false
+	let letter = text.byteAt(0)
+	return (letter >= 65 and letter <= 90) or (letter >= 97 and letter <= 122)
+end 'hasDrive'
+
+// sameLetter is whether two drive letters are one, whatever their case.
+function sameLetter(a Byte, b Byte) returns bool
+	return a == b or (a >= 65 and a <= 90 and (a as Count) + 32 == (b as Count)) or (b >= 65 and b <= 90 and (b as Count) + 32 == (a as Count))
+end 'sameLetter'
+
+// anchored is the text of a path as the process whose working directory is directory reads it, which names a file: a relative path
+// follows directory, a path that names a drive alone (`C:name`) follows it when its drive is the same and is left to the
+// system's own working directory on that drive when not, and one that names a root alone (`\name`) is on directory's drive.
+// Anything else names its file already.
+function anchored(directory String, text String) returns String
+	let windows = ast.hostSeparator() == "\\"
+	let separator = ast.hostSeparator()
+	let first = text.byteAt(0)
+	if hasDrive(text, windows: windows) 'drive'
+		if text.byteLength() > 2 and isSeparatorByte(text.byteAt(2), windows: windows) then return text.clone()
+		if hasDrive(directory, windows: windows) and sameLetter(directory.byteAt(0), b: first) 'sameDrive'
+			return "{directory}{separator}{text.sliceBytes(2, endPos: text.byteLength())}"
+		end 'sameDrive'
+		return text.clone()
+	end 'drive'
+	if isSeparatorByte(first, windows: windows) 'rooted'
+		let secondIsSeparator = text.byteLength() > 1 and isSeparatorByte(text.byteAt(1), windows: windows)
+		if windows and hasDrive(directory, windows: windows) and not secondIsSeparator 'onItsDrive'
+			return "{directory.sliceBytes(0, endPos: 2)}{text}"
+		end 'onItsDrive'
+		return text.clone()
+	end 'rooted'
+	return "{directory}{separator}{text}"
+end 'anchored'
+
+// childDirectory is where a child that runs in directory starts: the directory anchored as a path is, or the run's own working
+// directory when it names none, which is empty for a run that has none.
+function childDirectory(vm Vm, directory String) returns String
+	if directory == "" then return vm.workingDirectory.clone()
+	return programPath(vm, text: directory).toString()
+end 'childDirectory'
+
+// stringArray is a new array of the strings.
+function stringArray(mutates vm Vm, texts ast.StringList) returns Count
+	let arr = newArray(vm)
+	for i in 0 upto texts.count() 'each'
+		let s = newString(vm, text: texts.get(i).clone())
+		let cell = vm.h.newCell(arr)
+		try vm.h.cellR.set(cell, value: try s as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("Heap.cellR: an index past the end")
+		try vm.h.oOwner.set(s, value: cell) otherwise panic("Heap.oOwner: an index past the end")
+		vm.h.elementAt(vm.h.oDataAt(arr)).push(cell)
+	end 'each'
+	return arr
+end 'stringArray'
+
+function entryOsArgs(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let args = CommandLine.args()
+	var texts = ast.StringList.create(0)
+	for i in 0 upto args.count() 'each'
+		texts.push(args.get(i).clone())
+	end 'each'
+	let made = stringArray(vm, texts: texts)
+	giveRef(vm, x: x, o: made)
+end 'entryOsArgs'
+
+function entryOsEnvironmentVariable(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an environment variable's name")
+	let name = vm.h.textAt(at).clone()
+	var word = 0 as ir.Word
+	var value = ""
+	try 'read'
+		value = Process.environmentVariable(name)
+	end 'read' otherwise (e) 'failed'
+		match e 'kind'
+			pathUnavailable then word = caseWord(ast.errorPathUnavailable)
+			variableUnset then word = caseWord(ast.errorVariableUnset)
+			environmentUnreadable then word = caseWord(ast.errorEnvironmentUnreadable)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'found'
+		let made = newString(vm, text: value)
+		giveRef(vm, x: x, o: made)
+	end 'found'
+end 'entryOsEnvironmentVariable'
+
+function entryOsExecutablePath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	var word = 0 as ir.Word
+	var value = ""
+	try 'read'
+		value = Process.executablePath().toString()
+	end 'read' otherwise (e) 'failed'
+		match e 'kind'
+			pathUnavailable then word = caseWord(ast.errorPathUnavailable)
+			variableUnset then word = caseWord(ast.errorVariableUnset)
+			environmentUnreadable then word = caseWord(ast.errorEnvironmentUnreadable)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'found'
+		let made = newString(vm, text: value)
+		giveRef(vm, x: x, o: made)
+	end 'found'
+end 'entryOsExecutablePath'
+
+// entryOsTemporaryPath is the directory of temporary files, which the host's Directory.systemTemporaryPath names.
+function entryOsTemporaryPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	var word = 0 as ir.Word
+	var value = ""
+	try 'read'
+		value = Directory.systemTemporaryPath().toString()
+	end 'read' otherwise (e) 'failed'
+		match e 'kind'
+			pathUnavailable then word = caseWord(ast.errorPathUnavailable)
+			variableUnset then word = caseWord(ast.errorVariableUnset)
+			environmentUnreadable then word = caseWord(ast.errorEnvironmentUnreadable)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'found'
+		let made = newString(vm, text: value)
+		giveRef(vm, x: x, o: made)
+	end 'found'
+end 'entryOsTemporaryPath'
+
+// entryOsExecutablePathBytes is the path the compiler's own runtime gives, as bytes, and no bytes where it gives none.
+function entryOsExecutablePathBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let path = try Process.executablePath() otherwise 'unavailable'
+		let made = newBytes(vm, buf: ByteArray.create(0))
+		giveRef(vm, x: x, o: made)
+		return
+	end 'unavailable'
+	let made = newBytes(vm, buf: path.toString().toByteArray())
+	giveRef(vm, x: x, o: made)
+end 'entryOsExecutablePathBytes'
+
+// The liveness of a process, the name of its pid space, the end of its descendants and the machine's name halt: the compiler's
+// seed has none of them to ask its own process, and a program the interpreter runs would end the interpreter's descendants, so a
+// program that asks says `// native-only`.
+function entryOsProcessIsAlive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "Process.isAlive is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessIsAlive'
+
+function entryOsProcessNamespace(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "Process.namespace is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessNamespace'
+
+function entryOsHostname(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "Process.hostname is not run by the interpreter: mark the program native-only")
+end 'entryOsHostname'
+
+function entryOsProcessList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "Process.list is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessList'
+
+function entryOsProcessOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.open is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessOpen'
+
+function entryOsProcessDetails(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.details is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessDetails'
+
+function entryOsProcessClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.close is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessClose'
+
+function entryOsProcessWait(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.waitExit is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessWait'
+
+function entryOsProcessExitStatus(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.waitExit is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessExitStatus'
+
+function entryOsProcessNotify(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.notifyExit is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessNotify'
+
+function entryOsProcessNotifyCancel(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.notifyExit is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessNotifyCancel'
+
+function entryOsProcessSignalOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.signal is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessSignalOpen'
+
+function entryOsProcessEndTree(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.killTree is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessEndTree'
+
+function entryOsInterruptWatch(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "a watch of interrupts is not run by the interpreter: mark the program native-only")
+end 'entryOsInterruptWatch'
+
+function entryOsInterruptNext(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "a watch of interrupts is not run by the interpreter: mark the program native-only")
+end 'entryOsInterruptNext'
+
+function entryOsInterruptTake(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "a watch of interrupts is not run by the interpreter: mark the program native-only")
+end 'entryOsInterruptTake'
+
+function entryOsInterruptRearm(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "a watch of interrupts is not run by the interpreter: mark the program native-only")
+end 'entryOsInterruptRearm'
+
+function entryOsInterruptCancel(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "a watch of interrupts is not run by the interpreter: mark the program native-only")
+end 'entryOsInterruptCancel'
+
+function entryOsProcessConsoleBreak(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "ProcessHandle.signal is not run by the interpreter: mark the program native-only")
+end 'entryOsProcessConsoleBreak'
+
+function entryOsEndDescendants(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "Process.endDescendants is not run by the interpreter: mark the program native-only")
+end 'entryOsEndDescendants'
+
+function entryOsCurrentPath(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let working = vm.workingDirectory.clone() if vm.workingDirectory != "" else Directory.currentPath().toString()
+	let made = newString(vm, text: working)
+	giveRef(vm, x: x, o: made)
+end 'entryOsCurrentPath'
+
+function entryOsProcessId(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: try Process.id() as ir.Word otherwise panic("interp: the process id is past a word"))
+end 'entryOsProcessId'
+
+// The interpreter runs one thread at a time, so its scheduler has one worker.
+let interpretedWorkers = 1 as ir.Word
+
+function entryOsProcessorCount(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: interpretedWorkers)
+end 'entryOsProcessorCount'
+
+// entryOsMachineCpuCount is the interpreter's one processor: it is the machine its scheduler runs on, which the default
+// processor count is all of, as a native run's is.
+function entryOsMachineCpuCount(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: interpretedWorkers)
+end 'entryOsMachineCpuCount'
+
+// clockStepNanos is how far one reading moves the interpreter's clock.
+let clockStepNanos = 1000 as ir.Word
+
+function entryOsClockNanos(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let now = stepClock(vm)
+	giveNum(vm, x: x, n: now)
+end 'entryOsClockNanos'
+
+// stepClock is a reading of the interpreter's clock.
+function stepClock(mutates vm Vm) returns ir.Word
+	vm.clockNanos = try vm.clockNanos + clockStepNanos otherwise panic("interp: the clock is past a word")
+	return vm.clockNanos
+end 'stepClock'
+
+let nanosPerMillisecond = 1000000 as ir.Word
+
+let nanosPerSecond = 1000000000 as ir.Word
+
+// interpretedEpochSeconds is the second, since 1970, that the interpreter's calendar starts at, so that a run reads the same
+// time every time.
+let interpretedEpochSeconds = 1700000000 as ir.Word
+
+function entryOsClockMillis(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let since = stepClock(vm)
+	giveNum(vm, x: x, n: since / nanosPerMillisecond)
+end 'entryOsClockMillis'
+
+function entryOsTickMillis(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let since = stepClock(vm)
+	giveNum(vm, x: x, n: since / nanosPerMillisecond)
+end 'entryOsTickMillis'
+
+function entryOsThreadCpuTicks(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let ticks = stepClock(vm)
+	giveNum(vm, x: x, n: ticks)
+end 'entryOsThreadCpuTicks'
+
+function entryOsUnixNanos(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let since = stepClock(vm)
+	giveNum(vm, x: x, n: try interpretedEpochSeconds * nanosPerSecond + since otherwise panic("interp: the calendar is past a word"))
+end 'entryOsUnixNanos'
+
+// entryOsHttpDateInto is the Date field of a server's answer, which only a program that serves HTTP asks for, over sockets
+// the interpreter does not have.
+function entryOsHttpDateInto(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "__Builtins.httpDateInto is not run by the interpreter, which serves no HTTP: mark the program native-only")
+end 'entryOsHttpDateInto'
+
+function entryOsUnixSeconds(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let since = stepClock(vm)
+	giveNum(vm, x: x, n: interpretedEpochSeconds + since / nanosPerSecond)
+end 'entryOsUnixSeconds'
+
+function entryOsSetExitCode(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	vm.setExit = true
+	vm.setExitValue = int32Of(argNum(vm, f: f, x: x, i: 0))
+end 'entryOsSetExitCode'
+
+// entryOsExitAtOnce ends the program with the code, as the executable's rt.os.exitAtOnce ends the process.
+function entryOsExitAtOnce(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw exitWith(vm, code: argNum(vm, f: f, x: x, i: 0))
+end 'entryOsExitAtOnce'
+
+function entryOsPathFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let text = vm.h.textAt(at).clone()
+	var word = 0 as ir.Word
+	var value = ""
+	try 'convert'
+		value = FilePath.from(text).toString()
+	end 'convert' otherwise (e) 'failed'
+		match e 'kind'
+			invalidCharacter then word = caseWord(ast.errorPathInvalidCharacter)
+			notFileURL then word = caseWord(ast.errorPathNotFileURL)
+			malformedURL then word = caseWord(ast.errorPathMalformedURL)
+			noParent then word = caseWord(ast.errorPathNoParent)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'converted'
+		let made = newString(vm, text: value)
+		giveRef(vm, x: x, o: made)
+	end 'converted'
+end 'entryOsPathFrom'
+
+function entryOsReadText(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try entryOsRead(vm, f: f, x: x, binary: false)
+end 'entryOsReadText'
+
+function entryOsReadBinary(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try entryOsRead(vm, f: f, x: x, binary: true)
+end 'entryOsReadBinary'
+
+// entryOsRead reads the file at the path the call names whole and gives it as a String, or as its bytes where binary: a String is
+// its bytes, which no read checks.
+function entryOsRead(mutates vm Vm, f ir.IrFunction, x ir.Instr, binary bool) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	var word = 0 as ir.Word
+	var value = ""
+	try 'read'
+		value = File.readText(path)
+	end 'read' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then word = caseWord(ast.errorReadNotFound)
+			accessDenied then word = caseWord(ast.errorReadAccessDenied)
+			busy then word = caseWord(ast.errorReadBusy)
+			failed then word = caseWord(ast.errorReadFailed)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'read'
+		let made = newBytes(vm, buf: value.toByteArray()) if binary else newString(vm, text: value)
+		giveRef(vm, x: x, o: made)
+	end 'read'
+end 'entryOsRead'
+
+// writeBytes writes a file with the mode and gives the error word of its failure, or 0.
+function writeBytes(path FilePath, content ByteArray, mode FilePermission) returns ir.Word
+	try 'write'
+		File.writeBinary(path, content: content, mode: mode)
+	end 'write' otherwise (e) 'failed'
+		match e 'kind'
+			failed then return caseWord(ast.errorWriteFailed)
+			notFound then return caseWord(ast.errorWriteNotFound)
+			accessDenied then return caseWord(ast.errorWriteAccessDenied)
+			alreadyExists then return caseWord(ast.errorWriteAlreadyExists)
+			busy then return caseWord(ast.errorWriteBusy)
+			partialFileLeft then return caseWord(ast.errorWritePartialFileLeft)
+		end 'kind'
+	end 'failed'
+	return 0
+end 'writeBytes'
+
+// writeMode is the mode a write asks for with the executable flag that it passes at argument i.
+function writeMode(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns FilePermission
+	if argNum(vm, f: f, x: x, i: i) != 0 then return FilePermission.executable
+	return FilePermission.normal
+end 'writeMode'
+
+// writeTextEntry is the write of a string, which gives the file the mode.
+function writeTextEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr, mode FilePermission) throws Halt
+	let pathAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(pathAt).clone())
+	let contentAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a file's content")
+	let content = vm.h.textAt(contentAt).toByteArray()
+	let word = writeBytes(path, content: content, mode: mode)
+	try errorWord(vm, f: f, x: x, word: word)
+end 'writeTextEntry'
+
+// bytesOf is a copy of the bytes of the byte array that the argument at index of an entry's call gives.
+function bytesOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, what String) returns ByteArray throws Halt
+	let bytes = try collection(vm, o: argRef(vm, f: f, x: x, i: index), kind: kindBytes, what: what)
+	return vm.h.bufferAt(vm.h.oDataAt(bytes)).clone()
+end 'bytesOf'
+
+function entryOsWriteTextMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try writeTextEntry(vm, f: f, x: x, mode: writeMode(vm, f: f, x: x, i: 2))
+end 'entryOsWriteTextMode'
+
+// entryOsWriteBinaryModeSpan writes a file of a span of the content, its array, start and count, in the mode its last argument names.
+function entryOsWriteBinaryModeSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let pathAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(pathAt).clone())
+	let content = try spanBytes(vm, f: f, x: x, index: 1, what: "a file's content")
+	let word = writeBytes(path, content: content, mode: writeMode(vm, f: f, x: x, i: 4))
+	try errorWord(vm, f: f, x: x, word: word)
+end 'entryOsWriteBinaryModeSpan'
+
+function entryOsRename(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let fromAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let source = programPath(vm, text: vm.h.textAt(fromAt).clone())
+	let toAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a path")
+	let dest = programPath(vm, text: vm.h.textAt(toAt).clone())
+	var word = 0 as ir.Word
+	try 'rename'
+		File.rename(source, to: dest)
+	end 'rename' otherwise (e) 'failed'
+		match e 'kind'
+			failed then word = caseWord(ast.errorRenameFailed)
+			notFound then word = caseWord(ast.errorRenameNotFound)
+			accessDenied then word = caseWord(ast.errorRenameAccessDenied)
+			busy then word = caseWord(ast.errorRenameBusy)
+			alreadyExists then word = caseWord(ast.errorRenameAlreadyExists)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+end 'entryOsRename'
+
+// entryOsRenameNew moves a file onto a destination that is not there, in the interpreter's own file layer, as one step, as
+// createEmpty makes a file: the interpreter runs one function of the program at a time, so nothing of the program runs between
+// the check that nothing is at the destination and the rename. (A process outside the program that makes the destination between
+// the two is not excluded, as it is by the compiled entry.)
+function entryOsRenameNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let fromAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let source = programPath(vm, text: try vm.h.texts.get(fromAt) otherwise panic("interp: a text that textIndex gave"))
+	let toAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 1), what: "a path")
+	let dest = programPath(vm, text: try vm.h.texts.get(toAt) otherwise panic("interp: a text that textIndex gave"))
+	var word = 0 as ir.Word
+	if File.exists(dest) 'taken'
+		word = caseWord(ast.errorRenameAlreadyExists)
+	end 'taken' else 'free'
+		try 'rename'
+			File.rename(source, to: dest)
+		end 'rename' otherwise (e) 'failed'
+			match e 'kind'
+				failed then word = caseWord(ast.errorRenameFailed)
+				notFound then word = caseWord(ast.errorRenameNotFound)
+				accessDenied then word = caseWord(ast.errorRenameAccessDenied)
+				busy then word = caseWord(ast.errorRenameBusy)
+				alreadyExists then word = caseWord(ast.errorRenameAlreadyExists)
+			end 'kind'
+		end 'failed'
+	end 'free'
+	try errorWord(vm, f: f, x: x, word: word)
+end 'entryOsRenameNew'
+
+function entryOsDelete(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	var word = 0 as ir.Word
+	try 'delete'
+		File.delete(path)
+	end 'delete' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then word = caseWord(ast.errorDeleteNotFound)
+			accessDenied then word = caseWord(ast.errorDeleteAccessDenied)
+			busy then word = caseWord(ast.errorDeleteBusy)
+			failed then word = caseWord(ast.errorDeleteFailed)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+end 'entryOsDelete'
+
+// The places of rt.os.fileStat's arguments that it stores what it found at, and the bits of its attributes word.
+let infoSizeArg = 1
+
+let infoCreatedArg = 2
+
+let infoCreatedNanosArg = 3
+
+let infoAccessedArg = 4
+
+let infoAccessedNanosArg = 5
+
+let infoModifiedNanosArg = 6
+
+let infoAttributesArg = 7
+
+let infoDirectoryFlag = 1 as ir.Word
+
+let infoReadOnlyFlag = 2 as ir.Word
+
+let infoNotReportedFlag = 4 as ir.Word
+
+// storeNumber stores n at the address that the argument at index of an entry's call gives.
+function storeNumber(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, n ir.Word) throws Halt
+	let cell = try target(vm, addr: argAt(f, x: x, i: index), what: "a word an OS entry stores")
+	try changed(vm, c: cell, o: 0)
+	try vm.h.cellN.set(cell, value: n) otherwise panic("Heap.cellN: an index past the end")
+	try vm.h.cellR.set(cell, value: 0) otherwise panic("Heap.cellR: an index past the end")
+end 'storeNumber'
+
+// wordOf is a size or a mode as the word an entry gives it in.
+function wordOf(n Count) returns ir.Word
+	return try n as ir.Word otherwise panic("interp: a file's size or mode past a word")
+end 'wordOf'
+
+// entryOsFileStat gives the times of a file as the seconds and the nanoseconds past them, which the host's File.info reads.
+function entryOsFileStat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	var word = 0 as ir.Word
+	var size = 0 as ir.Word
+	var modified = 0 as ir.Word
+	var modifiedNanos = 0 as ir.Word
+	var created = 0 as ir.Word
+	var createdNanos = 0 as ir.Word
+	var accessed = 0 as ir.Word
+	var accessedNanos = 0 as ir.Word
+	var flags = 0 as ir.Word
+	try 'info'
+		let info = File.info(path)
+		size = wordOf(info.size as Count)
+		modified = info.modifiedTime.seconds as ir.Word
+		modifiedNanos = info.modifiedTime.nanos as ir.Word
+		var madeAt = Timestamp.fromUnixSeconds(0)
+		match info.createdTime 'created'
+			time(stamp) then madeAt = stamp.clone()
+			notReported then flags = flags or infoNotReportedFlag
+		end 'created'
+		created = madeAt.seconds as ir.Word
+		createdNanos = madeAt.nanos as ir.Word
+		accessed = info.accessedTime.seconds as ir.Word
+		accessedNanos = info.accessedTime.nanos as ir.Word
+		if info.isDirectory then flags = flags or infoDirectoryFlag
+		if info.isReadOnly then flags = flags or infoReadOnlyFlag
+	end 'info' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then word = caseWord(ast.errorInfoNotFound)
+			accessDenied then word = caseWord(ast.errorInfoAccessDenied)
+			busy then word = caseWord(ast.errorInfoBusy)
+			failed then word = caseWord(ast.errorInfoFailed)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'found'
+		try storeNumber(vm, f: f, x: x, index: infoSizeArg, n: size)
+		try storeNumber(vm, f: f, x: x, index: infoCreatedArg, n: created)
+		try storeNumber(vm, f: f, x: x, index: infoCreatedNanosArg, n: createdNanos)
+		try storeNumber(vm, f: f, x: x, index: infoAccessedArg, n: accessed)
+		try storeNumber(vm, f: f, x: x, index: infoAccessedNanosArg, n: accessedNanos)
+		try storeNumber(vm, f: f, x: x, index: infoModifiedNanosArg, n: modifiedNanos)
+		try storeNumber(vm, f: f, x: x, index: infoAttributesArg, n: flags)
+		giveNum(vm, x: x, n: modified)
+	end 'found'
+end 'entryOsFileStat'
+
+// entryOsFileMode is the word of a file's kind and permission bits, of the link itself where its second argument says not
+// to follow links, which the host's File.modeWord reads.
+function entryOsFileMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let follow = argNum(vm, f: f, x: x, i: 1) != 0
+	var word = 0 as ir.Word
+	var mode = 0 as ir.Word
+	try 'mode'
+		mode = wordOf(File.modeWord(path, followLinks: follow))
+	end 'mode' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then word = caseWord(ast.errorInfoNotFound)
+			accessDenied then word = caseWord(ast.errorInfoAccessDenied)
+			busy then word = caseWord(ast.errorInfoBusy)
+			failed then word = caseWord(ast.errorInfoFailed)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 then giveNum(vm, x: x, n: mode)
+end 'entryOsFileMode'
+
+// entryOsReadLink is the text a symbolic link holds, which the host's File.readLink reads.
+function entryOsReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	var word = 0 as ir.Word
+	var text = ""
+	try 'link'
+		text = File.readLink(path)
+	end 'link' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then word = caseWord(ast.errorLinkNotFound)
+			accessDenied then word = caseWord(ast.errorLinkAccessDenied)
+			notALink then word = caseWord(ast.errorLinkNotALink)
+			failed then word = caseWord(ast.errorLinkFailed)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 then giveText(vm, x: x, text: text)
+end 'entryOsReadLink'
+
+// The places of rt.os.setTimes's arguments that hold the seconds of the time last read and of the time last written.
+let setTimesAccessedArg = 1
+
+let setTimesModifiedArg = 3
+
+// timestampArg is the Timestamp of the two words of an entry's arguments at index and the next: the Unix seconds and the nanoseconds
+// past them.
+function timestampArg(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns Timestamp
+	let seconds = argNum(vm, f: f, x: x, i: index) as UnixSeconds
+	let nanos = try argNum(vm, f: f, x: x, i: ir.succ(index)) as NanosOfSecond otherwise panic("interp: the nanoseconds of a time past a second")
+	return Timestamp.create(seconds, nanos: nanos)
+end 'timestampArg'
+
+// entryOsSetTimes sets the times a file was last read and written, in the interpreter's own file layer: the host's File.setTimes.
+function entryOsSetTimes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	let accessed = timestampArg(vm, f: f, x: x, index: setTimesAccessedArg)
+	let modified = timestampArg(vm, f: f, x: x, index: setTimesModifiedArg)
+	var word = 0 as ir.Word
+	try 'set'
+		File.setTimes(path, accessedTime: accessed, modifiedTime: modified)
+	end 'set' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then word = caseWord(ast.errorInfoNotFound)
+			accessDenied then word = caseWord(ast.errorInfoAccessDenied)
+			busy then word = caseWord(ast.errorInfoBusy)
+			failed then word = caseWord(ast.errorInfoFailed)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+end 'entryOsSetTimes'
+
+// entryOsExists is whether a file or a directory is at a path, which the host can give the information of.
+function entryOsExists(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	var there = true
+	try 'info'
+		_ = File.info(programPath(vm, text: vm.h.textAt(at).clone()))
+	end 'info' otherwise 'missing'
+		there = false
+	end 'missing'
+	giveFlag(vm, x: x, b: there)
+end 'entryOsExists'
+
+function entryOsIsDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	giveFlag(vm, x: x, b: Directory.isDirectory(programPath(vm, text: vm.h.textAt(at).clone())))
+end 'entryOsIsDirectory'
+
+function entryOsCreateDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	giveFlag(vm, x: x, b: Directory.create(programPath(vm, text: vm.h.textAt(at).clone())))
+end 'entryOsCreateDirectory'
+
+// entryOsDeleteDirectory halts: the interpreter removes no directory, so a program that does says `// native-only`.
+function entryOsDeleteDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "Directory.delete is not run by the interpreter: mark the program native-only")
+end 'entryOsDeleteDirectory'
+
+function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a path")
+	let path = programPath(vm, text: vm.h.textAt(at).clone())
+	var word = 0 as ir.Word
+	var texts = ast.StringList.create(0)
+	try 'list'
+		let entries = Directory.list(path)
+		for entry in entries 'each'
+			texts.push(entry.toString())
+		end 'each'
+	end 'list' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then word = caseWord(ast.errorListNotFound)
+			accessDenied then word = caseWord(ast.errorListAccessDenied)
+			listFailed then word = caseWord(ast.errorListFailed)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'listed'
+		let made = stringArray(vm, texts: texts)
+		giveRef(vm, x: x, o: made)
+	end 'listed'
+end 'entryOsList'
+
+// The arguments of rt.os.run that are the child's deadline and the addresses its output is stored at; rt.os.runIn has the
+// directory the child starts in at runDirectoryArg, before them.
+let runDeadlineArg = 2 as Count
+
+let runStdoutArg = 3 as Count
+
+let runStderrArg = 4 as Count
+
+let runDirectoryArg = 2 as Count
+
+// runInShift is how far the arguments of rt.os.runIn after its directory are from where rt.os.run has them.
+let runInShift = 1 as Count
+
+// childOutput runs the child in directory, or in the interpreter's working directory when that is empty.
+function childOutput(executable Executable, arguments StringArray, directory String, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
+	if directory == "" then return try Subprocess.runWithDeadline(executable, arguments: arguments, deadline: deadline)
+	let at = try FilePath.from(directory) otherwise panic("interp: the working directory {directory} is not a path")
+	return try Subprocess.runInDirectory(executable, arguments: arguments, directory: at, deadline: deadline)
+end 'childOutput'
+
+// runArg is the index of an argument of rt.os.run in an entry whose arguments are shift past rt.os.run's.
+function runArg(index Count, shift Count) returns Count
+	return try index + shift otherwise panic("interp: an argument of rt.os.run past memory")
+end 'runArg'
+
+// deadlineOf is the deadline that the milliseconds of rt.os.run name.
+function deadlineOf(ms ir.Word) returns WaitDeadline
+	if ms == ir.noDeadline then return WaitDeadline.none
+	return WaitDeadline.within(try ms as Count otherwise panic("interp: a deadline past a count"))
+end 'deadlineOf'
+
+// output stores what the child wrote to a stream at the address the argument at index gives.
+function output(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, consumes text String) throws Halt
+	let cell = try target(vm, addr: argAt(f, x: x, i: index), what: "a child's output")
+	try changed(vm, c: cell, o: 0)
+	let o = newString(vm, text: text)
+	try adopt(vm, c: cell, o: o, what: "a child's output")
+end 'output'
+
+// isPath is whether the text of an executable says where it is, rather than naming it for the system to search for.
+function isPath(text String) returns bool
+	for i in 0 upto text.byteLength() 'each'
+		let c = text.byteAt(i)
+		if c == 92 or c == 47 or c == 58 then return true
+	end 'each'
+	return false
+end 'isPath'
+
+function entryOsRun(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try runChild(vm, f: f, x: x, directory: "", shift: 0)
+end 'entryOsRun'
+
+function entryOsRunIn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let directoryAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: runDirectoryArg), what: "a working directory")
+	let directory = vm.h.textAt(directoryAt).clone()
+	try runChild(vm, f: f, x: x, directory: directory, shift: runInShift)
+end 'entryOsRunIn'
+
+// runChild runs the child of rt.os.run, or of rt.os.runIn, whose arguments past the directory are shift from rt.os.run's, in
+// directory, or in the interpreter's working directory when that is empty.
+function runChild(mutates vm Vm, f ir.IrFunction, x ir.Instr, directory String, shift Count) throws Halt
+	let exeAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an executable")
+	let exeText = vm.h.textAt(exeAt).clone()
+	let argsObj = try collection(vm, o: argRef(vm, f: f, x: x, i: 1), kind: kindArray, what: "the arguments")
+	var args = StringArray.create(0)
+	for i in 0 upto vm.h.elementAt(vm.h.oDataAt(argsObj)).count() 'args'
+		let element = try vm.h.elementAt(vm.h.oDataAt(argsObj)).get(i) otherwise panic("elementAt: index out of range")
+		let textAt = try textIndex(vm, o: vm.h.refOf(element), what: "an argument")
+		args.push(vm.h.textAt(textAt).clone())
+	end 'args'
+	var executable = Executable.name(exeText.clone())
+	if isPath(exeText) then executable = Executable.path(programPath(vm, text: exeText.clone()))
+	let deadline = deadlineOf(argNum(vm, f: f, x: x, i: runArg(runDeadlineArg, shift: shift)))
+	var word = 0 as ir.Word
+	var stdout = ""
+	var stderr = ""
+	var code = 0 as ir.Word
+	try 'run'
+		let out = try childOutput(executable, arguments: args, directory: childDirectory(vm, directory: directory), deadline: deadline)
+		stdout = out.stdout.clone()
+		stderr = out.stderr.clone()
+		code = out.exitCode() as ir.Word
+	end 'run' otherwise (e) 'failed'
+		match e 'kind'
+			executableNotFound then word = caseWord(ast.errorExecutableNotFound)
+			spawnFailed then word = caseWord(ast.errorSpawnFailed)
+			busy then word = caseWord(ast.errorSpawnBusy)
+			ioFailed then word = caseWord(ast.errorIoFailed)
+			timeout then word = caseWord(ast.errorTimeout)
+			treeNotEnded then word = caseWord(ast.errorTreeNotEnded)
+			detachRefused then word = caseWord(ast.errorDetachRefused)
+			inputTooLarge then word = caseWord(ast.errorInputTooLarge)
+			statusLost then word = caseWord(ast.errorStatusLost)
+		end 'kind'
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 'ran'
+		try output(vm, f: f, x: x, index: runArg(runStdoutArg, shift: shift), text: stdout)
+		try output(vm, f: f, x: x, index: runArg(runStderrArg, shift: shift), text: stderr)
+		giveNum(vm, x: x, n: code)
+	end 'ran'
+end 'runChild'
+
+let quoteByte = 34 as Byte
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+// splitCommandLine is the words of a Windows command line by the C runtime's rules: a space or a tab outside quotes ends a word, a
+// quote begins or ends a quoted part, 2n backslashes before a quote are n and the quote begins or ends a part, 2n+1 are n and a
+// literal quote, and backslashes anywhere else stand for themselves.
+function splitCommandLine(line String) returns StringArray
+	var words = StringArray.create(0)
+	var word = ByteArray.create(0)
+	var started = false
+	var quoted = false
+	var backslashes = 0 as Count
+	for i in 0 upto line.byteLength() 'bytes'
+		let b = line.byteAt(i)
+		if b == backslashByte 'slash'
+			backslashes = try backslashes + 1 otherwise panic("interp: a command line past memory")
+			started = true
+			continue 'bytes'
+		end 'slash'
+		if b == quoteByte 'quote'
+			let halves = backslashes / 2
+			let other = try backslashes - halves otherwise panic("interp: backslashes past their half")
+			for _ in 0 upto halves 'halves'
+				word.push(backslashByte)
+			end 'halves'
+			if other != halves 'literal'
+				word.push(quoteByte)
+			end 'literal' else 'toggle'
+				quoted = not quoted
+			end 'toggle'
+			backslashes = 0
+			started = true
+			continue 'bytes'
+		end 'quote'
+		for _ in 0 upto backslashes 'plain'
+			word.push(backslashByte)
+		end 'plain'
+		backslashes = 0
+		if (b == spaceByte or b == tabByte) and not quoted 'separator'
+			if started 'ends'
+				words.push(String.from(word))
+				word = ByteArray.create(0)
+				started = false
+			end 'ends'
+			continue 'bytes'
+		end 'separator'
+		word.push(b)
+		started = true
+	end 'bytes'
+	for _ in 0 upto backslashes 'rest'
+		word.push(backslashByte)
+	end 'rest'
+	if started then words.push(String.from(word))
+	return words
+end 'splitCommandLine'
+
+type CommandLineChild
+	var program as Executable
+	var arguments as StringArray
+
+	static function make(consumes program Executable, consumes arguments StringArray) returns Self
+		return Self{program: program, arguments: arguments}
+	end 'make'
+end 'CommandLineChild'
+
+// commandLineChild is the program and the arguments that take a command line on the host: /bin/sh -c and the line where a shell
+// takes it, and on Windows, where the runtime hands the line to CreateProcessW with no shell, its first word and the others.
+function commandLineChild(line String) returns CommandLineChild throws SubprocessError
+	if ast.Target.host().os() != "Windows" 'posix'
+		var args = StringArray.create(0)
+		args.push("-c")
+		args.push(line.clone())
+		return CommandLineChild.make(Executable.path(try FilePath.from("/bin/sh") otherwise panic("interp: /bin/sh is a path")), arguments: args)
+	end 'posix'
+	var words = splitCommandLine(line)
+	if words.count() == 0 then throw SubprocessError.spawnFailed
+	let first = words.get(0).clone()
+	var rest = StringArray.create(0)
+	for i in 1 upto words.count() 'rest'
+		rest.push(words.get(i).clone())
+	end 'rest'
+	var program = Executable.name(first.clone())
+	if isPath(first) then program = Executable.path(try FilePath.from(first) otherwise throw SubprocessError.spawnFailed)
+	return CommandLineChild.make(program, arguments: rest)
+end 'commandLineChild'
+
+// entryOsRunCommandLine runs rt.os.runCommandLine's line as the host's runtime takes it (commandLineChild), and passes on what the
+// child wrote to the program's own streams once it has exited: a native child shares the program's, so only the order of the
+// child's writes against the program's own can differ.
+function entryOsRunCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let lineAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a command line")
+	var word = 0 as ir.Word
+	var code = 0 as ir.Word
+	try 'run'
+		let child = try commandLineChild(vm.h.textAt(lineAt).clone())
+		let out = try childOutput(child.program, arguments: child.arguments, directory: childDirectory(vm, directory: ""), deadline: WaitDeadline.none)
+		vm.stdout.append(out.stdout.toByteArray())
+		vm.stderr.append(out.stderr.toByteArray())
+		code = out.exitCode() as ir.Word
+	end 'run' otherwise 'failed'
+		word = caseWord(ast.errorRunProcessSpawnFailed)
+	end 'failed'
+	try errorWord(vm, f: f, x: x, word: word)
+	if word == 0 then giveNum(vm, x: x, n: code)
+end 'entryOsRunCommandLine'
+
+// entryOsRunInput halts: the interpreter gives no child an input of its own, so a program that does says `// native-only`.
+function entryOsRunInput(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "Subprocess.runWithInput is not run by the interpreter: mark the program native-only")
+end 'entryOsRunInput'
+
+// entryOsReadStdin gives up to the count asked of the standard input the run was given, and nothing at its end.
+function entryOsReadStdin(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let most = try argNum(vm, f: f, x: x, i: 0) as Count otherwise panic("interp: a read's count past a count")
+	let left = try vm.stdin.count() - vm.stdinRead otherwise panic("interp: the standard input was read past its end")
+	let taken = most if most < left else left
+	let stop = try vm.stdinRead + taken otherwise panic("interp: the standard input past a count")
+	let bytes = copiedBytes(vm.stdin, start: vm.stdinRead, stop: stop)
+	vm.stdinRead = stop
+	let made = newBytes(vm, buf: bytes)
+	giveRef(vm, x: x, o: made)
+end 'entryOsReadStdin'
+
+// entryOsCommandLineArg gives a new byte array of the program's argument at an index, empty past the last, from the
+// arguments the interpreted program was given.
+function entryOsCommandLineArg(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let index = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	let args = CommandLine.args()
+	var bytes = ByteArray.create(0)
+	if index < args.count() then bytes = args.get(index).toByteArray()
+	let made = newBytes(vm, buf: bytes)
+	giveRef(vm, x: x, o: made)
+end 'entryOsCommandLineArg'
+
+// entryForceSegfault stops the program with the line the native fault handler writes for a store through address 0, and its
+// exit code.
+function entryForceSegfault(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw trap(vm, message: "nil pointer or invalid memory access")
+end 'entryForceSegfault'
+
+// entryOsEnvironmentEntry halts: the compiler has no way to walk its own environment that its seed compiles, so a program that
+// reads the environment's entries says `// native-only`.
+function entryOsEnvironmentEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "the process's environment entries are not run by the interpreter: mark the program native-only")
+end 'entryOsEnvironmentEntry'
+
+// standardErrorStream is the number of standard error among the streams that __Builtins.writeStandard writes, as the runtime's.
+let standardErrorStream = 1 as Count
+
+// entryOsWriteStandard adds the bytes of the call's byte array to the captured standard output, or standard error for stream 1, as
+// print adds the bytes of a String.
+function entryOsWriteStandard(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let stream = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	let bytes = try bytesOf(vm, f: f, x: x, index: 1, what: "the bytes to write")
+	if stream == standardErrorStream 'error'
+		vm.stderr.append(bytes)
+	end 'error' else 'output'
+		vm.stdout.append(bytes)
+	end 'output'
+end 'entryOsWriteStandard'
+
+// entryOsStdoutWantsColor is false: the interpreter's standard output is a capture, which no escape sequence may go into.
+function entryOsStdoutWantsColor(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveFlag(vm, x: x, b: false)
+end 'entryOsStdoutWantsColor'
+
+// entryOsEndChildrenWithProcess is not run by the interpreter: it runs inside the process that interprets it, whose children are
+// not to end with it for a program it runs, which says `// native-only`.
+function entryOsEndChildrenWithProcess(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "the process's children are not held to its end by the interpreter: mark the program native-only")
+end 'entryOsEndChildrenWithProcess'
+
+// entrySchedPin counts a pin of the thread that runs: the interpreter runs one machine, which every thread is on, so a pin
+// holds nothing else, and its depth is what the program reads.
+function entrySchedPin(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	pinRunning(vm)
+	giveNum(vm, x: x, n: 1)
+end 'entrySchedPin'
+
+// entrySchedPinToken is entrySchedPin giving the thread's token, which is never 0.
+function entrySchedPinToken(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	pinRunning(vm)
+	giveNum(vm, x: x, n: runningPinToken(vm))
+end 'entrySchedPinToken'
+
+function pinRunning(mutates vm Vm)
+	vm.threadAt(vm.cur).pins = try vm.threadAt(vm.cur).pins + 1 otherwise panic("interp: more pins than a word")
+end 'pinRunning'
+
+// runningPinToken is the token that the running thread's pins give: its number among the interpreter's threads, from 1.
+function runningPinToken(vm Vm) returns ir.Word
+	return try (vm.cur as ir.Word) + 1 otherwise panic("interp: more threads than a word")
+end 'runningPinToken'
+
+// pinNotHeldMessage is the runtime's fatal error of an unpin by a thread that holds no pin (runtime/green.maxon).
+let pinNotHeldMessage = "fatal error: a machine pin was released by a green thread that holds none"
+
+// pinOtherThreadMessage is the runtime's fatal error of a release of a pin by a thread other than the one that took it.
+let pinOtherThreadMessage = "fatal error: a machine pin was released by a green thread other than the one that took it"
+
+// fatalExitCode is what the runtime's fatal errors exit with.
+let fatalExitCode = 70 as ir.Word
+
+function entrySchedUnpin(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let pins = vm.threadAt(vm.cur).pins
+	if pins == 0 'unheld'
+		vm.stderr.append("{pinNotHeldMessage}\n".toByteArray())
+		throw exitWith(vm, code: fatalExitCode)
+	end 'unheld'
+	vm.threadAt(vm.cur).pins = pins - 1
+end 'entrySchedUnpin'
+
+// entrySchedUnpinToken is entrySchedUnpin for the release of a pin that a thread's token names, which only that thread may make.
+function entrySchedUnpinToken(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if argNum(vm, f: f, x: x, i: 0) != runningPinToken(vm) 'other'
+		vm.stderr.append("{pinOtherThreadMessage}\n".toByteArray())
+		throw exitWith(vm, code: fatalExitCode)
+	end 'other'
+	try entrySchedUnpin(vm, f: f, x: x)
+end 'entrySchedUnpinToken'
+
+function entrySchedPinDepth(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: try vm.threadAt(vm.cur).pins as ir.Word otherwise panic("interp: more pins than a word"))
+end 'entrySchedPinDepth'
+
+// interpretedMachine is the number of the one thread the interpreter runs every green thread on.
+let interpretedMachine = 1 as ir.Word
+
+function entrySchedCurrentMachine(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: interpretedMachine)
+end 'entrySchedCurrentMachine'
+
+// entrySchedCounter is Scheduler.counters() of the interpreter's scheduler, and the __Builtins.sched* reads of its fields:
+// one worker, which holds its one processor from the start, so no processor is idle, and none of the events the native
+// scheduler counts, since it never steals, preempts, retakes, brackets a call or waits in an event queue, and keeps no records
+// to carve or reuse.
+function entrySchedCounter(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let which = argNum(vm, f: f, x: x, i: 0)
+	if which == ir.schedCounterMaxActiveWorkers as ir.Word 'workers'
+		giveNum(vm, x: x, n: interpretedWorkers)
+		return
+	end 'workers'
+	giveNum(vm, x: x, n: 0)
+end 'entrySchedCounter'
+
+// The debug port's entries halt: the interpreter drives no debuggee, so a program that does says `// native-only`.
+function entryDebugLaunch(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugLaunch'
+
+function entryDebugWaitEvent(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugWaitEvent'
+
+function entryDebugContinueEvent(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugContinueEvent'
+
+function entryDebugReadMemory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugReadMemory'
+
+function entryDebugWriteCode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugWriteCode'
+
+function entryDebugReadContext(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugReadContext'
+
+function entryDebugWriteContext(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugWriteContext'
+
+function entryDebugSuspend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugSuspend'
+
+function entryDebugResume(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugResume'
+
+function entryDebugBreakIn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugBreakIn'
+
+function entryDebugDetach(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugDetach'
+
+function entryDebugCloseHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugCloseHandle'
+
+function entryDebugTerminate(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	debugPortNotInterpreted()
+end 'entryDebugTerminate'
+
+// The interpreter runs inside the process that interprets it, whose priority a program it runs is not to change or to read as
+// its own: a program that asks is marked native-only.
+function entryOsSetPriority(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "the interpreter does not change the compiler's priority: mark the program native-only")
+end 'entryOsSetPriority'
+
+function entryOsPriority(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "the interpreter does not read the compiler's priority as the program's: mark the program native-only")
+end 'entryOsPriority'
+
+// The interpreter runs inside the process that interprets it, whose priority a program it runs is not to change: a program that
+// asks is marked native-only.
+function entryOsEnterBackgroundPriority(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw unmodelled(vm, what: "the interpreter does not change the compiler's priority: mark the program native-only")
+end 'entryOsEnterBackgroundPriority'
+
+function debugPortNotInterpreted()
+	panic("interp: the debug port is not run by the interpreter: mark the program native-only")
+end 'debugPortNotInterpreted'

@@ -1,0 +1,262 @@
+// Overload policies (README, "Overload policies"): `@policy T` on the line above a message names what becomes of the work of
+// its kind while its service is behind. T implements the library's OverloadPolicy; Keep is what a kind with no policy does, so
+// it is recorded as none and compiles as one. A kind whose policy is a CoalescingPolicy gets a pending word of its type's.
+
+// sendErrorOf is what a send of the message handler fails with: the error the compiler made for a kind that takes a value that
+// cannot be dropped, which gives the arguments back (declareSendError), SendBusyError where it has a reply and a policy other
+// than Keep, which may refuse it with busy, and SendError, only "stopped", otherwise.
+function sendErrorOf(p ast.Project, ms ast.ModuleState, handler ast.FuncID) returns ast.TypeID
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler)
+	if entry.sendErrTy != ast.noType then return entry.sendErrTy
+	if ast.answersBusy(entry, voidTy: p.builtins.voidTy) then return p.builtins.sendBusyErrorTy
+	return p.builtins.sendErrorTy
+end 'sendErrorOf'
+
+// holdsDestructor is whether a value of the type t cannot be dropped because it is, or holds, a value with a destructor: a linear
+// value (README, "Services"). A promise lacks Droppable for another reason, and a message cannot take one.
+function holdsDestructor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	let lacking = lacksCap(c, p: p, ms: ms, wantCopy: false, t: t)
+	var reason = LackReason.lackNone
+	for step in lacking.steps 'steps'
+		reason = step.reason
+	end 'steps'
+	return lacking.missing and reason == LackReason.lackDestructor
+end 'holdsDestructor'
+
+// linearParam is the first parameter of the message kind f that takes a value that cannot be dropped (README, "Services"): a
+// service that cannot handle such a message must still end the value, which only its handler may, so the kind is carried to
+// its handler or given back to its sender, and never dropped.
+function linearParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID) returns Option with ast.ParamSpec
+	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.clone()
+	for param in params 'params'
+		if holdsDestructor(c, p: p, ms: ms, t: param.ty) then return Option.some(param.clone())
+	end 'params'
+	return Option.none
+end 'linearParam'
+
+// linearText says of the parameter param of a kind what makes it linear, for the error that refuses a way to lose its message:
+// "'token' of 'Token'".
+function linearText(p ast.Project, ms ast.ModuleState, param ast.ParamSpec) returns String
+	return "'{param.name}' of '{ast.typeName(ms.types, reads: p.types, t: param.ty)}'"
+end 'linearText'
+
+// policyAnnotationWord is the one word an annotation before a function may be.
+let policyAnnotationWord = "policy"
+
+// PendingPolicy is a message whose '@policy' waits for every type of its module to be declared, so that the policy it names
+// may be any of them, and its pending word and its shedding policy are numbered in source order.
+export type PendingPolicy
+	var decl as ast.FuncDecl
+	var fid as ast.FuncID
+	var nt as ast.TypeID
+
+	static function make(consumes decl ast.FuncDecl, fid ast.FuncID, nt ast.TypeID) returns Self
+		return Self{decl: decl, fid: fid, nt: nt}
+	end 'make'
+end 'PendingPolicy'
+
+export typealias PendingPolicyList = Array with PendingPolicy
+
+// placePolicy refuses an annotation that is no '@policy', or one before a function that is no message, and keeps the rest
+// for declarePolicies.
+function placePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: f.id)
+	if f.annotation != policyAnnotationWord 'word'
+		checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "Unknown annotation '@{f.annotation}' (expected '@policy')", errs: errs)
+		return
+	end 'word'
+	if nt == ast.noType or ast.typeKind(ms.types, reads: p.types, t: nt) != ast.TypeKind.record or not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService or not ast.isMessageKind(f) 'misplaced'
+		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'@policy' says what becomes of a message's work while its service is behind, and '{name}' is no message: put it before an 'export function' or 'public function' of a service, which a send runs", errs: errs)
+		return
+	end 'misplaced'
+	c.pendingPolicies.push(PendingPolicy.make(f.clone(), fid: fid, nt: nt))
+end 'placePolicy'
+
+// declarePolicies declares the policy of each message kept by placePolicy, in source order.
+function declarePolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	let pending = exchange(c.pendingPolicies, value: PendingPolicyList.create(0))
+	for i in 0 upto pending.count() 'each'
+		declarePolicy(c, p: p, ms: ms, f: pending.get(i).decl, fid: pending.get(i).fid, nt: pending.get(i).nt, errs: errs)
+	end 'each'
+end 'declarePolicies'
+
+// The fed-from-outside rule (README, "Overload policies"): a kind the runtime posts, one that `h.post(m)` names, is fed by a
+// source that cannot be slowed, the event queue or the stop of a child, so the work its handler sends on must say what
+// becomes of it while its receiver is behind. A send made in a posted kind's handler, or in a function of the module it
+// calls, walked as the wait inference walks, is a first hop, and the kind it sends must name a policy, Keep included when
+// written (E3957). A function of another module is judged by what its module published (ast.Typing.unpoliced), a kind
+// with no policy it sends; the receiver's policy is read from its kind's declaration, so the check is the same in every
+// module. Only the first hop needs one, and the posted kind none of its own.
+
+// UnpolicedSend is a send of a kind whose declaration names no policy: the send, and the kind, with via noFunc; or a call of
+// another module's function that sends one, the call, the kind and via the function called.
+export type UnpolicedSend
+	export var node as ast.NodeID
+	export var kind as ast.FuncID
+	export var via as ast.FuncID
+
+	export static function make(node ast.NodeID, kind ast.FuncID, via ast.FuncID) returns UnpolicedSend
+		return UnpolicedSend{node: node, kind: kind, via: via}
+	end 'make'
+end 'UnpolicedSend'
+
+export typealias UnpolicedSends = Array with UnpolicedSend
+
+// PostedKind is a kind a post of the module names, the handler of the kind, and the post.
+export type PostedKind
+	export var node as ast.NodeID
+	export var kind as ast.FuncID
+
+	export static function make(node ast.NodeID, kind ast.FuncID) returns PostedKind
+		return PostedKind{node: node, kind: kind}
+	end 'make'
+end 'PostedKind'
+
+export typealias PostedKindList = Array with PostedKind
+
+// declaredFunc is the function a generic instance was made of, or f itself.
+function declaredFunc(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
+	return origin if origin != ast.noFunc else f
+end 'declaredFunc'
+
+// noteSend notes a send of the function being checked, of a kind whose declaration names no policy.
+function noteSend(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, kind ast.FuncID)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, f: kind)).policyWritten then return
+	c.waitSends.push(UnpolicedSend.make(call, kind: kind, via: ast.noFunc))
+	c.sendsUnpoliced = true
+end 'noteSend'
+
+// noteForeignSends notes a call of another module's function, which may send kinds with no policy: what its module publishes
+// says, which the verify of this module reads, once that module's verify has published it.
+function noteForeignSends(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee ast.FuncID)
+	let fid = declaredFunc(p, ms: ms, f: callee)
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module
+	if module == c.modID or module == diag.stdlibID then return
+	c.waitSends.push(UnpolicedSend.make(call, kind: ast.noFunc, via: fid))
+end 'noteForeignSends'
+
+// publishedKind is a kind with no policy that f sends, as f's module published, or noFunc where it sends none.
+function publishedKind(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
+	if module == diag.stdlibID then return ast.noFunc
+	return ast.unpolicedKindOf(typingOf(p, module: module), f: f)
+end 'publishedKind'
+
+// verifyFirstHops is E3957 for each first hop of a kind the module posts whose kind names no policy: at the send, or at the
+// call of another module's function that makes it; and, for a posted kind of another module, whose sends that module
+// checked, at the post.
+function verifyFirstHops(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	if c.posted.count() == 0 then return
+	var reported = BoolIntMap.new()
+	for posted in c.posted 'posted'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: posted.kind).module == c.modID 'own'
+			var visited = BoolIntMap.new()
+			walkFirstHops(c, p: p, ms: ms, posted: posted.kind, f: posted.kind, visited: visited, reported: reported, errs: errs)
+			continue 'posted'
+		end 'own'
+		reportForeign(c, p: p, ms: ms, node: posted.node, posted: posted.kind, via: posted.kind, reported: reported, errs: errs)
+	end 'posted'
+end 'verifyFirstHops'
+
+// walkFirstHops reports the first hops of the posted kind that the function f of the module makes, by its body and the
+// functions of the module it calls.
+function walkFirstHops(c Checker, p ast.Project, ms ast.ModuleState, posted ast.FuncID, f ast.FuncID, mutates visited BoolIntMap, mutates reported BoolIntMap, mutates errs diag.ErrorList)
+	var hops = UnpolicedSends.create(0)
+	unpolicedSendsOf(c, p: p, ms: ms, f: f, visited: visited, found: hops)
+	for hop in hops 'hops'
+		if reported.has(hop.node as Count) then continue 'hops'
+		reported.insert(hop.node as Count, value: true)
+		checkFail(c.modID, off: ms.tree().reportStartOf(hop.node), code: diag.errPolicyFedFromOutside, msg: fedFromOutside(p, ms: ms, kind: hop.kind, posted: posted, via: hop.via), errs: errs)
+	end 'hops'
+end 'walkFirstHops'
+
+// unpolicedSendsOf collects into found the sends of a kind that names no policy that the function f of the module makes, by
+// its body and the functions of the module it calls: each with its kind, and for a call of another module's function that
+// sends one, the function called, by what its module published.
+function unpolicedSendsOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates visited BoolIntMap, mutates found UnpolicedSends)
+	let fid = declaredFunc(p, ms: ms, f: f)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module != c.modID or visited.has(fid as Count) then return
+	visited.insert(fid as Count, value: true)
+	var slot as Count
+	if not c.waits.find(fid as Count, slot: slot) then return
+	let fact = c.waits.valueAt(slot)
+	for send in fact.sends 'sends'
+		let kind = send.kind if send.kind != ast.noFunc else publishedKind(p, ms: ms, f: send.via)
+		if kind != ast.noFunc then found.push(UnpolicedSend.make(send.node, kind: kind, via: send.via))
+	end 'sends'
+	for call in fact.calls 'calls'
+		unpolicedSendsOf(c, p: p, ms: ms, f: call.callee, visited: visited, found: found)
+	end 'calls'
+end 'unpolicedSendsOf'
+
+// reportForeign reports, at node, a first hop of the posted kind that via, a function of another module, makes, by what its
+// module published: a kind with no policy it sends, if any.
+function reportForeign(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, posted ast.FuncID, via ast.FuncID, mutates reported BoolIntMap, mutates errs diag.ErrorList)
+	let kind = publishedKind(p, ms: ms, f: via)
+	if kind == ast.noFunc or reported.has(node as Count) then return
+	reported.insert(node as Count, value: true)
+	checkFail(c.modID, off: ms.tree().reportStartOf(node), code: diag.errPolicyFedFromOutside, msg: fedFromOutside(p, ms: ms, kind: kind, posted: posted, via: via), errs: errs)
+end 'reportForeign'
+
+// funcTitle is how a message names a function: 'Type.name' for a method, and its name otherwise.
+function funcTitle(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns String
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).ownerTy
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name.clone()
+	if owner == ast.noType then return name
+	return "{ast.typeName(ms.types, reads: p.types, t: owner)}.{name}"
+end 'funcTitle'
+
+// policyMenu lists the policies of the library, one line each, for the error that asks a kind to name one.
+let policyMenu = "\n  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)\n  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer \"try later\"\n  @policy DropNewest   a new message is thrown away and counted; for telemetry\n  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled\n  @policy Latest       only the newest message is kept; an older undelivered one is replaced"
+
+// fedFromOutside is the text of E3957 for a first hop of the kind, a kind with no policy, from the posted kind, made by via
+// where that is a function of another module that sends it, or noFunc for a send written here.
+function fedFromOutside(p ast.Project, ms ast.ModuleState, kind ast.FuncID, posted ast.FuncID, via ast.FuncID) returns String
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).ownerTy
+	let receiver = ast.typeName(ms.types, reads: p.types, t: owner)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).name.clone()
+	let source = funcTitle(p, ms: ms, f: posted)
+	let by = "" if via == ast.noFunc else ", in a send that '{funcTitle(p, ms: ms, f: via)}' makes"
+	// A send through an interface handle sends a requirement, which names no policy, to services the sender does not know.
+	if ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy 'requirement'
+		return "'{receiver}.{name}' is sent through '{receiver}.handle' with work from a source that cannot be slowed ('{source}', which the runtime posts{by}), and an interface handle does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {name}'"
+	end 'requirement'
+	return "'{receiver}.{name}' receives work from a source that cannot be slowed ('{source}', which the runtime posts{by}), so '{receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
+end 'fedFromOutside'
+
+// publishUnpoliced keeps in the module's typing a kind with no policy that each of its functions sends, by its body or a
+// call it makes, which the check of a module whose posted kind's handler calls one reads. A module that sends none
+// publishes nothing.
+function publishUnpoliced(mutates c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList)
+	if not c.sendsUnpoliced and not callsUnpoliced(c, p: p, ms: ms, functions: functions) then return
+	for f in functions 'functions'
+		var visited = BoolIntMap.new()
+		let kind = unpolicedKind(c, p: p, ms: ms, f: f, visited: visited)
+		if kind != ast.noFunc then ast.publishUnpolicedKind(c.typing, f: f, kind: kind)
+	end 'functions'
+end 'publishUnpoliced'
+
+// unpolicedKind is a kind with no policy that f sends, by its body or the functions of the module it calls, or noFunc.
+function unpolicedKind(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates visited BoolIntMap) returns ast.FuncID
+	var found = UnpolicedSends.create(0)
+	unpolicedSendsOf(c, p: p, ms: ms, f: f, visited: visited, found: found)
+	for send in found 'first'
+		return send.kind
+	end 'first'
+	return ast.noFunc
+end 'unpolicedKind'
+
+// callsUnpoliced is whether a function of the module calls a function of another module that its module published as
+// sending a kind with no policy.
+function callsUnpoliced(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList) returns bool
+	for f in functions 'functions'
+		var slot as Count
+		if not c.waits.find(f as Count, slot: slot) then continue 'functions'
+		for send in c.waits.valueAt(slot).sends 'sends'
+			if send.via != ast.noFunc and publishedKind(p, ms: ms, f: send.via) != ast.noFunc then return true
+		end 'sends'
+	end 'functions'
+	return false
+end 'callsUnpoliced'

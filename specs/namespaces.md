@@ -70,11 +70,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
-	return add(10, b: 20)
+	return try add(10, b: 20) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -88,15 +88,15 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function triple(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'triple'
 
 function main() returns ExitCode
-	return double(5) + triple(4)
+	return try double(5) + triple(4) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -110,7 +110,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function sum_three(a Integer, b Integer, c Integer) returns Integer
@@ -118,7 +118,7 @@ function sum_three(a Integer, b Integer, c Integer) returns Integer
 end 'sum_three'
 
 function main() returns ExitCode
-	return sum_three(1, b: 2, c: 3)
+	return try sum_three(1, b: 2, c: 3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -138,7 +138,7 @@ end 'bareHelper'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return bareHelper()
+	return try utils.bareHelper() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -158,7 +158,7 @@ end 'qualifiedHelper'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return utils.qualifiedHelper()
+	return try utils.qualifiedHelper() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -178,12 +178,12 @@ end 'siblingProducer'
 export typealias Integer = int(i64.min to i64.max)
 
 export function siblingConsumer() returns Integer
-	return siblingProducer() + siblingProducer()
+	return try siblingProducer() + siblingProducer() otherwise panic("out of range")
 end 'siblingConsumer'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return siblingConsumer()
+	return try utils.siblingConsumer() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -192,6 +192,7 @@ end 'main'
 
 
 <!-- test: multi-segment-namespace-resolves -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A function declared in a nested user directory `lib/inner/leaf.maxon` is reachable via its full multi-segment qualified name `lib.inner.deepHelper`. The parser walks the dotted chain greedily and resolves against the registered function name; if the qualified callee matches `funcReturnTypes` it routes through the qualified-call path without first looking for a struct or local variable.
 ```maxon
 // --- file: lib/inner/leaf.maxon
@@ -212,6 +213,7 @@ end 'main'
 
 
 <!-- test: error.cross-file-bare-name-ambiguous -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 When two different directories both export a function with the same bare name, a third file's unqualified call is ambiguous. E3095 instructs the user to qualify the call with the appropriate directory namespace. The compiler emits exactly the message pinned below.
 ```maxon
 // --- file: alpha/dup.maxon
@@ -255,19 +257,19 @@ type Counter
 		return Counter{total: 0}
 	end 'make'
 
-	function bump(amount Count) returns Count
-		self.total = self.total + amount
+	function bump(mutates self, amount Count) returns Count
+		self.total = try self.total + amount otherwise panic("out of range")
 		return self.total
 	end 'bump'
 
-	function bumpTwice(amount Count) returns Count
+	function bumpTwice(mutates self, amount Count) returns Count
 		let first = bump(amount)
 		return bump(first)
 	end 'bumpTwice'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.make()
+	var c = Counter.make()
 	return c.bumpTwice(5)
 end 'main'
 ```
@@ -290,7 +292,7 @@ value:, sentinel:)` free function coexisting with the `Array.set` method.
 export typealias Code = int(0 to 125)
 
 export function store(base Code, offset Code, scale Code) returns Code
-	return base + offset + scale
+	return try base + offset + scale otherwise panic("out of range")
 end 'store'
 
 // --- file: lib/cache.maxon
@@ -301,15 +303,15 @@ export type Cache
 		return Cache{last: 0}
 	end 'make'
 
-	export function store(key Code)
+	export function store(mutates self, key Code)
 		self.last = key
 	end 'store'
 end 'Cache'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let viaFree = store(2, offset: 3, scale: 4)
-	let c = Cache.make()
+	let viaFree = lib.store(2, offset: 3, scale: 4)
+	var c = lib.Cache.make()
 	c.store(99)
 	return viaFree
 end 'main'
@@ -347,7 +349,7 @@ The bare call is the root's, so it has a value to bind.
 typealias Ms = int(0 to 1000)
 
 function pick(milliseconds Ms) returns Ms
-	return milliseconds + 7
+	return try milliseconds + 7 otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -387,7 +389,7 @@ end 'pick'
 typealias Ms = int(0 to 1000)
 
 function pick(milliseconds Ms) returns Ms
-	return milliseconds + 7
+	return try milliseconds + 7 otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -457,6 +459,7 @@ r=8
 
 
 <!-- test: error.root-declaration-owns-the-bare-key-parameter-defaults -->
+<!-- positions: moved -->
 Parameter defaults are recorded ONLY by a declaration that has one, so a root declaration with no
 default must not borrow the SUBDIRECTORY's: `pick()` would then run the ROOT's body on the
 subdirectory's default and print a number the program does not contain. The root declares one required
@@ -466,7 +469,7 @@ parameter and omitting it is E3036.
 typealias Ms = int(0 to 1000)
 
 function pick(milliseconds Ms) returns Ms
-	return milliseconds + 7
+	return try milliseconds + 7 otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -495,7 +498,7 @@ alike. The root's call is filled with the root's `String` default and the subdir
 typealias Level = int(0 to 125)
 
 function pick(word String = "abc") returns Level
-	return word.count() as Level
+	return try word.count() as Level otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -532,7 +535,7 @@ end 'pick'
 typealias Level = int(0 to 125)
 
 function pick(word String = "abc") returns Level
-	return word.count() as Level
+	return try word.count() as Level otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -556,7 +559,7 @@ onto its qualified name when the second directory makes the name contested.
 export typealias AlphaLevel = int(0 to 125)
 
 export function pick(word String = "abc") returns AlphaLevel
-	return word.count() as AlphaLevel
+	return try word.count() as AlphaLevel otherwise panic("out of range")
 end 'pick'
 
 // --- file: beta/b.maxon

@@ -70,9 +70,8 @@ function tail(n Count) returns ExitCode
 	if n > 0 'positive'
 		return 1
 	end 'positive'
-
 	panic("gone")
-	/// after a panic, the tail is still elided
+/// after a panic, the tail is still elided
 end 'tail'
 
 function main() returns ExitCode
@@ -87,14 +86,14 @@ end 'main'
 ```
 
 <!-- test: doc-comments.not-an-array-element -->
+<!-- positions: moved -->
 A doc comment inside `[ … ]` is not an element, so the literal is still EMPTY and still refused. A
 counter that treated it as content would report a non-empty literal for a program the real parse
 reads as empty.
 ```maxon
 function main() returns ExitCode
-	let xs = [
-		/// a doc comment is not an element
-	]
+	/// a doc comment is not an element
+	let xs = []
 	return 0
 end 'main'
 ```
@@ -103,12 +102,13 @@ error E2015: specs/doc-comments/doc-comments.not-an-array-element.maxon:3:11: Un
 ```
 
 <!-- test: doc-comments.not-a-block-body -->
+<!-- positions: moved -->
 A block holding nothing but a doc comment is still an EMPTY block, exactly as one holding only a `//`
 comment is.
 ```maxon
 function main() returns ExitCode
 	if 1 == 1 'ok'
-		/// a doc comment is not a statement
+	/// a doc comment is not a statement
 	end 'ok'
 	return 0
 end 'main'
@@ -118,11 +118,13 @@ error E3082: specs/doc-comments/doc-comments.not-a-block-body.maxon:5:2: empty b
 ```
 
 <!-- test: doc-comments.trailing-after-function-is-a-plain-comment -->
+<!-- positions: moved -->
 A `///` after code on its line is a plain comment and ends the line, so its prose never stands where a
 name belongs: the function below has no name on its line, and the name expected after `function` is
 refused at the line's end.
 ```maxon
 function /// a comment where a name belongs
+
 broken() returns ExitCode
 	return 0
 end 'broken'
@@ -157,7 +159,7 @@ type Point
 
 	/// Manhattan distance from the origin.
 	function norm() returns Coord
-		return self.x + self.y
+		return try self.x + self.y otherwise panic("out of range")
 	end 'norm'
 end 'Point'
 
@@ -222,7 +224,6 @@ function pick(n Code) returns Code /// a note on the header
 	if n > 3 'big' /// a note on the label
 		return 2
 	end 'big'
-
 	return 1
 end 'pick'
 

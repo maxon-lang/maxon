@@ -1,0 +1,78 @@
+// day is a day in seconds, which the times of the trim's tests are counted in.
+let day = 86400 as Count
+
+let hour = 3600 as Count
+
+function fileAt(path String, written Count) returns CacheFile
+	return CacheFile.make(path.clone(), written: written)
+end 'fileAt'
+
+test 'a file of the cache unused for five days is trimmed, and nothing else is'
+	let now = 100 * day
+	var files = CacheFiles.create(0)
+	files.push(fileAt("c\\old.entry", written: now - 5 * day - 1))
+	files.push(fileAt("c\\recent.entry", written: now - 5 * day + 1))
+	files.push(fileAt("c\\old.summary", written: now - 6 * day))
+	files.push(fileAt("c\\old.names", written: now - 7 * day))
+	files.push(fileAt("c\\recent.names", written: now - day))
+	files.push(fileAt("c\\clock.1.tmp", written: now - 9 * day))
+	files.push(fileAt("c\\trim.txt", written: now - 9 * day))
+	files.push(fileAt("c\\notes.md", written: now - 9 * day))
+	files.push(fileAt("c\\future.entry", written: now + day))
+	let stale = staleFiles(files, now: now, limit: trimLimitSeconds)
+	if stale.count() != 4 or stale.get(0) != "c\\old.entry" or stale.get(1) != "c\\old.summary" or stale.get(2) != "c\\old.names" or stale.get(3) != "c\\clock.1.tmp" 'stale'
+		panic("the trim deletes {stale.count()} files, not the old entry, summary, names index and temporary file")
+	end 'stale'
+end 'a file of the cache unused for five days is trimmed, and nothing else is'
+
+test 'a trim is due once a day'
+	let now = 100 * day
+	if not trimDue(Option.none, now: now) then panic("a cache never trimmed is not due")
+	if trimDue(Option.some(now - 23 * hour), now: now) then panic("a trim is due within a day of the last")
+	if not trimDue(Option.some(now - day), now: now) then panic("a trim is not due a day after the last")
+	if not trimDue(Option.some(now + hour), now: now) 'ahead'
+		panic("a trim whose stamp is ahead of the clock is never due")
+	end 'ahead'
+end 'a trim is due once a day'
+
+test 'a use is written down at most once an hour'
+	let now = 100 * day
+	if needsRefresh(now - hour, now: now) then panic("a use within the hour is written down")
+	if not needsRefresh(now - hour - 1, now: now) 'later'
+		panic("a use more than an hour after the last is not written down")
+	end 'later'
+	if needsRefresh(now + hour, now: now) then panic("a file ahead of the clock is written again")
+end 'a use is written down at most once an hour'
+
+// publicOf is the digest of the public text of one file of text, as a module's shown text is made.
+function publicOf(text String) returns table.Digest
+	var files = ast.FileSpanList.create(0)
+	let size = try text.byteLength() as diag.U32 otherwise panic("a test file past the range of an offset")
+	files.push(ast.FileSpan.make("m.maxon", text: text, start: 0 as diag.U32, endOff: size))
+	return publicDigest("m", text: text, files: files)
+end 'publicOf'
+
+test 'the clause of an interface that requires service is part of the public text of its module'
+	let plain = "interface Route\n\tfunction handle(n Count) returns Count\nend 'Route'\n"
+	let serviced = "interface Route requires service\n\tfunction handle(n Count) returns Count\nend 'Route'\n"
+	if publicOf(plain).equals(publicOf(serviced)) 'same'
+		panic("the summary of a module is the same with and without `requires service` on its interface")
+	end 'same'
+	let body = "type Echo implements Route\n\tfunction handle(n Count) returns Count\n\t\treturn n\n\tend 'handle'\nend 'Echo'\n"
+	let other = "type Echo implements Route\n\tfunction handle(n Count) returns Count\n\t\treturn n + 1\n\tend 'handle'\nend 'Echo'\n"
+	if not publicOf(body).equals(publicOf(other)) 'bodies'
+		panic("the summary of a module changes with the body of a method that no other module copies")
+	end 'bodies'
+end 'the clause of an interface that requires service is part of the public text of its module'
+
+test 'the parameters of a message are part of the public text of its module, which makes the error of its send'
+	let linear = "service Sink\n\texport function take(consumes token Token)\n\t\ttoken.end()\n\tend 'take'\nend 'Sink'\n"
+	let droppable = "service Sink\n\texport function take(consumes token Count)\n\t\ttoken.end()\n\tend 'take'\nend 'Sink'\n"
+	if publicOf(linear).equals(publicOf(droppable)) 'same'
+		panic("the summary of a module is the same whether its message takes a value that cannot be dropped or not")
+	end 'same'
+	let other = "service Sink\n\texport function take(consumes token Token)\n\t\ttoken.close()\n\tend 'take'\nend 'Sink'\n"
+	if not publicOf(linear).equals(publicOf(other)) 'bodies'
+		panic("the summary of a module changes with the body of a message that no other module copies")
+	end 'bodies'
+end 'the parameters of a message are part of the public text of its module, which makes the error of its send'

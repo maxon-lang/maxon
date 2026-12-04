@@ -18,12 +18,13 @@ the day the compiler stops agreeing with a verdict the model pinned. The rule se
 ## Tests
 
 <!-- test: model-finding-z-scc-three-cycle-wait-deep -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it with E3221. Model program `scc-three-cycle-wait-deep` of redteamZ/p8.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Sv
+service Sv
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -35,12 +36,12 @@ type Sv
 	end 'ask'
 end 'Sv'
 
-type Sw
+service Sw
 	var n as Num
 	var r as Sv.handle
 
 	static function create(n Num, r Sv.handle) returns Self
-		return Self{n: n, r: r}
+		return Self{n: n, r: r.clone()}
 	end 'create'
 
 	export function m()
@@ -74,8 +75,12 @@ end 'c'
 
 function main() returns ExitCode
 	let rV = spawn Sv.create(0)
-	let s = spawn Sw.create(0, r: rV.clone())
+	let s = spawn Sw.create(0, r: rV.handle)
 	try s.m() otherwise ignore
+	s.handle.shutdown()
+	s.wait()
+	rV.handle.shutdown()
+	rV.wait()
 	return 0
 end 'main'
 ```
@@ -84,12 +89,13 @@ error E3221: <fragment>:24:18: the message 'm' may wait (it calls 'a', which cal
 ```
 
 <!-- test: model-finding-z-scc-three-cycle-wait-deep-reordered -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it with E3221. Model program `scc-three-cycle-wait-deep-reordered` of redteamZ/p8.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Sv
+service Sv
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -101,12 +107,12 @@ type Sv
 	end 'ask'
 end 'Sv'
 
-type Sw
+service Sw
 	var n as Num
 	var r as Sv.handle
 
 	static function create(n Num, r Sv.handle) returns Self
-		return Self{n: n, r: r}
+		return Self{n: n, r: r.clone()}
 	end 'create'
 
 	export function m()
@@ -140,8 +146,12 @@ end 'b'
 
 function main() returns ExitCode
 	let rV = spawn Sv.create(0)
-	let s = spawn Sw.create(0, r: rV.clone())
+	let s = spawn Sw.create(0, r: rV.handle)
 	try s.m() otherwise ignore
+	s.handle.shutdown()
+	s.wait()
+	rV.handle.shutdown()
+	rV.wait()
 	return 0
 end 'main'
 ```
@@ -150,6 +160,7 @@ error E3221: <fragment>:24:18: the message 'm' may wait (it calls 'a', which cal
 ```
 
 <!-- test: model-finding-z-scc-record-methods -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it with E3221. Model program `scc-record-methods` of redteamZ/p8.txt, in capmodel `reggio/REPORTRTZ.txt`.
 
 ```maxon
@@ -189,7 +200,7 @@ type Kb
 	end 'm'
 end 'Kb'
 
-type Sv
+service Sv
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -201,12 +212,12 @@ type Sv
 	end 'ask'
 end 'Sv'
 
-type Sw
+service Sw
 	var n as Num
 	var r as Sv.handle
 
 	static function create(n Num, r Sv.handle) returns Self
-		return Self{n: n, r: r}
+		return Self{n: n, r: r.clone()}
 	end 'create'
 
 	export function m()
@@ -217,8 +228,12 @@ end 'Sw'
 
 function main() returns ExitCode
 	let rV = spawn Sv.create(0)
-	let s = spawn Sw.create(0, r: rV.clone())
+	let s = spawn Sw.create(0, r: rV.handle)
 	try s.m() otherwise ignore
+	s.handle.shutdown()
+	s.wait()
+	rV.handle.shutdown()
+	rV.wait()
 	return 0
 end 'main'
 ```
@@ -227,12 +242,13 @@ error E3221: <fragment>:58:18: the message 'm' may wait (it calls 'm', which cal
 ```
 
 <!-- test: model-finding-aa-send-fresh-tk -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `send-fresh-tk` of redteamAA/p10.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -240,10 +256,11 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Rc
+service Rc
 	var t as Tk
 
-	static function create(t isolated Tk) returns Self
+	static function create(consumes t Tk) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{t: merge t}
 	end 'create'
 
@@ -259,7 +276,7 @@ end 'g'
 
 function main() returns ExitCode
 	let r = spawn Rc.create(Tk.create(0))
-	let _ = g(r)
+	_ = g(r)
 	return 0
 end 'main'
 ```
@@ -268,12 +285,13 @@ end 'main'
 ```
 
 <!-- test: model-finding-aa-send-local-tk -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `send-local-tk` of redteamAA/p10.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -281,10 +299,11 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Rc
+service Rc
 	var t as Tk
 
-	static function create(t isolated Tk) returns Self
+	static function create(consumes t Tk) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{t: merge t}
 	end 'create'
 
@@ -301,7 +320,7 @@ end 'g'
 
 function main() returns ExitCode
 	let r = spawn Rc.create(Tk.create(0))
-	let _ = g(r)
+	_ = g(r)
 	return 0
 end 'main'
 ```
@@ -310,6 +329,8 @@ end 'main'
 ```
 
 <!-- test: model-finding-aa-send-iso-slot-then-write -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R3-SEND`; the compiler refuses it with E3217. Model program `send-iso-slot-then-write` of redteamAA/p3.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
@@ -324,14 +345,14 @@ type Bt
 end 'Bt'
 
 type Hh
-	var i as isolated Bt
+	var i as Bt
 
-	static function create(i isolated Bt) returns Self
+	static function create(consumes i Bt) returns Self
 		return Self{i: i}
 	end 'create'
 end 'Hh'
 
-type Rcv
+service Rcv
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -339,7 +360,6 @@ type Rcv
 	end 'create'
 
 	export function take(bV Bt)
-		let _ = bV
 		self.n = 1
 	end 'take'
 end 'Rcv'
@@ -357,6 +377,8 @@ error E3217: <fragment>:35:10: parameter `bV` of the message `Rcv.take` is a `Bt
 ```
 
 <!-- test: model-finding-aa-spawn-iso-slot-then-write -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R3-SEND`; the compiler refuses it with E3217. Model program `spawn-iso-slot-then-write` of redteamAA/p3.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
@@ -371,25 +393,24 @@ type Bt
 end 'Bt'
 
 type Hh
-	var i as isolated Bt
+	var i as Bt
 
-	static function create(i isolated Bt) returns Self
+	static function create(consumes i Bt) returns Self
 		return Self{i: i}
 	end 'create'
 end 'Hh'
 
-type Rcv
+service Rcv
 	var n as Num
 
 	static function create(bV Bt) returns Self
-		let _ = bV
 		return Self{n: 1}
 	end 'create'
 end 'Rcv'
 
 function main() returns ExitCode
 	let h = Hh.create(Bt.create(1))
-	let _ = spawn Rcv.create(h.i)
+	_ = spawn Rcv.create(h.i)
 	h.i.b = 2
 	return 0
 end 'main'
@@ -399,6 +420,8 @@ error E3217: <fragment>:31:10: parameter `bV` of the factory `Rcv.create` is a `
 ```
 
 <!-- test: model-finding-aa-send-match-payload-unique -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `send-match-payload-unique` of redteamAA/p9.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
@@ -409,7 +432,7 @@ union UT
 	none
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -417,10 +440,11 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Rc
+service Rc
 	var t as Tk
 
-	static function create(t isolated Tk) returns Self
+	static function create(consumes t Tk) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{t: merge t}
 	end 'create'
 
@@ -440,7 +464,7 @@ end 'g'
 
 function main() returns ExitCode
 	let r = spawn Rc.create(Tk.create(0))
-	let _ = g(r)
+	_ = g(r)
 	return 0
 end 'main'
 ```
@@ -449,12 +473,14 @@ error E3214: <fragment>:32:26: cannot hand 'q' to argument `tV` of the message `
 ```
 
 <!-- test: model-finding-aa-send-byref-param -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `send-byref-param` of redteamAA/p9.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -462,10 +488,11 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Rc
+service Rc
 	var t as Tk
 
-	static function create(t isolated Tk) returns Self
+	static function create(consumes t Tk) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{t: merge t}
 	end 'create'
 
@@ -474,7 +501,7 @@ type Rc
 	end 'put'
 end 'Rc'
 
-function g(r Rc.handle, tV mutable Tk) returns Num
+function g(r Rc.handle, mutates tV Tk) returns Num
 	try r.put(tV) otherwise ignore
 	return 0
 end 'g'
@@ -482,7 +509,7 @@ end 'g'
 function main() returns ExitCode
 	var tV = Tk.create(1)
 	let r = spawn Rc.create(Tk.create(0))
-	let _ = g(r, tV: tV)
+	_ = g(r, tV: tV)
 	return 0
 end 'main'
 ```
@@ -491,12 +518,14 @@ error E3214: <fragment>:25:12: cannot hand 'tV' to argument `tV` of the message 
 ```
 
 <!-- test: model-finding-aa-send-record-field-unique -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `send-record-field-unique` of redteamAA/p9.txt, in capmodel `reggio/REPORTRTAA.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -512,10 +541,11 @@ type Hold
 	end 'create'
 end 'Hold'
 
-type Rc
+service Rc
 	var t as Tk
 
-	static function create(t isolated Tk) returns Self
+	static function create(consumes t Tk) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{t: merge t}
 	end 'create'
 
@@ -532,7 +562,7 @@ end 'g'
 
 function main() returns ExitCode
 	let r = spawn Rc.create(Tk.create(0))
-	let _ = g(r)
+	_ = g(r)
 	return 0
 end 'main'
 ```
@@ -541,6 +571,8 @@ error E3214: <fragment>:34:12: cannot hand 'h.tk' to argument `tV` of the messag
 ```
 
 <!-- test: model-finding-ad-swap-field-self-state -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3198. Model program `swap-field-self-state` of redteamAD/t3.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -554,16 +586,16 @@ type Box
 	end 'create'
 end 'Box'
 
-type S
+service S
 	var k as Num
-	var b as isolated Box
+	var b as Box
 
-	static function create(k Num, b isolated Box) returns Self
+	static function create(k Num, consumes b Box) returns Self
 		return Self{k: k, b: b}
 	end 'create'
 
 	export function go()
-		let _ = swap self.b with self.b
+		_ = exchange(self.b, value: self.b)
 	end 'go'
 end 'S'
 
@@ -596,14 +628,14 @@ type Bx
 end 'Bx'
 
 type Hd
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(item isolated Bx) returns Self
+	static function create(consumes item Bx) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Hd'
 
-type S
+service S
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -622,9 +654,11 @@ end 'waitIt'
 
 function main() returns ExitCode
 	let sv = spawn S.create(0)
-	let h = Hd.create(Bx.create(1)) as isolated Hd
-	let fh = freeze h
-	let _ = fh.item.touch(sv)
+	let h = Hd.create(Bx.create(1)) as Hd
+	let fh = freeze(h)
+	_ = fh.item.touch(sv)
+	sv.handle.shutdown()
+	sv.wait()
 	return 0
 end 'main'
 ```
@@ -638,7 +672,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Sf
+service Sf
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -648,21 +682,21 @@ type Sf
 	export function go(me Sf.handle)
 		try me.again(me.clone()) otherwise (sendFailure) 'h1'
 			match sendFailure 'x2'
-				mailboxFull then break
 				serviceStopped then break
 			end 'x2'
 		end 'h1'
 	end 'go'
 
-	export function again(me Sf.handle)
-		let _ = me
+	export function again(mutates self, me Sf.handle)
 		self.n = 1
 	end 'again'
 end 'Sf'
 
 function main() returns ExitCode
 	let s = spawn Sf.create(0)
-	try s.go(s.clone()) otherwise ignore
+	try s.go(s.handle) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -671,12 +705,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-k-send-iso-via-fn -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k-send-iso-via-fn` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -684,23 +719,22 @@ type Tok is unique
 	end 'create'
 end 'Tok'
 
-type Hr2
+service Hr2
 	var n as Num
-	var t as isolated Tok
+	var t as Tok
 
-	static function create(n Num, t isolated Tok) returns Self
+	static function create(n Num, consumes t Tok) returns Self
 		return Self{n: n, t: t}
 	end 'create'
 
-	export function take(x isolated Tok)
+	export function take(mutates self, consumes x Tok)
 		self.t = x
 	end 'take'
 end 'Hr2'
 
-function give(h Hr2.handle, tV isolated Tok)
+function give(h Hr2.handle, consumes tV Tok)
 	try h.take(tV) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
@@ -708,7 +742,7 @@ end 'give'
 
 function main() returns ExitCode
 	let h = spawn Hr2.create(0, t: Tok.create(0))
-	let tV = Tok.create(1) as isolated Tok
+	let tV = Tok.create(1) as Tok
 	give(h, tV: tV)
 	give(h, tV: tV)
 	return 0
@@ -724,7 +758,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -732,7 +766,7 @@ type Tok is unique
 	end 'create'
 end 'Tok'
 
-type Kq
+service Kq
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -746,17 +780,17 @@ type Kq
 end 'Kq'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
 	let k = spawn Kq.create(0)
 	try k.go(Tok.create(0)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
@@ -765,32 +799,37 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-hc-three-chain -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `hc-three-chain` of redteamAD.hand_ad5, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias B_handleArray = Array with B.handle
+
 typealias C_handleArray = Array with C.handle
 
-type A
+service A
 	var k as Num
 	var xs as B_handleArray
 
-	static function create(k Num, xs isolated B_handleArray) returns Self
+	static function create(k Num, consumes xs B_handleArray) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{k: k, xs: merge xs}
 	end 'create'
 end 'A'
 
-type B
+service B
 	var k as Num
 	var xs as C_handleArray
 
-	static function create(k Num, xs isolated C_handleArray) returns Self
+	static function create(k Num, consumes xs C_handleArray) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{k: k, xs: merge xs}
 	end 'create'
 end 'B'
 
-type C
+service C
 	var k as Num
 	var n as Num
 
@@ -800,9 +839,9 @@ type C
 end 'C'
 
 function main() returns ExitCode
-	let _ = spawn C.create(0, n: 1)
-	let _ = spawn B.create(0, xs: C_handleArray.create(0))
-	let _ = spawn A.create(0, xs: B_handleArray.create(0))
+	_ = spawn C.create(0, n: 1)
+	_ = spawn B.create(0, xs: C_handleArray.create(0))
+	_ = spawn A.create(0, xs: B_handleArray.create(0))
 	return 0
 end 'main'
 ```
@@ -811,12 +850,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-hc-spawn-in-factory-cycle -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `hc-spawn-in-factory-cycle` of redteamAD.hand_ad5, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type B
+service B
 	var k as Num
 
 	static function create(x Num) returns Self
@@ -824,17 +864,18 @@ type B
 	end 'create'
 end 'B'
 
-type A
+service A
 	var k as Num
 	var b as B.handle
 
 	static function create(x Num) returns Self
-		return Self{k: x, b: spawn B.create(x)}
+		let b2 = spawn B.create(x)
+		return Self{k: x, b: b2.handle}
 	end 'create'
 end 'A'
 
 function main() returns ExitCode
-	let _ = spawn A.create(0)
+	_ = spawn A.create(0)
 	return 0
 end 'main'
 ```
@@ -843,12 +884,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-d-spawn-in-factory-chain -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `d-spawn-in-factory-chain` of redteamAD.hand_ad8, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Pl
+service Pl
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -864,27 +906,27 @@ type Pl
 	end 'plain'
 end 'Pl'
 
-type Qq
+service Qq
 	var n as Num
 
 	static function create(p Pl.handle) returns Self
-		let _ = p
 		return Self{n: 1}
 	end 'create'
 end 'Qq'
 
-type Rr
+service Rr
 	var n as Num
 	var q as Qq.handle
 
 	static function create(p Pl.handle) returns Self
-		return Self{q: spawn Qq.create(p.clone()), n: 2}
+		let qq = spawn Qq.create(p.clone())
+		return Self{q: qq.handle, n: 2}
 	end 'create'
 end 'Rr'
 
 function main() returns ExitCode
 	let p = spawn Pl.create(0)
-	let _ = spawn Rr.create(p.clone())
+	_ = spawn Rr.create(p.handle)
 	return 0
 end 'main'
 ```
@@ -898,7 +940,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Q
+service Q
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -909,23 +951,26 @@ type Q
 		return 5
 	end 'ping'
 
-	export function poke()
+	export function poke(mutates self)
 		self.k = 1
 	end 'poke'
 end 'Q'
 
-type Fw
+service Fw
 	var n as Num
 
 	static function create(o Q.handle) returns Self
-		let _ = o
 		return Self{n: 1}
 	end 'create'
 end 'Fw'
 
 function main() returns ExitCode
 	let q = spawn Q.create(0)
-	let _ = spawn Fw.create(q.clone())
+	let fw = spawn Fw.create(q.handle)
+	fw.handle.shutdown()
+	fw.wait()
+	q.handle.shutdown()
+	q.wait()
 	return 0
 end 'main'
 ```
@@ -934,12 +979,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ae-h-msg-await -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it with E3221. Model program `h-msg-await` of redteamAE.hand_ae3, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Q
+service Q
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -950,12 +996,12 @@ type Q
 		return 5
 	end 'ping'
 
-	export function poke()
+	export function poke(mutates self)
 		self.k = 1
 	end 'poke'
 end 'Q'
 
-type Mw
+service Mw
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -964,7 +1010,7 @@ type Mw
 
 	export function go(o Q.handle) returns Num
 		let r = try o.ping() otherwise panic("send failed")
-		let _ = await r
+		_ = await r
 		return 0
 	end 'go'
 end 'Mw'
@@ -972,8 +1018,12 @@ end 'Mw'
 function main() returns ExitCode
 	let q = spawn Q.create(0)
 	let m = spawn Mw.create(0)
-	let r = try m.go(q.clone()) otherwise panic("send failed")
-	let _ = await r
+	let r = try m.go(q.handle) otherwise panic("send failed")
+	_ = await r
+	m.handle.shutdown()
+	m.wait()
+	q.handle.shutdown()
+	q.wait()
 	return 0
 end 'main'
 ```
@@ -982,12 +1032,13 @@ error E3221: <fragment>:27:18: the message 'go' may wait (it awaits a reply from
 ```
 
 <!-- test: model-hand-af-p3-holder-await-payload-direct -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R5-HOLDWAIT`; the compiler refuses it with E3221. Model program `p3-holder-await-payload-direct` of redteamAF.hand_af11, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type S2
+service S2
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -999,7 +1050,7 @@ type S2
 	end 'plain'
 end 'S2'
 
-type D
+service D
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1008,14 +1059,14 @@ type D
 
 	export function go(s S2.handle)
 		let q = try s.plain() otherwise panic("send failed")
-		let _ = await q
+		_ = await q
 	end 'go'
 end 'D'
 
 function main() returns ExitCode
 	let s = spawn S2.create(0)
 	let d = spawn D.create(0)
-	try d.go(s.clone()) otherwise ignore
+	try d.go(s.handle) otherwise ignore
 	return 0
 end 'main'
 ```
@@ -1024,6 +1075,8 @@ error E3221: <fragment>:23:18: the message 'go' may wait (it awaits a reply from
 ```
 
 <!-- test: model-hand-af-h5-owned-payload-carries-handle -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `h5-owned-payload-carries-handle` of redteamAF.hand_af7, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -1031,7 +1084,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Hu
 	none
-	has(h isolated Hx)
+	has(h Hx)
 end 'Hu'
 
 type Hx
@@ -1042,16 +1095,15 @@ type Hx
 	end 'create'
 end 'Hx'
 
-type Fx
+service Fx
 	var n as Num
-	var h as isolated Hx
+	var h as Hx
 
-	static function create(n Num, h isolated Hx) returns Self
+	static function create(n Num, consumes h Hx) returns Self
 		return Self{n: n, h: h}
 	end 'create'
 
 	export function put(me Fx.handle)
-		let _ = me
 		let u = Hu.has(Hx.create(1))
 		match u 'x1'
 			none then break
@@ -1062,7 +1114,7 @@ end 'Fx'
 
 function main() returns ExitCode
 	let f = spawn Fx.create(0, h: Hx.create(0))
-	try f.put(f.clone()) otherwise ignore
+	try f.put(f.handle) otherwise ignore
 	return 0
 end 'main'
 ```
@@ -1071,10 +1123,12 @@ error E3197: <fragment>:30:16: cannot write 'h' through 'self', which is read-on
 ```
 
 <!-- test: model-hand-ag-u1-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u1-none` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1084,7 +1138,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1092,7 +1146,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1100,7 +1154,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1117,7 +1171,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1131,7 +1185,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1155,10 +1209,10 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let uV = UT.have(Tk.create(1))
-	let _ = Holdu.create(UT.none)
-	let _ = UTArray.create(0)
+	_ = Holdu.create(UT.none)
+	_ = UTArray.create(0)
 	match uV 'x1'
 		none then break
 		have then break
@@ -1171,10 +1225,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u2-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u2-none` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1184,7 +1240,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1192,7 +1248,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1200,7 +1256,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1217,7 +1273,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1231,7 +1287,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1255,9 +1311,6 @@ type Su
 end 'Su'
 
 function f(uV UT, su Su.handle, hd Holdu, ua UTArray)
-	let _ = su
-	let _ = hd
-	let _ = ua
 	match uV 'x1'
 		none then break
 		have then break
@@ -1277,10 +1330,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u3-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u3-none` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1290,7 +1345,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1298,7 +1353,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1306,7 +1361,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1323,7 +1378,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1337,7 +1392,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1361,9 +1416,9 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let hd = Holdu.create(UT.have(Tk.create(1)))
-	let _ = UTArray.create(0)
+	_ = UTArray.create(0)
 	match hd.u 'x1'
 		none then break
 		have then break
@@ -1376,10 +1431,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u1-copy -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u1-copy` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1389,7 +1446,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1397,7 +1454,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1405,7 +1462,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1422,7 +1479,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1436,7 +1493,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1460,13 +1517,13 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let uV = UT.have(Tk.create(1))
-	let _ = Holdu.create(UT.none)
-	let _ = UTArray.create(0)
+	_ = Holdu.create(UT.none)
+	_ = UTArray.create(0)
 	match uV 'x1'
 		none then break
-		have then let _ = uV
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -1476,10 +1533,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u2-copy -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u2-copy` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1489,7 +1548,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1497,7 +1556,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1505,7 +1564,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1522,7 +1581,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1536,7 +1595,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1560,12 +1619,9 @@ type Su
 end 'Su'
 
 function f(uV UT, su Su.handle, hd Holdu, ua UTArray)
-	let _ = su
-	let _ = hd
-	let _ = ua
 	match uV 'x1'
 		none then break
-		have then let _ = uV
+		have then break
 	end 'x1'
 end 'f'
 
@@ -1582,10 +1638,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u3-copy -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `u3-copy` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1595,7 +1654,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1603,7 +1662,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1611,7 +1670,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1628,7 +1687,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1642,7 +1701,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1666,12 +1725,12 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let hd = Holdu.create(UT.have(Tk.create(1)))
-	let _ = UTArray.create(0)
+	_ = UTArray.create(0)
 	match hd.u 'x1'
 		none then break
-		have then let _ = hd.u
+		have then let ignored1 = hd.u
 	end 'x1'
 	return 0
 end 'main'
@@ -1681,10 +1740,12 @@ error E3214: <fragment>:88:17: cannot bind '_' to a unique value read out of a f
 ```
 
 <!-- test: model-hand-ag-u1-call -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u1-call` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1694,7 +1755,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1702,7 +1763,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1710,7 +1771,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1727,7 +1788,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1741,7 +1802,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1772,10 +1833,10 @@ function eatUT(uV UT)
 end 'eatUT'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let uV = UT.have(Tk.create(1))
-	let _ = Holdu.create(UT.none)
-	let _ = UTArray.create(0)
+	_ = Holdu.create(UT.none)
+	_ = UTArray.create(0)
 	match uV 'x1'
 		none then break
 		have then eatUT(uV)
@@ -1788,10 +1849,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u2-call -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u2-call` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1801,7 +1864,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1809,7 +1872,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1817,7 +1880,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1834,7 +1897,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1848,7 +1911,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1879,9 +1942,6 @@ function eatUT(uV UT)
 end 'eatUT'
 
 function f(uV UT, su Su.handle, hd Holdu, ua UTArray)
-	let _ = su
-	let _ = hd
-	let _ = ua
 	match uV 'x1'
 		none then break
 		have then eatUT(uV)
@@ -1901,10 +1961,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u3-call -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `u3-call` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1914,7 +1976,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -1922,7 +1984,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1930,7 +1992,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -1947,7 +2009,7 @@ type Holdu
 	end 'create'
 end 'Holdu'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1961,7 +2023,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(uV isolated UI)
+	export function takeI(consumes uV UI)
 		match uV 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -1992,9 +2054,9 @@ function eatUT(uV UT)
 end 'eatUT'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let hd = Holdu.create(UT.have(Tk.create(1)))
-	let _ = UTArray.create(0)
+	_ = UTArray.create(0)
 	match hd.u 'x1'
 		none then break
 		have then eatUT(hd.u)
@@ -2007,6 +2069,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-j1-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `j1-none` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -2019,7 +2082,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -2027,7 +2090,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2035,7 +2098,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -2044,7 +2107,7 @@ type Tj is unique
 	end 'create'
 end 'Tj'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2058,7 +2121,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(u isolated UI)
+	export function takeI(consumes u UI)
 		match u 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -2082,7 +2145,7 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let u = UJ.have(Tj.create(1, t: Tk.create(2)))
 	match u 'x1'
 		none then break
@@ -2096,6 +2159,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-j1-inner-read -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `j1-inner-read` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -2108,7 +2172,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -2116,7 +2180,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2124,7 +2188,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -2133,7 +2197,7 @@ type Tj is unique
 	end 'create'
 end 'Tj'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2147,7 +2211,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(u isolated UI)
+	export function takeI(consumes u UI)
 		match u 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -2171,11 +2235,11 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let u = UJ.have(Tj.create(1, t: Tk.create(2)))
 	match u 'x1'
 		none then break
-		have(j) then let _ = j.t.n
+		have(j) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -2185,6 +2249,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-j1-inner-write -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `j1-inner-write` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -2197,7 +2262,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -2205,7 +2270,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2213,7 +2278,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -2222,7 +2287,7 @@ type Tj is unique
 	end 'create'
 end 'Tj'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2236,7 +2301,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(u isolated UI)
+	export function takeI(consumes u UI)
 		match u 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -2260,7 +2325,7 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let u = UJ.have(Tj.create(1, t: Tk.create(2)))
 	match u 'x1'
 		none then break
@@ -2274,6 +2339,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-j1-inner-move -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `j1-inner-move` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -2286,7 +2353,7 @@ end 'UT'
 
 union UI
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'UI'
 
 union UJ
@@ -2294,7 +2361,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2302,7 +2369,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -2311,7 +2378,7 @@ type Tj is unique
 	end 'create'
 end 'Tj'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2325,7 +2392,7 @@ type Su
 		end 'x1'
 	end 'take'
 
-	export function takeI(u isolated UI)
+	export function takeI(consumes u UI)
 		match u 'x1'
 			none then break
 			have(tV) then tV.n = 1
@@ -2349,11 +2416,11 @@ type Su
 end 'Su'
 
 function main() returns ExitCode
-	let _ = spawn Su.create(0)
+	_ = spawn Su.create(0)
 	let u = UJ.have(Tj.create(1, t: Tk.create(2)))
 	match u 'x1'
 		none then break
-		have(j) then let _ = j.t
+		have(j) then let ignored1 = j.t
 	end 'x1'
 	return 0
 end 'main'
@@ -2363,13 +2430,15 @@ error E3214: <fragment>:78:20: cannot bind '_' to a unique value read out of a f
 ```
 
 <!-- test: model-hand-ag-f1-none -->
+<!-- skip: language difference: what crosses into a service is moved or frozen, never lent (README, Where it differs from Maxon: Services) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f1-none` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2377,7 +2446,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2392,11 +2461,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for _ in xs 'f1'
-		let _ = 0 as Num
+		let ignored1 = 0 as Num
 	end 'f1'
 	return 0
 end 'main'
@@ -2406,13 +2475,15 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-f2-none -->
+<!-- skip: language difference: what crosses into a service is moved or frozen, never lent (README, Where it differs from Maxon: Services) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-none` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2428,7 +2499,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2443,11 +2514,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let h = Hs2.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for _ in h.xs 'f1'
-		let _ = 0 as Num
+		let ignored1 = 0 as Num
 	end 'f1'
 	return 0
 end 'main'
@@ -2457,13 +2528,16 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-f1-copy -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f1-copy` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2471,7 +2545,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2486,11 +2560,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for _ in xs 'f1'
-		let _ = xs
+		let ignored1 = xs
 	end 'f1'
 	return 0
 end 'main'
@@ -2500,13 +2574,16 @@ error E3102: <fragment>:32:11: use of moved value 'xs': it was moved in an earli
 ```
 
 <!-- test: model-hand-ag-f2-copy -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-copy` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2522,7 +2599,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2537,11 +2614,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let h = Hs2.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for _ in h.xs 'f1'
-		let _ = h.xs
+		let ignored1 = h.xs
 	end 'f1'
 	return 0
 end 'main'
@@ -2551,13 +2628,16 @@ error E3214: <fragment>:40:7: cannot bind '_' to a unique value read out of a fi
 ```
 
 <!-- test: model-hand-ag-f1-copy-read -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f1-copy-read` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2565,7 +2645,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2580,12 +2660,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for t in xs 'f1'
-		let _ = xs
-		let _ = t.n
+		let ignored1 = xs
 	end 'f1'
 	return 0
 end 'main'
@@ -2595,13 +2674,16 @@ error E3102: <fragment>:32:11: use of moved value 'xs': it was moved in an earli
 ```
 
 <!-- test: model-hand-ag-f2-copy-read -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-copy-read` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2617,7 +2699,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2632,12 +2714,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let h = Hs2.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for t in h.xs 'f1'
-		let _ = h.xs
-		let _ = t.n
+		let ignored1 = h.xs
 	end 'f1'
 	return 0
 end 'main'
@@ -2647,13 +2728,16 @@ error E3214: <fragment>:40:7: cannot bind '_' to a unique value read out of a fi
 ```
 
 <!-- test: model-hand-ag-f1-copy-write -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f1-copy-write` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2661,7 +2745,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2676,11 +2760,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for t in xs 'f1'
-		let _ = xs
+		let ignored1 = xs
 		t.n = 4
 	end 'f1'
 	return 0
@@ -2691,13 +2775,16 @@ error E3102: <fragment>:32:11: use of moved value 'xs': it was moved in an earli
 ```
 
 <!-- test: model-hand-ag-f2-copy-write -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-copy-write` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2713,7 +2800,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2728,11 +2815,11 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let h = Hs2.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for t in h.xs 'f1'
-		let _ = h.xs
+		let ignored1 = h.xs
 		t.n = 4
 	end 'f1'
 	return 0
@@ -2743,13 +2830,16 @@ error E3214: <fragment>:40:7: cannot bind '_' to a unique value read out of a fi
 ```
 
 <!-- test: model-hand-ag-f1-call -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f1-call` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2757,7 +2847,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2778,7 +2868,7 @@ function eatArr(xs TkArray)
 end 'eatArr'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for _ in xs 'f1'
@@ -2792,13 +2882,16 @@ error E3207: <fragment>:38:10: 'eatArr' needs a writable parameter 'xs' at line 
 ```
 
 <!-- test: model-hand-ag-f2-call -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f2-call` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2814,7 +2907,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2835,7 +2928,7 @@ function eatArr(xsV TkArray)
 end 'eatArr'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let h = Hs2.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for _ in h.xs 'f1'
@@ -2849,13 +2942,16 @@ error E3207: <fragment>:46:10: 'eatArr' needs a writable parameter 'xsV' at line
 ```
 
 <!-- test: model-hand-ag-f1-call-write -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f1-call-write` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2863,7 +2959,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2884,7 +2980,7 @@ function eatArr(xs TkArray)
 end 'eatArr'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for t in xs 'f1'
@@ -2899,13 +2995,16 @@ error E3207: <fragment>:38:10: 'eatArr' needs a writable parameter 'xs' at line 
 ```
 
 <!-- test: model-hand-ag-f2-call-write -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f2-call-write` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2921,7 +3020,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2942,7 +3041,7 @@ function eatArr(xsV TkArray)
 end 'eatArr'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let h = Hs2.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for t in h.xs 'f1'
@@ -2957,13 +3056,16 @@ error E3207: <fragment>:46:10: 'eatArr' needs a writable parameter 'xsV' at line
 ```
 
 <!-- test: model-hand-ag-f1-send -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f1-send` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2971,7 +3073,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2992,7 +3094,6 @@ function main() returns ExitCode
 	for t in xs 'f1'
 		try su.takeA(xs) otherwise (sendFailure) 'h2'
 			match sendFailure 'x3'
-				mailboxFull then break
 				serviceStopped then break
 			end 'x3'
 		end 'h2'
@@ -3006,13 +3107,16 @@ error E3102: <fragment>:32:16: use of moved value 'xs': it was moved in an earli
 ```
 
 <!-- test: model-hand-ag-f2-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-send` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3028,7 +3132,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3049,7 +3153,6 @@ function main() returns ExitCode
 	for t in h.xs 'f1'
 		try su.takeA(h.xs) otherwise (sendFailure) 'h2'
 			match sendFailure 'x3'
-				mailboxFull then break
 				serviceStopped then break
 			end 'x3'
 		end 'h2'
@@ -3063,13 +3166,16 @@ error E3214: <fragment>:40:16: cannot hand 'h.xs' to argument `xsV` of the messa
 ```
 
 <!-- test: model-hand-ag-f1-assign -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f1-assign` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3077,7 +3183,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3092,7 +3198,7 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	var xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for t in xs 'f1'
@@ -3107,13 +3213,16 @@ error E3203: <fragment>:32:3: 'xs' roots what 'f1' lends or iterates and cannot 
 ```
 
 <!-- test: model-hand-ag-f2-assign -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `f2-assign` of redteamAG.hand_ag6, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3129,7 +3238,7 @@ type Hs2
 	end 'create'
 end 'Hs2'
 
-type Sa
+service Sa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3144,7 +3253,7 @@ type Sa
 end 'Sa'
 
 function main() returns ExitCode
-	let _ = spawn Sa.create(0)
+	_ = spawn Sa.create(0)
 	let h = Hs2.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for t in h.xs 'f1'
@@ -3174,26 +3283,22 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
-		return Self{keep: keep, item: item}
+	static function create(keep Bx, consumes item Bx) returns Self
+		return Self{keep: keep.clone(), item: item}
 	end 'create'
 end 'Wo'
 
-type Sk
+service Sk
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function take(b isolated Bx)
-		let _ = b.n
+	export function take(consumes b Bx)
 	end 'take'
-
-	export function takeW(w isolated Wo)
-		let _ = w.keep.n
+	export function takeW(consumes w Wo)
 	end 'takeW'
 end 'Sk'
 
@@ -3201,6 +3306,8 @@ function main() returns ExitCode
 	let w = Bx.create(1)
 	let k = spawn Sk.create(0)
 	try k.take(w) otherwise ignore
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
@@ -3224,34 +3331,32 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
-		return Self{keep: keep, item: item}
+	static function create(keep Bx, consumes item Bx) returns Self
+		return Self{keep: keep.clone(), item: item}
 	end 'create'
 end 'Wo'
 
-type Sk
+service Sk
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function take(b isolated Bx)
-		let _ = b.n
+	export function take(consumes b Bx)
 	end 'take'
-
-	export function takeW(w isolated Wo)
-		let _ = w.keep.n
+	export function takeW(consumes w Wo)
 	end 'takeW'
 end 'Sk'
 
 function main() returns ExitCode
-	let w = Bx.create(1)
+	var w = Bx.create(1)
 	w.n = 4
 	let k = spawn Sk.create(0)
 	try k.take(w) otherwise ignore
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
@@ -3265,27 +3370,26 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Sc
+service Sc
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function poke()
+	export function poke(mutates self)
 		self.n = 1
 	end 'poke'
 end 'Sc'
 
-type Cap1
+service Cap1
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function takeH(h Sc.handle)
-		let _ = h
+	export function takeH(mutates self, h Sc.handle)
 		self.n = 1
 	end 'takeH'
 
@@ -3298,7 +3402,7 @@ type Cap1
 		end 'w1'
 	end 'busy'
 
-	export function poke()
+	export function poke(mutates self)
 		self.n = 1
 	end 'poke'
 end 'Cap1'
@@ -3308,26 +3412,27 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let k = spawn(capacity: 1) Cap1.create(0)
+	let k = spawn Cap1.create(0)
 	let s = spawn Sc.create(0)
 	try k.busy() otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
 	try k.poke() otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x4'
 	end 'h3'
-	try k.takeH(s.clone()) otherwise (sendFailure) 'h5'
+	try k.takeH(s.handle) otherwise (sendFailure) 'h5'
 		match sendFailure 'x6'
-			mailboxFull then try s.poke() otherwise ignore
 			serviceStopped then try s.poke() otherwise ignore
 		end 'x6'
 	end 'h5'
+	s.handle.shutdown()
+	s.wait()
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
@@ -3336,6 +3441,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a7-lend-result-sent -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a7-lend-result-sent` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -3346,7 +3453,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3354,16 +3461,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -3386,6 +3490,8 @@ error E3200: <fragment>:39:24: 'idUT(u)' crosses to the service it is sent to on
 ```
 
 <!-- test: model-hand-ai-c6-send-payload -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c6-send-payload` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -3396,7 +3502,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3404,20 +3510,15 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sw
+service Sw
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
 	export function putU(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'putU'
-
 	export function putT(x Tk)
-		let _ = x.n
 	end 'putT'
 end 'Sw'
 
@@ -3436,6 +3537,8 @@ error E3214: <fragment>:39:27: cannot hand 't' to argument `x` of the message `S
 ```
 
 <!-- test: model-hand-ai-c7-spawn-payload -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c7-spawn-payload` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -3446,7 +3549,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3454,7 +3557,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sq
+service Sq
 	var t as Tk
 
 	static function create(x Tk) returns Self
@@ -3466,7 +3569,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have(tV) then let _ = spawn Sq.create(tV)
+		have(tV) then _ = spawn Sq.create(tV)
 	end 'x1'
 	return 0
 end 'main'
@@ -3476,10 +3579,12 @@ error E3214: <fragment>:29:41: cannot hand 'tV' to argument `x` of `spawn Sq.cre
 ```
 
 <!-- test: model-hand-ai-p-none-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-none-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3497,31 +3602,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -3530,13 +3629,13 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
-		q1 then let _ = 1 as Num
+		q1 then break
 	end 'x1'
 	return 0
 end 'main'
@@ -3546,10 +3645,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-none-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-none-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3567,31 +3668,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -3601,12 +3696,12 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
-		q1 then let _ = 1 as Num
+		q1 then break
 	end 'x1'
 	fb.n = 2
 	return 0
@@ -3617,10 +3712,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-none-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-none-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3638,31 +3735,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -3671,13 +3762,13 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
-		q1 then let _ = 1 as Num
+		q1 then break
 	end 'x1'
 	fr.keep.n = 4
 	return 0
@@ -3688,10 +3779,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-keepin-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-keepin-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3709,31 +3802,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -3743,9 +3830,9 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = fb
@@ -3758,10 +3845,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-keepin-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-keepin-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3779,31 +3868,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -3813,9 +3896,9 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = fb
@@ -3829,10 +3912,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-keepin-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-keepin-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3850,31 +3935,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -3885,8 +3964,8 @@ end 'Sv3'
 function main() returns ExitCode
 	let fb = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = fb
@@ -3900,10 +3979,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-keepin-fr-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-keepin-fr-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3921,31 +4002,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -3954,10 +4029,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = fr.keep
@@ -3970,10 +4045,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-keepin-fr-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-keepin-fr-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -3991,31 +4068,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4026,8 +4097,8 @@ end 'Sv3'
 function main() returns ExitCode
 	let fb = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = fr.keep
@@ -4041,10 +4112,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-keepin-fr-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-keepin-fr-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4062,31 +4135,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4095,10 +4162,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = fr.keep
@@ -4112,10 +4179,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-out-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-out-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4133,31 +4202,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4166,13 +4229,13 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
-		q1(o) then let _ = o.keep
+		q1(o) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -4182,10 +4245,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-out-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-out-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4203,31 +4268,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4237,12 +4296,12 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
-		q1(o) then let _ = o.keep
+		q1(o) then break
 	end 'x1'
 	fb.n = 2
 	return 0
@@ -4253,10 +4312,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-out-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-out-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4274,31 +4335,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4307,13 +4362,13 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
-		q1(o) then let _ = o.keep
+		q1(o) then break
 	end 'x1'
 	fr.keep.n = 4
 	return 0
@@ -4324,10 +4379,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-out-fr-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-out-fr-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4345,31 +4402,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4378,10 +4429,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then fr.keep = o.keep
@@ -4394,10 +4445,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-out-fr-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-out-fr-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4415,31 +4468,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4450,8 +4497,8 @@ end 'Sv3'
 function main() returns ExitCode
 	let fb = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then fr.keep = o.keep
@@ -4465,10 +4512,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-out-fr-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-out-fr-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4486,31 +4535,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4519,10 +4562,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then fr.keep = o.keep
@@ -4536,10 +4579,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-newin-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-newin-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4557,31 +4602,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4590,10 +4629,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = Bx.create(5)
@@ -4606,10 +4645,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-newin-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-newin-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4627,31 +4668,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4661,9 +4696,9 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = Bx.create(5)
@@ -4677,10 +4712,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-newin-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-newin-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4698,31 +4735,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4731,10 +4762,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep = Bx.create(5)
@@ -4748,10 +4779,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-fieldint-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-fieldint-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4769,31 +4802,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4802,10 +4829,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep.n = 6
@@ -4818,10 +4845,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-fieldint-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-fieldint-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4839,31 +4868,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4873,9 +4896,9 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep.n = 6
@@ -4889,10 +4912,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-fieldint-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-fieldint-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4910,31 +4935,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -4943,10 +4962,10 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+	_ = spawn Sv3.create(0)
+	let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 	match u 'x1'
 		q0 then break
 		q1(o) then o.keep.n = 6
@@ -4960,10 +4979,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-i-none-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i-none-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -4973,7 +4994,7 @@ end 'Pq'
 
 union Iq
 	i0
-	i1(w isolated Wo)
+	i1(w Wo)
 end 'Iq'
 
 type Bx
@@ -4986,31 +5007,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5019,13 +5034,13 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Iq
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as Iq
 	match u 'x1'
 		i0 then break
-		i1 then let _ = 1 as Num
+		i1 then break
 	end 'x1'
 	return 0
 end 'main'
@@ -5035,10 +5050,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-i-none-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i-none-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5048,7 +5065,7 @@ end 'Pq'
 
 union Iq
 	i0
-	i1(w isolated Wo)
+	i1(w Wo)
 end 'Iq'
 
 type Bx
@@ -5061,31 +5078,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5095,12 +5106,12 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Iq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as Iq
 	match u 'x1'
 		i0 then break
-		i1 then let _ = 1 as Num
+		i1 then break
 	end 'x1'
 	fb.n = 2
 	return 0
@@ -5111,10 +5122,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-i-none-none-fr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i-none-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5124,7 +5137,7 @@ end 'Pq'
 
 union Iq
 	i0
-	i1(w isolated Wo)
+	i1(w Wo)
 end 'Iq'
 
 type Bx
@@ -5137,31 +5150,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5170,13 +5177,13 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
+	_ = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Iq
+	_ = spawn Sv3.create(0)
+	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as Iq
 	match u 'x1'
 		i0 then break
-		i1 then let _ = 1 as Num
+		i1 then break
 	end 'x1'
 	fr.keep.n = 4
 	return 0
@@ -5187,10 +5194,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-i-swap-item-fb-none-none -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i-swap-item-fb-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5200,7 +5210,7 @@ end 'Pq'
 
 union Iq
 	i0
-	i1(w isolated Wo)
+	i1(w Wo)
 end 'Iq'
 
 type Bx
@@ -5213,31 +5223,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5247,12 +5251,12 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Iq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as Iq
 	match u 'x1'
 		i0 then break
-		i1(o) then let _ = swap o.item with fb
+		i1(o) then _ = exchange(o.item, value: fb)
 	end 'x1'
 	return 0
 end 'main'
@@ -5262,10 +5266,13 @@ error E3200: <fragment>:64:39: 'fb' is not isolated: only a clean call, a `swap`
 ```
 
 <!-- test: model-hand-ai-i-swap-item-fb-none-fb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i-swap-item-fb-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5275,7 +5282,7 @@ end 'Pq'
 
 union Iq
 	i0
-	i1(w isolated Wo)
+	i1(w Wo)
 end 'Iq'
 
 type Bx
@@ -5288,31 +5295,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5322,12 +5323,12 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Iq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as Iq
 	match u 'x1'
 		i0 then break
-		i1(o) then let _ = swap o.item with fb
+		i1(o) then _ = exchange(o.item, value: fb)
 	end 'x1'
 	fb.n = 2
 	return 0
@@ -5338,10 +5339,13 @@ error E3200: <fragment>:64:39: 'fb' is not isolated: only a clean call, a `swap`
 ```
 
 <!-- test: model-hand-ai-i-swap-item-fb-none-fr -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i-swap-item-fb-none-fr` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5351,7 +5355,7 @@ end 'Pq'
 
 union Iq
 	i0
-	i1(w isolated Wo)
+	i1(w Wo)
 end 'Iq'
 
 type Bx
@@ -5364,31 +5368,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5399,11 +5397,11 @@ end 'Sv3'
 function main() returns ExitCode
 	let fb = Bx.create(7)
 	let fr = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Iq
+	_ = spawn Sv3.create(0)
+	let u = Iq.i1(Wo.create(Bx.create(0), item: Bx.create(1))) as Iq
 	match u 'x1'
 		i0 then break
-		i1(o) then let _ = swap o.item with fb
+		i1(o) then _ = exchange(o.item, value: fb)
 	end 'x1'
 	fr.keep.n = 4
 	return 0
@@ -5414,10 +5412,12 @@ error E3200: <fragment>:64:39: 'fb' is not isolated: only a clean call, a `swap`
 ```
 
 <!-- test: model-hand-ai-a-none-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a-none-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5440,31 +5440,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5473,14 +5467,14 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Aq.a1(BxArray.create(0)) as isolated Aq
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Aq.a1(BxArray.create(0)) as Aq
 	match u 'x1'
 		a0 then break
-		a1 then let _ = 1 as Num
+		a1 then break
 	end 'x1'
 	return 0
 end 'main'
@@ -5490,10 +5484,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a-none-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a-none-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5516,31 +5512,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5550,13 +5540,13 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Aq.a1(BxArray.create(0)) as isolated Aq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Aq.a1(BxArray.create(0)) as Aq
 	match u 'x1'
 		a0 then break
-		a1 then let _ = 1 as Num
+		a1 then break
 	end 'x1'
 	fb.n = 2
 	return 0
@@ -5567,10 +5557,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a-push-fb-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a-push-fb-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5593,31 +5585,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5627,10 +5613,10 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Aq.a1(BxArray.create(0)) as isolated Aq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Aq.a1(BxArray.create(0)) as Aq
 	match u 'x1'
 		a0 then break
 		a1(o) then o.push(fb)
@@ -5643,10 +5629,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a-push-fb-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a-push-fb-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5669,31 +5657,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5703,10 +5685,10 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Aq.a1(BxArray.create(0)) as isolated Aq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Aq.a1(BxArray.create(0)) as Aq
 	match u 'x1'
 		a0 then break
 		a1(o) then o.push(fb)
@@ -5720,10 +5702,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a-push-new-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a-push-new-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5746,31 +5730,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5779,11 +5757,11 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Aq.a1(BxArray.create(0)) as isolated Aq
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Aq.a1(BxArray.create(0)) as Aq
 	match u 'x1'
 		a0 then break
 		a1(o) then o.push(Bx.create(1))
@@ -5796,10 +5774,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a-push-new-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a-push-new-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5822,31 +5802,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5856,10 +5830,10 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Aq.a1(BxArray.create(0)) as isolated Aq
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Aq.a1(BxArray.create(0)) as Aq
 	match u 'x1'
 		a0 then break
 		a1(o) then o.push(Bx.create(1))
@@ -5873,10 +5847,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-ia-none-none-none -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `ia-none-none-none` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5886,7 +5862,7 @@ end 'Pq'
 
 union Ia
 	j0
-	j1(xs isolated BxArray)
+	j1(xs BxArray)
 end 'Ia'
 
 type Bx
@@ -5899,31 +5875,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -5932,14 +5902,14 @@ type Sv3
 end 'Sv3'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Ia.j1(BxArray.create(0)) as isolated Ia
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Ia.j1(BxArray.create(0)) as Ia
 	match u 'x1'
 		j0 then break
-		j1 then let _ = 1 as Num
+		j1 then break
 	end 'x1'
 	return 0
 end 'main'
@@ -5949,10 +5919,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-ia-none-none-fb -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `ia-none-none-fb` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -5962,7 +5934,7 @@ end 'Pq'
 
 union Ia
 	j0
-	j1(xs isolated BxArray)
+	j1(xs BxArray)
 end 'Ia'
 
 type Bx
@@ -5975,31 +5947,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -6009,13 +5975,13 @@ end 'Sv3'
 
 function main() returns ExitCode
 	let fb = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
-	let _ = BxArray.create(0)
-	let u = Ia.j1(BxArray.create(0)) as isolated Ia
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
+	_ = BxArray.create(0)
+	let u = Ia.j1(BxArray.create(0)) as Ia
 	match u 'x1'
 		j0 then break
-		j1 then let _ = 1 as Num
+		j1 then break
 	end 'x1'
 	fb.n = 2
 	return 0
@@ -6026,10 +5992,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-p-loop-carry-out -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p-loop-carry-out` of redteamAI.hand_ai3, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 union Pq
@@ -6047,31 +6015,25 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-type Sv3
+service Sv3
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	export function takeW(w isolated Wo)
-		let _ = w
-		let _ = 1 as Num
+	export function takeW(consumes w Wo)
 	end 'takeW'
-
-	export function takeA(a isolated BxArray)
-		let _ = a
-		let _ = 1 as Num
+	export function takeA(consumes a BxArray)
 	end 'takeA'
 
-	export function eatPq(u isolated Pq)
+	export function eatPq(consumes u Pq)
 		match u 'x1'
 			q0 then break
 			q1(o) then o.keep.n = 3
@@ -6083,19 +6045,17 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeWo(w isolated Wo)
-	let _ = w
-	let _ = 1 as Num
+function takeWo(consumes w Wo)
 end 'takeWo'
 
 function main() returns ExitCode
-	let _ = Bx.create(7)
-	let _ = Wo.create(Bx.create(8), item: Bx.create(9))
-	let _ = spawn Sv3.create(0)
+	_ = Bx.create(7)
+	_ = Wo.create(Bx.create(8), item: Bx.create(9))
+	_ = spawn Sv3.create(0)
 	let keepc = Bx.create(1)
 	var i = 2 as Num
 	while i != 0 'w1'
-		let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as isolated Pq
+		let u = Pq.q1(Wo.create(Bx.create(0), item: Bx.create(1))) as Pq
 		match u 'x2'
 			q0 then break
 			q1(o) then takeWo(o)
@@ -6111,6 +6071,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-aj-send-closure -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `send-closure` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6121,7 +6082,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6132,40 +6093,36 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-type Sw
+service Sw
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
 	export function putU(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'putU'
-
 	export function putT(x Tk)
-		let _ = x.n
 	end 'putT'
 end 'Sw'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	let u = t
 	let s = spawn Sw.create(0)
 	try s.putU(UT.have(u)) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 end 'f'
 
 function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -6174,12 +6131,14 @@ error E3102: <fragment>:53:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-spawn-rename-2 -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `spawn-rename` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6195,7 +6154,7 @@ type Kp
 	end 'create'
 end 'Kp'
 
-type Sk4
+service Sk4
 	var k as Tk
 
 	static function create(x Tk) returns Self
@@ -6204,16 +6163,14 @@ type Sk4
 end 'Sk4'
 
 function f(t Tk, h Kp)
-	let _ = h
 	let u = t
-	let _ = spawn Sk4.create(u)
+	_ = spawn Sk4.create(u)
 end 'f'
 
 function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -6222,6 +6179,8 @@ error E3214: <fragment>:31:27: cannot hand 'u' to argument `x` of `spawn Sk4.cre
 ```
 
 <!-- test: model-hand-aj-ipm-factory-iso-store -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `ipm-factory-iso-store` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6235,17 +6194,17 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Sf2
+service Sf2
 	var b as Bx
 	var n as Num
 
-	static function create(bV isolated Bx) returns Self
+	static function create(consumes bV Bx) returns Self
 		return Self{b: bV, n: 1}
 	end 'create'
 end 'Sf2'
 
 function main() returns ExitCode
-	let _ = spawn Sf2.create(Bx.create(1))
+	_ = spawn Sf2.create(Bx.create(1))
 	return 0
 end 'main'
 ```
@@ -6254,6 +6213,7 @@ error E3196: <fragment>:17:18: cannot store an isolated 'Bx' into 'Sf2.b', which
 ```
 
 <!-- test: model-hand-aj-ipm-factory-iso-merge -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `ipm-factory-iso-merge` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6267,17 +6227,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Sf2
+service Sf2
 	var b as Bx
 	var n as Num
 
-	static function create(bV isolated Bx) returns Self
+	static function create(consumes bV Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge bV, n: 1}
 	end 'create'
 end 'Sf2'
 
 function main() returns ExitCode
-	let _ = spawn Sf2.create(Bx.create(1))
+	_ = spawn Sf2.create(Bx.create(1))
 	return 0
 end 'main'
 ```
@@ -6286,12 +6247,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-aj-ipm-msg-plain-store -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `ipm-msg-plain-store` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6299,11 +6261,12 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sm2
+service Sm2
 	var t as Tk
 	var n as Num
 
-	static function create(t isolated Tk, n Num) returns Self
+	static function create(consumes t Tk, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{t: merge t, n: n}
 	end 'create'
 
@@ -6323,6 +6286,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-aj-ipm-msg-iso-rename-store -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `ipm-msg-iso-rename-store` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6336,15 +6301,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Sm3
+service Sm3
 	var b as Bx
 	var n as Num
 
-	static function create(b isolated Bx, n Num) returns Self
+	static function create(consumes b Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b, n: n}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		let c = bV
 		self.b = c
 	end 'put'
@@ -6361,6 +6327,8 @@ error E3196: <fragment>:22:12: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-aj-ipm-msg-iso-union-store -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `ipm-msg-iso-union-store` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6379,15 +6347,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Sm4
+service Sm4
 	var u as Pc
 	var n as Num
 
-	static function create(u isolated Pc, n Num) returns Self
+	static function create(consumes u Pc, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, n: n}
 	end 'create'
 
-	export function put(b isolated Bx)
+	export function put(consumes b Bx)
 		self.u = Pc.u1(b)
 	end 'put'
 end 'Sm4'
@@ -6403,6 +6372,7 @@ error E3196: <fragment>:26:18: cannot store an isolated 'Bx' into 'Pc.u1.b', whi
 ```
 
 <!-- test: model-hand-aj-ipm-msg-iso-match-store -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `ipm-msg-iso-match-store` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6421,15 +6391,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Sm5
+service Sm5
 	var b as Bx
 	var n as Num
 
-	static function create(b isolated Bx, n Num) returns Self
+	static function create(consumes b Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b, n: n}
 	end 'create'
 
-	export function put(u isolated Pc)
+	export function put(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(bV) then self.b = bV
@@ -6448,6 +6419,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-u-unique-result -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `u-unique-result` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -6461,7 +6434,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -6487,7 +6460,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Stq
+service Stq
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6517,6 +6490,8 @@ error E3200: <fragment>:58:14: 'r' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-al-u-union-result -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `u-union-result` of redteamAL/hand_al1.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -6535,7 +6510,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -6561,7 +6536,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Su
+service Su
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6594,6 +6569,8 @@ error E3200: <fragment>:66:14: 'r' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-an-c3-unique-move-h-send-nb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c3-unique-move-h-send-nb` of redteamAN.hand_an2, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6604,7 +6581,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6612,7 +6589,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -6621,7 +6598,7 @@ type Ht is unique
 	end 'create'
 end 'Ht'
 
-type Sy4
+service Sy4
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -6652,6 +6629,7 @@ error E3214: <fragment>:47:24: cannot hand 'h' to the service it is sent to: 'h'
 ```
 
 <!-- test: model-hand-an-p1-swap-state-plain-payload -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-swap-state-plain-payload` of redteamAN.hand_an3, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6670,16 +6648,17 @@ type Pb
 	end 'create'
 end 'Pb'
 
-type Ks2
-	var u as isolated UP
+service Ks2
+	var u as UP
 	var pk as Pb
 
-	static function create(u isolated UP, pk isolated Pb) returns Self
+	static function create(consumes u UP, consumes pk Pb) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: u, pk: merge pk}
 	end 'create'
 
 	export function go()
-		match swap self.u with UP.none 'x1'
+		match exchange(self.u, value: UP.none 'x1')
 			none then break
 			have(t) then self.pk = t
 		end 'x1'
@@ -6690,7 +6669,7 @@ type Ks2
 	end 'peek'
 end 'Ks2'
 
-function mkUP() returns isolated UP
+function mkUP() returns UP
 	return UP.have(Pb.create(1))
 end 'mkUP'
 
@@ -6706,6 +6685,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-a1-param-idcall-send -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-param-idcall-send` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -6716,7 +6696,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6724,16 +6704,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -6744,20 +6721,22 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
-function fwdSend(x UT)
+function fwdSend(consumes x UT)
 	let y = idUT(x)
 	let s = spawn Sy.create(0)
 	try s.take(y) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 end 'fwdSend'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	fwdSend(u)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -6766,12 +6745,13 @@ error E3102: <fragment>:50:17: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-ap-a1-param-idcall-send-tk -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-param-idcall-send-tk` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6779,30 +6759,29 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sv3
+service Sv3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function tk(t Tk)
-		let _ = t.n
 	end 'tk'
 end 'Sv3'
 
 function eatTk(x Tk)
-	let _ = x.n
 end 'eatTk'
 
-function idTk(x Tk) returns Tk
+function idTk(consumes x Tk) returns Tk
 	return x
 end 'idTk'
 
-function fwdSendTk(x Tk)
+function fwdSendTk(consumes x Tk)
 	let y = idTk(x)
 	let s = spawn Sv3.create(0)
 	try s.tk(y) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 end 'fwdSendTk'
 
 function main() returns ExitCode
@@ -6817,6 +6796,8 @@ error E3102: <fragment>:41:8: use of moved value 't': its ownership moved to the
 ```
 
 <!-- test: model-hand-ap-a1-param-rename-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-param-rename-send` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -6827,7 +6808,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6835,7 +6816,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -6843,22 +6824,17 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
 function readHd(x Hd)
-	let _ = x
-	let _ = 1 as Num
 end 'readHd'
 
 function fwdSendD(x Hd)
@@ -6879,13 +6855,16 @@ error E3214: <fragment>:46:14: cannot hand 'y' to argument `x` of the message `S
 ```
 
 <!-- test: model-hand-ap-a1-forbind-idcall -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-forbind-idcall` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6893,20 +6872,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sv3
+service Sv3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function tk(t Tk)
-		let _ = t.n
 	end 'tk'
 end 'Sv3'
 
 function eatTk(x Tk)
-	let _ = x.n
 end 'eatTk'
 
 function idTk(x Tk) returns Tk
@@ -6932,13 +6908,16 @@ error E3214: <fragment>:38:11: cannot pass 'e' to parameter 'x' of 'idTk': it ke
 ```
 
 <!-- test: model-hand-ap-a1-forbind-direct -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-forbind-direct` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6946,15 +6925,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sv3
+service Sv3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function tk(t Tk)
-		let _ = t.n
 	end 'tk'
 end 'Sv3'
 
@@ -6973,6 +6950,7 @@ error E3214: <fragment>:30:12: cannot hand 'e' to argument `t` of the message `S
 ```
 
 <!-- test: model-hand-ap-a1-pick-send -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a1-pick-send` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -6983,7 +6961,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6991,16 +6969,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -7015,7 +6990,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function pickUT(x UT, y UT) returns UT
+function pickUT(consumes x UT, consumes y UT) returns UT
 	return (x if lg(1) != 0 else y)
 end 'pickUT'
 
@@ -7025,8 +7000,8 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	let c = pickUT(u, y: v)
 	try s.take(c) otherwise ignore
-	let _ = peekUT(u)
-	let _ = peekUT(v)
+	_ = peekUT(u)
+	_ = peekUT(v)
 	return 0
 end 'main'
 ```
@@ -7036,10 +7011,13 @@ error E3102: <fragment>:52:17: use of moved value 'v': its ownership moved to th
 ```
 
 <!-- test: model-hand-ap-g1-generic-arr-plain -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `g1-generic-arr-plain` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 type Bx
@@ -7050,7 +7028,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type ArB is unique
+type ArB is noncopyable
 	var xs as BxArray
 
 	static function create(xs BxArray) returns Self
@@ -7058,22 +7036,17 @@ type ArB is unique
 	end 'create'
 end 'ArB'
 
-type SArB
+service SArB
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x ArB)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SArB'
 
 function peekArB(x ArB)
-	let _ = x
-	let _ = 1 as Num
 end 'peekArB'
 
 function main() returns ExitCode
@@ -7095,9 +7068,10 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7105,40 +7079,37 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ar is unique
+type Ar is noncopyable
 	var xs as TkArray
 
-	static function create(xs TkArray) returns Self
+	static function create(consumes xs TkArray) returns Self
 		return Self{xs: xs}
 	end 'create'
 end 'Ar'
 
-type SAr
+service SAr
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x Ar)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SAr'
 
 function peekAr(x Ar)
-	let _ = x
-	let _ = 1 as Num
 end 'peekAr'
 
 function main() returns ExitCode
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let g = Ar.create(a)
 	peekAr(g)
 	peekAr(g)
 	let s = spawn SAr.create(0)
 	try s.take(g) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -7147,13 +7118,15 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-g1-closed-arr-local-kept -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `g1-closed-arr-local-kept` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7161,34 +7134,29 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ar is unique
+type Ar is noncopyable
 	var xs as TkArray
 
-	static function create(xs TkArray) returns Self
+	static function create(consumes xs TkArray) returns Self
 		return Self{xs: xs}
 	end 'create'
 end 'Ar'
 
-type SAr
+service SAr
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x Ar)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SAr'
 
 function peekAr(x Ar)
-	let _ = x
-	let _ = 1 as Num
 end 'peekAr'
 
 function main() returns ExitCode
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let g = Ar.create(a)
 	peekAr(g)
@@ -7203,6 +7171,8 @@ error E3102: <fragment>:46:2: use of moved value 'a': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ap-g1-recursive-plain -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200, E4014. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `g1-recursive-plain` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7221,7 +7191,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type NdB is unique
+type NdB is noncopyable
 	var next as NUB
 	var b as Bx
 
@@ -7230,22 +7200,17 @@ type NdB is unique
 	end 'create'
 end 'NdB'
 
-type SNdB
+service SNdB
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x NdB)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SNdB'
 
 function peekNdB(x NdB)
-	let _ = x
-	let _ = 1 as Num
 end 'peekNdB'
 
 function main() returns ExitCode
@@ -7263,6 +7228,8 @@ error E3200: <fragment>:49:13: 'l' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-ap-g1-recursive-plain-deep -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200, E4014. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `g1-recursive-plain-deep` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7281,7 +7248,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type NdB is unique
+type NdB is noncopyable
 	var next as NUB
 	var b as Bx
 
@@ -7290,22 +7257,17 @@ type NdB is unique
 	end 'create'
 end 'NdB'
 
-type SNdB
+service SNdB
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x NdB)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SNdB'
 
 function peekNdB(x NdB)
-	let _ = x
-	let _ = 1 as Num
 end 'peekNdB'
 
 function main() returns ExitCode
@@ -7323,6 +7285,8 @@ error E3200: <fragment>:49:13: 'l' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-ap-g1-union-plain-case -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `g1-union-plain-case` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7341,7 +7305,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7349,22 +7313,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type SUM
+service SUM
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UM)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SUM'
 
 function peekUM(x UM)
-	let _ = x
-	let _ = 1 as Num
 end 'peekUM'
 
 function main() returns ExitCode
@@ -7381,6 +7340,8 @@ error E3200: <fragment>:48:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-ap-g1-union-plain-case-kept -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `g1-union-plain-case-kept` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7399,7 +7360,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7407,22 +7368,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type SUM
+service SUM
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UM)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SUM'
 
 function peekUM(x UM)
-	let _ = x
-	let _ = 1 as Num
 end 'peekUM'
 
 function main() returns ExitCode
@@ -7448,7 +7404,7 @@ typealias Num = int(i64.min to i64.max)
 
 union UQi
 	a0(t Tk)
-	a1(b isolated Bx)
+	a1(b Bx)
 end 'UQi'
 
 type Bx
@@ -7459,7 +7415,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7467,22 +7423,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type SQi
+service SQi
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UQi)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SQi'
 
 function peekQi(x UQi)
-	let _ = x
-	let _ = 1 as Num
 end 'peekQi'
 
 function main() returns ExitCode
@@ -7491,6 +7442,8 @@ function main() returns ExitCode
 	peekQi(u)
 	let s = spawn SQi.create(0)
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -7499,13 +7452,16 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-g1-int-array-plain -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `g1-int-array-plain` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
-type Ia is unique
+type Ia is noncopyable
 	var xs as NumArray
 
 	static function create(xs NumArray) returns Self
@@ -7513,22 +7469,17 @@ type Ia is unique
 	end 'create'
 end 'Ia'
 
-type SIa
+service SIa
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x Ia)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SIa'
 
 function peekIa(x Ia)
-	let _ = x
-	let _ = 1 as Num
 end 'peekIa'
 
 function main() returns ExitCode
@@ -7545,6 +7496,7 @@ error E3200: <fragment>:36:13: 'h' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-ap-h7-before-alias -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `h7-before-alias` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7555,7 +7507,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7563,20 +7515,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -7596,6 +7545,7 @@ error E3102: <fragment>:38:8: use of moved value 'u': its ownership moved to the
 ```
 
 <!-- test: model-hand-ap-h7-before-alias-v -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `h7-before-alias-v` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7606,7 +7556,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7614,16 +7564,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -7631,7 +7578,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function pickUT(x UT, y UT) returns UT
+function pickUT(consumes x UT, consumes y UT) returns UT
 	return (x if lg(1) != 0 else y)
 end 'pickUT'
 
@@ -7652,6 +7599,8 @@ error E3102: <fragment>:43:8: use of moved value 'v': its ownership moved to the
 ```
 
 <!-- test: model-hand-ap-h8-cond-subject-other -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h8-cond-subject-other` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7662,7 +7611,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7670,16 +7619,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -7703,6 +7649,8 @@ error E3214: <fragment>:40:24: cannot hand 'u' to the service it is sent to: 'u'
 ```
 
 <!-- test: model-hand-ap-h8-cond-in-arm -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h8-cond-in-arm` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7713,7 +7661,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7721,16 +7669,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -7754,6 +7699,8 @@ error E3214: <fragment>:40:24: cannot hand '(v if lg(1) != 0 else u)' to the ser
 ```
 
 <!-- test: model-hand-ap-h8-cond-in-arm-first -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h8-cond-in-arm-first` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7764,7 +7711,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7772,16 +7719,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -7805,13 +7749,16 @@ error E3214: <fragment>:40:24: cannot hand '(u if lg(1) != 0 else v)' to the ser
 ```
 
 <!-- test: model-hand-ap-h14-for-lend-root -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h14-for-lend-root` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7819,16 +7766,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type SaT
+service SaT
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x TkArray)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SaT'
 
@@ -7847,10 +7791,12 @@ error E3102: <fragment>:31:14: use of moved value 'a': it was moved in an earlie
 ```
 
 <!-- test: model-hand-ap-h14-for-lend-other -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `h14-for-lend-other` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union UT
@@ -7858,7 +7804,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7866,22 +7812,19 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let s = spawn Sy.create(0)
 	for _ in a 'f1'
@@ -7899,6 +7842,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union UT
@@ -7906,7 +7850,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7914,36 +7858,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
 function main() returns ExitCode
-	let _ = UT.have(Tk.create(1))
-	let a = TkArray.create(0)
+	_ = UT.have(Tk.create(1))
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let t = spawn Sh3.create(0)
 	for _ in a 'f1'
 		let h = Hd.create(UT.none)
 		try t.takeH(h) otherwise ignore
 	end 'f1'
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
 ```
@@ -7956,9 +7899,10 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7966,27 +7910,26 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type SaT
+service SaT
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x TkArray)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SaT'
 
 function main() returns ExitCode
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let t = spawn SaT.create(0)
 	for e in a 'f1'
-		let _ = e.n
+		let ignored1 = e.n
 	end 'f1'
 	try t.take(a) otherwise ignore
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
 ```
@@ -7995,13 +7938,15 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-h14-for-two-arrays -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `h14-for-two-arrays` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8009,21 +7954,18 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type SaT
+service SaT
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x TkArray)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SaT'
 
 function main() returns ExitCode
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let b = TkArray.create(0)
 	let t = spawn SaT.create(0)
@@ -8038,13 +7980,15 @@ error E3102: <fragment>:32:14: use of moved value 'b': it was moved in an earlie
 ```
 
 <!-- test: model-hand-ap-h14-for-over-cond -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h14-for-over-cond` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8052,16 +7996,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type SaT
+service SaT
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x TkArray)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SaT'
 
@@ -8070,9 +8011,9 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
-	let b = TkArray.create(0)
+	var b = TkArray.create(0)
 	b.push(Tk.create(2))
 	let t = spawn SaT.create(0)
 	for _ in (a if lg(1) != 0 else b) 'f1'
@@ -8086,13 +8027,16 @@ error E3102: <fragment>:37:14: use of moved value 'b': it was moved in an earlie
 ```
 
 <!-- test: model-hand-ap-h14-for-in-holder -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `h14-for-in-holder` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8100,7 +8044,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ta is unique
+type Ta is noncopyable
 	var arr as TkArray
 
 	static function create(arr TkArray) returns Self
@@ -8108,16 +8052,13 @@ type Ta is unique
 	end 'create'
 end 'Ta'
 
-type SAr2
+service SAr2
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x Ta)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'SAr2'
 
@@ -8140,6 +8081,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union UT
@@ -8147,7 +8089,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8155,27 +8097,26 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
 function main() returns ExitCode
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let s = spawn Sy.create(0)
 	for _ in a 'f1'
 		let u = UT.have(Tk.create(1))
 		try s.take(u) otherwise ignore
 	end 'f1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -8184,6 +8125,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-w1-while-outer -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w1-while-outer` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8194,7 +8136,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8202,16 +8144,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8245,7 +8184,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8253,16 +8192,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8279,6 +8215,8 @@ function main() returns ExitCode
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -8297,7 +8235,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8305,29 +8243,27 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
-type Bp
+service Bp
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function go(x UT)
+	export function go(consumes x UT)
 		let s = spawn Sy.create(0)
 		try s.take(x) otherwise ignore
+		s.shutdown()
 	end 'go'
 end 'Bp'
 
@@ -8335,6 +8271,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let b = spawn Bp.create(0)
 	try b.go(u) otherwise ignore
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -8353,7 +8291,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8361,34 +8299,32 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
-type Bp
+service Bp
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function go(x UT)
+	export function go(consumes x UT)
 		let s = spawn Sy.create(0)
 		let y = idUT(x)
 		try s.take(y) otherwise ignore
+		s.shutdown()
 	end 'go'
 end 'Bp'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -8396,6 +8332,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let b = spawn Bp.create(0)
 	try b.go(u) otherwise ignore
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -8404,6 +8342,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-w1-method-self -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `w1-method-self` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8414,7 +8354,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8422,7 +8362,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hs2 is unique
+type Hs2 is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -8436,16 +8376,13 @@ type Hs2 is unique
 	end 'go'
 end 'Hs2'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8474,7 +8411,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8482,16 +8419,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8506,6 +8440,8 @@ function rec(kV Num)
 	end 'i1'
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 end 'rec'
 
 function main() returns ExitCode
@@ -8518,6 +8454,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-m1-cond-subject-same -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m1-cond-subject-same` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8528,7 +8466,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8536,16 +8474,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8578,7 +8513,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8586,24 +8521,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
@@ -8611,16 +8543,18 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function stash(x UT, h Hd)
+function stash(consumes x UT, mutates h Hd)
 	h.u = x
 end 'stash'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	stash((uV if lg(1) != 0 else uV), h: h)
 	let t = spawn Sh3.create(0)
 	try t.takeH(h) otherwise ignore
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
 ```
@@ -8629,6 +8563,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-m1-cond-lend-leaf -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-lend-leaf` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8639,7 +8574,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8647,16 +8582,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8671,7 +8603,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -8680,7 +8612,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	let c = (u if lg(1) != 0 else idUT(u))
 	try s.take(c) otherwise ignore
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -8689,6 +8621,7 @@ error E3102: <fragment>:50:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-ap-m1-cond-lend-both -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-lend-both` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8699,7 +8632,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8707,16 +8640,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8731,7 +8661,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -8740,7 +8670,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	let c = (idUT(u) if lg(1) != 0 else idUT(u))
 	try s.take(c) otherwise ignore
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -8759,7 +8689,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8767,16 +8697,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8790,6 +8717,8 @@ function main() returns ExitCode
 	let c = (u if lg(1) != 0 else u)
 	let d = (c if lg(1) != 0 else c)
 	try s.take(d) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -8808,7 +8737,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8816,24 +8745,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -8841,17 +8767,19 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function stashRet(x UT, h Hd) returns UT
+function stashRet(consumes x UT, mutates h Hd) returns UT
 	h.u = x
 	return UT.none
 end 'stashRet'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	let s = spawn Sy.create(0)
 	let c = (stashRet(uV, h: h) if lg(0) != 0 else stashRet(uV, h: h))
 	try s.take(c) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -8870,7 +8798,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8878,24 +8806,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
@@ -8903,19 +8828,21 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function stashRet(x UT, h Hd) returns UT
+function stashRet(consumes x UT, mutates h Hd) returns UT
 	h.u = x
 	return UT.none
 end 'stashRet'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let h = Hd.create(UT.none)
-	let g = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
+	var g = Hd.create(UT.none)
 	let t = spawn Sh3.create(0)
-	let _ = (stashRet(uV, h: h) if lg(0) != 0 else stashRet(uV, h: g))
+	_ = (stashRet(uV, h: h) if lg(0) != 0 else stashRet(uV, h: g))
 	try t.takeH(h) otherwise ignore
 	try t.takeH(g) otherwise ignore
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
 ```
@@ -8934,7 +8861,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8942,24 +8869,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
@@ -8974,20 +8898,22 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function stashRet(x UT, h Hd) returns UT
+function stashRet(consumes x UT, mutates h Hd) returns UT
 	h.u = x
 	return UT.none
 end 'stashRet'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let h = Hd.create(UT.none)
-	let g = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
+	var g = Hd.create(UT.none)
 	let t = spawn Sh3.create(0)
 	let c = (stashRet(uV, h: h) if lg(1) != 0 else stashRet(uV, h: g))
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	try t.takeH(h) otherwise ignore
 	try t.takeH(g) otherwise ignore
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
 ```
@@ -8996,6 +8922,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-k1-cond-two-args-same-sent -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-two-args-same-sent` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -9006,7 +8934,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9014,7 +8942,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -9022,16 +8950,13 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
@@ -9070,7 +8995,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9078,37 +9003,31 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
@@ -9116,23 +9035,27 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
-function keepRet(x UT, h Hd) returns UT
+function keepRet(consumes x UT, mutates h Hd) returns UT
 	h.u = x
 	return UT.none
 end 'keepRet'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	let t = spawn Sh3.create(0)
 	let s = spawn Sy.create(0)
 	let c = (keepRet(uV, h: h) if lg(0) != 0 else idUT(uV))
 	try t.takeH(h) otherwise ignore
 	try s.take(c) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
 ```
@@ -9151,7 +9074,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9159,16 +9082,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9180,6 +9100,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -9188,6 +9110,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ar-m7-cond-arm-moves-and-reads -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m7-cond-arm-moves-and-reads` of redteamAR.hand_ar1, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9198,7 +9121,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9206,16 +9129,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9230,7 +9150,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -9239,7 +9159,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	let q = (idUT(u) if lg(1) != 0 else u)
 	try s.take(q) otherwise ignore
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -9248,6 +9168,8 @@ error E3102: <fragment>:50:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-ar-m8-cond-in-loop-moved-once -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m8-cond-in-loop-moved-once` of redteamAR.hand_ar1, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9258,7 +9180,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9266,16 +9188,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9310,7 +9229,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9318,16 +9237,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9339,6 +9255,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
 	try s.take(((u if lg(0) != 0 else u) if lg(1) != 0 else u)) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -9347,6 +9265,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ar-m10-cond-arm-twice-in-arm -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m10-cond-arm-twice-in-arm` of redteamAR.hand_ar1, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9357,7 +9277,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9365,16 +9285,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9383,7 +9300,6 @@ function lg(x Num) returns Num
 end 'lg'
 
 function two(x UT, y UT) returns UT
-	let _ = y
 	return x
 end 'two'
 
@@ -9399,6 +9315,7 @@ error E3102: <fragment>:42:24: 'u' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ar-m11-cond-read-then-arm -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m11-cond-read-then-arm` of redteamAR.hand_ar1, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9409,7 +9326,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9417,16 +9334,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9441,7 +9355,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -9457,6 +9371,8 @@ error E3102: <fragment>:48:14: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-ar-l1-cond-loop-once -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l1-cond-loop-once` of redteamAR.hand_ar3, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9467,7 +9383,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9475,16 +9391,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9518,7 +9431,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9526,16 +9439,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9552,6 +9462,8 @@ function main() returns ExitCode
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -9560,6 +9472,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ar-l3-cond-loop-conditional-refill -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l3-cond-loop-conditional-refill` of redteamAR.hand_ar3, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9570,7 +9484,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9578,16 +9492,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9614,6 +9525,7 @@ error E3102: <fragment>:39:15: use of moved value 'u': it was moved in an earlie
 ```
 
 <!-- test: model-hand-ar-l4-cond-two-vars-one-arm -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l4-cond-two-vars-one-arm` of redteamAR.hand_ar3, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9624,7 +9536,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9632,16 +9544,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9663,6 +9572,7 @@ error E3102: <fragment>:39:13: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-ar-l5-cond-var-then-field-read -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l5-cond-var-then-field-read` of redteamAR.hand_ar3, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9673,7 +9583,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9681,16 +9591,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -9709,7 +9616,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -9718,6 +9625,8 @@ error E3102: <fragment>:45:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-ar-i5-iso-payload-bind-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `i5-iso-payload-bind-send` of redteamAR.hand_ar3, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -9725,10 +9634,10 @@ typealias Num = int(i64.min to i64.max)
 
 union UIq
 	qnone
-	qhave(t isolated Tk)
+	qhave(t Tk)
 end 'UIq'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9736,7 +9645,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UIq
 
 	static function create(u UIq) returns Self
@@ -9744,15 +9653,13 @@ type Hq is unique
 	end 'create'
 end 'Hq'
 
-type St
+service St
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function tk(t Tk)
-		let _ = t.n
 	end 'tk'
 end 'St'
 
@@ -9771,6 +9678,8 @@ error E3214: <fragment>:42:26: cannot hand 'p' to argument `t` of the message `S
 ```
 
 <!-- test: model-hand-fa14-m-isolated-bx-store -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-isolated-bx-store` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -9784,21 +9693,22 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zm
+service Zm
 	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		self.b = bV
 	end 'put'
 end 'Zm'
 
 function main() returns ExitCode
 	let r = spawn Zm.create(Bx.create(0))
-	let bV = Bx.create(1) as isolated Bx
+	let bV = Bx.create(1) as Bx
 	try r.put(bV) otherwise ignore
 	return 0
 end 'main'
@@ -9808,6 +9718,8 @@ error E3196: <fragment>:20:12: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-fa14-m-factory-param-store -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-factory-param-store` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -9821,16 +9733,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zm3
+service Zm3
 	var b as Bx
 
-	static function create(bV isolated Bx) returns Self
+	static function create(consumes bV Bx) returns Self
 		return Self{b: bV}
 	end 'create'
 end 'Zm3'
 
 function main() returns ExitCode
-	let _ = spawn Zm3.create(Bx.create(0))
+	_ = spawn Zm3.create(Bx.create(0))
 	return 0
 end 'main'
 ```
@@ -9839,6 +9751,8 @@ error E3196: <fragment>:16:18: cannot store an isolated 'Bx' into 'Zm3.b', which
 ```
 
 <!-- test: model-hand-fa14-m-store-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-store-twice` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -9852,15 +9766,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zm2
+service Zm2
 	var b as Bx
 	var c as Bx
 
-	static function create(b isolated Bx, c isolated Bx) returns Self
+	static function create(consumes b Bx, consumes c Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b, c: merge c}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		self.b = bV
 		self.c = bV
 	end 'put'
@@ -9868,7 +9783,7 @@ end 'Zm2'
 
 function main() returns ExitCode
 	let r = spawn Zm2.create(Bx.create(0), c: Bx.create(0))
-	let bV = Bx.create(1) as isolated Bx
+	let bV = Bx.create(1) as Bx
 	try r.put(bV) otherwise ignore
 	return 0
 end 'main'
@@ -9878,6 +9793,8 @@ error E3196: <fragment>:21:12: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-fa14-m-store-then-read -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-store-then-read` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -9891,25 +9808,25 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zm5
+service Zm5
 	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		self.b = bV
 		takeBx(bV)
 	end 'put'
 end 'Zm5'
 
-function takeBx(bV isolated Bx)
-	let _ = bV.n
+function takeBx(consumes bV Bx)
 end 'takeBx'
 
 function main() returns ExitCode
-	let _ = spawn Zm5.create(Bx.create(0))
+	_ = spawn Zm5.create(Bx.create(0))
 	return 0
 end 'main'
 ```
@@ -9918,6 +9835,8 @@ error E3196: <fragment>:20:12: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-fa14-m-lent-payload -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-lent-payload` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -9925,7 +9844,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9936,14 +9855,15 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zm6
+service Zm6
 	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b}
 	end 'create'
 
-	export function put(u isolated Ub)
+	export function put(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(bV) then self.b = bV
@@ -9952,7 +9872,7 @@ type Zm6
 end 'Zm6'
 
 function main() returns ExitCode
-	let _ = spawn Zm6.create(Bx.create(0))
+	_ = spawn Zm6.create(Bx.create(0))
 	return 0
 end 'main'
 ```
@@ -9961,6 +9881,8 @@ error E3196: <fragment>:27:25: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-fa14-m-store-into-local-record -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-store-into-local-record` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -9982,21 +9904,21 @@ type Zp
 	end 'create'
 end 'Zp'
 
-type Zm7
+service Zm7
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		let h = Zp.create(Bx.create(0))
 		h.b = bV
 	end 'put'
 end 'Zm7'
 
 function main() returns ExitCode
-	let _ = spawn Zm7.create(0)
+	_ = spawn Zm7.create(0)
 	return 0
 end 'main'
 ```
@@ -10005,6 +9927,8 @@ error E3196: <fragment>:29:9: cannot store an isolated 'Bx' into 'b', which hold
 ```
 
 <!-- test: model-hand-fa14-l-nonlinear-param-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `l-nonlinear-param-send` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -10018,20 +9942,19 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zb
+service Zb
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function take(b isolated Bx)
+	export function take(consumes b Bx)
 		takeBx(b)
 	end 'take'
 end 'Zb'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function sendB(b Bx, a Zb.handle)
@@ -10049,6 +9972,8 @@ error E3200: <fragment>:29:13: 'b' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa14-a-mp-store-then-modify -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `a-mp-store-then-modify` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -10062,21 +9987,22 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zc
+service Zc
 	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		self.b = bV
 		self.b.n = 3
 	end 'put'
 end 'Zc'
 
 function main() returns ExitCode
-	let _ = spawn Zc.create(Bx.create(0))
+	_ = spawn Zc.create(Bx.create(0))
 	return 0
 end 'main'
 ```
@@ -10085,6 +10011,8 @@ error E3196: <fragment>:20:12: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-fa14-a-mp-store-in-loop -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `a-mp-store-in-loop` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -10098,14 +10026,15 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zc
+service Zc
 	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		var i = 2 as Num
 		while i != 0 'w1'
 			self.b = bV
@@ -10119,7 +10048,7 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Zc.create(Bx.create(0))
+	_ = spawn Zc.create(Bx.create(0))
 	return 0
 end 'main'
 ```
@@ -10128,6 +10057,8 @@ error E3196: <fragment>:22:13: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-fa14-a-mp-store-sent-on -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `a-mp-store-sent-on` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -10141,20 +10072,21 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Zm
+service Zm
 	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{b: merge b}
 	end 'create'
 
-	export function put(bV isolated Bx)
+	export function put(consumes bV Bx)
 		self.b = bV
 	end 'put'
 end 'Zm'
 
 function main() returns ExitCode
-	let _ = spawn Zm.create(Bx.create(0))
+	_ = spawn Zm.create(Bx.create(0))
 	return 0
 end 'main'
 ```
@@ -10163,6 +10095,7 @@ error E3196: <fragment>:20:12: cannot store an isolated 'Bx' into 'b', which hol
 ```
 
 <!-- test: model-hand-fa15-d8-message-param -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `d8-message-param` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10170,7 +10103,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10180,7 +10113,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10191,33 +10124,34 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kz
+service Kz
 	var n as Num
 	var b as Bx
 
-	static function create(n Num, b isolated Bx) returns Self
+	static function create(n Num, consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, b: merge b}
 	end 'create'
 
-	export function take(bV isolated Bx)
+	export function take(consumes bV Bx)
 		takeB(bV)
 	end 'take'
 
-	export function eat(u isolated Ub)
+	export function eat(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then takeB(o)
 		end 'x1'
 	end 'eat'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then x.n = 1
 			q1(y) then takeB(y)
 		end 'x1'
 	end 'eatMq'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(bV) then self.b = bV
@@ -10229,15 +10163,13 @@ type Kz
 	end 'plain'
 end 'Kz'
 
-function takeB(bV isolated Bx)
-	let _ = bV.n
+function takeB(consumes bV Bx)
 end 'takeB'
 
 function main() returns ExitCode
 	let k = spawn Kz.create(0, b: Bx.create(0))
 	try k.eat(Ub.u1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
@@ -10249,6 +10181,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-e10-message-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e10-message-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10256,7 +10190,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -10267,14 +10201,14 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kt
+service Kt
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function eatTwice(u isolated Ub)
+	export function eatTwice(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then takeB(o)
@@ -10286,15 +10220,13 @@ type Kt
 	end 'eatTwice'
 end 'Kt'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
 	let k = spawn Kt.create(0)
 	try k.eatTwice(Ub.u1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
@@ -10306,6 +10238,8 @@ error E3102: <fragment>:29:9: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-e12-send-after -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e12-send-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10313,7 +10247,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10323,7 +10257,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10334,33 +10268,34 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kz
+service Kz
 	var n as Num
 	var b as Bx
 
-	static function create(n Num, b isolated Bx) returns Self
+	static function create(n Num, consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, b: merge b}
 	end 'create'
 
-	export function take(bV isolated Bx)
+	export function take(consumes bV Bx)
 		takeB(bV)
 	end 'take'
 
-	export function eat(u isolated Ub)
+	export function eat(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then takeB(o)
 		end 'x1'
 	end 'eat'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then x.n = 1
 			q1(y) then takeB(y)
 		end 'x1'
 	end 'eatMq'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(bV) then self.b = bV
@@ -10372,20 +10307,18 @@ type Kz
 	end 'plain'
 end 'Kz'
 
-function takeB(bV isolated Bx)
-	let _ = bV.n
+function takeB(consumes bV Bx)
 end 'takeB'
 
 function main() returns ExitCode
 	let k = spawn Kz.create(0, b: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
 	end 'x1'
 	try k.eat(u) otherwise (sendFailure) 'h2'
 		match sendFailure 'x3'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x3'
 	end 'h2'
@@ -10397,6 +10330,7 @@ error E3102: <fragment>:76:12: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10404,7 +10338,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10414,7 +10348,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10425,34 +10359,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -10465,11 +10400,11 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -10479,6 +10414,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10486,7 +10422,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10496,7 +10432,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10507,34 +10443,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -10546,13 +10483,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -10565,6 +10501,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-ub-let-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10572,7 +10510,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10582,7 +10520,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10593,34 +10531,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -10632,14 +10571,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeTwo(o, b: o)
@@ -10652,6 +10589,7 @@ error E3102: <fragment>:76:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10659,7 +10597,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10669,7 +10607,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10680,34 +10618,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -10720,8 +10659,8 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then o.n = 3
@@ -10734,6 +10673,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10741,7 +10681,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10751,7 +10691,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10762,34 +10702,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -10806,12 +10747,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 	end 'i1'
 	return 0
@@ -10822,6 +10763,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10829,7 +10771,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10839,7 +10781,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10850,34 +10792,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -10893,13 +10836,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -10914,6 +10856,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-ub-let-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10921,7 +10865,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -10931,7 +10875,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -10942,34 +10886,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -10985,14 +10930,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -11007,6 +10950,7 @@ error E3102: <fragment>:81:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11014,7 +10958,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11024,7 +10968,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11035,34 +10979,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11079,8 +11024,8 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Ub.u1(Bx.create(5)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -11095,6 +11040,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-loopfresh-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-loopfresh-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11102,7 +11048,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11112,7 +11058,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11123,34 +11069,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11167,13 +11114,13 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Ub.u1(Bx.create(5)) as isolated Ub
+		let w = Ub.u1(Bx.create(5)) as Ub
 		match w 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 		i = lg(0)
 	end 'w1'
@@ -11185,6 +11132,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-loopfresh-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-loopfresh-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11192,7 +11140,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11202,7 +11150,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11213,34 +11161,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11256,15 +11205,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Ub.u1(Bx.create(5)) as isolated Ub
+		let w = Ub.u1(Bx.create(5)) as Ub
 		match w 'x2'
 			u0 then break
 			u1(o) then takeB(o)
@@ -11279,6 +11227,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-loopfresh-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-ub-let-loopfresh-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11286,7 +11236,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11296,7 +11246,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11307,34 +11257,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11350,16 +11301,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Ub.u1(Bx.create(5)) as isolated Ub
+		let w = Ub.u1(Bx.create(5)) as Ub
 		match w 'x2'
 			u0 then break
 			u1(o) then takeTwo(o, b: o)
@@ -11374,6 +11323,7 @@ error E3102: <fragment>:82:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-ub-let-loopfresh-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-let-loopfresh-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11381,7 +11331,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11391,7 +11341,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11402,34 +11352,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11446,10 +11397,10 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Ub.u1(Bx.create(5)) as isolated Ub
+		let w = Ub.u1(Bx.create(5)) as Ub
 		match w 'x2'
 			u0 then break
 			u1(o) then o.n = 3
@@ -11464,6 +11415,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-param-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11471,7 +11423,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11481,7 +11433,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11492,34 +11444,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11531,11 +11484,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 end 'f'
 
@@ -11549,6 +11502,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-param-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11556,7 +11510,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11566,7 +11520,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11577,34 +11531,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11616,12 +11571,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -11638,6 +11592,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-ub-param-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11645,7 +11601,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11655,7 +11611,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11666,34 +11622,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11705,13 +11662,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then takeTwo(o, b: o)
@@ -11728,6 +11683,7 @@ error E3102: <fragment>:75:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-param-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11735,7 +11691,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11745,7 +11701,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11756,34 +11712,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11795,8 +11752,8 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then o.n = 3
@@ -11813,6 +11770,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-param-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11820,7 +11778,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11830,7 +11788,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11841,34 +11799,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11884,12 +11843,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 	end 'i1'
 end 'f'
@@ -11904,6 +11863,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-param-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -11911,7 +11871,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -11921,7 +11881,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -11932,34 +11892,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -11975,12 +11936,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -11999,6 +11959,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-ub-param-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12006,7 +11968,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12016,7 +11978,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12027,34 +11989,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12070,13 +12033,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -12095,6 +12056,7 @@ error E3102: <fragment>:80:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-ub-param-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ub-param-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12102,7 +12064,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12112,7 +12074,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12123,34 +12085,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12166,8 +12129,8 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Ub)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Ub)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -12186,6 +12149,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12193,7 +12157,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12203,7 +12167,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12214,34 +12178,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12254,11 +12219,11 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	match u 'x1'
 		q0(xa) then xa.n = 1
-		q1(o) then let _ = o.n
+		q1(o) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -12268,6 +12233,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12275,7 +12241,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12285,7 +12251,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12296,34 +12262,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12335,13 +12302,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	match u 'x1'
 		q0(xa) then xa.n = 1
 		q1(o) then takeB(o)
@@ -12354,6 +12320,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-mq-let-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12361,7 +12329,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12371,7 +12339,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12382,34 +12350,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12421,14 +12390,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	match u 'x1'
 		q0(xa) then xa.n = 1
 		q1(o) then takeTwo(o, b: o)
@@ -12441,6 +12408,7 @@ error E3102: <fragment>:76:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12448,7 +12416,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12458,7 +12426,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12469,34 +12437,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12509,8 +12478,8 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	match u 'x1'
 		q0(xa) then xa.n = 1
 		q1(o) then o.n = 3
@@ -12523,6 +12492,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12530,7 +12500,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12540,7 +12510,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12551,34 +12521,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12595,12 +12566,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
-			q1(o) then let _ = o.n
+			q1(o) then break
 		end 'x2'
 	end 'i1'
 	return 0
@@ -12611,6 +12582,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12618,7 +12590,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12628,7 +12600,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12639,34 +12611,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12682,13 +12655,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
@@ -12703,6 +12675,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-mq-let-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12710,7 +12684,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12720,7 +12694,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12731,34 +12705,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12774,14 +12749,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
@@ -12796,6 +12769,7 @@ error E3102: <fragment>:81:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12803,7 +12777,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12813,7 +12787,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12824,34 +12798,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12868,8 +12843,8 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Mq.q1(Bx.create(5)) as isolated Mq
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Mq.q1(Bx.create(5)) as Mq
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
@@ -12884,6 +12859,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-loopfresh-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-loopfresh-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12891,7 +12867,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12901,7 +12877,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -12912,34 +12888,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -12956,13 +12933,13 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Mq.q1(Bx.create(5)) as isolated Mq
+		let w = Mq.q1(Bx.create(5)) as Mq
 		match w 'x2'
 			q0(xa) then xa.n = 1
-			q1(o) then let _ = o.n
+			q1(o) then break
 		end 'x2'
 		i = lg(0)
 	end 'w1'
@@ -12974,6 +12951,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-loopfresh-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-loopfresh-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -12981,7 +12959,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -12991,7 +12969,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13002,34 +12980,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13045,15 +13024,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Mq.q1(Bx.create(5)) as isolated Mq
+		let w = Mq.q1(Bx.create(5)) as Mq
 		match w 'x2'
 			q0(xa) then xa.n = 1
 			q1(o) then takeB(o)
@@ -13068,6 +13046,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-loopfresh-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-mq-let-loopfresh-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13075,7 +13055,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13085,7 +13065,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13096,34 +13076,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13139,16 +13120,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Mq.q1(Bx.create(5)) as isolated Mq
+		let w = Mq.q1(Bx.create(5)) as Mq
 		match w 'x2'
 			q0(xa) then xa.n = 1
 			q1(o) then takeTwo(o, b: o)
@@ -13163,6 +13142,7 @@ error E3102: <fragment>:82:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-mq-let-loopfresh-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-let-loopfresh-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13170,7 +13150,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13180,7 +13160,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13191,34 +13171,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13235,10 +13216,10 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Mq.q1(Bx.create(5)) as isolated Mq
+		let w = Mq.q1(Bx.create(5)) as Mq
 		match w 'x2'
 			q0(xa) then xa.n = 1
 			q1(o) then o.n = 3
@@ -13253,6 +13234,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-param-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13260,7 +13242,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13270,7 +13252,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13281,34 +13263,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13320,11 +13303,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		q0(xa) then xa.n = 1
-		q1(o) then let _ = o.n
+		q1(o) then break
 	end 'x1'
 end 'f'
 
@@ -13338,6 +13321,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-param-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13345,7 +13329,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13355,7 +13339,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13366,34 +13350,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13405,12 +13390,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		q0(xa) then xa.n = 1
 		q1(o) then takeB(o)
@@ -13427,6 +13411,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-mq-param-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13434,7 +13420,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13444,7 +13430,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13455,34 +13441,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13494,13 +13481,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		q0(xa) then xa.n = 1
 		q1(o) then takeTwo(o, b: o)
@@ -13517,6 +13502,7 @@ error E3102: <fragment>:75:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-param-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13524,7 +13510,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13534,7 +13520,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13545,34 +13531,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13584,8 +13571,8 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		q0(xa) then xa.n = 1
 		q1(o) then o.n = 3
@@ -13602,6 +13589,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-param-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13609,7 +13597,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13619,7 +13607,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13630,34 +13618,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13673,12 +13662,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
-			q1(o) then let _ = o.n
+			q1(o) then break
 		end 'x2'
 	end 'i1'
 end 'f'
@@ -13693,6 +13682,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-param-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13700,7 +13690,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13710,7 +13700,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13721,34 +13711,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13764,12 +13755,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
@@ -13788,6 +13778,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-mq-param-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13795,7 +13787,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13805,7 +13797,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13816,34 +13808,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13859,13 +13852,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
@@ -13884,6 +13875,7 @@ error E3102: <fragment>:80:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-mq-param-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-mq-param-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13891,7 +13883,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13901,7 +13893,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -13912,34 +13904,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -13955,8 +13948,8 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Mq)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Mq)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			q0(xa) then xa.n = 1
@@ -13975,6 +13968,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -13982,7 +13976,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -13992,7 +13986,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14003,34 +13997,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14043,11 +14038,11 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -14057,6 +14052,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14064,7 +14060,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14074,7 +14070,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14085,34 +14081,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14125,8 +14122,8 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	match u 'x1'
 		u0 then break
 		u1(o) then o.n = 3
@@ -14139,6 +14136,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14146,7 +14144,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14156,7 +14154,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14167,34 +14165,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14206,13 +14205,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -14225,6 +14223,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-top-readfn -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-top-readfn` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14232,7 +14231,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14242,7 +14241,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14253,34 +14252,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14293,12 +14293,11 @@ type Kw
 end 'Kw'
 
 function readB(b Bx)
-	let _ = b.n
 end 'readB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	match u 'x1'
 		u0 then break
 		u1(o) then readB(o)
@@ -14311,6 +14310,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `m-pc-let-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14318,7 +14319,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14328,7 +14329,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14339,34 +14340,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14378,14 +14380,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	match u 'x1'
 		u0 then break
 		u1(o) then takeTwo(o, b: o)
@@ -14398,6 +14398,7 @@ error E3200: <fragment>:76:22: 'o' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14405,7 +14406,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14415,7 +14416,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14426,34 +14427,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14470,12 +14472,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 	end 'i1'
 	return 0
@@ -14486,6 +14488,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14493,7 +14496,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14503,7 +14506,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14514,34 +14517,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14558,8 +14562,8 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -14574,6 +14578,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14581,7 +14586,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14591,7 +14596,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14602,34 +14607,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14645,13 +14651,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -14666,6 +14671,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-iffy-readfn -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-iffy-readfn` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14673,7 +14679,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14683,7 +14689,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14694,34 +14700,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14738,12 +14745,11 @@ function lg(x Num) returns Num
 end 'lg'
 
 function readB(b Bx)
-	let _ = b.n
 end 'readB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -14758,6 +14764,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `m-pc-let-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14765,7 +14773,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14775,7 +14783,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14786,34 +14794,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14829,14 +14838,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Pc.u1(Bx.create(5)) as isolated Pc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Pc.u1(Bx.create(5)) as Pc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -14851,6 +14858,7 @@ error E3200: <fragment>:81:23: 'o' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-loopfresh-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-loopfresh-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14858,7 +14866,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14868,7 +14876,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14879,34 +14887,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -14923,13 +14932,13 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Pc.u1(Bx.create(5)) as isolated Pc
+		let w = Pc.u1(Bx.create(5)) as Pc
 		match w 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 		i = lg(0)
 	end 'w1'
@@ -14941,6 +14950,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-loopfresh-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-loopfresh-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -14948,7 +14958,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -14958,7 +14968,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -14969,34 +14979,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15013,10 +15024,10 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Pc.u1(Bx.create(5)) as isolated Pc
+		let w = Pc.u1(Bx.create(5)) as Pc
 		match w 'x2'
 			u0 then break
 			u1(o) then o.n = 3
@@ -15031,6 +15042,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-loopfresh-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-loopfresh-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15038,7 +15050,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15048,7 +15060,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15059,34 +15071,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15102,15 +15115,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Pc.u1(Bx.create(5)) as isolated Pc
+		let w = Pc.u1(Bx.create(5)) as Pc
 		match w 'x2'
 			u0 then break
 			u1(o) then takeB(o)
@@ -15125,6 +15137,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-loopfresh-readfn -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-let-loopfresh-readfn` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15132,7 +15145,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15142,7 +15155,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15153,34 +15166,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15197,14 +15211,13 @@ function lg(x Num) returns Num
 end 'lg'
 
 function readB(b Bx)
-	let _ = b.n
 end 'readB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Pc.u1(Bx.create(5)) as isolated Pc
+		let w = Pc.u1(Bx.create(5)) as Pc
 		match w 'x2'
 			u0 then break
 			u1(o) then readB(o)
@@ -15219,6 +15232,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-let-loopfresh-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `m-pc-let-loopfresh-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15226,7 +15241,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15236,7 +15251,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15247,34 +15262,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15290,16 +15306,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Pc.u1(Bx.create(5)) as isolated Pc
+		let w = Pc.u1(Bx.create(5)) as Pc
 		match w 'x2'
 			u0 then break
 			u1(o) then takeTwo(o, b: o)
@@ -15314,6 +15328,7 @@ error E3200: <fragment>:82:23: 'o' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15321,7 +15336,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15331,7 +15346,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15342,34 +15357,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15381,11 +15397,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 end 'f'
 
@@ -15399,6 +15415,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15406,7 +15423,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15416,7 +15433,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15427,34 +15444,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15466,8 +15484,8 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then o.n = 3
@@ -15484,6 +15502,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15491,7 +15510,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15501,7 +15520,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15512,34 +15531,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15551,12 +15571,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -15573,6 +15592,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-top-readfn -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-top-readfn` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15580,7 +15600,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15590,7 +15610,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15601,34 +15621,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15641,11 +15662,10 @@ type Kw
 end 'Kw'
 
 function readB(b Bx)
-	let _ = b.n
 end 'readB'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then readB(o)
@@ -15662,6 +15682,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `m-pc-param-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15669,7 +15691,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15679,7 +15701,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15690,34 +15712,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15729,13 +15752,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then takeTwo(o, b: o)
@@ -15752,6 +15773,7 @@ error E3200: <fragment>:75:22: 'o' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15759,7 +15781,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15769,7 +15791,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15780,34 +15802,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15823,12 +15846,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 	end 'i1'
 end 'f'
@@ -15843,6 +15866,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15850,7 +15874,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15860,7 +15884,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15871,34 +15895,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -15914,8 +15939,8 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -15934,6 +15959,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -15941,7 +15967,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -15951,7 +15977,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -15962,34 +15988,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16005,12 +16032,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -16029,6 +16055,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-iffy-readfn -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-pc-param-iffy-readfn` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16036,7 +16063,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16046,7 +16073,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16057,34 +16084,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16101,11 +16129,10 @@ function lg(x Num) returns Num
 end 'lg'
 
 function readB(b Bx)
-	let _ = b.n
 end 'readB'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -16124,6 +16151,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-pc-param-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `m-pc-param-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16131,7 +16160,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16141,7 +16170,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16152,34 +16181,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16195,13 +16225,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Pc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Pc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -16220,6 +16248,7 @@ error E3200: <fragment>:80:23: 'o' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16227,7 +16256,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16242,7 +16271,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16253,7 +16282,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16261,34 +16290,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16301,11 +16331,11 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = UT.have(Tk.create(5)) as isolated UT
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = UT.have(Tk.create(5)) as UT
 	match u 'x1'
 		none then break
-		have(o) then let _ = o.n
+		have(o) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -16315,6 +16345,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16322,7 +16353,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16337,7 +16368,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16348,7 +16379,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16356,34 +16387,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16396,8 +16428,8 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = UT.have(Tk.create(5)) as isolated UT
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = UT.have(Tk.create(5)) as UT
 	match u 'x1'
 		none then break
 		have(o) then o.n = 3
@@ -16410,6 +16442,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16417,7 +16450,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16432,7 +16465,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16443,7 +16476,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16451,34 +16484,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16490,13 +16524,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = UT.have(Tk.create(5)) as isolated UT
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = UT.have(Tk.create(5)) as UT
 	match u 'x1'
 		none then break
 		have(o) then takeT(o)
@@ -16509,6 +16542,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16516,7 +16550,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16531,7 +16565,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16542,7 +16576,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16550,34 +16584,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16594,12 +16629,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = UT.have(Tk.create(5)) as isolated UT
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = UT.have(Tk.create(5)) as UT
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			none then break
-			have(o) then let _ = o.n
+			have(o) then break
 		end 'x2'
 	end 'i1'
 	return 0
@@ -16610,6 +16645,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16617,7 +16653,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16632,7 +16668,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16643,7 +16679,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16651,34 +16687,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16695,8 +16732,8 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = UT.have(Tk.create(5)) as isolated UT
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = UT.have(Tk.create(5)) as UT
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			none then break
@@ -16711,6 +16748,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16718,7 +16756,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16733,7 +16771,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16744,7 +16782,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16752,34 +16790,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16795,13 +16834,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = UT.have(Tk.create(5)) as isolated UT
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = UT.have(Tk.create(5)) as UT
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			none then break
@@ -16816,6 +16854,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-loopfresh-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-loopfresh-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16823,7 +16862,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16838,7 +16877,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16849,7 +16888,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16857,34 +16896,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -16901,13 +16941,13 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = UT.have(Tk.create(5)) as isolated UT
+		let w = UT.have(Tk.create(5)) as UT
 		match w 'x2'
 			none then break
-			have(o) then let _ = o.n
+			have(o) then break
 		end 'x2'
 		i = lg(0)
 	end 'w1'
@@ -16919,6 +16959,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-loopfresh-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-loopfresh-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -16926,7 +16967,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -16941,7 +16982,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -16952,7 +16993,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16960,34 +17001,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17004,10 +17046,10 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = UT.have(Tk.create(5)) as isolated UT
+		let w = UT.have(Tk.create(5)) as UT
 		match w 'x2'
 			none then break
 			have(o) then o.n = 3
@@ -17022,6 +17064,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-let-loopfresh-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-let-loopfresh-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17029,7 +17072,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -17044,7 +17087,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17055,7 +17098,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -17063,34 +17106,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17106,15 +17150,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = UT.have(Tk.create(5)) as isolated UT
+		let w = UT.have(Tk.create(5)) as UT
 		match w 'x2'
 			none then break
 			have(o) then takeT(o)
@@ -17129,6 +17172,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-param-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-param-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17136,7 +17180,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -17151,7 +17195,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17162,7 +17206,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -17170,34 +17214,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17209,11 +17254,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated UT)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u UT)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		none then break
-		have(o) then let _ = o.n
+		have(o) then break
 	end 'x1'
 end 'f'
 
@@ -17227,6 +17272,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-param-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-param-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17234,7 +17280,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -17249,7 +17295,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17260,7 +17306,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -17268,34 +17314,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17307,8 +17354,8 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated UT)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u UT)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		none then break
 		have(o) then o.n = 3
@@ -17325,6 +17372,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-param-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-param-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17332,7 +17380,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -17347,7 +17395,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17358,7 +17406,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -17366,34 +17414,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17405,12 +17454,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
-function f(u isolated UT)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u UT)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		none then break
 		have(o) then takeT(o)
@@ -17427,6 +17475,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-param-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-param-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17434,7 +17483,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -17449,7 +17498,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17460,7 +17509,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -17468,34 +17517,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17511,12 +17561,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated UT)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u UT)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			none then break
-			have(o) then let _ = o.n
+			have(o) then break
 		end 'x2'
 	end 'i1'
 end 'f'
@@ -17531,6 +17581,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-param-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-param-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17538,7 +17589,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -17553,7 +17604,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17564,7 +17615,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -17572,34 +17623,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17615,8 +17667,8 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated UT)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u UT)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			none then break
@@ -17635,6 +17687,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-ut-param-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-ut-param-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17642,7 +17695,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -17657,7 +17710,7 @@ end 'UT'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17668,7 +17721,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -17676,34 +17729,35 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17719,12 +17773,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
-function f(u isolated UT)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u UT)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			none then break
@@ -17743,6 +17796,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17750,12 +17804,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -17765,7 +17819,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17776,34 +17830,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17816,11 +17871,11 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -17830,6 +17885,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17837,12 +17893,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -17852,7 +17908,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17863,34 +17919,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17902,13 +17959,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -17921,6 +17977,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-vc-let-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -17928,12 +17986,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -17943,7 +18001,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -17954,34 +18012,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -17993,14 +18052,12 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	match u 'x1'
 		u0 then break
 		u1(o) then takeTwo(o, b: o)
@@ -18013,6 +18070,7 @@ error E3102: <fragment>:81:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18020,12 +18078,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18035,7 +18093,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18046,34 +18104,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18086,8 +18145,8 @@ type Kw
 end 'Kw'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	match u 'x1'
 		u0 then break
 		u1(o) then o.n = 3
@@ -18100,6 +18159,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18107,12 +18167,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18122,7 +18182,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18133,34 +18193,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18177,12 +18238,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 	end 'i1'
 	return 0
@@ -18193,6 +18254,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18200,12 +18262,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18215,7 +18277,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18226,34 +18288,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18269,13 +18332,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -18290,6 +18352,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-vc-let-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18297,12 +18361,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18312,7 +18376,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18323,34 +18387,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18366,14 +18431,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -18388,6 +18451,7 @@ error E3102: <fragment>:86:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18395,12 +18459,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18410,7 +18474,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18421,34 +18485,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18465,8 +18530,8 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
-	let u = Vc.u1(Bx.create(5)) as isolated Vc
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	let u = Vc.u1(Bx.create(5)) as Vc
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -18481,6 +18546,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-loopfresh-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-loopfresh-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18488,12 +18554,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18503,7 +18569,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18514,34 +18580,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18558,13 +18625,13 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Vc.u1(Bx.create(5)) as isolated Vc
+		let w = Vc.u1(Bx.create(5)) as Vc
 		match w 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 		i = lg(0)
 	end 'w1'
@@ -18576,6 +18643,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-loopfresh-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-loopfresh-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18583,12 +18651,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18598,7 +18666,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18609,34 +18677,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18652,15 +18721,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Vc.u1(Bx.create(5)) as isolated Vc
+		let w = Vc.u1(Bx.create(5)) as Vc
 		match w 'x2'
 			u0 then break
 			u1(o) then takeB(o)
@@ -18675,6 +18743,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-loopfresh-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-vc-let-loopfresh-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18682,12 +18752,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18697,7 +18767,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18708,34 +18778,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18751,16 +18822,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Vc.u1(Bx.create(5)) as isolated Vc
+		let w = Vc.u1(Bx.create(5)) as Vc
 		match w 'x2'
 			u0 then break
 			u1(o) then takeTwo(o, b: o)
@@ -18775,6 +18844,7 @@ error E3102: <fragment>:87:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-vc-let-loopfresh-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-let-loopfresh-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18782,12 +18852,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18797,7 +18867,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18808,34 +18878,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18852,10 +18923,10 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	var i = 2 as Num
 	while i != 0 'w1'
-		let w = Vc.u1(Bx.create(5)) as isolated Vc
+		let w = Vc.u1(Bx.create(5)) as Vc
 		match w 'x2'
 			u0 then break
 			u1(o) then o.n = 3
@@ -18870,6 +18941,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-top-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-param-top-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18877,12 +18949,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18892,7 +18964,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18903,34 +18975,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -18942,11 +19015,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 end 'f'
 
@@ -18960,6 +19033,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-top-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-param-top-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -18967,12 +19041,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -18982,7 +19056,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -18993,34 +19067,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19032,12 +19107,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -19054,6 +19128,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-top-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-vc-param-top-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19061,12 +19137,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -19076,7 +19152,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19087,34 +19163,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19126,13 +19203,11 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then takeTwo(o, b: o)
@@ -19149,6 +19224,7 @@ error E3102: <fragment>:80:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-top-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-param-top-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19156,12 +19232,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -19171,7 +19247,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19182,34 +19258,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19221,8 +19298,8 @@ type Kw
 	end 'plain'
 end 'Kw'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	match u 'x1'
 		u0 then break
 		u1(o) then o.n = 3
@@ -19239,6 +19316,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-iffy-use -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-param-iffy-use` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19246,12 +19324,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -19261,7 +19339,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19272,34 +19350,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19315,12 +19394,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
-			u1(o) then let _ = o.n
+			u1(o) then break
 		end 'x2'
 	end 'i1'
 end 'f'
@@ -19335,6 +19414,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-iffy-take -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-param-iffy-take` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19342,12 +19422,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -19357,7 +19437,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19368,34 +19448,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19411,12 +19492,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -19435,6 +19515,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-iffy-twice -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-vc-param-iffy-twice` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19442,12 +19524,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -19457,7 +19539,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19468,34 +19550,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19511,13 +19594,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -19536,6 +19617,7 @@ error E3102: <fragment>:85:26: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-m-vc-param-iffy-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-vc-param-iffy-write` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19543,12 +19625,12 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 union Pc
@@ -19558,7 +19640,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19569,34 +19651,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19612,8 +19695,8 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(u isolated Vc)
-	let _ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
+function f(consumes u Vc)
+	_ = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -19632,6 +19715,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-b-ub-state -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `b-ub-state` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19639,7 +19723,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -19649,7 +19733,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19660,34 +19744,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19703,7 +19788,6 @@ function main() returns ExitCode
 	let k = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	try k.eatUb(Ub.u1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
@@ -19715,6 +19799,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-b-pc-state -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `b-pc-state` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19722,7 +19807,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -19732,7 +19817,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19743,34 +19828,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19786,7 +19872,6 @@ function main() returns ExitCode
 	let k = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	try k.eatPc(Pc.u1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
@@ -19798,6 +19883,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-b-mq-state -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `b-mq-state` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19805,7 +19891,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union Pc
@@ -19815,7 +19901,7 @@ end 'Pc'
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -19826,34 +19912,35 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kw
+service Kw
 	var n as Num
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, keep isolated Bx, item isolated Bx) returns Self
+	static function create(n Num, consumes keep Bx, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{n: n, keep: merge keep, item: item}
 	end 'create'
 
-	export function putB(b isolated Bx)
+	export function putB(consumes b Bx)
 		self.item = b
 	end 'putB'
 
-	export function eatUb(u isolated Ub)
+	export function eatUb(consumes u Ub)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.item = o
 		end 'x1'
 	end 'eatUb'
 
-	export function eatPc(u isolated Pc)
+	export function eatPc(consumes u Pc)
 		match u 'x1'
 			u0 then break
 			u1(o) then self.keep = o
 		end 'x1'
 	end 'eatPc'
 
-	export function eatMq(u isolated Mq)
+	export function eatMq(consumes u Mq)
 		match u 'x1'
 			q0(x) then self.keep = x
 			q1(y) then self.item = y
@@ -19869,13 +19956,11 @@ function main() returns ExitCode
 	let k = spawn Kw.create(0, keep: Bx.create(0), item: Bx.create(0))
 	try k.eatMq(Mq.q1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x2'
 	end 'h1'
 	try k.eatMq(Mq.q0(Bx.create(2))) otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
-			mailboxFull then break
 			serviceStopped then break
 		end 'x4'
 	end 'h3'
@@ -19887,6 +19972,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-c21-unique-spawn -->
+<!-- skip: language difference: the process exits as soon as main returns, as Go's does, cutting off what still runs, where maxon drains its services after main, so a one-shot that main returns without waiting for never runs (README, Where it differs from Maxon: Services) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `c21-unique-spawn` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -19897,7 +19983,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19905,7 +19991,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk
+service Sk
 	var t as Tk
 
 	static function create(x Tk) returns Self
@@ -19914,10 +20000,10 @@ type Sk
 end 'Sk'
 
 function main() returns ExitCode
-	let u = UT.have(Tk.create(1)) as isolated UT
+	let u = UT.have(Tk.create(1)) as UT
 	match u 'x1'
 		none then break
-		have(tV) then let _ = spawn Sk.create(tV)
+		have(tV) then _ = spawn Sk.create(tV)
 	end 'x1'
 	return 0
 end 'main'
@@ -19932,7 +20018,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19940,15 +20026,15 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sr
+service Sr
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
 
-	export function tk(t Tk)
-		let u = t
+	export function tk(consumes t Tk)
+		var u = t
 		u.n = 2
 	end 'tk'
 end 'Sr'
@@ -19956,6 +20042,8 @@ end 'Sr'
 function main() returns ExitCode
 	let s = spawn Sr.create(0)
 	try s.tk(Tk.create(1)) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -19964,12 +20052,14 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-r-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `r-send` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -19985,7 +20075,7 @@ type Kp
 	end 'create'
 end 'Kp'
 
-type Sr
+service Sr
 	var k as Num
 
 	static function create(k Num) returns Self
@@ -19999,7 +20089,6 @@ type Sr
 end 'Sr'
 
 function f(t Tk, h Kp)
-	let _ = h
 	let u = t
 	let s = spawn Sr.create(0)
 	try s.tk(u) otherwise ignore
@@ -20009,7 +20098,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -20018,6 +20106,8 @@ error E3214: <fragment>:37:11: cannot hand 'u' to argument `t` of the message `S
 ```
 
 <!-- test: model-hand-fa17-w-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-send` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20028,7 +20118,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20036,16 +20126,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy3
+service Sy3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy3'
 
@@ -20064,6 +20151,8 @@ error E3214: <fragment>:35:24: cannot hand 'u' to the service it is sent to: 'u'
 ```
 
 <!-- test: model-hand-fa17-w-spawn -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-spawn` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20074,7 +20163,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20082,7 +20171,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk3
+service Sk3
 	var u as UT
 
 	static function create(x UT) returns Self
@@ -20094,7 +20183,7 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	match uV 'x1'
 		none then break
-		have then let _ = spawn Sk3.create(uV)
+		have then _ = spawn Sk3.create(uV)
 	end 'x1'
 	return 0
 end 'main'
@@ -20104,6 +20193,8 @@ error E3214: <fragment>:29:38: cannot hand 'uV' to the service the `spawn` start
 ```
 
 <!-- test: model-hand-fa17-i-msg-store -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `i-msg-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20117,7 +20208,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20125,20 +20216,22 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kq
+service Kq
 	var keep as Bx
 	var kt as Tk
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep isolated Bx, kt isolated Tk, item isolated Bx) returns Self
+	static function create(consumes keep Bx, consumes kt Tk, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, kt: merge kt, item: item}
 	end 'create'
 
-	export function put(b isolated Bx)
+	export function put(consumes b Bx)
 		self.keep = b
 	end 'put'
 
-	export function putM(b isolated Bx)
+	export function putM(consumes b Bx)
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		self.keep = merge b
 	end 'putM'
 
@@ -20146,7 +20239,7 @@ type Kq
 		self.kt = t
 	end 'putT'
 
-	export function putI(b isolated Bx)
+	export function putI(consumes b Bx)
 		self.item = b
 	end 'putI'
 end 'Kq'
@@ -20162,6 +20255,7 @@ error E3196: <fragment>:30:15: cannot store an isolated 'Bx' into 'keep', which 
 ```
 
 <!-- test: model-hand-fa17-i-msg-merge -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i-msg-merge` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20175,7 +20269,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20183,16 +20277,18 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kq
+service Kq
 	var keep as Bx
 	var kt as Tk
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep isolated Bx, kt isolated Tk, item isolated Bx) returns Self
+	static function create(consumes keep Bx, consumes kt Tk, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, kt: merge kt, item: item}
 	end 'create'
 
-	export function putM(b isolated Bx)
+	export function putM(consumes b Bx)
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		self.keep = merge b
 	end 'putM'
 
@@ -20200,7 +20296,7 @@ type Kq
 		self.kt = t
 	end 'putT'
 
-	export function putI(b isolated Bx)
+	export function putI(consumes b Bx)
 		self.item = b
 	end 'putI'
 end 'Kq'
@@ -20216,6 +20312,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-i-msg-unique-noword -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i-msg-unique-noword` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20229,7 +20326,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20237,16 +20334,18 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kq
+service Kq
 	var keep as Bx
 	var kt as Tk
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep isolated Bx, kt isolated Tk, item isolated Bx) returns Self
+	static function create(consumes keep Bx, consumes kt Tk, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, kt: merge kt, item: item}
 	end 'create'
 
-	export function putM(b isolated Bx)
+	export function putM(consumes b Bx)
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		self.keep = merge b
 	end 'putM'
 
@@ -20254,7 +20353,7 @@ type Kq
 		self.kt = t
 	end 'putT'
 
-	export function putI(b isolated Bx)
+	export function putI(consumes b Bx)
 		self.item = b
 	end 'putI'
 end 'Kq'
@@ -20270,6 +20369,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-i-msg-iso-slot -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i-msg-iso-slot` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20283,7 +20383,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -20291,16 +20391,18 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Kq
+service Kq
 	var keep as Bx
 	var kt as Tk
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep isolated Bx, kt isolated Tk, item isolated Bx) returns Self
+	static function create(consumes keep Bx, consumes kt Tk, consumes item Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, kt: merge kt, item: item}
 	end 'create'
 
-	export function putM(b isolated Bx)
+	export function putM(consumes b Bx)
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		self.keep = merge b
 	end 'putM'
 
@@ -20308,7 +20410,7 @@ type Kq
 		self.kt = t
 	end 'putT'
 
-	export function putI(b isolated Bx)
+	export function putI(consumes b Bx)
 		self.item = b
 	end 'putI'
 end 'Kq'
@@ -20324,6 +20426,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-i-factory-store -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `i-factory-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20337,16 +20441,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kf
+service Kf
 	var keep as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{keep: b}
 	end 'create'
 end 'Kf'
 
 function main() returns ExitCode
-	let _ = spawn Kf.create(Bx.create(1))
+	_ = spawn Kf.create(Bx.create(1))
 	return 0
 end 'main'
 ```
@@ -20355,6 +20459,7 @@ error E3196: <fragment>:16:21: cannot store an isolated 'Bx' into 'Kf.keep', whi
 ```
 
 <!-- test: model-hand-fa17-i-factory-merge -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i-factory-merge` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20368,16 +20473,17 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kf
+service Kf
 	var keep as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge b}
 	end 'create'
 end 'Kf'
 
 function main() returns ExitCode
-	let _ = spawn Kf.create(Bx.create(1))
+	_ = spawn Kf.create(Bx.create(1))
 	return 0
 end 'main'
 ```
@@ -20386,6 +20492,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-i-msg-local -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `i-msg-local` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -20399,14 +20507,14 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kl
+service Kl
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function put(b isolated Bx)
+	export function put(consumes b Bx)
 		var x = Bx.create(0)
 		x = b
 	end 'put'
@@ -20423,6 +20531,7 @@ error E3196: <fragment>:21:7: cannot store an isolated 'Bx' into 'x', which hold
 ```
 
 <!-- test: model-hand-fa19-arm-local-holder-to-writer -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `arm-local-holder-to-writer` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -20441,7 +20550,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20459,11 +20568,12 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
@@ -20477,7 +20587,7 @@ end 'wrQ'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let u = UQ.have(Tq.create(1, b: Bx.create(2)))
 	match u 'x1'
 		none then break
@@ -20492,6 +20602,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-arm-param-holder-to-writer -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `arm-param-holder-to-writer` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -20510,7 +20621,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20528,11 +20639,12 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
@@ -20545,8 +20657,6 @@ function wrQ(x UQ)
 end 'wrQ'
 
 function f(u UQ, o Ko, s Sac.handle)
-	let _ = o
-	let _ = s
 	match u 'x1'
 		none then break
 		have then wrQ(u)
@@ -20567,10 +20677,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-arm-field-holder-to-writer -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `arm-field-holder-to-writer` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 union UQ
@@ -20586,7 +20698,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20604,7 +20716,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var xs as TqArray
 	var n as Num
@@ -20614,11 +20726,12 @@ type Hq is unique
 	end 'create'
 end 'Hq'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
@@ -20632,7 +20745,7 @@ end 'wrQ'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), xs: TqArray.create(0), n: 0)
 	match h.u 'x1'
 		none then break
@@ -20647,6 +20760,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-arm-state-holder-to-writer -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `arm-state-holder-to-writer` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -20665,7 +20779,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20683,25 +20797,26 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
 	export function go(s Sac.handle) returns Num
-		let _ = s
 		let o = Ko.create(Bx.create(0), n: 0)
 		match self.u 'x1'
 			none then break
@@ -20722,8 +20837,8 @@ end 'wrQ'
 function main() returns ExitCode
 	let s = spawn Sac.create(Bx.create(0), n: 0)
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
-	let r = try v.go(s.clone()) otherwise panic("send failed")
-	let _ = await r
+	let r = try v.go(s.handle) otherwise panic("send failed")
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -20732,10 +20847,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-local-outer-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-local-outer-write` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -20746,7 +20863,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20764,18 +20881,19 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let xs = TqArray.create(0)
 	xs.push(Tq.create(1, b: Bx.create(2)))
 	for t in xs 'f1'
@@ -20791,10 +20909,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-local-outer-call -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-local-outer-call` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -20805,7 +20925,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20823,11 +20943,12 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
@@ -20838,7 +20959,7 @@ end 'wrK'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let xs = TqArray.create(0)
 	xs.push(Tq.create(1, b: Bx.create(2)))
 	for t in xs 'f1'
@@ -20854,10 +20975,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-local-plain-part-stored -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-local-plain-part-stored` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -20868,7 +20991,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20886,18 +21009,19 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let xs = TqArray.create(0)
 	xs.push(Tq.create(1, b: Bx.create(2)))
 	for t in xs 'f1'
@@ -20913,10 +21037,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-param-outer-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-param-outer-write` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -20927,7 +21053,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -20945,17 +21071,17 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
 function f(xs TqArray, o Ko, s Sac.handle)
-	let _ = s
 	for t in xs 'f1'
 		o.n = 5
 		t.n = 2
@@ -20977,10 +21103,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-param-outer-call -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-param-outer-call` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -20991,7 +21119,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21009,11 +21137,12 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
@@ -21023,7 +21152,6 @@ function wrK(k Ko)
 end 'wrK'
 
 function f(xs TqArray, o Ko, s Sac.handle)
-	let _ = s
 	for t in xs 'f1'
 		wrK(o)
 		t.n = 2
@@ -21045,10 +21173,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-param-plain-part-stored -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-param-plain-part-stored` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -21059,7 +21189,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21077,17 +21207,17 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
 function f(xs TqArray, o Ko, s Sac.handle)
-	let _ = s
 	for t in xs 'f1'
 		o.keep = t.b
 		t.b.n = 3
@@ -21109,10 +21239,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-field-outer-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-field-outer-write` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 union UQ
@@ -21128,7 +21260,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21146,7 +21278,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var xs as TqArray
 	var n as Num
@@ -21156,18 +21288,19 @@ type Hq is unique
 	end 'create'
 end 'Hq'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let h = Hq.create(UQ.none, xs: TqArray.create(0), n: 0)
 	h.xs.push(Tq.create(1, b: Bx.create(2)))
 	for t in h.xs 'f1'
@@ -21183,10 +21316,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-field-outer-call -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-field-outer-call` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 union UQ
@@ -21202,7 +21337,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21220,7 +21355,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var xs as TqArray
 	var n as Num
@@ -21230,11 +21365,12 @@ type Hq is unique
 	end 'create'
 end 'Hq'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
@@ -21245,7 +21381,7 @@ end 'wrK'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let h = Hq.create(UQ.none, xs: TqArray.create(0), n: 0)
 	h.xs.push(Tq.create(1, b: Bx.create(2)))
 	for t in h.xs 'f1'
@@ -21261,10 +21397,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-field-plain-part-stored -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-field-plain-part-stored` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 union UQ
@@ -21280,7 +21418,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21298,7 +21436,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var xs as TqArray
 	var n as Num
@@ -21308,18 +21446,19 @@ type Hq is unique
 	end 'create'
 end 'Hq'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
 function main() returns ExitCode
 	let o = Ko.create(Bx.create(0), n: 0)
-	let _ = spawn Sac.create(Bx.create(0), n: 0)
+	_ = spawn Sac.create(Bx.create(0), n: 0)
 	let h = Hq.create(UQ.none, xs: TqArray.create(0), n: 0)
 	h.xs.push(Tq.create(1, b: Bx.create(2)))
 	for t in h.xs 'f1'
@@ -21335,10 +21474,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-state-outer-write -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-state-outer-write` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -21349,7 +21490,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21367,20 +21508,22 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
-type Sv
+service Sv
 	var xs as TqArray
 	var k as Num
 
-	static function create(xs isolated TqArray, k Num) returns Self
+	static function create(consumes xs TqArray, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{xs: merge xs, k: k}
 	end 'create'
 
@@ -21389,7 +21532,6 @@ type Sv
 	end 'add'
 
 	export function go(s Sac.handle) returns Num
-		let _ = s
 		let o = Ko.create(Bx.create(0), n: 0)
 		for t in self.xs 'f1'
 			o.n = 5
@@ -21404,8 +21546,8 @@ function main() returns ExitCode
 	let s = spawn Sac.create(Bx.create(0), n: 0)
 	let v = spawn Sv.create(TqArray.create(0), k: 0)
 	try v.add() otherwise ignore
-	let r = try v.go(s.clone()) otherwise panic("send failed")
-	let _ = await r
+	let r = try v.go(s.handle) otherwise panic("send failed")
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -21414,10 +21556,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-state-outer-call -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-state-outer-call` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -21428,7 +21572,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21446,20 +21590,22 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
-type Sv
+service Sv
 	var xs as TqArray
 	var k as Num
 
-	static function create(xs isolated TqArray, k Num) returns Self
+	static function create(consumes xs TqArray, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{xs: merge xs, k: k}
 	end 'create'
 
@@ -21468,7 +21614,6 @@ type Sv
 	end 'add'
 
 	export function go(s Sac.handle) returns Num
-		let _ = s
 		let o = Ko.create(Bx.create(0), n: 0)
 		for t in self.xs 'f1'
 			wrK(o)
@@ -21487,8 +21632,8 @@ function main() returns ExitCode
 	let s = spawn Sac.create(Bx.create(0), n: 0)
 	let v = spawn Sv.create(TqArray.create(0), k: 0)
 	try v.add() otherwise ignore
-	let r = try v.go(s.clone()) otherwise panic("send failed")
-	let _ = await r
+	let r = try v.go(s.handle) otherwise panic("send failed")
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -21497,10 +21642,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-for-state-plain-part-stored -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `for-state-plain-part-stored` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -21511,7 +21658,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21529,20 +21676,22 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sac
+service Sac
 	var keep as Bx
 	var n as Num
 
-	static function create(keep isolated Bx, n Num) returns Self
+	static function create(consumes keep Bx, n Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{keep: merge keep, n: n}
 	end 'create'
 end 'Sac'
 
-type Sv
+service Sv
 	var xs as TqArray
 	var k as Num
 
-	static function create(xs isolated TqArray, k Num) returns Self
+	static function create(consumes xs TqArray, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{xs: merge xs, k: k}
 	end 'create'
 
@@ -21551,7 +21700,6 @@ type Sv
 	end 'add'
 
 	export function go(s Sac.handle) returns Num
-		let _ = s
 		let o = Ko.create(Bx.create(0), n: 0)
 		for t in self.xs 'f1'
 			o.keep = t.b
@@ -21566,8 +21714,8 @@ function main() returns ExitCode
 	let s = spawn Sac.create(Bx.create(0), n: 0)
 	let v = spawn Sv.create(TqArray.create(0), k: 0)
 	try v.add() otherwise ignore
-	let r = try v.go(s.clone()) otherwise panic("send failed")
-	let _ = await r
+	let r = try v.go(s.handle) otherwise panic("send failed")
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -21576,6 +21724,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa19-x-arm-stored-then-holder-sent -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-stored-then-holder-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -21594,7 +21744,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21612,7 +21762,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Squ
+service Squ
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -21645,6 +21795,8 @@ error E3200: <fragment>:58:14: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-fa19-x-arm-outer-into-binding-then-sent -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-outer-into-binding-then-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -21663,7 +21815,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21672,7 +21824,7 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Squ
+service Squ
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -21705,6 +21857,8 @@ error E3200: <fragment>:49:14: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-fa19-x-arm-param-then-sent -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-param-then-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -21723,7 +21877,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21741,7 +21895,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Squ
+service Squ
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -21778,6 +21932,8 @@ error E3200: <fragment>:62:14: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-fa19-x-arm-callee-local-holder-returned -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-callee-local-holder-returned` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -21796,7 +21952,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21814,7 +21970,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Squ
+service Squ
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -21852,10 +22008,13 @@ error E3200: <fragment>:63:14: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-fa19-x-for-stored-then-holder-sent -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-for-stored-then-holder-sent` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -21866,7 +22025,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21884,7 +22043,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sqa
+service Sqa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -21916,10 +22075,13 @@ error E3200: <fragment>:53:14: 'xs' crosses to the service it is sent to only as
 ```
 
 <!-- test: model-hand-fa19-x-for-callee-container-returned -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-for-callee-container-returned` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -21930,7 +22092,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -21948,7 +22110,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Sqa
+service Sqa
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -21989,6 +22151,7 @@ error E3200: <fragment>:62:14: 'xs' crosses to the service it is sent to only as
 ```
 
 <!-- test: model-hand-fa22-nb-none-self-direct -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-self-direct` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22007,7 +22170,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22016,11 +22179,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22040,7 +22204,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22049,6 +22213,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-have-self-direct -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-self-direct` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22067,7 +22232,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22076,11 +22241,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22100,7 +22266,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22109,6 +22275,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-both-self-direct -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-self-direct` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22127,7 +22294,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22136,11 +22303,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22160,7 +22328,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22169,6 +22337,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-none-self-reassign -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-self-reassign` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22187,7 +22356,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22196,11 +22365,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22220,7 +22390,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22229,6 +22399,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-have-self-reassign -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-self-reassign` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22247,7 +22418,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22256,11 +22427,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22280,7 +22452,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22289,6 +22461,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-both-self-reassign -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-self-reassign` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22307,7 +22480,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22316,11 +22489,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22340,7 +22514,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22349,6 +22523,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-none-self-callee -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-self-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22367,7 +22542,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22376,11 +22551,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22400,7 +22576,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22409,6 +22585,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-have-self-callee -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-self-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22427,7 +22604,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22436,11 +22613,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22460,7 +22638,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22469,6 +22647,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-both-self-callee -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-self-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -22487,7 +22666,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -22496,11 +22675,12 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Sv
+service Sv
 	var u as UQ
 	var k as Num
 
-	static function create(u isolated UQ, k Num) returns Self
+	static function create(consumes u UQ, k Num) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{u: merge u, k: k}
 	end 'create'
 
@@ -22520,7 +22700,7 @@ end 'Sv'
 function main() returns ExitCode
 	let v = spawn Sv.create(UQ.have(Tq.create(1, b: Bx.create(2))), k: 0)
 	let r = try v.go() otherwise panic("send failed")
-	let _ = await r
+	_ = await r
 	return 0
 end 'main'
 ```
@@ -22536,7 +22716,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -22547,29 +22727,31 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Kq
+service Kq
 	var n as Num
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(n Num, item isolated Bx) returns Self
+	static function create(n Num, consumes item Bx) returns Self
 		return Self{n: n, item: item}
 	end 'create'
 
-	export function go()
+	export function go(mutates self)
 		match mkUb() 'x1'
 			u0 then break
-			u1(o) then self.item = o
+			u1(o) then self.item = o.clone()
 		end 'x1'
 	end 'go'
 end 'Kq'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
 	let k = spawn Kq.create(0, item: Bx.create(0))
 	try k.go() otherwise ignore
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
@@ -22588,7 +22770,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22596,16 +22778,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -22613,6 +22792,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -22631,7 +22812,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22639,17 +22820,19 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk
+service Sk
 	var u as UT
 
-	static function create(x UT) returns Self
+	static function create(consumes x UT) returns Self
 		return Self{u: x}
 	end 'create'
 end 'Sk'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let _ = spawn Sk.create(uV)
+	let sk = spawn Sk.create(uV)
+	sk.handle.shutdown()
+	sk.wait()
 	return 0
 end 'main'
 ```
@@ -22668,7 +22851,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22676,16 +22859,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -22698,9 +22878,11 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -22719,7 +22901,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22727,10 +22909,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk
+service Sk
 	var u as UT
 
-	static function create(x UT) returns Self
+	static function create(consumes x UT) returns Self
 		return Self{u: x}
 	end 'create'
 end 'Sk'
@@ -22744,8 +22926,10 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let _ = peekUT(uV)
-	let _ = spawn Sk.create(uV)
+	_ = peekUT(uV)
+	let sk = spawn Sk.create(uV)
+	sk.handle.shutdown()
+	sk.wait()
 	return 0
 end 'main'
 ```
@@ -22764,7 +22948,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22772,16 +22956,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -22794,10 +22975,12 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = peekUT(u)
-	let _ = peekUT(u)
+	_ = peekUT(u)
+	_ = peekUT(u)
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -22816,7 +22999,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22824,10 +23007,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk
+service Sk
 	var u as UT
 
-	static function create(x UT) returns Self
+	static function create(consumes x UT) returns Self
 		return Self{u: x}
 	end 'create'
 end 'Sk'
@@ -22841,9 +23024,11 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let _ = peekUT(uV)
-	let _ = peekUT(uV)
-	let _ = spawn Sk.create(uV)
+	_ = peekUT(uV)
+	_ = peekUT(uV)
+	let sk = spawn Sk.create(uV)
+	sk.handle.shutdown()
+	sk.wait()
 	return 0
 end 'main'
 ```
@@ -22862,7 +23047,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22870,16 +23055,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -22898,11 +23080,13 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	var kV = 2 as Num
 	while kV != 0 'w1'
-		let _ = peekUT(u)
+		_ = peekUT(u)
 		kV = lg(0)
 	end 'w1'
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -22921,7 +23105,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22929,10 +23113,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk
+service Sk
 	var u as UT
 
-	static function create(x UT) returns Self
+	static function create(consumes x UT) returns Self
 		return Self{u: x}
 	end 'create'
 end 'Sk'
@@ -22952,10 +23136,12 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	var k = 2 as Num
 	while k != 0 'w1'
-		let _ = peekUT(uV)
+		_ = peekUT(uV)
 		k = lg(0)
 	end 'w1'
-	let _ = spawn Sk.create(uV)
+	let sk = spawn Sk.create(uV)
+	sk.handle.shutdown()
+	sk.wait()
 	return 0
 end 'main'
 ```
@@ -22974,7 +23160,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -22982,37 +23168,36 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
-function keepUT(x UT, h Hd)
+function keepUT(consumes x UT, mutates h Hd)
 	h.u = x
 end 'keepUT'
 
 function main() returns ExitCode
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	let uV = UT.have(Tk.create(1))
 	keepUT(uV, h: h)
 	let s = spawn Sh3.create(0)
 	try s.takeH(h) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23031,7 +23216,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23039,30 +23224,25 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
 function readHd(x Hd)
-	let _ = x
-	let _ = 1 as Num
 end 'readHd'
 
 function main() returns ExitCode
@@ -23071,6 +23251,8 @@ function main() returns ExitCode
 	readHd(h)
 	let s = spawn Sh3.create(0)
 	try s.takeH(h) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23089,7 +23271,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23097,16 +23279,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23115,9 +23294,11 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	match u 'x1'
 		none then break
-		have(z) then let _ = z.n
+		have(z) then break
 	end 'x1'
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23136,7 +23317,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23144,16 +23325,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23167,12 +23345,14 @@ end 'peekUT'
 function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	let s = spawn Sy.create(0)
 	match d 'x1'
 		none then break
 		have then try s.take(u) otherwise ignore
 	end 'x1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23191,7 +23371,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23199,16 +23379,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23225,13 +23402,15 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	let s = spawn Sy.create(0)
 	if lg(1) != 0 'i1'
 		try s.take(u) otherwise ignore
 	end 'i1' else 'e2'
 		try s.take(u) otherwise ignore
 	end 'e2'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23250,7 +23429,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23258,16 +23437,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23287,11 +23463,13 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	var kV = 2 as Num
 	while kV != 0 'w1'
-		let _ = peekUT(u)
+		_ = peekUT(u)
 		try s.take(u) otherwise ignore
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23310,7 +23488,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23318,16 +23496,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23345,10 +23520,12 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
-	let _ = peekUT(u)
-	let _ = peekUT(v)
+	_ = peekUT(u)
+	_ = peekUT(v)
 	let s = spawn Sy.create(0)
 	try s.take((u if lg(1) != 0 else v)) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23367,7 +23544,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23375,16 +23552,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23395,17 +23569,19 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	let _ = peekUT(c)
-	let _ = peekUT(c)
+	_ = peekUT(c)
+	_ = peekUT(c)
 	let s = spawn Sy.create(0)
 	try s.take(c) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -23414,6 +23590,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-o-id-call-then-read -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-id-call-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23424,7 +23601,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23432,16 +23609,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23452,18 +23626,18 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	let _ = peekUT(c)
-	let _ = peekUT(c)
+	_ = peekUT(c)
+	_ = peekUT(c)
 	let s = spawn Sy.create(0)
 	try s.take(c) otherwise ignore
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -23472,6 +23646,7 @@ error E3102: <fragment>:48:17: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa25-o-id-call-read-first -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-id-call-read-first` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23482,7 +23657,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23490,16 +23665,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23510,15 +23682,15 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	let _ = peekUT(u)
-	let _ = peekUT(u)
+	_ = peekUT(u)
+	_ = peekUT(u)
 	let s = spawn Sy.create(0)
 	try s.take(c) otherwise ignore
 	return 0
@@ -23529,6 +23701,7 @@ error E3102: <fragment>:44:17: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa25-o-id-result-sent-first -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-id-result-sent-first` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23539,7 +23712,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23547,16 +23720,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23567,17 +23737,17 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -23586,6 +23756,7 @@ error E3102: <fragment>:46:13: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa25-o-keep-then-read-sent -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-keep-then-read-sent` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23596,7 +23767,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23604,38 +23775,33 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
-function keepUT(x UT, h Hd)
+function keepUT(consumes x UT, mutates h Hd)
 	h.u = x
 end 'keepUT'
 
 function readHd(x Hd)
-	let _ = x
-	let _ = 1 as Num
 end 'readHd'
 
 function main() returns ExitCode
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	let uV = UT.have(Tk.create(1))
 	keepUT(uV, h: h)
 	readHd(h)
@@ -23650,6 +23816,7 @@ error E3102: <fragment>:54:9: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa25-o-spawn-local-twice -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-spawn-local-twice` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23660,7 +23827,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23668,23 +23835,20 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
-type Sk
+service Sk
 	var u as UT
 
-	static function create(x UT) returns Self
+	static function create(consumes x UT) returns Self
 		return Self{u: x}
 	end 'create'
 end 'Sk'
@@ -23698,8 +23862,8 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let _ = peekUT(uV)
-	let _ = spawn Sk.create(uV)
+	_ = peekUT(uV)
+	_ = spawn Sk.create(uV)
 	let t = spawn Sy.create(0)
 	try t.take(uV) otherwise ignore
 	return 0
@@ -23710,6 +23874,7 @@ error E3102: <fragment>:50:13: use of moved value 'uV': its ownership moved to a
 ```
 
 <!-- test: model-hand-fa25-o-read-after-send -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-read-after-send` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23720,7 +23885,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23728,16 +23893,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23750,10 +23912,10 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -23762,6 +23924,7 @@ error E3102: <fragment>:42:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-o-send-in-loop -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-send-in-loop` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23772,7 +23935,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23780,16 +23943,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23809,7 +23969,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	var kV = 2 as Num
 	while kV != 0 'w1'
-		let _ = peekUT(u)
+		_ = peekUT(u)
 		try s.take(u) otherwise ignore
 		kV = lg(0)
 	end 'w1'
@@ -23821,6 +23981,7 @@ error E3102: <fragment>:46:18: use of moved value 'u': it was moved in an earlie
 ```
 
 <!-- test: model-hand-fa25-o-send-twice -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-send-twice` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23831,7 +23992,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23839,16 +24000,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23861,7 +24019,7 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
 	try s.take(u) otherwise ignore
@@ -23873,6 +24031,8 @@ error E3102: <fragment>:42:13: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-c-plain-part-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-send` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23891,7 +24051,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -23900,22 +24060,17 @@ type Tp is unique
 	end 'create'
 end 'Tp'
 
-type Sq
+service Sq
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UQ)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sq'
 
 function peekUQ(x UQ)
-	let _ = x
-	let _ = 1 as Num
 end 'peekUQ'
 
 function main() returns ExitCode
@@ -23932,6 +24087,8 @@ error E3200: <fragment>:49:13: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-fa25-c-arm-binding-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-binding-send` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23942,7 +24099,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23950,16 +24107,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -23978,6 +24132,8 @@ error E3214: <fragment>:35:24: cannot hand 'u' to the service it is sent to: 'u'
 ```
 
 <!-- test: model-hand-fa25-c-arm-binding-spawn -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-binding-spawn` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -23988,7 +24144,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -23996,7 +24152,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk
+service Sk
 	var u as UT
 
 	static function create(x UT) returns Self
@@ -24008,7 +24164,7 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	match uV 'x1'
 		none then break
-		have then let _ = spawn Sk.create(uV)
+		have then _ = spawn Sk.create(uV)
 	end 'x1'
 	return 0
 end 'main'
@@ -24018,6 +24174,8 @@ error E3214: <fragment>:29:37: cannot hand 'uV' to the service the `spawn` start
 ```
 
 <!-- test: model-hand-fa25-c-arm-field-root -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-field-root` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24028,7 +24186,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24036,7 +24194,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -24044,16 +24202,13 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Sh3
+service Sh3
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeH(x Hd)
-		let _ = x
-		let _ = 1 as Num
 	end 'takeH'
 end 'Sh3'
 
@@ -24072,6 +24227,8 @@ error E3214: <fragment>:43:25: cannot hand 'h' to the service it is sent to: 'h'
 ```
 
 <!-- test: model-hand-fa25-c-arm-cond-subject -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-cond-subject` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24082,7 +24239,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24090,16 +24247,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24133,7 +24287,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24141,16 +24295,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24166,9 +24317,11 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	match u 'x1'
 		none then break
-		have then let _ = peekUT(u)
+		have then _ = peekUT(u)
 	end 'x1'
 	try s.take(u) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -24187,7 +24340,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24195,16 +24348,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24222,8 +24372,10 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -24242,7 +24394,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24250,10 +24402,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sk
+service Sk
 	var u as UT
 
-	static function create(x UT) returns Self
+	static function create(consumes x UT) returns Self
 		return Self{u: x}
 	end 'create'
 end 'Sk'
@@ -24271,8 +24423,10 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let _ = peekUT(uV)
-	let _ = spawn Sk.create((uV if lg(1) != 0 else uV))
+	_ = peekUT(uV)
+	let sk = spawn Sk.create((uV if lg(1) != 0 else uV))
+	sk.handle.shutdown()
+	sk.wait()
 	return 0
 end 'main'
 ```
@@ -24281,6 +24435,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-same-then-send -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-same-then-send` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24291,7 +24446,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24299,16 +24454,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24319,7 +24471,7 @@ end 'lg'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = (u if lg(1) != 0 else u)
+	_ = (u if lg(1) != 0 else u)
 	try s.take(u) otherwise ignore
 	return 0
 end 'main'
@@ -24329,6 +24481,7 @@ error E3102: <fragment>:38:13: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-a-cond-same-sent-twice -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-same-sent-twice` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24339,7 +24492,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24347,16 +24500,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24374,7 +24524,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
 	try s.take(u) otherwise ignore
 	return 0
@@ -24395,7 +24545,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24403,16 +24553,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24432,11 +24579,13 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	var kV = 2 as Num
 	while kV != 0 'w1'
-		let _ = peekUT(u)
+		_ = peekUT(u)
 		try s.take((u if lg(1) != 0 else u)) otherwise ignore
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
 	end 'w1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -24455,7 +24604,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24463,16 +24612,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24487,11 +24633,13 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
 		have then try s.take(u) otherwise ignore
 	end 'x1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -24500,6 +24648,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-match-alt-then-read -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-match-alt-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24510,7 +24659,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24518,16 +24667,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24542,12 +24688,12 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
 		have then try s.take(u) otherwise ignore
 	end 'x1'
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -24566,7 +24712,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24574,16 +24720,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24598,11 +24741,13 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
-		have then let _ = peekUT(u)
+		have then _ = peekUT(u)
 	end 'x1'
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -24611,6 +24756,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-match-alt-one-moves-then-read -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-match-alt-one-moves-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24621,7 +24767,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24629,16 +24775,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24653,12 +24796,12 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
-		have then let _ = peekUT(u)
+		have then _ = peekUT(u)
 	end 'x1'
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -24667,6 +24810,8 @@ error E3102: <fragment>:46:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-a-try-body-then-handler -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-try-body-then-handler` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24677,7 +24822,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24685,16 +24830,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24708,11 +24850,10 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	try s.take(u) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			mailboxFull then let _ = peekUT(u)
-			serviceStopped then let _ = peekUT(u)
+			serviceStopped then _ = peekUT(u)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -24723,6 +24864,8 @@ error E3102: <fragment>:43:36: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-c-kept-part-send -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-send` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24736,7 +24879,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -24745,20 +24888,17 @@ type Tp is unique
 	end 'create'
 end 'Tp'
 
-type SqP
+service SqP
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeP(x Tp)
-		let _ = x.b.n
 	end 'takeP'
 end 'SqP'
 
 function peekP(x Tp)
-	let _ = x.n
 end 'peekP'
 
 function main() returns ExitCode
@@ -24777,6 +24917,8 @@ error E3200: <fragment>:43:14: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-fa25-c-kept-part-after-arm -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-after-arm` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24795,7 +24937,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24803,7 +24945,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tp is unique
+type Tp is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -24812,20 +24954,17 @@ type Tp is unique
 	end 'create'
 end 'Tp'
 
-type SqP
+service SqP
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function takeP(x Tp)
-		let _ = x.b.n
 	end 'takeP'
 end 'SqP'
 
 function peekP(x Tp)
-	let _ = x.n
 end 'peekP'
 
 function main() returns ExitCode
@@ -24849,6 +24988,8 @@ error E3200: <fragment>:61:14: 'u' crosses to the service it is sent to only as 
 ```
 
 <!-- test: model-hand-fa25-c-arm-nobind-send-then-read -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-send-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24859,7 +25000,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24867,16 +25008,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24894,7 +25032,7 @@ function main() returns ExitCode
 		none then break
 		have then try s.take(u) otherwise ignore
 	end 'x1'
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -24903,6 +25041,8 @@ error E3214: <fragment>:42:24: cannot hand 'u' to the service it is sent to: 'u'
 ```
 
 <!-- test: model-hand-fa25-c-arm-nobind-send-binding-sibling -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-send-binding-sibling` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24913,7 +25053,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24921,16 +25061,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24941,7 +25078,6 @@ function main() returns ExitCode
 		none then break
 		have then try s.take(u) otherwise ignore
 	end 'x1'
-	let _ = 1 as Num
 	return 0
 end 'main'
 ```
@@ -24950,6 +25086,7 @@ error E3214: <fragment>:35:24: cannot hand 'u' to the service it is sent to: 'u'
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-picks-second-sent -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-picks-second-sent` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -24960,7 +25097,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -24968,16 +25105,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -24996,10 +25130,10 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let s = spawn Sy.create(0)
-	let _ = peekUT(u)
-	let _ = peekUT(v)
+	_ = peekUT(u)
+	_ = peekUT(v)
 	try s.take((u if lg(0) != 0 else v)) otherwise ignore
-	let _ = peekUT(v)
+	_ = peekUT(v)
 	return 0
 end 'main'
 ```
@@ -25018,7 +25152,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25026,40 +25160,39 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
-function stashDirect(x UT, h Hd)
+function stashDirect(consumes x UT, mutates h Hd)
 	h.u = x
 end 'stashDirect'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let g = Hd.create(UT.none)
-	let _ = spawn Sy.create(0)
+	var g = Hd.create(UT.none)
+	let sy = spawn Sy.create(0)
 	match uV 'x1'
 		none then break
 		have then break
 	end 'x1'
 	stashDirect(uV, h: g)
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```
@@ -25072,6 +25205,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -25079,7 +25213,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25087,32 +25221,31 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
-function stashPush(x UT, a UTArray)
+function stashPush(consumes x UT, mutates a UTArray)
 	a.push(x)
 end 'stashPush'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let b = UTArray.create(0)
-	let _ = spawn Sy.create(0)
+	var b = UTArray.create(0)
+	let sy = spawn Sy.create(0)
 	match u 'x1'
 		none then break
 		have then break
 	end 'x1'
 	stashPush(u, a: b)
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```
@@ -25131,7 +25264,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25139,16 +25272,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -25165,11 +25295,13 @@ end 'readOnly'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = spawn Sy.create(0)
+	let sy = spawn Sy.create(0)
 	match u 'x1'
 		none then break
-		have then let _ = readOnly(u)
+		have then _ = readOnly(u)
 	end 'x1'
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```
@@ -25188,7 +25320,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25196,16 +25328,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -25222,12 +25351,14 @@ end 'readOnly'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = spawn Sy.create(0)
+	let sy = spawn Sy.create(0)
 	match u 'x1'
 		none then break
 		have then break
 	end 'x1'
-	let _ = readOnly(u)
+	_ = readOnly(u)
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```
@@ -25246,7 +25377,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25254,16 +25385,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -25274,17 +25402,19 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function viaRead(x mutable UT)
-	let _ = peekUT(x)
+function viaRead(mutates x UT)
+	_ = peekUT(x)
 end 'viaRead'
 
 function main() returns ExitCode
 	var u = UT.have(Tk.create(1))
-	let _ = spawn Sy.create(0)
+	let sy = spawn Sy.create(0)
 	match u 'x1'
 		none then break
 		have then viaRead(u)
 	end 'x1'
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```
@@ -25303,7 +25433,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25311,16 +25441,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -25331,18 +25458,20 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function viaRead(x mutable UT)
-	let _ = peekUT(x)
+function viaRead(mutates x UT)
+	_ = peekUT(x)
 end 'viaRead'
 
 function main() returns ExitCode
 	var u = UT.have(Tk.create(1))
-	let _ = spawn Sy.create(0)
+	let sy = spawn Sy.create(0)
 	match u 'x1'
 		none then break
 		have then break
 	end 'x1'
 	viaRead(u)
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```
@@ -25361,7 +25490,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25369,24 +25498,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -25403,11 +25529,13 @@ end 'readHdOnly'
 
 function main() returns ExitCode
 	let h = Hd.create(UT.have(Tk.create(1)))
-	let _ = spawn Sy.create(0)
+	let sy = spawn Sy.create(0)
 	match h.u 'x1'
 		none then break
-		have then let _ = readHdOnly(h)
+		have then _ = readHdOnly(h)
 	end 'x1'
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```
@@ -25426,7 +25554,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -25434,24 +25562,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Sy
+service Sy
 	var k as Num
 
 	static function create(k Num) returns Self
 		return Self{k: k}
 	end 'create'
-
 	export function take(x UT)
-		let _ = x
-		let _ = 1 as Num
 	end 'take'
 end 'Sy'
 
@@ -25468,12 +25593,14 @@ end 'readHdOnly'
 
 function main() returns ExitCode
 	let h = Hd.create(UT.have(Tk.create(1)))
-	let _ = spawn Sy.create(0)
+	let sy = spawn Sy.create(0)
 	match h.u 'x1'
 		none then break
 		have then break
 	end 'x1'
-	let _ = readHdOnly(h)
+	_ = readHdOnly(h)
+	sy.handle.shutdown()
+	sy.wait()
 	return 0
 end 'main'
 ```

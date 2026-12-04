@@ -315,20 +315,20 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Container
-		empty
-		value(n Integer)
+	empty
+	value(n Integer)
 end 'Container'
 
 function process(c Container) returns Integer
-		match c 'handle'
-				empty then return 0
-				value(n) then return n
-		end 'handle'
+	match c 'handle'
+		empty then return 0
+		value(n) then return n
+	end 'handle'
 end 'process'
 
 function main() returns ExitCode
-		let c = Container.value(42)
-		return process(c)
+	let c = Container.value(42)
+	return try process(c) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -341,20 +341,20 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Container
-		empty
-		value(n Integer)
+	empty
+	value(n Integer)
 end 'Container'
 
 function process(c Container) returns Integer
-		match c 'handle'
-				empty then return 0
-				value(n) then return n
-		end 'handle'
+	match c 'handle'
+		empty then return 0
+		value(n) then return n
+	end 'handle'
 end 'process'
 
 function main() returns ExitCode
-		let c = Container.empty
-		return process(c)
+	let c = Container.empty
+	return try process(c) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -367,23 +367,23 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Result
-		success(value Integer)
-		failure(code Integer)
+	success(value Integer)
+	failure(code Integer)
 end 'Result'
 
 function getResult(succeed bool) returns Result
-		if succeed 'check'
-				return Result.success(42)
-		end 'check'
-		return Result.failure(99)
+	if succeed 'check'
+		return Result.success(42)
+	end 'check'
+	return Result.failure(99)
 end 'getResult'
 
 function main() returns ExitCode
-		let r = getResult(true)
-		match r 'handle'
-				success(v) then return v
-				failure(c) then return c
-		end 'handle'
+	let r = getResult(true)
+	match r 'handle'
+		success(v) then return try v as ExitCode otherwise panic("out of range")
+		failure(c) then return try c as ExitCode otherwise panic("out of range")
+	end 'handle'
 end 'main'
 ```
 ```exitcode
@@ -396,20 +396,20 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union TwoParts
-		none
-		values(a Integer, b Integer)
+	none
+	values(a Integer, b Integer)
 end 'TwoParts'
 
 function sum(p TwoParts) returns Integer
-		match p 'handle'
-				none then return 0
-				values(a, b) then return a + b
-		end 'handle'
+	match p 'handle'
+		none then return 0
+		values(a, b) then return try a + b otherwise panic("out of range")
+	end 'handle'
 end 'sum'
 
 function main() returns ExitCode
-		let p = TwoParts.values(10, b: 20)
-		return sum(p)
+	let p = TwoParts.values(10, b: 20)
+	return try sum(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -429,13 +429,13 @@ end 'TwoParts'
 function sum(p TwoParts) returns Integer
 	match p 'handle'
 		none then return 0
-		values(a, b) then return a + b
+		values(a, b) then return try a + b otherwise panic("out of range")
 	end 'handle'
 end 'sum'
 
 function main() returns ExitCode
 	let p = TwoParts.values(10, b: 20)
-	return sum(p)
+	return try sum(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -493,22 +493,22 @@ error E3144: <fragment>:11:31: case 'values' of `union TwoParts` has no payload 
 typealias Integer = int(i64.min to i64.max)
 
 union Item
-		empty
-		value(n Integer)
+	empty
+	value(n Integer)
 end 'Item'
 
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-		let items = ItemArray.create(0)
-		items.push(Item.value(10))
-		items.push(Item.value(20))
-		items.push(Item.empty)
-		let first = try items.get(0) otherwise Item.empty
-		match first 'check'
-				empty then return 0
-				value(n) then return n
-		end 'check'
+	var items = ItemArray.create(0)
+	items.push(Item.value(10))
+	items.push(Item.value(20))
+	items.push(Item.empty)
+	let first = items.get(0)
+	match first 'check'
+		empty then return 0
+		value(n) then return try n as ExitCode otherwise panic("out of range")
+	end 'check'
 end 'main'
 ```
 ```exitcode
@@ -521,25 +521,25 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Item
-		empty
-		value(n Integer)
+	empty
+	value(n Integer)
 end 'Item'
 
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-		let items = ItemArray.create(0)
-		items.push(Item.value(10))
-		items.push(Item.value(20))
-		items.push(Item.value(12))
-		var total = 0 as Integer
-		for item in items 'loop'
-				match item 'add'
-						empty then break
-						value(n) then total = total + n
-				end 'add'
-		end 'loop'
-		return total
+	var items = ItemArray.create(0)
+	items.push(Item.value(10))
+	items.push(Item.value(20))
+	items.push(Item.value(12))
+	var total = 0 as Integer
+	for item in items 'loop'
+		match item 'add'
+			empty then break
+			value(n) then total = try total + n otherwise panic("out of range")
+		end 'add'
+	end 'loop'
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -552,25 +552,25 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Slot
-		none
-		val(n Integer)
+	none
+	val(n Integer)
 end 'Slot'
 
 typealias SlotArray = Array with Slot
 
 function main() returns ExitCode
-		let slots = SlotArray.create(0)
-		slots.push(Slot.val(5))
-		slots.push(Slot.none)
-		slots.push(Slot.val(3))
-		var total = 0 as Integer
-		for e in slots 'loop'
-				match e 'check'
-						none then total = total + 100
-						val(n) then total = total + n
-				end 'check'
-		end 'loop'
-		return total
+	var slots = SlotArray.create(0)
+	slots.push(Slot.val(5))
+	slots.push(Slot.none)
+	slots.push(Slot.val(3))
+	var total = 0 as Integer
+	for e in slots 'loop'
+		match e 'check'
+			none then total = try total + 100 otherwise panic("out of range")
+			val(n) then total = try total + n otherwise panic("out of range")
+		end 'check'
+	end 'loop'
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -583,23 +583,23 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Box
-		empty
-		full(n Integer)
+	empty
+	full(n Integer)
 end 'Box'
 
 typealias BoxArray = Array with Box
 
 function main() returns ExitCode
-		let boxes = BoxArray.create(0)
-		boxes.push(Box.full(42))
-		var result = 0 as Integer
-		for b in boxes 'loop'
-				match b 'check'
-						empty then result = 0
-						full(n) then result = n
-				end 'check'
-		end 'loop'
-		return result
+	var boxes = BoxArray.create(0)
+	boxes.push(Box.full(42))
+	var result = 0 as Integer
+	for b in boxes 'loop'
+		match b 'check'
+			empty then result = 0
+			full(n) then result = n
+		end 'check'
+	end 'loop'
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -737,7 +737,7 @@ end 'Signal'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let s = Signal.on
+	let s = signal.Signal.on
 	if s.isOn() 'check'
 		return 1
 	end 'check'
@@ -749,6 +749,7 @@ end 'main'
 ```
 
 <!-- test: error.enum-method-non-exported-cross-file -->
+<!-- positions: moved -->
 ```maxon
 // --- file: signal/signal.maxon
 export enum Signal
@@ -765,7 +766,7 @@ end 'Signal'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let s = Signal.on
+	let s = signal.Signal.on
 	if s.isOn() 'check'
 		return 1
 	end 'check'
@@ -850,7 +851,7 @@ end 'Outcome'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let o = Outcome.failure(7)
+	let o = outcome.Outcome.failure(7)
 	return o.statusCode()
 end 'main'
 ```
@@ -942,7 +943,7 @@ function main() returns ExitCode
 	let c = Container.value(42)
 	match c 'extract'
 		empty then return 0
-		value(n) then return n
+		value(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'extract'
 end 'main'
 ```
@@ -963,8 +964,8 @@ end 'Result'
 function main() returns ExitCode
 	let r = Result.failure(99)
 	match r 'handle'
-		success(v) then return v
-		failure(c) then return c
+		success(v) then return try v as ExitCode otherwise panic("out of range")
+		failure(c) then return try c as ExitCode otherwise panic("out of range")
 	end 'handle'
 end 'main'
 ```
@@ -986,9 +987,9 @@ function main() returns ExitCode
 	let c = Container.value(10)
 	let result = match c 'get'
 		empty gives 0
-		value(n) gives n * 2
+		value(n) gives try n * 2 otherwise panic("out of range")
 	end 'get'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1009,7 +1010,7 @@ function main() returns ExitCode
 	let c = Container.empty
 	match c 'check'
 		empty then return 1
-		value(n) then return n
+		value(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'check'
 end 'main'
 ```
@@ -1061,6 +1062,7 @@ error E3034: specs/enum-full/error.match-enum-unknown-case.maxon:13:3: unknown u
 ```
 
 <!-- test: error.match-discarded-bindings -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1083,6 +1085,7 @@ error E3081: specs/enum-full/error.match-discarded-bindings.maxon:14:3: use 'val
 ```
 
 <!-- test: implicit-string-backed -->
+<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (README, Where it differs from Maxon: After the cutover: an enum whose cases are written as string or character literals) -->
 ```maxon
 enum StringBacked
 	"North"
@@ -1105,6 +1108,7 @@ end 'main'
 ```
 
 <!-- test: implicit-char-backed -->
+<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (README, Where it differs from Maxon: After the cutover: an enum whose cases are written as string or character literals) -->
 ```maxon
 enum CharBacked
 	'N'
@@ -1255,9 +1259,9 @@ union Container
 end 'Container'
 
 function main() returns ExitCode
-	let c = try Container.fromName("value", 42) otherwise Container.empty
+	let c = Container.fromName("value", 42)
 	match c 'check'
-		value(n) then return n
+		value(n) then return try n as ExitCode otherwise panic("out of range")
 		empty then return 0
 	end 'check'
 end 'main'
@@ -1444,8 +1448,8 @@ end 'StringResult'
 function main() returns ExitCode
 	let r = StringResult.err("bad")
 	match r 'handle'
-		ok(v) then return v
-		err(msg) then return msg.byteLength()
+		ok(v) then return try v as ExitCode otherwise panic("out of range")
+		err(msg) then return try msg.byteLength() as ExitCode otherwise panic("out of range")
 	end 'handle'
 end 'main'
 ```
@@ -1475,8 +1479,8 @@ end 'Shape'
 function main() returns ExitCode
 	let s = Shape.rect(EnumPoint.create(10, y: 20))
 	match s 'handle'
-		circle(r) then return r
-		rect(p) then return p.x + p.y
+		circle(r) then return try r as ExitCode otherwise panic("out of range")
+		rect(p) then return try p.x + p.y otherwise panic("out of range")
 	end 'handle'
 end 'main'
 ```

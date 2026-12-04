@@ -1,0 +1,50 @@
+function rewriteIfs(text String, label String) returns String
+	var errs = diag.ErrorList.create(0)
+	let edits = try singleLineIfEdits(sourceOf(text.clone(), path: "{label}.maxon"), errs: errs) otherwise panic("{label}: the parser refused: {(try errs.get(0) otherwise panic("errs: index out of range")).format()}")
+	return applyEdits(text, edits: edits)
+end 'rewriteIfs'
+
+// expectRewrite checks what the rewrite writes for the body of a function, and that rewriting its output changes nothing.
+function expectRewrite(label String, body String, expected String)
+	let input = "function f(a Count, b Count) returns Count throws SyntaxError\n\tvar n = a\n{body}\treturn n\nend 'f'\n"
+	let wanted = "function f(a Count, b Count) returns Count throws SyntaxError\n\tvar n = a\n{expected}\treturn n\nend 'f'\n"
+	let got = rewriteIfs(input, label: label)
+	table.assertEqStr(got, expected: wanted, label: label)
+	table.assertEqStr(rewriteIfs(got, label: label), expected: wanted, label: "{label} again")
+	table.assertEqStr(formatText(got, label: label), expected: wanted, label: "{label} formatted")
+end 'expectRewrite'
+
+// expectLeft checks that the rewrite leaves the body of a function as it is.
+function expectLeft(label String, body String)
+	expectRewrite(label, body: body, expected: body)
+end 'expectLeft'
+
+test 'rewrite single-line ifs'
+	expectRewrite("return", body: "\tif a == 0 'zero'\n\t\treturn 1\n\tend 'zero'\n", expected: "\tif a == 0 then return 1\n")
+	expectRewrite("each statement the form takes", body: "\tfor i in 0 upto b 'loop'\n\t\tif i == 1 'skip'\n\t\t\tcontinue\n\t\tend 'skip'\n\t\tif i == 5 'stop'\n\t\t\tbreak 'loop'\n\t\tend 'stop'\n\t\tif i == 2 'set'\n\t\t\tn = i\n\t\tend 'set'\n\t\tif i == 3 'call'\n\t\t\tprint(\"three\")\n\t\tend 'call'\n\t\tif i == 4 'discard'\n\t\t\t_ = try n + i otherwise 0\n\t\tend 'discard'\n\t\tif i > 8 'bad'\n\t\t\tthrow SyntaxError.refused\n\t\tend 'bad'\n\tend 'loop'\n", expected: "\tfor i in 0 upto b 'loop'\n\t\tif i == 1 then continue\n\t\tif i == 5 then break 'loop'\n\t\tif i == 2 then n = i\n\t\tif i == 3 then print(\"three\")\n\t\tif i == 4 then _ = try n + i otherwise 0\n\t\tif i > 8 then throw SyntaxError.refused\n\tend 'loop'\n")
+	expectRewrite("an end with no label", body: "\tif a == 0 'zero'\n\t\tn = 1\n\tend\n", expected: "\tif a == 0 then n = 1\n")
+	expectRewrite("inside a block if that keeps its block", body: "\tif a > 0 'outer'\n\t\tif b > 0 'inner'\n\t\t\tn = b\n\t\tend 'inner'\n\tend 'outer'\n", expected: "\tif a > 0 'outer'\n\t\tif b > 0 then n = b\n\tend 'outer'\n")
+	expectLeft("an else", body: "\tif a == 0 'zero'\n\t\tn = 1\n\tend 'zero' else 'other'\n\t\tn = 2\n\tend 'other'\n")
+	expectLeft("an else if", body: "\tif a == 0 'zero'\n\t\tn = 1\n\tend 'zero' else if a == 1 'one'\n\t\tn = 2\n\tend 'one'\n")
+	expectLeft("two statements", body: "\tif a == 0 'zero'\n\t\tn = 1\n\t\tn = 2\n\tend 'zero'\n")
+	expectLeft("a declaration", body: "\tif a == 0 'zero'\n\t\tlet m = 1\n\tend 'zero'\n")
+	expectLeft("a block statement", body: "\tif a == 0 'zero'\n\t\twhile n > 0 'down'\n\t\t\tn = n - 1\n\t\tend 'down'\n\tend 'zero'\n")
+	expectLeft("a break that names the if", body: "\tif a == 0 'zero'\n\t\tbreak 'zero'\n\tend 'zero'\n")
+	expectLeft("a continue that names the if", body: "\tif a == 0 'zero'\n\t\tcontinue 'zero'\n\tend 'zero'\n")
+	expectLeft("a statement on two lines", body: "\tif a == 0 'zero'\n\t\tn = match b 'm'\n\t\t\t0 gives 1\n\t\t\tdefault gives 2\n\t\tend 'm'\n\tend 'zero'\n")
+	expectLeft("a comment in the block", body: "\tif a == 0 'zero'\n\t\t// why\n\t\tn = 1\n\tend 'zero'\n")
+	expectLeft("a comment after the statement", body: "\tif a == 0 'zero'\n\t\tn = 1 // why\n\tend 'zero'\n")
+	expectLeft("a comment on the if's line", body: "\tif a == 0 'zero' // why\n\t\tn = 1\n\tend 'zero'\n")
+	expectLeft("a comment on the end's line", body: "\tif a == 0 'zero'\n\t\tn = 1\n\tend 'zero' // why\n")
+	expectLeft("a line wider than the limit", body: "\tif a == 0 'zero'\n\t\tn = aVeryLongFunctionName(withAnArgument: a, andAnother: b, andAThird: a, andAFourth: b, andAFifth: a)\n\tend 'zero'\n")
+	expectRewrite("a line as wide as the limit", body: "\tif a == 0 'zero'\n\t\tn = aVeryLongFunctionName(withAnArgument: a, andAnother: b, andAThird: a, andAFourth: b, abcdefgh: a)\n\tend 'zero'\n", expected: "\tif a == 0 then n = aVeryLongFunctionName(withAnArgument: a, andAnother: b, andAThird: a, andAFourth: b, abcdefgh: a)\n")
+	expectLeft("a single-line if", body: "\tif a == 0 then n = 1\n")
+	expectRewrite("a comment before the if stays", body: "\t// why\n\tif a == 0 'zero'\n\t\tn = 1\n\tend 'zero'\n", expected: "\t// why\n\tif a == 0 then n = 1\n")
+end 'rewrite single-line ifs'
+
+test 'rewrite single-line ifs in Markdown'
+	let text = "Prose: `if a 'x'`.\n\n```maxon\nfunction f(a bool) returns Count\n\tif a 'yes'\n\t\treturn 1\n\tend 'yes'\n\treturn 0\nend 'f'\n```\n\n```\nnot ( maxon\n```\n"
+	let found = markdownSingleLineIfEdits("doc.md", text: text)
+	table.assertEqStr(applyEdits(text, edits: found.edits), expected: "Prose: `if a 'x'`.\n\n```maxon\nfunction f(a bool) returns Count\n\tif a then return 1\n\treturn 0\nend 'f'\n```\n\n```\nnot ( maxon\n```\n", label: "a Maxon block")
+	table.assertEqStr("{found.refused}", expected: "1", label: "a block that does not parse")
+end 'rewrite single-line ifs in Markdown'

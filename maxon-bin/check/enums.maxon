@@ -1,0 +1,149 @@
+// A payload-free enum is a key, as maxon makes every such enum: it implements Hashable and Equatable, with a hash() that is
+// its ordinal and an equals(other) that compares the two ordinals (ir/hash.maxon). A method the enum declares itself is the
+// one it has, and the enum is then as its declaration says. The library's root names the interfaces (ast.KeyNames, which
+// resolve recorded); a compile with no library gives none.
+
+// hashMethod is Hashable's requirement.
+let hashMethod = "hash"
+
+// otherParam is the parameter of the equals(other) an enum is given.
+let otherParam = "other"
+
+// giveEnumKeys gives the payload-free enum ed, of type tid, the methods and the conformances of a key that it does not
+// declare.
+function giveEnumKeys(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID)
+	let keys = (try ast.resolutionOf(p, ms: ms).keys.get(ed.id as Count) otherwise return).clone()
+	giveKeysOf(c, p: p, ms: ms, keys: keys, tid: tid)
+end 'giveEnumKeys'
+
+function giveKeysOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, keys ast.KeyNames, tid ast.TypeID)
+	let hashValue = declTypeOf(p, ms: ms, ref: keys.hashValue)
+	giveKeyMethod(c, p: p, ms: ms, tid: tid, iface: declTypeOf(p, ms: ms, ref: keys.hashable), name: hashMethod.clone(), op: ast.Intrinsic.intrEnumHash, ret: hashValue, params: ast.ParamSpecList.create(0))
+	var params = ast.ParamSpecList.create(0)
+	params.push(ast.ParamSpec.make(otherParam.clone(), ty: tid, conv: ast.Convention.convLet))
+	giveKeyMethod(c, p: p, ms: ms, tid: tid, iface: declTypeOf(p, ms: ms, ref: keys.equatable), name: equalsMethod.clone(), op: ast.Intrinsic.intrEnumEquals, ret: p.builtins.boolTy, params: params)
+end 'giveKeysOf'
+
+// giveKeyMethod gives the enum tid the interface iface it meets and the method name, which lowers to op, unless the enum
+// declares a method of that name in its body or an extension of its module, as maxon's member wins; checkGrantedKeys
+// holds that method to the requirement.
+function giveKeyMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, iface ast.TypeID, consumes name String, op ast.Intrinsic, ret ast.TypeID, consumes params ast.ParamSpecList)
+	if not ast.reachesInterface(ms.types, reads: p.types, have: tid, want: iface) 'conform'
+		(try ms.types.listAt(ast.typeList(ms.types, t: tid)).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("listAt: index out of range")).conforms.push(iface)
+	end 'conform'
+	if declaresKeyMethod(c, p: p, ms: ms, tid: tid, name: name) then return
+	var fn = ast.FuncEntry.make(name.clone(), visibility: publicVisibility.clone(), module: c.modID, nodeID: 0 as ast.NodeID)
+	fn.ownerTy = tid
+	fn.hasReceiver = true
+	fn.selfConv = ast.Convention.convLet
+	fn.retTy = ret
+	fn.intrinsic = op
+	for i in 0 upto params.count() 'params'
+		fn.paramTypes.push(params.get(i).ty)
+		fn.params.push(params.get(i).clone())
+	end 'params'
+	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: fn)
+	(try ms.types.listAt(ast.typeList(ms.types, t: tid)).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("listAt: index out of range")).methods.push(ast.MethodRef.make(name, func: fid))
+end 'giveKeyMethod'
+
+// declaresKeyMethod is whether the enum tid declares an instance method name itself: in its body, or in an extension of
+// its own module, whose methods are declared after the enum's.
+function declaresKeyMethod(c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeID, name String) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(name).isSome() then return true
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: tid).decl.clone()
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		if not p.moduleAt(c.modIdx).declAt(i).isExtension() then continue 'decls'
+		if extensionAddsMethod(p, ms: ms, d: p.moduleAt(c.modIdx).declAt(i).clone(), decl: decl, name: name) then return true
+	end 'decls'
+	return false
+end 'declaresKeyMethod'
+
+// extensionAddsMethod is whether d is an extension of the declaration decl that adds an instance method of that name.
+function extensionAddsMethod(p ast.Project, ms ast.ModuleState, d ast.Decl, decl ast.DeclRef, name String) returns bool
+	match d 'k'
+		extensionDecl(xd) then return extendsDecl(p, ms: ms, xd: xd, decl: decl) and declaresInstanceMethod(xd.methods, name: name)
+		funcDecl(_) then return false
+		typeDecl(_) then return false
+		unionDecl(_) then return false
+		enumDecl(_) then return false
+		constDecl(_) then return false
+		aliasDecl(_) then return false
+		interfaceDecl(_) then return false
+	end 'k'
+end 'extensionAddsMethod'
+
+// extendsDecl is whether the extension xd names the declaration decl.
+function extendsDecl(p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, decl ast.DeclRef) returns bool
+	if xd.isInt then return false
+	match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
+		some(ref) then return ref.module == decl.module and ref.ordinal == decl.ordinal
+		none then return false
+	end 'bound'
+end 'extendsDecl'
+
+// declaresInstanceMethod is whether methods hold an instance method of that name.
+function declaresInstanceMethod(methods ast.FuncDeclList, name String) returns bool
+	for m in methods 'each'
+		if m.name == name and not m.isStatic then return true
+	end 'each'
+	return false
+end 'declaresInstanceMethod'
+
+// grantedKeys are the interfaces of a key that the enum ed, of type tid, was given rather than said it implements: a member
+// it declares of one of them is held to the requirement by itself (E3130), since no clause of the author's is there to judge.
+function grantedKeys(c Checker, p ast.Project, ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID) returns ast.TypeIDList
+	let keys = try ast.resolutionOf(p, ms: ms).keys.get(ed.id as Count) otherwise return ast.TypeIDList.create(0)
+	return grantedOf(c, p: p, ms: ms, ed: ed, keys: keys)
+end 'grantedKeys'
+
+function grantedOf(c Checker, p ast.Project, ms ast.ModuleState, ed ast.EnumDecl, keys ast.KeyNames) returns ast.TypeIDList
+	var granted = ast.TypeIDList.create(0)
+	addGranted(c, p: p, ms: ms, ed: ed, iface: declTypeOf(p, ms: ms, ref: keys.hashable), granted: granted)
+	addGranted(c, p: p, ms: ms, ed: ed, iface: declTypeOf(p, ms: ms, ref: keys.equatable), granted: granted)
+	return granted
+end 'grantedOf'
+
+// addGranted adds iface to granted where no interface of the enum's implements clause reaches it.
+function addGranted(c Checker, p ast.Project, ms ast.ModuleState, ed ast.EnumDecl, iface ast.TypeID, mutates granted ast.TypeIDList)
+	for i in 0 upto ms.tree().listLen(ed.conforms) 'clause'
+		if namedReaches(p, ms: ms, tr: ms.tree().listAt(ed.conforms, index: i) as ast.NodeID, iface: iface) then return
+	end 'clause'
+	granted.push(iface)
+end 'addGranted'
+
+// namedReaches is whether the interface that the type reference tr names reaches iface.
+function namedReaches(p ast.Project, ms ast.ModuleState, tr ast.NodeID, iface ast.TypeID) returns bool
+	match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'named'
+		some(ref) then return ast.reachesInterface(ms.types, reads: p.types, have: declTypeOf(p, ms: ms, ref: ref), want: iface)
+		none then return false
+	end 'named'
+end 'namedReaches'
+
+// checkGrantedKeys holds each method that the enum tid declares itself under the name of a requirement of an interface it
+// was given to that requirement, as maxon's, reporting E3130 at the method's name: it is what a Map or Set keyed by the enum
+// hashes and compares through.
+function checkGrantedKeys(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, granted ast.TypeIDList, mutates errs diag.ErrorList)
+	let own = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	for iface in granted 'interfaces'
+		for req in ast.requirementsOf(ms.types, reads: p.types, iface: iface) 'reqs'
+			let mark = errs.count()
+			let m = methodOf(c, p: p, ms: ms, t: tid, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, node: ed.id, errs: errs)
+			if failedSince(errs, mark: mark) then return
+			if m == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).intrinsic != ast.Intrinsic.intrNone then continue 'reqs'
+			var lacks = Shortfall.new()
+			requireImplements(c, p: p, ms: ms, site: ed.id, nt: tid, own: own, req: req, inherited: false, conditional: false, lacks: lacks, errs: errs)
+			if failedSince(errs, mark: mark) then return
+			if lacks.wrong.count() == 0 then continue 'reqs'
+			let at = ms.tree().declNameStart(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
+			let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name.clone()
+			let expected = requiredSignatureText(p, ms: ms, req: req, own: own)
+			let enumName = ast.typeEntry(ms.types, reads: p.types, t: tid).name.clone()
+			let protocol = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+			checkFail(c.modID, off: at, code: diag.errGrantedConformanceMember, msg: diag.grantedConformanceMemberMismatch(enumName, protocol: protocol, method: method, why: "is declared {methodSignatureText(p, ms: ms, m: m)}", expected: expected), errs: errs)
+			return
+		end 'reqs'
+	end 'interfaces'
+end 'checkGrantedKeys'
+
+// publicVisibility is the visibility of a method an enum is given: wherever the enum is seen.
+let publicVisibility = "public"

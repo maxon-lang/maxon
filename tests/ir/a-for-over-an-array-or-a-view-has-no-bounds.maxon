@@ -1,0 +1,104 @@
+// A `for` over an array or a view, of bytes, words, Strings or records held in place, and a walk of `enumerated()`, read
+// each element with no `bounds` test: the loop's index is below the count it tests at each trip, of an array the body cannot
+// change, so the lowering reads the element by its proven form. The loops a built-in runs over an array's indexes, of
+// `contains`, `==` and a copy of a run, and the element of a parallel loop over an array, are read so too.
+// expect-ir: words has no bounds
+// expect-ir: bytes has no bounds
+// expect-ir: names has no bounds
+// expect-ir: records has no bounds
+// expect-ir: viewed has no bounds
+// expect-ir: hasName has no bounds
+// expect-ir: sameNames has no bounds
+// expect-ir: copied has no bounds
+// expect-ir: doubled has no bounds
+typealias Counts = Array with Count
+
+type Rec
+	export var a as Count
+	export var b as String
+
+	static function make(a Count, consumes b String) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+end 'Rec'
+
+function words(xs Counts) returns Count
+	var top = 0 as Count
+	for x in xs 'each'
+		if x > top then top = x
+	end 'each'
+	return top
+end 'words'
+
+function bytes(xs ByteArray) returns Count
+	var top = 0 as Count
+	for x in xs 'each'
+		if x as Count > top then top = x as Count
+	end 'each'
+	return top
+end 'bytes'
+
+function names(xs Array with String) returns Count
+	var top = 0 as Count
+	for s in xs 'each'
+		if s.count() > top then top = s.count()
+	end 'each'
+	return top
+end 'names'
+
+function records(xs Array with Rec) returns Count
+	var at = 0 as Count
+	for (i, r) in xs.enumerated() 'each'
+		if r.a > at then at = i as Count
+	end 'each'
+	return at
+end 'records'
+
+function viewed(v ArrayView with Count) returns Count
+	var top = 0 as Count
+	for x in v 'each'
+		if x > top then top = x
+	end 'each'
+	return top
+end 'viewed'
+
+function hasName(xs Array with String, wanted String) returns bool
+	return xs.contains(wanted)
+end 'hasName'
+
+function sameNames(xs Array with String, ys Array with String) returns bool
+	return xs == ys
+end 'sameNames'
+
+function copied(v ArrayView with String) returns Array with String
+	return v.toArray()
+end 'copied'
+
+function doubled(mutates xs Counts)
+	parallel x in xs 'each'
+		x = try x * 2 otherwise 0
+	end 'each'
+end 'doubled'
+
+function main() returns ExitCode
+	var xs = Counts from [3, 9, 4]
+	doubled(xs)
+	print("{words(xs)} {viewed(xs)}\n")
+	var bs = ByteArray.create(0)
+	bs.push(7)
+	print("{bytes(bs)}\n")
+	var ss = Array.create(0) as Array with String
+	ss.push("one")
+	ss.push("three")
+	print("{names(ss)} {hasName(ss, wanted: "one")} {sameNames(ss, ys: ss)} {copied(ss).count()}\n")
+	var rs = Array.create(0) as Array with Rec
+	rs.push(Rec.make(1, b: "x"))
+	rs.push(Rec.make(5, b: "y"))
+	print("{records(rs)}\n")
+	return 0
+end 'main'
+
+//> 18 18
+//> 7
+//> 5 true true 2
+//> 1

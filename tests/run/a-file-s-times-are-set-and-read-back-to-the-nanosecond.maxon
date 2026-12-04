@@ -1,0 +1,80 @@
+// File.setTimes sets the times a file or a directory was last read and last written, to the nanosecond where the file system keeps it
+// (Windows keeps multiples of 100 ns, so the nanoseconds here are), and File.info gives them back as the Timestamps that were set,
+// before 1970 too, where a Timestamp's seconds are negative. What File.info gives back is compared with what was set, the seconds
+// and the nanoseconds (the nanoseconds set are multiples of 100, which Windows keeps). A path that names nothing is notFound.
+// The Timestamp's order, its text form and its constructors and conversions are checked here as well. It deletes what it made
+// with Directory.removeTree, which the interpreter does not run.
+// native-only
+//> file: 1000000000.123456700 1100000000.987654300
+//> read back: true true
+//> directory: 1200000000.000000100 1300000000.999999900
+//> before 1970: -86400.250000000 -4.500000000
+//> again: 1400000000.000000000 1500000000.000000000
+//> nothing: notFound
+//> order: true true true false true
+//> text: 1600000000.000000500 -4.500000000 0.000000000
+//> from nanos: -1.500000000 -2 1600000000.000000500
+//> to nanos: -1500000000 1600000000000000500 overflow
+//> from seconds: 7.000000000 7
+
+let secondsOfAFile = Timestamp.create(1000000000, nanos: 123456700)
+
+let secondsOfAWrite = Timestamp.create(1100000000, nanos: 987654300)
+
+function failureText(path FilePath, accessed Timestamp, modified Timestamp) returns String
+	try File.setTimes(path, accessedTime: accessed, modifiedTime: modified) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			busy gives "busy"
+			failed gives "failed"
+		end 'why'
+	end 'refused'
+	return "set"
+end 'failureText'
+
+function timesText(path FilePath) returns String
+	let info = try File.info(path) otherwise panic("no info of the path")
+	return "{info.accessedTime} {info.modifiedTime}"
+end 'timesText'
+
+function readBackText(path FilePath, accessed Timestamp, modified Timestamp) returns String
+	let info = try File.info(path) otherwise panic("no info of the path")
+	return "{info.accessedTime == accessed} {info.modifiedTime == modified}"
+end 'readBackText'
+
+function nanosText(stamp Timestamp) returns String
+	let count = try stamp.unixNanos() otherwise (e) 'overflow'
+		return "overflow"
+	end 'overflow'
+	return "{count}"
+end 'nanosText'
+
+function main() returns ExitCode
+	let place = (try Directory.temporary() otherwise panic("no directory of temporary files")).join("minimaxon-file-times-{Process.id()}")
+	_ = Directory.create(place)
+	let file = place.join("plain.txt")
+	try File.writeText(file, content: "text") otherwise panic("cannot write the file")
+	try File.setTimes(file, accessedTime: secondsOfAFile, modifiedTime: secondsOfAWrite) otherwise panic("cannot set the times of the file")
+	print("file: {timesText(file)}\n")
+	print("read back: {readBackText(file, accessed: secondsOfAFile, modified: secondsOfAWrite)}\n")
+	try File.setTimes(place, accessedTime: Timestamp.create(1200000000, nanos: 100), modifiedTime: Timestamp.create(1300000000, nanos: 999999900)) otherwise panic("cannot set the times of the directory")
+	print("directory: {timesText(place)}\n")
+	try File.setTimes(file, accessedTime: Timestamp.create(0 - 86401, nanos: 750000000), modifiedTime: Timestamp.create(0 - 5, nanos: 500000000)) otherwise panic("cannot set the times before 1970")
+	print("before 1970: {timesText(file)}\n")
+	try File.setTimes(file, accessedTime: Timestamp.fromUnixSeconds(1400000000), modifiedTime: Timestamp.fromUnixSeconds(1500000000)) otherwise panic("cannot set the times again")
+	print("again: {timesText(file)}\n")
+	print("nothing: {failureText(place.join("missing"), accessed: secondsOfAFile, modified: secondsOfAWrite)}\n")
+	_ = Directory.removeTree(place)
+	let early = Timestamp.create(5, nanos: 999999999)
+	let late = Timestamp.create(6, nanos: 0)
+	let sameSecond = Timestamp.create(5, nanos: 1)
+	print("order: {early < late} {sameSecond < early} {early == Timestamp.create(5, nanos: 999999999)} {early == sameSecond} {Timestamp.create(0 - 1, nanos: 0) < sameSecond}\n")
+	let negative = Timestamp.create(0 - 5, nanos: 500000000)
+	print("text: {Timestamp.create(1600000000, nanos: 500)} {negative} {Timestamp.fromUnixSeconds(0)}\n")
+	let before = Timestamp.fromUnixNanos(0 - 1500000000)
+	print("from nanos: {before} {before.unixSeconds()} {Timestamp.fromUnixNanos(1600000000000000500)}\n")
+	print("to nanos: {nanosText(before)} {nanosText(Timestamp.create(1600000000, nanos: 500))} {nanosText(Timestamp.create(9223372037, nanos: 0))}\n")
+	print("from seconds: {Timestamp.fromUnixSeconds(7)} {Timestamp.fromUnixSeconds(7).unixSeconds()}\n")
+	return 0
+end 'main'

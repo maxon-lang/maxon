@@ -1,0 +1,136 @@
+// The end of the tree of an open process (__Builtins.processEndTree) finds a process below it whose parent has ended, on Windows, which
+// keeps the id of the parent that a process was created by: the open process's handle pins its id for as long as the word is open, so
+// that no other process has it, and the end finds the orphan by the parent id and the creation times (a process is created after its
+// parent) where the root has ended long ago. The child of this program starts a grandchild that runs until it is ended and says its
+// id on its standard output, which this program reads from the child's pipe (StreamingSubprocess), and then reads its input to the
+// end and ends, so that the grandchild is an orphan that still runs; both are this program run again. The child is opened by its id
+// while it runs, its input is closed, and it is waited for; the grandchild then still runs, the end of the tree answers 0 and the
+// grandchild has ended.
+// native-only
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the child ended: true
+//> its orphan runs: true
+//> the end of the tree of the ended root: 0
+//> after the end the orphan has ended: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let noFlags = 0
+
+let parentEnvironment = 1
+
+let idleMs = 60000 as Milliseconds
+
+let killNumber = 9
+
+// What processWait answers when the process has ended.
+let waitEnded = 0 as FullRangeInt
+
+let noDeadline = 0 as Count
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// selfBlob is this program and the arguments that make it a child of a mode.
+function selfBlob(mode String) returns Blob
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return argv
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: mode)
+	return argv
+end 'selfBlob'
+
+// spawnBlob starts the program that a blob of tokens names, its output discarded, and gives its handle, or -1.
+function spawnBlob(argv Blob, tokens Count) returns FullRangeInt
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, noFlags, 0)
+end 'spawnBlob'
+
+// beat is the grandchild: it runs until it is ended.
+function beat() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// leave is the child: it starts the grandchild, says its id, and ends once its input has ended, leaving the grandchild an orphan.
+function leave() returns ExitCode
+	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3)
+	if grandchild == -1 then return 3
+	print("{__Builtins.subprocessGetPid(grandchild)}\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 4
+	return 0
+end 'leave'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "leave" then return leave()
+	return 9
+end 'child'
+
+// grandchildOf is the id that the child said, the first line of its output.
+function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
+end 'grandchildOf'
+
+// spawnLeave starts the child that leaves its grandchild an orphan.
+function spawnLeave() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push("leave")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+end 'spawnLeave'
+
+// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(id Pid)
+	if not Process.isAlive(id) then return
+	let word = __Builtins.processOpen(id as Count, 0, 0)
+	_ = __Builtins.processSignal(word, killNumber)
+	__Builtins.processClose(word)
+end 'endGrandchild'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	var started = try spawnLeave() otherwise (e) 'unspawned'
+		print("the child did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let orphan = try grandchildOf(started) otherwise (e) 'unsaid'
+		print("the child did not start its grandchild: {e.displayReason()}\n")
+		return 1
+	end 'unsaid'
+	let childId = try started.processId() otherwise return 1
+	let word = __Builtins.processOpen(childId as Count, 0, 0)
+	started.closeStdin()
+	print("the child ended: {__Builtins.processWait(word, noDeadline) == waitEnded}\n")
+	print("its orphan runs: {Process.isAlive(orphan)}\n")
+	print("the end of the tree of the ended root: {__Builtins.processEndTree(word)}\n")
+	print("after the end the orphan has ended: {not Process.isAlive(orphan)}\n")
+	__Builtins.processClose(word)
+	_ = try started.wait() otherwise 0
+	started.release()
+	endGrandchild(orphan)
+	return 0
+end 'main'

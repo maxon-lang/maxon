@@ -1,0 +1,72 @@
+// gate chain is the gate's step "compiler reproduces itself": the host's seed, the release scripts/seed-tag pins, fetched into
+// .bootstrap/ (scripts/fetch-seed.sh), builds C1 of the tree, C1 builds C2 and C2 builds C3, which must be C2's bytes. A new
+// seed is frozen and published by seed.ps1 (scripts/freeze-seed.sh, scripts/publish-seed.sh), never committed.
+
+let usage = "usage: gate chain"
+
+// runChain is `gate chain`, the gate's step that proves the host's seed reproduces itself: the seed builds C1 of the tree, C1
+// builds C2 and C2 builds C3, the same bytes as C2. It is a few seconds, so it runs on every gate rather than only after a
+// new seed. Its compilers are removed when it passes, and stay to be looked at when it fails, until the next command removes them.
+export function runChain(args StringArray) returns ExitCode
+	if args.count() != 0 'usage'
+		print("{usage}\n")
+		return 2
+	end 'usage'
+	try provedHostSeed() otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'runChain'
+
+export function provedHostSeed() throws sys.Failure
+	let builder = compilers.Builder.make()
+	let c1 = compilers.named("c1")
+	let c2 = compilers.named("c2")
+	let c3 = compilers.named("c3")
+	try chain(builder, seed: try sys.absolute(try compilers.seed()), c1: c1, c2: c2, c3: c3)
+	removeOutputs([c1, c2, c3])
+end 'provedHostSeed'
+
+// removeOutputs removes what the chain made in bin/, which nothing reads after it.
+function removeOutputs(paths StringArray)
+	for p in paths 'paths'
+		sys.removeTree(p)
+		sys.remove(p)
+	end 'paths'
+end 'removeOutputs'
+
+// cacheOffEnvironment has every build of the chain uncached, since the cache does not know which runtime or which compiler a
+// module was compiled with.
+function cacheOffEnvironment() returns EnvMap
+	var env = EnvMap.create()
+	env.upsert(selftouch.cacheVariable.clone(), value: "off")
+	return env
+end 'cacheOffEnvironment'
+
+// stage runs one build of the chain, uncached.
+function stage(name String, compiler String, args StringArray) throws sys.Failure
+	let out = try sys.ran("", env: cacheOffEnvironment(), name: compiler, args: args)
+	if not out.succeeded then throw sys.fail("{out.output}\nchain: {name} failed: {sys.commandText(compiler, args: args)}: {out.ending}")
+end 'stage'
+
+// chain has the seed build c1, c1 build c2 and c2 build C3, each uncached and C3 with its IR verified, and refuses unless C2 and
+// C3 are the same bytes. C3 is built in the directory c3 under C2's own file name, as an executable may hold its name: a Mach-O
+// one is signed with it as its identifier, so two compilers of the same bytes but for that name could not be told apart from
+// two that differ.
+function chain(builder compilers.Builder, seed String, c1 String, c2 String, c3 String) throws sys.Failure
+	sys.removeTree(c3)
+	sys.remove(c3)
+	try sys.makeDirectories(c3)
+	let c3File = sys.joined(c3, rel: try sys.baseName(c2))
+	try stage(try sys.baseName(c1), compiler: seed, args: try builder.selfBuildArgs(seed, path: c1, extra: StringArray.create(0)))
+	let c1Path = try sys.absolute(c1)
+	try stage(try sys.baseName(c2), compiler: c1Path, args: try builder.selfBuildArgs(c1Path, path: c2, extra: StringArray.create(0)))
+	let c2Path = try sys.absolute(c2)
+	var verify = StringArray.create(0)
+	verify.push("--verify-ir")
+	try stage(try sys.baseName(c3File), compiler: c2Path, args: try builder.selfBuildArgs(c2Path, path: c3File, extra: verify))
+	let two = try sys.readBytes(c2)
+	let three = try sys.readBytes(c3File)
+	if not two.equals(three) then throw sys.fail("chain: {c2} and {c3File} differ, so the compiler does not reproduce itself")
+end 'chain'

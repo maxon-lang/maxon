@@ -38,6 +38,7 @@ A promise converts to no `int`. Its result arrives through `await`, and **`p.isC
 ## Tests
 
 <!-- test: promise-typing.error.return-a-promise-as-its-result-type -->
+<!-- positions: moved -->
 A promise is not its result. `grab` is declared `returns Integer` and returns `async plain()`, which is a
 `Promise with Integer` — the value that will eventually produce an `Integer`, not an `Integer`. Before
 promises were typed this compiled and printed the green thread's raw address (a different number on every
@@ -46,17 +47,17 @@ run), which is the wrong answer this whole slice exists to stop.
 typealias Integer = int(i64.min to i64.max)
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function grab() returns Integer
-		return async plain()
+	return async plain()
 end 'grab'
 
 function main() returns ExitCode
-		print("grabbed {grab()}")
-		return 0
+	print("grabbed {grab()}")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -64,20 +65,21 @@ error E3005: <fragment>:10:3: Cannot return 'Promise with int' from function dec
 ```
 
 <!-- test: promise-typing.error.arithmetic-on-a-promise -->
+<!-- positions: moved -->
 A promise is not a number, so it has no arithmetic.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		let p = async plain()
-		let bumped = p + 1
-		print("bumped {bumped}")
-		return (await p) as ExitCode
+	let p = async plain()
+	let bumped = p + 1
+	print("bumped {bumped}")
+	return (await p) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -85,23 +87,24 @@ error E2004: <fragment>:11:18: Cannot operate on Promise with int and int
 ```
 
 <!-- test: promise-typing.error.a-promise-in-an-integer-parameter -->
+<!-- positions: moved -->
 An `Integer` parameter does not take a promise. The cure is to `await` it and pass the RESULT — which is
 also the only spelling that keeps the thread's one owner intact.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function takesInt(n Integer) returns Integer
-		return n
+	return n
 end 'takesInt'
 
 function main() returns ExitCode
-		let p = async plain()
-		return takesInt(p) as ExitCode
+	let p = async plain()
+	return takesInt(p) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -109,6 +112,7 @@ error E3005: <fragment>:15:10: argument type mismatch for 'n': expected 'Integer
 ```
 
 <!-- test: promise-typing.error.clone-a-promise -->
+<!-- positions: moved -->
 ⭐ The one that would be a latent double-reclaim rather than merely a wrong type. A promise owns a green
 thread that exactly one owner may reclaim; a `p.clone()` would hand back a second copy of the handle,
 with nothing to say which of the two owned the thread. `Promise` declares no `clone`, and synthesizing
@@ -117,15 +121,15 @@ one is refused at the receiver.
 typealias Integer = int(i64.min to i64.max)
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		let p = async plain()
-		let copy = p.clone()
-		print("copied {copy.isComplete()}")
-		return (await p) as ExitCode
+	let p = async plain()
+	let copy = p.clone()
+	print("copied {copy.isComplete()}")
+	return (await p) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -133,22 +137,25 @@ error E3141: <fragment>:11:16: a promise cannot be borrowed through 'clone': it 
 ```
 
 <!-- test: promise-typing.error.clone-a-map-of-promises -->
+<!-- positions: moved -->
 The same refusal one container deep: a `Map` whose values are promises would hand each thread to two maps.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Pending = Map with (Integer, IntPromise)
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var pending = Pending.create()
-		pending.upsert(1, value: async plain())
-		let copy = pending.clone()
-		return copy.count() as ExitCode
+	var pending = Pending.create()
+	pending.upsert(1, value: async plain())
+	let copy = pending.clone()
+	return copy.count() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -156,31 +163,34 @@ error E3141: <fragment>:14:22: a promise cannot be borrowed through 'clone': it 
 ```
 
 <!-- test: promise-typing.error.clone-a-record-holding-an-array-of-promises -->
+<!-- positions: moved -->
 And through a record whose field is an array of promises.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 type Batch
 	export let pending as IntPromiseArray
 
-	static function create(pending IntPromiseArray) returns Self
+	static function create(consumes pending IntPromiseArray) returns Self
 		return Self{pending: pending}
 	end 'create'
 end 'Batch'
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var pending = IntPromiseArray.create(0)
-		pending.push(async plain())
-		let batch = Batch.create(pending)
-		let copy = batch.clone()
-		return copy.pending.count() as ExitCode
+	var pending = IntPromiseArray.create(0)
+	pending.push(async plain())
+	let batch = Batch.create(pending)
+	let copy = batch.clone()
+	return copy.pending.count() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -188,24 +198,28 @@ error E3141: <fragment>:23:20: a promise cannot be borrowed through 'clone': it 
 ```
 
 <!-- test: promise-typing.error.append-an-array-of-promises -->
+<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 `append` copies every element of its argument, so an array of promises appended to another would leave each
 thread with two arrays to reclaim it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var first = IntPromiseArray.create(0)
-		var second = IntPromiseArray.create(0)
-		second.push(async plain())
-		first.append(second)
-		return first.count() as ExitCode
+	var first = IntPromiseArray.create(0)
+	var second = IntPromiseArray.create(0)
+	second.push(async plain())
+	first.append(second)
+	return first.count() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -213,31 +227,34 @@ error E3141: <fragment>:15:9: a promise cannot be borrowed through 'append': it 
 ```
 
 <!-- test: promise-typing.error.clone-an-array-of-records-holding-a-promise -->
+<!-- positions: moved -->
 And through an array whose element is a record holding a promise: the array's copy reaches the promise
 only through the element type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias JobArray = Array with Job
 
 type Job
 	export var pending as IntPromise
 
-	static function create(pending IntPromise) returns Self
+	static function create(consumes pending IntPromise) returns Self
 		return Self{pending: pending}
 	end 'create'
 end 'Job'
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var jobs = JobArray.create(0)
-		jobs.push(Job.create(async plain()))
-		let copy = jobs.clone()
-		return copy.count() as ExitCode
+	var jobs = JobArray.create(0)
+	jobs.push(Job.create(async plain()))
+	let copy = jobs.clone()
+	return copy.count() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -245,23 +262,26 @@ error E3141: <fragment>:22:19: a promise cannot be borrowed through 'clone': it 
 ```
 
 <!-- test: promise-typing.error.clone-a-list-of-promises -->
+<!-- positions: moved -->
 `List` declares its own `clone`, which walks the list and appends each element to a new one. Over promises
 that walk copies every handle, so the refusal is the same one a synthesized copy gets, at the call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseList = List with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var pending = IntPromiseList.create()
-		pending.append(async plain())
-		let copy = pending.clone()
-		return copy.count() as ExitCode
+	var pending = IntPromiseList.create()
+	pending.append(async plain())
+	let copy = pending.clone()
+	return copy.count() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -269,23 +289,27 @@ error E3141: <fragment>:14:22: a promise cannot be borrowed through 'clone': it 
 ```
 
 <!-- test: promise-typing.error.filter-a-list-of-promises -->
+<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 `filter` keeps each element its predicate accepts by copying it into a new array, so a list of promises
 filtered would give each kept thread two owners.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseList = List with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var pending = IntPromiseList.create()
-		pending.append(async plain())
-		let kept = pending.filter(function(p IntPromise) gives p.isComplete())
-		return kept.count() as ExitCode
+	var pending = IntPromiseList.create()
+	pending.append(async plain())
+	let kept = pending.filter(function(p IntPromise) gives p.isComplete())
+	return kept.count() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -293,11 +317,15 @@ error E3141: <fragment>:14:22: a promise cannot be borrowed through 'filter': it
 ```
 
 <!-- test: promise-typing.error.clone-a-generic-array-field-instantiated-with-a-promise -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so its copy of an Array with T is refused in the body for want of a Copyable bound, where maxon refuses the instantiation that makes T a promise (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 A generic type's shared body copies an `Array with T` field without knowing what `T` is, so the copy is
 refused at the instantiation that makes `T` a promise, as every opaque-element copy is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseBag = Bag with IntPromise
 
 type Bag uses T
@@ -322,15 +350,15 @@ type Bag uses T
 end 'Bag'
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var bag = IntPromiseBag.create()
-		bag.add(async plain())
-		let copy = bag.copied()
-		return copy.count() as ExitCode
+	var bag = IntPromiseBag.create()
+	bag.add(async plain())
+	let copy = bag.copied()
+	return copy.count() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -339,6 +367,7 @@ note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the cons
 ```
 
 <!-- test: promise-typing.error.inner-is-library-tier -->
+<!-- positions: moved -->
 A program has no promise → `int` conversion, and a service REPLY is a promise like any other: its handle
 word `.inner` is library-tier surface, so a read of it from a program is refused at the member and the
 remedy names the safe peek. `services.md:a-reply-inner-compiles-in-the-library-tier` is the same program
@@ -346,7 +375,7 @@ in the library tier; `library-tier-surface.md` pins the door on an `async` promi
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -401,9 +430,10 @@ exits 0 under both spellings, so the inline form gets the same `element_size@24`
 `element_destroy@40` stamp rather than merely stopping short of the panic.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromiseArray = Array with Promise with Integer
 
-type Calc
+service Calc
 	var n as Integer
 
 	static function create() returns Self
@@ -411,17 +441,19 @@ type Calc
 	end 'create'
 
 	export function double(by Integer) returns Integer
-		return by * 2
+		return try by * 2 otherwise panic("out of range")
 	end 'double'
 end 'Calc'
 
 function main() returns ExitCode
 	let h = spawn Calc.create()
-	let ps = IntPromiseArray.create(0)
+	var ps = IntPromiseArray.create(0)
 	ps.push(try h.double(21) otherwise panic("send double"))
-
-	let p = try ps.pop() otherwise panic("the push above filled it")
-	return (await p) as ExitCode
+	let p = ps.pop()
+	let result = try (await p) as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode

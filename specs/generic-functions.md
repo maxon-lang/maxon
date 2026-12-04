@@ -57,12 +57,11 @@ A generic function and a non-generic one of the same name in one directory are t
 
 <!-- test: infers-from-plain-ints -->
 ```maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
@@ -77,14 +76,14 @@ end 'main'
 <!-- test: infers-element-index-from-count-and-a-literal -->
 ```maxon
 typealias Row = int(0 to 100)
+
 typealias RowArray = Array with Row
 
-function same(a T, b T) uses T returns T where T is Equatable
+function same(a T, b T) uses T returns T where T implements Equatable and Copyable
 	if a == b 'equal'
-		return a
+		return a.clone()
 	end 'equal'
-
-	return b
+	return b.clone()
 end 'same'
 
 function takesIndex(i ElementIndex) returns ElementIndex
@@ -92,7 +91,7 @@ function takesIndex(i ElementIndex) returns ElementIndex
 end 'takesIndex'
 
 function main() returns ExitCode
-	let rows = RowArray.create(0)
+	var rows = RowArray.create(0)
 	rows.push(1)
 	rows.push(2)
 	rows.push(3)
@@ -106,12 +105,14 @@ end 'main'
 ```
 
 <!-- test: error.an-inferred-count-is-nominal -->
+<!-- positions: moved -->
 ```maxon
 typealias Row = int(0 to 100)
+
 typealias RowArray = Array with Row
 
-function same(a T, b T) uses T returns T where T is Equatable
-	return a
+function same(a T, b T) uses T returns T where T implements Equatable and Copyable
+	return a.clone()
 end 'same'
 
 function takesRow(r Row) returns Row
@@ -132,15 +133,16 @@ error E3005: <fragment>:16:10: argument type mismatch for 'r': expected 'Row', g
 <!-- test: two-aliases-infer-their-nearest-common-ancestor -->
 ```maxon
 typealias Distance = int(0 to 1000)
+
 typealias Meters = int(0 to 100) implements Distance
+
 typealias Feet = int(0 to 300) implements Distance
 
-function larger(a T, b T) uses T returns T
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function takesDistance(d Distance) returns Distance
@@ -159,17 +161,19 @@ end 'main'
 ```
 
 <!-- test: error.the-common-ancestor-is-neither-argument -->
+<!-- positions: moved -->
 ```maxon
 typealias Distance = int(0 to 1000)
+
 typealias Meters = int(0 to 100) implements Distance
+
 typealias Feet = int(0 to 300) implements Distance
 
-function larger(a T, b T) uses T returns T
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function takesMeters(m Meters) returns Meters
@@ -188,16 +192,17 @@ error E3005: <fragment>:21:10: argument type mismatch for 'm': expected 'Meters'
 ```
 
 <!-- test: error.sibling-aliases-with-no-common-ancestor -->
+<!-- positions: moved -->
 ```maxon
 typealias Apples = int(0 to 100)
+
 typealias Oranges = int(0 to 100)
 
-function larger(a T, b T) uses T returns T
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
@@ -212,6 +217,7 @@ error E3180: <fragment>:16:10: the arguments of 'larger' give type parameter 'T'
 ```
 
 <!-- test: error.two-files-same-range-limits-give-no-one-type -->
+<!-- positions: moved -->
 Three files in three directories each declare an unmarked `Limit`: `a/a.maxon` and `b/b.maxon` over one
 range, `c/c.maxon` over another. The first two are still two declarations, so a value of each gives `T`
 two types. The exported fields that carry those values name an unmarked alias, which E3167 refuses too.
@@ -247,19 +253,17 @@ export function smallOk() returns bool
 end 'smallOk'
 
 // --- file: main.maxon
-function larger(a T, b T) uses T returns T
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
-	if smallOk() 'ok'
-		print("{larger(Ha.make().v, b: Hb.make().v)}\n")
+	if c.smallOk() 'ok'
+		print("{larger(a.Ha.make().v, b: b.Hb.make().v)}\n")
 	end 'ok'
-
 	return 0
 end 'main'
 ```
@@ -270,6 +274,7 @@ error E3180: <fragment>:43:11: the arguments of 'larger' give type parameter 'T'
 ```
 
 <!-- test: error.a-record-that-is-not-equatable -->
+<!-- positions: moved -->
 ```maxon
 type Crate
 	export var size as CrateSize
@@ -281,7 +286,7 @@ end 'Crate'
 
 typealias CrateSize = int(0 to 100)
 
-function same(a T, b T) uses T returns bool where T is Equatable
+function same(a T, b T) uses T returns bool where T implements Equatable
 	return a == b
 end 'same'
 
@@ -314,13 +319,14 @@ error E3179: <fragment>:4:29: type parameter 'T' of 'make' cannot be inferred: n
 ```
 
 <!-- test: error.an-argument-from-an-undefined-call-is-the-only-report-of-a-generic-call -->
+<!-- positions: moved -->
 The type parameter cannot be inferred from an argument whose type nothing knows, and that argument has
 already been refused at its call, so inference reports nothing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function larger(a T, b T) uses T returns T where T is Comparable
-	return a if a > b else b
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
+	return a.clone() if a > b else b.clone()
 end 'larger'
 
 function main() returns ExitCode
@@ -334,12 +340,11 @@ error E3004: <fragment>:9:33: call to undefined function 'frobnicate'
 <!-- test: a-generic-static-method -->
 ```maxon
 type MathUtil
-	static function larger(a T, b T) uses T returns T where T is Comparable
+	static function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 		if a > b 'first'
-			return a
+			return a.clone()
 		end 'first'
-
-		return b
+		return b.clone()
 	end 'larger'
 end 'MathUtil'
 
@@ -353,6 +358,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-instance-method -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 An instance method of a type with no `uses` list may declare type parameters of its own.
 ```maxon
 typealias Score = int(0 to 100)
@@ -380,12 +386,13 @@ end 'main'
 ```
 
 <!-- test: error.a-method-of-a-generic-type-declares-its-own-type-parameter -->
+<!-- positions: moved -->
 ```maxon
 type Box uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function pair(other U) uses U returns String
@@ -418,21 +425,18 @@ type Version implements Comparable
 		if self.number < other.number 'older'
 			return Ordering.lessThan
 		end 'older'
-
 		if self.number > other.number 'newer'
 			return Ordering.greaterThan
 		end 'newer'
-
 		return Ordering.equalTo
 	end 'compare'
 end 'Version'
 
-function smaller(a T, b T) uses T returns T where T is Comparable
+function smaller(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a < b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'smaller'
 
 function main() returns ExitCode
@@ -448,23 +452,23 @@ end 'main'
 <!-- test: built-in-types-are-equatable-and-comparable -->
 ```maxon
 typealias Score = int(0 to 100)
+
 typealias Ratio = float(0.0 to 1.0)
 
-function smaller(a T, b T) uses T returns T where T is Comparable
+function smaller(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a < b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'smaller'
 
-function same(a T, b T) uses T returns bool where T is Equatable
+function same(a T, b T) uses T returns bool where T implements Equatable
 	return a == b
 end 'same'
 
 function main() returns ExitCode
 	let s = smaller(80 as Score, b: 35 as Score)
-	let r = smaller(0.75 as Ratio, b: 0.25 as Ratio)
+	let r = smaller(try 0.75 as Ratio otherwise panic("out of range"), b: try 0.25 as Ratio otherwise panic("out of range"))
 	let w = smaller("pear", b: "apple")
 	print("{s} {r} {w}\n")
 	print("{same(s, b: 35)} {same(r, b: 0.5)} {same(w, b: "apple")} {same(true, b: true)}\n")
@@ -477,6 +481,7 @@ true false true true
 ```
 
 <!-- test: two-instantiations-in-one-program -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 function twice(a T) uses T returns T
 	return a + a
@@ -494,19 +499,18 @@ end 'main'
 <!-- test: an-exported-generic-function-is-called-from-another-file -->
 ```maxon
 // --- file: lib/lib.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 // --- file: main.maxon
 typealias Score = int(0 to 100)
 
 function main() returns ExitCode
-	print("{larger(3 as Score, b: 8 as Score)} {larger("fig", b: "date")}\n")
+	print("{lib.larger(3 as Score, b: 8 as Score)} {lib.larger("fig", b: "date")}\n")
 	return 0
 end 'main'
 ```
@@ -518,7 +522,7 @@ end 'main'
 ```maxon
 typealias Score = int(0 to 100)
 
-function describe(v T) uses T returns String
+function describe(v T) uses T returns String where T implements Stringable
 	return "<{v}>"
 end 'describe'
 
@@ -533,12 +537,11 @@ end 'main'
 
 <!-- test: a-generic-call-feeds-another -->
 ```maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
@@ -555,12 +558,11 @@ end 'main'
 // --- file: lib/lib.maxon
 typealias Point = int(0 to 10)
 
-export function smaller(a T, b T) uses T returns T where T is Comparable
+export function smaller(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a < b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'smaller'
 
 export function libraryPoint() returns String
@@ -582,18 +584,16 @@ type Point implements Comparable
 		if self.rank < other.rank 'lower'
 			return Ordering.lessThan
 		end 'lower'
-
 		if self.rank > other.rank 'higher'
 			return Ordering.greaterThan
 		end 'higher'
-
 		return Ordering.equalTo
 	end 'compare'
 end 'Point'
 
 function main() returns ExitCode
-	let p = smaller(Point.create(9), b: Point.create(3))
-	print("{p.rank} {libraryPoint()}\n")
+	let p = lib.smaller(Point.create(9), b: Point.create(3))
+	print("{p.rank} {lib.libraryPoint()}\n")
 	return 0
 end 'main'
 ```
@@ -604,12 +604,11 @@ end 'main'
 <!-- test: an-exported-requirement-reached-only-through-an-instance-is-used -->
 ```maxon
 // --- file: lib/lib.maxon
-export function smaller(a T, b T) uses T returns T where T is Comparable
+export function smaller(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a < b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'smaller'
 
 // --- file: point/point.maxon
@@ -626,18 +625,16 @@ export type Point implements Comparable
 		if self.rank < other.rank 'lower'
 			return Ordering.lessThan
 		end 'lower'
-
 		if self.rank > other.rank 'higher'
 			return Ordering.greaterThan
 		end 'higher'
-
 		return Ordering.equalTo
 	end 'compare'
 end 'Point'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let p = smaller(Point.create(9), b: Point.create(3))
+	let p = lib.smaller(point.Point.create(9), b: point.Point.create(3))
 	print("{p.rank}\n")
 	return 0
 end 'main'
@@ -647,13 +644,14 @@ end 'main'
 ```
 
 <!-- test: error.an-instance-cannot-reach-a-private-method-that-is-no-requirement -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib.maxon
-export function weigh(a T, b T) uses T returns bool where T is Comparable
+export function weigh(a T, b T) uses T returns bool where T implements Comparable
 	if a < b 'first'
 		return a.heavy()
 	end 'first'
-
 	return b.heavy()
 end 'weigh'
 
@@ -675,7 +673,6 @@ type Point implements Comparable
 		if self.rank < other.rank 'lower'
 			return Ordering.lessThan
 		end 'lower'
-
 		return Ordering.equalTo
 	end 'compare'
 end 'Point'
@@ -690,15 +687,15 @@ error E3008: <fragment>:5:12: type 'Point' is not exported
 ```
 
 <!-- test: an-instance-calls-a-requirement-of-a-type-its-file-may-not-name -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A requirement the `where` clause names is the constraining interface's surface, so a copy calls it by name even
 where the type that satisfies it is hidden.
 ```maxon
 // --- file: lib.maxon
-function smaller(a T, b T) uses T returns T where T is Comparable
+function smaller(a T, b T) uses T returns T where T implements Comparable
 	if a.compare(b) == Ordering.lessThan 'first'
 		return a
 	end 'first'
-
 	return b
 end 'smaller'
 
@@ -716,11 +713,9 @@ type Point implements Comparable
 		if self.rank < other.rank 'lower'
 			return Ordering.lessThan
 		end 'lower'
-
 		if self.rank > other.rank 'higher'
 			return Ordering.greaterThan
 		end 'higher'
-
 		return Ordering.equalTo
 	end 'compare'
 end 'Point'
@@ -736,16 +731,15 @@ end 'main'
 ```
 
 <!-- test: a-closure-in-an-instance-calls-a-requirement-of-a-type-its-file-may-not-name -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A closure written in a generic function belongs to the copy it is written in, so it calls the requirement too.
 ```maxon
 // --- file: lib.maxon
-function smallerVia(a T, b T) uses T returns T where T is Comparable
+function smallerVia(a T, b T) uses T returns T where T implements Comparable
 	let firstIsSmaller = function() gives a.compare(b) == Ordering.lessThan
-
 	if firstIsSmaller() 'first'
 		return a
 	end 'first'
-
 	return b
 end 'smallerVia'
 
@@ -763,11 +757,9 @@ type Point implements Comparable
 		if self.rank < other.rank 'lower'
 			return Ordering.lessThan
 		end 'lower'
-
 		if self.rank > other.rank 'higher'
 			return Ordering.greaterThan
 		end 'higher'
-
 		return Ordering.equalTo
 	end 'compare'
 end 'Point'
@@ -783,6 +775,7 @@ end 'main'
 ```
 
 <!-- test: an-instance-calls-an-extension-method-of-its-constraint-on-a-type-its-file-may-not-name -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 An `extension` of the constraining interface is that interface's surface too, so a copy calls its methods on a
 type it may not name.
 ```maxon
@@ -799,7 +792,7 @@ extension Ranked
 	end 'doubledRank'
 end 'Ranked'
 
-function doubled(a T) uses T returns Score where T is Ranked
+function doubled(a T) uses T returns Score where T implements Ranked
 	return a.doubledRank()
 end 'doubled'
 
@@ -826,6 +819,7 @@ end 'main'
 ```
 
 <!-- test: an-extension-method-calls-an-unmarked-requirement-of-a-conformer-in-a-subdirectory -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 An `extension` body calls a requirement through the interface's surface, so the conformer's implementation may be
 unmarked in a directory the extension cannot see.
 ```maxon
@@ -865,6 +859,8 @@ end 'main'
 ```
 
 <!-- test: error.an-instance-cannot-read-a-field-named-like-a-method-of-its-constraint -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 What a constraint grants is its methods. A field of the same name is a member of the type, and is hidden with it.
 ```maxon
 // --- file: lib.maxon
@@ -880,7 +876,7 @@ extension Ranked
 	end 'tally'
 end 'Ranked'
 
-export function tallyOf(a T) uses T returns Score where T is Ranked
+export function tallyOf(a T) uses T returns Score where T implements Ranked
 	return a.tally
 end 'tallyOf'
 
@@ -911,7 +907,7 @@ error E3008: specs/generic-functions/error.an-instance-cannot-read-a-field-named
 // --- file: lib/lib.maxon
 typealias Shade = int(0 to 10)
 
-export function same(a T, b T) uses T returns bool where T is Equatable
+export function same(a T, b T) uses T returns bool where T implements Equatable
 	return a == b
 end 'same'
 
@@ -927,7 +923,7 @@ enum Shade
 end 'Shade'
 
 function main() returns ExitCode
-	print("{same(Shade.light, b: Shade.dark)} {same(Shade.dark, b: Shade.dark)} {libraryShade()}\n")
+	print("{lib.same(Shade.light, b: Shade.dark)} {lib.same(Shade.dark, b: Shade.dark)} {lib.libraryShade()}\n")
 	return 0
 end 'main'
 ```
@@ -962,10 +958,11 @@ error E3006: <fragment>:12:10: duplicate definition of 'pick' — already declar
 ```
 
 <!-- test: error.a-private-generic-is-not-callable-from-another-file -->
+<!-- positions: moved -->
 ```maxon
 // --- file: a/a.maxon
-function pick(a T) uses T returns T
-	return a
+function pick(a T) uses T returns T where T implements Copyable
+	return a.clone()
 end 'pick'
 
 export function fromA() returns String
@@ -974,7 +971,7 @@ end 'fromA'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{fromA()} {pick(2)}\n")
+	print("{a.fromA()} {pick(2)}\n")
 	return 0
 end 'main'
 ```
@@ -986,12 +983,11 @@ error E3008: <fragment>:13:20: function 'pick' is not exported
 `a/` calls its own unmarked `larger`; the root sees only `b/`'s exported one, which returns the smaller argument so the binding shows.
 ```maxon
 // --- file: a/a.maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 export function runA()
@@ -999,18 +995,17 @@ export function runA()
 end 'runA'
 
 // --- file: b/b.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return b
+		return b.clone()
 	end 'first'
-
-	return a
+	return a.clone()
 end 'larger'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	print("main {larger(10, b: 2)}\n")
+	a.runA()
+	print("main {b.larger(10, b: 2)}\n")
 	return 0
 end 'main'
 ```
@@ -1026,12 +1021,11 @@ main 2
 An unmarked declaration coexists with anything, so two `util.maxon` files each call their own `larger`; `b/`'s returns the smaller argument so the binding shows.
 ```maxon
 // --- file: a/util.maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 export function runA()
@@ -1039,12 +1033,11 @@ export function runA()
 end 'runA'
 
 // --- file: b/util.maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return b
+		return b.clone()
 	end 'first'
-
-	return a
+	return a.clone()
 end 'larger'
 
 export function runB()
@@ -1053,8 +1046,8 @@ end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	runB()
+	a.runA()
+	b.runB()
 	return 0
 end 'main'
 ```
@@ -1068,8 +1061,8 @@ b 3
 
 <!-- test: a-trailing-comma-after-uses-is-accepted -->
 ```maxon
-function pick(a T) uses T, returns T
-	return a
+function pick(a T) uses T, returns T where T implements Copyable
+	return a.clone()
 end 'pick'
 
 function main() returns ExitCode
@@ -1093,13 +1086,13 @@ error E3005: <fragment>:3:13: argument type mismatch for 'actual': expected 'Ass
 ```
 
 <!-- test: error.an-undeclared-argument-is-reported-once -->
+<!-- positions: moved -->
 ```maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
@@ -1116,12 +1109,11 @@ The same pair with the generic declared in a sibling file of its caller: one fil
 generic of one name, one line and column.
 ```maxon
 // --- file: a/util.maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 // --- file: a/run.maxon
@@ -1130,12 +1122,11 @@ export function runA()
 end 'runA'
 
 // --- file: b/util.maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 // --- file: b/run.maxon
@@ -1145,8 +1136,8 @@ end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	runB()
+	a.runA()
+	b.runB()
 	return 0
 end 'main'
 ```
@@ -1163,21 +1154,19 @@ b 9
 Free functions are scoped by directory, so two directories may each export a generic `larger`. `alpha/`'s returns the greater argument and `beta/`'s the lesser, so a qualifier that reached the other directory's function shows in the output.
 ```maxon
 // --- file: alpha/a.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 // --- file: beta/b.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return b
+		return b.clone()
 	end 'first'
-
-	return a
+	return a.clone()
 end 'larger'
 
 // --- file: main.maxon
@@ -1195,23 +1184,23 @@ end 'main'
 
 
 <!-- test: error.a-bare-call-to-a-generic-two-directories-export-is-ambiguous -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 Two directories export a generic `larger` and a third file calls it bare, which is the ambiguity two exported non-generic functions of one name make.
 ```maxon
 // --- file: alpha/a.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable
 	if a > b 'first'
 		return a
 	end 'first'
-
 	return b
 end 'larger'
 
 // --- file: beta/b.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable
 	if a > b 'first'
 		return b
 	end 'first'
-
 	return a
 end 'larger'
 
@@ -1230,12 +1219,11 @@ error E3095: <fragment>:22:10: Ambiguous bare-name call to 'larger': more than o
 Two directories each declare a `public` generic `larger` and each calls it bare, so each call means its own directory's function.
 ```maxon
 // --- file: alpha/a.maxon
-public function larger(a T, b T) uses T returns T where T is Comparable
+public function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 export function runA()
@@ -1243,12 +1231,11 @@ export function runA()
 end 'runA'
 
 // --- file: beta/b.maxon
-public function larger(a T, b T) uses T returns T where T is Comparable
+public function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return b
+		return b.clone()
 	end 'first'
-
-	return a
+	return a.clone()
 end 'larger'
 
 export function runB()
@@ -1275,15 +1262,15 @@ b 3
 `alpha/` exports a generic `pick` and `beta/` a non-generic one, and each qualifier reaches its own.
 ```maxon
 // --- file: alpha/a.maxon
-export function pick(a T) uses T returns T
-	return a
+export function pick(a T) uses T returns T where T implements Copyable
+	return a.clone()
 end 'pick'
 
 // --- file: beta/b.maxon
 export typealias Reps = int(0 to 100)
 
 export function pick(n Reps) returns Reps
-	return n + n
+	return try n + n otherwise panic("out of range")
 end 'pick'
 
 // --- file: main.maxon
@@ -1307,12 +1294,12 @@ The pair of the case above in the other declaration order: the non-generic `pick
 export typealias Reps = int(0 to 100)
 
 export function pick(n Reps) returns Reps
-	return n + n
+	return try n + n otherwise panic("out of range")
 end 'pick'
 
 // --- file: beta/b.maxon
-export function pick(a T) uses T returns T
-	return a
+export function pick(a T) uses T returns T where T implements Copyable
+	return a.clone()
 end 'pick'
 
 // --- file: main.maxon
@@ -1333,21 +1320,19 @@ end 'main'
 A root generic `larger` keeps the bare name, so the bare call reaches it, and the subdirectory's is reached through its qualifier.
 ```maxon
 // --- file: sub/s.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return b
+		return b.clone()
 	end 'first'
-
-	return a
+	return a.clone()
 end 'larger'
 
 // --- file: main.maxon
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
@@ -1366,12 +1351,11 @@ end 'main'
 <!-- test: an-exported-generic-no-other-directory-declares-is-called-through-its-directory -->
 ```maxon
 // --- file: lib/l.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 // --- file: main.maxon
@@ -1389,29 +1373,28 @@ end 'main'
 
 
 <!-- test: error.two-files-of-one-directory-declare-a-generic-beside-another-directorys-generic-of-one-name -->
+<!-- positions: moved -->
 Another directory declaring the name does not make room for a second declaration in `alpha/`.
 ```maxon
 // --- file: alpha/a.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable
 	if a > b 'first'
 		return a
 	end 'first'
-
 	return b
 end 'larger'
 
 // --- file: alpha/b.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable
 	if a > b 'first'
 		return b
 	end 'first'
-
 	return a
 end 'larger'
 
 // --- file: beta/c.maxon
-export function larger(a T, b T) uses T returns T where T is Comparable
-	return a
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
+	return a.clone()
 end 'larger'
 
 // --- file: main.maxon
@@ -1444,13 +1427,13 @@ type Box
 end 'Box'
 
 extension Box
-	static function pick(a T, b T) uses T returns T where T is Comparable
-		return a if a > b else b
+	static function pick(a T, b T) uses T returns T where T implements Comparable and Copyable
+		return a.clone() if a > b else b.clone()
 	end 'pick'
 end 'Box'
 
 function main() returns ExitCode
-	return (Box.use() + Box.useQualified()) as ExitCode
+	return try (Box.use() + Box.useQualified()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1458,6 +1441,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-instance-method-called-bare-in-a-static-function-needs-a-receiver -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `describe` is a generic instance method, so the bare call in a static function binds an instance of it, and is refused as an instance method without a receiver.
 
 ```maxon
@@ -1489,6 +1473,7 @@ error E3193: <fragment>:16:10: 'describe' is an instance method of 'Tally' and n
 ```
 
 <!-- test: a-generic-in-another-file-compares-and-quotes-the-callers-file-private-enum -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Expect.equal` is declared in `stdlib/` and renders both values with `:q`. Rendering an enum value is a
 conversion the language makes, not a name the generic's author wrote, so the caller's unmarked
 `Shade` is no visibility question.
@@ -1508,6 +1493,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-in-another-file-interpolates-the-callers-file-private-enum -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 // --- file: l.maxon
 function describe(a T) uses T returns String
@@ -1533,6 +1519,7 @@ dark
 ```
 
 <!-- test: a-generic-in-another-file-quotes-the-callers-file-private-stringable-type -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 // --- file: l.maxon
 function describe(a T) uses T returns String
@@ -1567,6 +1554,7 @@ tag7
 ```
 
 <!-- test: error.a-generic-in-another-file-matching-the-callers-file-private-enum-cases-is-refused -->
+<!-- skip: language difference: a generic body is checked once against its bounds, so the refusal of what the call gives it is at the call, where maxon refuses at the generic's own case names (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The case names in `code`'s `match` are written by the generic's author, in `l.maxon`, outside the directory
 `Shade` is visible in: they are names crossing the directory boundary, and they stay refused.
 ```maxon
@@ -1701,13 +1689,13 @@ end 'use8'
 function main() returns ExitCode
 	var total = 0 as Integer
 	total = total + use1()
-	total = total + use2()
-	total = total + use3()
-	total = total + use4()
-	total = total + use5()
-	total = total + use6()
-	total = total + use7()
-	total = total + use8()
+	total = try total + use2() otherwise panic("out of range")
+	total = try total + use3() otherwise panic("out of range")
+	total = try total + use4() otherwise panic("out of range")
+	total = try total + use5() otherwise panic("out of range")
+	total = try total + use6() otherwise panic("out of range")
+	total = try total + use7() otherwise panic("out of range")
+	total = try total + use8() otherwise panic("out of range")
 	print("{total}\n")
 	return 0
 end 'main'

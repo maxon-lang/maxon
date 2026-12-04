@@ -1,0 +1,697 @@
+// addFunction declares a function of the root module.
+function addFunction(mutates p ast.Project, name String, errTy ast.TypeID) returns ast.FuncID
+	var entry = ast.FuncEntry.make(name.clone(), visibility: "", module: p.rootModule, nodeID: 0 as ast.NodeID)
+	entry.errTy = errTy
+	let module = p.rootModule
+	return ast.makeFunc(p, module: module, f: entry)
+end 'addFunction'
+
+// pairWords is how many words the record Pair's fields take: a number's one and a String's two.
+let pairWords = 3 as Count
+
+// shapeBytes is the size of the box of the union Shape: its case and its widest payload, a String's two words.
+let shapeBytes = 24 as Count
+
+// addPairType declares the record Pair with a number and a string.
+function addPairType(mutates p ast.Project) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: "Pair")
+	entry.fields.push(ast.FieldInfo.make("n", ty: p.builtins.countTy, isVar: true, exported: true, hasDefault: false, defaultExpr: 0 as ast.NodeID, index: 0 as Count))
+	entry.fields.push(ast.FieldInfo.make("s", ty: p.builtins.stringTy, isVar: true, exported: true, hasDefault: false, defaultExpr: 0 as ast.NodeID, index: 1 as Count))
+	return allocRootType(p, entry: entry)
+end 'addPairType'
+
+// overflowMain calls itself until the stack runs out.
+function overflowMain(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let result = b.call(decl, args: ir.RegList.create(0), errReg: ir.noReg)
+	b.finish(ir.newRet(result))
+	return b.f
+end 'overflowMain'
+
+// faultPanicPrefix is how the entry's fault handler opens the line of a stack overflow; the address after it varies.
+let faultPanicPrefix = "panic: stack overflow at rip=0x"
+
+// testStackOverflow runs a program that overflows its stack, which the fault handler ends as a panic with a line that says so.
+function testStackOverflow(mutates p ast.Project)
+	let id = addFunction(p, name: "main", errTy: ast.noType)
+	let name = "minimaxon_cg_overflow.exe"
+	var modules = FunctionLists.create(0)
+	modules.push(ir.oneFunction(overflowMain(id)))
+	var ready = UnitList.create(0)
+	ready.push(runtimeUnit(p.target, count: false))
+	let linked = buildProgram(p, modules: modules, ready: freeze(ready), entry: id, options: RuntimeOptions.make(false), mapsSymbols: false)
+	let out = runImageOutput(linked.image, name: name, expectedCode: testPanicExitCode)
+	var shown = out.stderr.byteLength()
+	if shown > faultPanicPrefix.byteLength() then shown = faultPanicPrefix.byteLength()
+	table.assertEqStr(out.stderr.sliceBytes(0, endPos: shown), expected: faultPanicPrefix, label: name)
+end 'testStackOverflow'
+
+// arithmeticMain returns 42 by way of every operator, a check, a guard and a branch; it returns 1 when one of them is wrong.
+function arithmeticMain(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let fail = ir.block(3)
+	let seven = b.constant(7)
+	let six = b.constant(6)
+	let product = b.bin(ir.BinOp.binMul, left: seven, right: six, unsigned: false, fail: ir.noBlock)
+	let three = b.constant(3)
+	let shifted = b.bin(ir.BinOp.binShl, left: product, right: three, unsigned: false, fail: fail)
+	let back = b.bin(ir.BinOp.binShr, left: shifted, right: three, unsigned: false, fail: ir.noBlock)
+	let hundred = b.constant(100)
+	let sum = b.bin(ir.BinOp.binAdd, left: back, right: hundred, unsigned: false, fail: fail)
+	b.emit(ir.newGuard(hundred, kind: ir.GuardKind.guardNonZero, bound: 0, fail: fail))
+	let remainder = b.bin(ir.BinOp.binMod, left: sum, right: hundred, unsigned: false, fail: ir.noBlock)
+	let negated = b.reg()
+	b.emit(ir.newNeg(negated, src: remainder, fail: fail))
+	let inverted = b.reg()
+	b.emit(ir.newNot(inverted, src: negated))
+	let one = b.constant(1)
+	let restored = b.add(inverted, right: one)
+	let firstOk = b.cmp(ir.CmpOp.cmpEq, left: restored, right: back, unsigned: false)
+	let eightyFour = b.constant(84)
+	let two = b.constant(2)
+	b.emit(ir.newGuard(two, kind: ir.GuardKind.guardSignedAtLeast, bound: 1, fail: fail))
+	let halved = b.bin(ir.BinOp.binDiv, left: eightyFour, right: two, unsigned: false, fail: ir.noBlock)
+	let secondOk = b.cmp(ir.CmpOp.cmpEq, left: halved, right: restored, unsigned: false)
+	let widest = b.constant(-1)
+	let unsignedLess = b.cmp(ir.CmpOp.cmpLt, left: one, right: widest, unsigned: true)
+	let signedLess = b.cmp(ir.CmpOp.cmpLt, left: widest, right: one, unsigned: false)
+	let thirdOk = b.bin(ir.BinOp.binAnd, left: unsignedLess, right: signedLess, unsigned: false, fail: ir.noBlock)
+	let firstTwo = b.bin(ir.BinOp.binAnd, left: firstOk, right: secondOk, unsigned: false, fail: ir.noBlock)
+	let allOk = b.bin(ir.BinOp.binAnd, left: firstTwo, right: thirdOk, unsigned: false, fail: ir.noBlock)
+	b.finish(ir.newBranch(allOk, ifTrue: ir.block(1), ifFalse: ir.block(2)))
+	b.finish(ir.newRet(restored))
+	let wrong = b.constant(1)
+	b.finish(ir.newRet(wrong))
+	b.finish(ir.newTrap())
+	return b.f
+end 'arithmeticMain'
+
+// sumFunction adds 1 to n in a loop, through two slots.
+function sumFunction(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "sum", paramCount: 1)
+	let total = b.slot(ir.IrKind.kindScalar)
+	let counter = b.slot(ir.IrKind.kindScalar)
+	let zero = b.constant(0)
+	b.emit(ir.newStoreSlot(total, src: zero, borrow: false))
+	let first = b.constant(1)
+	b.emit(ir.newStoreSlot(counter, src: first, borrow: false))
+	b.finish(ir.newJump(ir.block(1)))
+	let limit = b.reg()
+	b.emit(ir.newLoadParam(limit, param: 0))
+	let current = b.reg()
+	b.emit(ir.newLoadSlot(current, slot: counter))
+	let more = b.cmp(ir.CmpOp.cmpLe, left: current, right: limit, unsigned: false)
+	b.finish(ir.newBranch(more, ifTrue: ir.block(2), ifFalse: ir.block(3)))
+	let soFar = b.reg()
+	b.emit(ir.newLoadSlot(soFar, slot: total))
+	let at = b.reg()
+	b.emit(ir.newLoadSlot(at, slot: counter))
+	let next = b.add(soFar, right: at)
+	b.emit(ir.newStoreSlot(total, src: next, borrow: false))
+	let one = b.constant(1)
+	let after = b.add(at, right: one)
+	b.emit(ir.newStoreSlot(counter, src: after, borrow: false))
+	b.finish(ir.newJump(ir.block(1)))
+	let result = b.reg()
+	b.emit(ir.newLoadSlot(result, slot: total))
+	b.finish(ir.newRet(result))
+	return b.f
+end 'sumFunction'
+
+// halfFunction gives half of an even number, and fails with the error case 0 for an odd one.
+function halfFunction(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "half", paramCount: 1)
+	let value = b.reg()
+	b.emit(ir.newLoadParam(value, param: 0))
+	let one = b.constant(1)
+	let low = b.bin(ir.BinOp.binAnd, left: value, right: one, unsigned: false, fail: ir.noBlock)
+	b.finish(ir.newBranch(low, ifTrue: ir.block(1), ifFalse: ir.block(2)))
+	let errorCase = b.constant(1)
+	b.finish(ir.newThrow(errorCase))
+	let two = b.constant(2)
+	let half = b.bin(ir.BinOp.binDiv, left: value, right: two, unsigned: false, fail: ir.noBlock)
+	b.finish(ir.newRet(half))
+	return b.f
+end 'halfFunction'
+
+// callingMain sums 9, halves 8, and fails to halve 7: 45 and 4 make 49, which a switch checks.
+function callingMain(decl ast.FuncID, sum ast.FuncID, half ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let nine = b.constant(9)
+	let total = b.call(sum, args: ir.regs1(nine), errReg: ir.noReg)
+	let eight = b.constant(8)
+	let halfError = b.reg()
+	let halved = b.call(half, args: ir.regs1(eight), errReg: halfError)
+	b.finish(ir.newBranch(halfError, ifTrue: ir.block(4), ifFalse: ir.block(1)))
+	let seven = b.constant(7)
+	let oddError = b.reg()
+	let ignored = b.call(half, args: ir.regs1(seven), errReg: oddError)
+	b.finish(ir.newBranch(oddError, ifTrue: ir.block(2), ifFalse: ir.block(4)))
+	let combined = b.add(total, right: halved)
+	let first = try b.f.cases.count() as ir.Index otherwise panic("too many cases")
+	b.f.cases.push(ir.SwitchCase.make(49, target: ir.block(3), args: 0, argCount: 0))
+	b.finish(ir.newSwitch(false, value: combined, casesFirst: first, casesCount: 1, fallback: ir.block(4)))
+	b.finish(ir.newRet(combined))
+	let wrong = b.constant(1)
+	b.finish(ir.newRet(wrong))
+	return b.f
+end 'callingMain'
+
+// boxMain writes a string through a copy of a record, and exits with the number in it plus two. The record and its copy are
+// dropped by the routines of the type, and the drop of a box leaves none live.
+function boxMain(decl ast.FuncID, pair ast.TypeID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let kept = b.slot(ir.IrKind.kindManaged)
+	let box = b.reg()
+	b.emit(ir.newAlloc(box, bytes: ir.boxBytes(pairWords, tagged: false), drop: 0))
+	b.emit(ir.newStoreSlot(kept, src: box, borrow: false))
+	let five = b.constant(5)
+	b.emit(ir.newStoreField(box, offset: ir.fieldOffset(0, tagged: false), src: five, borrow: false))
+	let text = b.str("written through a copy\n")
+	b.emit(ir.newStoreField(box, offset: ir.fieldOffset(1, tagged: false), src: text, borrow: false))
+	let copied = b.reg()
+	let pairIndex = b.typeIndex(pair)
+	b.emit(ir.newCopy(copied, src: box, ty: pairIndex))
+	let number = b.reg()
+	b.emit(ir.newLoadField(number, obj: copied, offset: ir.fieldOffset(0, tagged: false)))
+	let copiedText = b.loadString(copied, offset: ir.fieldOffset(1, tagged: false))
+	let out = b.reg()
+	b.emit(ir.newLoadGlobal(out, symbol: ir.Rt.rtStdout))
+	let args = ir.regs2(out, b: copiedText)
+	let count = try args.count() as ir.Reg otherwise panic("too many arguments")
+	let start = b.pushArgs(args)
+	b.emit(ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtWrite, argsStart: start, argsCount: count, routine: ir.noRoutine, proven: false))
+	b.emit(ir.newDrop(copied, ty: pairIndex))
+	let held = b.reg()
+	b.emit(ir.newMoveSlot(held, slot: kept))
+	let cell = b.reg()
+	b.emit(ir.newSlotAddr(cell, slot: kept))
+	b.emit(ir.newStoreAt(cell, src: held))
+	b.emit(ir.newDropAt(cell, ty: pairIndex))
+	let two = b.constant(2)
+	let result = b.add(number, right: two)
+	b.finish(ir.newRet(result))
+	return b.f
+end 'boxMain'
+
+// leakMain allocates a box and never frees it.
+function leakMain(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let box = b.reg()
+	b.emit(ir.newAlloc(box, bytes: 8, drop: 0))
+	let code = b.constant(3)
+	b.finish(ir.newRet(code))
+	return b.f
+end 'leakMain'
+
+// The types the routines are made for: a record with nothing to drop but its box, a union with a number and a string case,
+// and an array of each of the two kinds that an array can be.
+type RoutineTypes
+	var plain as ast.TypeID
+	var shape as ast.TypeID
+	var pairs as ast.TypeID
+	var bytes as ast.TypeID
+	var text as ast.TypeID
+
+	static function make(plain ast.TypeID, shape ast.TypeID, pairs ast.TypeID, bytes ast.TypeID, text ast.TypeID) returns RoutineTypes
+		return RoutineTypes{plain: plain, shape: shape, pairs: pairs, bytes: bytes, text: text}
+	end 'make'
+end 'RoutineTypes'
+
+function addRoutineTypes(mutates p ast.Project, pair ast.TypeID) returns RoutineTypes
+	let countTy = p.builtins.countTy
+	let stringTy = p.builtins.stringTy
+	var plainEntry = ast.TypeEntry.make(ast.TypeKind.record, name: "Plain")
+	plainEntry.fields.push(ast.FieldInfo.make("n", ty: countTy, isVar: true, exported: true, hasDefault: false, defaultExpr: 0 as ast.NodeID, index: 0 as Count))
+	let plain = allocRootType(p, entry: plainEntry)
+	var shapeEntry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "Shape")
+	var circle = ast.CaseFieldList.create(0)
+	circle.push(ast.CaseFieldInfo.make("r", ty: countTy))
+	shapeEntry.cases.push(ast.CaseInfo.make("circle", payload: circle, hasRaw: false, rawValue: ast.I128.zero()))
+	var named = ast.CaseFieldList.create(0)
+	named.push(ast.CaseFieldInfo.make("n", ty: stringTy))
+	shapeEntry.cases.push(ast.CaseInfo.make("named", payload: named, hasRaw: false, rawValue: ast.I128.zero()))
+	let shape = allocRootType(p, entry: shapeEntry)
+	var pairArgs = ast.TypeIDList.create(0)
+	pairArgs.push(pair)
+	var shared = ast.lendProject(p)
+	let pairs = ast.instantiateType(shared.types, reads: p.types, origin: p.builtins.arrayOrigin, args: pairArgs)
+	var byteArgs = ast.TypeIDList.create(0)
+	byteArgs.push(p.builtins.byteTy)
+	let bytes = ast.instantiateType(shared.types, reads: p.types, origin: p.builtins.arrayOrigin, args: byteArgs)
+	ast.giveBack(p, ms: shared)
+	return RoutineTypes.make(plain, shape: shape, pairs: pairs, bytes: bytes, text: stringTy)
+end 'addRoutineTypes'
+
+// pairBox makes a box of the record Pair holding a number and a literal.
+function pairBox(mutates b ir.FnBuilder, number ir.Word, text String) returns ir.Reg
+	let box = b.alloc(ir.boxBytes(pairWords, tagged: false))
+	let n = b.constant(number)
+	b.storeWord(box, offset: 0, src: n)
+	let s = b.str(text)
+	b.storeWord(box, offset: 8, src: s)
+	return box
+end 'pairBox'
+
+// routinesMain copies and drops one of each shape of value that has a routine, and exits with the sum of the lengths and
+// the case that the copies have (2 elements, case 1 and 5 bytes), and 1 for a read that finds what a move took. It has more managed slots than a frame zeroes one by one,
+// and a frame of more than a page. A box left live shows in the exit code, since the entry counts the boxes.
+function routinesMain(decl ast.FuncID, types RoutineTypes) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	for _ in 0 upto 7 'slots'
+		_ = b.slot(ir.IrKind.kindManaged)
+	end 'slots'
+	for _ in 0 upto 600 'padding'
+		_ = b.reg()
+	end 'padding'
+	let array = b.alloc(24)
+	let buffer = b.alloc(16)
+	b.storeWord(array, offset: 16, src: buffer)
+	let two = b.constant(2)
+	b.storeWord(array, offset: 0, src: two)
+	b.storeWord(array, offset: 8, src: two)
+	let first = pairBox(b, number: 1, text: "a")
+	b.storeWord(buffer, offset: 0, src: first)
+	let second = pairBox(b, number: 2, text: "b")
+	b.storeWord(buffer, offset: 8, src: second)
+	let arrayCopy = b.copyOf(array, ty: types.pairs)
+	let length = b.loadWord(arrayCopy, offset: 0)
+	b.drop(array, ty: types.pairs)
+	b.drop(arrayCopy, ty: types.pairs)
+	let named = b.alloc(shapeBytes)
+	let one = b.constant(1)
+	b.storeWord(named, offset: 0, src: one)
+	let label = b.str("n")
+	b.storeWord(named, offset: 8, src: label)
+	let namedCopy = b.copyOf(named, ty: types.shape)
+	let tag = b.loadWord(namedCopy, offset: 0)
+	b.drop(named, ty: types.shape)
+	b.drop(namedCopy, ty: types.shape)
+	let circle = b.alloc(shapeBytes)
+	let nine = b.constant(9)
+	b.storeWord(circle, offset: 8, src: nine)
+	let circleCopy = b.copyOf(circle, ty: types.shape)
+	b.drop(circle, ty: types.shape)
+	b.drop(circleCopy, ty: types.shape)
+	let header = b.alloc(24)
+	let content = b.alloc(8)
+	b.storeWord(header, offset: 16, src: content)
+	let five = b.constant(5)
+	b.storeWord(header, offset: 0, src: five)
+	b.storeWord(header, offset: 8, src: content)
+	let bytesCopy = b.copyOf(header, ty: types.bytes)
+	let byteCount = b.loadWord(bytesCopy, offset: 0)
+	b.drop(header, ty: types.bytes)
+	b.drop(bytesCopy, ty: types.bytes)
+	let letters = b.alloc(8)
+	let abc = b.constant(6513249)
+	b.storeWord(letters, offset: 0, src: abc)
+	let ownedWord = b.constant(((3 shl stringLengthShift) or stringAsciiBit or stringOwnedBit) as ir.Word)
+	let heapString = b.regOf(ir.IrKind.kindString)
+	b.emit(ir.newStrMake(heapString, bytes: letters, word: ownedWord))
+	let stringCopy = b.copyOf(heapString, ty: types.text)
+	b.drop(heapString, ty: types.text)
+	b.drop(stringCopy, ty: types.text)
+	let scratch = b.alloc(8)
+	b.storeWord(scratch, offset: 0, src: five)
+	let field = b.reg()
+	b.emit(ir.newFieldAddr(field, obj: scratch, offset: 0))
+	let read = b.reg()
+	b.emit(ir.newLoadAt(read, addr: field, filled: false))
+	let moved = b.reg()
+	b.emit(ir.newMoveAt(moved, addr: field))
+	let emptied = b.reg()
+	b.emit(ir.newLoadAt(emptied, addr: field, filled: false))
+	b.drop(scratch, ty: types.plain)
+	let sum = b.add(length, right: tag)
+	let withBytes = b.add(sum, right: byteCount)
+	let kept = b.add(withBytes, right: emptied)
+	let sameRead = b.cmp(ir.CmpOp.cmpEq, left: read, right: moved, unsigned: false)
+	let total = b.add(kept, right: sameRead)
+	b.finish(ir.newRet(total))
+	return b.f
+end 'routinesMain'
+
+// rawMain checks the raw operations of the runtime's source: it writes a word to the first of the main thread's context
+// through its address, reads it back at each width, writes one byte of it, and writes a line through the system as its
+// programs reach it (rawWrite). It returns 42 when every value is what it should be.
+// rawWrite writes length bytes at bytes to handle and gives a word that is not zero when it wrote: by WriteFile, a DLL
+// import of five words, on Windows, by libSystem's write, an import of three words, on macOS, and by the write system call
+// on Linux, whose programs call the kernel by the number the architecture gives write.
+function rawWrite(mutates b ir.FnBuilder, target ast.Target, handle ir.Reg, bytes ir.Reg, length ir.Reg, written Count) returns ir.Reg
+	return match target.system 'system'
+		windows gives rawWriteFile(b, handle: handle, bytes: bytes, length: length, written: written)
+		macos gives rawWriteLibSystem(b, handle: handle, bytes: bytes, length: length)
+		linux gives rawWriteSyscall(b, number: linuxWriteNumber(target.arch), handle: handle, bytes: bytes, length: length)
+	end 'system'
+end 'rawWrite'
+
+// linuxWriteNumber is the number of Linux's write system call on an architecture: the kernel numbers its calls for each.
+function linuxWriteNumber(arch ast.TargetArch) returns FullRangeInt
+	return match arch 'arch'
+		x64 gives linuxSysWrite
+		arm64 gives arm64LinuxSysWrite
+	end 'arch'
+end 'linuxWriteNumber'
+
+function rawWriteFile(mutates b ir.FnBuilder, handle ir.Reg, bytes ir.Reg, length ir.Reg, written Count) returns ir.Reg
+	let writtenAddr = b.reg()
+	b.emit(ir.newSlotAddr(writtenAddr, slot: written))
+	var args = ir.RegList.create(0)
+	args.push(handle)
+	args.push(bytes)
+	args.push(length)
+	args.push(writtenAddr)
+	args.push(b.constant(0))
+	return rawImport(b, name: "WriteFile", args: args)
+end 'rawWriteFile'
+
+function rawWriteLibSystem(mutates b ir.FnBuilder, handle ir.Reg, bytes ir.Reg, length ir.Reg) returns ir.Reg
+	var args = ir.RegList.create(0)
+	args.push(handle)
+	args.push(bytes)
+	args.push(length)
+	return rawImport(b, name: "write", args: args)
+end 'rawWriteLibSystem'
+
+// rawImport calls the imported function of a name with the arguments, and gives its result.
+function rawImport(mutates b ir.FnBuilder, consumes name String, args ir.RegList) returns ir.Reg
+	let count = try args.count() as ir.Reg otherwise panic("too many arguments")
+	let start = b.pushArgs(args)
+	let result = b.reg()
+	let index = try b.f.strings.count() as ir.Index otherwise panic("too many strings")
+	b.f.strings.push(name)
+	b.emit(ir.newCallImport(result, name: index, argsStart: start, argsCount: count))
+	return result
+end 'rawImport'
+
+function rawWriteSyscall(mutates b ir.FnBuilder, number FullRangeInt, handle ir.Reg, bytes ir.Reg, length ir.Reg) returns ir.Reg
+	var args = ir.RegList.create(0)
+	args.push(b.constant(number as ir.Word))
+	args.push(handle)
+	args.push(bytes)
+	args.push(length)
+	let start = b.pushArgs(args)
+	let wrote = b.reg()
+	b.emit(ir.newSyscall(wrote, argsStart: start, argsCount: 4))
+	return wrote
+end 'rawWriteSyscall'
+
+function rawMain(decl ast.FuncID, target ast.Target) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
+	let written = b.slot(ir.IrKind.kindScalar)
+	let live = b.reg()
+	b.emit(ir.newGlobalAddr(live, symbol: ir.Rt.rtMainContext))
+	let pattern = b.constant(0x0102030405060708)
+	b.emit(ir.newStoreRaw(live, src: pattern, width: ir.RawWidth.width64))
+	let low8 = b.reg()
+	b.emit(ir.newLoadRaw(low8, addr: live, width: ir.RawWidth.width8))
+	let low16 = b.reg()
+	b.emit(ir.newLoadRaw(low16, addr: live, width: ir.RawWidth.width16))
+	let low32 = b.reg()
+	b.emit(ir.newLoadRaw(low32, addr: live, width: ir.RawWidth.width32))
+	let ff = b.constant(0x1FF)
+	b.emit(ir.newStoreRaw(live, src: ff, width: ir.RawWidth.width8))
+	let word = b.reg()
+	b.emit(ir.newLoadRaw(word, addr: live, width: ir.RawWidth.width64))
+	let zero = b.constant(0)
+	b.emit(ir.newStoreRaw(live, src: zero, width: ir.RawWidth.width64))
+	let want8 = b.constant(0x08)
+	let ok8 = b.cmp(ir.CmpOp.cmpEq, left: low8, right: want8, unsigned: false)
+	let want16 = b.constant(0x0708)
+	let ok16 = b.cmp(ir.CmpOp.cmpEq, left: low16, right: want16, unsigned: false)
+	let want32 = b.constant(0x05060708)
+	let ok32 = b.cmp(ir.CmpOp.cmpEq, left: low32, right: want32, unsigned: false)
+	let wantWord = b.constant(0x01020304050607FF)
+	let okWord = b.cmp(ir.CmpOp.cmpEq, left: word, right: wantWord, unsigned: false)
+	let line = b.str("raw\n")
+	let bytes = b.reg()
+	let box = b.f.newFrameBox()
+	b.emit(ir.newStrBytes(bytes, src: line, box: box))
+	let length = b.reg()
+	b.emit(ir.newLength(length, src: line, of: ir.Collection.collectionString))
+	let handle = b.reg()
+	b.emit(ir.newLoadGlobal(handle, symbol: ir.Rt.rtStdout))
+	let wrote = rawWrite(b, target: target, handle: handle, bytes: bytes, length: length, written: written)
+	let okWrite = b.cmp(ir.CmpOp.cmpNe, left: wrote, right: zero, unsigned: false)
+	let lowOk = b.bin(ir.BinOp.binAnd, left: ok8, right: ok16, unsigned: false, fail: ir.noBlock)
+	let highOk = b.bin(ir.BinOp.binAnd, left: ok32, right: okWord, unsigned: false, fail: ir.noBlock)
+	let loadsOk = b.bin(ir.BinOp.binAnd, left: lowOk, right: highOk, unsigned: false, fail: ir.noBlock)
+	let allOk = b.bin(ir.BinOp.binAnd, left: loadsOk, right: okWrite, unsigned: false, fail: ir.noBlock)
+	b.finish(ir.newBranch(allOk, ifTrue: ir.block(1), ifFalse: ir.block(2)))
+	let right = b.constant(42)
+	b.finish(ir.newRet(right))
+	let wrong = b.constant(1)
+	b.finish(ir.newRet(wrong))
+	return b.f
+end 'rawMain'
+
+test 'codegen'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	let mainId = addFunction(p, name: "main", errTy: ast.noType)
+	runIr(p, fns: ir.oneFunction(arithmeticMain(mainId)), entry: mainId, count: false, name: "minimaxon_cg_arithmetic.exe", expectedCode: 42, expectedOutput: "")
+	let sumId = addFunction(p, name: "sum", errTy: ast.noType)
+	let arithmeticError = p.builtins.arithmeticErrorTy
+	let halfId = addFunction(p, name: "half", errTy: arithmeticError)
+	let callingId = addFunction(p, name: "main", errTy: ast.noType)
+	var calling = ir.oneFunction(callingMain(callingId, sum: sumId, half: halfId))
+	calling.push(sumFunction(sumId))
+	calling.push(halfFunction(halfId))
+	runIr(p, fns: calling, entry: callingId, count: false, name: "minimaxon_cg_calls.exe", expectedCode: 49, expectedOutput: "")
+	let pair = addPairType(p)
+	let boxId = addFunction(p, name: "main", errTy: ast.noType)
+	runIr(p, fns: ir.oneFunction(boxMain(boxId, pair: pair)), entry: boxId, count: true, name: "minimaxon_cg_boxes.exe", expectedCode: 7, expectedOutput: "written through a copy\n")
+	let types = addRoutineTypes(p, pair: pair)
+	let routinesId = addFunction(p, name: "main", errTy: ast.noType)
+	runIr(p, fns: ir.oneFunction(routinesMain(routinesId, types: types)), entry: routinesId, count: true, name: "minimaxon_cg_routines.exe", expectedCode: 9, expectedOutput: "")
+	let leakId = addFunction(p, name: "main", errTy: ast.noType)
+	runIr(p, fns: ir.oneFunction(leakMain(leakId)), entry: leakId, count: true, name: "minimaxon_cg_leak.exe", expectedCode: 99, expectedOutput: "")
+	let rawId = addFunction(p, name: "main", errTy: ast.noType)
+	runIr(p, fns: ir.oneFunction(rawMain(rawId, target: p.target)), entry: rawId, count: false, name: "minimaxon_cg_raw.exe", expectedCode: 42, expectedOutput: "raw\n")
+	testStackOverflow(p)
+end 'codegen'
+
+// Two vector constants of the same words share one piece of the unit's read-only data, and each starts on a 16-byte
+// boundary, which the link keeps, so one aligned load reads it.
+// elementReader reads the element of a word at the constant index of the buffer it is given, and fieldReader the word
+// at the offset of the box.
+function elementReader(decl ast.FuncID, index ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 1)
+	let buffer = b.reg()
+	b.emit(ir.newLoadParam(buffer, param: 0))
+	let at = b.constant(index)
+	let element = b.reg()
+	b.emit(ir.newElemAt(element, data: buffer, index: at, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	b.finish(ir.newRet(element))
+	return b.f
+end 'elementReader'
+
+function fieldReader(decl ast.FuncID, offset Count) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 1)
+	let box = b.reg()
+	b.emit(ir.newLoadParam(box, param: 0))
+	let word = b.reg()
+	b.emit(ir.newLoadField(word, obj: box, offset: offset))
+	b.finish(ir.newRet(word))
+	return b.f
+end 'fieldReader'
+
+// codeSize is the bytes of code that f is selected and encoded to.
+function codeSize(mutates p ast.Project, consumes f ir.IrFunction) returns Count
+	var ms = ast.lendProject(p)
+	var forms = AsWritten.new()
+	var clock = EmitClock.off()
+	var errs = diag.ErrorList.create(0)
+	let unit = emitModule(p, ms: ms, fns: ir.oneFunction(f), forms: forms, verifies: true, clock: clock, errs: errs)
+	ast.giveBack(p, ms: ms)
+	if errs.count() > 0 then panic("backend: a function of a test is refused: {errs.get(0).message}")
+	return unit.asm.code.count()
+end 'codeSize'
+
+// An element at a constant index is read at the access's own displacement: its constant is moved to no register, so the
+// read is as long as the read of a word at that offset of a box.
+test 'an element at a constant index is a displacement'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	let element = addFunction(p, name: "element", errTy: ast.noType)
+	let field = addFunction(p, name: "field", errTy: ast.noType)
+	let elementBytes = codeSize(p, f: elementReader(element, index: 5))
+	let fieldBytes = codeSize(p, f: fieldReader(field, offset: 40))
+	if elementBytes != fieldBytes then panic("a read of the element at a constant index is {elementBytes} bytes of code, and of the word at its offset {fieldBytes}")
+end 'an element at a constant index is a displacement'
+
+// displacedReader reads the element of a word at the index it is given plus disp, of the buffer it is given.
+function displacedReader(decl ast.FuncID, disp ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 2)
+	let buffer = b.reg()
+	b.emit(ir.newLoadParam(buffer, param: 0))
+	let index = b.reg()
+	b.emit(ir.newLoadParam(index, param: 1))
+	let element = b.reg()
+	b.emit(ir.newElemAt(element, data: buffer, index: index, shift: ir.wordElementShift, disp: disp))
+	b.finish(ir.newRet(element))
+	return b.f
+end 'displacedReader'
+
+// An element read at an index plus a constant is one instruction on x64, whose indexed mode has a displacement: the read is
+// the read at the index with the displacement's one byte more, where an add of the index first would be four.
+test 'an element read at a displaced index is one x64 instruction'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	p.target = ast.Target.linuxX64()
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	let plain = addFunction(p, name: "plain", errTy: ast.noType)
+	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
+	let plainBytes = codeSize(p, f: displacedReader(plain, disp: ir.noDisplacement))
+	let displacedBytes = codeSize(p, f: displacedReader(displaced, disp: 3))
+	if displacedBytes != plainBytes + 1 then panic("a read at the index plus 3 is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not the one byte of a displacement more")
+end 'an element read at a displaced index is one x64 instruction'
+
+// arm64's register-offset load takes no displacement beside the index, so a read at the index plus a constant is the read at
+// the index and the one add of the constant before it.
+test 'an element read at a displaced index is the read and one add on arm64'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	p.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	let plain = addFunction(p, name: "plain", errTy: ast.noType)
+	let displaced = addFunction(p, name: "displaced", errTy: ast.noType)
+	let plainBytes = codeSize(p, f: displacedReader(plain, disp: ir.noDisplacement))
+	let displacedBytes = codeSize(p, f: displacedReader(displaced, disp: -3))
+	let instructionBytes = 4 as Count
+	if displacedBytes != plainBytes + instructionBytes then panic("a read at the index less 3 is {displacedBytes} bytes of code, and at the index {plainBytes}: it is not one instruction more")
+end 'an element read at a displaced index is the read and one add on arm64'
+
+// swappedReader reads 4 bytes at the address it is given and swaps the bytes of width bits of the word, which is shifted right by
+// down when that is not 0: the four bytes a swap of the whole word moved to the upper half, where down is 32.
+function swappedReader(decl ast.FuncID, width ir.Word, down ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "reader", paramCount: 1)
+	let address = b.reg()
+	b.emit(ir.newLoadParam(address, param: 0))
+	let word = b.reg()
+	b.emit(ir.newLoadRaw(word, addr: address, width: ir.RawWidth.width32))
+	let swapped = b.reg()
+	b.emit(ir.newByteSwap(swapped, src: word, width: width))
+	if down == 0 'whole'
+		b.finish(ir.newRet(swapped))
+		return b.f
+	end 'whole'
+	let shift = b.constant(down)
+	let result = b.bin(ir.BinOp.binShr, left: swapped, right: shift, unsigned: true, fail: ir.noBlock)
+	b.finish(ir.newRet(result))
+	return b.f
+end 'swappedReader'
+
+// The four bytes that a 32-bit load read, swapped as 32 bits, are one swap of the low half and no shift: the code is shorter
+// than that of the swap of the whole word brought down by 32.
+test 'a swap of 32 bits is shorter than a swap of the word and a shift'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	let half = addFunction(p, name: "half", errTy: ast.noType)
+	let whole = addFunction(p, name: "whole", errTy: ast.noType)
+	let halfBytes = codeSize(p, f: swappedReader(half, width: 32, down: 0))
+	let wholeBytes = codeSize(p, f: swappedReader(whole, width: 64, down: 32))
+	if halfBytes >= wholeBytes then panic("a swap of 32 bits is {halfBytes} bytes of code, and of the word brought down by 32 {wholeBytes}")
+end 'a swap of 32 bits is shorter than a swap of the word and a shift'
+
+// bmiFunction gives the sum of a turn of 64 bits and of 32 bits of its first parameter, its shifts left, right and right as a
+// signed word by its second, and the first without the bits of the second: each of the forms that a function at level avx2
+// takes BMI2's instructions for, at the level that level says.
+function bmiFunction(decl ast.FuncID, level ast.CpuLevel) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "bmi", paramCount: 2)
+	b.f.level = level
+	let x = b.reg()
+	b.emit(ir.newLoadParam(x, param: 0))
+	let y = b.reg()
+	b.emit(ir.newLoadParam(y, param: 1))
+	let turned = b.reg()
+	b.emit(ir.newRotateLeft(turned, src: x, amount: 13))
+	let turned32 = b.reg()
+	b.emit(ir.newRotateLeft32(turned32, src: x, amount: 7))
+	let left = b.bin(ir.BinOp.binShl, left: x, right: y, unsigned: true, fail: ir.noBlock)
+	let right = b.bin(ir.BinOp.binShr, left: x, right: y, unsigned: true, fail: ir.noBlock)
+	let signed = b.bin(ir.BinOp.binShr, left: x, right: y, unsigned: false, fail: ir.noBlock)
+	let complement = b.reg()
+	b.emit(ir.newNot(complement, src: y))
+	let cleared = b.bin(ir.BinOp.binAnd, left: x, right: complement, unsigned: false, fail: ir.noBlock)
+	var sum = b.add(turned, right: turned32)
+	sum = b.add(sum, right: left)
+	sum = b.add(sum, right: right)
+	sum = b.add(sum, right: signed)
+	sum = b.add(sum, right: cleared)
+	b.finish(ir.newRet(sum))
+	return b.f
+end 'bmiFunction'
+
+// codeOf is the code that f is selected and encoded to.
+function codeOf(mutates p ast.Project, consumes f ir.IrFunction) returns ByteArray
+	var ms = ast.lendProject(p)
+	var forms = AsWritten.new()
+	var clock = EmitClock.off()
+	var errs = diag.ErrorList.create(0)
+	let unit = emitModule(p, ms: ms, fns: ir.oneFunction(f), forms: forms, verifies: true, clock: clock, errs: errs)
+	ast.giveBack(p, ms: ms)
+	if errs.count() > 0 then panic("backend: a function of a test is refused")
+	return unit.asm.code.clone()
+end 'codeOf'
+
+// codeByte is the byte of code at an offset.
+function codeByte(code ByteArray, at Count) returns Count
+	return (try code.get(at) otherwise panic("backend: an offset past the code")) as Count
+end 'codeByte'
+
+// vexCount is how many times code holds a three-byte VEX prefix of the map escape, the prefix pp and the opcode: an
+// instruction of BMI2, whose bytes no other instruction of the baseline's code gives at these places.
+function vexCount(code ByteArray, escape Count, pp Count, opcode Count) returns Count
+	let vexThree = 0xC4 as Count
+	var found = 0 as Count
+	if code.count() < 4 then return found
+	let last = code.count() - 3
+	for at in 0 upto last 'scan'
+		let first = at + 1
+		let second = at + 2
+		let third = at + 3
+		if codeByte(code, at: at) == vexThree and (codeByte(code, at: first) and 0x1F) == escape and (codeByte(code, at: second) and 3) == pp and codeByte(code, at: third) == opcode 'found'
+			found = try found + 1 otherwise panic("backend: more matches than memory")
+		end 'found'
+	end 'scan'
+	return found
+end 'vexCount'
+
+// A function at level avx2 turns by rorx, shifts by shlx, shrx and sarx, and clears by andn, where the baseline's turns by rol,
+// shifts by cl and clears by not and and: the same function at the baseline level has none of the five.
+test 'a function at level avx2 takes BMI2 instructions'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	p.target = ast.Target.linuxX64()
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	let high = addFunction(p, name: "high", errTy: ast.noType)
+	let low = addFunction(p, name: "low", errTy: ast.noType)
+	let elevated = codeOf(p, f: bmiFunction(high, level: ast.CpuLevel.avx2))
+	let baseline = codeOf(p, f: bmiFunction(low, level: ast.CpuLevel.baseline))
+	let rorx = vexCount(elevated, escape: 3, pp: 3, opcode: 0xF0)
+	let shlx = vexCount(elevated, escape: 2, pp: 1, opcode: 0xF7)
+	let shrx = vexCount(elevated, escape: 2, pp: 3, opcode: 0xF7)
+	let sarx = vexCount(elevated, escape: 2, pp: 2, opcode: 0xF7)
+	let andn = vexCount(elevated, escape: 2, pp: 0, opcode: 0xF2)
+	if rorx != 2 or shlx != 1 or shrx != 1 or sarx != 1 or andn != 1 'selected'
+		panic("a function at level avx2 has {rorx} rorx, {shlx} shlx, {shrx} shrx, {sarx} sarx and {andn} andn, not 2, 1, 1, 1 and 1")
+	end 'selected'
+	let other = vexCount(baseline, escape: 3, pp: 3, opcode: 0xF0) + vexCount(baseline, escape: 2, pp: 1, opcode: 0xF7) + vexCount(baseline, escape: 2, pp: 3, opcode: 0xF7) + vexCount(baseline, escape: 2, pp: 2, opcode: 0xF7) + vexCount(baseline, escape: 2, pp: 0, opcode: 0xF2)
+	if other != 0 then panic("a function at the baseline level has {other} instructions of BMI2")
+end 'a function at level avx2 takes BMI2 instructions'
+
+test 'equal vector constants share one piece on a vector boundary'
+	var data = DataSection.new()
+	_ = data.wordOffset(5)
+	let first = data.vectorOffset(1, high: 2)
+	let again = data.vectorOffset(1, high: 2)
+	let swapped = data.vectorOffset(2, high: 1)
+	if first != again or first == swapped 'shared'
+		panic("the vector constants of the same words are at {first} and {again}, and of others at {swapped}")
+	end 'shared'
+	if first mod vectorAlignment != 0 or swapped mod vectorAlignment != 0 'aligned'
+		panic("a vector constant at {first} or {swapped} is off its boundary")
+	end 'aligned'
+	if data.pieces.count() != 3 or not data.wideAt(1) or not data.readOnlyAt(1) or data.wideAt(0) 'pieces'
+		panic("the vector constants are not two read-only pieces on a vector boundary beside the word")
+	end 'pieces'
+end 'equal vector constants share one piece on a vector boundary'

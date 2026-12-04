@@ -209,15 +209,12 @@ function main() returns ExitCode
 	// Sign of y is carried into a zero result, where no comparison can show it.
 	print("{Math.bitsOf(Math.atan2(-0.0, x: 1.0))}\n")
 	print("{Math.bitsOf(Math.atan2(0.0, x: 1.0))}\n")
-
 	// Negative x reflects by a half turn whose DIRECTION is the sign of y.
 	print("{Math.atan2(-0.0, x: -1.0)}\n")
 	print("{Math.atan2(0.0, x: -1.0)}\n")
-
 	// Both coordinates zero: the sign of x picks ±0 vs ±π, the sign of y picks the sign.
 	print("{Math.bitsOf(Math.atan2(-0.0, x: 0.0))}\n")
 	print("{Math.atan2(-0.0, x: -0.0)}\n")
-
 	// The mirror of the row above: a branch that read the sign of x and ignored the sign of y
 	// would answer -π here and pass every other row in this case.
 	print("{Math.atan2(0.0, x: -0.0)}\n")

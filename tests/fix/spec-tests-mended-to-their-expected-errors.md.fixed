@@ -1,0 +1,196 @@
+# Spec tests mended to their expected errors
+
+Each test's program first fails on what fix mends, and the fixes reach the error the test expects, where a run of fix
+mends around it too, so that a second run changes nothing.
+
+## Tests
+
+<!-- test: an-early-return-without-an-await-or-cancel-is-refused -->
+<!-- positions: moved -->
+<!-- unsupported-targets: wasm32-wasi -->
+The `return 0` leaves `leave` while the coroutine still holds `row`, so it must `await` or `.cancel()` the promise first.
+
+```maxon
+typealias Tally = int(0 to u64.max)
+
+type Row
+	export var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Row'
+
+function bump(mutates row Row) returns Tally
+	sleep(1)
+	row.n = try row.n + 1 otherwise panic("out of range")
+	return row.n
+end 'bump'
+
+function leave(mutates row Row, early bool) returns Tally
+	let later = async bump(row)
+	if early 'leavingEarly'
+		return 0
+	end 'leavingEarly'
+	return await later
+end 'leave'
+
+function main() returns ExitCode
+	var row = Row.create(1)
+	_ = leave(row, early: true)
+	print("{row.n}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3212: <fragment>:22:3: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 19:20 still holds the data it was given: `await later` or call `later.cancel()` before this exit
+```
+
+<!-- test: a-unique-operand-a-later-operand-moves-is-refused -->
+<!-- positions: moved -->
+A later argument that moves a unique value an earlier one already passed — through a nested tuple, a call that keeps it, a closure that captures it, or a `cond` — would hand the callee two names for one unique value.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Reader = function() returns Num
+
+type Tk is noncopyable
+	var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function plus(o One) returns Num
+		return try self.n + o.x.n otherwise panic("out of range")
+	end 'plus'
+end 'Tk'
+
+type One
+	var x as Tk
+
+	static function of(consumes x Tk) returns Self
+		return Self{x: x}
+	end 'of'
+end 'One'
+
+function chosen(n Num) returns bool
+	return n != 0
+end 'chosen'
+
+function total(a Tk, b (Tk, Num)) returns Num
+	return try a.n + b.0.n + b.1 otherwise panic("out of range")
+end 'total'
+
+function sum(a Tk, b One) returns Num
+	return try a.n + b.x.n otherwise panic("out of range")
+end 'sum'
+
+function run(t Tk, f Reader) returns Num
+	return try t.n + f() otherwise panic("out of range")
+end 'run'
+
+function tupleArgument() returns Num
+	let q = Tk.create(1)
+	let q2 = Tk.create(2)
+	return total(q, b: (q if chosen(1) else q2, 1))
+end 'tupleArgument'
+
+function keptArgument() returns Num
+	let q = Tk.create(1)
+	return sum(q, b: One.of(q))
+end 'keptArgument'
+
+function keptCond() returns Num
+	let q = Tk.create(1)
+	let q2 = Tk.create(2)
+	return sum(q, b: One.of(q if chosen(1) else q2))
+end 'keptCond'
+
+function condBesideKept() returns Num
+	let q = Tk.create(1)
+	let q2 = Tk.create(2)
+	return sum(q if chosen(1) else q2, b: One.of(q))
+end 'condBesideKept'
+
+function captured() returns Num
+	let q = Tk.create(1)
+	return run(q, f: function() gives q.n)
+end 'captured'
+
+function receiver() returns Num
+	let q = Tk.create(1)
+	return q.plus(One.of(q))
+end 'receiver'
+
+function parameterTuple(consumes p Tk, consumes p2 Tk) returns Num
+	return total(p, b: (p if chosen(1) else p2, 1))
+end 'parameterTuple'
+
+function parameterKept(consumes p Tk) returns Num
+	return sum(p, b: One.of(p))
+end 'parameterKept'
+
+function main() returns ExitCode
+	let z = try tupleArgument() + keptArgument() + keptCond() + condBesideKept() + captured() + receiver() + parameterTuple(Tk.create(1), p2: Tk.create(2)) + parameterKept(Tk.create(1)) otherwise panic("out of range")
+	print("{z}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:44:22: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: <fragment>:49:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: <fragment>:55:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: <fragment>:61:47: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: <fragment>:66:36: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: <fragment>:71:23: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: <fragment>:75:22: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: <fragment>:79:26: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
+```
+
+<!-- test: error.a-union-parameter-holding-a-reply-matched-twice-is-refused -->
+<!-- positions: moved -->
+A union parameter that carries a `Reply` is consumed by the `match` that answers its payload, so a second `match` reads a moved value.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+typealias TallyReply = Reply with Tally
+
+union Slot
+	held(waiting TallyReply)
+	empty
+end 'Slot'
+
+function drain(consumes slot Slot)
+	match consumes slot 'first'
+		held(q) then q.answer(1)
+		empty then print("empty\n")
+	end 'first'
+	match consumes slot 'second'
+		held(q) then q.answer(2)
+		empty then print("empty\n")
+	end 'second'
+end 'drain'
+
+service Gate
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ask() returns Tally throws ReplyStopped
+		let pending = reply.later()
+		drain(Slot.held(pending))
+		return
+	end 'ask'
+end 'Gate'
+
+function main() returns ExitCode
+	let gate = spawn Gate.create()
+	gate.handle.shutdown()
+	gate.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:16:8: use of moved value 'slot': its ownership moved to another binding at an earlier bind or assignment
+```

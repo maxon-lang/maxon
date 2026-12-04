@@ -1,0 +1,44 @@
+// The processor's features are probed once, as the process starts (cpuAtStart), so a reader of them is a load of the word and
+// a test of its bits: each cpuHas function makes no call, since cpuFeatures is a plain load that the optimizer copies in, and
+// the runtime's own caller of one (chooseHashTier's cpuHasAes) calls neither it nor the word's reader, as a leaf of the runtime
+// is copied into the runtime's functions. A function of a test is preemptible, so the leaf is not copied into it; what it
+// asks of __Builtins.cpuHasAvx2() is still no probe. The answer is the word's bit.
+//> avx2 agrees with the word
+// expect-ir: cpuFeatures has no call
+// expect-ir: cpuHasAvx2 has no call
+// expect-ir: cpuHasAes has no call
+// expect-ir: cpuHasSha has no call
+// expect-ir: cpuHasSha256 has no call
+// expect-ir: cpuHasSha1 has no call
+// expect-ir: cpuHasSha512 has no call
+// expect-ir: cpuHasChaCha has no call
+// expect-ir: chooseHashTier does not call cpuHasAes
+// expect-ir: chooseHashTier does not call cpuFeatures
+// expect-ir: chooseHashTier does not call probeCpu
+// expect-ir: pickLevel does not call cpuFeatures
+// expect-ir: pickLevel does not call probeCpu
+
+let levelBaseline = 1 as Count
+
+let levelAvx2 = 2 as Count
+
+function pickLevel() returns Count
+	if __Builtins.cpuHasAvx2() then return levelAvx2
+	return levelBaseline
+end 'pickLevel'
+
+function main() returns ExitCode
+	let word = __Raw.loadWord(__Raw.cpuFeaturesAddress(), offset: 0)
+	var expected = levelBaseline
+	if (word and featureAvx2) != 0 then expected = levelAvx2
+	if pickLevel() == expected 'agrees'
+		testWrite("avx2 agrees with the word\n")
+	end 'agrees' else 'differs'
+		testWrite("avx2 differs from the word\n")
+	end 'differs'
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

@@ -137,6 +137,7 @@ Publishing last removes that window rather than narrowing it.
 ## Tests
 
 <!-- test: sched-processor.spawn-carries-every-argument -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 **THE FULL INLINE ARGUMENT REGION, AND THE SUBJECT OF THE PUBLISH-LAST ORDERING.** `MaxAsyncArgs` is
 six, so this is the widest spawn the language admits: every slot of the GT struct's inline region is
 written by the lowering and read back by the trampoline. A slot missed, mis-strided or read before it
@@ -144,6 +145,7 @@ was written shows up as a wrong sum rather than as a crash — which is exactly 
 before the arguments are filled presents.
 ```maxon
 function widest(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	return a + b * 2 + c * 4 + d * 8 + e * 16 + f * 32
 end 'widest'
@@ -152,6 +154,7 @@ function main() returns ExitCode
 	let p = async widest(1, b: 1, c: 1, d: 1, e: 1, f: 1)
 	return await p as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -159,33 +162,33 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: sched-processor.many-green-threads-through-one-processor -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 Thirty-two coroutines spawned before any is awaited, so all thirty-two are on `main`'s strand queue at
 once and one machine runs every one of them: the scheduler's `currentGt` is written and restored around
 each switch, and an M that lost track of which thread it was running would return one thread's result
 for another. The sum is index-derived, so any mis-pairing lands on a different number.
 ```maxon
 function step(n Counted) returns Counted
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	return n * 3
 end 'step'
 
 typealias Counted = int(i64.min to i64.max)
+
 typealias CountedPromise = Promise with Counted
+
 typealias CountedPromiseArray = Array with CountedPromise
 
 function main() returns ExitCode
-	let promises = CountedPromiseArray.create(0)
-
+	var promises = CountedPromiseArray.create(0)
 	for i in 0 upto 32 'spawn'
 		promises.push(async step(i))
 	end 'spawn'
-
 	var total = 0 as Counted
-
-	for p in promises 'await'
+	for p in promises.drain() 'await'
 		total = total + await p
 	end 'await'
-
 	if total == 1488 'expected'
 		return 7
 	end 'expected'
@@ -207,7 +210,7 @@ returns AT ALL with its own value intact.
 ```maxon
 function napper(n Integer) returns Integer
 	sleep(2)
-	return n + 5
+	return try n + 5 otherwise panic("out of range")
 end 'napper'
 
 function main() returns ExitCode
@@ -215,8 +218,9 @@ function main() returns ExitCode
 	let second = async napper(2)
 	let a = await first
 	let b = await second
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -236,12 +240,13 @@ other scalar spec in the suite also happens to assert, which is why this one is 
 discovery.
 ```maxon
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
-	return twice(21) as ExitCode
+	return try twice(21) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -270,8 +275,8 @@ so the two readings of one scheduler must agree.
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	let idle = Scheduler.counters().idleProcessors as Integer
-	print("everyButMain={idle == (Scheduler.processorCount() as Integer) - 1}\n")
+	let idle = try Scheduler.counters().idleProcessors as Integer otherwise panic("out of range")
+	print("everyButMain={idle == (try (Scheduler.processorCount() as Integer) - 1 otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -308,6 +313,7 @@ withinIdleBound=true
 ```
 
 <!-- test: sched-processor.idle-processor-count-returns-after-a-burst -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 <!-- procs: 4 -->
 **THE COUNT FOLLOWS THE PROCESSORS BACK TO THE IDLE LIST.** Four services each do a share of work on
 whatever machines the scheduler starts for them, and every reply is awaited. Once the last worker has found
@@ -325,13 +331,16 @@ workers have been idle (`sleep-wake-leaves-no-processor-held` pins that the proc
 main thread polls without parking, so nothing it does starts a machine.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias ShareHandleArray = Array with Share.handle
+
+typealias ShareHandleArray = Array with Share.owner
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 let shares = 4
 
-type Share
+service Share
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -350,16 +359,17 @@ type Share
 end 'Share'
 
 function main() returns ExitCode
-	let hs = ShareHandleArray.create(0)
+	var hs = ShareHandleArray.create(0)
 	var i = 0 as Integer
 	while i < shares 'spawnEach'
-		hs.push(spawn Share.create(i + 1))
+		let share = spawn Share.create(i + 1)
+		hs.push(share)
 		i = i + 1
 	end 'spawnEach'
 	let replies = ReplyPromiseArray.create(0)
 	var k = 0 as Integer
 	while k < shares 'sendEach'
-		let h = try hs.get(k as ElementIndex) otherwise panic("hs.get OOB at {k} — bounded by the pushes above")
+		let h = (try hs.get(k as Count) otherwise panic("hs.get OOB at {k} — bounded by the pushes above")).handle
 		replies.push(try h.work(200000) otherwise panic("an open mailbox with room takes the send"))
 		k = k + 1
 	end 'sendEach'
@@ -402,13 +412,13 @@ function settledAfterSleep(everyButMain Integer) returns bool
 	sleep(parkMs)
 	var settled = false
 	while not settled 'settle'
-		settled = (Scheduler.counters().idleProcessors as Integer) == everyButMain
+		settled = (try Scheduler.counters().idleProcessors as Integer otherwise panic("out of range")) == everyButMain
 	end 'settle'
 	return settled
 end 'settledAfterSleep'
 
 function main() returns ExitCode
-	let everyButMain = (Scheduler.processorCount() as Integer) - 1
+	let everyButMain = try (Scheduler.processorCount() as Integer) - 1 otherwise panic("out of range")
 	let first = settledAfterSleep(everyButMain)
 	let second = settledAfterSleep(everyButMain)
 	print("first={first} second={second}\n")

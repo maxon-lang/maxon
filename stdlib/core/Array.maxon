@@ -1,0 +1,122 @@
+extension Array implements Iterable with (Element, ArrayIter)
+	public typealias ArrayIter = ArrayIterator with Element
+
+	/// Create a fresh iterator positioned at the first element.
+	/// Throws IterationError.exhausted if the array is empty.
+	public function createIterator() returns ArrayIter throws IterationError
+		return try ArrayIter.create(self.managed)
+	end 'createIterator'
+
+	/// Alias for createIterator(). Kept for call sites that still think of this
+	/// as a cursor (random-access navigation via advance/retreat/peek).
+	public function cursor() returns ArrayIter throws IterationError
+		return try ArrayIter.create(self.managed)
+	end 'cursor'
+end 'Array'
+
+/// Iterator for Array — holds a managed cursor into the backing memory and
+/// preserves the "points at valid element" invariant. current() is infallible;
+/// navigation (advance/retreat/peek) throws IterationError. advanceBy/retreatBy
+/// come from the Iterator/BidirectionalIterator extension methods.
+public type ArrayIterator uses Element implements Iterator with Element, BidirectionalIterator
+	public typealias ElementMemory = __ManagedMemory with Element
+	export typealias RawCursor = __ManagedMemoryCursor with Element
+	export var raw as RawCursor
+
+	public static function create(source ElementMemory) returns Self throws IterationError
+		let cursor = try source.createCursor() otherwise throw IterationError.exhausted
+		return Self{raw: cursor}
+	end 'create'
+
+	// --- Infallible reads ---
+
+	public function current() returns borrowed Element
+		return raw.current()
+	end 'current'
+
+	public function index() returns ElementIndex
+		return raw.index()
+	end 'index'
+
+	// --- Navigation (only fallible surface) ---
+
+	/// Move forward by `n` positions (default 1). Throws IterationError.exhausted
+	/// if the resulting position would be past the last element.
+	public function advance(mutates self) throws IterationError
+		try raw.advance() otherwise throw IterationError.exhausted
+	end 'advance'
+
+	public function retreat(mutates self) throws IterationError
+		try raw.retreat() otherwise throw IterationError.atStart
+	end 'retreat'
+
+	/// Seek directly to an absolute position. Throws IterationError.exhausted if
+	/// the index is out of bounds.
+	public function seek(mutates self, index ElementIndex) throws IterationError
+		try raw.seek(index) otherwise throw IterationError.exhausted
+	end 'seek'
+
+	public function peek(ahead ElementIndex) returns borrowed Element throws IterationError
+		return try raw.peek(ahead) otherwise throw IterationError.exhausted
+	end 'peek'
+end 'ArrayIterator'
+
+// The compiler's native `__managed_hash` and `__managed_hash_float` compute these same two folds, chosen
+// by the `ProgramSignatures.conformerHashesAsStorage` that `elementsHashAsStorage` reads; they must agree.
+// Conditional conformance: Array implements Hashable and Equatable when Element does
+public extension Array implements Hashable, Equatable where Element implements Hashable and Equatable
+	public function hash() returns HashValue
+		if __Builtins.elementsHashAsStorage() then return hashValueOfDigest(__Builtins.hashArrayStorage(self))
+		var state = processFoldStart()
+		for item in self 'eachElement'
+			state = KeyedHasher.combined(state, value: item.hash() as HashDigest)
+		end 'eachElement'
+		return hashValueOfDigest(state)
+	end 'hash'
+end 'Array'
+
+// An array is Cloneable where its element is, which maxon's Array.maxon declares unconditionally: Cloneable extends Copyable
+// here, and an array is Copyable exactly where its element is, so the conformance holds where the element is Cloneable. Its
+// clone() is the built-in copy, which copies an array of arrays through the inner arrays' copies.
+extension Array implements Cloneable where Element implements Cloneable
+end 'Array'
+
+// The methods of an array that compare elements, for an array whose elements the built-in methods do not compare in place
+// (ast.comparesInPlace): a float, a Character, a record, an array. As maxon's Array methods, they compare elements through
+// the element's own equals. An array's equals (and == and != of two arrays), contains and containsSequence call them where
+// the built-in does not compare the elements, and nothing reaches them by their own names; minimaxon's own, since the
+// built-in methods are what maxon's convert to.
+extension Array where Element implements Hashable and Equatable
+	export function equalsByElements(other Self) returns bool
+		if count() != other.count() then return false
+		for i in 0 upto count() 'each'
+			if self.get(i) != other.get(i) then return false
+		end 'each'
+		return true
+	end 'equalsByElements'
+end 'Array'
+
+extension Array where Element implements Equatable
+	export function containsByElements(element Element) returns bool
+		for i in 0 upto count() 'each'
+			if self.get(i) == element then return true
+		end 'each'
+		return false
+	end 'containsByElements'
+
+	export function containsSequenceByElements(sequence Self) returns bool
+		if sequence.count() == 0 then return true
+		if sequence.count() > count() then return false
+		for start in 0 to count() - sequence.count() 'each'
+			if matchesAt(sequence, start: start) then return true
+		end 'each'
+		return false
+	end 'containsSequenceByElements'
+
+	function matchesAt(sequence Self, start Count) returns bool
+		for i in 0 upto sequence.count() 'each'
+			if (try self.get(try start + i otherwise panic("out of range")) otherwise panic("self: index out of range")) != sequence.get(i) then return false
+		end 'each'
+		return true
+	end 'matchesAt'
+end 'Array'

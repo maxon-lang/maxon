@@ -1,0 +1,35 @@
+// Process.isAlive answers false once a process has ended, whether or not its parent has waited for it, and never true again: a
+// zombie that is waited for between the probe and the read of its state is gone, not running.
+// unsupported-targets: x64-windows
+// native-only
+//> rounds=10 flapped=0
+let Rounds = 10
+
+let SpinsPerRound = 1500
+
+function startShortProcess() returns Pid
+	var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise panic("not a path")))
+	config.arguments.push("0")
+	return try config.runDetached() otherwise panic("cannot start /bin/sleep")
+end 'startShortProcess'
+
+function flapped(pid Pid) returns bool
+	var ended = false
+	for _ in 0 upto SpinsPerRound 'spins'
+		if Process.isAlive(pid) 'alive'
+			if ended then return true
+		end 'alive' else 'gone'
+			ended = true
+		end 'gone'
+	end 'spins'
+	return false
+end 'flapped'
+
+function main() returns ExitCode
+	var flaps = 0 as Count
+	for _ in 0 upto Rounds 'rounds'
+		if flapped(startShortProcess()) then flaps = try flaps + 1 otherwise panic("more flaps than rounds")
+	end 'rounds'
+	print("rounds={Rounds} flapped={flaps}\n")
+	return 0
+end 'main'

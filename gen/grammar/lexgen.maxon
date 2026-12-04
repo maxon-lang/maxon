@@ -1,0 +1,551 @@
+// A token rule's body is a regular expression over bytes, compiled with every other token into one DFA.
+
+let byteValues = 256 as Count
+
+// rangeMark stands for the - of a range among the characters of a [set], which are bytes otherwise.
+let rangeMark = 256 as Count
+
+let dashByte = 45 as Byte
+
+function literalRx(mutates g Grammar, text String) returns Count
+	var seq = Rx.make(RxKind.seq)
+	for i in 0 upto text.byteLength() 'bytes'
+		var b = Rx.make(RxKind.bytes)
+		try b.set.set(text.byteAt(i) as Count, value: true) otherwise panic("grammargen: a byte past its set")
+		seq.subs.push(g.addRx(b))
+	end 'bytes'
+	return g.addRx(seq)
+end 'literalRx'
+
+function lexAlts(mutates p GrammarParser, token String, line Count) returns Count throws Problem
+	var alt = Rx.make(RxKind.alt)
+	alt.subs.push(try lexSeq(p, token: token, line: line))
+	while p.isPunct("|") 'more'
+		_ = p.next()
+		alt.subs.push(try lexSeq(p, token: token, line: line))
+	end 'more'
+	if alt.subs.count() == 1 then return alt.subs.get(0)
+	return p.g.addRx(alt)
+end 'lexAlts'
+
+function lexSeq(mutates p GrammarParser, token String, line Count) returns Count throws Problem
+	var seq = Rx.make(RxKind.seq)
+	while not p.isPunct("|") and not p.isPunct(")") and not p.isPunct(";") and not p.isPunct("->") 'elems'
+		if p.cur().kind == TokKind.eof then throw Problem.noSemicolon(line, token: token.clone())
+		seq.subs.push(try lexElem(p, token: token, line: line))
+	end 'elems'
+	return p.g.addRx(seq)
+end 'lexSeq'
+
+function lexElem(mutates p GrammarParser, token String, line Count) returns Count throws Problem
+	let tok = p.next()
+	var e as Count
+	if tok.kind == TokKind.literal 'literal'
+		if tok.text == "" then throw Problem.emptyLiteral(tok.line)
+		e = literalRx(p.g, text: tok.text)
+	end 'literal' else if tok.kind == TokKind.bracket 'set'
+		var r = Rx.make(RxKind.bytes)
+		r.set = try parseByteSet(tok)
+		e = p.g.addRx(r)
+	end 'set' else if tok.kind == TokKind.punct and tok.text == "." 'any'
+		var r = Rx.make(RxKind.bytes)
+		r.set = Byte256.filled(byteValues, value: true)
+		e = p.g.addRx(r)
+	end 'any' else if tok.kind == TokKind.punct and tok.text == "~" 'not'
+		let inner = p.next()
+		var set = Byte256.filled(byteValues, value: false)
+		if inner.kind == TokKind.bracket 'set'
+			set = try parseByteSet(inner)
+		end 'set' else if inner.kind == TokKind.literal and inner.text.byteLength() == 1 'char'
+			try set.set(inner.text.byteAt(0) as Count, value: true) otherwise panic("grammargen: a byte past its set")
+		end 'char' else 'other'
+			throw Problem.notTaken(inner.line)
+		end 'other'
+		var r = Rx.make(RxKind.bytes)
+		for (b, member) in set.enumerated() 'bytes'
+			try r.set.set(b, value: not member) otherwise panic("grammargen: a byte past its set")
+		end 'bytes'
+		e = p.g.addRx(r)
+	end 'not' else if tok.kind == TokKind.punct and tok.text == "(" 'group'
+		e = try lexAlts(p, token: token, line: line)
+		try p.expectPunct(")")
+	end 'group' else 'other'
+		throw Problem.notTokenPart(tok.line, found: tok.text.clone())
+	end 'other'
+	if p.cur().kind != TokKind.punct then return e
+	var kind as RxKind
+	if p.cur().text == "?" 'opt'
+		kind = RxKind.opt
+	end 'opt' else if p.cur().text == "*" 'star'
+		kind = RxKind.star
+	end 'star' else if p.cur().text == "+" 'plus'
+		kind = RxKind.plus
+	end 'plus' else 'none'
+		return e
+	end 'none'
+	var loop = Rx.make(kind)
+	loop.subs.push(e)
+	let wrapped = p.g.addRx(loop)
+	_ = p.next()
+	if p.isPunct("?") then throw Problem.nonGreedy(p.cur().line)
+	return wrapped
+end 'lexElem'
+
+// parseByteSet reads the inside of a [set]: bytes, ranges a-z, and the escapes \n \r \t and \<byte>.
+function parseByteSet(tok GTok) returns Byte256 throws Problem
+	var set = Byte256.filled(byteValues, value: false)
+	let text = tok.text.clone()
+	var chars = Ids.create(0)
+	let n = text.byteLength()
+	var i = 0 as Count
+	while i < n 'read'
+		var c = text.byteAt(i)
+		if c == dashByte and chars.count() > 0 and i + 1 < n 'range'
+			chars.push(rangeMark)
+			i = i + 1
+			continue 'read'
+		end 'range'
+		if c == backslashByte and i + 1 < n 'escape'
+			i = i + 1
+			c = unescape(text.byteAt(i))
+		end 'escape'
+		chars.push(c as Count)
+		i = i + 1
+	end 'read'
+	var k = 0 as Count
+	while k < chars.count() 'chars'
+		let at = chars.get(k)
+		if k + 2 < chars.count() and chars.get(k + 1) == rangeMark 'range'
+			let last = chars.get(k + 2)
+			if at > last then throw Problem.backwardRange(tok.line, set: text.clone())
+			for b in at upto plusOne(last) 'bytes'
+				try set.set(b, value: true) otherwise panic("grammargen: a byte past its set")
+			end 'bytes'
+			k = k + 3
+			continue 'chars'
+		end 'range'
+		if at == rangeMark 'dash'
+			try set.set(dashByte as Count, value: true) otherwise panic("grammargen: a byte past its set")
+			k = k + 1
+			continue 'chars'
+		end 'dash'
+		try set.set(at, value: true) otherwise panic("grammargen: a byte past its set")
+		k = k + 1
+	end 'chars'
+	return set
+end 'parseByteSet'
+
+function nullable(g Grammar, r Count) returns bool
+	let x = g.rx(r)
+	return match x.kind 'kind'
+		bytes gives false
+		seq gives allNullable(g, subs: x.subs)
+		alt gives anyNullable(g, subs: x.subs)
+		star gives true
+		opt gives true
+		plus gives nullable(g, r: try x.subs.get(0) otherwise panic("grammargen: a loop of nothing"))
+	end 'kind'
+end 'nullable'
+
+function allNullable(g Grammar, subs Ids) returns bool
+	for s in subs 'each'
+		if not nullable(g, r: s) then return false
+	end 'each'
+	return true
+end 'allNullable'
+
+function anyNullable(g Grammar, subs Ids) returns bool
+	for s in subs 'each'
+		if nullable(g, r: s) then return true
+	end 'each'
+	return false
+end 'anyNullable'
+
+// first is the set of bytes a match of r can start with.
+function first(g Grammar, r Count) returns Byte256
+	let x = g.rx(r)
+	if x.kind == RxKind.bytes then return x.set.clone()
+	if x.kind == RxKind.star or x.kind == RxKind.plus or x.kind == RxKind.opt then return first(g, r: try x.subs.get(0) otherwise panic("grammargen: a loop of nothing"))
+	var set = Byte256.filled(byteValues, value: false)
+	for s in x.subs 'each'
+		let sub = first(g, r: s)
+		for (b, member) in sub.enumerated() 'bytes'
+			if member then try set.set(b, value: true) otherwise panic("grammargen: a byte past its set")
+		end 'bytes'
+		if x.kind == RxKind.seq and not nullable(g, r: s) then break 'each'
+	end 'each'
+	return set
+end 'first'
+
+// The NFA, built by Thompson's construction: each state has epsilon edges and at most one byte-set edge.
+
+// noAccept is the token of a state that accepts none.
+let noAccept = 4294967295 as Count
+
+type NfaState
+	var eps as Ids
+	// set is the index of the state's byte set in Nfa.sets, where hasSet says it has an edge.
+	var hasSet as bool
+	var set as Count
+	var next as Count
+	// token is the lexToken index this state accepts, or noAccept; owner the lexToken whose rule the state belongs to.
+	var token as Count
+	var owner as Count
+
+	static function make(owner Count) returns NfaState
+		return NfaState{eps: Ids.create(0), hasSet: false, set: 0, next: 0, token: noAccept, owner: owner}
+	end 'make'
+end 'NfaState'
+
+typealias NfaStates = Array with NfaState
+
+typealias ByteSets = Array with Byte256
+
+type Nfa
+	var states as NfaStates
+	var byteSets as ByteSets
+	var owner as Count
+
+	static function new() returns Nfa
+		return Nfa{states: NfaStates.create(0), byteSets: ByteSets.create(0), owner: 0}
+	end 'new'
+
+	function add(mutates self) returns Count
+		states.push(NfaState.make(owner))
+		return states.count() - 1
+	end 'add'
+
+	function state(id Count) returns borrowed NfaState
+		return try states.get(id) otherwise panic("grammargen: no NFA state {id}")
+	end 'state'
+
+	function epsilon(mutates self, from Count, to Count)
+		(try states.get(from) otherwise panic("grammargen: no NFA state {from}")).eps.push(to)
+	end 'epsilon'
+
+	// build adds r's states and returns its entry, and its exit in exit.
+	function build(mutates self, g Grammar, r Count, sets exit Count) returns Count
+		let x = g.rx(r)
+		if x.kind == RxKind.bytes 'bytes'
+			let entry = add()
+			exit = add()
+			byteSets.push(x.set.clone())
+			let set = byteSets.count() - 1
+			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).hasSet = true
+			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).set = set
+			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).next = exit
+			return entry
+		end 'bytes'
+		if x.kind == RxKind.seq 'seq'
+			let entry = add()
+			var at = entry
+			for s in x.subs 'subs'
+				var subOut as Count
+				let subIn = build(g, r: s, exit: subOut)
+				epsilon(at, to: subIn)
+				at = subOut
+			end 'subs'
+			exit = at
+			return entry
+		end 'seq'
+		if x.kind == RxKind.alt 'alt'
+			let entry = add()
+			let out = add()
+			for s in x.subs 'subs'
+				var subOut as Count
+				let subIn = build(g, r: s, exit: subOut)
+				epsilon(entry, to: subIn)
+				epsilon(subOut, to: out)
+			end 'subs'
+			exit = out
+			return entry
+		end 'alt'
+		let entry = add()
+		let out = add()
+		var subOut as Count
+		let subIn = build(g, r: try x.subs.get(0) otherwise panic("grammargen: a loop of nothing"), exit: subOut)
+		epsilon(entry, to: subIn)
+		epsilon(subOut, to: out)
+		if x.kind != RxKind.plus then epsilon(entry, to: out)
+		if x.kind != RxKind.opt then epsilon(subOut, to: subIn)
+		exit = out
+		return entry
+	end 'build'
+end 'Nfa'
+
+// LexToken is one thing the DFA matches: a keyword, or a token rule. Earlier entries win a tie.
+type LexToken
+	// name is the token constant; def the token rule, where hasDef says it has one.
+	var name as String
+	var hasDef as bool
+	var def as Count
+	var re as Count
+
+	static function make(consumes name String, hasDef bool, def Count, re Count) returns LexToken
+		return LexToken{name: name, hasDef: hasDef, def: def, re: re}
+	end 'make'
+end 'LexToken'
+
+typealias LexTokens = Array with LexToken
+
+typealias Rows = Array with Ids
+
+// Dfa is the lexer's automaton over byte classes. State 0 is dead: no token goes on from it. State 1 is the start.
+type Dfa
+	var classes as Ids
+	var numClasses as Count
+	// next is per state, per class; accept per state, the lexToken it accepts, or noAccept.
+	var next as Rows
+	var accept as Ids
+	var incomplete as StringArray
+	var tokens as LexTokens
+
+	static function make(consumes tokens LexTokens) returns Dfa
+		return Dfa{classes: Ids.create(0), numClasses: 0, next: Rows.create(0), accept: Ids.create(0), incomplete: StringArray.create(0), tokens: tokens}
+	end 'make'
+end 'Dfa'
+
+function lexTokens(mutates g Grammar, keywords StringArray) returns LexTokens throws Problem
+	var toks = LexTokens.create(0)
+	for k in keywords 'keywords'
+		let re = literalRx(g, text: k)
+		toks.push(LexToken.make(keywordConst(k), hasDef: false, def: 0, re: re))
+	end 'keywords'
+	for i in 0 upto g.tokens.count() 'tokens'
+		let t = g.token(i)
+		if not t.hasBody then continue 'tokens'
+		let body = t.body
+		let name = "T{t.name}"
+		if nullable(g, r: body) then throw Problem.matchesEmpty(t.line, token: t.name.clone())
+		var re = body
+		if t.scan then re = scanStart(g, body: body)
+		toks.push(LexToken.make(name, hasDef: true, def: i, re: re))
+	end 'tokens'
+	return toks
+end 'lexTokens'
+
+// scanStart is what the DFA matches of a scanned token, which the lexer reads the rest of: the bytes its rule starts with
+// when they are single, as a byte string's `b"` is, and otherwise the first byte, from the set of those a match can start with.
+function scanStart(mutates g Grammar, body Count) returns Count
+	var start = Rx.make(RxKind.seq)
+	var whole as bool
+	start.subs = singleBytes(g, r: body, whole: whole)
+	if start.subs.count() > 0 then return g.addRx(start)
+	var set = Rx.make(RxKind.bytes)
+	set.set = first(g, r: body)
+	return g.addRx(set)
+end 'scanStart'
+
+// singleBytes are the elements of r that start it and match one byte each, and in whole whether they are all of r.
+function singleBytes(g Grammar, r Count, sets whole bool) returns Ids
+	let x = g.rx(r)
+	var out = Ids.create(0)
+	if x.kind == RxKind.bytes 'bytes'
+		whole = isSingle(x.set)
+		if whole then out.push(r)
+		return out
+	end 'bytes'
+	if x.kind != RxKind.seq 'other'
+		whole = false
+		return out
+	end 'other'
+	for s in x.subs 'subs'
+		var subWhole as bool
+		out.append(singleBytes(g, r: s, whole: subWhole))
+		if not subWhole 'part'
+			whole = false
+			return out
+		end 'part'
+	end 'subs'
+	whole = true
+	return out
+end 'singleBytes'
+
+function isSingle(set Byte256) returns bool
+	var n = 0 as Count
+	for member in set 'bytes'
+		if member then n = try n + 1 otherwise panic("grammargen: a set past its bytes")
+	end 'bytes'
+	return n == 1
+end 'isSingle'
+
+// closure is the states set reaches by epsilon edges, set included, in order.
+function closure(n Nfa, set Ids) returns Ids
+	var seen = IdSet.create()
+	var stack = Ids.create(0)
+	var out = Ids.create(0)
+	for s in set 'start'
+		if not seen.contains(s) 'new'
+			seen.insert(s)
+			stack.push(s)
+		end 'new'
+	end 'start'
+	while stack.count() > 0 'walk'
+		let s = stack.pop()
+		out.push(s)
+		for e in n.state(s).eps 'eps'
+			if not seen.contains(e) 'new'
+				seen.insert(e)
+				stack.push(e)
+			end 'new'
+		end 'eps'
+	end 'walk'
+	out.sort()
+	return out
+end 'closure'
+
+function setKey(set Ids) returns String
+	var b = ""
+	for s in set 'each'
+		b = "{b}{s},"
+	end 'each'
+	return b
+end 'setKey'
+
+typealias IdsByName = Map with String, Count
+
+function buildDfa(mutates g Grammar, keywords StringArray) returns Dfa throws Problem
+	let toks = try lexTokens(g, keywords: keywords)
+	var n = Nfa.new()
+	let start = n.add()
+	for (i, t) in toks.enumerated() 'tokens'
+		n.owner = i as Count
+		var out as Count
+		let entry = n.build(g, r: t.re, exit: out)
+		(try n.states.get(out) otherwise panic("grammargen: no NFA state {out}")).token = i as Count
+		n.epsilon(start, to: entry)
+	end 'tokens'
+	// Subset construction, with transitions on every byte; byte classes are found afterwards.
+	var subsets = Rows.create(0)
+	subsets.push(Ids.create(0))
+	var startSet = Ids.create(0)
+	startSet.push(start)
+	subsets.push(closure(n, set: startSet))
+	var index = IdsByName.create()
+	index.upsert(setKey(subsets.get(1)), value: 1)
+	var byByte = Rows.create(0)
+	byByte.push(Ids.create(byteValues))
+	byByte.push(Ids.create(byteValues))
+	var d = 1 as Count
+	while d < subsets.count() 'states'
+		let from = subsets.get(d).clone()
+		for b in 0 upto byteValues 'bytes'
+			var moved = Ids.create(0)
+			for s in from 'members'
+				let st = n.state(s)
+				if st.hasSet and (try (try n.byteSets.get(st.set) otherwise panic("grammargen: no set")).get(b) otherwise panic("grammargen: a byte past its set")) then moved.push(st.next)
+			end 'members'
+			if moved.count() == 0 then continue 'bytes'
+			let c = closure(n, set: moved)
+			let k = setKey(c)
+			var to as Count
+			if index.contains(k) 'known'
+				to = try index.get(k) otherwise panic("grammargen: a key that is not there")
+			end 'known' else 'new'
+				to = subsets.count()
+				index.upsert(k, value: to)
+				subsets.push(c)
+				byByte.push(Ids.create(byteValues))
+			end 'new'
+			try (try byByte.get(d) otherwise panic("grammargen: no row")).set(b, value: to) otherwise panic("grammargen: a byte past its row")
+		end 'bytes'
+		d = d + 1
+	end 'states'
+	var a = Dfa.make(toks)
+	var accepted = Flags.create(a.tokens.count())
+	for (d, set) in subsets.enumerated() 'accept'
+		var accept = noAccept
+		var alive = noAccept
+		for s in set 'members'
+			let st = n.state(s)
+			if st.token != noAccept and (accept == noAccept or st.token < accept) then accept = st.token
+			let owner = try a.tokens.get(st.owner) otherwise panic("grammargen: no token {st.owner}")
+			let described = owner.hasDef and g.token(owner.def).desc != ""
+			if s != start and described and (alive == noAccept or st.owner < alive) then alive = st.owner
+		end 'members'
+		a.accept.push(accept)
+		var incomplete = ""
+		if accept != noAccept 'accepted'
+			try accepted.set(accept, value: true) otherwise panic("grammargen: no token {accept}")
+		end 'accepted' else if alive != noAccept and d > 1 'alive'
+			let owner = try a.tokens.get(alive) otherwise panic("grammargen: no token {alive}")
+			incomplete = "incomplete {noun(g.token(owner.def).desc)}"
+		end 'alive'
+		a.incomplete.push(incomplete)
+	end 'accept'
+	for (i, t) in a.tokens.enumerated() 'tokens'
+		if (try accepted.get(i) otherwise panic("grammargen: no token {i}")) then continue 'tokens'
+		if t.hasDef then throw Problem.neverMatched(g.token(t.def).line, token: g.token(t.def).name.clone())
+		throw Problem.neverMatched(0, token: t.name.clone())
+	end 'tokens'
+	// Bytes that every state treats alike share a class.
+	var classOf = IdsByName.create()
+	for b in 0 upto byteValues 'bytes'
+		var sig = ""
+		for row in byByte 'rows'
+			sig = "{sig}{try row.get(b) otherwise panic("grammargen: a byte past its row")},"
+		end 'rows'
+		if not classOf.contains(sig) then classOf.upsert(sig.clone(), value: classOf.count())
+		a.classes.push(try classOf.get(sig) otherwise panic("grammargen: a key that is not there"))
+	end 'bytes'
+	a.numClasses = classOf.count()
+	for row in byByte 'rows'
+		var next = Ids.create(a.numClasses)
+		for (b, target) in row.enumerated() 'bytes'
+			try next.set(try a.classes.get(b) otherwise panic("grammargen: a byte past its classes"), value: target) otherwise panic("grammargen: a class past its row")
+		end 'bytes'
+		a.next.push(next)
+	end 'rows'
+	return a
+end 'buildDfa'
+
+// noun is a token's description without its article: "a label" is "label".
+function noun(desc String) returns String
+	for article in "a |an |the ".split("|") 'articles'
+		if desc.startsWith(article) then return desc.sliceBytes(article.byteLength(), endPos: desc.byteLength()).clone()
+	end 'articles'
+	return desc.clone()
+end 'noun'
+
+// parsedKinds are the names of the token kinds the parser sees in the order of their numbers: its tokens, the end of the
+// input and the keywords. skippedKinds, the tokens the lexer skips, come after them, and noToken last.
+function parsedKinds(g Grammar, keywords StringArray) returns StringArray
+	var parsed = StringArray.create(0)
+	for t in g.tokens 'tokens'
+		if not t.skip then parsed.push("T{t.name}")
+	end 'tokens'
+	parsed.push(eofConst)
+	for k in keywords 'keywords'
+		parsed.push(keywordConst(k))
+	end 'keywords'
+	return parsed
+end 'parsedKinds'
+
+function skippedKinds(g Grammar) returns StringArray
+	var skipped = StringArray.create(0)
+	for t in g.tokens 'tokens'
+		if t.skip then skipped.push("T{t.name}")
+	end 'tokens'
+	return skipped
+end 'skippedKinds'
+
+// noTokenConst is what a DFA state that accepts no token accepts.
+let noTokenConst = "noToken"
+
+// describedTokens are the tokens the parser sees that have a description, which a syntax error names them by.
+function describedTokens(g Grammar) returns Ids
+	var out = Ids.create(0)
+	for (i, t) in g.tokens.enumerated() 'tokens'
+		if t.desc != "" and not t.skip then out.push(i as Count)
+	end 'tokens'
+	return out
+end 'describedTokens'
+
+// scannedTokens are the tokens the DFA only starts and the lexer reads the rest of.
+function scannedTokens(g Grammar) returns Ids
+	var out = Ids.create(0)
+	for (i, t) in g.tokens.enumerated() 'tokens'
+		if t.scan then out.push(i as Count)
+	end 'tokens'
+	return out
+end 'scannedTokens'

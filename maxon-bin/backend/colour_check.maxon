@@ -1,0 +1,243 @@
+// The checker of a colouring: it runs the coloured function beside the one colouring was given, on symbols rather than
+// numbers. Each value and each thing a fixed register is given is a token; a register holds a token, a copy moves one,
+// an exchange of three xors swaps two (xor is exact on any two tokens), and what an instruction or a call writes
+// without a value is a token of its own. Wherever the original reads a value, a fixed register or an edge's argument,
+// or a block's live values and parameters are entered, the coloured function must hold the same token in the register
+// it reads there. That one test says that no two values live at once share a register, that every fixed constraint
+// holds and that every edge's copies deliver its arguments. It is one walk of the function.
+
+type ColourCheck
+	var problems as NameList
+	var content as project.CountList
+	var hasContent as BoolList
+	var state as project.CountList
+	var phys as project.CountList
+	var next as Count
+	// reserved are the registers of the function's architecture that hold the stack and the frame, which no value is
+	// given and nothing fixes.
+	var reserved as RegMask
+
+	static function new(regs Count, reserved RegMask) returns ColourCheck
+		var check = ColourCheck{problems: NameList.create(0), content: project.CountList.create(0), hasContent: BoolList.create(0), state: project.CountList.create(0), phys: project.CountList.create(0), next: 0, reserved: reserved}
+		ir.resetCounts(check.content, n: regs)
+		ir.resetFlags(check.hasContent, n: regs)
+		ir.resetCounts(check.state, n: firstVirtual as Count)
+		ir.resetCounts(check.phys, n: firstVirtual as Count)
+		return check
+	end 'new'
+
+	function fresh(mutates self) returns Count
+		next = nextCount(next)
+		return next
+	end 'fresh'
+
+	function setContent(mutates self, v Count, token Count)
+		try content.set(v, value: token) otherwise panic("content: index out of range")
+		try hasContent.set(v, value: true) otherwise panic("hasContent: index out of range")
+	end 'setContent'
+
+	function contentOf(mutates self, v Count, site String) returns Count
+		if not (try hasContent.get(v) otherwise panic("hasContent: index out of range")) then problems.push("{site}: virtual register {vregAt(v)} is read before it is defined")
+		return try content.get(v) otherwise panic("content: index out of range")
+	end 'contentOf'
+
+	// valueOf is the token an operand of the original holds.
+	function valueOf(mutates self, r MReg, site String) returns Count
+		if isVirtual(r) then return self.contentOf(vregIndex(r), site: site)
+		return try phys.get(countOfMReg(r)) otherwise panic("phys: index out of range")
+	end 'valueOf'
+
+	function expect(mutates self, r Count, token Count, what String, site String)
+		if (try state.get(r) otherwise panic("state: index out of range")) != token then problems.push("{site}: register {r} does not hold {what}")
+	end 'expect'
+
+	// enterBlock starts block b with the registers holding new tokens, its live values in their registers and its
+	// parameters given new ones.
+	function enterBlock(mutates self, fn MirFunction, c Colourer, lv Liveness, b Count)
+		for r in 0 upto firstVirtual as Count 'registers'
+			let token = self.fresh()
+			try state.set(r, value: token) otherwise panic("state: index out of range")
+			try phys.set(r, value: token) otherwise panic("phys: index out of range")
+		end 'registers'
+		let site = "block {b}"
+		for i in lv.liveInStartAt(b) upto lv.liveInStartAt(nextCount(b)) 'live'
+			let v = lv.liveInAt(i)
+			let token = self.contentOf(v, site: site)
+			try state.set(c.regAt(v), value: token) otherwise panic("state: index out of range")
+		end 'live'
+		for p in 0 upto c.origBlockAt(b).paramCount 'params'
+			let v = vregIndex(fn.blockParamAt(addCounts(c.origBlockAt(b).params, b: p)))
+			if c.colouredAt(v) 'held'
+				let token = self.fresh()
+				self.setContent(v, token: token)
+				try state.set(c.regAt(v), value: token) otherwise panic("state: index out of range")
+			end 'held'
+		end 'params'
+	end 'enterBlock'
+
+	// simulate runs an instruction colouring inserted.
+	function simulate(mutates self, y MInstr, site String)
+		if y.kind == MKind.copy 'copy'
+			try state.set(countOfMReg(y.a), value: try state.get(countOfMReg(y.b)) otherwise panic("state: index out of range")) otherwise panic("state: index out of range")
+			return
+		end 'copy'
+		if y.kind == MKind.target and isExclusiveOr(y.form) 'exchange'
+			let a = countOfMReg(y.a)
+			try state.set(a, value: (try state.get(a) otherwise panic("state: index out of range")) xor (try state.get(countOfMReg(y.c)) otherwise panic("state: index out of range"))) otherwise panic("state: index out of range")
+			return
+		end 'exchange'
+		problems.push("{site}: colouring inserted an instruction that is neither a copy nor part of an exchange")
+	end 'simulate'
+
+	// elided applies an original copy that colouring left out.
+	function elided(mutates self, fn MirFunction, x MInstr, site String)
+		match x.kind 'kind'
+			copy then self.assignCopy(x, site: site)
+			parallelCopy then self.parallelCopy(fn, x: x, site: site)
+			target or
+			spill or
+			reload or
+			restore or
+			frameSetup or
+			frameTeardown then problems.push("{site}: an instruction that is not a copy was left out")
+		end 'kind'
+	end 'elided'
+
+	function assignCopy(mutates self, x MInstr, site String)
+		let token = self.valueOf(x.b, site: site)
+		self.assign(x.a, token: token)
+	end 'assignCopy'
+
+	function parallelCopy(mutates self, fn MirFunction, x MInstr, site String)
+		var tokens = project.CountList.create(0)
+		let start = refIndex(x)
+		for i in 0 upto copyCount(x) 'read'
+			tokens.push(self.valueOf(fn.copyAt(addCounts(start, b: i)).src, site: site))
+		end 'read'
+		for i in 0 upto copyCount(x) 'write'
+			self.assign(fn.copyAt(addCounts(start, b: i)).dst, token: try tokens.get(i) otherwise panic("tokens: index out of range"))
+		end 'write'
+	end 'parallelCopy'
+
+	// assign gives an operand of the original a token, as the original's definition of it does.
+	function assign(mutates self, r MReg, token Count)
+		if isVirtual(r) 'virtual'
+			self.setContent(vregIndex(r), token: token)
+		end 'virtual' else if isPhysical(r) 'physical'
+			try phys.set(countOfMReg(r), value: token) otherwise panic("phys: index out of range")
+		end 'physical'
+	end 'assign'
+
+	function operand(mutates self, xr MReg, yr MReg, site String)
+		if isVirtual(xr) 'virtual'
+			if not isPhysical(yr) 'unallocated'
+				problems.push("{site}: virtual register {xr} has no register")
+				return
+			end 'unallocated'
+			let token = self.contentOf(vregIndex(xr), site: site)
+			self.expect(countOfMReg(yr), token: token, what: "virtual register {xr}", site: site)
+			return
+		end 'virtual'
+		if yr != xr 'moved'
+			problems.push("{site}: a fixed operand {xr} became {yr}")
+			return
+		end 'moved'
+		if isPhysical(xr) and (regBit(physicalNumber(xr)) and reserved) == 0 'fixed'
+			let token = try phys.get(countOfMReg(xr)) otherwise panic("phys: index out of range")
+			self.expect(countOfMReg(yr), token: token, what: "the value fixed in it", site: site)
+		end 'fixed'
+	end 'operand'
+
+	// edge checks that an edge's target finds its live values and its parameters' arguments in their registers.
+	function edge(mutates self, fn MirFunction, c Colourer, lv Liveness, e Count, site String)
+		let target = c.origEdgeAt(e).target as Count
+		for i in lv.liveInStartAt(target) upto lv.liveInStartAt(nextCount(target)) 'live'
+			let v = lv.liveInAt(i)
+			let token = self.contentOf(v, site: site)
+			self.expect(c.regAt(v), token: token, what: "virtual register {vregAt(v)} live into block {target}", site: site)
+		end 'live'
+		for i in 0 upto c.origEdgeAt(e).argCount 'args'
+			let param = vregIndex(fn.blockParamAt(addCounts(c.origBlockAt(target).params, b: i)))
+			if c.colouredAt(param) 'held'
+				let arg = fn.edgeArgAt(addCounts(c.origEdgeAt(e).args, b: i))
+				let token = self.valueOf(arg, site: site)
+				self.expect(c.regAt(param), token: token, what: "the argument {arg} of parameter {vregAt(param)}", site: site)
+			end 'held'
+		end 'args'
+	end 'edge'
+
+	// instruction checks the instruction y that the original x became, and runs both.
+	function instruction(mutates self, fn MirFunction, c Colourer, lv Liveness, convs Conventions, x MInstr, y MInstr, commuted bool, site String)
+		if x.ref == MRef.edge then self.edge(fn, c: c, lv: lv, e: refIndex(x), site: site)
+		if x.kind == MKind.restore 'restore'
+			let token = self.contentOf(vregIndex(x.a), site: site)
+			try state.set(countOfMReg(y.a), value: token) otherwise panic("state: index out of range")
+			return
+		end 'restore'
+		var first = 0 as Count
+		if defines(x) then first = 1
+		var last = operandCount(x)
+		if isZeroIdiom(x) then last = first
+		for i in first upto last 'uses'
+			var at = i
+			if commuted then at = commutedSlot(i)
+			self.operand(operandAt(x, index: at), yr: operandAt(y, index: i), site: site)
+		end 'uses'
+		var fixed = implicitUses(x, fn: fn) and not reserved
+		while fixed != 0 'fixedUses'
+			let r = lowestRegister(fixed)
+			fixed = fixed and not maskOfCount(r)
+			let token = try phys.get(r) otherwise panic("phys: index out of range")
+			self.expect(r, token: token, what: "the value fixed in it", site: site)
+		end 'fixedUses'
+		var clobbered = implicitDefs(x, convs: convs) and not reserved
+		while clobbered != 0 'fixedDefs'
+			let r = lowestRegister(clobbered)
+			clobbered = clobbered and not maskOfCount(r)
+			let token = self.fresh()
+			try state.set(r, value: token) otherwise panic("state: index out of range")
+			try phys.set(r, value: token) otherwise panic("phys: index out of range")
+		end 'fixedDefs'
+		if not defines(x) then return
+		var token = 0 as Count
+		if x.kind == MKind.copy 'copy'
+			token = self.valueOf(x.b, site: site)
+		end 'copy' else 'made'
+			token = self.fresh()
+		end 'made'
+		if isVirtual(x.a) or (isPhysical(x.a) and (regBit(physicalNumber(x.a)) and reserved) == 0) 'held'
+			self.assign(x.a, token: token)
+			try state.set(countOfMReg(y.a), value: token) otherwise panic("state: index out of range")
+		end 'held'
+	end 'instruction'
+end 'ColourCheck'
+
+// commutedSlot is the operand of a two-address instruction whose uses colouring swapped that slot i of the result
+// reads: the reused one (1) and the other use (2) trade places, and the definition (0) stays.
+function commutedSlot(i Count) returns Count
+	if i == 1 then return 2
+	if i == 2 then return 1
+	return i
+end 'commutedSlot'
+
+// checkColouring holds fn, which colourFunction has just coloured with s and c, to the function it was given, and gives
+// what it finds wrong, nothing when the colouring is right.
+export function checkColouring(fn MirFunction, s Spiller, c Colourer) returns NameList
+	var check = ColourCheck.new(fn.vregCount(), reserved: reservedMask(fn.arch))
+	for o in 0 upto fn.order.count() 'blocks'
+		let b = fn.order.get(o) as Count
+		check.enterBlock(fn, c: c, lv: s.lv, b: b)
+		for k in c.origBlockAt(b).first upto c.origBlockAt(b).endAt 'instrs'
+			let site = "block {b}, instruction {k}"
+			for j in c.outStartAt(k) upto c.outEndAt(k) 'out'
+				if c.outSelfAt(k) == indexOfCount(j) 'self'
+					check.instruction(fn, c: c, lv: s.lv, convs: s.convs, x: c.origInstrAt(k), y: fn.instrAt(j), commuted: c.commutedAt(k), site: site)
+				end 'self' else 'inserted'
+					check.simulate(fn.instrAt(j), site: site)
+				end 'inserted'
+			end 'out'
+			if c.outSelfAt(k) == noDef then check.elided(fn, x: c.origInstrAt(k), site: site)
+		end 'instrs'
+	end 'blocks'
+	return check.problems
+end 'checkColouring'

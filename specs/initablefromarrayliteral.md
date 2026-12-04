@@ -25,7 +25,7 @@ This creates an Array containing the elements 1, 2, and 3.
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30]
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

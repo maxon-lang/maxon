@@ -1,0 +1,247 @@
+/// RFC 3986 compliant URL parsing, serialization, and reference resolution.
+/// @category Network
+public enum URLError implements Error
+	invalidScheme
+	invalidHost
+	invalidPort
+	invalidEncoding
+	emptyInput
+	relativeWithoutBase
+	fieldNotPresent
+	invalidPath
+end 'URLError'
+
+public type URL implements core.Equatable, core.Stringable
+	public let scheme as String
+	public let path as String
+	var storedUserinfo as String
+	var storedHost as String
+	var storedPort as NetworkPort
+	var storedQuery as String
+	var storedFragment as String
+	var hasHost as bool
+	var hasUserinfo as bool
+	var hasPort as bool
+	var hasQuery as bool
+	var hasFragment as bool
+
+	// --- Always-available accessors ---
+
+	// --- Throwing accessors for optional fields ---
+
+	/// The host without the brackets of an IP literal, the address a socket connects to. Throws
+	/// `fieldNotPresent` for a URL without an authority.
+	public function host() returns String throws URLError
+		if not hasHost then throw URLError.fieldNotPresent
+		return urlsyntax.urlBareHost(storedHost)
+	end 'host'
+
+	/// The host as the authority spells it, an IP literal keeping its brackets: the form a `Host` header
+	/// and a serialized URL carry. Throws `fieldNotPresent` for a URL without an authority.
+	public function authorityHost() returns String throws URLError
+		if not hasHost then throw URLError.fieldNotPresent
+		return storedHost.clone()
+	end 'authorityHost'
+
+	public function port() returns NetworkPort throws URLError
+		if not hasPort then throw URLError.fieldNotPresent
+		return storedPort
+	end 'port'
+
+	public function userinfo() returns String throws URLError
+		if not hasUserinfo then throw URLError.fieldNotPresent
+		return storedUserinfo.clone()
+	end 'userinfo'
+
+	public function query() returns String throws URLError
+		if not hasQuery then throw URLError.fieldNotPresent
+		return storedQuery.clone()
+	end 'query'
+
+	public function fragment() returns String throws URLError
+		if not hasFragment then throw URLError.fieldNotPresent
+		return storedFragment.clone()
+	end 'fragment'
+
+	// --- Parsing ---
+
+	public static function parse(input String) returns URL throws URLError
+		let parts = try urlsyntax.urlPartsOf(input) otherwise (failure) 'refusedParts'
+			throw urlErrorOf(failure)
+		end 'refusedParts'
+		return URL{scheme: parts.scheme.clone(), path: parts.path.clone(), storedUserinfo: parts.userinfo.clone(), storedHost: parts.host.clone(), storedPort: parts.port, storedQuery: parts.query.clone(), storedFragment: parts.fragment.clone(), hasHost: parts.hasHost, hasUserinfo: parts.hasUserinfo, hasPort: parts.hasPort, hasQuery: parts.hasQuery, hasFragment: parts.hasFragment}
+	end 'parse'
+
+	export static function forOriginForm(scheme String, authority String, target String) returns URL throws URLError
+		let host = try urlsyntax.urlHostAuthorityOf(authority) otherwise (failure) 'refusedHost'
+			throw urlErrorOf(failure)
+		end 'refusedHost'
+		let path = try urlsyntax.urlOriginFormOf(target) otherwise (failure) 'refusedPath'
+			throw urlErrorOf(failure)
+		end 'refusedPath'
+		return URL.ofRequestTarget(scheme, host: host.host, port: host.port, hasHost: true, hasPort: host.hasPort, path: path)
+	end 'forOriginForm'
+
+	export static function forHostlessOriginForm(scheme String, target String) returns URL throws URLError
+		let path = try urlsyntax.urlOriginFormOf(target) otherwise (failure) 'refusedPath'
+			throw urlErrorOf(failure)
+		end 'refusedPath'
+		return URL.ofRequestTarget(scheme, host: "", port: 0, hasHost: false, hasPort: false, path: path)
+	end 'forHostlessOriginForm'
+
+	export static function forAbsoluteForm(scheme String, target String) returns URL throws URLError
+		let prefix = "{scheme}{SchemeAuthorityMark}"
+		if not target.toLower().startsWith(prefix) then throw URLError.invalidScheme
+		let afterScheme = urlsyntax.urlByteRange(target, from: prefix.byteLength() as BytePos, until: target.byteLength() as BytePos)
+		let authorityEnd = urlsyntax.urlFirstOfBytes(afterScheme, from: 0, until: afterScheme.byteLength() as BytePos, bytes: urlsyntax.AuthorityEndBytes)
+		let authority = urlsyntax.urlByteRange(afterScheme, from: 0, until: authorityEnd)
+		let rest = urlsyntax.urlByteRange(afterScheme, from: authorityEnd, until: afterScheme.byteLength() as BytePos)
+		let originTarget = rest if rest.startsWith(urlsyntax.UrlOriginFormRoot) else "{urlsyntax.UrlOriginFormRoot}{rest}"
+		return try URL.forOriginForm(scheme, authority: authority, target: originTarget)
+	end 'forAbsoluteForm'
+
+	static function ofRequestTarget(scheme String, host String, port NetworkPort, hasHost bool, hasPort bool, path urlsyntax.URLOriginForm) returns URL
+		return URL{scheme: scheme.clone(), path: path.path.clone(), storedUserinfo: "", storedHost: host.clone(), storedPort: port, storedQuery: path.query.clone(), storedFragment: "", hasHost: hasHost, hasUserinfo: false, hasPort: hasPort, hasQuery: path.hasQuery, hasFragment: false}
+	end 'ofRequestTarget'
+
+	// --- Serialization ---
+
+	public function toString() returns String
+		var result = ""
+		if not scheme.isEmpty() then result = "{scheme}:"
+		if hasHost 'hasAuthority'
+			result = "{result}//"
+			if hasUserinfo then result = "{result}{storedUserinfo}@"
+			result = "{result}{storedHost}"
+			if hasPort then result = "{result}:{storedPort}"
+		end 'hasAuthority'
+		result = "{result}{path}"
+		if hasQuery then result = "{result}?{storedQuery}"
+		if hasFragment then result = "{result}#{storedFragment}"
+		return result
+	end 'toString'
+
+	// --- Reference Resolution ---
+
+	public static function resolve(base URL, reference String) returns URL throws URLError
+		// Base must have a scheme
+		if base.scheme.isEmpty() then throw URLError.relativeWithoutBase
+		// Empty reference returns base (with fragment cleared)
+		if reference.isEmpty() 'emptyRef'
+			return URL{scheme: base.scheme.clone(), path: base.path.clone(), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort, storedQuery: base.storedQuery.clone(), storedFragment: "", hasHost: base.hasHost, hasUserinfo: base.hasUserinfo, hasPort: base.hasPort, hasQuery: base.hasQuery, hasFragment: false}
+		end 'emptyRef'
+		let r = try URL.parse(reference)
+		// Target fields
+		var tScheme = ""
+		var tPath = ""
+		var tUserinfo = ""
+		var tHost = ""
+		var tPort = 0 as NetworkPort
+		var tQuery = ""
+		let tFragment = r.storedFragment
+		var tHasHost = false
+		var tHasUserinfo = false
+		var tHasPort = false
+		var tHasQuery = false
+		let tHasFragment = r.hasFragment
+		if not r.scheme.isEmpty() 'refHasScheme'
+			// Reference is a URI (not relative)
+			tScheme = r.scheme
+			tHost = r.storedHost
+			tHasHost = r.hasHost
+			tUserinfo = r.storedUserinfo
+			tHasUserinfo = r.hasUserinfo
+			tPort = r.storedPort
+			tHasPort = r.hasPort
+			tPath = urlsyntax.urlRemoveDotSegments(r.path)
+			tQuery = r.storedQuery
+			tHasQuery = r.hasQuery
+		end 'refHasScheme' else 'refRelative'
+			if r.hasHost 'refHasAuthority'
+				tHost = r.storedHost
+				tHasHost = r.hasHost
+				tUserinfo = r.storedUserinfo
+				tHasUserinfo = r.hasUserinfo
+				tPort = r.storedPort
+				tHasPort = r.hasPort
+				tPath = urlsyntax.urlRemoveDotSegments(r.path)
+				tQuery = r.storedQuery
+				tHasQuery = r.hasQuery
+			end 'refHasAuthority' else 'refNoAuthority'
+				if r.path.isEmpty() 'emptyPath'
+					tPath = base.path.clone()
+					if r.hasQuery 'refHasQuery'
+						tQuery = r.storedQuery
+						tHasQuery = true
+					end 'refHasQuery' else 'noRefQuery'
+						tQuery = base.storedQuery.clone()
+						tHasQuery = base.hasQuery
+					end 'noRefQuery'
+				end 'emptyPath' else 'hasRefPath'
+					if r.path.byteLength() > 0 'checkAbsolute'
+						if r.path.byteAtOrPanic(0) == urlsyntax.UrlSlashByte 'absolutePath'
+							tPath = urlsyntax.urlRemoveDotSegments(r.path)
+						end 'absolutePath' else 'relativePath'
+							let merged = urlsyntax.urlMergeBasePath(base.path, hasAuthority: base.hasHost, refPath: r.path)
+							tPath = urlsyntax.urlRemoveDotSegments(merged)
+						end 'relativePath'
+					end 'checkAbsolute'
+					tQuery = r.storedQuery
+					tHasQuery = r.hasQuery
+				end 'hasRefPath'
+				// Authority comes from base
+				tHost = base.storedHost.clone()
+				tHasHost = base.hasHost
+				tUserinfo = base.storedUserinfo.clone()
+				tHasUserinfo = base.hasUserinfo
+				tPort = base.storedPort
+				tHasPort = base.hasPort
+			end 'refNoAuthority'
+			// Scheme comes from base
+			tScheme = base.scheme.clone()
+		end 'refRelative'
+		return URL{scheme: tScheme, path: tPath, storedUserinfo: tUserinfo, storedHost: tHost, storedPort: tPort, storedQuery: tQuery, storedFragment: tFragment, hasHost: tHasHost, hasUserinfo: tHasUserinfo, hasPort: tHasPort, hasQuery: tHasQuery, hasFragment: tHasFragment}
+	end 'resolve'
+
+	// --- Equatable ---
+
+	public function equals(other URL) returns bool
+		if scheme != other.scheme then return false
+		if path != other.path then return false
+		if hasHost != other.hasHost then return false
+		if hasHost 'compareHost'
+			if storedHost != other.storedHost then return false
+		end 'compareHost'
+		if hasPort != other.hasPort then return false
+		if hasPort 'comparePort'
+			if storedPort != other.storedPort then return false
+		end 'comparePort'
+		if hasUserinfo != other.hasUserinfo then return false
+		if hasUserinfo 'compareUI'
+			if storedUserinfo != other.storedUserinfo then return false
+		end 'compareUI'
+		if hasQuery != other.hasQuery then return false
+		if hasQuery 'compareQ'
+			if storedQuery != other.storedQuery then return false
+		end 'compareQ'
+		if hasFragment != other.hasFragment then return false
+		if hasFragment 'compareFrag'
+			if storedFragment != other.storedFragment then return false
+		end 'compareFrag'
+		return true
+	end 'equals'
+end 'URL'
+
+let SchemeAuthorityMark = "://"
+
+// urlErrorOf is the URLError of the name of what the syntax of a URL refuses.
+function urlErrorOf(failure urlsyntax.UrlSyntaxError) returns URLError
+	return match failure 'failure'
+		invalidScheme gives URLError.invalidScheme
+		invalidHost gives URLError.invalidHost
+		invalidPort gives URLError.invalidPort
+		invalidEncoding gives URLError.invalidEncoding
+		emptyInput gives URLError.emptyInput
+		invalidPath gives URLError.invalidPath
+	end 'failure'
+end 'urlErrorOf'

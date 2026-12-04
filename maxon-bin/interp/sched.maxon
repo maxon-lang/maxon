@@ -1,0 +1,497 @@
+// The scheduler runs the threads of a program the way Verona's behaviour-oriented concurrency describes it, and decides by a
+// seeded random choice which of them takes the next step. main is the first thread. A `when` makes a behaviour: it is queued
+// on its service, in the order the behaviours were scheduled, and it runs once it is first in all of those queues.
+// Behaviours on disjoint services can run at once and in any order, and several that run at once are interleaved a few
+// instructions at a time. Only one thread executes at any moment, so the run is deterministic for a seed; what is simulated
+// is the interleaving, which is where a data race would show.
+//
+// A thread is a stack of frames that runs only while the scheduler has handed it the turn. It gives the turn back after a
+// random number of instructions (its burst), when it waits (strands.maxon), and when it finishes. A coroutine is a thread
+// too, which takes the turn only while it holds its strand.
+
+// shortBurst, mediumBurst and longBurst are the longest stretches of instructions a thread runs without giving the turn
+// back. Each stretch is a random length up to one of them, so a run has a few very fine interleavings and a few coarse ones.
+let shortBurst = 2 as Count
+
+let mediumBurst = 8 as Count
+
+let longBurst = 64 as Count
+
+function burstLimit(i Count) returns Count
+	return match i 'which'
+		0 gives shortBurst
+		1 gives mediumBurst
+		2 gives longBurst
+		default gives panic("interp: {i} is no burst limit")
+	end 'which'
+end 'burstLimit'
+
+let burstLimitCount = 3 as Count
+
+// describeThread names a thread for a report.
+function describeThread(vm Vm, t Count) returns String
+	let name = vm.prog.symbolAt(vm.threadAt(t).name).clone()
+	let b = vm.threadAt(t).behaviour
+	if vm.threadAt(t).job != 0 then return "{name} (a worker of a parallel loop)"
+	if vm.threadAt(t).promise != 0 then return "{name} (coroutine)"
+	if b == 0 then return name
+	return "{name} (behaviour #{vm.behaviours.seqAt(b)})"
+end 'describeThread'
+
+// runnable is whether a behaviour is first in the queue of its service.
+function runnable(vm Vm, b Count) returns bool
+	return vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).queueAt(0) == b
+end 'runnable'
+
+// A value belongs to the thread, the service or the frozen value that owns it, found by following its owners up to a frame's
+// slot, the state of a service, or the contents of a frozen value. A value that nothing owns yet, such as the result of a call,
+// belongs to whoever holds it.
+let domainNone = 0 as Count
+
+let domainThread = 1 as Count
+
+let domainService = 2 as Count
+
+let domainFrozen = 3 as Count
+
+type Domain
+	var kind as Count
+	var thread as Count
+	var svc as Count
+	// settled is whether the place alone decided the domain, so that what holds it need not be asked.
+	var settled as bool
+
+	static function make(kind Count, thread Count, svc Count, settled bool) returns Domain
+		return Domain{kind: kind, thread: thread, svc: svc, settled: settled}
+	end 'make'
+end 'Domain'
+
+// domainOfCell is where a place belongs, when that is settled by the place alone: a slot of a frame, or a place in a frozen
+// value or a service. A place in any other object belongs wherever that object does, which is for the caller to ask.
+function domainOfCell(vm Vm, c Count) returns Domain
+	if vm.h.cellFrameAt(c) != 0 'slot'
+		let frame = slotFrame(vm, c: c)
+		// A slot of a frame that has returned belongs to no thread: nothing owns through it, since the frame dropped what its
+		// slots owned to return, and an address of it is stale (slotHolds).
+		if frame == 0 then return Domain.make(domainNone, thread: 0, svc: 0, settled: true)
+		return Domain.make(domainThread, thread: vm.fr.threadAt(frame), svc: 0, settled: true)
+	end 'slot'
+	let holder = vm.h.cellHolderAt(c)
+	if holder == 0 then return Domain.make(domainNone, thread: 0, svc: 0, settled: true)
+	if vm.h.oKindAt(holder) == kindFrozen then return Domain.make(domainFrozen, thread: 0, svc: 0, settled: true)
+	if vm.h.oKindAt(holder) == kindService then return Domain.make(domainService, thread: 0, svc: holder, settled: true)
+	return Domain.make(domainNone, thread: 0, svc: 0, settled: false)
+end 'domainOfCell'
+
+// domainOfObject is where an object belongs. A frozen value or a service, which any thread may hold a reference to, belongs to no
+// one: it is what is inside that belongs to it.
+function domainOfObject(vm Vm, o Count) returns Domain
+	if vm.h.oImmortalAt(o) or vm.h.isShared(o) then return Domain.make(domainNone, thread: 0, svc: 0, settled: true)
+	var at = o
+	while true 'owners'
+		let c = vm.h.oOwnerAt(at)
+		if c == 0 then return Domain.make(domainNone, thread: 0, svc: 0, settled: true)
+		let d = domainOfCell(vm, c: c)
+		if d.settled then return d
+		at = vm.h.cellHolderAt(c)
+	end 'owners'
+	panic("interp: the owners of an object do not end")
+end 'domainOfObject'
+
+function domainOfPlace(vm Vm, c Count) returns Domain
+	let d = domainOfCell(vm, c: c)
+	if d.settled then return d
+	return domainOfObject(vm, o: vm.h.cellHolderAt(c))
+end 'domainOfPlace'
+
+// requireReachable is the rule against a data race: a thread touches only what it owns, the state of a service while its own
+// behaviour holds the service, and what is frozen.
+function requireReachable(mutates vm Vm, o Count, what String) throws Halt
+	let d = domainOfObject(vm, o: o)
+	try requireDomain(vm, d: d, what: objectText(vm, o: o), use: what)
+end 'requireReachable'
+
+function requireReachableCell(mutates vm Vm, c Count, what String) throws Halt
+	let d = domainOfPlace(vm, c: c)
+	try requireDomain(vm, d: d, what: cellText(vm, c: c), use: what)
+end 'requireReachableCell'
+
+function requireDomain(mutates vm Vm, d Domain, what String, use String) throws Halt
+	if d.kind == domainThread 'thread'
+		if not sameStrand(vm, a: d.thread, b: vm.cur) 'foreign'
+			let message = "{use} uses {what}, which belongs to the thread {describeThread(vm, t: d.thread)}, and this is the thread {describeThread(vm, t: vm.cur)}: a data race"
+			throw violation(vm, kind: race, message: message)
+		end 'foreign'
+	end 'thread'
+	if d.kind == domainService 'service'
+		let running = vm.h.sharedAt(vm.h.oDataAt(d.svc)).running
+		if running == 0 or running != behaviourOf(vm, t: vm.cur) 'unheld'
+			let message = "{use} uses {what}, the state of {objectText(vm, o: d.svc)}, but the thread {describeThread(vm, t: vm.cur)} runs no message of that service: a data race"
+			throw violation(vm, kind: race, message: message)
+		end 'unheld'
+	end 'service'
+end 'requireDomain'
+
+// requireMutable refuses a change to what is frozen.
+function requireMutable(mutates vm Vm, c Count, o Count) throws Halt
+	var d = domainOfObject(vm, o: o)
+	if c != 0 then d = domainOfPlace(vm, c: c)
+	if d.kind == domainFrozen 'frozen'
+		let message = "{regionText(vm, c: c, o: o)} is part of a frozen value, which nothing may change"
+		throw violation(vm, kind: immutability, message: message)
+	end 'frozen'
+end 'requireMutable'
+
+// schedule is a message's `when`: the behaviour joins the queue of its service and holds a count on it until it has run.
+function schedule(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let svc = try behaviourService(vm, f: f, x: x)
+	let b = try addBehaviour(vm, f: f, x: x)
+	noteMessage(vm, b: b, svc: svc)
+	vm.behaviours.services.push(svc)
+	queueBehaviour(vm, b: b, posted: false)
+end 'schedule'
+
+// behaviourService is the service a `when` names, which is live.
+function behaviourService(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
+	vm.tracking = true
+	vm.concurrent = true
+	let o = try live(vm, o: vm.ref(ir.whenServiceRecord(f, x: x)), what: "a behaviour's service")
+	if vm.h.oKindAt(o) != kindService then panic("interp: a behaviour names {objectText(vm, o: o)}, which is not a service")
+	return o
+end 'behaviourService'
+
+// addBehaviour makes the row of the behaviour a `when` makes, with what it captured, whose service its caller then adds.
+function addBehaviour(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
+	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.whenBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
+	let capturesStart = ir.whenCapturesStart(x)
+	let capturesCount = ir.whenCapturesCount(x)
+	var capturesN = ir.WordList.create(0)
+	var capturesR = ir.WordList.create(0)
+	for i in 0 upto capturesCount 'captures'
+		let r = f.argAt(try capturesStart + i otherwise panic("interp: a capture past the pool"))
+		if isManaged(f, r: r) 'managed'
+			let o = try live(vm, o: vm.ref(r), what: "a captured value")
+			if not vm.h.oImmortalAt(o) and not vm.h.isShared(o) and vm.h.oOwnerAt(o) != 0 'owned'
+				let message = "the behaviour captures {objectText(vm, o: o)}, which {cellText(vm, c: vm.h.oOwnerAt(o))} still owns: the enclosing thread and the behaviour would both reach it"
+				throw violation(vm, kind: race, message: message)
+			end 'owned'
+		end 'managed'
+		let at = vm.regAt(r)
+		capturesN.push(vm.regNAt(at))
+		capturesR.push(vm.regRAt(at))
+	end 'captures'
+	let b = vm.behaviours.body.count()
+	vm.behaviours.body.push(body)
+	vm.behaviours.capturesN.push(capturesN)
+	vm.behaviours.capturesR.push(capturesR)
+	vm.behaviours.seq.push(vm.scheduled)
+	vm.behaviours.started.push(false)
+	vm.behaviours.mute.push(muteNone)
+	vm.behaviours.mutedOn.push(0)
+	vm.behaviours.pair.push(0)
+	vm.behaviours.pairSeq.push(0)
+	vm.behaviours.handled.push(0)
+	vm.scheduled = try vm.scheduled + 1 otherwise panic("interp: more behaviours than memory")
+	return b
+end 'addBehaviour'
+
+// queueBehaviour queues behaviour b on its service, in the order behaviours were queued, and among those that have not
+// started. A `when` takes a count on the service now; a posted record took its own when it was made, and is counted among the
+// posted messages its service holds queued (posted), which a sender's mark counts.
+function queueBehaviour(mutates vm Vm, b Count, posted bool)
+	queueOn(vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))), b: b, posted: posted)
+	vm.pending.push(b)
+end 'queueBehaviour'
+
+function queueOn(mutates d SharedData, b Count, posted bool)
+	if posted 'posted'
+		d.posted = try d.posted + 1 otherwise panic("interp: a count past a word")
+	end 'posted' else 'held'
+		d.count = try d.count + 1 otherwise panic("interp: a count past a word")
+	end 'held'
+	d.queue.push(b)
+end 'queueOn'
+
+// beginBehaviour starts the thread of a behaviour that holds its service. The body takes access to the service's state, and
+// then what was captured. The thread's frame is made when it first has the turn.
+function beginBehaviour(mutates vm Vm, b Count) returns Count
+	try vm.behaviours.started.set(b, value: true) otherwise panic("Behaviours.started: an index past the end")
+	for i in 0 upto vm.pending.count() 'pending'
+		if vm.pendingAt(i) == b 'found'
+			try vm.pending.remove(i) otherwise ignore
+			break 'pending'
+		end 'found'
+	end 'pending'
+	let t = vm.threads.count()
+	vm.threads.push(Thread.new(vm.behaviours.bodyAt(b), behaviour: b))
+	vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).running = b
+	return t
+end 'beginBehaviour'
+
+// finishBehaviour releases the service of a behaviour that has run, unless backpressure mutes it (keepMuted).
+function finishBehaviour(mutates vm Vm, b Count) throws Halt
+	let svc = vm.threadAt(vm.cur).svc
+	if mutes(vm, b: b, svc: svc) 'muted'
+		let kept = try keepMuted(vm, b: b, svc: svc)
+		if kept then return
+	end 'muted'
+	if svc != 0 and isMessageOf(vm, b: b, svc: svc) then drainsBehind(vm.h.sharedAt(vm.h.oDataAt(svc)), turn: vm.turnLimit)
+	try releaseBehaviour(vm, b: b, svc: svc)
+end 'finishBehaviour'
+
+// releaseBehaviour gives back the service of a behaviour: the next behaviour in its queue may now start, and the count the
+// behaviour held on it is given back, which frees a service that nothing else refers to. svc is the service whose message
+// the behaviour is, or 0, whose turn the release counts (countTurn).
+function releaseBehaviour(mutates vm Vm, b Count, svc Count) throws Halt
+	let c = vm.behaviours.serviceAt(b)
+	let at = vm.h.oDataAt(c)
+	if vm.h.sharedAt(at).queueAt(0) != b then panic("interp: a behaviour finished that was not first in the queue of its service")
+	try vm.h.sharedAt(at).queue.remove(0) otherwise ignore
+	vm.h.sharedAt(at).running = 0
+	if c == svc 'message'
+		try countTurn(vm, svc: c)
+		try endedIfClosed(vm, svc: c)
+	end 'message'
+	try unref(vm, o: c)
+end 'releaseBehaviour'
+
+// FunctionJob is work to do on a function that is found by where it is in the program: the function is a borrow of the lists
+// the program is in, so what is done with it is the job's, and the job is handed to withFunction.
+interface FunctionJob
+	function run(mutates self, p ast.Project, f ir.IrFunction)
+end 'FunctionJob'
+
+// withFunction does a job on the function that a path names: its module, its place among the module's functions, and then the
+// behaviour bodies down to it.
+function withFunction(mutates job J, p ast.Project, modules backend.FunctionLists, paths CountLists, fi Count) uses J where J implements FunctionJob
+	let module = try paths.get(fi).get(0) otherwise panic("paths: index out of range")
+	let at = try paths.get(fi).get(1) otherwise panic("paths: index out of range")
+	withNested(job, p: p, f: try modules.get(module).get(at) otherwise panic("modules: index out of range"), path: try paths.get(fi) otherwise panic("paths: index out of range"), depth: 2)
+end 'withFunction'
+
+function withNested(mutates job J, p ast.Project, f ir.IrFunction, path project.CountList, depth Count) uses J where J implements FunctionJob
+	if depth >= path.count() 'found'
+		job.run(p, f: f)
+		return
+	end 'found'
+	withNested(job, p: p, f: f.bodyAt(path.get(depth)), path: path, depth: depth + 1)
+end 'withNested'
+
+// Interp is a run: the Vm, with the machine that runs its operations.
+type Interp implements FunctionJob
+	var m as Machine
+
+	static function new(consumes vm Vm) returns Interp
+		return Interp{m: Machine.new(vm)}
+	end 'new'
+
+	function run(mutates self, p ast.Project, f ir.IrFunction)
+		runFrame(m, f: f)
+	end 'run'
+end 'Interp'
+
+// int32Of is the word that the low 32 bits of a word spell as a signed number, which is what main's exit code is.
+function int32Of(n ir.Word) returns ir.Word
+	let low = ir.bitsOfWord(n) and mask32
+	if low >= 2147483648 'negative'
+		return (try low - 4294967296 otherwise panic("interp: a low half past 32 bits")) as ir.Word
+	end 'negative'
+	return low as ir.Word
+end 'int32Of'
+
+// saveThread keeps the interpreter's registers that belong to the thread that has the turn in the thread, for whoever resumes it.
+function saveThread(mutates vm Vm)
+	let t = vm.cur
+	if vm.top != 0 'frame'
+		try vm.fr.block.set(vm.top, value: vm.curBlock) otherwise panic("Frames.block: an index past the end")
+		try vm.fr.pc.set(vm.top, value: vm.curPc) otherwise panic("Frames.pc: an index past the end")
+		try vm.fr.idx.set(vm.top, value: vm.curIdx) otherwise panic("Frames.idx: an index past the end")
+		try vm.fr.post.set(vm.top, value: vm.post) otherwise panic("Frames.post: an index past the end")
+	end 'frame'
+	(try vm.threads.get(t) otherwise panic("Vm.threads: an index past the end")).regN = exchange(vm.regN, value: ir.WordList.create(0))
+	(try vm.threads.get(t) otherwise panic("Vm.threads: an index past the end")).regR = exchange(vm.regR, value: ir.WordList.create(0))
+	(try vm.threads.get(t) otherwise panic("Vm.threads: an index past the end")).frames = exchange(vm.frames, value: project.CountList.create(0))
+	(try vm.threads.get(t) otherwise panic("Vm.threads: an index past the end")).windows = exchange(vm.windows, value: Windows.create(0))
+	(try vm.threads.get(t) otherwise panic("Vm.threads: an index past the end")).dropWaits = exchange(vm.dropWaits, value: project.CountList.create(0))
+	vm.threadAt(t).stackTop = vm.stackTop
+	vm.threadAt(t).ticked = vm.ticked
+end 'saveThread'
+
+// restoreThread makes a thread's registers the interpreter's.
+function restoreThread(mutates vm Vm, t Count)
+	vm.regN = exchange(vm.threadAt(t).regN, value: ir.WordList.create(0))
+	vm.regR = exchange(vm.threadAt(t).regR, value: ir.WordList.create(0))
+	vm.frames = exchange(vm.threadAt(t).frames, value: project.CountList.create(0))
+	vm.windows = exchange(vm.threadAt(t).windows, value: Windows.create(0))
+	vm.dropWaits = exchange(vm.threadAt(t).dropWaits, value: project.CountList.create(0))
+	vm.stackTop = vm.threadAt(t).stackTop
+	vm.ticked = vm.threadAt(t).ticked
+	vm.top = 0
+	if vm.frames.count() > 0 'frames'
+		vm.top = vm.frames.get(vm.frames.count() - 1)
+		loadTop(vm)
+	end 'frames'
+end 'restoreThread'
+
+// beginFrame makes the first frame of a thread: main, or the body of a behaviour, which takes access to each service's state and
+// then what was captured.
+function beginFrame(mutates vm Vm, t Count) throws Halt
+	vm.threadAt(t).begun = true
+	if vm.threadAt(t).job != 0 'worker'
+		try beginWorker(vm, t: t)
+		return
+	end 'worker'
+	let row = vm.threadAt(t).promise
+	if row != 0 'coroutine'
+		try beginCoroutine(vm, t: t, row: row)
+		return
+	end 'coroutine'
+	clearArguments(vm)
+	let b = vm.threadAt(t).behaviour
+	if b != 0 'behaviour'
+		let svc = vm.behaviours.serviceAt(b)
+		let cell = vm.h.field(svc, i: 0)
+		vm.argN.push(try vm.h.oVersionAt(svc) as ir.Word otherwise panic("interp: a version past a word"))
+		vm.argR.push(try 0 - (cell as ir.Word) otherwise panic("interp: a handle past a word"))
+		for i in 0 upto vm.behaviours.capturesNAt(b).count() 'captures'
+			vm.argN.push(try vm.behaviours.capturesNAt(b).get(i) otherwise panic("capturesNAt: index out of range"))
+			vm.argR.push(try vm.behaviours.capturesRAt(b).get(i) otherwise panic("capturesRAt: index out of range"))
+		end 'captures'
+	end 'behaviour'
+	let body = vm.threadAt(t).name
+	try enterFrame(vm, fn: body, dst: -1, err: -1)
+end 'beginFrame'
+
+// endThread ends the thread that has the turn when its last frame has returned, and gives whether it has more to run: a behaviour
+// that has run gives back its services, which may free a service whose destructor then runs in the thread, and a coroutine keeps what
+// its function gave for its promise, which it finishes once the drops it made are done, which it may wait for.
+function endThread(mutates vm Vm) returns bool
+	let t = vm.cur
+	if vm.threadAt(t).job != 0 and not vm.threadAt(t).finished 'worker'
+		let goesOn = try workerGoesOn(vm, t: t) otherwise return false
+		if goesOn then return true
+	end 'worker'
+	if not vm.threadAt(t).finished 'last'
+		vm.threadAt(t).finished = true
+		let row = vm.threadAt(t).promise
+		let b = vm.threadAt(t).behaviour
+		if row != 0 'coroutine'
+			keepOutcome(vm, t: t, row: row)
+		end 'coroutine' else if b == 0 'main'
+			vm.mainExit = int32Of(vm.threadAt(t).retN)
+		end 'main' else 'behaviour'
+			try finishBehaviour(vm, b: b) otherwise return false
+		end 'behaviour'
+	end 'last'
+	if vm.endingFn.count() > 0 'endings'
+		try runEndings(vm) otherwise return false
+		return true
+	end 'endings'
+	if vm.dropWaits.count() > 0 'dropped'
+		let settled = try settleDrops(vm) otherwise return false
+		return settled
+	end 'dropped'
+	finishThread(vm, t: t)
+	return false
+end 'endThread'
+
+// runThread runs the thread that has the turn until it gives the turn back, finishes, or the run ends.
+function runThread(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists)
+	while job.m.vm.fatal == fatalNone and not job.m.vm.yielded 'frames'
+		if job.m.vm.frames.count() == 0 'empty'
+			if not endThread(job.m.vm) then return
+			continue 'frames'
+		end 'empty'
+		let fi = job.m.vm.curFn
+		withFunction(job, p: p, modules: modules, paths: paths, fi: fi)
+	end 'frames'
+end 'runThread'
+
+// resume gives the turn to a thread, or starts a behaviour that has become runnable and gives it the turn, and returns when it
+// gives the turn back.
+function resumeThread(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists, t Count)
+	job.m.vm.cur = t
+	restoreThread(job.m.vm, t: t)
+	let which = job.m.vm.rng.intN(burstLimitCount)
+	let longest = burstLimit(which)
+	job.m.vm.burst = try 1 + job.m.vm.rng.intN(longest) otherwise panic("interp: a burst past memory")
+	job.m.vm.yielded = false
+	if not job.m.vm.threadAt(t).begun then try beginFrame(job.m.vm, t: t) otherwise return
+	runThread(job, p: p, modules: modules, paths: paths)
+	saveThread(job.m.vm)
+end 'resumeThread'
+
+// runScheduler executes the program: main first, with the behaviours and threads it starts, until main has returned. Then, as
+// the native count of allocations does, nothing starts and nothing that waits is woken, and the threads that run go on until
+// they finish or wait, so that a service's end that main waited for finishes. A signal that ends the program (a trap, a
+// violation, a timeout) ends it at once and is left in the Vm.
+function runScheduler(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists)
+	job.m.vm.threads.push(Thread.new(job.m.vm.prog.mainFn, behaviour: 0))
+	while job.m.vm.fatal == fatalNone 'turns'
+		let ended = mainEnded(job.m.vm)
+		if timersSet(job.m.vm) and not ended then wakeDue(job.m.vm)
+		// The threads that can take the next step: every one that has not finished and waits for nothing and holds its strand,
+		// and every behaviour that has not started and holds the front of the queue of its service; after main, only the
+		// threads that have begun and the posted messages to services that have ended.
+		var threadIds = project.CountList.create(0)
+		for t in 1 upto job.m.vm.threads.count() 'threads'
+			if job.m.vm.threadAt(t).done or job.m.vm.threadAt(t).parked or not holdsTurn(job.m.vm, t: t) then continue 'threads'
+			if not ended or job.m.vm.threadAt(t).begun then threadIds.push(t)
+		end 'threads'
+		var startable = project.CountList.create(0)
+		for b in job.m.vm.pending 'pending'
+			if (not ended or endedServiceMessage(job.m.vm, b: b)) and runnable(job.m.vm, b: b) then startable.push(b)
+		end 'pending'
+		let total = threadIds.count() + startable.count()
+		if total == 0 'none'
+			if ended then break 'turns'
+			if timersSet(job.m.vm) 'sleeping'
+				advanceClock(job.m.vm)
+				continue 'turns'
+			end 'sleeping'
+			if job.m.vm.quiescer != 0 'quiet'
+				answerQuiescer(job.m.vm)
+				continue 'turns'
+			end 'quiet'
+			if waitsOn(job.m.vm) 'stuck'
+				checkStalled(job.m.vm)
+				endDeadlocked(job.m.vm)
+			end 'stuck'
+			break 'turns'
+		end 'none'
+		let choice = job.m.vm.rng.intN(total)
+		var t = 0 as Count
+		if choice < threadIds.count() 'thread'
+			t = threadIds.get(choice)
+		end 'thread' else 'behaviour'
+			t = beginBehaviour(job.m.vm, b: try startable.get(choice - threadIds.count()) otherwise panic("startable: index out of range"))
+		end 'behaviour'
+		resumeThread(job, p: p, modules: modules, paths: paths, t: t)
+	end 'turns'
+end 'runScheduler'
+
+// mainThread is main's thread, the first after the placeholder at 0.
+let mainThread = 1 as Count
+
+// mainEnded is whether main has returned and its thread finished, after which the process ends.
+function mainEnded(vm Vm) returns bool
+	return vm.threads.count() > mainThread and vm.threads.get(mainThread).done
+end 'mainEnded'
+
+// endedServiceMessage is whether behaviour b is a posted message to a service that has ended, which its start only drops, as
+// the runtime's of that name: no work main left, so it starts after main too.
+function endedServiceMessage(vm Vm, b Count) returns bool
+	if not vm.posted.isPosted(b) then return false
+	let at = try vm.h.oData.get(vm.posted.svc(b)) otherwise panic("interp: a service past the heap")
+	return armsEnded(vm.h.sharedAt(at))
+end 'endedServiceMessage'
+
+// waitsOn is whether something of the program has not run to its end: a thread that has not finished, a behaviour queued,
+// or one that backpressure keeps muted.
+function waitsOn(vm Vm) returns bool
+	if vm.pending.count() > 0 or mutedBehaviours(vm).count() > 0 then return true
+	for t in 1 upto vm.threads.count() 'threads'
+		if not vm.threads.get(t).done then return true
+	end 'threads'
+	return false
+end 'waitsOn'

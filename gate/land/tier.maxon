@@ -1,0 +1,224 @@
+// How much of the gate a landing repeats on the tip it rebased onto a main that moved since the tip was gated, and how it resolves
+// a file that the rebase could not merge. The files the two sides touch say how likely it is that they break each other: commits
+// that share no file and share no part of the compiler meet in the library alone, and the rest meets in the compiler.
+
+// Tier is how much of the gate a rebase calls for, in the order of how much.
+export enum Tier
+	// none is a main that has not moved, or gained only rows of the self compile times: the tip is what was gated.
+	none
+	// library: the sides share no file and do not both touch the compiler. The library's regeneration.
+	library
+	// compiler: both sides touch maxon-bin/ or runtime/ and share no file. Also the corpus.
+	compiler
+	// regenerated: the sides share only files that a generator or the regeneration of specs/ writes. Tier ii with those files
+	// written again from the merged inputs, and the spec step on them.
+	regenerated
+	// full: a common hand-written file, or either side touches the library, its converter or the gate. The full focused gate.
+	full
+
+	export function name() returns String
+		return match self 'tier'
+			none gives "none"
+			library gives "i"
+			compiler gives "ii"
+			regenerated gives "ii+regenerated"
+			full gives "iii"
+		end 'tier'
+	end 'name'
+
+	export function rank() returns Count
+		return match self 'tier'
+			none gives 0
+			library gives 1
+			compiler gives 2
+			regenerated gives 3
+			full gives 4
+		end 'tier'
+	end 'rank'
+
+	// stepNames are the steps of the gate that a tier below the full gate runs, in the order of the gate. The compiler is built
+	// first, since the library's regeneration and the corpus run on it. The regeneration of specs/ is among a tier's steps only when what changed calls for it,
+	// and comes before the spec step that holds the listed tests to pass.
+	export function stepNames() returns StringArray
+		var names = StringArray.create(0)
+		match self 'tier'
+			none then return names
+			library then names.append([check.compilerFromSeedStep, check.libraryRegeneratesStep])
+			compiler then names.append([check.compilerFromSeedStep, check.libraryRegeneratesStep, "envrun", "corpus"])
+			regenerated then names.append([check.compilerFromSeedStep, check.libraryRegeneratesStep, "envrun", "corpus", check.specsRegenerates, check.specsStep, check.specsUnsharedStep])
+			full then panic("land: the full tier is the whole focused gate, not a list of steps")
+		end 'tier'
+		return names
+	end 'stepNames'
+end 'Tier'
+
+// higher is the higher of two tiers.
+export function higher(a Tier, b Tier) returns Tier
+	if b.rank() > a.rank() then return b
+	return a
+end 'higher'
+
+// Resolution is how a landing resolves a file that a rebase could not merge, when a tool can.
+export enum Resolution
+	// byHand is every file that no tool merges: the landing stops and names it.
+	byHand
+	// rowsSorted is the list of passes: the union of the two sides' rows, a row both hold having the union of their scopes.
+	rowsSorted
+	// rowsInFileOrder is a table of rows that people append to: the union of the two sides' rows, each side's rows where they were.
+	rowsInFileOrder
+	// selfTimes is the table of the self compile times: the union of the two sides' rows in the order of the dates of the commits
+	// they measure, one row for each commit and machine.
+	selfTimes
+	// regenerate is a file that a generator writes: main's copy stays and the landing writes it again from the merged inputs.
+	regenerate
+
+	// text says how a conflict in the file was resolved.
+	export function text() returns String
+		return match self 'resolution'
+			byHand gives "by hand"
+			rowsSorted gives "the rows of both sides, sorted, with the scopes of a row both hold united"
+			rowsInFileOrder gives "the rows of both sides, each where it was"
+			selfTimes gives "the rows of both sides, in the order of the dates of their commits, one for each commit and machine"
+			regenerate gives "written again from the merged inputs"
+		end 'resolution'
+	end 'text'
+end 'Resolution'
+
+export let specsDir = "specs"
+
+let specsPassedPath = "specs/passed.txt"
+
+export let skipTable = "maxon-bin/driver/skips.tsv"
+
+let readme = "README.md"
+
+// specsOutput is whether a path, with slashes, is a file that the regeneration of specs/ writes: the converted spec files and the
+// list of passes.
+function specsOutput(path String) returns bool
+	if not path.startsWith("{specsDir}/") then return false
+	let name = path.sliceBytes(specsDir.byteLength() + 1, endPos: path.byteLength())
+	if name.contains("/") then return false
+	return name.endsWith(".md") and name.toLower() != readme.toLower()
+end 'specsOutput'
+
+// resolutionOf says how a conflict in the file is resolved. The files that a generator writes and those that the regeneration of
+// specs/ writes are written again; the list of passes, the skip table and the table of the self compile times are the union of the
+// rows of the two sides.
+export function resolutionOf(path String) returns Resolution
+	if path == specsPassedPath then return Resolution.rowsSorted
+	if path == skipTable then return Resolution.rowsInFileOrder
+	if path == selftime.tablePath then return Resolution.selfTimes
+	if check.isGenerated(path) or specsOutput(path) then return Resolution.regenerate
+	return Resolution.byHand
+end 'resolutionOf'
+
+// regeneratedFile is whether a file is one that a landing merges by tool or writes again, which is what stops it from being a common
+// file.
+export function regeneratedFile(path String) returns bool
+	return resolutionOf(path) != Resolution.byHand
+end 'regeneratedFile'
+
+// mergedRows is the union of the three sides of a file of rows by its resolution.
+function mergedRows(resolution Resolution, path String, base String, ours String, theirs String) returns String throws sys.Failure
+	return match resolution 'resolution'
+		rowsSorted gives try passedrows.union(base, ours: ours, theirs: theirs)
+		selfTimes gives try selftime.union(base, ours: ours, theirs: theirs)
+		rowsInFileOrder gives rows.union(base, ours: ours, theirs: theirs)
+		byHand gives panic("land: {path} is merged by hand")
+		regenerate gives panic("land: {path} is written again, not merged")
+	end 'resolution'
+end 'mergedRows'
+
+// startsWithOne is whether the path is below one of the directories, or a file of one of the names.
+function startsWithOne(path String, prefixes StringArray) returns bool
+	for p in prefixes 'prefixes'
+		if path.startsWith(p) then return true
+	end 'prefixes'
+	return false
+end 'startsWithOne'
+
+function touching(paths StringArray, prefixes String) returns StringArray
+	let under = sys.fields(prefixes)
+	var out = StringArray.create(0)
+	for p in paths 'paths'
+		if startsWithOne(p, prefixes: under) then out.push(p.clone())
+	end 'paths'
+	return out
+end 'touching'
+
+// compilerPaths are where the compiler and its runtime are, which two sides that both change them may break together;
+// compiledTogether what a program is compiled from, the library too; fullGatePaths what the gate's own checks of the library and of
+// the tools read.
+let compilerPaths = "maxon-bin/ runtime/"
+
+let compiledTogether = "maxon-bin/ runtime/ stdlib/"
+
+let fullGatePaths = "stdlib/ convert/ gate/ envrun/"
+
+// Classified is the tier that a rebase calls for, with the reason, which the landing prints.
+export type Classified
+	export var tier as Tier
+	export var why as String
+
+	static function of(tier Tier, why String) returns Classified
+		return Classified{tier: tier, why: why.clone()}
+	end 'of'
+end 'Classified'
+
+// classify chooses the tier from the files of the landing's own commits and of the commits it was rebased over. It is for a rebase
+// that merged cleanly, or whose conflicts were all in files that are written again.
+//
+// checked says that a round's checks already passed on the landing's commits together with the main they were rebased onto, so that
+// over is only what main gained since: those commits are what is classified, and the landing's files count against them for the
+// files in common and for the changes that are compiled together, and no more. A landing that changes the library, the converter or
+// the gate is the full gate against a main that the landing was not checked on yet, and never again against the commits that only
+// came after its full gate passed.
+export function classify(own StringArray, over StringArray, checked bool) returns Classified
+	// The rows of the self compile times that a landing adds after its push are no change to what a gate checks.
+	let gained = without(over, path: selftime.tablePath)
+	if over.count() > 0 and gained.count() == 0 then return Classified.of(Tier.none, why: "main gained only rows of {selftime.tablePath}")
+	let mine = without(own, path: selftime.tablePath)
+	var common = StringArray.create(0)
+	var regenerated = StringArray.create(0)
+	for p in mine 'own'
+		if not gained.contains(p) or p == readme then continue 'own'
+		if regeneratedFile(p) 'regenerated'
+			regenerated.push(p.clone())
+		end 'regenerated' else 'common'
+			common.push(p.clone())
+		end 'common'
+	end 'own'
+	if common.count() > 0 then return Classified.of(Tier.full, why: "both sides changed {check.summarize(common)}")
+	let ownFull = touching(mine, prefixes: fullGatePaths)
+	if not checked and ownFull.count() > 0 then return Classified.of(Tier.full, why: "the landing changes {check.summarize(ownFull)}, which the library's and the tools' checks read")
+	let overFull = touching(gained, prefixes: fullGatePaths)
+	if overFull.count() > 0 then return Classified.of(Tier.full, why: "main moved in {check.summarize(overFull)}, which the library's and the tools' checks read")
+	if regenerated.count() > 0 then return Classified.of(Tier.regenerated, why: "both sides changed {check.summarize(regenerated)}, which are written again, and no hand-written file in common")
+	let ownCompiled = touching(mine, prefixes: compiledTogether)
+	let overCompiler = touching(gained, prefixes: compilerPaths)
+	if ownCompiled.count() > 0 and overCompiler.count() > 0 then return Classified.of(Tier.compiler, why: "the landing changes what is compiled ({check.summarize(ownCompiled)}) and main changed the compiler or its runtime ({check.summarize(overCompiler)}), and they share no file")
+	return Classified.of(Tier.library, why: "the two sides share no file and do not both change the compiler or its runtime")
+end 'classify'
+
+function without(paths StringArray, path String) returns StringArray
+	var out = StringArray.create(0)
+	for p in paths 'paths'
+		if p != path then out.push(p.clone())
+	end 'paths'
+	return out
+end 'without'
+
+// porcelainPaths are the files that the lines of `git status --porcelain` name, the new name of a renamed one.
+export function porcelainPaths(porcelain String) returns StringArray
+	let statusColumns = 3
+	let renameArrow = " -> "
+	var paths = StringArray.create(0)
+	for line in porcelain.split("\n") 'lines'
+		if line.byteLength() <= statusColumns then continue 'lines'
+		var path = line.sliceBytes(statusColumns, endPos: line.byteLength()).clone()
+		let parts = path.split(renameArrow)
+		if parts.count() > 1 then path = parts.get(parts.count() - 1).clone()
+		paths.push(path)
+	end 'lines'
+	return paths
+end 'porcelainPaths'

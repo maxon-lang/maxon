@@ -1,0 +1,587 @@
+# The table of IR operations: every instruction and terminator, what each of its operands is and which field of the record
+# holds it, what it gives, what it does besides, how the printer writes it and what it computes. Everything that restates one
+# of these facts (the records' accessors and constructors, the printer, the visitors, the evaluators: maxon-bin/ir/ir_gen.maxon and
+# maxon-bin/ir/evaluate_gen.maxon) is generated from here by gen/ir, and gen/rule checks the operations and operands of the
+# rewrite rules against it. Columns are apart by tabs, a list's words by spaces,
+# and - is an empty cell. A doc is the comment the generated code has, \n where its line breaks. A row's first column says
+# what it is:
+#
+# effect	name
+#   what an operation does besides reading its operands and writing its result, which a pass that moves, removes or merges
+#   operations asks, in the order of its bit: Reads (memory: a slot, a field, a place, a global), Writes (memory, or leaves a
+#   place empty), Calls (runs other code: a function, a runtime entry, a routine), Allocates (a box), Frees (may free a box)
+#   and Exits (leaves the function: a terminator). Fails, whose bit comes last, the generator gives an operation with a fail
+#   operand.
+# enum	name	prefix	doc
+#   a small closed set an operand names, held in sub: Prefix is what its Go constants started with, Bin for BinOp's Add.
+# case	enum	name	text	computes
+#   a value of the enum above: its name after the prefix, how the printer writes it, and what it computes when the
+#   operation that has the enum computes by its cases (- for nothing): wrap <wrap> <fits unsigned> <fits signed> (a op b
+#   modulo 2^64 by the function wrap, whose exact result fits as the two functions of a, b and that result say), quotient and
+#   remainder (truncated toward zero), bitwise and|or|xor, shift left|right (by a count from 0 on), holds <orders> (whether
+#   the order of a and b is one of less, equal, greater and unordered), double <function> (a function of the doubles), high
+#   <function> (the high 64 bits of the 128-bit product, of a, b and whether they are unsigned), and range zero|bound
+#   signed|unsigned <orders> (whether a compares to its bound, or to 0, by one of the orders).
+# flag	name	doc
+#   a bit of an instruction's flags, in the order of the bits.
+# termflag	name	doc
+#   a bit of a terminator's flags, numbered apart from an instruction's.
+# instr	name	result	effects	computes	text	doc
+# term	name	result	effects	computes	text	doc
+#   an operation, an instruction or a terminator, in the order of the opcodes: what it gives (- nothing, value a register,
+#   optional a register or noReg for a call whose value nothing reads), its effects, what it computes from its operands'
+#   words (none: nothing from them alone, as memory, calls, addresses and control; call <function> [<fits>]: a hand-written
+#   function of its operands, with the one that says whether the value fits for an operation that can be Checked; cases
+#   <operand> words|doubles [<order function>]: as the case of its enum operand says, over 64-bit integers or the doubles
+#   their words hold, the cases of orders of doubles by the function that gives the order of two), and the printer's
+#   template, where {Name} is an operand and the result, when there is one, comes before it as `%3 = `.
+# operand	operation	name	kind	field	count	enum	flag	text
+#   an operand of the operation above it, in order: the name of its accessor (Maxon `binLeft(x)`) and of the constructor's
+#   parameter, its kind, the field of the record that holds it (an instruction has dst, a, b, c, imm, sub and flags; a
+#   terminator value, target, other, first, count, args, targetArgs, otherArgs and flags), the field that holds how many
+#   there are for a list, the enum of an enum operand, the flag of a flag operand or the flag that says a fail or errorReg
+#   operand is there (an operand with no flag is always there, but a routine, which is absent when its field is noRoutine),
+#   and in double quotes the text the printer writes for a flag that is set, or before an optional operand that is there.
+#   The kinds:
+#     reg       a register the operation reads
+#     regs      registers in the function's args, from the field to the count in count
+#     moreRegs  registers in args right after the operand before, as many as the field says
+#     slot      a slot
+#     int       a small number: a parameter index, a byte offset or size
+#     word      a 64-bit number
+#     symbol    a runtime symbol (Rt)
+#     enum      a value of one of the enums, in sub
+#     flag      a bit of flags
+#     block     a block the operation can go to
+#     fail      the block an instruction goes to when its check fails
+#     text      a string of the function's strings
+#     type      a type of the function's types
+#     callee    a function of the function's callees
+#     routine   a function of callees that a runtime entry stores to call later, or none
+#     errorReg  the register that receives the error of a call of a function that throws
+#     body      a body of the function's bodies: a behaviour's or a closure's
+#     datum     a datum of the function's datums
+#     frameBox  a frame box of the function's frame
+#     cases     cases of the function's cases, from the field to the count in count, each with the arguments it passes
+#     table     a table of the function's tables: the table of an interface value
+#     floats    which of a call's args are floats, a bit for each by its place among them, which native code passes in xmm
+#               registers; the interpreter, to which a float is a word like any other, never reads it. It is no field of
+#               the record: the function's float pool holds it by where the call's args start, the field of the list it
+#               follows, and holds nothing for a call that passes no float. A call's floats and its FloatResult flag are
+#               its float signature, as the static signature of what it calls says (README, "The machine IR").
+#     failure   the panic a checked element entry makes where its index is outside (README, "The primitives in the IR"): the
+#               strings of the function's strings at which its site and then its message are. Like floats it is no field
+#               of the record: the function's failure pool holds it by where the call's args start, and holds nothing for
+#               an entry that fails with its own trap.
+#     edgeArgs  the registers in args, from the field to the count in count, that an edge passes to the parameters of the
+#               block it goes to; moreEdgeArgs are those of a later edge, right after the edgeArgs before it, as many as
+#               the field says. An edge that a terminator's plain constructor makes passes none.
+#     moreEdgeArgs
+#   The scale and the displacement of an access at an index of the address that a buffer gave (ElemAt, ElemAddrAt, ByteAt)
+#   are Shift, an int in sub, which common subexpression elimination compares and hashes as it does imm, and Disp, a word in
+#   imm, in elements and negative for an index less a constant.
+
+effect	Reads
+effect	Writes
+effect	Calls
+effect	Allocates
+effect	Frees
+effect	Exits
+
+enum	BinOp	Bin	BinOp is the operation of a Bin.
+case	BinOp	Add	add	wrap wrapAdd addFitsUnsigned addFitsSigned
+case	BinOp	Sub	sub	wrap wrapSub subFitsUnsigned subFitsSigned
+case	BinOp	Mul	mul	wrap wrapMul mulFitsUnsigned mulFitsSigned
+case	BinOp	Div	div	quotient
+case	BinOp	Mod	mod	remainder
+case	BinOp	And	and	bitwise and
+case	BinOp	Or	or	bitwise or
+case	BinOp	Xor	xor	bitwise xor
+case	BinOp	Shl	shl	shift left
+case	BinOp	Shr	shr	shift right
+case	BinOp	MulHi	mulhi	high mulHigh
+enum	CmpOp	Cmp	CmpOp is the comparison of a Cmp.
+case	CmpOp	Eq	eq	holds equal
+case	CmpOp	Ne	ne	holds less greater unordered
+case	CmpOp	Lt	lt	holds less
+case	CmpOp	Le	le	holds less equal
+case	CmpOp	Gt	gt	holds greater
+case	CmpOp	Ge	ge	holds greater equal
+enum	FBinOp	FBin	FBinOp is the operation of an FBin.
+case	FBinOp	Add	add	double ast.floatAdd
+case	FBinOp	Sub	sub	double ast.floatSub
+case	FBinOp	Mul	mul	double ast.floatMul
+case	FBinOp	Div	div	double ast.floatDiv
+enum	FUnaryOp	FUnary	FUnaryOp is the operation of an FUnary: the square root, and the rounding to an integer\nto the nearest (ties to even), toward negative infinity and toward positive infinity.
+case	FUnaryOp	Sqrt	sqrt	double ast.floatSqrt
+case	FUnaryOp	Round	round	double roundNearest
+case	FUnaryOp	Floor	floor	double roundDown
+case	FUnaryOp	Ceil	ceil	double roundUp
+enum	GuardKind	Guard	GuardKind is the range a Guard checks, against its bound.
+case	GuardKind	NonNegative	NonNegative	range zero signed greater equal
+case	GuardKind	SignedAtLeast	SignedAtLeast	range bound signed greater equal
+case	GuardKind	SignedAtMost	SignedAtMost	range bound signed less equal
+case	GuardKind	UnsignedAtLeast	UnsignedAtLeast	range bound unsigned greater equal
+case	GuardKind	UnsignedAtMost	UnsignedAtMost	range bound unsigned less equal
+case	GuardKind	NonZero	NonZero	range zero signed less greater
+enum	ReceiverConv	Receiver	ReceiverConv is how a CallWitness gives the method the value the box holds: lent, as a receiver that is let\nor mutates takes a value, or moved out of the box, which is freed.
+case	ReceiverConv	Lent	lent	-
+case	ReceiverConv	Moved	moved	-
+enum	RawWidth	Width	RawWidth is how many bits a LoadRaw or a StoreRaw moves.
+case	RawWidth	8	8	-
+case	RawWidth	16	16	-
+case	RawWidth	32	32	-
+case	RawWidth	64	64	-
+enum	Collection	Collection	Collection is the box a Length, a LoadByte or a LoadWord reads: an array's or a byte array's, which share one layout, or a\nstring's.
+case	Collection	Array	array	-
+case	Collection	String	string	-
+enum	VecBinOp	Vec	VecBinOp is the operation of a VecBin on two 128-bit vectors, or two 256-bit ones, each 128-bit half of which it acts on by\nitself: the bitwise xor, and and or, the sum of each 32-bit lane and of each 64-bit lane (wrapping), and the bytes of\nLeft picked by the bytes of Right (ShuffleBytes: a byte of Right below 16 gives that byte of Left's half, and one of 128 or more\ngives 0; Right holds no other byte, where x64 and arm64 differ), and each byte of the result is 255 where the bytes of Left and\nRight at its place are equal and 0 where they are not (CompareBytesEqual), which VecMatchMask reads.
+case	VecBinOp	Xor	xor	-
+case	VecBinOp	And	and	-
+case	VecBinOp	Or	or	-
+case	VecBinOp	AddLanes32	addlanes32	-
+case	VecBinOp	AddLanes64	addlanes64	-
+case	VecBinOp	ShuffleBytes	shufflebytes	-
+case	VecBinOp	CompareBytesEqual	comparebytesequal	-
+enum	VecShiftOp	VecShift	VecShiftOp is the operation of a VecShift: the whole vector shifted by Amount bytes toward its high or its low\nend, zeros coming in, or each 64-bit lane or each 32-bit lane shifted by Amount bits.
+case	VecShiftOp	BytesUp	bytesup	-
+case	VecShiftOp	BytesDown	bytesdown	-
+case	VecShiftOp	LanesLeft	lanesleft	-
+case	VecShiftOp	LanesRight	lanesright	-
+case	VecShiftOp	Lanes32Left	lanes32left	-
+case	VecShiftOp	Lanes32Right	lanes32right	-
+enum	VecAesOp	VecAes	VecAesOp is the round of a VecAes, as x64's AES instructions do it: Enc is ShiftRows, SubBytes and MixColumns\nand then the key's exclusive or, EncLast the same without MixColumns, and Dec and DecLast their inverses (InvShiftRows,\nInvSubBytes, InvMixColumns, the key), which arm64 makes of aese and aesd with a zero key, aesmc or aesimc and an eor.
+case	VecAesOp	Enc	enc	-
+case	VecAesOp	EncLast	enclast	-
+case	VecAesOp	Dec	dec	-
+case	VecAesOp	DecLast	declast	-
+enum	VecAesArmOp	VecAesArm	VecAesArmOp is the round of a VecAesArm, as arm64's aese and aesd do it: the key's exclusive or first, and then\nShiftRows and SubBytes, or their inverses, with no MixColumns.
+case	VecAesArmOp	Encrypt	aese	-
+case	VecAesArmOp	Decrypt	aesd	-
+enum	CarryOp	Carry	CarryOp is what a Carry gives of Left + Right + Carry in, or of Left - Right - Borrow in: the word of the sum or\nof the difference, or the carry or the borrow out of it, 0 or 1.
+case	CarryOp	Sum	sum	-
+case	CarryOp	CarryOut	carry	-
+case	CarryOp	Difference	difference	-
+case	CarryOp	BorrowOut	borrow	-
+enum	VecShaOp	VecSha	VecShaOp is the SHA-1, SHA-256 or SHA-512 instruction of a VecSha: x64's Rnds2, Msg1 and Msg2, arm64's H, H2, Su0 and Su1,\narm64's SHA-512 H512, H2512, Su0512 and Su1512, x64's SHA-1 Sha1NextE, Sha1Msg1 and Sha1Msg2 and arm64's Sha1C, Sha1P, Sha1M, Sha1H, Sha1Su0 and Sha1Su1, each of which only its own back end selects, since the two instruction sets split the rounds and the schedule differently.
+case	VecShaOp	Rnds2	sha256rnds2	-
+case	VecShaOp	Msg1	sha256msg1	-
+case	VecShaOp	Msg2	sha256msg2	-
+case	VecShaOp	H	sha256h	-
+case	VecShaOp	H2	sha256h2	-
+case	VecShaOp	Su0	sha256su0	-
+case	VecShaOp	Su1	sha256su1	-
+case	VecShaOp	H512	sha512h	-
+case	VecShaOp	H2512	sha512h2	-
+case	VecShaOp	Su0512	sha512su0	-
+case	VecShaOp	Su1512	sha512su1	-
+case	VecShaOp	Sha1NextE	sha1nexte	-
+case	VecShaOp	Sha1Msg1	sha1msg1	-
+case	VecShaOp	Sha1Msg2	sha1msg2	-
+case	VecShaOp	Sha1C	sha1c	-
+case	VecShaOp	Sha1P	sha1p	-
+case	VecShaOp	Sha1M	sha1m	-
+case	VecShaOp	Sha1H	sha1h	-
+case	VecShaOp	Sha1Su0	sha1su0	-
+case	VecShaOp	Sha1Su1	sha1su1	-
+
+flag	Borrow	Borrow is on a StoreSlot whose slot only names a part of the match subject for the arm, and owns nothing, on a\nBox that only lends the value it holds, and on a StoreField of a field that borrows what it holds.
+flag	Unsigned	Unsigned is on a Bin or a Cmp that treats its operands as unsigned.
+flag	Checked	Checked is on a Bin or a Neg whose result may not fit the word: when it does not, the instruction goes to its\nfailure block instead of to the next instruction.
+flag	Throws	Throws is on a Call of a function that throws: its error register receives 0 when it returned and the\nerror's case plus 1 when it failed.
+flag	Proven	Proven is on a CallRuntime of an entry that reads or addresses an element at an index that the checker or a\ncheck before it has proved inside the collection: its expansion is the access alone, with no bounds check.
+flag	FloatResult	FloatResult is on a call whose result is a float, which native code returns in an xmm register.
+flag	Filled	Filled is on a LoadAt or an ElemLoad of an element of an array that is read with no test for an empty slot, since\nno slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
+flag	Character	Character is on a Str of a character literal, which native code holds in its two words when it has few enough bytes\n(runtime/characters.maxon).
+termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
+
+instr	Const	value	-	none	const {Value}	Const gives a number.
+operand	Const	Value	word	imm	-	-	-	-
+instr	Str	value	-	none	str {Text}{Character}	Str gives a string literal.
+operand	Str	Text	text	c	-	-	-	-
+operand	Str	Character	flag	flags	-	-	Character	" character"
+instr	Datum	value	-	none	datum {Item}	Datum gives the constant Item of the function's Datums, laid out once in the executable's data: no one owns\nit, and it is never written or dropped.
+operand	Datum	Item	datum	c	-	-	-	-
+instr	LoadSlot	value	Reads	none	load {Slot}	LoadSlot reads a slot.
+operand	LoadSlot	Slot	slot	imm	-	-	-	-
+instr	StoreSlot	-	Writes	none	store {Slot}, {Src}{Borrow}	StoreSlot puts a value in a slot, which owns it unless Borrow is set.
+operand	StoreSlot	Slot	slot	imm	-	-	-	-
+operand	StoreSlot	Src	reg	a	-	-	-	-
+operand	StoreSlot	Borrow	flag	flags	-	-	Borrow	" borrow"
+instr	SlotAddr	value	-	none	addr {Slot}	SlotAddr gives the address of a slot.
+operand	SlotAddr	Slot	slot	imm	-	-	-	-
+instr	LoadParam	value	-	none	param {Param}	LoadParam reads a parameter.
+operand	LoadParam	Param	int	imm	-	-	-	-
+
+# A call of a function with a lazy parameter passes, for that parameter, the value of a LazyArg, and the callee reads it
+# with LazyRead and ends what the read gave with LazyRelease. The expansion of such calls (maxon-bin/opt/lazy.maxon), which
+# runs where the module's lower ends, replaces all three with the caller's code, so no pass after it meets one.
+instr	LazyArg	value	-	none	lazyarg {Region}	LazyArg stands for the argument of a lazy parameter of the call it is passed to: the region Region of the\nfunction's lazy regions, the caller's code that computes the argument and the code that ends what it made.
+operand	LazyArg	Region	int	imm	-	-	-	-
+instr	LazyRead	value	Reads Writes Calls Allocates Frees	none	lazyread {Param}	LazyRead gives the value of the lazy parameter Param, lent: the caller's argument, run here.
+operand	LazyRead	Param	int	imm	-	-	-	-
+instr	LazyRelease	-	Reads Writes Calls Frees	none	lazyrelease {Param}	LazyRelease ends what the LazyRead of the lazy parameter Param made, where the statement that read it ends.
+operand	LazyRelease	Param	int	imm	-	-	-	-
+instr	LoadField	value	Reads	none	field {Obj}+{Offset}	LoadField reads the word at Obj + Offset.
+operand	LoadField	Obj	reg	a	-	-	-	-
+operand	LoadField	Offset	int	imm	-	-	-	-
+instr	StoreField	-	Writes	none	setfield {Obj}+{Offset}, {Src}{Borrow}	StoreField writes Src to the word at Obj + Offset, which owns it unless Borrow is set: a cursor's\nfield that borrows the buffer it walks.
+operand	StoreField	Obj	reg	a	-	-	-	-
+operand	StoreField	Offset	int	imm	-	-	-	-
+operand	StoreField	Src	reg	b	-	-	-	-
+operand	StoreField	Borrow	flag	flags	-	-	Borrow	" borrow"
+instr	FieldAddr	value	-	none	fieldaddr {Obj}+{Offset}	FieldAddr gives Obj + Offset.
+operand	FieldAddr	Obj	reg	a	-	-	-	-
+operand	FieldAddr	Offset	int	imm	-	-	-	-
+instr	LoadAt	value	Reads	none	loadat {Addr}{Filled}	LoadAt reads the word at an address.
+operand	LoadAt	Addr	reg	a	-	-	-	-
+operand	LoadAt	Filled	flag	flags	-	-	Filled	" filled"
+instr	StoreAt	-	Writes	none	storeat {Addr}, {Src}	StoreAt writes Src to the word at an address.
+operand	StoreAt	Addr	reg	a	-	-	-	-
+operand	StoreAt	Src	reg	b	-	-	-	-
+
+# A place of a byte-sized type that a call lends by address is read and written one byte wide (ir.lentWidth): a byte
+# of a byte array's buffer, or the low byte of a word that holds the value, which is the value on every target, since
+# each is little-endian, the value is from 0 to 255, and the word's upper bytes are never written.
+instr	LoadByteAt	value	Reads	none	loadbyteat {Addr}	LoadByteAt reads the byte at an address, zero-extended to the word.
+operand	LoadByteAt	Addr	reg	a	-	-	-	-
+instr	StoreByteAt	-	Writes	none	storebyteat {Addr}, {Src}	StoreByteAt writes the low byte of Src to the byte at an address.
+operand	StoreByteAt	Addr	reg	a	-	-	-	-
+operand	StoreByteAt	Src	reg	b	-	-	-	-
+instr	LoadGlobal	value	Reads	none	global {Symbol}	LoadGlobal reads a global of the runtime.
+operand	LoadGlobal	Symbol	symbol	imm	-	-	-	-
+
+# The raw operations are what the runtime's source lowers its __Raw intrinsics to (README, "The runtime"); no other
+# code has them.
+instr	LoadRaw	value	Reads	none	loadraw.{Width} {Addr}	LoadRaw reads Width bits at an address, zero-extended to the word.
+operand	LoadRaw	Addr	reg	a	-	-	-	-
+operand	LoadRaw	Width	enum	sub	-	RawWidth	-	-
+instr	StoreRaw	-	Writes	none	storeraw.{Width} {Addr}, {Src}	StoreRaw writes the low Width bits of Src at an address.
+operand	StoreRaw	Addr	reg	a	-	-	-	-
+operand	StoreRaw	Src	reg	b	-	-	-	-
+operand	StoreRaw	Width	enum	sub	-	RawWidth	-	-
+
+# The ordered accesses are the word another thread hands over: no read or write after an acquire is done before it,
+# and none before a release is done after it, so a thread whose acquire sees a release sees what was written before
+# it. A weakly ordered processor needs that said, since its plain accesses may be seen out of order.
+instr	LoadAcquire	value	Reads Writes	none	loadacquire {Addr}	LoadAcquire reads the word at an address, and nothing after it reads or writes memory before it.
+operand	LoadAcquire	Addr	reg	a	-	-	-	-
+instr	StoreRelease	-	Reads Writes	none	storerelease {Addr}, {Src}	StoreRelease writes Src to the word at an address after everything before it has read and written memory.
+operand	StoreRelease	Addr	reg	a	-	-	-	-
+operand	StoreRelease	Src	reg	b	-	-	-	-
+instr	GlobalAddr	value	-	none	globaladdr {Symbol}	GlobalAddr gives the address of a global of the runtime.
+operand	GlobalAddr	Symbol	symbol	imm	-	-	-	-
+instr	CallImport	value	Reads Writes Calls	none	import {Name}({Args})	CallImport calls the DLL import Name, a string of the function, with the words Args, by the\nWin64 convention, and gives what it returns.
+operand	CallImport	Name	text	c	-	-	-	-
+operand	CallImport	Args	regs	a	b	-	-	-
+instr	Syscall	value	Reads Writes Calls	none	syscall({Args})	Syscall calls the kernel with the number that is the first of Args and the words that follow it, by the\ntarget's system call convention, and gives what it returns.
+operand	Syscall	Args	regs	a	b	-	-	-
+
+# The atomic operations and the thread's context are what the runtime's scheduler is written on. Each reads and
+# writes memory, so no pass moves another memory operation across one.
+instr	AtomicAdd	value	Reads Writes	none	atomicadd {Addr}, {Src}	AtomicAdd adds Src to the word at an address as one indivisible step, a full fence, and gives the word it found.
+operand	AtomicAdd	Addr	reg	a	-	-	-	-
+operand	AtomicAdd	Src	reg	b	-	-	-	-
+instr	AtomicExchange	value	Reads Writes	none	atomicxchg {Addr}, {Src}	AtomicExchange puts Src in the word at an address as one indivisible step, a full fence, and gives the word it\nfound.
+operand	AtomicExchange	Addr	reg	a	-	-	-	-
+operand	AtomicExchange	Src	reg	b	-	-	-	-
+instr	CompareExchange	value	Reads Writes	none	cmpxchg({Args})	CompareExchange is given the address, the word expected and the word desired in Args: as one indivisible step,\na full fence, it puts the desired word at the address when the expected one is there, and gives the word it found.
+operand	CompareExchange	Args	regs	a	b	-	-	-
+instr	SpinPause	-	Reads Writes	none	spinpause	SpinPause tells the processor that the thread is waiting in a loop for another one.
+instr	CalleeStackDepth	value	-	none	calleestackdepth	CalleeStackDepth gives the most of the stack that the calls of the function it is in may take below its stack\npointer, which the link finds from the frames of the functions they reach.
+instr	ThreadContext	value	Reads	none	threadcontext	ThreadContext gives the word the running thread keeps in the runtime's thread-local slot: its context.
+instr	CallCode	value	Reads Writes Calls Allocates Frees	none	callcode({Args})	CallCode calls the code at the address that is the first of Args with the rest of Args, by the internal\nconvention, and gives what it returns.
+operand	CallCode	Args	regs	a	b	-	-	-
+instr	CallHost	value	Reads Writes Calls	none	callhost({Args})	CallHost calls the code at the address that is the first of Args with the rest of Args, by the host's\nconvention (Win64), as CallImport calls an import: a function of a library the import table does not name, found by\nits address.
+operand	CallHost	Args	regs	a	b	-	-	-
+instr	CodeAddress	value	-	none	codeaddr {Callee}	CodeAddress gives the address of the code of the function Callee, which a CallCode calls: the run of a\nbehaviour's record that a test of the runtime builds by hand.
+operand	CodeAddress	Callee	callee	c	-	-	-	-
+instr	BodyAddress	value	-	none	bodyaddr {Body}	BodyAddress gives the address of the code of the body Body, which the runtime calls: the chunk of a parallel\nloop and the drop of its errors.
+operand	BodyAddress	Body	body	imm	-	-	-	-
+instr	Bin	value	-	cases Op words	{Op}{Unsigned} {Left}, {Right}{Fail}	Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a\nsigned '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is\nmade of, and always fits.
+operand	Bin	Op	enum	sub	-	BinOp	-	-
+operand	Bin	Left	reg	a	-	-	-	-
+operand	Bin	Right	reg	b	-	-	-	-
+operand	Bin	Unsigned	flag	flags	-	-	Unsigned	".u"
+operand	Bin	Fail	fail	c	-	-	Checked	" else "
+instr	Cmp	value	-	cases Op words	cmp.{Op}{Unsigned} {Left}, {Right}	Cmp gives 1 when Left Op Right holds and 0 when it does not.
+operand	Cmp	Op	enum	sub	-	CmpOp	-	-
+operand	Cmp	Left	reg	a	-	-	-	-
+operand	Cmp	Right	reg	b	-	-	-	-
+operand	Cmp	Unsigned	flag	flags	-	-	Unsigned	".u"
+
+# A float is the 64 bits of its double in a register like any other word; these operate on the doubles.
+instr	FBin	value	-	cases Op doubles	f{Op} {Left}, {Right}	FBin is Left Op Right on two doubles, rounded to the nearest double, ties to even.
+operand	FBin	Op	enum	sub	-	FBinOp	-	-
+operand	FBin	Left	reg	a	-	-	-	-
+operand	FBin	Right	reg	b	-	-	-	-
+instr	FCmp	value	-	cases Op doubles ast.floatCompare	fcmp.{Op} {Left}, {Right}	FCmp gives 1 when Left Op Right holds of two doubles and 0 when it does not; every comparison with a\nNaN but ne does not hold.
+operand	FCmp	Op	enum	sub	-	CmpOp	-	-
+operand	FCmp	Left	reg	a	-	-	-	-
+operand	FCmp	Right	reg	b	-	-	-	-
+instr	FUnary	value	-	cases Op doubles	f{Op} {Src}	FUnary is Op of a double.
+operand	FUnary	Op	enum	sub	-	FUnaryOp	-	-
+operand	FUnary	Src	reg	a	-	-	-	-
+instr	IntToFloat	value	-	call intToFloat	itof{Unsigned} {Src}	IntToFloat is the double nearest the integer Src, read as unsigned when Unsigned is set.
+operand	IntToFloat	Src	reg	a	-	-	-	-
+operand	IntToFloat	Unsigned	flag	flags	-	-	Unsigned	".u"
+instr	FloatToInt	value	-	call floatToInt	ftoi {Src}	FloatToInt is the double Src truncated toward zero, or i64.min for a NaN or a double past the word.
+operand	FloatToInt	Src	reg	a	-	-	-	-
+instr	Neg	value	-	call negateWord negateFits	neg {Src}{Fail}	Neg negates; when Checked, it goes to Fail for i64.min.
+operand	Neg	Src	reg	a	-	-	-	-
+operand	Neg	Fail	fail	c	-	-	Checked	" else "
+instr	Not	value	-	call notWord	not {Src}	Not inverts every bit.
+operand	Not	Src	reg	a	-	-	-	-
+instr	TrailingZeros	value	-	call trailingZeros	ctz {Src}	TrailingZeros is the number of 0 bits below the lowest 1 bit of Src, and 64 when Src is 0.
+operand	TrailingZeros	Src	reg	a	-	-	-	-
+instr	ByteSwap	value	-	call byteSwap	bswap {Src}, {Width}	ByteSwap is the Width bits of Src, 16, 32 or 64, with their bytes in the reverse order, and the bits above them 0: a\nbig-endian word that a little-endian load read. Src holds no bit above Width, as a value of a pattern of that width never does.
+operand	ByteSwap	Src	reg	a	-	-	-	-
+operand	ByteSwap	Width	word	imm	-	-	-	-
+instr	RotateLeft	value	-	call rotateLeft	rotl {Src}, {Amount}	RotateLeft is Src turned left by Amount bits, 1 to 63, the bits that leave the top coming in at the bottom:\n(x shl k) or (x shr (64 - k)).
+operand	RotateLeft	Src	reg	a	-	-	-	-
+operand	RotateLeft	Amount	word	imm	-	-	-	-
+instr	Carry	value	-	none	carry.{Op}({Args})	Carry is the word or the carry Op of the three words in Args, Left, Right and a carry or borrow in of 0 or 1,\n__Builtins.addWithCarry's and the others': a sum and its carry of the same Args after it in a block are one add on\nx64 and arm64, and a chain of them, each carry in the carry out just before it, one add and then adds with carry.
+operand	Carry	Op	enum	sub	-	CarryOp	-	-
+operand	Carry	Args	regs	a	b	-	-	-
+instr	RotateLeft32	value	-	call rotateLeft32	rotl32 {Src}, {Amount}	RotateLeft32 is the low 32 bits of Src turned left by Amount bits, 1 to 31, with the bits above them 0:\n((x shl k) or (x shr (32 - k))) and 0xFFFFFFFF of an x below 2^32.
+operand	RotateLeft32	Src	reg	a	-	-	-	-
+operand	RotateLeft32	Amount	word	imm	-	-	-	-
+instr	Guard	-	-	cases Kind words	guard {Src} {Kind} {Bound} else {Fail}	Guard goes to Fail unless Src is in the range Kind of Bound.
+operand	Guard	Src	reg	a	-	-	-	-
+operand	Guard	Kind	enum	sub	-	GuardKind	-	-
+operand	Guard	Bound	word	imm	-	-	-	-
+operand	Guard	Fail	fail	c	-	-	-	-
+
+# The collection operations are the common case of the runtime entries that read a length or an element (README,
+# "Primitives"): a Bounds checks the index, and its failure block calls the entry, which traps there.
+instr	Length	value	Reads	none	length.{Of} {Src}	Length reads the count of the collection Src: of the elements of an array or a byte array, or of the bytes of a\nstring.
+operand	Length	Src	reg	a	-	-	-	-
+operand	Length	Of	enum	sub	-	Collection	-	-
+instr	Bounds	-	-	call indexBelow	bounds {Index}, {Length} else {Fail}	Bounds goes to Fail unless Index is below Length, both read as unsigned: the check of an index of a collection.
+operand	Bounds	Index	reg	a	-	-	-	-
+operand	Bounds	Length	reg	b	-	-	-	-
+operand	Bounds	Fail	fail	c	-	-	-	-
+instr	ElemAddr	value	Reads	none	elemaddr {Arr}, {Index} shl {Shift}	ElemAddr gives the address of the element at Index of Arr, where a Bounds has checked the index: the elements\nare 1 shl Shift bytes each, a word (wordElementShift) or a String (stringElementShift).
+operand	ElemAddr	Arr	reg	a	-	-	-	-
+operand	ElemAddr	Index	reg	b	-	-	-	-
+operand	ElemAddr	Shift	int	imm	-	-	-	-
+instr	ElemLoad	value	Reads	none	elem {Arr}, {Index} shl {Shift}{Filled}	ElemLoad reads the element at Index of Arr, of 1 shl Shift bytes, where a Bounds has checked the index: a\nscalar, or a managed element or a String lent as LoadAt lends it.
+operand	ElemLoad	Arr	reg	a	-	-	-	-
+operand	ElemLoad	Index	reg	b	-	-	-	-
+operand	ElemLoad	Shift	int	imm	-	-	-	-
+operand	ElemLoad	Filled	flag	flags	-	-	Filled	" filled"
+instr	LoadByte	value	Reads	none	byte.{Of} {Src}, {Index}	LoadByte reads the byte at Index of Src, a byte array or a string, where a Bounds has checked the index.
+operand	LoadByte	Src	reg	a	-	-	-	-
+operand	LoadByte	Index	reg	b	-	-	-	-
+operand	LoadByte	Of	enum	sub	-	Collection	-	-
+instr	LoadWord	value	Reads	none	word.{Of} {Src}, {Index}, {Width}	LoadWord reads Width bits, 8, 16, 32 or 64, from byte Index of Src, a byte array or a string, on, where a Bounds has\nchecked the last of their bytes, as a number whose least significant byte is the byte at Index, on every target: the\nword is DEFINED little-endian, not the target's own order. x64 and arm64 are little-endian and load it whole; a\nbig-endian target loads it and swaps its bytes (and byteSwapped of it is then the plain load). The interpreter builds the\nword from the bytes in that order and never copies host memory. An ordered word of a constant width that the library\nreads (ir/hash.maxon), and the word of a String or a ByteArray that readWord64, readWord32 and readWord16 read.
+operand	LoadWord	Src	reg	a	-	-	-	-
+operand	LoadWord	Index	reg	b	-	-	-	-
+operand	LoadWord	Width	int	imm	-	-	-	-
+operand	LoadWord	Of	enum	sub	-	Collection	-	-
+
+# The vector operations are on 128-bit values of the runtime's source, which a register of kind kindVector holds whole
+# (maxon-bin/ir/function.maxon): byte i of a vector is byte i of the memory it is loaded from, and lane 0 its low end. The
+# operations that read and give vectors take their width from the kinds of their registers, which are all kindVector or
+# all kindVector256 (the verifier holds them to it): a 256-bit operation acts on each 128-bit half of its operands by
+# itself, as the instructions of AVX2 do, where it is not one of the operations below that join or split halves.
+instr	VecLoad	value	Reads	none	vecload {Addr}	VecLoad reads the 16 bytes at an address (32 for a result of kind kindVector256), which need no alignment.
+operand	VecLoad	Addr	reg	a	-	-	-	-
+instr	VecStore	-	Writes	none	vecstore {Addr}, {Src}	VecStore writes the vector Src to the 16 bytes at an address (32 for a 256-bit one), which need no alignment.
+operand	VecStore	Addr	reg	a	-	-	-	-
+operand	VecStore	Src	reg	b	-	-	-	-
+instr	VecZero	value	-	none	veczero	VecZero gives the vector of 16 zero bytes.
+instr	VecFromWords	value	-	none	vecwords {Low}, {High}	VecFromWords gives the vector whose low 64-bit lane is Low and whose high lane is High.
+operand	VecFromWords	Low	reg	a	-	-	-	-
+operand	VecFromWords	High	reg	b	-	-	-	-
+instr	VecConst	value	-	none	vecconst {Low}, {High}	VecConst gives the vector whose low 64-bit lane is the constant that Low holds and whose high lane the one High\nholds: 16 bytes of the unit's read-only data, which one aligned load reads (the fold makes it of a VecFromWords of two\nconstants).
+operand	VecConst	Low	reg	a	-	-	-	-
+operand	VecConst	High	reg	b	-	-	-	-
+instr	VecWord	value	-	none	vecword {Src}, {Lane}	VecWord gives the 64-bit lane Lane (0, the low one, or 1) of the vector Src.
+operand	VecWord	Src	reg	a	-	-	-	-
+operand	VecWord	Lane	int	imm	-	-	-	-
+instr	VecMatchMask	value	-	none	vecmatchmask {Src}, {Stride}	VecMatchMask gives a word whose bits say which bytes of the vector Src, each 0 or 255 as CompareBytesEqual makes them,\nare 255: Stride bits for each byte, from the lowest bit for byte 0, all set where the byte is 255 and all clear where it\nis 0. Stride is the target's (1 on x64, pmovmskb; 4 on arm64, shrn by 4 of the 16-bit lanes and fmov), and the word's other\nbits are 0; for a vector with other bytes the word is the target's own.
+operand	VecMatchMask	Src	reg	a	-	-	-	-
+operand	VecMatchMask	Stride	int	imm	-	-	-	-
+instr	VecBin	value	-	none	vec{Op} {Left}, {Right}	VecBin is Left Op Right on two vectors.
+operand	VecBin	Op	enum	sub	-	VecBinOp	-	-
+operand	VecBin	Left	reg	a	-	-	-	-
+operand	VecBin	Right	reg	b	-	-	-	-
+instr	VecShift	value	-	none	vec{Op} {Src}, {Amount}	VecShift is the vector Src shifted by Op by Amount, a constant: 1 to 15 bytes, 1 to 63 bits of a 64-bit lane, or 1 to 31 of a 32-bit one.
+operand	VecShift	Op	enum	sub	-	VecShiftOp	-	-
+operand	VecShift	Src	reg	a	-	-	-	-
+operand	VecShift	Amount	int	imm	-	-	-	-
+instr	VecShuffleDwords	value	-	none	vecshufdwords {Src}, {Order}	VecShuffleDwords gives the vector whose 32-bit lane i is lane (Order >> 2i) & 3 of Src, Order a constant\nbelow 256: x64's pshufd.
+operand	VecShuffleDwords	Src	reg	a	-	-	-	-
+operand	VecShuffleDwords	Order	int	imm	-	-	-	-
+instr	VecAlignBytes	value	-	none	vecalignbytes {High}, {Low}, {Amount}	VecAlignBytes gives the 16 bytes from byte Amount on of the 32 that are Low and then High, Amount a constant\nfrom 1 to 15: x64's palignr and arm64's ext.
+operand	VecAlignBytes	High	reg	a	-	-	-	-
+operand	VecAlignBytes	Low	reg	b	-	-	-	-
+operand	VecAlignBytes	Amount	int	imm	-	-	-	-
+instr	VecBlendWords	value	-	none	vecblendwords {Left}, {Right}, {Mask}	VecBlendWords gives the vector whose 16-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's pblendw.
+operand	VecBlendWords	Left	reg	a	-	-	-	-
+operand	VecBlendWords	Right	reg	b	-	-	-	-
+operand	VecBlendWords	Mask	int	imm	-	-	-	-
+instr	VecBlendDwords	value	-	none	vecblenddwords {Left}, {Right}, {Mask}	VecBlendDwords gives the 256-bit vector whose 32-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's vpblendd.
+operand	VecBlendDwords	Left	reg	a	-	-	-	-
+operand	VecBlendDwords	Right	reg	b	-	-	-	-
+operand	VecBlendDwords	Mask	int	imm	-	-	-	-
+instr	VecHalves	value	-	none	vechalves {Low}, {High}	VecHalves gives the 256-bit vector whose low 128 bits are the vector Low and whose high 128 bits are the vector High:\nx64's vinserti128.
+operand	VecHalves	Low	reg	a	-	-	-	-
+operand	VecHalves	High	reg	b	-	-	-	-
+instr	VecPermute128	value	-	none	vecpermute128 {Left}, {Right}, {Select}	VecPermute128 gives the 256-bit vector whose low and high halves are each one of the four halves of Left and Right (low\nhalf of Left 0, its high half 1, Right's low half 2, its high half 3) that bits 0 and 1 and bits 4 and 5 of Select name, a\nhalf being zero where bit 3 or bit 7 is set: Select is a constant below 256 and x64's vperm2i128 immediate.
+operand	VecPermute128	Left	reg	a	-	-	-	-
+operand	VecPermute128	Right	reg	b	-	-	-	-
+operand	VecPermute128	Select	int	imm	-	-	-	-
+instr	VecAes	value	-	none	vecaes.{Op} {State}, {Key}	VecAes is one AES round of State with the round key Key, by Op.
+operand	VecAes	Op	enum	sub	-	VecAesOp	-	-
+operand	VecAes	State	reg	a	-	-	-	-
+operand	VecAes	Key	reg	b	-	-	-	-
+instr	VecAesInvMix	value	-	none	vecaesinvmix {Src}	VecAesInvMix is InvMixColumns of Src, which turns an encryption round key into the decryption key of the same\nround: x64's aesimc and arm64's.
+operand	VecAesInvMix	Src	reg	a	-	-	-	-
+instr	VecAesArm	value	-	none	vecaesarm.{Op} {State}, {Key}	VecAesArm is arm64's aese or aesd of State with Key, by Op; only arm64's back end selects it.
+operand	VecAesArm	Op	enum	sub	-	VecAesArmOp	-	-
+operand	VecAesArm	State	reg	a	-	-	-	-
+operand	VecAesArm	Key	reg	b	-	-	-	-
+instr	VecAesMix	value	-	none	vecaesmix {Src}	VecAesMix is MixColumns of Src, arm64's aesmc; only arm64's back end selects it.
+operand	VecAesMix	Src	reg	a	-	-	-	-
+instr	VecClmul	value	-	none	vecclmul {Left}, {Right}, {Select}	VecClmul is the carry-less product of a 64-bit lane of Left and one of Right, the 128 bits of it: Select is\n0x00, 0x01, 0x10 or 0x11, whose low digit picks Left's lane and whose high digit Right's, as pclmulqdq's immediate does.
+operand	VecClmul	Left	reg	a	-	-	-	-
+operand	VecClmul	Right	reg	b	-	-	-	-
+operand	VecClmul	Select	int	imm	-	-	-	-
+instr	VecSha	value	-	none	vecsha.{Op}({Args})	VecSha is the SHA-1, SHA-256 or SHA-512 instruction Op of its one to three vectors in Args, the first of which the instruction\nreads and gives the result in place of: x64's Rnds2 takes the state's C, D, G and H, then A, B, E and F, then the two\nmessage words with their constants (which it reads in xmm0), Msg1 and Msg2 two vectors of the schedule; arm64's H and H2\ntake the half of the state they give, the other half and the message words with their constants, Su0 two vectors of the\nschedule and Su1 three; the SHA-1 instructions take the vectors that their rows in maxon-bin/ast/builtins_raw.tsv name.
+operand	VecSha	Op	enum	sub	-	VecShaOp	-	-
+operand	VecSha	Args	regs	a	b	-	-	-
+instr	VecSha1Rounds4	value	-	none	vecsha1rounds4 {State}, {Words}, {Logic}	VecSha1Rounds4 is x64's sha1rnds4: four rounds of SHA-1 of the state's A to D in State (A in the highest 32-bit\nlane), with the four words of Words, E added to the highest, by the round function Logic, a constant below 4 (0 choose,\n1 parity, 2 majority, 3 parity); only x64's back end selects it.
+operand	VecSha1Rounds4	State	reg	a	-	-	-	-
+operand	VecSha1Rounds4	Words	reg	b	-	-	-	-
+operand	VecSha1Rounds4	Logic	int	imm	-	-	-	-
+instr	Cpuid	value	-	none	cpuid {Leaf}, {Subleaf}, {Register}	Cpuid gives the word that x64's cpuid of the leaf Leaf and the subleaf Subleaf writes to the register Register,\na constant: 0 for eax, 1 for ebx, 2 for ecx and 3 for edx; only x64's back end selects it.
+operand	Cpuid	Leaf	reg	a	-	-	-	-
+operand	Cpuid	Subleaf	reg	b	-	-	-	-
+operand	Cpuid	Register	int	imm	-	-	-	-
+instr	Xgetbv	value	-	none	xgetbv {Index}	Xgetbv gives the low 32 bits of the extended control register Index that x64's xgetbv reads (Index 0 is XCR0, the state\nthe operating system saves), which it faults on where cpuid's OSXSAVE bit is clear; only x64's back end selects it.
+operand	Xgetbv	Index	reg	a	-	-	-	-
+
+# A native build splits every element access (maxon-bin/opt/buffers.maxon) into the read of the array's buffer, which
+# common subexpression elimination and loop-invariant code motion then treat as they treat any read, and the access
+# at the index; the interpreter never sees them.
+instr	Buffer	value	Reads	none	buffer {Src}	Buffer reads the address of the elements of Src, an array or a byte array, which a push that grows it moves.
+operand	Buffer	Src	reg	a	-	-	-	-
+instr	ElemAt	value	Reads	none	elemat {Data}, {Index} shl {Shift} disp {Disp}	ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift\nbytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
+operand	ElemAt	Data	reg	a	-	-	-	-
+operand	ElemAt	Index	reg	b	-	-	-	-
+operand	ElemAt	Shift	int	sub	-	-	-	-
+operand	ElemAt	Disp	word	imm	-	-	-	-
+instr	ElemAddrAt	value	-	none	elemaddrat {Data}, {Index} shl {Shift} disp {Disp}	ElemAddrAt gives the address of the element at Index plus Disp of Data, the elements of an array that Buffer gave, of\n1 shl Shift bytes, where a Bounds has checked the sum: Data plus the sum shifted, which reads no memory.
+operand	ElemAddrAt	Data	reg	a	-	-	-	-
+operand	ElemAddrAt	Index	reg	b	-	-	-	-
+operand	ElemAddrAt	Shift	int	sub	-	-	-	-
+operand	ElemAddrAt	Disp	word	imm	-	-	-	-
+instr	ByteAt	value	Reads	none	byteat {Data}, {Index} disp {Disp}	ByteAt reads the byte at Index plus Disp of Data, the elements of a byte array that Buffer gave, where a Bounds has checked the sum.
+operand	ByteAt	Data	reg	a	-	-	-	-
+operand	ByteAt	Index	reg	b	-	-	-	-
+operand	ByteAt	Disp	word	imm	-	-	-	-
+
+# A String is two words in one register (README, "The IR"): the address of its bytes and its word, which these give
+# and make, so they move no memory; the runtime's String intrinsics are made of them.
+instr	StrPtr	value	-	none	strptr {Src}	StrPtr gives the address of the first byte of the string Src, its first word.
+operand	StrPtr	Src	reg	a	-	-	-	-
+instr	StrBytes	value	Writes	none	strbytes {Src} in frame box {Box}	StrBytes gives the address of the first byte of the string Src: its first word, or where it holds its bytes in\nits two words, the frame box Box, which it writes them to in order.
+operand	StrBytes	Src	reg	a	-	-	-	-
+operand	StrBytes	Box	frameBox	imm	-	-	-	-
+instr	StrWord	value	-	none	strword {Src}	StrWord gives the word of the string Src: its length shifted up past its flags, and the flags.
+operand	StrWord	Src	reg	a	-	-	-	-
+instr	StrMake	value	-	none	strmake {Bytes}, {Word}	StrMake gives the string of the address Bytes and the word Word.
+operand	StrMake	Bytes	reg	a	-	-	-	-
+operand	StrMake	Word	reg	b	-	-	-	-
+instr	Alloc	value	Calls Allocates	none	alloc {Bytes}{Drop}	Alloc gives a new box of Bytes bytes. Drop, where it is there, is which of the library's native drops, from 1\n(ir.nativeDropEntryOf), releases what the box holds: the box is a record's whose type has one (ast.libraryNativeDrop).\nNative code ignores it, since the type's drop routine calls the entry; the interpreter runs the release when it frees the box.
+operand	Alloc	Bytes	int	imm	-	-	-	-
+operand	Alloc	Drop	int	sub	-	-	-	" drop "
+instr	Call	optional	Reads Writes Calls Allocates Frees	none	call {Callee}({Args}){ErrReg}{Floats}{FloatResult}	Call applies Callee to Args.
+operand	Call	Callee	callee	c	-	-	-	-
+operand	Call	Args	regs	a	b	-	-	-
+operand	Call	ErrReg	errorReg	imm	-	-	Throws	" error "
+operand	Call	Floats	floats	a	-	-	-	" floats "
+operand	Call	FloatResult	flag	flags	-	-	FloatResult	" returns float"
+instr	CallRuntime	optional	Reads Writes Calls Allocates Frees	none	runtime {Symbol}({Args}){Routine}{Proven}{Failure}	CallRuntime applies the runtime entry Symbol to Args; Routine is what the entry stores to call\nlater (the destructor of a cown).
+operand	CallRuntime	Symbol	symbol	imm	-	-	-	-
+operand	CallRuntime	Args	regs	a	b	-	-	-
+operand	CallRuntime	Routine	routine	c	-	-	-	" routine "
+operand	CallRuntime	Proven	flag	flags	-	-	Proven	" proven"
+operand	CallRuntime	Failure	failure	a	-	-	-	" fails "
+instr	When	optional	Reads Writes Calls Allocates	none	when {Body} service [{Service}] captures [{Captures}]	When schedules the behaviour Body, a message, on the record of its service, the one register of\nService, capturing Captures. One that gives a register only makes its record, which it gives, for the runtime to queue\nlater: a message the runtime posts (README, "Stops").
+operand	When	Body	body	imm	-	-	-	-
+operand	When	Service	regs	a	b	-	-	-
+operand	When	Captures	moreRegs	c	-	-	-	-
+instr	Async	value	Reads Writes Calls Allocates	none	async {Callee}({Args})	Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its\npromise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it\nfailed with, for the await. The coroutine owns each argument a consumes parameter takes, and borrows the others.
+operand	Async	Callee	callee	c	-	-	-	-
+operand	Async	Args	regs	a	b	-	-	-
+instr	Closure	value	Reads Calls Allocates	none	closure {Body} [{Captures}]	Closure gives a new closure of the body Body, holding Captures: it owns each capture that Body says it owns, and\nborrows the others.
+operand	Closure	Body	body	imm	-	-	-	-
+operand	Closure	Captures	regs	a	b	-	-	-
+instr	FuncValue	value	Calls Allocates	none	funcvalue {Callee}	FuncValue gives a new closure of the function Callee, which captures nothing.
+operand	FuncValue	Callee	callee	c	-	-	-	-
+instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	callvalue({Args}){Floats}{FloatResult}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
+operand	CallValue	Args	regs	a	b	-	-	-
+operand	CallValue	Floats	floats	a	-	-	-	" floats "
+operand	CallValue	FloatResult	flag	flags	-	-	FloatResult	" returns float"
+instr	Box	value	Calls Allocates	none	box {Table}, {Value}	Box gives a new interface value: a box on the heap of the address of the table Table and the value Value, which\nthe box owns.
+operand	Box	Table	table	c	-	-	-	-
+operand	Box	Value	reg	a	-	-	-	-
+instr	FrameBox	value	Writes	none	framebox {Table}, {Value} in frame box {Box}	FrameBox gives an interface value whose box is the function's frame box Box, two words of its frame, with the\naddress of the table Table and the value Value: a value only lent to what borrows the interface value, or a scalar,\nwhich the box owns nothing of. The box lives as long as the frame, and a borrow cannot outlive the call it is lent to.
+operand	FrameBox	Table	table	c	-	-	-	-
+operand	FrameBox	Value	reg	a	-	-	-	-
+operand	FrameBox	Box	frameBox	imm	-	-	-	-
+instr	FrameArea	value	-	none	framearea {Words} in frame box {Box}	FrameArea gives the address of Words words of the function's frame, from its frame box Box on through as many\nboxes as they fill: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each\nelement. It owns nothing, lives as long as the frame, and a lent tuple cannot outlive the scope it is lent to.
+operand	FrameArea	Words	int	c	-	-	-	-
+operand	FrameArea	Box	frameBox	imm	-	-	-	-
+instr	FrameWipe	-	Writes	none	framewipe {Words} in frame box {Box}	FrameWipe writes zeros over the Words words of the frame area that starts at frame box Box, as a FrameArea of the same\nwords and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
+operand	FrameWipe	Words	int	c	-	-	-	-
+operand	FrameWipe	Box	frameBox	imm	-	-	-	-
+instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
+operand	CallWitness	Recv	enum	sub	-	ReceiverConv	-	-
+operand	CallWitness	Slot	int	c	-	-	-	-
+operand	CallWitness	Args	regs	a	b	-	-	-
+operand	CallWitness	ErrReg	errorReg	imm	-	-	Throws	" error "
+operand	CallWitness	Floats	floats	a	-	-	-	" floats "
+operand	CallWitness	FloatResult	flag	flags	-	-	FloatResult	" returns float"
+instr	IsType	value	Reads Calls	none	istype {Src} {Ty}	IsType gives 1 when the interface value Src holds a value of the type Ty, and 0 when it holds one of another type.
+operand	IsType	Src	reg	a	-	-	-	-
+operand	IsType	Ty	type	c	-	-	-	-
+instr	Drop	-	Calls Frees	none	drop {Src} {Ty}	Drop drops the value in Src, of type Ty.
+operand	Drop	Src	reg	a	-	-	-	-
+operand	Drop	Ty	type	c	-	-	-	-
+instr	DropSlot	-	Reads Writes Calls Frees	none	dropslot {Slot} {Ty}	DropSlot drops what a slot owns, of type Ty, and leaves it empty.
+operand	DropSlot	Slot	slot	imm	-	-	-	-
+operand	DropSlot	Ty	type	c	-	-	-	-
+instr	DropAt	-	Reads Writes Calls Frees	none	dropat {Addr} {Ty}	DropAt drops what an address holds, of type Ty, and leaves it empty.
+operand	DropAt	Addr	reg	a	-	-	-	-
+operand	DropAt	Ty	type	c	-	-	-	-
+instr	MoveSlot	value	Reads Writes	none	move {Slot}	MoveSlot reads a slot and leaves it empty.
+operand	MoveSlot	Slot	slot	imm	-	-	-	-
+instr	MoveAt	value	Reads Writes	none	moveat {Addr}	MoveAt reads the value at an address and leaves the place empty.
+operand	MoveAt	Addr	reg	a	-	-	-	-
+instr	Copy	value	Reads Calls Allocates	none	copy {Src} {Ty}	Copy gives a deep copy of Src, of type Ty.
+operand	Copy	Src	reg	a	-	-	-	-
+operand	Copy	Ty	type	c	-	-	-	-
+term	Jump	-	-	none	jump {Target}{Args}	Jump goes to Target, passing Args to its parameters.
+operand	Jump	Target	block	target	-	-	-	-
+operand	Jump	Args	edgeArgs	args	targetArgs	-	-	-
+term	Branch	-	-	none	branch {Cond}, {IfTrue}{TrueArgs}, {IfFalse}{FalseArgs}	Branch goes to IfTrue, passing TrueArgs, when Cond is not 0, else to IfFalse, passing FalseArgs.
+operand	Branch	Cond	reg	value	-	-	-	-
+operand	Branch	IfTrue	block	target	-	-	-	-
+operand	Branch	TrueArgs	edgeArgs	args	targetArgs	-	-	-
+operand	Branch	IfFalse	block	other	-	-	-	-
+operand	Branch	FalseArgs	moreEdgeArgs	otherArgs	-	-	-	-
+term	Switch	-	-	none	switch{Indexed} {Value} [{Cases}] default {Fallback}{FallbackArgs}	Switch goes to the target of the case that Value equals, passing the case's arguments, else to\nFallback, passing FallbackArgs. A switch that Indexed is on has a case for each value from the first case's up, in order,\nand is an indexed jump through a table of its cases: native code subtracts the first value, goes to Fallback past the\nlast, and otherwise jumps through the table.
+operand	Switch	Indexed	flag	flags	-	-	Indexed	".table"
+operand	Switch	Value	reg	value	-	-	-	-
+operand	Switch	Cases	cases	first	count	-	-	-
+operand	Switch	Fallback	block	target	-	-	-	-
+operand	Switch	FallbackArgs	edgeArgs	args	targetArgs	-	-	-
+term	Ret	-	Exits	none	ret {Value}	Ret returns Value.
+operand	Ret	Value	reg	value	-	-	-	-
+term	Trap	-	Exits	none	trap	Trap stops the program.
+term	Throw	-	Exits	none	throw {Err}	Throw returns the error Err, a case of the function's error plus 1, from a function that\nthrows.
+operand	Throw	Err	reg	value	-	-	-	-

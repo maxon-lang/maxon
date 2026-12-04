@@ -1,0 +1,135 @@
+// `InterruptAlarm` (stdlib/system/process/InterruptAlarm.maxon), the service over a watch armed with its own message: a signal
+// that comes while no request waits is pending, and `whenSignalled` is answered with it at once; a signal that comes while
+// requests wait answers every one of them, and is taken once; `take` gives the pending signals, the lowest number first, and then
+// none; and the alarm's end fails a request that still waits with `serviceStopped`. A second watch of the same signals paces each
+// step: its `next` returns once the hub has handed the signal to the alarm's watch too.
+// native-only
+// unsupported-targets: x64-windows
+//> a signal that comes while nothing waits is pending, and answers the next request at once: true
+//> a signal answers every request that waits, and is taken once: true
+//> take gives the pending signals, the lowest first, and then none: true
+//> the end of the alarm fails the request that waits with serviceStopped: true
+
+typealias Answer = Promise with (Signal, ReplyStopped)
+
+function signalSelf(signal Signal) returns bool
+	let own = try Process.open(Process.id()) otherwise return false
+	let sent = sendTo(own, signal: signal)
+	own.close()
+	return sent
+end 'signalSelf'
+
+function sendTo(handle ProcessHandle, signal Signal) returns bool
+	try handle.signal(signal) otherwise return false
+	return true
+end 'sendTo'
+
+function nameOf(signal Signal) returns String
+	return match signal 'name'
+		interrupt gives "interrupt"
+		hangup gives "hangup"
+		terminate gives "terminate"
+		quit gives "quit"
+		kill gives "kill"
+		stop gives "stop"
+		resume gives "resume"
+		user1 gives "user1"
+		user2 gives "user2"
+		windowChange gives "windowChange"
+	end 'name'
+end 'nameOf'
+
+function spelled(signals Signals) returns String
+	var out = ""
+	for signal in signals 'each'
+		out = "{out}{nameOf(signal)};"
+	end 'each'
+	return out
+end 'spelled'
+
+// paced sends the process a signal and waits until the pacing watch has it.
+function paced(mutates pacer InterruptWatch, signal Signal) returns bool
+	if not signalSelf(signal) then return false
+	return match pacer.next() 'got'
+		value(got) gives got == signal
+		unsupported or
+		denied or
+		ended gives false
+	end 'got'
+end 'paced'
+
+function watching() returns InterruptWatch
+	return try InterruptWatch.watch([Signal.user1, Signal.user2]) otherwise panic("user1 and user2 are watched on Linux and macOS")
+end 'watching'
+
+function asked(alarm InterruptAlarm.handle) returns Answer
+	return try alarm.whenSignalled() otherwise panic("a send to an alarm that runs")
+end 'asked'
+
+// answerOf is the signal a request was answered with, or `stopped`.
+function answerOf(consumes answer Answer) returns String
+	let signal = try await answer otherwise return "stopped"
+	return nameOf(signal)
+end 'answerOf'
+
+function takenOf(alarm InterruptAlarm.handle) returns String
+	return spelled(await (try alarm.take() otherwise panic("a send to an alarm that runs")))
+end 'takenOf'
+
+function ended(consumes alarm InterruptAlarm.owner)
+	alarm.handle.shutdown()
+	alarm.wait()
+end 'ended'
+
+function pendingFirst() returns bool
+	var pacer = watching()
+	let alarm = spawn InterruptAlarm.create(watching())
+	let sent = paced(pacer, signal: Signal.user1)
+	let got = answerOf(asked(alarm.handle))
+	let after = takenOf(alarm.handle)
+	ended(alarm)
+	pacer.cancel()
+	return sent and got == "user1" and after == ""
+end 'pendingFirst'
+
+function everyWaiter() returns bool
+	var pacer = watching()
+	let alarm = spawn InterruptAlarm.create(watching())
+	let first = asked(alarm.handle)
+	let second = asked(alarm.handle)
+	// A take after the requests is answered after they are held.
+	let before = takenOf(alarm.handle)
+	let sent = paced(pacer, signal: Signal.user2)
+	let one = answerOf(first)
+	let two = answerOf(second)
+	let after = takenOf(alarm.handle)
+	ended(alarm)
+	pacer.cancel()
+	return before == "" and sent and one == "user2" and two == "user2" and after == ""
+end 'everyWaiter'
+
+function takes() returns bool
+	var pacer = watching()
+	let alarm = spawn InterruptAlarm.create(watching())
+	let sent = paced(pacer, signal: Signal.user2) and paced(pacer, signal: Signal.user1) and paced(pacer, signal: Signal.user1)
+	let first = takenOf(alarm.handle)
+	let second = takenOf(alarm.handle)
+	ended(alarm)
+	pacer.cancel()
+	return sent and first == "user1;user2;" and second == ""
+end 'takes'
+
+function stopped() returns bool
+	let alarm = spawn InterruptAlarm.create(watching())
+	let waiting = asked(alarm.handle)
+	ended(alarm)
+	return answerOf(waiting) == "stopped"
+end 'stopped'
+
+function main() returns ExitCode
+	print("a signal that comes while nothing waits is pending, and answers the next request at once: {pendingFirst()}\n")
+	print("a signal answers every request that waits, and is taken once: {everyWaiter()}\n")
+	print("take gives the pending signals, the lowest first, and then none: {takes()}\n")
+	print("the end of the alarm fails the request that waits with serviceStopped: {stopped()}\n")
+	return 0
+end 'main'

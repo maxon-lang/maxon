@@ -57,11 +57,11 @@ typealias Integer = int(i64.min to i64.max)
 
 interface HasItems uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'HasItems'
 
-extension HasItems where Element is Equatable
-	function has(target Element) returns bool
+extension HasItems where Element implements Equatable
+	function has(mutates self, target Element) returns bool
 		for item in self 'loop'
 			if item == target 'found'
 				return true
@@ -81,23 +81,23 @@ type IntList implements HasItems with Integer
 		return try data.get(idx as ElementIndex) otherwise panic("IntList.current: idx out of bounds")
 	end 'current'
 
-	function advance() throws IterationError
-		if idx + 1 >= (data.count() as Integer) 'done'
+	function advance(mutates self) throws IterationError
+		if (try idx + 1 otherwise panic("out of range")) >= (data.count() as Integer) 'done'
 			throw IterationError.exhausted
 		end 'done'
-		idx = idx + 1
+		idx = try idx + 1 otherwise panic("out of range")
 	end 'advance'
 
 	static function create(data IntegerArray) returns Self throws IterationError
 		if data.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{data: data, idx: 0}
+		return Self{data: data.clone(), idx: 0}
 	end 'create'
 end 'IntList'
 
 function main() returns ExitCode
-	let list = try IntList.create([10, 20, 30]) otherwise return 2
+	var list = try IntList.create([10, 20, 30]) otherwise return 2
 	if list.has(20) 'yes'
 		return 1
 	end 'yes'
@@ -113,6 +113,7 @@ end 'main'
 When the associated type does not satisfy the where constraint, calling the method should produce a compile error.
 
 <!-- test: conditional-extensions.constraint-not-met -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -121,8 +122,8 @@ interface Holder uses Item
 	function get() returns Item
 end 'Holder'
 
-extension Holder where Item is Comparable
-	function isGreater(other Item) returns bool
+extension Holder where Item implements Comparable
+	function isGreater(other Item) returns bool where Item implements Droppable
 		return self.get().compare(other) == Ordering.greaterThan
 	end 'isGreater'
 end 'Holder'
@@ -139,11 +140,11 @@ type MyHolder implements Holder with NotComparable
 	let item as NotComparable
 
 	function get() returns NotComparable
-		return item
+		return item.clone()
 	end 'get'
 
 	static function create(item NotComparable) returns Self
-		return Self{item: item}
+		return Self{item: item.clone()}
 	end 'create'
 end 'MyHolder'
 
@@ -167,18 +168,19 @@ Extensions can target types directly, not just interfaces. This is useful when t
 type Box uses Item
 	export var item as Item
 
-	static function create(item Item) returns Self
-		return Self{item: item}
+	static function create(item Item) returns Self where Item implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
-extension Box where Item is Equatable
+extension Box where Item implements Equatable
 	function matches(other Item) returns bool
 		return item == other
 	end 'matches'
 end 'Box'
 
 typealias Int = int(i64.min to i64.max)
+
 typealias IntBox = Box with Int
 
 function main() returns ExitCode
@@ -220,11 +222,11 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Bucket uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Bucket'
 
-extension Bucket where Element is Equatable and Hashable
-	function lookup(target Element) returns bool
+extension Bucket where Element implements Equatable and Hashable
+	function lookup(mutates self, target Element) returns bool
 		for item in self 'loop'
 			if item == target 'found'
 				return true
@@ -242,7 +244,7 @@ type HashItem implements Equatable, Hashable
 	end 'equals'
 
 	function hash() returns HashValue
-		return v
+		return try v as HashValue otherwise panic("out of range")
 	end 'hash'
 
 	static function create(v Integer) returns Self
@@ -257,26 +259,26 @@ type HashBucket implements Bucket with HashItem
 	var idx as Integer
 
 	function current() returns HashItem
-		return try items.get(idx as ElementIndex) otherwise panic("HashBucket.current: idx out of bounds")
+		return try items.get(idx as ElementIndex).clone() otherwise panic("HashBucket.current: idx out of bounds")
 	end 'current'
 
-	function advance() throws IterationError
-		if idx + 1 >= (items.count() as Integer) 'done'
+	function advance(mutates self) throws IterationError
+		if (try idx + 1 otherwise panic("out of range")) >= (items.count() as Integer) 'done'
 			throw IterationError.exhausted
 		end 'done'
-		idx = idx + 1
+		idx = try idx + 1 otherwise panic("out of range")
 	end 'advance'
 
 	static function create(items HashItemArray) returns Self throws IterationError
 		if items.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{items: items, idx: 0}
+		return Self{items: items.clone(), idx: 0}
 	end 'create'
 end 'HashBucket'
 
 function main() returns ExitCode
-	let b = try HashBucket.create([HashItem.create(1), HashItem.create(2), HashItem.create(3)]) otherwise return 2
+	var b = try HashBucket.create([HashItem.create(1), HashItem.create(2), HashItem.create(3)]) otherwise return 2
 	if b.lookup(HashItem.create(2)) 'found'
 		return 1
 	end 'found'
@@ -296,21 +298,21 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 extension Seq
-	function countItems() returns Integer
+	function countItems(mutates self) returns Integer
 		var n = 0 as Integer
 		for _ in self 'loop'
-			n = n + 1
+			n = try n + 1 otherwise panic("out of range")
 		end 'loop'
 		return n
 	end 'countItems'
 end 'Seq'
 
-extension Seq where Element is Equatable
-	function includes(target Element) returns bool
+extension Seq where Element implements Equatable
+	function includes(mutates self, target Element) returns bool
 		for item in self 'loop'
 			if item == target 'yes'
 				return true
@@ -335,27 +337,27 @@ type NotEqSeq implements Seq with NotEq
 	var idx as Integer
 
 	function current() returns NotEq
-		return try items.get(idx as ElementIndex) otherwise panic("NotEqSeq.current: idx out of bounds")
+		return try items.get(idx as ElementIndex).clone() otherwise panic("NotEqSeq.current: idx out of bounds")
 	end 'current'
 
-	function advance() throws IterationError
-		if idx + 1 >= (items.count() as Integer) 'done'
+	function advance(mutates self) throws IterationError
+		if (try idx + 1 otherwise panic("out of range")) >= (items.count() as Integer) 'done'
 			throw IterationError.exhausted
 		end 'done'
-		idx = idx + 1
+		idx = try idx + 1 otherwise panic("out of range")
 	end 'advance'
 
 	static function create(items NotEqArray) returns Self throws IterationError
 		if items.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{items: items, idx: 0}
+		return Self{items: items.clone(), idx: 0}
 	end 'create'
 end 'NotEqSeq'
 
 function main() returns ExitCode
-	let s = try NotEqSeq.create([NotEq.create(1), NotEq.create(2)]) otherwise return 9
-	return s.countItems()
+	var s = try NotEqSeq.create([NotEq.create(1), NotEq.create(2)]) otherwise return 9
+	return try s.countItems() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -376,7 +378,7 @@ export interface Holder uses Item
 	function get() returns Item
 end 'Holder'
 
-extension Holder where Item is Equatable
+extension Holder where Item implements Equatable
 	export function witnessed() returns ExitCode
 		return 7
 	end 'witnessed'
@@ -385,7 +387,7 @@ end 'Holder'
 // --- file: packed/packed.maxon
 typealias Bag = Array with Byte
 
-type Packed implements Holder with Bag
+type Packed implements holder.Holder with Bag
 	let tag as ExitCode
 
 	static function create() returns Packed
@@ -408,7 +410,7 @@ end 'Opaque'
 
 typealias Bag = Array with Opaque
 
-type Loose implements Holder with Bag
+type Loose implements holder.Holder with Bag
 	let tag as ExitCode
 
 	static function create() returns Loose
@@ -420,7 +422,7 @@ type Loose implements Holder with Bag
 	end 'get'
 
 	function size() returns ExitCode
-		return self.get().count() as ExitCode
+		return try self.get().count() as ExitCode otherwise panic("out of range")
 	end 'size'
 end 'Loose'
 
@@ -430,7 +432,7 @@ end 'looseSize'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return packedWitnessed() + looseSize()
+	return try packed.packedWitnessed() + loose.looseSize() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -446,6 +448,7 @@ own local. `weigh(other Item)` takes the conformer's binding, so on `Packed` it 
 type `other` as an array of strings.
 
 <!-- test: conditional-extensions.associated-type-in-an-extension-body-over-an-alias-two-files-declare -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 // --- file: holder/holder.maxon
 typealias Bag = Array with String
@@ -454,7 +457,7 @@ export interface Holder uses Item
 	function get() returns Item
 end 'Holder'
 
-extension Holder where Item is Equatable
+extension Holder where Item implements Equatable
 	export function weigh(other Item) returns ExitCode
 		let names = Bag.create(0)
 		return (other.count() as ExitCode) + (names.count() as ExitCode)

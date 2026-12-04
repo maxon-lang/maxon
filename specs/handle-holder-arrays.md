@@ -21,7 +21,7 @@ A lane with no process-sampling substrate cannot open a `__ManagedHandle`, so an
 type Holder
 	export var h as __ManagedHandle
 
-	static function create(h __ManagedHandle) returns Self
+	static function create(consumes h __ManagedHandle) returns Self
 		return Self{h: h}
 	end 'create'
 end 'Holder'
@@ -42,6 +42,7 @@ end 'main'
 ```
 
 <!-- test: an-array-of-machine-pin-holders-is-dropped-on-every-lane -->
+<!-- skip: language difference: a __ManagedPin has a destructor, release, so it has no drop: a record that holds one is no Droppable value and an array of such records left to the end of its scope is E3919, where maxon's drop releases the pins (README, Where it differs from Maxon: MachinePin) -->
 <!-- tier: stdlib -->
 A lane with no green threads cannot take a `__ManagedPin`, so an array of structs holding one is empty there and its drop releases nothing.
 

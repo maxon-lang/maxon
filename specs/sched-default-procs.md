@@ -149,23 +149,26 @@ what moved was the count claim alone. ⇒ a reader who sets the variable globall
 is looking at the case doing its job; a reader who sees any OTHER case move is looking at a defect.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias AdderHandleArray = Array with Adder.handle
+
+typealias AdderHandleArray = Array with Adder.owner
 
 let serviceCount = 8
+
 let workPerService = 20000
+
 let mixModulus = 7
 
-type Adder
+service Adder
 	var acc as Integer
 
 	static function create() returns Self
 		return Self{acc: 0}
 	end 'create'
 
-	export function grind(seed Integer, work Integer)
+	export function grind(mutates self, seed Integer, work Integer)
 		var j = 0 as Integer
 		while j < work 'spin'
-			self.acc = self.acc + ((seed + j) mod mixModulus)
+			self.acc = try self.acc + ((seed + j) mod mixModulus) otherwise panic("out of range")
 			j = j + 1
 		end 'spin'
 	end 'grind'
@@ -176,38 +179,38 @@ type Adder
 end 'Adder'
 
 function main() returns ExitCode
-	let hs = AdderHandleArray.create(0)
-
+	var hs = AdderHandleArray.create(0)
 	var i = 0 as Integer
 	while i < serviceCount 'spawnEach'
-		hs.push(spawn Adder.create())
+		let adder = spawn Adder.create()
+		hs.push(adder)
 		i = i + 1
 	end 'spawnEach'
-
 	var k = 0 as Integer
 	while k < serviceCount 'sendEach'
-		let h = try hs.get(k as ElementIndex) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let h = (try hs.get(k as Count) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		try h.grind(k, work: workPerService) otherwise panic("an open mailbox with room takes the send")
 		k = k + 1
 	end 'sendEach'
-
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = try hs.get(n as ElementIndex) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		aggregate = aggregate + (try await h.total() otherwise 0)
+		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
-
 	// ⭐ The default's contract, as a comparison this program can make on any machine: with no
 	// `MAXON_MAX_PROCS` in the environment, the scheduler built one P per processor the OS reports.
 	var every = 0 as Integer
 	if Scheduler.processorCount() == Scheduler.machineCpuCount() 'agrees'
 		every = 1
 	end 'agrees'
-
 	print("every={every}\n")
 	print("aggregate={aggregate}\n")
+	for adder2 in hs.drain() 'hsDrained'
+		adder2.handle.shutdown()
+		adder2.wait()
+	end 'hsDrained'
 	return 0
 end 'main'
 ```
@@ -230,23 +233,26 @@ ONLY through the marker — the identical program with the marker removed prints
 is for.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias AdderHandleArray = Array with Adder.handle
+
+typealias AdderHandleArray = Array with Adder.owner
 
 let serviceCount = 8
+
 let workPerService = 20000
+
 let mixModulus = 7
 
-type Adder
+service Adder
 	var acc as Integer
 
 	static function create() returns Self
 		return Self{acc: 0}
 	end 'create'
 
-	export function grind(seed Integer, work Integer)
+	export function grind(mutates self, seed Integer, work Integer)
 		var j = 0 as Integer
 		while j < work 'spin'
-			self.acc = self.acc + ((seed + j) mod mixModulus)
+			self.acc = try self.acc + ((seed + j) mod mixModulus) otherwise panic("out of range")
 			j = j + 1
 		end 'spin'
 	end 'grind'
@@ -257,31 +263,32 @@ type Adder
 end 'Adder'
 
 function main() returns ExitCode
-	let hs = AdderHandleArray.create(0)
-
+	var hs = AdderHandleArray.create(0)
 	var i = 0 as Integer
 	while i < serviceCount 'spawnEach'
-		hs.push(spawn Adder.create())
+		let adder = spawn Adder.create()
+		hs.push(adder)
 		i = i + 1
 	end 'spawnEach'
-
 	var k = 0 as Integer
 	while k < serviceCount 'sendEach'
-		let h = try hs.get(k as ElementIndex) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let h = (try hs.get(k as Count) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		try h.grind(k, work: workPerService) otherwise panic("an open mailbox with room takes the send")
 		k = k + 1
 	end 'sendEach'
-
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = try hs.get(n as ElementIndex) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		aggregate = aggregate + (try await h.total() otherwise 0)
+		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
-
 	print("procs={Scheduler.processorCount()}\n")
 	print("aggregate={aggregate}\n")
+	for adder2 in hs.drain() 'hsDrained'
+		adder2.handle.shutdown()
+		adder2.wait()
+	end 'hsDrained'
 	return 0
 end 'main'
 ```
@@ -308,23 +315,26 @@ processor count for a reason having nothing to do with the answer. What this cas
 different schedulers.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias AdderHandleArray = Array with Adder.handle
+
+typealias AdderHandleArray = Array with Adder.owner
 
 let serviceCount = 8
+
 let workPerService = 20000
+
 let mixModulus = 7
 
-type Adder
+service Adder
 	var acc as Integer
 
 	static function create() returns Self
 		return Self{acc: 0}
 	end 'create'
 
-	export function grind(seed Integer, work Integer)
+	export function grind(mutates self, seed Integer, work Integer)
 		var j = 0 as Integer
 		while j < work 'spin'
-			self.acc = self.acc + ((seed + j) mod mixModulus)
+			self.acc = try self.acc + ((seed + j) mod mixModulus) otherwise panic("out of range")
 			j = j + 1
 		end 'spin'
 	end 'grind'
@@ -335,30 +345,31 @@ type Adder
 end 'Adder'
 
 function main() returns ExitCode
-	let hs = AdderHandleArray.create(0)
-
+	var hs = AdderHandleArray.create(0)
 	var i = 0 as Integer
 	while i < serviceCount 'spawnEach'
-		hs.push(spawn Adder.create())
+		let adder = spawn Adder.create()
+		hs.push(adder)
 		i = i + 1
 	end 'spawnEach'
-
 	var k = 0 as Integer
 	while k < serviceCount 'sendEach'
-		let h = try hs.get(k as ElementIndex) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let h = (try hs.get(k as Count) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		try h.grind(k, work: workPerService) otherwise panic("an open mailbox with room takes the send")
 		k = k + 1
 	end 'sendEach'
-
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = try hs.get(n as ElementIndex) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		aggregate = aggregate + (try await h.total() otherwise 0)
+		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
-
 	print("aggregate={aggregate}\n")
+	for adder2 in hs.drain() 'hsDrained'
+		adder2.handle.shutdown()
+		adder2.wait()
+	end 'hsDrained'
 	return 0
 end 'main'
 ```
@@ -380,23 +391,26 @@ count exactly, above the machine's count as well as below it, so `procs=4` holds
 sixteen-processor host alike.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias AdderHandleArray = Array with Adder.handle
+
+typealias AdderHandleArray = Array with Adder.owner
 
 let serviceCount = 8
+
 let workPerService = 20000
+
 let mixModulus = 7
 
-type Adder
+service Adder
 	var acc as Integer
 
 	static function create() returns Self
 		return Self{acc: 0}
 	end 'create'
 
-	export function grind(seed Integer, work Integer)
+	export function grind(mutates self, seed Integer, work Integer)
 		var j = 0 as Integer
 		while j < work 'spin'
-			self.acc = self.acc + ((seed + j) mod mixModulus)
+			self.acc = try self.acc + ((seed + j) mod mixModulus) otherwise panic("out of range")
 			j = j + 1
 		end 'spin'
 	end 'grind'
@@ -407,31 +421,32 @@ type Adder
 end 'Adder'
 
 function main() returns ExitCode
-	let hs = AdderHandleArray.create(0)
-
+	var hs = AdderHandleArray.create(0)
 	var i = 0 as Integer
 	while i < serviceCount 'spawnEach'
-		hs.push(spawn Adder.create())
+		let adder = spawn Adder.create()
+		hs.push(adder)
 		i = i + 1
 	end 'spawnEach'
-
 	var k = 0 as Integer
 	while k < serviceCount 'sendEach'
-		let h = try hs.get(k as ElementIndex) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let h = (try hs.get(k as Count) otherwise panic("hs.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		try h.grind(k, work: workPerService) otherwise panic("an open mailbox with room takes the send")
 		k = k + 1
 	end 'sendEach'
-
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < serviceCount 'collect'
-		let h = try hs.get(n as ElementIndex) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		aggregate = aggregate + (try await h.total() otherwise 0)
+		let h = (try hs.get(n as Count) otherwise panic("hs.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		aggregate = try aggregate + (try await h.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
-
 	print("procs={Scheduler.processorCount()}\n")
 	print("aggregate={aggregate}\n")
+	for adder2 in hs.drain() 'hsDrained'
+		adder2.handle.shutdown()
+		adder2.wait()
+	end 'hsDrained'
 	return 0
 end 'main'
 ```

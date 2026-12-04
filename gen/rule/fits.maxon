@@ -1,0 +1,340 @@
+// The Maxon that a rule's expressions call is in maxon-bin/backend: constants, functions, and the types of the fields they become.
+// A conversion of an expression to a field's type is a try only where the expression can be out of the type's range, since
+// the compiler refuses a try that covers nothing that can fail (README, "Checked arithmetic"); the generator knows the types
+// of what it can see and no more, so an expression it cannot place keeps its try.
+
+// supportDir is where the Maxon of the backend lives, from which the declarations that rules name are read.
+let supportDir = "maxon-bin/backend"
+
+// generatedPrefix starts the name of the files this generator itself writes, which are no source of types.
+let generatedPrefix = "lower_"
+
+let maxonExtension = ".maxon"
+
+// Bound is an integer of a type's range: its sign and its magnitude, which the ranges of the backend's types hold in 64 bits.
+type Bound
+	var negative as bool
+	var magnitude as Count
+
+	static function make(negative bool, magnitude Count) returns Bound
+		return Bound{negative: negative and magnitude != 0, magnitude: magnitude}
+	end 'make'
+
+	// atMost is whether the bound is at most other.
+	function atMost(other Bound) returns bool
+		if negative != other.negative then return negative
+		if negative then return magnitude >= other.magnitude
+		return magnitude <= other.magnitude
+	end 'atMost'
+end 'Bound'
+
+// Range is the values of an integer type.
+type Range
+	var lo as Bound
+	var hi as Bound
+
+	static function make(lo Bound, hi Bound) returns Range
+		return Range{lo: lo.clone(), hi: hi.clone()}
+	end 'make'
+
+	static function exactly(v Bound) returns Range
+		return Range{lo: v.clone(), hi: v.clone()}
+	end 'exactly'
+
+	// within is whether every value of the range is a value of o.
+	function within(o Range) returns bool
+		return o.lo.atMost(lo) and hi.atMost(o.hi)
+	end 'within'
+end 'Range'
+
+typealias RangeByName = Map with String, Range
+
+typealias TypeByName = Map with String, String
+
+// Support is what the backend's source declares about the names that rules use: the ranges of its integer types and of
+// its constants, and the type each function returns.
+type Support
+	var types as RangeByName
+	var constants as RangeByName
+	var functions as TypeByName
+
+	static function empty() returns Support
+		var types = RangeByName.create()
+		types.upsert("FullRangeInt", value: i64Range())
+		types.upsert("Word", value: i64Range())
+		types.upsert("Count", value: Range.make(Bound.make(false, magnitude: 0), hi: Bound.make(false, magnitude: 18446744073709551615)))
+		return Support{types: types, constants: RangeByName.create(), functions: TypeByName.create()}
+	end 'empty'
+end 'Support'
+
+function i64Range() returns Range
+	return Range.make(Bound.make(true, magnitude: 9223372036854775808), hi: Bound.make(false, magnitude: 9223372036854775807))
+end 'i64Range'
+
+// readSupport reads the typealiases, the constants of a literal and the return types of the functions of the backend's
+// hand-written files, in the order of their names.
+function readSupport() returns Support
+	var s = Support.empty()
+	var names = StringArray.create(0)
+	let dir = try FilePath.from(supportDir) otherwise panic("rule: {supportDir} is not a path")
+	let listed = try Directory.list(dir) otherwise return s
+	for entry in listed 'files'
+		let name = entry.filename()
+		if name.endsWith(maxonExtension) and not name.startsWith(generatedPrefix) and not name.startsWith(".") then names.push(name)
+	end 'files'
+	names.sort()
+	var lines = StringArray.create(0)
+	for name in names 'read'
+		let path = try FilePath.from("{supportDir}/{name}") otherwise panic("rule: {name} is not a path")
+		let src = try File.readText(path) otherwise panic("the backend's source: cannot read {supportDir}/{name}")
+		for line in splitBytes(src.replace("\r\n", with: "\n"), sep: 10 as Byte) 'lines'
+			lines.push(line.clone())
+		end 'lines'
+	end 'read'
+	// A constant names its type, which may be declared in a file that comes after its own.
+	for line in lines 'types'
+		readType(s, line: line)
+	end 'types'
+	for line in lines 'declarations'
+		readDeclaration(s, line: line)
+	end 'declarations'
+	return s
+end 'readSupport'
+
+// isWord is whether c is of \w, a letter, a digit or _, and isQualified whether it is that or a dot.
+function isWord(c Byte) returns bool
+	return isNameStart(c) or ascii.isDigit(c)
+end 'isWord'
+
+function isQualified(c Byte) returns bool
+	return isWord(c) or c == dotByte
+end 'isQualified'
+
+// Scan reads a line from the left.
+type Scan
+	var text as String
+	var at as Count
+
+	static function of(text String) returns Scan
+		return Scan{text: text.clone(), at: 0}
+	end 'of'
+
+	// literal takes a text where the scan is, and says whether it was there.
+	function literal(mutates self, s String) returns bool
+		let n = s.byteLength()
+		if n > text.byteLength() or at > text.byteLength() - n then return false
+		if text.sliceBytes(at, endPos: plusN(at, n: n)) != s then return false
+		at = plusN(at, n: n)
+		return true
+	end 'literal'
+
+	// run is the bytes from where the scan is that a predicate holds for, which it takes.
+	function word(mutates self, qualified bool) returns String
+		let start = at
+		while at < text.byteLength() and (isQualified(text.byteAt(at)) if qualified else isWord(text.byteAt(at))) 'bytes'
+			at = at + 1
+		end 'bytes'
+		return text.sliceBytes(start, endPos: at).clone()
+	end 'word'
+
+	// decimal is an optional minus and digits, or empty where there are no digits.
+	function decimal(mutates self) returns String
+		let start = at
+		_ = literal("-")
+		let digits = at
+		while at < text.byteLength() and ascii.isDigit(text.byteAt(at)) 'digits'
+			at = at + 1
+		end 'digits'
+		if at == digits 'none'
+			at = start
+			return ""
+		end 'none'
+		return text.sliceBytes(start, endPos: at).clone()
+	end 'decimal'
+
+	function done() returns bool
+		return at == text.byteLength()
+	end 'done'
+end 'Scan'
+
+// readType takes in one line of source that declares a type: typealias Name = int(lo to hi), exported or not.
+function readType(mutates s Support, line String)
+	var sc = Scan.of(line)
+	_ = sc.literal("export ")
+	if not sc.literal("typealias ") then return
+	let name = sc.word(false)
+	if name == "" or not sc.literal(" = int(") then return
+	let lo = sc.decimal()
+	if lo == "" or not sc.literal(" to ") then return
+	let hi = sc.decimal()
+	if hi == "" or not sc.literal(")") then return
+	s.types.upsert(name, value: Range.make(parseBound(lo), hi: parseBound(hi)))
+end 'readType'
+
+// readDeclaration takes in one line of source that declares a function, with the type it returns, or a constant of a
+// literal, with the type it names if it names one.
+function readDeclaration(mutates s Support, line String)
+	var sc = Scan.of(line)
+	_ = sc.literal("export ")
+	let start = sc.at
+	if sc.literal("function ") 'function'
+		let name = sc.word(false)
+		if name != "" and sc.literal("(") 'params'
+			let returned = returnedType(line, from: sc.at)
+			if returned != "" 'returns'
+				s.functions.upsert(name, value: returned)
+				return
+			end 'returns'
+		end 'params'
+	end 'function'
+	sc.at = start
+	if not sc.literal("let ") then return
+	let name = sc.word(false)
+	if name == "" or not sc.literal(" = ") then return
+	let value = literalText(sc)
+	if value == "" then return
+	var named = ""
+	if sc.literal(" as ") 'as'
+		named = sc.word(true)
+		if named == "" then return
+	end 'as'
+	if not sc.done() then return
+	var v = Range.exactly(parseBound(value))
+	if named != "" 'named'
+		let key = tsv.withoutPrefix(named, prefix: "ir.")
+		if not s.types.contains(key) then return
+		v = (try s.types.get(key) otherwise panic("rule: a type the map holds has no range")).clone()
+	end 'named'
+	s.constants.upsert(name, value: v)
+end 'readDeclaration'
+
+// returnedType is what `.*\) returns ([\w.]+)` takes of a line from where its parameters open: the type after the last ")
+// returns " that a type follows, or empty.
+function returnedType(line String, from Count) returns String
+	let marker = ") returns "
+	let m = marker.byteLength()
+	var found = ""
+	var i = from
+	while m <= line.byteLength() and i <= line.byteLength() - m 'places'
+		if line.sliceBytes(i, endPos: plusN(i, n: m)) == marker 'marker'
+			var sc = Scan.of(line)
+			sc.at = plusN(i, n: m)
+			let ty = sc.word(true)
+			if ty != "" then found = ty
+		end 'marker'
+		i = plusOne(i)
+	end 'places'
+	return found
+end 'returnedType'
+
+// literalText is the integer literal where the scan is, `-?(?:0x[0-9a-fA-F_]+|\d+)`, which it takes, or empty.
+function literalText(mutates sc Scan) returns String
+	let start = sc.at
+	_ = sc.literal("-")
+	let digits = sc.at
+	if sc.literal("0x") 'hex'
+		let hexStart = sc.at
+		while sc.at < sc.text.byteLength() and isHexDigit(sc.text.byteAt(sc.at)) 'hexDigits'
+			sc.at = sc.at + 1
+		end 'hexDigits'
+		if sc.at > hexStart and (sc.done() or sc.text.byteAt(sc.at) == spaceByte) then return sc.text.sliceBytes(start, endPos: sc.at).clone()
+		sc.at = digits
+	end 'hex'
+	while sc.at < sc.text.byteLength() and ascii.isDigit(sc.text.byteAt(sc.at)) 'digits'
+		sc.at = sc.at + 1
+	end 'digits'
+	if sc.at == digits 'none'
+		sc.at = start
+		return ""
+	end 'none'
+	return sc.text.sliceBytes(start, endPos: sc.at).clone()
+end 'literalText'
+
+// digitValue is the value of a digit of any base up to 16, either case, or 16 for no digit.
+function digitValue(c Byte) returns Count
+	if ascii.isDigit(c) then return try (c as Count) - 48 otherwise panic("rule: a digit below 0")
+	if c >= 97 and c <= 102 then return (c - 87) as Count
+	if c >= 65 and c <= 70 then return (c - 55) as Count
+	return 16
+end 'digitValue'
+
+function isHexDigit(c Byte) returns bool
+	return ascii.isDigit(c) or c >= 97 and c <= 102 or c >= 65 and c <= 70 or c == underscoreByte
+end 'isHexDigit'
+
+// parseBound is an integer of the source, as Go's big.Int SetString reads it in base 0 with its underscores left out:
+// decimal, hex after 0x, octal after a leading 0.
+function parseBound(text String) returns Bound
+	let digits = text.replace("_", with: "")
+	var negative = false
+	var at = 0 as Count
+	if digits.startsWith("-") 'minus'
+		negative = true
+		at = 1
+	end 'minus'
+	var base = 10 as Count
+	if digits.sliceBytes(at, endPos: digits.byteLength()).startsWith("0x") 'hex'
+		base = 16
+		at = at + 2
+	end 'hex' else if digits.byteLength() > at + 1 and digits.byteAt(at) == zeroByte 'octal'
+		base = 8
+		at = at + 1
+	end 'octal'
+	if at >= digits.byteLength() then panic("{output.quoted(text)} is no integer")
+	var m = 0 as Count
+	for i in at upto digits.byteLength() 'digits'
+		let d = digitValue(digits.byteAt(i))
+		if d >= base then panic("{output.quoted(text)} is no integer")
+		m = try m * base + d otherwise panic("rule: {text} is past 64 bits")
+	end 'digits'
+	return Bound.make(negative, magnitude: m)
+end 'parseBound'
+
+// fitsType is whether the expression a rule writes is always a value of the type ty: a constant inside it, a call of a
+// function that returns a type inside it, or the constant operand of the pattern, a word, where ty holds every word.
+function fitsType(text String, ty String, vars Vars, s Support) returns bool
+	if not s.types.contains(ty) then return false
+	let target = try s.types.get(ty) otherwise panic("rule: a type the map holds has no range")
+	var t = tsv.trimmed(text)
+	while t.startsWith("(") and t.endsWith(")") and t.byteLength() >= 2 and balanced(t.sliceBytes(1, endPos: t.byteLength() - 1)) 'parens'
+		t = tsv.trimmed(t.sliceBytes(1, endPos: t.byteLength() - 1))
+	end 'parens'
+	if isWholeName(t) 'name'
+		if vars.has(t) 'variable'
+			let b = vars.get(t)
+			return not b.reg and b.kind == ir.Kind.word and i64Range().within(target)
+		end 'variable'
+		if not s.constants.contains(t) then return false
+		return (try s.constants.get(t) otherwise panic("rule: a constant the map holds has no range")).within(target)
+	end 'name'
+	var sc = Scan.of(t)
+	let name = sc.word(false)
+	if name == "" or not sc.literal("(") or not t.endsWith(")") or not balanced(t.sliceBytes(name.byteLength(), endPos: t.byteLength())) then return false
+	if not s.functions.contains(name) then return false
+	let returned = tsv.withoutPrefix(try s.functions.get(name) otherwise panic("rule: a function the map holds has no type"), prefix: "ir.")
+	if not s.types.contains(returned) then return false
+	return (try s.types.get(returned) otherwise panic("rule: a type the map holds has no range")).within(target)
+end 'fitsType'
+
+function isWholeName(text String) returns bool
+	if text == "" then return false
+	for i in 0 upto text.byteLength() 'bytes'
+		if not isWord(text.byteAt(i)) then return false
+	end 'bytes'
+	return true
+end 'isWholeName'
+
+// balanced is whether every parenthesis of text closes and none closes before it opens.
+function balanced(text String) returns bool
+	var depth = 0 as FullRangeInt
+	for i in 0 upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c == openByte 'opens'
+			depth = try depth + 1 otherwise panic("rule: parentheses past a word")
+		end 'opens' else if c == closeByte 'closes'
+			depth = try depth - 1 otherwise panic("rule: parentheses past a word")
+			if depth < 0 then return false
+		end 'closes'
+	end 'bytes'
+	return depth == 0
+end 'balanced'

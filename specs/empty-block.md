@@ -86,11 +86,13 @@ error E3082: specs/empty-block/empty-for-range.maxon:4:2: empty block: 'loop'
 ```
 
 <!-- test: empty-otherwise -->
+<!-- positions: moved -->
 The block-form `try … otherwise` handler is parsed by the same `parseBlockBody` as the four above, so
 it is refused by the same check. Pinned because it is the one construct the check reaches that no
 other test in this file covers: deleting the check left the other five red and this one silent.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode

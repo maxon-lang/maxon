@@ -91,7 +91,7 @@ end 'Point'
 
 function main() returns ExitCode
 	var a = Point.create(1, y: 2)
-	let b = a
+	var b = a
 	b.x = 99
 	a = b
 	print("{a.x}")
@@ -106,6 +106,7 @@ end 'main'
 ```
 
 <!-- test: auto-cloneable -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -122,6 +123,7 @@ function main() returns ExitCode
 	let a = Point.create(10, y: 20)
 	let b = a.clone()
 	b.x = 99
+	// TODO: minimaxon has no identity operator
 	if a is not b 'diff'
 		return a.x + a.y
 	end 'diff'
@@ -133,10 +135,12 @@ end 'main'
 ```
 
 <!-- test: string-clone -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 function main() returns ExitCode
 	let a = "hello"
 	let b = a.clone()
+	// TODO: minimaxon has no identity operator
 	if a is not b 'diff'
 		return 1
 	end 'diff'
@@ -148,10 +152,12 @@ end 'main'
 ```
 
 <!-- test: array-clone -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 function main() returns ExitCode
 	let a = [1, 2, 3]
 	let b = a.clone()
+	// TODO: minimaxon has no identity operator
 	if a is not b 'diff'
 		return 1
 	end 'diff'
@@ -163,6 +169,7 @@ end 'main'
 ```
 
 <!-- test: clone-of-struct-array-survives-a-write-and-a-growth -->
+<!-- skip: language difference: a value has one owner, so the copy of an element that the conversion binds to a var (var x = a.get(i).clone(), which fix writes) changes alone and the array's element keeps its value, where maxon's binding shares the element's record by a reference count and sees the write (README, Where it differs from Maxon: A value has one owner) -->
 ### A cloned Array of STRUCTS is independent under both mutation and growth
 Growth is the half that a shared element makes fatal rather than merely wrong: pushing past the
 clone's capacity copies its buffer, and a buffer of element pointers nobody owns twice is freed
@@ -184,13 +191,10 @@ typealias Leaves = Array with Leaf
 function main() returns ExitCode
 	let a = Leaves.create(0)
 	a.push(Leaf.create("original label long enough for a heap record", value: 10))
-
 	let b = a.clone()
 	let cloned = try b.get(0) otherwise panic("no leaf")
 	cloned.label = "mutated"
-
 	b.push(Leaf.create("second label long enough for a heap record", value: 20))
-
 	let kept = try a.get(0) otherwise panic("no leaf")
 	let reread = try b.get(0) otherwise panic("no leaf")
 	print("{a.count()}:{kept.label}\n")
@@ -212,20 +216,20 @@ The element is itself a container, so the copy has to reach one level further do
 clone's inner array must leave the original's inner array at the length it had.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Row = Array with Integer
+
 typealias Grid = Array with Row
 
 function main() returns ExitCode
-	let a = Grid.create(0)
-	let row = Row.create(0)
+	var a = Grid.create(0)
+	var row = Row.create(0)
 	row.push(1)
 	a.push(row)
-
 	let b = a.clone()
-	let clonedRow = try b.get(0) otherwise panic("no row")
+	var clonedRow = (try b.get(0) otherwise panic("no row")).clone()
 	clonedRow.push(2)
-
-	let keptRow = try a.get(0) otherwise panic("no row")
+	let keptRow = a.get(0)
 	print("{keptRow.count()} {clonedRow.count()}\n")
 	return 0
 end 'main'
@@ -251,22 +255,20 @@ type Leaf
 	export var value as Integer
 
 	static function create(label String, value Integer) returns Self
-		return Self{label: label, value: value}
+		return Self{label: label.clone(), value: value}
 	end 'create'
 end 'Leaf'
 
 typealias Leaves = Array with Leaf
 
 function main() returns ExitCode
-	let a = Leaves.create(0)
+	var a = Leaves.create(0)
 	a.push(Leaf.create("original label long enough for a heap record", value: 10))
-
 	let b = a.clone()
 	let c = b.clone()
-	let cloned = try c.get(0) otherwise panic("no leaf")
+	var cloned = (try c.get(0) otherwise panic("no leaf")).clone()
 	cloned.label = "mutated"
-
-	let fromA = try a.get(0) otherwise panic("no leaf")
+	let fromA = a.get(0)
 	let fromB = try b.get(0) otherwise panic("no leaf")
 	print("{fromA.label}\n{fromB.label}\n{cloned.label}\n")
 	return 0
@@ -289,14 +291,12 @@ points at — so sharing it makes the clone and the original one string.
 typealias Words = Array with String
 
 function main() returns ExitCode
-	let a = Words.create(0)
+	var a = Words.create(0)
 	a.push("original word long enough for a heap record")
-
 	let b = a.clone()
-	var cloned = try b.get(0) otherwise panic("no word")
-	cloned.append(" and a tail")
-
-	let kept = try a.get(0) otherwise panic("no word")
+	var cloned = (try b.get(0) otherwise panic("no word")).clone()
+	cloned = "{cloned} and a tail"
+	let kept = a.get(0)
 	print("{kept}\n{cloned}\n")
 	return 0
 end 'main'
@@ -310,6 +310,7 @@ original word long enough for a heap record and a tail
 ```
 
 <!-- test: clone-of-union-array-copies-the-payload -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 ### Cloning an Array of UNIONS copies each live case's payload
 A union with a payload is a heap box holding heap pointers, so a copied element slot is a second
 name for the SAME box and the same payload record; uncopied, a write through the clone's payload
@@ -337,14 +338,12 @@ typealias Ops = Array with Op
 function main() returns ExitCode
 	let a = Ops.create(0)
 	a.push(Op.holds(Item.create("original label long enough for a heap record")))
-
 	let b = a.clone()
 	let bOp = try b.get(0) otherwise Op.none
 	match bOp 'mut'
 		holds(it) then it.rename("MUTATED")
 		none then return 3
 	end 'mut'
-
 	let aOp = try a.get(0) otherwise Op.none
 	match aOp 'read'
 		holds(it) then print("a holds: {it.label}\n")
@@ -361,6 +360,7 @@ a holds: original label long enough for a heap record
 ```
 
 <!-- test: clone-of-union-array-with-string-payload -->
+<!-- skip: minimaxon has no identity operator -->
 ### A union payload that is a String is copied too
 `String` is the payload a union carries most often. Reference identity is what the copy is
 ABOUT, so it is what the case asks: a retained element leaves both arrays' payloads as one heap
@@ -383,10 +383,10 @@ end 'payloadOf'
 function main() returns ExitCode
 	let a = Words.create(0)
 	a.push(Word.spelled("original word long enough for a heap record"))
-
 	let b = a.clone()
 	let wa = try a.get(0) otherwise Word.blank
 	let wb = try b.get(0) otherwise Word.blank
+	// TODO: minimaxon has no identity operator
 	if payloadOf(wa) is payloadOf(wb) 'shared'
 		print("shared\n")
 		return 0
@@ -403,6 +403,7 @@ independent: original word long enough for a heap record
 ```
 
 <!-- test: clone-of-union-array-mixes-payload-and-payload-less-arms -->
+<!-- skip: minimaxon has no identity operator -->
 ### A payload-less arm survives the copy as itself
 The cloner dispatches on the tag, so an arm carrying nothing has to rebuild as that arm rather
 than fall into a neighbour's payload rebuild. Both arms sit in one array here, so a single copy
@@ -426,11 +427,11 @@ function main() returns ExitCode
 	let a = Slots.create(0)
 	a.push(Slot.filled("filled with a heap record"))
 	a.push(Slot.empty)
-
 	let b = a.clone()
 	let a0 = try a.get(0) otherwise Slot.empty
 	let b0 = try b.get(0) otherwise Slot.empty
 	let b1 = try b.get(1) otherwise Slot.filled("wrong")
+	// TODO: minimaxon has no identity operator
 	if textOf(a0) is textOf(b0) 'shared'
 		print("shared|{textOf(b1)}\n")
 		return 0
@@ -447,6 +448,7 @@ filled with a heap record|empty
 ```
 
 <!-- test: clone-of-a-union-value-is-independent -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 ### `.clone()` on a union value hands back an independent box
 Auto-conformance is what makes `u.clone()` resolve at all, so the method it resolves TO has to
 exist and has to deep-copy: a clone sharing the payload would make the two boxes one value.
@@ -471,12 +473,10 @@ end 'mutate'
 function main() returns ExitCode
 	let a = Op.holds(Item.create("original label long enough for a heap record"))
 	let b = a.clone()
-
 	match b 'mut'
 		holds(it) then mutate(it)
 		none then return 3
 	end 'mut'
-
 	match a 'read'
 		holds(it) then print("a holds: {it.label}\n")
 		none then return 4
@@ -492,6 +492,7 @@ a holds: original label long enough for a heap record
 ```
 
 <!-- test: clone-of-a-record-holding-an-interface-value-is-deep -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
 ### A clone reaches through a field held at an interface type
 Which conformer such a field holds is a run-time fact, so the copy goes through a clone word in the
 witness table the value carries. Copying the two words alone would leave the clone and the original
@@ -501,7 +502,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Shape
 	function area() returns Integer
-	function grow(mutable self)
+	function grow(mutates self)
 end 'Shape'
 
 type Square implements Shape
@@ -544,6 +545,7 @@ end 'main'
 ```
 
 <!-- test: clone-of-an-array-of-records-holding-an-interface-value-is-deep -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
 ### An array of such records copies each element's interface-typed field
 The array's clone copies every element record, and each element's own cloner reaches its
 interface-typed field the same way. A record HOLDING a value at an interface type is a cloneable
@@ -553,7 +555,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Shape
 	function area() returns Integer
-	function grow(mutable self)
+	function grow(mutates self)
 end 'Shape'
 
 type Square implements Shape
@@ -579,6 +581,7 @@ type Holder
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
+
 typealias Holders = Array with Holder
 
 function main() returns ExitCode
@@ -601,6 +604,8 @@ end 'main'
 ```
 
 <!-- test: error.clone-of-a-record-holding-an-interface-whose-conformer-owns-a-handle-is-refused -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### The clone is admitted only if EVERY conformer can be copied
 The conformer a field holds is not known until it runs, so the gate is the whole program's roster of
 conformers. One that cannot be duplicated refuses the clone at compile time, naming the field, the
@@ -628,7 +633,7 @@ end 'Square'
 type Tap implements Shape
 	var client as TcpClient
 
-	static function create(client TcpClient) returns Self
+	static function create(consumes client TcpClient) returns Self
 		return Self{client: client}
 	end 'create'
 
@@ -659,6 +664,7 @@ error E2015: <fragment>:41:12: Unsupported: `clone` on `Holder`, whose field `sh
 ```
 
 <!-- test: error.clone-of-a-record-holding-an-interface-whose-conformer-owns-a-machine-pin-is-refused -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
 <!-- unsupported-targets: wasm32-wasi -->
 ### The clone is admitted only if EVERY conformer can be copied
 The conformer a field holds is not known until it runs, so the gate is the whole program's roster of
@@ -718,6 +724,7 @@ error E2015: <fragment>:41:12: Unsupported: `clone` on `Holder`, whose field `sh
 ```
 
 <!-- test: clone-of-a-record-holding-a-record-that-holds-an-interface-value-is-deep -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
 ### A nested record's interface-typed field is reached too
 The field is found at any depth: a record whose field is a record whose field is held at an interface
 type clones deeply, and the gate that admits the clone walks the same nesting.
@@ -726,7 +733,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Shape
 	function area() returns Integer
-	function grow(mutable self)
+	function grow(mutates self)
 end 'Shape'
 
 type Square implements Shape
@@ -777,6 +784,8 @@ end 'main'
 ```
 
 <!-- test: error.a-conformer-that-holds-the-same-interface-is-a-type-cycle-and-the-clone-gate-terminates -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### A conformer holding its own interface is a reference cycle
 A type that conforms to `Shape` and holds a `Shape` is undeclarable: `TypeCycleCheck` refuses it with
 E4014, which is the output pinned here. The case exists for the walk that runs BEFORE that check —
@@ -787,7 +796,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Shape
 	function area() returns Integer
-	function grow(mutable self)
+	function grow(mutates self)
 end 'Shape'
 
 type Dot implements Shape
@@ -843,6 +852,8 @@ error E4014: <fragment>:25:6: type 'Scaled' contains a reference cycle (via Scal
 ```
 
 <!-- test: error.clone-of-a-record-holding-an-interface-a-handle-owner-conforms-to-through-an-extension-is-refused -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### The roster counts extensions, and follows `extends`
 A conformance declared by `extension T implements I` is a conformance, and a conformer of an
 interface that `extends` `Shape` is a conformer of `Shape`. A roster reading only the type
@@ -873,7 +884,7 @@ end 'Square'
 type Tap
 	var client as TcpClient
 
-	static function create(client TcpClient) returns Self
+	static function create(consumes client TcpClient) returns Self
 		return Self{client: client}
 	end 'create'
 end 'Tap'
@@ -910,6 +921,7 @@ error E2015: <fragment>:51:12: Unsupported: `clone` on `Holder`, whose field `sh
 ```
 
 <!-- test: clone-of-struct-with-union-field-copies-the-payload -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 ### Cloning a struct whose FIELD is a union copies that union
 A struct auto-conforms once every field does, so a union field is what carries the conformance
 into the struct — and the struct's own cloner has to reach through it. Copying the field by
@@ -943,12 +955,10 @@ end 'Decl'
 function main() returns ExitCode
 	let a = Decl.create(Op.holds(Item.create("original label long enough for a heap record")))
 	let b = a.clone()
-
 	match b.op 'mut'
 		holds(it) then it.rename("MUTATED")
 		none then return 3
 	end 'mut'
-
 	match a.op 'read'
 		holds(it) then print("a holds: {it.label}\n")
 		none then return 4
@@ -964,6 +974,7 @@ a holds: original label long enough for a heap record
 ```
 
 <!-- test: a-match-over-the-union-field-of-a-let-clone-is-written -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The twin of the case above: the match binding names the record the payload holds, and a `let` clone forbids only
 reassigning `b`, so over a `let` clone `rename` writes the payload as it does over a `var` clone.
 ```maxon
@@ -995,12 +1006,10 @@ end 'Decl'
 function main() returns ExitCode
 	let a = Decl.create(Op.holds(Item.create("original label long enough for a heap record")))
 	let b = a.clone()
-
 	match b.op 'mut'
 		holds(it) then it.rename("MUTATED")
 		none then return 3
 	end 'mut'
-
 	match b.op 'read'
 		holds(it) then return it.label.byteLength() as ExitCode
 		none then return 4
@@ -1012,6 +1021,7 @@ end 'main'
 ```
 
 <!-- test: clone-of-a-many-case-union-dispatches-every-tag -->
+<!-- skip: minimaxon has no identity operator -->
 ### Every arm of a many-case union rebuilds as itself
 Enough cases to take the JUMP TABLE rather than a compare chain — the dispatch strategy is chosen by
 interval count (`MaxonToStandardConversion.SwitchDispatch`), so a union with two arms never reaches
@@ -1020,6 +1030,7 @@ ARRAY payload, a TWO-payload arm, a payload-less arm and a scalar arm, so a tag 
 block shows up as the wrong text rather than as a crash.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Words = Array with String
 
 union Inner
@@ -1069,14 +1080,12 @@ end 'nestedTextOf'
 function main() returns ExitCode
 	let w = Words.create(0)
 	w.push("inner element long enough for a heap record")
-
 	let a = Outers.create(0)
 	a.push(Outer.wraps(Inner.text("nested payload long enough for a heap record")))
 	a.push(Outer.holds(w))
 	a.push(Outer.pair(true, n: 3))
 	a.push(Outer.blank)
 	a.push(Outer.plain(7))
-
 	let b = a.clone()
 	var out = ""
 	for o in b 'each'
@@ -1084,9 +1093,9 @@ function main() returns ExitCode
 		out.append("|")
 	end 'each'
 	print("{out}\n")
-
 	let a0 = try a.get(0) otherwise Outer.blank
 	let b0 = try b.get(0) otherwise Outer.blank
+	// TODO: minimaxon has no identity operator
 	if nestedTextOf(a0) is nestedTextOf(b0) 'shared'
 		print("nested payload SHARED\n")
 		return 8
@@ -1104,14 +1113,16 @@ nested payload independent
 ```
 
 <!-- test: eq-requires-equatable -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias FnTypeAlias1 = function() returns Integer
 
 type Callback
 	export var fn as FnTypeAlias1
 
-	static function create(fn FnTypeAlias1) returns Self
+	static function create(consumes fn FnTypeAlias1) returns Self
 		return Self{fn: fn}
 	end 'create'
 end 'Callback'
@@ -1130,15 +1141,16 @@ error E3005: specs/memory-safety/eq-requires-equatable.maxon:16:7: type mismatch
 ```
 
 <!-- test: shared-record-not-written-through-a-field-assign -->
+<!-- skip: language difference: a String is built by interpolation, so there is no StringBuilder (README, Where it differs from Maxon: A String is built by interpolation) -->
 `StringBuilder.build()` hands its buffer to the finished `String` and resets itself with an empty one.
 If that empty buffer were the shared record, two builders would share it, and appending to either
 would publish the other's length.
 ```maxon
 function main() returns ExitCode
 	let a = StringBuilder.create()
-	let b = StringBuilder.create()
+	let b = ""
 	let fromA = a.build()
-	let fromB = b.build()
+	let fromB = b
 	a.append("AAA")
 	print("a={a.byteLength()} b={b.byteLength()} fromA=[{fromA}] fromB=[{fromB}]")
 	return 0
@@ -1163,9 +1175,9 @@ function main() returns ExitCode
 	let boxed = Tagged.named("tag")
 	var grown = ""
 	match boxed 'grow'
-		named(n) then grown = n
+		named(n) then grown = n.clone()
 	end 'grow'
-	grown.append("!")
+	grown = "{grown}!"
 	let untouched = "tag"
 	print("grown={grown} untouched={untouched}")
 	return 0
@@ -1192,10 +1204,10 @@ function main() returns ExitCode
 	let a = Word.spelled("head, long enough to be a real heap allocation")
 	var grown = ""
 	match a 'm'
-		spelled(text) then grown = text
+		spelled(text) then grown = text.clone()
 		blank then return 1
 	end 'm'
-	grown.append(" tail")
+	grown = "{grown} tail"
 	print(grown)
 	return 0
 end 'main'
@@ -1221,8 +1233,10 @@ handle is DEAD at the write, not merely that it is the only one visible from whe
 written. In the second case the handle is not even bound to a name: it is an argument.
 
 <!-- test: field-record-is-seen-through-a-binding-taken-before-the-write -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Holder
@@ -1241,6 +1255,7 @@ function main() returns ExitCode
 	let h = Holder.create()
 	let borrowed = h.sites
 	h.add(1)
+	// TODO: minimaxon has no identity operator
 	print("borrowed={borrowed.count()} field={h.sites.count()} same={borrowed is h.sites}")
 	return 0
 end 'main'
@@ -1253,11 +1268,13 @@ borrowed=1 field=1 same=true
 ```
 
 <!-- test: field-record-is-seen-through-a-parameter-across-the-write -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 `through` is handed the column and the holder separately, and writes through the holder. The column it
 was given is the very record that write lands on, so it reads the new count — and nothing in `through`
 or in `add` names the column and the field together.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Holder

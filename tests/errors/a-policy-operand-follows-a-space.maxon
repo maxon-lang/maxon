@@ -1,0 +1,36 @@
+// An attribute's operand follows its word after a space, on the attribute's own line: `@policy(Latest)` before the message, the
+// spelling it had, reads as the call of an attribute, which the language has none of.
+// expect-error: E2010 at 15:9
+export typealias Amount = int(0 to 1000000)
+
+service Gauge
+	var last as Amount
+	var label as String
+	var handled as Amount
+
+	static function create() returns Self
+		return Self{last: 0, label: "", handled: 0}
+	end 'create'
+
+	@policy(Latest) export function set(mutates self, value Amount, consumes name String)
+		if value < self.last then print("older value {value} after {self.last}\n")
+		self.last = value
+		self.label = name
+		self.handled = try self.handled + 1 otherwise 0
+	end 'set'
+
+	export function report() returns String
+		return "last={self.last} label={self.label} some={self.handled > 0}"
+	end 'report'
+end 'Gauge'
+
+function main() returns ExitCode
+	let g = spawn Gauge.create()
+	for i in 1 to 1000 'send'
+		try g.set(i, name: "v{i}") otherwise ignore
+	end 'send'
+	print("{try await g.report() otherwise "stopped"}\n")
+	g.handle.shutdown()
+	g.wait()
+	return 0
+end 'main'

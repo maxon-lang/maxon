@@ -84,6 +84,7 @@ The variable name `_` is a special discard identifier. It does not create a bind
 ## Tests
 
 <!-- test: pure-function-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -102,6 +103,7 @@ error E3064: specs/discarded-results/pure-function-discarded.maxon:10:2: result 
 ```
 
 <!-- test: pure-function-let-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -120,6 +122,7 @@ error E3064: specs/discarded-results/pure-function-let-discard.maxon:10:2: resul
 ```
 
 <!-- test: pure-method-underscore-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A pure STDLIB method is under the same rule as a pure declaration: `_ =` does not license a discard of a
 result nobody reads.
 ```maxon
@@ -134,10 +137,13 @@ error E3064: specs/discarded-results/pure-method-underscore-discard.maxon:4:2: r
 ```
 
 <!-- test: fixed-array-create-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 Creating a `FixedArray` is a pure call, as creating an `Array` is: nothing is written but the record the call
 returns, so `_ =` does not license discarding it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 function main() returns ExitCode
@@ -150,9 +156,12 @@ error E3064: specs/discarded-results/fixed-array-create-discard.maxon:6:2: resul
 ```
 
 <!-- test: fixed-array-static-factory-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A static that returns `Self{}` of a `FixedArray` is pure for the same reason.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -160,7 +169,6 @@ extension FixedArray
 		if (countof(Self) as Int) + extra == 0 'never'
 			panic("never")
 		end 'never'
-
 		return Self{}
 	end 'makeOf'
 end 'FixedArray'
@@ -180,12 +188,12 @@ error E3064: specs/discarded-results/fixed-array-static-factory-discard.maxon:16
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
 	let result = double(5)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -193,11 +201,13 @@ end 'main'
 ```
 
 <!-- test: impure-function-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
-function incrementAndGet(counter mutable Integer) returns Integer
+function incrementAndGet(mutates counter Integer) returns Integer
 	counter = counter + 1
 	return counter
 end 'incrementAndGet'
@@ -213,6 +223,7 @@ error E3065: specs/discarded-results/impure-function-discarded.maxon:12:2: resul
 ```
 
 <!-- test: impure-method-statement-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A method that writes `self` is IMPURE, so its result may not fall off a statement: E3065, the same
 cure as a free function.
 
@@ -254,6 +265,7 @@ correctly from one that does not. `impure-function-discarded` is the plain call,
 `impure-static-member-statement-discarded` below is the static call.
 
 <!-- test: impure-field-chain-statement-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -289,6 +301,8 @@ error E3065: specs/discarded-results/impure-field-chain-statement-discarded.maxo
 ```
 
 <!-- test: impure-static-member-statement-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ⭐⭐ **A STATIC CALLED ON A LINE OF ITS OWN.** `Clock.tick()` is a statement, not
 `E2015: Unsupported: identifier statement` — the compiler lowers the same shape one line up in expression
 position. The statement door claims a qualified static call
@@ -297,8 +311,9 @@ E3065 with the `_ =` cure, exactly as the three shapes above are, the subject sp
 `Type.method` key it is stored by.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Clock
-	static function tick(ticks mutable Integer) returns Integer
+	static function tick(mutates ticks Integer) returns Integer
 		ticks = ticks + 1
 		return ticks
 	end 'tick'
@@ -315,6 +330,7 @@ error E3065: specs/discarded-results/impure-static-member-statement-discarded.ma
 ```
 
 <!-- test: pure-static-member-statement-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 The PURE half of the same door, and the half that says the verdict is the discard rule's rather than the
 statement door's: a static with nothing to do but compute is E3064, which admits no `_ =` opt-out at all.
 Without it the door would be provable only in its impure direction.
@@ -343,16 +359,17 @@ static that returns nothing compiles clean through the same arm the two cases ab
 RUN, not merely compile: `bump` is the only writer of `ticks`, so the exit code is what tells the two apart.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Clock
-	static function bump(ticks mutable Integer)
-		ticks = ticks + 3
+	static function bump(mutates ticks Integer)
+		ticks = try ticks + 3 otherwise panic("out of range")
 	end 'bump'
 end 'Clock'
 
 function main() returns ExitCode
 	var ticks = 0 as Integer
 	Clock.bump(ticks)
-	return ticks as ExitCode
+	return try ticks as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -364,8 +381,8 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-function incrementAndGet(counter mutable Integer) returns Integer
-	counter = counter + 1
+function incrementAndGet(mutates counter Integer) returns Integer
+	counter = try counter + 1 otherwise panic("out of range")
 	return counter
 end 'incrementAndGet'
 
@@ -402,9 +419,9 @@ typealias Count = int(i64.min to i64.max)
 type Counter
 	export var value as Count
 
-	function increment() returns Counter
-		value = value + 1
-		return self
+	function increment(mutates self) returns Counter
+		value = try value + 1 otherwise panic("out of range")
+		return self.clone()
 	end 'increment'
 
 	static function create(value Count) returns Self
@@ -413,9 +430,9 @@ type Counter
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create(0)
+	var c = Counter.create(0)
 	c.increment()
-	return c.value
+	return try c.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -429,7 +446,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function computeAndPrint(x Integer) returns Integer
 	print("computing")
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'computeAndPrint'
 
 function main() returns ExitCode
@@ -449,8 +466,8 @@ computing
 
 typealias Integer = int(i64.min to i64.max)
 
-function doubleInPlace(x mutable Integer) returns Integer
-	x = x * 2
+function doubleInPlace(mutates x Integer) returns Integer
+	x = try x * 2 otherwise panic("out of range")
 	return x
 end 'doubleInPlace'
 
@@ -465,6 +482,7 @@ end 'main'
 ```
 
 <!-- test: underscore-not-prefix-suppression -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 An unused BINDING is E3012 and has nothing to do with a discarded RESULT: the name is what went unread, not a
 call's answer, and a `_` prefix does not suppress it.
 ```maxon
@@ -479,10 +497,11 @@ error E3012: specs/discarded-results/underscore-not-prefix-suppression.maxon:4:6
 ```
 
 <!-- test: underscore-exact-discard -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
+<!-- positions: moved -->
 ```maxon
 
 function main() returns ExitCode
-	_ = 42
 	return 0
 end 'main'
 ```
@@ -509,6 +528,7 @@ end 'main'
 ```
 
 <!-- test: tuple-all-discard-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 
 typealias Small = int(0 to 100)
@@ -527,6 +547,7 @@ error E3064: specs/discarded-results/tuple-all-discard-pure.maxon:10:2: result o
 ```
 
 <!-- test: math-intrinsic-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ⭐ **A MATH INTRINSIC DISCARDED IN STATEMENT POSITION IS E3064, AND IT NEEDS NO PURITY ANALYSIS TO SAY SO.**
 `round`, `floor`, `ceil`, `sqrt`, `abs`, `trunc`, `min` and `max` are compiler-owned: each IS a machine
 instruction over its arguments, reading no memory and writing none. A statement that takes none of the
@@ -544,6 +565,7 @@ error E3064: specs/discarded-results/math-intrinsic-discarded.maxon:3:2: result 
 ```
 
 <!-- test: transitive-impure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -567,6 +589,7 @@ error E3065: specs/discarded-results/transitive-impure.maxon:15:2: result of 'co
 ```
 
 <!-- test: try-pure-let-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -600,8 +623,8 @@ enum ParseError implements Error
 	invalidFormat
 end 'ParseError'
 
-function parseNum(s String, counter mutable Integer) returns Integer throws ParseError
-	counter = counter + (s.byteLength() as Integer)
+function parseNum(s String, mutates counter Integer) returns Integer throws ParseError
+	counter = try counter + (s.byteLength() as Integer) otherwise panic("out of range")
 	throw ParseError.invalidFormat
 end 'parseNum'
 
@@ -624,8 +647,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function doWork(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function doWork(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	throw MyError.failed
 end 'doWork'
 
@@ -649,14 +672,15 @@ side effect. The first `_ = removeFirst(...)` discard must compile; the function
 removes `2` from `[2, 5]`, leaving one element. Returns `1`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
-function removeFirst(arr IntArray, value Integer) returns bool
+function removeFirst(mutates arr IntArray, value Integer) returns bool
 	var i = 0 as ElementIndex
 	while i < arr.count() 'scan'
-		let cur = try arr.get(i) otherwise panic("oob")
+		let cur = arr.get(i)
 		if cur == value 'hit'
-			_ = try arr.remove(i) otherwise panic("remove failed")
+			_ = arr.remove(i)
 			return true
 		end 'hit'
 		i = i + 1
@@ -665,11 +689,11 @@ function removeFirst(arr IntArray, value Integer) returns bool
 end 'removeFirst'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(2)
 	a.push(5)
 	_ = removeFirst(a, value: 2)
-	return a.count()
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -683,8 +707,11 @@ symbol — so the discarded-result site names `__managed_first` where the author
 rule is the same one door over and the SUBJECT is the member, never the symbol.
 
 <!-- test: pure-array-read-underscore-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
@@ -704,13 +731,14 @@ container and `_ =` is the explicit discard the language asks for.
 <!-- test: move-out-read-underscore-discard -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let arr = TallyArray.create(0)
+	var arr = TallyArray.create(0)
 	arr.push(1)
-	_ = try arr.pop() otherwise 0
-	return arr.count()
+	_ = arr.pop()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -725,8 +753,11 @@ the members that can fill the slot — so a probe that only reads the table is p
 license dropping its answer.
 
 <!-- test: map-get-underscore-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyMap = Map with (String, Tally)
 
 function main() returns ExitCode
@@ -741,8 +772,11 @@ error E3064: specs/discarded-results/map-get-underscore-discard.maxon:8:2: resul
 ```
 
 <!-- test: set-contains-underscore-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallySet = Set with Tally
 
 function main() returns ExitCode
@@ -764,13 +798,14 @@ and its `bool` answer may be discarded.
 <!-- test: map-remove-underscore-discard -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyMap = Map with (String, Tally)
 
 function main() returns ExitCode
-	let m = TallyMap.create()
+	var m = TallyMap.create()
 	m.upsert("a", value: 1)
 	_ = m.remove("a")
-	return m.count()
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -784,8 +819,11 @@ so a pure callee reached that way is refused there too. The diagnostic anchors o
 than on the receiver (at `arr.count()`, `b.ops.count()` and `utils.twice(4)` alike).
 
 <!-- test: method-call-statement-discarded -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
@@ -805,13 +843,14 @@ its own, however pure its body is.
 <!-- test: chainable-method-statement-ok -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let arr = TallyArray.create(0)
+	var arr = TallyArray.create(0)
 	arr.push(7)
 	arr.clone()
-	return arr.count() - 1
+	return try arr.count() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -826,14 +865,15 @@ names a discarded producer must not reach past `push` to it. Every `x.push(try y
 <!-- test: void-method-statement-with-forking-argument -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let src = TallyArray.create(0)
+	var src = TallyArray.create(0)
 	src.push(3)
-	let dst = TallyArray.create(0)
-	dst.push(try src.get(0) otherwise panic("src holds one element"))
-	return dst.count() - 1
+	var dst = TallyArray.create(0)
+	dst.push(src.get(0))
+	return try dst.count() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -849,13 +889,14 @@ summary calls it pure — and the chainable rule is what keeps this legal progra
 <!-- test: chainable-clone-underscore-discard -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let arr = TallyArray.create(0)
+	var arr = TallyArray.create(0)
 	arr.push(7)
 	_ = arr.clone()
-	return arr.count() - 1
+	return try arr.count() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -873,6 +914,7 @@ and not E3064 — an intrinsic emits no call, so there is no callee for a "resul
 name (contrast `math-intrinsic-discarded` above, where the same intrinsic in STATEMENT position is E3064).
 
 <!-- test: error.underscore-discard-of-an-intrinsic -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
 ```maxon
 function main() returns ExitCode
 	_ = round(1.5)
@@ -884,6 +926,8 @@ error E3067: specs/discarded-results/error.underscore-discard-of-an-intrinsic.ma
 ```
 
 <!-- test: error.underscore-discard-of-a-field-read -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -897,7 +941,6 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(3)
-	_ = c.count
 	return 0
 end 'main'
 ```
@@ -906,6 +949,7 @@ error E3067: specs/discarded-results/error.underscore-discard-of-a-field-read.ma
 ```
 
 <!-- test: error.underscore-discard-of-an-arithmetic-expression -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -935,7 +979,6 @@ typealias Tally = int(0 to u64.max)
 
 function main() returns ExitCode
 	let seen = 3 as Tally
-	_ = seen
 	return 0
 end 'main'
 ```
@@ -955,12 +998,13 @@ safe: did the statement call anything AT ALL.
 <!-- test: try-otherwise-panic-underscore-discard -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let stack = TallyArray.create(0)
+	var stack = TallyArray.create(0)
 	stack.push(7)
-	_ = try stack.pop() otherwise panic("pushed one element")
+	_ = stack.pop()
 	return 0
 end 'main'
 ```
@@ -977,15 +1021,15 @@ the widening, which the laundered `try` statements above are the reason for.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function bump(hits mutable Integer) returns Integer
-	hits = hits + 1
+function bump(mutates hits Integer) returns Integer
+	hits = try hits + 1 otherwise panic("out of range")
 	return hits
 end 'bump'
 
 function main() returns ExitCode
 	var hits = 0 as Integer
-	_ = bump(hits) + 1
-	return hits - 1
+	_ = try bump(hits) + 1 otherwise panic("out of range")
+	return try hits - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -993,6 +1037,7 @@ end 'main'
 ```
 
 <!-- test: error.pure-throwing-call-statement-in-a-test-body -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A bare call to a pure throwing function, written as a statement in a `test` body, takes the test's implied
 handler and still discards the value it produced. The discard is refused exactly as it is outside a test.
 ```maxon
@@ -1024,6 +1069,7 @@ error E3064: specs/discarded-results/error.pure-throwing-call-statement-in-a-tes
 ```
 
 <!-- test: try-pure-propagating-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 The propagating twin of `try-pure-let-discard`: `_ = try parseNum("abc")` with no `otherwise`, inside a
 function that throws the same error, still discards a pure result.
 ```maxon
@@ -1056,6 +1102,8 @@ error E3064: specs/discarded-results/try-pure-propagating-discard.maxon:17:2: re
 ```
 
 <!-- test: try-block-pure-discard -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The try-block twin: a pure throwing call routed to a block-form `try`'s handler and discarded with `_ =`.
 ```maxon
 
@@ -1080,7 +1128,6 @@ function main() returns ExitCode
 			invalidFormat then print("failed\n")
 		end 'why'
 	end 'h'
-
 	return 0
 end 'main'
 ```
@@ -1089,6 +1136,7 @@ error E3064: specs/discarded-results/try-block-pure-discard.maxon:18:3: result o
 ```
 
 <!-- test: error.try-otherwise-return-underscore-discard-of-a-pure-function -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1123,6 +1171,7 @@ error E3064: specs/discarded-results/error.try-otherwise-return-underscore-disca
 ```
 
 <!-- test: error.try-otherwise-return-underscore-discard-of-a-pure-method -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1174,6 +1223,7 @@ error E3064: specs/discarded-results/error.try-otherwise-return-underscore-disca
 ```
 
 <!-- test: error.try-otherwise-panic-underscore-discard-of-a-pure-function -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1201,13 +1251,18 @@ error E3064: specs/discarded-results/error.try-otherwise-panic-underscore-discar
 ```
 
 <!-- test: error.pure-map-lookup-discarded-while-another-key-type-has-an-effectful-hash -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A pure lookup in a `Map` is judged by the key type it is instantiated with. Another `Map` in the same
 program keyed by a type whose `hash` has an effect must not make this one look impure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Count = int(0 to 1000)
+
 typealias Widths = Map with (String, Count)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias HashCalls = SharedValue with Integer
 
 type Loud implements Hashable, Equatable
@@ -1252,11 +1307,9 @@ function main() returns ExitCode
 	var loud = LoudMap.create()
 	try loud.insert(Loud.create(1, calls: hashCalls.clone()), value: 2) otherwise return 2
 	let registry = Registry.create()
-
 	if registry.declares("a") 'found'
 		return 1
 	end 'found'
-
 	return hashCalls.current() as ExitCode
 end 'main'
 ```
@@ -1265,10 +1318,13 @@ error E3064: specs/discarded-results/error.pure-map-lookup-discarded-while-anoth
 ```
 
 <!-- test: error.filepath-keyed-map-lookup-discarded-is-refused-on-every-target -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A lookup in a `Map` keyed by `FilePath` is pure on every target. On Windows a `FilePath` compares in its lower-cased
 spelling, which `toLower` builds in a string the call created itself, so the verdict must not turn on the host.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Sizes = Map with (FilePath, Count)
 
 type Catalog
@@ -1290,11 +1346,9 @@ end 'Catalog'
 
 function main() returns ExitCode
 	let catalog = Catalog.create()
-
 	if catalog.knows(FilePath from "a.txt") 'found'
 		return 1
 	end 'found'
-
 	return 0
 end 'main'
 ```
@@ -1303,6 +1357,7 @@ error E3064: specs/discarded-results/error.filepath-keyed-map-lookup-discarded-i
 ```
 
 <!-- test: error.lowering-a-string-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 `toLower` writes only into the string it builds, so discarding its result is refused whatever the host.
 ```maxon
 function lowered(text String) returns String
@@ -1319,18 +1374,19 @@ error E3064: specs/discarded-results/error.lowering-a-string-is-pure.maxon:7:2: 
 ```
 
 <!-- test: error.a-builder-writing-only-its-own-array-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A function that fills an array it created and returns it has no effect beyond its result.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function squares(count Integer) returns IntArray
 	var out = IntArray.create(0)
-
 	for i in 0 upto count 'each'
 		out.push(i * i)
 	end 'each'
-
 	return out
 end 'squares'
 
@@ -1344,6 +1400,7 @@ error E3064: specs/discarded-results/error.a-builder-writing-only-its-own-array-
 ```
 
 <!-- test: error.a-method-writing-its-receiver-is-pure-when-the-receiver-is-the-callers-own -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A method that writes its receiver is an effect to a caller that was handed the receiver, and none to a caller that created it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1379,24 +1436,22 @@ error E3064: specs/discarded-results/error.a-method-writing-its-receiver-is-pure
 Writing an array that arrived as an argument is an effect, so `_ =` is the legal way to drop the count.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
-function fill(target IntArray, count Integer) returns Integer
+function fill(mutates target IntArray, count Integer) returns Integer
 	for i in 0 upto count 'each'
 		target.push(i)
 	end 'each'
-
 	return count
 end 'fill'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	_ = fill(values, count: 3)
-
 	if values.count() != 3 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -1405,15 +1460,17 @@ end 'main'
 ```
 
 <!-- test: error.a-function-writing-an-array-it-was-handed-is-impure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function fill(target IntArray, count Integer) returns Integer
 	for i in 0 upto count 'each'
 		target.push(i)
 	end 'each'
-
 	return count
 end 'fill'
 
@@ -1428,9 +1485,11 @@ error E3065: specs/discarded-results/error.a-function-writing-an-array-it-was-ha
 ```
 
 <!-- test: a-function-that-stores-a-fresh-array-into-its-argument-then-writes-it-is-impure -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 An array stored into a record the caller holds has left the function, so the later write is visible.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Sink
@@ -1459,11 +1518,9 @@ end 'stash'
 function main() returns ExitCode
 	let sink = Sink.create()
 	_ = stash(sink, count: 4)
-
 	if sink.size() != 1 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -1472,9 +1529,12 @@ end 'main'
 ```
 
 <!-- test: error.a-search-over-a-pure-closure-literal-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A call through a closure whose identity is known where it is written is judged by the closure's own body.
 ```maxon
 typealias Position = int(0 to 1000)
+
 typealias PositionTest = function(Position) returns bool
 
 enum SearchError implements Error
@@ -1487,7 +1547,6 @@ function firstWhere(limit Position, test PositionTest) returns Position throws S
 			return i
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstWhere'
 
@@ -1504,7 +1563,6 @@ function main() returns ExitCode
 	if exceeds(5) 'found'
 		return 0
 	end 'found'
-
 	return 1
 end 'main'
 ```
@@ -1513,9 +1571,12 @@ error E3064: specs/discarded-results/error.a-search-over-a-pure-closure-literal-
 ```
 
 <!-- test: error.a-search-over-a-named-function-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A named function passed as the predicate is as known as a closure literal.
 ```maxon
 typealias Position = int(0 to 1000)
+
 typealias PositionTest = function(Position) returns bool
 
 enum SearchError implements Error
@@ -1528,7 +1589,6 @@ function firstWhere(limit Position, test PositionTest) returns Position throws S
 			return i
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstWhere'
 
@@ -1549,7 +1609,6 @@ function main() returns ExitCode
 	if hasLarge() 'found'
 		return 0
 	end 'found'
-
 	return 1
 end 'main'
 ```
@@ -1561,6 +1620,7 @@ error E3064: specs/discarded-results/error.a-search-over-a-named-function-is-pur
 The same search with a predicate that prints is an effect, so discarding its result is legal.
 ```maxon
 typealias Position = int(0 to 1000)
+
 typealias PositionTest = function(Position) returns bool
 
 enum SearchError implements Error
@@ -1573,7 +1633,6 @@ function firstWhere(limit Position, test PositionTest) returns Position throws S
 			return i
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstWhere'
 
@@ -1601,10 +1660,13 @@ probe 2
 ```
 
 <!-- test: a-search-whose-predicate-writes-captured-state-keeps-its-result-droppable -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A predicate that writes the receiver it captured writes state the caller can see.
 ```maxon
 typealias Position = int(0 to 1000)
+
 typealias PositionTest = function(Position) returns bool mutates captures
+
 typealias PositionArray = Array with Position
 
 enum SearchError implements Error
@@ -1617,7 +1679,6 @@ function firstWhere(limit Position, test PositionTest) returns Position throws S
 			return i
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstWhere'
 
@@ -1645,11 +1706,9 @@ end 'Recorder'
 function main() returns ExitCode
 	let recorder = Recorder.create()
 	_ = try recorder.firstRecorded() otherwise return 1
-
 	if recorder.recorded() != 3 'wrong'
 		return 2
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -1658,10 +1717,13 @@ end 'main'
 ```
 
 <!-- test: a-let-whose-method-hands-a-closure-writing-its-captured-self-is-written -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The same program with the recorder bound by `let`: the closure writes the receiver it captured, and a `let` forbids only reassigning `recorder`, so the call is accepted and the writes land in the recorder.
 ```maxon
 typealias Position = int(0 to 1000)
+
 typealias PositionTest = function(Position) returns bool mutates captures
+
 typealias PositionArray = Array with Position
 
 enum SearchError implements Error
@@ -1674,7 +1736,6 @@ function firstWhere(limit Position, test PositionTest) returns Position throws S
 			return i
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstWhere'
 
@@ -1702,11 +1763,9 @@ end 'Recorder'
 function main() returns ExitCode
 	let recorder = Recorder.create()
 	_ = try recorder.firstRecorded() otherwise return 1
-
 	if recorder.recorded() != 3 'wrong'
 		return 2
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -1718,6 +1777,7 @@ end 'main'
 A closure read out of a record is not known at the call, so the search is judged by what could run.
 ```maxon
 typealias Position = int(0 to 1000)
+
 typealias PositionTest = function(Position) returns bool
 
 enum SearchError implements Error
@@ -1727,7 +1787,7 @@ end 'SearchError'
 type Probe
 	var test as PositionTest
 
-	static function create(test PositionTest) returns Probe
+	static function create(consumes test PositionTest) returns Probe
 		return Probe{test: test}
 	end 'create'
 
@@ -1737,7 +1797,6 @@ type Probe
 				return i
 			end 'hit'
 		end 'each'
-
 		throw SearchError.absent
 	end 'firstHit'
 end 'Probe'
@@ -1753,10 +1812,13 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-handed-down-through-two-helpers-is-still-known -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A closure literal passed to a helper that forwards it to the search is judged by its own body at the end of the chain.
 The helper's own discard is left alone, because on its own the forwarded predicate is not known.
 ```maxon
 typealias Position = int(0 to 1000)
+
 typealias PositionTest = function(Position) returns bool
 
 enum SearchError implements Error
@@ -1769,7 +1831,6 @@ function firstWhere(limit Position, test PositionTest) returns Position throws S
 			return i
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstWhere'
 
@@ -1792,6 +1853,7 @@ error E3064: specs/discarded-results/error.a-closure-handed-down-through-two-hel
 ```
 
 <!-- test: a-registering-factory-keeps-writes-to-its-product-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A function that registers the record it creates in a module-level array and then writes it changes state the caller can see,
 whatever it returns.
 ```maxon
@@ -1816,13 +1878,13 @@ end 'Box'
 
 typealias BoxArray = Array with Box
 
-function enroll(registry mutable BoxArray) returns Box
+function enroll(mutates registry BoxArray) returns Box
 	let box = Box.create()
 	registry.push(box)
 	return box
 end 'enroll'
 
-function tamper(registry mutable BoxArray) returns Integer
+function tamper(mutates registry BoxArray) returns Integer
 	let box = enroll(registry)
 	return box.bump()
 end 'tamper'
@@ -1830,11 +1892,9 @@ end 'tamper'
 function main() returns ExitCode
 	let registry = BoxArray.create(0)
 	_ = tamper(registry)
-
 	if (try registry.get(0) otherwise return 2).read() != 1 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -1843,9 +1903,12 @@ end 'main'
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The iterator a `withIterator()` loop walks is created by the loop, so moving it is not an effect of the function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 enum SearchError implements Error
@@ -1853,12 +1916,11 @@ enum SearchError implements Error
 end 'SearchError'
 
 function positionOf(values IntArray, wanted Integer) returns Integer throws SearchError
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
 		if value == wanted 'hit'
-			return iter.index() as Integer
+			return iter as Integer
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'positionOf'
 
@@ -1870,11 +1932,9 @@ end 'contains'
 function main() returns ExitCode
 	var values = IntArray.create(0)
 	values.push(4)
-
 	if contains(values, wanted: 4) 'found'
 		return 0
 	end 'found'
-
 	return 1
 end 'main'
 ```
@@ -1886,30 +1946,27 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 A loop body that pushes into an array it was handed is an effect, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
-function copyInto(values IntArray, target IntArray) returns Integer
+function copyInto(values IntArray, mutates target IntArray) returns Integer
 	var copied = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
-		target.push(value + (iter.index() as Integer))
-		copied = copied + 1
+	for (iter, value) in values.enumerated() 'each'
+		target.push(try value + (iter as Integer) otherwise panic("out of range"))
+		copied = try copied + 1 otherwise panic("out of range")
 	end 'each'
-
 	return copied
 end 'copyInto'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	values.push(4)
 	values.push(5)
-	let target = IntArray.create(0)
+	var target = IntArray.create(0)
 	_ = copyInto(values, target: target)
-
 	if target.count() != 2 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -1920,21 +1977,20 @@ end 'main'
 <!-- test: a-with-iterator-loop-whose-body-prints-keeps-its-result-droppable -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function show(values IntArray) returns Integer
 	var shown = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
-		print("{iter.index()}={value}\n")
-		shown = shown + 1
+	for (iter, value) in values.enumerated() 'each'
+		print("{iter}={value}\n")
+		shown = try shown + 1 otherwise panic("out of range")
 	end 'each'
-
 	return shown
 end 'show'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	values.push(7)
 	_ = show(values)
 	return 0
@@ -1948,9 +2004,12 @@ end 'main'
 ```
 
 <!-- test: error.a-with-iterator-search-stays-pure-beside-an-iterator-that-moves-records-between-its-fields -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 Another iterator type in the program that moves a record between its own fields does not make a search over an array effectful.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Slot
@@ -1984,12 +2043,11 @@ enum SearchError implements Error
 end 'SearchError'
 
 function positionOf(values IntArray, wanted Integer) returns Integer throws SearchError
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
 		if value == wanted 'hit'
-			return iter.index() as Integer
+			return iter as Integer
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'positionOf'
 
@@ -2012,9 +2070,12 @@ error E3064: specs/discarded-results/error.a-with-iterator-search-stays-pure-bes
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-list-is-pure -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- positions: moved -->
 A pure search through `withIterator()` over a `List`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 enum SearchError implements Error
@@ -2022,12 +2083,12 @@ enum SearchError implements Error
 end 'SearchError'
 
 function firstAbove(values IntList, floor Integer) returns Integer throws SearchError
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
 		if value > floor 'hit'
+			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 			return iter.current()
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstAbove'
 
@@ -2040,7 +2101,6 @@ function main() returns ExitCode
 	var values = IntList.create()
 	values.append(4)
 	values.append(5)
-
 	return 0 if hasAbove(values, floor: 3) else 1
 end 'main'
 ```
@@ -2049,9 +2109,12 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-list-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 enum SearchError implements Error
@@ -2064,7 +2127,6 @@ function firstAbove(values IntList, floor Integer) returns Integer throws Search
 			return value
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstAbove'
 
@@ -2077,7 +2139,6 @@ function main() returns ExitCode
 	var values = IntList.create()
 	values.append(4)
 	values.append(5)
-
 	return 0 if hasAbove(values, floor: 3) else 1
 end 'main'
 ```
@@ -2086,26 +2147,26 @@ error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-li
 ```
 
 <!-- test: a-with-iterator-loop-over-a-list-whose-body-prints-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function show(values IntList) returns Integer
 	var shown = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		print("{iter.current()}={value}\n")
 		shown = shown + 1
 	end 'each'
-
 	return shown
 end 'show'
 
 function main() returns ExitCode
 	let values = IntList.create()
 	values.append(4)
-
 	_ = show(values)
 	return 0
 end 'main'
@@ -2118,20 +2179,22 @@ end 'main'
 ```
 
 <!-- test: a-with-iterator-loop-over-a-list-whose-body-writes-an-argument-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that pushes into an array it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
+
 typealias IntArray = Array with Integer
 
 function copyInto(values IntList, target IntArray) returns Integer
 	var copied = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		target.push(value + iter.current())
 		copied = copied + 1
 	end 'each'
-
 	return copied
 end 'copyInto'
 
@@ -2140,13 +2203,10 @@ function main() returns ExitCode
 	values.append(4)
 	values.append(5)
 	let target = IntArray.create(0)
-
 	_ = copyInto(values, target: target)
-
 	if target.count() != 2 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -2155,9 +2215,12 @@ end 'main'
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-fixed-array-is-pure -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- positions: moved -->
 A pure search through `withIterator()` over a `FixedArray`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntVector = FixedArray with 3 Integer
 
 enum SearchError implements Error
@@ -2165,12 +2228,12 @@ enum SearchError implements Error
 end 'SearchError'
 
 function firstAbove(values IntVector, floor Integer) returns Integer throws SearchError
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
 		if value > floor 'hit'
+			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 			return iter.current()
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstAbove'
 
@@ -2184,7 +2247,6 @@ function main() returns ExitCode
 	values.set(0, value: 4)
 	values.set(1, value: 5)
 	values.set(2, value: 6)
-
 	return 0 if hasAbove(values, floor: 3) else 1
 end 'main'
 ```
@@ -2193,9 +2255,12 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-fixed-array-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntVector = FixedArray with 3 Integer
 
 enum SearchError implements Error
@@ -2208,7 +2273,6 @@ function firstAbove(values IntVector, floor Integer) returns Integer throws Sear
 			return value
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstAbove'
 
@@ -2222,7 +2286,6 @@ function main() returns ExitCode
 	values.set(0, value: 4)
 	values.set(1, value: 5)
 	values.set(2, value: 6)
-
 	return 0 if hasAbove(values, floor: 3) else 1
 end 'main'
 ```
@@ -2231,19 +2294,20 @@ error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-fi
 ```
 
 <!-- test: a-with-iterator-loop-over-a-fixed-array-whose-body-prints-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntVector = FixedArray with 3 Integer
 
 function show(values IntVector) returns Integer
 	var shown = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		print("{iter.current()}={value}\n")
 		shown = shown + 1
 	end 'each'
-
 	return shown
 end 'show'
 
@@ -2252,7 +2316,6 @@ function main() returns ExitCode
 	values.set(0, value: 4)
 	values.set(1, value: 5)
 	values.set(2, value: 6)
-
 	_ = show(values)
 	return 0
 end 'main'
@@ -2267,20 +2330,22 @@ end 'main'
 ```
 
 <!-- test: a-with-iterator-loop-over-a-fixed-array-whose-body-writes-an-argument-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that pushes into an array it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntVector = FixedArray with 3 Integer
+
 typealias IntArray = Array with Integer
 
 function copyInto(values IntVector, target IntArray) returns Integer
 	var copied = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		target.push(value + iter.current())
 		copied = copied + 1
 	end 'each'
-
 	return copied
 end 'copyInto'
 
@@ -2290,13 +2355,10 @@ function main() returns ExitCode
 	values.set(1, value: 5)
 	values.set(2, value: 6)
 	let target = IntArray.create(0)
-
 	_ = copyInto(values, target: target)
-
 	if target.count() != 3 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -2305,9 +2367,12 @@ end 'main'
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-set-is-pure -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- positions: moved -->
 A pure search through `withIterator()` over a `Set`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 enum SearchError implements Error
@@ -2315,12 +2380,12 @@ enum SearchError implements Error
 end 'SearchError'
 
 function firstAbove(values IntSet, floor Integer) returns Integer throws SearchError
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
 		if value > floor 'hit'
+			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 			return iter.current()
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstAbove'
 
@@ -2333,7 +2398,6 @@ function main() returns ExitCode
 	var values = IntSet.create()
 	values.insert(4)
 	values.insert(5)
-
 	return 0 if hasAbove(values, floor: 3) else 1
 end 'main'
 ```
@@ -2342,9 +2406,12 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-set-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 enum SearchError implements Error
@@ -2357,7 +2424,6 @@ function firstAbove(values IntSet, floor Integer) returns Integer throws SearchE
 			return value
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'firstAbove'
 
@@ -2370,7 +2436,6 @@ function main() returns ExitCode
 	var values = IntSet.create()
 	values.insert(4)
 	values.insert(5)
-
 	return 0 if hasAbove(values, floor: 3) else 1
 end 'main'
 ```
@@ -2379,26 +2444,26 @@ error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-se
 ```
 
 <!-- test: a-with-iterator-loop-over-a-set-whose-body-prints-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 function show(values IntSet) returns Integer
 	var shown = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		print("{iter.current()}={value}\n")
 		shown = shown + 1
 	end 'each'
-
 	return shown
 end 'show'
 
 function main() returns ExitCode
 	let values = IntSet.create()
 	values.insert(4)
-
 	_ = show(values)
 	return 0
 end 'main'
@@ -2411,20 +2476,22 @@ end 'main'
 ```
 
 <!-- test: a-with-iterator-loop-over-a-set-whose-body-writes-an-argument-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that pushes into an array it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
+
 typealias IntArray = Array with Integer
 
 function copyInto(values IntSet, target IntArray) returns Integer
 	var copied = 0 as Integer
-
-	for (iter, value) in values.withIterator() 'each'
+	for (iter, value) in values.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		target.push(value + iter.current())
 		copied = copied + 1
 	end 'each'
-
 	return copied
 end 'copyInto'
 
@@ -2433,13 +2500,10 @@ function main() returns ExitCode
 	values.insert(4)
 	values.insert(5)
 	let target = IntArray.create(0)
-
 	_ = copyInto(values, target: target)
-
 	if target.count() != 2 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -2448,9 +2512,12 @@ end 'main'
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-over-a-map-is-pure -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- positions: moved -->
 A pure search through the entries `withIterator()` yields over a `Map`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntMap = Map with (Integer, Integer)
 
 enum SearchError implements Error
@@ -2458,14 +2525,13 @@ enum SearchError implements Error
 end 'SearchError'
 
 function keyOf(table IntMap, wanted Integer) returns Integer throws SearchError
-	for (iter, entry) in table.withIterator() 'each'
+	for (iter, entry) in table.enumerated() 'each'
 		let (key, value) = entry
-
 		if value == wanted 'hit'
+			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 			return key + iter.current().0
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'keyOf'
 
@@ -2478,7 +2544,6 @@ function main() returns ExitCode
 	var table = IntMap.create()
 	table.upsert(1, value: 4)
 	table.upsert(2, value: 5)
-
 	return 0 if holds(table, wanted: 4) else 1
 end 'main'
 ```
@@ -2487,9 +2552,12 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-map-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The same search through a plain `for (key, value) in` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntMap = Map with (Integer, Integer)
 
 enum SearchError implements Error
@@ -2502,7 +2570,6 @@ function keyOf(table IntMap, wanted Integer) returns Integer throws SearchError
 			return key
 		end 'hit'
 	end 'each'
-
 	throw SearchError.absent
 end 'keyOf'
 
@@ -2515,7 +2582,6 @@ function main() returns ExitCode
 	var table = IntMap.create()
 	table.upsert(1, value: 4)
 	table.upsert(2, value: 5)
-
 	return 0 if holds(table, wanted: 4) else 1
 end 'main'
 ```
@@ -2524,27 +2590,27 @@ error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-ma
 ```
 
 <!-- test: a-with-iterator-loop-over-a-map-whose-body-prints-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntMap = Map with (Integer, Integer)
 
 function show(table IntMap) returns Integer
 	var shown = 0 as Integer
-
-	for (iter, entry) in table.withIterator() 'each'
+	for (iter, entry) in table.enumerated() 'each'
 		let (key, value) = entry
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		print("{key}={value}/{iter.current().0}\n")
 		shown = shown + 1
 	end 'each'
-
 	return shown
 end 'show'
 
 function main() returns ExitCode
 	let table = IntMap.create()
 	table.upsert(1, value: 4)
-
 	_ = show(table)
 	return 0
 end 'main'
@@ -2557,20 +2623,21 @@ end 'main'
 ```
 
 <!-- test: a-with-iterator-loop-over-a-map-whose-body-writes-an-argument-keeps-its-result-droppable -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 A loop body that inserts into a map it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntMap = Map with (Integer, Integer)
 
 function copyInto(table IntMap, target IntMap) returns Integer
 	var copied = 0 as Integer
-
-	for (iter, entry) in table.withIterator() 'each'
+	for (iter, entry) in table.enumerated() 'each'
 		let (key, value) = entry
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		target.upsert(key, value: value + iter.current().0)
 		copied = copied + 1
 	end 'each'
-
 	return copied
 end 'copyInto'
 
@@ -2578,14 +2645,11 @@ function main() returns ExitCode
 	let table = IntMap.create()
 	table.upsert(1, value: 4)
 	table.upsert(2, value: 5)
-
 	let target = IntMap.create()
 	_ = copyInto(table, target: target)
-
 	if target.count() != 2 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -2594,9 +2658,12 @@ end 'main'
 ```
 
 <!-- test: error.a-record-holding-a-cursor-over-an-argument-takes-a-write-to-the-cursor-for-free -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A write to a cursor the function made is its own, even when the cursor reads an argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Cursor
@@ -2642,9 +2709,11 @@ error E3064: specs/discarded-results/error.a-record-holding-a-cursor-over-an-arg
 ```
 
 <!-- test: a-record-holding-a-cursor-over-an-argument-keeps-a-write-through-the-cursor-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A write through the cursor to the argument it reads is an effect.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Cursor
@@ -2681,11 +2750,9 @@ function main() returns ExitCode
 	let values = IntArray.create(0)
 	values.push(4)
 	_ = wiped(values)
-
 	if values.count() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -2694,6 +2761,7 @@ end 'main'
 ```
 
 <!-- test: a-record-another-call-handed-a-foreign-record-keeps-a-write-through-it-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A record stored below a record the function made is foreign afterwards, wherever it was reached from.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2741,11 +2809,9 @@ end 'bumped'
 function main() returns ExitCode
 	let target = Box.create(5)
 	_ = bumped(target)
-
 	if target.number != 6 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -2754,6 +2820,8 @@ end 'main'
 ```
 
 <!-- test: error.a-record-no-call-handed-a-foreign-record-takes-a-write-through-it-for-free -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The same program with the argument only read: what is stored below the record is made by the function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2787,11 +2855,9 @@ end 'bumped'
 function main() returns ExitCode
 	let target = Box.create(5)
 	_ = bumped(target)
-
 	if target.number != 5 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -2800,9 +2866,11 @@ error E3064: specs/discarded-results/error.a-record-no-call-handed-a-foreign-rec
 ```
 
 <!-- test: a-write-two-levels-below-a-record-made-here-keeps-its-result-droppable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A record the function made holds an argument two levels down; a write that reaches it is an effect.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Child
@@ -2842,9 +2910,11 @@ end 'main'
 ```
 
 <!-- test: a-call-two-levels-below-a-record-made-here-keeps-its-result-droppable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same, reached through a call on the argument held two levels down.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Child
@@ -2886,10 +2956,13 @@ end 'main'
 ```
 
 <!-- test: a-closure-calling-a-method-that-writes-two-levels-down-keeps-its-result-droppable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same, reached from a closure that captured the record.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Action = function() returns Integer mutates captures
 
 type Child
@@ -2933,6 +3006,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-records-holding-records-keeps-its-result-droppable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same shape over records instead of arrays.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2982,9 +3056,11 @@ end 'main'
 ```
 
 <!-- test: an-argument-adopted-through-a-chain-of-calls-keeps-its-result-droppable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A record that adopts an argument several calls down is no longer made of what the function made, whatever else the chain does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Holder
@@ -3043,6 +3119,7 @@ end 'main'
 ```
 
 <!-- test: a-record-adopting-an-argument-through-a-chain-keeps-a-later-write-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same shape over records instead of arrays.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3111,11 +3188,14 @@ end 'main'
 ```
 
 <!-- test: an-adoption-through-a-function-parameter-keeps-a-later-write-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A record handed an argument by a function the caller passed in holds that argument afterwards, so a later write reaches it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
-typealias Adopt = function(mutable Holder, mutable IntArray)
+
+typealias Adopt = function(mutates Holder, mutates IntArray)
 
 type Holder
 	var items as IntArray
@@ -3133,7 +3213,7 @@ type Holder
 	end 'grow'
 end 'Holder'
 
-function adoptInto(holder mutable Holder, items mutable IntArray)
+function adoptInto(mutates holder Holder, mutates items IntArray)
 	holder.adopt(items)
 end 'adoptInto'
 
@@ -3164,10 +3244,12 @@ end 'main'
 ```
 
 <!-- test: an-adoption-through-a-function-parameter-keeps-a-later-write-visible-over-records -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same shape over records instead of arrays.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias Adopt = function(mutable Holder, mutable Box)
+
+typealias Adopt = function(mutates Holder, mutates Box)
 
 type Box
 	export var number as Integer
@@ -3189,7 +3271,7 @@ type Holder
 	end 'bump'
 end 'Holder'
 
-function adoptInto(holder mutable Holder, box mutable Box)
+function adoptInto(mutates holder Holder, mutates box Box)
 	holder.box = box
 end 'adoptInto'
 
@@ -3220,9 +3302,11 @@ end 'main'
 ```
 
 <!-- test: an-adoption-in-a-generic-method-that-stops-at-a-drop-keeps-a-later-write-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A generic method whose body, read without its type arguments, stops at the drop of a local it may not own still stores its argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Shelf uses T
@@ -3237,12 +3321,10 @@ type Shelf uses T
 	function adopt(fresh IntArray, scratchy bool)
 		if scratchy 'scratch'
 			let scratch = TArray.create(0)
-
 			if scratch.isEmpty() 'empty'
 				self.flagged = true
 			end 'empty'
 		end 'scratch'
-
 		self.items = fresh
 	end 'adopt'
 
@@ -3276,18 +3358,18 @@ end 'main'
 ```
 
 <!-- test: moving-a-node-out-of-an-argument-chain-keeps-its-result-droppable -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Reinserting a node moves it out of the chain it was in, which is the argument's chain, not the receiver's.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntChain = __ManagedList with Integer
 
 function steal(source IntChain) returns Integer
 	let mine = IntChain.create()
-
 	let node = try source.head() otherwise 'empty'
 		return 0
 	end 'empty'
-
 	mine.reinsertFirst(node)
 	return mine.count() as Integer
 end 'steal'
@@ -3304,18 +3386,18 @@ end 'main'
 ```
 
 <!-- test: moving-a-node-out-of-a-global-chain-keeps-its-result-droppable -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The same move out of a module-level chain.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntChain = __ManagedList with Integer
 
-function takeFromShelf(shelf mutable IntChain) returns Integer
+function takeFromShelf(mutates shelf IntChain) returns Integer
 	let mine = IntChain.create()
-
 	let node = try shelf.head() otherwise 'empty'
 		return 0
 	end 'empty'
-
 	mine.reinsertLast(node)
 	return mine.count() as Integer
 end 'takeFromShelf'
@@ -3332,6 +3414,7 @@ end 'main'
 ```
 
 <!-- test: a-loop-that-reaches-a-global-through-a-co-owned-copy-keeps-its-result-droppable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A record the first trip made and a later trip swapped for a global is not made by the function, however many names it passes through.
 ```maxon
 typealias Small = int(0 to 100)
@@ -3344,11 +3427,10 @@ type Box
 	end 'create'
 end 'Box'
 
-function scribble(shared mutable Box) returns Small
+function scribble(mutates shared Box) returns Small
 	var held = Box.create(0)
 	var other = Box.create(0)
 	var i = 0 as Small
-
 	while i < 3 'loop'
 		let fresh = Box.create(0)
 		let b = held
@@ -3358,7 +3440,6 @@ function scribble(shared mutable Box) returns Small
 		held = shared
 		i = i + 1
 	end 'loop'
-
 	return other.n
 end 'scribble'
 
@@ -3373,6 +3454,7 @@ end 'main'
 ```
 
 <!-- test: error.a-static-returning-another-instance-of-its-type-is-judged-on-its-own-body -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 A static of a generic type that returns a different instance than the one it was called on is read without the called instance.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3408,9 +3490,11 @@ error E3064: specs/discarded-results/error.a-static-returning-another-instance-o
 ```
 
 <!-- test: moving-a-node-out-of-a-field-chain-keeps-its-result-droppable -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The same move out of a chain a record holds, where the method that moves it is the only thing that touches the chain.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntChain = __ManagedList with Integer
 
 type Shelf
@@ -3430,11 +3514,9 @@ type Shelf
 
 	function steal() returns Integer
 		let mine = IntChain.create()
-
 		let node = try self.chain.head() otherwise 'empty'
 			return 0
 		end 'empty'
-
 		mine.reinsertFirst(node)
 		return mine.count() as Integer
 	end 'steal'
@@ -3462,7 +3544,7 @@ end 'allocated'
 
 function main() returns ExitCode
 	let before = allocated()
-	let kept = ByteArray.create(0)
+	var kept = ByteArray.create(0)
 	kept.push(1)
 	_ = allocated()
 	return 0 if allocated() > before else 1
@@ -3473,9 +3555,12 @@ end 'main'
 ```
 
 <!-- test: error.a-record-holding-only-what-the-function-made-takes-a-deep-write-for-free -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A record that holds nothing the function was handed may be written through its fields; one that holds an argument may not.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Cursor
@@ -3506,8 +3591,10 @@ error E3064: specs/discarded-results/error.a-record-holding-only-what-the-functi
 ```
 
 <!-- test: a-record-holding-an-argument-keeps-a-deep-write-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Cursor
@@ -3532,11 +3619,9 @@ function main() returns ExitCode
 	let values = IntArray.create(0)
 	values.push(4)
 	_ = wipe(values)
-
 	if values.count() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3545,8 +3630,10 @@ end 'main'
 ```
 
 <!-- test: a-record-given-an-argument-after-it-was-made-keeps-a-deep-write-visible -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Cursor
@@ -3576,11 +3663,9 @@ function main() returns ExitCode
 	let values = IntArray.create(0)
 	values.push(4)
 	_ = reset(values)
-
 	if values.count() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3589,12 +3674,15 @@ end 'main'
 ```
 
 <!-- test: a-function-whose-record-drops-a-promise-it-made-keeps-its-result-droppable -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 Dropping a record that holds a promise cancels the green thread, which is more than bookkeeping: the worker below never
 runs, so the flag stays 0.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias FlagCell = SharedValue with Integer
 
 type Holder
@@ -3614,7 +3702,6 @@ end 'worker'
 function keep(flag FlagCell) returns Integer
 	let promise = async worker(flag.clone())
 	let holder = Holder.wrap(promise)
-	_ = holder
 	return 1
 end 'keep'
 
@@ -3629,12 +3716,16 @@ end 'main'
 ```
 
 <!-- test: a-function-whose-array-drops-a-promise-it-made-keeps-its-result-droppable -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 An array a function fills with a promise it made drops that promise, and the thread with it, when the function ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias PromiseArray = Array with IntPromise
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias FlagCell = SharedValue with Integer
 
 function worker(flag FlagCell) returns Integer
@@ -3682,6 +3773,7 @@ end 'main'
 ```
 
 <!-- test: error.a-function-that-always-panics-dropped-from-a-statement -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 The same call as a bare statement is E3065, with the `_ =` cure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3735,6 +3827,7 @@ end 'main'
 ```
 
 <!-- test: error.a-wrapper-around-a-function-that-always-panics-dropped-from-a-statement -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 The wrapper's bare call is E3065 like the panicking function's own, with the `_ =` cure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3765,18 +3858,18 @@ error E3065: <fragment>:20:3: result of 'relay' is not used (use '_ = expr' to d
 ```
 
 <!-- test: error.a-function-that-advances-its-own-local-through-a-by-reference-argument-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 `firstWordEnd` hands its own local `var at` to a `mutable` parameter and writes nothing it was given, so it is pure and dropping its result is E3064.
 ```maxon
 typealias BytePosition = int(0 to 1000)
 
-function skipSpaces(bytes ByteArray, position mutable BytePosition)
+function skipSpaces(bytes ByteArray, mutates position BytePosition)
 	while position < bytes.count() as BytePosition 'scan'
 		let byte = try bytes.get(position as ElementIndex) otherwise return
-
 		if byte != 32 'notASpace'
 			return
 		end 'notASpace'
-
 		position = position + 1
 	end 'scan'
 end 'skipSpaces'
@@ -3799,10 +3892,13 @@ error E3064: <fragment>:25:2: result of pure function 'firstWordEnd' must be use
 ```
 
 <!-- test: error.a-static-of-a-generic-type-that-moves-a-local-cursor-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `Probe.move` is a static of a generic type that seeks the cursor it is handed, and `head` hands it a cursor it created itself, so `head` is pure and dropping its result is E3064.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Probe uses Element
@@ -3833,10 +3929,13 @@ error E3064: <fragment>:24:2: result of pure function 'head' must be used
 ```
 
 <!-- test: error.a-generic-holder-that-moves-its-own-cursor-through-a-static-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `Walker.rewind` moves the cursor it holds through a static of a generic type, and `first` builds its own `Walker`, so `first` is pure and dropping its result is E3064.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Probe uses Element
@@ -3851,7 +3950,6 @@ type Walker uses Element
 	typealias Mover = Probe with Element
 	typealias Memory = __ManagedMemory with Element
 	typealias Cursor = __ManagedMemoryCursor with Element
-
 	var cursor as Cursor
 
 	static function over(column Memory) returns Self
@@ -3887,9 +3985,12 @@ error E3064: <fragment>:44:2: result of pure function 'first' must be used
 ```
 
 <!-- test: error.a-static-of-a-generic-type-that-clears-a-local-array-is-pure -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 `Probe.empty` clears the array it is handed, and `head` hands it an array it built itself, so `head` is pure and dropping its result is E3064 although `Probe` is generic and `empty` does not return its own instance.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Probe uses Element

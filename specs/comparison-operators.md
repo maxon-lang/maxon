@@ -192,7 +192,6 @@ function main() returns ExitCode
 	end 'literalForm' else 'literalNot'
 		print("literal=le\n")
 	end 'literalNot'
-
 	if e > hundred() 'valueForm'
 		print("value=gt\n")
 	end 'valueForm' else 'valueNot'
@@ -242,7 +241,6 @@ end 'wide'
 function main() returns ExitCode
 	let big = wide(u64.max)
 	let three = wide(3)
-
 	if three < big 'ordered'
 		return 42
 	end 'ordered'
@@ -262,6 +260,7 @@ the half a ONE-SIDED optimal type would get wrong in the other direction — see
 
 ```maxon
 typealias Wide = bits(64)
+
 typealias Narrow = int(0 to 100)
 
 function wide(n Wide) returns Wide
@@ -275,7 +274,6 @@ end 'narrow'
 function main() returns ExitCode
 	let big = wide(u64.max)
 	let small = narrow(3)
-
 	if big > (small as Wide) 'ordered'
 		return 42
 	end 'ordered'
@@ -301,7 +299,6 @@ end 'wide'
 
 function main() returns ExitCode
 	let three = wide(3)
-
 	if three > u64.max 'impossible'
 		return 1
 	end 'impossible'
@@ -327,7 +324,6 @@ end 'wide'
 
 function main() returns ExitCode
 	let three = wide(3)
-
 	if three > -1 'aboveNegativeOne'
 		return 42
 	end 'aboveNegativeOne'
@@ -355,7 +351,6 @@ end 'signed'
 function main() returns ExitCode
 	let three = signed(3)
 	let minusOne = signed(-1)
-
 	if three > minusOne 'ordered'
 		return 42
 	end 'ordered'
@@ -386,7 +381,6 @@ end 'wide'
 
 function main() returns ExitCode
 	let big = wide(u64.max as Wide)
-
 	if big > 100 'aboveHundred'
 		return 42
 	end 'aboveHundred'
@@ -421,7 +415,6 @@ end 'findSlot'
 
 function main() returns ExitCode
 	let slot = findSlot(9)
-
 	if slot >= 0 'wronglyFound'
 		return 1
 	end 'wronglyFound'
@@ -434,6 +427,7 @@ end 'main'
 
 
 <!-- test: a-value-outside-a-narrowed-alias-never-reaches-a-comparison -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
 The other half of the sentinel rule: a value that would contradict a non-negative declaration cannot
 ARRIVE. `stdlib`'s
 `ElementIndex = int(0 to i64.max)` is narrow enough to be guarded, so a laundered `-1` is refused at

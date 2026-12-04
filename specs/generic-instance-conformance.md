@@ -64,8 +64,8 @@ end 'Named'
 type Wrapper uses T implements Named
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	function label() returns String
@@ -73,11 +73,11 @@ type Wrapper uses T implements Named
 	end 'label'
 end 'Wrapper'
 
-type Holder uses N where N is Named
+type Holder uses N where N implements Named
 	export var item as N
 
-	static function create(item N) returns Self
-		return Self{item: item}
+	static function create(item N) returns Self where N implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function show() returns String
@@ -86,6 +86,7 @@ type Holder uses N where N is Named
 end 'Holder'
 
 typealias IntWrapper = Wrapper with Integer
+
 typealias WrapHolder = Holder with IntWrapper
 
 function main() returns ExitCode
@@ -114,8 +115,8 @@ end 'Named'
 type Wrapper uses T implements Named
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	function label() returns String
@@ -123,11 +124,11 @@ type Wrapper uses T implements Named
 	end 'label'
 end 'Wrapper'
 
-type Holder uses N where N is Named
+type Holder uses N where N implements Named
 	export var item as N
 
-	static function create(item N) returns Self
-		return Self{item: item}
+	static function create(item N) returns Self where N implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function show() returns String
@@ -136,6 +137,7 @@ type Holder uses N where N is Named
 end 'Holder'
 
 typealias IntWrapper = Wrapper with Integer
+
 typealias WrapHolder = Holder with (Wrapper with Integer)
 
 function main() returns ExitCode
@@ -149,6 +151,7 @@ wrapped
 ```
 
 <!-- test: error.a-generic-that-implements-nothing-is-still-refused -->
+<!-- positions: moved -->
 **THE CONTROL THAT KEEPS THE REDUCTION HONEST.** Reducing an instance to its base decides WHICH name
 the conformance registry is asked about; it does not decide the answer. `Plain` is a generic that
 declares no `implements`, so `Holder with PlainBox` is refused exactly as an ordinary non-conforming
@@ -164,20 +167,21 @@ end 'Named'
 type Plain uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Plain'
 
-type Holder uses N where N is Named
+type Holder uses N where N implements Named
 	export var item as N
 
-	static function create(item N) returns Self
-		return Self{item: item}
+	static function create(item N) returns Self where N implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Holder'
 
 typealias PlainBox = Plain with Integer
+
 typealias WrapHolder = Holder with PlainBox
 
 function main() returns ExitCode

@@ -53,11 +53,13 @@ A `String` argument's `Hashable` witness dispatches `element.hash()` to the synt
 boxed Strings are constructed, hashed, and dropped at scope exit — the empty string, `"abc"` and `"hi"` —
 and each answers what `hash()` answers on the same text called directly.
 ```maxon
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemHash() returns HashValue
 		return self.item.hash()
 	end 'itemHash'
@@ -90,11 +92,13 @@ A `String` argument's `Equatable` witness dispatches `element.equals(other)` to 
 `String.equals` — content equality. The boxed `String` and the two `other` arguments are borrowed, so `b`
 stays live and droppable across both comparisons.
 ```maxon
-type Box uses T where T is Equatable
+type Box uses T where T implements Equatable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function sameAs(other T) returns bool
 		return self.item.equals(other)
 	end 'sameAs'
@@ -121,14 +125,17 @@ end 'main'
 The hash-collection key shape — a parameter constrained with `where T is Hashable and Equatable` dispatches
 BOTH witnesses on a `String` argument, each to its synthesized impl.
 ```maxon
-type Key uses T where T is Hashable and Equatable
+type Key uses T where T implements Hashable and Equatable
 	export var value as T
-	static function create(value T) returns Self
-		return Self{ value: value }
+
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
+
 	function digest() returns HashValue
 		return self.value.hash()
 	end 'digest'
+
 	function matches(other T) returns bool
 		return self.value.equals(other)
 	end 'matches'
@@ -158,11 +165,11 @@ end 'main'
 The `==` OPERATOR on an Equatable-constrained type parameter lowers to the Equatable witness dispatch — for a
 `String` argument that is the synthesized `String.equals`, so `b.eq("abc")` is true and the `if` returns 1.
 ```maxon
-type Box uses T where T is Equatable
+type Box uses T where T implements Equatable
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function eq(other T) returns bool
@@ -190,17 +197,20 @@ A boxed `String` constructed, hashed through the `Hashable` witness, and dropped
 borrowed the per-iteration drop would double-free the freed payload; if the box failed to drop it the run
 would leak. Neither happens: `acc` reaches 100 and the leak gate stays green.
 ```maxon
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemHash() returns HashValue
 		return self.item.hash()
 	end 'itemHash'
 end 'Box'
 
 typealias StringBox = Box with String
+
 typealias Counter = int(0 to 1000)
 
 function main() returns ExitCode
@@ -210,7 +220,7 @@ function main() returns ExitCode
 	while i < 100 'loop'
 		let b = StringBox.create("abc")
 		if b.itemHash() == expected 'ok'
-			acc = acc + 1
+			acc = try acc + 1 otherwise panic("out of range")
 		end 'ok'
 		i = i + 1
 	end 'loop'
@@ -258,11 +268,13 @@ Both spellings in one program, over the same bytes. They must agree not because 
 written to match, but because there is only one: the direct call names `String.hash` and the witness slot
 holds a relocation to `String.hash`.
 ```maxon
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemHash() returns HashValue
 		return self.item.hash()
 	end 'itemHash'
@@ -322,7 +334,7 @@ function main() returns ExitCode
 	var acc = 0 as Counter
 	while i < 100 'loop'
 		if "a1b".equals("a{1}b") 'eq'
-			acc = acc + 1
+			acc = try acc + 1 otherwise panic("out of range")
 		end 'eq'
 		if "a{1}b".hash() != "a1b".hash() 'neverTrue'
 			return 1
@@ -340,6 +352,7 @@ end 'main'
 ```
 
 <!-- test: string-conformance.hash-is-the-hasher-fold-of-its-bytes -->
+<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (README, Where it differs from Maxon: A short String hashes as its two words) -->
 ### `String.hash` is `Hasher`'s hash of the bytes
 `s.hash()` is the `finalize()` of a `Hasher.create()` that folds `s.toByteArray()` with `combineBytes`: one hash
 in the library, reached from `Hasher` and from `Hashable`. Every length on either side of the hash's block
@@ -349,12 +362,10 @@ typealias LengthList = Array with Count
 
 function textOf(length Count) returns String
 	let bytes = ByteArray.create(0)
-
 	for index in 0 upto length 'eachByte'
 		let mixed = ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296
 		bytes.push((0x40 + ((mixed shr 11) and 0x3F)) as Byte)
 	end 'eachByte'
-
 	return String.from(bytes)
 end 'textOf'
 
@@ -366,12 +377,10 @@ end 'folded'
 
 function main() returns ExitCode
 	let lengths = LengthList from [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 300]
-
 	for length in lengths 'eachLength'
 		let text = textOf(length)
 		print("{length} {text.hash() == folded(text.toByteArray())}\n")
 	end 'eachLength'
-
 	let wide = "héllo, wörld — ✓ 🎉"
 	print("utf-8 {wide.hash() == folded(wide.toByteArray())}\n")
 	return 0
@@ -409,58 +418,48 @@ about once in 10^6 runs, so one unmoved hash is allowed and two are a byte the h
 typealias LengthList = Array with Count
 
 function bytesOf(length Count) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for index in 0 upto length 'eachByte'
-		let mixed = ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296
+		let mixed = try ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296 otherwise panic("out of range")
 		bytes.push((0x40 + ((mixed shr 11) and 0x3F)) as Byte)
 	end 'eachByte'
-
 	return bytes
 end 'bytesOf'
 
 function bitsSet(pattern HashValue) returns Count
 	var rest = pattern
 	var count = 0 as Count
-
 	while rest != 0 'eachBit'
-		count = count + ((rest and 1) as Count)
+		count = try count + ((rest and 1) as Count) otherwise panic("out of range")
 		rest = rest shr 1
 	end 'eachBit'
-
 	return count
 end 'bitsSet'
 
 function main() returns ExitCode
 	let lengths = LengthList from [1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 300]
 	let masks = ByteArray from [1, 2, 4, 8, 16, 32]
-
 	for length in lengths 'eachLength'
 		let bytes = bytesOf(length)
 		let hash = String.from(bytes).hash()
 		var moved = 0 as Count
 		var flips = 0 as Count
 		var unmoved = 0 as Count
-
 		for index in 0 upto length 'eachByte'
 			let original = try bytes.get(index) otherwise panic("the index is inside the text")
-
 			for mask in masks 'eachMask'
-				let flipped = bytes.clone()
+				var flipped = bytes.clone()
 				try flipped.set(index, value: original xor mask) otherwise panic("the index is inside the text")
 				let distance = bitsSet(hash xor String.from(flipped).hash())
-				moved = moved + distance
-				flips = flips + 1
-
+				moved = try moved + distance otherwise panic("out of range")
+				flips = try flips + 1 otherwise panic("out of range")
 				if distance == 0 'unchanged'
-					unmoved = unmoved + 1
+					unmoved = try unmoved + 1 otherwise panic("out of range")
 				end 'unchanged'
 			end 'eachMask'
 		end 'eachByte'
-
-		print("{length} mean>=8: {moved >= flips * 8} at most one 0: {unmoved <= 1}\n")
+		print("{length} mean>=8: {moved >= (try flips * 8 otherwise panic("out of range"))} at most one 0: {unmoved <= 1}\n")
 	end 'eachLength'
-
 	return 0
 end 'main'
 ```
@@ -499,26 +498,23 @@ function child() returns ExitCode
 	return 0
 end 'child'
 
-function spawnChild(me FilePath) returns CollectedOutput
-	let argv = StringArray.create(0)
+function spawnChild(me FilePath) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": ""])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'spawnChild'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let first = spawnChild(me)
 	let second = spawnChild(me)
 	let third = spawnChild(me)
-
 	print("children exit={first.exitCode()} {second.exitCode()} {third.exitCode()}\n")
 	print("children printed a hash: {first.stdout.count() > 1 and second.stdout.count() > 1 and third.stdout.count() > 1}\n")
 	print("not all equal: {not (first.stdout == second.stdout and second.stdout == third.stdout)}\n")
@@ -580,6 +576,7 @@ true
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-String -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 ### A declaration may not bind `String` to a nominal identity
 ⚠ **This refusal is what makes the `String.hash` / `String.equals` SYMBOLS the compiler's.** A user
 `type String` is otherwise inert — `parseTypeReference` settles the name syntactically, so it can never be
@@ -607,6 +604,7 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'String
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-Character -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 ### `Character` is reserved on the same footing, and for the same symbols
 `Character.hash` and `Character.equals` are synthesized from the very builders `String`'s are
 (`BuiltinConformanceRuntime` — a Character IS the fused byte record), under Character's own symbols. So a
@@ -627,6 +625,7 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'Charac
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-BuiltinStringLiteral -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 ### The literal marker interfaces are reserved too
 `String`'s record is the fused byte record because `String` implements `BuiltinStringLiteral`, and the
 compiler recognises that marker by its name. A user interface of the same name would be read as an author
@@ -646,6 +645,7 @@ error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'Built
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-BuiltinCharLiteral -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 ### `BuiltinCharLiteral` is reserved for `Character`'s record
 ```maxon
 interface BuiltinCharLiteral
@@ -662,6 +662,7 @@ error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'Built
 ```
 
 <!-- test: error.a-declaration-may-not-bind-the-name-BuiltinArrayLiteral -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 ### `BuiltinArrayLiteral` is reserved for the array literal's record
 ```maxon
 interface BuiltinArrayLiteral

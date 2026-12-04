@@ -1,0 +1,48 @@
+// The process ends when main returns, so main ends its services and waits for them: each one's finish sleeps before it
+// prints, and still prints, since main's wait returns only once it has run.
+//> worker 0 finished after 3 jobs
+//> worker 1 finished after 3 jobs
+//> done
+typealias Workers = Array with Worker.owner
+
+let workerCount = 2 as Count
+
+let jobsEach = 3 as Count
+
+let finishSleepMillis = 20 as Milliseconds
+
+service Worker implements Ends
+	var id as Count
+	var jobs as Count
+
+	static function create(id Count) returns Self
+		return Self{id: id, jobs: 0}
+	end 'create'
+
+	export function job(mutates self)
+		self.jobs = try self.jobs + 1 otherwise 0
+	end 'job'
+
+	function finish(consumes self)
+		sleep(finishSleepMillis)
+		print("worker {self.id} finished after {self.jobs} jobs\n")
+	end 'finish'
+end 'Worker'
+
+function main() returns ExitCode
+	var workers = Workers.create(0)
+	for i in 0 upto workerCount 'spawn'
+		workers.push(spawn Worker.create(i))
+	end 'spawn'
+	for i in 0 upto jobsEach 'jobs'
+		for w in 0 upto workerCount 'workers'
+			try (try workers.get(w) otherwise panic("workers: index out of range")).job() otherwise ignore
+		end 'workers'
+	end 'jobs'
+	for worker in workers.drain() 'end'
+		worker.handle.shutdown()
+		worker.wait()
+	end 'end'
+	print("done\n")
+	return 0
+end 'main'

@@ -1,0 +1,47 @@
+// A slot that can own a value is emptied where its uses begin, not in the prologue (slotzero.maxon): here parts and more
+// stay slots, since fill is given their addresses, and each is emptied in the cold branch just before it is first stored. A
+// throw from the first fill leaves the function past more, which that path never empties, and drops parts alone; a throw
+// from the second drops both; the early throw and the hot path drop neither. Nothing is left over and no garbage is dropped.
+//> plain
+//> failed early
+//> 3 120
+//> failed late in the second
+//> failed late in the first
+typealias Texts = Array with String
+
+enum Fault implements Error
+	early
+	late
+end 'Fault'
+
+// fill is long enough that it is not inlined, so that its caller's lists stay slots whose addresses it is given.
+function fill(mutates parts Texts, n Count) throws Fault
+	for i in 0 upto n 'parts'
+		if i > 100 then throw Fault.late
+		parts.push("part {i} of {n}")
+		parts.push("again {i}")
+		parts.push("{parts.count()} so far")
+	end 'parts'
+	if parts.count() > 200 then throw Fault.late
+end 'fill'
+
+function describe(n Count, m Count, verbose bool) returns String throws Fault
+	if n == 0 then throw Fault.early
+	if verbose 'cold'
+		var parts = Texts.create(0)
+		try fill(parts, n: n)
+		var more = Texts.create(0)
+		try fill(more, n: m)
+		return "{parts.count()} {more.count()}"
+	end 'cold'
+	return "plain"
+end 'describe'
+
+function main() returns ExitCode
+	print("{try describe(3, m: 3, verbose: false) otherwise "failed"}\n")
+	print("{try describe(0, m: 0, verbose: true) otherwise "failed early"}\n")
+	print("{try describe(1, m: 40, verbose: true) otherwise "failed"}\n")
+	print("{try describe(2, m: 80, verbose: true) otherwise "failed late in the second"}\n")
+	print("{try describe(300, m: 1, verbose: true) otherwise "failed late in the first"}\n")
+	return 0
+end 'main'

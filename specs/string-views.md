@@ -139,7 +139,7 @@ function main() returns ExitCode
 	var s = "aXbXc"
 	let empty = s.replaceFirst("", with: "Q")
 	let missing = s.replaceFirst("zz", with: "Q")
-	s.append("!")
+	s = "{s}!"
 	print("{empty} {missing} {s}\n")
 	return 0
 end 'main'
@@ -179,7 +179,7 @@ string is long enough to be heap-backed, which is the only case where the differ
 function main() returns ExitCode
 	var a = "HELLOWORLDLONGENOUGH"
 	let c = a.clone()
-	a.append("TAIL")
+	a = "{a}TAIL"
 	print("{a} {c}\n")
 	return 0
 end 'main'
@@ -192,6 +192,7 @@ HELLOWORLDLONGENOUGHTAIL HELLOWORLDLONGENOUGH
 ```
 
 <!-- test: error.from-rejects-a-non-byte-array -->
+<!-- positions: moved -->
 ### `String.from`'s argument must be an `Array with Byte`
 An `Array with integer` strides EIGHT bytes per element, so reading it as bytes would hand back every
 eighth byte of a slot's worth of padding — a silent wrong answer, refused at the argument instead.
@@ -209,6 +210,7 @@ down three BYTES and is the case below; what this one refuses is a value that al
 eight-byte-strided array and says so by its brand.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -230,7 +232,7 @@ have occupied.
 ```maxon
 function main() returns ExitCode
 	let s = String.from([1, 2, 3])
-	return s.byteLength()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -281,6 +283,8 @@ error E2073: <fragment>:3:17: 'String' has no static method named 'create' — t
 ```
 
 <!-- test: error.codepoint-is-a-compiler-owned-type-name -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### A declaration may not bind `Codepoint` to a nominal identity
 `Codepoint` is the stdlib's ranged alias (`stdlib/Character.maxon`), and the compiler retypes integerized
 character literals as it, so a user `type Codepoint` would capture the stdlib's own `Codepoint` parameters:
@@ -293,6 +297,7 @@ end 'Codepoint'
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -318,6 +323,7 @@ target-neutral and wasm's panic runtime prints the same message and trace as the
 lane answers it.
 
 <!-- test: error.a-literal-counter-past-a-stdlib-parameters-alias-is-refused -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### A loop counter between two literals is refused at a stdlib parameter its range overruns, naming the alias
 A counter whose bounds are both literals is plain, and its range `[start, end]` is checked at each use
 the way a literal is. `utf16LeadSurrogate(codepoint Codepoint)` is handed a counter that is
@@ -337,6 +343,7 @@ error E3005: <fragment>:5:10: Value 1000000000 is outside the range of 'Codepoin
 ```
 
 <!-- test: stdlib-range-panic-names-the-alias -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### A REACHABLE stdlib function still gets its range guard, and the panic names the alias
 The run-time twin of the refusal above. `utf16LeadSurrogate` is called, so it keeps every guard it declared; its codepoint is the SUM of two `Codepoint`s, which wears the alias without proving it, so the check that refuses it is the callee's own entry guard, naming `Codepoint` rather than the `CodeUnit16` the `return` would name after the body had run on a value its type said could not occur.
 ```maxon
@@ -374,6 +381,7 @@ cites THIS CASE as why, so the memory-safety guarantee is the corpus's own as we
 both implementations of the rule.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteSeq = Array with Byte
 
 function show(label String, bytes ByteSeq)
@@ -408,6 +416,7 @@ well-formed-3byte len=3 count=1 cps=[20013,] utf16=[20013,]
 ```
 
 <!-- test: utf16-decode-refuses-two-non-surrogates -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### `utf16DecodeSurrogates` refuses two code units that are not surrogates
 The pair arithmetic over two non-surrogates is **-56613888**, a number outside `Codepoint`'s range. The helper
 checks `utf16IsValidSurrogatePair` first and panics naming the two units, so no call hands back a value that is
@@ -431,6 +440,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-refuses-a-lead-followed-by-a-lead -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### A lead surrogate followed by another lead surrogate is not a pair
 Both units are surrogates, so only the lead/trail split refuses it: the pair arithmetic over `(55296, low: 55296)`
 is U+FC00 (64512), a valid-looking codepoint belonging to neither unit.
@@ -453,6 +463,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-refuses-a-lead-followed-by-a-non-surrogate -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### A lead surrogate followed by a unit below the trail range is not a pair
 The pair arithmetic over `(55296, low: 46080)` is 55296, a codepoint inside the surrogate block, which no `Character` can hold.
 ```maxon
@@ -474,6 +485,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-refuses-a-pair-in-the-wrong-order -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### A trail surrogate followed by a lead surrogate is not a pair
 `(56320, low: 55296)` is both units in the wrong places; the pair arithmetic over it is U+10FC00 (1113088).
 ```maxon
@@ -495,6 +507,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-accepts-the-first-and-last-pair -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### The first and last pairs decode to the ends of the supplementary planes
 The refusal leaves the whole valid range alone.
 ```maxon
@@ -569,7 +582,9 @@ argument whose element kept the name `Octet` and refuses an `Array_int`; reading
 THROUGH that parameter is what proves the STRIDE as well as the name. It prints `177`.
 ```maxon
 typealias Octet = int(0 to u8.max)
+
 typealias OctetArray = Array with Octet
+
 typealias OctetSum = int(0 to 510)
 
 function readBack(bytes OctetArray) returns OctetSum
@@ -579,11 +594,11 @@ function readBack(bytes OctetArray) returns OctetSum
 end 'readBack'
 
 function main() returns ExitCode
-	let a = OctetArray.create(0)
+	var a = OctetArray.create(0)
 	a.push(72)
 	a.push(105)
-	let x = try a.get(0) otherwise 0
-	let y = try a.get(1) otherwise 0
+	let x = a.get(0)
+	let y = a.get(1)
 	print("{readBack([x, y])}\n")
 	return 0
 end 'main'
@@ -596,6 +611,7 @@ end 'main'
 ```
 
 <!-- test: error.from-refuses-a-user-ranged-byte-alias -->
+<!-- positions: moved -->
 ### `String.from` takes a `ByteArray`, and a user's own byte alias is not one
 `Octet` is declared over `Byte`'s exact range and still names a different type, so `Array with Octet` is a
 different instance from `Array with Byte` and neither a pushed `OctetArray` nor a literal of its elements
@@ -607,6 +623,7 @@ over `Byte`** (the two cases below). `error.from-rejects-a-non-byte-array` is th
 refusing a different instance for a different reason (an eight-byte stride).
 ```maxon
 typealias Octet = int(0 to u8.max)
+
 typealias OctetArray = Array with Octet
 
 function main() returns ExitCode
@@ -632,11 +649,11 @@ A pushed `ByteArray` and a literal of its elements both reach `String.from`, and
 stride: `Hi`, two bytes.
 ```maxon
 function main() returns ExitCode
-	let a = ByteArray.create(0)
+	var a = ByteArray.create(0)
 	a.push(72)
 	a.push(105)
-	let x = try a.get(0) otherwise 0
-	let y = try a.get(1) otherwise 0
+	let x = a.get(0)
+	let y = a.get(1)
 	let pushed = String.from(a)
 	let literal = String.from([x, y])
 	print("pushed={pushed} literal={literal} len={pushed.byteLength()}")

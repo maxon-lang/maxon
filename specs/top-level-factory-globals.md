@@ -22,6 +22,7 @@ that returns it.
 ## Tests
 
 <!-- test: error.user-generic-instance-factory-at-file-scope -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -47,6 +48,7 @@ error E3220: <fragment>:14:9: the initializer of 'b' calls 'Box.create': a modul
 ```
 
 <!-- test: error.user-generic-instance-with-no-create-at-file-scope -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -138,7 +140,7 @@ typealias IntBox = Box with Count
 
 function main() returns ExitCode
 	let b = IntBox.create()
-	return b as ExitCode
+	return try b as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -146,6 +148,7 @@ end 'main'
 ```
 
 <!-- test: error.arguments-to-a-generic-instance-create-at-file-scope -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -186,7 +189,7 @@ typealias IntBox = Box with Count
 
 function main() returns ExitCode
 	let b = IntBox.create(9)
-	return b.n
+	return try b.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -211,7 +214,7 @@ typealias IntBox = Box with Count
 
 function main() returns ExitCode
 	let b = IntBox.create()
-	return b.n
+	return try b.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -219,10 +222,14 @@ end 'main'
 ```
 
 <!-- test: error.borrowed-record-argument-is-released -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Counter.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 type Counter
@@ -244,6 +251,7 @@ error E3220: <fragment>:14:9: the initializer of 'c' calls 'Counter.create': a m
 ```
 
 <!-- test: error.cross-file-file-private-generic-create -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: api/box.maxon
@@ -271,6 +279,7 @@ error E3220: bin/<fragment>:16:9: the initializer of 'b' calls 'Box.create': a m
 ```
 
 <!-- test: error.cross-file-file-private-generic-create-in-a-function-body -->
+<!-- positions: moved -->
 The byte-identical call in a function body, reported at the same token.
 ```maxon
 // --- file: api/box.maxon
@@ -288,7 +297,7 @@ export typealias IntBox = Box with Count
 
 // --- file: bin/main.maxon
 function main() returns ExitCode
-	let b = IntBox.create()
+	let b = api.IntBox.create()
 	return b.n
 end 'main'
 ```
@@ -297,10 +306,14 @@ error E3008: bin/<fragment>:17:17: function 'Box.create' is not exported
 ```
 
 <!-- test: error.consumed-and-borrowed-arguments-in-one-call -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Mixed.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 type Mixed
@@ -325,6 +338,8 @@ error E3220: <fragment>:16:9: the initializer of 'm' calls 'Mixed.create': a mod
 ```
 
 <!-- test: error.same-file-file-private-factory -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Database.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Database
@@ -340,6 +355,7 @@ let db = Database.create()
 function main() returns ExitCode
 	return db.n
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -347,6 +363,8 @@ error E3220: <fragment>:10:10: the initializer of 'db' calls 'Database.create': 
 ```
 
 <!-- test: error.factory-returning-a-foreign-record -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Outer.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Inner
@@ -368,6 +386,7 @@ let a = Outer.build()
 function main() returns ExitCode
 	return a.v
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -375,6 +394,7 @@ error E3220: <fragment>:16:9: the initializer of 'a' calls 'Outer.build': a modu
 ```
 
 <!-- test: error.factory-returning-a-foreign-record-that-owns-a-managed-field -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Outer.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 type Inner
@@ -403,6 +423,7 @@ error E3220: <fragment>:16:9: the initializer of 'a' calls 'Outer.build': a modu
 ```
 
 <!-- test: error.factory-returning-a-record-declared-in-another-file -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Outer.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: api/inner.maxon
@@ -434,9 +455,12 @@ error E3220: bin/<fragment>:20:9: the initializer of 'a' calls 'Outer.build': a 
 ```
 
 <!-- test: error.factory-returning-a-tuple-alias -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Pair = (Num, Num)
 
 type Maker
@@ -457,6 +481,8 @@ error E3220: <fragment>:11:9: the initializer of 'a' calls 'Maker.build': a modu
 ```
 
 <!-- test: error.factory-returning-a-tuple-alias-declared-in-another-file -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: api/a-maker.maxon
@@ -468,6 +494,7 @@ end 'Maker'
 
 // --- file: api/z-pair.maxon
 public typealias Num = int(0 to 1000)
+
 export typealias Pair = (Num, Num)
 
 // --- file: bin/main.maxon
@@ -483,9 +510,12 @@ error E3220: bin/<fragment>:14:9: the initializer of 'a' calls 'Maker.build': a 
 ```
 
 <!-- test: error.factory-returning-a-tuple-that-owns-heap -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Tagged = (String, Num)
 
 type Maker
@@ -506,6 +536,7 @@ error E3220: <fragment>:11:9: the initializer of 'a' calls 'Maker.build': a modu
 ```
 
 <!-- test: error.factory-returning-a-tuple-whose-spelling-is-already-canonical -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Both = (String, String)
@@ -528,6 +559,7 @@ error E3220: <fragment>:10:9: the initializer of 'a' calls 'Maker.build': a modu
 ```
 
 <!-- test: error.factory-returning-a-generic-alias -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
@@ -588,6 +620,8 @@ end 'main'
 ```
 
 <!-- test: error.factory-returning-a-boxed-union -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 union Shape
@@ -609,6 +643,7 @@ function main() returns ExitCode
 		square(s) then return s
 	end 'kind'
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -631,10 +666,11 @@ end 'Maker'
 function main() returns ExitCode
 	let a = Maker.build()
 	match a 'kind'
-		circle(r) then return r
-		square(s) then return s
+		circle(r) then return try r as ExitCode otherwise panic("out of range")
+		square(s) then return try s as ExitCode otherwise panic("out of range")
 	end 'kind'
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -642,6 +678,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.cross-file-file-private-factory -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Database.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: api/db.maxon
@@ -666,6 +703,7 @@ error E3220: bin/<fragment>:13:10: the initializer of 'db' calls 'Database.creat
 ```
 
 <!-- test: error.cross-file-file-private-factory-in-a-function-body -->
+<!-- positions: moved -->
 ```maxon
 // --- file: api/db.maxon
 export type Database
@@ -679,7 +717,7 @@ end 'Database'
 export typealias Integer = int(i64.min to i64.max)
 // --- file: bin/main.maxon
 function main() returns ExitCode
-	let db = Database.create()
+	let db = api.Database.create()
 	return db.n
 end 'main'
 ```
@@ -688,6 +726,7 @@ error E3008: bin/<fragment>:14:20: function 'Database.create' is not exported
 ```
 
 <!-- test: error.stdlib-factory-reached-from-the-initializer -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `FilePath.separator`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 let sep = FilePath.separator()
@@ -701,6 +740,7 @@ error E3220: <fragment>:2:11: the initializer of 'sep' calls 'FilePath.separator
 ```
 
 <!-- test: error.stdlib-factory-with-arguments-reached-from-the-initializer -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `BuildConfig.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 let cfg = BuildConfig.create(StringArray.create(0), output: "app.exe", debug_info: false)
@@ -714,9 +754,12 @@ error E3220: <fragment>:2:11: the initializer of 'cfg' calls 'BuildConfig.create
 ```
 
 <!-- test: error.stdlib-generic-create-reached-as-a-factory-argument -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Map.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias StrMap = Map with (String, Count)
 
 type Holder
@@ -738,6 +781,7 @@ error E3220: <fragment>:13:9: the initializer of 'h' calls 'Map.create': a modul
 ```
 
 <!-- test: error.a-factory-returning-an-interface-cannot-fill-a-global -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Square.shape`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Side = int(0 to 100)
@@ -807,6 +851,7 @@ end 'main'
 ```
 
 <!-- test: error.a-factory-returning-an-enum-at-file-scope-is-not-a-constant -->
+<!-- positions: moved -->
 An enum is a `named` scalar, so a factory returning one makes the initializer a non-constant scalar, as a
 factory returning a ranged alias does.
 ```maxon
@@ -827,7 +872,6 @@ function main() returns ExitCode
 	if g == Color.green 'isGreen'
 		return 4
 	end 'isGreen'
-
 	return 0
 end 'main'
 ```

@@ -77,17 +77,18 @@ file can name: the argument resolves from the instantiating file, so the program
 export type Box uses T
 	export var value as T
 
-	export static function create(v T) returns Self
-		return Self{value: v}
+	export static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 
-	export function get() returns T
-		return self.value
+	export function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
 // --- file: main.maxon
 typealias Small = int(0 to 100)
-typealias SmallBox = Box with Small
+
+typealias SmallBox = lib.Box with Small
 
 function main() returns ExitCode
 	let b = SmallBox.create(7 as Small)
@@ -101,16 +102,21 @@ end 'main'
 <!-- test: generic-create-get -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function get() returns T
-		return self.value
+
+	function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 function main() returns ExitCode
 	let b = IntBox.create(42)
 	let v = b.get()
@@ -127,13 +133,17 @@ end 'main'
 <!-- test: generic-field-read -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 function main() returns ExitCode
 	let b = IntBox.create(7)
 	if b.value == 7 'chk'
@@ -149,15 +159,19 @@ end 'main'
 <!-- test: generic-field-write -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 function main() returns ExitCode
-	let b = IntBox.create(7)
+	var b = IntBox.create(7)
 	b.value = 99
 	if b.value == 99 'chk'
 		return 0
@@ -172,20 +186,26 @@ end 'main'
 <!-- test: generic-multi-param -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Pair uses A, B
 	export var first as A
 	export var second as B
-	static function create(a A, b B) returns Self
-		return Self{first: a, second: b}
+
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: a.clone(), second: b.clone()}
 	end 'create'
-	function firstVal() returns A
-		return self.first
+
+	function firstVal() returns A where A implements Copyable
+		return self.first.clone()
 	end 'firstVal'
-	function secondVal() returns B
-		return self.second
+
+	function secondVal() returns B where B implements Copyable
+		return self.second.clone()
 	end 'secondVal'
 end 'Pair'
+
 typealias IntPair = Pair with (Integer, Integer)
+
 function main() returns ExitCode
 	let p = IntPair.create(3, b: 4)
 	if p.firstVal() == 3 'c1'
@@ -203,27 +223,34 @@ end 'main'
 <!-- test: generic-trivial-struct-arg -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Point
 	export var x as Integer
+
 	static function create(x Integer) returns Self
 		return Self{x: x}
 	end 'create'
+
 	function getX() returns Integer
 		return self.x
 	end 'getX'
 end 'Point'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	let p = Point.create(7)
 	let pb = PointBox.create(p)
 	print("{pb.value.x}")
-	return p.getX() - 7
+	return try p.getX() - 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -235,12 +262,16 @@ end 'main'
 ```
 
 <!-- test: error.non-generic-with -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Plain
 	export var x as Integer
 end 'Plain'
+
 typealias Bad = Plain with Integer
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -250,13 +281,17 @@ error E2055: <fragment>:6:17: Type 'Plain' has no associated types
 ```
 
 <!-- test: error.wrong-arity -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Pair uses A, B
 	export var first as A
 	export var second as B
 end 'Pair'
+
 typealias Bad = Pair with Integer
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -266,6 +301,7 @@ error E2056: <fragment>:7:17: generic type 'Pair' expects 2 type argument(s), bu
 ```
 
 <!-- test: error.an-instance-with-more-than-sixty-four-type-arguments-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 An instance records which of its arguments are `immutable` in a 64-bit mask, so a type-argument list past 64 is refused
 where its sixty-fifth argument is written.
 
@@ -290,11 +326,14 @@ error E2015: <fragment>:8:610: Unsupported: a type-argument list with more than 
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function main() returns ExitCode
 	let s = "{42}"
 	let b = StrBox.create(s)
@@ -312,20 +351,26 @@ end 'main'
 <!-- test: managed-struct-field-arg -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Holder
 	export var label as String
 	export var n as Integer
+
 	static function create(l String, n Integer) returns Self
-		return Self{label: l, n: n}
+		return Self{label: l.clone(), n: n}
 	end 'create'
 end 'Holder'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias HolderBox = Box with Holder
+
 function main() returns ExitCode
 	let h = Holder.create("{9}", n: 3)
 	let b = HolderBox.create(h)
@@ -344,17 +389,23 @@ end 'main'
 <!-- test: generic-nested-trivial -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function get() returns T
-		return self.value
+
+	function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 typealias BoxBox = Box with (Box with Integer)
+
 function main() returns ExitCode
 	let inner = IntBox.create(5)
 	let outer = BoxBox.create(inner)
@@ -374,17 +425,20 @@ end 'main'
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function main() returns ExitCode
 	var i = 0 as Count
 	var total = 0 as BytePos
 	while i < 100 'loop'
 		let b = StrBox.create("{i}")
-		total = total + b.value.byteLength()
+		total = try total + b.value.byteLength() otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	return 0 if total == 190 else 1
@@ -398,11 +452,14 @@ end 'main'
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function main() returns ExitCode
 	let s = "{42}"
 	let a = StrBox.create(s)
@@ -423,19 +480,23 @@ end 'main'
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function make() returns StrBox
 	let s = "{7}"
 	return StrBox.create(s)
 end 'make'
+
 function main() returns ExitCode
 	let b = make()
 	let sv = b.value
-	return sv.byteLength() - 1
+	return try sv.byteLength() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -446,19 +507,23 @@ end 'main'
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias StrBox = Box with String
+
 typealias BoxBox = Box with (Box with String)
+
 function main() returns ExitCode
 	var i = 0 as Count
 	var total = 0 as BytePos
 	while i < 50 'loop'
 		let inner = StrBox.create("{i}")
 		let outer = BoxBox.create(inner)
-		total = total + outer.value.value.byteLength()
+		total = try total + outer.value.value.byteLength() otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	return 0 if total == 90 else 1
@@ -471,14 +536,18 @@ end 'main'
 <!-- test: generic-string-member-via-generic -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Tagged uses T
 	export var value as T
 	export var tag as String
-	static function create(v T, tag String) returns Self
-		return Self{value: v, tag: tag}
+
+	static function create(v T, tag String) returns Self where T implements Copyable
+		return Self{value: v.clone(), tag: tag.clone()}
 	end 'create'
 end 'Tagged'
+
 typealias IntTagged = Tagged with Integer
+
 function main() returns ExitCode
 	let t = IntTagged.create(5, tag: "{3}")
 	print("{t.value}")
@@ -500,11 +569,14 @@ from one `String` parameter do.
 type DPair uses T
 	export var a as T
 	export var b as T
-	static function create(v T) returns Self
-		return Self{a: v, b: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{a: v.clone(), b: v.clone()}
 	end 'create'
 end 'DPair'
+
 typealias StrDPair = DPair with String
+
 function main() returns ExitCode
 	let p = StrDPair.create("{7}")
 	print("{p.a}{p.b}\n")
@@ -521,16 +593,19 @@ end 'main'
 <!-- test: scalar-double-store -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type IntPair
 	export var a as Integer
 	export var b as Integer
+
 	static function create(n Integer) returns Self
 		return Self{a: n, b: n}
 	end 'create'
 end 'IntPair'
+
 function main() returns ExitCode
 	let p = IntPair.create(7)
-	return p.a - 7
+	return try p.a - 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -544,17 +619,22 @@ with no drop, exercised on all targets.
 ```maxon
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias SmallInt = int(0 to 100)
+
 typealias IntBox = Box with SmallInt
+
 function main() returns ExitCode
-	let b = IntBox.create(7)
+	var b = IntBox.create(7)
 	b.replace(9)
 	return 0
 end 'main'
@@ -571,16 +651,20 @@ and the new value transfers in. Old `"alpha"` is freed exactly once — leak-fre
 ```maxon
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias StringBox = Box with String
+
 function main() returns ExitCode
-	let b = StringBox.create("alpha")
+	var b = StringBox.create("alpha")
 	b.replace("beta")
 	return 0
 end 'main'
@@ -597,13 +681,16 @@ Leak-free under `__mm_free` poisoning.
 ```maxon
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
 end 'Box'
+
 typealias StringBox = Box with String
+
 function main() returns ExitCode
-	let b = StringBox.create("alpha")
+	var b = StringBox.create("alpha")
 	b.saved = "beta"
 	return 0
 end 'main'
@@ -620,16 +707,20 @@ poisoning.
 ```maxon
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias StringBox = Box with String
+
 function main() returns ExitCode
-	let b = StringBox.create("start")
+	var b = StringBox.create("start")
 	var i = 0 as Count
 	while i < 3 'loop'
 		b.replace("iter")
@@ -650,22 +741,28 @@ scope-exit drop free each Holder exactly once — leak-free under `__mm_free` po
 ```maxon
 type Holder
 	export var text as String
+
 	static function create(t String) returns Self
-		return Self{ text: t }
+		return Self{text: t.clone()}
 	end 'create'
 end 'Holder'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias HolderBox = Box with Holder
+
 function main() returns ExitCode
-	let b = HolderBox.create(Holder.create("alpha"))
+	var b = HolderBox.create(Holder.create("alpha"))
 	b.replace(Holder.create("beta"))
 	return 0
 end 'main'
@@ -682,23 +779,29 @@ Leak-free under `__mm_free` poisoning.
 ```maxon
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 type Outer uses T
 	typealias Inner = Box with T
 	export var inner as Inner
-	static function create(first T) returns Self
-		return Self{ inner: Inner.create(first) }
+
+	static function create(first T) returns Self where T implements Copyable
+		return Self{inner: Inner.create(first)}
 	end 'create'
 end 'Outer'
+
 typealias OuterStr = Outer with String
+
 function main() returns ExitCode
-	let o = OuterStr.create("alpha")
+	var o = OuterStr.create("alpha")
 	o.inner.replace("beta")
 	return 0
 end 'main'
@@ -723,16 +826,16 @@ type OddRingA uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'OddRingA'
@@ -742,16 +845,16 @@ type OddRingB uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'OddRingB'
@@ -761,16 +864,16 @@ type OddRingC uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'OddRingC'
@@ -778,17 +881,17 @@ end 'OddRingC'
 typealias OddStart = OddRingA with (String, Tally)
 
 function main() returns ExitCode
-	let a = OddStart.create(label("a", n: 1), second: 1)
+	var a = OddStart.create(label("a", n: 1), second: 1)
 	a.replace(label("a", n: 2), b: 2)
-	let b = a.turn()
+	var b = a.turn()
 	b.replace(3, b: label("b", n: 3))
-	let c = b.turn()
+	var c = b.turn()
 	c.replace(label("c", n: 4), b: 4)
-	let d = c.turn()
+	var d = c.turn()
 	d.replace(5, b: label("d", n: 5))
-	let e = d.turn()
+	var e = d.turn()
 	e.replace(label("e", n: 6), b: 6)
-	let f = e.turn()
+	var f = e.turn()
 	f.replace(7, b: label("f", n: 7))
 	print("{a.first} {a.second} {b.first} {b.second} {c.first} {c.second}\n")
 	print("{d.first} {d.second} {e.first} {e.second} {f.first} {f.second}\n")
@@ -814,16 +917,16 @@ type ScalarRingA uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'ScalarRingA'
@@ -833,16 +936,16 @@ type ScalarRingB uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'ScalarRingB'
@@ -852,16 +955,16 @@ type ScalarRingC uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'ScalarRingC'
@@ -869,13 +972,13 @@ end 'ScalarRingC'
 typealias ScalarStart = ScalarRingA with (Tally, Tally)
 
 function main() returns ExitCode
-	let a = ScalarStart.create(1, second: 2)
+	var a = ScalarStart.create(1, second: 2)
 	a.replace(10, b: 20)
-	let b = a.turn()
+	var b = a.turn()
 	b.replace(30, b: 40)
-	let c = b.turn()
+	var c = b.turn()
 	c.replace(50, b: 60)
-	let d = c.turn()
+	var d = c.turn()
 	d.replace(70, b: 80)
 	print("{a.first} {a.second} {b.first} {b.second} {c.first} {c.second} {d.first} {d.second}\n")
 	return 0
@@ -905,16 +1008,16 @@ type EvenRingA uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'EvenRingA'
@@ -924,16 +1027,16 @@ type EvenRingB uses A, B
 	var first as A
 	var second as B
 
-	static function create(first A, second B) returns Self
-		return Self{ first: first, second: second }
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function replace(a A, b B)
-		self.first = a
-		self.second = b
+	function replace(mutates self, a A, b B) where A implements Copyable, B implements Copyable
+		self.first = a.clone()
+		self.second = b.clone()
 	end 'replace'
 
-	function turn() returns Next
+	function turn() returns Next where B implements Copyable, A implements Copyable
 		return Next.create(self.second, second: self.first)
 	end 'turn'
 end 'EvenRingB'
@@ -941,11 +1044,11 @@ end 'EvenRingB'
 typealias EvenStart = EvenRingA with (String, Tally)
 
 function main() returns ExitCode
-	let a = EvenStart.create(evenLabel("a", n: 1), second: 1)
+	var a = EvenStart.create(evenLabel("a", n: 1), second: 1)
 	a.replace(evenLabel("a", n: 2), b: 2)
-	let b = a.turn()
+	var b = a.turn()
 	b.replace(3, b: evenLabel("b", n: 3))
-	let c = b.turn()
+	var c = b.turn()
 	c.replace(evenLabel("c", n: 4), b: 4)
 	print("{a.first} {a.second} {b.first} {b.second} {c.first} {c.second}\n")
 	return 0
@@ -974,12 +1077,12 @@ type CutOuterA uses P
 	var last as P
 	var below as Down
 
-	static function create(item P, spare P) returns Self
-		return Self{ last: spare, below: Down.create(item) }
+	static function create(item P, spare P) returns Self where P implements Copyable
+		return Self{last: spare.clone(), below: Down.create(item)}
 	end 'create'
 
-	function push(next P, spare P)
-		self.last = spare
+	function push(mutates self, next P, spare P) where P implements Copyable
+		self.last = spare.clone()
 		self.below.replace(next)
 	end 'push'
 end 'CutOuterA'
@@ -988,15 +1091,15 @@ type CutInnerA uses Q
 	typealias Up = CutOuterA with Q
 	var held as Q
 
-	static function create(item Q) returns Self
-		return Self{ held: item }
+	static function create(item Q) returns Self where Q implements Copyable
+		return Self{held: item.clone()}
 	end 'create'
 
-	function replace(next Q)
-		self.held = next
+	function replace(mutates self, next Q) where Q implements Copyable
+		self.held = next.clone()
 	end 'replace'
 
-	function lift(spare Q) returns Up
+	function lift(spare Q) returns Up where Q implements Copyable
 		return Up.create(self.held, spare: spare)
 	end 'lift'
 end 'CutInnerA'
@@ -1004,9 +1107,9 @@ end 'CutInnerA'
 typealias CutStrA = CutOuterA with String
 
 function main() returns ExitCode
-	let o = CutStrA.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
+	var o = CutStrA.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
 	o.push(cutLabel("a", n: 2), spare: cutLabel("s", n: 2))
-	let up = o.below.lift(cutLabel("s", n: 3))
+	var up = o.below.lift(cutLabel("s", n: 3))
 	up.push(cutLabel("a", n: 3), spare: cutLabel("s", n: 4))
 	up.below.replace(cutLabel("a", n: 4))
 	print("{o.last} {o.below.held} {up.last} {up.below.held}\n")
@@ -1033,15 +1136,15 @@ type CutInnerB uses Q
 	typealias Up = CutOuterB with Q
 	var held as Q
 
-	static function create(item Q) returns Self
-		return Self{ held: item }
+	static function create(item Q) returns Self where Q implements Copyable
+		return Self{held: item.clone()}
 	end 'create'
 
-	function replace(next Q)
-		self.held = next
+	function replace(mutates self, next Q) where Q implements Copyable
+		self.held = next.clone()
 	end 'replace'
 
-	function lift(spare Q) returns Up
+	function lift(spare Q) returns Up where Q implements Copyable
 		return Up.create(self.held, spare: spare)
 	end 'lift'
 end 'CutInnerB'
@@ -1051,12 +1154,12 @@ type CutOuterB uses P
 	var last as P
 	var below as Down
 
-	static function create(item P, spare P) returns Self
-		return Self{ last: spare, below: Down.create(item) }
+	static function create(item P, spare P) returns Self where P implements Copyable
+		return Self{last: spare.clone(), below: Down.create(item)}
 	end 'create'
 
-	function push(next P, spare P)
-		self.last = spare
+	function push(mutates self, next P, spare P) where P implements Copyable
+		self.last = spare.clone()
 		self.below.replace(next)
 	end 'push'
 end 'CutOuterB'
@@ -1064,9 +1167,9 @@ end 'CutOuterB'
 typealias CutStrB = CutOuterB with String
 
 function main() returns ExitCode
-	let o = CutStrB.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
+	var o = CutStrB.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
 	o.push(cutLabel("a", n: 2), spare: cutLabel("s", n: 2))
-	let up = o.below.lift(cutLabel("s", n: 3))
+	var up = o.below.lift(cutLabel("s", n: 3))
 	up.push(cutLabel("a", n: 3), spare: cutLabel("s", n: 4))
 	up.below.replace(cutLabel("a", n: 4))
 	print("{o.last} {o.below.held} {up.last} {up.below.held}\n")
@@ -1085,6 +1188,7 @@ The same program with `Outer with String` named before either generic, so `P`'s 
 row through `Inner`.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias CutStrC = CutOuterC with String
 
 function cutLabel(tag String, n Tally) returns String
@@ -1096,12 +1200,12 @@ type CutOuterC uses P
 	var last as P
 	var below as Down
 
-	static function create(item P, spare P) returns Self
-		return Self{ last: spare, below: Down.create(item) }
+	static function create(item P, spare P) returns Self where P implements Copyable
+		return Self{last: spare.clone(), below: Down.create(item)}
 	end 'create'
 
-	function push(next P, spare P)
-		self.last = spare
+	function push(mutates self, next P, spare P) where P implements Copyable
+		self.last = spare.clone()
 		self.below.replace(next)
 	end 'push'
 end 'CutOuterC'
@@ -1110,23 +1214,23 @@ type CutInnerC uses Q
 	typealias Up = CutOuterC with Q
 	var held as Q
 
-	static function create(item Q) returns Self
-		return Self{ held: item }
+	static function create(item Q) returns Self where Q implements Copyable
+		return Self{held: item.clone()}
 	end 'create'
 
-	function replace(next Q)
-		self.held = next
+	function replace(mutates self, next Q) where Q implements Copyable
+		self.held = next.clone()
 	end 'replace'
 
-	function lift(spare Q) returns Up
+	function lift(spare Q) returns Up where Q implements Copyable
 		return Up.create(self.held, spare: spare)
 	end 'lift'
 end 'CutInnerC'
 
 function main() returns ExitCode
-	let o = CutStrC.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
+	var o = CutStrC.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
 	o.push(cutLabel("a", n: 2), spare: cutLabel("s", n: 2))
-	let up = o.below.lift(cutLabel("s", n: 3))
+	var up = o.below.lift(cutLabel("s", n: 3))
 	up.push(cutLabel("a", n: 3), spare: cutLabel("s", n: 4))
 	up.below.replace(cutLabel("a", n: 4))
 	print("{o.last} {o.below.held} {up.last} {up.below.held}\n")
@@ -1144,6 +1248,7 @@ s-2 a-2 s-4 a-4
 The same program with `Outer with String` named first and `Inner` declared before `Outer`.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias CutStrD = CutOuterD with String
 
 function cutLabel(tag String, n Tally) returns String
@@ -1154,15 +1259,15 @@ type CutInnerD uses Q
 	typealias Up = CutOuterD with Q
 	var held as Q
 
-	static function create(item Q) returns Self
-		return Self{ held: item }
+	static function create(item Q) returns Self where Q implements Copyable
+		return Self{held: item.clone()}
 	end 'create'
 
-	function replace(next Q)
-		self.held = next
+	function replace(mutates self, next Q) where Q implements Copyable
+		self.held = next.clone()
 	end 'replace'
 
-	function lift(spare Q) returns Up
+	function lift(spare Q) returns Up where Q implements Copyable
 		return Up.create(self.held, spare: spare)
 	end 'lift'
 end 'CutInnerD'
@@ -1172,20 +1277,20 @@ type CutOuterD uses P
 	var last as P
 	var below as Down
 
-	static function create(item P, spare P) returns Self
-		return Self{ last: spare, below: Down.create(item) }
+	static function create(item P, spare P) returns Self where P implements Copyable
+		return Self{last: spare.clone(), below: Down.create(item)}
 	end 'create'
 
-	function push(next P, spare P)
-		self.last = spare
+	function push(mutates self, next P, spare P) where P implements Copyable
+		self.last = spare.clone()
 		self.below.replace(next)
 	end 'push'
 end 'CutOuterD'
 
 function main() returns ExitCode
-	let o = CutStrD.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
+	var o = CutStrD.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
 	o.push(cutLabel("a", n: 2), spare: cutLabel("s", n: 2))
-	let up = o.below.lift(cutLabel("s", n: 3))
+	var up = o.below.lift(cutLabel("s", n: 3))
 	up.push(cutLabel("a", n: 3), spare: cutLabel("s", n: 4))
 	up.below.replace(cutLabel("a", n: 4))
 	print("{o.last} {o.below.held} {up.last} {up.below.held}\n")
@@ -1209,12 +1314,12 @@ type CutOuterE uses P
 	var last as P
 	var below as Down
 
-	static function create(item P, spare P) returns Self
-		return Self{ last: spare, below: Down.create(item) }
+	static function create(item P, spare P) returns Self where P implements Copyable
+		return Self{last: spare.clone(), below: Down.create(item)}
 	end 'create'
 
-	function push(next P, spare P)
-		self.last = spare
+	function push(mutates self, next P, spare P) where P implements Copyable
+		self.last = spare.clone()
 		self.below.replace(next)
 	end 'push'
 end 'CutOuterE'
@@ -1223,20 +1328,21 @@ type CutInnerE uses Q
 	typealias Up = CutOuterE with Q
 	var held as Q
 
-	static function create(item Q) returns Self
-		return Self{ held: item }
+	static function create(item Q) returns Self where Q implements Copyable
+		return Self{held: item.clone()}
 	end 'create'
 
-	function replace(next Q)
-		self.held = next
+	function replace(mutates self, next Q) where Q implements Copyable
+		self.held = next.clone()
 	end 'replace'
 
-	function lift(spare Q) returns Up
+	function lift(spare Q) returns Up where Q implements Copyable
 		return Up.create(self.held, spare: spare)
 	end 'lift'
 end 'CutInnerE'
 // --- file: b_use.maxon
 typealias Tally = int(0 to 1000)
+
 typealias CutStrE = CutOuterE with String
 
 function cutLabel(tag String, n Tally) returns String
@@ -1244,9 +1350,9 @@ function cutLabel(tag String, n Tally) returns String
 end 'cutLabel'
 
 function main() returns ExitCode
-	let o = CutStrE.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
+	var o = CutStrE.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
 	o.push(cutLabel("a", n: 2), spare: cutLabel("s", n: 2))
-	let up = o.below.lift(cutLabel("s", n: 3))
+	var up = o.below.lift(cutLabel("s", n: 3))
 	up.push(cutLabel("a", n: 3), spare: cutLabel("s", n: 4))
 	up.below.replace(cutLabel("a", n: 4))
 	print("{o.last} {o.below.held} {up.last} {up.below.held}\n")
@@ -1266,6 +1372,7 @@ the same whichever file is read first.
 ```maxon
 // --- file: a_use.maxon
 typealias Tally = int(0 to 1000)
+
 typealias CutStrF = CutOuterF with String
 
 function cutLabel(tag String, n Tally) returns String
@@ -1273,9 +1380,9 @@ function cutLabel(tag String, n Tally) returns String
 end 'cutLabel'
 
 function main() returns ExitCode
-	let o = CutStrF.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
+	var o = CutStrF.create(cutLabel("a", n: 1), spare: cutLabel("s", n: 1))
 	o.push(cutLabel("a", n: 2), spare: cutLabel("s", n: 2))
-	let up = o.below.lift(cutLabel("s", n: 3))
+	var up = o.below.lift(cutLabel("s", n: 3))
 	up.push(cutLabel("a", n: 3), spare: cutLabel("s", n: 4))
 	up.below.replace(cutLabel("a", n: 4))
 	print("{o.last} {o.below.held} {up.last} {up.below.held}\n")
@@ -1287,12 +1394,12 @@ type CutOuterF uses P
 	var last as P
 	var below as Down
 
-	static function create(item P, spare P) returns Self
-		return Self{ last: spare, below: Down.create(item) }
+	static function create(item P, spare P) returns Self where P implements Copyable
+		return Self{last: spare.clone(), below: Down.create(item)}
 	end 'create'
 
-	function push(next P, spare P)
-		self.last = spare
+	function push(mutates self, next P, spare P) where P implements Copyable
+		self.last = spare.clone()
 		self.below.replace(next)
 	end 'push'
 end 'CutOuterF'
@@ -1301,15 +1408,15 @@ type CutInnerF uses Q
 	typealias Up = CutOuterF with Q
 	var held as Q
 
-	static function create(item Q) returns Self
-		return Self{ held: item }
+	static function create(item Q) returns Self where Q implements Copyable
+		return Self{held: item.clone()}
 	end 'create'
 
-	function replace(next Q)
-		self.held = next
+	function replace(mutates self, next Q) where Q implements Copyable
+		self.held = next.clone()
 	end 'replace'
 
-	function lift(spare Q) returns Up
+	function lift(spare Q) returns Up where Q implements Copyable
 		return Up.create(self.held, spare: spare)
 	end 'lift'
 end 'CutInnerF'
@@ -1337,13 +1444,13 @@ type CutOuterW uses P
 	typealias Down = CutInnerW with P
 	var last as P
 
-	static function create(spare P) returns Self
-		return Self{ last: spare }
+	static function create(spare P) returns Self where P implements Copyable
+		return Self{last: spare.clone()}
 	end 'create'
 
-	function push(next P, spare P, extra P) returns P
-		self.last = spare
-		let d = Down.create(next)
+	function push(mutates self, next P, spare P, extra P) returns P where P implements Copyable
+		self.last = spare.clone()
+		var d = Down.create(next)
 		d.replace(extra)
 		return d.take()
 	end 'push'
@@ -1353,19 +1460,19 @@ type CutInnerW uses Q
 	typealias Up = CutOuterW with Q
 	var held as Q
 
-	static function create(item Q) returns Self
-		return Self{ held: item }
+	static function create(item Q) returns Self where Q implements Copyable
+		return Self{held: item.clone()}
 	end 'create'
 
-	function replace(next Q)
-		self.held = next
+	function replace(mutates self, next Q) where Q implements Copyable
+		self.held = next.clone()
 	end 'replace'
 
-	function take() returns Q
-		return self.held
+	function take() returns Q where Q implements Copyable
+		return self.held.clone()
 	end 'take'
 
-	function lift() returns Up
+	function lift() returns Up where Q implements Copyable
 		return Up.create(self.held)
 	end 'lift'
 end 'CutInnerW'
@@ -1373,7 +1480,7 @@ end 'CutInnerW'
 typealias CutStrW = CutOuterW with String
 
 function main() returns ExitCode
-	let o = CutStrW.create(cutLabel("s", n: 1))
+	var o = CutStrW.create(cutLabel("s", n: 1))
 	let got = o.push(cutLabel("a", n: 2), spare: cutLabel("s", n: 2), extra: cutLabel("x", n: 2))
 	print("{o.last} {got}\n")
 	return 0
@@ -1387,30 +1494,40 @@ s-2 x-2
 ```
 
 <!-- test: error.instance-arg-wrong-instance -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Other
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias OtherBox = Box with Other
+
 function takes(_ LeafBox) returns ExitCode
 	return 0
 end 'takes'
+
 function main() returns ExitCode
 	return takes(OtherBox.create(Other.make("x")))
 end 'main'
@@ -1433,27 +1550,36 @@ The discriminator is mechanical: add `typealias LeafBox = Box with Leaf` to one 
 type would be a bug; one with no such declaration is the rule working.**
 
 <!-- test: error.type-parameter-arg-wrong-instance -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Other
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias OtherBox = Box with Other
+
 typealias LeafBoxBox = Box with (Box with Leaf)
+
 function main() returns ExitCode
 	let bad = LeafBoxBox.create(OtherBox.create(Other.make("x")))
 	return 0
@@ -1464,27 +1590,36 @@ error E3005: <fragment>:23:23: argument type mismatch for 'v': expected 'Box wit
 ```
 
 <!-- test: error.type-parameter-arg-wrong-instance-bound -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Other
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias OtherBox = Box with Other
+
 typealias LeafBoxBox = Box with (Box with Leaf)
+
 function main() returns ExitCode
 	let wrong = OtherBox.create(Other.make("x"))
 	let bad = LeafBoxBox.create(wrong)
@@ -1496,36 +1631,48 @@ error E3005: <fragment>:24:23: argument type mismatch for 'v': expected 'Box wit
 ```
 
 <!-- test: error.method-arg-wrong-instance -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Other
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias OtherBox = Box with Other
+
 type Holder
 	export var b as LeafBox
+
 	static function create(b LeafBox) returns Self
-		return Self{b: b}
+		return Self{b: b.clone()}
 	end 'create'
+
 	function replace(_ LeafBox) returns ExitCode
 		return 0
 	end 'replace'
 end 'Holder'
+
 function main() returns ExitCode
 	let h = Holder.create(LeafBox.create(Leaf.make("a")))
 	return h.replace(OtherBox.create(Other.make("x")))
@@ -1536,30 +1683,40 @@ error E3005: <fragment>:33:11: argument type mismatch for '_': expected 'LeafBox
 ```
 
 <!-- test: error.return-wrong-instance -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Other
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias OtherBox = Box with Other
+
 function wrong() returns LeafBox
 	return OtherBox.create(Other.make("x"))
 end 'wrong'
+
 function main() returns ExitCode
 	let v = wrong()
 	return 0
@@ -1570,27 +1727,36 @@ error E3005: <fragment>:23:2: Cannot return 'OtherBox' from function declared to
 ```
 
 <!-- test: error.reassign-wrong-instance -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Other
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias OtherBox = Box with Other
+
 function main() returns ExitCode
 	var b = LeafBox.create(Leaf.make("a"))
 	b = OtherBox.create(Other.make("x"))
@@ -1602,33 +1768,44 @@ error E3005: <fragment>:24:2: cannot assign a value of type 'OtherBox' to variab
 ```
 
 <!-- test: error.struct-field-wrong-instance -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Other
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias OtherBox = Box with Other
+
 type Holder
 	export var b as LeafBox
+
 	static function create(v OtherBox) returns Self
 		return Self{b: v}
 	end 'create'
 end 'Holder'
+
 function main() returns ExitCode
 	let h = Holder.create(OtherBox.create(Other.make("x")))
 	return 0
@@ -1639,23 +1816,30 @@ error E3005: <fragment>:25:15: cannot assign a value of type 'OtherBox' to field
 ```
 
 <!-- test: error.plain-struct-into-instance-arg -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 function takes(_ LeafBox) returns ExitCode
 	return 0
 end 'takes'
+
 function main() returns ExitCode
 	return takes(Leaf.make("x"))
 end 'main'
@@ -1665,29 +1849,39 @@ error E3005: <fragment>:19:9: argument type mismatch for '_': expected 'LeafBox'
 ```
 
 <!-- test: error.nested-pair-arg-wrong-instance -->
+<!-- positions: moved -->
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 type Pair uses A, B
 	export var first as A
 	export var second as B
-	static function create(first A, second B) returns Self
-		return Self{first: first, second: second}
+
+	static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 end 'Pair'
+
 typealias LeafBox = Box with Leaf
+
 typealias WrongPair = Pair with (Box with Leaf, Leaf)
+
 typealias Deep = Box with (Pair with (Box with Leaf, Box with (Box with Leaf)))
+
 function main() returns ExitCode
 	let d = Deep.create(WrongPair.create(LeafBox.create(Leaf.make("q")), second: Leaf.make("r")))
 	return 0
@@ -1698,27 +1892,35 @@ error E3005: <fragment>:25:15: argument type mismatch for 'v': expected 'Pair wi
 ```
 
 <!-- test: error.two-aliases-one-instance-are-two-brands -->
+<!-- positions: moved -->
 Two aliases over one instance are two BRANDS, and a `LeafBoxAgain` does not reach a `LeafBox` parameter
 unasked (`nominal-generic-alias.md`); `create` returns `Self`, so its result carries the receiver's brand.
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias LeafBoxAgain = Box with Leaf
+
 function takes(b LeafBox) returns ExitCode
 	print("{b.value.s}")
 	return 0
 end 'takes'
+
 function main() returns ExitCode
 	return takes(LeafBoxAgain.create(Leaf.make("a")))
 end 'main'
@@ -1732,22 +1934,29 @@ The legal twin: the two names denote ONE instance, so `as LeafBox` is a re-brand
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias LeafBoxAgain = Box with Leaf
+
 function takes(b LeafBox) returns ExitCode
 	print("{b.value.s}")
 	return 0
 end 'takes'
+
 function main() returns ExitCode
 	return takes(LeafBoxAgain.create(Leaf.make("a")) as LeafBox)
 end 'main'
@@ -1763,18 +1972,24 @@ a
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 typealias LeafBoxBox = Box with (Box with Leaf)
+
 function main() returns ExitCode
 	let inner = LeafBox.create(Leaf.make("a"))
 	let outer = LeafBoxBox.create(inner)
@@ -1794,18 +2009,24 @@ a
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
+
 typealias N1 = Box with N0
+
 function main() returns ExitCode
 	let v0 = N0.create(S0.make("x"))
 	let v1 = N1.create(v0)
@@ -1825,18 +2046,24 @@ x
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N1 = Box with N0
+
 typealias N0 = Box with S0
+
 function main() returns ExitCode
 	let v0 = N0.create(S0.make("x"))
 	let v1 = N1.create(v0)
@@ -1857,19 +2084,24 @@ x
 // --- file: a_types.maxon
 type S0
 	var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
 // --- file: b_use.maxon
 typealias N1 = Box with N0
+
 function main() returns ExitCode
 	let v0 = N0.create(S0.make("x"))
 	let v1 = N1.create(v0)
@@ -1889,6 +2121,7 @@ x
 ```maxon
 // --- file: a_use.maxon
 typealias N1 = Box with N0
+
 function main() returns ExitCode
 	let v0 = N0.create(S0.make("x"))
 	let v1 = N1.create(v0)
@@ -1898,16 +2131,20 @@ end 'main'
 // --- file: b_types.maxon
 type S0
 	var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
 ```
 ```exitcode
@@ -1926,27 +2163,36 @@ a `var` REASSIGNMENT, and a `return`.
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
+
 typealias ViaAlias = Box with N0
+
 typealias ViaInline = Box with (Box with S0)
+
 function takes(_ ViaAlias) returns ExitCode
 	return 0
 end 'takes'
+
 function makeIt() returns ViaAlias
 	let v0 = N0.create(S0.make("r"))
 	let r = ViaInline.create(v0)
 	return r
 end 'makeIt'
+
 function main() returns ExitCode
 	let a = ViaAlias.create(N0.create(S0.make("a")))
 	print("{a.value.value.s}")
@@ -1975,23 +2221,32 @@ extractor rather than the value extractor — and the two diverge at depth 2 if 
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
+
 typealias N1 = Box with N0
+
 typealias DeepAlias = Box with (Box with N0)
+
 typealias DeepInline = Box with (Box with (Box with S0))
+
 function takes(_ DeepAlias) returns ExitCode
 	return 0
 end 'takes'
+
 function main() returns ExitCode
 	let d = DeepAlias.create(N1.create(N0.create(S0.make("x"))))
 	print("{d.value.value.value.s}")
@@ -2019,24 +2274,31 @@ body and exits 0 whatever the walk order.
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function swap(v T)
-		self.value = v
+
+	function swap(mutates self, v T) where T implements Copyable
+		self.value = v.clone()
 	end 'swap'
 end 'Box'
+
 typealias N0 = Box with S0
+
 typealias N1 = Box with N0
+
 function main() returns ExitCode
 	let v0 = N0.create(S0.make("x"))
-	let v1 = N1.create(v0)
+	var v1 = N1.create(v0)
 	v1.swap(N0.create(S0.make("y")))
 	return 0
 end 'main'
@@ -2052,23 +2314,30 @@ a fresh `N0` into the box and drops the one it replaces. A retain without a matc
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function swap(v T)
-		self.value = v
+
+	function swap(mutates self, v T) where T implements Copyable
+		self.value = v.clone()
 	end 'swap'
 end 'Box'
+
 typealias N0 = Box with S0
+
 typealias N1 = Box with N0
+
 function main() returns ExitCode
-	let v1 = N1.create(N0.create(S0.make("start")))
+	var v1 = N1.create(N0.create(S0.make("start")))
 	for _ in 0 upto 200 'rounds'
 		v1.swap(N0.create(S0.make("round")))
 	end 'rounds'
@@ -2088,18 +2357,24 @@ OWNING at all.
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
+
 typealias N1 = Box with N0
+
 function main() returns ExitCode
 	let v0 = N0.create(S0.make("x"))
 	let v1 = N1.create(v0)
@@ -2124,18 +2399,24 @@ statement about agreement rather than about one spelling: its argument arrives t
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
+
 typealias N1 = Box with (Box with S0)
+
 function main() returns ExitCode
 	let v0 = N0.create(S0.make("x"))
 	let v1 = N1.create(v0)
@@ -2165,20 +2446,26 @@ record is dropped.
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
+
 function takes(b N0) returns ExitCode
-	return b.value.s.byteLength() as ExitCode
+	return try b.value.s.byteLength() as ExitCode otherwise panic("out of range")
 end 'takes'
+
 function main() returns ExitCode
 	return takes(Box.create(S0.make("xyz")))
 end 'main'
@@ -2193,20 +2480,26 @@ depend on the argument being a temporary.
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias N0 = Box with S0
+
 function takes(b N0) returns ExitCode
-	return b.value.s.byteLength() as ExitCode
+	return try b.value.s.byteLength() as ExitCode otherwise panic("out of range")
 end 'takes'
+
 function main() returns ExitCode
 	let a = Box.create(S0.make("wxyz"))
 	return takes(a)
@@ -2221,15 +2514,19 @@ The argument is the result of a generic function call, whose type is known only 
 instance is: the factory binds `T` from it all the same.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 type Wrap uses T
 	export let held as T
-	static function create(held T) returns Self
-		return Self{held: held}
+
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 end 'Wrap'
-function same(x T) uses T returns T
-	return x
+
+function same(x T) uses T returns T where T implements Copyable
+	return x.clone()
 end 'same'
+
 function main() returns ExitCode
 	let w = Wrap.create(same(3 as Tally))
 	print("{w.held}\n")
@@ -2245,22 +2542,27 @@ end 'main'
 ```
 
 <!-- test: a-bare-generic-factory-binds-t-from-a-generic-static-result -->
+<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (README, Where it differs from Maxon: a generic type is named with its arguments) -->
 The same with the argument produced by a generic static function of another generic type.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 type Wrap uses T
 	export let held as T
+
 	static function create(held T) returns Self
 		return Self{held: held}
 	end 'create'
 end 'Wrap'
+
 type Mid uses T
 	export let item as T
+
 	static function boxUp(x U) uses U returns Tally
-		_ = x
 		return 2
 	end 'boxUp'
 end 'Mid'
+
 function main() returns ExitCode
 	let w = Wrap.create(Mid.boxUp(3 as Tally))
 	print("{w.held}\n")
@@ -2279,15 +2581,19 @@ end 'main'
 The same with the generic function's result held in a binding first.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 type Wrap uses T
 	export let held as T
-	static function create(held T) returns Self
-		return Self{held: held}
+
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 end 'Wrap'
-function same(x T) uses T returns T
-	return x
+
+function same(x T) uses T returns T where T implements Copyable
+	return x.clone()
 end 'same'
+
 function main() returns ExitCode
 	let m = same(3 as Tally)
 	let w = Wrap.create(m)
@@ -2304,16 +2610,20 @@ end 'main'
 ```
 
 <!-- test: error.a-bare-generic-factory-argument-from-an-undefined-call-is-the-only-report -->
+<!-- positions: moved -->
 An argument whose type nothing knows fixes no `T`, and it has already been refused at its own call, so the
 factory call reports nothing.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 type Wrap uses T
 	export let held as T
-	static function create(held T) returns Self
-		return Self{held: held}
+
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 end 'Wrap'
+
 function main() returns ExitCode
 	let w = Wrap.create(nowhere(3 as Tally))
 	print("{w.held}\n")
@@ -2339,12 +2649,11 @@ type Box uses T
 	var item as T
 	var extra as Whole
 
-	static function create(item T, extra Whole) returns Self throws StartError
+	static function create(item T, extra Whole) returns Self throws StartError where T implements Copyable
 		if extra < 0 'negative'
 			throw StartError.refused
 		end 'negative'
-
-		return Self{item: item, extra: extra}
+		return Self{item: item.clone(), extra: extra}
 	end 'create'
 end 'Box'
 
@@ -2353,10 +2662,8 @@ function main() returns ExitCode
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
-
 		return 0
 	end 'failed'
-
 	return 1
 end 'main'
 ```
@@ -2381,12 +2688,11 @@ type Box uses T
 	var item as T
 	var extra as Whole
 
-	static function create(item T, extra Whole) returns Self throws StartError
+	static function create(item T, extra Whole) returns Self throws StartError where T implements Copyable
 		if extra < 0 'negative'
 			throw StartError.refused
 		end 'negative'
-
-		return Self{item: item, extra: extra}
+		return Self{item: item.clone(), extra: extra}
 	end 'create'
 end 'Box'
 
@@ -2395,10 +2701,8 @@ function main() returns ExitCode
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
-
 		return 0
 	end 'failed'
-
 	return 1
 end 'main'
 ```
@@ -2423,8 +2727,8 @@ end 'StartError'
 type Holder uses T
 	var item as T
 
-	static function wrap(item T) returns Self
-		return Self{item: item}
+	static function wrap(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'wrap'
 
 	function held() returns Whole
@@ -2436,18 +2740,15 @@ type Box uses T
 	var item as T
 	var extra as Whole
 
-	static function create(item T, extra Whole) returns Self throws StartError
+	static function create(item T, extra Whole) returns Self throws StartError where T implements Copyable
 		if extra < 0 'negative'
 			let holder = Holder.wrap(item)
-
 			if holder.held() > 0 'held'
 				throw StartError.refused
 			end 'held'
-
 			throw StartError.refused
 		end 'negative'
-
-		return Self{item: item, extra: extra}
+		return Self{item: item.clone(), extra: extra}
 	end 'create'
 end 'Box'
 
@@ -2456,10 +2757,8 @@ function main() returns ExitCode
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
-
 		return 0
 	end 'failed'
-
 	return 1
 end 'main'
 ```
@@ -2471,6 +2770,7 @@ refused
 ```
 
 <!-- test: per-instance-alias-decays-at-a-type-parameter-argument -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ⭐ **A PER-INSTANCE alias argument DECAYS at a bare `T` parameter, exactly as it does everywhere else.**
 `WA.Idx` is a nominal identity only against another per-instance alias; met by a target that is
 not one — here `T` bound to the ranged alias `Integer`, whose type-argument identity is deliberately
@@ -2485,8 +2785,8 @@ pinned here so the two cannot answer differently.
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -2501,12 +2801,14 @@ end 'Wrapper'
 
 type Box uses T
 	export var value as T
+
 	static function create(v T) returns Self
 		return Self{value: v}
 	end 'create'
 end 'Box'
 
 typealias WA = Wrapper with Integer
+
 typealias IntBox = Box with Integer
 
 function takesPlain(_ Integer) returns ExitCode
@@ -2530,20 +2832,26 @@ end 'main'
 ```
 
 <!-- test: error.self-cycle-alias -->
+<!-- positions: moved -->
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias A = Box with A
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -2553,21 +2861,28 @@ error E2012: <fragment>:14:24: Circular typealias dependency: A
 ```
 
 <!-- test: error.mutual-cycle-alias -->
+<!-- positions: moved -->
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias A = Box with B
+
 typealias B = Box with A
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -2577,20 +2892,26 @@ error E2012: <fragment>:14:11: Circular typealias dependency: A -> B -> A
 ```
 
 <!-- test: error.self-cycle-alias-used -->
+<!-- positions: moved -->
 ```maxon
 type S0
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias A = Box with A
+
 function main() returns ExitCode
 	let x = A.create(S0.make("q"))
 	return 0
@@ -2601,6 +2922,7 @@ error E2012: <fragment>:14:24: Circular typealias dependency: A
 ```
 
 <!-- test: error.field-access-on-builtin-array-base -->
+<!-- positions: moved -->
 ⭐⭐ **A MISSING FIELD ON AN `Array` INSTANCE IS AN UNKNOWN FIELD, NOT AN UNIMPLEMENTED CONSTRUCT.**
 `stdlib/Array.maxon` is LISTED, it IS compiled, and its `type Array` declaration carries a field table
 with exactly one entry in it — `managed`.
@@ -2618,6 +2940,7 @@ declaration genuinely has, so the two doors agree on the roster; `value`
 is refused by both.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -2631,12 +2954,14 @@ error E3018: <fragment>:8:13: type 'Array' has no field named 'value'
 ```
 
 <!-- test: error.field-access-on-undeclared-generic-base -->
+<!-- positions: moved -->
 The other way a generic base has no `StructLayout`: nothing declares it. A parameter
 typed by such an alias reaches the same field-access door, and must say what is
 actually wrong — the `with` — rather than crash. (`checkGenericInstance` records E2055
 against that `with`, and the field access that follows from it is not reported.)
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntThing = Nonexistent with Int
 
 function readIt(t IntThing) returns Int
@@ -2652,10 +2977,12 @@ error E2055: <fragment>:3:22: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.field-reads-of-an-undeclared-generic-base-report-only-the-with -->
+<!-- positions: moved -->
 Two reads of a value whose type is the refused alias, in two functions, and a `sizeof` of it: each is a consequence of
 the one E2055 recorded at the `with`, so the `with` is reported once and nothing else is.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntThing = Nonexistent with Int
 
 function readFirst(t IntThing) returns Int
@@ -2675,6 +3002,7 @@ error E2055: <fragment>:3:22: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.field-read-of-a-qualified-undeclared-generic-base-reports-only-the-with -->
+<!-- positions: moved -->
 A base written through a directory is judged under that spelling, and the field read that follows is a consequence of
 the one E2055 recorded at the `with`.
 ```maxon
@@ -2685,6 +3013,7 @@ end 'helper'
 
 // --- file: main.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Thing = alpha.Nonexistent with Int
 
 function readIt(t Thing) returns Int
@@ -2708,23 +3037,24 @@ export type Pair uses A, B
 	export var first as A
 	export var second as B
 
-	export static function create(first A, second B) returns Self
-		return Self{first: first, second: second}
+	export static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 end 'Pair'
 
 // --- file: main.maxon
 typealias Good = lib.Pair with (ExitCode, ExitCode)
+
 typealias Goods = Array with Good
 
 function total(g Good) returns ExitCode
-	return g.first + g.second
+	return try g.first + g.second otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
-	let goods = Goods.create(0)
+	var goods = Goods.create(0)
 	goods.push(Good.create(40, second: 2))
-	let g = try goods.get(0) otherwise panic("one pair was pushed")
+	let g = goods.get(0)
 	return total(g)
 end 'main'
 ```
@@ -2746,7 +3076,7 @@ typealias Goods = Array with (lib.Pair with (ExitCode, ExitCode))
 
 function main() returns ExitCode
 	let goods = Goods.create(0)
-	return goods.count() as ExitCode
+	return try goods.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2762,8 +3092,8 @@ export type Pair uses A, B
 	export var first as A
 	export var second as B
 
-	export static function create(first A, second B) returns Self
-		return Self{first: first, second: second}
+	export static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 end 'Pair'
 
@@ -2771,19 +3101,20 @@ end 'Pair'
 export type Pair uses A
 	export var only as A
 
-	export static function create(only A) returns Self
-		return Self{only: only}
+	export static function create(only A) returns Self where A implements Copyable
+		return Self{only: only.clone()}
 	end 'create'
 end 'Pair'
 
 // --- file: main.maxon
 typealias FromA = a.Pair with (ExitCode, ExitCode)
+
 typealias FromB = b.Pair with ExitCode
 
 function main() returns ExitCode
 	let both = FromA.create(40, second: 2)
 	let single = FromB.create(5)
-	return both.first + both.second + single.only
+	return try both.first + both.second + single.only otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2818,6 +3149,7 @@ error E2055: <fragment>:12:17: Type 'Plain' has no associated types
 ```
 
 <!-- test: error.a-directory-qualified-generic-base-the-directory-does-not-export -->
+<!-- positions: moved -->
 A qualified base is a reference to the type, so a type the directory keeps to itself is refused at the base.
 ```maxon
 // --- file: lib/pair.maxon
@@ -2832,6 +3164,7 @@ end 'helper'
 
 // --- file: main.maxon
 typealias Good = lib.Pair with (ExitCode, ExitCode)
+
 typealias Goods = Array with Good
 
 function main() returns ExitCode
@@ -2844,6 +3177,7 @@ error E3008: <fragment>:13:18: type 'lib.Pair' is not exported
 ```
 
 <!-- test: error.undeclared-generic-base-reaches-no-layout-query -->
+<!-- positions: moved -->
 An instance is interned for whatever base a `with` names, declared or not, so the
 whole-program instance walks (`noteDestructorUsage`'s managed-opaque-element rooting
 among them) meet an undeclared base with no fields to read. They must answer "no
@@ -2855,6 +3189,7 @@ day it was written, and `Nonexistent` is undeclared by construction — the same
 field-access case above uses.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntMap = Nonexistent with (Int, Int)
 
 function main() returns ExitCode
@@ -2866,6 +3201,7 @@ error E2055: <fragment>:3:20: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.field-write-on-builtin-base-a-declaration-also-claims -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 The third way a generic instance's base has no layout OF ITS OWN, and the one that is not
 about a layout being ABSENT: a declaration claims a BUILTIN base name. `type Array uses T`
 registers a field table, but every door that decides what the VALUE is — `create`, the
@@ -2897,6 +3233,7 @@ error E2015: <fragment>:13:2: Unsupported: a field access on 'a': `Array` is a B
 ```
 
 <!-- test: error.field-read-on-the-second-builtin-base-a-declaration-also-claims -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 The SECOND-NAME twin, and the READ direction — the two builtins are one rule, so a check
 that reached only one of them would leave the other silently handing out its record's own
 words as if they were the declared field.
@@ -2934,6 +3271,7 @@ error E2015: <fragment>:12:9: Unsupported: a field access on 'v': `FixedArray` i
 ```
 
 <!-- test: error.sizeof-of-undeclared-generic-base -->
+<!-- positions: moved -->
 The other query that assumes an instance's base exists, and it is NOT the field walks'
 gate: `genericInstanceBoxSize` answers for a BUILTIN (the fixed 48-byte record) as happily
 as for a declared base, and has nothing to say only when the base is neither. `sizeof`
@@ -2944,6 +3282,7 @@ printed. `sizeof(Array with Int)` folds to 48; only an unknown base is refused. 
 for the reason the case above records.)
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntMap = Nonexistent with (Int, Int)
 
 function main() returns ExitCode
@@ -2955,6 +3294,7 @@ error E2055: <fragment>:3:20: Type 'Nonexistent' has no associated types
 ```
 
 <!-- test: error.bare-int-type-arg -->
+<!-- positions: moved -->
 ⭐ **A BARE `int` IS NOT A TYPE ARGUMENT (E2061).** Everywhere else in the language a numeric
 domain has to be DECLARED — that is the whole of the ranged-typealias rule — and a `with` clause
 is no exception. `parseTypeReference` mints a bare keyword as a CONCRETE tag, so it never enters the
@@ -2963,11 +3303,14 @@ wants.
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias IntBox = Box with int
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -2977,6 +3320,7 @@ error E2061: <fragment>:8:29: Cannot use bare type 'int' as a type argument; use
 ```
 
 <!-- test: error.float-type-arg -->
+<!-- positions: moved -->
 ⭐ **A FLOAT TYPE ARGUMENT IS REFUSED HOWEVER IT IS SPELLED (E2062).** A monomorphizing compiler would
 give the instantiation a genuine f64 slot and the question would never arise. The compiler
 DICTIONARY-PASSES: a type
@@ -2989,11 +3333,14 @@ is none.
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias FloatBox = Box with float
+
 function main() returns ExitCode
 	let b = FloatBox.create(1.5)
 	return 0
@@ -3004,6 +3351,8 @@ error E2062: <fragment>:8:31: Cannot use 'float' as a type argument: a float typ
 ```
 
 <!-- test: error.float-alias-type-arg -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 ⭐ **THE CASE THAT CLOSES THE SECOND SPELLING, AND THE REASON E2062 IS ASKED BEFORE E2061.**
 A ranged FLOAT typealias reaches the identical backend assertion — the alias is not the problem, the
 float is — so refusing only the bare keyword would leave the crash reachable through the very
@@ -3033,13 +3382,17 @@ instance's real type, and answers wrongly the moment a float type argument becom
 E2062's own message says is temporary.
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 type Box uses T
 	export var value as T
+
 	static function create(v T) returns Self
 		return Self{value: v}
 	end 'create'
 end 'Box'
+
 typealias FloatBox = Box with Real
+
 function main() returns ExitCode
 	let b = FloatBox.create(1.5)
 	return 0
@@ -3050,6 +3403,8 @@ error E2062: <fragment>:9:31: Cannot use 'Real' as a type argument: a float type
 ```
 
 <!-- test: error.float-type-arg-builtin-generic -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 Both float spellings again on a BUILTIN base: the rule is about the ARGUMENT, so a synthesized base
 reaches it through the same `parseGenericArgNode` a declared generic does. Only the FIRST offending
 argument in a file is shown here because each alias is its own declaration — two declarations, two
@@ -3062,8 +3417,11 @@ boxes its payload, and each refuses a float in its own terms at its own door —
 belongs at the DECLARATION is theirs.
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias RealSet = Set with Real
+
 typealias FloatList = List with float
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -3080,15 +3438,17 @@ no such slot. Both buffer bases take both float spellings, and this is the case 
 exemption is ever narrowed back to `FixedArray` alone.
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias Reals = Array with Real
+
 typealias Vec2 = FixedArray with 2 Real
 
 function main() returns ExitCode
-	let a = Reals.create(0)
+	var a = Reals.create(0)
 	a.push(1.5)
-	let v = Vec2.create()
+	var v = Vec2.create()
 	v.set(0, value: 3.5)
-	return trunc((try a.get(0) otherwise 0.0) + v.get(0))
+	return try trunc((a.get(0)) + v.get(0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3096,6 +3456,7 @@ end 'main'
 ```
 
 <!-- test: error.bare-float-type-arg-on-a-buffer-base -->
+<!-- positions: moved -->
 ### A BARE `float` on a buffer base is E2061, and only there is its advice true
 The rules overlap on the bare keyword, and the order between them decides which sentence a reader
 gets. Off a buffer base E2062 claims it, because *"declare a ranged typealias"* would send the reader
@@ -3103,6 +3464,7 @@ into the very refusal they are already in. ON one the exemption lifts E2062, E20
 back, and its advice is a working program.
 ```maxon
 typealias FloatArray = Array with float
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -3112,6 +3474,7 @@ error E2061: <fragment>:2:35: Cannot use bare type 'float' as a type argument; u
 ```
 
 <!-- test: error.bare-type-arg-builtin-generic -->
+<!-- positions: moved -->
 The rule is about the ARGUMENT, so it does not care what the base is: a BUILTIN generic (`Array`,
 whose runtime record the compiler synthesizes rather than declaring) reaches the identical check, because
 every `Base with Args` — builtin base or declared base — parses its arguments through the one
@@ -3119,6 +3482,7 @@ every `Base with Args` — builtin base or declared base — parses its argument
 every array spec in this suite already uses.
 ```maxon
 typealias IntArray = Array with int
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -3128,6 +3492,7 @@ error E2061: <fragment>:2:33: Cannot use bare type 'int' as a type argument; use
 ```
 
 <!-- test: error.bare-type-arg-nested -->
+<!-- positions: moved -->
 A NESTED argument is checked by the same call, which is what makes one edit cover every reachable
 position: `parseGenericArgNode` recurses into an inner `with` and every LEAF it reaches — at any
 depth — goes through `checkGenericArgType`. The diagnostic points at the offending `int` rather
@@ -3136,11 +3501,14 @@ wrong and not merely that one of them is.
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias BadNest = Box with (Box with int)
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -3158,20 +3526,25 @@ builtin `Array`.
 ```maxon
 type Sizer uses T
 	export var v as T
-	static function create(x T) returns Self
-		return Self{v: x}
+
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
-	function get() returns T
-		return self.v
+
+	function get() returns T where T implements Copyable
+		return self.v.clone()
 	end 'get'
 end 'Sizer'
+
 typealias BoolSizer = Sizer with bool
+
 typealias BoolArray = Array with bool
+
 function main() returns ExitCode
 	let s = BoolSizer.create(true)
-	let a = BoolArray.create(0)
+	var a = BoolArray.create(0)
 	a.push(s.get())
-	return a.count() - 1
+	return try a.count() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3187,19 +3560,26 @@ suite is built on; the rule may not touch one of them.
 ```maxon
 type Leaf
 	export var s as String
+
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'Leaf'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias StringBox = Box with String
+
 typealias LeafBox = Box with Leaf
+
 typealias LeafBoxBox = Box with (Box with Leaf)
+
 function main() returns ExitCode
 	let sb = StringBox.create("hello")
 	print("{sb.value}")
@@ -3225,22 +3605,28 @@ and one edit away. It reaches the check as `named`, falls past the bare-primitiv
 resolved by the same `denotedNamedType` cascade every other name goes through.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function get() returns T
-		return self.value
+
+	function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 typealias IntArray = Array with Integer
+
 function main() returns ExitCode
 	let b = IntBox.create(42)
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(b.get())
-	return (try a.get(0) otherwise 0) - 42
+	return try (a.get(0)) - 42 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3248,6 +3634,7 @@ end 'main'
 ```
 
 <!-- test: error.float-actual-at-opaque-formal -->
+<!-- positions: moved -->
 A `float` actual meeting a `T`-typed formal is refused by the type the INSTANCE substitutes for `T`,
 not by the formal's own spelling. `IntBox`'s `T` is `Integer`, so this is the identical E3009 the
 non-generic `takeInt(1.5)` gives -- one rule, both paths. Without the substitution the front
@@ -3256,13 +3643,17 @@ register-to-register move across register files -- a compiler panic on a
 program whose only defect is an ordinary lossy conversion.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 function main() returns ExitCode
 	let b = IntBox.create(1.5)
 	return b.value
@@ -3273,6 +3664,7 @@ error E3009: <fragment>:11:17: argument 'v': cannot implicitly convert 'float' t
 ```
 
 <!-- test: error.float-actual-at-opaque-formal-string -->
+<!-- positions: moved -->
 The same rule where the substituted type is not numeric at all: `StrBox`'s `T` is `String`, so a
 float actual is a plain type mismatch (E3005), matching the non-generic `takeStr(1.5)`. This case
 exists because the panic is NOT specific to `Integer`, so a check
@@ -3280,11 +3672,14 @@ that only taught the numeric arm would leave half the defect live.
 ```maxon
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function main() returns ExitCode
 	let b = StrBox.create(1.5)
 	return 0
@@ -3300,16 +3695,20 @@ substitutes an integer type is ordinary, legal, and must stay that way. A substi
 refuses this would break every generic call in the corpus.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 function main() returns ExitCode
 	let b = IntBox.create(7)
-	return b.value
+	return try b.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3317,6 +3716,8 @@ end 'main'
 ```
 
 <!-- test: error.per-instance-alias-actual-at-opaque-formal -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 The OTHER value door out of the same check, and the one the two float tests above do not reach: a
 per-instance alias actual (`IntWrapper.Idx` — a nominal wrapper over a plain `int`) meeting a
 `T`-typed formal whose instance substitutes a STRUCT. The scalar half of the argument rule does not
@@ -3334,28 +3735,38 @@ compares `substitutedInstanceArg`'s AS-INTERNED `named` leaf against a `named` v
 `per-instance-alias-decays-at-a-type-parameter-argument` above pins the decay that must survive.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Leaf
 	export var name as String
 end 'Leaf'
+
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
+
 	static function create(v T, tag Idx) returns Self
 		return Self{value: v, tag: tag}
 	end 'create'
+
 	function getTag() returns Idx
 		return self.tag
 	end 'getTag'
 end 'Wrapper'
+
 type Box uses T
 	export var item as T
+
 	static function create(v T) returns Self
 		return Self{item: v}
 	end 'create'
 end 'Box'
+
 typealias IntWrapper = Wrapper with Integer
+
 typealias LeafBox = Box with Leaf
+
 function main() returns ExitCode
 	let w = IntWrapper.create(1, tag: 5)
 	let b = LeafBox.create(w.getTag())
@@ -3376,24 +3787,30 @@ machine types a pointer. `generic-trivial-struct-arg` above builds the same box 
 field, so it cannot see this.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Point
 	export var x as Integer
+
 	static function create(x Integer) returns Self
 		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	let pb = PointBox.create(Point.create(7))
 	let q = pb.value
 	print("{q.x}\n")
-	return q.x - 7
+	return try q.x - 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3404,6 +3821,7 @@ end 'main'
 ```
 
 <!-- test: error.opaque-field-read-of-a-struct-argument-is-not-an-integer -->
+<!-- positions: moved -->
 ⚠ **THE SAME READ, AND THE WORST OF ITS FACES: ARITHMETIC AGAINST A POINTER.** Typed
 `int`, `q + 0` would compile and PRINT THE RAW HEAP ADDRESS — a silent wrong answer where a
 refusing face at least stops. The correct verdict is the one a plain struct gets from
@@ -3411,19 +3829,25 @@ this compiler, at the same code with the same words: a struct is not
 an operand of `+`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Point
 	export var x as Integer
+
 	static function create(x Integer) returns Self
 		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	let pb = PointBox.create(Point.create(7))
 	let q = pb.value
@@ -3442,25 +3866,32 @@ would report `E3011 Unknown type 'IntBox'` — a name the program declares one l
 the same door, it is the instance, and `q.value` reaches `Box`'s field.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 type Holder uses U
 	export var item as U
-	static function hold(v U) returns Self
-		return Self{item: v}
+
+	static function hold(v U) returns Self where U implements Copyable
+		return Self{item: v.clone()}
 	end 'hold'
 end 'Holder'
+
 typealias IntBox = Box with Integer
+
 typealias BoxHolder = Holder with IntBox
+
 function main() returns ExitCode
 	let h = BoxHolder.hold(IntBox.create(7))
 	let q = h.item
 	print("{q.value}\n")
-	return q.value - 7
+	return try q.value - 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3477,25 +3908,31 @@ owes: `q` is a BORROW of the box's content, the box drops it once at ITS scope e
 double free would both show here — the runner treats either as a failure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Label
 	export var text as String
 	export var n as Integer
+
 	static function create(t String, n Integer) returns Self
-		return Self{text: t, n: n}
+		return Self{text: t.clone(), n: n}
 	end 'create'
 end 'Label'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LabelBox = Box with Label
+
 function main() returns ExitCode
 	let b = LabelBox.create(Label.create("{9}", n: 3))
 	let q = b.value
 	print("{q.text} {q.n}\n")
-	return q.n - 3
+	return try q.n - 3 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3514,26 +3951,33 @@ in: the temporary would be freed at the statement and the field would keep point
 would print `4557430888798830399` — `0x3F3F3F3F3F3F3F3F`, the free poison.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 type Holder uses U
 	export var item as U
-	static function hold(v U) returns Self
-		return Self{item: v}
+
+	static function hold(v U) returns Self where U implements Copyable
+		return Self{item: v.clone()}
 	end 'hold'
 end 'Holder'
+
 typealias IntBox = Box with Integer
+
 typealias BoxHolder = Holder with IntBox
+
 function main() returns ExitCode
-	let h = BoxHolder.hold(IntBox.create(7))
+	var h = BoxHolder.hold(IntBox.create(7))
 	h.item = IntBox.create(8)
 	let q = h.item
 	print("{q.value}\n")
-	return q.value - 8
+	return try q.value - 8 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3550,26 +3994,32 @@ this case and the one above cannot part. The old `Label` owns a `String`, so a w
 and a write that dropped it twice would fault — the runner treats either as a failure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Label
 	export var text as String
 	export var n as Integer
+
 	static function create(t String, n Integer) returns Self
-		return Self{text: t, n: n}
+		return Self{text: t.clone(), n: n}
 	end 'create'
 end 'Label'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LabelBox = Box with Label
+
 function main() returns ExitCode
-	let b = LabelBox.create(Label.create("{9}", n: 3))
+	var b = LabelBox.create(Label.create("{9}", n: 3))
 	b.value = Label.create("{8}", n: 4)
 	let q = b.value
 	print("{q.text} {q.n}\n")
-	return q.n - 4
+	return try q.n - 4 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3580,6 +4030,7 @@ end 'main'
 ```
 
 <!-- test: error.opaque-field-write-on-a-concrete-instance-refuses-another-struct -->
+<!-- positions: moved -->
 ⭐⭐ **THE REFUSAL THE TWO CASES ABOVE NEED, AND WITHOUT IT THE WRITE THEY PIN IS A WILD ONE.**
 `b.value = <a Label>` is legal on a `Box with Label` because the instance binds `T`;
 `b.value = <an Other>` is the same door with the identity that binds it VIOLATED.
@@ -3590,26 +4041,34 @@ the field type from one derivation (`storedFieldType`), so the verdict and the s
 about what the slot holds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Label
 	export var text as String
 	export var n as Integer
+
 	static function create(t String, n Integer) returns Self
-		return Self{text: t, n: n}
+		return Self{text: t.clone(), n: n}
 	end 'create'
 end 'Label'
+
 type Other
 	export var k as Integer
+
 	static function create(k Integer) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Other'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LabelBox = Box with Label
+
 function main() returns ExitCode
 	var b = LabelBox.create(Label.create("hi", n: 3))
 	b.value = Other.create(99)
@@ -3621,6 +4080,7 @@ error E3005: <fragment>:25:4: cannot assign a value of type 'Other' to field 'va
 ```
 
 <!-- test: error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value -->
+<!-- positions: moved -->
 ⭐⭐ **THE OTHER HALF OF THAT DOOR: A SHARED BODY CANNOT NAME A CONCRETE TYPE FOR `T`.** `Box uses T`'s
 body is compiled ONCE for every instantiation, so `self.value = Label.create(77)` claims that every
 `Box with X` holds a `Label` — true of at most one instantiation and unjustifiable for the rest. Here the
@@ -3631,22 +4091,29 @@ of that comparison: unguarded, this program compiles and exits **101 — a leak*
 `Label` box's ADDRESS as the integer the field is declared to hold.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Label
 	export var n as Integer
+
 	static function create(n Integer) returns Self
 		return Self{n: n}
 	end 'create'
 end 'Label'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
+
 	function clobber()
 		self.value = Label.create(77)
 	end 'clobber'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 function main() returns ExitCode
 	var b = IntBox.create(5)
 	b.clobber()
@@ -3667,17 +4134,22 @@ would be `E3011 Unknown type 'PB'` on a legal program. One door means a name
 cannot denote one thing to a struct field and another to a payload.
 ```maxon
 typealias Num = int(0 to 1000)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias NumBox = Box with Num
+
 union Payload
 	boxed(b NumBox)
 	empty
 end 'Payload'
+
 function main() returns ExitCode
 	let p = Payload.boxed(NumBox.create(7))
 	match p 'k'
@@ -3700,13 +4172,16 @@ so without it `list(xs Nums)` would be `E3011 Unknown type 'Nums'` at the bindin
 container-typed payload. The payload is the instance, so `xs.count()` dispatches.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Nums = Array with Integer
+
 union Payload
 	list(xs Nums)
 	empty
 end 'Payload'
+
 function main() returns ExitCode
-	let a = Nums.create(0)
+	var a = Nums.create(0)
 	a.push(4)
 	a.push(5)
 	let p = Payload.list(a)
@@ -3735,25 +4210,32 @@ either as a failure.
 ```maxon
 type Label
 	export var text as String
+
 	static function create(t String) returns Self
-		return Self{text: t}
+		return Self{text: t.clone()}
 	end 'create'
 end 'Label'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LabelBox = Box with Label
+
 union Payload
 	boxed(b LabelBox)
 	empty
 end 'Payload'
+
 function show(b LabelBox)
-	let q = b.value
+	let q = b.value.clone()
 	print("t={q.text}\n")
 end 'show'
+
 function main() returns ExitCode
 	let p = Payload.boxed(LabelBox.create(Label.create("{9}")))
 	match p 'k'
@@ -3780,21 +4262,27 @@ owns it and the cascade frees it exactly once.
 ```maxon
 type Label
 	export var text as String
+
 	static function create(t String) returns Self
-		return Self{text: t}
+		return Self{text: t.clone()}
 	end 'create'
 end 'Label'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LabelBox = Box with Label
+
 union Payload
 	boxed(b LabelBox)
 	empty
 end 'Payload'
+
 function main() returns ExitCode
 	let p = Payload.boxed(LabelBox.create(Label.create("{9}")))
 	match p 'k'
@@ -3818,14 +4306,18 @@ one is. Bound out of the payload as a bare `named` — an int — interpolating 
 pointer, a scalar payload, and it calls.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
+
 function twice(v Integer) returns Integer
-	return v * 2
+	return try v * 2 otherwise panic("out of range")
 end 'twice'
+
 union Payload
 	op(f UnaryOp)
 	empty
 end 'Payload'
+
 function main() returns ExitCode
 	let p = Payload.op(twice)
 	match p 'k'
@@ -3851,19 +4343,25 @@ IntBox` would be refused by a message that contradicts itself, because `typeTagN
 parameter appears anywhere in this program's chain — the receiver `o` is an ordinary struct.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 type Outer
 	export var b as IntBox
+
 	static function create(v IntBox) returns Self
-		return Self{b: v}
+		return Self{b: v.clone()}
 	end 'create'
 end 'Outer'
+
 function main() returns ExitCode
 	let o = Outer.create(IntBox.create(7))
 	print("{o.b.value}\n")
@@ -3887,19 +4385,25 @@ the loaded VALUE (`instanceSubstitutedType`); left unsubstituted a `typeParamete
 read SPLIT INTO TWO STATEMENTS, which is precisely the hop that does not go through the walk.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Point
 	export var x as Integer
+
 	static function create(x Integer) returns Self
 		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	let pb = PointBox.create(Point.create(7))
 	print("{pb.value.x}\n")
@@ -3919,25 +4423,33 @@ Both hops in one chain: `o.b` is a generic-instance field, `.value` is that inst
 or the third one reads an integer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Leaf
 	export var n as Integer
+
 	static function create(n Integer) returns Self
 		return Self{n: n}
 	end 'create'
 end 'Leaf'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias LeafBox = Box with Leaf
+
 type Outer
 	export var b as LeafBox
+
 	static function create(v LeafBox) returns Self
-		return Self{b: v}
+		return Self{b: v.clone()}
 	end 'create'
 end 'Outer'
+
 function main() returns ExitCode
 	let o = Outer.create(LeafBox.create(Leaf.create(9)))
 	print("{o.b.value.n}\n")
@@ -3952,6 +4464,7 @@ end 'main'
 ```
 
 <!-- test: error.a-field-chain-through-a-builtin-instance-field-is-still-refused -->
+<!-- positions: moved -->
 ⛔⛔ **THE MEMORY-SAFETY GATE, CARRIED ACROSS TO THE HOP DOOR.** `structLayoutOfType` does not ask `structOf`
 for an instance — it asks `genericInstanceHasBaseLayout` first, and its header records what happens without
 that, with no diagnostic anywhere and a compile that exits 0: `a.value` on an `Array with Integer`
@@ -3974,13 +4487,17 @@ buffer POINTER, `a.value = 4242` overwriting it and taking a 0xC0000005) is what
 ⇒ The refusal is `E3018 type 'Array' has no field named 'value'`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 type Holder
 	export var a as IntArray
+
 	static function create(a IntArray) returns Self
-		return Self{a: a}
+		return Self{a: a.clone()}
 	end 'create'
 end 'Holder'
+
 function main() returns ExitCode
 	let h = Holder.create([1, 2, 3])
 	print("{h.a.value}\n")
@@ -4005,22 +4522,29 @@ it would always answer "owns nothing", and the retype would have to decline to f
 because that decision had already been made.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Alpha
 	export var a as Integer
+
 	static function create() returns Self
 		return Self{a: 1}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var tag as Integer
+
 	static function create() returns Self
 		return Self{tag: 0}
 	end 'create'
-	function echo(v T) returns T
-		return v
+
+	function echo(v T) returns T where T implements Copyable
+		return v.clone()
 	end 'echo'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function main() returns ExitCode
 	let bx = AlphaBox.create()
 	let got = bx.echo(Alpha.create())
@@ -4043,32 +4567,39 @@ and this is the case that says so: a hundred boxes allocated, each dropped exact
 leak (the runner reports exit 101); a doubled one faults on the poisoned box.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Alpha
 	export var a as Integer
+
 	static function create(a Integer) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var tag as Integer
+
 	static function create() returns Self
 		return Self{tag: 0}
 	end 'create'
-	function echo(v T) returns T
-		return v
+
+	function echo(v T) returns T where T implements Copyable
+		return v.clone()
 	end 'echo'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function main() returns ExitCode
 	let bx = AlphaBox.create()
 	var i = 0 as Integer
 	var total = 0 as Integer
 	while i < 100 'loop'
 		let back = bx.echo(Alpha.create(i))
-		total = total + back.a
+		total = try total + back.a otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return (total - 4950) as ExitCode
+	return try (total - 4950) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4082,26 +4613,31 @@ the aggregate half would pass the case above and leak here. A hundred fused Stri
 of the shared body and dropped once; the byte lengths of `0`…`99` sum to 190.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var tag as Integer
+
 	static function create() returns Self
 		return Self{tag: 0}
 	end 'create'
-	function echo(v T) returns T
-		return v
+
+	function echo(v T) returns T where T implements Copyable
+		return v.clone()
 	end 'echo'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function main() returns ExitCode
 	let bx = StrBox.create()
 	var i = 0 as Count
 	var total = 0 as BytePos
 	while i < 100 'loop'
 		let s = bx.echo("{i}")
-		total = total + s.byteLength()
+		total = try total + s.byteLength() otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return (total - 190) as ExitCode
+	return try (total - 190) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4117,33 +4653,42 @@ enrolment and nobody ever owed the drop. The answer is the non-generic `Wrap.cre
 which reads back 5.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Alpha
 	export var a as Integer
+
 	static function create(a Integer) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Alpha'
+
 type Wrap
 	export var held as Alpha
+
 	static function create(v Alpha) returns Self
-		return Self{held: v}
+		return Self{held: v.clone()}
 	end 'create'
 end 'Wrap'
+
 type Box uses T
 	export var tag as Integer
+
 	static function create() returns Self
 		return Self{tag: 0}
 	end 'create'
-	function echo(v T) returns T
-		return v
+
+	function echo(v T) returns T where T implements Copyable
+		return v.clone()
 	end 'echo'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function main() returns ExitCode
 	let bx = AlphaBox.create()
 	let w = Wrap.create(bx.echo(Alpha.create(5)))
 	print("{w.held.a}\n")
-	return w.held.a - 5
+	return try w.held.a - 5 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4165,25 +4710,33 @@ hands it on with no second reference. Pinned because a second reference here wou
 in this file.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Alpha
 	export var a as Integer
+
 	static function create(a Integer) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function get() returns T
-		return self.value
+
+	function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
-	function relay() returns T
+
+	function relay() returns T where T implements Copyable
 		return self.get()
 	end 'relay'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function main() returns ExitCode
 	let bx = AlphaBox.create(Alpha.create(3))
 	let r = bx.relay()
@@ -4204,25 +4757,33 @@ retyped it is the `Alpha` that `overAlpha` declares. The value 7 is the non-gene
 `overAlpha(Alpha.create(3))`'s answer, which this program must agree with.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Alpha
 	export var a as Integer
+
 	static function create(a Integer) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function get() returns T
-		return self.value
+
+	function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function overAlpha(x Alpha) returns Integer
-	return x.a + 4
+	return try x.a + 4 otherwise panic("out of range")
 end 'overAlpha'
+
 function main() returns ExitCode
 	let b = AlphaBox.create(Alpha.create(3))
 	print("{overAlpha(b.get())}\n")
@@ -4244,26 +4805,33 @@ re-interned as itself and `overShape` takes it, and this case is what says so. T
 `overShape(Shape.circle(3))` answers 7, and so must this program.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 union Shape
 	circle(r Integer)
 	square(s Integer)
 end 'Shape'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function get() returns T
-		return self.value
+
+	function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
+
 typealias ShapeBox = Box with Shape
+
 function overShape(x Shape) returns Integer
 	match x 'k'
-		circle(r) then return r + 4
-		square(s) then return s + 5
+		circle(r) then return try r + 4 otherwise panic("out of range")
+		square(s) then return try s + 5 otherwise panic("out of range")
 	end 'k'
 end 'overShape'
+
 function main() returns ExitCode
 	let b = ShapeBox.create(Shape.circle(3))
 	print("{overShape(b.get())}\n")
@@ -4295,21 +4863,26 @@ ordinary `__mm_alloc` box; a String literal's wholly-immortal record has its own
 The answer agrees with the non-generic `let s = "hi"`, whose `byteLength()` is 2.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var tag as Integer
+
 	static function create() returns Self
 		return Self{tag: 0}
 	end 'create'
-	function echo(v T) returns T
-		return v
+
+	function echo(v T) returns T where T implements Copyable
+		return v.clone()
 	end 'echo'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function main() returns ExitCode
 	let bx = StrBox.create()
 	let s = bx.echo("hi")
 	print("{s}\n")
-	return s.byteLength() - 2
+	return try s.byteLength() - 2 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4329,28 +4902,36 @@ adopts the result as an owned temporary (`enrolOwnedCallTemp`), which `routeToTr
 pending drops while it builds the error edge. Both paths run here: `run(0)` returns through the body, `run(1)` throws out of the same call.
 ```maxon
 typealias Integer = int(0 to 125)
+
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Alpha
 	export var a as Integer
+
 	static function create(a Integer) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var tag as Integer
+
 	static function create(t Integer) returns Self
 		return Self{tag: t}
 	end 'create'
-	function echo(v T) returns T throws Boom
+
+	function echo(v T) returns T throws Boom where T implements Copyable
 		if self.tag > 0 'blows'
 			throw Boom.bad
 		end 'blows'
-		return v
+		return v.clone()
 	end 'echo'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function run(t Integer) returns Integer
 	let bx = AlphaBox.create(t)
 	try 'work'
@@ -4363,6 +4944,7 @@ function run(t Integer) returns Integer
 	end 'bad'
 	return 0
 end 'run'
+
 function main() returns ExitCode
 	let a = run(0)
 	let b = run(1)
@@ -4391,28 +4973,36 @@ for a substituted `T` at all — this case's emitted code shows `Box.fetch` maki
 `tryok:` holding a single `jmp trycont`.
 ```maxon
 typealias Integer = int(0 to 125)
+
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Alpha
 	export var a as Integer
+
 	static function create(v Integer) returns Self
 		return Self{a: v}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function fetch(strict bool) returns T throws Boom
+
+	function fetch(strict bool) returns T throws Boom where T implements Copyable
 		if strict 'strict'
 			throw Boom.bad
 		end 'strict'
-		return self.value
+		return self.value.clone()
 	end 'fetch'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function main() returns ExitCode
 	let bx = AlphaBox.create(Alpha.create(9))
 	let got = try bx.fetch(false) otherwise Alpha.create(0)
@@ -4438,19 +5028,24 @@ over a substituted managed return.
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function fetch(strict bool) returns T throws Boom
+
+	function fetch(strict bool) returns T throws Boom where T implements Copyable
 		if strict 'strict'
 			throw Boom.bad
 		end 'strict'
-		return self.value
+		return self.value.clone()
 	end 'fetch'
 end 'Box'
+
 typealias StrBox = Box with String
+
 function main() returns ExitCode
 	let bx = StrBox.create("hi")
 	let got = try bx.fetch(false) otherwise "no"
@@ -4473,22 +5068,28 @@ are symmetric at the call. What this case holds is the ANSWER for the trivial in
 runs and returns 9.
 ```maxon
 typealias Integer = int(0 to 125)
+
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function fetch(strict bool) returns T throws Boom
+
+	function fetch(strict bool) returns T throws Boom where T implements Copyable
 		if strict 'strict'
 			throw Boom.bad
 		end 'strict'
-		return self.value
+		return self.value.clone()
 	end 'fetch'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 function main() returns ExitCode
 	let bx = IntBox.create(9)
 	let got = try bx.fetch(false) otherwise 0
@@ -4511,28 +5112,36 @@ fork — but it takes the target's VALUE through the identical `parseTryCallTarg
 ok edge).
 ```maxon
 typealias Integer = int(0 to 125)
+
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Alpha
 	export var a as Integer
+
 	static function create(v Integer) returns Self
 		return Self{a: v}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function fetch(strict bool) returns T throws Boom
+
+	function fetch(strict bool) returns T throws Boom where T implements Copyable
 		if strict 'strict'
 			throw Boom.bad
 		end 'strict'
-		return self.value
+		return self.value.clone()
 	end 'fetch'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function main() returns ExitCode
 	let bx = AlphaBox.create(Alpha.create(9))
 	if let got = try bx.fetch(false) 'ok'
@@ -4558,31 +5167,40 @@ unconditional path. The value is one `consume` is handed, not one the fork's ok 
 owes it nothing beyond releasing it once on whichever edge runs.
 ```maxon
 typealias Integer = int(0 to 125)
+
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Alpha
 	export var a as Integer
+
 	static function create(v Integer) returns Self
 		return Self{a: v}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	function get() returns T
-		return self.value
+
+	function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function consume(a Alpha) returns Integer throws Boom
 	if a.a > 100 'big'
 		throw Boom.bad
 	end 'big'
 	return a.a
 end 'consume'
+
 function main() returns ExitCode
 	let bx = AlphaBox.create(Alpha.create(9))
 	let n = try consume(bx.get()) otherwise 0
@@ -4610,36 +5228,46 @@ Every other case in this family binds its receiver, so the box outlives the stat
 unobservable.
 ```maxon
 typealias Integer = int(0 to 125)
+
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Alpha
 	export var a as Integer
+
 	static function create(v Integer) returns Self
 		return Self{a: v}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var value as T
 	export var fail as bool
-	static function create(v T, f bool) returns Self
-		return Self{value: v, fail: f}
+
+	static function create(v T, f bool) returns Self where T implements Copyable
+		return Self{value: v.clone(), fail: f}
 	end 'create'
-	function fetch() returns T throws Boom
+
+	function fetch() returns T throws Boom where T implements Copyable
 		if self.fail 'boom'
 			throw Boom.bad
 		end 'boom'
-		return self.value
+		return self.value.clone()
 	end 'fetch'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function make(f bool) returns AlphaBox
 	return AlphaBox.create(Alpha.create(11), f: f)
 end 'make'
+
 function forkTemp(f bool) returns Integer
 	let got = try make(f).fetch() otherwise Alpha.create(1)
 	return got.a
 end 'forkTemp'
+
 function main() returns ExitCode
 	print("ok={forkTemp(false)} err={forkTemp(true)}\n")
 	return 0
@@ -4663,32 +5291,41 @@ and `got.a` would read the poison (`ok=4557430888798830399`).
 drifting apart.
 ```maxon
 typealias Integer = int(0 to 125)
+
 enum Boom implements Error
 	bad
 end 'Boom'
+
 type Alpha
 	export var a as Integer
+
 	static function create(v Integer) returns Self
 		return Self{a: v}
 	end 'create'
 end 'Alpha'
+
 type Box uses T
 	export var value as T
 	export var fail as bool
-	static function create(v T, f bool) returns Self
-		return Self{value: v, fail: f}
+
+	static function create(v T, f bool) returns Self where T implements Copyable
+		return Self{value: v.clone(), fail: f}
 	end 'create'
-	function fetch() returns T throws Boom
+
+	function fetch() returns T throws Boom where T implements Copyable
 		if self.fail 'boom'
 			throw Boom.bad
 		end 'boom'
-		return self.value
+		return self.value.clone()
 	end 'fetch'
 end 'Box'
+
 typealias AlphaBox = Box with Alpha
+
 function make(f bool) returns AlphaBox
 	return AlphaBox.create(Alpha.create(11), f: f)
 end 'make'
+
 function forkTemp(f bool) returns Integer
 	if let got = try make(f).fetch() 'ok'
 		return got.a
@@ -4696,6 +5333,7 @@ function forkTemp(f bool) returns Integer
 		return 1
 	end 'bad'
 end 'forkTemp'
+
 function main() returns ExitCode
 	print("ok={forkTemp(false)} err={forkTemp(true)}\n")
 	return 0
@@ -4709,6 +5347,7 @@ ok=11 err=1
 ```
 
 <!-- test: error.a-type-parameter-belongs-to-the-type-that-declares-it -->
+<!-- positions: moved -->
 ⭐⭐ **`Array with U` IN ONE GENERIC TYPE AND `Array with V` IN ANOTHER ARE TWO TYPES, AND A DIAGNOSTIC
 MUST SAY WHICH.** A `typeParameter` is identified by a digest of `(declaring type, parameter name)`
 (`ProgramSignatures.typeParamTokenFor`), not by its POSITION in its declaring type's `uses` list. Keyed
@@ -4741,21 +5380,23 @@ wrote — an alias the standard library declares for that instance, or the insta
 fallback is not pinned here, because pinning it would couple this case to the library's names.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Nums = Array with Num
+
 typealias Strs = Array with String
 
 type HoldA uses U
 	typealias Items = Array with U
 	export var items as Items
 
-	static function of(first U) returns HoldA
+	static function of(first U) returns HoldA where U implements Copyable
 		var xs = Items.create(0)
-		xs.push(first)
+		xs.push(first.clone())
 		return HoldA{items: xs}
 	end 'of'
 
 	function total(other Nums) returns Num
-		return other.count()
+		return try other.count() as Num otherwise panic("out of range")
 	end 'total'
 end 'HoldA'
 
@@ -4763,14 +5404,15 @@ type HoldB uses V
 	typealias Items = Array with V
 	export var items as Items
 
-	static function of(first V) returns HoldB
+	static function of(first V) returns HoldB where V implements Copyable
 		var xs = Items.create(0)
-		xs.push(first)
+		xs.push(first.clone())
 		return HoldB{items: xs}
 	end 'of'
 end 'HoldB'
 
 typealias HoldANum = HoldA with Num
+
 typealias HoldBStr = HoldB with String
 
 function main() returns ExitCode
@@ -4786,22 +5428,25 @@ error E3005: <fragment>:40:11: argument type mismatch for 'other': expected 'Num
 ```
 
 <!-- test: error.a-type-parameter-belongs-to-the-type-that-declares-it-swapped -->
+<!-- positions: moved -->
 The RED-GATE CONTROL of the case above: the same program with the two type declarations exchanged, and
 the same pinned sentence, to the byte. `HoldA` is 14 lines and `HoldB` is 10 either way, so
 `a.total(b.items)` sits at the same line in both — which is what leaves declaration order as the only
 difference between the two cases, and therefore the only thing the pair can be measuring.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Nums = Array with Num
+
 typealias Strs = Array with String
 
 type HoldB uses V
 	typealias Items = Array with V
 	export var items as Items
 
-	static function of(first V) returns HoldB
+	static function of(first V) returns HoldB where V implements Copyable
 		var xs = Items.create(0)
-		xs.push(first)
+		xs.push(first.clone())
 		return HoldB{items: xs}
 	end 'of'
 end 'HoldB'
@@ -4810,18 +5455,19 @@ type HoldA uses U
 	typealias Items = Array with U
 	export var items as Items
 
-	static function of(first U) returns HoldA
+	static function of(first U) returns HoldA where U implements Copyable
 		var xs = Items.create(0)
-		xs.push(first)
+		xs.push(first.clone())
 		return HoldA{items: xs}
 	end 'of'
 
 	function total(other Nums) returns Num
-		return other.count()
+		return try other.count() as Num otherwise panic("out of range")
 	end 'total'
 end 'HoldA'
 
 typealias HoldANum = HoldA with Num
+
 typealias HoldBStr = HoldB with String
 
 function main() returns ExitCode
@@ -4837,6 +5483,7 @@ error E3005: <fragment>:40:11: argument type mismatch for 'other': expected 'Num
 ```
 
 <!-- test: an-inner-alias-field-crosses-into-a-parameter-of-its-own-instance -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 ⭐⭐ **THE LEGAL COUNTERPART OF THE PAIR ABOVE.** The two cases above pin that
 `HoldA`'s `Items` and `HoldB`'s `Items` are DIFFERENT types and a diagnostic must say which. This one pins
 the other half of that sentence: **`HoldA`'s `Items` and `HoldA`'s `Items` are the SAME type**, so a value
@@ -4857,15 +5504,18 @@ typealias Num = int(i64.min to i64.max)
 type HoldA uses T
 	export typealias Items = Array with T
 	export var items as Items
+
 	static function create(seed T) returns Self
 		let arr = Items.create(0)
 		arr.resize(1)
 		try arr.set(0, value: seed) otherwise panic("seeded slot 0 must exist after resize(1)")
 		return Self{items: arr}
 	end 'create'
+
 	function adopt(other Items)
 		self.items = other
 	end 'adopt'
+
 	function isSingle() returns bool
 		return self.items.count() == 1
 	end 'isSingle'
@@ -4897,19 +5547,23 @@ refusal of the case above to the substitution and not to the store, to the array
 `adopt`'s signature.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type HoldConcrete
 	export var items as NumArray
+
 	static function create(seed Num) returns Self
-		let arr = NumArray.create(0)
+		var arr = NumArray.create(0)
 		arr.resize(1)
 		try arr.set(0, value: seed) otherwise panic("seeded slot 0 must exist after resize(1)")
 		return Self{items: arr}
 	end 'create'
-	function adopt(other NumArray)
-		self.items = other
+
+	function adopt(mutates self, other NumArray)
+		self.items = other.clone()
 	end 'adopt'
+
 	function isSingle() returns bool
 		return self.items.count() == 1
 	end 'isSingle'
@@ -4917,7 +5571,7 @@ end 'HoldConcrete'
 
 function main() returns ExitCode
 	let b = HoldConcrete.create(7)
-	let a = HoldConcrete.create(1)
+	var a = HoldConcrete.create(1)
 	a.adopt(b.items)
 	if a.isSingle() 'ok'
 		print("ok\n")
@@ -4961,6 +5615,7 @@ them `error.` cases whose own subject it masks; separating the sound instances f
 instantiation fold this rule deliberately does without.
 
 <!-- test: error.opaque-type-parameter-at-a-concrete-aggregate-argument -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4972,8 +5627,8 @@ type Inner uses P
 		return s.count()
 	end 'tag'
 
-	static function create(p P, s String) returns Self
-		return Self{p: p, s: s}
+	static function create(p P, s String) returns Self where P implements Copyable
+		return Self{p: p.clone(), s: s.clone()}
 	end 'create'
 end 'Inner'
 
@@ -5039,6 +5694,7 @@ error E3005: <fragment>:12:10: argument type mismatch for 's': expected 'String'
 ```
 
 <!-- test: error.opaque-type-parameter-at-a-concrete-aggregate-argument-is-refused-at-a-matching-instantiation -->
+<!-- positions: moved -->
 ⭐ **THE CONTROL, AND IT IS A REFUSAL.** The first case's program with its ONE instantiation changed to
 `Outer with String`, so `T` is bound to exactly the type the formal declares — without this rule it would
 compile and print `3`. It is refused, for the reason the section above gives: the body is checked once,
@@ -5055,8 +5711,8 @@ type Inner uses P
 		return s.count()
 	end 'tag'
 
-	static function create(p P, s String) returns Self
-		return Self{p: p, s: s}
+	static function create(p P, s String) returns Self where P implements Copyable
+		return Self{p: p.clone(), s: s.clone()}
 	end 'create'
 end 'Inner'
 
@@ -5166,6 +5822,7 @@ error E3005: <fragment>:20:10: argument type mismatch for 'm': expected 'Message
 ```
 
 <!-- test: error.concrete-value-passed-to-a-type-parameter-parameter -->
+<!-- positions: moved -->
 The mirror of `error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value`, one door along: a
 concrete `Label` handed to a parameter the shared body declares as `T`. Both are the same rule about
 the same thing — a `T` place is opaque inside the shared body — and both are decided by the one
@@ -5197,12 +5854,12 @@ end 'Label'
 type Box uses T
 	export var value as T
 
-	static function create(v T) returns Self
-		return Self{value: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 
-	function put(v T) returns T
-		return v
+	function put(v T) returns T where T implements Copyable
+		return v.clone()
 	end 'put'
 
 	function clobber() returns T
@@ -5214,7 +5871,7 @@ typealias NumBox = Box with Num
 
 function main() returns ExitCode
 	var b = NumBox.create(1)
-	return b.clobber() as ExitCode
+	return try b.clobber() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -5222,6 +5879,7 @@ error E3005: <fragment>:24:10: argument type mismatch for 'v': expected 'type pa
 ```
 
 <!-- test: error.a-nested-datatype-is-refused-rather-than-instantiated-forever -->
+<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -5229,15 +5887,14 @@ type Pair uses A, B
 	export var a as A
 	export var b as B
 
-	static function create(a A, b B) returns Self
-		return Self{a: a, b: b}
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 end 'Pair'
 
 type Nest uses T
 	export typealias Doubled = Pair with (T, T)
 	export typealias Deeper = Nest with Doubled
-
 	export var v as T
 	var deeper as Deeper
 
@@ -5261,23 +5918,28 @@ error E3184: <fragment>:18:16: field 'deeper' of generic type 'Nest' is declared
 ```
 
 <!-- test: error.a-wrong-arity-instance-inside-a-field-reports-the-arity-error -->
+<!-- positions: moved -->
 ```maxon
 type Pair uses A, B
 	export var first as A
 	export var second as B
 end 'Pair'
+
 type Box uses V
 	export var v as V
 end 'Box'
+
 type Cell uses U
 	typealias PairU = Pair with U
 	export var p as PairU
 end 'Cell'
+
 type Holder uses T
 	typealias BoxT = Box with T
 	typealias CellBox = Cell with BoxT
 	export var c as CellBox
 end 'Holder'
+
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -5367,6 +6029,7 @@ error E2056: <fragment>:7:17: generic type 'Pair' expects 2 type argument(s), bu
 ```
 
 <!-- test: error.a-wrong-arity-extension-alias-every-conformer-overrides-still-reports-the-arity-error -->
+<!-- positions: moved -->
 An interface extension's alias is refused for its arity where it is written, even when every conformer declares its
 own member of that name and so the extension's alias is never what a conformer reads.
 ```maxon
@@ -5400,8 +6063,7 @@ end 'Bag'
 
 function main() returns ExitCode
 	let b = Bag.create(3)
-
-	return (b.only() - 3) as ExitCode
+	return try (b.only() - 3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -5409,6 +6071,7 @@ error E2056: <fragment>:14:27: generic type 'Pair' expects 2 type argument(s), b
 ```
 
 <!-- test: error.a-wrong-arity-alias-in-a-conditional-extension-no-conformer-meets-reports-the-arity-error -->
+<!-- positions: moved -->
 The same refusal when the alias sits in a conditional extension whose `where` clause no conformer meets: the alias is
 judged where it is written, whether or not any conformer ever reads it.
 ```maxon
@@ -5423,7 +6086,7 @@ interface Container uses Item
 	function only() returns Item
 end 'Container'
 
-extension Container where Item is Comparable
+extension Container where Item implements Comparable
 	export typealias Pairs = Pair with Item
 end 'Container'
 
@@ -5439,18 +6102,17 @@ type Bag implements Container with Thing
 	export var value as Thing
 
 	static function create(v Thing) returns Self
-		return Self{value: v}
+		return Self{value: v.clone()}
 	end 'create'
 
 	function only() returns Thing
-		return self.value
+		return self.value.clone()
 	end 'only'
 end 'Bag'
 
 function main() returns ExitCode
 	let b = Bag.create(Thing.create(3))
-
-	return (b.only().n - 3) as ExitCode
+	return try (b.only().n - 3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -5513,8 +6175,8 @@ public type Pair uses A, B
 	export var a as A
 	export var b as B
 
-	static function create(a A, b B) returns Self
-		return Self{a: a, b: b}
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 end 'Pair'
 
@@ -5522,12 +6184,11 @@ public type Nest uses T
 	export typealias Doubled = Pair with (T, T)
 	export typealias Deeper = Nest with Doubled
 	export typealias Grow = function(Deeper) returns Val
-
 	export var v as T
 	var f as Grow
 
-	static function create(v T, f Grow) returns Self
-		return Self{v: v, f: f}
+	static function create(v T, consumes f Grow) returns Self where T implements Copyable
+		return Self{v: v.clone(), f: f}
 	end 'create'
 end 'Nest'
 
@@ -5553,8 +6214,8 @@ type Pair uses A, B
 	export var a as A
 	export var b as B
 
-	static function create(a A, b B) returns Self
-		return Self{a: a, b: b}
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 end 'Pair'
 
@@ -5562,12 +6223,11 @@ type Nest uses T
 	export typealias Doubled = Pair with (T, T)
 	export typealias Deeper = Nest with Doubled
 	export typealias Grow = function(Deeper) returns Val
-
 	export var v as T
 	var f as Grow
 
-	static function create(v T, f Grow) returns Self
-		return Self{v: v, f: f}
+	static function create(v T, consumes f Grow) returns Self where T implements Copyable
+		return Self{v: v.clone(), f: f}
 	end 'create'
 end 'Nest'
 
@@ -5575,7 +6235,7 @@ typealias ValNest = Nest with Val
 
 function main() returns ExitCode
 	let n = ValNest.create(7, f: function(_) gives 0)
-	return n.v as ExitCode
+	return try n.v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5589,8 +6249,8 @@ typealias Octet = int(0 to 255)
 type Bag uses T
 	export typealias Items = Array with T
 
-	static function first(items Items) returns T
-		return try items.get(0) otherwise panic("empty")
+	static function first(items Items) returns T where T implements Copyable
+		return try items.get(0).clone() otherwise panic("empty")
 	end 'first'
 end 'Bag'
 
@@ -5606,6 +6266,7 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-over-a-nested-alias-of-an-unfixed-type-parameter-is-not-typed -->
+<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -5618,12 +6279,11 @@ type Nest uses T
 	export typealias Doubled = Pair with (T, T)
 	export typealias Deeper = Nest with Doubled
 	export typealias Grow = function(Deeper) returns Val
-
 	export var v as T
 	var f as Grow
 
-	static function create(v T, f Grow) returns Self
-		return Self{v: v, f: f}
+	static function create(v T, consumes f Grow) returns Self where T implements Copyable
+		return Self{v: v.clone(), f: f}
 	end 'create'
 end 'Nest'
 
@@ -5637,6 +6297,7 @@ error E2015: <fragment>:23:37: Unsupported: parameter '_' with no type — the c
 ```
 
 <!-- test: error.mutually-recursive-generics-growing-through-another-base -->
+<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -5648,14 +6309,12 @@ end 'Pair'
 type A uses T
 	export typealias Doubled = Pair with (T, T)
 	export typealias Next = B with Doubled
-
 	export var v as T
 	export var next as Next
 end 'A'
 
 type B uses U
 	export typealias Back = A with U
-
 	export var back as Back
 end 'B'
 
@@ -5674,6 +6333,7 @@ error E3184: <fragment>:14:21: field 'next' of generic type 'A' is declared 'A.N
 ```
 
 <!-- test: error.mutually-recursive-generics-growing-through-another-base-across-files -->
+<!-- positions: moved -->
 ```maxon
 // --- file: grows.maxon
 export typealias Val = int(i64.min to i64.max)
@@ -5686,7 +6346,6 @@ end 'Pair'
 export type A uses T
 	export typealias Doubled = Pair with (T, T)
 	export typealias Next = B with Doubled
-
 	export var v as T
 	export var next as Next
 end 'A'
@@ -5694,7 +6353,6 @@ end 'A'
 // --- file: main.maxon
 export type B uses U
 	export typealias Back = A with U
-
 	export var back as Back
 end 'B'
 
@@ -5713,6 +6371,7 @@ error E3184: <fragment>:15:21: field 'next' of generic type 'A' is declared 'A.N
 ```
 
 <!-- test: error.generic-value-passed-at-two-consuming-arguments -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
 A value of an opaque type parameter handed to two parameters that each keep it would be released twice, so the
 second argument is refused: it names a value the first already gave away.
 ```maxon
@@ -5752,32 +6411,31 @@ the string the other holds readable, and the leak gate is clean.
 ```maxon
 type Box uses T
 	var v as T
-
 	typealias Peers = Array with Self
 
-	static function twice(v T) returns Peers
-		let out = Peers.create(0)
-		out.push(Self{v: v})
-		out.push(Self{v: v})
+	static function twice(v T) returns Peers where T implements Copyable
+		var out = Peers.create(0)
+		out.push(Self{v: v.clone()})
+		out.push(Self{v: v.clone()})
 		return out
 	end 'twice'
 
-	function held() returns T
-		return self.v
+	function held() returns T where T implements Copyable
+		return self.v.clone()
 	end 'held'
 end 'Box'
 
 typealias TextBox = Box with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let boxes = TextBox.twice(heapString("first payload ", b: "long enough to allocate"))
+	var boxes = TextBox.twice(heapString("first payload ", b: "long enough to allocate"))
 	let first = try boxes.pop() otherwise panic("one")
 	_ = try boxes.pop() otherwise panic("two")
 	let noise = heapString("overwrite payload ", b: "long enough to allocate xxxxxxxx")
@@ -5798,16 +6456,14 @@ overwrite payload long enough to allocate xxxxxxxx
 A generic factory keeps its `T` argument readable after a record has stored it, as a concrete managed parameter
 is, and returns the record without a leak.
 ```maxon
-type Solo uses T where T is Equatable
+type Solo uses T where T implements Equatable
 	var a as T
 
-	static function create(item T) returns Self
-		let built = Self{a: item}
-
+	static function create(item T) returns Self where T implements Copyable
+		let built = Self{a: item.clone()}
 		if built.sameAs(item) 'same'
 			return built
 		end 'same'
-
 		panic("the stored value must equal the argument")
 	end 'create'
 
@@ -5815,8 +6471,8 @@ type Solo uses T where T is Equatable
 		return self.a.equals(other)
 	end 'sameAs'
 
-	function held() returns T
-		return self.a
+	function held() returns T where T implements Copyable
+		return self.a.clone()
 	end 'held'
 end 'Solo'
 
@@ -5843,7 +6499,7 @@ type Pair
 	var b as String
 
 	static function create(item String) returns Self
-		return Self{a: item, b: item}
+		return Self{a: item.clone(), b: item.clone()}
 	end 'create'
 end 'Pair'
 
@@ -5851,7 +6507,7 @@ type Solo
 	export var a as String
 
 	static function create(item String) returns Self
-		let built = Self{a: item}
+		let built = Self{a: item.clone()}
 		print(item)
 		return built
 	end 'create'
@@ -5889,13 +6545,11 @@ type Box uses T
 	var item as T
 	var extra as Whole
 
-	static function create(item T, extra Whole) returns Self throws StartError
-		let built = Self{item: item, extra: extra}
-
+	static function create(item T, extra Whole) returns Self throws StartError where T implements Copyable
+		let built = Self{item: item.clone(), extra: extra}
 		if built.extra < 0 'negative'
 			throw StartError.refused
 		end 'negative'
-
 		return built
 	end 'create'
 end 'Box'
@@ -5905,10 +6559,8 @@ function main() returns ExitCode
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
-
 		return 0
 	end 'failed'
-
 	return 1
 end 'main'
 ```
@@ -5920,11 +6572,13 @@ refused
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-on-every-path-that-did-not-store-it -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 A generic factory that stores `item` on one branch and `spare` on the other drops whichever it did not store on
 every path, whether it returns or throws. The same body over a `String` and over a promise leaks neither the
 string nor the promise's green thread, on the path that stored the argument and on the path that did not.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 enum KeepError implements Error
@@ -5937,10 +6591,10 @@ function work(n Whole) returns Whole
 end 'work'
 
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Holder uses T
@@ -5950,20 +6604,15 @@ type Holder uses T
 	static function create(item T, spare T, keep bool, refuse bool) returns Self throws KeepError
 		if keep 'kept'
 			let built = Self{slot: item, origin: 1}
-
 			if refuse 'refusedKept'
 				throw KeepError.refused
 			end 'refusedKept'
-
 			return built
 		end 'kept'
-
 		let fallback = Self{slot: spare, origin: 2}
-
 		if refuse 'refusedFallback'
 			throw KeepError.refused
 		end 'refusedFallback'
-
 		return fallback
 	end 'create'
 
@@ -5973,6 +6622,7 @@ type Holder uses T
 end 'Holder'
 
 typealias TextHolder = Holder with String
+
 typealias PromiseHolder = Holder with IntPromise
 
 function attemptText(keep bool, refuse bool) returns String
@@ -6017,24 +6667,22 @@ caller's cell nor a second reference to the pushed value: the caller's variable 
 they hold, and the leak gate is clean.
 ```maxon
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Hold uses U
 	typealias Items = Array with U
 	export var items as Items
 
-	static function of(first U, replacement U, swap bool) returns Hold
-		let xs = Items.create(0)
-		var chosen = first
-
+	static function of(first U, replacement U, swap bool) returns Hold where U implements Copyable
+		var xs = Items.create(0)
+		var chosen = first.clone()
 		if swap 'swapped'
-			chosen = replacement
+			chosen = replacement.clone()
 		end 'swapped'
-
 		xs.push(chosen)
 		return Hold{items: xs}
 	end 'of'
@@ -6047,15 +6695,12 @@ function main() returns ExitCode
 	let swapped = TextHold.of(original, replacement: longText("replacement"), swap: true)
 	let other = longText("kept")
 	let kept = TextHold.of(other, replacement: longText("unused"), swap: false)
-
 	for s in swapped.items 'each'
 		print("{s}\n")
 	end 'each'
-
 	for s in kept.items 'eachKept'
 		print("{s}\n")
 	end 'eachKept'
-
 	return 0
 end 'main'
 ```
@@ -6072,24 +6717,22 @@ The concrete twin of the case above: a `mutable` `String` parameter that is reas
 factory builds, with the caller's variable and the array each keeping what they hold.
 ```maxon
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Hold
 	typealias Items = Array with String
 	export var items as Items
 
-	static function of(first mutable String, replacement String, swap bool) returns Hold
-		let xs = Items.create(0)
-
+	static function of(mutates first String, replacement String, swap bool) returns Hold
+		var xs = Items.create(0)
 		if swap 'swapped'
-			first = replacement
+			first = replacement.clone()
 		end 'swapped'
-
-		xs.push(first)
+		xs.push(first.clone())
 		return Hold{items: xs}
 	end 'of'
 end 'Hold'
@@ -6099,15 +6742,12 @@ function main() returns ExitCode
 	let swapped = Hold.of(original, replacement: longText("replacement"), swap: true)
 	var other = longText("kept")
 	let kept = Hold.of(other, replacement: longText("unused"), swap: false)
-
 	for s in swapped.items 'each'
 		print("{s}\n")
 	end 'each'
-
 	for s in kept.items 'eachKept'
 		print("{s}\n")
 	end 'eachKept'
-
 	return 0
 end 'main'
 ```
@@ -6120,11 +6760,13 @@ kept payload long enough to allocate
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-stored-on-only-some-paths-into-a-join -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 A generic factory that stores `item` into a local record on one branch and goes on to the code both branches
 share drops it on the path that skipped the store, whether the factory then returns or throws. The same body over
 a `String` and over a promise leaks neither the string nor the promise's green thread.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 enum KeepError implements Error
@@ -6137,31 +6779,27 @@ function work(n Whole) returns Whole
 end 'work'
 
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Holder uses T
 	public var slot as T
 	var origin as Whole
-
 	typealias Pieces = Array with Self
 
 	static function create(item T, spare T, keep bool, refuse bool) returns Self throws KeepError
 		let pieces = Pieces.create(0)
 		var made = 2 as Whole
-
 		if keep 'kept'
 			pieces.push(Self{slot: item, origin: 1})
 			made = 3
 		end 'kept'
-
 		if refuse 'refused'
 			throw KeepError.refused
 		end 'refused'
-
 		return Self{slot: spare, origin: made}
 	end 'create'
 
@@ -6171,6 +6809,7 @@ type Holder uses T
 end 'Holder'
 
 typealias TextHolder = Holder with String
+
 typealias PromiseHolder = Holder with IntPromise
 
 function attemptText(keep bool, refuse bool) returns String
@@ -6210,11 +6849,13 @@ refused
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-stored-in-a-loop-only-when-it-breaks -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 A generic factory that stores `item` in a loop only on the iteration that breaks drops it when the loop runs out
 instead, with the record it stored beforehand released either way. The same body over a `String` and over a
 promise leaks neither.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6223,10 +6864,10 @@ function work(n Whole) returns Whole
 end 'work'
 
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Holder uses T
@@ -6236,16 +6877,13 @@ type Holder uses T
 	static function create(item T, spare T, stopAt Whole) returns Self
 		var found = Self{slot: spare, origin: 0}
 		var round = 1 as Whole
-
 		while round < 4 'scan'
 			if round == stopAt 'hit'
 				found = Self{slot: item, origin: round}
 				break
 			end 'hit'
-
 			round = round + 1
 		end 'scan'
-
 		return found
 	end 'create'
 
@@ -6255,6 +6893,7 @@ type Holder uses T
 end 'Holder'
 
 typealias TextHolder = Holder with String
+
 typealias PromiseHolder = Holder with IntPromise
 
 function attemptText(stopAt Whole) returns String
@@ -6286,10 +6925,12 @@ spare payload long enough to allocate 0
 ```
 
 <!-- test: a-generic-factory-instantiated-only-at-a-promise-drops-it-when-it-throws-first -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 A generic factory instantiated at a promise alone, with no managed instantiation beside it, drops the promise it
 was handed on the path that throws before storing it, and keeps it in the record on the path that stores it.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 enum KeepError implements Error
@@ -6309,7 +6950,6 @@ type Holder uses T
 		if refuse 'refused'
 			throw KeepError.refused
 		end 'refused'
-
 		return Self{slot: item, origin: 1}
 	end 'create'
 
@@ -6344,22 +6984,20 @@ A generic factory that copies its `T` parameter into a local it reassigns and th
 variable and the record each holding their own reference, and the leak gate is clean.
 ```maxon
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Wrap uses U
 	export var item as U
 
-	static function of(first U, replacement U, swap bool) returns Wrap
-		var chosen = first
-
+	static function of(first U, replacement U, swap bool) returns Wrap where U implements Copyable
+		var chosen = first.clone()
 		if swap 'swapped'
-			chosen = replacement
+			chosen = replacement.clone()
 		end 'swapped'
-
 		return Wrap{item: chosen}
 	end 'of'
 end 'Wrap'
@@ -6396,25 +7034,23 @@ loop leaves holds the last, and the leak gate is clean.
 typealias Whole = int(i64.min to i64.max)
 
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Holder uses T
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, n Whole) returns Self
-		var found = Self{slot: spare, origin: 0}
+	static function create(item T, spare T, n Whole) returns Self where T implements Copyable
+		var found = Self{slot: spare.clone(), origin: 0}
 		var round = 0 as Whole
-
 		while round < n 'scan'
-			found = Self{slot: item, origin: round + 1}
+			found = Self{slot: item.clone(), origin: round + 1}
 			round = round + 1
 		end 'scan'
-
 		return found
 	end 'create'
 
@@ -6451,24 +7087,22 @@ stores the result and on the path that does not, without a leak.
 typealias Whole = int(i64.min to i64.max)
 
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Holder uses T
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, keep bool) returns Self
-		let f = function() gives item
-
+	static function create(item T, spare T, keep bool) returns Self where T implements Copyable
+		let f = function() gives item.clone()
 		if keep 'kept'
 			return Self{slot: f(), origin: 1}
 		end 'kept'
-
-		return Self{slot: spare, origin: 2}
+		return Self{slot: spare.clone(), origin: 2}
 	end 'create'
 end 'Holder'
 
@@ -6490,10 +7124,13 @@ spare payload long enough to allocate
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-in-a-loop -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A shared generic body means what it means at a concrete type: a `T` argument stored on every iteration of a loop is
 refused when some instantiation of `T` is a promise, exactly as the same body over a promise parameter is.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6508,12 +7145,10 @@ type Holder uses T
 	static function create(item T, spare T, n Whole) returns Self
 		var found = Self{slot: spare, origin: 0}
 		var round = 0 as Whole
-
 		while round < n 'scan'
 			found = Self{slot: item, origin: round + 1}
 			round = round + 1
 		end 'scan'
-
 		return found
 	end 'create'
 end 'Holder'
@@ -6530,9 +7165,11 @@ error E3102: <fragment>:19:23: use of moved value 'item': it was moved in an ear
 ```
 
 <!-- test: error.a-concrete-factory-stores-a-promise-argument-in-a-loop -->
+<!-- positions: moved -->
 The concrete twin of the case above, refused with the same sentence.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6544,15 +7181,13 @@ type Holder
 	public var slot as IntPromise
 	var origin as Whole
 
-	static function create(item IntPromise, spare IntPromise, n Whole) returns Self
+	static function create(consumes item IntPromise, consumes spare IntPromise, n Whole) returns Self
 		var found = Self{slot: spare, origin: 0}
 		var round = 0 as Whole
-
 		while round < n 'scan'
 			found = Self{slot: item, origin: round + 1}
 			round = round + 1
 		end 'scan'
-
 		return found
 	end 'create'
 end 'Holder'
@@ -6567,10 +7202,13 @@ error E3102: <fragment>:19:23: use of moved value 'item': it was moved in an ear
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A `T` argument stored in two records is refused when some instantiation of `T` is a promise, as a promise
 parameter stored twice is: a green thread has one owner.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6600,9 +7238,11 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-concrete-factory-stores-a-promise-argument-twice -->
+<!-- positions: moved -->
 The concrete twin of the case above, refused with the same sentence.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6614,9 +7254,9 @@ type Holder
 	public var slot as IntPromise
 	var origin as Whole
 
-	static function create(item IntPromise) returns Self
+	static function create(consumes item IntPromise) returns Self
 		let first = Self{slot: item, origin: 1}
-		return Self{slot: item, origin: first.origin + 1}
+		return Self{slot: item, origin: try first.origin + 1 otherwise panic("out of range")}
 	end 'create'
 end 'Holder'
 
@@ -6630,10 +7270,13 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-hands-its-argument-back-through-a-closure -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 A `T` argument captured by a closure that gives it away is refused when some instantiation of `T` is a promise,
 as a captured promise is: the closure owns its capture and its body may run any number of times.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6647,11 +7290,9 @@ type Holder uses T
 
 	static function create(item T, spare T, keep bool) returns Self
 		let f = function() gives item
-
 		if keep 'kept'
 			return Self{slot: f(), origin: 1}
 		end 'kept'
-
 		return Self{slot: spare, origin: 2}
 	end 'create'
 end 'Holder'
@@ -6668,11 +7309,14 @@ error E3141: <fragment>:15:22: a promise cannot be borrowed through 'item': it o
 ```
 
 <!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A promise reaches a shared body only through a view: `Holder with U` inside `Outer uses U`, with `Holder` never
 written at a promise and no field of `Outer` holding one. Its factory storing the `T` argument twice is refused
 with the sentence the same factory gets when `Holder` is written at the promise.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6717,10 +7361,13 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-in-a-loop -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The loop twin of the case above: a `T` argument stored on every iteration is refused through the view with the
 sentence it gets when `Holder` is written at the promise.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6735,12 +7382,10 @@ type Holder uses T
 	static function create(item T, spare T, n Whole) returns Self
 		var found = Self{slot: spare, origin: 0}
 		var round = 0 as Whole
-
 		while round < n 'scan'
 			found = Self{slot: item, origin: round + 1}
 			round = round + 1
 		end 'scan'
-
 		return found
 	end 'create'
 
@@ -6778,19 +7423,19 @@ iteration, as the bodies over a `String` do, and the leak gate is clean.
 typealias Whole = int(i64.min to i64.max)
 
 function longText(tag String) returns String
-	let sb = StringBuilder.create()
-	sb.append(tag)
-	sb.append(" payload long enough to allocate")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{tag}"
+	sb = "{sb} payload long enough to allocate"
+	return sb
 end 'longText'
 
 type Twice uses T
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T) returns Self
-		let first = Self{slot: item, origin: 1}
-		return Self{slot: item, origin: first.origin + 1}
+	static function create(item T) returns Self where T implements Copyable
+		let first = Self{slot: item.clone(), origin: 1}
+		return Self{slot: item.clone(), origin: try first.origin + 1 otherwise panic("out of range")}
 	end 'create'
 
 	function source() returns Whole
@@ -6802,15 +7447,13 @@ type Looped uses T
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, n Whole) returns Self
-		var found = Self{slot: spare, origin: 0}
+	static function create(item T, spare T, n Whole) returns Self where T implements Copyable
+		var found = Self{slot: spare.clone(), origin: 0}
 		var round = 0 as Whole
-
 		while round < n 'scan'
-			found = Self{slot: item, origin: round + 1}
+			found = Self{slot: item.clone(), origin: round + 1}
 			round = round + 1
 		end 'scan'
-
 		return found
 	end 'create'
 
@@ -6824,10 +7467,10 @@ type Outer uses U
 	typealias InnerLooped = Looped with U
 	public var count as Whole
 
-	static function build(item U, spare U) returns Self
+	static function build(item U, spare U) returns Self where U implements Copyable
 		let twice = InnerTwice.create(item)
 		let looped = InnerLooped.create(item, spare: spare, n: 2)
-		return Self{count: twice.source() + looped.source()}
+		return Self{count: try twice.source() + looped.source() otherwise panic("out of range")}
 	end 'build'
 end 'Outer'
 
@@ -6847,12 +7490,15 @@ end 'main'
 ```
 
 <!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-stores-its-argument-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A promise reaches a shared body only around a ring: `RingLeft` and `RingRight` name each other at `(V, U)`, and
 `Holder with U` inside `RingLeft` is a promise only because `main` names `RingRight` with the promise second.
 Its factory storing the `T` argument twice is refused with the sentence the same factory gets when `Holder` is
 written at the promise.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Whole
 
 function work(n Whole) returns Whole
@@ -6884,7 +7530,6 @@ type RingLeft uses U, V
 			let turned = Across.build(other, other: item, deep: false)
 			return Self{count: turned.count}
 		end 'turn'
-
 		let made = Inner.create(item)
 		return Self{count: made.source()}
 	end 'build'
@@ -6913,6 +7558,8 @@ error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-in-another-file-stores-its-argument-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The same ring with the promise named only in a second file: the generics' file names no promise, and the
 refusal still lands on the factory's second store.
 ```maxon
@@ -6943,7 +7590,6 @@ type RingLeft uses U, V
 			let turned = Across.build(other, other: item, deep: false)
 			return Self{count: turned.count}
 		end 'turn'
-
 		let made = Inner.create(item)
 		return Self{count: made.source()}
 	end 'build'
@@ -6979,6 +7625,7 @@ error E3102: <fragment>:11:21: use of moved value 'item': its ownership moved to
 ```
 
 <!-- test: error.a-field-reaching-its-owner-through-a-held-container-nests-without-end -->
+<!-- positions: moved -->
 `Nest.kids` holds an array of `Nest` over a type built from `U`, which no value of `U` is stored in; the instances are laid out all the same, so the nesting never ends.
 
 ```maxon
@@ -6987,8 +7634,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 

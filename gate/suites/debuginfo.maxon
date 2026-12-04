@@ -1,0 +1,696 @@
+// The debug info step: debug info is written only with --debug-info and must leave the executable as it is. Programs are
+// built for every target with and without it, and self for the host, with every span verified (--verify-ir), and the
+// executables compared. The sidecar of self must be walkable, and on every target that of a program whose locals are in
+// registers, in frame slots and in two words (a String) must say so, with its record's fields. A stack overflow's fault
+// line, whose address is in a function of one statement, is then symbolized to that statement on every target the host
+// runs. On x64 Windows a batch session of the debugger drives the locals program (debug --batch) and its events are held
+// to sessionEvents, and a conversational session (debug, its commands as standard input) is held to conversationLines. The
+// holdings program is built for every target too, its dump held to holdingsExpected, and on x64 Windows a batch session reads
+// back the values that every holder keeps in every way the layout table has. The three programs are the corpus's
+// tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them.
+
+let overflowLine = "overflow.maxon:3:2  (in export::down)"
+
+// sessionCommands drive the batch session of the locals program: a breakpoint on a bare line and one on a function, the
+// backtrace, a scalar local in a register and one in a frame slot, a step over a line, a String local, a record's fields, a
+// step out of a frame and the run to the program's exit.
+let sessionCommands = "--commands=break 20;break named;run;print a;next;print h;continue;locals;next;print pair.name;print pair.left;backtrace;finish;continue"
+
+// conversationInput is what the conversational session of the locals program reads as its commands: a breakpoint on a
+// function, the run to it, its locals, a step over a line, a field, the backtrace and a word that is no command.
+let conversationInput = "break named\nrun\nlocals\nnext\nprint pair.left\nbt\nbogus\n"
+
+// peHeaderOffset is where an image's offset of its PE header is, peDllCharacteristics where its DLL characteristics are past
+// that header, and peDynamicBase the flag of them that lets the loader move it.
+let peHeaderOffset = 60
+
+let peDllCharacteristics = 94
+
+let peDynamicBase = 64 as Byte
+
+let debugPrograms = ["overflow", "locals", "holdings"]
+
+let debugProgramPrefix = "debug-info-"
+
+// Expect is what a dump or a session's output must hold.
+union Expect
+	// contains is text anywhere in the output.
+	contains(text String)
+	// lineStarts and lineEnds are a line that starts or ends with the text.
+	lineStarts(prefix String)
+	lineEnds(suffix String)
+	// line is a line that starts with the first part and holds the others after it in order, the last of them ending it when
+	// ends.
+	line(parts StringArray, ends bool)
+	// block is a line `    [<number>] <header>` and then the lines following.
+	block(header String, following StringArray)
+	// inRegister is a local of the name in a register, inSlot one of the names in a frame slot.
+	inRegister(name String)
+	inSlot(names String)
+
+	// holds is whether the output holds what is expected.
+	function holds(text String) returns bool
+		let all = outputLines(text)
+		return match self 'expect'
+			contains(t) gives text.contains(t)
+			lineStarts or
+			lineEnds or
+			line or
+			inRegister or
+			inSlot gives anyLine(all, expect: self)
+			block(header, following) gives blockHeld(all, header: header, following: following)
+		end 'expect'
+	end 'holds'
+
+	// matchesLine is whether the line is what is expected of one line.
+	function matchesLine(text String) returns bool
+		return match self 'expect'
+			contains(t) gives text.contains(t)
+			lineStarts(prefix) gives text.startsWith(prefix)
+			lineEnds(suffix) gives text.endsWith(suffix)
+			line(parts, ends) gives partsMatch(text, parts: parts, ends: ends)
+			block gives false
+			inRegister(name) gives inRegisterLine(text, name: name)
+			inSlot(names) gives inSlotLine(text, names: names)
+		end 'expect'
+	end 'matchesLine'
+
+	// text says what is expected, for a failure.
+	function text() returns String
+		return match self 'expect'
+			contains(t) gives "text {t}"
+			lineStarts(prefix) gives "a line that starts {prefix}"
+			lineEnds(suffix) gives "a line that ends {suffix}"
+			line(parts, ends) gives "a line {parts.joined(separator: " … ")}{" (end)" if ends else ""}"
+			block(header, following) gives "the lines [n] {header} / {following.joined(separator: " / ")}"
+			inRegister(name) gives "the local {name} in a register"
+			inSlot(names) gives "one of the locals {names} in a frame slot"
+		end 'expect'
+	end 'text'
+end 'Expect'
+
+typealias Expects = Array with Expect
+
+// outputLines are the lines of a program's output without their line ends.
+function outputLines(text String) returns StringArray
+	var out = StringArray.create(0)
+	for line in sys.lines(text.replace("\r\n", with: "\n")) 'lines'
+		out.push(line.clone())
+	end 'lines'
+	return out
+end 'outputLines'
+
+function anyLine(all StringArray, expect Expect) returns bool
+	for line in all 'lines'
+		if expect.matchesLine(line) then return true
+	end 'lines'
+	return false
+end 'anyLine'
+
+// indexFrom is where the needle is first in the text at or after from.
+function indexFrom(text String, needle String, from Count) returns Option with Count
+	if needle.byteLength() > text.byteLength() then return Option.none
+	let last = text.byteLength() - needle.byteLength()
+	var at = from
+	while at <= last 'search'
+		if text.sliceBytes(at, endPos: text.byteLength()).startsWith(needle) then return Option.some(at)
+		at = at + 1
+	end 'search'
+	return Option.none
+end 'indexFrom'
+
+// partsMatch is whether the line starts with the first part and holds the others after it in order, the last ending it when
+// ends.
+function partsMatch(text String, parts StringArray, ends bool) returns bool
+	if parts.count() == 0 then return true
+	if not text.startsWith(parts.get(0)) then return false
+	var at = parts.get(0).byteLength()
+	let last = parts.count() - 1
+	for (i, part) in parts.enumerated() 'each'
+		if i == 0 then continue 'each'
+		if ends and i as Count == last 'final'
+			let need = try at + part.byteLength() otherwise text.byteLength()
+			return text.endsWith(part) and need <= text.byteLength()
+		end 'final'
+		let found = indexFrom(text, needle: part, from: at)
+		if not found.isSome() then return false
+		at = try found.unwrap() + part.byteLength() otherwise text.byteLength()
+	end 'each'
+	return not ends or at == text.byteLength()
+end 'partsMatch'
+
+let lowestDigit = 48 as Byte
+
+let highestDigit = 57 as Byte
+
+let lowestLetter = 97 as Byte
+
+let highestLetter = 122 as Byte
+
+function isDigit(c Byte) returns bool
+	return c >= lowestDigit and c <= highestDigit
+end 'isDigit'
+
+// allDigits is whether the text is one decimal digit or more.
+function allDigits(text String) returns bool
+	if text == "" then return false
+	for i in 0 upto text.byteLength() 'bytes'
+		if not isDigit(text.byteAt(i)) then return false
+	end 'bytes'
+	return true
+end 'allDigits'
+
+function isLowerOrDigit(c Byte) returns bool
+	return isDigit(c) or (c >= lowestLetter and c <= highestLetter)
+end 'isLowerOrDigit'
+
+// rangeEnd is where the place of a local's line starts: after `        <name>  [0x<hex>, 0x<hex>)  `, or nothing.
+function rangeEnd(text String, name String) returns Option with Count
+	let start = "        {name}  [0x"
+	if not text.startsWith(start) then return Option.none
+	let close = indexFrom(text, needle: ")  ", from: start.byteLength())
+	if not close.isSome() then return Option.none
+	return Option.some(try close.unwrap() + 3 otherwise text.byteLength())
+end 'rangeEnd'
+
+// inRegisterLine is a line of a local of the name whose place is a register, `r<letters or digits>` or `x<digits>`, then `  :`.
+function inRegisterLine(text String, name String) returns bool
+	let place = rangeEnd(text, name: name)
+	if not place.isSome() then return false
+	let rest = text.sliceBytes(place.unwrap(), endPos: text.byteLength()).clone()
+	if rest.byteLength() < 2 then return false
+	let first = rest.byteAt(0)
+	if first != 114 as Byte and first != 120 as Byte then return false
+	var i = 1 as Count
+	while i < rest.byteLength() and isLowerOrDigit(rest.byteAt(i)) 'register'
+		if first == 120 as Byte and not isDigit(rest.byteAt(i)) then return false
+		i = i + 1
+	end 'register'
+	return i > 1 and rest.sliceBytes(i, endPos: rest.byteLength()).startsWith("  :")
+end 'inRegisterLine'
+
+// inSlotLine is a line of a local of one of the one-letter names whose place is a frame slot, `[rbp±0x<hex>]` or `[x29±0x<hex>]`,
+// then `  :`.
+function inSlotLine(text String, names String) returns bool
+	for i in 0 upto names.byteLength() 'names'
+		let name = names.sliceBytes(i, endPos: i + 1).clone()
+		let place = rangeEnd(text, name: name)
+		if not place.isSome() then continue 'names'
+		let rest = text.sliceBytes(place.unwrap(), endPos: text.byteLength()).clone()
+		if not rest.startsWith("[rbp") and not rest.startsWith("[x29") then continue 'names'
+		let sign = rest.sliceBytes(4, endPos: rest.byteLength()).clone()
+		if not sign.startsWith("-0x") and not sign.startsWith("+0x") then continue 'names'
+		let close = indexFrom(sign, needle: "]  :", from: 3)
+		if close.isSome() then return true
+	end 'names'
+	return false
+end 'inSlotLine'
+
+// blockHeld is whether a line is `    [<number>] <header>` and the lines after it are the following.
+function blockHeld(all StringArray, header String, following StringArray) returns bool
+	for (i, line) in all.enumerated() 'lines'
+		if not line.startsWith("    [") then continue 'lines'
+		let close = indexFrom(line, needle: "] ", from: 5)
+		if not close.isSome() then continue 'lines'
+		let closeAt = close.unwrap()
+		let number = line.sliceBytes(5, endPos: closeAt).clone()
+		if not allDigits(number) then continue 'lines'
+		let after = try closeAt + 2 otherwise line.byteLength()
+		if line.sliceBytes(after, endPos: line.byteLength()).clone() != header then continue 'lines'
+		var held = true
+		for (j, want) in following.enumerated() 'following'
+			let at = try i as Count + j as Count + 1 otherwise all.count()
+			if at >= all.count() or all.get(at) != want 'differs'
+				held = false
+				break 'following'
+			end 'differs'
+		end 'following'
+		if held then return true
+	end 'lines'
+	return false
+end 'blockHeld'
+
+function parts(text Array with String) returns StringArray
+	var out = StringArray.create(0)
+	for part in text 'each'
+		out.push(part.clone())
+	end 'each'
+	return out
+end 'parts'
+
+function startsLine(text Array with String) returns Expect
+	return Expect.line(parts(text), ends: false)
+end 'startsLine'
+
+function wholeLine(text Array with String) returns Expect
+	return Expect.line(parts(text), ends: true)
+end 'wholeLine'
+
+// localsExpected is what the dump of the locals program must show: a local of across in a register and one in a frame slot,
+// the second word of a String, and the fields of Pair.
+function localsExpected() returns Expects
+	var all = Expects.create(0)
+	all.push(Expect.inRegister("a"))
+	all.push(Expect.inSlot("abcdefghijklmno"))
+	all.push(startsLine(["        greeting  ", " (second word)  : String"]))
+	all.push(Expect.lineStarts("        +0x0008  name : String"))
+	return all
+end 'localsExpected'
+
+// eventStart is the start of a session's event of a stop or a breakpoint in the function, in the file.
+function breakpointSet(owner String, file String) returns String
+	return "\{\"event\":\"breakpoint\",\"action\":\"set\",\"function\":\"export::{owner}\",\"file\":\"{file}\","
+end 'breakpointSet'
+
+function stopped(reason String, owner String) returns String
+	return "\{\"event\":\"stop\",\"reason\":\"{reason}\",\"function\":\"export::{owner}\","
+end 'stopped'
+
+// value is the event of a value the session printed: its name, its type (any, when it is ""), its kind and its display.
+function value(name String, typeName String, kind String, display String) returns Expect
+	if typeName == "" then return wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"", "\",\"kind\":\"{kind}\",\"display\":\"{display}\"\}\}"])
+	return wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"{typeName}\",\"kind\":\"{kind}\",\"display\":\"{display}\"\}\}"])
+end 'value'
+
+let exitEvent = "\{\"event\":\"exit\",\"code\":0\}"
+
+// sessionEvents are the events the batch session of the locals program must answer, one per command that has one.
+function sessionEvents() returns Expects
+	var all = Expects.create(0)
+	all.push(Expect.lineStarts("{breakpointSet("across", file: "locals.maxon")}\"line\":20,"))
+	all.push(Expect.lineStarts("{breakpointSet("named", file: "locals.maxon")}\"line\":32,"))
+	all.push(startsLine(["{stopped("breakpoint", owner: "across")}\"file\":\"locals.maxon\",\"line\":20,", "\"current\":true", "\"backtrace\":[\{\"frame\":0,\"function\":\"export::across\"", "\{\"frame\":1,\"function\":\"export::main\""]))
+	all.push(value("a", typeName: "", kind: "IntRanged", display: "6"))
+	all.push(Expect.lineStarts("{stopped("step", owner: "across")}\"file\":\"locals.maxon\",\"line\":21,"))
+	all.push(value("h", typeName: "", kind: "IntRanged", display: "13"))
+	all.push(Expect.lineStarts("{stopped("breakpoint", owner: "named")}\"file\":\"locals.maxon\",\"line\":32,"))
+	all.push(Expect.lineStarts("\{\"event\":\"locals\",\"function\":\"export::named\",\"locals\":[\{\"name\":\"text\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"x\\\" (len=1)\"\}"))
+	all.push(Expect.lineStarts("{stopped("step", owner: "named")}\"file\":\"locals.maxon\",\"line\":33,"))
+	all.push(value("pair.name", typeName: "String", kind: "String", display: "\\\"x\\\" (len=1)"))
+	all.push(value("pair.left", typeName: "Count", kind: "IntRanged", display: "4"))
+	all.push(startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::named\"", "\{\"frame\":1,\"function\":\"export::main\""]))
+	all.push(Expect.lineStarts("{stopped("step", owner: "main")}\"file\":\"locals.maxon\",\"line\":38,"))
+	all.push(wholeLine([exitEvent]))
+	return all
+end 'sessionEvents'
+
+// conversationLines are what the conversational session must print, in maxon's text, for conversationInput.
+function conversationLines() returns Expects
+	var all = Expects.create(0)
+	all.push(Expect.contains("breakpoint set at locals.maxon:32 in export::named (1 site(s))"))
+	all.push(Expect.contains("stopped (breakpoint) at locals.maxon:32 in export::named"))
+	all.push(Expect.lineStarts("-> 32\t"))
+	all.push(Expect.contains("locals of export::named:"))
+	all.push(Expect.lineStarts("    text : String = \"x\" (len=1)"))
+	all.push(Expect.contains("stopped (step) at locals.maxon:33 in export::named"))
+	all.push(Expect.lineEnds("pair.left : Count = 4"))
+	all.push(Expect.contains("  #0 export::named at locals.maxon:33"))
+	all.push(Expect.lineStarts("  #1 export::main at locals.maxon:"))
+	all.push(Expect.contains("error: 'bogus' is not a debugger command"))
+	all.push(Expect.lineStarts("the program exited with code 0"))
+	return all
+end 'conversationLines'
+
+function lines(text Array with String) returns StringArray
+	return parts(text)
+end 'lines'
+
+// holdingsExpected is what the dump of the holdings program must show on every target: where a record is held in place the
+// field, or the element of the array, is marked so, with the offsets and strides the layout table gives, and the by
+// reference parameters are marked.
+function holdingsExpected() returns Expects
+	var all = Expects.create(0)
+	all.push(Expect.block("Point  Struct  size=16 align=8  fields=2", following: StringArray.create(0)))
+	all.push(Expect.block("Segment  Struct  size=40 align=8  fields=3", following: lines(["        +0x0000  from : Point (in place)", "        +0x0010  to : Point (in place)", "        +0x0020  id : Count"])))
+	all.push(Expect.block("Shape  Struct  size=48 align=8  fields=2", following: lines(["        +0x0000  edge : Segment (in place)", "        +0x0028  tag : Count"])))
+	all.push(Expect.block("Named  Struct  size=24 align=8  fields=2", following: lines(["        +0x0000  count : Count", "        +0x0008  name : String"])))
+	all.push(Expect.block("Array with Point  Array  size=16 align=8  fields=0", following: lines(["        element : Point (in place)"])))
+	all.push(Expect.block("Array with Count  Array  size=8 align=8  fields=0", following: lines(["        element : Count"])))
+	all.push(Expect.block("Array with String  Array  size=16 align=8  fields=0", following: lines(["        element : String"])))
+	all.push(Expect.block("Array with Color  Array  size=1 align=8  fields=0", following: lines(["        element : Color"])))
+	all.push(Expect.block("Array with Named  Array  size=8 align=8  fields=0", following: lines(["        element : Named"])))
+	all.push(wholeLine(["        n  ", "(by reference)  : Count"]))
+	all.push(wholeLine(["        text  ", "(by reference)  : String"]))
+	all.push(wholeLine(["        p  ", "(by reference)  : Point"]))
+	return all
+end 'holdingsExpected'
+
+// SessionStep is a command of a batch session and the event it must answer.
+type SessionStep
+	var command as String
+	var event as Expect
+
+	static function make(command String, consumes event Expect) returns SessionStep
+		return SessionStep{command: command.clone(), event: event}
+	end 'make'
+end 'SessionStep'
+
+typealias SessionSteps = Array with SessionStep
+
+// lineOf is the line of source that starts with marker, once its indentation is left out.
+function lineOf(source String, marker String) returns Count
+	for (i, line) in sys.lines(source).enumerated() 'lines'
+		if line.trim().startsWith(marker) then return try i as Count + 1 otherwise panic("gate: a line past the count")
+	end 'lines'
+	panic("the holdings program has no line that starts with {marker}")
+end 'lineOf'
+
+function breakAt(line Count, owner String) returns SessionStep
+	return SessionStep.make("break {line}", event: Expect.lineStarts("{breakpointSet(owner, file: "holdings.maxon")}\"line\":{line},"))
+end 'breakAt'
+
+function breakIn(owner String) returns SessionStep
+	return SessionStep.make("break {owner}", event: Expect.lineStarts(breakpointSet(owner, file: "holdings.maxon")))
+end 'breakIn'
+
+function stopIn(command String, owner String) returns SessionStep
+	return SessionStep.make(command, event: Expect.lineStarts(stopped("breakpoint", owner: owner)))
+end 'stopIn'
+
+function valueOf(path String, typeName String, kind String, display String) returns SessionStep
+	return SessionStep.make("print {path}", event: value(path, typeName: typeName, kind: kind, display: display))
+end 'valueOf'
+
+function countOf(path String, display String) returns SessionStep
+	return valueOf(path, typeName: "Count", kind: "IntRanged", display: display)
+end 'countOf'
+
+function textOf(path String, display String) returns SessionStep
+	return valueOf(path, typeName: "String", kind: "String", display: display)
+end 'textOf'
+
+// quoted is the display of a String the debugger reads, as its JSON text writes it.
+function quoted(text String, length Count) returns String
+	return "\\\"{text}\\\" (len={length})"
+end 'quoted'
+
+// holdingsSteps drive the holdings program: the stop in main before its calls reads the values it holds (every holder and
+// form), and the stops in the functions read a parameter taken by value, by mutates, by sets and by consumes and a result.
+function holdingsSteps(source String) returns SessionSteps
+	var all = SessionSteps.create(0)
+	all.push(breakAt(lineOf(source, marker: "let hit = match found"), owner: "main"))
+	all.push(breakIn("viewed"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{p.x\}"), owner: "changed"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{n\}"), owner: "grown"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{text\}"), owner: "labelled"))
+	all.push(breakIn("taken"))
+	all.push(breakAt(lineOf(source, marker: "return r"), owner: "made"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{hit\}"), owner: "main"))
+	all.push(stopIn("run", owner: "main"))
+	// A variable: a record held in place, a word, a String, a box and a union's box.
+	all.push(countOf("local.y", display: "4"))
+	all.push(countOf("count", display: "1"))
+	all.push(textOf("text", display: quoted("one", length: 3)))
+	all.push(textOf("boxed.name", display: quoted("boxed", length: 5)))
+	// Fields: a word, a record held in place at two levels, a box's String and a union's payload.
+	all.push(countOf("shape.tag", display: "15"))
+	all.push(countOf("shape.edge.to.x", display: "12"))
+	all.push(countOf("shape.edge.from.y", display: "11"))
+	all.push(countOf("boxed.count", display: "16"))
+	all.push(countOf("found.hit.y", display: "18"))
+	// Elements: a record held in place, a word, a String, a byte, and a box.
+	all.push(countOf("points.[1].x", display: "32"))
+	all.push(countOf("points.[0].y", display: "31"))
+	all.push(countOf("counts.[1]", display: "41"))
+	all.push(textOf("names.[1]", display: quoted("second", length: 6)))
+	all.push(valueOf("colors.[2]", typeName: "Color", kind: "Enum", display: "blue"))
+	all.push(countOf("boxes.[1].count", display: "51"))
+	all.push(textOf("boxes.[1].name", display: quoted("fifty-one", length: 9)))
+	// A parameter taken by value.
+	all.push(stopIn("continue", owner: "viewed"))
+	all.push(countOf("p.x", display: "3"))
+	all.push(countOf("p.y", display: "4"))
+	// By mutates, in place, a word and a String by sets of the same address.
+	all.push(stopIn("continue", owner: "changed"))
+	all.push(countOf("p.x", display: "70"))
+	all.push(stopIn("continue", owner: "grown"))
+	all.push(countOf("n", display: "9"))
+	all.push(stopIn("continue", owner: "labelled"))
+	all.push(textOf("text", display: quoted("changed", length: 7)))
+	// By consumes, and a result.
+	all.push(stopIn("continue", owner: "taken"))
+	all.push(countOf("p.y", display: "41"))
+	all.push(stopIn("continue", owner: "made"))
+	all.push(countOf("r.y", display: "22"))
+	all.push(stopIn("continue", owner: "main"))
+	all.push(countOf("d.y", display: "22"))
+	all.push(countOf("moved.x", display: "70"))
+	all.push(countOf("count", display: "9"))
+	all.push(textOf("text", display: quoted("changed", length: 7)))
+	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	return all
+end 'holdingsSteps'
+
+let hexDigits = "0123456789abcdef"
+
+// hexText is the number as 0x and its lowercase hexadecimal digits.
+function hexText(n Count) returns String
+	if n == 0 then return "0x0"
+	var digits = ""
+	var rest = n
+	while rest > 0 'digits'
+		let d = rest mod 16
+		digits = "{hexDigits.sliceBytes(d, endPos: d + 1)}{digits}"
+		rest = rest / 16
+	end 'digits'
+	return "0x{digits}"
+end 'hexText'
+
+// checkDebugInfo is the step.
+function checkDebugInfo(suite Suite) throws sys.Failure
+	let root = try sys.scratchDirectory("minimaxon-debug-info-")
+	try debugInfoIn(suite, root: root) otherwise (error) 'failed'
+		sys.removeTree(root)
+		throw error
+	end 'failed'
+	sys.removeTree(root)
+end 'checkDebugInfo'
+
+function debugInfoIn(suite Suite, root String) throws sys.Failure
+	let checks = sys.joined("tests", rel: "check")
+	var programs = StringArray.create(0)
+	for name in debugPrograms 'programs'
+		let at = sys.joined(root, rel: "{name}.maxon")
+		try sys.writeText(at, text: try sys.readText(sys.joined(checks, rel: "{debugProgramPrefix}{name}.maxon")))
+		programs.push(at)
+	end 'programs'
+	for name in ["arithmetic", "array-methods", "generics"] 'corpus'
+		programs.push(sys.joined(sys.joined("tests", rel: "run"), rel: "{name}.maxon"))
+	end 'corpus'
+	// A Mach-O image is signed under its file's name, so both builds of a program have one.
+	try sys.makeDirectories(sys.joined(root, rel: "plain"))
+	let compiler = suite.compiler.clone()
+	try sameExecutable(suite, root: root, source: try sys.absolute("maxon-bin"), flags: StringArray.create(0), name: "self")
+	let walked = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "self.exe"), "functions", "types"]))
+	if not walked.succeeded or not walkedTypes(walked.output) then throw sys.fail("debug info: the sidecar of self cannot be walked: {firstBytes(walked.output, count: 400)}")
+	for t in targets() 'targets'
+		for p in programs 'programs'
+			let base = try sys.baseName(p)
+			let name = "{base.sliceBytes(0, endPos: try base.byteLength() - 6 otherwise 0)}-{t}"
+			var flags = StringArray.create(0)
+			flags.push("--target={t}")
+			try sameExecutable(suite, root: root, source: p, flags: flags, name: name)
+		end 'programs'
+		let dump = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "locals-{t}.exe"), "functions", "types"]))
+		for expected in localsExpected() 'locals'
+			if not expected.holds(dump.output) then throw sys.fail("debug info: the locals of the program built for {t} do not match {expected.text()}")
+		end 'locals'
+		try imageOffsetsSymbolize(suite, exe: sys.joined(root, rel: "overflow-{t}.exe"))
+		let held = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--dump-info", sys.joined(root, rel: "holdings-{t}.exe"), "functions", "types"]))
+		for expected in holdingsExpected() 'holdings'
+			if not expected.holds(held.output) then throw sys.fail("debug info: the holdings of the program built for {t} do not match {expected.text()}")
+		end 'holdings'
+	end 'targets'
+	if suite.host.windows() 'session'
+		try debuggerSession(suite, session: sys.joined(root, rel: "locals-x64-windows.exe"))
+		var commands = StringArray.create(0)
+		var events = Expects.create(0)
+		for s in holdingsSteps(try sys.readText(sys.joined(root, rel: "holdings.maxon"))) 'steps'
+			commands.push(s.command.clone())
+			events.push(s.event.clone())
+		end 'steps'
+		try batchEvents(suite, session: sys.joined(root, rel: "holdings-x64-windows.exe"), commands: "--commands={commands.joined(separator: ";")}", expected: events)
+	end 'session' else 'noSession'
+		skip("debug info: the batch session of the debugger", why: "the debugger drives x64 Windows programs alone")
+	end 'noSession'
+	for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
+		let exe = sys.joined(root, rel: "overflow-{t}.exe")
+		let runner = try faultRunner(suite.host, t: t, exe: exe)
+		if runner.why != "" 'skipped'
+			skip("debug info: the fault line of {t}", why: runner.why)
+			continue 'faults'
+		end 'skipped'
+		let fault = try sys.ran("", env: suite.env, name: runner.name, args: runner.args)
+		let rip = faultAddress(fault.output)
+		if rip == "" then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
+		let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={rip}"]))
+		if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={rip} of {exe} symbolizes to {named.output}, not {overflowLine}")
+	end 'faults'
+end 'debugInfoIn'
+
+function debugArgs(rest Array with String) returns StringArray
+	var args = StringArray.create(0)
+	args.push("debug")
+	for arg in rest 'rest'
+		args.push(arg.clone())
+	end 'rest'
+	return args
+end 'debugArgs'
+
+function firstBytes(text String, count Count) returns String
+	if text.byteLength() <= count then return text.clone()
+	return text.sliceBytes(0, endPos: count).clone()
+end 'firstBytes'
+
+// walkedTypes is whether the dump has a line `  types (<n>` of a count that is not 0.
+function walkedTypes(dump String) returns bool
+	for line in outputLines(dump) 'lines'
+		if not line.startsWith("  types (") or line.byteLength() < 10 then continue 'lines'
+		let first = line.byteAt(9)
+		if isDigit(first) and first != lowestDigit then return true
+	end 'lines'
+	return false
+end 'walkedTypes'
+
+// faultAddress is the address of the fault line, `rip=0x<hex>`, or "".
+function faultAddress(text String) returns String
+	let at = indexFrom(text, needle: "rip=0x", from: 0)
+	if not at.isSome() then return ""
+	let start = try at.unwrap() + 4 otherwise text.byteLength()
+	var stop = try start + 2 otherwise text.byteLength()
+	let digits = stop
+	while stop < text.byteLength() and isLowerOrDigit(text.byteAt(stop)) and (isDigit(text.byteAt(stop)) or text.byteAt(stop) <= 102 as Byte) 'hex'
+		stop = stop + 1
+	end 'hex'
+	if stop == digits then return ""
+	return text.sliceBytes(start, endPos: stop).clone()
+end 'faultAddress'
+
+// buildOne builds the source to out with the flags, uncached, and gives the executable.
+function buildOne(suite Suite, source String, out String, flags StringArray) returns ByteArray throws sys.Failure
+	var sources = StringArray.create(0)
+	sources.push(source.clone())
+	sources.append(flags.clone())
+	let args = try compilers.buildArgs(suite.compiler, path: out, args: sources)
+	let built = try sys.ran("", env: suite.cacheOffEnvironment(), name: suite.compiler, args: args)
+	if not built.succeeded then throw sys.fail("debug info: the build of {source} [{flags.joined(separator: " ")}] failed: {built.output}")
+	return try sys.readBytes(out)
+end 'buildOne'
+
+// sameExecutable builds the source with the flags and without debug info, and with it, and fails when the two differ or the
+// second has no sidecar.
+function sameExecutable(suite Suite, root String, source String, flags StringArray, name String) throws sys.Failure
+	let plain = try buildOne(suite, source: source, out: sys.joined(sys.joined(root, rel: "plain"), rel: "{name}.exe"), flags: flags)
+	var described = flags.clone()
+	described.push("--debug-info")
+	described.push("--verify-ir")
+	let out = sys.joined(root, rel: "{name}.exe")
+	let built = try buildOne(suite, source: source, out: out, flags: described)
+	if plain != built then throw sys.fail("debug info: --debug-info changes the executable of {source} [{flags.joined(separator: " ")}]")
+	if not File.exists(try sys.pathOf("{out}.mxdbg")) then throw sys.fail("debug info: no sidecar beside the build of {source} [{flags.joined(separator: " ")}]")
+end 'sameExecutable'
+
+// debuggerSession runs the batch session of the locals program on x64 Windows, then the conversational one, whose standard
+// output alone is read.
+function debuggerSession(suite Suite, session String) throws sys.Failure
+	try batchEvents(suite, session: session, commands: sessionCommands, expected: sessionEvents())
+	var args = StringArray.create(0)
+	args.push("debug")
+	args.push(session.clone())
+	let out = try sys.ranWithInput("", env: suite.env, name: suite.compiler, args: args, input: conversationInput)
+	if not out.succeeded then throw sys.fail("debug info: the conversational session of {session} fails ({out.ending}): {out.standardOutput}")
+	for expected in conversationLines() 'lines'
+		if not expected.holds(out.standardOutput) then throw sys.fail("debug info: the conversational session does not answer {expected.text()}: {out.standardOutput}")
+	end 'lines'
+end 'debuggerSession'
+
+// batchEvents runs the batch session of the program at session with commands, and holds each event of its standard output to
+// the one expected of the command at its place.
+function batchEvents(suite Suite, session String, commands String, expected Expects) throws sys.Failure
+	var args = StringArray.create(0)
+	args.push("debug")
+	args.push("--batch")
+	args.push(commands.clone())
+	args.push(session.clone())
+	let out = try sys.ran("", env: suite.env, name: suite.compiler, args: args)
+	if not out.succeeded then throw sys.fail("debug info: the batch session of {session} fails ({out.ending}): {out.standardOutput}")
+	let events = outputLines(out.standardOutput)
+	for (i, want) in expected.enumerated() 'events'
+		let event = try events.get(i as Count) otherwise ""
+		if i as Count >= events.count() or not want.matchesLine(event) then throw sys.fail("debug info: event {i} of the batch session of {session} does not match {want.text()}: {out.standardOutput}")
+	end 'events'
+	if events.count() != expected.count() then throw sys.fail("debug info: the batch session of {session} answered {events.count()} events, not {expected.count()}: {out.standardOutput}")
+end 'batchEvents'
+
+// FaultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run it.
+type FaultRunner
+	var name as String
+	var args as StringArray
+	var why as String
+
+	static function make(name String, consumes args StringArray, why String) returns FaultRunner
+		return FaultRunner{name: name.clone(), args: args, why: why.clone()}
+	end 'make'
+end 'FaultRunner'
+
+// faultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run
+// it. On Windows the loader keeps an image whose header asks for no move at its image base, where the sidecar places its
+// code, so a copy of the executable without the flag is run, and x64 Linux's runs under WSL. arm64-linux's runs on an arm64
+// Linux host alone (runsTarget), so it is held to its fault line there, in the debug-info lane of armLinuxLanes.
+function faultRunner(h Host, t String, exe String) returns FaultRunner throws sys.Failure
+	if h.windows() and t == "x64-windows" 'pinned'
+		let fixed = sys.joined(try sys.directoryOf(exe), rel: "fixed.exe")
+		try pinnedImage(exe, to: fixed)
+		return FaultRunner.make(fixed, args: StringArray.create(0), why: "")
+	end 'pinned'
+	if h.windows() and t == "x64-linux" and not h.hostOnly 'wsl'
+		try specs.assertWsl()
+		var args = StringArray.create(0)
+		args.push("--exec")
+		args.push(wslPath(exe))
+		return FaultRunner.make("wsl.exe", args: args, why: "")
+	end 'wsl'
+	if t == h.target then return FaultRunner.make(exe, args: StringArray.create(0), why: "")
+	let why = try runsTarget(h, t: t)
+	return FaultRunner.make(exe, args: StringArray.create(0), why: why)
+end 'faultRunner'
+
+// pinnedImage writes a copy of the PE at from, and of its sidecar, without the flag that lets the loader move it.
+function pinnedImage(from String, to String) throws sys.Failure
+	var data = try sys.readBytes(from)
+	if data.count() < peHeaderOffset + 4 then throw sys.fail("debug info: the x64 Windows executable has no PE header")
+	let header = data.readWord32(peHeaderOffset)
+	let at = header as Count + peDllCharacteristics
+	let flags = try data.get(at) otherwise throw sys.fail("debug info: the PE header of the x64 Windows executable is past its end")
+	if (flags / peDynamicBase) mod 2 == 1 then try data.set(at, value: try flags - peDynamicBase otherwise flags) otherwise throw sys.fail("debug info: the PE header of the x64 Windows executable is past its end")
+	try File.writeBinary(try sys.pathOf(to), content: data, mode: FilePermission.executable) otherwise throw sys.fail("cannot write {to}")
+	try sys.copyFile("{from}.mxdbg", to: "{to}.mxdbg")
+end 'pinnedImage'
+
+// imageOffsetsSymbolize holds --symbolize's image= form to its code offsets: an offset from the image's start, as macOS's
+// sample prints one, names what the code offset that the place of the code takes off it names, on every target.
+function imageOffsetsSymbolize(suite Suite, exe String) throws sys.Failure
+	let layout = try sys.ran("", env: suite.env, name: suite.compiler, args: debugArgs(["--dump-info", exe.clone(), "layout"]))
+	let rva = textRva(layout.output)
+	if not layout.succeeded or not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout.output, count: 200)}")
+	let offset = 16 as Count
+	let bare = try sys.ran("", env: suite.env, name: suite.compiler, args: debugArgs(["--symbolize", exe.clone(), hexText(offset)]))
+	if not bare.succeeded then throw sys.fail("debug info: {hexText(offset)} of {exe} does not symbolize: {bare.output}")
+	let image = "image={hexText(try rva.unwrap() + offset otherwise 0)}"
+	let named = try sys.ran("", env: suite.env, name: suite.compiler, args: debugArgs(["--symbolize", exe.clone(), image.clone()]))
+	if not named.succeeded or named.output != bare.output then throw sys.fail("debug info: {image} of {exe} symbolizes to \"{named.output}\", not \"{bare.output}\"")
+end 'imageOffsetsSymbolize'
+
+// textRva is the figure of the layout's line `ImageTextRva = <n>`, where the code starts in the image.
+function textRva(layout String) returns Option with Count
+	let marker = "ImageTextRva = "
+	let at = indexFrom(layout, needle: marker, from: 0)
+	if not at.isSome() then return Option.none
+	let start = try at.unwrap() + marker.byteLength() otherwise layout.byteLength()
+	var stop = start
+	while stop < layout.byteLength() and isDigit(layout.byteAt(stop)) 'digits'
+		stop = stop + 1
+	end 'digits'
+	if stop == start then return Option.none
+	return Option.some(try Count.fromString(layout.sliceBytes(start, endPos: stop).clone()) otherwise 0)
+end 'textRva'

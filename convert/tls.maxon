@@ -1,0 +1,34 @@
+// maxonSuiteOrder is maxon's default order of the cipher suites, ChaCha20 first, as a program sets it with setCipherSuites.
+let maxonSuiteOrder = "TlsCipherSuiteArray from [TlsCipherSuite.tls13(Tls13CipherSuite.chaCha20Poly1305Sha256), TlsCipherSuite.tls13(Tls13CipherSuite.aes128GcmSha256), TlsCipherSuite.tls13(Tls13CipherSuite.aes256GcmSha384), TlsCipherSuite.tls12(Tls12CipherSuite.ecdheEcdsaChaCha20Poly1305Sha256), TlsCipherSuite.tls12(Tls12CipherSuite.ecdheRsaChaCha20Poly1305Sha256), TlsCipherSuite.tls12(Tls12CipherSuite.ecdheEcdsaAes128GcmSha256), TlsCipherSuite.tls12(Tls12CipherSuite.ecdheRsaAes128GcmSha256), TlsCipherSuite.tls12(Tls12CipherSuite.ecdheEcdsaAes256GcmSha384), TlsCipherSuite.tls12(Tls12CipherSuite.ecdheRsaAes256GcmSha384)]"
+
+// pinMaxonSuites gives maxon's order of the cipher suites to each TlsClientOptions and TlsServerOptions a spec test's program
+// makes, where the program reads the suite a handshake settled on (a call of cipherSuite): minimaxon's defaults follow the
+// processor, AES-GCM first where it has the AES instructions, where maxon's put ChaCha20 first, and maxon's test prints the
+// suite its order gives. A program that reads no suite keeps the defaults.
+function pinMaxonSuites(consumes lines SourceLines) returns SourceLines
+	var reads = false
+	for l in lines 'find'
+		var at = 0 as Count
+		while (at + 1) < l.code.count() 'tokens'
+			if textAt(l.code, at: at) == "cipherSuite" and textAt(l.code, at: at + 1) == "(" then reads = true
+			at = at + 1
+		end 'tokens'
+	end 'find'
+	if not reads then return lines
+	var out = SourceLines.create(0)
+	for line in lines 'lines'
+		var l = line.clone()
+		let c = l.code.clone()
+		let word = textAt(c, at: 0)
+		let maker = textAt(c, at: 3)
+		if l.removed or c.count() < 6 or (word != "let" and word != "var") or kindAt(c, at: 1) != TokKind.ident or textAt(c, at: 2) != "=" or (maker != "TlsClientOptions" and maker != "TlsServerOptions") or textAt(c, at: 4) != "." or textAt(c, at: 5) != "create" 'other'
+			out.push(l)
+			continue 'lines'
+		end 'other'
+		setText(l.code, at: 0, text: "var")
+		let pin = written("{l.indent}try {textAt(l.code, at: 1)}.setCipherSuites({maxonSuiteOrder}) otherwise panic(\"maxon's order of the cipher suites is refused\")", origLine: l.origLine)
+		out.push(l)
+		out.append(pin)
+	end 'lines'
+	return out
+end 'pinMaxonSuites'

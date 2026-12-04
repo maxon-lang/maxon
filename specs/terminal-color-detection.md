@@ -115,7 +115,6 @@ function main() returns ExitCode
 	if Console.stdoutWantsColor() 'wantsColor'
 		return 1
 	end 'wantsColor'
-
 	return 0
 end 'main'
 ```
@@ -135,7 +134,6 @@ function main() returns ExitCode
 	if first == second 'agree'
 		return 0
 	end 'agree'
-
 	return 1
 end 'main'
 ```
@@ -155,7 +153,6 @@ function main() returns ExitCode
 	if Console.stdoutWantsColor() 'wantsColor'
 		return 1
 	end 'wantsColor'
-
 	return 0
 end 'main'
 ```

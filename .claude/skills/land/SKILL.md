@@ -1,388 +1,248 @@
 ---
 name: land
-description: Implement one self-contained compiler change end to end and land it as one commit on main through land.yml — a spec set watched red first, the code, optimization, independent review, documentation, the landing gates once (build, filtered specs, codecs check, plus lint, self-compile and the seed chain when the diff calls for them; CI runs the rest), then the door's verdict. Use for a bug fix, a missing diagnostic, a defect found by hand, or a feature of any size. Invoke as `/land <what to do>`.
+description: How an agent lands a change on main in minimaxon — `gate land`, the landing queue with its lock on origin, the focused landing gate and which steps a change needs, the rules about red CI, slow tests, tests that are slow only under the interpreter, gate time and what the landing report must carry. Use it before landing or pushing anything to main, when writing a brief that ends in a landing, and when a landing gate or CI fails.
 ---
 
-# Land one change
-
-**One invocation = ONE change, done WHOLE: specified, implemented, reviewed and landed as a single
-commit** that ends at `land.yml`'s verdict, in the main checkout, on `main`, with no branch. The landing
-gates run **exactly once, at the end**, and there is **no full local battery**: you submit on a build,
-filtered specs covering what changed and the codecs check; CI runs the rest. **This is the process for all compiler work** — a bug just found,
-a missing diagnostic, a pass that answers wrong, a feature however large; there is no heavier sibling.
-
-**Beside this file, read on demand:** `brief.md` before any brief; `situations.md` when a situation it
-names arises; Seed-chain landing: `compiler-workflow`.
-
-> **Whoever invoked `/land` chose it deliberately: finish it here however large**: no worktree, contract or board, no heavier process, no landing half
-> and filing the rest. Size, several passes, new IR ops, a design decision you can make, or hours of work
-> are no reason to leave (`AGENTS.md`); a big change is a longer §2 and §3, not more commits. The only
-> stops are the HALT list, each answered in place, then you carry on. **Do not slice**: §1–§9 run once,
-> to one commit, since §8 runs once (slices multiply bounces, gates, self-compiles, reviews), a slice
-> leaves `main` half a mechanism (an `export` without its consumer is an E3092 failing CI's lint; an
-> unreached diagnostic is dead; a lowering with no emitter is a wrong answer waiting), and §1's red set
-> is the whole change's acceptance. Delegating labour is the method: several implementers at once on
-> disjoint files (sequentially when they overlap), in your one tree, integrated as work arrives. Fixing a
-> pre-existing red you did not cause, in its own commit first (§8), is fine.
-
-## The shape
-
-**You are the COORDINATOR: you do not write the change; you own the spec set, the integration, the
-gates and the commit.** Agents do the reading and the typing.
-
-| § | Step | Who | Red here means |
-|---|---|---|---|
-| 0 | Orient, clean tree, build | you | |
-| 1 | MINIMAL spec set, **every case watched FAILING** | scout, then **you** pick, an author writes (located fix: you); **you** read the red | a case green now tests nothing |
-| 2 | All the code | implementer(s) | |
-| 3 | Green the set **on the FILTER** | same; **you** confirm | keep going |
-| 4 | Optimization | `optimize` on a trigger; **the ladder read and its note are yours**; the door mints the row | a ladder you cannot explain |
-| 5 | Review | `code-review`, never a writer of the code | fix before the commit |
-| 6 | Every comment, the `docs/` source | `documenter` | a non-empty code-identity proof |
-| 7 | You do not rebase for the door | you | |
-| 8 | THE LANDING GATES, once | you | **stop** |
-| 9 | Commit, land through the door; do not wait for CI | you | a bounce: rebase by hand, re-take gates whose inputs changed |
-
-**Every spec run, in §8 as before it, is `--filter`ed**: the whole set in ONE run, one `--filter=` per
-pattern (MCP: a `filter` array), so its files run as parallel jobs. That is honest only because §1's red
-was real: a proxy you never saw fail is a proxy for nothing. CI runs the suite.
-
-⚠ **Steps 4–8 do not reorder.** Optimize before review (an optimizer can add the duplication review
-catches); review before commit (after it, a review is a bug report); document after review (comments are
-written once, on code that stopped moving).
-
-## Coordinating
-
-> ⭐ **THE LINE: an agent may produce any amount of TEXT or CODE. You keep every NUMBER THAT GATES, and
-> every decision about what "done" means.**
-
-**Delegate by default — every step with an agent named, every time**: your context is the scarce
-resource. ⚠ **Reading a third file to form a hypothesis is no longer coordinating**: hand it over. **Each
-stage is its own fresh agent, however small**: inline at your context it costs about 2.6 times as much,
-since every call you make re-reads all you hold. **The one exception:** a single edit you ALREADY located
-and can prove with one filtered run, and §1's located-fix cases; at a second hypothesis or file, hand it
-over, and **§5's review still runs**: independence is not a size question.
-
-**Never delegated**, since that would move the gate: **the choice of spec set** (the scout returns facts);
-**reading the red** (§1) and **confirming the green** (§3) with your own filtered run; **the ladder read**
-and its note (§4); **the gates, the commit, the submit** (§8–§9).
-
-### ⛔ Each gate runs once, where this table says
-
-| Work | Runs | Where | Everywhere else |
-|---|---|---|---|
-| **build** | only when stale | **you, §8** (the documenter, last editor, does not build) | ⛔ nobody builds a current binary |
-| **filtered specs** | many | each agent's own loop | the loop, not a gate |
-| **§8 gates** (final filtered specs, codecs, lint, self-compile, seed chain, docs check) | once | **you, §8** | ⛔ no agent runs any; the documenter runs no tests. Full suite, wasm lane, tree corpora: CI |
-| **`scale-test` ladder** | once to read | **you**: read §4, the note in §9; the door mints the row; plus the optimizer's before/after | ⛔ not the implementer's: a pre-review reading attributes nothing |
-| **`git commit`/`push`/`rebase`, `land.sh submit`** | once | **you, §9**; when §8's seed-chain gate applies, the commit is made there and amended to the final tree | ⛔ no agent commits, pushes, rebases, stashes, submits or opens a worktree |
-
-Without this table each brief's thoroughness runs the suite 3–5 times per change, once gating. **An agent
-reports what it suspects but cannot cheaply confirm**: it feeds a gate that runs anyway.
-
-> ### ⭐⭐ NEVER REPEAT A BUILD OR A RUN WHOSE INPUTS HAVE NOT CHANGED (user directive)
-> A build's inputs are the compiled-in sources; a run's, the binary, the tree and the filter. Same inputs,
-> same answer: a repeat costs minutes and buys nothing.
-> - **Build only when STALE**: `find maxon-bin -type f -name '*.maxon' -newer maxon-bin/.maxon/maxon.exe
->   | head -1` (`maxon` off Windows) prints nothing when current; a missing binary is stale. ⛔ **Never
->   "to be safe"**: `spec-test` and `scale-test` refuse a stale binary. A `stdlib/`, `runtime/` or
->   emitted-runtime edit: `situations.md`, "Deciding to build".
-> - **A run done on the same binary and tree is READ**: agents log every build and run to a scratchpad
->   file and report its path and exit code. **Every edit precedes the expensive runs** (a later edit invalidates them): the documenter is
->   the last editor, so §8's build is the one after review. **A red you did not cause is re-run by FILTER**,
->   the failing cases alone.
-> - **A result is re-taken only when an input changed.** A compiler-dependent gate's inputs (build,
->   filtered specs, corpora, IR pins, lint, self-compile, seed chain) are the sources under `maxon-bin/`,
->   `stdlib/`, `runtime/` plus its own data files (spec files, corpus, pins, lint subjects); any other
->   gate's, the files it reads. After a fix round or manual rebase **list the changed paths**
->   (`git diff --name-only <tree then> <tree now>`, trees named per `situations.md`): **a gate with no
->   input listed stands**, its log quoted. **Others' changes in files you did not touch are not your
->   inputs**: drop them; CI is where disjoint changes meet. **A measurement over fixtures** re-takes only
->   fixtures a round could move (`situations.md`).
-
-### Agents
-
-- **Briefs follow `brief.md`**: the nine things plus the stage's lines.
-- **Every running agent is watched by `watchdog.mjs`** (`situations.md`, "Running the watchdog"): no
-  model calls, it exits only on a trip, which wakes you. Run it with `run_in_background` at the first
-  dispatch; whenever the set of running agents changes, stop it and run it again over those still running.
-- **Reports are files** (`brief.md` item 8): read each summary; read further by offset only when a
-  summary line needs it; hand the next agent the **path**, never the text.
-- **When an agent reports done, kill any shell it left running** before the next step: a leftover loop
-  can kill another build or swap the compiler in the slot.
-
-- **Each stage runs on the cheapest model that can do it**: `brief.md`'s model table.
-
-> ⛔ **NO MANUAL TESTS (user directive).** A check worth running is a case — in `specs/`, or a driver
-> command's `tests/` corpus — where CI runs it on every lane; one not worth a case is not run. **Nobody
-> sabotages code, a test, a fixture or a file to watch a check fail, or verifies by a hand-run probe,
-> scratch program or one-off script**: §1's red IS every case's sabotage. **Diagnosis is not
-> verification**: a reproduction showing a wrong answer becomes a case, never evidence in a report. A
-> diagnosis reading counts only on `situations.md`'s terms.
-
-**Verify claims; do not re-derive work.** Read the crux run's log, check the binary was current then,
-read the crux diff lines, **check exit codes, never grep for a success string** (failures share no
-prefix: `[CMP] ERROR:` misses `^error`). Exit **101** is a leak. Do not redo an agent's diagnosis or
-runs; auditing its diff is §5's.
-
-## 0. Start — yours
-
-*(Two tool calls and a sentence: delegating costs more.)* **Say in one or two sentences what the change
-is and what will prove it**, before touching anything, so the user can redirect you cheaply; ask now
-about any ambiguity that changes the code.
-
-- ⚠ **`git status` must be CLEAN**, so the commit holds this change only.
-- **BUILD IF, AND ONLY IF, STALE** — the binary is gitignored and nothing rebuilds it, so a stale one lies
-  both ways: `./maxon-bin/.maxon/maxon run build` at the repo root. An EMPTY slot is refused: fetch the
-  seed (`scripts/fetch-seed.sh`) and build as `maxon-bin/AGENTS.md` says. A current binary is what §1's
-  reds are read off: rebuilding it learns nothing.
-- **No baseline suite run**: §8's gate is `failed: 0`, not a delta, so a §8 red is not assumed yours.
-
-## 1. The MINIMAL spec set — RED before any code
-
-**The smallest set that FAILS today for the reason you are fixing, and would fail again if the fix were
-reverted**: one case per distinct wrong answer, plus the error path when a diagnostic is added or moved.
-A case that cannot fail for your reason is padding; a wrong answer with no case is what this skill
-prevents. ⚠ **"Minimal" describes the SET, never the change**: it proves the **whole** task; a case
-inconvenient because the change is large is the size of the work (§2).
-
-**A LOCATED fix** (a defect with a `Repro` and a `Where`, at most two cases that go red at once:
-`situations.md`) skips the scout and the spec author, and nothing else. **Otherwise the scout surveys** (read-only, no probes; the facts it returns are in `brief.md`), **YOU pick
-the set** from its facts — a decision that never moves — and **a spec author writes** your exact list.
-⚠ **Cases or a failure count the ask names, run, are part of the acceptance**; a narrower hand-built red
-supplements them, never replaces them. **Cases come from**, in order: an existing `specs/` case (grep
-first); a new case in the `specs/*.md` file that owns the behaviour, in its neighbours' shape
-(`docs/SPECS.md`).
-
-- **A user-visible change's doc gate, a deletion and a pure optimization** have no red-first case:
-  `situations.md`.
-
-**Then SEE IT RED** — a spec is data, no rebuild: `run_spec_test filter=["<spec-a>/", …]`.
-
-- **Read the failure of EVERY case** and record the exact symptom (exit code, stderr, diff): the
-  acceptance and the diagnosis's best input (`failures`; `cases: true` gives every verdict).
-- **A case already GREEN is not in the set**: learn whether it misses the change or the change is done,
-  before writing a line.
-- ⚠ **A feature-named filter cannot see specs not named for the feature.** A change that refuses
-  programs or changes a construct has every committed program as its blast radius (scaffolding that used
-  it incidentally too), so it greps `specs/` and `ir-specs/` for the construct itself; any derived
-  list driving an edit has its scope as a premise.
-- ⚠ **One run for the whole set**, one pattern per spec file (`situations.md`, "Filter patterns"). A
-  case that can race is a rate `n of m` (`situations.md`).
-
-> ### ⛔ COUNT WHAT RAN — a spec can pass by running nothing
-> ```bash
-> grep -c '<!-- test:' specs/<file>.md   # summed over the set's files, must EQUAL the runner's `total`
-> grep -o '<!-- test: [^ ]*' specs/<file>.md | sed 's/.*test: //' | sort | uniq -d   # must print nothing
-> ```
-> A shortfall — after subtracting cases an `<!-- unsupported-targets: -->` marker excludes on your lane,
-> and adding other files a pattern selects — is a defect, never a pass. The harness refuses a marker
-> outside `## Tests` and a program or directive no marker opened, so it is a harness defect to fix, not a
-> spec to adjust. A duplicate name reports two cases as one.
-> ⛔ **A case you cannot make pass is a HALT**: never removed, narrowed or excluded.
-
-## 2. Write the code — `implementer` agents
-
-Every implementer — first, further, every later round (a review fix, a gating defect) — is
-`subagent_type: "implementer"` (its definition sets effort and default model; `model` per piece by the
-table), briefed with the red set, `brief.md`, and above all **the diagnosis you made reading the red**.
-
-**ALL the code lands in the main checkout before anything is committed**: several agents only on
-**disjoint** files, sequentially when they overlap, integrated as work arrives. **Split a large change**
-into small dispatches, one mechanism and a few builds each, each leaving a tree that builds (an
-implementer degrades as its context fills); defer an enforcement that breaks the compiler's sources to
-the piece that migrates them; hand each piece the previous report's path. ⚠ **§5's reviewer is never
-whoever wrote the code.**
-
-## 3. Green the set — the agent's loop, your confirmation
-
-The agent iterates **edit → build → filtered run**, rebuilding after every compiled-in edit and at no
-other time. **Then YOU read its last filtered run's log** (binary current when it ran): the only thing
-between its report and §8. Re-run the filter yourself only when that evidence is missing or stale.
-
-- **Nobody runs the full suite** — not this loop, not §8, not you, not an agent; every brief says so.
-- ⛔ **Never turn a case green by narrowing what it tests**: spec text, filter or marker.
-- **A defect ANYONE finds is FIXED**, a wrong answer as much as a leak, green suite or not: RELATED (§10),
-  now, its reproduction a case in the set; unrelated, noted and fixed after the landing. A hand-run check
-  is never evidence, and none is run to verify anything.
-- **When the set is green, re-run §1's count check yourself** (an agent's "all green" is not a run you
-  read), then stop editing for correctness.
-
-## 4. Optimization — the agent on a trigger, the ladder always yours
-
-- **(a) Scan the diff for unscalable structure — always** (`brief.md`'s list): the optimizer does it
-  when (c) fires; else a scan agent, or for a located fix the reviewer. The compiler stays LINEAR in
-  program size.
-- **(b) The ladder, `run_scale_test` (~17 s)**, when the change touched a pass, the IR, or a collection
-  the compiler indexes by: an INSTRUMENT with no verdict, read as `compiler-workflow` says (×2 linear, ×4
-  quadratic, off the ALLOCATION columns). A Δ0 from a corpus that cannot express your feature is a blind
-  spot.
-- **(c) The `optimize` skill, in an agent that wrote none of the code, on a trigger:** the change adds a
-  pass, an IR op or an indexed collection, or (b)'s allocation ladder bends ≳2.4 per doubling
-  unexplained. **No trigger: the report says so** (a hunt over no new algorithm finds nothing).
-
-**If you ran the ladder, settle the row's note now**: attribution exists only now. §9 carries it as the
-commit's `Scale-Note:` trailer, and `land.yml` mints the row on the merged tree with the compiler it
-built: you mint nothing, and a commit that adds a row by hand is refused. The note holds the A/B figure
-`compiler-workflow` describes. ⚠ **Write no note you did not measure.**
-
-## 5. Review
-
-**A `code-review` agent on the uncommitted diff, after §4, before the commit** (model by the table),
-**never one that wrote the code**. The skill carries the criteria, `brief.md` the situation.
-
-- **Its leftovers for triage are yours**, by §10's test; never a `todo.md` bullet (nothing drains it).
-- **The bounds questions are yours**, off `git status --short` and `git diff --stat`: anything outside
-  this change? The diff as small as the fix warranted? **A spec expectation weakened?**
-- **Findings are FIXED BEFORE the commit**, then filtered runs whose inputs the fix changed are re-taken.
-  ⚠ A report is a lead, not a verdict (measurement has refuted many): confirm before acting; say so if
-  you disagree.
-
-**A soundness checker implementing an approved design gets a second reviewer** (`brief.md`, §5).
-
-⛔ **§6 runs only on REVIEWED code.** Code written after the review (its fixes, a later round, a gating
-defect) is reviewed again on that delta by its own fresh agent before §6, looping until a round has
-nothing to fix. **The documenter is not a reviewer**: it reports defects it notices and fixes none; code
-defects in its report mean §5 missed them — fix, review that delta, re-run §6 on the files they touched.
-
-## 6. Document — the `documenter` skill
-
-**A `documenter` agent writes every comment the change gets**, updates the `docs/` source its surface
-owns, and regenerates the site pages. ⭐ **It is the LAST step that edits the tree**, after review, so
-comments are written once, on code that stopped moving.
-
-⚠ **Read its report, do not re-derive it.** It carries no code defects (§5); its comment-line count
-(added, rewritten, deleted, net) is zero or close — more than a few, or a comment over two lines, failed
-the skill. **§8 builds**: §6 edits compiled-in sources without building.
-
-## 7. The door needs no rebase — yours
-
-**You do not rebase for the door**: it merges your commit at main's tip (§9), and §8 gates the tree you
-wrote.
-
-## 8. THE LANDING GATES — once, on your tree — yours
-
-⭐ **The MINIMUM targeted run.** A row whose condition the diff does not meet is not run; a filter is never
-widened "to be safe": breadth is CI's, and a CI red costs one fix commit where a local battery costs
-every change. ⛔ **No agent runs any part of this.** `$M` is `./maxon-bin/.maxon/maxon`.
-
-| Gate | |
-|---|---|
-| **Build** | **Only if stale** (after §6 touched a compiled-in source, it is). Exit 0. Emitted runtime built with `MAXON_SECOND_STAGE=1` since the change: `maxon run build` again without it, before the spec rows |
-| **Filtered `run_spec_test`**: §1's set plus every spec file the change touched, ONE run | **`failed: 0`**, no exit **101**; never a total |
-| **Filtered tree corpora and IR specs**: `$M test <tests/dir> --filter=…`, `spec-test ir-specs --filter=<spec>/`, per touched corpus case or `ir-specs/` spec | `0 fail` / `failed: 0`. A moved pin is re-minted (`--update-required --filter=<spec>/`) and staged (`git add -A ir-specs/ specs/`): `situations.md`. One target's emitted code changed: also `--target=<lane>` (compiled, not run: any host) |
-| **LINT**: `$M lint maxon-bin` · `$M lint --tests tests/<corpus>` · `bash scripts/lint-tree.sh <group>` | `lint maxon-bin` when the diff touches `maxon-bin/` (`--target=<lane>` for a lane's `#if` branch); `lint --tests` per touched corpus; `lint-tree.sh` per other touched group (`script-programs`, `multicore-stress`, `manifests`). After the build, with its compiler. Exit 0, one `Linted …` line per `lint`, no unclean subject |
-| **SELF-COMPILE**: `$M build maxon-bin --output=temp/land/selfcompile --rebuild` | **Where the change adds a file declaring types, or adds or tightens a non-lint diagnostic**: its rules' first meeting with the compiler's source. Exit 0, last stdout line `Compiled -> <path>` (`--rebuild` forces the compile, ~1 min); output discarded |
-| **Seed chain**: make §9's commit now, then `scripts/land.sh verdict HEAD` on it (`compiler-workflow`); run before the commit, it builds the base and proves nothing. A later change is amended into that commit, and this gate runs again only when the amend changed a seed input (the list in `docs/RELEASING.md`'s "Prove the seed", the same test the plan applies before it proves a merged tree again); §9 lands that commit | **Where the tree's sources start using a declaration, intrinsic, form, rule or runtime behaviour the change made legal or required, or the change alters a rule the seed applies to the compiler's source.** Exit 0, or a refusal (the failure whose message names a lane), which lands via `land.yml` (§9). Any other failure is the run's own error, not a verdict |
-| **Codecs**: `python3 scripts/library-cache/generate-codecs.py --check` | exit 0; on 1, run without `--check` and stage the rewrite |
-| **Documentation**: `node website/scripts/sync-docs.mjs --check` | exit 0. A user-visible change: each doc-coverage gate its surface owns, `0 fail` — `maxon test tests/cli --filter=reference-documents`, `tests/mcp --filter=reference-documents` (also gates the MCP `instructions` against `docs/WRITING_MAXON_CODE.md`), `tests/docs`; else state nothing is user-visible. ⚠ Red after a new diagnostic: §6 missed its registry doc comment |
-| **No leftovers**: `python3 scripts/check-ignored-files.py` | exit 0, every change: no untracked path, no ignored path off `scripts/allowed-ignored-paths.txt`. Exit 1: `situations.md` |
-| **§1's count check**, final tree | markers == ran, no name twice |
-
-**The filter stays narrow** (`situations.md`, "Choosing the §8 filter"). **CI alone runs** the full suite, wasm32-wasi,
-full tree corpora, multicore stress compile-all, `check-stdlib`, every `lint-tree.sh` group, the full IR
-suite on every lane, the WSL lane. ⭐ **`lint maxon-bin` is the one local E3092/E3219 gate**
-(`situations.md`, "A lint finding").
-
-**A red gate STOPS the change**, and a red you did not cause is fixed in its own commit before yours:
-attribute it by the failing cases alone, then a control (`situations.md`). ⚠ **A lane or gate that did not
-RUN is a SKIP you report**, never folded into the green. **A CI red the user reports to you after the landing is fixed next**, in its own commit.
-
-## 9. Commit and land through the door
-
-**ONE commit, on `main`**, holding the whole change: compiler source, spec cases, the documentation and
-regenerated site pages, every re-minted `TargetIr` pin. When §8 ran the seed-chain gate, that gate's commit
-is this one, amended to the final tree. ⛔ Never a commit
-per piece or a partial landing "to follow": the gates licensed the whole tree. **The message carries what
-the diff cannot**: the wrong answer that motivated it, the mechanism, the cases red → green, the gate
-figures measured. ⚠ **Never a figure you did not measure**: it looks exactly like one taken. **When §4
-read the ladder, the final paragraph carries `Scale-Note: <text>`** as a trailer, beside any
-`Co-Authored-By:`; a `Land:` or `Scale-Note:` line outside the final paragraph fails the run.
-
-- **Stage and commit as `situations.md`'s "Staging and committing" says**: explicit paths, stderr in
-  view, the cached stat read.
-- **Then land, in the background** (`run_in_background`; about 4 minutes for a compiler change, and its
-  exit wakes you). **From `main`: `scripts/land.sh submit --name=<name>`**, which pushes `land/<name>`,
-  dispatches `land.yml` and waits for the run. **A session that pushes only its own branch** ends the
-  commit's final paragraph with `Land: main`, pushes the branch, and runs `scripts/land.sh await <branch>
-  <head>`. **No agent runs `git push origin main`.** The door merges the commit at main's tip and mints the §4 row.
-
-⛔ **A commit the seed chain refused lands through the same door, on a bootstrap chain**
-(`compiler-workflow`). ⭐ **Land it WITHOUT ASKING (user ruling)**: publishing the `seed-*` pre-release
-and its pin is authorized like a push to `main`; never hand the user a seed to publish.
-⛔ **A BOUNCE IS NOT A RETRY** (a file both sides changed, the seed refusing the merged tree, a refused
-note, a misplaced trailer): the run names what to fix and deletes its branch when the branch still
-points at the run's head; nobody deletes it by hand, and a name that still exists is a run going or a
-run that kept it (read the run). Rebase by hand (`situations.md`), re-take each gate whose inputs
-changed, and submit again under the same name.
-
-> ⛔ **DO NOT WAIT FOR CI (user ruling).** The door's verdict ends the change: `land.sh` prints the sha
-> main received, the door's commit and not yours. Then `git fetch origin main && git reset --keep
-> origin/main`, delete `temp/land/` and every other `temp/` directory this change created, and do not
-> watch, poll or schedule a check. CI hosts the four native targets on their own architecture, the full suite, the tree corpora,
-> the two-stage seed build and wasm32-wasi (on its x64-linux lane), so a lane can go red after you report. A red lane the user
-> reports to you is yours whether or not you caused it, in its own commit, reproduced on that platform's own host, never on the cross lane that missed it.
-
-**Report in a few lines**: the change, the cases red → green, each gate's number, the sha main received,
-and every gate or lane not run, with its reason (CI-only lanes included). **Then fix the unrelated defects you noted (§10)**: the task is not
-over while one remains.
-
-## 10. Unrelated defects
-
-**Every defect found gets fixed; those the change does not need wait until it has landed.**
-
-> ### ⭐ RELATED — fixed now, in this change
-> - the acceptance set or a §8 gate **cannot go green** without it (a red you did not cause included, in
->   its own commit first);
-> - it is in code **this change wrote or changed**: a defect, duplication or superlinearity the new code
->   takes part in;
-> - or it is another instance of **the class this change closes**, even in an untouched file. State the
->   scope as a class and test each sibling: a reason for leaving B that applies equally to the A you fixed
->   is not a reason.
->
-> **Everything else is UNRELATED**: a pre-existing defect in a touched file but not in what you changed, a
-> reviewer's finding elsewhere, pre-existing duplication the new code does not join, a diagnostic missed in
-> passing. "It is in a file I am editing anyway" does not make it related; "it blocks a case" does.
-
-### Noting, then fixing
-
-**An unrelated defect is a note in your scratchpad** the moment it is found, by you: implementers and
-reviewers report to you. The note holds the one-line symptom, **Where** (`file:line`), **Seen** (how, by
-which change) and **Repro** (a program that reproduces it: the fixing land's red set). Nothing touches
-the tree, and you go on with the change.
-
-**Once your change has landed, fix each one as its own `/land`**, one at a time, its repro the red set.
-A defect found while landing one takes the same RELATED test: related to that fix, fixed in that land;
-unrelated, noted. A note whose repro will not go red was fixed on the way: say which sha fixed it. One
-that needs a design ruling is a question to the user when its turn comes, never a skipped note. The task
-is done when no note remains, and one report names every defect, its sha, and any left unfixed with why.
-
-**A fleet worker fixes none of them**: each is a `FOUND` to the orchestrator (the `fleet-worker` skill).
-
-⛔ **Before fixing one, ask whether it repeats a landed fix**: if so it is a design question, a HALT
-(`situations.md`).
-
-## ⛔ HALT AND ASK
-
-Everything above runs unattended. Stop and report, without landing, only when:
-
-- **A gate is red and the fix is not yours to make.**
-- **A DESIGN RULING is needed**: specs and compiler disagree about what is correct, or `specs/`
-  contradicts itself. Do not guess; **never edit a spec to match the compiler**: that makes a compiler bug the specification.
-- **A case would have to be removed or excluded, or an existing `specs` expectation rewritten**: the
-  first is what this process prevents; the second belongs to whoever owns that behaviour.
-- **A finding or noted defect repeats a landed fix** at another consumer of the same fact (§10).
-- **A change would make the compiler accept a program an approved design refuses** (`situations.md`).
-
-**For a fleet worker each is a `QUESTION` to the orchestrator** (the `fleet-worker` skill). **Each is answered in place,
-never a reroute**: stop, report, wait — no worktree, no hand-off — then carry on here. ⚠ **Never a
-stop:** "this is big"; "I could not find the gap" (unfinished diagnosis); "a contract would be cleaner";
-"I will land this part now and the rest after". The only honest stop is a question the user must answer.
-
-## The thing this process exists to catch
-
-**A change that is green because nothing tested it.** The gates run once, at the end, on filters, and
-every spec run before them is a proxy, so the loop rests on §1's red being real: **watch every case fail
-before the fix, count what ran, never make a case go away.** That red set, the integration and the gates
-are judgement, the first thing lost when a coordinator spends its context on greps and IR dumps. **Send
-the agent. Keep the judgement.**
+# Landing a change on main
+
+Every agent lands its own work, on every machine. A landing is a fast-forward push of a gated, rebased tip to
+`origin/main`. Never force-push, never push a merge commit, never move `scripts/seed-tag` by hand (a new seed goes through the
+coordinating session).
+
+**`.\gate.ps1 land` (`./gate.sh land` on Linux and macOS: gate/'s `land`, `gate/land`, which the script builds with the seed and runs) does steps 3 to 5 below and is how every agent lands**, so that four agents (three machines and
+the cloud agent) never push a tip on a main it was not checked against: see "The landing queue".
+
+## The order of a landing
+
+1. **Commit in your own worktree.** The patch is cut from commits against the merge base, never as "the diff against
+   origin/main": main moves, and such a diff reverts what landed meanwhile.
+2. **Look at CI first.** `gh run list --branch main --limit 3`. A red main does not stop a landing when its red has a
+   known cause and somebody is fixing it: land, and say in the report what is red and who has it. Hold only when nobody
+   owns the red (finding its owner is then the first job) or when your change touches what fails. Never wait for a run
+   that is in progress.
+3. **Rebase onto `origin/main`** and resolve your own conflicts. A generated file in conflict is regenerated, never
+   merged by hand.
+4. **Run the focused gate on the rebased tip** (below; `gate land` runs it on the branch as it is, and again after the
+   rebase as far as what main gained meanwhile calls for). The full gate (`.\check.ps1`, `./check.sh`) is CI's job on
+   main; run it yourself only for what CI cannot see.
+5. **Push fast-forward.** A refused push means main moved: rebase, run the focused gate again, push.
+6. **Report** (below), then watch your commit's CI run. A red run is fixed forward at once by whoever landed it;
+   when the fault is another machine's (a Windows fault found from the Mac), say so to the coordinating session at once.
+
+On the coordinator's Windows machine the landing is one script,
+`C:\Users\Eric\.claude\projects\c--Users-Eric-Dev-minimaxon\phase3\land.ps1 -tag <tag> -from <worktree>`, which does
+step 2, and then steps 3 to 5 by calling `gate land --squash --message-file=<file>`, in the one landing worktree (`-resume` after resolving a conflict there, `-abandon` to give the tree up,
+`-fixesRed` for the fix of a red main, `-full` for the full gate). Run it to its `LANDED` line; never end a turn while it
+runs, and never leave the landing tree held. When the script itself faults, fix nothing in it: abandon and report the
+exact error.
+
+## The landing queue
+
+```
+.\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]
+```
+
+Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). It runs, in order:
+
+1. the focused gate on the branch as it is, **without** the lock (`--gated` skips this when you have just run it on this
+   tip; `--maxon-specs` and `--maxon-stdlib` go to it). A branch cut before the last change to `gate/` runs its own,
+   older `gate/` here, which may stop on a file that the gate regenerates (`specs/passed.txt`): land such a branch with
+   `--gated` after its own `check --focused`, and the rebased tip is gated by the new `gate/`. The files that this gate
+   (and the checks of any tier below) writes again, which a generator or the regeneration of `specs/` writes (`specs/services.md`,
+   `specs/passed.txt`, `*_gen.*`), are amended into your commit and printed, as after a rebase; any other tracked file they
+   change stops the landing;
+2. at most `--rounds` rounds (default 3: two that check without the lock, and the last). A round:
+   1. fetches and rebases onto `origin/main`, **without the lock**. A conflict in a file that no tool merges aborts the
+      rebase and exits 1, naming the files. If main moved since the tip was checked, it chooses what to repeat by the files
+      of your commits and of the commits you were rebased over (**after a round's recheck passed, only of the commits main
+      gained since the main that recheck ran on**: your changes to `stdlib/`, `convert/`, `gate/` or `envrun/` are the full gate
+      once and are not again a reason for it when later commits touch none of them, so the last round, which holds the lock,
+      rarely needs the full gate; a hand-written file your commits share with the new ones still is), prints the **tier** and why, and repeats it: **i**, no
+      common file and neither side touches `stdlib/`, `convert/`, `gate/` or `envrun/`: `library regenerates` (with
+      `--maxon-stdlib`); **ii**, both sides touch `maxon-bin/` or `runtime/`: tier i plus the compiler built and
+      the corpus; **ii+regenerated**, the only files in common are ones that a generator or the regeneration of `specs/`
+      writes (`*_gen.*`, `specs/passed.txt`, `specs/*.md` but the README, `maxon-bin/driver/skips.tsv`): tier ii with them
+      written again from the merged inputs (`gate generate`, then the regeneration of `specs/` when it is called for, needing
+      `--maxon-specs`) and the spec step with the listed passes required, and what the regeneration changed goes into your
+      commit; **iii**, a common hand-written file (`README.md` merged cleanly does not count) or either side touches
+      `stdlib/`, `convert/`, `gate/` or `envrun/`: the full focused gate, whose generators and regeneration of `specs/` write
+      those files again too: what they changed (`specs/passed.txt` without the scopes a union made full, `specs/*.md`,
+      `*_gen.*`) is amended into your commit and printed, and any other tracked file the checks changed stops the
+      landing. A rebase conflict in those written-again files is
+      resolved by tool (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that a side deleted, the scopes of a row both
+      sides hold united; the others:
+      regenerated) and the landing regenerates;
+   2. takes the **landing lock**, the branch `land-lock` of origin, whose commit says `<machine> <branch> <UTC time>`. A lock
+      held by another is waited for (the holder is printed every 15 s, for at most `--wait`, 20 minutes, then it exits 1);
+      one older than 15 minutes is stale and is broken, saying whose it was. If origin refuses to create the branch (the
+      cloud agent may push only its own), it says so and lands without the lock;
+   3. fetches. If main is where 2.1 rebased onto, `git push origin HEAD:main`, fast-forward only. If main moved again, the
+      new commits alone are classified: a change that calls for no more than tier i is rebased over, checked under the lock
+      and pushed; a bigger one, or a push that main refuses, lets the lock go and starts the next round;
+3. **the last round takes the lock first** and holds it through its rebase, checks and push (a refused push is tried once
+   more, a second refusal exits 1), so a landing always finishes. `--rounds=1` is the last round alone, the whole recheck
+   under the lock. The lock is therefore held for a fetch, a short check and the push in the common case, and a whole
+   recheck only when main moved twice by more than tier i.
+
+Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t> without the lock and <t> under it; lock held <t>;
+<how it ended>`, and just before the `Landed:` line `Landing time: <work> working, <machine wait> waiting for this machine's lock,
+<origin wait> waiting for the landing lock, from start to push <wall>`. **Every time a landing prints counts only the time it
+worked** (the Landing time line, the rechecks of the round lines, the step times, `gate time: total`, the gate time of the `Landed:`
+line): one clock stops while the landing waits for this machine's lock of the heavy commands and for origin's landing lock, so a
+landing that sat behind another gate does not read as a slow one, and the 15% gate-time watch compares work with work. Only `lock held`
+is wall time, since it is what other landings wait for. The machine's lock holds every `gate`, `selftime` and `selfab` run and heavy script
+for a whole step, so no other gate runs beside a step; only a process that does not take it (a hand-run build, a benchmark, another tool)
+can slow one, and nothing prints that: when a step is over its recent times with no cause in the landing, look at what else ran on the
+machine before explaining it. A failing step in any round never pushes: the lock is released (an interrupted landing leaves it to go stale) and the command exits 1
+naming the step. It prints a `Landing:` line when it takes the lock, and at the end one line to paste to the coordinating
+session:
+
+```
+Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines of maxon-bin/); its row is on main)
+```
+
+(`tier <x>` is the highest tier of any round.) The push is made when `Landing time:` is printed; the `Landed:` line follows the timing
+of the build (`Timing the build of maxon-bin/ ...`), which can wait for the machine's lock, so wait for the command to end and do not report
+the landing from the lines before it.
+
+**The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
+the skip table alone, specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
+(best of three C2 builds, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
+and pushes it as a commit of its own that changes only that file (under the landing lock for the fetch, rebase and push),
+and says so after `tier <x>` in the `Landed:` line. Never run `.\selftime.ps1` by hand after a task, never put a row in your
+own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`eric-pc x64-windows`): the
+lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container sets it to `cloud`), and rows with no machine are the
+coordinator's. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means C2's
+time on this machine is more than 3% over the median of this machine's last five rows, or its time per 1000 lines of `maxon-bin/` is
+(compared only with the rows of about the same line count, within 3%, at least three of the five: after a change of the size of `maxon-bin/`
+the line says `line count changed, per-line watch skipped` instead, which is no `WATCH` and needs no word), or C2's cached rebuild
+after a touch (the Cached column) is more than 3% over the median of the machine's last five rows that have one; the words say which;
+quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
+does. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
+the landing happened and the row did not: say so, and run `.\gate.ps1 selftime`, then commit and land the row. A main
+that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool
+to the rows of both sides.
+
+The lock replaces the old "landing in 1 minute" message: it is what tells another agent to wait.
+
+`--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message
+(the coordinator's `land.ps1` does this), `--dry-run` does everything but the push to main, the lock included, and
+`--who=<name>` names the holder when the hostname is no good name. Never delete `land-lock` by hand while its holder's
+command runs (a lock whose command died is stale after 15 minutes), and never push to `main` around it.
+
+## The focused gate
+
+One command, the same on every machine and from every script (`land.ps1`, the Mac's `focused-gate.sh`, a hand-run landing):
+
+```
+.\gate.ps1 check --focused [--since=<rev>] [--maxon-specs=<dir>] [--maxon-stdlib=<dir>]
+```
+
+(`.\check.ps1 --focused` and `./check.sh --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
+the paths that count are those changed since it plus the working tree. The two maxon directories are maxon's `specs` and
+`stdlib` (or `MAXON_SPECS` and `MAXON_STDLIB`); the run asks for them only when the change calls for the step that reads them.
+It is built from the gate's own step list (`gate/check`), each step having a rule by its name (`ruleOf` in `gate/check/focused.maxon`), so
+a step added to the gate is either left out of the landing or given its rule there, never listed a second time.
+
+Always, on the rebased tip: build from the seed, `fmt --check maxon-bin runtime tests stdlib`,
+`check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib` (the host's target), `selftest`, the host corpus
+as the gate runs it, the spec step (`spec-test specs --require-passed`) and the chain (C2 identical to C3).
+
+By the paths changed: `gen/`, a generator's input (`codes.tsv`, `messages.tsv`, `skips.tsv`, `Maxon.g4`,
+`runtime/hashfold.maxon`, `runtime/textops.maxon`) or a `*_gen.*` file adds the generators, which fail on a stale generated file; `runtime/`, `maxon-bin/backend/`, `maxon-bin/ir/`, `maxon-bin/interp/` or a test program that uses the scheduler adds the
+behaviours (`--worker-counts=1,2,4`); `convert/`, `maxon-bin/driver/skips*`, `stdlib/`, `specs/`, `maxon-bin/driver/fix*.maxon`,
+`qualify.maxon`, `maxon-bin/check/` or `maxon-bin/diag/codes.tsv`/`messages.tsv` (what `fix` writes them by) adds the regeneration of
+`specs/` (`gate specs`); `specs/`, `stdlib/`, `convert/`, `maxon-bin/interp/` or `maxon-bin/driver/` puts `--interpret` on the spec
+step; `convert/builtins_gen.maxon` alone counts for neither (the converter reads its tables only for the library's files,
+never for a spec, whichever row of the built-ins' tables changed: `TestSpecConversionNeverReadsTheBuiltinTables`), and the plan's line says
+so; `stdlib/`, `convert/` or the front end (`maxon-bin/check/`, `resolve/`, `ast/`, `syntax/`, `diag/`, `project/`, `driver/`,
+whose diagnostics the conversion's fix applies) adds the check that the library regenerates from maxon's (it converts the files
+of `stdlib/files.txt` that have not graduated and runs the curves' generated tables, so a hand edit of a graduated file in
+`stdlib/` still calls for it: `fix` and the tables compile the whole library); `maxon-bin/opt/`, `maxon-bin/ir/`,
+`maxon-bin/backend/`, `maxon-bin/mxdbg/` or `maxon-bin/debugger/` adds the debug info; `stdlib/`, `runtime/`, `maxon-bin/ir/`, `maxon-bin/opt/` or
+`maxon-bin/backend/` adds `stdlib compiles for <target>` (every library function through code generation for each of the four
+targets, `check stdlib --codegen --verify-ir`). The run prints which steps it chose and the paths that
+called for them, then each step's time, then `gate time: total X min; slowest: ...`. Not in it, and named in one line:
+the cross-target lanes and compiles, fuzz and the cache. CI runs them. The
+self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a lock or a hot path of the back end,
+the IR or the runtime moved.
+Main's last decided CI run (the newest of ci.yml's runs of main that succeeded or failed: a cancelled run was replaced by a newer push and says nothing) is printed as a NOTE when it is red, which does not stop the landing.
+
+**One spec run per landing.** The regeneration runs every spec test and saves the results, and the spec step then replays
+them with `--require-passed` instead of running every test again (record mode does not fail a listed test that stopped
+passing; the replay prints `LOST` and fails). The gate does this by itself, by the stamp of what the results depend on.
+The files the regeneration changed in `specs/` are named in the output: they are part of the landing.
+
+**When the full gate is required:** code whose effect only another lane shows and CI has no job for. Otherwise push
+the branch as `cloud/<name>` or `eric-pc/<name>`, which CI runs on every job, and land when the job that matters is
+green: a Mac change to the Windows timed wait is the example.
+
+## On the Mac
+
+- **The machine lock.** Several agents share the Mac: every build, gate, test, fuzz, bench and selfab run goes through
+  `python3 ~/Dev/agents/minimaxon/out/dev/spec-triage/withlock.py <script>`, heavy steps batched into one script. A
+  benchmark runs only under the lock, so nothing else perturbs it.
+- **The environment.** `TMPDIR=/private/tmp/claude-502`, `MAXON_STDLIB=$HOME/Dev/maxon/stdlib`,
+  `MAXON_RUN_CACHE_ROOT=off`; tests get `< /dev/null`. Nothing ever runs with its working directory inside `~/Dev/maxon`,
+  which is read-only: name its files by absolute path from elsewhere.
+- **No Rosetta.** x64 targets are compiled (`build maxon-bin --target=x64-windows`), never run.
+- **Which lanes are CI's.** macOS runs no Linux or Windows executable: the arm64-linux, x64-linux and x64-windows
+  lanes are CI's (`cloud/<name>` for a change only they can see, such as one to the Windows timed wait). The OrbStack
+  VM `ubuntu` is there for a Linux reproduction, never `maxon-linux`.
+- **The focused gate script** is `~/Dev/agents/minimaxon/out/dev/scripts/focused-gate.sh <worktree> <log name>`: it takes its steps from
+  `./check.sh --focused` (above), not a list of its own, and keeps a sampler that records a stalled
+  FIFO test's process table. Its logs, with the steps by time, are in `~/Dev/agents/minimaxon/out/dev/scripts/logs/<log name>/`.
+
+## Tests
+
+- **Modest repeats.** A fix lands with a test that fails before and passes after. Once a mechanism is proven, do not
+  run hundred-fold campaigns.
+- **No long test in the gate.** A test over about 2 s a run on a quiet machine is `// runs: manual` (corpus and
+  behaviours), `<name>.manual.maxtest` (module tests) or a `manual` row of `maxon-bin/driver/skips.tsv` (specs), run by name
+  when its area is touched. A test that is slow only because it sleeps or polls too long is shortened instead.
+- **Slow only under the interpreter is not manual.** Compute-heavy library code (big numbers, field arithmetic) runs
+  40 to 300 times slower there: give the spec file, or the named tests, a `native` row of `maxon-bin/driver/skips.tsv`.
+  Time a new spec both ways before landing it.
+- **`// runs: alone` is for a short test that needs a quiet machine**, not for a slow one, and not for a test that
+  holds nothing a late wake can break. Each alone run costs its lane a drain.
+- **A gate test holds what does not depend on the machine's load.** Bounds on a wake's lateness belong in a manual
+  test; the gate's version checks order, counts and grid.
+- **A failure that does not reproduce is a finding, not a flake.** Report it with what the test was waiting on, and make
+  the test say so itself next time (a watchdog that names the step, inside the runner's deadline).
+- **Never loosen a bound, mark a test unsupported, or edit `specs/passed.txt` to get green.** A status changes through
+  the conversion's rows.
+- **Rows of `specs/passed.txt` may be scoped, and the gate writes the scopes, never you.** A row is `file.md: test` (every
+  target holds it) or `file.md: test @x64-windows,x64-linux` (only those targets do; README "Tests", scoped rows). Your gate's
+  record step adds each new pass **scoped to your own host** (`x64-windows` on Windows, `arm64-macos` on the Mac, `x64-linux` in
+  the cloud agent's container), adds your host to the scope of a scoped row it passes, and drops the suffix once every recording
+  host that runs the test has it, so what a landing commits to `specs/passed.txt` is the record step's output: commit exactly
+  that, and do not widen, narrow or drop a scope by hand, and never remove another host's target. Your host is held only to the
+  rows that are unscoped or name it, so a scoped row of another host's passing cannot fail your gate, and a test that fails on
+  your host and passes on theirs is theirs to fix, not yours to unscope. `arm64-linux` (CI) never records and is held to the
+  unscoped rows only. On Windows the record step also runs, under WSL, the spec tests of the scoped rows that lack `x64-linux`
+  (the line `specs on x64-linux: ...` says how many gained it) and adds `x64-linux` to the scope of each that passes: it adds no
+  row and touches no unscoped one, and without WSL it prints one line and skips; commit what it wrote. The gate's spec line
+  says how many listed rows are scoped, and the full gate names them; a rebase conflict in the list is merged by tool, uniting
+  the scopes of a row both sides hold, and a list that holds one test in two lines (a clean git merge can leave it) is read as
+  one row with the scopes united, an unscoped line winning, and written back as one line. A row the parser refuses (a typo in a
+  target, a target that does not record, targets out of order) stops the gate and the landing, naming the line.
+
+## The landing report
+
+One short message to the coordinating session after the landing (`gate land` prints it as its `Landed:` line; the lock tells
+the other agents that a landing is on its way, so there is no "landing in 1 minute" message before the push):
+
+- the commits and what each does, in a line;
+- the gate's **total and its slowest steps**, and the step list when it changed;
+- the counts: corpus, behaviours, specs passed, lost and new;
+- the state of main's last finished CI run, and when it is red, what is red and who is fixing it;
+- anything that failed once, anything left open.
+
+Gate time is watched: a step more than about 15% over its recent runs on that machine is explained in the report.
+A saving found on one machine is sent to the others the same day.
+
+## What still goes to the coordinating session first
+
+Seed renewals; a language rule the plan has not decided; a difference from maxon that is not recorded; a landing on a
+failing gate (the owner decides, once, for those commits); deleting a branch that is not an ancestor of main; anything
+of logging.

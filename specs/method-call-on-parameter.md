@@ -41,11 +41,11 @@ typealias Integer = int(i64.min to i64.max)
 
 type Foo
 	var x as Integer
-	
+
 	function bar() returns Integer
 		return x
 	end 'bar'
-	
+
 	function callBarOn(other Foo) returns Integer
 		return other.bar()
 	end 'callBarOn'
@@ -58,7 +58,7 @@ end 'Foo'
 function main() returns ExitCode
 	let f1 = Foo.create(10)
 	let f2 = Foo.create(42)
-	return f1.callBarOn(f2)
+	return try f1.callBarOn(f2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -72,17 +72,17 @@ typealias Integer = int(i64.min to i64.max)
 
 type Value
 	var n as Integer
-	
+
 	function get() returns Integer
 		return n
 	end 'get'
-	
+
 	function add(other Value) returns Integer
-		return n + other.get()
+		return try n + other.get() otherwise panic("out of range")
 	end 'add'
-	
+
 	function multiply(other Value) returns Integer
-		return n * other.get()
+		return try n * other.get() otherwise panic("out of range")
 	end 'multiply'
 
 	static function create(n Integer) returns Self
@@ -97,7 +97,7 @@ function main() returns ExitCode
 	// a.add(b) = 5 + 3 = 8
 	// a.multiply(c) = 5 * 2 = 10
 	// total = 8 + 10 = 18
-	return a.add(b) + a.multiply(c)
+	return try a.add(b) + a.multiply(c) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -111,14 +111,14 @@ typealias Integer = int(i64.min to i64.max)
 
 type Calculator
 	var base as Integer
-	
+
 	function double() returns Integer
-		return base * 2
+		return try base * 2 otherwise panic("out of range")
 	end 'double'
-	
+
 	function quadruple() returns Integer
 		// Sibling call - calls self.double()
-		return double() * 2
+		return try double() * 2 otherwise panic("out of range")
 	end 'quadruple'
 
 	static function create(base Integer) returns Self
@@ -128,7 +128,7 @@ end 'Calculator'
 
 function main() returns ExitCode
 	let calc = Calculator.create(5)
-	return calc.quadruple()
+	return try calc.quadruple() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -142,11 +142,11 @@ typealias Integer = int(i64.min to i64.max)
 
 type Adder
 	var value as Integer
-	
+
 	function addTo(n Integer) returns Integer
-		return value + n
+		return try value + n otherwise panic("out of range")
 	end 'addTo'
-	
+
 	function delegateAdd(other Adder, n Integer) returns Integer
 		return other.addTo(n)
 	end 'delegateAdd'
@@ -159,7 +159,7 @@ end 'Adder'
 function main() returns ExitCode
 	let a = Adder.create(100)
 	let b = Adder.create(50)
-	return a.delegateAdd(b, n: 7)
+	return try a.delegateAdd(b, n: 7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

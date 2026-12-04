@@ -1,0 +1,175 @@
+// macOS opens a process by its identity, its unique id (proc_pidinfo's flavor 17, which the system gives for every process to every
+// user), where the system refuses the user proc_bsdinfo: launchd, another user's process and a setuid child. Its start is read then
+// from kern.proc.pid, which the system gives for every process too, so such a handle's details give the start and the path and say
+// the owner is denied; its wait and its signal act by the identity, and a signal that the user may not send is refused at the signal
+// (launchd's, `notPermitted`), as on Linux. `ProcessEntry.open` holds the process to the start that the listing gave, which the open
+// reads for every process, so launchd's entry, a setuid child's and this process's own open. A setuid child that has ended and is not
+// yet reaped reads as ended. Two records of an id are told apart by the identity as well as the start: a record of an ended child,
+// re-aimed at the id of a live one by the door of the test (__Builtins.debugProcessRetarget, which keeps the identity, as a record of
+// an ended process whose id another took is), does not make a fresh open of the live one read as ended. The children are
+// /usr/bin/top, setuid root, which stays alive without a terminal when it is asked for no end to its samples (-l 0); each is killed
+// through its own handle before it is waited for.
+// native-only
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> launchd opens: true
+//> launchd's details give the start and the path and deny the owner: true
+//> launchd still runs after a wait of a millisecond: true
+//> launchd refuses the signal: true
+//> launchd's entry opens: true
+//> this process's entry opens: true
+//> the setuid child opens by its id: true
+//> the setuid child's entry opens: true
+//> the setuid child that ended reads as ended: true
+//> a record of an ended child leaves the live child of its id running: true
+
+let launchd = 1 as Pid
+
+let probeSignal = Signal.resume
+
+let rawKill = 9 as Count
+
+let rawWaitExpired = 1 as FullRangeInt
+
+function spawnTop() returns StreamingSubprocess throws MxSubprocessError
+	let top = try FilePath.from("/usr/bin/top") otherwise throw MxSubprocessError.spawnFailed("the path of top is none")
+	var arguments = StringArray.create(0)
+	arguments.push("-l")
+	arguments.push("0")
+	return try StreamingSubprocess.spawn(MxExecutable.path(top), arguments: arguments)
+end 'spawnTop'
+
+// finish kills a child where it still runs, waits for it and lets it go.
+function finish(mutates child StreamingSubprocess)
+	try child.kill() otherwise ignore
+	_ = try child.wait() otherwise 0
+	child.release()
+end 'finish'
+
+function startPathNoOwner(details ProcessDetails) returns bool
+	let start = match details.startTime 'start'
+		value(_) gives true
+		unsupported gives false
+		denied gives false
+		ended gives false
+	end 'start'
+	let owner = match details.owner 'owner'
+		value(_) gives false
+		unsupported gives false
+		denied gives true
+		ended gives false
+	end 'owner'
+	let path = match details.path 'path'
+		value(_) gives true
+		unsupported gives false
+		denied gives false
+		ended gives false
+	end 'path'
+	return start and owner and path
+end 'startPathNoOwner'
+
+function endedReadings(details ProcessDetails) returns bool
+	return match details.path 'path'
+		value(_) gives false
+		unsupported gives false
+		denied gives false
+		ended gives true
+	end 'path'
+end 'endedReadings'
+
+// entryOpens is whether the listed entry of an id opens.
+function entryOpens(pid Pid) returns bool
+	let entry = try Process.entry(pid) otherwise return false
+	let handle = try entry.open() otherwise return false
+	handle.close()
+	return true
+end 'entryOpens'
+
+function theLaunchd()
+	let handle = try Process.open(launchd) otherwise (e) 'unopened'
+		print("launchd opens: false\n")
+		return
+	end 'unopened'
+	print("launchd opens: true\n")
+	let details = try handle.details() otherwise (e) 'unread'
+		handle.close()
+		return
+	end 'unread'
+	print("launchd's details give the start and the path and deny the owner: {startPathNoOwner(details)}\n")
+	let waited = try handle.waitExit(WaitDeadline.within(1)) otherwise (e) 'unwaited'
+		handle.close()
+		return
+	end 'unwaited'
+	let running = match waited 'waited'
+		ended(_) gives false
+		stillRunning gives true
+	end 'waited'
+	print("launchd still runs after a wait of a millisecond: {running}\n")
+	var refused = false
+	try handle.signal(probeSignal) otherwise (e) 'signal'
+		refused = e == ProcessError.notPermitted
+	end 'signal'
+	print("launchd refuses the signal: {refused}\n")
+	handle.close()
+end 'theLaunchd'
+
+function theSetuidChild()
+	var child = try spawnTop() otherwise (e) 'unspawned'
+		print("the setuid child did not start: {e.displayReason()}\n")
+		return
+	end 'unspawned'
+	let pid = try child.processId() otherwise 0 as Pid
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		print("the setuid child opens by its id: false\n")
+		finish(child)
+		return
+	end 'unopened'
+	print("the setuid child opens by its id: true\n")
+	print("the setuid child's entry opens: {entryOpens(pid)}\n")
+	try handle.kill() otherwise ignore
+	_ = try handle.waitExit() otherwise (e) 'unwaited'
+		print("the setuid child's wait failed\n")
+		handle.close()
+		finish(child)
+		return
+	end 'unwaited'
+	let ended = try handle.hasEnded() otherwise false
+	let details = try handle.details() otherwise (e) 'unread'
+		handle.close()
+		finish(child)
+		return
+	end 'unread'
+	print("the setuid child that ended reads as ended: {ended and endedReadings(details)}\n")
+	handle.close()
+	finish(child)
+end 'theSetuidChild'
+
+// theRetarget opens an ended child's record, re-aims it at a live child's id, and asks whether a fresh open of the live child runs.
+function theRetarget()
+	var first = try spawnTop() otherwise return
+	let firstPid = try first.processId() otherwise 0 as Pid
+	let stale = __Builtins.processOpen(firstPid, 0, 0)
+	_ = __Builtins.processSignal(stale, rawKill)
+	_ = __Builtins.processWait(stale, 0)
+	finish(first)
+	var second = try spawnTop() otherwise (e) 'unspawned'
+		__Builtins.processClose(stale)
+		return
+	end 'unspawned'
+	let secondPid = try second.processId() otherwise 0 as Pid
+	_ = __Builtins.debugProcessRetarget(stale, secondPid)
+	let fresh = __Builtins.processOpen(secondPid, 0, 0)
+	let running = fresh >= 0 and __Builtins.processWait(fresh, 1) == rawWaitExpired
+	print("a record of an ended child leaves the live child of its id running: {running}\n")
+	if fresh >= 0 then __Builtins.processClose(fresh)
+	__Builtins.processClose(stale)
+	finish(second)
+end 'theRetarget'
+
+function main() returns ExitCode
+	theLaunchd()
+	print("launchd's entry opens: {entryOpens(launchd)}\n")
+	print("this process's entry opens: {entryOpens(Process.id())}\n")
+	theSetuidChild()
+	theRetarget()
+	return 0
+end 'main'

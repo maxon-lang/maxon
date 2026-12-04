@@ -25,10 +25,11 @@ neither is a property of the formal.
 <!-- test: generic-type-parameter-slots.function-value-element -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 type Holder uses Element
@@ -39,22 +40,22 @@ type Holder uses Element
 		return Self{}
 	end 'create'
 
-	function add(item Element)
-		items.push(item)
+	function add(mutates self, item Element) where Element implements Copyable
+		items.push(item.clone())
 	end 'add'
 
-	function first() returns Element throws ArrayError
-		return try items.get(0)
+	function first() returns Element throws ArrayError where Element implements Copyable
+		return try items.get(0).clone()
 	end 'first'
 end 'Holder'
 
 typealias FHolder = Holder with UnaryOp
 
 function main() returns ExitCode
-	let h = FHolder.create()
+	var h = FHolder.create()
 	h.add(double)
 	let f = try h.first() otherwise panic("Holder.first: one element was added")
-	return f(21)
+	return try f(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -67,6 +68,7 @@ The refusal comes from the substituted argument, so it names `'int'` — the typ
 chose — and not `'type parameter'`, the shape of the formal.
 
 <!-- test: generic-type-parameter-slots.error.function-value-into-an-int-argument -->
+<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (README, Where it differs from Maxon: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

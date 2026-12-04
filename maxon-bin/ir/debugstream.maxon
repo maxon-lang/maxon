@@ -1,0 +1,83 @@
+// The members of __DebugStream, maxon's: nameId is the id of its name, which the checker gave the call as its constant type. In a
+// build without --debugstream the members that ask whether a monitor reads the stream or write an event to it are lowered in one
+// place, lowerDetachedDebugStream: false, and no code. In a build with it (p.debugStream) each is a call of the producer's entry
+// (runtime/debugstream.maxon), which answers false and writes nothing while no monitor's segment is attached.
+
+// The codes of a phase's begin and end in the log family, which the one entry of both writes.
+let logPhaseBeginCode = 96 as Word
+
+let logPhaseEndCode = 97 as Word
+
+function lowerDebugStreamNameId(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return konst(l, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: exprType(p, module: ms.module, node: c.node)).minVal))
+end 'lowerDebugStreamNameId'
+
+function lowerDebugStreamEnabled(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	if not p.debugStream then return lowerDetachedDebugStream(l)
+	return wordEntry(l, p: p, c: c, symbol: Rt.rtDebugStreamEnabled, args: args, result: true)
+end 'lowerDebugStreamEnabled'
+
+function lowerDebugStreamPhaseBegin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerDebugStreamPhase(l, p: p, c: c, code: logPhaseBeginCode, args: args)
+end 'lowerDebugStreamPhaseBegin'
+
+function lowerDebugStreamPhaseEnd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerDebugStreamPhase(l, p: p, c: c, code: logPhaseEndCode, args: args)
+end 'lowerDebugStreamPhaseEnd'
+
+// lowerDebugStreamPhase is a phase's begin or end, by its code, a call of the one entry of both.
+function lowerDebugStreamPhase(mutates l Lowerer, p ast.Project, c CallSite, code Word, args RegList) returns Reg
+	if not p.debugStream then return lowerDetachedDebugStream(l)
+	var withCode = RegList.create(0)
+	withCode.push(konst(l, value: code))
+	for a in args 'args'
+		withCode.push(a)
+	end 'args'
+	return wordEntry(l, p: p, c: c, symbol: Rt.rtDebugStreamPhase, args: withCode, result: false)
+end 'lowerDebugStreamPhase'
+
+function lowerDebugStreamEvent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	if not p.debugStream then return lowerDetachedDebugStream(l)
+	return wordEntry(l, p: p, c: c, symbol: Rt.rtDebugStreamEvent, args: args, result: false)
+end 'lowerDebugStreamEvent'
+
+function lowerDebugStreamText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	if not p.debugStream then return lowerDetachedDebugStream(l)
+	return wordEntry(l, p: p, c: c, symbol: Rt.rtDebugStreamText, args: args, result: false)
+end 'lowerDebugStreamText'
+
+// lowerDetachedDebugStream is enabled() and the four members that write an event where no build writes the stream: false, and
+// no code, the arguments being values the caller made and drops.
+function lowerDetachedDebugStream(mutates l Lowerer) returns Reg
+	return konst(l, value: 0 as Word)
+end 'lowerDetachedDebugStream'
+
+// debugStreamNameMagic opens the table of a build's names, maxon's MXDS_STRS blob, which a monitor finds in the executable by it.
+export let debugStreamNameMagic = "MXDS_STRS"
+
+// The most a 16-bit field of the table holds: the count of the names and the bytes of each.
+let nameBlobFieldMax = 65535 as Count
+
+// debugStreamNameBlob is the table of the names of a build, maxon's MXDS_STRS: the magic and a zero byte, the count of the names
+// with the empty name of id 0 first, then each name's bytes behind their count, each count 16 bits, the low byte first. A name
+// is found by its id, its place in the table (names holds them from id 1).
+export function debugStreamNameBlob(names ast.StringList) returns String
+	var blob = debugStreamNameMagic.toByteArray()
+	blob.push(0)
+	let count = names.count() + 1
+	appendNameBlobField(blob, value: count)
+	appendNameBlobField(blob, value: 0)
+	for name in names 'names'
+		let bytes = name.toByteArray()
+		appendNameBlobField(blob, value: bytes.count())
+		blob.append(bytes)
+	end 'names'
+	return String.from(blob)
+end 'debugStreamNameBlob'
+
+// appendNameBlobField appends a 16-bit field of the table, the low byte first.
+function appendNameBlobField(mutates blob ByteArray, value Count)
+	if value > nameBlobFieldMax then panic("ir: a debug stream name table's field of {value} past 16 bits")
+	blob.push((value mod 256) as Byte)
+	blob.push((value / 256) as Byte)
+end 'appendNameBlobField'

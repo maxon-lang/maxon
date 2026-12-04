@@ -1,0 +1,186 @@
+// P-256's verification by its own arithmetic (the generator's comb, and signed windows of 5 bits over Q's odd multiples)
+// against the generic field and the interleaved comb that P-384 uses (p256VerifyDigest), on signatures over a digest given
+// as it is, so that the scalars u1 = e / s and u2 = r / s can be made what the test wants: valid signatures whose u1 is 0, 1
+// or n - 1 or whose u2 is 1 or n - 1, each made from a nonce k and a key d by the arithmetic of the field of n
+// (p256FieldApply), each with its s changed by 1 too (the 3 whose k is n - 1 make u1 = n - 1 from a zero s, which both
+// refuse), and a grid of the digests 0, 1, 2, n - 1, n, n + 1 and 2^256 - 1, r and s at 0, 1, 2, n - 1 and n, and the
+// public keys G, -G and 2G, which holds sums u1 G + u2 Q at the identity (Q = G with u1 = n - 1 and u2 = 1, and Q = -G
+// with u1 = u2). Both verifications give the same answer every time. Native only: one generic verification takes the
+// interpreter about 1.6 s, where the 615 take the executable a third of a second.
+// native-only
+//> 615 cases, 42 accepted by both, 0 differences
+
+let oneHex = "0000000000000000000000000000000000000000000000000000000000000001"
+
+let twoHex = "0000000000000000000000000000000000000000000000000000000000000002"
+
+let sevenHex = "0000000000000000000000000000000000000000000000000000000000000007"
+
+let fiveHex = "0000000000000000000000000000000000000000000000000000000000000005"
+
+let nMinusOneHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"
+
+let nMinusTwoHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254f"
+
+let nHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+
+let nPlusOneHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552"
+
+let topHex = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+let zeroHex = "0000000000000000000000000000000000000000000000000000000000000000"
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("a hexadecimal digit")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("a byte"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+// The field of n, for the scalars of a signature: 0 a product, 2 a sum, 3 a difference, 4 an inverse.
+function times(a ByteArray, b ByteArray) returns ByteArray
+	return p256FieldApply(true, op: 0, a: a, b: b)
+end 'times'
+
+function plus(a ByteArray, b ByteArray) returns ByteArray
+	return p256FieldApply(true, op: 2, a: a, b: b)
+end 'plus'
+
+function minus(a ByteArray, b ByteArray) returns ByteArray
+	return p256FieldApply(true, op: 3, a: a, b: b)
+end 'minus'
+
+function inverse(a ByteArray) returns ByteArray
+	return p256FieldApply(true, op: 4, a: a, b: a)
+end 'inverse'
+
+function negated(a ByteArray) returns ByteArray
+	return minus(fromHex(zeroHex), b: a)
+end 'negated'
+
+// derInteger is the DER INTEGER of a 32-byte big-endian value: its leading zero bytes dropped, a 0 before a high top bit.
+function derInteger(value ByteArray) returns ByteArray
+	var content = ByteArray.create(0)
+	for byte in value 'eachByte'
+		if content.isEmpty() and byte == 0 then continue 'eachByte'
+		if content.isEmpty() and byte >= 0x80 then content.push(0)
+		content.push(byte)
+	end 'eachByte'
+	if content.isEmpty() then content.push(0)
+	var element = ByteArray from [0x02, try content.count() as Byte otherwise panic("an integer of at most 33 bytes")]
+	element.append(content)
+	return element
+end 'derInteger'
+
+function der(r ByteArray, s ByteArray) returns ByteArray
+	var content = derInteger(r)
+	content.append(derInteger(s))
+	var sequence = ByteArray from [0x30, try content.count() as Byte otherwise panic("a signature of at most 70 bytes")]
+	sequence.append(content)
+	return sequence
+end 'der'
+
+type Tally
+	var cases as Count
+	var accepted as Count
+	var differences as Count
+
+	static function create() returns Tally
+		return Self{cases: 0, accepted: 0, differences: 0}
+	end 'create'
+
+	function check(mutates self, key ByteArray, digest ByteArray, r ByteArray, s ByteArray)
+		let signature = der(r, s: s)
+		let own = p256VerifyDigest(false, publicKey: key, digest: digest, signature: signature)
+		let generic = p256VerifyDigest(true, publicKey: key, digest: digest, signature: signature)
+		cases = try cases + 1 otherwise 0
+		if own and generic then accepted = try accepted + 1 otherwise 0
+		if own != generic then differences = try differences + 1 otherwise 0
+	end 'check'
+end 'Tally'
+
+function publicKey(d ByteArray) returns ByteArray
+	return try EcdhP256.publicKey(d) otherwise panic("a key in [1, n - 1]")
+end 'publicKey'
+
+// rOf is r for the nonce k: the x of k G, mod n.
+function rOf(k ByteArray) returns ByteArray
+	let point = publicKey(k)
+	let x = try point.slice(1, endIndex: 33).toArray() otherwise panic("an uncompressed point")
+	return times(x, b: fromHex(oneHex))
+end 'rOf'
+
+// signed checks the signature (r, s) of the digest e under the key d, and the one whose s is 1 more.
+function signed(mutates tally Tally, d ByteArray, e ByteArray, r ByteArray, s ByteArray)
+	tally.check(publicKey(d), digest: e, r: r, s: s)
+	tally.check(publicKey(d), digest: e, r: r, s: plus(s, b: fromHex(oneHex)))
+end 'signed'
+
+typealias Values = Array with ByteArray
+
+function main() returns ExitCode
+	var tally = Tally.create()
+	let one = fromHex(oneHex)
+	var nonces = Values.create(0)
+	nonces.push(fromHex(twoHex))
+	nonces.push(fromHex(sevenHex))
+	nonces.push(fromHex(nMinusOneHex))
+	var keys = Values.create(0)
+	keys.push(fromHex(oneHex))
+	keys.push(fromHex(fiveHex))
+	keys.push(fromHex(nMinusTwoHex))
+	for k in nonces 'eachNonce'
+		let r = rOf(k)
+		for d in keys 'eachKey'
+			let rd = times(r, b: d)
+			// u1 = 0: e = 0, s = r d / k.
+			signed(tally, d: d, e: fromHex(zeroHex), r: r, s: times(rd, b: inverse(k)))
+			// u1 = 1: s = e, e = r d / (k - 1).
+			let eOne = times(rd, b: inverse(minus(k, b: one)))
+			signed(tally, d: d, e: eOne, r: r, s: eOne)
+			// u1 = n - 1: s = -e, e = r d / (-k - 1).
+			let eLast = times(rd, b: inverse(negated(plus(k, b: one))))
+			signed(tally, d: d, e: eLast, r: r, s: negated(eLast))
+			// u2 = 1: s = r, e = r (k - d).
+			signed(tally, d: d, e: times(r, b: minus(k, b: d)), r: r, s: r)
+			// u2 = n - 1: s = -r, e = -r (k + d).
+			signed(tally, d: d, e: negated(times(r, b: plus(k, b: d))), r: r, s: negated(r))
+		end 'eachKey'
+	end 'eachNonce'
+	var points = Values.create(0)
+	points.push(publicKey(fromHex(oneHex)))
+	points.push(publicKey(fromHex(nMinusOneHex)))
+	points.push(publicKey(fromHex(twoHex)))
+	var digests = Values.create(0)
+	for hex in [zeroHex, oneHex, twoHex, nMinusOneHex, nHex, nPlusOneHex, topHex] 'eachDigest'
+		digests.push(fromHex(hex))
+	end 'eachDigest'
+	var scalars = Values.create(0)
+	for hex in [zeroHex, oneHex, twoHex, nMinusOneHex, nHex] 'eachScalar'
+		scalars.push(fromHex(hex))
+	end 'eachScalar'
+	for q in points 'eachPoint'
+		for e in digests 'eachE'
+			for r in scalars 'eachR'
+				for s in scalars 'eachS'
+					tally.check(q, digest: e, r: r, s: s)
+				end 'eachS'
+			end 'eachR'
+		end 'eachE'
+	end 'eachPoint'
+	print("{tally.cases} cases, {tally.accepted} accepted by both, {tally.differences} differences\n")
+	return 0
+end 'main'

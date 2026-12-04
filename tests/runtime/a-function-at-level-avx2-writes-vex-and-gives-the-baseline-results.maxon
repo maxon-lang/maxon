@@ -1,0 +1,501 @@
+// A function at level avx2 writes the VEX form of each xmm instruction (the twins of the legacy rows, a pass between selection
+// and allocation), saves and restores the callee-saved xmm registers and copies, spills and reloads vectors in VEX too, and
+// writes vzeroupper before each call and return: it gives what the same function at the baseline gives, for the 128-bit
+// vectors (bitwise operations, lanes, shuffles, the search of bytes, AES and the carry-less product, more vectors live than the
+// xmm registers) and for floats (arithmetic, rounding, conversions, comparisons, floats live across calls and more than the
+// registers). The processor is probed as the BMI2 test does, and where it has no AVX2 the check is passed over.
+//> float arithmetic ok
+//> float rounding ok
+//> float spills ok
+//> floats across calls ok
+//> vector bitwise ok
+//> vector shuffles ok
+//> vector match ok
+//> vector crypto ok
+//> vector spills ok
+
+typealias Real = float(f64.min to f64.max)
+
+typealias Word = bits(64)
+
+let mixer = 0x9E3779B97F4A7C15 as Word
+
+let lowFirst = 0x0123456789ABCDEF as Count
+
+let highFirst = 0x0FEDCBA987654321 as Count
+
+let lowSecond = 0x1111222233334444 as Count
+
+let highSecond = 0x5555666677778888 as Count
+
+// The picks of a shuffle of bytes that reverses the 16 of a vector.
+let reversePicks = 0x0001020304050607 as Count
+
+let reversePicksHigh = 0x08090A0B0C0D0E0F as Count
+
+// mix folds a word into a checksum.
+function mix(acc Word, w Count) returns Word
+	return ((acc xor (w as Word)) * mixer) + (1 as Word)
+end 'mix'
+
+// plus is a word of a vector that the run makes of its own salt, so that no constant of a vector is folded: base and the salt
+// and k, wrapping.
+function plus(base Count, salt Word, k Count) returns Count
+	return (((base as Word) + salt) + (k as Word)) as Count
+end 'plus'
+
+function floatsBase(n Count) returns Real
+	let x = (n as Real) * 1.37 - 4.2
+	var a = x * 0.5 + 1.0
+	var b = x * 1.5 - a
+	var c = a / 3.0 + b / 7.0
+	for _ in 0 upto 5 'rounds'
+		a = a * 0.75 + b
+		b = b * 0.5 - c
+		c = c * 0.25 + a - b
+	end 'rounds'
+	if a > b 'bigger'
+		return a - b / c
+	end 'bigger'
+	return a * b + c
+end 'floatsBase'
+
+function floatsAvx(n Count) returns Real
+	__Raw.avx2Level()
+	let x = (n as Real) * 1.37 - 4.2
+	var a = x * 0.5 + 1.0
+	var b = x * 1.5 - a
+	var c = a / 3.0 + b / 7.0
+	for _ in 0 upto 5 'rounds'
+		a = a * 0.75 + b
+		b = b * 0.5 - c
+		c = c * 0.25 + a - b
+	end 'rounds'
+	if a > b 'bigger'
+		return a - b / c
+	end 'bigger'
+	return a * b + c
+end 'floatsAvx'
+
+function roundingBase(n Count) returns Real
+	let x = (n as Real) * 1.37 - 4.2
+	let root = sqrt(abs(x) + 1.0)
+	let cuts = floor(x) + ceil(x) + round(x) + trunc(x)
+	let whole = try trunc(x * 3.0) as Count otherwise 0
+	return root + cuts + (whole as Real) - x
+end 'roundingBase'
+
+function roundingAvx(n Count) returns Real
+	__Raw.avx2Level()
+	let x = (n as Real) * 1.37 - 4.2
+	let root = sqrt(abs(x) + 1.0)
+	let cuts = floor(x) + ceil(x) + round(x) + trunc(x)
+	let whole = try trunc(x * 3.0) as Count otherwise 0
+	return root + cuts + (whole as Real) - x
+end 'roundingAvx'
+
+// spreadBase holds eighteen floats at once, more than the xmm registers, where they are spilled and reloaded.
+function spreadBase(n Count) returns Real
+	let base = n as Real
+	let a = base * 1.5
+	let b = a * 1.25 + base
+	let c = b * 1.125 + a
+	let d = c * 0.5 + b
+	let e = d * 0.75 + c
+	let f = e * 0.25 + d
+	let g = f * 1.5 + e
+	let h = g * 0.125 + f
+	let i = h * 2.0 + g
+	let j = i * 0.5 + h
+	let k = j * 1.75 + i
+	let l = k * 0.375 + j
+	let m = l * 1.0625 + k
+	let o = m * 0.5 + l
+	let p = o * 1.5 + m
+	let q = p * 0.25 + o
+	let s = q * 1.125 + p
+	let t = s * 0.5 + q
+	return (((a - t) + (b - s)) * ((c - q) + (d - p))) + (((e - o) + (f - m)) * ((g - l) + (h - k))) + (i - j)
+end 'spreadBase'
+
+function spreadAvx(n Count) returns Real
+	__Raw.avx2Level()
+	let base = n as Real
+	let a = base * 1.5
+	let b = a * 1.25 + base
+	let c = b * 1.125 + a
+	let d = c * 0.5 + b
+	let e = d * 0.75 + c
+	let f = e * 0.25 + d
+	let g = f * 1.5 + e
+	let h = g * 0.125 + f
+	let i = h * 2.0 + g
+	let j = i * 0.5 + h
+	let k = j * 1.75 + i
+	let l = k * 0.375 + j
+	let m = l * 1.0625 + k
+	let o = m * 0.5 + l
+	let p = o * 1.5 + m
+	let q = p * 0.25 + o
+	let s = q * 1.125 + p
+	let t = s * 0.5 + q
+	return (((a - t) + (b - s)) * ((c - q) + (d - p))) + (((e - o) + (f - m)) * ((g - l) + (h - k))) + (i - j)
+end 'spreadAvx'
+
+// scaled is a baseline function that a function at level avx2 calls; the other way is the rule's to refuse.
+function scaled(x Real, by Real) returns Real
+	var r = x
+	for _ in 0 upto 3 'times'
+		r = r * by
+	end 'times'
+	return r
+end 'scaled'
+
+function scaledAvx(x Real, by Real) returns Real
+	__Raw.avx2Level()
+	var r = x
+	for _ in 0 upto 3 'times'
+		r = r * by
+	end 'times'
+	return r
+end 'scaledAvx'
+
+// acrossBase keeps floats live across calls, which the internal convention keeps in xmm6 to xmm15 and the function saves.
+function acrossBase(n Count) returns Real
+	let x = n as Real
+	let y = x * 0.5 + 1.0
+	let z = x * 0.25 - 2.0
+	let a = scaled(y, by: 1.5)
+	let b = scaled(z, by: 0.75)
+	let c = scaled(x + a, by: 1.125)
+	return x + y + z + a + b + c
+end 'acrossBase'
+
+function acrossAvx(n Count) returns Real
+	__Raw.avx2Level()
+	let x = n as Real
+	let y = x * 0.5 + 1.0
+	let z = x * 0.25 - 2.0
+	let a = scaled(y, by: 1.5)
+	let b = scaledAvx(z, by: 0.75)
+	let c = scaled(x + a, by: 1.125)
+	return x + y + z + a + b + c
+end 'acrossAvx'
+
+function bitwiseBase(salt Word) returns Word
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+	let x = __Raw.vectorXor(a, right: b)
+	let y = __Raw.vectorAnd(a, right: b)
+	let z = __Raw.vectorOr(x, right: y)
+	let s = __Raw.vectorAddLanes32(z, right: a)
+	let t = __Raw.vectorAddLanes64(s, right: b)
+	let u = __Raw.vectorShiftLanes32Left(t, bits: 5)
+	let v = __Raw.vectorShiftLanes32Right(u, bits: 3)
+	let w = __Raw.vectorShiftLanesLeft(v, bits: 9)
+	let r = __Raw.vectorShiftLanesRight(w, bits: 17)
+	var acc = 0 as Word
+	acc = mix(acc, w: __Raw.vectorWord(r, lane: 0))
+	acc = mix(acc, w: __Raw.vectorWord(r, lane: 1))
+	acc = mix(acc, w: __Raw.vectorWord(t, lane: 0))
+	return mix(acc, w: __Raw.vectorWord(x, lane: 1))
+end 'bitwiseBase'
+
+function bitwiseAvx(salt Word) returns Word
+	__Raw.avx2Level()
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+	let x = __Raw.vectorXor(a, right: b)
+	let y = __Raw.vectorAnd(a, right: b)
+	let z = __Raw.vectorOr(x, right: y)
+	let s = __Raw.vectorAddLanes32(z, right: a)
+	let t = __Raw.vectorAddLanes64(s, right: b)
+	let u = __Raw.vectorShiftLanes32Left(t, bits: 5)
+	let v = __Raw.vectorShiftLanes32Right(u, bits: 3)
+	let w = __Raw.vectorShiftLanesLeft(v, bits: 9)
+	let r = __Raw.vectorShiftLanesRight(w, bits: 17)
+	var acc = 0 as Word
+	acc = mix(acc, w: __Raw.vectorWord(r, lane: 0))
+	acc = mix(acc, w: __Raw.vectorWord(r, lane: 1))
+	acc = mix(acc, w: __Raw.vectorWord(t, lane: 0))
+	return mix(acc, w: __Raw.vectorWord(x, lane: 1))
+end 'bitwiseAvx'
+
+function shufflesBase(salt Word) returns Word
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+	let picks = __Raw.vectorOfWords(plus(reversePicks, salt: salt, k: 0), high: plus(reversePicksHigh, salt: salt, k: 0))
+	let bytes = __Raw.vectorShuffleBytes(a, picks: picks)
+	let dwords = __Raw.vectorShuffleDwords(b, order: 0x1B)
+	let aligned = __Raw.vectorAlignBytes(bytes, low: dwords, bytes: 5)
+	let blended = __Raw.vectorBlendWords(aligned, right: a, mask: 0x5A)
+	let up = __Raw.vectorShiftBytesUp(blended, bytes: 3)
+	let down = __Raw.vectorShiftBytesDown(bytes, bytes: 7)
+	let folded = __Raw.vectorXor(up, right: down)
+	var acc = 0 as Word
+	acc = mix(acc, w: __Raw.vectorWord(folded, lane: 0))
+	acc = mix(acc, w: __Raw.vectorWord(folded, lane: 1))
+	acc = mix(acc, w: __Raw.vectorWord(aligned, lane: 1))
+	return mix(acc, w: __Raw.vectorWord(blended, lane: 0))
+end 'shufflesBase'
+
+function shufflesAvx(salt Word) returns Word
+	__Raw.avx2Level()
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+	let picks = __Raw.vectorOfWords(plus(reversePicks, salt: salt, k: 0), high: plus(reversePicksHigh, salt: salt, k: 0))
+	let bytes = __Raw.vectorShuffleBytes(a, picks: picks)
+	let dwords = __Raw.vectorShuffleDwords(b, order: 0x1B)
+	let aligned = __Raw.vectorAlignBytes(bytes, low: dwords, bytes: 5)
+	let blended = __Raw.vectorBlendWords(aligned, right: a, mask: 0x5A)
+	let up = __Raw.vectorShiftBytesUp(blended, bytes: 3)
+	let down = __Raw.vectorShiftBytesDown(bytes, bytes: 7)
+	let folded = __Raw.vectorXor(up, right: down)
+	var acc = 0 as Word
+	acc = mix(acc, w: __Raw.vectorWord(folded, lane: 0))
+	acc = mix(acc, w: __Raw.vectorWord(folded, lane: 1))
+	acc = mix(acc, w: __Raw.vectorWord(aligned, lane: 1))
+	return mix(acc, w: __Raw.vectorWord(blended, lane: 0))
+end 'shufflesAvx'
+
+function matchBase(salt Word) returns Word
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 1), high: plus(highFirst, salt: salt, k: 2))
+	let b = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 3), high: plus(highFirst, salt: salt, k: 2))
+	let equal = __Raw.vectorCompareBytesEqual(a, right: b)
+	return mix(mix(0 as Word, w: __Raw.vectorMatchMask(equal)), w: __Raw.vectorWord(equal, lane: 0))
+end 'matchBase'
+
+function matchAvx(salt Word) returns Word
+	__Raw.avx2Level()
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 1), high: plus(highFirst, salt: salt, k: 2))
+	let b = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 3), high: plus(highFirst, salt: salt, k: 2))
+	let equal = __Raw.vectorCompareBytesEqual(a, right: b)
+	return mix(mix(0 as Word, w: __Raw.vectorMatchMask(equal)), w: __Raw.vectorWord(equal, lane: 0))
+end 'matchAvx'
+
+function cryptoBase(salt Word) returns Word
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+	let encrypted = __Raw.vectorAesEncrypt(a, key: b)
+	let last = __Raw.vectorAesEncryptLast(encrypted, key: a)
+	let decrypted = __Raw.vectorAesDecrypt(last, key: b)
+	let decryptedLast = __Raw.vectorAesDecryptLast(decrypted, key: a)
+	let mixed = __Raw.vectorAesInverseMix(decryptedLast)
+	let first = __Raw.vectorClmul(mixed, right: b, select: 0x11)
+	let second = __Raw.vectorClmul(first, right: a, select: 0x01)
+	var acc = 0 as Word
+	acc = mix(acc, w: __Raw.vectorWord(last, lane: 0))
+	acc = mix(acc, w: __Raw.vectorWord(second, lane: 0))
+	return mix(acc, w: __Raw.vectorWord(second, lane: 1))
+end 'cryptoBase'
+
+function cryptoAvx(salt Word) returns Word
+	__Raw.avx2Level()
+	let a = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: highFirst)
+	let b = __Raw.vectorOfWords(lowSecond, high: plus(highSecond, salt: salt, k: 0))
+	let encrypted = __Raw.vectorAesEncrypt(a, key: b)
+	let last = __Raw.vectorAesEncryptLast(encrypted, key: a)
+	let decrypted = __Raw.vectorAesDecrypt(last, key: b)
+	let decryptedLast = __Raw.vectorAesDecryptLast(decrypted, key: a)
+	let mixed = __Raw.vectorAesInverseMix(decryptedLast)
+	let first = __Raw.vectorClmul(mixed, right: b, select: 0x11)
+	let second = __Raw.vectorClmul(first, right: a, select: 0x01)
+	var acc = 0 as Word
+	acc = mix(acc, w: __Raw.vectorWord(last, lane: 0))
+	acc = mix(acc, w: __Raw.vectorWord(second, lane: 0))
+	return mix(acc, w: __Raw.vectorWord(second, lane: 1))
+end 'cryptoAvx'
+
+// spillsBase makes twenty vectors of the run's own words before it uses any, more than the xmm registers, so that some are
+// spilled and reloaded.
+function spillsBase(salt Word) returns Word
+	let v0 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: plus(highFirst, salt: salt, k: 1))
+	let v1 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 2), high: plus(highFirst, salt: salt, k: 3))
+	let v2 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 0), high: plus(highSecond, salt: salt, k: 4))
+	let v3 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 5), high: plus(highSecond, salt: salt, k: 6))
+	let v4 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 7), high: plus(highSecond, salt: salt, k: 8))
+	let v5 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 9), high: plus(highFirst, salt: salt, k: 10))
+	let v6 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 11), high: plus(highFirst, salt: salt, k: 12))
+	let v7 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 13), high: plus(highSecond, salt: salt, k: 14))
+	let v8 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 15), high: plus(highSecond, salt: salt, k: 16))
+	let v9 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 17), high: plus(highFirst, salt: salt, k: 18))
+	let v10 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 19), high: plus(highFirst, salt: salt, k: 20))
+	let v11 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 21), high: plus(highSecond, salt: salt, k: 22))
+	let v12 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 23), high: plus(highSecond, salt: salt, k: 24))
+	let v13 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 25), high: plus(highFirst, salt: salt, k: 26))
+	let v14 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 27), high: plus(highFirst, salt: salt, k: 28))
+	let v15 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 29), high: plus(highSecond, salt: salt, k: 30))
+	let v16 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 31), high: plus(highSecond, salt: salt, k: 32))
+	let v17 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 33), high: plus(highFirst, salt: salt, k: 34))
+	let v18 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 35), high: plus(highFirst, salt: salt, k: 36))
+	let v19 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 37), high: plus(highSecond, salt: salt, k: 38))
+	let s0 = __Raw.vectorAddLanes64(__Raw.vectorXor(v0, right: v19), right: v10)
+	let s1 = __Raw.vectorAddLanes32(__Raw.vectorXor(v1, right: v18), right: v11)
+	let s2 = __Raw.vectorAddLanes64(__Raw.vectorXor(v2, right: v17), right: v12)
+	let s3 = __Raw.vectorAddLanes32(__Raw.vectorXor(v3, right: v16), right: v13)
+	let s4 = __Raw.vectorAddLanes64(__Raw.vectorXor(v4, right: v15), right: v14)
+	let s5 = __Raw.vectorAddLanes32(__Raw.vectorXor(v5, right: v9), right: v8)
+	let s6 = __Raw.vectorAddLanes64(__Raw.vectorXor(v6, right: v7), right: s0)
+	let t0 = __Raw.vectorAddLanes32(__Raw.vectorXor(s1, right: s2), right: s3)
+	let t1 = __Raw.vectorAddLanes64(__Raw.vectorXor(s4, right: s5), right: s6)
+	let total = __Raw.vectorAddLanes64(t0, right: t1)
+	return mix(mix(0 as Word, w: __Raw.vectorWord(total, lane: 0)), w: __Raw.vectorWord(total, lane: 1))
+end 'spillsBase'
+
+function spillsAvx(salt Word) returns Word
+	__Raw.avx2Level()
+	let v0 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 0), high: plus(highFirst, salt: salt, k: 1))
+	let v1 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 2), high: plus(highFirst, salt: salt, k: 3))
+	let v2 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 0), high: plus(highSecond, salt: salt, k: 4))
+	let v3 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 5), high: plus(highSecond, salt: salt, k: 6))
+	let v4 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 7), high: plus(highSecond, salt: salt, k: 8))
+	let v5 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 9), high: plus(highFirst, salt: salt, k: 10))
+	let v6 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 11), high: plus(highFirst, salt: salt, k: 12))
+	let v7 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 13), high: plus(highSecond, salt: salt, k: 14))
+	let v8 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 15), high: plus(highSecond, salt: salt, k: 16))
+	let v9 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 17), high: plus(highFirst, salt: salt, k: 18))
+	let v10 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 19), high: plus(highFirst, salt: salt, k: 20))
+	let v11 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 21), high: plus(highSecond, salt: salt, k: 22))
+	let v12 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 23), high: plus(highSecond, salt: salt, k: 24))
+	let v13 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 25), high: plus(highFirst, salt: salt, k: 26))
+	let v14 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 27), high: plus(highFirst, salt: salt, k: 28))
+	let v15 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 29), high: plus(highSecond, salt: salt, k: 30))
+	let v16 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 31), high: plus(highSecond, salt: salt, k: 32))
+	let v17 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 33), high: plus(highFirst, salt: salt, k: 34))
+	let v18 = __Raw.vectorOfWords(plus(lowFirst, salt: salt, k: 35), high: plus(highFirst, salt: salt, k: 36))
+	let v19 = __Raw.vectorOfWords(plus(lowSecond, salt: salt, k: 37), high: plus(highSecond, salt: salt, k: 38))
+	let s0 = __Raw.vectorAddLanes64(__Raw.vectorXor(v0, right: v19), right: v10)
+	let s1 = __Raw.vectorAddLanes32(__Raw.vectorXor(v1, right: v18), right: v11)
+	let s2 = __Raw.vectorAddLanes64(__Raw.vectorXor(v2, right: v17), right: v12)
+	let s3 = __Raw.vectorAddLanes32(__Raw.vectorXor(v3, right: v16), right: v13)
+	let s4 = __Raw.vectorAddLanes64(__Raw.vectorXor(v4, right: v15), right: v14)
+	let s5 = __Raw.vectorAddLanes32(__Raw.vectorXor(v5, right: v9), right: v8)
+	let s6 = __Raw.vectorAddLanes64(__Raw.vectorXor(v6, right: v7), right: s0)
+	let t0 = __Raw.vectorAddLanes32(__Raw.vectorXor(s1, right: s2), right: s3)
+	let t1 = __Raw.vectorAddLanes64(__Raw.vectorXor(s4, right: s5), right: s6)
+	let total = __Raw.vectorAddLanes64(t0, right: t1)
+	return mix(mix(0 as Word, w: __Raw.vectorWord(total, lane: 0)), w: __Raw.vectorWord(total, lane: 1))
+end 'spillsAvx'
+
+// hasAvx2 is whether the processor and the operating system run what a function at level avx2 uses: AVX with the state saved
+// (cpuid leaf 1's OSXSAVE and AVX, and xgetbv's SSE and AVX state), then leaf 7's BMI1, AVX2 and BMI2. An arm64 processor has
+// no such level, and its functions at it are the baseline's.
+function hasAvx2() returns bool
+	#if arch(x64)
+		if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
+		let features = __Raw.cpuid(1, subleaf: 0, register: 2)
+		if (features and 0x18000000) != 0x18000000 then return false
+		if (__Raw.xgetbv(0) and 6) != 6 then return false
+		let extended = __Raw.cpuid(7, subleaf: 0, register: 1)
+		return (extended and 0x128) == 0x128
+	#else
+		return true
+	#endif
+end 'hasAvx2'
+
+function main() returns ExitCode
+	__Raw.avx2Level()
+	if hasAvx2() 'run'
+		report("float arithmetic", ok: testFloats())
+		report("float rounding", ok: testRounding())
+		report("float spills", ok: testSpread())
+		report("floats across calls", ok: testAcross())
+		report("vector bitwise", ok: testBitwise())
+		report("vector shuffles", ok: testShuffles())
+		report("vector match", ok: testMatch())
+		report("vector crypto", ok: testCrypto())
+		report("vector spills", ok: testSpills())
+	end 'run' else 'skip'
+		print("float arithmetic ok\nfloat rounding ok\nfloat spills ok\nfloats across calls ok\nvector bitwise ok\nvector shuffles ok\nvector match ok\nvector crypto ok\nvector spills ok\n")
+	end 'skip'
+	return 0
+end 'main'
+
+function testFloats() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 40 'values'
+		ok = ok and floatsBase(n) == floatsAvx(n)
+	end 'values'
+	return ok
+end 'testFloats'
+
+function testRounding() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 40 'values'
+		ok = ok and roundingBase(n) == roundingAvx(n)
+	end 'values'
+	return ok
+end 'testRounding'
+
+function testSpread() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 1 upto 30 'values'
+		ok = ok and spreadBase(n) == spreadAvx(n)
+	end 'values'
+	return ok
+end 'testSpread'
+
+function testAcross() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 30 'values'
+		ok = ok and acrossBase(n) == acrossAvx(n)
+	end 'values'
+	return ok
+end 'testAcross'
+
+function testBitwise() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 30 'values'
+		ok = ok and bitwiseBase(n as Word) == bitwiseAvx(n as Word)
+	end 'values'
+	return ok
+end 'testBitwise'
+
+function testShuffles() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 30 'values'
+		ok = ok and shufflesBase(n as Word) == shufflesAvx(n as Word)
+	end 'values'
+	return ok
+end 'testShuffles'
+
+function testMatch() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 30 'values'
+		ok = ok and matchBase(n as Word) == matchAvx(n as Word)
+	end 'values'
+	return ok
+end 'testMatch'
+
+function testCrypto() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 30 'values'
+		ok = ok and cryptoBase(n as Word) == cryptoAvx(n as Word)
+	end 'values'
+	return ok
+end 'testCrypto'
+
+function testSpills() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for n in 0 upto 30 'values'
+		ok = ok and spillsBase(n as Word) == spillsAvx(n as Word)
+	end 'values'
+	return ok
+end 'testSpills'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} ok\n")
+	end 'ok' else 'wrong'
+		print("{name} WRONG\n")
+	end 'wrong'
+end 'report'

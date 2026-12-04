@@ -1,0 +1,143 @@
+// The typing of `async` and `await`. An async call starts a direct call of a function or a static function as a
+// coroutine of the caller's strand and gives its promise, `Promise with T` of a function that returns T and throws
+// nothing, `Promise with (T, E)` of one that throws E; an await of the promise gives the T, and fails with the E where the
+// function threw, which a try around the await catches as it catches a call's failure. What the coroutine may take of its
+// caller is the ownership pass's (ownership_async.maxon).
+
+// checkAsync types an async call. The call itself is typed as a call is, and fails nowhere: the await does.
+function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let call = ast.asyncExprCall(ms.tree(), id: e)
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr 'notCall'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncNotACall(placeText(ms.tree(), e: call)), errs: errs)
+		return ast.noType
+	end 'notCall'
+	let result = typeCall(c, p: p, ms: ms, call: call, errs: errs)
+	if result == ast.noType then return ast.noType
+	recordType(c, e: call, t: result)
+	let info = startedCall(c, p: p, ms: ms, call: call, info: (try c.typing.calls.get(call as Count) otherwise panic("check: an async call was typed without a record of what it calls")).clone())
+	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, result: result, errs: errs) 'refused'
+		return ast.noType
+	end 'refused'
+	// The coroutine runs on the caller's strand, so the caller waits where it does.
+	noteCallee(c, p: p, ms: ms, callee: info.fn, args: calleeArgs(p, ms: ms, info: info))
+	notePassedValues(c, p: p, ms: ms, call: call, callee: info.fn)
+	var args = ast.TypeIDList.create(0)
+	args.push(result)
+	let thrown = callErrorType(p, ms: ms, info: info)
+	if thrown == ast.noType 'plain'
+		args.push(p.builtins.voidTy)
+	end 'plain' else 'throws'
+		args.push(thrown)
+	end 'throws'
+	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.promiseOrigin, args: args, errs: errs)
+end 'checkAsync'
+
+// startedCall is what the async call starts: the function it calls, or, for a built-in that the compiler lowers in place and
+// that names no function, the library's function that makes the call (ast.coroutineMethod), which the call is recorded as
+// calling from here on.
+function startedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, consumes info ast.CallInfo) returns ast.CallInfo
+	if info.fn == ast.noFunc or info.kind != ast.CallKind.callStatic then return info
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
+	let name = ast.coroutineMethod(entry.intrinsic, name: entry.name)
+	if name == "" then return info
+	let key = ast.extensionKey(p, ms: ms, t: entry.ownerTy)
+	if not key.isSome() then return info
+	var started = info
+	match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: key.unwrap(), name: name) 'lookup'
+		found(fid) then started.fn = fid
+		absent then return started
+		ambiguous(_, _) then return started
+	end 'lookup'
+	// The library's function declares the built-in's parameters, its defaults included, which a call that leaves one out
+	// is given from its declaration.
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: started.fn).params.count() != started.paramSpecs.count() then panic("check: the coroutine of a built-in takes other parameters than the built-in")
+	started.paramSpecs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: started.fn).params.clone()
+	c.typing.calls.insert(call as Count, value: started.clone())
+	return started
+end 'startedCall'
+
+// requireStartable refuses what it cannot start, as maxon does: a method of a value and a function value, at the start of
+// the call, a built-in the compiler lowers in place, at its name, and a float result and more arguments than a coroutine
+// holds, at the async call e.
+function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, info ast.CallInfo, result ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let name = calleeText(ms.tree(), call: call)
+	if info.kind == ast.CallKind.callMethod or info.kind == ast.CallKind.callBound 'method'
+		let base = calleeBaseText(ms.tree(), call: call)
+		failAtStart(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncOnValue(base), errs: errs)
+		return false
+	end 'method'
+	if info.kind != ast.CallKind.callFunction and info.kind != ast.CallKind.callStatic 'notFunction'
+		failAtStart(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncNotACall(name), errs: errs)
+		return false
+	end 'notFunction'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone 'intrinsic'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncOfIntrinsic(name), errs: errs)
+		return false
+	end 'intrinsic'
+	if refusesLazyAsync(c, p: p, ms: ms, e: call, fid: info.fn, errs: errs) then return false
+	if ast.isFloatType(ms.types, reads: p.types, t: result) 'float'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: diag.asyncFloatResult(name), errs: errs)
+		return false
+	end 'float'
+	if not requireAsyncTakesNoReply(c, p: p, ms: ms, node: e, target: info.fn, errs: errs) then return false
+	for i in 0 upto info.paramSpecs.count() 'bound'
+		let why = ast.threadBound(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty)
+		if why != "" 'threadBound'
+			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: "`async {name}(…)` gives the parameter '{info.paramSpecs.get(i).name}' a '{nameOfType(p, ms: ms, t: info.paramSpecs.get(i).ty)}', which is bound to the green thread that made it: {why}; a coroutine is a green thread of its own, so keep the value on this one and pass the coroutine what it needs from it", errs: errs)
+			return false
+		end 'threadBound'
+	end 'bound'
+	for i in 0 upto info.paramSpecs.count() 'owned'
+		let conv = info.paramSpecs.get(i).conv
+		let promise = ast.isPromiseType(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty)
+		if (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and not promise and lacksCap(c, p: p, ms: ms, wantCopy: false, t: info.paramSpecs.get(i).ty).missing 'undroppable'
+			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives the parameter '{info.paramSpecs.get(i).name}' a '{nameOfType(p, ms: ms, t: info.paramSpecs.get(i).ty)}', which is not Droppable, and a cancel of the promise before the coroutine starts drops what the function was given: end the value before the call, or pass what the function needs to make it", errs: errs)
+			return false
+		end 'undroppable'
+	end 'owned'
+	for i in 0 upto info.paramSpecs.count() 'borrows'
+		if holdsBorrow(p, ms: ms, t: info.paramSpecs.get(i).ty) 'borrow'
+			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` passes a value that holds a borrow to the parameter '{info.paramSpecs.get(i).name}', and a coroutine outlives the call that starts it, so the buffer the value borrows may be gone by then: pass the buffer and make the cursor inside the function", errs: errs)
+			return false
+		end 'borrow'
+	end 'borrows'
+	if holdsBorrow(p, ms: ms, t: result) 'borrowResult'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives a value that holds a borrow, and the promise carries it past the scope of what it borrows: give the buffer, and make the cursor where it is used", errs: errs)
+		return false
+	end 'borrowResult'
+	if info.paramSpecs.count() > backendArgWords 'tooMany'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` passes {info.paramSpecs.count()} argument words, and a coroutine holds at most {backendArgWords}: pass a record that holds the rest", errs: errs)
+		return false
+	end 'tooMany'
+	return true
+end 'requireStartable'
+
+// backendArgWords is how many words of arguments a coroutine holds (greenArgWords of the ABI table), a word to each.
+let backendArgWords = 8 as Count
+
+// calleeBaseText is the value an async call of a method names before the method, for a message.
+function calleeBaseText(tree ast.Tree, call ast.NodeID) returns String
+	let callee = ast.callExprCallee(tree, id: call)
+	if tree.kindOf(callee) == ast.NodeKind.memberExpr 'member'
+		return placeText(tree, e: ast.memberExprObj(tree, id: callee))
+	end 'member'
+	return placeText(tree, e: callee)
+end 'calleeBaseText'
+
+// checkAwait types an await: of a promise, giving what its function returns, and failing with what it throws.
+function checkAwait(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let operand = ast.awaitExprE(ms.tree(), id: e)
+	let t = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
+	if t == ast.noType then return ast.noType
+	if not ast.isPromiseType(ms.types, reads: p.types, t: t) 'notPromise'
+		if failVoidSend(c, p: p, ms: ms, call: operand, errs: errs) then return ast.noType
+		// maxon's library declares Reply, and its message names an instance of a generic type by its kind.
+		let got = "genericInstance" if ast.isReplyType(ms.types, reads: p.types, t: t) else nameOfType(p, ms: ms, t: t)
+		failAt(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: diag.awaitNeedsPromise(got), errs: errs)
+		return ast.noType
+	end 'notPromise'
+	c.waitNow = true
+	let thrown = ast.promiseError(ms.types, reads: p.types, t: t)
+	if thrown != ast.noType then recordFailure(c, e: thrown)
+	return ast.promiseResult(ms.types, reads: p.types, t: t)
+end 'checkAwait'

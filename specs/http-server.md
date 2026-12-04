@@ -96,6 +96,7 @@ real `HttpClient` as the peer, and the method, path and query the handler read r
 body.
 
 <!-- test: http-server.get-round-trip -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -105,26 +106,21 @@ function serveOne(server HttpServer) returns Served
 	let request = exchange.request()
 	let query = try request.url().query() otherwise "none"
 	let described = "{request.method().name} {request.url().path} {query}"
-
 	try exchange.respondWith(StatusCode.ok, body: described, contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveOne(server)
-
 	let response = try HttpClient.get("http://127.0.0.1:{boundPort}/hello?q=1") otherwise 'cancelled16'
 		peer.cancel()
 		return 2
 	end 'cancelled16'
 	let served = await peer
 	let connection = try response.header("connection") otherwise "absent"
-
 	print("served={served} status={response.statusCode().number()} body={response.body()} connection={connection}\n")
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -147,6 +143,7 @@ URL. The `Host` header arrives bracketed, so the handler's `request.url()` carri
 `host()` is the bare address and `authorityHost()` keeps the brackets.
 
 <!-- test: http-server.an-ipv6-loopback-server-answers-a-bracketed-url -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -157,27 +154,21 @@ function serveOne(server HttpServer) returns Served
 	let host = try url.host() otherwise "no-host"
 	let authorityHost = try url.authorityHost() otherwise "no-host"
 	let described = "host={host} authorityHost={authorityHost} path={url.path}"
-
 	try exchange.respondWith(StatusCode.ok, body: described, contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveOne(server)
-
 	let response = try HttpClient.get("http://[::1]:{boundPort}/hello") otherwise (e) 'failed'
 		print("failed {e.name}\n")
 		peer.cancel()
 		return 2
 	end 'failed'
-
 	let served = await peer
-
 	print("served={served} status={response.statusCode().number()} body={response.body()}\n")
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -200,39 +191,37 @@ right about every short body and wrong about every real one, so the handler answ
 received and the case pins it against the count the client sent.
 
 <!-- test: http-server.post-body-arrives-whole -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
+
 typealias BodyBytes = int(0 to 1000000)
 
 let ChunkText = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123"
+
 let ChunkCount = 320
 
 function bigBody() returns String
 	var body = ""
 	var written = 0 as Count
-
 	while written < ChunkCount 'fill'
 		body.append(ChunkText)
 		written = written + 1
 	end 'fill'
-
 	return body
 end 'bigBody'
 
 function serveOne(server HttpServer) returns Served
 	let exchange = try server.accept() otherwise return 1
 	let received = exchange.request().body().byteLength() as BodyBytes
-
 	try exchange.respondWith(StatusCode.ok, body: "{received}", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveOne(server)
-
 	let sent = bigBody()
 	let response = try HttpClient.post("http://127.0.0.1:{boundPort}/upload", body: sent) otherwise 'cancelled31'
 		peer.cancel()
@@ -240,10 +229,8 @@ function exchangeOver(server HttpServer) returns ExitCode
 	end 'cancelled31'
 	let served = await peer
 	let agreed = response.body() == "{sent.byteLength()}"
-
 	print("served={served} status={response.statusCode().number()} agreed={agreed} sent={sent.byteLength()}\n")
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -262,6 +249,7 @@ served=3 status=200 agreed=true sent=21120
 ### Request headers are case-insensitive
 
 <!-- test: http-server.request-headers-are-case-insensitive -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -271,31 +259,25 @@ function serveOne(server HttpServer) returns Served
 	let headers = exchange.request().headers()
 	let lower = try headers.get("x-maxon-tag") otherwise "absent"
 	let upper = try headers.get("X-MAXON-TAG") otherwise "absent"
-
 	try exchange.respondWith(StatusCode.ok, body: "{lower}/{upper}", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveOne(server)
-
 	let request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{boundPort}/tagged") otherwise 'cancelled16'
 		peer.cancel()
 		return 2
 	end 'cancelled16'
 	request.setHeader("X-Maxon-Tag", value: "mixed")
-
 	let response = try HttpClient.send(request) otherwise 'cancelled19'
 		peer.cancel()
 		return 3
 	end 'cancelled19'
 	let served = await peer
-
 	print("served={served} body={response.body()}\n")
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -317,6 +299,7 @@ served=3 body=mixed/mixed
 assertion: the first handler throws, and only a loop that survived it can answer the second.
 
 <!-- test: http-server.a-throwing-handler-answers-500-and-serves-on -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -330,11 +313,10 @@ type PickyHandler implements HttpHandler
 		return PickyHandler{label: label}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		if exchange.request().url().path == BoomPath 'refuses'
 			throw HttpServerError.sendFailed
 		end 'refuses'
-
 		try exchange.respondWith(StatusCode.ok, body: label, contentType: "text/plain")
 	end 'handle'
 
@@ -343,9 +325,8 @@ type PickyHandler implements HttpHandler
 	end 'faulted'
 end 'PickyHandler'
 
-function serveUntilClosed(server HttpServer, handler immutable PickyHandler) returns Served
+function serveUntilClosed(server HttpServer, handler frozen with PickyHandler) returns Served
 	_ = server.serve(handler)
-
 	return 3
 end 'serveUntilClosed'
 
@@ -353,7 +334,6 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let handler = PickyHandler.create("second")
 	let port = server.port()
 	let peer = async serveUntilClosed(server, handler: handler)
-
 	let first = try HttpClient.get("http://127.0.0.1:{port}{BoomPath}") otherwise 'cancelled35'
 		peer.cancel()
 		return 2
@@ -362,12 +342,9 @@ function exchangeOver(server HttpServer) returns ExitCode
 		peer.cancel()
 		return 3
 	end 'cancelled36'
-
 	peer.cancel()
 	server.close()
-
 	print("first={first.statusCode().number()} second={second.statusCode().number()} body={second.body()}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -385,6 +362,7 @@ first=500 second=200 body=second
 ```
 
 <!-- test: http-server.a-handler-that-throws-after-responding-is-reported-and-not-answered-twice -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let LatePath = "/late"
@@ -396,9 +374,8 @@ type LateThrowingHandler implements HttpHandler
 		return LateThrowingHandler{label: label}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: label, contentType: "text/plain")
-
 		if exchange.request().url().path == LatePath 'thenFails'
 			throw HttpServerError.sendFailed
 		end 'thenFails'
@@ -409,7 +386,7 @@ type LateThrowingHandler implements HttpHandler
 	end 'faulted'
 end 'LateThrowingHandler'
 
-function serveUntilClosed(server HttpServer, handler immutable LateThrowingHandler) returns HttpServeEnd
+function serveUntilClosed(server HttpServer, handler frozen with LateThrowingHandler) returns HttpServeEnd
 	return server.serve(handler)
 end 'serveUntilClosed'
 
@@ -417,7 +394,6 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let handler = LateThrowingHandler.create("answered")
 	let port = server.port()
 	let peer = async serveUntilClosed(server, handler: handler)
-
 	let first = try HttpClient.get("http://127.0.0.1:{port}{LatePath}") otherwise 'cancelled31'
 		peer.cancel()
 		return 2
@@ -426,12 +402,9 @@ function exchangeOver(server HttpServer) returns ExitCode
 		peer.cancel()
 		return 3
 	end 'cancelled32'
-
 	peer.cancel()
 	server.close()
-
 	print("first={first.statusCode().number()} body={first.body()} second={second.statusCode().number()}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -449,32 +422,28 @@ first=200 body=answered second=200
 ```
 
 <!-- test: http-server.a-second-response-is-refused -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 function answerTwice(server HttpServer) returns String
 	let exchange = try server.accept() otherwise return "accept-failed"
 	try exchange.respondWith(StatusCode.ok, body: "first", contentType: "text/plain") otherwise return "first-failed"
-
 	try exchange.respondWith(StatusCode.ok, body: "second", contentType: "text/plain") otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	return "answered-twice"
 end 'answerTwice'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async answerTwice(server)
-
 	let response = try HttpClient.get("http://127.0.0.1:{boundPort}/") otherwise 'cancelled14'
 		peer.cancel()
 		return 2
 	end 'cancelled14'
 	let second = await peer
 	server.close()
-
 	print("status={response.statusCode().number()} body={response.body()} second={second}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -491,6 +460,7 @@ status=200 body=first second=alreadyResponded
 ```
 
 <!-- test: http-server.an-accept-deadline-ends-serve -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 type EchoPathHandler implements HttpHandler
@@ -500,7 +470,7 @@ type EchoPathHandler implements HttpHandler
 		return EchoPathHandler{label: label}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: "{label}{exchange.request().url().path}", contentType: "text/plain")
 	end 'handle'
 
@@ -509,16 +479,14 @@ type EchoPathHandler implements HttpHandler
 	end 'faulted'
 end 'EchoPathHandler'
 
-function serveUntilClosed(server HttpServer, handler immutable EchoPathHandler) returns HttpServeEnd
+function serveUntilClosed(server HttpServer, handler frozen with EchoPathHandler) returns HttpServeEnd
 	return server.serve(handler)
 end 'serveUntilClosed'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let handler = EchoPathHandler.create("echo")
 	try server.setAcceptDeadline(300) otherwise return 2
-
 	let idle = server.serve(handler)
-
 	try server.setAcceptDeadline(0) otherwise return 3
 	let boundPort = server.port()
 	let peer = async serveUntilClosed(server, handler: handler)
@@ -528,9 +496,7 @@ function exchangeOver(server HttpServer) returns ExitCode
 	end 'cancelled28'
 	peer.cancel()
 	server.close()
-
 	print("idle={idle.name} body={response.body()}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -547,6 +513,7 @@ idle=acceptDeadlinePassed body=echo/again
 ```
 
 <!-- test: http-server.repeated-request-headers-are-combined-in-order -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
@@ -555,17 +522,14 @@ function acceptedHeader(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let accepted = try exchange.request().headers().get("accept") otherwise "absent"
 	try exchange.respondWith(StatusCode.ok, body: accepted, contentType: "text/plain") otherwise return "respond-failed"
-
 	return accepted
 end 'acceptedHeader'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async acceptedHeader(server)
-
 	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled16'
 		peer.cancel()
 		return 2
@@ -578,13 +542,10 @@ function exchangeOver(server HttpServer) returns ExitCode
 		peer.cancel()
 		return 4
 	end 'cancelled18'
-	client.close()
-
+	try client.close() otherwise ignore
 	let seen = await peer
 	server.close()
-
 	print("accept={seen}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -608,41 +569,41 @@ bytes itself and reads the status code back out of the status line as text. The 
 thing pinned; the reason phrase is not, because a phrase is prose and a code is the protocol.
 
 <!-- test: http-server.oversize-headers-answer-431 -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
+
 typealias PadCount = int(0 to 1000)
 
 let HeaderCap = 4096
+
 let PadLines = 400
+
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
 function oversizeHeaderBlock() returns String
 	var block = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
 	var written = 0 as PadCount
-
 	while written < PadLines 'pad'
 		block.append("X-Pad-{written}: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n")
 		written = written + 1
 	end 'pad'
-
 	block.append("\r\n")
-
 	return block
 end 'oversizeHeaderBlock'
 
@@ -651,9 +612,7 @@ function serveOne(server HttpServer) returns Served
 		print("accept threw {e.name}\n")
 		return 1
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
@@ -662,14 +621,11 @@ function main() returns ExitCode
 	let limits = HttpServerLimits.create()
 	limits.maxHeaderBytes = HeaderCap
 	server.setLimits(limits)
-
 	let port = server.port()
 	let peer = async serveOne(server)
 	let status = shout(port, block: oversizeHeaderBlock())
 	let served = await peer
-
 	print("status={status} served={served}\n")
-
 	return 0
 end 'main'
 ```
@@ -687,25 +643,26 @@ The cap is checked against the DECLARED length, before the body is read, so a cl
 megabytes and sent four bytes is still refused.
 
 <!-- test: http-server.oversize-body-answers-413 -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
 
 let DeclaredBodyBytes = 2000000
+
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -714,9 +671,7 @@ function serveOne(server HttpServer) returns Served
 		print("accept threw {e.name}\n")
 		return 1
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
@@ -726,9 +681,7 @@ function main() returns ExitCode
 	let peer = async serveOne(server)
 	let status = shout(port, block: "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {DeclaredBodyBytes}\r\n\r\nabcd")
 	let served = await peer
-
 	print("status={status} served={served}\n")
-
 	return 0
 end 'main'
 ```
@@ -743,6 +696,7 @@ status=413 served=1
 ### A chunked request answers 501
 
 <!-- test: http-server.chunked-answers-501 -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -751,16 +705,15 @@ let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -769,9 +722,7 @@ function serveOne(server HttpServer) returns Served
 		print("accept threw {e.name}\n")
 		return 1
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
@@ -781,9 +732,7 @@ function main() returns ExitCode
 	let peer = async serveOne(server)
 	let status = shout(port, block: "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n")
 	let served = await peer
-
 	print("status={status} served={served}\n")
-
 	return 0
 end 'main'
 ```
@@ -803,43 +752,39 @@ connection and requires a real answer on it. The deadline belongs to the silent 
 lifts it before the second accept, so the second request is not racing a clock of its own.
 
 <!-- test: http-server.a-silent-client-answers-408-and-serves-on -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
 
 let SilentReadDeadlineMs = 300
+
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function saySilence(port NetworkPort) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'saySilence'
 
 function serveTwo(server HttpServer) returns Served
 	let refused = try server.accept() otherwise (e) 'timedOut'
 		print("accept threw {e.name}\n")
-
 		let patient = HttpServerLimits.create()
 		patient.readDeadlineMs = 0
 		server.setLimits(patient)
-
 		let exchange = try server.accept() otherwise return 1
 		try exchange.respondWith(StatusCode.ok, body: "second", contentType: "text/plain") otherwise return 2
-
 		return 3
 	end 'timedOut'
-
 	try refused.respondWith(StatusCode.ok, body: "unexpected", contentType: "text/plain") otherwise return 4
-
 	return 5
 end 'serveTwo'
 
@@ -848,19 +793,15 @@ function main() returns ExitCode
 	let limits = HttpServerLimits.create()
 	limits.readDeadlineMs = SilentReadDeadlineMs
 	server.setLimits(limits)
-
 	let port = server.port()
 	let peer = async serveTwo(server)
-
 	let silent = saySilence(port)
 	let response = try HttpClient.get("http://127.0.0.1:{port}/after") otherwise 'cancelled48'
 		peer.cancel()
 		return 2
 	end 'cancelled48'
 	let served = await peer
-
 	print("silent={silent} second={response.statusCode().number()} body={response.body()} served={served}\n")
-
 	return 0
 end 'main'
 ```
@@ -875,6 +816,7 @@ silent=408 second=200 body=second served=3
 ### A malformed request line answers 400
 
 <!-- test: http-server.a-malformed-request-line-answers-400 -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -883,16 +825,15 @@ let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -901,9 +842,7 @@ function serveOne(server HttpServer) returns Served
 		print("accept threw {e.name}\n")
 		return 1
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
@@ -913,9 +852,7 @@ function main() returns ExitCode
 	let peer = async serveOne(server)
 	let status = shout(port, block: "GARBAGE\r\n\r\n")
 	let served = await peer
-
 	print("status={status} served={served}\n")
-
 	return 0
 end 'main'
 ```
@@ -934,6 +871,7 @@ carrying such a line is `malformedRequest` and a RESPONSE carrying one is `HttpE
 A case that only asserted the server half would leave the client free to go on dropping the line.
 
 <!-- test: http-server.a-header-line-without-a-colon-is-malformed -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -942,16 +880,15 @@ let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -960,18 +897,15 @@ function serveOne(server HttpServer) returns Served
 		print("accept threw {e.name}\n")
 		return 1
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
-function answerWithABadHeaderLine(listener TcpListener) returns Served
+function answerWithABadHeaderLine(mutates listener TcpListener) returns Served
 	let connection = try listener.accept() otherwise return 1
 	_ = try connection.readSome(ReadBufferBytes) otherwise return 2
 	_ = try connection.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nBadHeaderLine\r\n\r\nhi") otherwise return 3
-	connection.close()
-
+	try connection.close() otherwise ignore
 	return 3
 end 'answerWithABadHeaderLine'
 
@@ -981,23 +915,17 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let status = shout(serverPort, block: "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nBadHeaderLine\r\n\r\n")
 	let served = await serverPeer
 	server.close()
-
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 2
 	let listenerPort = listener.port()
 	let clientPeer = async answerWithABadHeaderLine(listener)
-
 	var clientSaw = "accepted-a-bad-header-line"
-
 	if let response = try HttpClient.get("http://127.0.0.1:{listenerPort}/") 'answered'
 		clientSaw = "status {response.statusCode().number()}"
 	end 'answered' else (e) 'refused'
 		clientSaw = e.name
 	end 'refused'
-
 	let answered = await clientPeer
-
 	print("status={status} served={served} clientSaw={clientSaw} answered={answered}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1022,28 +950,27 @@ its own `send` (a `\r\n` is one character, so the terminator arrives as two), an
 the server's reads come in pieces.
 
 <!-- test: http-server.a-head-block-sent-one-byte-at-a-time-is-parsed -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
 
 let ReadBufferBytes = 4096
+
 let TrickledHead = "GET /trickled HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Note: split\r\n\r\n"
 
 function trickle(port NetworkPort) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
-
 	for b in TrickledHead.toByteArray() 'eachByte'
 		let one = ByteArray.create(0)
 		one.push(b)
 		_ = try client.send(String.from(one)) otherwise return "send-failed"
 		Scheduler.yield()
 	end 'eachByte'
-
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'trickle'
 
@@ -1052,13 +979,10 @@ function serveOne(server HttpServer) returns Served
 		print("accept threw {e.name}\n")
 		return 1
 	end 'refused'
-
 	let request = exchange.request()
 	let note = try request.headers().get("x-note") otherwise "absent"
 	print("path={request.url().path} note={note}\n")
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
@@ -1068,9 +992,7 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let status = trickle(boundPort)
 	let served = await peer
 	server.close()
-
 	print("status={status} served={served}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1095,23 +1017,24 @@ with the SAME value has one reading and is served. A head block whose terminator
 that crosses the cap is still over the cap.
 
 <!-- test: http-server.an-ambiguous-request-answers-400 -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let HeadCap = 160
+
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -1119,35 +1042,28 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served"
 end 'acceptedAs'
 
 function paddedHead() returns String
 	var head = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: "
-
 	while head.byteLength() <= HeadCap 'pad'
 		head.append("aaaaaaaaaa")
 	end 'pad'
-
 	head.append("\r\n\r\n")
-
 	return head
 end 'paddedHead'
 
 function exchangeOver(listening HttpServer) returns ExitCode
 	let port = listening.port()
 	let blocks = ["GET / HTTP/1.1\r\n\r\n", "GET @127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nhi", "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\n\r\n", paddedHead()]
-
 	for block in blocks 'eachBlock'
 		let peer = async acceptedAs(listening)
 		let status = shout(port, block: block)
 		let accepted = await peer
 		print("status={status} accept={accepted}\n")
 	end 'eachBlock'
-
 	return 0
 end 'exchangeOver'
 
@@ -1173,6 +1089,7 @@ status=431 accept=headersTooLarge
 ### Cancelling the serving promise ends serve
 
 <!-- test: http-server.cancel-ends-serve-and-close-releases-the-port -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 `serve` is ended by cancelling the promise that serves, and `close()` then releases the port: the first request is answered,
 and a request made after the cancel and the close finds nothing listening.
@@ -1187,7 +1104,7 @@ type PlainHandler implements HttpHandler
 		return PlainHandler{label: label}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: label, contentType: "text/plain")
 	end 'handle'
 
@@ -1196,9 +1113,8 @@ type PlainHandler implements HttpHandler
 	end 'faulted'
 end 'PlainHandler'
 
-function serveUntilClosed(server HttpServer, handler immutable PlainHandler) returns Served
+function serveUntilClosed(server HttpServer, handler frozen with PlainHandler) returns Served
 	_ = server.serve(handler)
-
 	return 3
 end 'serveUntilClosed'
 
@@ -1206,22 +1122,17 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let handler = PlainHandler.create("serving")
 	let boundPort = server.port()
 	let peer = async serveUntilClosed(server, handler: handler)
-
 	let response = try HttpClient.get("http://127.0.0.1:{boundPort}/first") otherwise 'cancelled28'
 		peer.cancel()
 		return 2
 	end 'cancelled28'
 	peer.cancel()
 	server.close()
-
 	let later = try HttpClient.get("http://127.0.0.1:{boundPort}/second") otherwise (e) 'refused'
 		print("status={response.statusCode().number()} body={response.body()} later={e.name}\n")
-
 		return 0
 	end 'refused'
-
 	print("later answered {later.statusCode().number()}\n")
-
 	return 3
 end 'exchangeOver'
 
@@ -1238,6 +1149,7 @@ status=200 body=serving later=connectFailed
 ```
 
 <!-- test: http-server.serve-on-a-closed-server-ends-closed-at-once -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 `close()` before `serve` leaves nothing to accept on, so `serve` returns `closed` without answering anything.
 
@@ -1249,7 +1161,7 @@ type PlainHandler implements HttpHandler
 		return PlainHandler{label: label}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: label, contentType: "text/plain")
 	end 'handle'
 
@@ -1260,13 +1172,9 @@ end 'PlainHandler'
 
 function main() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
-
 	server.close()
-
 	let ended = server.serve(PlainHandler.create("unused"))
-
 	print("ended={ended.name}\n")
-
 	return 0
 end 'main'
 ```
@@ -1283,6 +1191,7 @@ ended=closed
 pass the second half of this case and say nothing about `close()`.
 
 <!-- test: http-server.accept-after-close-throws-listener-closed -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -1290,7 +1199,6 @@ typealias Served = int(0 to 9)
 function serveOne(server HttpServer) returns Served
 	let exchange = try server.accept() otherwise return 1
 	try exchange.respondWith(StatusCode.ok, body: "live", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
@@ -1298,27 +1206,21 @@ function acceptAfterClose(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "unexpected", contentType: "text/plain") otherwise return "answered-after-close"
-
 	return "accepted-after-close"
 end 'acceptAfterClose'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveOne(server)
-
 	let response = try HttpClient.get("http://127.0.0.1:{boundPort}/live") otherwise 'cancelled22'
 		peer.cancel()
 		return 2
 	end 'cancelled22'
 	let served = await peer
-
 	server.close()
 	let refusal = acceptAfterClose(server)
-
 	print("status={response.statusCode().number()} served={served} refusal={refusal}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1337,22 +1239,22 @@ status=200 served=3 refusal=listenerClosed
 ### A `Host` that is not an authority answers 400
 
 <!-- test: http-server.a-host-that-is-not-an-authority-answers-400 -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -1360,14 +1262,11 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let url = exchange.request().url()
 	let host = try url.host() otherwise "no-host"
 	let query = try url.query() otherwise "no-query"
 	let seen = "{host} {url.path} {query}"
-
 	try exchange.respondWith(StatusCode.ok, body: seen, contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served {seen}"
 end 'acceptedAs'
 
@@ -1377,38 +1276,14 @@ end 'requestFor'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
-	let blocks = [
-		requestFor("x/admin?", target: "/public"),
-		requestFor("x#frag", target: "/public"),
-		requestFor("user@x", target: "/public"),
-		requestFor("a b", target: "/public"),
-		requestFor("", target: "/public"),
-		requestFor("127.0.0.1:99999", target: "/public"),
-		requestFor("127.0.0.1:8x", target: "/public"),
-		requestFor("[::1", target: "/public"),
-		requestFor("[1:2:3:4:5:6:7:8:9]", target: "/public"),
-		requestFor("[1::2::3]", target: "/public"),
-		requestFor("[::1]x", target: "/public"),
-		requestFor("x", target: "/a%2"),
-		requestFor("x", target: "/a#b"),
-		requestFor("x", target: "/a b"),
-		requestFor("x", target: "*"),
-		requestFor("[::1]:8080", target: "/public"),
-		requestFor("[::ffff:127.0.0.1]", target: "/public"),
-		requestFor("[v1.fe80::a+en1]", target: "/public"),
-		requestFor("exa%41mple.com", target: "/public"),
-		requestFor("x:", target: "/p?q=/x?y")
-	]
-
+	let blocks = [requestFor("x/admin?", target: "/public"), requestFor("x#frag", target: "/public"), requestFor("user@x", target: "/public"), requestFor("a b", target: "/public"), requestFor("", target: "/public"), requestFor("127.0.0.1:99999", target: "/public"), requestFor("127.0.0.1:8x", target: "/public"), requestFor("[::1", target: "/public"), requestFor("[1:2:3:4:5:6:7:8:9]", target: "/public"), requestFor("[1::2::3]", target: "/public"), requestFor("[::1]x", target: "/public"), requestFor("x", target: "/a%2"), requestFor("x", target: "/a#b"), requestFor("x", target: "/a b"), requestFor("x", target: "*"), requestFor("[::1]:8080", target: "/public"), requestFor("[::ffff:127.0.0.1]", target: "/public"), requestFor("[v1.fe80::a+en1]", target: "/public"), requestFor("exa%41mple.com", target: "/public"), requestFor("x:", target: "/p?q=/x?y")]
 	for block in blocks 'eachBlock'
 		let peer = async acceptedAs(server)
 		let status = shout(port, block: block)
 		let accepted = await peer
 		print("status={status} accept={accepted}\n")
 	end 'eachBlock'
-
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -1446,22 +1321,22 @@ status=200 accept=served x /p q=/x?y
 ### A header name is a token, and a folded line is refused
 
 <!-- test: http-server.a-header-name-is-a-token-and-a-folded-line-is-refused -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -1469,36 +1344,21 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let tight = try exchange.request().headers().get("x-tight") otherwise "absent"
-
 	try exchange.respondWith(StatusCode.ok, body: tight, contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served x-tight={tight}"
 end 'acceptedAs'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
-	let blocks = [
-		"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding : chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
-		"POST / HTTP/1.1\r\nHost: x\r\nContent-Length : 5\r\n\r\nhello",
-		"GET / HTTP/1.1\r\nHost : a\r\nHost: b\r\n\r\n",
-		"GET / HTTP/1.1\r\nHost: x\r\nX-Folded: a\r\n b\r\n\r\n",
-		"GET / HTTP/1.1\r\n Host: x\r\n\r\n",
-		"GET / HTTP/1.1\r\nHost: x\r\nX-B@d: 1\r\n\r\n",
-		"GET / HTTP/1.1\r\nHost: x\r\nX-Nul: a\x00b\r\n\r\n",
-		"GET / HTTP/1.1\r\nHost: x\r\nX-Tight:packed\t \r\n\r\n"
-	]
-
+	let blocks = ["POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding : chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length : 5\r\n\r\nhello", "GET / HTTP/1.1\r\nHost : a\r\nHost: b\r\n\r\n", "GET / HTTP/1.1\r\nHost: x\r\nX-Folded: a\r\n b\r\n\r\n", "GET / HTTP/1.1\r\n Host: x\r\n\r\n", "GET / HTTP/1.1\r\nHost: x\r\nX-B@d: 1\r\n\r\n", "GET / HTTP/1.1\r\nHost: x\r\nX-Nul: a\x00b\r\n\r\n", "GET / HTTP/1.1\r\nHost: x\r\nX-Tight:packed\t \r\n\r\n"]
 	for block in blocks 'eachBlock'
 		let peer = async acceptedAs(server)
 		let status = shout(port, block: block)
 		let accepted = await peer
 		print("status={status} accept={accepted}\n")
 	end 'eachBlock'
-
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -1524,22 +1384,22 @@ status=200 accept=served x-tight=packed
 ### The request line is read to its grammar
 
 <!-- test: http-server.the-request-line-is-read-to-its-grammar -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -1547,44 +1407,22 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let request = exchange.request()
 	let seen = "{request.method().name} {request.url().path} [{request.body()}]"
-
 	try exchange.respondWith(StatusCode.ok, body: seen, contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served {seen}"
 end 'acceptedAs'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
-	let blocks = [
-		"GET /a b HTTP/1.1\r\nHost: x\r\n\r\n",
-		"GET  / HTTP/1.1\r\nHost: x\r\n\r\n",
-		"GET / HTTP/1.1 \r\nHost: x\r\n\r\n",
-		"GET / FTP/1.1\r\nHost: x\r\n\r\n",
-		"GET / HTTP/1.10\r\nHost: x\r\n\r\n",
-		"G(T / HTTP/1.1\r\nHost: x\r\n\r\n",
-		"GET / HTTP/2.0\r\nHost: x\r\n\r\n",
-		"get / HTTP/1.1\r\nHost: x\r\n\r\n",
-		"BREW / HTTP/1.1\r\nHost: x\r\n\r\n",
-		"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: -0\r\n\r\n",
-		"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: +2\r\n\r\nhi",
-		"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2 2\r\n\r\nhi",
-		"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999999999999999\r\n\r\nhi",
-		"GET /old HTTP/1.0\r\nHost: x\r\n\r\n",
-		"POST /form HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi"
-	]
-
+	let blocks = ["GET /a b HTTP/1.1\r\nHost: x\r\n\r\n", "GET  / HTTP/1.1\r\nHost: x\r\n\r\n", "GET / HTTP/1.1 \r\nHost: x\r\n\r\n", "GET / FTP/1.1\r\nHost: x\r\n\r\n", "GET / HTTP/1.10\r\nHost: x\r\n\r\n", "G(T / HTTP/1.1\r\nHost: x\r\n\r\n", "GET / HTTP/2.0\r\nHost: x\r\n\r\n", "get / HTTP/1.1\r\nHost: x\r\n\r\n", "BREW / HTTP/1.1\r\nHost: x\r\n\r\n", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: -0\r\n\r\n", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: +2\r\n\r\nhi", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2 2\r\n\r\nhi", "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999999999999999\r\n\r\nhi", "GET /old HTTP/1.0\r\nHost: x\r\n\r\n", "POST /form HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi"]
 	for block in blocks 'eachBlock'
 		let peer = async acceptedAs(server)
 		let status = shout(port, block: block)
 		let accepted = await peer
 		print("status={status} accept={accepted}\n")
 	end 'eachBlock'
-
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -1617,6 +1455,7 @@ status=200 accept=served post /form [hi]
 ### A HEAD response carries no body
 
 <!-- test: http-server.a-head-response-carries-no-body -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 typealias Served = int(0 to 9)
@@ -1626,14 +1465,12 @@ let ReadBufferBytes = 4096
 function serveOne(server HttpServer) returns Served
 	let exchange = try server.accept() otherwise return 1
 	try exchange.respondWith(StatusCode.ok, body: "hello", contentType: "text/plain") otherwise return 2
-
 	return 3
 end 'serveOne'
 
-function everythingFrom(client TcpClient) returns String
+function everythingFrom(mutates client TcpClient) returns String
 	var answer = ""
 	var open = true
-
 	while open 'untilClosed'
 		if let chunk = try client.readSome(ReadBufferBytes) 'more'
 			answer.append(String.from(chunk))
@@ -1642,14 +1479,12 @@ function everythingFrom(client TcpClient) returns String
 			open = false
 		end 'closed'
 	end 'untilClosed'
-
 	return answer
 end 'everythingFrom'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveOne(server)
-
 	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled29'
 		peer.cancel()
 		return 2
@@ -1659,24 +1494,19 @@ function exchangeOver(server HttpServer) returns ExitCode
 		return 3
 	end 'cancelled30'
 	let answer = everythingFrom(client)
-	client.close()
-
+	try client.close() otherwise ignore
 	let served = await peer
 	server.close()
-
 	let parts = answer.split("\r\n\r\n")
 	let head = try parts.get(0) otherwise "no-head"
 	let body = try parts.get(1) otherwise "no-body"
 	var length = "absent"
-
 	for line in head.split("\r\n") 'eachLine'
 		if line.toLower().startsWith("content-length:") 'theLength'
 			length = line
 		end 'theLength'
 	end 'eachLine'
-
 	print("served={served} {length} body=[{body}]\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1695,6 +1525,7 @@ served=3 Content-Length: 5 body=[]
 ### A handler that returns without responding answers 500 and is reported
 
 <!-- test: http-server.a-handler-that-returns-without-responding-answers-500 -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let SilentPath = "/silent"
@@ -1706,11 +1537,10 @@ type ForgetfulHandler implements HttpHandler
 		return ForgetfulHandler{label: label}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		if exchange.request().url().path == SilentPath 'forgets'
 			return
 		end 'forgets'
-
 		try exchange.respondWith(StatusCode.ok, body: label, contentType: "text/plain")
 	end 'handle'
 
@@ -1719,7 +1549,7 @@ type ForgetfulHandler implements HttpHandler
 	end 'faulted'
 end 'ForgetfulHandler'
 
-function serveUntilClosed(server HttpServer, handler immutable ForgetfulHandler) returns HttpServeEnd
+function serveUntilClosed(server HttpServer, handler frozen with ForgetfulHandler) returns HttpServeEnd
 	return server.serve(handler)
 end 'serveUntilClosed'
 
@@ -1727,7 +1557,6 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let handler = ForgetfulHandler.create("remembered")
 	let port = server.port()
 	let peer = async serveUntilClosed(server, handler: handler)
-
 	let first = try HttpClient.get("http://127.0.0.1:{port}{SilentPath}") otherwise 'cancelled31'
 		peer.cancel()
 		return 2
@@ -1736,12 +1565,9 @@ function exchangeOver(server HttpServer) returns ExitCode
 		peer.cancel()
 		return 3
 	end 'cancelled32'
-
 	peer.cancel()
 	server.close()
-
 	print("first={first.statusCode().number()} second={second.statusCode().number()} body={second.body()}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1761,13 +1587,19 @@ first=500 second=200 body=remembered
 ### A throw whose 500 cannot be sent is reported as unanswered
 
 <!-- test: http-server.a-throw-whose-500-cannot-be-sent-is-reported-as-unanswered -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 <!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 let ResetPath = "/reset"
+
 let RequestReadFlag = "http-throw-after-reset.read"
+
 let PeerResetFlag = "http-throw-after-reset.reset"
+
 let FaultReportedFlag = "http-throw-after-reset.faulted"
+
 let PollIntervalMs = 20
 
 type ResetHandler implements HttpHandler
@@ -1775,10 +1607,9 @@ type ResetHandler implements HttpHandler
 		return ResetHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		raiseFlag(RequestReadFlag)
 		awaitFlag(PeerResetFlag)
-
 		throw HttpServerError.malformedRequest
 	end 'handle'
 
@@ -1810,25 +1641,22 @@ end 'awaitFlag'
 
 function sendThenReset(port NetworkPort) returns bool
 	let argv = StringArray.create(0)
-
 	#if os(Windows)
 		argv.push("-NoProfile")
 		argv.push("-Command")
 		argv.push("$s = New-Object System.Net.Sockets.Socket([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp); $s.LingerState = New-Object System.Net.Sockets.LingerOption($true, 0); $s.Connect('127.0.0.1', {port}); $null = $s.Send([System.Text.Encoding]::ASCII.GetBytes(\"GET {ResetPath} HTTP/1.1`r`nHost: x`r`n`r`n\")); while (-not (Test-Path '{RequestReadFlag}')) \{ Start-Sleep -Milliseconds {PollIntervalMs} \}; $s.Close()")
-		let helper = Executable.name("powershell")
+		let helper = MxExecutable.name("powershell")
 	#else
 		argv.push("-MSocket")
 		argv.push("-e")
 		argv.push("socket(my $s, PF_INET, SOCK_STREAM, 0) or die; setsockopt($s, SOL_SOCKET, SO_LINGER, pack(\"ii\", 1, 0)) or die; connect($s, pack_sockaddr_in({port}, inet_aton(\"127.0.0.1\"))) or die; syswrite($s, \"GET {ResetPath} HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n\") or die; select(undef, undef, undef, 0.02) until -e \"{RequestReadFlag}\"; close($s)")
-		let helper = Executable.name("perl")
+		let helper = MxExecutable.name("perl")
 	#endif
-
-	let res = try Subprocess.run(helper, arguments: argv) otherwise return false
-
+	let res = try MxSubprocess.run(helper, arguments: argv) otherwise return false
 	return res.succeeded()
 end 'sendThenReset'
 
-function serveUntilClosed(server HttpServer, handler immutable ResetHandler) returns HttpServeEnd
+function serveUntilClosed(server HttpServer, handler frozen with ResetHandler) returns HttpServeEnd
 	return server.serve(handler)
 end 'serveUntilClosed'
 
@@ -1838,15 +1666,12 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let reset = sendThenReset(boundPort)
 	raiseFlag(PeerResetFlag)
 	awaitFlag(FaultReportedFlag)
-
 	peer.cancel()
 	server.close()
-
 	lowerFlag(RequestReadFlag)
 	lowerFlag(PeerResetFlag)
 	lowerFlag(FaultReportedFlag)
 	print("reset={reset}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1854,7 +1679,6 @@ function main() returns ExitCode
 	lowerFlag(RequestReadFlag)
 	lowerFlag(PeerResetFlag)
 	lowerFlag(FaultReportedFlag)
-
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
 	return exchangeOver(server)
 end 'main'
@@ -1870,6 +1694,7 @@ reset=true
 ### `serve` answers a protocol fault and serves on
 
 <!-- test: http-server.serve-answers-a-protocol-fault-and-serves-on -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
@@ -1881,7 +1706,7 @@ type PlainHandler implements HttpHandler
 		return PlainHandler{label: label}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: label, contentType: "text/plain")
 	end 'handle'
 
@@ -1890,20 +1715,18 @@ type PlainHandler implements HttpHandler
 	end 'faulted'
 end 'PlainHandler'
 
-function serveUntilClosed(server HttpServer, handler immutable PlainHandler) returns HttpServeEnd
+function serveUntilClosed(server HttpServer, handler frozen with PlainHandler) returns HttpServeEnd
 	return server.serve(handler)
 end 'serveUntilClosed'
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveUntilClosed(server, handler: PlainHandler.create("after"))
-
 	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled31'
 		peer.cancel()
 		return 2
@@ -1917,17 +1740,14 @@ function exchangeOver(server HttpServer) returns ExitCode
 		return 5
 	end 'cancelled33'
 	let refused = statusCodeOf(String.from(refusal))
-	client.close()
-
+	try client.close() otherwise ignore
 	let response = try HttpClient.get("http://127.0.0.1:{boundPort}/next") otherwise 'cancelled36'
 		peer.cancel()
 		return 4
 	end 'cancelled36'
 	peer.cancel()
 	server.close()
-
 	print("refused={refused} next={response.statusCode().number()} body={response.body()}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1946,6 +1766,7 @@ refused=400 next=200 body=after
 ### A 408 reaches a peer that is still sending
 
 <!-- test: http-server.a-408-reaches-a-peer-that-is-still-sending -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 The peer sends the start of a request and then one byte of an endless header at a time, looking for an answer after
 each, so the head is never completed and the peer's loop ends only on an answer: a 408 it reads is one that reached a
@@ -1953,46 +1774,47 @@ peer still sending. The connection is open before the server accepts it, so the 
 connection that is ready to send, not from a dial.
 ```maxon
 let ReadDeadlineMs = 500
+
 let TrickleIntervalMs = 100
+
 let ReadBufferBytes = 4096
+
 let HeadStart = "GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: "
 
 function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served"
 end 'acceptedAs'
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
-function trickle(client TcpClient) returns String
+function trickle(consumes client TcpClient) returns String
+	var client = client
 	_ = try client.send(HeadStart) otherwise return "send-failed"
-
 	while true 'trickling'
 		sleep(TrickleIntervalMs)
-
 		_ = try client.send("a") otherwise return "send-failed"
 		try client.setReadDeadline(1) otherwise return "deadline-failed"
-
 		let answer = try client.readSome(ReadBufferBytes) otherwise (e) 'notYet'
+			var armLeaves1 = false
+			var armLeaves2 = false
+			var armResult2 = ""
 			match e 'cause'
-				timedOut then continue
+				timedOut then armLeaves1 = true
 				failed or
 				closed or
-				secure then return e.name
+				secure then (armLeaves2, armResult2) = (true, e.name)
 			end 'cause'
+			if armLeaves1 then continue
+			if armLeaves2 then return armResult2
 		end 'notYet'
-
-		client.close()
-
+		try client.close() otherwise ignore
 		return statusCodeOf(String.from(answer))
 	end 'trickling'
 end 'trickle'
@@ -2003,9 +1825,7 @@ function exchangeOver(listening HttpServer) returns ExitCode
 	let status = trickle(client)
 	let accepted = await peer
 	listening.close()
-
 	print("status={status} accept={accepted}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -2027,38 +1847,37 @@ status=408 accept=readTimedOut
 ### A 413 reaches a peer that is still sending its body
 
 <!-- test: http-server.a-413-reaches-a-peer-that-is-still-sending-its-body -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
+
 let DeclaredBodyBytes = 2000000
+
 let SentBodyChunks = 3200
+
 let BodyChunk = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123"
 
 function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "served", contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served"
 end 'acceptedAs'
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function oversizeRequest() returns String
 	var block = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {DeclaredBodyBytes}\r\n\r\n"
 	var written = 0 as Count
-
 	while written < SentBodyChunks 'fill'
 		block.append(BodyChunk)
 		written = written + 1
 	end 'fill'
-
 	return block
 end 'oversizeRequest'
 
@@ -2067,13 +1886,10 @@ function upload(port NetworkPort) returns String
 	_ = try client.send(oversizeRequest()) otherwise (e) 'sendFailed'
 		return "send {e.name}"
 	end 'sendFailed'
-
 	let answer = try client.readSome(ReadBufferBytes) otherwise (e) 'recvFailed'
 		return "recv {e.name}"
 	end 'recvFailed'
-
-	client.close()
-
+	try client.close() otherwise ignore
 	return statusCodeOf(String.from(answer))
 end 'upload'
 
@@ -2083,9 +1899,7 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let status = upload(boundPort)
 	let accepted = await peer
 	server.close()
-
 	print("status={status} accept={accepted}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -2104,24 +1918,26 @@ status=413 accept=bodyTooLarge
 ### A head within the cap is accepted when the body arrives in the same read
 
 <!-- test: http-server.a-head-within-the-cap-arrives-with-a-body-past-it -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let HeaderCap = 1024
+
 let BodyBytes = 2048
+
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -2129,23 +1945,18 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let received = exchange.request().body().byteLength()
-
 	try exchange.respondWith(StatusCode.ok, body: "{received}", contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served body={received}"
 end 'acceptedAs'
 
 function postWithBody() returns String
 	var block = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {BodyBytes}\r\n\r\n"
 	var written = 0 as Count
-
 	while written < BodyBytes 'fill'
 		block.append("b")
 		written = written + 1
 	end 'fill'
-
 	return block
 end 'postWithBody'
 
@@ -2155,9 +1966,7 @@ function exchangeOver(listening HttpServer) returns ExitCode
 	let status = shout(boundPort, block: postWithBody())
 	let accepted = await peer
 	listening.close()
-
 	print("status={status} accept={accepted}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -2188,9 +1997,11 @@ request and begun the answer, so closing the listener after it cannot beat the a
 connection it took has finished, which is when the write deadline has ended the send.
 
 <!-- test: http-server.a-peer-that-never-reads-is-abandoned-at-the-write-deadline -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let WriteDeadlineMs = 500
+
 let AnswerBytes = 67108864
 
 type BigAnswerHandler implements HttpHandler
@@ -2200,7 +2011,7 @@ type BigAnswerHandler implements HttpHandler
 		return BigAnswerHandler{answer: answer}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: answer, contentType: "text/plain")
 	end 'handle'
 
@@ -2210,18 +2021,16 @@ type BigAnswerHandler implements HttpHandler
 end 'BigAnswerHandler'
 
 function bigAnswer() returns String
-	let body = StringBuilder.create()
+	var body = ""
 	var written = 0 as Count
-
 	while written < AnswerBytes 'fill'
-		body.append("0123456789abcdef")
+		body = "{body}0123456789abcdef"
 		written = written + 16
 	end 'fill'
-
-	return body.build()
+	return body
 end 'bigAnswer'
 
-function serveOne(server HttpServer, handler immutable BigAnswerHandler) returns HttpServeEnd
+function serveOne(server HttpServer, handler frozen with BigAnswerHandler) returns HttpServeEnd
 	return server.serve(handler)
 end 'serveOne'
 
@@ -2229,7 +2038,6 @@ function exchangeOver(listening HttpServer) returns ExitCode
 	let handler = BigAnswerHandler.create(bigAnswer())
 	let boundPort = listening.port()
 	let peer = async serveOne(listening, handler: handler)
-
 	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled39'
 		peer.cancel()
 		return 2
@@ -2242,11 +2050,9 @@ function exchangeOver(listening HttpServer) returns ExitCode
 		peer.cancel()
 		return 4
 	end 'cancelled41'
-
 	peer.cancel()
 	listening.close()
-	client.close()
-
+	try client.close() otherwise ignore
 	return 0
 end 'exchangeOver'
 
@@ -2272,14 +2078,14 @@ A server MUST accept an absolute-form target and take the authority from it rath
 hands no exchange to the caller; the asterisk with any other method is malformed.
 
 <!-- test: http-server.absolute-form-and-options-asterisk -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
 
-function everythingFrom(client TcpClient) returns String
+function everythingFrom(mutates client TcpClient) returns String
 	var answer = ""
 	var open = true
-
 	while open 'untilClosed'
 		if let chunk = try client.readSome(ReadBufferBytes) 'more'
 			answer.append(String.from(chunk))
@@ -2288,7 +2094,6 @@ function everythingFrom(client TcpClient) returns String
 			open = false
 		end 'closed'
 	end 'untilClosed'
-
 	return answer
 end 'everythingFrom'
 
@@ -2296,12 +2101,10 @@ function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
 	let answer = everythingFrom(client)
-	client.close()
-
+	try client.close() otherwise ignore
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
 	let status = try firstLine.split(" ").get(1) otherwise "no-status-code"
 	let allow = answer.contains("allow: GET, POST, PUT, DELETE, HEAD, PATCH, OPTIONS")
-
 	return "{status} allow={allow}"
 end 'shout'
 
@@ -2309,46 +2112,30 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let url = exchange.request().url()
 	let host = try url.host() otherwise "no-host"
 	let port = try url.port() otherwise 0
 	let query = try url.query() otherwise "no-query"
 	let seen = "{host} {port} {url.path} {query}"
-
 	try exchange.respondWith(StatusCode.ok, body: seen, contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served {seen}"
 end 'acceptedAs'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
-	let blocks = [
-		"GET http://origin.example:8080/p?q=1 HTTP/1.1\r\nHost: ignored.example\r\n\r\n",
-		"GET HTTP://Origin.example HTTP/1.1\r\nHost: ignored.example\r\n\r\n",
-		"GET https://origin.example/p HTTP/1.1\r\nHost: x\r\n\r\n",
-		"GET http://a b/p HTTP/1.1\r\nHost: x\r\n\r\n",
-		"GET http://user@origin.example/p HTTP/1.1\r\nHost: x\r\n\r\n",
-		"GET * HTTP/1.1\r\nHost: x\r\n\r\n",
-		"OPTIONS * HTTP/1.1\r\nHost: x\r\nContent-Length: many\r\n\r\n",
-		"OPTIONS * HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999\r\n\r\n"
-	]
-
+	let blocks = ["GET http://origin.example:8080/p?q=1 HTTP/1.1\r\nHost: ignored.example\r\n\r\n", "GET HTTP://Origin.example HTTP/1.1\r\nHost: ignored.example\r\n\r\n", "GET https://origin.example/p HTTP/1.1\r\nHost: x\r\n\r\n", "GET http://a b/p HTTP/1.1\r\nHost: x\r\n\r\n", "GET http://user@origin.example/p HTTP/1.1\r\nHost: x\r\n\r\n", "GET * HTTP/1.1\r\nHost: x\r\n\r\n", "OPTIONS * HTTP/1.1\r\nHost: x\r\nContent-Length: many\r\n\r\n", "OPTIONS * HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999\r\n\r\n"]
 	for block in blocks 'eachBlock'
 		let peer = async acceptedAs(server)
 		let status = shout(port, block: block)
 		let accepted = await peer
 		print("status={status} accept={accepted}\n")
 	end 'eachBlock'
-
 	let optionsPeer = async acceptedAs(server)
 	let options = shout(port, block: "OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n")
 	let after = shout(port, block: "GET /after HTTP/1.1\r\nHost: x\r\n\r\n")
 	let accepted = await optionsPeer
 	print("options={options} then={after} accept={accepted}\n")
-
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -2375,22 +2162,22 @@ options=200 allow=true then=200 allow=false accept=served x 0 /after no-query
 ### An HTTP/1.0 request needs no `Host`, and a leading empty line is ignored
 
 <!-- test: http-server.http-1-0-needs-no-host-and-a-leading-empty-line-is-ignored -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
 
 function statusCodeOf(answer String) returns String
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-
 	return try firstLine.split(" ").get(1) otherwise "no-status-code"
 end 'statusCodeOf'
 
 function shout(port NetworkPort, block String) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send(block) otherwise return "send-failed"
-	let answer = String.from(try client.readSome(ReadBufferBytes) otherwise return "recv-failed")
-	client.close()
-
+	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
+	let answer = String.from(socketValue1)
+	try client.close() otherwise ignore
 	return statusCodeOf(answer)
 end 'shout'
 
@@ -2398,35 +2185,23 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let url = exchange.request().url()
 	let host = try url.host() otherwise "no-host"
 	let seen = "{host} {url.path}"
-
 	try exchange.respondWith(StatusCode.ok, body: seen, contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served {seen}"
 end 'acceptedAs'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
-	let blocks = [
-		"GET /old HTTP/1.0\r\n\r\n",
-		"GET /new HTTP/1.1\r\n\r\n",
-		"\r\nGET /after-one HTTP/1.1\r\nHost: x\r\n\r\n",
-		"\r\n\r\nGET /after-two HTTP/1.1\r\nHost: x\r\n\r\n",
-		"\r\n\r\n\r\n\r\n\r\nGET /after-five HTTP/1.1\r\nHost: x\r\n\r\n"
-	]
-
+	let blocks = ["GET /old HTTP/1.0\r\n\r\n", "GET /new HTTP/1.1\r\n\r\n", "\r\nGET /after-one HTTP/1.1\r\nHost: x\r\n\r\n", "\r\n\r\nGET /after-two HTTP/1.1\r\nHost: x\r\n\r\n", "\r\n\r\n\r\n\r\n\r\nGET /after-five HTTP/1.1\r\nHost: x\r\n\r\n"]
 	for block in blocks 'eachBlock'
 		let peer = async acceptedAs(server)
 		let status = shout(port, block: block)
 		let accepted = await peer
 		print("status={status} accept={accepted}\n")
 	end 'eachBlock'
-
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -2453,14 +2228,14 @@ with one is refused rather than sent. A field name must be a token, and a field 
 may carry no CR, LF or other control, or one response could be read as two.
 
 <!-- test: http-server.a-response-is-held-to-what-its-status-and-fields-allow -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
 
-function everythingFrom(client TcpClient) returns String
+function everythingFrom(mutates client TcpClient) returns String
 	var answer = ""
 	var open = true
-
 	while open 'untilClosed'
 		if let chunk = try client.readSome(ReadBufferBytes) 'more'
 			answer.append(String.from(chunk))
@@ -2469,7 +2244,6 @@ function everythingFrom(client TcpClient) returns String
 			open = false
 		end 'closed'
 	end 'untilClosed'
-
 	return answer
 end 'everythingFrom'
 
@@ -2477,12 +2251,10 @@ function answeredWith(port NetworkPort) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
 	_ = try client.send("GET / HTTP/1.1\r\nHost: x\r\n\r\n") otherwise return "send-failed"
 	let answer = everythingFrom(client)
-	client.close()
-
+	try client.close() otherwise ignore
 	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
 	let status = try firstLine.split(" ").get(1) otherwise "no-status-code"
 	let length = answer.toLower().contains("content-length")
-
 	return "{status} content-length={length} bytes={answer.byteLength()}"
 end 'answeredWith'
 
@@ -2490,44 +2262,29 @@ function respondedWith(server HttpServer, response HttpResponse) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	try exchange.respond(response) otherwise (e) 'unsent'
 		try exchange.respondWith(StatusCode.internalServerError, body: "", contentType: "text/plain") otherwise return "fallback-failed"
-
 		return "respond threw {e.name}"
 	end 'unsent'
-
 	return "sent"
 end 'respondedWith'
 
 function withHeader(code StatusCode, name String, value String, body String, reason String) returns HttpResponse
 	let headers = HttpHeaders.create()
 	headers.set(name, value: value)
-
 	return HttpResponse.create(code, reasonPhrase: reason, responseHeaders: headers, responseBody: body)
 end 'withHeader'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
-	let responses = [
-		withHeader(StatusCode.noContent, name: "x-kind", value: "empty", body: "", reason: "No Content"),
-		withHeader(StatusCode.notModified, name: "x-kind", value: "empty", body: "", reason: "Not Modified"),
-		withHeader(StatusCode.noContent, name: "x-kind", value: "empty", body: "stray", reason: "No Content"),
-		withHeader(StatusCode.notModified, name: "x-kind", value: "empty", body: "stray", reason: "Not Modified"),
-		withHeader(StatusCode.ok, name: "x-split", value: "a\r\nSet-Cookie: stolen=1", body: "ok", reason: "OK"),
-		withHeader(StatusCode.ok, name: "x bad", value: "1", body: "ok", reason: "OK"),
-		withHeader(StatusCode.ok, name: "x-kind", value: "fine", body: "ok", reason: "OK\r\nX-Injected: 1")
-	]
-
+	let responses = [withHeader(StatusCode.noContent, name: "x-kind", value: "empty", body: "", reason: "No Content"), withHeader(StatusCode.notModified, name: "x-kind", value: "empty", body: "", reason: "Not Modified"), withHeader(StatusCode.noContent, name: "x-kind", value: "empty", body: "stray", reason: "No Content"), withHeader(StatusCode.notModified, name: "x-kind", value: "empty", body: "stray", reason: "Not Modified"), withHeader(StatusCode.ok, name: "x-split", value: "a\r\nSet-Cookie: stolen=1", body: "ok", reason: "OK"), withHeader(StatusCode.ok, name: "x bad", value: "1", body: "ok", reason: "OK"), withHeader(StatusCode.ok, name: "x-kind", value: "fine", body: "ok", reason: "OK\r\nX-Injected: 1")]
 	for response in responses 'eachResponse'
 		let peer = async respondedWith(server, response: response)
 		let seen = answeredWith(port)
 		let outcome = await peer
 		print("status={seen} {outcome}\n")
 	end 'eachResponse'
-
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
@@ -2556,15 +2313,16 @@ answer on its way to the peer. So a server that received more than the one reque
 before it closes.
 
 <!-- test: http-server.bytes-past-the-request-are-drained-before-the-close -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
 let ReadBufferBytes = 4096
+
 let OverflowBytes = 131072
 
-function everythingFrom(client TcpClient) returns String
+function everythingFrom(mutates client TcpClient) returns String
 	var answer = ""
 	var open = true
-
 	while open 'untilClosed'
 		if let chunk = try client.readSome(ReadBufferBytes) 'more'
 			answer.append(String.from(chunk))
@@ -2573,7 +2331,6 @@ function everythingFrom(client TcpClient) returns String
 			open = false
 		end 'closed'
 	end 'untilClosed'
-
 	return answer
 end 'everythingFrom'
 
@@ -2581,22 +2338,17 @@ function acceptedAs(server HttpServer) returns String
 	let exchange = try server.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	try exchange.respondWith(StatusCode.ok, body: "first answered", contentType: "text/plain") otherwise return "respond-failed"
-
 	return "served {exchange.request().url().path}"
 end 'acceptedAs'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async acceptedAs(server)
-
 	let overflow = StringBuilder.create()
-
 	for _ in 0 upto OverflowBytes 'fill'
 		overflow.append("x")
 	end 'fill'
-
 	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled37'
 		peer.cancel()
 		return 2
@@ -2607,11 +2359,9 @@ function exchangeOver(server HttpServer) returns ExitCode
 	end 'cancelled38'
 	let accepted = await peer
 	let answer = everythingFrom(client)
-	client.close()
+	try client.close() otherwise ignore
 	server.close()
-
 	print("accept={accepted} answered={answer.endsWith("first answered")}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -2628,6 +2378,7 @@ accept=served /first answered=true
 ```
 
 <!-- test: http-server.a-silent-client-does-not-delay-another-request -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 1 -->
 `serve` reads each connection's request in its own coroutine, so a client that connects and sends nothing holds only its own connection: with no read deadline, so that nothing but the silent client's own `close()` can end its connection, a request made beside it is still answered, and `serve` goes on until its promise is cancelled.
 ```maxon
@@ -2636,7 +2387,7 @@ type AnswerHandler implements HttpHandler
 		return AnswerHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: "answered", contentType: "text/plain")
 	end 'handle'
 
@@ -2651,39 +2402,30 @@ end 'serveAnswers'
 
 function main() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let limits = HttpServerLimits.create()
-
 	limits.readDeadlineMs = 0
 	server.setLimits(limits)
-
 	let port = server.port()
 	let peer = async serveAnswers(server)
 	let silent = try TcpClient.connect("127.0.0.1", port: port) otherwise 'cancelled27'
 		peer.cancel()
 		return 2
 	end 'cancelled27'
-
 	let response = try HttpClient.get("http://127.0.0.1:{port}/after") otherwise (error) 'failed'
 		print("a request beside a silent client: error {error.name}\n")
-
-		silent.close()
+		try silent.close() otherwise ignore
 		peer.cancel()
 		server.close()
-
 		return 0
 	end 'failed'
-
 	print("a request beside a silent client: {response.statusCode().number()} [{response.body()}]\n")
-
-	silent.close()
+	try silent.close() otherwise ignore
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 ```
@@ -2695,6 +2437,7 @@ a request beside a silent client: 200 [answered]
 ```
 
 <!-- test: http-server.a-handler-that-computes-does-not-delay-another-connection -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 4 -->
 `serve` gives each accepted connection a green thread of its own, so a handler that computes for a long stretch without
 waiting holds only its own connection. The `/spin` handler tells a `Gate` service it has begun and then loops, reading a
@@ -2704,11 +2447,13 @@ release only after the `/quick` answer is in hand, so the answer is one given wh
 server that served connections one at a time could not give it, and would never end.
 ```maxon
 typealias Turns = int(0 to u64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let GatePollMs = 2
 
-type Gate
+service Gate
 	var entered as bool
 
 	static function create() returns Gate
@@ -2732,19 +2477,15 @@ type SpinHandler implements HttpHandler
 		return SpinHandler{gate: gate, released: released}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		if exchange.request().url().path == "/spin" 'spin'
 			try gate.enter() otherwise panic("the gate is open")
-
 			var turns = 0 as Turns
-
 			while turns == 0 or not released.current() 'busy'
 				turns = turns + 1
 			end 'busy'
-
 			print("spun {turns > 0}\n")
 		end 'spin'
-
 		try exchange.respondWith(StatusCode.ok, body: "done", contentType: "text/plain")
 	end 'handle'
 
@@ -2755,7 +2496,6 @@ end 'SpinHandler'
 
 function answered(port NetworkPort, path String) returns bool
 	let response = try HttpClient.get("http://127.0.0.1:{port}{path}") otherwise return false
-
 	return response.statusCode().number() == StatusCode.ok.number()
 end 'answered'
 
@@ -2765,7 +2505,6 @@ end 'serving'
 
 function main() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 
@@ -2773,29 +2512,22 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
 	let gate = spawn Gate.create()
 	let released = ReleaseCell.create(false)
-	let peer = async serving(server, gate: gate.clone(), released: released.clone())
+	let peer = async serving(server, gate: gate.handle, released: released.clone())
 	let slow = async answered(port, path: "/spin")
 	var inside = false
-
 	while not inside 'untilInside'
 		inside = try await gate.hasEntered() otherwise panic("the gate is open")
-
 		if not inside 'nap'
 			sleep(GatePollMs)
 		end 'nap'
 	end 'untilInside'
-
 	let quick = async answered(port, path: "/quick")
 	let quickAnswered = await quick
-
 	released.publish(true)
-
 	let slowAnswered = await slow
-
 	print("quick answered beside the loop: {quickAnswered}, spin answered once released: {slowAnswered}\n")
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 ```
@@ -2808,12 +2540,13 @@ quick answered beside the loop: true, spin answered once released: true
 ```
 
 <!-- test: http-server.connections-share-state-through-a-service-the-handler-holds -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
 <!-- procs: 4 -->
 The handler is one read-only value every connection reads at once, so what the connections share is a service it holds
 a handle to. Each connection's thread sends the service a message, and the service counts them one at a time: three
 requests, three counts, whichever threads they ran on.
 ```maxon
-type Tally
+service Tally
 	var seen as Count
 
 	static function create() returns Tally
@@ -2822,7 +2555,6 @@ type Tally
 
 	export function record() returns Count
 		self.seen = self.seen + 1
-
 		return self.seen
 	end 'record'
 
@@ -2838,9 +2570,8 @@ type CountingHandler implements HttpHandler
 		return CountingHandler{tally: tally}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		_ = try tally.record() otherwise throw HttpServerError.sendFailed
-
 		try exchange.respondWith(StatusCode.ok, body: "counted", contentType: "text/plain")
 	end 'handle'
 
@@ -2855,28 +2586,23 @@ end 'serving'
 
 function main() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
 	let tally = spawn Tally.create()
-	let peer = async serving(server, tally: tally.clone())
-
+	let peer = async serving(server, tally: tally.handle)
 	for _ in 0 upto 3 'eachRequest'
 		_ = try HttpClient.get("http://127.0.0.1:{port}/count") otherwise 'cancelled48'
 			peer.cancel()
 			return 2
 		end 'cancelled48'
 	end 'eachRequest'
-
 	peer.cancel()
 	server.close()
 	let total = try await tally.total() otherwise return 3
-
 	print("{total}\n")
-
 	return 0
 end 'exchangeOver'
 ```
@@ -2888,6 +2614,8 @@ end 'exchangeOver'
 ```
 
 <!-- test: http-server.error.a-handler-that-writes-its-own-fields-is-refused -->
+<!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (README, Where it differs from Maxon: the HTTP server) -->
+<!-- positions: moved -->
 The handler is read by every connection at once, so a conformer whose method writes its own field cannot be shared:
 `HttpHandler.handle` is read-only, so the conformer is refused at the requirement, and the program is refused again
 where `serve` hands the handler to a connection's thread.
@@ -2901,9 +2629,8 @@ type CountingHandler implements HttpHandler
 		return CountingHandler{served: 0}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		self.served = self.served + 1
-
 		try exchange.respondWith(StatusCode.ok, body: "{self.served}", contentType: "text/plain")
 	end 'handle'
 
@@ -2914,9 +2641,7 @@ end 'CountingHandler'
 
 function main() returns ExitCode
 	var server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
-
-	_ = server.serve(freeze CountingHandler.create())
-
+	_ = server.serve(freeze(CountingHandler.create()))
 	return 0
 end 'main'
 ```

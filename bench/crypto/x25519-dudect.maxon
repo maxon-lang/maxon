@@ -1,0 +1,89 @@
+// A dudect-style check that X25519's ladder takes the same time whatever its secret (Reparaz, Balasch and Verbauwhede,
+// "Dude, is my code constant time?"): every input made first, X25519.sharedSecret is timed on one fixed public key,
+// each call's private key drawn from one of two classes at random, the same key every time (class 0) or a fresh pseudo-
+// random one (class 1); the calls over 10 times the median are dropped as interrupts, and Welch's t statistic of the
+// two classes' times is printed. |t| above 4.5 says the time depends on the secret; below it, this run found no
+// dependence. The inputs are made before any call is timed: a key made just before its call, by the random class only,
+// moved the times by 0.1% and t to about 10. It is a manual bench, never part of the gate:
+//
+//	maxon-bin/.maxon/maxon build bench/crypto/x25519-dudect.maxon --output=<dir>/x25519-dudect && <dir>/x25519-dudect
+let defaultCalls = 40000
+
+typealias Times = Array with Count
+
+typealias Keys = Array with ByteArray
+
+// next is a step of a linear congruential generator: the class and the bytes of a key, which need no secrecy here.
+function next(x Count) returns Count
+	return ((x and 0x7FFFFFFF) * 1103515245 + 12345) and 0x7FFFFFFF
+end 'next'
+
+function keyFrom(seed Count) returns ByteArray
+	var key = ByteArray.create(0)
+	var x = seed
+	for _ in 0 upto 32 'bytes'
+		x = next(x)
+		key.push(((x shr 16) and 0xFF) as Byte)
+	end 'bytes'
+	return key
+end 'keyFrom'
+
+function main() returns ExitCode
+	let calls = defaultCalls
+	let fixed = keyFrom(1)
+	let peer = try X25519.publicKey(keyFrom(2)) otherwise return 1
+	var keys = Keys.create(0)
+	var classes = Times.create(0)
+	var x = 12345 as Count
+	for _ in 0 upto calls 'inputs'
+		x = next(x)
+		let random = ((x shr 17) and 1) as Count
+		keys.push(keyFrom(x) if random == 1 else fixed.clone())
+		classes.push(random)
+	end 'inputs'
+	var times0 = Times.create(0)
+	var times1 = Times.create(0)
+	var all = Times.create(0)
+	for _ in 0 upto calls 'calls'
+		let key = try keys.pop() otherwise panic("out of range")
+		let random = try classes.pop() otherwise 0
+		let start = Clock.nowNanos()
+		_ = try X25519.sharedSecret(key, peerPublicKey: peer) otherwise ByteArray.create(32)
+		let took = try (Clock.nowNanos() - start) as Count otherwise 0
+		all.push(took)
+		if random == 1 then times1.push(took)
+		if random == 0 then times0.push(took)
+	end 'calls'
+	keys.dropEmpty()
+	var sorted = all.clone()
+	sorted.sort()
+	let median = try sorted.get(sorted.count() / 2) otherwise 0
+	let limit = try median * 10 otherwise median
+	var n0 = 0.0 as FullRangeFloat
+	var sum0 = 0.0 as FullRangeFloat
+	var squares0 = 0.0 as FullRangeFloat
+	for t in times0 'class0'
+		if t > limit then continue 'class0'
+		let v = t as FullRangeFloat
+		n0 = n0 + 1.0
+		sum0 = sum0 + v
+		squares0 = squares0 + v * v
+	end 'class0'
+	var n1 = 0.0 as FullRangeFloat
+	var sum1 = 0.0 as FullRangeFloat
+	var squares1 = 0.0 as FullRangeFloat
+	for t in times1 'class1'
+		if t > limit then continue 'class1'
+		let v = t as FullRangeFloat
+		n1 = n1 + 1.0
+		sum1 = sum1 + v
+		squares1 = squares1 + v * v
+	end 'class1'
+	let mean0 = sum0 / n0
+	let mean1 = sum1 / n1
+	let variance0 = (squares0 - n0 * mean0 * mean0) / (n0 - 1.0)
+	let variance1 = (squares1 - n1 * mean1 * mean1) / (n1 - 1.0)
+	let t = (mean0 - mean1) / Math.pow(variance0 / n0 + variance1 / n1, exponent: 0.5)
+	print("x25519 ladder: {n0} fixed and {n1} random keys, mean {mean0} and {mean1} ns, median {median} ns, t = {t}\n")
+	return 0
+end 'main'

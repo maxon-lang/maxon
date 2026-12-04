@@ -1,0 +1,79 @@
+// A slot that may hold the owner of a service is a union with an empty case. An exchange takes a slot's value out and puts
+// another in, dropping nothing, so a slot is emptied and filled again without the drop of an owner that an assignment would
+// make; the value taken out is ended. The array of slots is walked out by its drain at the end.
+//> slot 1 took worker 10
+//> slot 0 filled with worker 11
+//> slot 1 filled with worker 12
+//> worker 11 works
+//> worker 12 works
+export typealias Amount = int(0 to 1000000)
+
+service Worker
+	var ident as Amount
+
+	static function create(id Amount) returns Self
+		return Self{ident: id}
+	end 'create'
+
+	export function work()
+		print("worker {self.ident} works\n")
+	end 'work'
+
+	export function id() returns Amount
+		return self.ident
+	end 'id'
+end 'Worker'
+
+union Slot
+	empty
+	open(worker Worker.owner)
+end 'Slot'
+
+typealias Slots = Array with Slot
+
+// endSlot ends the owner a slot holds, if it holds one.
+function endSlot(consumes slot Slot, at Amount)
+	match consumes slot 'slot'
+		empty then return
+		open(w) then endOpen(w, at: at)
+	end 'slot'
+end 'endSlot'
+
+function endOpen(consumes w Worker.owner, at Amount)
+	let id = await (try w.id() otherwise panic("a running worker takes the send"))
+	print("slot {at} took worker {id}\n")
+	w.handle.shutdown()
+	w.wait()
+end 'endOpen'
+
+function endWorking(consumes w Worker.owner)
+	try w.work() otherwise ignore
+	w.handle.shutdown()
+	w.wait()
+end 'endWorking'
+
+// fill puts a new worker into the empty slot at, which the exchange gives back.
+function fill(mutates slots Slots, at Amount, id Amount)
+	let i = at as Count
+	match consumes exchange(try slots.get(i) otherwise panic("slots: index out of range"), value: Slot.open(spawn Worker.create(id))) 'old'
+		empty then print("slot {at} filled with worker {id}\n")
+		open(w) then endOpen(w, at: at)
+	end 'old'
+end 'fill'
+
+function main() returns ExitCode
+	var slots = Slots.create(0)
+	slots.push(Slot.empty)
+	slots.push(Slot.open(spawn Worker.create(10)))
+	let taken = exchange(slots.get(1), value: Slot.empty)
+	endSlot(taken, at: 1)
+	fill(slots, at: 0, id: 11)
+	fill(slots, at: 1, id: 12)
+	for s in slots.drain() 'each'
+		match consumes s 'slot'
+			empty then continue 'each'
+			open(w) then endWorking(w)
+		end 'slot'
+	end 'each'
+	return 0
+end 'main'

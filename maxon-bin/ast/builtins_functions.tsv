@@ -1,0 +1,609 @@
+# The built-in functions: the functions and methods on the built-in types of maxon-bin/ast/builtins_types.tsv, and the intrinsic
+# each lowers to. Their rows are three tables by subject, read in this order, which is the order of the rows of every output:
+# maxon-bin/ast/builtins_functions.tsv (the methods of the built-in types and the free functions), builtins_library.tsv (the
+# static functions of __Builtins and the methods of the types that only the library's raw wrappers name) and
+# builtins_raw.tsv (the __Raw intrinsics, which only the runtime calls). gen/builtin reads and checks them and writes from
+# them and the other two tables the declarations, the enums and the dispatch in maxon-bin/. Columns are apart by tabs, a list's
+# words by spaces, and - is an empty cell. A type in a cell is written as a program spells an instance, with the tables' keys
+# as names: a prim's key, a type row's key, the parameters of the owner or of the function, Self for the owner's own
+# instance, and 'X with Y' or 'X with (A, B)' for an instance of a generic type. A row's first column says what it is:
+#
+# function	owner	name	receiver	params	result	throws	intrinsic	facts	instead
+#   a built-in function or method. owner is the key of the type it is a method of, String (Character, Word64, Word32, Word16)
+#   for a method of that primitive, or - for a free function. receiver is static for a static function of a type, mutates or
+#   consumes for a method that takes its receiver so, and - for a free function or a method that takes it by let. params are
+#   its parameters apart by ', ', each 'convention name Type' with the convention left out where it is let, 'name:' for one
+#   that a call labels even where it is the first argument, 'name?' for one after the first that a call may also give by its
+#   place, and ' = case' after a let parameter of an enum row for the case a call that leaves the argument out gives; the type
+#   ByteBuffer takes a ByteArray or a FixedArray with Byte, and AnyArray an array of any element. result is the type it
+#   returns, - for Void. throws is the key of the enum row it throws, which its lowering fails with as a compiled function's
+#   code does. intrinsic is what it lowers to: ast.Intrinsic's intr+intrinsic, ir's lower+intrinsic. instead is what a program
+#   calls in place of a static function of a record whose calls are raw (rawCalls), which E3185 names. facts are words:
+#     checked        the checker refuses arguments that the signature alone cannot, in check+intrinsic+Args.
+#     ownsOperands   the lowering evaluates the receiver and arguments itself rather than being given them.
+#     mayOverlap     an argument of a call may name the receiver's place (E3186 otherwise): the lowering takes the arguments'
+#                    values before it writes the place.
+#     runtimeOnly    only the runtime module may call it (E3152): a raw operation with no runtime between it and the machine.
+#     needsAvx2      a call needs the function it stands in to be at level avx2 (E3982): the 256-bit vector operations, whose
+#                    instructions fault on a processor without AVX2.
+#     lends          the method gives a place in its receiver, or a view of a String's bytes, rather than a value, as a
+#                    function that returns borrowed does.
+#     place          for a method that lends, what it lends is a place in its receiver with a word of its own, which it
+#                    lends with the access its caller has to the receiver, at its address (ast.lendsByAddress), rather than
+#                    a view.
+#     generic=T      the type parameter of a free function or of a method of a built-in generic type, generic=T:Capability
+#                    with the capability it must have.
+#     bound=T:Capability   a bound on a parameter of the owner, one word for each.
+#     field=name     the ast.Builtins field that holds a free function which is not declared by its name, or a method that
+#                    the checker chooses for a call of the name in place of the one declared by it: an overload by the
+#                    arguments' form.
+#     requires=what  what a call must have proved for it to leave through no failure exit: none, indexBelow (argument 0
+#                    below the receiver's count), nonEmpty (the receiver not empty), room (argument 0 plus width at most
+#                    the count: the elements that the access covers are all inside it) or range (a run from argument 0 up
+#                    to argument 1 inside the count: argument 0 at least 0, at most argument 1, and argument 1 at most the
+#                    count). Like count, measure and width it is a fact about the intrinsic, so the rows of one intrinsic
+#                    that say it say the same, and a row that leaves it out takes what another row of the intrinsic says,
+#                    or none.
+#     count=what     what the call does to the receiver's count: keep, grow, growOne, shrink, shrinkOne or change. Left out,
+#                    a method that mutates or consumes its receiver changes the count in a way nothing is known of, and any
+#                    other row keeps it; so an omission costs a proof and never soundness. A row that does not mutate its
+#                    receiver may not say it changes the count.
+#     measure=what   what the call reads of the receiver's count: none, count (its value), isEmpty (whether it is 0), or
+#                    length (a length of the receiver that the analysis does not follow as a place but knows lies below the
+#                    count any buffer reaches).
+#     width=n        how many elements the access covers from its argument 0 on, which requires=room needs inside the
+#                    count: a word read of 8 bytes needs argument 0 + 8 at most the count. Left out it is 1, the one element
+#                    that the other requirements are about; only a requires=room row may say it.
+#     proven=field   the field of the row that does what this row does where the call has proved what it requires: the
+#                    same method of the same type, with no throws.
+#     spans=entry    the entry of maxon-bin/ir/runtime_entries.tsv that every call of the row goes to, which takes each argument
+#                    of a let array parameter as a span: the lowering gives a view (ArrayView with the array's element) as
+#                    its array, start and count, and an array as its box, 0 and its count. spans=inline is a row lowered in
+#                    line, which reads a view's run where it lies.
+#     whole=i        a let array parameter of a row with spans that its span entry takes whole, as an array's box, and so
+#                    that takes no view, one word for each: AES-GCM's key block, which aesGcmInit makes and whose length
+#                    gives the round count.
+# raw	what	instead	hidden
+#   makes the function row above it a door of maxon's raw surface, which only the library tiers may call (E3185), with what
+#   it reaches and what a program uses instead, in maxon's words. hidden (the word, or -) is a method that maxon's library
+#   declares without `public`: a call of it from outside the library tiers is maxon's E3008, "function 'Owner.name' is not
+#   exported", where any other door is E3185.
+
+function	Array	create	static	count ElementIndex	Self	-	ArrayCreate	checked	-
+# create(n, zeroed:) is maxon's one allocation with a stated capacity: zeroed: true is create(n), and zeroed: false an empty
+# array with room for n, which is legal for every element. The flag is a literal.
+function	Array	create	static	count ElementIndex, zeroed Bool	Self	-	ArrayCreateZeroed	checked field=ArrayCreateZeroed	-
+# init makes the array of a raw buffer, which is an array's box. As in maxon the call is no door of its own: the buffer's
+# type is, which only the library tiers name.
+function	Array	init	static	consumes managed ManagedMemory with Element	Self	-	ArrayFromMemory	-	-
+function	Array	filled	static	count ElementIndex, consumes value Element	Self	-	ArrayFilled	bound=Element:Copyable	-
+function	Array	count	-	-	Count	-	ArrayCount	measure=count	-
+function	Array	isEmpty	-	-	Bool	-	ArrayIsEmpty	measure=isEmpty	-
+function	Array	capacity	-	-	ReportedCapacity	-	ArrayCapacity	-	-
+# get and set have a twin that cannot fail, for the call whose index the checker proved below the count. get, first and last
+# lend the element where it is, which the array still owns: a copy is the caller's, written .clone().
+function	Array	get	-	index ElementIndex	Element	ArrayError	ArrayGet	lends place requires=indexBelow proven=ArrayGetProven	-
+function	Array	get	-	index ElementIndex	Element	-	ArrayGetProven	lends place field=ArrayGetProven requires=indexBelow	-
+function	Array	set	mutates	index ElementIndex, consumes value Element	-	ArrayError	ArraySet	bound=Element:Droppable requires=indexBelow count=keep proven=ArraySetProven	-
+function	Array	set	mutates	index ElementIndex, consumes value Element	-	-	ArraySetProven	bound=Element:Droppable field=ArraySetProven requires=indexBelow count=keep	-
+function	Array	push	mutates	consumes value Element	-	-	ArrayPush	count=growOne	-
+# append moves other's elements in after the last, in one copy of their bytes, and frees other's buffer: nothing is copied
+# or dropped, so no element needs a bound.
+function	Array	append	mutates	consumes other Self	-	-	ArrayAppend	count=grow	-
+function	Array	insert	mutates	at ElementIndex, consumes value Element	-	-	ArrayInsert	count=growOne	-
+# remove and pop shrink the count where they succeed and change nothing where they fail, so shrink is true of both exits;
+# their twins, which only succeed, shrink it by exactly one.
+function	Array	remove	mutates	at ElementIndex	Element	ArrayError	ArrayRemove	requires=indexBelow count=shrink proven=ArrayRemoveProven	-
+function	Array	remove	mutates	at ElementIndex	Element	-	ArrayRemoveProven	field=ArrayRemoveProven requires=indexBelow count=shrinkOne	-
+# swapRemove moves out the element at the index in constant time: the last element takes its place (Rust's Vec::swap_remove).
+function	Array	swapRemove	mutates	at ElementIndex	Element	ArrayError	ArraySwapRemove	requires=indexBelow count=shrink proven=ArraySwapRemoveProven	-
+function	Array	swapRemove	mutates	at ElementIndex	Element	-	ArraySwapRemoveProven	field=ArraySwapRemoveProven requires=indexBelow count=shrinkOne	-
+function	Array	pop	mutates	-	Element	ArrayError	ArrayPop	requires=nonEmpty count=shrink proven=ArrayPopProven	-
+function	Array	pop	mutates	-	Element	-	ArrayPopProven	field=ArrayPopProven requires=nonEmpty count=shrinkOne	-
+# dropEmpty ends an array of count 0, the one whose every slot below its count is empty, and traps otherwise.
+function	Array	dropEmpty	consumes	-	-	-	ArrayDropEmpty	-	-
+# clear and truncate drop the elements they remove; reserve makes the buffer hold a count, which no part of the array's value
+# shows; resize grows with zero elements, which the checker holds to an element that has one.
+function	Array	clear	mutates	-	-	-	ArrayClear	bound=Element:Droppable count=shrink	-
+function	Array	truncate	mutates	newLength ElementIndex	-	-	ArrayTruncate	bound=Element:Droppable count=shrink	-
+function	Array	reserve	mutates	minCapacity ElementIndex	-	-	ArrayReserve	count=keep	-
+function	Array	resize	mutates	newLength ElementIndex	-	-	ArrayResize	checked bound=Element:Droppable	-
+# slice is a view of the elements from start up to endIndex, which fails with indexOutOfBounds where they are not a run of
+# the array; it copies nothing, so it has no Copyable bound, where maxon's slice copies: toArray() is the copy.
+function	Array	slice	-	start ElementIndex, endIndex ElementIndex	ArrayView with Element	ArrayError	ArrayMakeView	requires=range proven=ArrayMakeViewProven	-
+function	Array	slice	-	start ElementIndex, endIndex ElementIndex	ArrayView with Element	-	ArrayMakeViewProven	field=ArrayMakeViewProven requires=range	-
+function	Array	growFilled	mutates	newLength ElementIndex, consumes value Element	-	-	ArrayGrowFilled	bound=Element:Copyable	-
+function	Array	refill	mutates	newLength ElementIndex, consumes value Element	-	-	ArrayRefill	bound=Element:Copyable	-
+# contains, containsSequence and equals are maxon's for an element that is Equatable; the checker holds them to the
+# elements this compiler compares itself (checkElementsComparable), and the library's equalsByElements is an array's
+# equals of any other element (ast.runsBuiltin).
+function	Array	contains	-	element Element	Bool	-	ArrayContains	checked	-
+function	Array	containsSequence	-	sequence Self	Bool	-	ArrayContainsSequence	checked	-
+function	Array	equals	-	other Self	Bool	-	ArrayEquals	checked	-
+function	Array	first	-	-	Element	ArrayError	ArrayFirst	lends place requires=nonEmpty proven=ArrayFirstProven	-
+function	Array	first	-	-	Element	-	ArrayFirstProven	lends place field=ArrayFirstProven requires=nonEmpty	-
+function	Array	last	-	-	Element	ArrayError	ArrayLast	lends place requires=nonEmpty proven=ArrayLastProven	-
+function	Array	last	-	-	Element	-	ArrayLastProven	lends place field=ArrayLastProven requires=nonEmpty	-
+# readWord64, readWord32 and readWord16 of a ByteArray are String's (the word of the bytes from the argument on, byte at
+# the argument least significant on every target) and fail with indexOutOfBounds where the room is not inside count(); the
+# checker holds them to an array of bytes (checkArrayReadWordArgs), as it does byteAt.
+function	Array	readWord64	-	at Count	Word64	ArrayError	ArrayReadWord64	checked requires=room width=8 proven=ArrayReadWord64Proven	-
+function	Array	readWord64	-	at Count	Word64	-	ArrayReadWord64Proven	field=ArrayReadWord64Proven requires=room width=8	-
+function	Array	readWord32	-	at Count	Word32	ArrayError	ArrayReadWord32	checked requires=room width=4 proven=ArrayReadWord32Proven	-
+function	Array	readWord32	-	at Count	Word32	-	ArrayReadWord32Proven	field=ArrayReadWord32Proven requires=room width=4	-
+function	Array	readWord16	-	at Count	Word16	ArrayError	ArrayReadWord16	checked requires=room width=2 proven=ArrayReadWord16Proven	-
+function	Array	readWord16	-	at Count	Word16	-	ArrayReadWord16Proven	field=ArrayReadWord16Proven requires=room width=2	-
+# writeWord64, writeWord32 and writeWord16 of a ByteArray write a word over the bytes from the argument on, the word's least
+# significant byte at the argument on every target, as readWord reads it, and fail with indexOutOfBounds where the room is
+# not inside count(); appendWord64, appendWord32 and appendWord16 add the word's bytes in that order after the last, so
+# the count only grows. The checker holds both to an array of bytes (checkArrayWriteWordArgs), as it does readWord.
+function	Array	writeWord64	mutates	at Count, value Word64	-	ArrayError	ArrayWriteWord64	checked requires=room count=keep width=8 proven=ArrayWriteWord64Proven	-
+function	Array	writeWord64	mutates	at Count, value Word64	-	-	ArrayWriteWord64Proven	field=ArrayWriteWord64Proven requires=room count=keep width=8	-
+function	Array	writeWord32	mutates	at Count, value Word32	-	ArrayError	ArrayWriteWord32	checked requires=room count=keep width=4 proven=ArrayWriteWord32Proven	-
+function	Array	writeWord32	mutates	at Count, value Word32	-	-	ArrayWriteWord32Proven	field=ArrayWriteWord32Proven requires=room count=keep width=4	-
+function	Array	writeWord16	mutates	at Count, value Word16	-	ArrayError	ArrayWriteWord16	checked requires=room count=keep width=2 proven=ArrayWriteWord16Proven	-
+function	Array	writeWord16	mutates	at Count, value Word16	-	-	ArrayWriteWord16Proven	field=ArrayWriteWord16Proven requires=room count=keep width=2	-
+function	Array	appendWord64	mutates	value Word64	-	-	ArrayAppendWord64	checked count=grow	-
+function	Array	appendWord32	mutates	value Word32	-	-	ArrayAppendWord32	checked count=grow	-
+function	Array	appendWord16	mutates	value Word16	-	-	ArrayAppendWord16	checked count=grow	-
+
+# A view's operations read the run of the array it sees, as the array's of the same name read the whole array: count,
+# isEmpty, and get, first and last, which lend an element where it stands, read-only, failing with indexOutOfBounds outside
+# the run; toArray copies the run out into an array of its own.
+function	ArrayView	count	-	-	Count	-	ArrayViewCount	measure=count	-
+function	ArrayView	isEmpty	-	-	Bool	-	ArrayViewIsEmpty	measure=isEmpty	-
+function	ArrayView	get	-	index ElementIndex	Element	ArrayError	ArrayViewGet	lends requires=indexBelow proven=ArrayViewGetProven	-
+function	ArrayView	get	-	index ElementIndex	Element	-	ArrayViewGetProven	lends field=ArrayViewGetProven requires=indexBelow	-
+function	ArrayView	first	-	-	Element	ArrayError	ArrayViewFirst	lends requires=nonEmpty proven=ArrayViewFirstProven	-
+function	ArrayView	first	-	-	Element	-	ArrayViewFirstProven	lends field=ArrayViewFirstProven requires=nonEmpty	-
+function	ArrayView	last	-	-	Element	ArrayError	ArrayViewLast	lends requires=nonEmpty proven=ArrayViewLastProven	-
+function	ArrayView	last	-	-	Element	-	ArrayViewLastProven	lends field=ArrayViewLastProven requires=nonEmpty	-
+function	ArrayView	toArray	-	-	Array with Element	-	ArrayViewToArray	bound=Element:Copyable	-
+# slice is a view of the view's elements from start up to endIndex, which fails with indexOutOfBounds where they are not a
+# run of the view, and borrows the array the view does.
+function	ArrayView	slice	-	start ElementIndex, endIndex ElementIndex	Self	ArrayError	ArrayViewSlice	-	-
+# source and start are a view's raw doors, which only the library tiers go through (E3185): the array the view sees, lent
+# under the view's own borrow and read-only, and the index of the view's first element in it, so that library code hands a
+# built-in that takes an array's buffer and an offset (a ByteBuffer parameter) the run a view sees. A view of a fixed array
+# lends the fixed array's box as an array, which it is.
+function	ArrayView	source	-	-	Array with Element	-	ArrayViewSource	lends	-
+raw	the array a view sees is reachable	read the view	-
+function	ArrayView	start	-	-	ElementIndex	-	ArrayViewStart	-	-
+raw	the index of a view's run in its array is reachable	read the view from its index 0	-
+# equals and contains compare elements as an array's built-in equals and contains do, which the checker holds to the
+# elements this compiler compares in place (checkArrayViewEqualsArgs). findFirst is the library's, an array's and a view's
+# alike (stdlib/collections/array).
+function	ArrayView	equals	-	other Self	Bool	-	ArrayViewEquals	checked	-
+function	ArrayView	contains	-	element Element	Bool	-	ArrayViewContains	checked	-
+# readWord64, readWord32 and readWord16 of a view of bytes are a ByteArray's over the view's run, from its index 0.
+function	ArrayView	readWord64	-	at Count	Word64	ArrayError	ArrayViewReadWord64	checked requires=room width=8 proven=ArrayViewReadWord64Proven	-
+function	ArrayView	readWord64	-	at Count	Word64	-	ArrayViewReadWord64Proven	field=ArrayViewReadWord64Proven requires=room width=8	-
+function	ArrayView	readWord32	-	at Count	Word32	ArrayError	ArrayViewReadWord32	checked requires=room width=4 proven=ArrayViewReadWord32Proven	-
+function	ArrayView	readWord32	-	at Count	Word32	-	ArrayViewReadWord32Proven	field=ArrayViewReadWord32Proven requires=room width=4	-
+function	ArrayView	readWord16	-	at Count	Word16	ArrayError	ArrayViewReadWord16	checked requires=room width=2 proven=ArrayViewReadWord16Proven	-
+function	ArrayView	readWord16	-	at Count	Word16	-	ArrayViewReadWord16Proven	field=ArrayViewReadWord16Proven requires=room width=2	-
+
+# A slot array's count, get, push and clear are the array's, at the same intrinsics. Its own are the operations that leave
+# or meet an empty slot, which an array, whose every slot below its count is filled, does not have: create(n), whose n
+# slots are empty where the array's are zero elements, so it is legal for every element; clearSlot, maxon's tombstone of a
+# slot table, which drops the element at an index and leaves its slot empty; fillSlot and takeSlot, its other halves for
+# an element that has no Droppable, which move a value into an empty slot (trapping past the end or where the slot holds
+# an element) and out of a filled one (failing with indexOutOfBounds past the end and emptySlot at an empty slot),
+# dropping nothing; lendSlot, which lends the element at an index, trapping past the end and at an empty slot;
+# createCursor, a cursor of the slot array's own type, whose reads meet an empty slot as lendSlot's do; and dropEmpty.
+# An empty slot is all 0, so over a scalar it is the element 0: those tests catch a misuse only where the zero is no value
+# of the element, and which slots are filled is the slot table's to know (its count, its live keys, flags of its own),
+# so no operation asks the slot array whether a slot is filled.
+function	SlotArray	create	static	count ElementIndex	Self	-	ArrayEmptySlots	-	-
+# adopt makes the slot array of an array's box, every slot filled: the same value under the slot array's type, as an
+# array is made of a raw buffer, so a library collection takes an array literal as its slots with no copy.
+function	SlotArray	adopt	static	consumes array Array with T	Self	-	ArrayFromMemory	-	-
+function	SlotArray	count	-	-	Count	-	ArrayCount	-	-
+function	SlotArray	get	-	index ElementIndex	T	ArrayError	ArrayGet	lends place	-
+function	SlotArray	push	mutates	consumes value T	-	-	ArrayPush	-	-
+function	SlotArray	clearSlot	mutates	at ElementIndex	-	ArrayError	ArrayClearSlot	bound=T:Droppable	-
+function	SlotArray	fillSlot	mutates	at ElementIndex, consumes value T	-	-	ArrayFillSlot	-	-
+function	SlotArray	takeSlot	mutates	at ElementIndex	T	ArrayError	ArrayTakeSlot	-	-
+# A Table's operations are an array's at the same intrinsics, but for push, which gives the key of the element it added,
+# and check, which gives a key of another table's as one of this one's, or fails. Its get and set have no checked form:
+# a key that the range analysis does not prove one of the table's is refused (E3057), and check converts it. It only
+# grows: nothing removes an element or shrinks it, so a key it gave stays one of its keys while the table lives.
+# create makes an empty table: an element it held from the start would have a key that nobody was given.
+function	Table	create	static	-	Self	-	TableCreate	-	-
+function	Table	count	-	-	Count	-	ArrayCount	measure=count	-
+function	Table	isEmpty	-	-	Bool	-	ArrayIsEmpty	measure=isEmpty	-
+function	Table	get	-	key K	Element	-	ArrayGetProven	lends place requires=indexBelow	-
+function	Table	set	mutates	key K, consumes value Element	-	-	ArraySetProven	bound=Element:Droppable requires=indexBelow count=keep	-
+function	Table	push	mutates	consumes value Element	K	-	TablePush	count=growOne	-
+function	Table	check	-	key K	K	ArrayError	TableCheck	-	-
+# A SideTable's get and set take a key below its count, as a table's do, which make and extend relate to its table's count.
+function	SideTable	count	-	-	Count	-	SideTableCount	measure=count	-
+function	SideTable	get	-	key K	Element	-	SideTableGet	lends place requires=indexBelow	-
+function	SideTable	set	mutates	key K, consumes value Element	-	-	SideTableSet	bound=Element:Droppable requires=indexBelow count=keep	-
+# extend grows the side table to the count of a table of its key, each new element a copy of the value it was made with.
+function	SideTable	extend	mutates	to: Table with (K, T)	-	-	SideTableExtend	generic=T count=grow	-
+# keys gives the run of the table's keys from 0 up to its count, keys(from: a) from a, and keys(from: a, to: b) from a up
+# to b, which needs a <= b <= count: a value that names only keys the table gave while the table lives, since it only
+# grows. A `for` over one counts its keys and holds no borrow of the table, so the body may push to it.
+function	Table	keys	-	-	KeyRange with K	-	TableKeys	-	-
+function	Table	keys	-	from: K	KeyRange with K	-	TableKeysFrom	field=TableKeysFrom	-
+function	Table	keys	-	from: K, to K	KeyRange with K	-	TableKeysBetween	field=TableKeysBetween requires=range	-
+# side makes the side table of the table: an element for each of its keys, each a copy of value, which extend copies too.
+function	Table	side	-	consumes value V	SideTable with (K, V)	-	TableSide	generic=V:Copyable	-
+function	Table	reserve	mutates	minCapacity ElementIndex	-	-	ArrayReserve	count=keep	-
+# awaitAny of a slot array of promises is an array's (Array's awaitAny): the same box, a slot that holds none skipped.
+function	SlotArray	awaitAny	-	-	ElementIndex	-	ArrayAwaitAny	checked	-
+function	SlotArray	lendSlot	-	at ElementIndex	T	-	ArrayLendSlot	lends place	-
+function	SlotArray	createCursor	-	-	SlotArrayCursor with T	ManagedMemoryError	CursorCreate	-	-
+# clear drops the element of every filled slot, skipping the empty ones as an array's drop does, and keeps the buffer.
+function	SlotArray	clear	mutates	-	-	-	ArrayClear	bound=T:Droppable	-
+# dropEmpty ends a slot array whose every slot is empty, with no test of its own: the slot table that calls it knows
+# how many elements it holds, as an array knows its count, and tests that.
+function	SlotArray	dropEmpty	consumes	-	-	-	SlotArrayDropEmpty	-	-
+
+# A FixedArray is an array's box of its count of elements, which never grows. create() makes the count its type states,
+# zeroed, and create(value:) copies of the value; a runtime-sized one takes the count, create(n) and create(n, value:),
+# which the checker chooses for a call of create by its arguments. get and set at an index the checker proves inside
+# the count are the rows that cannot fail, which an array's get and set share.
+function	FixedArray	create	static	-	Self	-	FixedArrayCreate	checked	-
+function	FixedArray	create	static	consumes value: Element	Self	-	FixedArrayFilled	bound=Element:Copyable field=FixedArrayCreateFilled	-
+function	FixedArray	create	static	count ElementIndex	Self	-	FixedArrayCreateCounted	checked field=FixedArrayCreateCounted	-
+function	FixedArray	create	static	count ElementIndex, consumes value Element	Self	-	ArrayFilled	bound=Element:Copyable field=FixedArrayCreateCountedFilled	-
+function	FixedArray	count	-	-	Count	-	FixedArrayCount	measure=count	-
+function	FixedArray	get	-	index ElementIndex	Element	ArrayError	ArrayGet	lends place requires=indexBelow proven=FixedArrayGetProven	-
+function	FixedArray	get	-	index ElementIndex	Element	-	ArrayGetProven	lends place field=FixedArrayGetProven requires=indexBelow	-
+function	FixedArray	set	mutates	index ElementIndex, consumes value Element	-	ArrayError	ArraySet	bound=Element:Droppable requires=indexBelow count=keep proven=FixedArraySetProven	-
+function	FixedArray	set	mutates	index ElementIndex, consumes value Element	-	-	ArraySetProven	bound=Element:Droppable field=FixedArraySetProven requires=indexBelow count=keep	-
+function	FixedArray	refill	mutates	consumes value Element	-	-	FixedArrayRefill	bound=Element:Copyable count=keep	-
+
+# A buffer's length is the count of its elements, and get lends the one at an index below it, as an array's does.
+function	ManagedMemory	length	-	-	Count	-	ArrayCount	-	-
+function	ManagedMemory	get	-	index ElementIndex	T	ManagedMemoryError	ArrayGet	lends	-
+# byteAt is maxon's name for get of a buffer of bytes, which the library reads an answer of the runtime by. maxon's reads the
+# bytes of any element that holds no address; here only a buffer of bytes has it, since every other element is read by get.
+function	ManagedMemory	byteAt	-	index ElementIndex	Byte	ManagedMemoryError	ManagedByteAt	checked	-
+# The buffer operations of maxon that an array operation does the same as, each of which throws where maxon's does. A
+# buffer is the array here, so set is bounded by the length where maxon's is by the capacity, slice copies where maxon's is
+# a view of the parent, and grow is reserve, which changes nothing a program sees. What has no counterpart is not
+# provided: setByte, which writes a buffer under another type than its element's, a buffer of no element type, a view that
+# shares a buffer, and a write that detaches a shared buffer.
+function	ManagedMemory	capacity	-	-	ReportedCapacity	-	ArrayCapacity	-	-
+# elementSize is the bytes an element takes, what sizeof gives for it: a constant of the instance, which maxon's driftsort
+# sizes its scratch by. No element is bit-packed here, so it is never maxon's negative bit width.
+function	ManagedMemory	elementSize	-	-	FullRangeInt	-	ArrayElementSize	-	-
+# create is maxon's buffer of a stated capacity: empty, with room for capacity elements, as Array.create(n, zeroed: false) is.
+# maxon's buffer takes its element's layout from elementSize; here the instance has it, so the call names the instance
+# (a typealias of it, or where the result goes), and an elementSize that is not the bytes an element of it takes in the
+# buffer (1 for a byte, a word for a word) fails invalidAllocation.
+function	ManagedMemory	create	static	capacity ElementIndex, elementSize? Count	Self	ManagedMemoryError	ManagedMemoryCreate	-	-
+function	ManagedMemory	set	mutates	index ElementIndex, consumes value? T	-	ManagedMemoryError	ArraySet	bound=T:Droppable	-
+# swap exchanges two elements where they are: neither is copied or dropped, so no element needs a bound. It is the buffer's
+# row, and maxon's Array.swap, which its sorts call, is library code over it.
+function	ManagedMemory	swap	mutates	i ElementIndex, j? ElementIndex	-	ManagedMemoryError	ArraySwap	-	-
+function	ManagedMemory	append	mutates	consumes other Self	-	-	ArrayAppend	-	-
+function	ManagedMemory	remove	mutates	at ElementIndex	T	ManagedMemoryError	ArrayRemove	-	-
+function	ManagedMemory	swapRemove	mutates	at ElementIndex	T	ManagedMemoryError	ArraySwapRemove	-	-
+function	ManagedMemory	clear	mutates	-	-	-	ArrayClear	bound=T:Droppable	-
+function	ManagedMemory	slice	-	start ElementIndex, endIndex? ElementIndex	Self	ManagedMemoryError	ArraySlice	bound=T:Copyable	-
+function	ManagedMemory	grow	mutates	newCapacity ElementIndex	-	-	ArrayReserve	-	-
+function	ManagedMemory	setLength	mutates	newLength ElementIndex	-	-	ArrayResize	checked bound=T:Droppable	-
+# A cursor starts at the first element, so an empty buffer has none; a move that would leave the elements fails and
+# leaves it where it was, so a cursor always names an element, which current() lends.
+function	ManagedMemory	createCursor	-	-	ManagedMemoryCursor with T	ManagedMemoryError	CursorCreate	-	-
+function	ManagedMemoryCursor	current	-	-	T	-	CursorCurrent	lends	-
+function	ManagedMemoryCursor	index	-	-	Natural	-	CursorIndex	-	-
+function	ManagedMemoryCursor	advance	mutates	-	-	ManagedMemoryError	CursorAdvance	-	-
+function	ManagedMemoryCursor	retreat	mutates	-	-	ManagedMemoryError	CursorRetreat	-	-
+function	ManagedMemoryCursor	seek	mutates	index ElementIndex	-	ManagedMemoryError	CursorSeek	-	-
+function	ManagedMemoryCursor	peek	-	ahead ElementIndex	T	ManagedMemoryError	CursorPeek	lends	-
+function	SlotArrayCursor	current	-	-	T	-	CursorCurrent	lends	-
+function	SlotArrayCursor	index	-	-	ElementIndex	-	CursorIndex	-	-
+function	SlotArrayCursor	advance	mutates	-	-	ManagedMemoryError	CursorAdvance	-	-
+function	SlotArrayCursor	retreat	mutates	-	-	ManagedMemoryError	CursorRetreat	-	-
+function	SlotArrayCursor	seek	mutates	index ElementIndex	-	ManagedMemoryError	CursorSeek	-	-
+function	SlotArrayCursor	peek	-	ahead ElementIndex	T	ManagedMemoryError	CursorPeek	lends	-
+function	StringCursor	create	static	text String	Self	ManagedMemoryError	StringCursorCreate	-	-
+function	StringCursor	current	-	-	String	-	StringCursorCurrent	lends	-
+function	StringCursor	advance	mutates	-	-	ManagedMemoryError	StringCursorAdvance	-	-
+
+# A buffer of groups is made of empty pairs, each group's control word the one given, and keeps its count of groups. A
+# pair is named by its index over every group, eight to a group. Each half of a pair is lent, written and taken on its
+# own; a write drops what the half held, a take leaves it empty, and an index past the groups traps.
+function	GroupMemory	create	static	groups ElementIndex, control Count	Self	-	GroupsCreate	-	-
+function	GroupMemory	groups	-	-	Count	-	GroupsCount	-	-
+function	GroupMemory	control	-	group ElementIndex	Count	-	GroupsControl	-	-
+function	GroupMemory	setControl	mutates	group ElementIndex, value Count	-	-	GroupsSetControl	-	-
+function	GroupMemory	first	-	at ElementIndex	A	-	GroupsFirst	lends place	-
+function	GroupMemory	second	-	at ElementIndex	B	-	GroupsSecond	lends place	-
+function	GroupMemory	put	mutates	at ElementIndex, consumes first A, consumes second B	-	-	GroupsPut	bound=A:Droppable bound=B:Droppable	-
+function	GroupMemory	setSecond	mutates	at ElementIndex, consumes value B	-	-	GroupsSetSecond	bound=B:Droppable	-
+function	GroupMemory	takeFirst	mutates	at ElementIndex	A	-	GroupsTakeFirst	-	-
+function	GroupMemory	takeSecond	mutates	at ElementIndex	B	-	GroupsTakeSecond	-	-
+function	GroupMemory	clear	mutates	at ElementIndex	-	-	GroupsClear	bound=A:Droppable bound=B:Droppable	-
+
+# fromWord and word are the library's door to a slot key's word, which a slot map of the library packs its slot and the
+# slot's generation into; each is the word itself.
+function	SlotKey	fromWord	static	word Count	Self	-	SlotKeyFromWord	-	-
+raw	a slot key is made of a word	use the slot key a slot map's 'insert' gives	-
+function	SlotKey	word	-	-	Count	-	SlotKeyWord	-	-
+raw	a slot key's word is read	compare slot keys with '=='	-
+
+# byteLength is the count that the range analysis follows of a String, as count() is of an array: a requires line and a
+# loop's invariant may state it, and the reads of a word below prove against it.
+function	String	byteLength	-	-	Count	-	StringByteLength	measure=count	-
+function	String	byteAt	-	index Count	Byte	-	StringByteAt	-	-
+# readWord64, readWord32 and readWord16 are the 8, 4 and 2 bytes from the byte at the argument on, read as one word whose
+# least significant byte is the byte at the argument, on every target (little-endian: a target of the other order reads
+# the bytes and swaps them, and byteSwapped of the result is then the plain load). Each fails with invalidIndex unless
+# the argument plus the width is at most byteLength(); its twin, which the checker chooses for a call it proved the room
+# of, does not fail.
+function	String	readWord64	-	at Count	Word64	StringError	StringReadWord64	requires=room width=8 proven=StringReadWord64Proven	-
+function	String	readWord64	-	at Count	Word64	-	StringReadWord64Proven	field=StringReadWord64Proven requires=room width=8	-
+function	String	readWord32	-	at Count	Word32	StringError	StringReadWord32	requires=room width=4 proven=StringReadWord32Proven	-
+function	String	readWord32	-	at Count	Word32	-	StringReadWord32Proven	field=StringReadWord32Proven requires=room width=4	-
+function	String	readWord16	-	at Count	Word16	StringError	StringReadWord16	requires=room width=2 proven=StringReadWord16Proven	-
+function	String	readWord16	-	at Count	Word16	-	StringReadWord16Proven	field=StringReadWord16Proven requires=room width=2	-
+# byteSwapped is the bytes of a word in the other order: x64's bswap of a register (rol r16, 8 for 16 bits) and arm64's
+# rev (rev16 for 16 bits). It is how a big-endian word is read, as the load of it and a swap, which a target of the
+# other byte order makes the plain load.
+function	Word64	byteSwapped	-	-	Word64	-	Word64ByteSwapped	-	-
+function	Word32	byteSwapped	-	-	Word32	-	Word32ByteSwapped	-	-
+function	Word16	byteSwapped	-	-	Word16	-	Word16ByteSwapped	-	-
+# sliceBytes is maxon's name for the byte range, which keeps slice for a range of graphemes. It and the other slicing
+# methods (slice, sliceLength and the trims) lend a view of the receiver's bytes, which the caller copies to keep.
+function	String	sliceBytes	-	start Count, endPos Count	String	-	StringSliceBytes	lends	-
+function	String	toByteArray	-	-	ByteArray	-	StringToByteArray	-	-
+function	String	from	static	bytes ByteArray	String	-	StringFrom	spans=BytesToStringSpan	-
+# byteAtOrPanic is byteAt for a caller that checked the index, as maxon's library names it; byteAt here traps past the
+# end already.
+function	String	byteAtOrPanic	-	index Count	Byte	-	StringByteAt	-	-
+# The library's doors to a String's bytes as a buffer: maxon's addressableBytes() lends the String's own buffer, and
+# init(managed) wraps a buffer as a String. A String here owns its bytes, which the String itself may hold where they
+# are few, so each is a copy, read through the String's bytes as every member reads them.
+function	String	addressableBytes	-	-	ManagedMemory with Byte	-	StringToByteArray	-	-
+raw	a String's bytes are taken as a raw '__ManagedMemory' buffer	use 'toByteArray()' or 'bytes()'	hidden
+function	String	init	static	managed ManagedMemory with Byte	String	-	StringFrom	-	-
+raw	a String is made of a raw '__ManagedMemory' buffer	use 'String.from(bytes)'	-
+# A cstring is the two words of the String it was made of, a distinct type that only the library tiers name: cstr() hands
+# them over as they are and costs nothing, and a runtime row that takes one makes the zero-terminated copy it needs
+# itself and frees it before it returns. fromCString is its inverse, a copy of the bytes before the first NUL.
+function	String	cstr	-	-	CString	-	StringCStr	-	-
+raw	a String's bytes are taken as a NUL-terminated 'cstring'	pass the String itself	-
+function	String	fromCString	static	cs CString	String	-	StringFromCString	-	-
+raw	a String is made of a NUL-terminated 'cstring'	use 'String.from(bytes)'	hidden
+function	String	bytes	-	-	ByteView	-	StringBytes	-	-
+function	String	codepoints	-	-	CodepointView	-	StringCodepoints	-	-
+function	String	utf16	-	-	Utf16View	-	StringUtf16	-	-
+function	ByteView	createIterator	-	-	ByteIterator	IterationError	ByteViewCreateIterator	-	-
+function	ByteView	count	-	-	Count	-	ByteViewCount	measure=length	-
+function	ByteIterator	current	-	-	Byte	-	ByteIteratorCurrent	-	-
+function	ByteIterator	advance	mutates	-	-	IterationError	ByteIteratorAdvance	-	-
+function	CodepointView	createIterator	-	-	CodepointIterator	IterationError	CodepointViewCreateIterator	-	-
+function	CodepointView	count	-	-	Count	-	CodepointViewCount	measure=length	-
+function	CodepointIterator	current	-	-	Codepoint	-	CodepointIteratorCurrent	-	-
+function	CodepointIterator	advance	mutates	-	-	IterationError	CodepointIteratorAdvance	-	-
+function	Utf16View	createIterator	-	-	Utf16Iterator	IterationError	Utf16ViewCreateIterator	-	-
+function	Utf16View	count	-	-	Count	-	Utf16ViewCount	measure=length	-
+function	Utf16Iterator	current	-	-	CodeUnit16	-	Utf16IteratorCurrent	-	-
+function	Utf16Iterator	advance	mutates	-	-	IterationError	Utf16IteratorAdvance	-	-
+function	String	isEmpty	-	-	Bool	-	StringIsEmpty	-	-
+# isAscii is maxon's: whether every byte is below 0x80. hasSingleByteGraphemes is the library's question of maxon's
+# String, whether every grapheme cluster is one byte (every byte below 0x80 and none a carriage return), which the
+# grapheme walks of helpers/string/grapheme.maxon ask before they walk. maxon keeps it in a field of the String; here
+# it is the String's ASCII bit where that is set and a scan of the bytes where it is not (rt.str.singleByteGraphemes).
+function	String	isAscii	-	-	Bool	-	StringIsAscii	-	-
+function	String	hasSingleByteGraphemes	-	-	Bool	-	StringHasSingleByteGraphemes	-	-
+raw	a String is asked whether each grapheme cluster is one byte	use 'count()' and 'byteLength()'	hidden
+function	String	equals	-	other String	Bool	-	StringEquals	-	-
+# append moves the string to a new one, joined, and stores that in the receiver's place.
+# count and every position in a string are of grapheme clusters; startIndex, endIndex and the searches give a StringIndex.
+function	String	count	-	-	Count	-	StringCount	measure=length	-
+function	String	contains	-	needle String	Bool	-	StringContains	-	-
+function	String	startsWith	-	prefix String	Bool	-	StringStartsWith	-	-
+function	String	endsWith	-	suffix String	Bool	-	StringEndsWith	-	-
+function	String	findFirst	-	needle String	StringIndex	StringError	StringFindFirst	-	-
+function	String	findLast	-	needle String	StringIndex	StringError	StringFindLast	-	-
+# indexAfter is the index of the grapheme cluster after the one at an index, which fails with invalidIndex at the end.
+function	String	indexAfter	-	idx StringIndex	StringIndex	StringError	StringIndexAfter	-	-
+function	String	startIndex	-	-	StringIndex	-	StringStartIndex	-	-
+function	String	endIndex	-	-	StringIndex	-	StringEndIndex	-	-
+function	String	slice	-	start StringIndex, endIndex StringIndex	String	-	StringSlice	lends	-
+function	String	sliceLength	-	start StringIndex, length Count	String	-	StringSliceLength	lends	-
+function	String	replace	-	old String, with String	String	-	StringReplace	-	-
+function	String	replaceFirst	-	old String, with String	String	-	StringReplaceFirst	-	-
+# trim takes no CharacterSet: it removes whitespace and newlines, maxon's default.
+function	String	toLower	-	-	String	-	StringToLower	-	-
+function	String	toUpper	-	-	String	-	StringToUpper	-	-
+# A Character's members that read its bytes, which are maxon's: equality and order are of the bytes, and codepoint decodes the
+# first code point of the cluster.
+function	Character	byteLength	-	-	Count	-	CharacterByteLength	measure=length	-
+# bytes and codepoints are views of a String of the character's bytes, as maxon's are of its toString(), which the
+# interpolation "{c}" is here.
+function	Character	bytes	-	-	ByteView	-	CharacterBytes	-	-
+function	Character	codepoints	-	-	CodepointView	-	CharacterCodepoints	-	-
+function	Character	codepoint	-	-	Codepoint	-	CharacterCodepoint	-	-
+function	Character	asciiValue	-	-	AsciiValue	CharacterError	CharacterAsciiValue	-	-
+function	Character	equals	-	other Character	Bool	-	CharacterEquals	-	-
+# advanceBy steps over the scalar values, so the surrogate block is no step, and fromCodepoint encodes one; each panics, as
+# maxon's does, on a surrogate, which a Codepoint holds, and advanceBy past the first or the last scalar value.
+function	Character	advanceBy	-	n CodepointDelta	Character	-	CharacterAdvanceBy	-	-
+function	Character	fromCodepoint	static	cp Codepoint	Character	-	CharacterFromCodepoint	-	-
+# charAt is the cluster that starts at an index, and containsCharacter whether the string holds the character's bytes.
+function	String	charAt	-	idx StringIndex	Character	-	StringCharAt	-	-
+function	String	containsCharacter	-	character Character	Bool	-	StringContainsCharacter	-	-
+function	StringIndex	charIndex	-	-	Count	-	StringIndexCharIndex	-	-
+function	StringIndex	bytePos	-	-	Count	-	StringIndexBytePos	-	-
+
+# freeze takes a value and gives an immutable frozen value, which the last owner drops; share gives another owner
+# of the same frozen value, and is declared over any type, which the checker narrows; thaw gives an owned copy of what
+# a frozen value holds.
+function	-	freeze	-	consumes x T	Frozen with T	-	Freeze	checked generic=T:Droppable	-
+function	-	share	-	x T	T	-	Share	checked generic=T	-
+function	-	thaw	-	x Frozen with T	T	-	Thaw	checked generic=T:Copyable	-
+# The float functions of maxon: trunc gives the integer toward zero and the others a float. Each takes a float of any
+# range, and an integer constant, which converts. A parameter named _ is positional, as a maxon builtin's are.
+function	-	trunc	-	_ Float	FullRangeInt	-	FloatTrunc	-	-
+function	-	round	-	_ Float	Float	-	FloatRound	-	-
+function	-	floor	-	_ Float	Float	-	FloatFloor	-	-
+function	-	ceil	-	_ Float	Float	-	FloatCeil	-	-
+function	-	sqrt	-	_ Float	Float	-	FloatSqrt	-	-
+function	-	abs	-	_ Float	Float	-	FloatAbs	-	-
+function	-	min	-	_ Float, _ Float	Float	-	FloatMin	-	-
+function	-	max	-	_ Float, _ Float	Float	-	FloatMax	-	-
+# exchange moves a value into a place and gives back the one that was there, so the place is never dropped.
+function	-	exchange	-	mutates place T, consumes value T	T	-	Exchange	ownsOperands generic=T	-
+
+# The OS functions are maxon's stdlib, names, labels, results and errors.
+function	CommandLine	args	static	-	StringArray	-	CommandLineArgs	-	-
+function	Process	environmentVariable	static	name String	String	ProcessIntrospectionError	ProcessEnvironmentVariable	-	-
+function	Process	executablePath	static	-	FilePath	ProcessIntrospectionError	ProcessExecutablePath	-	-
+# id is maxon's Process.id, a Pid.
+function	Process	id	static	-	Pid	-	ProcessId	-	-
+# setExitCode is how a behaviour, which runs after main has returned, decides the code the process ends with.
+function	Process	setExitCode	static	code ExitCode	-	-	ProcessSetExitCode	-	-
+# exit ends the process at once with the code, as Rust's process::exit and Go's os.Exit do: nothing is dropped, no
+# other green thread or service finishes, and an executable that counts its boxes reports no leak. What was written
+# to standard output and error is out, since every write reaches them unbuffered. The checker takes a statement that
+# calls it for one that never completes, as a panic (check.exitsProcess). The ordinary way to end a program is to
+# return from main, with setExitCode for the code when behaviours run after it; maxon's library has no exit.
+function	Process	exit	static	code ExitCode	-	-	ProcessExitAtOnce	-	-
+# enterBackgroundPriority is maxon's Process.enterBackgroundPriority: this process, and the processes and threads it starts after it,
+# run at background scheduling priority, and the answer is the priority the system reports then, a second reading: Windows' priority
+# class (16384, BELOW_NORMAL_PRIORITY_CLASS) or a POSIX nice value (10). maxon's BackgroundPriority is a FullRangeInt.
+function	Process	enterBackgroundPriority	static	-	FullRangeInt	-	ProcessEnterBackgroundPriority	-	-
+# nowNanos is maxon's Clock.nowNanos.
+function	Clock	nowNanos	static	-	InstantNanos	-	ClockNowNanos	-	-
+# processorCount is maxon's Scheduler.processorCount, whose SchedulerProcessorCount is an unsigned 64-bit integer; here it is a
+# WorkerCount, at least 1, which a parallel loop's @workers setting takes as it is.
+function	Scheduler	processorCount	static	-	WorkerCount	-	SchedulerProcessorCount	-	-
+# yield is maxon's Scheduler.yield: the coroutines of the caller's strand that wait to run, else the green threads that
+# are runnable, run before the caller goes on.
+function	Scheduler	yield	static	-	-	-	SchedulerYield	-	-
+# pinToMachine and unpinFromMachine are maxon's, Go's LockOSThread and UnlockOSThread: the calling green thread runs only
+# on the thread running it now, and that thread runs no other green thread, until as many unpins as pins. A pin gives
+# whether there is a machine to pin to, which off a green thread is the thread itself.
+function	Scheduler	pinToMachine	static	-	Bool	-	SchedulerPinToMachine	-	-
+function	Scheduler	unpinFromMachine	static	-	-	-	SchedulerUnpinFromMachine	-	-
+# pinDepth is how many pins the calling green thread holds, and currentMachine the machine (thread) running it, numbered
+# from 1 in the order the threads started; 0 is no machine.
+function	Scheduler	pinDepth	static	-	Count	-	SchedulerPinDepth	-	-
+function	Scheduler	currentMachine	static	-	Count	-	SchedulerCurrentMachine	-	-
+# machineCpuCount is maxon's: the machine's logical processors, at least 1, whatever MAXON_MAX_PROCS asks.
+function	Scheduler	machineCpuCount	static	-	Count	-	SchedulerMachineCpuCount	-	-
+# counters is maxon's: the scheduler's counts of its events, each read on its own as maxon's fourteen __Builtins.sched*
+# reads are (rt.schedCounter). Asking installs the scheduler, as maxon's does.
+function	Scheduler	counters	static	-	SchedulerCounters	-	SchedulerCounters	-	-
+# quiesce is maxon's: the calling green thread waits until nothing else can run, every other processor idle with no timer,
+# event or blocking call pending, and answers how many green threads and behaviours are left live. One green thread waits
+# at a time: a second ends the program with maxon's runtime abort 123.
+function	Scheduler	quiesce	static	-	Count	-	SchedulerQuiesce	-	-
+# shutdown is maxon's: the service's mailbox closes, so every later send fails with serviceStopped, and the messages
+# queued already run. It always succeeds.
+function	Service	shutdown	-	-	-	-	ServiceShutdown	-	-
+# stopNow ends a service whose type implements StopsNow at once: its mailbox closes as at shutdown, and the messages
+# queued are not handled: each drops what it holds, and the await of its reply fails with serviceStopped.
+function	Service	stopNow	-	-	-	-	ServiceStopNow	-	-
+# stopped is a promise of no value that the end of the service completes: once its mailbox is closed and its last message
+# has ended, or once it is freed. The checker gives the call its promise's type, which no row can name.
+function	Service	stopped	-	-	-	-	ServiceStopped	-	-
+# post makes a message to post to the service later, `h.post(T.Message.kind(...))`, a value of the service's own message
+# union whose kind gives no reply: the library's PostedMessage, whose record holds a hold on the service, which every
+# source of a posted message takes (notifyStopped, a socket's readiness). The checker types its argument and its result,
+# which no row can name.
+function	Service	post	-	-	-	-	ServicePost	-	-
+# notifyStopped tells a service by a message once the service ends: `h.notifyStopped(watcher.post(m))` posts m to the
+# service it was made for, as the runtime posts a message (README, "Stops"). The checker types its argument, the library's
+# PostedMessage, which no row can name.
+function	Service	notifyStopped	-	-	-	-	ServiceNotifyStopped	-	-
+# mostQueued is the most messages the service has had queued at once, as its slowed sends counted them: exact once that
+# passed a turn's worth, so a test holds backpressure to its bound without timing it.
+function	Service	mostQueued	-	-	Count	-	ServiceMostQueued	-	-
+raw	a service's queue length is read	let the runtime's backpressure bound it	-
+# wait, shutdown and stopNow end an owner, which each consumes: wait waits until the service has ended, however it ends,
+# shutdown closes its mailbox as a handle's does, so the messages queued still run, and stopNow ends it at once.
+function	ServiceOwner	wait	consumes	-	-	-	ServiceOwnerWait	-	-
+function	ServiceOwner	shutdown	consumes	-	-	-	ServiceOwnerShutdown	-	-
+function	ServiceOwner	stopNow	consumes	-	-	-	ServiceOwnerStopNow	-	-
+# cancel is maxon's: it consumes the promise; a coroutine that has not started never runs, and one that has runs on with
+# each sleep it is in or makes ending at once, and the cancel waits for it to finish and drops what it gave.
+function	Promise	cancel	consumes	-	-	-	PromiseCancel	-	-
+# answer is maxon's: it consumes the Reply and completes its sender's await with the value, which never waits.
+function	Reply	answer	consumes	consumes value T	-	-	ReplyAnswer	-	-
+# replyLater is what `reply.later()` in a message calls, at the message's reply type: the message's own reply, taken
+# out of the behaviour that runs it, as a Reply.
+function	-	replyLater	-	-	Reply with T	-	ReplyLater	generic=T field=ReplyLater	-
+# awaitAny is maxon's: it waits until a promise of an array of them has finished and gives the index of the first that has,
+# consuming none; a slot a take left empty is skipped.
+function	Array	awaitAny	-	-	ElementIndex	-	ArrayAwaitAny	checked	-
+# isComplete is maxon's: whether the coroutine or the reply has finished, which neither waits nor consumes the promise.
+function	Promise	isComplete	-	-	Bool	-	PromiseIsComplete	-	-
+function	FilePath	from	static	path String	Self	FilePathError	FilePathFrom	-	-
+function	FilePath	init	static	value String	Self	-	FilePathInit	-	-
+function	FilePath	toString	-	-	String	-	FilePathToString	-	-
+function	File	readText	static	path FilePath	String	FileReadError	FileReadText	-	-
+# readBinary is maxon's: the whole content of a file as bytes, read as readText reads it.
+function	File	readBinary	static	path FilePath	ByteArray	FileReadError	FileReadBinary	-	-
+function	File	writeText	static	path FilePath, content String, mode FilePermission = normal	-	FileWriteError	FileWriteText	-	-
+function	File	writeBinary	static	path FilePath, content ByteArray, mode FilePermission = normal	-	FileWriteError	FileWriteBinary	spans=OsWriteBinaryModeSpan	-
+function	File	rename	static	from FilePath, to FilePath	-	FileRenameError	FileRename	-	-
+# renameNew is maxon's: a rename onto a destination that must not be there, the check and the move one step, so that of two
+# renames onto one path exactly one wins and the other throws alreadyExists.
+function	File	renameNew	static	from FilePath, to FilePath	-	FileRenameError	FileRenameNew	-	-
+function	File	delete	static	path FilePath	-	FileDeleteError	FileDelete	-	-
+# exists is maxon's File.exists: whether a file or a directory is at the path.
+function	File	exists	static	path FilePath	Bool	-	FileExists	-	-
+function	File	info	static	path FilePath	FileInfo	FileInfoError	FileInfo	-	-
+# modeWord is the word of a file's kind and permission bits that the library's File.mode and File.linkMode read
+# (stdlib/system/file), of the link itself where followLinks is false; readLink is the text a symbolic link holds.
+function	File	modeWord	static	path FilePath, followLinks Bool	Count	FileInfoError	FileModeWord	-	-
+raw	a file's mode is read as a word	use 'File.mode(path)' or 'File.linkMode(path)'	-
+function	File	readLink	static	path FilePath	String	FileLinkError	FileReadLink	-	-
+# setTimes is Go's os.Chtimes: it sets the time a file was last read and the time it was last written, at the file system's own
+# resolution, of what a symbolic link names where the path is one. A Timestamp that Timestamp.unixNanos would refuse (more than
+# about 292 years from 1970) is refused as failed before the system is asked, the same on every system; of a time inside that
+# range the system keeps what its file system holds (an old file system that stops at 2038 answers as it does).
+function	File	setTimes	static	path FilePath, accessedTime Timestamp, modifiedTime Timestamp	-	FileInfoError	FileSetTimes	-	-
+function	Directory	isDirectory	static	path FilePath	Bool	-	DirectoryIsDirectory	-	-
+# exists is maxon's name for the same question: a path that names an entry that is not a directory is not one.
+function	Directory	exists	static	path FilePath	Bool	-	DirectoryIsDirectory	-	-
+# create makes the missing parents too, and gives whether the directory is there after it.
+function	Directory	create	static	path FilePath	Bool	-	DirectoryCreate	-	-
+# list gives the path of each entry, the directory's path joined to its name.
+function	Directory	currentPath	static	-	FilePath	-	DirectoryCurrentPath	-	-
+# systemTemporaryPath is the directory of temporary files as Go's os.TempDir names it (GetTempPathW on Windows, TMPDIR or
+# /tmp elsewhere), which the library's Directory.temporary gives.
+function	Directory	systemTemporaryPath	static	-	FilePath	ProcessIntrospectionError	DirectorySystemTemporaryPath	-	-
+raw	the system's directory of temporary files is asked of the runtime	use 'Directory.temporary()'	-
+# delete removes an empty directory: one that still holds an entry is refused (notEmpty), and a file or a link there is deleteFailed.
+function	Directory	delete	static	path FilePath	-	DirectoryDeleteError	DirectoryDelete	-	-
+function	Directory	list	static	path FilePath	FilePathArray	DirectoryListError	DirectoryList	-	-
+function	Subprocess	run	static	executable Executable, arguments StringArray	CollectedOutput	SubprocessError	SubprocessRun	-	-
+# A built-in's only default argument is the case of an enum ("= case"), so maxon's run with a deadline is a function of its own. A child
+# still running when the deadline passes is terminated, and the run throws timeout.
+function	Subprocess	runWithDeadline	static	executable Executable, arguments StringArray, deadline WaitDeadline	CollectedOutput	SubprocessError	SubprocessRunWithDeadline	-	-
+# maxon's run with workingDirectory: WorkingDirectory.at(directory), a function of its own for the same reason: the child
+# starts in directory, relative to the caller's working directory, and the run has the deadline's.
+function	Subprocess	runInDirectory	static	executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadline	CollectedOutput	SubprocessError	SubprocessRunInDirectory	-	-
+function	CollectedOutput	exitCode	-	-	ExitCode	-	CollectedOutputExitCode	-	-
+# The debug port, maxon's DebugPort over the Win32 debug API, as Debuggee's static functions; Windows only, so a call of
+# one on another system panics, as maxon's windowsDebugCall does. launch starts the program as the caller's debuggee
+# (DEBUG_ONLY_THIS_PROCESS), its output and error the caller's own or both the caller's error, and gives its process id;
+# the thread that launched it is the one that may wait for its events, so the caller pins itself to its machine first.
+# waitEvent gives the DEBUG_EVENT that came within the milliseconds, its bytes as the system wrote them, or none when
+# none did. A process or thread is named by the handle its event gave.
+function	Debuggee	launch	static	executable Executable, arguments Array with String, outputToError Bool	Count	SubprocessError	DebuggeeLaunch	-	-
+function	Debuggee	waitEvent	static	budgetMs Count	Array with Byte	-	DebuggeeWaitEvent	-	-
+function	Debuggee	continueEvent	static	processId Count, thread Count, disposition DebugDisposition	Bool	-	DebuggeeContinueEvent	-	-
+function	Debuggee	readMemory	static	process Count, address Count, count Count	ByteArray	DebuggeeError	DebuggeeReadMemory	-	-
+# writeCode lifts the protection of the code it writes and puts it back, and flushes the instruction cache over it.
+function	Debuggee	writeCode	static	process Count, address Count, content ByteArray	-	DebuggeeError	DebuggeeWriteCode	-	-
+# readContext gives a thread's CONTEXT, its control, integer and floating-point registers, and writeContext writes one back.
+function	Debuggee	readContext	static	thread Count	Array with Byte	DebuggeeError	DebuggeeReadContext	-	-
+function	Debuggee	writeContext	static	thread Count, context Array with Byte	-	DebuggeeError	DebuggeeWriteContext	-	-
+function	Debuggee	suspend	static	thread Count	Bool	-	DebuggeeSuspend	-	-
+function	Debuggee	resume	static	thread Count	Bool	-	DebuggeeResume	-	-
+function	Debuggee	breakIn	static	process Count	Bool	-	DebuggeeBreakIn	-	-
+function	Debuggee	detach	static	processId Count	Bool	-	DebuggeeDetach	-	-
+function	Debuggee	closeHandle	static	handle Count	-	-	DebuggeeCloseHandle	-	-
+function	Debuggee	terminate	static	process Count, exitCode Count	Bool	-	DebuggeeTerminate	-	-
+function	CollectedOutput	succeeded	-	-	Bool	-	CollectedOutputSucceeded	-	-

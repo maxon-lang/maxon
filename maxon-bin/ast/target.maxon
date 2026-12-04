@@ -1,0 +1,105 @@
+// Target is the platform a program is compiled for: an architecture on a system, as the target table has them
+// (targets_gen.maxon, which gen/target writes from maxon-bin/backend/targets.tsv). Its name on the command line (`--target=x64-linux`) and the os and the arch
+// as a `#if` condition names them (`os(Windows)`, `arch(x64)`) are the table's; the driver hands a project the target it
+// compiles for.
+export type Target
+	export let arch as TargetArch
+	export let system as TargetSystem
+
+	export static function make(arch TargetArch, system TargetSystem) returns Target
+		return Target{arch: arch, system: system}
+	end 'make'
+
+	export static function windowsX64() returns Target
+		return Target.make(TargetArch.x64, system: TargetSystem.windows)
+	end 'windowsX64'
+
+	export static function linuxX64() returns Target
+		return Target.make(TargetArch.x64, system: TargetSystem.linux)
+	end 'linuxX64'
+
+	// host is the target of the system the compiler runs on, which a compile with no --target is for.
+	export static function host() returns Target
+		return Target.make(hostArch(), system: hostSystem())
+	end 'host'
+
+	// os is the name of the target's system, as `#if os(...)` names it.
+	export function os() returns String
+		return systemName(system)
+	end 'os'
+
+	// archText is the name of the target's architecture, as `#if arch(...)` names it.
+	export function archText() returns String
+		return archName(arch)
+	end 'archText'
+
+	// name is the target's name on the command line, as maxon writes it: the arch and the os in lowercase.
+	export function name() returns String
+		return "{self.archText().toLower()}-{self.os().toLower()}"
+	end 'name'
+end 'Target'
+
+export typealias TargetList = Array with Target
+
+// hostArch is the architecture the compiler runs on: the one it was compiled for.
+function hostArch() returns TargetArch
+	#if arch(x64)
+		return TargetArch.x64
+	#endif
+	#if arch(arm64)
+		return TargetArch.arm64
+	#endif
+end 'hostArch'
+
+// hostSystem is the system the compiler runs on: the one it was compiled for.
+function hostSystem() returns TargetSystem
+	#if os(Windows)
+		return TargetSystem.windows
+	#endif
+	#if os(Linux)
+		return TargetSystem.linux
+	#endif
+	#if os(macOS)
+		return TargetSystem.macos
+	#endif
+end 'hostSystem'
+
+// hostSeparator is the separator of the paths of the system the compiler runs on, which it joins paths with and its
+// directories list them with.
+export function hostSeparator() returns String
+	return pathSeparator(hostSystem())
+end 'hostSeparator'
+
+// temporaryDirectory is the directory of temporary files of the system the compiler runs on, as maxon finds it: the one the
+// system's variable names, or, when that is unset or empty, the system's default (/tmp on Linux and macOS, as a GitHub
+// runner leaves TMPDIR unset). Windows has no default, and a TEMP that names nothing is an environment it cannot run in. It
+// is the one place the compiler decides this.
+export function temporaryDirectory() returns String
+	let system = hostSystem()
+	let variable = temporaryVariable(system)
+	let named = try Process.environmentVariable(variable) otherwise ""
+	if named != "" then return named
+	let fallback = temporaryDefault(system)
+	if fallback == "" then panic("{variable} is not set, which names the directory of temporary files")
+	return fallback
+end 'temporaryDirectory'
+
+// temporaryPath is the path of a file called name in the compiler's own directory, temporaryFolder, of the directory of
+// temporary files of the system the compiler runs on (temporaryDirectory). Everything the compiler writes there is in one
+// directory of its own, so that a scanner that holds the executables a test run builds to be threats can be told to leave
+// that directory alone, and not every program's temporary files.
+export function temporaryPath(name String) returns String
+	let dir = "{temporaryDirectory()}{hostSeparator()}{temporaryFolder}"
+	let made = try FilePath.from(dir) otherwise 'unnamed'
+		unwritablePath(dir)
+		return ""
+	end 'unnamed'
+	if not Directory.create(made) 'unmade'
+		unwritableOutput(dir, reason: "the system cannot make the directory of temporary files")
+	end 'unmade'
+	return "{dir}{hostSeparator()}{name}"
+end 'temporaryPath'
+
+// temporaryFolder is the compiler's directory in the directory of temporary files, as maxon keeps its own under the name of
+// the language.
+let temporaryFolder = "minimaxon"

@@ -1,0 +1,71 @@
+// The check of the code table against maxon's ErrorCodeRegistry.maxon, whose cases are lines `name = "E0000"`.
+
+let registryPath = "maxon-bin/Compiler/ErrorCodeRegistry.maxon"
+
+typealias CodesByName = Map with String, String
+
+// RegistryError is how the code table disagrees with maxon's registry.
+export union RegistryError implements Error
+	noCases
+	disagrees(problems StringArray)
+
+	export function text() returns String
+		return match self 'error'
+			noCases gives "{registryPath} has no error code cases"
+			disagrees(problems) gives "the table disagrees with maxon's registry:{linesOf(problems)}"
+		end 'error'
+	end 'text'
+end 'RegistryError'
+
+// linesOf is each problem on a line of its own, each after a newline.
+function linesOf(problems StringArray) returns String
+	var out = ""
+	for p in problems 'problems'
+		out = "{out}\n{p}"
+	end 'problems'
+	return out
+end 'linesOf'
+
+// checkRegistry holds the table to maxon's registry: a row with a maxon name has the number that name has, and a row of
+// minimaxon's own has a number the registry does not use.
+function checkRegistry(rows CodeRows, registry String) throws RegistryError
+	var byName = CodesByName.create()
+	var used = CodesByName.create()
+	for line in registry.split("\n") 'lines'
+		let parts = line.split("=")
+		if parts.count() != 2 then continue 'lines'
+		let name = parts.get(0).trim()
+		let value = parts.get(1).trim()
+		if not isRegistryName(name) or not isRegistryValue(value) then continue 'lines'
+		let code = value.sliceBytes(1, endPos: codeDigits + 2)
+		byName.upsert(name.clone(), value: code.clone())
+		used.upsert(code.clone(), value: name.clone())
+	end 'lines'
+	if byName.count() == 0 then throw RegistryError.noCases
+	var problems = StringArray.create(0)
+	for r in rows 'rows'
+		if r.maxon == noMaxonName 'own'
+			let name = try used.get(r.code) otherwise continue 'rows'
+			problems.push("{r.constant}: {r.code} is maxon's {name}; give it a number maxon does not use, or its name")
+			continue 'rows'
+		end 'own'
+		let code = try byName.get(r.maxon) otherwise ""
+		if code == "" 'unknown'
+			problems.push("{r.constant}: maxon has no {r.maxon}")
+		end 'unknown' else if code != r.code 'differs'
+			problems.push("{r.constant}: maxon's {r.maxon} is {code}, not {r.code}")
+		end 'differs'
+	end 'rows'
+	if problems.count() > 0 then throw RegistryError.disagrees(problems)
+end 'checkRegistry'
+
+// isRegistryName is whether text is the name of a case: a letter and ASCII letters and digits.
+function isRegistryName(text String) returns bool
+	return text != "" and (ascii.isUpper(text.byteAt(0)) or ascii.isLower(text.byteAt(0))) and isAlphanumericFrom(text, start: 0)
+end 'isRegistryName'
+
+// isRegistryValue is whether text is the value of a case: a code in quotes.
+function isRegistryValue(text String) returns bool
+	if text.byteLength() != codeDigits + 3 or not text.startsWith("\"") or not text.endsWith("\"") then return false
+	return isCode(text.sliceBytes(1, endPos: codeDigits + 2))
+end 'isRegistryValue'

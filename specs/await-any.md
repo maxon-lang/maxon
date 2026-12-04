@@ -153,11 +153,13 @@ the array.** Slot 0 and slot 2 park on timers; slot 1 only yields, so it is the 
 the first slot that had completed, answers `0` here.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function slow(ms Integer) returns Integer
-	sleep(ms as Milliseconds)
+	sleep(try ms as Milliseconds otherwise panic("out of range"))
 	return 1
 end 'slow'
 
@@ -167,7 +169,7 @@ function quick() returns Integer
 end 'quick'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async slow(120))
 	arr.push(async quick())
 	arr.push(async slow(240))
@@ -177,13 +179,13 @@ function main() returns ExitCode
 		score = score + 3
 	end 'themiddleonefinishedfirst'
 	var sum = 0 as Integer
-	for p in arr 'drainthemall'
-		sum = sum + await p
+	for p in arr.drain() 'drainthemall'
+		sum = try sum + await p otherwise panic("out of range")
 	end 'drainthemall'
 	if sum == 4 'everypromisewasstillawaitable'
-		score = score + 4
+		score = try score + 4 otherwise panic("out of range")
 	end 'everypromisewasstillawaitable'
-	return score as ExitCode
+	return try score as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -191,6 +193,7 @@ end 'main'
 ```
 
 <!-- test: await-any.no-park-when-one-is-already-complete -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 ⭐ **AN ALREADY-COMPLETE SLOT IS ANSWERED BY THE SCAN, BEFORE ANY PARK.** The promise runs to completion
 under `main`'s own `Scheduler.yield()` loop before `awaitAny` is called, and it is the only one in the
 program — so at the moment of the call nothing else is runnable, no timer is pending and no child is
@@ -201,7 +204,9 @@ scan under the slots' promise locks would find the same slot and ready the calle
 answer — the completed slot is named, and its promise is still awaitable afterwards.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function makeValue() returns Integer
@@ -245,7 +250,9 @@ the shape the motivating consumer has — a pool selects, serves the ready drain
 every drain it dispatched.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function value(v Integer) returns Integer
@@ -254,7 +261,7 @@ function value(v Integer) returns Integer
 end 'value'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async value(10))
 	arr.push(async value(20))
 	arr.push(async value(30))
@@ -265,13 +272,13 @@ function main() returns ExitCode
 		score = score + 1
 	end 'aselectiswithoutsideeffect'
 	var sum = 0 as Integer
-	for p in arr 'awaiteveryone'
-		sum = sum + await p
+	for p in arr.drain() 'awaiteveryone'
+		sum = try sum + await p otherwise panic("out of range")
 	end 'awaiteveryone'
 	if sum == 60 'allthreewerestillthere'
-		score = score + 6
+		score = try score + 6 otherwise panic("out of range")
 	end 'allthreewerestillthere'
-	return score as ExitCode
+	return try score as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -286,16 +293,18 @@ sleepers and no other work: once all three coroutines are parked on their timers
 `main`. The index that comes back is the shortest sleeper, which is deadline order and not array order.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function nap(ms Integer, tag Integer) returns Integer
-	sleep(ms as Milliseconds)
+	sleep(try ms as Milliseconds otherwise panic("out of range"))
 	return tag
 end 'nap'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async nap(200, tag: 1))
 	arr.push(async nap(20, tag: 2))
 	arr.push(async nap(400, tag: 3))
@@ -305,13 +314,13 @@ function main() returns ExitCode
 		score = score + 3
 	end 'theearliestdeadlinewon'
 	var sum = 0 as Integer
-	for p in arr 'drainthemall'
-		sum = sum + await p
+	for p in arr.drain() 'drainthemall'
+		sum = try sum + await p otherwise panic("out of range")
 	end 'drainthemall'
 	if sum == 6 'everysleeperwasstillawaitable'
-		score = score + 4
+		score = try score + 4 otherwise panic("out of range")
 	end 'everysleeperwasstillawaitable'
-	return score as ExitCode
+	return try score as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -330,10 +339,12 @@ each reply is awaited with a plain `await`, and both are awaited afterwards beca
 nothing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-type Slow
+service Slow
 	var n as Integer
 
 	static function create() returns Self
@@ -346,7 +357,7 @@ type Slow
 	end 'value'
 end 'Slow'
 
-type Quick
+service Quick
 	var n as Integer
 
 	static function create() returns Self
@@ -361,7 +372,7 @@ end 'Quick'
 function main() returns ExitCode
 	let slow = spawn Slow.create()
 	let quick = spawn Quick.create()
-	let ps = ReplyPromiseArray.create(0)
+	var ps = ReplyPromiseArray.create(0)
 	ps.push(try slow.value() otherwise panic("send slow"))
 	ps.push(try quick.value() otherwise panic("send quick"))
 	let ready = ps.awaitAny()
@@ -370,13 +381,18 @@ function main() returns ExitCode
 		score = score + 3
 	end 'thequickreplywonthoughitwassentsecond'
 	var sum = 0 as Integer
-	for p in ps 'drainbothreplies'
-		sum = sum + (await p)
+	for p in ps.drain() 'drainbothreplies'
+		sum = try sum + (await p) otherwise panic("out of range")
 	end 'drainbothreplies'
 	if sum == 3 'bothrepliessurvivedtheselect'
-		score = score + 4
+		score = try score + 4 otherwise panic("out of range")
 	end 'bothrepliessurvivedtheselect'
-	return score as ExitCode
+	let result = try score as ExitCode otherwise panic("out of range")
+	quick.handle.shutdown()
+	quick.wait()
+	slow.handle.shutdown()
+	slow.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -394,7 +410,9 @@ goes to the front (`__gt_ready_locked`), and the withdrawal names itself by the 
 A select that only ever ran on a strand's owner would leave that whole road untested for this entry point.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function inner(v Integer) returns Integer
@@ -403,20 +421,20 @@ function inner(v Integer) returns Integer
 end 'inner'
 
 function selectOver() returns Integer
-	let ps = IntPromiseArray.create(0)
+	var ps = IntPromiseArray.create(0)
 	ps.push(async inner(3))
 	ps.push(async inner(4))
 	let ready = ps.awaitAny()
 	var sum = 0 as Integer
-	for p in ps 'all'
-		sum = sum + await p
+	for p in ps.drain() 'all'
+		sum = try sum + await p otherwise panic("out of range")
 	end 'all'
-	return sum + (ready as Integer)
+	return try sum + (ready as Integer) otherwise panic("out of range")
 end 'selectOver'
 
 function main() returns ExitCode
 	let outer = async selectOver()
-	return await outer as ExitCode
+	return try await outer as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -424,6 +442,7 @@ end 'main'
 ```
 
 <!-- test: await-any.a-consumed-slot-is-skipped -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 ⭐ **THE NULL-SLOT GUARD, AND IT IS REACHABLE RATHER THAN DEFENSIVE.** Awaiting a promise read out of an
 array slot (`await first` after `arr.get(0)`) finishes the move out of that slot: the array stops naming the
 thread, and the slot inside `[0, length)` holds `0`. A zero in a promise column is an ABSENCE, not a handle:
@@ -433,7 +452,9 @@ The scan therefore skips a `0` slot and keeps going, so with slots 0 and 1 consu
 only slot still holding a promise — and `2 * 10 + 30` says both halves in one number.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function makeValue(v Integer) returns Integer
@@ -466,13 +487,15 @@ idle list, `__sched_checkdead` finds no machine running, no timer, child or read
 unfinished — exit **92**, promptly, rather than a hang or an index naming a promise that never completed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function main() returns ExitCode
 	let arr = IntPromiseArray.create(0)
 	let ready = arr.awaitAny()
-	return ready as ExitCode
+	return try ready as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -483,12 +506,15 @@ fatal error: runtime abort 92 (schedulerDeadlock)
 ```
 
 <!-- test: await-any.the-losers-are-dropped-when-the-array-dies -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 ⭐ The composition: select, serve the winner, and let the array die with the losers still in it. Exit 0
 is what a container that drops its promise elements gives; a container that did not would leave the losers
 live and exit **75**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function value(v Integer) returns Integer
@@ -511,6 +537,7 @@ end 'main'
 ```
 
 <!-- test: await-any.replies-racing-the-registration-across-many-rounds -->
+<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (README, Where it differs from Maxon: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 4 -->
 ⭐⭐ **A SELECT WHOSE SLOTS COMPLETE ON OTHER PROCESSORS WHILE IT REGISTERS.** Each round sends one message to
 each of four services and selects over the four replies. At four processors the services answer on their
@@ -529,14 +556,18 @@ lock any two slots share is taken at all. `replies-racing-the-registration-at-on
 one processor, where every reply completes after the registration.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
-typealias EchoHandleArray = Array with Echo.handle
+
+typealias EchoHandleArray = Array with Echo.owner
 
 let rounds = 300
+
 let services = 4
 
-type Echo
+service Echo
 	var served as Integer
 
 	static function create() returns Self
@@ -550,30 +581,26 @@ type Echo
 end 'Echo'
 
 function main() returns ExitCode
-	let echoes = EchoHandleArray.create(0)
+	var echoes = EchoHandleArray.create(0)
 	for _ in 0 upto services 'spawnEach'
-		echoes.push(spawn Echo.create())
+		let echo2 = spawn Echo.create()
+		echoes.push(echo2)
 	end 'spawnEach'
-
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
 		let replies = ReplyPromiseArray.create(0)
-		for (slot, echo) in echoes.withIterator() 'sendEach'
-			replies.push(try echo.value((r as Integer) * services + (slot.index() as Integer)) otherwise panic("send value"))
+		for (slot, echo) in echoes.enumerated() 'sendEach'
+			replies.push(try echo.value((r as Integer) * services + (slot as Integer)) otherwise panic("send value"))
 		end 'sendEach'
-
 		let ready = replies.awaitAny()
-
-		for (slot, p) in replies.withIterator() 'drain'
-			if slot.index() == ready and p.isComplete() 'theNamedSlotHadCompleted'
+		for (slot, p) in replies.enumerated() 'drain'
+			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
 				completedPicks = completedPicks + 1
 			end 'theNamedSlotHadCompleted'
-
 			sum = sum + (await p)
 		end 'drain'
 	end 'eachRound'
-
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -586,6 +613,7 @@ picks=300 sum=719400
 ```
 
 <!-- test: await-any.replies-racing-the-registration-at-one-processor -->
+<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (README, Where it differs from Maxon: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 **THE ONE-PROCESSOR TWIN OF `replies-racing-the-registration-across-many-rounds`.** With one processor the
@@ -595,14 +623,18 @@ the system monitor could take the processor from `main` between two sends and ru
 select. That road must give the same answers as the racing one. Like its twin, it is a control.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
-typealias EchoHandleArray = Array with Echo.handle
+
+typealias EchoHandleArray = Array with Echo.owner
 
 let rounds = 300
+
 let services = 4
 
-type Echo
+service Echo
 	var served as Integer
 
 	static function create() returns Self
@@ -616,30 +648,26 @@ type Echo
 end 'Echo'
 
 function main() returns ExitCode
-	let echoes = EchoHandleArray.create(0)
+	var echoes = EchoHandleArray.create(0)
 	for _ in 0 upto services 'spawnEach'
-		echoes.push(spawn Echo.create())
+		let echo2 = spawn Echo.create()
+		echoes.push(echo2)
 	end 'spawnEach'
-
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
 		let replies = ReplyPromiseArray.create(0)
-		for (slot, echo) in echoes.withIterator() 'sendEach'
-			replies.push(try echo.value((r as Integer) * services + (slot.index() as Integer)) otherwise panic("send value"))
+		for (slot, echo) in echoes.enumerated() 'sendEach'
+			replies.push(try echo.value((r as Integer) * services + (slot as Integer)) otherwise panic("send value"))
 		end 'sendEach'
-
 		let ready = replies.awaitAny()
-
-		for (slot, p) in replies.withIterator() 'drain'
-			if slot.index() == ready and p.isComplete() 'theNamedSlotHadCompleted'
+		for (slot, p) in replies.enumerated() 'drain'
+			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
 				completedPicks = completedPicks + 1
 			end 'theNamedSlotHadCompleted'
-
 			sum = sum + (await p)
 		end 'drain'
 	end 'eachRound'
-
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -652,6 +680,7 @@ picks=300 sum=719400
 ```
 
 <!-- test: await-any.sixteen-replies-completing-out-of-order-across-many-rounds -->
+<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (README, Where it differs from Maxon: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 4 -->
 ⭐⭐ **A SELECT OVER SIXTEEN SLOTS LOCKS ALL SIXTEEN IN ONE ADDRESS ORDER, WHATEVER ORDER THE ARRAY HOLDS
 THEM IN.** Each round sends one message to each of sixteen services and selects over the sixteen replies.
@@ -672,16 +701,22 @@ answer is fixed: 400 completed picks and the sum of every value sent, `6400 * 63
 `sixteen-replies-completing-out-of-order-at-one-processor` is its twin at one processor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
-typealias EchoHandleArray = Array with Echo.handle
+
+typealias EchoHandleArray = Array with Echo.owner
 
 let rounds = 400
+
 let services = 16
+
 let slotStride = 7
+
 let roundStride = 5
 
-type Echo
+service Echo
 	var served as Integer
 
 	static function create() returns Self
@@ -692,39 +727,34 @@ type Echo
 		for _ in 0 upto spins 'dawdle'
 			Scheduler.yield()
 		end 'dawdle'
-
 		self.served = self.served + 1
 		return v
 	end 'value'
 end 'Echo'
 
 function main() returns ExitCode
-	let echoes = EchoHandleArray.create(0)
+	var echoes = EchoHandleArray.create(0)
 	for _ in 0 upto services 'spawnEach'
-		echoes.push(spawn Echo.create())
+		let echo2 = spawn Echo.create()
+		echoes.push(echo2)
 	end 'spawnEach'
-
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
 		let replies = ReplyPromiseArray.create(0)
-		for (slot, echo) in echoes.withIterator() 'sendEach'
-			let s = slot.index() as Integer
+		for (slot, echo) in echoes.enumerated() 'sendEach'
+			let s = slot as Integer
 			let spins = (s * slotStride + (r as Integer) * roundStride) mod services
 			replies.push(try echo.value((r as Integer) * services + s, spins: spins) otherwise panic("send value"))
 		end 'sendEach'
-
 		let ready = replies.awaitAny()
-
-		for (slot, p) in replies.withIterator() 'drain'
-			if slot.index() == ready and p.isComplete() 'theNamedSlotHadCompleted'
+		for (slot, p) in replies.enumerated() 'drain'
+			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
 				completedPicks = completedPicks + 1
 			end 'theNamedSlotHadCompleted'
-
 			sum = sum + (await p)
 		end 'drain'
 	end 'eachRound'
-
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -737,6 +767,7 @@ picks=400 sum=20476800
 ```
 
 <!-- test: await-any.sixteen-replies-completing-out-of-order-at-one-processor -->
+<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (README, Where it differs from Maxon: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 **THE ONE-PROCESSOR TWIN OF `sixteen-replies-completing-out-of-order-across-many-rounds`.** With one
@@ -746,16 +777,22 @@ order, every completion after the registration. The sixteen-way registration and
 order they share, must give the same answers as on the racing road. Like its twin, it is a control.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
-typealias EchoHandleArray = Array with Echo.handle
+
+typealias EchoHandleArray = Array with Echo.owner
 
 let rounds = 400
+
 let services = 16
+
 let slotStride = 7
+
 let roundStride = 5
 
-type Echo
+service Echo
 	var served as Integer
 
 	static function create() returns Self
@@ -766,39 +803,34 @@ type Echo
 		for _ in 0 upto spins 'dawdle'
 			Scheduler.yield()
 		end 'dawdle'
-
 		self.served = self.served + 1
 		return v
 	end 'value'
 end 'Echo'
 
 function main() returns ExitCode
-	let echoes = EchoHandleArray.create(0)
+	var echoes = EchoHandleArray.create(0)
 	for _ in 0 upto services 'spawnEach'
-		echoes.push(spawn Echo.create())
+		let echo2 = spawn Echo.create()
+		echoes.push(echo2)
 	end 'spawnEach'
-
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
 		let replies = ReplyPromiseArray.create(0)
-		for (slot, echo) in echoes.withIterator() 'sendEach'
-			let s = slot.index() as Integer
+		for (slot, echo) in echoes.enumerated() 'sendEach'
+			let s = slot as Integer
 			let spins = (s * slotStride + (r as Integer) * roundStride) mod services
 			replies.push(try echo.value((r as Integer) * services + s, spins: spins) otherwise panic("send value"))
 		end 'sendEach'
-
 		let ready = replies.awaitAny()
-
-		for (slot, p) in replies.withIterator() 'drain'
-			if slot.index() == ready and p.isComplete() 'theNamedSlotHadCompleted'
+		for (slot, p) in replies.enumerated() 'drain'
+			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
 				completedPicks = completedPicks + 1
 			end 'theNamedSlotHadCompleted'
-
 			sum = sum + (await p)
 		end 'drain'
 	end 'eachRound'
-
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -826,12 +858,14 @@ error E3036: <fragment>:3:25: '__Builtins.awaitAny' takes exactly 1 argument, bu
 ```
 
 <!-- test: await-any.error.operand-type -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 The argument must be an array whose element type is a `Promise with …`. An `Array with Integer` carries
 plain numbers, and reading one as a green-thread handle would dereference an integer — so it is refused at
 the call, where the element type is still known.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -846,6 +880,8 @@ error E3005: <fragment>:8:25: '__Builtins.awaitAny' requires a promise array —
 ```
 
 <!-- test: await-any.error.rejected-on-wasm -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A WASI component has no addressable call stack for a context switch to move, so it has no green-thread
 scheduler and a program that selects over promises is refused at its own source span with `E3104` naming
@@ -860,10 +896,13 @@ a void return, which lowers everywhere). The `async` spawn is refused on its own
 the `__gt_await_any` line after it is this rule's.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function value(v Integer) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	return v
 end 'value'

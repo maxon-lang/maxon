@@ -4,7 +4,7 @@ set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$here/../.." && pwd)"
-MAXON_TARGETS_TABLE="${MAXON_TARGETS_TABLE:-$repo_root/maxon-bin/targets.tsv}"
+MAXON_TARGETS_TABLE="${MAXON_TARGETS_TABLE:-$repo_root/scripts/targets/targets.tsv}"
 export MAXON_TARGETS_TABLE
 
 # shellcheck source=scripts/lib/host-binaries.sh

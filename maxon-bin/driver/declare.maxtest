@@ -1,0 +1,98 @@
+// declareProject runs the stages up to the constants over every module, each after the modules it names, and gives the
+// entry function.
+function declareProject(mutates p ast.Project, mutates errs diag.ErrorList) returns ast.FuncID
+	return declareFront(p, errs: errs).entry
+end 'declareProject'
+
+function loadParsed(path String, mutates errs diag.ErrorList) returns ast.Project
+	var p = match consumes project.loadProject(path, home: ast.Home.none(), errs: errs) 'pr'
+		some(pv) gives pv
+		none panic("{path}: cannot be loaded")
+	end 'pr'
+	project.addLibraryFrom(p, dir: libraryOfTheCheckout, errs: errs)
+	if errs.count() > 0 then panic("{path}: load error {errs.get(0).format()}")
+	return p
+end 'loadParsed'
+
+function expectDeclared(path String)
+	var errs = diag.ErrorList.create(0)
+	var p = loadParsed(path, errs: errs)
+	if path == project.compilerDirName 'compiler'
+		// The compiler's own source is a library tier, which names services (executor.maxon); a test's executable is not beside
+		// it, so the load cannot tell (project.isCompilerDirectory), and the test says so as discoverDirectory would.
+		project.markCompiler(p)
+	end 'compiler'
+	let entry = declareProject(p, errs: errs)
+	if errs.count() > 0 'de'
+		ast.locateAllErrors(p.modules, errs: errs)
+		panic("{path}: declare error {(try errs.get(0) otherwise panic("errs: index out of range")).format()}")
+	end 'de'
+	if entry == ast.noFunc or ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: entry).retTy != p.builtins.exitCodeTy 'main'
+		panic("{path}: main is not declared with the return type ExitCode")
+	end 'main'
+end 'expectDeclared'
+
+function expectDeclareError(path String, code String, line Count, col Count)
+	var errs = diag.ErrorList.create(0)
+	var p = loadParsed(path, errs: errs)
+	_ = declareProject(p, errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	if errs.count() != 1 then panic("{path}: expected the one error {code}, got {errs.count()}")
+	if errs.get(0).code != code or errs.get(0).line != line or errs.get(0).col != col 'where'
+		panic("{path}: expected {code} at {line}:{col}, got {errs.get(0).format()}")
+	end 'where'
+end 'expectDeclareError'
+
+test 'declare'
+	expectDeclared("maxon-bin")
+	expectDeclared("tests/run/constant-depends-through-match.maxon")
+	expectDeclared("tests/modules/constants")
+	expectDeclared("tests/modules/generics")
+	expectDeclareError("tests/errors/typealias-names-itself.maxon", code: "E2012", line: 7, col: 29)
+	expectDeclareError("tests/errors/typealias-of-a-plain-type.maxon", code: "E2015", line: 3, col: 20)
+	expectDeclareError("tests/errors/constant-cycle.maxon", code: "E2012", line: 3, col: 5)
+	expectDeclareError("tests/errors/constant-of-a-noncopyable-type.maxon", code: "E3918", line: 6, col: 5)
+	expectDeclareError("tests/errors/generic-duplicate-type-parameter.maxon", code: "E3006", line: 51, col: 29)
+	expectDeclareError("tests/errors/generic-bound-is-not-an-interface.maxon", code: "E3907", line: 51, col: 59)
+	expectDeclareError("tests/errors/generic-method-with-type-parameters.maxon", code: "E2015", line: 54, col: 11)
+	expectDeclareError("tests/errors/generic-wrong-type-argument-count.maxon", code: "E2056", line: 51, col: 18)
+	expectDeclareError("tests/errors/union-payload-convention.maxon", code: "E2001", line: 4, col: 5)
+	expectDeclareError("tests/errors/throws-a-type-that-is-not-an-enum.maxon", code: "E3113", line: 5, col: 10)
+	expectDeclareError("tests/errors/throws-with-a-sets-parameter.maxon", code: "E3924", line: 1, col: 47)
+	expectDeclareError("tests/errors/static-function-outside-type.maxon", code: "E2015", line: 1, col: 17)
+	expectDeclareError("tests/errors/destructor-on-an-enum.maxon", code: "E3920", line: 5, col: 11)
+	expectDeclareError("tests/errors/clone-is-built-in.maxon", code: "E3006", line: 23, col: 11)
+	expectDeclareError("tests/errors/implements-copyable.maxon", code: "E3921", line: 1, col: 24)
+	expectDeclareError("tests/errors/main-returns-nothing.maxon", code: "E3002", line: 1, col: 10)
+	expectDeclareError("tests/errors/throws-from-main.maxon", code: "E3054", line: 1, col: 10)
+end 'declare'
+
+// modulePlace is the index of the module of p at path.
+function modulePlace(p ast.Project, path String) returns Count
+	for (k, module) in p.modules.enumerated() 'each'
+		if module.path == path then return k as Count
+	end 'each'
+	panic("no module at '{path}'")
+end 'modulePlace'
+
+test 'a module named by its typealiases of instances alone is waited on by its aliases stage alone'
+	let path = "tests/modules/a-module-named-by-its-typealiases-alone-is-read-from-its-aliases-stage"
+	var errs = diag.ErrorList.create(0)
+	var p = loadParsed(path, errs: errs)
+	resolve.resolveProject(p, errs: errs)
+	if errs.count() > 0 then panic("{path}: resolve error {errs.count()}")
+	var reads = ast.ModuleIndexes.create(0)
+	var shown = ast.ModuleIndexes.create(0)
+	ast.stageReads(p, m: modulePlace(p, path: ""), reads: reads, shown: shown)
+	let lists = modulePlace(p, path: "lists")
+	if reads.contains(lists) or not shown.contains(lists) 'lists'
+		panic("the stages after the aliases of a module that names lists by its typealiases alone wait on the stages of lists")
+	end 'lists'
+	if not reads.contains(modulePlace(p, path: "cells")) 'cells'
+		panic("the stages after the aliases of a module that names lists by its typealiases alone do not wait on cells, whose type their targets name")
+	end 'cells'
+	let boxes = modulePlace(p, path: "boxes")
+	if not reads.contains(boxes) or shown.contains(boxes) 'boxes'
+		panic("the stages after the aliases of a module that names a typealias of a type of boxes do not wait on the stages of boxes")
+	end 'boxes'
+end 'a module named by its typealiases of instances alone is waited on by its aliases stage alone'

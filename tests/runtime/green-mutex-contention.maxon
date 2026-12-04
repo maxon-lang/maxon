@@ -1,0 +1,69 @@
+// The runtime's mutex keeps green threads apart: testWorkers green threads each take it testRounds times and add one to a
+// count that only the holder touches, now and then yielding while they hold it so that the others find it held, spin and
+// park on its semaphore. The count comes out whole, no two were ever inside at once, and the mutex ends free.
+//> 8 workers took the mutex 2000 times each: 16000 turns, the mutex free
+
+let testWorkers = 8 as Count
+
+let testRounds = 2000 as Count
+
+// testYieldEvery is how often a holder yields while it holds the mutex.
+let testYieldEvery = 64 as Count
+
+// The shared record: the mutex's words, then the count, and 1 while a holder is inside.
+let testMutexOffset = 0 as Count
+
+let testCountOffset = 40 as Count
+
+let testInsideOffset = 48 as Count
+
+let testSharedBytes = 56 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let shared = alloc(testSharedBytes)
+	for i in 0 upto testSharedBytes / wordBytes 'clear'
+		__Raw.storeWord(shared, offset: i * wordBytes, value: 0)
+	end 'clear'
+	let workers = alloc(testWorkers * wordBytes)
+	for i in 0 upto testWorkers 'spawn'
+		let worker = greenSpawn(__Raw.codeAddress("testWorker"))
+		greenSetArgument(worker, index: 0, value: shared)
+		__Raw.storeWord(workers, offset: i * wordBytes, value: worker)
+		greenReady(worker)
+	end 'spawn'
+	for i in 0 upto testWorkers 'await'
+		if greenAwait(__Raw.loadWord(workers, offset: i * wordBytes)) != testRounds then panic("a worker took the mutex another number of times")
+	end 'await'
+	let turns = __Raw.loadWord(shared, offset: testCountOffset)
+	if turns != testWorkers * testRounds then panic("the count under the mutex lost a turn")
+	if __Raw.loadWord(shared, offset: testMutexOffset) != 0 then panic("the mutex is not free after every holder gave it back")
+	free(workers)
+	free(shared)
+	testWrite("{testWorkers} workers took the mutex {testRounds} times each: {turns} turns, the mutex free\n")
+	return 0
+end 'testCoordinator'
+
+function testWorker(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	for round in 0 upto testRounds 'rounds'
+		mutexLock(shared, offset: testMutexOffset)
+		if __Raw.atomicExchange(shared, offset: testInsideOffset, value: 1) != 0 then panic("two green threads hold the mutex at once")
+		let count = __Raw.loadWord(shared, offset: testCountOffset)
+		if round mod testYieldEvery == 0 then greenYield()
+		__Raw.storeWord(shared, offset: testCountOffset, value: __Raw.wrappingAdd(count, right: 1))
+		_ = __Raw.atomicExchange(shared, offset: testInsideOffset, value: 0)
+		mutexUnlock(shared, offset: testMutexOffset)
+	end 'rounds'
+	return testRounds
+end 'testWorker'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

@@ -22,6 +22,7 @@ reason — a timeout, a hand-off, a stray signal. It is the number an idle progr
 ## Tests
 
 <!-- test: netpoll-idle.an-idle-sleep-wakes-no-machine -->
+<!-- skip: scheduler difference: a timer's ready wakes a processor whose spinner wakes another, as Go's does, so an idle sleep at four processors wakes machines and the test passes by chance (README, Where it differs from Maxon: the scheduler's preemption and wake points) -->
 <!-- procs: 4 -->
 **A SECOND OF SLEEP WAKES AT MOST TWO PARKED WAITS.** Four processors, one sleeping `main`, nothing else.
 ```maxon
@@ -56,7 +57,7 @@ function main() returns ExitCode
 	sleep(1)
 	let before = Scheduler.counters().parkWakes
 	sleep(1000)
-	let wakes = Scheduler.counters().parkWakes - before
+	let wakes = try Scheduler.counters().parkWakes - before otherwise panic("out of range")
 	print("quiet={wakes <= quietWakes}\n")
 	return 0
 end 'main'
@@ -93,13 +94,11 @@ function main() returns ExitCode
 	let sleeper = async forever()
 	Scheduler.yield()
 	var idle = 0 as SchedulerEventCount
-
 	// Busy, so this machine does not go idle: the other machine settles into the poller on the sleeper's
 	// deadline, and only an interrupt can end that wait at 50.
 	while idle == 0 'untilOtherIdles'
 		idle = Scheduler.counters().idleProcessors
 	end 'untilOtherIdles'
-
 	sleep(50)
 	let stillParked = not sleeper.isComplete()
 	sleeper.cancel()
@@ -115,6 +114,7 @@ napped parked=true
 ```
 
 <!-- test: netpoll-idle.a-break-reaches-the-poller-while-a-former-poller-runs -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 2 -->
 **A BREAK ENDS THE POLLER'S WAIT WHILE ANOTHER MACHINE THAT ONCE POLLED IS BUSY.** `main`'s machine waits in the
 poller first, then stays busy while a service's 50 ms sleep breaks the other machine's wait on a deadline that
@@ -127,6 +127,8 @@ wake first.
 without end cannot be ended, and a service's state may not hold a promise. `main` cancels it at the end.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias NapCell = SharedValue with bool
 
 function forever() returns Integer
@@ -134,7 +136,7 @@ function forever() returns Integer
 	return 1
 end 'forever'
 
-type Napper
+service Napper
 	let napped as NapCell
 
 	static function create(napped NapCell) returns Self
@@ -153,24 +155,18 @@ function main() returns ExitCode
 	let shorter = spawn Napper.create(napped.clone())
 	let longer = async forever()
 	Scheduler.yield()
-
 	// `main`'s machine is the poller for this one, and then the other machine polls on the sleeper's deadline.
 	sleep(20)
-
 	var idle = 0 as SchedulerEventCount
-
 	while idle == 0 'untilOtherIdles'
 		idle = Scheduler.counters().idleProcessors
 	end 'untilOtherIdles'
-
 	// Armed by a third machine while `main`'s keeps running: only the break can end the poller's wait.
 	let r2 = try shorter.nap() otherwise panic("an open mailbox with room takes the send")
 	var seen = false
-
 	while not seen 'untilNapped'
 		seen = napped.current()
 	end 'untilNapped'
-
 	let took = await r2
 	let stillParked = not longer.isComplete()
 	longer.cancel()
@@ -186,6 +182,7 @@ napped=true took=1 parked=true
 ```
 
 <!-- test: netpoll-idle.a-close-under-a-parked-accept-from-another-owner-is-refused -->
+<!-- positions: moved -->
 **A LISTENER HAS ONE OWNER, SO NO OTHER COROUTINE CAN CLOSE IT UNDER A PARKED ACCEPT.** `async stall(listener)`
 lends the listener to the coroutine that accepts until the promise is awaited or cancelled, so `main` closing it in
 between (which is what ended a parked accept from outside) is a use of a lent value (E3102). The accepting coroutine
@@ -193,20 +190,18 @@ closes its own listener when it returns, and it cannot do that while it is parke
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function stall(listener TcpListener) returns Integer
-	_ = try listener.accept() otherwise return 2
-
+function stall(mutates listener TcpListener) returns Integer
+	var discardedSocket = try listener.accept() otherwise return 2
+	try discardedSocket.close() otherwise ignore
 	return 0
 end 'stall'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a loopback bind on an ephemeral port succeeds")
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a loopback bind on an ephemeral port succeeds")
 	let accepter = async stall(listener)
-
 	Scheduler.yield()
-	listener.close()
+	try listener.close() otherwise ignore
 	_ = await accepter
-
 	print("released\n")
 	return 0
 end 'main'

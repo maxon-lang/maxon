@@ -1,0 +1,248 @@
+// The helpers that the conditions and results of generic.rules call; those of a division by a constant are in
+// division.maxon.
+
+// isPowerOfTwo is whether c is 1, 2, 4 and so on.
+export function isPowerOfTwo(c ir.Word) returns bool
+	if c <= 0 then return false
+	return (c and lowBits(c)) == 0
+end 'isPowerOfTwo'
+
+// lowBits is c - 1 for a c that is a power of two: the bits below its one bit.
+export function lowBits(c ir.Word) returns ir.Word
+	return try c - 1 otherwise panic("opt: the low bits of i64.min")
+end 'lowBits'
+
+// log2 is the place of the one bit of a power of two c.
+export function log2(c ir.Word) returns ir.Word
+	var n = 0 as ir.Word
+	var v = c
+	while v > 1 'halve'
+		v = v / 2
+		n = try n + 1 otherwise panic("opt: a power of two past the word")
+	end 'halve'
+	return n
+end 'log2'
+
+// lowWordBits is the mask of the low 32 bits of a word.
+let lowWordBits = 0xFFFFFFFF as ir.Word
+
+// lowWordWidth is how many bits lowWordBits holds.
+let lowWordWidth = 32 as ir.Word
+
+// maxFitDepth is how many definitions fitsLowWord follows down from the register it is asked of.
+let maxFitDepth = 4 as Count
+
+// turnsWord is whether a shift left by k and a logical shift right by j make a rotation of a word: k + j is its width.
+export function turnsWord(k ir.Word, j ir.Word) returns bool
+	return k > 0 and k < wordWidth and j == wordWidth - k
+end 'turnsWord'
+
+// turnsLowWord is whether a shift left by k and a logical shift right by j, masked by mask, make a rotation of 32 bits.
+export function turnsLowWord(k ir.Word, j ir.Word, mask ir.Word) returns bool
+	return mask == lowWordBits and k > 0 and k < lowWordWidth and j == lowWordWidth - k
+end 'turnsLowWord'
+
+// isLowWordMask is whether mask keeps the low 32 bits of a word.
+export function isLowWordMask(mask ir.Word) returns bool
+	return mask == lowWordBits
+end 'isLowWordMask'
+
+// doublesLowWord is whether a word shifted left by s, or'ed with itself and shifted right by n, masked by mask, is a turn
+// of 32 bits right by n: the doubled word of the low 32 bits.
+export function doublesLowWord(s ir.Word, n ir.Word, mask ir.Word) returns bool
+	return isLowWordMask(mask) and s == lowWordWidth and n > 0 and n < lowWordWidth
+end 'doublesLowWord'
+
+// turnedLeftBy is the turn left of 32 bits that a turn right by n is.
+export function turnedLeftBy(n ir.Word) returns ir.Word
+	return try lowWordWidth - n otherwise panic("opt: a turn of 32 bits past the word")
+end 'turnedLeftBy'
+
+// turnsDoubledWord is whether the register r of f holds a logical shift right of a doubled word of 32 bits that fits them
+// (doublesLowWord), or an xor or an or of two registers one of which does, as far as maxFitDepth definitions down.
+export function turnsDoubledWord(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+	return turnsDoubledWithin(f, defs: defs, r: r, depth: maxFitDepth)
+end 'turnsDoubledWord'
+
+function turnsDoubledWithin(f ir.IrFunction, defs ir.Defs, r ir.Reg, depth Count) returns bool
+	if depth == 0 or not definedBy(f, defs: defs, r: r, op: ir.Opcode.opBin) then return false
+	let x = f.instrAt(defOf(defs, r: r))
+	if ir.instrCanFail(x) then return false
+	let left = ir.binLeft(x)
+	let right = ir.binRight(x)
+	let below = depth - 1
+	return match ir.binOp(x) 'op'
+		binShr gives ir.binUnsigned(x) and shiftsDoubledWord(f, defs: defs, doubled: left, count: right)
+		binOr or
+		binXor gives turnsDoubledWithin(f, defs: defs, r: left, depth: below) or turnsDoubledWithin(f, defs: defs, r: right, depth: below)
+		binAdd or
+		binSub or
+		binMul or
+		binMulHi or
+		binDiv or
+		binMod or
+		binAnd or
+		binShl gives false
+	end 'op'
+end 'turnsDoubledWithin'
+
+// shiftsDoubledWord is whether doubled, shifted right by the constant count, is a turn right of the low 32 bits of a word
+// that fits them: doubled is that word or'ed with itself shifted left by 32.
+function shiftsDoubledWord(f ir.IrFunction, defs ir.Defs, doubled ir.Reg, count ir.Reg) returns bool
+	if not definedBy(f, defs: defs, r: count, op: ir.Opcode.opConst) then return false
+	let n = ir.constValue(f.instrAt(defOf(defs, r: count)))
+	if not definedBy(f, defs: defs, r: doubled, op: ir.Opcode.opBin) then return false
+	let joined = f.instrAt(defOf(defs, r: doubled))
+	if ir.binOp(joined) != ir.BinOp.binOr or ir.instrCanFail(joined) then return false
+	let first = ir.binLeft(joined)
+	let second = ir.binRight(joined)
+	return shiftsLeftBy32Of(f, defs: defs, shifted: second, word: first, count: n) or shiftsLeftBy32Of(f, defs: defs, shifted: first, word: second, count: n)
+end 'shiftsDoubledWord'
+
+// shiftsLeftBy32Of is whether shifted is word shifted left by 32, with word below 2^32, where count is the count of the
+// shift right that follows.
+function shiftsLeftBy32Of(f ir.IrFunction, defs ir.Defs, shifted ir.Reg, word ir.Reg, count ir.Word) returns bool
+	if not definedBy(f, defs: defs, r: shifted, op: ir.Opcode.opBin) then return false
+	let doubling = f.instrAt(defOf(defs, r: shifted))
+	if ir.binOp(doubling) != ir.BinOp.binShl or ir.instrCanFail(doubling) then return false
+	if not sameValue(f, defs: defs, a: ir.binLeft(doubling), b: word) then return false
+	let amount = ir.binRight(doubling)
+	if not definedBy(f, defs: defs, r: amount, op: ir.Opcode.opConst) then return false
+	return doublesLowWord(ir.constValue(f.instrAt(defOf(defs, r: amount))), n: count, mask: lowWordBits) and fitsLowWord(f, defs: defs, r: word)
+end 'shiftsLeftBy32Of'
+
+// fitsLowWord is whether the register r of f is below 2^32 wherever it is defined, as its definition shows: a constant
+// that is, an and with one, an or or an xor of two, a logical shift right by 32 or more, a byte, a turn of 32 bits, or a
+// block parameter that defs.lowWord says every edge in gives such a value. defs is where f defines each register. A read
+// of memory and anything else may hold any word.
+export function fitsLowWord(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+	return fitsWithin(f, defs: defs, params: defs.lowWord, r: r, depth: maxFitDepth)
+end 'fitsLowWord'
+
+// findLowWordParams sets params, by register of f, to whether it is a block parameter that every edge into its block
+// gives a value below 2^32 (fitsWithin), edges being scratch for the terminators' edges. It is the greatest such set:
+// every parameter but the entry's starts in it, and one that an edge gives a value not shown to fit leaves it, until none
+// does. That is sound over loops: where each parameter of the set is given only values that fit while the parameters of
+// the set hold values that fit, the first value any of them gets fits, and so does each after it. A block no edge enters
+// keeps its parameters, which never hold a value.
+function findLowWordParams(f ir.IrFunction, defs ir.Defs, mutates params Array with bool, mutates edges ir.SuccessorVisitor)
+	ir.resetFlags(params, n: f.regs.count())
+	if f.blockParams.count() == 0 then return
+	for b in 1 upto f.blocks.count() 'blocks'
+		for i in 0 upto f.blocks.get(b).paramCount 'params'
+			try params.set(regIndex(f.blockParam(b, i: i)), value: true) otherwise panic("params: index out of range")
+		end 'params'
+	end 'blocks'
+	var changed = true
+	while changed 'settle'
+		changed = false
+		for b in 0 upto f.blocks.count() 'blocks'
+			edges.clear()
+			ir.visitTerm(edges, f: f, t: f.blocks.get(b).term)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = ir.blockIndex(edges.out.get(e))
+				for i in 0 upto edges.argsCountAt(e) 'args'
+					let p = regIndex(f.blockParam(target, i: i))
+					if (try params.get(p) otherwise panic("params: index out of range")) and not fitsWithin(f, defs: defs, params: params, r: f.argAt(sum(edges.argsStartAt(e), b: i)), depth: maxFitDepth) 'stops'
+						try params.set(p, value: false) otherwise panic("params: index out of range")
+						changed = true
+					end 'stops'
+				end 'args'
+			end 'edges'
+		end 'blocks'
+	end 'settle'
+end 'findLowWordParams'
+
+// shiftsRight is whether x is a logical shift right: the one operation whose rules ask whether a word fits in 32 bits
+// (fitsLowWord), so a function or a loop with none needs no such fact of its parameters.
+function shiftsRight(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opBin and ir.binOp(x) == ir.BinOp.binShr and ir.binUnsigned(x)
+end 'shiftsRight'
+
+// fitsWithin is fitsLowWord following at most depth definitions, with params the block parameters taken to fit.
+function fitsWithin(f ir.IrFunction, defs ir.Defs, params Array with bool, r ir.Reg, depth Count) returns bool
+	let i = regIndex(r)
+	if depth == 0 or not defs.definedAt(i) then return false
+	if defs.instrAt(i) == ir.noDef then return i < params.count() and params.get(i)
+	let at = defOf(defs, r: r)
+	let op = f.instrAt(at).op
+	if op == ir.Opcode.opConst 'const'
+		let c = ir.constValue(f.instrAt(at))
+		return c >= 0 and c <= lowWordBits
+	end 'const'
+	if op == ir.Opcode.opRotateLeft32 or op == ir.Opcode.opByteAt or op == ir.Opcode.opLoadByte or op == ir.Opcode.opLoadByteAt 'byte'
+		return true
+	end 'byte'
+	if op != ir.Opcode.opBin or ir.instrCanFail(f.instrAt(at)) then return false
+	let left = ir.binLeft(f.instrAt(at))
+	let right = ir.binRight(f.instrAt(at))
+	let below = depth - 1
+	return match ir.binOp(f.instrAt(at)) 'op'
+		binAnd gives fitsWithin(f, defs: defs, params: params, r: left, depth: below) or fitsWithin(f, defs: defs, params: params, r: right, depth: below)
+		binOr or
+		binXor gives fitsWithin(f, defs: defs, params: params, r: left, depth: below) and fitsWithin(f, defs: defs, params: params, r: right, depth: below)
+		binShr gives ir.binUnsigned(f.instrAt(at)) and (shiftsOutHigh(f, defs: defs, r: right) or fitsWithin(f, defs: defs, params: params, r: left, depth: below))
+		binAdd or
+		binSub or
+		binMul or
+		binMulHi or
+		binDiv or
+		binMod or
+		binShl gives false
+	end 'op'
+end 'fitsWithin'
+
+// shiftsOutHigh is whether r of f is a constant count of a shift right of at least 32.
+function shiftsOutHigh(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+	if not definedBy(f, defs: defs, r: r, op: ir.Opcode.opConst) then return false
+	let c = ir.constValue(f.instrAt(defOf(defs, r: r)))
+	return c >= lowWordWidth and c < wordWidth
+end 'shiftsOutHigh'
+
+// displacementLimit is the most bytes either way that the displacement of an element access may reach: what the 32-bit
+// field of x64's addressing modes holds, and so what any target's lowering of it is held to.
+let displacementLimit = 2147483647 as ir.Word
+
+// displacementReach is the most elements that an access to elements of 1 shl shift bytes is displaced by.
+function displacementReach(shift Count) returns ir.Word
+	var reach = displacementLimit
+	for _ in 0 upto shift 'halve'
+		reach = reach / 2
+	end 'halve'
+	return reach
+end 'displacementReach'
+
+// isIndexSum is whether the register r of f is an unchecked sum or difference of a register and a constant: what the rules
+// of an element access take into its displacement. They leave a sum whose register is one (generic.rules).
+export function isIndexSum(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
+	if not definedBy(f, defs: defs, r: r, op: ir.Opcode.opBin) then return false
+	let x = f.instrAt(defOf(defs, r: r))
+	if ir.binHasFail(x) then return false
+	let op = ir.binOp(x)
+	if op == ir.BinOp.binAdd 'sum'
+		return definedBy(f, defs: defs, r: ir.binRight(x), op: ir.Opcode.opConst) or definedBy(f, defs: defs, r: ir.binLeft(x), op: ir.Opcode.opConst)
+	end 'sum'
+	return op == ir.BinOp.binSub and definedBy(f, defs: defs, r: ir.binRight(x), op: ir.Opcode.opConst)
+end 'isIndexSum'
+
+// displaced is the displacement k of an element access, in elements, with the constant by added to it, or taken from it
+// where below says so: the access at an index that is a register less a constant.
+export function displaced(k ir.Word, by ir.Word, below bool) returns ir.Word
+	if below then return try k - by otherwise panic("opt: a displacement past the word")
+	return try k + by otherwise panic("opt: a displacement past the word")
+end 'displaced'
+
+// displaces is whether an access to elements of 1 shl shift bytes, displaced by k elements, may have the constant by added
+// to its displacement or taken from it, as below says, and keep the displacement within the reach of its element's size.
+export function displaces(k ir.Word, by ir.Word, below bool, shift Count) returns bool
+	let reach = displacementReach(shift)
+	let least = try 0 - reach otherwise return false
+	if k < least or k > reach or by < least or by > reach then return false
+	let total = displaced(k, by: by, below: below)
+	return total >= least and total <= reach
+end 'displaces'
+
+// displacesByte is displaces for the access of a byte of a byte array.
+export function displacesByte(k ir.Word, by ir.Word, below bool) returns bool
+	return displaces(k, by: by, below: below, shift: ir.byteElementShift)
+end 'displacesByte'

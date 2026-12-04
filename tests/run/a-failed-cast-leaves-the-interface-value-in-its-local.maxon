@@ -1,0 +1,73 @@
+//> not strict: open door
+//> 0
+//> open door
+//> 3
+//> open placeholder
+//> dropped open gate
+//> kept 7
+// A failed cast leaves the interface value with the local that held it, which the otherwise branch reads and puts back,
+// and a cast that succeeds moves it out.
+typealias Integer = int(i64.min to i64.max)
+
+interface Peer
+	function name() returns String
+end 'Peer'
+
+type Open implements Peer
+	var label as String
+
+	static function create(consumes label String) returns Self
+		return Self{label: label}
+	end 'create'
+
+	function name() returns String
+		return "open {self.label}"
+	end 'name'
+end 'Open'
+
+type Strict implements Peer
+	var level as Integer
+
+	static function create(level Integer) returns Self
+		return Self{level: level}
+	end 'create'
+
+	function name() returns String
+		return "strict {self.level}"
+	end 'name'
+end 'Strict'
+
+type Link
+	var peer as Peer
+
+	static function create(consumes peer Peer) returns Self
+		return Self{peer: peer}
+	end 'create'
+
+	function levelOf(mutates self) returns Integer
+		let held = exchange(self.peer, value: Open.create("placeholder"))
+		let strict = try held as Strict otherwise 'notStrict'
+			print("not strict: {held.name()}\n")
+			self.peer = held
+			return 0
+		end 'notStrict'
+		return strict.level
+	end 'levelOf'
+end 'Link'
+
+function describe(consumes p Peer) returns String
+	let s = try p as Strict otherwise return "dropped {p.name()}"
+	return "kept {s.level}"
+end 'describe'
+
+function main() returns ExitCode
+	var open = Link.create(Open.create("door"))
+	print("{open.levelOf()}\n")
+	print("{open.peer.name()}\n")
+	var strict = Link.create(Strict.create(3))
+	print("{strict.levelOf()}\n")
+	print("{strict.peer.name()}\n")
+	print("{describe(Open.create("gate"))}\n")
+	print("{describe(Strict.create(7))}\n")
+	return 0
+end 'main'

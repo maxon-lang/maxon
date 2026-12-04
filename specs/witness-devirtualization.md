@@ -49,7 +49,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -62,23 +62,24 @@ type Triangle implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return (self.base * self.height) shr 1
+		return try (self.base * self.height) shr 1 otherwise panic("out of range")
 	end 'area'
 end 'Triangle'
 
-type Box uses T where T is Shape
+type Box uses T where T implements Shape
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function doubled() returns Integer
-		return self.item.area() * 2
+		return try self.item.area() * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Box'
 
 typealias SquareBox = Box with Square
+
 typealias TriangleBox = Box with Triangle
 
 function main() returns ExitCode
@@ -86,8 +87,8 @@ function main() returns ExitCode
 	let secondSquare = SquareBox.create(Square.create(4))
 	let firstTriangle = TriangleBox.create(Triangle.create(6, height: 5))
 	let secondTriangle = TriangleBox.create(Triangle.create(2, height: 7))
-	let total = firstSquare.doubled() + secondSquare.doubled() + firstTriangle.doubled() + secondTriangle.doubled()
-	return total as ExitCode
+	let total = try firstSquare.doubled() + secondSquare.doubled() + firstTriangle.doubled() + secondTriangle.doubled() otherwise panic("out of range")
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -133,16 +134,15 @@ type Odd implements Verifier
 		if self.value > 0 'refuse'
 			throw VerifyError.refused
 		end 'refuse'
-
 		return self.value
 	end 'verify'
 end 'Odd'
 
-type Guard uses T where T is Verifier
+type Guard uses T where T implements Verifier
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function check() returns Code throws VerifyError
@@ -151,6 +151,7 @@ type Guard uses T where T is Verifier
 end 'Guard'
 
 typealias EvenGuard = Guard with Even
+
 typealias OddGuard = Guard with Odd
 
 function main() returns ExitCode
@@ -178,34 +179,33 @@ typealias Tally = int(0 to 1000000)
 type Slot uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	static function choose(item T, fallback T, useItem bool) returns Self
+	static function choose(item T, fallback T, useItem bool) returns Self where T implements Copyable
 		if useItem 'chosen'
-			return Self{item: item}
+			return Self{item: item.clone()}
 		end 'chosen'
-
-		return Self{item: fallback}
+		return Self{item: fallback.clone()}
 	end 'choose'
 
-	function replace(next T)
-		self.item = next
+	function replace(mutates self, next T) where T implements Copyable
+		self.item = next.clone()
 	end 'replace'
 
-	function peek() returns T
-		return self.item
+	function peek() returns T where T implements Copyable
+		return self.item.clone()
 	end 'peek'
 end 'Slot'
 
 typealias TallySlot = Slot with Tally
 
 function intRound(seed Tally) returns Tally
-	let slot = TallySlot.create(seed)
-	slot.replace(seed + 1)
-	let other = TallySlot.choose(seed, fallback: seed + 5, useItem: seed > 1)
-	return slot.peek() + other.peek()
+	var slot = TallySlot.create(seed)
+	slot.replace(try seed + 1 otherwise panic("out of range"))
+	let other = TallySlot.choose(seed, fallback: try seed + 5 otherwise panic("out of range"), useItem: seed > 1)
+	return try slot.peek() + other.peek() otherwise panic("out of range")
 end 'intRound'
 
 function main() returns ExitCode
@@ -234,34 +234,33 @@ typealias Tally = int(0 to 1000000)
 type Slot uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	static function choose(item T, fallback T, useItem bool) returns Self
+	static function choose(item T, fallback T, useItem bool) returns Self where T implements Copyable
 		if useItem 'chosen'
-			return Self{item: item}
+			return Self{item: item.clone()}
 		end 'chosen'
-
-		return Self{item: fallback}
+		return Self{item: fallback.clone()}
 	end 'choose'
 
-	function replace(next T)
-		self.item = next
+	function replace(mutates self, next T) where T implements Copyable
+		self.item = next.clone()
 	end 'replace'
 
-	function peek() returns T
-		return self.item
+	function peek() returns T where T implements Copyable
+		return self.item.clone()
 	end 'peek'
 end 'Slot'
 
 typealias TextSlot = Slot with String
 
 function textRound(seed Tally) returns Tally
-	let slot = TextSlot.create("first {seed}")
+	var slot = TextSlot.create("first {seed}")
 	slot.replace("second {seed}")
 	let other = TextSlot.choose("c {seed}", fallback: "dd {seed}", useItem: seed > 3)
-	return (slot.peek().byteLength() + other.peek().byteLength()) as Tally
+	return try (slot.peek().byteLength() + other.peek().byteLength()) as Tally otherwise panic("out of range")
 end 'textRound'
 
 function main() returns ExitCode
@@ -290,41 +289,40 @@ type Label
 	export var weight as Tally
 
 	static function create(text String, weight Tally) returns Self
-		return Self{text: text, weight: weight}
+		return Self{text: text.clone(), weight: weight}
 	end 'create'
 end 'Label'
 
 type Slot uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	static function choose(item T, fallback T, useItem bool) returns Self
+	static function choose(item T, fallback T, useItem bool) returns Self where T implements Copyable
 		if useItem 'chosen'
-			return Self{item: item}
+			return Self{item: item.clone()}
 		end 'chosen'
-
-		return Self{item: fallback}
+		return Self{item: fallback.clone()}
 	end 'choose'
 
-	function replace(next T)
-		self.item = next
+	function replace(mutates self, next T) where T implements Copyable
+		self.item = next.clone()
 	end 'replace'
 
-	function peek() returns T
-		return self.item
+	function peek() returns T where T implements Copyable
+		return self.item.clone()
 	end 'peek'
 end 'Slot'
 
 typealias LabelSlot = Slot with Label
 
 function labelRound(seed Tally) returns Tally
-	let slot = LabelSlot.create(Label.create("a {seed}", weight: seed))
-	slot.replace(Label.create("bb {seed}", weight: seed + 1))
+	var slot = LabelSlot.create(Label.create("a {seed}", weight: seed))
+	slot.replace(Label.create("bb {seed}", weight: try seed + 1 otherwise panic("out of range")))
 	let other = LabelSlot.choose(Label.create("c {seed}", weight: 7), fallback: Label.create("dd {seed}", weight: 9), useItem: seed > 5)
-	return slot.peek().weight + other.peek().weight
+	return try slot.peek().weight + other.peek().weight otherwise panic("out of range")
 end 'labelRound'
 
 function main() returns ExitCode
@@ -340,6 +338,7 @@ end 'main'
 ```
 
 <!-- test: witness-devirtualization.a-promise-element-is-dropped-and-reclaimed-by-its-destroy-word-alone -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 A promise is never co-owned, so `Slot with Promise` has a destroy word and no retain word. In `promiseRound`
 the retain of the element `create` stores is the identity, the release of the feed is nothing, and the drop of
 the displaced promise and the reclaim of the one `choose` did not store are each a direct call of the destroy
@@ -349,6 +348,7 @@ the leak gate. `promiseRound(1)` is the replaced origin 11 and the fallback's 2,
 12 and the chosen 1: 26.
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias TallyPromise = Promise with Tally
 
 function work(n Tally) returns Tally
@@ -368,7 +368,6 @@ type Slot uses T
 		if useItem 'chosen'
 			return Self{item: item, origin: 1}
 		end 'chosen'
-
 		return Self{item: spare, origin: 2}
 	end 'choose'
 

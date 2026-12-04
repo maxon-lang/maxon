@@ -51,48 +51,40 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function openTls13(suite Tls13CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, record ByteArray) returns TlsOpenedRecord throws TlsRecordError
-	let protection = try Tls13RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
-
+	var protection = try Tls13RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
 	return try protection.open(record)
 end 'openTls13'
 
 function report(id String, suite Tls13CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, record ByteArray)
 	if let opened = try openTls13(suite, keyHex: keyHex, ivHex: ivHex, sequenceNumber: sequenceNumber, record: record) 'opened'
 		let plaintext = opened.plaintext()
-
 		if plaintext.count() > 4000 'long'
 			print("{id} {opened.contentType.rawValue} {plaintext.count()} {toHex(sha256(plaintext))}\n")
 		end 'long' else 'short'
@@ -200,46 +192,38 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function fill(byteHex String, count Count) returns ByteArray
 	let byte = try fromHex(byteHex).get(0) otherwise panic("a fill byte")
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for _ in 0 upto count 'eachCopy'
 		bytes.push(byte)
 	end 'eachCopy'
-
 	return bytes
 end 'fill'
 
@@ -262,71 +246,61 @@ type Sealer
 end 'Sealer'
 
 function content(headHex String, byteHex String, count Count, tailHex String) returns ByteArray
-	let bytes = fromHex(headHex)
+	var bytes = fromHex(headHex)
 	bytes.append(fill(byteHex, count: count))
 	bytes.append(fromHex(tailHex))
-
 	return bytes
 end 'content'
 
 function bigEndian(value Sequence) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for index in 0 upto 8 'eachByte'
 		bytes.push(((value shr ((7 - index) * 8)) and 255) as Byte)
 	end 'eachByte'
-
 	return bytes
 end 'bigEndian'
 
 function xorNonce(iv ByteArray, sequenceNumber Sequence) returns ByteArray
 	let sequenceBytes = bigEndian(sequenceNumber)
-	let nonce = ByteArray.create(0)
-
-	for (iter, byte) in iv.withIterator() 'eachByte'
-		if iter.index() < 4 'prefix'
+	var nonce = ByteArray.create(0)
+	for (iter, byte) in iv.enumerated() 'eachByte'
+		if iter < 4 'prefix'
 			nonce.push(byte)
 		end 'prefix' else 'masked'
-			nonce.push(byte xor (try sequenceBytes.get(iter.index() - 4) otherwise panic("eight sequence bytes")))
+			nonce.push(byte xor (try sequenceBytes.get(iter - 4) otherwise panic("eight sequence bytes")))
 		end 'masked'
 	end 'eachByte'
-
 	return nonce
 end 'xorNonce'
 
 function header(typeByte Byte, length Count) returns ByteArray
-	let bytes = ByteArray from [typeByte, 3, 3]
-	bytes.push((length shr 8) as Byte)
+	var bytes = ByteArray from [typeByte, 3, 3]
+	bytes.push(try (length shr 8) as Byte otherwise panic("out of range"))
 	bytes.push((length and 255) as Byte)
-
 	return bytes
 end 'header'
 
 function sealed13(sealer Sealer, ivHex String, sequenceNumber Sequence, inner ByteArray) returns ByteArray
 	let additionalData = header(23, length: inner.count() + 16)
-	let record = additionalData.clone()
+	var record = additionalData.clone()
 	record.append(sealer.seal(xorNonce(fromHex(ivHex), sequenceNumber: sequenceNumber), plaintext: inner, additionalData: additionalData))
-
 	return record
 end 'sealed13'
 
 function raw(headerHex String, byteHex String, count Count) returns ByteArray
-	let bytes = fromHex(headerHex)
+	var bytes = fromHex(headerHex)
 	bytes.append(fill(byteHex, count: count))
-
 	return bytes
 end 'raw'
 
 function openTls13(suite Tls13CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, record ByteArray) returns TlsOpenedRecord throws TlsRecordError
-	let protection = try Tls13RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
-
+	var protection = try Tls13RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
 	return try protection.open(record)
 end 'openTls13'
 
 function report(id String, suite Tls13CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, record ByteArray)
 	if let opened = try openTls13(suite, keyHex: keyHex, ivHex: ivHex, sequenceNumber: sequenceNumber, record: record) 'opened'
 		let plaintext = opened.plaintext()
-
 		if plaintext.count() > 4000 'long'
 			print("{id} {opened.contentType.rawValue} {plaintext.count()} {toHex(sha256(plaintext))}\n")
 		end 'long' else 'short'
@@ -404,46 +378,38 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function fill(byteHex String, count Count) returns ByteArray
 	let byte = try fromHex(byteHex).get(0) otherwise panic("a fill byte")
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for _ in 0 upto count 'eachCopy'
 		bytes.push(byte)
 	end 'eachCopy'
-
 	return bytes
 end 'fill'
 
@@ -466,84 +432,70 @@ type Sealer
 end 'Sealer'
 
 function content(headHex String, byteHex String, count Count, tailHex String) returns ByteArray
-	let bytes = fromHex(headHex)
+	var bytes = fromHex(headHex)
 	bytes.append(fill(byteHex, count: count))
 	bytes.append(fromHex(tailHex))
-
 	return bytes
 end 'content'
 
 function bigEndian(value Sequence) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for index in 0 upto 8 'eachByte'
 		bytes.push(((value shr ((7 - index) * 8)) and 255) as Byte)
 	end 'eachByte'
-
 	return bytes
 end 'bigEndian'
 
 function xorNonce(iv ByteArray, sequenceNumber Sequence) returns ByteArray
 	let sequenceBytes = bigEndian(sequenceNumber)
-	let nonce = ByteArray.create(0)
-
-	for (iter, byte) in iv.withIterator() 'eachByte'
-		if iter.index() < 4 'prefix'
+	var nonce = ByteArray.create(0)
+	for (iter, byte) in iv.enumerated() 'eachByte'
+		if iter < 4 'prefix'
 			nonce.push(byte)
 		end 'prefix' else 'masked'
-			nonce.push(byte xor (try sequenceBytes.get(iter.index() - 4) otherwise panic("eight sequence bytes")))
+			nonce.push(byte xor (try sequenceBytes.get(iter - 4) otherwise panic("eight sequence bytes")))
 		end 'masked'
 	end 'eachByte'
-
 	return nonce
 end 'xorNonce'
 
 function header(typeByte Byte, length Count) returns ByteArray
-	let bytes = ByteArray from [typeByte, 3, 3]
-	bytes.push((length shr 8) as Byte)
+	var bytes = ByteArray from [typeByte, 3, 3]
+	bytes.push(try (length shr 8) as Byte otherwise panic("out of range"))
 	bytes.push((length and 255) as Byte)
-
 	return bytes
 end 'header'
 
 function sealed12(sealer Sealer, ivHex String, sequenceNumber Sequence, typeByte Byte, plaintext ByteArray, explicitNonce bool) returns ByteArray
-	let additionalData = bigEndian(sequenceNumber)
+	var additionalData = bigEndian(sequenceNumber)
 	additionalData.append(header(typeByte, length: plaintext.count()))
-
 	var body = ByteArray.create(0)
 	var nonce = xorNonce(fromHex(ivHex), sequenceNumber: sequenceNumber)
-
 	if explicitNonce 'explicit'
 		body = bigEndian(sequenceNumber)
 		nonce = fromHex(ivHex)
-		nonce.append(body)
+		nonce.append(body.clone())
 	end 'explicit'
-
 	body.append(sealer.seal(nonce, plaintext: plaintext, additionalData: additionalData))
-
-	let record = header(typeByte, length: body.count())
+	var record = header(typeByte, length: body.count())
 	record.append(body)
-
 	return record
 end 'sealed12'
 
 function raw(headerHex String, byteHex String, count Count) returns ByteArray
-	let bytes = fromHex(headerHex)
+	var bytes = fromHex(headerHex)
 	bytes.append(fill(byteHex, count: count))
-
 	return bytes
 end 'raw'
 
 function openTls12(suite Tls12CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, record ByteArray) returns TlsOpenedRecord throws TlsRecordError
-	let protection = try Tls12RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
-
+	var protection = try Tls12RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
 	return try protection.open(record)
 end 'openTls12'
 
 function report(id String, suite Tls12CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, record ByteArray)
 	if let opened = try openTls12(suite, keyHex: keyHex, ivHex: ivHex, sequenceNumber: sequenceNumber, record: record) 'opened'
 		let plaintext = opened.plaintext()
-
 		if plaintext.count() > 4000 'long'
 			print("{id} {opened.contentType.rawValue} {plaintext.count()} {toHex(sha256(plaintext))}\n")
 		end 'long' else 'short'
@@ -603,52 +555,43 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function fill(byteHex String, count Count) returns ByteArray
 	let byte = try fromHex(byteHex).get(0) otherwise panic("a fill byte")
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for _ in 0 upto count 'eachCopy'
 		bytes.push(byte)
 	end 'eachCopy'
-
 	return bytes
 end 'fill'
 
 function sealTls13(suite Tls13CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, contentType TlsContentType, plaintext ByteArray, paddingLength TlsPaddingLength) returns ByteArray throws TlsRecordError
-	let protection = try Tls13RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
-
+	var protection = try Tls13RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
 	return try protection.seal(contentType, plaintext: plaintext, paddingLength: paddingLength)
 end 'sealTls13'
 
@@ -751,52 +694,43 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function fill(byteHex String, count Count) returns ByteArray
 	let byte = try fromHex(byteHex).get(0) otherwise panic("a fill byte")
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for _ in 0 upto count 'eachCopy'
 		bytes.push(byte)
 	end 'eachCopy'
-
 	return bytes
 end 'fill'
 
 function sealTls12(suite Tls12CipherSuite, keyHex String, ivHex String, sequenceNumber TlsSequenceNumber, contentType TlsContentType, plaintext ByteArray) returns ByteArray throws TlsRecordError
-	let protection = try Tls12RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
-
+	var protection = try Tls12RecordProtection.create(suite, key: fromHex(keyHex), iv: fromHex(ivHex), sequenceNumber: sequenceNumber)
 	return try protection.seal(contentType, plaintext: plaintext)
 end 'sealTls12'
 
@@ -847,15 +781,13 @@ A `Tls13RecordProtection` numbers its records from the number given to `create`,
 ```maxon
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
-function opened(label String, protection Tls13RecordProtection, record ByteArray)
+function opened(label String, mutates protection Tls13RecordProtection, record ByteArray)
 	if let result = try protection.open(record) 'innerOpened'
 		print("{label} {result.contentType.rawValue} {toHex(result.plaintext())}\n")
 	end 'innerOpened' else (failure) 'refused'
@@ -863,7 +795,7 @@ function opened(label String, protection Tls13RecordProtection, record ByteArray
 	end 'refused'
 end 'opened'
 
-function sealed(label String, protection Tls13RecordProtection, contentType TlsContentType, message ByteArray)
+function sealed(label String, mutates protection Tls13RecordProtection, contentType TlsContentType, message ByteArray)
 	if let record = try protection.seal(contentType, plaintext: message) 'innerSealed'
 		print("{label} {record.count()}\n")
 	end 'innerSealed' else (failure) 'refused'
@@ -872,44 +804,34 @@ function sealed(label String, protection Tls13RecordProtection, contentType TlsC
 end 'sealed'
 
 function main() returns ExitCode
-	let key = ByteArray.create(0)
+	var key = ByteArray.create(0)
 	key.resize(16)
-	let iv = ByteArray.create(0)
+	var iv = ByteArray.create(0)
 	iv.resize(12)
 	let suite = Tls13CipherSuite.aes128GcmSha256
 	let message = "ping".toByteArray()
-
-	let writer = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
+	var writer = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
 	let first = try writer.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	let second = try writer.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
-
-	let atOne = try Tls13RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 1) otherwise return 1
+	var atOne = try Tls13RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 1) otherwise return 1
 	let numbered = try atOne.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	print("second is number one: {toHex(second) == toHex(numbered)}\n")
 	print("first and second differ: {toHex(first) != toHex(second)}\n")
-
-	let refusing = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
-
+	var refusing = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
 	sealed("seal", protection: refusing, contentType: TlsContentType.changeCipherSpec, message: message)
-
 	let afterRefusal = try refusing.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	print("a refused seal keeps the number: {toHex(afterRefusal) == toHex(first)}\n")
-
-	let reader = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
+	var reader = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
 	opened("second first", protection: reader, record: second)
 	opened("first", protection: reader, record: first)
 	opened("second", protection: reader, record: second)
 	opened("first again", protection: reader, record: first)
-
-	let last = try Tls13RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
+	var last = try Tls13RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
 	let final = try last.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	print("final {final.count()}\n")
-
 	sealed("seal", protection: last, contentType: TlsContentType.applicationData, message: message)
-
 	opened("open", protection: last, record: final)
-
-	let lastReader = try Tls13RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
+	var lastReader = try Tls13RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
 	opened("last", protection: lastReader, record: final)
 	opened("beyond", protection: lastReader, record: final)
 	return 0
@@ -939,15 +861,13 @@ A `Tls12RecordProtection` numbers its records from the number given to `create`,
 ```maxon
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
-function opened(label String, protection Tls12RecordProtection, record ByteArray)
+function opened(label String, mutates protection Tls12RecordProtection, record ByteArray)
 	if let result = try protection.open(record) 'innerOpened'
 		print("{label} {result.contentType.rawValue} {toHex(result.plaintext())}\n")
 	end 'innerOpened' else (failure) 'refused'
@@ -955,7 +875,7 @@ function opened(label String, protection Tls12RecordProtection, record ByteArray
 	end 'refused'
 end 'opened'
 
-function sealed(label String, protection Tls12RecordProtection, contentType TlsContentType, message ByteArray)
+function sealed(label String, mutates protection Tls12RecordProtection, contentType TlsContentType, message ByteArray)
 	if let record = try protection.seal(contentType, plaintext: message) 'innerSealed'
 		print("{label} {record.count()}\n")
 	end 'innerSealed' else (failure) 'refused'
@@ -964,44 +884,34 @@ function sealed(label String, protection Tls12RecordProtection, contentType TlsC
 end 'sealed'
 
 function main() returns ExitCode
-	let key = ByteArray.create(0)
+	var key = ByteArray.create(0)
 	key.resize(16)
-	let iv = ByteArray.create(0)
+	var iv = ByteArray.create(0)
 	iv.resize(4)
 	let suite = Tls12CipherSuite.ecdheRsaAes128GcmSha256
 	let message = "ping".toByteArray()
-
-	let writer = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
+	var writer = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
 	let first = try writer.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	let second = try writer.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
-
-	let atOne = try Tls12RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 1) otherwise return 1
+	var atOne = try Tls12RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 1) otherwise return 1
 	let numbered = try atOne.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	print("second is number one: {toHex(second) == toHex(numbered)}\n")
 	print("first and second differ: {toHex(first) != toHex(second)}\n")
-
-	let refusing = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
-
+	var refusing = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
 	sealed("seal", protection: refusing, contentType: TlsContentType.changeCipherSpec, message: message)
-
 	let afterRefusal = try refusing.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	print("a refused seal keeps the number: {toHex(afterRefusal) == toHex(first)}\n")
-
-	let reader = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
+	var reader = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise return 1
 	opened("second first", protection: reader, record: second)
 	opened("first", protection: reader, record: first)
 	opened("second", protection: reader, record: second)
 	opened("first again", protection: reader, record: first)
-
-	let last = try Tls12RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
+	var last = try Tls12RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
 	let final = try last.seal(TlsContentType.applicationData, plaintext: message) otherwise return 1
 	print("final {final.count()}\n")
-
 	sealed("seal", protection: last, contentType: TlsContentType.applicationData, message: message)
-
 	opened("open", protection: last, record: final)
-
-	let lastReader = try Tls12RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
+	var lastReader = try Tls12RecordProtection.create(suite, key: key, iv: iv, sequenceNumber: 18446744073709551615) otherwise return 1
 	opened("last", protection: lastReader, record: final)
 	opened("beyond", protection: lastReader, record: final)
 	return 0
@@ -1027,6 +937,7 @@ beyond sequenceNumberExhausted
 ```
 
 <!-- test: tls-record.a-tls13-suite-is-refused-by-tls12 -->
+<!-- positions: moved -->
 A TLS 1.3 suite is not a `Tls12CipherSuite`: the compiler refuses a `Tls12RecordProtection` created with one.
 ```maxon
 function main() returns ExitCode
@@ -1034,7 +945,6 @@ function main() returns ExitCode
 	key.resize(16)
 	var iv = ByteArray.create(0)
 	iv.resize(4)
-
 	var protection = try Tls12RecordProtection.create(Tls13CipherSuite.aes128GcmSha256, key: key, iv: iv) otherwise return 1
 	let record = try protection.seal(TlsContentType.handshake, plaintext: key) otherwise return 1
 	print("{record.count()}\n")

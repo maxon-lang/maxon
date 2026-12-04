@@ -1,0 +1,38 @@
+// A request's head lists its field lines in the order they came, by index: fieldCount(), fieldName(i) and fieldValue(i),
+// each name and value made when it is asked for as the HttpFieldName and HttpFieldValue an answer is built of: a name that
+// spells a common one in any case is its case, written in its usual spelling, any other is custom with its text as it was
+// sent, and a value is given without the whitespace around it. A field of two lines gives each at its own index. Walking the
+// indices allocates nothing; the names and values of a head can be added to an answer's fields as they are.
+//> 5 fields, the walk allocated nothing: true
+//> 0 Host: [example.com]
+//> 1 X-Trace: [first]
+//> 2 Accept: [text/plain]
+//> 3 x-trace: [second]
+//> 4 Empty: []
+//> added to an answer's fields: 5
+function main() returns ExitCode
+	let raw = "GET /items HTTP/1.1\r\nHost: example.com\r\nX-Trace:  first \r\naccept:text/plain\r\nx-trace: second\r\nEmpty:\r\n\r\n".toByteArray()
+	let head = match consumes parseRequestHead(raw, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100) 'head'
+		parsed(head, through) gives head
+		needsMore or
+		refused panic("the request parses")
+	end 'head'
+	let before = HeapStats.threadAllocations()
+	var walked = 0 as Count
+	for i in 0 upto head.fieldCount() 'walk'
+		walked = walked + 1
+	end 'walk'
+	let after = HeapStats.threadAllocations()
+	print("{walked} fields, the walk allocated nothing: {after == before}\n")
+	var fields = HttpFields.create()
+	var added = 0 as Count
+	for i in 0 upto head.fieldCount() 'each'
+		let name = head.fieldName(i)
+		let value = head.fieldValue(i)
+		print("{i} {name.name()}: [{value.value()}]\n")
+		try fields.add(name, value: value) otherwise panic("a head's field is one an answer may carry")
+		added = added + 1
+	end 'each'
+	print("added to an answer's fields: {added}\n")
+	return 0
+end 'main'

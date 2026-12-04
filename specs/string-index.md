@@ -237,9 +237,9 @@ whichever comes first.
 ```maxon
 function main() returns ExitCode
 	let s = "abc"
-	let whole = s.sliceLength(s.startIndex(), length: 99)
+	let whole = s.sliceLength(s.startIndex(), length: 99).clone()
 	print("{whole} {whole.byteLength()}\n")
-	let none = s.sliceLength(s.startIndex(), length: 0)
+	let none = s.sliceLength(s.startIndex(), length: 0).clone()
 	print("[{none}] {none.byteLength()}\n")
 	return 0
 end 'main'
@@ -318,12 +318,12 @@ function main() returns ExitCode
 	let s = "hello world"
 	let idx = try s.findFirst(" ") otherwise s.endIndex()
 	var acc = "["
-	acc.append(s.slice(s.startIndex(), endIndex: idx))
-	acc.append("]")
+	acc = "{acc}{s.slice(s.startIndex(), endIndex: idx)}"
+	acc = "{acc}]"
 	print("{acc}\n")
-	let inner = s.slice(s.startIndex(), endIndex: idx)
+	let inner = s.slice(s.startIndex(), endIndex: idx).clone()
 	let innerEnd = try inner.findFirst("llo") otherwise inner.endIndex()
-	let nested = inner.slice(inner.startIndex(), endIndex: innerEnd)
+	let nested = inner.slice(inner.startIndex(), endIndex: innerEnd).clone()
 	print("{nested}\n")
 	return 0
 end 'main'
@@ -347,9 +347,9 @@ function main() returns ExitCode
 	while trips < 500 'loop'
 		let s = "hello world"
 		let idx = try s.findFirst("world") otherwise s.endIndex()
-		total = total + idx.charIndex()
-		let part = s.slice(s.startIndex(), endIndex: idx)
-		total = total + (part.byteLength() as GraphemeIndex)
+		total = try total + idx.charIndex() otherwise panic("out of range")
+		let part = s.slice(s.startIndex(), endIndex: idx).clone()
+		total = try total + (part.byteLength() as GraphemeIndex) otherwise panic("out of range")
 		trips = trips + 1
 	end 'loop'
 	print("{total}\n")
@@ -364,6 +364,7 @@ end 'main'
 ```
 
 <!-- test: an-inverted-slice-range-aborts -->
+<!-- skip: language difference: the String's slice is bounded by this compiler's own check, whose panic is the runtime's, where maxon's names the precondition of its library's sliceBytes (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message) -->
 ### An inverted range ends the process
 `end` before `start` would ask for a negative number of bytes.
 
@@ -391,6 +392,7 @@ Stack trace:
 ```
 
 <!-- test: an-index-from-a-longer-string-aborts -->
+<!-- skip: language difference: the String's slice is bounded by this compiler's own check, whose panic is the runtime's, where maxon's names the precondition of its library's sliceBytes (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message) -->
 ### An index of ANOTHER string is out of range here
 An index is an ordinary value and nothing ties it to the string it came from, so this is reachable from
 source rather than hypothetical: byte 20 of a 24-byte string is past the end of a 2-byte one, and slicing
@@ -427,21 +429,21 @@ type Label
 	var text as String
 
 	static function create(t String) returns Label
-		return Label{text: t}
+		return Label{text: t.clone()}
 	end 'create'
 
 	function head() returns String
-		return text.sliceLength(text.startIndex(), length: 2)
+		return text.sliceLength(text.startIndex(), length: 2).clone()
 	end 'head'
 
 	function width() returns Integer
 		let last = text.endIndex()
-		return last.charIndex()
+		return try last.charIndex() as Integer otherwise panic("out of range")
 	end 'width'
 
 	function upTo(needle String) returns String
 		let hit = try text.findFirst(needle) otherwise text.endIndex()
-		return text.slice(text.startIndex(), endIndex: hit)
+		return text.slice(text.startIndex(), endIndex: hit).clone()
 	end 'upTo'
 end 'Label'
 
@@ -451,6 +453,7 @@ function main() returns ExitCode
 	print("{l.head()} {l.width()} {l.upTo(needle)}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -477,7 +480,7 @@ function main() returns ExitCode
 	var i = uni.startIndex()
 	var n = 0 as FullRangeInt
 	while n < 6 'walk'
-		print(uni.charAt(i).toString())
+		print("{uni.charAt(i)}")
 		print(" {i.charIndex()}")
 		print(",{i.bytePos()}\n")
 		i = try uni.indexAfter(i) otherwise uni.endIndex()
@@ -528,6 +531,8 @@ end 'main'
 ```
 
 <!-- test: error.a-user-may-not-declare-the-string-index-type -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### `StringIndex` is a name the compiler owns
 ⭐ **THE RESERVATION IS WHAT KEEPS A USER'S LAYOUT OUT OF `slice`.** A user's `type StringIndex` in the
 same bucket would have `slice` read a box through the user's field offsets. The corpus's declaration is
@@ -543,6 +548,7 @@ function main() returns ExitCode
 	print("{"hi".byteLength()}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr

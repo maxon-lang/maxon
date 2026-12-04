@@ -135,16 +135,15 @@ function classify(x ExitCode) returns ExitCode
 		if i == 2 'hit'
 			continue
 		end 'hit'
-		seen = seen + 1
+		seen = try seen + 1 otherwise panic("out of range")
 	end 'scan'
-	return seen
+	return try seen as ExitCode otherwise panic("out of range")
 end 'classify'
 
 function main() returns ExitCode
 	if classify(9) != 1 'earlyReturnLost'
 		return 8
 	end 'earlyReturnLost'
-
 	return classify(0)
 end 'main'
 ```

@@ -1,0 +1,79 @@
+// A green thread pinned to its machine (Go's LockOSThread) parks, yields and sleeps while messages run on the other
+// threads, and its thread runs no other green thread meanwhile: every wait hands the processor on and has the green thread
+// handed back to its own thread. Pins nest, the last unpin frees it, and a coroutine that finishes pinned frees its
+// thread. Scheduler.pinDepth counts the pins, and Scheduler.currentMachine, the thread's number, stays the same across the
+// waits of a pinned green thread. The interpreter runs one thread and no sleep.
+// expect-scheduler: used
+//> pinned true
+//> nested true
+//> depth 2
+//> on a machine true, stayed true
+//> unpinned
+//> depth 0
+//> a coroutine pinned and finished
+//> 64 messages, sum 2016
+
+let messages = 64 as Count
+
+service Tally
+	var count as Count
+	var sum as Count
+
+	static function create() returns Self
+		return Self{count: 0, sum: 0}
+	end 'create'
+
+	export function add(mutates self, i Count)
+		self.count = try self.count + 1 otherwise 0
+		self.sum = try self.sum + i otherwise 0
+	end 'add'
+
+	export function counted() returns Count
+		return self.count
+	end 'counted'
+
+	export function summed() returns Count
+		return self.sum
+	end 'summed'
+end 'Tally'
+
+function report(tally Tally.handle)
+	let count = try await tally.counted() otherwise 0
+	let sum = try await tally.summed() otherwise 0
+	print("{count} messages, sum {sum}\n")
+end 'report'
+
+function pinnedWorker() returns bool
+	let pinned = Scheduler.pinToMachine()
+	sleep(1)
+	Scheduler.yield()
+	return pinned
+end 'pinnedWorker'
+
+function main() returns ExitCode
+	print("pinned {Scheduler.pinToMachine()}\n")
+	let tally = spawn Tally.create()
+	for i in 0 upto messages 'send'
+		try tally.add(i) otherwise panic("the tally runs until it is shut down")
+	end 'send'
+	for round in 0 upto 4 'waits'
+		sleep(1)
+		Scheduler.yield()
+	end 'waits'
+	print("nested {Scheduler.pinToMachine()}\n")
+	print("depth {Scheduler.pinDepth()}\n")
+	let machine = Scheduler.currentMachine()
+	sleep(1)
+	print("on a machine {machine != 0}, stayed {Scheduler.currentMachine() == machine}\n")
+	Scheduler.unpinFromMachine()
+	sleep(1)
+	Scheduler.unpinFromMachine()
+	print("unpinned\n")
+	print("depth {Scheduler.pinDepth()}\n")
+	let worker = async pinnedWorker()
+	if await worker then print("a coroutine pinned and finished\n")
+	report(tally.handle)
+	tally.handle.shutdown()
+	tally.wait()
+	return 0
+end 'main'

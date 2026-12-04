@@ -27,8 +27,10 @@ error E3005: specs/type-checking/method-call-wrong-self-type.maxon:6:6: argument
 ```
 
 <!-- test: method-call-wrong-element-type -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -124,8 +126,11 @@ error E3005: specs/type-checking/stdlib-function-call-wrong-type.maxon:3:2: argu
 ```
 
 <!-- test: implicit-method-call-wrong-type -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 type Container
@@ -145,9 +150,12 @@ error E3005: specs/type-checking/implicit-method-call-wrong-type.maxon:9:8: argu
 ```
 
 <!-- test: array-of-different-element-types -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
+
 typealias StringArray = Array with String
 
 function main() returns ExitCode
@@ -177,9 +185,9 @@ type Foo
 end 'Foo'
 
 function main() returns ExitCode
-	let arr = FooArray.create(0)
+	var arr = FooArray.create(0)
 	arr.push(Foo.create(42))
-	return arr.count() - 1
+	return try arr.count() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -196,7 +204,7 @@ type Container
 	export var items as ItemArray
 
 	static function create(items ItemArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 end 'Container'
 
@@ -211,9 +219,9 @@ type Item
 end 'Item'
 
 function main() returns ExitCode
-	let c = Container.create(ItemArray.create(0))
+	var c = Container.create(ItemArray.create(0))
 	c.items.push(Item.create(7))
-	return c.items.count()
+	return try c.items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -234,9 +242,11 @@ error E2012: specs/type-checking/error.circular-typealias-self-reference.maxon:2
 ```
 
 <!-- test: error.circular-typealias-mutual -->
+<!-- positions: moved -->
 Two typealiases that reference each other should be a compile error.
 ```maxon
 typealias A = Array with B
+
 typealias B = Array with A
 
 function main() returns ExitCode

@@ -117,13 +117,13 @@ end 'main'
 <!-- test: heap-string-iteration -->
 ```maxon
 function main() returns ExitCode
-	let s = "ABCDEFGHIJKLMNOP"  // 16 bytes, triggers heap
+	let s = "ABCDEFGHIJKLMNOP" // 16 bytes, triggers heap
 	var sum = 0 as Count
 	// Iterate over bytes directly to test heap string iteration
 	for b in s.bytes() 'loop'
-		sum = sum + b as Count
+		sum = try sum + b as Count otherwise panic("out of range")
 	end 'loop'
-	print("{sum}\n")  // 65+66+...+80 = 1160
+	print("{sum}\n") // 65+66+...+80 = 1160
 	return 0
 end 'main'
 ```
@@ -141,11 +141,11 @@ function main() returns ExitCode
 	let s = "Hello"
 	var count1 = 0 as FullRangeInt
 	for _ in s 'loop1'
-		count1 = count1 + 1
+		count1 = try count1 + 1 otherwise panic("out of range")
 	end 'loop1'
 	var count2 = 0 as FullRangeInt
 	for _ in s 'loop2'
-		count2 = count2 + 1
+		count2 = try count2 + 1 otherwise panic("out of range")
 	end 'loop2'
 	if count1 == 5 and count2 == 5 'ok'
 		return 0
@@ -160,12 +160,12 @@ end 'main'
 <!-- test: heap-string-byteview -->
 ```maxon
 function main() returns ExitCode
-	let s = "ABCDEFGHIJKLMNOPQR"  // 18 bytes, heap allocated
+	let s = "ABCDEFGHIJKLMNOPQR" // 18 bytes, heap allocated
 	var count = 0 as FullRangeInt
 	for b in s.bytes() 'loop'
 		// Use b to avoid unused variable warning
 		if b > 0 'use'
-			count = count + 1
+			count = try count + 1 otherwise panic("out of range")
 		end 'use'
 	end 'loop'
 	print("{count}\n")
@@ -339,7 +339,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let s = "café"
-	print("{s.bytes().count()}\n")  // 5 bytes (c=1, a=1, f=1, é=2)
+	print("{s.bytes().count()}\n") // 5 bytes (c=1, a=1, f=1, é=2)
 	return 0
 end 'main'
 ```
@@ -355,7 +355,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let s = "café"
-	print("{s.count()}\n")  // 4 graphemes
+	print("{s.count()}\n") // 4 graphemes
 	return 0
 end 'main'
 ```
@@ -370,7 +370,7 @@ end 'main'
 ### count vs bytes().count()
 ```maxon
 function main() returns ExitCode
-	let s = "🇺🇸"  // Flag emoji (1 grapheme, 8 bytes)
+	let s = "🇺🇸" // Flag emoji (1 grapheme, 8 bytes)
 	print("{s.count()}\n")
 	print("{s.bytes().count()}\n")
 	return 0
@@ -391,8 +391,8 @@ function main() returns ExitCode
 	let s = "a🎉b"
 	var count = 0 as FullRangeInt
 	for c in s 'loop'
-		print("{c}")  // Use c to avoid unused warning
-		count = count + 1
+		print("{c}") // Use c to avoid unused warning
+		count = try count + 1 otherwise panic("out of range")
 	end 'loop'
 	print("\n{count}\n")
 	return 0
@@ -410,11 +410,11 @@ a🎉b
 ### Grapheme Iteration with Flag Emoji
 ```maxon
 function main() returns ExitCode
-	let s = "🇺🇸🇬🇧"  // Two flag emojis
+	let s = "🇺🇸🇬🇧" // Two flag emojis
 	var count = 0 as FullRangeInt
 	for c in s 'loop'
-		print("{c}")  // Use c to avoid unused warning
-		count = count + 1
+		print("{c}") // Use c to avoid unused warning
+		count = try count + 1 otherwise panic("out of range")
 	end 'loop'
 	print("\n{count}\n")
 	return 0
@@ -432,11 +432,11 @@ end 'main'
 ### Grapheme Iteration with ZWJ Sequence
 ```maxon
 function main() returns ExitCode
-	let s = "👨‍👩‍👧"  // Family emoji (1 grapheme)
+	let s = "👨‍👩‍👧" // Family emoji (1 grapheme)
 	var count = 0 as FullRangeInt
 	for c in s 'loop'
-		print("{c}")  // Use c to avoid unused warning
-		count = count + 1
+		print("{c}") // Use c to avoid unused warning
+		count = try count + 1 otherwise panic("out of range")
 	end 'loop'
 	print("\n{count}\n")
 	return 0
@@ -454,7 +454,7 @@ end 'main'
 ### Codepoints View
 ```maxon
 function main() returns ExitCode
-	let s = "Aé"  // A (1 codepoint) + é (1 codepoint if precomposed)
+	let s = "Aé" // A (1 codepoint) + é (1 codepoint if precomposed)
 	for cp in s.codepoints() 'loop'
 		print("{cp}\n")
 	end 'loop'
@@ -474,15 +474,12 @@ end 'main'
 function main() returns ExitCode
 	let s = "hello"
 	print("{s.count()}\n")
-
 	var u = "abc"
 	u = "testing"
 	print("{u.count()}\n")
-
 	var v = ""
 	v = "world"
 	print("{v.count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -645,7 +642,7 @@ Append a string literal to an existing string.
 ```maxon
 function main() returns ExitCode
 	var s = "Hello"
-	s.append(" World")
+	s = "{s} World"
 	print("{s}\n")
 	return 0
 end 'main'
@@ -664,7 +661,7 @@ Append an interpolated string directly into the target buffer without materializ
 function main() returns ExitCode
 	var s = "Hello"
 	let name = "World"
-	s.append(" {name}!")
+	s = "{s} {name}!"
 	print("{s}\n")
 	return 0
 end 'main'
@@ -684,7 +681,7 @@ function main() returns ExitCode
 	var s = ""
 	var i = 0 as FullRangeInt
 	while i < 5 'loop'
-		s.append("{i}")
+		s = "{s}{i}"
 		i = i + 1
 	end 'loop'
 	print("{s}\n")
@@ -705,7 +702,7 @@ Append another string variable.
 function main() returns ExitCode
 	var s = "abc"
 	let other = "def"
-	s.append(other)
+	s = "{s}{other}"
 	print("{s}\n")
 	return 0
 end 'main'
@@ -748,8 +745,8 @@ function main() returns ExitCode
 	var s = "["
 	let a = 1
 	let b = 2
-	s.append("{a}+{b}")
-	s.append("]")
+	s = "{s}{a}+{b}"
+	s = "{s}]"
 	print("{s}\n")
 	return 0
 end 'main'
@@ -781,7 +778,7 @@ without ever asserting on its own.
 ```maxon
 function main() returns ExitCode
 	var s = "abc"
-	s.append(s)
+	s = "{s}{s}"
 	print("{s}\n")
 	return 0
 end 'main'
@@ -807,11 +804,11 @@ detach.
 ```maxon
 function main() returns ExitCode
 	var t = "xy"
-	t.append("")
+	t = "{t}"
 	print("{t}|{t.byteLength()}\n")
 	var u = ""
-	u.append("")
-	u.append("q")
+	u = "{u}"
+	u = "{u}q"
 	print("{u}|{u.byteLength()}\n")
 	return 0
 end 'main'
@@ -833,13 +830,13 @@ the binding copies it at run time (`__str_unshare`): `out.append("XY")` appends 
 The record is shared only while the result is not written.
 ```maxon
 function relay(s String) returns String
-	return s
+	return s.clone()
 end 'relay'
 
 function main() returns ExitCode
 	let v = "ab"
 	var out = relay(v)
-	out.append("XY")
+	out = "{out}XY"
 	print("v={v} out={out}\n")
 	return 0
 end 'main'
@@ -859,19 +856,19 @@ the string `s` held before are both untouched.
 ```maxon
 function make() returns String
 	var m = "a"
-	m.append("b")
+	m = "{m}b"
 	return m
 end 'make'
 
 function relay(s String) returns String
-	return s
+	return s.clone()
 end 'relay'
 
 function main() returns ExitCode
 	let v = make()
 	var s = "zz"
 	s = relay(v)
-	s.append("XY")
+	s = "{s}XY"
 	print("v={v} s={s}\n")
 	return 0
 end 'main'
@@ -890,23 +887,21 @@ written and the leak gate stays quiet.
 ```maxon
 function make() returns String
 	var m = "a"
-	m.append("b")
+	m = "{m}b"
 	return m
 end 'make'
 
 function relay(s String) returns String
-	return s
+	return s.clone()
 end 'relay'
 
 function main() returns ExitCode
 	let v = make()
 	var s = "zz"
-
 	for i in 0 upto 3 'trips'
 		s = relay(v)
-		s.append("{i}")
+		s = "{s}{i}"
 	end 'trips'
-
 	print("v={v} s={s}\n")
 	return 0
 end 'main'
@@ -925,27 +920,27 @@ so growing the field leaves `v` as it was.
 ```maxon
 function make() returns String
 	var m = "a"
-	m.append("b")
+	m = "{m}b"
 	return m
 end 'make'
 
 function relay(s String) returns String
-	return s
+	return s.clone()
 end 'relay'
 
 type Holder
 	var text as String
 
 	static function create(text String) returns Holder
-		return Holder{text: text}
+		return Holder{text: text.clone()}
 	end 'create'
 
-	function adopt(src String)
+	function adopt(mutates self, src String)
 		self.text = relay(src)
 	end 'adopt'
 
-	function grow()
-		self.text.append("XY")
+	function grow(mutates self)
+		self.text = "{self.text}XY"
 	end 'grow'
 
 	function show(v String)
@@ -955,7 +950,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let v = make()
-	let h = Holder.create("zz")
+	var h = Holder.create("zz")
 	h.adopt(v)
 	h.grow()
 	h.show(v)
@@ -976,12 +971,12 @@ owed there and growing the field leaves `v` as it was.
 ```maxon
 function make() returns String
 	var m = "a"
-	m.append("b")
+	m = "{m}b"
 	return m
 end 'make'
 
 function relay(s String) returns String
-	return s
+	return s.clone()
 end 'relay'
 
 type Holder
@@ -991,8 +986,8 @@ type Holder
 		return Holder{text: relay(src)}
 	end 'adopting'
 
-	function grow()
-		self.text.append("XY")
+	function grow(mutates self)
+		self.text = "{self.text}XY"
 	end 'grow'
 
 	function show(v String)
@@ -1002,7 +997,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let v = make()
-	let h = Holder.adopting(v)
+	var h = Holder.adopting(v)
 	h.grow()
 	h.show(v)
 	return 0
@@ -1022,7 +1017,7 @@ the field through `adopt` or through a record built by `create` leaves `v` as it
 ```maxon
 function make() returns String
 	var m = "a"
-	m.append("b")
+	m = "{m}b"
 	return m
 end 'make'
 
@@ -1030,15 +1025,15 @@ type Holder
 	var text as String
 
 	static function create(text String) returns Holder
-		return Holder{text: text}
+		return Holder{text: text.clone()}
 	end 'create'
 
-	function adopt(src String)
-		self.text = src
+	function adopt(mutates self, src String)
+		self.text = src.clone()
 	end 'adopt'
 
-	function grow()
-		self.text.append("XY")
+	function grow(mutates self)
+		self.text = "{self.text}XY"
 	end 'grow'
 
 	function show(v String)
@@ -1048,11 +1043,11 @@ end 'Holder'
 
 function main() returns ExitCode
 	let v = make()
-	let h = Holder.create("zz")
+	var h = Holder.create("zz")
 	h.adopt(v)
 	h.grow()
 	h.show(v)
-	let g = Holder.create(v)
+	var g = Holder.create(v)
 	g.grow()
 	g.show(v)
 	return 0
@@ -1082,7 +1077,7 @@ end 'lit'
 
 function main() returns ExitCode
 	var first = lit()
-	first.append("XY")
+	first = "{first}XY"
 	let second = lit()
 	print("first={first} second={second}\n")
 	return 0
@@ -1102,7 +1097,7 @@ The copy-on-write view behind it is an optimisation, not the contract.
 function main() returns ExitCode
 	let who = "ello"
 	let s = "H{who}"
-	let arr = s.toByteArray()
+	var arr = s.toByteArray()
 	try arr.set(0, value: 74) otherwise panic("set")
 	let b0 = try arr.get(0) otherwise panic("get")
 	print("s={s} arr[0]={b0}")
@@ -1124,7 +1119,7 @@ ONE immortal object in read-only `.rodata`. A shared write would rewrite `b` too
 function main() returns ExitCode
 	let a = "Hello"
 	let b = "Hello"
-	let arr = a.toByteArray()
+	var arr = a.toByteArray()
 	try arr.set(0, value: 74) otherwise panic("set")
 	let b0 = try arr.get(0) otherwise panic("get")
 	print("a={a} b={b} arr[0]={b0}")
@@ -1152,7 +1147,7 @@ the case that would actually alias if the view had not already detached.
 function main() returns ExitCode
 	let who = "ello"
 	let s = "H{who}"
-	let arr = s.toByteArray()
+	var arr = s.toByteArray()
 	try arr.managed.set(0, 74) otherwise panic("set")
 	let b0 = try arr.get(0) otherwise panic("get")
 	print("s={s} arr[0]={b0}")
@@ -1174,7 +1169,7 @@ function main() returns ExitCode
 	let who = "ello"
 	var s = "H{who}"
 	let arr = s.toByteArray()
-	s.append("!!!")
+	s = "{s}!!!"
 	let b0 = try arr.get(0) otherwise panic("get")
 	print("s={s} arr.count={arr.count()} arr[0]={b0}")
 	return 0

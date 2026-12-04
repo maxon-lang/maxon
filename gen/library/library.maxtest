@@ -1,0 +1,30 @@
+// The listing's rules on small listings, and the table generated from them.
+
+function listingProblem(text String) returns String
+	_ = try generate(text) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'listingProblem'
+
+test 'a directory whose files go to one module is a tier, and one whose files go to several is not'
+	let text = "helpers/tls/A.maxon net/tls\nhelpers/tls/B.maxon net/tls graduated\nhelpers/crypto/C.maxon _helpers\nhelpers/crypto/D.maxon crypto/d D2.maxon\nRoot.maxon core\nOther.maxon math\n\n"
+	let got = try generate(text) otherwise panic("a good listing was refused")
+	if not got.contains("if dir == \"helpers/tls\" 'helperstls'\n\t\treturn \"net/tls\"") then panic("helpers/tls is no tier: {got}")
+	if got.contains("helpers/crypto") then panic("helpers/crypto, split over two modules, is a tier: {got}")
+	if got.contains("dir == \".\"") then panic("the root, split over two modules, is a tier: {got}")
+end 'a directory whose files go to one module is a tier, and one whose files go to several is not'
+
+test 'the directories are in sorted order'
+	let got = try generate("b/B.maxon m2\na/A.maxon m1\n") otherwise panic("a good listing was refused")
+	let a = try got.findFirst("\"a\"") otherwise panic("a is missing: {got}")
+	let b = try got.findFirst("\"b\"") otherwise panic("b is missing: {got}")
+	if a.bytePos() > b.bytePos() then panic("b comes before a: {got}")
+end 'the directories are in sorted order'
+
+test 'a line that says no file and module is refused'
+	if not listingProblem("A.maxon\n").contains("names no module") then panic("a line of one word was taken")
+	if not listingProblem("A.maxon .\n").contains("library's root") then panic("a file of the root was taken")
+	if not listingProblem("A.maxon m n x\n").contains("more than a file") then panic("four words were taken")
+	if listingProblem("A.maxon m n graduated\n") != "" then panic("a renamed graduated file was refused")
+end 'a line that says no file and module is refused'

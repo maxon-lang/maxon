@@ -14,12 +14,13 @@ category: concurrency
 ## Tests
 
 <!-- test: runtime-park-waits.error.a-message-that-quiesces-is-refused -->
+<!-- positions: moved -->
 `settle` runs in `Settler`'s own message, so the scheduler could never go idle while it parks.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Settler
+service Settler
 	var seen as Tally
 
 	static function create() returns Self
@@ -33,8 +34,6 @@ end 'Settler'
 
 function main() returns ExitCode
 	let settler = spawn Settler.create()
-	_ = settler
-
 	return 0
 end 'main'
 ```
@@ -43,12 +42,14 @@ error E3221: <fragment>:11:18: the message 'settle' may wait (it calls 'quiesce'
 ```
 
 <!-- test: runtime-park-waits.error.a-message-that-runs-the-cown-torture-is-refused -->
+<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (README, Where it differs from Maxon: There is no `acquire`, and no cown: a service is the unit of shared state) -->
+<!-- positions: moved -->
 `stress` joins the green threads the torture spawns while holding `Stresser`'s own service.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Stresser
+service Stresser
 	var seen as Tally
 
 	static function create() returns Self
@@ -62,8 +63,6 @@ end 'Stresser'
 
 function main() returns ExitCode
 	let stresser = spawn Stresser.create()
-	_ = stresser
-
 	return 0
 end 'main'
 ```
@@ -72,26 +71,24 @@ error E3221: <fragment>:11:18: the message 'stress' may wait (it calls 'violatio
 ```
 
 <!-- test: runtime-park-waits.error.a-spawn-factory-that-quiesces-is-refused -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 A spawn factory holds its own service while it runs, so it may not park either. The case calls the intrinsic itself, so the line the diagnostic cites is the case's own.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Booted
+service Booted
 	var seen as Tally
 
 	static function create() returns Self
 		let parked = __Builtins.gtQuiesce()
-
 		return Self{seen: parked as Tally}
 	end 'create'
 end 'Booted'
 
 function main() returns ExitCode
 	let booted = spawn Booted.create()
-	_ = booted
-
 	return 0
 end 'main'
 ```
@@ -100,6 +97,7 @@ error E3221: <fragment>:7:18: the spawn factory 'create' may wait (it parks unti
 ```
 
 <!-- test: runtime-park-waits.error.a-message-reaches-the-park-through-a-callee -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `relay` waits through `drain`, a function that calls the park.
 
@@ -110,7 +108,7 @@ function drain() returns Tally
 	return __Builtins.gtQuiesce() as Tally
 end 'drain'
 
-type Relay
+service Relay
 	var seen as Tally
 
 	static function create() returns Self
@@ -124,8 +122,6 @@ end 'Relay'
 
 function main() returns ExitCode
 	let relay = spawn Relay.create()
-	_ = relay
-
 	return 0
 end 'main'
 ```
@@ -134,6 +130,8 @@ error E3221: <fragment>:15:18: the message 'relay' may wait (it calls 'drain', w
 ```
 
 <!-- test: runtime-park-waits.error.a-quiesce-inside-a-modify-block-is-refused -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 Another coroutine could run while the park waits, so `batch` may not stay open across it.
 
@@ -149,12 +147,11 @@ type Batch
 end 'Batch'
 
 function main() returns ExitCode
-	let batch = Batch.create() as isolated Batch
-
+	let batch = Batch.create() as Batch
+	// TODO: modify blocks are not supported in minimaxon
 	modify batch 'edit'
 		batch.done = __Builtins.gtQuiesce() as Tally
 	end 'edit'
-
 	return 0
 end 'main'
 ```
@@ -163,15 +160,14 @@ error E3205: <fragment>:16:27: cannot wait inside 'edit'; another coroutine coul
 ```
 
 <!-- test: runtime-park-waits.a-main-may-quiesce-and-run-the-cown-torture -->
+<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (README, Where it differs from Maxon: There is no `acquire`, and no cown: a service is the unit of shared state) -->
 `main` holds no service, so it may park on the scheduler and join the torture's green threads. The torture answers 0 when mutual exclusion held, and the quiesce answers how many other green threads are still owned.
 
 ```maxon
 function main() returns ExitCode
 	let violations = CownTorture.violations(4, workers: 2, rounds: 2)
 	let outstanding = Scheduler.quiesce()
-
 	print("violations={violations} outstanding={outstanding}\n")
-
 	return 0
 end 'main'
 ```
@@ -183,6 +179,7 @@ violations=0 outstanding=0
 ```
 
 <!-- test: runtime-park-waits.a-a-coroutine-of-main-may-run-the-cown-torture -->
+<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (README, Where it differs from Maxon: There is no `acquire`, and no cown: a service is the unit of shared state) -->
 A coroutine of `main` holds no service either, so it may run the torture.
 
 ```maxon
@@ -195,9 +192,7 @@ end 'stress'
 function main() returns ExitCode
 	let job = async stress()
 	let violations = await job
-
 	print("violations={violations}\n")
-
 	return 0
 end 'main'
 ```
@@ -209,12 +204,14 @@ violations=0
 ```
 
 <!-- test: runtime-park-waits.error.a-message-returning-an-inline-ranged-int-is-refused-at-its-return-type -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 An `int(…)` spelled inline in a message's return type is the same E3005 a plain function gets, not a compiler fault: the message is refused where it is declared, so no request union is built for it.
 
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-type Account
+service Account
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -228,8 +225,6 @@ end 'Account'
 
 function main() returns ExitCode
 	let account = spawn Account.create(1)
-	_ = account
-
 	return 0
 end 'main'
 ```
@@ -238,10 +233,12 @@ error E3005: <fragment>:11:40: Cannot use bare 'int' as a type. Define a typeali
 ```
 
 <!-- test: runtime-park-waits.error.a-message-taking-an-inline-ranged-int-is-refused-at-its-parameter -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-type Account
+service Account
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -255,8 +252,6 @@ end 'Account'
 
 function main() returns ExitCode
 	let account = spawn Account.create(1)
-	_ = account
-
 	return 0
 end 'main'
 ```
@@ -265,10 +260,12 @@ error E3005: <fragment>:11:29: Cannot use bare 'int' as a type. Define a typeali
 ```
 
 <!-- test: runtime-park-waits.error.a-message-returning-a-tuple-with-an-inline-ranged-element-is-refused -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-type Account
+service Account
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -282,8 +279,6 @@ end 'Account'
 
 function main() returns ExitCode
 	let account = spawn Account.create(1)
-	_ = account
-
 	return 0
 end 'main'
 ```
@@ -292,10 +287,11 @@ error E3005: <fragment>:11:43: Cannot use bare 'int' as a type. Define a typeali
 ```
 
 <!-- test: runtime-park-waits.error.a-message-returning-an-inline-function-type-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
-type Account
+service Account
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -309,8 +305,6 @@ end 'Account'
 
 function main() returns ExitCode
 	let account = spawn Account.create(1)
-	_ = account
-
 	return 0
 end 'main'
 ```
@@ -323,10 +317,12 @@ The same shapes written through a `typealias` register as messages and answer: a
 
 ```maxon
 typealias Money = int(i64.min to i64.max)
+
 typealias Narrow = int(0 to 9)
+
 typealias Pair = (Money, Narrow)
 
-type Account
+service Account
 	var balance as Money
 
 	static function create(opening Money) returns Self
@@ -341,9 +337,9 @@ type Account
 		return (self.balance, 2)
 	end 'bounds'
 
-	export function absorb(pair Pair)
+	export function absorb(mutates self, pair Pair)
 		let (amount, _) = pair
-		self.balance = self.balance + amount
+		self.balance = try self.balance + amount otherwise panic("out of range")
 	end 'absorb'
 end 'Account'
 
@@ -351,10 +347,14 @@ function main() returns ExitCode
 	let account = spawn Account.create(5)
 	let narrowed = try await account.narrowed(3) otherwise 0
 	try account.absorb((10, 4)) otherwise ignore
-	let (balance, second) = try await account.bounds() otherwise return 1
-
+	let (balance, second) = try await account.bounds() otherwise 'accountEnded'
+		account.handle.shutdown()
+		account.wait()
+		return 1
+	end 'accountEnded'
 	print("{narrowed} {balance} {second}\n")
-
+	account.handle.shutdown()
+	account.wait()
 	return 0
 end 'main'
 ```

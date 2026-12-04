@@ -1,0 +1,475 @@
+// The target table, maxon-bin/backend/targets.tsv (its header says what each kind of row holds): the systems, each processor's
+// register file and conventions, and the systems each runs.
+
+let tablePath = "maxon-bin/backend/targets.tsv"
+
+// noneCell is a cell that holds nothing.
+let noneCell = "-"
+
+// listMark starts a word of a list of registers that names a list row of the target.
+let listMark = "@"
+
+let yesWord = "yes"
+
+let noWord = "no"
+
+let generalWord = "general"
+
+let vectorWord = "vector"
+
+let stackWord = "stack"
+
+let registersWord = "registers"
+
+// imageFormats are the formats of executables, the cases of ast.ImageFormat.
+let imageFormats = ["pe", "elf", "machO"]
+
+let importsWord = "imports"
+
+let syscallsWord = "syscalls"
+
+// systemReaches are the ways a system's programs reach it, the cases of ast.SystemReach.
+let systemReaches = [importsWord, syscallsWord]
+
+let osKind = "os"
+
+let facilityKind = "facility"
+
+let targetKind = "target"
+
+let registersKind = "registers"
+
+let listKind = "list"
+
+let systemKind = "system"
+
+let conventionKind = "convention"
+
+let osColumns = 11 as Count
+
+let facilityColumns = 5 as Count
+
+let targetColumns = 5 as Count
+
+let registersColumns = 4 as Count
+
+let listColumns = 4 as Count
+
+let systemColumns = 5 as Count
+
+let conventionColumns = 16 as Count
+
+// Os is an operating system as the whole compiler sees it, whatever processor it runs on (the header's os row).
+type Os
+	var name as String
+	var display as String
+	var image as String
+	var reach as String
+	var executableSuffix as String
+	var pathSeparator as String
+	var tempVariable as String
+	var tempDefault as String
+	var homeVariable as String
+	var localDataVariable as String
+
+	// fromRow reads an os row.
+	static function fromRow(row tsv.Row) returns Os throws TableError
+		let image = row.column(3)
+		if not imageFormats.contains(image) then throw TableError.word(row.line, word: image, want: "pe, elf nor machO")
+		let reach = row.column(4)
+		if not systemReaches.contains(reach) then throw TableError.word(row.line, word: reach, want: "{importsWord} nor {syscallsWord}")
+		return Os{name: row.column(1), display: row.column(2), image: image, reach: reach, executableSuffix: cell(row, at: 5), pathSeparator: cell(row, at: 6), tempVariable: cell(row, at: 7), tempDefault: cell(row, at: 8), homeVariable: cell(row, at: 9), localDataVariable: cell(row, at: 10)}
+	end 'fromRow'
+end 'Os'
+
+typealias Oses = Array with Os
+
+// Facility is a part of the library that some systems do not have yet.
+type Facility
+	var name as String
+	var types as StringArray
+	var missing as Oses
+	var why as String
+
+	// fromRow reads a facility row, whose systems are among the oses.
+	static function fromRow(row tsv.Row, oses Oses) returns Facility throws TableError
+		var missing = Oses.create(0)
+		for name in words(row, at: 3) 'missing'
+			missing.push(try osNamed(oses, name: name, line: row.line))
+		end 'missing'
+		return Facility{name: row.column(1), types: words(row, at: 2), missing: missing, why: row.column(4)}
+	end 'fromRow'
+end 'Facility'
+
+typealias Facilities = Array with Facility
+
+// Role is what a convention of a target is for.
+enum Role
+	internal
+	host
+	syscall
+end 'Role'
+
+// Convention is how a call passes its arguments and results, and what it keeps (the header's convention row): of its
+// target, and of its system by name, empty for the internal one. Its optional registers are empty where the row has none.
+type Convention
+	var target as String
+	var role as Role
+	var system as String
+	var prefix as String
+	var title as String
+	var doc as String
+	var args as StringArray
+	var floatArgs as StringArray
+	var result as String
+	var floatResult as String
+	var secondResult as String
+	var error as String
+	var number as String
+	var shadowBytes as Count
+	var variadicOnStack as bool
+	var calleeSaved as StringArray
+	var callerSaved as StringArray
+
+	// fromRow reads a convention row, whose system is one its target runs among the systems read before it.
+	static function fromRow(row tsv.Row, systems Systems, lists NamedLists) returns Convention throws TableError
+		let target = row.column(1)
+		let system = cell(row, at: 2)
+		let roleWord = row.column(3)
+		var role = Role.internal
+		var prefix = internalPrefix.clone()
+		var title = internalPrefix.toLower()
+		if roleWord == hostWord or roleWord == syscallWord 'system'
+			role = Role.host if roleWord == hostWord else Role.syscall
+			let rolePrefix = hostPrefix if roleWord == hostWord else syscallPrefix
+			let display = try displayOfSystem(systems, target: target, system: system, line: row.line)
+			title = "{display} {rolePrefix.toLower()}"
+			prefix = "{display}{rolePrefix}"
+		end 'system'
+		if roleWord != hostWord and roleWord != syscallWord 'internal'
+			if roleWord != internalWord then throw TableError.word(row.line, word: roleWord, want: "{internalWord}, {hostWord} nor {syscallWord}")
+			if system != "" then throw TableError.word(row.line, word: system, want: "{noneCell} for an internal convention nor a system")
+		end 'internal'
+		let variadic = try choice(row, at: 12, first: stackWord, second: registersWord)
+		let shadow = try number(row, at: 11)
+		let args = try registerList(row, at: 4, target: target, lists: lists)
+		let floatArgs = try registerList(row, at: 5, target: target, lists: lists)
+		let calleeSaved = try registerList(row, at: 13, target: target, lists: lists)
+		let callerSaved = try registerList(row, at: 14, target: target, lists: lists)
+		return Convention{target: target.clone(), role: role, system: system, prefix: "{target}{prefix}", title: title, doc: row.column(15), args: args, floatArgs: floatArgs, result: cell(row, at: 6), floatResult: cell(row, at: 7), secondResult: cell(row, at: 8), error: cell(row, at: 9), number: cell(row, at: 10), shadowBytes: shadow, variadicOnStack: variadic, calleeSaved: calleeSaved, callerSaved: callerSaved}
+	end 'fromRow'
+end 'Convention'
+
+typealias Conventions = Array with Convention
+
+let internalWord = "internal"
+
+let hostWord = "host"
+
+let syscallWord = "syscall"
+
+let internalPrefix = "Internal"
+
+let hostPrefix = "Host"
+
+let syscallPrefix = "Syscall"
+
+// System is a system a target runs.
+type System
+	var target as String
+	var os as Os
+	var threadContext as String
+	var compiled as bool
+
+	// fromRow reads a system row, whose system is among the oses.
+	static function fromRow(row tsv.Row, oses Oses) returns System throws TableError
+		let os = try osNamed(oses, name: row.column(2), line: row.line)
+		let compiled = try choice(row, at: 4, first: yesWord, second: noWord)
+		return System{target: row.column(1), os: os, threadContext: cell(row, at: 3), compiled: compiled}
+	end 'fromRow'
+end 'System'
+
+typealias Systems = Array with System
+
+// Register is a register of a target's register file.
+type Register
+	var target as String
+	var name as String
+	var vector as bool
+
+	static function make(consumes target String, consumes name String, vector bool) returns Register
+		return Register{target: target, name: name, vector: vector}
+	end 'make'
+end 'Register'
+
+typealias Registers = Array with Register
+
+// Target is a processor's register file and its conventions: the internal one first, then each system's host convention
+// and system call convention in the order of its systems.
+type Target
+	var name as String
+	var compiled as bool
+	var stackAlignment as Count
+	var reserved as StringArray
+	var registers as Registers
+	var systems as Systems
+	var conventions as Conventions
+
+	// fromRow reads a target row, with none of its registers, systems and conventions yet.
+	static function fromRow(row tsv.Row) returns Target throws TableError
+		let compiled = try choice(row, at: 2, first: yesWord, second: noWord)
+		let alignment = try number(row, at: 3)
+		return Target{name: row.column(1), compiled: compiled, stackAlignment: alignment, reserved: words(row, at: 4), registers: Registers.create(0), systems: Systems.create(0), conventions: Conventions.create(0)}
+	end 'fromRow'
+
+	// assembled is the target with its rows among those of every target: its registers, its systems and its conventions in
+	// their order. It has one internal convention and each of its systems one host convention.
+	function assembled(rows Rows) returns Target throws TableError
+		var out = self.clone()
+		for r in rows.registers 'registers'
+			if r.target == name then out.registers.push(r.clone())
+		end 'registers'
+		for s in rows.systems 'systems'
+			if s.target == name then out.systems.push(s.clone())
+		end 'systems'
+		out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.internal, system: "", what: internalWord))
+		for s in out.systems.clone() 'each'
+			out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.host, system: s.os.name, what: "{s.os.display} {hostWord}"))
+			for c in rows.conventions 'syscall'
+				if c.target == name and c.role == Role.syscall and c.system == s.os.name then out.conventions.push(c.clone())
+			end 'syscall'
+		end 'each'
+		return out
+	end 'assembled'
+end 'Target'
+
+typealias Targets = Array with Target
+
+// conventionOf is a target's convention of a role on a system, which it must have.
+function conventionOf(conventions Conventions, target String, role Role, system String, what String) returns Convention throws TableError
+	for c in conventions 'conventions'
+		if c.target == target and c.role == role and c.system == system then return c.clone()
+	end 'conventions'
+	throw TableError.noConvention(target.clone(), what: what.clone())
+end 'conventionOf'
+
+// Table is the whole table: the systems, the facilities, and the targets in the order of their rows.
+type Table
+	var oses as Oses
+	var facilities as Facilities
+	var targets as Targets
+
+	static function make(consumes oses Oses, consumes facilities Facilities, consumes targets Targets) returns Table
+		return Table{oses: oses, facilities: facilities, targets: targets}
+	end 'make'
+end 'Table'
+
+// TableError is a row of the table that it cannot read, at its line.
+export union TableError implements Error
+	kind(line Count, kind String)
+	columns(line Count, kind String, want Count, found Count)
+	word(line Count, word String, want String)
+	number(line Count, text String)
+	twice(line Count, kind String, name String)
+	noTarget(line Count, name String)
+	noSystem(line Count, name String)
+	noList(line Count, name String)
+	systemNotRun(line Count, target String, system String)
+	noConvention(target String, what String)
+	noRows
+
+	export function text() returns String
+		return match self 'error'
+			kind(line, kind) gives "{tablePath}:{line}: {output.quoted(kind)} is no kind of row: write os, facility, target, registers, list, system or convention"
+			columns(line, kind, want, found) gives "{tablePath}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
+			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
+			twice(line, kind, name) gives "{tablePath}:{line}: the {kind} {name} is declared twice"
+			noTarget(line, name) gives "{tablePath}:{line}: {name} is no target of a target row above"
+			noSystem(line, name) gives "{tablePath}:{line}: {name} is no system of an os row above"
+			noList(line, name) gives "{tablePath}:{line}: {listMark}{name} is no list of the target above"
+			systemNotRun(line, target, system) gives "{tablePath}:{line}: {target} has no system row of {system} above"
+			noConvention(target, what) gives "{tablePath}: {target} has no {what} convention"
+			noRows gives "{tablePath} has no os or target rows"
+		end 'error'
+	end 'text'
+end 'TableError'
+
+// cell is a cell of a row, empty where it is noneCell.
+function cell(row tsv.Row, at Count) returns String
+	let text = row.column(at)
+	if text == noneCell then return ""
+	return text
+end 'cell'
+
+// choice is whether a cell is the first of two words rather than the second.
+function choice(row tsv.Row, at Count, first String, second String) returns bool throws TableError
+	let text = row.column(at)
+	if text == first then return true
+	if text != second then throw TableError.word(row.line, word: text, want: "{first} nor {second}")
+	return false
+end 'choice'
+
+function number(row tsv.Row, at Count) returns Count throws TableError
+	let text = row.column(at)
+	return try Count.fromString(text) otherwise throw TableError.number(row.line, text: text)
+end 'number'
+
+// words are the words of a cell, none where it is noneCell.
+function words(row tsv.Row, at Count) returns StringArray
+	return cell(row, at: at).splitOn()
+end 'words'
+
+// osNamed is the system of the oses named name.
+function osNamed(oses Oses, name String, line Count) returns Os throws TableError
+	for o in oses 'oses'
+		if o.name == name then return o.clone()
+	end 'oses'
+	throw TableError.noSystem(line, name: name.clone())
+end 'osNamed'
+
+// displayOfSystem is the display name of a system that a target runs, among the systems read so far.
+function displayOfSystem(systems Systems, target String, system String, line Count) returns String throws TableError
+	for s in systems 'systems'
+		if s.target == target and s.os.name == system then return s.os.display.clone()
+	end 'systems'
+	throw TableError.systemNotRun(line, target: target.clone(), system: system.clone())
+end 'displayOfSystem'
+
+// NamedList is a list row: its target, its name and its registers.
+type NamedList
+	var target as String
+	var name as String
+	var registers as StringArray
+
+	static function fromRow(row tsv.Row) returns NamedList
+		return NamedList{target: row.column(1), name: row.column(2), registers: words(row, at: 3)}
+	end 'fromRow'
+end 'NamedList'
+
+typealias NamedLists = Array with NamedList
+
+// registerList is the registers of a cell of a convention row of a target, with each word that names a list row of the
+// target in its place.
+function registerList(row tsv.Row, at Count, target String, lists NamedLists) returns StringArray throws TableError
+	var out = StringArray.create(0)
+	for word in words(row, at: at) 'words'
+		if not word.startsWith(listMark) 'plain'
+			out.push(word.clone())
+			continue 'words'
+		end 'plain'
+		let name = word.sliceBytes(listMark.byteLength(), endPos: word.byteLength())
+		var found = false
+		for l in lists 'lists'
+			if l.target != target or l.name != name then continue 'lists'
+			for r in l.registers 'registers'
+				out.push(r.clone())
+			end 'registers'
+			found = true
+		end 'lists'
+		if not found then throw TableError.noList(row.line, name: name.clone())
+	end 'words'
+	return out
+end 'registerList'
+
+// expectColumns refuses a row of a kind that does not have its columns.
+function expectColumns(row tsv.Row, kind String, want Count) throws TableError
+	if row.count() != want then throw TableError.columns(row.line, kind: kind.clone(), want: want, found: row.count())
+end 'expectColumns'
+
+// expectTarget refuses a row whose target has no target row above it.
+function expectTarget(row tsv.Row, targets Targets) throws TableError
+	let name = row.column(1)
+	for t in targets 'targets'
+		if t.name == name then return
+	end 'targets'
+	throw TableError.noTarget(row.line, name: name)
+end 'expectTarget'
+
+// Rows are the rows of the table that belong to a target, each naming it.
+type Rows
+	var registers as Registers
+	var systems as Systems
+	var conventions as Conventions
+
+	static function empty() returns Rows
+		return Rows{registers: Registers.create(0), systems: Systems.create(0), conventions: Conventions.create(0)}
+	end 'empty'
+end 'Rows'
+
+// parseTable reads the table's text.
+function parseTable(src String) returns Table throws TableError
+	var oses = Oses.create(0)
+	var facilities = Facilities.create(0)
+	var targets = Targets.create(0)
+	var lists = NamedLists.create(0)
+	var rows = Rows.empty()
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		if kind == osKind 'os'
+			try expectColumns(row, kind: kind, want: osColumns)
+			let o = try Os.fromRow(row)
+			for known in oses 'known'
+				if known.name == o.name then throw TableError.twice(row.line, kind: kind.clone(), name: o.name.clone())
+			end 'known'
+			oses.push(o)
+			continue 'rows'
+		end 'os'
+		if kind == facilityKind 'facility'
+			try expectColumns(row, kind: kind, want: facilityColumns)
+			facilities.push(try Facility.fromRow(row, oses: oses))
+			continue 'rows'
+		end 'facility'
+		if kind == targetKind 'target'
+			try expectColumns(row, kind: kind, want: targetColumns)
+			let t = try Target.fromRow(row)
+			for known in targets 'known'
+				if known.name == t.name then throw TableError.twice(row.line, kind: kind.clone(), name: t.name.clone())
+			end 'known'
+			targets.push(t)
+			continue 'rows'
+		end 'target'
+		if kind == registersKind 'registers'
+			try expectColumns(row, kind: kind, want: registersColumns)
+			try expectTarget(row, targets: targets)
+			let vector = not (try choice(row, at: 2, first: generalWord, second: vectorWord))
+			for name in words(row, at: 3) 'names'
+				rows.registers.push(Register.make(row.column(1), name: name.clone(), vector: vector))
+			end 'names'
+			continue 'rows'
+		end 'registers'
+		if kind == listKind 'list'
+			try expectColumns(row, kind: kind, want: listColumns)
+			try expectTarget(row, targets: targets)
+			lists.push(NamedList.fromRow(row))
+			continue 'rows'
+		end 'list'
+		if kind == systemKind 'system'
+			try expectColumns(row, kind: kind, want: systemColumns)
+			try expectTarget(row, targets: targets)
+			let s = try System.fromRow(row, oses: oses)
+			for known in rows.systems 'known'
+				if known.target == s.target and known.os.name == s.os.name then throw TableError.twice(row.line, kind: kind.clone(), name: s.os.name.clone())
+			end 'known'
+			rows.systems.push(s)
+			continue 'rows'
+		end 'system'
+		if kind == conventionKind 'convention'
+			try expectColumns(row, kind: kind, want: conventionColumns)
+			try expectTarget(row, targets: targets)
+			let c = try Convention.fromRow(row, systems: rows.systems, lists: lists)
+			for known in rows.conventions 'known'
+				if known.prefix == c.prefix then throw TableError.twice(row.line, kind: kind.clone(), name: c.prefix.clone())
+			end 'known'
+			rows.conventions.push(c)
+			continue 'rows'
+		end 'convention'
+		throw TableError.kind(row.line, kind: kind.clone())
+	end 'rows'
+	if oses.count() == 0 or targets.count() == 0 then throw TableError.noRows
+	var assembled = Targets.create(0)
+	for t in targets 'assemble'
+		assembled.push(try t.assembled(rows))
+	end 'assemble'
+	return Table.make(oses, facilities: facilities, targets: assembled)
+end 'parseTable'

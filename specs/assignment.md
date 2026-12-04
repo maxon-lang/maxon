@@ -64,7 +64,7 @@ function main() returns ExitCode
 	var sum = 0 as ExitCode
 	var i = 1 as ExitCode
 	while i <= 5 'loop'
-		sum = sum + i
+		sum = try sum + i otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	return sum
@@ -402,6 +402,7 @@ end 'main'
 ```
 
 <!-- test: a-rebind-out-of-range-panics-at-the-rebind -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ The value leaves `Score` at the rebind inside `bump`, and the check fires there: the panic names
 line 7, the print after it never runs, and the `return` door is never reached. A `var` never holds a
 value outside its own range.
@@ -436,6 +437,7 @@ Stack trace:
 ```
 
 <!-- test: a-rebind-of-a-ranged-var-is-checked -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A rebind of a ranged `var` is a range door: a value the compiler cannot prove inside the alias is checked
 where it is stored, so the panic lands on the rebind line and the print after it never runs.
 ```maxon
@@ -469,6 +471,7 @@ A `Byte` reaches an `Integer` variable through `as`, and the cast MINTS an `Inte
 ```maxon
 
 typealias Byte = int(0 to u8.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 function seed() returns Byte
@@ -528,7 +531,7 @@ function main() returns ExitCode
 	p.x = 9
 	let q = Point.create(5, y: 5)
 	p = q
-	return p.x as ExitCode
+	return try p.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -563,6 +566,7 @@ by the same rule.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Counter
@@ -572,18 +576,18 @@ type Counter
 		return Self{total: 0}
 	end 'create'
 
-	function addAll(values IntArray) returns Integer
+	function addAll(mutates self, values IntArray) returns Integer
 		for v in values 'each'
-			self.total = self.total + v
+			self.total = try self.total + v otherwise panic("out of range")
 		end 'each'
 		return self.total
 	end 'addAll'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	let nums = [1, 2, 3]
-	return c.addAll(nums) as ExitCode
+	return try c.addAll(nums) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -678,7 +682,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create()
-	return h.c.ordinal
+	return try h.c.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -704,11 +708,11 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	h.c = Color.green
 	var c = Color.red
 	c = Color.green
-	return h.c.ordinal + c.ordinal
+	return try h.c.ordinal + c.ordinal otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

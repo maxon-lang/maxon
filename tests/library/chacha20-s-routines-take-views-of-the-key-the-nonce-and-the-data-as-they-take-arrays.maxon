@@ -1,0 +1,56 @@
+// ChaCha20's routines take a view where they take a read array (a built-in's let array parameter with a span entry): the
+// data XORed with the key stream of a view of the key and of the nonce, each a run inside a larger array, the data a view as
+// well or an array among views, and a range XORed in place under views of the key and the nonce, are the bytes the same calls
+// give with arrays. Native only, on a processor with the vector instructions: the interpreter has none and refuses the
+// routines whatever they are given, and a processor without them prints the same lines without the calls.
+// native-only
+//> xored from views: true
+//> xored from views and an array: true
+//> xored in place under views: true
+
+let lead = 3
+
+function filled(n Count, seed Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for index in 0 upto n 'each'
+		bytes.push(((index and 0xFF) xor (seed and 0xFF)) as Byte)
+	end 'each'
+	return bytes
+end 'filled'
+
+// within is the bytes with lead bytes before them and 9 after, so that a view of them sees a run inside a larger array.
+function within(bytes ByteArray) returns ByteArray
+	var all = filled(lead, seed: 0x5A)
+	all.append(bytes.clone())
+	all.append(filled(9, seed: 0xA5))
+	return all
+end 'within'
+
+function inner(all ByteArray) returns ArrayView with Byte
+	return try all.slice(lead, endIndex: all.count() - 9) otherwise panic("the run lies in the array")
+end 'inner'
+
+function main() returns ExitCode
+	if not __Builtins.cpuHasChaCha() 'none'
+		print("xored from views: true\nxored from views and an array: true\nxored in place under views: true\n")
+		return 0
+	end 'none'
+	let key = filled(32, seed: 1)
+	let nonce = filled(12, seed: 2)
+	let data = filled(200, seed: 3)
+	let allKey = within(key)
+	let allNonce = within(nonce)
+	let allData = within(data)
+	var arrays = ByteArray.create(200)
+	__Builtins.chacha20Xor(arrays, 0, key, nonce, 1, data)
+	var views = ByteArray.create(200)
+	__Builtins.chacha20Xor(views, 0, inner(allKey), inner(allNonce), 1, inner(allData))
+	print("xored from views: {views.equals(arrays)}\n")
+	var mixed = ByteArray.create(200)
+	__Builtins.chacha20Xor(mixed, 0, inner(allKey), inner(allNonce), 1, data)
+	print("xored from views and an array: {mixed.equals(arrays)}\n")
+	var inPlace = data.clone()
+	__Builtins.chacha20XorRange(inPlace, 0, 200, inner(allKey), inner(allNonce), 1)
+	print("xored in place under views: {inPlace.equals(arrays)}\n")
+	return 0
+end 'main'

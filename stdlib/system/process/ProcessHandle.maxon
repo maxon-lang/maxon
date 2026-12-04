@@ -1,0 +1,600 @@
+/// A user number, as a POSIX host names the owner of a process.
+public typealias UserId = int(0 to u32.max)
+
+/// Who owns a process, as the host names the owner: by a number on Linux and macOS (`uid`), and on Windows by the text of the
+/// security identifier of the user of its token (`sid`, as `S-1-5-21-...`).
+/// @category System
+public union ProcessOwner
+	uid(id UserId)
+	sid(text String)
+end 'ProcessOwner'
+
+// The details of an open process are the one record that `__Builtins.processDetails` fills: words of eight bytes, then the path of the
+// executable and the owner's name each padded to a whole word. Its layout is the processDetails and processDetail rows of
+// maxon-bin/backend/abi.tsv, which the library cannot name and so repeats.
+let DetailsKnownOffset = 0 as Count
+
+let DetailsDeniedOffset = 8 as Count
+
+let DetailsEndedOffset = 16 as Count
+
+let DetailsTickNanosOffset = 24 as Count
+
+let DetailsStartOffset = 32 as Count
+
+let DetailsUserNanosOffset = 40 as Count
+
+let DetailsSystemNanosOffset = 48 as Count
+
+let DetailsResidentOffset = 56 as Count
+
+let DetailsPeakResidentOffset = 64 as Count
+
+let DetailsVirtualOffset = 72 as Count
+
+let DetailsPeakCommitOffset = 80 as Count
+
+let DetailsOwnerIdOffset = 88 as Count
+
+let DetailsPathLengthOffset = 96 as Count
+
+let DetailsOwnerLengthOffset = 104 as Count
+
+let DetailsFixedBytes = 112 as Count
+
+let DetailStart = 1 as Count
+
+let DetailTimes = 2 as Count
+
+let DetailResident = 4 as Count
+
+let DetailPeakResident = 8 as Count
+
+let DetailVirtual = 16 as Count
+
+let DetailPeakCommit = 32 as Count
+
+let DetailPath = 64 as Count
+
+let DetailOwnerId = 128 as Count
+
+let DetailOwnerText = 256 as Count
+
+// The room that the first ask for a record has: the fixed words and a path of ordinary length. A record that needs more says how much,
+// and is asked for once more with that (the row's sizing protocol).
+let DetailsFirstRoom = 1024 as Count
+
+// What `__Builtins.processOpen` answers for a process it did not open (the answers of its row): no such process, the user may not open it.
+let OpenNotFound = -1 as FullRangeInt
+
+let OpenNotPermitted = -2 as FullRangeInt
+
+// Whether the open holds the process to the start it is given: 1 refuses an id whose process did not start then, 0 asks nothing.
+let OpenChecksStart = 1 as Count
+
+let OpenChecksNothing = 0 as Count
+
+// ownerStartAfter is where the owner's name begins in a record whose path is `pathLength` bytes: after the path, padded to a whole word.
+function ownerStartAfter(pathLength Count) returns Count throws ProcessError
+	let padded = try paddedToWord(pathLength)
+	return try DetailsFixedBytes + padded otherwise throw ProcessError.failed
+end 'ownerStartAfter'
+
+// A DetailsRecord is the record of the details of an open process, whole in its buffer.
+type DetailsRecord
+	let bytes as ByteArray
+	// The buffer's bytes as one string, from which the path and the owner's name are cut.
+	let text as String
+	let known as Count
+	let denied as Count
+	let ended as bool
+
+	// read takes the buffer of a record, of the bytes the row said it needs, and checks that its fixed words, its path and its owner's
+	// name lie in it, which is what the readings below rely on.
+	static function read(consumes bytes ByteArray) returns DetailsRecord throws ProcessError
+		let text = String.from(bytes)
+		if text.byteLength() < DetailsFixedBytes then throw ProcessError.failed
+		let known = try wordOf(bytes, at: DetailsKnownOffset)
+		let denied = try wordOf(bytes, at: DetailsDeniedOffset)
+		let ended = try wordOf(bytes, at: DetailsEndedOffset)
+		let pathLength = try wordOf(bytes, at: DetailsPathLengthOffset)
+		let ownerLength = try wordOf(bytes, at: DetailsOwnerLengthOffset)
+		let pathEnd = try DetailsFixedBytes + pathLength otherwise throw ProcessError.failed
+		let ownerStart = try ownerStartAfter(pathLength)
+		let ownerEnd = try ownerStart + ownerLength otherwise throw ProcessError.failed
+		if pathEnd > text.byteLength() or ownerEnd > text.byteLength() then throw ProcessError.failed
+		return DetailsRecord{bytes: bytes, text: text, known: known, denied: denied, ended: ended != 0}
+	end 'read'
+
+	// figure is a fixed word of a record that `read` has passed, so that the word lies in the buffer: UnreadFigure is only what the type
+	// needs of a read that the check has ruled out.
+	function figure(offset Count) returns Count
+		return (try wordOf(bytes, at: offset) otherwise UnreadFigure)
+	end 'figure'
+
+	// has is whether the figure of the bit is known.
+	function has(bit Count) returns bool
+		return (known and bit) != 0
+	end 'has'
+
+	// lacking is the reason for a figure that the record does not give, whose bits are `bits`: the process has ended, else the system
+	// refused it to this user, else the system has none.
+	function lacking(bits Count) uses T returns core.Reading with T
+		if ended then return core.Reading.ended
+		if (denied and bits) != 0 then return core.Reading.denied
+		return core.Reading.unsupported
+	end 'lacking'
+
+	// bytesOf is the figure of bytes of the bit, whose word is at `offset`.
+	function bytesOf(bit Count, offset Count) returns core.Reading with ByteCount
+		if has(bit) then return core.Reading.value(figure(offset) as ByteCount)
+		return lacking(bit)
+	end 'bytesOf'
+
+	// startTime is when the process started, in UTC.
+	function startTime() returns core.Reading with Timestamp
+		if has(DetailStart) then return momentSince(bootNanos(), raw: figure(DetailsStartOffset), tickNanos: figure(DetailsTickNanosOffset))
+		return lacking(DetailStart)
+	end 'startTime'
+
+	// cpu is the processor time the process has used.
+	function cpu() returns core.Reading with CpuTime
+		if has(DetailTimes) then return core.Reading.value(CpuTime.create(figure(DetailsUserNanosOffset) as clock.DurationNanos, system: figure(DetailsSystemNanosOffset) as clock.DurationNanos))
+		return lacking(DetailTimes)
+	end 'cpu'
+
+	// owner is who owns the process: the number the host gives, or the text of the user's SID.
+	function owner() returns core.Reading with ProcessOwner
+		if has(DetailOwnerText) then return sidOwner()
+		if has(DetailOwnerId) then return idOwner()
+		return lacking(DetailOwnerId or DetailOwnerText)
+	end 'owner'
+
+	// sidOwner is the owner that the host names by text, which follows the path.
+	function sidOwner() returns core.Reading with ProcessOwner
+		let start = try ownerStartAfter(figure(DetailsPathLengthOffset)) otherwise return core.Reading.unsupported
+		let named = slice(start, length: figure(DetailsOwnerLengthOffset))
+		return core.Reading.value(ProcessOwner.sid(named.clone()))
+	end 'sidOwner'
+
+	// idOwner is the owner that the host names by a number.
+	function idOwner() returns core.Reading with ProcessOwner
+		let id = try figure(DetailsOwnerIdOffset) as UserId otherwise return core.Reading.unsupported
+		return core.Reading.value(ProcessOwner.uid(id))
+	end 'idOwner'
+
+	// slice is the text of the record that begins at `from` and is `length` bytes long, a view of the buffer's text.
+	function slice(from Count, length Count) returns borrowed String
+		let stop = (try from + length otherwise from)
+		return text.sliceBytes(from, endPos: stop)
+	end 'slice'
+
+	// path is the path of the executable, or `unsupported` where it is not one that a `FilePath` holds.
+	function path() returns core.Reading with FilePath
+		if not has(DetailPath) then return lacking(DetailPath)
+		let spelled = slice(DetailsFixedBytes, length: figure(DetailsPathLengthOffset))
+		let found = try FilePath.from(spelled) otherwise return core.Reading.unsupported
+		return core.Reading.value(found)
+	end 'path'
+end 'DetailsRecord'
+
+/// What the host said of a process at the moment `ProcessHandle.details` asked: a value, never refreshed. Each figure is a
+/// `Reading`: the figure where the host gave it, else `ended` where the process has ended, else `denied` where the host keeps it
+/// from this user, else `unsupported` where the host has none for any process (and a figure that is absent is never 0).
+/// @category System
+public type ProcessDetails
+	/// When the process started, in UTC. On Linux the start is read as ticks since the boot and the boot is the clock minus the
+	/// uptime, so two reads of one process may differ by the clock's few milliseconds; the process is the same by its ticks.
+	public let startTime as core.Reading with Timestamp
+	/// The processor time the process has used.
+	public let cpu as core.Reading with CpuTime
+	/// The memory the process holds resident, in bytes.
+	public let resident as core.Reading with ByteCount
+	/// The most memory the process has held resident at once. macOS keeps none for a live process.
+	public let peakResident as core.Reading with ByteCount
+	/// The size of the process's address space, in bytes. Windows's process counters have none: `unsupported` there.
+	public let virtualSize as core.Reading with ByteCount
+	/// The most memory the process has had committed: on Windows its peak pagefile usage, and on Linux the peak of its address space
+	/// (`VmPeak`), which is the closest the kernel keeps. macOS keeps none for a live process.
+	public let peakCommit as core.Reading with ByteCount
+	/// Who owns the process: a number on Linux and macOS, the text of a SID on Windows.
+	public let owner as core.Reading with ProcessOwner
+	/// The path of the process's executable.
+	public let path as core.Reading with FilePath
+
+	static function of(record DetailsRecord) returns ProcessDetails
+		return ProcessDetails{startTime: record.startTime(), cpu: record.cpu(), resident: record.bytesOf(DetailResident, offset: DetailsResidentOffset), peakResident: record.bytesOf(DetailPeakResident, offset: DetailsPeakResidentOffset), virtualSize: record.bytesOf(DetailVirtual, offset: DetailsVirtualOffset), peakCommit: record.bytesOf(DetailPeakCommit, offset: DetailsPeakCommitOffset), owner: record.owner(), path: record.path()}
+	end 'of'
+end 'ProcessDetails'
+
+/// An exit code of a process, as the host gives it: a Windows process's whole `DWORD` (an abnormal end is an NTSTATUS such as
+/// `0xC0000005`).
+public typealias ProcessExitCode = int(0 to u32.max)
+
+/// What `ProcessHandle.waitExit` found: the process has ended, with its exit code where the host gives one (a `Reading`: Windows
+/// gives it for any process, and on Linux and macOS it is `unsupported` for every process, this program's own children included),
+/// or it still runs and the deadline passed.
+/// @category System
+public union ProcessWait
+	ended(code core.Reading with ProcessExitCode)
+	stillRunning
+end 'ProcessWait'
+
+// The word that names no open process: `processOpen` gives words above 0 (what it gives at 0 or below is a refusal), and a close of
+// a word that names none does nothing.
+let NoOpenWord = 0 as FullRangeInt
+
+// What `__Builtins.processWait` answers (the row's own): the process has ended, the milliseconds passed first, the word was closed
+// meanwhile, the coroutine was cancelled, the host has no way to be told of the end of a process that runs.
+let WaitEnded = 0 as FullRangeInt
+
+let WaitExpired = 1 as FullRangeInt
+
+let WaitClosed = 2 as FullRangeInt
+
+let WaitCancelled = 3 as FullRangeInt
+
+let WaitUnsupported = 4 as FullRangeInt
+
+// The row's milliseconds for no deadline, and the least that a deadline is (0 would be none).
+let NoDeadlineMs = 0 as Count
+
+let ShortestDeadlineMs = 1 as Count
+
+// waitMsOf is the milliseconds that the row takes for a deadline.
+function waitMsOf(deadline WaitDeadline) returns Count
+	return match deadline 'bound'
+		none gives NoDeadlineMs
+		within(timeoutMs) gives timeoutMs if timeoutMs > 0 else ShortestDeadlineMs
+	end 'bound'
+end 'waitMsOf'
+
+// What `__Builtins.processNotify` answers where it arms nothing (the row's own): the word names no open process, the host has no way
+// to be told of the end of a process that runs. Any other negative number is no answer of the row; a watch is the word that is above 0.
+let NotifyNoProcess = -1 as FullRangeInt
+
+let NotifyUnsupported = -2 as FullRangeInt
+
+// What `__Builtins.processNotifyCancel` answers: the message was dropped (never handled), or it had started (handled, or dropped by the
+// state of its service).
+let NotifyCancelDropped = 1 as FullRangeInt
+
+let NotifyCancelStarted = 0 as FullRangeInt
+
+// What `__Builtins.processSignal` answers (the row's own): the signal was delivered, the word names no open process or the process
+// has ended or been replaced, the host refuses this user the signal, the host failed (its error is the last failure's), the host has
+// no signal of that number.
+let SignalDelivered = 0 as FullRangeInt
+
+let SignalNotFound = -1 as FullRangeInt
+
+let SignalNotPermitted = -2 as FullRangeInt
+
+let SignalFailed = -3 as FullRangeInt
+
+let SignalUnsupported = -4 as FullRangeInt
+
+// What `__Builtins.processEndTree` answers (the row's own): no process of the tree is left running, the word names no open process or
+// the host cannot tie a tree to the root any more, the host refused the end of the root (nothing was ended), part of the tree still
+// ran after the row's bound (the error is the last failure's).
+let TreeAnswerEnded = 0 as FullRangeInt
+
+let TreeAnswerNotFound = -1 as FullRangeInt
+
+let TreeAnswerRefused = -2 as FullRangeInt
+
+let TreeAnswerSurvived = -3 as FullRangeInt
+
+// The operating-system error of the last failure that the runtime's subprocess and process rows keep: its low 32 bits.
+let osErrorCodeMask = 0xFFFFFFFF
+
+/// The Windows error code that a failure carries: `GetLastError` on Windows; on Linux and macOS the errno mapped onto its Windows
+/// equivalent, 31 when it has none.
+public typealias OsErrorCode = int(0 to u32.max)
+
+/// The error of the runtime's last failure, as the code of the host that a `MxSubprocessError` or a `TreeEnd` carries.
+export function lastOsErrorCode() returns OsErrorCode
+	return (__Builtins.subprocessLastErrorCode() and osErrorCodeMask) as OsErrorCode
+end 'lastOsErrorCode'
+
+/// What an end of a process tree found. `ended`: the process and everything it left running are gone. `survived`: the process is
+/// gone but part of its tree could not be ended, with the operating-system code of the refusal. `unconfirmed` (only
+/// `StreamingSubprocess.endTree` gives it, for its own meaning): the kill was refused and no wait saw the child end within five
+/// seconds, so it may still run, or the handle was released, with the reason.
+/// @category System
+public union TreeEnd
+	ended
+	survived(osError OsErrorCode)
+	unconfirmed(reason String)
+
+	/// One-line description for diagnostics.
+	public function displayReason() returns String
+		return match self 'e'
+			ended gives "the process tree ended"
+			survived(osError) gives "the process tree could not be fully ended: os error {osError}"
+			unconfirmed(reason) gives "no kill of the process tree was confirmed: {reason}"
+		end 'e'
+	end 'displayReason'
+end 'TreeEnd'
+
+/// The watch of a message that `ProcessHandle.notifyExit` armed: the runtime posts the message to its service once, when the process
+/// has ended (at once where it had), as a `Timer` posts its message when its time is up. It is ended by `cancel()`, never dropped
+/// (E3919): a service's state that holds one implements `Ends`, and its `finish` cancels it.
+///
+/// Unlike a `Timer` or a socket's notify, an armed watch costs one parked green thread of the runtime (and its stack) for as long as
+/// the process runs, bounded by the processes a program watches. A posted message has no way to be asked again, and the host's event
+/// queue can hold an event of an earlier owner of the entry the watch waits on, so the host must be asked before every park and after
+/// every wake, which only a green thread does; the thread ends with the watch, whichever way: its `cancel()`, the close of the
+/// process's handle, or the end of the service. Like an armed `Timer`, a watch does not keep the program alive past the return of
+/// `main`, and a program that waits for nothing but a watch of a process that runs is no deadlock (exit 92). It is an addition beyond
+/// maxon.
+/// @category System
+public type ExitWatch
+	let watch as FullRangeInt
+
+	static function over(watch FullRangeInt) returns ExitWatch
+		return ExitWatch{watch: watch}
+	end 'over'
+
+	/// Ends the watch and frees it, and says whether its message was dropped: true where the message was never handled, whether the
+	/// process had ended or not (a message that is posted and queued and has not started is taken back, as a `Timer`'s cancel takes
+	/// back a fire that is queued), or had been dropped by the close of the process's handle or the end of the service; false where
+	/// the message had started (it is handled, or was dropped by the state of its service). A cancel before the end of the process
+	/// never posts, whatever the process does after it.
+	public function cancel(destructs self) returns bool
+		let answer = __Builtins.processNotifyCancel(watch)
+		if answer == NotifyCancelDropped then return true
+		if answer == NotifyCancelStarted then return false
+		panic("ExitWatch.cancel: the runtime answered {answer}, which is neither {NotifyCancelDropped} nor {NotifyCancelStarted}")
+	end 'cancel'
+end 'ExitWatch'
+
+/// The word of the runtime's handle table that names an open process, good until `close`, and the reads and waits that the word
+/// takes. It is what a `ProcessHandle` is made of, with no part in who ends it: a `StreamingSubprocess` holds one for its child
+/// and closes it at `release()`, where a handle's linear value could not be held by a type that `release()` leaves droppable.
+export type OpenProcess
+	export let word as FullRangeInt
+
+	static function over(word FullRangeInt) returns OpenProcess
+		return OpenProcess{word: word}
+	end 'over'
+
+	/// The place of a holder that has not opened its process yet: a word that names none, which `close` leaves alone.
+	export static function absent() returns OpenProcess
+		return OpenProcess{word: NoOpenWord}
+	end 'absent'
+
+	// ask fills the buffer with the record of the process now, and gives the bytes the whole record needs.
+	function ask(mutates bytes ByteArray, room Count) returns Count throws ProcessError
+		let answered = __Builtins.processDetails(word, bytes.managed, room)
+		return try answered as Count otherwise throw ProcessError.failed
+	end 'ask'
+
+	// record is what the host says of the process now: a fresh read each call, in the room that holds an ordinary record and, where
+	// the record needs more, again with the bytes the row said (the row's sizing protocol, not a retry: a record that is larger yet
+	// is `failed`).
+	function record() returns DetailsRecord throws ProcessError
+		var bytes = ByteArray.create(DetailsFirstRoom as ElementIndex)
+		var size = try ask(bytes, room: DetailsFirstRoom)
+		if size > DetailsFirstRoom 'larger'
+			let needed = size
+			bytes = ByteArray.create(needed as ElementIndex)
+			size = try ask(bytes, room: needed)
+			if size > needed then throw ProcessError.failed
+		end 'larger'
+		bytes.truncate(size as ElementIndex)
+		return try DetailsRecord.read(bytes)
+	end 'record'
+
+	export function details() returns ProcessDetails throws ProcessError
+		let record = try self.record()
+		return ProcessDetails.of(record)
+	end 'details'
+
+	export function hasEnded() returns bool throws ProcessError
+		let record = try self.record()
+		return record.ended
+	end 'hasEnded'
+
+	export function waitExit(deadline WaitDeadline) returns ProcessWait throws ProcessError
+		let answer = __Builtins.processWait(word, waitMsOf(deadline))
+		if answer == WaitEnded then return ProcessWait.ended(self.exitCode())
+		if answer == WaitExpired then return ProcessWait.stillRunning
+		if answer == WaitCancelled then throw ProcessError.failed
+		if answer == WaitUnsupported then throw ProcessError.unsupported
+		if answer == WaitClosed 'closed'
+			panic("ProcessHandle.waitExit: the runtime answered that the word was closed during a wait, which a handle's close cannot do while the wait holds the handle")
+		end 'closed'
+		panic("ProcessHandle.waitExit: the runtime answered {answer}, which is none of {WaitEnded}, {WaitExpired}, {WaitClosed}, {WaitCancelled} and {WaitUnsupported}, for a word that the handle holds open")
+	end 'waitExit'
+
+	export function notifyExit(consumes message services.PostedMessage) returns ExitWatch throws ProcessError
+		let watch = __Builtins.processNotify(word, message.registered())
+		if watch == NotifyUnsupported then throw ProcessError.unsupported
+		if watch <= NoOpenWord then panic("ProcessHandle.notifyExit: the runtime answered {watch}, which is no watch ({NotifyNoProcess}, that the word names no open process, is one that a handle that is open cannot give)")
+		return ExitWatch.over(watch)
+	end 'notifyExit'
+
+	// exitCode is the exit code of the ended process where the host gives one for any process: Windows, and no host else.
+	function exitCode() returns core.Reading with ProcessExitCode
+		let raw = __Builtins.processExitStatus(word)
+		let code = try raw as ProcessExitCode otherwise return core.Reading.unsupported
+		return core.Reading.value(code)
+	end 'exitCode'
+
+	// numberOf is the number that the host names a signal by, which only a host that has none for it refuses.
+	function numberOf(signal Signal) returns SignalNumber throws ProcessError
+		match signal.number() 'named'
+			value(figure) then return figure
+			unsupported then throw ProcessError.unsupported
+			denied or
+			ended then panic("ProcessHandle.signal: Signal.number() answered an absent figure for a reason that only a process gives")
+		end 'named'
+	end 'numberOf'
+
+	export function signal(signal Signal) throws ProcessError
+		let number = try numberOf(signal)
+		let answer = __Builtins.processSignal(word, number as Count)
+		if answer == SignalDelivered then return
+		if answer == SignalNotFound then throw ProcessError.notFound
+		if answer == SignalNotPermitted then throw ProcessError.notPermitted
+		if answer == SignalFailed then throw ProcessError.failed
+		if answer == SignalUnsupported then throw ProcessError.unsupported
+		panic("ProcessHandle.signal: the runtime answered {answer}, which is none of {SignalDelivered}, {SignalNotFound}, {SignalNotPermitted}, {SignalFailed} and {SignalUnsupported}")
+	end 'signal'
+
+	export function killTree() returns TreeEnd throws ProcessError
+		let answer = __Builtins.processEndTree(word)
+		if answer == TreeAnswerEnded then return TreeEnd.ended
+		if answer == TreeAnswerNotFound then throw ProcessError.notFound
+		if answer == TreeAnswerRefused then throw ProcessError.notPermitted
+		if answer == TreeAnswerSurvived then return TreeEnd.survived(lastOsErrorCode())
+		panic("ProcessHandle.killTree: the runtime answered {answer}, which is none of {TreeAnswerEnded}, {TreeAnswerNotFound}, {TreeAnswerRefused} and {TreeAnswerSurvived}")
+	end 'killTree'
+
+	export function close()
+		__Builtins.processClose(word)
+	end 'close'
+end 'OpenProcess'
+
+/// An open process. On Windows an open handle keeps its id from being recycled; on Linux and macOS the id can be taken once the
+/// process is reaped, and every read is checked against the identity the open kept (the start time on Linux, the unique id on
+/// macOS), so a taken id reads as ended. It is linear, as an open file is: it has no copy and no drop, and `close` ends it, so
+/// forgetting it is `E3919`. It is an addition beyond maxon, which has no handle of another process.
+/// @category System
+public type ProcessHandle is noncopyable
+	// The open process, good until `close`.
+	let inner as OpenProcess
+
+	// opened opens the process of an id, held to the start `start` where `check` is `OpenChecksStart`.
+	export static function opened(pid Pid, start Count, check Count) returns ProcessHandle throws ProcessError
+		let raw = __Builtins.processOpen(pid as Count, start, check)
+		if raw == OpenNotFound then throw ProcessError.notFound
+		if raw == OpenNotPermitted then throw ProcessError.notPermitted
+		if raw <= 0 then throw ProcessError.failed
+		return ProcessHandle{inner: OpenProcess.over(raw)}
+	end 'opened'
+
+	// surrender gives the open process to a holder that ends it with `OpenProcess.close`, and ends the handle.
+	export function surrender(destructs self) returns OpenProcess
+		return inner
+	end 'surrender'
+
+	/// What the host says of the process now: a fresh read each call, as a value that is never refreshed. Throws `failed` where the
+	/// host's answer is not what the runtime's row gives.
+	public function details() returns ProcessDetails throws ProcessError
+		return try inner.details()
+	end 'details'
+
+	/// Whether the process has ended: true once it has, whether or not its parent has waited for it, and for an id that another
+	/// process has taken since the open (on Windows the open keeps the id from being recycled, so that cannot happen there). Throws
+	/// `failed` as `details` does.
+	public function hasEnded() returns bool throws ProcessError
+		return try inner.hasEnded()
+	end 'hasEnded'
+
+	/// Parks the calling green thread until the process has ended or `deadline` has passed, whichever comes first, and says which:
+	/// `ended` with the exit code on Windows, which gives it for any process (on Linux and macOS the code is `unsupported` for every
+	/// process, this program's own children included: a spawned child's code is `StreamingSubprocess.waitExit`'s), or `stillRunning`
+	/// where the deadline came first. A process that has ended already answers `ended` at once (on Linux and macOS a handle opens it
+	/// only while it is unreaped). An `ended` answer from this handle's wait does not mean that another handle's non-blocking poll
+	/// (`StreamingSubprocess.pollTermination`) has seen the child ended yet (macOS tells a watcher of the end before the child can be
+	/// reaped): a child's status is read through the child's own `wait`. No thread is blocked and nothing polls: the host tells the
+	/// event queue, so other green threads, and an `async` coroutine of the same strand, run meanwhile, and a program that waits only
+	/// for a process is not quiet and meets no deadlock. A deadline ends nothing, unlike `StreamingSubprocess.wait`'s, which kills
+	/// the child; a deadline of 0 milliseconds is one of 1, since the runtime's 0 means none. Any number of green threads may wait
+	/// for one process, each on a handle of its own, and each wait holds one entry of the host's event queue while it waits. Throws
+	/// `unsupported` for a process that still runs on a host that has no way to be told of its end (see `ProcessError`), and `failed`
+	/// where the coroutine was cancelled: a cancelled wait is an ended transfer, which the library's other waits (a socket's read,
+	/// `StreamingSubprocess.wait`) report as their failure. It is an addition beyond maxon.
+	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns ProcessWait throws ProcessError
+		return try inner.waitExit(deadline)
+	end 'waitExit'
+
+	/// Arms `message` to be posted to its service once, when the process has ended (at once where it had), with no coroutine of the
+	/// program waiting for it, and gives the `ExitWatch` that ends the arm: the way to be told of an end that a service has no
+	/// coroutine to wait for, as `Timer.notifyAfter` is for a time. Any number of watches may be armed on one process, each with its
+	/// message and each holding one entry of the host's event queue, as a wait does. It costs one parked green thread of the runtime
+	/// for each armed watch, which a `Timer` does not (see `ExitWatch`). The close of this handle drops the watches armed on it,
+	/// whose messages are never handled and whose `cancel()` says so, and the process runs on. Throws `unsupported` for a process
+	/// that still runs on a host that has no way to be told of its end (see `ProcessError`; a process that has ended is posted at
+	/// once on every host), the message dropped. It is an addition beyond maxon.
+	public function notifyExit(consumes message services.PostedMessage) returns ExitWatch throws ProcessError
+		return try inner.notifyExit(message)
+	end 'notifyExit'
+
+	/// Ends the process: `signal(Signal.kill)`, which is `TerminateProcess` with the exit code 1 on Windows and SIGKILL (9) on Linux
+	/// and macOS. It is a request that the host takes at once and the process answers in its own time: `waitExit` confirms the end.
+	/// It signals any process the user may open, whoever started it, which maxon (that has no handle of a process that is not its
+	/// child) does not: a departure from maxon. Throws what `signal` throws.
+	public function kill() throws ProcessError
+		try inner.signal(Signal.kill)
+	end 'kill'
+
+	/// Sends a signal to the process, to that process alone and never to another that took its id after this handle opened it: on
+	/// Linux through the pidfd of the handle, on Windows in a handle opened again at each signal, after comparing the process's
+	/// creation time with the open's, and on macOS, which has no pidfd, after asking whether the process has ended by its unique id,
+	/// so that a window of microseconds remains between that ask and the `kill` in which another process would have to take the id
+	/// (the counter of ids wrapping). The signal is a request: the process may handle it, or ignore it, and `waitExit` confirms an
+	/// end. Windows sends only `kill`. Throws `notFound` for a process that has ended, whether or not it has been waited for, and for
+	/// one whose id another process took (an open process can still name one that has ended, so this is no broken invariant, as
+	/// `waitExit`'s closed word is), `notPermitted` where the host refuses this user the signal (a process of another user, or a
+	/// protected one, `launchd` and init among them, which open on Linux and macOS), `unsupported` where the host has
+	/// no number for the signal (`Signal.number()` is `unsupported`: every signal but `kill` on Windows) and `failed` where the host
+	/// failed. It is an addition beyond maxon.
+	public function signal(signal Signal) throws ProcessError
+		try inner.signal(signal)
+	end 'signal'
+
+	/// Ends the process and the tree below it, whoever started it: `ended` once none is left running. The tree is what the host
+	/// knows of it, which is not the same on every host.
+	///
+	/// On Linux and macOS success means that every process FOUND was ended, not that no descendant remains. The tree is the root,
+	/// stopped first so that it forks no more, and what descends from it by parent (each found round after round and stopped as
+	/// found), then ended newest first, the root last, with the process group that the root leads where it leads one, whose kill ends
+	/// every member of the group, a process placed in it that does not descend from the root included. A descendant that leads a
+	/// session of its own (`setsid`, a detached start) is exempt, and what is below it. A process whose parent has ended is init's or
+	/// launchd's and no part of the tree. So the shape that escapes is root, then a middle process that has exited, then a grandchild
+	/// that was re-parented to init or launchd: it is ended only if it is in a process group that the root leads, and otherwise it is
+	/// left running and the answer is still `ended`. A tree whose root has ended cannot be found any more (its children are no longer
+	/// its own): `notFound`.
+	///
+	/// On Windows the tree is what the system's list of processes links by parent id and creation time (each member opened before any
+	/// is ended, so that no id is another's, and ended newest first, the list read again for what a fork raced), a process that left
+	/// the job of its start and a detached one included, which POSIX leaves. An open handle keeps the root's id from being recycled,
+	/// so the orphans of a root that has ended are still found (the pinned handle, the creation times, and for a child of this
+	/// program the job and the records of the members it joined) and the answer is `ended`. What stays unlinked: an orphan whose
+	/// parent had ended before it was recorded (the parent never was in the job or was not noted, the job's join notice being
+	/// possibly missed). Windows ends every process with the exit code 1.
+	///
+	/// `survived` with the host's error where part of the tree still ran five seconds after. Throws `notPermitted` where the host
+	/// refused the end of the root (nothing was ended), as `kill` and `signal` do, and `notFound` for a handle whose process cannot
+	/// be tied to its tree any more: a root that has ended (Linux and macOS) or whose id another process has taken. It never
+	/// answers `unconfirmed`, which is `StreamingSubprocess.endTree`'s. It ends or signals any process the user may open, a
+	/// departure from maxon.
+	public function killTree() returns TreeEnd throws ProcessError
+		return try inner.killTree()
+	end 'killTree'
+
+	/// Ends the handle: the host's hold on the process is let go. The process itself is untouched.
+	public function close(destructs self)
+		inner.close()
+	end 'close'
+end 'ProcessHandle'
+
+/// The process of an id, opened.
+extension Process
+	/// Opens the process that has the id `pid` now, as a `ProcessHandle` that is the program's to close. It is an addition beyond
+	/// maxon. On Windows the open keeps the id from being recycled; on Linux and macOS another process may take the id once the
+	/// process is reaped, and every read compares the process with the identity the open kept (see `ProcessHandle`);
+	/// `ProcessEntry.open` also holds the process to the start of its listing. On Linux and macOS any process whose identity the
+	/// host gives opens, another user's and a setuid one included: on macOS, which keeps the fuller reads of such a process from this
+	/// user, its details give the start and the path and say `denied` for the owner, the processor time and the memory, its wait and
+	/// its signal act by its identity, and a signal the user may not send is refused at the signal (`notPermitted`). Throws
+	/// `notFound` where no process has the id, `notPermitted` where the host does not let this user open it (on Windows a process
+	/// of another user, or a protected one; on Linux and macOS a process whose identity the host refuses) and `failed` where the open
+	/// failed.
+	public static function open(pid Pid) returns ProcessHandle throws ProcessError
+		return try ProcessHandle.opened(pid, start: 0, check: OpenChecksNothing)
+	end 'open'
+end 'Process'

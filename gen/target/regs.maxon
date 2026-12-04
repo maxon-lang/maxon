@@ -1,0 +1,191 @@
+// A target's declarations that the backend reads, maxon-bin/backend/regs_<target>_gen.maxon: its register file and calling
+// conventions, and the conventions of the system compiled for.
+
+let regsOutputStart = "maxon-bin/backend/regs_"
+
+let regsOutputEnd = "_gen.maxon"
+
+// emitRegs is the Maxon file of a target's declarations.
+function emitRegs(t Target, oses Oses) returns String throws CheckError
+	var b = "{note}\n"
+	b = try emitMask(b, target: t, name: "{t.name}Reserved", doc: "the registers no value is given: the stack's, the frame's, and those the code or the system keeps", names: t.reserved)
+	b = "{b}// {t.name}FirstVector is the number of the first vector register in the register file, after the general registers.\nexport let {t.name}FirstVector = {names(t, vector: false).count()}\n\n"
+	b = "{b}// {t.name}RegisterFileSize is how many registers the register file has.\nexport let {t.name}RegisterFileSize = {t.registers.count()}\n\n"
+	b = "{b}// {t.name}StackAlignment is the alignment of the stack pointer at a call of a host convention.\nexport let {t.name}StackAlignment = {t.stackAlignment}\n\n"
+	for c in t.conventions 'conventions'
+		b = try emitConvention(b, target: t, c: c)
+	end 'conventions'
+	b = try emitBySystem(b, target: t, oses: oses)
+	return "{b.trimEnd(CharacterSet.newlines)}\n"
+end 'emitRegs'
+
+// emitMask is b with a function that gives the set of the named registers.
+function emitMask(consumes b String, target Target, name String, doc String, names StringArray) returns String throws CheckError
+	let m = try mask(target, names: names)
+	var out = b
+	out = "{out}// {name} are {doc}:\n// {joined(names)}.\n"
+	return "{out}export function {name}() returns RegMask\n\treturn 0x{m:X}\nend '{name}'\n\n"
+end 'emitMask'
+
+// joined is the names apart by spaces.
+function joined(names StringArray) returns String
+	var out = ""
+	for (i, n) in names.enumerated() 'names'
+		if i > 0 then out = "{out} "
+		out = "{out}{n}"
+	end 'names'
+	return out
+end 'joined'
+
+// emitFloats is b with where a convention passes floats, as numbers in the register file, since the backend's register
+// enum names only the general registers.
+function emitFloats(consumes b String, target Target, c Convention) returns String throws CheckError
+	let p = c.prefix.clone()
+	var out = b
+	out = "{out}// {p}FloatArgCount is how many float arguments a call passes in registers, counted apart from the integer ones; the\n// rest go on the stack.\nexport let {p}FloatArgCount = {c.floatArgs.count()}\n\n"
+	out = "{out}// {p}FloatArg is the number in the register file of the register of a float argument, of the first\n// {p}FloatArgCount.\n"
+	out = "{out}export function {p}FloatArg(index Count) returns RegNum\n\treturn match index 'index'\n"
+	for (i, a) in c.floatArgs.enumerated() 'floats'
+		let n = try registerNumber(target, name: a)
+		out = "{out}\t\t{i} gives {n} as RegNum\n"
+	end 'floats'
+	out = "{out}\t\tdefault panic(\"backend: a float argument past the registers of the {c.title} convention\")\n\tend 'index'\nend '{p}FloatArg'\n\n"
+	let n = try registerNumber(target, name: c.floatResult)
+	return "{out}// {p}FloatResult is the number in the register file of the register of a call's float result.\nexport let {p}FloatResult = {n} as RegNum\n\n"
+end 'emitFloats'
+
+// emitConvention is b with a convention's declarations.
+function emitConvention(consumes b String, target Target, c Convention) returns String throws CheckError
+	let p = c.prefix.clone()
+	var out = b
+	out = "{out}// The {c.title} convention: {c.doc}.\n\n"
+	out = "{out}// {p}ArgCount is how many integer arguments a call passes in registers; the rest go on the stack.\nexport let {p}ArgCount = {c.args.count()}\n\n"
+	out = "{out}// {p}Arg is the register of an argument, of the first {p}ArgCount.\n"
+	out = "{out}export function {p}Arg(index Count) returns {registerType(target)}\n\treturn match index 'index'\n"
+	for (i, a) in c.args.enumerated() 'args'
+		let r = try generalRegister(target, name: a)
+		out = "{out}\t\t{i} gives {r}\n"
+	end 'args'
+	out = "{out}\t\tdefault panic(\"backend: an argument past the registers of the {c.title} convention\")\n\tend 'index'\nend '{p}Arg'\n\n"
+	let result = try generalRegister(target, name: c.result)
+	out = "{out}// {p}Result is the register of a call's result.\nexport let {p}Result = {result}\n\n"
+	if c.secondResult != "" 'second'
+		let s = try generalRegister(target, name: c.secondResult)
+		out = "{out}// {p}SecondResult is the register of the second word of a String result.\nexport let {p}SecondResult = {s}\n\n"
+	end 'second'
+	if c.number != "" 'number'
+		let n = try generalRegister(target, name: c.number)
+		out = "{out}// {p}Number is the register of a system call's number.\nexport let {p}Number = {n}\n\n"
+	end 'number'
+	if c.floatArgs.count() > 0 then out = try emitFloats(out, target: target, c: c)
+	if c.error != "" 'error'
+		let e = try generalRegister(target, name: c.error)
+		out = "{out}// {p}Error is the register of the error flag of a function that throws: 0 when it returned, and the\n// error's case plus 1 when it failed.\nexport let {p}Error = {e}\n\n"
+	end 'error'
+	out = "{out}// {p}ShadowBytes is the stack a caller keeps below the stack arguments for the callee to write.\nexport let {p}ShadowBytes = {c.shadowBytes}\n\n"
+	out = "{out}// {p}VariadicOnStack is whether a variadic function takes every variadic argument on the stack, whatever\n// registers are free.\nexport let {p}VariadicOnStack = {c.variadicOnStack}\n\n"
+	out = try emitMask(out, target: target, name: "{p}CalleeSaved", doc: "the registers a call keeps", names: c.calleeSaved)
+	return try emitMask(out, target: target, name: "{p}CallerSaved", doc: "the registers a call may leave holding anything", names: c.callerSaved)
+end 'emitConvention'
+
+// RoleQuantity is one declaration of a convention that the backend asks of the convention of a role on the system it
+// compiles for: its name after the prefix, its type, whether it takes the index of an argument, and whether the
+// declaration is a function.
+type RoleQuantity
+	var name as String
+	var returned as String
+	var indexed as bool
+	var call as bool
+
+	static function make(name String, returned String, indexed bool, call bool) returns RoleQuantity
+		return RoleQuantity{name: name.clone(), returned: returned.clone(), indexed: indexed, call: call}
+	end 'make'
+end 'RoleQuantity'
+
+typealias RoleQuantities = Array with RoleQuantity
+
+// runs is whether a target runs a system.
+function runs(t Target, system String) returns bool
+	for s in t.systems 'systems'
+		if s.os.name == system then return true
+	end 'systems'
+	return false
+end 'runs'
+
+// emitRole is b with what the backend asks of a role's convention on the system it compiles for. A system the target does
+// not run, or one with no system calls for the system call convention, is a panic: the backend never compiles for the
+// one, and refuses a system call on the other.
+function emitRole(consumes b String, target Target, oses Oses, role Role, prefix String, title String, quantities RoleQuantities) returns String
+	var out = b
+	for q in quantities 'quantities'
+		let name = "{target.name}{prefix}{q.name}"
+		var params = "system ast.TargetSystem"
+		var args = ""
+		if q.indexed 'indexed'
+			params = "{params}, index Count"
+			args = "(index)"
+		end 'indexed'
+		if not q.indexed and q.call then args = "()"
+		out = "{out}// {name} is the {q.name} of {title} on a system.\n"
+		out = "{out}export function {name}({params}) returns {q.returned}\n\treturn match system 'system'\n"
+		for o in oses 'oses'
+			if not runs(target, system: o.name) 'notRun'
+				out = "{out}\t\t{o.name} gives panic(\"backend: {target.name} runs no {o.display}\")\n"
+				continue 'oses'
+			end 'notRun'
+			if not hasConvention(target, role: role, system: o.name) 'noCall'
+				out = "{out}\t\t{o.name} gives panic(\"backend: {o.display} programs make no system call\")\n"
+				continue 'oses'
+			end 'noCall'
+			out = "{out}\t\t{o.name} gives {target.name}{o.display}{prefix}{q.name}{args}\n"
+		end 'oses'
+		out = "{out}\tend 'system'\nend '{name}'\n\n"
+	end 'quantities'
+	return out
+end 'emitRole'
+
+// emitBySystem is b with what the backend asks of a target by the system it compiles for: the declarations of the host
+// convention and of the system call convention of that system, and how a thread reads its context there.
+function emitBySystem(consumes b String, target Target, oses Oses) returns String throws CheckError
+	let reg = registerType(target)
+	var host = RoleQuantities.create(0)
+	host.push(RoleQuantity.make("ArgCount", returned: "Count", indexed: false, call: false))
+	host.push(RoleQuantity.make("Arg", returned: reg, indexed: true, call: true))
+	host.push(RoleQuantity.make("Result", returned: reg, indexed: false, call: false))
+	host.push(RoleQuantity.make("ShadowBytes", returned: "Count", indexed: false, call: false))
+	host.push(RoleQuantity.make("VariadicOnStack", returned: "bool", indexed: false, call: false))
+	host.push(RoleQuantity.make("CalleeSaved", returned: "RegMask", indexed: false, call: true))
+	var syscall = RoleQuantities.create(0)
+	syscall.push(RoleQuantity.make("ArgCount", returned: "Count", indexed: false, call: false))
+	syscall.push(RoleQuantity.make("Arg", returned: reg, indexed: true, call: true))
+	syscall.push(RoleQuantity.make("Result", returned: reg, indexed: false, call: false))
+	syscall.push(RoleQuantity.make("Number", returned: reg, indexed: false, call: false))
+	syscall.push(RoleQuantity.make("CalleeSaved", returned: "RegMask", indexed: false, call: true))
+	var out = emitRole(b, target: target, oses: oses, role: Role.host, prefix: "Host", title: "the host convention, the one of the system's libraries", quantities: host)
+	out = emitRole(out, target: target, oses: oses, role: Role.syscall, prefix: "Syscall", title: "the convention of a system call", quantities: syscall)
+	var contexts = StringArray.create(0)
+	for s in target.systems 'contexts'
+		if s.threadContext == "" then throw CheckError.noThreadContext(target.name.clone(), system: s.os.display.clone())
+		if not contexts.contains(s.threadContext) then contexts.push(s.threadContext.clone())
+	end 'contexts'
+	let enumName = "{output.upperFirst(target.name)}ThreadContext"
+	out = "{out}// {enumName} is how a thread reads the word of its context on a system.\nexport enum {enumName}\n"
+	for c in contexts 'cases'
+		out = "{out}\t{c}\n"
+	end 'cases'
+	out = "{out}end '{enumName}'\n\n"
+	let name = "{target.name}ThreadContext"
+	out = "{out}// {name} is how a thread reads its context on a system.\nexport function {name}(system ast.TargetSystem) returns {enumName}\n\treturn match system 'system'\n"
+	for o in oses 'oses'
+		var context = ""
+		for s in target.systems 'systems'
+			if s.os.name == o.name then context = s.threadContext.clone()
+		end 'systems'
+		if context == "" 'notRun'
+			out = "{out}\t\t{o.name} gives panic(\"backend: {target.name} runs no {o.display}\")\n"
+			continue 'oses'
+		end 'notRun'
+		out = "{out}\t\t{o.name} gives {enumName}.{context}\n"
+	end 'oses'
+	return "{out}\tend 'system'\nend '{name}'\n"
+end 'emitBySystem'

@@ -1,0 +1,60 @@
+// minimaxon's own: the default order of the cipher suites, which maxon's library declares as one constant
+// (helpers/tls/TlsClientConfig.maxon, tlsDefaultCipherSuites) and which follows the processor here, as Go's and BoringSSL's
+// does: AES-GCM first where the processor has the AES instructions and the carry-less product that GHASH takes, ChaCha20
+// first otherwise, since ChaCha20 is the faster of the two without them (README, "Where it differs from Maxon"). The
+// configurations call tlsDefaultCipherSuites() where maxon's take a copy of the constant.
+
+let tlsAesFirstSuites = TlsCipherSuiteCodeArray from [0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F, 0xC02C, 0xC030, 0xCCA9, 0xCCA8]
+
+let tlsChaChaFirstSuites = TlsCipherSuiteCodeArray from [0x1303, 0x1301, 0x1302, 0xCCA9, 0xCCA8, 0xC02B, 0xC02F, 0xC02C, 0xC030]
+
+// tlsChaChaSuites are the suites of ChaCha20-Poly1305: TLS 1.3's TLS_CHACHA20_POLY1305_SHA256, and TLS 1.2's with ECDSA and
+// with RSA.
+let tlsChaChaSuites = TlsCipherSuiteCodeArray from [0x1303, 0xCCA9, 0xCCA8]
+
+// tlsDefaultCipherSuites is the suites a client offers and a server takes, in their order, where the program sets none.
+export function tlsDefaultCipherSuites() returns TlsCipherSuiteCodeArray
+	if aes.aesHardwareAvailable() then return tlsAesFirstSuites.clone()
+	return tlsChaChaFirstSuites.clone()
+end 'tlsDefaultCipherSuites'
+
+// tlsServerSuiteOrder is the order in which a server takes the suites a client offers. It is the server's own, but where
+// that is the default order with AES-GCM first and the first of the client's suites that the server has is a ChaCha20 one,
+// which a client without the AES instructions puts first, ChaCha20 comes first, as Go's server does: each side is then
+// served by its faster cipher where they differ.
+export function tlsServerSuiteOrder(configured TlsCipherSuiteCodeArray, offered TlsCipherSuiteCodeArray) returns TlsCipherSuiteCodeArray
+	if not sameSuites(configured, other: tlsAesFirstSuites) then return configured.clone()
+	for code in offered 'eachOffered'
+		if configured.contains(code) 'first'
+			if tlsChaChaSuites.contains(code) then return tlsChaChaFirstSuites.clone()
+			return configured.clone()
+		end 'first'
+	end 'eachOffered'
+	return configured.clone()
+end 'tlsServerSuiteOrder'
+
+function sameSuites(suites TlsCipherSuiteCodeArray, other TlsCipherSuiteCodeArray) returns bool
+	if suites.count() != other.count() then return false
+	for (index, code) in suites.enumerated() 'eachSuite'
+		if (try other.get(index) otherwise return false) != code then return false
+	end 'eachSuite'
+	return true
+end 'sameSuites'
+
+/// Cipher suites, in order of preference.
+public typealias TlsCipherSuiteArray = Array with TlsCipherSuite
+
+// tlsCheckedCipherSuites is the codes of the suites a program sets, in its order: at least one, as maxon's options take at
+// least one protocol.
+export function tlsCheckedCipherSuites(suites TlsCipherSuiteArray) returns TlsCipherSuiteCodeArray throws tlserror.TlsError
+	if suites.isEmpty() then throw tlserror.TlsError.invalidConfiguration
+	var codes = TlsCipherSuiteCodeArray.create(0)
+	for suite in suites 'eachSuite'
+		let code = match suite 'suite'
+			tls13(tls13) gives try tls13.rawValue as TlsCipherSuiteCode otherwise panic("out of range")
+			tls12(tls12) gives try tls12.rawValue as TlsCipherSuiteCode otherwise panic("out of range")
+		end 'suite'
+		if not codes.contains(code) then codes.push(code)
+	end 'eachSuite'
+	return codes
+end 'tlsCheckedCipherSuites'

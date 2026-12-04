@@ -1,0 +1,86 @@
+// SHA-1 (FIPS 180-4, RFC 3174), compressed by the SHA-2 module's block machinery: its Digest, its padding and its one-shot
+// path are written once over BlockHash, and SHA-1 is the case of it whose rounds are below, which the runtime's routine on
+// the processor's SHA instructions (__Builtins.sha1Blocks) stands in for where the processor has them.
+
+let sha1RoundCount = 80
+
+let sha1StateWords = 5
+
+let sha1DigestBytes = 20
+
+// The rounds of SHA-1 fall in four quarters of 20.
+let sha1QuarterRounds = 20
+
+typealias Sha1Constants = FixedArray with 4 Sha2Word
+
+let sha1KTable = Sha1Constants from [0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6]
+
+typealias Sha1RotateAmount = int(1 to 31)
+
+// sha1InitialBytes is the state SHA-1 starts from, FIPS 180-4's five words laid out as the SHA-256 state is: each word's
+// lowest byte first.
+let sha1InitialBytes = ByteArray from [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0xf0, 0xe1, 0xd2, 0xc3]
+
+// sha1RotL is a 32-bit word turned left by n, the turn right by 32 - n of the word beside itself.
+function sha1RotL(v Sha2Word, n Sha1RotateAmount) returns Sha2Word
+	return (sha256Doubled(v) shr (sha256WordBits - n)) and sha256WordMask
+end 'sha1RotL'
+
+// sha1Compress compresses the block at blockOff into the five words of state: the block's 16 words, each with its highest
+// byte first as SHA-256 reads them, extended to 80, and 80 rounds.
+function sha1Compress(mutates state Sha2State, mutates schedule Sha2Schedule, padded ArrayView with Byte, blockOff ElementIndex)
+	sha256ReadBlock(schedule, padded: padded, blockOff: blockOff)
+	for wi in sha2BlockWords upto sha1RoundCount 'extend'
+		let mixed = schedule.get(wi - 3) xor schedule.get(wi - 8) xor schedule.get(wi - 14) xor schedule.get(wi - 16)
+		schedule.set(wi, value: sha1RotL(mixed, n: 1))
+	end 'extend'
+	var a = state.get(0)
+	var b = state.get(1)
+	var c = state.get(2)
+	var d = state.get(3)
+	var e = state.get(4)
+	// The four quarters of 20 rounds, each with its function of b, c and d and its constant.
+	for round in 0 upto sha1QuarterRounds 'choose'
+		let t = (sha1RotL(a, n: 5) + sha2Ch(b, b: c, c: d) + e + sha1KTable.get(0) + schedule.get(round)) and sha256WordMask
+		e = d
+		d = c
+		c = sha1RotL(b, n: 30)
+		b = a
+		a = t
+	end 'choose'
+	for round in sha1QuarterRounds upto sha1QuarterRounds * 2 'parity'
+		let t = (sha1RotL(a, n: 5) + (b xor c xor d) + e + sha1KTable.get(1) + schedule.get(round)) and sha256WordMask
+		e = d
+		d = c
+		c = sha1RotL(b, n: 30)
+		b = a
+		a = t
+	end 'parity'
+	for round in sha1QuarterRounds * 2 upto sha1QuarterRounds * 3 'majority'
+		let t = (sha1RotL(a, n: 5) + sha2Maj(b, b: c, c: d) + e + sha1KTable.get(2) + schedule.get(round)) and sha256WordMask
+		e = d
+		d = c
+		c = sha1RotL(b, n: 30)
+		b = a
+		a = t
+	end 'majority'
+	for round in sha1QuarterRounds * 3 upto sha1RoundCount 'parityAgain'
+		let t = (sha1RotL(a, n: 5) + (b xor c xor d) + e + sha1KTable.get(3) + schedule.get(round)) and sha256WordMask
+		e = d
+		d = c
+		c = sha1RotL(b, n: 30)
+		b = a
+		a = t
+	end 'parityAgain'
+	sha2AddIntoState(state, slot: 0, addend: a, mask: sha256WordMask)
+	sha2AddIntoState(state, slot: 1, addend: b, mask: sha256WordMask)
+	sha2AddIntoState(state, slot: 2, addend: c, mask: sha256WordMask)
+	sha2AddIntoState(state, slot: 3, addend: d, mask: sha256WordMask)
+	sha2AddIntoState(state, slot: 4, addend: e, mask: sha256WordMask)
+end 'sha1Compress'
+
+/// The 20-byte SHA-1 digest of `data`. SHA-1 is broken: two messages with one digest can be made, so it is here only to
+/// work with what names things by it (git's object names, old protocols), never to protect anything; use `sha256` there.
+public function sha1(data ArrayView with Byte) returns ByteArray
+	return blockHashOnce(BlockHash.sha1, data: data)
+end 'sha1'

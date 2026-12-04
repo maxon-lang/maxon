@@ -1,0 +1,295 @@
+// The producer of maxon's debug stream (README, "The debug stream"): a build given --debugstream lowers enabled() and the four
+// members of __DebugStream that write to calls of the entries here, which write the log family's events into the ring of the
+// shared segment that a monitor (`maxon monitor`) made and named in MAXON_DEBUGSTREAM. The wire
+// format is maxon's, frozen (maxon's docs/internals/debug-stream.md, Compiler/Runtime/DebugStreamRuntime.maxon): a 128-byte
+// header, a 2 MiB ring and a 64 KiB reserve; an entry is a header word (its type, its committed bit, its size and its
+// milliseconds since the monitor's start) and its payload, never across the ring's end, where a padding entry fills the tail.
+//
+// - The producer attaches on the first call that asks, where maxon's entry stub attaches before main: it adopts the segment the
+//   variable names, checks the magic, announces its schema, checks the monitor's and wins the claim, one producer to a segment,
+//   so a process the program starts, which inherits the variable, stays dark. A process with no variable, no segment or another
+//   schema stays dark: enabled() is false and an event is no write. The attach is made once, by the thread that claims the
+//   scheduler's word (schedDebugStreamOffset), while the others wait for its answer.
+// - An entry is reserved under the stream's lock (a word of its state, a spin: the runtime is never preempted), which places its
+//   header uncommitted and publishes the write cursor with a release store; the payload is written after the lock, and the commit
+//   bit last, with a release store, so a monitor reads no torn entry. With no room the event is dropped and counted: the
+//   producer never writes over what the monitor has not read (the read cursor, an acquire load).
+// - A log entry carries the green thread and the processor's id that wrote it, 0 off the scheduler.
+
+let dsMagic = 0x4D58444253545200 as Count
+
+let dsSchemaVersion = 2 as Count
+
+let dsHeaderBytes = 128 as Count
+
+// The bytes the segment maps: the header, the ring and the reserve that nothing writes, as maxon's monitor makes it.
+let dsSegmentBytes = 2162816 as Count
+
+let dsOffMagic = 0 as Count
+
+let dsOffVersion = 8 as Count
+
+let dsOffBufferSize = 16 as Count
+
+let dsOffWriteCursor = 24 as Count
+
+let dsOffReadCursor = 32 as Count
+
+let dsOffFlags = 40 as Count
+
+let dsOffProducerClaim = 48 as Count
+
+let dsOffStartTimestamp = 56 as Count
+
+let dsOffTotalEvents = 64 as Count
+
+let dsOffDroppedEvents = 72 as Count
+
+let dsOffPeakUsed = 96 as Count
+
+let dsOffProducerVersion = 104 as Count
+
+let dsProducerAlive = 1 as Count
+
+let dsEntrySizeShift = 16 as Count
+
+let dsEntryTimestampShift = 32 as Count
+
+let dsEntryCommittedBit = 256 as Count
+
+let dsEvPadding = 255 as Count
+
+let dsEvLogEvent = 98 as Count
+
+let dsEvLogText = 99 as Count
+
+// The payload of a log entry, from the start of the entry: the green thread, the processor's id, the packed fields, then two
+// arguments or the UTF-8 text.
+let dsLogOffGt = 8 as Count
+
+let dsLogOffPid = 16 as Count
+
+let dsLogOffFields = 24 as Count
+
+let dsLogOffArg0 = 32 as Count
+
+let dsLogOffArg1 = 40 as Count
+
+let dsLogPhaseEntryBytes = 32 as Count
+
+let dsLogEventEntryBytes = 48 as Count
+
+let dsLogTextFixedBytes = 32 as Count
+
+// The longest text a log entry carries: what is left of the largest 8-aligned entry its 16-bit size holds. A longer message is
+// cut to it, never split.
+let dsLogTextMaxBytes = 65496 as Count
+
+let dsLowByte = 255 as Count
+
+let dsLowHalf = 65535 as Count
+
+let dsLowWord32 = 0xFFFFFFFF as Count
+
+let dsEntryAlignBias = 7 as Count
+
+let dsEntryAlignMask = 0xFFFFFFFFFFFFFFF8 as Count
+
+let dsNanosPerMilli = 1000000 as Count
+
+// What the scheduler's word holds while the thread that claimed it attaches; then the stream's state, a kept block.
+let dsAttaching = 1 as Count
+
+// The stream's state: the segment's base (0 for a dark producer) and the lock of the ring.
+let dsStateBase = 0 as Count
+
+let dsStateLock = 8 as Count
+
+let dsStateBytes = 16 as Count
+
+// The variable that names the segment, and the most of its bytes read: maxon's names are 31 bytes.
+let dsVariable = "MAXON_DEBUGSTREAM"
+
+let dsNameRoom = 256 as Count
+
+// debugStreamEnabled is whether a monitor reads the stream, enabled() of a build given --debugstream: 1 or 0.
+function debugStreamEnabled() returns Count
+	if dsBase() == 0 then return 0
+	return 1
+end 'debugStreamEnabled'
+
+// debugStreamPhase writes a phase's begin or end, by its code (maxon's 0x60 or 0x61): its name's id in the low 16 bits of the
+// fields and the unit in the high 32.
+function debugStreamPhase(code Count, nameId Count, unitId Count)
+	let base = dsBase()
+	if base == 0 then return
+	let entry = dsReserve(base, eventType: code, size: dsLogPhaseEntryBytes)
+	if entry == 0 then return
+	dsWriteIdentity(entry)
+	__Raw.storeWord(entry, offset: dsLogOffFields, value: (nameId and dsLowHalf) or dsUnitField(unitId))
+	dsCommit(entry)
+end 'debugStreamPhase'
+
+// debugStreamEvent writes an event: its name's id, its category and level, its unit and its two arguments.
+function debugStreamEvent(nameId Count, category Count, level Count, unitId Count, first Count, second Count)
+	let base = dsBase()
+	if base == 0 then return
+	let entry = dsReserve(base, eventType: dsEvLogEvent, size: dsLogEventEntryBytes)
+	if entry == 0 then return
+	dsWriteIdentity(entry)
+	__Raw.storeWord(entry, offset: dsLogOffFields, value: dsPackedFields(category, level: level, field: nameId, unitId: unitId))
+	__Raw.storeWord(entry, offset: dsLogOffArg0, value: first)
+	__Raw.storeWord(entry, offset: dsLogOffArg1, value: second)
+	dsCommit(entry)
+end 'debugStreamEvent'
+
+// debugStreamText writes a text: its category, level and unit and the message's bytes, which it copies and does not own, cut to
+// dsLogTextMaxBytes.
+function debugStreamText(category Count, level Count, unitId Count, message String)
+	let base = dsBase()
+	if base == 0 then return
+	var length = __Raw.stringLength(message)
+	if length > dsLogTextMaxBytes then length = dsLogTextMaxBytes
+	let size = __Raw.wrappingAdd(dsLogTextFixedBytes, right: __Raw.wrappingAdd(length, right: dsEntryAlignBias) and dsEntryAlignMask)
+	let entry = dsReserve(base, eventType: dsEvLogText, size: size)
+	if entry == 0 then return
+	dsWriteIdentity(entry)
+	__Raw.storeWord(entry, offset: dsLogOffFields, value: dsPackedFields(category, level: level, field: length, unitId: unitId))
+	if length != 0 then copyBytes(__Raw.stringBytes(message), target: __Raw.wrappingAdd(entry, right: dsLogOffArg0), count: length)
+	dsCommit(entry)
+end 'debugStreamText'
+
+// dsUnitField is a unit's 32 bits in the high half of the fields.
+function dsUnitField(unitId Count) returns Count
+	return (((unitId and dsLowWord32) as WordBits) shl (dsEntryTimestampShift as WordBits)) as Count
+end 'dsUnitField'
+
+// dsPackedFields is the fields of an event and a text: the category's byte, the level's, a 16-bit field (the name's id, or the
+// text's length) and the unit.
+function dsPackedFields(category Count, level Count, field Count, unitId Count) returns Count
+	let low = (category and dsLowByte) as WordBits
+	let levelBits = ((level and dsLowByte) as WordBits) shl (8 as WordBits)
+	let fieldBits = ((field and dsLowHalf) as WordBits) shl (dsEntrySizeShift as WordBits)
+	return (low or levelBits or fieldBits) as Count or dsUnitField(unitId)
+end 'dsPackedFields'
+
+// dsWriteIdentity writes the green thread and the processor's id that write the entry, 0 each off the scheduler.
+function dsWriteIdentity(entry Count)
+	let context = __Raw.threadContext()
+	var green = 0 as Count
+	var processor = 0 as Count
+	if context != 0 'scheduled'
+		green = __Raw.loadWord(context, offset: contextGreenOffset)
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		if proc != 0 then processor = __Raw.loadWord(proc, offset: procIdOffset)
+	end 'scheduled'
+	__Raw.storeWord(entry, offset: dsLogOffGt, value: green)
+	__Raw.storeWord(entry, offset: dsLogOffPid, value: processor)
+end 'dsWriteIdentity'
+
+// dsBase is the base of the segment the producer writes, or 0 for a dark one; the first call attaches.
+function dsBase() returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	var state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
+	if state == 0 'unattached'
+		if __Raw.compareExchange(scheduler, offset: schedDebugStreamOffset, expected: 0, desired: dsAttaching) == 0 'claimed'
+			let made = keep(dsStateBytes)
+			__Raw.storeWord(made, offset: dsStateBase, value: dsAttach())
+			__Raw.storeRelease(scheduler, offset: schedDebugStreamOffset, value: made)
+			return __Raw.loadWord(made, offset: dsStateBase)
+		end 'claimed'
+		state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
+	end 'unattached'
+	while state == dsAttaching 'attaching'
+		__Raw.spinPause()
+		state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
+	end 'attaching'
+	return __Raw.loadWord(state, offset: dsStateBase)
+end 'dsBase'
+
+// dsState is the stream's state, once dsBase has attached.
+function dsState() returns Count
+	return __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedDebugStreamOffset)
+end 'dsState'
+
+// dsAttach maps the segment MAXON_DEBUGSTREAM names and claims it, and gives its base, or 0 where the producer stays dark.
+function dsAttach() returns Count
+	let room = alloc(dsNameRoom)
+	let length = osEnvironmentBytes(dsVariable, room: room, capacity: dsNameRoom)
+	if length == 0 'unset'
+		free(room)
+		return 0
+	end 'unset'
+	let name = stringOfBytes(room, length: length)
+	free(room)
+	let handle = shmAdopt(name, bytes: dsSegmentBytes)
+	if handle == 0 or handle == shmAnswer(shmNameTakenMagnitude) or handle == shmAnswer(shmNotYetPublishedMagnitude) then return 0
+	let base = shmMap(handle, bytes: dsSegmentBytes)
+	// The view keeps the section, so the handle has done its work.
+	shmCloseHandle(handle)
+	if base == 0 then return 0
+	if __Raw.loadAcquire(base, offset: dsOffMagic) != dsMagic then return 0
+	// The schema is announced before the monitor's is checked, so a monitor of another sees what this one speaks.
+	__Raw.storeRelease(base, offset: dsOffProducerVersion, value: dsSchemaVersion)
+	if __Raw.loadAcquire(base, offset: dsOffVersion) != dsSchemaVersion then return 0
+	if __Raw.compareExchange(base, offset: dsOffProducerClaim, expected: 0, desired: 1) != 0 then return 0
+	__Raw.storeRelease(base, offset: dsOffFlags, value: dsProducerAlive)
+	return base
+end 'dsAttach'
+
+// dsReserve places the header of an entry of a type and a size, uncommitted, and gives the entry's address, or 0 where the ring
+// has no room, which drops the event and counts it.
+function dsReserve(base Count, eventType Count, size Count) returns Count
+	let lock = dsState()
+	dsLock(lock)
+	let ring = __Raw.loadWord(base, offset: dsOffBufferSize)
+	let mask = __Raw.wrappingSub(ring, right: 1)
+	var used = __Raw.wrappingSub(__Raw.loadWord(base, offset: dsOffWriteCursor), right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
+	if used > __Raw.loadWord(base, offset: dsOffPeakUsed) then __Raw.storeWord(base, offset: dsOffPeakUsed, value: used)
+	if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, lock: lock)
+	var cursor = __Raw.loadWord(base, offset: dsOffWriteCursor)
+	var position = cursor and mask
+	if __Raw.wrappingAdd(position, right: size) > ring 'wraps'
+		// No entry straddles the ring's end: a padding entry, born committed, fills the tail.
+		let padding = __Raw.wrappingSub(ring, right: position)
+		let header = ((padding as WordBits) shl (dsEntrySizeShift as WordBits)) as Count or dsEvPadding or dsEntryCommittedBit
+		__Raw.storeWord(__Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position)), offset: 0, value: header)
+		cursor = __Raw.wrappingAdd(cursor, right: padding)
+		__Raw.storeRelease(base, offset: dsOffWriteCursor, value: cursor)
+		used = __Raw.wrappingSub(cursor, right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
+		if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, lock: lock)
+		position = 0
+	end 'wraps'
+	let entry = __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position))
+	let elapsed = __Raw.wrappingSub(monotonicNanos() / dsNanosPerMilli, right: __Raw.loadWord(base, offset: dsOffStartTimestamp))
+	let sizeBits = (size as WordBits) shl (dsEntrySizeShift as WordBits)
+	let timeBits = ((elapsed and dsLowWord32) as WordBits) shl (dsEntryTimestampShift as WordBits)
+	let header = eventType or (sizeBits or timeBits) as Count
+	__Raw.storeWord(entry, offset: 0, value: header)
+	__Raw.storeRelease(base, offset: dsOffWriteCursor, value: __Raw.wrappingAdd(cursor, right: size))
+	__Raw.storeWord(base, offset: dsOffTotalEvents, value: __Raw.wrappingAdd(__Raw.loadWord(base, offset: dsOffTotalEvents), right: 1))
+	dsUnlock(lock)
+	return entry
+end 'dsReserve'
+
+// dsDropped counts an event the ring had no room for and lets the lock go.
+function dsDropped(base Count, lock Count) returns Count
+	__Raw.storeWord(base, offset: dsOffDroppedEvents, value: __Raw.wrappingAdd(__Raw.loadWord(base, offset: dsOffDroppedEvents), right: 1))
+	dsUnlock(lock)
+	return 0
+end 'dsDropped'
+
+// dsCommit sets the committed bit of an entry whose payload is written, with a release store: the entry is readable now.
+function dsCommit(entry Count)
+	__Raw.storeRelease(entry, offset: 0, value: __Raw.loadWord(entry, offset: 0) or dsEntryCommittedBit)
+end 'dsCommit'
+
+function dsLock(state Count)
+	while __Raw.compareExchange(state, offset: dsStateLock, expected: 0, desired: 1) != 0 'held'
+		__Raw.spinPause()
+	end 'held'
+end 'dsLock'
+
+function dsUnlock(state Count)
+	__Raw.storeRelease(state, offset: dsStateLock, value: 0)
+end 'dsUnlock'

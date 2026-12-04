@@ -156,6 +156,7 @@ the PROGRAM can assert catches it.
 ## Tests
 
 <!-- test: slab-census.dropping-a-population-moves-bytes-from-live-to-free -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- preempt: off -->
 **THE IDENTITY CASE.** A population is built, measured, dropped and measured again. Dropping it must
 LOWER `live`, RAISE `free`, and may not RAISE `live + free` — a dropped slot moves from one column to the
@@ -171,8 +172,11 @@ this program never calls, so the sum is level. Asserting the bound rather than t
 keeps the case measuring the census instead of the reclamation road.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed) returns ByteArray
@@ -197,31 +201,23 @@ function main() returns ExitCode
 	for k in 0 upto 16000 'alloc'
 		bufs.push(build(k as Seed))
 	end 'alloc'
-
 	let liveFull = liveBytes()
 	let freeFull = freeBytes()
-
 	bufs = Bufs.create(0)
-
 	let liveEmpty = liveBytes()
 	let freeEmpty = freeBytes()
-
 	if liveFull <= 0 'nothingLive'
 		return 1
 	end 'nothingLive'
-
 	if liveEmpty >= liveFull 'dropDidNotLowerLive'
 		return 2
 	end 'dropDidNotLowerLive'
-
 	if freeEmpty <= freeFull 'dropDidNotRaiseFree'
 		return 3
 	end 'dropDidNotRaiseFree'
-
 	if (liveEmpty + freeEmpty) > (liveFull + freeFull) 'slotsAppearedFromNowhere'
 		return 4
 	end 'slotsAppearedFromNowhere'
-
 	return 0
 end 'main'
 ```
@@ -230,14 +226,18 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-unreachable-free-set-is-what-a-dropped-population-becomes -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE SUBSET CASE, AND THE ONE THAT NAMES THE DEFECT.** `cachedFree` and `parked` are each a subset of
 `free`, so neither may exceed it. And after a population of one class is dropped whole, the free bytes
 must vastly exceed what any mcache row still points at — a processor caches AT MOST ONE SPAN PER CLASS,
 so everything else those spans hold is beyond reach until something refills the class or scavenges.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 let Population = 16000
@@ -268,25 +268,19 @@ function main() returns ExitCode
 	for k in 0 upto Population 'alloc'
 		bufs.push(build(k as Seed))
 	end 'alloc'
-
 	bufs = Bufs.create(0)
-
 	let free = freeBytes()
 	let cached = cachedFreeBytes()
 	let parked = parkedBytes()
-
 	if cached > free 'cachedIsNotASubset'
 		return 1
 	end 'cachedIsNotASubset'
-
 	if parked > free 'parkedIsNotASubset'
 		return 2
 	end 'parkedIsNotASubset'
-
 	if free <= cached 'everythingFreeWasReachable'
 		return 3
 	end 'everythingFreeWasReachable'
-
 	return 0
 end 'main'
 ```
@@ -295,6 +289,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.a-dropped-class-serves-a-different-one-after-a-scavenge -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE CLASS-AGNOSTIC RETURN.** A burst of one size class is allocated and dropped WHOLE, one
 `scavengeMemory()` destroys the spans it emptied, and a burst of a DIFFERENT, larger class is then cut
 straight out of the chunks that came back. `committed` must not rise.
@@ -315,11 +310,15 @@ span on its class's list — which is what keeps the free path lock-free and cos
 per free.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 let SmallPayload = 96
+
 let LargePayload = 500
 
 function build(seed Seed, n Seed) returns ByteArray
@@ -341,26 +340,20 @@ function main() returns ExitCode
 		small.push(build(k as Seed, n: SmallPayload as Seed))
 	end 'allocSmall'
 	small = Bufs.create(0)
-
 	// The one door reclamation is reached through: it destroys the spans the drop emptied and puts their
 	// chunks back in the arena's bitmap, where any class can reach them.
 	_ = HeapStats.scavenge()
-
 	let committedAfterDrop = committedBytes()
-
 	if committedAfterDrop <= 0 'nothingCommitted'
 		return 1
 	end 'nothingCommitted'
-
 	let large = Bufs.create(0)
 	for k in 0 upto 600 'allocLarge'
 		large.push(build(k as Seed, n: LargePayload as Seed))
 	end 'allocLarge'
-
 	if committedBytes() > committedAfterDrop 'theSecondClassGrewTheHeap'
 		return 2
 	end 'theSecondClassGrewTheHeap'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 600 'check'
 		let b = try large.get(k) otherwise return 3
@@ -368,11 +361,9 @@ function main() returns ExitCode
 			bad = bad + 1
 		end 'length'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 4
 	end 'corrupted'
-
 	return 0
 end 'main'
 ```
@@ -381,14 +372,18 @@ end 'main'
 ```
 
 <!-- test: slab-census.committed-covers-every-slot-the-allocator-holds -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE CONTAINMENT CASE.** Every slot the census reports lives in a chunk the arena handed out, and every
 such chunk lies in a granule that is backed — so `committed` can never be below `live + free`. A
 committed figure that fell short of the slots it must contain would be a commit bitmap that had lost
 track of a granule, which is an access violation waiting for the next claim.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed) returns ByteArray
@@ -414,19 +409,15 @@ end 'liveBytes'
 
 function main() returns ExitCode
 	let bufs = Bufs.create(0)
-
 	if committedBytes() <= 0 'nothingCommittedAtStart'
 		return 1
 	end 'nothingCommittedAtStart'
-
 	for k in 0 upto 8000 'alloc'
 		bufs.push(build(k as Seed))
-
 		if committedBytes() < (liveBytes() + freeBytes()) 'slotsOutsideTheCommittedSet'
 			return 2
 		end 'slotsOutsideTheCommittedSet'
 	end 'alloc'
-
 	return 0
 end 'main'
 ```
@@ -435,6 +426,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.an-os-direct-mapping-is-committed-and-is-not-a-slot -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE OTHER ROAD.** A request above the largest size class is its own mapping rather than a slot in a
 span, so no arena bitmap describes it and no span holds it. It must still raise `committed` — by at
 least its own size — and must move neither `live` nor `free`. Freeing it must give the bytes back.
@@ -443,6 +435,7 @@ least its own size — and must move neither `live` nor `free`. Freeing it must 
 `committed` as though it had allocated nothing.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 let Big = 400000
@@ -458,29 +451,22 @@ end 'liveBytes'
 function main() returns ExitCode
 	let committedBefore = committedBytes()
 	let liveBefore = liveBytes()
-
 	var buf = ByteArray.create(0)
 	buf.reserve(Big)
 	for i in 0 upto Big 'fill'
 		buf.push((i mod 251) as Byte)
 	end 'fill'
-
 	let committedHolding = committedBytes()
-
 	if (committedHolding - committedBefore) < Big 'mappingNotCounted'
 		return 1
 	end 'mappingNotCounted'
-
 	if (liveBytes() - liveBefore) >= Big 'mappingCountedAsASlot'
 		return 2
 	end 'mappingCountedAsASlot'
-
 	buf = ByteArray.create(0)
-
 	if committedBytes() >= committedHolding 'mappingNotGivenBack'
 		return 3
 	end 'mappingNotGivenBack'
-
 	return 0
 end 'main'
 ```
@@ -489,14 +475,18 @@ end 'main'
 ```
 
 <!-- test: slab-census.a-scavenge-lowers-committed-and-leaves-live-alone -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE RECLAMATION CASE, READ THROUGH THE CENSUS.** `slab-scavenger.md` asserts the byte count the
 scavenger REPORTS; this asserts what the heap looks like afterwards. Two passes over a dropped
 population must lower `committed` and `parked` and must not touch `live` — a scavenger that reached a
 span still holding live slots would move the one number it may never move.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed) returns ByteArray
@@ -525,36 +515,28 @@ function main() returns ExitCode
 	for k in 0 upto 200 'keep'
 		kept.push(build(k as Seed))
 	end 'keep'
-
 	var bufs = Bufs.create(0)
 	for k in 0 upto 16000 'alloc'
 		bufs.push(build(k as Seed))
 	end 'alloc'
 	bufs = Bufs.create(0)
-
 	let committedBefore = committedBytes()
 	let parkedBefore = parkedBytes()
 	let liveBefore = liveBytes()
-
 	_ = HeapStats.scavenge()
 	_ = HeapStats.scavenge()
-
 	if committedBytes() >= committedBefore 'nothingDecommitted'
 		return 1
 	end 'nothingDecommitted'
-
 	if parkedBytes() >= parkedBefore 'parkedSpansSurvived'
 		return 2
 	end 'parkedSpansSurvived'
-
 	if liveBytes() != liveBefore 'theLiveSetMoved'
 		return 3
 	end 'theLiveSetMoved'
-
 	if kept.count() != 200 'populationLost'
 		return 4
 	end 'populationLost'
-
 	return 0
 end 'main'
 ```
@@ -563,6 +545,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-walk-reaches-every-metadata-chunk -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE MAGNITUDE CASE, AND IT IS THE ONLY ONE THAT IS NOT A RELATION.** Every other case here compares
 the five figures with each other, and a census that walks only the NEWEST metadata chunk keeps every
 one of those relations intact while under-reporting the whole heap several-fold. **With the
@@ -574,11 +557,15 @@ is never smaller than the request it serves. A walk that reaches one chunk's wor
 cannot reach it.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 let Population = 60000
+
 let PayloadBytes = 96
 
 function build(seed Seed) returns ByteArray
@@ -599,17 +586,13 @@ function main() returns ExitCode
 	for k in 0 upto Population 'alloc'
 		bufs.push(build((k mod 65536) as Seed))
 	end 'alloc'
-
 	let live = liveBytes()
-
 	if live < (Population * PayloadBytes) 'theWalkMissedSpans'
 		return 1
 	end 'theWalkMissedSpans'
-
 	if bufs.count() != Population 'populationLost'
 		return 2
 	end 'populationLost'
-
 	return 0
 end 'main'
 ```
@@ -618,6 +601,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-tally-totals-the-live-heap -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE TOTAL IS THE LEVEL, AND THE TWO WALKS MUST AGREE.** A census by bucket and the `live` level are
 two derivations from one lock-held walk, so summing every bucket must land exactly on the figure
 `HeapStats.slab().live` reports — no byte of slot may be attributed twice and none may be dropped on the
@@ -634,12 +618,17 @@ Attribution by tag needs the prefix word only a `--debugstream` build lays down;
 class needs nothing but the geometry every build has.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 let Population = 16000
+
 let PayloadBytes = 96
+
 let BucketCount = 2048
 
 function build(seed Seed) returns ByteArray
@@ -660,23 +649,18 @@ function main() returns ExitCode
 	for k in 0 upto Population 'alloc'
 		bufs.push(build((k mod 65536) as Seed))
 	end 'alloc'
-
 	let liveAtTheTally = liveBytes()
 	let census = HeapStats.census(HeapCensusMode.bySizeClass)
-
 	if census.tallyBytes != liveAtTheTally 'theTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theTallysOwnWalkMissedTheLevel'
-
 	var total = 0 as HeapBytes
 	for i in 0 upto BucketCount 'sum'
 		total = total + census.bucketBytes(i)
 	end 'sum'
-
 	if total != liveAtTheTally 'theCensusDisagreesWithTheLevel'
 		return 2
 	end 'theCensusDisagreesWithTheLevel'
-
 	return 0
 end 'main'
 ```
@@ -685,6 +669,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-tally-totals-the-live-heap-on-several-processors -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE SAME EQUALITY, ON A HEAP SEVERAL PROCESSORS BUILT.** `the-tally-totals-the-live-heap` above asks it
 of a heap one thread cut. This asks it of one where green threads on other Ps own spans, hold mcache rows,
 and carry remote-free chains the main thread pushed onto them — the three states a single-threaded program
@@ -705,16 +690,25 @@ given ONE heap, do the two derivations agree.
 <!-- procs: 4 -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias BufPromise = Promise with ByteArray
+
 typealias PromiseArray = Array with BufPromise
+
 typealias Seed = int(0 to 65536)
 
 let Workers = 32
+
 let Churn = 200
+
 let PayloadBytes = 96
+
 let BucketCount = 2048
 
 function build(seed Seed) returns ByteArray
@@ -728,15 +722,12 @@ end 'build'
 
 function churn(idx Integer) returns ByteArray
 	let survivor = build((idx mod 65536) as Seed)
-
 	for j in 0 upto Churn 'innerChurn'
 		let tmp = build(((idx + j) mod 65536) as Seed)
-
 		if tmp.count() != PayloadBytes 'short'
 			return ByteArray.create(0)
 		end 'short'
 	end 'innerChurn'
-
 	return survivor
 end 'churn'
 
@@ -745,42 +736,34 @@ function liveBytes() returns HeapBytes
 end 'liveBytes'
 
 function main() returns ExitCode
-	let spawned = PromiseArray.create(0)
+	var spawned = PromiseArray.create(0)
 	for i in 0 upto Workers 'spawn'
 		spawned.push(async churn(i))
 	end 'spawn'
-
 	let kept = Bufs.create(0)
-	for p in spawned 'awaitAll'
+	for p in spawned.drain() 'awaitAll'
 		kept.push(await p)
 	end 'awaitAll'
-
 	if kept.count() != Workers 'populationLost'
 		return 1
 	end 'populationLost'
-
 	for k in 0 upto Workers 'dropHalfOnMain'
 		if (k mod 2) == 0 'even'
 			try kept.set(k, value: ByteArray.create(0)) otherwise return 1
 		end 'even'
 	end 'dropHalfOnMain'
-
 	let liveAtTheTally = liveBytes()
 	let census = HeapStats.census(HeapCensusMode.bySizeClass)
-
 	if census.tallyBytes != liveAtTheTally 'theTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theTallysOwnWalkMissedTheLevel'
-
 	var total = 0 as HeapBytes
 	for i in 0 upto BucketCount 'sum'
 		total = total + census.bucketBytes(i)
 	end 'sum'
-
 	if total != liveAtTheTally 'theCensusDisagreesWithTheLevel'
 		return 2
 	end 'theCensusDisagreesWithTheLevel'
-
 	return 0
 end 'main'
 ```
@@ -808,9 +791,11 @@ the largest riser rises by exactly N for any N above zero.
 <!-- MmTrace -->
 ```maxon
 typealias WidgetField = int(0 to 65536)
+
 typealias TallyArray = Array with HeapCount
 
 let Population = 64
+
 let BucketCount = 2048
 
 type Widget
@@ -840,46 +825,36 @@ end 'snapshotCounts'
 function main() returns ExitCode
 	let holder = Widgets.create(0)
 	holder.reserve(Population)
-
 	let before = TallyArray.create(0)
 	before.reserve(BucketCount)
 	for _ in 0 upto BucketCount 'sizeTheSnapshot'
 		before.push(0)
 	end 'sizeTheSnapshot'
-
 	if not snapshotCounts(before, mode: HeapCensusMode.byTag) 'theFirstTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theFirstTallysOwnWalkMissedTheLevel'
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	let liveAtTheTally = liveBytes()
 	let census = HeapStats.census(HeapCensusMode.byTag)
-
 	if census.tallyBytes != liveAtTheTally 'theSecondTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theSecondTallysOwnWalkMissedTheLevel'
-
 	var biggestRise = 0 as HeapCount
 	for i in 0 upto BucketCount 'compare'
 		let was = try before.get(i) otherwise panic("the snapshot is sized to every bucket")
 		let now = census.bucketCount(i)
-
 		if now < was 'aBucketFell'
 			return 3
 		end 'aBucketFell'
-
 		if (now - was) > biggestRise 'rose'
 			biggestRise = now - was
 		end 'rose'
 	end 'compare'
-
 	if biggestRise != Population 'noBucketRoseByThePopulation'
 		return 2
 	end 'noBucketRoseByThePopulation'
-
 	return 0
 end 'main'
 ```
@@ -1278,6 +1253,7 @@ mm_free ArrayRecord #1
 ```
 
 <!-- test: slab-census.an-untraced-build-tallies-by-size-class -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE SAME POPULATION, READ BY GEOMETRY INSTEAD OF BY TAG.** Mode 1 needs no prefix word, so it answers
 in every build — and it answers with a bucket per size class, which is a fact the allocator's own ladder
 already holds. The same N widgets move one bucket by N, and that bucket's bytes divided by its count is
@@ -1289,10 +1265,13 @@ answers below the box it must actually hold. The bound is derived from the PROGR
 plus the box header — so it is not the geometry pinned against itself.
 ```maxon
 typealias WidgetField = int(0 to 65536)
+
 typealias TallyArray = Array with HeapCount
 
 let Population = 1000
+
 let BucketCount = 2048
+
 let HeaderBytes = 16
 
 type Widget
@@ -1322,60 +1301,47 @@ end 'snapshotCounts'
 function main() returns ExitCode
 	let holder = Widgets.create(0)
 	holder.reserve(Population)
-
 	let before = TallyArray.create(0)
 	before.reserve(BucketCount)
 	for _ in 0 upto BucketCount 'sizeTheSnapshot'
 		before.push(0)
 	end 'sizeTheSnapshot'
-
 	if not snapshotCounts(before, mode: HeapCensusMode.bySizeClass) 'theFirstTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theFirstTallysOwnWalkMissedTheLevel'
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	let liveAtTheTally = liveBytes()
 	let census = HeapStats.census(HeapCensusMode.bySizeClass)
-
 	if census.tallyBytes != liveAtTheTally 'theSecondTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theSecondTallysOwnWalkMissedTheLevel'
-
 	var biggestRise = 0 as HeapCount
 	var biggestIndex = 0 as HeapBucketIndex
 	for i in 0 upto BucketCount 'compare'
 		let was = try before.get(i) otherwise panic("the snapshot is sized to every bucket")
 		let now = census.bucketCount(i)
-
 		if now < was 'aBucketFell'
 			return 3
 		end 'aBucketFell'
-
 		if (now - was) > biggestRise 'rose'
 			biggestRise = now - was
 			biggestIndex = i
 		end 'rose'
 	end 'compare'
-
 	if biggestRise != Population 'noBucketRoseByThePopulation'
 		return 2
 	end 'noBucketRoseByThePopulation'
-
 	let count = census.bucketCount(biggestIndex) as HeapBytes
 	let bytes = census.bucketBytes(biggestIndex)
 	let slot = trunc(try (bytes / count) otherwise panic("the bucket that rose by the population holds slots"))
-
 	if (slot * count) != bytes 'theBucketMixesSlotSizes'
 		return 4
 	end 'theBucketMixesSlotSizes'
-
 	if slot < ((sizeof(Widget) + HeaderBytes) as HeapBytes) 'slotTooSmallForAWidget'
 		return 4
 	end 'slotTooSmallForAWidget'
-
 	return 0
 end 'main'
 ```
@@ -1384,6 +1350,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.dropping-the-population-returns-the-bucket -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- preempt: off -->
 **THE IDENTITY CASE, ASKED OF ONE BUCKET.** `dropping-a-population-moves-bytes-from-live-to-free` says a
 drop moves bytes from `live` to `free` and may not raise their sum; this says WHICH bucket the slots
@@ -1395,9 +1362,11 @@ the accounting, and nothing here destroys one.
 ever grows, which is a residency table that cannot see a leak being fixed.
 ```maxon
 typealias WidgetField = int(0 to 65536)
+
 typealias TallyArray = Array with HeapCount
 
 let Population = 1000
+
 let BucketCount = 2048
 
 type Widget
@@ -1431,51 +1400,39 @@ end 'snapshotCounts'
 function main() returns ExitCode
 	var holder = Widgets.create(0)
 	holder.reserve(Population)
-
 	let before = TallyArray.create(0)
 	before.reserve(BucketCount)
 	for _ in 0 upto BucketCount 'sizeTheSnapshot'
 		before.push(0)
 	end 'sizeTheSnapshot'
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	if not snapshotCounts(before, mode: HeapCensusMode.bySizeClass) 'theFirstTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theFirstTallysOwnWalkMissedTheLevel'
-
 	let liveHolding = liveBytes()
 	let freeHolding = freeBytes()
-
 	holder = Widgets.create(0)
-
 	let liveAtTheTally = liveBytes()
 	let census = HeapStats.census(HeapCensusMode.bySizeClass)
-
 	if census.tallyBytes != liveAtTheTally 'theSecondTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theSecondTallysOwnWalkMissedTheLevel'
-
 	var biggestFall = 0 as HeapCount
 	for i in 0 upto BucketCount 'compare'
 		let was = try before.get(i) otherwise panic("the snapshot is sized to every bucket")
 		let now = census.bucketCount(i)
-
 		if (was - now) > biggestFall 'fell'
 			biggestFall = was - now
 		end 'fell'
 	end 'compare'
-
 	if biggestFall != Population 'noBucketFellByThePopulation'
 		return 2
 	end 'noBucketFellByThePopulation'
-
 	if (liveBytes() + freeBytes()) > (liveHolding + freeHolding) 'slotsAppearedFromNowhere'
 		return 3
 	end 'slotsAppearedFromNowhere'
-
 	return 0
 end 'main'
 ```
@@ -1484,16 +1441,20 @@ end 'main'
 ```
 
 <!-- test: slab-census.the-census-carries-the-level-of-its-own-walk -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE LEVEL A CENSUS CARRIES IS THE ONE ITS WALK SAW, NOT ONE READ AFTER THE SNAPSHOT EXISTS.** `liveBytes` is read
 on the statement after the walk and before the snapshot allocates its two bucket arrays, so it equals `tallyBytes`
 with no reading taken beforehand. A `slab().live` read after the census returned counts those arrays, which is why
 the census carries its own figure for a caller that cross-checks the walk.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
 
 let Population = 2000
+
 let PayloadBytes = 96
 
 function build(seed Byte) returns ByteArray
@@ -1510,18 +1471,14 @@ function main() returns ExitCode
 	for k in 0 upto Population 'alloc'
 		bufs.push(build((k mod 251) as Byte))
 	end 'alloc'
-
 	let census = HeapStats.census(HeapCensusMode.bySizeClass)
 	let afterTheCensus = HeapStats.slab().live
-
 	if census.liveBytes != census.tallyBytes 'theLevelIsNotTheWalks'
 		return 1
 	end 'theLevelIsNotTheWalks'
-
 	if afterTheCensus <= census.liveBytes 'theSnapshotWentUncounted'
 		return 2
 	end 'theSnapshotWentUncounted'
-
 	return 0
 end 'main'
 ```
@@ -1530,6 +1487,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.raw-live-slots-do-not-count-boxes -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE HEADER-LESS POPULATION IS WHAT THE CENSUS PRINTS BESIDE ITS TABLE, AND A BOX IS NOT ONE.** Every box
 the memory manager hands out is also a slab request, so the raw layer's own live count includes every box in
 the program — a figure equal to the whole live table, which attributes nothing. What the census needs
@@ -1543,6 +1501,7 @@ right figure for a census to print.
 through the buffers the holder grows on the way, which is a handful of slots for a thousand boxes.
 ```maxon
 typealias WidgetField = int(0 to 65536)
+
 typealias Delta = int(i64.min to i64.max)
 
 let Population = 1000
@@ -1561,23 +1520,17 @@ typealias Widgets = Array with Widget
 function main() returns ExitCode
 	let holder = Widgets.create(0)
 	holder.reserve(Population)
-
 	let before = HeapStats.rawAllocationsLive() as Delta
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	let rose = (HeapStats.rawAllocationsLive() as Delta) - before
-
 	if holder.count() != Population 'theWidgetsWereNotHeld'
 		return 1
 	end 'theWidgetsWereNotHeld'
-
 	if rose >= (Population / 2) 'theBoxesWereCountedAsHeaderLessSlots'
 		return 2
 	end 'theBoxesWereCountedAsHeaderLessSlots'
-
 	return 0
 end 'main'
 ```
@@ -1586,6 +1539,7 @@ end 'main'
 ```
 
 <!-- test: slab-census.error.a-bucket-index-past-the-table-is-refused -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 The table has 2048 buckets, and the index a bucket reader takes is a `HeapBucketIndex`, `int(0 to 2047)`, so
 an index past the last bucket is refused at the call rather than reading a word beyond the table.
 ```maxon
@@ -1599,6 +1553,7 @@ error E3005: <fragment>:4:16: Value 2048 is outside the range of 'HeapBucketInde
 ```
 
 <!-- test: slab-census.a-census-read-while-classes-churn-returns-and-one-after-the-join-is-exact -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **THE CENSUS UNDER CONCURRENT REFILLS, AND THE EQUALITY ONCE THEY HAVE STOPPED.** Every census read takes the
 allocator's structures while the allocator is also refilling, relisting and returning spans for them.
@@ -1614,17 +1569,27 @@ case asks: the census's own live count equals the level (exit 1), and the bucket
 reads are adjacent statements for that case's reason.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias StringArray = Array with String
-typealias ChurnHandleArray = Array with Churn.handle
+
+typealias ChurnHandleArray = Array with Churn.owner
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromiseArray = Array with TallyPromise
 
 let ServiceCount = 6
+
 let Rounds = 120
+
 let FramingBytes = 10
+
 let FramingSum = 500
+
 let FirstFillByte = 97
+
 let BucketCount = 2048
 
 function digitSum(k Tally) returns Tally
@@ -1635,29 +1600,24 @@ function holds(s String, key Tally, fillByte Tally, padLength Tally) returns boo
 	if (s.byteLength() as Tally) != padLength + FramingBytes 'length'
 		return false
 	end 'length'
-
 	var sum = 0 as Tally
-
 	for b in s.bytes() 'sum'
 		sum = sum + (b as Tally)
 	end 'sum'
-
 	return sum == FramingSum + (2 * digitSum(key)) + (fillByte * padLength)
 end 'holds'
 
 function makePad(fill String, length Tally) returns String
-	let sb = StringBuilder.create()
+	var sb = ""
 	var left = length
-
 	while left > 0 'build'
-		sb.append(fill)
+		sb = "{sb}{fill}"
 		left = left - 1
 	end 'build'
-
-	return sb.build()
+	return sb
 end 'makePad'
 
-type Churn
+service Churn
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -1673,30 +1633,24 @@ type Churn
 	export function round(next Churn.handle) returns Tally
 		let keep = StringArray.create(0)
 		var made = 0 as Tally
-
 		for k in 0 upto self.population 'make'
 			let s = "{k:04}:{self.pad}:{k:04}"
-
 			if not holds(s, key: k, fillByte: self.fillByte, padLength: self.padLength) 'badBuild'
 				self.wrong = self.wrong + 1
 			end 'badBuild'
-
 			made = made + (s.byteLength() as Tally)
-
 			if (k mod 2) == 0 'handOver'
 				try next.absorb(s, key: k, senderFill: self.fillByte, senderPad: self.padLength) otherwise panic("churn: the neighbour's mailbox holds a round's hand-overs")
 			end 'handOver' else 'keepIt'
 				keep.push(s)
 			end 'keepIt'
 		end 'make'
-
 		self.built = self.built + made
 		return made
 	end 'round'
 
 	export function absorb(s String, key Tally, senderFill Tally, senderPad Tally)
 		self.absorbed = self.absorbed + (s.byteLength() as Tally)
-
 		if not holds(s, key: key, fillByte: senderFill, padLength: senderPad) 'badAbsorb'
 			self.wrong = self.wrong + 1
 		end 'badAbsorb'
@@ -1722,11 +1676,9 @@ end 'liveBytes'
 function readWhileChurning() returns Tally
 	let level = HeapStats.slab()
 	let census = HeapStats.census(HeapCensusMode.bySizeClass)
-
 	if census.tallyBytes > 0 and level.live > 0 'answered'
 		return 1
 	end 'answered'
-
 	return 0
 end 'readWhileChurning'
 
@@ -1734,77 +1686,57 @@ function main() returns ExitCode
 	let fills = StringArray from ["a", "b", "c", "d", "e", "f"]
 	let pads = TallyArray from [3, 185, 1000, 3700, 9900, 30000]
 	let populations = TallyArray from [1600, 800, 360, 120, 48, 16]
-
-	let handles = ChurnHandleArray.create(0)
-
+	var handles = ChurnHandleArray.create(0)
 	for i in 0 upto ServiceCount 'spawnEach'
 		let fill = try fills.get(i) otherwise panic("churn: fills.get OOB at {i}")
 		let pad = try pads.get(i) otherwise panic("churn: pads.get OOB at {i}")
 		let population = try populations.get(i) otherwise panic("churn: populations.get OOB at {i}")
-
-		handles.push(spawn(capacity: 2048) Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population))
+		let churn = spawn Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population)
+		handles.push(churn)
 	end 'spawnEach'
-
 	var roundBytes = 0 as Tally
 	var reads = 0 as Tally
-
 	for _ in 0 upto Rounds 'eachRound'
-		let replies = TallyPromiseArray.create(0)
-
+		var replies = TallyPromiseArray.create(0)
 		for i in 0 upto ServiceCount 'sendEach'
-			let mine = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
-			let next = try handles.get((i + 1) mod ServiceCount) otherwise panic("churn: handles.get OOB at {i}")
-
+			let mine = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
+			let next = (try handles.get((i + 1) mod ServiceCount as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 			replies.push(try mine.round(next) otherwise panic("churn: a service's mailbox holds a round"))
 		end 'sendEach'
-
 		reads = reads + readWhileChurning()
-
-		for p in replies 'join'
+		for p in replies.drain() 'join'
 			roundBytes = roundBytes + (await p)
 		end 'join'
 	end 'eachRound'
-
 	var built = 0 as Tally
 	var absorbed = 0 as Tally
 	var wrong = 0 as Tally
-
 	for i in 0 upto ServiceCount 'collect'
-		let h = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
+		let h = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 		let b = try await h.builtBytes() otherwise 0
 		let a = try await h.absorbedBytes() otherwise 0
 		let w = try await h.wrongCount() otherwise 1
-
 		print("service {i}: built={b} absorbed={a} wrong={w}\n")
-
 		built = built + b
 		absorbed = absorbed + a
 		wrong = wrong + w
 	end 'collect'
-
 	print("total built={built} absorbed={absorbed} wrong={wrong} rounds={roundBytes} reads={reads}\n")
-
 	if wrong != 0 'corrupted'
 		return 3
 	end 'corrupted'
-
 	let liveAtTheTally = liveBytes()
 	let census = HeapStats.census(HeapCensusMode.bySizeClass)
-
 	if census.tallyBytes != liveAtTheTally 'theTallysOwnWalkMissedTheLevel'
 		return 1
 	end 'theTallysOwnWalkMissedTheLevel'
-
 	var total = 0 as HeapBytes
-
 	for i in 0 upto BucketCount 'sum'
 		total = total + census.bucketBytes(i)
 	end 'sum'
-
 	if total != liveAtTheTally 'theCensusDisagreesWithTheLevel'
 		return 2
 	end 'theCensusDisagreesWithTheLevel'
-
 	return 0
 end 'main'
 ```

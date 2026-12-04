@@ -45,6 +45,7 @@ All cases must use the same struct type. Struct field values must be compile-tim
 <!-- test: union-backing-basic -->
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias ID = int(i64.min to i64.max)
 
 type OpMeta
@@ -64,8 +65,8 @@ end 'TestOp'
 function main() returns ExitCode
 	let op = TestOp.add(10, src: 20)
 	match op 'handle'
-		add(d, s) then return d + s
-		mul(d, s) then return d * s
+		add(d, s) then return try d + s otherwise panic("out of range")
+		mul(d, s) then return try d * s otherwise panic("out of range")
 		nop then return 0
 	end 'handle'
 end 'main'
@@ -79,6 +80,7 @@ end 'main'
 <!-- test: union-backing-metadata -->
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias ID = int(i64.min to i64.max)
 
 type OpMeta
@@ -108,6 +110,7 @@ end 'main'
 <!-- test: union-backing-mixed-cases -->
 ```maxon
 typealias Cost = int(0 to 100)
+
 typealias ID = int(i64.min to i64.max)
 
 type CostMeta
@@ -127,8 +130,8 @@ end 'Action'
 function main() returns ExitCode
 	let op = Action.nop
 	match op 'handle'
-		load(d) then return d
-		store(s) then return s
+		load(d) then return try d as ExitCode otherwise panic("out of range")
+		store(s) then return try s as ExitCode otherwise panic("out of range")
 		nop then return 1
 	end 'handle'
 end 'main'
@@ -142,7 +145,9 @@ end 'main'
 <!-- test: union-backing-multi-field -->
 ```maxon
 typealias Flag = int(0 to 1)
+
 typealias Latency = int(0 to 50)
+
 typealias ID = int(i64.min to i64.max)
 
 type DetailMeta
@@ -175,6 +180,7 @@ end 'main'
 <!-- test: union-backing-runtime-rawvalue -->
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias ID = int(i64.min to i64.max)
 
 type OpMeta
@@ -226,6 +232,7 @@ would leave the cases above green while silently dropping the rest of the surfac
 <!-- test: union-backing-type-qualified-surface -->
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias ID = int(i64.min to i64.max)
 
 type OpMeta

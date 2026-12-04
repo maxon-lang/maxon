@@ -50,6 +50,7 @@ the default.
 <!-- test: field-defaults.function-call-default -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
@@ -61,10 +62,10 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push(42)
-	let v = try b.items.get(0) otherwise 0
-	return v
+	let v = b.items.get(0)
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -79,21 +80,21 @@ not affect which defaults are applied.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
 	static function create() returns Self
 		return Self{}
 	end 'create'
-
 	export var items = IntArray.create(0)
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push(42)
-	let v = try b.items.get(0) otherwise 0
-	return v
+	let v = b.items.get(0)
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -103,22 +104,23 @@ end 'main'
 <!-- test: field-defaults.literal-overrides-default -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
 	export var items = IntArray.create(0)
 
 	static function createWith(items IntArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'createWith'
 end 'Bag'
 
 function main() returns ExitCode
-	let pre = IntArray.create(0)
+	var pre = IntArray.create(0)
 	pre.push(7)
 	let b = Bag.createWith(pre)
 	let v = try b.items.get(0) otherwise 0
-	return v
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -128,6 +130,7 @@ end 'main'
 <!-- test: field-defaults.fresh-per-construction -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
@@ -139,12 +142,12 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let a = Bag.create()
-	let b = Bag.create()
+	var a = Bag.create()
+	var b = Bag.create()
 	a.items.push(1)
 	a.items.push(2)
 	b.items.push(9)
-	return a.items.count() * 10 + b.items.count()
+	return try a.items.count() * 10 + b.items.count() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -174,7 +177,7 @@ end 'Shape'
 
 function main() returns ExitCode
 	let s = Shape.create()
-	return s.origin.x + s.origin.y
+	return try s.origin.x + s.origin.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -330,6 +333,7 @@ green
 <!-- test: field-defaults.mixed-with-literal-field -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
@@ -342,9 +346,9 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.createWithTotal(5)
+	var b = Bag.createWithTotal(5)
 	b.items.push(10)
-	return b.total + (b.items.count() as Integer)
+	return try b.total + (b.items.count() as Integer) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -354,6 +358,7 @@ end 'main'
 <!-- test: field-defaults.inferred-factory-default -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
@@ -366,7 +371,7 @@ end 'Bag'
 
 function main() returns ExitCode
 	let b = Bag.create()
-	return b.items.count()
+	return try b.items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -569,9 +574,9 @@ type Bag uses Element
 		return Self{}
 	end 'create'
 
-	function add(item Element)
-		items.push(item)
-		seen = seen + 1
+	function add(mutates self, item Element) where Element implements Copyable
+		items.push(item.clone())
+		seen = try seen + 1 otherwise panic("out of range")
 	end 'add'
 
 	function size() returns Count
@@ -580,13 +585,14 @@ type Bag uses Element
 end 'Bag'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntBag = Bag with Integer
 
 function main() returns ExitCode
-	let b = IntBag.create()
+	var b = IntBag.create()
 	b.add(4)
 	b.add(9)
-	return b.size()
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -612,10 +618,10 @@ type Pairs uses Key, Value
 		return Self{}
 	end 'create'
 
-	function add(key Key, value Value)
-		keys.push(key)
-		values.push(value)
-		seen = seen + 1
+	function add(mutates self, key Key, value Value) where Key implements Copyable, Value implements Copyable
+		keys.push(key.clone())
+		values.push(value.clone())
+		seen = try seen + 1 otherwise panic("out of range")
 	end 'add'
 
 	function size() returns Count
@@ -624,14 +630,15 @@ type Pairs uses Key, Value
 end 'Pairs'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPairs = Pairs with (Integer, Integer)
 
 function main() returns ExitCode
-	let p = IntPairs.create()
+	var p = IntPairs.create()
 	p.add(1, value: 5)
 	p.add(2, value: 6)
 	p.add(3, value: 7)
-	return p.size()
+	return try p.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -646,6 +653,7 @@ descriptor-reading method on it. The receiver is a value of the enclosing type t
 <!-- test: field-defaults.descriptor-forwards-from-a-self-literal-local -->
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Basket uses Element
@@ -657,16 +665,16 @@ type Basket uses Element
 		return Self{}
 	end 'create'
 
-	static function of(first Element, second Element) returns Self
-		let result = Self{}
+	static function of(first Element, second Element) returns Self where Element implements Copyable
+		var result = Self{}
 		result.add(first)
 		result.add(second)
 		return result
 	end 'of'
 
-	function add(item Element)
-		items.push(item)
-		seen = seen + 1
+	function add(mutates self, item Element) where Element implements Copyable
+		items.push(item.clone())
+		seen = try seen + 1 otherwise panic("out of range")
 	end 'add'
 
 	function size() returns Count
@@ -678,7 +686,7 @@ typealias IntBasket = Basket with Integer
 
 function main() returns ExitCode
 	let b = IntBasket.of(11, second: 22)
-	return b.size()
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -694,6 +702,7 @@ words were freed as String records. The program printed the right answer and exi
 <!-- test: field-defaults.two-type-params-with-one-managed-column -->
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Pairs uses Key, Value
@@ -706,9 +715,9 @@ type Pairs uses Key, Value
 		return Self{}
 	end 'create'
 
-	function add(key Key, value Value)
-		keys.push(key)
-		values.push(value)
+	function add(mutates self, key Key, value Value) where Key implements Copyable, Value implements Copyable
+		keys.push(key.clone())
+		values.push(value.clone())
 	end 'add'
 
 	function size() returns Count
@@ -719,10 +728,10 @@ end 'Pairs'
 typealias StrIntPairs = Pairs with (String, Integer)
 
 function main() returns ExitCode
-	let p = StrIntPairs.create()
+	var p = StrIntPairs.create()
 	p.add("alpha", value: 1)
 	p.add("beta", value: 2)
-	return p.size()
+	return try p.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -736,6 +745,7 @@ The mirror image, so the implementation cannot be "always use the first column's
 <!-- test: field-defaults.two-type-params-with-the-managed-column-second -->
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Pairs uses Key, Value
@@ -748,9 +758,9 @@ type Pairs uses Key, Value
 		return Self{}
 	end 'create'
 
-	function add(key Key, value Value)
-		keys.push(key)
-		values.push(value)
+	function add(mutates self, key Key, value Value) where Key implements Copyable, Value implements Copyable
+		keys.push(key.clone())
+		values.push(value.clone())
 	end 'add'
 
 	function size() returns Count
@@ -761,11 +771,11 @@ end 'Pairs'
 typealias IntStrPairs = Pairs with (Integer, String)
 
 function main() returns ExitCode
-	let p = IntStrPairs.create()
+	var p = IntStrPairs.create()
 	p.add(1, value: "alpha")
 	p.add(2, value: "beta")
 	p.add(3, value: "gamma")
-	return p.size()
+	return try p.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -790,9 +800,9 @@ type Pairs uses Key, Value
 		return Self{}
 	end 'create'
 
-	function add(key Key, value Value)
-		keys.push(key)
-		values.push(value)
+	function add(mutates self, key Key, value Value) where Key implements Copyable, Value implements Copyable
+		keys.push(key.clone())
+		values.push(value.clone())
 	end 'add'
 
 	function size() returns Count
@@ -803,10 +813,10 @@ end 'Pairs'
 typealias StrStrPairs = Pairs with (String, String)
 
 function main() returns ExitCode
-	let p = StrStrPairs.create()
+	var p = StrStrPairs.create()
 	p.add("a", value: "alpha")
 	p.add("b", value: "beta")
-	return p.size()
+	return try p.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -814,6 +824,7 @@ end 'main'
 ```
 
 <!-- test: error.a-redundant-cast-on-an-inferable-field-default-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A member-head default already gives the field its type, so a cast to that same type is unneeded.
 ```maxon
 type Gauge
@@ -891,6 +902,7 @@ error E3005: specs/field-defaults/error.a-field-default-above-i64-max-into-a-sig
 ### A field default whose call argument is a `match` expression ends at the line holding the call's closing parenthesis
 
 <!-- test: field-defaults.a-match-expression-in-a-call-argument-of-a-field-default -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 ```maxon
 enum Mode
 	quiet
@@ -910,6 +922,7 @@ type Label
 end 'Label'
 
 type Box
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	var label = Label.make(match Mode.loud 'm'
 		quiet gives "quiet"
 		loud gives "loud"

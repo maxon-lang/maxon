@@ -1,0 +1,141 @@
+// A zero fill and a fill of a scalar are one runtime call (rt.bytes.fill, rt.array.fill) that makes the room once and writes
+// it in one pass, sixteen bytes to a store and then the bytes left: create(n), resize, filled and growFilled read what they
+// say at every size, around a store (0, 1, 15, 16, 17), across a page (4095, 4096, 4097) and well past one (70000), for bytes,
+// 64-bit integers, floats, bools and an enum whose zero is its first case. The part of an array that grows again after it shrank reads zero, though its buffer
+// still holds what was there. An array of records held in place is made by copies of one, which its slices and clones copy
+// as their bytes.
+//> bytes 0: 0 0 0
+//> bytes 1: 1 0 0
+//> bytes 15: 15 0 0
+//> bytes 16: 16 0 0
+//> bytes 17: 17 0 0
+//> bytes 4095: 4095 0 0
+//> bytes 4096: 4096 0 0
+//> bytes 4097: 4097 0 0
+//> bytes 70000: 70000 0 0
+//> ints 0: 0 0 0
+//> ints 1: 1 0 0
+//> ints 17: 17 0 0
+//> ints 4097: 4097 0 0
+//> ints 70000: 70000 0 0
+//> regrown bytes: 4099 4096 0
+//> regrown ints: 70001 70000 0
+//> grown by sevens: 4113 17 0
+//> grown by minus three: 4113 16 0
+//> floats and flags: 4097 0 4097
+//> points: 4097 0 4097 4096 -5
+//> colors: 4097 4097 4097
+typealias Bytes = Array with Byte
+
+typealias I64 = int(i64.min to i64.max)
+
+typealias Ints = Array with I64
+
+typealias Real = float(f64.min to f64.max)
+
+typealias Reals = Array with Real
+
+typealias Flags = Array with bool
+
+type Point
+	var x as I64
+	var y as I64
+
+	static function at(x I64, y I64) returns Point
+		return Point{x: x, y: y}
+	end 'at'
+end 'Point'
+
+typealias Points = Array with Point
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+typealias Colors = Array with Color
+
+// strayBytes is how many of the bytes from start on are not value.
+function strayBytes(bytes Bytes, start Count, value Byte) returns Count
+	var stray = 0 as Count
+	for i in start upto bytes.count() 'each'
+		if bytes.get(i) != value 'stray'
+			stray = try stray + 1 otherwise panic("stray")
+		end 'stray'
+	end 'each'
+	return stray
+end 'strayBytes'
+
+// strayInts is how many of the integers from start on are not value.
+function strayInts(ints Ints, start Count, value I64) returns Count
+	var stray = 0 as Count
+	for i in start upto ints.count() 'each'
+		if ints.get(i) != value 'stray'
+			stray = try stray + 1 otherwise panic("stray")
+		end 'stray'
+	end 'each'
+	return stray
+end 'strayInts'
+
+let sizes = [0, 1, 15, 16, 17, 4095, 4096, 4097, 70000]
+
+function main() returns ExitCode
+	for n in sizes 'bytes'
+		// A buffer of the size was filled and freed first, so the next one of the size is likely the same memory.
+		_ = Bytes.filled(n, value: 255).count()
+		let bytes = Bytes.create(n)
+		print("bytes {n}: {bytes.count()} {strayBytes(bytes, start: 0, value: 0)} {strayBytes(bytes, start: n, value: 0)}\n")
+	end 'bytes'
+	for n in [0, 1, 17, 4097, 70000] 'ints'
+		_ = Ints.filled(n, value: -1).count()
+		let ints = Ints.create(n)
+		print("ints {n}: {ints.count()} {strayInts(ints, start: 0, value: 0)} {strayInts(ints, start: n, value: 0)}\n")
+	end 'ints'
+	var bytes = Bytes.filled(4099, value: 171)
+	bytes.resize(3)
+	bytes.resize(4099)
+	print("regrown bytes: {bytes.count()} {strayBytes(bytes, start: 0, value: 171)} {strayBytes(bytes, start: 3, value: 0)}\n")
+	var ints = Ints.filled(70001, value: 9)
+	ints.resize(1)
+	ints.resize(70001)
+	print("regrown ints: {ints.count()} {strayInts(ints, start: 0, value: 9)} {strayInts(ints, start: 1, value: 0)}\n")
+	var sevens = Bytes.create(17)
+	sevens.growFilled(4113, value: 7)
+	print("grown by sevens: {sevens.count()} {strayBytes(sevens, start: 0, value: 7)} {strayBytes(sevens, start: 17, value: 7)}\n")
+	var minus = Ints.create(16)
+	minus.growFilled(4113, value: -3)
+	print("grown by minus three: {minus.count()} {strayInts(minus, start: 0, value: -3)} {strayInts(minus, start: 16, value: -3)}\n")
+	let reals = Reals.create(4097)
+	var flags = Flags.filled(4097, value: true)
+	flags.resize(0)
+	flags.resize(4097)
+	var nonzero = 0 as Count
+	for i in 0 upto 4097 'reals'
+		if (try reals.get(i) otherwise panic("reals: index out of range")) != 0.0 or (try flags.get(i) otherwise panic("flags: index out of range")) 'set'
+			nonzero = try nonzero + 1 otherwise panic("nonzero")
+		end 'set'
+	end 'reals'
+	print("floats and flags: {reals.count()} {nonzero} {flags.count()}\n")
+	let points = Points.filled(4097, value: Point.at(-5, y: 6))
+	let half = try points.slice(1, endIndex: 4097).toArray() otherwise panic("slice")
+	let copy = points.clone()
+	var off = 0 as Count
+	for i in 0 upto 4096 'points'
+		if (try half.get(i) otherwise panic("half: index out of range")).x != -5 or (try half.get(i) otherwise panic("half: index out of range")).y != 6 or (try copy.get(i) otherwise panic("copy: index out of range")).x != -5 or (try copy.get(i) otherwise panic("copy: index out of range")).y != 6 'off'
+			off = try off + 1 otherwise panic("off")
+		end 'off'
+	end 'points'
+	print("points: {points.count()} {off} {copy.count()} {half.count()} {(try copy.get(4096) otherwise panic("copy: index out of range")).x}\n")
+	var colors = Colors.create(4097)
+	var reds = 0 as Count
+	for color in colors 'colors'
+		if color == Color.red 'red'
+			reds = try reds + 1 otherwise panic("reds")
+		end 'red'
+	end 'colors'
+	colors.resize(1)
+	colors.resize(4097)
+	print("colors: {colors.count()} {reds} {colors.count()}\n")
+	return 0
+end 'main'

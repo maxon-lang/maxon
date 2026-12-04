@@ -1,0 +1,192 @@
+//> 14 6 3 21 1
+//> 6 21 6 21 9 12
+//> 5 3000 2000 1 4 300 100
+// A function states its preconditions with 'requires' lines before every other statement of its body: comparisons of its
+// parameters, their fields and counts, and constants, joined by 'and', every line holding. Each call proves them from what
+// the range analysis knows where it is made, by a guard, a loop's invariant, the caller's own 'requires' or constants, and
+// the body knows them from its first statement on, so every access and every operation below is written with no try and
+// runs with no check. A method that meets an interface's requirement inherits the requirement's lines, whether its type or an extension says it
+// implements the interface, and a line may name a constant as a side or as what a side is moved by.
+typealias Counts = Array with Count
+
+typealias RecordLength = int(0 to 16384)
+
+let tableSize = 8 as Count
+
+let tagBytes = 16 as Count
+
+// One line.
+function at(xs Counts, i Count) returns Count
+	requires i < xs.count()
+
+	return xs.get(i)
+end 'at'
+
+// Several lines, the shape of an AEAD's seal of a range in place, which leaves room for its tag after the range.
+function sealInPlace(mutates buffer ByteArray, from Count, until Count) returns Count
+	requires from <= until
+	requires until <= buffer.count() - tagBytes
+
+	var i = from
+	while i < until requires until <= buffer.count() - tagBytes 'xor'
+		buffer.set(i, value: 7)
+		i = i + 1
+	end 'xor'
+	buffer.set(until, value: 1)
+	buffer.set(until + 15, value: 16)
+	return until - from
+end 'sealInPlace'
+
+// A caller that cuts a record after testing the buffer's count, as the TLS record path does with a header's length.
+function sealRecord(mutates buffer ByteArray, length RecordLength) returns Count
+	let until = length as Count
+	if until + tagBytes <= buffer.count() then return sealInPlace(buffer, from: 0, until: until)
+	return 0
+end 'sealRecord'
+
+// A caller that requires what its callee needs.
+function atTwice(xs Counts, i Count) returns Count
+	requires i < xs.count()
+
+	return try xs.get(i) + at(xs, i: i) otherwise panic("overflow")
+end 'atTwice'
+
+// A line that names a constant, proven at a call by the argument's span.
+function bucket(h Count) returns Count
+	requires h < tableSize
+
+	return h * 2
+end 'bucket'
+
+// A loop's invariant proves each call.
+function sumDown(xs Counts) returns Count
+	var total = 0 as Count
+	var j = xs.count()
+	while j > 0 requires j <= xs.count() 'down'
+		total = try total + at(xs, i: j - 1) otherwise panic("overflow")
+		j = j - 1
+	end 'down'
+	return total
+end 'sumDown'
+
+// Recursion: the body knows its line and proves it at its own call.
+function sumFrom(xs Counts, i Count) returns Count
+	requires i <= xs.count()
+
+	if i >= xs.count() then return 0
+	return try xs.get(i) + sumFrom(xs, i: i + 1) otherwise panic("overflow")
+end 'sumFrom'
+
+// Mutual recursion: each proves the other's line.
+function evens(xs Counts, i Count) returns Count
+	requires i <= xs.count()
+
+	if i >= xs.count() then return 0
+	return try xs.get(i) + odds(xs, i: i + 1) otherwise panic("overflow")
+end 'evens'
+
+function odds(xs Counts, i Count) returns Count
+	requires i <= xs.count()
+
+	if i >= xs.count() then return 0
+	return evens(xs, i: i + 1)
+end 'odds'
+
+// A generic function's line is checked at each call as written.
+function rest(xs Array with T, i Count) uses T returns Count
+	requires i <= xs.count()
+
+	return xs.count() - i
+end 'rest'
+
+// A method's lines name a field of self and the count of another.
+type Window
+	export var data as Counts
+	export var start as Count
+
+	static function make(data Counts, start Count) returns Self
+		return Self{data: data.clone(), start: start}
+	end 'make'
+
+	function first() returns Count
+		requires start < data.count()
+
+		return data.get(start)
+	end 'first'
+
+	function shifted(by Count) returns Count
+		requires by <= start and start < self.data.count()
+
+		return try data.get(start - by) otherwise panic("data: index out of range")
+	end 'shifted'
+end 'Window'
+
+interface Indexed
+	function valueAt(i Count) returns Count
+		requires i < 4
+end 'Indexed'
+
+type Four implements Indexed
+	export var scale as Count
+
+	static function make() returns Self
+		return Self{scale: 1}
+	end 'make'
+
+	// It inherits the requirement's line, which its body knows.
+	function valueAt(i Count) returns Count
+		return i * 1000
+	end 'valueAt'
+end 'Four'
+
+// A type that implements the interface by an extension inherits the requirement's line as well.
+type Eight
+	export var scale as Count
+
+	static function make() returns Self
+		return Self{scale: 1}
+	end 'make'
+
+	function valueAt(i Count) returns Count
+		return i * 100
+	end 'valueAt'
+end 'Eight'
+
+extension Eight implements Indexed
+end 'Eight'
+
+function viaInterface(x Indexed, i Count) returns Count
+	requires i < 4
+
+	return x.valueAt(i: i)
+end 'viaInterface'
+
+function main() returns ExitCode
+	var xs = Counts.create(0)
+	for k in 1 to 6 'fill'
+		xs.push(k)
+	end 'fill'
+	var buffer = ByteArray.create(40)
+	let n = 21 as RecordLength
+	let sealed = sealRecord(buffer, length: n)
+	let h = 7 as Count
+	var shown = 0 as Count
+	if 2 < xs.count() then shown = at(xs, i: 2)
+	print("{bucket(h)} {bucket(3)} {shown} {sealed} {try buffer.get(n as Count) otherwise panic("buffer: index out of range")}\n")
+	var twice = 0 as Count
+	if 2 < xs.count() then twice = atTwice(xs, i: 2)
+	print("{twice} {sumDown(xs)} {rest(xs, i: 0)} {sumFrom(xs, i: 0)} {evens(xs, i: 0)} {odds(xs, i: 0)}\n")
+	let w = Window.make(xs, start: 4)
+	var firstSeen = 0 as Count
+	var back = 0 as Count
+	if w.start < w.data.count() 'inside'
+		firstSeen = w.first()
+		if 1 <= w.start then back = w.shifted(1)
+	end 'inside'
+	var tail = 0 as Count
+	if xs.count() >= 5 then tail = rest(xs, i: 5)
+	let four = Four.make()
+	let eight = Eight.make()
+	print("{firstSeen} {four.valueAt(3)} {viaInterface(four, i: 2)} {tail} {back} {eight.valueAt(3)} {viaInterface(eight, i: 1)}\n")
+	return 0
+end 'main'

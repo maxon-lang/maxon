@@ -1,0 +1,257 @@
+// The 64-bit lane add, and arm64's SHA-512 instructions (FEAT_SHA512: sha512h, sha512h2, sha512su0 and sha512su1) against
+// FIPS 180-4: one block of
+// "abc" compressed as Go's arm64 routine (crypto/internal/fips140/sha512, sha512block_arm64.s) schedules them, its state in
+// five vectors that take turns, its schedule in eight, and the digest compared with the standard's, where the runtime's
+// probe finds the instructions (cpuHasSha512); elsewhere the check is passed over. A vector is no
+// parameter, so the rounds read and write their vectors in memory.
+//> addLanes64 ok
+//> sha-512 abc ok
+
+let vectorBytes = 16 as Count
+
+let test512BlockBytes = 128 as Count
+
+let test512StateBytes = 64 as Count
+
+let test512ConstantBytes = 640 as Count
+
+let test512Steps = 40 as Count
+
+let test512ExtendingSteps = 32 as Count
+
+let test512MessageVectors = 8 as Count
+
+let test512StateVectors = 5 as Count
+
+// The byte picks that reverse the bytes of each 64-bit lane (rev64).
+let laneReverseLow = 0x0001020304050607 as Count
+
+let laneReverseHigh = 0x08090A0B0C0D0E0F as Count
+
+function main() returns ExitCode
+	// The 64-bit lane add on every target (paddq, add .2d): each lane wraps alone, and no carry crosses into the other.
+	let sum = __Raw.vectorAddLanes64(__Raw.vectorOfWords(0xFFFFFFFFFFFFFFFF, high: 0x00000001FFFFFFFF), right: __Raw.vectorOfWords(1, high: 1))
+	testCheck("addLanes64", ok: __Raw.vectorWord(sum, lane: 0) == 0 and __Raw.vectorWord(sum, lane: 1) == 0x0000000200000000)
+	#if arch(arm64)
+		if cpuHasSha512() 'instructions'
+			testSha512()
+			return 0
+		end 'instructions'
+	#endif
+	write(__Raw.loadWord(__Raw.stderrAddress(), offset: 0), text: "the processor has no SHA-512 instructions: the check is passed over\n")
+	testWrite("sha-512 abc ok\n")
+	return 0
+end 'main'
+
+#if arch(arm64)
+	function testSha512()
+		let state = alloc(test512StateBytes)
+		let saved = alloc(test512StateBytes)
+		let data = alloc(test512BlockBytes)
+		let constants = alloc(test512ConstantBytes)
+		let vectors = alloc(test512StateVectors * vectorBytes)
+		let message = alloc(test512MessageVectors * vectorBytes)
+		let scratch = alloc(4 * vectorBytes)
+		for i in 0 upto test512BlockBytes 'zero'
+			__Raw.storeByte(data, offset: i, value: 0)
+		end 'zero'
+		__Raw.storeByte(data, offset: 0, value: 0x61)
+		__Raw.storeByte(data, offset: 1, value: 0x62)
+		__Raw.storeByte(data, offset: 2, value: 0x63)
+		__Raw.storeByte(data, offset: 3, value: 0x80)
+		__Raw.storeByte(data, offset: test512BlockBytes - 1, value: 24)
+		testFillConstants(constants)
+		testFillState(state)
+		testCompress(state, data: data, constants: constants, vectors: vectors, message: message, scratch: scratch)
+		testCheck("sha-512 abc", ok: testDigestMatches(state))
+		free(state)
+		free(saved)
+		free(data)
+		free(constants)
+		free(vectors)
+		free(message)
+		free(scratch)
+	end 'testSha512'
+
+	// testCompress is Go's blockSHA512 for one block: the state's vectors v0 to v3 loaded and v4 spare, the message's eight
+	// vectors with each lane's bytes reversed, and 40 steps of two rounds, each naming its five state vectors by a turn of
+	// five (Go's macros' arguments); the first 32 extend the schedule as they go.
+	function testCompress(state Count, data Count, constants Count, vectors Count, message Count, scratch Count)
+		let reverse = __Raw.vectorOfWords(laneReverseLow, high: laneReverseHigh)
+		for i in 0 upto 4 'loadState'
+			__Raw.vectorStore(test512Slot(vectors, index: i), offset: 0, value: __Raw.vectorLoad(state, offset: i * vectorBytes))
+		end 'loadState'
+		for j in 0 upto test512MessageVectors 'loadMessage'
+			__Raw.vectorStore(test512Slot(message, index: j), offset: 0, value: __Raw.vectorShuffleBytes(__Raw.vectorLoad(data, offset: j * vectorBytes), picks: reverse))
+		end 'loadMessage'
+		for k in 0 upto test512Steps 'steps'
+			let turn = k mod test512StateVectors
+			let i0 = test512Slot(vectors, index: test512StateIndex(turn, place: 0))
+			let i1 = test512Slot(vectors, index: test512StateIndex(turn, place: 1))
+			let i2 = test512Slot(vectors, index: test512StateIndex(turn, place: 2))
+			let i3 = test512Slot(vectors, index: test512StateIndex(turn, place: 3))
+			let i4 = test512Slot(vectors, index: test512StateIndex(turn, place: 4))
+			let in0 = test512Slot(message, index: k mod test512MessageVectors)
+			let words = test512Slot(scratch, index: 0)
+			let fg = test512Slot(scratch, index: 1)
+			let de = test512Slot(scratch, index: 2)
+			let middle = test512Slot(scratch, index: 3)
+			test512AddLanes(words, left: in0, right: __Raw.wrappingAdd(constants, right: k * vectorBytes))
+			__Raw.vectorStore(fg, offset: 0, value: __Raw.vectorAlignBytes(__Raw.vectorLoad(i3, offset: 0), low: __Raw.vectorLoad(i2, offset: 0), bytes: 8))
+			let swapped = __Raw.vectorLoad(words, offset: 0)
+			__Raw.vectorStore(words, offset: 0, value: __Raw.vectorAlignBytes(swapped, low: swapped, bytes: 8))
+			__Raw.vectorStore(de, offset: 0, value: __Raw.vectorAlignBytes(__Raw.vectorLoad(i2, offset: 0), low: __Raw.vectorLoad(i1, offset: 0), bytes: 8))
+			test512AddLanes(i3, left: i3, right: words)
+			if k < test512ExtendingSteps 'extend'
+				let in1 = test512Slot(message, index: (k + 1) mod test512MessageVectors)
+				let in3 = test512Slot(message, index: (k + 4) mod test512MessageVectors)
+				let in4 = test512Slot(message, index: (k + 5) mod test512MessageVectors)
+				__Raw.vectorStore(middle, offset: 0, value: __Raw.vectorAlignBytes(__Raw.vectorLoad(in4, offset: 0), low: __Raw.vectorLoad(in3, offset: 0), bytes: 8))
+				__Raw.vectorStore(in0, offset: 0, value: __Raw.vectorSha512Su0(__Raw.vectorLoad(in0, offset: 0), second: __Raw.vectorLoad(in1, offset: 0)))
+			end 'extend'
+			__Raw.vectorStore(i3, offset: 0, value: __Raw.vectorSha512H(__Raw.vectorLoad(i3, offset: 0), fg: __Raw.vectorLoad(fg, offset: 0), de: __Raw.vectorLoad(de, offset: 0)))
+			if k < test512ExtendingSteps 'extended'
+				let in2 = test512Slot(message, index: (k + 7) mod test512MessageVectors)
+				__Raw.vectorStore(in0, offset: 0, value: __Raw.vectorSha512Su1(__Raw.vectorLoad(in0, offset: 0), last: __Raw.vectorLoad(in2, offset: 0), middle: __Raw.vectorLoad(middle, offset: 0)))
+			end 'extended'
+			test512AddLanes(i4, left: i1, right: i3)
+			__Raw.vectorStore(i3, offset: 0, value: __Raw.vectorSha512H2(__Raw.vectorLoad(i3, offset: 0), cd: __Raw.vectorLoad(i1, offset: 0), ab: __Raw.vectorLoad(i0, offset: 0)))
+		end 'steps'
+		for i in 0 upto 4 'addState'
+			test512AddLanes(__Raw.wrappingAdd(state, right: i * vectorBytes), left: __Raw.wrappingAdd(state, right: i * vectorBytes), right: test512Slot(vectors, index: i))
+		end 'addState'
+	end 'testCompress'
+#endif
+
+// test512StateIndex is which of the five state vectors stands at a place of Go's macro arguments in a turn: the turns are
+// (0 1 2 3 4), (3 0 4 2 1), (2 3 1 4 0), (4 2 0 1 3) and (1 4 3 0 2).
+function test512StateIndex(turn Count, place Count) returns Count
+	var packed = 0x4688 as Count
+	if turn == 1 then packed = 0x1503
+	if turn == 2 then packed = 0x85A
+	if turn == 3 then packed = 0x3214
+	if turn == 4 then packed = 0x20E1
+	return (packed shr ((place and 7) * 3)) and 7
+end 'test512StateIndex'
+
+function test512Slot(base Count, index Count) returns Count
+	return __Raw.wrappingAdd(base, right: (index and 7) * vectorBytes)
+end 'test512Slot'
+
+// test512AddLanes stores at dst the sum of the vectors at left and right, lane by 64-bit lane, each wrapping.
+function test512AddLanes(dst Count, left Count, right Count)
+	__Raw.vectorStore(dst, offset: 0, value: __Raw.vectorAddLanes64(__Raw.vectorLoad(left, offset: 0), right: __Raw.vectorLoad(right, offset: 0)))
+end 'test512AddLanes'
+
+function testCheck(name String, ok bool)
+	if ok 'ok'
+		testWrite("{name} ok\n")
+	end 'ok' else 'wrong'
+		testWrite("{name} gave another value\n")
+	end 'wrong'
+end 'testCheck'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'
+
+// testFillConstants writes SHA-512's 80 round constants at an address, each a little-endian 64-bit word.
+function testFillConstants(at Count)
+	__Raw.storeWord(at, offset: 0, value: 0x428A2F98D728AE22)
+	__Raw.storeWord(at, offset: 8, value: 0x7137449123EF65CD)
+	__Raw.storeWord(at, offset: 16, value: 0xB5C0FBCFEC4D3B2F)
+	__Raw.storeWord(at, offset: 24, value: 0xE9B5DBA58189DBBC)
+	__Raw.storeWord(at, offset: 32, value: 0x3956C25BF348B538)
+	__Raw.storeWord(at, offset: 40, value: 0x59F111F1B605D019)
+	__Raw.storeWord(at, offset: 48, value: 0x923F82A4AF194F9B)
+	__Raw.storeWord(at, offset: 56, value: 0xAB1C5ED5DA6D8118)
+	__Raw.storeWord(at, offset: 64, value: 0xD807AA98A3030242)
+	__Raw.storeWord(at, offset: 72, value: 0x12835B0145706FBE)
+	__Raw.storeWord(at, offset: 80, value: 0x243185BE4EE4B28C)
+	__Raw.storeWord(at, offset: 88, value: 0x550C7DC3D5FFB4E2)
+	__Raw.storeWord(at, offset: 96, value: 0x72BE5D74F27B896F)
+	__Raw.storeWord(at, offset: 104, value: 0x80DEB1FE3B1696B1)
+	__Raw.storeWord(at, offset: 112, value: 0x9BDC06A725C71235)
+	__Raw.storeWord(at, offset: 120, value: 0xC19BF174CF692694)
+	__Raw.storeWord(at, offset: 128, value: 0xE49B69C19EF14AD2)
+	__Raw.storeWord(at, offset: 136, value: 0xEFBE4786384F25E3)
+	__Raw.storeWord(at, offset: 144, value: 0x0FC19DC68B8CD5B5)
+	__Raw.storeWord(at, offset: 152, value: 0x240CA1CC77AC9C65)
+	__Raw.storeWord(at, offset: 160, value: 0x2DE92C6F592B0275)
+	__Raw.storeWord(at, offset: 168, value: 0x4A7484AA6EA6E483)
+	__Raw.storeWord(at, offset: 176, value: 0x5CB0A9DCBD41FBD4)
+	__Raw.storeWord(at, offset: 184, value: 0x76F988DA831153B5)
+	__Raw.storeWord(at, offset: 192, value: 0x983E5152EE66DFAB)
+	__Raw.storeWord(at, offset: 200, value: 0xA831C66D2DB43210)
+	__Raw.storeWord(at, offset: 208, value: 0xB00327C898FB213F)
+	__Raw.storeWord(at, offset: 216, value: 0xBF597FC7BEEF0EE4)
+	__Raw.storeWord(at, offset: 224, value: 0xC6E00BF33DA88FC2)
+	__Raw.storeWord(at, offset: 232, value: 0xD5A79147930AA725)
+	__Raw.storeWord(at, offset: 240, value: 0x06CA6351E003826F)
+	__Raw.storeWord(at, offset: 248, value: 0x142929670A0E6E70)
+	__Raw.storeWord(at, offset: 256, value: 0x27B70A8546D22FFC)
+	__Raw.storeWord(at, offset: 264, value: 0x2E1B21385C26C926)
+	__Raw.storeWord(at, offset: 272, value: 0x4D2C6DFC5AC42AED)
+	__Raw.storeWord(at, offset: 280, value: 0x53380D139D95B3DF)
+	__Raw.storeWord(at, offset: 288, value: 0x650A73548BAF63DE)
+	__Raw.storeWord(at, offset: 296, value: 0x766A0ABB3C77B2A8)
+	__Raw.storeWord(at, offset: 304, value: 0x81C2C92E47EDAEE6)
+	__Raw.storeWord(at, offset: 312, value: 0x92722C851482353B)
+	__Raw.storeWord(at, offset: 320, value: 0xA2BFE8A14CF10364)
+	__Raw.storeWord(at, offset: 328, value: 0xA81A664BBC423001)
+	__Raw.storeWord(at, offset: 336, value: 0xC24B8B70D0F89791)
+	__Raw.storeWord(at, offset: 344, value: 0xC76C51A30654BE30)
+	__Raw.storeWord(at, offset: 352, value: 0xD192E819D6EF5218)
+	__Raw.storeWord(at, offset: 360, value: 0xD69906245565A910)
+	__Raw.storeWord(at, offset: 368, value: 0xF40E35855771202A)
+	__Raw.storeWord(at, offset: 376, value: 0x106AA07032BBD1B8)
+	__Raw.storeWord(at, offset: 384, value: 0x19A4C116B8D2D0C8)
+	__Raw.storeWord(at, offset: 392, value: 0x1E376C085141AB53)
+	__Raw.storeWord(at, offset: 400, value: 0x2748774CDF8EEB99)
+	__Raw.storeWord(at, offset: 408, value: 0x34B0BCB5E19B48A8)
+	__Raw.storeWord(at, offset: 416, value: 0x391C0CB3C5C95A63)
+	__Raw.storeWord(at, offset: 424, value: 0x4ED8AA4AE3418ACB)
+	__Raw.storeWord(at, offset: 432, value: 0x5B9CCA4F7763E373)
+	__Raw.storeWord(at, offset: 440, value: 0x682E6FF3D6B2B8A3)
+	__Raw.storeWord(at, offset: 448, value: 0x748F82EE5DEFB2FC)
+	__Raw.storeWord(at, offset: 456, value: 0x78A5636F43172F60)
+	__Raw.storeWord(at, offset: 464, value: 0x84C87814A1F0AB72)
+	__Raw.storeWord(at, offset: 472, value: 0x8CC702081A6439EC)
+	__Raw.storeWord(at, offset: 480, value: 0x90BEFFFA23631E28)
+	__Raw.storeWord(at, offset: 488, value: 0xA4506CEBDE82BDE9)
+	__Raw.storeWord(at, offset: 496, value: 0xBEF9A3F7B2C67915)
+	__Raw.storeWord(at, offset: 504, value: 0xC67178F2E372532B)
+	__Raw.storeWord(at, offset: 512, value: 0xCA273ECEEA26619C)
+	__Raw.storeWord(at, offset: 520, value: 0xD186B8C721C0C207)
+	__Raw.storeWord(at, offset: 528, value: 0xEADA7DD6CDE0EB1E)
+	__Raw.storeWord(at, offset: 536, value: 0xF57D4F7FEE6ED178)
+	__Raw.storeWord(at, offset: 544, value: 0x06F067AA72176FBA)
+	__Raw.storeWord(at, offset: 552, value: 0x0A637DC5A2C898A6)
+	__Raw.storeWord(at, offset: 560, value: 0x113F9804BEF90DAE)
+	__Raw.storeWord(at, offset: 568, value: 0x1B710B35131C471B)
+	__Raw.storeWord(at, offset: 576, value: 0x28DB77F523047D84)
+	__Raw.storeWord(at, offset: 584, value: 0x32CAAB7B40C72493)
+	__Raw.storeWord(at, offset: 592, value: 0x3C9EBE0A15C9BEBC)
+	__Raw.storeWord(at, offset: 600, value: 0x431D67C49C100D4C)
+	__Raw.storeWord(at, offset: 608, value: 0x4CC5D4BECB3E42B6)
+	__Raw.storeWord(at, offset: 616, value: 0x597F299CFC657E2A)
+	__Raw.storeWord(at, offset: 624, value: 0x5FCB6FAB3AD6FAEC)
+	__Raw.storeWord(at, offset: 632, value: 0x6C44198C4A475817)
+end 'testFillConstants'
+
+// testFillState writes SHA-512's initial state, a to h, each a little-endian 64-bit word.
+function testFillState(at Count)
+	__Raw.storeWord(at, offset: 0, value: 0x6A09E667F3BCC908)
+	__Raw.storeWord(at, offset: 8, value: 0xBB67AE8584CAA73B)
+	__Raw.storeWord(at, offset: 16, value: 0x3C6EF372FE94F82B)
+	__Raw.storeWord(at, offset: 24, value: 0xA54FF53A5F1D36F1)
+	__Raw.storeWord(at, offset: 32, value: 0x510E527FADE682D1)
+	__Raw.storeWord(at, offset: 40, value: 0x9B05688C2B3E6C1F)
+	__Raw.storeWord(at, offset: 48, value: 0x1F83D9ABFB41BD6B)
+	__Raw.storeWord(at, offset: 56, value: 0x5BE0CD19137E2179)
+end 'testFillState'
+
+// testDigestMatches is whether the state at an address is FIPS 180-4's SHA-512 of "abc".
+function testDigestMatches(at Count) returns bool
+	return __Raw.loadWord(at, offset: 0) == 0xDDAF35A193617ABA and __Raw.loadWord(at, offset: 8) == 0xCC417349AE204131 and __Raw.loadWord(at, offset: 16) == 0x12E6FA4E89A97EA2 and __Raw.loadWord(at, offset: 24) == 0x0A9EEEE64B55D39A and __Raw.loadWord(at, offset: 32) == 0x2192992A274FC1A8 and __Raw.loadWord(at, offset: 40) == 0x36BA3C23A3FEEBBD and __Raw.loadWord(at, offset: 48) == 0x454D4423643CE80E and __Raw.loadWord(at, offset: 56) == 0x2A9AC94FA54CA49F
+end 'testDigestMatches'

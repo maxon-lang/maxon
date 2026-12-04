@@ -1,0 +1,128 @@
+// The __Raw vector256 intrinsics of the runtime's source: each is one vector operation of the IR, or two, on registers of kind
+// kindVector256, which only x64's AVX2 has a register for, and only those that the SHA-256 and SHA-512 routines of AVX2 and the
+// search of bytes are written with (a row is added with its first user). The operations that the 128-bit intrinsics lower to (VecBin, VecShift,
+// VecShuffleDwords, VecAlignBytes, VecLoad, VecStore) take their width from the kinds of their registers, so these lower to them
+// with a register of the wider kind; the intrinsics that join and cross the halves are operations of their own. Where a shift or a
+// selection is a constant, the limits are those of vectors.maxon's.
+
+function vector256Reg(mutates l Lowerer) returns Reg
+	return newReg(l, kind: IrKind.kindVector256)
+end 'vector256Reg'
+
+function vector256Bin(mutates l Lowerer, op VecBinOp, args RegList) returns Reg
+	let d = vector256Reg(l)
+	emit(l, i: newVecBin(d, op: op, left: argOf(args, index: 0), right: argOf(args, index: 1)))
+	return d
+end 'vector256Bin'
+
+function vector256Shift(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, op VecShiftOp, args RegList, limit Count) returns Reg
+	let d = vector256Reg(l)
+	emit(l, i: newVecShift(d, op: op, src: argOf(args, index: 0), amount: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 1, limit: limit)))
+	return d
+end 'vector256Shift'
+
+function lowerRawVector256Load(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let at = rawAddress(l, address: argOf(args, index: 0), offset: argOf(args, index: 1))
+	let d = vector256Reg(l)
+	emit(l, i: newVecLoad(d, addr: at))
+	return d
+end 'lowerRawVector256Load'
+
+function lowerRawVector256Store(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let at = rawAddress(l, address: argOf(args, index: 0), offset: argOf(args, index: 1))
+	emit(l, i: newVecStore(at, src: argOf(args, index: 2)))
+	return konst(l, value: 0 as Word)
+end 'lowerRawVector256Store'
+
+// lowerRawVector256OfWords is the two 128-bit vectors of its words, the low half and the high half, joined.
+function lowerRawVector256OfWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let low = vectorReg(l)
+	emit(l, i: newVecFromWords(low, low: argOf(args, index: 0), high: argOf(args, index: 1)))
+	let high = vectorReg(l)
+	emit(l, i: newVecFromWords(high, low: argOf(args, index: 2), high: argOf(args, index: 3)))
+	let d = vector256Reg(l)
+	emit(l, i: newVecHalves(d, low: low, high: high))
+	return d
+end 'lowerRawVector256OfWords'
+
+function lowerRawVector256Xor(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Bin(l, op: VecBinOp.vecXor, args: args)
+end 'lowerRawVector256Xor'
+
+function lowerRawVector256And(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Bin(l, op: VecBinOp.vecAnd, args: args)
+end 'lowerRawVector256And'
+
+function lowerRawVector256Or(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Bin(l, op: VecBinOp.vecOr, args: args)
+end 'lowerRawVector256Or'
+
+function lowerRawVector256CompareBytesEqual(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Bin(l, op: VecBinOp.vecCompareBytesEqual, args: args)
+end 'lowerRawVector256CompareBytesEqual'
+
+// lowerRawVector256MatchMask is the 128-bit intrinsic's VecMatchMask, whose operand's kind says how many bytes it gathers: 32 bits,
+// stride 1, since only x64 has 256-bit vectors.
+function lowerRawVector256MatchMask(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerRawVectorMatchMask(l, p: p, ms: ms, c: c, recv: recv, args: args)
+end 'lowerRawVector256MatchMask'
+
+function lowerRawVector256AddLanes32(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Bin(l, op: VecBinOp.vecAddLanes32, args: args)
+end 'lowerRawVector256AddLanes32'
+
+function lowerRawVector256AddLanes64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Bin(l, op: VecBinOp.vecAddLanes64, args: args)
+end 'lowerRawVector256AddLanes64'
+
+function lowerRawVector256ShiftLanes32Left(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Shift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanes32Left, args: args, limit: vectorShift32BitsLimit)
+end 'lowerRawVector256ShiftLanes32Left'
+
+function lowerRawVector256ShiftLanes32Right(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Shift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanes32Right, args: args, limit: vectorShift32BitsLimit)
+end 'lowerRawVector256ShiftLanes32Right'
+
+function lowerRawVector256ShiftLanesLeft(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Shift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanesLeft, args: args, limit: vectorShiftBitsLimit)
+end 'lowerRawVector256ShiftLanesLeft'
+
+function lowerRawVector256ShiftLanesRight(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Shift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanesRight, args: args, limit: vectorShiftBitsLimit)
+end 'lowerRawVector256ShiftLanesRight'
+
+function lowerRawVector256ShuffleBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vector256Bin(l, op: VecBinOp.vecShuffleBytes, args: args)
+end 'lowerRawVector256ShuffleBytes'
+
+function lowerRawVector256ShuffleDwords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vector256Reg(l)
+	emit(l, i: newVecShuffleDwords(d, src: argOf(args, index: 0), order: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 0, limit: vectorByteLimit)))
+	return d
+end 'lowerRawVector256ShuffleDwords'
+
+function lowerRawVector256AlignBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vector256Reg(l)
+	emit(l, i: newVecAlignBytes(d, high: argOf(args, index: 0), low: argOf(args, index: 1), amount: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 1, limit: vectorShiftBytesLimit)))
+	return d
+end 'lowerRawVector256AlignBytes'
+
+function lowerRawVector256BlendDwords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vector256Reg(l)
+	emit(l, i: newVecBlendDwords(d, left: argOf(args, index: 0), right: argOf(args, index: 1), mask: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: vectorByteLimit)))
+	return d
+end 'lowerRawVector256BlendDwords'
+
+function lowerRawVector256Permute128(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vector256Reg(l)
+	emit(l, i: newVecPermute128(d, left: argOf(args, index: 0), right: argOf(args, index: 1), select: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: vectorByteLimit)))
+	return d
+end 'lowerRawVector256Permute128'
+
+// lowerRawVector256Broadcast128 is the vector in both halves.
+function lowerRawVector256Broadcast128(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let half = argOf(args, index: 0)
+	let d = vector256Reg(l)
+	emit(l, i: newVecHalves(d, low: half, high: half))
+	return d
+end 'lowerRawVector256Broadcast128'

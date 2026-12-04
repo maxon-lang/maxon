@@ -1,0 +1,145 @@
+function rowText(line String) returns String
+	let row = try parseRow(line) otherwise (error) 'refused'
+		panic("{line} is refused: {error.text()}")
+	end 'refused'
+	return row.text()
+end 'rowText'
+
+function listText(rows Rows) returns String
+	var text = ""
+	for row in rows 'rows'
+		text = "{text}{row.text()}\n"
+	end 'rows'
+	return text
+end 'listText'
+
+function rowsOf(text String) returns Rows
+	return try parseRows(text) otherwise (error) 'refused'
+		panic("the list is refused: {error.text()}")
+	end 'refused'
+end 'rowsOf'
+
+test 'a row is read and written as it is'
+	for line in ["a.md: one", "a.md: one @x64-windows", "a.md: one @x64-windows,x64-linux", "a.md: one @x64-windows,x64-linux,arm64-macos", "a.md: one @arm64-macos"] 'lines'
+		if rowText(line) != line then panic("{line} is written as {rowText(line)}")
+	end 'lines'
+	let row = try parseRow("a.md: one @x64-windows,x64-linux") otherwise panic("refused")
+	if row.key != "a.md: one" or row.scope.joined(separator: " ") != "x64-windows x64-linux" then panic("read as {row.key} scoped to {row.scope.joined(separator: " ")}")
+end 'a row is read and written as it is'
+
+function expectRefused(line String, mentions String)
+	_ = try parseRow(line) otherwise (error) 'refused'
+		if not error.text().contains(mentions) then panic("{line}: the error is {error.text()}, want it to say {mentions}")
+		return
+	end 'refused'
+	panic("{line} is read")
+end 'expectRefused'
+
+test 'a malformed row is refused'
+	expectRefused("a.md: one @", mentions: "no target that records")
+	expectRefused("a.md: one @x64-windows,", mentions: "no target that records")
+	expectRefused("a.md: one @x64-windos", mentions: "x64-windos")
+	expectRefused("a.md: one @arm64-linux", mentions: "arm64-linux")
+	expectRefused("a.md: one @x64-linux,x64-windows", mentions: "out of order")
+	expectRefused("a.md: one @x64-windows,x64-windows", mentions: "repeated")
+	expectRefused("a.md: one @ x64-windows", mentions: "no target that records")
+	expectRefused(" @x64-windows", mentions: "no test before")
+	_ = try parseRows("a.md: ok\nb.md: bad @macos\n") otherwise (error) 'refused'
+		if not error.text().contains("line 2") then panic("a list with a bad second row: the error is {error.text()}")
+		return
+	end 'refused'
+	panic("a list with a bad second row is read")
+end 'a malformed row is refused'
+
+function expectList(name String, list String, want String)
+	let got = listText(rowsOf(list))
+	if got != want then panic("{name}: the rows are {got}, want {want}")
+end 'expectList'
+
+// A list that holds a test twice, as a line-by-line merge by git can leave it with no conflict, reads as one row to the test.
+test 'a duplicate key unites the scopes of its rows'
+	expectList("the scopes are united in the order of the hosts", list: "a.md: one @x64-windows,arm64-macos\nb.md: two\na.md: one @x64-windows,x64-linux\n", want: "a.md: one @x64-windows,x64-linux,arm64-macos\nb.md: two\n")
+	expectList("three rows of a test", list: "a.md: one @arm64-macos\na.md: one @x64-windows\na.md: one @x64-linux\n", want: "a.md: one @x64-windows,x64-linux,arm64-macos\n")
+	expectList("the same scope twice is itself", list: "a.md: one @x64-linux\na.md: one @x64-linux\n", want: "a.md: one @x64-linux\n")
+	expectList("an unscoped row wins when it is last", list: "a.md: one @x64-windows\na.md: one\n", want: "a.md: one\n")
+	expectList("an unscoped row wins when it is first", list: "a.md: one\na.md: one @x64-windows\n", want: "a.md: one\n")
+	expectList("an unscoped row wins between two scoped ones", list: "a.md: one @x64-windows\na.md: one\na.md: one @arm64-macos\n", want: "a.md: one\n")
+end 'a duplicate key unites the scopes of its rows'
+
+// The count and the names of the scoped rows are of the tests, not of the lines.
+test 'the scoped rows are counted and named once for each test'
+	let rows = rowsOf("a: t @x64-windows,arm64-macos\nb: u\na: t @x64-windows,x64-linux\n")
+	if scopedCount(rows) != "1 of the 2 listed rows are scoped" then panic("the count is {scopedCount(rows)}")
+	if scopedNames(rows).joined(separator: "|") != "  a: t @x64-windows,x64-linux,arm64-macos" then panic("the names are {scopedNames(rows).joined(separator: "|")}")
+	let more = rowsOf("a: t\nb: u @x64-windows\nc: v\nd: w @x64-windows,x64-linux\n")
+	if scopedCount(more) != "2 of the 4 listed rows are scoped" then panic("the count is {scopedCount(more)}")
+	if scopedNames(more).joined(separator: "|") != "  b: u @x64-windows|  d: w @x64-windows,x64-linux" then panic("the names are {scopedNames(more).joined(separator: "|")}")
+end 'the scoped rows are counted and named once for each test'
+
+// The list as it is committed is one that the parser accepts.
+test 'the committed list parses'
+	_ = try read(sys.joined("specs", rel: "passed.txt")) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+end 'the committed list parses'
+
+// The grammar is the spec runner's: the marker, the separator and the recording hosts here are those of
+// maxon-bin/driver/passedlist.maxon, and the flag of the step that records x64-linux is the runner's.
+test 'the grammar of the scopes is the runners'
+	let text = try sys.readText(sys.joined(sys.joined("maxon-bin", rel: "driver"), rel: "passedlist.maxon")) otherwise panic("passedlist.maxon is not there")
+	if not text.contains("let scopeMarker = \"{scopeMarker}\"\n") then panic("passedlist.maxon does not define scopeMarker as {scopeMarker}")
+	if not text.contains("let scopeSeparator = \"{scopeSeparator}\"\n") then panic("passedlist.maxon does not define scopeSeparator as {scopeSeparator}")
+	var pushes = ""
+	for host in recordingHosts() 'hosts'
+		pushes = "{pushes}\thosts.push(\"{host}\")\n"
+	end 'hosts'
+	if not text.contains(pushes) then panic("passedlist.maxon records on other hosts than {recordingHosts().joined(separator: ",")}")
+	if recordingHosts().contains("arm64-linux") then panic("arm64-linux runs in CI only and records nothing")
+	if not recordingHosts().contains("x64-linux") then panic("x64-linux is no recording host of the list")
+end 'the grammar of the scopes is the runners'
+
+test 'the rows scoped without a target and the ones that gained it'
+	let before = rowsOf("a: every\nb: one @x64-windows,arm64-macos\nc: two @x64-windows,x64-linux\nd: three @arm64-macos\ne: four @x64-windows\n")
+	var lacking = StringArray.create(0)
+	for row in scopedWithout(before, target: "x64-linux") 'rows'
+		lacking.push(row.key.clone())
+	end 'rows'
+	if lacking.joined(separator: "|") != "b: one|d: three|e: four" then panic("the rows scoped without x64-linux are {lacking.joined(separator: "|")}")
+	let after = rowsOf("a: every\nb: one\nc: two @x64-windows,x64-linux\nd: three @arm64-macos\ne: four @x64-windows,x64-linux\n")
+	let gained = gainedTarget(before, after: after, target: "x64-linux").joined(separator: "|")
+	if gained != "b: one|e: four" then panic("the rows that gained x64-linux are {gained}")
+end 'the rows scoped without a target and the ones that gained it'
+
+function expectUnion(name String, base String, ours String, theirs String, want String)
+	let got = try union(base, ours: ours, theirs: theirs) otherwise (error) 'refused'
+		panic("{name}: {error.text()}")
+	end 'refused'
+	if got != want then panic("{name}: the union is {got}, want {want}")
+end 'expectUnion'
+
+test 'the union of two lists unites the scopes of a row'
+	expectUnion("the scopes of a row both sides changed are united, in the order of the hosts", base: "a: t @x64-windows\n", ours: "a: t @x64-windows,arm64-macos\n", theirs: "a: t @x64-windows,x64-linux\n", want: "a: t @x64-windows,x64-linux,arm64-macos\n")
+	expectUnion("a row that one side scoped to more is that scope", base: "a: t @x64-windows\n", ours: "a: t @x64-windows\n", theirs: "a: t @x64-windows,x64-linux\n", want: "a: t @x64-windows,x64-linux\n")
+	expectUnion("a row that is scoped and unscoped is unscoped", base: "a: t @x64-windows\n", ours: "a: t\n", theirs: "a: t @x64-windows,x64-linux\n", want: "a: t\n")
+	expectUnion("a row that is unscoped on the other side is unscoped", base: "a: t @x64-windows\n", ours: "a: t @x64-linux\n", theirs: "a: t\n", want: "a: t\n")
+	expectUnion("two new rows of one test are united", base: "", ours: "a: t @x64-linux\n", theirs: "a: t @arm64-macos\n", want: "a: t @x64-linux,arm64-macos\n")
+	expectUnion("a side that holds a test twice gives it one row", base: "", ours: "a: t @x64-linux\nb: u\na: t @arm64-macos\n", theirs: "b: u\n", want: "a: t @x64-linux,arm64-macos\nb: u\n")
+	expectUnion("the rows come out sorted by test with their scopes", base: "b: t\n", ours: "b: t\na: new @x64-windows\n", theirs: "b: t\nc: new @arm64-macos\n", want: "a: new @x64-windows\nb: t\nc: new @arm64-macos\n")
+	expectUnion("a row that main deleted stays deleted, whatever the landing did to its scope", base: "a: t @x64-windows\nb: u\n", ours: "b: u\n", theirs: "a: t @x64-windows,x64-linux\nb: u\n", want: "b: u\n")
+	expectUnion("a row that the landing deleted stays deleted", base: "a: t @x64-windows\nb: u\n", ours: "a: t @x64-windows,x64-linux\nb: u\n", theirs: "b: u\n", want: "b: u\n")
+	expectUnion("no rows", base: "", ours: "", theirs: "", want: "")
+end 'the union of two lists unites the scopes of a row'
+
+function expectSideNamed(side String, base String, ours String, theirs String)
+	_ = try union(base, ours: ours, theirs: theirs) otherwise (error) 'refused'
+		if not error.text().contains(side) then panic("a malformed row of {side}: the error is {error.text()}")
+		return
+	end 'refused'
+	panic("a malformed row of {side} is merged")
+end 'expectSideNamed'
+
+test 'the union refuses a malformed side and names it'
+	expectSideNamed("the common ancestor", base: "a: t @bad\n", ours: "a: t\n", theirs: "a: t\n")
+	expectSideNamed("main", base: "a: t\n", ours: "a: t @bad\n", theirs: "a: t\n")
+	expectSideNamed("the landing", base: "a: t\n", ours: "a: t\n", theirs: "a: t @bad\n")
+end 'the union refuses a malformed side and names it'

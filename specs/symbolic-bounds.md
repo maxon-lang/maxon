@@ -54,18 +54,19 @@ The commonest shape. `total`'s loop runs to `a.count()`, the length the bound ch
 in the emitted code (`--emit-ir`) the loop body is the element load and the add, with no compare against the length.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray) returns Word
 	var t = 0 as Word
 	for i in 0 upto a.count() 'sum'
-		t = t + (try a.get(i) otherwise panic("total: i < a.count()"))
+		t = try t + (a.get(i)) otherwise panic("out of range")
 	end 'sum'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		a.push(i * i)
 	end 'seed'
@@ -93,20 +94,18 @@ it — two loads and two stores under the loop test alone — and the outer loop
 once, at the test.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function flips(p WordArray) returns Word
+function flips(mutates p WordArray) returns Word
 	var count = 1 as Word
 	var first = try p.get(0) otherwise panic("flips: p is not empty")
-
 	while (try p.get(first as ElementIndex) otherwise panic("flips: first is an element, so an index into p")) > 0 'flip'
 		let next = try p.get(first as ElementIndex) otherwise panic("flips: first < p.count()")
 		try p.set(first as ElementIndex, value: first) otherwise panic("flips: first < p.count()")
-
 		if first > 2 'reverseMiddle'
 			var low = 1 as Word
 			var high = first - 1
-
 			while low < high 'swap'
 				let atLow = try p.get(low as ElementIndex) otherwise panic("flips: low < high < first < p.count()")
 				let atHigh = try p.get(high as ElementIndex) otherwise panic("flips: high < first < p.count()")
@@ -116,16 +115,14 @@ function flips(p WordArray) returns Word
 				high = high - 1
 			end 'swap'
 		end 'reverseMiddle'
-
 		first = next
-		count = count + 1
+		count = try count + 1 otherwise panic("out of range")
 	end 'flip'
-
 	return count
 end 'flips'
 
 function main() returns ExitCode
-	let p = WordArray.create(0)
+	var p = WordArray.create(0)
 	p.push(4)
 	p.push(1)
 	p.push(2)
@@ -157,20 +154,21 @@ access on `i` is decided by that check: `double`'s emitted code (`--emit-ir`) ho
 not three.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function double(a WordArray, n Count) returns Word
+function double(mutates a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
 		let v = try a.get(i) otherwise panic("double: i < n <= a.count()")
 		try a.set(i, value: v * 2) otherwise panic("double: i < n <= a.count()")
-		t = t + (try a.get(i) otherwise panic("double: i < n <= a.count()"))
+		t = try t + (try a.get(i) otherwise panic("double: i < n <= a.count()")) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'double'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(i + 1)
 	end 'seed'
@@ -189,18 +187,19 @@ Control. `n` is a parameter, not the length, so `i < n` says nothing about `i < 
 stay, the four indices past the end take the fallback, and the sum says so.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function walk(a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		t = t + (try a.get(i) otherwise 99)
+		t = try t + (try a.get(i) otherwise 99) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'walk'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(i)
 	end 'seed'
@@ -220,18 +219,19 @@ increment may wrap and the counter widens; no bound attaches to it at all, the c
 fires once, at `i == count`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function overrun(a WordArray) returns Word
 	var t = 0 as Word
 	for i in 0 to a.count() 'each'
-		t = t + (try a.get(i) otherwise 1000)
+		t = try t + (try a.get(i) otherwise 1000) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'overrun'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 4 'seed'
 		a.push(i)
 	end 'seed'
@@ -246,11 +246,13 @@ end 'main'
 ```
 
 <!-- test: an-index-below-zero-keeps-its-check -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
 Control for non-negativity. `last` is `a.count()` read as a signed word, less one: it is bounded by
 `length − 1` exactly, and on an empty array it is `−1`; the numeric interval does not prove it
 non-negative, so the `ElementIndex` range check stays — and a negative index is refused at the door, uncatchably, before any bound.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function lastOr(a WordArray, fallback Word) returns Word
@@ -289,19 +291,20 @@ the length afresh; the bound computed before the loop is a different value from 
 compares against, and the checks stay. Every read is in bounds and the answer is exact.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function growAndSum(a WordArray) returns Word
+function growAndSum(mutates a WordArray) returns Word
 	var t = 0 as Word
 	for i in 0 upto a.count() 'each'
 		a.push(i as Word)
-		t = t + (try a.get(i) otherwise 1000)
+		t = try t + (a.get(i)) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'growAndSum'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 4 'seed'
 		a.push(i + 10)
 	end 'seed'
@@ -326,19 +329,20 @@ offset 0, the check is deleted and the read returns the zeroed slot past the end
 right.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function nextSum(a WordArray) returns Word
 	var t = 0 as Word
 	for i in 0 upto a.count() 'each'
 		let j = i + 1
-		t = t + (try a.get(j) otherwise 1000)
+		t = try t + (try a.get(j) otherwise 1000) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'nextSum'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(10)
 	a.push(20)
 	a.push(30)

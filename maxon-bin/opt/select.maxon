@@ -1,0 +1,183 @@
+// If-conversion of a conditional update: a branch one side of which only adds, subtracts, ors or xors a constant into
+// values that it then passes to the block the other side goes to, as `if c 'x' n = n + 1 end 'x'` is lowered, becomes the
+// update computed on both ways with an amount of the constant where c holds and 0 where it does not, and a jump. A branch
+// on data the processor cannot predict (a scan that counts the bytes above a digit) costs a misprediction on every few
+// iterations and a taken branch on every other; the update costs one or two operations. A checked update keeps its check
+// and its failure block: with an amount of 0 it cannot fail, so it fails exactly when the side it came from would have.
+
+// Converter is the state of the pass, kept from one function to the next.
+export type Converter
+	// converted is how many branches the pass turned into updates, over every function it was given.
+	export var converted as Count
+	var editor as Editor
+	// By block: how many edges enter it, the terminators' and the failure edges of instructions.
+	var entries as Array with Count
+	// By register: the instruction plus 1 that defines it, or 0 for a parameter.
+	var definedAt as Array with Count
+	// By block: whether a conversion changed it, whose instructions, registers and terminator the facts no longer
+	// describe until the editor has applied the edits.
+	var rewritten as Array with bool
+	// The updates of the side being looked at, by the place of the edge argument each gives: the instruction plus 1, or
+	// 0 where the side passes what the other side passes.
+	var updates as Array with Count
+	var passed as ir.RegList
+
+	export static function new() returns Converter
+		return Converter{converted: 0, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), rewritten: Array.create(0), updates: Array.create(0), passed: ir.RegList.create(0)}
+	end 'new'
+
+	// convert turns the conditional updates of f into unconditional ones, and gives whether it turned any. f is in SSA
+	// form.
+	export function convert(mutates self, mutates f ir.IrFunction) returns bool
+		self.facts(f)
+		editor.begin(f)
+		var changed = false
+		for p in 0 upto f.blocks.count() 'blocks'
+			if f.blockAt(p).term.kind != ir.TermKind.termBranch then continue 'blocks'
+			let term = f.blockAt(p).term.clone()
+			if self.convertSide(f, p: p, side: ir.branchIfTrue(term), other: ir.branchIfFalse(term), otherStart: ir.branchFalseArgsStart(term), otherCount: ir.branchFalseArgsCount(term), holds: true) 'trueSide'
+				changed = true
+				continue 'blocks'
+			end 'trueSide'
+			if self.convertSide(f, p: p, side: ir.branchIfFalse(term), other: ir.branchIfTrue(term), otherStart: ir.branchTrueArgsStart(term), otherCount: ir.branchTrueArgsCount(term), holds: false) 'falseSide'
+				changed = true
+			end 'falseSide'
+		end 'blocks'
+		editor.finish(f)
+		return changed
+	end 'convert'
+
+	// facts counts the edges into each block of f and finds the instruction that defines each register.
+	function facts(mutates self, f ir.IrFunction)
+		ir.resetCounts(entries, n: f.blocks.count())
+		ir.resetCounts(definedAt, n: f.regs.count())
+		ir.resetFlags(rewritten, n: f.blocks.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				let fail = ir.failTarget(f.instrAt(k))
+				if fail != ir.noBlock then self.enter(fail)
+				if f.instrAt(k).dst != ir.noReg then try definedAt.set(regIndex(f.instrAt(k).dst), value: plusOne(k)) otherwise panic("definedAt: index out of range")
+			end 'instrs'
+			editor.loadEdges(f, b: b)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let target = editor.edges.outAt(e)
+				self.enter(target)
+			end 'edges'
+		end 'blocks'
+	end 'facts'
+
+	function enter(mutates self, target ir.BlockID)
+		let t = ir.blockIndex(target)
+		try entries.set(t, value: plusOne(try entries.get(t) otherwise panic("entries: index out of range"))) otherwise panic("entries: index out of range")
+	end 'enter'
+
+	// convertSide converts the branch that ends block p when its side to block side, the one it takes where its condition
+	// is holds, only updates values that it passes to other, where the branch's other edge goes with the otherCount
+	// arguments from otherStart of f.args.
+	function convertSide(mutates self, mutates f ir.IrFunction, p Count, side ir.BlockID, other ir.BlockID, otherStart Count, otherCount Count, holds bool) returns bool
+		let s = ir.blockIndex(side)
+		if s == p or side == other or (try rewritten.get(s) otherwise panic("rewritten: index out of range")) or (try entries.get(s) otherwise panic("entries: index out of range")) != 1 or f.blockAt(s).paramCount != 0 then return false
+		let jump = f.blockAt(s).term.clone()
+		if jump.kind != ir.TermKind.termJump or ir.jumpTarget(jump) != other or ir.jumpArgsCount(jump) != otherCount 'joins'
+			return false
+		end 'joins'
+		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+			if f.instrAt(k).op != ir.Opcode.opConst and not self.isUpdate(f, k: k, s: s) then return false
+		end 'instrs'
+		ir.resetCounts(updates, n: otherCount)
+		var any = false
+		for i in 0 upto otherCount 'args'
+			let here = f.argAt(sum(ir.jumpArgsStart(jump), b: i))
+			let there = f.argAt(sum(otherStart, b: i))
+			if here == there then continue 'args'
+			let at = try definedAt.get(regIndex(here)) otherwise panic("definedAt: index out of range")
+			if at == 0 or not self.inBlock(f, k: minusOne(at), b: s) or f.instrAt(minusOne(at)).op != ir.Opcode.opBin or ir.binLeft(f.instrAt(minusOne(at))) != there 'notUpdate'
+				return false
+			end 'notUpdate'
+			try updates.set(i, value: at) otherwise panic("updates: index out of range")
+			any = true
+		end 'args'
+		if not any then return false
+		let mask = self.maskOf(f, p: p, holds: holds)
+		passed.clear()
+		for i in 0 upto otherCount 'args'
+			let there = f.argAt(sum(otherStart, b: i))
+			if (try updates.get(i) otherwise panic("updates: index out of range")) == 0 'same'
+				passed.push(there)
+				continue 'args'
+			end 'same'
+			let k = minusOne(try updates.get(i) otherwise panic("updates: index out of range"))
+			let amount = self.amountOf(f, p: p, k: k, mask: mask)
+			let update = f.instrAt(k).clone()
+			let kind = f.regAt(regIndex(update.dst))
+			let result = f.newReg(kind)
+			editor.append(p, x: ir.newBin(result, op: ir.binOp(update), left: there, right: amount, unsigned: ir.binUnsigned(update), fail: ir.failTarget(update)), span: ir.spanAt(f, k: k))
+			passed.push(result)
+		end 'args'
+		let start = f.args.count()
+		f.args.append(passed.clone())
+		editor.retarget(f, b: p, t: ir.newJumpWith(other, argsStart: ir.indexOf(start), argsCount: ir.indexOf(passed.count())))
+		try rewritten.set(p, value: true) otherwise panic("rewritten: index out of range")
+		try rewritten.set(s, value: true) otherwise panic("rewritten: index out of range")
+		converted = plusOne(converted)
+		return true
+	end 'convertSide'
+
+	// isUpdate is whether instruction k of block s adds, subtracts, ors or xors a constant into a value defined outside
+	// s: an operation of which 0 is the identity on the right, so an amount of 0 leaves the value as it is.
+	function isUpdate(f ir.IrFunction, k Count, s Count) returns bool
+		if f.instrAt(k).op != ir.Opcode.opBin then return false
+		let op = ir.binOp(f.instrAt(k))
+		if op != ir.BinOp.binAdd and op != ir.BinOp.binSub and op != ir.BinOp.binOr and op != ir.BinOp.binXor 'notIdentity'
+			return false
+		end 'notIdentity'
+		let left = try definedAt.get(regIndex(ir.binLeft(f.instrAt(k)))) otherwise panic("definedAt: index out of range")
+		if left != 0 and self.inBlock(f, k: minusOne(left), b: s) then return false
+		let right = try definedAt.get(regIndex(ir.binRight(f.instrAt(k)))) otherwise panic("definedAt: index out of range")
+		return right != 0 and f.instrAt(minusOne(right)).op == ir.Opcode.opConst
+	end 'isUpdate'
+
+	function inBlock(f ir.IrFunction, k Count, b Count) returns bool
+		return k >= f.blockAt(b).first and k < f.blockAt(b).endAt
+	end 'inBlock'
+
+	// maskOf is a register that holds 1 where the branch that ends block p goes the way holds says and 0 where it does
+	// not, made by instructions appended to p where its condition is not such a register already: a comparison gives 0 or
+	// 1, and a branch tests any other word for 0.
+	function maskOf(mutates self, mutates f ir.IrFunction, p Count, holds bool) returns ir.Reg
+		let cond = ir.branchCond(f.blockAt(p).term)
+		let at = try definedAt.get(regIndex(cond)) otherwise panic("definedAt: index out of range")
+		if holds and at != 0 and (f.instrAt(minusOne(at)).op == ir.Opcode.opCmp or f.instrAt(minusOne(at)).op == ir.Opcode.opFCmp) 'comparison'
+			return cond
+		end 'comparison'
+		let zero = f.newReg(ir.IrKind.kindScalar)
+		editor.append(p, x: ir.newConst(zero, value: 0), span: ir.noSpan)
+		let mask = f.newReg(ir.IrKind.kindScalar)
+		var op = ir.CmpOp.cmpNe
+		if not holds then op = ir.CmpOp.cmpEq
+		editor.append(p, x: ir.newCmp(mask, op: op, left: cond, right: zero, unsigned: true), span: ir.noSpan)
+		return mask
+	end 'maskOf'
+
+	// amountOf is a register that holds the constant that update k applies where mask is 1 and 0 where it is 0, made by
+	// instructions appended to block p: the mask itself for a constant of 1, else the constant and'ed with the mask's
+	// negation, all ones or none.
+	function amountOf(mutates self, mutates f ir.IrFunction, p Count, k Count, mask ir.Reg) returns ir.Reg
+		let value = ir.constValue(f.instrAt(minusOne(try definedAt.get(regIndex(ir.binRight(f.instrAt(k)))) otherwise panic("definedAt: index out of range"))))
+		if value == oneValue then return mask
+		let ones = f.newReg(ir.IrKind.kindScalar)
+		editor.append(p, x: ir.newNeg(ones, src: mask, fail: ir.noBlock), span: ir.noSpan)
+		let constant = f.newReg(ir.IrKind.kindScalar)
+		editor.append(p, x: ir.newConst(constant, value: value), span: ir.noSpan)
+		let amount = f.newReg(ir.IrKind.kindScalar)
+		editor.append(p, x: ir.newBin(amount, op: ir.BinOp.binAnd, left: ones, right: constant, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
+		return amount
+	end 'amountOf'
+end 'Converter'
+
+// oneValue is the constant an update that adds a mask as it is applies.
+let oneValue = 1 as ir.Word
+
+function minusOne(n Count) returns Count
+	return try n - 1 otherwise panic("opt: an instruction plus 1 of 0")
+end 'minusOne'

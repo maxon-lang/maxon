@@ -1,0 +1,58 @@
+// A service's factory that throws nothing names the handle of the service its spawn starts as `self.handle`: it runs as
+// the service's first behaviour, so a message it sends to its own service runs after the state it returns is stored, and
+// one it hands to another service reaches the same service. Each step here waits for the one before it, so the count is
+// one answer: the factory's own bump, after its state of 10, and the registry's, sent before the note was counted.
+//> noted: 1
+//> counted: 12
+service Registry
+	var noted as Count
+
+	static function create() returns Self
+		return Self{noted: 0}
+	end 'create'
+
+	export function note(mutates self, counter Counter.handle)
+		self.noted = try self.noted + 1 otherwise 0
+		try counter.bump() otherwise ignore
+	end 'note'
+
+	export function count() returns Count
+		return self.noted
+	end 'count'
+end 'Registry'
+
+service Counter
+	var n as Count
+
+	static function create(registry Registry.handle) returns Self
+		try self.handle.bump() otherwise ignore
+		try registry.note(self.handle) otherwise ignore
+		return Self{n: 10}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = try self.n + 1 otherwise 0
+	end 'bump'
+
+	export function count() returns Count
+		return self.n
+	end 'count'
+end 'Counter'
+
+function main() returns ExitCode
+	let registry = spawn Registry.create()
+	let counter = spawn Counter.create(registry.handle)
+	var noted = 0 as Count
+	for tries in 0 upto 500 'wait'
+		noted = try await registry.count() otherwise 0
+		if noted > 0 then break 'wait'
+		sleep(2)
+	end 'wait'
+	print("noted: {noted}\n")
+	print("counted: {try await counter.count() otherwise 0}\n")
+	counter.handle.shutdown()
+	counter.wait()
+	registry.handle.shutdown()
+	registry.wait()
+	return 0
+end 'main'

@@ -1,0 +1,86 @@
+// An armed process's end finds an orphan two starts below it, whose parent it did not start: the child, armed by maxon's
+// token, runs a middle process that runs an inner one, which detaches a sleeper and ends, and so does the middle one, so the
+// sleeper's parent and the parent's parent have ended before the child's exit gate looks. Linux's subreaper and Windows' job
+// keep it findable; on macOS, where launchd adopts it, the gate finds it by the tracking's variable in its environment,
+// `MAXON_TRACK_DESCENDANTS=D<pid>` of the armed process, which every process below it inherits, as maxon's does.
+// native-only
+//> exit=0 framed=1 listed=true ended=true
+let endsWithinMs = 5000 as Milliseconds
+
+let sleeperMs = 30000 as Milliseconds
+
+let pollMs = 50 as Milliseconds
+
+let sleeperLabel = "sleeper="
+
+let trackVariable = "MAXON_TRACK_DESCENDANTS"
+
+let armedValue = "A4242"
+
+let framePrefix = "@@maxon-spec@@!"
+
+typealias PidArray = Array with Pid
+
+function runMode(mode String) returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	var config = Configuration.create(MxExecutable.path(me))
+	config.arguments.push(mode.clone())
+	let ran = try config.run() otherwise return 3
+	print(ran.stdout)
+	return 0
+end 'runMode'
+
+function detachSleeper() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	var config = Configuration.create(MxExecutable.path(me))
+	config.arguments.push("sleeper")
+	let pid = try config.runDetached() otherwise return 3
+	print("{sleeperLabel}{pid}\n")
+	return 0
+end 'detachSleeper'
+
+function framedPids(text String) returns PidArray
+	var found = PidArray.create(0)
+	for line in text.split("\n") 'eachLine'
+		if line.startsWith(framePrefix) 'framed'
+			let fields = line.replace(framePrefix, with: "").split(" ")
+			let digits = try fields.get(0) otherwise continue
+			let pid = try int.fromString(digits) otherwise continue
+			found.push(try pid as Pid otherwise continue)
+		end 'framed'
+	end 'eachLine'
+	return found
+end 'framedPids'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'mode'
+		let mode = args.get(1)
+		if mode == "child" then return runMode("middle")
+		if mode == "middle" then return runMode("inner")
+		if mode == "inner" then return detachSleeper()
+		sleep(sleeperMs)
+		return 0
+	end 'mode'
+	var overrides = EnvMap.create()
+	overrides.upsert(trackVariable, value: armedValue)
+	let me = try Process.executablePath() otherwise return 2
+	var config = Configuration.create(MxExecutable.path(me))
+	config.arguments.push("child")
+	config.environment = Environment.inheritUpdating(overrides)
+	let child = try config.run() otherwise return 3
+	let parsed = try int.fromString(child.stdout.trim().replace(sleeperLabel, with: "")) otherwise return 4
+	let sleeper = try parsed as Pid otherwise return 5
+	var listed = false
+	let framed = framedPids(child.stderr)
+	for pid in framed 'eachFrame'
+		if pid == sleeper then listed = true
+	end 'eachFrame'
+	var waitedMs = 0 as Milliseconds
+	while Process.isAlive(sleeper) and waitedMs < endsWithinMs 'untilEnded'
+		sleep(pollMs)
+		waitedMs = waitedMs + pollMs
+	end 'untilEnded'
+	print("exit={child.status.code()} framed={framed.count()} listed={listed} ended={not Process.isAlive(sleeper)}\n")
+	return 0
+end 'main'

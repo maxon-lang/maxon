@@ -1,0 +1,155 @@
+// gate convertspecs writes specs/ again from maxon's spec tests: the converter (convert/) converts their syntax, then the
+// compiler's fix command applies the fix of each diagnostic that minimaxon's language differences raise (README, "Where it
+// differs from Maxon"). `gate specs` and the prelude of a run of the suites that records the specs run it with the
+// compiler they test, and run the spec tests after it.
+
+let compilerFlag = "--compiler="
+
+// advanceSourceFlag is the converter's flag that lets a conversion of the specs move the pin of specs/SOURCE to another source
+// (convert/specsource.maxon), which the command passes on.
+let advanceSourceFlag = "--advance-source"
+
+// converterCompilerVariable names the compiler that the converter lays out what it writes with.
+let converterCompilerVariable = "MAXON_COMPILER"
+
+let specsDirectory = "specs"
+
+let passedName = "passed.txt"
+
+let conversionStampName = "specs-conversion.stamp"
+
+// layoutCacheName is the converter's cache of the layouts of the snippets of the last conversion, and layoutScratchName where it
+// writes the snippets for fmt.
+let layoutCacheName = "specs-layout.cache"
+
+let layoutScratchName = "specs-layout"
+
+let usage = "usage: gate convertspecs --compiler=<minimaxon> [--advance-source] <maxon specs dir>"
+
+// run is the command.
+export function run(args StringArray) returns ExitCode
+	var compiler = ""
+	var advance = false
+	var dirs = StringArray.create(0)
+	for arg in args 'args'
+		if arg.startsWith(compilerFlag) 'compiler'
+			compiler = arg.sliceBytes(compilerFlag.byteLength(), endPos: arg.byteLength()).clone()
+		end 'compiler' else if arg == advanceSourceFlag 'advance'
+			advance = true
+		end 'advance' else 'dir'
+			dirs.push(arg.clone())
+		end 'dir'
+	end 'args'
+	if compiler == "" or dirs.count() != 1 'usage'
+		printError("convertspecs: name the compiler and maxon's specs directory\n{usage}\n")
+		return 2
+	end 'usage'
+	try convertIfStale(compiler, maxonSpecs: dirs.get(0), advance: advance) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'run'
+
+function binPath(name String) returns String
+	return sys.joined(compilers.binDirectory, rel: name)
+end 'binPath'
+
+// Stamp is what a conversion read and the stamp of it with what it wrote.
+type Stamp
+	var read as String
+	var text as String
+
+	static function of(inputs StringArray) returns Stamp throws sys.Failure
+		let read = try stamp.pathsDigest(inputs, omit: stamp.Omitted.none())
+		var passed = StringArray.create(0)
+		passed.push(try sys.absolute(sys.joined(specsDirectory, rel: passedName)))
+		var specs = StringArray.create(0)
+		specs.push(specsDirectory.clone())
+		let written = try stamp.pathsDigest(specs, omit: stamp.Omitted.make(passed, suffixes: StringArray.create(0)))
+		return Stamp{read: read.clone(), text: "inputs {read}\nspecs {written}"}
+	end 'of'
+end 'Stamp'
+
+// convertIfStale converts maxon's spec tests and fixes them with the compiler (convert). The conversion and the fix are skipped
+// when what they read and what they wrote are as they were when they last ended: maxon's spec files, the converter's source, and
+// the compiler that formats and fixes with the runtime and the library it finds beside itself and the skip table, and the specs
+// they wrote, which anything may have edited since. Whatever differs, or if the last conversion did not end, they run, and the
+// stamp is written last.
+export function convertIfStale(compiler String, maxonSpecs String, advance bool) throws sys.Failure
+	let stampPath = binPath(conversionStampName)
+	var inputs = StringArray.create(0)
+	inputs.push(maxonSpecs.clone())
+	inputs.push(programs.converterSource.clone())
+	inputs.push(compiler.clone())
+	inputs.append(["runtime", "stdlib"])
+	inputs.push(skipRowsPath())
+	let before = try Stamp.of(inputs)
+	if stamp.stampHolds(stampPath, stamp: before.text) 'kept'
+		print("specs: conversion and fix skipped, the inputs and the specs are those of the last ones (stamp {stamp.stampID(before.text)})\n")
+		return
+	end 'kept'
+	sys.remove(stampPath)
+	try convert(compiler, maxonSpecs: maxonSpecs, advance: advance)
+	// The inputs are read again: a change while the conversion ran leaves it with no stamp.
+	let after = try Stamp.of(inputs)
+	if after.read == before.read then try sys.writeText(stampPath, text: after.text)
+end 'convertIfStale'
+
+// convert writes specs/ again: maxon's spec files converted, then fixed. The converter refuses a source of other content than
+// specs/SOURCE pins before it deletes anything, unless advance moves the pin (convert/specsource.maxon), and then deletes the
+// spec files it writes, so that one whose tests maxon no longer has does not stay.
+function convert(compiler String, maxonSpecs String, advance bool) throws sys.Failure
+	// The conversion lays out what it writes with the same compiler, whatever the environment names.
+	var env = EnvMap.create()
+	env.upsert(converterCompilerVariable.clone(), value: compiler.clone())
+	let key = try layoutKey()
+	let converter = try programs.program(compiler, source: programs.converterSource)
+	let layoutScratch = try sys.absolute(binPath(layoutScratchName))
+	var args = StringArray.create(0)
+	args.append(["--specs", "--out=specs"])
+	args.push("--layout-cache={try sys.absolute(binPath(layoutCacheName))}")
+	args.push("--layout-key={key}")
+	args.push("--layout-dir={layoutScratch}")
+	if advance then args.push(advanceSourceFlag.clone())
+	args.push(maxonSpecs.clone())
+	try shown(env, name: converter, args: args) otherwise (error) 'unconverted'
+		sys.removeTree(layoutScratch)
+		throw error
+	end 'unconverted'
+	sys.removeTree(layoutScratch)
+	try fixSpecs(env, compiler: compiler, dir: specsDirectory)
+end 'convert'
+
+// shown runs a program in the gate's directory with what it wrote on the gate's standard output, and fails when it does.
+export function shown(env EnvMap, name String, args StringArray) throws sys.Failure
+	let out = try sys.ran("", env: env, name: name, args: args)
+	print(out.output)
+	if not out.succeeded then throw sys.fail("{sys.commandText(name, args: args)}: {out.ending}")
+end 'shown'
+
+// layoutKey names the formatter for the conversion's cache of layouts: the digest of the source of the modules whose code fmt
+// runs, which it reads a file with and calls syntax.formatSource, whose tree and table are theirs, and the runtime and the
+// library every compiler is built with. A change to the checker, the backend or anything else that no layout reads leaves it, so
+// a conversion after one may reuse the layouts of a run before; that the compiler's code generator makes the formatter's code as
+// it should is the one thing the key leaves to the compiler's own tests.
+export function layoutKey() returns String throws sys.Failure
+	return try stamp.pathsDigest(formatterInputs(), omit: stamp.Omitted.none())
+end 'layoutKey'
+
+// formatterModules are the modules of maxon-bin/ whose code fmt runs, of the key.
+export function formatterModules() returns StringArray
+	var modules = StringArray.create(0)
+	modules.append(["syntax", "ast", "diag", "table"])
+	return modules
+end 'formatterModules'
+
+function formatterInputs() returns StringArray
+	var inputs = StringArray.create(0)
+	for module in formatterModules() 'modules'
+		inputs.push(sys.joined("maxon-bin", rel: module))
+	end 'modules'
+	inputs.push(sys.joined(sys.joined("maxon-bin", rel: "driver"), rel: "fmt.maxon"))
+	inputs.append(["runtime", "stdlib"])
+	return inputs
+end 'formatterInputs'

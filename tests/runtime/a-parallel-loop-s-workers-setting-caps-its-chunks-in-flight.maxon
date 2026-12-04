@@ -1,0 +1,82 @@
+// A parallel loop's `@workers n` setting caps how many of its chunks run at once, the caller's among them: every iteration
+// counts itself in and out of a shared count and keeps the most it saw, which never passes the cap. The cap is a constant,
+// a value computed and converted to a WorkerCount, 1, which runs the loop as one chunk on the caller, and the caps of nested
+// loops, each its own. How close a run comes to its cap is the machine's; that it never passes it is the setting's.
+//> cap 2: within
+//> half the processors: within
+//> cap 1: one at a time
+//> nested caps 2 and 1: within
+
+let inFlightOffset = 0 as Count
+
+let peakOffset = 8 as Count
+
+let sharedBytes = 16 as Count
+
+let spinSteps = 20000 as Count
+
+typealias Counts = Array with Count
+
+// track counts an iteration into the shared count, raises the peak to it, works a while and counts it out.
+function track(shared Count) returns Count
+	let now = __Raw.wrappingAdd(__Raw.atomicAdd(shared, offset: inFlightOffset, value: 1), right: 1)
+	var peak = __Raw.loadAcquire(shared, offset: peakOffset)
+	while now > peak 'raise'
+		let seen = __Raw.compareExchange(shared, offset: peakOffset, expected: peak, desired: now)
+		if seen == peak then break 'raise'
+		peak = seen
+	end 'raise'
+	var sum = 0 as Count
+	for i in 0 upto spinSteps 'work'
+		sum = __Raw.wrappingAdd(sum, right: i)
+	end 'work'
+	_ = __Raw.atomicAdd(shared, offset: inFlightOffset, value: __Raw.wrappingSub(0, right: 1))
+	return sum
+end 'track'
+
+function fresh() returns Count
+	let shared = alloc(sharedBytes)
+	__Raw.storeWord(shared, offset: inFlightOffset, value: 0)
+	__Raw.storeWord(shared, offset: peakOffset, value: 0)
+	return shared
+end 'fresh'
+
+// peakUnder runs 64 iterations under a cap and gives the most that ran at once.
+function peakUnder(cap WorkerCount) returns Count
+	let shared = fresh()
+	var out = Counts.filled(64, value: 0)
+	@workers cap
+	parallel (i, r) in out.enumerated() 'run'
+		r = track(shared)
+	end 'run'
+	let peak = __Raw.loadAcquire(shared, offset: peakOffset)
+	free(shared)
+	return peak
+end 'peakUnder'
+
+// nestedPeak runs 8 rows of 8 under an outer cap of 2, each row's loop under a cap of 1.
+function nestedPeak() returns Count
+	let shared = fresh()
+	var rows = Counts.filled(8, value: 0)
+	@workers 2
+	parallel row in rows 'rows'
+		var cells = Counts.filled(8, value: 0)
+		@workers 1
+		parallel cell in cells 'cells'
+			cell = track(shared)
+		end 'cells'
+		row = 1
+	end 'rows'
+	let peak = __Raw.loadAcquire(shared, offset: peakOffset)
+	free(shared)
+	return peak
+end 'nestedPeak'
+
+function main() returns ExitCode
+	print("cap 2: {"within" if peakUnder(2) <= 2 else "past it"}\n")
+	let half = try (Scheduler.processorCount() / 2) as WorkerCount otherwise 1
+	print("half the processors: {"within" if peakUnder(half) <= half else "past it"}\n")
+	print("cap 1: {"one at a time" if peakUnder(1) == 1 else "more than one"}\n")
+	print("nested caps 2 and 1: {"within" if nestedPeak() <= 2 else "past it"}\n")
+	return 0
+end 'main'

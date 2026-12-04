@@ -1,0 +1,49 @@
+// P-256's own fields against the generic one, as curve25519's companion does: three values of the full test
+// (p-256-s-own-fields-give-the-generic-field-s-answers-at-their-boundaries, native only), p - 1, n + 1
+// and 2^256 - 1, with no inverse or chain, so that the interpreter runs it in well under a second.
+//> 60 operations, 0 differences
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("a hexadecimal digit")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("a byte"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+typealias Values = Array with ByteArray
+
+function main() returns ExitCode
+	var values = Values.create(0)
+	values.push(fromHex("ffffffff00000001000000000000000000000000fffffffffffffffffffffffe"))
+	values.push(fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552"))
+	values.push(fromHex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+	var operations = 0 as Count
+	var differences = 0 as Count
+	for order in [false, true] 'eachField'
+		for a in values 'eachA'
+			for op in [0, 1, 2, 3] 'eachOp'
+				let pairs = 1 if op == 1 or op == 4 else values.count()
+				for j in 0 upto pairs 'eachB'
+					let b = try values.get(j) otherwise panic("a value of the list")
+					operations = try operations + 1 otherwise 0
+					if not p256FieldApply(order, op: op, a: a, b: b).equals(p256ReferenceFieldApply(order, op: op, a: a, b: b)) then differences = try differences + 1 otherwise 0
+				end 'eachB'
+			end 'eachOp'
+		end 'eachA'
+	end 'eachField'
+	print("{operations} operations, {differences} differences\n")
+	return 0
+end 'main'

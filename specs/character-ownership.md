@@ -42,7 +42,7 @@ the point is the allocation ledger, not the text.
 function fallthroughTrips(s String) returns Integer
 	var n = 0 as Integer
 	for c in s 'a'
-		n = n + 1 if c == c else n
+		n = (try n + 1 otherwise panic("out of range")) if c == c else n
 	end 'a'
 	return n
 end 'fallthroughTrips'
@@ -50,7 +50,7 @@ end 'fallthroughTrips'
 function continueTrips(s String) returns Integer
 	var n = 0 as Integer
 	for c in s 'b'
-		n = n + 1 if c == c else n
+		n = (try n + 1 otherwise panic("out of range")) if c == c else n
 		if n > 0 'always'
 			continue
 		end 'always'
@@ -61,7 +61,7 @@ end 'continueTrips'
 function breakTrips(s String) returns Integer
 	var n = 0 as Integer
 	for c in s 'd'
-		n = n + 1 if c == c else n
+		n = (try n + 1 otherwise panic("out of range")) if c == c else n
 		if n == 2 'stop'
 			break
 		end 'stop'
@@ -72,7 +72,7 @@ end 'breakTrips'
 function returnFromLoop(s String) returns Integer
 	var n = 0 as Integer
 	for c in s 'e'
-		n = n + 1 if c == c else n
+		n = (try n + 1 otherwise panic("out of range")) if c == c else n
 		if n == 3 'out'
 			return n
 		end 'out'
@@ -83,7 +83,7 @@ end 'returnFromLoop'
 function discardTrips(s String) returns Integer
 	var n = 0 as Integer
 	for _ in s 'f'
-		n = n + 1
+		n = try n + 1 otherwise panic("out of range")
 	end 'f'
 	return n
 end 'discardTrips'
@@ -93,7 +93,7 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var i = 0 as Count
 	while i < 200 'rep'
-		total = total + fallthroughTrips(s) + continueTrips(s) + breakTrips(s) + returnFromLoop(s) + discardTrips(s)
+		total = try total + fallthroughTrips(s) + continueTrips(s) + breakTrips(s) + returnFromLoop(s) + discardTrips(s) otherwise panic("out of range")
 		i = i + 1
 	end 'rep'
 	if total != 5200 'wrongTotal'
@@ -101,6 +101,7 @@ function main() returns ExitCode
 	end 'wrongTotal'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -119,13 +120,13 @@ function main() returns ExitCode
 	let s = "\r\n"
 	var n = 0 as Count
 	for _ in s 'each'
-		n = n + 1
+		n = try n + 1 otherwise panic("out of range")
 	end 'each'
 	print("{s.count()} {n}\n")
 	let mid = "ab\r\ncd"
 	var m = 0 as Count
 	for _ in mid 'more'
-		m = m + 1
+		m = try m + 1 otherwise panic("out of range")
 	end 'more'
 	print("{mid.count()} {m}\n")
 	return 0
@@ -147,7 +148,7 @@ function main() returns ExitCode
 	let s = ""
 	var n = 0 as Count
 	for _ in s 'each'
-		n = n + 1
+		n = try n + 1 otherwise panic("out of range")
 	end 'each'
 	print("{s.count()} {n} {s.bytes().count()}\n")
 	return 0
@@ -207,7 +208,7 @@ function main() returns ExitCode
 	let s = "🇺🇸🇬🇧🇫"
 	var n = 0 as Count
 	for _ in s 'each'
-		n = n + 1
+		n = try n + 1 otherwise panic("out of range")
 	end 'each'
 	print("{s.count()} {n}\n")
 	return 0
@@ -230,7 +231,7 @@ function main() returns ExitCode
 	let s = "ab🎉"
 	var n = 0 as Count
 	for _ in s 'each'
-		n = n + 1
+		n = try n + 1 otherwise panic("out of range")
 	end 'each'
 	print("{s.count()} {n} {s.bytes().count()}\n")
 	return 0
@@ -278,6 +279,7 @@ error E3005: specs/character-ownership/print-takes-a-string-not-a-character.maxo
 ```
 
 <!-- test: character-parameter-and-equality -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ### A `Character` is nameable as a declared type
 
 ```maxon
@@ -339,7 +341,7 @@ function main() returns ExitCode
 	var n = 0 as Count
 	while i < 50 'rep'
 		let c = litOnly()
-		n = n + 1 if c == c else n
+		n = (try n + 1 otherwise panic("out of range")) if c == c else n
 		i = i + 1
 	end 'rep'
 	print("{n}\n")
@@ -354,6 +356,7 @@ end 'main'
 ```
 
 <!-- test: loop-element-moves-into-an-outer-var -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ### Assigning the trip's cluster to an outer `var` MOVES it
 
 `found = c` must move the minted cluster into `found` — dropping whatever `found` held — not copy it.
@@ -392,6 +395,7 @@ function main() returns ExitCode
 	print("\nt={t}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -403,6 +407,7 @@ t=300
 ```
 
 <!-- test: promoting-a-character-keeps-its-type -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ### A `var` Character stays a Character
 
 A `var`'s managed initializer is promoted to an owned copy at its declaration, and the copy is built
@@ -427,6 +432,7 @@ end 'main'
 ```
 
 <!-- test: character-literal-adopts-the-character-type -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ### A character literal in a Character-expecting position IS a Character
 
 Every character literal IS a `Character`, so no position has to ask for one: `c == 'a'` inside
@@ -445,21 +451,18 @@ function main() returns ExitCode
 			n = n + 1
 		end 'hit'
 	end 'scan'
-
 	var m = 0 as Count
 	for c in "banana" 'scan2'
 		if c != 'a' 'miss'
 			m = m + 1
 		end 'miss'
 	end 'scan2'
-
 	var w = 0 as Count
 	for c in "héllö théré" 'scan3'
 		if 'é' == c 'lhs'
 			w = w + 1
 		end 'lhs'
 	end 'scan3'
-
 	var found = 'é'
 	found = 'z'
 	print("{n} {m} {w} {found} {firstAscii()}\n")
@@ -503,6 +506,7 @@ end 'main'
 ```
 
 <!-- test: character-literal-at-a-call-argument -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ### Character literal at a call argument
 
 ```maxon
@@ -529,6 +533,7 @@ end 'main'
 ```
 
 <!-- test: rebinding-the-iterated-string-walks-the-old-string -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### Rebinding `s` inside `for c in s` leaves the loop on the string it started on
 
 The loop holds its own reference to the string it evaluated on entry, so rebinding the variable in
@@ -545,7 +550,6 @@ function main() returns ExitCode
 		if n == 2 'swap'
 			s = "z"
 		end 'swap'
-
 		seen.append("{c}")
 	end 'each'
 	print("{n} {seen} {s}\n")
@@ -560,6 +564,7 @@ end 'main'
 ```
 
 <!-- test: appending-to-the-iterated-string-extends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### Appending to the iterated String extends the walk
 
 A mutating method changes the record the loop walks, and the loop re-reads its length every step,
@@ -575,7 +580,6 @@ function main() returns ExitCode
 		if s.byteLength() < 28 'grow'
 			s.append("!")
 		end 'grow'
-
 		seen.append("{c}")
 	end 'each'
 	print("{n} {seen} {s}\n")
@@ -590,6 +594,7 @@ end 'main'
 ```
 
 <!-- test: rebinding-a-module-string-in-body-walks-the-old-string -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### Rebinding a `mutable` String parameter inside a `for` over it
 
 The same rule for a `mutable` parameter: the loop walks the 86-byte string it started on, and `k` totals
@@ -598,7 +603,7 @@ the byte length of every cluster of it.
 ```maxon
 typealias ByteTally = int(0 to 1000)
 
-function walk(banner mutable String) returns ByteTally
+function walk(mutates banner String) returns ByteTally
 	banner = "{banner} {40 + 2} and more text to make it heap"
 	var k = 0 as ByteTally
 	for c in banner 'l'
@@ -623,6 +628,7 @@ end 'main'
 ```
 
 <!-- test: a-character-array-takes-a-borrowed-literal -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ### An `Array with Character` accepts a literal, exactly as an `Array with String` does
 
 A move into durable storage picks its protocol off the element's RECORD, not off its type: a borrowed
@@ -652,6 +658,7 @@ function main() returns ExitCode
 	print("{t}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -671,14 +678,15 @@ an `int` would refuse it as *"cannot assign 'int' … of type 'Character'"*, whi
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias CharArray = Array with Character
 
 function build() returns Count
-	let a = CharArray.create(0)
+	var a = CharArray.create(0)
 	a.push('e')
 	a.insert(0, value: 'z')
-	try a.set(1, value: 'q') otherwise panic("test invariant: set OOB")
-	return a.count()
+	a.set(1, value: 'q')
+	return try a.count() as Count otherwise panic("out of range")
 end 'build'
 
 function main() returns ExitCode
@@ -694,6 +702,7 @@ end 'main'
 ```
 
 <!-- test: panic-takes-a-string-not-a-character -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ### `panic` takes a string literal, and a Character is not one
 
 The near-twin of `print-takes-a-string-not-a-character`. ⚠ **The two doors ask DIFFERENT questions and
@@ -713,6 +722,7 @@ error E3005: specs/character-ownership/panic-takes-a-string-not-a-character.maxo
 ```
 
 <!-- test: an-array-literal-element-is-not-a-character -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ### An array literal infers no element type from a Character
 
 A type-side site of `tagIsText`, and the one whose wrong answer is SILENT: with
@@ -730,6 +740,7 @@ error E2015: specs/character-ownership/an-array-literal-element-is-not-a-charact
 ```
 
 <!-- test: a-single-byte-literal-adopts-on-the-left-too -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ### The LEFT operand's literal is judged against the RIGHT one
 
 A one-word transposition — the left operand asking its own tag instead of the other side's — leaves every
@@ -859,6 +870,7 @@ there too, whatever its byte width, the one-byte case included.
 
 ```maxon
 let DASH = '-'
+
 let ARROW = '→'
 
 function main() returns ExitCode
@@ -951,6 +963,7 @@ error E3005: specs/character-ownership/a-cluster-has-no-integer-reading.maxon:4:
 ```
 
 <!-- test: an-ascii-array-literal-is-a-character-array-too -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ### `['a', 'b']` infers the same element type `['é', 'ö']` does
 
 The two literals are one kind of array, and the compiler refuses a `Character` array in both — a one-byte

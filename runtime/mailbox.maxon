@@ -1,0 +1,111 @@
+// A service's messages as behaviours on its record: the acquire that a compiled message calls and the release that a
+// behaviour's thunk calls after its body. The protocol is Verona's behaviour-oriented concurrency, Cheeseman et al., "When
+// Concurrency Matters: Behaviour-Oriented Concurrency" (OOPSLA 2023), section 5, for a behaviour of one service, with no lock
+// word: the behaviours waiting on a service are a chain of their request slots (an MCS queue), the newest at the service's
+// tail. A behaviour runs when it is at the head of the chain, and it holds the service until its thunk releases it.
+//
+// The record the compiled code makes (layout rows in maxon-bin/backend/abi.tsv): the run queue's link, run, one request slot
+// {service, next, owner}, the service, then the captures. The compiled code fills in run, the service and the captures;
+// the acquire fills in the slot, so the protocol does not depend on the allocator giving zeroed
+// memory.
+
+// notQueued is a slot's next, and a service's tail, when nothing is queued after it.
+let notQueued = 0 as Count
+
+// behaviourHold is the count of owners a behaviour holds on its service until it has run.
+let behaviourHold = 1 as Count
+
+// serviceAcquire queues a message's behaviour on its service. It is runnable at once when the service was idle, and else when
+// the release of the behaviour ahead finds it linked, which only that release does (releaseService).
+//
+// Its hold on the service is taken by whoever makes it runnable: here when the service was idle, and else by that
+// release, on the thread that runs the service's behaviours, beside its own drop, so a send to a busy service steps no
+// count. Until then the service is kept by the behaviour at the head of its queue, which holds it until its release has
+// taken the hold of the one after it, and while this runs by its life hold, which its own end cannot drop while the send's
+// place in its gate is taken (servicetable.maxon).
+function serviceAcquire(record Count)
+	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let prev = queueOn(record, svc: svc)
+	if prev == notQueued 'idle'
+		_ = __Raw.atomicAdd(svc, offset: serviceCountOffset, value: behaviourHold)
+		schedPush(record)
+		return
+	end 'idle'
+	linkBehind(prev, record: record)
+end 'serviceAcquire'
+
+// queueOn fills in a record's request slot for its service svc and exchanges it into the service's tail, giving the slot it
+// found there, or notQueued when the service was idle. The exchange is a full fence on every target, which publishes the
+// slot's words before a successor's exchange of the same tail reads them.
+function queueOn(record Count, svc Count) returns Count
+	let slot = requestSlot(record)
+	__Raw.storeWord(slot, offset: requestServiceOffset, value: svc)
+	__Raw.storeWord(slot, offset: requestOwnerOffset, value: record)
+	__Raw.storeWord(slot, offset: requestNextOffset, value: notQueued)
+	return __Raw.atomicExchange(svc, offset: serviceTailOffset, value: slot)
+end 'queueOn'
+
+// linkBehind links a record's slot after prev, the slot it found in its service's tail, as a release, which the releaser
+// of prev follows to the record once it reads the link as an acquire.
+function linkBehind(prev Count, record Count)
+	__Raw.storeRelease(prev, offset: requestNextOffset, value: requestSlot(record))
+end 'linkBehind'
+
+// releaseService hands the service of a behaviour that has run to the behaviour queued after it, for the releases of
+// service.maxon (behaviourRelease, behaviourResumed). service is the service whose message the behaviour is, or noService:
+// the release that empties its queue makes it catch up (caughtUpIfSlowing).
+//
+// When no slot is linked after this one, the service goes idle by a compare-exchange of its tail from this slot to 0; when
+// that fails, a behaviour has exchanged itself into the tail and is about to link, so this waits for its link. The next
+// behaviour's hold on the service is taken here, before the thunk's drop, and it is made runnable (handOn).
+//
+// Why the compare-exchange and a concurrent acquire's exchange of the same tail cannot both win: they are locked operations
+// on one word, so one comes first. When the compare-exchange is first, the tail is 0 and the acquirer finds the service
+// idle, after every write this behaviour made to the state, which the locked operation orders before it. When the exchange
+// is first, the compare-exchange fails and this waits for the link that the acquirer stores once it has exchanged.
+//
+// Once this returns no other behaviour reads or writes the record's slot: a later behaviour writes a slot's next only
+// before the wait above ends. The behaviour's hold on its service is the thunk's to drop, after this, so the drop that ends
+// a service is the one after the last behaviour that names it.
+function releaseService(record Count, svc Count)
+	let slot = requestSlot(record)
+	var next = __Raw.loadAcquire(slot, offset: requestNextOffset)
+	if next == notQueued 'last'
+		let held = __Raw.loadWord(slot, offset: requestServiceOffset)
+		if __Raw.compareExchange(held, offset: serviceTailOffset, expected: slot, desired: notQueued) == slot 'idle'
+			if held == svc then releasedIdle(svc)
+			return
+		end 'idle'
+		while next == notQueued 'link'
+			__Raw.spinPause()
+			next = __Raw.loadAcquire(slot, offset: requestNextOffset)
+		end 'link'
+	end 'last'
+	_ = __Raw.atomicAdd(__Raw.loadWord(slot, offset: requestServiceOffset), offset: serviceCountOffset, value: behaviourHold)
+	handOn(__Raw.loadWord(next, offset: requestOwnerOffset))
+end 'releaseService'
+
+// handOn gives a behaviour that a release made runnable to the green thread that runs the released one, which runs it
+// next in the same turn (runTurn), as maxon's runner goes on to a service's next message: the service passes from one
+// behaviour to the next with no run queue, no green thread and no switch between. When that green thread has been handed
+// one already, by the release of a muted behaviour that the drop after its own release resumed, the behaviour is made
+// runnable as any other.
+function handOn(record Count)
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g != noGreen and __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour and __Raw.loadWord(g, offset: greenHandedOffset) == noBehaviour 'turn'
+		__Raw.storeWord(g, offset: greenHandedOffset, value: record)
+		return
+	end 'turn'
+	schedPush(record)
+end 'handOn'
+
+// requestSlot is the address of a behaviour's request slot.
+function requestSlot(record Count) returns Count
+	return __Raw.wrappingAdd(record, right: behaviourSlotsOffset)
+end 'requestSlot'
+
+// recordWordOffset is where a behaviour's record holds its word of an index after its request slot: the service is word 0,
+// and the captures, or the words of a posted message (service.maxon), follow it.
+function recordWordOffset(index Count) returns Count
+	return try behaviourSlotsOffset + requestSlotBytes + index * wordBytes otherwise panic("a behaviour past memory")
+end 'recordWordOffset'

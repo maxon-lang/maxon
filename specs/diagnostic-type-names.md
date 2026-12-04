@@ -276,14 +276,15 @@ error E3005: <fragment>:23:7: type mismatch: 'cannot compare Point with Size'
 ```
 
 <!-- test: error.a-generic-instance-operand-of-an-operator-names-its-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Coord = int(0 to 1000)
 
 type Box uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Box'
 
@@ -339,9 +340,12 @@ error E2004: <fragment>:11:17: Cannot operate on Promise with bits(64) and int
 ```
 
 <!-- test: error.a-branded-instance-operand-of-an-operator-names-the-alias-the-value-wears -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Xs = Array with Count
+
 typealias Ys = Array with Count
 
 function main() returns ExitCode
@@ -358,9 +362,12 @@ error E2004: <fragment>:11:13: Cannot operate on Ys and int
 ```
 
 <!-- test: error.a-branded-instance-compared-with-an-int-names-the-alias-the-value-wears -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Xs = Array with Count
+
 typealias Ys = Array with Count
 
 function main() returns ExitCode
@@ -379,9 +386,12 @@ error E3005: <fragment>:11:8: type mismatch: 'cannot compare Ys with int'
 ```
 
 <!-- test: error.a-negated-branded-instance-names-the-alias-the-value-wears -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Xs = Array with Count
+
 typealias Ys = Array with Count
 
 function main() returns ExitCode
@@ -398,8 +408,10 @@ error E2004: <fragment>:11:10: Cannot negate Ys
 ```
 
 <!-- test: error.an-otherwise-fallback-struct-against-a-float-result-names-the-struct -->
+<!-- positions: moved -->
 ```maxon
 typealias Coord = int(0 to 1000)
+
 typealias Ratio = float(0.0 to 1.0)
 
 type Point
@@ -432,9 +444,12 @@ error E3059: <fragment>:26:10: type mismatch: 'otherwise type 'Point' does not m
 ```
 
 <!-- test: error.a-match-over-a-branded-instance-names-the-alias-the-value-wears -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Xs = Array with Count
+
 typealias Ys = Array with Count
 
 function main() returns ExitCode
@@ -522,6 +537,7 @@ error E2015: <fragment>:14:2: Unsupported: a destructuring binding of a 'Point' 
 ```
 
 <!-- test: error.an-equals-returning-a-struct-names-the-struct -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -533,7 +549,7 @@ type Box
 	end 'make'
 
 	function equals(other Box) returns Box
-		return other
+		return other.clone()
 	end 'equals'
 end 'Box'
 
@@ -550,8 +566,11 @@ error E3005: <fragment>:19:12: Operator '==' dispatches 'Box.equals', which retu
 ```
 
 <!-- test: error.a-generic-function-argument-of-an-instance-names-its-alias -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias Counts = Array with Count
 
 function ident(a T) uses T returns T
@@ -862,8 +881,10 @@ error E3005: <fragment>:9:10: argument type mismatch for 'r': expected 'Ratio', 
 ```
 
 <!-- test: error.a-bool-pushed-onto-an-array-of-a-ranged-alias-names-the-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Digits = Array with Digit
 
 function main() returns ExitCode
@@ -1077,9 +1098,11 @@ error E3005: <fragment>:10:2: cannot assign a value of type 'function' to variab
 ```
 
 <!-- test: error.a-bool-passed-through-a-function-type-parameter-names-the-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
-typealias Pick = function(n Digit) returns Digit
+
+typealias Pick = function(Digit) returns Digit
 
 function apply(f Pick) returns Digit
 	return f(true)
@@ -1095,8 +1118,10 @@ error E3005: <fragment>:6:10: argument type mismatch for 1: expected 'Digit', go
 ```
 
 <!-- test: error.a-bool-pushed-onto-an-array-of-a-ranged-float-alias-names-the-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Ratios = Array with Ratio
 
 function main() returns ExitCode
@@ -1144,10 +1169,11 @@ error E3005: <fragment>:7:2: cannot assign a value of type 'bool' to variable 'r
 ```
 
 <!-- test: error.a-ratio-local-handed-to-a-callee-then-a-bool -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
-function bump(r mutable Ratio)
+function bump(mutates r Ratio)
 	r = 0.25
 end 'bump'
 
@@ -1182,19 +1208,18 @@ error E3005: <fragment>:9:2: cannot assign a value of type 'bool' to variable 'r
 ```
 
 <!-- test: error.a-ratio-local-after-an-if-then-a-bool -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
 function main() returns ExitCode
 	var r = 0.5 as Ratio
 	let n = 3
-
 	if n > 2 'a'
 		r = 0.25
 	end 'a' else 'b'
 		r = 0.75
 	end 'b'
-
 	r = true
 	print("{r}")
 	return 0
@@ -1241,8 +1266,10 @@ error E3005: <fragment>:7:3: cannot assign a value of type 'bool' to variable 'r
 ```
 
 <!-- test: error.a-ratio-value-at-a-digit-argument-is-a-mismatch -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Ratio = float(0.0 to 1.0)
 
 function take(n Digit) returns Digit
@@ -1261,8 +1288,10 @@ error E3005: <fragment>:11:10: argument type mismatch for 'n': expected 'Digit',
 ```
 
 <!-- test: error.a-ratio-value-assigned-to-a-digit-variable-is-a-mismatch -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Ratio = float(0.0 to 1.0)
 
 function main() returns ExitCode
@@ -1297,9 +1326,11 @@ error E3005: <fragment>:10:10: argument type mismatch for 'flag': expected 'bool
 ```
 
 <!-- test: error.a-bool-at-the-second-parameter-of-a-function-type -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
-typealias Pick = function(a Digit, n Digit) returns Digit
+
+typealias Pick = function(Digit, Digit) returns Digit
 
 function apply(f Pick) returns Digit
 	return f(1, true)
@@ -1315,9 +1346,11 @@ error E3005: <fragment>:6:10: argument type mismatch for 2: expected 'Digit', go
 ```
 
 <!-- test: error.a-bool-at-a-ratio-parameter-of-a-function-type -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
-typealias PickR = function(r Ratio) returns Ratio
+
+typealias PickR = function(Ratio) returns Ratio
 
 function apply(f PickR) returns Ratio
 	return f(true)
@@ -1368,14 +1401,15 @@ error E3005: <fragment>:9:10: argument type mismatch for 'n': expected 'Digit', 
 ```
 
 <!-- test: error.a-generic-method-with-a-ranged-parameter -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
 type Box uses T
 	export var item as T
 
-	static function create(v T) returns Self
-		return Self{item: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 
 	function tag(n Digit) returns Digit
@@ -1396,18 +1430,19 @@ error E3005: <fragment>:20:12: argument type mismatch for 'n': expected 'Digit',
 ```
 
 <!-- test: error.a-generic-type-parameter-instantiated-with-an-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
 type Box uses T
 	export var item as T
 
-	static function create(v T) returns Self
-		return Self{item: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 
-	function put(v T)
-		self.item = v
+	function put(mutates self, v T) where T implements Copyable
+		self.item = v.clone()
 	end 'put'
 end 'Box'
 
@@ -1465,16 +1500,17 @@ error E3005: <fragment>:7:3: cannot assign a value of type 'bool' to variable 'd
 ```
 
 <!-- test: error.a-ratio-parameter-reassigned-a-bool -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
 
-function f(r mutable Ratio) returns Ratio
+function f(mutates r Ratio) returns Ratio
 	r = true
 	return r
 end 'f'
 
 function main() returns ExitCode
-	var r = 0.5 as Ratio
+	var r = try 0.5 as Ratio otherwise panic("out of range")
 	print("{f(r)}")
 	return 0
 end 'main'
@@ -1752,6 +1788,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-function-argument-of-a-typealiased-reader-names-the-alias -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
 `StdinReader` is a typealias of a generic instance, so it is none of the kinds a type parameter binds.
 
 ```maxon

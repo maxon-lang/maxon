@@ -26,7 +26,6 @@ function show(text String)
 		print("{text}: refused\n")
 		return
 	end 'refused'
-
 	print("{text}: {doc.get(doc.root).numberValue}\n")
 end 'show'
 
@@ -70,17 +69,14 @@ function check(label String, text String, expected JsonFloat)
 		print("{label}: refused\n")
 		return
 	end 'refused'
-
 	print("{label}: {value == expected}\n")
 end 'check'
 
 function main() returns ExitCode
 	var wide = "1"
-
 	for _ in 0 upto 309 'zeros'
 		wide = "{wide}0"
 	end 'zeros'
-
 	check("a 310-digit mantissa under e-300", text: "{wide}e-300", expected: 1000000000.0)
 	check("the smallest subnormal", text: "4.9e-324", expected: 5.0e-324)
 	check("the largest float", text: "1.7976931348623157e308", expected: 1.7976931348623157e308)

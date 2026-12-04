@@ -273,12 +273,12 @@ error E3005: specs/literals/error.unsigned-literal-into-a-signed-parameter.maxon
 ```
 
 <!-- test: error.unsigned-literal-into-a-signed-field-of-a-static -->
+<!-- positions: moved -->
 ```maxon
 typealias Offset = int(i64.min to i64.max)
 
 type Spot
 	export var at as Offset
-
 	static let origin = Spot{at: 9223372036854775808}
 end 'Spot'
 
@@ -337,6 +337,7 @@ A top-level initializer converts `u64.max` and a hex pattern with the top bit se
 typealias Real = float(f64.min to f64.max)
 
 let fromMax = u64.max as Real
+
 let fromHex = 0x8000000000000000 as Real
 
 function main() returns ExitCode
@@ -351,9 +352,11 @@ end 'main'
 ```
 
 <!-- test: error.a-top-level-cast-gives-the-global-its-alias -->
+<!-- positions: moved -->
 A top-level `let` initialized by a cast has the cast's type, so it does not pass where another alias is expected.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Score = int(0 to 1000)
 
 let base = 5 as Tally
@@ -372,11 +375,13 @@ error E3005: specs/literals/error.a-top-level-cast-gives-the-global-its-alias.ma
 ```
 
 <!-- test: error.a-top-level-float-cast-gives-the-global-its-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Weight = float(0.0 to 1.0)
 
-let half = 0.5 as Ratio
+let half = try 0.5 as Ratio otherwise panic("out of range")
 
 function show(w Weight)
 	print("{w}\n")
@@ -411,7 +416,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 3.14
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -437,7 +442,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 1.5e2
-	return trunc(x) - 140
+	return try trunc(x) - 140 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -448,7 +453,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 5.0e-1
-	return trunc(x * 20.0)
+	return try trunc(x * 20.0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -459,7 +464,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 2.5e+02
-	return trunc(x) - 240
+	return try trunc(x) - 240 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -470,7 +475,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 1.0E3
-	return trunc(x) - 990
+	return try trunc(x) - 990 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -565,27 +570,21 @@ end 'opaque'
 function main() returns ExitCode
 	let small = opaque(1)
 	let big = opaque(18446744073709551615)
-
 	if small > 9223372036854775808 'smallIsAbove'
 		return 1
 	end 'smallIsAbove'
-
 	if big < 9223372036854775808 'bigIsBelow'
 		return 2
 	end 'bigIsBelow'
-
 	if small >= 0x8000000000000000 'smallIsAtLeastHex'
 		return 3
 	end 'smallIsAtLeastHex'
-
 	if big / 9223372036854775808 != 1 'quotient'
 		return 4
 	end 'quotient'
-
 	if big mod 9223372036854775808 != 9223372036854775807 'remainder'
 		return 5
 	end 'remainder'
-
 	return 0
 end 'main'
 ```
@@ -597,21 +596,20 @@ end 'main'
 `x mod u64.max` with the divisor only known at run time is `x` for every `x` below it; the signed `-1` overflow guard does not apply to an unsigned remainder.
 ```maxon
 typealias Quantity = int(0 to u64.max)
+
 typealias Divisor = int(2 to u64.max)
 
 function remainder(n Quantity, d Divisor) returns Quantity
-	return try (n mod (d as Quantity)) otherwise panic("d is never zero")
+	return (n mod (d as Quantity))
 end 'remainder'
 
 function main() returns ExitCode
 	if remainder(5, d: 18446744073709551615) != 5 'five'
 		return 1
 	end 'five'
-
 	if remainder(18446744073709551615, d: 18446744073709551615) != 0 'itself'
 		return 2
 	end 'itself'
-
 	return 0
 end 'main'
 ```
@@ -722,6 +720,7 @@ error E3005: specs/literals/error.a-folded-unsigned-constant-into-a-signed-alias
 ```
 
 <!-- test: error.an-unsigned-literal-into-a-type-parameter -->
+<!-- skip: language difference: a type parameter that only bare literal arguments fix is the range they span, so a literal above i64.max fits it, where maxon's full-range integer refuses the literal (E2011) (README, Where it differs from Maxon) -->
 ```maxon
 function id(x T) uses T returns T
 	return x
@@ -842,6 +841,7 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-through-a-function-value-is-refused-at-the-call -->
+<!-- positions: moved -->
 `i - 1` is arithmetic over a counted loop's counter, so the `-1` it reaches is known at compile time and
 the call through the function value refuses it with E3005.
 ```maxon
@@ -854,11 +854,9 @@ end 'echo'
 
 function main() returns ExitCode
 	let f = echo as Show
-
 	for i in 0 upto 2 'each'
 		print("{f(i - 1)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -866,6 +864,7 @@ end 'main'
 error E3005: <fragment>:13:12: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 <!-- test: a-negative-difference-through-a-function-value-panics-at-the-call -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The run-time twin of the refusal above: the `Count` difference is unknown to the compiler, so the call through the function value catches the borrow where it is made.
 ```maxon
 typealias Show = function(Count) returns Count

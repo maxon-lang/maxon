@@ -1,0 +1,191 @@
+// The tables' rules on small tables, and the text generated from them.
+
+function codesProblem(src String) returns String
+	_ = try parseCodes(src) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'codesProblem'
+
+function messagesProblem(src String) returns String
+	_ = try parseMessages(src, codes: oneCode()) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'messagesProblem'
+
+function skipsProblem(src String) returns String
+	_ = try parseSkips(src, codes: twoCodes()) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'skipsProblem'
+
+// expectProblem holds a table's problem to want: none for an empty want, and otherwise one that names it.
+function expectProblem(got String, want String, what String)
+	if want == "" and got != "" then panic("{what}: {got}")
+	if want != "" and not got.contains(want) then panic("{what}: problem {output.quoted(got)}, want one naming {output.quoted(want)}")
+end 'expectProblem'
+
+function code(constant String, number String, maxon String) returns CodeRow
+	return CodeRow.make(constant.clone(), code: number.clone(), maxon: maxon.clone(), halts: true, meaning: "m")
+end 'code'
+
+function oneCode() returns CodeRows
+	var codes = CodeRows.create(0)
+	codes.push(code("ErrA", number: "E2001", maxon: noMaxonName))
+	return codes
+end 'oneCode'
+
+function twoCodes() returns CodeRows
+	var codes = oneCode()
+	codes.push(code("ErrB", number: "E2002", maxon: noMaxonName))
+	return codes
+end 'twoCodes'
+
+test 'the code table refuses a bad row and reads a good one'
+	expectProblem(codesProblem("ErrA\tE2001\t-\tm\n"), want: "5 tab-separated columns", what: "columns")
+	expectProblem(codesProblem("ErrA\tE2001\t-\tmaybe\tm\n"), want: "neither halts nor goes-on", what: "halts")
+	expectProblem(codesProblem("A\tE2001\t-\thalts\tm\n"), want: "not a constant name", what: "constant")
+	expectProblem(codesProblem("Erra\tE2001\t-\thalts\tm\n"), want: "not a constant name", what: "constant without a capital")
+	expectProblem(codesProblem("ErrA\t2001\t-\thalts\tm\n"), want: "not a code", what: "code")
+	expectProblem(codesProblem("ErrA\tE20011\t-\thalts\tm\n"), want: "not a code", what: "code of five digits")
+	expectProblem(codesProblem("ErrA\tE2001\tNo\thalts\tm\n"), want: "neither a case name", what: "maxon")
+	expectProblem(codesProblem("ErrA\tE2001\t-\thalts\t\n"), want: "no meaning", what: "meaning")
+	expectProblem(codesProblem("ErrA\tE2001\t-\thalts\tm\nErrA\tE2002\t-\thalts\tm\n"), want: "declared twice", what: "duplicate")
+	expectProblem(codesProblem("ErrA\tE2002\t-\thalts\tm\nErrB\tE2001\t-\thalts\tm\n"), want: "ascending order", what: "order")
+	expectProblem(codesProblem("ErrA\tE2001\t-\thalts\tm\nErrB\tE2001\t-\thalts\tm\n"), want: "ascending order", what: "same code")
+	expectProblem(codesProblem("# only a comment\n"), want: "no rows", what: "empty")
+	expectProblem(codesProblem("ErrA\tE2001\t-\thalts\tm\r\nErrB\tE2002\t-\thalts\tm\r\n"), want: "", what: "crlf")
+	expectProblem(codesProblem("# note\n\nErrA\tE2001\t-\thalts\tm\n"), want: "", what: "commentary")
+	expectProblem(codesProblem("ErrA\tE2001\t-\thalts\tm\n"), want: "", what: "one row")
+end 'the code table refuses a bad row and reads a good one'
+
+test 'a row of the code table that goes on is left out of codeHalts'
+	let text = emitCodes(try parseCodes("ErrA\tE2001\t-\thalts\tm\nErrB\tE2002\tparserX\tgoes-on\tn\nErrC\tE2003\t-\tgoes-on\to\n") otherwise panic("a table of the test is refused"))
+	if not text.contains("\n// n\nexport let errB = \"E2002\"\n") then panic("the constant of ErrB:\n{text}")
+	if not text.contains("\treturn code != errB and code != errC\nend 'codeHalts'\n") then panic("codeHalts:\n{text}")
+end 'a row of the code table that goes on is left out of codeHalts'
+
+test 'the message table refuses a bad row and reads a good one'
+	expectProblem(messagesProblem("f\tErrA\n"), want: "3 tab-separated columns", what: "columns")
+	expectProblem(messagesProblem("F\tErrA\tt\n"), want: "not a function name", what: "name")
+	expectProblem(messagesProblem("f\tErrA\tt\nf\tErrA\tt\n"), want: "declared twice", what: "duplicate")
+	expectProblem(messagesProblem("f\tErrB\tt\n"), want: "not a constant of", what: "constant")
+	expectProblem(messagesProblem("f\tErrA\t\n"), want: "no template", what: "template")
+	expectProblem(messagesProblem("f\tErrA\tsay \"x\"\n"), want: "quote or a backslash", what: "quote")
+	expectProblem(messagesProblem("f\tErrA\t\{Name\}\n"), want: "not a parameter name", what: "placeholder")
+	expectProblem(messagesProblem("f\tErrA\t\{\}\n"), want: "not a parameter name", what: "empty placeholder")
+	expectProblem(messagesProblem("f\tErrA\tuse \{x\} and \{\n"), want: "not part of a \{placeholder\}", what: "brace")
+	expectProblem(messagesProblem("f\tErrA\tuse \{x\} and \}\n"), want: "not part of a \{placeholder\}", what: "closing brace")
+	expectProblem(messagesProblem("# only a comment\n"), want: "no rows", what: "empty")
+	expectProblem(messagesProblem("f\tErrA\t'\{a\}' and \{b\} and \{a\}\n"), want: "", what: "ok")
+end 'the message table refuses a bad row and reads a good one'
+
+test 'a message function takes each placeholder once, in the order of first use'
+	let text = emitMessages(try parseMessages("f\tErrA\tgot '\{a\}' for \{b\}, not \{a\}\ng\tErrA\tnone\n", codes: oneCode()) otherwise panic("a table of the test is refused"))
+	if not text.contains("export function f(a String, b String) returns String\n\treturn \"got '\{a\}' for \{b\}, not \{a\}\"\nend 'f'") then panic("f:\n{text}")
+	if not text.contains("export function g() returns String") then panic("g:\n{text}")
+end 'a message function takes each placeholder once, in the order of first use'
+
+let registry = "export enum ErrorCode\n\t// first\n\tlexerUnterminatedString = \"E1002\"\n\n\t// second\n\tparserUnexpectedToken = \"E2001\"\nend 'ErrorCode'\n"
+
+function registryProblem(constant String, number String, maxon String) returns String
+	var rows = CodeRows.create(0)
+	rows.push(code(constant, number: number, maxon: maxon))
+	return registryProblemOf(rows, registry: registry)
+end 'registryProblem'
+
+function registryProblemOf(rows CodeRows, registry String) returns String
+	try checkRegistry(rows, registry: registry) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'registryProblemOf'
+
+test 'the code table is held to maxon registry'
+	var agrees = CodeRows.create(0)
+	agrees.push(code("ErrA", number: "E2001", maxon: "parserUnexpectedToken"))
+	agrees.push(code("ErrB", number: "E3900", maxon: noMaxonName))
+	expectProblem(registryProblemOf(agrees, registry: registry), want: "", what: "agrees")
+	expectProblem(registryProblem("ErrA", number: "E2002", maxon: "parserUnexpectedToken"), want: "is E2001, not E2002", what: "wrong number")
+	expectProblem(registryProblem("ErrA", number: "E2001", maxon: "parserNothing"), want: "maxon has no parserNothing", what: "unknown name")
+	expectProblem(registryProblem("ErrA", number: "E1002", maxon: noMaxonName), want: "is maxon's lexerUnterminatedString", what: "number is used")
+	expectProblem(registryProblemOf(CodeRows.create(0), registry: "nothing here"), want: "has no error code cases", what: "no cases")
+end 'the code table is held to maxon registry'
+
+let declared = "code\tE3223\tmeaning\n"
+
+test 'the skip table refuses a bad row and reads a good one'
+	expectProblem(skipsProblem("other\tErrA\tErrB\tr\n"), want: "want a code row", what: "kind")
+	expectProblem(skipsProblem("skip\tErrA\tErrB\n"), want: "want a code row", what: "columns")
+	expectProblem(skipsProblem("code\t3223\tm\n"), want: "not a code", what: "code")
+	expectProblem(skipsProblem("code\tE2001\tm\n"), want: "name its constant", what: "in the table")
+	expectProblem(skipsProblem("{declared}{declared}"), want: "declared twice", what: "twice")
+	expectProblem(skipsProblem("code\tE3223\t\n"), want: "no meaning", what: "no meaning")
+	expectProblem(skipsProblem("skip\tErrC\tErrB\tr\n"), want: "neither a constant", what: "unknown")
+	expectProblem(skipsProblem("skip\tE3223\tErrB\tr\n"), want: "neither a constant", what: "undeclared")
+	expectProblem(skipsProblem("{declared}skip\tErrA\tE3223\tr\n"), want: "neither a constant", what: "reported")
+	expectProblem(skipsProblem("skip\tErrA\tErrB\t\n"), want: "reason is empty", what: "reason")
+	expectProblem(skipsProblem("skip\tErrA\tErrB\tsay \"x\"\n"), want: "reason is empty", what: "quote")
+	expectProblem(skipsProblem("# only a comment\n"), want: "no skip rows", what: "empty")
+	expectProblem(skipsProblem("{declared}skip\tErrA,E3223\tErrB\tr\n"), want: "", what: "ok")
+	expectProblem(skipsProblem("{declared}run\tE3223\tr\n"), want: "neither a constant", what: "run maxon")
+	expectProblem(skipsProblem("{declared}expect\tErrA,E3223\tr\n"), want: "", what: "expect ok")
+	expectProblem(skipsProblem("run\tErrB\tr\n"), want: "", what: "run ok")
+	expectProblem(skipsProblem("first\tErrB\tr\n"), want: "", what: "first ok")
+	expectProblem(skipsProblem("cause\tnoMain\tr\n"), want: "", what: "cause ok")
+	expectProblem(skipsProblem("cause\tNoMain\tr\n"), want: "not the name of a case", what: "cause name")
+	expectProblem(skipsProblem("cause\tnoMain\tr\ncause\tnoMain\ts\n"), want: "named twice", what: "cause twice")
+	expectProblem(skipsProblem("test\ta.md\tone-test\tr\n"), want: "", what: "test ok")
+	expectProblem(skipsProblem("test\ta.txt\tone-test\tr\n"), want: "not the name of a spec file", what: "test file")
+	expectProblem(skipsProblem("test\tspecs/a.md\tone-test\tr\n"), want: "not the name of a spec file", what: "test path")
+	expectProblem(skipsProblem("test\ta.md\t\tr\n"), want: "test's name is empty", what: "test name")
+	expectProblem(skipsProblem("test\ta.md\tone-test\tr\ntest\ta.md\tone-test\ts\n"), want: "named twice", what: "test twice")
+	expectProblem(skipsProblem("test\ta.md\tone-test\t\n"), want: "reason is empty", what: "test reason")
+	expectProblem(skipsProblem("manual\ta.md\tone-test\tr\n"), want: "", what: "manual ok")
+	expectProblem(skipsProblem("manual\ta.txt\tone-test\tr\n"), want: "not the name of a spec file", what: "manual file")
+	expectProblem(skipsProblem("manual\ta.md\tone-test\tr\nmanual\ta.md\tone-test\ts\n"), want: "named twice", what: "manual twice")
+	expectProblem(skipsProblem("test\ta.md\tone-test\tr\nmanual\ta.md\tone-test\ts\n"), want: "", what: "manual and a skip")
+	expectProblem(skipsProblem("native\ta.md\tone-test\tr\n"), want: "", what: "native ok")
+	expectProblem(skipsProblem("native\ta.md\t*\tr\n"), want: "", what: "native every")
+	expectProblem(skipsProblem("native\ta.md\t*\tr\nnative\ta.md\t*\ts\n"), want: "named twice", what: "native twice")
+	expectProblem(skipsProblem("manual\ta.md\tone-test\tr\nnative\ta.md\tone-test\ts\n"), want: "", what: "native and manual")
+	expectProblem(skipsProblem("manual\ta.md\t*\tr\n"), want: "only a native or deadline row", what: "manual every")
+	expectProblem(skipsProblem("deadline\ta.md\tone-test\tr\n"), want: "", what: "deadline ok")
+	expectProblem(skipsProblem("deadline\ta.md\t*\tr\n"), want: "", what: "deadline every")
+	expectProblem(skipsProblem("deadline\ta.md\t*\tr\ndeadline\ta.md\t*\ts\n"), want: "named twice", what: "deadline twice")
+	expectProblem(skipsProblem("native\ta.md\t*\tr\ndeadline\ta.md\t*\ts\n"), want: "", what: "deadline and native")
+end 'the skip table refuses a bad row and reads a good one'
+
+test 'the skip table pairs every expected code with every reported one'
+	let src = "code\tE3223\tm\nskip\tErrA,E3223\tErrA,ErrB\twhy\nexpect\tE3223\tso\nrun\tErrB\tthus\nfirst\tErrA\tsince\ntest\ta.md\tone-test\tsince\nmanual\tb.md\tslow\tlong\nnative\tc.md\t*\theavy\ndeadline\td.md\t*\tpowershell\ncause\tnoMain\tbecause\n"
+	let text = emitSkips(try parseSkips(src, codes: twoCodes()) otherwise panic("a table of the test is refused"))
+	var wants = StringArray.create(0)
+	wants.push("CodeSkip.make(diag.errA.clone(), reported: diag.errA.clone(), line: \"<!-- skip: why -->\\n\")")
+	wants.push("CodeSkip.make(diag.errA.clone(), reported: diag.errB.clone(), line: \"<!-- skip: why -->\\n\")")
+	wants.push("CodeSkip.make(\"E3223\", reported: diag.errA.clone(), line: \"<!-- skip: why -->\\n\")")
+	wants.push("CodeSkip.make(\"E3223\", reported: diag.errB.clone(), line: \"<!-- skip: why -->\\n\")")
+	wants.push("CodeSkip.expecting(\"E3223\", line: \"<!-- skip: so -->\\n\")")
+	wants.push("CodeSkip.refusing(diag.errB.clone(), line: \"<!-- skip: thus -->\\n\")")
+	wants.push("CodeSkip.reportingFirst(diag.errA.clone(), line: \"<!-- skip: since -->\\n\")")
+	wants.push("CodeSkip.naming(\"a.md\", test: \"one-test\", line: \"<!-- skip: since -->\\n\")")
+	wants.push("CodeSkip.byHand(\"b.md\", test: \"slow\", line: \"<!-- manual: long -->\\n\")")
+	wants.push("CodeSkip.nativeOnly(\"c.md\", test: \"*\", line: \"<!-- native: heavy -->\\n\")")
+	wants.push("CodeSkip.slowTool(\"d.md\", test: \"*\", line: \"<!-- deadline: powershell -->\\n\")")
+	wants.push("CodeSkip.causing(diag.ErrorCause.noMain, line: \"<!-- skip: because -->\\n\")")
+	for want in wants 'wants'
+		if not text.contains(want) then panic("the generated table lacks {want}:\n{text}")
+	end 'wants'
+end 'the skip table pairs every expected code with every reported one'
+
+test 'the skip table is pushed by parts of 64 rows that codeSkipTable calls in order'
+	var src = ""
+	for i in 0 upto 65 'rows'
+		src = "{src}test\ta.md\tt{i}\tr\n"
+	end 'rows'
+	let text = emitSkips(try parseSkips(src, codes: twoCodes()) otherwise panic("a table of the test is refused"))
+	if not text.contains("\tcodeSkipPart0(skips)\n\tcodeSkipPart1(skips)\n\treturn skips\n") then panic("codeSkipTable:\n{text}")
+	if not text.contains("// codeSkipPart1 pushes the rows 64 to 64 of codeSkipTable.\nfunction codeSkipPart1(mutates skips CodeSkips)\n\tskips.push(CodeSkip.naming(\"a.md\", test: \"t64\"") then panic("the second part:\n{text}")
+	if text.contains("codeSkipPart2") then panic("a third part of no rows:\n{text}")
+end 'the skip table is pushed by parts of 64 rows that codeSkipTable calls in order'

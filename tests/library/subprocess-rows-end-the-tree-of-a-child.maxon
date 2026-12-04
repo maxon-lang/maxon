@@ -1,0 +1,241 @@
+// A deadline of a wait, and subprocessEndTree, end the child and every process it started, not the child alone. The child of this
+// program starts a grandchild that runs until it is ended and says its id on its standard output, so that a grandchild that was
+// ended is a process that no longer runs; both are this program run again, which every system runs. A child that a spawn starts leads
+// a group of its own on Linux and macOS, so that a grandchild started by a spawn would not be in the child's tree there: on those the
+// child is a shell that starts the grandchild in the background, which stays in its group. At the deadline of a collected wait the
+// child and its tree end (the result is timedOut, never treeNotEnded), the output the child had written is kept (it holds the id of
+// the grandchild, which is no longer running) and the grandchild has ended. A child that is read from its pipe (StreamingSubprocess)
+// says its grandchild's id before its tree is ended, so that the grandchild is seen to run and then to have ended, by the same row.
+// A tree ended before any wait ends the same way and the wait then finds the child ended by the kill; a tree that is ended again
+// answers 0 as well; and the end of a tree is -1 for a child that has been waited for and for a word that names no child.
+// Which arm observes the grandchild: the streaming one, through endTree, which is the same endTreeOf path that the raw
+// subprocessEndTree takes, and the deadline arm after the fact (its id is in the output the deadline kept). The raw arms of the end
+// before the wait, of the end twice and of the end after the wait observe no grandchild, and prove no more than what their rows
+// answer (0, ended by the kill, -1, -1, 0): a raw collected child gives the test no pipe to read before the wait, so the test cannot
+// know that the grandchild exists when the end hits, and a grandchild asked about without that would be vacuously ended.
+// runs: manual
+// native-only
+//> deadline: kind=2 stdout kept=true timed=true
+//> after the deadline the grandchild has ended: true
+//> the grandchild of a streaming child runs: true
+//> the end of the tree of a streaming child: ended
+//> after the end the grandchild has ended: true
+//> the streaming child was ended by the kill: true
+//> the end of the tree: 0
+//> the child was ended by the kill: true
+//> the end of a tree after its wait: -1
+//> the end of a word that names no child: -1
+//> the end of a tree that was ended: 0
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let outputCollect = 2
+
+let noFlags = 0
+
+let parentEnvironment = 1
+
+let idleMs = 60000 as Milliseconds
+
+let killNumber = 9
+
+// The exit code of a child that the kill ended: Windows' TerminateProcess gives 1, and elsewhere it is 128 plus the signal.
+#if os(Windows)
+	let killedExit = 1 as ExitInt
+#else
+	let killedExit = 137 as ExitInt
+#endif
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// selfBlob is this program and the arguments that make it a child of a mode.
+function selfBlob(mode String) returns Blob
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return argv
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: mode)
+	return argv
+end 'selfBlob'
+
+// spawnBlob starts the program that a blob of tokens names, its output collected unless it is discarded, and gives its handle, or -1.
+function spawnBlob(argv Blob, tokens Count, stdoutKind Count) returns FullRangeInt
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), stdoutKind, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, noFlags, 0)
+end 'spawnBlob'
+
+// The child's script on Linux and macOS: it starts the grandchild (this program, $1, in the mode beat) in the background, which keeps
+// the group of the shell, says its id and goes on.
+let treeScript = "\"$1\" child beat >/dev/null 2>&1 & printf '%s\\n' \"$!\"; sleep 60"
+
+// treeExecutable is the program of the child of the tree: this program on Windows, the shell elsewhere.
+function treeExecutable() returns MxExecutable throws MxSubprocessError
+	#if os(Windows)
+		let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+		return MxExecutable.path(own.clone())
+	#else
+		return MxExecutable.name("sh")
+	#endif
+end 'treeExecutable'
+
+// treeArguments are the arguments of the child of the tree.
+function treeArguments() returns StringArray throws MxSubprocessError
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		arguments.push("child")
+		arguments.push("tree")
+	#else
+		let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+		arguments.push("-c")
+		arguments.push(treeScript.clone())
+		arguments.push("sh")
+		arguments.push(own.path.clone())
+	#endif
+	return arguments
+end 'treeArguments'
+
+// spawnTree starts the child of the tree, which has a grandchild in its tree, its output collected unless it is discarded, and gives
+// its handle, or -1.
+function spawnTree(stdoutKind Count) returns FullRangeInt
+	let executable = try treeExecutable() otherwise return -1
+	let arguments = try treeArguments() otherwise return -1
+	var argv = Blob.create(0)
+	appendToken(argv, token: executable.displayName())
+	var tokens = 1 as Count
+	for argument in arguments 'each'
+		appendToken(argv, token: argument)
+		tokens = try tokens + 1 otherwise return -1
+	end 'each'
+	return spawnBlob(argv, tokens: tokens, stdoutKind: stdoutKind)
+end 'spawnTree'
+
+// spawnStreamingTree starts the child of the tree with its output a pipe that this program reads.
+function spawnStreamingTree() returns StreamingSubprocess throws MxSubprocessError
+	return try StreamingSubprocess.spawn(try treeExecutable(), arguments: try treeArguments())
+end 'spawnStreamingTree'
+
+// beat is the grandchild: it runs until it is ended.
+function beat() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// tree is the child on Windows: it starts the grandchild, says its id and goes on.
+function tree() returns ExitCode
+	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3, stdoutKind: outputDiscard)
+	if grandchild == -1 then return 3
+	print("{__Builtins.subprocessGetPid(grandchild)}\n")
+	sleep(idleMs)
+	return 0
+end 'tree'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "tree" then return tree()
+	return 9
+end 'child'
+
+// idIn is the id that a text of the child's output says on its first line.
+function idIn(text String) returns Pid throws MxSubprocessError
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
+end 'idIn'
+
+// grandchildOf is the id that the child said, the first line of its output.
+function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	return try idIn(text)
+end 'grandchildOf'
+
+// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(id Pid)
+	if not Process.isAlive(id) then return
+	let word = __Builtins.processOpen(id as Count, 0, 0)
+	_ = __Builtins.processSignal(word, killNumber)
+	__Builtins.processClose(word)
+end 'endGrandchild'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// killedByKill is whether the result of a wait of a child says that the kill ended it.
+function killedByKill(ended FullRangeInt) returns bool
+	#if os(Windows)
+		return __Builtins.subprocessResultStatusKind(ended) == 0 and __Builtins.subprocessResultStatusCode(ended) == 1
+	#else
+		return __Builtins.subprocessResultStatusKind(ended) == 1 and __Builtins.subprocessResultStatusCode(ended) == 9
+	#endif
+end 'killedByKill'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	let handle = spawnTree(outputCollect)
+	if handle == -1 'unstarted'
+		print("the tree did not start: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
+		return 1
+	end 'unstarted'
+	let result = __Builtins.subprocessWaitCollect(handle, 2500)
+	let ran = __Builtins.subprocessResultDurationMs(result)
+	let said = String.init(__Builtins.subprocessResultStdout(result))
+	let kept = try idIn(said) otherwise (e) 'unsaid'
+		print("the child did not say its grandchild's id: {e.displayReason()}\n")
+		return 1
+	end 'unsaid'
+	print("deadline: kind={__Builtins.subprocessResultStatusKind(result)} stdout kept={said.byteLength() != 0} timed={ran >= 2000 and ran < 30000}\n")
+	__Builtins.subprocessResultRelease(result)
+	__Builtins.subprocessReleaseHandle(handle)
+	print("after the deadline the grandchild has ended: {not Process.isAlive(kept)}\n")
+	endGrandchild(kept)
+	var streaming = try spawnStreamingTree() otherwise (e) 'unspawned'
+		print("the tree did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let grandchild = try grandchildOf(streaming) otherwise (e) 'unsaid'
+		print("the tree did not start: {e.displayReason()}\n")
+		return 1
+	end 'unsaid'
+	print("the grandchild of a streaming child runs: {Process.isAlive(grandchild)}\n")
+	print("the end of the tree of a streaming child: {treeText(streaming.endTree())}\n")
+	print("after the end the grandchild has ended: {not Process.isAlive(grandchild)}\n")
+	let streamed = try streaming.wait() otherwise 0
+	print("the streaming child was ended by the kill: {streamed == killedExit}\n")
+	streaming.release()
+	endGrandchild(grandchild)
+	let second = spawnTree(outputCollect)
+	print("the end of the tree: {__Builtins.subprocessEndTree(second)}\n")
+	let ended = __Builtins.subprocessWaitCollect(second, 0)
+	print("the child was ended by the kill: {killedByKill(ended)}\n")
+	__Builtins.subprocessResultRelease(ended)
+	print("the end of a tree after its wait: {__Builtins.subprocessEndTree(second)}\n")
+	print("the end of a word that names no child: {__Builtins.subprocessEndTree(-1)}\n")
+	__Builtins.subprocessReleaseHandle(second)
+	let third = spawnTree(outputDiscard)
+	_ = __Builtins.subprocessEndTree(third)
+	print("the end of a tree that was ended: {__Builtins.subprocessEndTree(third)}\n")
+	__Builtins.subprocessReleaseHandle(third)
+	return 0
+end 'main'

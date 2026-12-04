@@ -23,7 +23,7 @@ well inside `Int`, so nothing panics and the reassigned value comes back.
 ```maxon
 typealias Int = int(0 to 1000000)
 
-function bump(n mutable Int) returns Int
+function bump(mutates n Int) returns Int
 	n = 99
 	return n
 end 'bump'
@@ -44,14 +44,14 @@ not.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
-function bump(n mutable Wide) returns Wide
+function bump(mutates n Wide) returns Wide
 	n = 99
 	return n
 end 'bump'
 
 function main() returns ExitCode
 	var v = 5 as Wide
-	return bump(v)
+	return try bump(v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -59,6 +59,7 @@ end 'main'
 ```
 
 <!-- test: out-of-range-write-through-a-byref-param-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Reading the pointee is not the same as not reading anything, and writing through it is a door like any other:
 `bump` doubles the `Small` it was handed by reference, and the sum of two in-range values is refused where it is
 written, on the line of the write. Every door into a `Small` `var` checks what it stores, and a slot nothing wrote
@@ -67,7 +68,7 @@ are **E3106**. So no out-of-range value can arrive at the parameter itself.
 ```maxon
 typealias Small = int(1 to 100)
 
-function bump(n mutable Small) returns Small
+function bump(mutates n Small) returns Small
 	n = n + n
 	return n
 end 'bump'
@@ -94,13 +95,13 @@ decided where the bounds are read, never where the site is recorded.
 ```maxon
 typealias Ratio = float(0.0 to 10.0)
 
-function scale(r mutable Ratio) returns Ratio
-	r = r * 2.0
+function scale(mutates r Ratio) returns Ratio
+	r = try (r * 2.0) as Ratio otherwise panic("out of range")
 	return r
 end 'scale'
 
 function main() returns ExitCode
-	var v = 3.0 as Ratio
+	var v = try 3.0 as Ratio otherwise panic("out of range")
 	let doubled = scale(v)
 	if doubled == 6.0 'exact'
 		return 6

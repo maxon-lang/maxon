@@ -1,0 +1,610 @@
+// The debug command, maxon's `debug --symbolize` and `--dump-info` (README, "Debug info"): it reads the sidecar that a build
+// with --debug-info wrote beside an executable, refusing one that describes another build of it, and names the source of
+// code offsets or prints the tables. With --verify-ir, a build that keeps spans also holds every span of its IR to the source
+// of the function it is in (verifySpans).
+
+// ripPrefix starts the address of a fault line (`panic: ... at rip=0x...`), which --symbolize takes as it is.
+let ripPrefix = "rip="
+
+// imagePrefix starts an offset from the start of the image, as macOS's `sample` prints one (`load address ... + 0x720`), which
+// --symbolize takes to the code by the place of the code in the image.
+let imagePrefix = "image="
+
+let debugFailureExit = 1 as ExitCode
+
+let debugSuccessExit = 0 as ExitCode
+
+// defaultStopTimeoutMs is how long a session waits for a stop, maxon's 10 seconds.
+let defaultStopTimeoutMs = 10000 as Count
+
+let millisPerSecond = 1000 as Count
+
+// debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...` or a session: a batch,
+// `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] <exe> [-- <program args>...]`, or a conversation, the
+// same without --batch and --commands, whose commands are read from standard input.
+function debugCommand(args StringArray) returns ExitCode
+	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true)
+	if args.count() >= 2 and args.get(1) != commandline.symbolizeFlag and args.get(1) != commandline.dumpInfoFlag 'conversation'
+		return debugSession(args, from: 1, batch: false)
+	end 'conversation'
+	if args.count() < 3 'usage'
+		printError(usage(commandline.debugCommandName))
+		return usageExitCode
+	end 'usage'
+	let exe = args.get(2).clone()
+	return match consumes loadSidecar(exe) 'loaded'
+		read(reader) gives debugWith(reader, args: args)
+		refused(reason) gives refuseDebug(exe, reason: reason)
+	end 'loaded'
+end 'debugCommand'
+
+// debugSession reads a session's options from the argument at from on, loads the sidecar beside the executable and runs
+// the session: a batch of the commands --commands names, or a conversation, which takes no --commands.
+function debugSession(args StringArray, from Count, batch bool) returns ExitCode
+	var commands = ""
+	var hasCommands = false
+	var budgetMs = defaultStopTimeoutMs
+	var exe = ""
+	var programArgs = StringArray.create(0)
+	var i = from
+	while i < args.count() 'options'
+		let a = args.get(i).clone()
+		if a == commandline.programArgumentsMark 'rest'
+			for k in sumCounts(i, b: 1) upto args.count() 'program'
+				programArgs.push(args.get(k).clone())
+			end 'program'
+			i = args.count()
+			continue 'options'
+		end 'rest'
+		if batch and hasPrefix(a, prefix: commandline.commandsPrefix) 'commands'
+			commands = a.sliceBytes(commandline.commandsPrefix.byteLength(), endPos: a.byteLength()).clone()
+			hasCommands = true
+		end 'commands' else if hasPrefix(a, prefix: commandline.stopTimeoutPrefix) 'timeout'
+			match consumes secondsAsMillis(a.sliceBytes(commandline.stopTimeoutPrefix.byteLength(), endPos: a.byteLength())) 'seconds'
+				some(ms) then budgetMs = ms
+				none then return refuseOption(a)
+			end 'seconds'
+		end 'timeout' else if exe == "" 'exe'
+			exe = a
+		end 'exe' else 'extra'
+			return refuseOption(a)
+		end 'extra'
+		i = sumCounts(i, b: 1)
+	end 'options'
+	if (batch and not hasCommands) or exe == "" 'usage'
+		printError(usage(commandline.debugCommandName))
+		return usageExitCode
+	end 'usage'
+	if not batch 'conversation'
+		return match consumes loadSidecar(exe) 'loaded'
+			read(reader) gives debugger.runRepl(exe, reader: reader, arguments: programArgs, budgetMs: budgetMs)
+			refused(reason) gives refuseDebug(exe, reason: reason)
+		end 'loaded'
+	end 'conversation'
+	let script = debugger.batchCommands(commands)
+	if not script.isSome() 'unreadable'
+		printError("debug: the commands file '{commands}' cannot be read\n")
+		return debugFailureExit
+	end 'unreadable'
+	return match consumes loadSidecar(exe) 'loaded'
+		read(reader) gives debugger.runBatch(exe, reader: reader, arguments: programArgs, commands: script.unwrap(), budgetMs: budgetMs)
+		refused(reason) gives refuseDebug(exe, reason: reason)
+	end 'loaded'
+end 'debugSession'
+
+function refuseOption(option String) returns ExitCode
+	printError("debug: '{option}' is not an option of a session, or is not a number of seconds from 0.001\n")
+	return debugFailureExit
+end 'refuseOption'
+
+let decimalPoint = 46 as Byte
+
+// secondsAsMillis is a number of seconds, with up to three decimals, in milliseconds, none for 0 or a spelling that is not.
+function secondsAsMillis(spelled String) returns Option with Count
+	var point = spelled.byteLength()
+	for i in 0 upto spelled.byteLength() 'point'
+		if spelled.byteAt(i) == decimalPoint and point == spelled.byteLength() then point = i
+	end 'point'
+	let whole = spelled.sliceBytes(0, endPos: point)
+	var fraction = "" if point == spelled.byteLength() else spelled.sliceBytes(sumCounts(point, b: 1), endPos: spelled.byteLength()).clone()
+	if fraction.byteLength() > 3 then fraction = fraction.sliceBytes(0, endPos: 3).clone()
+	while fraction.byteLength() < 3 'pad'
+		fraction = "{fraction}0"
+	end 'pad'
+	let seconds = (debugger.parseNumber(whole) if whole != "" else Option.some(0 as Count))
+	let millis = debugger.parseNumber(fraction)
+	if not seconds.isSome() or not millis.isSome() then return Option.none
+	let total = try seconds.unwrap() * millisPerSecond + millis.unwrap() otherwise return Option.none
+	if total == 0 then return Option.none
+	return Option.some(total)
+end 'secondsAsMillis'
+
+function refuseDebug(exe String, reason String) returns ExitCode
+	printError("debug: {exe}: {reason}\n")
+	return debugFailureExit
+end 'refuseDebug'
+
+function debugWith(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
+	if (try args.get(1) otherwise panic("args: index out of range")) == commandline.symbolizeFlag then return symbolizeOffsets(reader, args: args)
+	return dumpInfo(reader, args: args)
+end 'debugWith'
+
+// loadSidecar reads the sidecar beside the executable at exe and holds it to the executable's code: its build id must be the
+// digest of the code the sidecar's layout figures place in the image.
+function loadSidecar(exe String) returns mxdbg.MxdbgParse
+	let sidecarPath = backend.sidecarPathOf(exe)
+	let path = try FilePath.from(sidecarPath) otherwise return mxdbg.MxdbgParse.refused("'{sidecarPath}' is not a path")
+	if not File.exists(path.clone()) 'absent'
+		return mxdbg.MxdbgParse.refused("no debug info at {sidecarPath}: build the executable with --debug-info")
+	end 'absent'
+	let text = try File.readText(path) otherwise return mxdbg.MxdbgParse.refused("cannot read {sidecarPath}")
+	return match consumes mxdbg.MxdbgReader.parse(text.toByteArray()) 'parsed'
+		read(reader) gives vouchedSidecar(reader, exe: exe)
+		refused(reason) gives mxdbg.MxdbgParse.refused("{sidecarPath}: {reason}")
+	end 'parsed'
+end 'loadSidecar'
+
+// sidecarWalkFault is what keeps the sidecar beside the executable at exe from being walked, as maxon's runner walks the one a
+// `<!-- DebugInfo -->` case builds, or nothing: it must load (its tables in the file, every type id in the type table), name
+// some type, and give the functions windows of locals that follow each other with no gap or overlap.
+function sidecarWalkFault(exe String) returns Option with String
+	return match consumes loadSidecar(exe) 'loaded'
+		read(reader) gives walkFault(reader)
+		refused(reason) gives Option.some("the sidecar cannot be read: {reason}")
+	end 'loaded'
+end 'sidecarWalkFault'
+
+function walkFault(reader mxdbg.MxdbgReader) returns Option with String
+	if reader.typeCount() == 0 then return Option.some("the sidecar describes no type")
+	var next = 0 as Count
+	for i in 0 upto reader.functionCount() 'functions'
+		if reader.funcLocalFirst(i) != next 'apart'
+			return Option.some("function {i} ({reader.funcName(i)}) opens its locals at {reader.funcLocalFirst(i)}, where the functions before it end at {next}")
+		end 'apart'
+		next = sumCounts(next, b: reader.funcLocalCount(i))
+	end 'functions'
+	return Option.none
+end 'walkFault'
+
+function vouchedSidecar(consumes reader mxdbg.MxdbgReader, exe String) returns mxdbg.MxdbgParse
+	let exePath = try FilePath.from(exe) otherwise return mxdbg.MxdbgParse.refused("'{exe}' is not a path")
+	let image = (try File.readText(exePath) otherwise return mxdbg.MxdbgParse.refused("cannot read the executable")).toByteArray()
+	let code = codeOfImage(image, reader: reader)
+	if not code.isSome() 'unplaced'
+		return mxdbg.MxdbgParse.refused("the debug info does not place the code in this executable: it describes another build of it")
+	end 'unplaced'
+	if not reader.buildIdMatches(backend.codeBuildId(code.unwrap())) 'stale'
+		return mxdbg.MxdbgParse.refused("the debug info describes a different build of this executable: build it again with --debug-info")
+	end 'stale'
+	return mxdbg.MxdbgParse.read(reader)
+end 'vouchedSidecar'
+
+// codeOfImage is the code of an executable, which the sidecar's figures place at ImageTextRva from its base, ImageTextBytes
+// long: in a PE image at the file offset of the section at that address, and in an ELF or Mach-O image, whose code segment
+// maps the file from its start, at that offset of the file.
+function codeOfImage(image ByteArray, reader mxdbg.MxdbgReader) returns Option with ByteArray
+	var start = 0 as Count
+	var bytes = 0 as Count
+	match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
+		some(rva) then start = rva
+		none then return Option.none
+	end 'rva'
+	match consumes reader.figureCountNamed(mxdbg.ImageTextBytesFigureName) 'size'
+		some(size) then bytes = size
+		none then return Option.none
+	end 'size'
+	if isPeImage(image) 'pe'
+		match peFileOffset(image, rva: start) 'placed'
+			some(at) then start = at
+			none then return Option.none
+		end 'placed'
+	end 'pe'
+	let finish = try start + bytes otherwise return Option.none
+	if finish > image.count() then return Option.none
+	var code = ByteArray.create(0)
+	for i in start upto finish 'bytes'
+		code.push(image.get(i))
+	end 'bytes'
+	return Option.some(code)
+end 'codeOfImage'
+
+// The PE fields that place a section: the offset of the PE header, and in it the section count, the optional header's
+// size and where the section table starts after it; in a section's header, its address and its file offset.
+let peSignatureOffsetAt = 60 as Count
+
+let peSectionCountAt = 6 as Count
+
+let peOptionalSizeAt = 20 as Count
+
+let peSectionTableAt = 24 as Count
+
+let peSectionHeaderBytes = 40 as Count
+
+let peSectionAddressAt = 12 as Count
+
+let peSectionFileOffsetAt = 20 as Count
+
+let dosMagic0 = 77 as Byte
+
+let dosMagic1 = 90 as Byte
+
+function isPeImage(image ByteArray) returns bool
+	return image.count() > peSignatureOffsetAt and image.get(0) == dosMagic0 and image.get(1) == dosMagic1
+end 'isPeImage'
+
+// peFileOffset is the file offset of the PE section whose address is rva.
+function peFileOffset(image ByteArray, rva Count) returns Option with Count
+	let pe = littleEndian(image, at: peSignatureOffsetAt, bytes: 4)
+	let sections = littleEndian(image, at: sumCounts(pe, b: peSectionCountAt), bytes: 2)
+	let optional = littleEndian(image, at: sumCounts(pe, b: peOptionalSizeAt), bytes: 2)
+	let table0 = sumCounts(pe, b: sumCounts(peSectionTableAt, b: optional))
+	for s in 0 upto sections 'sections'
+		let header = sumCounts(table0, b: try s * peSectionHeaderBytes otherwise panic("debug: a section past memory"))
+		if littleEndian(image, at: sumCounts(header, b: peSectionAddressAt), bytes: 4) == rva 'found'
+			return Option.some(littleEndian(image, at: sumCounts(header, b: peSectionFileOffsetAt), bytes: 4))
+		end 'found'
+	end 'sections'
+	return Option.none
+end 'peFileOffset'
+
+// littleEndian is the word of bytes bytes at at, or 0 past the end of the image.
+function littleEndian(image ByteArray, at Count, bytes Count) returns Count
+	var v = 0 as Count
+	var i = bytes
+	while i > 0 'bytes'
+		i = i - 1
+		let place = sumCounts(at, b: i)
+		if place >= image.count() then return 0
+		v = try (v shl debugByteBits) or (image.get(place) as Count) otherwise panic("debug: a word past 64 bits")
+	end 'bytes'
+	return v
+end 'littleEndian'
+
+let debugByteBits = 8 as Count
+
+function sumCounts(a Count, b Count) returns Count
+	return try a + b otherwise panic("debug: an offset past memory")
+end 'sumCounts'
+
+// symbolizeOffsets prints, for each code offset (decimal or 0x hexadecimal) or fault address (rip=0x...), where it is in the
+// source, the function it is in, and each inlined call it is in, innermost first.
+function symbolizeOffsets(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
+	var code = debugSuccessExit
+	for i in 3 upto args.count() 'offsets'
+		match parseCodeOffset(reader, spelled: args.get(i)) 'parsed'
+			some(offset) then print(symbolized(reader, offset: offset))
+			none then code = unparsedOffset(args.get(i))
+		end 'parsed'
+	end 'offsets'
+	return code
+end 'symbolizeOffsets'
+
+function unparsedOffset(spelled String) returns ExitCode
+	printError("Not a code offset: '{spelled}' (use decimal, 0x-prefixed hex, image=0x<offset> from the image's start, or rip=0x<address> of a fault line).\n")
+	return debugFailureExit
+end 'unparsedOffset'
+
+// parseCodeOffset is the code offset spelled: a number, or a fault line's address, which the image's base and the place of
+// its code take it to.
+function parseCodeOffset(reader mxdbg.MxdbgReader, spelled String) returns Option with Count
+	if hasPrefix(spelled, prefix: imagePrefix) then return parseImageOffset(reader, spelled: spelled.sliceBytes(imagePrefix.byteLength(), endPos: spelled.byteLength()))
+	if not hasPrefix(spelled, prefix: ripPrefix) then return debugger.parseNumber(spelled)
+	var address = 0 as Count
+	var textRva = 0 as Count
+	match consumes debugger.parseNumber(spelled.sliceBytes(ripPrefix.byteLength(), endPos: spelled.byteLength())) 'address'
+		some(a) then address = a
+		none then return Option.none
+	end 'address'
+	match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
+		some(rva) then textRva = rva
+		none then return Option.none
+	end 'rva'
+	let codeStart = try reader.imageBase() + textRva otherwise return Option.none
+	let offset = try address - codeStart otherwise return Option.none
+	return Option.some(offset)
+end 'parseCodeOffset'
+
+// parseImageOffset is the code offset of an offset from the start of the image: the offset less the place of the code in the
+// image, which a sampler's offset from the load address is (on macOS the code starts after the Mach-O header, 0x400 in).
+function parseImageOffset(reader mxdbg.MxdbgReader, spelled String) returns Option with Count
+	var offset = 0 as Count
+	var textRva = 0 as Count
+	match consumes debugger.parseNumber(spelled) 'offset'
+		some(o) then offset = o
+		none then return Option.none
+	end 'offset'
+	match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
+		some(rva) then textRva = rva
+		none then return Option.none
+	end 'rva'
+	let code = try offset - textRva otherwise return Option.none
+	return Option.some(code)
+end 'parseImageOffset'
+
+// symbolized is maxon's line for a code offset, `0x0151  app.maxon:25:15  (in main)`, and a line for each inlined call the
+// code is in, innermost first, `  inlined leaf called at app.maxon:40:3`.
+function symbolized(reader mxdbg.MxdbgReader, offset Count) returns String
+	let fn = reader.functionAt(offset)
+	if not fn.isSome() then return "{hexOffset(offset)}  <no line>\n"
+	let f = fn.unwrap()
+	var line = "<no line>"
+	match reader.rowAt(f, offset: offset) 'row'
+		some(r) then line = reader.place(reader.lineFile(r), line: reader.lineLine(r), column: reader.lineColumn(r))
+		none then break
+	end 'row'
+	var out = ByteArray.create(0)
+	out.append("{hexOffset(offset)}  {line}  (in {reader.funcName(f)})\n".toByteArray())
+	var site = reader.siteAt(offset)
+	while site.isSome() 'sites'
+		let s = site.unwrap()
+		out.append("  inlined {reader.siteName(s)} called at {reader.place(reader.siteCallFile(s), line: reader.siteCallLine(s), column: reader.siteCallColumn(s))}\n".toByteArray())
+		let parent = reader.siteParent(s)
+		site = Option.none
+		if parent != mxdbg.MxdbgNoInlineSite then site = Option.some(parent as Count)
+	end 'sites'
+	return String.from(out)
+end 'symbolized'
+
+// hexOffset is 0x and the offset in at least four hexadecimal digits.
+function hexOffset(offset Count) returns String
+	return "0x{offset:04x}"
+end 'hexOffset'
+
+// The sections of --dump-info, maxon's that the sidecar fills.
+let dumpSections = "header|files|functions|types|lines|inline|layout"
+
+// dumpInfo prints the sections named after the executable, or every one.
+function dumpInfo(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
+	var sections = StringArray.create(0)
+	for i in 3 upto args.count() 'named'
+		if not isDumpSection(args.get(i)) 'unknown'
+			printError("debug --dump-info: '{args.get(i)}' is not a section ({dumpSections}).\n")
+			return debugFailureExit
+		end 'unknown'
+		sections.push(args.get(i).clone())
+	end 'named'
+	if sections.count() == 0 then sections = dumpSectionNames()
+	var out = ByteArray.create(0)
+	for i in 0 upto sections.count() 'sections'
+		out.append(dumpSection(reader, name: sections.get(i)).toByteArray())
+	end 'sections'
+	print(String.from(out))
+	return debugSuccessExit
+end 'dumpInfo'
+
+function dumpSectionNames() returns StringArray
+	var names = StringArray.create(0)
+	names.push("header")
+	names.push("files")
+	names.push("functions")
+	names.push("types")
+	names.push("lines")
+	names.push("inline")
+	names.push("layout")
+	return names
+end 'dumpSectionNames'
+
+function isDumpSection(name String) returns bool
+	let names = dumpSectionNames()
+	for i in 0 upto names.count() 'names'
+		if names.get(i) == name then return true
+	end 'names'
+	return false
+end 'isDumpSection'
+
+function dumpSection(reader mxdbg.MxdbgReader, name String) returns String
+	var out = ByteArray.create(0)
+	if name == "header" 'header'
+		out.append("  target:   {reader.target()}\n  build-id: {reader.buildIdHex()}\n  root:     {reader.sourceRoot()}\n  compiler: {reader.compiler()}\n".toByteArray())
+	end 'header' else if name == "files" 'files'
+		out.append("  files ({reader.fileCount()}):\n".toByteArray())
+		for i in 0 upto reader.fileCount() 'each'
+			out.append("    [{i}] {reader.fileName(i)}\n".toByteArray())
+		end 'each'
+	end 'files' else if name == "functions" 'functions'
+		out.append("  functions ({reader.functionCount()}):\n".toByteArray())
+		let arch = archOfTriple(reader.target())
+		for i in 0 upto reader.functionCount() 'each'
+			out.append("    {reader.funcName(i)}  [{hexOffset(reader.funcStart(i))}, {hexOffset(reader.funcEnd(i))})  prologue=+{hexOffset(reader.funcPrologueOffset(i) as Count)}  frame={hexOffset(reader.funcFrameSize(i) as Count)}  params={reader.funcParamCount(i)}  lines={reader.funcLineCount(i)}  locals={reader.funcLocalCount(i)}  origin={mxdbg.mxdbgOriginName(reader.funcOrigin(i))}\n".toByteArray())
+			for k in reader.funcLocalFirst(i) upto sumCounts(reader.funcLocalFirst(i), b: reader.funcLocalCount(i)) 'locals'
+				out.append(localLine(reader, k: k, arch: arch).toByteArray())
+			end 'locals'
+		end 'each'
+	end 'functions' else if name == "types" 'types'
+		out.append("  types ({reader.typeCount()}):\n".toByteArray())
+		for i in 0 upto reader.typeCount() 'each'
+			out.append(typeLines(reader, i: i).toByteArray())
+		end 'each'
+	end 'types' else if name == "lines" 'lines'
+		out.append("  line table ({reader.lineCount()}):\n".toByteArray())
+		for i in 0 upto reader.lineCount() 'each'
+			out.append("    {hexOffset(reader.lineOffset(i))}  {reader.place(reader.lineFile(i), line: reader.lineLine(i), column: reader.lineColumn(i))}{lineFlagTags(reader.lineFlags(i))}\n".toByteArray())
+		end 'each'
+	end 'lines' else if name == "inline" 'inline'
+		out.append("  inline sites ({reader.siteCount()}):\n".toByteArray())
+		for i in 0 upto reader.siteCount() 'sites'
+			var parent = ""
+			if reader.siteParent(i) != mxdbg.MxdbgNoInlineSite then parent = "  in [{reader.siteParent(i)}]"
+			out.append("    [{i}] {reader.siteName(i)}  called at {reader.place(reader.siteCallFile(i), line: reader.siteCallLine(i), column: reader.siteCallColumn(i))}{parent}  origin={mxdbg.mxdbgOriginName(reader.siteOrigin(i))}\n".toByteArray())
+		end 'sites'
+		out.append("  inline ranges ({reader.rangeCount()}):\n".toByteArray())
+		for i in 0 upto reader.rangeCount() 'ranges'
+			out.append("    [{hexOffset(reader.rangeStart(i))}, {hexOffset(reader.rangeEnd(i))})  [{reader.rangeSite(i)}]\n".toByteArray())
+		end 'ranges'
+	end 'inline' else if name == "layout" 'layout'
+		out.append("  image base: {hexOffset(reader.imageBase())}\n".toByteArray())
+		for i in 0 upto reader.figureCount() 'each'
+			out.append("    {reader.figureName(i)} = {reader.figure(i)}\n".toByteArray())
+		end 'each'
+	end 'layout' else 'unknown'
+		panic("debug: a section that isDumpSection does not know: {name}")
+	end 'unknown'
+	return String.from(out)
+end 'dumpSection'
+
+// localLine is a local of a function as maxon's dump has it: its name, the code it holds over, where it is, and its type; a
+// register by its name, a slot by its displacement from the frame pointer, an indirect value marked * and a parameter that the
+// caller's place holds marked by reference.
+function localLine(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) returns String
+	let kind = reader.localKind(k)
+	let value = reader.localValue(k)
+	var place = mxdbg.mxdbgLocKindName(kind)
+	if kind == mxdbg.MxdbgLocKindStackSlot 'slot'
+		let fp = backend.registerName(arch, number: backend.framePointerNumber(arch))
+		if value >= 0 'above'
+			place = "[{fp}+{hexOffset(value as Count)}]"
+		end 'above' else 'below'
+			place = "[{fp}-{hexOffset((0 - value) as Count)}]"
+		end 'below'
+	end 'slot' else if kind == mxdbg.MxdbgLocKindRegister 'register'
+		place = backend.registerName(arch, number: try value as Count otherwise panic("debug: a register below 0"))
+	end 'register'
+	var marks = ""
+	if (reader.localFlags(k) and mxdbg.MxdbgLocalFlagIndirect) != 0 then marks = " *"
+	if (reader.localFlags(k) and mxdbg.MxdbgLocalFlagSecondWord) != 0 then marks = "{marks} (second word)"
+	if (reader.localFlags(k) and mxdbg.MxdbgLocalFlagByRef) != 0 then marks = "{marks} (by reference)"
+	return "        {reader.localName(k)}  [{hexOffset(reader.localStart(k))}, {hexOffset(reader.localEnd(k))})  {place}{marks}  : {reader.typeName(reader.localType(k) as Count)}\n"
+end 'localLine'
+
+// typeLines are a type and its fields as maxon's dump has them: the element of an array first, then each field at its offset.
+function typeLines(reader mxdbg.MxdbgReader, i Count) returns String
+	var signed = ""
+	if (reader.typeFlags(i) and mxdbg.MxdbgTypeFlagSigned) != 0 then signed = " signed"
+	var out = ByteArray.create(0)
+	out.append("    [{i}] {reader.typeName(i)}  {mxdbg.mxdbgTypeKindName(reader.typeKind(i))}{signed}  size={reader.typeSize(i)} align={reader.typeAlign(i)}  fields={reader.typeFieldCount(i)}\n".toByteArray())
+	if reader.typeElement(i) != mxdbg.MxdbgNoElementType 'element'
+		out.append("        element : {typeNameHeld(reader, i: reader.typeElement(i) as Count)}\n".toByteArray())
+	end 'element'
+	for k in reader.typeFieldFirst(i) upto sumCounts(reader.typeFieldFirst(i), b: reader.typeFieldCount(i)) 'fields'
+		out.append("        +{hexOffset(reader.fieldOffset(k) as Count)}  {reader.fieldName(k)} : {typeNameHeld(reader, i: reader.fieldType(k) as Count)}\n".toByteArray())
+	end 'fields'
+	return String.from(out)
+end 'typeLines'
+
+// typeNameHeld is the name of the type i, marked where its entry is of a record held in place among its holder's words.
+function typeNameHeld(reader mxdbg.MxdbgReader, i Count) returns String
+	if mxdbg.mxdbgTypeKindIsInPlace(reader.typeKind(i)) then return "{reader.typeName(i)} (in place)"
+	return reader.typeName(i)
+end 'typeNameHeld'
+
+// archOfTriple is the architecture of a target as the sidecar's header names it.
+function archOfTriple(triple String) returns ast.TargetArch
+	for kind in ast.TargetArch.allCases 'arches'
+		let prefix = "{ast.archName(kind).toLower()}-"
+		if triple.byteLength() > prefix.byteLength() and triple.sliceBytes(0, endPos: prefix.byteLength()) == prefix 'named'
+			return kind
+		end 'named'
+	end 'arches'
+	panic("debug: the sidecar names the target {triple}, which this compiler does not know")
+end 'archOfTriple'
+
+// lineFlagTags are the flags of a row as maxon's dump spells them.
+function lineFlagTags(flags mxdbg.MxdbgIndex) returns String
+	var tags = ""
+	if (flags and mxdbg.MxdbgLineFlagStatement) != 0 then tags = "statement"
+	if (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then tags = "line-entry" if tags == "" else "{tags}, line-entry"
+	return "" if tags == "" else "  [{tags}]"
+end 'lineFlagTags'
+
+// verifySpans holds the spans of every lowered function to the source of the function each is in, which --verify-ir asks of a
+// build that keeps them, and stops at the first that is not: an instruction of the function's own body is at a statement of
+// its declaration, from its header down to its end, and one of a copy of a callee at one of the callee's.
+function verifySpans(p ast.Project, lowered opt.LoweredLists)
+	let ms = ast.ModuleState.ofProject()
+	for m in 0 upto lowered.count() 'modules'
+		for fn in lowered.get(m) 'functions'
+			let own = functionSource(p, ms: ms, fid: fn.decl)
+			verifyFunctionSpans(p, ms: ms, f: fn, own: own)
+		end 'functions'
+	end 'modules'
+end 'verifySpans'
+
+// SourceRange is the text of a function's declaration in its module, or none for a function no declaration of the source has.
+type SourceRange
+	var held as bool
+	var module as diag.ModuleID
+	var start as diag.U32
+	var finish as diag.U32
+
+	static function none() returns SourceRange
+		return SourceRange{held: false, module: diag.stdlibID, start: 0, finish: 0}
+	end 'none'
+
+	static function make(module diag.ModuleID, start diag.U32, finish diag.U32) returns SourceRange
+		return SourceRange{held: true, module: module, start: start, finish: finish}
+	end 'make'
+
+	function holds(span ir.Word) returns bool
+		return ir.spanModule(span) == module and ir.spanOffset(span) >= start and ir.spanOffset(span) <= finish
+	end 'holds'
+end 'SourceRange'
+
+typealias SourceRangeList = Array with SourceRange
+
+// functionSource is the source of a declared function, an instance's that of its generic: from the start of its header's
+// line to the start of the line of its end, found by the layout (bodyEnd). A function whose node is no header's, a closure's
+// or a behaviour's, has none of its own.
+function functionSource(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns SourceRange
+	var origin = fid
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin != ast.noFunc 'instance'
+		origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin
+	end 'instance'
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID
+	if module < 0 or node == 0 or p.moduleAt(ast.modIndex(module)).files.count() == 0 then return SourceRange.none()
+	let m = ast.modIndex(module)
+	let file = ast.findFileIndex(p.moduleAt(m).files, offset: p.moduleAt(m).tree.startOf(node))
+	return declaredSource(p.moduleAt(m).tree.text, module: module, start: p.moduleAt(m).tree.startOf(node) as Count, fileEnd: p.moduleAt(m).fileAt(file).endOff as Count)
+end 'functionSource'
+
+// declaredSource is functionSource of a declaration that starts at start of text, in a file that ends at fileEnd.
+function declaredSource(text String, module diag.ModuleID, start Count, fileEnd Count) returns SourceRange
+	var lineStart = start
+	while lineStart > 0 and text.byteAt(lineStart - 1) != newlineByte 'back'
+		lineStart = lineStart - 1
+	end 'back'
+	let lineEnd = endOfLine(text, at: lineStart, finish: fileEnd)
+	let tabs = indentOf(text, at: lineStart, lineEnd: lineEnd)
+	let content = afterModifiers(text, at: try lineStart + tabs otherwise panic("debug: a line past memory"), lineEnd: lineEnd)
+	if not isFunctionHeader(text, at: content) then return SourceRange.none()
+	let after = try lineEnd + 1 otherwise panic("debug: a line past memory")
+	var finish = bodyEnd(text, after: after, finish: fileEnd, tabs: tabs)
+	if finish == after then finish = fileEnd
+	return SourceRange.make(module, start: try lineStart as diag.U32 otherwise panic("debug: an offset past 32 bits"), finish: try finish as diag.U32 otherwise panic("debug: an offset past 32 bits"))
+end 'declaredSource'
+
+// verifyFunctionSpans holds the spans of f, and of its bodies, to own, the source of the function f's body is, and to the
+// sources of the callees of its inline sites.
+function verifyFunctionSpans(p ast.Project, ms ast.ModuleState, f ir.IrFunction, own SourceRange)
+	if f.keepsSpans 'kept'
+		let sites = ir.sitesOf(f)
+		var sources = SourceRangeList.create(0)
+		for s in 0 upto sites.count() 'callees'
+			sources.push(functionSource(p, ms: ms, fid: sites.get(s).callee))
+		end 'callees'
+		for k in 0 upto f.spans.count() 'spans'
+			verifySpan(p, f: f, own: own, sources: sources, span: f.spans.get(k), what: "instruction {k}")
+		end 'spans'
+		for s in 0 upto sites.count() 'sites'
+			verifySpan(p, f: f, own: own, sources: sources, span: sites.get(s).call, what: "the call of inline site {s}")
+		end 'sites'
+	end 'kept'
+	for b in 0 upto f.bodies.count() 'bodies'
+		var body = functionSource(p, ms: ms, fid: f.bodies.get(b).decl)
+		if not body.held then body = own.clone()
+		verifyFunctionSpans(p, ms: ms, f: f.bodies.get(b), own: body)
+	end 'bodies'
+end 'verifyFunctionSpans'
+
+// verifySpan holds one span of f to the source it is in: own for its own body's, and sources[s] for site s's.
+function verifySpan(p ast.Project, f ir.IrFunction, own SourceRange, sources SourceRangeList, span ir.Word, what String)
+	if span == ir.noSpan or p.moduleAt(ast.modIndex(ir.spanModule(span))).files.count() == 0 then return
+	let field = ir.spanSite(span)
+	let inlined = field != ir.ownBody
+	let held = (try sources.get(ir.pred(field)) otherwise panic("sources: index out of range")).held if inlined else own.held
+	let holds = (try sources.get(ir.pred(field)) otherwise panic("sources: index out of range")).holds(span) if inlined else own.holds(span)
+	if held and not holds 'outside'
+		let at = ast.locateModuleOffset(p.moduleAt(ast.modIndex(ir.spanModule(span))), offset: ir.spanOffset(span))
+		panic("driver: the span of {what} of {f.name} (site {field}) is at {at.file}:{at.line}:{at.col}, outside the source of the function it is in")
+	end 'outside'
+end 'verifySpan'

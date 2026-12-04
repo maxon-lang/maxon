@@ -1,0 +1,35 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// native-only
+// The sampler's Mach rows are libSystem imports on macOS: the process's own task lists its threads (task_threads, whose
+// array of ports the kernel maps into the process), the first thread answers THREAD_BASIC_INFO (thread_info), the task
+// answers MACH_TASK_BASIC_INFO (task_info), and each thread's port and the array are given back (mach_port_deallocate,
+// mach_vm_deallocate). A task's own task needs no entitlement.
+//> task true
+//> threads 0 true
+//> thread info 0
+//> task info 0
+//> released 0 0
+function main() returns ExitCode
+	let scratch = __ManagedPages.reserve(4096)
+	let base = try scratch.base() as Count otherwise panic("a base is no negative word")
+	let task = __Builtins.profileMachSelfTask()
+	print("task {task != 0}\n")
+	let listed = __Builtins.profileMachTaskThreads(task, base, base + 8)
+	let threads = try __Builtins.profileReadWord(base, 0) as Count otherwise 0
+	let count = (__Builtins.profileReadWord(base, 8) and 0xFFFFFFFF) as Count
+	print("threads {listed} {count >= 1}\n")
+	let first = __Builtins.profileReadWord(threads, 0) and 0xFFFFFFFF
+	__Builtins.profileWriteWord(base, 16, 10)
+	print("thread info {__Builtins.profileMachThreadInfo(first, 3, base + 64, base + 16)}\n")
+	__Builtins.profileWriteWord(base, 16, 12)
+	print("task info {__Builtins.profileMachTaskInfo(task, 20, base + 256, base + 16)}\n")
+	var failed = 0 as Count
+	for i in 0 upto count 'ports'
+		let at = threads + i * 4
+		let port = __Builtins.profileReadWord(at, 0) and 0xFFFFFFFF
+		if __Builtins.profileMachReleasePort(task, port) != 0 then failed = try failed + 1 otherwise 0
+	end 'ports'
+	let bytes = count * 4
+	print("released {failed} {__Builtins.profileMachReleaseMemory(task, threads, bytes)}\n")
+	return 0
+end 'main'

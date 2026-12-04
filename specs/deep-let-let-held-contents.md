@@ -25,22 +25,23 @@ immutable data is refused at, directly, through a call result, or through a merg
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias EntryArray = Array with Entry
 
 type Entry
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 	export var weight as Integer
 
-	static function create(name immutable ByteArray) returns Self
-		return Self{name: name, weight: 0}
+	static function create(name frozen with ByteArray) returns Self
+		return Self{name: name.clone(), weight: 0}
 	end 'create'
 end 'Entry'
 
 type Source
-	export let title as immutable ByteArray
+	export let title as frozen with ByteArray
 
 	static function create() returns Self
-		return Self{title: b"title"}
+		return Self{title: freeze(b"title")}
 	end 'create'
 end 'Source'
 
@@ -51,7 +52,7 @@ type Registry
 		return Self{entries: EntryArray.create(0)}
 	end 'create'
 
-	function add(name immutable ByteArray)
+	function add(mutates self, name frozen with ByteArray)
 		self.entries.push(Entry.create(name))
 	end 'add'
 
@@ -61,11 +62,10 @@ type Registry
 end 'Registry'
 
 function main() returns ExitCode
-	let registry = Registry.create()
+	var registry = Registry.create()
 	let source = Source.create()
 	registry.add(source.title)
-
-	return registry.total() as ExitCode
+	return try registry.total() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -73,10 +73,13 @@ end 'main'
 ```
 
 <!-- test: error.a-parameter-kept-in-a-var-field-of-a-pushed-record-refuses-an-immutable-argument -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `name` is a `var` field here, so the pushed entry holds a mutable `ByteArray`, and the `immutable` `source.title` is refused for it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias EntryArray = Array with Entry
 
 type Entry
@@ -89,7 +92,7 @@ type Entry
 end 'Entry'
 
 type Source
-	export let title as immutable ByteArray
+	export let title as frozen with ByteArray
 
 	static function create() returns Self
 		return Self{title: b"title"}
@@ -116,7 +119,6 @@ function main() returns ExitCode
 	var registry = Registry.create()
 	let source = Source.create()
 	registry.add(source.title)
-
 	return registry.total() as ExitCode
 end 'main'
 ```
@@ -129,6 +131,7 @@ error E3207: <fragment>:41:15: 'add' writes 'name' (line 30: a result read from 
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias EntryArray = Array with Entry
 
 type Entry
@@ -155,7 +158,7 @@ type Registry
 		return Self{entries: EntryArray.create(0)}
 	end 'create'
 
-	function add(id Integer)
+	function add(mutates self, id Integer)
 		self.entries.push(Entry.create(id))
 	end 'add'
 
@@ -165,11 +168,10 @@ type Registry
 end 'Registry'
 
 function main() returns ExitCode
-	let registry = Registry.create()
+	var registry = Registry.create()
 	let source = Source.create()
 	registry.add(source.size)
-
-	return registry.total() as ExitCode
+	return try registry.total() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -195,8 +197,8 @@ type Walker
 		return Self{target: Target.none}
 	end 'create'
 
-	function aim(next Target)
-		self.target = next
+	function aim(mutates self, next Target)
+		self.target = next.clone()
 	end 'aim'
 
 	function aimed() returns bool
@@ -212,12 +214,11 @@ function fallback() returns Target
 end 'fallback'
 
 function main() returns ExitCode
-	let walker = Walker.create()
+	var walker = Walker.create()
 	walker.aim(NoTarget)
 	walker.aim(fallback())
 	let chosen = Target.named("x") if walker.aimed() else NoTarget
 	walker.aim(chosen)
-
 	return 0
 end 'main'
 ```
@@ -226,6 +227,8 @@ end 'main'
 ```
 
 <!-- test: error.a-union-case-with-a-payload-in-a-module-let-is-refused-at-every-door -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The same three doors as the case above with a module-level `let` that holds a case with a payload. `Target` has a plain `ByteArray` payload, but the value is `immutable` image data, so the case is refused where it is built, the `immutable` result that returns it is refused, and the pass to a `var` field that would keep it as a second holder is refused.
 
 ```maxon
@@ -255,7 +258,7 @@ type Walker
 	end 'aimed'
 end 'Walker'
 
-function fallback() returns immutable Target
+function fallback() returns frozen with Target
 	return Named
 end 'fallback'
 
@@ -265,7 +268,6 @@ function main() returns ExitCode
 	walker.aim(fallback())
 	let chosen = Target.none if walker.aimed() else Named
 	walker.aim(chosen)
-
 	return 0
 end 'main'
 ```
@@ -276,6 +278,8 @@ error E3207: <fragment>:35:13: 'aim' writes 'next' (line 17: `self.target = next
 ```
 
 <!-- test: error.a-payload-written-through-a-match-in-a-callee-refuses-a-frozen-union -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `match` binding is a payload of its scrutinee's box, so the callee that pushes onto `label` writes the box it was handed, and the frozen value cannot be handed to it.
 
 ```maxon
@@ -292,9 +296,8 @@ function poke(t Target)
 end 'poke'
 
 function main() returns ExitCode
-	let named = freeze Target.named(ByteArray.create(0))
+	let named = freeze(Target.named(ByteArray.create(0)))
 	poke(named)
-
 	return 0
 end 'main'
 ```
@@ -308,6 +311,7 @@ is pushed into a mutable array and nothing can write it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StepArray = Array with Step
 
 union Step
@@ -325,10 +329,9 @@ end 'Route'
 
 function main() returns ExitCode
 	let route = Route.create()
-	let steps = StepArray.create(0)
+	var steps = StepArray.create(0)
 	steps.push(route.first)
-
-	return steps.count() as ExitCode
+	return try steps.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -340,6 +343,7 @@ The same union with one payload that is not `let` is not a value type, and the `
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StepArray = Array with Step
 
 union Step
@@ -357,10 +361,9 @@ end 'Route'
 
 function main() returns ExitCode
 	let route = Route.create()
-	let steps = StepArray.create(0)
+	var steps = StepArray.create(0)
 	steps.push(route.first)
-
-	return steps.count() as ExitCode
+	return try steps.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

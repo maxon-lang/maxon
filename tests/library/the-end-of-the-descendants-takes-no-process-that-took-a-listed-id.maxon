@@ -1,0 +1,147 @@
+// The end of the descendants (Process.endDescendants, and the gate at exit) acts on the process it opened and found to be a descendant,
+// and on nothing that merely has the id a listing named: a process that took an id between the listing and the act is not stopped,
+// killed or waited for. Waiting for an id to be taken would take the system's counter round its whole range, so the test names an
+// id to the end's adoption of a listed process as a listing that called it a child of this program would (__Builtins.debugDescendantAdopt,
+// a door of this test alone): the id of the parent of this program, which is what an id that another process took is (no descendant
+// of this program, and in no job of its own), is not taken and goes on, and the id of a real child of this program is, so that the
+// end that follows ends it and what it started. The child is a holder with a grandchild that runs until it is ended and says its id on
+// its standard output, which this program reads from the holder's pipe (StreamingSubprocess), so that a process that was ended is seen
+// as one that no longer runs.
+// native-only
+//> the parent of this program is not taken: true
+//> the child of this program is taken: true
+//> the grandchild of the child goes on running: true
+//> the end names the child: true
+//> the grandchild of the child no longer runs: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let noFlags = 0
+
+let parentEnvironment = 1
+
+let idleMs = 60000 as Milliseconds
+
+// What the door answers for a process the end takes, and for one it does not.
+let taken = 1 as FullRangeInt
+
+let notTaken = 0 as FullRangeInt
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// selfBlob is this program and the arguments that make it a child of a mode.
+function selfBlob(mode String) returns Blob
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return argv
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: mode)
+	return argv
+end 'selfBlob'
+
+// spawnBlob starts the program that a blob of tokens names, its output discarded, and gives its handle, or -1.
+function spawnBlob(argv Blob, tokens Count) returns FullRangeInt
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, noFlags, 0)
+end 'spawnBlob'
+
+// The holder's script on Linux and macOS: it starts the grandchild (this program, $1, in the mode beat) in the background, says its
+// id and goes on.
+let treeScript = "\"$1\" child beat >/dev/null 2>&1 & printf '%s\\n' \"$!\"; sleep 60"
+
+// spawnTree starts the holder, which has a grandchild in its tree.
+function spawnTree() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		arguments.push("child")
+		arguments.push("tree")
+		return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+	#else
+		arguments.push("-c")
+		arguments.push(treeScript.clone())
+		arguments.push("sh")
+		arguments.push(own.path.clone())
+		return try StreamingSubprocess.spawn(MxExecutable.name("sh"), arguments: arguments)
+	#endif
+end 'spawnTree'
+
+// beat is the grandchild: it runs until it is ended.
+function beat() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// tree is the holder on Windows: it starts the grandchild, says its id and goes on.
+function tree() returns ExitCode
+	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3)
+	if grandchild == -1 then return 3
+	print("{__Builtins.subprocessGetPid(grandchild)}\n")
+	sleep(idleMs)
+	return 0
+end 'tree'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "tree" then return tree()
+	return 9
+end 'child'
+
+// grandchildOf is the id that the holder said, the first line of its output.
+function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the holder's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the holder did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the holder said an id that is none")
+end 'grandchildOf'
+
+// names is whether the report of an end of the descendants holds the process of an id.
+function names(found DescendantProcessArray, pid Pid) returns bool
+	for entry in found 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'names'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	// The first end arms the tracking of the descendants, as every program that ends them does.
+	_ = Process.endDescendants()
+	var holder = try spawnTree() otherwise (e) 'unspawned'
+		print("the processes did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let grandchild = try grandchildOf(holder) otherwise (e) 'unsaid'
+		print("the processes did not start: {e.displayReason()}\n")
+		return 1
+	end 'unsaid'
+	let holderId = try holder.processId() as Pid otherwise 0 as Pid
+	let own = try Process.entry(Process.id()) otherwise return 2
+	print("the parent of this program is not taken: {__Builtins.debugDescendantAdopt(own.parent) == notTaken}\n")
+	print("the child of this program is taken: {__Builtins.debugDescendantAdopt(holderId) == taken}\n")
+	print("the grandchild of the child goes on running: {Process.isAlive(grandchild)}\n")
+	let found = Process.endDescendants()
+	print("the end names the child: {names(found, pid: holderId)}\n")
+	print("the grandchild of the child no longer runs: {not Process.isAlive(grandchild)}\n")
+	_ = try holder.wait() otherwise 0
+	holder.release()
+	return 0
+end 'main'

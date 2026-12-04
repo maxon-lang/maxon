@@ -1,0 +1,281 @@
+// The Windows half of `InterruptWatch` and `InterruptAlarm` (stdlib/system/process): the library over a console's Ctrl-Break, as the
+// row test a-console-break-reaches-the-watch-of-a-child-that-leads-its-group.maxon has the rows over it, and the same way. The program
+// never sends an event to a group the runner may share: it starts a child of its own whose window is hidden, which gives it a console of
+// its own, and that child starts a grandchild that leads a group of its own on that console and sends it a break for each line it
+// prints, once it has armed what that line says it waits for. The grandchild holds the library and gives its exit code: 0 or the number
+// of the first step that failed, or the system's STATUS_CONTROL_C_EXIT (what the default action of a break ends a process with, which
+// the middle child turns into 0 for the two grandchildren that are to be ended by it).
+//
+// - `watch`: a watch of `interrupt` and `terminate` takes the first break as its `next` (the numbers 2 and 15 map to the signals
+//   through `watchNumber` and `signalOf`), a `take` then gives nothing and a `next` with a deadline gives `ended`; a `notify` posts its
+//   message for each break, a `rearm` posts at once where a break is pending and otherwise when one comes, and every watch of the
+//   interrupt gets its own copy of each.
+// - `second`: a watch that has taken a break and is cancelled gives the default back, so the next break ends the program.
+// - `alarm`: an `InterruptAlarm` answers `whenSignalled()` with `interrupt`, asked before the first break and after the second, and the
+//   next break ends the program once the alarm has ended, its `finish` having cancelled the watch.
+// native-only
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> a watch and a notify of the interrupt take console breaks, and a rearm posts as it should: true
+//> a watch that was cancelled leaves the next break to the default: true
+//> an alarm answers each break, and leaves the next one to the default once it has ended: true
+
+export typealias Amount = int(0 to 1000000)
+
+typealias Blob = Array with Byte
+
+typealias Words = Array with String
+
+let terminator = 0 as Byte
+
+let parentEnvironment = 1
+
+// The deadline of a next that nothing answers, how long a next may wait for a break that was sent, and how long a grandchild that
+// nothing ends sleeps.
+let shortDeadlineMs = 20
+
+let waitLimitMs = 3000
+
+let sleepMs = 5000 as Milliseconds
+
+// The flags of a spawn: a hidden window, which gives a console of its own, and a process group of its own.
+let hideWindow = 1
+
+let newProcessGroup = 2
+
+// The exit code of a process that a console's control event ended (STATUS_CONTROL_C_EXIT), what a child exits with where a step of
+// its own failed, where a grandchild ought to have been ended by a break and was not, how long a child may take, and the most of a line
+// a child reads.
+let controlCExit = 3221225786 as FullRangeInt
+
+let failedStep = 100 as ExitCode
+
+let unexpectedExit = 101 as ExitCode
+
+let aliveLimitMillis = 5000 as Count
+
+let outputMost = 64 as FullRangeInt
+
+let streamOutput = 0 as FullRangeInt
+
+service Catcher
+	var caught as Amount
+
+	static function create() returns Self
+		return Self{caught: 0}
+	end 'create'
+
+	// seen counts a message that a watch posted.
+	export function seen(mutates self)
+		self.caught = try self.caught + 1 otherwise self.caught
+	end 'seen'
+
+	export function count() returns Amount
+		return self.caught
+	end 'count'
+end 'Catcher'
+
+// told is how many posts the catcher has handled, asked after everything queued before the question.
+function told(c Catcher.handle) returns Amount
+	let pending = try c.count() otherwise panic("a send to a service that runs")
+	return await pending
+end 'told'
+
+function nameOf(signal Signal) returns String
+	return match signal 'name'
+		interrupt gives "interrupt"
+		hangup gives "hangup"
+		terminate gives "terminate"
+		quit gives "quit"
+		kill gives "kill"
+		stop gives "stop"
+		resume gives "resume"
+		user1 gives "user1"
+		user2 gives "user2"
+		windowChange gives "windowChange"
+	end 'name'
+end 'nameOf'
+
+// readingOf is what a next gave, as the test spells it.
+function readingOf(reading Reading with Signal) returns String
+	return match reading 'reading'
+		value(signal) gives nameOf(signal)
+		unsupported gives "unsupported"
+		denied gives "denied"
+		ended gives "ended"
+	end 'reading'
+end 'readingOf'
+
+// spelled is the signals that a take gave, as the test spells them.
+function spelled(signals Signals) returns String
+	var out = ""
+	for signal in signals 'each'
+		out = "{out}{nameOf(signal)};"
+	end 'each'
+	return out
+end 'spelled'
+
+function watching(signals Signals) returns InterruptWatch
+	return try InterruptWatch.watch(signals) otherwise panic("interrupt and terminate are watched on Windows")
+end 'watching'
+
+function notifying(c Catcher.handle) returns InterruptWatch
+	return try InterruptWatch.notify([Signal.interrupt], message: c.post(Catcher.Message.seen)) otherwise panic("interrupt is watched on Windows")
+end 'notifying'
+
+// judged keeps the number of the first step that failed.
+function judged(failed ExitCode, step ExitCode, ok bool) returns ExitCode
+	if failed != 0 or ok then return failed
+	return step
+end 'judged'
+
+// watched is the grandchild of `watch`: two breaks, each taken by a watch of the interrupt (and of the close of the console, which
+// no break sends) while a second watch paces the steps, and by a notify that a rearm arms again.
+function watched() returns ExitCode
+	let c = spawn Catcher.create()
+	var w = watching([Signal.interrupt, Signal.terminate])
+	var p = watching([Signal.interrupt])
+	var n = notifying(c.handle)
+	var failed = 0 as ExitCode
+	print("ready\n")
+	failed = judged(failed, step: 1, ok: readingOf(w.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	failed = judged(failed, step: 2, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	failed = judged(failed, step: 3, ok: told(c.handle) == 1)
+	failed = judged(failed, step: 4, ok: spelled(w.take()) == "")
+	failed = judged(failed, step: 5, ok: readingOf(w.next(WaitDeadline.within(shortDeadlineMs))) == "ended")
+	n.rearm(c.post(Catcher.Message.seen))
+	failed = judged(failed, step: 6, ok: told(c.handle) == 2)
+	failed = judged(failed, step: 7, ok: spelled(n.take()) == "interrupt;")
+	n.rearm(c.post(Catcher.Message.seen))
+	failed = judged(failed, step: 8, ok: told(c.handle) == 2)
+	print("ready\n")
+	failed = judged(failed, step: 9, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	failed = judged(failed, step: 10, ok: told(c.handle) == 3)
+	failed = judged(failed, step: 11, ok: spelled(w.take()) == "interrupt;")
+	n.cancel()
+	p.cancel()
+	w.cancel()
+	c.handle.shutdown()
+	c.wait()
+	return failed
+end 'watched'
+
+// cancelled is the grandchild of `second`: it takes the first break from its watch, cancels the watch and says it is stopping, and the
+// second break ends it.
+function cancelled() returns ExitCode
+	var w = watching([Signal.interrupt])
+	print("ready\n")
+	let got = readingOf(w.next(WaitDeadline.within(waitLimitMs)))
+	w.cancel()
+	if got != "interrupt" then return 1
+	print("stopping\n")
+	sleep(sleepMs)
+	return unexpectedExit
+end 'cancelled'
+
+// alarmed is the grandchild of `alarm`: the alarm is asked before the first break and after the second, a watch of its own that paces
+// the steps is cancelled before the alarm ends, and the third break ends the program.
+function alarmed() returns ExitCode
+	var p = watching([Signal.interrupt])
+	let alarm = try InterruptAlarm.start([Signal.interrupt]) otherwise panic("interrupt is watched on Windows")
+	let asked = try alarm.handle.whenSignalled() otherwise panic("a send to a service that runs")
+	var failed = 0 as ExitCode
+	print("ready\n")
+	let first = try await asked otherwise Signal.kill
+	failed = judged(failed, step: 1, ok: first == Signal.interrupt)
+	failed = judged(failed, step: 2, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	print("ready\n")
+	failed = judged(failed, step: 3, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	let again = try alarm.handle.whenSignalled() otherwise panic("a send to a service that runs")
+	let second = try await again otherwise Signal.kill
+	failed = judged(failed, step: 4, ok: second == Signal.interrupt)
+	let taking = try alarm.handle.take() otherwise panic("a send to a service that runs")
+	failed = judged(failed, step: 5, ok: spelled(await taking) == "")
+	p.cancel()
+	alarm.handle.shutdown()
+	alarm.wait()
+	if failed != 0 then return failed
+	print("stopping\n")
+	sleep(sleepMs)
+	return unexpectedExit
+end 'alarmed'
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// spawnWith starts this program as a streaming child with the words after its own and the flags of a spawn, and gives its handle,
+// or -1.
+function spawnWith(words Words, flags Count) returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	for word in words 'words'
+		appendToken(argv, token: word)
+	end 'words'
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawnStreaming(argv.managed, (words.count() + 1) as ElementIndex, empty.cstr(), flags, env.managed, parentEnvironment)
+end 'spawnWith'
+
+function wordsOf(first String, second String) returns Words
+	var words = Words.create(0)
+	words.push(first.clone())
+	words.push(second.clone())
+	return words
+end 'wordsOf'
+
+function grandchild(mode String) returns ExitCode
+	if mode == "watch" then return watched()
+	if mode == "second" then return cancelled()
+	return alarmed()
+end 'grandchild'
+
+// middle is the child with a console of its own: it starts a grandchild of a mode that leads a group of its own, sends its group a break
+// for each line it prints, and exits with its exit code: 0 or the number of the step that failed, where it ends of itself (`watch`), and
+// 0 where a break ended it (the other two), or failedStep where a step of its own failed or the grandchild did not end as it should.
+function middle(mode String) returns ExitCode
+	let handle = spawnWith(wordsOf("grandchild", second: mode), flags: newProcessGroup)
+	if handle == -1 then return failedStep
+	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return failedStep
+	let word = __Builtins.processOpen(id, 0, 0)
+	if word < 0 then return failedStep
+	var sentAll = true
+	while __Builtins.subprocessReadAvailable(handle, streamOutput, outputMost).length() > 0 'lines'
+		if __Builtins.processConsoleBreak(word) != 0 then sentAll = false
+	end 'lines'
+	__Builtins.processClose(word)
+	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	__Builtins.subprocessReleaseHandle(handle)
+	if not sentAll then return failedStep
+	let endedByBreak = code == controlCExit
+	if mode == "watch" then return failedStep if endedByBreak else (try code as ExitCode otherwise failedStep)
+	return 0 if endedByBreak else failedStep
+end 'middle'
+
+// broken runs a middle child of a mode with a hidden window, and gives its exit code.
+function broken(mode String) returns FullRangeInt
+	let handle = spawnWith(wordsOf("middle", second: mode), flags: hideWindow)
+	if handle == -1 then return -1
+	__Builtins.subprocessCloseStdin(handle)
+	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	__Builtins.subprocessReleaseHandle(handle)
+	return code
+end 'broken'
+
+function main() returns ExitCode
+	let words = CommandLine.args()
+	if words.count() > 2 'child'
+		let role = words.get(1)
+		let mode = words.get(2)
+		if role == "middle" then return middle(mode)
+		return grandchild(mode)
+	end 'child'
+	print("a watch and a notify of the interrupt take console breaks, and a rearm posts as it should: {broken("watch") == 0}\n")
+	print("a watch that was cancelled leaves the next break to the default: {broken("second") == 0}\n")
+	print("an alarm answers each break, and leaves the next one to the default once it has ended: {broken("alarm") == 0}\n")
+	return 0
+end 'main'

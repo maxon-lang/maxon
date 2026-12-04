@@ -1,0 +1,144 @@
+// A mailbox has no capacity in minimaxon (README, "Where it differs from Maxon"): a spawn names none, a send never waits for
+// room in it, and a send fails only when the service has stopped, the runtime slowing a sender of a service that is behind
+// instead. So `spawn(capacity: n)` is a plain spawn, a send's `sendTimeout:` goes, and an arm of the case `mailboxFull`,
+// which no send fails with, goes too. A program that names the case or the capacity anywhere else, or a test whose
+// expectation does, is about the full mailbox, and gets this warning, which skips it.
+let mailboxWarning = "language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services)"
+
+let mailboxFullCase = "mailboxFull"
+
+let sendTimeoutLabel = "sendTimeout"
+
+let mailboxCapacityType = "MailboxCapacity"
+
+// dropMailboxCapacity rewrites each line's capacities, timed sends and mailboxFull arms, and warns on the line of any other
+// use of them.
+function dropMailboxCapacity(mutates lines SourceLines, mutates w Warner)
+	var i = 0 as Count
+	while i < lines.count() 'lines'
+		let at = i
+		i = i + 1
+		if lines.get(at).removed or lines.get(at).code.count() == 0 then continue 'lines'
+		var code = dropSendTimeouts(dropSpawnCapacities(lines.get(at).code))
+		let arm = mailboxFullArmEnd(code)
+		if arm.found and arm.at < code.count() 'arm'
+			let next = code.get(arm.at).clone()
+			if next.text == "," 'alternative'
+				code = tokensFrom(code, start: arm.at + 1)
+			end 'alternative' else if next.text == "then" 'line'
+				setCode(lines, at: at, code: code)
+				markRemoved(lines, at: at)
+				continue 'lines'
+			end 'line' else if next.kind == TokKind.label 'block'
+				setCode(lines, at: at, code: code)
+				let last = blockEndLine(lines, open: at, label: next.text)
+				for j in at to last 'drop'
+					markRemoved(lines, at: j)
+				end 'drop'
+				i = try last + 1 otherwise panic("out of range")
+				continue 'lines'
+			end 'block'
+		end 'arm'
+		var names = false
+		for t in code 'tokens'
+			if t.kind == TokKind.ident and (t.text == mailboxFullCase or t.text == mailboxCapacityType or t.text == sendTimeoutLabel) then names = true
+		end 'tokens'
+		setCode(lines, at: at, code: code)
+		if names then warnLine(w, lines: lines, at: at, message: mailboxWarning)
+	end 'lines'
+end 'dropMailboxCapacity'
+
+// dropSpawnCapacities leaves out the `(capacity: n)` of each spawn.
+function dropSpawnCapacities(toks Tokens) returns Tokens
+	var out = toks.clone()
+	var i = 0 as Count
+	while (i + 3) < out.count() 'spawns'
+		if textAt(out, at: i) != "spawn" or textAt(out, at: i + 1) != "(" or textAt(out, at: i + 2) != "capacity" or textAt(out, at: i + 3) != ":" 'other'
+			i = i + 1
+			continue 'spawns'
+		end 'other'
+		let closing = findMatchingParen(out, openIdx: i + 1)
+		if not closing.found then return out
+		var cut = tokensBetween(out, start: 0, stop: i + 1)
+		cut.append(tokensFrom(out, start: try closing.at + 1 otherwise panic("out of range")))
+		out = cut
+		i = i + 1
+	end 'spawns'
+	return out
+end 'dropSpawnCapacities'
+
+// dropSendTimeouts leaves out each `sendTimeout: d` argument, with the comma that joins it to the others.
+function dropSendTimeouts(toks Tokens) returns Tokens
+	var out = toks.clone()
+	var i = 1 as Count
+	while (try i + 1 otherwise panic("out of range")) < out.count() 'arguments'
+		let before = textAt(out, at: try i - 1 otherwise panic("out of range"))
+		if textAt(out, at: i) != sendTimeoutLabel or textAt(out, at: try i + 1 otherwise panic("out of range")) != ":" or (before != "," and before != "(") 'other'
+			i = try i + 1 otherwise panic("out of range")
+			continue 'arguments'
+		end 'other'
+		var stop = argumentEnd(out, from: try i + 2 otherwise panic("out of range"))
+		var start = i
+		if before == "," 'comma'
+			start = try i - 1 otherwise panic("out of range")
+		end 'comma' else if stop < out.count() and textAt(out, at: stop) == "," 'after'
+			stop = stop + 1
+		end 'after'
+		var cut = tokensBetween(out, start: 0, stop: start)
+		cut.append(tokensFrom(out, start: stop))
+		out = cut
+		i = try start + 1 otherwise panic("out of range")
+	end 'arguments'
+	return out
+end 'dropSendTimeouts'
+
+// argumentEnd is the index of the comma or closing bracket that ends the argument starting at from.
+function argumentEnd(toks Tokens, from Count) returns Count
+	var depth = 0 as Count
+	for i in from upto toks.count() 'tokens'
+		let text = toks.get(i).text.clone()
+		if text == "(" or text == "[" or text == "\{" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if text == ")" or text == "]" or text == "\}" 'close'
+			if depth == 0 then return i
+			depth = depth - 1
+		end 'close' else if text == "," and depth == 0 'comma'
+			return i
+		end 'comma'
+	end 'tokens'
+	return toks.count()
+end 'argumentEnd'
+
+// mailboxFullArmEnd is, for a line that starts an arm with the pattern mailboxFull (qualified or not, with or without its
+// payload), the index of the token after the pattern.
+function mailboxFullArmEnd(toks Tokens) returns Found
+	var i = 0 as Count
+	while (i + 1) < toks.count() and kindAt(toks, at: i) == TokKind.ident and textAt(toks, at: i) != mailboxFullCase and textAt(toks, at: i + 1) == "." 'qualifiers'
+		i = i + 2
+	end 'qualifiers'
+	if textAt(toks, at: i) != mailboxFullCase then return Found.nowhere()
+	i = i + 1
+	if textAt(toks, at: i) == "(" 'payload'
+		let closing = findMatchingParen(toks, openIdx: i)
+		if not closing.found then return Found.nowhere()
+		i = try closing.at + 1 otherwise panic("out of range")
+	end 'payload'
+	return Found.of(i)
+end 'mailboxFullArmEnd'
+
+// blockEndLine is the index of the line that closes the block a line opens with the label.
+function blockEndLine(lines SourceLines, open Count, label String) returns Count
+	for j in try open + 1 otherwise panic("out of range") upto lines.count() 'lines'
+		let code = lines.get(j).code.clone()
+		if code.count() >= 2 and textAt(code, at: 0) == "end" and trimSpace(textAt(code, at: 1)) == label then return j
+	end 'lines'
+	return open
+end 'blockEndLine'
+
+// expectationNamesMailbox is whether an expectation block of a test names what a mailbox without capacity does not have.
+function expectationNamesMailbox(block StringArray) returns bool
+	for line in block 'lines'
+		if line.contains(mailboxFullCase) or line.contains(sendTimeoutLabel) or line.contains(mailboxCapacityType) then return true
+	end 'lines'
+	return false
+end 'expectationNamesMailbox'

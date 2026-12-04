@@ -1,0 +1,403 @@
+// Instruction selection for x64: the machine instructions of each IR instruction and terminator, which gen/rule makes
+// maxon-bin/backend/lower_x64_gen.maxon of. README "The rewrite rules" describes how a rule is written.
+//
+// A result is a sequence of x64 forms and choices, with their operands in the order of the form's encoder, and
+// (Copy dst src), the machine IR's copy, which is how a value is put in a fixed register (named as rax is) and taken
+// out of one. A form defines a new register for the variable it writes, and a two-address form one for the variable it
+// reads and writes, which the variable names from there on; the operation's result is the last definition, or the last
+// definition of the variable the pattern binds the result to (d:). A rel32 operand given a block of the pattern goes
+// along that edge, with the arguments the IR gives it. A result that is one name in lowercase is a hand-written helper
+// of maxon-bin/backend/isel.maxon, called with the selector, the function and the instruction: the calls, which pass their
+// arguments by the target's convention, the operations whose code branches, and the boxes. Conditions and expressions call
+// the helpers in maxon-bin/backend/rules.maxon, and may name the selector (sel), the IR function (fn) and the instruction
+// (ins).
+//
+// A conditional branch with edge arguments ends its block, followed by the jump that does; one in the middle of a block
+// goes to a failure block, which takes no arguments, as the IR's own do.
+
+// Constants and the addresses of what the link places. A constant in an xmm register is read from a word of the data.
+// A String is two registers (emitString...): its first word, the address of its bytes, is the IR register's own.
+(const) && isStringReg(fn, r: ins.dst) => (emitStringConst)
+(const [c]) && sel.inXmm(ins.dst) => (MovsdRegRip r [sel.floatRef(c)])
+(const [c]) => (MovRegImm r [c])
+(str) => (emitStr)
+(datum) => (LeaRegRip r [sel.datumRef(fn, ins: ins)])
+(loadGlobal [g]) => (LoadRegRip r [sel.symbolRef(ir.rtSymbol(g))])
+(globalAddr [g]) => (LeaRegRip r [sel.symbolRef(ir.rtSymbol(g))])
+(calleeStackDepth) => (LoadRegRip r [sel.stackDepthRef()])
+(codeAddress) => (LeaRegRip r [sel.calleeRef(ir.codeAddressCallee(fn, x: ins))])
+
+// The frame: slots are words at the frame pointer; emitLoadParam reads parameters, by the convention. A word that an xmm
+// register holds is read and written by movsd, here and in memory.
+(loadSlot) && isStringReg(fn, r: ins.dst) => (emitStringLoadSlot)
+(storeSlot [n] v) && isStringReg(fn, r: v) => (emitStringStoreSlot)
+(moveSlot) && isStringReg(fn, r: ins.dst) => (emitStringMoveSlot)
+(loadSlot [n]) && sel.inXmm(ins.dst) => (MovsdRegBaseDisp r rbp [slotDisp(n)])
+(loadSlot [n]) => (LoadRegBaseDisp r rbp [slotDisp(n)])
+(storeSlot [n] v) && sel.inXmm(v) => (MovsdBaseDispReg rbp [slotDisp(n)] v)
+(storeSlot [n] v) => (StoreBaseDispReg rbp [slotDisp(n)] v)
+(slotAddr [n]) => (LeaRegBaseDisp r rbp [slotDisp(n)])
+(moveSlot [n]) => (LoadRegBaseDisp r rbp [slotDisp(n)]) (StoreBaseDispImm32 rbp [slotDisp(n)] [0])
+(loadParam) => (emitLoadParam)
+
+// Memory.
+(loadField) && isStringReg(fn, r: ins.dst) => (emitStringLoadField)
+(storeField obj [off] v) && isStringReg(fn, r: v) => (emitStringStoreField)
+(loadAt) && isStringReg(fn, r: ins.dst) => (emitStringLoadAt)
+(storeAt a v) && isStringReg(fn, r: v) => (emitStringStoreAt)
+(moveAt) && isStringReg(fn, r: ins.dst) => (emitStringMoveAt)
+(loadField obj [off]) && sel.inXmm(ins.dst) => (MovsdRegBaseDisp r obj [off])
+(loadField obj [off]) => (LoadRegBaseDisp r obj [off])
+(storeField obj [off] v) && sel.inXmm(v) => (MovsdBaseDispReg obj [off] v)
+(storeField obj [off] v) => (StoreBaseDispReg obj [off] v)
+(fieldAddr obj [off]) => (LeaRegBaseDisp r obj [off])
+// An address that only the access right after it reads, a base plus a constant or plus a register, is the access's own
+// address operand.
+(loadAt a:(bin.add.!checked x (const [c]))) && fitsImm32(c) and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (MovsdRegBaseDisp r x [c])
+(loadAt a:(bin.add.!checked x (const [c]))) && fitsImm32(c) and sel.fuses(fn, r: a) => (LoadRegBaseDisp r x [c])
+(storeAt a:(bin.add.!checked x (const [c])) v) && fitsImm32(c) and sel.fuses(fn, r: a) and sel.inXmm(v) => (MovsdBaseDispReg x [c] v)
+(storeAt a:(bin.add.!checked x (const [c])) v) && fitsImm32(c) and sel.fuses(fn, r: a) => (StoreBaseDispReg x [c] v)
+(loadRaw.8 a:(bin.add.!checked x (const [c]))) && fitsImm32(c) and sel.fuses(fn, r: a) => (MovzxRegByteBaseDisp r x [c])
+(loadRaw.8 a:(bin.add.!checked x y)) && sel.fuses(fn, r: a) => (MovzxRegByteBaseIndex1Disp r x y [0])
+(loadRaw.64 a:(bin.add.!checked x (const [c]))) && fitsImm32(c) and sel.fuses(fn, r: a) => (LoadRegBaseDisp r x [c])
+(loadRaw.64 a:(bin.add.!checked x y)) && sel.fuses(fn, r: a) => (LoadRegBaseIndex1Disp r x y [0])
+(storeRaw.8 a:(bin.add.!checked x (const [c])) v) && fitsImm32(c) and sel.fuses(fn, r: a) => (StoreBaseDispReg8 x [c] v)
+(storeRaw.8 a:(bin.add.!checked x y) v) && sel.fuses(fn, r: a) => (StoreBaseIndex1DispReg8 x y [0] v)
+(storeRaw.64 a:(bin.add.!checked x (const [c])) v) && fitsImm32(c) and sel.fuses(fn, r: a) => (StoreBaseDispReg x [c] v)
+(storeRaw.64 a:(bin.add.!checked x y) v) && sel.fuses(fn, r: a) => (StoreBaseIndex1DispReg x y [0] v)
+// An element's address that only the access right after it reads is the buffer and the index scaled by the word: an
+// element of a word, whose displacement (optimizer: generic.rules) is the access's own beside the index; at a constant
+// index with none it is the access's displacement alone, and the constant is moved to no register.
+(loadAt a:(elemAddrAt d (const [c]) [s] [0])) && s == wordElementShift and wordElementFits(c) and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (MovsdRegBaseDisp r d [wordElementDisp(c)])
+(loadAt a:(elemAddrAt d (const [c]) [s] [0])) && s == wordElementShift and wordElementFits(c) and sel.fuses(fn, r: a) => (LoadRegBaseDisp r d [wordElementDisp(c)])
+(storeAt a:(elemAddrAt d (const [c]) [s] [0]) v) && s == wordElementShift and wordElementFits(c) and sel.fuses(fn, r: a) and sel.inXmm(v) => (MovsdBaseDispReg d [wordElementDisp(c)] v)
+(storeAt a:(elemAddrAt d (const [c]) [s] [0]) v) && s == wordElementShift and wordElementFits(c) and sel.fuses(fn, r: a) => (StoreBaseDispReg d [wordElementDisp(c)] v)
+(loadAt a:(elemAddrAt d i [s] [k])) && s == wordElementShift and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (MovsdRegBaseIndex8Disp r d i [wordElementDisp(k)])
+(loadAt a:(elemAddrAt d i [s] [k])) && s == wordElementShift and sel.fuses(fn, r: a) => (LoadRegBaseIndex8Disp r d i [wordElementDisp(k)])
+(storeAt a:(elemAddrAt d i [s] [k]) v) && s == wordElementShift and sel.fuses(fn, r: a) and sel.inXmm(v) => (MovsdBaseIndex8DispReg d i [wordElementDisp(k)] v)
+(storeAt a:(elemAddrAt d i [s] [k]) v) && s == wordElementShift and sel.fuses(fn, r: a) => (StoreBaseIndex8DispReg d i [wordElementDisp(k)] v)
+(loadByteAt a:(elemAddrAt d i [s] [k])) && s == byteElementShift and sel.fuses(fn, r: a) => (MovzxRegByteBaseIndex1Disp r d i [k])
+(storeByteAt a:(elemAddrAt d i [s] [k]) v) && s == byteElementShift and sel.fuses(fn, r: a) => (StoreBaseIndex1DispReg8 d i [k] v)
+(loadAt a) && sel.inXmm(ins.dst) => (MovsdRegBaseDisp r a [0])
+(loadAt a) => (LoadRegBaseDisp r a [0])
+(storeAt a v) && sel.inXmm(v) => (MovsdBaseDispReg a [0] v)
+(storeAt a v) => (StoreBaseDispReg a [0] v)
+(moveAt a) => (LoadRegBaseDisp r a [0]) (StoreBaseDispImm32 a [0] [0])
+(loadRaw.8 a) => (MovzxRegByteBaseDisp r a [0])
+(loadRaw.16 a) => (MovzxRegWordBaseDisp r a [0])
+(loadRaw.32 a) => (LoadReg32BaseDisp r a [0])
+(loadRaw.64 a) => (LoadRegBaseDisp r a [0])
+(storeRaw.8 a v) => (StoreBaseDispReg8 a [0] v)
+(loadByteAt a) => (MovzxRegByteBaseDisp r a [0])
+(storeByteAt a v) => (StoreBaseDispReg8 a [0] v)
+(storeRaw.16 a v) => (StoreBaseDispReg16 a [0] v)
+(storeRaw.32 a v) => (StoreBaseDispReg32 a [0] v)
+(storeRaw.64 a v) => (StoreBaseDispReg a [0] v)
+
+// x64 orders every load as an acquire and every store as a release, so the ordered accesses are plain moves.
+(loadAcquire a:(bin.add.!checked x (const [c]))) && fitsImm32(c) and sel.fuses(fn, r: a) => (LoadRegBaseDisp r x [c])
+(loadAcquire a:(bin.add.!checked x y)) && sel.fuses(fn, r: a) => (LoadRegBaseIndex1Disp r x y [0])
+(storeRelease a:(bin.add.!checked x (const [c])) v) && fitsImm32(c) and sel.fuses(fn, r: a) => (StoreBaseDispReg x [c] v)
+(storeRelease a:(bin.add.!checked x y) v) && sel.fuses(fn, r: a) => (StoreBaseIndex1DispReg x y [0] v)
+(loadAcquire a) => (LoadRegBaseDisp r a [0])
+(storeRelease a v) => (StoreBaseDispReg a [0] v)
+
+// The atomic operations are a locked instruction each, so a full fence. On Windows the thread's context is read from its
+// TEB as TlsGetValue does for a slot below 64, which the entry made sure the runtime's is; on Linux it is the word that fs
+// points at, which the entry and a thread's start set.
+(atomicAdd a v) => (LockXaddBaseDispReg a [0] v)
+(atomicExchange a v) => (XchgBaseDispReg a [0] v)
+(compareExchange) => (emitCompareExchange)
+(spinPause) => (Pause)
+(threadContext) && sel.threadContext() == X64ThreadContext.fsWord => (MovRegImm32 z [0]) (LoadRegFsBaseDisp r z [0])
+(threadContext) => (LoadRegRip t [sel.symbolRef(ir.rtSymbol(ir.Rt.rtTlsOffset))]) (LoadRegGsBaseDisp r t [tebTlsSlotsOffset])
+(syscall) => (emitSyscall)
+
+// The collection operations: a length is a load of the box, a bounds check a compare and a branch to its failure block,
+// which calls the entry the access is the common case of (emitBounds), and an element an access at the index into the
+// buffer.
+(length.array s) => (LoadRegBaseDisp r s [arrayLengthOffset])
+(length.string) => (emitStringLength)
+(bounds) => (emitBounds)
+// An index scales by at most a word, so a larger element's address is emitElemAddr's.
+(elemAddr a i [s]) && s == wordElementShift => (LoadRegBaseDisp d a [arrayDataOffset]) (LeaRegBaseIndex8Disp r d i [0])
+(elemAddr) => (emitElemAddr)
+(elemLoad) && isStringReg(fn, r: ins.dst) => (emitStringElemLoad)
+(elemLoad a i [_]) && sel.inXmm(ins.dst) => (LoadRegBaseDisp d a [arrayDataOffset]) (MovsdRegBaseIndex8Disp r d i [0])
+(elemLoad a i [_]) => (LoadRegBaseDisp d a [arrayDataOffset]) (LoadRegBaseIndex8Disp r d i [0])
+(loadByte.array a i) => (LoadRegBaseDisp d a [arrayDataOffset]) (MovzxRegByteBaseIndex1Disp r d i [0])
+(loadByte.string) => (emitStringLoadByte)
+(buffer s) => (LoadRegBaseDisp r s [arrayDataOffset])
+(strPtr) => (emitStrPtr)
+(strBytes) => (emitStrBytes)
+(strWord) => (emitStrWord)
+(strMake) => (emitStrMake)
+(elemAt) && isStringReg(fn, r: ins.dst) => (emitStringElemAt)
+(elemAt d (const [c]) [_] [0]) && wordElementFits(c) and sel.inXmm(ins.dst) => (MovsdRegBaseDisp r d [wordElementDisp(c)])
+(elemAt d (const [c]) [_] [0]) && wordElementFits(c) => (LoadRegBaseDisp r d [wordElementDisp(c)])
+(elemAt d i [_] [k]) && sel.inXmm(ins.dst) => (MovsdRegBaseIndex8Disp r d i [wordElementDisp(k)])
+(elemAt d i [_] [k]) => (LoadRegBaseIndex8Disp r d i [wordElementDisp(k)])
+(byteAt d i [k]) => (MovzxRegByteBaseIndex1Disp r d i [k])
+// An ordered word of the library's, read whole: the processor reads unaligned words, little-endian.
+(loadWord.array s i [w]) && w == loadBits8 => (LoadRegBaseDisp d s [arrayDataOffset]) (MovzxRegByteBaseIndex1Disp r d i [0])
+(loadWord.array s i [w]) && w == loadBits16 => (LoadRegBaseDisp d s [arrayDataOffset]) (LeaRegBaseIndex1Disp a d i [0]) (MovzxRegWordBaseDisp r a [0])
+(loadWord.array s i [w]) && w == loadBits32 => (LoadRegBaseDisp d s [arrayDataOffset]) (LeaRegBaseIndex1Disp a d i [0]) (LoadReg32BaseDisp r a [0])
+(loadWord.array s i) => (LoadRegBaseDisp d s [arrayDataOffset]) (LoadRegBaseIndex1Disp r d i [0])
+// The bytes of a String are a word of its own (strbytes), where it holds them in its two words, so the optimizer splits a word of
+// a String into the address of its bytes and a load, and none reaches here whole.
+(loadWord.string) => (emitSplitStringWord)
+(elemAddrAt d (const [c]) [s] [0]) && s == wordElementShift and wordElementFits(c) => (LeaRegBaseDisp r d [wordElementDisp(c)])
+(elemAddrAt d i [s] [k]) && s == wordElementShift => (LeaRegBaseIndex8Disp r d i [wordElementDisp(k)])
+(elemAddrAt) => (emitElemAddrAt)
+
+// Integer arithmetic. A checked operation goes to its failure block when the result does not fit: the carry flag says
+// so for an unsigned word, and the overflow flag for a signed one.
+(bin.add.!checked x (const [c])) && fitsImm32(c) => (AddRegImm x [c])
+(bin.add.!checked x y) => (AddRegReg x y)
+// An immediate is sign-extended to the word, so the flags say of the word what they say of the constant.
+(bin.add.unsigned.checked x (const [c]) [f]) && fitsImm32(c) => (AddRegImm x [c]) (JccRel32 [MCond.below] [f])
+(bin.add.unsigned.checked x y [f]) => (AddRegReg x y) (JccRel32 [MCond.below] [f])
+(bin.add.checked x (const [c]) [f]) && fitsImm32(c) => (AddRegImm x [c]) (JccRel32 [MCond.overflow] [f])
+(bin.add.checked x y [f]) => (AddRegReg x y) (JccRel32 [MCond.overflow] [f])
+(bin.sub.!checked x (const [c])) && fitsImm32(c) => (SubRegImm x [c])
+(bin.sub.!checked x y) => (SubRegReg x y)
+(bin.sub.unsigned.checked x (const [c]) [f]) && fitsImm32(c) => (SubRegImm x [c]) (JccRel32 [MCond.below] [f])
+(bin.sub.unsigned.checked x y [f]) => (SubRegReg x y) (JccRel32 [MCond.below] [f])
+(bin.sub.checked x (const [c]) [f]) && fitsImm32(c) => (SubRegImm x [c]) (JccRel32 [MCond.overflow] [f])
+(bin.sub.checked x y [f]) => (SubRegReg x y) (JccRel32 [MCond.overflow] [f])
+// A product's low word is the same signed or unsigned, so an unchecked one is imul's, whose immediate form writes a
+// register of its own; imul's overflow flag says a signed product does not fit.
+// A product of two words of no sign and the mulhi.u of the same operands after it in the block are one mul, which gives
+// both words (emitMulPair); the high half then selects nothing.
+(bin.mul.unsigned.!checked) && sel.pairsHigh(fn) => (emitMulPair)
+(bin.mulhi.unsigned) && sel.pairedLow(fn) => (emitPairedHigh)
+(bin.mul.!checked x (const [c])) && fitsImm8(c) => (ImulRegRegImm8 r x [c])
+(bin.mul.!checked x (const [c])) && fitsImm32(c) => (ImulRegRegImm32 r x [c])
+(bin.mul.!checked x y) => (ImulRegReg x y)
+(bin.mul.!unsigned.checked x (const [c]) [f]) && fitsImm8(c) => (ImulRegRegImm8 r x [c]) (JccRel32 [MCond.overflow] [f])
+(bin.mul.!unsigned.checked x (const [c]) [f]) && fitsImm32(c) => (ImulRegRegImm32 r x [c]) (JccRel32 [MCond.overflow] [f])
+(bin.mul.!unsigned.checked x y [f]) => (ImulRegReg x y) (JccRel32 [MCond.overflow] [f])
+(bin.mul.unsigned.checked x y [f]) => (Copy rax x) (MulReg y) (Copy r rax) (JccRel32 [MCond.below] [f])
+// A divisor is never 0 here: a guard or the range analysis has made sure. A signed division by -1 is the one the
+// processor faults on, which emitSignedDivide branches around.
+(bin.div.unsigned x y) => (Copy rax x) (XorRegReg rdx rdx) (DivReg y) (Copy r rax)
+(bin.mod.unsigned x y) => (Copy rax x) (XorRegReg rdx rdx) (DivReg y) (Copy r rdx)
+(bin.div) => (emitSignedDivide)
+(bin.mod) => (emitSignedDivide)
+// The high word of a product, which a division by a constant is made of: the one-operand mul and imul multiply rax by
+// their operand into rdx:rax.
+(bin.mulhi.unsigned x y) => (Copy rax x) (MulReg y) (Copy r rdx)
+(bin.mulhi x y) => (Copy rax x) (ImulReg y) (Copy r rdx)
+// At level avx2 a value and another's complement, where nothing else reads the complement, is one andn.
+(bin.and x n:(not y)) && sel.avx2() and sel.fuses(fn, r: n) => (AndnRegRegReg r y x)
+(bin.and n:(not y) x) && sel.avx2() and sel.fuses(fn, r: n) => (AndnRegRegReg r y x)
+// A mask of the low 32 bits, which no immediate of and holds, is a 32-bit move, and of a sum that only it reads, the sum's
+// 32-bit add, whose low bits no operand's high bits reach.
+(bin.and a:(bin.add.!checked x y) (const [c])) && c == lowWordMask and sel.fuses(fn, r: a) => (Add32RegReg x y)
+(bin.and x (const [c])) && c == lowWordMask => (MovReg32Reg r x)
+(bin.and x (const [c])) && fitsImm32(c) => (AndRegImm x [c])
+(bin.and x y) => (AndRegReg x y)
+(bin.or x (const [c])) && fitsImm8(c) => (OrRegImm8 x [c])
+(bin.or x (const [c])) && fitsImm32(c) => (OrRegImm32 x [c])
+(bin.or x y) => (OrRegReg x y)
+(bin.xor x (const [c])) && fitsImm8(c) => (XorRegImm8 x [c])
+(bin.xor x (const [c])) && fitsImm32(c) => (XorRegImm32 x [c])
+(bin.xor x y) => (XorRegReg x y)
+// A constant count within the word shifts by it; any other count past the word branches to the result every bit
+// leaving gives.
+(bin.shl.!checked x (const [c])) && shiftsInWord(c) => (ShlRegImm8 x [c])
+(bin.shr.unsigned x (const [c])) && shiftsInWord(c) => (ShrRegImm8 x [c])
+(bin.shr.!unsigned x (const [c])) && shiftsInWord(c) => (SarRegImm8 x [c])
+(bin.shl) => (emitShift)
+(bin.shr) => (emitShift)
+(neg.!checked x) => (NegReg x)
+(neg.checked x [f]) => (NegReg x) (JccRel32 [MCond.overflow] [f])
+(not x) => (NotReg x)
+(trailingZeros x) => (TzcntRegReg r x)
+// bswap reverses the bytes of its register in place, of 32 bits leaving the upper half clear. The bits of a 16-bit pattern above
+// them are 0, so the rotation of the low 16 bits by 8, a byte, swaps its two bytes and leaves them 0.
+(byteSwap x [w]) && w == wordBits32 => (Bswap32Reg x)
+(byteSwap x [w]) && w == wordBits16 => (Rol16RegImm8 x [8])
+(byteSwap x) => (BswapReg x)
+// At level avx2 (README, "CPU levels") the function has BMI2: a rotate by a constant is rorx, which writes a register of its
+// own and leaves the flags alone.
+(rotateLeft x [k]) && sel.avx2() => (RorxRegRegImm8 r x [turnRight(k, width: 64)])
+(rotateLeft32 x [k]) && sel.avx2() => (Rorx32RegRegImm8 r x [turnRight(k, width: 32)])
+(rotateLeft x [k]) => (RolRegImm8 x [k])
+(rotateLeft32 x [k]) => (Rol32RegImm8 x [k])
+
+// The vectors of the runtime's source, in xmm registers: unaligned 16-byte moves, the integer forms of SSE2 and the
+// lane moves of SSE4.1. A vector of zeros is the zero extension that movq gives its upper lane.
+// The same operations on 256-bit vectors (kindVector256, which only a function at level avx2 holds) are the L = 1 forms of AVX2
+// on a ymm register, which the operands' kinds choose (sel.wide): each acts on both 128-bit halves of its operands, as the IR's
+// operation does. They are three-operand forms with a result register of their own, so none reuses an operand. Only the forms that
+// the SHA routines of AVX2 are written with exist.
+(vecLoad a:(bin.add.!checked x (const [c]))) && sel.wide(ins.dst) and fitsImm32(c) and sel.fuses(fn, r: a) => (VmovupsYmmRegBaseDisp r x [c])
+(vecLoad a:(bin.add.!checked x y)) && sel.wide(ins.dst) and sel.fuses(fn, r: a) => (VmovupsYmmRegBaseIndex1Disp r x y [0])
+(vecLoad a) && sel.wide(ins.dst) => (VmovupsYmmRegBaseDisp r a [0])
+(vecStore a:(bin.add.!checked x (const [c])) v) && sel.wide(v) and fitsImm32(c) and sel.fuses(fn, r: a) => (VmovupsYmmBaseDispReg x [c] v)
+(vecStore a:(bin.add.!checked x y) v) && sel.wide(v) and sel.fuses(fn, r: a) => (VmovupsYmmBaseIndex1DispReg x y [0] v)
+(vecStore a v) && sel.wide(v) => (VmovupsYmmBaseDispReg a [0] v)
+(vecLoad a:(bin.add.!checked x (const [c]))) && fitsImm32(c) and sel.fuses(fn, r: a) => (MovupsRegBaseDisp r x [c])
+(vecLoad a:(bin.add.!checked x y)) && sel.fuses(fn, r: a) => (MovupsRegBaseIndex1Disp r x y [0])
+(vecLoad a) => (MovupsRegBaseDisp r a [0])
+(vecStore a:(bin.add.!checked x (const [c])) v) && fitsImm32(c) and sel.fuses(fn, r: a) => (MovupsBaseDispReg x [c] v)
+(vecStore a:(bin.add.!checked x y) v) && sel.fuses(fn, r: a) => (MovupsBaseIndex1DispReg x y [0] v)
+(vecStore a v) => (MovupsBaseDispReg a [0] v)
+(vecZero) => (MovRegImm32 z [0]) (MovqXmmReg r z)
+(vecFromWords lo hi) => (MovqXmmReg r lo) (PinsrqXmmRegImm8 r hi [1])
+(vecConst (const [0]) (const [0])) => (MovRegImm32 z [0]) (MovqXmmReg r z)
+(vecConst (const [lo]) (const [hi])) => (MovapsRegRip r [sel.vectorRef(lo, high: hi)])
+(vecConst lo hi) => (MovqXmmReg r lo) (PinsrqXmmRegImm8 r hi [1])
+(vecWord x [0]) => (MovqRegXmm r x)
+(vecWord x [n]) => (PextrqRegXmmImm8 r x [n])
+// The halves of a 256-bit vector: vinserti128 puts a vector in each, and a vector made of one constant twice is one vbroadcasti128
+// of its 16 bytes of the read-only data.
+(vecHalves c:(vecConst (const [lo]) (const [hi])) c) => (Vbroadcasti128YmmRegRip r [sel.vectorRef(lo, high: hi)])
+(vecHalves lo hi) => (Vinserti128YmmRegRegRegImm8 r lo hi [1])
+(vecPermute128 x y [n]) => (Vperm2i128YmmRegRegRegImm8 r x y [imm8OfByte(n)])
+(vecBlendDwords x y [n]) => (VpblenddYmmRegRegRegImm8 r x y [imm8OfByte(n)])
+// A constant operand of a vector operation is read from the data by the operation itself, which costs it no more than a
+// register does: the constant then holds no register where it is used, and its own load, left with no reader, is removed.
+(vecBin.xor x (vecConst (const [lo]) (const [hi]))) => (PxorRegRip x [sel.vectorRef(lo, high: hi)])
+(vecBin.and x (vecConst (const [lo]) (const [hi]))) => (PandRegRip x [sel.vectorRef(lo, high: hi)])
+(vecBin.or x (vecConst (const [lo]) (const [hi]))) => (PorRegRip x [sel.vectorRef(lo, high: hi)])
+(vecBin.addlanes32 x (vecConst (const [lo]) (const [hi]))) => (PadddRegRip x [sel.vectorRef(lo, high: hi)])
+(vecBin.addlanes64 x (vecConst (const [lo]) (const [hi]))) => (PaddqRegRip x [sel.vectorRef(lo, high: hi)])
+(vecBin.shufflebytes x (vecConst (const [lo]) (const [hi]))) => (PshufbRegRip x [sel.vectorRef(lo, high: hi)])
+(vecBin.xor x y) && sel.wide(ins.dst) => (VpxorYmmRegRegReg r x y)
+(vecBin.and x y) && sel.wide(ins.dst) => (VpandYmmRegRegReg r x y)
+(vecBin.or x y) && sel.wide(ins.dst) => (VporYmmRegRegReg r x y)
+(vecBin.addlanes32 x y) && sel.wide(ins.dst) => (VpadddYmmRegRegReg r x y)
+(vecBin.addlanes64 x y) && sel.wide(ins.dst) => (VpaddqYmmRegRegReg r x y)
+(vecBin.shufflebytes x y) && sel.wide(ins.dst) => (VpshufbYmmRegRegReg r x y)
+(vecBin.xor x y) => (PxorRegReg x y)
+(vecBin.and x y) => (PandRegReg x y)
+(vecBin.or x y) => (PorRegReg x y)
+(vecBin.addlanes32 x y) => (PadddRegReg x y)
+(vecBin.addlanes64 x y) => (PaddqRegReg x y)
+(vecBin.shufflebytes x y) => (PshufbRegReg x y)
+// The search of bytes: pcmpeqb, and pmovmskb's one bit for each byte, the stride that lowering gives an x64 target. On a 256-bit
+// vector they are vpcmpeqb and vpmovmskb of a ymm register, whose mask is 32 bits.
+(vecBin.comparebytesequal x y) && sel.wide(ins.dst) => (VpcmpeqbYmmRegRegReg r x y)
+(vecMatchMask x [_]) && sel.wide(x) => (VpmovmskbYmmRegXmm r x)
+(vecBin.comparebytesequal x y) => (PcmpeqbRegReg x y)
+(vecMatchMask x [_]) => (PmovmskbRegXmm r x)
+(vecShift.lanesleft x [n]) && sel.wide(x) => (VpsllqYmmRegRegImm8 r x [n])
+(vecShift.lanesright x [n]) && sel.wide(x) => (VpsrlqYmmRegRegImm8 r x [n])
+(vecShift.lanes32left x [n]) && sel.wide(x) => (VpslldYmmRegRegImm8 r x [n])
+(vecShift.lanes32right x [n]) && sel.wide(x) => (VpsrldYmmRegRegImm8 r x [n])
+(vecShift.bytesup x [n]) => (PslldqRegImm8 x [n])
+(vecShift.bytesdown x [n]) => (PsrldqRegImm8 x [n])
+(vecShift.lanesleft x [n]) => (PsllqRegImm8 x [n])
+(vecShift.lanesright x [n]) => (PsrlqRegImm8 x [n])
+(vecShift.lanes32left x [n]) => (PslldRegImm8 x [n])
+(vecShift.lanes32right x [n]) => (PsrldRegImm8 x [n])
+(vecShuffleDwords x [n]) && sel.wide(x) => (VpshufdYmmRegRegImm8 r x [imm8OfByte(n)])
+(vecShuffleDwords x [n]) => (PshufdRegRegImm8 r x [imm8OfByte(n)])
+(vecAlignBytes h l [n]) && sel.wide(h) => (VpalignrYmmRegRegRegImm8 r h l [n])
+(vecAlignBytes h l [n]) => (PalignrRegRegImm8 h l [n])
+(vecBlendWords x y [n]) => (PblendwRegRegImm8 x y [imm8OfByte(n)])
+(vecAes.enc s k) => (AesencRegReg s k)
+(vecAes.enclast s k) => (AesenclastRegReg s k)
+(vecAes.dec s k) => (AesdecRegReg s k)
+(vecAes.declast s k) => (AesdeclastRegReg s k)
+(vecAesInvMix x) => (AesimcRegReg r x)
+(vecClmul x y [n]) => (PclmulqdqRegRegImm8 x y [n])
+// The SHA extensions' instructions, and cpuid, read registers that no operand names (emitVecSha, emitCpuid); arm64's own
+// AES and SHA-256 instructions have no x64 form, and the runtime's source has them only under #if arch(arm64).
+(vecSha) => (emitVecSha)
+(vecSha1Rounds4 x y [n]) => (Sha1rnds4RegRegImm8 x y [n])
+(cpuid) => (emitCpuid)
+(xgetbv) => (emitXgetbv)
+(vecAesArm) => (emitArm64Operation)
+(vecAesMix) => (emitArm64Operation)
+// A comparison with 0 is a test, which sets the flags as cmp does; a constant that fits is compared as an immediate.
+(cmp x (const [0])) => (TestRegReg x x) (SetccReg [cmpCondition(ins)] b) (MovzxRegReg8 r b)
+(cmp (const [0]) x) => (TestRegReg x x) (SetccReg [swapped(cmpCondition(ins))] b) (MovzxRegReg8 r b)
+(cmp x (const [k])) && fitsImm32(k) => (CmpRegImm x [k]) (SetccReg [cmpCondition(ins)] b) (MovzxRegReg8 r b)
+(cmp (const [k]) x) && fitsImm32(k) => (CmpRegImm x [k]) (SetccReg [swapped(cmpCondition(ins))] b) (MovzxRegReg8 r b)
+(cmp x y) => (CmpRegReg x y) (SetccReg [cmpCondition(ins)] b) (MovzxRegReg8 r b)
+
+// Guards go to their failure block unless the value is in the range.
+(guard.NonNegative x [_] [f]) => (TestRegReg x x) (JccRel32 [MCond.sign] [f])
+(guard.NonZero x [_] [f]) => (TestRegReg x x) (JccRel32 [MCond.equal] [f])
+(guard x [bound] [f]) && fitsImm32(bound) => (CmpRegImm x [bound]) (JccRel32 [guardFailure(ins)] [f])
+(guard x [bound] [f]) => (MovRegImm t [bound]) (CmpRegReg x t) (JccRel32 [guardFailure(ins)] [f])
+
+// Floats are in xmm registers wherever the class analysis of isel.maxon puts them (Selector.inXmm), and the forms name
+// xmm registers of their own; a value that meets a form of the other class is moved by movq where it meets it
+// (classes.maxon). ucomisd sets the carry, zero and parity flags all for an unordered pair: a test of below swaps the
+// operands, so that a NaN fails it as it fails every test but ne, and eq and ne also test the parity flag, which says
+// the pair is ordered.
+(fBin.add x y) => (AddsdRegReg x y)
+(fBin.sub x y) => (SubsdRegReg x y)
+(fBin.mul x y) => (MulsdRegReg x y)
+(fBin.div x y) => (DivsdRegReg x y)
+(fCmp.eq x y) => (UcomisdRegReg x y) (SetccReg [MCond.equal] e) (SetccReg [MCond.noParity] p) (MovzxRegReg8 r e) (MovzxRegReg8 q p) (AndRegReg r q)
+(fCmp.ne x y) => (UcomisdRegReg x y) (SetccReg [MCond.notEqual] e) (SetccReg [MCond.parity] p) (MovzxRegReg8 r e) (MovzxRegReg8 q p) (OrRegReg r q)
+(fCmp.lt x y) => (UcomisdRegReg y x) (SetccReg [MCond.above] b) (MovzxRegReg8 r b)
+(fCmp.le x y) => (UcomisdRegReg y x) (SetccReg [MCond.aboveEqual] b) (MovzxRegReg8 r b)
+(fCmp.gt x y) => (UcomisdRegReg x y) (SetccReg [MCond.above] b) (MovzxRegReg8 r b)
+(fCmp.ge x y) => (UcomisdRegReg x y) (SetccReg [MCond.aboveEqual] b) (MovzxRegReg8 r b)
+(fUnary.sqrt x) => (SqrtsdRegReg r x)
+(fUnary.round x) => (RoundsdRegRegImm8 r x [roundNearest])
+(fUnary.floor x) => (RoundsdRegRegImm8 r x [roundDown])
+(fUnary.ceil x) => (RoundsdRegRegImm8 r x [roundUp])
+// cvtsi2sd reads a signed word, so an unsigned one past i64.max takes emitUnsignedToFloat's branch.
+(intToFloat.!unsigned x) => (Cvtsi2sdRegReg r x)
+(intToFloat) => (emitUnsignedToFloat)
+(floatToInt x) => (Cvttsd2siRegReg r x)
+// Calls, by the target's convention, and what allocates or calls a routine.
+(callImport) => (emitCallImport)
+(callCode) => (emitCallCode)
+(callHost) => (emitCallHost)
+(call) => (emitCall)
+(callRuntime) => (emitCallRuntime)
+(callValue) => (emitCallValue)
+(callWitness) => (emitCallWitness)
+(isType) => (emitIsType)
+(alloc) => (emitAlloc)
+(when) => (emitWhen)
+(async) => (emitAsync)
+(lazyArg) => (emitUnexpandedLazy)
+(lazyRead) => (emitUnexpandedLazy)
+(lazyRelease) => (emitUnexpandedLazy)
+(closure) => (emitClosure)
+(funcValue) => (emitFuncValue)
+(bodyAddress) => (emitBodyAddress)
+(box) => (emitBox)
+(frameBox) => (emitFrameBox)
+(frameArea) => (emitFrameArea)
+(frameWipe) => (emitFrameWipe)
+(drop) => (emitDropValue)
+(dropSlot) => (emitDropSlot)
+(dropAt) => (emitDropAt)
+(copy) => (emitCopyValue)
+
+// Terminators. A branch on a comparison that it alone reads, made right before it (Selector.fuses), makes the
+// comparison itself into the flags it goes by, and the comparison's own code, left with no reader, is removed; any other
+// branch tests its condition against 0.
+(jump [b]) => (JmpRel32 [b])
+(branch c:(cmp x (const [0])) [yes] [no]) && sel.fuses(fn, r: c) => (TestRegReg x x) (JccRel32 [negated(condOf(sel, fn: fn, r: c))] [no]) (JmpRel32 [yes])
+(branch c:(cmp (const [0]) x) [yes] [no]) && sel.fuses(fn, r: c)
+	=> (TestRegReg x x) (JccRel32 [negated(swapped(condOf(sel, fn: fn, r: c)))] [no]) (JmpRel32 [yes])
+(branch c:(cmp x (const [k])) [yes] [no]) && fitsImm32(k) and sel.fuses(fn, r: c)
+	=> (CmpRegImm x [k]) (JccRel32 [negated(condOf(sel, fn: fn, r: c))] [no]) (JmpRel32 [yes])
+(branch c:(cmp (const [k]) x) [yes] [no]) && fitsImm32(k) and sel.fuses(fn, r: c)
+	=> (CmpRegImm x [k]) (JccRel32 [negated(swapped(condOf(sel, fn: fn, r: c)))] [no]) (JmpRel32 [yes])
+(branch c:(cmp x y) [yes] [no]) && sel.fuses(fn, r: c) => (CmpRegReg x y) (JccRel32 [negated(condOf(sel, fn: fn, r: c))] [no]) (JmpRel32 [yes])
+// A branch on an ordering of floats goes to its no edge where the ordering fails, an unordered pair among them; eq and
+// ne, which test two flags, make their value and test it.
+(branch c:(fCmp.lt x y) [yes] [no]) && sel.fuses(fn, r: c) => (UcomisdRegReg y x) (JccRel32 [MCond.belowEqual] [no]) (JmpRel32 [yes])
+(branch c:(fCmp.le x y) [yes] [no]) && sel.fuses(fn, r: c) => (UcomisdRegReg y x) (JccRel32 [MCond.below] [no]) (JmpRel32 [yes])
+(branch c:(fCmp.gt x y) [yes] [no]) && sel.fuses(fn, r: c) => (UcomisdRegReg x y) (JccRel32 [MCond.belowEqual] [no]) (JmpRel32 [yes])
+(branch c:(fCmp.ge x y) [yes] [no]) && sel.fuses(fn, r: c) => (UcomisdRegReg x y) (JccRel32 [MCond.below] [no]) (JmpRel32 [yes])
+(branch c [yes] [no]) => (TestRegReg c c) (JccRel32 [MCond.equal] [no]) (JmpRel32 [yes])
+(switch) => (emitSwitch)
+(ret) => (emitRet)
+(throw) => (emitThrow)
+(trap) => (Ud2)
+
+// A sum or a difference of words with a carry or a borrow in, and the carry or the borrow out of it (emitCarry).
+(carry) => (emitCarry)

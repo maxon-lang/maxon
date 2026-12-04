@@ -1,0 +1,311 @@
+// The ABI table, maxon-bin/backend/abi.tsv (its header says what each kind of row holds): the named numbers the runtime and the
+// compiler's code agree on, the event entry's layout and the libSystem functions a macOS executable may call.
+
+let tablePath = "maxon-bin/backend/abi.tsv"
+
+// noneCell is a cell that holds nothing.
+let noneCell = "-"
+
+// lacksWord is the arm64 cell of a row that the arm64 kernel has no call or flag for.
+let lacksWord = "none"
+
+let wordsWord = "words"
+
+let plainWord = "plain"
+
+let runtimeWord = "runtime"
+
+let irWord = "ir"
+
+let backendWord = "backend"
+
+// wordBytesName is the row that every other row's words are counted in.
+let wordBytesName = "wordBytes"
+
+let constKind = "const"
+
+let arm64Kind = "arm64"
+
+let entryKind = "entry"
+
+let importKind = "import"
+
+let constColumns = 7 as Count
+
+let arm64Columns = 6 as Count
+
+let entryColumns = 5 as Count
+
+let importColumns = 3 as Count
+
+// Dests are the files a row is written to.
+type Dests
+	var runtime as bool
+	var ir as bool
+	var backend as bool
+
+	// fromRow reads the cell of a row that names its files.
+	static function fromRow(row tsv.Row, at Count) returns Dests throws TableError
+		var out = Dests{runtime: false, ir: false, backend: false}
+		for word in row.column(at).splitOn() 'words'
+			if word == runtimeWord 'runtime'
+				out.runtime = true
+			end 'runtime' else if word == irWord 'ir'
+				out.ir = true
+			end 'ir' else if word == backendWord 'backend'
+				out.backend = true
+			end 'backend' else 'unknown'
+				throw TableError.word(row.line, word: word.clone(), want: "{runtimeWord}, {irWord} nor {backendWord}")
+			end 'unknown'
+		end 'words'
+		return out
+	end 'fromRow'
+
+	static function runtimeOnly() returns Dests
+		return Dests{runtime: true, ir: false, backend: false}
+	end 'runtimeOnly'
+
+	function has(dest Dest) returns bool
+		return match dest 'dest'
+			runtime gives runtime
+			ir gives ir
+			backend gives backend
+		end 'dest'
+	end 'has'
+end 'Dests'
+
+// Dest is a generated file of layouts.
+enum Dest
+	runtime
+	ir
+	backend
+end 'Dest'
+
+// Arm64 is how the arm64 kernel has a row of x64's: the same, with a value of its own, or not at all.
+enum Arm64
+	same
+	differs
+	lacks
+end 'Arm64'
+
+// Const is a named number (a const or an arm64 row): its value, in words unless plain, the files it is written to, and its
+// value on the arm64 kernel.
+type Const
+	var line as Count
+	var name as String
+	var value as Count
+	var plain as bool
+	var to as Dests
+	var arm64 as Arm64
+	var arm64Value as Count
+	var doc as String
+
+	// fromRow reads a const row.
+	static function fromRow(row tsv.Row) returns Const throws TableError
+		let value = try number(row, at: 2)
+		let plain = try choice(row, at: 3, first: plainWord, second: wordsWord)
+		let to = try Dests.fromRow(row, at: 4)
+		let arm64Cell = row.column(5)
+		var arm64 = Arm64.same
+		var arm64Value = 0 as Count
+		if arm64Cell == lacksWord 'lacks'
+			arm64 = Arm64.lacks
+		end 'lacks' else if arm64Cell != noneCell 'differs'
+			arm64 = Arm64.differs
+			arm64Value = try number(row, at: 5)
+		end 'differs'
+		return Const{line: row.line, name: row.column(1), value: value, plain: plain, to: to, arm64: arm64, arm64Value: arm64Value, doc: row.column(6)}
+	end 'fromRow'
+
+	// fromArm64Row reads an arm64 row, a number that only the arm64 kernel has.
+	static function fromArm64Row(row tsv.Row) returns Const throws TableError
+		let value = try number(row, at: 2)
+		let plain = try choice(row, at: 3, first: plainWord, second: wordsWord)
+		let to = try Dests.fromRow(row, at: 4)
+		return Const{line: row.line, name: row.column(1), value: value, plain: plain, to: to, arm64: Arm64.same, arm64Value: 0, doc: row.column(5)}
+	end 'fromArm64Row'
+
+	// made is a row of the event entry's layout as the runtime's file writes it.
+	static function made(consumes name String, words Count, consumes doc String) returns Const
+		return Const{line: 0, name: name, value: words, plain: false, to: Dests.runtimeOnly(), arm64: Arm64.same, arm64Value: 0, doc: doc}
+	end 'made'
+
+	// renamed is a row under another name, as plain or not, with another value and doc.
+	static function renamed(c Const, consumes name String, value Count, plain bool, consumes doc String) returns Const
+		return Const{line: c.line, name: name, value: value, plain: plain, to: c.to.clone(), arm64: c.arm64, arm64Value: c.arm64Value, doc: doc}
+	end 'renamed'
+
+	// bytes is the value in bytes.
+	function bytes(wordBytes Count) returns Count
+		if plain then return value
+		return try value * wordBytes otherwise panic("abi: {name} is past a Count in bytes")
+	end 'bytes'
+end 'Const'
+
+typealias Consts = Array with Const
+
+// EntryRow is a word of the event entry's layout: its place in words on Windows and on the other systems, or none where the
+// system's entry lacks the field.
+type EntryRow
+	var line as Count
+	var name as String
+	var windowsHas as bool
+	var windows as Count
+	var elsewhereHas as bool
+	var elsewhere as Count
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns EntryRow throws TableError
+		let windowsHas = row.column(2) != noneCell
+		let elsewhereHas = row.column(3) != noneCell
+		var windows = 0 as Count
+		if windowsHas then windows = try number(row, at: 2)
+		var elsewhere = 0 as Count
+		if elsewhereHas then elsewhere = try number(row, at: 3)
+		return EntryRow{line: row.line, name: row.column(1), windowsHas: windowsHas, windows: windows, elsewhereHas: elsewhereHas, elsewhere: elsewhere, doc: row.column(4)}
+	end 'fromRow'
+
+	// same is whether the row has one place on every system.
+	function same() returns bool
+		return windowsHas == elsewhereHas and windows == elsewhere
+	end 'same'
+
+	// has is whether a system's entry has the field.
+	function has(windowsSystem bool) returns bool
+		return windowsHas if windowsSystem else elsewhereHas
+	end 'has'
+
+	// words is the row's place on a system that has it.
+	function words(windowsSystem bool) returns Count
+		return windows if windowsSystem else elsewhere
+	end 'words'
+end 'EntryRow'
+
+typealias EntryRows = Array with EntryRow
+
+// Import is a libSystem function, and for a variadic one the words it takes in registers.
+type Import
+	var line as Count
+	var name as String
+	var variadic as bool
+	var fixed as Count
+
+	static function fromRow(row tsv.Row) returns Import throws TableError
+		let variadic = row.column(2) != noneCell
+		var fixed = 0 as Count
+		if variadic then fixed = try number(row, at: 2)
+		return Import{line: row.line, name: row.column(1), variadic: variadic, fixed: fixed}
+	end 'fromRow'
+end 'Import'
+
+typealias Imports = Array with Import
+
+// Table is the whole table, each kind of row in its order.
+type Table
+	var consts as Consts
+	var arm64Only as Consts
+	var entry as EntryRows
+	var imports as Imports
+	var wordBytes as Count
+
+	static function make(consumes consts Consts, consumes arm64Only Consts, consumes entry EntryRows, consumes imports Imports, wordBytes Count) returns Table
+		return Table{consts: consts, arm64Only: arm64Only, entry: entry, imports: imports, wordBytes: wordBytes}
+	end 'make'
+end 'Table'
+
+// TableError is a row of the table that it cannot read, at its line.
+export union TableError implements Error
+	kind(line Count, kind String)
+	columns(line Count, kind String, want Count, found Count)
+	word(line Count, word String, want String)
+	number(line Count, text String)
+	twice(line Count, name String)
+	noWordBytes
+
+	export function text() returns String
+		return match self 'error'
+			kind(line, kind) gives "{tablePath}:{line}: {output.quoted(kind)} is no kind of row: write const, arm64, entry or import"
+			columns(line, kind, want, found) gives "{tablePath}:{line}: {article(kind)} {kind} row has {want} tab-separated columns, found {found}"
+			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
+			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
+			twice(line, name) gives "{tablePath}:{line}: {name} is declared twice"
+			noWordBytes gives "{tablePath} has no plain const row {wordBytesName}, which the words of the others are counted in"
+		end 'error'
+	end 'text'
+end 'TableError'
+
+// article is the indefinite article of a word, by its first letter.
+function article(word String) returns String
+	for vowel in ["a", "e", "i", "o", "u"] 'vowels'
+		if word.startsWith(vowel) then return "an"
+	end 'vowels'
+	return "a"
+end 'article'
+
+// choice is whether a cell is the first of two words rather than the second.
+function choice(row tsv.Row, at Count, first String, second String) returns bool throws TableError
+	let text = row.column(at)
+	if text == first then return true
+	if text != second then throw TableError.word(row.line, word: text, want: "{first} nor {second}")
+	return false
+end 'choice'
+
+// number is a cell of decimal digits, or of hex ones after 0x, that is not negative.
+function number(row tsv.Row, at Count) returns Count throws TableError
+	let text = row.column(at)
+	let value = try tsv.integer(text) otherwise throw TableError.number(row.line, text: text)
+	return try value as Count otherwise throw TableError.number(row.line, text: text)
+end 'number'
+
+// expectColumns refuses a row of a kind that does not have its columns.
+function expectColumns(row tsv.Row, kind String, want Count) throws TableError
+	if row.count() != want then throw TableError.columns(row.line, kind: kind.clone(), want: want, found: row.count())
+end 'expectColumns'
+
+// parseTable reads the table's text. A name is declared once among the const, arm64 and entry rows, which are all
+// constants of the runtime's file, and once among the import rows.
+function parseTable(src String) returns Table throws TableError
+	var consts = Consts.create(0)
+	var arm64Only = Consts.create(0)
+	var entry = EntryRows.create(0)
+	var imports = Imports.create(0)
+	var names = NameSet.create()
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		if kind == constKind 'const'
+			try expectColumns(row, kind: kind, want: constColumns)
+			let c = try Const.fromRow(row)
+			try declare(names, name: c.name, line: row.line)
+			consts.push(c)
+		end 'const' else if kind == arm64Kind 'arm64'
+			try expectColumns(row, kind: kind, want: arm64Columns)
+			let c = try Const.fromArm64Row(row)
+			try declare(names, name: c.name, line: row.line)
+			arm64Only.push(c)
+		end 'arm64' else if kind == entryKind 'entry'
+			try expectColumns(row, kind: kind, want: entryColumns)
+			let e = try EntryRow.fromRow(row)
+			try declare(names, name: e.name, line: row.line)
+			entry.push(e)
+		end 'entry' else if kind == importKind 'import'
+			try expectColumns(row, kind: kind, want: importColumns)
+			imports.push(try Import.fromRow(row))
+		end 'import' else 'unknown'
+			throw TableError.kind(row.line, kind: kind.clone())
+		end 'unknown'
+	end 'rows'
+	var wordBytes = 0 as Count
+	for c in consts 'word'
+		if c.name == wordBytesName and c.plain then wordBytes = c.value
+	end 'word'
+	if wordBytes == 0 then throw TableError.noWordBytes
+	return Table.make(consts, arm64Only: arm64Only, entry: entry, imports: imports, wordBytes: wordBytes)
+end 'parseTable'
+
+typealias NameSet = Set with String
+
+// declare adds a name of a row to the names declared above it, which must not hold it.
+function declare(mutates names NameSet, name String, line Count) throws TableError
+	if names.contains(name) then throw TableError.twice(line, name: name.clone())
+	names.insert(name.clone())
+end 'declare'

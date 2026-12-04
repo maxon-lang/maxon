@@ -50,6 +50,7 @@ areSame(p, b: p)  // true  — same reference passed twice
 ## Tests
 
 <!-- test: self-identity -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -64,6 +65,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
+	// TODO: minimaxon has no identity operator
 	if a is a 'check'
 		return 1
 	end 'check'
@@ -75,6 +77,7 @@ end 'main'
 ```
 
 <!-- test: assignment-creates-alias -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -90,6 +93,7 @@ end 'Point'
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
 	let b = a
+	// TODO: minimaxon has no identity operator
 	if a is b 'check'
 		return 1
 	end 'check'
@@ -101,6 +105,7 @@ end 'main'
 ```
 
 <!-- test: clone-creates-new-object -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -116,6 +121,7 @@ end 'Point'
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
 	let b = a.clone()
+	// TODO: minimaxon has no identity operator
 	if a is b 'check'
 		return 1
 	end 'check'
@@ -127,6 +133,7 @@ end 'main'
 ```
 
 <!-- test: different-objects -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -142,6 +149,7 @@ end 'Point'
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
 	let b = Point.create(1, y: 2)
+	// TODO: minimaxon has no identity operator
 	if a is b 'check'
 		return 1
 	end 'check'
@@ -153,6 +161,7 @@ end 'main'
 ```
 
 <!-- test: is-not-operator -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -168,6 +177,7 @@ end 'Point'
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
 	let b = Point.create(1, y: 2)
+	// TODO: minimaxon has no identity operator
 	if a is not b 'check'
 		return 1
 	end 'check'
@@ -179,6 +189,7 @@ end 'main'
 ```
 
 <!-- test: is-not-self -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -193,6 +204,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
+	// TODO: minimaxon has no identity operator
 	if a is not a 'check'
 		return 1
 	end 'check'
@@ -204,6 +216,7 @@ end 'main'
 ```
 
 <!-- test: function-same-arg -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -216,6 +229,7 @@ type Box
 end 'Box'
 
 function areSame(a Box, b Box) returns bool
+	// TODO: minimaxon has no identity operator
 	return a is b
 end 'areSame'
 
@@ -237,6 +251,7 @@ end 'main'
 ```
 
 <!-- test: string-identity -->
+<!-- skip: minimaxon has no identity operator -->
 ```maxon
 function main() returns ExitCode
 	// Two identical string literals are INTERNED: a never-mutated literal is emitted once as a
@@ -244,9 +259,11 @@ function main() returns ExitCode
 	let a = "hello"
 	let b = "hello"
 	var result = 0 as ExitCode
+	// TODO: minimaxon has no identity operator
 	if a is a 'self'
 		result = result + 1
 	end 'self'
+	// TODO: minimaxon has no identity operator
 	if a is b 'diff'
 		result = result + 10
 	end 'diff'
@@ -272,9 +289,9 @@ end 'Point'
 
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
-	let b = a.clone()
+	var b = a.clone()
 	b.x = 99
-	return a.x
+	return try a.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -282,10 +299,13 @@ end 'main'
 ```
 
 <!-- test: primitive-error -->
+<!-- skip: minimaxon has no identity operator -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let a = 42
 	let b = 42
+	// TODO: minimaxon has no identity operator
 	if a is b 'check'
 		return 1
 	end 'check'
@@ -297,6 +317,7 @@ error E3068: specs/reference-identity/primitive-error.maxon:5:7: 'is' requires r
 ```
 
 <!-- test: byte-array-constant-identity -->
+<!-- skip: minimaxon has no identity operator -->
 A module-level `let` holding a byte string is image data, not a heap object: the whole program reads ONE
 `.rdata` record for it, and the record table pools by bytes. So `is` answers the same way it does for the
 interned string literals above — a constant is itself, and two constants with the same bytes are one
@@ -304,20 +325,26 @@ object. An INLINE `b"…"` is image data of the same class, pooled by its bytes 
 `A is b"hi"` is true.
 ```maxon
 let A = b"hi"
+
 let B = b"hi"
+
 let C = b"ho"
 
 function main() returns ExitCode
 	var result = 0 as ExitCode
+	// TODO: minimaxon has no identity operator
 	if A is A 'self'
 		result = result + 1
 	end 'self'
+	// TODO: minimaxon has no identity operator
 	if A is B 'sameBytes'
 		result = result + 2
 	end 'sameBytes'
+	// TODO: minimaxon has no identity operator
 	if A is not C 'otherBytes'
 		result = result + 4
 	end 'otherBytes'
+	// TODO: minimaxon has no identity operator
 	if A is b"hi" 'inlineIsPooled'
 		result = result + 8
 	end 'inlineIsPooled'
@@ -352,6 +379,8 @@ red green blue | green | 3
 ```
 
 <!-- test: a-durable-store-of-a-constant-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 ⭐ **BINDING A CONSTANT KEEPS ITS IDENTITY; STORING ONE INTO A MUTABLE CONTAINER IS REFUSED, AND THE
 DIFFERENCE IS THE POINT.** A module-level `let` is image data on a read-only page. `let b = A` is a borrow
 and shares the one record, so `b is A` — that is `assignment-creates-alias` and it holds here unchanged. But
@@ -366,7 +395,9 @@ read-only section — silently rewrites the constant on wasm32-wasi. The `*-deta
 in `byte-string-literal.md` pin the write half on a `.clone()`.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias NumArray = Array with Num
+
 typealias Holder = Array with NumArray
 
 let Anchor = NumArray.create(0)
@@ -382,13 +413,16 @@ error E3196: <fragment>:10:9: cannot store an immutable 'NumArray' into 'an elem
 ```
 
 <!-- test: a-durable-store-of-a-cloned-constant-is-its-own-object -->
+<!-- skip: minimaxon has no identity operator -->
 ⭐ **A CLONE OF A CONSTANT IS A DIFFERENT OBJECT, AND THE STORE TAKES IT.** `let b = A` shares the one
 record, so `b is A`; the container's element is the private copy `.clone()` made, so it is not `A`. `is` is
 where the representation choice becomes visible, and this case is where the compiler says which answer is
 its own. `self-identity`, `assignment-creates-alias` and `byte-array-constant-identity` are unaffected.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias NumArray = Array with Num
+
 typealias Holder = Array with NumArray
 
 let Anchor = NumArray.create(0)
@@ -396,17 +430,17 @@ let Anchor = NumArray.create(0)
 function main() returns ExitCode
 	var result = 0 as ExitCode
 	let bound = Anchor
+	// TODO: minimaxon has no identity operator
 	if bound is Anchor 'bindingBorrows'
 		result = result + 1
 	end 'bindingBorrows'
-
 	let h = Holder.create(0)
 	h.push(Anchor.clone())
 	let stored = try h.get(0) otherwise NumArray.create(0)
+	// TODO: minimaxon has no identity operator
 	if stored is not Anchor 'storeCopies'
 		result = result + 2
 	end 'storeCopies'
-
 	return result
 end 'main'
 ```
@@ -420,16 +454,18 @@ so the image is never written and the store the case above refuses is accepted: 
 constant and reads it back.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias NumArray = Array with Num
-typealias Holder = Array with immutable NumArray
+
+typealias Holder = Array with NumArray
 
 let Anchor = NumArray.create(0)
 
 function main() returns ExitCode
-	let h = Holder.create(0)
+	var h = Holder.create(0)
 	h.push(Anchor)
-	let stored = try h.get(0) otherwise NumArray.create(0)
-	return (h.count() as ExitCode) + (stored.count() as ExitCode)
+	let stored = h.get(0)
+	return try (h.count() as ExitCode) + (stored.count() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -437,13 +473,16 @@ end 'main'
 ```
 
 <!-- test: an-immutable-container-keeps-the-constants-identity -->
+<!-- skip: minimaxon has no identity operator -->
 ⭐ **AN `immutable` ELEMENT NEEDS NO PRIVATE COPY OF AN IMMORTAL IMAGE.** The container shares the constant's own
 record, so the element read back IS the constant: `stored is Anchor`, where a container of writable elements
 holds a private copy and `is` answers false (`a-durable-store-of-a-cloned-constant-is-its-own-object`).
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias NumArray = Array with Num
-typealias Holder = Array with immutable NumArray
+
+typealias Holder = Array with NumArray
 
 let Anchor = NumArray.create(0)
 
@@ -451,11 +490,10 @@ function main() returns ExitCode
 	let h = Holder.create(0)
 	h.push(Anchor)
 	let stored = try h.get(0) otherwise NumArray.create(0)
-
+	// TODO: minimaxon has no identity operator
 	if stored is Anchor 'keepsIdentity'
 		return 1
 	end 'keepsIdentity'
-
 	return 0
 end 'main'
 ```

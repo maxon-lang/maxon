@@ -1,0 +1,281 @@
+// A FixedArray is an array whose count never changes, and whose type may state it (`FixedArray with 3 Int`). These are its
+// rules that the signatures of its built-ins cannot say: which create a call means, and the counts sizeof and countof read.
+
+// CreateForm is what the arguments of a call of a fixed array's create are: a length first, a value: and any other label.
+type CreateForm
+	export var hasLength as bool
+	export var length as ast.NodeID
+	export var hasValue as bool
+	export var other as bool
+
+	static function make() returns CreateForm
+		return CreateForm{hasLength: false, length: 0 as ast.NodeID, hasValue: false, other: false}
+	end 'make'
+end 'CreateForm'
+
+function createForm(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns CreateForm
+	var form = CreateForm.make()
+	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
+	for i in 0 upto ms.tree().listLen(argsRef) 'each'
+		let arg = ms.tree().listAt(argsRef, index: i) as ast.NodeID
+		let label = ast.argLabel(ms.tree(), id: arg)
+		if label == "" and i == 0 'length'
+			form.hasLength = true
+			form.length = ast.argValue(ms.tree(), id: arg)
+		end 'length' else if label == "value" 'value'
+			form.hasValue = true
+		end 'value' else 'other'
+			form.other = true
+		end 'other'
+	end 'each'
+	return form
+end 'createForm'
+
+// writtenTypeOfCall is how the call names the type it calls create on.
+function writtenTypeOfCall(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, nt ast.TypeID) returns String
+	let obj = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
+	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr then return ast.nameExprName(ms.tree(), id: obj).clone()
+	return nameOfType(p, ms: ms, t: nt)
+end 'writtenTypeOfCall'
+
+// callFixedArrayCreate types a call of create on a fixed array, which takes the form its type has: no length where the type
+// states one, and a length where it does not, each with an optional value: to fill every element with. A constant length
+// makes the type that states it. The bare name is the fixed array the context expects, where it expects one.
+function callFixedArrayCreate(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, named ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	var nt = named
+	if ast.typeEntry(ms.types, reads: p.types, t: named).typeArgs.count() == 0 and c.expect != ast.noType and ast.originOf(ms.types, reads: p.types, t: c.expect) == p.builtins.fixedArrayOrigin 'expected'
+		nt = c.expect
+	end 'expected'
+	let form = createForm(c, p: p, ms: ms, call: call)
+	let written = writtenTypeOfCall(c, p: p, ms: ms, call: call, nt: nt)
+	let stated = ast.statesCount(ms.types, reads: p.types, t: nt)
+	var target = methodNamed(p, ms: ms, t: nt, name: "create")
+	if stated 'stated'
+		if form.hasLength 'length'
+			// Maxon asks the rule of the plain create first, which a call without a value: is.
+			let named = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
+			if not form.hasValue and refusesZeroedElement(c, p: p, ms: ms, node: named, elem: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgAt(0), errs: errs) then return ast.noType
+			failAt(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}' states its length in its type ({nameOfType(p, ms: ms, t: nt)}), so 'create' takes no length: write '{written}.create()' or '{written}.create(value: v)'", errs: errs)
+			return ast.noType
+		end 'length'
+		if form.hasValue then target = p.builtins.fixedArrayCreateFilledFunc
+	end 'stated' else 'runtimeSized'
+		if not form.hasLength 'noLength'
+			failAt(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}' states no length in its type, so 'create' needs one: write '{written}.create(n)'", errs: errs)
+			return ast.noType
+		end 'noLength'
+		if form.other 'other'
+			failAt(c, p: p, ms: ms, node: call, code: diag.errFixedArrayCreateForm, msg: "'{written}.create' takes a length and an optional 'value:': a fixed array never grows. Use 'Array.create(n, zeroed: false)' for a growable buffer", errs: errs)
+			return ast.noType
+		end 'other'
+		target = p.builtins.fixedArrayCreateCountedFunc
+		if form.hasValue then target = p.builtins.fixedArrayCreateCountedFilledFunc
+	end 'runtimeSized'
+	let t = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: target, hasGiven: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0, given: ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.clone(), errs: errs)
+	if t == ast.noType or stated then return t
+	return constantLengthType(c, p: p, ms: ms, unsized: t, length: form.length, errs: errs)
+end 'callFixedArrayCreate'
+
+// constantLengthType is the type that a runtime-sized create makes: the one that states its length where the length is a
+// constant, which runs from 1 to the most a type states.
+function constantLengthType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, unsized ast.TypeID, length ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let lt = ast.nodeType(c.typing, node: length)
+	if not isConstInt(p, ms: ms, t: lt) then return unsized
+	let value = ast.typeEntry(ms.types, reads: p.types, t: lt).minVal.clone()
+	if value.isZero() or value.isNeg() or value.gt(ast.I128.fromCount(fixedArrayCountLimit)) 'outside'
+		failAt(c, p: p, ms: ms, node: length, code: diag.errFixedArrayCount, msg: "A `FixedArray` element count runs from 1 to {fixedArrayCountLimit}, and create's length is the constant {value.toString()}", errs: errs)
+		return ast.noType
+	end 'outside'
+	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: value.lo)
+end 'constantLengthType'
+
+// refuseZeroedFixedArray refuses a fixed array whose slots start as zero, of an element that has no zero value.
+function refuseZeroedFixedArray(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, call ast.NodeID, mutates errs diag.ErrorList)
+	_ = refusesZeroedElement(c, p: p, ms: ms, node: node, elem: callElement(c, call: call), errs: errs)
+end 'refuseZeroedFixedArray'
+
+// refusesZeroedElement refuses, at node, the zeroed slots of a fixed array of elem, an element that has no zero value, and is
+// whether it did.
+function refusesZeroedElement(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if hasZero(p, ms: ms, t: elem) then return false
+	let name = nameOfType(p, ms: ms, t: elem)
+	if typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) 'parameter'
+		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errZeroOutsideElement, msg: "'FixedArray.create' cannot publish slots of a type parameter: '{name}' may be instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Create it with 'create(value: v)', or hold the elements in an 'Array' and append with 'push(value)'", cause: diag.ErrorCause.fillsWithoutZero, errs: errs)
+		return true
+	end 'parameter'
+	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errZeroOutsideElement, msg: "'FixedArray.create' cannot publish slots of '{name}': every slot is zero and zero is not a value of '{name}'", cause: enumFillCause(p, ms: ms, t: elem), errs: errs)
+	return true
+end 'refusesZeroedElement'
+
+// checkFixedArrayCreateArgs refuses create() of a fixed array of an element that has no zero value, at the type the call
+// names.
+function checkFixedArrayCreateArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let named = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
+	refuseZeroedFixedArray(c, p: p, ms: ms, node: named, call: call, errs: errs)
+end 'checkFixedArrayCreateArgs'
+
+// checkFixedArrayCreateCountedArgs refuses create(n) of a fixed array of an element that has no zero value.
+function checkFixedArrayCreateCountedArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkFixedArrayCreateArgs(c, p: p, ms: ms, call: call, ordered: ordered, errs: errs)
+end 'checkFixedArrayCreateCountedArgs'
+
+// selfWord is how a body names the type it belongs to.
+let selfWord = "Self"
+
+// isOwnSelfName is whether a name in the code of an extension of FixedArray is its own Self, whose count each instance has:
+// `Self`, or the container's own name, which means the same there.
+function isOwnSelfName(p ast.Project, ms ast.ModuleState, name String) returns bool
+	return name == selfWord or name == ast.typeEntry(ms.types, reads: p.types, t: p.builtins.fixedArrayOrigin).name
+end 'isOwnSelfName'
+
+// namesOwnSelf is whether the type tr is the own Self of an extension of FixedArray as a body writes it: alone, with no
+// count or type argument, since `FixedArray with Element` is the runtime-sized fixed array even where it is the same type.
+function namesOwnSelf(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns bool
+	let t = ms.tree()
+	if t.kindOf(tr) != ast.NodeKind.typeRef or ast.typeRefIsTuple(t, id: tr) or t.listLen(ast.typeRefQualifierRef(t, id: tr)) > 0 then return false
+	if ast.typeRefCount(t, id: tr) != 0 or t.listLen(ast.typeRefTypeArgsRef(t, id: tr)) > 0 then return false
+	return isOwnSelfName(p, ms: ms, name: ast.typeRefName(t, id: tr))
+end 'namesOwnSelf'
+
+// declareCountParams gives each static of the module's extensions of FixedArray that reads the count of its own Self, which
+// states none, a count parameter before its own (ast.FuncEntry.takesCount), which each call fills: one that writes
+// countof(Self) or a literal of Self, or calls through Self a static that takes one, whose count it forwards. One body serves
+// every count, and a static that reads none takes none, so a call of it passes nothing.
+export function declareCountParams(c Checker, p ast.Project, mutates ms ast.ModuleState)
+	var statics = ast.FuncIDList.create(0)
+	for i in 0 upto ms.tables.extMethodCount() 'each'
+		let fid = ms.tables.extMethod(i).func
+		if ast.originOf(ms.types, reads: p.types, t: ms.tables.extMethod(i).owner) != p.builtins.fixedArrayOrigin then continue 'each'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then statics.push(fid)
+	end 'each'
+	var changed = statics.count() > 0
+	while changed 'settle'
+		changed = false
+		for fid in statics 'statics'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).takesCount or not readsOwnCount(p, ms: ms, f: fid) then continue 'statics'
+			(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).takesCount = true
+			changed = true
+		end 'statics'
+	end 'settle'
+end 'declareCountParams'
+
+// readsOwnCount is whether the nodes of the static f, those of its closures included, read the count of its own Self: a
+// countof of it, a literal `Self{}`, or a call through it of a static of the module that takes a count.
+function readsOwnCount(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	let t = ms.tree()
+	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID as Count
+	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).endNode as Count
+	for n in first upto last 'nodes'
+		let node = n as ast.NodeID
+		let k = t.kindOf(node)
+		if k == ast.NodeKind.typeQueryExpr and ast.typeQueryExprOp(t, id: node) == "countof" and namesOwnSelf(p, ms: ms, tr: ast.typeQueryExprType(t, id: node)) then return true
+		if k == ast.NodeKind.structLitExpr and ast.structLitExprTypeName(t, id: node) == selfWord then return true
+		if k == ast.NodeKind.callExpr and callsCountingStatic(p, ms: ms, call: node) then return true
+	end 'nodes'
+	return false
+end 'readsOwnCount'
+
+// callsCountingStatic is whether the call is one through the own Self of an extension of FixedArray of a static of the
+// module's extensions of it that takes a count.
+function callsCountingStatic(p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	let t = ms.tree()
+	let callee = ast.callExprCallee(t, id: call)
+	if t.kindOf(callee) != ast.NodeKind.memberExpr then return false
+	let obj = ast.memberExprObj(t, id: callee)
+	if t.kindOf(obj) != ast.NodeKind.nameExpr or not isOwnSelfName(p, ms: ms, name: ast.nameExprName(t, id: obj)) then return false
+	for i in 0 upto ms.tables.extMethodCount() 'each'
+		if ast.originOf(ms.types, reads: p.types, t: ms.tables.extMethod(i).owner) != p.builtins.fixedArrayOrigin or ms.tables.extMethod(i).name != ast.memberExprName(t, id: callee) then continue 'each'
+		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ms.tables.extMethod(i).func).takesCount
+	end 'each'
+	return false
+end 'callsCountingStatic'
+
+// isOwnSelf is whether t is the own Self of the extension of FixedArray whose code is checked, which states no count.
+function isOwnSelf(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	if c.owner == ast.noType or ast.originOf(ms.types, reads: p.types, t: c.owner) != p.builtins.fixedArrayOrigin then return false
+	return t == ast.selfType(ms.types, reads: p.types, declTy: c.owner) and not ast.statesCount(ms.types, reads: p.types, t: t)
+end 'isOwnSelf'
+
+// countSourceAt is where the use at node of the count of the own Self of an extension of FixedArray reads it, which it records:
+// the count parameter of the static it is written in, or the receiver of the method, each captured where the use is in a
+// closure. It is false where the function carries neither, as a default argument's does.
+function countSourceAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if c.typing.counts.has(use as Count) then return true
+	let counted = useHiddenLocal(c, p: p, ms: ms, use: use, name: ast.countParamName, errs: errs)
+	if counted != ast.noLocal 'parameter'
+		c.typing.counts.insert(use as Count, value: ast.CountSource.parameter(counted))
+		return true
+	end 'parameter'
+	let around = methodAround(c)
+	if around == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: around).hasReceiver then return false
+	let receiver = useHiddenLocal(c, p: p, ms: ms, use: use, name: ast.receiverName, errs: errs)
+	if receiver == ast.noLocal then return false
+	c.typing.counts.insert(use as Count, value: ast.CountSource.receiver(receiver))
+	return true
+end 'countSourceAt'
+
+// noCountParamMessage is why the own Self's count cannot be read where the function carries none, as maxon words it.
+function noCountParamMessage() returns String
+	return "Unsupported: countof of the sized container's own `Self`, in a function that carries no fixed-element-count parameter — the count of a countless `Self` is the RECEIVER's, and it reaches a shared body through a hidden argument every call site fills in from the instance it holds. A default argument is evaluated in a helper function of its own, which holds no such argument to read: read `countof(Self)` in the body of a method of the sized container"
+end 'noCountParamMessage'
+
+// checkCountedStaticCall records the count that a call of the static target, which takes one (ast.FuncEntry.takesCount),
+// passes through the type nt it names: the count nt states, or where the call names the container's own Self, the count of
+// the function it is written in. A runtime-sized fixed array names no count, nor does the container's name where the
+// function has none to forward: each is refused at the call, as maxon refuses it (E2015). It says whether the call passes.
+function checkCountedStaticCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).takesCount then return true
+	if ast.statesCount(ms.types, reads: p.types, t: nt) 'stated'
+		c.typing.counts.insert(call as Count, value: ast.CountSource.stated(ast.statedCount(ms.types, reads: p.types, t: nt)))
+		return true
+	end 'stated'
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name.clone()
+	let obj = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
+	if ms.tree().kindOf(obj) != ast.NodeKind.nameExpr or not isOwnSelfName(p, ms: ms, name: ast.nameExprName(ms.tree(), id: obj)) 'runtimeSized'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: calling '{name}' (which reads `countof` of the sized container's own `Self`) through the name of a runtime-sized fixed array, whose length is the value's and not the type's — a `static function` has no value to read it from. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container", errs: errs)
+		return false
+	end 'runtimeSized'
+	if isOwnSelf(c, p: p, ms: ms, t: nt) and countSourceAt(c, p: p, ms: ms, use: call, errs: errs) then return true
+	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: calling '{name}' (which reads `countof` of the sized container's own `Self`) through a name that states no element count, from a function that carries no fixed-element-count parameter of its own to forward — a `static function` that does not return `Self` takes the count from the instance its call names. Name a sized instance with a typealias (`FixedArray with 3 Int`) and call it through that, or call it from a method of the sized container", errs: errs)
+	return false
+end 'checkCountedStaticCall'
+
+// checkOwnSelfLiteral records the count of a literal of the own Self of an extension of FixedArray, which builds that many
+// zero elements (ast.CountSource), or refuses it where the function carries no count, and says whether it passes.
+function checkOwnSelfLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not isOwnSelf(c, p: p, ms: ms, t: t) or countSourceAt(c, p: p, ms: ms, use: e, errs: errs) then return true
+	failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: noCountParamMessage(), errs: errs)
+	return false
+end 'checkOwnSelfLiteral'
+
+// checkTypeQuery types sizeof(T) and countof(T). Of a concrete type each is an integer constant; sizeof of a type that a
+// generic's parameters build is a Count that each instance knows.
+function checkTypeQuery(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let tr = ast.typeQueryExprType(ms.tree(), id: e)
+	let owner = c.owner
+	// sizeof asks about a representation, not a range, so it admits the bare 'int' and 'float', as maxon's does.
+	let bare = c.bareNumbers
+	c.bareNumbers = bare or ast.typeQueryExprOp(ms.tree(), id: e) == "sizeof"
+	let t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, errs: errs)
+	c.bareNumbers = bare
+	if t == ast.noType then return ast.noType
+	ast.setNodeType(c.typing, node: tr, ty: t)
+	if ast.typeQueryExprOp(ms.tree(), id: e) == "sizeof" 'sizeof'
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return p.builtins.countTy
+		return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(ast.byteSize(ms.types, reads: p.types, t: t)))
+	end 'sizeof'
+	if ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.fixedArrayOrigin 'noCount'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`", errs: errs)
+		return ast.noType
+	end 'noCount'
+	if isOwnSelf(c, p: p, ms: ms, t: t) and namesOwnSelf(p, ms: ms, tr: tr) 'own'
+		if countSourceAt(c, p: p, ms: ms, use: e, errs: errs) then return p.builtins.countTy
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: noCountParamMessage(), errs: errs)
+		return ast.noType
+	end 'own'
+	if not ast.statesCount(ms.types, reads: p.types, t: t) 'runtimeSized'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: countof of a runtime-sized fixed array — its length is part of the value and not of the type, so ask the value for its `count()`, or name a sized alias (`typealias Sized = FixedArray with 4 Int`) and take `countof(Sized)`", errs: errs)
+		return ast.noType
+	end 'runtimeSized'
+	return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(ast.statedCount(ms.types, reads: p.types, t: t)))
+end 'checkTypeQuery'

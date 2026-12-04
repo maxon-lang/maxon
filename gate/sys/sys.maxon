@@ -1,0 +1,359 @@
+// What every command of the gate does with the system: a failure that says what went wrong, the programs it runs, the
+// files and trees it reads and writes, and the clock it times them by.
+
+// Failure is a command that cannot go on, with what it says.
+export union Failure implements Error
+	failed(message String)
+
+	export function text() returns String
+		return match self 'failure'
+			failed(message) gives message.clone()
+		end 'failure'
+	end 'text'
+end 'Failure'
+
+// fail is the failure that says message.
+export function fail(message String) returns Failure
+	return Failure.failed(message.clone())
+end 'fail'
+
+// Ran is what a program wrote to its standard output and its standard error, and how it ended.
+export type Ran
+	export var output as String
+	// standardOutput is what the program wrote to its standard output alone, for a step that reads it apart from its errors.
+	export var standardOutput as String
+	export var succeeded as bool
+	export var ending as String
+	export var status as TerminationStatus
+	// usage is what the program used, as the system measured it where it was reaped.
+	export var usage as ProcessUse
+
+	static function make(consumes output String, consumes standardOutput String, status TerminationStatus, consumes usage ProcessUse) returns Ran
+		let ending = match status 'status'
+			exited(code) gives "exit status {code}"
+			signalled(signal) gives "signal {signal}"
+		end 'status'
+		return Ran{output: output, standardOutput: standardOutput, succeeded: status.isSuccess(), ending: ending, status: status.clone(), usage: usage}
+	end 'make'
+
+	// exitedWith is whether the program exited with the code.
+	export function exitedWith(code ExitInt) returns bool
+		return match status 'status'
+			exited(c) gives c == code
+			signalled gives false
+		end 'status'
+	end 'exitedWith'
+
+	// endText says how the program ended, for a failure of a step whose program ended without what the step reads: the code it
+	// exited with, or the signal that ended it.
+	export function endText() returns String
+		return match status 'status'
+			exited(code) gives "it exited with code {code}"
+			signalled(signal) gives "it was terminated: signal {signal}"
+		end 'status'
+	end 'endText'
+end 'Ran'
+
+// noEnvironment is the environment of a program that gets the gate's own and nothing more.
+export function noEnvironment() returns EnvMap
+	return EnvMap.create()
+end 'noEnvironment'
+
+// executableOf is the program to run of a name: a path where it holds a separator, else a name the system searches its
+// PATH for, as Go's exec.Command takes it.
+function executableOf(name String) returns MxExecutable throws Failure
+	if not name.contains("/") and not name.contains("\\") then return MxExecutable.name(name.clone())
+	return MxExecutable.path(try FilePath.from(name) otherwise throw fail("{name} is not a path"))
+end 'executableOf'
+
+// commandText is a program and its arguments as one line, as a failure names them.
+export function commandText(name String, args StringArray) returns String
+	if args.count() == 0 then return name.clone()
+	return "{name} {args.joined(separator: " ")}"
+end 'commandText'
+
+// ran runs the program in the directory ("" for the gate's own) with the gate's environment updated by env, its standard
+// input empty, and gives what it wrote to both streams and how it ended. Only a program that cannot be started fails.
+export function ran(dir String, env EnvMap, name String, args StringArray) returns Ran throws Failure
+	return try ranWithInput(dir, env: env, name: name, args: args, input: "")
+end 'ran'
+
+// ranWithInput runs the program as ran does, with the text as its standard input.
+export function ranWithInput(dir String, env EnvMap, name String, args StringArray, input String) returns Ran throws Failure
+	return try ranConfigured(dir, env: env, name: name, args: args, input: input, deadline: MxWaitDeadline.none)
+end 'ranWithInput'
+
+// ranWithin runs the program as ran does, and fails when it has not ended within the deadline, after its whole process tree is
+// ended: for a program that can hang on what it waits for (a remote, a hook), which would otherwise hold the gate for good.
+export function ranWithin(dir String, env EnvMap, name String, args StringArray, deadline MxWaitDeadline) returns Ran throws Failure
+	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: deadline)
+end 'ranWithin'
+
+function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline MxWaitDeadline) returns Ran throws Failure
+	var config = Configuration.create(try executableOf(name))
+	config.deadline = deadline.clone()
+	if input != "" then config.standardInput = InputSource.bytes(input.clone())
+	config.arguments = args.clone()
+	var updated = env.clone()
+	underThisProcess(updated)
+	config.environment = Environment.inheritUpdating(updated)
+	if dir != "" then config.workingDirectory = WorkingDirectory.at(try FilePath.from(dir) otherwise throw fail("{dir} is not a path"))
+	let out = try config.run() otherwise (e) 'unstarted'
+		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
+	end 'unstarted'
+	return Ran.make("{out.stdout}{out.stderr}", standardOutput: out.stdout.clone(), status: out.status, usage: out.usage.clone())
+end 'ranConfigured'
+
+// bytesOf is a figure of memory in bytes, 0 where the system does not give it.
+export function bytesOf(reading Reading with ByteCount) returns Count
+	return match reading 'reading'
+		value(bytes) gives bytes as Count
+		unsupported gives 0
+		denied gives 0
+		ended gives 0
+	end 'reading'
+end 'bytesOf'
+
+// execute runs the program as ran does, with what it wrote on the gate's standard error, and fails when it does.
+export function execute(dir String, env EnvMap, name String, args StringArray) throws Failure
+	let out = try ran(dir, env: env, name: name, args: args)
+	printError(out.output)
+	if not out.succeeded then throw fail("{commandText(name, args: args)}: {out.ending}")
+end 'execute'
+
+// capture runs the program as ran does and gives what it wrote, which a failure says after the command.
+export function capture(dir String, env EnvMap, name String, args StringArray) returns String throws Failure
+	let out = try ran(dir, env: env, name: name, args: args)
+	if not out.succeeded then throw fail("{commandText(name, args: args)}: {out.ending}\n{out.output}")
+	return out.output.clone()
+end 'capture'
+
+// joined is the path rel under dir, with the system's separator between them.
+export function joined(dir String, rel String) returns String
+	if dir == "" then return rel.clone()
+	let separator = FilePath.separator()
+	if dir.endsWith(separator) or dir.endsWith("/") then return "{dir}{rel}"
+	return "{dir}{separator}{rel}"
+end 'joined'
+
+// pathOf is the text as a path.
+export function pathOf(path String) returns FilePath throws Failure
+	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
+end 'pathOf'
+
+// absolute is a path made absolute from the gate's working directory.
+export function absolute(path String) returns String throws Failure
+	return (try pathOf(path)).resolve(Directory.currentPath()).toString()
+end 'absolute'
+
+// directoryOf is the directory that holds path.
+export function directoryOf(path String) returns String throws Failure
+	let parent = try (try pathOf(path)).parent() otherwise throw fail("{path} has no directory")
+	return parent.toString()
+end 'directoryOf'
+
+// makeDirectories creates the directory and every one above it that is missing.
+export function makeDirectories(path String) throws Failure
+	let dir = try pathOf(path)
+	if Directory.isDirectory(dir) then return
+	let parent = try dir.parent() otherwise throw fail("cannot create {path}")
+	if parent.toString() != "" and parent.toString() != path then try makeDirectories(parent.toString())
+	_ = Directory.create(dir)
+	if not Directory.isDirectory(dir) then throw fail("cannot create {path}")
+end 'makeDirectories'
+
+// readBytes is the content of the file.
+export function readBytes(path String) returns ByteArray throws Failure
+	return try File.readBinary(try pathOf(path)) otherwise throw fail("cannot read {path}")
+end 'readBytes'
+
+// readText is the text of the file.
+export function readText(path String) returns String throws Failure
+	return try File.readText(try pathOf(path)) otherwise throw fail("cannot read {path}")
+end 'readText'
+
+// writeText writes the file.
+export function writeText(path String, text String) throws Failure
+	try File.writeText(try pathOf(path), content: text) otherwise throw fail("cannot write {path}")
+end 'writeText'
+
+// copyFile writes the content of from to to, executable.
+export function copyFile(from String, to String) throws Failure
+	let data = try readBytes(from)
+	try File.writeBinary(try pathOf(to), content: data, mode: FilePermission.executable) otherwise throw fail("cannot write {to}")
+end 'copyFile'
+
+// copyTree copies every file below from to the same place below to, as Go's os.CopyFS does.
+export function copyTree(from String, to String) throws Failure
+	try makeDirectories(to)
+	let listed = try Directory.list(try pathOf(from)) otherwise throw fail("cannot list {from}")
+	for entry in listed 'each'
+		let name = entry.filename()
+		let source = joined(from, rel: name)
+		if Directory.isDirectory(try pathOf(source)) 'directory'
+			try copyTree(source, to: joined(to, rel: name))
+		end 'directory' else 'file'
+			let data = try readBytes(source)
+			try File.writeBinary(try pathOf(joined(to, rel: name)), content: data) otherwise throw fail("cannot write {joined(to, rel: name)}")
+		end 'file'
+	end 'each'
+end 'copyTree'
+
+// removeTree removes the directory and everything below it, as far as it can.
+export function removeTree(path String)
+	let at = try FilePath.from(path) otherwise return
+	_ = Directory.removeTree(at)
+end 'removeTree'
+
+// remove removes the file, where it is.
+export function remove(path String)
+	let at = try FilePath.from(path) otherwise return
+	try File.delete(at) otherwise return
+end 'remove'
+
+// temporaryDirectory makes a new directory whose name starts with prefix in the system's directory of temporary files, as
+// Go's os.MkdirTemp does.
+export function temporaryDirectory(prefix String) returns String throws Failure
+	let parent = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
+	return try temporaryDirectoryIn(parent, prefix: prefix)
+end 'temporaryDirectory'
+
+// temporaryDirectoryIn makes a new directory whose name starts with prefix in parent.
+function temporaryDirectoryIn(parent String, prefix String) returns String throws Failure
+	for attempt in 0 upto 10000 'names'
+		let dir = joined(parent, rel: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
+		let at = try pathOf(dir)
+		if Directory.isDirectory(at) then continue 'names'
+		if Directory.create(at) then return dir
+	end 'names'
+	throw fail("cannot create a directory {prefix}* in {parent}")
+end 'temporaryDirectoryIn'
+
+// Nanos is a span of time in nanoseconds, or an instant counted in them.
+export typealias Nanos = int(0 to i64.max)
+
+// now is the instant of the monotonic clock.
+export function now() returns Nanos
+	return try Clock.nowNanos() as Nanos otherwise panic("gate: the clock reads past i64.max nanoseconds")
+end 'now'
+
+// since is the time from the instant to now.
+export function since(start Nanos) returns Nanos
+	return try now() - start otherwise panic("gate: the clock went back")
+end 'since'
+
+let nanosPerMilli = 1000000
+
+let nanosPerSecond = 1000000000
+
+let secondsPerMinute = 60
+
+let minutesPerHour = 60
+
+// millisecond and tenthOfASecond are the units a time is rounded to before it is written.
+export let millisecond = nanosPerMilli as Nanos
+
+export let tenthOfASecond = 100000000 as Nanos
+
+// roundedTo is the span rounded to the nearest multiple of unit, halves away from zero, as Go's Duration.Round.
+export function roundedTo(d Nanos, unit Nanos) returns Nanos
+	if unit == 0 then return d
+	let rest = d mod unit
+	let whole = try (d - rest) as Nanos otherwise panic("gate: a remainder above the time")
+	if rest >= unit / 2 then return try (whole + unit) as Nanos otherwise panic("gate: a time past i64.max nanoseconds")
+	return whole
+end 'roundedTo'
+
+// durationText is a span of whole milliseconds as Go's Duration.String writes it: 0s, 850ms, 1.25s, 1m2.5s, 1h0m0s.
+export function durationText(d Nanos) returns String
+	if d == 0 then return "0s"
+	if d < nanosPerSecond then return "{d / nanosPerMilli}ms"
+	let seconds = d / nanosPerSecond
+	var fraction = "{(d mod nanosPerSecond) / nanosPerMilli:03}"
+	while fraction.endsWith("0") 'zeros'
+		fraction = fraction.sliceBytes(0, endPos: fraction.byteLength() - 1).clone()
+	end 'zeros'
+	var secondsText = "{seconds mod secondsPerMinute}"
+	if fraction != "" then secondsText = "{secondsText}.{fraction}"
+	let minutes = seconds / secondsPerMinute
+	if minutes == 0 then return "{secondsText}s"
+	let hours = minutes / minutesPerHour
+	if hours == 0 then return "{minutes}m{secondsText}s"
+	return "{hours}h{minutes mod minutesPerHour}m{secondsText}s"
+end 'durationText'
+
+// milliseconds is the span in milliseconds.
+export function milliseconds(d Nanos) returns FullRangeFloat
+	return (d as FullRangeFloat) / (nanosPerMilli as FullRangeFloat)
+end 'milliseconds'
+
+// padRight is text with spaces after it up to width bytes, as Go's %-<width>s writes it.
+export function padRight(text String, width Count) returns String
+	var out = text.clone()
+	while out.byteLength() < width 'pad'
+		out = "{out} "
+	end 'pad'
+	return out
+end 'padRight'
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+let newlineByte = 10 as Byte
+
+let returnByte = 13 as Byte
+
+let verticalTabByte = 11 as Byte
+
+let formFeedByte = 12 as Byte
+
+// isSpace is whether c is ASCII white space, as Go's strings.Fields takes it.
+function isSpace(c Byte) returns bool
+	return c == spaceByte or c == tabByte or c == newlineByte or c == returnByte or c == verticalTabByte or c == formFeedByte
+end 'isSpace'
+
+// fields are the words of text that white space separates, as Go's strings.Fields gives them.
+export function fields(text String) returns StringArray
+	var words = StringArray.create(0)
+	let n = text.byteLength()
+	var i = 0 as Count
+	while i < n 'words'
+		if isSpace(text.byteAt(i)) 'space'
+			i = i + 1
+			continue 'words'
+		end 'space'
+		let start = i
+		while i < n and not isSpace(text.byteAt(i)) 'word'
+			i = i + 1
+		end 'word'
+		words.push(text.sliceBytes(start, endPos: i).clone())
+	end 'words'
+	return words
+end 'fields'
+
+// lines are the lines of text, each without its newline, and none after a newline that ends it, as Go's strings.Lines.
+export function lines(text String) returns StringArray
+	var out = text.split("\n")
+	if out.count() > 0 and text.endsWith("\n") then _ = out.pop()
+	return out
+end 'lines'
+
+// writeBytes writes the content to the file.
+export function writeBytes(path String, data ByteArray) throws Failure
+	try File.writeBinary(try pathOf(path), content: data) otherwise throw fail("cannot write {path}")
+end 'writeBytes'
+
+// baseName is the last name of a path.
+export function baseName(path String) returns String throws Failure
+	return (try pathOf(path)).filename()
+end 'baseName'
+
+// scratchDirectory makes a new directory for a step's files in the compiler's own directory of the system's temporary files
+// (ast.temporaryPath), so that what the gate builds is where the compiler's own test executables are.
+export function scratchDirectory(prefix String) returns String throws Failure
+	let base = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
+	let parent = joined(base, rel: "minimaxon")
+	try makeDirectories(parent)
+	return try temporaryDirectoryIn(parent, prefix: prefix)
+end 'scratchDirectory'

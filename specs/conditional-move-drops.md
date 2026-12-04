@@ -90,7 +90,7 @@ type Named
 
 	static function create(f String, flag Integer) returns Named
 		if flag > 0 'g'
-			return Self{name: f}
+			return Self{name: f.clone()}
 		end 'g'
 		return Self{name: "fallback name padded long enough to heap allocate"}
 	end 'create'
@@ -102,6 +102,7 @@ function main() returns ExitCode
 	print("{n.name}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -551,7 +552,7 @@ type Holder
 	export var text as String
 
 	static function create(text String) returns Holder
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 end 'Holder'
 
@@ -595,17 +596,14 @@ function movedOnceThenLeaves(stop Integer) returns Integer
 	let s = label(stop)
 	var i = 0 as Integer
 	var seen = 0 as Integer
-
 	while i < 3 'trips'
 		if i == stop 'found'
 			let t = s
 			seen = t.count() as Integer
 			break
 		end 'found'
-
 		i = i + 1
 	end 'trips'
-
 	return seen
 end 'movedOnceThenLeaves'
 
@@ -619,6 +617,7 @@ end 'main'
 ```
 
 <!-- test: error.a-string-moved-on-every-iteration-is-used-after-its-move -->
+<!-- positions: moved -->
 A `String` declared outside a loop and moved on every trip is read, on the second trip, after the first moved it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -630,13 +629,11 @@ end 'label'
 function main() returns ExitCode
 	var s = label(1)
 	var i = 0 as Integer
-
 	while i < 2 'trips'
 		let t = s
 		print("{t}\n")
 		i = i + 1
 	end 'trips'
-
 	return 0
 end 'main'
 ```
@@ -657,14 +654,12 @@ function reassignedThenMoved(count Integer) returns Integer
 	var s = label(0)
 	var total = 0 as Integer
 	var i = 0 as Integer
-
 	while i < count 'trips'
 		s = label(i)
 		let t = s
-		total = total + t.count() as Integer
+		total = try total + t.count() as Integer otherwise panic("out of range")
 		i = i + 1
 	end 'trips'
-
 	return total
 end 'reassignedThenMoved'
 
@@ -681,14 +676,15 @@ end 'main'
 The promise form of a binding reassigned before its move on every trip, in a `for` loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function keep(p IntPromise, v Integer) returns IntPromise
+function keep(consumes p IntPromise, v Integer) returns IntPromise
 	print("keep {v}\n")
 	return p
 end 'keep'
@@ -697,13 +693,11 @@ function rearmedPromiseEachTrip(count Integer) returns Integer
 	var p = async work(0)
 	p.cancel()
 	var total = 0 as Integer
-
 	for i in 0 upto count 'trips'
 		p = async work(i)
 		let q = keep(p, v: i)
-		total = total + await q
+		total = try total + await q otherwise panic("out of range")
 	end 'trips'
-
 	return total
 end 'rearmedPromiseEachTrip'
 
@@ -733,7 +727,6 @@ end 'label'
 function forMoveThenBreak(stop Integer) returns Integer
 	let s = label(stop)
 	var seen = 0 as Integer
-
 	for i in 0 upto 3 'trips'
 		if i == stop 'found'
 			let t = s
@@ -741,7 +734,6 @@ function forMoveThenBreak(stop Integer) returns Integer
 			break
 		end 'found'
 	end 'trips'
-
 	return seen
 end 'forMoveThenBreak'
 
@@ -766,19 +758,15 @@ end 'build'
 function main() returns ExitCode
 	var s = build(0)
 	var i = 0 as Integer
-
 	while i < 4 'l'
 		i = i + 1
 		s = build(i)
-
 		if i mod 2 == 0 'even'
 			continue
 		end 'even'
-
 		let u = s
 		print("{u}\n")
 	end 'l'
-
 	return 0
 end 'main'
 ```
@@ -791,6 +779,7 @@ built value 3 padded out long enough to heap allocate
 ```
 
 <!-- test: a-read-through-a-merge-that-may-hold-the-moved-header-value-is-use-after-move -->
+<!-- positions: moved -->
 `s` is moved on every back edge, and after the `if` with no `else` it may still be the value the previous trip moved, so reading it is E3102.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -802,18 +791,14 @@ end 'build'
 function main() returns ExitCode
 	var s = build(0)
 	var i = 0 as Integer
-
 	while i < 3 'l'
 		i = i + 1
-
 		if i > 1 'r'
 			s = build(i)
 		end 'r'
-
 		let u = s
 		print("{u}\n")
 	end 'l'
-
 	return 0
 end 'main'
 ```
@@ -833,19 +818,15 @@ end 'build'
 function main() returns ExitCode
 	var s = build(0)
 	var i = 0 as Integer
-
 	while i < 3 'l'
 		i = i + 1
-
 		if i == 2 'r'
 			s = build(i)
 		end 'r'
-
 		s = build(10 + i)
 		let u = s
 		print("{u}\n")
 	end 'l'
-
 	return 0
 end 'main'
 ```
@@ -872,12 +853,10 @@ function main() returns ExitCode
 	let u = s
 	print("{u}\n")
 	var i = 0 as Integer
-
 	while i < 3 'l'
 		i = i + 1
 		s = build(i)
 	end 'l'
-
 	print("done\n")
 	return 0
 end 'main'
@@ -902,21 +881,17 @@ end 'build'
 function main() returns ExitCode
 	var s = build(0)
 	var i = 0 as Integer
-
 	while i < 3 'outer'
 		i = i + 1
 		var j = 0 as Integer
-
 		while j < 2 'inner'
 			j = j + 1
 			s = build(100 * i + j)
 		end 'inner'
-
 		s = build(i)
 		let u = s
 		print("{u}\n")
 	end 'outer'
-
 	return 0
 end 'main'
 ```
@@ -940,18 +915,14 @@ end 'build'
 
 function main() returns ExitCode
 	var s = build(0)
-
 	for k in 1 to 4 'each'
 		s = build(k)
-
 		if k mod 2 == 0 'even'
 			continue
 		end 'even'
-
 		let u = s
 		print("{u}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -975,19 +946,15 @@ end 'build'
 function main() returns ExitCode
 	var s = build(0)
 	var i = 0 as Integer
-
 	while i < 5 'l'
 		i = i + 1
 		s = build(i)
-
 		if i == 3 'stop'
 			break
 		end 'stop'
-
 		let u = s
 		print("{u}\n")
 	end 'l'
-
 	print("done\n")
 	return 0
 end 'main'
@@ -1006,15 +973,15 @@ done
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Echo
+service Echo
 	var count as Integer
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function shout(text String) returns String
-		self.count = self.count + 1
+	export function shout(mutates self, text String) returns String
+		self.count = try self.count + 1 otherwise panic("out of range")
 		return "{text}!"
 	end 'shout'
 end 'Echo'
@@ -1025,7 +992,7 @@ function shoutAsync(text String) returns Integer
 	return 1
 end 'shoutAsync'
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -1033,7 +1000,6 @@ function run(h Echo.handle, send bool, spawn bool) returns Integer
 	var word = "hello padded out long enough to heap allocate {1}"
 	fill(word, n: 2)
 	var total = 0 as Integer
-
 	if send 'sendIt'
 		let loud = try await h.shout(word) otherwise "stopped"
 		print("{loud}\n")
@@ -1042,7 +1008,6 @@ function run(h Echo.handle, send bool, spawn bool) returns Integer
 		let p = async shoutAsync(word)
 		total = total + (await p)
 	end 'spawnIt'
-
 	return total
 end 'run'
 
@@ -1051,6 +1016,8 @@ function main() returns ExitCode
 	print("{run(h, send: true, spawn: false)}\n")
 	print("{run(h, send: false, spawn: true)}\n")
 	print("{run(h, send: false, spawn: false)}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -1070,20 +1037,20 @@ The loop form for a cell: reassigned every trip, moved by a send on one back edg
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Echo
+service Echo
 	var count as Integer
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function shout(text String) returns String
-		self.count = self.count + 1
+	export function shout(mutates self, text String) returns String
+		self.count = try self.count + 1 otherwise panic("out of range")
 		return "{text}!"
 	end 'shout'
 end 'Echo'
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -1092,22 +1059,20 @@ function main() returns ExitCode
 	var word = "hello padded out long enough to heap allocate {0}"
 	var i = 0 as Integer
 	var total = 0 as Integer
-
 	while i < 4 'l'
 		i = i + 1
 		word = "word {i} padded out long enough to heap allocate"
 		fill(word, n: i)
-
 		if i mod 2 == 0 'skip'
 			continue
 		end 'skip'
-
 		let loud = try await h.shout(word) otherwise "stopped"
 		print("{loud}\n")
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 	end 'l'
-
 	print("{total}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -1131,7 +1096,7 @@ function shout(text String) returns Integer
 	return 1
 end 'shout'
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -1139,20 +1104,16 @@ function main() returns ExitCode
 	var word = "hello padded out long enough to heap allocate {0}"
 	var i = 0 as Integer
 	var total = 0 as Integer
-
 	while i < 4 'l'
 		i = i + 1
 		word = "word {i} padded out long enough to heap allocate"
 		fill(word, n: i)
-
 		if i mod 2 == 0 'skip'
 			continue
 		end 'skip'
-
 		let p = async shout(word)
-		total = total + (await p)
+		total = try total + (await p) otherwise panic("out of range")
 	end 'l'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1167,24 +1128,25 @@ filled 3 padded out long enough to heap allocate!
 ```
 
 <!-- test: a-cell-resident-var-moved-in-a-loop-and-read-next-trip-is-use-after-move -->
+<!-- positions: moved -->
 `fill(word, …)` at the top of the next trip reads the contents the previous trip's send moved.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Echo
+service Echo
 	var count as Integer
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function shout(text String) returns String
-		self.count = self.count + 1
+	export function shout(mutates self, text String) returns String
+		self.count = try self.count + 1 otherwise panic("out of range")
 		return "{text}!"
 	end 'shout'
 end 'Echo'
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -1193,15 +1155,13 @@ function main() returns ExitCode
 	var word = "hello padded out long enough to heap allocate {0}"
 	var i = 0 as Integer
 	var total = 0 as Integer
-
 	while i < 4 'l'
 		i = i + 1
 		fill(word, n: i)
 		let loud = try await h.shout(word) otherwise "stopped"
 		print("{loud}\n")
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 	end 'l'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1221,7 +1181,7 @@ function shout(text String) returns Integer
 	return 1
 end 'shout'
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -1229,14 +1189,12 @@ function main() returns ExitCode
 	var word = "hello padded out long enough to heap allocate {0}"
 	var i = 0 as Integer
 	var total = 0 as Integer
-
 	while i < 4 'l'
 		i = i + 1
 		fill(word, n: i)
 		let p = async shout(word)
-		total = total + (await p)
+		total = try total + (await p) otherwise panic("out of range")
 	end 'l'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1253,24 +1211,25 @@ filled 4 padded out long enough to heap allocate!
 ```
 
 <!-- test: a-cell-resident-var-restored-on-some-trips-only-is-use-after-move -->
+<!-- positions: moved -->
 The cell is re-stored on even trips only, so on an odd trip the send reads the contents the previous trip's send moved.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Echo
+service Echo
 	var count as Integer
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function shout(text String) returns String
-		self.count = self.count + 1
+	export function shout(mutates self, text String) returns String
+		self.count = try self.count + 1 otherwise panic("out of range")
 		return "{text}!"
 	end 'shout'
 end 'Echo'
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -1280,19 +1239,15 @@ function main() returns ExitCode
 	fill(word, n: 0)
 	var i = 0 as Integer
 	var total = 0 as Integer
-
 	while i < 4 'l'
 		i = i + 1
-
 		if i mod 2 == 0 'restore'
 			word = "word {i} padded out long enough to heap allocate"
 		end 'restore'
-
 		let loud = try await h.shout(word) otherwise "stopped"
 		print("{loud}\n")
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 	end 'l'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1312,7 +1267,7 @@ function shout(text String) returns Integer
 	return 1
 end 'shout'
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -1321,18 +1276,14 @@ function main() returns ExitCode
 	fill(word, n: 0)
 	var i = 0 as Integer
 	var total = 0 as Integer
-
 	while i < 4 'l'
 		i = i + 1
-
 		if i mod 2 == 0 'restore'
 			word = "word {i} padded out long enough to heap allocate"
 		end 'restore'
-
 		let p = async shout(word)
-		total = total + (await p)
+		total = try total + (await p) otherwise panic("out of range")
 	end 'l'
-
 	print("{total}\n")
 	return 0
 end 'main'

@@ -46,6 +46,7 @@ refcount model the hazard lives in. Keep them in step with it.
 ## Tests
 
 <!-- test: a-partition-parks-its-pivot-out-of-its-own-write-range -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### Both buffering branches, with a pivot no store can displace
 `stablePartition` transcribed whole. `bufferGe` buffers the `>= pivot` class and compacts `< pivot`
@@ -59,7 +60,7 @@ type Array uses Element implements BuiltinArrayLiteral
 	export typealias Cmp = function(Element, Element) returns Ordering
 	export var managed as ElementMemory
 
-	static function init(managed mutable ElementMemory) returns Self
+	static function init(mutates managed ElementMemory) returns Self
 		return Self{managed: managed}
 	end 'init'
 
@@ -89,7 +90,6 @@ type Array uses Element implements BuiltinArrayLiteral
 			scan = scan + 1
 		end 'count'
 		let geCount = (hi - lo) - lessCount
-
 		if geCount <= lessCount 'bufferGe'
 			var w = lo
 			var k = 0 as Small
@@ -149,6 +149,7 @@ type Array uses Element implements BuiltinArrayLiteral
 end 'Array'
 
 typealias StrArray = Array with String
+
 typealias LenArray = Array with Small
 
 // Built by interpolation, so every record is a heap record rather than an
@@ -203,6 +204,7 @@ less p=1 lens= 1 20 10 30 40 50
 ```
 
 <!-- test: a-parked-pivot-keeps-the-partition-stable -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### … and the two classes keep their input order
 Soundness is not enough on its own: `sort()` is the STABLE entry, and the partition is where its
@@ -217,7 +219,7 @@ type Array uses Element implements BuiltinArrayLiteral
 	export typealias Cmp = function(Element, Element) returns Ordering
 	export var managed as ElementMemory
 
-	static function init(managed mutable ElementMemory) returns Self
+	static function init(mutates managed ElementMemory) returns Self
 		return Self{managed: managed}
 	end 'init'
 
@@ -247,7 +249,6 @@ type Array uses Element implements BuiltinArrayLiteral
 			scan = scan + 1
 		end 'count'
 		let geCount = (hi - lo) - lessCount
-
 		if geCount <= lessCount 'bufferGe'
 			var w = lo
 			var k = 0 as Small

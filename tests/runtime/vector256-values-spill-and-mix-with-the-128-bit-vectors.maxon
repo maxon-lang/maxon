@@ -1,0 +1,413 @@
+// 256-bit vectors held in more registers than x64 has (twenty live at once, and eighteen carried round a loop, which the allocator
+// keeps in frame slots of four words where it cannot keep them in the sixteen ymm registers) give the lanes that scalar code
+// computes, and 128-bit and 256-bit vectors in one function (a 128-bit vector made twice over, the halves of two crossed, the
+// 128-bit operations on the vectors they came from, both kinds live and spilled at once) give what the halves do apart. The processor is probed as the
+// built-ins' test does; where it has no AVX2, and on arm64, the checks are passed over.
+//> spills ok
+//> loop carried ok
+//> mixed ok
+//> mixed spills ok
+
+#if arch(x64)
+	typealias Word = bits(64)
+
+	typealias Index = int(0 to 255)
+
+	typealias Offset = int(0 to 4095)
+
+	let testBufferBytes = 256 as Count
+
+	function testLane(buf Count, offset Offset) returns Word
+		return __Raw.loadWord(buf, offset: offset as Count) as Word
+	end 'testLane'
+
+	function testSetLane(buf Count, offset Offset, v Word)
+		__Raw.storeWord(buf, offset: offset as Count, value: v as Count)
+	end 'testSetLane'
+
+	function hasAvx2() returns bool
+		if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
+		let features = __Raw.cpuid(1, subleaf: 0, register: 2)
+		if (features and 0x18000000) != 0x18000000 then return false
+		if (__Raw.xgetbv(0) and 6) != 6 then return false
+		let extended = __Raw.cpuid(7, subleaf: 0, register: 1)
+		return (extended and 0x128) == 0x128
+	end 'hasAvx2'
+
+	// testSeed gives a buffer words that depend on the seed: no constant of the program, so nothing folds.
+	function testSeed(buf Count, seed Word)
+		var x = seed
+		for i in 0 upto 32 'words'
+			x = x * 0x9E3779B97F4A7C15 + 1
+			testSetLane(buf, offset: i * 8, v: x)
+		end 'words'
+	end 'testSeed'
+
+	// spills holds twenty vectors, loaded at offsets a byte apart, until the second fold reads them again: the first fold adds the
+	// 64-bit lanes of the odd ones to its running vector and exclusive-ors the even ones, from the first to the last, the second
+	// does the same from the last to the first, and the result is the exclusive or of the two.
+	function spills(buf Count, out Count)
+		__Raw.avx2Level()
+		let v0 = __Raw.vector256Load(buf, offset: 0)
+		let v1 = __Raw.vector256Load(buf, offset: 1)
+		let v2 = __Raw.vector256Load(buf, offset: 2)
+		let v3 = __Raw.vector256Load(buf, offset: 3)
+		let v4 = __Raw.vector256Load(buf, offset: 4)
+		let v5 = __Raw.vector256Load(buf, offset: 5)
+		let v6 = __Raw.vector256Load(buf, offset: 6)
+		let v7 = __Raw.vector256Load(buf, offset: 7)
+		let v8 = __Raw.vector256Load(buf, offset: 8)
+		let v9 = __Raw.vector256Load(buf, offset: 9)
+		let v10 = __Raw.vector256Load(buf, offset: 10)
+		let v11 = __Raw.vector256Load(buf, offset: 11)
+		let v12 = __Raw.vector256Load(buf, offset: 12)
+		let v13 = __Raw.vector256Load(buf, offset: 13)
+		let v14 = __Raw.vector256Load(buf, offset: 14)
+		let v15 = __Raw.vector256Load(buf, offset: 15)
+		let v16 = __Raw.vector256Load(buf, offset: 16)
+		let v17 = __Raw.vector256Load(buf, offset: 17)
+		let v18 = __Raw.vector256Load(buf, offset: 18)
+		let v19 = __Raw.vector256Load(buf, offset: 19)
+		var f = __Raw.vector256AddLanes64(v0, right: v1)
+		f = __Raw.vector256Xor(f, right: v2)
+		f = __Raw.vector256AddLanes64(f, right: v3)
+		f = __Raw.vector256Xor(f, right: v4)
+		f = __Raw.vector256AddLanes64(f, right: v5)
+		f = __Raw.vector256Xor(f, right: v6)
+		f = __Raw.vector256AddLanes64(f, right: v7)
+		f = __Raw.vector256Xor(f, right: v8)
+		f = __Raw.vector256AddLanes64(f, right: v9)
+		f = __Raw.vector256Xor(f, right: v10)
+		f = __Raw.vector256AddLanes64(f, right: v11)
+		f = __Raw.vector256Xor(f, right: v12)
+		f = __Raw.vector256AddLanes64(f, right: v13)
+		f = __Raw.vector256Xor(f, right: v14)
+		f = __Raw.vector256AddLanes64(f, right: v15)
+		f = __Raw.vector256Xor(f, right: v16)
+		f = __Raw.vector256AddLanes64(f, right: v17)
+		f = __Raw.vector256Xor(f, right: v18)
+		f = __Raw.vector256AddLanes64(f, right: v19)
+		var g = __Raw.vector256Xor(v19, right: v18)
+		g = __Raw.vector256AddLanes64(g, right: v17)
+		g = __Raw.vector256Xor(g, right: v16)
+		g = __Raw.vector256AddLanes64(g, right: v15)
+		g = __Raw.vector256Xor(g, right: v14)
+		g = __Raw.vector256AddLanes64(g, right: v13)
+		g = __Raw.vector256Xor(g, right: v12)
+		g = __Raw.vector256AddLanes64(g, right: v11)
+		g = __Raw.vector256Xor(g, right: v10)
+		g = __Raw.vector256AddLanes64(g, right: v9)
+		g = __Raw.vector256Xor(g, right: v8)
+		g = __Raw.vector256AddLanes64(g, right: v7)
+		g = __Raw.vector256Xor(g, right: v6)
+		g = __Raw.vector256AddLanes64(g, right: v5)
+		g = __Raw.vector256Xor(g, right: v4)
+		g = __Raw.vector256AddLanes64(g, right: v3)
+		g = __Raw.vector256Xor(g, right: v2)
+		g = __Raw.vector256AddLanes64(g, right: v1)
+		g = __Raw.vector256Xor(g, right: v0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Xor(f, right: g))
+	end 'spills'
+
+	// testWindow is lane lane of the vector loaded at the offset window.
+	function testWindow(buf Count, window Index, lane Index) returns Word
+		return testLane(buf, offset: window + lane * 8)
+	end 'testWindow'
+
+	function testSpills(buf Count, out Count) returns bool
+		__Raw.avx2Level()
+		spills(buf, out: out)
+		for lane in 0 upto 4 'lanes'
+			var f = testWindow(buf, window: 0, lane: lane)
+			var g = testWindow(buf, window: 19, lane: lane)
+			for j in 1 upto 20 'forward'
+				if j mod 2 == 1 'odd'
+					f = f + testWindow(buf, window: j, lane: lane)
+				end 'odd' else 'even'
+					f = f xor testWindow(buf, window: j, lane: lane)
+				end 'even'
+			end 'forward'
+			for step in 0 upto 18 'backward'
+				let k = 18 - step
+				if k mod 2 == 1 'odd'
+					g = g + testWindow(buf, window: k, lane: lane)
+				end 'odd' else 'even'
+					g = g xor testWindow(buf, window: k, lane: lane)
+				end 'even'
+			end 'backward'
+			g = g xor testWindow(buf, window: 0, lane: lane)
+			if testLane(out, offset: lane * 8) != (f xor g) then return false
+		end 'lanes'
+		return true
+	end 'testSpills'
+
+	// carried keeps eighteen vectors in a loop that adds each to the next, the last to the first as it is by then, five times round.
+	function carried(buf Count, out Count)
+		__Raw.avx2Level()
+		var a0 = __Raw.vector256Load(buf, offset: 0)
+		var a1 = __Raw.vector256Load(buf, offset: 1)
+		var a2 = __Raw.vector256Load(buf, offset: 2)
+		var a3 = __Raw.vector256Load(buf, offset: 3)
+		var a4 = __Raw.vector256Load(buf, offset: 4)
+		var a5 = __Raw.vector256Load(buf, offset: 5)
+		var a6 = __Raw.vector256Load(buf, offset: 6)
+		var a7 = __Raw.vector256Load(buf, offset: 7)
+		var a8 = __Raw.vector256Load(buf, offset: 8)
+		var a9 = __Raw.vector256Load(buf, offset: 9)
+		var a10 = __Raw.vector256Load(buf, offset: 10)
+		var a11 = __Raw.vector256Load(buf, offset: 11)
+		var a12 = __Raw.vector256Load(buf, offset: 12)
+		var a13 = __Raw.vector256Load(buf, offset: 13)
+		var a14 = __Raw.vector256Load(buf, offset: 14)
+		var a15 = __Raw.vector256Load(buf, offset: 15)
+		var a16 = __Raw.vector256Load(buf, offset: 16)
+		var a17 = __Raw.vector256Load(buf, offset: 17)
+		for _ in 0 upto 5 'rounds'
+			a0 = __Raw.vector256AddLanes64(a0, right: a1)
+			a1 = __Raw.vector256AddLanes64(a1, right: a2)
+			a2 = __Raw.vector256AddLanes64(a2, right: a3)
+			a3 = __Raw.vector256AddLanes64(a3, right: a4)
+			a4 = __Raw.vector256AddLanes64(a4, right: a5)
+			a5 = __Raw.vector256AddLanes64(a5, right: a6)
+			a6 = __Raw.vector256AddLanes64(a6, right: a7)
+			a7 = __Raw.vector256AddLanes64(a7, right: a8)
+			a8 = __Raw.vector256AddLanes64(a8, right: a9)
+			a9 = __Raw.vector256AddLanes64(a9, right: a10)
+			a10 = __Raw.vector256AddLanes64(a10, right: a11)
+			a11 = __Raw.vector256AddLanes64(a11, right: a12)
+			a12 = __Raw.vector256AddLanes64(a12, right: a13)
+			a13 = __Raw.vector256AddLanes64(a13, right: a14)
+			a14 = __Raw.vector256AddLanes64(a14, right: a15)
+			a15 = __Raw.vector256AddLanes64(a15, right: a16)
+			a16 = __Raw.vector256AddLanes64(a16, right: a17)
+			a17 = __Raw.vector256Xor(a17, right: a0)
+		end 'rounds'
+		__Raw.vector256Store(out, offset: 0, value: a0)
+		__Raw.vector256Store(out, offset: 32, value: a5)
+		__Raw.vector256Store(out, offset: 64, value: a11)
+		__Raw.vector256Store(out, offset: 96, value: a17)
+	end 'carried'
+
+	function testCarried(buf Count, out Count, state Count) returns bool
+		__Raw.avx2Level()
+		carried(buf, out: out)
+		for lane in 0 upto 4 'lanes'
+			for j in 0 upto 18 'load'
+				testSetLane(state, offset: j * 8, v: testWindow(buf, window: j, lane: lane))
+			end 'load'
+			for _ in 0 upto 5 'rounds'
+				for j in 0 upto 17 'adds'
+					testSetLane(state, offset: j * 8, v: testLane(state, offset: j * 8) + testLane(state, offset: (j + 1) * 8))
+				end 'adds'
+				testSetLane(state, offset: 17 * 8, v: testLane(state, offset: 17 * 8) xor testLane(state, offset: 0))
+			end 'rounds'
+			if testLane(out, offset: lane * 8) != testLane(state, offset: 0) then return false
+			if testLane(out, offset: 32 + lane * 8) != testLane(state, offset: 5 * 8) then return false
+			if testLane(out, offset: 64 + lane * 8) != testLane(state, offset: 11 * 8) then return false
+			if testLane(out, offset: 96 + lane * 8) != testLane(state, offset: 17 * 8) then return false
+		end 'lanes'
+		return true
+	end 'testCarried'
+
+	// mixed holds two 128-bit vectors and 256-bit ones made of them (the two joined by a load, one twice over), crosses the halves
+	// of the two, reverses the bytes of each half and combines the result with the joined pair by the 256-bit exclusive or, and
+	// combines the 128-bit vectors themselves by the 128-bit operations: both kinds live at once, in the one register class.
+	function mixed(buf Count, out Count)
+		__Raw.avx2Level()
+		let a = __Raw.vectorLoad(buf, offset: 0)
+		let b = __Raw.vectorLoad(buf, offset: 16)
+		let both = __Raw.vector256Load(buf, offset: 0)
+		let twice = __Raw.vector256Broadcast128(a)
+		let crossed = __Raw.vector256Permute128(both, right: twice, select: 0x21)
+		let reverse = __Raw.vector256Broadcast128(__Raw.vectorOfWords(0x08090A0B0C0D0E0F, high: 0x0001020304050607))
+		let reversed = __Raw.vector256ShuffleBytes(crossed, picks: reverse)
+		__Raw.vectorStore(out, offset: 0, value: __Raw.vectorXor(a, right: b))
+		__Raw.vectorStore(out, offset: 16, value: __Raw.vectorAddLanes64(a, right: b))
+		__Raw.vector256Store(out, offset: 32, value: __Raw.vector256Xor(reversed, right: both))
+	end 'mixed'
+
+	function testMixed(buf Count, out Count) returns bool
+		__Raw.avx2Level()
+		mixed(buf, out: out)
+		for lane in 0 upto 2 'halfLanes'
+			let a = testLane(buf, offset: lane * 8)
+			let b = testLane(buf, offset: 16 + lane * 8)
+			let reversedA = byteSwapped(testLane(buf, offset: 8 - lane * 8))
+			let reversedB = byteSwapped(testLane(buf, offset: 24 - lane * 8))
+			if testLane(out, offset: lane * 8) != (a xor b) then return false
+			if testLane(out, offset: 16 + lane * 8) != (a + b) then return false
+			if testLane(out, offset: 32 + lane * 8) != (reversedB xor a) then return false
+			if testLane(out, offset: 48 + lane * 8) != (reversedA xor b) then return false
+		end 'halfLanes'
+		return true
+	end 'testMixed'
+
+	// byteSwapped is the bytes of a word in the other order.
+	function byteSwapped(w Word) returns Word
+		var r = 0 as Word
+		var rest = w
+		for _ in 0 upto 8 'bytes'
+			r = (r shl 8) or (rest and 0xFF)
+			rest = rest shr 8
+		end 'bytes'
+		return r
+	end 'byteSwapped'
+
+	// mixedSpills holds twelve 256-bit vectors and twelve 128-bit ones at once, more than the sixteen registers of the one class
+	// they share, and reads each of the twenty-four after the last is made.
+	function mixedSpills(buf Count, out Count)
+		__Raw.avx2Level()
+		let w0 = __Raw.vector256Load(buf, offset: 0)
+		let w1 = __Raw.vector256Load(buf, offset: 8)
+		let w2 = __Raw.vector256Load(buf, offset: 16)
+		let w3 = __Raw.vector256Load(buf, offset: 24)
+		let w4 = __Raw.vector256Load(buf, offset: 32)
+		let w5 = __Raw.vector256Load(buf, offset: 40)
+		let w6 = __Raw.vector256Load(buf, offset: 48)
+		let w7 = __Raw.vector256Load(buf, offset: 56)
+		let w8 = __Raw.vector256Load(buf, offset: 64)
+		let w9 = __Raw.vector256Load(buf, offset: 72)
+		let w10 = __Raw.vector256Load(buf, offset: 80)
+		let w11 = __Raw.vector256Load(buf, offset: 88)
+		let n0 = __Raw.vectorLoad(buf, offset: 1)
+		let n1 = __Raw.vectorLoad(buf, offset: 9)
+		let n2 = __Raw.vectorLoad(buf, offset: 17)
+		let n3 = __Raw.vectorLoad(buf, offset: 25)
+		let n4 = __Raw.vectorLoad(buf, offset: 33)
+		let n5 = __Raw.vectorLoad(buf, offset: 41)
+		let n6 = __Raw.vectorLoad(buf, offset: 49)
+		let n7 = __Raw.vectorLoad(buf, offset: 57)
+		let n8 = __Raw.vectorLoad(buf, offset: 65)
+		let n9 = __Raw.vectorLoad(buf, offset: 73)
+		let n10 = __Raw.vectorLoad(buf, offset: 81)
+		let n11 = __Raw.vectorLoad(buf, offset: 89)
+		var wide = __Raw.vector256AddLanes64(w0, right: w1)
+		wide = __Raw.vector256Xor(wide, right: w2)
+		wide = __Raw.vector256AddLanes64(wide, right: w3)
+		wide = __Raw.vector256Xor(wide, right: w4)
+		wide = __Raw.vector256AddLanes64(wide, right: w5)
+		wide = __Raw.vector256Xor(wide, right: w6)
+		wide = __Raw.vector256AddLanes64(wide, right: w7)
+		wide = __Raw.vector256Xor(wide, right: w8)
+		wide = __Raw.vector256AddLanes64(wide, right: w9)
+		wide = __Raw.vector256Xor(wide, right: w10)
+		wide = __Raw.vector256AddLanes64(wide, right: w11)
+		var narrow = __Raw.vectorAddLanes64(n0, right: n1)
+		narrow = __Raw.vectorXor(narrow, right: n2)
+		narrow = __Raw.vectorAddLanes64(narrow, right: n3)
+		narrow = __Raw.vectorXor(narrow, right: n4)
+		narrow = __Raw.vectorAddLanes64(narrow, right: n5)
+		narrow = __Raw.vectorXor(narrow, right: n6)
+		narrow = __Raw.vectorAddLanes64(narrow, right: n7)
+		narrow = __Raw.vectorXor(narrow, right: n8)
+		narrow = __Raw.vectorAddLanes64(narrow, right: n9)
+		narrow = __Raw.vectorXor(narrow, right: n10)
+		narrow = __Raw.vectorAddLanes64(narrow, right: n11)
+		var again = __Raw.vector256Xor(w11, right: w10)
+		again = __Raw.vector256AddLanes64(again, right: w9)
+		again = __Raw.vector256Xor(again, right: w8)
+		again = __Raw.vector256AddLanes64(again, right: w7)
+		again = __Raw.vector256Xor(again, right: w6)
+		again = __Raw.vector256AddLanes64(again, right: w5)
+		again = __Raw.vector256Xor(again, right: w4)
+		again = __Raw.vector256AddLanes64(again, right: w3)
+		again = __Raw.vector256Xor(again, right: w2)
+		again = __Raw.vector256AddLanes64(again, right: w1)
+		again = __Raw.vector256Xor(again, right: w0)
+		var back = __Raw.vectorXor(n11, right: n10)
+		back = __Raw.vectorAddLanes64(back, right: n9)
+		back = __Raw.vectorXor(back, right: n8)
+		back = __Raw.vectorAddLanes64(back, right: n7)
+		back = __Raw.vectorXor(back, right: n6)
+		back = __Raw.vectorAddLanes64(back, right: n5)
+		back = __Raw.vectorXor(back, right: n4)
+		back = __Raw.vectorAddLanes64(back, right: n3)
+		back = __Raw.vectorXor(back, right: n2)
+		back = __Raw.vectorAddLanes64(back, right: n1)
+		back = __Raw.vectorXor(back, right: n0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Xor(wide, right: again))
+		__Raw.vectorStore(out, offset: 32, value: __Raw.vectorXor(narrow, right: back))
+	end 'mixedSpills'
+
+	// testWindowWord is lane lane of the vector loaded at the offset window, whose lanes are as far apart as a vector's.
+	function testMixedSpills(buf Count, out Count) returns bool
+		__Raw.avx2Level()
+		mixedSpills(buf, out: out)
+		for lane in 0 upto 4 'wideLanes'
+			var f = testWindow(buf, window: 0, lane: lane)
+			var g = testWindow(buf, window: 88, lane: lane)
+			for j in 1 upto 12 'forward'
+				if j mod 2 == 1 'odd'
+					f = f + testWindow(buf, window: j * 8, lane: lane)
+				end 'odd' else 'even'
+					f = f xor testWindow(buf, window: j * 8, lane: lane)
+				end 'even'
+			end 'forward'
+			for step in 0 upto 10 'backward'
+				let k = 10 - step
+				if k mod 2 == 1 'odd'
+					g = g + testWindow(buf, window: k * 8, lane: lane)
+				end 'odd' else 'even'
+					g = g xor testWindow(buf, window: k * 8, lane: lane)
+				end 'even'
+			end 'backward'
+			g = g xor testWindow(buf, window: 0, lane: lane)
+			if testLane(out, offset: lane * 8) != (f xor g) then return false
+		end 'wideLanes'
+		for lane in 0 upto 2 'narrowLanes'
+			var f = testWindow(buf, window: 1, lane: lane)
+			var g = testWindow(buf, window: 89, lane: lane)
+			for j in 1 upto 12 'forward'
+				if j mod 2 == 1 'odd'
+					f = f + testWindow(buf, window: 1 + j * 8, lane: lane)
+				end 'odd' else 'even'
+					f = f xor testWindow(buf, window: 1 + j * 8, lane: lane)
+				end 'even'
+			end 'forward'
+			for step in 0 upto 10 'backward'
+				let k = 10 - step
+				if k mod 2 == 1 'odd'
+					g = g + testWindow(buf, window: 1 + k * 8, lane: lane)
+				end 'odd' else 'even'
+					g = g xor testWindow(buf, window: 1 + k * 8, lane: lane)
+				end 'even'
+			end 'backward'
+			g = g xor testWindow(buf, window: 1, lane: lane)
+			if testLane(out, offset: 32 + lane * 8) != (f xor g) then return false
+		end 'narrowLanes'
+		return true
+	end 'testMixedSpills'
+
+	function report(name String, ok bool)
+		if ok 'ok'
+			print("{name} ok\n")
+		end 'ok' else 'wrong'
+			print("{name} WRONG\n")
+		end 'wrong'
+	end 'report'
+
+	function main() returns ExitCode
+		__Raw.avx2Level()
+		if hasAvx2() 'run'
+			let buf = alloc(testBufferBytes)
+			let out = alloc(testBufferBytes)
+			let state = alloc(testBufferBytes)
+			testSeed(buf, seed: 12345)
+			report("spills", ok: testSpills(buf, out: out))
+			report("loop carried", ok: testCarried(buf, out: out, state: state))
+			report("mixed", ok: testMixed(buf, out: out))
+			report("mixed spills", ok: testMixedSpills(buf, out: out))
+			free(buf)
+			free(out)
+			free(state)
+		end 'run' else 'skip'
+			print("spills ok\nloop carried ok\nmixed ok\nmixed spills ok\n")
+		end 'skip'
+		return 0
+	end 'main'
+#else
+	function main() returns ExitCode
+		print("spills ok\nloop carried ok\nmixed ok\nmixed spills ok\n")
+		return 0
+	end 'main'
+#endif

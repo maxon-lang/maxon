@@ -1,0 +1,177 @@
+// minimaxon's own: the system's roots on disk, as Go loads them (crypto/x509, root.go's loadOnDiskRoots, root_linux.go's
+// lists) and keeps them in its lazy CertPool. The first system-trust connection reads the bundle, the first of certFiles
+// that can be read and every file of each of certDirectories (SSL_CERT_FILE in place of the files and SSL_CERT_DIR, its
+// directories apart by ':', in place of the directories, both read then and never again), decodes the PEM certificates,
+// and hands their DER to the runtime, which indexes them by their raw subjects and keeps them for the process
+// (runtime/trust_roots.maxon, __Builtins.systemRoots*), set once whichever thread's load wins. A handshake then looks up
+// the roots that a certificate the peer sent names as its issuer or is the subject of, and verifies over a pool of those
+// alone (TlsX509Peer.overSystem), parsing only them.
+//
+// On Linux that is the system's trust. On macOS and Windows the platform verifies it (TlsPlatformTrust.maxon), unless
+// SSL_CERT_FILE or SSL_CERT_DIR is set, as Go 1.27 overrides the platform with them.
+
+// The statuses of the roots, the runtime's (trust_roots.maxon): loaded, not loaded yet, a load that found no certificate,
+// one that found none and could not read a file or directory, and one left to the platform.
+let tlsRootsLoaded = 0 as Count
+
+let tlsRootsUnloaded = 1 as Count
+
+let tlsRootsNone = 2 as Count
+
+let tlsRootsUnreadable = 3 as Count
+
+let tlsRootsPlatform = 4 as Count
+
+let tlsCertFileVariable = "SSL_CERT_FILE"
+
+let tlsCertDirectoryVariable = "SSL_CERT_DIR"
+
+// The separator of SSL_CERT_DIR's directories, Go's filepath.ListSeparator on Unix.
+let tlsCertDirectorySeparator = 0x3A as Byte
+
+let tlsDerLengthBytes = 8
+
+// tlsCertFiles and tlsCertDirectories are Go's root_linux.go lists: the bundles of the distributions, the first that can be
+// read taken whole, and the directories whose every file is read. macOS and Windows have none: the platform verifies.
+function tlsCertFiles() returns StringArray
+	#if os(Linux)
+		return StringArray from ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem"]
+	#else
+		return StringArray.create(0)
+	#endif
+end 'tlsCertFiles'
+
+function tlsCertDirectories() returns StringArray
+	#if os(Linux)
+		return StringArray from ["/etc/ssl/certs", "/etc/pki/tls/certs"]
+	#else
+		return StringArray.create(0)
+	#endif
+end 'tlsCertDirectories'
+
+// tlsPlatformVerifies is whether the system's trust is the platform's, where neither variable overrides it.
+function tlsPlatformVerifies() returns bool
+	#if os(Linux)
+		return false
+	#else
+		return true
+	#endif
+end 'tlsPlatformVerifies'
+
+// tlsSystemRootsStatus is the status of the system's roots, loaded by the first call: tlsRootsLoaded when there are roots
+// on disk to verify by, tlsRootsPlatform when the platform verifies, and otherwise the load's failure.
+export function tlsSystemRootsStatus() returns Count
+	let status = __Builtins.systemRootsStatus()
+	if status != tlsRootsUnloaded then return status
+	let file = tlsVariable(tlsCertFileVariable)
+	let directories = tlsVariable(tlsCertDirectoryVariable)
+	if tlsPlatformVerifies() and file.isEmpty() and directories.isEmpty() then return __Builtins.systemRootsLoad(ByteArray.create(0), tlsRootsPlatform)
+	var bundle = ByteArray.create(0)
+	var unreadable = false
+	let files = StringArray from [file] if not file.isEmpty() else tlsCertFiles()
+	for name in files 'eachFile'
+		let outcome = tlsReadBundle(bundle, name: name)
+		if outcome == TlsBundleRead.read then break 'eachFile'
+		if outcome == TlsBundleRead.unreadable then unreadable = true
+	end 'eachFile'
+	let folders = tlsSplitList(directories) if not directories.isEmpty() else tlsCertDirectories()
+	for folder in folders 'eachDirectory'
+		if folder.isEmpty() then continue 'eachDirectory'
+		let path = try FilePath.from(folder) otherwise continue 'eachDirectory'
+		let entries = try Directory.list(path) otherwise (failure) 'unlisted'
+			if failure != DirectoryListError.notFound then unreadable = true
+			continue 'eachDirectory'
+		end 'unlisted'
+		for entry in entries 'eachEntry'
+			let content = try File.readText(entry) otherwise continue 'eachEntry'
+			tlsAppendCertificates(bundle, text: content)
+		end 'eachEntry'
+	end 'eachDirectory'
+	return __Builtins.systemRootsLoad(bundle, tlsRootsUnreadable if unreadable else tlsRootsNone)
+end 'tlsSystemRootsStatus'
+
+enum TlsBundleRead
+	read
+	missing
+	unreadable
+end 'TlsBundleRead'
+
+// tlsReadBundle appends the certificates of a bundle file, and says whether it was read, does not exist, which is no
+// failure, or exists and cannot be read, which is the load's failure where no root is found.
+function tlsReadBundle(mutates bundle ByteArray, name String) returns TlsBundleRead
+	let path = try FilePath.from(name) otherwise return TlsBundleRead.unreadable
+	let content = try File.readText(path) otherwise (failure) 'unread'
+		if failure == FileReadError.notFound then return TlsBundleRead.missing
+		return TlsBundleRead.unreadable
+	end 'unread'
+	tlsAppendCertificates(bundle, text: content)
+	return TlsBundleRead.read
+end 'tlsReadBundle'
+
+// tlsSplitList is a list of paths apart by ':', each as it is written (an empty one is skipped by the caller).
+function tlsSplitList(list String) returns StringArray
+	var parts = StringArray.create(0)
+	var start = 0 as Count
+	for (index, byte) in list.bytes().enumerated() 'eachByte'
+		if byte != tlsCertDirectorySeparator then continue 'eachByte'
+		parts.push(list.sliceBytes(start, endPos: index as Count).clone())
+		start = try index + 1 otherwise panic("out of range")
+	end 'eachByte'
+	parts.push(list.sliceBytes(start, endPos: list.byteLength()).clone())
+	return parts
+end 'tlsSplitList'
+
+// tlsVariable is a variable of the environment, or empty where it is not set.
+function tlsVariable(name String) returns String
+	return try Process.environmentVariable(name) otherwise ""
+end 'tlsVariable'
+
+// tlsAppendCertificates appends the DER of every CERTIFICATE of the PEM text to the bundle, each its 8-byte length first; a
+// text that is not PEM gives none, and the runtime skips a certificate whose DER does not reach its subject, as Go's
+// AppendCertsFromPEM skips one that does not parse.
+function tlsAppendCertificates(mutates bundle ByteArray, text String)
+	let blocks = try pem.Pem.decode(text) otherwise return
+	for block in blocks 'eachBlock'
+		if block.label != "CERTIFICATE" then continue 'eachBlock'
+		bundle.appendWord64(block.bytes.count() as Word64)
+		bundle.append(block.bytes.clone())
+	end 'eachBlock'
+end 'tlsAppendCertificates'
+
+// tlsSystemAuthenticator is the peer of the system's trust at the time given: the roots on disk where they are the system's
+// trust or override the platform, the platform's verification where it verifies (TlsPlatformTrust.maxon), and otherwise,
+// a load that found no root, trustStoreUnavailable.
+function tlsSystemAuthenticator(time TlsVerificationTime) returns TlsX509Peer throws tlserror.TlsError
+	let status = tlsSystemRootsStatus()
+	if status == tlsRootsLoaded then return TlsX509Peer.overSystem(time.seconds(), purpose: x509.X509Purpose.serverAuth)
+	if status != tlsRootsPlatform then throw tlserror.TlsError.trustStoreUnavailable
+	let at = match time 'time'
+		current gives 0 as UnixSeconds
+		fixed(seconds) gives seconds
+	end 'time'
+	return TlsX509Peer.overPlatform(at, purpose: x509.X509Purpose.serverAuth)
+end 'tlsSystemAuthenticator'
+
+// tlsSystemCandidates are the roots that a certificate of the chain names as its issuer or is the subject of, each once.
+export function tlsSystemCandidates(chain ByteArrays) returns ByteArrays
+	var candidates = ByteArrays.create(0)
+	for der in chain 'eachCertificate'
+		let (issuer, subject) = try x509.x509IssuerAndSubject(der) otherwise continue 'eachCertificate'
+		tlsAddRoots(candidates, subject: issuer)
+		tlsAddRoots(candidates, subject: subject)
+	end 'eachCertificate'
+	return candidates
+end 'tlsSystemCandidates'
+
+function tlsAddRoots(mutates candidates ByteArrays, subject ByteArray)
+	var found = ByteArray.create(0)
+	if __Builtins.systemRootsFind(found, subject) == 0 then return
+	var at = 0 as ElementIndex
+	while at < found.count() 'eachRoot'
+		let size = (try found.readWord64(at as Count) otherwise panic("tlsAddRoots: the runtime writes whole lengths")) as Count
+		let start = at + tlsDerLengthBytes
+		let root = try found.slice(start, endIndex: try start + size otherwise panic("out of range")).toArray() otherwise panic("tlsAddRoots: the runtime gives whole roots")
+		if not candidates.contains(root) then candidates.push(root)
+		at = try start + size otherwise panic("out of range")
+	end 'eachRoot'
+end 'tlsAddRoots'

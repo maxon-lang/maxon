@@ -1,0 +1,87 @@
+// __Raw.frameBuffer(bytes) is the address of an area of the calling function's own frame: no allocation, an area of its own for
+// each call of the function (a recursion's calls do not share one), and its words are not zeroed at the start.
+// __Raw.frameBufferWiped(bytes) is the same area, zeroed before the function returns by any way out, which no pass removes:
+// the word a wiped function left in its frame is 0 once it has returned, where a plain one's is still there (read before
+// anything else is called, as a-wipe-zeroes-what-the-calls-left-below-the-stack does).
+//> own 1
+//> distinct 1
+//> left 1
+//> wiped 1
+//> wiped on every way out 1
+// expect-ir: wipedBuffer has 1 framewipe
+// expect-ir: plainBuffer has no framewipe
+// expect-ir: wipedTwice has 2 framewipe
+// expect-ir: wipedBuffer has no call
+
+let testSecret = 0x5EC2E75EC2E75EC2 as Count
+
+function main() returns ExitCode
+	report("own", ok: nest(5, outer: 0) == 5)
+	report("distinct", ok: apart(4, outer: 0))
+	report("left", ok: leftWord(false) == testSecret)
+	report("wiped", ok: leftWord(true) == 0)
+	report("wiped on every way out", ok: leftAfterTwice(false) == 0 and leftAfterTwice(true) == 0)
+	return 0
+end 'main'
+
+// nest writes its buffer, calls itself with a buffer of its own, and reads the word back: the callee's writes are not its.
+function nest(n Count, outer Count) returns Count
+	let buffer = __Raw.frameBuffer(64)
+	__Raw.storeWord(buffer, offset: 0, value: n)
+	if n > 0 then _ = nest(n - 1, outer: buffer)
+	return __Raw.loadWord(buffer, offset: 0)
+end 'nest'
+
+// apart is whether the buffer of each call of a recursion is another address than its caller's.
+function apart(n Count, outer Count) returns bool
+	let buffer = __Raw.frameBuffer(32)
+	if buffer == outer then return false
+	if n == 0 then return true
+	return apart(n - 1, outer: buffer)
+end 'apart'
+
+// plainBuffer leaves its secret where it wrote it and gives where that is, which is below its caller's stack pointer once it returns.
+function plainBuffer() returns Count
+	let buffer = __Raw.frameBuffer(32)
+	__Raw.storeWord(buffer, offset: 8, value: testSecret)
+	return buffer
+end 'plainBuffer'
+
+function wipedBuffer() returns Count
+	let buffer = __Raw.frameBufferWiped(32)
+	__Raw.storeWord(buffer, offset: 8, value: testSecret)
+	return buffer
+end 'wipedBuffer'
+
+// leftWord is the secret's word as the callee left it, read before anything else is called.
+function leftWord(wiped bool) returns Count
+	if wiped 'wiped'
+		let kept = wipedBuffer()
+		return __Raw.loadWord(kept, offset: 8)
+	end 'wiped'
+	let buffer = plainBuffer()
+	return __Raw.loadWord(buffer, offset: 8)
+end 'leftWord'
+
+// leftAfterTwice is the words that wipedTwice left, read before anything else is called.
+function leftAfterTwice(early bool) returns Count
+	let buffer = wipedTwice(early)
+	return __Raw.loadWord(buffer, offset: 0) or __Raw.loadWord(buffer, offset: 8)
+end 'leftAfterTwice'
+
+// wipedTwice has two ways out, and wipes on each.
+function wipedTwice(early bool) returns Count
+	let buffer = __Raw.frameBufferWiped(16)
+	__Raw.storeWord(buffer, offset: 0, value: testSecret)
+	if early then return buffer
+	__Raw.storeWord(buffer, offset: 8, value: testSecret)
+	return buffer
+end 'wipedTwice'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} 1\n")
+	end 'ok' else 'wrong'
+		print("{name} 0\n")
+	end 'wrong'
+end 'report'

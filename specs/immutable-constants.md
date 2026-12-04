@@ -34,6 +34,7 @@ carries `isolated` or `immutable` (E3217).
 ## Tests
 
 <!-- test: error.a-constant-module-let-stored-into-a-plain-field-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `Name` is image data, and `value` is a plain `ByteArray` field, where something may write it.
 
 ```maxon
@@ -67,7 +68,7 @@ type Tok
 	export let value as ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: value.clone()}
 	end 'create'
 end 'Tok'
 
@@ -85,6 +86,7 @@ end 'main'
 ```
 
 <!-- test: error.a-write-through-a-record-built-from-a-constant-module-let-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
 The `Tok` holds the constant `Name`, so the caller cannot write its bytes through the record.
 
 ```maxon
@@ -117,7 +119,7 @@ type Tok
 	export let value as ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: value.clone()}
 	end 'create'
 end 'Tok'
 
@@ -136,6 +138,7 @@ end 'main'
 ```
 
 <!-- test: error.a-write-through-a-record-built-from-a-constant-local-let-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
 The `Tok` holds the constant `name`, so the caller cannot write its bytes through the record.
 
 ```maxon
@@ -167,7 +170,7 @@ type Tok
 	export let value as ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: value.clone()}
 	end 'create'
 end 'Tok'
 
@@ -193,6 +196,7 @@ end 'main'
 ```
 
 <!-- test: error.a-record-built-from-a-constant-static-let-is-refused-by-a-mutable-array -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The `Tok` holds the constant `Alpha`, so it is read-only and the mutable array refuses it.
 
 ```maxon
@@ -233,10 +237,10 @@ error E3196: <fragment>:16:13: cannot store a read-only 'Tok' into 'an element o
 let Name = b"abc"
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: freeze(value.clone())}
 	end 'create'
 end 'Tok'
 
@@ -256,10 +260,10 @@ end 'main'
 <!-- test: a-constant-local-let-is-stored-into-an-immutable-field -->
 ```maxon
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: freeze(value.clone())}
 	end 'create'
 end 'Tok'
 
@@ -281,21 +285,19 @@ end 'main'
 An array whose element is `immutable ByteArray` takes a module `let` and a local `let`, and `for` reads each name back.
 
 ```maxon
-typealias NameArray = Array with immutable ByteArray
+typealias NameArray = Array with ByteArray
 
 let Alpha = b"alpha"
 
 function main() returns ExitCode
 	let beta = b"be"
-	let names = NameArray.create(0)
+	var names = NameArray.create(0)
 	names.push(Alpha)
 	names.push(beta)
 	var total = 0 as Count
-
 	for name in names 'eachName'
-		total = total + name.count()
+		total = try total + name.count() otherwise panic("out of range")
 	end 'eachName'
-
 	print("{names.count()} {total}\n")
 	return 0
 end 'main'
@@ -308,6 +310,7 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-module-let-pushed-into-a-plain-array-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The element is a plain `ByteArray`, so a reader of the array may write what it holds.
 
 ```maxon
@@ -327,6 +330,7 @@ error E3196: <fragment>:8:13: cannot store an immutable 'ByteArray' into 'an ele
 ```
 
 <!-- test: error.a-write-through-a-constant-module-let-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 let Name = b"abc"
 
@@ -341,6 +345,7 @@ error E3207: <fragment>:5:7: 'push' needs a writable receiver; 'Name' is immutab
 ```
 
 <!-- test: error.a-write-through-a-constant-local-let-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` no longer freezes what it names, but this one names image data.
 
 ```maxon
@@ -356,6 +361,7 @@ error E3207: <fragment>:4:7: 'push' needs a writable receiver; 'name' is immutab
 ```
 
 <!-- test: error.a-write-through-a-let-bound-to-a-constant-let-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `copy` names what `Name` names, which is image data.
 
 ```maxon
@@ -373,13 +379,15 @@ error E3207: <fragment>:6:7: 'push' needs a writable receiver; 'copy' is immutab
 ```
 
 <!-- test: error.a-write-through-a-constant-field-of-an-immutable-holder-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `value` is `immutable`, so what it holds is not writable through any name that reads it.
 
 ```maxon
 let Name = b"abc"
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
 		return Self{value: value}
@@ -405,12 +413,12 @@ type Tok
 	export let value as ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: value.clone()}
 	end 'create'
 end 'Tok'
 
 function main() returns ExitCode
-	let buffer = ByteArray.create(0)
+	var buffer = ByteArray.create(0)
 	buffer.push(1)
 	buffer.push(2)
 	let t = Tok.create(buffer)
@@ -430,15 +438,15 @@ end 'main'
 
 ```maxon
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: freeze(value.clone())}
 	end 'create'
 end 'Tok'
 
 function main() returns ExitCode
-	let t = Tok.create(freeze ByteArray.create(3))
+	let t = Tok.create(freeze(ByteArray.create(3)))
 	print("{t.value.count()}\n")
 	return 0
 end 'main'
@@ -451,9 +459,11 @@ end 'main'
 ```
 
 <!-- test: error.a-fresh-name-is-refused-by-an-immutable-field-until-it-is-frozen -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 ```maxon
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
 		return Self{value: value}
@@ -471,22 +481,22 @@ error E3207: <fragment>:11:21: 'create' needs 'value' frozen (line 6: `return Se
 ```
 
 <!-- test: a-slice-of-an-immutable-source-is-frozen-into-an-immutable-field -->
+<!-- skip: language difference: an array's slice is a view, a plain value that owns nothing, so what freezes a slice freezes its copy (toArray), which fix does not write inside a freeze (README, Where it differs from Maxon: An array's slice is a view) -->
 `src` is `immutable`, so a slice of it is a clean call and `freeze` takes it.
 
 ```maxon
 let Source = b"abcdef"
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
 		return Self{value: value}
 	end 'create'
 end 'Tok'
 
-function head(src immutable ByteArray) returns Tok
-	let part = freeze try src.slice(0, endIndex: 2) otherwise panic("head: Source holds two bytes")
-
+function head(src frozen with ByteArray) returns Tok
+	let part = freeze(try src.slice(0, endIndex: 2) otherwise panic("head: Source holds two bytes"))
 	return Tok.create(part)
 end 'head'
 
@@ -504,11 +514,13 @@ end 'main'
 ```
 
 <!-- test: error.a-slice-of-a-mutable-source-cannot-be-frozen -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `src` is ordinary mutable data, so its slice is part of its region.
 
 ```maxon
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
 		return Self{value: value}
@@ -516,8 +528,7 @@ type Tok
 end 'Tok'
 
 function head(src ByteArray) returns Tok
-	let part = freeze try src.slice(0, endIndex: 2) otherwise panic("head: the caller passes two bytes")
-
+	let part = freeze(try src.slice(0, endIndex: 2) otherwise panic("head: the caller passes two bytes"))
 	return Tok.create(part)
 end 'head'
 
@@ -542,12 +553,12 @@ function reads(name ByteArray) returns Count
 	return name.count()
 end 'reads'
 
-function needs(name immutable ByteArray) returns Count
+function needs(name frozen with ByteArray) returns Count
 	return name.count()
 end 'needs'
 
 function main() returns ExitCode
-	print("{reads(Name)} {needs(Name)}\n")
+	print("{reads(Name)} {needs(freeze(Name))}\n")
 	return 0
 end 'main'
 ```
@@ -559,6 +570,7 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-module-let-passed-to-a-parameter-the-callee-writes-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 let Name = b"abc"
 
@@ -576,6 +588,7 @@ error E3207: <fragment>:9:7: 'grow' writes 'name' (line 5: `name.push(100)`); 'N
 ```
 
 <!-- test: error.an-unmarked-result-returning-a-constant-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The result is read by a caller that may write it, so it is declared `immutable`.
 
 ```maxon
@@ -598,15 +611,15 @@ error E3209: <fragment>:5:9: a return does not fit the declared result: 'Name' i
 ```maxon
 let Name = b"abc"
 
-function nameOf() returns immutable ByteArray
-	return Name
+function nameOf() returns frozen with ByteArray
+	return freeze(Name)
 end 'nameOf'
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: freeze(value.clone())}
 	end 'create'
 end 'Tok'
 
@@ -628,19 +641,19 @@ An inline literal is image data like a constant `let`: it is stored into an `imm
 `immutable` array element with no `freeze` and no copy.
 
 ```maxon
-typealias NameArray = Array with immutable ByteArray
+typealias NameArray = Array with ByteArray
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: freeze(value.clone())}
 	end 'create'
 end 'Tok'
 
 function main() returns ExitCode
 	let t = Tok.create(b"abc")
-	let names = NameArray.create(0)
+	var names = NameArray.create(0)
 	names.push(b"de")
 	print("{t.value.count()} {names.count()}\n")
 	return 0
@@ -661,7 +674,7 @@ type Tok
 	export let value as ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: value.clone()}
 	end 'create'
 end 'Tok'
 
@@ -679,6 +692,7 @@ end 'main'
 ```
 
 <!-- test: error.a-record-built-from-an-inline-byte-literal-is-refused-by-a-mutable-array -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The `Tok` holds the literal, so it is read-only and the mutable array refuses it.
 
 ```maxon
@@ -704,6 +718,7 @@ error E3196: <fragment>:14:12: cannot store a read-only 'Tok' into 'an element o
 ```
 
 <!-- test: error.an-inline-byte-literal-is-refused-by-a-parameter-the-callee-writes -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 function grow(name ByteArray)
 	name.push(100)
@@ -719,6 +734,7 @@ error E3207: <fragment>:7:7: 'grow' writes 'name' (line 3: `name.push(100)`); a 
 ```
 
 <!-- test: error.a-var-bound-to-a-byte-literal-and-written-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `var` allows rebinding, not writing a literal: `.clone()` is the mutable copy.
 
 ```maxon
@@ -736,7 +752,7 @@ error E3207: <fragment>:4:7: 'push' needs a writable receiver; 'name' is immutab
 <!-- test: a-clone-of-a-byte-literal-is-mutable -->
 ```maxon
 function main() returns ExitCode
-	let name = b"abc".clone()
+	var name = b"abc".clone()
 	name.push(100)
 	print("{name.count()}\n")
 	return 0
@@ -750,6 +766,7 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-result-returning-a-byte-literal-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 function nameOf() returns ByteArray
 	return b"abc"
@@ -770,32 +787,29 @@ A `Map` key slot is `immutable`: a literal is inserted as it is, and the key a `
 
 ```maxon
 typealias CountMap = Map with (ByteArray, Count)
+
 typealias CreditArray = Array with Credit
 
 type Credit
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
 	static function create(name ByteArray) returns Self
-		return Self{name: name}
+		return Self{name: freeze(name.clone())}
 	end 'create'
 end 'Credit'
 
 function main() returns ExitCode
-	let counts = CountMap.create()
+	var counts = CountMap.create()
 	counts.upsert(b"ab", value: 1)
 	counts.upsert(b"cde", value: 2)
-	let credits = CreditArray.create(0)
-
+	var credits = CreditArray.create(0)
 	for (name, _) in counts 'eachKey'
 		credits.push(Credit.create(name))
 	end 'eachKey'
-
 	var total = 0 as Count
-
 	for credit in credits 'eachCredit'
-		total = total + credit.name.count()
+		total = try total + credit.name.count() otherwise panic("out of range")
 	end 'eachCredit'
-
 	print("{credits.count()} {total}\n")
 	return 0
 end 'main'
@@ -812,32 +826,29 @@ A `Set` element slot is `immutable` as well: the element a `for` reads goes into
 
 ```maxon
 typealias NameSet = Set with ByteArray
+
 typealias CreditArray = Array with Credit
 
 type Credit
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
 	static function create(name ByteArray) returns Self
-		return Self{name: name}
+		return Self{name: freeze(name.clone())}
 	end 'create'
 end 'Credit'
 
 function main() returns ExitCode
-	let names = NameSet.create()
+	var names = NameSet.create()
 	names.insert(b"ab")
 	names.insert(b"cde")
-	let credits = CreditArray.create(0)
-
+	var credits = CreditArray.create(0)
 	for name in names 'eachElement'
 		credits.push(Credit.create(name))
 	end 'eachElement'
-
 	var total = 0 as Count
-
 	for credit in credits 'eachCredit'
-		total = total + credit.name.count()
+		total = try total + credit.name.count() otherwise panic("out of range")
 	end 'eachCredit'
-
 	print("{credits.count()} {total}\n")
 	return 0
 end 'main'
@@ -854,13 +865,14 @@ A name built at run time is frozen where it becomes a key or an element.
 
 ```maxon
 typealias CountMap = Map with (ByteArray, Count)
+
 typealias NameSet = Set with ByteArray
 
 function main() returns ExitCode
-	let counts = CountMap.create()
-	counts.upsert(freeze ByteArray.create(3), value: 7)
-	let names = NameSet.create()
-	names.insert(freeze ByteArray.create(2))
+	var counts = CountMap.create()
+	counts.upsert(thaw(freeze(ByteArray.create(3))), value: 7)
+	var names = NameSet.create()
+	names.insert(thaw(freeze(ByteArray.create(2))))
 	print("{counts.count()} {names.count()}\n")
 	return 0
 end 'main'
@@ -873,6 +885,7 @@ end 'main'
 ```
 
 <!-- test: error.a-fresh-key-is-refused-by-a-map-until-it-is-frozen -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 typealias CountMap = Map with (ByteArray, Count)
 
@@ -888,6 +901,7 @@ error E3207: <fragment>:6:16: 'upsert' takes `immutable` 'key'; a fresh value is
 ```
 
 <!-- test: error.a-fresh-element-is-refused-by-a-set-until-it-is-frozen -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 typealias NameSet = Set with ByteArray
 
@@ -903,6 +917,7 @@ error E3207: <fragment>:6:15: 'insert' takes `immutable` 'element'; a fresh valu
 ```
 
 <!-- test: error.a-map-literal-key-built-by-a-call-is-refused-until-it-is-frozen -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `pick` hands back the array it was given, so the key of the literal is mutable, as it is for `upsert`.
 
 ```maxon
@@ -924,7 +939,7 @@ error E3207: <fragment>:8:15: 'upsert' takes `immutable` 'key'; the argument is 
 <!-- test: a-map-literal-key-is-accepted-once-it-is-frozen -->
 ```maxon
 function main() returns ExitCode
-	let counts = [freeze ByteArray.create(3): 1 as Count]
+	let counts = [freeze(ByteArray.create(3)): 1 as Count]
 	print("{counts.count()}\n")
 	return 0
 end 'main'
@@ -937,6 +952,8 @@ end 'main'
 ```
 
 <!-- test: error.a-union-holding-a-record-is-refused-by-an-immutable-parameter-until-it-is-frozen -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A union with a payload carries a capability whether it is the parameter or the argument, so a mutable `Slot` is refused by `keep`.
 
 ```maxon
@@ -953,7 +970,7 @@ union Slot
 	holding(box Box)
 end 'Slot'
 
-function keep(slot immutable Slot) returns Count
+function keep(slot frozen with Slot) returns Count
 	match slot 's'
 		empty then return 0
 		holding(box) then return box.n
@@ -985,7 +1002,7 @@ union Slot
 	holding(box Box)
 end 'Slot'
 
-function keep(slot immutable Slot) returns Count
+function keep(slot frozen with Slot) returns Count
 	match slot 's'
 		empty then return 0
 		holding(box) then return box.n
@@ -993,7 +1010,7 @@ function keep(slot immutable Slot) returns Count
 end 'keep'
 
 function main() returns ExitCode
-	let slot = freeze Slot.holding(Box.create())
+	let slot = freeze(Slot.holding(Box.create()))
 	print("{keep(slot)}\n")
 	return 0
 end 'main'
@@ -1010,12 +1027,14 @@ A number carries no capability, so a `Map` key and a `Set` element of one is ins
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyMap = Map with (Tally, Tally)
+
 typealias TallySet = Set with Tally
 
 function main() returns ExitCode
-	let map = TallyMap.create()
-	let seen = TallySet.create()
+	var map = TallyMap.create()
+	var seen = TallySet.create()
 	let key = 4 as Tally
 	map.upsert(key, value: 5)
 	seen.insert(key)
@@ -1031,10 +1050,13 @@ end 'main'
 ```
 
 <!-- test: error.a-map-key-read-is-refused-by-a-plain-field -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The key a `for` reads is `immutable`, so a plain `ByteArray` field cannot hold it.
 
 ```maxon
 typealias CountMap = Map with (ByteArray, Count)
+
 typealias CreditArray = Array with Credit
 
 type Credit
@@ -1049,11 +1071,9 @@ function main() returns ExitCode
 	var counts = CountMap.create()
 	counts.upsert(b"ab", value: 1)
 	var credits = CreditArray.create(0)
-
 	for (name, _) in counts 'eachKey'
 		credits.push(Credit.create(name))
 	end 'eachKey'
-
 	print("{credits.count()}\n")
 	return 0
 end 'main'
@@ -1071,32 +1091,32 @@ the name is image data, so the sends walk no counts and both read the same bytes
 let Label = b"alpha"
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
-		return Self{value: value}
+		return Self{value: freeze(value.clone())}
 	end 'create'
 end 'Tok'
 
-type Sink
+service Sink
 	var seen = 0 as Count
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function keep(tok immutable Tok) returns Count
-		self.seen = self.seen + tok.value.count()
-
+	export function keep(mutates self, tok frozen with Tok) returns Count
+		self.seen = try self.seen + tok.value.count() otherwise panic("out of range")
 		return self.seen
 	end 'keep'
 end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	let first = try await sink.keep(Tok.create(Label)) otherwise panic("main: a fresh sink answers keep")
-	let second = try await sink.keep(Tok.create(Label)) otherwise panic("main: a fresh sink answers keep")
-	sink.shutdown()
+	let first = try await sink.keep(freeze(Tok.create(Label))) otherwise panic("main: a fresh sink answers keep")
+	let second = try await sink.keep(freeze(Tok.create(Label))) otherwise panic("main: a fresh sink answers keep")
+	sink.handle.shutdown()
+	sink.wait()
 	print("{first} {second} {Label.count()}\n")
 	return 0
 end 'main'
@@ -1109,11 +1129,13 @@ end 'main'
 ```
 
 <!-- test: error.a-var-bound-to-frozen-data-and-written-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `var` can be rebound, but what it holds is frozen: its capability is fixed where it is bound.
 
 ```maxon
 function main() returns ExitCode
-	var frozen = freeze ByteArray.create(3)
+	var frozen = freeze(ByteArray.create(3))
 	frozen.push(100)
 	print("{frozen.count()}\n")
 	return 0
@@ -1124,19 +1146,21 @@ error E3207: <fragment>:4:9: 'push' needs a writable receiver; 'frozen' is immut
 ```
 
 <!-- test: error.a-write-through-an-immutable-field-of-a-var-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `data` is an `immutable` field, so no name that reads it may write it, whatever binds the holder.
 
 ```maxon
 type Tok
-	export var data as immutable ByteArray
+	export var data as frozen with ByteArray
 
-	static function create(data immutable ByteArray) returns Self
+	static function create(data frozen with ByteArray) returns Self
 		return Self{data: data}
 	end 'create'
 end 'Tok'
 
 function main() returns ExitCode
-	var t = Tok.create(freeze ByteArray.create(3))
+	var t = Tok.create(freeze(ByteArray.create(3)))
 	t.data.push(100)
 	print("{t.data.count()}\n")
 	return 0
@@ -1147,13 +1171,15 @@ error E3207: <fragment>:12:9: 'push' needs a writable receiver; 'data' is immuta
 ```
 
 <!-- test: error.a-write-through-an-immutable-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 ```maxon
-function grow(name immutable ByteArray)
+function grow(name frozen with ByteArray)
 	name.push(100)
 end 'grow'
 
 function main() returns ExitCode
-	grow(freeze ByteArray.create(3))
+	grow(freeze(ByteArray.create(3)))
 	return 0
 end 'main'
 ```
@@ -1169,7 +1195,7 @@ A union payload takes a capability word like a field: `named` holds image data, 
 let Alpha = b"alpha"
 
 union Label
-	named(text immutable ByteArray)
+	named(text ByteArray)
 	anonymous
 end 'Label'
 
@@ -1182,7 +1208,7 @@ end 'describe'
 
 function main() returns ExitCode
 	let label = Label.named(Alpha)
-	let fresh = Label.named(freeze ByteArray.create(4))
+	let fresh = Label.named(thaw(freeze(ByteArray.create(4))))
 	print("{describe(label)} {describe(fresh)} {describe(Label.anonymous)}\n")
 	return 0
 end 'main'
@@ -1195,6 +1221,7 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-name-stored-into-a-plain-union-payload-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 let Alpha = b"alpha"
 
@@ -1214,20 +1241,20 @@ error E3196: <fragment>:10:26: cannot store an immutable 'ByteArray' into 'Label
 ```
 
 <!-- test: error.a-write-through-an-immutable-union-payload-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 ```maxon
 union Label
-	named(text immutable ByteArray)
+	named(text ByteArray)
 	anonymous
 end 'Label'
 
 function main() returns ExitCode
-	let label = Label.named(freeze ByteArray.create(4))
-
+	let label = Label.named(freeze(ByteArray.create(4)))
 	match label 'which'
 		named(text) then text.push(1)
 		anonymous then print("none\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -1236,23 +1263,25 @@ error E3207: <fragment>:11:25: 'push' needs a writable receiver; 'text' is immut
 ```
 
 <!-- test: a-set-and-a-map-of-values-are-built-from-a-plain-mutable-array -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 `immutable` over a value type means the type itself: a `Set` or `Map` of numbers takes any array of them, with no
 `freeze` and no copy.
 
 ```maxon
 typealias Code = int(0 to 1000)
+
 typealias CodeSet = Set with Code
+
 typealias CodeMap = Map with (Code, Count)
 
 function main() returns ExitCode
 	let codes = [1 as Code, 2 as Code, 3 as Code].clone()
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let members = CodeSet from codes
 	let byCode = CodeMap.create()
-
 	for code in codes 'eachCode'
 		byCode.upsert(code, value: 1)
 	end 'eachCode'
-
 	codes.push(4 as Code)
 	print("{members.count()} {byCode.count()} {codes.count()}\n")
 	return 0
@@ -1272,31 +1301,30 @@ straight into an `immutable` result or element.
 ```maxon
 let Alpha = b"alpha"
 
-typealias NameArray = Array with immutable ByteArray
-typealias NameMap = Map with (ByteArray, immutable ByteArray)
+typealias NameArray = Array with ByteArray
 
-function firstOf(names NameArray) returns immutable ByteArray
-	return try names.get(0) otherwise panic("firstOf: the caller passes a name")
+typealias NameMap = Map with (ByteArray, ByteArray)
+
+function firstOf(names NameArray) returns frozen with ByteArray
+	return freeze(try names.get(0).clone() otherwise panic("firstOf: the caller passes a name"))
 end 'firstOf'
 
-function lookup(byPath NameMap, path ByteArray) returns immutable ByteArray
-	return try byPath.get(path) otherwise panic("lookup: the caller passes a stored path")
+function lookup(byPath NameMap, path ByteArray) returns frozen with ByteArray
+	return freeze(try byPath.get(path).clone() otherwise panic("lookup: the caller passes a stored path"))
 end 'lookup'
 
 function copyAll(names NameArray) returns NameArray
-	let out = NameArray.create(0)
-
+	var out = NameArray.create(0)
 	for name in names 'eachName'
-		out.push(name)
+		out.push(name.clone())
 	end 'eachName'
-
 	return out
 end 'copyAll'
 
 function main() returns ExitCode
-	let names = NameArray.create(0)
+	var names = NameArray.create(0)
 	names.push(Alpha)
-	let byPath = NameMap.create()
+	var byPath = NameMap.create()
 	byPath.upsert(Alpha, value: Alpha)
 	print("{firstOf(names).count()} {lookup(byPath, path: Alpha).count()} {copyAll(names).count()}\n")
 	return 0
@@ -1315,15 +1343,17 @@ join the key's capability.
 
 ```maxon
 let Spelling = b"x"
+
 let Declaring = b"decl"
 
-typealias PathArray = Array with immutable ByteArray
+typealias PathArray = Array with ByteArray
+
 typealias PathMap = Map with (ByteArray, PathArray)
 
 function main() returns ExitCode
-	let byName = PathMap.create()
+	var byName = PathMap.create()
 	byName.upsert(Spelling, value: PathArray.create(0))
-	let sharers = try byName.get(Spelling) otherwise panic("main: the key was just inserted")
+	var sharers = (try byName.get(Spelling) otherwise panic("main: the key was just inserted")).clone()
 	sharers.push(Declaring)
 	print("{sharers.count()}\n")
 	return 0
@@ -1343,19 +1373,19 @@ call that returns `immutable` data, and an `immutable` parameter takes them as w
 ```maxon
 let Preset = b"abc"
 
-function standard() returns immutable ByteArray
-	return Preset
+function standard() returns frozen with ByteArray
+	return freeze(Preset)
 end 'standard'
 
 function lengthOf(name ByteArray = Preset) returns Count
 	return name.count()
 end 'lengthOf'
 
-function lengthOfCall(name ByteArray = standard()) returns Count
+function lengthOfCall(name ByteArray = thaw(standard())) returns Count
 	return name.count()
 end 'lengthOfCall'
 
-function lengthOfFrozen(name immutable ByteArray = Preset) returns Count
+function lengthOfFrozen(name frozen with ByteArray = freeze(Preset)) returns Count
 	return name.count()
 end 'lengthOfFrozen'
 
@@ -1378,24 +1408,24 @@ needs frozen data and still writes `sigs`, and `sigs` stays a mutable parameter.
 ```maxon
 type Sigs
 	export var hits as Count
-	export let label as immutable ByteArray
+	export let label as frozen with ByteArray
 
 	static function create() returns Self
-		return Self{hits: 0, label: b"abc"}
+		return Self{hits: 0, label: freeze(b"abc")}
 	end 'create'
 end 'Sigs'
 
-function takes(name immutable ByteArray) returns Count
+function takes(name frozen with ByteArray) returns Count
 	return name.count()
 end 'takes'
 
-function measure(sigs Sigs) returns Count
-	sigs.hits = sigs.hits + 1
+function measure(mutates sigs Sigs) returns Count
+	sigs.hits = try sigs.hits + 1 otherwise panic("out of range")
 	return takes(sigs.label)
 end 'measure'
 
 function main() returns ExitCode
-	let sigs = Sigs.create()
+	var sigs = Sigs.create()
 	let size = measure(sigs)
 	print("{size} {sigs.hits}\n")
 	return 0
@@ -1415,7 +1445,7 @@ end 'main'
 
 ```maxon
 export union Member
-	one(name immutable ByteArray)
+	one(name ByteArray)
 	none
 end 'Member'
 
@@ -1427,39 +1457,38 @@ type Sigs
 		return Self{hits: 0, last: Member.one(b"payload")}
 	end 'create'
 
-	export function memberOf(qualified immutable ByteArray) returns Member
+	export function memberOf(mutates self, qualified frozen with ByteArray) returns Member
 		if qualified.isEmpty() 'empty'
-			return self.last
+			return self.last.clone()
 		end 'empty'
-
-		self.hits = self.hits + 1
-		return self.last
+		self.hits = try self.hits + 1 otherwise panic("out of range")
+		return self.last.clone()
 	end 'memberOf'
 end 'Sigs'
 
 type Chain
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
-	static function create(name immutable ByteArray) returns Self
-		return Self{name: name}
+	static function create(name frozen with ByteArray) returns Self
+		return Self{name: name.clone()}
 	end 'create'
 end 'Chain'
 
-function lookup(sigs Sigs, written immutable ByteArray) returns Chain
+function lookup(mutates sigs Sigs, written frozen with ByteArray) returns Chain
 	match sigs.memberOf(written) 'claims'
-		one(name) then return Chain.create(name)
+		one(name) then return Chain.create(freeze(name.clone()))
 		none then return Chain.create(written)
 	end 'claims'
 end 'lookup'
 
-function outer(sigs Sigs, written immutable ByteArray) returns Chain
+function outer(mutates sigs Sigs, written frozen with ByteArray) returns Chain
 	sigs.hits = 5
 	return lookup(sigs, written: written)
 end 'outer'
 
 function main() returns ExitCode
-	let sigs = Sigs.create()
-	let chain = outer(sigs, written: b"abc")
+	var sigs = Sigs.create()
+	let chain = outer(sigs, written: freeze(b"abc"))
 	print("{chain.name.count()} {sigs.hits}\n")
 	return 0
 end 'main'
@@ -1476,7 +1505,7 @@ end 'main'
 passes the result to `canon`, which needs frozen data, and `table` stays a mutable parameter.
 
 ```maxon
-typealias NameList = Array with immutable ByteArray
+typealias NameList = Array with ByteArray
 
 type Table
 	export var names as NameList
@@ -1486,28 +1515,28 @@ type Table
 		return Self{names: NameList.create(0), hits: 0}
 	end 'create'
 
-	export function nameAt(index ElementIndex) returns immutable ByteArray
-		return try self.names.get(index) otherwise b"none"
+	export function nameAt(index ElementIndex) returns frozen with ByteArray
+		return freeze((try self.names.get(index) otherwise b"none").clone())
 	end 'nameAt'
 
-	export function intern(name immutable ByteArray)
-		self.names.push(name)
-		self.hits = self.hits + 1
+	export function intern(mutates self, name frozen with ByteArray)
+		self.names.push(thaw(name))
+		self.hits = try self.hits + 1 otherwise panic("out of range")
 	end 'intern'
 end 'Table'
 
-function canon(name immutable ByteArray) returns immutable ByteArray
-	return name
+function canon(name frozen with ByteArray) returns frozen with ByteArray
+	return name.clone()
 end 'canon'
 
-function reframe(table Table) returns immutable ByteArray
-	table.hits = table.hits + 10
+function reframe(mutates table Table) returns frozen with ByteArray
+	table.hits = try table.hits + 10 otherwise panic("out of range")
 	return canon(table.nameAt(0))
 end 'reframe'
 
 function main() returns ExitCode
-	let table = Table.create()
-	table.intern(b"xy")
+	var table = Table.create()
+	table.intern(freeze(b"xy"))
 	let name = reframe(table)
 	print("{name.count()} {table.hits}\n")
 	return 0
@@ -1527,32 +1556,32 @@ end 'main'
 ```maxon
 type Sigs
 	export var hits as Count
-	export let label as immutable ByteArray
+	export let label as frozen with ByteArray
 
 	static function create() returns Self
-		return Self{hits: 0, label: b"label"}
+		return Self{hits: 0, label: freeze(b"label")}
 	end 'create'
 
-	export function labelOf() returns immutable ByteArray
-		self.hits = self.hits + 1
-		return self.label
+	export function labelOf(mutates self) returns frozen with ByteArray
+		self.hits = try self.hits + 1 otherwise panic("out of range")
+		return self.label.clone()
 	end 'labelOf'
 end 'Sigs'
 
 type Chain
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
-	static function create(name immutable ByteArray) returns Self
-		return Self{name: name}
+	static function create(name frozen with ByteArray) returns Self
+		return Self{name: name.clone()}
 	end 'create'
 end 'Chain'
 
-function lookup(sigs Sigs) returns Chain
+function lookup(mutates sigs Sigs) returns Chain
 	return Chain.create(sigs.labelOf())
 end 'lookup'
 
 function main() returns ExitCode
-	let sigs = Sigs.create()
+	var sigs = Sigs.create()
 	let chain = lookup(sigs)
 	print("{chain.name.count()} {sigs.hits}\n")
 	return 0
@@ -1566,6 +1595,8 @@ end 'main'
 ```
 
 <!-- test: error.a-mutable-field-read-passed-to-an-immutable-parameter-still-freezes-its-holder -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `plain` is a mutable field, so `sigs.plain` is frozen only if `sigs` is, and `a3` also writes `sigs`: the parameter
 cannot be both.
 
@@ -1579,7 +1610,7 @@ type Sigs
 	end 'create'
 end 'Sigs'
 
-function takes(name immutable ByteArray) returns Count
+function takes(name frozen with ByteArray) returns Count
 	return name.count()
 end 'takes'
 
@@ -1605,22 +1636,22 @@ An element of an `Array with immutable ByteArray` is frozen data, so it fills a 
 with nothing copied.
 
 ```maxon
-typealias NameList = Array with immutable ByteArray
+typealias NameList = Array with ByteArray
 
 type Window
-	export let label as immutable ByteArray
+	export let label as frozen with ByteArray
 	export let depth as Count
 
-	static function create(label immutable ByteArray, depth Count) returns Self
-		return Self{label: label, depth: depth}
+	static function create(label frozen with ByteArray, depth Count) returns Self
+		return Self{label: label.clone(), depth: depth}
 	end 'create'
 end 'Window'
 
 function main() returns ExitCode
-	let names = NameList.create(0)
+	var names = NameList.create(0)
 	names.push(b"outer")
-	let first = try names.get(0) otherwise panic("main: one name was pushed")
-	let window = Window.create(first, depth: 1)
+	let first = names.get(0)
+	let window = Window.create(freeze(first.clone()), depth: 1)
 	print("{window.label.count()} {window.depth}\n")
 	return 0
 end 'main'
@@ -1637,11 +1668,11 @@ A union whose only payload case holds one `immutable` word takes an element of a
 and is stored into a `var` field.
 
 ```maxon
-typealias NameList = Array with immutable ByteArray
+typealias NameList = Array with ByteArray
 
 union Source
 	file
-	body(name immutable ByteArray)
+	body(name ByteArray)
 end 'Source'
 
 type Holder
@@ -1651,8 +1682,8 @@ type Holder
 		return Self{source: Source.file}
 	end 'create'
 
-	export function keep(name immutable ByteArray)
-		self.source = Source.body(name)
+	export function keep(mutates self, name frozen with ByteArray)
+		self.source = Source.body(thaw(name))
 	end 'keep'
 
 	export function size() returns Count
@@ -1664,11 +1695,11 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let names = NameList.create(0)
+	var names = NameList.create(0)
 	names.push(b"unit")
-	let first = try names.get(0) otherwise panic("main: one name was pushed")
-	let holder = Holder.create()
-	holder.keep(first)
+	let first = names.get(0)
+	var holder = Holder.create()
+	holder.keep(freeze(first.clone()))
 	print("{holder.size()}\n")
 	return 0
 end 'main'
@@ -1685,11 +1716,11 @@ A union with two payload cases is boxed, and its second case takes `immutable` e
 `Array with immutable ByteArray` as well.
 
 ```maxon
-typealias NameList = Array with immutable ByteArray
+typealias NameList = Array with ByteArray
 
 union Shape
-	named(name immutable ByteArray)
-	pair(left immutable ByteArray, right immutable ByteArray)
+	named(name ByteArray)
+	pair(left ByteArray, right ByteArray)
 end 'Shape'
 
 function weigh(shape Shape) returns Count
@@ -1700,12 +1731,12 @@ function weigh(shape Shape) returns Count
 end 'weigh'
 
 function main() returns ExitCode
-	let names = NameList.create(0)
+	var names = NameList.create(0)
 	names.push(b"ab")
 	names.push(b"cde")
-	let first = try names.get(0) otherwise panic("main: two names were pushed")
-	let second = try names.get(1) otherwise panic("main: two names were pushed")
-	let shape = Shape.pair(first, right: second)
+	let first = names.get(0)
+	let second = names.get(1)
+	let shape = Shape.pair(first.clone(), right: second.clone())
 	print("{weigh(shape)}\n")
 	return 0
 end 'main'
@@ -1723,34 +1754,36 @@ else can write: no clone, no `freeze`.
 
 ```maxon
 typealias NameSet = Set with ByteArray
+
 typealias NameMap = Map with (ByteArray, Count)
+
 typealias FuncArray = Array with Func
 
 type Func
-	let name as immutable ByteArray
+	let name as frozen with ByteArray
 
-	static function create(name immutable ByteArray) returns Func
-		return Self{name: name}
+	static function create(name frozen with ByteArray) returns Func
+		return Self{name: name.clone()}
 	end 'create'
 
 	static function namesOf(functions FuncArray) returns NameSet
-		let names = NameSet.create()
+		var names = NameSet.create()
 		let func = try functions.get(0) otherwise panic("namesOf: the caller passes a function")
-		names.insert(func.name)
+		names.insert(thaw(func.name))
 		return names
 	end 'namesOf'
 
 	static function countsOf(functions FuncArray) returns NameMap
-		let counts = NameMap.create()
+		var counts = NameMap.create()
 		let func = try functions.get(0) otherwise panic("countsOf: the caller passes a function")
-		counts.upsert(func.name, value: 1)
+		counts.upsert(thaw(func.name), value: 1)
 		return counts
 	end 'countsOf'
 end 'Func'
 
 function main() returns ExitCode
-	let functions = FuncArray.create(0)
-	functions.push(Func.create(b"alpha"))
+	var functions = FuncArray.create(0)
+	functions.push(Func.create(freeze(b"alpha")))
 	print("{Func.namesOf(functions).count()} {Func.countsOf(functions).count()}\n")
 	return 0
 end 'main'
@@ -1763,10 +1796,13 @@ end 'main'
 ```
 
 <!-- test: error.a-mutable-field-read-off-a-parameter-arrays-element-is-refused-by-a-set -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `name` is a plain `ByteArray` field, so the element's name is data another name may write.
 
 ```maxon
 typealias NameSet = Set with ByteArray
+
 typealias FuncArray = Array with Func
 
 type Func
@@ -1798,6 +1834,7 @@ error E3207: <fragment>:15:16: 'insert' takes `immutable` 'element'; 'func' is m
 <!-- test: a-set-of-values-is-built-from-an-array-literal -->
 ```maxon
 typealias Code = int(0 to 1000)
+
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
@@ -1831,16 +1868,20 @@ end 'main'
 ```
 
 <!-- test: error.a-set-of-names-is-refused-a-plain-array-of-names -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
+<!-- positions: moved -->
 `Set.init` keeps the elements of the array it is given, so for a record element it needs them frozen: the array of
 `ByteArray` is data other names may write.
 
 ```maxon
 typealias NameSet = Set with ByteArray
+
 typealias NameArray = Array with ByteArray
 
 function main() returns ExitCode
 	let names = NameArray.create(0)
 	names.push(b"ab".clone())
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let members = NameSet from names
 	names.push(b"cd".clone())
 	print("{members.count()}\n")
@@ -1889,15 +1930,15 @@ a frozen argument is all it needs.
 
 ```maxon
 type Holder
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
-	static function create(name immutable ByteArray) returns Holder
-		return Self{name: name}
+	static function create(name frozen with ByteArray) returns Holder
+		return Self{name: name.clone()}
 	end 'create'
 end 'Holder'
 
 function wrap(name ByteArray) returns Holder
-	return Holder.create(name)
+	return Holder.create(freeze(name.clone()))
 end 'wrap'
 
 function main() returns ExitCode
@@ -1913,13 +1954,15 @@ end 'main'
 ```
 
 <!-- test: error.a-parameter-inferred-frozen-refuses-a-mutable-argument -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The refusal is at the caller that passes mutable data, not inside `wrap`.
 
 ```maxon
 type Holder
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
-	static function create(name immutable ByteArray) returns Holder
+	static function create(name frozen with ByteArray) returns Holder
 		return Self{name: name}
 	end 'create'
 end 'Holder'
@@ -1946,11 +1989,11 @@ union Kind
 	scalar
 end 'Kind'
 
-function constant() returns immutable ByteArray
-	return b"retain"
+function constant() returns frozen with ByteArray
+	return freeze(b"retain")
 end 'constant'
 
-function pick(kind Kind) returns immutable ByteArray
+function pick(kind Kind) returns frozen with ByteArray
 	return match kind 'k'
 		managed gives constant()
 		scalar panic("pick: a scalar has no callee")
@@ -1979,7 +2022,7 @@ type Location
 	export let path as String
 
 	static function create(path String) returns Location
-		return Self{path: path}
+		return Self{path: path.clone()}
 	end 'create'
 end 'Location'
 
@@ -1988,17 +2031,15 @@ union Origin
 end 'Origin'
 
 function originOf(files LocationArray) returns Origin
-	return Origin.declaredIn(try files.get(0) otherwise panic("originOf: no files"))
+	return Origin.declaredIn(try files.get(0).clone() otherwise panic("originOf: no files"))
 end 'originOf'
 
 function main() returns ExitCode
-	let files = LocationArray.create(0)
+	var files = LocationArray.create(0)
 	files.push(Location.create("a.maxon"))
-
 	match originOf(files) 'origin'
 		declaredIn(site) then print("{site.path}\n")
 	end 'origin'
-
 	return 0
 end 'main'
 ```
@@ -2015,15 +2056,14 @@ fresh one enters a `Map` key or a `Set` element with no `freeze`.
 
 ```maxon
 typealias PathSet = Set with FilePath
+
 typealias PathCounts = Map with (FilePath, Count)
 
 function main() returns ExitCode
-	let paths = PathSet.create()
+	var paths = PathSet.create()
 	paths.insert(FilePath from "a.txt")
-
-	let counts = PathCounts.create()
+	var counts = PathCounts.create()
 	counts.upsert(FilePath from "b.txt", value: 2)
-
 	let again = FilePath from "a.txt"
 	print("{paths.count()} {counts.count()} {paths.contains(again)}\n")
 	return 0
@@ -2044,7 +2084,7 @@ type Holder
 	export var level as LogLevel
 
 	static function create(level LogLevel) returns Holder
-		return Self{level: level}
+		return Self{level: level.clone()}
 	end 'create'
 end 'Holder'
 
@@ -2072,19 +2112,19 @@ type Reading
 	export let amount as Total
 
 	static function create(label String, amount Total) returns Self
-		return Self{label: label, amount: amount}
+		return Self{label: label.clone(), amount: amount}
 	end 'create'
 end 'Reading'
 
-type Meter
+service Meter
 	var total as Total
 
 	static function create() returns Self
 		return Self{total: 0}
 	end 'create'
 
-	export function add(reading Reading) returns Total
-		self.total = self.total + reading.amount
+	export function add(mutates self, reading Reading) returns Total
+		self.total = try self.total + reading.amount otherwise panic("out of range")
 		return self.total
 	end 'add'
 end 'Meter'
@@ -2094,7 +2134,8 @@ function main() returns ExitCode
 	let reading = Reading.create("five", amount: 5)
 	let first = try await meter.add(reading) otherwise panic("main: a fresh meter answers add")
 	let second = try await meter.add(Reading.create("seven", amount: 7)) otherwise panic("main: a fresh meter answers add")
-	meter.shutdown()
+	meter.handle.shutdown()
+	meter.wait()
 	print("{first} {second}\n")
 	return 0
 end 'main'
@@ -2107,10 +2148,13 @@ end 'main'
 ```
 
 <!-- test: error.an-all-let-record-holding-an-array-still-needs-a-capability-word -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An array is writable state, so a record that holds one is not a value even when every field is a `let`.
 
 ```maxon
 typealias Total = int(0 to 1000000)
+
 typealias TotalArray = Array with Total
 
 type Readings
@@ -2121,7 +2165,7 @@ type Readings
 	end 'create'
 end 'Readings'
 
-type Meter
+service Meter
 	var total as Total
 
 	static function create() returns Self
@@ -2149,33 +2193,33 @@ The key is `immutable`, but the value the lookup answers is read from the map's 
 
 ```maxon
 typealias CountArray = Array with Count
+
 typealias LinesMap = Map with (ByteArray, CountArray)
+
 typealias TokenArray = Array with Token
 
 type Token
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
-	static function create(value immutable ByteArray) returns Token
-		return Self{value: value}
+	static function create(value frozen with ByteArray) returns Token
+		return Self{value: value.clone()}
 	end 'create'
 end 'Token'
 
 function collect(tokens TokenArray) returns LinesMap
-	let built = LinesMap.create()
-
+	var built = LinesMap.create()
 	for tok in tokens 'eachToken'
-		let lines = try built.get(tok.value) otherwise CountArray.create(0)
+		var lines = (try built.get(tok.value) otherwise CountArray.create(0)).clone()
 		lines.push(1)
-		built.upsert(tok.value, value: lines)
+		built.upsert(thaw(tok.value), value: lines.clone())
 	end 'eachToken'
-
 	return built
 end 'collect'
 
 function main() returns ExitCode
-	let tokens = TokenArray.create(0)
-	tokens.push(Token.create(b"a"))
-	tokens.push(Token.create(b"a"))
+	var tokens = TokenArray.create(0)
+	tokens.push(Token.create(freeze(b"a")))
+	tokens.push(Token.create(freeze(b"a")))
 	print("{collect(tokens).count()}\n")
 	return 0
 end 'main'
@@ -2210,11 +2254,11 @@ function lookup(flag bool) returns Lookup
 	return Lookup.found(Bag.create()) if flag else Lookup.notFound
 end 'lookup'
 
-function constant() returns immutable ByteArray
-	return b"abc"
+function constant() returns frozen with ByteArray
+	return freeze(b"abc")
 end 'constant'
 
-function viaMatch() returns immutable ByteArray
+function viaMatch() returns frozen with ByteArray
 	match lookup(true) 'resolve'
 		notFound then panic("viaMatch: nothing")
 		found(bag) then return constant() if bag.items.count() > 100 else constant()
@@ -2247,11 +2291,11 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function pick() returns immutable ByteArray
+function pick() returns frozen with ByteArray
 	let first = Bag.create()
 	let second = Bag.create()
 	print("{first.items.count() + second.items.count()}\n")
-	return b"picked"
+	return freeze(b"picked")
 end 'pick'
 
 function main() returns ExitCode
@@ -2271,13 +2315,13 @@ end 'main'
 An element of an array of `immutable` names stays `immutable` when the array is reached through a call result.
 
 ```maxon
-typealias NameRoster = Array with immutable ByteArray
+typealias NameRoster = Array with ByteArray
 
 type Frozen
 	export let texts as NameRoster
 
 	static function of(texts NameRoster) returns Frozen
-		return Self{texts: texts}
+		return Self{texts: texts.clone()}
 	end 'of'
 end 'Frozen'
 
@@ -2290,23 +2334,23 @@ type Holder
 	let base as Base
 
 	static function create(base Base) returns Holder
-		return Self{base: base}
+		return Self{base: base.clone()}
 	end 'create'
 
 	function names() returns Frozen
 		return match self.base 'base'
 			none panic("not an overlay")
-			over(frozen) gives frozen
+			over(frozen) gives frozen.clone()
 		end 'base'
 	end 'names'
 
-	function nameOf(id ElementIndex) returns immutable ByteArray
-		return try self.names().texts.get(id) otherwise panic("oob")
+	function nameOf(id ElementIndex) returns frozen with ByteArray
+		return freeze(try self.names().texts.get(id).clone() otherwise panic("oob"))
 	end 'nameOf'
 end 'Holder'
 
 function main() returns ExitCode
-	let texts = NameRoster.create(1, zeroed: false)
+	var texts = NameRoster.create(1, zeroed: false)
 	texts.push(b"a")
 	let h = Holder.create(Base.over(Frozen.of(texts)))
 	let n = h.nameOf(0)
@@ -2322,10 +2366,12 @@ end 'main'
 ```
 
 <!-- test: a-tuple-destructured-from-a-method-result-is-stored-and-written -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A name bound by `var (a, b) = self.method()` is the method's data, so the receiver decides whether it can be stored or written.
 
 ```maxon
 typealias Slot = int(0 to 100)
+
 typealias BlockArray = Array with Block
 
 type Block
@@ -2382,48 +2428,42 @@ A constant name stored in an `immutable` field, an `immutable` array element and
 copy. Reading it back out of each holder and freezing the arrays that hold it neither copies it nor aborts the freeze.
 
 ```maxon
-typealias Names = Array with immutable ByteArray
+typealias Names = Array with ByteArray
+
 typealias Counts = Map with (ByteArray, ElementIndex)
 
 type Token
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
-	static function create(value immutable ByteArray) returns Token
-		return Self{value: value}
+	static function create(value frozen with ByteArray) returns Token
+		return Self{value: value.clone()}
 	end 'create'
 end 'Token'
 
 typealias Tokens = Array with Token
 
-function frozenCopyOf(names Names) returns immutable Names
-	let frozen = Names.create(names.count(), zeroed: false) as isolated Names
-
+function frozenCopyOf(names Names) returns frozen with Names
+	var frozen = Names.create(names.count(), zeroed: false) as Names
 	for name in names 'eachName'
-		frozen.push(name)
+		frozen.push(name.clone())
 	end 'eachName'
-
-	return freeze frozen
+	return freeze(frozen)
 end 'frozenCopyOf'
 
 function main() returns ExitCode
-	let tokens = Tokens.create(0)
-	tokens.push(Token.create(b"generateRung"))
-	tokens.push(Token.create(b"abc"))
-
-	let counts = Counts.create()
+	var tokens = Tokens.create(0)
+	tokens.push(Token.create(freeze(b"generateRung")))
+	tokens.push(Token.create(freeze(b"abc")))
+	var counts = Counts.create()
 	counts.upsert(b"generateRung", value: 1)
 	counts.upsert(b"abc", value: 2)
-
-	let names = Names.create(0)
-
+	var names = Names.create(0)
 	for token in tokens 'eachToken'
-		names.push(token.value)
+		names.push(thaw(token.value))
 	end 'eachToken'
-
 	for (key, _) in counts 'eachKey'
-		names.push(key)
+		names.push(key.clone())
 	end 'eachKey'
-
 	let first = frozenCopyOf(names)
 	let second = frozenCopyOf(names)
 	print("{first.count()} {second.count()}\n")
@@ -2438,14 +2478,16 @@ end 'main'
 ```
 
 <!-- test: a-constant-name-handed-through-a-plain-parameter-into-a-map-is-not-copied -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 `record` takes its name and identity as plain parameters and files them under a `Map` key and an `immutable` value.
 Every caller passes constants, so the parameters are read-only, and the key and the value are the image records
 themselves: the map is cloned into a shared cell, whose freeze finds no record with an owner outside it.
 
 ```maxon
-typealias NominalMap = Map with (ByteArray, immutable ByteArray)
+typealias NominalMap = Map with (ByteArray, ByteArray)
 
 let HashName = b"HashValue"
+
 let OrderName = b"Ordering"
 
 type Registry
@@ -2464,7 +2506,7 @@ type Registry
 	end 'count'
 end 'Registry'
 
-function identityOf(name immutable ByteArray) returns immutable ByteArray
+function identityOf(name frozen with ByteArray) returns frozen with ByteArray
 	return name
 end 'identityOf'
 
@@ -2476,6 +2518,7 @@ type Box
 	end 'create'
 end 'Box'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias BoxCell = SharedValue with Box
 
 function main() returns ExitCode
@@ -2495,6 +2538,7 @@ end 'main'
 ```
 
 <!-- test: a-clone-of-a-record-holding-an-immutable-name-is-sent-to-an-async-worker -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 Cloning a record shares the `immutable` name it holds instead of copying it, so the clone is sole and the send to an
 async worker finds no owner outside the graph it moves.
 
@@ -2502,7 +2546,7 @@ async worker finds no owner outside the graph it moves.
 let Label = b"alpha"
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
 	static function create(value ByteArray) returns Self
 		return Self{value: value}
@@ -2513,16 +2557,15 @@ function measure(tok Tok) returns Count
 	return tok.value.count()
 end 'measure'
 
-function built() returns immutable ByteArray
-	let bytes = ByteArray.create(0) as isolated ByteArray
-
+function built() returns frozen with ByteArray
+	let bytes = ByteArray.create(0) as ByteArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify bytes 'fill'
 		bytes.push(1)
 		bytes.push(2)
 		bytes.push(3)
 	end 'fill'
-
-	return freeze bytes
+	return freeze(bytes)
 end 'built'
 
 function main() returns ExitCode

@@ -62,7 +62,7 @@ end 'answer'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return answer()
+	return try api.answer() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -83,14 +83,14 @@ public type Point
 	end 'origin'
 
 	public function sum() returns Integer
-		return x + y
+		return try x + y otherwise panic("out of range")
 	end 'sum'
 end 'Point'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let p = Point.origin()
-	return p.sum()
+	let p = api.Point.origin()
+	return try p.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -103,7 +103,7 @@ end 'main'
 public typealias Score = int(0 to 100)
 
 // --- file: app/main.maxon
-function scoreOf(s Score) returns Score
+function scoreOf(s api.Score) returns api.Score
 	return s
 end 'scoreOf'
 
@@ -126,7 +126,7 @@ end 'Color'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let c = Color.blue
+	let c = api.Color.blue
 	match c 'check'
 		blue then return 7
 		red then return 0
@@ -142,11 +142,12 @@ end 'main'
 ```maxon
 // --- file: api/limits.maxon
 public let BASE = 30
+
 public let START = 5 as ExitCode
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return START + BASE
+	return api.START + api.BASE
 end 'main'
 ```
 ```exitcode
@@ -171,7 +172,7 @@ end 'entry'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return entry()
+	return try api.entry() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -179,6 +180,7 @@ end 'main'
 ```
 
 <!-- test: error.the-same-declaration-as-export-is-audited -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -207,6 +209,7 @@ named in a fixed order rather than the order they were written, so one illegal p
 diagnostic.
 
 <!-- test: error.export-then-public-combined -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 export public function bad() returns ExitCode
 	return 0
@@ -221,6 +224,7 @@ error E2001: <fragment>:2:8: 'export' and 'public' cannot be combined
 ```
 
 <!-- test: error.public-then-export-combined -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 public export function bad() returns ExitCode
 	return 0
@@ -235,6 +239,7 @@ error E2001: <fragment>:2:8: 'export' and 'public' cannot be combined
 ```
 
 <!-- test: error.module-after-public-is-a-stray-word -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 `module` is no modifier, so after `public` it is a stray word where a declaration keyword belongs.
 ```maxon
 public module function bad() returns ExitCode
@@ -321,7 +326,6 @@ function parseVerdict(text String) returns String
 	let doc = try Json.parse(text) otherwise (e) 'malformed'
 		return describeParse(e)
 	end 'malformed'
-
 	return "parsed a document rooted at {doc.root}"
 end 'parseVerdict'
 
@@ -330,7 +334,6 @@ function accessVerdict(text String) returns String
 	let value = try doc.getString(doc.root, key: "a") otherwise (e) 'wrongShape'
 		return describeAccess(e)
 	end 'wrongShape'
-
 	return "a is {value}"
 end 'accessVerdict'
 

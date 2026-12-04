@@ -40,9 +40,9 @@ function plot(p Point) returns String
 end 'plot'
 
 function main() returns ExitCode
-	let cursor = Point.create(0, y: 0)
+	var cursor = Point.create(0, y: 0)
 	cursor.x = 7
-	let pinned = freeze Point.create(2, y: 3)
+	let pinned = freeze(Point.create(2, y: 3))
 	print("{plot(pinned)} {plot(cursor)}\n")
 	return 0
 end 'main'
@@ -55,6 +55,8 @@ end 'main'
 ```
 
 <!-- test: freeze-of-a-mutable-local-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `cursor` is read as ordinary mutable data before the `freeze`, so other code may still name it: it belongs to the current region and cannot be frozen in place.
 
 ```maxon
@@ -72,7 +74,7 @@ end 'Point'
 function main() returns ExitCode
 	var cursor = Point.create(0, y: 0)
 	print("{cursor.x}\n")
-	let pinned = freeze cursor
+	let pinned = freeze(cursor)
 	print("{pinned.x}\n")
 	return 0
 end 'main'
@@ -82,6 +84,8 @@ error E3200: <fragment>:16:22: 'cursor' is used as mutable at line 14; freeze a 
 ```
 
 <!-- test: use-after-freeze -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `freeze` consumes the isolated local, so the read of `bag` after it is a use of a moved value.
 
 ```maxon
@@ -104,13 +108,12 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	var bag = Bag.create() as isolated Bag
-
+	var bag = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bag 'fill'
 		bag.add(3)
 	end 'fill'
-
-	let done = freeze bag
+	let done = freeze(bag)
 	let after = bag.size()
 	print("{done.size()} {after}\n")
 	return 0
@@ -121,6 +124,7 @@ error E3102: <fragment>:28:14: use of moved value 'bag': its ownership moved to 
 ```
 
 <!-- test: let-of-an-isolated-local-moves-it -->
+<!-- positions: moved -->
 `let b = a` hands the isolated region from `a` to `b`, so the read of `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -135,7 +139,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let a = Box.create(1) as isolated Box
+	let a = Box.create(1) as Box
 	let b = a
 	let again = a.n
 	print("{b.n} {again}\n")
@@ -161,7 +165,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let a = Box.create(4) as isolated Box
+	let a = Box.create(4) as Box
 	let b = a
 	print("{b.n}\n")
 	return 0
@@ -175,6 +179,8 @@ end 'main'
 ```
 
 <!-- test: merge-isolated-into-region-runs -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 `merge chunk` moves the filled region into the current one, where the result is ordinary mutable data that `add` writes.
 
 ```maxon
@@ -197,12 +203,12 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let chunk = Bag.create() as isolated Bag
-
+	let chunk = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify chunk 'fill'
 		chunk.add(5)
 	end 'fill'
-
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	let mine = merge chunk
 	mine.add(7)
 	print("{mine.size()}\n")
@@ -217,6 +223,7 @@ end 'main'
 ```
 
 <!-- test: freeze-of-an-interface-value-whose-conformers-all-walk-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Plain` and every `Gen` the program builds are converted to `Sink`, and each has a share walk, so a frozen `Holder` of either is marked shared and read back; the spawn makes the share walk run at the `freeze`.
 
 ```maxon
@@ -267,7 +274,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -282,9 +289,8 @@ end 'Door'
 function main() returns ExitCode
 	let h = spawn Door.create()
 	h.shutdown()
-
-	let plain = freeze Holder.create(Plain.create(3))
-	let generic = freeze Holder.create(TallyWrap.sink(4, seen: 5))
+	let plain = freeze(Holder.create(Plain.create(3)))
+	let generic = freeze(Holder.create(TallyWrap.sink(4, seen: 5)))
 	print("{plain.sink.total()} {generic.sink.total()}\n")
 	return 0
 end 'main'
@@ -297,12 +303,14 @@ end 'main'
 ```
 
 <!-- test: a-frozen-interface-holder-is-read-by-coroutines-without-a-service -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 4 -->
 <!-- process: own -->
 A frozen `Holder` and one held by a `SharedValue` each hold a `Labeled` whose conformer has a `String` and an array field, and an `async` coroutine reads each a thousand times, yielding between reads. Nothing is spawned, so no value reaches another strand: the coroutines run on the spawner's, and the program counts its shared reads plainly. That is a fact about the whole program, so the case runs as a program of its own: batched beside a case that spawns, it would no longer be one that spawns nothing.
 
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias TallyArray = Array with Tally
 
 interface Labeled
@@ -337,32 +345,29 @@ type Holder
 	end 'show'
 end 'Holder'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias HolderCell = SharedValue with Holder
 
-function readFrozen(frozen immutable Holder) returns Tally
+function readFrozen(frozen frozen with Holder) returns Tally
 	var total = 0 as Tally
-
 	for _ in 0 upto 1000 'eachRound'
 		total = total + (1 if frozen.show().count() > 0 else 0)
 		Scheduler.yield()
 	end 'eachRound'
-
 	return total
 end 'readFrozen'
 
 function readCell(cell HolderCell) returns Tally
 	var total = 0 as Tally
-
 	for _ in 0 upto 1000 'eachRound'
 		total = total + (1 if cell.current().show().count() > 0 else 0)
 		Scheduler.yield()
 	end 'eachRound'
-
 	return total
 end 'readCell'
 
 function main() returns ExitCode
-	let frozen = freeze Holder.create(Tag.create("frozen-tag-with-a-heap-string"))
+	let frozen = freeze(Holder.create(Tag.create("frozen-tag-with-a-heap-string")))
 	let cell = HolderCell.create(Holder.create(Tag.create("cell-tag-with-a-heap-string")))
 	let a = async readFrozen(frozen)
 	let b = async readCell(cell)
@@ -385,9 +390,10 @@ The same frozen `Holder` is handed `immutable` to two services, which read it th
 
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias TallyArray = Array with Tally
 
-interface Labeled
+interface Labeled requires service
 	function label() returns String
 end 'Labeled'
 
@@ -396,10 +402,10 @@ type Tag implements Labeled
 	let marks as TallyArray
 
 	static function create(name String) returns Self
-		let marks = TallyArray.create(0)
+		var marks = TallyArray.create(0)
 		marks.push(1)
 		marks.push(2)
-		return Self{name: name, marks: marks}
+		return Self{name: name.clone(), marks: marks}
 	end 'create'
 
 	function label() returns String
@@ -410,7 +416,7 @@ end 'Tag'
 type Holder
 	let item as Labeled
 
-	static function create(item Labeled) returns Self
+	static function create(consumes item Labeled) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -419,32 +425,32 @@ type Holder
 	end 'show'
 end 'Holder'
 
-type Reader
+service Reader
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function passes(frozen immutable Holder, rounds Tally) returns Tally
+	export function passes(frozen frozen with Holder, rounds Tally) returns Tally
 		var total = 0 as Tally
-
 		for _ in 1 to rounds 'eachRound'
 			total = total + (1 if frozen.show().count() > 0 else 0)
 		end 'eachRound'
-
 		return total
 	end 'passes'
 end 'Reader'
 
 function main() returns ExitCode
-	let frozen = freeze Holder.create(Tag.create("frozen-tag-with-a-heap-string"))
+	let frozen = freeze(Holder.create(Tag.create("frozen-tag-with-a-heap-string")))
 	let one = spawn Reader.create()
 	let two = spawn Reader.create()
-	let first = try one.passes(frozen, rounds: 300) otherwise panic("main: a fresh reader accepts its only request")
-	let second = try two.passes(frozen, rounds: 300) otherwise panic("main: a fresh reader accepts its only request")
+	let first = try one.passes(frozen.clone(), rounds: 300) otherwise panic("main: a fresh reader accepts its only request")
+	let second = try two.passes(frozen.clone(), rounds: 300) otherwise panic("main: a fresh reader accepts its only request")
 	let a = await first
 	let b = await second
-	one.shutdown()
-	two.shutdown()
+	one.handle.shutdown()
+	one.wait()
+	two.handle.shutdown()
+	two.wait()
 	print("{frozen.show()} {a} {b}\n")
 	return 0
 end 'main'
@@ -457,6 +463,8 @@ frozen-tag-with-a-heap-string:2 300 300
 ```
 
 <!-- test: error.freeze-of-an-interface-whose-converted-conformer-holds-an-os-handle -->
+<!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon refuses its freeze (README, Where it differs from Maxon: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` and `TcpListener.bind` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -465,7 +473,7 @@ The `Holder` frozen here holds a `Plain`, but `open` converts a `Port` to `Shape
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -494,7 +502,7 @@ end 'Plain'
 type Port implements Shape
 	export let listener as TcpListener
 
-	static function create(listener TcpListener) returns Self
+	static function create(consumes listener TcpListener) returns Self
 		return Self{listener: listener}
 	end 'create'
 
@@ -511,7 +519,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function open(listener TcpListener) returns Shape
+function open(mutates listener TcpListener) returns Shape
 	return Port.create(listener)
 end 'open'
 
@@ -519,8 +527,9 @@ function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let held = freeze Holder.create(Plain.create())
+	let held = freeze(Holder.create(Plain.create()))
 	print("{held.shape.area()} {open(listener).area()}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -530,6 +539,8 @@ note: <fragment>:51:9: `Port` is converted to `Shape` here
 ```
 
 <!-- test: error.freeze-reaching-an-interface-through-a-conformers-own-interface-field -->
+<!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon refuses its freeze (README, Where it differs from Maxon: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` and `TcpListener.bind` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -538,7 +549,7 @@ wasm32-wasi answers E3104 for the `spawn` and `TcpListener.bind` before any shar
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -571,7 +582,7 @@ end 'Calm'
 type Port implements Inner
 	export let listener as TcpListener
 
-	static function create(listener TcpListener) returns Self
+	static function create(consumes listener TcpListener) returns Self
 		return Self{listener: listener}
 	end 'create'
 
@@ -600,7 +611,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function open(listener TcpListener) returns Inner
+function open(mutates listener TcpListener) returns Inner
 	return Port.create(listener)
 end 'open'
 
@@ -612,8 +623,9 @@ function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let held = freeze Holder.create(wrapped())
+	let held = freeze(Holder.create(wrapped()))
 	print("{held.outer.measure()} {open(listener).area()}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -624,6 +636,8 @@ note: <fragment>:67:9: `Port` is converted to `Inner` here
 ```
 
 <!-- test: error.freeze-of-an-interface-whose-generic-conformer-is-built-at-a-function-value -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -631,9 +645,10 @@ wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and t
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -681,7 +696,7 @@ end 'Holder'
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
-	let held = freeze Holder.create(StepWrap.sink(function(n Tally) gives n + 1, seen: 5))
+	let held = freeze(Holder.create(StepWrap.sink(function(n Tally) gives n + 1, seen: 5)))
 	print("{held.sink.total()}\n")
 	return 0
 end 'main'
@@ -692,11 +707,13 @@ note: <fragment>:36:10: `Gen with Step` is converted to `Sink` here
 ```
 
 <!-- test: a-closure-conformer-is-frozen-and-published-without-a-service -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- process: own -->
 `Closure` holds a function value and stands at `Stepper`, and a `Holder` of one is frozen and another published to a `SharedValue`. The program spawns no service, so nothing it shares reaches another thread: both doors accept the value, and it runs. That is a fact about the whole program, so the case runs as a program of its own: batched beside a case that spawns, it would be refused as the next case is.
 
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias Step = function(Tally) returns Tally
 
 interface Stepper
@@ -728,11 +745,12 @@ type Holder
 	end 'run'
 end 'Holder'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias HolderCell = SharedValue with Holder
 
 function main() returns ExitCode
 	let offset = 3 as Tally
-	let frozen = freeze Holder.create(Closure.create("ab", step: function(n) gives n + offset))
+	let frozen = freeze(Holder.create(Closure.create("ab", step: function(n) gives n + offset)))
 	let cell = HolderCell.create(Holder.create(Closure.create("abc", step: function(n) gives n + 1)))
 	print("{frozen.run(1)} {cell.current().run(1)}\n")
 	return 0
@@ -746,6 +764,8 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-conformer-is-refused-once-a-service-is-spawned -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -753,6 +773,7 @@ The program above with one idle service spawned: a value it shares may now reach
 
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias Step = function(Tally) returns Tally
 
 interface Stepper
@@ -784,9 +805,10 @@ type Holder
 	end 'run'
 end 'Holder'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias HolderCell = SharedValue with Holder
 
-type Idle
+service Idle
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -800,7 +822,7 @@ function main() returns ExitCode
 	let idle = spawn Idle.create()
 	let pong = try await idle.ping() otherwise 0
 	let offset = 3 as Tally
-	let frozen = freeze Holder.create(Closure.create("ab", step: function(n) gives n + offset))
+	let frozen = freeze(Holder.create(Closure.create("ab", step: function(n) gives n + offset)))
 	let cell = HolderCell.create(Holder.create(Closure.create("abc", step: function(n) gives n + 1)))
 	print("{frozen.run(1)} {cell.current().run(1)} {pong}\n")
 	return 0
@@ -814,6 +836,7 @@ note: <fragment>:50:36: `Closure` is converted to `Stepper` here
 ```
 
 <!-- test: freeze-of-an-interface-whose-generic-conformer-nests-its-own-instance-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Gen with T` stands at `Sink` through `Wrap`'s generic body, and `Gen`'s own `nest` builds a `Gen with (Gen with T)`, an instance one level deeper than its receiver; the conformers a `Sink` may hold are still finite, so the `freeze` compiles and runs.
 
 ```maxon
@@ -848,6 +871,7 @@ type Wrap uses T
 end 'Wrap'
 
 typealias TallyGen = Gen with Tally
+
 typealias TallyWrap = Wrap with Tally
 
 type Holder
@@ -859,7 +883,7 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let held = freeze Holder.create(TallyWrap.sink(4, seen: 5))
+	let held = freeze(Holder.create(TallyWrap.sink(4, seen: 5)))
 	let nested = TallyGen.nest(4, seen: 6)
 	print("{held.sink.total()} {nested}\n")
 	return 0
@@ -873,6 +897,7 @@ end 'main'
 ```
 
 <!-- test: freeze-of-an-interface-whose-generic-conformers-name-ever-deeper-instances-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Gen with T` stands at `Sink` through `Wrap`'s generic body, and `Gen` and `Pair` name each other over ever-deeper arguments (`Gen with Tally` builds a `Pair with Tally`, whose `keep` names a `Gen with (Box with Tally)`, and so on); the conformers a `Sink` may hold are still decided in finite time, so the `freeze` compiles and runs.
 
 ```maxon
@@ -935,9 +960,13 @@ type Wrap uses T
 end 'Wrap'
 
 typealias TallyGen = Gen with Tally
+
 typealias TallyPair = Pair with Tally
+
 typealias TallyWrap = Wrap with Tally
+
 typealias TallyBox = Box with Tally
+
 typealias BoxedGen = Gen with TallyBox
 
 type Holder
@@ -949,7 +978,7 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let held = freeze Holder.create(TallyWrap.sink(4, seen: 5))
+	let held = freeze(Holder.create(TallyWrap.sink(4, seen: 5)))
 	print("{held.sink.total()} {TallyGen.pair(4, seen: 6)} {TallyPair.keep(BoxedGen.create(TallyBox.create(4), seen: 8)).total()}\n")
 	return 0
 end 'main'
@@ -962,6 +991,7 @@ end 'main'
 ```
 
 <!-- test: generic-conformers-naming-ever-deeper-instances-without-a-freeze-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The program above with its `freeze` taken away: `Gen` and `Pair` still name each other over ever-deeper arguments, and with no share door to judge, nothing asks which conformers a `Sink` may hold.
 
 ```maxon
@@ -1024,9 +1054,13 @@ type Wrap uses T
 end 'Wrap'
 
 typealias TallyGen = Gen with Tally
+
 typealias TallyPair = Pair with Tally
+
 typealias TallyWrap = Wrap with Tally
+
 typealias TallyBox = Box with Tally
+
 typealias BoxedGen = Gen with TallyBox
 
 type Holder
@@ -1051,6 +1085,8 @@ end 'main'
 ```
 
 <!-- test: error.freeze-in-a-generic-type-body-whose-instance-reaches-an-unwalkable-conformer -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1058,6 +1094,7 @@ wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and t
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -1076,7 +1113,7 @@ type Stepper implements Shape
 	end 'area'
 end 'Stepper'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1108,8 +1145,7 @@ type Froze uses T
 	typealias TCell = Cell with T
 
 	static function run(x T) returns Tally
-		let f = freeze TCell.create(x).clone()
-		_ = f
+		let f = freeze(TCell.create(x).clone())
 		return 1
 	end 'run'
 end 'Froze'
@@ -1129,6 +1165,8 @@ note: <fragment>:64:40: `Stepper` is converted to `Shape` here
 ```
 
 <!-- test: error.freeze-in-a-generic-type-body-whose-instance-holds-a-function-value -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1136,6 +1174,7 @@ At `Froze with Stepper` the compiled-once `freeze` reaches `Stepper`'s function 
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 type Stepper
@@ -1146,7 +1185,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1170,8 +1209,7 @@ type Froze uses T
 	typealias TCell = Cell with T
 
 	static function run(x T) returns Tally
-		let f = freeze TCell.create(x).clone()
-		_ = f
+		let f = freeze(TCell.create(x).clone())
 		return 1
 	end 'run'
 end 'Froze'
@@ -1190,6 +1228,7 @@ error E3171: <fragment>:37:11: `Cell with Stepper` cannot be frozen: it is a `Ce
 ```
 
 <!-- test: freeze-in-a-generic-type-body-at-two-instances-whose-graphs-walk-runs -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
 One compiled-once body freezes a `Cell with Holder` and a `Cell with Tally` in a program that spawns a service; each instance's clone and share walk are its own.
 
 ```maxon
@@ -1199,7 +1238,7 @@ interface Shape
 	function area() returns Tally
 end 'Shape'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1240,12 +1279,13 @@ end 'Cell'
 type Froze uses T
 	typealias TCell = Cell with T
 
-	static function run(x T) returns immutable TCell
-		return freeze TCell.create(x).clone()
+	static function run(x T) returns frozen with TCell
+		return freeze(TCell.create(x).clone())
 	end 'run'
 end 'Froze'
 
 typealias HolderFroze = Froze with Holder
+
 typealias TallyFroze = Froze with Tally
 
 function main() returns ExitCode
@@ -1265,6 +1305,7 @@ end 'main'
 ```
 
 <!-- test: clone-in-a-generic-type-body-at-two-instances-one-holding-an-interface-runs -->
+<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (README, Where it differs from Maxon) -->
 One compiled-once body clones a `Cell with Holder`, whose `Holder` holds a `Shape`, and a `Cell with Plain`; each instance's clone walks its own graph.
 
 ```maxon
@@ -1309,6 +1350,7 @@ type Froze uses T
 end 'Froze'
 
 typealias HolderFroze = Froze with Holder
+
 typealias PlainFroze = Froze with Plain
 
 function main() returns ExitCode
@@ -1326,6 +1368,8 @@ end 'main'
 ```
 
 <!-- test: error.freeze-through-a-generic-type-that-calls-another-generic-type-reaches-a-function-value -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1333,6 +1377,7 @@ wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and t
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -1347,7 +1392,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1401,7 +1446,7 @@ typealias StepOuter = Outer with Stepper
 function main() returns ExitCode
 	let h = spawn Door.create()
 	h.shutdown()
-	let f = freeze StepOuter.go(Stepper.create(function(n Tally) gives n + 1))
+	let f = freeze(StepOuter.go(Stepper.create(function(n Tally) gives n + 1)))
 	print("{f.shape.area()}\n")
 	return 0
 end 'main'
@@ -1412,6 +1457,8 @@ note: <fragment>:54:24: `Gen with Stepper` is converted to `Shape` here
 ```
 
 <!-- test: error.freeze-through-a-generic-type-that-names-another-by-its-bare-name-reaches-a-function-value -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1419,6 +1466,7 @@ The same chain with `Outer` calling `Froze.run` by its bare name, so the instanc
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -1433,7 +1481,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1475,7 +1523,6 @@ type Froze uses T
 end 'Froze'
 
 type Outer uses T
-
 	static function go(x T) returns Holder
 		return Froze.run(x, seen: 3)
 	end 'go'
@@ -1486,7 +1533,7 @@ typealias StepOuter = Outer with Stepper
 function main() returns ExitCode
 	let h = spawn Door.create()
 	h.shutdown()
-	let f = freeze StepOuter.go(Stepper.create(function(n Tally) gives n + 1))
+	let f = freeze(StepOuter.go(Stepper.create(function(n Tally) gives n + 1)))
 	print("{f.shape.area()}\n")
 	return 0
 end 'main'
@@ -1497,6 +1544,8 @@ note: <fragment>:54:24: `Gen with Stepper` is converted to `Shape` here
 ```
 
 <!-- test: error.freeze-door-in-a-generic-type-reached-through-another-generic-types-body -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1504,6 +1553,7 @@ The `freeze` sits in `Froze`'s generic body and the program reaches `Froze` only
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -1532,7 +1582,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1563,8 +1613,8 @@ end 'Cell'
 type Froze uses T
 	typealias TCell = Cell with T
 
-	static function run(x T) returns immutable TCell
-		return freeze TCell.create(x).clone()
+	static function run(x T) returns frozen with TCell
+		return freeze(TCell.create(x).clone())
 	end 'run'
 end 'Froze'
 
@@ -1572,7 +1622,7 @@ type Outer uses T
 	typealias TFroze = Froze with T
 	typealias TCell = Cell with T
 
-	static function go(x T) returns immutable TCell
+	static function go(x T) returns frozen with TCell
 		return TFroze.run(x)
 	end 'go'
 end 'Outer'
@@ -1593,6 +1643,7 @@ note: <fragment>:81:41: `Stepper` is converted to `Shape` here
 ```
 
 <!-- test: freeze-of-a-generic-conformer-with-swapped-arguments-over-a-finite-cycle-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Gen`'s own body widens `Gen with (B, A)` to `Sink`, so the instances a `Sink` may hold cycle between `Gen with (Tally, bool)` and `Gen with (bool, Tally)`; the cycle is finite, so the `freeze` compiles and runs.
 
 ```maxon
@@ -1602,7 +1653,7 @@ interface Sink
 	function total() returns Tally
 end 'Sink'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1646,7 +1697,7 @@ typealias Pairing = Gen with (Tally, bool)
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
-	let held = freeze Holder.create(Pairing.flipped(3, second: true, seen: 7))
+	let held = freeze(Holder.create(Pairing.flipped(3, second: true, seen: 7)))
 	print("{held.sink.total()}\n")
 	return 0
 end 'main'
@@ -1663,6 +1714,7 @@ end 'main'
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -1672,7 +1724,7 @@ end 'Shape'
 type Stepper implements Shape
 	export let step as Step
 
-	static function create(step Step) returns Self
+	static function create(consumes step Step) returns Self
 		return Self{step: step}
 	end 'create'
 
@@ -1691,23 +1743,23 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1720,8 +1772,8 @@ type Box uses T
 		return Self{seen: seen, name: "box"}
 	end 'create'
 
-	function deeper() returns immutable Deeper
-		return freeze Deeper.create(self.seen + 1)
+	function deeper() returns frozen with Deeper
+		return freeze(Deeper.create(try self.seen + 1 otherwise panic("out of range")))
 	end 'deeper'
 end 'Box'
 
@@ -1729,7 +1781,8 @@ typealias TallyBox = Box with Tally
 
 function main() returns ExitCode
 	let d = spawn Door.create()
-	d.shutdown()
+	d.handle.shutdown()
+	d.wait()
 	let f = TallyBox.create(1).deeper()
 	print("{f.seen} {Plain.create().area()} {Stepper.create(function(n Tally) gives n).area()}\n")
 	return 0
@@ -1743,6 +1796,8 @@ end 'main'
 ```
 
 <!-- test: error.freeze-door-of-ever-deeper-instances-whose-fields-hold-the-growing-parameter -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 `Box` freezes a `Box with (Cell with T)` whose field holds the growing argument, so the instances a share door must judge are an unbounded chain.
 
 ```maxon
@@ -1766,8 +1821,8 @@ type Box uses T
 		return Self{held: held, seen: seen}
 	end 'create'
 
-	function deeper() returns immutable Deeper
-		return freeze Deeper.create(TCell.create(self.held), seen: self.seen + 1).clone()
+	function deeper() returns frozen with Deeper
+		return freeze(Deeper.create(TCell.create(self.held), seen: self.seen + 1).clone())
 	end 'deeper'
 end 'Box'
 
@@ -1784,6 +1839,7 @@ error E2015: <fragment>:23:10: Unsupported: sharing is judged at every instance 
 ```
 
 <!-- test: a-generic-body-widening-its-own-instance-releases-what-it-holds-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Gen.sink` widens its own instance to `Sink` inside its generic body; the instance's table destroys what `Gen with (Tally, String)` holds, so the program leaks nothing.
 
 ```maxon
@@ -1827,6 +1883,7 @@ end 'main'
 ```
 
 <!-- test: freeze-of-a-generic-bodys-own-instance-widening-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Gen.sink` widens its own instance to `Sink`, and the program freezes a `Holder` holding a `Gen with Tally`, whose graph every thread can walk.
 
 ```maxon
@@ -1836,7 +1893,7 @@ interface Sink
 	function total() returns Tally
 end 'Sink'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1878,7 +1935,7 @@ typealias TallyGen = Gen with Tally
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
-	let held = freeze Holder.create(TallyGen.sink(4, seen: 5))
+	let held = freeze(Holder.create(TallyGen.sink(4, seen: 5)))
 	print("{held.sink.total()}\n")
 	return 0
 end 'main'
@@ -1891,6 +1948,8 @@ end 'main'
 ```
 
 <!-- test: error.freeze-of-a-generic-bodys-own-instance-holding-a-function-value -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1898,6 +1957,7 @@ wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and t
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Sink
@@ -1912,7 +1972,7 @@ type Stepper
 	end 'create'
 end 'Stepper'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1950,12 +2010,13 @@ type Holder
 end 'Holder'
 
 typealias StepGen = Gen with Stepper
+
 typealias TallyGen = Gen with Tally
 
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
-	let held = freeze Holder.create(StepGen.sink(Stepper.create(function(n Tally) gives n + 1), seen: 5))
+	let held = freeze(Holder.create(StepGen.sink(Stepper.create(function(n Tally) gives n + 1), seen: 5)))
 	print("{held.sink.total()} {TallyGen.sink(4, seen: 6).total()}\n")
 	return 0
 end 'main'
@@ -1966,6 +2027,8 @@ note: <fragment>:42:10: `StepGen` is converted to `Sink` here
 ```
 
 <!-- test: error.freeze-names-the-path-through-a-nested-conformer-to-the-function-value -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, README, Where it differs from Maxon: interface values) (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1973,6 +2036,7 @@ wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and t
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2001,7 +2065,7 @@ type Plain implements Shape
 	end 'area'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -2036,7 +2100,7 @@ end 'Holder'
 function main() returns ExitCode
 	let d = spawn Door.create()
 	d.shutdown()
-	let f = freeze Holder.create(W.create(Stepper.create(function(n Tally) gives n + 1)))
+	let f = freeze(Holder.create(W.create(Stepper.create(function(n Tally) gives n + 1))))
 	print("{f.shape.area()} {Plain.create().area()}\n")
 	return 0
 end 'main'
@@ -2047,6 +2111,7 @@ note: <fragment>:66:31: `W` is converted to `Shape` here
 ```
 
 <!-- test: clone-in-a-generic-body-of-a-self-referential-record-compiles-and-runs -->
+<!-- skip: language difference: a generic type that holds an instance of itself directly contains itself (E4014), where maxon's cycle check does not walk the fields of a generic instance (README, Where it differs from Maxon: A type may hold itself through a container or an interface value) -->
 `Node` holds a `Node with T` in a field, so its instance reaches itself through its own fields; cloning one inside `Run`'s generic body walks each record the clone copies once and compiles.
 
 ```maxon
@@ -2098,8 +2163,8 @@ type Node uses T
 	export let item as T
 	export let kids as TNodes
 
-	static function create(item T, kids TNodes) returns Self
-		return Self{item: item, kids: kids}
+	static function create(item T, kids TNodes) returns Self where T implements Copyable
+		return Self{item: item.clone(), kids: kids.clone()}
 	end 'create'
 end 'Node'
 
@@ -2107,17 +2172,17 @@ type Run uses T
 	typealias TNode = Node with T
 	typealias TNodes = Array with TNode
 
-	static function leaf(item T) returns TNode
+	static function leaf(item T) returns TNode where T implements Copyable
 		return TNode.create(item, kids: TNodes.create(0))
 	end 'leaf'
 
-	static function tree(root T, child T) returns TNode
-		let kids = TNodes.create(0)
+	static function tree(root T, child T) returns TNode where T implements Copyable
+		var kids = TNodes.create(0)
 		kids.push(TNode.create(child, kids: TNodes.create(0)))
 		return TNode.create(root, kids: kids)
 	end 'tree'
 
-	static function copy(n TNode) returns TNode
+	static function copy(n TNode) returns TNode where T implements Copyable
 		return n.clone()
 	end 'copy'
 end 'Run'
@@ -2140,6 +2205,8 @@ a root string that lives on the heap 1
 
 
 <!-- test: error.freeze-names-an-arrays-element-slot-through-the-array-field -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, README, Where it differs from Maxon: interface values) (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -2147,6 +2214,7 @@ A conformer's `Array with Stepper` field is a library container, so the refusal 
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2169,7 +2237,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -2226,7 +2294,6 @@ type ArrShape implements Shape
 end 'ArrShape'
 
 function pick(which Tally) returns Shape
-	_ = which
 	let all = StepperArray.create(0)
 	return ArrShape.create(all)
 end 'pick'
@@ -2235,7 +2302,7 @@ function main() returns ExitCode
 	spawnDoor()
 	let a = Holder.create(pick(2))
 	let b = Holder.create(pick(1))
-	let c = freeze Holder.create(pick(2))
+	let c = freeze(Holder.create(pick(2)))
 	print("{a.shape.area()} {b.shape.area()} {c.shape.area()}\n")
 	return 0
 end 'main'
@@ -2246,6 +2313,8 @@ note: <fragment>:84:9: `ArrShape` is converted to `Shape` here
 ```
 
 <!-- test: error.freeze-names-a-maps-values-through-the-map-field -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, README, Where it differs from Maxon: interface values) (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -2253,6 +2322,7 @@ A conformer's `Map with (String, Stepper)` field is named by the field and by wh
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2275,7 +2345,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -2337,7 +2407,7 @@ end 'pick'
 
 function main() returns ExitCode
 	spawnDoor()
-	let held = freeze Holder.create(pick())
+	let held = freeze(Holder.create(pick()))
 	print("{held.shape.area()}\n")
 	return 0
 end 'main'
@@ -2348,6 +2418,8 @@ note: <fragment>:82:9: `MapShape` is converted to `Shape` here
 ```
 
 <!-- test: error.freeze-names-a-lists-elements-through-the-list-field -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, README, Where it differs from Maxon: interface values) (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -2355,6 +2427,7 @@ A `List with Stepper` field reads as an `Array` and a `Map` do: the field holds 
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2377,7 +2450,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -2439,7 +2512,7 @@ end 'pick'
 
 function main() returns ExitCode
 	spawnDoor()
-	let held = freeze Holder.create(pick())
+	let held = freeze(Holder.create(pick()))
 	print("{held.shape.area()}\n")
 	return 0
 end 'main'
@@ -2450,6 +2523,8 @@ note: <fragment>:82:9: `ListShape` is converted to `Shape` here
 ```
 
 <!-- test: error.freeze-names-a-tuple-element-as-an-author-writes-it -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, README, Where it differs from Maxon: interface values) (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -2457,6 +2532,7 @@ A tuple element is named by its position as an author writes it, `pair.0`, and n
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2479,7 +2555,7 @@ type Plain
 	end 'create'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -2541,7 +2617,7 @@ end 'pick'
 
 function main() returns ExitCode
 	spawnDoor()
-	let held = freeze Holder.create(pick())
+	let held = freeze(Holder.create(pick()))
 	print("{held.shape.area()}\n")
 	return 0
 end 'main'
@@ -2556,6 +2632,7 @@ note: <fragment>:82:9: `PairShape` is converted to `Shape` here
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2565,7 +2642,7 @@ end 'Shape'
 type Stepper
 	export let step as Step
 
-	static function create(step Step) returns Self
+	static function create(consumes step Step) returns Self
 		return Self{step: step}
 	end 'create'
 end 'Stepper'
@@ -2578,22 +2655,22 @@ type Plain
 	end 'create'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Holder
 	export let shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
@@ -2601,8 +2678,8 @@ end 'Holder'
 type Wrap uses T implements Shape
 	export let held as T
 
-	static function create(held T) returns Self
-		return Self{held: held}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 
 	function area() returns Tally
@@ -2611,20 +2688,21 @@ type Wrap uses T implements Shape
 end 'Wrap'
 
 function stepper() returns Stepper
-	return Stepper.create(function(n Tally) gives n + 1)
+	return Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))
 end 'stepper'
 
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(Plain.create().n + stepper().step(1)) otherwise panic("look")
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 end 'spawnDoor'
 
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -2632,11 +2710,10 @@ type Swap uses X, Y
 	typealias Flipped = Swap with (Y, X)
 	typealias WX = Wrap with X
 
-	static function go(x X, y Y, depth Tally) returns Holder
+	static function go(x X, y Y, depth Tally) returns Holder where X implements Copyable, Y implements Copyable
 		if depth == 0 'done'
 			return Holder.create(WX.create(x))
 		end 'done'
-
 		return Flipped.go(y, y: x, depth: depth - 1)
 	end 'go'
 end 'Swap'
@@ -2645,7 +2722,7 @@ typealias Entry = Swap with (Plain, Cell with Plain)
 
 function main() returns ExitCode
 	spawnDoor()
-	let f = freeze Entry.go(Plain.create(), y: Cell.create(Plain.create()), depth: 3)
+	let f = freeze(Entry.go(Plain.create(), y: Cell.create(Plain.create()), depth: 3))
 	print("{f.shape.area()}\n")
 	return 0
 end 'main'
@@ -2662,6 +2739,7 @@ end 'main'
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2671,7 +2749,7 @@ end 'Shape'
 type Stepper
 	export let step as Step
 
-	static function create(step Step) returns Self
+	static function create(consumes step Step) returns Self
 		return Self{step: step}
 	end 'create'
 end 'Stepper'
@@ -2684,22 +2762,22 @@ type Plain
 	end 'create'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Holder
 	export let shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
@@ -2707,8 +2785,8 @@ end 'Holder'
 type Wrap uses T implements Shape
 	export let held as T
 
-	static function create(held T) returns Self
-		return Self{held: held}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 
 	function area() returns Tally
@@ -2717,20 +2795,21 @@ type Wrap uses T implements Shape
 end 'Wrap'
 
 function stepper() returns Stepper
-	return Stepper.create(function(n Tally) gives n + 1)
+	return Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))
 end 'stepper'
 
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1)) otherwise panic("look")
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 end 'spawnDoor'
 
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -2738,11 +2817,10 @@ type Dup uses X, Y
 	typealias Same = Dup with (Y, Y)
 	typealias WX = Wrap with X
 
-	static function go(x X, y Y, depth Tally) returns Holder
+	static function go(x X, y Y, depth Tally) returns Holder where X implements Copyable, Y implements Copyable
 		if depth == 0 'done'
 			return Holder.create(WX.create(x))
 		end 'done'
-
 		return Same.go(y, y: y, depth: depth - 1)
 	end 'go'
 end 'Dup'
@@ -2751,7 +2829,7 @@ typealias Entry = Dup with (Plain, Cell with Plain)
 
 function main() returns ExitCode
 	spawnDoor()
-	let f = freeze Entry.go(Plain.create(), y: Cell.create(Plain.create()), depth: 3)
+	let f = freeze(Entry.go(Plain.create(), y: Cell.create(Plain.create()), depth: 3))
 	print("{f.shape.area()}\n")
 	return 0
 end 'main'
@@ -2768,6 +2846,7 @@ end 'main'
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -2777,7 +2856,7 @@ end 'Shape'
 type Stepper
 	export let step as Step
 
-	static function create(step Step) returns Self
+	static function create(consumes step Step) returns Self
 		return Self{step: step}
 	end 'create'
 end 'Stepper'
@@ -2790,22 +2869,22 @@ type Plain
 	end 'create'
 end 'Plain'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Holder
 	export let shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
@@ -2813,8 +2892,8 @@ end 'Holder'
 type Wrap uses T implements Shape
 	export let held as T
 
-	static function create(held T) returns Self
-		return Self{held: held}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 
 	function area() returns Tally
@@ -2823,20 +2902,21 @@ type Wrap uses T implements Shape
 end 'Wrap'
 
 function stepper() returns Stepper
-	return Stepper.create(function(n Tally) gives n + 1)
+	return Stepper.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))
 end 'stepper'
 
 function spawnDoor()
 	let h = spawn Door.create()
 	try h.look(Holder.create(Wrap.create(Plain.create())).shape.area() + stepper().step(1)) otherwise panic("look")
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 end 'spawnDoor'
 
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -2845,11 +2925,10 @@ type Fix uses X, Y
 	typealias CX = Cell with X
 	typealias WY = Wrap with Y
 
-	static function go(x X, y Y, depth Tally) returns Holder
+	static function go(x X, y Y, depth Tally) returns Holder where Y implements Copyable, X implements Copyable
 		if depth == 0 'done'
 			return Holder.create(WY.create(y))
 		end 'done'
-
 		return Settled.go(x, y: CX.create(x), depth: depth - 1)
 	end 'go'
 end 'Fix'
@@ -2858,7 +2937,7 @@ typealias Entry = Fix with (Plain, Plain)
 
 function main() returns ExitCode
 	spawnDoor()
-	let f = freeze Entry.go(Plain.create(), y: Plain.create(), depth: 3)
+	let f = freeze(Entry.go(Plain.create(), y: Plain.create(), depth: 3))
 	print("{f.shape.area()}\n")
 	return 0
 end 'main'
@@ -2886,30 +2965,31 @@ extension String implements Shape
 	end 'area'
 end 'String'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Holder
 	export let shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.shutdown()
-	let held = freeze Holder.create("a string long enough to be heap allocated, not inline")
+	door.handle.shutdown()
+	door.wait()
+	let held = freeze(Holder.create("a string long enough to be heap allocated, not inline"))
 	print("{held.shape.area()}\n")
 	return 0
 end 'main'
@@ -2922,6 +3002,7 @@ end 'main'
 ```
 
 <!-- test: descriptor-chain-over-a-parameter-nothing-reads-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Tagged` recurses through `Deeper`, which nests `Cell` around its second parameter, and widens `Wrap with T` to `Shape` through its descriptor; nothing reads that second parameter, so the descriptors the recursion needs are one chain and not an unbounded one.
 
 ```maxon
@@ -2979,14 +3060,13 @@ type Tagged uses T, U
 		if depth == 0 'done'
 			return Holder.create(WT.create(x))
 		end 'done'
-
 		return Deeper.go(x, depth: depth - 1)
 	end 'go'
 end 'Tagged'
 
 typealias Entry = Tagged with (Plain, Tally)
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -3000,7 +3080,7 @@ end 'Door'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	let f = freeze Holder.create(Plain.create())
+	let f = freeze(Holder.create(Plain.create()))
 	let n = f.shape.area() + Entry.go(Plain.create(), depth: 3).shape.area()
 	try h.look(n) otherwise panic("look")
 	h.shutdown()
@@ -3032,8 +3112,8 @@ end 'Plain'
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -3049,10 +3129,9 @@ type Froze uses T
 	typealias TCell = Cell with T
 	typealias Wider = Froze with (Phantom with T)
 
-	static function run(x T) returns Tally
-		let f = freeze TCell.create(x).clone()
-		_ = f
-		return 1 + Wider.touch()
+	static function run(x T) returns Tally where T implements Copyable
+		let f = freeze(TCell.create(x).clone())
+		return try 1 + Wider.touch() otherwise panic("out of range")
 	end 'run'
 
 	static function touch() returns Tally
@@ -3062,21 +3141,22 @@ end 'Froze'
 
 typealias PlainFroze = Froze with Plain
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.shutdown()
+	door.handle.shutdown()
+	door.wait()
 	print("{PlainFroze.run(Plain.create())}\n")
 	return 0
 end 'main'
@@ -3089,6 +3169,8 @@ end 'main'
 ```
 
 <!-- test: error.freeze-through-interfaces-names-tuple-and-instance-conformers -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, README, Where it differs from Maxon: interface values) (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -3096,6 +3178,7 @@ A conformer holding a tuple, an instance and nested arrays of tuples is named in
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface I1
@@ -3127,8 +3210,11 @@ type Box uses T
 end 'Box'
 
 typealias StepperBox = Box with Stepper
+
 typealias Pair = (Tally, Stepper)
+
 typealias Pairs = Array with Pair
+
 typealias PairsArray = Array with Pairs
 
 type TupBag implements I1
@@ -3191,7 +3277,7 @@ type H3
 	end 'create'
 end 'H3'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -3206,9 +3292,9 @@ end 'Door'
 function main() returns ExitCode
 	let d = spawn Door.create()
 	d.shutdown()
-	let f1 = freeze H1.create(TupBag.create())
-	let f2 = freeze H2.create(BoxBag.create())
-	let f3 = freeze H3.create(DeepBag.create())
+	let f1 = freeze(H1.create(TupBag.create()))
+	let f2 = freeze(H2.create(BoxBag.create()))
+	let f3 = freeze(H3.create(DeepBag.create()))
 	print("{f1.s.a1()} {f2.s.a2()} {f3.s.a3()}\n")
 	return 0
 end 'main'
@@ -3223,6 +3309,8 @@ note: <fragment>:115:28: `DeepBag` is converted to `I3` here
 ```
 
 <!-- test: error.a-conversion-note-points-at-the-arm-that-returned-the-conformer -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, README, Where it differs from Maxon: interface values) (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -3230,6 +3318,7 @@ wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and t
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -3273,7 +3362,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -3295,7 +3384,7 @@ end 'pick'
 function main() returns ExitCode
 	let d = spawn Door.create()
 	d.shutdown()
-	let f = freeze Holder.create(pick(Plain.create(), stepper: Stepper.create(function(n Tally) gives n), which: Which.second))
+	let f = freeze(Holder.create(pick(Plain.create(), stepper: Stepper.create(function(n Tally) gives n), which: Which.second)))
 	print("{f.shape.area()}\n")
 	return 0
 end 'main'

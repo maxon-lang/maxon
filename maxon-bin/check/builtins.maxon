@@ -1,0 +1,358 @@
+// hasZero is whether zero is a value of t, so that a slot nothing wrote holds one: an integer or a float whose range takes
+// 0, a bool, an enum whose 0 is its first case (ast.enumZeroIsFirstCase), and a record that maxon packs into a word, all of
+// its fields zero (ast.packedRecordHasZero). Any other managed value, a slot key and a type parameter have none.
+function hasZero(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == p.builtins.boolTy then return true
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return ast.packedRecordHasZero(ms.types, reads: p.types, t: t)
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.floatRange) 'float'
+		return ast.floatRangeHolds(ms.types, reads: p.types, t: t, bits: 0)
+	end 'float'
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.enumTy) 'enum'
+		return ast.enumZeroIsFirstCase(ms.types, reads: p.types, t: t)
+	end 'enum'
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.le(ast.I128.zero()) and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.ge(ast.I128.zero())
+end 'hasZero'
+
+// checkArrayCreateArgs refuses Array.create(n) of an element that has no zero value, whose n slots would hold no element,
+// unless n is the literal 0. A generic body is checked once, so an element of a type parameter has no zero there.
+function checkArrayCreateArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let count = try ordered.get(0) otherwise panic("ordered: index out of range")
+	if ms.tree().kindOf(count) == ast.NodeKind.intLit and ast.intLitMagnitude(ms.tree(), id: count).isZero() then return
+	let elem = callElement(c, call: call)
+	if hasZero(p, ms: ms, t: elem) then return
+	let name = nameOfType(p, ms: ms, t: elem)
+	if typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) 'parameter'
+		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: count), code: diag.errZeroOutsideElement, msg: "'create(n)' cannot publish zeroed slots of a type parameter: '{name}' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'", cause: diag.ErrorCause.fillsWithoutZero, errs: errs)
+		return
+	end 'parameter'
+	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: count), code: diag.errZeroOutsideElement, msg: "'create(n)' cannot publish zeroed slots of '{name}': zero is not a value of '{name}'. Create it empty with 'create(0)' and append with 'push(value)'", cause: enumFillCause(p, ms: ms, t: elem), errs: errs)
+end 'checkArrayCreateArgs'
+
+// checkArrayCreateZeroedArgs holds the flag of Array.create(n, zeroed:) to a literal true or false, as maxon does, and gives
+// zeroed: true the refusal of create(n) of an element that has no zero value.
+function checkArrayCreateZeroedArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let flag = try ordered.get(1) otherwise panic("ordered: index out of range")
+	if ms.tree().kindOf(flag) != ast.NodeKind.boolLit 'computed'
+		failAt(c, p: p, ms: ms, node: flag, code: diag.errUnsupportedFeature, msg: diag.zeroedNotALiteral(), errs: errs)
+		return
+	end 'computed'
+	if ast.boolLitValue(ms.tree(), id: flag) 'zeroed'
+		checkArrayCreateArgs(c, p: p, ms: ms, call: call, ordered: ordered, errs: errs)
+	end 'zeroed'
+end 'checkArrayCreateZeroedArgs'
+
+// checkRawCallImportArgs refuses a DLL import named by anything but a string literal: the name is the import's entry in
+// the executable's import table, which the link fixes, so it is never computed.
+function checkRawCallImportArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let name = try ordered.get(0) otherwise panic("ordered: index out of range")
+	if isPlainStringLiteral(c, p: p, ms: ms, node: name) then return
+	failAt(c, p: p, ms: ms, node: name, code: diag.errExpressionError, msg: "a DLL import is named by a string literal, as in '__Raw.callImport1(\"ExitProcess\", arg1: code)'", errs: errs)
+end 'checkRawCallImportArgs'
+
+// checkRawCodeAddressArgs refuses a function named by anything but a string literal, or by a name that the module does
+// not declare a function by: the address is the function's symbol, which the link fixes, so it is never computed.
+function checkRawCodeAddressArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let name = try ordered.get(0) otherwise panic("ordered: index out of range")
+	if not isPlainStringLiteral(c, p: p, ms: ms, node: name) 'computed'
+		failAt(c, p: p, ms: ms, node: name, code: diag.errExpressionError, msg: "the function whose code is wanted is named by a string literal, as in '__Raw.codeAddress(\"workerMain\")'", errs: errs)
+		return
+	end 'computed'
+	let text = ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: name))
+	if ast.functionNamed(p, ms: ms, module: p.moduleAt(c.modIdx).id, name: text) == ast.noFunc 'missing'
+		failAt(c, p: p, ms: ms, node: name, code: diag.errUnknownFunction, msg: "this module declares no function '{text}': name a function it declares at its top level", errs: errs)
+	end 'missing'
+end 'checkRawCodeAddressArgs'
+
+// isPlainStringLiteral is whether the node is a string literal with no interpolation, whose text is known to the compile.
+function isPlainStringLiteral(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
+	return ms.tree().kindOf(node) == ast.NodeKind.strLit and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: node))
+end 'isPlainStringLiteral'
+
+// callElement is the element type of the array that the call at node is a call on.
+function callElement(c Checker, call ast.NodeID) returns ast.TypeID
+	return c.typing.calls.expect(call as Count, what: "call").typeArgAt(0)
+end 'callElement'
+
+// enumFillCause is the cause of a refused zero-filled create of the element t: an enum's first case is no zero value here.
+function enumFillCause(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns diag.ErrorCause
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.enumTy) then return diag.ErrorCause.fillsWithoutZero
+	return diag.ErrorCause.none
+end 'enumFillCause'
+
+// checkArrayResizeArgs refuses Array.resize(n) of an element that has no zero value: growing would publish slots that hold no
+// element. It refuses the whole call, since n is not known to grow, which is why truncate exists.
+function checkArrayResizeArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let elem = callElement(c, call: call)
+	if hasZero(p, ms: ms, t: elem) then return
+	let name = nameOfType(p, ms: ms, t: elem)
+	if typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) 'parameter'
+		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errZeroOutsideElement, msg: "'resize' cannot grow an array of a type parameter: '{name}' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'", cause: diag.ErrorCause.growsWithoutZero, errs: errs)
+		return
+	end 'parameter'
+	if ast.isManagedType(ms.types, reads: p.types, t: elem) 'managed'
+		checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errZeroOutsideElement, msg: "'resize' cannot grow an array of '{name}': a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Append with 'push(value)'", cause: diag.ErrorCause.growsWithoutZero, errs: errs)
+		return
+	end 'managed'
+	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errZeroOutsideElement, msg: "'resize' cannot grow an array of '{name}': the grown slots are zero and zero is not a value of '{name}'. Append with 'push(value)' or 'growFilled(n, value:)'", cause: diag.ErrorCause.growsWithoutZero, errs: errs)
+end 'checkArrayResizeArgs'
+
+// checkManagedByteAtArgs refuses byteAt on a buffer whose elements are not bytes. Of a managed element, whose bytes are an
+// address, maxon refuses it too (E3110); of any other, maxon reads the element's bytes, which this compiler has no buffer of,
+// and a buffer of anything but bytes is read by get, so the refusal is of maxon's raw surface.
+function checkManagedByteAtArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let elem = callElement(c, call: call)
+	if isByteElement(p, ms: ms, t: elem) then return
+	if ast.isManagedType(ms.types, reads: p.types, t: elem) 'managed'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errBufferByteAccessManagedElement, msg: diag.bufferByteAccessManagedElement("byteAt", elementType: nameOfType(p, ms: ms, t: elem)), errs: errs)
+		return
+	end 'managed'
+	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errUnsupportedFeature, msg: "Unsupported: 'byteAt' on a buffer of '{nameOfType(p, ms: ms, t: elem)}': only a buffer of bytes is read by byte; read the element with 'get(index)'", cause: diag.ErrorCause.rawSurface, errs: errs)
+end 'checkManagedByteAtArgs'
+
+// isByteElement is whether the element type t is a byte: an integer from 0 to 255, the element a ByteArray has.
+function isByteElement(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isZero() and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.eq(ast.I128.fromCount(255 as Count))
+end 'isByteElement'
+
+// checkArrayReadWordArgs refuses a word read, readWord64, readWord32 or readWord16, of an array whose elements are not bytes,
+// which has no such method, and a word write or append (writeWord64, appendWord32, ...) as well: the words of a ByteArray
+// are the bytes it holds, and any other array is read by get and written by set.
+function checkArrayReadWordArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, method String, mutates errs diag.ErrorList)
+	let elem = callElement(c, call: call)
+	if isByteElement(p, ms: ms, t: elem) then return
+	failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: undefinedFunctionText("Array with {nameOfType(p, ms: ms, t: elem)}.{method}"), errs: errs)
+end 'checkArrayReadWordArgs'
+
+function checkArrayReadWord64Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "readWord64", errs: errs)
+end 'checkArrayReadWord64Args'
+
+function checkArrayReadWord32Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "readWord32", errs: errs)
+end 'checkArrayReadWord32Args'
+
+function checkArrayReadWord16Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "readWord16", errs: errs)
+end 'checkArrayReadWord16Args'
+
+function checkArrayWriteWord64Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "writeWord64", errs: errs)
+end 'checkArrayWriteWord64Args'
+
+function checkArrayWriteWord32Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "writeWord32", errs: errs)
+end 'checkArrayWriteWord32Args'
+
+function checkArrayWriteWord16Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "writeWord16", errs: errs)
+end 'checkArrayWriteWord16Args'
+
+function checkArrayAppendWord64Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "appendWord64", errs: errs)
+end 'checkArrayAppendWord64Args'
+
+function checkArrayAppendWord32Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "appendWord32", errs: errs)
+end 'checkArrayAppendWord32Args'
+
+function checkArrayAppendWord16Args(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkArrayReadWordArgs(c, p: p, ms: ms, call: call, method: "appendWord16", errs: errs)
+end 'checkArrayAppendWord16Args'
+
+// checkElementsComparable holds that a built-in method that compares elements is called only on an array whose elements
+// it compares in place (ast.comparesInPlace): integers, bools, enums and strings. For any other element the call runs the
+// library's elementwise method (ast.runsBuiltin).
+function checkElementsComparable(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, method String, mutates errs diag.ErrorList)
+	let elem = callElement(c, call: call)
+	if elem == ast.noType or not ast.comparesInPlace(ms.types, reads: p.types, elem: elem) 'notInPlace'
+		panic("check: the built-in '{method}' of an array of '{nameOfType(p, ms: ms, t: elem)}', whose elements it does not compare, is called where the library's elementwise method runs")
+	end 'notInPlace'
+end 'checkElementsComparable'
+
+// checkArrayAwaitAnyArgs refuses awaitAny on an array whose elements are not promises, which has no such method, as maxon's
+// has none. An element that is a type parameter bounded by Awaitable is a promise in every instance (a slot array of a
+// library collection's elements, as Slots' awaitAny has).
+function checkArrayAwaitAnyArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let elem = callElement(c, call: call)
+	if not isPromiseElement(c, p: p, ms: ms, elem: elem) 'notPromises'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: undefinedFunctionText("Array with {nameOfType(p, ms: ms, t: elem)}.awaitAny"), errs: errs)
+	end 'notPromises'
+end 'checkArrayAwaitAnyArgs'
+
+// isPromiseElement is whether an array of elem holds promises: elem is a promise, or a type parameter bounded by Awaitable.
+function isPromiseElement(c Checker, p ast.Project, ms ast.ModuleState, elem ast.TypeID) returns bool
+	let awaitable = typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam) and boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: elem), iface: p.builtins.awaitableTy)
+	return awaitable or ast.isPromiseType(ms.types, reads: p.types, t: elem)
+end 'isPromiseElement'
+
+// checkBuiltinsAwaitAnyArgs refuses an operand of __Builtins.awaitAny that is no array of promises, in maxon's words: the
+// parameter takes an array of any element (ast.ParamFlag.anyArray), whose slots the scan reads as green-thread handles.
+function checkBuiltinsAwaitAnyArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let operand = try ordered.get(0) otherwise panic("check: awaitAny is given no operand")
+	let given = ast.nodeType(c.typing, node: operand)
+	let t = ast.contentType(ms.types, reads: p.types, t: given)
+	if t == ast.noType then return
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray) 'array'
+		let elem = try ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.get(0) otherwise panic("check: an array has no element type")
+		if isPromiseElement(c, p: p, ms: ms, elem: elem) then return
+	end 'array'
+	failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'__Builtins.awaitAny' requires a promise array — an `Array` whose element type is a `Promise with …`, but its argument is {nameOfType(p, ms: ms, t: given)}", errs: errs)
+end 'checkBuiltinsAwaitAnyArgs'
+
+function checkArrayContainsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkElementsComparable(c, p: p, ms: ms, call: call, method: "contains", errs: errs)
+end 'checkArrayContainsArgs'
+
+function checkArrayContainsSequenceArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkElementsComparable(c, p: p, ms: ms, call: call, method: "containsSequence", errs: errs)
+end 'checkArrayContainsSequenceArgs'
+
+function checkArrayEqualsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkElementsComparable(c, p: p, ms: ms, call: call, method: "equals", errs: errs)
+end 'checkArrayEqualsArgs'
+
+// orderedWordWidths are the widths in bytes that maxon's ordered-word intrinsics move in one access.
+let orderedWordWidthTwo = 2 as Count
+
+let orderedWordWidthFour = 4 as Count
+
+let orderedWordWidthEight = 8 as Count
+
+// checkReadBigEndianArgs and the others of the ordered words refuse a width that is not the constant 2, 4 or 8, as maxon's
+// do: the width picks the access, which is fixed where the call is compiled.
+function checkReadBigEndianArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkOrderedWordWidth(c, p: p, ms: ms, call: call, method: "__Builtins.readBigEndian", width: try ordered.get(2) otherwise panic("ordered: index out of range"), errs: errs)
+end 'checkReadBigEndianArgs'
+
+function checkReadLittleEndianArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkOrderedWordWidth(c, p: p, ms: ms, call: call, method: "__Builtins.readLittleEndian", width: try ordered.get(2) otherwise panic("ordered: index out of range"), errs: errs)
+end 'checkReadLittleEndianArgs'
+
+function checkAppendBigEndianArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkOrderedWordWidth(c, p: p, ms: ms, call: call, method: "__Builtins.appendBigEndian", width: try ordered.get(2) otherwise panic("ordered: index out of range"), errs: errs)
+end 'checkAppendBigEndianArgs'
+
+function checkAppendLittleEndianArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkOrderedWordWidth(c, p: p, ms: ms, call: call, method: "__Builtins.appendLittleEndian", width: try ordered.get(2) otherwise panic("ordered: index out of range"), errs: errs)
+end 'checkAppendLittleEndianArgs'
+
+// checkOrderedWordWidth refuses a width that is not a constant 2, 4 or 8, in maxon's words, at the call.
+function checkOrderedWordWidth(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, method String, width ast.NodeID, mutates errs diag.ErrorList)
+	let t = ast.nodeType(c.typing, node: width)
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.constInt 'computed'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{method}' requires a constant width of 2, 4 or 8, but its argument is a value not known at compile time", errs: errs)
+		return
+	end 'computed'
+	let value = ast.typeEntry(ms.types, reads: p.types, t: t).minVal.clone()
+	let known = value.eq(ast.I128.fromCount(orderedWordWidthTwo)) or value.eq(ast.I128.fromCount(orderedWordWidthFour)) or value.eq(ast.I128.fromCount(orderedWordWidthEight))
+	if not known 'width'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{method}' requires a constant width of 2, 4 or 8, but its argument is {value.toString()}", errs: errs)
+	end 'width'
+end 'checkOrderedWordWidth'
+
+// checkFloatToBitsArgs refuses an integer for the float whose bits floatToBits reads, in maxon's words: a literal that a
+// float parameter of a function of the program takes is a bit pattern here only by mistake.
+function checkFloatToBitsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let arg = try ordered.get(0) otherwise panic("ordered: index out of range")
+	if ms.tree().kindOf(arg) == ast.NodeKind.intLit or ast.isIntType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: arg)) 'integer'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'__Builtins.floatToBits' requires an argument of type float, but its argument is int", errs: errs)
+	end 'integer'
+end 'checkFloatToBitsArgs'
+
+// checkUcdByteAtArgs holds the label of __Builtins.ucdByteAt to the table it reads, as maxon does (checkUcdTableLabel).
+function checkUcdByteAtArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkUcdTableLabel(c, p: p, ms: ms, ordered: ordered, intrinsic: "__Builtins.ucdByteAt", table: "__ucd_bmp", errs: errs)
+end 'checkUcdByteAtArgs'
+
+// checkUcdI64AtArgs holds the label of __Builtins.ucdI64At to the table it reads, as ucdByteAt's is.
+function checkUcdI64AtArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	checkUcdTableLabel(c, p: p, ms: ms, ordered: ordered, intrinsic: "__Builtins.ucdI64At", table: "__ucd_supp", errs: errs)
+end 'checkUcdI64AtArgs'
+
+// refusesShortUcdCall refuses a call of __Builtins.ucdByteAt or ucdI64At that stops before its second argument, where maxon,
+// which parses the arguments of the two itself, refuses it: at the ')' it found in place of the label (E2010) or, after a
+// label that names the table, of the ',' (E2010), and not with an arity diagnostic. A labelled first argument is left to the
+// label rule (E2052), which maxon asks first.
+function refusesShortUcdCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, intrinsic ast.Intrinsic, mutates errs diag.ErrorList) returns bool
+	var name = "__Builtins.ucdByteAt"
+	var table = "__ucd_bmp"
+	if intrinsic == ast.Intrinsic.intrUcdI64At 'supplementary'
+		name = "__Builtins.ucdI64At"
+		table = "__ucd_supp"
+	end 'supplementary' else if intrinsic != ast.Intrinsic.intrUcdByteAt 'other'
+		return false
+	end 'other'
+	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
+	let n = ms.tree().listLen(argsRef)
+	if n >= 2 then return false
+	let close = closingParenOf(ms, call: call)
+	if n == 0 'empty'
+		checkFail(c.modID, off: close, code: diag.errExpectedToken, msg: diag.expectedToken("'string literal'", got: ")"), errs: errs)
+		return true
+	end 'empty'
+	let arg = ms.tree().listAt(argsRef, index: 0) as ast.NodeID
+	if ast.argLabel(ms.tree(), id: arg) != "" then return false
+	let mark = errs.count()
+	var ordered = ast.NodeIDList.create(0)
+	ordered.push(ast.argValue(ms.tree(), id: arg))
+	checkUcdTableLabel(c, p: p, ms: ms, ordered: ordered, intrinsic: name, table: table, errs: errs)
+	if not failedSince(errs, mark: mark) 'named'
+		checkFail(c.modID, off: close, code: diag.errExpectedToken, msg: diag.expectedToken("','", got: ")"), errs: errs)
+	end 'named'
+	return true
+end 'refusesShortUcdCall'
+
+// closingParenOf is where the ')' that ends a call is.
+function closingParenOf(ms ast.ModuleState, call ast.NodeID) returns diag.U32
+	let past = match ast.exprEnd(ms.tree(), e: call) 'end'
+		some(at) gives at
+		none gives panic("check: a call whose end no text holds")
+	end 'end'
+	return try (try past - 1 otherwise panic("check: a call that ends at the start")) as diag.U32 otherwise panic("check: a source position past a word")
+end 'closingParenOf'
+
+// checkUcdTableLabel refuses a UCD table label that is no string literal (E2010, as maxon's parser, which reads it off its
+// token), and one that names a table other than the one the intrinsic reads (E2070): the two tables stride differently, so
+// reading one with the other's stride gives only a wrong answer.
+function checkUcdTableLabel(mutates c Checker, p ast.Project, ms ast.ModuleState, ordered ast.NodeIDList, intrinsic String, table String, mutates errs diag.ErrorList)
+	let label = try ordered.get(0) otherwise panic("check: a UCD table read without its label")
+	if not isPlainStringLiteral(c, p: p, ms: ms, node: label) 'computed'
+		failAt(c, p: p, ms: ms, node: label, code: diag.errExpectedToken, msg: diag.expectedToken("'string literal'", got: firstWordOf(ms, node: label)), errs: errs)
+		return
+	end 'computed'
+	let text = ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: label))
+	if text != table 'otherTable'
+		failAt(c, p: p, ms: ms, node: label, code: diag.errUcdTableLabelUnknown, msg: diag.ucdTableLabelUnknown(intrinsic, table: table, label: text), errs: errs)
+	end 'otherTable'
+end 'checkUcdTableLabel'
+
+// firstWordOf is the source text of the first token of a node as a parser that met it names it: its word, or its first
+// byte where it starts with none.
+function firstWordOf(ms ast.ModuleState, node ast.NodeID) returns String
+	let start = ms.tree().startOf(node) as Count
+	var past = ast.wordEnd(ms.tree().text, at: start)
+	if past == start and start < ms.tree().text.byteLength() then past = start + 1
+	return ms.tree().text.sliceBytes(start, endPos: past).clone()
+end 'firstWordOf'
+
+// checkElementsHashAsStorageArgs holds __Builtins.elementsHashAsStorage() to the one type parameter of the enclosing type or
+// extension that a bound holds to Hashable or an interface that extends it (ast.hashableParams), which the instance being
+// lowered answers for, refusing a function that has none or several, in maxon's words.
+function checkElementsHashAsStorageArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	var bounded = c.boundedFn
+	if bounded == ast.noFunc then bounded = c.fn
+	let params = ast.hashableParams(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: bounded)
+	if params.count() == 0 'none'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsHashAsStorage' reads the witness table of the enclosing type's `where … is Hashable` constraint, and the function calling it carries none — call it from an instance method of a type or extension constrained to a Hashable element", errs: errs)
+	end 'none' else if params.count() > 1 'several'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsHashAsStorage' takes no type parameter, so it reads the one `where … is Hashable` constraint the enclosing type or extension carries, and the function calling it carries several — call it from a type or extension constrained to exactly one Hashable type parameter", errs: errs)
+	end 'several'
+end 'checkElementsHashAsStorageArgs'
+
+// checkHashArrayStorageArgs refuses an operand of __Builtins.hashArrayStorage that is not an array, in maxon's words: the
+// parameter takes an array of any element (ast.ParamFlag.anyArray).
+function checkHashArrayStorageArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let t = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: try ordered.get(0) otherwise panic("ordered: index out of range")))
+	if t == ast.noType or typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray) then return
+	failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'__Builtins.hashArrayStorage' requires an array, but its argument is {castTargetWord(p, ms: ms, t: t)}", errs: errs)
+end 'checkHashArrayStorageArgs'

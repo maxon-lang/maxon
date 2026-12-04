@@ -1,0 +1,55 @@
+// `ProcessEntry.open` holds the open to the start its listing gave, so that an id that another process has taken since is refused: the
+// library's `ProcessHandle.opened` takes that start, and a start that no process of the id has gives `notFound` where the entry's own
+// start (and no start asked) opens the process.
+// native-only
+//> a start no process has: notFound=true
+//> the entry's start opens this process: true
+//> no start asked opens it too: true
+
+// The raw start that nothing started at: the host's ticks since its epoch, which begins at 1 tick after it.
+let impossibleStart = 1 as Count
+
+// What an open asks: that the process started at the start given, or nothing.
+let checksStart = 1 as Count
+
+let checksNothing = 0 as Count
+
+function refusedAtWrongStart() returns bool
+	let handle = try ProcessHandle.opened(Process.id(), start: impossibleStart, check: checksStart) otherwise (e) 'refused'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'refused'
+	handle.close()
+	return false
+end 'refusedAtWrongStart'
+
+function isRunning(handle ProcessHandle) returns bool
+	let ended = try handle.hasEnded() otherwise return false
+	return not ended
+end 'isRunning'
+
+function entryOpens() returns bool
+	let entry = try Process.entry(Process.id()) otherwise return false
+	let handle = try entry.open() otherwise return false
+	let running = isRunning(handle)
+	handle.close()
+	return running
+end 'entryOpens'
+
+function openWithoutStart() returns bool
+	let handle = try ProcessHandle.opened(Process.id(), start: impossibleStart, check: checksNothing) otherwise return false
+	let running = isRunning(handle)
+	handle.close()
+	return running
+end 'openWithoutStart'
+
+function main() returns ExitCode
+	print("a start no process has: notFound={refusedAtWrongStart()}\n")
+	print("the entry's start opens this process: {entryOpens()}\n")
+	print("no start asked opens it too: {openWithoutStart()}\n")
+	return 0
+end 'main'

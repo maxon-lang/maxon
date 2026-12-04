@@ -1,0 +1,737 @@
+// The calls of a socket on Windows (socket.maxon): ws2_32's, each giving what it returned or -error, the Winsock error read at once
+// (WSAGetLastError, which is the calling thread's: the runtime's code is never stopped by the monitor, so the thread is the same
+// from the call to the read). A PE imports from kernel32 alone, so the runtime loads ws2_32 and mswsock and finds the functions of them, of
+// ntdll and of kernel32 that its sockets call by their names, once, at the first socket, as it finds ProcessPrng (hash.maxon): the table of them is
+// a block the scheduler's record points at (schedWinsockOffset), and the calls go by their addresses (__Raw.callHostN). A socket is
+// made, and an accepted one set, not to wait (FIONBIO) and not to be inherited by a child (WSA_FLAG_NO_HANDLE_INHERIT, and
+// HANDLE_FLAG_INHERIT cleared on an accepted one, as Go's and libuv's are); a read and a send of it are recv and send, which
+// raise no signal when a peer has gone. The readiness of a socket is windows_poll.maxon's.
+
+#if os(Windows)
+	let afInet = 2 as Count
+
+	let afInet6 = 23 as Count
+
+	let solSocket = 0xFFFF as Count
+
+	let soError = 0x1007 as Count
+
+	let ipprotoTcp = 6 as Count
+
+	let tcpNodelay = 1 as Count
+
+	let soKeepalive = 8 as Count
+
+	// The idle time before the first probe, the interval between probes and their count: TCP_KEEPIDLE, TCP_KEEPINTVL and
+	// TCP_KEEPCNT, which Windows 10 version 1709 (1703 for the count) sets for a socket.
+	let tcpKeepIdle = 3 as Count
+
+	let tcpKeepInterval = 17 as Count
+
+	let tcpKeepCount = 16 as Count
+
+	let ipprotoIpv6 = 41 as Count
+
+	let ipv6V6only = 27 as Count
+
+	let sockaddrIn4Bytes = 16 as Count
+
+	let sockaddrIn6Bytes = 28 as Count
+
+	let sockaddrPortOffset = 2 as Count
+
+	let sockaddrIn4AddressOffset = 4 as Count
+
+	let sockaddrIn6AddressOffset = 8 as Count
+
+	// The Winsock errors that the socket code tells apart, under the names of the errnos it asks for on the other systems: a
+	// connect that has not ended, a call that would wait and one that a signal broke off (which Windows has none of) are told as
+	// Windows tells them, WSAEWOULDBLOCK, and a connect that is made again is WSAEALREADY.
+	let einprogress = 10035 as Count
+
+	let eagain = 10035 as Count
+
+	let eintr = 10004 as Count
+
+	let ealready = 10037 as Count
+
+	let eisconn = 10056 as Count
+
+	let econnaborted = 10053 as Count
+
+	let enotsock = 10038 as Count
+
+	let ebadf = 10009 as Count
+
+	let einval = 10022 as Count
+
+	let efault = 10014 as Count
+
+	// econnreset is WSAECONNRESET, which an accept gives for a connection that was reset before it was taken, where the other
+	// systems give ECONNABORTED: acceptCall tells it as that.
+	let econnreset = 10054 as Count
+
+	let noPeer = 0 as Count
+
+	// The values of the calls: SOCK_STREAM, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT, FIONBIO, SD_SEND, SIO_BASE_HANDLE
+	// and HANDLE_FLAG_INHERIT.
+	let sockStream = 1 as Count
+
+	let socketCreateFlags = 0x81 as Count
+
+	let fionbio = 0x8004667E as Count
+
+	let shutdownSend = 1 as Count
+
+	let sioBaseHandle = 0x48000022 as Count
+
+	// SIO_TCP_INITIAL_RTO (IOC_IN, IOC_VENDOR and 17) takes the 4 bytes of a TCP_INITIAL_RTO_PARAMETERS: an Rtt of
+	// TCP_INITIAL_RTO_UNSPECIFIED_RTT (0xFFFF, the system's own) and MaxSynRetransmissions of TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS
+	// (0xFE).
+	let sioTcpInitialRto = 0x98000011 as Count
+
+	let initialRtoNoSynRetransmissions = 0xFEFFFF as Count
+
+	let initialRtoBytes = 4 as Count
+
+	// SIO_GET_EXTENSION_FUNCTION_POINTER, and WSAID_CONNECTEX ({25a207b9-ddf3-4660-8ee9-76e58c74063e}) as the two words of its
+	// bytes, which it is asked for: ConnectEx is not exported by name.
+	let sioGetExtensionFunctionPointer = 0xC8000006 as Count
+
+	let connectExGuidLow = 0x4660DDF325A207B9 as Count
+
+	let connectExGuidHigh = 0x3E06748CE576E98E as Count
+
+	let guidBytes = 16 as Count
+
+	// SOL_SOCKET's SO_UPDATE_CONNECT_CONTEXT, which gives a socket that ConnectEx connected the state that connect gives, so that the
+	// calls that read it (getpeername, getsockname, shutdown) work.
+	let solSocketLevel = 0xFFFF as Count
+
+	let soUpdateConnectContext = 0x7010 as Count
+
+	// econnrefused is the failure a connect that ConnectEx reports failed is told as, whatever NTSTATUS its OVERLAPPED holds:
+	// socketConnect tells every failure as connectFailed.
+	let econnrefused = 10061 as Count
+
+	// loopbackFirstByte starts every IPv4 loopback address; ipv6LoopbackLastWord is the last 8 bytes of ::1, read as a word.
+	let loopbackFirstByte = 127 as Byte
+
+	let ipv6LoopbackLastWord = 0x0100000000000000 as Count
+
+	let handleFlagInherit = 1 as Count
+
+	// invalidSocket is INVALID_SOCKET, and socketError what an int-returning function gives for a failure (-1, its low 32 bits).
+	let invalidSocket = 0xFFFFFFFFFFFFFFFF as Count
+
+	let socketError = 0xFFFFFFFF as Count
+
+	// errorLimit is above any Winsock error: a result in the last errorLimit words of the address space is -error, as a
+	// system call's is on Linux, and a socket or a count is far below it.
+	let errorLimit = 65536 as Count
+
+	// WSAStartup's version, 2.2, and the room of its WSADATA (408 bytes on x64).
+	let winsockVersion = 0x202 as Count
+
+	let winsockDataBytes = 512 as Count
+
+	// The slots of the table of functions: the byte offset of each one's address. The table's words after the last are the
+	// groups of AFD handles that poll the sockets (windows_poll.maxon).
+	let wsaStartupSlot = 0 as Count
+
+	let wsaSocketSlot = 8 as Count
+
+	let bindSlot = 16 as Count
+
+	let listenSlot = 24 as Count
+
+	let getsocknameSlot = 32 as Count
+
+	let getpeernameSlot = 40 as Count
+
+	let acceptSlot = 48 as Count
+
+	let connectSlot = 56 as Count
+
+	let getsockoptSlot = 64 as Count
+
+	let setsockoptSlot = 72 as Count
+
+	let shutdownSlot = 80 as Count
+
+	let recvSlot = 88 as Count
+
+	let sendSlot = 96 as Count
+
+	let ioctlsocketSlot = 104 as Count
+
+	let wsaIoctlSlot = 112 as Count
+
+	let closesocketSlot = 120 as Count
+
+	let wsaGetLastErrorSlot = 128 as Count
+
+	let getaddrinfoSlot = 136 as Count
+
+	let freeaddrinfoSlot = 144 as Count
+
+	let ntCreateFileSlot = 152 as Count
+
+	let ntDeviceIoControlFileSlot = 160 as Count
+
+	let ntCancelIoFileExSlot = 168 as Count
+
+	// WSASend, WSAGetOverlappedResult, mswsock's TransmitFile and kernel32's SetFilePointerEx, found by name like the rest: a
+	// vectored send, what an overlapped call moved, a file sent, and the file's position moved on.
+	let wsaSendSlot = 176 as Count
+
+	let wsaGetOverlappedResultSlot = 184 as Count
+
+	let transmitFileSlot = 192 as Count
+
+	let setFilePointerExSlot = 200 as Count
+
+	// ntdll's wait completion packet calls, which tie an event to the completion port: where the system lacks them (before
+	// Windows 8) the slots stay 0 and a file is not sent.
+	let ntCreateWaitPacketSlot = 208 as Count
+
+	let ntAssociateWaitPacketSlot = 216 as Count
+
+	let ntCancelWaitPacketSlot = 224 as Count
+
+	// mswsock's ConnectEx, which WSAIoctl gives (connectExFind).
+	let connectExSlot = 232 as Count
+
+	// winsockGroupsOffset is where the table holds the first of the groups of AFD handles that have room for a socket, and
+	// winsockSpareGroupsOffset the first of the group records that are free, both under the scheduler's lock.
+	let winsockGroupsOffset = 240 as Count
+
+	let winsockSpareGroupsOffset = 248 as Count
+
+	let winsockTableBytes = 256 as Count
+
+	// winsockTable is the table of the process's sockets, which the first call makes: ws2_32 loaded and started, and the functions
+	// the sockets call found. A thread that is late with its own makes the same table, and its copy is given back.
+	function winsockTable() returns Count
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let made = __Raw.loadAcquire(scheduler, offset: schedWinsockOffset)
+		if made != 0 then return made
+		let table = winsockMake()
+		let first = __Raw.compareExchange(scheduler, offset: schedWinsockOffset, expected: 0, desired: table)
+		if first != 0 'lost'
+			unkeep(table, bytes: winsockTableBytes)
+			return first
+		end 'lost'
+		return table
+	end 'winsockTable'
+
+	// winsockMake loads ws2_32 and mswsock, starts Winsock and finds the functions of them, of ntdll and of kernel32 that the
+	// sockets call.
+	function winsockMake() returns Count
+		let table = keep(winsockTableBytes)
+		let winsock = libraryLoad("ws2_32.dll")
+		let extensions = libraryLoad("mswsock.dll")
+		let native = libraryLoaded("ntdll.dll")
+		let kernel = libraryLoaded("kernel32.dll")
+		if winsock == 0 or extensions == 0 or native == 0 or kernel == 0 'unloaded'
+			panic("the operating system has no sockets: ws2_32.dll or mswsock.dll cannot be loaded")
+		end 'unloaded'
+		winsockFind(table, slot: wsaStartupSlot, module: winsock, name: "WSAStartup")
+		winsockFind(table, slot: wsaSocketSlot, module: winsock, name: "WSASocketW")
+		winsockFind(table, slot: bindSlot, module: winsock, name: "bind")
+		winsockFind(table, slot: listenSlot, module: winsock, name: "listen")
+		winsockFind(table, slot: getsocknameSlot, module: winsock, name: "getsockname")
+		winsockFind(table, slot: getpeernameSlot, module: winsock, name: "getpeername")
+		winsockFind(table, slot: acceptSlot, module: winsock, name: "accept")
+		winsockFind(table, slot: connectSlot, module: winsock, name: "connect")
+		winsockFind(table, slot: getsockoptSlot, module: winsock, name: "getsockopt")
+		winsockFind(table, slot: setsockoptSlot, module: winsock, name: "setsockopt")
+		winsockFind(table, slot: shutdownSlot, module: winsock, name: "shutdown")
+		winsockFind(table, slot: recvSlot, module: winsock, name: "recv")
+		winsockFind(table, slot: sendSlot, module: winsock, name: "send")
+		winsockFind(table, slot: ioctlsocketSlot, module: winsock, name: "ioctlsocket")
+		winsockFind(table, slot: wsaIoctlSlot, module: winsock, name: "WSAIoctl")
+		winsockFind(table, slot: closesocketSlot, module: winsock, name: "closesocket")
+		winsockFind(table, slot: wsaGetLastErrorSlot, module: winsock, name: "WSAGetLastError")
+		winsockFind(table, slot: getaddrinfoSlot, module: winsock, name: "getaddrinfo")
+		winsockFind(table, slot: freeaddrinfoSlot, module: winsock, name: "freeaddrinfo")
+		winsockFind(table, slot: ntCreateFileSlot, module: native, name: "NtCreateFile")
+		winsockFind(table, slot: ntDeviceIoControlFileSlot, module: native, name: "NtDeviceIoControlFile")
+		winsockFind(table, slot: ntCancelIoFileExSlot, module: native, name: "NtCancelIoFileEx")
+		winsockFind(table, slot: wsaSendSlot, module: winsock, name: "WSASend")
+		winsockFind(table, slot: wsaGetOverlappedResultSlot, module: winsock, name: "WSAGetOverlappedResult")
+		winsockFind(table, slot: transmitFileSlot, module: extensions, name: "TransmitFile")
+		winsockFind(table, slot: setFilePointerExSlot, module: kernel, name: "SetFilePointerEx")
+		__Raw.storeWord(table, offset: ntCreateWaitPacketSlot, value: libraryFunction(native, name: "NtCreateWaitCompletionPacket"))
+		__Raw.storeWord(table, offset: ntAssociateWaitPacketSlot, value: libraryFunction(native, name: "NtAssociateWaitCompletionPacket"))
+		__Raw.storeWord(table, offset: ntCancelWaitPacketSlot, value: libraryFunction(native, name: "NtCancelWaitCompletionPacket"))
+		let data = alloc(winsockDataBytes)
+		zeroRange(data, from: 0, count: winsockDataBytes as ZeroedBytes)
+		let started = dword(__Raw.callHost2(__Raw.loadWord(table, offset: wsaStartupSlot), arg1: winsockVersion, arg2: data))
+		free(data)
+		if started != 0 then panic("the operating system has no sockets: WSAStartup failed")
+		connectExFind(table)
+		return table
+	end 'winsockMake'
+
+	// connectExFind keeps the address of ConnectEx in the table, which WSAIoctl gives for a socket, any socket: one is opened for it
+	// and closed.
+	function connectExFind(table Count)
+		let probe = __Raw.callHost6(__Raw.loadWord(table, offset: wsaSocketSlot), arg1: afInet, arg2: sockStream, arg3: ipprotoTcp, arg4: 0, arg5: 0, arg6: socketCreateFlags)
+		if probe == invalidSocket then panic("the operating system's sockets cannot open a socket to find ConnectEx")
+		let guid = alloc(guidBytes)
+		__Raw.storeWord(guid, offset: 0, value: connectExGuidLow)
+		__Raw.storeWord(guid, offset: wordBytes, value: connectExGuidHigh)
+		var address = 0 as Count
+		var returned = 0 as Count
+		let asked = dword(__Raw.callHost9(__Raw.loadWord(table, offset: wsaIoctlSlot), arg1: probe, arg2: sioGetExtensionFunctionPointer, arg3: guid, arg4: guidBytes, arg5: __Raw.addressOf(address), arg6: wordBytes, arg7: __Raw.addressOf(returned), arg8: 0, arg9: 0))
+		free(guid)
+		_ = __Raw.callHost1(__Raw.loadWord(table, offset: closesocketSlot), arg1: probe)
+		if asked != 0 or address == 0 then panic("the operating system's sockets lack the function ConnectEx")
+		__Raw.storeWord(table, offset: connectExSlot, value: address)
+	end 'connectExFind'
+
+	// libraryLoad loads a library by its name and gives its module, or 0.
+	function libraryLoad(name String) returns Count
+		let text = cStringOf(name)
+		let module = __Raw.callImport1("LoadLibraryA", arg1: text)
+		freeUncounted(text)
+		return module
+	end 'libraryLoad'
+
+	// libraryLoaded gives the module of a library that the process has loaded already, by its name, or 0.
+	function libraryLoaded(name String) returns Count
+		let text = cStringOf(name)
+		let module = __Raw.callImport1("GetModuleHandleA", arg1: text)
+		freeUncounted(text)
+		return module
+	end 'libraryLoaded'
+
+	// libraryFunction gives the address of a function of a loaded library by its name, or 0 where it has none.
+	function libraryFunction(module Count, name String) returns Count
+		let text = cStringOf(name)
+		let address = __Raw.callImport2("GetProcAddress", arg1: module, arg2: text)
+		freeUncounted(text)
+		return address
+	end 'libraryFunction'
+
+	// winsockFind finds a function of a loaded library by its name and keeps its address in a slot of the table.
+	function winsockFind(table Count, slot Count, module Count, name String)
+		let address = libraryFunction(module, name: name)
+		if address == 0 then panic("the operating system's sockets lack the function {name}")
+		__Raw.storeWord(table, offset: slot, value: address)
+	end 'winsockFind'
+
+	// winsockFunction is the address of a function of the table, by its slot.
+	function winsockFunction(slot Count) returns Count
+		return __Raw.loadWord(winsockTable(), offset: slot)
+	end 'winsockFunction'
+
+	// failed is whether what a call gave is -error, a word in the last errorLimit of the address space.
+	function failed(result Count) returns bool
+		return result > __Raw.wrappingSub(0, right: errorLimit)
+	end 'failed'
+
+	// errnoOf is the Winsock error of a result that failed.
+	function errnoOf(result Count) returns Count
+		return __Raw.wrappingSub(0, right: result)
+	end 'errnoOf'
+
+	// lastError is -error where the last Winsock call of the thread failed.
+	function lastError() returns Count
+		return __Raw.wrappingSub(0, right: dword(__Raw.callHost0(winsockFunction(wsaGetLastErrorSlot))))
+	end 'lastError'
+
+	// intResult is what an int-returning function of ws2_32 gave, or -error where it failed (-1).
+	function intResult(result Count) returns Count
+		let low = dword(result)
+		if low == socketError then return lastError()
+		return low
+	end 'intResult'
+
+	// socketResult is what a function of ws2_32 that gives a socket gave, or -error where it gave INVALID_SOCKET.
+	function socketResult(result Count) returns Count
+		if result == invalidSocket then return lastError()
+		return result
+	end 'socketResult'
+
+	// closeFd closes a socket, which is what an fd of the runtime is on Windows.
+	function closeFd(fd Count)
+		_ = __Raw.callHost1(winsockFunction(closesocketSlot), arg1: fd)
+	end 'closeFd'
+
+	// closeSocketHandle closes a socket and gives the error the system reported, or 0.
+	function closeSocketHandle(fd Count) returns Count
+		let result = intResult(__Raw.callHost1(winsockFunction(closesocketSlot), arg1: fd))
+		if failed(result) then return errnoOf(result)
+		return 0
+	end 'closeSocketHandle'
+
+	// socketOpen opens a TCP socket of the family of an address of a length that does not wait, and gives it or -error.
+	function socketOpen(length Count) returns Count
+		let fd = socketResult(__Raw.callHost6(winsockFunction(wsaSocketSlot), arg1: systemFamily(length), arg2: sockStream, arg3: ipprotoTcp, arg4: 0, arg5: 0, arg6: socketCreateFlags))
+		if not failed(fd) 'opened'
+			let refused = nonblocking(fd)
+			if failed(refused) 'refused'
+				closeFd(fd)
+				return refused
+			end 'refused'
+		end 'opened'
+		return fd
+	end 'socketOpen'
+
+	// nonblocking makes a socket not wait (FIONBIO), and gives 0 or -error.
+	function nonblocking(fd Count) returns Count
+		var on = 1 as Count
+		return intResult(__Raw.callHost3(winsockFunction(ioctlsocketSlot), arg1: fd, arg2: fionbio, arg3: __Raw.addressOf(on)))
+	end 'nonblocking'
+
+	function socketBind(fd Count, name Count, length Count) returns Count
+		return intResult(__Raw.callHost3(winsockFunction(bindSlot), arg1: fd, arg2: name, arg3: length))
+	end 'socketBind'
+
+	// listenerOptions sets nothing, as Go's setDefaultListenerSockopts sets nothing on Windows, and gives 0: Windows binds a
+	// port that a connection still holds in TIME_WAIT by itself, and its SO_REUSEADDR would let a socket bind a port that
+	// another is listening on, so that which of them takes a connection is not known.
+	function listenerOptions(fd Count) returns Count
+		return 0
+	end 'listenerOptions'
+
+	function socketListenCall(fd Count, backlog Count) returns Count
+		return intResult(__Raw.callHost2(winsockFunction(listenSlot), arg1: fd, arg2: backlog))
+	end 'socketListenCall'
+
+	function socketName(fd Count, name Count, lengthAddress Count) returns Count
+		return intResult(__Raw.callHost3(winsockFunction(getsocknameSlot), arg1: fd, arg2: name, arg3: lengthAddress))
+	end 'socketName'
+
+	function peerName(fd Count, name Count, lengthAddress Count) returns Count
+		return intResult(__Raw.callHost3(winsockFunction(getpeernameSlot), arg1: fd, arg2: name, arg3: lengthAddress))
+	end 'peerName'
+
+	// acceptCall takes the next connection, which does not wait and is not inherited by a child, and gives its socket or -error:
+	// a connection that was reset before it was taken is told as one that was aborted.
+	function acceptCall(fd Count) returns Count
+		let accepted = socketResult(__Raw.callHost3(winsockFunction(acceptSlot), arg1: fd, arg2: noPeer, arg3: noPeer))
+		if failed(accepted) 'refused'
+			if errnoOf(accepted) == econnreset then return __Raw.wrappingSub(0, right: econnaborted)
+			return accepted
+		end 'refused'
+		_ = __Raw.callImport3("SetHandleInformation", arg1: accepted, arg2: handleFlagInherit, arg3: 0)
+		let unblocked = nonblocking(accepted)
+		if failed(unblocked) 'unblocked'
+			closeFd(accepted)
+			return unblocked
+		end 'unblocked'
+		return accepted
+	end 'acceptCall'
+
+	// connectCall starts the connect of a socket by ConnectEx, as Go's connect does on Windows, and gives 0 where it connected at
+	// once, -EINPROGRESS where it goes on, or -error. The attempt is its OVERLAPPED, which the kernel writes the outcome into
+	// (connectOutcome) and which is not given back before the call has ended (connectAttemptEnd). ConnectEx needs a bound socket,
+	// so the socket is bound to its family's wildcard address and a port the system picks, as Go binds it. Winsock's connect on a
+	// socket that does not wait is not used: once it has ended, the calls that read the connection (getsockopt's SO_ERROR,
+	// getpeername) wait for Winsock's own account of the connect, 10 ms to 25 ms in about one connect in fifty over the loopback,
+	// where a ConnectEx's outcome is in its OVERLAPPED when the socket polls writable.
+	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
+		if isLoopbackName(name, length: length) then failFastOnLoopback(fd)
+		let local = alloc(sockaddrRoomBytes)
+		zeroRange(local, from: 0, count: sockaddrRoomBytes as ZeroedBytes)
+		__Raw.storeWord16(local, offset: 0, value: __Raw.loadWord16(name, offset: 0))
+		let bound = intResult(__Raw.callHost3(winsockFunction(bindSlot), arg1: fd, arg2: local, arg3: length))
+		free(local)
+		if failed(bound) then return bound
+		__Raw.storeWord(attempt, offset: 0, value: statusPending)
+		if dword(__Raw.callHost7(winsockFunction(connectExSlot), arg1: fd, arg2: name, arg3: length, arg4: 0, arg5: 0, arg6: 0, arg7: attempt)) != 0 'connected'
+			return connectOutcome(fd, attempt: attempt)
+		end 'connected'
+		let started = lastError()
+		if errnoOf(started) == wsaIoPending then return __Raw.wrappingSub(0, right: einprogress)
+		__Raw.storeWord(attempt, offset: 0, value: statusSuccess)
+		return started
+	end 'connectCall'
+
+	// connectAttemptMake is the OVERLAPPED of a connect, zeroed, which says no call is going until connectCall makes one: no event,
+	// since the socket's poll says when the call may have ended.
+	function connectAttemptMake() returns Count
+		let attempt = alloc(overlappedBytes)
+		zeroRange(attempt, from: 0, count: overlappedBytes as ZeroedBytes)
+		return attempt
+	end 'connectAttemptMake'
+
+	// connectOutcome is how a ConnectEx went, by the status its OVERLAPPED holds: 0 where it connected, which then gives the socket
+	// connect's state (SO_UPDATE_CONNECT_CONTEXT), EINPROGRESS where it has not ended, and otherwise ECONNREFUSED.
+	function connectOutcome(fd Count, attempt Count) returns Count
+		let status = dword(__Raw.loadAcquire(attempt, offset: 0))
+		if status == statusPending then return einprogress
+		if status != statusSuccess then return econnrefused
+		_ = socketOptionWrite(fd, level: solSocketLevel, option: soUpdateConnectContext, value: 0, length: 0)
+		return 0
+	end 'connectOutcome'
+
+	// connectAttemptEnd gives an attempt back once its ConnectEx has ended: one that has not, which a deadline, a cancel or a close
+	// ended the wait of, is cancelled, and its end waited for in the blocking bracket, since the kernel writes into the OVERLAPPED
+	// until it has.
+	function connectAttemptEnd(fd Count, attempt Count)
+		if dword(__Raw.loadAcquire(attempt, offset: 0)) == statusPending 'going'
+			_ = __Raw.callImport2("CancelIoEx", arg1: fd, arg2: attempt)
+			var moved = 0 as Count
+			var flags = 0 as Count
+			enterBlocking()
+			_ = __Raw.callHost5(winsockFunction(wsaGetOverlappedResultSlot), arg1: fd, arg2: attempt, arg3: __Raw.addressOf(moved), arg4: 1, arg5: __Raw.addressOf(flags))
+			exitBlocking()
+		end 'going'
+		free(attempt)
+	end 'connectAttemptEnd'
+
+	// isLoopbackName is whether a sockaddr names the loopback: an IPv4 address that starts with 127, or ::1.
+	function isLoopbackName(name Count, length Count) returns bool
+		if length == sockaddrIn4Bytes 'four'
+			return __Raw.loadByte(name, offset: sockaddrIn4AddressOffset) == loopbackFirstByte
+		end 'four'
+		let high = __Raw.loadWord(name, offset: sockaddrIn6AddressOffset)
+		let low = __Raw.loadWord(name, offset: __Raw.wrappingAdd(sockaddrIn6AddressOffset, right: wordBytes))
+		return high == 0 and low == ipv6LoopbackLastWord
+	end 'isLoopbackName'
+
+	// failFastOnLoopback has a connect that the loopback refuses end at once, as Go's does (net/fd_windows.go): Windows sends a SYN
+	// again twice after the RST of a closed port, and a connect to a port that nobody listens on waits 2 s for it, where a
+	// loopback loses no packet. It is an optimisation of a connect that fails, so a system that refuses it (before Windows 10
+	// version 1709) leaves the connect as it was.
+	function failFastOnLoopback(fd Count)
+		var parameters = initialRtoNoSynRetransmissions
+		var returned = 0 as Count
+		_ = __Raw.callHost9(winsockFunction(wsaIoctlSlot), arg1: fd, arg2: sioTcpInitialRto, arg3: __Raw.addressOf(parameters), arg4: initialRtoBytes, arg5: 0, arg6: 0, arg7: __Raw.addressOf(returned), arg8: 0, arg9: 0)
+	end 'failFastOnLoopback'
+
+	function socketOptionRead(fd Count, level Count, option Count, value Count, lengthAddress Count) returns Count
+		return intResult(__Raw.callHost5(winsockFunction(getsockoptSlot), arg1: fd, arg2: level, arg3: option, arg4: value, arg5: lengthAddress))
+	end 'socketOptionRead'
+
+	function socketOptionWrite(fd Count, level Count, option Count, value Count, length Count) returns Count
+		return intResult(__Raw.callHost5(winsockFunction(setsockoptSlot), arg1: fd, arg2: level, arg3: option, arg4: value, arg5: length))
+	end 'socketOptionWrite'
+
+	function shutdownWriteCall(fd Count) returns Count
+		return intResult(__Raw.callHost2(winsockFunction(shutdownSlot), arg1: fd, arg2: shutdownSend))
+	end 'shutdownWriteCall'
+
+	// sendMostBytes is the most one send of a socket is asked to take. A send that does not wait is accepted whole, whatever its
+	// size, once the socket holds little enough unread (a peer that read nothing was sent 32 MB and then 128 MB in one call
+	// each, whatever SO_SNDBUF said), so a peer that stops reading is never told WSAEWOULDBLOCK, the socket never parks, its
+	// write deadline never applies, and the system holds the whole answer for it. Calls of a slice are accepted only until about
+	// two slices are unread, so what a peer that stops reading holds is those and the socket's buffers, and the deadline ends the
+	// wait that socketTransferBy makes for room. For a peer that reads, 512 KB sends as fast as one call of 64 MB does, where
+	// 256 KB and less were slower.
+	let sendMostBytes = 524288 as Count
+
+	// socketCall is one read (recv) or send of a connected socket, its count or -error: a send of up to sendMostBytes.
+	function socketCall(fd Count, mode Count, buffer Count, length Count) returns Count
+		if mode == eventWrite 'send'
+			let slice = length if length < sendMostBytes else sendMostBytes
+			return intResult(__Raw.callHost4(winsockFunction(sendSlot), arg1: fd, arg2: buffer, arg3: slice, arg4: 0))
+		end 'send'
+		return intResult(__Raw.callHost4(winsockFunction(recvSlot), arg1: fd, arg2: buffer, arg3: length, arg4: 0))
+	end 'socketCall'
+
+	// sockaddrFamily writes the family of an address of a length into a sockaddr, 16 bits at its start.
+	function sockaddrFamily(name Count, length Count)
+		__Raw.storeWord16(name, offset: 0, value: systemFamily(length))
+	end 'sockaddrFamily'
+
+	// baseHandle is the socket under any layered provider (SIO_BASE_HANDLE), which AFD polls, or 0 where the system refuses it.
+	function baseHandle(fd Count) returns Count
+		var base = 0 as Count
+		var returned = 0 as Count
+		let result = intResult(__Raw.callHost9(winsockFunction(wsaIoctlSlot), arg1: fd, arg2: sioBaseHandle, arg3: 0, arg4: 0, arg5: __Raw.addressOf(base), arg6: wordBytes, arg7: __Raw.addressOf(returned), arg8: 0, arg9: 0))
+		if failed(result) then return 0
+		return base
+	end 'baseHandle'
+
+	// The calls of the system's resolver (socket.maxon's socketResolve): getaddrinfo, whose ADDRINFOA is 48 bytes, its family at 4,
+	// its socket type at 8 and its address at 32.
+	let addrinfoBytes = 48 as Count
+
+	let addrinfoFamilyOffset = 4 as Count
+
+	let addrinfoSocktypeOffset = 8 as Count
+
+	let addrinfoAddrOffset = 32 as Count
+
+	function resolveCall(name Count, hints Count, found Count) returns Count
+		return dword(__Raw.callHost4(winsockFunction(getaddrinfoSlot), arg1: name, arg2: 0, arg3: hints, arg4: found))
+	end 'resolveCall'
+
+	function resolveFree(found Count)
+		_ = __Raw.callHost1(winsockFunction(freeaddrinfoSlot), arg1: found)
+	end 'resolveFree'
+
+	// The io vector of a vectored send: an iovec is the buffer's address and then its length, 8 bytes each, and a WSABUF the
+	// reverse, a 32-bit length padded to 8 bytes and then the address, so the vector's words cannot be handed to WSASend as
+	// they are. sendVectorCall builds the WSABUFs before the vector, in the room the caller leaves (vectorCallRoom), on every
+	// call: a send that would wait is made again by the transfer with the same vector.
+	let iovecBytes = 16 as Count
+
+	let iovecLengthOffset = 8 as Count
+
+	let wsabufBytes = 16 as Count
+
+	let wsabufAddressOffset = 8 as Count
+
+	// The room is a pair's WSABUFs, the one vectored send there is (socketSendPair); a vector of more is sent as far as the room
+	// reaches, and the caller sends the rest, as it does where a send takes fewer.
+	let vectorCallRoom = (pairBuffers * wsabufBytes) as Count
+
+	// sendVectorCall is one WSASend, in the form of send (no OVERLAPPED, so a socket that does not wait gives WSAEWOULDBLOCK
+	// where it takes nothing, and none that it takes only part of), of up to pairBuffers buffers of an io vector: the count it
+	// took of them all, which may be fewer, or -error. The buffers are sent as far as sendMostBytes reaches, the one it ends in
+	// cut short. The caller zeroed the room before the vector.
+	function sendVectorCall(fd Count, vector Count, count Count) returns Count
+		let buffers = count if count < pairBuffers else pairBuffers
+		let wsabufs = __Raw.wrappingSub(vector, right: vectorCallRoom)
+		var room = sendMostBytes
+		for i in 0 upto buffers 'each'
+			let iovec = __Raw.wrappingAdd(vector, right: i * iovecBytes)
+			let wsabuf = __Raw.wrappingAdd(wsabufs, right: i * wsabufBytes)
+			let length = __Raw.loadWord(iovec, offset: iovecLengthOffset)
+			let slice = length if length < room else room
+			room = __Raw.wrappingSub(room, right: slice)
+			__Raw.storeWord32(wsabuf, offset: 0, value: slice)
+			__Raw.storeWord(wsabuf, offset: wsabufAddressOffset, value: __Raw.loadWord(iovec, offset: 0))
+		end 'each'
+		var sent = 0 as Count
+		let result = intResult(__Raw.callHost7(winsockFunction(wsaSendSlot), arg1: fd, arg2: wsabufs, arg3: buffers, arg4: __Raw.addressOf(sent), arg5: 0, arg6: 0, arg7: 0))
+		if failed(result) then return result
+		return dword(sent)
+	end 'sendVectorCall'
+
+	// TransmitFile's flag that completes the call once the transport has the data, without the peer's acknowledgement of it
+	// (TF_WRITE_BEHIND), as Go's sendfile passes it; WSA_IO_PENDING, the answer of a call that goes on; SetFilePointerEx's
+	// moves from the current position and from the start (FILE_CURRENT, FILE_BEGIN); and the OVERLAPPED (overlappedBytes), its file
+	// offset at 16 (Offset and OffsetHigh, one word) and its event at 24.
+	let transmitWriteBehind = 4 as Count
+
+	let wsaIoPending = 997 as Count
+
+	let fileCurrent = 1 as Count
+
+	let fileBegin = 0 as Count
+
+	// CreateEventW's manual-reset.
+	let manualReset = 1 as Count
+
+	let overlappedOffsetOffset = 16 as Count
+
+	let overlappedEventOffset = 24 as Count
+
+	// transmitMostBytes is the most one TransmitFile is asked to send: a call that the peer does not take moves nothing until it
+	// has taken what was asked, and one that is cancelled in the middle breaks the connection, so what is asked is a slice that a
+	// peer that reads takes at once; the library asks for the next when the call returns.
+	let transmitMostBytes = 262144 as Count
+
+	// sendFileUntil is one TransmitFile of up to count bytes of a file from its position, which it moves on, ended at a deadline
+	// (eventNoDeadline for none): its count, 0 at the end of the file, transferExpired where the deadline ended it, or -error. It
+	// is what the other systems' sendFileCall is, which has the socket's transfer wait for a socket that would wait and so
+	// end that wait at the deadline; a call that is pending here is not made again, so the wait is this function's.
+	//
+	// TransmitFile does not wait on a socket that does not wait: without an OVERLAPPED it blocks the thread until the peer has
+	// taken everything, which deadlocks a peer that is a coroutine of the same green thread, and with one it goes on and
+	// completes once the peer has, whatever room the socket reports (a socket that polls writable can have a call of 4 KB
+	// pending). So the call is made with an OVERLAPPED whose event is tied to the completion port by a wait completion packet,
+	// keyed by a user event's entry, and the green thread parks on that entry (transmitOverlapped): no polling and no thread
+	// held, whatever the peer takes. A peer that stops reading holds the call until the deadline, which cancels it: a cancel in
+	// the middle of a slice resets the connection, which is the price of a deadline that has passed.
+	//
+	// A call with an OVERLAPPED sends from the offset the OVERLAPPED holds and leaves the file's position where it was, and one
+	// asked for more than the file holds from its offset fails WSAEINVAL, so the position is read first, the count is held to
+	// the file's rest, and the position is moved on by what was sent.
+	function sendFileUntil(fd Count, file Count, count Count, deadline Count) returns Count
+		var position = 0 as Count
+		if dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: 0, arg3: __Raw.addressOf(position), arg4: fileCurrent)) == 0 'unplaced'
+			return __Raw.wrappingSub(0, right: einval)
+		end 'unplaced'
+		var size = 0 as Count
+		if dword(__Raw.callImport2("GetFileSizeEx", arg1: file, arg2: __Raw.addressOf(size))) == 0 'unsized'
+			return __Raw.wrappingSub(0, right: einval)
+		end 'unsized'
+		if position >= size then return 0
+		var asked = (size - position) as Count
+		if asked > count then asked = count
+		if asked > transmitMostBytes then asked = transmitMostBytes
+		let moved = transmitOverlapped(fd, file: file, from: position, count: asked, deadline: deadline)
+		if failed(moved) then return moved
+		if dword(__Raw.callHost4(winsockFunction(setFilePointerExSlot), arg1: file, arg2: __Raw.wrappingAdd(position, right: moved), arg3: 0, arg4: fileBegin)) == 0 'unplaced'
+			return __Raw.wrappingSub(0, right: einval)
+		end 'unplaced'
+		return moved
+	end 'sendFileUntil'
+
+	// transmitOverlapped sends count bytes of a file from an offset by one TransmitFile and parks the green thread until it
+	// has completed or a deadline has passed: the count it moved, transferExpired or -error. The event of its OVERLAPPED is
+	// manual-reset, tied to the port before the call by a wait completion packet whose key is a user event's entry, so the
+	// packet is queued once the call completes, and a wake that the entry's last owner left is found out by the OVERLAPPED's
+	// status, which says the call is still going. A wait that ends without the call, the deadline, the coroutine's cancel or
+	// the socket's close, cancels it, which resets the connection, and waits in the blocking bracket for the cancel to
+	// complete, since the kernel writes into the OVERLAPPED until it has.
+	function transmitOverlapped(fd Count, file Count, from Count, count Count, deadline Count) returns Count
+		let create = winsockFunction(ntCreateWaitPacketSlot)
+		let associate = winsockFunction(ntAssociateWaitPacketSlot)
+		let cancel = winsockFunction(ntCancelWaitPacketSlot)
+		if create == 0 or associate == 0 or cancel == 0 then return __Raw.wrappingSub(0, right: einval)
+		let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: noEventName)
+		if event == 0 then return __Raw.wrappingSub(0, right: einval)
+		var packet = 0 as Count
+		if dword(__Raw.callHost3(create, arg1: __Raw.addressOf(packet), arg2: genericAll, arg3: 0)) != statusSuccess 'unpacketed'
+			closeHandle(event)
+			return __Raw.wrappingSub(0, right: einval)
+		end 'unpacketed'
+		let entry = eventUserNew()
+		let overlapped = alloc(overlappedBytes)
+		zeroRange(overlapped, from: 0, count: overlappedBytes as ZeroedBytes)
+		__Raw.storeWord(overlapped, offset: overlappedOffsetOffset, value: from)
+		__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: event)
+		let port = __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedEventQueueOffset)
+		var signaled = 0 as Count
+		var moved = 0 as Count
+		var failure = 0 as Count
+		if dword(__Raw.callHost8(associate, arg1: packet, arg2: port, arg3: event, arg4: entry, arg5: 0, arg6: 0, arg7: 0, arg8: __Raw.addressOf(signaled))) != statusSuccess 'untied'
+			failure = __Raw.wrappingSub(0, right: einval)
+		end 'untied' else 'tied'
+			failure = transmitStarted(fd, file: file, count: count, overlapped: overlapped, entry: entry, deadline: deadline)
+		end 'tied'
+		if failure == 0 'completed'
+			var flags = 0 as Count
+			if dword(__Raw.callHost5(winsockFunction(wsaGetOverlappedResultSlot), arg1: fd, arg2: overlapped, arg3: __Raw.addressOf(moved), arg4: 0, arg5: __Raw.addressOf(flags))) == 0 'unfinished'
+				failure = lastError()
+			end 'unfinished'
+		end 'completed'
+		_ = __Raw.callHost2(cancel, arg1: packet, arg2: 1)
+		closeHandle(packet)
+		closeHandle(event)
+		eventUserFree(entry)
+		free(overlapped)
+		if failure != 0 then return failure
+		return dword(moved)
+	end 'transmitOverlapped'
+
+	// transmitStarted makes the TransmitFile and parks until it completes or the deadline passes: 0 for a call that completed,
+	// which the OVERLAPPED tells the result of, transferExpired for a call that the deadline cancelled, or -error.
+	function transmitStarted(fd Count, file Count, count Count, overlapped Count, entry Count, deadline Count) returns Count
+		if dword(__Raw.callHost7(winsockFunction(transmitFileSlot), arg1: fd, arg2: file, arg3: count, arg4: 0, arg5: overlapped, arg6: 0, arg7: transmitWriteBehind)) != 0 'completed'
+			return 0
+		end 'completed'
+		let started = lastError()
+		if errnoOf(started) != wsaIoPending then return started
+		var status = eventReady
+		while status == eventReady and dword(__Raw.loadAcquire(overlapped, offset: 0)) == statusPending 'going'
+			status = eventWait(entry, mode: eventRead, deadline: deadline)
+		end 'going'
+		if status == eventReady then return 0
+		_ = __Raw.callImport2("CancelIoEx", arg1: fd, arg2: overlapped)
+		enterBlocking()
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(overlapped, offset: overlappedEventOffset), arg2: waitForever)
+		exitBlocking()
+		if status == eventExpired then return transferExpired
+		return __Raw.wrappingSub(0, right: econnaborted)
+	end 'transmitStarted'
+#endif

@@ -93,10 +93,15 @@ shows up as corrupted survivors rather than as a passing program.
 them has completed: that is what makes the check see the row's spans rather than only main's own.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
+
 typealias StringPromise = Promise with String
+
 typealias PromiseArray = Array with StringPromise
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function churn(idx Integer) returns Integer
@@ -115,37 +120,31 @@ function survivor(idx Integer) returns String
 end 'survivor'
 
 function main() returns ExitCode
-	let churns = IntPromiseArray.create(0)
+	var churns = IntPromiseArray.create(0)
 	for i in 0 upto 40 'spawnChurn'
 		churns.push(async churn(i))
 	end 'spawnChurn'
-
-	let kept = PromiseArray.create(0)
+	var kept = PromiseArray.create(0)
 	for k in 0 upto 24 'spawnKeep'
 		kept.push(async survivor(k))
 	end 'spawnKeep'
-
 	var total = 0 as Integer
-	for c in churns 'awaitChurn'
-		total = total + await c
+	for c in churns.drain() 'awaitChurn'
+		total = try total + await c otherwise panic("out of range")
 	end 'awaitChurn'
-
 	if total != 2400 'churnLost'
 		return 1
 	end 'churnLost'
-
-	let strings = StringArray.create(0)
-	for p in kept 'awaitKeep'
+	var strings = StringArray.create(0)
+	for p in kept.drain() 'awaitKeep'
 		strings.push(await p)
 	end 'awaitKeep'
-
-	for (iter, s) in strings.withIterator() 'check'
-		let idx = iter.index()
+	for (iter, s) in strings.enumerated() 'check'
+		let idx = iter
 		if s != "keep-{idx}-{idx}" 'corrupted'
 			return 2
 		end 'corrupted'
 	end 'check'
-
 	return 0
 end 'main'
 ```
@@ -171,13 +170,17 @@ one OS thread there is no second writer to race, so a build that took no lock at
 here. That half is not this case's to verify.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
+
 typealias Integer = int(i64.min to i64.max)
 
 function build(seed Seed) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(48)
 	for i in 0 upto 48 'fill'
 		b.push(((seed + i) mod 251) as Byte)
@@ -202,35 +205,30 @@ function main() returns ExitCode
 	for k in 0 upto 3000 'preScheduler'
 		early.push(build(k as Seed))
 	end 'preScheduler'
-
 	// The scheduler comes up here, and main becomes P[0].
 	let p = async work()
 	if await p != 200 'workLost'
 		return 1
 	end 'workLost'
-
 	// Read the pre-scheduler population back, THEN drop it — every one of these frees is of a
 	// slot on a span that no processor owns, with a scheduler running.
 	var bad = 0 as FullRangeInt
-	for (iter, b) in early.withIterator() 'check'
-		let seed = iter.index()
+	for (iter, b) in early.enumerated() 'check'
+		let seed = iter
 		if b.count() != 48 'length'
-			bad = bad + 1
+			bad = try bad + 1 otherwise panic("out of range")
 		end 'length'
 		for i in 0 upto 48 'bytes'
 			let got = try b.get(i) otherwise return 2
-			if (got as ElementIndex) != ((seed + i) mod 251) 'value'
-				bad = bad + 1
+			if (got as ElementIndex) != (try (seed + i) mod 251 otherwise panic("out of range")) 'value'
+				bad = try bad + 1 otherwise panic("out of range")
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	early = Bufs.create(0)
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
-
 	return 0
 end 'main'
 ```
@@ -259,12 +257,15 @@ uncached sentinel. A real P is what stamps a span with a real owner, and the unc
 this case is about begins there.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(80)
 	for i in 0 upto 80 'fill'
 		b.push(((seed + i) mod 251) as Byte)
@@ -277,9 +278,9 @@ function cycle(rounds Seed) returns Seed
 	for r in 0 upto rounds 'round'
 		var wave = Bufs.create(0)
 		for k in 0 upto 4000 'alloc'
-			wave.push(build(((r * 4000) + k) as Seed))
+			wave.push(build(try ((r * 4000) + k) as Seed otherwise panic("out of range")))
 		end 'alloc'
-		seen = (seen + (wave.count() as Seed)) as Seed
+		seen = try (seen + (wave.count() as Seed)) as Seed otherwise panic("out of range")
 		// Dropping the whole wave empties every span of this class: each one parks on mcentral with
 		// its owner cleared, and the next round's allocations must take them back and re-own them.
 		wave = Bufs.create(0)
@@ -291,35 +292,30 @@ function main() returns ExitCode
 	// The whole cycle runs inside a green thread, so this program carries the SHARDED allocator and its
 	// spans are parked and re-owned against a real processor.
 	let p = async cycle(3)
-
 	if await p != 12000 'lostBuffers'
 		return 1
 	end 'lostBuffers'
-
 	// The survivors are cut from spans that have each been parked and re-owned several times over.
-	let keep = Bufs.create(0)
+	var keep = Bufs.create(0)
 	for k in 0 upto 200 'survivors'
 		keep.push(build((k + 900) as Seed))
 	end 'survivors'
-
 	var bad = 0 as FullRangeInt
-	for (iter, b) in keep.withIterator() 'check'
-		let seed = iter.index() + 900
+	for (iter, b) in keep.enumerated() 'check'
+		let seed = try iter + 900 otherwise panic("out of range")
 		if b.count() != 80 'length'
-			bad = bad + 1
+			bad = try bad + 1 otherwise panic("out of range")
 		end 'length'
 		for i in 0 upto 80 'bytes'
 			let got = try b.get(i) otherwise return 2
-			if (got as ElementIndex) != ((seed + i) mod 251) 'value'
-				bad = bad + 1
+			if (got as ElementIndex) != (try (seed + i) mod 251 otherwise panic("out of range")) 'value'
+				bad = try bad + 1 otherwise panic("out of range")
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
-
 	return 0
 end 'main'
 ```
@@ -343,14 +339,17 @@ off mcentral, and a freshly cut span's header is zeroed, which reads as a valid 
 place by driving the destruction over spans a processor owned; it does not stand in for the cases above.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Integer = int(i64.min to i64.max)
 
 function fill() returns Integer
 	var bufs = Bufs.create(0)
 	for k in 0 upto 16000 'alloc'
-		let b = ByteArray.create(0)
+		var b = ByteArray.create(0)
 		b.reserve(96)
 		for i in 0 upto 96 'bytes'
 			b.push(((k + i) mod 251) as Byte)
@@ -367,17 +366,14 @@ function main() returns ExitCode
 	if await p != 16000 'lost'
 		return 1
 	end 'lost'
-
 	let first = HeapStats.scavenge()
 	if first != 0 'graceSkipped'
 		return 2
 	end 'graceSkipped'
-
 	let second = HeapStats.scavenge()
 	if second <= 0 'nothingReleased'
 		return 3
 	end 'nothingReleased'
-
 	return 0
 end 'main'
 ```
@@ -386,6 +382,7 @@ end 'main'
 ```
 
 <!-- test: slab-sharding.the-traffic-counters-are-exact-across-green-threads -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 **THE COUNTERS, READ THROUGH THE SHARDED ALLOCATOR.** Every traffic column an emitted program keeps is
 stepped inside the slab's doors, and `__mm_alloc`/`__mm_free` carry the tracked doors' hit path inline in a
 build without `--debugstream` and otherwise reach `__slab_alloc_tracked`/`__slab_free_tracked`. A door's hit
@@ -424,6 +421,7 @@ owed**, and what it needs is this case's two waves driven by `spawn` rather than
 forced off as the positive control, where the leak gate (exit 101) is the lost-update oracle.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Count = int(0 to 65536)
 
 function churn(seed Count) returns Integer
@@ -448,24 +446,19 @@ function main() returns ExitCode
 	if wave(0) != 800 'warmupLost'
 		return 1
 	end 'warmupLost'
-
 	let liveBefore = HeapStats.allocationsLive()
 	let totalBefore = HeapStats.allocationsMade()
-
 	if wave(10) != 800 'firstLost'
 		return 2
 	end 'firstLost'
 	let totalMid = HeapStats.allocationsMade()
-
 	if wave(20) != 800 'secondLost'
 		return 3
 	end 'secondLost'
 	let totalAfter = HeapStats.allocationsMade()
 	let liveAfter = HeapStats.allocationsLive()
-
 	let first = totalMid - totalBefore
 	let second = totalAfter - totalMid
-
 	var score = 0 as FullRangeInt
 	if liveAfter == liveBefore 'liveCameBack'
 		score = score + 1
@@ -484,6 +477,7 @@ end 'main'
 ```
 
 <!-- test: slab-sharding.a-local-free-is-never-counted-as-a-remote-one -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- procs: 1 -->
 ⭐ **`HeapStats.slab().remoteFrees` IS THE CROSS-P FREE'S OBSERVER.** A
 box `main` allocates and a `spawn`ed service drops is released by whichever machine ran that receiver —
@@ -513,14 +507,18 @@ statement about where the reading belongs, not a retreat from taking it** — th
 green run of this case plus a green `pin-matrix.sh` row is the pair.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias SinkHandleArray = Array with Sink.handle
+
+typealias SinkHandleArray = Array with Sink.owner
+
 typealias CountPromise = Promise with Integer
+
 typealias CountPromiseArray = Array with CountPromise
 
 let sinkCount = 8
+
 let waves = 40
 
-type Sink
+service Sink
 	var seen as Integer
 
 	static function create() returns Self
@@ -529,30 +527,28 @@ type Sink
 
 	export function take(s String) returns Integer
 		self.seen = self.seen + (s.count() as Integer)
-
 		return 1
 	end 'take'
 end 'Sink'
 
 function main() returns ExitCode
-	let sinks = SinkHandleArray.create(0)
+	var sinks = SinkHandleArray.create(0)
 	var i = 0 as Integer
 	while i < sinkCount 'spawnEach'
-		sinks.push(spawn Sink.create())
+		let sink = spawn Sink.create()
+		sinks.push(sink)
 		i = i + 1
 	end 'spawnEach'
-
 	var delivered = 0 as Integer
 	var wave = 0 as Integer
 	while wave < waves 'waves'
 		let replies = CountPromiseArray.create(0)
 		var k = 0 as Integer
 		while k < sinkCount 'sendEach'
-			let s = try sinks.get(k as ElementIndex) otherwise panic("sinks.get OOB at {k}")
+			let s = (try sinks.get(k as Count) otherwise panic("sinks.get OOB at {k}")).handle
 			replies.push(try s.take("payload-{k}-{wave}") otherwise panic("an open mailbox with room takes the send"))
 			k = k + 1
 		end 'sendEach'
-
 		var n = 0 as Integer
 		while n < sinkCount 'collect'
 			let p = try replies.get(n as ElementIndex) otherwise panic("replies.get OOB at {n}")
@@ -561,9 +557,7 @@ function main() returns ExitCode
 		end 'collect'
 		wave = wave + 1
 	end 'waves'
-
 	print("delivered={delivered} remote={HeapStats.slab().remoteFrees}\n")
-
 	return 0
 end 'main'
 ```
@@ -575,14 +569,17 @@ delivered=320 remote=0
 ```
 
 <!-- test: slab-sharding.a-sole-processors-frees-onto-an-uncached-span-are-not-remote -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- procs: 1 -->
 Twenty thousand strings fill spans the one processor gives back to the shared list, so most of them are freed onto a span no processor caches; those frees are local too.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Counted = int(0 to 1000000)
+
 typealias StringBox = Array with String
 
-type Sink
+service Sink
 	var seen as Integer
 
 	static function create() returns Self
@@ -591,7 +588,6 @@ type Sink
 
 	export function take(s String) returns Integer
 		self.seen = self.seen + (s.count() as Integer)
-
 		return 1
 	end 'take'
 end 'Sink'
@@ -603,10 +599,8 @@ function holdThenDrop(n Counted) returns Integer
 		held.push("payload-{i}")
 		i = i + 1
 	end 'fill'
-
 	let before = HeapStats.slab().remoteFrees as Integer
 	print("held={held.count()} remote-before-drop={before}\n")
-
 	return before
 end 'holdThenDrop'
 
@@ -614,10 +608,8 @@ function main() returns ExitCode
 	let sink = spawn Sink.create()
 	let first = try await sink.take("warm") otherwise 0
 	print("first={first} remote-start={HeapStats.slab().remoteFrees}\n")
-
 	let before = holdThenDrop(20000)
 	print("remote-after-drop={HeapStats.slab().remoteFrees} before={before}\n")
-
 	return 0
 end 'main'
 ```
@@ -631,6 +623,7 @@ remote-after-drop=0 before=0
 ```
 
 <!-- test: slab-sharding.services-churning-different-size-classes-keep-their-sums -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **SIX SERVICES, SIX SIZE CLASSES, ONE ALLOCATOR, FOUR PROCESSORS.** Every refill, every return of an exhausted
 span to its class's list and every scavenge shares the allocator's structures, and a change to how they are
@@ -667,17 +660,27 @@ class lists: what it can catch is a refill or relist that races with another on 
 all is not observable here.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias StringArray = Array with String
-typealias ChurnHandleArray = Array with Churn.handle
+
+typealias ChurnHandleArray = Array with Churn.owner
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromiseArray = Array with TallyPromise
 
 let ServiceCount = 6
+
 let Rounds = 120
+
 let FramingBytes = 10
+
 let FramingSum = 500
+
 let FirstFillByte = 97
+
 let ProbeObjects = 20
 
 function digitSum(k Tally) returns Tally
@@ -688,29 +691,24 @@ function holds(s String, key Tally, fillByte Tally, padLength Tally) returns boo
 	if (s.byteLength() as Tally) != padLength + FramingBytes 'length'
 		return false
 	end 'length'
-
 	var sum = 0 as Tally
-
 	for b in s.bytes() 'sum'
 		sum = sum + (b as Tally)
 	end 'sum'
-
 	return sum == FramingSum + (2 * digitSum(key)) + (fillByte * padLength)
 end 'holds'
 
 function makePad(fill String, length Tally) returns String
-	let sb = StringBuilder.create()
+	var sb = ""
 	var left = length
-
 	while left > 0 'build'
-		sb.append(fill)
+		sb = "{sb}{fill}"
 		left = left - 1
 	end 'build'
-
-	return sb.build()
+	return sb
 end 'makePad'
 
-type Churn
+service Churn
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -726,30 +724,24 @@ type Churn
 	export function round(next Churn.handle) returns Tally
 		let keep = StringArray.create(0)
 		var made = 0 as Tally
-
 		for k in 0 upto self.population 'make'
 			let s = "{k:04}:{self.pad}:{k:04}"
-
 			if not holds(s, key: k, fillByte: self.fillByte, padLength: self.padLength) 'badBuild'
 				self.wrong = self.wrong + 1
 			end 'badBuild'
-
 			made = made + (s.byteLength() as Tally)
-
 			if (k mod 2) == 0 'handOver'
 				try next.absorb(s, key: k, senderFill: self.fillByte, senderPad: self.padLength) otherwise panic("churn: the neighbour's mailbox holds a round's hand-overs")
 			end 'handOver' else 'keepIt'
 				keep.push(s)
 			end 'keepIt'
 		end 'make'
-
 		self.built = self.built + made
 		return made
 	end 'round'
 
 	export function absorb(s String, key Tally, senderFill Tally, senderPad Tally)
 		self.absorbed = self.absorbed + (s.byteLength() as Tally)
-
 		if not holds(s, key: key, fillByte: senderFill, padLength: senderPad) 'badAbsorb'
 			self.wrong = self.wrong + 1
 		end 'badAbsorb'
@@ -776,11 +768,9 @@ function landsIn(fill String, length Tally, sizeClass HeapBucketIndex) returns b
 	let pad = makePad(fill, length: length)
 	let held = StringArray.create(0)
 	let before = classCount(sizeClass)
-
 	for k in 0 upto ProbeObjects 'alloc'
 		held.push("{k:04}:{pad}:{k:04}")
 	end 'alloc'
-
 	return classCount(sizeClass) >= before + (held.count() as HeapCount)
 end 'landsIn'
 
@@ -789,62 +779,47 @@ function main() returns ExitCode
 	let pads = TallyArray from [3, 185, 1000, 3700, 9900, 30000]
 	let populations = TallyArray from [1600, 800, 360, 120, 48, 16]
 	let classes = TallyArray from [8, 19, 33, 44, 54, 67]
-
-	let handles = ChurnHandleArray.create(0)
-
+	var handles = ChurnHandleArray.create(0)
 	for i in 0 upto ServiceCount 'spawnEach'
 		let fill = try fills.get(i) otherwise panic("churn: fills.get OOB at {i}")
 		let pad = try pads.get(i) otherwise panic("churn: pads.get OOB at {i}")
 		let population = try populations.get(i) otherwise panic("churn: populations.get OOB at {i}")
 		let sizeClass = try classes.get(i) otherwise panic("churn: classes.get OOB at {i}")
-
 		if not landsIn(fill, length: pad, sizeClass: sizeClass as HeapBucketIndex) 'misplaced'
 			return 4
 		end 'misplaced'
-
-		handles.push(spawn(capacity: 2048) Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population))
+		let churn = spawn Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population)
+		handles.push(churn)
 	end 'spawnEach'
-
 	var roundBytes = 0 as Tally
-
 	for _ in 0 upto Rounds 'eachRound'
-		let replies = TallyPromiseArray.create(0)
-
+		var replies = TallyPromiseArray.create(0)
 		for i in 0 upto ServiceCount 'sendEach'
-			let mine = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
-			let next = try handles.get((i + 1) mod ServiceCount) otherwise panic("churn: handles.get OOB at {i}")
-
+			let mine = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
+			let next = (try handles.get((i + 1) mod ServiceCount as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 			replies.push(try mine.round(next) otherwise panic("churn: a service's mailbox holds a round"))
 		end 'sendEach'
-
-		for p in replies 'join'
+		for p in replies.drain() 'join'
 			roundBytes = roundBytes + (await p)
 		end 'join'
 	end 'eachRound'
-
 	var built = 0 as Tally
 	var absorbed = 0 as Tally
 	var wrong = 0 as Tally
-
 	for i in 0 upto ServiceCount 'collect'
-		let h = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
+		let h = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 		let b = try await h.builtBytes() otherwise 0
 		let a = try await h.absorbedBytes() otherwise 0
 		let w = try await h.wrongCount() otherwise 1
-
 		print("service {i}: built={b} absorbed={a} wrong={w}\n")
-
 		built = built + b
 		absorbed = absorbed + a
 		wrong = wrong + w
 	end 'collect'
-
 	print("total built={built} absorbed={absorbed} wrong={wrong} rounds={roundBytes}\n")
-
 	if wrong != 0 'corrupted'
 		return 3
 	end 'corrupted'
-
 	return 0
 end 'main'
 ```
@@ -876,17 +851,27 @@ allocator's own aborts. The number of bytes a scavenge released is NOT printed o
 the churn had emptied at that instant.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias StringArray = Array with String
-typealias ChurnHandleArray = Array with Churn.handle
+
+typealias ChurnHandleArray = Array with Churn.owner
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromiseArray = Array with TallyPromise
 
 let ServiceCount = 6
+
 let Rounds = 120
+
 let FramingBytes = 10
+
 let FramingSum = 500
+
 let FirstFillByte = 97
+
 let SweepsPerRound = 3
 
 function digitSum(k Tally) returns Tally
@@ -894,32 +879,27 @@ function digitSum(k Tally) returns Tally
 end 'digitSum'
 
 function holds(s String, key Tally, fillByte Tally, padLength Tally) returns bool
-	if (s.byteLength() as Tally) != padLength + FramingBytes 'length'
+	if (s.byteLength() as Tally) != (try padLength + FramingBytes otherwise panic("out of range")) 'length'
 		return false
 	end 'length'
-
 	var sum = 0 as Tally
-
 	for b in s.bytes() 'sum'
-		sum = sum + (b as Tally)
+		sum = try sum + (b as Tally) otherwise panic("out of range")
 	end 'sum'
-
-	return sum == FramingSum + (2 * digitSum(key)) + (fillByte * padLength)
+	return sum == (try FramingSum + (2 * digitSum(key)) + (fillByte * padLength) otherwise panic("out of range"))
 end 'holds'
 
 function makePad(fill String, length Tally) returns String
-	let sb = StringBuilder.create()
+	var sb = ""
 	var left = length
-
 	while left > 0 'build'
-		sb.append(fill)
+		sb = "{sb}{fill}"
 		left = left - 1
 	end 'build'
-
-	return sb.build()
+	return sb
 end 'makePad'
 
-type Churn
+service Churn
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -932,35 +912,29 @@ type Churn
 		return Self{pad: makePad(fill, length: padLength), padLength: padLength, fillByte: fillByte, population: population, built: 0, absorbed: 0, wrong: 0}
 	end 'create'
 
-	export function round(next Churn.handle) returns Tally
-		let keep = StringArray.create(0)
+	export function round(mutates self, next Churn.handle) returns Tally
+		var keep = StringArray.create(0)
 		var made = 0 as Tally
-
 		for k in 0 upto self.population 'make'
 			let s = "{k:04}:{self.pad}:{k:04}"
-
 			if not holds(s, key: k, fillByte: self.fillByte, padLength: self.padLength) 'badBuild'
-				self.wrong = self.wrong + 1
+				self.wrong = try self.wrong + 1 otherwise panic("out of range")
 			end 'badBuild'
-
-			made = made + (s.byteLength() as Tally)
-
+			made = try made + (s.byteLength() as Tally) otherwise panic("out of range")
 			if (k mod 2) == 0 'handOver'
 				try next.absorb(s, key: k, senderFill: self.fillByte, senderPad: self.padLength) otherwise panic("churn: the neighbour's mailbox holds a round's hand-overs")
 			end 'handOver' else 'keepIt'
 				keep.push(s)
 			end 'keepIt'
 		end 'make'
-
-		self.built = self.built + made
+		self.built = try self.built + made otherwise panic("out of range")
 		return made
 	end 'round'
 
-	export function absorb(s String, key Tally, senderFill Tally, senderPad Tally)
-		self.absorbed = self.absorbed + (s.byteLength() as Tally)
-
+	export function absorb(mutates self, s String, key Tally, senderFill Tally, senderPad Tally)
+		self.absorbed = try self.absorbed + (s.byteLength() as Tally) otherwise panic("out of range")
 		if not holds(s, key: key, fillByte: senderFill, padLength: senderPad) 'badAbsorb'
-			self.wrong = self.wrong + 1
+			self.wrong = try self.wrong + 1 otherwise panic("out of range")
 		end 'badAbsorb'
 	end 'absorb'
 
@@ -977,20 +951,19 @@ type Churn
 	end 'wrongCount'
 end 'Churn'
 
-type Scavenger
+service Scavenger
 	var passes as Tally
 
 	static function create() returns Self
 		return Self{passes: 0}
 	end 'create'
 
-	export function sweep(count Tally) returns Tally
+	export function sweep(mutates self, count Tally) returns Tally
 		for _ in 0 upto count 'passes'
 			_ = HeapStats.scavenge()
-			self.passes = self.passes + 1
+			self.passes = try self.passes + 1 otherwise panic("out of range")
 			Scheduler.yield()
 		end 'passes'
-
 		return self.passes
 	end 'sweep'
 end 'Scavenger'
@@ -1000,61 +973,58 @@ function main() returns ExitCode
 	let fills = StringArray from ["a", "b", "c", "d", "e", "f"]
 	let pads = TallyArray from [3, 185, 1000, 3700, 9900, 30000]
 	let populations = TallyArray from [1600, 800, 360, 120, 48, 16]
-
-	let handles = ChurnHandleArray.create(0)
-
+	var handles = ChurnHandleArray.create(0)
 	for i in 0 upto ServiceCount 'spawnEach'
 		let fill = try fills.get(i) otherwise panic("churn: fills.get OOB at {i}")
 		let pad = try pads.get(i) otherwise panic("churn: pads.get OOB at {i}")
 		let population = try populations.get(i) otherwise panic("churn: populations.get OOB at {i}")
-
-		handles.push(spawn(capacity: 2048) Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population))
+		let churn = spawn Churn.create(fill.clone(), fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population)
+		handles.push(churn)
 	end 'spawnEach'
-
 	var roundBytes = 0 as Tally
 	var sweeps = 0 as Tally
-
 	for _ in 0 upto Rounds 'eachRound'
-		let replies = TallyPromiseArray.create(0)
+		var replies = TallyPromiseArray.create(0)
 		let sweeping = try scavenger.sweep(SweepsPerRound) otherwise panic("churn: the scavenger's mailbox holds a round")
-
 		for i in 0 upto ServiceCount 'sendEach'
-			let mine = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
-			let next = try handles.get((i + 1) mod ServiceCount) otherwise panic("churn: handles.get OOB at {i}")
-
+			let mine = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
+			let next = (try handles.get((i + 1) mod ServiceCount as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 			replies.push(try mine.round(next) otherwise panic("churn: a service's mailbox holds a round"))
 		end 'sendEach'
-
-		for p in replies 'join'
-			roundBytes = roundBytes + (await p)
+		for p in replies.drain() 'join'
+			roundBytes = try roundBytes + (await p) otherwise panic("out of range")
 		end 'join'
-
 		sweeps = await sweeping
 	end 'eachRound'
-
 	var built = 0 as Tally
 	var absorbed = 0 as Tally
 	var wrong = 0 as Tally
-
 	for i in 0 upto ServiceCount 'collect'
-		let h = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
+		let h = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 		let b = try await h.builtBytes() otherwise 0
 		let a = try await h.absorbedBytes() otherwise 0
 		let w = try await h.wrongCount() otherwise 1
-
 		print("service {i}: built={b} absorbed={a} wrong={w}\n")
-
-		built = built + b
-		absorbed = absorbed + a
-		wrong = wrong + w
+		built = try built + b otherwise panic("out of range")
+		absorbed = try absorbed + a otherwise panic("out of range")
+		wrong = try wrong + w otherwise panic("out of range")
 	end 'collect'
-
 	print("total built={built} absorbed={absorbed} wrong={wrong} rounds={roundBytes} sweeps={sweeps}\n")
-
 	if wrong != 0 'corrupted'
+		for churn2 in handles.drain() 'handlesDrained'
+			churn2.handle.shutdown()
+			churn2.wait()
+		end 'handlesDrained'
+		scavenger.handle.shutdown()
+		scavenger.wait()
 		return 3
 	end 'corrupted'
-
+	for churn3 in handles.drain() 'handlesDrained'
+		churn3.handle.shutdown()
+		churn3.wait()
+	end 'handlesDrained'
+	scavenger.handle.shutdown()
+	scavenger.wait()
 	return 0
 end 'main'
 ```
@@ -1072,6 +1042,7 @@ total built=232972800 absorbed=116486400 wrong=0 rounds=232972800 sweeps=360
 ```
 
 <!-- test: slab-sharding.services-churning-one-size-class-keep-their-sums -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **THE CONTROL FOR SAME-LIST CONTENTION: SIX SERVICES, ONE SIZE CLASS.** The ring and the checks of the first
 case, with every service building 1000-byte pads: all six allocate from class 33 (1152-byte slots, 7 to a
@@ -1085,18 +1056,29 @@ processor holds cached, so the work is in the refill and relist roads on one cla
 program asks the census, before it starts, that the pads do land in class 33 (exit 4 otherwise).
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias StringArray = Array with String
-typealias ChurnHandleArray = Array with Churn.handle
+
+typealias ChurnHandleArray = Array with Churn.owner
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromiseArray = Array with TallyPromise
 
 let ServiceCount = 6
+
 let Rounds = 120
+
 let FramingBytes = 10
+
 let FramingSum = 500
+
 let FirstFillByte = 97
+
 let ProbeObjects = 20
+
 let SharedClass = 33
 
 function digitSum(k Tally) returns Tally
@@ -1107,29 +1089,24 @@ function holds(s String, key Tally, fillByte Tally, padLength Tally) returns boo
 	if (s.byteLength() as Tally) != padLength + FramingBytes 'length'
 		return false
 	end 'length'
-
 	var sum = 0 as Tally
-
 	for b in s.bytes() 'sum'
 		sum = sum + (b as Tally)
 	end 'sum'
-
 	return sum == FramingSum + (2 * digitSum(key)) + (fillByte * padLength)
 end 'holds'
 
 function makePad(fill String, length Tally) returns String
-	let sb = StringBuilder.create()
+	var sb = ""
 	var left = length
-
 	while left > 0 'build'
-		sb.append(fill)
+		sb = "{sb}{fill}"
 		left = left - 1
 	end 'build'
-
-	return sb.build()
+	return sb
 end 'makePad'
 
-type Churn
+service Churn
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -1145,30 +1122,24 @@ type Churn
 	export function round(next Churn.handle) returns Tally
 		let keep = StringArray.create(0)
 		var made = 0 as Tally
-
 		for k in 0 upto self.population 'make'
 			let s = "{k:04}:{self.pad}:{k:04}"
-
 			if not holds(s, key: k, fillByte: self.fillByte, padLength: self.padLength) 'badBuild'
 				self.wrong = self.wrong + 1
 			end 'badBuild'
-
 			made = made + (s.byteLength() as Tally)
-
 			if (k mod 2) == 0 'handOver'
 				try next.absorb(s, key: k, senderFill: self.fillByte, senderPad: self.padLength) otherwise panic("churn: the neighbour's mailbox holds a round's hand-overs")
 			end 'handOver' else 'keepIt'
 				keep.push(s)
 			end 'keepIt'
 		end 'make'
-
 		self.built = self.built + made
 		return made
 	end 'round'
 
 	export function absorb(s String, key Tally, senderFill Tally, senderPad Tally)
 		self.absorbed = self.absorbed + (s.byteLength() as Tally)
-
 		if not holds(s, key: key, fillByte: senderFill, padLength: senderPad) 'badAbsorb'
 			self.wrong = self.wrong + 1
 		end 'badAbsorb'
@@ -1195,11 +1166,9 @@ function landsIn(fill String, length Tally, sizeClass HeapBucketIndex) returns b
 	let pad = makePad(fill, length: length)
 	let held = StringArray.create(0)
 	let before = classCount(sizeClass)
-
 	for k in 0 upto ProbeObjects 'alloc'
 		held.push("{k:04}:{pad}:{k:04}")
 	end 'alloc'
-
 	return classCount(sizeClass) >= before + (held.count() as HeapCount)
 end 'landsIn'
 
@@ -1207,61 +1176,46 @@ function main() returns ExitCode
 	let fills = StringArray from ["a", "b", "c", "d", "e", "f"]
 	let pads = TallyArray from [1000, 1000, 1000, 1000, 1000, 1000]
 	let populations = TallyArray from [360, 360, 360, 360, 360, 360]
-
-	let handles = ChurnHandleArray.create(0)
-
+	var handles = ChurnHandleArray.create(0)
 	for i in 0 upto ServiceCount 'spawnEach'
 		let fill = try fills.get(i) otherwise panic("churn: fills.get OOB at {i}")
 		let pad = try pads.get(i) otherwise panic("churn: pads.get OOB at {i}")
 		let population = try populations.get(i) otherwise panic("churn: populations.get OOB at {i}")
-
 		if not landsIn(fill, length: pad, sizeClass: SharedClass) 'misplaced'
 			return 4
 		end 'misplaced'
-
-		handles.push(spawn(capacity: 2048) Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population))
+		let churn = spawn Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population)
+		handles.push(churn)
 	end 'spawnEach'
-
 	var roundBytes = 0 as Tally
-
 	for _ in 0 upto Rounds 'eachRound'
-		let replies = TallyPromiseArray.create(0)
-
+		var replies = TallyPromiseArray.create(0)
 		for i in 0 upto ServiceCount 'sendEach'
-			let mine = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
-			let next = try handles.get((i + 1) mod ServiceCount) otherwise panic("churn: handles.get OOB at {i}")
-
+			let mine = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
+			let next = (try handles.get((i + 1) mod ServiceCount as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 			replies.push(try mine.round(next) otherwise panic("churn: a service's mailbox holds a round"))
 		end 'sendEach'
-
-		for p in replies 'join'
+		for p in replies.drain() 'join'
 			roundBytes = roundBytes + (await p)
 		end 'join'
 	end 'eachRound'
-
 	var built = 0 as Tally
 	var absorbed = 0 as Tally
 	var wrong = 0 as Tally
-
 	for i in 0 upto ServiceCount 'collect'
-		let h = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
+		let h = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 		let b = try await h.builtBytes() otherwise 0
 		let a = try await h.absorbedBytes() otherwise 0
 		let w = try await h.wrongCount() otherwise 1
-
 		print("service {i}: built={b} absorbed={a} wrong={w}\n")
-
 		built = built + b
 		absorbed = absorbed + a
 		wrong = wrong + w
 	end 'collect'
-
 	print("total built={built} absorbed={absorbed} wrong={wrong} rounds={roundBytes}\n")
-
 	if wrong != 0 'corrupted'
 		return 3
 	end 'corrupted'
-
 	return 0
 end 'main'
 ```
@@ -1279,6 +1233,7 @@ total built=261792000 absorbed=130896000 wrong=0 rounds=261792000
 ```
 
 <!-- test: slab-sharding.services-churning-one-size-class-keep-their-sums-while-another-service-scavenges -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- procs: 4 -->
 **THE TWO CASES ABOVE, JOINED: SIX SERVICES ON ONE SIZE CLASS, A SEVENTH SCAVENGING UNDER THEM.** The ring, the
 pads and the checks of the one-class case (all six build 1000-byte pads in class 33, each hands every second
@@ -1296,20 +1251,33 @@ class's list by then, so the figure is exactly 0 whichever processor ran which s
 list dropped, with every slot free, is one no pass can reach and reads as parked (exit 5).
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias StringArray = Array with String
-typealias ChurnHandleArray = Array with Churn.handle
+
+typealias ChurnHandleArray = Array with Churn.owner
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromiseArray = Array with TallyPromise
 
 let ServiceCount = 6
+
 let Rounds = 120
+
 let FramingBytes = 10
+
 let FramingSum = 500
+
 let FirstFillByte = 97
+
 let ProbeObjects = 20
+
 let SharedClass = 33
+
 let SweepsPerRound = 3
+
 let SettlingPasses = 2
 
 function digitSum(k Tally) returns Tally
@@ -1320,29 +1288,24 @@ function holds(s String, key Tally, fillByte Tally, padLength Tally) returns boo
 	if (s.byteLength() as Tally) != padLength + FramingBytes 'length'
 		return false
 	end 'length'
-
 	var sum = 0 as Tally
-
 	for b in s.bytes() 'sum'
 		sum = sum + (b as Tally)
 	end 'sum'
-
 	return sum == FramingSum + (2 * digitSum(key)) + (fillByte * padLength)
 end 'holds'
 
 function makePad(fill String, length Tally) returns String
-	let sb = StringBuilder.create()
+	var sb = ""
 	var left = length
-
 	while left > 0 'build'
-		sb.append(fill)
+		sb = "{sb}{fill}"
 		left = left - 1
 	end 'build'
-
-	return sb.build()
+	return sb
 end 'makePad'
 
-type Churn
+service Churn
 	var pad as String
 	var padLength as Tally
 	var fillByte as Tally
@@ -1358,30 +1321,24 @@ type Churn
 	export function round(next Churn.handle) returns Tally
 		let keep = StringArray.create(0)
 		var made = 0 as Tally
-
 		for k in 0 upto self.population 'make'
 			let s = "{k:04}:{self.pad}:{k:04}"
-
 			if not holds(s, key: k, fillByte: self.fillByte, padLength: self.padLength) 'badBuild'
 				self.wrong = self.wrong + 1
 			end 'badBuild'
-
 			made = made + (s.byteLength() as Tally)
-
 			if (k mod 2) == 0 'handOver'
 				try next.absorb(s, key: k, senderFill: self.fillByte, senderPad: self.padLength) otherwise panic("churn: the neighbour's mailbox holds a round's hand-overs")
 			end 'handOver' else 'keepIt'
 				keep.push(s)
 			end 'keepIt'
 		end 'make'
-
 		self.built = self.built + made
 		return made
 	end 'round'
 
 	export function absorb(s String, key Tally, senderFill Tally, senderPad Tally)
 		self.absorbed = self.absorbed + (s.byteLength() as Tally)
-
 		if not holds(s, key: key, fillByte: senderFill, padLength: senderPad) 'badAbsorb'
 			self.wrong = self.wrong + 1
 		end 'badAbsorb'
@@ -1400,7 +1357,7 @@ type Churn
 	end 'wrongCount'
 end 'Churn'
 
-type Scavenger
+service Scavenger
 	var passes as Tally
 
 	static function create() returns Self
@@ -1413,7 +1370,6 @@ type Scavenger
 			self.passes = self.passes + 1
 			Scheduler.yield()
 		end 'passes'
-
 		return self.passes
 	end 'sweep'
 end 'Scavenger'
@@ -1430,11 +1386,9 @@ function landsIn(fill String, length Tally, sizeClass HeapBucketIndex) returns b
 	let pad = makePad(fill, length: length)
 	let held = StringArray.create(0)
 	let before = classCount(sizeClass)
-
 	for k in 0 upto ProbeObjects 'alloc'
 		held.push("{k:04}:{pad}:{k:04}")
 	end 'alloc'
-
 	return classCount(sizeClass) >= before + (held.count() as HeapCount)
 end 'landsIn'
 
@@ -1442,75 +1396,56 @@ function main() returns ExitCode
 	let fills = StringArray from ["a", "b", "c", "d", "e", "f"]
 	let pads = TallyArray from [1000, 1000, 1000, 1000, 1000, 1000]
 	let populations = TallyArray from [360, 360, 360, 360, 360, 360]
-
-	let handles = ChurnHandleArray.create(0)
-
+	var handles = ChurnHandleArray.create(0)
 	for i in 0 upto ServiceCount 'spawnEach'
 		let fill = try fills.get(i) otherwise panic("churn: fills.get OOB at {i}")
 		let pad = try pads.get(i) otherwise panic("churn: pads.get OOB at {i}")
 		let population = try populations.get(i) otherwise panic("churn: populations.get OOB at {i}")
-
 		if not landsIn(fill, length: pad, sizeClass: SharedClass) 'misplaced'
 			return 4
 		end 'misplaced'
-
-		handles.push(spawn(capacity: 2048) Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population))
+		let churn = spawn Churn.create(fill, fillByte: (FirstFillByte + i) as Tally, padLength: pad, population: population)
+		handles.push(churn)
 	end 'spawnEach'
-
 	let scavenger = spawn Scavenger.create()
-
 	var roundBytes = 0 as Tally
 	var sweeps = 0 as Tally
-
 	for _ in 0 upto Rounds 'eachRound'
-		let replies = TallyPromiseArray.create(0)
+		var replies = TallyPromiseArray.create(0)
 		let sweeping = try scavenger.sweep(SweepsPerRound) otherwise panic("churn: the scavenger's mailbox holds a round")
-
 		for i in 0 upto ServiceCount 'sendEach'
-			let mine = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
-			let next = try handles.get((i + 1) mod ServiceCount) otherwise panic("churn: handles.get OOB at {i}")
-
+			let mine = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
+			let next = (try handles.get((i + 1) mod ServiceCount as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 			replies.push(try mine.round(next) otherwise panic("churn: a service's mailbox holds a round"))
 		end 'sendEach'
-
-		for p in replies 'join'
+		for p in replies.drain() 'join'
 			roundBytes = roundBytes + (await p)
 		end 'join'
-
 		sweeps = await sweeping
 	end 'eachRound'
-
 	var built = 0 as Tally
 	var absorbed = 0 as Tally
 	var wrong = 0 as Tally
-
 	for i in 0 upto ServiceCount 'collect'
-		let h = try handles.get(i) otherwise panic("churn: handles.get OOB at {i}")
+		let h = (try handles.get(i as Count) otherwise panic("churn: handles.get OOB at {i}")).handle
 		let b = try await h.builtBytes() otherwise 0
 		let a = try await h.absorbedBytes() otherwise 0
 		let w = try await h.wrongCount() otherwise 1
-
 		print("service {i}: built={b} absorbed={a} wrong={w}\n")
-
 		built = built + b
 		absorbed = absorbed + a
 		wrong = wrong + w
 	end 'collect'
-
 	print("total built={built} absorbed={absorbed} wrong={wrong} rounds={roundBytes} sweeps={sweeps}\n")
-
 	if wrong != 0 'corrupted'
 		return 3
 	end 'corrupted'
-
 	for _ in 0 upto SettlingPasses 'settle'
 		_ = HeapStats.scavenge()
 	end 'settle'
-
 	if parkedBytes() != 0 'spanLost'
 		return 5
 	end 'spanLost'
-
 	return 0
 end 'main'
 ```

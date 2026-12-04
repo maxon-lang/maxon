@@ -1,0 +1,42 @@
+// A constant that a function only passes on to a loop of calls, which pick their code by it, folds through both: the call
+// of the function is copied although no loop holds it (it holds one), and the call of the dispatch in the copy's loop is
+// copied too, since the constants decide three of its tests. SHA-256 reads its words that way, through a wrapper of the
+// library's that picks the access by a width and an order.
+// expect-ir: total does not call readAll
+// expect-ir: total does not call wordOf
+
+function byteOf(bytes ByteArray, at Count) returns Count
+	return (try bytes.get(at) otherwise 0) as Count
+end 'byteOf'
+
+function wordOf(bytes ByteArray, at Count, width Count, bigFirst bool) returns Count
+	if width == 2 then return byteOf(bytes, at: at)
+	if width == 4 then return try byteOf(bytes, at: at) * 256 + byteOf(bytes, at: at + 1) otherwise 0
+	if width == 8 then return try byteOf(bytes, at: at) * 65536 + byteOf(bytes, at: at + 1) otherwise 0
+	var word = 0 as Count
+	for i in 0 upto width 'eachByte'
+		word = try word * 256 + byteOf(bytes, at: at + i) otherwise 0
+	end 'eachByte'
+	return word
+end 'wordOf'
+
+function readAll(mutates words Array with Count, bytes ByteArray, count Count, width Count, bigFirst bool)
+	for i in 0 upto count 'eachWord'
+		words.push(wordOf(bytes, at: try i * width otherwise 0, width: width, bigFirst: bigFirst))
+	end 'eachWord'
+end 'readAll'
+
+function total(mutates words Array with Count, bytes ByteArray)
+	readAll(words, bytes: bytes, count: 16, width: 8, bigFirst: true)
+end 'total'
+
+function main() returns ExitCode
+	var bytes = ByteArray.create(0)
+	for i in 0 upto 64 'fill'
+		bytes.push(i as Byte)
+	end 'fill'
+	var words = Array.create(0) as Array with Count
+	total(words, bytes: bytes)
+	print("{words.count()}\n")
+	return 0
+end 'main'

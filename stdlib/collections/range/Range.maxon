@@ -1,0 +1,82 @@
+/// Range and OpenRange — first-class iterable values produced by `start to end`
+/// and `start upto end` expressions when used outside a for-in header.
+///
+/// In a for-in header, `to`/`upto` is still desugared directly to a while loop
+/// for performance (no allocation, no per-iteration error path). Used in
+/// expression position — bound to a variable, passed as an argument, or
+/// receiver of `.createIterator()` / `.withIterator()` — `to` constructs a
+/// Range and `upto` constructs an OpenRange.
+///
+/// @category Collections
+public typealias RangeBound = int(i64.min to i64.max)
+
+// How many steps the iterator has taken. Non-negative because `pos` starts at `first` and `retreat`
+// refuses to go below it, and it is minted at the one `as IterPos` cast in `index()`, a door that
+// refuses a negative signed difference. A `RangeBound` span wider than `i64.max` cannot be represented
+// by the subtraction that produces this, so a wrapped difference is an overflow and the guard is
+// right to refuse it rather than report a negative step count.
+public typealias IterPos = int(0 to u64.max)
+
+/// Iterator for both Range and OpenRange. Stores the inclusive last value so a
+/// single comparison per step suffices.
+public type RangeIterator implements core.Iterator with RangeBound, core.BidirectionalIterator
+	export let first as RangeBound
+	export let last as RangeBound
+	export var pos as RangeBound
+
+	public static function create(first RangeBound, last RangeBound) returns Self throws IterationError
+		if last < first then throw IterationError.exhausted
+		return Self{first: first, last: last, pos: first}
+	end 'create'
+
+	public function current() returns RangeBound
+		return pos
+	end 'current'
+
+	public function index() returns IterPos
+		return try (pos - first) as IterPos otherwise panic("out of range")
+	end 'index'
+
+	public function advance(mutates self) throws IterationError
+		if pos == last then throw IterationError.exhausted
+		pos = try pos + 1 otherwise panic("out of range")
+	end 'advance'
+
+	public function retreat(mutates self) throws IterationError
+		if pos == first then throw IterationError.atStart
+		pos = try pos - 1 otherwise panic("out of range")
+	end 'retreat'
+end 'RangeIterator'
+
+/// Inclusive range: iterates from start through finish (both endpoints visited).
+public type Range implements core.Iterable with (RangeBound, RangeIterator)
+	export let start as RangeBound
+	export let finish as RangeBound
+
+	public static function create(start RangeBound, finish RangeBound) returns Self
+		return Self{start: start, finish: finish}
+	end 'create'
+
+	/// Create a fresh iterator positioned at start.
+	/// Throws IterationError.exhausted if finish < start (empty range).
+	public function createIterator() returns RangeIterator throws IterationError
+		return try RangeIterator.create(start, last: finish)
+	end 'createIterator'
+end 'Range'
+
+/// Half-open range: iterates from start up to but not including endExclusive.
+public type OpenRange implements core.Iterable with (RangeBound, RangeIterator)
+	export let start as RangeBound
+	let endExclusive as RangeBound
+
+	public static function create(start RangeBound, endExclusive RangeBound) returns Self
+		return Self{start: start, endExclusive: endExclusive}
+	end 'create'
+
+	/// Create a fresh iterator positioned at start.
+	/// Throws IterationError.exhausted if endExclusive <= start (empty range).
+	public function createIterator() returns RangeIterator throws IterationError
+		if endExclusive <= start then throw IterationError.exhausted
+		return try RangeIterator.create(start, last: endExclusive - 1)
+	end 'createIterator'
+end 'OpenRange'

@@ -1,0 +1,57 @@
+// The push benchmark (bench/README.md, "push"): what a push costs an element of a ByteArray and of an array of Counts, the
+// array cleared and filled again into the room it keeps, against Go's append of the same (bench/push/gobench).
+//
+//	push <rounds>
+//
+// Each lane pushes 4096 elements rounds times and prints `result <lane> <ns a round> <ps an element>`, and a checksum the
+// arrays feed, so no lane is optimized away.
+typealias Rounds = int(1 to 100000000)
+
+typealias Counts = Array with Count
+
+let laneElements = 4096 as Count
+
+function lane(name String, rounds Rounds, started InstantNanos, sum Count)
+	let took = try Clock.nowNanos() - started otherwise 0
+	let perRound = took / (rounds as Count)
+	print("result {name} {perRound} ns {(try perRound * 1000 otherwise 0) / laneElements} ps/element  (sum {sum})\n")
+end 'lane'
+
+function digits(text String) returns Count
+	var value = 0 as Count
+	for i in 0 upto text.byteLength() 'each'
+		let digit = try (text.byteAt(i) as Count) - 48 otherwise return 0
+		if digit > 9 then return 0
+		value = try value * 10 + digit otherwise return 0
+	end 'each'
+	return value
+end 'digits'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let given = try args.get(1) otherwise "0"
+	let rounds = try digits(given) as Rounds otherwise 20000
+	var bytes = ByteArray.create(laneElements, zeroed: false)
+	var sum = 0 as Count
+	var started = Clock.nowNanos()
+	for r in 0 upto rounds as Count 'bytes'
+		bytes.clear()
+		for i in 0 upto laneElements 'each'
+			bytes.push(((i + r) mod 251) as Byte)
+		end 'each'
+		sum = try sum + (try bytes.get(r mod laneElements) otherwise 0) as Count otherwise 0
+	end 'bytes'
+	lane("push-bytes-4k", rounds: rounds, started: started, sum: sum)
+	var words = Counts.create(laneElements)
+	sum = 0
+	started = Clock.nowNanos()
+	for r in 0 upto rounds as Count 'words'
+		words.clear()
+		for i in 0 upto laneElements 'each'
+			words.push(i + r)
+		end 'each'
+		sum = try sum + (try words.get(r mod laneElements) otherwise 0) otherwise 0
+	end 'words'
+	lane("push-words-4k", rounds: rounds, started: started, sum: sum)
+	return 0
+end 'main'

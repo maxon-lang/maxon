@@ -27,7 +27,8 @@ a `mutable` parameter must be writable, and one to an `immutable` parameter must
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias Step = function(mutable Counter) returns Tally
+
+typealias Step = function(mutates Counter) returns Tally
 
 type Counter
 	var n as Tally
@@ -36,22 +37,22 @@ type Counter
 		return Self{n: 0}
 	end 'create'
 
-	function bump() returns Tally
-		self.n = self.n + 1
+	function bump(mutates self) returns Tally
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return self.n
 	end 'bump'
 end 'Counter'
 
-function advance(counter mutable Counter) returns Tally
+function advance(mutates counter Counter) returns Tally
 	return counter.bump()
 end 'advance'
 
-function apply(step Step, counter Counter) returns Tally
+function apply(step Step, mutates counter Counter) returns Tally
 	return step(counter)
 end 'apply'
 
 function main() returns ExitCode
-	let counter = Counter.create()
+	var counter = Counter.create()
 	let first = apply(advance, counter: counter)
 	let second = apply(advance, counter: counter)
 	print("{first} {second}\n")
@@ -66,13 +67,14 @@ end 'main'
 ```
 
 <!-- test: capability-qualifiers.a-conformer-that-writes-its-receiver-is-accepted-when-the-requirement-declares-mutable-self -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 `Grows.grow` declares `mutable self`, so `Bag.grow` conforms, and `stretch` writes the bag it was handed.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Grows
-	function grow(mutable self, by Tally)
+	function grow(mutates self, by Tally)
 end 'Grows'
 
 type Bag implements Grows
@@ -110,11 +112,14 @@ end 'main'
 ```
 
 <!-- test: capability-qualifiers.error.a-function-value-whose-result-is-not-declared-isolated-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Make` promises an isolated result, and `build` does not declare one, so a caller could not rely on it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias Make = function() returns isolated Box
+
+typealias Make = function() returns Box
 
 type Box
 	var n as Tally
@@ -152,7 +157,8 @@ error E3210: <fragment>:27:14: function value for 'Make' does not declare `retur
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias Make = function() returns isolated Box
+
+typealias Make = function() returns Box
 
 type Box
 	var n as Tally
@@ -166,7 +172,7 @@ type Box
 	end 'count'
 end 'Box'
 
-function fresh() returns isolated Box
+function fresh() returns Box
 	return Box.create()
 end 'fresh'
 
@@ -189,11 +195,14 @@ end 'main'
 ```
 
 <!-- test: capability-qualifiers.error.a-function-value-whose-result-is-not-declared-immutable-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Frozen` promises an immutable result, and `current` hands back a mutable field.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias Frozen = function() returns immutable Box
+
+typealias Frozen = function() returns Box
 
 type Box
 	export var n as Tally
@@ -223,10 +232,11 @@ error E3210: <fragment>:23:14: function value for 'Frozen' does not declare `ret
 ```
 
 <!-- test: capability-qualifiers.error.a-capability-alias-of-a-value-type-is-refused -->
+<!-- positions: moved -->
 A capability alias qualifies a record, and an `int` belongs to no region, so `immutable` on it is refused as it is on a result.
 
 ```maxon
-typealias A = immutable int
+typealias A = int
 
 function main() returns ExitCode
 	return 0
@@ -237,6 +247,7 @@ error E2010: <fragment>:2:15: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: capability-qualifiers.a-tuple-element-qualifier-in-a-parameter-a-field-and-a-result-runs -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 `(immutable Box, Box)` qualifies its first element wherever a tuple type is written: a parameter, a field and a result all read the frozen element and write the live one.
 
 ```maxon
@@ -251,9 +262,9 @@ type Box
 end 'Box'
 
 type Holder
-	var pair as (immutable Box, Box)
+	var pair as (Box, Box)
 
-	static function create(first immutable Box, second Box) returns Self
+	static function create(first frozen with Box, second Box) returns Self
 		return Self{pair: (first, second)}
 	end 'create'
 
@@ -263,16 +274,16 @@ type Holder
 	end 'weigh'
 end 'Holder'
 
-function pairOf(first immutable Box, second Box) returns (immutable Box, Box)
+function pairOf(first frozen with Box, second Box) returns (Box, Box)
 	return (first, second)
 end 'pairOf'
 
-function total(pair (immutable Box, Box)) returns Tally
+function total(pair (Box, Box)) returns Tally
 	return pair.0.n + pair.1.n
 end 'total'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(1)
+	let frozen = freeze(Box.create(1))
 	let live = Box.create(2)
 	let holder = Holder.create(frozen, second: live)
 	print("{total(pairOf(frozen, second: live))} {holder.weigh()} {live.n}\n")
@@ -287,6 +298,7 @@ end 'main'
 ```
 
 <!-- test: capability-qualifiers.a-generic-method-with-a-receiver-capability-takes-its-arguments -->
+<!-- skip: receiver capability 'immutable self' is not supported in minimaxon -->
 A receiver capability is not a parameter: a generic method that writes `immutable self` binds its first argument to the first parameter after it.
 
 ```maxon
@@ -299,11 +311,11 @@ type Box
 		return Self{n: n}
 	end 'create'
 
+	// TODO: receiver capability 'immutable self' is not supported in minimaxon
 	function pick(immutable self, item T, extra Level) uses T returns T
 		if extra > self.n 'taller'
 			return item
 		end 'taller'
-
 		return item
 	end 'pick'
 end 'Box'

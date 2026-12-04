@@ -1,0 +1,27 @@
+// A pin is taken and released on one green thread, which a service's own thread does as well as main; what a message is sent
+// instead is a scalar that holds no handle, the pin's depth.
+service Pinner
+	var depth as Count
+
+	static function create() returns Self
+		return Self{depth: 0}
+	end 'create'
+
+	export function pinned(mutates self, others Count) returns Count
+		let pin = MachinePin.acquire()
+		self.depth = others
+		pin.release()
+		return self.depth
+	end 'pinned'
+end 'Pinner'
+
+function main() returns ExitCode
+	let pin = MachinePin.acquire()
+	let depth = Scheduler.pinDepth()
+	let pinner = spawn Pinner.create()
+	_ = try await pinner.pinned(depth) otherwise 0
+	pinner.handle.shutdown()
+	pinner.wait()
+	pin.release()
+	return 0
+end 'main'

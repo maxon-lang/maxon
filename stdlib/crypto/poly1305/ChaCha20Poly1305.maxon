@@ -1,0 +1,245 @@
+/// ChaCha20-Poly1305 authenticated encryption (RFC 8439) with a 12-byte nonce and a 16-byte tag.
+/// @category Crypto
+let chaCha20Poly1305KeyBytes = 32
+
+let chaCha20Poly1305NonceBytes = 12
+
+let chaCha20Poly1305TagBytes = 16
+
+// chaCha20Poly1305TagWordBytes is the bytes of each of the tag's two little-endian words.
+let chaCha20Poly1305TagWordBytes = 8
+
+let chaCha20Poly1305PaddingBlockBytes = 16
+
+let chaCha20Poly1305LengthFieldBytes = 8
+
+let chaCha20Poly1305OneTimeKeyBlock = 0
+
+let chaCha20Poly1305FirstDataBlock = 1
+
+// 2^32 − 1 blocks of 64 bytes: the most the 32-bit counter covers from `chaCha20Poly1305FirstDataBlock` on.
+let chaCha20Poly1305MaxPlaintextBytes = 274877906880
+
+let chaCha20Poly1305ZeroByte = 0 as Byte
+
+// An open in place hashes and decrypts its ciphertext in stretches of this many bytes, a whole number of ChaCha20's blocks
+// and of Poly1305's, each still in the cache when it is decrypted.
+let chaCha20Poly1305StretchBytes = 4096
+
+let chaCha20Poly1305BlockShift = 6
+
+let chaCha20Poly1305BlockBytes = 64
+
+// The vector routine of ChaCha20 makes its key stream in groups of this many blocks, whatever is asked of it, so the
+// one-time key's block and the blocks of a record that fits beside it in one group are made by one call, as Go's buffered
+// cipher shares them: a seal or an open of at most chaCha20Poly1305SharedGroupTextBytes takes its key from the group's first
+// block and its data's key stream from the blocks after it.
+let chaCha20Poly1305GroupBlocks = 4
+
+let chaCha20Poly1305GroupBytes = chaCha20Poly1305GroupBlocks * chaCha20Poly1305BlockBytes
+
+let chaCha20Poly1305SharedGroupTextBytes = chaCha20Poly1305GroupBytes - chaCha20Poly1305BlockBytes
+
+let chaCha20Poly1305WordBytes = 8
+
+function chaCha20Poly1305PadToBlock(mutates buffer ByteArray)
+	while buffer.count() mod chaCha20Poly1305PaddingBlockBytes != 0 'padding'
+		buffer.push(chaCha20Poly1305ZeroByte)
+	end 'padding'
+end 'chaCha20Poly1305PadToBlock'
+
+/// ChaCha20-Poly1305 under one 32-byte key.
+public type ChaCha20Poly1305 implements aead.Aead
+	// Not zeroed when the cipher is dropped: there is no destructor hook to do it.
+	export var key as ByteArray
+
+	/// The cipher for a copy of `key`, or `invalidKeyLength`.
+	public static function create(key ByteArray) returns ChaCha20Poly1305 throws aead.AeadError
+		if key.count() != chaCha20Poly1305KeyBytes then throw aead.AeadError.invalidKeyLength
+		return Self{key: key.clone()}
+	end 'create'
+
+	public function seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte) returns ByteArray throws aead.AeadError
+		try aead.aeadRequireNonce(nonce, nonceBytes: chaCha20Poly1305NonceBytes)
+		try aead.aeadRequirePlaintextLength(plaintext, limit: chaCha20Poly1305MaxPlaintextBytes)
+		var sealed = apply(nonce, counter: chaCha20Poly1305FirstDataBlock, data: plaintext)
+		let tag = authenticate(nonce, additionalData: additionalData, ciphertext: sealed)
+		sealed.append(tag)
+		return sealed
+	end 'seal'
+
+	public function open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte) returns ByteArray throws aead.AeadError
+		try aead.aeadRequireNonce(nonce, nonceBytes: chaCha20Poly1305NonceBytes)
+		let parts = try aead.aeadSplitSealed(sealed, tagBytes: chaCha20Poly1305TagBytes, plaintextLimit: chaCha20Poly1305MaxPlaintextBytes)
+		let expected = authenticate(nonce, additionalData: additionalData, ciphertext: parts.ciphertext)
+		try aead.aeadRequireTag(expected, received: parts.tag)
+		return apply(nonce, counter: chaCha20Poly1305FirstDataBlock, data: parts.ciphertext)
+	end 'open'
+
+	/// Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag into the 16
+	/// bytes from `until`; the buffer is never grown. A range longer than the cipher takes is
+	/// `plaintextTooLong`, and a nonce not of 12 bytes `invalidNonceLength`; on any error `buffer` is exactly
+	/// as given. The range is the caller's obligation (the rule of the offset forms, `aead.Aead`).
+	public function sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte) throws aead.AeadError
+		try aead.aeadRequireNonce(nonce, nonceBytes: chaCha20Poly1305NonceBytes)
+		try aead.aeadRequireLength(from, until: until, limit: chaCha20Poly1305MaxPlaintextBytes)
+		if until - from <= chaCha20Poly1305SharedGroupTextBytes 'shared'
+			var group = ByteArray.create(chaCha20Poly1305GroupBytes)
+			applyInPlace(nonce, counter: chaCha20Poly1305OneTimeKeyBlock, buffer: group, from: 0, until: group.count())
+			var shortMac = Poly1305Aead.start(try group.slice(0, endIndex: chaCha20Poly1305KeyBytes) otherwise panic("ChaCha20Poly1305: the key lies in the group"), additionalData: additionalData)
+			xorFromGroup(buffer, from: from, until: until, group: group)
+			shortMac.absorb(buffer, from: from, until: until)
+			zeroGroup(group)
+			let (short0, short1) = shortMac.tag(additionalData.count(), textBytes: until - from)
+			try buffer.writeWord64(until as Count, value: short0 as Word64) otherwise panic("ChaCha20Poly1305: the tag lies after the range")
+			try buffer.writeWord64((until as Count) + chaCha20Poly1305TagWordBytes, value: short1 as Word64) otherwise panic("ChaCha20Poly1305: the tag lies after the range")
+			return
+		end 'shared'
+		// One pass: each stretch of the plaintext is encrypted and then hashed while it is at hand.
+		var oneTimeKey = ByteArray.create(chaCha20Poly1305KeyBytes)
+		fillOneTimeKey(nonce, stream: oneTimeKey)
+		var mac = Poly1305Aead.start(oneTimeKey, additionalData: additionalData)
+		var at = from
+		// The count is tested again each stretch: a call that mutates the buffer leaves the analysis nothing of its count.
+		while at < until and until <= buffer.count() 'stretches'
+			var stretchEnd = at + chaCha20Poly1305StretchBytes
+			if stretchEnd > until then stretchEnd = until
+			let counter = try (chaCha20Poly1305FirstDataBlock + ((at - from) shr chaCha20Poly1305BlockShift)) as chacha.ChaCha20Counter otherwise panic("ChaCha20Poly1305: the counter of a range no longer than the limit")
+			applyInPlace(nonce, counter: counter, buffer: buffer, from: at, until: stretchEnd)
+			mac.absorb(buffer, from: at, until: stretchEnd)
+			at = stretchEnd
+		end 'stretches'
+		zeroGroup(oneTimeKey)
+		let (tag0, tag1) = mac.tag(additionalData.count(), textBytes: until - from)
+		try buffer.writeWord64(until as Count, value: tag0 as Word64) otherwise panic("ChaCha20Poly1305: the tag lies after the range")
+		try buffer.writeWord64((until as Count) + chaCha20Poly1305TagWordBytes, value: tag1 as Word64) otherwise panic("ChaCha20Poly1305: the tag lies after the range")
+	end 'sealInPlace'
+
+	/// Takes `buffer`'s bytes from `from` to `until` as a ciphertext followed by its 16-byte tag and
+	/// decrypts the ciphertext where it is, in one pass with the tag's hash: the plaintext is left in the
+	/// bytes from `from` to `until` - 16, and the 16 bytes of the tag are unspecified. A tag that does not
+	/// match zeroes the bytes from `from` to `until` - 16 before `authenticationFailed` is thrown, so no
+	/// unauthenticated plaintext is given back and the ciphertext is lost. An error found before any byte
+	/// is written, a nonce not of 12 bytes (`invalidNonceLength`), a range shorter than a tag
+	/// (`authenticationFailed`) or longer than the cipher takes (`plaintextTooLong`), leaves `buffer`
+	/// exactly as given. The range is the caller's obligation (the rule of the offset forms, `aead.Aead`).
+	public function openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte) throws aead.AeadError
+		try aead.aeadRequireNonce(nonce, nonceBytes: chaCha20Poly1305NonceBytes)
+		try aead.aeadRequireLength(from, until: until, limit: try chaCha20Poly1305MaxPlaintextBytes + chaCha20Poly1305TagBytes otherwise panic("out of range"))
+		if until - from < chaCha20Poly1305TagBytes then throw aead.AeadError.authenticationFailed
+		let textEnd = until - chaCha20Poly1305TagBytes
+		if textEnd - from <= chaCha20Poly1305SharedGroupTextBytes 'shared'
+			var group = ByteArray.create(chaCha20Poly1305GroupBytes)
+			applyInPlace(nonce, counter: chaCha20Poly1305OneTimeKeyBlock, buffer: group, from: 0, until: group.count())
+			var shortMac = Poly1305Aead.start(try group.slice(0, endIndex: chaCha20Poly1305KeyBytes) otherwise panic("ChaCha20Poly1305: the key lies in the group"), additionalData: additionalData)
+			shortMac.absorb(buffer, from: from, until: textEnd)
+			let (short0, short1) = shortMac.tag(additionalData.count(), textBytes: textEnd - from)
+			let shortReceived0 = buffer.readWord64(textEnd)
+			let shortReceived1 = buffer.readWord64(textEnd + chaCha20Poly1305TagWordBytes)
+			if ((shortReceived0 xor (short0 as Word64)) or (shortReceived1 xor (short1 as Word64))) != 0 'forgedShort'
+				zeroGroup(group)
+				aead.aeadZeroRange(buffer, from: from, until: textEnd)
+				throw aead.AeadError.authenticationFailed
+			end 'forgedShort'
+			xorFromGroup(buffer, from: from, until: textEnd, group: group)
+			zeroGroup(group)
+			return
+		end 'shared'
+		// One pass: each stretch of the ciphertext is hashed and then decrypted while it is at hand, and a tag that does not
+		// match zeroes what was decrypted, so no unauthenticated plaintext is given back.
+		var oneTimeKey = ByteArray.create(chaCha20Poly1305KeyBytes)
+		fillOneTimeKey(nonce, stream: oneTimeKey)
+		var mac = Poly1305Aead.start(oneTimeKey, additionalData: additionalData)
+		var at = from
+		while at < textEnd and textEnd <= buffer.count() 'stretches'
+			var stretchEnd = at + chaCha20Poly1305StretchBytes
+			if stretchEnd > textEnd then stretchEnd = textEnd
+			mac.absorb(buffer, from: at, until: stretchEnd)
+			let counter = try (chaCha20Poly1305FirstDataBlock + ((at - from) shr chaCha20Poly1305BlockShift)) as chacha.ChaCha20Counter otherwise panic("ChaCha20Poly1305: the counter of a range no longer than the limit")
+			applyInPlace(nonce, counter: counter, buffer: buffer, from: at, until: stretchEnd)
+			at = stretchEnd
+		end 'stretches'
+		zeroGroup(oneTimeKey)
+		let (tag0, tag1) = mac.tag(additionalData.count(), textBytes: textEnd - from)
+		// The received tag's words are compared with the expected ones without a branch on any byte: one test of the
+		// difference of both, as constantTimeEqual's.
+		let received0 = try buffer.readWord64(textEnd) otherwise panic("ChaCha20Poly1305: the tag lies in the range")
+		let received1 = try buffer.readWord64(textEnd + chaCha20Poly1305TagWordBytes) otherwise panic("ChaCha20Poly1305: the tag lies in the range")
+		if ((received0 xor (tag0 as Word64)) or (received1 xor (tag1 as Word64))) != 0 'forged'
+			aead.aeadZeroRange(buffer, from: from, until: textEnd)
+			throw aead.AeadError.authenticationFailed
+		end 'forged'
+	end 'openInPlace'
+
+	// xorFromGroup XORs buffer's bytes from from to until, at most chaCha20Poly1305SharedGroupTextBytes of them, with the key
+	// stream of the group's blocks after the first, a word at a time and then the bytes left.
+	function xorFromGroup(mutates buffer ByteArray, from ElementIndex, until ElementIndex, group ByteArray)
+		var at = from
+		var stream = chaCha20Poly1305BlockBytes as Count
+		while (try (at as Count) + chaCha20Poly1305WordBytes otherwise panic("out of range")) <= until 'words'
+			let word = (try buffer.readWord64(at as Count) otherwise panic("ChaCha20Poly1305: the record lies in the buffer")) xor (try group.readWord64(stream) otherwise panic("ChaCha20Poly1305: the record fits the group"))
+			try buffer.writeWord64(at as Count, value: word) otherwise panic("ChaCha20Poly1305: the record lies in the buffer")
+			at = try at + chaCha20Poly1305WordBytes otherwise panic("out of range")
+			stream = try stream + chaCha20Poly1305WordBytes otherwise panic("out of range")
+		end 'words'
+		while at < until 'bytes'
+			let byte = (try buffer.get(at) otherwise panic("ChaCha20Poly1305: the record lies in the buffer")) xor (try group.get(stream) otherwise panic("ChaCha20Poly1305: the record fits the group"))
+			try buffer.set(at, value: byte) otherwise panic("ChaCha20Poly1305: the record lies in the buffer")
+			at = at + 1
+			stream = try stream + 1 otherwise panic("out of range")
+		end 'bytes'
+	end 'xorFromGroup'
+
+	// zeroGroup writes zeros over key stream that a seal or an open is done with, a word at a time: the key and the stream of
+	// a record are no data to leave in the frame for the next call to find.
+	function zeroGroup(mutates stream ByteArray)
+		var at = 0 as Count
+		while (at + chaCha20Poly1305WordBytes) <= stream.count() 'words'
+			stream.writeWord64(at, value: 0)
+			at = at + chaCha20Poly1305WordBytes
+		end 'words'
+	end 'zeroGroup'
+
+	// fillOneTimeKey writes the first block's key stream over stream, which the caller holds: an array of the key's bytes that a
+	// seal or an open makes, which stays in its frame.
+	function fillOneTimeKey(nonce ArrayView with Byte, mutates stream ByteArray)
+		applyInPlace(nonce, counter: chaCha20Poly1305OneTimeKeyBlock, buffer: stream, from: 0, until: stream.count())
+	end 'fillOneTimeKey'
+
+	function applyInPlace(nonce ArrayView with Byte, counter chacha.ChaCha20Counter, mutates buffer ByteArray, from ElementIndex, until ElementIndex)
+		requires from <= until
+		requires until <= buffer.count()
+
+		try chacha.ChaCha20.xorKeyStreamInPlace(key, nonce: nonce, counter: counter, buffer: buffer, from: from, until: until) otherwise (failure) 'refused'
+			match failure 'reason'
+				invalidKeyLength then panic("ChaCha20Poly1305: xorKeyStreamInPlace refused a key that create accepted")
+				invalidNonceLength then panic("ChaCha20Poly1305: xorKeyStreamInPlace refused a nonce that aeadRequireNonce accepted")
+				counterOverflow then panic("ChaCha20Poly1305: xorKeyStreamInPlace wrapped the block counter for data no longer than 2^38 - 64 bytes")
+			end 'reason'
+		end 'refused'
+	end 'applyInPlace'
+
+	export function apply(nonce ArrayView with Byte, counter chacha.ChaCha20Counter, data ArrayView with Byte) returns ByteArray
+		let transformed = try chacha.ChaCha20.xorKeyStream(key, nonce: nonce, counter: counter, data: data) otherwise (failure) 'refused'
+			match failure 'reason'
+				invalidKeyLength then panic("ChaCha20Poly1305: xorKeyStream refused a key that create accepted")
+				invalidNonceLength then panic("ChaCha20Poly1305: xorKeyStream refused a nonce that aeadRequireNonce accepted")
+				counterOverflow then panic("ChaCha20Poly1305: xorKeyStream wrapped the block counter for data no longer than 2^38 - 64 bytes")
+			end 'reason'
+		end 'refused'
+		return transformed
+	end 'apply'
+
+	export function authenticate(nonce ArrayView with Byte, additionalData ArrayView with Byte, ciphertext ArrayView with Byte) returns ByteArray
+		let zeros = ByteArray.create(chaCha20Poly1305KeyBytes)
+		let oneTimeKey = apply(nonce, counter: chaCha20Poly1305OneTimeKeyBlock, data: zeros)
+		var input = ByteArray.create(additionalData.count() + ciphertext.count() + chaCha20Poly1305PaddingBlockBytes * 2 + chaCha20Poly1305LengthFieldBytes * 2, zeroed: false)
+		input.append(additionalData.toArray())
+		chaCha20Poly1305PadToBlock(input)
+		input.append(ciphertext.toArray())
+		chaCha20Poly1305PadToBlock(input)
+		input.appendWord64(additionalData.count() as Word64)
+		input.appendWord64(ciphertext.count() as Word64)
+		return try Poly1305.mac(oneTimeKey, message: input) otherwise panic("ChaCha20Poly1305: Poly1305 refused a 32-byte key")
+	end 'authenticate'
+end 'ChaCha20Poly1305'

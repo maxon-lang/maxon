@@ -1,0 +1,53 @@
+// Messages to one service each set the exit code, and those to other services run beside them: the service orders the
+// setters, so the last one sent to it decides the code, on whichever worker it runs, and main, which waits for its end
+// before it returns, leaves the code they set in place of its own.
+// expect-exit: 42
+//> done
+
+typealias Cells = Array with Cell.owner
+
+let setters = 50 as Count
+
+let others = 8 as Count
+
+service Cell
+	var value as Count
+
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.value = try self.value + 1 otherwise 0
+	end 'bump'
+
+	export function setCode(mutates self, code ExitCode)
+		self.value = try self.value + 1 otherwise 0
+		Process.setExitCode(code)
+	end 'setCode'
+
+	export function last(mutates self)
+		Process.setExitCode(42)
+		print("done\n")
+	end 'last'
+end 'Cell'
+
+function main() returns ExitCode
+	let codes = spawn Cell.create()
+	var cells = Cells.create(0)
+	for i in 0 upto others 'cells'
+		cells.push(spawn Cell.create())
+	end 'cells'
+	for i in 0 upto setters 'setters'
+		try codes.setCode((i * 7) mod 100) otherwise ignore
+		try (try cells.get(i mod others) otherwise panic("cells: index out of range")).bump() otherwise ignore
+	end 'setters'
+	try codes.last() otherwise ignore
+	codes.handle.shutdown()
+	codes.wait()
+	for cell in cells.drain() 'end'
+		cell.handle.shutdown()
+		cell.wait()
+	end 'end'
+	return 3
+end 'main'

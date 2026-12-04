@@ -97,14 +97,15 @@ A spawned green thread's frame survives the mid-body yield: a value live across 
 
 function worker(base Integer) returns Integer
 	sleep(30)
-	return base + 2
+	return try base + 2 otherwise panic("out of range")
 end 'worker'
 
 function main() returns ExitCode
 	let p = async worker(40)
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -112,6 +113,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-sleep.interleave -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 Two async threads sleep for different durations; the shorter-sleep one resumes and observes FIRST. Each
 records its completion order into a global (`order = order * 10 + tag`), so `21` proves the fast thread
 (tag 2) completed before the slow thread (tag 1) — deadline order, not spawn order.
@@ -119,7 +121,6 @@ records its completion order into a global (`order = order * 10 + tag`), so `21`
 function record(order OrderCell, digit Integer)
 	while true 'retry'
 		let seen = order.current()
-
 		if order.publish(seen * 10 + digit, replacing: seen) 'landed'
 			break
 		end 'landed'
@@ -146,7 +147,10 @@ function main() returns ExitCode
 	_ = await p2
 	return order.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias OrderCell = SharedValue with Integer
 ```
 ```exitcode
@@ -154,6 +158,7 @@ typealias OrderCell = SharedValue with Integer
 ```
 
 <!-- test: async-sleep.coalesced-pass-fires-in-deadline-order -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **FOUR DEADLINES DUE IN ONE PASS, ARMED IN EXACTLY THE WRONG ORDER.** The four sleepers are spawned
 longest-first, so their arming order (400, 300, 200, 100) is the reverse of their deadline order, and a
@@ -172,21 +177,20 @@ The busy wait is bounded by `Clock`, not by an iteration count, so it holds the 
 on a fast machine and a slow one alike; 600 ms clears the longest deadline by 200.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Millis = int(0 to u64.max)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias OrderCell = SharedValue with Integer
 
 function sleeper(ms Millis, tag Integer, order OrderCell) returns Integer
 	sleep(ms as Milliseconds)
-
 	while true 'retry'
 		let seen = order.current()
-
 		if order.publish(seen * 10 + tag, replacing: seen) 'landed'
 			break
 		end 'landed'
 	end 'retry'
-
 	return tag
 end 'sleeper'
 
@@ -250,11 +254,12 @@ function main() returns ExitCode
 	while i < 50 'l'
 		let p = async sleeper()
 		let r = await p
-		sum = sum + r
+		sum = try sum + r otherwise panic("out of range")
 		i = i + 1
 	end 'l'
-	return sum as ExitCode
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -302,7 +307,7 @@ has moved at least the requested 20 ms when it returns.
 function main() returns ExitCode
 	let start = Clock.nowNanos()
 	sleep(20)
-	if Clock.nowNanos() - start >= 20000000 'sleptTheWholeTime'
+	if (try Clock.nowNanos() - start otherwise panic("out of range")) >= 20000000 'sleptTheWholeTime'
 		return 4
 	end 'sleptTheWholeTime'
 	return 1

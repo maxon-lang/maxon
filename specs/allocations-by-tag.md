@@ -70,10 +70,13 @@ stepped by the wrong amount, fails here.
 <!-- MmTrace -->
 ```maxon
 typealias WidgetField = int(0 to 65536)
+
 typealias CountSnapshot = Array with HeapCount
+
 typealias ByteSnapshot = Array with HeapBytes
 
 let Population = 64
+
 let TallyBuckets = 2048
 
 type Widget
@@ -88,60 +91,48 @@ end 'Widget'
 typealias Widgets = Array with Widget
 
 function main() returns ExitCode
-	let holder = Widgets.create(0)
+	var holder = Widgets.create(0)
 	holder.reserve(Population)
-
-	let beforeCounts = CountSnapshot.create(0)
+	var beforeCounts = CountSnapshot.create(0)
 	beforeCounts.reserve(TallyBuckets)
 	for _ in 0 upto TallyBuckets 'sizeTheCountSnapshot'
 		beforeCounts.push(0)
 	end 'sizeTheCountSnapshot'
-
-	let beforeBytes = ByteSnapshot.create(0)
+	var beforeBytes = ByteSnapshot.create(0)
 	beforeBytes.reserve(TallyBuckets)
 	for _ in 0 upto TallyBuckets 'sizeTheByteSnapshot'
 		beforeBytes.push(0)
 	end 'sizeTheByteSnapshot'
-
 	for i in 0 upto TallyBuckets 'snapshot'
 		try beforeCounts.set(i, value: HeapStats.allocationsTagged(i)) otherwise panic("the snapshot is sized to every bucket")
 		try beforeBytes.set(i, value: HeapStats.bytesTagged(i)) otherwise panic("the snapshot is sized to every bucket")
 	end 'snapshot'
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	var biggestRise = 0 as HeapCount
 	var biggestIndex = 0 as HeapBucketIndex
 	for i in 0 upto TallyBuckets 'compare'
 		let was = try beforeCounts.get(i) otherwise panic("the snapshot is sized to every bucket")
 		let now = HeapStats.allocationsTagged(i)
-
 		if now < was 'aBucketFell'
 			return 2
 		end 'aBucketFell'
-
 		if (now - was) > biggestRise 'rose'
 			biggestRise = now - was
 			biggestIndex = i
 		end 'rose'
 	end 'compare'
-
 	if biggestRise != Population 'noBucketRoseByThePopulation'
 		return 1
 	end 'noBucketRoseByThePopulation'
-
 	let bytesWere = try beforeBytes.get(biggestIndex as ElementIndex) otherwise panic("the snapshot is sized to every bucket")
-
 	if HeapStats.bytesTagged(biggestIndex) <= bytesWere 'theBucketsBytesDidNotRise'
 		return 3
 	end 'theBucketsBytesDidNotRise'
-
 	if holder.count() != Population 'thePopulationIsNotHeld'
 		return 4
 	end 'thePopulationIsNotHeld'
-
 	return 0
 end 'main'
 ```
@@ -371,6 +362,7 @@ grew mid-walk would allocate between the two figures being compared.
 typealias WidgetField = int(0 to 65536)
 
 let Population = 64
+
 let TallyBuckets = 2048
 
 type Widget
@@ -385,33 +377,27 @@ end 'Widget'
 typealias Widgets = Array with Widget
 
 function main() returns ExitCode
-	let holder = Widgets.create(0)
+	var holder = Widgets.create(0)
 	holder.reserve(Population)
-
 	let totalBefore = HeapStats.allocationsMade()
 	var sumBefore = 0 as HeapCount
 	for i in 0 upto TallyBuckets 'totalTheBucketsBefore'
-		sumBefore = sumBefore + HeapStats.allocationsTagged(i)
+		sumBefore = try sumBefore + HeapStats.allocationsTagged(i) otherwise panic("out of range")
 	end 'totalTheBucketsBefore'
-
 	if sumBefore != totalBefore 'theBucketsMissedTheTotalBeforeTheBuild'
 		return 1
 	end 'theBucketsMissedTheTotalBeforeTheBuild'
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	let totalAfter = HeapStats.allocationsMade()
 	var sumAfter = 0 as HeapCount
 	for i in 0 upto TallyBuckets 'totalTheBucketsAfter'
-		sumAfter = sumAfter + HeapStats.allocationsTagged(i)
+		sumAfter = try sumAfter + HeapStats.allocationsTagged(i) otherwise panic("out of range")
 	end 'totalTheBucketsAfter'
-
 	if sumAfter != totalAfter 'theBucketsMissedTheTotalAfterTheBuild'
 		return 2
 	end 'theBucketsMissedTheTotalAfterTheBuild'
-
 	return 0
 end 'main'
 ```
@@ -627,9 +613,11 @@ table wearing a churn column's name, and it is caught here and nowhere else in t
 <!-- MmTrace -->
 ```maxon
 typealias WidgetField = int(0 to 65536)
+
 typealias CountSnapshot = Array with HeapCount
 
 let Population = 64
+
 let TallyBuckets = 2048
 
 type Widget
@@ -646,46 +634,36 @@ typealias Widgets = Array with Widget
 function main() returns ExitCode
 	var holder = Widgets.create(0)
 	holder.reserve(Population)
-
-	let beforeCounts = CountSnapshot.create(0)
+	var beforeCounts = CountSnapshot.create(0)
 	beforeCounts.reserve(TallyBuckets)
 	for _ in 0 upto TallyBuckets 'sizeTheSnapshot'
 		beforeCounts.push(0)
 	end 'sizeTheSnapshot'
-
 	for i in 0 upto TallyBuckets 'snapshot'
 		try beforeCounts.set(i, value: HeapStats.allocationsTagged(i)) otherwise panic("the snapshot is sized to every bucket")
 	end 'snapshot'
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	var biggestRise = 0 as HeapCount
 	var biggestIndex = 0 as HeapBucketIndex
 	for i in 0 upto TallyBuckets 'compare'
 		let was = try beforeCounts.get(i) otherwise panic("the snapshot is sized to every bucket")
 		let now = HeapStats.allocationsTagged(i)
-
-		if (now - was) > biggestRise 'rose'
-			biggestRise = now - was
+		if (try now - was otherwise panic("out of range")) > biggestRise 'rose'
+			biggestRise = try now - was otherwise panic("out of range")
 			biggestIndex = i
 		end 'rose'
 	end 'compare'
-
 	let heldCount = HeapStats.allocationsTagged(biggestIndex)
 	let liveHolding = HeapStats.allocationsLive()
-
 	holder = Widgets.create(0)
-
 	if HeapStats.allocationsTagged(biggestIndex) != heldCount 'theCumulativeBucketMoved'
 		return 1
 	end 'theCumulativeBucketMoved'
-
 	if HeapStats.allocationsLive() >= liveHolding 'theDropFreedNothing'
 		return 2
 	end 'theDropFreedNothing'
-
 	return 0
 end 'main'
 ```
@@ -903,6 +881,7 @@ mm_free ArrayRecord #69
 ```
 
 <!-- test: allocations-by-tag.an-untraced-build-tallies-nothing -->
+<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (README, Where it differs from Maxon: A record of words is not a heap allocation where a function holds it) -->
 This is the case that says an UNTRACED build answers 0 rather than a
 figure nobody should believe. It carries no trace-capture marker, so it is compiled without
 `--debugstream` and there is no tag to index by; `HeapStats.allocationsMade()` still moves, which is what
@@ -911,6 +890,7 @@ separates "the program allocated nothing" from "the tally is switched off".
 typealias WidgetField = int(0 to 65536)
 
 let Population = 1000
+
 let TallyBuckets = 2048
 
 type Widget
@@ -927,29 +907,23 @@ typealias Widgets = Array with Widget
 function main() returns ExitCode
 	let holder = Widgets.create(0)
 	holder.reserve(Population)
-
 	let totalBefore = HeapStats.allocationsMade()
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	if HeapStats.allocationsMade() <= totalBefore 'theProgramAllocatedNothing'
 		return 1
 	end 'theProgramAllocatedNothing'
-
 	for i in 0 upto TallyBuckets 'readCountBuckets'
 		if HeapStats.allocationsTagged(i) != 0 'aCountBucketWasTallied'
 			return 2
 		end 'aCountBucketWasTallied'
 	end 'readCountBuckets'
-
 	for i in 0 upto TallyBuckets 'readByteBuckets'
 		if HeapStats.bytesTagged(i) != 0 'aByteBucketWasTallied'
 			return 3
 		end 'aByteBucketWasTallied'
 	end 'readByteBuckets'
-
 	return 0
 end 'main'
 ```
@@ -985,6 +959,7 @@ error E3036: <fragment>:3:20: '__Builtins.mmAllocBytesByTag' takes exactly 1 arg
 ```
 
 <!-- test: allocations-by-tag.the-public-counters-see-a-population-arrive-and-leave -->
+<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (README, Where it differs from Maxon: A record of words is not a heap allocation where a function holds it) -->
 The totals beside the buckets, read through the surface a program outside the library tiers reads: a
 population of N widgets built between two readings raises `HeapStats.bytesAllocated()` by at least N widgets'
 bytes, raises the calling thread's `HeapStats.thread()` allocations by at least N and its bytes by at least N
@@ -1009,39 +984,29 @@ typealias Widgets = Array with Widget
 function main() returns ExitCode
 	var holder = Widgets.create(0)
 	holder.reserve(Population)
-
 	let bytesBefore = HeapStats.bytesAllocated()
 	let threadBefore = HeapStats.thread()
-
 	for k in 0 upto Population 'buildWidgets'
 		holder.push(Widget.create((k mod 65536) as WidgetField, high: ((k + 1) mod 65536) as WidgetField))
 	end 'buildWidgets'
-
 	let bytesAfter = HeapStats.bytesAllocated()
 	let threadHolding = HeapStats.thread()
-
 	holder = Widgets.create(0)
-
 	let threadAfter = HeapStats.thread()
 	let widgetBytes = (Population * sizeof(Widget)) as HeapBytes
 	var score = 0 as ExitCode
-
 	if bytesAfter - bytesBefore >= widgetBytes 'theProcessCountedTheBytes'
 		score = score + 1
 	end 'theProcessCountedTheBytes'
-
 	if threadHolding.allocations - threadBefore.allocations >= Population 'theThreadCountedTheAllocations'
 		score = score + 2
 	end 'theThreadCountedTheAllocations'
-
 	if threadHolding.bytes - threadBefore.bytes >= widgetBytes 'theThreadCountedTheBytes'
 		score = score + 4
 	end 'theThreadCountedTheBytes'
-
 	if threadAfter.frees - threadHolding.frees >= Population 'theThreadCountedTheFrees'
 		score = score + 8
 	end 'theThreadCountedTheFrees'
-
 	return score
 end 'main'
 ```
@@ -1050,6 +1015,7 @@ end 'main'
 ```
 
 <!-- test: allocations-by-tag.a-scalar-reading-allocates-nothing-and-a-record-reading-allocates-its-record -->
+<!-- skip: language difference: a record of words is held in place, so a HeapActivity reading allocates nothing (README, Where it differs from Maxon: A record of words is not a heap allocation where a function holds it) -->
 A counter a bracket reads must not be moved by the read. The scalar readings (`threadAllocations()`,
 `threadBytes()`, `processAllocations()`, `processBytes()`) answer a number, so two of them back to back see the same
 figure; `HeapStats.thread()` answers a `HeapActivity` record, so the second of two back-to-back readings has
@@ -1063,15 +1029,12 @@ function main() returns ExitCode
 	let before = HeapStats.thread()
 	let after = HeapStats.thread()
 	var score = 0 as ExitCode
-
 	if threadSecond == threadFirst and bytesSecond == bytesFirst 'aScalarReadingMovedNothing'
 		score = score + 1
 	end 'aScalarReadingMovedNothing'
-
 	if after.allocations > before.allocations and after.bytes > before.bytes 'aRecordReadingCountedItself'
 		score = score + 2
 	end 'aRecordReadingCountedItself'
-
 	return score
 end 'main'
 ```

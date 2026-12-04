@@ -1,0 +1,214 @@
+// The raw rows that wait for the end of an open process (__Builtins.processWait and processExitStatus; rt.os.processWait and
+// processExitStatus) park the calling green thread on the event queue, whichever process it is, with no thread blocked and nothing
+// polling. This program starts a child of itself that waits for the end of its input and opens it by its id (so the wait is one for a
+// process that this one did not need to start); a wait with a deadline gives up with the child running; three waits, two on one open
+// word and one on a second word of the same process, all end once the child's input ends; a wait for a process that has ended
+// returns at once, on the word that saw it end and on one opened after, and a word that names no open process answers so; the exit
+// status is the child's where the host gives one for any process (Windows) and none elsewhere; and the close of a word wakes the wait
+// that is parked on it, which answers that it was closed, while the process runs on. Last, a child that holds a large address space
+// ends under three waits, again and again: a process that is large takes longest to end, and a host may report its exit before
+// it can say the process has ended (macOS posts the exit when the last thread has ended, before the process is a zombie), so every
+// wait must end however the two come, and a word opened after the end must say so too.
+// native-only
+//> a wait with a deadline gives up while the child runs: true
+//> three waits on one process end with it: true
+//> a wait for an ended process returns at once, on both words: true
+//> the exit status is the child's where the host gives one: true
+//> a word that names no open process answers so, and a closed word too: true
+//> the close of a word ends its wait, which says so, and the process runs on: true
+//> the second child ends: true
+//> every wait ends with a large child, each time, and a word opened after says so: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let wordBytes = 8 as Count
+
+let parentEnvironment = 1
+
+// What processWait answers (the row's own).
+let waitEnded = 0 as FullRangeInt
+
+let waitExpired = 1 as FullRangeInt
+
+let waitClosed = 2 as FullRangeInt
+
+let waitUnsupported = 4 as FullRangeInt
+
+// The deadline of a wait that gives up while the child runs, in milliseconds, and the most that a wait that ought to return at once
+// may take.
+let shortDeadline = 50 as Count
+
+let atOnceMillis = 500 as Count
+
+let noDeadline = 0 as Count
+
+// A word that names no open process.
+let noProcess = 2147483644 as FullRangeInt
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// The rounds of the last check, how many bytes of address space the large child reserves and how many of it it fills.
+let rounds = 4 as Count
+
+let ballastReserveBytes = 268435456 as Count
+
+let ballastFilledBytes = 262144 as Count
+
+// The words of a child's arguments after the program's own: it is a child, and a large one.
+let childArguments = 2
+
+let largeChildArguments = 3
+
+// child reads its standard input to the end, which is the end of the run that the parent ends.
+function child() returns ExitCode
+	var reading = true
+	while reading 'reads'
+		if __Builtins.readStdin(65536).length() == 0 then reading = false
+	end 'reads'
+	return 0
+end 'child'
+
+// largeChild holds a large address space, part of it filled, while it reads its input to the end.
+function largeChild() returns ExitCode
+	var ballast = Blob.create(ballastReserveBytes as ElementIndex)
+	for i in 0 upto ballastFilledBytes 'fill'
+		ballast.push(1)
+	end 'fill'
+	let code = child()
+	if ballast.count() == 0 then return 3
+	return code
+end 'largeChild'
+
+// spawnStreaming starts this program as a streaming child that reads its input to the end, a large one where large is set, and
+// gives its handle, or -1.
+function spawnStreaming(large bool) returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	if large then appendToken(argv, token: "large")
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	let count = largeChildArguments if large else childArguments
+	return __Builtins.subprocessSpawnStreaming(argv.managed, count, empty.cstr(), 0, env.managed, parentEnvironment)
+end 'spawnStreaming'
+
+// opened is the word of the open process that a streaming child is, or -1.
+function opened(handle FullRangeInt) returns FullRangeInt
+	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return -1
+	return __Builtins.processOpen(id, 0, 0)
+end 'opened'
+
+// waitFor waits for the end of an open process, with no deadline.
+function waitFor(word FullRangeInt) returns FullRangeInt
+	return __Builtins.processWait(word, noDeadline)
+end 'waitFor'
+
+// hasExitStatus is whether the host gives the exit status of any process, which Windows does.
+function hasExitStatus() returns bool
+	#if os(Windows)
+		return true
+	#else
+		return false
+	#endif
+end 'hasExitStatus'
+
+// largeChildEnds starts a large child, opens it twice, parks three waits on it (two on one word) and ends it, and says whether each
+// wait ended with it, and a word opened after the end says so too at once; and does it again, for the rounds.
+function largeChildEnds() returns bool
+	for round in 0 upto rounds 'rounds'
+		let handle = spawnStreaming(true)
+		if handle == -1 then return false
+		let word = opened(handle)
+		let other = opened(handle)
+		if word < 0 or other < 0 then return false
+		let w1 = async waitFor(word)
+		let w2 = async waitFor(word)
+		let w3 = async waitFor(other)
+		sleep(10)
+		__Builtins.subprocessCloseStdin(handle)
+		let a1 = await w1
+		let a2 = await w2
+		let a3 = await w3
+		let late = opened(handle)
+		let lateAnswer = __Builtins.processWait(late, noDeadline) if late >= 0 else waitUnsupported
+		__Builtins.processClose(word)
+		__Builtins.processClose(other)
+		if late >= 0 then __Builtins.processClose(late)
+		_ = __Builtins.subprocessWaitExit(handle, 0)
+		__Builtins.subprocessReleaseHandle(handle)
+		if a1 != waitEnded or a2 != waitEnded or a3 != waitEnded or lateAnswer != waitEnded then return false
+	end 'rounds'
+	return true
+end 'largeChildEnds'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > childArguments then return largeChild()
+	if args.count() > 1 then return child()
+	let first = spawnStreaming(false)
+	let second = spawnStreaming(false)
+	if first == -1 or second == -1 'unstarted'
+		print("the spawn failed: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
+		return 1
+	end 'unstarted'
+	let word = opened(first)
+	let other = opened(first)
+	let spare = opened(second)
+	if word < 0 or other < 0 or spare < 0 'refused'
+		print("a child cannot be opened: {word} {other} {spare}\n")
+		return 2
+	end 'refused'
+	let started = Clock.nowMs()
+	let early = __Builtins.processWait(word, shortDeadline)
+	let spent = try Clock.nowMs() - started otherwise 0
+	print("a wait with a deadline gives up while the child runs: {early == waitExpired and spent >= 40 and spent < 2000}\n")
+	let w1 = async waitFor(word)
+	let w2 = async waitFor(word)
+	let w3 = async waitFor(other)
+	sleep(50)
+	__Builtins.subprocessCloseStdin(first)
+	let a1 = await w1
+	let a2 = await w2
+	let a3 = await w3
+	print("three waits on one process end with it: {a1 == waitEnded and a2 == waitEnded and a3 == waitEnded}\n")
+	// The child has ended and is not yet waited for, which a POSIX child stays a zombie until: a word that is opened now names it.
+	let late = opened(first)
+	let again = Clock.nowMs()
+	let sameWord = __Builtins.processWait(word, noDeadline)
+	let lateWord = __Builtins.processWait(late, noDeadline)
+	let quick = try Clock.nowMs() - again otherwise atOnceMillis
+	print("a wait for an ended process returns at once, on both words: {sameWord == waitEnded and lateWord == waitEnded and quick < atOnceMillis}\n")
+	let status = __Builtins.processExitStatus(word)
+	let statusAsHostGives = (status == 0) if hasExitStatus() else (status < 0)
+	print("the exit status is the child's where the host gives one: {statusAsHostGives}\n")
+	let none = __Builtins.processWait(noProcess, noDeadline)
+	__Builtins.processClose(late)
+	let closed = __Builtins.processWait(late, noDeadline)
+	print("a word that names no open process answers so, and a closed word too: {none < 0 and closed < 0}\n")
+	let parked = async waitFor(spare)
+	sleep(50)
+	__Builtins.processClose(spare)
+	let answer = await parked
+	var small = ByteArray.create(wordBytes as ElementIndex)
+	let running = __Builtins.processDetails(other, small.managed, wordBytes) >= 0 and __Builtins.subprocessGetPid(second) > 0
+	print("the close of a word ends its wait, which says so, and the process runs on: {answer == waitClosed and running}\n")
+	__Builtins.processClose(word)
+	__Builtins.processClose(other)
+	__Builtins.subprocessCloseStdin(second)
+	let secondCode = __Builtins.subprocessWaitExit(second, 0)
+	__Builtins.subprocessReleaseHandle(second)
+	_ = __Builtins.subprocessWaitExit(first, 0)
+	__Builtins.subprocessReleaseHandle(first)
+	print("the second child ends: {secondCode == 0}\n")
+	print("every wait ends with a large child, each time, and a word opened after says so: {largeChildEnds()}\n")
+	return 0
+end 'main'

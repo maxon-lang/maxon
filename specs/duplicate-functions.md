@@ -450,7 +450,6 @@ end 'Counter'
 function main() returns ExitCode
 	let c = Counter.create()
 	print("{pick()} {c.size()}\n")
-
 	return 0
 end 'main'
 ```

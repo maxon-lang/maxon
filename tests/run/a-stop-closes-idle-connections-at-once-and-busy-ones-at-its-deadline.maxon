@@ -1,0 +1,122 @@
+// A server's stop (RFC 9112 §9.6, a graceful close) closes its listener and each connection that holds no request at once,
+// lets a connection whose request has begun to arrive finish it and be answered, and closes one still open at the stop's
+// deadline unanswered; `stop` returns once every connection has ended. The bytes a client sent before the stop count as
+// begun, whether or not the connection had read them yet. The stop reaches each connection in a message of its own, so the
+// busy connection may take it before the end of its request, and answer with `Connection: close`, or after it has answered
+// and gone idle, and close then: the answer is whole either way, and the test leaves the one header out of what it prints.
+// native-only
+//> a probe: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 19\r\nConnection: close\r\n\r\nGET /probe HTTP/1.1
+//> the idle connection: closed with nothing sent
+//> the busy connection: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 18\r\n\r\nGET /busy HTTP/1.1
+//> the stalled connection: closed with nothing sent
+//> stopped
+function shown(text String) returns String
+	return undated(text).replace("\r\n", with: "\\r\\n")
+end 'shown'
+
+// undated is text with the value of each Date field that is an IMF-fixdate, the second its answer was made in, as <date>.
+function undated(text String) returns String
+	let count = text.byteLength()
+	var kept = ""
+	var done = 0 as Count
+	var at = 0 as Count
+	while (try at + 35 otherwise count) <= count 'scan'
+		if text.sliceBytes(at, endPos: try at + 6 otherwise count) == "Date: " and isFixdate(text.sliceBytes(try at + 6 otherwise count, endPos: try at + 35 otherwise count)) 'date'
+			kept = "{kept}{text.sliceBytes(done, endPos: try at + 6 otherwise count)}<date>"
+			at = try at + 35 otherwise count
+			done = at
+		end 'date' else 'other'
+			at = try at + 1 otherwise count
+		end 'other'
+	end 'scan'
+	return "{kept}{text.sliceBytes(done, endPos: count)}"
+end 'undated'
+
+// isFixdate is whether a value has an IMF-fixdate's shape, `Sun, 06 Nov 1994 08:49:37 GMT`.
+function isFixdate(value String) returns bool
+	return value.byteLength() == 29 and value.byteAt(3) == 44 and value.byteAt(19) == 58 and value.byteAt(22) == 58 and value.sliceBytes(25, endPos: 29) == " GMT"
+end 'isFixdate'
+
+// readToEnd reads what the server sends until it closes the connection.
+function readToEnd(mutates client TcpClient) returns String
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try client.readSome(4096) otherwise return "{shown(String.from(all))} [the read failed]"
+		if chunk.isEmpty() then break 'reading'
+		all.append(chunk)
+	end 'reading'
+	return shown(String.from(all))
+end 'readToEnd'
+
+function answerTo(port NetworkPort, request String) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "no connection"
+	try client.setReadDeadline(5000) otherwise ignore
+	_ = try client.send(request) otherwise 0
+	let answer = readToEnd(client)
+	try client.close() otherwise ignore
+	return answer
+end 'answerTo'
+
+// readAll reads what each connection is sent once the stop has begun, beside the stop, which main makes: a serving holds
+// the owner of its accept loop, so it is ended where it was made, and the connections are lent to the reads.
+function readAll(mutates idle TcpClient, mutates busy TcpClient, mutates stalled TcpClient) returns bool
+	let idleGot = readToEnd(idle)
+	print("the idle connection: {"closed with nothing sent" if idleGot.isEmpty() else idleGot}\n")
+	_ = try busy.send("\r\n") otherwise 0
+	print("the busy connection: {readToEnd(busy).replace("Connection: close\\r\\n", with: "")}\n")
+	let stalledGot = readToEnd(stalled)
+	print("the stalled connection: {"closed with nothing sent" if stalledGot.isEmpty() else stalledGot}\n")
+	return true
+end 'readAll'
+
+// The content type of the answers: maxon's text/plain, with no charset.
+let PlainText = HttpFieldValue from "text/plain"
+
+// Echo answers each request with its request line, and with how many bytes its body had where it had one.
+type Echo implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let line = "{methodName(exchange.request.method)} {exchange.request.target()} HTTP/1.{exchange.request.minorVersion}"
+		let count = exchange.requestBody.count()
+		return exchange.respondWith(StatusCode.ok, body: "{line} with {count} bytes" if count > 0 else line, contentType: PlainText)
+	end 'handle'
+end 'Echo'
+
+function methodName(method HttpMethod) returns String
+	return match method 'method'
+		get gives "GET"
+		post gives "POST"
+		put gives "PUT"
+		delete gives "DELETE"
+		head gives "HEAD"
+		patch gives "PATCH"
+		options gives "OPTIONS"
+	end 'method'
+end 'methodName'
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	let serving = server.serve(freeze(Echo.create()), config: ServerConfig.create())
+	var idle = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	var busy = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	var stalled = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	_ = try busy.send("GET /busy HTTP/1.1\r\nHost: a\r\n") otherwise 0
+	_ = try stalled.send("GET /stalled HTTP/1.1\r\nHost: a\r\n") otherwise 0
+	try idle.setReadDeadline(5000) otherwise ignore
+	try busy.setReadDeadline(5000) otherwise ignore
+	try stalled.setReadDeadline(5000) otherwise ignore
+	// Connections are accepted in the order they came, so once a later one is answered the three are open.
+	print("a probe: {answerTo(port, request: "GET /probe HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")}\n")
+	let reading = async readAll(idle, busy: busy, stalled: stalled)
+	serving.stop(300)
+	_ = await reading
+	print("stopped\n")
+	try idle.close() otherwise ignore
+	try busy.close() otherwise ignore
+	try stalled.close() otherwise ignore
+	return 0
+end 'main'

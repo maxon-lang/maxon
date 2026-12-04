@@ -1,0 +1,213 @@
+/// A NAMED SHARED SECTION — a block of bytes two processes both map, addressed by name.
+///
+/// One process publishes a section of a fixed size under a name; another adopts the same name and sees
+/// the same bytes. That is how a DebugStream trace travels: the traced child writes
+/// fixed-size records into a ring inside the section, and the process watching it decodes what it finds
+/// there. Nothing about the ring's layout is here — this file is the door to the bytes.
+///
+///     var segment = try SharedSegment.create("maxon-trace-1", bytes: 65536)
+///     try segment.writeWord(0, value: 1)
+///     let first = try segment.readWord(0)
+///
+/// A segment has no `close()`: its drop unmaps the view, closes the handle and, for the segment that
+/// published the name, withdraws it, so the section goes when its last owner does. End the owner's scope,
+/// or pass the segment to a function that consumes it, to release it sooner. On POSIX a section left
+/// behind by a publisher that exited without its drop running is adopted by the next `create` of its name.
+///
+/// Available on `x64-windows` (Win32 section objects), on `arm64-macos` (`shm_open` + `mmap`) and on both
+/// Linux lanes (a `/dev/shm` file + `mmap`), the same targets the DebugStream host primitives reach. A call
+/// site on any other target is refused at compile time.
+///
+/// @category System
+/// How many bytes a section holds. Never zero — `CreateFileMappingW` reads a zero maximum size as "as
+/// large as the backing file", which a page-file-backed section does not have, and `mmap` refuses a zero
+/// length outright — and never wider than the DWORD the create call carries it in.
+public typealias SegmentByteCount = int(1 to u32.max)
+
+/// Where inside the mapping an accessor reads or writes. BYTES, never a word index: the records a
+/// section carries are laid out by a format neither process owns, so a scaled offset would put one side's
+/// reads a stride away from the other's writes.
+public typealias SegmentOffset = int(0 to u32.max)
+
+/// One 64-bit word of a mapping's contents. Signed and full-width because a section holds whatever its
+/// format puts there, and nothing here interprets it.
+public typealias SegmentWord = int(i64.min to i64.max)
+
+// One past the last byte an access touches: an offset plus a byte count, so it can reach twice the widest
+// either one is.
+typealias SegmentEnd = int(0 to 8589934590)
+
+// The opaque machine words the two host calls answer — a section HANDLE and the base address of a view.
+typealias SegmentHandle = int(0 to u64.max)
+
+typealias SegmentAddress = int(0 to u64.max)
+
+// The answer both host calls give for a failure. Zero on every lane: Win32 answers NULL, and a POSIX lane
+// answers descriptor 0 — never a real one, because fd 0 is standard input and the runtime mints no handle
+// there. It is also what a teardown passes for the half a failed create never made.
+let NoSection = 0
+
+// The runtime's `SharedSegmentAnswer`s, pinned against these by `checkSharedMemoryAnswers` on every compile.
+let NameAlreadyPublished = -1
+
+let NotYetPublished = -2
+
+let MostPublishOrAdoptAttempts = 1000
+
+let PublishOrAdoptRetryMs = 1
+
+// How many bytes one `SegmentWord` occupies in the mapping.
+let SegmentWordBytes = 8
+
+// The longest name `create` publishes, and the three bytes no name may hold — see `requirePortableName`.
+let PortableSegmentNameBytes = 31
+
+let SlashByte = 0x2F
+
+let BackslashByte = 0x5C
+
+let NulByte = 0
+
+/// Why a section could not be opened or accessed. The two open arms are separate because the two host
+/// calls fail for different reasons and a caller can act on the difference: a create fails on a name
+/// collision with an incompatible section or on a size the system will not back, a map on address space.
+/// `invalidName` is a name some lane cannot publish, refused before any host call (see `create`).
+/// `outOfBounds` is an accessor whose bytes would reach past the end of the mapping. maxon's `closed`, an
+/// accessor called after `close()`, has no counterpart: a segment has no close.
+public union SharedMemoryError implements Error
+	createFailed
+	mapFailed
+	invalidName
+	outOfBounds
+end 'SharedMemoryError'
+
+/// A named section, mapped into this process.
+public type SharedSegment is noncopyable
+	// The section object, the base of this process's view of it, the view's length (a lane's unmap takes
+	// one, and the OS offers no way to read a view's extent back off its base) and, for the segment that
+	// published the name, what withdraws it: the segment's drop releases them, and nothing else does.
+	let mapping as __ManagedSegment
+	// How large the mapping is, which every accessor bounds its bytes by.
+	let bytes as SegmentByteCount
+	// The name the section is published under, kept so `segmentName()` can answer it: the OS offers no way
+	// to read a section's name back off its handle, and the name is what a second process needs.
+	let name as String
+
+	/// Publish a section of `bytes` bytes under `name` and map it into this process, or adopt the section
+	/// already published under `name` and map `bytes` of it.
+	///
+	/// Two processes creating one name at once both succeed: one publishes and the other adopts, retrying
+	/// for about a second while the publisher sizes the section. Throws `createFailed` when the published
+	/// section is smaller than `bytes` or the host refuses the name, and `invalidName` for a name that is
+	/// empty, longer than 31 bytes, or holds a `/`, a `\` or a NUL byte — on every target, including one
+	/// whose host would have accepted it.
+	public static function create(name String, bytes SegmentByteCount) returns SharedSegment throws SharedMemoryError
+		try requirePortableName(name)
+		for _ in 0 upto MostPublishOrAdoptAttempts 'eachAttempt'
+			let published = try Self.attempt(SegmentRoad.publish, name: name, bytes: bytes)
+			match consumes published 'published'
+				opened(segment) then return segment
+				notOpenedYet then break
+			end 'published'
+			let adopted = try Self.attempt(SegmentRoad.adopt, name: name, bytes: bytes)
+			match consumes adopted 'adopted'
+				opened(segment) then return segment
+				notOpenedYet then sleep.sleep(PublishOrAdoptRetryMs)
+			end 'adopted'
+		end 'eachAttempt'
+		throw SharedMemoryError.createFailed
+	end 'create'
+
+	/// Publish a new section of exactly `bytes` bytes under `name` and map it into this process. Throws
+	/// `createFailed` when `name` is already published, so the section is always a fresh one, and
+	/// `invalidName` for a name `create` refuses.
+	public static function publish(name String, bytes SegmentByteCount) returns SharedSegment throws SharedMemoryError
+		try requirePortableName(name)
+		let published = try Self.attempt(SegmentRoad.publish, name: name, bytes: bytes)
+		return match consumes published 'published'
+			opened(segment) gives segment
+			notOpenedYet then throw SharedMemoryError.createFailed
+		end 'published'
+	end 'publish'
+
+	static function attempt(road SegmentRoad, name String, bytes SegmentByteCount) returns SegmentAttempt throws SharedMemoryError
+		let raw = match road 'call'
+			publish gives __Builtins.sharedMemoryCreate(name.cstr(), bytes)
+			adopt gives __Builtins.sharedMemoryAdopt(name.cstr(), bytes)
+		end 'call'
+		if raw == NoSection then throw SharedMemoryError.createFailed
+		if raw == NameAlreadyPublished or raw == NotYetPublished then return SegmentAttempt.notOpenedYet
+		return SegmentAttempt.opened(try mapped(try raw as SegmentHandle otherwise panic("SharedSegment: a host answer that is neither a handle nor a refusal"), name: name, bytes: bytes, publisher: road == SegmentRoad.publish))
+	end 'attempt'
+
+	// A map that failed throws with the segment dropped, which closes the handle and, for a publisher,
+	// withdraws the name.
+	static function mapped(rawHandle SegmentHandle, name String, bytes SegmentByteCount, publisher bool) returns SharedSegment throws SharedMemoryError
+		let mappedAt = __Builtins.sharedMemoryMap(rawHandle, bytes)
+		let segment = SharedSegment{mapping: __ManagedSegment.mapping(rawHandle, base: mappedAt, bytes: bytes, name: name, publisher: publisher), bytes: bytes, name: name.clone()}
+		if mappedAt == NoSection then throw SharedMemoryError.mapFailed
+		return segment
+	end 'mapped'
+
+	// A name one lane cannot publish is refused on all of them, so a program that runs on one host does not
+	// fail on another with a `createFailed` that names no cause. The length is Darwin's `PSHMNAMLEN`, the
+	// smallest limit of the lanes; a `/` is a directory under `/dev/shm`, a `\` a Win32 object namespace, and
+	// a NUL would end the host's name short of the one `segmentName()` answers.
+	static function requirePortableName(name String) throws SharedMemoryError
+		if name.byteLength() == 0 or name.byteLength() > PortableSegmentNameBytes 'badLength'
+			throw SharedMemoryError.invalidName
+		end 'badLength'
+		for byte in name.bytes() 'eachByte'
+			if byte == SlashByte or byte == BackslashByte or byte == NulByte then throw SharedMemoryError.invalidName
+		end 'eachByte'
+	end 'requirePortableName'
+
+	/// The name this section is published under — what a second process maps it by.
+	public function segmentName() returns borrowed String
+		return name
+	end 'segmentName'
+
+	/// The 64-bit word at `offset` bytes into the mapping, read with an acquire load: once it returns a
+	/// value another process wrote with `writeWord`, every write that process made before it is visible.
+	/// Throws `outOfBounds` when the word would reach past the end of the mapping.
+	public function readWord(offset SegmentOffset) returns SegmentWord throws SharedMemoryError
+		try requireInside(offset, byteCount: SegmentWordBytes)
+		return __Builtins.sharedMemoryReadWord(mapping.base(), offset) as SegmentWord
+	end 'readWord'
+
+	/// Write `value` as a 64-bit word at `offset` bytes into the mapping, with a release store: every write
+	/// this process made before it is visible to a process that reads the word with `readWord`. Throws
+	/// `outOfBounds` when the word would reach past the end of the mapping.
+	public function writeWord(offset SegmentOffset, value SegmentWord) throws SharedMemoryError
+		try requireInside(offset, byteCount: SegmentWordBytes)
+		__Builtins.sharedMemoryWriteWord(mapping.base(), offset, value as FullRangeInt)
+	end 'writeWord'
+
+	/// `byteCount` bytes of the mapping starting at `offset`, as a fresh independent array. Throws
+	/// `outOfBounds` when the range would reach past the end of the mapping.
+	///
+	/// It COPIES rather than viewing: the bytes belong to a section another process may be writing, and a
+	/// view would answer differently on each read and would outlive the segment.
+	public function copyOut(offset SegmentOffset, byteCount SegmentByteCount) returns ByteArray throws SharedMemoryError
+		try requireInside(offset, byteCount: byteCount)
+		return ByteArray.init(__Builtins.sharedMemoryCopyOut(mapping.base(), offset, byteCount))
+	end 'copyOut'
+
+	// The host accessors read and write raw memory at `base + offset` and check nothing, so the mapping's
+	// extent is enforced here, where `bytes` is known.
+	function requireInside(offset SegmentOffset, byteCount SegmentByteCount) throws SharedMemoryError
+		if (offset as SegmentEnd) + (byteCount as SegmentEnd) > (bytes as SegmentEnd) 'pastTheEnd'
+			throw SharedMemoryError.outOfBounds
+		end 'pastTheEnd'
+	end 'requireInside'
+end 'SharedSegment'
+
+enum SegmentRoad
+	publish
+	adopt
+end 'SegmentRoad'
+
+union SegmentAttempt
+	opened(segment SharedSegment)
+	notOpenedYet
+end 'SegmentAttempt'

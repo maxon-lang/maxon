@@ -1,0 +1,74 @@
+// The page heap gives a large buffer (past 8192 bytes) a run of whole pages, the lowest free one that is long enough
+// (runtime/pages.maxon, findRun). Blocks of many sizes, each grown a word at a time so that it moves from run to run, are
+// made and dropped in an order that leaves free runs of every length between the live ones; a block that was given a run
+// that overlaps another's, or one that is not free, would read another block's tag. Every block holds its own tag in every
+// word, and each is checked when it is dropped and all of them at the end.
+//> blocks left: 14
+//> torn: 0
+typealias Words = Array with Count
+
+typealias Table = Array with Words
+
+// next is the step of a linear congruential generator, so the operations are the same on every run.
+function next(seed Count) returns Count
+	return (try seed * 1103515245 + 12345 otherwise panic("a seed past a word")) mod 2147483648
+end 'next'
+
+function filled(tag Count, length Count) returns Words
+	var words = Words.create(0)
+	for _ in 0 upto length 'fill'
+		words.push(tag)
+	end 'fill'
+	return words
+end 'filled'
+
+// intact is whether every word of a block is the first one, by a pass over its words and by comparing it with a block of
+// as many words, all of the first: the second makes one more large block, taken and dropped, at every check.
+function intact(words Words) returns bool
+	var tag = 0 as Count
+	var seen = false
+	for w in words 'check'
+		if not seen 'first'
+			tag = w
+			seen = true
+		end 'first' else if w != tag 'differs'
+			return false
+		end 'differs'
+	end 'check'
+	return words.equals(Words.filled(words.count(), value: tag))
+end 'intact'
+
+function allIntact(table Table) returns bool
+	for words in table 'each'
+		if not intact(words) 'torn'
+			return false
+		end 'torn'
+	end 'each'
+	return true
+end 'allIntact'
+
+function main() returns ExitCode
+	var table = Table.create(0)
+	var seed = 11 as Count
+	var torn = 0 as Count
+	for step in 0 upto 70 'steps'
+		seed = next(seed)
+		let op = (seed / 65536) mod 5
+		let length = 1025 + (seed / 8) mod 9000
+		if op < 3 or table.count() < 8 'make'
+			table.push(filled(step, length: length))
+		end 'make' else 'drop'
+			let place = (seed / 16) mod table.count()
+			let gone = try table.remove(place) otherwise panic("an index below the count")
+			if not intact(gone) 'gonetorn'
+				torn = try torn + 1 otherwise panic("a count past a word")
+			end 'gonetorn'
+		end 'drop'
+	end 'steps'
+	if not allIntact(table) 'last'
+		torn = try torn + 1 otherwise panic("a count past a word")
+	end 'last'
+	print("blocks left: {table.count()}\n")
+	print("torn: {torn}\n")
+	return 0
+end 'main'

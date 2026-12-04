@@ -1,0 +1,325 @@
+// The git that a landing and its lock use: every command runs git in the checkout, with a credential prompt turned off, since no
+// agent has a terminal for one.
+
+// remote and main are what a landing rebases onto and pushes to.
+export let remote = "origin"
+
+export let main = "origin/main"
+
+// head is the checkout's tip, as a revision.
+let head = "HEAD"
+
+// lockRefName is the one name of the lock. A name outside the branches that CI runs on (.github/workflows/ci.yml) keeps every take
+// and release from starting a run.
+export let lockRefName = "refs/heads/land-lock"
+
+// lockTrackingRef is where the lock's commit is fetched to.
+let lockTrackingRef = "refs/remotes/origin/land-lock"
+
+// lockCommitEmail is the address of the lock's commit, which nobody reads.
+let lockCommitEmail = "land-lock@minimaxon.invalid"
+
+// tipAbbrev is how many digits of a commit the landing's lines give.
+let tipAbbrev = "8"
+
+// The stages of a file that a rebase could not merge, in the index: the common ancestor's, main's (the side the rebase is onto) and
+// the replayed commit's.
+let baseStage = "1"
+
+let mainStage = "2"
+
+let landingStage = "3"
+
+// Holder is who holds the lock, as its commit says.
+export type Holder
+	// sha is the commit that the lock's ref pointed at when it was read, the lease for breaking it.
+	export var sha as String
+	// text is its message, "<machine> <branch> <UTC time>".
+	export var text as String
+	// at is its time in seconds since 1970, which says when the holder last refreshed it.
+	export var at as Count
+
+	static function of(consumes sha String, consumes text String, at Count) returns Holder
+		return Holder{sha: sha, text: text, at: at}
+	end 'of'
+end 'Holder'
+
+// Rebased is what a rebase did: the files whose conflicts a tool resolved, or the files it conflicted in by hand, when it was aborted.
+export union Rebased
+	clean(resolved StringArray)
+	conflicted(files StringArray)
+end 'Rebased'
+
+// gitDeadlineMs is how long a git command of a landing may run: a fetch or a push that hangs on the network or on a hook would
+// otherwise hold the landing, and the landing lock with it, until the lock went stale.
+let gitDeadlineMs = 120000 as WaitDeadlineMs
+
+// Repo is a checkout that git runs in ("" for the gate's own directory), and how long each git command may run there.
+export type Repo
+	export var dir as String
+	var deadlineMs as WaitDeadlineMs
+
+	export static function at(dir String) returns Repo
+		return Repo.within(dir, deadlineMs: gitDeadlineMs)
+	end 'at'
+
+	// within is a checkout whose git commands may run deadlineMs each, for a test of a git that hangs.
+	export static function within(dir String, deadlineMs WaitDeadlineMs) returns Repo
+		return Repo{dir: dir.clone(), deadlineMs: deadlineMs}
+	end 'within'
+
+	// ran runs git with the environment and gives what it wrote and how it ended; a git that runs past the deadline is ended and
+	// fails.
+	function ran(args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
+		var all = env.clone()
+		all.upsert("GIT_TERMINAL_PROMPT", value: "0")
+		return try sys.ranWithin(dir, env: all, name: "git", args: args, deadline: MxWaitDeadline.within(deadlineMs))
+	end 'ran'
+
+	// outRaw is what git wrote to its standard output, as it is; a failure says what it wrote to its standard error.
+	function outRaw(args StringArray) returns String throws sys.Failure
+		let out = try self.ran(args, env: sys.noEnvironment())
+		if not out.succeeded then throw sys.fail("git {args.joined(separator: " ")}: {out.ending}: {out.output.trim()}")
+		return out.standardOutput.clone()
+	end 'outRaw'
+
+	// out is outRaw without the white space around it.
+	export function out(args StringArray) returns String throws sys.Failure
+		return (try self.outRaw(args)).trim().clone()
+	end 'out'
+
+	export function git(text String) returns String throws sys.Failure
+		return try self.out(sys.fields(text))
+	end 'git'
+
+	// currentBranch is the checked out branch, "" when HEAD is detached.
+	export function currentBranch() returns String throws sys.Failure
+		return try self.git("branch --show-current")
+	end 'currentBranch'
+
+	// trackedChanges is git's porcelain status of the tracked files that differ from their commit, "" when there are none: the first
+	// line starts with the status column that a worktree-only change leaves a space in.
+	export function trackedChanges() returns String throws sys.Failure
+		var said = try self.outRaw(sys.fields("status --porcelain --untracked-files=no"))
+		while said.endsWith("\n") or said.endsWith("\r") 'ends'
+			said = said.sliceBytes(0, endPos: try said.byteLength() - 1 otherwise 0).clone()
+		end 'ends'
+		return said
+	end 'trackedChanges'
+
+	// tip is the abbreviated hash and the subject of HEAD, a line each.
+	export function tip() returns StringArray throws sys.Failure
+		var args = StringArray.create(0)
+		args.append(["log", "-1", "--abbrev={tipAbbrev}", "--format=%h%n%s"])
+		let lines = sys.lines(try self.out(args))
+		if lines.count() < 2 then throw sys.fail("git log says no tip")
+		return lines
+	end 'tip'
+
+	export function commitsAheadOfMain() returns Count throws sys.Failure
+		let said = try self.git("rev-list --count {main}..{head}")
+		return try Count.fromString(said) otherwise throw sys.fail("git rev-list --count says {said}")
+	end 'commitsAheadOfMain'
+
+	export function mergeBase() returns String throws sys.Failure
+		return try self.git("merge-base {main} {head}")
+	end 'mergeBase'
+
+	// mainInHead is whether origin/main is part of the history of HEAD.
+	export function mainInHead() returns bool throws sys.Failure
+		let out = try self.ran(sys.fields("merge-base --is-ancestor {main} {head}"), env: sys.noEnvironment())
+		if out.succeeded then return true
+		if out.exitedWith(1) then return false
+		throw sys.fail("git merge-base --is-ancestor: {out.ending}: {out.output.trim()}")
+	end 'mainInHead'
+
+	// changedPaths are the files that differ between the commit base and to (HEAD or origin/main), which descend from it.
+	export function changedPaths(base String, to String) returns StringArray throws sys.Failure
+		return sys.fields(try self.git("diff --name-only --no-renames {base} {to}"))
+	end 'changedPaths'
+
+	// changedSinceBase are the files that the commits from the merge base to the revision change.
+	export function changedSinceBase(to String) returns StringArray throws sys.Failure
+		return try self.changedPaths(try self.mergeBase(), to: to)
+	end 'changedSinceBase'
+
+	// squash makes the commits since base one commit, whose message is the file's.
+	export function squash(base String, messageFile String) throws sys.Failure
+		_ = try self.git("reset --soft {base}")
+		var args = StringArray.create(0)
+		args.append(["commit", "--quiet", "--file={messageFile}"])
+		_ = try self.out(args) otherwise (error) 'uncommitted'
+			throw sys.fail("the branch's commits are still ORIG_HEAD: {error.text()}")
+		end 'uncommitted'
+	end 'squash'
+
+	// rebase rebases onto main. Where it stops on files that a tool merges (resolutionOf) it resolves them and continues; where it
+	// stops on any other file it is aborted and names every file that conflicted.
+	export function rebase() returns Rebased throws sys.Failure
+		var resolved = StringArray.create(0)
+		var out = try self.ran(sys.fields("rebase --quiet {main}"), env: sys.noEnvironment())
+		while not out.succeeded 'stops'
+			let files = sys.fields(try self.git("diff --name-only --diff-filter=U"))
+			var mechanical = files.count() > 0
+			for path in files 'files'
+				if resolutionOf(path) == Resolution.byHand then mechanical = false
+			end 'files'
+			if mechanical 'resolve'
+				mechanical = try self.resolveConflicts(files) otherwise (error) 'unresolved'
+					_ = try self.ran(sys.fields("rebase --abort"), env: sys.noEnvironment())
+					throw sys.fail("the conflicts in {files.joined(separator: ", ")} could not be resolved: {error.text()}")
+				end 'unresolved'
+			end 'resolve'
+			if not mechanical 'abort'
+				_ = try self.ran(sys.fields("rebase --abort"), env: sys.noEnvironment())
+				if files.count() == 0 then throw sys.fail("git rebase {main}: {out.ending}: {out.output.trim()}")
+				return Rebased.conflicted(files)
+			end 'abort'
+			resolved.append(files)
+			// The commit's message is kept as it is.
+			var editor = EnvMap.create()
+			editor.upsert("GIT_EDITOR", value: "true")
+			out = try self.ran(sys.fields("rebase --continue"), env: editor)
+		end 'stops'
+		return Rebased.clean(resolved)
+	end 'rebase'
+
+	// resolveConflicts resolves each file and stages it, and tells whether it could: a file that one side deleted has no rows to
+	// unite.
+	function resolveConflicts(files StringArray) returns bool throws sys.Failure
+		for path in files 'files'
+			if not try self.resolveConflict(path) then return false
+		end 'files'
+		return true
+	end 'resolveConflicts'
+
+	function resolveConflict(path String) returns bool throws sys.Failure
+		let resolution = resolutionOf(path)
+		if resolution == Resolution.regenerate 'regenerate'
+			// Main's copy stays for the regeneration to overwrite, and a file that main deleted goes, to be made again if it is to exist.
+			let kept = try self.ran(words("checkout --ours --", then: path), env: sys.noEnvironment())
+			if not kept.succeeded 'deleted'
+				_ = try self.out(words("rm --quiet --force --", then: path))
+				return true
+			end 'deleted'
+			_ = try self.out(words("add --", then: path))
+			return true
+		end 'regenerate'
+		let listed = try self.out(words("ls-files --unmerged --", then: path))
+		var stages = StringArray.create(0)
+		for line in sys.lines(listed) 'lines'
+			let fields = sys.fields(line)
+			if fields.count() >= 3 then stages.push(fields.get(2).clone())
+		end 'lines'
+		if not stages.contains(mainStage) or not stages.contains(landingStage) then return false
+		// A file that both sides added has no common ancestor.
+		var base = ""
+		if stages.contains(baseStage) then base = try self.outRaw(words("show", then: ":{baseStage}:{path}"))
+		let ours = try self.outRaw(words("show", then: ":{mainStage}:{path}"))
+		let theirs = try self.outRaw(words("show", then: ":{landingStage}:{path}"))
+		let merged = try mergedRows(resolution, path: path, base: base, ours: ours, theirs: theirs) otherwise (error) 'refused'
+			throw sys.fail("{path}: {error.text()}")
+		end 'refused'
+		try sys.writeText(sys.joined(dir, rel: path), text: merged)
+		_ = try self.out(words("add --", then: path))
+		return true
+	end 'resolveConflict'
+
+	// commitRegenerated adds what the regeneration wrote to the tip's own commit: the tracked files that differ from it, and the files
+	// that the regeneration of specs/ made new. It makes no commit when nothing differs.
+	export function commitRegenerated() throws sys.Failure
+		_ = try self.git("add --all -- {specsDir}")
+		if (try self.trackedChanges()) == "" then return
+		_ = try self.git("commit --quiet --all --amend --no-edit")
+	end 'commitRegenerated'
+
+	// commitSelfTimes commits the table of the self compile times, which differs from the tip, as a commit of its own with the message.
+	export function commitSelfTimes(message String) throws sys.Failure
+		_ = try self.git("add -- {selftime.tablePath}")
+		var args = StringArray.create(0)
+		args.append(["commit", "--quiet", "--message={message}", "--", selftime.tablePath.clone()])
+		_ = try self.out(args)
+	end 'commitSelfTimes'
+
+	// fetchMain updates origin/main from origin.
+	export function fetchMain() throws sys.Failure
+		_ = try self.git("fetch --quiet {remote} main")
+	end 'fetchMain'
+
+	// pushMain pushes HEAD to main of origin, which only a fast-forward changes.
+	export function pushMain() throws sys.Failure
+		_ = try self.git("push --quiet {remote} {head}:main")
+	end 'pushMain'
+
+	// lockRef is the commit that the lock's ref on origin points at, "" when there is none.
+	export function lockRef() returns String throws sys.Failure
+		let listed = try self.git("ls-remote {remote} {lockRefName}")
+		let fields = sys.fields(listed)
+		if fields.count() == 0 then return ""
+		return fields.get(0).clone()
+	end 'lockRef'
+
+	// fetchLock reads the commit that the lock's ref points at now.
+	export function fetchLock() returns Holder throws sys.Failure
+		_ = try self.git("fetch --quiet {remote} +{lockRefName}:{lockTrackingRef}")
+		let sha = try self.git("rev-parse {lockTrackingRef}")
+		var args = StringArray.create(0)
+		args.append(["log", "-1", "--format=%ct%n%s", sha.clone()])
+		let lines = sys.lines(try self.out(args))
+		if lines.count() < 2 then throw sys.fail("the lock's commit {sha} has no time")
+		let seconds = try Count.fromString(lines.get(0)) otherwise throw sys.fail("the lock's commit {sha} has no time")
+		return Holder.of(sha, text: lines.get(1).clone(), at: seconds)
+	end 'fetchLock'
+
+	// newLockCommit makes a commit on main's tree with the message, dated at (seconds since 1970), without touching the checkout.
+	export function newLockCommit(who String, at Count, message String) returns String throws sys.Failure
+		let stamp = utcText(at)
+		var env = EnvMap.create()
+		for role in ["AUTHOR", "COMMITTER"] 'roles'
+			env.upsert("GIT_{role}_NAME", value: who.clone())
+			env.upsert("GIT_{role}_EMAIL", value: lockCommitEmail.clone())
+			env.upsert("GIT_{role}_DATE", value: stamp.clone())
+		end 'roles'
+		var args = StringArray.create(0)
+		args.append(["commit-tree", "{main}^\{tree\}", "-p", main.clone(), "-m", message.clone()])
+		let out = try self.ran(args, env: env)
+		if not out.succeeded then throw sys.fail("git commit-tree: {out.ending}: {out.output.trim()}")
+		return out.standardOutput.trim().clone()
+	end 'newLockCommit'
+
+	// pushLock sets the lock's ref on origin to sha if it points at lease, and when lease is "" only if the ref is absent; the server
+	// decides the lease, so that two landings never both succeed.
+	export function pushLock(lease String, sha String) throws sys.Failure
+		try self.pushLockRef(lease, refspec: "{sha}:{lockRefName}")
+	end 'pushLock'
+
+	// deleteLock deletes the lock's ref on origin if it points at lease.
+	export function deleteLock(lease String) throws sys.Failure
+		try self.pushLockRef(lease, refspec: ":{lockRefName}")
+	end 'deleteLock'
+
+	function pushLockRef(lease String, refspec String) throws sys.Failure
+		var args = StringArray.create(0)
+		args.append(["push", "--quiet", "--force-with-lease={lockRefName}:{lease}", remote.clone(), refspec.clone()])
+		_ = try self.out(args)
+	end 'pushLockRef'
+end 'Repo'
+
+// words are the words of the text, then one more, which may hold spaces.
+function words(text String, then String) returns StringArray
+	var all = sys.fields(text)
+	all.push(then.clone())
+	return all
+end 'words'
+
+// utcText is the time, in seconds since 1970, as RFC 3339 writes it in UTC to the second.
+export function utcText(at Count) returns String
+	let nanos = try (try at * 1000000000 otherwise 0) as UnixNanos otherwise 0
+	let full = WallClock.rfc3339Millis(nanos)
+	return "{full.sliceBytes(0, endPos: 19)}Z"
+end 'utcText'
+
+// nowSeconds is the wall clock in seconds since 1970.
+export function nowSeconds() returns Count
+	return try (WallClock.nowUnixNanos() / 1000000000) as Count otherwise 0
+end 'nowSeconds'

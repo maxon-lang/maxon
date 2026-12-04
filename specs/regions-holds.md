@@ -20,16 +20,16 @@ a `match` subject is held across arms that write back.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Shelf
 	export var items as TallyArray
 
 	static function create() returns Self
-		let items = TallyArray.create(0)
+		var items = TallyArray.create(0)
 		items.push(11)
 		items.push(22)
-
 		return Self{items: items}
 	end 'create'
 end 'Shelf'
@@ -38,21 +38,20 @@ type Pair
 	export var first as TallyArray
 	export let second as Tally
 
-	static function build(shelf Shelf) returns Self
-		return Self{first: shelf.items, second: replace(shelf)}
+	static function build(mutates shelf Shelf) returns Self
+		return Self{first: shelf.items.clone(), second: replace(shelf)}
 	end 'build'
 end 'Pair'
 
-function replace(shelf Shelf) returns Tally
-	let fresh = TallyArray.create(0)
+function replace(mutates shelf Shelf) returns Tally
+	var fresh = TallyArray.create(0)
 	fresh.push(99)
 	shelf.items = fresh
-
 	return 1
 end 'replace'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	let pair = Pair.build(shelf)
 	print("{pair.first.count()} {try pair.first.get(0) otherwise 0} {pair.second}\n")
 	return 0
@@ -70,16 +69,16 @@ end 'main'
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Shelf
 	export var items as TallyArray
 
 	static function create() returns Self
-		let items = TallyArray.create(0)
+		var items = TallyArray.create(0)
 		items.push(11)
 		items.push(22)
-
 		return Self{items: items}
 	end 'create'
 end 'Shelf'
@@ -89,27 +88,24 @@ union Parcel
 	filled(items TallyArray, tag Tally)
 end 'Parcel'
 
-function replace(shelf Shelf) returns Tally
-	let fresh = TallyArray.create(0)
+function replace(mutates shelf Shelf) returns Tally
+	var fresh = TallyArray.create(0)
 	fresh.push(99)
 	shelf.items = fresh
-
 	return 1
 end 'replace'
 
-function pack(shelf Shelf) returns Parcel
-	return Parcel.filled(shelf.items, tag: replace(shelf))
+function pack(mutates shelf Shelf) returns Parcel
+	return Parcel.filled(shelf.items.clone(), tag: replace(shelf))
 end 'pack'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	let parcel = pack(shelf)
-
 	match parcel 'parcel'
 		empty then print("empty\n")
 		filled(items, tag) then print("{items.count()} {try items.get(0) otherwise 0} {tag}\n")
 	end 'parcel'
-
 	return 0
 end 'main'
 ```
@@ -121,6 +117,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-send-argument-survives-a-later-operand-that-replaces-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `sink.take` reads `shelf.label` for its first argument and then runs `replace`, which gives the shelf a new label. The text the message carries is still alive when the service reads it.
 
 ```maxon
@@ -134,7 +131,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-type Sink
+service Sink
 	var seen as Tally
 
 	static function create() returns Self
@@ -149,7 +146,6 @@ end 'Sink'
 
 function replace(shelf Shelf) returns Tally
 	shelf.label = "x"
-
 	return 1
 end 'replace'
 
@@ -169,6 +165,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-spawn-argument-survives-a-later-operand-that-replaces-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `spawn Holder.create` reads `shelf.label` for the factory and then runs `replace`; the text the factory keeps is still alive.
 
 ```maxon
@@ -182,7 +179,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-type Holder
+service Holder
 	var label as String
 	var tag as Tally
 
@@ -197,7 +194,6 @@ end 'Holder'
 
 function replace(shelf Shelf) returns Tally
 	shelf.label = "x"
-
 	return 1
 end 'replace'
 
@@ -217,10 +213,12 @@ end 'main'
 ```
 
 <!-- test: a-field-read-async-argument-survives-a-later-operand-that-replaces-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `async total` reads `shelf.items` for its first argument and then runs `replace`; the array the coroutine receives is still alive.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Shelf
@@ -230,7 +228,6 @@ type Shelf
 		let items = TallyArray.create(0)
 		items.push(11)
 		items.push(22)
-
 		return Self{items: items}
 	end 'create'
 end 'Shelf'
@@ -239,7 +236,6 @@ function replace(shelf Shelf) returns Tally
 	let fresh = TallyArray.create(0)
 	fresh.push(99)
 	shelf.items = fresh
-
 	return 1
 end 'replace'
 
@@ -264,10 +260,12 @@ end 'main'
 ```
 
 <!-- test: a-match-subject-survives-an-arm-that-replaces-the-field-it-was-read-from -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 The arm writes `holder.slot` back while it still reads the payload it bound, so the subject is held for the whole match.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 union Slot
@@ -282,14 +280,12 @@ type Holder
 		let items = TallyArray.create(0)
 		items.push(11)
 		items.push(22)
-
 		return Self{slot: Slot.filled(items)}
 	end 'create'
 end 'Holder'
 
 function readAfterReplacing(holder Holder, items TallyArray)
 	holder.slot = Slot.empty
-
 	let other = TallyArray.create(0)
 	other.push(7)
 	other.push(8)
@@ -299,12 +295,10 @@ end 'readAfterReplacing'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-
 	match holder.slot 'slot'
 		empty then print("empty\n")
 		filled(items) then readAfterReplacing(holder, items: items)
 	end 'slot'
-
 	return 0
 end 'main'
 ```
@@ -316,6 +310,7 @@ end 'main'
 ```
 
 <!-- test: a-local-read-by-one-operand-and-written-by-a-reference-cell-in-the-same-statement-is-refused -->
+<!-- positions: moved -->
 `label` is read for the first operand and passed to a `mutable` parameter for the second, so a hold could not protect it from the cell write.
 
 ```maxon
@@ -326,13 +321,12 @@ type Pair
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'Pair'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -353,9 +347,8 @@ The second operand is evaluated after `put` has written `label`, so it reads the
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -373,14 +366,15 @@ end 'main'
 ```
 
 <!-- test: a-ternary-condition-reads-the-local-before-the-reference-cell-arm-writes-it -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The condition of `a if c else b` is evaluated before `a`, so `label` is read for `c` and then passed by reference in `a`, which a hold could not protect.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -400,6 +394,7 @@ error E3186: <fragment>:16:19: argument 'label' is read by another operand of th
 ```
 
 <!-- test: a-field-path-handed-by-reference-and-read-by-another-operand-is-refused -->
+<!-- positions: moved -->
 `h.f` is read for the first operand and passed to a `mutable` parameter for the second, so a hold could not protect it from the cell write.
 
 ```maxon
@@ -418,13 +413,12 @@ type Pair
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'Pair'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -445,9 +439,8 @@ error E3186: <fragment>:29:41: argument 'h.f' is read by another operand of this
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -467,6 +460,7 @@ end 'main'
 ```
 
 <!-- test: a-let-alias-of-the-holder-moves-it-so-no-operand-reads-the-cell-under-two-names -->
+<!-- positions: moved -->
 `let g = h` moves `h` into `g`, so the cell cannot be read under another name: the first operand's read of `h` is a use after the move.
 
 ```maxon
@@ -485,19 +479,18 @@ type Pair
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'Pair'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function main() returns ExitCode
 	var h = Holder.create()
-	let g = h
+	var g = h
 	let pair = Pair.build(h.f, second: put(g.f))
 	print("{pair.first} {pair.second}\n")
 	return 0
@@ -513,9 +506,8 @@ The `else` arm, nested ternary and all, is not evaluated with the call arm, so t
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -539,11 +531,11 @@ The closure's own `label` is its parameter, not the local `label` that `put` wri
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Sizer = function(String) returns Tally
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -552,7 +544,7 @@ function apply(sizer Sizer, text String) returns Tally
 end 'apply'
 
 function both(first Tally, second Tally) returns Tally
-	return first + second
+	return try first + second otherwise panic("out of range")
 end 'both'
 
 function main() returns ExitCode
@@ -575,9 +567,8 @@ The ternary is the second operand, evaluated after `put(label)` has run, so its 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -605,14 +596,15 @@ end 'main'
 ```
 
 <!-- test: a-let-alias-of-a-field-of-the-holder-is-not-another-name-for-its-cell -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `g` names the same record as `h.a`, and a field of a `let` is refused at a `mutable` parameter, so no second spelling of the cell reaches the statement.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -654,14 +646,15 @@ error E2013: <fragment>:38:39: 'g' is a let and cannot be passed to the `mutable
 ```
 
 <!-- test: a-ternary-condition-wrapping-a-group-that-holds-the-call-reads-the-local-first -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 `sum(put(label), b: 1) if label.byteLength() > 3 else 0` evaluates the condition first, so `label` is read before `put` writes it, whatever group the call sits in.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -681,14 +674,15 @@ error E3186: <fragment>:16:23: argument 'label' is read by another operand of th
 ```
 
 <!-- test: a-ternary-condition-wrapping-two-groups-that-hold-the-call-reads-the-local-first -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The ternary wraps the outer `sum`, two groups above `put(label)`, and its condition still reads `label` before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -708,14 +702,15 @@ error E3186: <fragment>:16:33: argument 'label' is read by another operand of th
 ```
 
 <!-- test: a-ternary-condition-wrapping-an-array-literal-that-holds-the-call-reads-the-local-first -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The ternary wraps the array literal that holds `put(label)`, and its condition reads `label` before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -740,14 +735,13 @@ The ternary is the second operand of `sum`, so its condition reads `label` after
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode

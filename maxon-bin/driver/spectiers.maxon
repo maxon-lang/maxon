@@ -1,0 +1,151 @@
+// The tiers of a spec test of its own: maxon's runner compiles a test whose block has a `// --- stdlib-overlay: <file>` section
+// against a private copy of the library, the section written at the top of that file, and one with a `// --- runtime-file:
+// <file>` section against a private copy of the runtime that holds the section as one more file (maxon's
+// SpecTestRunner.stageSourceTiers). Here the copy is of the tier that a section names, made beside the test's executable, so no
+// two tests share one, and the compile is pointed at it by a home of the test's own (ast.Home); the other tier stays the run's.
+// A copy rather than a view of the tier as it is: every reader of a library or runtime file (the parse, the scan of the
+// library's names, its index, the runtime's digest in the build cache) then reads the overlaid text from where it reads every
+// other, and the build cache, whose keys hold a module's text and never its directory, gives the unit of each unchanged module
+// as it gives the run's and never an unchanged unit for an overlaid one.
+
+// tiersSuffix ends the name of the directory beside a test's executable that its tiers are staged in.
+let tiersSuffix = ".tiers"
+
+// ignoreMarkerName is the name of the file that keeps a directory out of the program, which a tier's copy keeps.
+let ignoreMarkerName = ".maxonignore"
+
+// stagedLibraryName and stagedRuntimeName are the directories under a test's tiers that its copies of the tiers are made in.
+let stagedLibraryName = "stdlib"
+
+let stagedRuntimeName = "runtime"
+
+// tiersRootOf is the directory the tiers of the test whose executable is at exe are staged in.
+function tiersRootOf(exe String) returns String
+	return "{exe}{tiersSuffix}"
+end 'tiersRootOf'
+
+// StagedFile is a section written to a file of a staged tier: the file's path, and the section's name and line offset, which a
+// diagnostic in it is reported by.
+type StagedFile
+	var path as String
+	var name as String
+	var lineOffset as Count
+
+	static function make(consumes path String, consumes name String, lineOffset Count) returns StagedFile
+		return StagedFile{path: path, name: name, lineOffset: lineOffset}
+	end 'make'
+end 'StagedFile'
+
+typealias StagedFiles = Array with StagedFile
+
+// StagedTiers are the tiers a spec test compiles against: the home that names them, the directory they are staged in, the
+// files its sections were written to, and whether the runtime is one of them.
+type StagedTiers
+	var home as ast.Home
+	var root as String
+	var files as StagedFiles
+	var stagesRuntime as bool
+
+	// stage copies the tier of home that each of sections names to a directory under root and writes the section to it: a
+	// library section at the top of the library's file it names, a runtime section as a new file of the runtime.
+	static function stage(home ast.Home, sections SourceSections, root String) returns StagedTiers
+		removeTree(root)
+		let at = try FilePath.from(root) otherwise panic("spec: {root} is no path")
+		if not Directory.create(at) then panic("spec: the directory {root} cannot be made")
+		var staged = StagedTiers{home: home.clone(), root: root.clone(), files: StagedFiles.create(0), stagesRuntime: false}
+		for section in sections 'sections'
+			match section.kind 'kind'
+				file then panic("spec: a file of the program is no section of a tier")
+				libraryOverlay then staged.overlay(section)
+				runtimeFile then staged.addRuntimeFile(section)
+			end 'kind'
+		end 'sections'
+		return staged
+	end 'stage'
+
+	// overlay writes a library section above the text of the file it names, in the staged copy of the library, a blank line
+	// apart, as the layout keeps declarations; a test whose block names a file the library does not have would test nothing.
+	function overlay(mutates self, section SourceSection)
+		let library = tierCopy(home.library, root: root, name: stagedLibraryName)
+		home.library = Option.some(library.clone())
+		let path = project.joinPath(library, name: nativePath(section.name))
+		let at = try FilePath.from(path) otherwise panic("spec: the overlay '{section.name}' names no path")
+		let original = try File.readText(at.clone()) otherwise panic("spec: the overlay '{section.name}' names no file of the library")
+		try File.writeText(at, content: "{section.text}\n\n{original}") otherwise panic("spec: the overlay of {path} cannot be written")
+		files.push(StagedFile.make(path, name: section.name.clone(), lineOffset: section.lineOffset))
+	end 'overlay'
+
+	// addRuntimeFile writes a runtime section as a new file of the staged copy of the runtime; one that names a file the runtime
+	// has would replace it, and the test would compile against a runtime that is not the compiler's.
+	function addRuntimeFile(mutates self, section SourceSection)
+		let runtime = tierCopy(home.runtime, root: root, name: stagedRuntimeName)
+		home.runtime = Option.some(runtime.clone())
+		stagesRuntime = true
+		let path = project.joinPath(runtime, name: nativePath(section.name))
+		let at = try FilePath.from(path) otherwise panic("spec: the runtime file '{section.name}' names no path")
+		if File.exists(at.clone()) then panic("spec: the runtime file '{section.name}' names a file the runtime has")
+		try File.writeText(at, content: "{section.text}\n") otherwise panic("spec: the runtime file {path} cannot be written")
+		files.push(StagedFile.make(path, name: section.name.clone(), lineOffset: section.lineOffset))
+	end 'addRuntimeFile'
+
+	// runtimeFrom is the runtime that the test's program compiles on: shared's, where the runtime is not staged, and otherwise
+	// the staged runtime, compiled anew, whose errors go to errs as the test's own.
+	function runtimeFrom(shared SharedRuntime, mutates errs diag.ErrorList) returns SharedRuntime
+		if not stagesRuntime then return shared.atHome(home)
+		var options = testOptions(home)
+		options.target = shared.p.target.clone()
+		options.cacheDir = shared.cacheDir.clone()
+		options.compiler = shared.compiler.clone()
+		options.speculates = shared.cacheDir != ""
+		options.verifyIr = shared.verifiesIr
+		return SharedRuntime.prepare(options, errs: errs)
+	end 'runtimeFrom'
+
+	// relocateErrors makes each error located in a file that a section was written to an error of the section, at its line in
+	// the merged block, as maxon's runner maps it: `<fragment>` behind the directory the section's name has.
+	function relocateErrors(mutates errs diag.ErrorList)
+		for i in 0 upto errs.count() 'errors'
+			if not errs.get(i).located then continue 'errors'
+			for file in files 'files'
+				if file.path == errs.get(i).file 'found'
+					errs.get(i).file = "{file.name.sliceBytes(0, endPos: directoryEnd(file.name))}{fragmentToken}"
+					errs.get(i).line = offsetBy(errs.get(i).line, by: file.lineOffset)
+					continue 'errors'
+				end 'found'
+			end 'files'
+		end 'errors'
+	end 'relocateErrors'
+end 'StagedTiers'
+
+// tierCopy is the directory under root, called name, that holds a copy of the tier found at found, made the first time a section
+// of the tier asks for it.
+function tierCopy(found Option with String, root String, name String) returns String
+	let copy = project.joinPath(root, name: name)
+	if project.isDirectoryPath(copy) then return copy
+	let from = match found 'found'
+		some(dir) gives dir.clone()
+		none panic("spec: a section stages the {name} tier, which the compiler did not find")
+	end 'found'
+	copySourceTree(from, to: copy)
+	return copy
+end 'tierCopy'
+
+// copySourceTree copies what a compile reads of the tree at from to the directory to: each source file and ignore marker, in
+// each directory whose name does not start with a dot.
+function copySourceTree(from String, to String)
+	let target = try FilePath.from(to) otherwise panic("spec: {to} is no path")
+	if not Directory.create(target) then panic("spec: the directory {to} cannot be made")
+	let source = try FilePath.from(from) otherwise panic("spec: {from} is no path")
+	let listed = try Directory.list(source) otherwise panic("spec: the directory {from} cannot be listed")
+	for entry in listed 'entries'
+		let name = project.lastComponent(entry.toString()).clone()
+		let full = project.joinPath(from, name: name)
+		if project.isDirectoryPath(full) 'directory'
+			if name.byteLength() > 0 and name.byteAt(0) != dotByte then copySourceTree(full, to: project.joinPath(to, name: name))
+		end 'directory' else if name.endsWith(sourceExtension) or name == ignoreMarkerName 'file'
+			let bytes = try File.readBinary(entry.clone()) otherwise panic("spec: {full} cannot be read")
+			let into = try FilePath.from(project.joinPath(to, name: name)) otherwise panic("spec: {to} is no path")
+			try File.writeBinary(into, content: bytes) otherwise panic("spec: the copy of {full} cannot be written")
+		end 'file'
+	end 'entries'
+end 'copySourceTree'

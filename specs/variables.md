@@ -202,7 +202,7 @@ typealias Counts = Array with Count
 function total(xs Counts) returns Count
 	var sum = 0 as Count
 	for x in xs 'each'
-		sum = sum + x
+		sum = try sum + x otherwise panic("out of range")
 	end 'each'
 	return sum
 end 'total'
@@ -282,9 +282,9 @@ error E2004: <fragment>:3:10: A var cannot start from a bare number: write 'var 
 A map whose columns are cast to an alias is a typed map, and its clone can grow.
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count].clone()
+	var m = [1 as Count: 10 as Count].clone()
 	m.upsert(2, value: 20)
-	return m.count() as ExitCode
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -309,6 +309,7 @@ end 'main'
 ```
 
 <!-- test: a-var-born-from-an-unproven-sum-is-a-runtime-door -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A `var` is born a value of its alias, so the birth is a range door: a sum of two `Small`s wears the name without proving the range, and the `var` made from it checks the value at the birth.
 ```maxon
 typealias Small = int(0 to 100)
@@ -317,11 +318,9 @@ function main() returns ExitCode
 	let n = CommandLine.args().count()
 	let a = (n + 59) as Small
 	var s = a + a
-
 	if n > 5 'never'
 		s = a
 	end 'never'
-
 	return s as ExitCode
 end 'main'
 ```
@@ -336,6 +335,7 @@ Stack trace:
 ```
 
 <!-- test: error.a-let-bound-to-a-number-of-unknown-range -->
+<!-- skip: language difference: a range that names no alias is a type, so a let of a number whose range only the analysis gives has that range, where maxon refuses it (E2004) and asks for a cast (README, Where it differs from Maxon: a range that names no alias is a type) -->
 A `let` of a number whose range the compiler cannot know is refused, because nothing could check its uses: the cast names the type and checks the value once.
 ```maxon
 function main() returns ExitCode

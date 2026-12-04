@@ -1,0 +1,47 @@
+// The caller of a parallel loop that finishes its own part as the last helper steps the count to 0 takes that helper's
+// ready all the same, so the ready cannot wake the await that follows the loop before its reply has come: many short loops,
+// each index long enough that a helper runs its part beside the caller's, each followed by an await of a service's reply,
+// all end with their sums. Natively only: the interpreter runs no index beside another.
+// native-only
+//> total 8000
+export typealias Num = int(0 to 1000000000)
+
+typealias Nums = Array with Num
+
+service Acc
+	var sum as Num
+
+	static function create() returns Self
+		return Self{sum: 0}
+	end 'create'
+
+	export function add(mutates self, value Num)
+		self.sum = (self.sum + value) mod 1000000000
+	end 'add'
+
+	export function total() returns Num
+		return self.sum
+	end 'total'
+end 'Acc'
+
+function main() returns ExitCode
+	let acc = spawn Acc.create()
+	var total = 0 as Num
+	for round in 0 upto 2000 'rounds'
+		var xs = Nums.filled(4, value: 1)
+		parallel x in xs 'each'
+			for k in 0 upto 300 'spin'
+				x = (x * 31 + 7) mod 1000
+			end 'spin'
+			x = 1
+		end 'each'
+		for x in xs 'sum'
+			try acc.add(x) otherwise panic("send")
+		end 'sum'
+		total = try await acc.total() otherwise 0
+	end 'rounds'
+	print("total {total}\n")
+	acc.handle.shutdown()
+	acc.wait()
+	return 0
+end 'main'

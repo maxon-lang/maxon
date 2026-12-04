@@ -1,0 +1,165 @@
+// maxon's `for p in ps` over an array of promises names each element's slot, and an await of p takes the promise out of it at
+// run time, leaving the slot empty (a second take aborts with 118). minimaxon has no run-time take: a promise leaves an array
+// only by a door that removes it (README, "Where it differs from Maxon"), and a loop that awaits every element walks the
+// array's drain. The converter has no types, so the await of the loop variable is what says the array holds promises, and the
+// rule rewrites `for p in ps 'label'` to `for p in ps.drain() 'label'` only where draining changes nothing else the program
+// can see:
+//   - the loop's body, nested blocks and interpolations included, awaits p;
+//   - ps is a local of the function, bound once in it by `let ps` or `var ps` before the loop and outside every loop around
+//     it, and no parameter of it; a `let` becomes a `var`, which a drain walks;
+//   - nothing in the body names ps, and nothing after the loop's end in the function does, since the drain empties it.
+// Any other loop is left as it is, and its test skips by the recorded difference.
+
+// isLoopWord is whether a word opens a loop, whose body a drained array would be empty in the second time round.
+function isLoopWord(word String) returns bool
+	return word == "for" or word == "while" or word == "loop" or word == "repeat"
+end 'isLoopWord'
+
+// drainPromiseLoops applies the rule to every for loop of the source.
+function drainPromiseLoops(mutates lines SourceLines)
+	for i in 0 upto lines.count() 'lines'
+		if (try lines.get(i) otherwise panic("out of range")).removed or not plainArrayLoop((try lines.get(i) otherwise panic("out of range")).code) then continue 'lines'
+		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
+		let decl = drainableLoop(lines, at: i, variable: textAt(code, at: 1), array: textAt(code, at: 3))
+		if not decl.found then continue 'lines'
+		var drained = tokensBetween(code, start: 0, stop: 4)
+		drained.push(punct("."))
+		drained.push(ident("drain"))
+		drained.push(punct("("))
+		drained.push(punct(")"))
+		drained.append(tokensFrom(code, start: 4))
+		setCode(lines, at: i, code: drained)
+		setLineText(lines, line: decl.at, at: 0, text: "var")
+	end 'lines'
+end 'drainPromiseLoops'
+
+// plainArrayLoop is whether a line is `for p in ps`, with or without its label: one name bound, over a plain name.
+function plainArrayLoop(code Tokens) returns bool
+	if code.count() != 4 and not (code.count() == 5 and kindAt(code, at: 4) == TokKind.label) then return false
+	return textAt(code, at: 0) == "for" and kindAt(code, at: 1) == TokKind.ident and textAt(code, at: 2) == "in" and kindAt(code, at: 3) == TokKind.ident
+end 'plainArrayLoop'
+
+// drainableLoop is the line that binds the array of the loop at line at, where the rule may drain it.
+function drainableLoop(lines SourceLines, at Count, variable String, array String) returns Found
+	let depth = (try lines.get(at) otherwise panic("out of range")).indent.byteLength()
+	let bodyEnd = scopeEnd(lines, from: at, depth: depth + 1)
+	let first = try at + 1 otherwise panic("out of range")
+	if not awaitsName(lines, from: first, to: bodyEnd, name: variable) or namedBetween(lines, from: first, to: bodyEnd, name: array) then return Found.nowhere()
+	let fn = enclosingFunction(lines, at: at)
+	if not fn.found or namedBetween(lines, from: fn.at, to: try fn.at + 1 otherwise panic("out of range"), name: array) then return Found.nowhere()
+	let fnEnd = scopeEnd(lines, from: fn.at, depth: try lines.get(fn.at).indent.byteLength() + 1 otherwise panic("out of range"))
+	// The loop's own end line is the first after its body; what follows it to the function's end must not name the array.
+	if namedBetween(lines, from: try bodyEnd + 1 otherwise panic("out of range"), to: fnEnd, name: array) then return Found.nowhere()
+	var decl = Found.nowhere()
+	for j in try fn.at + 1 otherwise panic("out of range") upto fnEnd 'bindings'
+		if (try lines.get(j) otherwise panic("out of range")).removed or not bindsName((try lines.get(j) otherwise panic("out of range")).code, name: array) then continue 'bindings'
+		if decl.found or j > at or (try lines.get(j) otherwise panic("out of range")).indent.byteLength() > depth then return Found.nowhere()
+		decl = Found.of(j)
+	end 'bindings'
+	if not decl.found then return decl
+	// A loop between the binding and this one that holds this one would walk the drained array again.
+	for j in try decl.at + 1 otherwise panic("out of range") upto at 'loops'
+		let l = try lines.get(j) otherwise panic("out of range")
+		if l.removed or l.code.count() == 0 or not isLoopWord(textAt(l.code, at: 0)) or l.indent.byteLength() >= depth then continue 'loops'
+		if scopeEnd(lines, from: j, depth: l.indent.byteLength() + 1) > at then return Found.nowhere()
+	end 'loops'
+	return decl
+end 'drainableLoop'
+
+// awaitsName is whether a line from from up to to awaits the name itself.
+function awaitsName(lines SourceLines, from Count, to Count, name String) returns bool
+	var j = from
+	while j < to and j < lines.count() 'lines'
+		let l = lines.get(j)
+		j = j + 1
+		if l.removed then continue 'lines'
+		let code = l.code.clone()
+		var k = 0 as Count
+		while (k + 1) < code.count() 'awaits'
+			if textAt(code, at: k) == "await" and kindAt(code, at: k + 1) == TokKind.ident and textAt(code, at: k + 1) == name and textAt(code, at: k + 2) != "." then return true
+			k = k + 1
+		end 'awaits'
+		for t in code 'strings'
+			if t.kind == TokKind.string and interpolatesAwait(t.text, name: name) then return true
+		end 'strings'
+	end 'lines'
+	return false
+end 'awaitsName'
+
+// namedBetween is whether a line from from up to to names name, other than as a member after a dot.
+function namedBetween(lines SourceLines, from Count, to Count, name String) returns bool
+	var j = from
+	while j < to and j < lines.count() 'lines'
+		let l = lines.get(j)
+		j = j + 1
+		if l.removed then continue 'lines'
+		for (k, t) in l.code.enumerated() 'tokens'
+			if t.kind == TokKind.ident and t.text == name and (k == 0 or textAt(l.code, at: k - 1) != ".") then return true
+			if t.kind == TokKind.string and interpolatesName(t.text, name: name) then return true
+		end 'tokens'
+	end 'lines'
+	return false
+end 'namedBetween'
+
+// interpolatesAwait is whether a string's interpolation awaits the name itself, as `"{await p}"` does.
+function interpolatesAwait(text String, name String) returns bool
+	for part in interpolationParts(text) 'parts'
+		var from = 0 as Count
+		while true 'awaits'
+			let found = indexOf(part, needle: "await", from: from)
+			if not found.found then continue 'parts'
+			from = try found.at + 1 otherwise panic("out of range")
+			if found.at > 0 and isIdentPart(part.byteAt(found.at - 1)) then continue 'awaits'
+			var at = try found.at + 5 otherwise panic("out of range")
+			let spaces = at
+			while at < part.byteLength() and isRegexSpace(part.byteAt(at)) 'spaces'
+				at = at + 1
+			end 'spaces'
+			if at == spaces or not part.sliceBytes(at, endPos: part.byteLength()).startsWith(name) then continue 'awaits'
+			let after = try at + name.byteLength() otherwise panic("out of range")
+			if after == part.byteLength() or not (isIdentPart(part.byteAt(after)) or part.byteAt(after) == dotByte) then return true
+		end 'awaits'
+	end 'parts'
+	return false
+end 'interpolatesAwait'
+
+// interpolatesName is whether a string's interpolation names name as a word.
+function interpolatesName(text String, name String) returns bool
+	for part in interpolationParts(text) 'parts'
+		if hasWord(part, word: name, dotBefore: true, dotAfter: false) then return true
+	end 'parts'
+	return false
+end 'interpolatesName'
+
+// bindsName is whether a line is `let name ...` or `var name ...`.
+function bindsName(code Tokens, name String) returns bool
+	return code.count() >= 2 and (textAt(code, at: 0) == "let" or textAt(code, at: 0) == "var") and textAt(code, at: 1) == name
+end 'bindsName'
+
+// enclosingFunction is the line of the function whose body holds the line at.
+function enclosingFunction(lines SourceLines, at Count) returns Found
+	var depth = (try lines.get(at) otherwise panic("out of range")).indent.byteLength()
+	var j = at
+	while j > 0 'up'
+		j = j - 1
+		let l = try lines.get(j) otherwise panic("out of range")
+		if l.removed or l.code.count() == 0 or l.indent.byteLength() >= depth then continue 'up'
+		for k in 0 upto l.code.count() 'words'
+			if k >= 3 then break 'words'
+			if textAt(l.code, at: k) == "function" then return Found.of(j)
+		end 'words'
+		depth = l.indent.byteLength()
+	end 'up'
+	return Found.nowhere()
+end 'enclosingFunction'
+
+// scopeEnd is the line after the last one of the block that the line from opens or is in, at the indent depth: the first
+// line after it indented less, which ends the block.
+function scopeEnd(lines SourceLines, from Count, depth Count) returns Count
+	for j in try from + 1 otherwise panic("out of range") upto lines.count() 'lines'
+		let l = lines.get(j)
+		if l.removed or l.code.count() == 0 then continue 'lines'
+		if l.indent.byteLength() < depth then return j
+	end 'lines'
+	return lines.count()
+end 'scopeEnd'

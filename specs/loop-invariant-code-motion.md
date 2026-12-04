@@ -113,18 +113,19 @@ instructions on the executed path, against eight with nothing hoisted. The sum i
 or a stale length is a wrong exit code rather than a silent pass.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray) returns Word
 	var t = 0 as Word
 	for v in a 'loop'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'loop'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		a.push(i * i)
 	end 'seed'
@@ -153,12 +154,13 @@ buffer pointer need not point anywhere, and the hoisted load READS that pointer 
 dereferencing it. The one-element call beside it is the control that the loop still works.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray) returns Word
 	var t = 0 as Word
 	for v in a 'loop'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'loop'
 	return t
 end 'total'
@@ -168,13 +170,11 @@ function main() returns ExitCode
 	if total(empty) != 0 'emptyIsZero'
 		return 1
 	end 'emptyIsZero'
-
-	let one = WordArray.create(0)
+	var one = WordArray.create(0)
 	one.push(7)
 	if total(one) != 7 'oneElement'
 		return 2
 	end 'oneElement'
-
 	return 0
 end 'main'
 ```
@@ -194,7 +194,7 @@ typealias Word = int(i64.min to i64.max)
 function weighted(n Word, k Word) returns Word
 	var t = 0 as Word
 	for _ in 0 upto n 'loop'
-		t = t + k * 31 + 7
+		t = try t + k * 31 + 7 otherwise panic("out of range")
 	end 'loop'
 	return t
 end 'weighted'
@@ -202,13 +202,12 @@ end 'weighted'
 function main() returns ExitCode
 	var seed = 0 as Word
 	for i in 0 upto 4 'feed'
-		seed = seed + weighted(i, k: i + 1)
+		seed = try seed + weighted(i, k: i + 1) otherwise panic("out of range")
 	end 'feed'
 	// k*31+7 per trip, n trips: 0 + 69 + 2*100 + 3*131 = 662.
 	if seed != 662 'value'
 		return 1
 	end 'value'
-
 	return 0
 end 'main'
 ```
@@ -243,19 +242,19 @@ type Cell
 	end 'of'
 end 'Cell'
 
-function drain(c Cell, budget Word) returns Word
+function drain(mutates c Cell, budget Word) returns Word
 	var trips = 0 as Word
 	var room = budget
-	while c.value + room > 0 'loop'
-		c.value = c.value - 1
-		room = room - 1
-		trips = trips + 1
+	while (try c.value + room otherwise panic("out of range")) > 0 'loop'
+		c.value = try c.value - 1 otherwise panic("out of range")
+		room = try room - 1 otherwise panic("out of range")
+		trips = try trips + 1 otherwise panic("out of range")
 	end 'loop'
 	return trips
 end 'drain'
 
 function main() returns ExitCode
-	let c = Cell.of(3)
+	var c = Cell.of(3)
 	// 3+2, 2+1, 1+0, then 0+(-1) stops: three trips, and the field reaches zero.
 	if drain(c, budget: 2) != 3 'trips'
 		return 1
@@ -263,7 +262,6 @@ function main() returns ExitCode
 	if c.value != 0 'drained'
 		return 2
 	end 'drained'
-
 	return 0
 end 'main'
 ```
@@ -293,7 +291,7 @@ function conditionalRead(c Cell, n Word) returns Word
 	var i = 0 as Word
 	while i < n 'loop'
 		if i == 3 'once'
-			t = t + c.value
+			t = try t + c.value otherwise panic("out of range")
 		end 'once'
 		i = i + 1
 	end 'loop'
@@ -305,7 +303,6 @@ function main() returns ExitCode
 	for _ in 0 upto 9 'feed'
 		trips = trips + 1
 	end 'feed'
-
 	let c = Cell.of(9)
 	if conditionalRead(c, n: trips) != 9 'readOnce'
 		return 1
@@ -313,7 +310,6 @@ function main() returns ExitCode
 	if conditionalRead(c, n: 0) != 0 'noTrips'
 		return 2
 	end 'noTrips'
-
 	return 0
 end 'main'
 ```
@@ -333,24 +329,24 @@ is a pin rather than a defect: hoisting them further would be speculating a read
 the outer loop runs zero trips.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function grid(a WordArray, rows Word, k Word) returns Word
 	var t = 0 as Word
 	for _ in 0 upto rows 'outer'
 		for v in a 'inner'
-			t = t + v + k * 5
+			t = try t + v + k * 5 otherwise panic("out of range")
 		end 'inner'
 	end 'outer'
 	return t
 end 'grid'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(2)
 	a.push(3)
 	a.push(5)
-
 	// Each row adds (2 + 3 + 5) + 3 * (2 * 5) = 40; three rows = 120.
 	if grid(a, rows: 3, k: 2) != 120 'nested'
 		return 1
@@ -358,7 +354,6 @@ function main() returns ExitCode
 	if grid(a, rows: 0, k: 2) != 0 'noRows'
 		return 2
 	end 'noRows'
-
 	return 0
 end 'main'
 ```

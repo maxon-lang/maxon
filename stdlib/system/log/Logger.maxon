@@ -1,0 +1,381 @@
+// The logger: a plain record that carries its own floor, so deciding whether to log is one compare of that field with the
+// call's rank, and the lazy message and attributes run only where it admits the call (README, "The log library").
+
+typealias LogRanks = Array with LogRank
+
+typealias LogSinkIds = Array with Count
+
+typealias LogSinkKinds = Array with LogSinkKind
+
+/// Where a sink's records go: a runtime sink written with __Builtins.logWrite (a standard stream or a file), or a custom
+/// writer's sink, written through __LogSink.
+enum LogSinkKind
+	stream
+	file
+	custom
+end 'LogSinkKind'
+
+/// The levels of one root's sinks at one change, frozen and shared by every logger made from it then: for each level group a
+/// row of the least floor of its sinks, which a logger copies as its own floor, and each sink's floor.
+public type LogLevelTable
+	let ids as LogSinkIds
+	let kinds as LogSinkKinds
+	let rows as LogRanks
+
+	/// The row's least floor, the one a logger of the group copies.
+	function leastOf(group Count) returns LogRank
+		return try self.rows.get(self.rowStart(group)) otherwise panic("LogLevelTable: a group past its rows")
+	end 'leastOf'
+
+	/// The floor of a sink for the group.
+	function floorOf(group Count, sink Count) returns LogRank
+		return try self.rows.get(self.rowStart(group) + 1 + sink) otherwise panic("LogLevelTable: a sink past its rows")
+	end 'floorOf'
+
+	static function make(consumes ids LogSinkIds, consumes kinds LogSinkKinds, consumes rows LogRanks) returns LogLevelTable
+		return LogLevelTable{ids: ids, kinds: kinds, rows: rows}
+	end 'make'
+
+	function rowStart(group Count) returns Count
+		return try group * self.width() otherwise panic("LogLevelTable: a row past a word")
+	end 'rowStart'
+
+	/// Whether the table's sinks begin with those of an earlier one: the same root, which may have added sinks since.
+	function extends(earlier LogLevelTable) returns bool
+		if self.ids.count() < earlier.ids.count() then return false
+		for (at, id) in earlier.ids.enumerated() 'each'
+			if (try self.ids.get(at) otherwise panic("LogLevelTable: a sink past its ids")) != id then return false
+		end 'each'
+		return true
+	end 'extends'
+
+	function width() returns Count
+		return self.ids.count() + 1
+	end 'width'
+
+	function groupCount() returns Count
+		return try self.rows.count() / self.width() otherwise panic("LogLevelTable: a table with no width")
+	end 'groupCount'
+end 'LogLevelTable'
+
+/// How one sink writes the records of one logger: its format and what the logger's bound attributes and groups have made of it
+/// so far, formatted once where withAttrs or withGroup made it. For text the bound run and the dotted prefix of the attributes
+/// that follow; for JSON the bound members, how many group objects they opened, whether the innermost has no member yet, and
+/// the groups named since, opened only before the first attribute that follows them; for a custom format the bytes its
+/// formatBound wrote and the dotted group path.
+type LogSinkShape
+	let format as LogFormat
+	var bound as ByteArray
+	var prefix as String
+	var pending as LogGroupNames
+	var opened as Count
+	var empty as bool
+
+	static function plain(format LogFormat) returns LogSinkShape
+		return LogSinkShape{format: format.clone(), bound: ByteArray.create(0), prefix: "", pending: LogGroupNames.create(0), opened: 0, empty: false}
+	end 'plain'
+
+	/// The shape with attributes bound after what it holds.
+	function bind(attrs LogAttrs) returns LogSinkShape
+		var shaped = self.clone()
+		match self.format 'format'
+			text then appendTextAttrs(attrs, prefix: self.prefix, into: shaped.bound)
+			json then shaped.bindJson(attrs)
+			custom(formatter) then formatter.formatBound(attrs, group: self.prefix, into: shaped.bound)
+		end 'format'
+		return shaped
+	end 'bind'
+
+	/// JSON members bound after the bound ones, inside the groups named since, which they open.
+	function bindJson(mutates self, attrs LogAttrs)
+		if attrs.count() == 0 then return
+		openJsonGroups(self.pending, opened: self.opened, empty: self.empty, into: self.bound)
+		self.pending = LogGroupNames.create(0)
+		appendJsonAttrs(attrs, empty: self.empty, into: self.bound)
+	end 'bindJson'
+
+	/// The shape with the attributes that follow nested under a group.
+	function nest(name String) returns LogSinkShape
+		var shaped = self.clone()
+		match self.format 'format'
+			text then shaped.prefix = "{self.prefix}{name}."
+			json then shaped.pending.push(name.clone())
+			custom then shaped.prefix = name.clone() if self.prefix.isEmpty() else "{self.prefix}.{name}"
+		end 'format'
+		return shaped
+	end 'nest'
+end 'LogSinkShape'
+
+typealias LogGroupNames = Array with String
+
+typealias LogSinkShapes = Array with LogSinkShape
+
+/// Each sink's shape for one logger, frozen and shared by its clones.
+type LogShape
+	let sinks as LogSinkShapes
+
+	static function make(consumes sinks LogSinkShapes) returns LogShape
+		return LogShape{sinks: sinks}
+	end 'make'
+end 'LogShape'
+
+/// `"name":{` for each group named since the bound members, each after a comma unless its object is empty so far.
+function openJsonGroups(names LogGroupNames, mutates opened Count, mutates empty bool, mutates into ByteArray)
+	for name in names 'each'
+		appendJsonKey(name, empty: empty, into: into)
+		into.push(openBraceByte)
+		empty = true
+		opened = try opened + 1 otherwise opened
+	end 'each'
+end 'openJsonGroups'
+
+/// A logger: its own floor, its level group, the frozen levels and shape it shares with the loggers made with it. It is cheap
+/// to clone, and every function that takes `log Logger` takes one made by `Logger.console`, `Logger.file` or `LogRoot.logger`.
+public type Logger
+	var floor as LogRank
+	let group as Count
+	var levels as frozen with LogLevelTable
+	let shape as frozen with LogShape
+
+	/// A logger that writes text lines (or JSON) to standard output (or error), from `level` up. It has no root and nothing to
+	/// end: the streams are the process's. Lines of every logger of one stream, and print to it, never interleave.
+	public static function console(level LogLevel = LogLevel.info, stream LogStream = LogStream.standardOutput, format LogLineFormat = LogLineFormat.text, options LogOptions = LogOptions.standard()) returns Logger
+		return simpleLogger(streamSink(stream), kind: LogSinkKind.stream, level: level, format: LogFormat.of(format, options: options))
+	end 'console'
+
+	/// A logger that appends its lines to a file, made where it is not there, from `level` up. The file stays open for the life
+	/// of the process, and every logger of the same file, whatever path names it, shares one descriptor and one lock. Only the
+	/// open can fail.
+	public static function file(path FilePath, level LogLevel = LogLevel.info, format LogLineFormat = LogLineFormat.text, options LogOptions = LogOptions.standard()) returns Logger throws FileWriteError
+		let id = try __Builtins.logOpenFile(path.path.addressableBytes()) otherwise (e) 'unopened'
+			throw file.writeFailureOf(e)
+		end 'unopened'
+		return simpleLogger(id, kind: LogSinkKind.file, level: level, format: LogFormat.of(format, options: options))
+	end 'file'
+
+	static function make(floor LogRank, group Count, consumes levels frozen with LogLevelTable, consumes shape frozen with LogShape) returns Logger
+		return Logger{floor: floor, group: group, levels: levels, shape: shape}
+	end 'make'
+
+	public function trace(lazy message String, lazy attrs LogAttrs = LogAttrs.create(0), file String = __file__, line SourceLineNumber = __line__)
+		if self.floor <= LogLevel.trace.rank then self.emit(LogLevel.trace, message: message, attrs: attrs, file: file, line: line)
+	end 'trace'
+
+	public function debug(lazy message String, lazy attrs LogAttrs = LogAttrs.create(0), file String = __file__, line SourceLineNumber = __line__)
+		if self.floor <= LogLevel.debug.rank then self.emit(LogLevel.debug, message: message, attrs: attrs, file: file, line: line)
+	end 'debug'
+
+	public function info(lazy message String, lazy attrs LogAttrs = LogAttrs.create(0), file String = __file__, line SourceLineNumber = __line__)
+		if self.floor <= LogLevel.info.rank then self.emit(LogLevel.info, message: message, attrs: attrs, file: file, line: line)
+	end 'info'
+
+	public function warn(lazy message String, lazy attrs LogAttrs = LogAttrs.create(0), file String = __file__, line SourceLineNumber = __line__)
+		if self.floor <= LogLevel.warn.rank then self.emit(LogLevel.warn, message: message, attrs: attrs, file: file, line: line)
+	end 'warn'
+
+	public function error(lazy message String, lazy attrs LogAttrs = LogAttrs.create(0), file String = __file__, line SourceLineNumber = __line__)
+		if self.floor <= LogLevel.error.rank then self.emit(LogLevel.error, message: message, attrs: attrs, file: file, line: line)
+	end 'error'
+
+	/// Logs at a level known only at run time: still one compare.
+	public function log(level LogLevel, lazy message String, lazy attrs LogAttrs = LogAttrs.create(0), file String = __file__, line SourceLineNumber = __line__)
+		if self.floor <= level.rank then self.emit(level, message: message, attrs: attrs, file: file, line: line)
+	end 'log'
+
+	/// Whether a call at the level would be written: what a function asks before it builds a value only a record needs.
+	public function enabled(level LogLevel) returns bool
+		return level.rank >= self.floor
+	end 'enabled'
+
+	/// The least level this logger writes.
+	public function level() returns LogLevel
+		return LogLevel.create(self.floor)
+	end 'level'
+
+	/// Changes this logger's own floor, never below the least floor of its group's sinks, so an admitted call always has a
+	/// sink to write to. Its clones and the loggers it was made beside keep theirs.
+	public function setLevel(mutates self, level LogLevel)
+		self.floor = clampedFloor(level.rank, least: self.levels.leastOf(self.group))
+	end 'setLevel'
+
+	/// A clone with its floor set as setLevel sets it.
+	public function withLevel(level LogLevel) returns Logger
+		return Logger{floor: clampedFloor(level.rank, least: self.levels.leastOf(self.group)), group: self.group, levels: self.levels.clone(), shape: self.shape.clone()}
+	end 'withLevel'
+
+	/// A logger that adds the attributes to every record, formatted once here for each sink.
+	public function withAttrs(attrs LogAttrs) returns Logger
+		var sinks = LogSinkShapes.create(0)
+		for sink in self.shape.sinks 'each'
+			sinks.push(sink.bind(attrs))
+		end 'each'
+		return Logger{floor: self.floor, group: self.group, levels: self.levels.clone(), shape: freeze(LogShape.make(sinks))}
+	end 'withAttrs'
+
+	/// A logger that nests every later attribute, bound or passed, under the group: `req.id=7` in text, `"req":{"id":7}` in
+	/// JSON. Level groups are the root's (`LogRoot.logger(group:)`).
+	public function withGroup(name String) returns Logger
+		var sinks = LogSinkShapes.create(0)
+		for sink in self.shape.sinks 'each'
+			sinks.push(sink.nest(name))
+		end 'each'
+		return Logger{floor: self.floor, group: self.group, levels: self.levels.clone(), shape: freeze(LogShape.make(sinks))}
+	end 'withGroup'
+
+	/// Takes a level table that the logger's root sent (a service's `setLogLevels` calls it) and copies its group's least floor
+	/// as the logger's own. A table whose sinks do not begin with the logger's, another root's, is ignored.
+	public function applyLevels(mutates self, table frozen with LogLevelTable)
+		if not table.extends(self.levels) or self.group >= table.groupCount() then return
+		self.floor = table.leastOf(self.group)
+		self.levels = table.clone()
+	end 'applyLevels'
+
+	/// How many records the logger's sinks have dropped, by any logger: a failed write, one after the root's end, or one that a
+	/// writer made to its own sink.
+	public function droppedRecords() returns Count
+		var total = 0 as Count
+		for id in self.levels.ids 'each'
+			total = try total + __Builtins.logDropped(id) otherwise total
+		end 'each'
+		return total
+	end 'droppedRecords'
+
+	// emit writes an admitted record to each sink whose floor for the logger's group admits it, formatted into the thread's
+	// scratch bytes, so a record allocates nothing of its own. It is out of line, so the logging functions copied into each
+	// call are the compare and this call.
+	function emit(level LogLevel, message String, attrs LogAttrs, file String, line SourceLineNumber)
+		let time = clock.WallClock.nowUnixNanos()
+		var out = __Builtins.scratchBytes()
+		for (sink, shaped) in self.shape.sinks.enumerated() 'sinks'
+			if level.rank < self.levels.floorOf(self.group, sink: sink as Count) then continue 'sinks'
+			out.clear()
+			formatRecord(shaped, time: time, level: level, message: message, attrs: attrs, file: file, line: line, into: out)
+			let id = try self.levels.ids.get(sink) otherwise panic("Logger: a sink past its table")
+			let kind = try self.levels.kinds.get(sink) otherwise panic("Logger: a sink past its table")
+			match kind 'kind'
+				custom then LogCustomSink.write(id, bytes: out)
+				stream then __Builtins.logWrite(id, out.managed)
+				file then __Builtins.logWrite(id, out.managed)
+			end 'kind'
+		end 'sinks'
+		__Builtins.returnScratchBytes(out)
+	end 'emit'
+end 'Logger'
+
+/// The least rank that logs everything, a console or file logger's only sink floor.
+let everyRank = -2147483648 as LogRank
+
+function clampedFloor(rank LogRank, least LogRank) returns LogRank
+	return least if rank < least else rank
+end 'clampedFloor'
+
+/// The id of the runtime's sink of a standard stream.
+function streamSink(stream LogStream) returns Count
+	return match stream 'stream'
+		standardOutput gives __Builtins.logStream(0)
+		standardError gives __Builtins.logStream(1)
+	end 'stream'
+end 'streamSink'
+
+/// A logger of one sink that admits everything, its own floor the only filter: Logger.console's and Logger.file's.
+function simpleLogger(id Count, kind LogSinkKind, level LogLevel, format LogFormat) returns Logger
+	var ids = LogSinkIds.create(0)
+	ids.push(id)
+	var kinds = LogSinkKinds.create(0)
+	kinds.push(kind)
+	var rows = LogRanks.create(0)
+	rows.push(everyRank)
+	rows.push(everyRank)
+	var sinks = LogSinkShapes.create(0)
+	sinks.push(LogSinkShape.plain(format))
+	return Logger.make(level.rank, group: 0, levels: freeze(LogLevelTable.make(ids, kinds: kinds, rows: rows)), shape: freeze(LogShape.make(sinks)))
+end 'simpleLogger'
+
+/// A record in the sink's format, its line ending included.
+function formatRecord(shape LogSinkShape, time UnixNanos, level LogLevel, message String, attrs LogAttrs, file String, line SourceLineNumber, mutates into ByteArray)
+	match shape.format 'format'
+		text(options) then formatTextLine(shape, options: options, time: time, level: level, message: message, attrs: attrs, file: file, line: line, into: into)
+		json(options) then formatJsonLine(shape, options: options, time: time, level: level, message: message, attrs: attrs, file: file, line: line, into: into)
+		custom(formatter) then formatCustom(formatter, shape: shape, time: time, level: level, message: message, attrs: attrs, file: file, line: line, into: into)
+	end 'format'
+end 'formatRecord'
+
+/// A record as a custom formatter writes it, which it is lent with copies of its parts.
+function formatCustom(formatter LogFormatter, shape LogSinkShape, time UnixNanos, level LogLevel, message String, attrs LogAttrs, file String, line SourceLineNumber, mutates into ByteArray)
+	let record = LogRecord.make(time, level: level.clone(), message: message.clone(), attrs: attrs.clone(), bound: shape.bound.clone(), group: shape.prefix.clone(), file: file.clone(), line: line)
+	formatter.format(record, into: into)
+end 'formatCustom'
+
+/// `time=… level=… source=file:line msg=…`, the bound run, the record's attributes and a line end.
+function formatTextLine(shape LogSinkShape, options LogOptions, time UnixNanos, level LogLevel, message String, attrs LogAttrs, file String, line SourceLineNumber, mutates into ByteArray)
+	if options.addTime 'time'
+		appendText("time=", into: into)
+		clock.WallClock.appendRfc3339Millis(time, into: into)
+		into.push(spaceByte)
+	end 'time'
+	appendText("level=", into: into)
+	level.appendTextName(into)
+	if options.addSource 'source'
+		appendText(" source=", into: into)
+		appendTextValue("{file}:{line}", into: into)
+	end 'source'
+	appendText(" msg=", into: into)
+	appendTextValue(message, into: into)
+	appendBytes(shape.bound, into: into)
+	appendTextAttrs(attrs, prefix: shape.prefix, into: into)
+	into.push(lineEndByte)
+end 'formatTextLine'
+
+/// `{"time":…,"level":…,"source":{…},"msg":…`, the bound members, the record's attributes inside the groups named since,
+/// every open group closed, `}` and a line end.
+function formatJsonLine(shape LogSinkShape, options LogOptions, time UnixNanos, level LogLevel, message String, attrs LogAttrs, file String, line SourceLineNumber, mutates into ByteArray)
+	into.push(openBraceByte)
+	if options.addTime 'time'
+		appendText("\"time\":\"", into: into)
+		clock.WallClock.appendRfc3339Nanos(time, into: into)
+		appendText("\",", into: into)
+	end 'time'
+	appendText("\"level\":", into: into)
+	level.appendJsonName(into)
+	if options.addSource 'source'
+		appendText(",\"source\":\{\"file\":", into: into)
+		json.Json.appendQuoted(file, into: into)
+		appendText(",\"line\":", into: into)
+		appendCount(line as Count, into: into)
+		into.push(closeBraceByte)
+	end 'source'
+	appendText(",\"msg\":", into: into)
+	json.Json.appendQuoted(message, into: into)
+	appendBytes(shape.bound, into: into)
+	var opened = shape.opened
+	var empty = shape.empty
+	if attrs.count() > 0 'members'
+		openJsonGroups(shape.pending, opened: opened, empty: empty, into: into)
+		appendJsonAttrs(attrs, empty: empty, into: into)
+	end 'members'
+	for _ in 0 upto opened 'close'
+		into.push(closeBraceByte)
+	end 'close'
+	into.push(closeBraceByte)
+	into.push(lineEndByte)
+end 'formatJsonLine'
+
+/// The writer of a custom sink: the program's writer, held as an interface value, so that one instance of __LogSink serves
+/// every writer type.
+type LogCustomWriter
+	var writer as LogWriter
+
+	static function make(consumes writer LogWriter) returns LogCustomWriter
+		return LogCustomWriter{writer: writer}
+	end 'make'
+
+	function write(mutates self, bytes ByteArray)
+		self.writer.write(bytes)
+	end 'write'
+
+	function finish(consumes self)
+		self.writer.finish()
+	end 'finish'
+end 'LogCustomWriter'
+
+typealias LogCustomSink = __LogSink with LogCustomWriter

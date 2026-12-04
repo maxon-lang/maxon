@@ -1,0 +1,96 @@
+// Bulk transfer over loopback TLS: 64 MB of application data one way, a client's TlsStream to a server's, over TCP on
+// 127.0.0.1, in 16 KiB writes. Each run does TLS 1.3 and TLS 1.2 with the default suites, whichever the handshake settles
+// on, and prints the suite, the MB/s and the time from the first write to the server's last read.
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+let certificateHex = "3082019330820139a0030201020214517e728d32f745266d3a51bf62aec64fcb4bc44d300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236313132393233343430305a170d3336313132363233343430305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004d9072efb2b99ad5b9416dc16aaa6e70914b61fc1a767ae97f26b1bab4cb4aef98ac400702ac8c576cbd205dea2d988edfe55f49f12426dd4f002b119cff035c4a3693067301d0603551d0e0416041462a4bea2d48f5c24d94c76918ab12890f311c8c1301f0603551d2304183016801462a4bea2d48f5c24d94c76918ab12890f311c8c1300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020348003045022068b01d456dbff7c29562da672f824667e73a32a0be14e3f100c2188adcf3744d022100c6db58ec76511a74590952edf4f2c2d265ae3fcef8faf4e5bd821a1b8646243a"
+let totalBytes = 67108864
+let chunkBytes = 16384
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 'letter'
+		return symbol - 0x57
+	end 'letter'
+	return symbol - 0x30
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	let bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(high * 16 + digit(symbol))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function drain(listener TlsListener) returns Count throws TlsError
+	let stream = try listener.accept()
+	var received = 0 as Count
+	while true 'reading'
+		let chunk = try stream.readSome(65536) otherwise throw TlsError.recvFailed
+		if chunk.isEmpty() 'ended'
+			break
+		end 'ended'
+		received = received + chunk.count()
+	end 'reading'
+	stream.close()
+	return received
+end 'drain'
+
+// suiteCode is the code point of the cipher suite the handshake settled on: 4865 (0x1301) is TLS_AES_128_GCM_SHA256, 4867
+// (0x1303) TLS_CHACHA20_POLY1305_SHA256, 52393 (0xCCA9) ECDHE-ECDSA-CHACHA20-POLY1305, 49195 (0xC02B) ECDHE-ECDSA-AES128-GCM.
+function suiteCode(suite TlsCipherSuite) returns Count
+	return match suite 'suite'
+		tls13(code) gives code.rawValue as Count
+		tls12(code) gives code.rawValue as Count
+	end 'suite'
+end 'suiteCode'
+
+function transfer(label String, protocols TlsProtocolArray) throws TlsError
+	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem)
+	let serverOptions = TlsServerOptions.create(identity)
+	try serverOptions.setProtocols(protocols)
+	let listener = try TlsListener.bind("127.0.0.1", port: 0, options: serverOptions)
+	let port = listener.port()
+	let options = TlsClientOptions.create()
+	try options.setTrustedRoots(RootCertificates from [fromHex(certificateHex)])
+	try options.setServerName("localhost")
+	try options.setProtocols(protocols)
+	let server = async drain(listener)
+	let client = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (failure) 'refused'
+		server.cancel()
+		throw failure
+	end 'refused'
+	let suite = try client.cipherSuite() otherwise (failure) 'unsettled'
+		server.cancel()
+		throw failure
+	end 'unsettled'
+	let chunk = ByteArray.create(chunkBytes)
+	let start = Clock.nowMs()
+	var sent = 0 as Count
+	while sent < totalBytes 'writing'
+		_ = try client.sendBytes(chunk) otherwise (failure) 'unsent'
+			server.cancel()
+			throw failure
+		end 'unsent'
+		sent = sent + chunkBytes
+	end 'writing'
+	client.close()
+	let received = try await server
+	let elapsed = (Clock.nowMs() - start) as Count
+	let shown = 1 if elapsed == 0 else elapsed
+	print("{label} suite {suiteCode(suite)} {try ((received / 1048576) * 1000 / shown) otherwise 0} MB/s ({received} bytes in {elapsed} ms)\n")
+	listener.close()
+end 'transfer'
+
+function main() returns ExitCode
+	try transfer("tls13", protocols: TlsProtocolArray from [TlsProtocol.tls13]) otherwise return 1
+	try transfer("tls12", protocols: TlsProtocolArray from [TlsProtocol.tls12]) otherwise return 2
+	return 0
+end 'main'

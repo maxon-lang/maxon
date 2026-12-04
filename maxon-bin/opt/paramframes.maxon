@@ -1,0 +1,310 @@
+// Parameters that leave an array where it is: a function that takes an array, `let` or `mutates`, and whose body only reads
+// its length and its elements, writes its elements, and passes it on only to functions that do the same with it, never
+// moves, grows, frees, replaces or keeps the array a caller lends it. An array that a caller made a frame area of
+// (arrayframes.maxon) may then be passed to a call of it that stays, as it may be to a call that is copied in.
+//
+// The fact is found on the IR of a module's functions once they are expanded and before any copy (inlineModule), in the
+// same terms that arrayframes judges a local array in: the parameter's box (or, for `mutates`, the address of the caller's
+// place and the boxes read from it) may be read only by an element access, a length, a runtime entry that leaves the box
+// alone (leavesAlone), and an argument of a direct call of a function whose parameter there has the fact. Anything else
+// that names it refuses it: a store of it or to the place (an assignment, a push, a resize), a move or a drop, a return, a
+// block's argument, a closure's or a behaviour's capture, a spawn, a send, a call through an interface value or a function
+// value, and a runtime entry that may grow or move what it is given. The fact is kept in the module's Leaves, which a module
+// that names it reads as it reads its leaves, and the build cache keeps with them (leafDigest puts the facts in the module's
+// summary). Calls of a function of a module that is not named, or not lowered by the compile, have no fact; a function of
+// the module is proven from the facts of the others as a round proves them, starting from none, so that a function that calls
+// itself with the array is never proven (as check.inferDiverging marks).
+//
+// A view parameter (`ArrayView`, `let`) has the same fact: its words (the source box, the start, the count) may be read, the
+// box read from them is the array's, and a frame area of the function whose first word is that box, lent, is a view of the
+// same array (a slice), which may be read, have its start and count written, and be passed on as the parameter may. A view
+// stored anywhere else, written into, returned or captured refuses it.
+//
+// Only an array or a view of a declared function's parameter is a candidate: not of an instance of a generic function, a closure, a
+// function a link may replace (whose code a link may swap for another's), a lazy or a `consumes` or `sets` parameter.
+
+// maxFramedParams is how many of a function's parameters a mask of the fact holds, one bit each by the parameter's place
+// among the IR's parameters.
+let maxFramedParams = 64 as Count
+
+// noOrigin is what ParamFrames.origin holds for a register that is no candidate parameter's.
+let noOrigin = 0 as Count
+
+// What a register of a candidate parameter is: the array's box; the address of the caller's place, which holds the box (a
+// `mutates` array); or the address of a view's words (ArrayView: its source box, its start and its count), the parameter's
+// own or a frame area of the function that a box of the parameter's array is stored in as its source.
+enum ParamRole
+	none
+	box
+	place
+	view
+end 'ParamRole'
+
+export type ParamFrames
+	// By register of the function looked at: the candidate parameter, plus 1, whose box, place or view it is, or noOrigin;
+	// what it is of the parameter; and whether a FrameArea defines it.
+	var origin as Array with Count
+	var role as Array with ParamRole
+	var isArea as Array with bool
+	var scratch as ir.RegList
+
+	export static function new() returns ParamFrames
+		return ParamFrames{origin: Array.create(0), role: Array.create(0), isArea: Array.create(0), scratch: ir.RegList.create(0)}
+	end 'new'
+
+	// findFramed finds the parameters of the module's functions fns, of the slot of own, that leave an array where it is, and
+	// keeps them in own, by the facts of its own functions and of the modules of leaves that it may read (reads, by the
+	// module's index from first). The types are read through tt and types, the entries through ft and funcReads.
+	export function findFramed(mutates self, mutates own Leaves, fns ir.IrFunctionList, order Array with Count, leaves LeavesList, reads Array with bool, first Count, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable)
+		var candidates as Array with Count
+		candidates = Array.create(0)
+		var places as Array with Count
+		places = Array.create(0)
+		var views as Array with Count
+		views = Array.create(0)
+		var any = false
+		for i in 0 upto fns.count() 'candidates'
+			var byAddress as Count
+			var viewed as Count
+			let found = candidateParams(functionAt(fns, i: i), slot: own.slot, tt: tt, types: types, ft: ft, funcReads: funcReads, byAddress: byAddress, views: viewed)
+			candidates.push(found)
+			places.push(byAddress)
+			views.push(viewed)
+			any = any or found != 0
+		end 'candidates'
+		if not any then return
+		var changed = true
+		while changed 'rounds'
+			changed = false
+			for n in 0 upto order.count() 'functions'
+				let i = countAt(order, i: n)
+				let wanted = countAt(candidates, i: i)
+				if wanted == 0 then continue 'functions'
+				let decl = functionAt(fns, i: i).decl
+				let known = own.framedOf(decl)
+				if known == wanted then continue 'functions'
+				let proven = self.framedParams(functionAt(fns, i: i), candidates: wanted, places: countAt(places, i: i), views: countAt(views, i: i), own: own, leaves: leaves, reads: reads, first: first) or known
+				if proven != known 'more'
+					own.setFramed(decl, mask: proven)
+					changed = true
+				end 'more'
+			end 'functions'
+		end 'rounds'
+	end 'findFramed'
+
+	// framedParams is which of the candidates, a mask of f's IR parameters (places those of them that are the address of the
+	// caller's place, views those that are a view's words), leave the array where it is, by the facts own and leaves hold now.
+	function framedParams(mutates self, f ir.IrFunction, candidates Count, places Count, views Count, own Leaves, leaves LeavesList, reads Array with bool, first Count) returns Count
+		ir.resetCounts(origin, n: f.regs.count())
+		ir.resetFlags(isArea, n: f.regs.count())
+		role.clear()
+		role.resize(f.regs.count())
+		for k in 0 upto f.instrs.count() 'params'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opFrameArea then setFlag(isArea, i: regIndex(x.dst), v: true)
+			if x.op != ir.Opcode.opLoadParam then continue 'params'
+			let param = ir.loadParamParam(x)
+			if not hasBit(candidates, at: param) then continue 'params'
+			var r = ParamRole.box
+			if hasBit(places, at: param) then r = ParamRole.place
+			if hasBit(views, at: param) then r = ParamRole.view
+			self.mark(x.dst, o: plusOne(param), r2: r)
+		end 'params'
+		var refused = self.derive(f)
+		for k in 0 upto f.instrs.count() 'uses'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opLoadParam then continue 'uses'
+			if x.op == ir.Opcode.opLoadAt and self.roleOf(ir.loadAtAddr(x)) == ParamRole.place then continue 'uses'
+			if x.op == ir.Opcode.opLoadField and self.roleOf(ir.loadFieldObj(x)) == ParamRole.view then continue 'uses'
+			if x.op == ir.Opcode.opStoreField 'field'
+				refused = refused or self.refusedStore(x)
+				continue 'uses'
+			end 'field'
+			if x.op == ir.Opcode.opCall 'call'
+				refused = refused or self.refusedArgs(f, x: x, own: own, leaves: leaves, reads: reads, first: first)
+				continue 'uses'
+			end 'call'
+			scratch.clear()
+			ir.instrReads(f, x: x, out: scratch)
+			let inPlace = readsInPlace(x.op) or (x.op == ir.Opcode.opCallRuntime and leavesAlone(ir.callRuntimeSymbol(x)))
+			refused = refused or self.refusedReads(inPlace)
+		end 'uses'
+		for b in 0 upto f.blocks.count() 'terms'
+			scratch.clear()
+			ir.termReads(f, t: f.blockAt(b).term, out: scratch)
+			refused = refused or self.refusedReads(false)
+		end 'terms'
+		return candidates and (refused xor allBits)
+	end 'framedParams'
+
+	// derive marks the registers that a candidate's place, view or box gives: the box loaded from a place or read from a view's
+	// first word, and a frame area of f that such a box is stored in as its first word, lent, which is a view of the same array.
+	// SSA form defines each register once, but the instructions need not come in the order of the blocks that dominate, so it
+	// runs until it finds no more. It gives the candidates refused on the way: a frame area made a view of two of them.
+	function derive(mutates self, f ir.IrFunction) returns Count
+		var refused = 0 as Count
+		var grew = true
+		while grew 'rounds'
+			grew = false
+			for k in 0 upto f.instrs.count() 'instrs'
+				let x = f.instrAt(k)
+				if x.op == ir.Opcode.opLoadAt and self.roleOf(ir.loadAtAddr(x)) == ParamRole.place 'place'
+					grew = self.markOnce(x.dst, o: countAt(origin, i: regIndex(ir.loadAtAddr(x))), r2: ParamRole.box) or grew
+				end 'place' else if x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) == viewSourceOffset() and self.roleOf(ir.loadFieldObj(x)) == ParamRole.view 'source'
+					grew = self.markOnce(x.dst, o: countAt(origin, i: regIndex(ir.loadFieldObj(x))), r2: ParamRole.box) or grew
+				end 'source' else if self.viewStore(x) 'viewed'
+					let obj = regIndex(ir.storeFieldObj(x))
+					let o = countAt(origin, i: regIndex(ir.storeFieldSrc(x)))
+					if countAt(origin, i: obj) != noOrigin and countAt(origin, i: obj) != o 'two'
+						refused = refused or originBit(o) or originBit(countAt(origin, i: obj))
+						continue 'instrs'
+					end 'two'
+					grew = self.markOnce(ir.storeFieldObj(x), o: o, r2: ParamRole.view) or grew
+				end 'viewed'
+			end 'instrs'
+		end 'rounds'
+		return refused
+	end 'derive'
+
+	// viewStore is whether x stores a candidate's box, lent, as the first word of a frame area of the function: the source
+	// of a view that the function makes of the array.
+	function viewStore(x ir.Instr) returns bool
+		if x.op != ir.Opcode.opStoreField or ir.storeFieldOffset(x) != viewSourceOffset() or not ir.storeFieldBorrow(x) then return false
+		return self.roleOf(ir.storeFieldSrc(x)) == ParamRole.box and boolAt(isArea, i: regIndex(ir.storeFieldObj(x)))
+	end 'viewStore'
+
+	// refusedStore is the mask of the candidates that the StoreField x refuses: one whose register it stores anywhere but as
+	// the source of a view the function makes, or whose box, place or parameter's view it writes into. A view the function
+	// makes may have its start and its count written.
+	function refusedStore(x ir.Instr) returns Count
+		let obj = regIndex(ir.storeFieldObj(x))
+		let src = regIndex(ir.storeFieldSrc(x))
+		var refused = 0 as Count
+		if self.viewStore(x) then return 0
+		refused = originBit(countAt(origin, i: src))
+		if not (self.roleOf(ir.storeFieldObj(x)) == ParamRole.view and boolAt(isArea, i: obj) and ir.storeFieldOffset(x) != viewSourceOffset()) 'into'
+			refused = refused or originBit(countAt(origin, i: obj))
+		end 'into'
+		return refused
+	end 'refusedStore'
+
+	// mark makes r the register of the candidate o, plus 1, as what r2 says it is.
+	function mark(mutates self, r ir.Reg, o Count, r2 ParamRole)
+		setCount(origin, i: regIndex(r), v: o)
+		try role.set(regIndex(r), value: r2) otherwise panic("opt: a register past the function's")
+	end 'mark'
+
+	// markOnce marks r as mark does where it is no candidate's yet, and gives whether it did.
+	function markOnce(mutates self, r ir.Reg, o Count, r2 ParamRole) returns bool
+		if countAt(origin, i: regIndex(r)) != noOrigin then return false
+		self.mark(r, o: o, r2: r2)
+		return true
+	end 'markOnce'
+
+	// roleOf is what the register r is of a candidate, none where it is no candidate's.
+	function roleOf(r ir.Reg) returns ParamRole
+		if countAt(origin, i: regIndex(r)) == noOrigin then return ParamRole.none
+		return try role.get(regIndex(r)) otherwise panic("opt: a register past the function's")
+	end 'roleOf'
+
+	// refusedReads is the mask of the candidates whose register is among those in scratch, where boxes may be read (an element
+	// access, a length, an entry that leaves the box alone) or may not, and a place or a view never may.
+	function refusedReads(boxesAllowed bool) returns Count
+		var refused = 0 as Count
+		for i in 0 upto scratch.count() 'reads'
+			let r = regAt(scratch, i: i)
+			let o = countAt(origin, i: regIndex(r))
+			if o == noOrigin or (boxesAllowed and self.roleOf(r) == ParamRole.box) then continue 'reads'
+			refused = refused or bitOf(o - 1)
+		end 'reads'
+		return refused
+	end 'refusedReads'
+
+	// refusedArgs is the mask of the candidates whose register the call x passes where its callee's parameter does not
+	// leave the array where it is.
+	function refusedArgs(f ir.IrFunction, x ir.Instr, own Leaves, leaves LeavesList, reads Array with bool, first Count) returns Count
+		let callee = ir.callCallee(f, x: x)
+		let start = ir.callArgsStart(x)
+		var refused = 0 as Count
+		for j in 0 upto ir.callArgsCount(x) 'args'
+			let o = countAt(origin, i: regIndex(regAt(f.args, i: try start + j otherwise panic("opt: an argument past memory"))))
+			if o == noOrigin then continue 'args'
+			if not framedAt(callee, param: j, own: own, leaves: leaves, reads: reads, first: first) then refused = refused or bitOf(o - 1)
+		end 'args'
+		return refused
+	end 'refusedArgs'
+end 'ParamFrames'
+
+// functionAt is the function at i of fns, where it lies.
+function functionAt(fns ir.IrFunctionList, i Count) returns borrowed ir.IrFunction
+	return try fns.get(i) otherwise panic("opt: a function past the module's")
+end 'functionAt'
+
+// viewSourceOffset is the offset of a view's source, the box of the array it sees, among its words (ArrayView: source, start,
+// count).
+export function viewSourceOffset() returns Count
+	return ir.wordOffset(ir.viewSourceWord)
+end 'viewSourceOffset'
+
+// allBits is the mask of every parameter.
+let allBits = 18446744073709551615 as Count
+
+// originBit is the bit of the candidate o, plus 1, in a mask, none for noOrigin.
+function originBit(o Count) returns Count
+	if o == noOrigin then return 0
+	return bitOf(o - 1)
+end 'originBit'
+
+// bitOf is the bit of the parameter at place in a mask.
+function bitOf(place Count) returns Count
+	if place >= maxFramedParams then return 0
+	return (1 as Count) shl place
+end 'bitOf'
+
+// hasBit is whether the mask has the bit of the parameter at place.
+function hasBit(mask Count, at Count) returns bool
+	return (mask and bitOf(at)) != 0
+end 'hasBit'
+
+// framedAt is whether the parameter at place of the function callee leaves an array where it is: by own, the facts of the
+// module's own functions, or by those of the module of leaves (reads, by the module's index from first) that holds it.
+export function framedAt(callee ast.FuncID, param Count, own Leaves, leaves LeavesList, reads Array with bool, first Count) returns bool
+	let slot = ast.funcSlotOf(callee)
+	if slot == own.slot then return hasBit(own.framedOf(callee), at: param)
+	if not ast.isModuleSlot(slot) then return false
+	let module = ast.slotModuleIndex(slot)
+	if module < first then return false
+	let at = module - first
+	if at >= reads.count() or not boolAt(reads, i: at) then return false
+	return hasBit((try leaves.get(at) otherwise panic("opt: a module past the lowered ones")).framedOf(callee), at: param)
+end 'framedAt'
+
+// candidateParams is the mask of the parameters of f, a function of the module of the slot slot, that may leave an array
+// where it is, by their place among its IR's parameters, and sets byAddress to those of them that are the address of the
+// caller's place (`mutates`) and views to those that are a view's words: an array that a declared function takes `let` or
+// `mutates`, and a view it takes `let`.
+function candidateParams(f ir.IrFunction, slot Count, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, sets byAddress Count, sets views Count) returns Count
+	byAddress = 0
+	views = 0
+	if ast.funcSlotOf(f.decl) != slot or f.linkReplaced or f.refusals.count() > 0 then return 0
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f.decl)
+	if entry.isClosure or entry.genericOrigin != ast.noFunc or entry.generics.count() > 0 or entry.typeArgs.count() > 0 then return 0
+	let lead = ast.leadingParams(entry)
+	var mask = 0 as Count
+	for j in 0 upto entry.params.count() 'params'
+		let spec = entry.params.get(j)
+		let place = try lead + j otherwise panic("opt: a parameter past memory")
+		if place >= maxFramedParams or spec.has(ast.ParamFlag.lazy) then continue 'params'
+		if spec.conv != ast.Convention.convLet and spec.conv != ast.Convention.convMutates then continue 'params'
+		let kind = ast.typeKind(tt, reads: types, t: ast.contentType(tt, reads: types, t: spec.ty))
+		if kind == ast.TypeKind.builtinView and spec.conv == ast.Convention.convLet 'view'
+			mask = mask or bitOf(place)
+			views = views or bitOf(place)
+			continue 'params'
+		end 'view'
+		if kind != ast.TypeKind.builtinArray then continue 'params'
+		mask = mask or bitOf(place)
+		if spec.conv == ast.Convention.convMutates then byAddress = byAddress or bitOf(place)
+	end 'params'
+	return mask
+end 'candidateParams'

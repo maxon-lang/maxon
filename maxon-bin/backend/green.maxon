@@ -1,0 +1,315 @@
+// The entry stub's code for green threads, the same on both systems but for what the system asks of a stack: the switch
+// from one stack to another, the start of a stack that has not run, and the code a green thread that the monitor stops
+// is made to return into, which keeps every register (README, "Green threads"). Each is a section of its own, so an
+// executable has it only when the runtime's code that names it is linked.
+
+// switchedStackRegisters are the general registers a switch record holds, in the order of its slots from
+// switchRbxOffset: those the internal convention keeps, which the code that calls the switch expects back as from any
+// call, and the frame pointer.
+function switchedStackRegister(slot Count) returns X64Register
+	if slot == 0 then return X64Register.rbx
+	if slot == 1 then return X64Register.rbp
+	if slot == 2 then return X64Register.r12
+	if slot == 3 then return X64Register.r13
+	if slot == 4 then return X64Register.r14
+	if slot == 5 then return X64Register.r15
+	panic("backend: a switch record has no slot {slot} for a general register")
+end 'switchedStackRegister'
+
+// switchSlotOffset is where a switch record holds the general register of a slot.
+function switchSlotOffset(slot Count) returns Imm32
+	return imm32Of(try switchRbxOffset + slot * wordBytes otherwise panic("backend: a switch record past 2 GiB"))
+end 'switchSlotOffset'
+
+// requireSwitchLayout holds the switch record of the layouts table to the convention: its slots are the general
+// registers the internal convention keeps and the frame pointer, in the order switchedStackRegister gives, and its xmm
+// slots as many as the xmm registers the convention keeps. A register the convention comes to keep, or one it stops
+// keeping, would otherwise be lost across a switch without a word.
+function requireSwitchLayout()
+	let kept = x64InternalCalleeSaved()
+	var gprs = 0 as Count
+	var xmms = 0 as Count
+	for r in 0 upto x64RegisterFileSize 'registers'
+		if maskHas(kept, number: regNumOfCount(r)) 'kept'
+			if r < x64FirstVector 'general'
+				gprs = nextCount(gprs)
+			end 'general' else 'vector'
+				xmms = nextCount(xmms)
+			end 'vector'
+		end 'kept'
+	end 'registers'
+	if nextCount(gprs) != switchKeptGprs or xmms != switchKeptXmms 'counts'
+		panic("backend: the switch record does not hold the registers the internal convention keeps")
+	end 'counts'
+	for slot in 0 upto switchKeptGprs 'slots'
+		let r = switchedStackRegister(slot)
+		if r != X64Register.rbp and not maskHas(kept, number: regNumOf(r)) 'unkept'
+			panic("backend: the switch record holds a register the internal convention does not keep")
+		end 'unkept'
+	end 'slots'
+	if switchSlotOffset(1) != imm32Of(switchRbpOffset) or switchSlotOffset(2) != imm32Of(switchR12Offset) 'order'
+		panic("backend: the switch record's slots are not in the order of switchedStackRegister")
+	end 'order'
+end 'requireSwitchLayout'
+
+// The scratch registers of the switch, which the internal convention lets a call change: the record it leaves and the
+// one it goes to, apart from the argument that names them and from every register it saves.
+let switchFrom = X64Register.rax
+
+let switchTo = X64Register.r11
+
+// tebScratch reads and writes the TEB's bounds of the stack, and tebBase holds 0, the base the TEB's words are addressed
+// from.
+let tebScratch = X64Register.r10
+
+let tebBase = X64Register.rdx
+
+// xmmSlotBytes is the room of an xmm register in a switch record and in rt.asyncPreempt's frame.
+let xmmSlotBytes = 16
+
+// emitStackSwitch writes rt.stackSwitch: given the address of a pair of switch records, it saves the registers of the
+// running stack into the first, goes on the stack of the second with its registers, and returns there, on that stack,
+// with the first record. A stack that has not run returns to rt.greenStart.
+function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
+	requireSwitchLayout()
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtStackSwitch))
+	if argWord() == switchFrom or argWord() == switchTo 'scratch'
+		panic("backend: the switch's scratch registers hold its argument")
+	end 'scratch'
+	u.asm.load(switchFrom, base: argWord(), disp: 0)
+	u.asm.load(switchTo, base: argWord(), disp: imm32Of(wordBytes))
+	for slot in 0 upto switchKeptGprs 'saveGprs'
+		u.asm.store(switchFrom, disp: switchSlotOffset(slot), src: switchedStackRegister(slot))
+	end 'saveGprs'
+	emitSwitchVectors(u, record: switchFrom, saves: true)
+	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: X64Register.rsp)
+	emitSwitchStackBounds(u, system: system, record: switchFrom, saves: true)
+	u.asm.load(X64Register.rsp, base: switchTo, disp: imm32Of(switchSpOffset))
+	emitSwitchStackBounds(u, system: system, record: switchTo, saves: false)
+	emitSwitchVectors(u, record: switchTo, saves: false)
+	for slot in 0 upto switchKeptGprs 'loadGprs'
+		u.asm.load(switchedStackRegister(slot), base: switchTo, disp: switchSlotOffset(slot))
+	end 'loadGprs'
+	u.asm.mov(resultWord(), src: switchFrom)
+	u.asm.ret()
+end 'emitStackSwitch'
+
+// emitSwitchVectors saves the xmm registers the internal convention keeps into a switch record, or loads them from it.
+function emitSwitchVectors(mutates u CodeUnit, record X64Register, saves bool)
+	let kept = x64InternalCalleeSaved()
+	var nth = 0 as Count
+	for r in x64FirstVector upto x64RegisterFileSize 'vectors'
+		if maskHas(kept, number: regNumOfCount(r)) 'kept'
+			let disp = imm32Of(try switchXmmOffset + nth * xmmSlotBytes otherwise panic("backend: a switch record past 2 GiB"))
+			let n = r - x64FirstVector
+			if saves 'save'
+				u.asm.storeVector(record, disp: disp, n: n)
+			end 'save' else 'load'
+				u.asm.loadVector(n, base: record, disp: disp)
+			end 'load'
+			nth = nextCount(nth)
+		end 'kept'
+	end 'vectors'
+end 'emitSwitchVectors'
+
+// emitSwitchStackBounds moves the TEB's bounds of the running stack into a switch record, or from it into the TEB, on
+// Windows, whose kernel grows a stack and raises its overflow by them; Linux's kernel reads no bounds of a stack.
+function emitSwitchStackBounds(mutates u CodeUnit, system ast.TargetSystem, record X64Register, saves bool)
+	match system 'system'
+		windows then emitWindowsStackBounds(u, record: record, saves: saves)
+		linux then return
+		macos then panic("backend: x64 has no green threads for macOS")
+	end 'system'
+end 'emitSwitchStackBounds'
+
+function emitWindowsStackBounds(mutates u CodeUnit, record X64Register, saves bool)
+	u.asm.movImm(tebBase, imm: 0)
+	emitSwitchStackBound(u, record: record, slot: switchStackBaseOffset, teb: tebStackBaseOffset, saves: saves)
+	emitSwitchStackBound(u, record: record, slot: switchStackLimitOffset, teb: tebStackLimitOffset, saves: saves)
+	emitSwitchStackBound(u, record: record, slot: switchStackLowOffset, teb: tebDeallocationStackOffset, saves: saves)
+end 'emitWindowsStackBounds'
+
+function emitSwitchStackBound(mutates u CodeUnit, record X64Register, slot Count, teb Count, saves bool)
+	if saves 'save'
+		u.asm.loadGs(tebScratch, base: tebBase, disp: imm32Of(teb))
+		u.asm.store(record, disp: imm32Of(slot), src: tebScratch)
+	end 'save' else 'load'
+		u.asm.load(tebScratch, base: record, disp: imm32Of(slot))
+		u.asm.storeGs(tebBase, disp: imm32Of(teb), src: tebScratch)
+	end 'load'
+end 'emitSwitchStackBound'
+
+// emitGreenStart writes rt.greenStart, where a switch onto a stack that has not run returns to: the runtime seeded the
+// record's rbx with the word to pass and its r12 with the code to call, which never returns, since a green thread ends
+// by switching away for good.
+function emitGreenStart(mutates u CodeUnit)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtGreenStart))
+	u.asm.mov(argWord(), src: X64Register.rbx)
+	u.asm.callRegister(X64Register.r12)
+	u.asm.ud2()
+end 'emitGreenStart'
+
+// The registers of rt.stackWipe, which the internal convention lets a call change apart from its arguments: its return
+// address, the lowest address it zeroes, the one it zeroes next, and 0.
+let wipeReturn = X64Register.r11
+
+let wipeLow = X64Register.rax
+
+let wipeCursor = X64Register.r10
+
+let wipeZero = X64Register.r8
+
+// wipeBlockBytes is what one turn of rt.stackWipe's first loop zeroes, by vector stores of a register it zeroed; the
+// words below the last whole block are zeroed one at a time. It is under a page, so the stores go down the stack a page
+// at a time, as the system grows a thread's stack through its guard page.
+let wipeBlockBytes = 64 as Count
+
+// emitStackWipe writes rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes
+// the xmm registers the internal convention lets a call change, then the words below the stack pointer from the top down
+// to the higher of the floor and the stack pointer less the bytes, the return address's word among them, and returns.
+function emitStackWipe(mutates u CodeUnit)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
+	let floorWord = x64InternalArg(1)
+	if argWord() == wipeReturn or argWord() == wipeLow or argWord() == wipeCursor or argWord() == wipeZero or floorWord == wipeReturn or floorWord == wipeLow or floorWord == wipeCursor or floorWord == wipeZero 'scratch'
+		panic("backend: the wipe's scratch registers hold its arguments")
+	end 'scratch'
+	u.asm.pop(wipeReturn)
+	let changed = x64InternalCallerSaved()
+	var zeroed = X64Register.rax
+	var anyZeroed = false
+	for r in x64FirstVector upto x64RegisterFileSize 'vectors'
+		if maskHas(changed, number: regNumOfCount(r)) 'changed'
+			let v = x64RegisterOf((r - x64FirstVector) as RegNum)
+			encodePxorRegReg(u.asm.code, dest: v, src: v)
+			if not anyZeroed 'first'
+				zeroed = v
+				anyZeroed = true
+			end 'first'
+		end 'changed'
+	end 'vectors'
+	if not anyZeroed then panic("backend: the internal convention lets a call change no xmm register")
+	let floorReady = u.asm.newLabel()
+	let blocks = u.asm.newLabel()
+	let blocksDone = u.asm.newLabel()
+	let loop = u.asm.newLabel()
+	let done = u.asm.newLabel()
+	u.asm.mov(wipeCursor, src: X64Register.rsp)
+	u.asm.mov(wipeLow, src: wipeCursor)
+	u.asm.sub(wipeLow, src: argWord())
+	u.asm.cmp(wipeLow, right: floorWord)
+	u.asm.jcc(MCond.aboveEqual, label: floorReady)
+	u.asm.mov(wipeLow, src: floorWord)
+	u.asm.bind(floorReady)
+	u.asm.bind(blocks)
+	u.asm.subImm(wipeCursor, imm: imm32Of(wipeBlockBytes))
+	u.asm.cmp(wipeCursor, right: wipeLow)
+	u.asm.jcc(MCond.below, label: blocksDone)
+	for k in 0 upto wipeBlockBytes / vectorBytes 'block'
+		encodeMovupsBaseDispReg(u.asm.code, base: wipeCursor, disp: imm32Of(k * vectorBytes), src: zeroed)
+	end 'block'
+	u.asm.jmp(blocks)
+	u.asm.bind(blocksDone)
+	u.asm.addImm(wipeCursor, imm: imm32Of(wipeBlockBytes))
+	u.asm.bitXor(wipeZero, src: wipeZero)
+	u.asm.bind(loop)
+	u.asm.cmp(wipeCursor, right: wipeLow)
+	u.asm.jcc(MCond.belowEqual, label: done)
+	u.asm.subImm(wipeCursor, imm: imm32Of(wordBytes))
+	u.asm.store(wipeCursor, disp: 0, src: wipeZero)
+	u.asm.jmp(loop)
+	u.asm.bind(done)
+	u.asm.push(wipeReturn)
+	u.asm.ret()
+	u.setSectionStack(wordBytes)
+end 'emitStackWipe'
+
+// emitVectorRegistersStore writes rt.vectorRegistersStore: given an address, it stores the xmm registers the internal
+// convention lets a call change there, sixteen bytes each in the order of their numbers, and gives how many it stored.
+// Only a test that a wipe leaves those registers zero names it.
+function emitVectorRegistersStore(mutates u CodeUnit)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtVectorRegistersStore))
+	let changed = x64InternalCallerSaved()
+	var stored = 0 as Count
+	for r in x64FirstVector upto x64RegisterFileSize 'vectors'
+		if maskHas(changed, number: regNumOfCount(r)) 'changed'
+			let v = x64RegisterOf((r - x64FirstVector) as RegNum)
+			encodeMovupsBaseDispReg(u.asm.code, base: argWord(), disp: imm32Of(stored * vectorBytes), src: v)
+			stored = stored + 1
+		end 'changed'
+	end 'vectors'
+	u.asm.movImm(resultWord(), imm: stored as FullRangeInt)
+	u.asm.ret()
+	u.setSectionStack(wordBytes)
+end 'emitVectorRegistersStore'
+
+// vectorRegisters is how many xmm registers there are, all of which rt.asyncPreempt saves.
+let vectorRegisters = 16
+
+// emitAsyncPreempt writes rt.asyncPreempt, which a green thread the monitor stops returns into, with the stack pointer a
+// word below the one it stopped at: the word is the return address, which the code it calls writes (runtime's
+// asyncPreempted), on this thread, once the pushes here have grown the stack below it. The stopped code is in the middle of
+// whatever it was doing and may be using any register, so this saves the flags and every register but the stack pointer,
+// calls the code that contextPreemptCodeOffset of the thread's context names with the context, which parks the green
+// thread and comes back when it runs again, perhaps on another thread, and returns to where it was stopped with every
+// register as it was. Nothing writes below the stack pointer, so the return address's word holds nothing of the code's.
+function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
+	let vectorFile = try x64RegisterFileSize - x64FirstVector otherwise panic("backend: a register file of no xmm register")
+	if vectorFile != vectorRegisters then panic("backend: rt.asyncPreempt does not save every xmm register")
+	let vectorBytes = imm32Of(try vectorRegisters * xmmSlotBytes otherwise panic("backend: a frame past 2 GiB"))
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
+	u.asm.pushFlags()
+	for r in 0 upto x64FirstVector 'push'
+		if x64RegisterOf(regNumOfCount(r)) != X64Register.rsp then u.asm.push(x64RegisterOf(regNumOfCount(r)))
+	end 'push'
+	u.asm.subImm(X64Register.rsp, imm: vectorBytes)
+	for n in 0 upto vectorRegisters 'saveVectors'
+		u.asm.storeVector(X64Register.rsp, disp: imm32Of(n * xmmSlotBytes), n: n)
+	end 'saveVectors'
+	emitLoadContext(u, system: system, dst: X64Register.rax)
+	u.asm.mov(argWord(), src: X64Register.rax)
+	u.asm.load(X64Register.rax, base: X64Register.rax, disp: imm32Of(contextPreemptCodeOffset))
+	u.asm.callRegister(X64Register.rax)
+	for n in 0 upto vectorRegisters 'loadVectors'
+		u.asm.loadVector(n, base: X64Register.rsp, disp: imm32Of(n * xmmSlotBytes))
+	end 'loadVectors'
+	u.asm.addImm(X64Register.rsp, imm: vectorBytes)
+	var r = x64FirstVector as Count
+	while r > 0 'pop'
+		r = prevCount(r)
+		if x64RegisterOf(regNumOfCount(r)) != X64Register.rsp then u.asm.pop(x64RegisterOf(regNumOfCount(r)))
+	end 'pop'
+	u.asm.popFlags()
+	u.asm.ret()
+end 'emitAsyncPreempt'
+
+// emitLoadContext reads the running thread's context into a register, as a read of __Raw.threadContext does
+// (x64.rules).
+function emitLoadContext(mutates u CodeUnit, system ast.TargetSystem, dst X64Register)
+	match x64ThreadContext(system) 'context'
+		tlsSlot then u.asm.loadSymbol(dst, symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))
+		fsWord then u.asm.movImm(dst, imm: 0)
+	end 'context'
+	match x64ThreadContext(system) 'context'
+		tlsSlot then u.asm.loadGs(dst, base: dst, disp: imm32Of(tebTlsSlotsOffset))
+		fsWord then u.asm.loadFs(dst, base: dst, disp: 0)
+	end 'context'
+end 'emitLoadContext'
+
+// emitPreemptHandler writes rt.preemptHandler, the handler of the Linux preemption signal, which the kernel calls by
+// System V with the signal's context in rdx, on the thread's signal stack: it calls the code that contextSignalCodeOffset
+// of the thread's context names with that context, which may make the stopped code return into rt.asyncPreempt, and
+// returns to the restorer. The code it calls keeps what System V has a handler keep, rbx, rbp and r12 to r15.
+function emitPreemptHandler(mutates u CodeUnit)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtPreemptHandler))
+	u.asm.mov(argWord(), src: X64Register.rdx)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: X64Register.rax)
+	u.asm.load(X64Register.rax, base: X64Register.rax, disp: imm32Of(contextSignalCodeOffset))
+	u.asm.callRegister(X64Register.rax)
+	u.asm.ret()
+end 'emitPreemptHandler'

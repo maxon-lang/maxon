@@ -28,6 +28,7 @@ binding retains its type and can be used normally.
 ## Tests
 
 <!-- test: error.dispatch-interface-payload -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⚠ **The compiler REFUSES THE DECLARATION, NOT THE DISPATCH.** It refuses `live(who Speaker)` itself rather
 than the `who.volume()` that would have no witness to dispatch against, and the reason is what makes the
 earlier site the right one: a value held at an interface type is a two-word

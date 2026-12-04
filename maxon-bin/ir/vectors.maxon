@@ -1,0 +1,376 @@
+// The __Raw vector intrinsics of the runtime's source: each is one vector operation of the IR on registers of kind
+// kindVector, which the back ends keep in xmm and q registers.
+
+// Where a vector intrinsic's constant may be: a lane, a shift by bytes and a shift of a 64-bit or a 32-bit lane by bits.
+let vectorLanes = 2 as Count
+
+let vectorShiftBytesLimit = 16 as Count
+
+let vectorShiftBitsLimit = 64 as Count
+
+let vectorShift32BitsLimit = 32 as Count
+
+function vectorReg(mutates l Lowerer) returns Reg
+	return newReg(l, kind: IrKind.kindVector)
+end 'vectorReg'
+
+// vectorConstant is the constant the argument at index of the call writes, which is at least least and below limit: the
+// runtime's source writes a lane, a shift or a selection as a literal or a named constant, so any other is a compiler fault.
+function vectorConstant(p ast.Project, ms ast.ModuleState, l Lowerer, c CallSite, index Count, least Count, limit Count) returns Count
+	let v = vectorConstantValue(p, ms: ms, l: l, node: c.orderedAt(index))
+	if v < least or v >= limit 'outside'
+		panic("lower: a lane, a shift or a selection of a vector intrinsic past what it may be")
+	end 'outside'
+	return v
+end 'vectorConstant'
+
+// vectorConstantValue is the value of a literal, or of the name of a constant whose one value the checker found.
+function vectorConstantValue(p ast.Project, ms ast.ModuleState, l Lowerer, node ast.NodeID) returns Count
+	let t = exprType(p, module: l.module, node: node)
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constInt 'literal'
+		return try constBits(p, ms: ms, t: t) as Count otherwise panic("lower: a lane, a shift or a selection of a vector intrinsic below 0")
+	end 'literal'
+	let through = ast.through(p.moduleAt(l.mi).tree, e: node)
+	if p.moduleAt(l.mi).tree.kindOf(through) != ast.NodeKind.nameExpr 'notName'
+		panic("lower: a lane, a shift or a selection of a vector intrinsic that is not a constant")
+	end 'notName'
+	let name = nameInfoAt(p, module: l.module, node: through)
+	if name.kind != ast.NameKind.nameConst 'notConstant'
+		panic("lower: a lane, a shift or a selection of a vector intrinsic that is not a constant")
+	end 'notConstant'
+	return match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
+		some(value) gives constantWord(value)
+		none panic("lower: a constant named as a lane, a shift or a selection of a vector intrinsic has no value")
+	end 'value'
+end 'vectorConstantValue'
+
+// constantWord is the one value the range analysis gave an integer constant, which a lane, a shift or a selection must have.
+function constantWord(value ast.ConstValue) returns Count
+	if not value.low.eq(value.high) or value.low.isNeg() or not value.low.fitsU64() 'notOne'
+		panic("lower: a constant named as a lane, a shift or a selection of a vector intrinsic has no one value in a word")
+	end 'notOne'
+	return value.low.magnitude()
+end 'constantWord'
+
+function vectorBin(mutates l Lowerer, op VecBinOp, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecBin(d, op: op, left: try args.get(0) otherwise panic("args: index out of range"), right: try args.get(1) otherwise panic("args: index out of range")))
+	return d
+end 'vectorBin'
+
+function vectorShift(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, op VecShiftOp, args RegList, limit Count) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecShift(d, op: op, src: try args.get(0) otherwise panic("args: index out of range"), amount: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 1, limit: limit)))
+	return d
+end 'vectorShift'
+
+function lowerRawVectorLoad(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	let d = vectorReg(l)
+	emit(l, i: newVecLoad(d, addr: at))
+	return d
+end 'lowerRawVectorLoad'
+
+function lowerRawVectorStore(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let at = rawAddress(l, address: try args.get(0) otherwise panic("args: index out of range"), offset: try args.get(1) otherwise panic("args: index out of range"))
+	emit(l, i: newVecStore(at, src: try args.get(2) otherwise panic("args: index out of range")))
+	return konst(l, value: 0 as Word)
+end 'lowerRawVectorStore'
+
+function lowerRawVectorZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecZero(d))
+	return d
+end 'lowerRawVectorZero'
+
+function lowerRawVectorOfWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecFromWords(d, low: try args.get(0) otherwise panic("args: index out of range"), high: try args.get(1) otherwise panic("args: index out of range")))
+	return d
+end 'lowerRawVectorOfWords'
+
+function lowerRawVectorWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newVecWord(d, src: try args.get(0) otherwise panic("args: index out of range"), lane: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 0, limit: vectorLanes)))
+	return d
+end 'lowerRawVectorWord'
+
+function lowerRawVectorXor(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorBin(l, op: VecBinOp.vecXor, args: args)
+end 'lowerRawVectorXor'
+
+function lowerRawVectorAnd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorBin(l, op: VecBinOp.vecAnd, args: args)
+end 'lowerRawVectorAnd'
+
+function lowerRawVectorOr(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorBin(l, op: VecBinOp.vecOr, args: args)
+end 'lowerRawVectorOr'
+
+function lowerRawVectorAddLanes32(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorBin(l, op: VecBinOp.vecAddLanes32, args: args)
+end 'lowerRawVectorAddLanes32'
+
+function lowerRawVectorAddLanes64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorBin(l, op: VecBinOp.vecAddLanes64, args: args)
+end 'lowerRawVectorAddLanes64'
+
+function lowerRawVectorCompareBytesEqual(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorBin(l, op: VecBinOp.vecCompareBytesEqual, args: args)
+end 'lowerRawVectorCompareBytesEqual'
+
+// The bits of the word of VecMatchMask that each byte of the vector has: x64's pmovmskb gives one, and arm64's shrn by 4 of
+// the 16-bit lanes with fmov four. A caller finds the lowest match as trailingZeros(mask) / stride.
+let matchStrideX64 = 1 as Count
+
+let matchStrideArm64 = 4 as Count
+
+function matchStride(p ast.Project) returns Count
+	return match p.target.arch 'arch'
+		x64 gives matchStrideX64
+		arm64 gives matchStrideArm64
+	end 'arch'
+end 'matchStride'
+
+// argOf is the register of the argument at index of an intrinsic call, which its row says it has.
+function argOf(args RegList, index Count) returns Reg
+	return try args.get(index) otherwise panic("lower: an intrinsic call with fewer arguments than its row")
+end 'argOf'
+
+function lowerRawVectorMatchMask(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newVecMatchMask(d, src: argOf(args, index: 0), stride: matchStride(p)))
+	return d
+end 'lowerRawVectorMatchMask'
+
+function lowerRawVectorMatchStride(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return konst(l, value: try matchStride(p) as Word otherwise panic("lower: a stride past a word"))
+end 'lowerRawVectorMatchStride'
+
+function lowerRawVectorShuffleBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorBin(l, op: VecBinOp.vecShuffleBytes, args: args)
+end 'lowerRawVectorShuffleBytes'
+
+function lowerRawVectorShiftBytesUp(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorShift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftBytesUp, args: args, limit: vectorShiftBytesLimit)
+end 'lowerRawVectorShiftBytesUp'
+
+function lowerRawVectorShiftBytesDown(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorShift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftBytesDown, args: args, limit: vectorShiftBytesLimit)
+end 'lowerRawVectorShiftBytesDown'
+
+function lowerRawVectorShiftLanesLeft(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorShift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanesLeft, args: args, limit: vectorShiftBitsLimit)
+end 'lowerRawVectorShiftLanesLeft'
+
+function lowerRawVectorShiftLanesRight(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorShift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanesRight, args: args, limit: vectorShiftBitsLimit)
+end 'lowerRawVectorShiftLanesRight'
+
+function lowerRawVectorShiftLanes32Left(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorShift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanes32Left, args: args, limit: vectorShift32BitsLimit)
+end 'lowerRawVectorShiftLanes32Left'
+
+function lowerRawVectorShiftLanes32Right(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorShift(l, p: p, ms: ms, c: c, op: VecShiftOp.vecShiftLanes32Right, args: args, limit: vectorShift32BitsLimit)
+end 'lowerRawVectorShiftLanes32Right'
+
+// Where the constants of the shuffles, the carry-less product and cpuid may be: an order of 32-bit lanes and a mask of
+// 16-bit ones are a byte, pclmulqdq's lanes are the low bit of each of its two digits, and cpuid names one of four
+// registers.
+let vectorByteLimit = 256 as Count
+
+let clmulHighLeft = 0x01 as Count
+
+let clmulHighRight = 0x10 as Count
+
+let cpuidRegisters = 4 as Count
+
+function lowerRawVectorShuffleDwords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecShuffleDwords(d, src: try args.get(0) otherwise panic("args: index out of range"), order: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 0, limit: vectorByteLimit)))
+	return d
+end 'lowerRawVectorShuffleDwords'
+
+function lowerRawVectorAlignBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecAlignBytes(d, high: try args.get(0) otherwise panic("args: index out of range"), low: try args.get(1) otherwise panic("args: index out of range"), amount: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 1, limit: vectorShiftBytesLimit)))
+	return d
+end 'lowerRawVectorAlignBytes'
+
+function lowerRawVectorBlendWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecBlendWords(d, left: try args.get(0) otherwise panic("args: index out of range"), right: try args.get(1) otherwise panic("args: index out of range"), mask: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: vectorByteLimit)))
+	return d
+end 'lowerRawVectorBlendWords'
+
+function vectorAes(mutates l Lowerer, op VecAesOp, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecAes(d, op: op, state: try args.get(0) otherwise panic("args: index out of range"), key: try args.get(1) otherwise panic("args: index out of range")))
+	return d
+end 'vectorAes'
+
+function lowerRawVectorAesEncrypt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorAes(l, op: VecAesOp.vecAesEnc, args: args)
+end 'lowerRawVectorAesEncrypt'
+
+function lowerRawVectorAesEncryptLast(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorAes(l, op: VecAesOp.vecAesEncLast, args: args)
+end 'lowerRawVectorAesEncryptLast'
+
+function lowerRawVectorAesDecrypt(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorAes(l, op: VecAesOp.vecAesDec, args: args)
+end 'lowerRawVectorAesDecrypt'
+
+function lowerRawVectorAesDecryptLast(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorAes(l, op: VecAesOp.vecAesDecLast, args: args)
+end 'lowerRawVectorAesDecryptLast'
+
+function lowerRawVectorAesInverseMix(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecAesInvMix(d, src: try args.get(0) otherwise panic("args: index out of range")))
+	return d
+end 'lowerRawVectorAesInverseMix'
+
+function vectorAesArm(mutates l Lowerer, op VecAesArmOp, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecAesArm(d, op: op, state: try args.get(0) otherwise panic("args: index out of range"), key: try args.get(1) otherwise panic("args: index out of range")))
+	return d
+end 'vectorAesArm'
+
+function lowerRawVectorAese(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorAesArm(l, op: VecAesArmOp.vecAesArmEncrypt, args: args)
+end 'lowerRawVectorAese'
+
+function lowerRawVectorAesd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorAesArm(l, op: VecAesArmOp.vecAesArmDecrypt, args: args)
+end 'lowerRawVectorAesd'
+
+function lowerRawVectorAesmc(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecAesMix(d, src: try args.get(0) otherwise panic("args: index out of range")))
+	return d
+end 'lowerRawVectorAesmc'
+
+// lowerRawVectorClmul takes only the four selections of pclmulqdq's immediate that pick a lane of each operand.
+function lowerRawVectorClmul(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let select = vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: vectorByteLimit)
+	if (select and not (clmulHighLeft or clmulHighRight)) != 0 'lanes'
+		panic("lower: a carry-less product's selection that is not 0x00, 0x01, 0x10 or 0x11")
+	end 'lanes'
+	let d = vectorReg(l)
+	emit(l, i: newVecClmul(d, left: try args.get(0) otherwise panic("args: index out of range"), right: try args.get(1) otherwise panic("args: index out of range"), select: select))
+	return d
+end 'lowerRawVectorClmul'
+
+function vectorSha(mutates l Lowerer, op VecShaOp, args RegList) returns Reg
+	let d = vectorReg(l)
+	let instr = l.b.vecSha(d, op: op, args: args)
+	emit(l, i: instr)
+	return d
+end 'vectorSha'
+
+function lowerRawVectorSha256Rounds2(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaRnds2, args: args)
+end 'lowerRawVectorSha256Rounds2'
+
+function lowerRawVectorSha256Message1(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaMsg1, args: args)
+end 'lowerRawVectorSha256Message1'
+
+function lowerRawVectorSha256Message2(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaMsg2, args: args)
+end 'lowerRawVectorSha256Message2'
+
+function lowerRawVectorSha256H(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaH, args: args)
+end 'lowerRawVectorSha256H'
+
+function lowerRawVectorSha256H2(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaH2, args: args)
+end 'lowerRawVectorSha256H2'
+
+function lowerRawVectorSha256Su0(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSu0, args: args)
+end 'lowerRawVectorSha256Su0'
+
+function lowerRawVectorSha256Su1(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSu1, args: args)
+end 'lowerRawVectorSha256Su1'
+
+function lowerRawVectorSha512H(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaH512, args: args)
+end 'lowerRawVectorSha512H'
+
+function lowerRawVectorSha512H2(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaH2512, args: args)
+end 'lowerRawVectorSha512H2'
+
+function lowerRawVectorSha512Su0(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSu0512, args: args)
+end 'lowerRawVectorSha512Su0'
+
+function lowerRawVectorSha512Su1(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSu1512, args: args)
+end 'lowerRawVectorSha512Su1'
+
+// The round functions that sha1rnds4's immediate picks: choose, parity, majority and parity again, a constant below four.
+let sha1Logics = 4 as Count
+
+function lowerRawVectorSha1Rounds4(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = vectorReg(l)
+	emit(l, i: newVecSha1Rounds4(d, state: argOf(args, index: 0), words: argOf(args, index: 1), logic: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: sha1Logics)))
+	return d
+end 'lowerRawVectorSha1Rounds4'
+
+function lowerRawVectorSha1NextE(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1NextE, args: args)
+end 'lowerRawVectorSha1NextE'
+
+function lowerRawVectorSha1Message1(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1Msg1, args: args)
+end 'lowerRawVectorSha1Message1'
+
+function lowerRawVectorSha1Message2(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1Msg2, args: args)
+end 'lowerRawVectorSha1Message2'
+
+function lowerRawVectorSha1C(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1C, args: args)
+end 'lowerRawVectorSha1C'
+
+function lowerRawVectorSha1P(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1P, args: args)
+end 'lowerRawVectorSha1P'
+
+function lowerRawVectorSha1M(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1M, args: args)
+end 'lowerRawVectorSha1M'
+
+function lowerRawVectorSha1H(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1H, args: args)
+end 'lowerRawVectorSha1H'
+
+function lowerRawVectorSha1Su0(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1Su0, args: args)
+end 'lowerRawVectorSha1Su0'
+
+function lowerRawVectorSha1Su1(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return vectorSha(l, op: VecShaOp.vecShaSha1Su1, args: args)
+end 'lowerRawVectorSha1Su1'
+
+function lowerRawCpuid(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newCpuid(d, leaf: try args.get(0) otherwise panic("args: index out of range"), subleaf: try args.get(1) otherwise panic("args: index out of range"), register: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: cpuidRegisters)))
+	return d
+end 'lowerRawCpuid'
+
+function lowerRawXgetbv(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newXgetbv(d, index: argOf(args, index: 0)))
+	return d
+end 'lowerRawXgetbv'
+
+function lowerRawCpuFeaturesAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return globalAddress(l, symbol: Rt.rtCpuFeatures)
+end 'lowerRawCpuFeaturesAddress'

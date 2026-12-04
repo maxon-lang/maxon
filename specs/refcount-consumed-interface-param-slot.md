@@ -51,12 +51,14 @@ there is no slot whose content must survive a call.
 ## Tests
 
 <!-- test: pre-loop-borrow-then-loop-consume -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A consumed interface param borrowed before a loop and consumed inside it must
 survive the borrow's last use — the owned `+1` is released once at scope exit,
 not at the pre-loop borrow (which would free it before the loop re-reads the
 slot).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ItemArray = Array with Integer
 
 interface Payload
@@ -110,7 +112,6 @@ function withTarget(items ItemArray, p Payload) returns Integer
 	if n == 0 'empty'
 		return 0
 	end 'empty'
-
 	var total = 0 as Integer
 	for item in items 'each'
 		total = total + forFunc(item, p: p)
@@ -136,6 +137,7 @@ end 'main'
 ```
 
 <!-- test: straight-line-multiple-consume -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A consumed interface param moved into two separate containers must copy its `+1`
 for all but the last consume, so the single owned reference is not transferred
 twice (an over-release at the second destructor).

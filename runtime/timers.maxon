@@ -1,0 +1,977 @@
+// Timers: the sleeping green threads and the timers that post a message, on a heap for each processor (Go's p.timers)
+// under that processor's timers' lock (procTimersLockOffset), ordered by when each is due. An entry goes on the heap of the
+// processor that arms it while it is on none (Go's maybeAdd) and stays there until that heap's owner, or a thread that
+// steals from it, fires it or sweeps it off. A thread that looks for work runs the timers of its own processor that are due
+// (findRunnable) and those of every other processor that are due (stealTimers, Go's stealWork, which runs another P's
+// timers), so the timers of an idle processor, or of one whose thread is in a blocking call, fire too: a processor is never
+// destroyed, so its timers are never moved (Go moves them only in procresize). A thread with nothing to run waits in the
+// event queue until the earliest timer of all the processors (timersNext, Go's checkTimersNoP), which a new earlier timer
+// breaks the wait of, as Go's wakeNetPoller does, and the monitor starts a thread for a timer that is due while no thread
+// waits there.
+//
+// Each heap is Go's timers.heap: 4-ary (timerHeapN), of 16-byte slots {when, entry} (timerWhen), so a sift compares the
+// whens in the heap's own array and never loads an entry. An entry is a green thread or a timer that posts a message
+// (below) plus timerEntryTag. Each has its own lock (greenTimerLockOffset, timerLockOffset, Go's t.mu), when it is due
+// (greenWhenOffset, timerWhenOffset), when its slot says (greenTimerKeyedOffset, timerKeyedOffset), its index in the heap
+// and the processor whose heap it is on (greenTimerHeapOffset, the top bits of timerHoldsOffset; Go's t.ts), which is
+// written under both that heap's lock and the entry's, as it goes on and as it comes off, and read under the entry's.
+//
+// Go's lazy delete and modify (time.go's timerZombie and timerModified): a change to an entry that is on a heap takes the
+// entry's lock alone, from whichever processor makes it, and never the heap's. A cancel, a disarm, a deadline's clear
+// marks the entry dead (a timer with no record armed, a green thread with no wake: Go's zombie) and counts it among its
+// heap's dead (procTimerZombiesOffset, Go's ts.zombies); an arm of a dead entry on a heap makes it live again where it is.
+// A move (modifyEntry) changes only the entry's when, and its slot keeps the when it had, and lowers its heap's earliest
+// modified when (procTimerModifiedOffset, Go's minWhenModified) to the new when where that is earlier; the wait in the event
+// queue and the monitor read it with the heap's earliest (timersWake, Go's wakeTime), and once it is due the heap's owner,
+// or a thief, scans the heap for the moved entries (timersAdjust, Go's adjust); a slot that comes to the top of its heap
+// with an entry moved is put at the entry's when first.
+// The heap's owner takes the dead off as they come to the top and in that scan, and scans the heap for them when they are
+// more than a quarter of it (Go's check's force), and the drain before a count of the boxes left sweeps them all
+// (sweepTimers). A timer's slot is one of its holds (timerHoldsOffset), so a timer freed by its handle's cancel while dead on
+// a heap is freed when it is taken off. An entry on no heap is put on one under the running processor's heap's lock and its
+// own, taken in that order after it let its own go (lockForArm, Go's maybeAdd).
+//
+// The order of the locks is a service's armedLock, then one processor's timers' lock, never two at once, then an entry's own
+// lock (a timer's or a green thread's timer lock), Go's timers < timer, then the page heap's lock, which growTimers takes. An
+// entry's lock is also taken alone, and under it a thread may change another processor's dead count and earliest modified
+// when, which are atomic words and no lock; no thread takes a timers' lock while it holds an entry's. No thread takes the
+// scheduler's lock while it holds a timers' or an entry's lock, or either while it holds the scheduler's, and none takes an
+// armedLock while it holds a timers' lock or an entry's. A processor's next timer (procTimerNextOffset) is written under its
+// timers' lock and read without it.
+
+// noTimer is a green thread's wake while it has none, and a processor's next timer while there is none.
+let noTimer = 0 as Count
+
+// timersFirstCapacity is a heap's first room, which doubles when full.
+let timersFirstCapacity = 64 as Count
+
+// timerSlotWhenOffset is where a slot of the heap holds when its timer is due, in nanoseconds.
+let timerSlotWhenOffset = 0 as Count
+
+// timerSlotEntryOffset is where a slot of the heap holds its entry, a green thread or a timer plus timerEntryTag.
+let timerSlotEntryOffset = 8 as Count
+
+// timerSlotBytes is the size of a slot of the heap.
+let timerSlotBytes = 16 as Count
+
+// timerHeapShift is the log2 of how many children a slot of the heap has, 4 (Go's timerHeapN).
+let timerHeapShift = 2 as Count
+
+// timerHeapArity is how many children a slot of the heap has.
+let timerHeapArity = 4 as Count
+
+// lockTimers takes a processor's timers' lock, which guards its heap (see above for its order).
+function lockTimers(proc Count)
+	spinLock(proc, offset: procTimersLockOffset)
+end 'lockTimers'
+
+function unlockTimers(proc Count)
+	spinUnlock(proc, offset: procTimersLockOffset)
+end 'unlockTimers'
+
+// runningProc is the processor of the running thread, whose heap an entry it arms goes on.
+function runningProc(context Count) returns Count
+	return __Raw.loadWord(context, offset: contextProcOffset)
+end 'runningProc'
+
+// The fields of an entry, a timer (an address plus timerEntryTag) or a green thread.
+
+function entryAddress(entry Count) returns Count
+	return __Raw.wrappingSub(entry, right: timerEntryTag) if isTimerEntry(entry) else entry
+end 'entryAddress'
+
+function lockEntry(entry Count)
+	if isTimerEntry(entry) 'timer'
+		spinLock(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerLockOffset)
+		return
+	end 'timer'
+	spinLock(entry, offset: greenTimerLockOffset)
+end 'lockEntry'
+
+function unlockEntry(entry Count)
+	if isTimerEntry(entry) 'timer'
+		spinUnlock(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerLockOffset)
+		return
+	end 'timer'
+	spinUnlock(entry, offset: greenTimerLockOffset)
+end 'unlockEntry'
+
+// entryWhen is when an entry is due.
+function entryWhen(entry Count) returns Count
+	if isTimerEntry(entry) 'timer'
+		return __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerWhenOffset)
+	end 'timer'
+	return __Raw.loadWord(entry, offset: greenWhenOffset)
+end 'entryWhen'
+
+// entryKeyed is when an entry's slot says it is due, while it is on a heap.
+function entryKeyed(entry Count) returns Count
+	if isTimerEntry(entry) 'timer'
+		return __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerKeyedOffset)
+	end 'timer'
+	return __Raw.loadWord(entry, offset: greenTimerKeyedOffset)
+end 'entryKeyed'
+
+// setEntryKeyed writes when an entry's slot says it is due, under its heap's lock and its own.
+function setEntryKeyed(entry Count, due Count)
+	if isTimerEntry(entry) 'timer'
+		__Raw.storeWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerKeyedOffset, value: due)
+		return
+	end 'timer'
+	__Raw.storeWord(entry, offset: greenTimerKeyedOffset, value: due)
+end 'setEntryKeyed'
+
+// entryDead is whether an entry on a heap is dead (Go's timerZombie): a timer armed with no record, a green thread with no
+// wake.
+function entryDead(entry Count) returns bool
+	if isTimerEntry(entry) then return timerArmed(__Raw.wrappingSub(entry, right: timerEntryTag)) == noRecord
+	return __Raw.loadWord(entry, offset: greenWhenOffset) == noTimer
+end 'entryDead'
+
+// entryChanged is whether an entry on a heap is dead or due at another time than its slot says (Go's timerModified). Read
+// without the entry's lock it is a hint, which the heap's owner reads again under the lock.
+function entryChanged(entry Count) returns bool
+	return entryDead(entry) or entryWhen(entry) != entryKeyed(entry)
+end 'entryChanged'
+
+// entryHeap is the processor whose heap an entry is on, or noProc, under the entry's lock: a green thread's word, or for a
+// timer its processor's id plus one in the top bits of its holds (timerProcShift), 0 for none.
+function entryHeap(entry Count) returns Count
+	if isTimerEntry(entry) 'timer'
+		let tag = __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerHoldsOffset) shr timerProcShift
+		if tag == 0 then return noProc
+		return procAt(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), index: __Raw.wrappingSub(tag, right: 1))
+	end 'timer'
+	return __Raw.loadWord(entry, offset: greenTimerHeapOffset)
+end 'entryHeap'
+
+// setEntryHeap names the processor whose heap an entry is on, or noProc, under that heap's lock and the entry's own, under
+// which every write of a timer's holds is made.
+function setEntryHeap(entry Count, proc Count)
+	if isTimerEntry(entry) 'timer'
+		let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
+		var tag = 0 as Count
+		if proc != noProc 'on'
+			tag = try __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procIdOffset), right: 1) * timerProcUnit otherwise panic("too many processors for a timer's word")
+		end 'on'
+		let holds = __Raw.loadWord(timer, offset: timerHoldsOffset) and timerHoldsMask
+		__Raw.storeWord(timer, offset: timerHoldsOffset, value: holds or tag)
+		return
+	end 'timer'
+	__Raw.storeWord(entry, offset: greenTimerHeapOffset, value: proc)
+end 'setEntryHeap'
+
+// countDead adds a change to the dead entries of a processor's heap, under the entry's lock.
+function countDead(proc Count, change Count)
+	_ = __Raw.atomicAdd(proc, offset: procTimerZombiesOffset, value: change)
+end 'countDead'
+
+// publishWhen writes the when of an entry on a heap moved to earlier, before lowerModified reads its heap's modified when,
+// as Go's modify stores t.astate before it loads minWhenModified, both sequentially consistent: on arm64 a stlr, which the
+// ldar of lowerModified is not done before; on x64 an exchange, a full fence, since a plain store may be done after a later
+// load. Against timersAdjust's exchange of the modified when for 0, then, either the scan that follows the exchange reads
+// the new when, or lowerModified reads 0 and lowers it again.
+function publishWhen(entry Count, due Count)
+	let offset = timerWhenOffset if isTimerEntry(entry) else greenWhenOffset
+	#if arch(arm64)
+		__Raw.storeRelease(entryAddress(entry), offset: offset, value: due)
+	#else
+		_ = __Raw.atomicExchange(entryAddress(entry), offset: offset, value: due)
+	#endif
+end 'publishWhen'
+
+// lowerModified is Go's updateMinWhenModified for an entry on a processor's heap moved to earlier, under the entry's lock,
+// after its when is written by publishWhen: the heap's earliest modified when is lowered to due, and it says whether it was
+// lowered, for which the caller wakes the event queue (Go's modify's wake).
+function lowerModified(proc Count, due Count) returns bool
+	while true 'lower'
+		let old = __Raw.loadAcquire(proc, offset: procTimerModifiedOffset)
+		if old != noTimer and old <= due then return false
+		if __Raw.compareExchange(proc, offset: procTimerModifiedOffset, expected: old, desired: due) == old 'lowered'
+			return true
+		end 'lowered'
+	end 'lower'
+	panic("the lowering of a heap's modified when ended")
+end 'lowerModified'
+
+// modifyEntry is Go's modify of an entry on a heap, live or dead, under the entry's lock alone: its when is written
+// (publishWhen) and its heap's modified when lowered to it when it is earlier, which it says (lowerModified). As in Go the
+// new when is compared with the heap's modified when, which a thread reads from its cache, and not with the when its slot
+// says, which a reset of a random timer misses in it; a move to later that lowers the modified when only makes the heap's
+// owner put its entries in their places sooner.
+function modifyEntry(entry Count, due Count) returns bool
+	publishWhen(entry, due: due)
+	return lowerModified(entryHeap(entry), due: due)
+end 'modifyEntry'
+
+// lockForArm takes an entry's lock for an arm, and, when the entry is on no heap, first the lock of the running
+// processor's heap, which it gives, the entry's lock having been let go between (Go's maybeAdd: a timers' lock is never
+// taken under an entry's); it gives noProc when the entry is on a heap, whose lock it does not take. The entry's heap,
+// read again under both, is noProc while the heap given is held, since only a push changes it from noProc, under both.
+function lockForArm(context Count, entry Count) returns Count
+	lockEntry(entry)
+	if entryHeap(entry) != noProc then return noProc
+	unlockEntry(entry)
+	let proc = runningProc(context)
+	lockTimers(proc)
+	lockEntry(entry)
+	if entryHeap(entry) != noProc 'since'
+		unlockTimers(proc)
+		return noProc
+	end 'since'
+	return proc
+end 'lockForArm'
+
+// greenTimerArm arms the timer of the running green thread g at due, on the running processor's heap or where its dead
+// timer is, and says whether it did: when checkCancel says so, a cancelled coroutine arms none. The cancel is read under
+// g's timer lock, which asyncCancel's expireSleep takes after it marks the coroutine, so a cancel either is seen here or
+// finds the timer armed.
+function greenTimerArm(context Count, g Count, due Count, checkCancel bool) returns bool
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let proc = lockForArm(context, entry: g)
+	if checkCancel and isCancelled(g) 'cancelled'
+		unlockEntry(g)
+		if proc != noProc then unlockTimers(proc)
+		return false
+	end 'cancelled'
+	var wake = false
+	if proc != noProc 'push'
+		__Raw.storeWord(g, offset: greenWhenOffset, value: due)
+		timerPush(proc, due: due, entry: g)
+		wake = __Raw.loadWord(proc, offset: procTimerNextOffset) == due
+		unlockEntry(g)
+		unlockTimers(proc)
+	end 'push' else 'revive'
+		// g runs, so its timer on a heap is dead: a sleep's fired, and a deadline's cleared, before g went on.
+		countDead(entryHeap(g), change: stepDown)
+		wake = modifyEntry(g, due: due)
+		unlockEntry(g)
+	end 'revive'
+	if wake then wakeEventQueue(scheduler, at: due)
+	return true
+end 'greenTimerArm'
+
+// greenTimerClear is the clear of the timer of the running green thread g, whose wake came another way (an event before
+// its deadline): a timer still due is marked dead where it is, and the state word's address is cleared under g's timer
+// lock, which runTimers holds while it claims the wake, so after any claim.
+function greenTimerClear(g Count)
+	lockEntry(g)
+	if __Raw.loadWord(g, offset: greenWhenOffset) != noTimer 'live'
+		__Raw.storeWord(g, offset: greenWhenOffset, value: noTimer)
+		countDead(entryHeap(g), change: 1)
+	end 'live'
+	__Raw.storeWord(g, offset: greenEventOffset, value: 0)
+	unlockEntry(g)
+end 'greenTimerClear'
+
+// greenSleep is Go's timeSleep: the running green thread parks until at least a number of nanoseconds have passed. A
+// cancelled coroutine's sleep ends at once, after a yield that lets its strand's other members run, as maxon's does.
+function greenSleep(nanoseconds Count)
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	let wake = try nanotime(context) + nanoseconds otherwise panic("a sleep past the end of the clock")
+	if not greenTimerArm(context, g: g, due: wake, checkCancel: true) 'cancelled'
+		greenYield()
+		return
+	end 'cancelled'
+	park(context)
+	if __Raw.loadWord(g, offset: greenWhenOffset) != noTimer 'early'
+		panic("a sleeping green thread was readied before its timer")
+	end 'early'
+end 'greenSleep'
+
+// expireSleep makes the sleep of g, if it has one due later, due now, as Go's modtimer moves a timer earlier, under g's
+// timer lock alone: the heap's earliest modified when is lowered, and the next search for work on any processor readies g.
+function expireSleep(context Count, g Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return
+	let now = nanotime(context)
+	lockEntry(g)
+	let wake = __Raw.loadWord(g, offset: greenWhenOffset)
+	if wake == noTimer or wake <= now 'notSleeping'
+		unlockEntry(g)
+		return
+	end 'notSleeping'
+	let lowered = modifyEntry(g, due: now)
+	unlockEntry(g)
+	if lowered then wakeEventQueue(scheduler, at: now)
+end 'expireSleep'
+
+// wakeEventQueue is Go's wakeNetPoller for a timer due at when: the thread that waits in the event queue is woken when it waits
+// past when, and when none waits a thread is woken for an idle processor, which waits for the timer in its turn.
+function wakeEventQueue(scheduler Count, at Count)
+	if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 'waiting'
+		let until = __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset)
+		if until == noTimer or until > at then breakEventWait(scheduler)
+		return
+	end 'waiting'
+	wakeProc(scheduler)
+end 'wakeEventQueue'
+
+// timersWake is when a processor's heap must next be looked at, Go's wakeTime: the earlier of its top slot's when and its
+// earliest modified when, or noTimer for neither. The modified when is read first, so that a 0 there, which timersAdjust
+// writes only after it has lowered the next timer to it, comes with that next timer.
+function timersWake(proc Count) returns Count
+	let modified = __Raw.loadAcquire(proc, offset: procTimerModifiedOffset)
+	let next = __Raw.loadAcquire(proc, offset: procTimerNextOffset)
+	if next == noTimer or (modified != noTimer and modified < next) then return modified
+	return next
+end 'timersWake'
+
+// timersNext is when the earliest timer of all the processors is due, or noTimer when none is armed (Go's checkTimersNoP
+// and timeSleepUntil), read without their locks.
+function timersNext(scheduler Count) returns Count
+	var next = noTimer
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		let due = timersWake(procAt(scheduler, index: i))
+		if due != noTimer and (next == noTimer or due < next) then next = due
+	end 'procs'
+	return next
+end 'timersNext'
+
+// timersDead is whether some processor's heap counts a dead entry, read without the heaps' locks.
+function timersDead(scheduler Count) returns bool
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		if __Raw.loadAcquire(procAt(scheduler, index: i), offset: procTimerZombiesOffset) > 0 then return true
+	end 'procs'
+	return false
+end 'timersDead'
+
+// stealTimers is the timers' half of Go's stealWork: the timers of the other processors that are due are run onto the
+// running thread's processor (runTimersAt), and it says whether any were due. Unlike Go's, which runs them on the last
+// round of a spinning thread's steal alone, every search for work does it, right after its own processor's timers and
+// before any run queue, since it reads two words of each processor, reads the clock only when one has a timer armed, and
+// takes no lock unless a timer is due there: a processor whose search took global work first (a preempted green thread
+// goes to the global queue) or a thread handed an idle processor other than the one whose heap holds the due timer
+// would otherwise leave it on a heap that nobody runs.
+function stealTimers(context Count, proc Count) returns bool
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	var now = noTimer
+	var ran = false
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		let other = procAt(scheduler, index: i)
+		let next = timersWake(other)
+		if other != proc and next != noTimer 'armed'
+			if now == noTimer then now = nanotime(context)
+			if next <= now 'due'
+				runTimersAt(context, proc: other, now: now, own: false)
+				ran = true
+			end 'due'
+		end 'armed'
+	end 'procs'
+	return ran
+end 'stealTimers'
+
+// timersCrowded is whether a processor's heap holds more dead entries than a quarter of it (Go's check's force).
+function timersCrowded(proc Count) returns bool
+	let dead = __Raw.loadAcquire(proc, offset: procTimerZombiesOffset)
+	return dead > 0 and (try dead * 4 otherwise dead) > __Raw.loadWord(proc, offset: procTimerCountOffset)
+end 'timersCrowded'
+
+// runTimers readies the green threads whose timers on the running thread's own processor's heap are due, onto it, and
+// queues the messages of the timers that are due on their services, Go's check: the heap is looked at when it is due or
+// modified to earlier, or when it is crowded with dead entries, which only its owner sweeps.
+function runTimers(context Count, proc Count)
+	let next = timersWake(proc)
+	let crowded = timersCrowded(proc)
+	if next == noTimer and not crowded then return
+	let now = nanotime(context)
+	if (next == noTimer or next > now) and not crowded then return
+	runTimersAt(context, proc: proc, now: now, own: true)
+end 'runTimers'
+
+// runTimersAt is runTimers at a time now on a processor's heap, its own (own) or another's: the moved entries are put in
+// their places (timersAdjust) when one of them may be due, then the top of the heap is looked at until it is not due,
+// under its lock and each top entry's: a dead entry is taken off, one due at another time than its slot says is put back
+// at its true when, and one due fires. The timer of a deadline of a wait on an event entry readies its green thread only
+// when it claims the wake before the entry's event does (claimEventWake), under the green thread's timer lock, which the
+// clear of its state word's address takes too (greenTimerClear). The timers that were let go of last as they came off are
+// freed once the heap's lock is let go.
+function runTimersAt(context Count, proc Count, now Count, own bool)
+	var due = noGreen
+	var fired = noRecord
+	lockTimers(proc)
+	var freed = timersAdjust(proc, now: now, force: false, freed: noRecord)
+	while __Raw.loadWord(proc, offset: procTimerCountOffset) > 0 'top'
+		let entry = timerAt(proc, index: 0)
+		if timerWhen(proc, index: 0) > now and not entryChanged(entry) then break 'top'
+		lockEntry(entry)
+		if entryDead(entry) 'dead'
+			timerRemove(proc, entry: entry)
+			countDead(proc, change: stepDown)
+			freed = entryLetGo(entry, freed: freed)
+			unlockEntry(entry)
+			continue 'top'
+		end 'dead'
+		let trueWhen = entryWhen(entry)
+		if trueWhen != entryKeyed(entry) 'moved'
+			setEntryKeyed(entry, due: trueWhen)
+			timerRekey(proc, at: 0, due: trueWhen, entry: entry)
+			unlockEntry(entry)
+			continue 'top'
+		end 'moved'
+		if trueWhen > now 'later'
+			unlockEntry(entry)
+			break 'top'
+		end 'later'
+		if isTimerEntry(entry) 'timer'
+			let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
+			timerRemove(proc, entry: entry)
+			let record = timerArmed(timer)
+			__Raw.storeWord(timer, offset: timerRecordOffset, value: __Raw.wrappingAdd(record, right: timerInFlightTag))
+			freed = entryLetGo(entry, freed: freed)
+			unlockEntry(entry)
+			__Raw.storeWord(record, offset: behaviourLinkOffset, value: fired)
+			fired = record
+			continue 'top'
+		end 'timer'
+		let claimed = claimEventWake(entry, claim: eventClaimedByDeadline)
+		timerRemove(proc, entry: entry)
+		__Raw.storeWord(entry, offset: greenWhenOffset, value: noTimer)
+		unlockEntry(entry)
+		if claimed 'claimed'
+			__Raw.storeWord(entry, offset: greenLinkOffset, value: due)
+			due = entry
+		end 'claimed'
+	end 'top'
+	if own and timersCrowded(proc) then freed = timersAdjust(proc, now: now, force: true, freed: freed)
+	unlockTimers(proc)
+	timersFree(freed)
+	while due != noGreen 'ready'
+		let after = __Raw.loadWord(due, offset: greenLinkOffset)
+		ready(context, g: due)
+		due = after
+	end 'ready'
+	if fired != noRecord then timersFired(context, first: fired)
+end 'runTimersAt'
+
+// timersAdjust is Go's adjust, under a processor's timers' lock: when the heap's earliest modified when is due, or when
+// forced, every entry is looked at, the dead taken off and the moved given their true whens in their slots, and the heap
+// is made a heap again. The next timer is first lowered to the modified when, which is then exchanged for 0, so that the
+// heap's wake (timersWake) is never later than it should be while the scan runs and no modification made meanwhile is
+// lost: one whose lowering came before the exchange is read by the scan after it, and one after finds 0 and lowers it again.
+// It gives the list of the timers let go of last, linked through their index, which freed begins.
+function timersAdjust(proc Count, now Count, force bool, freed Count) returns Count
+	if not force 'unforced'
+		let first = __Raw.loadAcquire(proc, offset: procTimerModifiedOffset)
+		if first == noTimer or first > now then return freed
+	end 'unforced'
+	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timersWake(proc))
+	_ = __Raw.atomicExchange(proc, offset: procTimerModifiedOffset, value: noTimer)
+	var list = freed
+	var changed = false
+	var i = 0 as Count
+	while i < __Raw.loadWord(proc, offset: procTimerCountOffset) 'scan'
+		let entry = timerAt(proc, index: i)
+		if not entryChanged(entry) 'same'
+			i = __Raw.wrappingAdd(i, right: 1)
+			continue 'scan'
+		end 'same'
+		lockEntry(entry)
+		if entryDead(entry) 'dead'
+			let last = __Raw.wrappingSub(__Raw.loadWord(proc, offset: procTimerCountOffset), right: 1)
+			__Raw.storeWord(proc, offset: procTimerCountOffset, value: last)
+			if i != last 'moved'
+				timerPlace(proc, index: i, due: timerWhen(proc, index: last), entry: timerAt(proc, index: last))
+			end 'moved'
+			setEntryHeap(entry, proc: noProc)
+			countDead(proc, change: stepDown)
+			list = entryLetGo(entry, freed: list)
+			unlockEntry(entry)
+			changed = true
+			continue 'scan'
+		end 'dead'
+		let trueWhen = entryWhen(entry)
+		if trueWhen != entryKeyed(entry) 'moved'
+			setEntryKeyed(entry, due: trueWhen)
+			__Raw.storeWord(timerSlot(proc, index: i), offset: timerSlotWhenOffset, value: trueWhen)
+			changed = true
+		end 'moved'
+		unlockEntry(entry)
+		i = __Raw.wrappingAdd(i, right: 1)
+	end 'scan'
+	let count = __Raw.loadWord(proc, offset: procTimerCountOffset)
+	if changed and count > 1 'heapify'
+		var at = __Raw.wrappingAdd(timerParent(__Raw.wrappingSub(count, right: 1)), right: 1)
+		while at > 0 'down'
+			at = __Raw.wrappingSub(at, right: 1)
+			timerSiftDown(proc, at: at, due: timerWhen(proc, index: at), entry: timerAt(proc, index: at), count: count)
+		end 'down'
+	end 'heapify'
+	var next = noTimer
+	if count > 0 then next = timerWhen(proc, index: 0)
+	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: next)
+	return list
+end 'timersAdjust'
+
+// entryLetGo is what an entry's coming off a heap does, under its lock: a timer lets go of the hold of its slot, and one let
+// go of last joins the list to free, linked through its index, which it gives.
+function entryLetGo(entry Count, freed Count) returns Count
+	if not isTimerEntry(entry) then return freed
+	let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
+	if not timerLetGo(timer) then return freed
+	__Raw.storeWord(timer, offset: timerIndexOffset, value: freed)
+	return timer
+end 'entryLetGo'
+
+// timersFree frees the timers of a list that entryLetGo made.
+function timersFree(first Count)
+	var timer = first
+	while timer != noRecord 'free'
+		let next = __Raw.loadWord(timer, offset: timerIndexOffset)
+		freeUncounted(timer)
+		timer = next
+	end 'free'
+end 'timersFree'
+
+// sweepTimers takes every dead entry off every processor's heap, for the drain before a count of the boxes left
+// (quiesceForCount), so that a timer cancelled while it was on a heap is not counted as left and no thread waits in the
+// event queue for a dead entry once nothing is live.
+function sweepTimers(scheduler Count)
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		let proc = procAt(scheduler, index: i)
+		lockTimers(proc)
+		let freed = timersAdjust(proc, now: 0, force: true, freed: noRecord)
+		unlockTimers(proc)
+		timersFree(freed)
+	end 'procs'
+end 'sweepTimers'
+
+// timerSlot is the address of the slot at an index of a processor's heap.
+function timerSlot(proc Count, index Count) returns Count
+	return __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procTimersOffset), right: slotsBytes(index))
+end 'timerSlot'
+
+// timerAt is the entry at an index of the heap.
+function timerAt(proc Count, index Count) returns Count
+	return __Raw.loadWord(timerSlot(proc, index: index), offset: timerSlotEntryOffset)
+end 'timerAt'
+
+// timerWhen is when the timer at an index of the heap is due.
+function timerWhen(proc Count, index Count) returns Count
+	return __Raw.loadWord(timerSlot(proc, index: index), offset: timerSlotWhenOffset)
+end 'timerWhen'
+
+// timerPush puts an entry due at due on a processor's heap, under its timers' lock and the entry's own, names the processor
+// in the entry, for a timer takes the hold of its slot, and keeps the processor's next timer.
+function timerPush(proc Count, due Count, entry Count)
+	let count = __Raw.loadWord(proc, offset: procTimerCountOffset)
+	if count == __Raw.loadWord(proc, offset: procTimerCapacityOffset) then growTimers(proc, count: count)
+	__Raw.storeWord(proc, offset: procTimerCountOffset, value: __Raw.wrappingAdd(count, right: 1))
+	timerSiftUp(proc, at: count, due: due, entry: entry)
+	setEntryKeyed(entry, due: due)
+	setEntryHeap(entry, proc: proc)
+	if isTimerEntry(entry) 'hold'
+		let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
+		__Raw.storeWord(timer, offset: timerHoldsOffset, value: __Raw.wrappingAdd(__Raw.loadWord(timer, offset: timerHoldsOffset), right: 1))
+	end 'hold'
+	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timerWhen(proc, index: 0))
+end 'timerPush'
+
+// timerRemove takes an entry on a processor's heap off it, from its index, under its timers' lock and the entry's own, names
+// no processor in it, and keeps the processor's next timer: the last of the heap takes its place, and rises or sinks from
+// there. The hold of a timer's slot is the caller's to let go of (entryLetGo).
+function timerRemove(proc Count, entry Count)
+	let at = timerIndexOf(entry)
+	let count = __Raw.wrappingSub(__Raw.loadWord(proc, offset: procTimerCountOffset), right: 1)
+	__Raw.storeWord(proc, offset: procTimerCountOffset, value: count)
+	if at != count 'moved'
+		timerPlaceAt(proc, at: at, due: timerWhen(proc, index: count), entry: timerAt(proc, index: count), count: count)
+	end 'moved'
+	setEntryHeap(entry, proc: noProc)
+	if count == 0 'empty'
+		__Raw.storeRelease(proc, offset: procTimerNextOffset, value: noTimer)
+		return
+	end 'empty'
+	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timerWhen(proc, index: 0))
+end 'timerRemove'
+
+// timerRekey moves an entry on the heap to a new when, under its timers' lock, and keeps the processor's next timer.
+function timerRekey(proc Count, at Count, due Count, entry Count)
+	timerPlaceAt(proc, at: at, due: due, entry: entry, count: __Raw.loadWord(proc, offset: procTimerCountOffset))
+	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timerWhen(proc, index: 0))
+end 'timerRekey'
+
+// timerPlaceAt places an entry due at due at an index of a heap of count, from where it rises or sinks to its place.
+function timerPlaceAt(proc Count, at Count, due Count, entry Count, count Count)
+	if at > 0 and timerWhen(proc, index: timerParent(at)) > due 'up'
+		timerSiftUp(proc, at: at, due: due, entry: entry)
+		return
+	end 'up'
+	timerSiftDown(proc, at: at, due: due, entry: entry, count: count)
+end 'timerPlaceAt'
+
+// timerParent is the index of the parent of a slot of the heap past the first.
+function timerParent(index Count) returns Count
+	return __Raw.wrappingSub(index, right: 1) shr timerHeapShift
+end 'timerParent'
+
+// timerSiftUp places an entry due at due at an index of the heap or above it, past the parents that are due no earlier.
+function timerSiftUp(proc Count, at Count, due Count, entry Count)
+	var index = at
+	while index > 0 'up'
+		let parent = timerParent(index)
+		let parentWhen = timerWhen(proc, index: parent)
+		if parentWhen <= due then break 'up'
+		timerPlace(proc, index: index, due: parentWhen, entry: timerAt(proc, index: parent))
+		index = parent
+	end 'up'
+	timerPlace(proc, index: index, due: due, entry: entry)
+end 'timerSiftUp'
+
+// timerSiftDown places an entry due at due at an index of a heap of count or below it, past the children that are due
+// earlier: of the up to four children, the earliest.
+function timerSiftDown(proc Count, at Count, due Count, entry Count, count Count)
+	var index = at
+	while true 'down'
+		let first = __Raw.wrappingAdd(try index * timerHeapArity otherwise panic("the timers outgrow memory"), right: 1)
+		if first >= count then break 'down'
+		var past = __Raw.wrappingAdd(first, right: timerHeapArity)
+		if past > count then past = count
+		var child = first
+		var childWhen = timerWhen(proc, index: first)
+		for other in __Raw.wrappingAdd(first, right: 1) upto past 'children'
+			let otherWhen = timerWhen(proc, index: other)
+			if otherWhen < childWhen 'earlier'
+				child = other
+				childWhen = otherWhen
+			end 'earlier'
+		end 'children'
+		if due <= childWhen then break 'down'
+		timerPlace(proc, index: index, due: childWhen, entry: timerAt(proc, index: child))
+		index = child
+	end 'down'
+	timerPlace(proc, index: index, due: due, entry: entry)
+end 'timerSiftDown'
+
+// timerPlace puts an entry due at due at an index of the heap, which the entry keeps.
+function timerPlace(proc Count, index Count, due Count, entry Count)
+	let slot = timerSlot(proc, index: index)
+	__Raw.storeWord(slot, offset: timerSlotWhenOffset, value: due)
+	__Raw.storeWord(slot, offset: timerSlotEntryOffset, value: entry)
+	if isTimerEntry(entry) 'timer'
+		__Raw.storeWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerIndexOffset, value: index)
+		return
+	end 'timer'
+	__Raw.storeWord(entry, offset: greenTimerIndexOffset, value: index)
+end 'timerPlace'
+
+// timerIndexOf is the index of an entry on its heap.
+function timerIndexOf(entry Count) returns Count
+	if isTimerEntry(entry) 'timer'
+		return __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerIndexOffset)
+	end 'timer'
+	return __Raw.loadWord(entry, offset: greenTimerIndexOffset)
+end 'timerIndexOf'
+
+// growTimers gives a processor's heap twice the room, under its timers' lock.
+function growTimers(proc Count, count Count)
+	var capacity = __Raw.wrappingAdd(count, right: count)
+	if capacity == 0 then capacity = timersFirstCapacity
+	let grown = keep(slotsBytes(capacity))
+	let old = __Raw.loadWord(proc, offset: procTimersOffset)
+	for i in 0 upto count 'copy'
+		let from = __Raw.wrappingAdd(old, right: slotsBytes(i))
+		let to = __Raw.wrappingAdd(grown, right: slotsBytes(i))
+		__Raw.storeWord(to, offset: timerSlotWhenOffset, value: __Raw.loadWord(from, offset: timerSlotWhenOffset))
+		__Raw.storeWord(to, offset: timerSlotEntryOffset, value: __Raw.loadWord(from, offset: timerSlotEntryOffset))
+	end 'copy'
+	__Raw.storeWord(proc, offset: procTimersOffset, value: grown)
+	__Raw.storeWord(proc, offset: procTimerCapacityOffset, value: capacity)
+	if old != 0 then unkeep(old, bytes: slotsBytes(count))
+end 'growTimers'
+
+// slotsBytes is the bytes of a number of slots of the heap.
+function slotsBytes(slots Count) returns Count
+	return try slots * timerSlotBytes otherwise panic("the timers outgrow memory")
+end 'slotsBytes'
+
+// Timers that post a message (services.Timer, stdlib/services/Timer.maxon): a timer is a record of its own, not a green thread,
+// on the heap as its address plus timerEntryTag, which holds the posted record it is armed with. When it is due, runTimers
+// marks the record in flight and queues it on its service, and the arm is spent; the record's start
+// (servicePostedStart, timerRecordStarts) clears that mark. A cancel, a reset or an arm anew drops a message whose
+// fire is queued but has not started, as Go 1.23's Stop and Reset do, so a handler never sees a fire older than the last
+// reset: the record, marked cancelled, drops what it holds as it starts.
+//
+// A timer's own lock nests under its heap's timers' lock, as Go ranks timers < timer, since runTimers, which holds the heap's
+// lock to find what is due, must decide that a timer is due, not dead and not moved, and move its armed record to
+// in-flight, as one step against a cancel, a reset or an arm anew, which take the timer's lock alone while it is on a heap.
+// An arm of a timer on no heap takes the running processor's heap's lock first and the timer's second (lockForArm). A
+// timer armed is on a heap; one on a heap with no record armed is dead there (Go's zombie).
+//
+// The record of a timer is freed by whoever lets go of it last: its handle's cancel, the start of the last posted record
+// that names it, or the heap's owner that takes it off (timerHoldsOffset counts them, the handle and its slot on a heap), so
+// a record that names the timer, which a service's end reads under its armedLock (disarmArmed), never names a timer that
+// was freed, nor does a slot of a heap.
+let timerLockOffset = 0 as Count
+
+// timerWhenOffset is when the timer is due, which a reset or an arm in place moves away from the when its slot says
+// (timerKeyedOffset).
+let timerWhenOffset = 8 as Count
+
+// timerPeriodOffset is the period of a periodic timer (services.Ticker), in nanoseconds, or 0 for a timer that fires once. A
+// periodic timer fires once for each arm, as any timer does, and its handler arms it for the next tick (timerNext), which is
+// on its grid: its last tick, in timerWhenOffset while it is not armed, plus a whole number of periods.
+let timerPeriodOffset = 16 as Count
+
+// timerRecordOffset is the posted record the timer is armed with, while it is on a heap; or the record of its last fire,
+// queued and not yet started, plus timerInFlightTag; or noRecord. A timer is never both armed and in flight: an arm drops
+// the fire in flight first, and a fire spends the arm.
+let timerRecordOffset = 24 as Count
+
+let timerIndexOffset = 32 as Count
+
+// timerHoldsOffset counts the handle, the posted records that name the timer and its slot while it is on a heap, in its low
+// bits (timerHoldsMask), and holds in its top bits (from timerProcShift) the id plus one of the processor whose heap the
+// timer is on (Go's t.ts), 0 while it is on none: kept in this word, which every write of makes under the timer's lock, so
+// that the record stays 56 bytes.
+let timerHoldsOffset = 40 as Count
+
+let timerProcShift = 48 as Count
+
+let timerHoldsMask = 0x0000FFFFFFFFFFFF as Count
+
+// timerProcUnit is 1 in the processor's bits of a timer's holds, 2^timerProcShift.
+let timerProcUnit = 0x0001000000000000 as Count
+
+// timerKeyedOffset is when the timer's slot on its heap says it is due, written under both locks.
+let timerKeyedOffset = 48 as Count
+
+let timerBytes = 56 as Count
+
+let timerInFlightTag = 1 as Count
+
+// timerEntryTag marks an entry of the heap that is a timer, not a green thread: an address is a multiple of a word.
+let timerEntryTag = 1 as Count
+
+let noRecord = 0 as Count
+
+// timerArmed is the record a timer is armed with, or noRecord, under its lock.
+function timerArmed(timer Count) returns Count
+	let word = __Raw.loadWord(timer, offset: timerRecordOffset)
+	return noRecord if (word and timerInFlightTag) != 0 else word
+end 'timerArmed'
+
+function isTimerEntry(entry Count) returns bool
+	return (entry and timerEntryTag) != 0
+end 'isTimerEntry'
+
+function lockTimer(timer Count)
+	spinLock(timer, offset: timerLockOffset)
+end 'lockTimer'
+
+function unlockTimer(timer Count)
+	spinUnlock(timer, offset: timerLockOffset)
+end 'unlockTimer'
+
+// timerNew is a timer, armed with a posted record to fire in a number of milliseconds (services.Timer.notifyAfter), or with a
+// period in milliseconds, its first tick a period from now (services.Ticker.notifyEvery).
+function timerNew(ms Count, period Count, record Count) returns Count
+	let timer = allocUncounted(timerBytes)
+	__Raw.storeWord(timer, offset: timerHoldsOffset, value: 1)
+	timerRearm(timer, ms: ms, period: period, record: record)
+	return timer
+end 'timerNew'
+
+// timerRearm arms a timer anew with a posted record to fire in a number of milliseconds, in whatever state it is, with a period
+// in milliseconds, 0 for one fire: the record it was armed with and one whose fire is queued are dropped.
+function timerRearm(timer Count, ms Count, period Count, record Count)
+	let context = __Raw.threadContext()
+	timerArm(context, timer: timer, record: record, due: timerDue(context, ms: ms), period: sleepNanos(period), onGrid: false)
+end 'timerRearm'
+
+// timerNext arms a periodic timer with a posted record for its next tick (services.Ticker.next): the first of its last tick
+// plus a whole number of periods that is past now, Go's when + period*(1 + late/period) worked out at the arm, so the ticks
+// do not drift and the ticks missed while the handler was late are skipped, never burst, nor one fired at once. A ticker
+// holds one record at most: one that a rearm (services.Ticker.reset) armed while its last tick's handler ran keeps the
+// record it was armed with, still armed or fired and queued, and the record given here is dropped.
+function timerNext(timer Count, record Count)
+	let context = __Raw.threadContext()
+	timerArm(context, timer: timer, record: record, due: nanotime(context), period: 0, onGrid: true)
+end 'timerNext'
+
+// timerGrid is the next tick of a periodic timer whose last tick was at last: the first of last plus a whole number of periods
+// that is past now, or now for a period of 0.
+function timerGrid(last Count, period Count, now Count) returns Count
+	if period == 0 then return now
+	let late = __Raw.wrappingSub(now, right: last) if now > last else 0
+	let skipped = __Raw.wrappingSub(late, right: late mod period)
+	return try last + skipped + period otherwise panic("a timer past the end of the clock")
+end 'timerGrid'
+
+// The invariant of a ticker: it has at most one message outstanding (armed, or fired and queued and not started), and a
+// reset's message replaces whatever was; so a rearm drops what the timer holds, and an arm on the grid (timerNext) that finds
+// a record held drops its own.
+// timerArm arms a timer with a posted record, in whatever state it is: at due with a period, the record it was armed with
+// dropped, as is a fire queued and not started; or, on its grid, at its next tick past due, now, with the period it has,
+// where a timer that holds a record, armed or fired and queued, keeps it and the record given is dropped. The dropped
+// record counted among the live ones and was counted among the timer's holds, as any record that names it, so it is queued cancelled and
+// lets go of the timer as it starts.
+function timerArm(context Count, timer Count, record Count, due Count, period Count, onGrid bool)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let entry = __Raw.wrappingAdd(timer, right: timerEntryTag)
+	setPostedMark(record, bit: postedOnTimer)
+	__Raw.storeWord(record, offset: postedTimerOffset(), value: timer)
+	if not armedListAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), record: record) 'ended'
+		// The service has ended (armedEnded): the record, never listed and so seen by no end, is cancelled; it leaves the timer
+		// as it was and names it no more, and is queued at once, so its thunk drops what it holds and nothing runs.
+		clearPostedMark(record, bit: postedOnTimer)
+		__Raw.storeWord(record, offset: postedTimerOffset(), value: 0)
+		postedQueue(record)
+		return
+	end 'ended'
+	let proc = lockForArm(context, entry: entry)
+	__Raw.storeWord(timer, offset: timerHoldsOffset, value: __Raw.wrappingAdd(__Raw.loadWord(timer, offset: timerHoldsOffset), right: 1))
+	let old = timerArmed(timer)
+	var dropped = noRecord
+	var at = due
+	var wake = false
+	if onGrid and __Raw.loadWord(timer, offset: timerRecordOffset) != noRecord 'pending'
+		dropped = record
+	end 'pending' else 'keyed'
+		timerDropInFlight(timer)
+		__Raw.storeWord(timer, offset: timerRecordOffset, value: record)
+		if onGrid 'grid'
+			at = timerGrid(__Raw.loadWord(timer, offset: timerWhenOffset), period: __Raw.loadWord(timer, offset: timerPeriodOffset), now: due)
+		end 'grid' else 'period'
+			__Raw.storeWord(timer, offset: timerPeriodOffset, value: period)
+		end 'period'
+		if proc != noProc 'push'
+			__Raw.storeWord(timer, offset: timerWhenOffset, value: at)
+			timerPush(proc, due: at, entry: entry)
+			wake = __Raw.loadWord(proc, offset: procTimerNextOffset) == at
+		end 'push' else 'inPlace'
+			// On a heap, armed or dead (Go's modify of a heaped timer): it stays where it is; a dead one lives again, and a
+			// move to earlier than its slot says lowers its heap's modified when.
+			let heap = entryHeap(entry)
+			if old == noRecord 'revived'
+				countDead(heap, change: stepDown)
+			end 'revived' else 'replaced'
+				dropped = old
+			end 'replaced'
+			wake = modifyEntry(entry, due: at)
+		end 'inPlace'
+	end 'keyed'
+	if dropped != noRecord then setPostedMark(dropped, bit: postedCancelled)
+	unlockTimer(timer)
+	if proc != noProc then unlockTimers(proc)
+	stepLive(context, change: 1)
+	if dropped != noRecord 'dropped'
+		stepLive(context, change: stepDown)
+		postedQueue(dropped)
+	end 'dropped'
+	if wake then wakeEventQueue(scheduler, at: at)
+end 'timerArm'
+
+// timerReset moves the fire of an armed timer to a number of milliseconds from now, and says whether it did: false where the
+// timer is spent, its message handled or queued, which is then dropped. It takes the timer's lock alone (Go's modify,
+// modifyEntry): a move to later than its slot says is put right when the slot comes to the top of its heap or the heap's
+// owner scans it, and a move to earlier is found by that scan, which the lowered modified when brings on.
+function timerReset(timer Count, ms Count) returns bool
+	let context = __Raw.threadContext()
+	let due = timerDue(context, ms: ms)
+	lockTimer(timer)
+	if timerArmed(timer) == noRecord 'spent'
+		timerDropInFlight(timer)
+		unlockTimer(timer)
+		return false
+	end 'spent'
+	let wake = modifyEntry(__Raw.wrappingAdd(timer, right: timerEntryTag), due: due)
+	unlockTimer(timer)
+	if wake then wakeEventQueue(__Raw.loadWord(context, offset: contextSchedulerOffset), at: due)
+	return true
+end 'timerReset'
+
+// timerCancel is the end of a timer's handle (Go's stop): the record it is armed with and one whose fire is queued are
+// dropped, under the timer's lock alone; a timer armed on a heap is left there dead, for its heap's owner to take off, and
+// the timer is freed once nothing holds it, its slot among its holds.
+function timerCancel(timer Count)
+	let context = __Raw.threadContext()
+	lockTimer(timer)
+	timerDropInFlight(timer)
+	let armed = timerArmed(timer)
+	if armed != noRecord 'armed'
+		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+		setPostedMark(armed, bit: postedCancelled)
+		countDead(entryHeap(__Raw.wrappingAdd(timer, right: timerEntryTag)), change: 1)
+	end 'armed'
+	let last = timerLetGo(timer)
+	unlockTimer(timer)
+	if armed != noRecord 'dropped'
+		stepLive(context, change: stepDown)
+		postedQueue(armed)
+	end 'dropped'
+	if last then freeUncounted(timer)
+end 'timerCancel'
+
+// timerDropInFlight marks the record of a timer's fire that is queued and has not started cancelled, under the timer's lock.
+function timerDropInFlight(timer Count)
+	let word = __Raw.loadWord(timer, offset: timerRecordOffset)
+	if (word and timerInFlightTag) != 0 'queued'
+		setPostedMark(__Raw.wrappingSub(word, right: timerInFlightTag), bit: postedCancelled)
+		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+	end 'queued'
+end 'timerDropInFlight'
+
+// timerLetGo takes one off a timer's holds, under its lock, and says whether that was the last.
+function timerLetGo(timer Count) returns bool
+	let holds = __Raw.wrappingSub(__Raw.loadWord(timer, offset: timerHoldsOffset), right: 1)
+	__Raw.storeWord(timer, offset: timerHoldsOffset, value: holds)
+	return (holds and timerHoldsMask) == 0
+end 'timerLetGo'
+
+// timerRecordStarts is what the start of a posted record that a timer was armed with does, once its service's armed list no
+// longer holds it: the timer no longer names it as in flight, and the record lets go of the timer.
+function timerRecordStarts(record Count)
+	let timer = __Raw.loadWord(record, offset: postedTimerOffset())
+	lockTimer(timer)
+	if __Raw.loadWord(timer, offset: timerRecordOffset) == __Raw.wrappingAdd(record, right: timerInFlightTag) 'inFlight'
+		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+	end 'inFlight'
+	let last = timerLetGo(timer)
+	unlockTimer(timer)
+	if last then freeUncounted(timer)
+end 'timerRecordStarts'
+
+// timerDisarm is what the end of a service does to a timer one of its listed records names, under the service's armedLock:
+// a timer still armed with the record is left dead on its heap, under the timer's lock alone, and the record is queued
+// cancelled, so no timer posts to a service that has ended; the handle's cancel then finds the timer idle.
+function timerDisarm(record Count)
+	let context = __Raw.threadContext()
+	let timer = __Raw.loadWord(record, offset: postedTimerOffset())
+	lockTimer(timer)
+	let armed = timerArmed(timer) == record
+	if armed 'armed'
+		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
+		countDead(entryHeap(__Raw.wrappingAdd(timer, right: timerEntryTag)), change: 1)
+	end 'armed'
+	unlockTimer(timer)
+	if armed 'queue'
+		stepLive(context, change: stepDown)
+		setPostedMark(record, bit: postedCancelled)
+		postedQueue(record)
+	end 'queue'
+end 'timerDisarm'
+
+// timersFired queues the records that runTimers took off the heap, linked through their behaviours' links, on their services:
+// the arm's count among the live ones is given back as each is counted again, and the runnable ones go at the tail of the
+// running thread's processor with one wake for them all, so a burst of fires does not each take runnext.
+function timersFired(context Count, first Count)
+	var record = first
+	var queued = false
+	while record != noRecord 'records'
+		let next = __Raw.loadWord(record, offset: behaviourLinkOffset)
+		stepLive(context, change: stepDown)
+		if postedEnqueue(record) 'idle'
+			behaviourQueued(context, record: record, next: false)
+			queued = true
+		end 'idle'
+		record = next
+	end 'records'
+	if queued then wakeProc(__Raw.loadWord(context, offset: contextSchedulerOffset))
+end 'timersFired'
+
+// timerDue is when a timer of a number of milliseconds from now is due.
+function timerDue(context Count, ms Count) returns Count
+	return try nanotime(context) + sleepNanos(ms) otherwise panic("a timer past the end of the clock")
+end 'timerDue'

@@ -1,0 +1,420 @@
+// The stages of the check, each of one module: the driver runs them as tasks of its graph, a module's stage after the
+// module's stage before it and after the same stage of the modules it names. A stage takes its module's state `mutates`
+// and the project as the read-only outputs of the modules it waited on.
+
+// EntryRole is what the declare of a module does about the program's entry function, which the declarations of every
+// module decide before the declare starts: nothing, check the module's main as the entry, or report it as a second one.
+export enum EntryRole
+	none
+	entry
+	second
+end 'EntryRole'
+
+// A ModuleState is what a module's check carries from one stage to the next, and what each of its stages writes: the
+// model's part of it (unit), which the driver lends the module for each task, and the checker's.
+export type ModuleState
+	export var unit as ast.ModuleState
+	export var checker as Checker
+	// paramsOk says for each declaration whether its type parameters were declared without an error.
+	export var paramsOk as ByteArray
+	// functions are the functions the declare stage declared, whose bodies the bodies stage types.
+	export var functions as ast.FuncIDList
+	// constants are the module's constants in the order they are typed.
+	export var constants as ast.OrdinalList
+	export var entryRole as EntryRole
+	// entry is the program's entry function, which the declare of the module whose role is entry finds.
+	export var entry as ast.FuncID
+
+	export static function make(consumes checker Checker, entryRole EntryRole) returns ModuleState
+		let module = checker.modID
+		return ModuleState{unit: ast.ModuleState.idle(module), checker: checker, paramsOk: ByteArray.create(0), functions: ast.FuncIDList.create(0), constants: ast.OrdinalList.create(0), entryRole: entryRole, entry: ast.noFunc}
+	end 'make'
+end 'ModuleState'
+
+// EntryPlan is what the declarations of every module decide about the program's entry function, which the task that orders
+// the modules finds: the module whose declare checks it, and whether the program needs one that no module declares.
+export type EntryPlan
+	export var module as Option with Count
+	export var missing as bool
+	// makesProgram is whether the compile makes an executable, which needs a main even in the runtime's own project.
+	export var makesProgram as bool
+	// name is the entry function's (ast.ProgramEntry).
+	export var name as String
+
+	export static function none(makesProgram bool) returns EntryPlan
+		return EntryPlan{module: Option.none, missing: false, makesProgram: makesProgram, name: ""}
+	end 'none'
+end 'EntryPlan'
+
+// ModuleChecked is what the check of one module gives the generate stage, its product: the functions its declare declared and
+// the ones among them that call a generic or go through a bound, tests left out, and the entry function if its declare found it.
+export type ModuleChecked
+	export var functions as ast.FuncIDList
+	export var callers as ast.FuncIDList
+	export var entry as ast.FuncID
+	// tests are the module's tests, in order, in a compile of tests, which lowers them with the functions.
+	export var tests as ast.FuncIDList
+
+	export static function make(consumes functions ast.FuncIDList, consumes callers ast.FuncIDList, entry ast.FuncID) returns ModuleChecked
+		return ModuleChecked{functions: functions, callers: callers, entry: entry, tests: ast.FuncIDList.create(0)}
+	end 'make'
+
+	export static function none() returns ModuleChecked
+		return ModuleChecked.make(ast.FuncIDList.create(0), callers: ast.FuncIDList.create(0), entry: ast.noFunc)
+	end 'none'
+end 'ModuleChecked'
+
+// Checked is what the check of a project gives the generate stage: the entry, and by module the functions the declare stage
+// declared and the ones among them that call a generic or go through a bound.
+export type Checked
+	export var entry as ast.FuncID
+	export var functions as FuncIDLists
+	export var callers as FuncIDLists
+
+	export static function make(entry ast.FuncID, consumes functions FuncIDLists, consumes callers FuncIDLists) returns Checked
+		return Checked{entry: entry, functions: functions, callers: callers}
+	end 'make'
+
+	export static function none() returns Checked
+		return Checked{entry: ast.noFunc, functions: FuncIDLists.create(0), callers: FuncIDLists.create(0)}
+	end 'none'
+
+	// add takes in the product of the check of the next module, in module order.
+	export function add(mutates self, consumes made ModuleChecked)
+		var held = made
+		if held.entry != ast.noFunc then entry = held.entry
+		functions.push(exchange(held.functions, value: ast.FuncIDList.create(0)))
+		callers.push(exchange(held.callers, value: ast.FuncIDList.create(0)))
+	end 'add'
+end 'Checked'
+
+export typealias ModuleOrder = Array with diag.ModuleID
+
+export typealias FuncIDLists = Array with ast.FuncIDList
+
+// planEntry decides from the declarations of the modules of order which of them checks the program's entry function: the one
+// whose entry comes first in the order of the program's files.
+export function planEntry(p ast.Project, order ModuleOrder, makesProgram bool) returns EntryPlan
+	var plan = EntryPlan.none(makesProgram)
+	plan.name = p.entry.name.clone()
+	plan.module = firstEntryModule(plan, p: p, order: order)
+	plan.missing = not plan.module.isSome() and holdsAnEntryModule(plan, p: p, order: order)
+	return plan
+end 'planEntry'
+
+// startModule is the check of module as its first stage begins it, from typing, with what its declare does about the entry
+// function (entryRoleOf).
+export function startModule(module diag.ModuleID, consumes typing ast.Typing, role EntryRole) returns ModuleState
+	return ModuleState.make(Checker.make(module, typing: typing), entryRole: role)
+end 'startModule'
+
+// entryRoleOf is what the declare of the module does about the program's entry function, which plan decided.
+export function entryRoleOf(plan EntryPlan, p ast.Project, modIdx Count) returns EntryRole
+	if not mayHoldEntry(plan, p: p, modIdx: modIdx) or not declaresEntry(p, modIdx: modIdx) then return EntryRole.none
+	if isModule(plan.module, modIdx: modIdx) then return EntryRole.entry
+	return EntryRole.second
+end 'entryRoleOf'
+
+// withoutTests is the functions that are not tests: a test is checked, and no program is made of it.
+function withoutTests(p ast.Project, ms ast.ModuleState, consumes functions ast.FuncIDList) returns ast.FuncIDList
+	var kept = ast.FuncIDList.create(0)
+	for i in 0 upto functions.count() 'each'
+		if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).isTest then kept.push(functions.get(i))
+	end 'each'
+	return kept
+end 'withoutTests'
+
+// withBodies is functions but those whose body a syntax error refused, which the check read nothing of.
+function withBodies(p ast.Project, ms ast.ModuleState, functions ast.FuncIDList) returns ast.FuncIDList
+	if ms.tree().refusedBodies.count() == 0 then return functions.clone()
+	var kept = ast.FuncIDList.create(0)
+	for f in functions 'each'
+		if not ms.tree().refusesBody(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID) then kept.push(f)
+	end 'each'
+	return kept
+end 'withBodies'
+
+// endModule ends the check of a module, whose state its last stage holds: it gives the module's typing, which the stages
+// after the check read of its bodies, and what the generate stage needs of its check.
+export function endModule(mutates state ModuleState, p ast.Project, keepsTests bool, sets typing ast.Typing) returns ModuleChecked
+	let modID = state.checker.modID
+	typing = exchange(state.checker.typing, value: ast.Typing.new(modID))
+	var functions = exchange(state.functions, value: ast.FuncIDList.create(0))
+	var callers = exchange(state.checker.callers, value: ast.FuncIDList.create(0))
+	var tests = ast.FuncIDList.create(0)
+	if keepsTests 'tests'
+		tests = testsAmong(p, ms: state.unit, functions: functions)
+	end 'tests' else 'program'
+		functions = withoutTests(p, ms: state.unit, functions: functions)
+		callers = withoutTests(p, ms: state.unit, functions: callers)
+	end 'program'
+	var checked = ModuleChecked.make(functions, callers: callers, entry: entryOf(state))
+	checked.tests = tests
+	return checked
+end 'endModule'
+
+// entryOf is the program's entry function where the module's declare found it, and none elsewhere.
+export function entryOf(state ModuleState) returns ast.FuncID
+	if state.entryRole == EntryRole.entry then return state.entry
+	return ast.noFunc
+end 'entryOf'
+
+// testsAmong is the tests among functions, in order: a compile of tests lowers them and its executable runs them.
+function testsAmong(p ast.Project, ms ast.ModuleState, functions ast.FuncIDList) returns ast.FuncIDList
+	var tests = ast.FuncIDList.create(0)
+	for i in 0 upto functions.count() 'each'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).isTest then tests.push(functions.get(i))
+	end 'each'
+	return tests
+end 'testsAmong'
+
+// moduleAliases declares the bounds of the type parameters of the module's types, then its typealiases of instances.
+export function moduleAliases(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)
+	let waiting = waitingForAliases(state.checker, p: p, ms: state.unit)
+	state.paramsOk = declareTypeParamBounds(state.checker, p: p, ms: state.unit, waiting: waiting, errs: errs)
+	declareAliases(state.checker, p: p, ms: state.unit, waiting: waiting, errs: errs)
+	declareBoundsAfterAliases(state.checker, p: p, ms: state.unit, waiting: waiting, paramsOk: state.paramsOk, errs: errs)
+end 'moduleAliases'
+
+// moduleDeclare declares the module's members and signatures, and checks the entry function where the module declares one:
+// the entry is the one that comes first in the order of the program's files, whatever directory it is in, and another
+// module that declares one has a duplicate.
+export function moduleDeclare(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)
+	let paramsOk = state.paramsOk.clone()
+	state.functions = declareModule(state.checker, p: p, ms: state.unit, paramsOk: paramsOk, errs: errs)
+	inferDiverging(state.checker, p: p, ms: state.unit)
+	if state.checker.tables 'tables'
+		inferKeptTables(state.checker, p: p, ms: state.unit, functions: state.functions)
+		inferKeyStores(state.checker, p: p, ms: state.unit, functions: state.functions)
+	end 'tables'
+	match state.entryRole 'role'
+		none then return
+		entry then state.entry = checkEntries(state.checker, p: p, ms: state.unit, errs: errs)
+		second then reportSecondEntry(state.checker, p: p, ms: state.unit, errs: errs)
+	end 'role'
+end 'moduleDeclare'
+
+// checkEntries checks the program's entry function, and in a project file every function a build may run instead, and gives
+// the entry's function, or none where it is not one.
+function checkEntries(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.FuncID
+	if p.entry.drivesBuild then checkProjectFileExports(c, p: p, ms: ms, errs: errs)
+	return checkMain(c, p: p, ms: ms, errs: errs)
+end 'checkEntries'
+
+// projectEntry is the part of the declare that is of no one module: the error of a program in which no module declares the
+// entry function.
+export function projectEntry(plan EntryPlan, mutates errs diag.ErrorList)
+	if plan.missing then reportNoEntry(plan.name, errs: errs)
+end 'projectEntry'
+
+// firstEntryModule is the module whose entry function comes first in the order of the program's files, or none where no module
+// declares one.
+function firstEntryModule(plan EntryPlan, p ast.Project, order ModuleOrder) returns Option with Count
+	var found = false
+	var first = 0 as Count
+	var firstOrder = ""
+	for i in 0 upto order.count() 'each'
+		let m = ast.modIndex(order.get(i))
+		if not mayHoldEntry(plan, p: p, modIdx: m) or not declaresEntry(p, modIdx: m) then continue 'each'
+		let order = entryOrder(p, modIdx: m)
+		if not found or diag.stringLess(order, b: firstOrder) 'earlier'
+			first = m
+			firstOrder = order
+			found = true
+		end 'earlier'
+	end 'each'
+	if found then return Option.some(first)
+	return Option.none
+end 'firstEntryModule'
+
+function isModule(found Option with Count, modIdx Count) returns bool
+	return match found 'o'
+		some(m) gives m == modIdx
+		none gives false
+	end 'o'
+end 'isModule'
+
+// mayHoldEntry is whether the module is where the program's entry function is looked for: every module of the program, and
+// the runtime's and the standard library's only when the compile makes an executable, which a check of either does not.
+function mayHoldEntry(plan EntryPlan, p ast.Project, modIdx Count) returns bool
+	return not p.moduleAt(modIdx).isRuntime and not p.moduleAt(modIdx).isLibrary or plan.makesProgram
+end 'mayHoldEntry'
+
+function holdsAnEntryModule(plan EntryPlan, p ast.Project, order ModuleOrder) returns bool
+	for i in 0 upto order.count() 'each'
+		if mayHoldEntry(plan, p: p, modIdx: ast.modIndex(order.get(i))) then return true
+	end 'each'
+	return false
+end 'holdsAnEntryModule'
+
+// moduleConstantOrder orders the module's constants and raw values, each after the ones its value names.
+export function moduleConstantOrder(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)
+	state.constants = constantOrder(state.checker, p: p, ms: state.unit, errs: errs)
+end 'moduleConstantOrder'
+
+// moduleConstants types the module's constants and the raw values of its enums and unions, each after those it names.
+export function moduleConstants(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)
+	let order = state.constants.clone()
+	checkConstants(state.checker, p: p, ms: state.unit, order: order, errs: errs)
+end 'moduleConstants'
+
+// moduleBodies types the module's type declarations and functions.
+export function moduleBodies(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)
+	let names = state.checker.deferredNames.clone()
+	let heads = state.checker.deferredHeads.clone()
+	for i in 0 upto names.count() 'names'
+		state.unit.ownTree.becomeName(names.get(i), head: try heads.get(i) otherwise panic("heads: index out of range"))
+	end 'names'
+	let functions = state.functions.clone()
+	checkBodies(state.checker, p: p, ms: state.unit, declared: functions, errs: errs)
+end 'moduleBodies'
+
+// noteErrorSites keeps where the errors of errs after mark, of a stage of the check of the module, stand (Checker.errorSites).
+export function noteErrorSites(mutates state ModuleState, errs diag.ErrorList, mark Count)
+	for (i, e) in errs.enumerated() 'errors'
+		if i >= mark and e.site.module == state.checker.modID then state.checker.errorSites.push(e.site.offset)
+	end 'errors'
+end 'noteErrorSites'
+
+// rangesPhases is how many phases the clock has that moduleVerify times the range analysis with, which --timings reports:
+// the analysis, in rangesPhase.
+export let rangesPhases = 1 as Count
+
+let rangesPhase = 0 as Count
+
+// moduleVerify checks the calls and the type arguments that the module's bodies left for the modules they reach, then
+// follows the values of the module's declarations and functions. The passes that follow values run on every function of a
+// module that has no error yet, in this stage or before it (failedBefore: in an earlier stage of it or of a module it waited on),
+// and of any other on its sound bodies alone (soundBodies), whose provisional findings are then dropped, as maxon prints a
+// dropped promise only while no other error stands. The values of declarations are followed, and a try that covers only
+// accesses the range analysis proved is an error, only in a module with no other: the proof takes the rest of the program to be
+// right, as a let that ownership would refuse to change.
+export function moduleVerify(mutates state ModuleState, p ast.Project, failedBefore bool, mutates clock table.PhaseClock, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	verifyExtensions(state.checker, p: p, ms: state.unit, errs: errs)
+	let valueTypes = state.checker.pendingValueTypes.clone()
+	verifyValueTypes(state.checker, p: p, ms: state.unit, written: valueTypes, errs: errs)
+	if state.checker.pendingKeys.count() > 0 'keys'
+		let keys = state.checker.pendingKeys.clone()
+		verifyKeys(state.checker, p: p, ms: state.unit, written: keys, errs: errs)
+	end 'keys'
+	verifyOwners(state.checker, p: p, ms: state.unit, errs: errs)
+	let calls = state.checker.pendingCalls.clone()
+	verifyCalls(state.checker, p: p, ms: state.unit, calls: calls, errs: errs)
+	let bounds = state.checker.pendingBounds.clone()
+	verifyBounds(state.checker, p: p, ms: state.unit, bounds: bounds, errs: errs)
+	let borrowFree = state.checker.pendingBorrowFree.clone()
+	verifyBorrowFree(state.checker, p: p, ms: state.unit, pending: borrowFree, errs: errs)
+	let boxes = state.checker.pendingBoxes.clone()
+	verifyBoxes(state.checker, p: p, ms: state.unit, boxes: boxes, errs: errs)
+	let handles = state.checker.pendingHandles.clone()
+	verifyHandles(state.checker, p: p, ms: state.unit, handles: handles, errs: errs)
+	verifyHolders(state.checker, p: p, ms: state.unit, errs: errs)
+	verifyFirstHops(state.checker, p: p, ms: state.unit, errs: errs)
+	verifyRequirements(state.checker, p: p, ms: state.unit, errs: errs)
+	let functions = withBodies(p, ms: state.unit, functions: state.functions)
+	publishWaits(state.checker, p: p, ms: state.unit, functions: functions)
+	publishUnpoliced(state.checker, p: p, ms: state.unit, functions: functions)
+	var needless = diag.ErrorList.create(0)
+	let sound = not failedBefore and not failedSince(errs, mark: mark)
+	if not sound 'unsound'
+		noteErrorSites(state, errs: errs, mark: mark)
+		noteUnsoundSites(state.checker, p: p, ms: state.unit)
+	end 'unsound'
+	clock.restart()
+	var ranged = soundBodies(state.checker, p: p, ms: state.unit, functions: functions, every: sound)
+	// maxon runs no semantic pass on a program its parser refused, and a fix cannot mend a file that does not parse.
+	if state.unit.tree().refusedBodies.count() > 0 or state.unit.tree().abandoned.count() > 0 then ranged = ast.FuncIDList.create(0)
+	checkRanges(state.checker, p: p, ms: state.unit, functions: ranged, values: sound, errs: errs, needless: needless)
+	clock.lap(rangesPhase)
+	let soundAfter = sound and not failedSince(errs, mark: mark)
+	let owned = soundBodies(state.checker, p: p, ms: state.unit, functions: ranged, every: soundAfter)
+	let ownedMark = errs.count()
+	checkOwnership(state.checker, p: p, ms: state.unit, functions: owned, values: soundAfter, errs: errs)
+	if not soundAfter and not state.checker.reportsAll then diag.dropProvisionalSince(errs, mark: ownedMark)
+	if soundAfter and not failedSince(errs, mark: mark) then errs.append(needless)
+end 'moduleVerify'
+
+// soundBodies is functions, every one where every, and otherwise those the passes that follow values may read: a body that the
+// check, and the range analysis before the ownership pass, found no error in, of its own or a consequence of one elsewhere
+// (Checker.unsoundBodies), of a function whose signature no error refused, and whose locals each have a type that no error
+// refused. Such a body reaches nothing an error refused, so the passes judge it as they judge a body of a module with no error.
+function soundBodies(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, every bool) returns ast.FuncIDList
+	if every then return functions.clone()
+	var kept = ast.FuncIDList.create(0)
+	for f in functions 'each'
+		if not c.unsoundBodies.has(f as Count) and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).refused and localsTyped(c, p: p, ms: ms, f: f) then kept.push(f)
+	end 'each'
+	return kept
+end 'soundBodies'
+
+// noteUnsoundSites adds to Checker.unsoundBodies each function of the module that an error of a stage of its check stands in
+// (Checker.errorSites), up to the verify's checks before the passes that follow values: its site is in the function whose
+// declaration holds it. An error in the declaration of a type or an extension but in none of its methods (a conformance, a
+// field, a where clause, a requirement it meets) refuses what its methods read of it, so it stands in every one of them.
+function noteUnsoundSites(mutates c Checker, p ast.Project, ms ast.ModuleState)
+	if c.errorSites.count() == 0 then return
+	let module = try p.modules.get(c.modIdx) otherwise panic("the module being verified is not in the project")
+	let sites = c.errorSites.clone()
+	for at in sites 'errors'
+		for d in module.decls 'decls'
+			match d 'k'
+				funcDecl(f) then _ = noteUnsoundAt(c, p: p, ms: ms, f: f, at: at)
+				typeDecl(td) then noteUnsoundIn(c, p: p, ms: ms, decl: td.id, endRef: td.endRef, methods: td.methods, at: at)
+				unionDecl(ud) then noteUnsoundIn(c, p: p, ms: ms, decl: ud.id, endRef: ud.endRef, methods: ud.methods, at: at)
+				enumDecl(ed) then noteUnsoundIn(c, p: p, ms: ms, decl: ed.id, endRef: ed.endRef, methods: ed.methods, at: at)
+				constDecl(_) then break
+				aliasDecl(_) then break
+				interfaceDecl(_) then break
+				extensionDecl(xd) then noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, endRef: xd.endRef, methods: xd.methods, at: at)
+			end 'k'
+		end 'decls'
+	end 'errors'
+end 'noteUnsoundSites'
+
+// noteUnsoundIn notes the method of a declaration, from decl to its end label endRef, whose text holds the offset at, or every
+// method where the declaration holds it outside all of them.
+function noteUnsoundIn(mutates c Checker, p ast.Project, ms ast.ModuleState, decl ast.NodeID, endRef ast.NodeID, methods ast.FuncDeclList, at diag.U32)
+	for f in methods 'each'
+		if noteUnsoundAt(c, p: p, ms: ms, f: f, at: at) then return
+	end 'each'
+	if not holdsOffset(ms.tree(), from: decl, until: endRef, at: at) then return
+	for f in methods 'every'
+		noteUnsound(c, p: p, ms: ms, f: f)
+	end 'every'
+end 'noteUnsoundIn'
+
+// noteUnsoundAt adds the function of the declaration f to Checker.unsoundBodies where its text, from its start to its end label,
+// holds the offset at, and says whether it did.
+function noteUnsoundAt(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, at diag.U32) returns bool
+	if not holdsOffset(ms.tree(), from: f.id, until: f.endRef, at: at) then return false
+	noteUnsound(c, p: p, ms: ms, f: f)
+	return true
+end 'noteUnsoundAt'
+
+function noteUnsound(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl)
+	match consumes ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
+		some(fid) then c.unsoundBodies.insert(fid as Count, value: true)
+		none then break
+	end 'entry'
+end 'noteUnsound'
+
+// holdsOffset is whether the text of a declaration, from the node from to its end label until, holds the offset at.
+function holdsOffset(tree ast.Tree, from ast.NodeID, until ast.NodeID, at diag.U32) returns bool
+	return until != 0 and at >= tree.startOf(from) and at <= tree.startOf(until)
+end 'holdsOffset'
+
+// localsTyped is whether each local of the function f has a type, and one whose declaration no error refused.
+function localsTyped(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	var at as Count
+	if not c.typing.funcLocals.find(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID as Count, slot: at) then return true
+	return everyLocalTyped(c, p: p, ms: ms, locals: c.typing.funcLocals.valueAt(at))
+end 'localsTyped'
+
+function everyLocalTyped(c Checker, p ast.Project, ms ast.ModuleState, locals ast.LocalIDList) returns bool
+	for l in locals 'each'
+		let t = c.typing.localType(l)
+		if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).refused then return false
+	end 'each'
+	return true
+end 'everyLocalTyped'

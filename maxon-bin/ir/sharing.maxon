@@ -1,0 +1,59 @@
+// lowerRead lowers an expression that is only read, and sees through a frozen value to what it holds: the receiver of a
+// method, the object of a field, a subject and a part of an interpolated string. A value
+// that is not frozen is read as it is.
+function lowerRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	let v = lowerExpr(l, p: p, ms: ms, e: e)
+	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e))
+	return contentsLent(l, p: p, ms: ms, e: e, v: v, have: t, want: ast.contentType(ms.types, reads: p.types, t: t))
+end 'lowerRead'
+
+// contentsLent is what the value v of e, of type have, lends where a let place of type want reads it: the contents of each
+// frozen value it nests, down to want, which a read takes where they stand (rt.frozen.get, a load), as a let argument, a
+// receiver and a returned borrowed place do (check.lendsContents).
+function contentsLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, have ast.TypeID, want ast.TypeID) returns Reg
+	var r = v
+	var t = have
+	while ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinFrozen and t != want 'frozen'
+		let held = heldType(p, ms: ms, t: t)
+		r = entry(l, p: p, site: siteOf(l, p: p, node: e), symbol: Rt.rtFrozenGet, kind: kindOfType(p, ms: ms, t: held), args: argsOf1(r))
+		t = held
+	end 'frozen'
+	return r
+end 'contentsLent'
+
+// behaviourBodyName is the name of the function that a behaviour's body becomes, numbered in the order the bodies are met
+// in the enclosing function.
+function behaviourBodyName(enclosing String, index Count) returns String
+	return "{enclosing}$when{index}"
+end 'behaviourBodyName'
+
+// lowerNested lowers the body of a behaviour or a closure as a function named name, with the type arguments of the
+// function around it. It has a builder of its own, and what it needs of the program is the function's around it.
+function lowerNested(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, consumes name String) returns IrFunction
+	var inner = Lowerer.new(exchange(l.instances, value: InstanceSet.new()))
+	begin(inner, p: p, ms: ms, fn: fn, bindParams: ast.cloneTypeArgs(l.bindParams), bindArgs: ast.cloneTypeArgs(l.bindArgs), bindWitnesses: l.bindWitnesses.clone(), name: name)
+	let body = lowerBody(inner, p: p, ms: ms)
+	l.instances = exchange(inner.instances, value: InstanceSet.new())
+	l.b.f.usesArrays = l.b.f.usesArrays or body.usesArrays
+	l.b.f.usesBytes = l.b.f.usesBytes or body.usesBytes
+	l.b.f.usesOs = l.b.f.usesOs or body.usesOs
+	for i in 0 upto body.refusals.count() 'refusals'
+		l.b.f.refusals.push(body.refusals.get(i).clone())
+	end 'refusals'
+	return body
+end 'lowerNested'
+
+function lowerFreeze(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtFrozenFreeze, kind: IrKind.kindManaged, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerFreeze'
+
+function lowerShare(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtShare, kind: IrKind.kindManaged, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerShare'
+
+function lowerThaw(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let held = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))
+	let site = siteOf(l, p: p, node: c.node)
+	let inner = entry(l, p: p, site: site, symbol: Rt.rtFrozenGet, kind: kindOfType(p, ms: ms, t: held), args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	return copyValue(l, p: p, ms: ms, site: site, v: inner, t: held)
+end 'lowerThaw'

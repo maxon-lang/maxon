@@ -1,0 +1,78 @@
+// The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
+// and no libSystem function is listed twice.
+
+// entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
+let entryLineBytes = 64 as Count
+
+// entrySizeName is the event entry's row that holds its size.
+let entrySizeName = "eventEntryBytes"
+
+// overlappedSuffix ends the name of an entry's field that holds an OVERLAPPED, overlappedWords words.
+let overlappedSuffix = "OverlappedOffset"
+
+let overlappedWords = 4 as Count
+
+// CheckError is a table that contradicts itself, at the row it is found at.
+export union CheckError implements Error
+	notLines(line Count, windows bool, words Count)
+	pastEnd(line Count, windows bool, name String)
+	overlaps(line Count, windows bool, name String, other String, word Count)
+	importTwice(line Count, name String)
+
+	export function text() returns String
+		return match self 'error'
+			notLines(line, windows, words) gives "{at(line)}windows={windows}: an event entry of {words} words is not a whole number of {entryLineBytes}-byte lines"
+			pastEnd(line, windows, name) gives "{at(line)}windows={windows}: {name} is past the end of the entry"
+			overlaps(line, windows, name, other, word) gives "{at(line)}windows={windows}: {name} overlaps {other} at word {word}"
+			importTwice(line, name) gives "{at(line)}libSystem function {name} is listed twice"
+		end 'error'
+	end 'text'
+end 'CheckError'
+
+// at is where a problem is, the table's line, or the table where no row holds it.
+function at(line Count) returns String
+	if line == 0 then return "{tablePath}: "
+	return "{tablePath}:{line}: "
+end 'at'
+
+// checkTable refuses a table that contradicts itself.
+function checkTable(table Table) throws CheckError
+	try checkEntry(table, windows: true)
+	try checkEntry(table, windows: false)
+	var names = NameSet.create()
+	for f in table.imports 'imports'
+		if names.contains(f.name) then throw CheckError.importTwice(f.line, name: f.name.clone())
+		names.insert(f.name.clone())
+	end 'imports'
+end 'checkTable'
+
+// checkEntry refuses a system's event entry that is not a whole number of lines, or that has a field past its end or two
+// fields in one word.
+function checkEntry(table Table, windows bool) throws CheckError
+	var size = 0 as Count
+	var sizeLine = 0 as Count
+	for r in table.entry 'size'
+		if r.name == entrySizeName and r.has(windows) 'found'
+			size = r.words(windows)
+			sizeLine = r.line
+		end 'found'
+	end 'size'
+	let sizeBytes = try size * table.wordBytes otherwise panic("abi: an event entry past a Count in bytes")
+	if size == 0 or sizeBytes mod entryLineBytes != 0 then throw CheckError.notLines(sizeLine, windows: windows, words: size)
+	var taken = StringArray.create(0)
+	for _ in 0 upto size 'words'
+		taken.push("")
+	end 'words'
+	for r in table.entry 'fields'
+		if r.name == entrySizeName or not r.has(windows) then continue 'fields'
+		let first = r.words(windows)
+		let width = overlappedWords if r.name.endsWith(overlappedSuffix) else 1
+		let last = try first + width otherwise panic("abi: an entry's field past a Count")
+		for w in first upto last 'each'
+			if w >= size then throw CheckError.pastEnd(r.line, windows: windows, name: r.name.clone())
+			let other = try taken.get(w) otherwise panic("abi: a word below the entry's size is taken or not")
+			if other != "" then throw CheckError.overlaps(r.line, windows: windows, name: r.name.clone(), other: other.clone(), word: w)
+			try taken.set(w, value: r.name.clone()) otherwise panic("abi: a word below the entry's size is taken or not")
+		end 'each'
+	end 'fields'
+end 'checkEntry'

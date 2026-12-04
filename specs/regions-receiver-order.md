@@ -16,6 +16,7 @@ path.
 ## Tests
 
 <!-- test: a-method-receiver-path-is-resolved-after-the-arguments-run -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `self.current.bump(self.advance())`: `advance` replaces `current`, and the call goes to the object the path names once the arguments have run.
 
 ```maxon
@@ -43,13 +44,11 @@ type Pipeline
 
 	function advance() returns Tally
 		self.current = Stage.create(self.current.generation + 1)
-
 		return 1
 	end 'advance'
 
 	function step() returns String
 		self.current.bump(self.advance())
-
 		return "{self.current.generation} {self.current.total}"
 	end 'step'
 end 'Pipeline'
@@ -68,6 +67,7 @@ end 'main'
 ```
 
 <!-- test: an-assignment-target-path-is-resolved-after-the-right-hand-side-runs -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `self.current.total = self.advance()`: the total lands on the object the path names once the right-hand side has run.
 
 ```maxon
@@ -95,13 +95,11 @@ type Pipeline
 
 	function advance() returns Tally
 		self.current = Stage.create(self.current.generation + 1)
-
 		return 1
 	end 'advance'
 
 	function step() returns String
 		self.current.total = self.advance()
-
 		return "{self.current.generation} {self.current.total}"
 	end 'step'
 end 'Pipeline'
@@ -120,12 +118,12 @@ end 'main'
 ```
 
 <!-- test: a-local-receiver-rewritten-by-its-own-argument-is-refused -->
+<!-- positions: moved -->
 `label.equals(rewrite(label))`: `rewrite` replaces `label` through its by-reference parameter, and the receiver, a local the call reads before its arguments, would be held across the write.
 
 ```maxon
-function rewrite(text mutable String) returns String
+function rewrite(mutates text String) returns String
 	text = "replaced"
-
 	return "replaced"
 end 'rewrite'
 

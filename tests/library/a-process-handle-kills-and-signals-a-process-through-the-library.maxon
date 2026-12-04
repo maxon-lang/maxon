@@ -1,0 +1,325 @@
+// `ProcessHandle.kill()` and `signal(Signal)` end or signal the process that a handle names, whoever started it. This program
+// starts children of itself that read their input to the end and opens each by its id, as it would any process. The kill ends a
+// child: `waitExit` finds it ended and the child's own status says how (the exit code 1 of `TerminateProcess` on Windows,
+// SIGKILL's 9 on Linux and macOS), and a second kill of it, being ended, is `notFound`. A signal that the host has (SIGUSR1 on
+// Linux and macOS) ends a child by that number, which `Signal.fromNumber` names; Windows has none but the kill, so `interrupt`
+// is `unsupported` there and the child runs on. The host's most protected process (the system process on Windows, launchd and
+// init and launchd elsewhere) opens, and refuses the signal to the user: `notPermitted` from the signal itself, where the user is not the
+// one it belongs to (a Linux or macOS user that is root, or that init or launchd belongs to, is let signal it, which SIGCONT does
+// nothing to, and is held to the delivery; any other user is held to the refusal of the signal itself, so the run of the Windows gate
+// under WSL, which is no root, proves it). `StreamingSubprocess.kill()` and `signal` do the same over the open process a child holds, and `notFound`
+// once the child is released.
+// native-only
+//> the kill ends a child, with the status of its host: true
+//> a kill of a process that has ended is notFound: true
+//> a signal the host has ends a child by its number, one it has not is unsupported: true
+//> the most protected process refuses the signal: true
+//> a streaming child's kill ends it: true
+//> a released child's kill is notFound: true
+
+// The status that a child the kill ended has, and what a signal that Windows has no number for, or that Linux and macOS end a child
+// by (SIGUSR1), gives, as the test spells them.
+#if os(Windows)
+	let killedStatus = "exited 1"
+
+	let probeOutcome = "unsupported, runs on"
+#endif
+
+#if os(Linux)
+	let killedStatus = "signalled 9"
+
+	let probeOutcome = "delivered, ended by user1"
+#endif
+
+#if os(macOS)
+	let killedStatus = "signalled 9"
+
+	let probeOutcome = "delivered, ended by user1"
+#endif
+
+// The signal that the probe sends: none that Windows has a number for but the kill, so interrupt, and a signal that ends a POSIX
+// child at its default action.
+#if os(Windows)
+	let probeSignal = Signal.interrupt
+#else
+	let probeSignal = Signal.user1
+#endif
+
+// The id of the host's most protected process, and a signal that does it no harm where the user is let signal it (Windows has only
+// the kill, which the system process refuses to every user).
+#if os(Windows)
+	let protectedId = 4 as Pid
+
+	let protectedSignal = Signal.kill
+#else
+	let protectedId = 1 as Pid
+
+	let protectedSignal = Signal.resume
+#endif
+
+// child reads its standard input to the end, which the parent never closes before it ends the child.
+function child() returns ExitCode
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 2
+	return 0
+end 'child'
+
+function childArguments() returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	return arguments
+end 'childArguments'
+
+function spawnChild() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: childArguments())
+end 'spawnChild'
+
+function errorName(error ProcessError) returns String
+	return match error 'error'
+		notFound gives "notFound"
+		notPermitted gives "notPermitted"
+		unsupported gives "unsupported"
+		failed gives "failed"
+	end 'error'
+end 'errorName'
+
+// killOutcome is what the kill of a handle's process answered: the name of the error, or `delivered`.
+function killOutcome(handle ProcessHandle) returns String
+	try handle.kill() otherwise (e) 'refused'
+		return errorName(e)
+	end 'refused'
+	return "delivered"
+end 'killOutcome'
+
+// signalOutcome is what the signal to a handle's process answered: the name of the error, or `delivered`.
+function signalOutcome(handle ProcessHandle, signal Signal) returns String
+	try handle.signal(signal) otherwise (e) 'refused'
+		return errorName(e)
+	end 'refused'
+	return "delivered"
+end 'signalOutcome'
+
+// statusText is how a child ended, as the test spells it.
+function statusText(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exited {code}"
+		signalled(code) gives "signalled {code}"
+	end 'status'
+end 'statusText'
+
+// terminationText is how a child that a handle's wait found ended ended, read after the child's own wait, which reaps it: a wait of
+// another handle that says the process has ended does not say that the poll, which does not block, has seen the child reapable.
+function terminationText(child StreamingSubprocess) returns String
+	_ = try child.wait() otherwise return "unwaited"
+	return match child.pollTermination() 'polled'
+		running gives "running"
+		reapedElsewhere gives "reaped elsewhere"
+		ended(status) gives statusText(status)
+	end 'polled'
+end 'terminationText'
+
+// signalNamed is the name of the signal that the code of a termination names, or `-`.
+function signalNamed(status TerminationStatus) returns String
+	return match status 'status'
+		exited gives "-"
+		signalled(code) gives signalNameOf(code)
+	end 'status'
+end 'signalNamed'
+
+function signalNameOf(code ExitInt) returns String
+	return match Signal.fromNumber(code as SignalNumber) 'named'
+		value(signal) gives nameOf(signal)
+		unsupported or
+		denied or
+		ended gives "-"
+	end 'named'
+end 'signalNameOf'
+
+function nameOf(signal Signal) returns String
+	return match signal 'name'
+		interrupt gives "interrupt"
+		hangup gives "hangup"
+		terminate gives "terminate"
+		quit gives "quit"
+		kill gives "kill"
+		stop gives "stop"
+		resume gives "resume"
+		user1 gives "user1"
+		user2 gives "user2"
+		windowChange gives "windowChange"
+	end 'name'
+end 'nameOf'
+
+// endedOf says whether a wait found the process ended.
+function endedOf(found ProcessWait) returns bool
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedOf'
+
+// theKill kills a child through a handle opened by its id, waits for its end and reads how it ended, then kills what has ended.
+function theKill() returns bool
+	var streaming = try spawnChild() otherwise return false
+	let pid = try streaming.processId() otherwise return false
+	let handle = try Process.open(pid) otherwise return false
+	let delivered = killOutcome(handle)
+	let found = try handle.waitExit() otherwise (e) 'unwaited'
+		handle.close()
+		streaming.release()
+		return false
+	end 'unwaited'
+	let again = killOutcome(handle)
+	handle.close()
+	let how = terminationText(streaming)
+	streaming.release()
+	print("the kill ends a child, with the status of its host: {delivered == "delivered" and endedOf(found) and how == killedStatus}\n")
+	print("a kill of a process that has ended is notFound: {again == "notFound"}\n")
+	return true
+end 'theKill'
+
+// theProbe sends the signal of the probe to a child through a handle opened by its id, and says what came of it: the answer, and
+// then that the child ended by the signal that the host numbers, or that it runs on, which the kill then ends.
+function theProbe() returns bool
+	var streaming = try spawnChild() otherwise return false
+	let pid = try streaming.processId() otherwise return false
+	let handle = try Process.open(pid) otherwise return false
+	let answer = signalOutcome(handle, signal: probeSignal)
+	var outcome = answer.clone()
+	if answer == "delivered" 'ends'
+		let found = try handle.waitExit() otherwise (e) 'unwaited'
+			handle.close()
+			streaming.release()
+			return false
+		end 'unwaited'
+		outcome = "{answer}, ended by {signalNamed(terminationOfEnded(streaming, found: found))}"
+	end 'ends'
+	if answer != "delivered" 'runsOn'
+		let runs = try handle.hasEnded() otherwise (e) 'unread'
+			handle.close()
+			streaming.release()
+			return false
+		end 'unread'
+		outcome = "{answer}, runs on" if not runs else "{answer}, ended"
+		_ = killOutcome(handle)
+		_ = try handle.waitExit() otherwise (e) 'unwaited'
+			handle.close()
+			streaming.release()
+			return false
+		end 'unwaited'
+	end 'runsOn'
+	handle.close()
+	streaming.release()
+	print("a signal the host has ends a child by its number, one it has not is unsupported: {outcome == probeOutcome}\n")
+	return true
+end 'theProbe'
+
+// terminationOfEnded is how a child that a wait found ended ended, or an exit that no signal made where it did not end.
+function terminationOfEnded(child StreamingSubprocess, found ProcessWait) returns TerminationStatus
+	let none = TerminationStatus.exited(0)
+	if not endedOf(found) then return none
+	_ = try child.wait() otherwise return none
+	return match child.pollTermination() 'polled'
+		running or
+		reapedElsewhere gives none
+		ended(status) gives status.clone()
+	end 'polled'
+end 'terminationOfEnded'
+
+// An owner that the host does not give as a user id.
+enum Unowned implements Error
+	unowned
+end 'Unowned'
+
+let rootUser = 0 as UserId
+
+// ownerNumber is the user id that owns the process of an id, or throws where the host names its owner by no number or refuses it.
+function ownerNumber(pid Pid) returns UserId throws Unowned
+	let handle = try Process.open(pid) otherwise throw Unowned.unowned
+	let details = try handle.details() otherwise (e) 'unread'
+		handle.close()
+		throw Unowned.unowned
+	end 'unread'
+	handle.close()
+	return match details.owner 'owner'
+		value(who) gives try numberOf(who)
+		unsupported or
+		denied or
+		ended throws Unowned.unowned
+	end 'owner'
+end 'ownerNumber'
+
+function numberOf(who ProcessOwner) returns UserId throws Unowned
+	return match who 'who'
+		uid(id) gives id
+		sid(text) throws Unowned.unowned
+	end 'who'
+end 'numberOf'
+
+// deliveryIsAllowed says whether the host lets this user signal the most protected process without refusing it. On Linux and macOS
+// that is root, and the user it belongs to (a user that the details do not name, as launchd's owner is denied to a user that is not
+// root, is neither), and a user that is neither must be refused by the signal itself; Windows's refusal that the test can reach is held
+// as it was, and it asks nothing more of it.
+function deliveryIsAllowed() returns bool
+	#if os(Windows)
+		return true
+	#else
+		let ours = try ownerNumber(Process.id()) otherwise return false
+		let theirs = try ownerNumber(protectedId) otherwise return false
+		return ours == rootUser or ours == theirs
+	#endif
+end 'deliveryIsAllowed'
+
+// openMayRefuse says whether the most protected process may be refused to this user at its open, which the test takes for a refusal:
+// Windows's system process, as before; Linux and macOS open any process whose identity reads, so there only the signal's own refusal
+// counts.
+function openMayRefuse() returns bool
+	#if os(Windows)
+		return true
+	#else
+		return false
+	#endif
+end 'openMayRefuse'
+
+// protectedRefuses is whether the most protected process of the host refuses the signal to this user, and where the user is let signal
+// it (root on Linux and macOS, or its owner) whether the signal that does it no harm is delivered. On Linux and macOS the process
+// opens (a refused open is a failure there), so the refusal is the signal's own.
+function protectedRefuses() returns bool
+	let handle = try Process.open(protectedId) otherwise (e) 'unopened'
+		return openMayRefuse() and errorName(e) == "notPermitted"
+	end 'unopened'
+	let answer = signalOutcome(handle, signal: protectedSignal)
+	handle.close()
+	if deliveryIsAllowed() then return answer == "notPermitted" or answer == "delivered"
+	return answer == "notPermitted"
+end 'protectedRefuses'
+
+// theStreamingChild kills a streaming child through its own kill, which signals the open process it holds, and then gives it back.
+function theStreamingChild() returns bool
+	var streaming = try spawnChild() otherwise return false
+	try streaming.kill() otherwise return false
+	let found = try streaming.waitExit() otherwise (e) 'unwaited'
+		streaming.release()
+		return false
+	end 'unwaited'
+	let how = terminationText(streaming)
+	print("a streaming child's kill ends it: {endedOf(found) and how == killedStatus}\n")
+	streaming.release()
+	var refused = "delivered"
+	try streaming.kill() otherwise (e) 'refused'
+		refused = errorName(e)
+	end 'refused'
+	print("a released child's kill is notFound: {refused == "notFound"}\n")
+	return true
+end 'theStreamingChild'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child()
+	if not theKill() then return 1
+	if not theProbe() then return 2
+	print("the most protected process refuses the signal: {protectedRefuses()}\n")
+	if not theStreamingChild() then return 3
+	return 0
+end 'main'

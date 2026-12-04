@@ -60,7 +60,7 @@ type Hello implements Greeter
 	let value as Integer
 
 	function greet() returns Integer
-		return value + 1
+		return try value + 1 otherwise panic("out of range")
 	end 'greet'
 
 	static function create(value Integer) returns Self
@@ -74,7 +74,7 @@ end 'callGreet'
 
 function main() returns ExitCode
 	let h = Hello.create(41)
-	return callGreet(h)
+	return try callGreet(h) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -95,7 +95,7 @@ type Alpha implements Scorer
 	let n as Integer
 
 	function score() returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'score'
 
 	static function create(n Integer) returns Self
@@ -107,7 +107,7 @@ type Beta implements Scorer
 	let n as Integer
 
 	function score() returns Integer
-		return n * 3
+		return try n * 3 otherwise panic("out of range")
 	end 'score'
 
 	static function create(n Integer) returns Self
@@ -122,7 +122,7 @@ end 'getScore'
 function main() returns ExitCode
 	let a = Alpha.create(10)
 	let b = Beta.create(10)
-	return getScore(a) + getScore(b)
+	return try getScore(a) + getScore(b) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -182,7 +182,7 @@ type Accumulator implements Adder
 	let total as Integer
 
 	function add(n Integer) returns Integer
-		return total + n
+		return try total + n otherwise panic("out of range")
 	end 'add'
 
 	static function create(total Integer) returns Self
@@ -196,7 +196,7 @@ end 'addVia'
 
 function main() returns ExitCode
 	let acc = Accumulator.create(30)
-	return addVia(acc, n: 12)
+	return try addVia(acc, n: 12) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -222,7 +222,7 @@ type Summer implements Combiner
 	let bias as Integer
 
 	function combine(first Integer, second Integer) returns Integer
-		return bias + first + second
+		return try bias + first + second otherwise panic("out of range")
 	end 'combine'
 
 	static function create(bias Integer) returns Self
@@ -236,7 +236,7 @@ end 'combineVia'
 
 function main() returns ExitCode
 	let s = Summer.create(0)
-	return combineVia(s)
+	return try combineVia(s) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -245,6 +245,7 @@ end 'main'
 
 
 <!-- test: dispatch-error-missing-arg-label -->
+<!-- positions: moved -->
 The label grammar is the SAME rule at an interface dispatch as at a direct call:
 `parameter-labels` rules that the first argument is positional unless its parameter
 has a default, and every argument after it must carry a `name:` label. Only the FIRST argument's label is optional
@@ -265,7 +266,7 @@ type Summer implements Combiner
 	let bias as Integer
 
 	function combine(first Integer, second Integer) returns Integer
-		return bias + first + second
+		return try bias + first + second otherwise panic("out of range")
 	end 'combine'
 
 	static function create(bias Integer) returns Self
@@ -279,7 +280,7 @@ end 'combineVia'
 
 function main() returns ExitCode
 	let s = Summer.create(0)
-	return combineVia(s)
+	return try combineVia(s) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -288,6 +289,7 @@ error E2053: <fragment>:22:23: the second and later arguments must be named ('na
 
 
 <!-- test: dispatch-error-unknown-arg-label -->
+<!-- positions: moved -->
 A label that names no parameter of the dispatched requirement is the same error it
 is at a direct call. A dispatch path that consumed a label without reading it would
 bind `bogus:` to `second` positionally and run — a wrong answer with no diagnostic,
@@ -306,7 +308,7 @@ type Summer implements Combiner
 	let bias as Integer
 
 	function combine(first Integer, second Integer) returns Integer
-		return bias + first + second
+		return try bias + first + second otherwise panic("out of range")
 	end 'combine'
 
 	static function create(bias Integer) returns Self
@@ -320,7 +322,7 @@ end 'combineVia'
 
 function main() returns ExitCode
 	let s = Summer.create(0)
-	return combineVia(s)
+	return try combineVia(s) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -346,7 +348,7 @@ type Difference implements Subtractor
 	let bias as Integer
 
 	function subtract(minuend Integer, subtrahend Integer) returns Integer
-		return minuend - subtrahend + bias
+		return try minuend - subtrahend + bias otherwise panic("out of range")
 	end 'subtract'
 
 	static function create(bias Integer) returns Self
@@ -360,7 +362,7 @@ end 'subtractVia'
 
 function main() returns ExitCode
 	let d = Difference.create(0)
-	return subtractVia(d)
+	return try subtractVia(d) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -383,11 +385,11 @@ type Rect implements Shape
 	let h as Integer
 
 	function area() returns Integer
-		return w * h
+		return try w * h otherwise panic("out of range")
 	end 'area'
 
 	function perimeter() returns Integer
-		return 2 * (w + h)
+		return try 2 * (w + h) otherwise panic("out of range")
 	end 'perimeter'
 
 	static function create(w Integer, h Integer) returns Self
@@ -396,12 +398,12 @@ type Rect implements Shape
 end 'Rect'
 
 function measure(s Shape) returns Integer
-	return s.area() + s.perimeter()
+	return try s.area() + s.perimeter() otherwise panic("out of range")
 end 'measure'
 
 function main() returns ExitCode
 	let r = Rect.create(3, h: 4)
-	return measure(r)
+	return try measure(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -434,7 +436,7 @@ type Gadget implements Describable
 	let id as Integer
 
 	function describe() returns Integer
-		return id * 10
+		return try id * 10 otherwise panic("out of range")
 	end 'describe'
 
 	static function create(id Integer) returns Self
@@ -503,6 +505,7 @@ call are here so the pair cannot come apart.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
 
 interface Runner
@@ -583,6 +586,7 @@ error E3005: <fragment>:22:11: argument type mismatch for 'n': expected 'Integer
 
 
 <!-- test: dispatch-arg-wrong-function-shape-error -->
+<!-- positions: moved -->
 The FUNCTION-SHAPE half of the same door. Two different function types share the `function` tag exactly as
 two different structs share `structRef`, so the tag comparison the argument check ends with can never
 settle it — the shapes are compared whole-program, by the same `checkOneArgType` arm a direct call's
@@ -592,6 +596,7 @@ wasm32-wasi.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias OneArg = function(Integer) returns Integer
 
 interface Runner
@@ -611,7 +616,7 @@ type Direct implements Runner
 end 'Direct'
 
 function twoArg(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'twoArg'
 
 function drive(r Runner) returns Integer
@@ -654,7 +659,7 @@ type Safe implements Risky
 	end 'create'
 
 	function risk(n Integer) returns Integer throws Boom
-		return n + 1
+		return try n + 1 otherwise panic("out of range")
 	end 'risk'
 end 'Safe'
 
@@ -676,6 +681,7 @@ v=42
 
 
 <!-- test: dispatch-throwing-arg-type-mismatch-error -->
+<!-- positions: moved -->
 And the refusal through the same op shape. The `try` decides how the error flag travels and says nothing
 about what may be passed, so the argument rule is the plain dispatch's, unchanged.
 ```maxon
@@ -698,7 +704,7 @@ type Safe implements Risky
 	end 'create'
 
 	function risk(n Integer) returns Integer throws Boom
-		return n + 1
+		return try n + 1 otherwise panic("out of range")
 	end 'risk'
 end 'Safe'
 
@@ -737,7 +743,7 @@ type Impl implements Derived
 	end 'base'
 
 	function derived() returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'derived'
 
 	static function create(n Integer) returns Self
@@ -755,7 +761,7 @@ end 'callDerived'
 
 function main() returns ExitCode
 	let i = Impl.create(10)
-	return callBase(i) + callDerived(i)
+	return try callBase(i) + callDerived(i) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -791,7 +797,7 @@ end 'getCount'
 function main() returns ExitCode
 	let c1 = SimpleCounter.create(17)
 	let c2 = SimpleCounter.create(25)
-	return getCount(c1) + getCount(c2)
+	return try getCount(c1) + getCount(c2) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -846,7 +852,7 @@ function main() returns ExitCode
 	let a = One.create()
 	let b = Two.create()
 	let c = Three.create()
-	return getValue(a) + getValue(b) + getValue(c)
+	return try getValue(a) + getValue(b) + getValue(c) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -905,7 +911,7 @@ end 'consume'
 function main() returns ExitCode
 	let f = Factory.create(42)
 	let p = f.make()
-	return consume(p)
+	return try consume(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -937,7 +943,7 @@ type Widget implements Producer
 	end 'create'
 end 'Widget'
 
-function passThrough(p Producer) returns Producer
+function passThrough(consumes p Producer) returns Producer
 	return p
 end 'passThrough'
 
@@ -948,7 +954,7 @@ end 'consume'
 function main() returns ExitCode
 	let w = Widget.create(42)
 	let p = passThrough(w)
-	return consume(p) as ExitCode
+	return try consume(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -957,6 +963,7 @@ end 'main'
 
 
 <!-- test: interface-return-of-a-field-read -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 An interface-typed FIELD read handed back through an interface RETURN — the field and return halves meeting.
 The value half comes out of the field's first slot and the witness out of the one beside it, and the
 return then puts them in the two registers a caller reads.
@@ -1034,7 +1041,7 @@ type Gizmo implements Producer
 	let value as Integer
 
 	function produce() returns Integer
-		return value * 2
+		return try value * 2 otherwise panic("out of range")
 	end 'produce'
 
 	static function create(value Integer) returns Self
@@ -1046,7 +1053,6 @@ function make(flag bool, seed Integer) returns Producer
 	if flag 'whichConformer'
 		return Widget.create(seed)
 	end 'whichConformer'
-
 	return Gizmo.create(seed)
 end 'make'
 
@@ -1057,7 +1063,7 @@ end 'consume'
 function main() returns ExitCode
 	let a = make(true, seed: 10)
 	let b = make(false, seed: 16)
-	return (consume(a) + consume(b)) as ExitCode
+	return try (consume(a) + consume(b)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1099,7 +1105,7 @@ end 'consume'
 function main() returns ExitCode
 	var p = make(10)
 	p = make(42)
-	return consume(p) as ExitCode
+	return try consume(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1123,7 +1129,7 @@ type English implements Greeter
 	end 'greet'
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'English'
 
@@ -1135,7 +1141,7 @@ type French implements Greeter
 	end 'greet'
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'French'
 
@@ -1145,11 +1151,9 @@ end 'opaque'
 
 function pick(formal bool, who String) returns Greeter
 	let note = "picked {who}"
-
 	if formal 'formal'
 		return French.create(who)
 	end 'formal'
-
 	print("{note}\n")
 	return English.create(who)
 end 'pick'
@@ -1173,6 +1177,7 @@ hello bob2
 
 
 <!-- test: error.interface-returning-function-cannot-throw -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⛔ **THE ONE SECONDARY REGISTER, CONTESTED.** A throwing function already spends it on the error flag, so
 an interface return has nowhere left to put the witness. Admitted, it would emit the throwing return
 with a constant-0 flag and hand back a bare pointer with no diagnostic. This refusal is
@@ -1249,6 +1254,7 @@ error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer.m
 
 
 <!-- test: error.interface-return-of-a-nonconformer-at-two-returns-beside-an-owned-local -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1266,11 +1272,9 @@ end 'Gadget'
 
 function make(seed Integer) returns Producer
 	let label = "seed {seed}"
-
 	if seed > 0 'positive'
 		return Gadget.create(seed)
 	end 'positive'
-
 	print("{label}\n")
 	return Gadget.create(0)
 end 'make'
@@ -1286,6 +1290,7 @@ error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer-a
 
 
 <!-- test: error.interface-return-of-a-float -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3121: a float widened to an interface value, since the value half of its fat pointer is a general-purpose word), which this compiler does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
 A `float` CONFORMS — it declares the intrinsic `Comparable`/`Equatable`/`Hashable` — and still cannot be
 widened, because the fat pointer's value half is a general-purpose machine word and a float travels in a
 floating-point register. That is the argument position's E3121 asked at the return, through the same one
@@ -1311,6 +1316,7 @@ error E3121: specs/interface-dispatch/error.interface-return-of-a-float.maxon:9:
 
 
 <!-- test: error.function-value-of-an-interface-returning-function -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⛔ A DIRECT call reads the secondary return register; a call through a function VALUE does not — its whole
 signature rides on `StdOp.callIndirect`, which has room for one result. So the refusal is at the line that
 makes the VALUE, not at the call: the same ABI fact that refuses a THROWING function as a function
@@ -1353,6 +1359,7 @@ error E2015: specs/interface-dispatch/error.function-value-of-an-interface-retur
 
 
 <!-- test: error.closure-returning-an-interface -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 The other route to the same function value, and the reason the refusal is a POSITION rather than one call
 site: a closure declares no return type at all — it is INFERRED from the `gives` expression — so there was
 nothing for the function-TYPE door to refuse. Refused at the `gives`, the line that decided it.
@@ -1397,6 +1404,7 @@ error E2015: specs/interface-dispatch/error.closure-returning-an-interface.maxon
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Worker
@@ -1411,7 +1419,7 @@ type SumWorker implements Worker
 		var i = 0 as Count
 		while i < values.count() 'loop'
 			let v = try values.get(i as ElementIndex) otherwise 0
-			total = total + v
+			total = try total + v otherwise panic("out of range")
 			i = i + 1
 		end 'loop'
 		return total
@@ -1424,7 +1432,7 @@ end 'SumWorker'
 
 // Level 3: leaf function that uses the interface and creates temporaries
 function processOne(w Worker, value Integer) returns Integer
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(value)
 	return w.process(arr)
 end 'processOne'
@@ -1433,7 +1441,7 @@ end 'processOne'
 function processTwo(w Worker, a Integer, b Integer) returns Integer
 	let r1 = processOne(w, value: a)
 	let r2 = processOne(w, value: b)
-	return r1 + r2
+	return try r1 + r2 otherwise panic("out of range")
 end 'processTwo'
 
 // Level 1: entry point that creates the concrete type and passes through
@@ -1443,7 +1451,7 @@ end 'doWork'
 
 function main() returns ExitCode
 	let worker = SumWorker.create()
-	return doWork(worker)
+	return try doWork(worker) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1494,7 +1502,7 @@ end 'Marker'
 type Holder
 	export let t as Tagged
 
-	static function create(t Tagged) returns Self
+	static function create(consumes t Tagged) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Holder'
@@ -1506,7 +1514,7 @@ end 'callTag'
 function main() returns ExitCode
 	let m = Marker.create(42)
 	let h = Holder.create(m)
-	return callTag(h.t)
+	return try callTag(h.t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1547,7 +1555,7 @@ end 'Fixed'
 // Innermost: dispatches the interface method on a value whose static type is
 // the interface, reached only after two forwarding hops.
 function deepest(c Counter) returns Tick
-	return c.value() + c.value()
+	return try c.value() + c.value() otherwise panic("out of range")
 end 'deepest'
 
 function middle(c Counter) returns Tick
@@ -1649,14 +1657,14 @@ type Holder
 		return callTag(tagged)
 	end 'dispatch'
 
-	static function create(tagged Tagged) returns Self
+	static function create(consumes tagged Tagged) returns Self
 		return Self{tagged: tagged}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create(Marker.create(9))
-	return h.dispatch()
+	return try h.dispatch() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1666,6 +1674,7 @@ end 'main'
 <!-- test: interface-borrowed-field-drop-in-loop -->
 ```maxon
 typealias StrArray = Array with String
+
 typealias Tag = int(0 to u64.max)
 
 interface Query
@@ -1702,7 +1711,7 @@ type Allocator
 	export var f4 as StrArray
 	export var f5 as StrArray
 
-	static function create(query Query) returns Allocator
+	static function create(consumes query Query) returns Allocator
 		return Self{query: query, f0: StrArray.create(0), f1: StrArray.create(0), f2: StrArray.create(0), f3: StrArray.create(0), f4: StrArray.create(0), f5: StrArray.create(0)}
 	end 'create'
 
@@ -1711,7 +1720,7 @@ type Allocator
 	end 'run'
 end 'Allocator'
 
-function allocateFor(query Query) returns bool
+function allocateFor(consumes query Query) returns bool
 	let allocator = Allocator.create(query)
 	return allocator.run()
 end 'allocateFor'
@@ -1721,12 +1730,12 @@ function main() returns ExitCode
 	var trueCount = 0 as Count
 	var i = 0 as Count
 	while i < 4 'loop'
-		if allocateFor(concrete) 'ok'
-			trueCount = trueCount + 1
+		if allocateFor(concrete.clone()) 'ok'
+			trueCount = try trueCount + 1 otherwise panic("out of range")
 		end 'ok'
 		i = i + 1
 	end 'loop'
-	return trueCount as ExitCode
+	return try trueCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1734,6 +1743,7 @@ end 'main'
 ```
 
 <!-- test: fields-after-an-existential-read-at-the-right-offset -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ⭐⭐ **AN INTERFACE-TYPED FIELD TAKES TWO SLOTS, SO EVERY FIELD AFTER IT MOVES — and a layout that counted
 FIELDS rather than SLOTS would put them all one word low, silently.** `StructLayout.offsetOfField` is a
 prefix sum over `fieldSlotCount` (`Project.maxon`), which is what this case exists to observe: `label` sits
@@ -1797,6 +1807,7 @@ declared, so `__destruct_<instance>` has to drop it through `__drop_existential`
 substituted `T` (trivial here) through nothing at all. Two drop KINDS in one cascade, under the leak gate.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntBox = Box with Integer
 
 interface Tagged
@@ -1819,8 +1830,8 @@ type Box uses T
 	export let t as Tagged
 	export let v as T
 
-	static function create(t Tagged, v T) returns Self
-		return Self{t: t, v: v}
+	static function create(consumes t Tagged, v T) returns Self where T implements Copyable
+		return Self{t: t, v: v.clone()}
 	end 'create'
 
 	function score() returns Integer
@@ -1830,7 +1841,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = IntBox.create(Marker.create(8), v: 1)
-	return b.score()
+	return try b.score() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1865,19 +1876,19 @@ end 'Marker'
 type Holder
 	export var t as Tagged
 
-	static function create(t Tagged) returns Self
+	static function create(consumes t Tagged) returns Self
 		return Self{t: t}
 	end 'create'
 
-	function replace(other Tagged) returns Integer
+	function replace(mutates self, consumes other Tagged) returns Integer
 		self.t = other
 		return self.t.tag()
 	end 'replace'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create(Marker.create(3))
-	return h.replace(Marker.create(9))
+	var h = Holder.create(Marker.create(3))
+	return try h.replace(Marker.create(9)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1885,6 +1896,7 @@ end 'main'
 ```
 
 <!-- test: scalar-conformer-co-owned-into-a-var -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
 ⭐⭐ **AN EXISTENTIAL'S VALUE HALF IS NOT ALWAYS A POINTER, AND CO-OWNING ONE MUST ASK ITS WITNESS FIRST.**
 `int` and `bool` conform intrinsically (`isIntrinsicBuiltinConformance`) and are held at an interface as
 their RAW VALUE in a general-purpose register — that is precisely what makes them representable there
@@ -1930,8 +1942,8 @@ typealias Tally = int(0 to 100)
 
 // The discard below is the whole shape, so `widen` must have an effect — discarding a PURE result is
 // E3064 (`discarded-results.md`) and the program would never reach the retain this case is about.
-function widen(h Hashable, widenings mutable Tally) returns Hashable
-	widenings = widenings + 1
+function widen(consumes h Hashable, mutates widenings Tally) returns Hashable
+	widenings = try widenings + 1 otherwise panic("out of range")
 	return h
 end 'widen'
 
@@ -1940,7 +1952,7 @@ function main() returns ExitCode
 	print("A")
 	_ = widen("abc", widenings: widenings)
 	print("B")
-	return widenings - 1
+	return try widenings - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1957,7 +1969,7 @@ CLONE, not the literal, or the drop decrefs `.rdata`. The clone is a real `Strin
 through the witness table answers the same hash the heap spelling of the same five bytes does, and the leak
 gate (exit 101) is what proves the extra reference was released exactly once.
 ```maxon
-function widen(h Hashable) returns Hashable
+function widen(consumes h Hashable) returns Hashable
 	return h
 end 'widen'
 
@@ -1986,12 +1998,12 @@ RESULT rather than the borrow it was given; storing the original would put the i
 type Holder
 	export var h as Hashable
 
-	static function create(h Hashable) returns Self
+	static function create(consumes h Hashable) returns Self
 		return Self{h: h}
 	end 'create'
 end 'Holder'
 
-function hold(h Hashable) returns Holder
+function hold(consumes h Hashable) returns Holder
 	return Holder.create(h)
 end 'hold'
 
@@ -2067,19 +2079,19 @@ type Pair
 	let second as Tagged
 
 	static function create(m Marker) returns Self
-		return Self{first: m, second: m}
+		return Self{first: m.clone(), second: m.clone()}
 	end 'create'
 
-	function total() returns Integer
+	function total(mutates self) returns Integer
 		self.first = Marker.create(9)
-		return self.second.tag() + self.first.tag()
+		return try self.second.tag() + self.first.tag() otherwise panic("out of range")
 	end 'total'
 end 'Pair'
 
 function main() returns ExitCode
 	let m = Marker.create(3)
-	let p = Pair.create(m)
-	return p.total()
+	var p = Pair.create(m)
+	return try p.total() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2103,7 +2115,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create(7)
-	return h.size as ExitCode
+	return try h.size as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2145,6 +2157,7 @@ error E3005: <fragment>:20:10: field type mismatch for 'Holder.t': type 'Plain' 
 ```
 
 <!-- test: error.float-stored-directly-in-an-interface-field -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
 A `float` conforms and still has no way into the fat pointer's value half, so a direct store is refused with
 the argument position's reason.
 ```maxon
@@ -2182,9 +2195,11 @@ end 'Scorer'
 
 type Alpha implements Scorer
 	let n as Integer
+
 	function score() returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'score'
+
 	static function create(n Integer) returns Self
 		return Self{n: n}
 	end 'create'
@@ -2201,7 +2216,7 @@ end 'ratioVia'
 
 function main() returns ExitCode
 	let a = Alpha.create(21)
-	return ratioVia(a, d: opaque(3)) as ExitCode
+	return try ratioVia(a, d: opaque(3)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2222,9 +2237,11 @@ end 'Scorer'
 
 type Alpha implements Scorer
 	let n as Real
+
 	function score() returns Real
 		return n * 2.0
 	end 'score'
+
 	static function create(n Real) returns Self
 		return Self{n: n}
 	end 'create'
@@ -2236,7 +2253,7 @@ end 'opaque'
 
 function ratioVia(s Scorer, d Real) returns Real
 	let base = s.score()
-	return try (base / d) otherwise panic("ratioVia: d was 0")
+	return (base / d)
 end 'ratioVia'
 
 function main() returns ExitCode
@@ -2289,7 +2306,7 @@ type B implements Shower
 	end 'create'
 end 'B'
 
-function run(s Shower, again Shower, pick Integer) returns Integer
+function run(consumes s Shower, consumes again Shower, pick Integer) returns Integer
 	var t = s
 	if pick > 0 'grow'
 		t = again
@@ -2298,7 +2315,7 @@ function run(s Shower, again Shower, pick Integer) returns Integer
 end 'run'
 
 function main() returns ExitCode
-	return run(A.create(), again: B.create(), pick: 0) as ExitCode
+	return try run(A.create(), again: B.create(), pick: 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2331,7 +2348,7 @@ type Runner implements Exiter
 	let base as Integer
 
 	function take(c ExitCode) returns Integer
-		return base + (c as Integer)
+		return try base + (c as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -2344,7 +2361,7 @@ function useExiter(e Exiter) returns Integer
 end 'useExiter'
 
 function main() returns ExitCode
-	return useExiter(Runner.create(20)) as ExitCode
+	return try useExiter(Runner.create(20)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2367,7 +2384,7 @@ type Runner implements Exiter
 	let base as Integer
 
 	function take(c ExitCode) returns Integer
-		return base + (c as Integer)
+		return try base + (c as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -2375,22 +2392,22 @@ type Runner implements Exiter
 	end 'create'
 end 'Runner'
 
-type Box uses T where T is Exiter
+type Box uses T where T implements Exiter
 	let item as T
 
 	function run() returns Integer
 		return self.item.take(11)
 	end 'run'
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
 typealias RunnerBox = Box with Runner
 
 function main() returns ExitCode
-	return RunnerBox.create(Runner.create(20)).run() as ExitCode
+	return try RunnerBox.create(Runner.create(20)).run() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2421,7 +2438,7 @@ type Runner implements Exiter
 		if c < 5 'small'
 			throw TakeError.tooSmall
 		end 'small'
-		return base + (c as Integer)
+		return try base + (c as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -2429,22 +2446,22 @@ type Runner implements Exiter
 	end 'create'
 end 'Runner'
 
-type Box uses T where T is Exiter
+type Box uses T where T implements Exiter
 	let item as T
 
 	function run() returns Integer
 		return try self.item.take(11) otherwise 55
 	end 'run'
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
 typealias RunnerBox = Box with Runner
 
 function main() returns ExitCode
-	return RunnerBox.create(Runner.create(20)).run() as ExitCode
+	return try RunnerBox.create(Runner.create(20)).run() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2452,6 +2469,7 @@ end 'main'
 ```
 
 <!-- test: error.float-cannot-be-held-at-an-interface -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
 ⭐⭐ **A `float` HAS NO WAY INTO AN EXISTENTIAL, AND IT CONFORMS — WHICH IS WHY THE REFUSAL IS ITS OWN
 RULE.** `float` declares the intrinsic `Comparable`/`Equatable`/`Hashable` conformances, so every
 type-system question about this program answers YES. What stops it is REPRESENTATION: a value held at
@@ -2489,6 +2507,7 @@ error E3121: specs/interface-dispatch/error.float-cannot-be-held-at-an-interface
 ```
 
 <!-- test: error.existentials-cannot-be-compared -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
 ⭐⭐ **COMPARING TWO VALUES HELD AT ONE INTERFACE WOULD ANSWER WITH THEIR HEAP ADDRESSES, SILENTLY, ON
 EVERY TARGET.** `typeClassOf` gives `interfaceRef` its own class, so a pair of existentials passes the
 agreement gate; neither is a float, so the domain test passes them too — and without the rule the
@@ -2537,6 +2556,7 @@ error E3005: specs/interface-dispatch/error.existentials-cannot-be-compared.maxo
 ```
 
 <!-- test: error.closure-parameter-at-an-interface-type -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⭐⭐ **A CLOSURE PARAMETER DECLARED AT AN INTERFACE TYPE IS REFUSED; UNREFUSED, IT PANICS THE PARSER WITH NO
 POSITION.**
 ```text
@@ -2581,6 +2601,7 @@ error E2015: specs/interface-dispatch/error.closure-parameter-at-an-interface-ty
 ```
 
 <!-- test: error.interface-typed-requirement-parameter -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⭐⭐ **AN INTERFACE-TYPED PARAMETER ON A REQUIREMENT IS REFUSED, BECAUSE A WITNESS CALL HAS ROOM FOR ONE
 WORD.** Five other declared places refuse an existential for the same reason — a struct
 field, a union payload, a return type, a container element and a closure parameter — because a value
@@ -2641,6 +2662,8 @@ error E2015: specs/interface-dispatch/error.interface-typed-requirement-paramete
 ```
 
 <!-- test: error.interface-typed-requirement-parameter-through-a-type-parameter -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 The SECOND dispatch door. The requirement is refused at its declaration, so it does not matter which
 receiver reaches it — but both doors collapse the formal identically (139 on x64, a trap on wasm,
 through a `where T is` body exactly as through an existential), so a refusal placed at either dispatch
@@ -2681,7 +2704,7 @@ type R implements Runner
 	end 'create'
 end 'R'
 
-type Box uses T where T is Runner
+type Box uses T where T implements Runner
 	let item as T
 
 	function go() returns Integer
@@ -2704,6 +2727,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-requirement-paramete
 ```
 
 <!-- test: error.interface-typed-parameter-on-a-throwing-requirement -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 The THIRD door: a throwing requirement lowers to `witnessTryCall`, a different Std op with its own
 argument marshalling, and it collapses the formal identically (139 on x64, a trap on wasm).
 Pinned because a refusal wired into the non-throwing dispatch alone would leave exactly this shape live.
@@ -2787,14 +2811,14 @@ type Sq implements Shape
 end 'Sq'
 
 function takeShape(c Shape, base Integer) returns Integer
-	return base + c.area()
+	return try base + c.area() otherwise panic("out of range")
 end 'takeShape'
 
 type Holder
 	let base as Integer
 
 	function measure(c Shape) returns Integer
-		return self.base + c.area()
+		return try self.base + c.area() otherwise panic("out of range")
 	end 'measure'
 
 	static function create(base Integer) returns Self
@@ -2804,12 +2828,12 @@ end 'Holder'
 
 type Helper
 	static function measure(c Shape, base Integer) returns Integer
-		return base + c.area()
+		return try base + c.area() otherwise panic("out of range")
 	end 'measure'
 end 'Helper'
 
 function main() returns ExitCode
-	return (takeShape(Sq.create(11), base: 20) - Holder.create(20).measure(Sq.create(11)) + Helper.measure(Sq.create(11), base: 31)) as ExitCode
+	return try (takeShape(Sq.create(11), base: 20) - Holder.create(20).measure(Sq.create(11)) + Helper.measure(Sq.create(11), base: 31)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2817,6 +2841,7 @@ end 'main'
 ```
 
 <!-- test: error.interface-typed-function-type-parameter -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⭐⭐ **AN INTERFACE-TYPED POSITION INSIDE A FUNCTION TYPE.** (A TUPLE ELEMENT is another, reached by a route no field/parameter/return reader owns — see `error.interface-typed-tuple-element`. The count is deliberately not written down in the compiler either; `DeclaredStoragePosition` is the count.)
 Unrefused, it faults even given a proper conformer: exit 139 (SEGFAULT) on x64-windows and a PANIC in
 the wasm backend.
@@ -2866,6 +2891,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-function-type-parame
 ```
 
 <!-- test: error.function-value-of-an-interface-taking-function -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⭐⭐ **THE SAME ABI FACT REACHED WITHOUT A FUNCTION TYPE ANYWHERE, WHICH IS WHY THE CASE ABOVE COULD NOT
 REFUSE IT.** `let f = measure` takes a function value off the NAME, so nothing declares a function type for
 `parseTypeReference` to catch — and `measure`'s own parameter list is legal, because a DIRECT call reserves
@@ -2952,7 +2978,7 @@ end 'apply'
 type Holder
 	let f as SqFn
 
-	static function create(f SqFn) returns Self
+	static function create(consumes f SqFn) returns Self
 		return Self{f: f}
 	end 'create'
 
@@ -2962,7 +2988,7 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	return (apply(measure, v: Sq.create(31)) + Holder.create(measure).run(Sq.create(11))) as ExitCode
+	return try (apply(measure, v: Sq.create(31)) + Holder.create(measure).run(Sq.create(11))) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2970,6 +2996,7 @@ end 'main'
 ```
 
 <!-- test: error.interface-typed-tuple-element -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⭐⭐ **AN INTERFACE-TYPED POSITION THAT REACHES THE BACKEND WITHOUT ITS OWN DOOR.** A tuple type is
 interned as a SYNTHESIZED STRUCT, so its element list is read by `parseTupleTypeReference` — a third
 route, belonging to no field, parameter or return reader — so it asks a door of its own. Without one the
@@ -3012,6 +3039,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-tuple-element.maxon:
 ```
 
 <!-- test: error.interface-typed-tuple-element-in-a-parameter -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 The SECOND of the three spellings that reach `parseTupleTypeReference` — an inline tuple type in a
 parameter position, with no `typealias` in sight. Pinned separately because each spelling reaches the
 element loop by a different caller, and a guard placed at the `typealias` alone would close only one.
@@ -3047,6 +3075,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-tuple-element-in-a-p
 ```
 
 <!-- test: error.interface-typed-tuple-element-in-a-return -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 The THIRD spelling, pinned because the three reach the element loop by genuinely different paths rather
 than being one shape written three ways.
 ```maxon
@@ -3105,11 +3134,11 @@ end 'Sq'
 typealias Pair = (Sq, Integer)
 
 function take(p Pair) returns Integer
-	return p.0.area() + p.1
+	return try p.0.area() + p.1 otherwise panic("out of range")
 end 'take'
 
 function main() returns ExitCode
-	return take((Sq.create(11), 31)) as ExitCode
+	return try take((Sq.create(11), 31)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3117,6 +3146,7 @@ end 'main'
 ```
 
 <!-- test: error.interface-typed-requirement-return -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ⭐⭐ **THE RETURN HALF OF THE REQUIREMENT POSITION.** `parseInterfaceMethod` reads its return through
 `parseOptionalReturnType`, so without the door the declared type degrades silently to the machine word —
 the program COMPILES and links, and the first dispatch on the result reports the misdirecting
@@ -3145,6 +3175,7 @@ error E2015: specs/interface-dispatch/error.interface-typed-requirement-return.m
 ```
 
 <!-- test: error.interface-typed-function-type-return -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 The other return: a FUNCTION TYPE's. `readFunctionTypeAlias` reads it with a bare
 `parseTypeReference`, so without the door it degrades the same way. It is its own position too —
 `StdOp.callIndirect` carries its whole signature ON THE OP and has room for one result — gated on the
@@ -3167,6 +3198,8 @@ error E2015: specs/interface-dispatch/error.interface-typed-function-type-return
 ```
 
 <!-- test: dispatch-arg-per-instance-alias-mismatch-error -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 ⭐ **A WITNESS DISPATCH AGREES WITH A DIRECT CALL, one identity KIND over.** `witnessFormalDeclaredType`
 recovers the formal's pre-erasure identity for more than a boxed enum: a PER-INSTANCE ranged alias erases
 to bare `integer` exactly as a boxed enum does, so with no carrier the formal would read as a plain int
@@ -3185,6 +3218,7 @@ classifier this pass already owns, rather than of a classification of its own �
 typealias Integer = int(i64.min to i64.max)
 
 type Pool uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 15)
 	export var v as T
 
@@ -3211,7 +3245,7 @@ type Impl implements Taker
 	end 'create'
 end 'Impl'
 
-type Box uses T where T is Taker
+type Box uses T where T implements Taker
 	let item as T
 
 	function go(n Integer) returns Integer
@@ -3235,6 +3269,7 @@ error E3005: <fragment>:36:20: argument type mismatch for 'i': expected 'IntPool
 ```
 
 <!-- test: dispatch-arg-per-instance-alias-agrees -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ⚠ **THE FALSE-REFUSAL CONTROL for the case above.** The carrier must name the per-instance alias on BOTH
 sides, so the legal call — a genuine `IntPool.Idx` actual at an `IntPool.Idx` formal, through a witness —
 has to stay green. A cure that merely started refusing would take this program with it.
@@ -3243,6 +3278,7 @@ has to stay green. A cure that merely started refusing would take this program w
 typealias Integer = int(i64.min to i64.max)
 
 type Pool uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 15)
 	export var v as T
 
@@ -3269,7 +3305,7 @@ type Impl implements Taker
 	end 'create'
 end 'Impl'
 
-type Box uses T where T is Taker
+type Box uses T where T implements Taker
 	let item as T
 
 	function go() returns Integer
@@ -3344,7 +3380,7 @@ type Holder
 	export let p as Printer
 	export let n as ExitCode
 
-	static function create(p Printer, n ExitCode) returns Self
+	static function create(consumes p Printer, n ExitCode) returns Self
 		return Self{p: p, n: n}
 	end 'create'
 end 'Holder'
@@ -3390,7 +3426,7 @@ type Holder
 	let p as Printer
 	export let n as ExitCode
 
-	static function create(p Printer, n ExitCode) returns Self
+	static function create(consumes p Printer, n ExitCode) returns Self
 		return Self{p: p, n: n}
 	end 'create'
 end 'Holder'
@@ -3431,8 +3467,8 @@ type Thing implements Printer
 end 'Thing'
 
 // The discard is the shape under test, so `box` must have an effect — see `discarded-results.md`.
-function box(boxes mutable Tag) returns Printer
-	boxes = boxes + 1
+function box(mutates boxes Tag) returns Printer
+	boxes = try boxes + 1 otherwise panic("out of range")
 	return Thing.create(7)
 end 'box'
 
@@ -3473,11 +3509,11 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function constantAnswer() returns Code
@@ -3522,11 +3558,11 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function itemDigest() returns Code
@@ -3572,7 +3608,7 @@ type Counter implements Sink
 
 	function take(m Msg) returns Integer
 		match m 'which'
-			ping(n) then return self.base + n
+			ping(n) then return try self.base + n otherwise panic("out of range")
 			quit then return self.base
 		end 'which'
 	end 'take'
@@ -3592,7 +3628,7 @@ end 'Post'
 
 function main() returns ExitCode
 	let post = Post.create()
-	if post.send() == 1 and bothWays() 'sent'
+	if post.send() == 1 and z.bothWays() 'sent'
 		return 1
 	end 'sent'
 	return 0
@@ -3622,7 +3658,7 @@ type Thing implements Sized
 	let label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 
 	function size() returns Tag
@@ -3634,14 +3670,14 @@ type Holder
 	export let p as Sized
 	export let n as ExitCode
 
-	static function create(p Sized, n ExitCode) returns Self
+	static function create(consumes p Sized, n ExitCode) returns Self
 		return Self{p: p, n: n}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create(Thing.create("a label"), n: 3)
-	return h.n + (h.p.size() as ExitCode)
+	return try h.n + (h.p.size() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3667,7 +3703,7 @@ end 'Color'
 type Holder
 	export let named as Named
 
-	static function create(named Named) returns Self
+	static function create(consumes named Named) returns Self
 		return Self{named: named}
 	end 'create'
 end 'Holder'
@@ -3691,7 +3727,7 @@ The same route with the interface and the enum both in the standard library: the
 
 <!-- test: witness-impl-of-a-library-enum-named-only-by-a-global-initializer -->
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public interface ZNamed
 	function name() returns String
 end 'ZNamed'
@@ -3707,7 +3743,7 @@ end 'ZColor'
 type Holder
 	export let named as ZNamed
 
-	static function create(named ZNamed) returns Self
+	static function create(consumes named ZNamed) returns Self
 		return Self{named: named}
 	end 'create'
 end 'Holder'
@@ -3746,7 +3782,7 @@ end 'Mood'
 type Holder
 	export let speaker as Speaker
 
-	static function create(speaker Speaker) returns Self
+	static function create(consumes speaker Speaker) returns Self
 		return Self{speaker: speaker}
 	end 'create'
 end 'Holder'
@@ -3783,7 +3819,7 @@ type Welsh implements Herald
 	end 'announce'
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Welsh'
 
@@ -3795,7 +3831,7 @@ type Dutch implements Herald
 	end 'announce'
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Dutch'
 
@@ -3806,17 +3842,13 @@ end 'opaque'
 function choose(n Integer) returns Herald
 	let opening = "opening {n}"
 	let middle = "middle {n}"
-
 	if n == 1 'one'
 		return Welsh.create(opening)
 	end 'one'
-
 	let closing = "closing {n}"
-
 	if n == 2 'two'
 		return Dutch.create(middle)
 	end 'two'
-
 	print("{opening} {middle} {closing}\n")
 	return Welsh.create(closing)
 end 'choose'
@@ -3826,7 +3858,6 @@ function main() returns ExitCode
 		let herald = choose(opaque(n))
 		print("{herald.announce()}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -3862,14 +3893,11 @@ type Doubler implements Transform
 		if data.count() > self.limit 'big'
 			throw ProbeError.refused
 		end 'big'
-
-		let out = ByteArray.create(0)
-
+		var out = ByteArray.create(0)
 		for b in data 'each'
 			out.push(b)
 			out.push(b)
 		end 'each'
-
 		return out
 	end 'run'
 end 'Doubler'
@@ -3885,13 +3913,10 @@ type Reverser implements Transform
 		if data.count() > self.limit 'big'
 			throw ProbeError.refused
 		end 'big'
-
-		let out = ByteArray.create(0)
-
+		var out = ByteArray.create(0)
 		for b in data 'each'
 			out.insert(0, value: b)
 		end 'each'
-
 		return out
 	end 'run'
 end 'Reverser'
@@ -3908,26 +3933,20 @@ end 'orEmpty'
 
 function show(bytes ByteArray)
 	print("{bytes.count()}:")
-
 	for b in bytes 'each'
 		print(" {b}")
 	end 'each'
-
 	print("\n")
 end 'show'
 
 function main() returns ExitCode
 	let data = ByteArray from [1, 2, 3]
-
 	let doubled = try apply(Doubler.create(8), data: data) otherwise ByteArray.create(0)
 	show(doubled)
-
 	let reversed = try apply(Reverser.create(8), data: data) otherwise ByteArray.create(0)
 	show(reversed)
-
 	let refused = try apply(Doubler.create(2), data: data) otherwise ByteArray.create(0)
 	show(refused)
-
 	show(orEmpty(Reverser.create(8), data: data))
 	show(orEmpty(Doubler.create(2), data: data))
 	show(orEmpty(Reverser.create(2), data: data))
@@ -3949,6 +3968,7 @@ end 'main'
 <!-- test: interface-requirement-returning-a-user-array-alias-through-two-conformers -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Numbers = Array with Integer
 
 interface Source
@@ -3963,12 +3983,10 @@ type Counting implements Source
 	end 'create'
 
 	function nums(n Integer) returns Numbers
-		let out = Numbers.create(0)
-
+		var out = Numbers.create(0)
 		for i in 0 upto n 'each'
-			out.push(self.start + i)
+			out.push(try self.start + i otherwise panic("out of range"))
 		end 'each'
-
 		return out
 	end 'nums'
 end 'Counting'
@@ -3981,12 +3999,10 @@ type Squares implements Source
 	end 'create'
 
 	function nums(n Integer) returns Numbers
-		let out = Numbers.create(0)
-
+		var out = Numbers.create(0)
 		for i in 0 upto n 'each'
-			out.push(i * i * self.scale)
+			out.push(try i * i * self.scale otherwise panic("out of range"))
 		end 'each'
-
 		return out
 	end 'nums'
 end 'Squares'
@@ -3995,11 +4011,9 @@ function report(s Source, n Integer)
 	let size = s.nums(n).count()
 	let xs = s.nums(n)
 	print("{size} {xs.count()}:")
-
 	for x in xs 'each'
 		print(" {x}")
 	end 'each'
-
 	print("\n")
 end 'report'
 
@@ -4023,6 +4037,7 @@ called through an interface-typed parameter: each result is the container its re
 `count()` and its element reads work for either conformer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Tally = Map with (String, Integer)
 
 interface Survey
@@ -4042,8 +4057,8 @@ type Small implements Survey
 	end 'packed'
 
 	function tally() returns Tally
-		let t = Tally.create()
-		t.upsert("x", value: self.base * 10)
+		var t = Tally.create()
+		t.upsert("x", value: try self.base * 10 otherwise panic("out of range"))
 		return t
 	end 'tally'
 end 'Small'
@@ -4056,19 +4071,17 @@ type Large implements Survey
 	end 'create'
 
 	function packed() returns ByteArray
-		let out = ByteArray.create(0)
-
+		var out = ByteArray.create(0)
 		for i in 0 upto 4 'each'
 			out.push((200 + i) as Byte)
 		end 'each'
-
 		return out
 	end 'packed'
 
 	function tally() returns Tally
-		let t = Tally.create()
+		var t = Tally.create()
 		t.upsert("x", value: self.base)
-		t.upsert("y", value: self.base + 5)
+		t.upsert("y", value: try self.base + 5 otherwise panic("out of range"))
 		return t
 	end 'tally'
 end 'Large'
@@ -4078,7 +4091,6 @@ function report(s Survey)
 	let first = try packed.get(0) otherwise 0
 	let last = try packed.get(packed.count() - 1) otherwise 0
 	print("packed {packed.count()}: {first} {last}\n")
-
 	let tally = s.tally()
 	let x = try tally.get("x") otherwise 0
 	let y = try tally.get("y") otherwise -1
@@ -4102,12 +4114,15 @@ tally 2: 7 12
 ```
 
 <!-- test: error.interface-requirement-result-keeps-its-alias -->
+<!-- positions: moved -->
 A call through an interface-typed value is typed by the requirement's declared return alias, exactly as a
 direct call to the conformer is: `Other` is a second alias of the same instance, so the result of `m.make()`
 does not fit an `Other` parameter.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Other = Array with Integer
 
 interface Maker
@@ -4137,7 +4152,7 @@ function viaInterface(m Maker) returns Integer
 end 'viaInterface'
 
 function main() returns ExitCode
-	return viaInterface(Builder.create(42)) as ExitCode
+	return try viaInterface(Builder.create(42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4145,11 +4160,14 @@ error E3005: specs/interface-dispatch/error.interface-requirement-result-keeps-i
 ```
 
 <!-- test: error.a-witness-argument-of-another-instance-is-refused -->
+<!-- positions: moved -->
 An argument to a call through an interface-typed value is judged against the requirement's declared
 parameter alias, exactly as a direct call to the conformer judges it: a `Strings` is not an `IntArray`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Strings = Array with String
 
 interface Summer
@@ -4166,7 +4184,7 @@ type Adder implements Summer
 	function total(xs IntArray) returns Integer
 		var t = self.base
 		for x in xs 'each'
-			t = t + x
+			t = try t + x otherwise panic("out of range")
 		end 'each'
 		return t
 	end 'total'
@@ -4177,7 +4195,7 @@ function viaInterface(s Summer) returns Integer
 end 'viaInterface'
 
 function main() returns ExitCode
-	return viaInterface(Adder.create(0)) as ExitCode
+	return try viaInterface(Adder.create(0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4185,11 +4203,14 @@ error E3005: specs/interface-dispatch/error.a-witness-argument-of-another-instan
 ```
 
 <!-- test: error.a-witness-argument-of-another-alias-is-refused -->
+<!-- positions: moved -->
 `Other` is a second alias of the same instance as `IntArray`, so an `Other` argument does not fit the
 requirement's `IntArray` parameter through the interface, as it does not fit it in a direct call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Other = Array with Integer
 
 interface Summer
@@ -4206,7 +4227,7 @@ type Adder implements Summer
 	function total(xs IntArray) returns Integer
 		var t = self.base
 		for x in xs 'each'
-			t = t + x
+			t = try t + x otherwise panic("out of range")
 		end 'each'
 		return t
 	end 'total'
@@ -4217,7 +4238,7 @@ function viaInterface(s Summer) returns Integer
 end 'viaInterface'
 
 function main() returns ExitCode
-	return viaInterface(Adder.create(0)) as ExitCode
+	return try viaInterface(Adder.create(0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4236,11 +4257,11 @@ type Letter implements Glyphs
 	let ch as Character
 
 	static function create(ch Character) returns Self
-		return Self{ch: ch}
+		return Self{ch: ch.clone()}
 	end 'create'
 
 	function glyph() returns Character
-		return self.ch
+		return self.ch.clone()
 	end 'glyph'
 end 'Letter'
 
@@ -4248,26 +4269,24 @@ type Mark implements Glyphs
 	let ch as Character
 
 	static function create(ch Character) returns Self
-		return Self{ch: ch}
+		return Self{ch: ch.clone()}
 	end 'create'
 
 	function glyph() returns Character
-		return self.ch
+		return self.ch.clone()
 	end 'glyph'
 end 'Mark'
 
 function codeOf(g Glyphs) returns ExitCode
 	let c = g.glyph()
-
 	for cp in c.codepoints() 'first'
 		return cp
 	end 'first'
-
 	return 0
 end 'codeOf'
 
 function main() returns ExitCode
-	return codeOf(Letter.create('A')) + codeOf(Mark.create('B'))
+	return try codeOf(Letter.create('A')) + codeOf(Mark.create('B')) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4275,6 +4294,7 @@ end 'main'
 ```
 
 <!-- test: error.a-witness-argument-to-a-character-formal-is-refused -->
+<!-- positions: moved -->
 An argument to a requirement's `Character` parameter is judged through the interface exactly as a direct
 call to the conformer judges it: an integer is not a `Character`.
 ```maxon
@@ -4293,11 +4313,9 @@ type Counter implements Sink
 
 	function put(c Character) returns Integer
 		var n = self.base
-
 		for _ in c.codepoints() 'each'
-			n = n + 1
+			n = try n + 1 otherwise panic("out of range")
 		end 'each'
-
 		return n
 	end 'put'
 end 'Counter'
@@ -4307,7 +4325,7 @@ function viaInterface(s Sink) returns Integer
 end 'viaInterface'
 
 function main() returns ExitCode
-	return viaInterface(Counter.create(0)) as ExitCode
+	return try viaInterface(Counter.create(0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4338,7 +4356,6 @@ function adopt(volume ExitCode) returns Speaker
 	if volume > 100 'tooLoud'
 		panic("too loud")
 	end 'tooLoud'
-
 	return Dog.create(volume)
 end 'adopt'
 
@@ -4374,12 +4391,12 @@ type Dog implements Speaker
 end 'Dog'
 
 function adopt(volume Signed, count Signed) returns Speaker
-	return Dog.create(volume shl count)
+	return Dog.create(try volume shl count otherwise panic("out of range"))
 end 'adopt'
 
 function main() returns ExitCode
 	let speaker = adopt(3, count: 2)
-	return speaker.speak() as ExitCode
+	return try speaker.speak() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4405,7 +4422,6 @@ type Dog implements Speaker
 		if volume > 100 'tooLoud'
 			throw SpeakerError.tooLoud
 		end 'tooLoud'
-
 		return Self{volume: volume}
 	end 'create'
 
@@ -4421,12 +4437,11 @@ type Cat implements Speaker
 		if volume > 100 'tooLoud'
 			throw SpeakerError.tooLoud
 		end 'tooLoud'
-
 		return Self{volume: volume}
 	end 'create'
 
 	function speak() returns ExitCode
-		return self.volume + 1
+		return try self.volume + 1 otherwise panic("out of range")
 	end 'speak'
 end 'Cat'
 
@@ -4445,7 +4460,7 @@ end 'adopt'
 function main() returns ExitCode
 	let first = adopt(Kind.dog, volume: 10)
 	let second = adopt(Kind.cat, volume: 20)
-	return first.speak() + second.speak()
+	return try first.speak() + second.speak() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4480,7 +4495,7 @@ type Cat implements Speaker
 	end 'create'
 
 	function speak() returns ExitCode
-		return self.volume + 1
+		return try self.volume + 1 otherwise panic("out of range")
 	end 'speak'
 end 'Cat'
 
@@ -4499,7 +4514,7 @@ end 'adopt'
 function main() returns ExitCode
 	let first = adopt(Kind.dog, volume: 10)
 	let second = adopt(Kind.cat, volume: 20)
-	return first.speak() + second.speak()
+	return try first.speak() + second.speak() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

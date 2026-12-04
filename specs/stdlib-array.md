@@ -113,6 +113,7 @@ Create an empty array and verify it starts empty.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -135,12 +136,13 @@ Push a single element and retrieve it.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(42)
-	let val = try arr.get(0) otherwise -1
+	let val = arr.get(0)
 	if val != 42 'check'
 		return 1
 	end 'check'
@@ -156,10 +158,11 @@ Push multiple elements and verify count.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
@@ -178,29 +181,26 @@ Push multiple elements and get each one.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let v0 = try arr.get(0) otherwise -1
+	let v0 = arr.get(0)
 	if v0 != 10 'c0'
 		return 1
 	end 'c0'
-
-	let v1 = try arr.get(1) otherwise -1
+	let v1 = arr.get(1)
 	if v1 != 20 'c1'
 		return 2
 	end 'c1'
-
-	let v2 = try arr.get(2) otherwise -1
+	let v2 = arr.get(2)
 	if v2 != 30 'c2'
 		return 3
 	end 'c2'
-
 	return 0
 end 'main'
 ```
@@ -213,17 +213,16 @@ Set an element and verify the change.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	try arr.set(1, value: 99) otherwise panic("test invariant: set OOB")
-
-	let val = try arr.get(1) otherwise -1
+	arr.set(1, value: 99)
+	let val = arr.get(1)
 	if val != 99 'check'
 		return 1
 	end 'check'
@@ -239,24 +238,22 @@ Test first() and last() methods.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let f = try arr.first() otherwise -1
+	let f = arr.first()
 	if f != 10 'fc'
 		return 1
 	end 'fc'
-
-	let l = try arr.last() otherwise -1
+	let l = arr.last()
 	if l != 30 'lc'
 		return 3
 	end 'lc'
-
 	return 0
 end 'main'
 ```
@@ -269,23 +266,21 @@ Pop elements and verify they are removed.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let val = try arr.pop() otherwise -1
+	let val = arr.pop()
 	if val != 30 'check'
 		return 1
 	end 'check'
-
 	if arr.count() != 2 'cnt'
 		return 3
 	end 'cnt'
-
 	return 0
 end 'main'
 ```
@@ -299,12 +294,10 @@ Initialize from array literal.
 ```maxon
 function main() returns ExitCode
 	let arr = [1, 2, 3]
-	
 	if arr.count() != 3 'cnt'
 		return 1
 	end 'cnt'
-	
-	let v = try arr.get(1) otherwise -1
+	let v = arr.get(1)
 	if v != 2 'check'
 		return 2
 	end 'check'
@@ -320,23 +313,21 @@ Iterate over array using for-in loop.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	var sum = 0 as Int
 	for item in arr 'loop'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'loop'
-
 	if sum != 60 'check'
 		return 1
 	end 'check'
-
 	return 0
 end 'main'
 ```
@@ -349,24 +340,22 @@ Iterating the same array twice produces the same results.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	var sum1 = 0 as Int
 	for item in arr 'loop1'
-		sum1 = sum1 + item
+		sum1 = try sum1 + item otherwise panic("out of range")
 	end 'loop1'
-
 	var sum2 = 0 as Int
 	for item in arr 'loop2'
-		sum2 = sum2 + item
+		sum2 = try sum2 + item otherwise panic("out of range")
 	end 'loop2'
-
 	if sum1 == 60 and sum2 == 60 'check'
 		return 0
 	end 'check'
@@ -382,27 +371,26 @@ Nested for-in loops on the same array must not corrupt each other's iteration st
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function innerSum(arr IntArray) returns Int
 	var total = 0 as Int
 	for item in arr 'inner'
-		total = total + item
+		total = try total + item otherwise panic("out of range")
 	end 'inner'
 	return total
 end 'innerSum'
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
-
 	var outerTotal = 0 as Int
 	for item in arr 'outer'
-		outerTotal = outerTotal + item + innerSum(arr)
+		outerTotal = try outerTotal + item + innerSum(arr) otherwise panic("out of range")
 	end 'outer'
-
 	// Each outer item: item + innerSum(arr) = item + 6
 	// Outer loop: (1+6) + (2+6) + (3+6) = 7+8+9 = 24
 	if outerTotal == 24 'check'
@@ -420,27 +408,22 @@ Verify isEmpty changes with push/pop.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
-
+	var arr = IntArray.create(0)
 	if arr.isEmpty() == false 'e1'
 		return 1
 	end 'e1'
-
 	arr.push(42)
-
 	if arr.isEmpty() == true 'e2'
 		return 2
 	end 'e2'
-
-	_ = try arr.pop() otherwise 0
-
+	_ = arr.pop()
 	if arr.isEmpty() == false 'e3'
 		return 3
 	end 'e3'
-
 	return 0
 end 'main'
 ```
@@ -453,24 +436,21 @@ Clear an array and verify it's empty.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	arr.clear()
-
 	if arr.count() != 0 'cnt'
 		return 1
 	end 'cnt'
-
 	if arr.isEmpty() == false 'empty'
 		return 2
 	end 'empty'
-
 	return 0
 end 'main'
 ```
@@ -483,12 +463,12 @@ Get throws error for out of bounds index.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
-
 	let val = try arr.get(5) otherwise -1
 	if val == -1 'check'
 		return 0
@@ -505,11 +485,11 @@ Get on an empty array throws error and is caught by otherwise.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
 	let arr = IntArray.create(0)
-
 	let val = try arr.get(0) otherwise -1
 	if val == -1 'check'
 		return 0
@@ -526,7 +506,9 @@ Get on an empty module-level array throws error and is caught by otherwise.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
+
 let arr = IntArray.create(0)
 
 function main() returns ExitCode
@@ -546,20 +528,18 @@ Reserve capacity for efficiency.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.reserve(100)
-
 	if arr.capacity() < 100 'cap'
 		return 1
 	end 'cap'
-
 	if arr.count() != 0 'cnt'
 		return 2
 	end 'cnt'
-
 	return 0
 end 'main'
 ```
@@ -574,40 +554,36 @@ growing by a policy of its own prints a different ladder.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let pushed = IntArray.create(0)
-	let inserted = IntArray.create(0)
-	let filled = IntArray.create(0)
+	var pushed = IntArray.create(0)
+	var inserted = IntArray.create(0)
+	var filled = IntArray.create(0)
 	var pushLadder = ""
 	var insertLadder = ""
 	var fillLadder = ""
 	var lastPush = 0 as ReportedCapacity
 	var lastInsert = 0 as ReportedCapacity
 	var lastFill = 0 as ReportedCapacity
-
 	for i in 0 upto 1300 'grow'
 		pushed.push(i)
 		inserted.insert(0, value: i)
 		filled.growFilled(i + 1, value: i)
-
 		if pushed.capacity() != lastPush 'push'
 			lastPush = pushed.capacity()
-			pushLadder.append(" {pushed.capacity()}")
+			pushLadder = "{pushLadder} {pushed.capacity()}"
 		end 'push'
-
 		if inserted.capacity() != lastInsert 'insert'
 			lastInsert = inserted.capacity()
-			insertLadder.append(" {inserted.capacity()}")
+			insertLadder = "{insertLadder} {inserted.capacity()}"
 		end 'insert'
-
 		if filled.capacity() != lastFill 'fill'
 			lastFill = filled.capacity()
-			fillLadder.append(" {filled.capacity()}")
+			fillLadder = "{fillLadder} {filled.capacity()}"
 		end 'fill'
 	end 'grow'
-
 	print("push:{pushLadder}\n")
 	print("insert:{insertLadder}\n")
 	print("growFilled:{fillLadder}\n")
@@ -630,16 +606,14 @@ Push string literals into an array and retrieve them.
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("hello")
 	arr.push("world")
-
 	if arr.count() != 2 'cnt'
 		return 1
 	end 'cnt'
-
-	let s0 = try arr.get(0) otherwise ""
-	let s1 = try arr.get(1) otherwise ""
+	let s0 = arr.get(0)
+	let s1 = arr.get(1)
 	print(s0)
 	print(s1)
 	return 0
@@ -659,16 +633,14 @@ Push longer string literals (heap-allocated) into an array.
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("hello this is a longer string")
 	arr.push("world this is also a longer string")
-
 	if arr.count() != 2 'cnt'
 		return 1
 	end 'cnt'
-
-	let s0 = try arr.get(0) otherwise ""
-	let s1 = try arr.get(1) otherwise ""
+	let s0 = arr.get(0)
+	let s1 = arr.get(1)
 	print(s0)
 	print(s1)
 	return 0
@@ -688,14 +660,13 @@ Push string variables into an array.
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	let s1 = "first"
 	let s2 = "second"
 	arr.push(s1)
 	arr.push(s2)
-
-	let v0 = try arr.get(0) otherwise ""
-	let v1 = try arr.get(1) otherwise ""
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
 	print(v0)
 	print(v1)
 	return 0
@@ -715,11 +686,10 @@ Iterate over an array of strings.
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("a")
 	arr.push("b")
 	arr.push("c")
-
 	for item in arr 'loop'
 		print(item)
 	end 'loop'
@@ -740,12 +710,11 @@ Get strings from array using get method.
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("one")
 	arr.push("two")
 	arr.push("three")
-
-	let val = try arr.get(1) otherwise ""
+	let val = arr.get(1)
 	print(val)
 	return 0
 end 'main'
@@ -764,7 +733,7 @@ Verify string array memory is properly managed (no leaks).
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("test string one")
 	arr.push("test string two")
 	arr.push("test string three")
@@ -785,21 +754,20 @@ What the case is about survives in the legal spelling below: the receiver of a m
 the variable being read afterwards, which is the refcount shape that was broken.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
-
 	var sum = 0 as Int
 	for n in arr 'loop'
-		sum = sum + n
+		sum = try sum + n otherwise panic("out of range")
 	end 'loop'
-
 	// 1 + 2 + 3 = 6
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -807,9 +775,11 @@ end 'main'
 ```
 
 <!-- test: error.push-self-assignment-binds-a-void-result -->
+<!-- positions: moved -->
 The refusal itself, so the divergence above is pinned rather than asserted.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -829,35 +799,30 @@ Insert at index 0 shifts all elements right.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	arr.insert(0, value: 5)
-
 	if arr.count() != 4 'cnt'
 		return 1
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise -1
+	let v0 = arr.get(0)
 	if v0 != 5 'c0'
 		return 2
 	end 'c0'
-
-	let v1 = try arr.get(1) otherwise -1
+	let v1 = arr.get(1)
 	if v1 != 10 'c1'
 		return 3
 	end 'c1'
-
-	let v3 = try arr.get(3) otherwise -1
+	let v3 = arr.get(3)
 	if v3 != 30 'c3'
 		return 4
 	end 'c3'
-
 	return 0
 end 'main'
 ```
@@ -870,30 +835,26 @@ Insert in the middle shifts later elements right.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(30)
 	arr.push(40)
-
 	arr.insert(1, value: 20)
-
 	if arr.count() != 4 'cnt'
 		return 1
 	end 'cnt'
-
-	let v1 = try arr.get(1) otherwise -1
+	let v1 = arr.get(1)
 	if v1 != 20 'c1'
 		return 2
 	end 'c1'
-
-	let v2 = try arr.get(2) otherwise -1
+	let v2 = arr.get(2)
 	if v2 != 30 'c2'
 		return 3
 	end 'c2'
-
 	return 0
 end 'main'
 ```
@@ -906,24 +867,21 @@ Insert at index equal to count appends like push (no shift needed).
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
-
 	arr.insert(2, value: 30)
-
 	if arr.count() != 3 'cnt'
 		return 1
 	end 'cnt'
-
-	let v2 = try arr.get(2) otherwise -1
+	let v2 = arr.get(2)
 	if v2 != 30 'c2'
 		return 2
 	end 'c2'
-
 	return 0
 end 'main'
 ```
@@ -936,22 +894,19 @@ Insert into an empty array at index 0.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
-
+	var arr = IntArray.create(0)
 	arr.insert(0, value: 42)
-
 	if arr.count() != 1 'cnt'
 		return 1
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise -1
+	let v0 = arr.get(0)
 	if v0 != 42 'c0'
 		return 2
 	end 'c0'
-
 	return 0
 end 'main'
 ```
@@ -964,24 +919,21 @@ Insert with index beyond count clamps to end position.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
-
 	arr.insert(100, value: 30)
-
 	if arr.count() != 3 'cnt'
 		return 1
 	end 'cnt'
-
-	let v2 = try arr.get(2) otherwise -1
+	let v2 = arr.get(2)
 	if v2 != 30 'c2'
 		return 2
 	end 'c2'
-
 	return 0
 end 'main'
 ```
@@ -994,27 +946,24 @@ Insert at various positions to build a specific order.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(30)
 	arr.push(50)
-
 	arr.insert(1, value: 20)
 	arr.insert(3, value: 40)
-
 	if arr.count() != 5 'cnt'
 		return 1
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise -1
-	let v1 = try arr.get(1) otherwise -1
-	let v2 = try arr.get(2) otherwise -1
-	let v3 = try arr.get(3) otherwise -1
-	let v4 = try arr.get(4) otherwise -1
-
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
+	let v2 = arr.get(2)
+	let v3 = arr.get(3)
+	let v4 = arr.get(4)
 	if v0 != 10 'c0'
 		return 2
 	end 'c0'
@@ -1030,7 +979,6 @@ function main() returns ExitCode
 	if v4 != 50 'c4'
 		return 6
 	end 'c4'
-
 	return 0
 end 'main'
 ```
@@ -1045,36 +993,29 @@ Remove from index 0 shifts all remaining elements left and returns the removed v
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let removed = try arr.remove(0) otherwise 'err'
-		return 99
-	end 'err'
-
+	let removed = arr.remove(0)
 	if removed != 10 'val'
 		return 1
 	end 'val'
-
 	if arr.count() != 2 'cnt'
 		return 2
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise -1
+	let v0 = arr.get(0)
 	if v0 != 20 'c0'
 		return 3
 	end 'c0'
-
-	let v1 = try arr.get(1) otherwise -1
+	let v1 = arr.get(1)
 	if v1 != 30 'c1'
 		return 4
 	end 'c1'
-
 	return 0
 end 'main'
 ```
@@ -1087,36 +1028,29 @@ Remove from the middle shifts later elements left.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let removed = try arr.remove(1) otherwise 'err'
-		return 99
-	end 'err'
-
+	let removed = arr.remove(1)
 	if removed != 20 'val'
 		return 1
 	end 'val'
-
 	if arr.count() != 2 'cnt'
 		return 2
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise -1
+	let v0 = arr.get(0)
 	if v0 != 10 'c0'
 		return 3
 	end 'c0'
-
-	let v1 = try arr.get(1) otherwise -1
+	let v1 = arr.get(1)
 	if v1 != 30 'c1'
 		return 4
 	end 'c1'
-
 	return 0
 end 'main'
 ```
@@ -1129,31 +1063,25 @@ Remove last element requires no shift, like pop.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let removed = try arr.remove(2) otherwise 'err'
-		return 99
-	end 'err'
-
+	let removed = arr.remove(2)
 	if removed != 30 'val'
 		return 1
 	end 'val'
-
 	if arr.count() != 2 'cnt'
 		return 2
 	end 'cnt'
-
-	let v1 = try arr.get(1) otherwise -1
+	let v1 = arr.get(1)
 	if v1 != 20 'c1'
 		return 3
 	end 'c1'
-
 	return 0
 end 'main'
 ```
@@ -1166,24 +1094,21 @@ Remove all elements from the front, one at a time. Exercises repeated shiftLeft.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
 	arr.push(50)
-
 	var sum = 0 as Int
 	while arr.count() > 0 'drain'
-		let elem = try arr.remove(0) otherwise 'err'
-			return 99
-		end 'err'
-		sum = sum + elem
+		let elem = arr.remove(0)
+		sum = try sum + elem otherwise panic("out of range")
 	end 'drain'
-
 	// 10+20+30+40+50 = 150, masked to wasi exit range: 150 and 125 = 20
 	return sum and 125
 end 'main'
@@ -1197,13 +1122,13 @@ Remove from an out-of-bounds index throws an error caught by otherwise.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
-
 	let removed = try arr.remove(5) otherwise -1
 	if removed == -1 'check'
 		return 0
@@ -1220,11 +1145,11 @@ Remove from an empty array throws an error caught by otherwise.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
-
+	var arr = IntArray.create(0)
 	let removed = try arr.remove(0) otherwise -1
 	if removed == -1 'check'
 		return 0
@@ -1243,31 +1168,25 @@ Insert then remove at the same position leaves the array unchanged.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	arr.insert(1, value: 99)
-	let removed = try arr.remove(1) otherwise 'err'
-		return 99
-	end 'err'
-
+	let removed = arr.remove(1)
 	if removed != 99 'val'
 		return 1
 	end 'val'
-
 	if arr.count() != 3 'cnt'
 		return 2
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise -1
-	let v1 = try arr.get(1) otherwise -1
-	let v2 = try arr.get(2) otherwise -1
-
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
+	let v2 = arr.get(2)
 	if v0 != 10 'c0'
 		return 3
 	end 'c0'
@@ -1277,7 +1196,6 @@ function main() returns ExitCode
 	if v2 != 30 'c2'
 		return 5
 	end 'c2'
-
 	return 0
 end 'main'
 ```
@@ -1290,25 +1208,22 @@ Build a sorted array by inserting elements at computed positions.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
-
+	var arr = IntArray.create(0)
 	arr.insert(0, value: 30)
 	arr.insert(0, value: 10)
 	arr.insert(1, value: 20)
 	arr.insert(3, value: 40)
-
 	if arr.count() != 4 'cnt'
 		return 1
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise -1
-	let v1 = try arr.get(1) otherwise -1
-	let v2 = try arr.get(2) otherwise -1
-	let v3 = try arr.get(3) otherwise -1
-
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
+	let v2 = arr.get(2)
+	let v3 = arr.get(3)
 	if v0 != 10 'c0'
 		return 2
 	end 'c0'
@@ -1321,7 +1236,6 @@ function main() returns ExitCode
 	if v3 != 40 'c3'
 		return 5
 	end 'c3'
-
 	return 0
 end 'main'
 ```
@@ -1338,19 +1252,16 @@ Insert a string into the middle of a string array. Verifies shiftRight handles r
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("alpha")
 	arr.push("gamma")
-
 	arr.insert(1, value: "beta")
-
 	if arr.count() != 3 'cnt'
 		return 1
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise ""
-	let v1 = try arr.get(1) otherwise ""
-	let v2 = try arr.get(2) otherwise ""
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
+	let v2 = arr.get(2)
 	print(v0)
 	print(v1)
 	print(v2)
@@ -1371,20 +1282,17 @@ Remove a string from the middle of a string array. Verifies shiftLeft handles re
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("x")
 	arr.push("y")
 	arr.push("z")
-
-	let removed = try arr.remove(1) otherwise ""
+	let removed = arr.remove(1)
 	print(removed)
-
 	if arr.count() != 2 'cnt'
 		return 1
 	end 'cnt'
-
-	let v0 = try arr.get(0) otherwise ""
-	let v1 = try arr.get(1) otherwise ""
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
 	print(v0)
 	print(v1)
 	return 0
@@ -1414,18 +1322,13 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(1))
 	arr.push(Item.create(3))
-
 	arr.insert(1, value: Item.create(2))
-
-	let removed = try arr.remove(0) otherwise 'err'
-		return 99
-	end 'err'
-
+	let removed = arr.remove(0)
 	// removed.id==1, arr is now [Item{id:2}, Item{id:3}]
-	return removed.id + (arr.count() as Int)
+	return try removed.id + (arr.count() as Int) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

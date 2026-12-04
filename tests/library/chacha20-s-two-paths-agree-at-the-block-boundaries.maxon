@@ -1,0 +1,83 @@
+// ChaCha20's two paths give one key stream at the lengths around a block, a group of four blocks and a 16-byte vector, from
+// one counter; the RFC 8439 vector (section 2.4.2) through both; the last block a counter numbers; and a counter the data
+// would wrap refused by both. It runs natively and under the interpreter, where xorKeyStream is the portable path too; the
+// lengths of a TLS record at three counters are chacha20-s-vector-path-gives-the-portable-key-stream-at-every-length.maxon's,
+// natively only.
+//> lengths: same key stream at 16 lengths and 1 counters
+//> rfc 8439 2.4.2: vector true, portable true
+//> last block: vector true, portable true
+//> wrap refused: vector true, portable true
+
+let lengths = CountArray from [0, 1, 15, 16, 17, 63, 64, 65, 127, 128, 255, 256, 257, 511, 512, 513]
+
+typealias CountArray = Array with Count
+
+function patterned(bytes Count, seed Count) returns ByteArray
+	var data = ByteArray.create(0)
+	var x = seed
+	for _ in 0 upto bytes 'each'
+		x = (try x * 1103515245 + 12345 otherwise 0) and 0x7FFFFFFF
+		data.push(((x shr 16) and 0xFF) as Byte)
+	end 'each'
+	return data
+end 'patterned'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Count
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		let digit = (symbol as Count) - 0x57 if symbol >= 0x61 else (try (symbol as Count) - 0x30 otherwise 0)
+		if not isHigh then bytes.push(try (high * 16 + digit) as Byte otherwise 0)
+		high = digit
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+// refusesWrap is whether a path refuses data that would wrap the block counter, from the last group a counter numbers.
+function refusesWrap(vector bool, key ByteArray, nonce ByteArray, data ByteArray) returns bool
+	if vector 'vector'
+		_ = try ChaCha20.xorKeyStream(key, nonce: nonce, counter: 4294967292, data: data) otherwise (failure) 'refused'
+			return failure == ChaCha20Error.counterOverflow
+		end 'refused'
+		return false
+	end 'vector'
+	_ = try ChaCha20.xorKeyStreamPortable(key, nonce: nonce, counter: 4294967292, data: data) otherwise (failure) 'portableRefused'
+		return failure == ChaCha20Error.counterOverflow
+	end 'portableRefused'
+	return false
+end 'refusesWrap'
+
+function main() returns ExitCode
+	let key = patterned(32, seed: 7)
+	let nonce = patterned(12, seed: 11)
+	var same = 0 as Count
+	var counters = 0 as Count
+	for counter in CountArray from [1] 'counters'
+		counters = try counters + 1 otherwise 0
+		for length in lengths 'lengths'
+			let data = patterned(length, seed: try length + counter otherwise 0)
+			let vector = try ChaCha20.xorKeyStream(key, nonce: nonce, counter: counter as ChaCha20Counter, data: data) otherwise return 1
+			let portable = try ChaCha20.xorKeyStreamPortable(key, nonce: nonce, counter: counter as ChaCha20Counter, data: data) otherwise return 2
+			if vector == portable then same = try same + 1 otherwise 0
+		end 'lengths'
+	end 'counters'
+	print("lengths: same key stream at {try same / counters otherwise 0} lengths and {counters} counters\n")
+	let rfcKey = fromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+	let rfcNonce = fromHex("000000000000004a00000000")
+	let plaintext = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".toByteArray()
+	let expected = fromHex("6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d")
+	let rfcVector = try ChaCha20.xorKeyStream(rfcKey, nonce: rfcNonce, counter: 1, data: plaintext) otherwise return 3
+	let rfcPortable = try ChaCha20.xorKeyStreamPortable(rfcKey, nonce: rfcNonce, counter: 1, data: plaintext) otherwise return 4
+	print("rfc 8439 2.4.2: vector {rfcVector == expected}, portable {rfcPortable == expected}\n")
+	let last = patterned(256, seed: 3)
+	let lastVector = try ChaCha20.xorKeyStream(key, nonce: nonce, counter: 4294967292, data: last) otherwise return 5
+	let lastPortable = try ChaCha20.xorKeyStreamPortable(key, nonce: nonce, counter: 4294967292, data: last) otherwise return 6
+	print("last block: vector {lastVector == lastPortable}, portable {lastPortable.count() == 256}\n")
+	let wraps = patterned(257, seed: 5)
+	let vectorRefused = refusesWrap(true, key: key, nonce: nonce, data: wraps)
+	let portableRefused = refusesWrap(false, key: key, nonce: nonce, data: wraps)
+	print("wrap refused: vector {vectorRefused}, portable {portableRefused}\n")
+	return 0
+end 'main'

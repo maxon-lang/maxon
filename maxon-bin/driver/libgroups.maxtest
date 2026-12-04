@@ -1,0 +1,53 @@
+// The library that these tests compile programs with is held in memory and laid out in group directories: a core, `crypto`
+// with the modules chacha, box, mix, shy and vague, `net` with the modules net and http (the group has the name of a module),
+// and the modules `left.shared` and `right.shared`, which have one last name. The modules of `crypto` name the others, each
+// in the way its test is about.
+
+function moduleFile(group String, module String, text String) returns project.SourceFile
+	let dir = project.joinPath(project.joinPath(fixtureLibrary, name: group), name: module)
+	return fixtureFile(project.joinPath(dir, name: "{module}.maxon"), text: text)
+end 'moduleFile'
+
+function groupedFiles(body String) returns project.SourceFiles
+	var files = project.SourceFiles.create(0)
+	files.push(fixtureFile(project.joinPath(fixtureProgram, name: "main.maxon"), text: "function main() returns ExitCode\n{body}\treturn 0\nend 'main'\n"))
+	files.push(fixtureFile(project.joinPath(project.joinPath(fixtureLibrary, name: "core"), name: "Core.maxon"), text: "export let One = 1\n"))
+	files.push(moduleFile("crypto", module: "chacha", text: "public function sealed() returns Count\n\treturn 7\nend 'sealed'\n"))
+	files.push(moduleFile("crypto", module: "box", text: "public function boxedByLeaf() returns Count\n\treturn chacha.sealed()\nend 'boxedByLeaf'\n\npublic function boxedByPath() returns Count\n\treturn crypto.chacha.sealed()\nend 'boxedByPath'\n"))
+	files.push(moduleFile("net", module: "net", text: "public function netUp() returns Count\n\treturn 1\nend 'netUp'\n"))
+	files.push(moduleFile("net", module: "http", text: "public function httpUp() returns Count\n\treturn 2\nend 'httpUp'\n"))
+	files.push(moduleFile("crypto", module: "mix", text: "public function viaLeaf() returns Count\n\treturn net.netUp()\nend 'viaLeaf'\n\npublic function viaGroup() returns Count\n\treturn net.http.httpUp()\nend 'viaGroup'\n"))
+	files.push(moduleFile("left", module: "shared", text: "public function leftShared() returns Count\n\treturn 3\nend 'leftShared'\n"))
+	files.push(moduleFile("right", module: "shared", text: "public function rightShared() returns Count\n\treturn 4\nend 'rightShared'\n"))
+	files.push(moduleFile("crypto", module: "shy", text: "public function byPath() returns Count\n\treturn left.shared.leftShared()\nend 'byPath'\n"))
+	files.push(moduleFile("crypto", module: "vague", text: "public function byLeaf() returns Count\n\treturn shared.leftShared()\nend 'byLeaf'\n"))
+	return files
+end 'groupedFiles'
+
+test 'a library module is named by the last name of its path, or by its whole path, where the last name is no other'
+	let errs = compileWithLibrary(groupedFiles("\tlet a = boxedByLeaf()\n\tlet b = boxedByPath()\n\tlet c = byPath()\n"))
+	for e in errs 'failed'
+		panic("a library that names a module by its last name and by its path: {e.format()}")
+	end 'failed'
+end 'a library module is named by the last name of its path, or by its whole path, where the last name is no other'
+
+test 'a module that has the name of its group is named by it, and its group is named by a module below'
+	let errs = compileWithLibrary(groupedFiles("\tlet a = viaLeaf()\n\tlet b = viaGroup()\n"))
+	for e in errs 'failed'
+		panic("a library that names net.net as net and net.http by its group: {e.format()}")
+	end 'failed'
+end 'a module that has the name of its group is named by it, and its group is named by a module below'
+
+test 'a last name that two library modules have is refused where it stands, with the whole paths that say which is meant'
+	let errs = compileWithLibrary(groupedFiles("\tlet a = byLeaf()\n"))
+	expectErrorsOnlyIn(errs, name: "vague.maxon", what: "a library module that names a module by a last name that two have")
+	var refusals = 0 as Count
+	for e in errs 'errors'
+		if e.code == "E3970" and e.message.contains("left.shared, right.shared") 'refusal'
+			refusals = try refusals + 1 otherwise panic("libgroups: more errors than memory")
+		end 'refusal'
+	end 'errors'
+	if refusals != 1 'refused'
+		panic("a last name that two modules have: expected one E3970 that names both paths, got {errs.count()} errors")
+	end 'refused'
+end 'a last name that two library modules have is refused where it stands, with the whole paths that say which is meant'

@@ -22,34 +22,32 @@ slice still references.
 typealias Integer = int(i64.min to i64.max)
 
 type Item
-		export var name as String
-		export var value as Integer
+	export var name as String
+	export var value as Integer
 
-		static function create(name String, value Integer) returns Self
-			return Self{name: name, value: value}
-		end 'create'
+	static function create(name String, value Integer) returns Self
+		return Self{name: name.clone(), value: value}
+	end 'create'
 end 'Item'
 
 typealias ItemArray = Array with Item
 
 function makeSlice() returns ItemArray throws ArrayError
-		let src = ItemArray.create(0)
-		src.push(Item.create("first item long enough for heap allocation", value: 10))
-		src.push(Item.create("second item long enough for heap allocation", value: 20))
-		src.push(Item.create("third item long enough for heap allocation", value: 30))
-		return try src.slice(0, endIndex: 2)
-		// src is freed when this function returns
+	var src = ItemArray.create(0)
+	src.push(Item.create("first item long enough for heap allocation", value: 10))
+	src.push(Item.create("second item long enough for heap allocation", value: 20))
+	src.push(Item.create("third item long enough for heap allocation", value: 30))
+	return src.slice(0, endIndex: 2).toArray()
+// src is freed when this function returns
 end 'makeSlice'
 
 function main() returns ExitCode
-		let sliced = try makeSlice() otherwise return 98
-
-		if sliced.count() != 2 'badCount'
-				return 99
-		end 'badCount'
-
-		let item = try sliced.get(0) otherwise Item.create("", value: 0)
-		return item.value
+	let sliced = try makeSlice() otherwise return 98
+	if sliced.count() != 2 'badCount'
+		return 99
+	end 'badCount'
+	let item = sliced.get(0)
+	return try item.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -62,34 +60,32 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Op
-		add(value Integer)
-		sub(value Integer)
-		nop
+	add(value Integer)
+	sub(value Integer)
+	nop
 end 'Op'
 
 typealias OpArray = Array with Op
 
 function makeSlice() returns OpArray throws ArrayError
-		let src = OpArray.create(0)
-		src.push(Op.add(10))
-		src.push(Op.sub(20))
-		src.push(Op.add(30))
-		return try src.slice(1, endIndex: 3)
+	var src = OpArray.create(0)
+	src.push(Op.add(10))
+	src.push(Op.sub(20))
+	src.push(Op.add(30))
+	return src.slice(1, endIndex: 3).toArray()
 end 'makeSlice'
 
 function main() returns ExitCode
-		let sliced = try makeSlice() otherwise return 96
-
-		if sliced.count() != 2 'badCount'
-				return 99
-		end 'badCount'
-
-		let op = try sliced.get(0) otherwise Op.nop
-		match op 'check'
-				sub(v) then return v
-				add then return 98
-				nop then return 97
-		end 'check'
+	let sliced = try makeSlice() otherwise return 96
+	if sliced.count() != 2 'badCount'
+		return 99
+	end 'badCount'
+	let op = sliced.get(0)
+	match op 'check'
+		sub(v) then return try v as ExitCode otherwise panic("out of range")
+		add then return 98
+		nop then return 97
+	end 'check'
 end 'main'
 ```
 ```exitcode
@@ -104,36 +100,32 @@ grows it) leaves the slice untouched — it owns its own independent element clo
 typealias Integer = int(i64.min to i64.max)
 
 type Item
-		export var name as String
-		export var value as Integer
+	export var name as String
+	export var value as Integer
 
-		static function create(name String, value Integer) returns Self
-			return Self{name: name, value: value}
-		end 'create'
+	static function create(name String, value Integer) returns Self
+		return Self{name: name.clone(), value: value}
+	end 'create'
 end 'Item'
 
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-		let src = ItemArray.create(0)
-		src.push(Item.create("alpha item long enough for heap alloc", value: 10))
-		src.push(Item.create("beta item long enough for heap alloc", value: 20))
-		src.push(Item.create("gamma item long enough for heap alloc", value: 30))
-
-		let sub = try src.slice(0, endIndex: 2) otherwise return 98
-
-		// Mutate the ORIGINAL after slicing — an independent deep clone is unaffected.
-		src.push(Item.create("delta item long enough for heap alloc", value: 40))
-
-		if sub.count() != 2 'badSubCount'
-				return 97
-		end 'badSubCount'
-		if src.count() != 4 'badSrcCount'
-				return 96
-		end 'badSrcCount'
-
-		let item = try sub.get(1) otherwise Item.create("", value: 0)
-		return item.value
+	var src = ItemArray.create(0)
+	src.push(Item.create("alpha item long enough for heap alloc", value: 10))
+	src.push(Item.create("beta item long enough for heap alloc", value: 20))
+	src.push(Item.create("gamma item long enough for heap alloc", value: 30))
+	let sub = src.slice(0, endIndex: 2).toArray()
+	// Mutate the ORIGINAL after slicing — an independent deep clone is unaffected.
+	src.push(Item.create("delta item long enough for heap alloc", value: 40))
+	if sub.count() != 2 'badSubCount'
+		return 97
+	end 'badSubCount'
+	if src.count() != 4 'badSrcCount'
+		return 96
+	end 'badSrcCount'
+	let item = sub.get(1)
+	return try item.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -148,42 +140,40 @@ deep-clones the live case's String payload. A shallow copy would dangle when the
 typealias Integer = int(i64.min to i64.max)
 
 union Node
-		leaf(name String)
-		branch(value Integer)
-		empty
+	leaf(name String)
+	branch(value Integer)
+	empty
 end 'Node'
 
 typealias NodeArray = Array with Node
 
 function checkLeaf(n String) returns ExitCode
-		if n == "first leaf node name long enough for heap" 'correct'
-				return 0
-		end 'correct'
-		return 1
+	if n == "first leaf node name long enough for heap" 'correct'
+		return 0
+	end 'correct'
+	return 1
 end 'checkLeaf'
 
 function makeSlice() returns NodeArray throws ArrayError
-		let src = NodeArray.create(0)
-		src.push(Node.leaf("first leaf node name long enough for heap"))
-		src.push(Node.branch(42))
-		src.push(Node.leaf("third leaf node name long enough for heap"))
-		return try src.slice(0, endIndex: 2)
-		// src is freed when this function returns
+	var src = NodeArray.create(0)
+	src.push(Node.leaf("first leaf node name long enough for heap"))
+	src.push(Node.branch(42))
+	src.push(Node.leaf("third leaf node name long enough for heap"))
+	return src.slice(0, endIndex: 2).toArray()
+// src is freed when this function returns
 end 'makeSlice'
 
 function main() returns ExitCode
-		let sliced = try makeSlice() otherwise return 96
-
-		if sliced.count() != 2 'badCount'
-				return 99
-		end 'badCount'
-
-		let node = try sliced.get(0) otherwise Node.empty
-		match node 'check'
-				leaf(n) then return checkLeaf(n)
-				branch then return 98
-				empty then return 97
-		end 'check'
+	let sliced = try makeSlice() otherwise return 96
+	if sliced.count() != 2 'badCount'
+		return 99
+	end 'badCount'
+	let node = sliced.get(0)
+	match node 'check'
+		leaf(n) then return checkLeaf(n)
+		branch then return 98
+		empty then return 97
+	end 'check'
 end 'main'
 ```
 ```exitcode
@@ -197,21 +187,19 @@ zero-copy view (`__managed_slice`). This is the contrast case pinning that only 
 deep-clone path.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-		let src = IntArray.create(0)
-		src.push(10)
-		src.push(20)
-		src.push(30)
-
-		let sub = try src.slice(1, endIndex: 3) otherwise return 98
-
-		if sub.count() != 2 'badCount'
-				return 99
-		end 'badCount'
-
-		return try sub.get(0) otherwise 97
+	var src = IntArray.create(0)
+	src.push(10)
+	src.push(20)
+	src.push(30)
+	let sub = src.slice(1, endIndex: 3)
+	if sub.count() != 2 'badCount'
+		return 99
+	end 'badCount'
+	return try (sub.get(0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

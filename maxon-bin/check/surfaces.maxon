@@ -1,0 +1,194 @@
+// The members maxon's compiler provides by name on its built-in types, as against those its library declares. Maxon refuses
+// a method off such a surface as E2015, naming the roster of the surface (the members it dispatches), and a static off one
+// as E2073; a type that is declared gets E4006 for a method it lacks and E3004 for a static. The words and the rosters are
+// maxon's own, so a roster names what maxon's compiler dispatches, not what this one's library adds.
+
+export enum Surface
+	none
+	array
+	string
+	character
+	stringIndex
+	buffer
+	cursor
+end 'Surface'
+
+// surfaceOf is the surface that the compiler provides on the type t, or none for a type that is declared.
+function surfaceOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Surface
+	if t == p.builtins.stringTy then return Surface.string
+	if t == p.builtins.characterTy then return Surface.character
+	if t == p.builtins.stringIndexTy then return Surface.stringIndex
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	if origin == p.builtins.arrayOrigin then return Surface.array
+	if origin == p.builtins.managedMemoryOrigin then return Surface.buffer
+	if origin == p.builtins.managedMemoryCursorOrigin then return Surface.cursor
+	return Surface.none
+end 'surfaceOf'
+
+// surfaceTypeName is what a refusal calls the type that has the surface.
+function surfaceTypeName(surface Surface) returns String
+	match surface 'surface'
+		none then panic("a type that has no surface is not named by one")
+		array then return "Array"
+		string then return "String"
+		character then return "Character"
+		stringIndex then return "StringIndex"
+		buffer then return "__ManagedMemory"
+		cursor then return "__ManagedMemoryCursor"
+	end 'surface'
+end 'surfaceTypeName'
+
+// surfaceRoster is the members of the surface as maxon lists them: the ones its compiler dispatches by name.
+function surfaceRoster(surface Surface) returns String
+	match surface 'surface'
+		none then panic("a type that has no surface has no roster")
+		array then return "managed/get/set/first/count/push/resize/append/appendMemory"
+		string then return "hash/equals/compare"
+		character then return "bytes/byteLength/asciiValue"
+		stringIndex then return "charIndex/bytePos"
+		buffer then return "length/capacity/get/set/setLength/setByte/byteAt/elementSize/grow/fill/toCString/makeCharFromBytes/append/slice/clear/remove/swap/shiftRight/shiftLeft/createCursor"
+		cursor then return "current/index/advance/retreat/seek/peek"
+	end 'surface'
+end 'surfaceRoster'
+
+// isPrimitiveReceiver is whether t is a number or a bool, whose methods maxon's compiler supplies alone.
+function isPrimitiveReceiver(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t) or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.primBool
+end 'isPrimitiveReceiver'
+
+// primitiveFamilyName is the word that names the family of the number or bool t.
+function primitiveFamilyName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	if ast.isIntType(ms.types, reads: p.types, t: t) then return intFamily
+	if ast.isFloatType(ms.types, reads: p.types, t: t) then return floatFamily
+	return boolName
+end 'primitiveFamilyName'
+
+// isLibraryOnlyStringMethod is whether maxon's String declares a method of the name without `public`, which a program outside
+// the library tiers reaches as maxon's E3008, "function 'String.name' is not exported", rather than as a member off the
+// surface. The ones that the compiler serves (byteAt, byteAtOrPanic, sliceBytes) are never refused, and those of the raw surface are
+// rawMemberHidden's.
+function isLibraryOnlyStringMethod(name String) returns bool
+	if name == "appendBytes" or name == "bytePosOf" or name == "fromOwnedBytes" or name == "indexAtByte" or name == "makeCharFromBytes" then return true
+	return name == "mapAsciiCase" or name == "scanTrimEnd" or name == "scanTrimStart" or name == "setByte"
+end 'isLibraryOnlyStringMethod'
+
+// refuseMissingMethod refuses the call of a method that the receiver's type lacks, where it has none that the library or an
+// extension gives. A type with a surface of the compiler's is refused with the roster of its members (E2015), a number or
+// a bool with what every built-in supplies (E2015), and any other type, which declares its members, with the method it
+// lacks (E4006). fix is the change that would give the call a name, which the refusal offers whichever its code is.
+function refuseMissingMethod(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, name String, consumes fix diag.Fix, mutates errs diag.ErrorList) returns ast.TypeID
+	let off = offsetOf(c, p: p, ms: ms, node: call)
+	let surface = surfaceOf(p, ms: ms, t: content)
+	var code = diag.errInvalidFieldAccess
+	var msg = diag.noMethodNamed(declaredNameOfType(p, ms: ms, t: content), method: name)
+	if surface == Surface.string and isLibraryOnlyStringMethod(name) 'unexported'
+		code = diag.errNotExported
+		msg = diag.functionNotExported("String.{name}")
+	end 'unexported' else if surface != Surface.none 'surfaced'
+		code = diag.errUnsupportedFeature
+		msg = diag.memberOffSurface(surfaceTypeName(surface), member: name, roster: surfaceRoster(surface))
+	end 'surfaced' else if isPrimitiveReceiver(p, ms: ms, t: content) 'primitive'
+		code = diag.errUnsupportedFeature
+		msg = diag.primitiveReceiverNoMethod(primitiveFamilyName(p, ms: ms, t: content), method: name)
+	end 'primitive'
+	var refusal = diag.CompileError.atSite(code, message: msg, site: diag.Site.make(c.modID, offset: off))
+	refusal.fix = fix
+	refusal.cause = diag.rawSurfaceCause("{nameOfType(p, ms: ms, t: receiver)}.{name}")
+	errs.push(refusal)
+	return ast.noType
+end 'refuseMissingMethod'
+
+// missingStaticWords are the words that refuse the static `member` written after the type t, which the spelling `spelled`
+// names, when maxon refuses it as E2073: t is one whose statics the compiler owns (an array, a buffer, a cursor, a string, a
+// character, a string index) or a number or a bool named by its keyword (`int`, not a typealias of it, which a type of its
+// own may declare under another scope), or a type whose name maxon's compiler owns. Any other type the library declares has
+// the library's statics alone, and a static it lacks is E3004; there are no words for it.
+function missingStaticWords(p ast.Project, ms ast.ModuleState, t ast.TypeID, spelled String, member String) returns Option with String
+	let surface = surfaceOf(p, ms: ms, t: t)
+	match surface 'surface'
+		none then break
+		array then return Option.some(diag.noArrayStatic(member))
+		buffer then return Option.some(diag.noBufferStatic(member))
+		cursor then return Option.some(diag.noCursorStatic(member))
+		string or
+		character or
+		stringIndex then return Option.some(diag.noOwnedStatic(surfaceTypeName(surface), member: member))
+	end 'surface'
+	if isPrimitiveReceiver(p, ms: ms, t: t) and spelled == primitiveFamilyName(p, ms: ms, t: t) 'primitive'
+		return Option.some(diag.noPrimitiveStatic(spelled, member: member))
+	end 'primitive'
+	let declared = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
+	if isCompilerOwnedTypeName(declared) and not declaredByProgram(p, ms: ms, t: t) 'owned'
+		return Option.some(diag.noOwnedStatic(declared, member: member))
+	end 'owned'
+	return Option.none
+end 'missingStaticWords'
+
+// isCompilerOwnedTypeName is whether maxon's compiler owns the type name, which no program of maxon's declares, so a static
+// that nothing declares on it is refused at the call (E2073) where any other type's is a call of an undefined function (E3004):
+// maxon's isCompilerOwnedTypeName.
+function isCompilerOwnedTypeName(name String) returns bool
+	if name == "ExitCode" or name == "HashValue" or name == "Codepoint" or name == "Ordering" or name == "CharacterSet" or name == "CharSet" then return true
+	if name == "ArrayError" or name == "RunProcessError" or name == "IterationError" or name == "CharacterError" then return true
+	if name == "String" or name == "Character" or name == "StringIndex" then return true
+	return name == "BuiltinStringLiteral" or name == "BuiltinCharLiteral" or name == "BuiltinArrayLiteral"
+end 'isCompilerOwnedTypeName'
+
+// declaredByProgram is whether a module of the program, not the library, declares the type t, which may take a name that the
+// compiler or the library owns.
+function declaredByProgram(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
+	return entry.hasDecl and entry.decl.module != diag.stdlibID and not ast.isLibraryModule(p, modID: entry.decl.module)
+end 'declaredByProgram'
+
+// refuseStaticOfInterface refuses the member read e written after the name obj of an interface, or of a typealias of an
+// instance of one: an interface has no values of its own to read a member of, and a static of one is read through a concrete
+// type that implements it (E2073). It says whether it did.
+function refuseStaticOfInterface(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().kindOf(obj) != ast.NodeKind.nameExpr then return false
+	let bound = ast.nodeDecl(p, ms: ms, node: obj as Count)
+	if not bound.isSome() then return false
+	let ref = bound.unwrap()
+	let typed = ast.declType(p, ms: ms, ref: ref)
+	if not typed.isSome() or ast.typeKind(ms.types, reads: p.types, t: typed.unwrap()) != ast.TypeKind.interfaceTy 'notInterface'
+		return false
+	end 'notInterface'
+	let isAlias = match ast.moduleDecl(p, ref: ref) 'decl'
+		aliasDecl(_) gives true
+		funcDecl(_) gives false
+		constDecl(_) gives false
+		typeDecl(_) gives false
+		enumDecl(_) gives false
+		unionDecl(_) gives false
+		interfaceDecl(_) gives false
+		extensionDecl(_) gives false
+	end 'decl'
+	let noun = "an interface instance" if isAlias else "an interface"
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownStaticMember, msg: diag.interfaceHasNoStaticValue(ast.nameExprName(ms.tree(), id: obj), noun: noun, member: ast.memberExprName(ms.tree(), id: e)), errs: errs)
+	return true
+end 'refuseStaticOfInterface'
+
+// refuseStaticOfNamedType refuses the call `Type.name(...)` of a static that t lacks, where a bare name or a typealias names the
+// type t and maxon refuses it as E2073, and says whether it did.
+function refuseStaticOfNamedType(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns bool
+	let callee = ast.callExprCallee(ms.tree(), id: call)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
+	let head = ast.memberExprObj(ms.tree(), id: callee)
+	if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return false
+	return refuseMissingStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), t: t, spelled: writtenType(c, p: p, ms: ms, obj: head), member: name, called: true, errs: errs)
+end 'refuseStaticOfNamedType'
+
+// refuseMissingStatic refuses the static `member` written after the type t at off, in the words that maxon refuses it with
+// (E2073), and says whether it did: the type has none to refuse it with where the library declares it.
+function refuseMissingStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, spelled String, member String, called bool, mutates errs diag.ErrorList) returns bool
+	let words = missingStaticWords(p, ms: ms, t: t, spelled: spelled, member: member)
+	if not words.isSome() then return false
+	var refusal = diag.CompileError.atSite(diag.errUnknownStaticMember, message: words.unwrap(), site: diag.Site.make(c.modID, offset: off))
+	if called 'call'
+		// A call may name a function that a library module adds to the type, which the fix of the call writes.
+		refusal.fix = libraryNamingFix(c, p: p, name: member)
+		refusal.cause = diag.rawSurfaceCause("{nameOfType(p, ms: ms, t: t)}.{member}")
+	end 'call'
+	errs.push(refusal)
+	return true
+end 'refuseMissingStatic'

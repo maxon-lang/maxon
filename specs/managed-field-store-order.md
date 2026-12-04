@@ -55,6 +55,7 @@ array must survive the store with its element intact; a release-first store free
 it and then increfs freed memory.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Blk
@@ -65,14 +66,14 @@ type Blk
 	end 'create'
 end 'Blk'
 
-function assign(dst Blk, src Blk)
-	dst.args = src.args
+function assign(mutates dst Blk, src Blk)
+	dst.args = src.args.clone()
 end 'assign'
 
 function main() returns ExitCode
-	let a = Blk.create()
+	var a = Blk.create()
 	a.args.push(7)
-	assign(a, src: a)
+	assign(a, src: a.clone())
 	let n = a.args.count()
 	let v = try a.args.get(0) otherwise 0
 	print("n={n} v={v}")
@@ -94,6 +95,7 @@ The two doors converge on one emission and must therefore agree on the order;
 this case pins that they do.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Blk
@@ -103,15 +105,15 @@ type Blk
 		return Self{args: NumArray.create(0)}
 	end 'create'
 
-	function absorb(other Blk)
-		self.args = other.args
+	function absorb(mutates self, other Blk)
+		self.args = other.args.clone()
 	end 'absorb'
 end 'Blk'
 
 function main() returns ExitCode
-	let a = Blk.create()
+	var a = Blk.create()
 	a.args.push(7)
-	a.absorb(a)
+	a.absorb(a.clone())
 	let n = a.args.count()
 	let v = try a.args.get(0) otherwise 0
 	print("n={n} v={v}")
@@ -141,17 +143,17 @@ type Rec
 	export var name as String
 
 	static function create(n String) returns Rec
-		return Self{name: n}
+		return Self{name: n.clone()}
 	end 'create'
 end 'Rec'
 
-function copyName(dst Rec, src Rec)
-	dst.name = src.name
+function copyName(mutates dst Rec, src Rec)
+	dst.name = src.name.clone()
 end 'copyName'
 
 function main() returns ExitCode
-	let r = Rec.create("hello {40 + 2}")
-	copyName(r, src: r)
+	var r = Rec.create("hello {40 + 2}")
+	copyName(r, src: r.clone())
 	print("name={r.name}")
 	return 0
 end 'main'

@@ -1,0 +1,340 @@
+// The floors of the library's debugger and sampler surface (stdlib/system/debuggee) under the interpreter. A reservation of
+// pages (__ManagedPages) is a region of words of the interpreter's own, at an address of its own that no other value has,
+// which the raw reads and writes of a word (__Builtins.profileReadWord, profileWriteWord) reach at a byte offset that is a
+// whole number of words; a released region is given back, so a read or a write of it is the fault the compiled program
+// meets, as a read of an address nothing holds is. The box of a record with a native drop is marked where it is made (an
+// Alloc's Drop), and freeing it runs the release that the compiled drop routine runs: a region still held is given back, and
+// a region the run never gave back is a leak at its end. Every other row of the surface drives a process, a thread, a timer
+// or a signal of the system's, which the interpreter has none of: it stops there, and a program that reaches one says
+// `// native-only`.
+
+// The address of the first region, and how far apart regions lie: an address no value of the run holds by chance, far past
+// any count of bytes a region has.
+let firstRegionAddress = 0x5EA000000000 as ir.Word
+
+let regionSpacing = 0x100000000 as ir.Word
+
+let regionWordBytes = 8 as ir.Word
+
+typealias RegionWords = Array with ir.WordList
+
+// PageRegions are the reservations of pages that the run has made, by their order from 0: the base of each, its words, and
+// whether it is still held.
+type PageRegions
+	var bases as ir.WordList
+	var bytes as ir.WordList
+	var words as RegionWords
+	var held as BoolList
+
+	static function new() returns PageRegions
+		return PageRegions{bases: ir.WordList.create(0), bytes: ir.WordList.create(0), words: RegionWords.create(0), held: BoolList.create(0)}
+	end 'new'
+
+	// reserve makes a region of words that holds a number of bytes, zero, and gives its base.
+	function reserve(mutates self, count ir.Word) returns ir.Word
+		let index = bases.count() as ir.Word
+		let base = try firstRegionAddress + index * regionSpacing otherwise panic("interp: regions past the interpreter's addresses")
+		let wordCount = try ((count + regionWordBytes - 1) / regionWordBytes) as Count otherwise panic("interp: a region past a count")
+		bases.push(base)
+		bytes.push(count)
+		words.push(ir.WordList.filled(wordCount, value: 0))
+		held.push(true)
+		return base
+	end 'reserve'
+
+	// regionOf is the region whose words hold the address, or none: one given back among them.
+	function regionOf(address ir.Word) returns Option with Count
+		for i in 0 upto bases.count() 'each'
+			let past = try bases.get(i) + (try bytes.get(i) otherwise panic("bytes: index out of range")) otherwise panic("interp: a region past a word")
+			if address >= bases.get(i) and address < past then return Option.some(i)
+		end 'each'
+		return Option.none
+	end 'regionOf'
+
+	// release gives back the region of a base, which is held: a release of a base that names no held region is refused by
+	// the library before it calls.
+	function release(mutates self, base ir.Word)
+		for i in 0 upto bases.count() 'each'
+			if bases.get(i) == base and (try held.get(i) otherwise panic("held: index out of range")) 'this'
+				try held.set(i, value: false) otherwise panic("held: index out of range")
+				return
+			end 'this'
+		end 'each'
+	end 'release'
+
+	// leaked is how many regions are still held.
+	function leaked() returns Count
+		var n = 0 as Count
+		for i in 0 upto held.count() 'each'
+			if held.get(i) then n = try n + 1 otherwise panic("interp: regions past a count")
+		end 'each'
+		return n
+	end 'leaked'
+
+	function baseAt(at Count) returns borrowed ir.Word
+		return try bases.get(at) otherwise panic("PageRegions.bases: an index past the end")
+	end 'baseAt'
+
+	function heldAt(at Count) returns borrowed bool
+		return try held.get(at) otherwise panic("PageRegions.held: an index past the end")
+	end 'heldAt'
+
+	function wordAt(at Count) returns borrowed ir.WordList
+		return try words.get(at) otherwise panic("PageRegions.words: an index past the end")
+	end 'wordAt'
+end 'PageRegions'
+
+// wordPlace is the region and the index of the word at an address and a byte offset, a fault where no held region holds it
+// and a stop where it is no address of the interpreter's or no whole word.
+function wordPlace(mutates vm Vm, base ir.Word, offset ir.Word) returns PlacedWord throws Halt
+	let address = try base + offset otherwise panic("interp: an address past a word")
+	let found = vm.pages.regionOf(address)
+	if not found.isSome() 'nowhere'
+		if address >= 0 and address < firstRegionAddress then throw trap(vm, message: memoryFault)
+		throw unmodelled(vm, what: "a raw read or write of memory outside a page reservation is not run by the interpreter: mark the program native-only")
+	end 'nowhere'
+	let i = found.unwrap()
+	if not vm.pages.heldAt(i) then throw trap(vm, message: memoryFault)
+	let into = try address - vm.pages.baseAt(i) otherwise panic("interp: an address below its region")
+	if into mod regionWordBytes != 0 then throw unmodelled(vm, what: "a word read or written across two words of a page reservation is not run by the interpreter: mark the program native-only")
+	return PlacedWord.at(i, index: try (into / regionWordBytes) as Count otherwise panic("interp: a word past a count"))
+end 'wordPlace'
+
+// The fault a read or a write of memory that no reservation holds is, which the compiled program's fault handler prints.
+let memoryFault = "nil pointer or invalid memory access"
+
+type PlacedWord
+	let region as Count
+	let index as Count
+
+	static function at(region Count, index Count) returns PlacedWord
+		return PlacedWord{region: region, index: index}
+	end 'at'
+end 'PlacedWord'
+
+function entryPagesReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let base = vm.pages.reserve(argNum(vm, f: f, x: x, i: 0))
+	giveNum(vm, x: x, n: base)
+end 'entryPagesReserve'
+
+function entryPagesRelease(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	vm.pages.release(argNum(vm, f: f, x: x, i: 0))
+end 'entryPagesRelease'
+
+function entryProfileReadWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try wordPlace(vm, base: argNum(vm, f: f, x: x, i: 0), offset: argNum(vm, f: f, x: x, i: 1))
+	let n = try (try vm.pages.words.get(at.region) otherwise panic("PageRegions.words: an index past the end")).get(at.index) otherwise panic("element: index out of range")
+	giveNum(vm, x: x, n: n)
+end 'entryProfileReadWord'
+
+function entryProfileWriteWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = try wordPlace(vm, base: argNum(vm, f: f, x: x, i: 0), offset: argNum(vm, f: f, x: x, i: 1))
+	try vm.pages.wordAt(at.region).set(at.index, value: argNum(vm, f: f, x: x, i: 2)) otherwise panic("wordAt: index out of range")
+end 'entryProfileWriteWord'
+
+// releaseNative runs the release of a box of a record with a native drop that the run frees: a page reservation's region is
+// given back where the record still holds it (its first word, 0 once released), and a handle or a shared section's mapping,
+// which only a row the interpreter stops at gives, holds none.
+function releaseNative(mutates vm Vm, o Count, code Count) throws Halt
+	let held = vm.h.cellNAt(vm.h.field(o, i: 0))
+	if held == 0 then return
+	let entry = ir.nativeDropEntryOf(code)
+	if entry == ir.Rt.rtPagesDrop 'pages'
+		vm.pages.release(held)
+		return
+	end 'pages'
+	throw unmodelled(vm, what: "the close of an OS handle is not run by the interpreter: mark the program native-only")
+end 'releaseNative'
+
+// haltSamplerRow is the stop of the interpreter at a row that drives a process, a thread, a timer or a signal of the system's.
+function haltSamplerRow(mutates vm Vm, row String) returns Halt
+	return unmodelled(vm, what: "{row} drives the system's processes, which the interpreter does not: mark the program native-only")
+end 'haltSamplerRow'
+
+function entryHandleClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.handleClose")
+end 'entryHandleClose'
+
+function entryProfileTimerCreate(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileTimerCreate")
+end 'entryProfileTimerCreate'
+
+function entryOsProcessSignal(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugProcessSignal")
+end 'entryOsProcessSignal'
+
+function entryOsDebugProcessRetarget(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugProcessRetarget")
+end 'entryOsDebugProcessRetarget'
+
+function entryOsDebugDescendantAdopt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugDescendantAdopt")
+end 'entryOsDebugDescendantAdopt'
+
+function entryPortReadMemory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugReadMemory")
+end 'entryPortReadMemory'
+
+function entryPortWriteMemory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugWriteMemory")
+end 'entryPortWriteMemory'
+
+function entryPortReadContext(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugReadContext")
+end 'entryPortReadContext'
+
+function entryPortWriteContext(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugWriteContext")
+end 'entryPortWriteContext'
+
+function entryPortWaitEvent(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugWaitEvent")
+end 'entryPortWaitEvent'
+
+function entryPortContinueEvent(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugContinueEvent")
+end 'entryPortContinueEvent'
+
+function entryPortBreakProcess(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugBreakProcess")
+end 'entryPortBreakProcess'
+
+function entryPortDetachProcess(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugDetachProcess")
+end 'entryPortDetachProcess'
+
+function entryPortProtectRegion(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugProtectRegion")
+end 'entryPortProtectRegion'
+
+function entryPortFlushCode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugFlushCode")
+end 'entryPortFlushCode'
+
+function entryPortCloseHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugCloseHandle")
+end 'entryPortCloseHandle'
+
+function entryPortSuspendThread(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugSuspendThread")
+end 'entryPortSuspendThread'
+
+function entryPortResumeThread(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugResumeThread")
+end 'entryPortResumeThread'
+
+function entryTraceRequest(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugTraceRequest")
+end 'entryTraceRequest'
+
+function entryTraceeRead(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugTraceeRead")
+end 'entryTraceeRead'
+
+function entryTraceAwait(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugAwaitTracee")
+end 'entryTraceAwait'
+
+function entryTraceThreadSignal(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.debugThreadSignal")
+end 'entryTraceThreadSignal'
+
+function entryProfileMachSelfTask(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachSelfTask")
+end 'entryProfileMachSelfTask'
+
+function entryProfileMachTaskForPid(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachTaskForPid")
+end 'entryProfileMachTaskForPid'
+
+function entryProfileMachTaskThreads(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachTaskThreads")
+end 'entryProfileMachTaskThreads'
+
+function entryProfileMachThreadInfo(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachThreadInfo")
+end 'entryProfileMachThreadInfo'
+
+function entryProfileMachReadMemory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachReadMemory")
+end 'entryProfileMachReadMemory'
+
+function entryProfileMachTaskInfo(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachTaskInfo")
+end 'entryProfileMachTaskInfo'
+
+function entryProfileMachReleasePort(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachReleasePort")
+end 'entryProfileMachReleasePort'
+
+function entryProfileMachReleaseMemory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachReleaseMemory")
+end 'entryProfileMachReleaseMemory'
+
+function entryProfileMachSample(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileMachSample")
+end 'entryProfileMachSample'
+
+function entryProfileSleepMicros(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileSleepMicros")
+end 'entryProfileSleepMicros'
+
+function entryProfileOpenTarget(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileOpenTarget")
+end 'entryProfileOpenTarget'
+
+function entryProfileNextThread(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileNextThread")
+end 'entryProfileNextThread'
+
+function entryProfileThreadId(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileThreadId")
+end 'entryProfileThreadId'
+
+function entryProfileThreadCycles(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileThreadCycles")
+end 'entryProfileThreadCycles'
+
+function entryProfileSample(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileSample")
+end 'entryProfileSample'
+
+function entryProfileTimerWait(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileTimerWait")
+end 'entryProfileTimerWait'
+
+function entryProfileNowFileTime(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileNowFileTime")
+end 'entryProfileNowFileTime'
+
+function entryProfileModuleSnapshot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileModuleSnapshot")
+end 'entryProfileModuleSnapshot'
+
+function entryProfileModuleFirst(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileModuleFirst")
+end 'entryProfileModuleFirst'
+
+function entryProfileModuleNext(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileModuleNext")
+end 'entryProfileModuleNext'
+
+function entryProfileQueryProcess(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileQueryProcess")
+end 'entryProfileQueryProcess'
+
+function entryProfileReadRemote(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileReadRemote")
+end 'entryProfileReadRemote'
+
+function entryProfileClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileClose")
+end 'entryProfileClose'
+
+function entryProfileSeizedOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileSeizedOpen")
+end 'entryProfileSeizedOpen'
+
+function entryProfileSeizedKill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	throw haltSamplerRow(vm, row: "__Builtins.profileSeizedKill")
+end 'entryProfileSeizedKill'

@@ -1,0 +1,601 @@
+// enterTry starts a try whose failures go to target, naming the error in the slot binding (noSlot for none).
+export function enterTry(mutates l Lowerer, target BlockID, binding Index) returns TryHandler
+	return enterPanickingTry(l, target: target, binding: binding, panics: 0 as ast.NodeID)
+end 'enterTry'
+
+// enterPanickingTry is enterTry of a try whose 'otherwise' is the panic panics, with a constant message, or 0
+// (TryHandler.panics).
+function enterPanickingTry(mutates l Lowerer, target BlockID, binding Index, panics ast.NodeID) returns TryHandler
+	let depth = l.scopes.count()
+	let mark = l.scopeAt(pred(depth)).drops.count()
+	var h = TryHandler.make(false, target: target, depth: depth, mark: mark, pending: l.pending.count(), binding: binding)
+	h.panics = panics
+	l.handlers.push(h.clone())
+	return h
+end 'enterPanickingTry'
+
+// enterPropagating starts a try that passes its failures to the caller, and gives whether it added a handler: inside
+// another try, its failures go to that one's.
+function enterPropagating(mutates l Lowerer) returns bool
+	if l.handlers.count() > 0 then return false
+	l.handlers.push(TryHandler.make(true, target: noBlock, depth: 0 as Count, mark: 0 as Count, pending: 0 as Count, binding: noSlot))
+	return true
+end 'enterPropagating'
+
+export function leaveTry(mutates l Lowerer)
+	try l.handlers.pop() otherwise ignore
+end 'leaveTry'
+
+// failure is the block an operation goes to when it fails with the error errorCase, or with the error in the register err
+// when that is not noReg: a word plus its bias (errorBias), as a function that throws an enum or a union held as a word
+// gives it, or the box of an error union, whose drop type is then errDrop (noType for a word, see errorDropType). bias is
+// the bias of the error the handler binds. The box is the failure's own, which a handler that names no error drops.
+export function failure(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID) returns BlockID
+	return failureBiased(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: 1 as Word)
+end 'failure'
+
+// failureBiased is failure of an error whose word is counted from bias.
+export function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word) returns BlockID
+	if l.handlers.count() == 0 'unhandled'
+		panic("lower: an operation of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} that can fail is outside every try; the range analysis should have refused it")
+	end 'unhandled'
+	let h = l.handlerAt(pred(l.handlers.count())).clone()
+	var error = err
+	let stub = l.b.newBlock()
+	let resume = l.cur
+	l.cur = stub
+	if h.ofTest and l.thrownTy != ast.noType 'test'
+		leaveTest(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: bias)
+		l.cur = resume
+		return stub
+	end 'test'
+	if h.propagates 'propagates'
+		dropPending(l, first: 0 as Count, past: l.pending.count())
+		unwind(l, p: p, ms: ms, depth: 0 as Count)
+		if error == noReg 'literal'
+			error = konst(l, value: try (succ(errorCase)) as Word otherwise panic("ir: an error case is out of range"))
+		end 'literal'
+		if h.target != noBlock 'chunk'
+			// The chunk of a parallel loop gives its error's word back to the runtime, which throws the lowest index's.
+			keepChunkError(l, error: error, errDrop: errDrop, bias: bias)
+			l.b.terminate(l.cur, t: newJump(h.target))
+		end 'chunk' else 'caller'
+			l.b.terminate(l.cur, t: newThrow(error))
+		end 'caller'
+	end 'propagates' else 'handled'
+		dropPending(l, first: h.pending, past: l.pending.count())
+		unwindTo(l, p: p, ms: ms, depth: h.depth, mark: h.mark)
+		if errDrop != ast.noType 'union'
+			if h.binding != noSlot 'unionBinding'
+				let bound = unwrappedError(l, p: p, ms: ms, err: error, errDrop: errDrop)
+				emit(l, i: newStoreSlot(slotIndex(h.binding), src: bound, borrow: false))
+			end 'unionBinding' else 'unionDropped'
+				emitDrop(l, d: PendingDrop.ofReg(error, ty: errDrop))
+			end 'unionDropped'
+		end 'union' else if h.binding != noSlot 'binding'
+			var v = noReg
+			if error == noReg 'literal'
+				v = konst(l, value: try errorCase as Word otherwise panic("ir: an error case is out of range"))
+			end 'literal' else 'register'
+				let biasReg = konst(l, value: bias)
+				v = wrappingBin(l, op: BinOp.binSub, a: error, b: biasReg, kind: IrKind.kindScalar)
+			end 'register'
+			emit(l, i: newStoreSlot(slotIndex(h.binding), src: v, borrow: false))
+		end 'binding'
+		l.b.terminate(l.cur, t: newJump(h.target))
+	end 'handled'
+	l.cur = resume
+	return stub
+end 'failureBiased'
+
+// leaveTest ends a test whose body failed with an error of the type l.thrownTy, as maxon's test does: TestFailure leaves the
+// test as it is, and any other error is reported on standard error (the line maxon's __TestReport.threw writes: the wrapper,
+// the error's type, its case, the file and the line of the operation, apart by the protocol's separator) and leaves it as
+// TestFailure.assertion, so that a test throws exactly TestFailure.
+function leaveTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word)
+	dropPending(l, first: 0 as Count, past: l.pending.count())
+	unwind(l, p: p, ms: ms, depth: 0 as Count)
+	let thrown = l.thrownTy
+	let failureTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).errTy
+	if thrown == failureTy 'testFailure'
+		var error = err
+		if error == noReg then error = konst(l, value: try (succ(errorCase)) as Word otherwise panic("ir: an error case is out of range"))
+		l.b.terminate(l.cur, t: newThrow(error))
+		return
+	end 'testFailure'
+	let caseText = thrownCaseText(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: bias)
+	let module = p.moduleAt(l.mi)
+	let offset = module.tree.reportStartOf(l.thrownAt)
+	let file = ast.callerFilePath(module, offset: offset)
+	let line = ast.locateModuleOffset(module, offset: offset).line
+	let typeName = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: thrown).effectiveOrigin()).name.clone()
+	let head = strReg(l, value: "{testProtocolWrapper}{typeName}{testProtocolSeparator}")
+	let tail = strReg(l, value: "{testProtocolSeparator}{file}{testProtocolSeparator}{line}{testProtocolWrapper}\n")
+	let opened = runtime(l, symbol: Rt.rtConcat, kind: IrKind.kindManaged, args: argsOf2(head, b: caseText))
+	let report = runtime(l, symbol: Rt.rtConcat, kind: IrKind.kindManaged, args: argsOf2(opened, b: tail))
+	let handle = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadGlobal(handle, symbol: Rt.rtStderr))
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtWrite, args: argsOf2(handle, b: report), routine: ast.noFunc)
+	emitDropReg(l, src: opened, ty: p.builtins.stringTy)
+	emitDropReg(l, src: report, ty: p.builtins.stringTy)
+	let assertion = konst(l, value: errorBias(ms.types, reads: p.types, t: failureTy))
+	l.b.terminate(l.cur, t: newThrow(assertion))
+end 'leaveTest'
+
+// testProtocolWrapper and testProtocolSeparator are maxon's TestProtocolWrapper and TestProtocolSeparator, which bracket and
+// part a line of the protocol between an executable of tests and its runner (driver/testprotocol.maxon reads them).
+let testProtocolWrapper = "@@maxon-test@@"
+
+let testProtocolSeparator = "\u001f"
+
+// thrownCaseText is the name of the case of the error of the type l.thrownTy that an operation failed with, as an
+// interpolation of it writes it: errorCase where err is noReg, and otherwise the error in err, a word counted from bias or,
+// where errDrop is not noType, a box, whose error it unwraps.
+function thrownCaseText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word) returns Reg
+	let t = l.thrownTy
+	let cases = caseNames(p, ms: ms, t: t)
+	if err == noReg then return strReg(l, value: try cases.get(errorCase).clone() otherwise "")
+	var value = noReg
+	if errDrop != ast.noType 'boxed'
+		value = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
+	end 'boxed' else 'word'
+		let biasReg = konst(l, value: bias)
+		value = wrappingBin(l, op: BinOp.binSub, a: err, b: biasReg, kind: IrKind.kindScalar)
+	end 'word'
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.unionTy then return names(l, index: value, names: cases)
+	let tag = unionTag(l, p: p, ms: ms, t: t, v: value)
+	let text = names(l, index: tag, names: cases)
+	return text
+end 'thrownCaseText'
+
+// unionTag is tagReg of a union type t that is already applied.
+function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+	let form = unionForm(ms.types, reads: p.types, t: t)
+	if form == UnionForm.unionCases then return v
+	if form == UnionForm.unionNiche 'niche'
+		let niche = konst(l, value: unionNicheWord(ms.types, reads: p.types, t: t))
+		if emptyCase(ms.types, reads: p.types, t: t) == 1 then return compare(l, op: CmpOp.cmpEq, a: v, b: niche, unsigned: false)
+		return compare(l, op: CmpOp.cmpNe, a: v, b: niche, unsigned: false)
+	end 'niche'
+	if form == UnionForm.unionNull 'null'
+		let zero = konst(l, value: 0 as Word)
+		if emptyCase(ms.types, reads: p.types, t: t) == 0 then return compare(l, op: CmpOp.cmpNe, a: v, b: zero, unsigned: false)
+		return compare(l, op: CmpOp.cmpEq, a: v, b: zero, unsigned: false)
+	end 'null'
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadField(d, obj: v, offset: tagOffset))
+	return d
+end 'unionTag'
+
+// dropPending drops the values in flight from index from to index to, newest first.
+function dropPending(mutates l Lowerer, first Count, past Count)
+	var i = past
+	while i > first 'back'
+		i = pred(i)
+		emitDrop(l, d: l.pendingAt(i).clone())
+	end 'back'
+end 'dropPending'
+
+// takePending takes the values in flight past the first n out of the list, newest first, for a failure that hands them on
+// instead of dropping them.
+function takePending(mutates l Lowerer, first Count) returns PendingList
+	var taken = PendingList.create(0)
+	while l.pending.count() > first 'take'
+		taken.push(l.pending.pop())
+	end 'take'
+	return taken
+end 'takePending'
+
+// restorePending puts back in flight the values that takePending took, oldest first as they were.
+function restorePending(mutates l Lowerer, consumes taken PendingList)
+	var rest = taken
+	while rest.count() > 0 'restore'
+		l.pending.push(rest.pop())
+	end 'restore'
+	rest.dropEmpty()
+end 'restorePending'
+
+// unwindTo drops what the scopes from depth inwards hold, and what the scope below them took on after it held mark drops.
+function unwindTo(mutates l Lowerer, p ast.Project, ms ast.ModuleState, depth Count, mark Count)
+	unwind(l, p: p, ms: ms, depth: depth)
+	let below = pred(depth)
+	var i = l.scopeAt(below).drops.count()
+	while i > mark 'back'
+		i = pred(i)
+		emitDrop(l, d: l.scopeAt(below).dropAt(i).clone())
+	end 'back'
+end 'unwindTo'
+
+// visitThrowStmt lowers a throw: a failure with the error its value is a case of, which goes to the innermost try's
+// handler, or with none out of the function.
+function visitThrowStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let valueNode = ast.throwStmtValue(p.moduleAt(l.mi).tree, id: s)
+	let thrown = exprType(p, module: l.module, node: valueNode)
+	let mark = l.pending.count()
+	let value = lowerExpr(l, p: p, ms: ms, e: valueNode)
+	// The throw takes the value: a failure from here on hands it to the caller or to a handler, and drops nothing of it.
+	popPending(l, n: mark)
+	var err = value
+	let applied = applyType(l, p: p, ms: ms, t: thrown)
+	if not errorInBox(ms.types, reads: p.types, t: applied) 'word'
+		let biasReg = konst(l, value: errorBias(ms.types, reads: p.types, t: applied))
+		err = wrappingBin(l, op: BinOp.binAdd, a: value, b: biasReg, kind: IrKind.kindScalar)
+	end 'word' else 'box'
+		err = wrappedError(l, p: p, ms: ms, value: value, t: applied)
+	end 'box'
+	let added = enterPropagating(l)
+	let errDrop = errorDropType(l, p: p, ms: ms, t: thrown)
+	l.thrownTy = applied
+	l.thrownAt = s
+	let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(ms.types, reads: p.types, t: applied))
+	l.thrownTy = ast.noType
+	seal(l, t: newJump(stub))
+	if added then leaveTry(l)
+end 'visitThrowStmt'
+
+// errorDropType is the type that drops the error of the type t, which is noType for an enum: its errors are numbers.
+export function errorDropType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	let ty = dropType(l, p: p, ms: ms, t: t)
+	if not errorInBox(ms.types, reads: p.types, t: ty) then return ast.noType
+	return errorBoxType(ms, p: p, t: ty)
+end 'errorDropType'
+
+// errorBoxType is the type of the box that a thrown error of the union t is: the union's own, or the one-element tuple that
+// holds a union in the null form (errorWrapped).
+export function errorBoxType(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns ast.TypeID
+	if not errorWrapped(ms.types, reads: p.types, t: t) then return t
+	var elems = ast.TypeIDList.create(0)
+	elems.push(t)
+	return ast.tupleType(ms.types, reads: p.types, elems: elems)
+end 'errorBoxType'
+
+// wrappedError is the error that a throw of value, of the union t, hands on: the value, or the box of one word that holds it
+// where its 0 would say no failure.
+function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID) returns Reg
+	if not errorWrapped(ms.types, reads: p.types, t: t) then return value
+	let box = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newAlloc(box, bytes: boxBytes(1, tagged: false), drop: 0))
+	emit(l, i: newStoreField(box, offset: fieldOffset(0, tagged: false), src: value, borrow: false))
+	return box
+end 'wrappedError'
+
+// unwrappedError is the value of the error err, whose box is of the type errDrop, that a handler binds: the union held in the
+// box of one word that wrappedError made, which is freed, or err itself.
+function unwrappedError(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err Reg, errDrop ast.TypeID) returns Reg
+	if not ast.isTupleType(ms.types, reads: p.types, t: errDrop) then return err
+	let addr = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFieldAddr(addr, obj: err, offset: fieldOffset(0, tagged: false)))
+	let v = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newMoveAt(v, addr: addr))
+	emitDropReg(l, src: err, ty: errDrop)
+	return v
+end 'unwrappedError'
+
+// tryBindingSlot is the slot of the error that the handler of the try at node names, noSlot for one that names none.
+function tryBindingSlot(l Lowerer, p ast.Project, node ast.NodeID) returns Index
+	let local = localOfNode(p, module: l.module, node: node)
+	if local == ast.noLocal then return noSlot
+	return indexOf(slotOf(localEntry(p, module: l.fnModule, id: local)))
+end 'tryBindingSlot'
+
+// visitTryStmt lowers a try block: the body with its failures going to the handler, or, with no handler, onwards.
+function visitTryStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	if not ast.tryStmtHasOtherwise(p.moduleAt(l.mi).tree, id: s) 'plain'
+		let added = enterPropagating(l)
+		lowerBlock(l, p: p, ms: ms, ref: ast.tryStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+		if added then leaveTry(l)
+		return
+	end 'plain'
+	let handler = l.b.newBlock()
+	let join = l.b.newBlock()
+	_ = enterTry(l, target: handler, binding: tryBindingSlot(l, p: p, node: s))
+	lowerBlock(l, p: p, ms: ms, ref: ast.tryStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	leaveTry(l)
+	goTo(l, target: join)
+	l.cur = handler
+	lowerBlockOwning(l, p: p, ms: ms, ref: ast.tryStmtHandlerRef(p.moduleAt(l.mi).tree, id: s), owned: localOfNode(p, module: l.module, node: s))
+	goTo(l, target: join)
+	l.cur = join
+end 'visitTryStmt'
+
+// visitIfTryStmt lowers a conditional try: its call with the failures going to the else block, and then the block that
+// runs when the call succeeds, which owns the result the call gave. A failure of that block is not the call's, so the try
+// ends before it. The temporaries of the call are a scope of their own, which a failure drops and the block that runs on
+// success ends: both paths go on to the same join, which would drop them a second time on the failure's if the statement
+// held them.
+function visitIfTryStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let call = ast.ifTryStmtCall(p.moduleAt(l.mi).tree, id: s)
+	let failed = l.b.newBlock()
+	let join = l.b.newBlock()
+	_ = enterTry(l, target: failed, binding: tryBindingSlot(l, p: p, node: call))
+	pushScope(l, block: false)
+	let v = lowerExpr(l, p: p, ms: ms, e: call)
+	if ast.ifTryStmtName(p.moduleAt(l.mi).tree, id: s) != "" 'bind'
+		let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
+		emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: false))
+		leaveTry(l)
+		pushScope(l, block: true)
+		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+	end 'bind' else 'bare'
+		leaveTry(l)
+		pushScope(l, block: true)
+	end 'bare'
+	lowerBlock(l, p: p, ms: ms, ref: ast.ifTryStmtThenRef(p.moduleAt(l.mi).tree, id: s))
+	popScope(l, p: p, ms: ms)
+	popScope(l, p: p, ms: ms)
+	goTo(l, target: join)
+	l.cur = failed
+	if ast.ifTryStmtHasElse(p.moduleAt(l.mi).tree, id: s) 'else'
+		lowerBlockOwning(l, p: p, ms: ms, ref: ast.ifTryStmtElseRef(p.moduleAt(l.mi).tree, id: s), owned: localOfNode(p, module: l.module, node: call))
+	end 'else'
+	goTo(l, target: join)
+	l.cur = join
+end 'visitIfTryStmt'
+
+// visitTryExpr lowers a try that gives a value on a failure: its expression and the value 'otherwise' gives are the two
+// branches of a value, as a conditional's are. One that ignores a failure has no value, and its failure goes on after it.
+function visitTryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	if ast.tryExprIgnore(p.moduleAt(l.mi).tree, id: e) 'ignore'
+		let join = l.b.newBlock()
+		_ = enterTry(l, target: join, binding: noSlot)
+		pushScope(l, block: false)
+		_ = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
+		popScope(l, p: p, ms: ms)
+		leaveTry(l)
+		goTo(l, target: join)
+		return konst(l, value: 0 as Word)
+	end 'ignore'
+	let handler = ast.tryExprHandler(p.moduleAt(l.mi).tree, id: e)
+	if handler != 0 'handler'
+		let onFailure = l.b.newBlock()
+		let join = l.b.newBlock()
+		_ = enterTry(l, target: onFailure, binding: tryBindingSlot(l, p: p, node: e))
+		pushScope(l, block: false)
+		_ = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
+		popScope(l, p: p, ms: ms)
+		leaveTry(l)
+		goTo(l, target: join)
+		l.cur = onFailure
+		lowerBlockOwning(l, p: p, ms: ms, ref: ast.handlerBlockBodyRef(p.moduleAt(l.mi).tree, id: handler), owned: localOfNode(p, module: l.module, node: e))
+		goTo(l, target: join)
+		return konst(l, value: 0 as Word)
+	end 'handler'
+	if ast.isLentTry(p.typingAt(l.mi), e: e) then return lentTry(l, p: p, ms: ms, e: e)
+	let typ = exprType(p, module: l.module, node: e)
+	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
+	let other = l.b.newBlock()
+	let join = l.b.newBlock()
+	_ = enterTry(l, target: other, binding: noSlot)
+	pushScope(l, block: false)
+	storeConverted(l, p: p, ms: ms, slot: result, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e), target: typ)
+	popScope(l, p: p, ms: ms)
+	leaveTry(l)
+	goTo(l, target: join)
+	l.cur = other
+	pushScope(l, block: false)
+	storeConverted(l, p: p, ms: ms, slot: result, e: ast.tryExprValue(p.moduleAt(l.mi).tree, id: e), target: typ)
+	popScope(l, p: p, ms: ms)
+	goTo(l, target: join)
+	return fetch(l, slot: result)
+end 'visitTryExpr'
+
+// lentTry lowers a try that lends the place its call lends on a success and its fallback on a failure (ast.isLentTry):
+// the result is a borrow on either path, and a fallback made here moves into the local the checker gave it, which the
+// enclosing block owns and ends (dropping what a success left empty does nothing).
+function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	let typ = exprType(p, module: l.module, node: e)
+	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
+	var holder = noSlot
+	let fallbackNode = ast.tryFallback(p.moduleAt(l.mi).tree, e: e)
+	if p.typingAt(l.mi).nodeLocals.has(fallbackNode as Count) 'held'
+		let loc = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: fallbackNode))
+		holder = indexOf(slotOf(loc))
+		ownLocal(l, p: p, ms: ms, slot: slotOf(loc), t: loc.ty)
+	end 'held'
+	let other = l.b.newBlock()
+	let join = l.b.newBlock()
+	_ = enterTry(l, target: other, binding: noSlot)
+	pushScope(l, block: false)
+	let lent = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
+	emit(l, i: newStoreSlot(result, src: lent, borrow: true))
+	popScope(l, p: p, ms: ms)
+	leaveTry(l)
+	goTo(l, target: join)
+	l.cur = other
+	pushScope(l, block: false)
+	let inFlight = l.pending.count()
+	let fallback = lowerExpr(l, p: p, ms: ms, e: fallbackNode)
+	if holder != noSlot 'own'
+		emit(l, i: newStoreSlot(slotIndex(holder), src: fallback, borrow: false))
+		popPending(l, n: inFlight)
+		let held = newReg(l, kind: slotKind(l, slot: slotIndex(holder)))
+		emit(l, i: newLoadSlot(held, slot: slotIndex(holder)))
+		emit(l, i: newStoreSlot(result, src: held, borrow: true))
+	end 'own' else 'borrowed'
+		emit(l, i: newStoreSlot(result, src: fallback, borrow: true))
+	end 'borrowed'
+	popScope(l, p: p, ms: ms)
+	goTo(l, target: join)
+	l.cur = join
+	let d = newReg(l, kind: slotKind(l, slot: result))
+	emit(l, i: newLoadSlot(d, slot: result))
+	return d
+end 'lentTry'
+
+// lowerThrough lowers a try whose value is its expression's, which passes a failure on or leaves the statement with a
+// return, a break, a continue or a throw, or with a handler block that leaves.
+function lowerThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID) returns Reg
+	return lowerThroughAs(l, p: p, ms: ms, t: t, gives: Covered.coveredValue)
+end 'lowerThrough'
+
+// Covered is what lowerThroughAs gives of the expression a try covers: its value; the place a call takes by address
+// (address), which may be a slot of this frame that holds a byte of an array until the call returns; or the place a
+// function lends by address (wordPlace), which outlives the frame and so is never such a slot.
+enum Covered
+	coveredValue
+	coveredPlace
+	coveredLent
+end 'Covered'
+
+// lowerThroughAs is lowerThrough giving what gives says of the expression the try covers: a place that a throwing method
+// lends to be changed is the try's place, which no failure reaches, since a failure leaves.
+function lowerThroughAs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg
+	if ast.propagates(p.moduleAt(l.mi).tree, e: t) 'propagates'
+		let added = enterPropagating(l)
+		let v = coveredBy(l, p: p, ms: ms, t: t, gives: gives)
+		if added then leaveTry(l)
+		return v
+	end 'propagates'
+	let exit = l.b.newBlock()
+	let h = enterPanickingTry(l, target: exit, binding: tryBindingSlot(l, p: p, node: t), panics: constantPanic(l, p: p, t: t))
+	let v = coveredBy(l, p: p, ms: ms, t: t, gives: gives)
+	leaveTry(l)
+	lowerTryExit(l, p: p, ms: ms, t: t, h: h, exit: exit)
+	return v
+end 'lowerThroughAs'
+
+// constantPanic is the panic of the try t where its 'otherwise' is a panic whose message is a literal with no
+// interpolation, which a checked element entry can carry (failingAccess), or 0.
+function constantPanic(l Lowerer, p ast.Project, t ast.NodeID) returns ast.NodeID
+	let m = loweredModule(l, p: p)
+	if not ast.panicsOnFailure(m.tree, e: t) then return 0 as ast.NodeID
+	let panics = ast.tryFallback(m.tree, e: t)
+	let message = ast.panicExprMessage(m.tree, id: panics)
+	if m.tree.kindOf(message) != ast.NodeKind.strLit or not m.tree.strIsPlain(ast.strLitPartsRef(m.tree, id: message)) then return 0 as ast.NodeID
+	return panics
+end 'constantPanic'
+
+// failingAccess is whether the access being lowered goes to the innermost try where its index is outside, and that try's
+// 'otherwise' is a panic with a constant message: then the access is the checked element entry, which
+// carries the panic (IrFunction.failStarts) and makes it itself where the index is outside, so its check is the entry's
+// own, expanded late, and the try's handler is not reached from it. The next checked entry lowered takes the failure
+// (takeFailure).
+function failingAccess(mutates l Lowerer, p ast.Project) returns bool
+	let n = l.handlers.count()
+	if n == 0 then return false
+	let panics = (try l.handlers.get(pred(n)) otherwise panic("lower: a try past the handlers")).panics
+	if panics == 0 then return false
+	let m = loweredModule(l, p: p)
+	let message = ast.panicExprMessage(m.tree, id: panics)
+	let site = ast.panicLocation(m, offset: m.tree.startOf(panics))
+	l.failing = l.b.failure(site, message: plainText(l, p: p, e: message))
+	return true
+end 'failingAccess'
+
+// loweredModule is the module whose source is being lowered.
+function loweredModule(l Lowerer, p ast.Project) returns borrowed ast.Module
+	return try p.modules.get(l.mi) otherwise panic("lower: the module being lowered is not the project's")
+end 'loweredModule'
+
+// takeFailure gives the entry whose call was just emitted the failure that failingAccess set, if one waits.
+function takeFailure(mutates l Lowerer, call Instr)
+	if l.failing == noFailure then return
+	l.b.f.keepFailure(callRuntimeArgsStart(call), text: l.failing)
+	l.failing = noFailure
+end 'takeFailure'
+
+// tookFailure holds that the access failingAccess was for carried its failure.
+function tookFailure(l Lowerer)
+	if l.failing != noFailure then panic("lower: an access that carries a try's panic made no checked entry")
+end 'tookFailure'
+
+// appendSliceThrough lowers an append whose argument is the try t of a slice made for it alone (fusableSlice): the slice's
+// bounds checked as its own are, with a failure going where the try sends it, and then the span appended to arr straight
+// from the slice's array, so no array is made for the slice and its elements are copied once.
+function appendSliceThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, slice CallSite, box ArrayBox, arr Reg)
+	if ast.propagates(p.moduleAt(l.mi).tree, e: t) 'propagates'
+		let added = enterPropagating(l)
+		appendSliceOf(l, p: p, ms: ms, slice: slice, box: box, arr: arr)
+		if added then leaveTry(l)
+		return
+	end 'propagates'
+	let exit = l.b.newBlock()
+	let h = enterTry(l, target: exit, binding: tryBindingSlot(l, p: p, node: t))
+	appendSliceOf(l, p: p, ms: ms, slice: slice, box: box, arr: arr)
+	leaveTry(l)
+	lowerTryExit(l, p: p, ms: ms, t: t, h: h, exit: exit)
+end 'appendSliceThrough'
+
+// lowerTryExit lowers where a failure of the try t goes, the block exit, which leaves the statement: its handler block, its
+// panic, or its return, break, continue or throw. The code after the try goes on in the block it was in.
+function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, h TryHandler, exit BlockID)
+	let resume = l.cur
+	l.cur = exit
+	let saved = atTryStartBegin(l, p: p, h: h)
+	let ret = ast.tryExprRet(p.moduleAt(l.mi).tree, id: t)
+	let brk = ast.tryExprBrk(p.moduleAt(l.mi).tree, id: t)
+	let cont = ast.tryExprCont(p.moduleAt(l.mi).tree, id: t)
+	let thr = ast.tryExprThr(p.moduleAt(l.mi).tree, id: t)
+	let handler = ast.tryExprHandler(p.moduleAt(l.mi).tree, id: t)
+	if handler != 0 'handler'
+		lowerBlockOwning(l, p: p, ms: ms, ref: ast.handlerBlockBodyRef(p.moduleAt(l.mi).tree, id: handler), owned: localOfNode(p, module: l.module, node: t))
+		// The handler leaves on every path (ast.isTransparent), so where its last statement is a match whose arms each jump
+		// out, the block after the match is never reached.
+		if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newTrap())
+	end 'handler' else if ast.panicsOnFailure(p.moduleAt(l.mi).tree, e: t) 'panic'
+		_ = lowerExpr(l, p: p, ms: ms, e: ast.tryFallback(p.moduleAt(l.mi).tree, e: t))
+	end 'panic' else if ret != 0 'ret'
+		visitReturnStmt(l, p: p, ms: ms, s: ret)
+	end 'ret' else if brk != 0 'brk'
+		visitBreakStmt(l, p: p, ms: ms, s: brk)
+	end 'brk' else if cont != 0 'cont'
+		visitContinueStmt(l, p: p, ms: ms, s: cont)
+	end 'cont' else if thr != 0 'thr'
+		visitThrowStmt(l, p: p, ms: ms, s: thr)
+	end 'thr' else 'none'
+		panic("lower: a try with no handler is lowered as one that passes its failures on")
+	end 'none'
+	atTryStartEnd(l, h: h, saved: saved)
+	l.cur = resume
+end 'lowerTryExit'
+
+// coveredBy is what gives says of the expression the try t covers.
+function coveredBy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg
+	let covered = ast.tryExprE(p.moduleAt(l.mi).tree, id: t)
+	return match gives 'gives'
+		coveredValue gives lowerExpr(l, p: p, ms: ms, e: covered)
+		coveredPlace gives address(l, p: p, ms: ms, e: covered)
+		coveredLent gives wordPlace(l, p: p, ms: ms, e: covered)
+	end 'gives'
+end 'coveredBy'
+
+// TrySaved is what code that runs after a failure sets aside: the values in flight where the failure happened, and the
+// drops the try's code made in the scope below it.
+export type TrySaved
+	export var inFlight as PendingList
+	export var made as PendingList
+
+	export static function make(consumes inFlight PendingList, consumes made PendingList) returns TrySaved
+		return TrySaved{inFlight: inFlight, made: made}
+	end 'make'
+end 'TrySaved'
+
+// atTryStartBegin starts lowering code that runs after a failure has left what the try covered: it leaves the statement
+// too, so the values in flight where the try began are dropped, and what the try's code made, which the failure dropped
+// already, is not dropped again.
+function atTryStartBegin(mutates l Lowerer, p ast.Project, h TryHandler) returns TrySaved
+	let inFlight = l.pending.clone()
+	dropPending(l, first: 0 as Count, past: h.pending)
+	l.pending = PendingList.create(0)
+	let below = pred(h.depth)
+	var made = PendingList.create(0)
+	for i in h.mark upto l.scopeAt(below).drops.count() 'made'
+		made.push(l.scopeAt(below).dropAt(i).clone())
+	end 'made'
+	while l.scopeAt(below).drops.count() > h.mark 'cut'
+		try l.scopeAt(below).drops.pop() otherwise ignore
+	end 'cut'
+	return TrySaved.make(inFlight, made: made)
+end 'atTryStartBegin'
+
+// atTryStartEnd puts back what atTryStartBegin set aside.
+function atTryStartEnd(mutates l Lowerer, h TryHandler, saved TrySaved)
+	let below = pred(h.depth)
+	while l.scopeAt(below).drops.count() > h.mark 'cut'
+		try l.scopeAt(below).drops.pop() otherwise ignore
+	end 'cut'
+	for i in 0 upto saved.made.count() 'made'
+		l.scopeAt(below).drops.push(saved.made.get(i).clone())
+	end 'made'
+	l.pending = saved.inFlight.clone()
+end 'atTryStartEnd'

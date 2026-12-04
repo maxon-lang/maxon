@@ -46,8 +46,10 @@ error E3009: specs/invalid-cast/error.string-to-int.maxon:6:14: Cannot cast from
 ```
 
 <!-- test: error.struct-to-int -->
+<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 200)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -91,12 +93,14 @@ error E3009: specs/invalid-cast/error.struct-to-string.maxon:14:14: Cannot cast 
 ```
 
 <!-- test: error.function-to-int -->
+<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 200)
+
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
@@ -112,7 +116,9 @@ error E3009: specs/invalid-cast/error.function-to-int.maxon:11:14: Cannot cast f
 <!-- test: valid.compatible-casts-still-compile -->
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Big = int(0 to 1000)
+
 typealias Ratio = float(f64.min to f64.max)
 
 function isPositive(r Ratio) returns bool
@@ -125,7 +131,7 @@ end 'seed'
 
 function main() returns ExitCode
 	let big = seed()
-	let small = big as Small
+	let small = try big as Small otherwise panic("out of range")
 	let r = 42 as Ratio
 	if isPositive(r) 'ok'
 		return small

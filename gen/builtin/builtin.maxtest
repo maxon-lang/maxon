@@ -1,0 +1,400 @@
+// The table of the built-in types read and refused on small tables, and the reader of a type or a parameter cell.
+
+let smallTable = "prim\tByte\tb.byteTy\nbuiltin\tArray\tArray\tElement\t-\tmanaged\t-\t-\t-\t-\t-\nbuiltin\tManagedMemory\t__ManagedMemory\tT\tArray\tmanaged\t-\tthe raw buffer type is nameable\tuse 'Array'\t-\t-\ntypealias\tByteArray\tArray with Byte\tbyteArrayBrand\nrecord\tKeyRange\tKeyRange\tK\t-\t-\nfield\tKeyRange\tprivate let start K\nunion\tWaitDeadline\tWaitDeadline\t-\ncase\tWaitDeadline\tnone\tWaitDeadlineNone\ncase\tWaitDeadline\twithin\tWaitDeadlineWithin\npayload\tWaitDeadline\twithin\ttimeoutMs Count\nenum\tCastError\tCastError\ncase\tCastError\totherType\tErrorCastOtherType\nview\tArray\tmanaged\tManagedMemory\ta raw buffer is reachable\tuse the 'Array' methods\ncapability\tCopyable\n"
+
+// tableProblem is the refusal of a table's text, or empty where it is read and checked.
+function tableProblem(src String) returns String
+	let t = try parseTypes(src) otherwise (error) 'table'
+		return error.text()
+	end 'table'
+	try checkTypes(t) otherwise (error) 'check'
+		return error.text()
+	end 'check'
+	return ""
+end 'tableProblem'
+
+function expectProblem(src String, want String, what String)
+	let got = tableProblem(src)
+	if want == "" and got != "" then panic("{what}: {got}")
+	if want != "" and got != want then panic("{what}: problem {output.quoted(got)}, want {output.quoted(want)}")
+end 'expectProblem'
+
+function smallWith(old String, new String) returns String
+	if not smallTable.contains(old) then panic("the small table has no {output.quoted(old)}")
+	return smallTable.replaceFirst(old, with: new)
+end 'smallWith'
+
+// written is a type as a cell writes it, its brand after a slash.
+function written(t TypeExpr) returns String
+	var text = t.name.clone()
+	if t.args.count() > 0 'args'
+		var args = StringArray.create(0)
+		for a in t.args 'each'
+			args.push(written(a))
+		end 'each'
+		text = "{text} with ({output.joined(args, separator: ", ")})"
+	end 'args'
+	if t.brand != "" then text = "{text}/{t.brand}"
+	return text
+end 'written'
+
+test 'a small table is read with its nested rows'
+	let t = try parseTypes(smallTable) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	expectProblem(smallTable, want: "", what: "the small table")
+	if t.builtins.count() != 2 or not t.builtins.first().managed or t.builtins.first().raw then panic("the builtin rows")
+	if not t.builtins.last().raw or t.builtins.last().named.instead != "use 'Array'" or t.builtins.last().methods.what != "" then panic("a raw builtin row")
+	if t.records.last().fields.count() != 1 or t.records.last().params.count() != 1 then panic("a record's field")
+	if t.unions.last().cases.count() != 2 or t.unions.last().cases.last().payload.count() != 1 then panic("a union's cases and payload")
+	if t.enums.last().cases.count() != 1 or t.enums.last().cases.last().constant != "ErrorCastOtherType" then panic("an enum's case")
+	if t.aliases.last().brand != "byteArrayBrand" or t.capabilities.count() != 1 then panic("a typealias and a capability")
+end 'a small table is read with its nested rows'
+
+test 'a row the table cannot read is refused at its line'
+	expectProblem(smallWith("capability\t", new: "capabilities\t"), want: "{tablePath}:14: \"capabilities\" is no kind of row", what: "a kind")
+	expectProblem(smallWith("capability\tCopyable", new: "capability\tCopyable\tDroppable"), want: "{tablePath}:14: a capability row has 2 tab-separated columns, found 3", what: "the columns")
+	expectProblem(smallWith("field\tKeyRange", new: "field\tKeyRanges"), want: "{tablePath}:6: a field of KeyRanges, which is not the record above it", what: "a field")
+	expectProblem(smallWith("case\tCastError", new: "case\tWaitDeadline"), want: "{tablePath}:12: a case of WaitDeadline, which is not the union or enum above it", what: "a case")
+	expectProblem(smallWith("payload\tWaitDeadline\twithin", new: "payload\tWaitDeadline\tnone"), want: "{tablePath}:10: a payload of WaitDeadline.none, which is not the union case above it", what: "a payload")
+	expectProblem(smallWith("\tElement\t-\tmanaged\t", new: "\tElement\t-\tmanaged counted\t"), want: "{tablePath}:2: \"counted\" is neither managed nor shared", what: "a flag")
+end 'a row the table cannot read is refused at its line'
+
+test 'a typealias names types of the table with their arguments'
+	expectProblem(smallWith("Array with Byte\t", new: "Array with Bite\t"), want: "ByteArray names the type Bite, which the table does not have", what: "an unknown type")
+	expectProblem(smallWith("Array with Byte\t", new: "Array with (Byte, Byte)\t"), want: "ByteArray writes Array with 2 argument(s); it takes 1", what: "the arguments")
+	expectProblem(smallWith("Array with Byte\t", new: "Array\t"), want: "ByteArray writes Array with 0 argument(s); it takes 1", what: "no arguments")
+	expectProblem(smallWith("Array with Byte\t", new: "Array with Self\t"), want: "ByteArray names Self, and has no owner of its own", what: "Self")
+	expectProblem(smallWith("Array with Byte\t", new: "Array with (Byte\t"), want: "type \"Array with (Byte\" opens its arguments and does not close them", what: "an open list")
+end 'a typealias names types of the table with their arguments'
+
+test 'a native drop is of a library type'
+	expectProblem("{smallTable}nativeDrop\t__ManagedPages\tPagesDrop\n", want: "the native drop of __ManagedPages names no type of a library row", what: "a drop of no library type")
+end 'a native drop is of a library type'
+
+test 'a view is of a generic built-in type as another of as many parameters'
+	expectProblem(smallWith("view\tArray\tmanaged\tManagedMemory", new: "view\tArray\tmanaged\tByte"), want: "view Array.managed: a view is of a generic built-in type, as another built-in type of as many parameters", what: "a view of a prim")
+end 'a view is of a generic built-in type as another of as many parameters'
+
+test 'a library file declares the functions and types its rows name'
+	if declaredFunctions("type T\n\tpublic static function make(x Count) returns T\n\tfunction count() returns Count\nfunction top()\n\texport function  spaced (\n") != ["make", "count"] then panic("the declared functions")
+	if not declaresType("// a T\npublic type Tie\n  export type T\n", name: "T") then panic("an indented exported type")
+	if declaresType("type Tie\ntype T2\n", name: "T") then panic("a longer name")
+end 'a library file declares the functions and types its rows name'
+
+test 'a type cell is read as Maxon writes an instance'
+	let aliases = (try parseTypes(smallTable) otherwise panic("the small table")).aliases.clone()
+	let cases = [["Count", "Count"], ["Array with Byte", "Array with (Byte)"], ["Array with Array with Byte", "Array with (Array with (Byte))"], ["Table with (K, Array with T)", "Table with (K, Array with (T))"], ["ByteArray", "Array with (Byte)/byteArrayBrand"], [" Byte ", "Byte"]]
+	for c in cases 'cases'
+		let text = try c.get(0) otherwise panic("a case")
+		let want = try c.get(1) otherwise panic("a case")
+		let got = written(try parseType(text, aliases: aliases) otherwise panic("{text} refused"))
+		if got != want then panic("{text} read as {got}, want {want}")
+	end 'cases'
+end 'a type cell is read as Maxon writes an instance'
+
+test 'a parameter cell is read with its convention, label and default'
+	let aliases = (try parseTypes(smallTable) otherwise panic("the small table")).aliases.clone()
+	let p = try parseParam("mutates out: Array with Byte", aliases: aliases) otherwise panic("a labelled parameter")
+	if p.conv != "mutates" or p.name != "out" or not p.labelled or p.mayOmitLabel or written(p.ty) != "Array with (Byte)" then panic("a labelled mutates parameter")
+	let q = try parseParam("value? Count", aliases: aliases) otherwise panic("a parameter that may omit its label")
+	if q.conv != "let" or q.name != "value" or not q.mayOmitLabel then panic("a parameter that may omit its label")
+	let d = try parseParam("mode FilePermission = regular", aliases: aliases) otherwise panic("a default")
+	if d.defaultCase != "regular" or d.name != "mode" then panic("a default")
+	let b = try parseParam("data ByteBuffer", aliases: aliases) otherwise panic("a byte buffer")
+	if not b.byteBuffer or b.ty.brand != "byteArrayBrand" then panic("a byte buffer")
+	let a = try parseParam("let values AnyArray", aliases: aliases) otherwise panic("any array")
+	if not a.anyArray or written(a.ty) != "Array with (Byte)" then panic("any array")
+	let refusals = [["count", "parameter \"count\" is not 'convention name Type'"], ["mode X = ", "parameter \"mode X\" has no default after '='"], ["x?: Count", "parameter \"x?: Count\" is both labelled and unlabelled"], ["data: ByteBuffer", "parameter \"data: ByteBuffer\" is a byte buffer and labelled"], ["mutates v AnyArray", "parameter \"mutates v AnyArray\" takes any array, and is labelled or not let"]]
+	for r in refusals 'refusals'
+		let text = try r.get(0) otherwise panic("a refusal")
+		let want = try r.get(1) otherwise panic("a refusal")
+		_ = try parseParam(text, aliases: aliases) otherwise (error) 'refused'
+			if error.text() != want then panic("{text}: {error.text()}, want {want}")
+			continue 'refusals'
+		end 'refused'
+		panic("{text} was not refused")
+	end 'refusals'
+end 'a parameter cell is read with its convention, label and default'
+
+let smallEntries = "unit\tRuntime\tthe runtime unit\nentry\tAlloc\trt.alloc\tRuntime\tinternal\tchange\t(bytes) -> a box\nentry\tWrite\trt.write\tRuntime\tcall\tread\t(handle, byte)\nentry\tTable\tg.table\tRuntime\tglobal\tread\ta global\nfunction\tAlloc\talloc(bytes Byte) Byte\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\n"
+
+// entriesTypes is the small table of types with the result of a runtime function that gives nothing.
+function entriesTypes() returns String
+	return "{smallTable}prim\tVoid\tb.voidTy\n"
+end 'entriesTypes'
+
+// entriesProblem is the refusal of a table of the runtime's entries beside the small table of types, or empty where it is read
+// and checked.
+function entriesProblem(src String) returns String
+	let types = try parseTypes(entriesTypes()) otherwise panic("the small table")
+	let t = try parseEntries(src) otherwise (error) 'table'
+		return error.text()
+	end 'table'
+	_ = try checkEntries(types, t: t) otherwise (error) 'check'
+		return error.text()
+	end 'check'
+	return ""
+end 'entriesProblem'
+
+function expectEntriesProblem(old String, new String, want String)
+	if not smallEntries.contains(old) then panic("the small entries have no {output.quoted(old)}")
+	let got = entriesProblem(smallEntries.replaceFirst(old, with: new))
+	if got != want then panic("{output.quoted(new)}: problem {output.quoted(got)}, want {output.quoted(want)}")
+end 'expectEntriesProblem'
+
+test 'the runtime entries are read with their functions in the order of the entries'
+	let types = try parseTypes(entriesTypes()) otherwise panic("the small table")
+	let t = try parseEntries(smallEntries) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	let funcs = try checkEntries(types, t: t) otherwise (error) 'check'
+		panic("{error.text()}")
+	end 'check'
+	if t.units.count() != 1 or t.entries.count() != 3 or t.functions.count() != 2 then panic("the rows")
+	if funcs.count() != 2 or funcs.first().name != "alloc" or funcs.first().result.name != "Byte" then panic("the function of Alloc")
+	if funcs.last().entry.name != "Write" or funcs.last().params.count() != 2 or funcs.last().result.name != "Void" or funcs.last().params.last().conv != "consumes" then panic("the function of Write")
+end 'the runtime entries are read with their functions in the order of the entries'
+
+test 'a runtime entry or function the table cannot hold is refused'
+	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is no kind of row")
+	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: a entry row has 7 tab-separated columns, found 6")
+	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
+	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
+	expectEntriesProblem("\tcall\tread", new: "\tcall\treads", want: "entry Write says \"reads\" of the arrays it is given, which is none of [read write change]")
+	expectEntriesProblem("function\tWrite", new: "function\tAlloc", want: "entry Alloc has two runtime functions")
+	expectEntriesProblem("function\tWrite", new: "function\tTable", want: "entry Table is a global, which no function defines")
+	expectEntriesProblem("function\tWrite", new: "function\tWritten", want: "runtime function \"write(handle Byte, consumes b Byte)\" names the entry Written, which the table does not have")
+	expectEntriesProblem("alloc(bytes Byte) Byte", new: "alloc bytes", want: "runtime function \"alloc bytes\" is not 'name(param Type, ...) Result'")
+	expectEntriesProblem("alloc(bytes Byte) Byte", new: "(bytes Byte)", want: "runtime function \"(bytes Byte)\" is not 'name(param Type, ...) Result'")
+	expectEntriesProblem("consumes b Byte", new: "mutates b Byte", want: "runtime function \"write(handle Byte, mutates b Byte)\" takes b mutates: the compiler passes an entry values, never places")
+	expectEntriesProblem("alloc(bytes Byte) Byte", new: "alloc(bytes Byte) ByteArray", want: "runtime function \"alloc(bytes Byte) ByteArray\" names Array: a runtime function takes and gives only words, of a type of primTypes")
+	expectEntriesProblem("consumes b Byte", new: "b", want: "parameter \"b\" is not 'convention name Type'")
+end 'a runtime entry or function the table cannot hold is refused'
+
+test 'a native drop names an internal entry'
+	let types = try parseTypes("{entriesTypes()}nativeDrop\t__ManagedPages\tWrite\n") otherwise panic("the small table with a drop")
+	let t = try parseEntries(smallEntries) otherwise panic("the small entries")
+	_ = try checkEntries(types, t: t) otherwise (error) 'check'
+		if error.text() != "the native drop of __ManagedPages names Write, which is no internal entry" then panic("{error.text()}")
+		return
+	end 'check'
+	panic("a drop of a call entry was not refused")
+end 'a native drop names an internal entry'
+
+// Tables are the tables of the built-ins as the repository holds them, which the tests below change a row of; the tests run
+// from the repository's root.
+type Tables
+	var types as Types
+	var runtime as RuntimeTable
+	var rows as Functions
+
+	static function read() returns Tables
+		let types = try readTypes() otherwise panic("the table of the types: run the tests from the repository's root")
+		let runtime = try readEntries() otherwise panic("the table of the entries")
+		let rows = try readFunctions() otherwise panic("the tables of the functions")
+		return Tables{types: types, runtime: runtime, rows: rows}
+	end 'read'
+
+	// problem is the refusal of the tables, or empty where they load.
+	function problem() returns String
+		_ = try loadAll(types, rows: rows, runtime: runtime) otherwise (error) 'refused'
+			return error.text()
+		end 'refused'
+		return ""
+	end 'problem'
+
+	function loaded() returns Built
+		return try loadAll(types, rows: rows, runtime: runtime) otherwise (error) 'refused'
+			panic("{error.text()}")
+		end 'refused'
+	end 'loaded'
+
+	// expectRefused fails unless the tables are refused with a message that holds want.
+	function expectRefused(want String)
+		let got = self.problem()
+		if not got.contains(want) then panic("the tables are refused with {output.quoted(got)}, want one that holds {output.quoted(want)}")
+	end 'expectRefused'
+
+	// at is the place of the row of the owner and the name that has the field, empty for none.
+	function at(owner String, name String, field String) returns Count
+		for (i, f) in rows.enumerated() 'rows'
+			if f.owner == owner and f.name == name and f.field == field then return i as Count
+		end 'rows'
+		panic("no row {owner}.{name} of the field {output.quoted(field)}")
+	end 'at'
+
+	function row(i Count) returns FunctionRow
+		return (try rows.get(i) otherwise panic("a row's place is past the rows")).clone()
+	end 'row'
+
+	function put(mutates self, i Count, f FunctionRow)
+		try rows.set(i, value: f.clone()) otherwise panic("a row's place is past the rows")
+	end 'put'
+end 'Tables'
+
+function intrinsicNamed(b Built, name String) returns Intrinsic
+	for each in b.intrinsics 'intrinsics'
+		if each.name == name then return each.clone()
+	end 'intrinsics'
+	panic("no intrinsic {name}")
+end 'intrinsicNamed'
+
+test 'the twins and the columns of the table'
+	let b = Tables.read().loaded()
+	let twins = [["Array.get", "ArrayGetProven"], ["Array.set", "ArraySetProven"], ["FixedArray.get", "FixedArrayGetProven"], ["FixedArray.set", "FixedArraySetProven"], ["Array.pop", "ArrayPopProven"], ["Array.remove", "ArrayRemoveProven"], ["Array.swapRemove", "ArraySwapRemoveProven"], ["Array.first", "ArrayFirstProven"], ["Array.last", "ArrayLastProven"], ["Array.slice", "ArrayMakeViewProven"]]
+	for want in twins 'twins'
+		let key = try want.get(0) otherwise panic("a twin")
+		let proven = try want.get(1) otherwise panic("a twin")
+		var found = false
+		for f in b.fns 'fns'
+			if f.key() == key and f.row.proven == proven then found = true
+		end 'fns'
+		if not found then panic("{key} has no twin {proven}")
+	end 'twins'
+	let columns = [["ArrayGet", "indexBelow", "keep", "none"], ["ArrayGetProven", "indexBelow", "keep", "none"], ["ArraySetProven", "indexBelow", "keep", "none"], ["ArrayCount", "none", "keep", "count"], ["FixedArrayCount", "none", "keep", "count"], ["ArrayIsEmpty", "none", "keep", "isEmpty"], ["ArrayPush", "none", "growOne", "none"], ["ArrayPop", "nonEmpty", "shrink", "none"], ["ArrayPopProven", "nonEmpty", "shrinkOne", "none"], ["ArrayRemoveProven", "indexBelow", "shrinkOne", "none"], ["ArraySwapRemove", "indexBelow", "shrink", "none"], ["ArraySwapRemoveProven", "indexBelow", "shrinkOne", "none"], ["ArrayLastProven", "nonEmpty", "keep", "none"], ["ArrayResize", "none", "change", "none"], ["ArrayDropEmpty", "none", "change", "none"], ["EnumHash", "none", "keep", "none"], ["ArrayMakeView", "range", "keep", "none"], ["ArrayMakeViewProven", "range", "keep", "none"], ["ArrayViewSlice", "none", "keep", "none"]]
+	for c in columns 'columns'
+		let got = intrinsicNamed(b, name: try c.get(0) otherwise panic("a column"))
+		let says = "{got.name} {got.requirement} {got.count} {got.measure}"
+		if says != output.joined(c, separator: " ") then panic("{says}, want {output.joined(c, separator: " ")}")
+	end 'columns'
+end 'the twins and the columns of the table'
+
+test 'a word read needs the bytes it reads in the count, and every other access one element'
+	let b = Tables.read().loaded()
+	let widths = [["StringReadWord64", "room", "8"], ["StringReadWord64Proven", "room", "8"], ["StringReadWord32", "room", "4"], ["StringReadWord32Proven", "room", "4"], ["StringReadWord16", "room", "2"], ["StringReadWord16Proven", "room", "2"], ["ArrayReadWord64", "room", "8"], ["ArrayReadWord32Proven", "room", "4"], ["ArrayReadWord16", "room", "2"], ["ArrayGet", "indexBelow", "1"], ["ArrayPop", "nonEmpty", "1"]]
+	for w in widths 'widths'
+		let got = intrinsicNamed(b, name: try w.get(0) otherwise panic("a width"))
+		if got.requirement != (try w.get(1) otherwise panic("a width")) or "{got.width}" != (try w.get(2) otherwise panic("a width")) then panic("{got.name} requires {got.requirement} of width {got.width}")
+	end 'widths'
+	if intrinsicNamed(b, name: "StringByteLength").measure != "count" then panic("String.byteLength is not a measured count")
+end 'a word read needs the bytes it reads in the count, and every other access one element'
+
+test 'a width is a room row of a width, and its twin of the same'
+	var t = Tables.read()
+	for mutates f in t.rows 'twin'
+		if f.intrinsic == "StringReadWord64Proven" then f.width = 4
+	end 'twin'
+	t.expectRefused("its twin StringReadWord64Proven needs")
+	var u = Tables.read()
+	let get = u.at("Array", name: "get", field: "")
+	var g = u.row(get)
+	g.width = 2
+	u.put(get, f: g)
+	u.expectRefused("no other row has one")
+	var v = Tables.read()
+	let read = v.at("String", name: "readWord64", field: "")
+	var r = v.row(read)
+	r.width = 0
+	v.put(read, f: r)
+	v.expectRefused("says no Width")
+end 'a width is a room row of a width, and its twin of the same'
+
+test 'a twin stands in for its row'
+	var t = Tables.read()
+	for mutates f in t.rows 'throws'
+		if f.intrinsic == "ArrayGetProven" then f.thrown = "ArrayError"
+	end 'throws'
+	t.expectRefused("twin ArrayGetProven throws")
+	var u = Tables.read()
+	let twin = u.at("Array", name: "get", field: "ArrayGetProven")
+	var tw = u.row(twin)
+	tw.result = "Bool"
+	u.put(twin, f: tw)
+	u.expectRefused("differs in its owner")
+	var v = Tables.read()
+	let get = v.at("Array", name: "get", field: "")
+	var g = v.row(get)
+	g.proven = "NoSuchTwin"
+	v.put(get, f: g)
+	v.expectRefused("which no row has")
+	var w = Tables.read()
+	for mutates f in w.rows 'nothing'
+		if f.intrinsic == "ArrayGet" or f.intrinsic == "ArrayGetProven" then f.requirement = ""
+	end 'nothing'
+	w.expectRefused("Requires nothing")
+	var x = Tables.read()
+	for mutates f in x.rows 'fact'
+		if f.intrinsic == "ArraySetProven" then f.requirement = "nonEmpty"
+	end 'fact'
+	x.expectRefused("its twin ArraySetProven needs")
+	var y = Tables.read()
+	for mutates f in y.rows 'count'
+		if f.intrinsic == "ArraySetProven" then f.count = "change"
+	end 'count'
+	y.expectRefused("its twin ArraySetProven needs")
+end 'a twin stands in for its row'
+
+// changed is the tables with the column of the row of the owner and the name that has no field set to a value.
+function changed(owner String, name String, column String, value String) returns Tables
+	var t = Tables.read()
+	let i = t.at(owner, name: name, field: "")
+	var f = t.row(i)
+	if column == "requires" then f.requirement = value.clone()
+	if column == "count" then f.count = value.clone()
+	if column == "measure" then f.measure = value.clone()
+	if column == "spans" then f.spans = value.clone()
+	t.put(i, f: f)
+	return t
+end 'changed'
+
+test 'a column says a value of its own of a row it describes'
+	changed("FixedArray", name: "get", column: "requires", value: "nonEmpty").expectRefused("disagree on Requires")
+	changed("Array", name: "count", column: "measure", value: "size").expectRefused("which is none of")
+	changed("Array", name: "slice", column: "count", value: "shrink").expectRefused("no row of it mutates or consumes its receiver")
+	changed("Array", name: "count", column: "requires", value: "range").expectRefused("names arguments 0 and 1")
+	changed("Array", name: "count", column: "requires", value: "indexBelow").expectRefused("names argument 0")
+	changed("Array", name: "isEmpty", column: "measure", value: "count").expectRefused("gives a Count")
+	changed("", name: "freeze", column: "count", value: "keep").expectRefused("describe a method")
+end 'a column says a value of its own of a row it describes'
+
+test 'a row whose let arrays take a view names a span entry that takes them'
+	let b = Tables.read().loaded()
+	let want = [["Builtins.aesGcmInit", "AesGcmInitSpans", "1"], ["Builtins.aesGcmSeal", "AesGcmSealSpans", "3"], ["Builtins.aesGcmOpen", "AesGcmOpenSpans", "3"], ["Builtins.aesGcmSealRange", "AesGcmSealRangeSpans", "2"], ["Builtins.aesGcmOpenRange", "AesGcmOpenRangeSpans", "2"], ["Builtins.chacha20Xor", "ChaCha20XorSpans", "3"], ["Builtins.chacha20XorRange", "ChaCha20XorRangeSpans", "2"], ["String.from", "BytesToStringSpan", "1"], ["File.writeBinary", "OsWriteBinaryModeSpan", "1"], ["Builtins.readBigEndian", "inline", "1"], ["Builtins.readLittleEndian", "inline", "1"]]
+	var spanned = 0 as Count
+	for f in b.fns 'fns'
+		if f.row.spans == "" then continue 'fns'
+		spanned = spanned + 1
+		var found = false
+		for w in want 'want'
+			if output.joined(w, separator: " ") == "{f.key()} {f.row.spans} {spanReads(f)}" then found = true
+		end 'want'
+		if not found then panic("{f.key()} has the span entry {f.row.spans} over {spanReads(f)} parameters")
+	end 'fns'
+	if spanned != want.count() then panic("{spanned} rows have a span entry, want {want.count()}")
+	changed("Builtins", name: "cpuHasAes", column: "spans", value: "AesGcmSealSpans").expectRefused("no let array parameter")
+	changed("Builtins", name: "aesGcmSeal", column: "spans", value: "AesGcmSealTwin").expectRefused("no entry the IR calls")
+	changed("Builtins", name: "aesGcmSeal", column: "spans", value: "BytesToStringSpan").expectRefused("fewer words than three")
+	var t = Tables.read()
+	let seal = t.at("Builtins", name: "aesGcmSeal", field: "")
+	var s = t.row(seal)
+	s.whole.push(1)
+	t.put(seal, f: s)
+	t.expectRefused("Whole names argument 1")
+	var u = Tables.read()
+	let init = u.at("Builtins", name: "aesGcmInit", field: "")
+	var i = u.row(init)
+	i.spans = ""
+	i.whole.push(1)
+	u.put(init, f: i)
+	u.expectRefused("has no Spans")
+end 'a row whose let arrays take a view names a span entry that takes them'
+
+test 'a function row is read with its facts and its raw row'
+	var fs = Functions.create(0)
+	try parseFunctions(fs, src: "function\tArray\tget\t-\tindex ElementIndex, to: Table with (K, T)\tElement\tArrayError\tArrayGet\tlends requires=indexBelow bound=T:Copyable width=8 whole=0 whole=2\t-\nraw\tthe raw get\tuse get\thidden\n", path: "t.tsv") otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	let f = fs.first()
+	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or f.requirement != "indexBelow" or f.bounds != ["T Copyable"] or f.width != 8 or f.whole.count() != 2 then panic("the function row")
+	if not f.raw or not f.rawHidden or f.rawSurface.instead != "use get" then panic("the raw row")
+	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is neither static, mutates, consumes nor -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is not a number"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"]]
+	for r in refusals 'refusals'
+		var rows = Functions.create(0)
+		try parseFunctions(rows, src: try r.get(0) otherwise panic("a refusal"), path: "t.tsv") otherwise (error) 'refused'
+			if error.text() != (try r.get(1) otherwise panic("a refusal")) then panic("{error.text()}")
+			continue 'refusals'
+		end 'refused'
+		panic("{try r.get(0) otherwise panic("a refusal")} was not refused")
+	end 'refusals'
+end 'a function row is read with its facts and its raw row'

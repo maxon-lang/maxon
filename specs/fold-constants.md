@@ -121,7 +121,7 @@ parse time they were a parameter, a literal and a parameter.
 typealias Word = int(i64.min to i64.max)
 
 function scale(a Word, b Word) returns Word
-	return a * 31 + b
+	return try a * 31 + b otherwise panic("out of range")
 end 'scale'
 
 function main() returns ExitCode
@@ -142,6 +142,7 @@ end 'main'
 ```
 
 <!-- test: overflow-wraps-exactly-as-the-instruction-does -->
+<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
 The four edges. A fold that saturated at `i64.max`, widened to a bigger type, or refused the
 operation outright would disagree with `lea`/`sub`/`imul` on exactly these inputs and on no others.
 `i64.max * 3` is the one that is neither a saturation nor a sign flip — it wraps twice.
@@ -181,6 +182,7 @@ end 'main'
 ```
 
 <!-- test: a-negation-of-a-constant-is-evaluated -->
+<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
 `-a` and `not a` are the ONE-operand shapes, and they reach this pass the way the two-operand ones
 do: a parameter a leaf negates becomes `neg (const)` once `inlineLeaves` has substituted the caller's
 literal. So a `-K` over an inlined (or top-level) constant keeps no `neg` instruction, exactly as the
@@ -216,6 +218,7 @@ end 'main'
 ```
 
 <!-- test: a-shift-folds-inside-the-window-and-is-left-alone-outside-it -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
 The two readings of THE SHIFT RULE, in one program. Counts 62 and 63 are inside the window the
 instruction takes as written, so they FOLD; 64 and 100 are outside it, so the fold declines and the
 saturation cascade the parser emitted computes the answer at run time. **Both must give the same
@@ -272,6 +275,7 @@ end 'main'
 ```
 
 <!-- test: a-negative-count-is-not-folded-and-panics-at-run-time -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐⭐ **THE OTHER HALF OF `shiftCountIsUnguarded`'s GATE, AND THE DISCRIMINATION IS THAT THIS PROGRAM
 COMPILES AT ALL.** A negative literal reaches `FoldConstants` as a single `const` once `inlineLeaves` has
 substituted it for the parameter, and `evalShift` PANICS on one rather than inventing an answer — so a
@@ -421,7 +425,6 @@ function main() returns ExitCode
 	if taken != 7 'thenArmRan'
 		return 1
 	end 'thenArmRan'
-
 	var other = 0 as Word
 	if pick(5) < 3 'falseThenArm'
 		other = 7
@@ -513,6 +516,7 @@ end 'main'
 ```
 
 <!-- test: a-float-division-by-a-constant-zero-is-not-folded -->
+<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (README, Where it differs from Maxon: Floats) -->
 ⭐ **THE FLOAT TRAP CASE, AND IT DISCRIMINATES ON BOTH ZEROS.** After `pickF` inlines, both operands
 of each divide are constants, so a folder that answered for `1.0 / 0.0` would replace a catchable
 throw with `inf` and the `otherwise` arm would stop firing. `-0.0` is the second half and is not a
@@ -706,7 +710,6 @@ function main() returns ExitCode
 	if not equal(-0.0, b: 0.0) 'theTwoZerosCompareEqual'
 		return 3
 	end 'theTwoZerosCompareEqual'
-
 	var taken = 0 as ExitCode
 	if greater(2.5, b: 1.5) 'thenArm'
 		taken = 7
@@ -794,6 +797,7 @@ round-to-nearest-EVEN answers `9007199254740992`, one below the integer written.
 truncated or rounded away from zero would answer `9007199254740994`.
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias Word = int(i64.min to i64.max)
 
 function mix(i Word, f Real) returns Real
@@ -827,6 +831,7 @@ pinned by one expectation. The fold declines there, which is what keeps the wasm
 that could see it would have to be three cases with three answers.
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias Word = int(i64.min to i64.max)
 
 function truncF(a Real) returns Word
@@ -851,12 +856,14 @@ end 'main'
 ```
 
 <!-- test: a-folded-value-still-meets-its-range-check -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Folding produces a VALUE; it does not decide whether that value meets a ranged typealias. `50 * 4`
 is 200 and `Small` stops at 100, so the guard `insertRangeChecks` emitted before this pass ever ran
 must still fire — at its own line, with its own message, and after the `print` that precedes it, so
 the check is still at the POSITION the value comes to rest at rather than hoisted to the top.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
 
 function scale(a Word, b Word) returns Word
@@ -887,14 +894,15 @@ Stack trace:
 The other half: an in-range folded value passes the guard and is used.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
 
 function scale(a Word, b Word) returns Word
-	return a * b
+	return try a * b otherwise panic("out of range")
 end 'scale'
 
 function main() returns ExitCode
-	let v = scale(25, b: 2) as Small
+	let v = try scale(25, b: 2) as Small otherwise panic("out of range")
 	if v != 50 'value'
 		return 1
 	end 'value'

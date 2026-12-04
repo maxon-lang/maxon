@@ -53,9 +53,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -64,11 +66,13 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code throws DigestError
 		return try self.item.digest()
 	end 'itemDigest'
@@ -103,9 +107,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -114,11 +120,13 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code throws DigestError
 		return try self.item.digest()
 	end 'itemDigest'
@@ -154,9 +162,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -165,14 +175,16 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code throws DigestError
 		let d = try self.item.digest()
-		return d + 1
+		return try d + 1 otherwise panic("out of range")
 	end 'itemDigest'
 end 'Box'
 
@@ -183,7 +195,7 @@ function main() returns ExitCode
 	let bad = PointBox.create(Point.create(3))
 	let a = try good.itemDigest() otherwise 0
 	let b = try bad.itemDigest() otherwise 2
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -206,9 +218,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -217,11 +231,13 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return try self.item.digest() otherwise 9
 	end 'itemDigest'
@@ -232,7 +248,7 @@ typealias PointBox = Box with Point
 function main() returns ExitCode
 	let good = PointBox.create(Point.create(30))
 	let bad = PointBox.create(Point.create(3))
-	return (good.itemDigest() + bad.itemDigest()) as ExitCode
+	return try (good.itemDigest() + bad.itemDigest()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -256,9 +272,11 @@ end 'Namer'
 
 type Point implements Namer
 	export var x as Count
+
 	static function create(x Count) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function name() returns String throws NameError
 		if self.x < 10 'small'
 			throw NameError.blank
@@ -267,14 +285,16 @@ type Point implements Namer
 	end 'name'
 end 'Point'
 
-type Box uses T where T is Namer
+type Box uses T where T implements Namer
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemNameLength() returns Count throws NameError
 		let n = try self.item.name()
-		return n.byteLength() as Count
+		return try n.byteLength() as Count otherwise panic("out of range")
 	end 'itemNameLength'
 end 'Box'
 
@@ -309,9 +329,11 @@ end 'Checked'
 
 type Point implements Checked
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function check() returns Code throws CheckError
 		if self.x < 10 'small'
 			throw CheckError.tooSmall(7)
@@ -320,16 +342,18 @@ type Point implements Checked
 	end 'check'
 end 'Point'
 
-type Box uses T where T is Checked
+type Box uses T where T implements Checked
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemCheck() returns Code
 		var out = 1 as Code
 		try self.item.check() otherwise (e) 'caught'
 			match e 'k'
-				tooSmall(limit) then out = limit + 1
+				tooSmall(limit) then out = try limit + 1 otherwise panic("out of range")
 			end 'k'
 		end 'caught'
 		return out
@@ -348,6 +372,7 @@ end 'main'
 ```
 
 <!-- test: witness-throws.error.impl-must-throw -->
+<!-- positions: moved -->
 An interface method that declares `throws E` requires its implementation to declare a throws clause: a
 non-throwing implementation would leave the `try` at the witness dispatch branching on a flag register the
 callee never wrote (E3016).
@@ -364,9 +389,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
 		return self.x
 	end 'digest'
@@ -381,6 +408,7 @@ error E3016: <fragment>:12:6: Method 'Point.digest' must throw 'DigestError' as 
 ```
 
 <!-- test: witness-throws.error.impl-may-not-throw-beyond-interface -->
+<!-- positions: moved -->
 An interface method that declares NO throws clause requires its implementation to declare none either: the
 witness dispatch is emitted as a NON-throwing call, so an implementation that throws would return through the
 dual-register error ABI while every caller read only the primary register — silently dropping the error
@@ -398,9 +426,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -418,6 +448,7 @@ error E3016: <fragment>:12:6: Method 'Point.digest' throws 'DigestError' but int
 ```
 
 <!-- test: witness-throws.error.impl-throws-a-different-type -->
+<!-- positions: moved -->
 An implementation may not throw a DIFFERENT error type than the interface method declares (E3016).
 A MONOMORPHIZING compiler could accept it: a `try` there is typed off the callee's own clause,
 so the caught error is whatever the impl actually threw. The compiler dictionary-passes, so the `try` at the dispatch
@@ -443,9 +474,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws OtherError
 		if self.x < 10 'small'
 			throw OtherError.one
@@ -463,6 +496,7 @@ error E3016: <fragment>:19:6: Method 'Point.digest' throws 'OtherError' but inte
 ```
 
 <!-- test: witness-throws.error.impl-throws-scalar-where-interface-boxes -->
+<!-- positions: moved -->
 The same rule, at the severity that makes it a memory-safety obligation rather than a wrong answer: the
 interface declares a BOXED (payload-bearing) union and the implementation throws a SCALAR enum. The `try` types
 its caught error off the interface, so the flag — an ordinal — is dereferenced as a box pointer. Accepted, this
@@ -485,9 +519,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws ScalarError
 		if self.x < 10 'small'
 			throw ScalarError.oops
@@ -505,6 +541,7 @@ error E3016: <fragment>:17:6: Method 'Point.digest' throws 'ScalarError' but int
 ```
 
 <!-- test: witness-throws.error.bare-dispatch-needs-try -->
+<!-- positions: moved -->
 A throwing interface method dispatched through a witness WITHOUT `try` is E3057, exactly as a bare throwing
 direct call is — the flag would be dropped and the impl's throw-path primary returned as a real answer.
 ```maxon
@@ -516,9 +553,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -527,16 +566,17 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest(strict bool) returns Code throws DigestError
 		if strict 'strict'
 			throw DigestError.tooSmall
 		end 'strict'
-
 		return self.item.digest()
 	end 'itemDigest'
 end 'Box'
@@ -557,6 +597,8 @@ error E3057: <fragment>:31:20: throwing interface method requires try: wrap the 
 ```
 
 <!-- test: witness-throws.error.try-on-nonthrowing-witness -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- positions: moved -->
 A `try` on a NON-throwing interface method is E3055, exactly as a `try` on a non-throwing direct call is —
 the desugar would branch on an error-flag register the callee never wrote.
 ```maxon
@@ -568,19 +610,23 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
 		return self.x
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
+
 	static function create(item T) returns Self
-		return Self{ item: item }
+		return Self{item: item}
 	end 'create'
+
 	function itemDigest() returns Code
 		return try self.item.digest()
 	end 'itemDigest'
@@ -598,6 +644,7 @@ error E3055: <fragment>:24:10: try requires a throwing function: 'digest' does n
 ```
 
 <!-- test: witness-throws.error.propagate-from-non-throwing-generic-body -->
+<!-- positions: moved -->
 A bare `try` on a throwing witness dispatch inside a generic method that declares no `throws` has nowhere to
 re-publish the flag, exactly as the direct-call form does not (`error.propagate-from-non-throwing-function`) —
 one rule, one place, reported through the same `checkPropagateType`. Accepted, this program exited 0 where the
@@ -615,9 +662,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -626,11 +675,13 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return try self.item.digest()
 	end 'itemDigest'

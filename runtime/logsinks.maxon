@@ -1,0 +1,378 @@
+// The log sinks, which the library's log is written over (rt.log.*): a sink is a record of the runtime's with a green threads'
+// mutex (mutex.maxon), under which each record is written whole, so two records never interleave and a custom writer keeps its
+// state without a lock of its own. A sink is named by an id, its record's index in the table below and its generation above
+// (logIndexMask), never its address: an end steps the generation, so an id that outlives its sink finds it ended, and a write
+// through it is dropped and counted, as one the system refuses is.
+//
+// - The table (schedLogTableOffset) is made with the first sink, so a program that never logs pays nothing for it; its
+//   directory is a fixed array of the addresses of the segments, carved from the page heap (keep) as the records are, and a
+//   record is never freed or reused: a sink's record answers for its id, and counts what it drops, for the life of the process.
+// - The first two records are the standard streams', output and error, made with the table, never ended. logStream sets the
+//   stream's bit of schedLoggedStreamsOffset, under the record's lock, after which print and writeStandard take that lock too
+//   (logStandardWrite), so a print never splits a log record. A program that never logs pays one load and a branch in print.
+// - A file sink holds the system's fd or HANDLE itself, written with the plain call of each system (writeFileHandle) in the
+//   blocking bracket: the green thread that holds the lock may block in the kernel, and the monitor hands its processor to
+//   another thread meanwhile. Logger.file's records (logOpenFile) are shared by the file's identity, its device and inode
+//   (fstat) or its volume and file index (GetFileInformationByHandle), so two paths of one file give one record, one fd and
+//   one lock; they are never ended, and the system closes their files at exit. A record that a root opens (logOpenRootFile) is
+//   its own, which logEnd ends and whose file it closes.
+// - Re-entry: a sink's holder is the green thread that holds its lock. A write by that green thread to the same sink, which
+//   only a custom writer that logs to its own sink makes, is dropped and counted rather than waiting for itself. Only the holder
+//   writes its own id there, so the read before the lock is safe.
+//
+// A panic writes without any lock, so its line may come between a log record's bytes.
+
+let logSegmentShift = 8 as Count
+
+let logSegmentRecords = 256 as Count
+
+let logSegmentMask = 255 as Count
+
+let logSegments = 4096 as Count
+
+// The id's two halves, as a service handle's.
+let logIndexMask = 0x00000000ffffffff as Count
+
+let logGenerationUnit = 0x0000000100000000 as Count
+
+let firstLogGeneration = 0x0000000100000000 as Count
+
+// A sink's record: the id it answers to, its mutex, the green thread that holds the mutex (0 for none), how many writes it
+// dropped, its kind, the system's handle of a file sink, the box of a custom writer, the identity of a shared file (two words),
+// and the next shared file in the table's list of them.
+let logIdOffset = 0 as Count
+
+let logMutexOffset = 8 as Count
+
+let logHolderOffset = 48 as Count
+
+let logDroppedOffset = 56 as Count
+
+let logKindOffset = 64 as Count
+
+let logHandleOffset = 72 as Count
+
+let logWriterOffset = 80 as Count
+
+let logIdentityOffset = 88 as Count
+
+let logIdentitySecondOffset = 96 as Count
+
+let logNextSharedOffset = 104 as Count
+
+let logRecordBytes = 112 as Count
+
+// logIdentityBytes is the identity of a file, two words, which each system's logFileIdentity writes.
+let logIdentityBytes = 16 as Count
+
+// The kinds of a sink: a standard stream, Logger.file's shared file, a root's own file, and a custom writer.
+let logKindStream = 0 as Count
+
+let logKindSharedFile = 1 as Count
+
+let logKindRootFile = 2 as Count
+
+let logKindCustom = 3 as Count
+
+// The table's record: its spin lock, how many records it has carved, and the first of Logger.file's records.
+let logTableLockOffset = 0 as Count
+
+let logTableCarvedOffset = 8 as Count
+
+let logTableSharedOffset = 16 as Count
+
+let logTableDirectoryOffset = 24 as Count
+
+let logTableBytes = 32 as Count
+
+// The records of the standard streams, by the number of the stream, and the bit of each in schedLoggedStreamsOffset.
+let logStreamCount = 2 as Count
+
+let loggedOutputBit = 1 as Count
+
+let loggedErrorBit = 2 as Count
+
+let noLogRecord = 0 as Count
+
+// logTable is the table of the sinks, made by the first call that asks: one compare-and-swap decides which thread's table it is,
+// and a table that loses is kept for the life of the process, as every block of the table is.
+function logTable() returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let table = __Raw.loadAcquire(scheduler, offset: schedLogTableOffset)
+	if table != 0 then return table
+	let made = keep(logTableBytes)
+	__Raw.storeWord(made, offset: logTableDirectoryOffset, value: keep(logSegments * wordBytes))
+	for stream in 0 upto logStreamCount 'streams'
+		let record = carveLogRecord(made, kind: logKindStream)
+		__Raw.storeWord(record, offset: logHandleOffset, value: standardHandle(stream))
+	end 'streams'
+	let seen = __Raw.compareExchange(scheduler, offset: schedLogTableOffset, expected: 0, desired: made)
+	if seen != 0 then return seen
+	return made
+end 'logTable'
+
+// standardHandle is the system's handle of standard output (0) or standard error (1).
+function standardHandle(stream Count) returns Count
+	if stream == standardErrorStream then return standardError()
+	return __Raw.loadWord(__Raw.stdoutAddress(), offset: 0)
+end 'standardHandle'
+
+// carveLogRecord is a new record of the kind, its id set, carved under the table's lock: the next of the segment being carved,
+// and a new segment when the last is full.
+function carveLogRecord(table Count, kind Count) returns Count
+	spinLock(table, offset: logTableLockOffset)
+	let record = carveLogRecordLocked(table, kind: kind)
+	spinUnlock(table, offset: logTableLockOffset)
+	return record
+end 'carveLogRecord'
+
+// carveLogRecordLocked is carveLogRecord for a caller that holds the table's lock.
+function carveLogRecordLocked(table Count, kind Count) returns Count
+	let index = __Raw.loadWord(table, offset: logTableCarvedOffset)
+	if index >= logSegments * logSegmentRecords 'full'
+		spinUnlock(table, offset: logTableLockOffset)
+		runtimeFatal("more log sinks than the table of log sinks holds")
+	end 'full'
+	__Raw.storeWord(table, offset: logTableCarvedOffset, value: __Raw.wrappingAdd(index, right: 1))
+	let directory = __Raw.loadWord(table, offset: logTableDirectoryOffset)
+	let at = try (index shr logSegmentShift) * wordBytes otherwise panic("a table of log sinks past memory")
+	var segment = __Raw.loadWord(directory, offset: at)
+	if segment == 0 'carve'
+		segment = keep(logSegmentRecords * logRecordBytes)
+		__Raw.storeRelease(directory, offset: at, value: segment)
+	end 'carve'
+	let record = __Raw.wrappingAdd(segment, right: (index and logSegmentMask) * logRecordBytes)
+	__Raw.storeWord(record, offset: logKindOffset, value: kind)
+	__Raw.storeRelease(record, offset: logIdOffset, value: __Raw.wrappingAdd(index, right: firstLogGeneration))
+	return record
+end 'carveLogRecordLocked'
+
+// logRecord is the record of an id, whatever its generation.
+function logRecord(id Count) returns Count
+	let table = logTable()
+	let index = id and logIndexMask
+	if index >= __Raw.loadAcquire(table, offset: logTableCarvedOffset) then runtimeFatal("a log sink's id that no open gave")
+	let segment = __Raw.loadAcquire(__Raw.loadWord(table, offset: logTableDirectoryOffset), offset: (index shr logSegmentShift) * wordBytes)
+	return __Raw.wrappingAdd(segment, right: (index and logSegmentMask) * logRecordBytes)
+end 'logRecord'
+
+// logEnterRecord takes the lock of the sink of an id for a write and gives its record, or drops and counts the write and gives
+// noLogRecord: where the running green thread holds the lock already (a writer that logs to its own sink), or the sink has ended.
+function logEnterRecord(id Count) returns Count
+	let record = logRecord(id)
+	let g = greenCurrent()
+	if __Raw.loadAcquire(record, offset: logHolderOffset) == g 'reentered'
+		countDropped(record)
+		return noLogRecord
+	end 'reentered'
+	mutexLock(record, offset: logMutexOffset)
+	if __Raw.loadWord(record, offset: logIdOffset) != id 'ended'
+		countDropped(record)
+		mutexUnlock(record, offset: logMutexOffset)
+		return noLogRecord
+	end 'ended'
+	__Raw.storeRelease(record, offset: logHolderOffset, value: g)
+	return record
+end 'logEnterRecord'
+
+// logLeaveRecord gives back the lock of a record that logEnterRecord gave.
+function logLeaveRecord(record Count)
+	__Raw.storeRelease(record, offset: logHolderOffset, value: noGreen)
+	mutexUnlock(record, offset: logMutexOffset)
+end 'logLeaveRecord'
+
+// countDropped counts a write the sink dropped: by its holder, which holds the lock, or under the lock.
+function countDropped(record Count)
+	_ = __Raw.atomicAdd(record, offset: logDroppedOffset, value: 1)
+end 'countDropped'
+
+// logStream is the id of the sink of standard output (0) or standard error (1), whose bit of the logged streams it sets under the
+// sink's lock: from then on print and writeStandard to the stream take the lock too.
+function logStream(stream Count) returns Count
+	if stream >= logStreamCount then runtimeFatal("a log sink of a standard stream other than output (0) or error (1)")
+	let id = __Raw.wrappingAdd(stream, right: firstLogGeneration)
+	let record = logRecord(id)
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let bit = streamBit(stream)
+	mutexLock(record, offset: logMutexOffset)
+	var word = __Raw.loadAcquire(scheduler, offset: schedLoggedStreamsOffset)
+	while (word and bit) == 0 'join'
+		let seen = __Raw.compareExchange(scheduler, offset: schedLoggedStreamsOffset, expected: word, desired: word or bit)
+		if seen == word then break 'join'
+		word = seen
+	end 'join'
+	mutexUnlock(record, offset: logMutexOffset)
+	return id
+end 'logStream'
+
+// streamBit is the bit of standard output (0) or standard error (1) among the logged streams.
+function streamBit(stream Count) returns Count
+	if stream == standardErrorStream then return loggedErrorBit
+	return loggedOutputBit
+end 'streamBit'
+
+// loggedStreams is the bits of the standard streams that a sink has joined to its lock, which print and writeStandard read: 0
+// in a program without the scheduler, which has no sink.
+function loggedStreams() returns Count
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return 0
+	return __Raw.loadAcquire(scheduler, offset: schedLoggedStreamsOffset)
+end 'loggedStreams'
+
+// logStandardWrite writes length bytes at data to standard output (0) or standard error (1), under the stream's sink's lock
+// where a sink has joined it to the lock, and a failure is dropped, as print's is. Only print and writeStandard call it, once
+// loggedStreams is not 0, which it never is without the scheduler: the link puts rt.unbracketed in its place there, so that a
+// program that prints does not link the scheduler for the lock.
+function logStandardWrite(stream Count, data Count, length Count)
+	let handle = standardHandle(stream)
+	if (loggedStreams() and streamBit(stream)) == 0 'unjoined'
+		_ = writeFileHandle(handle, buffer: data, length: length)
+		return
+	end 'unjoined'
+	let record = logRecord(__Raw.wrappingAdd(stream, right: firstLogGeneration))
+	mutexLock(record, offset: logMutexOffset)
+	_ = writeFileHandle(handle, buffer: data, length: length)
+	mutexUnlock(record, offset: logMutexOffset)
+end 'logStandardWrite'
+
+// logOpenFile is the id of Logger.file's sink of the file that the bytes of a byte array name, opened to append and made where it
+// is not there: the sink of the same file where one is open already, whose fd or HANDLE the new one's is closed for, so the file
+// has one record and one lock however many paths name it.
+function logOpenFile(path Count, errorAddress Count) returns Count
+	let handle = openLogFileOf(path, errorAddress: errorAddress)
+	if handle == noLogRecord then return 0
+	let identity = alloc(logIdentityBytes)
+	let osError = logFileIdentity(handle, identity: identity)
+	if osError != 0 'unidentified'
+		free(identity)
+		_ = closeFileHandle(handle, writes: false)
+		endWithError(errorAddress, osError: osError, table: openFailures())
+		return 0
+	end 'unidentified'
+	let first = __Raw.loadWord(identity, offset: 0)
+	let second = __Raw.loadWord(identity, offset: wordBytes)
+	free(identity)
+	let table = logTable()
+	spinLock(table, offset: logTableLockOffset)
+	var record = __Raw.loadWord(table, offset: logTableSharedOffset)
+	while record != noLogRecord 'shared'
+		if __Raw.loadWord(record, offset: logIdentityOffset) == first and __Raw.loadWord(record, offset: logIdentitySecondOffset) == second then break 'shared'
+		record = __Raw.loadWord(record, offset: logNextSharedOffset)
+	end 'shared'
+	if record != noLogRecord 'found'
+		spinUnlock(table, offset: logTableLockOffset)
+		_ = closeFileHandle(handle, writes: false)
+		succeed(errorAddress)
+		return __Raw.loadWord(record, offset: logIdOffset)
+	end 'found'
+	record = carveLogRecordLocked(table, kind: logKindSharedFile)
+	__Raw.storeWord(record, offset: logHandleOffset, value: handle)
+	__Raw.storeWord(record, offset: logIdentityOffset, value: first)
+	__Raw.storeWord(record, offset: logIdentitySecondOffset, value: second)
+	__Raw.storeWord(record, offset: logNextSharedOffset, value: __Raw.loadWord(table, offset: logTableSharedOffset))
+	__Raw.storeWord(table, offset: logTableSharedOffset, value: record)
+	spinUnlock(table, offset: logTableLockOffset)
+	succeed(errorAddress)
+	return __Raw.loadWord(record, offset: logIdOffset)
+end 'logOpenFile'
+
+// logOpenRootFile is the id of a sink of its own of the file that the bytes of a byte array name, opened to append and made where
+// it is not there, which logEnd ends.
+function logOpenRootFile(path Count, errorAddress Count) returns Count
+	let handle = openLogFileOf(path, errorAddress: errorAddress)
+	if handle == noLogRecord then return 0
+	let record = carveLogRecord(logTable(), kind: logKindRootFile)
+	__Raw.storeWord(record, offset: logHandleOffset, value: handle)
+	succeed(errorAddress)
+	return __Raw.loadWord(record, offset: logIdOffset)
+end 'logOpenRootFile'
+
+// openLogFileOf opens the file that the bytes of a byte array name to append (openLogFile, each system's), or sets the error word
+// and gives noLogRecord.
+function openLogFileOf(path Count, errorAddress Count) returns Count
+	var osError = 0 as Count
+	let handle = openLogFile(__Raw.loadWord(path, offset: osBytesDataOffset), length: __Raw.loadWord(path, offset: osBytesLengthOffset), osErrorAddress: __Raw.addressOf(osError))
+	if osError != 0 'refused'
+		endWithError(errorAddress, osError: osError, table: openFailures())
+		return noLogRecord
+	end 'refused'
+	return handle
+end 'openLogFileOf'
+
+// logWrite writes the bytes of a byte array whole to the stream or file of a sink, under its lock; a write that the sink drops
+// (logEnterRecord) or the system refuses is counted.
+function logWrite(id Count, bytes Count)
+	let record = logEnterRecord(id)
+	if record == noLogRecord then return
+	if __Raw.loadWord(record, offset: logKindOffset) == logKindCustom 'custom'
+		logLeaveRecord(record)
+		runtimeFatal("a write of bytes to the log sink of a custom writer")
+	end 'custom'
+	if writeFileHandle(__Raw.loadWord(record, offset: logHandleOffset), buffer: collectionData(bytes), length: collectionLength(bytes)) != 0 then countDropped(record)
+	logLeaveRecord(record)
+end 'logWrite'
+
+// logDropped is how many writes the sink of an id has dropped, whatever its generation.
+function logDropped(id Count) returns Count
+	return __Raw.loadAcquire(logRecord(id), offset: logDroppedOffset)
+end 'logDropped'
+
+// logEnd ends the sink of a root's own file: its generation steps under its lock, so no write is in progress and every later one
+// is dropped, and its file is closed after, the error word set with writeFailed where the system's close reports one. A sink that
+// has ended already is left as it is. Its fd was never on the Linux writers' list, so the close takes no fork lock (openLogFile).
+function logEnd(id Count, errorAddress Count)
+	let record = logRecord(id)
+	mutexLock(record, offset: logMutexOffset)
+	if __Raw.loadWord(record, offset: logIdOffset) != id 'ended'
+		mutexUnlock(record, offset: logMutexOffset)
+		succeed(errorAddress)
+		return
+	end 'ended'
+	if __Raw.loadWord(record, offset: logKindOffset) != logKindRootFile 'notOwn'
+		mutexUnlock(record, offset: logMutexOffset)
+		runtimeFatal("the end of a log sink that no root opened")
+	end 'notOwn'
+	__Raw.storeRelease(record, offset: logIdOffset, value: __Raw.wrappingAdd(id, right: logGenerationUnit))
+	let handle = __Raw.loadWord(record, offset: logHandleOffset)
+	mutexUnlock(record, offset: logMutexOffset)
+	endWithError(errorAddress, osError: closeFileHandle(handle, writes: false), table: closeFailures())
+end 'logEnd'
+
+// logOpen is the id of a new sink of a custom writer, whose box it keeps until logTake gives it back.
+function logOpen(writer Count) returns Count
+	let record = carveLogRecord(logTable(), kind: logKindCustom)
+	__Raw.storeRelease(record, offset: logWriterOffset, value: writer)
+	return __Raw.loadWord(record, offset: logIdOffset)
+end 'logOpen'
+
+// logTake ends the sink of a custom writer under its lock, so no write is in progress and every later one is dropped, and gives
+// its writer's box back, as the writes left it. A sink that is no custom writer's, or has ended, is the library tier's misuse.
+function logTake(id Count) returns Count
+	let record = logRecord(id)
+	mutexLock(record, offset: logMutexOffset)
+	if __Raw.loadWord(record, offset: logIdOffset) != id or __Raw.loadWord(record, offset: logKindOffset) != logKindCustom 'refused'
+		mutexUnlock(record, offset: logMutexOffset)
+		runtimeFatal("a take of a log sink that is no live custom writer's")
+	end 'refused'
+	__Raw.storeRelease(record, offset: logIdOffset, value: __Raw.wrappingAdd(id, right: logGenerationUnit))
+	let writer = __Raw.atomicExchange(record, offset: logWriterOffset, value: 0)
+	mutexUnlock(record, offset: logMutexOffset)
+	return writer
+end 'logTake'
+
+// logEnter is what the compiled code of __LogSink.write calls before its direct call of the writer's write: the sink's lock taken
+// and its writer's box lent, or 0 where the write is dropped and counted (logEnterRecord). logLeave, after the call, gives the
+// lock back. Only that code calls either: no row of the library's names them.
+function logEnter(id Count) returns Count
+	let record = logEnterRecord(id)
+	if record == noLogRecord then return 0
+	if __Raw.loadWord(record, offset: logKindOffset) != logKindCustom 'notCustom'
+		logLeaveRecord(record)
+		runtimeFatal("a custom writer's write to a log sink of a stream or a file")
+	end 'notCustom'
+	return __Raw.loadWord(record, offset: logWriterOffset)
+end 'logEnter'
+
+function logLeave(id Count)
+	logLeaveRecord(logRecord(id))
+end 'logLeave'

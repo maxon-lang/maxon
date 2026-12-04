@@ -1,0 +1,269 @@
+// Overload policies (README, "Overload policies"): the declarations of the library's service module that the checker and
+// the lowering of a send name, found by their module and name as a map literal's Map is.
+export let overloadPolicyName = "OverloadPolicy"
+
+export let coalescingPolicyName = "CoalescingPolicy"
+
+export let sheddingPolicyName = "SheddingPolicy"
+
+export let pendingViewName = "PendingView"
+
+export let shedName = "shed"
+
+export let keepPolicyName = "Keep"
+
+export let dropNewestPolicyName = "DropNewest"
+
+export let admitName = "admit"
+
+// messageUnionMember is the member that names the message union of a type a message of which names a policy: `Api.Message`,
+// a case for each of its message kinds, which a policy reads a message as.
+export let messageUnionMember = "Message"
+
+// requestUnionMember is the member that names maxon's request union of a service, `Calc.request`: a case for each of its
+// message kinds, as its message union has, which the checker makes where a module names it (check.requestUnionOf).
+export let requestUnionMember = "request"
+
+// declaresMember is whether the body of td declares the name itself, a method, a static let or a typealias, which the name
+// after the type then stands for.
+export function declaresMember(td TypeDecl, name String) returns bool
+	for i in 0 upto td.methods.count() 'methods'
+		if td.methods.get(i).name == name then return true
+	end 'methods'
+	for i in 0 upto td.statics.count() 'statics'
+		if td.statics.get(i).name == name then return true
+	end 'statics'
+	for i in 0 upto td.aliases.count() 'aliases'
+		if td.aliases.get(i).name == name then return true
+	end 'aliases'
+	return false
+end 'declaresMember'
+
+// isMessageKind is whether the method of a type's body is a message kind of the type, a case of its message union: an export
+// or public instance method with no type parameters of its own, which a send through the type's handle runs.
+export function isMessageKind(f FuncDecl) returns bool
+	return not f.isStatic and reachesAsMessage(f.visibility) and f.typeParams.count() == 0
+end 'isMessageKind'
+
+// isMessageUnion is whether the union named so is the message union of a type, which only the parser declares: no name written
+// in a source file has a dot.
+export function isMessageUnion(name String) returns bool
+	return isNestedAlias(name)
+end 'isMessageUnion'
+
+// policyMessage is the message union that the policy t reads: what it binds the Message of the library's OverloadPolicy to,
+// at its own type arguments, or noType where it implements no OverloadPolicy.
+export function policyMessage(p Project, mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
+	let args = typeArgsOf(tt, reads: reads, t: t)
+	for i in 0 upto typeEntry(tt, reads: reads, t: origin).conforms.count() 'conforms'
+		let c = typeEntry(tt, reads: reads, t: origin).conformAt(i)
+		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: c, bindings: typeArgsOf(tt, reads: reads, t: c))
+		if bound != noType then return substituteType(tt, reads: reads, t: bound, params: params, args: args)
+	end 'conforms'
+	return noType
+end 'policyMessage'
+
+// interfaceMessage is what the interface iface, at the bindings of its associated types, binds OverloadPolicy's Message to:
+// its own where it is OverloadPolicy, or that of an interface it extends.
+function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList) returns TypeID
+	if isLibraryServiceType(p, tt: tt, reads: reads, t: iface, name: overloadPolicyName) 'policy'
+		if bindings.count() == 0 then return noType
+		return bindings.get(0)
+	end 'policy'
+	let orig = typeEntry(tt, reads: reads, t: iface).effectiveOrigin()
+	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'parents'
+		let parent = typeEntry(tt, reads: reads, t: orig).conformAt(i)
+		let parentBindings = inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent)
+		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: parent, bindings: parentBindings)
+		if bound != noType then return bound
+	end 'parents'
+	return noType
+end 'interfaceMessage'
+
+// messageUnionOf is the message union of the type nt, `nt.Message`, which the parser declares for a type a message of which
+// names a policy, or noType.
+export function messageUnionOf(p Project, ms ModuleState, nt TypeID) returns TypeID
+	return nestedTypeOf(p, ms: ms, nt: nt, member: messageUnionMember)
+end 'messageUnionOf'
+
+// nestedTypeOf is the type that the parser declares for the type nt under the member name, its message union or its
+// companion, or noType where it declares none.
+export function nestedTypeOf(p Project, ms ModuleState, nt TypeID, member String) returns TypeID
+	return match consumes bodyAlias(p, ms: ms, t: nt, member: member) 'union'
+		some(ref) gives match consumes declType(p, ms: ms, ref: ref) 'declared'
+			some(t) gives t
+			none gives noType
+		end 'declared'
+		none gives noType
+	end 'union'
+end 'nestedTypeOf'
+
+// messageCase is the case of the message union u that the message kind named so is.
+export function messageCase(tt TypeSlot, reads TypeTable, u TypeID, kind String) returns Count
+	let cases = typeEntry(tt, reads: reads, t: u).cases.count()
+	for i in 0 upto cases 'cases'
+		if typeEntry(tt, reads: reads, t: u).caseAt(i).name == kind then return i
+	end 'cases'
+	panic("ast: '{kind}' is no case of the message union {typeEntry(tt, reads: reads, t: u).name}")
+end 'messageCase'
+
+// isLibraryServiceType is whether t is the declaration of the library's service module of the name.
+export function isLibraryServiceType(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String) returns bool
+	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	return match consumes libraryModuleNamed(p, name: libraryServiceModule) 'library'
+		some(holder) gives typeEntry(tt, reads: reads, t: origin).decl.module == holder and typeEntry(tt, reads: reads, t: origin).name == name
+		none gives false
+	end 'library'
+end 'isLibraryServiceType'
+
+// reachesLibraryInterface is whether the type have implements the interface of the library's service module of the name,
+// directly or through the interfaces it extends.
+export function reachesLibraryInterface(p Project, tt TypeSlot, reads TypeTable, have TypeID, name String) returns bool
+	if isLibraryServiceType(p, tt: tt, reads: reads, t: have, name: name) then return true
+	let orig = typeEntry(tt, reads: reads, t: have).effectiveOrigin()
+	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'parents'
+		if reachesLibraryInterface(p, tt: tt, reads: reads, have: typeEntry(tt, reads: reads, t: orig).conformAt(i), name: name) 'hit'
+			return true
+		end 'hit'
+	end 'parents'
+	return false
+end 'reachesLibraryInterface'
+
+// answersBusy is whether a send of the message f may fail with busy: it has a reply and a policy other than Keep.
+export function answersBusy(f FuncEntry, voidTy TypeID) returns bool
+	return f.policy != noType and hasReply(f, voidTy: voidTy)
+end 'answersBusy'
+
+// pendingWords is how many pending words the messages of the type nt take, of those declared so far.
+export function pendingWords(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns Count
+	var words = 0 as Count
+	for m in typeEntry(tt, reads: reads, t: nt).methods 'methods'
+		if funcEntry(ft, funcReads: funcReads, f: m.func).pendingSlot != noPendingSlot 'pending'
+			words = try words + 1 otherwise panic("ast: more pending words than a word")
+		end 'pending'
+	end 'methods'
+	return words
+end 'pendingWords'
+
+// sheds is whether a message of the type nt may be shed: some kind of it names a SheddingPolicy. Every behaviour of such a
+// type carries its mark word, and every message's start may run the policies' shed.
+export function sheds(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns bool
+	for m in typeEntry(tt, reads: reads, t: nt).methods 'methods'
+		if funcEntry(ft, funcReads: funcReads, f: m.func).shedPolicy != noShedPolicy then return true
+	end 'methods'
+	return false
+end 'sheds'
+
+// serviceWords is how many words the service of the type nt holds after its own: a pending word for each kind of a
+// CoalescingPolicy, and the horizon of its shedding policies' views where it has a SheddingPolicy.
+export function serviceWords(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns Count
+	let words = pendingWords(tt, reads: reads, ft: ft, funcReads: funcReads, nt: nt)
+	if sheds(tt, reads: reads, ft: ft, funcReads: funcReads, nt: nt) 'horizon'
+		return try words + 1 otherwise panic("ast: more service words than a word")
+	end 'horizon'
+	return words
+end 'serviceWords'
+
+// hasReply is whether a message of the function gives its sender a reply: it returns a value or throws, or defers its reply.
+export function hasReply(f FuncEntry, voidTy TypeID) returns bool
+	let reply = replyTypeOf(f)
+	return (reply != voidTy and reply != noType) or replyErrorOf(f) != noType
+end 'hasReply'
+
+// defers is whether the message f defers its reply with `reply.later()`.
+export function defers(f FuncEntry) returns bool
+	return f.deferredTy != noType
+end 'defers'
+
+// replyTypeOf is the type of the reply a send of the message f gives its sender: what its header returns, which a message that
+// defers answers through its Reply.
+export function replyTypeOf(f FuncEntry) returns TypeID
+	if defers(f) then return f.deferredTy
+	return f.retTy
+end 'replyTypeOf'
+
+// replyErrorOf is the error the handler of the message f gives its reply: what its header throws, which for a message that
+// defers is ReplyStopped, the failure of a Reply dropped unanswered.
+export function replyErrorOf(f FuncEntry) returns TypeID
+	if defers(f) then return f.deferredErrTy
+	return f.errTy
+end 'replyErrorOf'
+
+// hasMessageCase is whether the message union u has a case for the message kind named so.
+export function hasMessageCase(tt TypeSlot, reads TypeTable, u TypeID, kind String) returns bool
+	for case in typeEntry(tt, reads: reads, t: u).cases 'cases'
+		if case.name == kind then return true
+	end 'cases'
+	return false
+end 'hasMessageCase'
+
+// hasGenericPolicy is whether a message kind of the type nt names an instance of a generic policy, as the library's are,
+// whose methods a send to the service runs.
+export function hasGenericPolicy(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns bool
+	for m in typeEntry(tt, reads: reads, t: nt).methods 'methods'
+		let policy = funcEntry(ft, funcReads: funcReads, f: m.func).policy
+		if policy != noType and typeEntry(tt, reads: reads, t: policy).typeArgs.count() > 0 then return true
+	end 'methods'
+	return false
+end 'hasGenericPolicy'
+
+// Stops (README, "Stops"): a service type that implements the library's StopsNow may be stopped at once, which fails the
+// awaits of its queued messages' replies with serviceStopped, and a message whose policy sheds it fails its await with busy.
+export let stopsNowName = "StopsNow"
+
+export let busyCaseName = "busy"
+
+export let serviceStoppedCaseName = "serviceStopped"
+
+// sendErrorSuffix ends the name of the error of the send of a message that gives its arguments back, `Sink.take.sendError`, maxon's.
+export let sendErrorSuffix = "sendError"
+
+// stopsNow is whether the service type nt implements StopsNow, so stopNow() may end it with messages queued.
+export function stopsNow(p Project, tt TypeSlot, reads TypeTable, nt TypeID) returns bool
+	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, name: stopsNowName)
+end 'stopsNow'
+
+// Ends (README, "Stops"): a service type that implements the library's Ends is given its state by its finish once it has
+// stopped, or where its last handle goes, so the state's linear fields are closed rather than dropped.
+export let endsName = "Ends"
+
+export let finishName = "finish"
+
+// ends is whether the service type nt implements Ends.
+export function ends(p Project, tt TypeSlot, reads TypeTable, nt TypeID) returns bool
+	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, name: endsName)
+end 'ends'
+
+// finishOf is the finish of the type nt, which implements Ends: its instance method of the name, noFunc where it has none.
+export function finishOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns FuncID
+	let orig = typeEntry(tt, reads: reads, t: nt).effectiveOrigin()
+	for m in typeEntry(tt, reads: reads, t: orig).methods 'methods'
+		if m.name == finishName and not funcEntry(ft, funcReads: funcReads, f: m.func).isStatic then return m.func
+	end 'methods'
+	return noFunc
+end 'finishOf'
+
+// endsAtStop is whether a stop of a service of the state type nt queues the behaviour that ends its state once the messages
+// queued before it have run: the state can hold a Reply, which then fails its sender's await, or its type implements Ends,
+// whose finish then ends it.
+export function endsAtStop(p Project, mutates tt TypeSlot, reads TypeTable, nt TypeID) returns bool
+	return holdsReply(tt, reads: reads, t: nt) or ends(p, tt: tt, reads: reads, nt: nt)
+end 'endsAtStop'
+
+// awaitErrorOf is the error an await of the reply of the message f fails with: the one the compiler made where the reply may
+// fail with more than the handler throws, and else the handler's own, or noType.
+export function awaitErrorOf(f FuncEntry) returns TypeID
+	if f.awaitErrTy != noType then return f.awaitErrTy
+	return replyErrorOf(f)
+end 'awaitErrorOf'
+
+// awaitFailureCase is the case of the error of the await of the message f's reply named so, which the compiler's error holds.
+export function awaitFailureCase(tt TypeSlot, reads TypeTable, f FuncEntry, name String) returns Count
+	let cases = typeEntry(tt, reads: reads, t: f.awaitErrTy).cases.count()
+	for i in 0 upto cases 'cases'
+		if typeEntry(tt, reads: reads, t: f.awaitErrTy).caseAt(i).name == name then return i
+	end 'cases'
+	panic("ast: the error of the await of '{f.name}' has no case '{name}'")
+end 'awaitFailureCase'

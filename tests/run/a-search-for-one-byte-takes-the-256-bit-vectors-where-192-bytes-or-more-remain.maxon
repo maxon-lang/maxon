@@ -1,0 +1,203 @@
+// The search of a String for one byte (contains, findFirst and the searches of replace; stringFind of runtime/textops.maxon) is made
+// on vectors of 256 bits by a program that runs natively on a processor with AVX2, where 192 bytes or more remain to search from
+// where the search starts and the vector of 16 bytes at that place (which strFindByte of runtime/bytesearch.maxon reads first)
+// has no match: it asks the processor and hands such a text to strFindByte256, and searches on vectors of 128 bits where the
+// processor has none and where fewer remain. The program says the same on both, which is the point: texts of 177 to 270 bytes,
+// which cross the threshold and every phase of the 64-byte trips, the 32-byte step and the overlapping last read (the remainder
+// after the trips is 0 to 63, with and without a step), with the byte searched for at each place of the first 67 bytes (the
+// first vector, which no setup of the wide search precedes, and the first trips) and of the last 66 (the step, the last read), at
+// places of the middle, with a second hit after the first one, and with none; some of those texts again with the bytes of two
+// other fills, which differ from the one searched for in the top bit and in every other bit; texts that a search is made on from
+// after a first hit, which is a start place other than 0 (replace finds each occurrence from the end of the one before); and a
+// text of 64 KiB.
+
+let shortest = 177 as Count
+
+let longest = 270 as Count
+
+// oddSizes are the sizes of text that the sweep runs again with the two other fills: on both sides of the threshold, of a trip and
+// of the step.
+let oddSizes = [191 as Count, 192, 193, 208, 224, 256, 269, 270]
+
+// leading and trailing are how many places of the first and of the last bytes of a text get the hit.
+let leading = 67 as Count
+
+let trailing = 66 as Count
+
+// middles are places of the middle of a text, each far enough from both ends to be in a trip of the loop.
+let middles = [100 as Count, 127, 128, 129, 150, 160, 170]
+
+// gaps are how many places after the first hit the second goes: the next byte, a vector and a byte, two vectors and a byte.
+let gaps = [1 as Count, 33, 65]
+
+let letterA = 0x61 as Byte
+
+let letterZ = 0x7A as Byte
+
+let letterY = 0x79 as Byte
+
+let longText = 65536 as Count
+
+// firstRestart and lastRestart are the smallest and the largest size of a text of the replace cases: after the first hit the search
+// has 192 bytes and more to go from some places of it and fewer from others (the threshold), and farRestart and lastFar those
+// of the cases where it has 1000 bytes and more to go, in every phase of the trips.
+let firstRestart = 200 as Count
+
+let lastRestart = 280 as Count
+
+let farRestart = 1100 as Count
+
+let lastFar = 1163 as Count
+
+// firstHits are the places of the first hit of a replace case, and afterHits how many places past the end of the first hit the
+// second goes (the cases that put it near the end of the text are made of the size).
+let firstHits = [0 as Count, 31, 64]
+
+let afterHits = [0 as Count, 31, 32, 63, 64, 200]
+
+type Tally
+	export var cases as Count
+	export var wrong as Count
+
+	static function new() returns Tally
+		return Self{cases: 0, wrong: 0}
+	end 'new'
+
+	function check(mutates self, same bool)
+		self.cases = try self.cases + 1 otherwise panic("a count past memory")
+		if not same then self.wrong = try self.wrong + 1 otherwise panic("a count past memory")
+	end 'check'
+end 'Tally'
+
+function plus(left Count, right Count) returns Count
+	return try left + right otherwise panic("a count past memory")
+end 'plus'
+
+function minus(left Count, right Count) returns Count
+	return try left - right otherwise panic("a count below 0")
+end 'minus'
+
+// filled is size bytes of fill.
+function filled(size Count, fill Byte) returns String
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto size 'bytes'
+		bytes.push(fill)
+	end 'bytes'
+	return String.from(bytes)
+end 'filled'
+
+function oneByte(value Byte) returns String
+	var bytes = ByteArray.create(0)
+	bytes.push(value)
+	return String.from(bytes)
+end 'oneByte'
+
+// withHit is text with the byte at the place at taken for hit, and the text as it is where the place is past it.
+function withHit(text String, hit String, at Count) returns String
+	let size = text.byteLength()
+	if at >= size then return text.clone()
+	return "{text.sliceBytes(0, endPos: at)}{hit}{text.sliceBytes(plus(at, right: 1), endPos: size)}"
+end 'withHit'
+
+// bySearch is the place, plus 1, of the first occurrence of needle in text by findFirst, or 0.
+function bySearch(text String, needle String) returns Count
+	let index = try text.findFirst(needle) otherwise return 0
+	return plus(index.bytePos(), right: 1)
+end 'bySearch'
+
+// agree holds findFirst and contains to the place, plus 1, that a text was made to have the first occurrence of the needle at,
+// or 0.
+function agree(mutates t Tally, text String, needle String, place Count)
+	t.check(bySearch(text, needle: needle) == place)
+	t.check(text.contains(needle) == (place != 0))
+end 'agree'
+
+// atPlaces puts the hit at one place of the text and, a gap after it, a second.
+function atPlaces(mutates t Tally, base String, needle String, at Count)
+	let first = withHit(base, hit: needle, at: at)
+	let place = plus(at, right: 1)
+	agree(t, text: first, needle: needle, place: place)
+	for gap in gaps 'gaps'
+		agree(t, text: withHit(first, hit: needle, at: plus(at, right: gap)), needle: needle, place: place)
+	end 'gaps'
+end 'atPlaces'
+
+// sweepSize puts the byte hit at the places of a text of size bytes of fill, and searches it for a byte it has not.
+function sweepSize(mutates t Tally, size Count, fill Byte, hit Byte)
+	let needle = oneByte(hit)
+	let base = filled(size, fill: fill)
+	agree(t, text: base, needle: needle, place: 0)
+	for at in 0 upto leading 'leading'
+		atPlaces(t, base: base, needle: needle, at: at)
+	end 'leading'
+	for back in 1 to trailing 'trailing'
+		atPlaces(t, base: base, needle: needle, at: minus(size, right: back))
+	end 'trailing'
+	for at in middles 'middles'
+		atPlaces(t, base: base, needle: needle, at: at)
+	end 'middles'
+end 'sweepSize'
+
+// sweeps runs the sweep of each size with letters as the other bytes, and of the odd sizes with bytes that have the top bit set,
+// each against a byte that differs from them.
+function sweeps(mutates t Tally)
+	for size in shortest to longest 'sizes'
+		sweepSize(t, size: size, fill: letterA, hit: letterZ)
+	end 'sizes'
+	for size in oddSizes 'odd'
+		sweepSize(t, size: size, fill: 0xFF, hit: 0x80)
+		sweepSize(t, size: size, fill: 0x00, hit: 0x80)
+	end 'odd'
+end 'sweeps'
+
+// restart replaces each of two hits, the second a number of places past the end of the first, in a text, by another byte: the
+// search for the second starts after the first, which is a start place other than 0.
+function restart(mutates t Tally, size Count, first Count, after Count)
+	let hit = oneByte(letterZ)
+	let other = oneByte(letterY)
+	let base = filled(size, fill: letterA)
+	let second = plus(plus(first, right: 1), right: after)
+	let ends = withHit(withHit(base, hit: hit, at: first), hit: hit, at: second)
+	let expected = withHit(withHit(base, hit: other, at: first), hit: other, at: second)
+	t.check(ends.replace(hit, with: other) == expected)
+end 'restart'
+
+// restartsOf replaces the hits of texts of each size from first to last that a search starts in again from after the first.
+function restartsOf(mutates t Tally, first Count, last Count)
+	for size in first to last 'sizes'
+		for start in firstHits 'firsts'
+			for after in afterHits 'afters'
+				restart(t, size: size, first: start, after: after)
+			end 'afters'
+			restart(t, size: size, first: start, after: minus(minus(size, right: start), right: 2))
+			restart(t, size: size, first: start, after: minus(minus(size, right: start), right: 34))
+			restart(t, size: size, first: start, after: minus(minus(size, right: start), right: 66))
+		end 'firsts'
+	end 'sizes'
+end 'restartsOf'
+
+function restarts(mutates t Tally)
+	restartsOf(t, first: firstRestart, last: lastRestart)
+	restartsOf(t, first: farRestart, last: lastFar)
+end 'restarts'
+
+// large searches a text of 64 KiB for a byte it does not have, one it ends with and one it starts with.
+function large(mutates t Tally)
+	let hit = oneByte(letterZ)
+	let long = filled(longText, fill: letterA)
+	agree(t, text: long, needle: hit, place: 0)
+	agree(t, text: withHit(long, hit: hit, at: minus(longText, right: 1)), needle: hit, place: longText)
+	agree(t, text: withHit(long, hit: hit, at: 0), needle: hit, place: 1)
+	agree(t, text: withHit(long, hit: hit, at: 32768), needle: hit, place: 32769)
+end 'large'
+
+function main() returns ExitCode
+	var t = Tally.new()
+	sweeps(t)
+	restarts(t)
+	large(t)
+	print("{t.cases} {t.wrong}\n")
+	return 0
+end 'main'
+
+//> 127343 0

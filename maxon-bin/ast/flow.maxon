@@ -1,0 +1,204 @@
+// terminates is whether a statement never completes normally: it returns, panics or ends the process on every path, so a
+// function whose body ends with it needs no return after it. A throw leaves the function, or goes to the handler of a try
+// block around it, which decides for that block whether it terminates.
+export function terminates(t Tree, s NodeID) returns bool
+	let k = t.kindOf(s)
+	if k == NodeKind.returnStmt or k == NodeKind.throwStmt then return true
+	if k == NodeKind.exprStmt 'expr'
+		let e = exprStmtE(t, id: s)
+		return t.kindOf(e) == NodeKind.panicExpr or exitsProcess(t, e: e) or exprStmtDiverges(t, id: s)
+	end 'expr'
+	if k == NodeKind.ifStmt 'if'
+		return ifStmtHasElse(t, id: s) and terminatesBody(t, ref: ifStmtThenRef(t, id: s)) and terminatesBody(t, ref: ifStmtElseRef(t, id: s))
+	end 'if'
+	if k == NodeKind.ifTryStmt 'ifTry'
+		return ifTryStmtHasElse(t, id: s) and terminatesBody(t, ref: ifTryStmtThenRef(t, id: s)) and terminatesBody(t, ref: ifTryStmtElseRef(t, id: s))
+	end 'ifTry'
+	if k == NodeKind.matchStmt then return everyArmLeaves(t, core: matchStmtMatch(t, id: s))
+	if k == NodeKind.tryStmt 'try'
+		return terminatesBody(t, ref: tryStmtBodyRef(t, id: s)) and (not tryStmtHasOtherwise(t, id: s) or terminatesBody(t, ref: tryStmtHandlerRef(t, id: s)))
+	end 'try'
+	if k == NodeKind.letStmt or k == NodeKind.destructStmt or k == NodeKind.tupleAssignStmt or k == NodeKind.assignStmt or k == NodeKind.discardStmt or k == NodeKind.whileStmt or k == NodeKind.forStmt or k == NodeKind.breakStmt or k == NodeKind.continueStmt or k == NodeKind.requiresStmt 'continues'
+		return false
+	end 'continues'
+	panic("the node {s} of kind {k.name} is no statement")
+end 'terminates'
+
+// exitsProcess is whether an expression is a call of Process.exit, which ends the process and never returns: a statement
+// that is one ends its path as a panic does, so nothing after it runs and a function that ends with it needs no return.
+export function exitsProcess(t Tree, e NodeID) returns bool
+	if t.kindOf(e) != NodeKind.callExpr then return false
+	let callee = callExprCallee(t, id: e)
+	if t.kindOf(callee) != NodeKind.memberExpr or memberExprName(t, id: callee) != "exit" then return false
+	let owner = memberExprObj(t, id: callee)
+	return t.kindOf(owner) == NodeKind.nameExpr and nameExprName(t, id: owner) == "Process"
+end 'exitsProcess'
+
+// bodyDiverges is whether a call of the function f never comes back by what is written in it: it may (mayDiverge), and its
+// last statement ends every path in a panic or Process.exit. maxon asks the last statement to be a panic; a call of another
+// function that never comes back counts too once check.inferDiverging has marked it (README, "Where it differs from Maxon").
+export function bodyDiverges(t Tree, f FuncDecl) returns bool
+	return mayDiverge(t, f: f) and terminates(t, s: lastStatement(t, body: f.body))
+end 'bodyDiverges'
+
+// mayDiverge is whether the function f could be one that never comes back, by what is written in it: it states no throws,
+// so no try in it passes a failure on, no return or throw is written anywhere in it, and it has a statement. Whether its last
+// statement ends every path is then the question, which the calls in it can answer only once their functions are known
+// (check.inferDiverging).
+export function mayDiverge(t Tree, f FuncDecl) returns bool
+	return f.throwsRef == 0 and lastStatement(t, body: f.body) != 0 and not writesExit(t, f: f, throws: true)
+end 'mayDiverge'
+
+// bodyAlwaysThrows is whether a call of the function f can only throw, as maxon proves of a body: f states a throws, no
+// return is written anywhere in it, and its last statement is a throw.
+export function bodyAlwaysThrows(t Tree, f FuncDecl) returns bool
+	let last = lastStatement(t, body: f.body)
+	if f.throwsRef == 0 or last == 0 or t.kindOf(last) != NodeKind.throwStmt then return false
+	return not writesExit(t, f: f, throws: false)
+end 'bodyAlwaysThrows'
+
+export function lastStatement(t Tree, body diag.U32) returns NodeID
+	let n = t.listLen(body)
+	if n == 0 then return 0 as NodeID
+	return t.listAt(body, index: n - 1) as NodeID
+end 'lastStatement'
+
+// writesExit is whether a return, or with throws a throw, is written anywhere in the function f, a closure in it included:
+// the nodes of a function are the ones parsed between its own and its end label's. Without an end label the answer is
+// that it may, which proves nothing.
+function writesExit(t Tree, f FuncDecl, throws bool) returns bool
+	if f.endRef == 0 then return true
+	for id in (f.id as Count) upto (f.endRef as Count) 'nodes'
+		let k = t.recordAt(id).kind
+		if k == NodeKind.returnStmt or (throws and k == NodeKind.throwStmt) then return true
+	end 'nodes'
+	return false
+end 'writesExit'
+
+// everyArmLeaves is whether each arm of a match panics or runs a statement that terminates.
+function everyArmLeaves(t Tree, core NodeID) returns bool
+	return armsEnd(t, core: core, jumps: false)
+end 'everyArmLeaves'
+
+// armsEnd is whether each arm of a match panics or runs a statement that terminates, or with jumps one that leaves the
+// statement around the match (leavesMatch).
+function armsEnd(t Tree, core NodeID, jumps bool) returns bool
+	let arms = matchCoreArmsRef(t, id: core)
+	for i in 0 upto t.listLen(arms) 'each'
+		let arm = t.listAt(arms, index: i) as NodeID
+		if matchArmFalls(t, id: arm) and i + 1 < t.listLen(arms) then continue 'each'
+		let form = matchArmForm(t, id: arm)
+		let action = matchArmAction(t, id: arm)
+		let ends = action != 0 and (leavesMatch(t, s: action) if jumps else terminates(t, s: action))
+		if not (form == ArmKind.armPanic or ends) then return false
+	end 'each'
+	return true
+end 'armsEnd'
+
+// terminatesBody is whether the last statement of a body terminates.
+export function terminatesBody(t Tree, ref diag.U32) returns bool
+	let n = t.listLen(ref)
+	return n > 0 and terminates(t, s: t.listAt(ref, index: n - 1) as NodeID)
+end 'terminatesBody'
+
+// blockEnds is whether control never reaches the statement after this one in its block.
+export function blockEnds(t Tree, s NodeID) returns bool
+	let k = t.kindOf(s)
+	return k == NodeKind.breakStmt or k == NodeKind.continueStmt or terminates(t, s: s)
+end 'blockEnds'
+
+// liveCount is how many statements of a block can run: those up to the first that terminates or jumps out of the block.
+// The rest are type-checked like any code, but record no calls and are not lowered, so they instantiate nothing. A break
+// or a continue ends only its own block's live statements: it may leave an enclosing block that is not a loop, so it never
+// makes that block terminate.
+export function liveCount(t Tree, ref diag.U32) returns Count
+	let n = t.listLen(ref)
+	for i in 0 upto n 'each'
+		if blockEnds(t, s: t.listAt(ref, index: i) as NodeID) then return i + 1
+	end 'each'
+	return n
+end 'liveCount'
+
+// through is the expression whose value e gives: e itself, or for a transparent try the expression it covers, whose
+// value is the try's own.
+export function through(t Tree, e NodeID) returns NodeID
+	var cur = e
+	while t.kindOf(cur) == NodeKind.tryExpr and isTransparent(t, e: cur) 'down'
+		cur = tryExprE(t, id: cur)
+	end 'down'
+	return cur
+end 'through'
+
+// isTransparent is whether a try's value is its expression's, with no other on a failure: it passes the failure on, or
+// leaves with a return, a break, a continue, a throw or a panic. A try that gives a value, or ignores the failure and has
+// none, is not.
+export function isTransparent(t Tree, e NodeID) returns bool
+	return (tryFallback(t, e: e) == 0 or panicsOnFailure(t, e: e)) and not tryExprIgnore(t, id: e) and not tryHandlerFallsThrough(t, e: e)
+end 'isTransparent'
+
+// panicsOnFailure is whether a try's 'otherwise' is a panic, which gives no value: the try's value is its expression's.
+export function panicsOnFailure(t Tree, e NodeID) returns bool
+	let fallback = tryFallback(t, e: e)
+	return fallback != 0 and t.kindOf(fallback) == NodeKind.panicExpr
+end 'panicsOnFailure'
+
+// propagates is whether a try has no 'otherwise', so it passes its failures to the try around it, or to the caller.
+export function propagates(t Tree, e NodeID) returns bool
+	return isTransparent(t, e: e) and tryFallback(t, e: e) == 0 and tryExprHandler(t, id: e) == 0 and tryExprRet(t, id: e) == 0 and tryExprBrk(t, id: e) == 0 and tryExprCont(t, id: e) == 0 and tryExprThr(t, id: e) == 0
+end 'propagates'
+
+// leaves is whether control never reaches the statement after this one: it terminates, jumps out with a break or a
+// continue, or is an if whose every branch does or a match whose every arm does.
+function leaves(t Tree, s NodeID) returns bool
+	let k = t.kindOf(s)
+	if k == NodeKind.breakStmt or k == NodeKind.continueStmt then return true
+	if k == NodeKind.ifStmt 'if'
+		return ifStmtHasElse(t, id: s) and leavesBody(t, ref: ifStmtThenRef(t, id: s)) and leavesBody(t, ref: ifStmtElseRef(t, id: s))
+	end 'if'
+	if k == NodeKind.ifTryStmt 'ifTry'
+		return ifTryStmtHasElse(t, id: s) and leavesBody(t, ref: ifTryStmtThenRef(t, id: s)) and leavesBody(t, ref: ifTryStmtElseRef(t, id: s))
+	end 'ifTry'
+	if k == NodeKind.matchStmt then return armsEnd(t, core: matchStmtMatch(t, id: s), jumps: true)
+	return terminates(t, s: s)
+end 'leaves'
+
+// leavesMatch is whether an arm's statement leaves the statement around its match: it terminates, continues a loop, or is an
+// if or a match whose every branch does. A break in an arm leaves the match alone.
+function leavesMatch(t Tree, s NodeID) returns bool
+	let k = t.kindOf(s)
+	if k == NodeKind.continueStmt then return true
+	if k == NodeKind.ifStmt 'if'
+		return ifStmtHasElse(t, id: s) and leavesMatchBody(t, ref: ifStmtThenRef(t, id: s)) and leavesMatchBody(t, ref: ifStmtElseRef(t, id: s))
+	end 'if'
+	if k == NodeKind.matchStmt then return armsEnd(t, core: matchStmtMatch(t, id: s), jumps: true)
+	return terminates(t, s: s)
+end 'leavesMatch'
+
+function leavesMatchBody(t Tree, ref diag.U32) returns bool
+	let n = t.listLen(ref)
+	return n > 0 and leavesMatch(t, s: t.listAt(ref, index: n - 1) as NodeID)
+end 'leavesMatchBody'
+
+function leavesBody(t Tree, ref diag.U32) returns bool
+	let n = t.listLen(ref)
+	return n > 0 and leaves(t, s: t.listAt(ref, index: n - 1) as NodeID)
+end 'leavesBody'
+
+// tryFallback is the value a try gives on a failure, 0 for none. The expression before a block handler's label names
+// the error it binds, and is no value.
+export function tryFallback(t Tree, e NodeID) returns NodeID
+	if tryExprHandler(t, id: e) != 0 then return 0 as NodeID
+	return tryExprValue(t, id: e)
+end 'tryFallback'
+
+// tryBinding is the name a block handler gives the error, "" for none.
+export function tryBinding(t Tree, e NodeID) returns String
+	if tryExprHandler(t, id: e) == 0 or tryExprValue(t, id: e) == 0 then return ""
+	return nameExprName(t, id: tryExprValue(t, id: e)).clone()
+end 'tryBinding'
+
+// tryHandlerFallsThrough is whether a try's block handler can run off its end, so that the try gives no value.
+export function tryHandlerFallsThrough(t Tree, e NodeID) returns bool
+	let handler = tryExprHandler(t, id: e)
+	return handler != 0 and not leavesBody(t, ref: handlerBlockBodyRef(t, id: handler))
+end 'tryHandlerFallsThrough'

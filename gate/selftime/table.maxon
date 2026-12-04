@@ -1,0 +1,298 @@
+// The rows of docs/self-compile-times.md that `gate selftime` writes: one row per build of maxon-bin/ measured on a machine, in the
+// table that starts at header. The file is append-only and every landing that changes the compiler adds a row, so two landings on
+// two machines add rows at the same place and conflict: the rows of both are kept, in the order of the dates of the commits they
+// measure, and a commit that one host measured twice has one row (union).
+
+// tablePath is the file of the rows, with slashes as git names it.
+export let tablePath = "docs/self-compile-times.md"
+
+// header is the header of the table that the rows are in, and the line that finds it. The separator row below it is not matched.
+let header = "| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |"
+
+// absentCell is a cell of a value that the row lacks: a compiler that did not build, a memory peak that the system does not give.
+let absentCell = "—"
+
+// legacyMachine is the machine of a row whose Host cell names none, which is a row of the coordinator's: the rows before the
+// column and those with a target alone were all taken on its machine.
+let legacyMachine = "coordinator"
+
+// legacyTarget is the only target that the rows before the machine's name were taken for.
+let legacyTarget = "x64-windows"
+
+// hostSeparator divides the machine's name from the target in a Host cell.
+let hostSeparator = " "
+
+// cellSeparator divides the cells of a row.
+let cellSeparator = "|"
+
+// The cells of a row, in the order of the header.
+let cellDate = 0
+
+let cellCommit = 1
+
+let cellLines = 3
+
+let cellC2 = 6
+
+let cellHost = 10
+
+let cellWatch = 11
+
+let cellCached = 12
+
+let bytesPerMegabyte = 1048576
+
+// busyCell is the Watch cell of a row measured on a machine that stayed busy through the attempts of a build (quiet.maxon): its figures
+// are kept as a record, compared with nothing, and never counted in the medians of later rows.
+export let busyCell = "busy machine"
+
+// Record is one measurement of the builds of maxon-bin/, which row writes as a row. A duration or a size of 0 is one that was not
+// measured, and its cell is absentCell.
+export type Record
+	// date is the day of the commit measured, as `git log --format=%cs` gives it: the rows are in the order of the commits.
+	export var date as String
+	export var commit as String
+	export var note as String
+	// host is the Host cell: the machine's name and its target (hostCell).
+	export var host as String
+	// lines are the lines of maxon-bin/ that are not blank.
+	export var lines as Count
+	// seed, c1 and c2 are the wall time of the seed, of C1 and of C2 (the best of its runs) building maxon-bin/.
+	export var seed as sys.Nanos
+	export var c1 as sys.Nanos
+	export var c2 as sys.Nanos
+	// textBytes is the size of C2's code (codeSize).
+	export var textBytes as Count
+	// peakResident and peakCommit are the most physical memory and the most committed memory of the C2 build whose time is c2.
+	export var peakResident as Count
+	export var peakCommit as Count
+	// watch is the cell of the Watch column: what rose over the median of the host's last rows, "" when nothing did.
+	export var watch as String
+	// cached is the wall time of C2 rebuilding maxon-bin/ with a warm build cache after one module's source is touched (the best of its
+	// runs), which the rows before the column lack.
+	export var cached as sys.Nanos
+	// busy says what the machine did beside a build whose every attempt was on a busy machine (busyVerdict), "" when none was.
+	export var busy as String
+
+	export static function empty() returns Record
+		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, busy: ""}
+	end 'empty'
+
+	// row is the line of the table that holds the record.
+	export function row() returns String
+		var cells = StringArray.create(0)
+		cells.append([date.clone(), commit.clone(), plainCell(note), "{lines}", millisCell(seed), millisCell(c1), millisCell(c2), countCell(textBytes), megabytesCell(peakResident), megabytesCell(peakCommit), host.clone(), plainCell(watch), millisCell(cached)])
+		return "{cellSeparator} {cells.joined(separator: " {cellSeparator} ")} {cellSeparator}"
+	end 'row'
+
+	// millis is C2's time in milliseconds.
+	export function millis() returns FullRangeFloat
+		return sys.milliseconds(c2)
+	end 'millis'
+
+	// millisPerThousandLines is C2's time for each thousand lines of maxon-bin/, 0 for a record without lines.
+	export function millisPerThousandLines() returns FullRangeFloat
+		if lines == 0 then return 0.0
+		return self.millis() / ((lines as FullRangeFloat) / linesPerThousand)
+	end 'millisPerThousandLines'
+end 'Record'
+
+function millisCell(d sys.Nanos) returns String
+	if d == 0 then return absentCell.clone()
+	return "{d / sys.millisecond}"
+end 'millisCell'
+
+function megabytesCell(bytes Count) returns String
+	if bytes == 0 then return absentCell.clone()
+	return "{(bytes as FullRangeFloat) / (bytesPerMegabyte as FullRangeFloat):.1}"
+end 'megabytesCell'
+
+function countCell(n Count) returns String
+	if n == 0 then return absentCell.clone()
+	return "{n}"
+end 'countCell'
+
+// plainCell is text that a cell can hold: a bar or a line end in it would start another cell or row.
+function plainCell(text String) returns String
+	return sys.fields(text.replace(cellSeparator, with: "/")).joined(separator: " ")
+end 'plainCell'
+
+// hostCell is the Host cell of a machine's row: its name and its target, which are compared only as the whole cell, since two
+// machines of one target differ in their times as much as two targets do.
+export function hostCell(machine String, target String) returns String
+	return "{machine}{hostSeparator}{target}"
+end 'hostCell'
+
+// readHostCell is the Host cell as the row has it: the whole cell for a row that names its machine, the coordinator's machine for a
+// row with a target alone, and for one with no cell at all, the coordinator's x64-windows.
+function readHostCell(cell String) returns String
+	if cell == "" then return hostCell(legacyMachine, target: legacyTarget)
+	if not cell.contains(hostSeparator) then return hostCell(legacyMachine, target: cell)
+	return cell.clone()
+end 'readHostCell'
+
+// Row is a row of the table as it is read: what the union and the watch go by.
+export type Row
+	export var text as String
+	export var date as String
+	export var commit as String
+	// host is the whole Host cell, machine and target (readHostCell).
+	export var host as String
+	export var lines as Count
+	// c2 is C2's build time in milliseconds, 0 for a row of a build that did not happen.
+	export var c2 as FullRangeFloat
+	// cached is C2's cached rebuild after a touch in milliseconds, 0 for a row without the column or without the rebuild.
+	export var cached as FullRangeFloat
+	// busy is whether the row was measured on a busy machine (busyCell), which the watch leaves out.
+	export var busy as bool
+
+	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, c2 FullRangeFloat, cached FullRangeFloat, busy bool) returns Row
+		return Row{text: text, date: date, commit: commit, host: host, lines: lines, c2: c2, cached: cached, busy: busy}
+	end 'make'
+
+	// sameMeasurement is whether two rows are of one commit measured on one machine (the whole Host cell).
+	function sameMeasurement(other Row) returns bool
+		return host == other.host and sameCommit(commit, b: other.commit)
+	end 'sameMeasurement'
+end 'Row'
+
+export typealias Rows = Array with Row
+
+// sameCommit is whether two rows measure the same commit: one's hash begins the other's, since hosts abbreviate to different
+// lengths, and the first rows give 7 digits.
+function sameCommit(a String, b String) returns bool
+	return a != "" and b != "" and (a.startsWith(b) or b.startsWith(a))
+end 'sameCommit'
+
+// figure is the number of a cell, 0 for one that is no number (an absent value).
+function figure(cell String) returns FullRangeFloat
+	let n = try Count.fromString(cell) otherwise 0
+	return n as FullRangeFloat
+end 'figure'
+
+// parseRow reads a line of the table. A row that was written before the Host column has no such cell, and a row of an earlier Host
+// column has a target alone: both are the coordinator's (readHostCell); the first rows have no cell after the C2's either. It is
+// none for a line that is no row.
+export function parseRow(line String) returns Option with Row
+	let trimmed = line.trim()
+	if not trimmed.startsWith(cellSeparator) then return Option.none
+	var inner = trimmed.sliceBytes(cellSeparator.byteLength(), endPos: trimmed.byteLength()).clone()
+	if inner.endsWith(cellSeparator) then inner = inner.sliceBytes(0, endPos: try inner.byteLength() - cellSeparator.byteLength() otherwise 0).clone()
+	var cells = StringArray.create(0)
+	for cell in inner.split(cellSeparator) 'cells'
+		cells.push(cell.trim().clone())
+	end 'cells'
+	if cells.count() <= cellC2 then return Option.none
+	var hostText = ""
+	if cells.count() > cellHost then hostText = cells.get(cellHost).clone()
+	var cached = 0.0 as FullRangeFloat
+	if cells.count() > cellCached then cached = figure(cells.get(cellCached))
+	let busy = cells.count() > cellWatch and cells.get(cellWatch) == busyCell
+	let lines = try Count.fromString(cells.get(cellLines)) otherwise 0
+	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: lines, c2: figure(cells.get(cellC2)), cached: cached, busy: busy)
+	if row.date == "" or row.commit == "" then return Option.none
+	return Option.some(row)
+end 'parseRow'
+
+// Table is the lines of a file with the place of its table's rows: lines from first up to stop.
+type Table
+	var lines as StringArray
+	var first as Count
+	var stop as Count
+
+	// find finds the rows of the table in the text's lines.
+	static function find(text String) returns Table throws sys.Failure
+		let lines = rows.split(text)
+		var at = 0 as Count
+		while at < lines.count() and lines.get(at) != header 'header'
+			at = at + 1
+		end 'header'
+		if at == lines.count() then throw sys.fail("no table of self compile times (a line {header})")
+		let first = at + 2
+		if first > lines.count() then throw sys.fail("the table of self compile times has no separator row below its header")
+		var stop = first
+		while stop < lines.count() and lines.get(stop).startsWith(cellSeparator) 'rows'
+			stop = stop + 1
+		end 'rows'
+		return Table{lines: lines, first: first, stop: stop}
+	end 'find'
+
+	// rows reads the lines of the table's rows.
+	function parsed() returns Rows throws sys.Failure
+		var out = Rows.create(0)
+		for i in first upto stop 'rows'
+			let line = try lines.get(i) otherwise panic("selftime: a row past the lines")
+			match consumes parseRow(line) 'row'
+				some(row) then out.push(row)
+				none then throw sys.fail("the row \"{line}\" of the table of self compile times cannot be read")
+			end 'row'
+		end 'rows'
+		return out
+	end 'parsed'
+end 'Table'
+
+// readRows are the rows of the table in a file's text, in the order the file has them.
+export function readRows(text String) returns Rows throws sys.Failure
+	return try (try Table.find(text)).parsed()
+end 'readRows'
+
+// withRows is the text with the rows of its table put in the order of the commits' dates, the order they are in when the dates are
+// equal, each commit measured on a host once, by the row that comes first: the text's lines but for the rows are as they are.
+// replacing is the one row that is to take the place of an earlier row of its commit and machine.
+function withRows(text String, replacing Option with Row) returns String throws sys.Failure
+	let table = try Table.find(text)
+	let read = try table.parsed()
+	var kept = Rows.create(0)
+	var replacement = Rows.create(0)
+	match replacing 'replacing'
+		some(r) then replacement.push(r.clone())
+		none then replacement.clear()
+	end 'replacing'
+	for row in read 'rows'
+		for r in replacement 'replaced'
+			if row.sameMeasurement(r) then continue 'rows'
+		end 'replaced'
+		var seen = false
+		for k in kept 'kept'
+			if row.sameMeasurement(k) then seen = true
+		end 'kept'
+		if not seen then kept.push(row.clone())
+	end 'rows'
+	kept.append(replacement)
+	// A stable sort by date keeps the order of rows of one date, so that a new row follows the rows of its day.
+	var sorted = Rows.create(0)
+	for row in kept 'insert'
+		var at = sorted.count()
+		while at > 0 and (try sorted.get(at - 1) otherwise panic("selftime: a place past the rows")).date > row.date 'back'
+			at = at - 1
+		end 'back'
+		sorted.insert(at, value: row.clone())
+	end 'insert'
+	var merged = StringArray.create(0)
+	for i in 0 upto table.first 'before'
+		merged.push((try table.lines.get(i) otherwise panic("selftime: a line past the text")).clone())
+	end 'before'
+	for row in sorted 'sorted'
+		merged.push(row.text.clone())
+	end 'sorted'
+	for i in table.stop upto table.lines.count() 'after'
+		merged.push(table.lines.get(i).clone())
+	end 'after'
+	return rows.joined(merged)
+end 'withRows'
+
+// insertRow is the text with the record's row in its table, replacing the row of the same commit and machine that is there.
+export function insertRow(text String, record Record) returns String throws sys.Failure
+	let line = record.row()
+	match consumes parseRow(line) 'row'
+		some(row) then return try withRows(text, replacing: Option.some(row))
+		none then throw sys.fail("the row \"{line}\" cannot be read back")
+	end 'row'
+end 'insertRow'
+
+// union merges the two sides of the file that both changed from base: the rows that either side added and none that a side deleted
+// (rows.union), in the order of the dates of the commits, one for each commit and machine. A row of main's comes before a landing's
+// of the same date.
+export function union(base String, ours String, theirs String) returns String throws sys.Failure
+	return try withRows(rows.union(base, ours: ours, theirs: theirs), replacing: Option.none)
+end 'union'

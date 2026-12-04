@@ -1,0 +1,329 @@
+// The program of the services lane of fuzz (maxon-bin/driver/services.maxon), which runs it under the interpreter, whose oracles
+// of backpressure check every schedule. Its standard input is a send graph of up to four services: a byte '0' or '1' for each
+// edge, from service 0's to service 3 to service 3's to itself, then which service main stops after its first start, '0' for
+// none, '1' to '4' for the first to the fourth by its shutdown, whose queued messages still run, and '5' to '8' for them by a
+// message whose handler stops its service at once, so its queued messages are not handled and the awaits of their replies fail
+// with serviceStopped, then the overload policy of the kind every walk is sent as, '0' to '7'
+// for Keep, Refuse, DropNewest, Latest, DropOldest, a policy with state of the program's own, which a field holds, the
+// library's PerClientFair keyed by the service a walk is at, and a policy of the program's own that reads the walk's hops. main starts a walk of the graph at service 0 a few times, and a service that is
+// handed a walk with hops left passes it on along each of its edges, so a cycle carries a walk round until its hops are spent.
+// A walk with an odd number of hops left goes through the service's handle as a Walker.handle, an interface every kind of walk
+// is a requirement of, as does every settle at the end, so the stubs of an interface handle's table are under the oracles too.
+// After each start main asks a service for a reply of each of three kinds, one that is kept, one that DropOldest sheds, and one
+// that the service defers with reply.later() and parks in its state, which a settle answers; at the end it settles every
+// service and awaits them all: each is answered once, with a value, busy or serviceStopped, a deferred one parked in a service
+// that stopped by the drop of its state. main then ends the owners of the services: it shuts each down, and waits for each
+// to end, and last posts through their stale handles, a watch's message and a timer's, which are dropped unhandled.
+export typealias Amount = int(0 to 1000000)
+
+typealias Parked = Array with Reply with Amount
+
+let nodes = 4 as Amount
+
+let starts = 6 as Amount
+
+let hops = 4 as Amount
+
+let one = 49 as Byte
+
+let keeps = 0 as Amount
+
+let refuses = 1 as Amount
+
+let dropsNewest = 2 as Amount
+
+let latest = 3 as Amount
+
+let dropsOldest = 4 as Amount
+
+let sampled = 5 as Amount
+
+let fairs = 6 as Amount
+
+let byHops = 7 as Amount
+
+// EveryOther is a shedding policy with state: while its service is behind it sheds every other message it sees, counting
+// them in its field.
+type EveryOther implements SheddingPolicy with Node.Message
+	var seen as Amount
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Node.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Node.Message)
+		for i in 0 upto pending.count 'each'
+			self.seen = try self.seen + 1 otherwise 0
+			if self.seen mod 2 == 0 'other'
+				try pending.shed(i) otherwise return
+			end 'other'
+		end 'each'
+	end 'shed'
+end 'EveryOther'
+
+// SpentFirst reads the arguments of its messages: while its service is behind it refuses at the door a walk with no hops left,
+// which would pass nothing on, and sheds the queued ones with one hop left.
+type SpentFirst implements SheddingPolicy with Node.Message
+	static function admit(arrival Arrival, message Node.Message) returns Admission
+		return Admission.discard if hopsOf(message) == 0 else Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Node.Message)
+		for i in 0 upto pending.count 'each'
+			if hopsOf(try pending.message(i) otherwise return) == 1 'spent'
+				try pending.shed(i) otherwise return
+			end 'spent'
+		end 'each'
+	end 'shed'
+end 'SpentFirst'
+
+// hopsOf is how many hops a walk has left.
+function hopsOf(message Node.Message) returns Amount
+	return match message 'm'
+		walk(left, _, _, _, _, _, _) gives left
+		walkRefused(left, _, _, _, _, _, _) gives left
+		walkDropped(left, _, _, _, _, _, _) gives left
+		walkLatest(left, _, _, _, _, _, _) gives left
+		walkOldest(left, _, _, _, _, _, _) gives left
+		walkSampled(left, _, _, _, _, _, _) gives left
+		walkFair(left, _, _, _, _, _, _) gives left
+		walkSpent(left, _, _, _, _, _, _) gives left
+		count gives 0
+		tally gives 0
+		halt gives 0
+		park gives 0
+		settle gives 0
+	end 'm'
+end 'hopsOf'
+
+// serviceOf is the service a walk is at, which PerClientFair counts as its client.
+function serviceOf(message Node.Message) returns Count
+	return match message 'm'
+		walk(_, at, _, _, _, _, _) gives at as Count
+		walkRefused(_, at, _, _, _, _, _) gives at as Count
+		walkDropped(_, at, _, _, _, _, _) gives at as Count
+		walkLatest(_, at, _, _, _, _, _) gives at as Count
+		walkOldest(_, at, _, _, _, _, _) gives at as Count
+		walkSampled(_, at, _, _, _, _, _) gives at as Count
+		walkFair(_, at, _, _, _, _, _) gives at as Count
+		walkSpent(_, at, _, _, _, _, _) gives at as Count
+		count gives 0
+		tally gives 0
+		halt gives 0
+		park gives 0
+		settle gives 0
+	end 'm'
+end 'serviceOf'
+
+// Walker is what a walk is sent through as well as a service's own handle: every kind of walk, and settle, none of which
+// replies, so a Node, which implements StopsNow and names policies, is one.
+interface Walker
+	function walk(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkRefused(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkDropped(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkLatest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkOldest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkSampled(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkFair(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkSpent(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function settle(mutates self)
+end 'Walker'
+
+service Node implements StopsNow, Walker
+	var handled as Amount
+	var sampler as EveryOther
+	var fair as PerClientFair with Node.Message
+	var parked as Parked
+
+	static function create() returns Self
+		return Self{handled: 0, sampler: EveryOther.create(), fair: PerClientFair.create(serviceOf), parked: Parked.create(0)}
+	end 'create'
+
+	export function walk(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: keeps, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walk'
+
+	@policy Refuse
+	export function walkRefused(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: refuses, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkRefused'
+
+	@policy DropNewest
+	export function walkDropped(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: dropsNewest, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkDropped'
+
+	@policy Latest
+	export function walkLatest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: latest, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkLatest'
+
+	@policy DropOldest
+	export function walkOldest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: dropsOldest, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkOldest'
+
+	@policy self.sampler
+	export function walkSampled(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: sampled, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkSampled'
+
+	@policy self.fair
+	export function walkFair(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: fairs, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkFair'
+
+	@policy SpentFirst
+	export function walkSpent(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: byHops, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkSpent'
+
+	export function count() returns Amount
+		return self.handled
+	end 'count'
+
+	@policy DropOldest
+	export function tally() returns Amount
+		return self.handled
+	end 'tally'
+
+	export function halt()
+		self.stopNow()
+	end 'halt'
+
+	export function park(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.parked.push(pending)
+		return
+	end 'park'
+
+	export function settle(mutates self)
+		while self.parked.count() > 0 'each'
+			let pending = self.parked.pop()
+			pending.answer(self.handled)
+		end 'each'
+	end 'settle'
+
+	function pass(mutates self, left Amount, at Amount, edges ByteArray, policy Amount, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.handled = try self.handled + 1 otherwise 0
+		if left == 0 'spent'
+			return
+		end 'spent'
+		for to in 0 upto nodes 'edges'
+			if (try edges.get(at * nodes + to) otherwise panic("services: an edge past the matrix")) == one 'linked'
+				send(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+			end 'linked'
+		end 'edges'
+	end 'pass'
+end 'Node'
+
+// send sends a walk to a service as the kind of the policy, keeps to byHops: a walk with an odd number of hops left through
+// the service's handle as a Walker.handle, and any other through the handle itself.
+function send(to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	if left mod 2 == 1 'asWalker'
+		sendAs(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+		return
+	end 'asWalker'
+	match policy 'kind'
+		0 then try to.walk(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		1 then try to.walkRefused(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		2 then try to.walkDropped(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		3 then try to.walkLatest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		4 then try to.walkOldest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		5 then try to.walkSampled(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		6 then try to.walkFair(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		default then try to.walkSpent(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+	end 'kind'
+end 'send'
+
+// sendAs sends a walk through an interface handle, whose table's stub sends it as the service's own handle would.
+function sendAs(to Walker.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	match policy 'kind'
+		0 then try to.walk(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		1 then try to.walkRefused(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		2 then try to.walkDropped(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		3 then try to.walkLatest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		4 then try to.walkOldest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		5 then try to.walkSampled(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		6 then try to.walkFair(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		default then try to.walkSpent(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+	end 'kind'
+end 'sendAs'
+
+function pick(i Amount, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle) returns Node.handle
+	return match i 'which'
+		0 gives n0.clone()
+		1 gives n1.clone()
+		2 gives n2.clone()
+		default gives n3.clone()
+	end 'which'
+end 'pick'
+
+function main() returns ExitCode
+	var input = Console.stdin()
+	let read = try input.readToEnd() otherwise return 2
+	if read.count() <= nodes * nodes + 1 'malformed'
+		return 3
+	end 'malformed'
+	let edges = try read.slice(0, endIndex: nodes * nodes) otherwise return 3
+	let stop = ((try read.get(nodes * nodes) otherwise return 3) as Amount) - 48
+	let policy = try ((read.get(nodes * nodes + 1) as Amount) - 48) as Amount otherwise return 3
+	let n0 = spawn Node.create()
+	let n1 = spawn Node.create()
+	let n2 = spawn Node.create()
+	let n3 = spawn Node.create()
+	var counts = [try n0.count() otherwise panic("the first node is sent to before anything stops it")]
+	var tallies = [try n0.tally() otherwise panic("the first node is sent to before anything stops it")]
+	var parks = [try n0.park() otherwise panic("the first node is sent to before anything stops it")]
+	for i in 0 upto starts 'starts'
+		send(n0.handle, policy: policy, left: hops, at: 0, edges: edges.toArray(), n0: n0, n1: n1, n2: n2, n3: n3)
+		if i == 0 and stop > nodes 'stopNow'
+			try pick(stop - nodes - 1, n0: n0, n1: n1, n2: n2, n3: n3).halt() otherwise ignore
+		end 'stopNow' else if i == 0 and stop > 0 'stop'
+			pick(stop - 1, n0: n0, n1: n1, n2: n2, n3: n3).shutdown()
+		end 'stop'
+		let asked = pick(i mod nodes, n0: n0, n1: n1, n2: n2, n3: n3)
+		let c = try asked.count() otherwise continue 'starts'
+		counts.push(c)
+		let t = try asked.tally() otherwise continue 'starts'
+		tallies.push(t)
+		let d = try asked.park() otherwise continue 'starts'
+		parks.push(d)
+		if i mod 2 == 0 'settled'
+			try asked.settle() otherwise ignore
+		end 'settled'
+	end 'starts'
+	for i in 0 upto nodes 'settle'
+		let settled = pick(i, n0: n0, n1: n1, n2: n2, n3: n3) as Walker.handle
+		try settled.settle() otherwise ignore
+	end 'settle'
+	for p in counts.drain() 'counts'
+		_ = try await p otherwise continue 'counts'
+	end 'counts'
+	for p in tallies.drain() 'tallies'
+		_ = try await p otherwise continue 'tallies'
+	end 'tallies'
+	for p in parks.drain() 'parks'
+		_ = try await p otherwise continue 'parks'
+	end 'parks'
+	let h0 = n0.handle
+	let h1 = n1.handle
+	let h2 = n2.handle
+	n0.handle.shutdown()
+	n1.handle.shutdown()
+	n2.handle.shutdown()
+	n3.handle.shutdown()
+	n3.wait()
+	n2.wait()
+	n1.wait()
+	n0.wait()
+	// Every handle is stale now: a watch and posts through them find their services ended, and the posts are dropped.
+	h1.notifyStopped(h0.post(Node.Message.settle))
+	let late = Timer.notifyAfter(1, message: h2.post(Node.Message.settle))
+	late.cancel()
+	return 0
+end 'main'

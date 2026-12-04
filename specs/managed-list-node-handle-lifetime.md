@@ -64,12 +64,15 @@ minimal reproduction of one of that module's own shapes, cited in its prose.
 ## Tests
 
 <!-- test: a-handle-returned-out-of-the-function-that-made-the-chain -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 `stdlib/List.maxon`'s `walkTo` **returns** an `ENode` out of a chain that the returning function
 is the only namer of. The chain binding dies at that `return`; only the handle leaves. Reading the
 element in the caller therefore reads through the retain, and nothing else.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 function nodeOfAFreshChain(value Small) returns IntNode
@@ -87,13 +90,16 @@ end 'main'
 ```
 
 <!-- test: the-last-handle-to-die-releases-its-chain -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The other direction, and it needs repetition to be worth anything: four chains are built and four
 handles are dropped, each at the end of its own loop trip. A retain with no matching release leaks
 every one of them and the run ends **101** rather than **0** — while the printed values still read
 correctly, which is exactly why a case that only checks the answer measures nothing.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 function nodeOfAFreshChain(value Small) returns IntNode
@@ -120,13 +126,16 @@ end 'main'
 ```
 
 <!-- test: a-handle-stored-in-a-struct-field -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 `stdlib/List.maxon`'s `ListIterator` declares `var node as ENode` and `create` returns
 `Self{node: head}`. Reproduced here in all three escape positions at once: the handle arrives as a
 **parameter**, is stored in a **field**, and the box is **returned** to a caller that outlives the
 chain binding entirely.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 type Cursor
@@ -156,6 +165,7 @@ end 'main'
 ```
 
 <!-- test: a-handle-field-reassigned-releases-the-one-it-replaced -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 `stdlib/List.maxon`'s `ListIterator.advance` **reassigns** its own handle field. A reassignment
 owes both halves: the replacement's list must be retained and the replaced box's list must be
 released. Keeping only the retain leaks (**101**); keeping only the release frees a chain the field
@@ -166,7 +176,9 @@ case drives the same reassignment by a second insertion into the same chain. Wha
 this case pins is the reassignment's balance, not the derivation.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 type Cursor
@@ -202,12 +214,14 @@ end 'main'
 ```
 
 <!-- test: a-handle-into-a-chain-of-managed-elements -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The same escape over a **managed** element, so the chain's teardown walk actually runs when the last
 handle dies. The element is a heap `String` the chain owns; the handle's release has to reach
 `__list_clear`'s walk and not merely free the record, or the strings leak. `managed-list-opaque-element`
 pairs `String` with `int` for this reason; the trivial twin is the next case.
 ```maxon
 typealias StringChain = __ManagedList with String
+
 typealias StringNode = __ManagedListNode with String
 
 function nodeOfAFreshStringChain() returns StringNode
@@ -230,12 +244,15 @@ a heap string long enough not to be inline
 ```
 
 <!-- test: a-handle-into-a-chain-of-trivial-elements -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The trivial control. The identical escape over an element with no destructor: the release must free
 the record and the nodes and walk nothing. A run that reports the right answer here and leaks in the
 case above has a broken walk, not a broken retain.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 function nodeOfAFreshChain() returns IntNode
@@ -258,12 +275,15 @@ end 'main'
 ```
 
 <!-- test: a-chain-passed-as-a-parameter-hands-a-handle-back -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 `stdlib/List.maxon`'s `ListIterator.create(chain EManagedList)` takes the chain **as a parameter**
 and mints a handle from it. The handle outlives the call, so the retain is taken against a list the
 callee never owned. Its own binding in `main` is still what finally releases it.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 function appendTo(chain IntChain, value Small) returns IntNode
@@ -281,6 +301,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-handle-survives-a-clear -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE CASE THE REFCOUNTED-NODE RULING IS FOR.** `a-chain-passed-as-a-parameter-hands-a-handle-back`
 with one line added: the chain is CLEARED while a handle into it is still live, in a different function
 from the one that minted it. Under a refcounted node this needs no refusal at all — `clear` drops the
@@ -294,7 +315,9 @@ wrong answer in every channel. E3070 could not reach it: `mintPendingBorrow` fil
 the source NAME the mint saw, and a returned handle carries no such record into its caller.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 function appendTo(chain IntChain, value Small) returns IntNode
@@ -317,13 +340,16 @@ end 'main'
 ```
 
 <!-- test: a-handle-in-a-field-survives-a-clear -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The harder half of the pair, and the one no function boundary explains: `a-handle-stored-in-a-struct-field`
 with one line added, with the mint, the `clear` and the read all in `main`. Under a handle that retains its
 LIST, what loses the borrow is the store into a struct FIELD, which no binding then claims — same poison,
 same exit 0. Under a refcounted node the field is simply a second owner and the read is correct.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 type Cursor
@@ -354,6 +380,7 @@ end 'main'
 ```
 
 <!-- test: reading-a-handle-after-its-element-is-removed-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE REASON `remove` CARRIES A REFUSAL WHEN `clear` DOES NOT.** Nothing on this surface FREES a
 node — but `remove` MOVES the element out and empties the node's `value@16`, so the argument's own handle
 is left naming a node whose value is gone. Without this refusal the program prints the moved string and
@@ -380,11 +407,15 @@ error E3102: <fragment>:9:11: use of moved value 'n': its ownership moved to ano
 ```
 
 <!-- test: removing-through-a-handle-twice-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 The same rule reaching the second `remove` rather than a `value()`. It is a compile error, because the
 first `remove` took the element and the handle may not be read again to ask for it twice.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias IntChain = __ManagedList with Small
+
 typealias IntNode = __ManagedListNode with Small
 
 function appendTo(chain IntChain, value Small) returns IntNode
@@ -405,6 +436,8 @@ error E3102: <fragment>:14:23: use of moved value 'n': its ownership moved to an
 ```
 
 <!-- test: removing-a-handle-no-binding-owns-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 ⭐⭐ **THE ESCAPE THE PER-BINDING MARK CANNOT REACH.** The refusal above is filed against the BINDING
 that owns the handle, so it is silently INERT on a handle read back out of a struct FIELD — and a field is
 exactly where `stdlib/List.maxon`'s iterator keeps one. With the mark missing, `chain.remove(k.node)` then
@@ -416,6 +449,7 @@ can name it a second time — `removing-a-handle-minted-in-the-same-statement` b
 without it this refusal would be indistinguishable from banning the argument position outright.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
 
 type Keeper
@@ -445,6 +479,7 @@ error E2015: <fragment>:21:18: Unsupported: `__ManagedList.remove` takes the ele
 ```
 
 <!-- test: removing-a-handle-minted-in-the-same-statement -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The control for the refusal above, and the reason it tests for a MARKABLE handle rather than for a NAMED
 one. `insertLast`'s result is owned by no binding either, so a refusal keyed on *"is there a binding?"*
 alone would refuse this too — and there is nothing here to protect, because no second expression can name
@@ -469,6 +504,8 @@ end 'main'
 ```
 
 <!-- test: removing-a-handle-a-call-hands-back-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 ⭐⭐ **A CALL RESULT IS AN UNNAMED TEMPORARY TOO, AND THE REASON THE EXEMPTION IS KEYED BY IDENTITY.** A
 guard admitting any unnamed owned temporary (`pendingTempsContain`) admits a METHOD RETURNING A FIELD'S
 HANDLE, exactly as much as an insertion: `chain.remove(k.held())` then `k.read()` prints the moved string
@@ -476,6 +513,7 @@ and exits **139**. The exemption asks `nodeHandleMintedFrom` — the stamp the O
 call result is refused however it is spelled.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
 
 type Keeper
@@ -509,6 +547,8 @@ error E2015: <fragment>:25:18: Unsupported: `__ManagedList.remove` takes the ele
 ```
 
 <!-- test: removing-a-handle-held-only-by-a-parameter-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 ⭐⭐ **A BORROWED PARAMETER IS REFUSED, AND THIS IS THE ONE WHERE THE REFUSAL IS NOT MERELY CONSERVATIVE —
 THE MARK COULD NOT POSSIBLY REACH THE BINDING THAT MATTERS.** The handle belongs to the CALLER; the callee
 holds a borrow of it, so marking anything inside the callee leaves `main`'s own `n` readable over a node
@@ -517,6 +557,7 @@ whose `value@16` the call emptied. Without the guard the caller's read exits **1
 borrow — which is why the diagnostic offers `detach` rather than only *"bind it to a name"*.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
 
 function takeIt(chain StrChain, node StrNode) returns String
@@ -536,11 +577,15 @@ error E2015: <fragment>:6:15: Unsupported: `__ManagedList.remove` takes the elem
 ```
 
 <!-- test: removing-a-handle-out-of-an-array-element-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 A container ELEMENT is the field case with a different storage: `bag.get(0)` yields a borrow no binding
 owns, and the same index reads it again afterwards. Without the guard: exit **139**.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
+
 typealias NodeBag = Array with StrNode
 
 function main() returns ExitCode
@@ -558,6 +603,7 @@ error E2015: <fragment>:11:18: Unsupported: `__ManagedList.remove` takes the ele
 ```
 
 <!-- test: removing-another-chains-inline-insertion-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐ **THE EXEMPTION CARRIES *WHICH* CHAIN, NOT JUST *THAT IT IS A MINT*.** `b.insertLast(x)` is an
 insertion's own result and is unnamable, so the *"nothing can name it twice"* half holds — but the node it
 mints belongs to `b`, and `a.remove(…)` would unlink it out of `b`'s links while repairing `a`'s header. The
@@ -579,6 +625,7 @@ error E2015: <fragment>:7:14: Unsupported: `__ManagedList.remove` takes the elem
 ```
 
 <!-- test: removing-a-handle-out-of-a-merge-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 A ternary's result is a phi, which no binding owns — marking it would mark neither arm.
 
 ⚠ **THIS GUARD IS NOT CONSERVATIVE — there is no second refusal behind it.** A merge arm reading an
@@ -603,6 +650,7 @@ error E2015: <fragment>:9:18: Unsupported: `__ManagedList.remove` takes the elem
 ```
 
 <!-- test: removing-a-handle-a-union-arm-bound-runs -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐ **AN ADMITTED SPELLING THAT IS NOT A PLAIN NAME.** A `match` arm binding a managed payload out of a union
 IS a live owned binding, so the mark lands on it and a later read in the arm is refused per-binding like any
 other name. The route AROUND it — re-matching the box for a fresh binding over the same node — is closed by
@@ -611,6 +659,7 @@ the union machinery rather than by this refusal: moving the payload out consumes
 composition honest.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
 
 union Slot
@@ -639,6 +688,8 @@ end 'main'
 ```
 
 <!-- test: removing-a-handle-a-navigator-hands-back-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 ⭐⭐ **THE ROSTER AGAINST ALL EIGHT MINT DOORS.** *"An insertion on this same chain, handed in inline"*
 names only the doors that mint from a chain value. `n.next()` mints from a NODE — no chain value is in
 scope at that door to stamp — so the identity test cannot admit it and it is refused. That is the SAFE
@@ -652,9 +703,10 @@ function main() returns ExitCode
 	var chain = StrChain.create()
 	let a = chain.insertLast("first element, long enough to be a real heap allocation")
 	let b = chain.insertLast("second element, long enough to be a real heap allocation")
-	let got = chain.remove(try a.next() otherwise 'atEnd'
+	let gotBlock = try a.next() otherwise 'atEnd'
 		return 1
-	end 'atEnd')
+	end 'atEnd'
+	let got = chain.remove(gotBlock)
 	print("[{got}] [{b.value()}]\n")
 	return 0
 end 'main'
@@ -664,6 +716,7 @@ error E2015: <fragment>:8:18: Unsupported: `__ManagedList.remove` takes the elem
 ```
 
 <!-- test: removing-a-handle-this-chains-own-navigator-hands-back-inline -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The other half of the row above, and the reason the test is IDENTITY rather than "which door minted it".
 `chain.tail()` and `chain.insertAfter(…)` both mint from THIS chain, so both carry its stamp and both are
 admitted — the handle exists only as this argument and no second expression can name it. Two more mint
@@ -676,9 +729,10 @@ function main() returns ExitCode
 	let a = chain.insertLast("the element that stays behind, on the heap")
 	let spliced = chain.remove(chain.insertAfter(a, value: "an element spliced in and taken straight out"))
 	print("[{spliced}]\n")
-	let last = chain.remove(try chain.tail() otherwise 'empty'
+	let lastBlock = try chain.tail() otherwise 'empty'
 		return 1
-	end 'empty')
+	end 'empty'
+	let last = chain.remove(lastBlock)
 	print("[{last}] {chain.count()}\n")
 	return 0
 end 'main'
@@ -692,6 +746,7 @@ end 'main'
 ```
 
 <!-- test: the-four-node-argument-doors-admit-every-arrival -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE ROSTER'S ANSWER FOR THE FOUR NEW NODE-ARGUMENT DOORS, AND IT IS "ALL OF THEM" — DERIVED, NOT
 PROBED.** `remove` needs a roster because it EMPTIES `value@16`, so a handle that survives the call would
 read an emptied slot. `insertAfter`, `insertBefore`, `reinsertFirst` and `reinsertLast` change LINKS and
@@ -704,6 +759,7 @@ borrowed PARAMETER, an inline NAVIGATOR result and an inline INSERTION result. A
 `remove` would refuse the first four.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
 
 type Keeper
@@ -744,9 +800,10 @@ function main() returns ExitCode
 	print("call result: {headOf(chain)} / {k.read()}\n")
 	moveToBack(chain, n: n1)
 	print("parameter: {headOf(chain)} / {n1.value()}\n")
-	chain.reinsertFirst(try chain.tail() otherwise 'empty'
+	let hoisted42 = try chain.tail() otherwise 'empty'
 		return 1
-	end 'empty')
+	end 'empty'
+	chain.reinsertFirst(hoisted42)
 	print("navigator: {headOf(chain)}\n")
 	chain.reinsertLast(chain.insertFirst("three, long enough to be a real heap allocation"))
 	print("insertion: {headOf(chain)} {chain.count()}\n")
@@ -765,6 +822,7 @@ insertion: one, long enough to be a real heap allocation 3
 ```
 
 <!-- test: a-navigators-handle-outlives-the-chain-it-came-from -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 `head()` mints a handle exactly as an insertion does, and it hands back a node that ALREADY has owners —
 so its `+1` is taken inside the runtime entry, on the ok path, where the parser structurally cannot emit
 one: an incref at the mint door would sit before the `try` fork and run on the ERROR edge too. This is
@@ -772,6 +830,7 @@ one: an incref at the mint door would sit before the `try` fork and run on the E
 `return` and only the handle leaves.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
 
 function headOfAFreshChain() returns StrNode throws ArrayError
@@ -806,6 +865,7 @@ the element the handle keeps alive, on the heap
 ```
 
 <!-- test: a-navigators-handle-in-a-field-walks-the-chain -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐ **`stdlib/List.maxon`'s `ListIterator`, whole.** A handle from `head()` stored in a FIELD, a
 `next()` handle REASSIGNED over it on every step, and a read through the field after the chain has been
 cleared. Each of the three is a separate obligation — the mint's reference, the reassignment releasing the
@@ -813,6 +873,7 @@ one it replaced, and the surviving node outliving the chain — and a lowering c
 report the right answer.
 ```maxon
 typealias StrChain = __ManagedList with String
+
 typealias StrNode = __ManagedListNode with String
 
 type Cursor
@@ -832,9 +893,10 @@ function main() returns ExitCode
 	chain.insertLast("one, long enough to be a real heap allocation")
 	chain.insertLast("two, long enough to be a real heap allocation")
 	chain.insertLast("three, long enough to be a real heap allocation")
-	let cursor = Cursor.create(try chain.head() otherwise 'empty'
+	let cursorBlock = try chain.head() otherwise 'empty'
 		return 1
-	end 'empty')
+	end 'empty'
+	let cursor = Cursor.create(cursorBlock)
 	print("{cursor.at.value()}\n")
 	try cursor.step() otherwise 'atEnd'
 		return 2
@@ -860,6 +922,7 @@ three, long enough to be a real heap allocation 0
 ```
 
 <!-- test: a-navigator-that-throws-mints-nothing -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The error edge of all four navigators, two hundred times over. A mint whose `+1` sat BEFORE the `try`
 fork would incref a result that is not a node on every one of these trips — and would also displace the
 call as the op the `try` rewrite targets, which is a compile-time E3055 rather than a wrong answer. Once
@@ -912,6 +975,7 @@ end 'main'
 ```
 
 <!-- test: removing-a-node-of-another-chain-aborts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE LAST NET, AND THE ONE THE FRONT END CANNOT STAND IN FRONT OF.** Two chains of one element type
 share a `__ManagedListNode` type, so a handle carried between two NAMED chains type-checks at the call and
 no compile-time rule can see it. `owner@32` names the chain a node belongs to, and the unlink gates on that
@@ -942,6 +1006,7 @@ fatal error: runtime abort 77 (managedListNodeNotInThisChain)
 ```
 
 <!-- test: removing-a-node-the-chain-has-already-let-go -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐ **THE `owner@32` GATE ON THE ROUTE THE REFUSAL DOES NOT COVER.** The
 refusal above stops a handle being read after ITS OWN `remove`; it says nothing about a node the chain let
 go some other way. `clear()` unlinks every node without touching any handle, so `remove(n)` afterwards is
@@ -973,6 +1038,7 @@ end 'main'
 ```
 
 <!-- test: a-detached-node-releases-a-managed-element-when-its-last-handle-dies -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE CASE A PER-LIST ELEMENT DROP GETS WRONG, AND THE ONE THE ELEMENT-DESTRUCTOR DECISION EXISTS FOR.** `detach` unlinks
 a node and leaves its element in place; the chain will never walk that node again. If the element's drop
 lived on the LIST, gated by a per-list flag, nobody would ever release this
@@ -1005,6 +1071,8 @@ a heap string long enough not to be inline
 ```
 
 <!-- test: error.an-element-holding-a-handle-into-its-own-chain-is-a-cycle -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 A chain whose element can reach a handle back into that same chain is a retain cycle, and refcounting
 cannot collect one — which is why `ownership.md` makes a cycle a COMPILE error rather than a runtime
 concern. The cycle here closes through an interface (`Cell` holds a `Backref`; `Holder` is one and holds
@@ -1013,7 +1081,9 @@ rather than a plain field. ⚠ The container is incidental: the same cycle over 
 refused by the same rule.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias CellChain = __ManagedList with Cell
+
 typealias CellNode = __ManagedListNode with Cell
 
 interface Backref
@@ -1073,6 +1143,7 @@ error E4014: <fragment>:22:6: type 'Holder' contains a reference cycle (via Hold
 ```
 
 <!-- test: reading-a-node-a-remove-emptied-aborts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE ROSTER ROW ON THE READ SIDE RATHER THAN THE ARGUMENT SIDE.** Every row above asks *"which handles may ARRIVE at `remove`"*; this one asks *"which handles
 SURVIVE it"*, and the answer is *"all of them but the one it marked"*. `remove` empties `value@16` so the
 element it hands out is not dropped twice, and it defends that hole with a per-BINDING move mark on its
@@ -1110,6 +1181,7 @@ removed [the only element, long enough to be a real heap allocation] count=0
 ```
 
 <!-- test: reinserting-an-emptied-node-puts-it-back-where-the-chain-itself-reads-it -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **AND THE REINSERTIONS CARRY IT INTO THE CHAIN, WHICH IS WHY A STALE HANDLE IS NOT THE WHOLE OF IT.**
 `the-four-node-argument-doors-admit-every-arrival` derives its *"admit everything"* from *"they change
 LINKS and leave `value@16` alone"* — true of what the member DOES, and silent about the STATE the node
@@ -1148,6 +1220,7 @@ relinked count=1
 ```
 
 <!-- test: an-empty-managed-element-is-not-an-emptied-slot -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐ **THE POSITIVE CONTROL THE GUARD IS EXACTLY AS TRUSTWORTHY AS.** The test is *"the slot is 0"*, and it
 would be worth nothing — a false abort on ordinary programs — if a managed element could legitimately BE
 0. An empty `String` is a real record, so it is not; this case shows it rather than assumes it, because a guard
@@ -1172,12 +1245,14 @@ end 'main'
 ```
 
 <!-- test: a-trivial-element-of-zero-is-the-element-and-not-a-hole -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐ **THE OTHER HALF OF THE SAME CONTROL, AND IT IS WHY THE GUARD LOADS `element_drop@24` AT ALL.** A
 trivial element legitimately holds `0`, so an empty slot means nothing on its own — the same two-test
 pair `__list_node_decref` already makes to decide whether there is anything to drop. Without the second
 test this program aborts.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias SmallChain = __ManagedList with Small
 
 function main() returns ExitCode

@@ -48,7 +48,7 @@ the zero cases after it are the ones that tell them apart.
 function main() returns ExitCode
 	let f = 3.5
 	let g = -f
-	return trunc(g + 45.5)
+	return try trunc(g + 45.5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -116,6 +116,7 @@ A top-level `let` folds with the same flip: `-` over a float CONSTANT reference 
 <!-- test: const-negation-of-a-float-constant -->
 ```maxon
 let Zero = 0.0
+
 let NegatedZero = -Zero
 
 function main() returns ExitCode

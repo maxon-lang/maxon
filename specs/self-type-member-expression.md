@@ -100,7 +100,7 @@ type Gate
 	export var n as Num
 
 	static function two(a Num, b Num) returns Gate
-		return Self{n: a + b}
+		return Self{n: try a + b otherwise panic("out of range")}
 	end 'two'
 
 	function twin() returns Num
@@ -131,7 +131,7 @@ type Gate
 	end 'make'
 
 	static function twice(v Num) returns Gate
-		return Self.make(v + v)
+		return Self.make(try v + v otherwise panic("out of range"))
 	end 'twice'
 end 'Gate'
 
@@ -232,7 +232,7 @@ type Gate
 	end 'make'
 
 	static function dbl(v Num) returns Num
-		return v + v
+		return try v + v otherwise panic("out of range")
 	end 'dbl'
 
 	function viaClosure() returns Num
@@ -259,11 +259,11 @@ typealias Num = int(0 to 1000)
 type Box uses T
 	export var v as T
 
-	static function make(x T) returns Self
-		return Self{v: x}
+	static function make(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'make'
 
-	static function twice(x T) returns Self
+	static function twice(x T) returns Self where T implements Copyable
 		return Self.make(x)
 	end 'twice'
 end 'Box'
@@ -437,6 +437,7 @@ error E2015: <fragment>:3:10: Unsupported: 'Self' outside a type declaration (`S
 ```
 
 <!-- test: error.Self-static-call-as-a-statement -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ### A static call through `Self` on a line of its own is refused
 The `Self` base is not a statement shape at all — the parser's static-call door reads a plain identifier
 base, so the chain falls to the member-expression refusal. The type-named spelling below differs: it IS
@@ -466,6 +467,7 @@ error E2015: <fragment>:12:3: Unsupported: Self statement
 ```
 
 <!-- test: error.static-call-as-a-statement -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ### …and the type-named spelling is a statement whose RESULT nobody took
 The same call written `Gate.make(1)` IS claimed by the statement door, so what refuses it is the discard
 rule: `make` computes and returns without an effect, so its dropped result is E3064 — the anchor on the
@@ -496,6 +498,7 @@ error E3064: <fragment>:12:8: result of pure function 'Gate.make' must be used
 ```
 
 <!-- test: keyword-named-enum-case-through-Self -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ### A KEYWORD-named enum case through `Self`
 Where `Self.` meets a keyword-named declaration: a case may be spelled with a keyword, and `Self.while` has to read `while` as the
 member name while `Self` is itself a keyword being read as a type name. Two keyword rewrites in one
@@ -503,6 +506,7 @@ three-token expression.
 ```maxon
 enum Kw
 	while
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 
 	function pick() returns Kw
@@ -578,7 +582,7 @@ function main() returns ExitCode
 	let m = Msg.silent
 	let n = m.shout()
 	return match n 'k'
-		text(s) gives s.byteLength() as ExitCode
+		text(s) gives try s.byteLength() as ExitCode otherwise panic("out of range")
 		silent gives 1
 	end 'k'
 end 'main'
@@ -635,7 +639,7 @@ type Gate
 
 	function twin() returns Num
 		let Gate = 1
-		return Self.make(41).n + Gate
+		return try Self.make(41).n + Gate otherwise panic("out of range")
 	end 'twin'
 end 'Gate'
 
@@ -657,12 +661,12 @@ typealias Num = int(0 to 1000)
 type Holder uses T
 	export var v as T
 
-	static function make(x T) returns Self
-		return Self{v: x}
+	static function make(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'make'
 
-	function twin() returns T
-		return Self.make(self.v).v
+	function twin() returns T where T implements Copyable
+		return Self.make(self.v).v.clone()
 	end 'twin'
 end 'Holder'
 
@@ -692,7 +696,7 @@ type Gate
 	end 'make'
 
 	static function twice(v Num) returns Gate
-		return Self.make(v + v)
+		return Self.make(try v + v otherwise panic("out of range"))
 	end 'twice'
 end 'Gate'
 
@@ -779,6 +783,8 @@ error E2010: <fragment>:8:14: Expected '{' but got 'newline'
 ```
 
 <!-- test: error.Self-as-a-binding-name -->
+<!-- skip: 'Self' is a keyword in minimaxon and cannot be used as a name; rename it -->
+<!-- positions: moved -->
 ### `Self` cannot be bound by a `let`
 A `let`/`var`, a `for … in` variable, a struct FIELD and a top-level binding each read their name with
 the strict identifier reader, so none of them can be spelled `Self`.
@@ -791,6 +797,7 @@ safe is the base position REFUSING to consult the value namespace about it
 named after the enclosing type, which is a different question.
 ```maxon
 function main() returns ExitCode
+	// TODO: 'Self' is a keyword in minimaxon and cannot be used as a name; rename it
 	let Self = 5
 	return Self
 end 'main'
@@ -800,6 +807,7 @@ error E2010: <fragment>:3:6: Expected identifier but got 'Self'
 ```
 
 <!-- test: parameter-named-Self-does-not-capture-a-static-call -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ### A PARAMETER named `Self` does not capture `Self.` — and `Self{…}` agrees with it
 ⚠ **A parameter named `Self` — which the keyword-as-a-declared-name rule admits — is not consulted.**
 Were `Self` to reach `parseDottedPrimary`'s value-based arms as a raw token, the scope test would find the
@@ -838,6 +846,7 @@ error E3012: <fragment>:11:16: unused variable: 'Self'
 ```
 
 <!-- test: parameter-named-Self-does-not-capture-an-enum-case -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ### A parameter named `Self` does not capture `Self.<case>` either
 The enum-side face of the same rule, through a different arm: an enum case reference is not a call, so
 a misread would fall to the FIELD-ACCESS arm and report *"a field access on 'Self', which is declared
@@ -874,6 +883,7 @@ error E3012: <fragment>:8:16: unused variable: 'Self'
 ```
 
 <!-- test: closure-parameter-named-Self-does-not-capture-Self -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ### A CLOSURE parameter named `Self` does not capture `Self.`
 A third door onto the same scope test — the closure's own parameter scope rather than the method's — so a
 guard placed on the method path alone would leave this one misreading.
@@ -907,6 +917,7 @@ error E3012: <fragment>:12:20: unused variable: 'Self'
 ```
 
 <!-- test: managed-payload-through-Self-under-a-Self-named-parameter -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ### A MANAGED payload through `Self` while a parameter shadows the name
 The refcount half: a misread base would build the box through a different arm, so the drop site has to
 be confirmed under the shadow too.
@@ -965,7 +976,7 @@ function main() returns ExitCode
 	let m = Msg.silent
 	let n = m.shout(1)
 	return match n 'k'
-		text(s) gives s.byteLength() as ExitCode
+		text(s) gives try s.byteLength() as ExitCode otherwise panic("out of range")
 		silent gives 1
 	end 'k'
 end 'main'

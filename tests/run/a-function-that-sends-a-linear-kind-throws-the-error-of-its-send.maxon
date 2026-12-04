@@ -1,0 +1,64 @@
+// The error of the send of a message that takes a value that cannot be dropped is a type an author names, as maxon names it,
+// `Sink.take.sendError`: a function that sends such a message declares `throws` with it and propagates it with a try, and the
+// caller that receives it owns the arguments inside, which it ends by matching the error away. The name is written in a
+// header before the service that makes the error is declared, in a type annotation, and in a function that takes the error.
+// schedules: 6
+//> sink: ended token 1
+//> the sender: ended token 2 with seven
+//> relayed 1, refused 0
+export typealias Amount = int(0 to 1000000)
+
+function offer(sink Sink.handle, consumes token Token, consumes label String) throws Sink.take.sendError
+	try sink.take(token, label: label)
+end 'offer'
+
+function settle(consumes refused Sink.take.sendError) returns Amount
+	match consumes refused 'why'
+		serviceStopped(token, label) then token.end("the sender", note: " with {label}")
+	end 'why'
+	return 1
+end 'settle'
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String, note String)
+		print("{by}: ended token {self.id}{note}\n")
+	end 'end'
+end 'Token'
+
+service Sink
+	var handled as Amount
+
+	static function create() returns Self
+		return Self{handled: 0}
+	end 'create'
+
+	export function take(mutates self, consumes token Token, label String)
+		token.end("sink", note: "")
+		self.handled = try self.handled + 1 otherwise 0
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	var relayed = 0 as Amount
+	var refused = 0 as Amount
+	try offer(sink, token: Token.make(1), label: "one") otherwise (e) 'failed'
+		refused = refused + settle(e)
+	end 'failed'
+	sink.handle.shutdown()
+	await stopped
+	try offer(sink, token: Token.make(2), label: "seven") otherwise (e) 'failed'
+		relayed = relayed + settle(e)
+	end 'failed'
+	print("relayed {relayed}, refused {refused}\n")
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'

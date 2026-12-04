@@ -1,0 +1,327 @@
+// The entry stub of a Linux executable, which calls the kernel itself: the code the process starts at keeps the stack
+// pointer the kernel started it with, where the arguments and the environment are, sets the standard handles, makes fs
+// point at the main thread's thread-local slot, moves to a stack of the main thread's reserve, runs main by rt.runMain
+// (start.maxon) and exits with what main returns. A thread the runtime makes starts in the routine the runtime
+// calls to make it, which clones the process's thread onto the stack the runtime mapped.
+
+// The standard handles of a Linux process are its file descriptors 1 and 2.
+let linuxStdoutFd = 1
+
+let linuxStderrFd = 2
+
+// The words the kernel ignores in the system calls the stub makes: mmap's address, fd and offset of an anonymous
+// mapping, and clone's tid addresses, which nothing reads.
+let noAddress = 0
+
+let noFile = -1
+
+let noOffset = 0
+
+let noTid = 0
+
+// workerExitCode is what a thread the runtime made ends with when its worker returns, which it does not.
+let workerExitCode = 0
+
+let tlsUnpublished = "the runtime could not make fs point at the main thread's context (arch_prctl(ARCH_SET_FS) failed)"
+
+let stackUnmapped = "the runtime could not map the main thread's stack"
+
+// emitLinuxRuntime is the Linux unit of the entry: the standard handles, the main thread's thread-local slot and context,
+// and the stack pointer the process started with, which the runtime's source reads; the entry, the routine that starts a
+// thread, and the fault handler with the restorer its signals return through.
+function emitLinuxRuntime(calls EntryCalls, options RuntimeOptions) returns CodeUnit
+	var u = CodeUnit.new()
+	u.defineData(ir.rtSymbol(ir.Rt.rtStdout), size: wordBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtStderr), size: wordBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtTlsSlot), size: wordBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtMainContext), size: contextBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtProcessStart), size: wordBytes)
+	emitStartData(u, options: options)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
+	keepDebugStreamNames(u, options: options, a: ast.TargetArch.x64)
+	emitLinuxEntry(u, count: options.countAllocations)
+	emitStartRoutines(u, a: ast.TargetArch.x64, calls: calls, count: options.countAllocations)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtThreadStart))
+	emitLinuxThreadStart(u)
+	u.beginSection()
+	u.defineCode(faultSymbol)
+	emitLinuxFaultHandler(u)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtSigreturn))
+	emitSigreturn(u)
+	emitGreenRoutines(u, system: ast.TargetSystem.linux)
+	emitPreemptHandler(u)
+	emitLinuxInterruptHandler(u)
+	return u
+end 'emitLinuxRuntime'
+
+// emitLinuxEntry writes the executable's entry point, where the kernel starts the process with rsp at the argument count.
+function emitLinuxEntry(mutates u CodeUnit, count bool)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: rsp)
+	u.asm.movImm(rax, imm: linuxStdoutFd)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: rax)
+	u.asm.movImm(rax, imm: linuxStderrFd)
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
+	let unpublished = u.asm.newLabel()
+	let unmapped = u.asm.newLabel()
+	// fs points at the main thread's slot, which holds the address of its context, as a worker's start makes it point at
+	// the slot at the top of the worker's stack.
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsSlot), src: rax)
+	u.asm.movImm(rdi, imm: linuxArchSetFs)
+	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
+	stubSyscall(u, number: linuxSysArchPrctl)
+	u.asm.test(rax, right: rax)
+	u.asm.jcc(MCond.notEqual, label: unpublished)
+	emitMainStack(u, unmapped: unmapped)
+	emitSignalStack(u)
+	emitFaultActions(u)
+	emitX64InterruptAddress(u, context: rax, handler: rcx)
+	u.asm.callSymbol(runMainSymbol)
+	if count then callRuntime(u, entry: ir.Rt.rtCheckLeaks, arg: resultWord())
+	u.asm.mov(rdi, src: resultWord())
+	stubSyscall(u, number: linuxSysExitGroup)
+	emitStubPanic(u, at: unpublished, message: tlsUnpublished)
+	emitStubPanic(u, at: unmapped, message: stackUnmapped)
+end 'emitLinuxEntry'
+
+// stubSyscall makes the system call of a number with the words in the registers of the system call convention.
+function stubSyscall(mutates u CodeUnit, number FullRangeInt)
+	u.asm.movImm(x64LinuxSyscallNumber, imm: number)
+	u.asm.syscall()
+end 'stubSyscall'
+
+// emitStubPanic writes, at a label, the panic of a step of the entry that failed.
+function emitStubPanic(mutates u CodeUnit, at LabelID, message String)
+	u.asm.bind(at)
+	u.asm.leaData(argWord(), dataOffset: u.data.textOffset(message))
+	u.asm.movImm(x64InternalArg(1), imm: literalWord(message))
+	callRuntime(u, entry: ir.Rt.rtPanic, arg: argWord())
+end 'emitStubPanic'
+
+// emitMainStack moves the main thread to a stack of stackReserveBytes of its own, as a worker's: the kernel's stack is as
+// large as the soft limit of the shell that started the process, often 8 MB, and the main thread runs what a worker
+// does. The lowest page is the guard, which faults when the stack overflows, and its address is the main thread's context's
+// contextStackGuardOffset, which the fault handler reads. It goes to unmapped when the kernel refuses.
+function emitMainStack(mutates u CodeUnit, unmapped LabelID)
+	u.asm.movImm(rdi, imm: noAddress)
+	u.asm.movImm(rsi, imm: stackReserveBytes)
+	u.asm.movImm(rdx, imm: linuxProtReadWrite)
+	u.asm.movImm(r10, imm: linuxMapAnonPrivate or linuxMapNoReserve)
+	u.asm.movImm(r8, imm: noFile)
+	u.asm.movImm(r9, imm: noOffset)
+	stubSyscall(u, number: linuxSysMmap)
+	u.asm.cmpImm(rax, imm: -linuxErrnoLimit)
+	u.asm.jcc(MCond.above, label: unmapped)
+	u.asm.mov(r12, src: rax)
+	u.asm.mov(rdi, src: rax)
+	u.asm.movImm(rsi, imm: linuxPageBytes)
+	u.asm.movImm(rdx, imm: linuxProtNone)
+	stubSyscall(u, number: linuxSysMprotect)
+	u.asm.test(rax, right: rax)
+	u.asm.jcc(MCond.notEqual, label: unmapped)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.store(rax, disp: imm32Of(contextStackGuardOffset), src: r12)
+	u.asm.lea(rsp, base: r12, disp: stackReserveBytes)
+end 'emitMainStack'
+
+// emitLinuxThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
+// convention with the top of the stack it mapped for the thread, where it has stored the thread's context: the word that
+// fs is to point at. The routine gives the kernel's answer, the thread's id or -errno. The new thread starts after the
+// clone with that stack and that fs, and calls the runtime's workerMain with its context.
+function emitLinuxThreadStart(mutates u CodeUnit)
+	let child = u.asm.newLabel()
+	u.asm.mov(rsi, src: argWord())
+	u.asm.mov(r8, src: argWord())
+	u.asm.movImm(rdi, imm: linuxCloneWorkerFlags)
+	u.asm.movImm(rdx, imm: noTid)
+	u.asm.movImm(r10, imm: noTid)
+	stubSyscall(u, number: linuxSysClone)
+	u.asm.test(rax, right: rax)
+	u.asm.jcc(MCond.equal, label: child)
+	u.asm.mov(resultWord(), src: rax)
+	u.asm.ret()
+	u.asm.bind(child)
+	emitSignalStack(u)
+	u.asm.load(argWord(), base: rsp, disp: 0)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
+	u.asm.movImm(rdi, imm: workerExitCode)
+	stubSyscall(u, number: linuxSysExit)
+end 'emitLinuxThreadStart'
+
+// The signals of a hardware fault that the handler turns into a panic line, as maxon's runtime does: SIGSEGV, an address
+// that is not mapped or the guard page of a stack; SIGBUS, an access a mapped address does not allow; and SIGFPE, an
+// integer division's fault.
+let linuxSigsegv = 11
+
+let linuxSigbus = 7
+
+let linuxSigfpe = 8
+
+// FPE_INTOVF, the si_code of a SIGFPE from an integer overflow; every other SIGFPE the handler reads as a division by
+// zero, which is what the processor's divide fault is.
+let fpeIntegerOverflow = 2
+
+let noOldAction = 0
+
+// A stack_t: the stack, its flags, 0 for one in use, and its size, a word each.
+let stackSpOffset = 0
+
+let stackFlagsOffset = 8
+
+let stackSizeOffset = 16
+
+let stackRecordBytes = 24
+
+let noOldStack = 0
+
+// The siginfo the handler gets holds si_code at siginfoCodeOffset, 32 bits, and the faulting address at
+// siginfoAddressOffset; the context, a ucontext_t, holds the faulting rsp and rip among its registers.
+let siginfoCodeOffset = 8
+
+let siginfoAddressOffset = 16
+
+// stackFaultReach is maxon's StackFaultReachBytes, how far from the faulting stack pointer, on either side, a fault is a
+// stack overflow: a frame's first touch is within a page of it, and the probe of a large frame at it, while a nil or a
+// wild address is nowhere near a live stack. Being beside the stack pointer is not enough, though, since another mapping
+// may lie beside a stack whose end is far away (pages a program reserved and gave back, just above the top of the main
+// thread's stack, faulted as an overflow so): the stack pointer must also be within stackFaultReach of the guard of a
+// stack the thread knows, its own (contextStackGuardOffset) or the green thread's it runs (pooledStackLowOffset), which
+// it is only when that stack is spent. maxon classifies by the stack pointer alone.
+let stackFaultReach = 0x10000
+
+// emitSignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on, so the handler
+// runs after the thread's stack is spent. A thread whose stack the kernel does not map gets none, as maxon's runtime
+// skips the call, and a stack overflow there ends it with the signal.
+function emitSignalStack(mutates u CodeUnit)
+	let skip = u.asm.newLabel()
+	u.asm.movImm(rdi, imm: noAddress)
+	u.asm.movImm(rsi, imm: faultStackGuarantee)
+	u.asm.movImm(rdx, imm: linuxProtReadWrite)
+	u.asm.movImm(r10, imm: linuxMapAnonPrivate)
+	u.asm.movImm(r8, imm: noFile)
+	u.asm.movImm(r9, imm: noOffset)
+	stubSyscall(u, number: linuxSysMmap)
+	u.asm.cmpImm(rax, imm: -linuxErrnoLimit)
+	u.asm.jcc(MCond.above, label: skip)
+	u.asm.subImm(rsp, imm: stackRecordBytes)
+	u.asm.store(rsp, disp: stackSpOffset, src: rax)
+	u.asm.movImm(rax, imm: 0)
+	u.asm.store(rsp, disp: stackFlagsOffset, src: rax)
+	u.asm.movImm(rax, imm: faultStackGuarantee)
+	u.asm.store(rsp, disp: stackSizeOffset, src: rax)
+	u.asm.mov(rdi, src: rsp)
+	u.asm.movImm(rsi, imm: noOldStack)
+	stubSyscall(u, number: linuxSysSigaltstack)
+	u.asm.addImm(rsp, imm: stackRecordBytes)
+	u.asm.bind(skip)
+end 'emitSignalStack'
+
+// emitFaultActions makes the fault handler the action of each signal of a hardware fault, for every thread.
+function emitFaultActions(mutates u CodeUnit)
+	u.asm.subImm(rsp, imm: linuxSigactionBytes)
+	u.asm.leaSymbol(rax, symbol: faultSymbol)
+	u.asm.store(rsp, disp: linuxSigactionHandlerOffset, src: rax)
+	u.asm.movImm(rax, imm: linuxFaultActionFlags)
+	u.asm.store(rsp, disp: linuxSigactionFlagsOffset, src: rax)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
+	u.asm.store(rsp, disp: linuxSigactionRestorerOffset, src: rax)
+	u.asm.movImm(rax, imm: 0)
+	u.asm.store(rsp, disp: linuxSigactionMaskOffset, src: rax)
+	emitFaultAction(u, signal: linuxSigsegv)
+	emitFaultAction(u, signal: linuxSigbus)
+	emitFaultAction(u, signal: linuxSigfpe)
+	u.asm.addImm(rsp, imm: linuxSigactionBytes)
+end 'emitFaultActions'
+
+function emitFaultAction(mutates u CodeUnit, signal FullRangeInt)
+	u.asm.movImm(rdi, imm: signal)
+	u.asm.mov(rsi, src: rsp)
+	u.asm.movImm(rdx, imm: noOldAction)
+	u.asm.movImm(r10, imm: linuxSignalMaskBytes)
+	stubSyscall(u, number: linuxSysRtSigaction)
+end 'emitFaultAction'
+
+// emitLinuxFaultHandler writes the handler of the signals of a hardware fault (System V: the signal in rdi, the siginfo in
+// rsi, the context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address>` to standard error
+// and exits with the panic code, as the Windows one does, making nothing but system calls. A memory fault is a stack
+// overflow when it is beside the stack pointer and the stack pointer is beside the guard of a stack the thread knows
+// (stackFaultReach).
+function emitLinuxFaultHandler(mutates u CodeUnit)
+	let report = u.asm.newLabel()
+	let memory = u.asm.newLabel()
+	let wild = u.asm.newLabel()
+	let overflowed = u.asm.newLabel()
+	let spent = u.asm.newLabel()
+	u.asm.subImm(rsp, imm: faultFrameSize)
+	u.asm.load(r11, base: rdx, disp: linuxUcontextPcOffset)
+	u.asm.store(rsp, disp: faultAddressSlot, src: r11)
+	u.asm.cmpImm(rdi, imm: linuxSigfpe)
+	u.asm.jcc(MCond.notEqual, label: memory)
+	u.asm.loadWord32(rax, base: rsi, disp: siginfoCodeOffset)
+	u.asm.cmpImm(rax, imm: fpeIntegerOverflow)
+	u.asm.jcc(MCond.equal, label: overflowed)
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(divideByZeroWords)))
+	u.asm.jmp(report)
+	u.asm.bind(overflowed)
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(integerOverflowWords)))
+	u.asm.jmp(report)
+	u.asm.bind(memory)
+	u.asm.load(rax, base: rsi, disp: siginfoAddressOffset)
+	u.asm.load(rcx, base: rdx, disp: linuxUcontextSpOffset)
+	u.asm.sub(rax, src: rcx)
+	u.asm.addImm(rax, imm: stackFaultReach)
+	u.asm.cmpImm(rax, imm: 2 * stackFaultReach)
+	u.asm.jcc(MCond.aboveEqual, label: wild)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: r8)
+	u.asm.test(r8, right: r8)
+	u.asm.jcc(MCond.equal, label: wild)
+	u.asm.load(rax, base: r8, disp: imm32Of(contextStackGuardOffset))
+	emitBesideGuard(u, guard: rax, overflow: spent)
+	u.asm.load(r8, base: r8, disp: imm32Of(contextGreenOffset))
+	u.asm.test(r8, right: r8)
+	u.asm.jcc(MCond.equal, label: wild)
+	u.asm.load(r8, base: r8, disp: imm32Of(greenStackOffset))
+	u.asm.test(r8, right: r8)
+	u.asm.jcc(MCond.equal, label: wild)
+	u.asm.load(rax, base: r8, disp: imm32Of(pooledStackLowOffset))
+	emitBesideGuard(u, guard: rax, overflow: spent)
+	u.asm.jmp(wild)
+	u.asm.bind(spent)
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(stackOverflowWords)))
+	u.asm.jmp(report)
+	u.asm.bind(wild)
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(accessViolationWords)))
+	u.asm.bind(report)
+	u.asm.load(rdx, base: rax, disp: 0)
+	u.asm.lea(rsi, base: rax, disp: wordBytes)
+	emitStderrSyscall(u)
+	emitAddressDigits(u)
+	u.asm.lea(rsi, base: rsp, disp: faultDigitsSlot)
+	u.asm.movImm(rdx, imm: addressDigits + 1)
+	emitStderrSyscall(u)
+	u.asm.movImm(rdi, imm: faultExitCode)
+	stubSyscall(u, number: linuxSysExitGroup)
+end 'emitLinuxFaultHandler'
+
+// emitBesideGuard goes to overflow when the faulting stack pointer in rcx is within stackFaultReach of the guard whose
+// lowest address is in guard, a register other than r9, which it works in; a guard of 0 is no stack's, and never near it.
+function emitBesideGuard(mutates u CodeUnit, guard X64Register, overflow LabelID)
+	u.asm.mov(r9, src: rcx)
+	u.asm.sub(r9, src: guard)
+	u.asm.addImm(r9, imm: stackFaultReach)
+	u.asm.cmpImm(r9, imm: 2 * stackFaultReach)
+	u.asm.jcc(MCond.below, label: overflow)
+end 'emitBesideGuard'
+
+// emitStderrSyscall writes the rdx bytes at rsi to standard error.
+function emitStderrSyscall(mutates u CodeUnit)
+	u.asm.loadSymbol(rdi, symbol: ir.rtSymbol(ir.Rt.rtStderr))
+	stubSyscall(u, number: linuxSysWrite)
+end 'emitStderrSyscall'
+
+// emitSigreturn writes the restorer a signal's handler returns through, rt_sigreturn.
+function emitSigreturn(mutates u CodeUnit)
+	stubSyscall(u, number: linuxSysRtSigreturn)
+end 'emitSigreturn'

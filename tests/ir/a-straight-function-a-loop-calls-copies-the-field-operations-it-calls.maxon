@@ -1,0 +1,164 @@
+// Curve25519's ladder step in little: a function with no loop, called from the loop of its module, calls field operations
+// with slots that are constants (bench/inline-cases, x25519-ladder-step). Each operation is a body, not a leaf: it loads
+// its operands as a tuple of limbs, accumulates through helpers that update the variables they are given, and stores
+// the limbs it makes. The step is copied with every call below it, so no call is left in it and each slot's offset is a
+// constant that folds into the limbs' reads and writes. A function called from no loop of its module keeps its calls,
+// and so does a step whose operation calls the runtime (the copies would not leave the step calling nothing).
+// expect-ir: ladderStep does not call feAdd
+// expect-ir: ladderStep does not call feSub
+// expect-ir: ladderStep does not call feMul
+// expect-ir: ladderStep does not call feLoad
+// expect-ir: ladderStep does not call feStore
+// expect-ir: ladderStep does not call feSettle
+// expect-ir: ladderStep does not call feCarried
+// expect-ir: ladderStep has no call
+// expect-ir: onceStep calls feAdd
+// expect-ir: onceStep calls feMul
+// expect-ir: tracedStep calls feTraced
+
+typealias Limb = bits(64)
+
+typealias Limbs = Array with Limb
+
+let limbCount = 5
+
+let wrapFactor = 19
+
+let limbMask = 0x7FFFFFFFFFFFF as Limb
+
+let carryBits = 51
+
+let slotCount = 16
+
+let xSlot = 1
+
+let zSlot = 2
+
+let scratchSlot = 3
+
+function limbAt(limbs Limbs, index Count) returns Limb
+	return try limbs.get(index) otherwise panic("an index of the workspace")
+end 'limbAt'
+
+function limbPut(mutates limbs Limbs, index Count, value Limb)
+	try limbs.set(index, value: value) otherwise panic("an index of the workspace")
+end 'limbPut'
+
+function offsetOf(slot Count) returns Count
+	return try slot * limbCount otherwise panic("out of range")
+end 'offsetOf'
+
+function feLoad(ws Limbs, slot Count) returns (Limb, Limb, Limb, Limb, Limb)
+	let base = offsetOf(slot)
+	return (limbAt(ws, index: base), limbAt(ws, index: try base + 1 otherwise panic("out of range")), limbAt(ws, index: try base + 2 otherwise panic("out of range")), limbAt(ws, index: try base + 3 otherwise panic("out of range")), limbAt(ws, index: try base + 4 otherwise panic("out of range")))
+end 'feLoad'
+
+function feStore(mutates ws Limbs, slot Count, l0 Limb, l1 Limb, l2 Limb, l3 Limb, l4 Limb)
+	let base = offsetOf(slot)
+	limbPut(ws, index: base, value: l0)
+	limbPut(ws, index: try base + 1 otherwise panic("out of range"), value: l1)
+	limbPut(ws, index: try base + 2 otherwise panic("out of range"), value: l2)
+	limbPut(ws, index: try base + 3 otherwise panic("out of range"), value: l3)
+	limbPut(ws, index: try base + 4 otherwise panic("out of range"), value: l4)
+end 'feStore'
+
+function feCarried(mutates ws Limbs, dst Count, l0 Limb, l1 Limb, l2 Limb, l3 Limb, l4 Limb)
+	feStore(ws, slot: dst, l0: (l0 and limbMask) + (l4 shr carryBits) * wrapFactor, l1: (l1 and limbMask) + (l0 shr carryBits), l2: (l2 and limbMask) + (l1 shr carryBits), l3: (l3 and limbMask) + (l2 shr carryBits), l4: (l4 and limbMask) + (l3 shr carryBits))
+end 'feCarried'
+
+function feAdd(mutates ws Limbs, dst Count, a Count, b Count)
+	let (a0, a1, a2, a3, a4) = feLoad(ws, slot: a)
+	let (b0, b1, b2, b3, b4) = feLoad(ws, slot: b)
+	feCarried(ws, dst: dst, l0: a0 + b0, l1: a1 + b1, l2: a2 + b2, l3: a3 + b3, l4: a4 + b4)
+end 'feAdd'
+
+function feSub(mutates ws Limbs, dst Count, a Count, b Count)
+	let (a0, a1, a2, a3, a4) = feLoad(ws, slot: a)
+	let (b0, b1, b2, b3, b4) = feLoad(ws, slot: b)
+	feCarried(ws, dst: dst, l0: a0 + 0xFFFFFFFFFFFDA - b0, l1: a1 + 0xFFFFFFFFFFFFE - b1, l2: a2 + 0xFFFFFFFFFFFFE - b2, l3: a3 + 0xFFFFFFFFFFFFE - b3, l4: a4 + 0xFFFFFFFFFFFFE - b4)
+end 'feSub'
+
+// feAccumulate adds the product of a and b to the two words low and high, which a column is.
+function feAccumulate(mutates low Limb, mutates high Limb, a Limb, b Limb)
+	let product = a * b
+	let sum = low + product
+	let carry = 1 if sum < low else 0
+	low = sum
+	high = high + (a shr 13) * (b shr 13) + (carry as Limb)
+end 'feAccumulate'
+
+function feShifted(low Limb, high Limb) returns Limb
+	return (high shl 13) or (low shr carryBits)
+end 'feShifted'
+
+function feSettle(mutates ws Limbs, dst Count, r0Low Limb, r0High Limb, r1Low Limb, r1High Limb, r2Low Limb, r2High Limb)
+	let c0 = feShifted(r0Low, high: r0High)
+	let c1 = feShifted(r1Low, high: r1High)
+	let c2 = feShifted(r2Low, high: r2High)
+	feCarried(ws, dst: dst, l0: (r0Low and limbMask) + c2 * wrapFactor, l1: (r1Low and limbMask) + c0, l2: (r2Low and limbMask) + c1, l3: c2, l4: c0)
+end 'feSettle'
+
+function feMul(mutates ws Limbs, dst Count, a Count, b Count)
+	let (a0, a1, a2, a3, a4) = feLoad(ws, slot: a)
+	let (b0, b1, b2, b3, b4) = feLoad(ws, slot: b)
+	var r0Low = a0 * b0
+	var r0High = (a0 shr 13) * (b0 shr 13)
+	feAccumulate(r0Low, high: r0High, a: a1 * wrapFactor, b: b4)
+	feAccumulate(r0Low, high: r0High, a: a2 * wrapFactor, b: b3)
+	feAccumulate(r0Low, high: r0High, a: a3 * wrapFactor, b: b2)
+	feAccumulate(r0Low, high: r0High, a: a4 * wrapFactor, b: b1)
+	var r1Low = a0 * b1
+	var r1High = (a0 shr 13) * (b1 shr 13)
+	feAccumulate(r1Low, high: r1High, a: a1, b: b0)
+	feAccumulate(r1Low, high: r1High, a: a2 * wrapFactor, b: b4)
+	feAccumulate(r1Low, high: r1High, a: a3 * wrapFactor, b: b3)
+	feAccumulate(r1Low, high: r1High, a: a4 * wrapFactor, b: b2)
+	var r2Low = a0 * b2
+	var r2High = (a0 shr 13) * (b2 shr 13)
+	feAccumulate(r2Low, high: r2High, a: a1, b: b1)
+	feAccumulate(r2Low, high: r2High, a: a2, b: b0)
+	feAccumulate(r2Low, high: r2High, a: a3 * wrapFactor, b: b4)
+	feAccumulate(r2Low, high: r2High, a: a4 * wrapFactor, b: b3)
+	feSettle(ws, dst: dst, r0Low: r0Low, r0High: r0High, r1Low: r1Low, r1High: r1High, r2Low: r2Low, r2High: r2High)
+end 'feMul'
+
+// feTraced is feAdd that prints what it made, a call of the runtime that no copy of it is without.
+function feTraced(mutates ws Limbs, dst Count, a Count, b Count)
+	feAdd(ws, dst: dst, a: a, b: b)
+	print("{limbAt(ws, index: offsetOf(dst))}\n")
+end 'feTraced'
+
+function ladderStep(mutates ws Limbs)
+	feAdd(ws, dst: scratchSlot, a: xSlot, b: zSlot)
+	feSub(ws, dst: scratchSlot + 1, a: xSlot, b: zSlot)
+	feMul(ws, dst: scratchSlot + 2, a: scratchSlot, b: scratchSlot + 1)
+	feMul(ws, dst: xSlot, a: scratchSlot + 2, b: scratchSlot)
+	feAdd(ws, dst: zSlot, a: scratchSlot + 2, b: scratchSlot + 1)
+	feMul(ws, dst: scratchSlot + 3, a: zSlot, b: xSlot)
+end 'ladderStep'
+
+function onceStep(mutates ws Limbs)
+	feAdd(ws, dst: scratchSlot, a: xSlot, b: zSlot)
+	feMul(ws, dst: scratchSlot + 2, a: scratchSlot, b: zSlot)
+end 'onceStep'
+
+function tracedStep(mutates ws Limbs)
+	feTraced(ws, dst: scratchSlot, a: xSlot, b: zSlot)
+	feTraced(ws, dst: scratchSlot + 1, a: scratchSlot, b: zSlot)
+end 'tracedStep'
+
+function ladder(mutates ws Limbs, steps Count)
+	for _ in 0 upto steps 'each'
+		ladderStep(ws)
+		tracedStep(ws)
+	end 'each'
+end 'ladder'
+
+function main() returns ExitCode
+	var ws = Limbs.create(0)
+	ws.growFilled(slotCount * limbCount, value: 7)
+	ladder(ws, steps: 3)
+	onceStep(ws)
+	print("{limbAt(ws, index: offsetOf(xSlot))}\n")
+	return 0
+end 'main'

@@ -16,13 +16,15 @@ A message body may make an `HttpClient` request: the client waits on no other pa
 ## Tests
 
 <!-- test: await-any-waits.error.a-message-that-selects-over-replies-is-refused -->
+<!-- positions: moved -->
 `select` sends a request to `Peer`, then parks on the array of replies while holding `Probe`'s own service.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Replies = Array with Promise with Integer
 
-type Peer
+service Peer
 	var n as Integer
 
 	static function create() returns Self
@@ -34,7 +36,7 @@ type Peer
 	end 'ping'
 end 'Peer'
 
-type Probe
+service Probe
 	var n as Integer
 
 	static function create() returns Self
@@ -54,8 +56,6 @@ end 'Probe'
 function main() returns ExitCode
 	let probe = spawn Probe.create()
 	let peer = spawn Peer.create()
-	_ = probe
-	_ = peer
 	return 0
 end 'main'
 ```
@@ -64,11 +64,15 @@ error E3221: <fragment>:24:18: the message 'select' may wait (it selects over pr
 ```
 
 <!-- test: await-any-waits.error.a-select-inside-a-modify-block-is-refused -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 Another coroutine could run while the select parks, so `batch` may not stay open across it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Tally = int(0 to u64.max)
+
 typealias Jobs = Array with Promise with Integer
 
 type Batch
@@ -85,9 +89,10 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let batch = Batch.create() as isolated Batch
+	let batch = Batch.create() as Batch
 	let ps = Jobs.create(0)
 	ps.push(async work(1))
+	// TODO: modify blocks are not supported in minimaxon
 	modify batch 'edit'
 		let ready = ps.awaitAny()
 		batch.done = batch.done + (ready as Tally)
@@ -102,10 +107,13 @@ error E3205: <fragment>:24:18: cannot wait inside 'edit'; another coroutine coul
 ```
 
 <!-- test: await-any-waits.error.a-one-call-open-around-a-method-that-selects-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `spin` selects over its helper coroutines, which could not run while `slot` is open for the call.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Jobs = Array with Promise with Tally
 
 type Slot
@@ -122,27 +130,24 @@ type Slot
 		let winner = try jobs.remove(ready) otherwise return 0
 		let got = await winner
 		self.count = got
-
 		return got
 	end 'spin'
 end 'Slot'
 
 function delayed() returns Tally
 	sleep(10)
-
 	return 7
 end 'delayed'
 
-function runSlot(slot isolated Slot) returns Tally
+function runSlot(consumes slot Slot) returns Tally
 	return slot.spin()
 end 'runSlot'
 
 function main() returns ExitCode
-	let slot = Slot.create() as isolated Slot
+	let slot = Slot.create() as Slot
 	let work = async runSlot(slot)
 	let laps = await work
 	print("laps={laps}\n")
-
 	return 0
 end 'main'
 ```
@@ -151,13 +156,16 @@ error E3205: <fragment>:31:14: cannot call 'spin' inside 'slot'; it may wait (it
 ```
 
 <!-- test: await-any-waits.error.a-select-inside-an-acquire-block-is-refused -->
+<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (README, Where it differs from Maxon: maxon's codes for the rules of its regions are not raised) -->
+<!-- positions: moved -->
 An `acquire` block holds its services, so it may not park on a select.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Jobs = Array with Promise with Tally
 
-type Ledger
+service Ledger
 	var total as Tally
 
 	static function create(total Tally) returns Self
@@ -171,17 +179,16 @@ end 'Ledger'
 
 function delayed() returns Tally
 	sleep(10)
-
 	return 7
 end 'delayed'
 
 function work(s Ledger.handle) returns Tally
+	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (README, Where it differs from Maxon: there is no acquire)
 	acquire s 'held'
 		let jobs = Jobs.create(0)
 		jobs.push(async delayed())
 		let ready = jobs.awaitAny()
 		let winner = try jobs.remove(ready) otherwise return 0
-
 		return await winner
 	end 'held' otherwise 'stopped'
 		return 0
@@ -191,7 +198,6 @@ end 'work'
 function main() returns ExitCode
 	let ledger = spawn Ledger.create(10)
 	print("{work(ledger)}\n")
-
 	return 0
 end 'main'
 ```
@@ -204,44 +210,38 @@ error E3205: <fragment>:26:13: cannot wait inside 'held'; an acquire block holds
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Jobs = Array with Promise with Tally
 
 function delayed(ms Tally, answer Tally) returns Tally
 	sleep(ms as Milliseconds)
-
 	return answer
 end 'delayed'
 
 function firstOf() returns Tally
-	let jobs = Jobs.create(0)
+	var jobs = Jobs.create(0)
 	jobs.push(async delayed(200, answer: 1))
 	jobs.push(async delayed(1, answer: 2))
 	let ready = jobs.awaitAny()
 	var sum = 0 as Tally
-
-	for job in jobs 'eachJob'
-		sum = sum + await job
+	for job in jobs.drain() 'eachJob'
+		sum = try sum + await job otherwise panic("out of range")
 	end 'eachJob'
-
-	return ready as Tally * 100 + sum
+	return try ready as Tally * 100 + sum otherwise panic("out of range")
 end 'firstOf'
 
 function main() returns ExitCode
-	let jobs = Jobs.create(0)
+	var jobs = Jobs.create(0)
 	jobs.push(async delayed(200, answer: 3))
 	jobs.push(async delayed(1, answer: 4))
 	let ready = jobs.awaitAny()
 	var sum = 0 as Tally
-
-	for job in jobs 'eachJob'
-		sum = sum + await job
+	for job in jobs.drain() 'eachJob'
+		sum = try sum + await job otherwise panic("out of range")
 	end 'eachJob'
-
 	let inner = async firstOf()
 	let innerAnswer = await inner
-
 	print("main ready={ready} sum={sum} coroutine={innerAnswer}\n")
-
 	return 0
 end 'main'
 ```
@@ -260,42 +260,50 @@ typealias Tally = int(0 to u64.max)
 
 let RequestBytes = 4096
 
-type Fetcher
+service Fetcher
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function fetch(url String) returns Tally
+	export function fetch(mutates self, url String) returns Tally
 		let response = try HttpClient.get(url) otherwise return 0
-		self.seen = self.seen + 1
-
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return response.body().byteLength() as Tally
 	end 'fetch'
 end 'Fetcher'
 
-function answer(listener TcpListener) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	_ = try conn.send("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello") otherwise return "send-failed"
-
+function answer(mutates listener TcpListener) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	_ = try conn.send("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello") otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
+	try conn.close() otherwise ignore
 	return "served"
 end 'answer'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let port = listener.port()
 	let peer = async answer(listener)
 	let fetcher = spawn Fetcher.create()
 	let length = try await fetcher.fetch("http://127.0.0.1:{port}/") otherwise 'refused'
 		peer.cancel()
-
+		try listener.close() otherwise ignore
+		fetcher.handle.shutdown()
+		fetcher.wait()
 		return 2
 	end 'refused'
-
 	print("fetched {length} bytes, peer {await peer}\n")
-
+	try listener.close() otherwise ignore
+	fetcher.handle.shutdown()
+	fetcher.wait()
 	return 0
 end 'main'
 ```

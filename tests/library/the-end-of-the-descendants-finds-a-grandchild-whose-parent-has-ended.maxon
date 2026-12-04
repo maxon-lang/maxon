@@ -1,0 +1,231 @@
+// The end of the descendants finds a process two generations down whose parent has ended and that no child of this program started: on
+// macOS launchd adopted it, and its recorded parent is a process this program did not start (only its own children are on the list of
+// those), so only the entry that the tracking writes into the environment of every process it starts (carriesNeedle) says whose it is;
+// on Linux the subreaper took it, and on Windows the job holds it. The middle process is not this program, which would arm a tracking
+// of its own (its token, not this program's, would be the one in the sleeper's environment): it is /bin/sh, which starts the sleeper
+// (this program in its idle mode, a non-Apple binary, whose environment the system gives) in the background and ends at once; on
+// Windows, which has no /bin/sh, a mode of this program does the same, and the job is what finds the sleeper. The sleeper says its own
+// id on the middle process's pipe once it runs, so that the end never meets it between the shell's fork and its exec (a fork of an
+// Apple binary, whose environment is hidden), and this program waits for the middle process to have ended and then asks for the end.
+// Both of the end's paths are asked: Process.endDescendants, and the descendants gate at a clean exit, which a child of this program
+// armed by a token, as the harness arms one, meets with the sleeper of its own middle process running and names in a frame on standard
+// error. Whether the sleeper runs is asked of its id (Process.isAlive, false for a process that has ended and is not yet reaped), and a
+// sleeper that an end missed is killed through a handle opened by its id, so that no run leaves one.
+// native-only
+//> the middle process has ended: true
+//> the sleeper runs: true
+//> the end found the sleeper: true
+//> the sleeper no longer runs: true
+//> the gate's child ran: true
+//> the gate names the sleeper: true
+//> the gate's sleeper no longer runs: true
+
+typealias Blob = Array with Byte
+
+let idleMs = 30000 as Milliseconds
+
+typealias PidArray = Array with Pid
+
+let trackVariable = "MAXON_TRACK_DESCENDANTS"
+
+let armedValue = "A4242"
+
+let framePrefix = "@@maxon-spec@@!"
+
+// The script of /bin/sh that starts the sleeper (this program, its path the script's $0, in the mode that idles) in the background,
+// with its standard output the shell's, the pipe that the test reads its id from, and ends.
+let sleeperScript = "\"$0\" child beat </dev/null 2>/dev/null &"
+
+#if os(Windows)
+	let terminator = 0 as Byte
+
+	let stdinNone = 0
+
+	let outputDiscard = 0
+
+	let noFlags = 0
+
+	let parentEnvironment = 1
+
+	function appendToken(mutates out Blob, token String)
+		for b in token.bytes() 'each'
+			out.push(b)
+		end 'each'
+		out.push(terminator)
+	end 'appendToken'
+
+	// sleeperBlob is this program and the arguments that make it the sleeper.
+	function sleeperBlob() returns Blob
+		var argv = Blob.create(0)
+		let executable = try Process.executablePath() otherwise return argv
+		appendToken(argv, token: executable.path)
+		appendToken(argv, token: "child")
+		appendToken(argv, token: "beat")
+		return argv
+	end 'sleeperBlob'
+
+	// middle starts the sleeper, says its id and returns at once, so that the sleeper's parent has ended while it runs.
+	function middle() returns ExitCode
+		var env = Blob.create(1)
+		env.push(terminator)
+		let empty = ""
+		let sleeper = __Builtins.subprocessSpawn(sleeperBlob().managed, 3, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, noFlags, 0)
+		if sleeper == -1 then return 3
+		print("{__Builtins.subprocessGetPid(sleeper)}\n")
+		return 0
+	end 'middle'
+#endif
+
+// spawnMiddle starts the middle process with its output piped.
+function spawnMiddle() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		arguments.push("child")
+		arguments.push("middle")
+		return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+	#else
+		let shell = try FilePath.from("/bin/sh") otherwise throw MxSubprocessError.spawnFailed("the path of the shell is none")
+		arguments.push("-c")
+		arguments.push(sleeperScript)
+		arguments.push(own.path.clone())
+		return try StreamingSubprocess.spawn(MxExecutable.path(shell), arguments: arguments)
+	#endif
+end 'spawnMiddle'
+
+// idOf is the id that the sleeper (or on Windows the middle process) said, the first line of its output.
+function idOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
+end 'idOf'
+
+// beat is the sleeper: it says its id and runs until it is ended.
+function beat() returns ExitCode
+	print("{Process.id()}\n")
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "gate" then return gateChild()
+	#if os(Windows)
+		if mode == "middle" then return middle()
+	#endif
+	return 9
+end 'child'
+
+// middleEnded waits for the middle process, which has ended once the wait gives, and gives it back, and says whether it did.
+function middleEnded(mutates started StreamingSubprocess) returns bool
+	_ = try started.wait() otherwise (e) 'unwaited'
+		started.release()
+		return false
+	end 'unwaited'
+	started.release()
+	return true
+end 'middleEnded'
+
+// endSleeper ends the sleeper by a handle opened by its id where it still runs, and waits for its end.
+function endSleeper(sleeper Pid)
+	if not Process.isAlive(sleeper) then return
+	let handle = try Process.open(sleeper) otherwise return
+	try handle.kill() otherwise (e) 'unkilled'
+		handle.close()
+		return
+	end 'unkilled'
+	_ = try handle.waitExit() otherwise (e) 'unwaited'
+		handle.close()
+		return
+	end 'unwaited'
+	handle.close()
+end 'endSleeper'
+
+// framedPids is the ids that the frames of a gate's report name.
+function framedPids(text String) returns PidArray
+	var found = PidArray.create(0)
+	for line in text.split("\n") 'eachLine'
+		if line.startsWith(framePrefix) 'framed'
+			let fields = line.replace(framePrefix, with: "").split(" ")
+			let digits = try fields.get(0) otherwise continue
+			let pid = try int.fromString(digits) otherwise continue
+			found.push(try pid as Pid otherwise continue)
+		end 'framed'
+	end 'eachLine'
+	return found
+end 'framedPids'
+
+// names is whether the report of an end of the descendants holds the process of an id.
+function names(found DescendantProcessArray, pid Pid) returns bool
+	for entry in found 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'names'
+
+// gateChild is the armed child of the gate's path: it starts the middle process, says the sleeper's id once the middle process has
+// ended and returns with the sleeper running, which the gate at its exit ends.
+function gateChild() returns ExitCode
+	var started = try spawnMiddle() otherwise return 3
+	let sleeper = try idOf(started) otherwise (e) 'unsaid'
+		_ = middleEnded(started)
+		return 3
+	end 'unsaid'
+	if not middleEnded(started) then return 3
+	print("{sleeper}\n")
+	return 0
+end 'gateChild'
+
+// theGate runs the armed child, whose exit gate ends the sleeper it left running, and says what it found.
+function theGate()
+	var overrides = EnvMap.create()
+	overrides.upsert(trackVariable, value: armedValue)
+	let me = try Process.executablePath() otherwise return
+	var config = Configuration.create(MxExecutable.path(me))
+	config.arguments.push("child")
+	config.arguments.push("gate")
+	config.environment = Environment.inheritUpdating(overrides)
+	let ran = try config.run() otherwise (e) 'unran'
+		print("the gate's child did not run: {e.displayReason()}\n")
+		return
+	end 'unran'
+	let parsed = try int.fromString(ran.stdout.trim()) otherwise 0
+	let sleeper = try parsed as Pid otherwise 0 as Pid
+	print("the gate's child ran: {ran.status.code() == 0 and sleeper != 0}\n")
+	var listed = false
+	for framed in framedPids(ran.stderr) 'frames'
+		if framed == sleeper then listed = true
+	end 'frames'
+	print("the gate names the sleeper: {listed}\n")
+	print("the gate's sleeper no longer runs: {sleeper != 0 and not Process.isAlive(sleeper)}\n")
+	if sleeper != 0 then endSleeper(sleeper)
+end 'theGate'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	// The first end arms the tracking of the descendants, as every program that ends them does.
+	_ = Process.endDescendants()
+	var started = try spawnMiddle() otherwise (e) 'unspawned'
+		print("the processes did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let sleeper = try idOf(started) otherwise (e) 'unsaid'
+		print("the processes did not start: {e.displayReason()}\n")
+		_ = middleEnded(started)
+		return 1
+	end 'unsaid'
+	print("the middle process has ended: {middleEnded(started)}\n")
+	print("the sleeper runs: {Process.isAlive(sleeper)}\n")
+	let found = Process.endDescendants()
+	print("the end found the sleeper: {names(found, pid: sleeper)}\n")
+	print("the sleeper no longer runs: {not Process.isAlive(sleeper)}\n")
+	endSleeper(sleeper)
+	theGate()
+	return 0
+end 'main'

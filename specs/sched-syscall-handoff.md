@@ -110,6 +110,7 @@ nothing, while a bracket count of 0 says there was nothing it could have taken.
 ## Tests
 
 <!-- test: more-blocking-file-reads-than-processors-still-finish -->
+<!-- skip: language difference: a type is written from a string literal with no interpolation, which its init takes as valid, where maxon builds the interpolated text at run time (README, Where it differs from Maxon: A type is written from a string literal with no interpolation) -->
 <!-- procs: 2 -->
 **EIGHT CONCURRENT FILE ROUND-TRIPS ON TWO PROCESSORS.** Every send is posted before any reply is awaited,
 so all eight reads are outstanding at once and there are four times as many of them as there are Ms to
@@ -125,8 +126,11 @@ takes this reply with it, and the case reads a 120 s timeout rather than a wrong
 harness runs its cases in parallel out of one working directory.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias ReaderHandleArray = Array with Reader.handle
+
+typealias ReaderHandleArray = Array with Reader.owner
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 let readerCount = 8
@@ -134,7 +138,7 @@ let readerCount = 8
 // Ten bytes, so the aggregate is 80 and one lost round-trip is visible as 70 rather than as a rounding.
 let payload = "0123456789"
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -155,7 +159,7 @@ type Reader
 	end 'roundTrip'
 end 'Reader'
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -168,29 +172,25 @@ type Sentinel
 end 'Sentinel'
 
 function main() returns ExitCode
-	let readers = ReaderHandleArray.create(0)
-
+	var readers = ReaderHandleArray.create(0)
 	var i = 0 as Integer
 	while i < readerCount 'spawnEach'
-		readers.push(spawn Reader.create(i))
+		let reader = spawn Reader.create(i)
+		readers.push(reader)
 		i = i + 1
 	end 'spawnEach'
-
 	let last = spawn Sentinel.create()
-
 	// Post every read before awaiting any of them — this is what makes eight reads CONCURRENT rather
 	// than eight reads one after another, and it is the whole difference between this program and one
 	// that could never see the subject.
 	let replies = ReplyPromiseArray.create(0)
 	var k = 0 as Integer
 	while k < readerCount 'sendEach'
-		let r = try readers.get(k as ElementIndex) otherwise panic("readers.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let r = (try readers.get(k as Count) otherwise panic("readers.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		replies.push(try r.roundTrip() otherwise panic("an open mailbox with room takes the send"))
 		k = k + 1
 	end 'sendEach'
-
 	let tailReply = try last.ping() otherwise panic("an open mailbox with room takes the send")
-
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < readerCount 'collect'
@@ -198,9 +198,7 @@ function main() returns ExitCode
 		aggregate = aggregate + (await p)
 		n = n + 1
 	end 'collect'
-
 	let tail = await tailReply
-
 	print("aggregate={aggregate} last={tail}\n")
 	return 0
 end 'main'
@@ -213,6 +211,7 @@ aggregate=80 last=1
 ```
 
 <!-- test: a-blocking-subprocess-wait-does-not-stall-a-sibling -->
+<!-- skip: language difference: a promise has one owner, which awaits it, so one that a read of a collection only lends is not awaited, where maxon's read hands back the shared promise (README, Coroutines: async and await) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 <!-- procs: 2 -->
 **THE SAME SHAPE ON THE WAIT THAT COSTS THE MOST.** `Subprocess.run` is the surface the timing paragraph at
@@ -229,13 +228,16 @@ head of this file carries what was withdrawn and why. The assertion here is, and
 their sum is fixed however the scheduler interleaves them.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias RunnerHandleArray = Array with Runner.handle
+
+typealias RunnerHandleArray = Array with Runner.owner
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 let runnerCount = 8
 
-type Runner
+service Runner
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -243,12 +245,12 @@ type Runner
 	end 'create'
 
 	export function child() returns Integer
-		let exe = Executable.name("cmd")
+		let exe = MxExecutable.name("cmd")
 		let argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit")
 		argv.push("0")
-		let result = try Subprocess.run(exe, arguments: argv) otherwise 'e'
+		let result = try MxSubprocess.run(exe, arguments: argv) otherwise 'e'
 			return 0
 		end 'e'
 		if result.succeeded() 'ok'
@@ -258,7 +260,7 @@ type Runner
 	end 'child'
 end 'Runner'
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -271,26 +273,22 @@ type Sentinel
 end 'Sentinel'
 
 function main() returns ExitCode
-	let runners = RunnerHandleArray.create(0)
-
+	var runners = RunnerHandleArray.create(0)
 	var i = 0 as Integer
 	while i < runnerCount 'spawnEach'
-		runners.push(spawn Runner.create(i))
+		let runner = spawn Runner.create(i)
+		runners.push(runner)
 		i = i + 1
 	end 'spawnEach'
-
 	let last = spawn Sentinel.create()
-
 	let replies = ReplyPromiseArray.create(0)
 	var k = 0 as Integer
 	while k < runnerCount 'sendEach'
-		let r = try runners.get(k as ElementIndex) otherwise panic("runners.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let r = (try runners.get(k as Count) otherwise panic("runners.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		replies.push(try r.child() otherwise panic("an open mailbox with room takes the send"))
 		k = k + 1
 	end 'sendEach'
-
 	let tailReply = try last.ping() otherwise panic("an open mailbox with room takes the send")
-
 	var aggregate = 0 as Integer
 	var n = 0 as Integer
 	while n < runnerCount 'collect'
@@ -298,9 +296,7 @@ function main() returns ExitCode
 		aggregate = aggregate + (await p)
 		n = n + 1
 	end 'collect'
-
 	let tail = await tailReply
-
 	print("aggregate={aggregate} last={tail}\n")
 	return 0
 end 'main'
@@ -354,14 +350,14 @@ waits on it rather than calling it stuck.
 ```maxon
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -371,17 +367,16 @@ type Reader
 	export function read(sentinel Sentinel.handle) returns Integer
 		print("R: reading\n")
 		try sentinel.ping() otherwise panic("an open mailbox with room takes the send")
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
+		var streamReader = Console.stdin()
+		let line = textOf(try streamReader.readLine() otherwise LineOrEnd.ended)
 		print("R: read returned\n")
-
 		let n = line.count()
 		print("done read={n}\n")
-
 		return n
 	end 'read'
 end 'Reader'
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -396,12 +391,18 @@ end 'Sentinel'
 function main() returns ExitCode
 	let sentinel = spawn Sentinel.create()
 	let reader = spawn Reader.create()
-
 	let n = try await reader.read(sentinel) otherwise 0
 	if n == 0 'unread'
+		reader.handle.shutdown()
+		reader.wait()
+		sentinel.handle.shutdown()
+		sentinel.wait()
 		return 1
 	end 'unread'
-
+	reader.handle.shutdown()
+	reader.wait()
+	sentinel.handle.shutdown()
+	sentinel.wait()
 	return 0
 end 'main'
 ```
@@ -438,14 +439,14 @@ processors on every host, a one-core machine included.
 ```maxon
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -455,17 +456,16 @@ type Reader
 	export function read(sentinel Sentinel.handle) returns Integer
 		print("R: reading\n")
 		try sentinel.ping() otherwise panic("an open mailbox with room takes the send")
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
+		var streamReader = Console.stdin()
+		let line = textOf(try streamReader.readLine() otherwise LineOrEnd.ended)
 		print("R: read returned\n")
-
 		let n = line.count()
 		print("done read={n}\n")
-
 		return n
 	end 'read'
 end 'Reader'
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -480,12 +480,18 @@ end 'Sentinel'
 function main() returns ExitCode
 	let sentinel = spawn Sentinel.create()
 	let reader = spawn Reader.create()
-
 	let n = try await reader.read(sentinel) otherwise 0
 	if n == 0 'unread'
+		reader.handle.shutdown()
+		reader.wait()
+		sentinel.handle.shutdown()
+		sentinel.wait()
 		return 1
 	end 'unread'
-
+	reader.handle.shutdown()
+	reader.wait()
+	sentinel.handle.shutdown()
+	sentinel.wait()
 	return 0
 end 'main'
 ```
@@ -525,14 +531,14 @@ A processor that is never handed off leaves the sentinel unrun and the case time
 ```maxon
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -543,17 +549,16 @@ type Reader
 		print("R: reading\n")
 		let entered = Scheduler.counters().syscalls
 		try sentinel.ping(entered) otherwise panic("an open mailbox with room takes the send")
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
+		var streamReader = Console.stdin()
+		let line = textOf(try streamReader.readLine() otherwise LineOrEnd.ended)
 		print("R: read returned\n")
-
 		let n = line.count()
 		print("done read={n}\n")
-
 		return n
 	end 'read'
 end 'Reader'
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -564,7 +569,6 @@ type Sentinel
 		while Scheduler.counters().syscalls <= entered 'readerOutsideTheKernel'
 			Scheduler.yield()
 		end 'readerOutsideTheKernel'
-
 		print("S: sentinel ran\n")
 	end 'ping'
 end 'Sentinel'
@@ -572,18 +576,23 @@ end 'Sentinel'
 function main() returns ExitCode
 	let sentinel = spawn Sentinel.create()
 	let reader = spawn Reader.create()
-
 	let n = try await reader.read(sentinel) otherwise 0
 	if n == 0 'unread'
+		reader.handle.shutdown()
+		reader.wait()
+		sentinel.handle.shutdown()
+		sentinel.wait()
 		return 1
 	end 'unread'
-
 	var mark = "no"
 	if Scheduler.counters().retakes > 0 'retaken'
 		mark = "yes"
 	end 'retaken'
 	print("retaken={mark}\n")
-
+	reader.handle.shutdown()
+	reader.wait()
+	sentinel.handle.shutdown()
+	sentinel.wait()
 	return 0
 end 'main'
 ```
@@ -599,6 +608,7 @@ retaken=yes
 ```
 
 <!-- test: an-async-child-wait-leaves-the-sleeping-coroutine-running -->
+<!-- manual: runs 2.3 s: the sleeping coroutine outlives a child that ends after seconds, which is waiting -->
 <!-- procs: 1 -->
 <!-- unsupported-targets: wasm32-wasi -->
 Two `async` coroutines share one strand: a streaming child's `wait` in the first and a `sleep` in the second.
@@ -611,53 +621,45 @@ two durations orders the two lines, and they are nearly two seconds apart.
 ```maxon
 let napMs = 100
 
-function spawnTimedChild() returns StreamingSubprocess throws SubprocessError
-	let argv = StringArray.create(0)
-
+function spawnTimedChild() returns StreamingSubprocess throws MxSubprocessError
+	var argv = StringArray.create(0)
 	#if os(Windows)
 		argv.push("-n")
 		argv.push("3")
 		argv.push("127.0.0.1")
-		return try StreamingSubprocess.spawn(Executable.name("ping"), arguments: argv)
+		return try StreamingSubprocess.spawn(MxExecutable.name("ping"), arguments: argv)
 	#else
 		argv.push("2")
-		return try StreamingSubprocess.spawn(Executable.path(FilePath from "/bin/sleep"), arguments: argv)
+		return try StreamingSubprocess.spawn(MxExecutable.path(FilePath from "/bin/sleep"), arguments: argv)
 	#endif
 end 'spawnTimedChild'
 
 function exitedOnItsOwn(child StreamingSubprocess) returns bool
 	_ = try child.wait() otherwise return false
-
 	return true
 end 'exitedOnItsOwn'
 
-function outlast(child StreamingSubprocess) returns bool
+function outlast(mutates child StreamingSubprocess) returns bool
 	print("W: waiting\n")
-
 	let exited = exitedOnItsOwn(child)
-
 	print("W: wait returned\n")
 	child.release()
-
 	return exited
 end 'outlast'
 
 function nap() returns bool
 	sleep(napMs)
 	print("S: slept\n")
-
 	return true
 end 'nap'
 
 function main() returns ExitCode
-	let child = try spawnTimedChild() otherwise return 1
+	var child = try spawnTimedChild() otherwise return 1
 	let watcher = async outlast(child)
 	let napper = async nap()
 	let slept = await napper
 	let exited = await watcher
-
 	print("slept={slept} exited={exited}\n")
-
 	return 0
 end 'main'
 ```
@@ -683,27 +685,25 @@ are nearly two seconds apart.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function spawnTimedChild() returns StreamingSubprocess throws SubprocessError
-	let argv = StringArray.create(0)
-
+function spawnTimedChild() returns StreamingSubprocess throws MxSubprocessError
+	var argv = StringArray.create(0)
 	#if os(Windows)
 		argv.push("-n")
 		argv.push("3")
 		argv.push("127.0.0.1")
-		return try StreamingSubprocess.spawn(Executable.name("ping"), arguments: argv)
+		return try StreamingSubprocess.spawn(MxExecutable.name("ping"), arguments: argv)
 	#else
 		argv.push("2")
-		return try StreamingSubprocess.spawn(Executable.path(FilePath from "/bin/sleep"), arguments: argv)
+		return try StreamingSubprocess.spawn(MxExecutable.path(FilePath from "/bin/sleep"), arguments: argv)
 	#endif
 end 'spawnTimedChild'
 
 function exitedOnItsOwn(child StreamingSubprocess) returns bool
 	_ = try child.wait() otherwise return false
-
 	return true
 end 'exitedOnItsOwn'
 
-type Waiter
+service Waiter
 	var id as Integer
 
 	static function create() returns Self
@@ -711,22 +711,20 @@ type Waiter
 	end 'create'
 
 	export function outlast(sentinel Sentinel.handle) returns Integer
-		let child = try spawnTimedChild() otherwise 'noChild'
+		var child = try spawnTimedChild() otherwise 'noChild'
 			return 0
 		end 'noChild'
-
 		print("W: waiting\n")
 		try sentinel.ping() otherwise panic("an open mailbox with room takes the send")
 		let exited = exitedOnItsOwn(child)
 		child.release()
 		print("W: wait returned\n")
-
 		print("done exited={exited}\n")
 		return 1
 	end 'outlast'
 end 'Waiter'
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -741,13 +739,18 @@ end 'Sentinel'
 function main() returns ExitCode
 	let sentinel = spawn Sentinel.create()
 	let waiter = spawn Waiter.create()
-
 	let finished = try await waiter.outlast(sentinel) otherwise 0
-
 	if finished == 0 'noChild'
+		waiter.handle.shutdown()
+		waiter.wait()
+		sentinel.handle.shutdown()
+		sentinel.wait()
 		return 1
 	end 'noChild'
-
+	waiter.handle.shutdown()
+	waiter.wait()
+	sentinel.handle.shutdown()
+	sentinel.wait()
 	return 0
 end 'main'
 ```
@@ -762,6 +765,7 @@ done exited=true
 ```
 
 <!-- test: a-handed-off-processor-leaves-the-wake-gate-working -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 2 -->
 <!-- stdin: after "S: sentinel ran" -->
 ⭐⭐ **A HANDOFF STARTS ITS MACHINE WITHOUT A SPINNING CREDIT, BECAUSE IT RESERVED NONE — Go's
@@ -796,9 +800,11 @@ function textOf(read LineOrEnd) returns String
 end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias FlagCell = SharedValue with bool
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -810,15 +816,13 @@ type Reader
 		try sentinel.ping() otherwise panic("an open mailbox with room takes the send")
 		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
 		print("R: read returned\n")
-
 		let n = line.count()
 		print("done read={n}\n")
-
 		return n
 	end 'read'
 end 'Reader'
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -830,7 +834,7 @@ type Sentinel
 	end 'ping'
 end 'Sentinel'
 
-type Spinner
+service Spinner
 	let started as FlagCell
 	let released as FlagCell
 
@@ -840,17 +844,15 @@ type Spinner
 
 	export function spin() returns Integer
 		self.started.publish(true)
-
 		var turns = 0 as Integer
 		while not self.released.current() 'innerSpin'
 			turns = turns + 1
 		end 'innerSpin'
-
 		return 1
 	end 'spin'
 end 'Spinner'
 
-type Probe
+service Probe
 	var n as Integer
 
 	static function create() returns Self
@@ -868,13 +870,11 @@ function main() returns ExitCode
 	let spinner = spawn Spinner.create(started.clone(), released: released.clone())
 	let sentinel = spawn Sentinel.create()
 	let reader = spawn Reader.create()
-
 	let spun = try spinner.spin() otherwise panic("an open mailbox with room takes the send")
 	var claimed = false
 	while not claimed 'claim'
 		claimed = started.current()
 	end 'claim'
-
 	let n = try await reader.read(sentinel) otherwise 0
 	released.publish(true)
 	let s = await spun
@@ -882,23 +882,19 @@ function main() returns ExitCode
 	if Scheduler.counters().retakes > 0 'retaken'
 		retaken = "yes"
 	end 'retaken'
-
 	let everyButMain = (Scheduler.processorCount() as Integer) - 1
 	var settled = false
 	while not settled 'settle'
 		settled = (Scheduler.counters().idleProcessors as Integer) == everyButMain
 	end 'settle'
-
 	let probe = spawn Probe.create()
 	let reply = try probe.answer() otherwise panic("an open mailbox with room takes the send")
 	var answered = false
 	while not answered 'watch'
 		answered = reply.isComplete()
 	end 'watch'
-
 	let p = await reply
 	print("retaken={retaken} ran={n + s + p}\n")
-
 	return 0
 end 'main'
 ```
@@ -924,14 +920,14 @@ processor that `main`'s read kept would leave the sentinel unrun and the runner 
 ```maxon
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-type Sentinel
+service Sentinel
 	var n as Integer
 
 	static function create() returns Self
@@ -940,7 +936,6 @@ type Sentinel
 
 	export function ping() returns Integer
 		print("S: sentinel ran\n")
-
 		return 1
 	end 'ping'
 end 'Sentinel'
@@ -949,12 +944,13 @@ function main() returns ExitCode
 	let sentinel = spawn Sentinel.create()
 	print("M: reading\n")
 	let tailReply = try sentinel.ping() otherwise panic("an open mailbox with room takes the send")
-	let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
+	var streamReader = Console.stdin()
+	let line = textOf(try streamReader.readLine() otherwise LineOrEnd.ended)
 	print("M: read returned\n")
-
 	let tail = await tailReply
 	print("done sibling={tail} read={line.count()}\n")
-
+	sentinel.handle.shutdown()
+	sentinel.wait()
 	return 0
 end 'main'
 ```
@@ -969,6 +965,7 @@ done sibling=1 read=5
 ```
 
 <!-- test: a-busy-processor-serves-a-machine-regaining-one -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 `reader` blocks in a `stdin` read, the monitor takes its processor, and the read returns while `main` holds the one
@@ -979,9 +976,11 @@ scheduler hands the processor to the waiting machine on its own, at a schedule; 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias StageCell = SharedValue with Integer
 
 let reading = 1 as Integer
+
 let answered = 2 as Integer
 
 function textOf(read LineOrEnd) returns String
@@ -991,7 +990,7 @@ function textOf(read LineOrEnd) returns String
 	end 'read'
 end 'textOf'
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -1002,12 +1001,11 @@ type Reader
 		stage.publish(reading)
 		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
 		stage.publish(answered)
-
 		return line.count()
 	end 'read'
 end 'Reader'
 
-type Worker
+service Worker
 	var id as Integer
 
 	static function create() returns Self
@@ -1022,7 +1020,6 @@ end 'Worker'
 function scatterGather(first Worker.handle, second Worker.handle) returns Integer
 	let a = try first.work(1) otherwise panic("an open mailbox with room takes the send")
 	let b = try second.work(1) otherwise panic("an open mailbox with room takes the send")
-
 	return (await a) + (await b)
 end 'scatterGather'
 
@@ -1033,20 +1030,15 @@ function main() returns ExitCode
 	let first = spawn Worker.create()
 	let second = spawn Worker.create()
 	var total = 0 as Integer
-
 	while stage.current() < reading 'untilReading'
 		total = total + scatterGather(first, second: second)
 	end 'untilReading'
-
 	print("S: reader is in the kernel\n")
-
 	while stage.current() < answered 'untilAnswered'
 		total = total + scatterGather(first, second: second)
 	end 'untilAnswered'
-
 	let n = await answer
 	print("answered {n} worked {total > 0}\n")
-
 	return 0
 end 'main'
 ```
@@ -1068,9 +1060,8 @@ calls with it.
 function main() returns ExitCode
 	let before = Scheduler.counters().syscalls
 	print("writing\n")
-	let entered = Scheduler.counters().syscalls - before
+	let entered = try Scheduler.counters().syscalls - before otherwise panic("out of range")
 	print("entered={entered > 0}\n")
-
 	return 0
 end 'main'
 ```

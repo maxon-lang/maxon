@@ -1,0 +1,203 @@
+// The ABI table's rules on a small table, the files generated from it, and the table's imports against the code that calls
+// them.
+
+let smallConsts = "const\twordBytes\t8\tplain\truntime ir backend\t-\tthe size of a word.\nconst\tboxOffset\t2\twords\tir backend\t-\twhere a box holds it.\nconst\tlinuxSysRead\t0\tplain\truntime backend\t63\tread(fd, buffer, count).\nconst\tlinuxSysRename\t82\tplain\truntime\tnone\trename(old, new).\n"
+
+let smallArm64 = "arm64\tlinuxSysMkdirat\t34\tplain\truntime\tmkdirat(directory fd, path, mode).\n"
+
+let smallEntry = "entry\tentryStateOffset\t0\t0\tthe state.\nentry\tentryOverlappedOffset\t1\t-\tthe OVERLAPPED.\nentry\teventEntryBytes\t8\t8\tthe size.\n"
+
+let smallImports = "import\twrite\t-\nimport\topen\t2\n"
+
+function smallTable() returns String
+	return "{smallConsts}{smallArm64}{smallEntry}{smallImports}"
+end 'smallTable'
+
+// tableProblem is the refusal of a table's text, or empty where it generates.
+function tableProblem(src String) returns String
+	_ = try generate(src) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'tableProblem'
+
+function expectProblem(src String, want String, what String)
+	let got = tableProblem(src)
+	if want == "" and got != "" then panic("{what}: {got}")
+	if want != "" and not got.contains(want) then panic("{what}: problem {output.quoted(got)}, want one naming {output.quoted(want)}")
+end 'expectProblem'
+
+// generated is the file of the table generated at path.
+function generated(src String, path String) returns String
+	let outs = try generate(src) otherwise panic("a good table was refused: {tableProblem(src)}")
+	for o in outs 'outs'
+		if o.path == path then return o.code.clone()
+	end 'outs'
+	panic("no file {path}")
+end 'generated'
+
+function expectHas(code String, want String, what String)
+	if not code.contains(want) then panic("{what}: no {output.quoted(want)} in\n{code}")
+end 'expectHas'
+
+test 'a small table generates each file of layouts and the imports'
+	let runtimeCode = generated(smallTable(), path: runtimeOutput)
+	expectHas(runtimeCode, want: "let wordBytes = 8 as Count\n", what: "a plain row")
+	expectHas(runtimeCode, want: "\n#if os(Windows)\n\t// entryOverlappedOffset is the OVERLAPPED.\n\tlet entryOverlappedOffset = 8 as Count\n#else\n#endif\n", what: "a field only Windows' entry has")
+	expectHas(runtimeCode, want: "let entryStateOffset = 0 as Count\n", what: "a field of one place")
+	expectHas(runtimeCode, want: "#if arch(arm64)\n\t// linuxSysRead is read(fd, buffer, count).\n\tlet linuxSysRead = 63 as Count\n\n\t// linuxSysMkdirat is mkdirat(directory fd, path, mode).\n\tlet linuxSysMkdirat = 34 as Count\n#else\n\t// linuxSysRead is read(fd, buffer, count).\n\tlet linuxSysRead = 0 as Count\n\n\t// linuxSysRename is rename(old, new).\n\tlet linuxSysRename = 82 as Count\n#endif\n", what: "the rows arm64 differs in")
+	let irCode = generated(smallTable(), path: irOutput)
+	expectHas(irCode, want: "export let boxOffset = 16 as Count\n", what: "a row in words")
+	let backendCode = generated(smallTable(), path: backendOutput)
+	expectHas(backendCode, want: "export let boxOffset = 16\n", what: "a displacement")
+	expectHas(backendCode, want: "// arm64LinuxSysRead is read(fd, buffer, count), on arm64.\nexport let arm64LinuxSysRead = 63\n", what: "a row's arm64 value")
+	let importsCode = generated(smallTable(), path: importsOutput)
+	expectHas(importsCode, want: "\tnames.push(\"write\")\n\tnames.push(\"open\")\n", what: "every import")
+	expectHas(importsCode, want: "\twords.push(2)\n", what: "a variadic import's fixed words")
+end 'a small table generates each file of layouts and the imports'
+
+test 'a row the table cannot read is refused at its line'
+	expectProblem(smallTable(), want: "", what: "the small table")
+	expectProblem("{smallTable()}frob\tx\n", want: ":11: \"frob\" is no kind of row", what: "an unknown kind")
+	expectProblem("{smallTable()}import\tread\n", want: "an import row has 3 tab-separated columns, found 2", what: "a short row")
+	expectProblem(smallTable().replace("\t2\twords\t", with: "\t0x\twords\t"), want: "\"0x\" is not a number", what: "a hex number of no digits")
+	expectProblem(smallTable().replace("\tir backend\t", with: "\tir front\t"), want: "\"front\" is neither runtime, ir nor backend", what: "an unknown file")
+	expectProblem("{smallTable()}{smallArm64}", want: ":11: linuxSysMkdirat is declared twice", what: "a name twice")
+	expectProblem(smallTable().replace("\tplain\truntime ir backend\t", with: "\twords\truntime ir backend\t"), want: "has no plain const row wordBytes", what: "no word size")
+end 'a row the table cannot read is refused at its line'
+
+test 'the event entry is whole lines and its fields do not overlap'
+	expectProblem(smallTable().replace("eventEntryBytes\t8\t8", with: "eventEntryBytes\t8\t9"), want: "windows=false: an event entry of 9 words is not a whole number of 64-byte lines", what: "an entry of part of a line")
+	expectProblem(smallTable().replace("entryStateOffset\t0\t0", with: "entryStateOffset\t0\t8"), want: ":6: windows=false: entryStateOffset is past the end of the entry", what: "a field past the end")
+	expectProblem(smallTable().replace("entryStateOffset\t0\t0", with: "entryStateOffset\t4\t0"), want: ":7: windows=true: entryOverlappedOffset overlaps entryStateOffset at word 4", what: "an OVERLAPPED over a word")
+end 'the event entry is whole lines and its fields do not overlap'
+
+test 'no libSystem function is listed twice'
+	expectProblem("{smallTable()}import\twrite\t-\n", want: ":11: libSystem function write is listed twice", what: "an import twice")
+end 'no libSystem function is listed twice'
+
+// callImportName and arm64CallImportName start a call of a libSystem function by a string literal: the runtime's
+// `__Raw.callImportN("name", ...)` in its macOS source, its files named macos*, and the arm64 entry stub's
+// `arm64CallImport("name")`. A DLL function of Windows needs no row: a PE imports those its live code calls, by their names.
+let callImportName = "callImport"
+
+let arm64CallImportName = "arm64CallImport"
+
+let macosFilePrefix = "macos"
+
+let maxonExtension = ".maxon"
+
+// importCallers are the directories whose files may call a libSystem function.
+let importCallers = ["runtime", "maxon-bin/backend", "tests/runtime"]
+
+let callOpen = "(\""
+
+let quoteByte = 34 as Byte
+
+let underscoreByte = 95 as Byte
+
+// isNameByte is whether a byte may be in a C name: an ASCII letter or digit, or an underscore.
+function isNameByte(b Byte) returns bool
+	return ascii.isUpper(b) or ascii.isLower(b) or ascii.isDigit(b) or b == underscoreByte
+end 'isNameByte'
+
+// ImportCall is a call of a libSystem function by a string literal: the function, and for a call of the runtime's
+// callImportN the words it passes.
+type ImportCall
+	var name as String
+	var counted as bool
+	var words as Count
+
+	static function make(consumes name String, counted bool, words Count) returns ImportCall
+		return ImportCall{name: name, counted: counted, words: words}
+	end 'make'
+end 'ImportCall'
+
+typealias ImportCalls = Array with ImportCall
+
+// importCalls are the calls of libSystem functions in a source's text after each start of a call named start, which
+// counts the words it passes in digits after its name where counted.
+function importCalls(src String, start String, counted bool) returns ImportCalls
+	var out = ImportCalls.create(0)
+	for (k, after) in src.split(start).enumerated() 'calls'
+		if k == 0 then continue 'calls'
+		let n = after.byteLength()
+		var i = 0 as Count
+		while counted and i < n and ascii.isDigit(after.byteAt(i)) 'digits'
+			i = i + 1
+		end 'digits'
+		if counted and i == 0 then continue 'calls'
+		var words = 0 as Count
+		if counted then words = try Count.fromString(after.sliceBytes(0, endPos: i)) otherwise continue 'calls'
+		if not after.sliceBytes(i, endPos: n).startsWith(callOpen) then continue 'calls'
+		i = i + callOpen.byteLength()
+		let nameStart = i
+		while i < n and isNameByte(after.byteAt(i)) 'name'
+			i = i + 1
+		end 'name'
+		if i == nameStart or i >= n or after.byteAt(i) != quoteByte then continue 'calls'
+		out.push(ImportCall.make(after.sliceBytes(nameStart, endPos: i).clone(), counted: counted, words: words))
+	end 'calls'
+	return out
+end 'importCalls'
+
+// importProblems are the calls of a file that name a libSystem function the table lacks, or pass a variadic one fewer
+// words than it fixes.
+function importProblems(path String, src String, imports Imports) returns StringArray
+	var problems = StringArray.create(0)
+	let macos = baseName(path).startsWith(macosFilePrefix)
+	var calls = importCalls(src, start: arm64CallImportName, counted: false)
+	if macos 'counted'
+		for c in importCalls(src, start: callImportName, counted: true) 'each'
+			calls.push(c.clone())
+		end 'each'
+	end 'counted'
+	for c in calls 'calls'
+		var listed = false
+		for f in imports 'imports'
+			if f.name != c.name then continue 'imports'
+			listed = true
+			if f.variadic and c.counted and c.words < f.fixed then problems.push("{path} calls the variadic {f.name} with {c.words} words, fewer than its {f.fixed} fixed ones")
+		end 'imports'
+		if not listed then problems.push("{path} calls the libSystem function {c.name}, which the import rows of {tablePath} lack")
+	end 'calls'
+	return problems
+end 'importProblems'
+
+// baseName is the last name of a path of slashes.
+function baseName(path String) returns String
+	let parts = path.split("/")
+	return (try parts.last() otherwise panic("a split has a part")).clone()
+end 'baseName'
+
+test 'a call of a libSystem function by a literal is found and held to the table'
+	let imports = (try parseTable(smallTable()) otherwise panic("the small table is refused")).imports.clone()
+	let src = "__Raw.callImport3(\"open\", a, b, c)\n__Raw.callImport1(\"open\", a)\narm64CallImport(\"read\")\n__Raw.callImport2(\"write\", a, b)\ncallImports(\"x\")\n"
+	let problems = importProblems("runtime/macos_files.maxon", src: src, imports: imports)
+	if problems.count() != 2 then panic("problems: {problems.count()}")
+	let few = problems.get(1)
+	if not few.contains("calls the variadic open with 1 words, fewer than its 2 fixed ones") then panic("few words: {few}")
+	let lacking = problems.get(0)
+	if not lacking.contains("calls the libSystem function read, which the import rows") then panic("unlisted: {lacking}")
+	if importProblems("runtime/linux.maxon", src: src, imports: imports).count() != 1 then panic("a callImportN outside a macOS file counts")
+end 'a call of a libSystem function by a literal is found and held to the table'
+
+test 'every libSystem function the code calls by a literal is listed'
+	let table = try parseTable(readText(tablePath)) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	var problems = ""
+	for dir in importCallers 'dirs'
+		let at = try FilePath.from(dir) otherwise panic("{dir} is not a path")
+		let listed = try Directory.list(at) otherwise panic("cannot list {dir}: run the tests from the repository's root")
+		for entry in listed 'files'
+			let name = entry.filename()
+			if not name.endsWith(maxonExtension) or name.startsWith(".") then continue 'files'
+			let path = "{dir}/{name}"
+			for p in importProblems(path, src: readText(path), imports: table.imports) 'problems'
+				problems = "{problems}{p}\n"
+			end 'problems'
+		end 'files'
+	end 'dirs'
+	if problems != "" then panic("{problems}")
+end 'every libSystem function the code calls by a literal is listed'

@@ -1,0 +1,187 @@
+// maxon's stdlib/HttpServer.maxon, written here (README, "Where it differs from Maxon"): its connections are services that
+// read by readiness, which maxon's are not. This holds the declarations that the converted codec and client name. The
+// names, the cases and the documentation are maxon's.
+
+/// Server-side HTTP errors. `tlsFailed` carries the `TlsError` of a connection whose handshake or TLS session failed.
+public union HttpServerError implements Error
+	acceptFailed
+	malformedRequest
+	headersTooLarge
+	bodyTooLarge
+	unsupportedTransferEncoding
+	readTimedOut
+	connectionClosed
+	sendFailed
+	listenerClosed
+	acceptTimedOut
+	alreadyResponded
+	unsupportedMethod
+	unsupportedVersion
+	acceptInterrupted
+	invalidResponse
+	deferralUnavailable
+	tlsFailed(error tlserror.TlsError)
+end 'HttpServerError'
+
+/// A byte count `HttpServerLimits` caps a request's head or body at.
+public typealias HttpByteCap = int(0 to 1099511627776)
+
+/// What a handler can tell of the connection a request arrived on. A TLS connection reports the protocol and
+/// cipher suite negotiated, the ALPN protocol, and the chain the client presented, empty when it presented none.
+public union HttpConnectionSecurity
+	plaintext
+	tls(protocol tls.TlsProtocol, cipherSuite tls.TlsCipherSuite, applicationProtocol tls.TlsApplicationProtocol, peerCertificates ByteArrays)
+end 'HttpConnectionSecurity'
+
+// timerMsOf is the time a deadline of the limits gives a service's Timer. It names the clock module, whose extension of Clock
+// the client calls too (Clock.nowMs), which a module sees only where it names the module (README, "Modules").
+function timerMsOf(deadline net.SocketDeadlineMs) returns clock.DurationMs
+	return deadline as clock.DurationMs
+end 'timerMsOf'
+
+// The defaults of ServerConfig (README, "Where it differs from Maxon"): sized for clients that misbehave by bug, not for
+// attackers, whom a proxy in front of the server handles.
+let DefaultHeadDeadlineMs = 10000
+
+let DefaultMaxHeadBytes = 32768
+
+let DefaultMaxRequestLineBytes = 8192
+
+let DefaultMaxHeaderCount = 100
+
+let DefaultBodyDeadlineMs = 60000
+
+let DefaultMaxBodyBytes = 1048576
+
+let DefaultWriteDeadlineMs = 60000
+
+let DefaultIdleTimeoutMs = 75000
+
+let DefaultLingerMs = 500
+
+let DefaultLingerBytes = 262144
+
+/// How many connections a server keeps open at once. At the cap it accepts no more until one ends, and the kernel's backlog
+/// holds the rest.
+public union ConnectionCap
+	unlimited
+	atMost(connections Count)
+end 'ConnectionCap'
+
+/// The limits and deadlines one server's connections run under. Every deadline is one connection's timer or its socket's
+/// write deadline, so a client that stalls, vanishes or sends too much holds its connection for a bounded time.
+public type ServerConfig
+	/// A request's head must have arrived this long after the connection opened, or after its first byte past an idle wait:
+	/// 408 and a close otherwise.
+	public var headDeadlineMs as net.SocketDeadlineMs
+	/// The most bytes of a request's head, its request line and its headers: 431 past it.
+	public var maxHeadBytes as HttpByteCap
+	/// The most bytes of a request line: 431 past it, as RFC 9112 §3 lets a server answer a long one.
+	public var maxRequestLineBytes as HttpByteCap
+	/// The most header lines of a request: 431 past it.
+	public var maxHeaderCount as Count
+	/// A request's body must have arrived this long after its head: 408 and a close otherwise.
+	public var bodyDeadlineMs as net.SocketDeadlineMs
+	/// The most bytes of a request's body: 413 and a close past it.
+	public var maxBodyBytes as HttpByteCap
+	/// A send to the client that makes no progress for this long fails, and the connection closes.
+	public var writeDeadlineMs as net.SocketDeadlineMs
+	/// A kept-alive connection with no request coming is closed after this long.
+	public var idleTimeoutMs as net.SocketDeadlineMs
+	/// A connection closed with bytes still coming reads and drops them for at most this long and this many bytes first, so
+	/// that the close does not reset the answer before the client reads it (RFC 9112 §9.6).
+	public var lingerMs as net.SocketDeadlineMs
+	public var lingerBytes as HttpByteCap
+	/// How many connections the server keeps open at once.
+	public var maxConnections as ConnectionCap
+
+	public static function create() returns ServerConfig
+		return ServerConfig{headDeadlineMs: DefaultHeadDeadlineMs, maxHeadBytes: DefaultMaxHeadBytes, maxRequestLineBytes: DefaultMaxRequestLineBytes, maxHeaderCount: DefaultMaxHeaderCount, bodyDeadlineMs: DefaultBodyDeadlineMs, maxBodyBytes: DefaultMaxBodyBytes, writeDeadlineMs: DefaultWriteDeadlineMs, idleTimeoutMs: DefaultIdleTimeoutMs, lingerMs: DefaultLingerMs, lingerBytes: DefaultLingerBytes, maxConnections: ConnectionCap.unlimited}
+	end 'create'
+end 'ServerConfig'
+
+// ServerListener is what a server listens on: a socket whose connections are plain HTTP, or one whose connections run TLS
+// under the settings they share (HttpServer.bindTls).
+union ServerListener
+	plain(listener net.TcpListener)
+	secure(parts tls.TlsListenerParts)
+end 'ServerListener'
+
+/// A bound listener, not yet serving. It holds the listening socket, so it is ended by `serve` or `close`.
+public type HttpServer
+	var listener as ServerListener
+
+	/// Bind and begin listening. `port: 0` takes whichever free port the kernel gives, which `port()` reports.
+	public static function bind(host String, port NetworkPort) returns HttpServer throws net.NetworkError
+		return HttpServer{listener: ServerListener.plain(try net.TcpListener.bind(host, port: port))}
+	end 'bind'
+
+	/// Bind as `bind(host, port:)` does and serve HTTPS: each accepted connection runs the TLS handshake under
+	/// `options`, offering ALPN `http/1.1`, before its first request is read.
+	public static function bindTls(host String, port NetworkPort, options tls.TlsServerOptions) returns HttpServer throws tlserror.TlsError
+		var offering = options.clone()
+		try offering.setApplicationProtocols([HttpApplicationProtocol]) otherwise panic("HttpServer: `{HttpApplicationProtocol}` is a usable ALPN protocol name")
+		let listener = try tls.TlsListener.bind(host, port: port, options: offering)
+		return HttpServer{listener: ServerListener.secure(listener.apart())}
+	end 'bindTls'
+
+	/// The port this server is bound to: the one the kernel chose when `bind` was asked for `0`.
+	public function port() returns NetworkPort
+		return match listener 'listener'
+			plain(socket) gives socket.port()
+			secure(parts) gives parts.listener.port()
+		end 'listener'
+	end 'port'
+
+	/// Serve the connections that come, each a service of its own under `config`, until `stop` on what this gives. Every
+	/// connection calls `handler`, which they share frozen, for each request it reads (`server.serve(freeze(Hello.create()))`).
+	public function serve(destructs self, consumes handler frozen with HttpHandler, config ServerConfig = ServerConfig.create()) returns HttpServing
+		let frozenConfig = freeze(config.clone())
+		var held = self.listener
+		return match consumes held 'listener'
+			plain(socket) gives HttpServing.over(spawn Acceptor.create(socket, handler: handler, config: frozenConfig, security: freeze(ConnSecurity.plain)))
+			secure(parts) gives servingSecure(parts, handler: handler, config: frozenConfig)
+		end 'listener'
+	end 'serve'
+
+	/// Stop listening and release the port, serving nothing.
+	public function close(destructs self)
+		var held = self.listener
+		match consumes held 'listener'
+			plain(socket) then try socket.close() otherwise ignore
+			secure(parts) then closeParts(parts)
+		end 'listener'
+	end 'close'
+end 'HttpServer'
+
+function servingSecure(consumes parts tls.TlsListenerParts, consumes handler frozen with HttpHandler, consumes config frozen with ServerConfig) returns HttpServing
+	let security = freeze(ConnSecurity.secure(parts.settings.clone()))
+	return HttpServing.over(spawn Acceptor.create(parts.listener, handler: handler, config: config, security: security))
+end 'servingSecure'
+
+function closeParts(consumes parts tls.TlsListenerParts)
+	try parts.listener.close() otherwise ignore
+end 'closeParts'
+
+/// A server that serves. It holds the owner of the server's accept loop, so it cannot be dropped: `stop(deadlineMs)` or
+/// `wait()` ends it, and a program ends its serving with one of them before `main` returns.
+public type HttpServing
+	let acceptor as Acceptor.owner
+
+	static function over(consumes acceptor Acceptor.owner) returns HttpServing
+		return HttpServing{acceptor: acceptor}
+	end 'over'
+
+	/// Stop the server and wait until every connection has ended: the listener closes at once, an idle connection closes
+	/// at once, and a connection busy with a request finishes its answer and closes. One still open `deadlineMs` after the
+	/// stop is closed then, its answer unfinished. The accept loop stops itself once the last connection has ended.
+	public function stop(destructs self, deadlineMs net.SocketDeadlineMs)
+		try acceptor.stopServing(deadlineMs) otherwise ignore
+		acceptor.wait()
+	end 'stop'
+
+	/// Wait until the server has stopped. Nothing but a stop ends a server, so a `wait()` serves for as long as the process runs.
+	public function wait(destructs self)
+		acceptor.wait()
+	end 'wait'
+end 'HttpServing'

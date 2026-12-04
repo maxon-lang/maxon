@@ -1,0 +1,447 @@
+// The expansion of lazy calls (README, "Lazy parameters"): where a module's lower ends, before anything reads its functions,
+// every call of a function with a lazy parameter is replaced by a copy of the callee's body, as lowered, and each read of a
+// lazy parameter in the copy by a jump into the region of the caller that computes the argument (ir.LazyRegion), whose end
+// jumps back to the read. The release of what the read made, where the statement that read it ends, jumps through the
+// region's release the same way. A region that the copy reads on several paths is entered from each with the number of the
+// read in a slot of its own, which its end tests to go back. A region that no read reaches is left to nothing, so an argument
+// that the callee does not read costs nothing; the blocks no path reaches are then dropped.
+//
+// The functions with a lazy parameter that the module calls are lowered as copies (ir.lowerModule), each expanded before it
+// is copied, so a copy holds no lazy call of its own, only the reads of its own lazy parameters, which its caller's regions
+// replace. A cycle of them was refused when the module's instances were found (E3987).
+
+// expandLazy expands the lazy calls of fns, a module's functions as its lower made them, and of copies, the functions with a
+// lazy parameter that it calls, which the expansion copies.
+export function expandLazy(mutates fns ir.IrFunctionList, mutates copies ir.IrFunctionList)
+	if copies.count() == 0 then return
+	var e = LazyExpander.new()
+	var done as Array with bool
+	done = Array.create(copies.count())
+	var expanding as Array with bool
+	expanding = Array.create(copies.count())
+	for i in 0 upto copies.count() 'copies'
+		e.expandCopy(copies, at: i, done: done, expanding: expanding)
+	end 'copies'
+	for i in 0 upto fns.count() 'functions'
+		e.expandFunction(fns.get(i), copies: copies)
+	end 'functions'
+end 'expandLazy'
+
+// expandFunctionWith expands the lazy calls of f, a function lowered again from its declaration (sourceOf), with the copies
+// its module's lower expanded.
+export function expandFunctionWith(mutates f ir.IrFunction, copies ir.IrFunctionList)
+	if copies.count() == 0 then return
+	var e = LazyExpander.new()
+	e.expandFunction(f, copies: copies)
+end 'expandFunctionWith'
+
+// lazyCopyOf is the place among copies of the function g, or noPlace where g has no lazy parameter.
+function lazyCopyOf(copies ir.IrFunctionList, g ast.FuncID) returns Count
+	for i in 0 upto copies.count() 'each'
+		if copies.get(i).decl == g then return plusOne(i)
+	end 'each'
+	return noPlace
+end 'lazyCopyOf'
+
+// lazyCallee is the place among copies plus 1 of the function that x calls, where x is a call of one with a lazy parameter,
+// or noPlace.
+function lazyCallee(f ir.IrFunction, x ir.Instr, copies ir.IrFunctionList) returns Count
+	if x.op != ir.Opcode.opCall then return noPlace
+	return lazyCopyOf(copies, g: ir.callCallee(f, x: x))
+end 'lazyCallee'
+
+typealias BlockIDLists = Array with ir.BlockIDList
+
+// LazyExpander is the state of the expansion of one function, kept from one to the next so that its arrays keep their
+// capacity: as the inliner's, the instructions of the function's own blocks (head) and of the blocks the copies add after
+// them (tail), the blocks added, and the block being written.
+type LazyExpander
+	var head as ir.InstrList
+	var tail as ir.InstrList
+	var added as ir.BlockList
+	var writingAdded as bool
+	var writing as Count
+	var writingFirst as Count
+	var writingParams as Count
+	var writingParamCount as Count
+	var keepsSpans as bool
+	var headSpans as ir.SpanList
+	var tailSpans as ir.SpanList
+	// termHome is, by own block, the added block plus 1 that holds its terminator now, after a copy split it, or noPlace
+	// while the block holds it itself.
+	var termHome as Array with Count
+	// regionOf is, by register, the region plus 1 of the LazyArg that defines it, or noPlace.
+	var regionOf as Array with Count
+	// exits and releases are, by region, the blocks its end and the end of its release go back to, one for each read and
+	// each release in the copies; exitSlots and releaseSlots the slot plus 1 that holds the number of the one to go back to,
+	// for a region read or released more than once, or noPlace.
+	var exits as BlockIDLists
+	var releases as BlockIDLists
+	var exitSlots as Array with Count
+	var releaseSlots as Array with Count
+	// regionSpans are, by region, the span of the call that reads it, which its way back takes.
+	var regionSpans as ir.SpanList
+	var edge as ir.RegList
+
+	static function new() returns LazyExpander
+		return LazyExpander{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, writingParams: 0, writingParamCount: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), termHome: Array.create(0), regionOf: Array.create(0), exits: BlockIDLists.create(0), releases: BlockIDLists.create(0), exitSlots: Array.create(0), releaseSlots: Array.create(0), regionSpans: ir.SpanList.create(0), edge: ir.RegList.create(0)}
+	end 'new'
+
+	// expandCopy expands the copy at at of copies, after the copies it calls, which it then holds expanded.
+	function expandCopy(mutates self, mutates copies ir.IrFunctionList, at Count, mutates done Array with bool, mutates expanding Array with bool)
+		if (try done.get(at) otherwise panic("done: index out of range")) then return
+		if (try expanding.get(at) otherwise panic("expanding: index out of range")) then panic("opt: functions with a lazy parameter that call each other, which finding the instances refused")
+		try expanding.set(at, value: true) otherwise panic("expanding: index out of range")
+		var called as Array with Count
+		called = Array.create(0)
+		collectLazyCallees(try copies.get(at) otherwise panic("copies: index out of range"), copies: copies, out: called)
+		for i in 0 upto called.count() 'callees'
+			self.expandCopy(copies, at: called.get(i), done: done, expanding: expanding)
+		end 'callees'
+		var f = exchange(try copies.get(at) otherwise panic("copies: index out of range"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count))
+		self.expandFunction(f, copies: copies)
+		try copies.set(at, value: f) otherwise panic("copies: index out of range")
+		try expanding.set(at, value: false) otherwise panic("expanding: index out of range")
+		try done.set(at, value: true) otherwise panic("done: index out of range")
+	end 'expandCopy'
+
+	// expandFunction expands the lazy calls of f and of its bodies.
+	function expandFunction(mutates self, mutates f ir.IrFunction, copies ir.IrFunctionList)
+		for i in 0 upto f.bodies.count() 'bodies'
+			self.expandFunction(f.bodies.get(i), copies: copies)
+		end 'bodies'
+		if f.lazyRegions.count() == 0 then return
+		self.rebuild(f, copies: copies)
+		f.lazyRegions.clear()
+		ir.dropUnreached(f)
+	end 'expandFunction'
+
+	// push puts an instruction, whose span is span, at the end of the block being written.
+	function push(mutates self, consumes x ir.Instr, span ir.Word)
+		if writingAdded 'added'
+			tail.push(x)
+			if keepsSpans then tailSpans.push(span)
+		end 'added' else 'own'
+			head.push(x)
+			if keepsSpans then headSpans.push(span)
+		end 'own'
+	end 'push'
+
+	// endBlock ends the block being written with the terminator t.
+	function endBlock(mutates self, mutates f ir.IrFunction, consumes t ir.Term)
+		if writingAdded 'added'
+			(try added.get(writing) otherwise panic("added: index out of range")).endAt = tail.count()
+			(try added.get(writing) otherwise panic("added: index out of range")).term = t
+		end 'added' else 'own'
+			f.blockAt(writing).first = writingFirst
+			f.blockAt(writing).endAt = head.count()
+			f.blockAt(writing).term = t
+		end 'own'
+	end 'endBlock'
+
+	// startAdded makes the added block at index, which takes the block parameters from params on, count of them, the block
+	// being written.
+	function startAdded(mutates self, index Count, params Count, count Count)
+		while added.count() <= index 'grow'
+			added.push(ir.Block.make(0, endAt: 0, params: 0, paramCount: 0, term: ir.newTrap()))
+		end 'grow'
+		added.set(index, value: ir.Block.make(tail.count(), endAt: tail.count(), params: params, paramCount: count, term: ir.newTrap()))
+		writingAdded = true
+		writing = index
+	end 'startAdded'
+
+	// setTerm makes t the terminator of the own block b, wherever its terminator is now.
+	function setTerm(mutates self, mutates f ir.IrFunction, b ir.BlockID, consumes t ir.Term)
+		let home = try termHome.get(ir.blockIndex(b)) otherwise panic("termHome: index out of range")
+		if home == noPlace 'own'
+			f.blockAt(ir.blockIndex(b)).term = t
+		end 'own' else 'added'
+			(try added.get(linkIndex(home)) otherwise panic("added: index out of range")).term = t
+		end 'added'
+	end 'setTerm'
+
+	// rebuild lays f out again with every lazy call replaced by a copy of its callee, as the inliner's rebuild does, and the
+	// ends of the regions the copies read wired back to the reads.
+	function rebuild(mutates self, mutates f ir.IrFunction, copies ir.IrFunctionList)
+		head.clear()
+		tail.clear()
+		added.clear()
+		keepsSpans = f.keepsSpans
+		headSpans.clear()
+		tailSpans.clear()
+		let ownBlocks = f.blocks.count()
+		termHome.clear()
+		for _ in 0 upto ownBlocks 'homes'
+			termHome.push(noPlace)
+		end 'homes'
+		regionOf.clear()
+		for _ in 0 upto f.regs.count() 'regs'
+			regionOf.push(noPlace)
+		end 'regs'
+		for k in 0 upto f.instrs.count() 'args'
+			if f.instrs.get(k).op == ir.Opcode.opLazyArg then try regionOf.set(regIndex(f.instrs.get(k).dst), value: plusOne(ir.lazyArgRegion(f.instrs.get(k)))) otherwise panic("regionOf: index out of range")
+		end 'args'
+		exits.clear()
+		releases.clear()
+		exitSlots.clear()
+		releaseSlots.clear()
+		regionSpans.clear()
+		for _ in 0 upto f.lazyRegions.count() 'regions'
+			exits.push(ir.BlockIDList.create(0))
+			releases.push(ir.BlockIDList.create(0))
+			exitSlots.push(noPlace)
+			releaseSlots.push(noPlace)
+			regionSpans.push(0 as ir.Word)
+		end 'regions'
+		for b in 0 upto ownBlocks 'blocks'
+			let term = f.blockAt(b).term.clone()
+			writingAdded = false
+			writing = b
+			writingFirst = head.count()
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				let callee = lazyCallee(f, x: f.instrAt(k), copies: copies)
+				if callee != noPlace 'lazy'
+					self.splice(f, call: f.instrAt(k).clone(), callee: try copies.get(linkIndex(callee)) otherwise panic("copies: index out of range"), ownBlocks: ownBlocks, span: ir.spanAt(f, k: k))
+				end 'lazy' else if f.instrAt(k).op != ir.Opcode.opLazyArg 'kept'
+					self.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
+				end 'kept'
+			end 'instrs'
+			if writingAdded then try termHome.set(b, value: plusOne(writing)) otherwise panic("termHome: index out of range")
+			self.endBlock(f, t: term)
+		end 'blocks'
+		for r in 0 upto f.lazyRegions.count() 'wire'
+			let exit = f.lazyRegionAt(r).exit
+			let releaseExit = f.lazyRegionAt(r).releaseExit
+			let back = (try exits.get(r) otherwise panic("exits: index out of range")).clone()
+			let released = (try releases.get(r) otherwise panic("releases: index out of range")).clone()
+			let regionSpan = try regionSpans.get(r) otherwise panic("regionSpans: index out of range")
+			let exitSlot = try exitSlots.get(r) otherwise panic("exitSlots: index out of range")
+			self.wire(f, from: exit, back: back, slot: exitSlot, ownBlocks: ownBlocks, span: regionSpan)
+			let releaseSlot = try releaseSlots.get(r) otherwise panic("releaseSlots: index out of range")
+			self.wire(f, from: releaseExit, back: released, slot: releaseSlot, ownBlocks: ownBlocks, span: regionSpan)
+		end 'wire'
+		let offset = head.count()
+		for i in 0 upto added.count() 'added'
+			added.get(i).first = try added.get(i).first + offset otherwise panic("opt: a function with more instructions than memory")
+			added.get(i).endAt = try added.get(i).endAt + offset otherwise panic("opt: a function with more instructions than memory")
+		end 'added'
+		f.instrs = exchange(head, value: ir.InstrList.create(0))
+		f.instrs.append(tail.clone())
+		f.blocks.append(added.clone())
+		if keepsSpans 'spans'
+			f.spans = exchange(headSpans, value: ir.SpanList.create(0))
+			f.spans.append(tailSpans.clone())
+		end 'spans'
+	end 'rebuild'
+
+	// wire ends the own block from, the end of a region or of its release, with the way back to the blocks back: a jump to
+	// the one, or for several a test of the number in slot that the read left. An end that no path reaches, or that nothing
+	// reads, is left as it is.
+	function wire(mutates self, mutates f ir.IrFunction, from ir.BlockID, back ir.BlockIDList, slot Count, ownBlocks Count, span ir.Word)
+		if from == ir.noBlock or back.count() == 0 then return
+		if back.count() == 1 'one'
+			self.setTerm(f, b: from, t: ir.newJump(back.get(0)))
+			return
+		end 'one'
+		let test = try ownBlocks + added.count() otherwise panic("opt: a function with more blocks than memory")
+		self.setTerm(f, b: from, t: ir.newJump(ir.blockOf(test)))
+		let which = f.newReg(ir.IrKind.kindScalar)
+		self.startAdded(added.count(), params: f.blockParams.count(), count: 0)
+		self.push(ir.newLoadSlot(which, slot: linkIndex(slot)), span: span)
+		let last = back.count() - 1
+		for i in 0 upto last 'tests'
+			let number = f.newReg(ir.IrKind.kindScalar)
+			let same = f.newReg(ir.IrKind.kindScalar)
+			self.push(ir.newConst(number, value: i as ir.Word), span: span)
+			self.push(ir.newCmp(same, op: ir.CmpOp.cmpEq, left: which, right: number, unsigned: true), span: span)
+			let next = added.count()
+			self.endBlock(f, t: ir.newBranch(same, ifTrue: back.get(i), ifFalse: ir.blockOf(try ownBlocks + next otherwise panic("opt: a function with more blocks than memory"))))
+			self.startAdded(next, params: f.blockParams.count(), count: 0)
+		end 'tests'
+		self.endBlock(f, t: ir.newJump(back.get(last)))
+	end 'wire'
+
+	// splice puts a copy of callee in place of call, which calls it, as the inliner's splice does: the block being written
+	// ends with a jump to the copy, whose returns and throws jump to a block added after it that holds the rest. Each read of a
+	// lazy parameter in the copy, and each release of one, ends its block with a jump into the region of the call's argument,
+	// whose end comes back to a block of its own that goes on with the copy. ownBlocks is how many blocks f had of its own,
+	// which the added ones are numbered after. span is the call's, whose site the copy is.
+	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, ownBlocks Count, span ir.Word)
+		let dst = call.dst
+		var site = ir.ownBody
+		if keepsSpans then site = ir.inlineInto(f, callee: callee, call: span)
+		var err = ir.noReg
+		if ir.callHasErrReg(call) then err = ir.callErrReg(call).unwrap()
+		var names = paramNames(f, call: call, callee: callee)
+		// Where the copy reads a lazy parameter, it reads what the argument's region gives.
+		var reads as Array with Count
+		reads = Array.create(0)
+		var releasesOf as Array with Count
+		releasesOf = Array.create(0)
+		for k in 0 upto callee.instrs.count() 'reads'
+			let x = callee.instrs.get(k).clone()
+			if x.op == ir.Opcode.opLazyRead 'read'
+				let r = self.regionOfParam(f, call: call, param: ir.lazyReadParam(x))
+				try names.set(regIndex(x.dst), value: f.lazyRegionAt(r).value) otherwise panic("names: index out of range")
+				try regionSpans.set(r, value: span) otherwise panic("regionSpans: index out of range")
+				_ = countUse(reads, r: r)
+			end 'read' else if x.op == ir.Opcode.opLazyRelease 'release'
+				_ = countUse(releasesOf, r: self.regionOfParam(f, call: call, param: ir.lazyReleaseParam(x)))
+			end 'release'
+		end 'reads'
+		for r in 0 upto reads.count() 'exitSlots'
+			if reads.get(r) > 1 and (try exitSlots.get(r) otherwise panic("exitSlots: index out of range")) == noPlace then try exitSlots.set(r, value: plusOne(f.newSlot(ir.IrKind.kindScalar))) otherwise panic("exitSlots: index out of range")
+		end 'exitSlots'
+		for r in 0 upto releasesOf.count() 'releaseSlots'
+			if releasesOf.get(r) > 1 and (try releaseSlots.get(r) otherwise panic("releaseSlots: index out of range")) == noPlace then try releaseSlots.set(r, value: plusOne(f.newSlot(ir.IrKind.kindScalar))) otherwise panic("releaseSlots: index out of range")
+		end 'releaseSlots'
+		// Each block of the callee is copied as a run of blocks, one more for each read and release in it.
+		let entry = try ownBlocks + added.count() otherwise panic("opt: a function with more blocks than memory")
+		var firstOf as Array with Count
+		firstOf = Array.create(0)
+		var pieces = 0 as Count
+		var anyRet = false
+		var anyThrow = false
+		for j in 0 upto callee.blocks.count() 'layout'
+			firstOf.push(pieces)
+			pieces = plusOne(pieces)
+			for k in callee.blocks.get(j).first upto callee.blocks.get(j).endAt 'splits'
+				if isLazyUse(callee.instrAt(k).op) then pieces = plusOne(pieces)
+			end 'splits'
+			anyRet = anyRet or callee.blocks.get(j).term.kind == ir.TermKind.termRet
+			anyThrow = anyThrow or callee.blocks.get(j).term.kind == ir.TermKind.termThrow
+		end 'layout'
+		let resume = try entry + pieces otherwise panic("opt: a function with more blocks than memory")
+		if anyThrow and err == ir.noReg then panic("opt: a function that throws is called with no register for its error")
+		var noValue = ir.noReg
+		if anyThrow and dst != ir.noReg 'noValue'
+			let noValueType = f.regAt(regIndex(dst))
+			noValue = f.newReg(noValueType)
+			self.push(ir.newConst(noValue, value: 0), span: span)
+		end 'noValue'
+		var noError = ir.noReg
+		if anyRet and err != ir.noReg 'noError'
+			let noErrorType = f.regAt(regIndex(err))
+			noError = f.newReg(noErrorType)
+			self.push(ir.newConst(noError, value: 0), span: span)
+		end 'noError'
+		self.endBlock(f, t: ir.newJump(ir.blockOf(entry)))
+		freshNames(f, callee: callee, names: names)
+		var blocks = ir.BlockIDList.create(0)
+		for j in 0 upto callee.blocks.count() 'blocks'
+			blocks.push(ir.blockOf(try entry + (try firstOf.get(j) otherwise panic("firstOf: index out of range")) otherwise panic("opt: a function with more blocks than memory")))
+		end 'blocks'
+		let base = added.count()
+		let at = ir.relocationInto(f, from: callee, names: names, blocks: blocks)
+		var readsSeen as Array with Count
+		readsSeen = Array.create(0)
+		var releasesSeen as Array with Count
+		releasesSeen = Array.create(0)
+		for j in 0 upto callee.blocks.count() 'copy'
+			var piece = try base + (try firstOf.get(j) otherwise panic("firstOf: index out of range")) otherwise panic("opt: a function with more blocks than memory")
+			let params = f.blockParams.count()
+			for i in 0 upto callee.blocks.get(j).paramCount 'blockParams'
+				f.blockParams.push(ir.renamedReg(at.names, r: callee.blockParam(j, i: i)))
+			end 'blockParams'
+			self.startAdded(piece, params: params, count: callee.blocks.get(j).paramCount)
+			for k in callee.blocks.get(j).first upto callee.blocks.get(j).endAt 'instrs'
+				let op = callee.instrAt(k).op
+				if op == ir.Opcode.opLoadParam then continue 'instrs'
+				if isLazyUse(op) 'use'
+					let read = op == ir.Opcode.opLazyRead
+					let param = lazyUseParam(callee.instrAt(k))
+					let r = self.regionOfParam(f, call: call, param: param)
+					let next = plusOne(piece)
+					let back = ir.blockOf(try ownBlocks + next otherwise panic("opt: a function with more blocks than memory"))
+					if read 'enter'
+						self.enter(f, slot: try exitSlots.get(r) otherwise panic("exitSlots: index out of range"), number: countUse(readsSeen, r: r), span: span)
+						(try exits.get(r) otherwise panic("exits: index out of range")).push(back)
+						self.endBlock(f, t: ir.newJump(f.lazyRegionAt(r).entry))
+					end 'enter' else 'release'
+						self.enter(f, slot: try releaseSlots.get(r) otherwise panic("releaseSlots: index out of range"), number: countUse(releasesSeen, r: r), span: span)
+						(try releases.get(r) otherwise panic("releases: index out of range")).push(back)
+						self.endBlock(f, t: ir.newJump(f.lazyRegionAt(r).release))
+					end 'release'
+					piece = next
+					self.startAdded(piece, params: f.blockParams.count(), count: 0)
+					continue 'instrs'
+				end 'use'
+				var x = callee.instrAt(k).clone()
+				ir.relocateInstr(x, at: at)
+				self.push(x, span: ir.inlinedSpan(ir.spanAt(callee, k: k), base: site))
+			end 'instrs'
+			var t = callee.blocks.get(j).term.clone()
+			ir.relocateTerm(t, at: at)
+			if t.kind == ir.TermKind.termRet 'ret'
+				t = self.resumeEdge(f, resume: resume, dst: dst, value: ir.retValue(t), err: err, error: noError)
+			end 'ret' else if t.kind == ir.TermKind.termThrow 'throw'
+				t = self.resumeEdge(f, resume: resume, dst: dst, value: noValue, err: err, error: ir.throwErr(t))
+			end 'throw'
+			self.endBlock(f, t: t)
+		end 'copy'
+		let params = f.blockParams.count()
+		if dst != ir.noReg then f.blockParams.push(dst)
+		if err != ir.noReg then f.blockParams.push(err)
+		self.startAdded(try resume - ownBlocks otherwise panic("opt: a block before the function's own"), params: params, count: f.blockParams.count() - params)
+	end 'splice'
+
+	// enter stores number, the place of a read among the reads of its region, in slot, where the region is read more than
+	// once, so that its end goes back to that read.
+	function enter(mutates self, mutates f ir.IrFunction, slot Count, number Count, span ir.Word)
+		if slot == noPlace then return
+		let value = f.newReg(ir.IrKind.kindScalar)
+		self.push(ir.newConst(value, value: try number as ir.Word otherwise panic("opt: more reads than a word")), span: span)
+		self.push(ir.newStoreSlot(linkIndex(slot), src: value, borrow: false), span: span)
+	end 'enter'
+
+	// regionOfParam is the region of the argument that call passes for the lazy parameter at param.
+	function regionOfParam(f ir.IrFunction, call ir.Instr, param Count) returns Count
+		let arg = f.argAt(try ir.callArgsStart(call) + param otherwise panic("opt: an argument past memory"))
+		let r = try regionOf.get(regIndex(arg)) otherwise panic("regionOf: index out of range")
+		if r == noPlace then panic("opt: a lazy parameter whose argument is no region of the caller")
+		return linkIndex(r)
+	end 'regionOfParam'
+
+	// resumeEdge is the jump from a copy's exit to the block resume after it, which passes value to the call's result dst and
+	// error to its error err, each where the call has one.
+	function resumeEdge(mutates self, mutates f ir.IrFunction, resume Count, dst ir.Reg, value ir.Reg, err ir.Reg, error ir.Reg) returns ir.Term
+		edge.clear()
+		if dst != ir.noReg then edge.push(value)
+		if err != ir.noReg then edge.push(error)
+		let start = f.args.count()
+		f.args.append(edge.clone())
+		return ir.newJumpWith(ir.blockOf(resume), argsStart: ir.indexOf(start), argsCount: ir.indexOf(edge.count()))
+	end 'resumeEdge'
+end 'LazyExpander'
+
+// isLazyUse is whether op reads a lazy parameter or releases what a read made.
+function isLazyUse(op ir.Opcode) returns bool
+	return op == ir.Opcode.opLazyRead or op == ir.Opcode.opLazyRelease
+end 'isLazyUse'
+
+// lazyUseParam is the lazy parameter that x, a LazyRead or a LazyRelease, names.
+function lazyUseParam(x ir.Instr) returns Count
+	if x.op == ir.Opcode.opLazyRead then return ir.lazyReadParam(x)
+	return ir.lazyReleaseParam(x)
+end 'lazyUseParam'
+
+// countUse adds one to the count of r in counts and gives the count before.
+function countUse(mutates counts Array with Count, r Count) returns Count
+	while counts.count() <= r 'grow'
+		counts.push(0)
+	end 'grow'
+	let before = counts.get(r)
+	counts.set(r, value: plusOne(before))
+	return before
+end 'countUse'
+
+// collectLazyCallees puts in out the places among copies of the functions with a lazy parameter that f and its bodies call.
+function collectLazyCallees(f ir.IrFunction, copies ir.IrFunctionList, mutates out Array with Count)
+	for k in 0 upto f.instrs.count() 'calls'
+		let callee = lazyCallee(f, x: f.instrs.get(k), copies: copies)
+		if callee != noPlace then out.push(linkIndex(callee))
+	end 'calls'
+	for i in 0 upto f.bodies.count() 'bodies'
+		collectLazyCallees(f.bodies.get(i), copies: copies, out: out)
+	end 'bodies'
+end 'collectLazyCallees'

@@ -1,0 +1,196 @@
+// The variable that holds the value of a block hoisted out of the initializer of the `let` or `var` of a name is the name,
+// then blockTemporarySuffix. A block of any other statement is held in blockTemporaryPrefix and its line.
+let blockTemporarySuffix = "Block"
+
+let blockTemporaryPrefix = "hoisted"
+
+// hoistBlocksInBrackets binds the value of a block that is the first operand inside brackets (`let n = (try f() otherwise 'e'
+// ... end 'e') as T`, `xs.push(match x 'm' ... end 'm')`) on lines of its own and reads it where the block was: minimaxon reads
+// no line break inside brackets. Only names and dots stand before the block's bracket, so the block runs before everything
+// else the line does, as it does hoisted; a block that something conditional may skip (`... if c else ...`) stays, and so does
+// one whose temporary's name is taken, which the warning for a block inside brackets then marks.
+function hoistBlocksInBrackets(lines SourceLines) returns SourceLines
+	var out = SourceLines.create(0)
+	var i = 0 as Count
+	while i < lines.count() 'lines'
+		var l = lineAt(lines, at: i)
+		let found = blockInBracketsClose(lines, i: i)
+		if not found.found 'plain'
+			out.push(l)
+			i = i + 1
+			continue 'lines'
+		end 'plain'
+		let open = found.open
+		let closeAt = found.closeAt
+		let prefix = tokensBetween(l.code, start: 0, stop: open)
+		let last = textAt(l.code, at: try open - 1 otherwise panic("out of range"))
+		var temp = "{blockTemporaryPrefix}{l.origLine}"
+		let binds = textAt(prefix, at: 0) == "let" or textAt(prefix, at: 0) == "var"
+		if binds then temp = "{textAt(prefix, at: 1)}{blockTemporarySuffix}"
+		if linesNameIdent(lines, name: temp) 'taken'
+			out.push(l)
+			i = i + 1
+			continue 'lines'
+		end 'taken'
+		var bound = Tokens.create(0)
+		bound.push(ident("let"))
+		bound.push(ident(temp))
+		bound.push(punct("="))
+		bound.append(tokensFrom(l.code, start: try open + 1 otherwise panic("out of range")))
+		l.code = bound
+		out.push(l.clone())
+		for k in i + 1 upto closeAt 'body'
+			out.push(lineAt(lines, at: k))
+		end 'body'
+		var closing = lineAt(lines, at: closeAt)
+		let suffix = tokensFrom(closing.code, start: 3)
+		closing.code = tokensBetween(closing.code, start: 0, stop: 2)
+		let closingLine = closing.origLine
+		out.push(closing)
+		var use = SourceLine.make(closingLine)
+		use.indent = l.indent.clone()
+		use.code = prefix.clone()
+		if last != "=" and last != "return" 'bracketed'
+			use.code.push(punct("("))
+			use.code.push(ident(temp))
+			use.code.push(punct(")"))
+		end 'bracketed' else 'bare'
+			use.code.push(ident(temp))
+		end 'bare'
+		use.code.append(suffix)
+		out.push(use)
+		i = try closeAt + 1 otherwise panic("out of range")
+	end 'lines'
+	return out
+end 'hoistBlocksInBrackets'
+
+// BlockInBrackets is where a block opened inside a bracket closes: the line, and the bracket's index in the opening line.
+type BlockInBrackets
+	export var found as bool
+	export var closeAt as Count
+	export var open as Count
+
+	static function make(found bool, closeAt Count, open Count) returns BlockInBrackets
+		return BlockInBrackets{found: found, closeAt: closeAt, open: open}
+	end 'make'
+end 'BlockInBrackets'
+
+// blockInBracketsClose is the line that closes the block that line i opens inside a bracket, and that bracket's index in the
+// line, when only names and dots stand before the bracket and the block's closing line is `end 'label')` and what follows.
+function blockInBracketsClose(lines SourceLines, i Count) returns BlockInBrackets
+	let none = BlockInBrackets.make(false, closeAt: 0, open: 0)
+	let l = lineAt(lines, at: i)
+	if l.removed or l.code.count() < 3 or not opensBlockInBrackets(l.code) then return none
+	let c = l.code
+	// The bracket that stays open to the end of the line is the first one, and nothing but names stands before it.
+	var openAt = Found.nowhere()
+	for (k, t) in c.enumerated() 'find'
+		if t.kind == TokKind.punct and t.text == "(" 'paren'
+			openAt = Found.of(k as Count)
+			break 'find'
+		end 'paren'
+	end 'find'
+	if not openAt.found or openAt.at < 1 or (try openAt.at + 1 otherwise panic("out of range")) >= c.count() then return none
+	let open = openAt.at
+	let first = textAt(c, at: 0)
+	if first != "let" and first != "var" and first != "return" and (kindAt(c, at: 0) != TokKind.ident or (isReservedWord(first) and first != "self")) then return none
+	for k in 0 upto open 'names'
+		let t = try c.get(k).clone() otherwise return none
+		let plain = t.kind == TokKind.ident and (not isReservedWord(t.text) or t.text == "self" or k == 0)
+		if not plain and t.text != "." and t.text != "=" then return none
+	end 'names'
+	let opener = textAt(c, at: try open + 1 otherwise panic("out of range"))
+	if opener != "try" and opener != "match" then return none
+	var depth = 0 as FullRangeInt
+	for (k, t) in c.enumerated() 'brackets'
+		if t.kind != TokKind.punct then continue 'brackets'
+		if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
+			depth = try depth + 1 otherwise depth
+		end 'open' else if t.text == ")" or t.text == "]" or t.text == "\}" 'close'
+			depth = try depth - 1 otherwise depth
+		end 'close'
+		if depth == 0 and k > open then return none
+	end 'brackets'
+	let label = textAt(c, at: c.count() - 1)
+	for j in try i + 1 otherwise panic("out of range") upto lines.count() 'scan'
+		let m = lineAt(lines, at: j)
+		if m.removed or m.code.count() == 0 or m.indent != l.indent or m.first() != "end" then continue 'scan'
+		if m.code.count() < 3 or kindAt(m.code, at: 1) != TokKind.label or textAt(m.code, at: 1) != label or textAt(m.code, at: 2) != ")" then return none
+		if hasText(tokensFrom(m.code, start: 3), text: "if") then return none
+		return BlockInBrackets.make(true, closeAt: j, open: open)
+	end 'scan'
+	return none
+end 'blockInBracketsClose'
+
+// linesNameIdent is whether a line of the file has a name token of that text.
+function linesNameIdent(lines SourceLines, name String) returns bool
+	for l in lines 'lines'
+		for t in l.code 'tokens'
+			if t.kind == TokKind.ident and t.text == name then return true
+		end 'tokens'
+	end 'lines'
+	return false
+end 'linesNameIdent'
+
+// hoistTopLevelTypealiases moves a typealias written at the first column between the lines of a type's body (maxon reads it as
+// a declaration of the file, wherever it stands) out of the body, to just before the type's header.
+function hoistTopLevelTypealiases(lines SourceLines) returns SourceLines
+	var out = SourceLines.create(0)
+	var header = 0 as Count
+	var open = false
+	for l in lines 'lines'
+		if l.removed or l.code.count() == 0 or l.indent != "" 'other'
+			out.push(l.clone())
+			continue 'lines'
+		end 'other'
+		let word = textAt(l.code, at: skipModifiers(l.code))
+		if open and word == "typealias" 'hoisted'
+			out.insert(header, value: l.clone())
+			header = try header + 1 otherwise panic("out of range")
+			continue 'lines'
+		end 'hoisted'
+		if word == "end" then open = false
+		if word == "type" or word == "union" or word == "enum" or word == "interface" or word == "extension" 'opens'
+			open = true
+			header = out.count()
+		end 'opens'
+		out.push(l.clone())
+	end 'lines'
+	return out
+end 'hoistTopLevelTypealiases'
+
+// indentDirectives gives a directive that maxon writes at the first column inside a body the indent of the code it stands
+// among, which is where minimaxon's layout has it ("Conditional compilation, tests and annotations"), so that fmt lays out the
+// branches: an `#if` or an `#else` the indent of the code line after it, an `#endif` that of the code line before it.
+function indentDirectives(mutates lines SourceLines)
+	for l in lines 'laidOut'
+		if not l.removed and kindAt(l.code, at: 0) == TokKind.hashDirective and l.indent != "" then return
+	end 'laidOut'
+	for i in 0 upto lines.count() 'lines'
+		let l = lineAt(lines, at: i)
+		if l.removed or l.indent != "" or kindAt(l.code, at: 0) != TokKind.hashDirective then continue 'lines'
+		var indent = ""
+		if l.first() == "#endif" 'before'
+			var k = i
+			while k > 0 'back'
+				k = k - 1
+				let other = lineAt(lines, at: k)
+				if other.isCode() and kindAt(other.code, at: 0) != TokKind.hashDirective 'code'
+					indent = other.indent.clone()
+					break 'back'
+				end 'code'
+			end 'back'
+		end 'before' else 'after'
+			for k in i + 1 upto lines.count() 'forth'
+				let other = lineAt(lines, at: k)
+				if other.isCode() and kindAt(other.code, at: 0) != TokKind.hashDirective 'code'
+					indent = other.indent.clone()
+					break 'forth'
+				end 'code'
+			end 'forth'
+		end 'after'
+		var moved = l.clone()
+		moved.indent = indent
+		lines.set(i, value: moved)
+	end 'lines'
+end 'indentDirectives'

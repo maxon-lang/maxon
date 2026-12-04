@@ -1,0 +1,593 @@
+export typealias DeclOrdinal = int(0 to 4294967295)
+
+export enum DeclKind
+	funcDecl
+	constDecl
+	typeDecl
+	enumDecl
+	unionDecl
+	aliasDecl
+	interfaceDecl
+	extensionDecl
+end 'DeclKind'
+
+export type DeclRef
+	export var module as diag.ModuleID
+	export var ordinal as DeclOrdinal
+
+	export static function make(module diag.ModuleID, ordinal DeclOrdinal) returns DeclRef
+		return DeclRef{module: module, ordinal: ordinal}
+	end 'make'
+end 'DeclRef'
+
+// methodNamesOf are the names of the methods and the static lets that an extension declares and another module may call: a
+// member with no visibility is the declaring module's own, which no other module names, so it reaches nothing.
+function methodNamesOf(xd ExtensionDecl) returns StringList
+	var names = StringList.create(0)
+	for method in xd.methods 'methods'
+		if visibilityOf(method.visibility) != Visibility.unexported then names.push(method.name.clone())
+	end 'methods'
+	for member in xd.statics 'statics'
+		if visibilityOf(member.visibility) != Visibility.unexported then names.push(member.name.clone())
+	end 'statics'
+	return names
+end 'methodNamesOf'
+
+// typeDeclKeyword is the word that opens a type declaration: `service` for a service, `type` for any other.
+export function typeDeclKeyword(td TypeDecl) returns String
+	return "service" if td.isService else "type"
+end 'typeDeclKeyword'
+
+// typeMethodNamesOf are the names of the methods that a type declares and another module may call.
+function typeMethodNamesOf(td TypeDecl) returns StringList
+	var names = StringList.create(0)
+	for method in td.methods 'methods'
+		if visibilityOf(method.visibility) != Visibility.unexported then names.push(method.name.clone())
+	end 'methods'
+	return names
+end 'typeMethodNamesOf'
+
+export union Decl
+	funcDecl(value FuncDecl)
+	constDecl(value ConstDecl)
+	typeDecl(value TypeDecl)
+	enumDecl(value EnumDecl)
+	unionDecl(value UnionDecl)
+	aliasDecl(value AliasDecl)
+	interfaceDecl(value InterfaceDecl)
+	extensionDecl(value ExtensionDecl)
+
+	export function name() returns String
+		return match self 'd'
+			funcDecl(v) gives v.name.clone()
+			constDecl(v) gives v.name.clone()
+			typeDecl(v) gives v.name.clone()
+			enumDecl(v) gives v.name.clone()
+			unionDecl(v) gives v.name.clone()
+			aliasDecl(v) gives v.name.clone()
+			interfaceDecl(v) gives v.name.clone()
+			extensionDecl(_) gives extensionName.clone()
+		end 'd'
+	end 'name'
+
+	export function visibility() returns String
+		return match self 'd'
+			funcDecl(v) gives v.visibility.clone()
+			constDecl(v) gives v.visibility.clone()
+			typeDecl(v) gives v.visibility.clone()
+			enumDecl(v) gives v.visibility.clone()
+			unionDecl(v) gives v.visibility.clone()
+			aliasDecl(v) gives v.visibility.clone()
+			interfaceDecl(v) gives v.visibility.clone()
+			extensionDecl(v) gives v.visibility.clone()
+		end 'd'
+	end 'visibility'
+
+	// keyword is the word that opens the declaration, as a diagnostic names its kind.
+	export function keyword() returns String
+		return match self 'd'
+			funcDecl(_) gives "function"
+			constDecl(_) gives "let"
+			typeDecl(v) gives typeDeclKeyword(v)
+			enumDecl(_) gives "enum"
+			unionDecl(_) gives "union"
+			aliasDecl(_) gives "typealias"
+			interfaceDecl(_) gives "interface"
+			extensionDecl(_) gives "extension"
+		end 'd'
+	end 'keyword'
+
+	// testName is the prose name of a test, and empty for any other declaration.
+	export function testName() returns String
+		return match self 'd'
+			funcDecl(f) gives f.testName.clone()
+			constDecl(_) gives ""
+			typeDecl(_) gives ""
+			enumDecl(_) gives ""
+			unionDecl(_) gives ""
+			aliasDecl(_) gives ""
+			interfaceDecl(_) gives ""
+			extensionDecl(_) gives ""
+		end 'd'
+	end 'testName'
+
+	export function nodeID() returns NodeID
+		return match self 'd'
+			funcDecl(v) gives v.id
+			constDecl(v) gives v.id
+			typeDecl(v) gives v.id
+			enumDecl(v) gives v.id
+			unionDecl(v) gives v.id
+			aliasDecl(v) gives v.id
+			interfaceDecl(v) gives v.id
+			extensionDecl(v) gives v.id
+		end 'd'
+	end 'nodeID'
+
+	// memberNames are the names of the methods that the declaration adds to a type: an extension's, or a type's own.
+	export function memberNames() returns StringList
+		return match self 'd'
+			extensionDecl(v) gives methodNamesOf(v)
+			typeDecl(v) gives typeMethodNamesOf(v)
+			funcDecl(_) gives StringList.create(0)
+			constDecl(_) gives StringList.create(0)
+			enumDecl(_) gives StringList.create(0)
+			unionDecl(_) gives StringList.create(0)
+			aliasDecl(_) gives StringList.create(0)
+			interfaceDecl(_) gives StringList.create(0)
+		end 'd'
+	end 'memberNames'
+
+	// staticLets are the static lets that the body of a type, an enum or a union declares, or that an extension adds.
+	export function staticLets() returns ConstDeclList
+		return match self 'd'
+			typeDecl(v) gives v.statics.clone()
+			enumDecl(v) gives v.statics.clone()
+			unionDecl(v) gives v.statics.clone()
+			extensionDecl(v) gives v.statics.clone()
+			funcDecl(_) gives ConstDeclList.create(0)
+			constDecl(_) gives ConstDeclList.create(0)
+			aliasDecl(_) gives ConstDeclList.create(0)
+			interfaceDecl(_) gives ConstDeclList.create(0)
+		end 'd'
+	end 'staticLets'
+
+	// declaredTypeParams are the type parameters that a type or a union declares, or the associated types that an interface
+	// declares with 'uses', which are all it has: those of the interfaces it extends are theirs. An extension's code names
+	// these as the declaration's own code does.
+	export function declaredTypeParams() returns TypeParamList
+		return match self 'd'
+			typeDecl(v) gives v.typeParams.clone()
+			unionDecl(v) gives v.typeParams.clone()
+			interfaceDecl(v) gives v.typeParams.clone()
+			enumDecl(_) gives TypeParamList.create(0)
+			aliasDecl(_) gives TypeParamList.create(0)
+			funcDecl(_) gives TypeParamList.create(0)
+			constDecl(_) gives TypeParamList.create(0)
+			extensionDecl(_) gives TypeParamList.create(0)
+		end 'd'
+	end 'declaredTypeParams'
+
+	export function level() returns Visibility
+		return visibilityOf(self.visibility())
+	end 'level'
+
+	// constValue is the expression a constant is declared with, which only a constant has.
+	export function constValue() returns NodeID
+		return match self 'd'
+			constDecl(cd) gives cd.value
+			funcDecl(_) panic("ast: a function has no constant value")
+			typeDecl(_) panic("ast: a type has no constant value")
+			enumDecl(_) panic("ast: an enum has no constant value")
+			unionDecl(_) panic("ast: a union has no constant value")
+			aliasDecl(_) panic("ast: a typealias has no constant value")
+			interfaceDecl(_) panic("ast: an interface has no constant value")
+			extensionDecl(_) panic("ast: an extension has no constant value")
+		end 'd'
+	end 'constValue'
+
+	export function isExported() returns bool
+		return self.level() != Visibility.unexported
+	end 'isExported'
+
+	export function isType() returns bool
+		return match self 'd'
+			funcDecl(_) gives false
+			constDecl(_) gives false
+			typeDecl(_) gives true
+			enumDecl(_) gives true
+			unionDecl(_) gives true
+			aliasDecl(_) gives true
+			interfaceDecl(_) gives true
+			extensionDecl(_) gives false
+		end 'd'
+	end 'isType'
+
+	export function isConst() returns bool
+		return match self 'd'
+			constDecl(_) gives true
+			funcDecl(_) gives false
+			typeDecl(_) gives false
+			enumDecl(_) gives false
+			unionDecl(_) gives false
+			aliasDecl(_) gives false
+			interfaceDecl(_) gives false
+			extensionDecl(_) gives false
+		end 'd'
+	end 'isConst'
+
+	export function kind() returns DeclKind
+		return match self 'd'
+			funcDecl(_) gives DeclKind.funcDecl
+			constDecl(_) gives DeclKind.constDecl
+			typeDecl(_) gives DeclKind.typeDecl
+			enumDecl(_) gives DeclKind.enumDecl
+			unionDecl(_) gives DeclKind.unionDecl
+			aliasDecl(_) gives DeclKind.aliasDecl
+			interfaceDecl(_) gives DeclKind.interfaceDecl
+			extensionDecl(_) gives DeclKind.extensionDecl
+		end 'd'
+	end 'kind'
+
+	export function isExtension() returns bool
+		return match self 'd'
+			extensionDecl(_) gives true
+			funcDecl(_) gives false
+			constDecl(_) gives false
+			typeDecl(_) gives false
+			enumDecl(_) gives false
+			unionDecl(_) gives false
+			aliasDecl(_) gives false
+			interfaceDecl(_) gives false
+		end 'd'
+	end 'isExtension'
+
+	export function offset(t Tree) returns diag.U32
+		return t.reportStartOf(self.nodeID())
+	end 'offset'
+end 'Decl'
+
+// extensionName is what an extension is called where a declaration has a name: an extension declares none, so no module's
+// names hold it.
+export let extensionName = "extension"
+
+export typealias DeclList = Array with Decl
+
+// Visibility is how far a declaration, field or method can be named from, narrowest first: the declaring module only;
+// the tree rooted at the declaring module's parent, as Go's internal/, which is the whole project for a top-level module
+// or the root; everyone, programs that use the project as a library included.
+export enum Visibility
+	unexported
+	exported
+	everyone
+end 'Visibility'
+
+export function visibilityOf(modifier String) returns Visibility
+	if modifier == "" then return Visibility.unexported
+	if modifier == "export" then return Visibility.exported
+	if modifier == "public" then return Visibility.everyone
+	panic("'{modifier}' is not a visibility modifier")
+end 'visibilityOf'
+
+// reachesAsMessage is whether an instance method of a service written with the visibility modifier is a message: export or
+// public, as maxon's isProgramWideTier decides it (Project.maxon).
+export function reachesAsMessage(modifier String) returns bool
+	return visibilityOf(modifier) != Visibility.unexported
+end 'reachesAsMessage'
+
+// visibilityWord is the visibility as a diagnostic names it, which is Maxon's.
+export function visibilityWord(v Visibility) returns String
+	return match v 'v'
+		unexported gives "unexported"
+		exported gives "exported"
+		everyone gives "public"
+	end 'v'
+end 'visibilityWord'
+
+// visibilityModifier is what a declaration writes to have the visibility.
+export function visibilityModifier(v Visibility) returns String
+	return match v 'v'
+		unexported gives ""
+		exported gives "export"
+		everyone gives "public"
+	end 'v'
+end 'visibilityModifier'
+
+// parentPath is the path of the module a module's path is under; the root's and a top-level module's is the root's.
+export function parentPath(path String) returns borrowed String
+	var i = path.byteLength()
+	while i > 0 'back'
+		i = i - 1
+		if path.byteAt(i) == 46 then return path.sliceBytes(0 as Count, endPos: i)
+	end 'back'
+	return path.sliceBytes(0 as Count, endPos: 0 as Count)
+end 'parentPath'
+
+// isWithin is whether the module at path is the one at under or one under it.
+export function isWithin(path String, under String) returns bool
+	if under == "" or path == under then return true
+	let n = under.byteLength()
+	return path.byteLength() > n and path.byteAt(n) == 46 and path.sliceBytes(0 as Count, endPos: n) == under
+end 'isWithin'
+
+// isVisible is whether something that the module owner declares with the visibility v can be named from the module
+// from. This is the one place that decides it.
+export function isVisible(v Visibility, owner diag.ModuleID, ownerPath String, from diag.ModuleID, fromPath String) returns bool
+	return match v 'v'
+		everyone gives true
+		exported gives owner == diag.stdlibID or isWithin(fromPath, under: parentPath(ownerPath))
+		unexported gives owner == from
+	end 'v'
+end 'isVisible'
+
+export typealias DeclIndex = table.StringMap with DeclOrdinal
+
+export typealias DeclRefIndex = table.StringMap with DeclRef
+
+// NestedAlias is a typealias that the body of a type, or an extension, declares: its owner as that spells it, the name it
+// has there, and its place among the module's declarations.
+export type NestedAlias
+	export var owner as String
+	export var member as String
+	export var ordinal as DeclOrdinal
+
+	export static function make(consumes owner String, consumes member String, ordinal DeclOrdinal) returns NestedAlias
+		return NestedAlias{owner: owner, member: member, ordinal: ordinal}
+	end 'make'
+end 'NestedAlias'
+
+export typealias NestedAliasList = Array with NestedAlias
+
+export typealias LineStarts = Array with Count
+
+export type FileSpan
+	export var path as String
+	export var start as diag.U32
+	export var endOff as diag.U32
+	// lineStarts are the offsets in the module's text where the file's lines start, the first at start, so that an offset
+	// is located by a search of them rather than a walk of the file before it, which every panic of the program asks for.
+	export var lineStarts as LineStarts
+
+	// make is the file at start up to endOff of the module's text.
+	export static function make(consumes path String, text String, start diag.U32, endOff diag.U32) returns FileSpan
+		var lineStarts = LineStarts.create(0)
+		lineStarts.push(start as Count)
+		for pos in start as Count upto endOff as Count 'bytes'
+			if text.byteAt(pos) == newlineByte then lineStarts.push(pos + 1)
+		end 'bytes'
+		return FileSpan{path: path, start: start, endOff: endOff, lineStarts: lineStarts}
+	end 'make'
+
+	function lineStartAt(at Count) returns borrowed Count
+		return try lineStarts.get(at) otherwise panic("FileSpan.lineStarts: an index past the end")
+	end 'lineStartAt'
+end 'FileSpan'
+
+export typealias FileSpanList = Array with FileSpan
+
+// LibraryLeaf is a module of the standard library that holds source, with the last name of its path.
+export type LibraryLeaf
+	export var name as String
+	export var id as diag.ModuleID
+
+	export static function make(consumes name String, id diag.ModuleID) returns LibraryLeaf
+		return LibraryLeaf{name: name, id: id}
+	end 'make'
+end 'LibraryLeaf'
+
+// LibraryLeaves are the modules of the standard library that hold source, by the last name of each one's path (`chacha` for
+// stdlib.crypto.chacha): a qualified name written in the library may start with it in place of the path, wherever no other
+// module has the same last name. The library's root holds them, and no other module (README, "Modules").
+export type LibraryLeaves
+	var leaves as Array with LibraryLeaf
+	// clashing are the last names that more than one module has, which no leaf stands for: the whole path says which is meant.
+	var clashing as StringList
+
+	export static function new() returns LibraryLeaves
+		return LibraryLeaves{leaves: Array.create(0), clashing: StringList.create(0)}
+	end 'new'
+
+	export function add(mutates self, consumes leaf LibraryLeaf)
+		leaves.push(leaf)
+	end 'add'
+
+	export function addClash(mutates self, consumes name String)
+		clashing.push(name)
+	end 'addClash'
+
+	// find is the module that the last name names, when one module has it.
+	export function find(name String) returns Option with diag.ModuleID
+		for leaf in leaves 'each'
+			if leaf.name == name then return Option.some(leaf.id)
+		end 'each'
+		return Option.none
+	end 'find'
+
+	// clashes is whether more than one module has the last name.
+	export function clashes(name String) returns bool
+		for clash in clashing 'each'
+			if clash == name then return true
+		end 'each'
+		return false
+	end 'clashes'
+end 'LibraryLeaves'
+
+// Module is a module of the project: where it is and the modules under it, and the products of its parse (its files,
+// declarations, their names and the typealiases its types nest) and of its resolve or its bodies (its tree), frozen when the
+// stage that made them ended, so that a task that waited on the stage shares them.
+export type Module
+	export var id as diag.ModuleID
+	export var path as String
+	export var dir as String
+	// isRuntime is whether the module is the runtime's source, the one module that may call the __Raw intrinsics.
+	export var isRuntime as bool
+	// isLibrary is whether the module is part of the standard library, whose qualified names start from the library's root and
+	// whose declarations short of public no program module sees.
+	export var isLibrary as bool
+	// stagedInLibrary is whether a module of the program is compiled in the library tier, as maxon's spec runner compiles a case
+	// marked `tier: stdlib`: it may name maxon's raw surface, as the runtime and the library may (E3185).
+	export var stagedInLibrary as bool
+	// stagedModule is the path of the library module that a module staged in the library tier is compiled in, as maxon's runner
+	// compiles a case marked `tier: stdlib/helpers/tls` as a file of that directory: the module sees that library module's
+	// unmarked declarations, as a file of it does (isVisibleFrom). It is "" for a module staged in the library's root, or none.
+	export var stagedModule as String
+	// isCompiler is whether the module is the compiler's own source, which reads its input and runs its tests' children through
+	// the library tiers' built-ins (__Builtins.readStdin, __Builtins.runWithInput) and so goes through the doors they do.
+	export var isCompiler as bool
+	// sourceDigest is the digest of the module's source (project.sourceDigest), which its parse made when the compile used the
+	// build cache, and none otherwise. A project that took the module's body (takeBody) still holds it.
+	export var sourceDigest as table.Digest
+	export var filePaths as StringList
+	export var childNames as StringList
+	export var childIDs as Array with diag.ModuleID
+	// leaves are the library's modules by their last name, which the library's root alone holds.
+	export var leaves as LibraryLeaves
+	export var files as frozen with FileSpanList
+	export var tree as frozen with Tree
+	export var decls as frozen with DeclList
+	export var names as frozen with DeclIndex
+	// nested are the typealiases that the module's type bodies and extensions declare, which a bare name finds in an extension of
+	// their owner.
+	export var nested as frozen with NestedAliasList
+	// fileScopeMembers are the typealiases of a type without type parameters that a bare name of the module finds
+	// (indexFileScopeMembers).
+	export var fileScopeMembers as frozen with DeclIndex
+	export var tables as ModuleTables
+
+	export static function new(id diag.ModuleID, consumes path String, consumes text String, consumes files FileSpanList) returns Module
+		return Module{id: id, path: path, dir: "", isRuntime: false, isLibrary: false, stagedInLibrary: false, stagedModule: "", isCompiler: false, sourceDigest: table.Digest.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: text)), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new()}
+	end 'new'
+
+	export function display() returns String
+		if id == diag.stdlibID then return "<stdlib>"
+		if path == "" then return "root module"
+		return path.clone()
+	end 'display'
+
+	// isQualifierRoot is whether the module is the root that its qualified names start from, which `export` names: the
+	// project's root, or the library's, which holds no file.
+	export function isQualifierRoot() returns bool
+		if isLibrary then return path == stdlibQualifier
+		return path == ""
+	end 'isQualifierRoot'
+
+	// stageInLibrary puts a module of the program in the library tier, in the library module at the path module or in the
+	// library's root where it is "" (stagedInLibrary, stagedModule); a module of the library stays as it is.
+	export function stageInLibrary(mutates self, module String)
+		if isLibrary then return
+		stagedInLibrary = true
+		stagedModule = module.clone()
+	end 'stageInLibrary'
+
+	// inLibraryTier is whether the module may name maxon's raw surface (E3185).
+	export function inLibraryTier() returns bool
+		return isRuntime or isLibrary or stagedInLibrary or isCompiler
+	end 'inLibraryTier'
+
+	export function findChild(name String) returns Option with diag.ModuleID
+		for i in 0 upto childNames.count() 'each'
+			if childNames.get(i) == name then return Option.some(try childIDs.get(i) otherwise panic("childIDs: index out of range"))
+		end 'each'
+		return Option.none
+	end 'findChild'
+
+	// viewOf is the module as a task sees it that waited on the stages that made tree and, where parsed, on its parse: where it
+	// is, and those products, shared, with tables, a view of its tables.
+	export function viewOf(consumes viewTree frozen with Tree, parsed bool, consumes viewTables ModuleTables) returns Module
+		var view = Module{id: id, path: path.clone(), dir: dir.clone(), isRuntime: isRuntime, isLibrary: isLibrary, stagedInLibrary: stagedInLibrary, stagedModule: stagedModule.clone(), isCompiler: isCompiler, sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables}
+		if not parsed 'unparsed'
+			view.files = freeze(FileSpanList.create(0))
+			view.decls = freeze(DeclList.create(0))
+			view.names = freeze(DeclIndex.new())
+			view.nested = freeze(NestedAliasList.create(0))
+			view.fileScopeMembers = freeze(DeclIndex.new())
+		end 'unparsed'
+		return view
+	end 'viewOf'
+
+	// takeParsed makes what the parse made of the module its products.
+	export function takeParsed(mutates self, consumes parsed ParsedModule)
+		var made = parsed
+		tree = freeze(exchange(made.tree, value: Tree.new(id, text: "")))
+		files = freeze(exchange(made.files, value: FileSpanList.create(0)))
+		decls = freeze(exchange(made.decls, value: DeclList.create(0)))
+		names = freeze(exchange(made.names, value: DeclIndex.new()))
+		nested = freeze(exchange(made.nested, value: NestedAliasList.create(0)))
+		fileScopeMembers = freeze(exchange(made.fileScopeMembers, value: DeclIndex.new()))
+		sourceDigest = made.sourceDigest.clone()
+	end 'takeParsed'
+
+	export function declAt(at Count) returns borrowed Decl
+		return try decls.get(at) otherwise panic("Module.decls: an index past the end")
+	end 'declAt'
+
+	export function fileAt(at Count) returns borrowed FileSpan
+		return try files.get(at) otherwise panic("Module.files: an index past the end")
+	end 'fileAt'
+end 'Module'
+
+// NameUse is a name that a module's code writes, by its place in the module's text.
+export type NameUse
+	export var start as diag.U32
+	export var length as diag.U32
+
+	export static function make(start diag.U32, length diag.U32) returns NameUse
+		return NameUse{start: start, length: length}
+	end 'make'
+
+	export function endOffset() returns Count
+		return (start as Count) + (length as Count)
+	end 'endOffset'
+end 'NameUse'
+
+export typealias NameUses = Array with NameUse
+
+// ParsedModule is a module's source as its parse makes it, which the parse owns and writes: its files, its tree, its
+// declarations, their names and the typealiases its types nest.
+export type ParsedModule
+	export var files as FileSpanList
+	export var tree as Tree
+	export var decls as DeclList
+	export var names as DeclIndex
+	export var nested as NestedAliasList
+	// fileScopeMembers are the typealiases of an instance or a function that the body of a type without type parameters
+	// declares, by the bare name that any file of the module writes for them (indexFileScopeMembers).
+	export var fileScopeMembers as DeclIndex
+	// sourceDigest is the digest of the module's source (project.sourceDigest) when the parse was asked for it, and none otherwise.
+	export var sourceDigest as table.Digest
+	// nameUses are the names that the module's code writes, its interpolations included, in neither its comments nor the text of
+	// its strings, which the driver reads the module's words of the library from (libindex.maxon) and lets go.
+	export var nameUses as NameUses
+
+	export static function new(id diag.ModuleID, consumes text String, consumes files FileSpanList) returns ParsedModule
+		return ParsedModule{files: files, tree: Tree.new(id, text: text), decls: DeclList.create(0), names: DeclIndex.new(), nested: NestedAliasList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), nameUses: NameUses.create(0)}
+	end 'new'
+
+	export function appendRawDecl(mutates self, consumes d Decl)
+		decls.push(d)
+	end 'appendRawDecl'
+
+	export function indexDecl(mutates self, ord DeclOrdinal) returns Option with DeclOrdinal
+		if (try decls.get(ord as Count) otherwise panic("decls: index out of range")).isExtension() then return Option.none
+		let n = (try decls.get(ord as Count) otherwise panic("decls: index out of range")).name()
+		var dupSlot as Count
+		if names.find(n, slot: dupSlot) then return Option.some(names.valueAt(dupSlot))
+		names.insert(n, value: ord)
+		return Option.none
+	end 'indexDecl'
+
+	export function declare(mutates self, consumes d Decl) returns bool
+		let n = d.name()
+		if names.has(n) then return false
+		let ord = try decls.count() as DeclOrdinal otherwise panic("too many declarations")
+		names.insert(n, value: ord)
+		decls.push(d)
+		return true
+	end 'declare'
+
+	export function declAt(at Count) returns borrowed Decl
+		return try decls.get(at) otherwise panic("ParsedModule.decls: an index past the end")
+	end 'declAt'
+end 'ParsedModule'
+
+export typealias ModuleList = Array with Module

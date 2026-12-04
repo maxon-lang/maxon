@@ -1,0 +1,68 @@
+// A local that helpers update through `mutates` and a helper that returns a pair, copied into their caller, give what the
+// same statements written in the caller give: a word, a byte-sized number and a bool kept in registers, and a pair's words
+// in registers, against an uncopied call of the same helpers.
+//> 34657 8 true 330 0
+//> 3678 true
+
+typealias Word = bits(64)
+
+typealias Octet = bits(8)
+
+function addWithCarry(mutates total Word, mutates carry Word, value Word)
+	let sum = total + value
+	carry = carry + (1 if sum < total else 0)
+	total = sum
+end 'addWithCarry'
+
+function bump(mutates count Octet, by Octet)
+	count = count + by
+end 'bump'
+
+function flip(mutates flag bool, by bool)
+	flag = flag != by
+end 'flip'
+
+function multiplyAdd(a Word, b Word, c Word) returns (Word, Word)
+	let low = a * b
+	let sum = low + c
+	let carry = 1 if sum < low else 0
+	return (sum, carry as Word)
+end 'multiplyAdd'
+
+function accumulate(seed Word, rounds Count) returns Word
+	var total = seed
+	var carry = 0 as Word
+	for i in 0 upto rounds 'round'
+		addWithCarry(total, carry: carry, value: seed * (i as Word))
+	end 'round'
+	return (total xor carry) and 0xFFFF
+end 'accumulate'
+
+function counts(rounds Count) returns Octet
+	var count = 0 as Octet
+	for i in 0 upto rounds 'round'
+		bump(count, by: 2)
+	end 'round'
+	return count
+end 'counts'
+
+function parity(bits Word, rounds Count) returns bool
+	var odd = false
+	for i in 0 upto rounds 'round'
+		flip(odd, by: ((bits shr (i as Word)) and 1) == 1)
+	end 'round'
+	return odd
+end 'parity'
+
+function chain(a Word, b Word, c Word) returns (Word, Word)
+	let (first, firstCarry) = multiplyAdd(a, b: b, c: c)
+	let (second, secondCarry) = multiplyAdd(first, b: b, c: firstCarry)
+	return multiplyAdd(second, b: a, c: secondCarry)
+end 'chain'
+
+function main() returns ExitCode
+	let (low, high) = chain(3, b: 5, c: 7)
+	print("{accumulate(7, rounds: 100)} {counts(4)} {parity(0xF0F1, rounds: 16)} {low} {high}\n")
+	print("{accumulate(3, rounds: 50)} {parity(7, rounds: 3)}\n")
+	return 0
+end 'main'

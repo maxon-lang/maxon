@@ -1,0 +1,67 @@
+// SHA-1 of messages 0, 55, 56, 63, 64, 65, 119, 120, 127, 128 and 129 bytes long (the lengths where the padding's marker and
+// length field fall in the block, or push the message into one more) and of 1,000 (sixteen blocks), against digests fixed from
+// Go's crypto/sha1 (byte i of a message is i * 7 + 3 modulo 256), and the digest of "abc" that FIPS 180-4 gives. Each is made
+// five ways: by sha1 (the one-shot path), by a Digest that takes the runtime's SHA-1 instructions where the processor has
+// them (the SHA extensions on x64, arm64's SHA1 instructions), fed the whole and fed in three chunks, and by a Digest that is
+// forced onto the software rounds, fed the whole and fed in three chunks. A processor without the instructions runs the
+// software rounds on every path, so what the hardware path adds is this test's on a processor that has them, and the
+// instructions themselves are held to the standard's digests by tests/runtime/vector-sha1.maxon.
+//> sha1: 13 messages, 5 digests each, differences 0
+
+let vectors = [(0, "da39a3ee5e6b4b0d3255bfef95601890afd80709"), (55, "ddf57317ef34bfee3b6df83d359098930eb278bc"), (56, "a0d492bb0fc889d0eca3bc137066ab6f4f74f369"), (63, "c55856749bef509bdfe6bfebfc7bf4e793e82132"), (64, "bede92be29c3874e1b54ddc77988d606fc857a8e"), (65, "b05a80522b053d6dc7e0a517d0e70212c7dad11f"), (119, "504e27376a6e0f0dba8295b85cb25dc4dfa17d23"), (120, "82134b02fb3f702491be9bed581eeab59334acb2"), (127, "34d5e582029e9b9b85b2febe31da3db7cdabaaea"), (128, "a09133e6730ffe899efb70204cb5646cd5dc24ee"), (129, "808aea332ce367541d37adae7f94e59c5c1a934e"), (1000, "4231a8a50a10fa9758db8ec71fdef855b751048a")]
+
+let abcSha1 = "a9993e364706816aba3e25717850c26c9cd0d89d"
+
+function message(length Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto length 'each'
+		bytes.push(((try i * 7 + 3 otherwise 0) and 0xFF) as Byte)
+	end 'each'
+	return bytes
+end 'message'
+
+function toHex(bytes ByteArray) returns String
+	var text = ""
+	for byte in bytes 'eachByte'
+		text = "{text}{byte:02x}"
+	end 'eachByte'
+	return text
+end 'toHex'
+
+function fed(whole ByteArray, software bool, chunked bool) returns ByteArray
+	var digest = Digest.ofHash(BlockHash.sha1, software: software)
+	if chunked 'chunks'
+		let first = whole.count() / 3
+		let second = first * 2
+		digest.update(try whole.slice(0, endIndex: first).toArray() otherwise panic("a cut inside the message"))
+		digest.update(try whole.slice(first, endIndex: second).toArray() otherwise panic("a cut inside the message"))
+		digest.update(try whole.slice(second, endIndex: whole.count()).toArray() otherwise panic("a cut inside the message"))
+	end 'chunks' else 'whole'
+		digest.update(whole)
+	end 'whole'
+	return digest.finalize()
+end 'fed'
+
+// differences is how many of the five digests of whole are not the expected one.
+function differences(whole ByteArray, expected String) returns Count
+	let answers = [sha1(whole), fed(whole, software: false, chunked: false), fed(whole, software: false, chunked: true), fed(whole, software: true, chunked: false), fed(whole, software: true, chunked: true)]
+	var wrong = 0 as Count
+	for answer in answers 'each'
+		if toHex(answer) != expected then wrong = try wrong + 1 otherwise 0
+	end 'each'
+	return wrong
+end 'differences'
+
+function main() returns ExitCode
+	var messages = 0 as Count
+	var wrong = 0 as Count
+	for (length, expected) in vectors 'lengths'
+		let whole = message(try length as Count otherwise panic("a negative length"))
+		messages = try messages + 1 otherwise 0
+		wrong = try wrong + differences(whole, expected: expected) otherwise 0
+	end 'lengths'
+	messages = try messages + 1 otherwise 0
+	wrong = try wrong + differences("abc".toByteArray(), expected: abcSha1) otherwise 0
+	print("sha1: {messages} messages, 5 digests each, differences {wrong}\n")
+	return 0
+end 'main'

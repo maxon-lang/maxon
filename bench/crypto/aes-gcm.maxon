@@ -1,0 +1,45 @@
+// AES-128-GCM seal and open, measured apart, at 16 KiB messages (1 GiB each way) and at 64-byte messages (10,000,000 each way).
+function filled(count Count, value Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto count 'fill'
+		bytes.push(value)
+	end 'fill'
+	return bytes
+end 'filled'
+
+function rate(label String, bytes Count, operations Count, elapsed Count)
+	let shown = 1 if elapsed == 0 else elapsed
+	print("{label} {((bytes / 1048576) * 1000 / shown)} MB/s {try (operations * 1000 / shown) otherwise 0} ops/s ({elapsed} ms)\n")
+end 'rate'
+
+function measure(size Count, count Count) throws AeadError
+	let key = filled(16, value: 7)
+	let nonce = filled(12, value: 9)
+	let additional = ByteArray.create(0)
+	let cipher = try AesGcm.create(key)
+	var plaintext = filled(size, value: 42)
+	let sealed = try cipher.seal(nonce, plaintext: plaintext, additionalData: additional)
+	var check = 0 as Count
+	let sealStart = Clock.nowMs()
+	for i in 0 upto count 'seal'
+		try plaintext.set(0, value: (i mod 256) as Byte) otherwise return
+		let out = try cipher.seal(nonce, plaintext: plaintext, additionalData: additional)
+		check = try check + out.count() otherwise panic("out of range")
+	end 'seal'
+	let sealMs = try (Clock.nowMs() - sealStart) as Count otherwise panic("out of range")
+	let openStart = Clock.nowMs()
+	for _ in 0 upto count 'open'
+		let opened = try cipher.open(nonce, sealed: sealed, additionalData: additional)
+		check = try check + opened.count() + ((try opened.get(0) otherwise 0) as Count) otherwise panic("out of range")
+	end 'open'
+	let openMs = try (Clock.nowMs() - openStart) as Count otherwise panic("out of range")
+	rate("aes128gcm-seal-{size}B", bytes: try size * count otherwise panic("out of range"), operations: count, elapsed: sealMs)
+	rate("aes128gcm-open-{size}B", bytes: try size * count otherwise panic("out of range"), operations: count, elapsed: openMs)
+	print("check {check}\n")
+end 'measure'
+
+function main() returns ExitCode
+	try measure(16384, count: 65536) otherwise return 1
+	try measure(64, count: 10000000) otherwise return 2
+	return 0
+end 'main'

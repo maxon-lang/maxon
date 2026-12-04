@@ -26,6 +26,7 @@ returns it is `E3209` until the result is declared `immutable`. Store a `clone()
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -36,17 +37,17 @@ type Box
 	end 'create'
 end 'Box'
 
-function register(b Box, registry mutable Boxes)
-	registry.push(b)
+function register(b Box, mutates registry Boxes)
+	registry.push(b.clone())
 end 'register'
 
-function clobber(registry mutable Boxes)
-	let w = try registry.get(0) otherwise return
+function clobber(mutates registry Boxes)
+	var w = (try registry.get(0) otherwise return).clone()
 	w.n = 99
 end 'clobber'
 
 function main() returns ExitCode
-	let registry = Boxes.create(0)
+	var registry = Boxes.create(0)
 	let a = Box.create(2)
 	register(a, registry: registry)
 	clobber(registry)
@@ -64,6 +65,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -84,19 +86,19 @@ end 'Tag'
 
 typealias Tags = Array with Tag
 
-function register(b Box, registry mutable Boxes)
-	registry.push(b)
+function register(b Box, mutates registry Boxes)
+	registry.push(b.clone())
 end 'register'
 
-function retag(tags mutable Tags)
+function retag(mutates tags Tags)
 	tags.push(Tag.create(1))
-	let w = try tags.get(0) otherwise return
+	var w = (tags.get(0)).clone()
 	w.t = 9
 end 'retag'
 
 function main() returns ExitCode
-	let registry = Boxes.create(0)
-	let tags = Tags.create(0)
+	var registry = Boxes.create(0)
+	var tags = Tags.create(0)
 	let a = Box.create(2)
 	register(a, registry: registry)
 	retag(tags)
@@ -116,6 +118,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -135,16 +138,16 @@ type Pair
 	end 'create'
 end 'Pair'
 
-function stashLeft(p Pair, b Box)
-	p.left.push(b)
+function stashLeft(mutates p Pair, b Box)
+	p.left.push(b.clone())
 end 'stashLeft'
 
-function resetRight(p Pair)
+function resetRight(mutates p Pair)
 	p.right.clear()
 end 'resetRight'
 
 function main() returns ExitCode
-	let p = Pair.create()
+	var p = Pair.create()
 	let a = Box.create(2)
 	stashLeft(p, b: a)
 	resetRight(p)
@@ -178,20 +181,20 @@ type Cursor
 	export var steps as Count
 
 	static function create(b Box) returns Self
-		return Self{current: b, steps: 0}
+		return Self{current: b.clone(), steps: 0}
 	end 'create'
 
-	function attach(b Box)
-		current = b
+	function attach(mutates self, b Box)
+		current = b.clone()
 	end 'attach'
 
-	function wipe()
+	function wipe(mutates self)
 		current.n = 0
 	end 'wipe'
 end 'Cursor'
 
 function main() returns ExitCode
-	let c = Cursor.create(Box.create(1))
+	var c = Cursor.create(Box.create(1))
 	let a = Box.create(2)
 	c.attach(a)
 	c.wipe()
@@ -209,6 +212,7 @@ The record is stored in a container and never written afterwards.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -228,7 +232,7 @@ type Reg
 end 'Reg'
 
 function build() returns Reg
-	let reg = Reg.create()
+	var reg = Reg.create()
 	let a = Box.create(2)
 	reg.items.push(a)
 	return reg
@@ -252,6 +256,7 @@ The builder writes its own field of the record before the record is stored anywh
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -270,13 +275,13 @@ type Reg
 	end 'create'
 end 'Reg'
 
-function zeroBox(w Box)
+function zeroBox(mutates w Box)
 	w.n = 0
 end 'zeroBox'
 
 function build() returns Reg
-	let reg = Reg.create()
-	let a = Box.create(2)
+	var reg = Reg.create()
+	var a = Box.create(2)
 	zeroBox(a)
 	reg.items.push(a)
 	return reg
@@ -391,14 +396,14 @@ type WideHold
 	export var box as Box
 
 	static function create(wide Wide, box Box) returns Self
-		return Self{wide: wide, box: box}
+		return Self{wide: wide.clone(), box: box.clone()}
 	end 'create'
 end 'WideHold'
 
 function main() returns ExitCode
 	let w = Wide.create()
 	let a = Box.create(2)
-	let h = WideHold.create(w, box: a)
+	var h = WideHold.create(w, box: a)
 	h.wide.f69 = 3
 	print("{a.n}\n")
 	return 0
@@ -416,6 +421,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -426,8 +432,8 @@ type Box
 	end 'create'
 end 'Box'
 
-function register(b Box, registry mutable Boxes)
-	registry.push(b)
+function register(b Box, mutates registry Boxes)
+	registry.push(b.clone())
 end 'register'
 
 function quiet() returns Count
@@ -436,7 +442,7 @@ function quiet() returns Count
 end 'quiet'
 
 function main() returns ExitCode
-	let registry = Boxes.create(0)
+	var registry = Boxes.create(0)
 	let a = Box.create(2)
 	let handle = async quiet()
 	register(a, registry: registry)
@@ -457,6 +463,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -474,20 +481,20 @@ type Reg
 		return Self{items: Boxes.create(0)}
 	end 'create'
 
-	function add(n Count) returns Box
+	function add(mutates self, n Count) returns Box
 		let made = Box.create(n)
-		items.push(made)
+		items.push(made.clone())
 		return made
 	end 'add'
 end 'Reg'
 
 function touch(reg Reg)
-	let w = try reg.items.get(0) otherwise return
+	var w = (try reg.items.get(0) otherwise return).clone()
 	w.n = 1
 end 'touch'
 
 function main() returns ExitCode
-	let reg = Reg.create()
+	var reg = Reg.create()
 	let b = reg.add(7)
 	print("{b.n}\n")
 	touch(reg)
@@ -502,15 +509,17 @@ end 'main'
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-pushed-into-a-global-container-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `static let` is `immutable` image data, and an element of a plain `Array with Box` is a place something may write, so pushing the `let`'s record into one is refused; declare the element `immutable Box`, or push a `clone()`.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
@@ -518,11 +527,11 @@ type Box
 	end 'create'
 end 'Box'
 
-function register(registry mutable Boxes)
+function register(mutates registry Boxes)
 	registry.push(Box.shared)
 end 'register'
 
-function clobber(registry mutable Boxes)
+function clobber(mutates registry Boxes)
 	var w = try registry.get(0) otherwise return
 	w.n = 99
 end 'clobber'
@@ -540,15 +549,17 @@ error E3196: <fragment>:16:16: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-handed-to-a-callee-that-keeps-it-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `stash` keeps its parameter in a container and in a field, so handing it a `static let` is refused; pass a `clone()`.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
@@ -564,12 +575,12 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function stash(b Box, registry mutable Boxes, holder mutable Holder)
+function stash(b Box, mutates registry Boxes, mutates holder Holder)
 	registry.push(b)
 	holder.box = b
 end 'stash'
 
-function clobber(registry mutable Boxes, holder mutable Holder)
+function clobber(mutates registry Boxes, mutates holder Holder)
 	var w = try registry.get(0) otherwise return
 	w.n = 99
 	holder.box.n = 55
@@ -589,6 +600,8 @@ error E3207: <fragment>:37:8: 'stash' writes 'b' (line 24: `registry.push(b)`); 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-handed-to-a-factory-that-keeps-it-in-a-field-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `Holder.create` keeps its parameter in a `var` field, so handing it a `static let` is refused; pass a `clone()`.
 
 ```maxon
@@ -596,7 +609,6 @@ typealias Count = int(0 to 1000)
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
@@ -612,7 +624,6 @@ type Holder
 	end 'create'
 end 'Holder'
 
-
 function main() returns ExitCode
 	var h = Holder.create(Box.shared)
 	h.box.n = 99
@@ -625,22 +636,23 @@ error E3197: <fragment>:25:2: cannot write 'n' through 'h.box', which is read-on
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-pushed-into-a-local-array-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A local array's element is a mutable place, so pushing a `static let`'s record into it is refused.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
 		return Self{n: n}
 	end 'create'
 end 'Box'
-
 
 function main() returns ExitCode
 	var local = Boxes.create(0)
@@ -656,15 +668,17 @@ error E3196: <fragment>:18:13: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-literal-a-map-and-a-global-field-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An array literal's element and a field of a `var` holder are each a mutable place, so storing a `static let`'s record into either is refused.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias BoxMap = Map with (Count, Box)
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
@@ -680,11 +694,11 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function remember(registry mutable Holder)
+function remember(mutates registry Holder)
 	registry.box = Box.shared
 end 'remember'
 
-function bump(registry mutable Holder)
+function bump(mutates registry Holder)
 	registry.box.n = 99
 end 'bump'
 
@@ -693,12 +707,10 @@ function main() returns ExitCode
 	var lit = [Box.shared]
 	var w = try lit.get(0) otherwise return 1
 	w.n = 11
-
 	var m = BoxMap.create()
 	m.upsert(1, value: Box.shared)
 	var mv = try m.get(1) otherwise return 2
 	mv.n = 22
-
 	remember(registry)
 	bump(registry)
 	print("{Box.shared.n} {w.n} {mv.n} {registry.box.n}\n")
@@ -711,15 +723,17 @@ error E3196: <fragment>:33:13: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-literal-and-a-map-value-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An array literal's element is a mutable place, so storing a `static let`'s record into it is refused.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias BoxMap = Map with (Count, Box)
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
@@ -727,17 +741,14 @@ type Box
 	end 'create'
 end 'Box'
 
-
 function main() returns ExitCode
 	var lit = [Box.shared]
 	var w = try lit.get(0) otherwise return 1
 	w.n = 11
-
 	var m = BoxMap.create()
 	m.upsert(1, value: Box.shared)
 	var mv = try m.get(1) otherwise return 2
 	mv.n = 22
-
 	print("{Box.shared.n} {w.n} {mv.n}\n")
 	return 0
 end 'main'
@@ -747,22 +758,23 @@ error E3196: <fragment>:17:13: cannot store an immutable 'Box' into 'an element 
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-in-a-map-value-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A value handed to `upsert` is stored in a mutable place, so storing a `static let`'s record into a map value is refused.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias BoxMap = Map with (Count, Box)
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
 		return Self{n: n}
 	end 'create'
 end 'Box'
-
 
 function main() returns ExitCode
 	var m = BoxMap.create()
@@ -782,7 +794,9 @@ error E3196: <fragment>:18:21: cannot store an immutable 'Box' into 'Map.upsert.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
+
 typealias Show = function() returns Count
 
 type Box
@@ -802,14 +816,14 @@ type Reg
 	end 'create'
 end 'Reg'
 
-function install(reg Reg)
+function install(mutates reg Reg)
 	let b = Box.create(1)
-	reg.items.push(b)
+	reg.items.push(b.clone())
 	reg.show = function() gives b.n
 end 'install'
 
 function main() returns ExitCode
-	let reg = Reg.create()
+	var reg = Reg.create()
 	install(reg)
 	let w = try reg.items.get(0) otherwise return 1
 	let f = reg.show
@@ -834,12 +848,12 @@ type H
 	export var s as String
 
 	static function create(s String) returns Self
-		return Self{s: s}
+		return Self{s: s.clone()}
 	end 'create'
 end 'H'
 
-function grow(h H)
-	h.s.append("x")
+function grow(mutates h H)
+	h.s = "{h.s}x"
 end 'grow'
 
 function runtimeText(n Count) returns String
@@ -848,7 +862,7 @@ end 'runtimeText'
 
 function main() returns ExitCode
 	let s = "a{runtimeText(7)}"
-	let h = H.create("")
+	var h = H.create("")
 	h.s = s.clone()
 	grow(h)
 	print("{s}\n")
@@ -867,7 +881,9 @@ a7
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
+
 typealias OtherBoxes = Array with Other
 
 type Box
@@ -886,19 +902,19 @@ type Other
 	end 'create'
 end 'Other'
 
-function register(b Box, registry mutable Boxes)
-	registry.push(b)
+function register(b Box, mutates registry Boxes)
+	registry.push(b.clone())
 end 'register'
 
-function wipeFirst(others mutable OtherBoxes) returns Count
-	let w = try others.get(0) otherwise return 1
+function wipeFirst(mutates others OtherBoxes) returns Count
+	var w = (try others.get(0) otherwise return 1).clone()
 	w.m = 0
 	return 0
 end 'wipeFirst'
 
 function main() returns ExitCode
-	let others = OtherBoxes.create(0)
-	let registry = Boxes.create(0)
+	var others = OtherBoxes.create(0)
+	var registry = Boxes.create(0)
 	others.push(Other.create(1))
 	let task = async wipeFirst(others)
 	let b = Box.create(2)
@@ -924,7 +940,6 @@ typealias Count = int(0 to 1000)
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
@@ -936,25 +951,24 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
-
-function pick() returns immutable Box
-	return Box.shared
+function pick() returns frozen with Box
+	return freeze(Box.shared)
 end 'pick'
 
-function adopt(h Holder)
-	h.box = pick().clone()
+function adopt(mutates h Holder)
+	h.box = thaw(pick().clone())
 end 'adopt'
 
-function bump(h Holder)
+function bump(mutates h Holder)
 	h.box.n = 99
 end 'bump'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(0))
+	var h = Holder.create(Box.create(0))
 	adopt(h)
 	bump(h)
 	print("{Box.shared.n} {h.box.n}\n")
@@ -973,8 +987,11 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Map with (Count, Count)
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -993,21 +1010,21 @@ type Holder
 		return Holder{items: Layouts.create(0), seen: Seen.create()}
 	end 'create'
 
-	function add(layout Layout)
-		self.items.push(layout)
+	function add(mutates self, layout Layout)
+		self.items.push(layout.clone())
 	end 'add'
 
 	function first() returns Layout
-		return try self.items.get(0) otherwise panic("empty")
+		return try self.items.get(0).clone() otherwise panic("empty")
 	end 'first'
 
-	function note(id Count)
+	function note(mutates self, id Count)
 		self.seen.upsert(id, value: id)
 	end 'note'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	holder.add(Layout.create())
 	let layout = holder.first()
 	holder.note(7)
@@ -1027,8 +1044,11 @@ The same with a second `Set` of the very same type beside the records: the `let`
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Set with Count
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -1047,21 +1067,21 @@ type Holder
 		return Holder{items: Layouts.create(0), seen: Seen.create()}
 	end 'create'
 
-	function add(layout Layout)
-		self.items.push(layout)
+	function add(mutates self, layout Layout)
+		self.items.push(layout.clone())
 	end 'add'
 
 	function first() returns Layout
-		return try self.items.get(0) otherwise panic("empty")
+		return try self.items.get(0).clone() otherwise panic("empty")
 	end 'first'
 
-	function note(id Count)
+	function note(mutates self, id Count)
 		self.seen.insert(id)
 	end 'note'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	holder.add(Layout.create())
 	let layout = holder.first()
 	holder.note(7)
@@ -1081,8 +1101,11 @@ The `let` record is pushed into a container of the holder and read afterwards: t
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Set with Count
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -1102,14 +1125,14 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function note(holder mutable Holder, id Count)
+function note(mutates holder Holder, id Count)
 	holder.seen.insert(id)
 end 'note'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let layout = Layout.create()
-	holder.items.push(layout)
+	holder.items.push(layout.clone())
 	note(holder, id: 7)
 	print("{layout.names.count()}\n")
 	return 0
@@ -1147,13 +1170,13 @@ type Holder
 		return self.box.clone()
 	end 'grab'
 
-	function grow()
+	function grow(mutates self)
 		self.box.n = 5
 	end 'grow'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let box = holder.grab()
 	holder.grow()
 	print("{box.n}\n")
@@ -1172,6 +1195,7 @@ The same for a `Set`: the clone the getter returns is not the set the holder ins
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
 
 type Holder
@@ -1185,13 +1209,13 @@ type Holder
 		return self.names.clone()
 	end 'grab'
 
-	function grow(id Count)
+	function grow(mutates self, id Count)
 		self.names.insert(id)
 	end 'grow'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let names = holder.grab()
 	holder.grow(7)
 	print("{names.count()}\n")
@@ -1210,6 +1234,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Array with Count
 
 type Holder
@@ -1221,16 +1246,16 @@ type Holder
 	end 'create'
 
 	function grab() returns Names
-		return self.names
+		return self.names.clone()
 	end 'grab'
 
-	function grow()
+	function grow(mutates self)
 		self.other.push(5)
 	end 'grow'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let names = holder.grab()
 	holder.grow()
 	print("{names.count()}\n")
@@ -1249,7 +1274,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -1265,14 +1292,14 @@ type Holder
 	var extra as Layout
 
 	static function create(extra Layout) returns Holder
-		return Holder{items: Layouts.create(0), extra: extra}
+		return Holder{items: Layouts.create(0), extra: extra.clone()}
 	end 'create'
 
-	function add(layout Layout)
-		self.items.push(layout)
+	function add(mutates self, layout Layout)
+		self.items.push(layout.clone())
 	end 'add'
 
-	function touch(id Count)
+	function touch(mutates self, id Count)
 		self.extra.names.insert(id)
 	end 'touch'
 end 'Holder'
@@ -1280,7 +1307,7 @@ end 'Holder'
 function main() returns ExitCode
 	let layout = Layout.create()
 	let other = Layout.create()
-	let holder = Holder.create(other)
+	var holder = Holder.create(other)
 	holder.add(layout)
 	holder.touch(7)
 	print("{layout.names.count()}\n")
@@ -1299,6 +1326,7 @@ The same factory storing `first.clone()`: the holder owns a record of its own, s
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
 
 type Layout
@@ -1316,14 +1344,14 @@ type Holder
 		return Holder{first: first.clone()}
 	end 'create'
 
-	function touch(id Count)
+	function touch(mutates self, id Count)
 		self.first.names.insert(id)
 	end 'touch'
 end 'Holder'
 
 function main() returns ExitCode
 	let layout = Layout.create()
-	let holder = Holder.create(layout)
+	var holder = Holder.create(layout)
 	holder.touch(7)
 	print("{layout.names.count()}\n")
 	return 0
@@ -1341,6 +1369,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
 
 type Layout
@@ -1356,7 +1385,7 @@ type Inner
 	export var spare as Layout
 
 	static function create(layout Layout, spare Layout) returns Inner
-		return Inner{layout: layout, spare: spare}
+		return Inner{layout: layout.clone(), spare: spare.clone()}
 	end 'create'
 end 'Inner'
 
@@ -1367,7 +1396,7 @@ type Holder
 		return Holder{inner: Inner.create(layout, spare: spare)}
 	end 'create'
 
-	function touch(id Count)
+	function touch(mutates self, id Count)
 		self.inner.spare.names.insert(id)
 	end 'touch'
 end 'Holder'
@@ -1375,7 +1404,7 @@ end 'Holder'
 function main() returns ExitCode
 	let layout = Layout.create()
 	let spare = Layout.create()
-	let holder = Holder.create(layout, spare: spare)
+	var holder = Holder.create(layout, spare: spare)
 	holder.touch(7)
 	print("{layout.names.count()}\n")
 	return 0
@@ -1393,15 +1422,18 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Args = Array with Count
+
 typealias Edges = Array with Edge
+
 typealias Blocks = Array with Block
 
 type Edge
 	export var args as Args
 
 	static function create(args Args) returns Self
-		return Self{args: args}
+		return Self{args: args.clone()}
 	end 'create'
 end 'Edge'
 
@@ -1437,36 +1469,36 @@ type World
 		return Self{book: Book.create(), routed: Routed.create()}
 	end 'create'
 
-	function open() returns Block
+	function open(mutates self) returns Block
 		let block = Block.create()
-		self.book.blocks.push(block)
+		self.book.blocks.push(block.clone())
 		return block
 	end 'open'
 
-	function scribble()
+	function scribble(mutates self)
 		self.routed.args.push(1)
 	end 'scribble'
 end 'World'
 
-function attach(block Block, args Args)
+function attach(mutates block Block, args Args)
 	block.edges.push(Edge.create(args))
 end 'attach'
 
-function wire(world World, block Block)
+function wire(world World, mutates block Block)
 	attach(block, args: world.routed.args)
 end 'wire'
 
-function run(world World) returns Count
+function run(mutates world World) returns Count
 	let carried = Args.create(0)
-	let block = world.open()
+	var block = world.open()
 	world.scribble()
 	attach(block, args: carried)
-	return carried.count()
+	return try carried.count() as Count otherwise panic("out of range")
 end 'run'
 
 function main() returns ExitCode
-	let world = World.create()
-	let other = world.open()
+	var world = World.create()
+	var other = world.open()
 	wire(world, block: other)
 	print("{run(world)}\n")
 	return 0
@@ -1484,6 +1516,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -1494,19 +1527,18 @@ type Box
 	end 'create'
 end 'Box'
 
-function register(b Box, registry mutable Boxes)
-	registry.push(b)
+function register(b Box, mutates registry Boxes)
+	registry.push(b.clone())
 end 'register'
 
-function clobber(registry mutable Boxes)
-	let w = try registry.get(0) otherwise return
+function clobber(mutates registry Boxes)
+	var w = (try registry.get(0) otherwise return).clone()
 	w.n = 99
 end 'clobber'
 
 function main() returns ExitCode
-	let registry = Boxes.create(0)
+	var registry = Boxes.create(0)
 	var i = 0 as Count
-
 	while i < 2 'trips'
 		let r = Box.create(2)
 		clobber(registry)
@@ -1514,7 +1546,6 @@ function main() returns ExitCode
 		print("{r.n}\n")
 		i = i + 1
 	end 'trips'
-
 	return 0
 end 'main'
 ```
@@ -1531,6 +1562,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -1540,8 +1572,8 @@ type Box
 		return Self{n: n}
 	end 'create'
 
-	function bump()
-		n = n + 1
+	function bump(mutates self)
+		n = try n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
@@ -1553,21 +1585,20 @@ type Reg
 	end 'create'
 end 'Reg'
 
-function stash(reg Reg, b Box)
-	reg.items.push(b)
+function stash(mutates reg Reg, b Box)
+	reg.items.push(b.clone())
 end 'stash'
 
-function bumpIt(reg Reg, b Box)
+function bumpIt(reg Reg, mutates b Box)
 	if reg.items.count() > 100 'tooMany'
 		return
 	end 'tooMany'
-
 	b.bump()
 end 'bumpIt'
 
 function main() returns ExitCode
-	let reg = Reg.create()
-	let a = Box.create(2)
+	var reg = Reg.create()
+	var a = Box.create(2)
 	stash(reg, b: a)
 	bumpIt(reg, b: a)
 	print("{a.n}\n")
@@ -1586,6 +1617,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Map with (String, Count)
 
 type Sigs
@@ -1621,18 +1653,18 @@ type World
 	end 'create'
 end 'World'
 
-function sigsOf(world World) returns Sigs
+function sigsOf(mutates world World) returns Sigs
 	let made = Sigs.create()
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
-function fill(world World)
+function fill(mutates world World)
 	world.cache.names.upsert("k", value: 1)
 end 'fill'
 
 function main() returns ExitCode
-	let world = World.create()
+	var world = World.create()
 	let sigs = sigsOf(world)
 	fill(world)
 	print("{sigs.names.count()}\n")
@@ -1651,6 +1683,7 @@ The same store of `made` before it is returned, with the written set five record
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Flags = Set with Count
 
 type Sigs
@@ -1718,18 +1751,18 @@ type World
 	end 'create'
 end 'World'
 
-function sigsOf(world World) returns Sigs
+function sigsOf(mutates world World) returns Sigs
 	let made = Sigs.create()
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
-function mark(world World)
+function mark(mutates world World)
 	world.deep.next.next.next.leaf.members.insert(3)
 end 'mark'
 
 function main() returns ExitCode
-	let world = World.create()
+	var world = World.create()
 	let sigs = sigsOf(world)
 	mark(world)
 	print("{sigs.flags.count()}\n")
@@ -1748,7 +1781,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -1771,7 +1806,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -1779,7 +1814,7 @@ type Artifact
 	export var layouts as Layouts
 
 	static function create() returns Self
-		let made = Layouts.create(0)
+		var made = Layouts.create(0)
 		made.push(Layout.create())
 		return Self{layouts: made}
 	end 'create'
@@ -1810,26 +1845,24 @@ type World
 	end 'create'
 end 'World'
 
-function sigsOf(world World) returns Sigs
-	let made = Sigs.create()
-
+function sigsOf(mutates world World) returns Sigs
+	var made = Sigs.create()
 	for layout in world.artifact.layouts 'each'
-		let copy = Layout.create()
+		var copy = Layout.create()
 		copy.detail.size = layout.detail.size
 		made.decls.push(Decl.create(copy))
 	end 'each'
-
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
 function measure(world World)
-	let layout = try world.artifact.layouts.get(0) otherwise return
+	var layout = (try world.artifact.layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let world = World.create()
+	var world = World.create()
 	let sigs = sigsOf(world)
 	measure(world)
 	print("{sigs.decls.count()}\n")
@@ -1857,14 +1890,14 @@ type Box
 	end 'create'
 end 'Box'
 
-function bump(a Box, b Box)
+function bump(mutates a Box, mutates b Box)
 	a.n = 1
 	b.n = 2
 end 'bump'
 
 function main() returns ExitCode
-	let a = Box.create(0)
-	let b = Box.create(0)
+	var a = Box.create(0)
+	var b = Box.create(0)
 	bump(a, b: b)
 	print("{a.n} {b.n}\n")
 	return 0
@@ -1882,7 +1915,9 @@ The same program with `made` holding copies of the layouts, so `measure` writes 
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -1905,7 +1940,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -1913,7 +1948,7 @@ type Artifact
 	export var layouts as Layouts
 
 	static function create() returns Self
-		let made = Layouts.create(0)
+		var made = Layouts.create(0)
 		made.push(Layout.create())
 		return Self{layouts: made}
 	end 'create'
@@ -1945,21 +1980,19 @@ type World
 end 'World'
 
 function measure(world World)
-	let layout = try world.artifact.layouts.get(0) otherwise return
+	var layout = (try world.artifact.layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let world = World.create()
-	let made = Sigs.create()
-
+	var world = World.create()
+	var made = Sigs.create()
 	for layout in world.artifact.layouts 'each'
-		let copy = Layout.create()
+		var copy = Layout.create()
 		copy.detail.size = layout.detail.size
 		made.decls.push(Decl.create(copy))
 	end 'each'
-
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	measure(world)
 	print("{made.decls.count()}\n")
 	return 0
@@ -1974,10 +2007,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-global-container-is-written-through-the-global -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `register` keeps its parameter in a container and `a` is read after the call: the call is accepted, and `a` reads the write made through the container.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -1988,11 +2023,11 @@ type Box
 	end 'create'
 end 'Box'
 
-function register(b Box, registry mutable Boxes)
+function register(b Box, mutates registry Boxes)
 	registry.push(b)
 end 'register'
 
-function clobber(registry mutable Boxes)
+function clobber(mutates registry Boxes)
 	let w = try registry.get(0) otherwise return
 	w.n = 99
 end 'clobber'
@@ -2014,10 +2049,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-into-a-parameters-container-is-written-through-the-parameter -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` keeps its parameter in a container its first parameter holds, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2062,10 +2099,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-two-fields-down-is-written-through-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` keeps its parameter two fields below its first parameter, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2118,10 +2157,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-three-fields-down-through-a-loaded-record-is-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` keeps its parameter in a container reached through a record it loads from its first parameter, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2183,10 +2224,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-by-a-callee-into-a-field-container-is-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` hands its parameter to `put`, which keeps it in a container, so `stash` keeps it too, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2235,10 +2278,13 @@ end 'main'
 ```
 
 <!-- test: let-escape.error.a-record-stored-by-a-callback-is-written -->
+<!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 The function value writes its parameter `r` by pushing the record into it, but `Taker` does not declare that parameter `mutable`, so converting the function value to `Taker` is refused.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2307,10 +2353,12 @@ error E3210: <fragment>:60:18: function value for 'Taker' writes its parameter '
 ```
 
 <!-- test: let-escape.error.a-record-stored-through-a-witness-method-is-written -->
+<!-- positions: moved -->
 `ListSink.take` writes its receiver by pushing the record into the sink's container, but the requirement `Sink.take` does not declare `mutable self`, so the conformer is refused.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2345,7 +2393,7 @@ type Top
 	end 'create'
 end 'Top'
 
-function zeroBox(w Box)
+function zeroBox(mutates w Box)
 	w.n = 0
 end 'zeroBox'
 
@@ -2361,11 +2409,11 @@ type ListSink implements Sink
 	end 'create'
 
 	function take(b Box)
-		items.push(b)
+		items.push(b.clone())
 	end 'take'
 
 	function zeroFirst()
-		var w = try items.get(0) otherwise return
+		var w = (try items.get(0) otherwise return).clone()
 		w.n = 0
 	end 'zeroFirst'
 end 'ListSink'
@@ -2388,6 +2436,7 @@ error E3210: <fragment>:52:11: 'ListSink.take' writes its receiver, but 'Sink.ta
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-sibling-record-is-written-by-the-siblings-method -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `attach` keeps its parameter in the cursor's `var` field and `a` is read afterwards: the call is accepted, and the cursor's `wipe` writes the record `a` names.
 
 ```maxon
@@ -2435,10 +2484,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-the-callee-creates-and-stores-is-written-through-its-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `add` pushes `made` and then returns it: the `let` that binds the result names the record the container holds, and `touch` writes it.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2484,10 +2535,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-var-the-callee-pushed-and-returned-is-written-through-its-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `add` pushes its `var` `made` and returns it, and `touch` writes the pushed element: the record the caller binds with a `let` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2533,6 +2586,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-the-callee-creates-and-makes-current-is-written-through-the-cursor -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `open` stores `made` in the cursor's `current` field and then returns it: the `let` that binds the result names the record the cursor holds, and `touch` writes it.
 
 ```maxon
@@ -2580,10 +2634,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-in-a-local-map-is-written-through-the-map -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A value handed to `upsert` is stored in a mutable place, and `a` is read afterwards: the store is accepted, and `a` reads the write made through the map.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias BoxMap = Map with (Count, Box)
 
 type Box
@@ -2612,11 +2668,14 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-in-an-array-inside-an-array-is-written-through-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `fill` keeps its parameter in an array it pushes into the holder's array of arrays, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
+
 typealias Rows = Array with Boxes
 
 type Box
@@ -2656,11 +2715,14 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-in-an-array-inside-a-map-is-written-through-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `fill` keeps its parameter in an array it stores as a value of the holder's map, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
+
 typealias RowMap = Map with (Count, Boxes)
 
 type Box
@@ -2708,12 +2770,16 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-three-containers-down-is-written-through-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `place` keeps its parameter three containers below the holder, and `a` is read afterwards: the call is accepted, and `a` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
+
 typealias Grid = Array with Rows
+
 typealias Rows = Array with Boxes
 
 type Box
@@ -2764,10 +2830,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-function-typed-field-record-is-written-deep-by-a-callee -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` keeps its parameter in a `var` field of the holder, and `s` is read afterwards: the call is accepted, a function-typed field beside it changes nothing, and `s` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Hook = function() returns Count
 
 type Point
@@ -2832,11 +2900,14 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-captured-let-stored-in-a-container-is-written-after-the-closure-outlives-the-function -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `install` pushes `b` into the holder's container and then captures it in a closure: both are accepted, and the closure reads the write `main` makes through the container.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
+
 typealias Show = function() returns Count
 
 type Box
@@ -2880,10 +2951,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stashed-two-fields-down-is-written-by-a-callee-handed-the-middle-record -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` keeps its parameter two fields below its first parameter, and `a` is read afterwards: the call is accepted, whichever callee writes later.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -2945,12 +3018,12 @@ type H
 	export var s as String
 
 	static function create(s String) returns Self
-		return Self{s: s}
+		return Self{s: s.clone()}
 	end 'create'
 end 'H'
 
-function grow(h H)
-	h.s.append("x")
+function grow(mutates h H)
+	h.s = "{h.s}x"
 end 'grow'
 
 function runtimeText(n Count) returns String
@@ -2959,8 +3032,8 @@ end 'runtimeText'
 
 function main() returns ExitCode
 	let s = "a{runtimeText(7)}"
-	let h = H.create("")
-	h.s = s
+	var h = H.create("")
+	h.s = s.clone()
 	grow(h)
 	print("{s}\n")
 	return 0
@@ -2974,6 +3047,8 @@ a7
 ```
 
 <!-- test: let-escape.error.a-static-lets-record-a-call-hands-back-cannot-be-stored-where-it-is-written -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `pick` returns a `static let`, which is `immutable`, so its result is declared `immutable`; storing the call's result into a `var` field is refused and asks for a `clone()`.
 
 ```maxon
@@ -2981,7 +3056,6 @@ typealias Count = int(0 to 1000)
 
 type Box
 	export var n as Count
-
 	static let shared = Self{n: 7}
 
 	static function create(n Count) returns Self
@@ -2997,8 +3071,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-
-function pick() returns immutable Box
+function pick() returns frozen with Box
 	return Box.shared
 end 'pick'
 
@@ -3023,10 +3096,12 @@ error E3196: <fragment>:28:10: cannot store an immutable 'Box' into 'box', which
 ```
 
 <!-- test: let-escape.a-callee-two-calls-down-writes-the-module-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The `let` record is pushed into a container and read afterwards, and the write comes two calls down: the push is accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -3045,12 +3120,12 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function g(holder mutable Holder)
+function g(mutates holder Holder)
 	let w = try holder.items.get(0) otherwise return
 	w.n = 5
 end 'g'
 
-function f(holder mutable Holder)
+function f(mutates holder Holder)
 	g(holder)
 end 'f'
 
@@ -3071,6 +3146,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-handed-through-a-function-typed-by-an-alias-of-its-instance -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `keep` hands back the `let` it is given, so `k` is another name for `b`'s record; pushing it is accepted, and the alias spelling changes nothing.
 
 ```maxon
@@ -3093,14 +3169,16 @@ type Box uses T
 end 'Box'
 
 typealias N0 = Box with S0
+
 typealias ViaAlias = Box with N0
+
 typealias Holder = Array with ViaAlias
 
 function keep(b ViaAlias) returns ViaAlias
 	return b
 end 'keep'
 
-function clobber(holder mutable Holder)
+function clobber(mutates holder Holder)
 	let w = try holder.get(0) otherwise return
 	w.item.item.n = 5
 end 'clobber'
@@ -3123,6 +3201,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-cast-to-an-alias-of-its-instance -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `k` is `b` cast to an alias of its instance, another name for the same record; pushing it is accepted.
 
 ```maxon
@@ -3145,10 +3224,12 @@ type Box uses T
 end 'Box'
 
 typealias N0 = Box with S0
+
 typealias ViaAlias = Box with N0
+
 typealias Holder = Array with ViaAlias
 
-function clobber(holder mutable Holder)
+function clobber(mutates holder Holder)
 	let w = try holder.get(0) otherwise return
 	w.item.item.n = 5
 end 'clobber'
@@ -3171,12 +3252,16 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-to-the-set-a-let-record-holds-through-its-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `first` hands back an element of a container the `var` holder keeps, the `let` of it is accepted, and `grow` writes the set that record holds.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Map with (Count, Count)
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -3230,12 +3315,16 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-to-the-set-a-let-record-holds-through-a-nested-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same through a holder that reaches the inner holder: the `let` of what `first` hands back is accepted, and `grow` writes the set that record holds.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Map with (Count, Count)
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -3309,12 +3398,16 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-to-the-set-of-its-type-a-let-record-holds-through-its-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `first` hands back an element of a container the `var` holder keeps, with a second `Set` of the same type beside it: the `let` of the element is accepted, and `grow` writes the set that record holds.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Set with Count
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -3364,12 +3457,16 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-stored-in-a-module-holder-is-written-through-the-module-holder-beside-a-set-of-its-type -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The `let` record is pushed into a container of the holder and read afterwards: the push is accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Set with Count
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -3389,7 +3486,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function grow(holder mutable Holder, id Count)
+function grow(mutates holder Holder, id Count)
 	let target = try holder.items.get(0) otherwise return
 	target.names.insert(id)
 end 'grow'
@@ -3411,6 +3508,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-a-factory-minted-into-its-holder-is-written-through-the-holder-after-a-getter-hands-it-back -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The getter hands back the field the `var` holder keeps, the `let` of it is accepted, and `grow` writes it.
 
 ```maxon
@@ -3456,10 +3554,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.an-array-a-factory-minted-into-its-holder-is-written-through-the-holder-after-a-getter-hands-it-back -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The getter hands back the array the `var` holder keeps, the `let` of it is accepted, and `grow` writes it.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Array with Count
 
 type Holder
@@ -3494,11 +3594,14 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-set-a-factory-minted-into-its-holder-is-written-through-the-holder-after-a-getter-hands-it-back -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The getter hands back the set the `var` holder keeps, the `let` of it is accepted, and `grow` writes it.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Seen = Set with Count
 
 type Holder
@@ -3534,11 +3637,14 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-field-record-shared-with-another-holders-field-is-written-through-that-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `share` keeps the set its `source` holds in another record's field, and `Holder.add` keeps its parameter in the holder's container; `layout` is read after both calls, and both calls are accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
+
 typealias Layouts = Array with Layout
 
 type Layout
@@ -3589,10 +3695,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-handed-to-a-factory-that-stores-it-is-written-through-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `Holder.create` keeps its argument in a `var` field of the record it returns, and `layout` is read afterwards: the call is accepted, and `touch` writes the record `layout` names.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
 
 type Layout
@@ -3631,10 +3739,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-stored-two-factories-down-is-written-through-the-outer-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `Holder.create` hands `layout` to `Inner.create`, which keeps it in a `var` field, and `layout` is read afterwards: the call is accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
 
 type Layout
@@ -3681,10 +3791,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-and-another-record-sharing-a-set-are-both-held-by-a-factory-and-written-through-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `share` keeps the set its `source` holds in another record's field, and `Holder.create` keeps both its arguments in `var` fields; `layout` is read after both calls, and both calls are accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Set with Count
 
 type Layout
@@ -3734,15 +3846,18 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Args = Array with Count
+
 typealias Edges = Array with Edge
+
 typealias Blocks = Array with Block
 
 type Edge
 	export var args as Args
 
 	static function create(args Args) returns Self
-		return Self{args: args}
+		return Self{args: args.clone()}
 	end 'create'
 end 'Edge'
 
@@ -3778,36 +3893,36 @@ type World
 		return Self{book: Book.create(), routed: Routed.create()}
 	end 'create'
 
-	function open() returns Block
+	function open(mutates self) returns Block
 		let block = Block.create()
-		self.book.blocks.push(block)
+		self.book.blocks.push(block.clone())
 		return block
 	end 'open'
 
-	function scribble()
+	function scribble(mutates self)
 		self.routed.args.push(1)
 	end 'scribble'
 end 'World'
 
-function attach(block Block, args Args)
+function attach(mutates block Block, args Args)
 	block.edges.push(Edge.create(args))
 end 'attach'
 
-function wire(world World, block Block)
+function wire(world World, mutates block Block)
 	attach(block, args: world.routed.args)
 end 'wire'
 
-function run(world World) returns Count
+function run(mutates world World) returns Count
 	let carried = Args.create(0)
-	let block = world.open()
+	var block = world.open()
 	attach(block, args: carried)
 	world.scribble()
-	return carried.count()
+	return try carried.count() as Count otherwise panic("out of range")
 end 'run'
 
 function main() returns ExitCode
-	let world = World.create()
-	let other = world.open()
+	var world = World.create()
+	var other = world.open()
 	wire(world, block: other)
 	print("{run(world)}\n")
 	return 0
@@ -3821,6 +3936,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-bound-to-a-record-read-out-of-a-holder-is-written-by-another-name -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `holder` is a `let`, and `holder.grow()` writes through it: `box`, bound to the record `holder.grab()` hands back, reads the write.
 
 ```maxon
@@ -3866,10 +3982,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.one-call-writing-the-records-of-two-live-lets-writes-both -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `register` keeps its parameter in a container, and `a` and `b` are both read afterwards: both calls are accepted, and `clobberAll` writes both records.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -3880,11 +3998,11 @@ type Box
 	end 'create'
 end 'Box'
 
-function register(b Box, registry mutable Boxes)
+function register(b Box, mutates registry Boxes)
 	registry.push(b)
 end 'register'
 
-function clobberAll(registry mutable Boxes)
+function clobberAll(mutates registry Boxes)
 	for i in 0 upto registry.count() 'each'
 		let w = try registry.get(i) otherwise return
 		w.n = 99
@@ -3910,10 +4028,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-let-lent-a-record-minted-before-the-loop-is-written-on-a-later-trip-through-storage-an-earlier-trip-filled -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `same` hands back the record `outer` names, `r` binds it with a `let`, and a later trip writes the record an earlier trip stored: the program is accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -3924,7 +4044,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function register(b Box, registry mutable Boxes)
+function register(b Box, mutates registry Boxes)
 	registry.push(b)
 end 'register'
 
@@ -3932,7 +4052,7 @@ function same(b Box) returns Box
 	return b
 end 'same'
 
-function clobber(registry mutable Boxes)
+function clobber(mutates registry Boxes)
 	let w = try registry.get(0) otherwise return
 	w.n = 99
 end 'clobber'
@@ -3941,7 +4061,6 @@ function main() returns ExitCode
 	let registry = Boxes.create(0)
 	let outer = Box.create(2)
 	var i = 0 as Count
-
 	while i < 2 'trips'
 		let r = same(outer)
 		clobber(registry)
@@ -3949,7 +4068,6 @@ function main() returns ExitCode
 		print("{r.n}\n")
 		i = i + 1
 	end 'trips'
-
 	return 0
 end 'main'
 ```
@@ -3962,10 +4080,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-callee-handed-the-let-and-its-holder-writes-the-let-through-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` keeps `a` in the container and `a` is read afterwards, and `touchBoth` writes the `let` it is handed through the container and through a method called on it: both calls are accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -4015,10 +4135,12 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-write-through-a-slot-the-let-record-also-holds-is-accepted -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `Sigs.create` keeps the map `world.cache` holds, `made` binds the result with a `let`, and `fill` writes the map through the cache: the program is accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Map with (String, Count)
 
 type Sigs
@@ -4084,7 +4206,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -4115,7 +4239,7 @@ type Artifact
 	export var layouts as Layouts
 
 	static function create() returns Self
-		let made = Layouts.create(0)
+		var made = Layouts.create(0)
 		made.push(Layout.create())
 		return Self{layouts: made}
 	end 'create'
@@ -4146,26 +4270,24 @@ type World
 	end 'create'
 end 'World'
 
-function sigsOf(world World) returns Sigs
-	let made = Sigs.create()
-
+function sigsOf(mutates world World) returns Sigs
+	var made = Sigs.create()
 	for layout in world.artifact.layouts 'each'
-		let decl = Decl.create()
-		decl.layout = layout
+		var decl = Decl.create()
+		decl.layout = layout.clone()
 		made.decls.push(decl)
 	end 'each'
-
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
 function measure(world World)
-	let layout = try world.artifact.layouts.get(0) otherwise return
+	var layout = (try world.artifact.layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let world = World.create()
+	var world = World.create()
 	let sigs = sigsOf(world)
 	measure(world)
 	print("{sigs.decls.count()}\n")
@@ -4184,7 +4306,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -4207,7 +4331,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -4215,7 +4339,7 @@ type Artifact
 	export var layouts as Layouts
 
 	static function create() returns Self
-		let made = Layouts.create(0)
+		var made = Layouts.create(0)
 		made.push(Layout.create())
 		return Self{layouts: made}
 	end 'create'
@@ -4246,24 +4370,22 @@ type World
 	end 'create'
 end 'World'
 
-function sigsOf(world World) returns Sigs
-	let made = Sigs.create()
-
+function sigsOf(mutates world World) returns Sigs
+	var made = Sigs.create()
 	for layout in world.artifact.layouts 'each'
 		made.decls.push(Decl.create(layout))
 	end 'each'
-
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
 function measure(world World)
-	let layout = try world.artifact.layouts.get(0) otherwise return
+	var layout = (try world.artifact.layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let world = World.create()
+	var world = World.create()
 	let sigs = sigsOf(world)
 	measure(world)
 	print("{sigs.decls.count()}\n")
@@ -4282,7 +4404,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -4305,7 +4429,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -4313,7 +4437,7 @@ type Artifact
 	export var layouts as Layouts
 
 	static function create() returns Self
-		let made = Layouts.create(0)
+		var made = Layouts.create(0)
 		made.push(Layout.create())
 		return Self{layouts: made}
 	end 'create'
@@ -4392,24 +4516,22 @@ type World
 	end 'create'
 end 'World'
 
-function sigsOf(world World) returns Sigs
-	let made = Sigs.create()
-
+function sigsOf(mutates world World) returns Sigs
+	var made = Sigs.create()
 	for layout in world.deep.next.next.next.next.next.next.layouts 'each'
 		made.decls.push(Decl.create(layout))
 	end 'each'
-
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
 function measure(world World)
-	let layout = try world.deep.next.next.next.next.next.next.layouts.get(0) otherwise return
+	var layout = (try world.deep.next.next.next.next.next.next.layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let world = World.create()
+	var world = World.create()
 	let sigs = sigsOf(world)
 	measure(world)
 	print("{sigs.decls.count()}\n")
@@ -4428,7 +4550,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -4451,7 +4575,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -4471,26 +4595,24 @@ type Memo
 	end 'create'
 end 'Memo'
 
-function sigsOf(memo Memo, layouts Layouts) returns Sigs
-	let made = Sigs.create()
-
+function sigsOf(mutates memo Memo, layouts Layouts) returns Sigs
+	var made = Sigs.create()
 	for layout in layouts 'each'
 		made.decls.push(Decl.create(layout))
 	end 'each'
-
-	memo.sigs = made
+	memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
-function measure(layouts mutable Layouts)
-	let layout = try layouts.get(0) otherwise return
+function measure(mutates layouts Layouts)
+	var layout = (try layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let layouts = Layouts.create(0)
+	var layouts = Layouts.create(0)
 	layouts.push(Layout.create())
-	let memo = Memo.create()
+	var memo = Memo.create()
 	let sigs = sigsOf(memo, layouts: layouts)
 	measure(layouts)
 	print("{sigs.decls.count()}\n")
@@ -4509,7 +4631,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -4532,7 +4656,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -4552,28 +4676,26 @@ type Memo
 	end 'create'
 end 'Memo'
 
-function sigsOf(memo Memo, layouts Layouts) returns Sigs
-	let made = Sigs.create()
-
+function sigsOf(mutates memo Memo, layouts Layouts) returns Sigs
+	var made = Sigs.create()
 	for layout in layouts 'each'
-		let decl = Decl.create(Layout.create())
-		decl.layout = layout
+		var decl = Decl.create(Layout.create())
+		decl.layout = layout.clone()
 		made.decls.push(decl)
 	end 'each'
-
-	memo.sigs = made
+	memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
-function measure(layouts mutable Layouts)
-	let layout = try layouts.get(0) otherwise return
+function measure(mutates layouts Layouts)
+	var layout = (try layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let layouts = Layouts.create(0)
+	var layouts = Layouts.create(0)
 	layouts.push(Layout.create())
-	let memo = Memo.create()
+	var memo = Memo.create()
 	let sigs = sigsOf(memo, layouts: layouts)
 	measure(layouts)
 	print("{sigs.decls.count()}\n")
@@ -4592,7 +4714,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -4615,7 +4739,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -4623,7 +4747,7 @@ type Artifact
 	export var layouts as Layouts
 
 	static function create() returns Self
-		let made = Layouts.create(0)
+		var made = Layouts.create(0)
 		made.push(Layout.create())
 		return Self{layouts: made}
 	end 'create'
@@ -4655,19 +4779,17 @@ type World
 end 'World'
 
 function measure(world World)
-	let layout = try world.artifact.layouts.get(0) otherwise return
+	var layout = (try world.artifact.layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let world = World.create()
-	let made = Sigs.create()
-
+	var world = World.create()
+	var made = Sigs.create()
 	for layout in world.artifact.layouts 'each'
 		made.decls.push(Decl.create(layout))
 	end 'each'
-
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	measure(world)
 	print("{made.decls.count()}\n")
 	return 0
@@ -4681,6 +4803,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.an-interface-typed-let-is-written-through-a-record-it-holds -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `Holder.create` keeps the layout `world` holds, and `made` binds the result with a `let` at an interface type: the program is accepted, and `sized` reads the write.
 
 ```maxon
@@ -4761,6 +4884,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-named-let-holding-a-record-read-from-a-world-is-written-through-the-world -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `Holder.create` keeps the layout `world` holds, and `made` binds the result with a `let`: the program is accepted, and `sized` reads the write.
 
 ```maxon
@@ -4845,7 +4969,9 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Layouts = Array with Layout
+
 typealias Decls = Array with Decl
 
 type Detail
@@ -4868,7 +4994,7 @@ type Decl
 	export var layout as Layout
 
 	static function create(layout Layout) returns Self
-		return Self{layout: layout}
+		return Self{layout: layout.clone()}
 	end 'create'
 end 'Decl'
 
@@ -4876,7 +5002,7 @@ type Artifact
 	export var layouts as Layouts
 
 	static function create() returns Self
-		let made = Layouts.create(0)
+		var made = Layouts.create(0)
 		made.push(Layout.create())
 		return Self{layouts: made}
 	end 'create'
@@ -4890,7 +5016,7 @@ type Sigs implements Counted
 	export var decls as Decls
 
 	function count() returns Count
-		return self.decls.count() as Count
+		return try self.decls.count() as Count otherwise panic("out of range")
 	end 'count'
 
 	static function create() returns Self
@@ -4915,24 +5041,22 @@ type World
 	end 'create'
 end 'World'
 
-function sigsOf(world World) returns Counted
-	let made = Sigs.create()
-
+function sigsOf(mutates world World) returns Counted
+	var made = Sigs.create()
 	for layout in world.artifact.layouts 'each'
 		made.decls.push(Decl.create(layout))
 	end 'each'
-
-	world.memo.sigs = made
+	world.memo.sigs = made.clone()
 	return made
 end 'sigsOf'
 
 function measure(world World)
-	let layout = try world.artifact.layouts.get(0) otherwise return
+	var layout = (try world.artifact.layouts.get(0) otherwise return).clone()
 	layout.detail.size = 8
 end 'measure'
 
 function main() returns ExitCode
-	let world = World.create()
+	var world = World.create()
 	let sigs = sigsOf(world)
 	measure(world)
 	print("{sigs.count()}\n")
@@ -4947,6 +5071,7 @@ end 'main'
 ```
 
 <!-- test: let-escape.a-record-handed-to-a-generic-method-is-written-through-the-world-in-the-same-call -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `keep` stores its argument in the keeper's container and writes the world in the same call: the program is accepted, and `layout` reads the write.
 
 ```maxon
@@ -5022,6 +5147,7 @@ end 'main'
 
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to 1000)
 
 type Stack uses T
@@ -5032,18 +5158,18 @@ type Stack uses T
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function push(v T)
-		self.items.push(v)
+	function push(mutates self, v T) where T implements Copyable
+		self.items.push(v.clone())
 	end 'push'
 
-	function pop() returns T
+	function pop(mutates self) returns T
 		let v = try self.items.pop() otherwise panic("empty")
 		return v
 	end 'pop'
 
-	function popThenPush(extra T) returns T
+	function popThenPush(mutates self, extra T) returns T where T implements Copyable
 		let v = try self.items.pop() otherwise panic("empty")
-		self.items.push(extra)
+		self.items.push(extra.clone())
 		return v
 	end 'popThenPush'
 end 'Stack'
@@ -5051,7 +5177,7 @@ end 'Stack'
 typealias CountStack = Stack with Count
 
 function main() returns ExitCode
-	let s = CountStack.create()
+	var s = CountStack.create()
 	s.push(7)
 	s.push(9)
 	let a = s.popThenPush(3)
@@ -5081,18 +5207,18 @@ type Stack uses T
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function push(v T)
-		self.items.push(v)
+	function push(mutates self, v T) where T implements Copyable
+		self.items.push(v.clone())
 	end 'push'
 
-	function pop() returns T
+	function pop(mutates self) returns T
 		let v = try self.items.pop() otherwise panic("empty")
 		return v
 	end 'pop'
 
-	function popThenPush(extra T) returns T
+	function popThenPush(mutates self, extra T) returns T where T implements Copyable
 		let v = try self.items.pop() otherwise panic("empty")
-		self.items.push(extra)
+		self.items.push(extra.clone())
 		return v
 	end 'popThenPush'
 end 'Stack'
@@ -5100,7 +5226,7 @@ end 'Stack'
 typealias StringStack = Stack with String
 
 function main() returns ExitCode
-	let s = StringStack.create()
+	var s = StringStack.create()
 	s.push("first string long enough to force a heap allocation")
 	s.push("second string long enough to force a heap allocation")
 	let a = s.popThenPush("third string long enough to force a heap allocation")
@@ -5122,6 +5248,7 @@ The same generic body instantiated with a record type, whose element is a heap r
 
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to 1000)
 
 type Box
@@ -5140,13 +5267,13 @@ type Stack uses T
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function push(v T)
-		self.items.push(v)
+	function push(mutates self, v T) where T implements Copyable
+		self.items.push(v.clone())
 	end 'push'
 
-	function popThenPush(extra T) returns T
+	function popThenPush(mutates self, extra T) returns T where T implements Copyable
 		let v = try self.items.pop() otherwise panic("empty")
-		self.items.push(extra)
+		self.items.push(extra.clone())
 		return v
 	end 'popThenPush'
 end 'Stack'
@@ -5154,7 +5281,7 @@ end 'Stack'
 typealias BoxStack = Stack with Box
 
 function main() returns ExitCode
-	let s = BoxStack.create()
+	var s = BoxStack.create()
 	s.push(Box.create(7))
 	let a = s.popThenPush(Box.create(9))
 	print("{a.n}\n")
@@ -5173,6 +5300,7 @@ The control with no type parameter: `pop` and `remove` on a record field, bound 
 
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to 1000)
 
 type Box
@@ -5192,24 +5320,24 @@ type Stack
 		return Self{items: Boxes.create(0)}
 	end 'create'
 
-	function push(v Box)
-		self.items.push(v)
+	function push(mutates self, v Box)
+		self.items.push(v.clone())
 	end 'push'
 
-	function popThenPush(extra Box) returns Box
+	function popThenPush(mutates self, extra Box) returns Box
 		let v = try self.items.pop() otherwise panic("empty")
-		self.items.push(extra)
+		self.items.push(extra.clone())
 		return v
 	end 'popThenPush'
 
-	function removeFirstOne() returns Box
+	function removeFirstOne(mutates self) returns Box
 		let v = try self.items.remove(0) otherwise panic("empty")
 		return v
 	end 'removeFirstOne'
 end 'Stack'
 
 function main() returns ExitCode
-	let s = Stack.create()
+	var s = Stack.create()
 	s.push(Box.create(7))
 	s.push(Box.create(8))
 	let a = s.popThenPush(Box.create(9))
@@ -5230,6 +5358,7 @@ end 'main'
 
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to 1000)
 
 type Stack uses T
@@ -5240,21 +5369,21 @@ type Stack uses T
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function push(v T)
-		self.items.push(v)
+	function push(mutates self, v T) where T implements Copyable
+		self.items.push(v.clone())
 	end 'push'
 
-	function peekThenPush(extra T) returns T
-		let v = try self.items.last() otherwise panic("empty")
-		self.items.push(extra)
-		return v
+	function peekThenPush(mutates self, extra T) returns T where T implements Copyable
+		let v = (try self.items.last() otherwise panic("empty")).clone()
+		self.items.push(extra.clone())
+		return v.clone()
 	end 'peekThenPush'
 end 'Stack'
 
 typealias CountStack = Stack with Count
 
 function main() returns ExitCode
-	let s = CountStack.create()
+	var s = CountStack.create()
 	s.push(7)
 	let a = s.peekThenPush(9)
 	print("{a}\n")
@@ -5273,6 +5402,7 @@ The control with no type parameter: a record borrowed by `last` and read after a
 
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to 1000)
 
 type Box
@@ -5292,19 +5422,19 @@ type Stack
 		return Self{items: Boxes.create(0)}
 	end 'create'
 
-	function push(v Box)
-		self.items.push(v)
+	function push(mutates self, v Box)
+		self.items.push(v.clone())
 	end 'push'
 
-	function peekThenPush(extra Box) returns Box
-		let v = try self.items.last() otherwise panic("empty")
-		self.items.push(extra)
-		return v
+	function peekThenPush(mutates self, extra Box) returns Box
+		let v = (try self.items.last() otherwise panic("empty")).clone()
+		self.items.push(extra.clone())
+		return v.clone()
 	end 'peekThenPush'
 end 'Stack'
 
 function main() returns ExitCode
-	let s = Stack.create()
+	var s = Stack.create()
 	s.push(Box.create(7))
 	let a = s.peekThenPush(Box.create(9))
 	print("{a.n}\n")

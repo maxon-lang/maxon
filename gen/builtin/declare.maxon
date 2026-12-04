@@ -1,0 +1,648 @@
+// maxon-bin/ast/builtins_gen.maxon: the declarations of the built-ins in self's types and functions, the Intrinsic enum and what
+// the rows say of each intrinsic, and the doors of maxon's raw surface.
+
+let declareOutput = "maxon-bin/ast/builtins_gen.maxon"
+
+let privateWord = "private"
+
+let varWord = "var"
+
+let letWord = "let"
+
+let typesParams = "mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap"
+
+let groupParams = "mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap"
+
+let groupArgs = "tt, reads: reads, ft: ft, funcReads: funcReads, std: std, b: b, funcMap: funcMap"
+
+// EmitError is a cell that the outputs cannot be written from.
+export union EmitError implements Error
+	typeCell(error TypeError)
+	field(text String)
+	noEntryFunction(name String)
+
+	export function text() returns String
+		return match self 'error'
+			typeCell(error) gives error.text()
+			field(text) gives "field {output.quoted(text)} is not '[private] var|let name Type'"
+			noEntryFunction(name) gives "the interpreter has no function entry{name}"
+		end 'error'
+	end 'text'
+end 'EmitError'
+
+// Field is a field of a built-in record.
+type Field
+	var name as String
+	var ty as TypeExpr
+	var isVar as bool
+	var isPrivate as bool
+
+	// parse reads `[private] var|let name Type`.
+	static function parse(text String, aliases TypeAliases) returns Field throws EmitError
+		var ws = tsv.fields(text)
+		let isPrivate = ws.count() > 0 and ws.first() == privateWord
+		var at = 0 as Count
+		if isPrivate then at = 1
+		if ws.count() < at + 3 then throw EmitError.field(text.clone())
+		let binding = ws.get(at)
+		if binding != varWord and binding != letWord then throw EmitError.field(text.clone())
+		let name = ws.get(at + 1)
+		var rest = StringArray.create(0)
+		for (i, w) in ws.enumerated() 'rest'
+			if i as Count >= at + 2 then rest.push(w.clone())
+		end 'rest'
+		let ty = try parseType(output.joined(rest, separator: wordSeparator), aliases: aliases) otherwise (error) 'cell'
+			throw EmitError.typeCell(error)
+		end 'cell'
+		return Field{name: name.clone(), ty: ty, isVar: binding == varWord, isPrivate: isPrivate}
+	end 'parse'
+end 'Field'
+
+// typed is a type cell read, or the error of the outputs that cannot be written from it.
+function typed(text String, aliases TypeAliases) returns TypeExpr throws EmitError
+	return try parseType(text, aliases: aliases) otherwise (error) 'cell'
+		throw EmitError.typeCell(error)
+	end 'cell'
+end 'typed'
+
+// maxonField is the field of self's Builtins record that holds a type of the table.
+function maxonField(key String, generic bool) returns String
+	if generic then return "{output.lowerFirst(key)}Origin"
+	return "{output.lowerFirst(key)}Ty"
+end 'maxonField'
+
+function maxonOwner(t Types, key String) returns String
+	return "b.{maxonField(key, generic: ownerParams(t, name: key).count() > 0)}"
+end 'maxonOwner'
+
+function maxonConv(conv String) returns String
+	if conv == "" then return "Convention.convLet"
+	return "Convention.conv{output.upperFirst(conv)}"
+end 'maxonConv'
+
+// primMaxon is the Maxon expression of a prim of the table, or empty for a name that is no prim.
+function primMaxon(t Types, name String) returns String
+	for p in t.prims 'prims'
+		if p.key == name then return p.maxon.clone()
+	end 'prims'
+	return ""
+end 'primMaxon'
+
+// Scope is what a type in a row's signature may name besides the table's types: the owner's parameters and Self, the row's
+// own type parameter, and the expression that holds that parameter.
+type Scope
+	var owner as String
+	var fnGeneric as String
+	var generic as String
+
+	static function make(consumes owner String, consumes fnGeneric String, consumes generic String) returns Scope
+		return Scope{owner: owner, fnGeneric: fnGeneric, generic: generic}
+	end 'make'
+end 'Scope'
+
+// ownerParam binds a parameter of a type of the table.
+function ownerParam(mutates m Body, t Types, owner String, i Count) returns String
+	let v = m.fresh("p")
+	m.line("let {v} = typeParamOf(tt, reads: reads, t: {maxonOwner(t, key: owner)}, index: {i})")
+	return v
+end 'ownerParam'
+
+// tyOf is the expression of a type the row writes; a type that has to be made is bound to a temporary first, so no operand of
+// a call borrows the type table while another one changes it.
+function tyOf(mutates m Body, t Types, scope Scope, ty TypeExpr) returns String
+	if ty.name == selfName 'self'
+		let v = m.fresh("ty")
+		m.line("let {v} = selfType(tt, reads: reads, declTy: {maxonOwner(t, key: scope.owner)})")
+		return v
+	end 'self'
+	if ty.name == scope.fnGeneric then return scope.generic.clone()
+	for (i, p) in ownerParams(t, name: scope.owner).enumerated() 'params'
+		if p == ty.name then return ownerParam(m, t: t, owner: scope.owner, i: i as Count)
+	end 'params'
+	let prim = primMaxon(t, name: ty.name)
+	if prim != "" then return prim
+	if ty.args.count() == 1 'one'
+		let arg = tyOf(m, t: t, scope: scope, ty: ty.args.first())
+		let v = m.fresh("ty")
+		m.line("let {v} = instantiateType(tt, reads: reads, origin: {maxonOwner(t, key: ty.name)}, args: oneArgList({arg}))")
+		return v
+	end 'one'
+	if ty.args.count() > 1 'several'
+		var args = StringArray.create(0)
+		for a in heldOrder(t, name: ty.name, args: ty.args) 'args'
+			args.push(tyOf(m, t: t, scope: scope, ty: a))
+		end 'args'
+		let list = m.fresh("args")
+		m.line("var {list} = TypeIDList.create(0)")
+		for a in args 'push'
+			m.line("{list}.push({a})")
+		end 'push'
+		let v = m.fresh("ty")
+		m.line("let {v} = instantiateType(tt, reads: reads, origin: {maxonOwner(t, key: ty.name)}, args: {list})")
+		return v
+	end 'several'
+	return maxonOwner(t, key: ty.name)
+end 'tyOf'
+
+// heldOrder is the type arguments of an instance of the type name in the order its instance holds them: a keyed table's
+// element before its key, which a program writes first.
+function heldOrder(t Types, name String, args TypeExprs) returns TypeExprs
+	if keyedParam(t, owner: name) == "" or args.count() != 2 then return args.clone()
+	var out = TypeExprs.create(0)
+	out.push(args.last().clone())
+	out.push(args.first().clone())
+	return out
+end 'heldOrder'
+
+// paramsOf binds the parameters of a row to a list, or is an empty list.
+function paramsOf(mutates m Body, t Types, f Fn, scope Scope) returns String
+	if f.params.count() == 0 then return "ParamSpecList.create(0)"
+	var tys = StringArray.create(0)
+	for p in f.params 'types'
+		tys.push(tyOf(m, t: t, scope: scope, ty: p.ty))
+	end 'types'
+	let v = m.fresh("ps")
+	m.line("var {v} = ParamSpecList.create(0)")
+	for (i, p) in f.params.enumerated() 'params'
+		let ty = try tys.get(i) otherwise panic("builtin: a parameter has no type")
+		if p.defaultCase != "" 'default'
+			m.line("{v}.push(ParamSpec.withCaseDefault({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)}, defaultCase: {defaultIndex(t, p: p)}))")
+			continue 'params'
+		end 'default'
+		var maker = "make"
+		if p.labelled then maker = "labelledFirst"
+		if p.mayOmitLabel then maker = "omittingLabel"
+		if p.byteBuffer then maker = "ofByteBuffer"
+		if p.anyArray then maker = "ofAnyArray"
+		if takesView(f, i: i as Count, p: p) then maker = "ofByteBufferView" if p.byteBuffer else "viewable"
+		if p.ty.brand != "" 'brand'
+			let spec = m.fresh("spec")
+			m.line("var {spec} = ParamSpec.{maker}({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)})")
+			m.line("{spec}.brand = b.{p.ty.brand}")
+			m.line("{v}.push({spec})")
+			continue 'params'
+		end 'brand'
+		m.line("{v}.push(ParamSpec.{maker}({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)}))")
+	end 'params'
+	return v
+end 'paramsOf'
+
+// retBrand gives the function id the brand of its result, when the row writes the result with a typealias that has one.
+function retBrand(mutates m Body, f Fn, id String)
+	if f.result.brand != "" then m.line("brandResult(ft, f: {id}, brand: b.{f.result.brand})")
+end 'retBrand'
+
+// lends makes the function id lend a place, or a view, rather than give a value, when its row says so.
+function lends(mutates m Body, f Fn, id String)
+	if f.row.lends then m.line("lendBuiltinResult(ft, f: {id})")
+	if f.row.place then m.line("lendBuiltinPlace(ft, f: {id})")
+end 'lends'
+
+// errorType sets the error that the function id throws, when it throws one.
+function errorType(mutates m Body, f Fn, id String)
+	if f.row.thrown != "" then m.line("builtinThrows(ft, f: {id}, errTy: b.{maxonField(f.row.thrown, generic: false)})")
+end 'errorType'
+
+// typeParam declares the type parameter of a function of its own, with its bound, and gives the expression of it.
+function typeParam(mutates m Body, f Fn) returns String
+	let tp = m.fresh("tp")
+	m.line("var {tp} = TypeEntry.make(TypeKind.typeParam, name: {output.quoted(f.generic)})")
+	if f.gbound != "" then m.line("{tp}.boundIface = b.{maxonField(f.gbound, generic: false)}")
+	let generic = m.fresh("g")
+	m.line("let {generic} = allocType(tt, module: diag.stdlibID, e: {tp})")
+	return generic
+end 'typeParam'
+
+function groupFunction(owner String) returns String
+	if owner == "" then return "declareBuiltinFunctions"
+	return "declare{owner}Methods"
+end 'groupFunction'
+
+// declareFunction writes the declaration of a row.
+function declareFunction(mutates m Body, t Types, f Fn)
+	let row = f.row.clone()
+	let op = "Intrinsic.intr{row.intrinsic}"
+	if row.owner != "" and not isPrimOwner(row.owner) 'method'
+		var generic = ""
+		if f.generic != "" then generic = typeParam(m, f: f)
+		let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
+		let ret = tyOf(m, t: t, scope: scope, ty: f.result)
+		let ps = paramsOf(m, t: t, f: f, scope: scope)
+		let call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.owner)}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiver)}, ret: {ret}, params: {ps}, listed: {row.field == ""})"
+		if f.bounds.count() == 0 and row.thrown == "" and row.field == "" and row.proven == "" and not row.lends and f.result.brand == "" and generic == "" 'plain'
+			m.line("_ = {call}")
+			return
+		end 'plain'
+		let id = m.fresh("f")
+		m.line("let {id} = {call}")
+		if generic != "" 'generic'
+			m.line("addMethodGeneric(ft, f: {id}, param: {generic})")
+			if f.gbound != "" then m.line("boundBuiltin(ft, f: {id}, param: {generic}, iface: b.{maxonField(f.gbound, generic: false)})")
+		end 'generic'
+		lends(m, f: f, id: id)
+		retBrand(m, f: f, id: id)
+		for bd in f.bounds 'bounds'
+			for (i, name) in ownerParams(t, name: row.owner).enumerated() 'params'
+				if name != bd.param then continue 'params'
+				let p = ownerParam(m, t: t, owner: row.owner, i: i as Count)
+				m.line("boundBuiltin(ft, f: {id}, param: {p}, iface: b.{maxonField(bd.iface, generic: false)})")
+				break 'params'
+			end 'params'
+		end 'bounds'
+		errorType(m, f: f, id: id)
+		if row.field != "" then m.line("b.{output.lowerFirst(row.field)}Func = {id}")
+		if row.proven != "" then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
+		return
+	end 'method'
+	var generics = "TypeIDList.create(0)"
+	var generic = ""
+	if f.generic != "" 'generic'
+		generic = typeParam(m, f: f)
+		generics = "oneArgList({generic})"
+	end 'generic'
+	let scope = Scope.make(row.owner.clone(), fnGeneric: f.generic.clone(), generic: generic.clone())
+	let ret = tyOf(m, t: t, scope: scope, ty: f.result)
+	let ps = paramsOf(m, t: t, f: f, scope: scope)
+	let declared = row.owner == "" and row.field == ""
+	let call = "registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: {op}, name: {output.quoted(row.name)}, generics: {generics}, ret: {ret}, params: {ps}, declareInStd: {declared})"
+	if declared and f.gbound == "" and row.thrown == "" and f.result.brand == "" 'plain'
+		m.line("_ = {call}")
+		return
+	end 'plain'
+	let id = m.fresh("f")
+	m.line("let {id} = {call}")
+	errorType(m, f: f, id: id)
+	lends(m, f: f, id: id)
+	retBrand(m, f: f, id: id)
+	if f.gbound != "" then m.line("boundBuiltin(ft, f: {id}, param: {generic}, iface: b.{maxonField(f.gbound, generic: false)})")
+	if isPrimOwner(row.owner) 'prim'
+		let prefix = output.lowerFirst(row.owner)
+		m.line("ownBuiltin(ft, f: {id}, owner: b.{prefix}Ty, isStatic: {row.isStatic})")
+		if row.receiver != "" then m.line("builtinSelfConv(ft, f: {id}, conv: {maxonConv(row.receiver)})")
+		// A twin is chosen by the checker for a call of the row it stands in for, so a call of the name finds the row that has it.
+		if row.field == "" then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
+	end 'prim'
+	if row.field != "" then m.line("b.{output.lowerFirst(row.field)}Func = {id}")
+	if row.proven != "" then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
+end 'declareFunction'
+
+// intrinsicIfs are the ifs that give true for each intrinsic a test holds of, the body of a function of an Intrinsic.
+function trueIfs(names StringArray) returns String
+	var out = ""
+	for name in names 'names'
+		out = "{out}\tif op == Intrinsic.intr{name} 'intr{name}'\n\t\treturn true\n\tend 'intr{name}'\n"
+	end 'names'
+	return out
+end 'trueIfs'
+
+// declareText is builtins_gen.maxon.
+function declareText(t Types, built Built) returns String throws EmitError
+	var sb = header(builtinTables)
+	for r in t.records 'records'
+		for (i, text) in r.fields.enumerated() 'fields'
+			let f = try Field.parse(text, aliases: t.aliases)
+			sb = "{sb}export let {output.lowerFirst("{r.key}{output.upperFirst(f.name)}Field")} = {i} as Count\n\n"
+		end 'fields'
+	end 'records'
+	for u in t.unions 'unions'
+		for (i, c) in u.cases.enumerated() 'cases'
+			sb = "{sb}export let {output.lowerFirst(c.constant)} = {i} as Count\n\n"
+		end 'cases'
+	end 'unions'
+	for e in t.enums 'enums'
+		for (i, c) in e.cases.enumerated() 'cases'
+			sb = "{sb}export let {output.lowerFirst(c.constant)} = {i} as Count\n\n"
+		end 'cases'
+	end 'enums'
+	sb = "{sb}export enum Intrinsic\n\tintrNone\n"
+	var runtimeOnly = StringArray.create(0)
+	var needsAvx2 = StringArray.create(0)
+	var mayOverlap = StringArray.create(0)
+	for each in built.intrinsics 'intrinsics'
+		sb = "{sb}\tintr{each.name}\n"
+		if each.runtimeOnly then runtimeOnly.push(each.name.clone())
+		if each.needsAvx2 then needsAvx2.push(each.name.clone())
+		if each.mayOverlap then mayOverlap.push(each.name.clone())
+	end 'intrinsics'
+	sb = "{sb}end 'Intrinsic'\n\n"
+	sb = "{sb}// intrinsicRuntimeOnly is whether only the runtime module may call the intrinsic (E3152).\nexport function intrinsicRuntimeOnly(op Intrinsic) returns bool\n{trueIfs(runtimeOnly)}\treturn false\nend 'intrinsicRuntimeOnly'\n\n"
+	sb = "{sb}// intrinsicNeedsAvx2 is whether a call of the intrinsic needs the function it stands in at level avx2 (E3982): the 256-bit vector\n// operations.\nexport function intrinsicNeedsAvx2(op Intrinsic) returns bool\n{trueIfs(needsAvx2)}\treturn false\nend 'intrinsicNeedsAvx2'\n\n"
+	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nexport function intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
+	sb = "{sb}{columnsText(built)}{rawSurfaceText(t, built: built)}"
+	var groups = StringArray.create(0)
+	for f in built.fns 'groups'
+		if not groups.contains(f.row.owner) then groups.push(f.row.owner.clone())
+	end 'groups'
+	sb = "{sb}function declareStdAliases(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap)\n"
+	for a in t.ranged 'aliases'
+		if a.bits != 0 'bits'
+			sb = "{sb}\tb.{a.field} = registerStdBitsAlias(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(a.name)}, width: {a.bits})\n"
+			continue 'aliases'
+		end 'bits'
+		let register = "registerStdFloatAlias" if a.float else "registerStdAlias"
+		sb = "{sb}\tb.{a.field} = {register}(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(a.name)}, lo: {a.lo}, hi: {a.hi})\n"
+		if a.parent != "" then sb = "{sb}\tsetStdAliasParent(tt, t: b.{a.field}, parent: b.{a.parent})\n"
+	end 'aliases'
+	sb = "{sb}end 'declareStdAliases'\n\n"
+	sb = "{sb}function declareBuiltinTable(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap, mutates funcMap FuncIDMap)\n"
+	sb = "{sb}\tdeclareBuiltinTypes(tt, reads: reads, std: std, b: b, typeMap: typeMap)\n"
+	for g in groups 'calls'
+		sb = "{sb}\t{groupFunction(g)}(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, b: b, funcMap: funcMap)\n"
+	end 'calls'
+	sb = "{sb}end 'declareBuiltinTable'\n"
+	let types = try typesBody(t)
+	let typesSplit = splitRows("declareBuiltinTypes", params: typesParams, args: "tt, reads: reads, std: std, b: b, typeMap: typeMap", rows: types.rows)
+	sb = "{sb}\nfunction declareBuiltinTypes({typesParams})\n{typesSplit.body}end 'declareBuiltinTypes'\n{typesSplit.parts}"
+	for g in groups 'groups'
+		var body = Body.empty()
+		for f in built.fns 'fns'
+			if f.row.owner != g then continue 'fns'
+			declareFunction(body, t: t, f: f)
+			body.cut()
+		end 'fns'
+		let name = groupFunction(g)
+		let split = splitRows(name, params: groupParams, args: groupArgs, rows: body.rows)
+		sb = "{sb}\nfunction {name}({groupParams})\n{split.body}end '{name}'\n{split.parts}"
+	end 'groups'
+	return sb
+end 'declareText'
+
+// typesBody is the rows of declareBuiltinTypes: each type of the table registered, a record's fields and a union's cases
+// added once every union is registered, since a record's field may be of a union, and the conformances and the typealiases.
+function typesBody(t Types) returns Body throws EmitError
+	var m = Body.empty()
+	for b in t.builtins 'builtins'
+		m.cut()
+		let names = m.strings(b.params)
+		let kind = b.key.clone() if b.kind == "" else b.kind.clone()
+		m.line("{maxonOwner(t, key: b.key)} = registerPrimType(tt, reads: reads, std: std, typeMap: typeMap, kind: TypeKind.builtin{kind}, name: {output.quoted(b.name)}, paramNames: {names})")
+	end 'builtins'
+	for r in t.records 'records'
+		m.cut()
+		let names = m.strings(r.params)
+		m.line("{maxonOwner(t, key: r.key)} = registerRecordType(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(r.name)}, paramNames: {names})")
+	end 'records'
+	for u in t.unions 'unions'
+		m.cut()
+		let names = m.strings(u.params)
+		m.line("{maxonOwner(t, key: u.key)} = registerUnionType(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(u.name)}, paramNames: {names})")
+	end 'unions'
+	for r in t.records 'fields'
+		let scope = Scope.make(r.key.clone(), fnGeneric: "", generic: "")
+		for text in r.fields 'each'
+			m.cut()
+			let f = try Field.parse(text, aliases: t.aliases)
+			let ty = tyOf(m, t: t, scope: scope, ty: f.ty)
+			m.line("addRecordField(tt, reads: reads, owner: {maxonOwner(t, key: r.key)}, name: {output.quoted(f.name)}, ty: {ty}, isVar: {f.isVar}, exported: {not f.isPrivate})")
+		end 'each'
+	end 'fields'
+	for u in t.unions 'cases'
+		let scope = Scope.make(u.key.clone(), fnGeneric: "", generic: "")
+		for c in u.cases 'each'
+			m.cut()
+			var payload = "CaseFieldList.create(0)"
+			if c.payload.count() > 0 'payload'
+				var fields = StringArray.create(0)
+				var tys = StringArray.create(0)
+				for p in c.payload 'fields'
+					let parts = Cut.of(p, separator: wordSeparator)
+					fields.push(parts.before.clone())
+					tys.push(tyOf(m, t: t, scope: scope, ty: try typed(parts.after, aliases: t.aliases)))
+				end 'fields'
+				payload = m.fresh("payload")
+				m.line("var {payload} = CaseFieldList.create(0)")
+				for (i, name) in fields.enumerated() 'push'
+					let ty = try tys.get(i) otherwise panic("builtin: a payload field has no type")
+					m.line("{payload}.push(CaseFieldInfo.make({output.quoted(name)}, ty: {ty}))")
+				end 'push'
+			end 'payload'
+			m.line("addUnionCase(tt, reads: reads, owner: {maxonOwner(t, key: u.key)}, name: {output.quoted(c.name)}, payload: {payload})")
+		end 'each'
+	end 'cases'
+	for e in t.enums 'enums'
+		m.cut()
+		var cases = StringArray.create(0)
+		for c in e.cases 'cases'
+			cases.push(c.name.clone())
+		end 'cases'
+		let names = m.strings(cases)
+		m.line("b.{maxonField(e.key, generic: false)} = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(e.name)}, cases: {names})")
+	end 'enums'
+	for c in interfaces(t) 'interfaces'
+		m.cut()
+		m.line("b.{maxonField(c, generic: false)} = registerInterfaceType(tt, reads: reads, std: std, typeMap: typeMap, name: {output.quoted(c)})")
+	end 'interfaces'
+	for r in t.records 'conforms'
+		for iface in r.conforms 'each'
+			m.cut()
+			m.line("conformBuiltin(tt, t: {maxonOwner(t, key: r.key)}, iface: b.{maxonField(iface, generic: false)})")
+		end 'each'
+	end 'conforms'
+	let none = Scope.make("", fnGeneric: "", generic: "")
+	for a in t.aliases 'aliases'
+		m.cut()
+		let ty = tyOf(m, t: t, scope: none, ty: try typed(a.ty, aliases: t.aliases))
+		if a.brand != "" 'brand'
+			m.line("b.{a.brand} = registerStdInstanceAlias(std, typeMap: typeMap, name: {output.quoted(a.name)}, ty: {ty})")
+			continue 'aliases'
+		end 'brand'
+		m.line("_ = registerStdInstanceAlias(std, typeMap: typeMap, name: {output.quoted(a.name)}, ty: {ty})")
+	end 'aliases'
+	m.cut()
+	return m
+end 'typesBody'
+
+// interfaces are the capabilities and then the markers.
+function interfaces(t Types) returns StringArray
+	var out = t.capabilities.clone()
+	for m in t.markers 'markers'
+		out.push(m.clone())
+	end 'markers'
+	return out
+end 'interfaces'
+
+// ColumnFacts is one column of the facts of the intrinsics: its enum, the prefix of its cases, what it says, its values, and the
+// function that gives an intrinsic's.
+type Column
+	var enumName as String
+	var prefix as String
+	var doc as String
+	var values as StringArray
+	var query as String
+
+	static function make(consumes enumName String, consumes prefix String, consumes doc String, consumes values StringArray, consumes query String) returns Column
+		return Column{enumName: enumName, prefix: prefix, doc: doc, values: values, query: query}
+	end 'make'
+end 'Column'
+
+typealias Columns = Array with Column
+
+// columnOf is the value of a column that an intrinsic has.
+function columnOf(c Column, intrinsic Intrinsic) returns String
+	if c.prefix == requiresFact then return intrinsic.requirement.clone()
+	if c.prefix == countFact then return intrinsic.count.clone()
+	return intrinsic.measure.clone()
+end 'columnOf'
+
+// columnsText is what the table says of what a call needs and does to a count: the three enums, a function from each intrinsic
+// to its value of each, which names every intrinsic so that a new one fails the build until the table gives it a value, the
+// widths, and provenTwin.
+function columnsText(built Built) returns String
+	var columns = Columns.create(0)
+	columns.push(Column.make("Precondition", prefix: requiresFact.clone(), doc: "what a call of an intrinsic must have proved for it to leave through no failure exit", values: requirements.clone(), query: "intrinsicRequires"))
+	columns.push(Column.make("CountEffect", prefix: countFact.clone(), doc: "what a call of an intrinsic does to its receiver's count", values: countEffects.clone(), query: "intrinsicCountEffect"))
+	columns.push(Column.make("MeasureKind", prefix: measureFact.clone(), doc: "what a call of an intrinsic reads of its receiver's count", values: measures.clone(), query: "intrinsicMeasure"))
+	var sb = ""
+	for c in columns 'columns'
+		sb = "{sb}// {c.enumName} is {c.doc}.\nexport enum {c.enumName}\n"
+		for v in c.values 'cases'
+			sb = "{sb}\t{c.prefix}{output.upperFirst(v)}\n"
+		end 'cases'
+		sb = "{sb}end '{c.enumName}'\n\n// {c.query} is {c.doc}.\nexport function {c.query}(op Intrinsic) returns {c.enumName}\n\treturn match op 'op'\n"
+		for (i, v) in c.values.enumerated() 'values'
+			// intrNone is no row's, and takes the value of a row that says nothing.
+			var names = StringArray.create(0)
+			if i == 0 then names.push("intrNone")
+			for each in built.intrinsics 'intrinsics'
+				if columnOf(c, intrinsic: each) == v then names.push("intr{each.name}")
+			end 'intrinsics'
+			if names.count() > 0 then sb = "{sb}\t\t{output.joined(names, separator: " or\n\t\t")} gives {c.enumName}.{c.prefix}{output.upperFirst(v)}\n"
+		end 'values'
+		sb = "{sb}\tend 'op'\nend '{c.query}'\n\n"
+	end 'columns'
+	sb = "{sb}{widthsText(built)}"
+	sb = "{sb}// provenTwin is the row that does what a built-in row does where the checker proved what the row requires, with no failure\n// exit, or none for a row that has no such twin.\nexport function provenTwin(b Builtins, f FuncID) returns Option with FuncID\n"
+	for f in built.fns 'fns'
+		if f.row.proven == "" then continue 'fns'
+		let label = output.lowerFirst(f.provenCheckedField())
+		sb = "{sb}\tif f == b.{label}Func '{label}'\n\t\treturn Option.some(b.{output.lowerFirst(f.row.proven)}Func)\n\tend '{label}'\n"
+	end 'fns'
+	return "{sb}\treturn Option.none\nend 'provenTwin'\n\n"
+end 'columnsText'
+
+// widthsText is intrinsicWidth, how many elements a call of an intrinsic covers from its argument 0 on: a function from each
+// intrinsic to its width, named by the width so that a new intrinsic fails the build until the table gives it one. intrNone
+// covers the one element a row that says nothing does.
+function widthsText(built Built) returns String
+	var widths = Ints.create(0)
+	widths.push(defaultWidth)
+	for each in built.intrinsics 'intrinsics'
+		if not widths.contains(each.width) then widths.push(each.width)
+	end 'intrinsics'
+	widths.sort()
+	var sb = "// intrinsicWidth is how many elements a call of an intrinsic covers from its argument 0 on.\nexport function intrinsicWidth(op Intrinsic) returns Count\n\treturn match op 'op'\n"
+	for w in widths 'widths'
+		var names = StringArray.create(0)
+		if w == defaultWidth then names.push("intrNone")
+		for each in built.intrinsics 'intrinsics'
+			if each.width == w then names.push("intr{each.name}")
+		end 'intrinsics'
+		sb = "{sb}\t\t{output.joined(names, separator: " or\n\t\t")} gives {w}\n"
+	end 'widths'
+	return "{sb}\tend 'op'\nend 'intrinsicWidth'\n\n"
+end 'widthsText'
+
+// someSurface is a door of the raw surface as the Maxon of an Option that holds it.
+function someSurface(s Surface) returns String
+	return "Option.some(RawSurface.make({output.quoted(s.what)}, instead: {output.quoted(s.instead)}))"
+end 'someSurface'
+
+// withoutUnderscores is a name without the underscores it starts with.
+function withoutUnderscores(name String) returns String
+	var at = 0 as Count
+	while at < name.byteLength() and name.byteAt(at) == underscoreByte 'underscores'
+		at = at + 1
+	end 'underscores'
+	return name.sliceBytes(at, endPos: name.byteLength()).clone()
+end 'withoutUnderscores'
+
+// surfaceIf is an if of a door of the raw surface, labelled.
+function surfaceIf(test String, label String, s Surface) returns String
+	return "\tif {test} '{label}'\n\t\treturn {someSurface(s)}\n\tend '{label}'\n"
+end 'surfaceIf'
+
+// rawSurfaceText is what the checker refuses outside the library tiers (E3185): the types of maxon's raw surface, the static
+// functions of the records whose calls are raw, and the views.
+function rawSurfaceText(t Types, built Built) returns String
+	var sb = "// RawSurface is a door of maxon's raw surface, which only the library tiers may go through (E3185): what it is or reaches,\n// and what a program uses instead.\n"
+	sb = "{sb}export type RawSurface\n\texport var what as String\n\texport var instead as String\n\n"
+	sb = "{sb}\tstatic function make(consumes what String, consumes instead String) returns RawSurface\n\t\treturn RawSurface\{what: what, instead: instead\}\n\tend 'make'\nend 'RawSurface'\n\n"
+	for methods in [false, true] 'doors'
+		let name = "rawMethodSurface" if methods else "rawTypeSurface"
+		let doc = "calling a method of a type of the table is" if methods else "naming a type of the table is"
+		sb = "{sb}// {name} is the door of the raw surface that {doc}, or none for a type that is no part of it.\n"
+		sb = "{sb}export function {name}(b Builtins, origin TypeID) returns Option with RawSurface\n"
+		for b in t.builtins 'builtins'
+			// A type whose values are a program's but whose name is the library's has a door for its name alone.
+			let door = b.methods.clone() if methods else b.named.clone()
+			if b.raw and door.what != "" then sb = "{sb}{surfaceIf("origin == {maxonOwner(t, key: b.key)}", label: "raw{b.key}", s: door)}"
+		end 'builtins'
+		for p in t.rawPrims 'prims'
+			if not methods and p.named.what != "" then sb = "{sb}{surfaceIf("origin == {maxonOwner(t, key: p.key)}", label: "raw{p.key}", s: p.named)}"
+		end 'prims'
+		sb = "{sb}\treturn Option.none\nend '{name}'\n\n"
+	end 'doors'
+	sb = "{sb}// rawLibraryTypeSurface is the door of the raw surface that naming a type the library declares by the name is, or none for\n// a name that is no part of it.\n"
+	sb = "{sb}export function rawLibraryTypeSurface(name String) returns Option with RawSurface\n"
+	for r in t.libraries 'libraries'
+		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{withoutUnderscores(r.name)}", s: r.named)}"
+	end 'libraries'
+	sb = "{sb}\treturn Option.none\nend 'rawLibraryTypeSurface'\n\n"
+	sb = "{sb}// libraryNativeDrop is whether the type the library declares by the name is dropped by the runtime's release of what it holds,\n// which its drop routine calls before it frees the box (libraryNativeDrops): such a record is never held in place.\n"
+	sb = "{sb}export function libraryNativeDrop(name String) returns bool\n"
+	for d in t.nativeDrops 'drops'
+		sb = "{sb}\tif name == {output.quoted(d.name)} then return true\n"
+	end 'drops'
+	sb = "{sb}\treturn false\nend 'libraryNativeDrop'\n\n"
+	sb = "{sb}// libraryOsHandle is whether the type the library declares by the name is an OS handle, which a value cannot cross to another\n// green thread with (ast.unsendable's one rule).\n"
+	sb = "{sb}export function libraryOsHandle(name String) returns bool\n"
+	for r in t.libraries 'handles'
+		if r.osHandle then sb = "{sb}\tif name == {output.quoted(r.name)} then return true\n"
+	end 'handles'
+	sb = "{sb}\treturn false\nend 'libraryOsHandle'\n\n"
+	sb = "{sb}// libraryThreadBound is what binds a value of the type the library declares by the name to the green thread that made it, or\n// none for a type that is not bound (threadBoundTypes): ast.threadBoundWithin's one rule.\n"
+	sb = "{sb}export function libraryThreadBound(name String) returns Option with String\n"
+	for r in t.threadBounds 'bound'
+		sb = "{sb}\tif name == {output.quoted(r.name)} then return Option.some({output.quoted(r.tie)})\n"
+	end 'bound'
+	sb = "{sb}\treturn Option.none\nend 'libraryThreadBound'\n\n"
+	sb = "{sb}// rawAbsentTypeSurface is the door of the raw surface that naming a handle type of maxon's that nothing here declares is, or\n// none for a name that is no such type.\n"
+	sb = "{sb}export function rawAbsentTypeSurface(name String) returns Option with RawSurface\n"
+	for r in t.absents 'absents'
+		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{withoutUnderscores(r.name)}", s: r.named)}"
+	end 'absents'
+	sb = "{sb}\treturn Option.none\nend 'rawAbsentTypeSurface'\n\n"
+	sb = "{sb}// rawCallInstead is what a program calls in place of a static function of a record of the table whose calls are raw, or\n// none for a function of any other owner.\n"
+	sb = "{sb}export function rawCallInstead(b Builtins, owner TypeID, name String) returns Option with String\n"
+	for r in t.records 'records'
+		if not r.rawCalls then continue 'records'
+		sb = "{sb}\tif owner == {maxonOwner(t, key: r.key)} 'raw{r.key}'\n"
+		for f in built.fns 'fns'
+			if f.row.owner == r.key then sb = "{sb}\t\tif name == {output.quoted(f.row.name)} '{f.row.name}'\n\t\t\treturn Option.some({output.quoted(f.row.instead)})\n\t\tend '{f.row.name}'\n"
+		end 'fns'
+		sb = "{sb}\t\tpanic(\"'\{name\}' is no static function of {r.name}\")\n\tend 'raw{r.key}'\n"
+	end 'records'
+	sb = "{sb}\treturn Option.none\nend 'rawCallInstead'\n\n"
+	sb = "{sb}// rawMemberSurface is the door of the raw surface that calling a method of that name of a type of the table is, for a\n// method that is one, or none.\n"
+	sb = "{sb}export function rawMemberSurface(b Builtins, owner TypeID, name String) returns Option with RawSurface\n"
+	for f in built.fns 'members'
+		if f.row.raw then sb = "{sb}{surfaceIf("owner == {maxonOwner(t, key: f.row.owner)} and name == {output.quoted(f.row.name)}", label: "{output.lowerFirst(f.row.owner)}{output.upperFirst(f.row.name)}", s: f.row.rawSurface)}"
+	end 'members'
+	sb = "{sb}\treturn Option.none\nend 'rawMemberSurface'\n\n"
+	sb = "{sb}// rawMemberHidden is whether the method of that name of a type of the table is one that maxon's library does not export, so\n// a call of it from outside the library tiers is E3008, as maxon reports it.\n"
+	sb = "{sb}export function rawMemberHidden(b Builtins, owner TypeID, name String) returns bool\n"
+	for f in built.fns 'hidden'
+		if f.row.raw and f.row.rawHidden then sb = "{sb}\tif owner == {maxonOwner(t, key: f.row.owner)} and name == {output.quoted(f.row.name)} then return true\n"
+	end 'hidden'
+	sb = "{sb}\treturn false\nend 'rawMemberHidden'\n\n"
+	sb = "{sb}// BuiltinView is a member of a built-in generic type that is the same value seen as an instance of another type of the\n// table, at the same type arguments, and the door of the raw surface that reading it is.\n"
+	sb = "{sb}export type BuiltinView\n\texport var origin as TypeID\n\texport var surface as RawSurface\n\n"
+	sb = "{sb}\tstatic function make(origin TypeID, consumes surface RawSurface) returns BuiltinView\n\t\treturn BuiltinView\{origin: origin, surface: surface\}\n\tend 'make'\nend 'BuiltinView'\n\n"
+	sb = "{sb}// builtinView is the view of that name of a built-in generic type, or none.\n"
+	sb = "{sb}export function builtinView(b Builtins, owner TypeID, name String) returns Option with BuiltinView\n"
+	for v in t.views 'views'
+		let label = "{output.lowerFirst(v.owner)}{output.upperFirst(v.name)}"
+		sb = "{sb}\tif owner == {maxonOwner(t, key: v.owner)} and name == {output.quoted(v.name)} '{label}'\n\t\treturn Option.some(BuiltinView.make({maxonOwner(t, key: v.ty)}, surface: RawSurface.make({output.quoted(v.raw.what)}, instead: {output.quoted(v.raw.instead)})))\n\tend '{label}'\n"
+	end 'views'
+	return "{sb}\treturn Option.none\nend 'builtinView'\n\n"
+end 'rawSurfaceText'

@@ -23,6 +23,7 @@ that local, and the hold a read of it takes keeps the value it read alive across
 ## Tests
 
 <!-- test: constructor-argument-before -->
+<!-- positions: moved -->
 A constructor takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -33,13 +34,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -69,13 +69,12 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -98,6 +97,8 @@ ok
 ```
 
 <!-- test: union-literal-argument-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A union literal takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -108,9 +109,8 @@ union UA
 	none
 end 'UA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -144,9 +144,8 @@ union UB
 	none
 end 'UB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -154,7 +153,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -173,14 +172,15 @@ ok
 ```
 
 <!-- test: tuple-literal-element-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A tuple literal holds the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -205,9 +205,8 @@ A tuple literal holds the local and the by-reference call's result. The read run
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -230,14 +229,14 @@ ok
 ```
 
 <!-- test: call-argument-before -->
+<!-- positions: moved -->
 A call takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -245,7 +244,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -266,9 +265,8 @@ A call takes the local and the by-reference call's result. The read runs after t
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -276,7 +274,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -295,14 +293,15 @@ ok
 ```
 
 <!-- test: call-field-read-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A call takes a field read of the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -331,9 +330,8 @@ A call takes a field read of the local and the by-reference call's result. The r
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -341,7 +339,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
@@ -360,6 +358,7 @@ ok
 ```
 
 <!-- test: method-argument-before -->
+<!-- positions: moved -->
 A method call takes the local and the by-reference call's result as arguments. The read runs before the write.
 
 ```maxon
@@ -374,17 +373,16 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -419,17 +417,16 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -453,15 +450,15 @@ ok
 ```
 
 <!-- test: async-argument-before -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 An `async` call takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -470,8 +467,7 @@ end 'keep'
 
 function two3(text String, k Tally) returns Tally
 	sleep(1)
-
-	return k + (text.byteLength() as Tally)
+	return try k + (text.byteLength() as Tally) otherwise panic("out of range")
 end 'two3'
 
 function main() returns ExitCode
@@ -494,9 +490,8 @@ An `async` call takes the local and the by-reference call's result. The read run
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -505,8 +500,7 @@ end 'keep'
 
 function two4(k Tally, text String) returns Tally
 	sleep(1)
-
-	return k + (text.byteLength() as Tally)
+	return try k + (text.byteLength() as Tally) otherwise panic("out of range")
 end 'two4'
 
 function main() returns ExitCode
@@ -526,6 +520,7 @@ ok
 ```
 
 <!-- test: field-cell-two-levels-before -->
+<!-- positions: moved -->
 A two-level field cell is handed by reference and the same path read by another operand. The read runs before the write.
 
 ```maxon
@@ -540,11 +535,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -561,13 +556,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -601,11 +595,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -622,13 +616,12 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -636,7 +629,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function main() returns ExitCode
-	let w = Wrapper.create()
+	var w = Wrapper.create()
 	let p = PB.build(put(w.h.f), second: w.h.f)
 	keep(p)
 	print("ok\n")
@@ -651,14 +644,15 @@ ok
 ```
 
 <!-- test: ternary-condition-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A ternary wrapping the call has a condition reading the local. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -683,9 +677,8 @@ A ternary wrapping the call has a condition reading the local. The read runs aft
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -708,14 +701,15 @@ ok
 ```
 
 <!-- test: ternary-two-levels-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A ternary wraps a ternary that wraps the call. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -740,9 +734,8 @@ A ternary wraps a ternary that wraps the call. The read runs after the write.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -765,14 +758,15 @@ ok
 ```
 
 <!-- test: ternary-three-levels-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 Three nested ternaries, the read in the outermost condition. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -797,9 +791,8 @@ Three nested ternaries, the read in the outermost condition. The read runs after
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -822,14 +815,14 @@ ok
 ```
 
 <!-- test: ternary-in-an-enclosing-call-before -->
+<!-- positions: moved -->
 A ternary condition is an argument of the call beside the argument that reads the local. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -837,7 +830,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -858,9 +851,8 @@ A ternary condition is an argument of the call beside the argument that reads th
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -868,7 +860,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -887,14 +879,15 @@ ok
 ```
 
 <!-- test: ternary-chained-else-arm-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The inner ternary sits in the outer one's else arm, and the outer then arm reads the local beside the call: the arms are numbered in order, so the read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally) returns bool
+function bump(mutates n Tally) returns bool
 	n = n + 1
-
 	return true
 end 'bump'
 
@@ -920,9 +913,8 @@ The call is in the outer condition and the chained ternary is in the else arm, s
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally) returns bool
-	n = n + 1
-
+function bump(mutates n Tally) returns bool
+	n = try n + 1 otherwise panic("out of range")
 	return true
 end 'bump'
 
@@ -946,14 +938,15 @@ ok
 ```
 
 <!-- test: ternary-arms-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The arms of a ternary count in order: the arm that reads the local runs beside the arm that writes it. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -983,9 +976,8 @@ The arms of a ternary count in order: the arm that reads the local runs beside t
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1013,14 +1005,14 @@ ok
 ```
 
 <!-- test: nested-inner-call-writes-before -->
+<!-- positions: moved -->
 The inner call writes and the outer call reads. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1032,7 +1024,7 @@ function wrap(k Tally) returns Tally
 end 'wrap'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -1053,9 +1045,8 @@ The inner call writes and the outer call reads. The read runs after the write.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1067,7 +1058,7 @@ function wrap(k Tally) returns Tally
 end 'wrap'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -1086,14 +1077,14 @@ ok
 ```
 
 <!-- test: nested-three-deep-writes-before -->
+<!-- positions: moved -->
 The innermost of three calls writes. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1105,7 +1096,7 @@ function wrap(k Tally) returns Tally
 end 'wrap'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -1126,9 +1117,8 @@ The innermost of three calls writes. The read runs after the write.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1140,7 +1130,7 @@ function wrap(k Tally) returns Tally
 end 'wrap'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -1159,14 +1149,15 @@ ok
 ```
 
 <!-- test: nested-outer-call-writes -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The writing call reads the local in its own later operand, which runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function putK(text mutable String, k Tally) returns Tally
+function putK(mutates text String, k Tally) returns Tally
 	text = "replaced"
-
 	return k
 end 'putK'
 
@@ -1195,9 +1186,8 @@ The writing call is an operand of a call that reads the local afterwards.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function putK2(k Tally, text mutable String) returns Tally
+function putK2(k Tally, mutates text String) returns Tally
 	text = "replaced"
-
 	return k
 end 'putK2'
 
@@ -1209,7 +1199,7 @@ function wrap(k Tally) returns Tally
 end 'wrap'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -1228,14 +1218,15 @@ ok
 ```
 
 <!-- test: sibling-by-reference-calls-before -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- positions: moved -->
 Two sibling calls rewrite the local, with another read around them. The read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1268,9 +1259,8 @@ Two sibling calls rewrite the local, with another read around them. The read run
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1278,11 +1268,11 @@ function keep(_ T) uses T
 end 'keep'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -1306,9 +1296,8 @@ Two sibling calls rewrite the local and nothing else reads it: each lends the ce
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1316,7 +1305,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
@@ -1335,20 +1324,19 @@ ok
 ```
 
 <!-- test: inner-call-writes-while-the-outer-lends -->
+<!-- positions: moved -->
 The inner call rewrites the local while the outer call holds its cell.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
-function putK(text mutable String, k Tally) returns Tally
+function putK(mutates text String, k Tally) returns Tally
 	text = "replaced"
-
 	return k
 end 'putK'
 
@@ -1368,14 +1356,15 @@ error E3186: <fragment>:21:15: argument 'label' is read by another operand of th
 ```
 
 <!-- test: read-between-sibling-writes -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A read between two sibling writes of the local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1403,6 +1392,8 @@ error E3186: <fragment>:23:48: argument 'label' is read by another operand of th
 ```
 
 <!-- test: match-subject-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A match subject reads the local and then rewrites it.
 
 ```maxon
@@ -1413,9 +1404,8 @@ union UA
 	none
 end 'UA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1448,14 +1438,13 @@ union UB
 	none
 end 'UB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -1481,9 +1470,8 @@ An alias of the local through a `let` is read before the write: it is another bi
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1491,7 +1479,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -1530,26 +1518,25 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function keep(_ T) uses T
 end 'keep'
 
-function mix(h Holder) returns PA
-	let h2 = h
+function mix(mutates h Holder) returns PA
+	let h2 = h.clone()
 	return PA.build(h2.f, second: put(h.f))
 end 'mix'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	let p = mix(h)
 	keep(p)
 	print("{p.first}\n")
@@ -1569,9 +1556,8 @@ An alias of the local through a `let` is read after the write.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1579,7 +1565,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -1609,13 +1595,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1639,14 +1624,15 @@ ok
 ```
 
 <!-- test: two-locals-read-before-each-write -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 Each local is read before the other's rewrite, one of them rewritten twice.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1675,6 +1661,7 @@ error E3186: <fragment>:24:48: argument 'label' is read by another operand of th
 ```
 
 <!-- test: field-cell-before -->
+<!-- positions: moved -->
 A field of a local is handed by reference and the same field read by another operand. The read runs before the write.
 
 ```maxon
@@ -1689,11 +1676,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -1702,13 +1689,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1742,11 +1728,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -1755,13 +1741,12 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1769,7 +1754,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	let p = PB.build(put(h.f), second: h.f)
 	keep(p)
 	print("ok\n")
@@ -1784,6 +1769,8 @@ ok
 ```
 
 <!-- test: field-cell-two-levels-sibling-read-before -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A two-level field cell is handed by reference and a sibling of its parent is read before the write.
 
 ```maxon
@@ -1823,9 +1810,8 @@ type PA
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1845,6 +1831,7 @@ error E3186: <fragment>:49:38: argument 'w.h.f' is read by another operand of th
 ```
 
 <!-- test: field-cell-two-levels-whole-root-read-before -->
+<!-- positions: moved -->
 A two-level field cell is handed by reference and the whole root is read before the write.
 
 ```maxon
@@ -1859,11 +1846,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -1875,9 +1862,8 @@ type Wrapper
 	end 'create'
 end 'Wrapper'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1885,7 +1871,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function useW(w Wrapper, k Tally) returns Tally
-	return k + (w.h.f.byteLength() as Tally)
+	return try k + (w.h.f.byteLength() as Tally) otherwise panic("out of range")
 end 'useW'
 
 function main() returns ExitCode
@@ -1915,11 +1901,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -1928,13 +1914,12 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -1942,7 +1927,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	let p = PB.build(put(h.f), second: h.g)
 	keep(p)
 	print("ok\n")
@@ -1957,6 +1942,8 @@ ok
 ```
 
 <!-- test: field-cell-sibling-read-before -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A field is handed by reference and a sibling field read before the write.
 
 ```maxon
@@ -1988,9 +1975,8 @@ type PA
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2010,6 +1996,7 @@ error E3186: <fragment>:41:36: argument 'h.f' is read by another operand of this
 ```
 
 <!-- test: field-cell-whole-record-before -->
+<!-- positions: moved -->
 A field is handed by reference and the whole record read before the write.
 
 ```maxon
@@ -2024,17 +2011,16 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2042,7 +2028,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function useH(h Holder, k Tally) returns Tally
-	return k + (h.f.byteLength() as Tally)
+	return try k + (h.f.byteLength() as Tally) otherwise panic("out of range")
 end 'useH'
 
 function main() returns ExitCode
@@ -2072,17 +2058,16 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2090,11 +2075,11 @@ function keep(_ T) uses T
 end 'keep'
 
 function useH2(k Tally, h Holder) returns Tally
-	return k + (h.f.byteLength() as Tally)
+	return try k + (h.f.byteLength() as Tally) otherwise panic("out of range")
 end 'useH2'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	let k = useH2(put(h.f), h: h)
 	keep(k)
 	print("ok\n")
@@ -2109,6 +2094,8 @@ ok
 ```
 
 <!-- test: field-cell-ternary-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A ternary condition reads the field its arm hands by reference. The read runs before the write.
 
 ```maxon
@@ -2131,9 +2118,8 @@ type Holder
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2167,17 +2153,16 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2185,7 +2170,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	let k = h.f.byteLength() as Tally if put(h.f) > 0 else 0
 	keep(k)
 	print("ok\n")
@@ -2200,6 +2185,8 @@ ok
 ```
 
 <!-- test: field-cell-twice-between -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A read of the field between two writes of it.
 
 ```maxon
@@ -2222,9 +2209,8 @@ type Holder
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2252,14 +2238,15 @@ error E3186: <fragment>:40:44: argument 'h.f' is read by another operand of this
 ```
 
 <!-- test: write-between-reads -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A read before and a read after the write: the one before decides.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2292,9 +2279,8 @@ Two reads after the write.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2306,7 +2292,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function sum3(a Tally, b Tally, c Tally) returns Tally
-	return a + b + c
+	return try a + b + c otherwise panic("out of range")
 end 'sum3'
 
 function main() returns ExitCode
@@ -2330,9 +2316,8 @@ A read after the write, inside the nested call of a later operand.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2348,7 +2333,7 @@ function wrap(k Tally) returns Tally
 end 'wrap'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
@@ -2372,9 +2357,8 @@ Two writes of the same local, then reads.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2386,7 +2370,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function mix4(a Tally, b Tally, c Tally, d Tally) returns Tally
-	return a + b + c + d
+	return try a + b + c + d otherwise panic("out of range")
 end 'mix4'
 
 function main() returns ExitCode
@@ -2405,6 +2389,8 @@ ok
 ```
 
 <!-- test: returned-alias-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 An operand returns the local's own value. The read runs before the write.
 
 ```maxon
@@ -2419,9 +2405,8 @@ type PA
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2455,13 +2440,12 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2469,7 +2453,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function id(text String) returns String
-	return text
+	return text.clone()
 end 'id'
 
 function main() returns ExitCode
@@ -2498,13 +2482,12 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2512,7 +2495,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function id(text String) returns String
-	return text
+	return text.clone()
 end 'id'
 
 function main() returns ExitCode
@@ -2538,9 +2521,8 @@ A return whose operands write and then read the local.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2548,17 +2530,15 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function early() returns Tally
 	var label = "original"
-
 	return two2(put(label), text: label)
 end 'early'
 
 function main() returns ExitCode
-
 	let r = early()
 	keep(r)
 	print("ok\n")
@@ -2573,14 +2553,14 @@ ok
 ```
 
 <!-- test: return-statement-before -->
+<!-- positions: moved -->
 A return whose operands read and then write the local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2588,17 +2568,15 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function early() returns Tally
 	var label = "original"
-
 	return two(label, k: put(label))
 end 'early'
 
 function main() returns ExitCode
-
 	let r = early()
 	keep(r)
 	print("ok\n")
@@ -2615,14 +2593,13 @@ An if condition that writes and then reads the local.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -2642,19 +2619,19 @@ ok
 ```
 
 <!-- test: if-condition-before -->
+<!-- positions: moved -->
 An if condition that reads and then writes the local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -2676,14 +2653,13 @@ A while condition that writes and then reads the local.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -2708,9 +2684,8 @@ The write is in the condition, the read in the body: a different statement.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2742,13 +2717,12 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
-function slow(text mutable String) returns Tally
+function slow(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 0
 end 'slow'
 
@@ -2784,8 +2758,7 @@ end 'wrap'
 
 function two3(text String, k Tally) returns Tally
 	sleep(1)
-
-	return k + (text.byteLength() as Tally)
+	return try k + (text.byteLength() as Tally) otherwise panic("out of range")
 end 'two3'
 
 function main() returns ExitCode
@@ -2805,6 +2778,8 @@ ok
 ```
 
 <!-- test: async-holds-the-cell-by-reference -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The `async` call hands the local by reference, and a reading operand precedes it in the statement: the coroutine's write is not ordered against any read of the statement.
 
@@ -2814,10 +2789,9 @@ typealias Tally = int(0 to u64.max)
 function keep(_ T) uses T
 end 'keep'
 
-function slow2(k Tally, text mutable String) returns Tally
+function slow2(k Tally, mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return k
 end 'slow2'
 
@@ -2835,14 +2809,15 @@ error E3186: <fragment>:16:63: argument 'label' is read by another operand of th
 ```
 
 <!-- test: nested-outer-call-with-an-alias-argument -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The writing call's own later operand returns the local's value.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function putK(text mutable String, k Tally) returns Tally
+function putK(mutates text String, k Tally) returns Tally
 	text = "replaced"
-
 	return k
 end 'putK'
 
@@ -2870,6 +2845,8 @@ error E3186: <fragment>:23:15: argument 'label' is read by another operand of th
 ```
 
 <!-- test: await-of-an-async-then-a-read -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 An `async` started and awaited inside one operand, the local read by the next operand of the same statement.
 
@@ -2883,10 +2860,9 @@ function two2(k Tally, text String) returns Tally
 	return (text.byteLength() as Tally) + k
 end 'two2'
 
-function slow(text mutable String) returns Tally
+function slow(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 0
 end 'slow'
 
@@ -2903,15 +2879,16 @@ error E3186: <fragment>:20:32: argument 'label' is read by another operand of th
 ```
 
 <!-- test: closure-capture-before -->
+<!-- positions: moved -->
 A closure literal capturing the local runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyFn = function() returns Tally
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2919,7 +2896,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function call2(f TallyFn, k Tally) returns Tally
-	return f() + k
+	return try f() + k otherwise panic("out of range")
 end 'call2'
 
 function main() returns ExitCode
@@ -2939,11 +2916,11 @@ A closure literal capturing the local runs after the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyFn = function() returns Tally
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -2951,7 +2928,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function call3(k Tally, f TallyFn) returns Tally
-	return f() + k
+	return try f() + k otherwise panic("out of range")
 end 'call3'
 
 function main() returns ExitCode
@@ -2980,14 +2957,13 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put2(a mutable String, b mutable String) returns Tally
+function put2(mutates a String, mutates b String) returns Tally
 	a = "replaced"
 	b = "replaced"
-
 	return 1
 end 'put2'
 
@@ -3011,6 +2987,7 @@ ok
 ```
 
 <!-- test: two-parameters-one-local -->
+<!-- positions: moved -->
 One call rewrites the same local through both parameters.
 
 ```maxon
@@ -3021,14 +2998,13 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put2(a mutable String, b mutable String) returns Tally
+function put2(mutates a String, mutates b String) returns Tally
 	a = "replaced"
 	b = "replaced"
-
 	return 1
 end 'put2'
 
@@ -3058,14 +3034,13 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function putId(text mutable String) returns String
+function putId(mutates text String) returns String
 	let old = text.clone()
 	text = "replaced"
-
 	return old
 end 'putId'
 
@@ -3096,21 +3071,21 @@ A push after the write, then another push of the local's length.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
 	var label = "original"
-	let items = TallyArray.create(0)
+	var items = TallyArray.create(0)
 	items.push(sum(put(label), b: label.byteLength() as Tally))
 	items.push(label.byteLength() as Tally)
 	print("ok\n")
@@ -3125,6 +3100,7 @@ ok
 ```
 
 <!-- test: assignment-target-after-the-write -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 The assignment target is the local being rewritten by the right-hand side.
 
 ```maxon
@@ -3147,9 +3123,8 @@ type Holder
 	end 'mix2'
 end 'Holder'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3168,14 +3143,14 @@ ok
 ```
 
 <!-- test: function-value-before -->
+<!-- positions: moved -->
 A function value of `put` writes through its by-reference parameter, and an earlier operand reads the local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3183,7 +3158,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -3205,9 +3180,8 @@ The same indirect call, the local read after it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3215,7 +3189,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -3235,14 +3209,15 @@ ok
 ```
 
 <!-- test: function-value-ternary-condition -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A ternary condition reads the local before the indirect call writes it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3268,9 +3243,8 @@ The indirect call is the condition and the arm reads after it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3299,9 +3273,8 @@ A later operand reads the local after the indirect call.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3309,7 +3282,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
@@ -3329,19 +3302,20 @@ ok
 ```
 
 <!-- test: function-typed-parameter-before -->
+<!-- positions: moved -->
 A function-typed parameter called with a by-reference variable beside an earlier read.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias PutFn = function(mutable String) returns Tally
 
-function put(text mutable String) returns Tally
+typealias PutFn = function(mutates String) returns Tally
+
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
-function drive(step PutFn, text mutable String) returns Tally
+function drive(step PutFn, mutates text String) returns Tally
 	return two(text, k: step(text))
 end 'drive'
 
@@ -3349,7 +3323,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -3369,15 +3343,15 @@ The same call with the read after it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias PutFn = function(mutable String) returns Tally
 
-function put(text mutable String) returns Tally
+typealias PutFn = function(mutates String) returns Tally
+
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
-function driveAfter(step PutFn, text mutable String) returns Tally
+function driveAfter(step PutFn, mutates text String) returns Tally
 	return two2(step(text), text: text)
 end 'driveAfter'
 
@@ -3385,7 +3359,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -3404,10 +3378,12 @@ ok
 ```
 
 <!-- test: for-binding-field-cell-before -->
+<!-- positions: moved -->
 A field cell of a `for` binding is read beside the by-reference call.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias HolderArray = Array with Holder
 
 type Holder
@@ -3419,11 +3395,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -3432,13 +3408,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3448,7 +3423,7 @@ end 'keep'
 function main() returns ExitCode
 	var items = HolderArray.create(0)
 	items.push(Holder.create())
-	for e in items 'each'
+	for mutates e in items 'each'
 		keep(PA.build(e.f, second: put(e.f)))
 	end 'each'
 	print("ok\n")
@@ -3460,10 +3435,13 @@ error E3186: <fragment>:44:34: argument 'e.f' is read by another operand of this
 ```
 
 <!-- test: for-binding-field-cell-after -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- positions: moved -->
 The twin with the read after the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias HolderArray = Array with Holder
 
 type Holder
@@ -3492,9 +3470,8 @@ type PB
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3521,14 +3498,13 @@ The write and the later read inside a loop body.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
@@ -3570,25 +3546,25 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
-function run(h Holder) returns ExitCode
-	let h2 = h
+function run(mutates h Holder) returns ExitCode
+	let h2 = h.clone()
 	let p = PA.build(h2.f, second: put(h.f))
 	print("{p.first} {h.f}\n")
 	return 0
 end 'run'
 
 function main() returns ExitCode
-	return run(Holder.create())
+	var holder = Holder.create()
+	return run(holder)
 end 'main'
 ```
 ```stdout
@@ -3645,25 +3621,25 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
-function run(h Holder) returns ExitCode
-	let h2 = h
+function run(mutates h Holder) returns ExitCode
+	let h2 = h.clone()
 	let p = PB.build(put(h.f), second: h2.g)
 	print("{p.second} {h.f}\n")
 	return 0
 end 'run'
 
 function main() returns ExitCode
-	return run(Holder.create())
+	var holder = Holder.create()
+	return run(holder)
 end 'main'
 ```
 ```stdout
@@ -3674,6 +3650,7 @@ other replaced
 ```
 
 <!-- test: let-alias-source-reassigned-in-a-loop -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The source of a `let` alias of a parameter is reassigned later in the loop. `h2` reads the record `start` named: the first lap reads it before the write of `h.f`, the second lap reads what that write left.
 
 ```maxon
@@ -3697,9 +3674,8 @@ type PA
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3707,14 +3683,12 @@ function run(start Holder) returns ExitCode
 	var h = start
 	let h2 = start
 	var i = 0 as Tally
-
 	while i < 2 'loop'
 		let p = PA.build(h2.f, second: put(h.f))
 		print("{p.first}\n")
 		h = Holder.create()
 		i = i + 1
 	end 'loop'
-
 	return 0
 end 'run'
 
@@ -3750,13 +3724,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3796,25 +3769,22 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function run(start Holder) returns ExitCode
-	var h = start
-	let h2 = start
+	var h = start.clone()
+	let h2 = start.clone()
 	let n = "x".count()
-
 	if n > 5 'rebind'
 		h = Holder.create()
 	end 'rebind'
-
 	let p = PA.build(h2.f, second: put(h.f))
 	print("{p.first} {h.f}\n")
 	return 0
@@ -3832,6 +3802,7 @@ a replaced
 ```
 
 <!-- test: error.let-alias-of-a-var-rebound-on-one-path-is-moved-after-the-branch -->
+<!-- positions: moved -->
 `let h2 = h` moves `h`, so rebinding `h` in only one branch leaves it moved on the path that skipped the branch.
 
 ```maxon
@@ -3851,13 +3822,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3865,11 +3835,9 @@ function main() returns ExitCode
 	var h = Holder.create()
 	let h2 = h
 	let n = "x".count()
-
 	if n > 5 'rebind'
 		h = Holder.create()
 	end 'rebind'
-
 	let p = PA.build(h2.f, second: put(h.f))
 	print("{p.first} {h.f}\n")
 	return 0
@@ -3880,6 +3848,7 @@ error E3102: <fragment>:37:37: use of moved value 'h': its ownership moved to an
 ```
 
 <!-- test: let-alias-source-rebound-to-the-alias -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The source of a `let` alias is rebound to the alias itself, so `h` and `h2` name one record and the by-reference write of `h.f` is read through `h2` after the write.
 
 ```maxon
@@ -3903,9 +3872,8 @@ type PA
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -3949,20 +3917,19 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function run(start Holder) returns ExitCode
-	var h = start
-	let h2 = start
-	let h3 = start
+	var h = start.clone()
+	let h2 = start.clone()
+	let h3 = start.clone()
 	h = h3
 	let p = PA.build(h2.f, second: put(h.f))
 	print("{p.first} {h.f}\n")
@@ -3981,6 +3948,7 @@ a replaced
 ```
 
 <!-- test: let-alias-source-rebound-to-a-conditional-of-the-alias -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The source of a `let` alias is rebound to a conditional whose taken arm is the alias.
 
 ```maxon
@@ -4004,9 +3972,8 @@ type PA
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4051,23 +4018,22 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function same(holder Holder) returns Holder
-	return holder
+	return holder.clone()
 end 'same'
 
 function run(start Holder) returns ExitCode
-	var h = start
-	let h2 = start
+	var h = start.clone()
+	let h2 = start.clone()
 	h = same(h2)
 	let p = PA.build(h2.f, second: put(h.f))
 	print("{p.first} {h.f}\n")
@@ -4105,23 +4071,22 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function same(holder Holder) returns Holder
-	return holder
+	return holder.clone()
 end 'same'
 
 function run(start Holder) returns ExitCode
-	var h = start
-	let h2 = start
+	var h = start.clone()
+	let h2 = start.clone()
 	h = same(h)
 	let p = PA.build(h2.f, second: put(h.f))
 	print("{p.first} {h.f}\n")
@@ -4159,19 +4124,18 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function run(start Holder) returns ExitCode
-	var h = start
-	let h2 = start
+	var h = start.clone()
+	let h2 = start.clone()
 	let n = "x".count()
 	h = h if n < 5 else Holder.create()
 	let p = PA.build(h2.f, second: put(h.f))
@@ -4210,13 +4174,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4225,11 +4188,9 @@ function main() returns ExitCode
 	let h2 = h
 	h = Holder.create()
 	let n = "x".count()
-
 	if n > 5 'again'
 		h = Holder.create()
 	end 'again'
-
 	let p = PA.build(h2.g, second: put(h.f))
 	print("{p.first} {h.f}\n")
 	return 0
@@ -4262,20 +4223,19 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function run(start Holder) returns ExitCode
-	var h = start
-	let h2 = start
-	let o = h
+	var h = start.clone()
+	let h2 = start.clone()
+	var o = h
 	h = Holder.create()
 	let p = PA.build(h2.f, second: put(o.f))
 	print("{p.first} {o.f} {h.f}\n")
@@ -4351,20 +4311,19 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function run(start Holder) returns ExitCode
-	var h = start
-	let o = h
-	let h3 = start
+	var h = start.clone()
+	var o = h
+	let h3 = start.clone()
 	h = Holder.create()
 	let p = PA.build(h3.f, second: put(o.f))
 	print("{p.first} {o.f} {h.f}\n")
@@ -4410,20 +4369,19 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function run(start Wrapper) returns ExitCode
-	var w = start
-	let w2 = start
-	let o = w
+	var w = start.clone()
+	let w2 = start.clone()
+	var o = w
 	w = Wrapper.create()
 	let p = PA.build(w2.inner.f, second: put(o.inner.f))
 	print("{p.first} {o.inner.f} {w.inner.f}\n")
@@ -4452,7 +4410,7 @@ type Holder
 	export var g as String
 
 	static function create() returns Self
-		let built = Self{f: "x", g: "y"}
+		var built = Self{f: "x", g: "y"}
 		built.f = "a"
 		built.g = "b"
 		return built
@@ -4464,13 +4422,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4510,13 +4467,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4557,13 +4513,12 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4572,14 +4527,12 @@ function main() returns ExitCode
 	let h2 = h
 	h = Holder.create()
 	var i = 0 as Tally
-
 	while i < 2 'loop'
 		let p = PA.build(h2.g, second: put(h.f))
 		print("{p.first} {h.f}\n")
 		h = Holder.create()
 		i = i + 1
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -4592,23 +4545,24 @@ b replaced
 ```
 
 <!-- test: closure-parameter-is-the-root-before -->
+<!-- positions: moved -->
 The by-reference cell is a closure's own parameter, read by an earlier operand of the same call inside the closure body.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias StepFn = function(mutable String) returns Tally
 
-function put(text mutable String) returns Tally
+typealias StepFn = function(mutates String) returns Tally
+
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
-function apply(step StepFn, text mutable String) returns Tally
+function apply(step StepFn, mutates text String) returns Tally
 	return step(text)
 end 'apply'
 
@@ -4617,7 +4571,7 @@ end 'keep'
 
 function main() returns ExitCode
 	var label = "original"
-	let k = apply(function(s mutable String) gives two(s, k: put(s)), text: label)
+	let k = apply(function(mutates s String) gives two(s, k: put(s)), text: label)
 	keep(k)
 	print("ok\n")
 	return 0
@@ -4632,11 +4586,11 @@ A name the file spelled earlier is not an operand of the closure body's own stat
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias StepFn = function(mutable String) returns Tally
 
-function put(text mutable String) returns Tally
+typealias StepFn = function(mutates String) returns Tally
+
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4644,13 +4598,13 @@ function measure(s String) returns Tally
 	return s.byteLength() as Tally
 end 'measure'
 
-function apply(step StepFn, text mutable String) returns Tally
+function apply(step StepFn, mutates text String) returns Tally
 	return step(text)
 end 'apply'
 
 function main() returns ExitCode
 	var label = "original"
-	let k = apply(function(s mutable String) gives put(s), text: label)
+	let k = apply(function(mutates s String) gives put(s), text: label)
 	print("{k} {label} {measure(label)}\n")
 	return 0
 end 'main'
@@ -4663,22 +4617,22 @@ end 'main'
 ```
 
 <!-- test: keyword-named-root-before -->
+<!-- positions: moved -->
 The by-reference cell is a parameter named by a keyword, read by an earlier operand.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
-function drive(type mutable String) returns Tally
+function drive(mutates type String) returns Tally
 	return two(type, k: put(type))
 end 'drive'
 
@@ -4698,15 +4652,17 @@ error E3186: <fragment>:15:26: argument 'type' is read by another operand of thi
 ```
 
 <!-- test: map-literal-key-reads-the-root -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A map literal's key is an operand that reads the local before the call rewrites it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias CountMap = Map with (Tally, Tally)
 
-function bump(n mutable Tally) returns Tally
+function bump(mutates n Tally) returns Tally
 	n = n + 1
-
 	return n
 end 'bump'
 
@@ -4734,11 +4690,11 @@ A loop variable spelled like the local is a different binding, so the header's o
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
-function bump(n mutable Tally) returns Tally
-	n = n + 1
-
+function bump(mutates n Tally) returns Tally
+	n = try n + 1 otherwise panic("out of range")
 	return n
 end 'bump'
 
@@ -4749,11 +4705,9 @@ end 'spread'
 function main() returns ExitCode
 	var x = 0 as Tally
 	var total = 0 as Tally
-
 	for x in spread(bump(x)) 'each'
-		total = total + x
+		total = try total + x otherwise panic("out of range")
 	end 'each'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -4776,21 +4730,18 @@ union Slot
 	none
 end 'Slot'
 
-function bump(n mutable Tally) returns Tally
-	n = n + 1
-
+function bump(mutates n Tally) returns Tally
+	n = try n + 1 otherwise panic("out of range")
 	return n
 end 'bump'
 
 function main() returns ExitCode
 	var label = 0 as Tally
 	let slot = Slot.some(5)
-
 	let r = match slot 'm'
 		some(label) gives label
 		none gives bump(label)
 	end 'm'
-
 	print("{r}\n")
 	return 0
 end 'main'
@@ -4807,17 +4758,18 @@ A closure whose own parameter is spelled like the local, with commas inside a br
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias SpreadFn = function(Tally) returns TallyArray
 
-function bump(n mutable Tally) returns Tally
-	n = n + 1
-
+function bump(mutates n Tally) returns Tally
+	n = try n + 1 otherwise panic("out of range")
 	return n
 end 'bump'
 
 function drive(spread SpreadFn, k Tally) returns Tally
-	return k + (spread(k).count() as Tally)
+	return try k + (spread(k).count() as Tally) otherwise panic("out of range")
 end 'drive'
 
 function main() returns ExitCode
@@ -4835,14 +4787,14 @@ end 'main'
 ```
 
 <!-- test: self-field-cell-before -->
+<!-- positions: moved -->
 A bare writable field of `self` is handed by reference and read by an earlier operand. The root is `self`, so the read runs before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4850,7 +4802,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 type Holder
@@ -4860,7 +4812,7 @@ type Holder
 		return Self{label: "original"}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return two(label, k: put(label))
 	end 'run'
 end 'Holder'
@@ -4882,9 +4834,8 @@ A bare writable field of `self` is handed by reference and read by a later opera
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4892,7 +4843,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 type Holder
@@ -4902,13 +4853,13 @@ type Holder
 		return Self{label: "original"}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return two2(put(label), text: label)
 	end 'run'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	keep(h.run())
 	print("ok\n")
 	return 0
@@ -4922,14 +4873,14 @@ ok
 ```
 
 <!-- test: self-field-explicit-cell-before -->
+<!-- positions: moved -->
 The field of `self` spelled `self.label` is the same root as the bare name.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4937,7 +4888,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 type Holder
@@ -4947,7 +4898,7 @@ type Holder
 		return Self{label: "original"}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return two(self.label, k: put(self.label))
 	end 'run'
 end 'Holder'
@@ -4964,14 +4915,14 @@ error E3186: <fragment>:25:33: argument 'self.label' is read by another operand 
 ```
 
 <!-- test: self-field-bare-then-explicit-cell-before -->
+<!-- positions: moved -->
 The bare name and `self.label` name one root, so a read spelled one way refuses a cell spelled the other.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -4979,7 +4930,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 type Holder
@@ -4989,7 +4940,7 @@ type Holder
 		return Self{label: "original"}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return two(self.label, k: put(label))
 	end 'run'
 end 'Holder'
@@ -5006,14 +4957,14 @@ error E3186: <fragment>:25:33: argument 'label' is read by another operand of th
 ```
 
 <!-- test: self-field-path-cell-before -->
+<!-- positions: moved -->
 A field of a record held in a field of `self` is handed by reference and read by an earlier operand.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5021,7 +4972,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 type Inner
@@ -5039,7 +4990,7 @@ type Holder
 		return Self{inner: Inner.create()}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return two(inner.f, k: put(inner.f))
 	end 'run'
 end 'Holder'
@@ -5056,14 +5007,14 @@ error E3186: <fragment>:33:30: argument 'inner.f' is read by another operand of 
 ```
 
 <!-- test: self-field-explicit-path-cell-before -->
+<!-- positions: moved -->
 The same field path spelled through `self`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5071,7 +5022,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 type Inner
@@ -5089,7 +5040,7 @@ type Holder
 		return Self{inner: Inner.create()}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return two(self.inner.f, k: put(self.inner.f))
 	end 'run'
 end 'Holder'
@@ -5106,14 +5057,15 @@ error E3186: <fragment>:33:35: argument 'self.inner.f' is read by another operan
 ```
 
 <!-- test: self-field-sibling-field-before -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 Another field of `self` read by an earlier operand is a read of the same root, as a sibling field of a local record is.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5149,14 +5101,15 @@ error E3186: <fragment>:26:28: argument 'label' is read by another operand of th
 ```
 
 <!-- test: self-field-method-receiver-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A method called on a field of `self` reads the root before a later operand's write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5191,14 +5144,14 @@ error E3186: <fragment>:25:50: argument 'label' is read by another operand of th
 ```
 
 <!-- test: local-var-cell-before -->
+<!-- positions: moved -->
 A local `var` is handed by reference and read by an earlier operand.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5206,7 +5159,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -5227,9 +5180,8 @@ A local `var` is handed by reference and read by a later operand.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5237,7 +5189,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
@@ -5256,14 +5208,14 @@ ok
 ```
 
 <!-- test: local-var-field-path-cell-before -->
+<!-- positions: moved -->
 A field of a record held in a local `var` is handed by reference and read by an earlier operand.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5271,7 +5223,7 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 type Holder
@@ -5295,14 +5247,15 @@ error E3186: <fragment>:27:31: argument 'holder.f' is read by another operand of
 ```
 
 <!-- test: local-var-method-receiver-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A method called on a local `var` reads it before a later operand's write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5326,10 +5279,11 @@ error E3186: <fragment>:19:50: argument 'label' is read by another operand of th
 ```
 
 <!-- test: function-value-two-cells-one-local -->
+<!-- positions: moved -->
 One local handed to two `mutable` positions of a call through a function value overlaps itself: nothing names the callee's body, so the ordering rule owns it.
 
 ```maxon
-function swapTexts(a mutable String, b mutable String)
+function swapTexts(mutates a String, mutates b String)
 	a = "left"
 	b = "right"
 end 'swapTexts'
@@ -5347,11 +5301,12 @@ error E3186: <fragment>:10:7: argument 's' is read by another operand of this st
 ```
 
 <!-- test: witness-dispatch-two-cells-one-local -->
+<!-- positions: moved -->
 One local handed to two `mutable` positions of an interface requirement overlaps itself: the callee is not known here, so the ordering rule owns it.
 
 ```maxon
 interface Swapper
-	function swap(a mutable String, b mutable String)
+	function swap(mutates a String, mutates b String)
 end 'Swapper'
 
 type Plain implements Swapper
@@ -5361,7 +5316,7 @@ type Plain implements Swapper
 		return Self{}
 	end 'create'
 
-	function swap(a mutable String, b mutable String)
+	function swap(mutates a String, mutates b String)
 		a = "left"
 		b = "right"
 	end 'swap'
@@ -5385,14 +5340,15 @@ error E3186: <fragment>:21:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: leading-sibling-method-call-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A later argument that leads with the local but is not the whole local is read before the call's write; only a whole local beside a cell is the argument-overlap check's.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function fill(text mutable String, n Tally) returns Tally
+function fill(mutates text String, n Tally) returns Tally
 	text = "replaced"
-
 	return n
 end 'fill'
 
@@ -5412,6 +5368,8 @@ error E3186: <fragment>:15:15: argument 'label' is read by another operand of th
 ```
 
 <!-- test: call-receiver-write-then-argument-read -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The compiler runs a receiver call before the arguments of the method call, and the program is refused anyway: the order the rule is stated in evaluates a method call's arguments before its receiver, so the receiver call's write follows the argument's read, which no hold can protect.
 
 ```maxon
@@ -5429,9 +5387,8 @@ type Meter
 	end 'add'
 end 'Meter'
 
-function putMeter(text mutable String) returns Meter
+function putMeter(mutates text String) returns Meter
 	text = "replaced"
-
 	return Meter.create()
 end 'putMeter'
 
@@ -5464,13 +5421,12 @@ type Meter
 	end 'create'
 
 	function add(text String) returns Tally
-		return self.n + (text.byteLength() as Tally)
+		return try self.n + (text.byteLength() as Tally) otherwise panic("out of range")
 	end 'add'
 end 'Meter'
 
-function putMeter(text mutable String) returns Meter
+function putMeter(mutates text String) returns Meter
 	text = "replaced"
-
 	return Meter.create()
 end 'putMeter'
 
@@ -5503,23 +5459,20 @@ function probe(text String) throws Fault
 	end 'long'
 end 'probe'
 
-function fill(text mutable String) throws Fault
+function fill(mutates text String) throws Fault
 	if text.isEmpty() 'empty'
 		throw Fault.broken
 	end 'empty'
-
 	text = "replaced"
 end 'fill'
 
 function main() returns ExitCode
 	var s = "original"
-
 	if try probe(s) 'first'
 		print("first\n")
 	end 'first' else if try fill(s) 'second'
 		print("second {s}\n")
 	end 'second'
-
 	return 0
 end 'main'
 ```
@@ -5538,23 +5491,20 @@ enum Fault implements Error
 	broken
 end 'Fault'
 
-function fill(text mutable String) throws Fault
+function fill(mutates text String) throws Fault
 	if text.isEmpty() 'empty'
 		throw Fault.broken
 	end 'empty'
-
 	text = "replaced"
 end 'fill'
 
 function main() returns ExitCode
 	var s = "original"
-
 	if s.byteLength() < 3 'short'
 		print("short\n")
 	end 'short' else if try fill(s) 'second'
 		print("second {s}\n")
 	end 'second'
-
 	return 0
 end 'main'
 ```
@@ -5579,18 +5529,16 @@ function g(n Tally) returns Tally throws Fault
 	if n > 5 'big'
 		throw Fault.broken
 	end 'big'
-
 	return n
 end 'g'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function combine(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'combine'
 
 function main() returns ExitCode
@@ -5608,6 +5556,7 @@ end 'main'
 ```
 
 <!-- test: witness-candidates-disagree-on-a-cell -->
+<!-- positions: moved -->
 A position that any requirement of the called name takes by reference is lent, though the arity that picks the requirement is known only after the arguments.
 
 ```maxon
@@ -5616,7 +5565,7 @@ interface Base
 end 'Base'
 
 interface Sub extends Base
-	function swap(a mutable String, b mutable String)
+	function swap(mutates a String, mutates b String)
 end 'Sub'
 
 function drive(w Sub)
@@ -5634,6 +5583,8 @@ error E3186: <fragment>:12:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: self-field-receiver-beside-a-field-cell -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A method called on one field of `self` reads the root before the call that takes another field of `self` by reference writes it.
 
 ```maxon
@@ -5646,7 +5597,7 @@ type Gauge
 		return Self{n: 3}
 	end 'create'
 
-	function bump(by mutable Tally)
+	function bump(mutates by Tally)
 		by = by + self.n
 	end 'bump'
 end 'Gauge'
@@ -5688,8 +5639,8 @@ type Gauge
 		return Self{n: 3}
 	end 'create'
 
-	function bump(by mutable Tally)
-		by = by + self.n
+	function bump(mutates by Tally)
+		by = try by + self.n otherwise panic("out of range")
 	end 'bump'
 end 'Gauge'
 
@@ -5700,13 +5651,13 @@ type Holder
 		return Self{level: 4}
 	end 'create'
 
-	function run(gauge Gauge)
+	function run(mutates self, gauge Gauge)
 		gauge.bump(level)
 	end 'run'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	h.run(Gauge.create())
 	print("{h.level}\n")
 	return 0
@@ -5720,6 +5671,8 @@ end 'main'
 ```
 
 <!-- test: record-method-result-beside-a-field-cell-before -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A later argument that is a method call on the record whose field the call hands by reference reads the record before the write, whatever the call returns.
 
 ```maxon
@@ -5737,7 +5690,7 @@ type Holder
 	end 'copy'
 end 'Holder'
 
-function bump(n mutable Coord, h Holder) returns Coord
+function bump(mutates n Coord, h Holder) returns Coord
 	n = n + 1
 	return h.n
 end 'bump'
@@ -5754,6 +5707,8 @@ error E3186: <fragment>:23:18: argument 'h.n' is read by another operand of this
 ```
 
 <!-- test: captured-record-field-cell-before -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a closure that hands a capture to a mutates parameter is E3210 before maxon's exclusivity check reaches the operands (README, Where it differs from Maxon: Function values) -->
+<!-- positions: moved -->
 A field of a captured record is handed by reference inside a closure body and read by an earlier operand of the same statement.
 
 ```maxon
@@ -5767,9 +5722,8 @@ type Box
 	end 'create'
 end 'Box'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5793,6 +5747,7 @@ error E3186: <fragment>:27:43: argument 'c.s' is read by another operand of this
 ```
 
 <!-- test: captured-record-field-cell-after -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
 A field of a captured record is handed by reference inside a closure body and read by a later operand.
 
 ```maxon
@@ -5806,9 +5761,8 @@ type Box
 	end 'create'
 end 'Box'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -5835,12 +5789,13 @@ ok
 ```
 
 <!-- test: same-call-sibling-of-a-string-cell-the-callee-appends-to -->
+<!-- positions: moved -->
 A `mutable` value parameter the callee only appends to is still a by-reference cell, so a sibling argument of the same call that reads the local is read before the write.
 
 ```maxon
-function fillStr(a mutable String, b String)
-	a.append("x")
-	a.append(b)
+function fillStr(mutates a String, b String)
+	a = "{a}x"
+	a = "{a}{b}"
 end 'fillStr'
 
 function main() returns ExitCode
@@ -5860,13 +5815,13 @@ error E3186: <fragment>:9:10: argument 's' is read by another operand of this st
 ```maxon
 typealias StringArray = Array with String
 
-function fill(a mutable StringArray, b StringArray)
+function fill(mutates a StringArray, b StringArray)
 	a.push("x {b.count()}")
 end 'fill'
 
 function main() returns ExitCode
-	let x = StringArray.create(0)
-	fill(x, b: x)
+	var x = StringArray.create(0)
+	fill(x, b: x.clone())
 	print("{x.count()}\n")
 	return 0
 end 'main'
@@ -5879,12 +5834,13 @@ end 'main'
 ```
 
 <!-- test: two-cells-of-one-local-the-callee-appends-to -->
+<!-- positions: moved -->
 Two `mutable` value positions of one call that name the same local overlap whether or not the callee reassigns either.
 
 ```maxon
-function both(a mutable String, b mutable String)
-	a.append("a")
-	b.append("b")
+function both(mutates a String, mutates b String)
+	a = "{a}a"
+	b = "{b}b"
 end 'both'
 
 function main() returns ExitCode
@@ -5899,6 +5855,8 @@ error E3186: <fragment>:9:13: argument 's' is read by another operand of this st
 ```
 
 <!-- test: cure-names-the-other-operand-a-sibling-field -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The cure names the operand that reads the local, which is not the cell's own path.
 
 ```maxon
@@ -5913,7 +5871,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function bump(n mutable Coord, text String) returns Coord
+function bump(mutates n Coord, text String) returns Coord
 	n = n + 1
 	return (text.byteLength() as Coord) + n
 end 'bump'
@@ -5930,6 +5888,7 @@ error E3186: <fragment>:20:15: argument 'h.n' is read by another operand of this
 ```
 
 <!-- test: cure-names-the-other-operand-a-receiver -->
+<!-- positions: moved -->
 A receiver that reads the record whose field the method takes by reference is the other operand, and the cure names it.
 
 ```maxon
@@ -5942,8 +5901,8 @@ type Holder
 		return Holder{n: n}
 	end 'create'
 
-	function settle(m mutable Coord) returns Coord
-		m = m + 1
+	function settle(mutates m Coord) returns Coord
+		m = try m + 1 otherwise panic("out of range")
 		return self.n
 	end 'settle'
 end 'Holder'
@@ -5971,14 +5930,14 @@ type Holder
 		return Holder{n: n}
 	end 'create'
 
-	function settle(m mutable Coord) returns Coord
-		m = m + 1
+	function settle(mutates m Coord) returns Coord
+		m = try m + 1 otherwise panic("out of range")
 		return self.n
 	end 'settle'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create(5)
+	var h = Holder.create(5)
 	let copy = h.clone()
 	print("{copy.settle(h.n)} {h.n}\n")
 	return 0
@@ -6006,13 +5965,13 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function bump(n mutable Coord, text String) returns Coord
-	n = n + 1
-	return (text.byteLength() as Coord) + n
+function bump(mutates n Coord, text String) returns Coord
+	n = try n + 1 otherwise panic("out of range")
+	return try (text.byteLength() as Coord) + n otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	let copy = h.a.clone()
 	let k = bump(h.n, text: copy)
 	print("{k}\n")
@@ -6040,23 +5999,20 @@ function g(n Tally) returns Tally throws Fault
 	if n > 5 'big'
 		throw Fault.sized(n)
 	end 'big'
-
 	return n
 end 'g'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
 function combine(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'combine'
 
 function run() returns Tally throws Fault
 	var x = "original"
-
 	return combine(try g(2) otherwise throw Fault.sized(x.byteLength() as Tally), b: put(x))
 end 'run'
 
@@ -6074,6 +6030,8 @@ end 'main'
 ```
 
 <!-- test: two-cells-of-one-root-the-cure-is-a-var -->
+<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 Two `mutable` positions that name fields of one record are two cells of one root; the cure for a cell is a `var` copy stored back, since a `let` at a `mutable` position is refused.
 
 ```maxon
@@ -6088,7 +6046,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function swap(x mutable Coord, y mutable Coord)
+function swap(mutates x Coord, mutates y Coord)
 	let t = x
 	x = y
 	y = t
@@ -6120,14 +6078,14 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function swap(x mutable Coord, y mutable Coord)
+function swap(mutates x Coord, mutates y Coord)
 	let t = x
 	x = y
 	y = t
 end 'swap'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	var a = h.a
 	swap(a, y: h.b)
 	h.a = a
@@ -6148,23 +6106,21 @@ A `view` of a cell-resident `var` keeps the record it read after the `var` is re
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Store
+service Store
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(text String) returns Tally
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, text String) returns Tally
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return text.byteLength() as Tally
 	end 'keep'
 end 'Store'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -6180,6 +6136,8 @@ function main() returns ExitCode
 	let k = put(a)
 	let n = try await sink.keep(v) otherwise 0
 	print("{k} {n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
@@ -6196,23 +6154,21 @@ A `let` of a cell-resident `var` owns the record it read after the `var` is rebo
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Store
+service Store
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(text String) returns Tally
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, text String) returns Tally
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return text.byteLength() as Tally
 	end 'keep'
 end 'Store'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -6228,6 +6184,8 @@ function main() returns ExitCode
 	let k = put(a)
 	let n = try await sink.keep(w) otherwise 0
 	print("{k} {n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
@@ -6239,6 +6197,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture-of-a-cell-lent-in-the-same-call-is-refused -->
+<!-- positions: moved -->
 A closure that captures a `var` moves it in, and the same call has already lent the `var`'s cell by reference.
 
 ```maxon
@@ -6246,9 +6205,8 @@ typealias Tally = int(0 to u64.max)
 
 typealias Probe = function() returns Tally
 
-function put2(text mutable String, f Probe) returns Tally
+function put2(mutates text String, f Probe) returns Tally
 	text = "replaced"
-
 	return f()
 end 'put2'
 
@@ -6271,9 +6229,9 @@ error E3102: <fragment>:18:15: use of moved value 'a': its ownership moved to th
 The rewrite the cell cure names compiles for a `String` local: the copy is a `.clone()` in a `var`, stored back after the call.
 
 ```maxon
-function both(a mutable String, b mutable String)
-	a.append("a")
-	b.append("b")
+function both(mutates a String, mutates b String)
+	a = "{a}a"
+	b = "{b}b"
 end 'both'
 
 function main() returns ExitCode
@@ -6298,13 +6256,13 @@ A `mutable` position lends its cell only if the callee writes the parameter. `lo
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function look(a mutable String, b String) returns Tally
+function look(mutates a String, b String) returns Tally
 	return (a.byteLength() as Tally) + (b.byteLength() as Tally)
 end 'look'
 
 function main() returns ExitCode
 	var s = "abc"
-	print("{look(s, b: s)}\n")
+	print("{look(s, b: s.clone())}\n")
 	return 0
 end 'main'
 ```
@@ -6316,14 +6274,14 @@ end 'main'
 ```
 
 <!-- test: write-based-callee-assigns-its-cell -->
+<!-- positions: moved -->
 The same call is refused once `look` assigns the parameter.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function look(a mutable String, b String) returns Tally
+function look(mutates a String, b String) returns Tally
 	a = "replaced"
-
 	return b.byteLength() as Tally
 end 'look'
 
@@ -6338,18 +6296,18 @@ error E3186: <fragment>:12:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-forwarded-to-a-writer -->
+<!-- positions: moved -->
 A `mutable` parameter that is only forwarded writes through the parameter it is forwarded to, so the outer call lends its cell.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function inner(x mutable String)
+function inner(mutates x String)
 	x = "replaced"
 end 'inner'
 
-function outer(a mutable String, b String) returns Tally
+function outer(mutates a String, b String) returns Tally
 	inner(a)
-
 	return b.byteLength() as Tally
 end 'outer'
 
@@ -6369,17 +6327,17 @@ Forwarding to a `mutable` parameter that is never written writes nothing.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function inner(x mutable String) returns Tally
+function inner(mutates x String) returns Tally
 	return x.byteLength() as Tally
 end 'inner'
 
-function outer(a mutable String, b String) returns Tally
-	return inner(a) + (b.byteLength() as Tally)
+function outer(mutates a String, b String) returns Tally
+	return try inner(a) + (b.byteLength() as Tally) otherwise panic("out of range")
 end 'outer'
 
 function main() returns ExitCode
 	var s = "abc"
-	print("{outer(s, b: s)}\n")
+	print("{outer(s, b: s.clone())}\n")
 	return 0
 end 'main'
 ```
@@ -6391,22 +6349,22 @@ end 'main'
 ```
 
 <!-- test: write-based-forwarded-two-hops-to-a-writer -->
+<!-- positions: moved -->
 The written fact travels through every forwarding hop.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function innermost(x mutable String)
+function innermost(mutates x String)
 	x = "replaced"
 end 'innermost'
 
-function middle(m mutable String)
+function middle(mutates m String)
 	innermost(m)
 end 'middle'
 
-function outer(a mutable String, b String) returns Tally
+function outer(mutates a String, b String) returns Tally
 	middle(a)
-
 	return b.byteLength() as Tally
 end 'outer'
 
@@ -6426,25 +6384,23 @@ Two `mutable` parameters that forward to each other and are never written are ne
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function ping(a mutable String, b String, again bool) returns Tally
+function ping(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return pong(a, b: b, again: false)
 	end 'forward'
-
 	return b.byteLength() as Tally
 end 'ping'
 
-function pong(a mutable String, b String, again bool) returns Tally
+function pong(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return ping(a, b: b, again: false)
 	end 'forward'
-
 	return (a.byteLength() as Tally) + (b.byteLength() as Tally)
 end 'pong'
 
 function main() returns ExitCode
 	var s = "abc"
-	print("{ping(s, b: s, again: true)}\n")
+	print("{ping(s, b: s.clone(), again: true)}\n")
 	return 0
 end 'main'
 ```
@@ -6461,25 +6417,23 @@ The same pair declared in the other order.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function pong(a mutable String, b String, again bool) returns Tally
+function pong(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return ping(a, b: b, again: false)
 	end 'forward'
-
 	return (a.byteLength() as Tally) + (b.byteLength() as Tally)
 end 'pong'
 
-function ping(a mutable String, b String, again bool) returns Tally
+function ping(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return pong(a, b: b, again: false)
 	end 'forward'
-
 	return b.byteLength() as Tally
 end 'ping'
 
 function main() returns ExitCode
 	var s = "abc"
-	print("{ping(s, b: s, again: true)}\n")
+	print("{ping(s, b: s.clone(), again: true)}\n")
 	return 0
 end 'main'
 ```
@@ -6491,26 +6445,24 @@ end 'main'
 ```
 
 <!-- test: write-based-mutual-recursion-one-writes-ping-first -->
+<!-- positions: moved -->
 One member of the cycle writes the parameter, so the other writes it through the forward.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function ping(a mutable String, b String, again bool) returns Tally
+function ping(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return pong(a, b: b, again: false)
 	end 'forward'
-
 	return b.byteLength() as Tally
 end 'ping'
 
-function pong(a mutable String, b String, again bool) returns Tally
+function pong(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return ping(a, b: b, again: false)
 	end 'forward'
-
 	a = "replaced"
-
 	return b.byteLength() as Tally
 end 'pong'
 
@@ -6525,26 +6477,24 @@ error E3186: <fragment>:24:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-mutual-recursion-one-writes-pong-first -->
+<!-- positions: moved -->
 The same cycle declared in the other order.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function pong(a mutable String, b String, again bool) returns Tally
+function pong(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return ping(a, b: b, again: false)
 	end 'forward'
-
 	a = "replaced"
-
 	return b.byteLength() as Tally
 end 'pong'
 
-function ping(a mutable String, b String, again bool) returns Tally
+function ping(mutates a String, b String, again bool) returns Tally
 	if again 'forward'
 		return pong(a, b: b, again: false)
 	end 'forward'
-
 	return b.byteLength() as Tally
 end 'ping'
 
@@ -6559,12 +6509,13 @@ error E3186: <fragment>:24:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-function-value-counts-every-position -->
+<!-- positions: moved -->
 A call through a function value knows no body, so a `mutable` position counts as written even when the function the value names never writes.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function look(a mutable String, b String) returns Tally
+function look(mutates a String, b String) returns Tally
 	return (a.byteLength() as Tally) + (b.byteLength() as Tally)
 end 'look'
 
@@ -6580,13 +6531,14 @@ error E3186: <fragment>:11:12: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-interface-requirement-counts-every-position -->
+<!-- positions: moved -->
 A call through an interface requirement counts a `mutable` position as written even when every conformer only reads it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Looker
-	function look(a mutable String, b String) returns Tally
+	function look(mutates a String, b String) returns Tally
 end 'Looker'
 
 type Plain implements Looker
@@ -6596,7 +6548,7 @@ type Plain implements Looker
 		return Self{}
 	end 'create'
 
-	function look(a mutable String, b String) returns Tally
+	function look(mutates a String, b String) returns Tally
 		return (a.byteLength() as Tally) + (b.byteLength() as Tally)
 	end 'look'
 end 'Plain'
@@ -6622,14 +6574,14 @@ The written fact crosses files: the callee's file is parsed apart from the calle
 
 ```maxon
 // --- file: lib/look.maxon
-export function look(a mutable String, b String)
+export function look(mutates a String, b String)
 	print("{a.byteLength() + b.byteLength()}\n")
 end 'look'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
 	var s = "abc"
-	lib.look(s, b: s)
+	lib.look(s, b: s.clone())
 	return 0
 end 'main'
 ```
@@ -6641,11 +6593,12 @@ end 'main'
 ```
 
 <!-- test: write-based-callee-in-another-file-writes -->
+<!-- positions: moved -->
 The same call to the sibling that assigns the parameter.
 
 ```maxon
 // --- file: lib/look.maxon
-export function rewrite(a mutable String, b String)
+export function rewrite(mutates a String, b String)
 	a = "replaced"
 	print("{b}\n")
 end 'rewrite'
@@ -6662,14 +6615,14 @@ error E3186: app/<fragment>:11:14: argument 's' is read by another operand of th
 ```
 
 <!-- test: write-based-async-callee-never-writes -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 An `async` call lends its cell only if the coroutine writes the parameter.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function look(a mutable String, b String) returns Tally
+function look(mutates a String, b String) returns Tally
 	sleep(1)
-
 	return (a.byteLength() as Tally) + (b.byteLength() as Tally)
 end 'look'
 
@@ -6689,15 +6642,15 @@ end 'main'
 ```
 
 <!-- test: write-based-async-callee-writes -->
+<!-- positions: moved -->
 The coroutine that writes the parameter writes the caller's local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function look(a mutable String, b String) returns Tally
+function look(mutates a String, b String) returns Tally
 	sleep(1)
 	a = "replaced"
-
 	return b.byteLength() as Tally
 end 'look'
 
@@ -6714,10 +6667,11 @@ error E3186: <fragment>:13:27: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-two-cells-only-one-written -->
+<!-- positions: moved -->
 Two `mutable` positions name one local and the callee writes only the second: the first is a read of the local before that write.
 
 ```maxon
-function both(a mutable String, b mutable String)
+function both(mutates a String, mutates b String)
 	b = "b"
 	print("{a}\n")
 end 'both'
@@ -6734,10 +6688,11 @@ error E3186: <fragment>:9:13: argument 's' is read by another operand of this st
 ```
 
 <!-- test: write-based-two-cells-neither-written -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 Two `mutable` positions that name one local overlap nothing when the callee writes neither.
 
 ```maxon
-function both(a mutable String, b mutable String)
+function both(mutates a String, mutates b String)
 	print("{a}{b}\n")
 end 'both'
 
@@ -6757,12 +6712,14 @@ ab
 ```
 
 <!-- test: a-send-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A message operand reads a cell-resident `var`, and a later operand hands the same cell to a callee that overwrites it. The send would take the record the first operand read out of a cell that was stored into in between, so the statement is refused at the hand-over and never reaches the take.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Store
+service Store
 	var seen as Tally
 
 	static function create() returns Self
@@ -6771,14 +6728,12 @@ type Store
 
 	export function keep(text String, n Tally) returns Tally
 		self.seen = self.seen + n
-
 		return text.byteLength() as Tally
 	end 'keep'
 end 'Store'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -6800,29 +6755,30 @@ The same statement with a callee that only reads the cell lends nothing, so the 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Store
+service Store
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(text String, n Tally) returns Tally
-		self.seen = self.seen + n
-
+	export function keep(mutates self, text String, n Tally) returns Tally
+		self.seen = try self.seen + n otherwise panic("out of range")
 		return text.byteLength() as Tally
 	end 'keep'
 end 'Store'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	return text.byteLength() as Tally
 end 'put'
 
 function main() returns ExitCode
 	let sink = spawn Store.create()
 	var a = "original"
-	let n = try await sink.keep(a, n: put(a)) otherwise 0
+	let n = try await sink.keep(a.clone(), n: put(a)) otherwise 0
 	print("{n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
@@ -6834,12 +6790,14 @@ end 'main'
 ```
 
 <!-- test: a-spawn-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 A service factory operand takes a cell-resident `var` the same way a message does, so a later operand that overwrites the cell is refused before the take.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Store
+service Store
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
@@ -6851,9 +6809,8 @@ type Store
 	end 'total'
 end 'Store'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -6875,11 +6832,11 @@ A factory operand that reads the cell and a later operand whose callee only read
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Store
+service Store
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
-		return Self{seen: (text.byteLength() as Tally) + n}
+		return Self{seen: try (text.byteLength() as Tally) + n otherwise panic("out of range")}
 	end 'create'
 
 	export function total() returns Tally
@@ -6887,15 +6844,17 @@ type Store
 	end 'total'
 end 'Store'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	return text.byteLength() as Tally
 end 'put'
 
 function main() returns ExitCode
 	var a = "original"
-	let sink = spawn Store.create(a, n: put(a))
+	let sink = spawn Store.create(a.clone(), n: put(a))
 	let n = try await sink.total() otherwise 0
 	print("{n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
@@ -6907,18 +6866,18 @@ end 'main'
 ```
 
 <!-- test: an-async-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
+<!-- positions: moved -->
 A coroutine argument takes a cell-resident `var` as a message does, so a later operand that overwrites the cell is refused before the take.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function work(text String, n Tally) returns Tally
-	return (text.byteLength() as Tally) + n
+	return try (text.byteLength() as Tally) + n otherwise panic("out of range")
 end 'work'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 
@@ -6935,6 +6894,7 @@ error E3186: <fragment>:16:37: argument 'a' is read by another operand of this s
 ```
 
 <!-- test: an-async-after-an-operand-read-of-the-cell-and-a-reading-hand-over-runs -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 A coroutine argument that reads the cell and a later operand whose callee only reads it lend nothing, so the coroutine takes the record.
 
 ```maxon
@@ -6944,7 +6904,7 @@ function work(text String, n Tally) returns Tally
 	return (text.byteLength() as Tally) + n
 end 'work'
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	return text.byteLength() as Tally
 end 'put'
 
@@ -6967,13 +6927,13 @@ end 'main'
 A generic body never reassigns a `mutable T` parameter, so a template whose body does not write it through anything else lends nothing, and a sibling argument may read the same local.
 
 ```maxon
-function look(a mutable T, b T) uses T returns bool where T is Equatable
+function look(mutates a T, b T) uses T returns bool where T implements Equatable
 	return a == b
 end 'look'
 
 function main() returns ExitCode
 	var s = "ab"
-	let same = look(s, b: s)
+	let same = look(s, b: s.clone())
 	print("{same} {s}\n")
 	return 0
 end 'main'
@@ -6986,16 +6946,17 @@ true ab
 ```
 
 <!-- test: write-based-generic-template-forwarding-to-a-writer-is-refused -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 A template that forwards its `mutable T` parameter to a by-reference parameter its callee reassigns writes the caller's local.
 
 ```maxon
-function replace(x mutable String)
+function replace(mutates x String)
 	x = "replaced"
 end 'replace'
 
-function look(a mutable T, b T) uses T returns bool where T is Equatable
+function look(mutates a T, b T) uses T returns bool where T implements Equatable
 	replace(a)
-
 	return a == b
 end 'look'
 
@@ -7014,13 +6975,13 @@ error E3186: <fragment>:14:18: argument 's' is read by another operand of this s
 The fact is per parameter position of the template: the first parameter is read and the second, which is `mutable`, is never written.
 
 ```maxon
-function look(a T, b mutable T, c T) uses T returns bool where T is Equatable
+function look(a T, mutates b T, c T) uses T returns bool where T implements Equatable
 	return (a == b) and (b == c)
 end 'look'
 
 function main() returns ExitCode
 	var s = "ab"
-	let same = look(s, b: s, c: s)
+	let same = look(s.clone(), b: s, c: s.clone())
 	print("{same} {s}\n")
 	return 0
 end 'main'
@@ -7033,16 +6994,17 @@ true ab
 ```
 
 <!-- test: write-based-generic-template-second-position-written-through-a-forward-is-refused -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 The second position forwarded to a writer is refused at the second position and not the first.
 
 ```maxon
-function replace(x mutable String)
+function replace(mutates x String)
 	x = "replaced"
 end 'replace'
 
-function look(a T, b mutable T, c T) uses T returns bool where T is Equatable
+function look(a T, mutates b T, c T) uses T returns bool where T implements Equatable
 	replace(b)
-
 	return (a == b) and (b == c)
 end 'look'
 
@@ -7058,6 +7020,7 @@ error E3186: <fragment>:14:24: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-field-write-through-a-mutable-isolated-parameter-is-accepted -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 A `mutable isolated` parameter whose callee only writes a field of the record never rebinds the caller's variable, so a sibling argument may read a field of the same variable.
 
 ```maxon
@@ -7071,16 +7034,16 @@ type Box
 	end 'create'
 end 'Box'
 
-function bump(box mutable isolated Box, seen Tally) returns Tally
+function bump(mutates box Box, seen Tally) returns Tally
+	// TODO: modify blocks are not supported in minimaxon
 	modify box 'edit'
 		box.n = box.n + seen
 	end 'edit'
-
 	return seen
 end 'bump'
 
 function main() returns ExitCode
-	var a = Box.create(1) as isolated Box
+	var a = Box.create(1) as Box
 	let k = bump(a, seen: a.n)
 	print("{k} {a.n}\n")
 	return 0
@@ -7099,7 +7062,7 @@ A `unique` record behaves as an isolated one: a field write through the by-refer
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -7107,9 +7070,8 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-function bump(token mutable Token, seen Tally) returns Tally
-	token.n = token.n + seen
-
+function bump(mutates token Token, seen Tally) returns Tally
+	token.n = try token.n + seen otherwise panic("out of range")
 	return seen
 end 'bump'
 
@@ -7128,18 +7090,18 @@ end 'main'
 ```
 
 <!-- test: write-based-transitive-append-through-a-forward-is-refused -->
+<!-- positions: moved -->
 A write-through that rebinds the cell travels along the forwarding edge like a reassignment: `outer` forwards its parameter to a callee that appends to it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function inner(x mutable String)
-	x.append("!")
+function inner(mutates x String)
+	x = "{x}!"
 end 'inner'
 
-function outer(a mutable String, b String) returns Tally
+function outer(mutates a String, b String) returns Tally
 	inner(a)
-
 	return b.byteLength() as Tally
 end 'outer'
 
@@ -7154,19 +7116,20 @@ error E3186: <fragment>:16:16: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-forwarding-to-a-function-value-position-the-callee-may-write-is-refused -->
+<!-- positions: moved -->
 A parameter handed to a `mutable` position of a function value is written by the unknown body the value may name.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias Editor = function(mutable String)
 
-function shout(x mutable String)
+typealias Editor = function(mutates String)
+
+function shout(mutates x String)
 	x = "replaced"
 end 'shout'
 
-function outer(a mutable String, edit Editor, b String) returns Tally
+function outer(mutates a String, edit Editor, b String) returns Tally
 	edit(a)
-
 	return b.byteLength() as Tally
 end 'outer'
 
@@ -7185,6 +7148,7 @@ A by-value position of a function value cannot write the caller's cell, whatever
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Reader = function(String)
 
 function peek(x String)
@@ -7195,15 +7159,14 @@ function pick() returns Reader
 	return peek
 end 'pick'
 
-function outer(a mutable String, read Reader, b String) returns Tally
+function outer(mutates a String, read Reader, b String) returns Tally
 	read(a)
-
 	return b.byteLength() as Tally
 end 'outer'
 
 function main() returns ExitCode
 	var s = "abc"
-	print("{outer(s, read: pick(), b: s)}\n")
+	print("{outer(s, read: pick(), b: s.clone())}\n")
 	return 0
 end 'main'
 ```
@@ -7216,13 +7179,14 @@ abc
 ```
 
 <!-- test: write-based-forwarding-to-an-interface-requirement-position-is-refused -->
+<!-- positions: moved -->
 A parameter handed to a `mutable` position of an interface requirement is written by a conformer the call may reach.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Editor
-	function edit(text mutable String)
+	function edit(mutates text String)
 end 'Editor'
 
 type Replacer implements Editor
@@ -7232,14 +7196,13 @@ type Replacer implements Editor
 		return Self{}
 	end 'create'
 
-	function edit(text mutable String)
+	function edit(mutates text String)
 		text = "replaced"
 	end 'edit'
 end 'Replacer'
 
-function outer(a mutable String, e Editor, b String) returns Tally
+function outer(mutates a String, e Editor, b String) returns Tally
 	e.edit(a)
-
 	return b.byteLength() as Tally
 end 'outer'
 
@@ -7256,18 +7219,18 @@ error E3186: <fragment>:29:16: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-nested-outer-written-inner-not -->
+<!-- positions: moved -->
 `f(s, b: g(s))`: the outer call overwrites its cell and the inner call only reads its own, so the outer lend is read by the inner argument.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function f(a mutable String, k Tally) returns Tally
+function f(mutates a String, k Tally) returns Tally
 	a = "replaced"
-
 	return k
 end 'f'
 
-function g(x mutable String) returns Tally
+function g(mutates x String) returns Tally
 	return x.byteLength() as Tally
 end 'g'
 
@@ -7282,18 +7245,18 @@ error E3186: <fragment>:16:12: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-nested-inner-written-outer-not -->
+<!-- positions: moved -->
 The inner call overwrites its cell and the outer only reads its own: the outer cell is a read of the local before the inner write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function f(a mutable String, k Tally) returns Tally
-	return (a.byteLength() as Tally) + k
+function f(mutates a String, k Tally) returns Tally
+	return try (a.byteLength() as Tally) + k otherwise panic("out of range")
 end 'f'
 
-function g(x mutable String) returns Tally
+function g(mutates x String) returns Tally
 	x = "replaced"
-
 	return 1
 end 'g'
 
@@ -7308,20 +7271,19 @@ error E3186: <fragment>:16:20: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-nested-both-written -->
+<!-- positions: moved -->
 Both calls overwrite their cells; the outer cell is lent across the inner call, so the statement is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function f(a mutable String, k Tally) returns Tally
+function f(mutates a String, k Tally) returns Tally
 	a = "outer"
-
 	return k
 end 'f'
 
-function g(x mutable String) returns Tally
+function g(mutates x String) returns Tally
 	x = "inner"
-
 	return 1
 end 'g'
 
@@ -7336,16 +7298,17 @@ error E3186: <fragment>:18:12: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-nested-neither-written -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 Neither call writes its cell, so the nested hand-overs lend nothing and the statement runs.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function f(a mutable String, k Tally) returns Tally
+function f(mutates a String, k Tally) returns Tally
 	return (a.byteLength() as Tally) + k
 end 'f'
 
-function g(x mutable String) returns Tally
+function g(mutates x String) returns Tally
 	return x.byteLength() as Tally
 end 'g'
 
@@ -7363,14 +7326,14 @@ end 'main'
 ```
 
 <!-- test: write-based-tuple-assignment-writes-both-cells -->
+<!-- positions: moved -->
 A tuple assignment to two `mutable` parameters reassigns each, so a sibling read of the first is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function swapped(a mutable String, b mutable String, c String) returns Tally
-	(a, b) = (b, a)
-
+function swapped(mutates a String, mutates b String, c String) returns Tally
+	(a, b) = (b.clone(), a.clone())
 	return c.byteLength() as Tally
 end 'swapped'
 
@@ -7386,6 +7349,7 @@ error E3186: <fragment>:13:18: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-assignment-in-a-try-handler-writes-the-cell -->
+<!-- positions: moved -->
 An assignment inside a `try ... otherwise` handler is a write of the parameter.
 
 ```maxon
@@ -7401,11 +7365,10 @@ function mayFail(n Tally) throws Fault
 	end 'fails'
 end 'mayFail'
 
-function recover(a mutable String, b String) returns Tally
+function recover(mutates a String, b String) returns Tally
 	try mayFail(1) otherwise 'handler'
 		a = "recovered"
 	end 'handler'
-
 	return b.byteLength() as Tally
 end 'recover'
 
@@ -7420,17 +7383,17 @@ error E3186: <fragment>:24:18: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-assignment-in-a-match-arm-writes-the-cell -->
+<!-- positions: moved -->
 An assignment in a `match` arm is a write of the parameter.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function pick(a mutable String, b String, n Tally) returns Tally
+function pick(mutates a String, b String, n Tally) returns Tally
 	match n 'arms'
 		1 then a = "one"
 		default then print("other\n")
 	end 'arms'
-
 	return b.byteLength() as Tally
 end 'pick'
 
@@ -7445,16 +7408,16 @@ error E3186: <fragment>:15:15: argument 's' is read by another operand of this s
 ```
 
 <!-- test: write-based-assignment-in-a-loop-body-writes-the-cell -->
+<!-- positions: moved -->
 An assignment inside a loop body is a write of the parameter.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function spin(a mutable String, b String) returns Tally
+function spin(mutates a String, b String) returns Tally
 	for i in 0 upto 2 'loop'
 		a = "spun {i}"
 	end 'loop'
-
 	return b.byteLength() as Tally
 end 'spin'
 
@@ -7482,30 +7445,31 @@ type Box
 	end 'create'
 end 'Box'
 
-type Store
+service Store
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(box isolated Box, n Tally) returns Tally
+	export function keep(mutates self, consumes box Box, n Tally) returns Tally
 		let touched = box.n
-		self.seen = self.seen + n + touched
-
+		self.seen = try self.seen + n + touched otherwise panic("out of range")
 		return 1
 	end 'keep'
 end 'Store'
 
-function look(box mutable isolated Box) returns Tally
+function look(mutates box Box) returns Tally
 	return box.n
 end 'look'
 
 function main() returns ExitCode
 	let sink = spawn Store.create()
-	var a = Box.create(1) as isolated Box
-	let n = try await sink.keep(a, n: look(a)) otherwise 0
+	var a = Box.create(1) as Box
+	let n = try await sink.keep(a.clone(), n: look(a)) otherwise 0
 	print("{n}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
@@ -7522,23 +7486,22 @@ A callee that replaces a String field of a unique record while a sibling argumen
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Token is unique
+type Token is noncopyable
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Token'
 
-function rename(token mutable Token, seen String) returns Tally
+function rename(mutates token Token, seen String) returns Tally
 	token.label = "renamed"
-
 	return seen.byteLength() as Tally
 end 'rename'
 
 function main() returns ExitCode
 	var t = Token.create("original")
-	let k = rename(t, seen: t.label)
+	let k = rename(t, seen: t.label.clone())
 	print("{k} {t.label}\n")
 	return 0
 end 'main'
@@ -7563,15 +7526,15 @@ type Gauge
 		return Self{n: 3}
 	end 'create'
 
-	function look(by mutable Tally, other Tally) returns Tally
-		return by + other + self.n
+	function look(mutates by Tally, other Tally) returns Tally
+		return try by + other + self.n otherwise panic("out of range")
 	end 'look'
 end 'Gauge'
 
 function main() returns ExitCode
 	let g = Gauge.create()
 	var level = 4 as Tally
-	print("{g.look(level, other: level)}\n")
+	print("{g.look(level, other: level.clone())}\n")
 	return 0
 end 'main'
 ```
@@ -7583,14 +7546,15 @@ end 'main'
 ```
 
 <!-- test: write-based-ternary-arms-are-both-operands-of-the-statement -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 The arms of a conditional expression are numbered as operands in source order, whichever is taken, so a read in one arm and a by-reference write in the other are refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function put(text mutable String) returns Tally
+function put(mutates text String) returns Tally
 	text = "replaced"
-
 	return 1
 end 'put'
 

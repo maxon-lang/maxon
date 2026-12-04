@@ -1,0 +1,58 @@
+// A service's handle keeps nothing alive, so a state may hold its own handle anywhere: here in an interface value whose box
+// holds it, which maxon refuses (E4014) since its handles are counted. The owner's shutdown ends the service all the same,
+// and its finish runs before the owner's wait returns.
+//> finish
+//> main ends
+interface Pokes
+	function poke() returns Count
+end 'Pokes'
+
+type Nothing implements Pokes
+	export var n as Count
+
+	static function make() returns Self
+		return Self{n: 0}
+	end 'make'
+
+	function poke() returns Count
+		return self.n
+	end 'poke'
+end 'Nothing'
+
+type Holds implements Pokes
+	export var h as Loop.handle
+
+	static function make(consumes h Loop.handle) returns Self
+		return Self{h: h}
+	end 'make'
+
+	function poke() returns Count
+		return 7
+	end 'poke'
+end 'Holds'
+
+service Loop implements Ends
+	var n as Count
+	var cb as Pokes
+
+	static function create() returns Self
+		return Self{n: 0, cb: Nothing.make()}
+	end 'create'
+
+	export function install(mutates self)
+		self.cb = Holds.make(self.handle)
+	end 'install'
+
+	function finish(consumes self)
+		print("finish\n")
+	end 'finish'
+end 'Loop'
+
+function main() returns ExitCode
+	let l = spawn Loop.create()
+	try l.install() otherwise panic("send")
+	l.handle.shutdown()
+	l.wait()
+	print("main ends\n")
+	return 0
+end 'main'

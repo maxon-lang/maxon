@@ -1,0 +1,49 @@
+// A 256-bit vector operation (__Raw.vector256...) faults on a processor without AVX2, and instruction selection takes its
+// instructions for a function at level avx2 alone: the function's first statement is the marker __Raw.avx2Level(), which a value of
+// the type does not imply. A function without it that calls one is refused where it calls (the first call of each function ends
+// its check), and so is a closure, whose body is a function of its own at the baseline, in a function at level avx2. A function with
+// the marker, and a 128-bit vector operation without it, are not.
+// expect-error: E3982 at 18:16
+// expect-error: E3982 at 25:8
+// expect-error: E3982 at 43:37
+
+typealias Step = function()
+
+function make(f Step) returns Count
+	f()
+	return 0
+end 'make'
+
+function plain(address Count) returns Count
+	let v = __Raw.vector256Load(address, offset: 0)
+	__Raw.vector256Store(address, offset: 32, value: v)
+	return 0
+end 'plain'
+
+function joined(address Count) returns Count
+	let half = __Raw.vectorLoad(address, offset: 0)
+	__Raw.vector256Store(address, offset: 32, value: __Raw.vector256Broadcast128(half))
+	return 0
+end 'joined'
+
+function marked(address Count) returns Count
+	__Raw.avx2Level()
+	let v = __Raw.vector256Load(address, offset: 0)
+	__Raw.vector256Store(address, offset: 32, value: v)
+	return 0
+end 'marked'
+
+function narrow(address Count) returns Count
+	let v = __Raw.vectorLoad(address, offset: 0)
+	return __Raw.vectorWord(v, lane: 1)
+end 'narrow'
+
+function closure(address Count) returns Count
+	__Raw.avx2Level()
+	return make(function() gives __Raw.vector256Store(address, offset: 32, value: __Raw.vector256Load(address, offset: 0)))
+end 'closure'
+
+function main() returns ExitCode
+	__Raw.avx2Level()
+	return ((plain(0) and joined(0) and marked(0) and narrow(0) and closure(0)) and 0xFF) as ExitCode
+end 'main'

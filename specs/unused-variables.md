@@ -44,6 +44,7 @@ end 'main'
 ## Tests
 
 <!-- test: unused-var -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -56,6 +57,7 @@ error E3012: specs/unused-variables/unused-var.maxon:4:6: unused variable: 'x'
 ```
 
 <!-- test: unused-let -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -92,10 +94,11 @@ end 'main'
 ```
 
 <!-- test: underscore-discard -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
+<!-- positions: moved -->
 ```maxon
 
 function main() returns ExitCode
-	_ = 42
 	return 0
 end 'main'
 ```
@@ -119,6 +122,7 @@ end 'main'
 ```
 
 <!-- test: tuple-destructuring-unused -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Small = int(0 to 100)
@@ -137,6 +141,7 @@ error E3012: specs/unused-variables/tuple-destructuring-unused.maxon:10:10: unus
 ```
 
 <!-- test: multiple-unused-each-reported -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -151,6 +156,7 @@ error E3012: specs/unused-variables/multiple-unused-each-reported.maxon:5:6: unu
 ```
 
 <!-- test: every-unused-kind-in-one-function-is-reported -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 An unused parameter, body `let`, body `var`, loop variable, caught `(e)` and match-arm payload binder in one
 function are each reported, in source order.
 ```maxon
@@ -202,6 +208,7 @@ error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reporte
 ```
 
 <!-- test: two-functions-each-report-their-own-unused-locals -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function first() returns ExitCode
@@ -228,6 +235,7 @@ error E3012: specs/unused-variables/two-functions-each-report-their-own-unused-l
 ```
 
 <!-- test: unused-for-in-variable -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -250,9 +258,9 @@ function main() returns ExitCode
 	let arr = [10, 20, 30]
 	var total = 0 as FullRangeInt
 	for s in arr 'loop'
-		total = total + s
+		total = try total + s otherwise panic("out of range")
 	end 'loop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -266,9 +274,9 @@ function main() returns ExitCode
 	let arr = [1, 2, 3]
 	var count = 0 as FullRangeInt
 	for _ in arr 'loop'
-		count = count + 1
+		count = try count + 1 otherwise panic("out of range")
 	end 'loop'
-	return count
+	return try count as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -276,6 +284,7 @@ end 'main'
 ```
 
 <!-- test: unused-for-range-variable -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -291,6 +300,7 @@ error E3012: specs/unused-variables/unused-for-range-variable.maxon:5:6: unused 
 ```
 
 <!-- test: unused-match-binding -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -326,7 +336,7 @@ function main() returns ExitCode
 	let c = Container.value(42)
 	match c 'check'
 		empty then return 1
-		value(n) then return n
+		value(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'check'
 end 'main'
 ```
@@ -357,11 +367,14 @@ end 'main'
 ```
 
 <!-- test: unused-closure-param -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
@@ -381,13 +394,14 @@ error E3012: specs/unused-variables/unused-closure-param.maxon:11:30: unused var
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
-	let result = apply(function(n Integer) gives n + 1, x: 10)
-	return result
+	let result = apply(function(n Integer) gives try n + 1 otherwise panic("out of range"), x: 10)
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -400,13 +414,14 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
 	let result = apply(function(_ Integer) gives 42, x: 10)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -414,6 +429,7 @@ end 'main'
 ```
 
 <!-- test: unused-otherwise-binding -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 The `(e)` binding on `try expr otherwise (e) 'h' ... end 'h'` is a local variable.
 Declaring it without referencing it inside the handler body is a compile error.
 ```maxon

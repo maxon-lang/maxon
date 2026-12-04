@@ -72,7 +72,6 @@ end 'halves'
 
 function main() returns ExitCode
 	let value = 0x0123456789ABCDEF
-
 	if not halves(rotateLeftBy1(value), high: 0x02468ACF, low: 0x13579BDE) 'left1'
 		return 1
 	end 'left1'
@@ -97,7 +96,6 @@ function main() returns ExitCode
 	if not halves(rotateRightBy63(value), high: 0x02468ACF, low: 0x13579BDE) 'right63'
 		return 8
 	end 'right63'
-
 	return 42
 end 'main'
 ```
@@ -132,7 +130,6 @@ end 'halves'
 
 function main() returns ExitCode
 	let value = 0x8000000000000001
-
 	if not halves(rotateLeftBy1(value), high: 0, low: 3) 'left1'
 		return 1
 	end 'left1'
@@ -145,7 +142,6 @@ function main() returns ExitCode
 	if not halves(rotateRightBy8(value), high: 0x01800000, low: 0) 'right8'
 		return 4
 	end 'right8'
-
 	return 42
 end 'main'
 ```
@@ -157,7 +153,9 @@ end 'main'
 Rotates by a variable count whose type is `int(1 to 63)`, at both ends of the range and in between. The count reaches the rotate as an argument chosen at run time, so nothing about it is folded.
 ```maxon
 typealias Word = bits(64)
+
 typealias Step = int(0 to 3)
+
 typealias RotateCount = int(1 to 63)
 
 function rotateLeftBy(word Word, n RotateCount) returns Word
@@ -178,7 +176,6 @@ function countFor(step Step) returns RotateCount
 	if step == 2 'thirtyTwo'
 		return 32
 	end 'thirtyTwo'
-
 	return 63
 end 'countFor'
 
@@ -188,7 +185,6 @@ end 'halves'
 
 function main() returns ExitCode
 	let value = 0x0123456789ABCDEF
-
 	if not halves(rotateLeftBy(value, n: countFor(0)), high: 0x02468ACF, low: 0x13579BDE) 'left1'
 		return 1
 	end 'left1'
@@ -213,7 +209,6 @@ function main() returns ExitCode
 	if not halves(rotateRightBy(value, n: countFor(3)), high: 0x02468ACF, low: 0x13579BDE) 'right63'
 		return 8
 	end 'right63'
-
 	return 42
 end 'main'
 ```
@@ -240,14 +235,12 @@ end 'halves'
 
 function main() returns ExitCode
 	let value = 0x0123456789ABCDEF
-
 	if not halves(rotateLeftByEight(value), high: 0x23456789, low: 0xABCDEF01) 'left'
 		return 1
 	end 'left'
 	if not halves(rotateRightByThree(value), high: 0xE02468AC, low: 0xF13579BD) 'right'
 		return 2
 	end 'right'
-
 	return 42
 end 'main'
 ```
@@ -272,7 +265,6 @@ function main() returns ExitCode
 	if not halves(joined(0x0123456789ABCDEF, b: 0x1122334455667788), high: 0x23456789, low: 0xABCDEF11) 'joined'
 		return 1
 	end 'joined'
-
 	return 42
 end 'main'
 ```
@@ -297,7 +289,6 @@ function main() returns ExitCode
 	if not halves(lookalike(0x0123456789ABCDEF), high: 0x23456789, low: 0xABCDEF02) 'lookalike'
 		return 1
 	end 'lookalike'
-
 	return 42
 end 'main'
 ```
@@ -311,14 +302,13 @@ end 'main'
 typealias Num = int(i64.min to i64.max)
 
 function lookalike(x Num) returns Num
-	return (x shl 8) or (x shr 56)
+	return (try x shl 8 otherwise panic("out of range")) or (x shr 56)
 end 'lookalike'
 
 function main() returns ExitCode
 	if lookalike(-2) != -1 'smeared'
 		return 1
 	end 'smeared'
-
 	return 42
 end 'main'
 ```
@@ -330,6 +320,7 @@ end 'main'
 With `n` declared `int(0 to 63)`, `64 - n` reaches 64 and the guarded right shift saturates to 0 there. So at `n = 0` the pair is `word xor 0`, which is `word`; a rotate-by-zero of both halves under `xor` would be 0.
 ```maxon
 typealias Word = bits(64)
+
 typealias Reach = int(0 to 63)
 
 function lookalike(word Word, n Reach) returns Word
@@ -341,7 +332,7 @@ function orLookalike(word Word, n Reach) returns Word
 end 'orLookalike'
 
 function reachFor(step Reach) returns Reach
-	return (step * 8) as Reach
+	return try (step * 8) as Reach otherwise panic("out of range")
 end 'reachFor'
 
 function halves(word Word, high Word, low Word) returns bool
@@ -350,7 +341,6 @@ end 'halves'
 
 function main() returns ExitCode
 	let value = 0x0123456789ABCDEF
-
 	if not halves(lookalike(value, n: reachFor(0)), high: 0x01234567, low: 0x89ABCDEF) 'xorZero'
 		return 1
 	end 'xorZero'
@@ -360,7 +350,6 @@ function main() returns ExitCode
 	if not halves(lookalike(value, n: reachFor(1)), high: 0x23456789, low: 0xABCDEF01) 'xorEight'
 		return 3
 	end 'xorEight'
-
 	return 42
 end 'main'
 ```
@@ -380,35 +369,29 @@ end 'halves'
 function rotateKeepingShift(word Word) returns bool
 	let high = word shl 8
 	let rotated = high or (word shr 56)
-
 	if not halves(rotated, high: 0x23456789, low: 0xABCDEF01) 'rotated'
 		return false
 	end 'rotated'
-
 	return halves(high, high: 0x23456789, low: 0xABCDEF00)
 end 'rotateKeepingShift'
 
 function rotateRightKeepingShift(word Word) returns bool
 	let low = word shl 56
 	let rotated = (word shr 8) or low
-
 	if not halves(rotated, high: 0xEF012345, low: 0x6789ABCD) 'rotated'
 		return false
 	end 'rotated'
-
 	return halves(low, high: 0xEF000000, low: 0)
 end 'rotateRightKeepingShift'
 
 function main() returns ExitCode
 	let value = 0x0123456789ABCDEF
-
 	if not rotateKeepingShift(value) 'left'
 		return 1
 	end 'left'
 	if not rotateRightKeepingShift(value) 'right'
 		return 2
 	end 'right'
-
 	return 42
 end 'main'
 ```
@@ -428,24 +411,20 @@ end 'halves'
 function rotateWhen(word Word, joined bool) returns Word
 	let left = word shl 8
 	let right = word shr 56
-
 	if joined 'joined'
 		return left or right
 	end 'joined'
-
 	return left
 end 'rotateWhen'
 
 function main() returns ExitCode
 	let value = 0x0123456789ABCDEF
-
 	if not halves(rotateWhen(value, joined: true), high: 0x23456789, low: 0xABCDEF01) 'taken'
 		return 1
 	end 'taken'
 	if not halves(rotateWhen(value, joined: false), high: 0x23456789, low: 0xABCDEF00) 'skipped'
 		return 2
 	end 'skipped'
-
 	return 42
 end 'main'
 ```
@@ -457,7 +436,9 @@ end 'main'
 With `n` declared `int(1 to 63)`, the right rotate is written `(x shr n) or (x shl (64 - n))` and `(x shl (64 - n)) or (x shr n)`, the left rotate `(x shl n) or (x shr (64 - n))` and `(x shr (64 - n)) or (x shl n)`. Each spelling gives the one answer for its direction: over `0x0123456789ABCDEF`, right by 8 is `0xEF012345 6789ABCD` and left by 8 is `0x23456789ABCDEF01`.
 ```maxon
 typealias Word = bits(64)
+
 typealias Step = int(0 to 1)
+
 typealias RotateCount = int(1 to 63)
 
 function rotateRightShiftFirst(word Word, n RotateCount) returns Word
@@ -480,7 +461,6 @@ function countFor(step Step) returns RotateCount
 	if step == 0 'eight'
 		return 8
 	end 'eight'
-
 	return 63
 end 'countFor'
 
@@ -490,7 +470,6 @@ end 'halves'
 
 function main() returns ExitCode
 	let value = 0x0123456789ABCDEF
-
 	if not halves(rotateRightShiftFirst(value, n: countFor(0)), high: 0xEF012345, low: 0x6789ABCD) 'rightFirst8'
 		return 1
 	end 'rightFirst8'
@@ -512,7 +491,6 @@ function main() returns ExitCode
 	if not halves(rotateLeftShiftLast(value, n: countFor(1)), high: 0x8091A2B3, low: 0xC4D5E6F7) 'leftLast63'
 		return 7
 	end 'leftLast63'
-
 	return 42
 end 'main'
 ```

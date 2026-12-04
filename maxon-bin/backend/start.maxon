@@ -1,0 +1,215 @@
+// How main starts, which the link decides by what the program's live code reaches (SchedulerChoice): a program that uses
+// the scheduler runs main as a green thread, by the runtime's mainRun, and one that does not calls main on the main thread's
+// own stack, with no scheduler, monitor or thread of its own, and links none of the scheduler's code. The entry stub calls
+// rt.runMain either way. The scheduler's routines that code outside it names have a form for a program of one thread, which
+// the link puts in their place: the blocking call's bracket and the exit claim do nothing, since no other thread can take a
+// processor or stop one, and Process.setExitCode keeps its code in the stub's data rather than in the scheduler's record.
+
+// runMainSymbol is what the entry calls to run main: with the scheduler, mainRun (or mainRunCounted) with rt.mainGreen.
+let runMainSymbol = "rt.runMain"
+
+// mainAloneSymbol is rt.runMain without the scheduler: it calls main, or each test, by rt.mainGreen, and gives the code that
+// Process.setExitCode set last in place of main's.
+let mainAloneSymbol = "rt.mainAlone"
+
+// The single-thread forms of the scheduler's routines are named in maxon-bin/ir/linkswaps.maxon (ir.schedulerSwaps), which this
+// link's substitutes and the inliner's refusal both read.
+
+let pinDepthSymbol = "g.pinDepth"
+
+// exitCodeSymbol and exitSetSymbol are the code that Process.setExitCode set last in a program without the scheduler, and
+// whether it set one.
+let exitCodeSymbol = "g.exitCode"
+
+let exitSetSymbol = "g.exitSet"
+
+// schedulerChoice is how the link decides whether a program runs the scheduler. The first witness is rt.stackSwitch: running
+// a green thread and leaving one are the only switches of a stack, so a behaviour, a coroutine, a sleep, a yield and an await
+// each reach it, through the runtime's code that starts or parks a green thread, and nothing else does once the scheduler's
+// routines that other code names are in their single-thread form. The other is rt.schedCounter: Scheduler.counters() reads
+// the scheduler's counts, so asking installs the scheduler, as maxon's does, and what main does after it, a print's bracket
+// among it, is counted. A build that does not honour the hash environment (--hash-env) settles the swaps that make the
+// program read neither MAXON_HASH_SEED nor MAXON_HASH_TIER (ir.hashEnvironmentSwaps).
+export function schedulerChoice(honoursHashEnvironment bool, countsBoundsTests bool) returns SchedulerChoice
+	var substitutes = SubstituteList.create(0)
+	substitutes.push(Substitute.make(runMainSymbol, alone: mainAloneSymbol))
+	for swap in ir.schedulerSwaps() 'swaps'
+		substitutes.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
+	end 'swaps'
+	var witnesses = ast.StringList.create(0)
+	witnesses.push(ir.rtSymbol(ir.Rt.rtStackSwitch))
+	witnesses.push(ir.rtSymbol(ir.Rt.rtSchedCounter))
+	var settled = SubstituteList.create(0)
+	if not honoursHashEnvironment 'hashEnvironment'
+		for swap in ir.hashEnvironmentSwaps() 'swaps'
+			settled.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
+		end 'swaps'
+	end 'hashEnvironment'
+	if countsBoundsTests 'boundsTests'
+		for swap in ir.boundsTestsSwaps() 'swaps'
+			settled.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
+		end 'swaps'
+	end 'boundsTests'
+	return SchedulerChoice.make(witnesses, substitutes: substitutes, options: linkOptions(honoursHashEnvironment), settled: settled)
+end 'schedulerChoice'
+
+// linkOptions are the runtime's parts that a link takes only where the live code reaches each one's witness, from the one list
+// of them (ir.linkOptions), which the inliner also reads, and in a build that honours the hash environment the making of the
+// hash state before main (ir.hashStartOption), which any other build settles as nothing.
+function linkOptions(honoursHashEnvironment bool) returns LinkOptionList
+	var options = LinkOptionList.create(0)
+	var all = ir.linkOptions()
+	if honoursHashEnvironment then all.push(ir.hashStartOption())
+	for option in all 'options'
+		var substitutes = SubstituteList.create(0)
+		for swap in option.swaps 'swaps'
+			substitutes.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
+		end 'swaps'
+		options.push(LinkOption.make(ir.rtSymbol(option.witness), substitutes: substitutes))
+	end 'options'
+	return options
+end 'linkOptions'
+
+// emitStartData reserves the words of Process.setExitCode, of the pins in a program without the scheduler, and of the
+// processor's features that rt.cpuAtStart stores.
+function emitStartData(mutates u CodeUnit, options RuntimeOptions)
+	u.defineData(ir.rtSymbol(ir.Rt.rtCpuFeatures), size: wordBytes)
+	u.defineData(exitCodeSymbol, size: wordBytes)
+	u.defineData(exitSetSymbol, size: wordBytes)
+	u.defineData(pinDepthSymbol, size: wordBytes)
+end 'emitStartData'
+
+// keepDebugStreamNames puts the table of the names of a build given --debugstream in the entry unit's data, as maxon's build
+// carries it, the table a monitor finds in the executable by its magic and resolves a log event's name by
+// (RuntimeOptions.debugStreamNames). The link keeps a piece of data that live code refers to, so the entry's first instruction
+// takes the table's address into the register its next one sets.
+function keepDebugStreamNames(mutates u CodeUnit, options RuntimeOptions, a ast.TargetArch)
+	if options.debugStreamNames.byteLength() == 0 then return
+	let at = u.data.textOffset(options.debugStreamNames)
+	if a == arm64Arch 'arm64'
+		u.asm.arm64AddressData(stubTemp, dataOffset: at)
+	end 'arm64' else 'x64'
+		u.asm.leaData(rax, dataOffset: at)
+	end 'x64'
+end 'keepDebugStreamNames'
+
+// emitStartRoutines writes rt.mainGreen, which calls main, and the two ways of running it, each a section that the link keeps
+// only when the program's way names it, with the single-thread forms of the scheduler's routines. With the scheduler, an
+// executable that counts its allocations runs main by mainRunCounted, which comes back to the entry for the count once main has
+// returned, where any other ends the process there. Besides the convention's argument and result they work in the routines'
+// work register.
+function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCalls, count bool)
+	if calls.reportsBoundsTests 'bounds'
+		u.defineData(ir.rtSymbol(ir.Rt.rtBoundsTests), size: wordBytes)
+		u.beginSection()
+		u.defineCode(ir.reportBoundsAtExitSymbol)
+		setLeafStack(u, a: a)
+		rLoadSymbol(u, a: a, dst: rArgWord, symbol: ir.rtSymbol(ir.Rt.rtBoundsTests))
+		rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtReportBoundsTests))
+	end 'bounds'
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtMainGreen))
+	emitMainGreen(u, a: a, calls: calls)
+	u.beginSection()
+	u.defineCode(runMainSymbol)
+	rEnterStub(u, a: a)
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtCpuAtStart))
+	rAddress(u, a: a, dst: rArg, symbol: ir.rtSymbol(ir.Rt.rtMainGreen))
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtMainRunCounted if count else ir.Rt.rtMainRun))
+	rLeaveStub(u, a: a)
+	rRet(u, a: a)
+	u.beginSection()
+	u.defineCode(mainAloneSymbol)
+	let mains = u.asm.newLabel()
+	rEnterStub(u, a: a)
+	// The processor's features are stored first, before the hash state or main can read them, as rt.runMain does.
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtCpuAtStart))
+	// A build given --hash-env makes the hash state before main, as runMainGreen does (rt.hashAtStart, which the link
+	// makes nothing, rt.unbracketed, in any other build and where nothing else reaches the hash state).
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtHashAtStart))
+	rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtMainGreen))
+	rLoadSymbol(u, a: a, dst: rWork, symbol: exitSetSymbol)
+	rTest(u, a: a, left: rWork, right: rWork)
+	rBranch(u, a: a, cond: MCond.equal, label: mains)
+	rLoadSymbol(u, a: a, dst: rResult, symbol: exitCodeSymbol)
+	u.asm.bind(mains)
+	rLeaveStub(u, a: a)
+	rRet(u, a: a)
+	u.beginSection()
+	u.defineCode(ir.setExitCodeAloneSymbol)
+	setLeafStack(u, a: a)
+	rStoreSymbol(u, a: a, symbol: exitCodeSymbol, src: rArg)
+	rMovImm(u, a: a, dst: rWork, imm: 1)
+	rStoreSymbol(u, a: a, symbol: exitSetSymbol, src: rWork)
+	rRet(u, a: a)
+	u.beginSection()
+	u.defineCode(ir.unbracketedSymbol)
+	setLeafStack(u, a: a)
+	rRet(u, a: a)
+	emitPinsAlone(u, a: a)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtCopyBytes))
+	emitCopyBytes(u, a: a)
+end 'emitStartRoutines'
+
+// setLeafStack says what a routine that makes no frame and calls nothing takes of the stack below its caller's stack pointer,
+// as a compiled leaf's (stackTaken): the return address on x64, nothing on arm64. The link reads it where it puts the routine
+// in place of a runtime function that a section whose stack depth it needs calls (a link's substitute, linkswaps.maxon).
+function setLeafStack(mutates u CodeUnit, a ast.TargetArch)
+	u.setSectionStack(wordBytes if a == ast.TargetArch.x64 else 0)
+end 'setLeafStack'
+
+// emitPinsAlone writes the single-thread forms of the pins, each a section of its own.
+function emitPinsAlone(mutates u CodeUnit, a ast.TargetArch)
+	u.beginSection()
+	u.defineCode(ir.pinAloneSymbol)
+	setLeafStack(u, a: a)
+	rLoadSymbol(u, a: a, dst: rWork, symbol: pinDepthSymbol)
+	rAddImm(u, a: a, dst: rWork, imm: 1)
+	rStoreSymbol(u, a: a, symbol: pinDepthSymbol, src: rWork)
+	rMovImm(u, a: a, dst: rResult, imm: 1)
+	rRet(u, a: a)
+	u.beginSection()
+	u.defineCode(ir.unpinAloneSymbol)
+	setLeafStack(u, a: a)
+	let unheld = u.asm.newLabel()
+	rLoadSymbol(u, a: a, dst: rWork, symbol: pinDepthSymbol)
+	rTest(u, a: a, left: rWork, right: rWork)
+	rBranch(u, a: a, cond: MCond.equal, label: unheld)
+	rAddImm(u, a: a, dst: rWork, imm: -1)
+	rStoreSymbol(u, a: a, symbol: pinDepthSymbol, src: rWork)
+	rRet(u, a: a)
+	u.asm.bind(unheld)
+	rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtPinUnheld))
+	u.beginSection()
+	u.defineCode(ir.pinDepthAloneSymbol)
+	setLeafStack(u, a: a)
+	rLoadSymbol(u, a: a, dst: rResult, symbol: pinDepthSymbol)
+	rRet(u, a: a)
+end 'emitPinsAlone'
+
+// emitCopyBytes writes rt.copyBytes, which __Raw.copyBytes calls by the internal convention with the source, the target
+// and the count: the copy routines' copy (rCopyBytes), whose registers every call may leave holding anything. The count is
+// above 0 and the two places do not overlap, which the caller sees to.
+function emitCopyBytes(mutates u CodeUnit, a ast.TargetArch)
+	rMov(u, a: a, dst: rCopyFrom, src: rArg)
+	rMov(u, a: a, dst: rCopyTo, src: rArgWord)
+	rMov(u, a: a, dst: rSecond, src: rArgThird)
+	rCopyBytes(u, a: a)
+	rRet(u, a: a)
+end 'emitCopyBytes'
+
+// emitMainGreen writes rt.mainGreen, the code main's green thread runs, which greenMain calls by the internal convention
+// with the green thread, and which rt.mainAlone calls: it calls the program's entry, main or an executable of tests'
+// __maxon_test_main, whose result is the exit code.
+function emitMainGreen(mutates u CodeUnit, a ast.TargetArch, calls EntryCalls)
+	rEnterStub(u, a: a)
+	rCallSymbol(u, a: a, symbol: calls.symbol)
+	if calls.reportsBoundsTests 'bounds'
+		rMov(u, a: a, dst: rArg, src: rResult)
+		rLoadSymbol(u, a: a, dst: rArgWord, symbol: ir.rtSymbol(ir.Rt.rtBoundsTests))
+		rCallSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtReportBoundsTests))
+	end 'bounds'
+	rLeaveStub(u, a: a)
+	rRet(u, a: a)
+end 'emitMainGreen'

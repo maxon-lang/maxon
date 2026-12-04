@@ -27,8 +27,8 @@ type Point
 end 'Point'
 
 function main() returns ExitCode
-	@heap let p = Point.create(1, y: 2)
-	return p.x
+	let p = Point.create(1, y: 2)
+	return try p.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -49,9 +49,9 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	@heap let a = Box.create(42)
+	let a = Box.create(42)
 	let b = a
-	return b.value
+	return try b.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -75,7 +75,7 @@ function main() returns ExitCode
 	var t = Tag.create(1)
 	t = Tag.create(2)
 	t = Tag.create(3)
-	return t.id
+	return try t.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -98,10 +98,10 @@ end 'Widget'
 function main() returns ExitCode
 	var result = 0 as Integer
 	if true 'inner'
-		@heap let w = Widget.create(7)
+		let w = Widget.create(7)
 		result = w.id
 	end 'inner'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -128,7 +128,7 @@ end 'makeToken'
 
 function main() returns ExitCode
 	let tok = makeToken(99)
-	return tok.kind
+	return try tok.kind as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -152,7 +152,7 @@ function main() returns ExitCode
 	var a = Num.create(10)
 	let b = a
 	a = Num.create(20)
-	return b.v + a.v
+	return try b.v + a.v otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -176,11 +176,11 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var i = 0 as Integer
 	while i < 4 'loop'
-		@heap let c = Counter.create(i)
-		total = total + c.n
+		let c = Counter.create(i)
+		total = try total + c.n otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -203,7 +203,7 @@ end 'Step'
 function main() returns ExitCode
 	var i = 0 as Integer
 	while i < 10 'loop'
-		@heap let s = Step.create(i)
+		let s = Step.create(i)
 		if s.val == 3 'stop'
 			break
 		end 'stop'
@@ -233,14 +233,14 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var i = 0 as Integer
 	while i < 5 'loop'
-		@heap let item = Item.create(i)
+		let item = Item.create(i)
 		i = i + 1
 		if item.v == 2 'skip'
 			continue
 		end 'skip'
-		total = total + item.v
+		total = try total + item.v otherwise panic("out of range")
 	end 'loop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -264,14 +264,14 @@ type Outer
 	export var child as Inner
 
 	static function create(child Inner) returns Self
-		return Self{child: child}
+		return Self{child: child.clone()}
 	end 'create'
 end 'Outer'
 
 function main() returns ExitCode
 	let inner = Inner.create(55)
 	let outer = Outer.create(inner)
-	return outer.child.val
+	return try outer.child.val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -295,7 +295,7 @@ type B
 	export var a as A
 
 	static function create(a A) returns Self
-		return Self{a: a}
+		return Self{a: a.clone()}
 	end 'create'
 end 'B'
 
@@ -303,13 +303,13 @@ type C
 	export var b as B
 
 	static function create(b B) returns Self
-		return Self{b: b}
+		return Self{b: b.clone()}
 	end 'create'
 end 'C'
 
 function main() returns ExitCode
 	let c = C.create(B.create(A.create(7)))
-	return c.b.a.n
+	return try c.b.a.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -332,20 +332,20 @@ end 'Payload'
 type Container
 	export var payload as Payload
 
-	function setPayload(p Payload)
-		payload = p
+	function setPayload(mutates self, p Payload)
+		payload = p.clone()
 	end 'setPayload'
 
 	static function create(payload Payload) returns Self
-		return Self{payload: payload}
+		return Self{payload: payload.clone()}
 	end 'create'
 end 'Container'
 
 function main() returns ExitCode
 	let old = Payload.create(1)
-	let c = Container.create(old)
+	var c = Container.create(old)
 	c.setPayload(Payload.create(2))
-	return c.payload.data
+	return try c.payload.data as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -368,21 +368,21 @@ end 'Val'
 type Holder
 	export var v as Val
 
-	function set(newV Val)
-		v = newV
+	function set(mutates self, newV Val)
+		v = newV.clone()
 	end 'set'
 
 	static function create(v Val) returns Self
-		return Self{v: v}
+		return Self{v: v.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create(Val.create(0))
+	var h = Holder.create(Val.create(0))
 	h.set(Val.create(10))
 	h.set(Val.create(20))
 	h.set(Val.create(30))
-	return h.v.n
+	return try h.v.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -405,13 +405,13 @@ end 'Node'
 typealias NodeArray = Array with Node
 
 function main() returns ExitCode
-	let arr = NodeArray.create(0)
+	var arr = NodeArray.create(0)
 	if true 'scope'
 		let n = Node.create(10)
 		arr.push(n)
 	end 'scope'
 	let got = try arr.get(0) otherwise Node.create(-1)
-	return got.id
+	return try got.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -434,13 +434,11 @@ end 'Node'
 typealias NodeArray = Array with Node
 
 function main() returns ExitCode
-	let arr = NodeArray.create(0)
+	var arr = NodeArray.create(0)
 	arr.push(Node.create(1))
 	arr.push(Node.create(2))
-	let popped = try arr.remove(arr.count() - 1) otherwise 'err'
-		return 99
-	end 'err'
-	return (arr.count() as Integer) + popped.id - popped.id
+	let popped = arr.remove(arr.count() - 1)
+	return try (arr.count() as Integer) + popped.id - popped.id otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -463,11 +461,11 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(50))
-	try arr.set(0, value: Item.create(99)) otherwise panic("test invariant: set OOB")
-	let got = try arr.get(0) otherwise Item.create(-1)
-	return got.value
+	arr.set(0, value: Item.create(99))
+	let got = arr.get(0)
+	return try got.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -490,12 +488,12 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(1))
 	arr.push(Item.create(2))
 	arr.push(Item.create(3))
 	arr.clear()
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -518,7 +516,7 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function fill() returns Integer
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(10))
 	arr.push(Item.create(20))
 	arr.push(Item.create(30))
@@ -527,7 +525,7 @@ end 'fill'
 
 function main() returns ExitCode
 	let n = fill()
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -550,7 +548,7 @@ end 'Entry'
 typealias EntryArray = Array with Entry
 
 function main() returns ExitCode
-	let arr = EntryArray.create(0)
+	var arr = EntryArray.create(0)
 	var i = 0 as Integer
 	while i < 5 'push'
 		arr.push(Entry.create(i))
@@ -558,12 +556,10 @@ function main() returns ExitCode
 	end 'push'
 	var total = 0 as Integer
 	while arr.count() > 0 'pop'
-		let e = try arr.remove(0) otherwise 'err'
-			return 99
-		end 'err'
-		total = total + e.key
+		let e = arr.remove(0)
+		total = try total + e.key otherwise panic("out of range")
 	end 'pop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -586,14 +582,14 @@ end 'Val'
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
-	let arr = ValArray.create(0)
+	var arr = ValArray.create(0)
 	arr.push(Val.create(10))
 	arr.push(Val.create(30))
 	arr.insert(1, value: Val.create(20))
-	let a = try arr.get(0) otherwise Val.create(-1)
-	let b = try arr.get(1) otherwise Val.create(-1)
-	let c = try arr.get(2) otherwise Val.create(-1)
-	return a.n + b.n + c.n
+	let a = arr.get(0)
+	let b = arr.get(1)
+	let c = arr.get(2)
+	return try a.n + b.n + c.n otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -616,14 +612,12 @@ end 'Val'
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
-	let arr = ValArray.create(0)
+	var arr = ValArray.create(0)
 	arr.push(Val.create(1))
 	arr.push(Val.create(2))
 	arr.push(Val.create(3))
-	let removed = try arr.remove(1) otherwise 'err'
-		return 99
-	end 'err'
-	return removed.n + (arr.count() as Integer)
+	let removed = arr.remove(1)
+	return try removed.n + (arr.count() as Integer) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -647,17 +641,17 @@ type Wrapper
 	export var inner as Inner
 
 	static function create(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Wrapper'
 
 typealias WrapperArray = Array with Wrapper
 
 function main() returns ExitCode
-	let arr = WrapperArray.create(0)
+	var arr = WrapperArray.create(0)
 	arr.push(Wrapper.create(Inner.create(1)))
 	arr.push(Wrapper.create(Inner.create(2)))
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -678,16 +672,16 @@ type Step
 end 'Step'
 
 function compute(flag bool) returns Integer
-	@heap let outer = Step.create(1)
+	let outer = Step.create(1)
 	if flag 'inner'
-		@heap let inner = Step.create(2)
-		return outer.n + inner.n
+		let inner = Step.create(2)
+		return try outer.n + inner.n otherwise panic("out of range")
 	end 'inner'
 	return outer.n
 end 'compute'
 
 function main() returns ExitCode
-	return compute(true)
+	return try compute(true) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -711,14 +705,14 @@ typealias ItemArray = Array with Item
 
 function getFirst(arr ItemArray) returns Item
 	let elem = try arr.get(0) otherwise Item.create(-1)
-	return elem
+	return elem.clone()
 end 'getFirst'
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(77))
 	let result = getFirst(arr)
-	return result.value
+	return try result.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -738,16 +732,16 @@ end 'Color'
 
 function colorCode(c Color) returns Integer
 	let result = match c 'pick'
-		red   gives 1
+		red gives 1
 		green gives 2
-		blue  gives 3
+		blue gives 3
 	end 'pick'
 	return result
 end 'colorCode'
 
 function main() returns ExitCode
 	let c = Color.green
-	return colorCode(c)
+	return try colorCode(c) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -781,7 +775,7 @@ end 'massOf'
 
 function main() returns ExitCode
 	let s = Shape.solid(Body.create(5))
-	return massOf(s)
+	return try massOf(s) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -794,14 +788,15 @@ Closure environment block is allocated as a struct and freed when the closure va
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
 	let offset = 5
-	let result = apply(function(n Integer) gives n + offset, x: 10)
-	return result
+	let result = apply(function(n Integer) gives try n + offset otherwise panic("out of range"), x: 10)
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -812,6 +807,7 @@ end 'main'
 Closure captures a struct variable by address; the closure env is freed at scope exit but the original struct lives on.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias FnTypeAlias1 = function(Integer) returns Integer
 
 type Config
@@ -829,7 +825,7 @@ end 'apply'
 function main() returns ExitCode
 	let cfg = Config.create(3)
 	let result = apply(function(_ Integer) gives cfg.level, x: 0)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -854,7 +850,7 @@ typealias ItemArray = Array with Item
 function main() returns ExitCode
 	let arr = ItemArray.create(0)
 	let got = try arr.get(0) otherwise Item.create(99)
-	return got.value
+	return try got.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -862,6 +858,7 @@ end 'main'
 ```
 
 <!-- test: rc-managed-list-insert-incref -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Inserting a struct into a managed list increfs the value; the node holds the reference.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -888,6 +885,7 @@ end 'main'
 ```
 
 <!-- test: rc-managed-list-remove-decrefs -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Removing a node from a managed list transfers ownership; value is freed when the result var leaves scope.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -914,6 +912,7 @@ end 'main'
 ```
 
 <!-- test: rc-managed-list-clear-decrefs-all -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Clearing a managed list decrefs every node value; all values freed when rc hits 0.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -942,6 +941,7 @@ end 'main'
 ```
 
 <!-- test: rc-managed-list-node-set-value-decrefs-old -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Calling `setValue` on a managed list node decrefs the old value and increfs the new one.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -983,15 +983,15 @@ end 'Score'
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let scores = ScoreArray.create(0)
+	var scores = ScoreArray.create(0)
 	scores.push(Score.create(10))
 	scores.push(Score.create(20))
 	scores.push(Score.create(30))
 	var total = 0 as Integer
 	for s in scores 'loop'
-		total = total + s.pts
+		total = try total + s.pts otherwise panic("out of range")
 	end 'loop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1012,10 +1012,10 @@ type Data
 end 'Data'
 
 function main() returns ExitCode
-	@heap let a = Data.create(7)
-	let b = a
-	let c = a
-	return a.n + b.n + c.n
+	let a = Data.create(7)
+	let b = a.clone()
+	let c = a.clone()
+	return try a.n + b.n + c.n otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1036,18 +1036,19 @@ type Cell
 end 'Cell'
 
 typealias CellArray = Array with Cell
+
 typealias Grid = Array with CellArray
 
 function main() returns ExitCode
-	let grid = Grid.create(0)
-	let row1 = CellArray.create(0)
+	var grid = Grid.create(0)
+	var row1 = CellArray.create(0)
 	row1.push(Cell.create(1))
 	row1.push(Cell.create(2))
-	let row2 = CellArray.create(0)
+	var row2 = CellArray.create(0)
 	row2.push(Cell.create(3))
 	grid.push(row1)
 	grid.push(row2)
-	return grid.count()
+	return try grid.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1073,19 +1074,19 @@ type Bucket
 	export var items as EntryArray
 
 	static function create(items EntryArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 end 'Bucket'
 
 function fill() returns Integer
-	let b = Bucket.create(EntryArray.create(0))
+	var b = Bucket.create(EntryArray.create(0))
 	b.items.push(Entry.create(10))
 	b.items.push(Entry.create(20))
 	return b.items.count()
 end 'fill'
 
 function main() returns ExitCode
-	return fill()
+	return try fill() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1114,7 +1115,7 @@ end 'makePair'
 
 function main() returns ExitCode
 	let p = makePair(3, y: 7)
-	return p.a + p.b
+	return try p.a + p.b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1140,7 +1141,7 @@ type Wrapper
 	export var inner as Inner
 
 	static function create(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Wrapper'
 
@@ -1151,7 +1152,7 @@ end 'wrap'
 function main() returns ExitCode
 	let i = Inner.create(5)
 	let w = wrap(i)
-	return w.inner.value
+	return try w.inner.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1164,7 +1165,7 @@ List (struct owning a managed list field) must walk and decref managed list node
 typealias StringList = List with String
 
 function main() returns ExitCode
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("hello")
 	return 0
 end 'main'
@@ -1194,7 +1195,7 @@ Single character allocated and freed in the same function scope; Character + chi
 ```maxon
 function main() returns ExitCode
 	let c = 'A'
-	return c.byteLength()
+	return try c.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1206,8 +1207,8 @@ Aliasing a character increfs it; both variables share the same Character object.
 ```maxon
 function main() returns ExitCode
 	let a = 'X'
-	let b = a
-	return a.byteLength() + b.byteLength()
+	let b = a.clone()
+	return try a.byteLength() + b.byteLength() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1220,7 +1221,7 @@ Reassigning a character var decrefs and frees the old Character (with its manage
 function main() returns ExitCode
 	var c = 'A'
 	c = 'B'
-	return c.byteLength()
+	return try c.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1236,7 +1237,7 @@ end 'makeChar'
 
 function main() returns ExitCode
 	let c = makeChar()
-	return c.byteLength()
+	return try c.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1252,7 +1253,7 @@ function main() returns ExitCode
 		let c = 'Q'
 		result = c.byteLength()
 	end 'inner'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1263,7 +1264,7 @@ end 'main'
 A tuple of primitives is heap-allocated and freed at scope exit.
 ```maxon
 function main() returns ExitCode
-	@heap let t = (10, 32)
+	let t = (10, 32)
 	return t.0
 end 'main'
 ```
@@ -1275,7 +1276,7 @@ end 'main'
 Aliasing a tuple increfs it; both variables share the same tuple object.
 ```maxon
 function main() returns ExitCode
-	@heap let a = (3, 7)
+	let a = (3, 7)
 	let b = a
 	return b.0 + b.1
 end 'main'
@@ -1290,7 +1291,7 @@ Reassigning a tuple var decrefs the old tuple before storing the new one.
 function main() returns ExitCode
 	var t = (1 as FullRangeInt, 2 as FullRangeInt)
 	t = (3, 4)
-	return t.0 + t.1
+	return try t.0 + t.1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1328,7 +1329,7 @@ end 'makePair'
 
 function main() returns ExitCode
 	let t = makePair(5, b: 3)
-	return t.0 + t.1
+	return try t.0 + t.1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1386,11 +1387,11 @@ type Point
 end 'Point'
 
 function acceptPoint(p Point) returns Integer
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'acceptPoint'
 
 function main() returns ExitCode
-	return acceptPoint(Point.create(3, y: 4))
+	return try acceptPoint(Point.create(3, y: 4)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1408,7 +1409,7 @@ end 'makePair'
 
 function main() returns ExitCode
 	let (x, y) = makePair(10, b: 32)
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1502,9 +1503,9 @@ typealias Count = int(i64.min to i64.max)
 type Counter
 	export var value as Count
 
-	function increment() returns Counter
-		value = value + 1
-		return self
+	function increment(mutates self) returns Counter
+		value = try value + 1 otherwise panic("out of range")
+		return self.clone()
 	end 'increment'
 
 	static function create(value Count) returns Self
@@ -1513,9 +1514,9 @@ type Counter
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create(0)
+	var c = Counter.create(0)
 	c.increment()
-	return c.value
+	return try c.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1539,19 +1540,19 @@ type Wrapper
 	export var data as Data
 
 	static function create(data Data) returns Self
-		return Self{data: data}
+		return Self{data: data.clone()}
 	end 'create'
 end 'Wrapper'
 
 function extractData(w Wrapper) returns Data
-	return w.data
+	return w.data.clone()
 end 'extractData'
 
 function main() returns ExitCode
 	let d = Data.create(42)
 	let w = Wrapper.create(d)
 	let result = extractData(w)
-	return result.value
+	return try result.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1651,15 +1652,15 @@ type Outer
 	export var b as Integer
 
 	static function create(a Inner, b Integer) returns Self
-		return Self{a: a, b: b}
+		return Self{a: a.clone(), b: b}
 	end 'create'
 end 'Outer'
 
 function main() returns ExitCode
 	let x = Outer.create(Inner.create(42), b: 10)
-	let y = x.clone()
+	var y = x.clone()
 	y.a.value = 99
-	return x.a.value
+	return try x.a.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1725,10 +1726,10 @@ function main() returns ExitCode
 	let a = "x"
 	var i = 0 as Count
 	while i < 5 'loop'
-		s.append(a)
+		s = "{s}{a}"
 		i = i + 1
 	end 'loop'
-	return s.byteLength()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1819,7 +1820,7 @@ function main() returns ExitCode
 	let p = Pair.create(10, second: 20)
 	let arr = [p]
 	let elem = try arr.get(0) otherwise Pair.create(0, second: 0)
-	return elem.first + elem.second
+	return try elem.first + elem.second otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1846,7 +1847,7 @@ function main() returns ExitCode
 	let points = [p1, p2]
 	let pt0 = try points.get(0) otherwise Point.create(0, y: 0)
 	let pt1 = try points.get(1) otherwise Point.create(0, y: 0)
-	return pt0.x + pt1.y
+	return try pt0.x + pt1.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1857,40 +1858,41 @@ end 'main'
 Assigning a new struct to a struct field inside an if block must decref the old value and not leak the old struct's managed children (e.g., arrays).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Inner
-		export var items as IntArray
-		export var value as Integer
+	export var items as IntArray
+	export var value as Integer
 
-		static function create(items IntArray, value Integer) returns Self
-			return Self{items: items, value: value}
-		end 'create'
+	static function create(items IntArray, value Integer) returns Self
+		return Self{items: items.clone(), value: value}
+	end 'create'
 end 'Inner'
 
 type Outer
-		export var inner as Inner
-		export var initialized as bool
+	export var inner as Inner
+	export var initialized as bool
 
-		static function create(inner Inner, initialized bool) returns Self
-			return Self{inner: inner, initialized: initialized}
-		end 'create'
+	static function create(inner Inner, initialized bool) returns Self
+		return Self{inner: inner.clone(), initialized: initialized}
+	end 'create'
 end 'Outer'
 
-function initOuter(o Outer)
-		if not o.initialized 'init'
-				o.inner = Inner.create(IntArray.create(0), value: 42)
-				o.initialized = true
-		end 'init'
+function initOuter(mutates o Outer)
+	if not o.initialized 'init'
+		o.inner = Inner.create(IntArray.create(0), value: 42)
+		o.initialized = true
+	end 'init'
 end 'initOuter'
 
 function main() returns ExitCode
-		let o = Outer.create(Inner.create(IntArray.create(0), value: 0), initialized: false)
-		initOuter(o)
-		o.inner.items.push(1)
-		o.inner.items.push(2)
-		o.inner.items.push(3)
-		return o.inner.items.count()
+	var o = Outer.create(Inner.create(IntArray.create(0), value: 0), initialized: false)
+	initOuter(o)
+	o.inner.items.push(1)
+	o.inner.items.push(2)
+	o.inner.items.push(3)
+	return try o.inner.items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1901,8 +1903,8 @@ end 'main'
 A map with string keys must free all string key allocations when the map is destroyed. The string used as a key is increffed into the map's key array; when the map is freed, these strings must be decreffed.
 ```maxon
 function main() returns ExitCode
-		let m = ["hello": 42]
-		return try m.get("hello") otherwise 0
+	let m = ["hello": 42]
+	return try m.get("hello") otherwise 0
 end 'main'
 ```
 ```exitcode
@@ -1913,11 +1915,11 @@ end 'main'
 A map with multiple string keys must free all key and value allocations. Each insert increfs the key string; the map destructor must decref all of them.
 ```maxon
 function main() returns ExitCode
-		let m = ["a": 1, "b": 2, "c": 3]
-		let a = try m.get("a") otherwise 0
-		let b = try m.get("b") otherwise 0
-		let c = try m.get("c") otherwise 0
-		return a + b + c
+	let m = ["a": 1, "b": 2, "c": 3]
+	let a = try m.get("a") otherwise 0
+	let b = try m.get("b") otherwise 0
+	let c = try m.get("c") otherwise 0
+	return a + b + c
 end 'main'
 ```
 ```exitcode
@@ -1930,13 +1932,14 @@ A closure that captures a string variable must properly manage the string's refc
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns String
+
 function apply(f FnTypeAlias1, x Integer) returns String
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
 	let prefix = "hello"
-	let result = apply(function(_ Integer) gives prefix, x: 0)
+	let result = apply(function(_ Integer) gives prefix.clone(), x: 0)
 	print(result)
 	return 0
 end 'main'
@@ -1949,6 +1952,7 @@ hello
 ```
 
 <!-- test: rc-managed-list-remove-single-no-leak -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Removing a node from a managed list must properly decref the node's value. The managed list node itself and the stored value must both be freed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1983,7 +1987,7 @@ function main() returns ExitCode
 	let a = try items.get(0) otherwise 0
 	let b = try items.get(1) otherwise 0
 	let c = try items.get(2) otherwise 0
-	return a + b + c
+	return try a + b + c otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1994,16 +1998,16 @@ end 'main'
 Array.append must not leak. Appending one array to another must properly manage the element storage and not leak the source array's data.
 ```maxon
 function main() returns ExitCode
-	let a = FullRangeIntArray from [1, 2, 3]
+	var a = FullRangeIntArray from [1, 2, 3]
 	let b = [4, 5, 6]
 	a.append(b)
 	var sum = 0 as FullRangeInt
 	var i = 0 as Count
 	while i < a.count() 'loop'
-		sum = sum + (try a.get(i) otherwise 0)
+		sum = try sum + (a.get(i)) otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2014,26 +2018,26 @@ end 'main'
 Pushing structs that contain enums with string payloads into an array must not leak. The enum destructors must handle string payload cleanup during array destruction.
 ```maxon
 union QueryKey
-		sourceFile(path String)
-		allModule
+	sourceFile(path String)
+	allModule
 end 'QueryKey'
 
 type Dependency
-		export var key as QueryKey
+	export var key as QueryKey
 
-		static function create(key QueryKey) returns Self
-			return Self{key: key}
-		end 'create'
+	static function create(key QueryKey) returns Self
+		return Self{key: key.clone()}
+	end 'create'
 end 'Dependency'
 
 typealias DependencyArray = Array with Dependency
 
 function main() returns ExitCode
-		let deps = DependencyArray.create(0)
-		deps.push(Dependency.create(QueryKey.sourceFile("test.maxon")))
-		deps.push(Dependency.create(QueryKey.allModule))
-		deps.push(Dependency.create(QueryKey.sourceFile("other.maxon")))
-		return deps.count()
+	var deps = DependencyArray.create(0)
+	deps.push(Dependency.create(QueryKey.sourceFile("test.maxon")))
+	deps.push(Dependency.create(QueryKey.allModule))
+	deps.push(Dependency.create(QueryKey.sourceFile("other.maxon")))
+	return try deps.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2046,27 +2050,27 @@ A map using a custom Hashable struct as key must not leak. The map's internal ar
 typealias Integer = int(i64.min to i64.max)
 
 type MyKey implements Hashable, Equatable
-		var value as Integer
+	var value as Integer
 
-		function hash() returns HashValue
-				return self.value * 31
-		end 'hash'
+	function hash() returns HashValue
+		return try self.value * 31 otherwise panic("out of range")
+	end 'hash'
 
-		function equals(other MyKey) returns bool
-				return self.value == other.value
-		end 'equals'
+	function equals(other MyKey) returns bool
+		return self.value == other.value
+	end 'equals'
 
-		static function create(value Integer) returns Self
-			return Self{value: value}
-		end 'create'
+	static function create(value Integer) returns Self
+		return Self{value: value}
+	end 'create'
 end 'MyKey'
 
 typealias MyKeyMap = Map with (MyKey, Integer)
 
 function main() returns ExitCode
-		let m = MyKeyMap.create()
-		try m.insert(freeze MyKey.create(1), value: 42) otherwise ignore
-		return m.count()
+	var m = MyKeyMap.create()
+	try m.insert(thaw(freeze(MyKey.create(1))), value: 42) otherwise ignore
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2097,7 +2101,7 @@ function pickOr(project N, useNamed bool, fallback Tag) returns Tag
 	if useNamed 'named'
 		return Tag.named(project)
 	end 'named'
-	return fallback
+	return fallback.clone()
 end 'pickOr'
 
 function tagCode(project N, useNamed bool) returns N
@@ -2112,8 +2116,8 @@ end 'tagCode'
 function main() returns ExitCode
 	var sum = 0 as N
 	sum = sum + tagCode(3, useNamed: false)
-	sum = sum + tagCode(5, useNamed: true)
-	sum = sum + tagCode(7, useNamed: false)
+	sum = try sum + tagCode(5, useNamed: true) otherwise panic("out of range")
+	sum = try sum + tagCode(7, useNamed: false) otherwise panic("out of range")
 	print("sum={sum}\n")
 	return 0
 end 'main'
@@ -2139,6 +2143,7 @@ the managed field-load snapshot at itself so the acquired borrow outlives the lo
 be computed from the original three elements.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 type OpBuffer
@@ -2149,18 +2154,18 @@ type OpBuffer
 	end 'create'
 end 'OpBuffer'
 
-function rewrap(buf OpBuffer) returns Integer
-	let old = buf.ops
+function rewrap(mutates buf OpBuffer) returns Integer
+	let old = buf.ops.clone()
 	buf.ops = IntList.create()
 	var total = 0 as Integer
 	for x in old 'each'
-		total = total + x
+		total = try total + x otherwise panic("out of range")
 	end 'each'
 	return total
 end 'rewrap'
 
 function main() returns ExitCode
-	let buf = OpBuffer.create()
+	var buf = OpBuffer.create()
 	buf.ops.append(1)
 	buf.ops.append(2)
 	buf.ops.append(3)
@@ -2199,7 +2204,7 @@ type Box
 	export let item as Item
 
 	static function create(item Item) returns Self
-		return Self{item: item}
+		return Self{item: item.clone()}
 	end 'create'
 
 	function total() returns Integer
@@ -2210,12 +2215,12 @@ end 'Box'
 function twice(item Item) returns Integer
 	let a = Box.create(item)
 	let b = Box.create(item)
-	return a.total() + b.total() + item.n
+	return try a.total() + b.total() + item.n otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
 	let item = Item.create(7)
-	return twice(item)
+	return try twice(item) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2243,18 +2248,18 @@ type Holder
 	export let item as Item
 
 	static function create(item Item) returns Self
-		return Self{item: item}
+		return Self{item: item.clone()}
 	end 'create'
 
 	static function copyOf(other Holder) returns Self
-		return Self{item: other.item}
+		return Self{item: other.item.clone()}
 	end 'copyOf'
 end 'Holder'
 
 function main() returns ExitCode
 	let a = Holder.create(Item.create(5))
 	let b = Holder.copyOf(a)
-	return a.item.n + b.item.n
+	return try a.item.n + b.item.n otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2278,11 +2283,11 @@ The third round is what makes this case pin its own claim.
 ```maxon
 function main() returns ExitCode
 	var s = "abc"
-	s.append(s)
+	s = "{s}{s}"
 	print("A={s}|{s.byteLength()}\n")
-	s.append(s)
+	s = "{s}{s}"
 	print("B={s}|{s.byteLength()}\n")
-	s.append(s)
+	s = "{s}{s}"
 	print("C={s}|{s.byteLength()}\n")
 	print("D=done\n")
 	return 0
@@ -2311,9 +2316,9 @@ be long enough not to be carried inline.
 ```maxon
 function main() returns ExitCode
 	var s = "0123456789abcdefghijABCDEFGHIJ"
-	s.append("+")
+	s = "{s}+"
 	let c = s.clone()
-	s.append("TAIL")
+	s = "{s}TAIL"
 	print("clone={c}|{c.byteLength()}\n")
 	print("source={s}|{s.byteLength()}\n")
 	return 0
@@ -2338,9 +2343,9 @@ its own bytes.
 ```maxon
 function main() returns ExitCode
 	var s = "0123456789abcdefghijABCDEFGHIJ"
-	s.append("+")
+	s = "{s}+"
 	let c = s.clone()
-	s.append(c)
+	s = "{s}{c}"
 	print("{s}\n")
 	print("{s.byteLength()}\n")
 	return 0
@@ -2374,7 +2379,7 @@ function main() returns ExitCode
 		let inner = Box.create(42)
 		result = inner
 	end 'blk'
-	return result.value
+	return try result.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2399,7 +2404,7 @@ function main() returns ExitCode
 	var x = Pair.create(3, b: 4)
 	let y = x.clone()
 	x = Pair.create(0, b: 0)
-	return y.a + y.b
+	return try y.a + y.b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2423,20 +2428,20 @@ end 'Inner'
 type Outer
 	export var child as Inner
 
-	function setChild(c Inner)
-		child = c
+	function setChild(mutates self, c Inner)
+		child = c.clone()
 	end 'setChild'
 
 	static function create(child Inner) returns Self
-		return Self{child: child}
+		return Self{child: child.clone()}
 	end 'create'
 end 'Outer'
 
 function main() returns ExitCode
-	let o = Outer.create(Inner.create(0))
+	var o = Outer.create(Inner.create(0))
 	let i = Inner.create(55)
 	o.setChild(i)
-	return o.child.val
+	return try o.child.val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2461,14 +2466,14 @@ typealias WrapperArray = Array with Wrapper
 
 function getFirst(arr WrapperArray) returns Wrapper throws ArrayError
 	let result = try arr.get(0)
-	return result
+	return result.clone()
 end 'getFirst'
 
 function main() returns ExitCode
-	let arr = WrapperArray.create(0)
+	var arr = WrapperArray.create(0)
 	arr.push(Wrapper.create(99))
 	let w = try getFirst(arr) otherwise Wrapper.create(0)
-	return w.n
+	return try w.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2497,7 +2502,7 @@ function main() returns ExitCode
 		a = Cell.create(20)
 		result = b.value
 	end 'inner'
-	return result + a.value
+	return try result + a.value otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2521,11 +2526,11 @@ end 'Fallback'
 typealias FallbackArray = Array with Fallback
 
 function main() returns ExitCode
-	let arr = FallbackArray.create(0)
+	var arr = FallbackArray.create(0)
 	arr.push(Fallback.create(10))
-	let a = try arr.get(0) otherwise Fallback.create(99)
+	let a = arr.get(0)
 	let b = try arr.get(5) otherwise Fallback.create(42)
-	return a.n + b.n
+	return try a.n + b.n otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2551,12 +2556,12 @@ function makeNum(n Integer) returns Num
 end 'makeNum'
 
 function addOne(x Num) returns Num
-	return Num.create(x.v + 1)
+	return Num.create(try x.v + 1 otherwise panic("out of range"))
 end 'addOne'
 
 function main() returns ExitCode
 	let result = addOne(makeNum(10))
-	return result.v
+	return try result.v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2584,7 +2589,7 @@ end 'readLevel'
 function main() returns ExitCode
 	let cfg = Config.create(77)
 	let l = readLevel(cfg)
-	return l + cfg.level - 77
+	return try l + cfg.level - 77 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2602,7 +2607,7 @@ type Item
 	export var id as Integer
 
 	static function create(name String, id Integer) returns Self
-		return Self{name: name, id: id}
+		return Self{name: name.clone(), id: id}
 	end 'create'
 end 'Item'
 
@@ -2611,21 +2616,19 @@ function findItem(a Integer, b Integer, target Integer) returns Item
 		let result = Item.create("first", id: a)
 		return result
 	end 'check_a'
-
 	if b == target 'check_b'
 		if true 'inner'
 			let result = Item.create("second", id: b)
 			return result
 		end 'inner'
 	end 'check_b'
-
 	return Item.create("default", id: 0)
 end 'findItem'
 
 function main() returns ExitCode
 	let item = findItem(10, b: 20, target: 20)
 	print("{item.name}\n")
-	return item.id
+	return try item.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2660,7 +2663,7 @@ function main() returns ExitCode
 			let q = Pair.create(j, b: j * 10)
 			if p.a == 1 'check'
 				if q.a == 2 'found'
-					result = p.b + q.b
+					result = try p.b + q.b otherwise panic("out of range")
 					break 'outer'
 				end 'found'
 			end 'check'
@@ -2668,7 +2671,7 @@ function main() returns ExitCode
 		end 'inner'
 		i = i + 1
 	end 'outer'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2692,7 +2695,6 @@ end 'Item'
 function main() returns ExitCode
 	let items = [10, 20, 30, 40, 50]
 	var result = 0 as Integer
-
 	for item in items 'search'
 		let wrapped = Item.create(item)
 		if wrapped.val == 30 'found'
@@ -2700,8 +2702,7 @@ function main() returns ExitCode
 			break
 		end 'found'
 	end 'search'
-
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2709,6 +2710,7 @@ end 'main'
 ```
 
 <!-- test: rc-release-on-error-propagation -->
+<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
 Propagating an error out of a frame exits that frame's scope, so allocations made before the
 throwing call are freed on the way out.
 ```maxon
@@ -2731,7 +2733,7 @@ function loadResource() returns Resource throws ResourceError
 end 'loadResource'
 
 function process() returns Integer throws ResourceError
-	@heap let marker = Resource.create(42)
+	let marker = Resource.create(42)
 	let res = try loadResource()
 	return res.id + marker.id
 end 'process'
@@ -2748,6 +2750,7 @@ end 'main'
 ```
 
 <!-- test: rc-release-on-error-propagation-in-block -->
+<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
 The throwing call sits inside a nested block, so the error edge must unwind every intermediate
 scope as well as the function's own.
 ```maxon
@@ -2771,13 +2774,11 @@ end 'failingLookup'
 
 function compute(flag Integer) returns Integer throws LookupError
 	let w = Wrapper.create(flag)
-
 	if w.val > 0 'positive'
 		let inner = Wrapper.create(w.val * 2)
 		let result = try failingLookup()
 		return result + inner.val
 	end 'positive'
-
 	return 0
 end 'compute'
 
@@ -2808,26 +2809,21 @@ function check(n Integer) returns Integer throws ScanError
 	if n > 3 'big'
 		throw ScanError.tooBig
 	end 'big'
-
 	return n
 end 'check'
 
 function scan(limit Integer, stopAt Integer) returns Integer throws ScanError
 	let header = "scan {limit}"
 	var total = 0 as Integer
-
 	for i in 0 upto limit 'each'
 		let row = "{header}/{i}"
-
 		if i == stopAt 'stop'
 			return total
 		end 'stop'
-
 		let step = try check(i)
-		total = total + step
+		total = try total + step otherwise panic("out of range")
 		print("{row}\n")
 	end 'each'
-
 	print("{header} done\n")
 	return total
 end 'scan'
@@ -2876,15 +2872,15 @@ typealias WrapperArray = Array with Wrapper
 function firstOrDefault(arr WrapperArray) returns Wrapper
 	let fallback = Wrapper.create(0)
 	let result = try arr.get(0) otherwise fallback
-	return result
+	return result.clone()
 end 'firstOrDefault'
 
 function main() returns ExitCode
-	let arr = WrapperArray.create(0)
+	var arr = WrapperArray.create(0)
 	let w = Wrapper.create(42)
 	arr.push(w)
 	let got = firstOrDefault(arr)
-	return got.value
+	return try got.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2907,7 +2903,6 @@ function step(n Integer, at Integer) returns String throws StepError
 	if n == at 'refuse'
 		throw StepError.refused
 	end 'refuse'
-
 	return "s{at}"
 end 'step'
 
@@ -2915,13 +2910,11 @@ function run(n Integer) returns Integer throws StepError
 	let a = try step(n, at: 1)
 	let b = try step(n, at: 2)
 	let c = try step(n, at: 3)
-
 	if n == 4 'four'
 		throw StepError.refused
 	end 'four'
-
 	let d = try step(n, at: 5)
-	return a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength()
+	return try a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() otherwise panic("out of range")
 end 'run'
 
 function main() returns ExitCode
@@ -2929,7 +2922,6 @@ function main() returns ExitCode
 		let total = try run(opaque(n)) otherwise -1
 		print("{n} {total}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```

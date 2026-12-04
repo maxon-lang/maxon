@@ -1,0 +1,131 @@
+// lowerEnumFromRawValue is the fromRawValue(raw) of an enum: the case whose raw value is raw, found by comparing it with the
+// raw value of each case in turn, and failing with noSuchRawValue where none is. A case is its index, which the search
+// stores where the case that answers is found.
+function lowerEnumFromRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).ownerTy
+	for raw in args 'argument'
+		return searchRawValues(l, p: p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin(), raw: raw)
+	end 'argument'
+	panic("ir: a call of fromRawValue has no argument")
+end 'lowerEnumFromRawValue'
+
+// searchRawValues is the index of the case of the enum origin that writes raw, which is the String, the Character, the float's
+// 64 bits or the integer that the lookup was given. A float is found by its bits, as maxon finds it, so a zero and its negative
+// are two raw values and a NaN is its own.
+function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, raw Reg) returns Reg
+	let kind = ast.typeEntry(ms.types, reads: p.types, t: origin).rawKind
+	if kind == ast.RawKind.integer and rawValuesAreIndexes(ast.typeEntry(ms.types, reads: p.types, t: origin)) 'indexes'
+		return checkedIndex(l, p: p, ms: ms, count: ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count(), raw: raw)
+	end 'indexes'
+	let result = l.b.f.newSlot(IrKind.kindScalar)
+	let join = l.b.newBlock()
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'eachCase'
+		// A Character is built from the declaration as the search goes, which changes the module's state.
+		let written = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).clone()
+		let hit = l.b.newBlock()
+		let next = l.b.newBlock()
+		let same = writesRawValue(l, p: p, ms: ms, origin: origin, kind: kind, written: written, raw: raw)
+		l.b.terminate(l.cur, t: newBranch(same, ifTrue: hit, ifFalse: next))
+		l.cur = hit
+		let index = konst(l, value: wordOf(ast.I128.fromCount(i as Count)))
+		emit(l, i: newStoreSlot(result, src: index, borrow: false))
+		goTo(l, target: join)
+		l.cur = next
+	end 'eachCase'
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchRawValue, ok: join)
+	return fetch(l, slot: result)
+end 'searchRawValues'
+
+// rawValuesAreIndexes is whether each case of the enum entry has its index for its raw value, as every case of an enum that
+// writes none has: its case is then the raw value itself, where that lies below the count of the cases.
+function rawValuesAreIndexes(entry ast.TypeEntry) returns bool
+	for i in 0 upto entry.cases.count() 'cases'
+		if not entry.cases.get(i).rawValue.eq(ast.I128.fromCount(i)) then return false
+	end 'cases'
+	return true
+end 'rawValuesAreIndexes'
+
+// checkedIndex is the case of an enum whose raw values are its count cases' indexes: raw where it is below count, as one
+// unsigned compare, which a negative raw value fails as well, and noSuchRawValue otherwise.
+function checkedIndex(mutates l Lowerer, p ast.Project, ms ast.ModuleState, count Count, raw Reg) returns Reg
+	let bound = konst(l, value: wordOf(ast.I128.fromCount(count)))
+	let inside = compare(l, op: CmpOp.cmpLt, a: raw, b: bound, unsigned: true)
+	let hit = l.b.newBlock()
+	let miss = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(inside, ifTrue: hit, ifFalse: miss))
+	l.cur = miss
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchRawValue, ok: hit)
+	return raw
+end 'checkedIndex'
+
+// writesRawValue is whether the case written writes the raw value that raw is: the text of a String is compared byte by byte,
+// a number by its word, and a Character, the one value that is no literal number or text the check lets the lookup take, as
+// characters are compared, built where the type is declared as its raw value is read.
+function writesRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, kind ast.RawKind, written ast.CaseInfo, raw Reg) returns Reg
+	if kind == ast.RawKind.value 'character'
+		pushScope(l, block: false)
+		let mark = l.pending.count()
+		let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
+		let character = exprIn(l, p: p, ms: ms, e: ExprRef.make(module, node: written.rawExpr))
+		let same = characterEquals(l, left: raw, right: character)
+		popPending(l, n: mark)
+		popScope(l, p: p, ms: ms)
+		return same
+	end 'character'
+	if kind == ast.RawKind.string 'text'
+		let text = strReg(l, value: written.rawText.clone())
+		return runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(raw, b: text))
+	end 'text'
+	let number = konst(l, value: wordOf(written.rawValue.clone()))
+	return compare(l, op: CmpOp.cmpEq, a: raw, b: number, unsigned: false)
+end 'writesRawValue'
+
+// lowerEnumFromName is the fromName(name) of an enum or a union: the case without a payload whose name is name, found by
+// comparing it with the name of each such case in turn, and failing with noSuchCaseName where none is. A case of a union is
+// built as `Shape.empty` is.
+function lowerEnumFromName(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).ownerTy
+	for name in args 'argument'
+		return searchCaseNames(l, p: p, ms: ms, t: owner, name: name)
+	end 'argument'
+	panic("ir: a call of fromName has no argument")
+end 'lowerEnumFromName'
+
+// searchCaseNames is the case of the enum or the union t, carrying no payload, whose name is the String name.
+function searchCaseNames(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name Reg) returns Reg
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
+	let isUnion = ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.unionTy
+	var indices = CaseIndexes.create(0)
+	var names = ast.StringList.create(0)
+	for (i, written) in ast.typeEntry(ms.types, reads: p.types, t: origin).cases.enumerated() 'eachCase'
+		if written.payload.count() == 0 'payloadFree'
+			indices.push(i as Count)
+			names.push(written.name.clone())
+		end 'payloadFree'
+	end 'eachCase'
+	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: t))
+	let join = l.b.newBlock()
+	for (k, caseName) in names.enumerated() 'eachName'
+		let hit = l.b.newBlock()
+		let next = l.b.newBlock()
+		let text = strReg(l, value: caseName.clone())
+		let same = runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(name, b: text))
+		l.b.terminate(l.cur, t: newBranch(same, ifTrue: hit, ifFalse: next))
+		l.cur = hit
+		let index = try indices.get(k as Count) otherwise panic("indices: index out of range")
+		var value = noReg
+		if isUnion 'union'
+			value = record(l, p: p, ms: ms, t: t, tag: indexOf(index), values: ExprRefList.create(0))
+		end 'union' else 'enum'
+			value = konst(l, value: wordOf(ast.I128.fromCount(index)))
+		end 'enum'
+		emit(l, i: newStoreSlot(result, src: value, borrow: false))
+		goTo(l, target: join)
+		l.cur = next
+	end 'eachName'
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchCaseName, ok: join)
+	return fetch(l, slot: result)
+end 'searchCaseNames'
+
+// CaseIndexes are the places of cases among those of an enum or a union.
+typealias CaseIndexes = Array with Count

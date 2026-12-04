@@ -1,0 +1,32 @@
+// A write through a place a call lends only to be read, a get of a let array, is refused with no fix: an assignment to it,
+// `get(i).n = 1`, and an argument of a mutates parameter, `bump(get(i))`. A copy would take the change, which the program
+// meant for the place, and lose it, so fix leaves the program as it was and the refusal first.
+
+let lentWriteProgram = "type Box\n\texport var n as Count\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'make'\nend 'Box'\n\ntypealias Boxes = Array with Box\n\nfunction bump(mutates b Box)\n\tb.n = try b.n + 1 otherwise 0\nend 'bump'\n\nfunction set(boxes Boxes)\n\t(try boxes.get(0) otherwise panic(\"there\")).n = 1\nend 'set'\n\nfunction main() returns ExitCode\n\tlet boxes = Boxes from [Box.make()]\n\tbump(try boxes.get(0) otherwise panic(\"there\"))\n\tset(boxes)\n\treturn 0\nend 'main'\n"
+
+test 'a write through a lent place gets no copy'
+	let outcome = fixSource("lent.maxon", text: lentWriteProgram, home: ast.Home.none())
+	if outcome.left != diag.errAssignToImmutable then panic("fix left {outcome.left}, not the refusal of the write")
+	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
+	if fixed.text != lentWriteProgram then panic("fix changed the program:\n{fixed.text}")
+end 'a write through a lent place gets no copy'
+
+// A borrowed local before a method that consumes it is copied where the name ends, not after the method's name: a name is
+// read to the end of its word unless it is a module's member.
+let receiverCloneProgram = "type Bag\n\texport var items as Array with String\n\n\tstatic function make() returns Self\n\t\treturn Self\{items: Array.create(0)\}\n\tend 'make'\n\n\tfunction emptied(consumes self) returns Count\n\t\treturn self.items.count()\n\tend 'emptied'\nend 'Bag'\n\nfunction sizeOf(bag Bag) returns Count\n\treturn bag.emptied()\nend 'sizeOf'\n\nfunction main() returns ExitCode\n\tlet bag = Bag.make()\n\tprint(\"\{sizeOf(bag)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a consumed receiver is copied where its name ends'
+	let outcome = fixSource("receiver.maxon", text: receiverCloneProgram, home: ast.Home.none())
+	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
+	if not fixed.text.contains("return bag.clone().emptied()") then panic("fix wrote:\n{fixed.text}")
+end 'a consumed receiver is copied where its name ends'
+
+// A let bound to a constant laid out in the data is lent it, so returning it is refused, as returning a let bound to `get`
+// is, and fix writes the copy at the use.
+let lentConstantProgram = "type Box\n\texport var n as Count\n\n\tstatic function make(n Count) returns Self\n\t\treturn Self\{n: n\}\n\tend 'make'\nend 'Box'\n\nlet ONE = Box.make(1)\n\nfunction one() returns Box\n\tlet b = ONE\n\treturn b\nend 'one'\n\nfunction main() returns ExitCode\n\tprint(\"\{one().n\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a let lent a constant is copied where it is kept'
+	let outcome = fixSource("constant.maxon", text: lentConstantProgram, home: ast.Home.none())
+	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
+	if not fixed.text.contains("\tlet b = ONE\n\treturn b.clone()\n") then panic("fix wrote:\n{fixed.text}")
+end 'a let lent a constant is copied where it is kept'

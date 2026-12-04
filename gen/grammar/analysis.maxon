@@ -1,0 +1,350 @@
+// A lookahead string is up to two terminals; the empty string is none. At the end of a rule only one token of what follows
+// is known, so a one-terminal string there means "this token, then anything".
+//
+// A terminal is a number from 1, in the order of the terminals' names, so that terminals sorted by number are sorted by
+// name. A lookahead string is a number too: first * width + second, where width is one more than the number of terminals
+// and 0 stands for no terminal, so the empty string is 0 and a one-terminal string has no second. A set of them, a Ids,
+// is an array of distinct numbers in ascending order, and a Ids one of terminals.
+
+let lookahead = 2 as Count
+
+// sortedUnique is the numbers in ascending order, each once.
+function sortedUnique(consumes xs Ids) returns Ids
+	var sorted = xs
+	sorted.sort()
+	var out = Ids.create(0)
+	for x in sorted 'each'
+		if out.count() > 0 and out.last() == x then continue 'each'
+		out.push(x)
+	end 'each'
+	return out
+end 'sortedUnique'
+
+function union(a Ids, b Ids) returns Ids
+	var out = a.clone()
+	out.append(b.clone())
+	return sortedUnique(out)
+end 'union'
+
+function contains(s Ids, x Count) returns bool
+	var lo = 0 as Count
+	var hi = s.count()
+	while lo < hi 'search'
+		let mid = lo + (hi - lo) / 2
+		let at = try s.get(mid) otherwise panic("grammargen: a search past its set")
+		if at == x then return true
+		if at < x 'right'
+			lo = mid + 1
+		end 'right' else 'left'
+			hi = mid
+		end 'left'
+	end 'search'
+	return false
+end 'contains'
+
+// Cont is what follows a point inside a rule: the rest of each enclosing sequence, innermost first, then the rule's follow
+// set.
+type Cont
+	var rule as Count
+	var parts as Rows
+
+	static function of(rule Count) returns Cont
+		return Cont{rule: rule, parts: Rows.create(0)}
+	end 'of'
+
+	// withRest is what follows a point before rest, inside this one.
+	function withRest(rest Ids) returns Cont
+		var outer = Rows.create(0)
+		outer.push(rest.clone())
+		outer.append(parts.clone())
+		return Cont{rule: rule, parts: outer}
+	end 'withRest'
+end 'Cont'
+
+type Analysis
+	// terms are the terminals' names, the terminal n at n - 1, and termOf their numbers.
+	var terms as StringArray
+	var termOf as IdsByName
+	var width as Count
+	var first as Rows
+	// follow holds whether each terminal can follow each rule, a row of width for each rule.
+	var follow as Flags
+	// body is what a left-recursive rule matches, by its rule (empty for another rule).
+	var body as Rows
+
+	static function make(consumes terms StringArray, consumes termOf IdsByName, width Count, consumes first Rows, consumes follow Flags, consumes body Rows) returns Analysis
+		return Analysis{terms: terms, termOf: termOf, width: width, first: first, follow: follow, body: body}
+	end 'make'
+
+	function term(name String) returns Count
+		return try termOf.get(name) otherwise panic("grammargen: no terminal {name}")
+	end 'term'
+
+	function termName(t Count) returns borrowed String
+		return try terms.get(try t - 1 otherwise panic("grammargen: terminal 0")) otherwise panic("grammargen: no terminal {t}")
+	end 'termName'
+
+	function one(t Count) returns Count
+		return try t * width otherwise panic("grammargen: a lookahead past a Count")
+	end 'one'
+
+	function firstOf(x Count) returns Count
+		return try x / width otherwise panic("grammargen: no terminals")
+	end 'firstOf'
+
+	function secondOf(x Count) returns Count
+		return try x mod width otherwise panic("grammargen: no terminals")
+	end 'secondOf'
+
+	function termCount(x Count) returns Count
+		if x == 0 then return 0
+		if secondOf(x) == 0 then return 1
+		return 2
+	end 'termCount'
+
+	// truncate is x then y, cut to the lookahead.
+	function truncate(x Count, y Count) returns Count
+		if x == 0 then return y
+		if y == 0 then return x
+		return try x + firstOf(y) otherwise panic("grammargen: a lookahead past a Count")
+	end 'truncate'
+
+	function concat(a Ids, b Ids) returns Ids
+		var out = Ids.create(0)
+		for x in a 'a'
+			if termCount(x) >= lookahead 'full'
+				out.push(x)
+				continue 'a'
+			end 'full'
+			for y in b 'b'
+				out.push(truncate(x, y: y))
+			end 'b'
+		end 'a'
+		return sortedUnique(out)
+	end 'concat'
+
+	// firstTerminals are the terminals the strings of s start with.
+	function firstTerminals(s Ids) returns Ids
+		var out = Ids.create(0)
+		for x in s 'each'
+			if x != 0 then out.push(firstOf(x))
+		end 'each'
+		return sortedUnique(out)
+	end 'firstTerminals'
+
+	function follows(rule Count, t Count) returns bool
+		return try follow.get(try rule * width + t otherwise panic("grammargen: a follow past a Count")) otherwise panic("grammargen: no follow of rule {rule}")
+	end 'follows'
+
+	function ruleFirst(rule Count) returns borrowed Ids
+		return try first.get(rule) otherwise panic("grammargen: no rule {rule}")
+	end 'ruleFirst'
+
+	// analysisBody is what a rule matches, with a left-recursive rule rewritten as its operands followed by any number of
+	// operator tails, so the lookahead computation needs no special case.
+	function analysisBody(m Model, rule Count) returns borrowed Ids
+		if not m.isLeftRec(rule) then return m.g.rule(rule).alts
+		return try body.get(rule) otherwise panic("grammargen: no rule {rule}")
+	end 'analysisBody'
+
+	function seqFirst(m Model, elems Ids) returns Ids
+		var f = Ids.create(0)
+		f.push(0)
+		for e in elems 'elems'
+			f = concat(f, b: elemFirst(m, elem: e))
+		end 'elems'
+		return f
+	end 'seqFirst'
+
+	function elemFirst(m Model, elem Count) returns Ids
+		let e = m.g.elem(elem)
+		var f = Ids.create(0)
+		if e.kind == ElemKind.literal or e.kind == ElemKind.token 'terminal'
+			f.push(one(term(terminal(m, elem: elem))))
+		end 'terminal' else if e.kind == ElemKind.rule 'rule'
+			f = ruleFirst(m.ruleNamed(e.text)).clone()
+		end 'rule' else if e.kind == ElemKind.predicate 'predicate'
+			f.push(0)
+		end 'predicate' else if e.kind == ElemKind.group 'group'
+			for a in e.group 'alts'
+				f = union(f, b: seqFirst(m, elems: m.g.alt(a).elems))
+			end 'alts'
+		end 'group'
+		var empty = Ids.create(0)
+		empty.push(0)
+		if e.suffix == '?' then return union(f, b: empty)
+		if e.suffix == '*' then return union(empty, b: union(f, b: concat(f, b: f)))
+		if e.suffix == '+' then return union(f, b: concat(f, b: f))
+		return f
+	end 'elemFirst'
+
+	// firstOne is the terminals a match of the element starts with, and in nullable whether it can match nothing.
+	function firstOne(m Model, elem Count, sets nullable bool) returns Ids
+		let f = elemFirst(m, elem: elem)
+		nullable = f.count() > 0 and f.get(0) == 0
+		return firstTerminals(f)
+	end 'firstOne'
+
+	// walkFollow adds what can follow each rule reference in elems, given what follows elems, and tells whether it added any.
+	function walkFollow(mutates self, m Model, elems Ids, after Ids) returns bool
+		var changed = false
+		var cur = after.clone()
+		var i = elems.count()
+		while i > 0 'back'
+			i = i - 1
+			let e = try elems.get(i) otherwise panic("grammargen: no element {i}")
+			let el = m.g.elem(e)
+			var inner = cur.clone()
+			if el.suffix == '*' or el.suffix == '+' 'loop'
+				var loopNullable as bool
+				inner = union(firstOne(m, elem: e, nullable: loopNullable), b: cur)
+			end 'loop'
+			if el.kind == ElemKind.rule 'rule'
+				let r = m.ruleNamed(el.text)
+				for t in inner 'terms'
+					let at = try r * width + t otherwise panic("grammargen: a follow past a Count")
+					if not (try follow.get(at) otherwise panic("grammargen: no follow of rule {r}")) 'add'
+						try follow.set(at, value: true) otherwise panic("grammargen: no follow of rule {r}")
+						changed = true
+					end 'add'
+				end 'terms'
+			end 'rule' else if el.kind == ElemKind.group 'group'
+				for a in el.group.clone() 'alts'
+					changed = walkFollow(m, elems: m.g.alt(a).elems, after: inner) or changed
+				end 'alts'
+			end 'group'
+			var nullable as bool
+			let own = firstOne(m, elem: e, nullable: nullable)
+			if nullable 'nullable'
+				cur = union(own, b: cur)
+			end 'nullable' else 'not'
+				cur = own
+			end 'not'
+		end 'back'
+		return changed
+	end 'walkFollow'
+
+	function contFirst(m Model, c Cont) returns Ids
+		var f = Ids.create(0)
+		f.push(0)
+		for part in c.parts 'parts'
+			f = concat(f, b: seqFirst(m, elems: part))
+		end 'parts'
+		var tail = Ids.create(0)
+		for t in 1 upto width 'follow'
+			if follows(c.rule, t: t) then tail.push(one(t))
+		end 'follow'
+		return concat(f, b: tail)
+	end 'contFirst'
+
+	function lookahead(m Model, elems Ids, c Cont) returns Ids
+		return concat(seqFirst(m, elems: elems), b: contFirst(m, c: c))
+	end 'lookahead'
+end 'Analysis'
+
+// terminalNames are the names of every terminal of the model, each once, in order.
+function terminalNames(m Model) returns StringArray
+	var names = StringArray.create(0)
+	for t in m.g.tokens 'tokens'
+		names.push("T{t.name}")
+	end 'tokens'
+	names.push(eofConst)
+	for k in m.keywords 'keywords'
+		names.push(keywordConst(k))
+	end 'keywords'
+	names.sort()
+	var out = StringArray.create(0)
+	for n in names 'each'
+		if out.count() > 0 and out.last() == n then continue 'each'
+		out.push(n.clone())
+	end 'each'
+	return out
+end 'terminalNames'
+
+// analyze computes what each rule can start with and what can follow it.
+function analyze(mutates m Model) returns Analysis
+	let rules = m.g.rules.count()
+	let terms = terminalNames(m)
+	var termOf = IdsByName.create()
+	for (i, name) in terms.enumerated() 'terms'
+		termOf.upsert(name.clone(), value: plusOne(i as Count))
+	end 'terms'
+	let width = terms.count() + 1
+	var body = Rows.create(0)
+	for r in 0 upto rules 'bodies'
+		body.push(leftRecursiveBody(m, rule: r))
+	end 'bodies'
+	var first = Rows.create(0)
+	for r in 0 upto rules 'empty'
+		first.push(Ids.create(0))
+	end 'empty'
+	var a = Analysis.make(terms, termOf: termOf, width: width, first: first, follow: Flags.create(try rules * width otherwise panic("grammargen: a follow past a Count")), body: body)
+	var changed = true
+	while changed 'first'
+		changed = false
+		for r in 0 upto rules 'rules'
+			var f = Ids.create(0)
+			for x in a.analysisBody(m, rule: r) 'alts'
+				f = union(f, b: a.seqFirst(m, elems: m.g.alt(x).elems))
+			end 'alts'
+			if f.count() != a.ruleFirst(r).count() 'grew'
+				try a.first.set(r, value: f) otherwise panic("grammargen: no rule {r}")
+				changed = true
+			end 'grew'
+		end 'rules'
+	end 'first'
+	var referenced = Flags.create(rules)
+	for (r, rule) in m.g.rules.enumerated() 'rules'
+		for id in elemsUnder(m.g, alts: rule.alts) 'elems'
+			let e = m.g.elem(id)
+			if e.kind == ElemKind.rule and e.text != rule.name then try referenced.set(m.ruleNamed(e.text), value: true) otherwise panic("grammargen: no rule {e.text}")
+		end 'elems'
+	end 'rules'
+	// A rule no other rule references is where hand-written code starts parsing; the grammar cannot say what follows it
+	// there, so the end of input stands for it.
+	let eof = a.term(eofConst)
+	for r in 0 upto rules 'roots'
+		if not (try referenced.get(r) otherwise panic("grammargen: no rule {r}")) then try a.follow.set(try r * width + eof otherwise panic("grammargen: a follow past a Count"), value: true) otherwise panic("grammargen: no rule {r}")
+	end 'roots'
+	changed = true
+	while changed 'follow'
+		changed = false
+		for r in 0 upto rules 'rules'
+			var after = Ids.create(0)
+			for t in 1 upto width 'after'
+				if a.follows(r, t: t) then after.push(t)
+			end 'after'
+			for x in a.analysisBody(m, rule: r).clone() 'alts'
+				changed = a.walkFollow(m, elems: m.g.alt(x).elems, after: after) or changed
+			end 'alts'
+		end 'rules'
+	end 'follow'
+	return a
+end 'analyze'
+
+// leftRecursiveBody is a left-recursive rule as its operands followed by any number of operator tails; empty for another
+// rule.
+function leftRecursiveBody(mutates m Model, rule Count) returns Ids
+	var b = Ids.create(0)
+	if not m.isLeftRec(rule) then return b
+	var operands = Ids.create(0)
+	var tails = Ids.create(0)
+	for x in m.g.rule(rule).alts.clone() 'alts'
+		if isLeftRecursive(m.g, rule: rule, alt: x) 'tail'
+			let rest = try m.g.alt(x).elems.slice(1, endIndex: m.g.alt(x).elems.count()).toArray() otherwise panic("grammargen: a left recursion of nothing")
+			tails.push(m.g.addAlt(Alt.make(rest, line: 0)))
+		end 'tail' else 'operand'
+			operands.push(x)
+		end 'operand'
+	end 'alts'
+	var operandGroup = Elem.make(ElemKind.group, line: 0)
+	operandGroup.group = operands
+	var tailGroup = Elem.make(ElemKind.group, line: 0)
+	tailGroup.group = tails
+	tailGroup.suffix = starByte
+	var elems = Ids.create(0)
+	elems.push(m.g.addElem(operandGroup))
+	elems.push(m.g.addElem(tailGroup))
+	b.push(m.g.addAlt(Alt.make(elems, line: 0)))
+	return b
+end 'leftRecursiveBody'

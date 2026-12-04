@@ -38,11 +38,9 @@ The RFC 7468 figures, CRLF line endings, no final line break, two blocks with te
 ```maxon
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -58,7 +56,6 @@ end 'errorName'
 function report(id String, text String)
 	if let blocks = try Pem.decode(text) 'decoded'
 		print("{id} {blocks.count()}\n")
-
 		for block in blocks 'eachBlock'
 			print("{id} \"{block.label}\" [{toHex(block.bytes)}]\n")
 		end 'eachBlock'
@@ -128,11 +125,9 @@ A missing END line, a BEGIN line inside a block, an END line naming another labe
 ```maxon
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -148,7 +143,6 @@ end 'errorName'
 function report(id String, text String)
 	if let blocks = try Pem.decode(text) 'decoded'
 		print("{id} {blocks.count()}\n")
-
 		for block in blocks 'eachBlock'
 			print("{id} \"{block.label}\" [{toHex(block.bytes)}]\n")
 		end 'eachBlock'
@@ -198,25 +192,21 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -320,25 +310,21 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -388,35 +374,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -433,7 +413,6 @@ function report(id String, label String, dataHex String)
 	if let text = try Pem.encode(label, data: fromHex(dataHex)) 'encoded'
 		if let blocks = try Pem.decode(text) 'decoded'
 			print("{id} {blocks.count()}\n")
-
 			for block in blocks 'eachBlock'
 				print("{id} \"{block.label}\" [{toHex(block.bytes)}]\n")
 			end 'eachBlock'

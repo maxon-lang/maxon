@@ -1,0 +1,79 @@
+// The systems the repository is built on and the committed compiler that builds maxon-bin/ on each.
+
+// macOSSeedName is the macOS seed's file name. A Mach-O executable is signed under the name it is built as, so every compiler
+// that is compared with it is built under this name too, each in a directory of its own (gate seed).
+export let macOSSeedName = "maxon"
+
+let seedDirectory = ".bootstrap"
+
+let windowsSeedName = "maxon.exe"
+
+let linuxSeedName = "maxon"
+
+// target is the compiler's name of the system the gate runs on, as --target spells it.
+export function target() returns String
+	#if os(Windows)
+		return "x64-windows"
+	#endif
+	#if os(Linux)
+		#if arch(x64)
+			return "x64-linux"
+		#endif
+		#if arch(arm64)
+			return "arm64-linux"
+		#endif
+	#endif
+	#if os(macOS)
+		return "arm64-macos"
+	#endif
+end 'target'
+
+// seedPath is the seed of a host target, relative to the repository's root, or "" where there is none (arm64 Linux).
+export function seedPath(target String) returns String
+	if target == "x64-windows" then return sys.joined(seedDirectory, rel: windowsSeedName)
+	if target == "x64-linux" then return sys.joined(seedDirectory, rel: linuxSeedName)
+	if target == "arm64-macos" then return sys.joined(seedDirectory, rel: macOSSeedName)
+	return ""
+end 'seedPath'
+
+// executableSuffix ends the name of an executable of the host.
+export function executableSuffix() returns String
+	#if os(Windows)
+		return ".exe"
+	#else
+		return ""
+	#endif
+end 'executableSuffix'
+
+// outputFlag names the executable a build writes, as maxon spells it, and olderOutputFlag is the spelling of a compiler built of
+// a revision before 65cd3b50, the seed or C1 of such a revision: the seeds of R7 and later read outputFlag, but selfab builds a
+// base revision with its own seed and C1, and so does the selftouch copy it makes of it.
+let outputFlag = "--output="
+
+let olderOutputFlag = "-o"
+
+// OutputSpelling is how a compiler is told the executable a build writes.
+export enum OutputSpelling
+	flag
+	older
+end 'OutputSpelling'
+
+// outputSpelling asks the compiler to build to an empty --output=, which one that reads it refuses as a bad value of it.
+export function outputSpelling(compiler String) returns OutputSpelling throws sys.Failure
+	var args = StringArray.create(0)
+	args.push("build")
+	args.push(outputFlag.clone())
+	let said = try sys.ran("", env: sys.noEnvironment(), name: compiler, args: args)
+	if said.output.contains("invalid option value: {outputFlag}") then return OutputSpelling.flag
+	return OutputSpelling.older
+end 'outputSpelling'
+
+// outputArgs are the arguments that have a compiler of the spelling write a build to path.
+export function outputArgs(spelling OutputSpelling, path String) returns StringArray
+	var args = StringArray.create(0)
+	match spelling 'spelling'
+		flag then args.push("{outputFlag}{path}")
+		older then args.append(["{olderOutputFlag}", path.clone()])
+	end 'spelling'
+	return args
+end 'outputArgs'

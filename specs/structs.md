@@ -90,7 +90,7 @@ type Point
 end 'Point'
 
 function main() returns ExitCode
-	let p = Point.create(10, y: 20)
+	var p = Point.create(10, y: 20)
 	p.x = 30
 	return p.x
 end 'main'
@@ -114,7 +114,7 @@ type Config
 end 'Config'
 
 function main() returns ExitCode
-	let c = Config.create(1, count: 0)
+	var c = Config.create(1, count: 0)
 	c.count = 5
 	return c.count
 end 'main'
@@ -138,7 +138,7 @@ type Point
 end 'Point'
 
 function main() returns ExitCode
-	let p = Point.create(10, y: 20)
+	var p = Point.create(10, y: 20)
 	p.x = 30
 	return p.x
 end 'main'
@@ -187,7 +187,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let p = Point.create(3, y: 4)
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -210,7 +210,7 @@ end 'Rect'
 
 function main() returns ExitCode
 	let r = Rect.create(5, height: 10)
-	return r.width * r.height
+	return try r.width * r.height otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -232,13 +232,13 @@ type Vec2
 end 'Vec2'
 
 function dot(a Vec2, b Vec2) returns Integer
-	return a.x * b.x + a.y * b.y
+	return try a.x * b.x + a.y * b.y otherwise panic("out of range")
 end 'dot'
 
 function main() returns ExitCode
 	let v1 = Vec2.create(3, y: 4)
 	let v2 = Vec2.create(2, y: 1)
-	return dot(v1, b: v2)
+	return try dot(v1, b: v2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -265,7 +265,7 @@ end 'makePair'
 
 function main() returns ExitCode
 	let p = makePair(5, b: 7)
-	return p.first + p.second
+	return try p.first + p.second otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -287,11 +287,11 @@ type Point
 end 'Point'
 
 function acceptPoint(p Point) returns Integer
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'acceptPoint'
 
 function main() returns ExitCode
-	return acceptPoint(Point.create(3, y: 4))
+	return try acceptPoint(Point.create(3, y: 4)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -314,13 +314,14 @@ type Counter
 end 'Counter'
 
 typealias CounterValue = int(0 to u64.max)
+
 typealias CounterStep = int(0 to u64.max)
 
 function main() returns ExitCode
 	let c1 = Counter.create()
 	let c2 = Counter.createWith(40, step: 1)
 	let c3 = Counter.createWith(10, step: 2)
-	return c1.value + c2.value + (c3.step as CounterValue)
+	return try c1.value + c2.value + (c3.step as CounterValue) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -340,9 +341,11 @@ end 'Settings'
 
 function main() returns ExitCode
 	let s = Settings.create()
-	return s.maxRetries + trunc(s.timeout) as Retries
+	return try s.maxRetries + trunc(s.timeout) as Retries otherwise panic("out of range")
 end 'main'
+
 typealias Retries = int(0 to u64.max)
+
 typealias Seconds = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -423,6 +426,7 @@ error E3005: specs/structs/error.return-union-as-scalar.maxon:17:2: Cannot retur
 ```
 
 <!-- test: error.callarg-wrong-struct-consumed -->
+<!-- positions: moved -->
 Passing a DIFFERENT struct than the parameter declares is a memory-safety hole, not merely a wrong
 answer. At a CONSUMING call site — `WrapA.create` moves its `BoxA` argument into a
 managed field — the wrong struct passes the scalar tag check (two structs share the `structRef` tag)
@@ -449,7 +453,7 @@ type WrapA
 	export var inner as BoxA
 
 	static function create(inner BoxA) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'WrapA'
 
@@ -515,16 +519,16 @@ type Counter
 		return Self{value: value}
 	end 'create'
 
-	function bump() returns Counter
-		self.value = self.value + 1
-		return self
+	function bump(mutates self) returns Counter
+		self.value = try self.value + 1 otherwise panic("out of range")
+		return self.clone()
 	end 'bump'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create(41)
+	var c = Counter.create(41)
 	let d = c.bump()
-	return d.value as ExitCode
+	return try d.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -532,6 +536,7 @@ end 'main'
 ```
 
 <!-- test: self-returned-aliases-the-receiver -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ⭐ **THE OWNERSHIP RULING, PINNED AS A VALUE.** `return self` is REFERENCE semantics: the returned handle
 is the SAME box, co-owned through an `__mm_retain`, not a copy. A write through the returned handle is
 therefore visible through the receiver. A COPY answer returns 41 here and an alias answer returns 42, so
@@ -576,11 +581,11 @@ type Tag
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 
 	function itself() returns Tag
-		return self
+		return self.clone()
 	end 'itself'
 end 'Tag'
 
@@ -588,7 +593,7 @@ function main() returns ExitCode
 	let a = Tag.create("probe")
 	let b = a.itself()
 	print("{a.name}/{b.name}")
-	return (a.name.count() + b.name.count()) as ExitCode
+	return try (a.name.count() + b.name.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -615,7 +620,7 @@ type Point
 	end 'create'
 
 	function tally(p Point) returns Integer
-		return self.x + p.x
+		return try self.x + p.x otherwise panic("out of range")
 	end 'tally'
 
 	function combineWith(other Point) returns Integer
@@ -625,9 +630,9 @@ end 'Point'
 
 function pick(a Point, b Point) returns Point
 	if a.x > b.x 'bigger'
-		return a
+		return a.clone()
 	end 'bigger' else 'smaller'
-		return b
+		return b.clone()
 	end 'smaller'
 end 'pick'
 
@@ -635,7 +640,7 @@ function main() returns ExitCode
 	let p = Point.create(11)
 	let q = Point.create(31)
 	let w = pick(p, b: q)
-	return (p.combineWith(q) + w.x) as ExitCode
+	return try (p.combineWith(q) + w.x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -662,17 +667,17 @@ type Trunk
 	export var leaf as Leaf
 
 	static function create(leaf Leaf) returns Self
-		return Self{leaf: leaf}
+		return Self{leaf: leaf.clone()}
 	end 'create'
 
 	function branch() returns Leaf
-		return self.leaf
+		return self.leaf.clone()
 	end 'branch'
 end 'Trunk'
 
 function main() returns ExitCode
 	let t = Trunk.create(Leaf.create(42))
-	return t.branch().tally as ExitCode
+	return try t.branch().tally as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -696,7 +701,7 @@ type Tally
 	end 'create'
 
 	function itself() returns Tally
-		return self
+		return self.clone()
 	end 'itself'
 end 'Tally'
 
@@ -705,9 +710,9 @@ function main() returns ExitCode
 	var sum = 0 as Integer
 	for _ in 0 upto 14 'trip'
 		let handle = t.itself()
-		sum = sum + handle.n + (handle.label.count() as Integer)
+		sum = try sum + handle.n + (handle.label.count() as Integer) otherwise panic("out of range")
 	end 'trip'
-	return sum as ExitCode
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -715,6 +720,8 @@ end 'main'
 ```
 
 <!-- test: error.return-a-let-declared-global -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The negative control, and the one thing the widened door must still refuse — **at the BINDING**.
 RETURNING a `let`-declared global's record is legal when the result is declared `returns immutable` (from an
 unmarked result it is E3209): `expose()` compiles, and a caller that only reads what it hands back is a working
@@ -726,7 +733,7 @@ typealias Names = Array with String
 
 let A = ["ab", "cde"]
 
-function expose() returns immutable Names
+function expose() returns frozen with Names
 	return A
 end 'expose'
 
@@ -747,13 +754,13 @@ typealias Names = Array with String
 
 let A = ["ab", "cde"]
 
-function expose() returns immutable Names
-	return A
+function expose() returns frozen with Names
+	return freeze(A)
 end 'expose'
 
 function main() returns ExitCode
 	let b = expose()
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

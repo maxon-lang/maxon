@@ -1,0 +1,109 @@
+// The rules of a program's open file and socket, over the library's __ManagedFile (stdlib/system/file/managedFile.maxon) and
+// __ManagedSocket: a buffer of bytes and the labels of a call's arguments.
+
+// fileBuffersAlias is the typealias of a buffer of bytes that the library declares beside __ManagedFile, through which a
+// converted file calls a static of the buffer, since a static is called through a typealias of an instance.
+let fileBuffersAlias = "ByteMemory"
+
+// rewriteFileBuffers writes maxon's bare buffer, __ManagedMemory, as a buffer of bytes in a file that names __ManagedFile or
+// __ManagedSocket (a spec program's), whose rows read and write bytes, or that bytes says fills its bare buffers with bytes: the type as `__ManagedMemory with Byte`, and the
+// create of one of the element size 1 through the library's alias, `ByteMemory.create(n, 1)`. A bare buffer that some other
+// code of the file names is no file's, and the file is left as it is.
+function rewriteFileBuffers(mutates lines SourceLines, bytes bool)
+	var names = bytes
+	for l in lines 'find'
+		if l.removed then continue 'find'
+		for t in l.code 'tokens'
+			if t.kind == TokKind.ident and (t.text == "__ManagedFile" or t.text == "__ManagedSocket") then names = true
+		end 'tokens'
+	end 'find'
+	if not names then return
+	for i in 0 upto lines.count() 'lines'
+		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
+		let code = labelFileCalls(bytesBuffers((try lines.get(i) otherwise panic("out of range")).code))
+		setCode(lines, at: i, code: code)
+	end 'lines'
+end 'rewriteFileBuffers'
+
+// bareBufferFieldWarning is the kind of a spec test whose type has a field of maxon's bare buffer and whose program never
+// says what the buffer holds (fillsBuffersWithBytes), so the conversion cannot write its element type.
+let bareBufferFieldWarning = "language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')"
+
+// warnBareBufferFields warns of each field whose type is the bare __ManagedMemory, which rewriteFileBuffers left bare.
+function warnBareBufferFields(mutates lines SourceLines, mutates w Warner)
+	for i in 0 upto lines.count() 'lines'
+		let l = lineAt(lines, at: i)
+		if l.removed then continue 'lines'
+		if isBareBufferField(l.code) then w.warn(lines.get(i), message: bareBufferFieldWarning)
+	end 'lines'
+end 'warnBareBufferFields'
+
+// fileCallLabels are the labels of the parameters after the first of the methods of __ManagedFile and __ManagedSocket that
+// maxon's code gives by their place, which only a built-in's parameter may be given by here: `readAppending(managed, most)` is
+// `readAppending(managed, most: most)`, and `tcpConnect(host, 80)` is `tcpConnect(host, port: 80)`.
+function fileCallLabels(method String) returns StringArray
+	var labels = StringArray.create(0)
+	if method == "readAppending" then labels.push("most")
+	if method == "tcpConnect" 'connect'
+		labels.push("port")
+		labels.push("milliseconds")
+	end 'connect'
+	if method == "bindListener" then labels.push("port")
+	return labels
+end 'fileCallLabels'
+
+// labelFileCalls is a line's code with each argument after the first of each call of fileCallLabels given by its label.
+function labelFileCalls(toks Tokens) returns Tokens
+	var code = toks.clone()
+	var k = 1 as Count
+	while (k + 1) < code.count() 'calls'
+		let labels = fileCallLabels(textAt(code, at: k))
+		if labels.count() == 0 or textAt(code, at: k - 1) != "." or textAt(code, at: k + 1) != "(" 'other'
+			k = k + 1
+			continue 'calls'
+		end 'other'
+		var depth = 0 as Depth
+		var next = 0 as Count
+		var j = k + 1
+		while j < code.count() and next < labels.count() 'arguments'
+			let text = textAt(code, at: j)
+			if text == "(" or text == "[" 'open'
+				depth = try depth + 1 otherwise panic("out of range")
+			end 'open' else if text == ")" or text == "]" 'close'
+				depth = try depth - 1 otherwise panic("out of range")
+			end 'close'
+			if depth == 0 then break 'arguments'
+			if depth == 1 and text == "," 'comma'
+				if textAt(code, at: j + 2) == ":" then break 'arguments'
+				var out = tokensBetween(code, start: 0, stop: j + 1)
+				out.push(ident(labels.get(next)))
+				out.push(punct(":"))
+				out.append(tokensFrom(code, start: j + 1))
+				code = out
+				next = next + 1
+			end 'comma'
+			j = j + 1
+		end 'arguments'
+		k = k + 1
+	end 'calls'
+	return code
+end 'labelFileCalls'
+
+// bytesBuffers is a line's code with each bare __ManagedMemory a buffer of bytes.
+function bytesBuffers(code Tokens) returns Tokens
+	var out = Tokens.create(0)
+	for (k, t) in code.enumerated() 'tokens'
+		if t.kind != TokKind.ident or t.text != "__ManagedMemory" or textAt(code, at: try k + 1 otherwise panic("out of range")) == "with" 'other'
+			out.push(t.clone())
+			continue 'tokens'
+		end 'other'
+		if textAt(code, at: try k + 1 otherwise panic("out of range")) == "." and textAt(code, at: try k + 2 otherwise panic("out of range")) == "create" 'create'
+			out.push(ident(fileBuffersAlias))
+			continue 'tokens'
+		end 'create'
+		out.push(t.clone())
+		out.push(ident("with"))
+		out.push(ident("Byte"))
+	end 'tokens'
+	return out
+end 'bytesBuffers'

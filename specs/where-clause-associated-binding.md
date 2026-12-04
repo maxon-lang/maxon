@@ -75,15 +75,15 @@ type IntCur implements Cursor with Integer
 	end 'current'
 end 'IntCur'
 
-type Wrap uses S, E where S is Cursor with E
+type Wrap uses S, E where S implements Cursor with E
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
-	function pair() returns (S, E)
-		return (self.s, self.s.current())
+	function pair() returns (S, E) where S implements Copyable
+		return (self.s.clone(), self.s.current())
 	end 'pair'
 end 'Wrap'
 
@@ -131,19 +131,19 @@ type TextCur implements Cursor with String
 	var v as String
 
 	static function create(v String) returns Self
-		return Self{v: v}
+		return Self{v: v.clone()}
 	end 'create'
 
 	function current() returns String
-		return self.v
+		return self.v.clone()
 	end 'current'
 end 'TextCur'
 
-type Wrap uses S, E where S is Cursor with E
+type Wrap uses S, E where S implements Cursor with E
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function only() returns E
@@ -152,6 +152,7 @@ type Wrap uses S, E where S is Cursor with E
 end 'Wrap'
 
 typealias IntWrap = Wrap with (IntCur, Integer)
+
 typealias TextWrap = Wrap with (TextCur, String)
 
 function main() returns ExitCode
@@ -192,15 +193,15 @@ type Leaf implements Sized
 	end 'size'
 end 'Leaf'
 
-type Box uses T implements Sized where T is Sized
+type Box uses T implements Sized where T implements Sized
 	var t as T
 
-	static function create(t T) returns Self
-		return Self{t: t}
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
 
 	function size() returns Integer
-		return self.t.size() + 1
+		return try self.t.size() + 1 otherwise panic("out of range")
 	end 'size'
 end 'Box'
 
@@ -254,23 +255,24 @@ type Twig implements Sized
 	end 'create'
 
 	function size() returns Integer
-		return self.n * 10
+		return try self.n * 10 otherwise panic("out of range")
 	end 'size'
 end 'Twig'
 
-type Box uses T implements Sized where T is Sized
+type Box uses T implements Sized where T implements Sized
 	var t as T
 
-	static function create(t T) returns Self
-		return Self{t: t}
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
 
 	function size() returns Integer
-		return self.t.size() + 1
+		return try self.t.size() + 1 otherwise panic("out of range")
 	end 'size'
 end 'Box'
 
 typealias LeafBox = Box with Leaf
+
 typealias TwigBox = Box with Twig
 
 function measure(s Sized) returns Integer
@@ -290,6 +292,7 @@ end 'main'
 ```
 
 <!-- test: error.the-type-argument-binds-the-associated-type-to-something-else -->
+<!-- positions: moved -->
 ⭐ **A BINDING IS A CLAIM, AND IT IS CHECKED AT THE INSTANTIATION.** `Wrap with (TextCur, Integer)`
 says `TextCur`'s `Cursor` conformance binds `Element` to `Integer`; it binds it to `String`. Admitting
 it would compile one shared body against `Integer` and hand it a `String` conformer's bits.
@@ -304,19 +307,19 @@ type TextCur implements Cursor with String
 	var v as String
 
 	static function create(v String) returns Self
-		return Self{v: v}
+		return Self{v: v.clone()}
 	end 'create'
 
 	function current() returns String
-		return self.v
+		return self.v.clone()
 	end 'current'
 end 'TextCur'
 
-type Wrap uses S, E where S is Cursor with E
+type Wrap uses S, E where S implements Cursor with E
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function only() returns E
@@ -337,6 +340,7 @@ error E3133: <fragment>:32:11: 'Wrap' constrains type parameter 'S' to 'Cursor w
 ```
 
 <!-- test: error.a-constraint-over-one-files-limit-is-not-met-by-another-files-wider-or-narrower-limit -->
+<!-- positions: moved -->
 The binding is a declaration, not a spelling. `pkg/lib.maxon`'s constraint binds `Element` to its own
 `Limit`; `Tick` binds it to `app/main.maxon`'s `Limit`, a different declaration over a different range. The exported
 `Wrap` names the unmarked `Limit` in its `where` clause, which E3167 refuses too.
@@ -348,7 +352,7 @@ export interface Cursor uses Element
 	function current() returns Element
 end 'Cursor'
 
-export type Wrap uses S where S is Cursor with Limit
+export type Wrap uses S where S implements Cursor with Limit
 	export var s as S
 
 	export static function create(s S) returns Self
@@ -359,7 +363,7 @@ end 'Wrap'
 // --- file: app/main.maxon
 typealias Limit = int(0 to 5)
 
-type Tick implements Cursor with Limit
+type Tick implements pkg.Cursor with Limit
 	var v as Limit
 
 	static function create() returns Self
@@ -371,7 +375,7 @@ type Tick implements Cursor with Limit
 	end 'current'
 end 'Tick'
 
-typealias TickWrap = Wrap with Tick
+typealias TickWrap = pkg.Wrap with Tick
 
 function main() returns ExitCode
 	let w = TickWrap.create(Tick.create())
@@ -384,6 +388,7 @@ error E3167: pkg/<fragment>:9:13: exported type 'pkg.Wrap' names unexported type
 ```
 
 <!-- test: error.a-constraint-over-one-files-limit-is-not-met-by-another-files-limit-of-the-same-range -->
+<!-- positions: moved -->
 The same program with both declarations over one range. They are still two declarations, so the binding
 still disagrees, and the exported `Wrap` still names the unmarked `Limit`, which E3167 refuses.
 ```maxon
@@ -394,7 +399,7 @@ export interface Cursor uses Element
 	function current() returns Element
 end 'Cursor'
 
-export type Wrap uses S where S is Cursor with Limit
+export type Wrap uses S where S implements Cursor with Limit
 	export var s as S
 
 	export static function create(s S) returns Self
@@ -405,7 +410,7 @@ end 'Wrap'
 // --- file: app/main.maxon
 typealias Limit = int(0 to 9)
 
-type Tick implements Cursor with Limit
+type Tick implements pkg.Cursor with Limit
 	var v as Limit
 
 	static function create() returns Self
@@ -417,7 +422,7 @@ type Tick implements Cursor with Limit
 	end 'current'
 end 'Tick'
 
-typealias TickWrap = Wrap with Tick
+typealias TickWrap = pkg.Wrap with Tick
 
 function main() returns ExitCode
 	let w = TickWrap.create(Tick.create())
@@ -430,6 +435,7 @@ error E3167: pkg/<fragment>:9:13: exported type 'pkg.Wrap' names unexported type
 ```
 
 <!-- test: error.a-where-constraint-cannot-bind-more-than-the-interface-declares -->
+<!-- positions: moved -->
 ⭐ **AN OVER-LONG BINDING LIST IS THE `implements` CLAUSE'S REFUSAL, ONE DOOR OVER.** `Sized` declares
 no associated types at all, so there is no position for `with Integer` to name.
 ```maxon
@@ -439,7 +445,7 @@ interface Sized
 	function size() returns Integer
 end 'Sized'
 
-type Box uses T where T is Sized with (Integer)
+type Box uses T where T implements Sized with (Integer)
 	var t as T
 
 	static function create(t T) returns Self
@@ -483,31 +489,32 @@ type Leaf implements Sized
 	end 'size'
 end 'Leaf'
 
-type Box uses T implements Sized where T is Sized
+type Box uses T implements Sized where T implements Sized
 	var t as T
 
-	static function create(t T) returns Self
-		return Self{t: t}
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
 
 	function size() returns Integer
-		return self.t.size() + 1
+		return try self.t.size() + 1 otherwise panic("out of range")
 	end 'size'
 end 'Box'
 
-type Holder uses S where S is Sized
+type Holder uses S where S implements Sized
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function twice() returns Integer
-		return self.s.size() * 2
+		return try self.s.size() * 2 otherwise panic("out of range")
 	end 'twice'
 end 'Holder'
 
 typealias LeafBox = Box with Leaf
+
 typealias BoxHolder = Holder with LeafBox
 
 function main() returns ExitCode
@@ -551,27 +558,27 @@ type Leaf implements Sized
 	end 'size'
 end 'Leaf'
 
-type Box uses T implements Sized where T is Sized
+type Box uses T implements Sized where T implements Sized
 	var t as T
 
-	static function create(t T) returns Self
-		return Self{t: t}
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
 
 	function size() returns Integer
-		return self.t.size() + 1
+		return try self.t.size() + 1 otherwise panic("out of range")
 	end 'size'
 end 'Box'
 
-type Holder uses S where S is Sized
+type Holder uses S where S implements Sized
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function twice() returns Integer
-		return self.s.size() * 2
+		return try self.s.size() * 2 otherwise panic("out of range")
 	end 'twice'
 
 	function tag() returns Integer
@@ -579,17 +586,17 @@ type Holder uses S where S is Sized
 	end 'tag'
 end 'Holder'
 
-type Outer uses E where E is Sized
+type Outer uses E where E implements Sized
 	typealias BoxE = Box with E
 	typealias Inner = Holder with BoxE
 	var e as E
 
-	static function create(e E) returns Self
-		return Self{e: e}
+	static function create(e E) returns Self where E implements Copyable
+		return Self{e: e.clone()}
 	end 'create'
 
-	function tally() returns Integer
-		return Inner.create(BoxE.create(self.e)).tag() + self.e.size()
+	function tally() returns Integer where E implements Copyable
+		return try Inner.create(BoxE.create(self.e)).tag() + self.e.size() otherwise panic("out of range")
 	end 'tally'
 end 'Outer'
 
@@ -631,27 +638,27 @@ type Leaf implements Sized
 	end 'size'
 end 'Leaf'
 
-type Box uses T implements Sized where T is Sized
+type Box uses T implements Sized where T implements Sized
 	var t as T
 
-	static function create(t T) returns Self
-		return Self{t: t}
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
 
 	function size() returns Integer
-		return self.t.size() + 1
+		return try self.t.size() + 1 otherwise panic("out of range")
 	end 'size'
 end 'Box'
 
-type Holder uses S where S is Sized
+type Holder uses S where S implements Sized
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function twice() returns Integer
-		return self.s.size() * 2
+		return try self.s.size() * 2 otherwise panic("out of range")
 	end 'twice'
 
 	function tag() returns Integer
@@ -659,17 +666,17 @@ type Holder uses S where S is Sized
 	end 'tag'
 end 'Holder'
 
-type Outer uses E where E is Sized
+type Outer uses E where E implements Sized
 	typealias BoxE = Box with E
 	typealias Inner = Holder with BoxE
 	var e as E
 
-	static function create(e E) returns Self
-		return Self{e: e}
+	static function create(e E) returns Self where E implements Copyable
+		return Self{e: e.clone()}
 	end 'create'
 
-	function tally() returns Integer
-		return Inner.create(BoxE.create(self.e)).twice() + self.e.size()
+	function tally() returns Integer where E implements Copyable
+		return try Inner.create(BoxE.create(self.e)).twice() + self.e.size() otherwise panic("out of range")
 	end 'tally'
 end 'Outer'
 
@@ -692,36 +699,48 @@ A static whose owner is unconstrained calls a constrained method on an instance 
 whose impls need no dictionary; the conformer's one shared table serves the call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Tagged uses T implements Equatable
 	var tag as Integer
 	var v as T
-	static function create(tag Integer, v T) returns Self
-		return Self{tag: tag, v: v}
+
+	static function create(tag Integer, v T) returns Self where T implements Copyable
+		return Self{tag: tag, v: v.clone()}
 	end 'create'
+
 	function equals(other Self) returns bool
 		return self.tag == other.tag
 	end 'equals'
 end 'Tagged'
-type Holder uses S where S is Equatable
+
+type Holder uses S where S implements Equatable
 	var s as S
-	static function create(s S) returns Self
-		return Self{s: s}
+
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
+
 	function same(other S) returns bool
 		return self.s.equals(other)
 	end 'same'
 end 'Holder'
+
 type Outer uses E
 	typealias TagE = Tagged with E
 	typealias Inner = Holder with TagE
 	var e as E
+
 	static function check(h Inner, x TagE) returns bool
 		return h.same(x)
 	end 'check'
 end 'Outer'
+
 typealias IntOuter = Outer with Integer
+
 typealias IntTagged = Tagged with Integer
+
 typealias IntHolder = Holder with IntTagged
+
 function main() returns ExitCode
 	let h = IntHolder.create(IntTagged.create(1, v: 5))
 	print("{IntOuter.check(h, x: IntTagged.create(1, v: 9))}\n")
@@ -757,27 +776,27 @@ type Leaf implements Sized
 	end 'size'
 end 'Leaf'
 
-type Box uses T implements Sized where T is Sized
+type Box uses T implements Sized where T implements Sized
 	var t as T
 
-	static function create(t T) returns Self
-		return Self{t: t}
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
 
 	function size() returns Integer
-		return self.t.size() + 1
+		return try self.t.size() + 1 otherwise panic("out of range")
 	end 'size'
 end 'Box'
 
-type Holder uses S where S is Sized
+type Holder uses S where S implements Sized
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function twice() returns Integer
-		return self.s.size() * 2
+		return try self.s.size() * 2 otherwise panic("out of range")
 	end 'twice'
 
 	function tag() returns Integer
@@ -785,21 +804,22 @@ type Holder uses S where S is Sized
 	end 'tag'
 end 'Holder'
 
-type Outer uses E where E is Sized
+type Outer uses E where E implements Sized
 	typealias BoxE = Box with E
 	typealias Inner = Holder with BoxE
 	var e as E
 
-	static function create(e E) returns Self
-		return Self{e: e}
+	static function create(e E) returns Self where E implements Copyable
+		return Self{e: e.clone()}
 	end 'create'
 
-	static function tally(b BoxE) returns Integer
+	static function tally(b BoxE) returns Integer where E implements Copyable
 		return Inner.create(b).twice()
 	end 'tally'
 end 'Outer'
 
 typealias LeafOuter = Outer with Leaf
+
 typealias LeafBox = Box with Leaf
 
 function main() returns ExitCode
@@ -817,40 +837,53 @@ end 'main'
 <!-- test: associated-binding.a-conformance-reading-its-layout-through-a-blind-edge-is-served-per-instance -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 type Bag uses T implements Equatable
 	export typealias Items = Array with T
 	var items as Items
-	static function create(items Items) returns Self
-		return Self{items: items}
+
+	static function create(items Items) returns Self where T implements Copyable
+		return Self{items: items.clone()}
 	end 'create'
+
 	function equals(other Self) returns bool
-		let copy = try other.items.slice(0, endIndex: other.items.count()) otherwise return false
+		let copy = other.items.slice(0, endIndex: other.items.count())
 		return copy.count() == items.count()
 	end 'equals'
 end 'Bag'
-type Keeper uses A where A is Equatable
+
+type Keeper uses A where A implements Equatable
 	var n as Val
+
 	static function create(n Val) returns Self
 		return Self{n: n}
 	end 'create'
+
 	function touch() returns Val
 		return n
 	end 'touch'
 end 'Keeper'
+
 type Outer uses U
 	export typealias Bagged = Bag with U
 	export typealias Kept = Keeper with Bagged
 	var kept as Kept
+
 	static function create(kept Kept) returns Self
-		return Self{kept: kept}
+		return Self{kept: kept.clone()}
 	end 'create'
+
 	function poke() returns Val
 		return kept.touch()
 	end 'poke'
 end 'Outer'
+
 typealias VBag = Bag with Val
+
 typealias VKeeper = Keeper with VBag
+
 typealias O = Outer with Val
+
 function main() returns ExitCode
 	print("{O.create(VKeeper.create(1)).poke()}\n")
 	return 0
@@ -871,7 +904,7 @@ interface Sized
 	function size() returns Val
 end 'Sized'
 
-type Keeper uses A where A is Sized
+type Keeper uses A where A implements Sized
 	var n as Val
 
 	static function create(n Val) returns Self
@@ -887,15 +920,14 @@ type Ping uses T implements Sized
 	export typealias Wrapped = Array with T
 	export typealias Back = Pong with Wrapped
 	export typealias Keep = Keeper with Back
-
 	var keep as Keep
 
 	static function create(keep Keep) returns Self
-		return Self{keep: keep}
+		return Self{keep: keep.clone()}
 	end 'create'
 
 	function size() returns Val
-		return sizeof(T) as Val + self.keep.touch()
+		return try sizeof(T) as Val + self.keep.touch() otherwise panic("out of range")
 	end 'size'
 end 'Ping'
 
@@ -903,21 +935,23 @@ type Pong uses U implements Sized
 	export typealias Wrapped = Array with U
 	export typealias Back = Ping with Wrapped
 	export typealias Keep = Keeper with Back
-
 	var keep as Keep
 
 	static function create(keep Keep) returns Self
-		return Self{keep: keep}
+		return Self{keep: keep.clone()}
 	end 'create'
 
 	function size() returns Val
-		return sizeof(U) as Val + self.keep.touch()
+		return try sizeof(U) as Val + self.keep.touch() otherwise panic("out of range")
 	end 'size'
 end 'Pong'
 
 typealias ValArray = Array with Val
+
 typealias ValArrayPong = Pong with ValArray
+
 typealias ValPingKeeper = Keeper with ValArrayPong
+
 typealias ValPing = Ping with Val
 
 function main() returns ExitCode
@@ -934,6 +968,7 @@ end 'main'
 ```
 
 <!-- test: error.an-extension-declared-binding-is-checked-against-the-constraint -->
+<!-- positions: moved -->
 A conformance declared by an `extension` is the one `Wrap`'s constraint is checked against, whichever declaration of the type comes first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -950,7 +985,7 @@ type TextCur implements Named
 	var v as String
 
 	static function create(v String) returns Self
-		return Self{v: v}
+		return Self{v: v.clone()}
 	end 'create'
 
 	function code() returns Integer
@@ -960,15 +995,15 @@ end 'TextCur'
 
 extension TextCur implements Cursor with String
 	function current() returns String
-		return self.v
+		return self.v.clone()
 	end 'current'
 end 'TextCur'
 
-type Wrap uses S, E where S is Cursor with E
+type Wrap uses S, E where S implements Cursor with E
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function only() returns E
@@ -997,7 +1032,7 @@ interface Sized
 	function size() returns Val
 end 'Sized'
 
-type Keeper uses A where A is Sized
+type Keeper uses A where A implements Sized
 	var n as Val
 
 	static function create(n Val) returns Self
@@ -1005,7 +1040,7 @@ type Keeper uses A where A is Sized
 	end 'create'
 
 	function measure(probe A) returns Val
-		return probe.size() + self.n
+		return try probe.size() + self.n otherwise panic("out of range")
 	end 'measure'
 end 'Keeper'
 
@@ -1024,7 +1059,6 @@ end 'Pair'
 type Holder uses T
 	typealias Wrapped = Pair with T
 	typealias Gauge = Keeper with Wrapped
-
 	var gauge as Gauge
 
 	static function create(base Val) returns Self
@@ -1037,7 +1071,9 @@ type Holder uses T
 end 'Holder'
 
 typealias Small = int(0 to 65535)
+
 typealias SmallHolder = Holder with Small
+
 typealias FlagHolder = Holder with bool
 
 function main() returns ExitCode
@@ -1063,7 +1099,7 @@ interface Sized
 	function size() returns Val
 end 'Sized'
 
-type Keeper uses A where A is Sized
+type Keeper uses A where A implements Sized
 	var n as Val
 
 	static function create(n Val) returns Self
@@ -1072,7 +1108,7 @@ type Keeper uses A where A is Sized
 
 	function measure(probe A) returns Val
 		let f = function(p A) gives p.size()
-		return f(probe) + self.n
+		return try f(probe) + self.n otherwise panic("out of range")
 	end 'measure'
 end 'Keeper'
 
@@ -1091,7 +1127,6 @@ end 'Pair'
 type Holder uses T
 	typealias Wrapped = Pair with T
 	typealias Gauge = Keeper with Wrapped
-
 	var gauge as Gauge
 
 	static function create(base Val) returns Self
@@ -1104,7 +1139,9 @@ type Holder uses T
 end 'Holder'
 
 typealias Small = int(0 to 65535)
+
 typealias SmallHolder = Holder with Small
+
 typealias FlagHolder = Holder with bool
 
 function main() returns ExitCode
@@ -1127,6 +1164,7 @@ the same `Ints`. The constraint is read in the declaration sweep, before the ali
 the conformance after; both name one instance, so the instantiation keeps the claim.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Ints = Array with Integer
 
 interface Cursor uses Element
@@ -1141,18 +1179,18 @@ type Tick implements Cursor with Ints
 	end 'create'
 
 	function current() returns Ints
-		let xs = Ints.create(0)
+		var xs = Ints.create(0)
 		xs.push(self.n)
 		xs.push(self.n)
 		return xs
 	end 'current'
 end 'Tick'
 
-type Wrap uses S where S is Cursor with Ints
+type Wrap uses S where S implements Cursor with Ints
 	var s as S
 
-	static function create(s S) returns Self
-		return Self{s: s}
+	static function create(s S) returns Self where S implements Copyable
+		return Self{s: s.clone()}
 	end 'create'
 
 	function size() returns Integer

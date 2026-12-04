@@ -1,0 +1,370 @@
+// The type declarations of maxon-bin/'s modules, as the generator reads them from the source: the layout rules put each one on
+// a line from the first column, each member one tab in, to the `end` of its name. A short scan of each line stands for the
+// Go's regular expressions.
+
+// DeclKind is what a declaration of a type is.
+enum DeclKind
+	recordDecl
+	unionDecl
+	enumDecl
+	aliasDecl
+end 'DeclKind'
+
+// Field is a field of a record or a part of a union case's payload: its name, its type as the source writes it, and its line.
+type Field
+	var name as String
+	var ty as String
+	var line as Count
+
+	static function make(consumes name String, consumes ty String, line Count) returns Field
+		return Field{name: name, ty: ty, line: line}
+	end 'make'
+end 'Field'
+
+typealias Fields = Array with Field
+
+// Case is a case of a union, with its payload; an enum's case has none. writesRaw is whether the case writes a raw value
+// after `=`.
+type Case
+	var name as String
+	var payload as Fields
+	var writesRaw as bool
+
+	static function make(consumes name String, consumes payload Fields, writesRaw bool) returns Case
+		return Case{name: name, payload: payload, writesRaw: writesRaw}
+	end 'make'
+end 'Case'
+
+typealias Cases = Array with Case
+
+// Decl is a type declaration of a module of maxon-bin/: its kind, its type parameters, a record's fields, a union's or an enum's
+// cases, an alias's target, and the file and line it is at.
+type Decl
+	var module as String
+	var name as String
+	var kind as DeclKind
+	var params as StringArray
+	var fields as Fields
+	var cases as Cases
+	var target as String
+	var file as String
+	var line as Count
+
+	static function make(consumes module String, consumes name String, kind DeclKind, consumes file String, line Count) returns Decl
+		return Decl{module: module, name: name, kind: kind, params: StringArray.create(0), fields: Fields.create(0), cases: Cases.create(0), target: "", file: file, line: line}
+	end 'make'
+end 'Decl'
+
+typealias Decls = Array with Decl
+
+typealias DeclIndex = Map with String, Count
+
+// World holds the declarations of every module the generator reads, by module and name.
+export type World
+	var decls as Decls
+	var index as DeclIndex
+
+	static function new() returns World
+		return World{decls: Decls.create(0), index: DeclIndex.create()}
+	end 'new'
+
+	// find is the place of the declaration of module named name, or notFound.
+	function find(module String, name String) returns Count
+		let key = "{module}.{name}"
+		if not index.contains(key) then return notFound
+		return try index.get(key) otherwise panic("cache: a declaration the index holds has no place")
+	end 'find'
+
+	function at(d Count) returns Decl
+		return (try decls.get(d) otherwise panic("cache: no declaration at {d}")).clone()
+	end 'at'
+
+	// add adds a declaration, which its module must not declare already.
+	function add(mutates self, consumes d Decl) throws Problem
+		let prev = find(d.module, name: d.name)
+		if prev != notFound 'twice'
+			let p = at(prev)
+			throw Problem.declaredTwice(d.file.clone(), line: d.line, module: d.module.clone(), name: d.name.clone(), prevFile: p.file.clone(), prevLine: p.line)
+		end 'twice'
+		index.upsert("{d.module}.{d.name}", value: decls.count())
+		decls.push(d)
+	end 'add'
+end 'World'
+
+// notFound is the place of no declaration.
+let notFound = 18446744073709551615 as Count
+
+let maxonExtension = ".maxon"
+
+let exportWord = "export "
+
+let underscoreByte = 95 as Byte
+
+let commaByte = 44 as Byte
+
+let spaceByte = 32 as Byte
+
+let openByte = 40 as Byte
+
+let closeByte = 41 as Byte
+
+let newlineByte = 10 as Byte
+
+// readDecls reads the type declarations of every source file of module but the generated one, in the order of their names.
+function readDecls(mutates w World, module String) throws Problem
+	let dir = "maxon-bin/{module}"
+	var names = StringArray.create(0)
+	let at = try FilePath.from(dir) otherwise throw Problem.unreadable(dir.clone())
+	let listed = try Directory.list(at) otherwise throw Problem.unreadable(dir.clone())
+	for entry in listed 'files'
+		let name = entry.filename()
+		if name.endsWith(maxonExtension) and name != outputName and not name.startsWith(".") then names.push(name)
+	end 'files'
+	names.sort()
+	for name in names 'read'
+		let file = "{dir}/{name}"
+		let path = try FilePath.from(file) otherwise throw Problem.unreadable(file.clone())
+		let src = try File.readText(path) otherwise throw Problem.unreadable(file.clone())
+		try readFile(w, module: module, file: file, lines: splitLines(src.replace("\r\n", with: "\n")))
+	end 'read'
+end 'readDecls'
+
+// readFile reads the declarations of one file's lines.
+function readFile(mutates w World, module String, file String, lines StringArray) throws Problem
+	let n = lines.count()
+	var i = 0 as Count
+	while i < n 'lines'
+		let line = lines.get(i)
+		let alias = aliasHeader(line)
+		if alias.matched 'alias'
+			var d = Decl.make(module.clone(), name: alias.name.clone(), kind: DeclKind.aliasDecl, file: file.clone(), line: i + 1)
+			d.target = alias.rest.clone()
+			try w.add(d)
+			i = i + 1
+			continue 'lines'
+		end 'alias'
+		let header = typeHeader(line)
+		if not header.matched 'other'
+			i = i + 1
+			continue 'lines'
+		end 'other'
+		var d = Decl.make(module.clone(), name: header.name.clone(), kind: header.kind, file: file.clone(), line: i + 1)
+		if header.rest != "" 'params'
+			for p in header.rest.split(",") 'param'
+				d.params.push(tsv.trimmed(p))
+			end 'param'
+		end 'params'
+		let closing = "end '{d.name}'"
+		i = i + 1
+		while i < n 'members'
+			let member = lines.get(i)
+			if member == closing then break 'members'
+			if d.kind == DeclKind.recordDecl 'record'
+				let f = fieldLine(member)
+				if f.matched then d.fields.push(Field.make(f.name.clone(), ty: f.rest.clone(), line: i + 1))
+			end 'record' else if d.kind == DeclKind.unionDecl or d.kind == DeclKind.enumDecl 'cases'
+				let c = caseLine(member)
+				if c.matched and not isNotCase(c.name) 'case'
+					var payload = Fields.create(0)
+					if c.rest != "" 'payload'
+						for part in splitTop(c.rest) 'parts'
+							let trimmed = tsv.trimmed(part)
+							let space = try trimmed.findFirst(" ") otherwise throw Problem.untypedPayload(file.clone(), line: i + 1, payload: part.clone(), decl: d.name.clone(), name: c.name.clone())
+							let cut = space.bytePos()
+							payload.push(Field.make(trimmed.sliceBytes(0, endPos: cut).clone(), ty: tail(trimmed, at: plus(cut, b: 1)), line: i + 1))
+						end 'parts'
+					end 'payload'
+					d.cases.push(Case.make(c.name.clone(), payload: payload, writesRaw: c.raw))
+				end 'case'
+			end 'cases'
+			i = i + 1
+		end 'members'
+		if i >= n then throw Problem.unended(file.clone(), line: d.line, name: d.name.clone())
+		try w.add(d)
+		i = i + 1
+	end 'lines'
+end 'readFile'
+
+// plus is a sum of places in a text, which no text is long enough to take past a word.
+function plus(a Count, b Count) returns Count
+	return try a + b otherwise panic("cache: a place past a word")
+end 'plus'
+
+// isNotCase is whether a word that begins a line of a union or an enum begins no case.
+function isNotCase(word String) returns bool
+	return word == "export" or word == "function" or word == "static" or word == "var" or word == "let"
+end 'isNotCase'
+
+// Header is what a line says, place it matched: a declaration's kind and name, and the rest that follows (an alias's target,
+// a declaration's type parameters, a field's type, a case's payload); raw is whether a case writes a raw value.
+type Header
+	var matched as bool
+	var kind as DeclKind
+	var name as String
+	var rest as String
+	var raw as bool
+
+	static function none() returns Header
+		return Header{matched: false, kind: DeclKind.recordDecl, name: "", rest: "", raw: false}
+	end 'none'
+
+	static function make(kind DeclKind, consumes name String, consumes rest String, raw bool) returns Header
+		return Header{matched: true, kind: kind, name: name, rest: rest, raw: raw}
+	end 'make'
+end 'Header'
+
+// isWordByte is whether c is of \w: an ASCII letter, a digit or _.
+function isWordByte(c Byte) returns bool
+	return ascii.isDigit(c) or ascii.isUpper(c) or ascii.isLower(c) or c == underscoreByte
+end 'isWordByte'
+
+// wordEnd is place the run of word bytes of text from at ends.
+function wordEnd(text String, at Count) returns Count
+	var i = at
+	while i < text.byteLength() and isWordByte(text.byteAt(i)) 'bytes'
+		i = i + 1
+	end 'bytes'
+	return i
+end 'wordEnd'
+
+// startsAt is whether text holds s at at.
+function startsAt(text String, s String, at Count) returns bool
+	if at > text.byteLength() then return false
+	return text.sliceBytes(at, endPos: text.byteLength()).startsWith(s)
+end 'startsAt'
+
+// tail is text from at.
+function tail(text String, at Count) returns String
+	return text.sliceBytes(at, endPos: text.byteLength()).clone()
+end 'tail'
+
+// afterExport is place a line's declaration starts: after `export `, place it begins with it.
+function afterExport(line String, from Count) returns Count
+	if startsAt(line, s: exportWord, at: from) then return plus(from, b: exportWord.byteLength())
+	return from
+end 'afterExport'
+
+// aliasHeader is `^(?:export )?typealias (\w+) = (.+)$`: the alias's name and target.
+function aliasHeader(line String) returns Header
+	let keyword = "typealias "
+	let start = afterExport(line, from: 0)
+	if not startsAt(line, s: keyword, at: start) then return Header.none()
+	let nameAt = plus(start, b: keyword.byteLength())
+	let nameEnd = wordEnd(line, at: nameAt)
+	if nameEnd == nameAt or not startsAt(line, s: " = ", at: nameEnd) then return Header.none()
+	let target = tail(line, at: plus(nameEnd, b: 3))
+	if target == "" then return Header.none()
+	return Header.make(DeclKind.aliasDecl, name: line.sliceBytes(nameAt, endPos: nameEnd).clone(), rest: target, raw: false)
+end 'aliasHeader'
+
+let implementsWord = " implements "
+
+let usesWord = " uses "
+
+// typeHeader is `^(?:export )?(type|union|enum) (\w+)(?: uses ([\w, ]+?))?(?: implements .*)?$`: the declaration's kind,
+// name and type parameters, the shortest run of word bytes, commas and spaces after which the line ends or implements.
+function typeHeader(line String) returns Header
+	let start = afterExport(line, from: 0)
+	var kind = DeclKind.recordDecl
+	var nameAt = start
+	if startsAt(line, s: "type ", at: start) 'type'
+		nameAt = plus(start, b: 5)
+	end 'type' else if startsAt(line, s: "union ", at: start) 'union'
+		kind = DeclKind.unionDecl
+		nameAt = plus(start, b: 6)
+	end 'union' else if startsAt(line, s: "enum ", at: start) 'enum'
+		kind = DeclKind.enumDecl
+		nameAt = plus(start, b: 5)
+	end 'enum' else 'none'
+		return Header.none()
+	end 'none'
+	let nameEnd = wordEnd(line, at: nameAt)
+	if nameEnd == nameAt then return Header.none()
+	let name = line.sliceBytes(nameAt, endPos: nameEnd).clone()
+	if headerEnds(line, at: nameEnd) then return Header.make(kind, name: name, rest: "", raw: false)
+	if not startsAt(line, s: usesWord, at: nameEnd) then return Header.none()
+	let paramsAt = plus(nameEnd, b: usesWord.byteLength())
+	var k = paramsAt
+	while k < line.byteLength() and isParamByte(line.byteAt(k)) 'params'
+		k = k + 1
+		if headerEnds(line, at: k) then return Header.make(kind, name: name, rest: line.sliceBytes(paramsAt, endPos: k).clone(), raw: false)
+	end 'params'
+	return Header.none()
+end 'typeHeader'
+
+// headerEnds is whether a declaration's line ends at at, or says what it implements from there.
+function headerEnds(line String, at Count) returns bool
+	return at == line.byteLength() or startsAt(line, s: implementsWord, at: at)
+end 'headerEnds'
+
+function isParamByte(c Byte) returns bool
+	return isWordByte(c) or c == commaByte or c == spaceByte
+end 'isParamByte'
+
+// fieldLine is `^\t(?:export )?(?:var|let) (\w+) as (.+)$`: a field's name and type.
+function fieldLine(line String) returns Header
+	if not line.startsWith("\t") then return Header.none()
+	let start = afterExport(line, from: 1)
+	if not startsAt(line, s: "var ", at: start) and not startsAt(line, s: "let ", at: start) then return Header.none()
+	let nameAt = plus(start, b: 4)
+	let nameEnd = wordEnd(line, at: nameAt)
+	if nameEnd == nameAt or not startsAt(line, s: " as ", at: nameEnd) then return Header.none()
+	let ty = tail(line, at: plus(nameEnd, b: 4))
+	if ty == "" then return Header.none()
+	return Header.make(DeclKind.recordDecl, name: line.sliceBytes(nameAt, endPos: nameEnd).clone(), rest: ty, raw: false)
+end 'fieldLine'
+
+// caseLine is `^\t(\w+)(?:\((.*)\))?( = .*)?$`: a case's name, its payload (between the parenthesis after the name and the
+// last one that the line's end or a raw value follows), and whether it writes a raw value.
+function caseLine(line String) returns Header
+	if not line.startsWith("\t") then return Header.none()
+	let nameEnd = wordEnd(line, at: 1)
+	if nameEnd == 1 then return Header.none()
+	let name = line.sliceBytes(1, endPos: nameEnd).clone()
+	let n = line.byteLength()
+	if nameEnd == n then return Header.make(DeclKind.unionDecl, name: name, rest: "", raw: false)
+	if startsAt(line, s: " = ", at: nameEnd) then return Header.make(DeclKind.unionDecl, name: name, rest: "", raw: true)
+	if line.byteAt(nameEnd) != openByte then return Header.none()
+	var j = n
+	while j > plus(nameEnd, b: 1) 'closes'
+		j = j - 1
+		if line.byteAt(j) == closeByte and (j + 1 == n or startsAt(line, s: " = ", at: j + 1)) 'found'
+			return Header.make(DeclKind.unionDecl, name: name, rest: line.sliceBytes(plus(nameEnd, b: 1), endPos: j).clone(), raw: j + 1 < n)
+		end 'found'
+	end 'closes'
+	return Header.none()
+end 'caseLine'
+
+// splitTop splits s at the commas outside parentheses.
+function splitTop(s String) returns StringArray
+	var parts = StringArray.create(0)
+	var depth = 0 as FullRangeInt
+	var start = 0 as Count
+	for i in 0 upto s.byteLength() 'bytes'
+		let c = s.byteAt(i)
+		if c == openByte 'open'
+			depth = try depth + 1 otherwise panic("cache: parentheses past a word")
+		end 'open' else if c == closeByte 'close'
+			depth = try depth - 1 otherwise panic("cache: parentheses past a word")
+		end 'close' else if c == commaByte and depth == 0 'comma'
+			parts.push(s.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'comma'
+	end 'bytes'
+	parts.push(tail(s, at: start))
+	return parts
+end 'splitTop'
+
+// splitLines are the lines of text, apart by newlines.
+function splitLines(text String) returns StringArray
+	var out = StringArray.create(0)
+	var start = 0 as Count
+	for i in 0 upto text.byteLength() 'bytes'
+		if text.byteAt(i) == newlineByte 'newline'
+			out.push(text.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'newline'
+	end 'bytes'
+	out.push(tail(text, at: start))
+	return out
+end 'splitLines'

@@ -164,7 +164,7 @@ function main() returns ExitCode
 	let op = Instr.add(1, src: 2)
 	var r = 0 as ID
 	match op 'h'
-		add(d, s) then r = d + s
+		add(d, s) then r = try d + s otherwise panic("out of range")
 		nop then r = 99
 	end 'h'
 	print("{r} {op.rawValue} {op.ordinal} {op.name}")
@@ -195,14 +195,14 @@ union Status
 end 'Status'
 
 function twice(n FullRangeInt) returns FullRangeInt
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
 	let s = Status.notFound
 	let n = s.rawValue
-	print("{n + 1} {n - 400} {n * 2} {n / 4} {n mod 100} {n and 7} {n shr 2} {twice(s.rawValue)}\n")
-	return ((s.rawValue - 400) * 2 + (n and 7)) as ExitCode
+	print("{try n + 1 otherwise panic("out of range")} {try n - 400 otherwise panic("out of range")} {try n * 2 otherwise panic("out of range")} {n / 4} {n mod 100} {n and 7} {n shr 2} {twice(try s.rawValue as FullRangeInt otherwise panic("out of range"))}\n")
+	return try ((s.rawValue - 400) * 2 + (n and 7)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -222,11 +222,11 @@ union Status
 end 'Status'
 
 function bucket(s Status) returns FullRangeInt
-	return s.rawValue / 100 + (s.ordinal as FullRangeInt)
+	return try s.rawValue / 100 + (s.ordinal as FullRangeInt) otherwise panic("out of range")
 end 'bucket'
 
 function main() returns ExitCode
-	return bucket(Status.serverError) as ExitCode
+	return try bucket(Status.serverError) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -272,8 +272,8 @@ end 'Status'
 function main() returns ExitCode
 	let s = Status.notFound
 	let n = s.rawValue
-	print("{n + 1} {n - 400} {n * 2} {n / 4} {n mod 100} {n and 7} {n shr 2}\n")
-	return ((s.rawValue - 400) * 2 + (n and 7)) as ExitCode
+	print("{try n + 1 otherwise panic("out of range")} {try n - 400 otherwise panic("out of range")} {try n * 2 otherwise panic("out of range")} {n / 4} {n mod 100} {n and 7} {n shr 2}\n")
+	return try ((s.rawValue - 400) * 2 + (n and 7)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

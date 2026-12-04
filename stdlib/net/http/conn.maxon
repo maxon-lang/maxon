@@ -1,0 +1,594 @@
+// A connection of a serving HttpServer: a service of its own, driven by the socket's readiness and one Timer, so no green
+// thread waits while its client is idle or slow. The acceptor spawns it with the accepted TcpClient, and its factory arms the
+// socket for the first request and the head deadline, under the handle of the service it starts (self.handle).
+//
+// It keeps its connection alive between requests (RFC 9112 §9.3): after an answer it waits, idle, for the next request,
+// under ServerConfig.idleTimeoutMs, and closes after the answer only where the request said `Connection: close`, was
+// HTTP/1.0 without `keep-alive`, was refused, or the server is stopping. Requests sent one after another without waiting
+// (pipelined, RFC 9112 §9.3.2) are answered in order: the bytes past a request are read as the next one before the socket
+// is armed again. A connection that closes after an answer lingers first (RFC 9112 §9.6): it shuts its sending and reads and
+// drops what the client still sends, for at most ServerConfig.lingerMs and lingerBytes, so that the close does not reset
+// the answer before the client has read it.
+//
+// The handler is called in the connection's own message, once a request's body has come, with an HttpExchange that owns the
+// connection's Wire for the call: the Wire's slot in the state is empty meanwhile, and the Wire comes back in the
+// HttpAnswered the handler returns, whose outcome says whether the connection is kept, closes or failed.
+
+// The most bytes one read takes from the socket.
+let ReadChunkBytes = 16384
+
+// How long a kept connection waits idle before it gives back the buffer its requests were read into and the one its answers
+// are written into (Wire.out), which it keeps from one answer to the next request meanwhile, so a client that sends its next
+// request within it is read and answered with no allocation: a connection idle past it holds no buffer for the rest of its
+// idle wait (ServerConfig.idleTimeoutMs, of which it is a part, and which it never lengthens).
+let IdleBufferGraceMs = 1000
+
+// An informational status (1xx, RFC 9110 §15.2), which only the connection sends, ahead of the answer: StatusCode, an
+// answer's status, holds final statuses alone. Its one case is the 100 Continue sent where a request asked to be told to send
+// its body (RFC 9110 §10.1.1).
+enum Informational
+	toContinue
+
+	// line is the status's head, which carries no field.
+	function line() returns String
+		return match self 'status'
+			toContinue gives "HTTP/1.1 100 Continue\r\n\r\n"
+		end 'status'
+	end 'line'
+end 'Informational'
+
+// Where the connection's Wire is: in its state, or lent to the exchange of the handler's call.
+union WireSlot
+	held(wire Wire)
+	lent
+end 'WireSlot'
+
+union ConnTimer
+	armed(timer services.Timer)
+	none
+end 'ConnTimer'
+
+// Where a connection is: reading a request's head or its body, waiting for an answer deferred, idle between requests,
+// lingering before its close, or closed.
+enum ConnPhase
+	readingHead
+	readingBody
+	deferred
+	idle
+	lingering
+	closed
+end 'ConnPhase'
+
+// How the answer deferred is to be written, and where its request's bytes end in those that have come.
+union Waiting
+	answer(answering Answering, requestEnd Count)
+	none
+end 'Waiting'
+
+// The head of the request whose body is being read, and where its body starts and ends in the bytes that have come, or the
+// chunked body being decoded in them.
+union PendingHead
+	reading(head RequestHead, bodyStart Count, bodyEnd Count)
+	chunked(head RequestHead, body ChunkedBody)
+	none
+end 'PendingHead'
+
+export service Conn implements services.Ends
+	var socket as WireSlot
+	let handler as frozen with HttpHandler
+	let config as frozen with ServerConfig
+	var arrived as ByteArray
+	// Where the bytes of the request being read start in arrived: those before it are of requests already answered.
+	var consumed as Count
+	var phase as ConnPhase
+	var pending as PendingHead
+	var timer as ConnTimer
+	var stopping as bool
+	var lingered as Count
+	var waiting as Waiting
+	// What is left of the idle wait once IdleBufferGraceMs has passed, which the timer runs after the buffer is given back,
+	// or 0 where the timer runs the whole wait.
+	var idleRestMs as net.SocketDeadlineMs
+	// Whether the request being read began in this message and its head deadline is not armed yet: it is armed only where the
+	// head is not whole in what has come, so a request read whole in the message its first byte came in moves no timer.
+	var headDue as bool
+
+	// create is the connection of an accepted client, armed for its first request and its head deadline: the factory runs as
+	// the service's first behaviour, so what the arms post runs once its state is stored.
+	export static function create(consumes client net.TcpClient, handler frozen with HttpHandler, config frozen with ServerConfig, security frozen with ConnSecurity) returns Self
+		var link = WireLink.plain
+		var refused = false
+		match security 'security'
+			plain then refused = false
+			secure(settings) then link = tlsLinkOf(settings, refused: refused)
+		end 'security'
+		var state = Self{socket: WireSlot.held(Wire.over(client, link: link)), handler: handler.clone(), config: config.clone(), arrived: ByteArray.create(0), consumed: 0, phase: ConnPhase.readingHead, pending: PendingHead.none, timer: ConnTimer.none, stopping: false, lingered: 0, waiting: Waiting.none, idleRestMs: 0, headDue: false}
+		var me = OwnHandle.held(self.handle)
+		// A connection whose TLS could not begin (no entropy) closes at once: its first behaviour is the timer's, as soon as can be.
+		if refused 'refused'
+			state.phase = ConnPhase.closed
+			state.arm(1, me: me)
+			return state
+		end 'refused'
+		state.arm(state.config.headDeadlineMs.clone(), me: me)
+		state.armReadable(me)
+		return state
+	end 'create'
+
+	export function readable(mutates self)
+		if self.phase != ConnPhase.closed 'reading'
+			var me = OwnHandle.held(self.handle)
+			self.readRequest(true, me: me)
+		end 'reading'
+		if self.phase == ConnPhase.closed then self.stop()
+	end 'readable'
+
+	// The timer of the phase has fired: an idle wait, a linger, or a head that never began ends in a close; a request that
+	// began and stalled is answered 408 first, and the connection lingers. The socket is armed in every phase that has a timer,
+	// so what the linger reads now is read without arming it.
+	export function timedOut(mutates self)
+		// A deferred answer runs on no timer of the connection's: the fire is of the phase before it.
+		if self.phase == ConnPhase.deferred then return
+		// An idle wait past its grace gives the buffer back and goes on for the rest of the wait.
+		if self.phase == ConnPhase.closed 'refused'
+			self.stop()
+			return
+		end 'refused'
+		if self.phase == ConnPhase.idle and self.idleRestMs > 0 'grace'
+			self.arrived = ByteArray.create(0)
+			self.consumed = 0
+			var wire = self.takeWire()
+			wire.giveBack()
+			self.putWire(wire)
+			var me = OwnHandle.held(self.handle)
+			let rest = self.idleRestMs
+			self.idleRestMs = 0
+			self.arm(rest, me: me)
+			return
+		end 'grace'
+		let begun = (self.phase == ConnPhase.readingHead and self.arrived.count() > self.consumed) or self.phase == ConnPhase.readingBody
+		if not begun 'quiet'
+			self.close()
+			self.stop()
+			return
+		end 'quiet'
+		var me = OwnHandle.held(self.handle)
+		self.refuse(StatusCode.requestTimeout, me: me)
+		if self.phase != ConnPhase.closed then self.readRequest(false, me: me)
+		if self.phase == ConnPhase.closed then self.stop()
+	end 'timedOut'
+
+	/// The server stops: close at once while no request has begun to arrive, and otherwise after its answer.
+	export function stopGracefully(mutates self)
+		self.stopping = true
+		// What came before the stop is read first, so a request sent before it is answered.
+		if self.phase != ConnPhase.closed 'reading'
+			var me = OwnHandle.held(self.handle)
+			self.readRequest(false, me: me)
+		end 'reading'
+		if self.phase == ConnPhase.idle or (self.phase == ConnPhase.readingHead and self.arrived.count() == self.consumed) 'idle'
+			self.close()
+		end 'idle'
+		if self.phase == ConnPhase.closed then self.stop()
+	end 'stopGracefully'
+
+	/// The answer deferred by the request being answered has come from its responder: write it, and go on as after any answer.
+	/// A connection that is not waiting for one has closed, and the answer goes nowhere.
+	@policy services.Keep
+	export function deliver(mutates self, answer Deferred)
+		if self.phase != ConnPhase.deferred then return
+		let taken = exchange(self.waiting, value: Waiting.none)
+		var me = OwnHandle.held(self.handle)
+		match consumes taken 'waiting'
+			answer(answering, requestEnd) then self.writeDeferred(answer, answering: answering, requestEnd: requestEnd, me: me)
+			none then panic("Conn.deliver: a deferred connection waits for an answer")
+		end 'waiting'
+		if self.phase != ConnPhase.closed then self.readRequest(true, me: me)
+		if self.phase == ConnPhase.closed then self.stop()
+	end 'deliver'
+
+	// writeDeferred writes an answer deferred, which is kept only where its request said so and the server is not stopping.
+	function writeDeferred(mutates self, answer Deferred, answering Answering, requestEnd Count, mutates me OwnHandle)
+		let writing = Answering.of(answering.keeps and not self.stopping, minorVersion: answering.minorVersion, headOnly: answering.headOnly, writeDeadlineMs: answering.writeDeadlineMs)
+		var wire = self.takeWire()
+		match answer 'answer'
+			answer(given) then writing.answer(wire, answer: given)
+			bodied(code, body, contentType) then writing.bodied(wire, code: code, body: body, contentType: contentType)
+			failure(code) then writing.failure(wire, code: code)
+			abandoned then wire.outcome = Outcome.broken
+		end 'answer'
+		let outcome = wire.outcome
+		self.putWire(wire)
+		self.after(outcome, answering: writing, requestEnd: requestEnd, me: me)
+	end 'writeDeferred'
+
+	/// The server's stop deadline has passed: close now.
+	@policy services.Keep
+	export function closeNow(mutates self)
+		self.close()
+		self.stop()
+	end 'closeNow'
+
+	// readRequest takes what has come, until a read comes back short or finds nothing, which arms the socket again where
+	// `arming` (the socket is armed already otherwise): an arm posts only on bytes that come after it, so bytes left unread
+	// would never be told of, and a read that comes back short has taken all there were (the arm is edge-triggered, and an edge
+	// that came before the arm posts at once), so only a read that fills its chunk is followed by another. The bytes are read
+	// into those the connection keeps of the request, so a read allocates nothing of its own.
+	function readRequest(mutates self, arming bool, mutates me OwnHandle)
+		while self.phase != ConnPhase.closed and self.phase != ConnPhase.deferred 'reading'
+			var blocked = false
+			var ended = false
+			var wire = self.takeWire()
+			let got = wire.readInto(self.arrived, most: ReadChunkBytes, opens: self.phase != ConnPhase.lingering, writeDeadlineMs: self.config.writeDeadlineMs)
+			self.putWire(wire)
+			match got 'read'
+				read(count) then blocked = count < ReadChunkBytes
+				wouldBlock then blocked = true
+				ended then ended = true
+			end 'read'
+			self.advance(me)
+			// A connection that waits for an answer deferred reads nothing more until it comes.
+			if self.phase == ConnPhase.closed or self.phase == ConnPhase.deferred then return
+			if ended 'cutShort'
+				if self.phase != ConnPhase.lingering and self.arrived.count() > self.consumed 'partial'
+					_ = self.answerStatus(StatusCode.badRequest)
+				end 'partial'
+				self.close()
+				return
+			end 'cutShort'
+			if blocked 'nothingMore'
+				if arming then self.armReadable(me)
+				return
+			end 'nothingMore'
+		end 'reading'
+	end 'readRequest'
+
+	// advance does what the bytes that have come allow: it begins a request where an idle connection has its first byte, parses
+	// a head once it is whole, answers a request once its body is, and goes on to the next request in the bytes past it; a
+	// lingering connection drops what came.
+	function advance(mutates self, mutates me OwnHandle)
+		while true 'requests'
+			if self.phase == ConnPhase.idle 'idle'
+				if self.arrived.count() == self.consumed then return
+				// The head deadline of a request after an idle wait runs from its first byte, which is now.
+				self.phase = ConnPhase.readingHead
+				self.headDue = true
+			end 'idle'
+			if self.phase == ConnPhase.lingering 'lingering'
+				self.drop()
+				return
+			end 'lingering'
+			if self.phase == ConnPhase.readingHead 'head'
+				if not self.parseHead(me) then return
+			end 'head'
+			if self.phase == ConnPhase.readingBody 'body'
+				self.bodyIfWhole(me)
+				if self.phase == ConnPhase.readingBody then return
+			end 'body'
+			if self.phase == ConnPhase.closed or self.phase == ConnPhase.deferred then return
+		end 'requests'
+	end 'advance'
+
+	// drop drops what a lingering connection read, and closes it once it has dropped lingerBytes.
+	function drop(mutates self)
+		self.lingered = try self.lingered + (try self.arrived.count() - self.consumed otherwise 0) otherwise self.config.lingerBytes as Count
+		self.arrived.truncate(0)
+		self.consumed = 0
+		if self.lingered >= (self.config.lingerBytes as Count) then self.close()
+	end 'drop'
+
+	// parseHead reads the head out of what has come, once it is whole: a request with a body goes on to read it, under the body
+	// deadline, told to send it first where it asked to be (Expect: 100-continue), which it is only once its head passed the
+	// limits; one whose length is past the body's cap is a 413, and a chunked one is decoded as it comes. It gives whether the
+	// head was whole: the request it begins may have been answered already.
+	function parseHead(mutates self, mutates me OwnHandle) returns bool
+		var whole = true
+		match consumes parseRequestHead(self.arrived, from: self.consumed, maxHead: self.config.maxHeadBytes as Count, maxLine: self.config.maxRequestLineBytes as Count, maxFields: self.config.maxHeaderCount) 'parse'
+			parsed(head, through) then self.headParsed(head, through: through, me: me)
+			needsMore then whole = false
+			refused(status) then self.refuse(status, me: me)
+		end 'parse'
+		if not whole 'more'
+			self.compact()
+			if self.headDue then self.arm(self.config.headDeadlineMs.clone(), me: me)
+		end 'more'
+		self.headDue = false
+		return whole
+	end 'parseHead'
+
+	function headParsed(mutates self, consumes head RequestHead, through Count, mutates me OwnHandle)
+		let chunked = match head.framing 'chunked'
+			chunked gives true
+			none gives false
+			length(_) gives false
+		end 'chunked'
+		let length = match head.framing 'framing'
+			length(bytes) gives bytes
+			none gives 0 as Count
+			chunked gives 0 as Count
+		end 'framing'
+		if length > (self.config.maxBodyBytes as Count) 'tooLarge'
+			self.refuse(StatusCode.payloadTooLarge, me: me)
+			return
+		end 'tooLarge'
+		if (length > 0 or chunked) and head.expectsContinue and self.arrived.count() == through 'toldToSend'
+			if not self.sendContinue() 'gone'
+				self.close()
+				return
+			end 'gone'
+		end 'toldToSend'
+		self.phase = ConnPhase.readingBody
+		let bodyEnd = try through + length otherwise panic("Conn.headParsed: a body past the largest position")
+		// A request whose body has come with its head, or that has none, is answered at once: its head is never held and its
+		// body deadline never armed.
+		if not chunked and self.arrived.count() >= bodyEnd 'whole'
+			self.answer(head, bodyStart: through, bodyEnd: bodyEnd, requestEnd: bodyEnd, me: me)
+			return
+		end 'whole'
+		self.arm(self.config.bodyDeadlineMs.clone(), me: me)
+		if chunked 'chunks'
+			self.pending = PendingHead.chunked(head, body: ChunkedBody.from(through))
+			return
+		end 'chunks'
+		self.pending = PendingHead.reading(head, bodyStart: through, bodyEnd: bodyEnd)
+	end 'headParsed'
+
+	// compact keeps only the bytes of the request being read, once a read has left it unfinished behind requests already
+	// answered: the requests in the bytes that have come are read in place, one after another, and their bytes are dropped
+	// once, here or where the last is answered, so that each byte is copied at most once whatever the number of requests.
+	function compact(mutates self)
+		if self.consumed == 0 then return
+		self.arrived = try self.arrived.slice(self.consumed as ElementIndex, endIndex: self.arrived.count() as ElementIndex).toArray() otherwise panic("Conn.compact: the request being read lies in what has come")
+		self.consumed = 0
+	end 'compact'
+
+	// bodyIfWhole answers the request once its body has come, decoding a chunked one as far as it has.
+	function bodyIfWhole(mutates self, mutates me OwnHandle)
+		let whole = match self.pending 'pending'
+			reading(_, _, bodyEnd) gives self.arrived.count() >= bodyEnd
+			chunked(_, _) gives true
+			none gives false
+		end 'pending'
+		if not whole then return
+		let taken = exchange(self.pending, value: PendingHead.none)
+		match consumes taken 'pending'
+			reading(head, bodyStart, bodyEnd) then self.answer(head, bodyStart: bodyStart, bodyEnd: bodyEnd, requestEnd: bodyEnd, me: me)
+			chunked(head, body) then self.decode(head, body: body, me: me)
+			none then return
+		end 'pending'
+	end 'bodyIfWhole'
+
+	// decode decodes what has come of a chunked body: it answers the request once the body is whole, refuses one that is
+	// malformed or past a cap, and waits for more otherwise.
+	function decode(mutates self, consumes head RequestHead, consumes body ChunkedBody, mutates me OwnHandle)
+		var decoding = body
+		match decodeChunks(self.arrived, body: decoding, maxBody: self.config.maxBodyBytes as Count, maxHead: self.config.maxHeadBytes as Count, maxFields: self.config.maxHeaderCount) 'step'
+			whole(through) then self.answer(head, bodyStart: decoding.decodedStart, bodyEnd: decoding.decodedEnd, requestEnd: through, me: me)
+			needsMore then self.pending = PendingHead.chunked(head, body: decoding)
+			refused(status) then self.refuse(status, me: me)
+		end 'step'
+	end 'decode'
+
+	// answer has the handler answer a request whose body lies from bodyStart to bodyEnd and whose bytes end at requestEnd, with
+	// the Wire lent to its exchange, and then keeps the connection for the next request, or lingers and closes it, or closes it
+	// at once, as the answer's outcome says.
+	function answer(mutates self, consumes head RequestHead, bodyStart Count, bodyEnd Count, requestEnd Count, mutates me OwnHandle)
+		let answering = Answering.of(not head.closes and not self.stopping, minorVersion: head.minorVersion, headOnly: head.method == HttpMethod.head, writeDeadlineMs: self.config.writeDeadlineMs)
+		// The body is copied once, out of the bytes that have come, as the handler is given it.
+		var requestBody = ByteArray.create(0)
+		if bodyEnd > bodyStart 'body'
+			requestBody = try self.arrived.slice(bodyStart as ElementIndex, endIndex: bodyEnd as ElementIndex).toArray() otherwise panic("Conn.answer: the body lies in what has come")
+		end 'body'
+		// A handler is not interrupted: the phase's timer stays armed while it answers, and a fire that comes meanwhile is
+		// dropped by the arm of the phase after the answer, or found stale by timedOut in the deferred phase.
+		let request = HttpExchange.over(self.takeWire(), own: exchange(me, value: OwnHandle.spent), head: head, body: requestBody, answering: answering)
+		let (wire, own) = self.handler.handle(request).apart()
+		me = own
+		let outcome = wire.outcome
+		self.putWire(wire)
+		self.after(outcome, answering: answering, requestEnd: requestEnd, me: me)
+	end 'answer'
+
+	// after goes on as an answer's outcome says: it keeps the connection for the next request, lingers and closes it, closes it
+	// at once, or waits for the answer deferred, reading nothing and running no timer until it comes.
+	function after(mutates self, outcome Outcome, answering Answering, requestEnd Count, mutates me OwnHandle)
+		match outcome 'outcome'
+			kept then self.keep(requestEnd, me: me)
+			closing then self.linger(me)
+			broken then self.close()
+			deferred then self.waitFor(answering, requestEnd: requestEnd)
+		end 'outcome'
+	end 'after'
+
+	function waitFor(mutates self, answering Answering, requestEnd Count)
+		self.phase = ConnPhase.deferred
+		self.waiting = Waiting.answer(answering.clone(), requestEnd: requestEnd)
+	end 'waitFor'
+
+	// keep keeps the connection after an answer: it reads the next request where its bytes have come past the last one, and
+	// waits idle for it otherwise.
+	function keep(mutates self, requestEnd Count, mutates me OwnHandle)
+		let count = self.arrived.count()
+		if requestEnd < count 'pipelined'
+			// The bytes past the request are the next one's, which has begun: it is read where it lies, and its head deadline
+			// runs from now.
+			self.consumed = requestEnd
+			self.phase = ConnPhase.readingHead
+			self.headDue = true
+			return
+		end 'pipelined'
+		// The buffer is kept for the next request, emptied, until the wait has lasted IdleBufferGraceMs: a connection idle
+		// past it keeps no buffer.
+		self.arrived.truncate(0)
+		self.consumed = 0
+		self.phase = ConnPhase.idle
+		let idle = self.config.idleTimeoutMs.clone()
+		if idle > IdleBufferGraceMs 'grace'
+			self.idleRestMs = idle - IdleBufferGraceMs
+			self.arm(IdleBufferGraceMs, me: me)
+			return
+		end 'grace'
+		self.idleRestMs = 0
+		self.arm(idle, me: me)
+	end 'keep'
+
+	// refuse answers a request the connection will not serve, and lingers and closes.
+	function refuse(mutates self, code StatusCode, mutates me OwnHandle)
+		if not self.answerStatus(code) 'gone'
+			self.close()
+			return
+		end 'gone'
+		self.linger(me)
+	end 'refuse'
+
+	// linger shuts the sending of a connection that is to close and reads and drops what its client still sends, until the
+	// client ends its own sending, lingerBytes have come or lingerMs have passed (RFC 9112 §9.6): a close with bytes unread
+	// would reset the connection, and the reset can destroy the answer before the client reads it.
+	function linger(mutates self, mutates me OwnHandle)
+		var wire = self.takeWire()
+		let shut = wire.shutdownWrite(self.config.writeDeadlineMs)
+		self.putWire(wire)
+		if not shut 'gone'
+			self.close()
+			return
+		end 'gone'
+		self.phase = ConnPhase.lingering
+		self.lingered = 0
+		self.arm(self.config.lingerMs.clone(), me: me)
+	end 'linger'
+
+	// answerStatus sends the head of a refusal of `code`, and sendContinue a 100 Continue, each written in the wire's buffer,
+	// under the write deadline, which is per send. Each says whether the send was whole: one that fails ends the connection,
+	// which the caller closes.
+	function answerStatus(mutates self, code StatusCode) returns bool
+		var wire = self.takeWire()
+		let dateAt = writeBodilessHead(wire.out, code: code, carries: true, field: ClosingField)
+		return self.sendWritten(wire, dateAt: dateAt)
+	end 'answerStatus'
+
+	function sendContinue(mutates self) returns bool
+		var wire = self.takeWire()
+		wire.out.truncate(0)
+		writeText(wire.out, text: Informational.toContinue.line())
+		return self.sendWritten(wire, dateAt: NoDateField)
+	end 'sendContinue'
+
+	function sendWritten(mutates self, consumes wire Wire, dateAt Count) returns bool
+		var sending = wire
+		sending.send("", keeps: true, writeDeadlineMs: self.config.writeDeadlineMs, dateAt: dateAt)
+		let sent = sending.outcome != Outcome.broken
+		self.putWire(sending)
+		return sent
+	end 'sendWritten'
+
+	function armReadable(mutates self, mutates me OwnHandle)
+		var wire = self.takeWire()
+		match me 'me'
+			held(conn) then wire.client.notifyReadable(conn.post(Conn.Message.readable))
+			spent then panic("Conn: an arm posts by the handle of the connection, which a responder takes only once the connection waits, arming nothing")
+		end 'me'
+		self.putWire(wire)
+	end 'armReadable'
+
+	// takeWire takes the Wire out of the state, which holds it whenever no handler is answering.
+	function takeWire(mutates self) returns Wire
+		let slot = exchange(self.socket, value: WireSlot.lent)
+		match consumes slot 'slot'
+			held(wire) then return wire
+			lent then panic("Conn.takeWire: the Wire is lent to the exchange of a handler that is answering")
+		end 'slot'
+	end 'takeWire'
+
+	function putWire(mutates self, consumes wire Wire)
+		let slot = exchange(self.socket, value: WireSlot.held(wire))
+		match consumes slot 'slot'
+			held(other) then panic("Conn.putWire: the state holds a Wire already")
+			lent then return
+		end 'slot'
+	end 'putWire'
+
+	// arm moves the connection's one timer to `ms` from now for the phase it enters (README, "A timer posts a message"): a reset
+	// of a fire still pending, which makes no message; a timer whose fire was handled, or queued and is dropped by the reset, is
+	// armed again with a new one, as is the first arm, which makes the timer.
+	function arm(mutates self, ms net.SocketDeadlineMs, mutates me OwnHandle)
+		let after = timerMsOf(ms)
+		let held = exchange(self.timer, value: ConnTimer.none)
+		let next = match consumes held 'held'
+			armed(running) gives ConnTimer.armed(moved(running, ms: after, me: me))
+			none gives ConnTimer.armed(services.Timer.notifyAfter(after, message: timedOutPost(me)))
+		end 'held'
+		let emptied = exchange(self.timer, value: next)
+		match consumes emptied 'emptied'
+			armed(other) then other.cancel()
+			none then return
+		end 'emptied'
+	end 'arm'
+
+	function disarm(mutates self)
+		let old = exchange(self.timer, value: ConnTimer.none)
+		match consumes old 'old'
+			armed(t) then t.cancel()
+			none then return
+		end 'old'
+	end 'disarm'
+
+	// close ends the connection: the message that closes it stops the service, and finish closes the socket.
+	function close(mutates self)
+		self.disarm()
+		self.phase = ConnPhase.closed
+	end 'close'
+
+	function finish(consumes self)
+		var held = self.timer
+		match consumes held 'timer'
+			armed(armed) then armed.cancel()
+			none then break
+		end 'timer'
+		var slot = self.socket
+		match consumes slot 'wire'
+			held(wire) then closeWire(wire, writeDeadlineMs: self.config.writeDeadlineMs)
+			lent then panic("Conn.finish: the Wire is lent to the exchange of a handler that is answering")
+		end 'wire'
+	end 'finish'
+end 'Conn'
+
+// moved is the timer reset to `ms` from now, or armed anew with the connection's timedOut where it is spent.
+function moved(consumes timer services.Timer, ms clock.DurationMs, mutates me OwnHandle) returns services.Timer
+	var moving = timer
+	if not moving.reset(ms) then moving.rearm(ms, message: timedOutPost(me))
+	return moving
+end 'moved'
+
+// timedOutPost is the message the connection's timer posts.
+function timedOutPost(mutates me OwnHandle) returns services.PostedMessage
+	match me 'me'
+		held(conn) then return conn.post(Conn.Message.timedOut)
+		spent then panic("Conn: an arm posts by the handle of the connection, which a responder takes only once the connection waits, arming nothing")
+	end 'me'
+end 'timedOutPost'
+
+// ExpectationFailedStatus is 417, which StatusCode, maxon's, has no case for.
+let ExpectationFailedStatus = 417
+
+// reasonOf is a status's reason phrase, 417's among them.
+function reasonOf(code StatusCode) returns String
+	if code.number() == ExpectationFailedStatus then return "Expectation Failed"
+	return reasonPhraseOf(code)
+end 'reasonOf'
+
+// ConnSecurity is what a server's connections run under: plain HTTP, or TLS under the settings its listener's connections
+// share (HttpServer.bindTls).
+export union ConnSecurity
+	plain
+	secure(settings tls.TlsAcceptSettings)
+end 'ConnSecurity'
+
+// tlsLinkOf is the secure link of an accepted connection, whose handshake runs as its records come; one that cannot begin
+// (no entropy) is refused, and the connection closes with nothing sent.
+function tlsLinkOf(settings tls.TlsAcceptSettings, mutates refused bool) returns WireLink
+	let connection = try tls.TlsConnection.accepting(settings) otherwise 'unbegun'
+		refused = true
+		return WireLink.plain
+	end 'unbegun'
+	return WireLink.secure(connection)
+end 'tlsLinkOf'

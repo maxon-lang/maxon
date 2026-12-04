@@ -1,0 +1,562 @@
+// The executor of services: a compile whose tasks run as messages of services, so that it uses every core. Each module the
+// compile compiles has a service (Station) whose state holds its work and the gates of its tasks, and the project has one
+// (ProjectStation) that holds the project, the gates of the tasks of the project, and what every task found. A task that ends
+// reports to the project, then sends each task that waits on it what it gave (Arrival) as a message to the service of that
+// task, which takes it in at the task's gate and runs the task there once its last input arrived: the decision is ordered by
+// the service, not by timing, and a message sent from a message runs on the sending processor next, one a service sends to
+// itself in the same turn, so that a module's next stage stays on the core that has its data. A barrier receives every
+// module's input on the project's service. The last task of the graph, a task of the project, ends the compile
+// (finishCompile): every task reported to the project before it, so the errors are taken in task order and the executable and
+// the diagnostics are those that execute makes, whatever the number of workers. It answers the compile's caller, which awaits
+// that answer and then ends the services (CompileRoot).
+
+// Payload is what an input gives a task besides its outcome: how the check of the task's module starts (from the order),
+// the module's home (to and from the program, which reads the project whole), or the home and the unit of the module (to the
+// link).
+union Payload
+	none
+	start(value CheckStart)
+	home(value ast.ModuleHome)
+	emitted(value Emitted)
+end 'Payload'
+
+// Emitted is what the emit of a module gives the link: the module's home and its unit.
+type Emitted
+	var home as ast.ModuleHome
+	var unit as backend.CodeUnit
+
+	static function make(consumes home ast.ModuleHome, consumes unit backend.CodeUnit) returns Emitted
+		return Emitted{home: home, unit: unit}
+	end 'make'
+end 'Emitted'
+
+// Arrival is what a task that ended gives one task that waits on it.
+type Arrival
+	var outcome as Outcome
+	var payload as Payload
+
+	static function make(consumes outcome Outcome, consumes payload Payload) returns Arrival
+		return Arrival{outcome: outcome, payload: payload}
+	end 'make'
+end 'Arrival'
+
+// Gate is what a task that has not started has received from the tasks it waits on: how many of them ended, and what they
+// gave it, merged.
+type Gate
+	var arrived as Count
+	var outcome as Outcome
+
+	static function empty() returns Gate
+		return Gate{arrived: 0, outcome: Outcome.none()}
+	end 'empty'
+end 'Gate'
+
+typealias Gates = Array with Gate
+
+// pass takes in at the gate of task the outcome of one of its inputs, and gives whether every input of the task has ended. A
+// task that waits on nothing waits on the start of the compile.
+function pass(mutates gates Gates, graph TaskGraph, task Count, outcome Outcome) returns bool
+	while gates.count() <= task 'room'
+		gates.push(Gate.empty())
+	end 'room'
+	gates.get(task).arrived = try gates.get(task).arrived + 1 otherwise panic("driver: more inputs than memory")
+	gates.get(task).outcome.merge(outcome)
+	var needed = graph.taskAt(task).inputCount
+	if needed == 0 then needed = 1
+	if gates.get(task).arrived > needed then panic("driver: task {task} is given more inputs than it waits on")
+	return gates.get(task).arrived == needed
+end 'pass'
+
+// opened is what the inputs of task gave it, once they all arrived, which its gate no longer holds.
+function opened(mutates gates Gates, task Count) returns Outcome
+	var gate = exchange(try gates.get(task) otherwise panic("gates: index out of range"), value: Gate.empty())
+	return exchange(gate.outcome, value: Outcome.none())
+end 'opened'
+
+// Station is the service of one module: its state is the module's work, and the gates of its tasks, by task.
+service Station
+	var work as ModuleWork
+	var gates as Gates
+
+	static function create(consumes work ModuleWork) returns Self
+		return Self{work: work, gates: Gates.create(0)}
+	end 'create'
+
+	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
+	export function arrive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival)
+		if receive(ctx, task: task, arrival: arrival) then runModule(ctx, task: task)
+	end 'arrive'
+
+	// receive takes in what an input gave task, and gives whether the task may start.
+	function receive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival) returns bool
+		var held = arrival
+		match consumes exchange(held.payload, value: Payload.none) 'payload'
+			none then break
+			start(value) then work.startCheck(value)
+			home(value) then work.home = value
+			emitted(_) then panic("driver: a module is sent its unit")
+		end 'payload'
+		return pass(gates, graph: ctx.graph, task: task, outcome: held.outcome)
+	end 'receive'
+
+	// runModule runs task, of a stage of the module of station, whose inputs all arrived, or skips it, reports it to the
+	// project, and sends what it gave to the tasks that wait on it.
+	function runModule(mutates self, ctx frozen with Context, task Count)
+		var outcome = opened(gates, task: task)
+		let stage = ctx.graph.taskAt(task).stage
+		let m = ctx.graph.taskAt(task).module
+		var found = diag.ErrorList.create(0)
+		var timing = TaskTiming.of(ctx.compile.options.timings)
+		var nanos = 0 as Count
+		var started = 0 as Count
+		var state = TaskState.skipped
+		if outcome.mustSkip(stage) 'skip'
+			outcome.skipped = true
+		end 'skip' else 'run'
+			started = clockIf(ctx.compile.options.timesTasks())
+			let slot = ctx.compile.slotOf(m)
+			try outcome.known.set(slot, value: moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: ctx.memory, timing: timing, errs: found)) otherwise panic("Outcome.known: an index past the end")
+			nanos = elapsedIf(ctx.compile.options.timesTasks(), started: started)
+			state = outcome.ended(found, stage: stage)
+		end 'run'
+		reportTask(ctx, task: task, state: state, found: found, started: started, nanos: nanos, timing: timing)
+		for d in (try ctx.dependents.get(task) otherwise panic("dependents: index out of range")) 'dependents'
+			let payload = moduleGives(ctx, work: work, dependent: d)
+			sendArrival(ctx, task: d, arrival: Arrival.make(outcome.copy(), payload: payload))
+		end 'dependents'
+	end 'runModule'
+end 'Station'
+
+// ProjectStation is the service of the project, whose state is the project, with the modules' homes while a task of the project that
+// reads it whole runs, the units that the program is linked with (ready), the gates of the tasks of the project, and, by task,
+// what became of every task and the errors it found.
+service ProjectStation
+	var p as ast.Project
+	var ready as frozen with backend.UnitList
+	// errs are the errors found before the compile began (earlier of them), and the compile's when it ends.
+	var errs as diag.ErrorList
+	var earlier as Count
+	var gates as Gates
+	var states as TaskStates
+	var errors as ErrorLists
+	var entryPlan as check.EntryPlan
+	// units are the modules' units, by module from first on, which their emit made.
+	var units as backend.UnitList
+	// homes is how many of the modules' homes the project holds.
+	var homes as Count
+	var timings as Timings
+	var trace as Trace
+	// ended is what the compile's last task gives the compile's caller (result).
+	var ended as CompileEnd
+
+	static function create(consumes p ast.Project, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes timings Timings, consumes trace Trace) returns Self
+		var units = backend.UnitList.create(0)
+		for _ in 0 upto modules 'modules'
+			units.push(backend.CodeUnit.new())
+		end 'modules'
+		let earlier = errs.count()
+		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, trace: trace, ended: CompileEnd.of(0, tests: 0)}
+	end 'create'
+
+	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
+	export function arrive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival)
+		if receive(ctx, task: task, arrival: arrival) then runProject(ctx, task: task)
+	end 'arrive'
+
+	// taskEnded keeps what became of task, which a module's service ran.
+	export function taskEnded(mutates self, task Count, state TaskState, consumes found diag.ErrorList, stage Stage, module Count, started Count, nanos Count, consumes timing TaskTiming)
+		record(task, state: state, found: found, stage: stage, module: module, started: started, nanos: nanos, timing: timing)
+	end 'taskEnded'
+
+	// result is what the compile's last task gave, once the compile's signal has ended (answer).
+	export function result(mutates self) returns CompileEnd
+		return exchange(ended, value: CompileEnd.of(0, tests: 0))
+	end 'result'
+
+	// answer keeps what the compile's caller does next, and tells it that the compile has ended by ending the compile's
+	// signal, which it waits for, so that the result it then asks for is this one.
+	function answer(mutates self, ctx frozen with Context, given CompileEnd)
+		ended = given.clone()
+		ctx.signal.shutdown()
+	end 'answer'
+
+	// receive takes in what an input gave task, and gives whether the task may start.
+	function receive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival) returns bool
+		var held = arrival
+		match consumes exchange(held.payload, value: Payload.none) 'payload'
+			none then break
+			start(_) then panic("driver: the project is sent the start of a module's check")
+			home(value) then takeIn(value)
+			emitted(value) then takeEmitted(ctx, emitted: value)
+		end 'payload'
+		return pass(gates, graph: ctx.graph, task: task, outcome: held.outcome)
+	end 'receive'
+
+	// takeIn makes home the project's again.
+	function takeIn(mutates self, consumes home ast.ModuleHome)
+		ast.putHome(p, home: home)
+		homes = try homes + 1 otherwise panic("driver: more homes than memory")
+	end 'takeIn'
+
+	function takeEmitted(mutates self, ctx frozen with Context, consumes emitted Emitted)
+		var held = emitted
+		let slot = ctx.compile.slotOf(ast.modIndex(held.home.module))
+		try units.set(slot, value: exchange(held.unit, value: backend.CodeUnit.new())) otherwise panic("units: index out of range")
+		let module = held.home.module
+		takeIn(exchange(held.home, value: ast.ModuleHome.empty(module)))
+	end 'takeEmitted'
+
+	// giveOut takes the home of module out of the project for the module's next task.
+	function giveOut(mutates self, module diag.ModuleID) returns ast.ModuleHome
+		homes = try homes - 1 otherwise panic("driver: a home is given out that the project does not hold")
+		return ast.takeHome(p, module: module)
+	end 'giveOut'
+
+	// record keeps what became of task, of stage of module, and the errors it found, and charges its time, nanos from started,
+	// to the timings and the trace.
+	function record(mutates self, task Count, state TaskState, consumes found diag.ErrorList, stage Stage, module Count, started Count, nanos Count, timing TaskTiming)
+		while states.count() <= task 'room'
+			states.push(TaskState.waiting)
+			errors.push(diag.ErrorList.create(0))
+		end 'room'
+		states.set(task, value: state)
+		try errors.set(task, value: found) otherwise panic("errors: index out of range")
+		if timings.enabled and state != TaskState.skipped 'timed'
+			chargeTask(timings, stage: stage, module: module, nanos: nanos, timing: timing)
+		end 'timed'
+		if trace.enabled() and state != TaskState.skipped 'traced'
+			trace.add(task, stage: stage, module: module, start: started, nanos: nanos)
+		end 'traced'
+	end 'record'
+
+	// runProject runs task, of a stage of the project, whose inputs all arrived, or skips it, and sends what it gave to the tasks
+	// that wait on it; the last task of the graph ends the compile instead.
+	function runProject(mutates self, ctx frozen with Context, task Count)
+		var outcome = opened(gates, task: task)
+		let stage = ctx.graph.taskAt(task).stage
+		var found = diag.ErrorList.create(0)
+		var timing = TaskTiming.of(ctx.compile.options.timings)
+		var nanos = 0 as Count
+		var state = TaskState.skipped
+		var next = share(ctx)
+		var starts as Array with CheckStart
+		starts = Array.create(0)
+		var started = 0 as Count
+		if outcome.mustSkip(stage) 'skip'
+			outcome.skipped = true
+		end 'skip' else 'run'
+			started = clockIf(ctx.compile.options.timesTasks())
+			if stage == Stage.order 'order'
+				next = orderProject(ctx, known: outcome.known, starts: starts, found: found)
+			end 'order' else 'other'
+				projectTask(ctx, stage: stage, known: outcome.known, found: found)
+			end 'other'
+			nanos = elapsedIf(ctx.compile.options.timesTasks(), started: started)
+			state = outcome.ended(found, stage: stage)
+		end 'run'
+		record(task, state: state, found: found, stage: stage, module: 0, started: started, nanos: nanos, timing: timing)
+		if (try next.dependents.get(task) otherwise panic("dependents: index out of range")).count() == 0 'last'
+			finishCompile(next, known: outcome.known)
+			return
+		end 'last'
+		for d in (try next.dependents.get(task) otherwise panic("dependents: index out of range")) 'dependents'
+			var payload = Payload.none
+			if stage == Stage.order 'start'
+				let slot = next.compile.slotOf(next.graph.taskAt(d).module)
+				payload = Payload.start(exchange(try starts.get(slot) otherwise panic("starts: index out of range"), value: CheckStart.make(ast.SlotList.create(0), role: check.EntryRole.none, reach: Reach.whole)))
+			end 'start' else if stage == Stage.program 'home'
+				payload = Payload.home(giveOut(next.compile.idOf(next.compile.slotOf(next.graph.taskAt(d).module))))
+			end 'home'
+			sendArrival(next, task: d, arrival: Arrival.make(outcome.copy(), payload: payload))
+		end 'dependents'
+	end 'runProject'
+
+	// orderProject runs the order on what the resolves made, and, unless a cycle stopped the compile, gives the context of the
+	// graph that the tasks of the check and after it extend, and sets starts to how each module's check starts.
+	function orderProject(mutates self, ctx frozen with Context, known Known, mutates starts Array with CheckStart, mutates found diag.ErrorList) returns frozen with Context
+		match consumes orderTask(ctx.compile, known: known, errs: found) 'ordered'
+			some(ordered) then return extendedBy(ctx, ordered: ordered, starts: starts)
+			none then return share(ctx)
+		end 'ordered'
+	end 'orderProject'
+
+	// extendedBy is the context of the graph that the order extends by what it decided (ordered), which sets starts to how each
+	// module's check starts and the project's entry plan.
+	function extendedBy(mutates self, ctx frozen with Context, consumes ordered Ordered, mutates starts Array with CheckStart) returns frozen with Context
+		var held = ordered
+		entryPlan = held.plan.clone()
+		var none as Array with CheckStart
+		none = Array.create(0)
+		starts = exchange(held.starts, value: none)
+		var graph = ctx.graph.clone()
+		addCheckTasks(graph, c: ctx.compile, ordered: held)
+		return freeze(ctx.extended(graph))
+	end 'extendedBy'
+
+	// projectTask runs the task of stage, a stage of the project other than the order, which knows known.
+	function projectTask(mutates self, ctx frozen with Context, stage Stage, known Known, mutates found diag.ErrorList)
+		match stage 's'
+			scan then panic("driver: the scan is a stage of a module")
+			parse then panic("driver: the parse is a stage of a module")
+			parsed then parsedTask(ctx.compile, known: known, errs: found)
+			resolve then panic("driver: the resolve is a stage of a module")
+			order then panic("driver: the order is run by orderProject")
+			aliases then panic("driver: the aliases are a stage of a module")
+			declare then panic("driver: the declare is a stage of a module")
+			entry then check.projectEntry(entryPlan, errs: found)
+			constantOrder then panic("driver: the order of constants is a stage of a module")
+			constants then panic("driver: the constants are a stage of a module")
+			bodies then panic("driver: the bodies are a stage of a module")
+			verify then panic("driver: the verify is a stage of a module")
+			endCheck then return
+			lower then panic("driver: the lower is a stage of a module")
+			inline then panic("driver: the inline is a stage of a module")
+			program then _ = holdProgram(ctx.compile, p: p, known: known, errs: found)
+			emit then panic("driver: the emit is a stage of a module")
+			link then self.linkOrDrop(ctx.compile, known: known)
+		end 's'
+	end 'projectTask'
+
+	// linkOrDrop links the modules' units into the executable; a compile whose goal is the units, a check that generates code,
+	// has made them only to show that every function compiles, and drops them.
+	function linkOrDrop(mutates self, c Compile, known Known)
+		let made = exchange(units, value: backend.UnitList.create(0))
+		if c.goal == Goal.units then return
+		_ = linkUnits(c, p: p, units: made, ready: ready, entry: entryOf(known))
+	end 'linkOrDrop'
+
+	// finishCompile ends the compile in its last task, a task of the project, before which every task reported: it keeps the
+	// errors of the earliest phase that has any, in task order, places them, prints them and answers the compile's caller with
+	// the code the process exits with, or exits at once where nothing is left to do. The project holds every module's home, or, where the compile stopped at the order, the products of their stages that
+	// the order knew, from which the errors are placed.
+	function finishCompile(mutates self, ctx frozen with Context, known Known)
+		for t in 0 upto ctx.graph.tasks.count() 'reported'
+			if t >= states.count() or states.get(t) == TaskState.waiting 'unreported'
+				panic("driver: the compile ends before task {t} reported")
+			end 'unreported'
+		end 'reported'
+		if mispredicted(known) 'again'
+			answer(ctx, given: CompileEnd.redo())
+			return
+		end 'again'
+		if homes == 0 'products'
+			for slot in 0 upto known.count() 'modules'
+				ast.placeProducts(p, products: known.get(slot).model)
+			end 'modules'
+		end 'products' else if homes != ctx.compile.modules 'some'
+			panic("driver: the compile ends with {homes} of the modules' homes")
+		end 'some'
+		// The retry reads the errors of every task, of every stage, before the compile keeps those of the earliest.
+		if ctx.compile.options.reachesAlso.isEmpty() and ctx.compile.begun == 0 and earlier == 0 'retry'
+			let reaches = hiddenModules(p, errs: errs, found: errors)
+			if not reaches.isEmpty() 'again'
+				answer(ctx, given: CompileEnd.retry(reaches))
+				return
+			end 'again'
+		end 'retry'
+		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, errs: errs)
+		if timings.enabled then reportTimings(timings, p: p, goal: ctx.compile.goal, first: ctx.compile.first)
+		if trace.enabled() then trace.write(timingNames(p), graph: ctx.graph)
+		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
+		ast.locateAllErrors(p.modules, errs: errs)
+		let code = report(errs)
+		if ctx.compile.cache.enabled() then trimWhenDue(ctx.compile.cache)
+		if not ctx.compile.options.countAllocations and not ctx.compile.options.runsTests and not ctx.compile.options.keepsRunning 'atOnce'
+			// Every output is written and every diagnostic printed: dropping the compile's data would only cost time.
+			Process.exit(code)
+		end 'atOnce'
+		answer(ctx, given: CompileEnd.of(code, tests: testsOf(known).count()))
+	end 'finishCompile'
+end 'ProjectStation'
+
+// Context is what every message of a compile reads, frozen: the compile, its graph and who waits on each task, the files
+// the parse reads from memory, and the handles of the services of the modules, of the project and of the compile's signal.
+// The order makes another, of the graph it extends, which the tasks after it read.
+type Context
+	var compile as Compile
+	var graph as TaskGraph
+	var dependents as Array with TaskIDs
+	var memory as frozen with project.SourceFiles
+	var stations as Array with Station.handle
+	var project as ProjectStation.handle
+	var signal as Signal.handle
+
+	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations Array with Station.handle, consumes project ProjectStation.handle, consumes signal Signal.handle) returns Context
+		let dependents = graph.dependents()
+		return Context{compile: compile, graph: graph, dependents: dependents, memory: memory, stations: stations, project: project, signal: signal}
+	end 'make'
+
+	// extended is the context of the same compile with the graph longer, which extends this one's.
+	function extended(consumes longer TaskGraph) returns Context
+		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone(), signal: signal.clone())
+	end 'extended'
+end 'Context'
+
+// Signal is a service that runs nothing: whoever holds its handle ends it to tell the one that waits on its owner that what
+// it waits for has come, as the project does once the compile has ended (ProjectStation.answer), and a board of tests when it
+// has work for a lane that rests (Resting). It stands for a deferred reply, since the compiler's own source names no library
+// module, whose ReplyStopped that reply would name.
+service Signal
+	var unused as bool
+
+	static function create() returns Self
+		return Self{unused: false}
+	end 'create'
+end 'Signal'
+
+// CompileEnd is what the end of a compile gives its caller: whether the compile is to be done again (mispredicted), else the
+// code the process exits with and how many tests the executable it made holds, which the caller runs where it runs tests.
+type CompileEnd
+	var again as bool
+	var code as ExitCode
+	var tests as Count
+	// reachesAlso are the library modules a failed compile is to be done again with (hiddenModules), or none.
+	var reachesAlso as ast.StringList
+
+	static function of(code ExitCode, tests Count) returns CompileEnd
+		return CompileEnd{again: false, code: code, tests: tests, reachesAlso: ast.StringList.create(0)}
+	end 'of'
+
+	static function redo() returns CompileEnd
+		return CompileEnd{again: true, code: 0, tests: 0, reachesAlso: ast.StringList.create(0)}
+	end 'redo'
+
+	static function retry(consumes reaches ast.StringList) returns CompileEnd
+		return CompileEnd{again: false, code: 0, tests: 0, reachesAlso: reaches}
+	end 'retry'
+end 'CompileEnd'
+
+// CompileRoot owns the services of a compile, those of its modules, the project's and the signal of its end, until its caller
+// ends them.
+type CompileRoot
+	var stations as Array with Station.owner
+	var project as ProjectStation.owner
+	var signal as Signal.owner
+
+	static function of(consumes stations Array with Station.owner, consumes project ProjectStation.owner, consumes signal Signal.owner) returns CompileRoot
+		return CompileRoot{stations: stations, project: project, signal: signal}
+	end 'of'
+
+	// ended waits until the compile has ended, ends the services and gives what the compile's last task gave: nothing is
+	// queued on the services by then, so each ends at once, and their states are dropped on their own threads, all at once.
+	function ended(destructs self) returns CompileEnd
+		signal.wait()
+		let answer = await (try project.result() otherwise panic("driver: the project's service ended before the compile"))
+		for slot in 0 upto stations.count() 'shutdown'
+			stations.get(slot).handle.shutdown()
+		end 'shutdown'
+		project.handle.shutdown()
+		for station in stations.drain() 'wait'
+			station.wait()
+		end 'wait'
+		project.wait()
+		return answer
+	end 'ended'
+end 'CompileRoot'
+
+// startCompile compiles the modules of p from the one at index first on, from their parse, as far as goal, as messages of
+// services, and gives what the last task (finishCompile) answered, once the services have ended. memory holds the files that
+// the parse reads from memory rather than disk; ready are the units the program is linked with, errs the errors found
+// before, and trace the timeline that --trace writes when the compile ends.
+function startCompile(consumes p ast.Project, consumes memory project.SourceFiles, first Count, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace) returns CompileEnd
+	if goal != Goal.instances and goal != Goal.units and goal != Goal.executable 'goal'
+		panic("driver: a compile of services ends in a task of the project, which the goal {goal} has none of at its end")
+	end 'goal'
+	var held = p
+	let c = compileOf(held, from: Stage.parse, first: first, goal: goal, makesProgram: makesProgram, output: output, options: options)
+	var graph = TaskGraph.new(held.modules.count())
+	startGraph(graph, c: c, from: Stage.parse)
+	var owners as Array with Station.owner
+	owners = Array.create(0)
+	var handles as Array with Station.handle
+	handles = Array.create(0)
+	var known = Known.create(0)
+	for slot in 0 upto c.modules 'modules'
+		let work = ModuleWork.make(ast.takeHome(held, module: c.idOf(slot)))
+		known.push(work.product(c.begun))
+		let station = spawn Station.create(work)
+		handles.push(station.handle)
+		owners.push(station)
+	end 'modules'
+	let started = Outcome.start(known, earlier: errs)
+	var timings = Timings.off()
+	if options.timings then timings = Timings.start(Stage.allCaseNames, modules: held.modules.count())
+	let station = spawn ProjectStation.create(held, ready: ready, errs: errs, makesProgram: makesProgram, modules: c.modules, timings: timings, trace: trace)
+	let signal = spawn Signal.create()
+	let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: station.handle, signal: signal.handle))
+	let root = CompileRoot.of(owners, project: station, signal: signal)
+	for t in 0 upto ctx.graph.tasks.count() 'tasks'
+		if ctx.graph.tasks.get(t).inputCount == 0 'first'
+			sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none))
+		end 'first'
+	end 'tasks'
+	return root.ended()
+end 'startCompile'
+
+// sendArrival sends what task does when one of the tasks it waits on ended and gave it arrival to the service of the task's
+// module, or of the project, which holds the task's gate, and where the task runs once its last input arrived.
+function sendArrival(ctx frozen with Context, task Count, consumes arrival Arrival)
+	if isModuleStage(ctx.graph.taskAt(task).stage) 'ofModule'
+		let station = (try ctx.stations.get(ctx.compile.slotOf(ctx.graph.taskAt(task).module)) otherwise panic("stations: index out of range")).clone()
+		try station.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: a module's service ended before the compile")
+	end 'ofModule' else 'ofProject'
+		let project = ctx.project.clone()
+		try project.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: the project's service ended before the compile")
+	end 'ofProject'
+end 'sendArrival'
+
+// clockIf is the clock's time where timed says the tasks are timed, which only then read it.
+function clockIf(timed bool) returns Count
+	if timed then return Clock.nowNanos()
+	return 0
+end 'clockIf'
+
+// elapsedIf is the time since started, which clockIf gave, where timed says the tasks are timed.
+function elapsedIf(timed bool, started Count) returns Count
+	if timed then return try (Clock.nowNanos() as Count) - started otherwise panic("driver: the clock went backwards")
+	return 0
+end 'elapsedIf'
+
+// moduleGives is what a task of the module whose work is work gives the task dependent besides its outcome: its home to the
+// program, its home and its unit to the link, which read the project whole.
+function moduleGives(ctx frozen with Context, mutates work ModuleWork, dependent Count) returns Payload
+	let module = work.home.module
+	match ctx.graph.taskAt(dependent).stage 's'
+		scan then return Payload.none
+		parse then return Payload.none
+		parsed then return Payload.none
+		resolve then return Payload.none
+		order then return Payload.none
+		aliases then return Payload.none
+		declare then return Payload.none
+		entry then return Payload.none
+		constantOrder then return Payload.none
+		constants then return Payload.none
+		bodies then return Payload.none
+		verify then return Payload.none
+		endCheck then return Payload.none
+		lower then return Payload.none
+		inline then return Payload.none
+		program then return Payload.home(exchange(work.home, value: ast.ModuleHome.empty(module)))
+		emit then return Payload.none
+		link then return Payload.emitted(Emitted.make(exchange(work.home, value: ast.ModuleHome.empty(module)), unit: exchange(work.unit, value: backend.CodeUnit.new())))
+	end 's'
+end 'moduleGives'
+
+// reportTask sends the record of what became of task to the project, before the tasks that wait on it are sent anything, so
+// that every task has reported when the last ends.
+function reportTask(ctx frozen with Context, task Count, state TaskState, consumes found diag.ErrorList, started Count, nanos Count, consumes timing TaskTiming)
+	let stage = ctx.graph.taskAt(task).stage
+	let module = ctx.graph.taskAt(task).module
+	try ctx.project.taskEnded(task, state: state, found: found, stage: stage, module: module, started: started, nanos: nanos, timing: timing) otherwise panic("driver: the project's service ended before the compile")
+end 'reportTask'
+
+// mispredicted is whether a module whose summary the compile took from before its lower made another, so that the units the
+// compile linked of the modules that name it may not be those their keys name: the compile is then done again, taking no
+// summary before it is made.
+function mispredicted(known Known) returns bool
+	for k in 0 upto known.count() 'modules'
+		if known.get(k).mispredicted then return true
+	end 'modules'
+	return false
+end 'mispredicted'

@@ -56,11 +56,13 @@ for a value inside `u32`.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemHash() returns HashValue
 		return self.item.hash()
 	end 'itemHash'
@@ -88,11 +90,13 @@ hashes to `2654435760`.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemHash() returns HashValue
 		return self.item.hash()
 	end 'itemHash'
@@ -129,11 +133,13 @@ An `int` argument's `Equatable` witness dispatches `element.equals(other)` to th
 ```maxon
 typealias Integer = int(0 to u32.max)
 
-type Box uses T where T is Equatable
+type Box uses T where T implements Equatable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function sameAs(other T) returns bool
 		return self.item.equals(other)
 	end 'sameAs'
@@ -162,14 +168,17 @@ witnesses on an `int` argument, each to its synthesized impl.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
-type Key uses T where T is Hashable and Equatable
+type Key uses T where T implements Hashable and Equatable
 	export var value as T
-	static function create(value T) returns Self
-		return Self{ value: value }
+
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
+
 	function digest() returns HashValue
 		return self.value.hash()
 	end 'digest'
+
 	function matches(other T) returns bool
 		return self.value.equals(other)
 	end 'matches'
@@ -199,11 +208,11 @@ end 'main'
 The `==` OPERATOR on an Equatable-constrained type parameter lowers to the Equatable witness dispatch — for
 an `int` argument that is the synthesized `int.equals`, so `b.eq(42)` is true and the `if` returns 1.
 ```maxon
-type Box uses T where T is Equatable
+type Box uses T where T implements Equatable
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function eq(other T) returns bool
@@ -212,6 +221,7 @@ type Box uses T where T is Equatable
 end 'Box'
 
 typealias Int = int(i64.min to i64.max)
+
 typealias IntBox = Box with Int
 
 function main() returns ExitCode
@@ -248,6 +258,7 @@ error E3005: <fragment>:6:15: Operator '==' requires type parameter 'T' to be co
 ```
 
 <!-- test: primitive-conformance.error.eq-concrete-self-arg -->
+<!-- positions: moved -->
 `T == <literal>` inside `where T is Equatable` is E3005: `Equatable` only proves equality against another
 `Self` (= `T`), so a concrete literal is not a valid operand. Marshalling it into the `Self` pointer would
 FAULT for a struct `T` (the callee's `equals(other Point)` dereferences the literal as its `other` pointer) —
@@ -257,19 +268,23 @@ typealias Coord = int(0 to 1000)
 
 type Point implements Equatable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function equals(other Point) returns bool
 		return self.x == other.x
 	end 'equals'
 end 'Point'
 
-type Box uses T where T is Equatable
+type Box uses T where T implements Equatable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function matchesLiteral() returns bool
 		return self.item == 42
 	end 'matchesLiteral'
@@ -286,6 +301,7 @@ error E3005: <fragment>:20:20: '==' on type parameter 'T' requires an argument o
 ```
 
 <!-- test: primitive-conformance.error.equals-concrete-self-arg -->
+<!-- positions: moved -->
 The method-call twin: `T.equals(<literal>)` inside `where T is Equatable` is the SAME E3005 reject, at the
 SAME shared witness-dispatch arg site — a concrete literal is not the `Self` the constraint provides, and
 would fault for a struct `T`. Target-independent.
@@ -294,19 +310,23 @@ typealias Coord = int(0 to 1000)
 
 type Point implements Equatable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function equals(other Point) returns bool
 		return self.x == other.x
 	end 'equals'
 end 'Point'
 
-type Box uses T where T is Equatable
+type Box uses T where T implements Equatable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function matchesLiteral() returns bool
 		return self.item.equals(42)
 	end 'matchesLiteral'
@@ -323,30 +343,36 @@ error E3005: <fragment>:20:20: 'equals' on type parameter 'T' requires an argume
 ```
 
 <!-- test: primitive-conformance.error.eq-cross-type-param -->
+<!-- positions: moved -->
 `Self` is the RECEIVER'S OWN type parameter, so `self.a == self.b` over two DIFFERENT constrained
 parameters is the same E3005 a concrete literal gets: the dispatch goes through `A`'s witness table, and
 a struct `A`'s `equals(other Point)` would dereference the integer `B` held as its `other` pointer. The
 message names the parameter the offending operand actually has. Target-independent.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 typealias Integer = int(0 to u32.max)
 
 type Point implements Equatable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function equals(other Point) returns bool
 		return self.x == other.x
 	end 'equals'
 end 'Point'
 
-type Mix uses A, B where A is Equatable, B is Equatable
+type Mix uses A, B where A implements Equatable, B implements Equatable
 	export var a as A
 	export var b as B
-	static function create(a A, b B) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function cross() returns bool
 		return self.a == self.b
 	end 'cross'
@@ -363,6 +389,7 @@ error E3005: <fragment>:22:17: '==' on type parameter 'A' requires an argument o
 ```
 
 <!-- test: primitive-conformance.error.non-protocol-equals-result -->
+<!-- positions: moved -->
 A constraint that declares a method NAMED `equals` is not `Equatable` unless it returns `bool`. The
 witness search matches by method name (shared with ordinary `.method()` dispatch), so without this check
 `Weird`'s `Integer` result would BE the value of `a == b` — a comparison evaluating to `7`. It reports
@@ -376,20 +403,24 @@ end 'Weird'
 
 type Thing implements Weird
 	export var v as Integer
+
 	static function create(v Integer) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
+
 	function equals(other Thing) returns Integer
 		return 7
 	end 'equals'
 end 'Thing'
 
-type Pair uses T where T is Weird
+type Pair uses T where T implements Weird
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function eq() returns bool
 		return self.a == self.b
 	end 'eq'

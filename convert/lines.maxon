@@ -1,0 +1,487 @@
+// SourceLine is one line of the converted text: its indent, its code tokens, its comments, and what the conversion noted
+// of it.
+type SourceLine
+	export var indent as String
+	export var code as Tokens
+	export var trailing as String
+	export var comment as String
+	export var blank as bool
+	export var origLine as Count
+	export var todos as StringArray
+	export var removed as bool
+	// keepsSyntax is a line that a spec test expects maxon's parser to refuse (E2010), whose parameters keep maxon's
+	// spelling, so minimaxon's parser refuses it too rather than reading a rewrite that means something.
+	export var keepsSyntax as bool
+
+	static function make(origLine Count) returns SourceLine
+		return SourceLine{indent: "", code: Tokens.create(0), trailing: "", comment: "", blank: false, origLine: origLine, todos: StringArray.create(0), removed: false, keepsSyntax: false}
+	end 'make'
+
+	// commentOnly is a line of a comment alone, which the layout puts at the indent of the code after it.
+	static function commentOnly(consumes indent String, consumes comment String) returns SourceLine
+		return SourceLine{indent: indent, code: Tokens.create(0), trailing: "", comment: comment, blank: false, origLine: 0, todos: StringArray.create(0), removed: false, keepsSyntax: false}
+	end 'commentOnly'
+
+	// isCode is whether the line is kept and holds code.
+	function isCode() returns bool
+		return not removed and code.count() > 0
+	end 'isCode'
+
+	// first is the text of the line's first code token, empty for a line with none.
+	function first() returns String
+		return textAt(code, at: 0)
+	end 'first'
+end 'SourceLine'
+
+typealias SourceLines = Array with SourceLine
+
+// textAt is the text of the token at at, empty past the last.
+function textAt(toks Tokens, at ElementIndex) returns String
+	if at >= toks.count() then return ""
+	return toks.get(at).text.clone()
+end 'textAt'
+
+// kindAt is the kind of the token at at, other past the last.
+function kindAt(toks Tokens, at ElementIndex) returns TokKind
+	if at >= toks.count() then return TokKind.other
+	return toks.get(at).kind
+end 'kindAt'
+
+// isWordAt is whether the token at at is the identifier word.
+function isWordAt(toks Tokens, at ElementIndex, word String) returns bool
+	return kindAt(toks, at: at) == TokKind.ident and textAt(toks, at: at) == word
+end 'isWordAt'
+
+// tokensFrom is the tokens from start on.
+function tokensFrom(toks Tokens, start ElementIndex) returns Tokens
+	if start >= toks.count() then return Tokens.create(0)
+	return toks.slice(start, endIndex: toks.count()).toArray()
+end 'tokensFrom'
+
+// tokensBetween is the tokens from start up to stop.
+function tokensBetween(toks Tokens, start ElementIndex, stop ElementIndex) returns Tokens
+	var last = stop
+	if last > toks.count() then last = toks.count()
+	if start >= last then return Tokens.create(0)
+	return toks.slice(start, endIndex: last).toArray()
+end 'tokensBetween'
+
+// lineAt is the line at at, which the caller has within the lines.
+function lineAt(lines SourceLines, at Count) returns SourceLine
+	return try lines.get(at).clone() otherwise panic("convert: a line past the last")
+end 'lineAt'
+
+// setCode gives the line at at the code.
+function setCode(mutates lines SourceLines, at Count, consumes code Tokens)
+	(try lines.get(at) otherwise panic("convert: a line past the last")).code = code
+end 'setCode'
+
+// setLineText gives the token at at of the line line the text.
+function setLineText(mutates lines SourceLines, line Count, at Count, text String)
+	setText((try lines.get(line) otherwise panic("convert: a line past the last")).code, at: at, text: text)
+end 'setLineText'
+
+// warnLine warns on the line at at.
+function warnLine(mutates w Warner, mutates lines SourceLines, at Count, message String)
+	w.warn(try lines.get(at) otherwise panic("convert: a line past the last"), message: message)
+end 'warnLine'
+
+// nextCodeLine is the first kept line of code at or after from, or the count of the lines when there is none.
+function nextCodeLine(lines SourceLines, from Count) returns Found
+	var i = from
+	while i < lines.count() 'scan'
+		if (lines.get(i).isCode()) then return Found.of(i)
+		i = i + 1
+	end 'scan'
+	return Found.nowhere()
+end 'nextCodeLine'
+
+let defaultIndentLen = 4 as Count
+
+let utf8BOM = "\uFEFF"
+
+// normalizeText strips the byte order mark, converts CRLF and CR to LF, escapes the characters minimaxon refuses in literals,
+// converts leading space indentation to tabs, indents each line by its nesting depth, and trims trailing spaces.
+function normalizeText(source String) returns String
+	var src = source.clone()
+	if src.startsWith(utf8BOM) then src = bytesFrom(src, start: utf8BOM.byteLength())
+	src = src.replace("\r\n", with: "\n").replace("\r", with: "\n")
+	src = escapeRefusedCharacters(src)
+	let rawLines = splitOnNewlines(src)
+	let spaceUnit = detectSpaceIndent(rawLines)
+	var lines = StringArray.create(0)
+	for line in rawLines 'each'
+		let trimmedRight = trimRightBlanks(line)
+		if trimmedRight == "" 'blank'
+			lines.push("")
+		end 'blank' else 'code'
+			lines.push(convertLeadingSpaces(trimmedRight, spaceUnit: spaceUnit))
+		end 'code'
+	end 'each'
+	alignOrChains(lines)
+	indentByDepth(lines)
+	var res = lines.joined(separator: "\n")
+	if res != "" and not res.endsWith("\n") then res = "{res}\n"
+	return res
+end 'normalizeText'
+
+// indentByDepth gives each code line one tab per enclosing indentation level, however many tabs maxon's author used for a
+// level or for the whole block: maxon accepts any consistent indentation, minimaxon's formatter exactly one tab per level.
+// Comment-only lines and directives are left alone; they are aligned to the code around them later.
+function indentByDepth(mutates lines StringArray)
+	let firstColumn = directivesAtFirstColumn(lines)
+	var open = Counts.create(0)
+	for i in 0 upto lines.count() 'lines'
+		let line = lines.get(i).clone()
+		let count = leadingTabs(line)
+		// In maxon's layout of directives, every one at the first column, a directive stands outside the levels.
+		if count == line.byteLength() or bytesFrom(line, start: count).startsWith("//") or (firstColumn and isDirectiveText(line)) then continue 'lines'
+		while open.count() > 0 and (open.last()) > count 'close'
+			_ = open.pop()
+		end 'close'
+		if open.count() == 0 or (open.last()) < count then open.push(count)
+		lines.set(i, value: "{tabText.repeated(open.count() - 1)}{bytesFrom(line, start: count)}")
+	end 'lines'
+end 'indentByDepth'
+
+typealias Counts = Array with Count
+
+// isDirectiveText is whether a line is a directive, `#` and a word at the line's first column.
+function isDirectiveText(line String) returns bool
+	return line.byteLength() > 1 and line.byteAt(0) == hashByte and isIdentStart(line.byteAt(1))
+end 'isDirectiveText'
+
+// directivesAtFirstColumn is whether a text has directives and every one stands at the first column, as maxon lays them out
+// whatever the depth of the code they stand among; minimaxon's layout indents them with that code.
+function directivesAtFirstColumn(lines StringArray) returns bool
+	var any = false
+	for line in lines 'lines'
+		let trimmed = trimLeftTabs(line)
+		if trimmed.byteLength() > 1 and trimmed.byteAt(0) == hashByte and isIdentStart(trimmed.byteAt(1)) 'directive'
+			if trimmed.byteLength() != line.byteLength() then return false
+			any = true
+		end 'directive'
+	end 'lines'
+	return any
+end 'directivesAtFirstColumn'
+
+// alignOrChains puts the alternatives of a match arm's `or` chain at the indentation of the first one: maxon reads any
+// indentation after the `or` that ends a line, minimaxon's layout is the alternatives one under another.
+function alignOrChains(mutates lines StringArray)
+	var chainIndent = ""
+	var chained = false
+	for i in 0 upto lines.count() 'lines'
+		let line = lines.get(i).clone()
+		let trimmed = trimLeftTabs(line)
+		if trimmed == "" or trimmed.startsWith("//") then continue 'lines'
+		var indent = bytesBefore(line, stop: try line.byteLength() - trimmed.byteLength() otherwise panic("out of range"))
+		if chained 'chained'
+			lines.set(i, value: "{chainIndent}{trimmed}")
+			indent = chainIndent.clone()
+		end 'chained'
+		chained = endsWithOr(trimmed)
+		chainIndent = indent
+	end 'lines'
+end 'alignOrChains'
+
+// endsWithOr is whether the last token of the line, a comment apart, is the word `or`.
+function endsWithOr(line String) returns bool
+	var last = Token.of(TokKind.other, text: "")
+	for t in lex(line) 'tokens'
+		if t.kind != TokKind.space and t.kind != TokKind.lineComment and t.kind != TokKind.newline then last = t.clone()
+	end 'tokens'
+	return last.kind == TokKind.ident and last.text == "or"
+end 'endsWithOr'
+
+function detectSpaceIndent(lines StringArray) returns Count
+	var minSpaces = 0 as Count
+	for line in lines 'lines'
+		if line.byteLength() == 0 or line.byteAt(0) != spaceByte then continue 'lines'
+		var spaces = 0 as Count
+		while spaces < line.byteLength() and line.byteAt(spaces) == spaceByte 'count'
+			spaces = spaces + 1
+		end 'count'
+		if spaces == line.byteLength() then continue 'lines'
+		if minSpaces == 0 or spaces < minSpaces then minSpaces = spaces
+	end 'lines'
+	if minSpaces >= 2 then return minSpaces
+	return defaultIndentLen
+end 'detectSpaceIndent'
+
+function convertLeadingSpaces(line String, spaceUnit Count) returns String
+	var i = 0 as Count
+	var count = 0 as Count
+	var spaces = 0 as Count
+	while i < line.byteLength() 'lead'
+		let c = line.byteAt(i)
+		if c == tabByte 'tab'
+			if spaces > 0 'spaces'
+				count = try count + (spaces + spaceUnit - 1) / spaceUnit otherwise panic("out of range")
+				spaces = 0
+			end 'spaces'
+			count = try count + 1 otherwise panic("out of range")
+		end 'tab' else if c == spaceByte 'space'
+			spaces = try spaces + 1 otherwise panic("out of range")
+		end 'space' else 'code'
+			break 'lead'
+		end 'code'
+		i = i + 1
+	end 'lead'
+	if spaces > 0 then count = try count + (spaces + spaceUnit - 1) / spaceUnit otherwise panic("out of range")
+	if count == 0 then return bytesFrom(line, start: i)
+	return "{tabText.repeated(count)}{bytesFrom(line, start: i)}"
+end 'convertLeadingSpaces'
+
+// convertBlockComments rewrites /* ... */ comments into // line comments, since minimaxon rejects block comments.
+function convertBlockComments(src String) returns String
+	if not src.contains("/*") then return src.clone()
+	let toks = lex(src)
+	var out = ""
+	var i = 0 as Count
+	while i < toks.count() 'lines'
+		let lineStart = i
+		while i < toks.count() and kindAt(toks, at: i) != TokKind.newline 'line'
+			i = i + 1
+		end 'line'
+		let lineEnd = i
+		let hasNewline = i < toks.count()
+		if hasNewline then i = i + 1
+		let lineToks = tokensBetween(toks, start: lineStart, stop: lineEnd)
+		var hasBlock = false
+		for t in lineToks 'find'
+			if closedBlockComment(t) then hasBlock = true
+		end 'find'
+		if not hasBlock 'plain'
+			for t in lineToks 'each'
+				out = "{out}{t.text}"
+			end 'each'
+			if hasNewline then out = "{out}\n"
+			continue 'lines'
+		end 'plain'
+		var indent = ""
+		if kindAt(lineToks, at: 0) == TokKind.space then indent = textAt(lineToks, at: 0)
+		var hasCode = false
+		for t in lineToks 'code'
+			if t.kind != TokKind.space and not closedBlockComment(t) and t.kind != TokKind.lineComment then hasCode = true
+		end 'code'
+		if not hasCode 'commentsOnly'
+			for t in lineToks 'each'
+				if closedBlockComment(t) 'block'
+					for cl in blockCommentLines(t.text) 'commentLines'
+						out = "{out}{indent}{cl}\n"
+					end 'commentLines'
+				end 'block' else if t.kind == TokKind.lineComment 'line'
+					out = "{out}{indent}{t.text}\n"
+				end 'line'
+			end 'each'
+			continue 'lines'
+		end 'commentsOnly'
+		var hoisted = StringArray.create(0)
+		var codeBuf = ""
+		for (idx, t) in lineToks.enumerated() 'tokens'
+			if not closedBlockComment(t) 'code'
+				codeBuf = "{codeBuf}{t.text}"
+				continue 'tokens'
+			end 'code'
+			var isTrailing = true
+			for k in try idx + 1 otherwise panic("out of range") upto lineToks.count() 'after'
+				if kindAt(lineToks, at: k) != TokKind.space then isTrailing = false
+			end 'after'
+			let clines = blockCommentLines(t.text)
+			if isTrailing and clines.count() == 1 'trailing'
+				if codeBuf.byteLength() > 0 and not codeBuf.endsWith(" ") then codeBuf = "{codeBuf} "
+				let only = clines.get(0).clone()
+				codeBuf = "{codeBuf}{only}"
+			end 'trailing' else 'hoist'
+				hoisted.append(clines.clone())
+				if codeBuf.byteLength() > 0 and not codeBuf.endsWith(" ") then codeBuf = "{codeBuf} "
+			end 'hoist'
+		end 'tokens'
+		for cl in hoisted 'hoisted'
+			out = "{out}{indent}{cl}\n"
+		end 'hoisted'
+		out = "{out}{trimRightBlanks(codeBuf)}"
+		if hasNewline then out = "{out}\n"
+	end 'lines'
+	return out
+end 'convertBlockComments'
+
+// closedBlockComment is whether t is a block comment that its */ ends. One that runs to the end of the source is left as
+// it is, since it is the error maxon's lexer reports (E1007) and no comment to rewrite.
+function closedBlockComment(t Token) returns bool
+	return t.kind == TokKind.blockComment and t.text.byteLength() >= 4 and t.text.endsWith("*/")
+end 'closedBlockComment'
+
+function blockCommentLines(raw String) returns StringArray
+	var inner = raw.clone()
+	if inner.startsWith("/*") then inner = bytesFrom(inner, start: 2)
+	if inner.endsWith("*/") then inner = bytesBefore(inner, stop: inner.byteLength() - 2)
+	var lines = StringArray.create(0)
+	for p in splitOnNewlines(inner) 'parts'
+		var trimmed = trimSpace(p)
+		if trimmed.startsWith("*") then trimmed = bytesFrom(trimmed, start: 1)
+		trimmed = trimSpace(trimmed)
+		if trimmed == "" 'empty'
+			lines.push("//")
+		end 'empty' else 'text'
+			lines.push("// {trimmed}")
+		end 'text'
+	end 'parts'
+	return lines
+end 'blockCommentLines'
+
+// opensWithEnd is whether the next token after from, past blanks and line breaks, is the keyword end.
+function opensWithEnd(toks Tokens, from Count) returns bool
+	var at = from
+	while at < toks.count() and (kindAt(toks, at: at) == TokKind.space or kindAt(toks, at: at) == TokKind.newline) 'skip'
+		at = at + 1
+	end 'skip'
+	// A directive ends the branch the bracket was opened in, as an `end` ends a block.
+	return isWordAt(toks, at: at, word: "end") or kindAt(toks, at: at) == TokKind.hashDirective
+end 'opensWithEnd'
+
+// joinBracketLines collapses line breaks inside (), [] and {} onto one line, preserving nested match/otherwise blocks.
+function joinBracketLines(src String) returns String
+	let toks = lex(src)
+	var out = ""
+	var bracketDepth = 0 as Count
+	var blockInBracket = 0 as Count
+	var unclosedString = false
+	var hoistedComments = StringArray.create(0)
+	var stmtStartPos = 0 as Count
+	var stmtIndent = ""
+	var atLineStart = true
+	var i = 0 as Count
+	while i < toks.count() 'tokens'
+		let t = toks.get(i).clone()
+		if atLineStart and bracketDepth == 0 'statement'
+			stmtStartPos = out.byteLength()
+			stmtIndent = t.text.clone() if t.kind == TokKind.space else ""
+		end 'statement'
+		if t.kind == TokKind.punct 'bracket'
+			if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
+				bracketDepth = try bracketDepth + 1 otherwise panic("out of range")
+			end 'open' else if (t.text == ")" or t.text == "]" or t.text == "\}") and bracketDepth > 0 'close'
+				bracketDepth = bracketDepth - 1
+			end 'close'
+		end 'bracket'
+		if bracketDepth > 0 'inside'
+			if t.kind == TokKind.ident and (t.text == "match" or t.text == "otherwise") and lineEndsWithLabel(toks, from: i) 'block'
+				blockInBracket = try blockInBracket + 1 otherwise panic("out of range")
+			end 'block' else if blockInBracket > 0 and t.kind == TokKind.ident and t.text == "end" 'closes'
+				blockInBracket = blockInBracket - 1
+			end 'closes'
+		end 'inside'
+		if t.kind == TokKind.string and t.unclosed then unclosedString = true
+		if bracketDepth > 0 and blockInBracket == 0 'join'
+			if t.kind == TokKind.lineComment 'comment'
+				hoistedComments.push(trimSpace(t.text))
+				i = i + 1
+				continue 'tokens'
+			end 'comment'
+			if t.kind == TokKind.newline 'newline'
+				if opensWithEnd(toks, from: i + 1) or unclosedString 'neverClosed'
+					// A line that ends a block, or one whose string literal its end leaves open (maxon's lexer refuses it
+					// there), continues no expression, so the bracket was never closed.
+					bracketDepth = 0
+				end 'neverClosed' else 'continued'
+					// Skip leading whitespace on the continuation line and join with a single space.
+					while (i + 1) < toks.count() and (kindAt(toks, at: i + 1) == TokKind.space or kindAt(toks, at: i + 1) == TokKind.newline) 'skip'
+						i = i + 1
+					end 'skip'
+					if kindAt(toks, at: i + 1) == TokKind.lineComment and (i + 1) < toks.count() 'comment'
+						i = i + 1
+						continue 'tokens'
+					end 'comment'
+					if out.byteLength() > 0 and not out.endsWith(" ") and not out.endsWith("\t") and not out.endsWith("\n") then out = "{out} "
+					atLineStart = false
+					i = i + 1
+					continue 'tokens'
+				end 'continued'
+			end 'newline'
+		end 'join'
+		out = "{out}{t.text}"
+		if t.kind == TokKind.newline 'newline'
+			unclosedString = false
+			if bracketDepth == 0 'flush'
+				out = flushHoisted(out, at: stmtStartPos, indent: stmtIndent, comments: hoistedComments)
+				hoistedComments = StringArray.create(0)
+			end 'flush'
+			atLineStart = true
+		end 'newline' else if t.kind != TokKind.space 'code'
+			atLineStart = false
+		end 'code'
+		i = i + 1
+	end 'tokens'
+	return flushHoisted(out, at: stmtStartPos, indent: stmtIndent, comments: hoistedComments)
+end 'joinBracketLines'
+
+// flushHoisted puts the comments that a joined statement held above it, at its indent.
+// The tabs that the lexer gave the line break before the statement are its indent too, so the comments go before them.
+function flushHoisted(out String, at Count, indent String, comments StringArray) returns String
+	if comments.count() == 0 then return out.clone()
+	var start = at
+	while start > 0 and out.byteAt(start - 1) == tabByte 'tabs'
+		start = start - 1
+	end 'tabs'
+	let lineIndent = "{out.sliceBytes(start, endPos: at)}{indent}"
+	var text = bytesBefore(out, stop: start)
+	for c in comments 'each'
+		text = "{text}{lineIndent}{c}\n"
+	end 'each'
+	return "{text}{bytesFrom(out, start: start)}"
+end 'flushHoisted'
+
+function lineEndsWithLabel(toks Tokens, from Count) returns bool
+	var lastKind = TokKind.other
+	var any = false
+	var i = from
+	while i < toks.count() and kindAt(toks, at: i) != TokKind.newline 'scan'
+		let kind = kindAt(toks, at: i)
+		if kind != TokKind.space and kind != TokKind.lineComment 'code'
+			lastKind = kind
+			any = true
+		end 'code'
+		i = i + 1
+	end 'scan'
+	return any and lastKind == TokKind.label
+end 'lineEndsWithLabel'
+
+function splitLines(src String) returns SourceLines
+	let toks = lex(src)
+	var lines = SourceLines.create(0)
+	var lineNum = 1 as Count
+	var i = 0 as Count
+	while i < toks.count() 'lines'
+		let start = i
+		while i < toks.count() and kindAt(toks, at: i) != TokKind.newline 'line'
+			i = i + 1
+		end 'line'
+		let lineEnd = i
+		if i < toks.count() then i = i + 1
+		var sl = SourceLine.make(lineNum)
+		lineNum = try lineNum + 1 otherwise panic("out of range")
+		var first = start
+		if kindAt(toks, at: start) == TokKind.space and start < lineEnd 'indent'
+			sl.indent = textAt(toks, at: start)
+			first = start + 1
+		end 'indent'
+		for k in first upto lineEnd 'tokens'
+			let t = try toks.get(k).clone() otherwise panic("convert: a token past the last")
+			if t.kind == TokKind.space 'space'
+				continue 'tokens'
+			end 'space' else if t.kind == TokKind.lineComment 'comment'
+				if sl.code.count() == 0 'own'
+					sl.comment = trimSpace(t.text)
+				end 'own' else 'trailing'
+					sl.trailing = trimSpace(t.text)
+				end 'trailing'
+			end 'comment' else 'code'
+				sl.code.push(t)
+			end 'code'
+		end 'tokens'
+		if sl.code.count() == 0 and sl.comment == "" then sl.blank = true
+		lines.push(sl)
+	end 'lines'
+	return lines
+end 'splitLines'

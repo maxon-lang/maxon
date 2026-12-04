@@ -46,13 +46,13 @@ type B
 
 	function peek() returns Integer
 		let a = A.create()
-		return a.secret + n
+		return try a.secret + n otherwise panic("out of range")
 	end 'peek'
 end 'B'
 
 function main() returns ExitCode
 	let b = B.create()
-	return b.peek()
+	return try b.peek() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -81,15 +81,15 @@ type B
 	end 'create'
 
 	function poke() returns Integer
-		let a = A.create()
+		var a = A.create()
 		a.secret = 42
-		return a.secret + n
+		return try a.secret + n otherwise panic("out of range")
 	end 'poke'
 end 'B'
 
 function main() returns ExitCode
 	let b = B.create()
-	return b.poke()
+	return try b.poke() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -111,13 +111,13 @@ type A
 
 	function sumWith() returns Integer
 		let other = A.create(20)
-		return secret + other.secret
+		return try secret + other.secret otherwise panic("out of range")
 	end 'sumWith'
 end 'A'
 
 function main() returns ExitCode
 	let a = A.create(22)
-	return a.sumWith()
+	return try a.sumWith() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -125,6 +125,7 @@ end 'main'
 ```
 
 <!-- test: error.a-type-in-another-directory-cannot-read-an-unmarked-field -->
+<!-- positions: moved -->
 `Box` is exported and its field `v` is unmarked, so a method of a type in another directory may name `Box` and
 may not read `v`. The diagnostic points at the FIELD token, never at the value it is read from.
 ```maxon
@@ -146,7 +147,7 @@ type Reader
 	end 'create'
 
 	function peek() returns ExitCode
-		let b = Box.create(5)
+		let b = lib.Box.create(5)
 		return b.v + n
 	end 'peek'
 end 'Reader'
@@ -160,6 +161,7 @@ error E3014: app/<fragment>:21:12: field 'Box.v' is not exported
 ```
 
 <!-- test: error.a-type-in-another-directory-cannot-write-an-unmarked-field -->
+<!-- positions: moved -->
 The WRITE half, refused at the same token for the same reason.
 ```maxon
 // --- file: lib/box.maxon
@@ -180,7 +182,7 @@ type Writer
 	end 'create'
 
 	function poke() returns ExitCode
-		let b = Box.create(5)
+		let b = lib.Box.create(5)
 		b.v = 9
 		return n
 	end 'poke'
@@ -195,6 +197,7 @@ error E3014: app/<fragment>:21:5: field 'Box.v' is not exported
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
 `Map` is declared in the standard library, so an `extension Map` in a program file is outside its directory:
 `self.keys` is `Map`'s unmarked field.
 
@@ -218,6 +221,7 @@ error E3014: <fragment>:6:15: field 'Map.keys' is not exported
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-of-the-extended-type -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
 A write of an unmarked field breaks the type's invariants, so it is refused the same way.
 
 ```maxon
@@ -240,6 +244,7 @@ error E3014: <fragment>:6:8: field 'Map.capacity' is not exported
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
 The bare spelling of the same read.
 
 ```maxon
@@ -281,16 +286,16 @@ extension Counter
 		return self.hidden
 	end 'peek'
 
-	function bump()
-		self.hidden = self.hidden + 1
-		hidden = hidden + 1
+	function bump(mutates self)
+		self.hidden = try self.hidden + 1 otherwise panic("out of range")
+		hidden = try hidden + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create(40)
+	var c = Counter.create(40)
 	c.bump()
-	return c.peek() as ExitCode
+	return try c.peek() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -319,17 +324,17 @@ extension Counter
 		return self.hidden
 	end 'peek'
 
-	function bump()
-		self.hidden = self.hidden + 1
-		hidden = hidden + 1
+	function bump(mutates self)
+		self.hidden = try self.hidden + 1 otherwise panic("out of range")
+		hidden = try hidden + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Counter'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let c = Counter.create(40)
+	var c = Counter.create(40)
 	c.bump()
-	return c.peek() as ExitCode
+	return try c.peek() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

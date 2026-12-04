@@ -1,0 +1,136 @@
+// A spawn gives the owner of the service it starts, `T.owner`: it sends as a handle does, `o.handle` gives a handle of it,
+// and it lends one where a handle is expected, staying where it is. It may be kept in a service's state and returned from a
+// function, and its three ends consume it: shutdown() runs the messages queued and then ends the service, stopNow() ends it
+// at once, and wait() waits until the service has ended however it ends, so `x.handle.shutdown()` then `x.wait()` drains it.
+// A spawn discarded itself, `_ = spawn W.f()`, is the one-shot: its service runs what it was sent and ends.
+//> counter 1 at 3
+//> counter 1 at 5
+//> counter 1 drained
+//> counter 2 at 10
+//> counter 2 stopped
+//> counter 3 stopped now
+//> echo 42
+//> keeper holds its quiet one
+//> the one-shot ran
+export typealias Amount = int(0 to 1000000)
+
+service Counter implements StopsNow
+	var id as Amount
+	var n as Amount
+
+	static function create(id Amount, start Amount) returns Self
+		return Self{id: id, n: start}
+	end 'create'
+
+	export function add(mutates self, k Amount)
+		self.n = try self.n + k otherwise self.n
+		print("counter {self.id} at {self.n}\n")
+	end 'add'
+
+	export function drained()
+		print("counter {self.id} drained\n")
+	end 'drained'
+end 'Counter'
+
+service Echo
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function tell(counter Counter.handle, k Amount)
+		try counter.add(k) otherwise ignore
+	end 'tell'
+
+	export function echo(value Amount) returns Amount
+		return value
+	end 'echo'
+end 'Echo'
+
+service Quiet
+	static function create() returns Self
+		return Self{}
+	end 'create'
+	export function nothing()
+	end 'nothing'
+end 'Quiet'
+
+service Keeper implements Ends
+	var quiet as Quiet.owner
+
+	static function create() returns Self
+		return Self{quiet: spawn Quiet.create()}
+	end 'create'
+
+	export function bump()
+		print("keeper holds its quiet one\n")
+		try self.quiet.nothing() otherwise ignore
+	end 'bump'
+
+	function finish(consumes self)
+		self.quiet.shutdown()
+	end 'finish'
+end 'Keeper'
+
+service Once
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run()
+		_ = spawn Shot.create()
+	end 'run'
+end 'Once'
+
+service Shot
+	static function create() returns Self
+		print("the one-shot ran\n")
+		return Self{}
+	end 'create'
+end 'Shot'
+
+// spawnCounter gives its caller the owner of a new counter, which the caller ends.
+function spawnCounter(id Amount, start Amount) returns Counter.owner
+	return spawn Counter.create(id, start: start)
+end 'spawnCounter'
+
+// addThrough sends through a handle, which an owner lends where one is expected.
+function addThrough(counter Counter.handle, k Amount)
+	try counter.add(k) otherwise ignore
+end 'addThrough'
+
+function main() returns ExitCode
+	let first = spawn Counter.create(1, start: 0)
+	try first.add(3) otherwise ignore
+	addThrough(first, k: 2)
+	try first.drained() otherwise ignore
+	first.handle.shutdown()
+	first.wait()
+	let second = spawnCounter(2, start: 0)
+	let echo = spawn Echo.create()
+	try echo.tell(second.handle, k: 10) otherwise ignore
+	let reply = try echo.echo(42) otherwise panic("a running service takes the send")
+	let echoed = await reply
+	let stopped = second.stopped()
+	echo.handle.shutdown()
+	echo.wait()
+	second.handle.shutdown()
+	second.wait()
+	await stopped
+	print("counter 2 stopped\n")
+	let third = spawnCounter(3, start: 7)
+	let thirdEnded = third.stopped()
+	third.handle.stopNow()
+	third.wait()
+	await thirdEnded
+	print("counter 3 stopped now\n")
+	print("echo {echoed}\n")
+	let keeper = spawn Keeper.create()
+	try keeper.bump() otherwise ignore
+	keeper.handle.shutdown()
+	keeper.wait()
+	let once = spawn Once.create()
+	try once.run() otherwise ignore
+	once.handle.shutdown()
+	once.wait()
+	return 0
+end 'main'

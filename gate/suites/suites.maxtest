@@ -1,0 +1,145 @@
+// stepNames are the names of the steps of the suite on the host, and laneOf the lane of a step of them.
+function stepNames(suite Suite) returns StringArray
+	var names = StringArray.create(0)
+	for s in suite.steps() 'steps'
+		names.push(s.name.clone())
+	end 'steps'
+	return names
+end 'stepNames'
+
+function laneOf(suite Suite, name String) returns String
+	for s in suite.steps() 'steps'
+		if s.name == name then return s.lane.clone()
+	end 'steps'
+	panic("no step {name}")
+end 'laneOf'
+
+function reached(suite Suite) returns StringArray
+	var lanes = StringArray.create(0)
+	for phase in suite.phases() 'phases'
+		lanes.append(phase.clone())
+	end 'phases'
+	return lanes
+end 'reached'
+
+// inPart are the steps of the suite's phases that the part runs, the prelude left out.
+function inPart(suite Suite, part String) returns StringArray
+	let lanes = reached(suite)
+	var names = StringArray.create(0)
+	for s in suite.steps() 'steps'
+		if s.lane != preludeLane and partRuns(part, lane: s.lane) and lanes.contains(s.lane) then names.push(s.name.clone())
+	end 'steps'
+	return names
+end 'inPart'
+
+// No lane of an x64 host runs an arm64-linux executable: the gate uses no emulator, and arm64-linux's executables run on the
+// native arm64 job alone. What an x64 host does for arm64-linux is compile. A Windows host that is not host-only is left out of
+// the lists of steps, whose building asks WSL whether it runs x64-linux's executables.
+test 'no lane of an x64 host runs arm64-linux'
+	for h in [Host.of("x64-windows", hostOnly: false, part: ""), Host.of("x64-windows", hostOnly: true, part: ""), Host.of("x64-linux", hostOnly: false, part: ""), Host.of("x64-linux", hostOnly: true, part: "")] 'hosts'
+		let why = try runsTarget(h, t: "arm64-linux") otherwise panic("{h.target} cannot say whether it runs arm64-linux")
+		if why == "" then panic("{h.target} (host-only {h.hostOnly}) runs arm64-linux's executables")
+		let fault = try faultRunner(h, t: "arm64-linux", exe: "overflow") otherwise panic("{h.target} has no fault runner")
+		if fault.why == "" then panic("{h.target} (host-only {h.hostOnly}) runs the fault line of arm64-linux's program")
+		if h.windows() and not h.hostOnly then continue 'hosts'
+		let suite = Suite.make(h.clone(), compiler: "maxon")
+		for lane in reached(suite) 'lanes'
+			if lane.contains("arm64-linux") then panic("{h.target} (host-only {h.hostOnly}) has the lane {lane}")
+		end 'lanes'
+		let names = stepNames(suite)
+		for name in names 'names'
+			if name.contains("arm64-linux") and not name.startsWith("compiles for ") and not name.startsWith("self tests compile for ") and not name.startsWith(stdlibCompilesStep) then panic("{h.target} has the step {name}, which is not a compile")
+		end 'names'
+		for want in ["compiles for arm64-linux", "self tests compile for arm64-linux", "self compiles for arm64"] 'wanted'
+			if not names.contains(want) then panic("{h.target} (host-only {h.hostOnly}) has no step {want}")
+		end 'wanted'
+	end 'hosts'
+end 'no lane of an x64 host runs arm64-linux'
+
+// The native arm64 job (`gate suites` on arm64 Linux, which holds armLinuxLanes) reaches the steps that only it can run: the
+// compiler's own suites, the debug info with the fault line of an arm64-linux program, the spec tests, the corpus and the
+// behaviours reruns.
+test 'the arm64 Linux job reaches what only it runs'
+	let h = Host.of("arm64-linux", hostOnly: false, part: "")
+	let suite = Suite.make(h.clone(), compiler: "maxon")
+	let lanes = reached(suite)
+	for name in ["selftest", "debug info", "specs", specsUnsharedStep, "corpus", "behaviours"] 'names'
+		if not lanes.contains(laneOf(suite, name: name)) then panic("the step {name} is in a lane that the arm64 job leaves out")
+	end 'names'
+	let fault = try faultRunner(h, t: "arm64-linux", exe: "overflow") otherwise panic("arm64 Linux has no fault runner")
+	if fault.why != "" then panic("an arm64 Linux host does not run the fault line of arm64-linux's program: {fault.why}")
+end 'the arm64 Linux job reaches what only it runs'
+
+// The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
+// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, everything else in `main`.
+test 'the parts of the gate are the whole of it'
+	for h in [Host.of("x64-linux", hostOnly: false, part: ""), Host.of("x64-linux", hostOnly: true, part: ""), Host.of("arm64-macos", hostOnly: false, part: ""), Host.of("x64-windows", hostOnly: true, part: ""), Host.of("arm64-linux", hostOnly: false, part: "")] 'hosts'
+		let suite = Suite.make(h.clone(), compiler: "maxon")
+		for lane in reached(suite) 'lanes'
+			var runBy = 0 as Count
+			for part in allParts() 'parts'
+				if partRuns(part, lane: lane) then runBy = runBy + 1
+			end 'parts'
+			if runBy != 1 then panic("{h.target}: the lane {lane} is run by {runBy} parts")
+		end 'lanes'
+		if inPart(suite, part: partFuzz).joined(separator: ",") != "fuzz,fuzz proofs,fuzz services,fuzz concurrent" then panic("{h.target}: the fuzz part is {inPart(suite, part: partFuzz).joined(separator: ",")}")
+		if h.armLinux() then continue 'hosts'
+		var wantCross = StringArray.create(0)
+		for t in foreignTargets(h) 'foreign'
+			wantCross.push("compiles for {t}")
+			wantCross.push("self tests compile for {t}")
+		end 'foreign'
+		for t in targets() 'library'
+			wantCross.push("{stdlibCompilesStep}{t}")
+		end 'library'
+		if inPart(suite, part: partCross) != wantCross then panic("{h.target}: the cross part is {inPart(suite, part: partCross).joined(separator: ",")}")
+		let rest = inPart(suite, part: partMain)
+		for want in ["selftest", "self compiles for arm64", "benchmarks compile", "specs", "corpus", "behaviours"] 'wanted'
+			if not rest.contains(want) then panic("{h.target}: the main part has no step {want}")
+		end 'wanted'
+		for name in rest 'names'
+			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith("self tests compile for ") or name.startsWith(stdlibCompilesStep) then panic("{h.target}: the main part has the step {name}")
+		end 'names'
+	end 'hosts'
+end 'the parts of the gate are the whole of it'
+
+test 'a part that is no part fails'
+	if (try checkedPart("main,fuzz") otherwise "") != "main,fuzz" then panic("main,fuzz is refused")
+	if (try checkedPart("") otherwise "x") != "" then panic("no part is refused")
+	let refused = try checkedPart("main,fast") otherwise (error) 'refused'
+		if not error.text().contains("the parts are main, fuzz, cross") then panic("the refusal says {error.text()}")
+		return
+	end 'refused'
+	panic("main,fast is taken as {refused}")
+end 'a part that is no part fails'
+
+test 'the matchers read the lines of a dump'
+	let dump = "        a  [0x10, 0x20)  rbx  : Count\r\n        h  [0x10, 0x20)  [rbp-0x18]  : Count\n    [12] Point  Struct  size=16 align=8  fields=2\n        +0x0000  x : Count\n"
+	if not Expect.inRegister("a").holds(dump) or Expect.inRegister("h").holds(dump) then panic("a local in a register is misread")
+	if not Expect.inSlot("abcdefgh").holds(dump) or Expect.inSlot("a").holds(dump) then panic("a local in a frame slot is misread")
+	if not Expect.block("Point  Struct  size=16 align=8  fields=2", following: lines(["        +0x0000  x : Count"])).holds(dump) then panic("a block is not found")
+	if Expect.block("Point  Struct  size=16 align=8  fields=2", following: lines(["        +0x0008  y : Count"])).holds(dump) then panic("a block of other lines is found")
+	if not wholeLine(["\{\"a\":", "\"b\"\}"]).matchesLine("\{\"a\":1,\"b\"\}") or wholeLine(["\{\"a\":", "\"b\"\}"]).matchesLine("\{\"a\":1,\"b\"\},") then panic("a whole line is misread")
+	if faultAddress("fault rip=0x7ff6a0 in x\n") != "0x7ff6a0" or faultAddress("none") != "" then panic("the fault address is misread")
+	if textRva("ImageTextRva = 4096\n").unwrap() != 4096 or hexText(4112) != "0x1010" then panic("the offsets are misread")
+end 'the matchers read the lines of a dump'
+
+test 'a time is written with its tenth'
+	if secondsText(1250000000) != "    1.3 s" or secondsText(0) != "    0.0 s" or secondsText(61040000000) != "   61.0 s" then panic("{secondsText(1250000000)}")
+end 'a time is written with its tenth'
+
+test 'a program the host skips is found by its line'
+	if not unsupportedOn("x\n  // unsupported-targets: arm64-linux, x64-windows\n", target: "x64-windows") then panic("a listed target is missed")
+	if unsupportedOn("// unsupported-targets: arm64-linux\n", target: "x64-windows") then panic("an unlisted target is found")
+	if corpusUnit("modules/case/a/b.maxon") != "modules/case" or corpusUnit("run/a.maxon") != "run/a.maxon" then panic("a unit is misread")
+end 'a program the host skips is found by its line'
+
+// No flag of the gate reaches a step as an argument of `maxon corpus`: each is taken by the gate.
+test 'no flag of the gate is an argument of a step'
+	for flag in [hostOnlyFlag, "{partFlag}main", "{recordSpecsFlag}x"] 'taken'
+		var args = words("maxon")
+		args.push(flag.clone())
+		let o = try Options.parse(args) otherwise panic("{flag} is refused")
+		if o.testArgs.count() != 0 then panic("{flag} is an argument of the steps")
+	end 'taken'
+end 'no flag of the gate is an argument of a step'

@@ -1,0 +1,131 @@
+// The functions an async call of a built-in starts its coroutine at (stdlib/core/BuiltinCoroutines_gen.maxon). A built-in
+// that the compiler lowers in place names no function a green thread could start at, so `async File.readText(path)` starts
+// the core's File.readTextCoroutine(path), which makes the call, as maxon's coroutine makes the call of its library function:
+// the checker finds it by its name, the built-in's name and `Coroutine`, in the core's extension of the owner
+// (ast.coroutineMethod). There is one for each static built-in of a type that a program names (no `__` type of the raw
+// surface) that is not runtime-only and whose owner is not generic: maxon's library functions, which maxon starts with
+// async, where it refuses `async __Builtins.*` (E2015), as this compiler refuses an async call of a built-in of a generic
+// type, whose wrapper would be generic too. Each takes what it is given `consumes`, a parameter with a default aside: the
+// coroutine owns it until it ends, so a value the statement makes is passed as maxon's program passes it, where a
+// built-in's parameter would be lent and a coroutine is lent only a local.
+
+let coroutinesOutput = "stdlib/core/BuiltinCoroutines_gen.maxon"
+
+// coroutineSuffix is what a built-in's name takes to name the function its async call starts, as ast.coroutineMethod names it.
+let coroutineSuffix = "Coroutine"
+
+// rawPrefix starts the name of a type of the raw surface, which only the library tiers name.
+let rawPrefix = "__"
+
+let consumesWord = "consumes"
+
+// startsCoroutine is whether an async call of the row starts a coroutine at a function this file writes.
+function startsCoroutine(t Types, f Fn) returns bool
+	if not f.row.isStatic or f.row.owner == "" or f.row.runtimeOnly or f.row.raw or f.row.lends or f.row.generic != "" then return false
+	if ownerParams(t, name: f.row.owner).count() > 0 then return false
+	if sourceNameOf(t, key: f.row.owner).startsWith(rawPrefix) then return false
+	for p in f.params 'params'
+		if p.byteBuffer or p.anyArray then return false
+	end 'params'
+	return true
+end 'startsCoroutine'
+
+// sourceNameOf is the name a program writes for a type of the tables, the key itself for one whose row names it alike.
+function sourceNameOf(t Types, key String) returns String
+	if key == boolName then return "bool"
+	for b in t.builtins 'builtins'
+		if b.key == key then return b.name.clone()
+	end 'builtins'
+	for r in t.records 'records'
+		if r.key == key then return r.name.clone()
+	end 'records'
+	for u in t.unions 'unions'
+		if u.key == key then return u.name.clone()
+	end 'unions'
+	for e in t.enums 'enums'
+		if e.key == key then return e.name.clone()
+	end 'enums'
+	return key.clone()
+end 'sourceNameOf'
+
+// sourceType is a type of a row as a program writes it: a branded instance by the name of its typealias, which wears the
+// brand, Self by the owner's name, and an instance with its arguments in the order the cell writes them.
+function sourceType(t Types, owner String, ty TypeExpr) returns String
+	if ty.brand != "" 'branded'
+		for a in t.aliases 'aliases'
+			if a.brand == ty.brand then return a.name.clone()
+		end 'aliases'
+	end 'branded'
+	if ty.name == selfName then return sourceNameOf(t, key: owner)
+	let name = sourceNameOf(t, key: ty.name)
+	if ty.args.count() == 0 then return name
+	if ty.args.count() == 1 then return "{name} with {sourceType(t, owner: owner, ty: ty.args.first())}"
+	var args = StringArray.create(0)
+	for a in ty.args 'args'
+		args.push(sourceType(t, owner: owner, ty: a))
+	end 'args'
+	return "{name} with ({output.joined(args, separator: ", ")})"
+end 'sourceType'
+
+// coroutineParam is a parameter of the function a row's async call starts: consumes, but for one with a default, which
+// stays let, and one that the row takes otherwise than let.
+function coroutineParam(t Types, owner String, p Param) returns String
+	let ty = sourceType(t, owner: owner, ty: p.ty)
+	if p.defaultCase != "" then return "{p.name} {ty} = {ty}.{p.defaultCase}"
+	if p.conv != "" and p.conv != letWord and p.conv != consumesWord then return "{p.conv} {p.name} {ty}"
+	return "{consumesWord} {p.name} {ty}"
+end 'coroutineParam'
+
+// coroutineArgs are the arguments the function passes the built-in, labelled as a call of it labels them.
+function coroutineArgs(f Fn) returns String
+	var args = StringArray.create(0)
+	for (i, p) in f.params.enumerated() 'params'
+		if i == 0 and not p.labelled 'first'
+			args.push(p.name.clone())
+		end 'first' else 'labelled'
+			args.push("{p.name}: {p.name}")
+		end 'labelled'
+	end 'params'
+	return output.joined(args, separator: ", ")
+end 'coroutineArgs'
+
+// coroutineFunction is the static function that an async call of the row starts.
+function coroutineFunction(t Types, f Fn) returns String
+	var params = StringArray.create(0)
+	for p in f.params 'params'
+		params.push(coroutineParam(t, owner: f.row.owner, p: p))
+	end 'params'
+	let name = "{f.row.name}{coroutineSuffix}"
+	var signature = "\texport static function {name}({output.joined(params, separator: ", ")})"
+	let hasResult = f.result.name != voidName
+	if hasResult then signature = "{signature} returns {sourceType(t, owner: f.row.owner, ty: f.result)}"
+	if f.row.thrown != "" then signature = "{signature} throws {enumNameOf(t, key: f.row.thrown)}"
+	var call = "{sourceNameOf(t, key: f.row.owner)}.{f.row.name}({coroutineArgs(f)})"
+	if f.row.thrown != "" then call = "try {call}"
+	if hasResult then call = "return {call}"
+	return "{signature}\n\t\t{call}\n\tend '{name}'\n"
+end 'coroutineFunction'
+
+// coroutinesText is the core's file of the functions that the async calls of the built-ins start, an extension of each owner
+// in the order of its first f.row.
+function coroutinesText(t Types, built Built) returns String
+	var owners = StringArray.create(0)
+	for f in built.fns 'owners'
+		if startsCoroutine(t, f: f) and not owners.contains(f.row.owner) then owners.push(f.row.owner.clone())
+	end 'owners'
+	var sb = "{header(builtinTables)}"
+	for (i, owner) in owners.enumerated() 'extensions'
+		if i > 0 then sb = "{sb}\n"
+		let name = sourceNameOf(t, key: owner)
+		sb = "{sb}extension {name}\n"
+		var first = true
+		for f in built.fns 'fns'
+			if f.row.owner != owner or not startsCoroutine(t, f: f) then continue 'fns'
+			if not first then sb = "{sb}\n"
+			first = false
+			sb = "{sb}{coroutineFunction(t, f: f)}"
+		end 'fns'
+		sb = "{sb}end '{name}'\n"
+	end 'extensions'
+	return sb
+end 'coroutinesText'

@@ -1,0 +1,243 @@
+// The checks of the table of the built-in types that need no function row: each typealias names types of the table, each
+// view is of a generic built-in type as another of as many parameters, the library files declare what the table says they
+// do, and each native drop is of a library type. entries.maxon holds the native drop's entry to the runtime's entries.
+
+let selfName = "Self"
+
+let underscoreByte = 95 as Byte
+
+let openParenByte = 40 as Byte
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+let newlineByte = 10 as Byte
+
+let formFeedByte = 12 as Byte
+
+let returnByte = 13 as Byte
+
+let functionWord = "function"
+
+let staticWord = "static"
+
+let publicWord = "public"
+
+let exportWord = "export"
+
+let typeWord = "type "
+
+// typePrefixes are what may come before `type` in a line that declares a type of the library.
+let typePrefixes = ["public ", "export "]
+
+// CheckError is a table of the built-in types that a check refuses.
+export union CheckError implements Error
+	typeCell(error TypeError)
+	selfWithoutOwner(name String)
+	argumentCount(name String, ty String, given Count, takes Count)
+	unknownType(name String, ty String)
+	view(owner String, name String)
+	unreadable(file String, name String)
+	members(file String, declared StringArray, members StringArray)
+	notDeclared(file String, name String)
+	dropOfNoLibraryType(name String)
+
+	export function text() returns String
+		return match self 'error'
+			typeCell(error) gives error.text()
+			selfWithoutOwner(name) gives "{name} names Self, and has no owner of its own"
+			argumentCount(name, ty, given, takes) gives "{name} writes {ty} with {given} argument(s); it takes {takes}"
+			unknownType(name, ty) gives "{name} names the type {ty}, which the table does not have"
+			view(owner, name) gives "view {owner}.{name}: a view is of a generic built-in type, as another built-in type of as many parameters"
+			unreadable(file, name) gives "the library file {file} of {name}: it cannot be read"
+			members(file, declared, members) gives "{file} declares the functions {listed(declared)}, where the table names {listed(members)}"
+			notDeclared(file, name) gives "{file} declares no type {name}, which a threadBound row marks"
+			dropOfNoLibraryType(name) gives "the native drop of {name} names no type of a library row"
+		end 'error'
+	end 'text'
+end 'CheckError'
+
+// listed is a list as Go's %v writes it.
+function listed(words StringArray) returns String
+	return "[{output.joined(words, separator: " ")}]"
+end 'listed'
+
+// checkTypes refuses a table that a check refuses.
+export function checkTypes(t Types) throws CheckError
+	for a in t.aliases 'aliases'
+		let ty = try parseType(a.ty, aliases: t.aliases) otherwise (error) 'cell'
+			throw CheckError.typeCell(error)
+		end 'cell'
+		try checkType(t, name: a.name, ty: ty)
+	end 'aliases'
+	for v in t.views 'views'
+		if not isViewOf(t, view: v) then throw CheckError.view(v.owner.clone(), name: v.name.clone())
+	end 'views'
+	for r in t.libraries 'libraries'
+		let declared = declaredFunctions(try libraryText(r.file, name: r.name))
+		if declared != r.members then throw CheckError.members(r.file.clone(), declared: declared, members: r.members.clone())
+	end 'libraries'
+	for r in t.threadBounds 'threadBounds'
+		if not declaresType(try libraryText(r.file, name: r.name), name: r.name) then throw CheckError.notDeclared(r.file.clone(), name: r.name.clone())
+	end 'threadBounds'
+	for d in t.nativeDrops 'drops'
+		if not isLibraryType(t, name: d.name) then throw CheckError.dropOfNoLibraryType(d.name.clone())
+	end 'drops'
+end 'checkTypes'
+
+function isLibraryType(t Types, name String) returns bool
+	for r in t.libraries 'libraries'
+		if r.name == name then return true
+	end 'libraries'
+	return false
+end 'isLibraryType'
+
+// checkType refuses a type that a typealias of the table names, written by its name, that names a type the table does not have
+// or a generic type with other than its count of arguments.
+function checkType(t Types, name String, ty TypeExpr) throws CheckError
+	if ty.name == selfName then throw CheckError.selfWithoutOwner(name.clone())
+	if not isPrim(t, name: ty.name) 'declared'
+		if not isOwner(t, name: ty.name) then throw CheckError.unknownType(name.clone(), ty: ty.name.clone())
+		let takes = ownerParams(t, name: ty.name).count()
+		if ty.args.count() != takes then throw CheckError.argumentCount(name.clone(), ty: ty.name.clone(), given: ty.args.count(), takes: takes)
+	end 'declared'
+	for a in ty.args 'args'
+		try checkType(t, name: name, ty: a)
+	end 'args'
+end 'checkType'
+
+function isPrim(t Types, name String) returns bool
+	for p in t.prims 'prims'
+		if p.key == name then return true
+	end 'prims'
+	return false
+end 'isPrim'
+
+// isOwner is whether name is a type the table declares and a method may belong to.
+function isOwner(t Types, name String) returns bool
+	for b in t.builtins 'builtins'
+		if b.key == name then return true
+	end 'builtins'
+	for u in t.unions 'unions'
+		if u.key == name then return true
+	end 'unions'
+	for r in t.records 'records'
+		if r.key == name then return true
+	end 'records'
+	for e in t.enums 'enums'
+		if e.key == name then return true
+	end 'enums'
+	return false
+end 'isOwner'
+
+// ownerParams are the type parameters of a type of the table, none for one that has none or is no type of the table.
+function ownerParams(t Types, name String) returns StringArray
+	for b in t.builtins 'builtins'
+		if b.key == name then return b.params.clone()
+	end 'builtins'
+	for u in t.unions 'unions'
+		if u.key == name then return u.params.clone()
+	end 'unions'
+	for r in t.records 'records'
+		if r.key == name then return r.params.clone()
+	end 'records'
+	return StringArray.create(0)
+end 'ownerParams'
+
+// isViewOf is whether a view's owner and type are built-in types of as many parameters, at least one.
+function isViewOf(t Types, view View) returns bool
+	var ownerParamCount = 0 as Count
+	var typeParamCount = 0 as Count
+	var foundOwner = false
+	var foundType = false
+	for b in t.builtins 'builtins'
+		if b.key == view.owner and not foundOwner 'owner'
+			ownerParamCount = b.params.count()
+			foundOwner = true
+		end 'owner'
+		if b.key == view.ty and not foundType 'type'
+			typeParamCount = b.params.count()
+			foundType = true
+		end 'type'
+	end 'builtins'
+	return foundOwner and foundType and ownerParamCount != 0 and ownerParamCount == typeParamCount
+end 'isViewOf'
+
+// libraryText is the text of a file of the library that a row of the type name names.
+function libraryText(file String, name String) returns String throws CheckError
+	let path = try FilePath.from(file) otherwise throw CheckError.unreadable(file.clone(), name: name.clone())
+	return try File.readText(path) otherwise throw CheckError.unreadable(file.clone(), name: name.clone())
+end 'libraryText'
+
+// isRegexSpace is whether c is white space as a regular expression's \s takes it.
+function isRegexSpace(c Byte) returns bool
+	return c == spaceByte or c == tabByte or c == newlineByte or c == formFeedByte or c == returnByte
+end 'isRegexSpace'
+
+// isWordByte is whether c is a letter, a digit or an underscore, as a regular expression's \w takes it.
+function isWordByte(c Byte) returns bool
+	return ascii.isDigit(c) or ascii.isUpper(c) or ascii.isLower(c) or c == underscoreByte
+end 'isWordByte'
+
+// spacesAfter is where the white space from at on ends.
+function spacesAfter(line String, at Count) returns Count
+	var i = at
+	while i < line.byteLength() and isRegexSpace(line.byteAt(i)) 'spaces'
+		i = i + 1
+	end 'spaces'
+	return i
+end 'spacesAfter'
+
+// wordThenSpaces is where the white space after word ends, where line has word at at and white space after it, or at.
+function wordThenSpaces(line String, at Count, word String) returns Count
+	let n = line.byteLength()
+	let stop = try at + word.byteLength() otherwise panic("builtin: a line past a Count")
+	if stop >= n or line.sliceBytes(at, endPos: stop) != word or not isRegexSpace(line.byteAt(stop)) then return at
+	return spacesAfter(line, at: stop)
+end 'wordThenSpaces'
+
+// declaredFunctions are the names of the functions that the indented lines of a library file declare, in their order.
+function declaredFunctions(text String) returns StringArray
+	var out = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		let name = declaredFunction(line)
+		if name != "" then out.push(name)
+	end 'lines'
+	return out
+end 'declaredFunctions'
+
+// declaredFunction is the name of the function that an indented line declares, `[public|export] [static] function name(`,
+// or empty.
+function declaredFunction(line String) returns String
+	var at = spacesAfter(line, at: 0)
+	if at == 0 then return ""
+	let afterPublic = wordThenSpaces(line, at: at, word: publicWord)
+	at = afterPublic if afterPublic != at else wordThenSpaces(line, at: at, word: exportWord)
+	at = wordThenSpaces(line, at: at, word: staticWord)
+	let afterFunction = wordThenSpaces(line, at: at, word: functionWord)
+	if afterFunction == at then return ""
+	var stop = afterFunction
+	while stop < line.byteLength() and isWordByte(line.byteAt(stop)) 'name'
+		stop = stop + 1
+	end 'name'
+	if stop == afterFunction or stop >= line.byteLength() or line.byteAt(stop) != openParenByte then return ""
+	return line.sliceBytes(afterFunction, endPos: stop).clone()
+end 'declaredFunction'
+
+// declaresType is whether a line of a library file declares the type name, `[public |export ]type name`.
+function declaresType(text String, name String) returns bool
+	let want = "{typeWord}{name}"
+	for line in text.split("\n") 'lines'
+		var rest = line.sliceBytes(spacesAfter(line, at: 0), endPos: line.byteLength()).clone()
+		for prefix in typePrefixes 'prefixes'
+			if rest.startsWith(prefix) 'prefixed'
+				rest = tsv.withoutPrefix(rest, prefix: prefix)
+				break 'prefixes'
+			end 'prefixed'
+		end 'prefixes'
+		if not rest.startsWith(want) then continue 'lines'
+		if rest.byteLength() == want.byteLength() or not isWordByte(rest.byteAt(want.byteLength())) then return true
+	end 'lines'
+	return false
+end 'declaresType'

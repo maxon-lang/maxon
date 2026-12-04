@@ -1,0 +1,1747 @@
+// Services: what `spawn`, a send, a reply and `shutdown` lower to. A service is a record of the service table whose words hold a
+// count of holds, its mailbox's tail, its ending and its state, with its mailbox's gate after them (serviceGateOffset), and each message is a behaviour on that one service, so the
+// service's queue is the mailbox and two messages of one service never run at once, preempted or not: a behaviour holds its
+// service until its thunk releases it. The release hands the next message to the green thread that ran the last, which runs
+// up to a turn of them (runTurn), so an idle service holds no green thread and a busy one one. The gate counts the
+// messages a send has queued and the service has not started, as maxon's does, and holds the service's flags above them.
+// A mailbox has no capacity: a send fails only once the service is shut down.
+// A reply is a cell shaped like a green thread that is awaited (greenAwaited), which never runs: the message's behaviour
+// gives it its value and error as a coroutine's finish would, so an await of it is an await of a coroutine.
+//
+// Backpressure is Pony's (ponyc's actor.c): the runtime slows the senders of a service that falls behind, so overload
+// moves upstream to where it can stop, and no program chooses a number.
+//
+// - A service slows its senders while it is behind: when a send finds a turn's worth (turnBehaviours) of its messages
+//   queued, counting its own; when a turn of its messages ends at turnBehaviours with messages still queued (ponyc's
+//   batch_limit_reached), until a turn empties its queue; and while it is muted. The count and both flags are in the gate
+//   that every send compare-exchanges already, below and above the count, so one comparison of the word the send took its
+//   place with against turnBehaviours decides it: a send to a service that is not behind costs what a send cost before.
+//   The length rule bounds the queue in messages, whatever the speeds; the turn rule slows senders sooner where the
+//   service runs whole turns without catching up.
+// - A slowed sender waits until the receiver has started the messages counted ahead of it as it was slowed, its mark, or
+//   catches up, which is when a turn empties its queue; not until the receiver falls back under a turn's worth, so a
+//   sender that alone outruns a receiver is slowed once per backlog it finds, never on every message. A mark is the count
+//   of the receiver's started messages plus the gate's places that are queued or on their way and the posted messages
+//   queued (slowedMark), taken under the lock of the receiver's list, and a start that brings the started count to the
+//   oldest mark lets go, in the order they were slowed, the senders whose marks it has passed (startCounted,
+//   takeProgress). So a service that never gets ahead of its own posted messages (timers re-armed in their handlers
+//   faster than it handles them, readiness) still lets a sender go once it has worked through what was ahead of it, where
+//   an empty queue never comes. The receiver stays behind until its queue empties, so underLoad, the overload policies and
+//   sheds see it behind for as long, and its senders are slowed at each send. A receiver that is listed on another lets
+//   its own senders go only by catching up or by its own mute, as it drains on (the bounds below), and a listed service's
+//   send to the receiver it is listed on moves its mark to that send's (markAgain), so it is let go only once the
+//   receiver has started every message it sent while listed.
+// - A service that sends to one that is behind is listed on it and muted at the end of a handler: the behaviour's release
+//   is kept, so the service holds its record and runs no next message, nothing waits inside a handler, and no green thread
+//   is held, only the behaviour's record (behaviourRelease). A task, a green thread that runs no message (main, a
+//   coroutine, a `when` that is no message of a service), parks at the send instead, even where nothing is counted ahead
+//   of it, so that a listed receiver's task waits for its mute and cannot refill a drain one message at a time.
+// - A listed service that is behind itself, by its turns or the length of its queue, or has senders waiting on it, drains
+//   on until it holds no message, and is muted then (drainsOn): it is not stopped while it is overloaded (ponyc mutes a
+//   sender only if it is not overloaded itself), but its own senders are slowed, so what it passes on is what it holds,
+//   and it cannot pass on a refill. One that drains on by its length is made behind there (drainsBehind), so its
+//   senders stay slowed through the drain, as they would not once its start took it under a turn's worth.
+// - A service that lets its senders go unmutes them in the order they were muted, a turn's worth at a time onto the global
+//   run queue, the last of each batch carrying the rest, so a fan-in is not woken all at once to overload it again
+//   (ponyc #2980). There is no operation that applies pressure by hand, whose cycles deadlocked ponyc (#3382).
+//
+// The bound, in messages, is of the places a service's gate counts, its sent messages; its queue holds besides the posted
+// messages outstanding, which take no place in the gate and are never slowed, and which their owners bound: one for each
+// armed timer or ticker, each socket's arm and each watch of a stop. The posted ones only move marks later. The arguments
+// below are of the sent ones; T is turnBehaviours.
+//
+// What a release of a slowed sender leaves (property L): a sender queues each message before its next send, a task's
+// slowed one once it is let go and a service's at once, so the messages it sent before the slowed one were queued when it
+// took the lock to be listed, and the ones queued then are the first of those its mark counts to start. So a sender let
+// go by its mark, or by an empty queue, has every message it sent before the slowed one started. A sender let go by its
+// receiver's own mute (muteService) or stop at once has no such promise.
+//
+// Tasks only, to a service that sends to none, so is never muted: max(T, tasks) + tasks. Let s be the last time a send
+// went on unparked: unslowed, which finds fewer than T and no flag, or slowed and found caught up, which is fewer than T
+// and no flag under the lock, so the count at s is at most T. Every send after s parks its
+// task, and by L a task let go from the park of its slowed message r has every message before r started, so of those it
+// sent after s at most two have not started, r and the next it parks with, and if two have not, none of its places
+// counted at s is left. And when some task holds two, every place counted at s that has not started was still on its
+// way when that task parked, the queued ones having started before it was let go: a task's place unqueued, at most one a
+// task. So either every task holds at most one place sent after s, and the count is at most T + tasks, or every task
+// holds at most two in all, 2 * tasks.
+//
+// A message on its way to the queue as its sender's mark is passed, which posted messages queued after the mark may have
+// overtaken, is inside each bound below with no term of its own: L is of the sender's own earlier messages, which were
+// queued before its mark was taken, and the bounds count each sender's one place on its way already. Here it is a task's
+// place unqueued, of the at most one a task.
+//
+// A relay, which one task alone sends to: T + 2. With s as above, the count at s is at most T, and each of the task's
+// sends r1 ... rb after s parks it; let e(j) be the release of the park of rj. Where some e(j) before e(b) is one with L,
+// and e(q) the last of them, every message before rq has started, the releases e(q+1) ... e(b-1) are the relay's mutes,
+// and between two of its mutes the relay runs a handler of a message started after e(q): at most 3 of rq ... rb have
+// not started. Where none is, at least b - 2 of the messages counted at s or sent after it started after e(1), so at
+// most T + 2 have not. The one task's place on its way is one of rq ... rb, or of those counted at s.
+//
+// The consumer that such a relay alone sends to, one message a handler, the relay with no posted messages of its own:
+// 2 * T + 4 (2 * T + 3 derives). The consumer sends to none, so is never muted, and lets the relay go only by its mark,
+// which markAgain keeps at the relay's last send while listed, or by an empty queue: L for each send but that last. Let s
+// be the last time the relay sent unlisted, finding fewer than T and no flag, so at most T counted then. Where the relay
+// is let go after s, the last such release leaves at most its last message unstarted, on its way (overtaken by posted
+// messages, or an empty queue found before it was queued), and every send after it is listed: the count is at most 1 + E.
+// Where it is not, every send after s is of one listing: at most T + E. E is the relay's sends in one listing, one a
+// handler: the handler h0 that listed it, and, as long as it drains on, those it runs after; muted, it sends no more until
+// let go. At the end of h0 it drains on only if it is behind, holds T (drainsBehind then makes it behind), or has its
+// task parked on it. Behind, every send of the task from then on is slowed, sets it parked, and it is not let go while the
+// relay is listed: the relay's progress lets nobody go while it is listed (startCounted), it does not empty while listed
+// (it mutes then), and its mute ends E. Parked, the task stays so for the same reasons. So the relay runs in the listing
+// only what was counted on it as h0 ended, less the task's place parked: at most its T + 2. E is at most 1 + (T + 2), and
+// the count at most 2 * T + 3, with the message on its way inside it as 1 is at most T.
+//
+// A chain adds a stage's bound at each stage. A chunk of a parallel loop runs on a task of its own, so its parts count as
+// tasks. A service is listed on one receiver at a time, so a second receiver that is behind gets that service's next
+// handler after each unmute by the first, and its bound counts on how often the first lets it go. A cycle whose handlers
+// send more than they take grows, which no bound in messages could stop without stopping the program. A kind of a
+// coalescing policy adds one message to each bound, its pending word's, which its sends queue without being slowed; a kind
+// whose policy refuses or discards adds none.
+//
+// Why muting never stops the program, with no service, task or behaviour that can run (the progress argument): a sender
+// is listed on a receiver under the receiver's lock while the receiver slows senders, with a mark that counts only
+// messages queued or on their way to the queue that wait on nobody (slowedMark leaves out the places of parked tasks),
+// so a receiver that runs reaches every mark; and its catching up takes its whole list under that lock. A receiver
+// listed on another lets its senders go when it catches up or is muted, and while it drains on it runs. So every entry
+// is unmuted once its receiver has run through what was ahead of it, caught up or been muted. A receiver that
+// is not muted runs, since a handler never waits on another service. So a muted sender could wait for ever only in a
+// cycle of muted services, each listed on the next for good. A service is muted under its own lock, which lets go every
+// sender listed on it so far (muteService), so whoever stays listed on a muted service was listed after its mute, and was
+// itself muted later still, when its handler ended. Around a cycle each mute would come after the next one's: none
+// closes, whatever the rule that made the receivers behind. Tasks wait on no one but a receiver. A muted behaviour stays
+// counted among the live ones.
+
+// The gate's flags, above every count of messages: serviceClosed once the service is shut down, serviceBehind while a
+// turn ended at turnBehaviours with messages queued, serviceMuted while a message of the service waits, its release kept,
+// for a service it sent to, and serviceStoppedNow, with serviceClosed, once stopNow ended it. serviceQueued masks the count
+// of places, in the low half; serviceParked, between the two, counts those of them that are the places of slowed tasks that
+// have not queued their messages yet, a serviceParkedUnit each, which a slowed task's own compare-exchange of the gate adds
+// with its place (serviceReserve) and the lock holder that lets it go takes off (ringTaken, takeProgress). serviceSlowing
+// masks the flags and the count, which is what is compared with turnBehaviours.
+let serviceClosed = 0x4000000000000000 as Count
+
+let serviceBehind = 0x2000000000000000 as Count
+
+let serviceMuted = 0x1000000000000000 as Count
+
+let serviceStoppedNow = 0x0800000000000000 as Count
+
+let serviceQueued = 0x00000000ffffffff as Count
+
+let serviceParked = 0x07ffffff00000000 as Count
+
+let serviceParkedUnit = 0x0000000100000000 as Count
+
+let serviceSlowing = 0x78000000ffffffff as Count
+
+// noMark is a service's serviceReleaseAtOffset while no sender is slowed on it: no count of starts reaches it.
+let noMark = 0xffffffffffffffff as Count
+
+// The words rt.service.reserve gives: the service's record where it took a place, an address of the service table, which
+// is above the first page (sendRecordFloor in maxon-bin/ir/services.maxon), or the case of SendError plus 1 (sendServiceStopped
+// of the built-ins). rt.service.tryReserve and servicePlace give sendAccepted for a place taken.
+let sendAccepted = 0 as Count
+
+let sendStopped = 1 as Count
+
+// noService is a green thread's service while it runs no message (greenServiceOffset).
+let noService = 0 as Count
+
+// A list of slowed senders (serviceMutedOffset) is a ring of entries: a service plus senderService, linked through its
+// serviceLinkOffset, or a task's green thread, linked through its run queue link, which nothing reads while it is parked.
+// mutedLock is added to the ring's word while one holds it; an address is a multiple of a word, so neither tag is part of
+// one.
+let noSender = 0 as Count
+
+let senderService = 2 as Count
+
+let mutedLock = 1 as Count
+
+// What a service holds in its serviceWaitOffset besides the record of its kept message: nothing, or that it is listed on a
+// service that slows it.
+let waitNone = 0 as Count
+
+let waitListed = 1 as Count
+
+// behaviourRelease's answers to a behaviour's thunk: the service is handed on, or kept while the behaviour is muted.
+let releaseHandedOn = 0 as Count
+
+let releaseHeld = 1 as Count
+
+// serviceCreate is a service of one owner with no message queued, holding state: the state the factory gave when it ran on
+// the spawner, or 0 until the behaviour that runs the factory on the service stores it. It gives the service's handle.
+function serviceCreate(state Count) returns Count
+	return handleOf(newServiceRecord(state, pending: 0))
+end 'serviceCreate'
+
+// newServiceRecord is a record of the service table for a new service, with the box of its pending words or 0.
+function newServiceRecord(state Count, pending Count) returns Count
+	let svc = tableTake()
+	initServiceRecord(svc, state: state, pending: pending)
+	return svc
+end 'newServiceRecord'
+
+// initServiceRecord writes every word of a service's record but its handle: one owner, the life hold, no message, and its
+// own end to come.
+function initServiceRecord(svc Count, state Count, pending Count)
+	__Raw.storeWord(svc, offset: serviceCountOffset, value: firstOwner)
+	__Raw.storeWord(svc, offset: serviceTailOffset, value: notQueued)
+	__Raw.storeWord(svc, offset: serviceEndingOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceStateOffset, value: state)
+	__Raw.storeWord(svc, offset: __Raw.wrappingAdd(serviceStateOffset, right: wordBytes), value: 0)
+	__Raw.storeWord(svc, offset: serviceGateOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceHandledOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceReleaseAtOffset, value: noMark)
+	__Raw.storeWord(svc, offset: serviceMutedOffset, value: noSender)
+	__Raw.storeWord(svc, offset: serviceMostOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceLinkOffset, value: noSender)
+	__Raw.storeWord(svc, offset: serviceWaitOffset, value: waitNone)
+	__Raw.storeWord(svc, offset: serviceArmedOffset, value: 0)
+	__Raw.storeWord(svc, offset: servicePostedOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceMarkOffset, value: 0)
+	__Raw.storeWord(svc, offset: serviceOnOffset, value: noService)
+	__Raw.storeWord(svc, offset: serviceSpareOffset, value: noSpare)
+	__Raw.storeWord(svc, offset: servicePendingOffset, value: pending)
+	__Raw.storeRelease(svc, offset: serviceChildrenOffset, value: serviceOwnEnd)
+end 'initServiceRecord'
+
+// serviceReserve takes a place in the mailbox for a message, by a compare-exchange of the gate, unless the service is shut
+// down. The gate is read once, as an acquire, and then by each compare-exchange that fails, so a send takes one locked
+// operation on the gate when no other send races it. The word it took the place with slows the sender when its flags and
+// count are turnBehaviours or more: a flag below serviceClosed, or that many messages queued before this one. A slowed
+// task, which parks with its place taken and its message not queued, adds a serviceParkedUnit in the same exchange, so
+// that whoever reads the gate sees the place and that it is not queued at once (slowedMark).
+function serviceReserve(given Count) returns Count
+	let handle = serviceRecord(given)
+	if not serviceLive(handle, given: given) then return sendStopped
+	var gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	var parks = false
+	var asked = false
+	while true 'gate'
+		if gate >= serviceClosed then return sendStopped
+		let slowed = (gate and serviceSlowing) >= turnBehaviours
+		var desired = __Raw.wrappingAdd(gate, right: 1)
+		if slowed 'slowed'
+			if not asked 'ask'
+				parks = sendParks()
+				asked = true
+			end 'ask'
+			if parks then desired = __Raw.wrappingAdd(desired, right: serviceParkedUnit)
+		end 'slowed'
+		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: desired)
+		if seen == gate 'taken'
+			if slowed 'behind'
+				countSlowedSend()
+				noteQueued(handle, queued: __Raw.wrappingAdd(gate and serviceQueued, right: 1))
+				senderSlowed(handle, parks: parks)
+			end 'behind'
+			return handle
+		end 'taken'
+		gate = seen
+	end 'gate'
+	return handle
+end 'serviceReserve'
+
+// Overload policies (README, "Overload policies"). A send of a kind whose type names a policy other than Keep takes its
+// place by serviceTryReserve, which is serviceReserve while the service is not behind, so such a send costs what any other
+// does then. While it is behind, the send takes no place and asks the policy's admit, which the compiler calls directly,
+// and does what it answers: queue (serviceReserve, which slows the sender), refuse or discard (nothing is taken), or, for a
+// kind of a CoalescingPolicy, replace the pending one (servicePutPending). A service whose type has such kinds
+// holds a pending word for each after its own words (serviceCreatePending): the box of the arguments of the one message of
+// the kind sent while it was behind that has not run, or 0. Each word that goes from 0 to a box has one behaviour queued for
+// it, which takes the box (serviceTakePending), so a send that finds a box there replaces it and takes no place. A
+// send of the kind that finds a box there replaces it whether the service is behind or not (servicePendingHeld), since the
+// box was sent before it and its behaviour is queued ahead: a sender's messages of the kind run in the order it sent them.
+let sendBehind = 3 as Count
+
+// servicePendingHeld is whether a pending word holds a message, which a send then replaces. A stale handle's service holds
+// none, and its box may be freed: the record's last drop takes the box out of the record before it frees it.
+function servicePendingHeld(given Count, slot Count) returns bool
+	let handle = serviceRecord(given)
+	if not serviceLive(handle, given: given) then return false
+	let box = pendingBox(handle)
+	return box != 0 and __Raw.loadAcquire(box, offset: pendingOffset(slot)) != 0
+end 'servicePendingHeld'
+
+function serviceCreatePending(state Count, words Count) returns Count
+	return handleOf(newServiceRecord(state, pending: allocUncounted(pendingOffset(words))))
+end 'serviceCreatePending'
+
+// pendingOffset is where a pending word is in the box of a service's pending words (servicePendingOffset).
+function pendingOffset(slot Count) returns Count
+	return try slot * wordBytes otherwise panic("a pending word past memory")
+end 'pendingOffset'
+
+// pendingBox is the box of a service's pending words, 0 for a service whose type has none.
+function pendingBox(svc Count) returns Count
+	return __Raw.loadWord(svc, offset: servicePendingOffset)
+end 'pendingBox'
+
+// serviceTryReserve is serviceReserve while the service is not behind; while it is, it takes no place and gives sendBehind.
+function serviceTryReserve(given Count) returns Count
+	let handle = serviceRecord(given)
+	if not serviceLive(handle, given: given) then return sendStopped
+	var gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	while true 'gate'
+		if gate >= serviceClosed then return sendStopped
+		if (gate and serviceSlowing) >= turnBehaviours then return sendBehind
+		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: 1))
+		if seen == gate then return sendAccepted
+		gate = seen
+	end 'gate'
+	return sendAccepted
+end 'serviceTryReserve'
+
+function serviceQueuedCount(given Count) returns Count
+	let handle = serviceRecord(given)
+	return __Raw.loadAcquire(handle, offset: serviceGateOffset) and serviceQueued
+end 'serviceQueuedCount'
+
+function serviceTurn() returns Count
+	return turnBehaviours
+end 'serviceTurn'
+
+// servicePlace takes a place for the behaviour of a pending word, unless the service is shut down, and never slows the
+// sender: the message replaces any other of its kind that waits.
+function servicePlace(given Count) returns Count
+	let handle = serviceRecord(given)
+	if not serviceLive(handle, given: given) then return sendStopped
+	var gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	while true 'gate'
+		if gate >= serviceClosed then return sendStopped
+		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: 1))
+		if seen == gate then return sendAccepted
+		gate = seen
+	end 'gate'
+	return sendAccepted
+end 'servicePlace'
+
+// pendingPlacing is a pending word claimed by a send that found it empty, while it takes the place of the behaviour it
+// queues: it never holds a box then, and no behaviour reads it.
+let pendingPlacing = 1 as Count
+
+// servicePutPending puts a message's box in its kind's pending word and gives the box its sender drops: the one the word held,
+// which it replaced, or its own where the service is shut down; or 0 where the word was empty, which now holds the box with a
+// place taken for the behaviour the sender queues. Only that send takes a place, since every place must be started: a mark
+// counts it (slowedMark) and the end waits for it (hasEnded), so a place given back with no start would leave a slowed sender
+// waiting for a start that never comes and an ended service unended. The word is claimed before the place and holds the box
+// only once the place is taken, so a box a send finds there has its behaviour's place, and the send that replaces it is
+// handled by that behaviour, even where the service shuts down before it runs; the send that claimed the word gives it back
+// empty where the place is refused. A send that finds the word claimed waits for the claimer's one exchange of the gate.
+function servicePutPending(given Count, slot Count, box Count) returns Count
+	let handle = serviceRecord(given)
+	if not serviceLive(handle, given: given) then return box
+	let words = pendingBox(handle)
+	let offset = pendingOffset(slot)
+	while true 'word'
+		let held = __Raw.loadAcquire(words, offset: offset)
+		if held == pendingPlacing 'claimed'
+			__Raw.spinPause()
+		end 'claimed' else 'open'
+			if held == 0 'empty'
+				if __Raw.compareExchange(words, offset: offset, expected: 0, desired: pendingPlacing) == 0 'claim'
+					if servicePlace(given) != sendAccepted 'refused'
+						__Raw.storeRelease(words, offset: offset, value: 0)
+						return box
+					end 'refused'
+					__Raw.storeRelease(words, offset: offset, value: box)
+					return 0
+				end 'claim'
+			end 'empty' else 'held'
+				if __Raw.loadAcquire(handle, offset: serviceGateOffset) >= serviceClosed then return box
+				if __Raw.compareExchange(words, offset: offset, expected: held, desired: box) == held then return held
+			end 'held'
+		end 'open'
+	end 'word'
+	return box
+end 'servicePutPending'
+
+function serviceTakePending(state Count, slot Count) returns Count
+	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+	let box = __Raw.atomicExchange(pendingBox(handle), offset: pendingOffset(slot), value: 0)
+	if box == 0 then panic("a pending message's behaviour found its word empty")
+	return box
+end 'serviceTakePending'
+
+// serviceUnderLoad is whether the service whose message the green thread runs slows its senders, as a send to it would
+// find; off a message it is false.
+function serviceUnderLoad() returns bool
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then return false
+	let svc = messageOf(g)
+	if svc == noService then return false
+	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	return gate < serviceClosed and (gate and serviceSlowing) >= turnBehaviours
+end 'serviceUnderLoad'
+
+// Shedding (README, "Overload policies"). Every behaviour of a service whose type has kinds of a SheddingPolicy holds a mark
+// word as its first capture (markOffset): which of the type's shedding policies its kind names, times markPolicyUnit, plus
+// markShed once a policy sheds it; its second is its case of the type's message union, so that from it on its captures are a
+// value of the union, which a view lends where it lies (messageOffset). Such a service
+// has one word after its pending words, its horizon: the newest message the last views were given, or 0. A message's start
+// (serviceShedStart) is where the policies' shed is due: while the service is behind and the messages of the last views have
+// all started, so each message is in at most one view. A view (serviceViewOpen) is the messages of one policy's kinds from the
+// one that starts up to the horizon, the tail of the queue the first view of a start found, and a message a policy marked
+// runs its behaviour's thunk all the same, which drops what it holds instead of running the handler. A service whose type
+// has no shedding kind holds no mark and no horizon, and its messages start as they did.
+let shedRun = 0 as Count
+
+let shedDropped = 1 as Count
+
+let shedDue = 2 as Count
+
+let markShed = 1 as Count
+
+let markPolicyUnit = 0x100000000 as Count
+
+let noHorizon = 0 as Count
+
+function markOffset() returns Count
+	return recordWordOffset(1)
+end 'markOffset'
+
+// messageOffset is where a behaviour's message, its case and its arguments, starts: after its mark.
+function messageOffset() returns Count
+	return __Raw.wrappingAdd(markOffset(), right: wordBytes)
+end 'messageOffset'
+
+// runningRecord is the record of the behaviour the green thread runs.
+function runningRecord() returns Count
+	return __Raw.loadWord(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset), offset: greenArgOffset)
+end 'runningRecord'
+
+function markedShed(record Count) returns Count
+	if (__Raw.loadWord(record, offset: markOffset()) and markShed) != 0 then return shedDropped
+	return shedRun
+end 'markedShed'
+
+// serviceShedStart is serviceStart of a message of a type with shedding kinds, and says what becomes of it: it runs, it was
+// shed by a view it was in, the policies' shed is due first, or its service was stopped at once (shedStopped). Only the
+// service's holder reads and writes the horizon.
+function serviceShedStart(state Count, slot Count) returns Count
+	serviceStart(state)
+	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+	if stoppedNow(handle) 'stopped'
+		// A service stopped at once never sheds again, so its horizon is never read.
+		return shedStopped
+	end 'stopped'
+	let record = runningRecord()
+	let horizon = __Raw.loadWord(pendingBox(handle), offset: pendingOffset(slot))
+	if horizon == record 'last'
+		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(slot), value: noHorizon)
+		return markedShed(record)
+	end 'last'
+	if horizon != noHorizon then return markedShed(record)
+	let gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	if (gate and serviceBehind) != 0 or (gate and serviceQueued) >= turnBehaviours then return shedDue
+	return markedShed(record)
+end 'serviceShedStart'
+
+function serviceShedMarked(state Count) returns bool
+	return markedShed(runningRecord()) == shedDropped
+end 'serviceShedMarked'
+
+// serviceViewOpen is the view of one shedding policy, an array of the messages of its kinds, from the one that starts to the
+// horizon, which the first view of the start sets to the tail of the queue: each element is a value of the message union,
+// the words of its behaviour from its case on, which the array lends. A message behind the tail that has exchanged itself
+// into it may not have linked yet, so the walk waits for each link, as a release does.
+function serviceViewOpen(state Count, slot Count, policy Count) returns Count
+	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+	let first = runningRecord()
+	var last = __Raw.loadWord(pendingBox(handle), offset: pendingOffset(slot))
+	if last == noHorizon 'tail'
+		last = __Raw.loadWord(__Raw.loadAcquire(handle, offset: serviceTailOffset), offset: requestOwnerOffset)
+		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(slot), value: last)
+	end 'tail'
+	var n = 0 as Count
+	var record = first
+	while true 'count'
+		if policyOfMark(record) == policy then n = __Raw.wrappingAdd(n, right: 1)
+		if record == last then break 'count'
+		record = recordAfter(record)
+	end 'count'
+	// The view's box and its room are one allocation where the room fits arrayInlineBytes, as an array made with its count is.
+	let view = arrayNewWith(n, elementBytes: wordBytes)
+	__Raw.storeWord(view, offset: arrayLengthOffset, value: n)
+	let data = __Raw.loadWord(view, offset: arrayDataOffset)
+	var at = 0 as Count
+	record = first
+	while true 'fill'
+		if policyOfMark(record) == policy 'mine'
+			__Raw.storeWord(data, offset: at, value: __Raw.wrappingAdd(record, right: messageOffset()))
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'mine'
+		if record == last then break 'fill'
+		record = recordAfter(record)
+	end 'fill'
+	return view
+end 'serviceViewOpen'
+
+function policyOfMark(record Count) returns Count
+	return __Raw.loadWord(record, offset: markOffset()) / markPolicyUnit
+end 'policyOfMark'
+
+// recordAfter is the record of the behaviour queued after one on a service, which is queued already.
+function recordAfter(record Count) returns Count
+	let slot = requestSlot(record)
+	var next = __Raw.loadAcquire(slot, offset: requestNextOffset)
+	while next == notQueued 'link'
+		__Raw.spinPause()
+		next = __Raw.loadAcquire(slot, offset: requestNextOffset)
+	end 'link'
+	return __Raw.loadWord(next, offset: requestOwnerOffset)
+end 'recordAfter'
+
+function serviceViewCount(view Count) returns Count
+	return __Raw.loadWord(view, offset: arrayLengthOffset)
+end 'serviceViewCount'
+
+// serviceViewMessages is the array of a view's messages, which is the view: the library holds it as its own field.
+function serviceViewMessages(view Count) returns Count
+	return view
+end 'serviceViewMessages'
+
+// serviceViewClose gives the messages a view lent back: the array is left empty, so that the drop of the view, which follows,
+// frees its buffer and its box and none of the messages, which their behaviours own.
+function serviceViewClose(view Count)
+	__Raw.storeWord(view, offset: arrayLengthOffset, value: 0)
+end 'serviceViewClose'
+
+// viewRecord is the record of the message of a view at an index, which the library holds below the view's count.
+function viewRecord(view Count, index Count) returns Count
+	if index >= __Raw.loadWord(view, offset: arrayLengthOffset) then panic("a view's message past its count")
+	let message = __Raw.loadWord(__Raw.loadWord(view, offset: arrayDataOffset), offset: try index * wordBytes otherwise panic("a view past memory"))
+	return __Raw.wrappingSub(message, right: messageOffset())
+end 'viewRecord'
+
+function serviceViewMark(view Count, index Count, shed bool)
+	let record = viewRecord(view, index: index)
+	let mark = __Raw.loadWord(record, offset: markOffset())
+	let kept = __Raw.wrappingSub(mark, right: mark and markShed)
+	__Raw.storeWord(record, offset: markOffset(), value: __Raw.wrappingAdd(kept, right: markShed) if shed else kept)
+end 'serviceViewMark'
+
+function serviceViewMarked(view Count, index Count) returns bool
+	return (__Raw.loadWord(viewRecord(view, index: index), offset: markOffset()) and markShed) != 0
+end 'serviceViewMarked'
+
+// noteQueued keeps the most messages a slowed send found queued with its own. Every count past turnBehaviours is reached
+// by a slowed send, so the most is exact once it passes a turn's worth, and a send that is not slowed writes nothing.
+function noteQueued(handle Count, queued Count)
+	var most = __Raw.loadAcquire(handle, offset: serviceMostOffset)
+	while queued > most 'raise'
+		let seen = __Raw.compareExchange(handle, offset: serviceMostOffset, expected: most, desired: queued)
+		if seen == most then return
+		most = seen
+	end 'raise'
+end 'noteQueued'
+
+function serviceMostQueued(given Count) returns Count
+	let handle = serviceRecord(given)
+	return __Raw.loadAcquire(handle, offset: serviceMostOffset)
+end 'serviceMostQueued'
+
+// serviceStart gives a message's place in the mailbox back as its behaviour starts, counting it among the started ones
+// (startCounted), and names the service as the one the green thread runs a message of, and honours a stop the monitor
+// asked for (honourAsk). state is the address of the service's state, which the behaviour is given.
+function serviceStart(state Count)
+	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+	startCounted(handle, offset: serviceGateOffset)
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	__Raw.storeWord(g, offset: greenServiceOffset, value: handle)
+	honourAsk(context, g: g)
+end 'serviceStart'
+
+// startCounted is what the holder of a service does as one of its messages starts: the count of started messages steps,
+// and then the count the message was among, the gate's for a sent one or servicePostedOffset for a posted one, steps down,
+// so that a mark read from the counts and then the started count is never short (slowedMark). A start that brings the
+// started count to the oldest slowed sender's mark lets go the senders it has passed (takeProgress), unless the service is
+// itself listed on another, whose catching up or its own mute lets them go (the bounds in the header). Only the holder
+// writes the started count, and it lies beside the gate, so a start that passes no mark reads one more word than it did.
+function startCounted(handle Count, offset Count)
+	let handled = __Raw.wrappingAdd(__Raw.loadWord(handle, offset: serviceHandledOffset), right: 1)
+	__Raw.storeRelease(handle, offset: serviceHandledOffset, value: handled)
+	_ = __Raw.atomicAdd(handle, offset: offset, value: stepDown)
+	if handled >= __Raw.loadWord(handle, offset: serviceReleaseAtOffset) 'passed'
+		if __Raw.loadAcquire(handle, offset: serviceWaitOffset) == waitNone then takeProgress(handle)
+	end 'passed'
+end 'startCounted'
+
+// shutdownCloses closes the mailbox once: the bit stays set, and the messages queued before it still run. It answers whether
+// it closed it, and so whether the compiled code is to queue the behaviour that ends the service's state (ir.endState):
+// the close takes that behaviour's place in the gate in the same exchange (stopReserved), so the service has not ended
+// until that behaviour has started, and only its release, or a later message's, ends it. A stale handle's finds it ended.
+function shutdownCloses(given Count) returns bool
+	let handle = serviceRecord(given)
+	if not serviceLive(handle, given: given) then return false
+	return shutdownRecord(handle)
+end 'shutdownCloses'
+
+// stopReserved is what a close adds to the gate: serviceClosed, and the place of the behaviour that ends the state.
+let stopReserved = 0x4000000000000001 as Count
+
+// shutdownRecord is shutdownCloses of the record.
+function shutdownRecord(handle Count) returns bool
+	var gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	while gate < serviceClosed 'gate'
+		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: stopReserved))
+		if seen == gate then return true
+		gate = seen
+	end 'gate'
+	return false
+end 'shutdownRecord'
+
+// Stops (README, "Stops"). A service whose type implements StopsNow may be ended at once (stopNowCloses): its mailbox closes
+// as at a shutdown and serviceStoppedNow is set with it, and each of its messages starts by serviceStopStart, or
+// serviceShedStart, which answers whether it was stopped, so the behaviours queued still run their thunks, one after another
+// as before, but drop what they hold and fail their replies' awaits with serviceStopped instead of running their handlers.
+// The message that runs as it stops ends as it would. The senders it slows are let go at once, as a catching up lets them go,
+// and none is slowed by it again, so no sender waits on a service that will never catch up. A type that does not implement
+// StopsNow holds no such start, and its messages start as they did.
+let stopRun = 0 as Count
+
+let stopStopped = 1 as Count
+
+let shedStopped = 3 as Count
+
+// stopNowCloses answers, as shutdownCloses does, whether it closed the mailbox: the stop of a service already shut down only
+// marks it stopped at once, and the behaviour its shutdown queued ends the state.
+function stopNowCloses(given Count) returns bool
+	let handle = serviceRecord(given)
+	if not serviceLive(handle, given: given) then return false
+	return stopNowRecord(handle)
+end 'stopNowCloses'
+
+// stopNowRecord is stopNowCloses of the record.
+function stopNowRecord(handle Count) returns bool
+	var gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	while (gate and serviceStoppedNow) == 0 'gate'
+		var desired = __Raw.wrappingAdd(gate, right: serviceStoppedNow)
+		let closes = gate < serviceClosed
+		if closes then desired = __Raw.wrappingAdd(desired, right: stopReserved)
+		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: desired)
+		if seen == gate 'done'
+			letSendersGo(handle)
+			return closes
+		end 'done'
+		gate = seen
+	end 'gate'
+	return false
+end 'stopNowRecord'
+
+// letSendersGo lets go the senders a service that was stopped at once slows: it is no longer behind, and those listed on it
+// are unmuted, as at a catching up. slowsSenders is false of it from then on, so none is listed again.
+function letSendersGo(svc Count)
+	let newest = lockMuted(svc)
+	clearGateFlag(svc, flag: serviceBehind)
+	ringTaken(svc, newest: newest)
+	unlockMuted(svc, newest: noSender)
+	unmuteRing(newest)
+end 'letSendersGo'
+
+// runningService is the service whose message the running green thread runs, or noService.
+function runningService() returns Count
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g == noGreen then return noService
+	return messageOf(g)
+end 'runningService'
+
+// serviceStateHeld is whether a service still holds its state, which the behaviour that a stop of a service whose state can
+// hold a Reply queues drops, once: one that finds it dropped already does nothing.
+function serviceStateHeld(state Count) returns bool
+	return __Raw.loadWord(state, offset: 0) != 0
+end 'serviceStateHeld'
+
+// serviceBehaviourStart names the service as the one the green thread runs a message of as a behaviour of it that is no
+// message starts, its factory's or the one that drops its state at a stop, as serviceStart does without the place in the
+// mailbox, which such a behaviour never took. Its release is then the service's (behaviourRelease): the one that empties the
+// queue of a closed service ends it, even on a green thread that started no message of the service before it.
+function serviceBehaviourStart(state Count)
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	__Raw.storeWord(g, offset: greenServiceOffset, value: __Raw.wrappingSub(state, right: serviceStateOffset))
+end 'serviceBehaviourStart'
+
+// serviceStateEnds is whether the behaviour that runs, holding the service, is its last, which drops the state of a service
+// whose state can hold a Reply: the service is closed and its gate counts no message still to start, so none reads the state
+// after it. The gate counts a message from its send's reservation, before it is queued, so a send that reserved before the
+// stop and queues its message after the behaviour the stop queued keeps the state for that message, whose end drops it.
+function serviceStateEnds(state Count) returns bool
+	let gate = __Raw.loadAcquire(__Raw.wrappingSub(state, right: serviceStateOffset), offset: serviceGateOffset)
+	return gate >= serviceClosed and (gate and serviceQueued) == 0 and serviceStateHeld(state)
+end 'serviceStateEnds'
+
+// serviceCurrent is the service whose message runs, on which its stop queues the behaviour that drops its state.
+function serviceCurrent() returns Count
+	let svc = runningService()
+	if svc == noService then return noService
+	return handleOf(svc)
+end 'serviceCurrent'
+
+// serviceEnding gives a service whose state type implements Ends the address of its finish, which the record's last drop
+// calls with the state in place of the state's drop, where no stop's
+// behaviour took the state first.
+function serviceEnding(given Count, ending Count)
+	let handle = serviceRecord(given)
+	__Raw.storeWord(handle, offset: serviceEndingOffset, value: ending)
+end 'serviceEnding'
+
+function stopSelfCloses() returns bool
+	let svc = runningService()
+	if svc == noService then return false
+	return shutdownRecord(svc)
+end 'stopSelfCloses'
+
+function stopNowSelfCloses() returns bool
+	let svc = runningService()
+	if svc == noService then return false
+	return stopNowRecord(svc)
+end 'stopNowSelfCloses'
+
+// serviceSelfHandle is `self.handle`: the handle of the service whose message runs, which holds nothing. The checker refuses
+// it off a message (E3953), so a call that finds none is the compiler's fault.
+function serviceSelfHandle() returns Count
+	let svc = runningService()
+	if svc == noService then panic("self.handle off a message of its service")
+	return handleOf(svc)
+end 'serviceSelfHandle'
+
+// Watching a stop (README, "Stops"): `h.stopped()` is a promise of no value that the completion of the service gives: once
+// its mailbox is closed, its last message has ended and every service it ended as their owner has completed
+// (servicetable.maxon). Its cell is a reply's that names the service in its greenServiceOffset, which a reply's never does,
+// and an entry of the scheduler's list of watchers (schedWatchersOffset), under the scheduler's lock, holds it, so a service
+// nobody watches holds nothing for it, and a completion reads one word, the list's head, to find that nobody does. The
+// completion gives the cells of its entries (giveEndWatches); a watch registers before it reads whether its service's
+// generation has stepped, and a completion steps it before it takes the entries (registerWatch), so one of the two gives it.
+// The cancel of a watch's promise takes its entry off and gives its cell, so a drop of a watch that was never given does not
+// wait.
+let watchServiceOffset = 0 as Count
+
+let watchCellOffset = 8 as Count
+
+let watchNextOffset = 16 as Count
+
+let watchBytes = 24 as Count
+
+let noWatch = 0 as Count
+
+function serviceStopped(given Count) returns Count
+	let handle = serviceRecord(given)
+	let context = __Raw.threadContext()
+	let cell = newGreen(context, code: 0, kind: greenAwaited)
+	__Raw.storeWord(cell, offset: greenServiceOffset, value: handle)
+	if not serviceLive(handle, given: given) 'stale'
+		// The service has ended, and its record may be another's: the watch is given at once, as an end gives it.
+		replyGive(cell, value: 0, error: 0)
+		return cell
+	end 'stale'
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let watch = allocUncounted(watchBytes)
+	__Raw.storeWord(watch, offset: watchServiceOffset, value: handle)
+	__Raw.storeWord(watch, offset: watchCellOffset, value: cell)
+	registerWatch(scheduler, watch: watch)
+	if not serviceLive(handle, given: given) 'completed'
+		// The service completed as the watch was registered: the watch is given here unless its completion took it.
+		giveWatches(takeWatches(scheduler, svc: noService, cell: cell))
+	end 'completed'
+	return cell
+end 'serviceStopped'
+
+// registerWatch puts a watch on the scheduler's list under its lock, under which a completion takes its service's watches
+// off once it has stepped the generation: a watch registered before that take is given by it, and one registered after finds
+// the generation stepped.
+function registerWatch(scheduler Count, watch Count)
+	lockScheduler(scheduler)
+	__Raw.storeWord(watch, offset: watchNextOffset, value: __Raw.loadWord(scheduler, offset: schedWatchersOffset))
+	_ = __Raw.atomicExchange(scheduler, offset: schedWatchersOffset, value: watch)
+	unlockScheduler(scheduler)
+end 'registerWatch'
+
+// Posted messages (README, "Stops"; out/dev/step3-readiness-design.md): a behaviour of a service that no send queued and no
+// sender awaits, which the runtime queues once something it waits for comes: a watched service's end (notifyStopped). Its
+// record is a message's, of one service, made by the compiled code with no acquire (rt.service.postedNew), and holds a hold on its
+// service from then on, so a service that a posted message waits to tell lives on. Its captures are its mark, its links, the
+// place a registration knows it by, and the value of the message union it carries, which its thunk dispatches on. It takes no
+// place in the mailbox's gate: there is at most one for each registration, and whatever queues it is never slowed. Its start
+// (servicePostedStart) says whether it runs or drops what it holds: a message that was cancelled, or whose service was stopped
+// at once, is dropped, its handler not run. The runtime never frees a posted record itself: one that is not handled is
+// queued all the same, and its thunk drops what it holds, which only the compiled code knows the types of.
+let postedCancelled = 1 as Count
+
+// postedExcessLive: the arm's count among the live ones is one too many, its event having queued it behind a behaviour whose
+// release makes it runnable and counts it then. postedListed: it is on its service's armed list; postedArmedOnce: it was.
+// postedOnTimer: a timer was armed with it, which its postedTimerOffset names (timers.maxon, "Timers that post a message").
+let postedExcessLive = 2 as Count
+
+let postedListed = 4 as Count
+
+let postedArmedOnce = 8 as Count
+
+let postedOnTimer = 16 as Count
+
+// postedOnProcess: a notify of an open process's end was armed with it, which its postedProcessOffset names (process.maxon, "A notify
+// of an open process's end").
+let postedOnProcess = 32 as Count
+
+// postedOnInterrupt: a watch of interrupts was armed with it, which its postedInterruptOffset names (interrupts.maxon).
+let postedOnInterrupt = 64 as Count
+
+let postedRun = 0 as Count
+
+let postedDropped = 1 as Count
+
+// postedTag marks a watch's cell that is a posted record, not a reply's cell: an address is a multiple of a word.
+let postedTag = 1 as Count
+
+function postedMark(record Count) returns Count
+	return __Raw.loadAcquire(record, offset: markOffset())
+end 'postedMark'
+
+// setPostedMark adds a bit to a posted record's mark, beside whoever adds another.
+function setPostedMark(record Count, bit Count)
+	var mark = __Raw.loadAcquire(record, offset: markOffset())
+	while (mark and bit) == 0 'set'
+		let seen = __Raw.compareExchange(record, offset: markOffset(), expected: mark, desired: __Raw.wrappingAdd(mark, right: bit))
+		if seen == mark then return
+		mark = seen
+	end 'set'
+end 'setPostedMark'
+
+// servicePostedHold gives a posted record its hold on the record of its service, the handle's, which keeps the record until
+// its thunk drops it. A handle keeps nothing alive, so the service may have ended: where the handle is stale, or the record's
+// last hold is gone, the record may be another service's or free, and the posted record is moved to the table's ended record
+// (endedServiceRecord) instead, where it is dropped as one posted to a service that has ended is, its handler never run.
+function servicePostedHold(record Count, given Count) returns Count
+	let at = recordWordOffset(0)
+	let svc = __Raw.loadWord(record, offset: at)
+	if serviceLive(svc, given: given) and holdTaken(svc) then return record
+	let ended = endedServiceRecord()
+	_ = share(ended)
+	__Raw.storeWord(record, offset: at, value: ended)
+	return record
+end 'servicePostedHold'
+
+// holdTaken takes a hold on a service's record unless its last hold is gone, after which its free has begun.
+function holdTaken(svc Count) returns bool
+	var count = __Raw.loadAcquire(svc, offset: serviceCountOffset)
+	while count != 0 'count'
+		let seen = __Raw.compareExchange(svc, offset: serviceCountOffset, expected: count, desired: __Raw.wrappingAdd(count, right: firstOwner))
+		if seen == count then return true
+		count = seen
+	end 'count'
+	return false
+end 'holdTaken'
+
+// postedQueue queues a posted record on its service, as serviceAcquire queues a message, on a thread that holds a processor.
+function postedQueue(record Count)
+	if postedEnqueue(record) then schedPush(record)
+end 'postedQueue'
+
+// postedEnqueue links a posted record on its service, and says whether the service was idle, so that the caller makes it runnable.
+// Its hold is the one it took when it was made: the service was idle, so the behaviour runs at once with it; or a behaviour is
+// ahead, whose release takes a hold for this one as it hands the service on, so this one's is given back first, before the link,
+// while the behaviour ahead still holds one, so the count never reaches 0 here.
+function postedEnqueue(record Count) returns bool
+	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
+	// Counted before it is linked, as a send's place is, so a mark read meanwhile counts it (slowedMark).
+	_ = __Raw.atomicAdd(target, offset: servicePostedOffset, value: 1)
+	let prev = queueOn(record, svc: target)
+	if prev == notQueued then return true
+	_ = __Raw.atomicAdd(target, offset: serviceCountOffset, value: stepDown)
+	linkBehind(prev, record: record)
+	return false
+end 'postedEnqueue'
+
+// servicePostedCancel is the drop of a posted message that was never registered: it is queued as cancelled, so its thunk
+// drops what it holds.
+function servicePostedCancel(record Count)
+	setPostedMark(record, bit: postedCancelled)
+	postedQueue(record)
+end 'servicePostedCancel'
+
+// servicePostedStart is what the behaviour of a posted message calls as it starts, in place of serviceStart: it takes no place
+// back, names the service as the one its green thread runs a message of and honours a stop the monitor asked for, clears the
+// shedding horizon where it is this record (horizon is the horizon's word plus 1, or 0 for a type that sheds nothing), and says
+// whether the message runs or is dropped.
+//
+// Nothing runs on a service that has ended: a posted message armed or registered after its service's end (armedEnded,
+// which armedListAdd marks such an arm cancelled by), or one that starts once its state is gone (a state that can hold a
+// Reply is dropped by the service's last behaviour, which a posted message takes no place in the gate behind), is dropped,
+// its captures dropped by its thunk and its handler never run.
+function servicePostedStart(state Count, horizon Count) returns Count
+	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+	startCounted(handle, offset: servicePostedOffset)
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	__Raw.storeWord(g, offset: greenServiceOffset, value: handle)
+	honourAsk(context, g: g)
+	let record = runningRecord()
+	var closed = false
+	if (postedMark(record) and postedOnTimer) != 0 'timer'
+		// Off the list first: the end of the service reads the timer through a record only while it is listed.
+		armedListRemove(handle, record: record)
+		timerRecordStarts(record)
+	end 'timer' else if (postedMark(record) and postedOnProcess) != 0 'process'
+		armedListRemove(handle, record: record)
+		notifyRecordStarts(record)
+	end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
+		armedListRemove(handle, record: record)
+		interruptRecordStarts(record)
+	end 'interrupt' else 'other'
+		closed = postedSocketStarts(record)
+		armedListRemove(handle, record: record)
+	end 'other'
+	if (postedMark(record) and postedExcessLive) != 0 then stepLive(context, change: stepDown)
+	// A record moved to the ended record (servicePostedHold) is no horizon there: the ended record holds no pending words.
+	if horizon != 0 and handle != endedServiceRecord() and __Raw.loadWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1))) == record 'horizon'
+		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1)), value: noHorizon)
+	end 'horizon'
+	if closed or (postedMark(record) and postedCancelled) != 0 or stoppedNow(handle) or armedHasEnded(handle) or not serviceStateHeld(state) 'dropped'
+		return postedDropped
+	end 'dropped'
+	return postedRun
+end 'servicePostedStart'
+
+// serviceNotifyStopped registers a posted record to be queued once a service has ended, as serviceStopped registers a watch's
+// cell: the entry's cell is the record tagged. A watch is not live, as nothing but main keeps the process alive.
+function serviceNotifyStopped(given Count, record Count)
+	let handle = serviceRecord(given)
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if not serviceLive(handle, given: given) 'stale'
+		// The service has ended, and its record may be another's: the record is queued at once, as an end queues it.
+		postedQueue(record)
+		return
+	end 'stale'
+	let watch = allocUncounted(watchBytes)
+	__Raw.storeWord(watch, offset: watchServiceOffset, value: handle)
+	__Raw.storeWord(watch, offset: watchCellOffset, value: __Raw.wrappingAdd(record, right: postedTag))
+	registerWatch(scheduler, watch: watch)
+	if not serviceLive(handle, given: given) 'completed'
+		giveWatches(takeWatches(scheduler, svc: noService, cell: __Raw.wrappingAdd(record, right: postedTag)))
+	end 'completed'
+end 'serviceNotifyStopped'
+
+// The armed list of a service (serviceArmedOffset): the posted records armed on event entries that would post to it, linked
+// through their prev and next words, so that its end takes each arm back (disarmArmed) and it can be freed and the program
+// end. armedLock is added to the head while one holds it, as mutedLock is to a ring of slowed senders: an arm, a record's start
+// and the end each take it once. A record that was listed takes it at its start even once the end has taken it off, so the end
+// never reads a record that has run. armedEnded is added for good by the end (disarmArmed), under the lock, so an arm made
+// after it is never listed: armedListAdd marks it cancelled, and its caller queues it at once, so it drops what it holds.
+let armedLock = 1 as Count
+
+let armedEnded = 2 as Count
+
+// armedHasEnded is whether the end of a service has taken back its arms, after which none is listed.
+function armedHasEnded(svc Count) returns bool
+	return (__Raw.loadAcquire(svc, offset: serviceArmedOffset) and armedEnded) != 0
+end 'armedHasEnded'
+
+// endedServiceMessage is whether a behaviour's record is a posted message to a service that has ended, which its start only
+// drops: an event that came as the service ended queued it (servicePostedStart). It is no work main left, so it runs where
+// nothing else starts after main (startedAfterMain).
+function endedServiceMessage(record Count) returns bool
+	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
+	return target == endedServiceRecord() or armedHasEnded(target)
+end 'endedServiceMessage'
+
+function postedPrevOffset() returns Count
+	return recordWordOffset(2)
+end 'postedPrevOffset'
+
+function postedNextOffset() returns Count
+	return recordWordOffset(3)
+end 'postedNextOffset'
+
+// postedSocketOffset is where a posted record armed on a socket holds the socket, and postedSlotOffset the state word it is
+// armed in, the entry's address plus its mode's offset. A record a timer was armed with holds the timer in the socket's word
+// (postedTimerOffset), and postedOnTimer in its mark says which.
+function postedSocketOffset() returns Count
+	return recordWordOffset(4)
+end 'postedSocketOffset'
+
+function postedTimerOffset() returns Count
+	return recordWordOffset(4)
+end 'postedTimerOffset'
+
+// postedProcessOffset is where a record that a notify of an open process's end was armed with holds the notify, which it holds one
+// of the holds of until its start (notifyRecordStarts).
+function postedProcessOffset() returns Count
+	return recordWordOffset(4)
+end 'postedProcessOffset'
+
+// postedInterruptOffset is where a record that a watch of interrupts was armed with holds the watch, which it holds one of the holds of
+// until its start (interruptRecordStarts).
+function postedInterruptOffset() returns Count
+	return recordWordOffset(4)
+end 'postedInterruptOffset'
+
+function postedSlotOffset() returns Count
+	return recordWordOffset(5)
+end 'postedSlotOffset'
+
+function lockArmed(svc Count) returns Count
+	while true 'lock'
+		let word = __Raw.loadAcquire(svc, offset: serviceArmedOffset)
+		if (word and armedLock) == 0 and __Raw.compareExchange(svc, offset: serviceArmedOffset, expected: word, desired: __Raw.wrappingAdd(word, right: armedLock)) == word 'taken'
+			return word
+		end 'taken'
+		__Raw.spinPause()
+	end 'lock'
+	return 0
+end 'lockArmed'
+
+function unlockArmed(svc Count, head Count)
+	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: head)
+end 'unlockArmed'
+
+// armedListAdd lists an armed record on the service it posts to, and says whether it did: a service that has ended lists
+// none, and the record is marked cancelled, for its caller to queue at once in place of arming it (a late arm to an ended
+// service is dropped, its captures dropped, and nothing runs on the ended state).
+function armedListAdd(svc Count, record Count) returns bool
+	let head = lockArmed(svc)
+	if (head and armedEnded) != 0 'ended'
+		unlockArmed(svc, head: head)
+		setPostedMark(record, bit: postedCancelled)
+		return false
+	end 'ended'
+	setPostedMark(record, bit: postedListed)
+	setPostedMark(record, bit: postedArmedOnce)
+	__Raw.storeWord(record, offset: postedNextOffset(), value: head)
+	__Raw.storeWord(record, offset: postedPrevOffset(), value: 0)
+	if head != 0 then __Raw.storeWord(head, offset: postedPrevOffset(), value: record)
+	unlockArmed(svc, head: record)
+	return true
+end 'armedListAdd'
+
+// armedListRemove takes a record that was armed off the list of its service as it starts, where the end has not taken it off.
+function armedListRemove(svc Count, record Count)
+	if (postedMark(record) and postedArmedOnce) == 0 then return
+	var head = lockArmed(svc)
+	if (postedMark(record) and postedListed) != 0 'listed'
+		clearPostedMark(record, bit: postedListed)
+		let prev = __Raw.loadWord(record, offset: postedPrevOffset())
+		let next = __Raw.loadWord(record, offset: postedNextOffset())
+		if prev != 0 'inner'
+			__Raw.storeWord(prev, offset: postedNextOffset(), value: next)
+		end 'inner' else 'first'
+			head = next
+		end 'first'
+		if next != 0 then __Raw.storeWord(next, offset: postedPrevOffset(), value: prev)
+	end 'listed'
+	unlockArmed(svc, head: head)
+end 'armedListRemove'
+
+// disarmArmed takes back each arm of a service that has ended: a record still armed, on an event entry or on a timer
+// (timerDisarm), is queued cancelled, so its thunk drops what it holds and gives the service's hold back; one its event or its
+// timer queued already runs, as a message queued before a shutdown does. Each record is taken off under the lock, which its
+// start takes too, and armedEnded is left in the word, so no arm is listed after. An end that comes again (a posted record
+// queued on the ended service ends it once more as it goes) finds none.
+function disarmArmed(svc Count)
+	if __Raw.loadAcquire(svc, offset: serviceArmedOffset) == armedEnded then return
+	let word = lockArmed(svc)
+	var record = word if (word and armedEnded) == 0 else __Raw.wrappingSub(word, right: armedEnded)
+	while record != 0 'records'
+		let next = __Raw.loadWord(record, offset: postedNextOffset())
+		clearPostedMark(record, bit: postedListed)
+		let slot = __Raw.loadWord(record, offset: postedSlotOffset())
+		if (postedMark(record) and postedOnTimer) != 0 'timer'
+			timerDisarm(record)
+		end 'timer' else if (postedMark(record) and postedOnProcess) != 0 'process'
+			// The notify's own green thread queues the record, cancelled, once it has been woken to see the stop; a record that is
+			// queued already is marked cancelled, and its start drops it.
+			notifyStop(__Raw.loadWord(record, offset: postedProcessOffset()))
+		end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
+			interruptDisarm(record)
+		end 'interrupt' else if slot != 0 and __Raw.compareExchange(slot, offset: 0, expected: __Raw.wrappingAdd(record, right: postedEntryTag), desired: eventNobody) == __Raw.wrappingAdd(record, right: postedEntryTag) 'disarmed'
+			let context = __Raw.threadContext()
+			stepLive(context, change: stepDown)
+			eventWaiterDone(__Raw.loadWord(context, offset: contextSchedulerOffset))
+			postedSocketDisarmed(record)
+			setPostedMark(record, bit: postedCancelled)
+			postedQueue(record)
+		end 'disarmed'
+		record = next
+	end 'records'
+	unlockArmed(svc, head: armedEnded)
+end 'disarmArmed'
+
+// clearPostedMark takes a bit off a posted record's mark.
+function clearPostedMark(record Count, bit Count)
+	var mark = __Raw.loadAcquire(record, offset: markOffset())
+	while (mark and bit) != 0 'clear'
+		let seen = __Raw.compareExchange(record, offset: markOffset(), expected: mark, desired: __Raw.wrappingSub(mark, right: bit))
+		if seen == mark then return
+		mark = seen
+	end 'clear'
+end 'clearPostedMark'
+
+// armedDelivered is what an event does to the record armed in its mode, on the thread that took it, which may hold no
+// processor: the record is queued on its service. The service was idle: the record joins the take's list as a run queue's entry,
+// its hold and its count among the live ones the arm's. A behaviour was ahead: the record is linked behind it, whose release
+// takes a hold for it, so the arm's is given back first, and its mark says that the arm's count is the one too many, which its
+// start gives back on the processor that runs it (servicePostedStart). It lies here, by the posted records' other code, and
+// not in eventqueue.maxon by its caller (eventQueuedInto), which keeps the hot code of the runtime that the link places between
+// them, the heap's and the scheduler's, on the 128-byte boundaries it had: moved 448 bytes, it made a build of maxon-bin/ 1-2% slower
+// on an Apple M3, with the same instructions run.
+function armedDelivered(record Count, list Count) returns Count
+	_ = __Raw.atomicAdd(schedulerOf(__Raw.threadContext()), offset: schedEventWaitersOffset, value: stepDown)
+	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let prev = queueOn(record, svc: target)
+	if prev == notQueued 'idle'
+		let entry = behaviourEntry(record)
+		setEntryLink(entry, next: list)
+		return entry
+	end 'idle'
+	setPostedMark(record, bit: postedExcessLive)
+	_ = __Raw.atomicAdd(target, offset: serviceCountOffset, value: stepDown)
+	linkBehind(prev, record: record)
+	return list
+end 'armedDelivered'
+
+// hasEnded is whether a service is closed and holds no message: none queued or being queued, and none that runs.
+function hasEnded(handle Count) returns bool
+	let gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
+	return gate >= serviceClosed and (gate and serviceQueued) == 0 and __Raw.loadAcquire(handle, offset: serviceTailOffset) == notQueued
+end 'hasEnded'
+
+// endedIfClosed is what the release that leaves a closed service with no message does: the service has ended itself.
+function endedIfClosed(handle Count)
+	if hasEnded(handle) then serviceOwnEnded(handle)
+end 'endedIfClosed'
+
+// giveEndWatches takes the watches of a service that has completed off the list, and gives each its cell.
+function giveEndWatches(handle Count)
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	if scheduler == 0 or __Raw.loadAcquire(scheduler, offset: schedWatchersOffset) == noWatch then return
+	giveWatches(takeWatches(scheduler, svc: handle, cell: noWatch))
+end 'giveEndWatches'
+
+// takeWatches takes off the scheduler's list the watches of a service, or the one of a cell, and gives them linked.
+function takeWatches(scheduler Count, svc Count, cell Count) returns Count
+	var taken = noWatch
+	lockScheduler(scheduler)
+	var kept = noWatch
+	var watch = __Raw.loadWord(scheduler, offset: schedWatchersOffset)
+	while watch != noWatch 'list'
+		let next = __Raw.loadWord(watch, offset: watchNextOffset)
+		var mine = __Raw.loadWord(watch, offset: watchCellOffset) == cell if cell != noWatch else __Raw.loadWord(watch, offset: watchServiceOffset) == svc
+		if not mine and cell == noWatch and watchedBy(watch, svc: svc) 'watcher'
+			// The service that a posted watch tells has ended: it is told nothing, and the watch's message is dropped.
+			setPostedMark(__Raw.wrappingSub(__Raw.loadWord(watch, offset: watchCellOffset), right: postedTag), bit: postedCancelled)
+			mine = true
+		end 'watcher'
+		if mine 'take'
+			__Raw.storeWord(watch, offset: watchNextOffset, value: taken)
+			taken = watch
+		end 'take' else 'keep'
+			__Raw.storeWord(watch, offset: watchNextOffset, value: kept)
+			kept = watch
+		end 'keep'
+		watch = next
+	end 'list'
+	_ = __Raw.atomicExchange(scheduler, offset: schedWatchersOffset, value: kept)
+	unlockScheduler(scheduler)
+	return taken
+end 'takeWatches'
+
+function giveWatches(first Count)
+	var watch = first
+	while watch != noWatch 'given'
+		let next = __Raw.loadWord(watch, offset: watchNextOffset)
+		let cell = __Raw.loadWord(watch, offset: watchCellOffset)
+		if (cell and postedTag) != 0 'posted'
+			postedQueue(__Raw.wrappingSub(cell, right: postedTag))
+		end 'posted' else 'cell'
+			replyGive(cell, value: 0, error: 0)
+		end 'cell'
+		freeUncounted(watch)
+		watch = next
+	end 'given'
+end 'giveWatches'
+
+// watchedBy is whether a watch is a posted one that tells the service: a record whose service it is.
+function watchedBy(watch Count, svc Count) returns bool
+	let cell = __Raw.loadWord(watch, offset: watchCellOffset)
+	return (cell and postedTag) != 0 and __Raw.loadWord(__Raw.wrappingSub(cell, right: postedTag), offset: recordWordOffset(0)) == svc
+end 'watchedBy'
+
+// unwatch is the cancel of a watch's promise: its entry, if no end took it yet, is taken off and its cell given.
+function unwatch(cell Count)
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	giveWatches(takeWatches(scheduler, svc: noService, cell: cell))
+end 'unwatch'
+
+// isWatch is whether an awaited cell is a watch's.
+function isWatch(cell Count) returns bool
+	return __Raw.loadWord(cell, offset: greenKindOffset) == greenAwaited and __Raw.loadWord(cell, offset: greenCodeOffset) == 0 and __Raw.loadWord(cell, offset: greenServiceOffset) != noService
+end 'isWatch'
+
+// stoppedNow is whether a service was stopped at once.
+function stoppedNow(handle Count) returns bool
+	return (__Raw.loadAcquire(handle, offset: serviceGateOffset) and serviceStoppedNow) != 0
+end 'stoppedNow'
+
+// serviceStopStart is serviceStart of a message of a type that implements StopsNow, and says whether it runs or its service
+// was stopped at once.
+function serviceStopStart(state Count) returns Count
+	serviceStart(state)
+	if stoppedNow(__Raw.wrappingSub(state, right: serviceStateOffset)) then return stopStopped
+	return stopRun
+end 'serviceStopStart'
+
+// sendParks is whether a slowed send parks its sender: a task, a green thread that runs no message of a service.
+function sendParks() returns bool
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	return g != noGreen and messageOf(g) == noService
+end 'sendParks'
+
+// senderSlowed is what a send to a service that is behind does to its sender, once its message has its place: another
+// service whose message runs is listed on it, to be muted at the end of a handler, and a task, whose place the gate counts
+// as parked (parks), parks until the receiver has started the messages it counted ahead of it.
+function senderSlowed(receiver Count, parks bool)
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if parks 'task'
+		parkSender(context, receiver: receiver, g: g)
+		return
+	end 'task'
+	if g == noGreen then return
+	let sender = messageOf(g)
+	if sender != noService then listService(receiver, sender: sender)
+end 'senderSlowed'
+
+// messageOf is the service whose message g runs, or noService for a task: a green thread that runs no behaviour, or one that
+// is no message of the service it last started one of.
+function messageOf(g Count) returns Count
+	if __Raw.loadWord(g, offset: greenKindOffset) != greenBehaviour then return noService
+	let svc = __Raw.loadWord(g, offset: greenServiceOffset)
+	if svc == noService or not isMessageOf(__Raw.loadWord(g, offset: greenArgOffset), svc: svc) then return noService
+	return svc
+end 'messageOf'
+
+function isMessageOf(record Count, svc Count) returns bool
+	return __Raw.loadWord(record, offset: recordWordOffset(0)) == svc
+end 'isMessageOf'
+
+// listService lists a sender on a receiver that is behind, once, however many such receivers it sends to: it stays listed
+// until the receiver has started every message the sender sent it while listed, or catches up, and is muted at the end of
+// the first of its handlers that leaves it not exempt (behaviourRelease). A service never waits on itself. A send of a
+// listed sender to the receiver it is listed on moves its mark to that send's (markAgain), so that it is let go only once
+// the receiver has started all it sent while listed, as when the receiver had to empty.
+function listService(receiver Count, sender Count)
+	if sender == receiver then return
+	let wait = __Raw.loadAcquire(sender, offset: serviceWaitOffset)
+	if wait != waitNone 'listed'
+		if wait == waitListed and __Raw.loadAcquire(sender, offset: serviceOnOffset) == receiver 'again'
+			markAgain(receiver, sender: sender)
+		end 'again'
+		return
+	end 'listed'
+	let newest = lockMuted(receiver)
+	if not slowsSenders(receiver) 'caughtUp'
+		unlockMuted(receiver, newest: newest)
+		return
+	end 'caughtUp'
+	let entry = __Raw.wrappingAdd(sender, right: senderService)
+	__Raw.storeWord(sender, offset: serviceMarkOffset, value: ringMark(receiver, newest: newest))
+	__Raw.storeWord(sender, offset: serviceOnOffset, value: receiver)
+	__Raw.storeWord(sender, offset: serviceWaitOffset, value: waitListed)
+	unlockMuted(receiver, newest: ringAdd(newest, entry: entry))
+end 'listService'
+
+// markAgain moves the mark of a service listed on a receiver to what the receiver holds now, under the receiver's lock, and
+// the receiver's release point with it where the service is the oldest entry. The service is the one whose message runs,
+// so it is not muted, and an unmute that took it off the ring and has not yet cleared its wait finds the mark unread.
+function markAgain(receiver Count, sender Count)
+	let newest = lockMuted(receiver)
+	if newest != noSender and __Raw.loadAcquire(sender, offset: serviceWaitOffset) == waitListed 'listed'
+		let mark = slowedMark(receiver)
+		__Raw.storeWord(sender, offset: serviceMarkOffset, value: mark)
+		if senderLink(newest) == __Raw.wrappingAdd(sender, right: senderService) 'oldest'
+			__Raw.storeRelease(receiver, offset: serviceReleaseAtOffset, value: mark)
+		end 'oldest'
+	end 'listed'
+	unlockMuted(receiver, newest: newest)
+end 'markAgain'
+
+// slowedMark is the mark of a sender slowed on a service now, read under the lock of its list: how many of its messages
+// will have started once every message counted ahead of the sender has, which is those started, the gate's places that are
+// queued or about to be, and the posted messages queued. The places of slowed tasks that have not queued their messages
+// are left out (serviceParked), and must be: a task B that reserved before a task A, and so is counted in the gate A
+// reads, may take this lock after A and park behind it, and its message is queued only once it is let go, after A. A mark
+// of A that counted B's place would wait for a message that waits for A, which only an empty queue undoes, and a service
+// whose posted messages refill it never empties. Every place the mark counts is queued, or is a send's or a let-go task's
+// on its way to the queue that waits on nobody, so the service reaches the mark by running. The counts are read before the
+// started count, and a start steps the started count first (startCounted), so a start in between can make the mark
+// longer, never shorter.
+function slowedMark(svc Count) returns Count
+	let ahead = countedAhead(svc)
+	return __Raw.wrappingAdd(__Raw.loadAcquire(svc, offset: serviceHandledOffset), right: ahead)
+end 'slowedMark'
+
+// countedAhead is what a mark counts ahead of a sender slowed on a service: the gate's places less the parked ones, and the
+// posted messages queued.
+function countedAhead(svc Count) returns Count
+	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	let posted = __Raw.loadAcquire(svc, offset: servicePostedOffset)
+	let queued = __Raw.wrappingSub(gate and serviceQueued, right: (gate and serviceParked) / serviceParkedUnit)
+	return __Raw.wrappingAdd(queued, right: posted)
+end 'countedAhead'
+
+// ringMark is the mark of a sender that joins a service's ring now, under its lock: slowedMark, or the newest entry's where
+// that is later, so the marks along the ring never fall and its oldest entries are the ones a start passes first. A ring
+// that was empty makes the mark the service's release point.
+function ringMark(svc Count, newest Count) returns Count
+	var mark = slowedMark(svc)
+	if newest == noSender 'first'
+		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: mark)
+		return mark
+	end 'first'
+	let before = entryMark(newest)
+	if before > mark then mark = before
+	return mark
+end 'ringMark'
+
+function entryMark(entry Count) returns Count
+	if (entry and senderService) != 0 'service'
+		return __Raw.loadWord(__Raw.wrappingSub(entry, right: senderService), offset: serviceMarkOffset)
+	end 'service'
+	return __Raw.loadWord(entry, offset: greenMarkOffset)
+end 'entryMark'
+
+// unparkPlaces takes the places of n slowed tasks that a lock holder lets go off the gate's parked count: from then on
+// each is a place on its way to the queue.
+function unparkPlaces(svc Count, n Count)
+	if n > 0 'some'
+		_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: try n * serviceParkedUnit otherwise panic("a parked count past the gate")))
+	end 'some'
+end 'unparkPlaces'
+
+// parkSender parks a task on a receiver that is behind until the receiver has started the messages counted ahead of it
+// (slowedMark), or catches up, or is muted. A mark that counts nothing ahead is passed by the receiver's next start, or
+// its queue empties; the task parks all the same, since a task that went on at once while the receiver drains on, listed
+// on another, would hand it one more message each time it reached its last, and the drain would never end. The unmute that
+// readies it may hand it the rest of the list, which it unmutes in turn.
+function parkSender(context Count, receiver Count, g Count)
+	__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
+	let newest = lockMuted(receiver)
+	if not slowsSenders(receiver) 'caughtUp'
+		unparkPlaces(receiver, n: 1)
+		unlockMuted(receiver, newest: newest)
+		return
+	end 'caughtUp'
+	__Raw.storeWord(g, offset: greenMarkOffset, value: ringMark(receiver, newest: newest))
+	unlockMuted(receiver, newest: ringAdd(newest, entry: g))
+	park(context)
+	let rest = __Raw.loadWord(g, offset: greenMuteOffset)
+	if rest != noSender 'rest'
+		__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
+		unmuteFrom(rest)
+	end 'rest'
+end 'parkSender'
+
+// slowsSenders is whether a service is behind or muted, read under the lock of its list, which its catching up and its
+// mute take the list under.
+function slowsSenders(svc Count) returns bool
+	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	if (gate and serviceStoppedNow) != 0 then return false
+	return (gate and (serviceBehind or serviceMuted)) != 0 or (gate and serviceQueued) >= turnBehaviours
+end 'slowsSenders'
+
+// drainsOn is whether a listed service runs on at the end of its message's handler instead of being muted: messages are
+// queued after the message, and it is behind itself, by its turns or the length of its queue, or has senders waiting on
+// it. Its senders are slowed, so it passes on only what it holds, and it is muted once that is gone. The queue is read and
+// not the gate's count, which holds the message of a task parked at its send before it is queued.
+function drainsOn(svc Count, record Count) returns bool
+	if queueEmpty(record) then return false
+	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	return (gate and serviceBehind) != 0 or (gate and serviceQueued) >= turnBehaviours or __Raw.loadAcquire(svc, offset: serviceMutedOffset) > mutedLock
+end 'drainsOn'
+
+// queueEmpty is whether no message is queued, or being queued, after a behaviour.
+function queueEmpty(record Count) returns bool
+	let slot = requestSlot(record)
+	return __Raw.loadAcquire(slot, offset: requestNextOffset) == notQueued and __Raw.loadAcquire(__Raw.loadWord(slot, offset: requestServiceOffset), offset: serviceTailOffset) == slot
+end 'queueEmpty'
+
+// behaviourRelease is what a behaviour's thunk calls after its body. A message of a service listed on one that is behind is
+// muted here unless the service drains on, or the receiver caught up while it ran: its service, hold and record are kept,
+// the thunk's finish runs with the record once it is unmuted, and the answer is releaseHeld. Any other behaviour hands its
+// service on (releaseService).
+function behaviourRelease(record Count, finish Count) returns Count
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen 'off'
+		releaseService(record, svc: noService)
+		return releaseHandedOn
+	end 'off'
+	let svc = __Raw.loadWord(g, offset: greenServiceOffset)
+	if svc != noService and __Raw.loadAcquire(svc, offset: serviceWaitOffset) == waitListed and isMessageOf(record, svc: svc) 'listed'
+		if drainsOn(svc, record: record) 'drains'
+			drainsBehind(svc)
+		end 'drains' else if keepsRelease(context, record: record, svc: svc, finish: finish) 'kept'
+			return releaseHeld
+		end 'kept'
+	end 'listed'
+	releaseService(record, svc: svc)
+	return releaseHandedOn
+end 'behaviourRelease'
+
+// drainsBehind makes a listed service that drains on because it holds a turn's worth behind, until its queue empties, so
+// that every send to it from then on is slowed and its senders wait for its mute: what it passes on while listed is what
+// it held as it began to drain (the consumer's bound in the header). It is set before the release that hands on the next
+// message, so no send in between finds fewer than a turn's worth.
+function drainsBehind(svc Count)
+	if (__Raw.loadAcquire(svc, offset: serviceGateOffset) and serviceQueued) >= turnBehaviours 'length'
+		setGateFlag(svc, flag: serviceBehind)
+	end 'length'
+end 'drainsBehind'
+
+// keepsRelease mutes a listed service as its message's handler ends, and says whether it did: not when the service it
+// waits on caught up first. The muted behaviour stays counted among the live ones until its finish has run. The muted flag
+// is set before the record is offered, so the unmute that takes the record clears it after.
+function keepsRelease(context Count, record Count, svc Count, finish Count) returns bool
+	__Raw.storeWord(record, offset: behaviourRunOffset, value: finish)
+	stepLive(context, change: 1)
+	muteService(svc)
+	if __Raw.compareExchange(svc, offset: serviceWaitOffset, expected: waitListed, desired: record) == waitListed 'kept'
+		return true
+	end 'kept'
+	clearGateFlag(svc, flag: serviceMuted)
+	stepLive(context, change: stepDown)
+	return false
+end 'keepsRelease'
+
+// muteService marks a service muted and lets go the senders listed on it, under its lock, so that whoever is listed on it
+// from then on was listed after its mute (the progress argument).
+function muteService(svc Count)
+	let newest = lockMuted(svc)
+	setGateFlag(svc, flag: serviceMuted)
+	ringTaken(svc, newest: newest)
+	unlockMuted(svc, newest: noSender)
+	unmuteRing(newest)
+end 'muteService'
+
+// behaviourResumed is what the finish of a behaviour's thunk calls once its service is unmuted: its service is handed on, its
+// release counting as its service's own messages' do, so one that empties the queue makes the service catch up, which a
+// task parked on the service while it was muted waits for; and the rest of the list its unmute was handed is unmuted.
+function behaviourResumed(record Count)
+	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let rest = __Raw.loadWord(svc, offset: serviceLinkOffset)
+	__Raw.storeWord(svc, offset: serviceLinkOffset, value: noSender)
+	releaseService(record, svc: svc)
+	if rest != noSender then unmuteFrom(rest)
+end 'behaviourResumed'
+
+// markBehind makes the service whose message a turn ran last behind, when the behaviour the turn hands on is its next
+// message: the turn ended at turnBehaviours with messages still queued.
+function markBehind(g Count, record Count)
+	let svc = __Raw.loadWord(g, offset: greenServiceOffset)
+	if svc != noService and isMessageOf(record, svc: svc) then setGateFlag(svc, flag: serviceBehind)
+end 'markBehind'
+
+// releasedIdle is what the release that empties a service's queue does: it catches up, and a closed one has ended.
+function releasedIdle(svc Count)
+	caughtUpIfSlowing(svc)
+	if __Raw.loadAcquire(svc, offset: serviceGateOffset) >= serviceClosed then endedIfClosed(svc)
+end 'releasedIdle'
+
+// caughtUpIfSlowing is what the release that empties a service's queue does: the service is no longer behind, and its
+// senders are unmuted. The queue is read again under the lock: the release found it empty before, and a thread stopped
+// between the two can take the lock after the service has filled again, when a catch-up would let go senders that sent
+// into a full queue. A message queued since holds the tail, and the release that next finds the queue empty catches up,
+// or a start passes the marks of its senders (takeProgress). An empty queue is where every mark is passed but those that
+// count a place still on its way to the queue.
+function caughtUpIfSlowing(svc Count)
+	if (__Raw.loadAcquire(svc, offset: serviceGateOffset) and serviceBehind) != 0 or __Raw.loadAcquire(svc, offset: serviceMutedOffset) != noSender 'slowing'
+		let newest = lockMuted(svc)
+		if __Raw.loadAcquire(svc, offset: serviceTailOffset) != notQueued 'refilled'
+			unlockMuted(svc, newest: newest)
+			return
+		end 'refilled'
+		clearGateFlag(svc, flag: serviceBehind)
+		ringTaken(svc, newest: newest)
+		unlockMuted(svc, newest: noSender)
+		unmuteRing(newest)
+	end 'slowing'
+end 'caughtUpIfSlowing'
+
+// ringTaken is what a lock holder that takes a service's whole ring off does under the lock: the places of the tasks on it
+// are no longer parked, and no mark is left to reach.
+function ringTaken(svc Count, newest Count)
+	__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: noMark)
+	if newest == noSender then return
+	var tasks = 0 as Count
+	var entry = newest
+	while true 'ring'
+		if (entry and senderService) == 0 then tasks = __Raw.wrappingAdd(tasks, right: 1)
+		entry = senderLink(entry)
+		if entry == newest then break 'ring'
+	end 'ring'
+	unparkPlaces(svc, n: tasks)
+end 'ringTaken'
+
+// takeProgress is what the holder of a service does at a start that has reached the release point: under the lock it lets go,
+// oldest first, the senders whose marks the service's started count has passed, and makes the next one's mark the release
+// point, or noMark where none is left. The marks never fall along the ring (ringMark), so those passed are the oldest. The
+// decision is the lock holder's, on the started count, which only grows: no sender is let go on a count that was past.
+function takeProgress(svc Count)
+	let newest = lockMuted(svc)
+	if newest == noSender 'none'
+		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: noMark)
+		unlockMuted(svc, newest: newest)
+		return
+	end 'none'
+	let handled = __Raw.loadWord(svc, offset: serviceHandledOffset)
+	let oldest = senderLink(newest)
+	var last = noSender
+	var entry = oldest
+	var tasks = 0 as Count
+	while entryMark(entry) <= handled 'passed'
+		if (entry and senderService) == 0 then tasks = __Raw.wrappingAdd(tasks, right: 1)
+		last = entry
+		if entry == newest then break 'passed'
+		entry = senderLink(entry)
+	end 'passed'
+	if last == noSender 'early'
+		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: entryMark(oldest))
+		unlockMuted(svc, newest: newest)
+		return
+	end 'early'
+	unparkPlaces(svc, n: tasks)
+	if last == newest 'whole'
+		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: noMark)
+		unlockMuted(svc, newest: noSender)
+	end 'whole' else 'part'
+		let next = senderLink(last)
+		setSenderLink(newest, link: next)
+		__Raw.storeRelease(svc, offset: serviceReleaseAtOffset, value: entryMark(next))
+		unlockMuted(svc, newest: newest)
+	end 'part'
+	setSenderLink(last, link: noSender)
+	unmuteFrom(oldest)
+end 'takeProgress'
+
+// unmuteRing unmutes the entries of a ring taken off its service, oldest first.
+function unmuteRing(newest Count)
+	if newest != noSender 'senders'
+		let oldest = senderLink(newest)
+		setSenderLink(newest, link: noSender)
+		unmuteFrom(oldest)
+	end 'senders'
+end 'unmuteRing'
+
+// unmuteFrom unmutes the entries of a list in order: a muted service's kept message and a parked task go to the global run
+// queue, and a service still running is no longer listed. After a turn's worth, the last carries the rest, which it
+// unmutes once it runs.
+function unmuteFrom(first Count)
+	let context = __Raw.threadContext()
+	var entry = first
+	var woken = 0 as Count
+	while entry != noSender 'entries'
+		let next = senderLink(entry)
+		var queued = true
+		if (entry and senderService) != 0 'service'
+			let svc = __Raw.wrappingSub(entry, right: senderService)
+			let kept = __Raw.compareExchange(svc, offset: serviceWaitOffset, expected: waitListed, desired: waitNone)
+			if kept == waitListed 'running'
+				queued = false
+			end 'running' else 'muted'
+				__Raw.storeWord(svc, offset: serviceWaitOffset, value: waitNone)
+				clearGateFlag(svc, flag: serviceMuted)
+				woken = __Raw.wrappingAdd(woken, right: 1)
+				__Raw.storeWord(svc, offset: serviceLinkOffset, value: next if woken == turnBehaviours else noSender)
+				onGlobalQueue(context, entry: behaviourEntry(kept))
+			end 'muted'
+		end 'service' else 'task'
+			woken = __Raw.wrappingAdd(woken, right: 1)
+			__Raw.storeWord(entry, offset: greenMuteOffset, value: next if woken == turnBehaviours else noSender)
+			if markReady(entry) then onGlobalQueue(context, entry: entry)
+		end 'task'
+		if queued and woken == turnBehaviours then return
+		entry = next
+	end 'entries'
+end 'unmuteFrom'
+
+// onGlobalQueue puts a run queue's entry at the tail of the global run queue, which is FIFO, and wakes a thread for it. A
+// kept behaviour is counted among the live ones already.
+function onGlobalQueue(context Count, entry Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	lockScheduler(scheduler)
+	globalPut(scheduler, g: entry)
+	unlockScheduler(scheduler)
+	wakeProc(scheduler)
+end 'onGlobalQueue'
+
+// lockMuted takes the lock of a service's list of slowed senders and gives the ring's newest entry; only its holder
+// changes the ring, and unlockMuted lets it go with the newest entry it leaves.
+function lockMuted(svc Count) returns Count
+	while true 'lock'
+		let word = __Raw.loadAcquire(svc, offset: serviceMutedOffset)
+		if (word and mutedLock) == 0 and __Raw.compareExchange(svc, offset: serviceMutedOffset, expected: word, desired: __Raw.wrappingAdd(word, right: mutedLock)) == word 'taken'
+			return word
+		end 'taken'
+		__Raw.spinPause()
+	end 'lock'
+	return noSender
+end 'lockMuted'
+
+function unlockMuted(svc Count, newest Count)
+	__Raw.storeRelease(svc, offset: serviceMutedOffset, value: newest)
+end 'unlockMuted'
+
+// ringAdd adds an entry after the newest of a ring, as the newest, and gives it.
+function ringAdd(newest Count, entry Count) returns Count
+	if newest == noSender 'first'
+		setSenderLink(entry, link: entry)
+		return entry
+	end 'first'
+	setSenderLink(entry, link: senderLink(newest))
+	setSenderLink(newest, link: entry)
+	return entry
+end 'ringAdd'
+
+function senderLink(entry Count) returns Count
+	if (entry and senderService) != 0 'service'
+		return __Raw.loadWord(__Raw.wrappingSub(entry, right: senderService), offset: serviceLinkOffset)
+	end 'service'
+	return __Raw.loadWord(entry, offset: greenLinkOffset)
+end 'senderLink'
+
+function setSenderLink(entry Count, link Count)
+	if (entry and senderService) != 0 'service'
+		__Raw.storeWord(__Raw.wrappingSub(entry, right: senderService), offset: serviceLinkOffset, value: link)
+		return
+	end 'service'
+	__Raw.storeWord(entry, offset: greenLinkOffset, value: link)
+end 'setSenderLink'
+
+// setGateFlag and clearGateFlag set and clear a flag of a service's gate, beside the sends that step its count.
+function setGateFlag(svc Count, flag Count)
+	var gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	while (gate and flag) == 0 'set'
+		let seen = __Raw.compareExchange(svc, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingAdd(gate, right: flag))
+		if seen == gate then return
+		gate = seen
+	end 'set'
+end 'setGateFlag'
+
+function clearGateFlag(svc Count, flag Count)
+	var gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	while (gate and flag) != 0 'clear'
+		let seen = __Raw.compareExchange(svc, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingSub(gate, right: flag))
+		if seen == gate then return
+		gate = seen
+	end 'clear'
+end 'clearGateFlag'
+
+// replyNew is the cell of a reply: a green thread's record that is awaited and never runs, so it holds no stack and does
+// not count among the live green threads; the behaviour of the message is the one that counts.
+function replyNew() returns Count
+	return newGreen(__Raw.threadContext(), code: 0, kind: greenAwaited)
+end 'replyNew'
+
+// replyGive finishes a reply as greenMain and finished finish a coroutine: the value and the error first, then the
+// exchange of the waiter, so the awaiter either is readied here or finds the cell finished.
+function replyGive(promise Count, value Count, error Count)
+	__Raw.storeWord(promise, offset: greenResultOffset, value: value)
+	__Raw.storeWord(promise, offset: greenErrorOffset, value: error)
+	wakeWaiter(__Raw.threadContext(), waiter: __Raw.atomicExchange(promise, offset: greenWaiterOffset, value: greenFinished))
+end 'replyGive'
+
+// A deferred reply, a Reply, is the cell of the reply its sender awaits, which `reply.later()` takes out of the behaviour of
+// the message, or 0 where the sender dropped the reply: no allocation, and a Reply waiting in a service's state is a word of
+// that state, never a green thread or a timer. Its answer gives the cell its value, and its drop, unanswered, fails the
+// sender's await with replyStoppedError.
+
+// replyStoppedError is the error word of ReplyStopped.serviceStopped, the first case of the library's enum, plus 1, which is
+// its word in every error of the await of a deferring message's reply.
+let replyStoppedError = 1 as Count
+
+// replyDefer is the Reply of a message whose handler deferred its reply: its cell.
+function replyDefer(promise Count) returns Count
+	return promise
+end 'replyDefer'
+
+// replyHeld is whether a Reply holds the cell of a reply its sender awaits: the compiled code drops the value of the answer of
+// one whose sender dropped the reply.
+function replyHeld(reply Count) returns bool
+	return reply != 0
+end 'replyHeld'
+
+// replyAnswer gives the reply a sender awaits the value of a Reply's answer.
+function replyAnswer(reply Count, value Count)
+	replyGive(reply, value: value, error: 0)
+end 'replyAnswer'
+
+// replyDrop is the drop of a Reply that no answer consumed: its sender's await fails with ReplyStopped.serviceStopped.
+function replyDrop(reply Count)
+	replyGive(reply, value: 0, error: replyStoppedError)
+end 'replyDrop'
+
+// stringBoxBytes are the bytes of the box a String crosses to the awaiter of a reply in, its two words.
+let stringBoxBytes = 16 as Count
+
+// replyDropString is replyDrop of a Reply whose value is a String: the await of a String takes the words out of the box its
+// value is, also where the reply failed, so the failure gives a box of the empty String, whose words are 0.
+function replyDropString(reply Count)
+	let box = alloc(stringBoxBytes)
+	__Raw.storeWord(box, offset: 0, value: 0)
+	__Raw.storeWord(box, offset: 8, value: 0)
+	replyGive(reply, value: box, error: replyStoppedError)
+end 'replyDropString'
+
+// The reused posted record (in/http-server-design.md §5.3): a posted message's record is freed by the thunk of its behaviour
+// once its delivery has finished, run or dropped: its body has run or dropped what the record held, its release has handed the
+// service on, and nothing else names it any more, as the start of the record took it off its service's armed list, its event
+// entry's arm was spent as the event queued it and its timer let it go (servicePostedStart). The thunk parks it on the service
+// in place of the free (servicePostedPark), and the service's next post takes it in place of a new box (servicePostedTake),
+// so a service that re-arms a notification from the handler of its last delivery, as a kept connection re-arms its socket's
+// readable, allocates no record once its first has been delivered: the two records of the delivery that runs and the arm it
+// makes alternate. The service keeps one record at most, in serviceSpareOffset; a park that finds one there frees its own.
+// A kept record is no posted message: it holds no hold on the service, nothing of a message's, and no runtime list names
+// it; its first word holds how many bytes it is. Where its ownership ends: a post takes it, for the compiled code
+// to fill as a new record (it is zeroed as alloc zeroes a box); or the service's free frees it (serviceFreed), which the
+// drop of the service's last handle calls, after every record that held a hold on the service, the parked ones' last
+// among them, has dropped it. A cancel, a stop and the end of the service change none of this: a record cancelled, dropped
+// by a stop or taken back by the end (disarmArmed) is queued all the same, and its thunk parks it as it parks one that ran;
+// a park on a service that has ended keeps the record until the service's free. Whatever thread runs a post or a thunk,
+// the word is taken by one exchange and filled by one compare-exchange from 0, so a record is never both kept and taken,
+// and a post or a park can race neither the free, since each holds a hold on the service through it. It is the same memory
+// that the free and a new alloc would have given, the heap's slots being reused last in first out. A record, kept or new, comes
+// and goes through the heap's uncounted doors (allocUncounted, freeUncounted), as every behaviour's record does, so HeapStats
+// counts none of them.
+let noSpare = 0 as Count
+
+// servicePostedTake is the room of a posted message's record to a service, of a number of bytes, zeroed: the record the
+// service kept, where it kept one of the class of those bytes, and else a new box.
+function servicePostedTake(handle Count, bytes Count) returns Count
+	if __Raw.loadAcquire(handle, offset: serviceSpareOffset) == noSpare then return allocUncounted(bytes)
+	let kept = __Raw.atomicExchange(handle, offset: serviceSpareOffset, value: noSpare)
+	if kept == noSpare then return allocUncounted(bytes)
+	if __Raw.loadWord(kept, offset: 0) != bytes 'other'
+		freeUncounted(kept)
+		return allocUncounted(bytes)
+	end 'other'
+	var at = 0 as Count
+	while at < bytes 'zero'
+		__Raw.storeWord(kept, offset: at, value: 0)
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'zero'
+	return kept
+end 'servicePostedTake'
+
+// servicePostedPark is what the thunk of a posted message's behaviour calls in place of the free of its record, before it
+// drops the record's hold on its service, so that the service, which the hold keeps, is not freed meanwhile: the service keeps
+// the record of a number of bytes for its next post, its first word those bytes, or the record is freed where the service
+// keeps one already.
+function servicePostedPark(record Count, bytes Count)
+	let handle = __Raw.loadWord(record, offset: recordWordOffset(0))
+	__Raw.storeWord(record, offset: 0, value: bytes)
+	if __Raw.compareExchange(handle, offset: serviceSpareOffset, expected: noSpare, desired: record) != noSpare 'kept'
+		freeUncounted(record)
+	end 'kept'
+end 'servicePostedPark'

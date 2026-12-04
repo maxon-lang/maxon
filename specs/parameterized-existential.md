@@ -38,6 +38,7 @@ an associated type a requirement TAKES.
 ## Tests
 
 <!-- test: parameterized.cursor-protocol -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 ⭐ **THE CURSOR PROTOCOL THROUGH A PARAMETERIZED EXISTENTIAL.** `Seq uses Element`, `Upto implements Seq with Integer`, and the
 parameter is written at the INSTANCE. Both protocol calls are witness dispatches through the fat pointer.
 ```maxon
@@ -45,7 +46,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq with Integer
@@ -92,6 +93,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.two-conformers -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 ⭐⭐ **THE DISPATCH THROUGH A PARAMETERIZED EXISTENTIAL IS GENUINELY DYNAMIC.** Two conformers reach ONE
 parameter, and a merge phi decides which at run time — so no static reading of the source can fold the
 witness away, and the two answers differ.
@@ -100,7 +102,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq with Integer
@@ -185,6 +187,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.managed-values -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 ⚠ **THE VALUE THE LOOP HANDS THE BODY IS AN OWNED HEAP RECORD.** The interface is parameterized and the
 traversal element is a `String` the conformer MINTS per call, so each trip must release exactly once. A leak
 or a double release is a non-zero exit here, not a wrong number.
@@ -194,7 +197,7 @@ typealias Integer = int(i64.min to i64.max)
 interface Lines uses Tag
 	function tag() returns Tag
 	function current() returns String
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Lines'
 
 type Numbered implements Lines with Integer
@@ -250,6 +253,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.early-exits -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 ⚠ **THE PER-TRIP RELEASE ON THE EXITS THE FALL-THROUGH CASE CANNOT REACH.** A `return` out of the body and a
 `break` each leave a promoted per-trip temporary live; over 200 rounds a missed release is exit 101 and a
 double release is a fault.
@@ -259,7 +263,7 @@ typealias Integer = int(i64.min to i64.max)
 interface Lines uses Tag
 	function tag() returns Tag
 	function current() returns String
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Lines'
 
 type Numbered implements Lines with Integer
@@ -337,7 +341,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq with Integer
@@ -352,7 +356,7 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -365,7 +369,7 @@ typealias IntegerSeq = Seq with Integer
 type Holder
 	export var seq as IntegerSeq
 
-	static function create(seq IntegerSeq) returns Self
+	static function create(consumes seq IntegerSeq) returns Self
 		return Self{seq: seq}
 	end 'create'
 end 'Holder'
@@ -377,24 +381,24 @@ end 'makeSeq'
 function fromCall(limit Integer) returns Integer
 	var sum = 0 as Integer
 	for item in makeSeq(limit) 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'fromCall'
 
 function fromLocal(limit Integer) returns Integer
-	let s = makeSeq(limit)
+	var s = makeSeq(limit)
 	var sum = 0 as Integer
 	for item in s 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'fromLocal'
 
-function fromField(h Holder) returns Integer
+function fromField(mutates h Holder) returns Integer
 	var sum = 0 as Integer
 	for item in h.seq 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'fromField'
@@ -402,7 +406,7 @@ end 'fromField'
 function main() returns ExitCode
 	print("{fromCall(4)}\n")
 	print("{fromLocal(4)}\n")
-	let h = Holder.create(makeSeq(4))
+	var h = Holder.create(makeSeq(4))
 	print("{fromField(h)}\n")
 	return 0
 end 'main'
@@ -417,17 +421,20 @@ end 'main'
 ```
 
 <!-- test: error.binding-contradicts-the-conformers -->
+<!-- skip: language difference: a binding of an associated type is said by the interface value's type, and no search is made over the conformers of the program for the binding they agree on (README, Where it differs from Maxon: E3119), so a written binding that no conformer shares is not refused (E3125) -->
+<!-- positions: moved -->
 ⭐⭐ **A WRITTEN BINDING IS A CLAIM, AND A FALSE ONE IS REFUSED RATHER THAN IGNORED.** The conformers bind
 `Element` to `Integer`; the use site writes `Text`. Nothing in the program could make that true — one
 dispatched interface has one binding — so accepting it would type every dispatch off a claim no conformer
 honours.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Text = int(0 to 255)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq with Integer
@@ -477,7 +484,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Element, Iter
@@ -499,7 +506,7 @@ type UptoCursor implements Cursor with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -520,12 +527,13 @@ type Upto implements Bag with (Integer, UptoCursor)
 end 'Upto'
 
 typealias IntegerCursor = Cursor with Integer
+
 typealias IntegerBag = Bag with (Integer, IntegerCursor)
 
 function total(source IntegerBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -544,6 +552,7 @@ end 'main'
 ```
 
 <!-- test: error.associated-type-bound-to-an-existential-alias -->
+<!-- positions: moved -->
 ⚠ **E3120 MUST STILL CATCH THE BINDING WHEN IT IS SPELLED AS AN ALIAS**, and what makes it do so is a
 RENDERING rather than a second predicate: `ProgramSignatures.declaredNameIsFatPointer` knows only the bare
 interface name, and `Parser.readConformanceWithArg` renders `IntegerSeq` to exactly that — `Seq` — so the
@@ -555,7 +564,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq with Integer
@@ -570,7 +579,7 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -592,7 +601,7 @@ type Runner implements Taker with IntegerSeq
 	end 'create'
 
 	function take(e IntegerSeq) returns Integer
-		return self.base + e.current()
+		return try self.base + e.current() otherwise panic("out of range")
 	end 'take'
 end 'Runner'
 
@@ -619,11 +628,11 @@ type Cell implements Source with String
 	var text as String
 
 	static function of(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'of'
 
 	function first() returns String
-		return text
+		return text.clone()
 	end 'first'
 end 'Cell'
 
@@ -649,6 +658,7 @@ from a call
 <!-- test: a-generic-alias-binding-agrees-with-the-conformers-instance -->
 ```maxon
 typealias Measure = int(0 to 1000)
+
 typealias Items = Array with Measure
 
 interface Source uses Element
@@ -659,11 +669,11 @@ type Cell implements Source with Items
 	var n as Items
 
 	static function of(n Items) returns Self
-		return Self{n: n}
+		return Self{n: n.clone()}
 	end 'of'
 
 	function first() returns Items
-		return n
+		return n.clone()
 	end 'first'
 end 'Cell'
 
@@ -676,7 +686,7 @@ end 'makeSource'
 function firstOf(s ItemsSource) returns ExitCode
 	let v = s.first()
 	let first = try v.get(0) otherwise 0
-	return (first - 400) as ExitCode
+	return try (first - 400) as ExitCode otherwise panic("out of range")
 end 'firstOf'
 
 function main() returns ExitCode

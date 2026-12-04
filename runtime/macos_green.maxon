@@ -1,0 +1,357 @@
+// The macOS part of green threads and the scheduler, through libSystem: a green thread's stack's pages, the clock and the
+// monitor's sleep, the thread the monitor signals, the preemption signal's action and where its context holds the
+// stopped code's registers, and the event queue, a kqueue with a user event that breaks its wait and one for each event
+// entry, which any thread triggers. The rest is green.maxon's and sched.maxon's, which every system shares.
+
+#if os(macOS)
+	// stackGuardBytes is the guard page at the bottom of a stack's reserve.
+	let stackGuardBytes = macosPageBytes
+
+	// noChanges and noEvents are kevent's lists that a call passes none of, and noTimeout the wait of one that waits until
+	// something comes.
+	let noChanges = 0 as Count
+
+	let noEvents = 0 as Count
+
+	let noTimeout = 0 as Count
+
+	let oneChange = 1 as Count
+
+	let microsPerSecond = 1000000 as Count
+
+	let noRemaining = 0 as Count
+
+	// newStack maps a stack whose pages the system commits as they are touched, its lowest page the guard, as a worker
+	// thread's (startThread).
+	function newStack() returns Count
+		let low = mapReserve(stackReserveBytes)
+		if failed(low) then panic("out of memory: no address space for a green thread's stack")
+		if failed(guardPage(low)) then panic("cannot guard a green thread's stack")
+		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
+	end 'newStack'
+
+	// releaseStack unmaps a stack's reserve, its record with it.
+	function releaseStack(stack Count)
+		if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
+			panic("a green thread's stack cannot be given back to the system")
+		end 'failed'
+	end 'releaseStack'
+
+	// stackGrew is false: the system commits a stack's pages as they are touched and does not say how many were, so a
+	// pooled stack keeps what its green threads touched, and only the cap on the pools bounds it.
+	function stackGrew(stack Count) returns bool
+		return false
+	end 'stackGrew'
+
+	// sleepMicros sleeps the monitor for a number of microseconds, through the timespec of its block; a signal that ends the
+	// sleep early only shortens the round.
+	function sleepMicros(context Count, micros Count)
+		let time = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset)
+		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
+		__Raw.storeWord(time, offset: wordBytes, value: (micros mod microsPerSecond) * nanosPerMicro)
+		_ = sysNanosleep(time, remaining: noRemaining)
+	end 'sleepMicros'
+
+	// signalNanos is the monotonic clock in nanoseconds, as the preemption signal's handler reads it.
+	function signalNanos(context Count) returns Count
+		return monotonicNanos()
+	end 'signalNanos'
+
+	// mapReserve maps a stack's reserve of a number of bytes, whose pages the system commits as they are touched, and gives
+	// its address or -errno; guardPage makes its lowest page the guard, and unmapBlock gives a block back, each giving 0 or
+	// -errno.
+	function mapReserve(bytes Count) returns Count
+		return checked(__Raw.callImport6("mmap", arg1: nullPointer, arg2: bytes, arg3: macosProtReadWrite, arg4: macosMapAnonPrivate or macosMapNoReserve, arg5: noFd, arg6: noMappingOffset))
+	end 'mapReserve'
+
+	function guardPage(low Count) returns Count
+		return checkedInt(__Raw.callImport3("mprotect", arg1: low, arg2: stackGuardBytes, arg3: macosProtNone))
+	end 'guardPage'
+
+	function unmapBlock(block Count, bytes Count) returns Count
+		return checkedInt(__Raw.callImport2("munmap", arg1: block, arg2: bytes))
+	end 'unmapBlock'
+
+	// nanotime is the monotonic clock in nanoseconds, which clock_gettime_nsec_np gives with no record, so it allocates
+	// nothing.
+	function nanotime(context Count) returns Count
+		return monotonicNanos()
+	end 'nanotime'
+
+	// sysNanosleep sleeps for the timespec at an address, and gives 0, or -errno with what is left of the sleep in the
+	// timespec at remaining where that is not 0.
+	function sysNanosleep(time Count, remaining Count) returns Count
+		return checkedInt(__Raw.callImport2("nanosleep", arg1: time, arg2: remaining))
+	end 'sysNanosleep'
+
+	// signalThread sends the preemption signal to a thread, its pthread.
+	function signalThread(thread Count)
+		_ = __Raw.callImport2("pthread_kill", arg1: thread, arg2: macosSigurg)
+	end 'signalThread'
+
+	// noOldMask is the signal mask pthread_sigmask is not asked to give back.
+	let noOldMask = 0 as Count
+
+	// setThreadIdentity keeps what the monitor signals the running thread by, its pthread, and lets the signal through, as
+	// Go's minitSignalMask does on darwin: a thread pthread_create makes starts with its creator's mask, and the main
+	// thread with the one its process was started with, either of which may block the signal, and a thread that never took
+	// it would never be stopped.
+	function setThreadIdentity(context Count)
+		__Raw.storeWord(context, offset: contextThreadOffset, value: __Raw.callImport0("pthread_self"))
+		// A watched interrupt is let through too, as its watch let it through to the thread that made it (interrupts.maxon).
+		var preemption = ((1 as Count) shl (macosSigurg - 1)) or (interruptsWatched(context) shr 1)
+		if intResult(__Raw.callImport3("pthread_sigmask", arg1: macosSigUnblock, arg2: __Raw.addressOf(preemption), arg3: noOldMask)) != 0 'refused'
+			panic("cannot let the preemption signal through to a thread")
+		end 'refused'
+	end 'setThreadIdentity'
+
+	// initPreemption makes rt.preemptHandler the action of the preemption signal for every thread, on the thread's signal
+	// stack, with the calls it breaks off made again where the system can. The mask, 32 bits, and the flags after it are
+	// one word.
+	function initPreemption()
+		let action = alloc(macosSigactionBytes)
+		__Raw.storeWord(action, offset: macosSigactionHandlerOffset, value: __Raw.preemptHandlerAddress())
+		__Raw.storeWord32(action, offset: macosSigactionMaskOffset, value: 0)
+		__Raw.storeWord32(action, offset: macosSigactionFlagsOffset, value: macosPreemptActionFlags)
+		if intResult(__Raw.callImport3("sigaction", arg1: macosSigurg, arg2: action, arg3: noOldAction)) != 0 'refused'
+			panic("cannot set the preemption signal's action")
+		end 'refused'
+		free(action)
+	end 'initPreemption'
+
+	// signalPcAddress and signalSpAddress are where the context of a signal holds the stopped code's program counter and
+	// stack pointer: in the record of the registers that the ucontext_t points at.
+	function signalPcAddress(signalContext Count) returns Count
+		return __Raw.wrappingAdd(__Raw.loadWord(signalContext, offset: macosUcontextMcontextOffset), right: macosMcontextPcOffset)
+	end 'signalPcAddress'
+
+	function signalSpAddress(signalContext Count) returns Count
+		return __Raw.wrappingAdd(__Raw.loadWord(signalContext, offset: macosUcontextMcontextOffset), right: macosMcontextSpOffset)
+	end 'signalSpAddress'
+
+	// initEventQueue makes the kqueue and the user event that breaks its wait.
+	function initEventQueue(scheduler Count)
+		let eventQueue = checkedInt(__Raw.callImport0("kqueue"))
+		if failed(eventQueue) then panic("cannot make the event queue")
+		__Raw.storeWord(scheduler, offset: schedEventQueueOffset, value: eventQueue)
+		changeUserEvent(eventQueue, ident: eventBreakKey, flags: macosEvAddClear, fflags: 0, key: eventBreakKey)
+	end 'initEventQueue'
+
+	// changeUserEvent makes one change of the user event of an ident of the kqueue, which reports it with a key, through the
+	// running thread's block: not its events, which a take that passes a break on is still reading, and not a box, which
+	// would be live while the thread makes the change, after a drain whose last processor's thread breaks the wait as the
+	// main thread counts the live boxes (endDrain).
+	function changeUserEvent(eventQueue Count, ident Count, flags Count, fflags Count, key Count)
+		let change = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockChangeOffset)
+		fillKevent(change, ident: ident, filter: macosEvfiltUser, flags: flags, key: key)
+		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: fflags)
+		if failed(checkedInt(__Raw.callImport6("kevent", arg1: eventQueue, arg2: change, arg3: oneChange, arg4: noEvents, arg5: 0, arg6: noTimeout))) 'refused'
+			panic("cannot change a user event of the event queue")
+		end 'refused'
+	end 'changeUserEvent'
+
+	// keventDataOffset is where a struct kevent holds data, the word its filter reports with.
+	let keventDataOffset = 16 as Count
+
+	// longestKeventSeconds is the longest wait kevent is given, as Go's netpoll gives it: Darwin refuses a longer timeout with
+	// EINVAL, and a wait that ends at it with nothing come is taken again with the time that is left.
+	let longestKeventSeconds = 1000000 as Count
+
+	let longestEventWaitNanos = (longestKeventSeconds * nanosPerSecond) as Count
+
+	// takeEvents takes what is ready, waiting up to delay nanoseconds for something when nothing is, into the thread's block,
+	// whose timespec holds the wait, and gives the list of the green threads it readied. An event that came was reset as
+	// it was reported (EV_CLEAR); a handle's read filter readies a wait to read and its write filter a wait to write, an
+	// end of file or an error either.
+	function takeEvents(context Count, delay Count) returns Count
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		let timeout = eventWaitArgument(context, delay: delay)
+		let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: noChanges, arg3: 0, arg4: events, arg5: eventSlots, arg6: timeout))
+		if failed(got) 'failed'
+			if interrupted(got) then return noGreen
+			panic("the event queue's wait failed")
+		end 'failed'
+		var list = noGreen
+		var event = events
+		for i in 0 upto got 'events'
+			let key = __Raw.loadWord(event, offset: macosKeventUdataOffset)
+			if key == eventBreakKey 'break'
+				tookBreak(scheduler, delay: delay)
+			end 'break' else if __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree and not takeOrphan(scheduler, entry: key) and __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree 'entry'
+				if __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltWrite 'write'
+					list = eventQueuedInto(key, mode: eventWrite, list: list)
+				end 'write' else 'read'
+					list = eventQueuedInto(key, mode: eventRead, list: list)
+				end 'read'
+			end 'entry'
+			event = __Raw.wrappingAdd(event, right: macosKeventBytes)
+		end 'events'
+		return list
+	end 'takeEvents'
+
+	// sendBreak breaks the wait of the thread in the event queue.
+	function sendBreak(scheduler Count)
+		changeUserEvent(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), ident: eventBreakKey, flags: 0, fflags: macosNoteTrigger, key: eventBreakKey)
+	end 'sendBreak'
+
+	// entryRegister adds a handle's read and write filters to the kqueue, reset as they are reported, through two changes
+	// in the running thread's block, and says whether the kqueue took both: it refuses an fd that cannot be waited on.
+	function entryRegister(scheduler Count, entry Count) returns bool
+		return changeHandle(scheduler, entry: entry, flags: macosEvAddClear)
+	end 'entryRegister'
+
+	// entryUnregister takes the filters an entry registered off the kqueue, which its close does too, and only those: kevent applies a
+	// changelist in order and stops at its first error, so a delete of a filter that the entry never registered (the write filter of
+	// an open process's exit's kqueue, which has no other than the read one) would end the changelist for the filters after it, and
+	// no order of the two deletes may be what makes the right ones take effect.
+	function entryUnregister(scheduler Count, entry Count)
+		let kind = __Raw.loadWord(entry, offset: entryKindOffset)
+		if kind == entryKindProcess 'process'
+			_ = changeProcess(scheduler, entry: entry, flags: macosEvDelete)
+			return
+		end 'process'
+		if kind == entryKindExit 'exit'
+			_ = changeReadable(scheduler, entry: entry, flags: macosEvDelete)
+			return
+		end 'exit'
+		_ = changeHandle(scheduler, entry: entry, flags: macosEvDelete)
+	end 'entryUnregister'
+
+	// processWatch has the kqueue report the exit of a process, the pid an entry holds: its EVFILT_PROC filter with NOTE_EXIT,
+	// and gives the entry, or noEntry. The kernel refuses the filter with ESRCH from the moment the process starts to exit, before
+	// it can be waited for, so a process that ended before the filter was added is never reported: its entry is given with its
+	// event kept, as though the exit had come, and its first wait ends at once. The caller waits for the process after a wake
+	// only once the system says it has ended, and watches it again otherwise (processArm).
+	function processWatch(scheduler Count, process Count) returns Count
+		let entry = entryTake(scheduler, kind: entryKindProcess, handle: process)
+		let result = changeProcess(scheduler, entry: entry, flags: macosEvAddClear)
+		if not failed(result) then return entry
+		if errnoOf(result) == macosEsrch 'ended'
+			__Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
+			return entry
+		end 'ended'
+		entryGive(scheduler, entry: entry)
+		return noEntry
+	end 'processWatch'
+
+	// processArm adds the exit filter of the process of an entry again, and gives whether the kqueue watches the process now:
+	// false when it refuses it with ESRCH, since the process has started to exit, which no filter added from then on reports.
+	// A filter still in place, after a wake that an event of the entry's last owner made, is only changed.
+	function processArm(entry Count) returns bool
+		let result = changeProcess(schedulerOf(__Raw.threadContext()), entry: entry, flags: macosEvAddClear)
+		if not failed(result) then return true
+		if errnoOf(result) != macosEsrch then panic("the event queue refused to watch a child again")
+		return false
+	end 'processArm'
+
+	// changeProcess makes a change of flags to the exit filter of the pid of an entry, in the running thread's block, and gives
+	// kevent's result, -errno where it failed.
+	function changeProcess(scheduler Count, entry Count, flags Count) returns Count
+		return changeExit(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), pid: __Raw.loadWord(entry, offset: entryHandleOffset), flags: flags, key: entry)
+	end 'changeProcess'
+
+	// changeExit makes a change of flags to the exit filter of a pid in a kqueue, which reports it with a key, in the running thread's
+	// block, and gives kevent's result, -errno where it failed.
+	function changeExit(queue Count, pid Count, flags Count, key Count) returns Count
+		let change = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockEventsOffset)
+		fillKevent(change, ident: pid, filter: macosEvfiltProc, flags: flags, key: key)
+		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: macosNoteExit)
+		return checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: change, arg3: oneChange, arg4: noEvents, arg5: 0, arg6: noTimeout))
+	end 'changeExit'
+
+	// processWatchClose has nothing to close: the filter left the kqueue with the entry, and a pid is no handle.
+	function processWatchClose(pid Count)
+	end 'processWatchClose'
+
+	// exitWatchNew gives one wait for an open process's exit an entry of its own: a kqueue of its own that holds the exit filter of the
+	// pid, which the event queue's kqueue reports readable (its EVFILT_READ, which a kqueue's descriptor answers for, with the events it
+	// holds) once the filter has its event. The process's exit is the filter's, and the filter stays in the kqueue unread. The filter binds to
+	// the process that has the pid when it is added, so that the caller asks the system whether that is the process it opened once the
+	// entry is made. The system refuses the filter with ESRCH once the process has started to exit (or has gone), which is the process's
+	// exit that no filter reports: there is no entry then, and the answer is exitGone, which the caller takes for the end. The entry's
+	// handle is the kqueue, which exitWatchFree closes.
+	function exitWatchNew(scheduler Count, process Count) returns Count
+		let queue = checkedInt(__Raw.callImport0("kqueue"))
+		if failed(queue) then return noEntry
+		let added = changeExit(queue, pid: process, flags: macosEvAddClear, key: process)
+		let gone = failed(added) and errnoOf(added) == macosEsrch
+		if failed(added) 'refused'
+			closeFd(queue)
+			return exitGone if gone else noEntry
+		end 'refused'
+		let entry = entryTake(scheduler, kind: entryKindExit, handle: queue)
+		if not changeReadable(scheduler, entry: entry, flags: macosEvAddClear) 'unwatched'
+			entryGive(scheduler, entry: entry)
+			closeFd(queue)
+			return noEntry
+		end 'unwatched'
+		return entry
+	end 'exitWatchNew'
+
+	// exitWatchSeen is whether the entry's kqueue holds the exit filter's event, which it takes out: NOTE_EXIT is posted once the
+	// last thread of the process has ended, so no code of the process runs from then on, but before the process is a zombie that
+	// proc_pidinfo answers for, and the filter reports it once. The edge that the event queue's kqueue reports for it comes once
+	// too, so a wait that was woken and finds the host not ready to say the process has ended would otherwise park for ever. The
+	// kqueue is the entry's own and bound to the process that was opened (the caller asked the host after the filter was added), so
+	// its event is that process's.
+	function exitWatchSeen(entry Count) returns bool
+		let context = __Raw.threadContext()
+		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
+		while true 'poll'
+			let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: noChanges, arg3: 0, arg4: events, arg5: 1, arg6: eventWaitArgument(context, delay: takeEventsNoWait)))
+			if interrupted(got) then continue 'poll'
+			if failed(got) then panic("the kqueue of an open process's exit cannot be read")
+			return got > 0
+		end 'poll'
+		return false
+	end 'exitWatchSeen'
+
+	// exitWatchFree takes the entry's kqueue off the event queue, closes it, which ends its filter, and gives the entry back.
+	function exitWatchFree(entry Count)
+		let queue = __Raw.loadWord(entry, offset: entryHandleOffset)
+		eventForget(entry)
+		closeFd(queue)
+	end 'exitWatchFree'
+
+	// changeReadable makes a change of flags to the read filter alone of a handle's fd: a kqueue's descriptor has no other.
+	function changeReadable(scheduler Count, entry Count, flags Count) returns bool
+		let change = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockEventsOffset)
+		fillKevent(change, ident: __Raw.loadWord(entry, offset: entryHandleOffset), filter: macosEvfiltRead, flags: flags, key: entry)
+		return not failed(checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: change, arg3: oneChange, arg4: noEvents, arg5: 0, arg6: noTimeout)))
+	end 'changeReadable'
+
+	// changeHandle makes a change of flags to both filters of a handle's fd.
+	function changeHandle(scheduler Count, entry Count, flags Count) returns bool
+		let changes = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockEventsOffset)
+		let second = __Raw.wrappingAdd(changes, right: macosKeventBytes)
+		fillKevent(changes, ident: __Raw.loadWord(entry, offset: entryHandleOffset), filter: macosEvfiltRead, flags: flags, key: entry)
+		fillKevent(second, ident: __Raw.loadWord(entry, offset: entryHandleOffset), filter: macosEvfiltWrite, flags: flags, key: entry)
+		return not failed(checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: changes, arg3: 2, arg4: noEvents, arg5: 0, arg6: noTimeout)))
+	end 'changeHandle'
+
+	function fillKevent(change Count, ident Count, filter Count, flags Count, key Count)
+		__Raw.storeWord(change, offset: 0, value: ident)
+		__Raw.storeWord16(change, offset: macosKeventFilterOffset, value: filter)
+		__Raw.storeWord16(change, offset: macosKeventFlagsOffset, value: flags)
+		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: 0)
+		__Raw.storeWord(change, offset: keventDataOffset, value: 0)
+		__Raw.storeWord(change, offset: macosKeventUdataOffset, value: key)
+	end 'fillKevent'
+
+	// entryUserNew gives a user event's entry a user event of its own, its address the event's ident and its key,
+	// which entryUserFree deletes.
+	function entryUserNew(scheduler Count, entry Count)
+		__Raw.storeWord(entry, offset: entryHandleOffset, value: __Raw.loadWord(scheduler, offset: schedEventQueueOffset))
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvAddClear, fflags: 0, key: entry)
+	end 'entryUserNew'
+
+	function entryUserFree(scheduler Count, entry Count)
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvDelete, fflags: 0, key: entry)
+	end 'entryUserFree'
+
+	// eventSignal signals a user event's entry through its user event, from any thread.
+	function eventSignal(entry Count)
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: 0, fflags: macosNoteTrigger, key: entry)
+	end 'eventSignal'
+#endif

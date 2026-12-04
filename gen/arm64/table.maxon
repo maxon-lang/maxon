@@ -1,0 +1,278 @@
+// The arm64 instruction table, maxon-bin/backend/arm64.tsv (its header says what each kind of row holds): the constants, the
+// conditions, and the forms with their operands. The registers are arm64's of the target table.
+
+let tablePath = "maxon-bin/backend/arm64.tsv"
+
+let archName = "arm64"
+
+// maxOpcode is the largest opcode, the 32 bits of an instruction word.
+let maxOpcode = 0xFFFFFFFF as tsv.Pattern
+
+// Kind is what an operand is.
+enum Kind
+	reg
+	imm
+	disp
+	mask
+	cond
+	rel
+	address
+	pageOffset
+	word
+end 'Kind'
+
+// Access is what an instruction does with a register operand.
+enum Access
+	none
+	read
+	write
+	readWrite
+end 'Access'
+
+// Operand is one operand of a form: its parameter's name, what it is, and its field, which starts at the bit at and has
+// width bits.
+type Operand
+	var name as String
+	var kind as Kind
+	var at as FullRangeInt
+	var width as FullRangeInt
+	var access as Access
+	var vector as bool
+	var stack as bool
+	var signed as bool
+	var invert as bool
+	var scale as FullRangeInt
+
+	static function named(consumes name String, kind Kind) returns Operand
+		return Operand{name: name, kind: kind, at: 0, width: 0, access: Access.none, vector: false, stack: false, signed: false, invert: false, scale: 0}
+	end 'named'
+end 'Operand'
+
+typealias Operands = Array with Operand
+
+// Effects are what the instruction selection asks of a form.
+type Effects
+	var setsFlags as bool
+	var readsFlags as bool
+	var readsMemory as bool
+	var writesMemory as bool
+
+	static function none() returns Effects
+		return Effects{setsFlags: false, readsFlags: false, readsMemory: false, writesMemory: false}
+	end 'none'
+
+	function isNone() returns bool
+		return not setsFlags and not readsFlags and not readsMemory and not writesMemory
+	end 'isNone'
+end 'Effects'
+
+// Form is one instruction with one shape of operands, and the line of its row.
+type Form
+	var name as String
+	var mnemonic as String
+	var opcode as tsv.Pattern
+	var operands as Operands
+	var direct as bool
+	var effects as Effects
+	var fixedUses as StringArray
+	var fixedDefs as StringArray
+	var clobbers as StringArray
+	var call as bool
+	var ret as bool
+	var line as Count
+
+	static function named(consumes name String, consumes mnemonic String, opcode tsv.Pattern, line Count) returns Form
+		return Form{name: name, mnemonic: mnemonic, opcode: opcode, operands: Operands.create(0), direct: false, effects: Effects.none(), fixedUses: StringArray.create(0), fixedDefs: StringArray.create(0), clobbers: StringArray.create(0), call: false, ret: false, line: line}
+	end 'named'
+end 'Form'
+
+typealias Forms = Array with Form
+
+// Constant is a name and the value that the generated Maxon gives it, a bit pattern where pattern says so.
+type Constant
+	var name as String
+	var value as FullRangeInt
+	var bitsValue as tsv.Pattern
+	var pattern as bool
+
+	static function integer(consumes name String, value FullRangeInt) returns Constant
+		return Constant{name: name, value: value, bitsValue: 0, pattern: false}
+	end 'integer'
+
+	static function bitPattern(consumes name String, value tsv.Pattern) returns Constant
+		return Constant{name: name, value: 0, bitsValue: value, pattern: true}
+	end 'bitPattern'
+end 'Constant'
+
+typealias Constants = Array with Constant
+
+// Condition is a condition of the machine IR and the arm64 condition code that tests it, at its line.
+type Condition
+	var name as String
+	var code as FullRangeInt
+	var line as Count
+
+	static function make(consumes name String, code FullRangeInt, line Count) returns Condition
+		return Condition{name: name, code: code, line: line}
+	end 'make'
+end 'Condition'
+
+typealias Conditions = Array with Condition
+
+// Table is the whole table, and arm64's registers of the target table.
+type Table
+	var constants as Constants
+	var conditions as Conditions
+	var forms as Forms
+	var registers as StringArray
+	var vectorRegisters as StringArray
+	var reserved as StringArray
+	var named as isa.Named
+
+	static function empty(file target.RegisterFile) returns Table
+		return Table{named: isa.Named.none(), constants: Constants.create(0), conditions: Conditions.create(0), forms: Forms.create(0), registers: file.general.clone(), vectorRegisters: file.vector.clone(), reserved: file.reserved.clone()}
+	end 'empty'
+end 'Table'
+
+// rowColumns is how many columns a row of a kind has, 0 for no kind of row.
+function rowColumns(kind String) returns Count
+	if kind == "const" or kind == "pattern" or kind == "cond" or kind == "named" then return 3
+	if kind == "form" or kind == "operand" then return 9
+	return 0
+end 'rowColumns'
+
+// readTable reads the table's text: the constants, the conditions, and the forms with their operands.
+function readTable(src String, file target.RegisterFile) returns Table throws Problem
+	var t = Table.empty(file)
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		let want = rowColumns(kind)
+		if want == 0 then throw Problem.at(row.line, what: "no row kind {kind}")
+		if row.count() != want then throw Problem.at(row.line, what: "a {kind} row has {want} columns, found {row.count()}")
+		if kind == "const" 'const'
+			t.constants.push(Constant.integer(row.column(1), value: try number(row.column(2), line: row.line)))
+		end 'const' else if kind == "pattern" 'pattern'
+			t.constants.push(Constant.bitPattern(row.column(1), value: try pattern(row.column(2), line: row.line)))
+		end 'pattern' else if kind == "cond" 'cond'
+			t.conditions.push(Condition.make(row.column(1), code: try number(row.column(2), line: row.line), line: row.line))
+		end 'cond' else if kind == "named" 'named'
+			try readNamed(t.named, row: row)
+		end 'named' else if kind == "form" 'form'
+			t.forms.push(try readForm(row))
+		end 'form' else 'operand'
+			let owner = row.column(1)
+			let o = try readOperand(row, owner: owner, forms: t.forms)
+			var last = try t.forms.pop() otherwise panic("arm64: an operand of no form")
+			last.operands.push(o)
+			t.forms.push(last)
+		end 'operand'
+	end 'rows'
+	return t
+end 'readTable'
+
+// readForm is a form row, without its operands.
+function readForm(row tsv.Row) returns Form throws Problem
+	let opcode = try pattern(row.column(3), line: row.line)
+	if opcode > maxOpcode then throw Problem.at(row.line, what: "{row.column(3)} is no opcode")
+	var f = Form.named(row.column(1), mnemonic: row.column(2), opcode: opcode, line: row.line)
+	for w in tsv.words(row.column(4)) 'flags'
+		if w == "direct" 'direct'
+			f.direct = true
+		end 'direct' else if w == "call" 'call'
+			f.call = true
+		end 'call' else if w == "ret" 'ret'
+			f.ret = true
+		end 'ret' else 'unknown'
+			throw Problem.at(row.line, what: "{w} is no flag of a form")
+		end 'unknown'
+	end 'flags'
+	for w in tsv.words(row.column(5)) 'effects'
+		if w == "setsFlags" 'sets'
+			f.effects.setsFlags = true
+		end 'sets' else if w == "readsFlags" 'readsFlags'
+			f.effects.readsFlags = true
+		end 'readsFlags' else if w == "readsMemory" 'readsMemory'
+			f.effects.readsMemory = true
+		end 'readsMemory' else if w == "writesMemory" 'writesMemory'
+			f.effects.writesMemory = true
+		end 'writesMemory' else 'unknown'
+			throw Problem.at(row.line, what: "{w} is no effect")
+		end 'unknown'
+	end 'effects'
+	f.fixedUses = tsv.words(row.column(6))
+	f.fixedDefs = tsv.words(row.column(7))
+	f.clobbers = tsv.words(row.column(8))
+	return f
+end 'readForm'
+
+// readOperand is an operand row of the last form, which the row names as its owner.
+function readOperand(row tsv.Row, owner String, forms Forms) returns Operand throws Problem
+	let last = try forms.last() otherwise throw Problem.at(row.line, what: "{owner} is not the form above")
+	if last.name != owner then throw Problem.at(row.line, what: "{owner} is not the form above")
+	var o = Operand.named(row.column(2), kind: try kindOf(row.column(3), line: row.line))
+	o.at = try numberOrNone(row.column(4), line: row.line)
+	o.width = try numberOrNone(row.column(5), line: row.line)
+	let ac = row.column(6)
+	if ac == "read" 'read'
+		o.access = Access.read
+	end 'read' else if ac == "write" 'write'
+		o.access = Access.write
+	end 'write' else if ac == "readWrite" 'readWrite'
+		o.access = Access.readWrite
+	end 'readWrite' else if ac != tsv.noneCell 'unknown'
+		throw Problem.at(row.line, what: "{ac} is no access")
+	end 'unknown'
+	for w in tsv.words(row.column(7)) 'attrs'
+		if w == "vector" 'vector'
+			o.vector = true
+		end 'vector' else if w == "stack" 'stack'
+			o.stack = true
+		end 'stack' else if w == "signed" 'signed'
+			o.signed = true
+		end 'signed' else if w == "invert" 'invert'
+			o.invert = true
+		end 'invert' else 'unknown'
+			throw Problem.at(row.line, what: "{w} is no attribute of an operand")
+		end 'unknown'
+	end 'attrs'
+	o.scale = try numberOrNone(row.column(8), line: row.line)
+	return o
+end 'readOperand'
+
+// kindOf is the kind of an operand row's word.
+function kindOf(word String, line Count) returns Kind throws Problem
+	if word == "reg" then return Kind.reg
+	if word == "imm" then return Kind.imm
+	if word == "disp" then return Kind.disp
+	if word == "mask" then return Kind.mask
+	if word == "cond" then return Kind.cond
+	if word == "rel" then return Kind.rel
+	if word == "address" then return Kind.address
+	if word == "pageOffset" then return Kind.pageOffset
+	if word == "word" then return Kind.word
+	throw Problem.at(line, what: "{word} is no operand kind")
+end 'kindOf'
+
+// number is a cell's integer: decimal, or hexadecimal after 0x, with an optional minus sign.
+function number(cell String, line Count) returns FullRangeInt throws Problem
+	return try tsv.integer(cell) otherwise throw Problem.at(line, what: "{cell} is no number")
+end 'number'
+
+// numberOrNone is a cell's integer, 0 where it is none.
+function numberOrNone(cell String, line Count) returns FullRangeInt throws Problem
+	if cell == tsv.noneCell then return 0
+	return try number(cell, line: line)
+end 'numberOrNone'
+
+// pattern is a cell's bit pattern: 0x and up to 16 hexadecimal digits.
+function pattern(cell String, line Count) returns tsv.Pattern throws Problem
+	return try tsv.pattern(cell) otherwise throw Problem.at(line, what: "{cell} is no pattern")
+end 'pattern'
+
+// readNamed reads a named row: a form that the target-neutral passes write or recognize, by its role.
+function readNamed(mutates named isa.Named, row tsv.Row) throws Problem
+	let role = row.column(1)
+	if not isa.roles.contains(role) then throw Problem.at(row.line, what: "{role} is no role of a named form")
+	if named.has(role) then throw Problem.at(row.line, what: "{role} is named twice")
+	named.add(role, form: row.column(2))
+end 'readNamed'

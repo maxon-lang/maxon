@@ -1,0 +1,603 @@
+// What a server's answer is made of, each part sendable by its type (README, "Where it differs from Maxon"): a field's name
+// is a token, a field's value holds no CR, LF or NUL, the fields leave to the connection what it states itself, and a status
+// is a final one, its reason the status's own. A constructor that can fail fails where the handler makes the part, which can
+// answer something else; once made, an answer always reaches the connection whole, so answering it has no failure of its own.
+//
+// A field's name and a field's value are unions: a case for each common one, and a case of other text, which only `of`, which
+// checks the text, and `init`, the door of a literal (`HttpFieldName from "X-Made-By"`), make. Each has one representation:
+// text that spells a common name, in any case, or a common value exactly, is that case, so a name or a value compares by its
+// case, and a common one is written from a literal with no allocation.
+
+/// Why a part of an answer cannot be made.
+public enum HttpFieldError implements Error
+	/// A field's name holds a byte that is no token's (RFC 9110 §5.1), or none.
+	invalidName
+	/// A field's value holds a CR, an LF or a NUL, which would end its line or the head (RFC 9110 §5.5).
+	invalidValue
+	/// The field is one the connection states itself: Content-Length, Connection, Transfer-Encoding or Date.
+	statedByTheConnection
+end 'HttpFieldError'
+
+let NulByte = 0 as Byte
+
+let CarriageReturnByte = 13 as Byte
+
+let LineFeedByte = 10 as Byte
+
+/// The text of a field's name that is no common one: token bytes only, as it is sent, compared and hashed without regard to
+/// case. Only `HttpFieldName.of` and `HttpFieldName from` make one.
+public type HttpCustomName
+	let text as String
+
+	static function over(consumes text String) returns HttpCustomName
+		return HttpCustomName{text: text}
+	end 'over'
+end 'HttpCustomName'
+
+/// A field's name (RFC 9110 §5.1): a common one, or `custom` with its text. `HttpFieldName.of(text)` checks run-time text;
+/// `HttpFieldName from "X-Made-By"` is the door of a literal, which is not checked. Either gives the common case for text that
+/// spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals
+/// another and hashes as it does whatever their case.
+public union HttpFieldName implements core.Equatable, core.Hashable, InitableFromStringLiteral
+	/// `Accept`.
+	accept
+	/// `Accept-Encoding`.
+	acceptEncoding
+	/// `Accept-Language`.
+	acceptLanguage
+	/// `Authorization`.
+	authorization
+	/// `Cache-Control`.
+	cacheControl
+	/// `Connection`.
+	connection
+	/// `Content-Disposition`.
+	contentDisposition
+	/// `Content-Encoding`.
+	contentEncoding
+	/// `Content-Length`.
+	contentLength
+	/// `Content-Type`.
+	contentType
+	/// `Cookie`.
+	cookie
+	/// `Date`.
+	date
+	/// `ETag`.
+	etag
+	/// `Expires`.
+	expires
+	/// `Host`.
+	host
+	/// `If-Modified-Since`.
+	ifModifiedSince
+	/// `If-None-Match`.
+	ifNoneMatch
+	/// `Last-Modified`.
+	lastModified
+	/// `Location`.
+	location
+	/// `Origin`.
+	origin
+	/// `Range`.
+	range
+	/// `Referer`.
+	referer
+	/// `Server`.
+	server
+	/// `Set-Cookie`.
+	setCookie
+	/// `Transfer-Encoding`.
+	transferEncoding
+	/// `User-Agent`.
+	userAgent
+	/// `Vary`.
+	vary
+	/// `X-Forwarded-For`.
+	xForwardedFor
+	/// A name that is no common one.
+	custom(name HttpCustomName)
+
+	/// The name `name`, or `invalidName` where it is empty or holds a byte that is no token's; the common case where it spells
+	/// a common name, in any case.
+	public static function of(name String) returns HttpFieldName throws HttpFieldError
+		if not isToken(name) then throw HttpFieldError.invalidName
+		return HttpFieldName.init(name)
+	end 'of'
+
+	// init is the door of a literal, `HttpFieldName from "X-Made-By"`: the text is not checked, and the common case is given
+	// where it spells a common name.
+	static function init(value String) returns Self
+		let bytes = value.toByteArray()
+		return nameAt(bytes, start: 0, upTo: bytes.count())
+	end 'init'
+
+	/// The name as it is sent: a common one's usual spelling, a custom one's text.
+	public function name() returns String
+		return match self 'n'
+			accept gives "Accept"
+			acceptEncoding gives "Accept-Encoding"
+			acceptLanguage gives "Accept-Language"
+			authorization gives "Authorization"
+			cacheControl gives "Cache-Control"
+			connection gives "Connection"
+			contentDisposition gives "Content-Disposition"
+			contentEncoding gives "Content-Encoding"
+			contentLength gives "Content-Length"
+			contentType gives "Content-Type"
+			cookie gives "Cookie"
+			date gives "Date"
+			etag gives "ETag"
+			expires gives "Expires"
+			host gives "Host"
+			ifModifiedSince gives "If-Modified-Since"
+			ifNoneMatch gives "If-None-Match"
+			lastModified gives "Last-Modified"
+			location gives "Location"
+			origin gives "Origin"
+			range gives "Range"
+			referer gives "Referer"
+			server gives "Server"
+			setCookie gives "Set-Cookie"
+			transferEncoding gives "Transfer-Encoding"
+			userAgent gives "User-Agent"
+			vary gives "Vary"
+			xForwardedFor gives "X-Forwarded-For"
+			custom(spelled) gives spelled.text.clone()
+		end 'n'
+	end 'name'
+
+	/// Whether `other` is the same name: the same common case, or two custom names whose text is the same without regard to case.
+	public function equals(other HttpFieldName) returns bool
+		if self.ordinal != other.ordinal then return false
+		return match self 'mine'
+			custom(mine) gives other.isCustomNamed(mine.text)
+			accept or
+			acceptEncoding or
+			acceptLanguage or
+			authorization or
+			cacheControl or
+			connection or
+			contentDisposition or
+			contentEncoding or
+			contentLength or
+			contentType or
+			cookie or
+			date or
+			etag or
+			expires or
+			host or
+			ifModifiedSince or
+			ifNoneMatch or
+			lastModified or
+			location or
+			origin or
+			range or
+			referer or
+			server or
+			setCookie or
+			transferEncoding or
+			userAgent or
+			vary or
+			xForwardedFor gives true
+		end 'mine'
+	end 'equals'
+
+	// isCustomNamed is whether this is a custom name whose text is `text` without regard to case.
+	function isCustomNamed(text String) returns bool
+		return match self 'n'
+			custom(spelled) gives sameName(spelled.text, other: text)
+			accept or
+			acceptEncoding or
+			acceptLanguage or
+			authorization or
+			cacheControl or
+			connection or
+			contentDisposition or
+			contentEncoding or
+			contentLength or
+			contentType or
+			cookie or
+			date or
+			etag or
+			expires or
+			host or
+			ifModifiedSince or
+			ifNoneMatch or
+			lastModified or
+			location or
+			origin or
+			range or
+			referer or
+			server or
+			setCookie or
+			transferEncoding or
+			userAgent or
+			vary or
+			xForwardedFor gives false
+		end 'n'
+	end 'isCustomNamed'
+
+	/// A hash that equal names share: a common name's spelling, a custom name's text without regard to case.
+	public function hash() returns core.HashValue
+		match self 'n'
+			custom(spelled) then return spelled.text.toLower().hash()
+			accept or
+			acceptEncoding or
+			acceptLanguage or
+			authorization or
+			cacheControl or
+			connection or
+			contentDisposition or
+			contentEncoding or
+			contentLength or
+			contentType or
+			cookie or
+			date or
+			etag or
+			expires or
+			host or
+			ifModifiedSince or
+			ifNoneMatch or
+			lastModified or
+			location or
+			origin or
+			range or
+			referer or
+			server or
+			setCookie or
+			transferEncoding or
+			userAgent or
+			vary or
+			xForwardedFor then return self.name().hash()
+		end 'n'
+	end 'hash'
+
+	// matchesAt is whether a field's name, the bytes from start to upTo, is this name, without regard to the case of either:
+	// a common name is compared with its spelling, a custom one with its text, in place.
+	function matchesAt(bytes ByteArray, start Count, upTo Count) returns bool
+		return match self 'n'
+			custom(spelled) gives namesMatch(bytes, start: start, upTo: upTo, name: spelled.text)
+			accept or
+			acceptEncoding or
+			acceptLanguage or
+			authorization or
+			cacheControl or
+			connection or
+			contentDisposition or
+			contentEncoding or
+			contentLength or
+			contentType or
+			cookie or
+			date or
+			etag or
+			expires or
+			host or
+			ifModifiedSince or
+			ifNoneMatch or
+			lastModified or
+			location or
+			origin or
+			range or
+			referer or
+			server or
+			setCookie or
+			transferEncoding or
+			userAgent or
+			vary or
+			xForwardedFor gives namesMatch(bytes, start: start, upTo: upTo, name: self.name())
+		end 'n'
+	end 'matchesAt'
+
+	// writeTo writes the name as it is sent at the end of `out`.
+	function writeTo(mutates out ByteArray)
+		match self 'n'
+			custom(spelled) then writeText(out, text: spelled.text)
+			accept or
+			acceptEncoding or
+			acceptLanguage or
+			authorization or
+			cacheControl or
+			connection or
+			contentDisposition or
+			contentEncoding or
+			contentLength or
+			contentType or
+			cookie or
+			date or
+			etag or
+			expires or
+			host or
+			ifModifiedSince or
+			ifNoneMatch or
+			lastModified or
+			location or
+			origin or
+			range or
+			referer or
+			server or
+			setCookie or
+			transferEncoding or
+			userAgent or
+			vary or
+			xForwardedFor then writeText(out, text: self.name())
+		end 'n'
+	end 'writeTo'
+end 'HttpFieldName'
+
+// nameAt is the name whose text is the bytes from start to upTo: the common case it spells in any case, or custom with the text.
+function nameAt(bytes ByteArray, start Count, upTo Count) returns HttpFieldName
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Accept") then return HttpFieldName.accept
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Accept-Encoding") then return HttpFieldName.acceptEncoding
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Accept-Language") then return HttpFieldName.acceptLanguage
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Authorization") then return HttpFieldName.authorization
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Cache-Control") then return HttpFieldName.cacheControl
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Connection") then return HttpFieldName.connection
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Content-Disposition") 'contentDisposition'
+		return HttpFieldName.contentDisposition
+	end 'contentDisposition'
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Content-Encoding") then return HttpFieldName.contentEncoding
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Content-Length") then return HttpFieldName.contentLength
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Content-Type") then return HttpFieldName.contentType
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Cookie") then return HttpFieldName.cookie
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Date") then return HttpFieldName.date
+	if namesMatch(bytes, start: start, upTo: upTo, name: "ETag") then return HttpFieldName.etag
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Expires") then return HttpFieldName.expires
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Host") then return HttpFieldName.host
+	if namesMatch(bytes, start: start, upTo: upTo, name: "If-Modified-Since") then return HttpFieldName.ifModifiedSince
+	if namesMatch(bytes, start: start, upTo: upTo, name: "If-None-Match") then return HttpFieldName.ifNoneMatch
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Last-Modified") then return HttpFieldName.lastModified
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Location") then return HttpFieldName.location
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Origin") then return HttpFieldName.origin
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Range") then return HttpFieldName.range
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Referer") then return HttpFieldName.referer
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Server") then return HttpFieldName.server
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Set-Cookie") then return HttpFieldName.setCookie
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Transfer-Encoding") then return HttpFieldName.transferEncoding
+	if namesMatch(bytes, start: start, upTo: upTo, name: "User-Agent") then return HttpFieldName.userAgent
+	if namesMatch(bytes, start: start, upTo: upTo, name: "Vary") then return HttpFieldName.vary
+	if namesMatch(bytes, start: start, upTo: upTo, name: "X-Forwarded-For") then return HttpFieldName.xForwardedFor
+	let text = try bytes.slice(start as ElementIndex, endIndex: upTo as ElementIndex) otherwise panic("nameAt: a name lies in its bytes")
+	return HttpFieldName.custom(HttpCustomName.over(String.from(text)))
+end 'nameAt'
+
+// sameName is whether two names are the same without regard to case.
+function sameName(name String, other String) returns bool
+	let bytes = other.toByteArray()
+	return namesMatch(bytes, start: 0, upTo: bytes.count(), name: name)
+end 'sameName'
+
+/// The text of a field's value that is no common one: no CR, LF or NUL. Only `HttpFieldValue.of` and `HttpFieldValue from`
+/// make one.
+public type HttpCustomValue
+	let text as String
+
+	static function over(consumes text String) returns HttpCustomValue
+		return HttpCustomValue{text: text}
+	end 'over'
+end 'HttpCustomValue'
+
+/// A field's value (RFC 9110 §5.5): a common one, the content types each with its usual charset, or `text` with its text.
+/// `HttpFieldValue.of(text)` checks run-time text; `HttpFieldValue from "max-age=60"` is the door of a literal, which is not
+/// checked. Either gives the common case for text that is a common value exactly, so a value compares and hashes by its case.
+public union HttpFieldValue implements core.Equatable, core.Hashable, InitableFromStringLiteral
+	/// `text/plain; charset=utf-8`.
+	plainText
+	/// `text/html; charset=utf-8`.
+	html
+	/// `text/css; charset=utf-8`.
+	css
+	/// `text/javascript; charset=utf-8`.
+	javascript
+	/// `application/json`, whose text is UTF-8 by its definition (RFC 8259 §8.1).
+	json
+	/// `application/octet-stream`.
+	octetStream
+	/// `application/x-www-form-urlencoded`.
+	formUrlEncoded
+	/// `no-cache`.
+	noCache
+	/// `no-store`.
+	noStore
+	/// A value that is no common one.
+	text(value HttpCustomValue)
+
+	/// The value `value`, or `invalidValue` where it holds a CR, an LF or a NUL; the common case where it is a common value.
+	public static function of(value String) returns HttpFieldValue throws HttpFieldError
+		for b in value.bytes() 'eachByte'
+			if b == CarriageReturnByte or b == LineFeedByte or b == NulByte then throw HttpFieldError.invalidValue
+		end 'eachByte'
+		return HttpFieldValue.init(value)
+	end 'of'
+
+	// init is the door of a literal, `HttpFieldValue from "max-age=60"`: the text is not checked, and the common case is given
+	// where it is a common value exactly.
+	static function init(value String) returns Self
+		let bytes = value.toByteArray()
+		return valueAt(bytes, start: 0, upTo: bytes.count())
+	end 'init'
+
+	/// The value as it is sent.
+	public function value() returns String
+		return match self 'v'
+			plainText gives "text/plain; charset=utf-8"
+			html gives "text/html; charset=utf-8"
+			css gives "text/css; charset=utf-8"
+			javascript gives "text/javascript; charset=utf-8"
+			json gives "application/json"
+			octetStream gives "application/octet-stream"
+			formUrlEncoded gives "application/x-www-form-urlencoded"
+			noCache gives "no-cache"
+			noStore gives "no-store"
+			text(spelled) gives spelled.text.clone()
+		end 'v'
+	end 'value'
+
+	/// Whether `other` is the same value: the same common case, or two values of the same text.
+	public function equals(other HttpFieldValue) returns bool
+		if self.ordinal != other.ordinal then return false
+		return match self 'mine'
+			text(mine) gives other.isText(mine.text)
+			plainText or
+			html or
+			css or
+			javascript or
+			json or
+			octetStream or
+			formUrlEncoded or
+			noCache or
+			noStore gives true
+		end 'mine'
+	end 'equals'
+
+	/// A hash that equal values share: a common value's text, or the text of another.
+	public function hash() returns core.HashValue
+		match self 'v'
+			text(spelled) then return spelled.text.hash()
+			plainText or
+			html or
+			css or
+			javascript or
+			json or
+			octetStream or
+			formUrlEncoded or
+			noCache or
+			noStore then return self.value().hash()
+		end 'v'
+	end 'hash'
+
+	// isText is whether this is a value of other text whose text is `text`.
+	function isText(text String) returns bool
+		return match self 'v'
+			text(spelled) gives spelled.text == text
+			plainText or
+			html or
+			css or
+			javascript or
+			json or
+			octetStream or
+			formUrlEncoded or
+			noCache or
+			noStore gives false
+		end 'v'
+	end 'isText'
+
+	// writeTo writes the value as it is sent at the end of `out`.
+	function writeTo(mutates out ByteArray)
+		match self 'v'
+			text(spelled) then writeText(out, text: spelled.text)
+			plainText or
+			html or
+			css or
+			javascript or
+			json or
+			octetStream or
+			formUrlEncoded or
+			noCache or
+			noStore then writeText(out, text: self.value())
+		end 'v'
+	end 'writeTo'
+end 'HttpFieldValue'
+
+// valueAt is the value whose text is the bytes from start to upTo: the common case it is exactly, or text with the bytes.
+function valueAt(bytes ByteArray, start Count, upTo Count) returns HttpFieldValue
+	if bytesAre(bytes, start: start, upTo: upTo, text: "text/plain; charset=utf-8") then return HttpFieldValue.plainText
+	if bytesAre(bytes, start: start, upTo: upTo, text: "text/html; charset=utf-8") then return HttpFieldValue.html
+	if bytesAre(bytes, start: start, upTo: upTo, text: "text/css; charset=utf-8") then return HttpFieldValue.css
+	if bytesAre(bytes, start: start, upTo: upTo, text: "text/javascript; charset=utf-8") 'javascript'
+		return HttpFieldValue.javascript
+	end 'javascript'
+	if bytesAre(bytes, start: start, upTo: upTo, text: "application/json") then return HttpFieldValue.json
+	if bytesAre(bytes, start: start, upTo: upTo, text: "application/octet-stream") 'octetStream'
+		return HttpFieldValue.octetStream
+	end 'octetStream'
+	if bytesAre(bytes, start: start, upTo: upTo, text: "application/x-www-form-urlencoded") 'formUrlEncoded'
+		return HttpFieldValue.formUrlEncoded
+	end 'formUrlEncoded'
+	if bytesAre(bytes, start: start, upTo: upTo, text: "no-cache") then return HttpFieldValue.noCache
+	if bytesAre(bytes, start: start, upTo: upTo, text: "no-store") then return HttpFieldValue.noStore
+	let text = try bytes.slice(start as ElementIndex, endIndex: upTo as ElementIndex) otherwise panic("valueAt: a value lies in its bytes")
+	return HttpFieldValue.text(HttpCustomValue.over(String.from(text)))
+end 'valueAt'
+
+// A field of an answer, its name and its value.
+type HttpField
+	let name as HttpFieldName
+	let value as HttpFieldValue
+
+	static function of(name HttpFieldName, value HttpFieldValue) returns HttpField
+		return HttpField{name: name.clone(), value: value.clone()}
+	end 'of'
+end 'HttpField'
+
+typealias HttpFieldList = Array with HttpField
+
+/// The fields of an answer, in the order they were added, each sent as one line.
+public type HttpFields
+	var fields as HttpFieldList
+
+	/// No fields.
+	public static function create() returns HttpFields
+		return HttpFields{fields: HttpFieldList.create(0)}
+	end 'create'
+
+	/// Add a field, after those added before it; `statedByTheConnection` for Content-Length, Connection, Transfer-Encoding
+	/// and Date, which the connection states as the answer, its keep-alive and its clock say.
+	public function add(mutates self, name HttpFieldName, value HttpFieldValue) throws HttpFieldError
+		match name 'stated'
+			contentLength or
+			connection or
+			transferEncoding or
+			date then throw HttpFieldError.statedByTheConnection
+			accept or
+			acceptEncoding or
+			acceptLanguage or
+			authorization or
+			cacheControl or
+			contentDisposition or
+			contentEncoding or
+			contentType or
+			cookie or
+			etag or
+			expires or
+			host or
+			ifModifiedSince or
+			ifNoneMatch or
+			lastModified or
+			location or
+			origin or
+			range or
+			referer or
+			server or
+			setCookie or
+			userAgent or
+			vary or
+			xForwardedFor or
+			custom then self.fields.push(HttpField.of(name, value: value))
+		end 'stated'
+	end 'add'
+
+	// writeLines writes the fields as the lines of a head at the end of `out`.
+	function writeLines(mutates out ByteArray)
+		for field in self.fields 'each'
+			field.name.writeTo(out)
+			writeText(out, text: HeaderNameValueSeparator)
+			field.value.writeTo(out)
+			writeText(out, text: HttpLineBreak)
+		end 'each'
+	end 'writeLines'
+end 'HttpFields'
+
+/// A server's answer to a request: a final status, its fields and its body. Its reason is the status's own
+/// (`reasonPhraseOf`), its length and Connection field are the connection's to state, and a body on a status that has none
+/// (204, 304) is not sent, so every answer can be sent as it is.
+public type HttpAnswer
+	public let status as StatusCode
+	public let fields as HttpFields
+	public let body as String
+
+	/// An answer of `status` with `fields` and `body`.
+	public static function create(status StatusCode, fields HttpFields, body String) returns HttpAnswer
+		return HttpAnswer{status: status.clone(), fields: fields.clone(), body: body.clone()}
+	end 'create'
+end 'HttpAnswer'

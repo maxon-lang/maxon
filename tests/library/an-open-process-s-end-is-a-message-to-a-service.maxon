@@ -1,0 +1,454 @@
+// The raw rows that arm an open process with a posted message (__Builtins.processNotify and processNotifyCancel; rt.os.processNotify
+// and processNotifyCancel) post it to its service once, when the process has ended, as a timer's fire or a socket's readiness does,
+// whoever started the process and with no thread of the program waiting for it. This program starts children of itself that wait for
+// the end of their input and opens them by their ids: a notify is posted when its child ends; one armed on a process that has
+// ended is posted at once; one cancelled before the end is never posted, whatever the process does after; any number of notifies on
+// one process (two words of it among them) are each posted once, and one of them cancelled is not; a notify whose word is closed
+// is dropped and the process runs on; and, over and over, a notify that is cancelled as its process ends frees its entry of the event
+// queue, which another notify on a process that still runs takes again, and that one is not posted by the end of the other process
+// (a stale event of the entry's last owner must never post), until its own process ends, which posts it. A cancel is a timer's: it
+// takes back a message that is queued and has not started (one posted at once, and one that the end posted, behind a service that is
+// busy) and answers that it dropped it; the end of the service drops an armed notify, its helper ending; the program whose only
+// remaining wait is a notify of a process that runs is no deadlock (exit 92); and one that returns from main with a notify armed
+// ends, nothing waiting for the process.
+// native-only
+//> a notify is posted when its child ends: true
+//> a notify armed on an ended process is posted at once: true
+//> a notify cancelled before the end is never posted: true
+//> three notifies on one process are each posted, and a cancelled one is not: true
+//> the close of the word drops its notify and the process runs on: true
+//> a notify on a running process is not posted by the end of another, in every round: true
+//> the notify is posted when its own process ends: true
+//> a cancel takes back a message that was queued at once and has not started: true
+//> a cancel takes back a message that its busy service has not started, in every round: true
+//> the end of the service drops its notify and the process runs on: true
+//> a program that waits for nothing but a notify is no deadlock: true
+//> a program that returns from main with a notify armed ends at once: true
+
+typealias Blob = Array with Byte
+
+export typealias Amount = int(0 to 1000000)
+
+let terminator = 0 as Byte
+
+let wordBytes = 8 as Count
+
+let parentEnvironment = 1
+
+// What processNotifyCancel answers (the row's own): the message was posted, and it was dropped.
+let cancelPosted = 0 as FullRangeInt
+
+let cancelDropped = 1 as FullRangeInt
+
+// What processWait answers when its deadline passes first.
+let waitExpired = 1 as FullRangeInt
+
+let waitEnded = 0 as FullRangeInt
+
+// The deadline that shows a process still runs, in milliseconds, and the rounds of the entry that is taken again.
+let runningCheckMillis = 40 as Count
+
+let noDeadline = 0 as Count
+
+let rounds = 3 as Count
+
+// How many words, the program's own among them, a reader child, a sleeper and an armer are started with (spawnWith), how long a
+// sleeper sleeps, and the most that an armer may take to end, in milliseconds.
+let readerArguments = 2 as Count
+
+let sleeperArguments = 3 as Count
+
+let armerArguments = 4 as Count
+
+let sleeperMillis = 250 as Milliseconds
+
+let aliveLimitMillis = 1500 as Count
+
+service Watcher
+	var told as Amount
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	// ended counts the end that the runtime posted and goes on.
+	export function ended(mutates self)
+		self.told = try self.told + 1 otherwise self.told
+	end 'ended'
+
+	// endedStop counts it and ends the service, which the program waits for.
+	export function endedStop(mutates self)
+		self.told = try self.told + 1 otherwise self.told
+		self.stop()
+	end 'endedStop'
+
+	export function count() returns Amount
+		return self.told
+	end 'count'
+
+	// holdUntil keeps the service busy for as long as the open process of a word runs: what is queued behind it waits.
+	export function holdUntil(mutates self, word FullRangeInt)
+		_ = __Builtins.processWait(word, noDeadline)
+	end 'holdUntil'
+end 'Watcher'
+
+// told is how many posts the watcher has handled, asked after everything queued before the question: the runtime queues a record
+// before its arm's cancel returns, so a record that is queued is handled before the answer.
+function told(w Watcher.handle) returns Amount
+	let pending = try w.count() otherwise panic("a send to a service that runs")
+	return await pending
+end 'told'
+
+// arm arms the open process of a word with a posted message, and gives the watch.
+function arm(word FullRangeInt, consumes message PostedMessage) returns FullRangeInt
+	return __Builtins.processNotify(word, message.registered())
+end 'arm'
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// child reads its standard input to the end, which is the end of the run that the parent ends.
+function child() returns ExitCode
+	var reading = true
+	while reading 'reads'
+		if __Builtins.readStdin(65536).length() == 0 then reading = false
+	end 'reads'
+	return 0
+end 'child'
+
+// sleeper ends after a while of its own, which is what a process that nothing here ends is.
+function sleeper() returns ExitCode
+	sleep(sleeperMillis)
+	return 0
+end 'sleeper'
+
+// armer starts a child that reads its input to the end, arms a notify on it and returns from main with the notify armed, which keeps
+// nothing alive: it is ended before its child is.
+function armer() returns ExitCode
+	let handle = spawnStreaming()
+	let word = opened(handle)
+	if handle == -1 or word < 0 then return 1
+	let w = spawn Watcher.create()
+	try w.handle.holdUntil(word) otherwise panic("a send to a service that runs")
+	let watch = arm(word, message: w.post(Watcher.Message.ended))
+	w.shutdown()
+	if watch < 0 then return 2
+	return 0
+end 'armer'
+
+// spawnWith starts this program as a streaming child with a number of words after its own, and gives its handle, or -1: two of them
+// are a child that reads its input to the end, three a sleeper and four an armer.
+function spawnWith(words Count) returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	if words > readerArguments then appendToken(argv, token: "sleeper")
+	if words > sleeperArguments then appendToken(argv, token: "armer")
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawnStreaming(argv.managed, words as ElementIndex, empty.cstr(), 0, env.managed, parentEnvironment)
+end 'spawnWith'
+
+// spawnStreaming starts this program as a streaming child that reads its input to the end, and gives its handle, or -1.
+function spawnStreaming() returns FullRangeInt
+	return spawnWith(readerArguments)
+end 'spawnStreaming'
+
+// opened is the word of the open process that a streaming child is, or -1.
+function opened(handle FullRangeInt) returns FullRangeInt
+	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return -1
+	return __Builtins.processOpen(id, 0, 0)
+end 'opened'
+
+// finish ends a child: its input is closed, which it ends on, and it is waited for and let go.
+function finish(handle FullRangeInt)
+	__Builtins.subprocessCloseStdin(handle)
+	_ = __Builtins.subprocessWaitExit(handle, 0)
+	__Builtins.subprocessReleaseHandle(handle)
+end 'finish'
+
+// postedWhenItEnds arms a child's word with a message that stops its watcher and ends the child, and says whether the watcher was
+// told and the cancel found it posted.
+function postedWhenItEnds() returns bool
+	let handle = spawnStreaming()
+	let word = opened(handle)
+	if handle == -1 or word < 0 then return false
+	let w = spawn Watcher.create()
+	let done = w.stopped()
+	let watch = arm(word, message: w.post(Watcher.Message.endedStop))
+	__Builtins.subprocessCloseStdin(handle)
+	await done
+	w.wait()
+	let answer = __Builtins.processNotifyCancel(watch)
+	__Builtins.processClose(word)
+	finish(handle)
+	return watch > 0 and answer == cancelPosted
+end 'postedWhenItEnds'
+
+// postedAtOnce arms a process that has ended already, which a notify posts at once.
+function postedAtOnce() returns bool
+	let handle = spawnStreaming()
+	let word = opened(handle)
+	if handle == -1 or word < 0 then return false
+	__Builtins.subprocessCloseStdin(handle)
+	if __Builtins.processWait(word, noDeadline) != waitEnded then return false
+	let w = spawn Watcher.create()
+	let done = w.stopped()
+	let watch = arm(word, message: w.post(Watcher.Message.endedStop))
+	await done
+	w.wait()
+	let answer = __Builtins.processNotifyCancel(watch)
+	__Builtins.processClose(word)
+	finish(handle)
+	return watch > 0 and answer == cancelPosted
+end 'postedAtOnce'
+
+// neverPosted cancels a notify before its process ends, which drops the message; the process then ends and nothing is posted.
+function neverPosted() returns bool
+	let handle = spawnStreaming()
+	let word = opened(handle)
+	if handle == -1 or word < 0 then return false
+	let w = spawn Watcher.create()
+	let watch = arm(word, message: w.post(Watcher.Message.ended))
+	let answer = __Builtins.processNotifyCancel(watch)
+	__Builtins.subprocessCloseStdin(handle)
+	let ended = __Builtins.processWait(word, noDeadline)
+	let count = told(w.handle)
+	w.handle.shutdown()
+	w.wait()
+	__Builtins.processClose(word)
+	finish(handle)
+	return watch > 0 and answer == cancelDropped and ended == waitEnded and count == 0
+end 'neverPosted'
+
+// several arms three notifies on one process, two on one word and one on a second word of it, and a fourth that it cancels: the three
+// are posted, once each, and the fourth is not.
+function several() returns bool
+	let handle = spawnStreaming()
+	let word = opened(handle)
+	let other = opened(handle)
+	if handle == -1 or word < 0 or other < 0 then return false
+	let first = spawn Watcher.create()
+	let second = spawn Watcher.create()
+	let third = spawn Watcher.create()
+	let fourth = spawn Watcher.create()
+	let firstDone = first.stopped()
+	let secondDone = second.stopped()
+	let thirdDone = third.stopped()
+	let a = arm(word, message: first.post(Watcher.Message.endedStop))
+	let b = arm(word, message: second.post(Watcher.Message.endedStop))
+	let c = arm(other, message: third.post(Watcher.Message.endedStop))
+	let d = arm(word, message: fourth.post(Watcher.Message.ended))
+	let dropped = __Builtins.processNotifyCancel(d)
+	__Builtins.subprocessCloseStdin(handle)
+	await firstDone
+	await secondDone
+	await thirdDone
+	first.wait()
+	second.wait()
+	third.wait()
+	let answers = __Builtins.processNotifyCancel(a) == cancelPosted and __Builtins.processNotifyCancel(b) == cancelPosted and __Builtins.processNotifyCancel(c) == cancelPosted
+	let count = told(fourth.handle)
+	fourth.handle.shutdown()
+	fourth.wait()
+	__Builtins.processClose(word)
+	__Builtins.processClose(other)
+	finish(handle)
+	return a > 0 and b > 0 and c > 0 and d > 0 and dropped == cancelDropped and answers and count == 0
+end 'several'
+
+// closed closes the word of a notify that is armed on a process that runs on: the message is dropped, never posted, and the process
+// is still there.
+function closed() returns bool
+	let handle = spawnStreaming()
+	let word = opened(handle)
+	let again = opened(handle)
+	if handle == -1 or word < 0 or again < 0 then return false
+	let w = spawn Watcher.create()
+	let watch = arm(word, message: w.post(Watcher.Message.ended))
+	__Builtins.processClose(word)
+	let answer = __Builtins.processNotifyCancel(watch)
+	var small = ByteArray.create(wordBytes as ElementIndex)
+	let running = __Builtins.processDetails(again, small.managed, wordBytes) >= 0 and __Builtins.processWait(again, runningCheckMillis) == waitExpired
+	let count = told(w.handle)
+	w.handle.shutdown()
+	w.wait()
+	__Builtins.processClose(again)
+	finish(handle)
+	return watch > 0 and answer == cancelDropped and running and count == 0
+end 'closed'
+
+// recycled arms a notify on a child that ends and cancels it as the child ends, and arms another on a process that runs, which takes
+// the entry of the first again, and says whether the second was not posted by the end of the first: its process still runs
+// after a wait of a few milliseconds, its watcher has been told nothing, and its cancel finds the message dropped. Then, with the
+// other child ended, it arms once more and the end of that process is posted.
+function recycled() returns bool
+	let long = spawnStreaming()
+	let longWord = opened(long)
+	if long == -1 or longWord < 0 then return false
+	var clean = true
+	for _ in 0 upto rounds 'rounds'
+		let short = spawnStreaming()
+		let shortWord = opened(short)
+		if short == -1 or shortWord < 0 then return false
+		let first = spawn Watcher.create()
+		let second = spawn Watcher.create()
+		let firstWatch = arm(shortWord, message: first.post(Watcher.Message.ended))
+		__Builtins.subprocessCloseStdin(short)
+		_ = __Builtins.processNotifyCancel(firstWatch)
+		let secondWatch = arm(longWord, message: second.post(Watcher.Message.ended))
+		let stillRunning = __Builtins.processWait(longWord, runningCheckMillis) == waitExpired
+		let count = told(second.handle)
+		let answer = __Builtins.processNotifyCancel(secondWatch)
+		if not stillRunning or count != 0 or answer != cancelDropped or firstWatch <= 0 or secondWatch <= 0 then clean = false
+		first.handle.shutdown()
+		first.wait()
+		second.handle.shutdown()
+		second.wait()
+		__Builtins.processClose(shortWord)
+		finish(short)
+	end 'rounds'
+	print("a notify on a running process is not posted by the end of another, in every round: {clean}\n")
+	let w = spawn Watcher.create()
+	let done = w.stopped()
+	let watch = arm(longWord, message: w.post(Watcher.Message.endedStop))
+	__Builtins.subprocessCloseStdin(long)
+	await done
+	w.wait()
+	let answer = __Builtins.processNotifyCancel(watch)
+	__Builtins.processClose(longWord)
+	finish(long)
+	return watch > 0 and answer == cancelPosted
+end 'recycled'
+
+// takenBackAtOnce arms a process that has ended with a message to a service that is busy, so that the message is queued, and not
+// started, as the arm returns, and cancels it: the message is taken back, as a timer's fire that is queued is, and its handler never
+// runs.
+function takenBackAtOnce() returns bool
+	let target = spawnStreaming()
+	let targetWord = opened(target)
+	let blocker = spawnStreaming()
+	let blockerWord = opened(blocker)
+	if target == -1 or targetWord < 0 or blocker == -1 or blockerWord < 0 then return false
+	__Builtins.subprocessCloseStdin(target)
+	if __Builtins.processWait(targetWord, noDeadline) != waitEnded then return false
+	let w = spawn Watcher.create()
+	try w.handle.holdUntil(blockerWord) otherwise panic("a send to a service that runs")
+	let watch = arm(targetWord, message: w.post(Watcher.Message.ended))
+	let answer = __Builtins.processNotifyCancel(watch)
+	__Builtins.subprocessCloseStdin(blocker)
+	let count = told(w.handle)
+	w.handle.shutdown()
+	w.wait()
+	__Builtins.processClose(targetWord)
+	__Builtins.processClose(blockerWord)
+	finish(target)
+	finish(blocker)
+	return watch > 0 and answer == cancelDropped and count == 0
+end 'takenBackAtOnce'
+
+// takenBackLate arms a notify on a child, with a message to a service that is busy, and has the child end and a second notify on it be
+// posted, which is after the first one's own end has been seen or is about to be: the cancel of the first, whichever it finds (armed
+// still, or posted and queued behind the busy service), drops it, so its handler never runs, in every round; the second, handled, is not.
+function takenBackLate() returns bool
+	var clean = true
+	for _ in 0 upto rounds 'rounds'
+		let target = spawnStreaming()
+		let targetWord = opened(target)
+		let blocker = spawnStreaming()
+		let blockerWord = opened(blocker)
+		if target == -1 or targetWord < 0 or blocker == -1 or blockerWord < 0 then return false
+		let w = spawn Watcher.create()
+		let sync = spawn Watcher.create()
+		let synced = sync.stopped()
+		try w.handle.holdUntil(blockerWord) otherwise panic("a send to a service that runs")
+		let first = arm(targetWord, message: w.post(Watcher.Message.ended))
+		let second = arm(targetWord, message: sync.post(Watcher.Message.endedStop))
+		__Builtins.subprocessCloseStdin(target)
+		await synced
+		sync.wait()
+		let firstAnswer = __Builtins.processNotifyCancel(first)
+		let secondAnswer = __Builtins.processNotifyCancel(second)
+		__Builtins.subprocessCloseStdin(blocker)
+		let count = told(w.handle)
+		w.handle.shutdown()
+		w.wait()
+		__Builtins.processClose(targetWord)
+		__Builtins.processClose(blockerWord)
+		finish(target)
+		finish(blocker)
+		if first <= 0 or second <= 0 or firstAnswer != cancelDropped or secondAnswer != cancelPosted or count != 0 then clean = false
+	end 'rounds'
+	return clean
+end 'takenBackLate'
+
+// serviceEnds ends the service of a notify that is armed on a process that runs on: the arm is taken back and its helper ends, the
+// message is never handled, and the process is still there.
+function serviceEnds() returns bool
+	let handle = spawnStreaming()
+	let word = opened(handle)
+	if handle == -1 or word < 0 then return false
+	let w = spawn Watcher.create()
+	let watch = arm(word, message: w.post(Watcher.Message.ended))
+	w.handle.shutdown()
+	w.wait()
+	let answer = __Builtins.processNotifyCancel(watch)
+	var small = ByteArray.create(wordBytes as ElementIndex)
+	let running = __Builtins.processDetails(word, small.managed, wordBytes) >= 0 and __Builtins.processWait(word, runningCheckMillis) == waitExpired
+	__Builtins.processClose(word)
+	finish(handle)
+	return watch > 0 and answer == cancelDropped and running
+end 'serviceEnds'
+
+// quiet waits for a message of a notify that is the only thing that the program has left to wait for: nothing runs, no timer is set, and
+// the process ends only after a while of its own. The program is not a deadlock (abort 92), since a process that runs can end, and
+// the message is posted when it does.
+function quiet() returns bool
+	let handle = spawnWith(sleeperArguments)
+	let word = opened(handle)
+	if handle == -1 or word < 0 then return false
+	let w = spawn Watcher.create()
+	let done = w.stopped()
+	let watch = arm(word, message: w.post(Watcher.Message.endedStop))
+	await done
+	w.wait()
+	let answer = __Builtins.processNotifyCancel(watch)
+	__Builtins.processClose(word)
+	finish(handle)
+	return watch > 0 and answer == cancelPosted
+end 'quiet'
+
+// notKeptAlive starts a program that returns from main with a notify armed on its own child, which ends before the notify's process
+// does: an armed notify keeps nothing alive, as a timer does not.
+function notKeptAlive() returns bool
+	let handle = spawnWith(armerArguments)
+	if handle == -1 then return false
+	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	__Builtins.subprocessReleaseHandle(handle)
+	return code >= 0
+end 'notKeptAlive'
+
+function main() returns ExitCode
+	let words = CommandLine.args().count()
+	if words >= armerArguments then return armer()
+	if words >= sleeperArguments then return sleeper()
+	if words >= readerArguments then return child()
+	print("a notify is posted when its child ends: {postedWhenItEnds()}\n")
+	print("a notify armed on an ended process is posted at once: {postedAtOnce()}\n")
+	print("a notify cancelled before the end is never posted: {neverPosted()}\n")
+	print("three notifies on one process are each posted, and a cancelled one is not: {several()}\n")
+	print("the close of the word drops its notify and the process runs on: {closed()}\n")
+	print("the notify is posted when its own process ends: {recycled()}\n")
+	print("a cancel takes back a message that was queued at once and has not started: {takenBackAtOnce()}\n")
+	print("a cancel takes back a message that its busy service has not started, in every round: {takenBackLate()}\n")
+	print("the end of the service drops its notify and the process runs on: {serviceEnds()}\n")
+	print("a program that waits for nothing but a notify is no deadlock: {quiet()}\n")
+	print("a program that returns from main with a notify armed ends at once: {notKeptAlive()}\n")
+	return 0
+end 'main'

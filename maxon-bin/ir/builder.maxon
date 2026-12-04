@@ -1,0 +1,775 @@
+// blockIndex is the place of a block in the lists a builder keeps by block.
+export function blockIndex(b BlockID) returns Count
+	return try b as Count otherwise panic("ir: a block that does not exist is used")
+end 'blockIndex'
+
+// SuccessorVisitor collects the edges of a terminator, in the order of its operands: the block each goes to, in out, and
+// the arguments it passes, args[argsStart[i]] on, argsCount[i] of them.
+export type SuccessorVisitor implements TermVisitor
+	export var out as BlockIDList
+	export var argsStart as Array with Count
+	export var argsCount as Array with Count
+
+	export static function new() returns SuccessorVisitor
+		return SuccessorVisitor{out: BlockIDList.create(0), argsStart: Array.create(0), argsCount: Array.create(0)}
+	end 'new'
+
+	export function clear(mutates self)
+		out.clear()
+		argsStart.clear()
+		argsCount.clear()
+	end 'clear'
+
+	function edge(mutates self, target BlockID, start Count, count Count)
+		out.push(target)
+		argsStart.push(start)
+		argsCount.push(count)
+	end 'edge'
+
+	export function visitJump(mutates self, f IrFunction, t Term)
+		self.edge(jumpTarget(t), start: jumpArgsStart(t), count: jumpArgsCount(t))
+	end 'visitJump'
+
+	export function visitBranch(mutates self, f IrFunction, t Term)
+		self.edge(branchIfTrue(t), start: branchTrueArgsStart(t), count: branchTrueArgsCount(t))
+		self.edge(branchIfFalse(t), start: branchFalseArgsStart(t), count: branchFalseArgsCount(t))
+	end 'visitBranch'
+
+	export function visitSwitch(mutates self, f IrFunction, t Term)
+		let start = switchCasesStart(t)
+		for i in 0 upto switchCasesCount(t) 'each'
+			let at = try start + i otherwise panic("ir: a case list is out of range")
+			self.edge(f.caseAt(at).target, start: f.caseAt(at).argsStart(), count: f.caseAt(at).argsCount())
+		end 'each'
+		self.edge(switchFallback(t), start: switchFallbackArgsStart(t), count: switchFallbackArgsCount(t))
+	end 'visitSwitch'
+	export function visitRet(mutates self, f IrFunction, t Term)
+	end 'visitRet'
+	export function visitTrap(mutates self, f IrFunction, t Term)
+	end 'visitTrap'
+	export function visitThrow(mutates self, f IrFunction, t Term)
+	end 'visitThrow'
+
+	export function argsCountAt(at Count) returns borrowed Count
+		return try argsCount.get(at) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
+	end 'argsCountAt'
+
+	export function argsStartAt(at Count) returns borrowed Count
+		return try argsStart.get(at) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
+	end 'argsStartAt'
+
+	export function outAt(at Count) returns borrowed BlockID
+		return try out.get(at) otherwise panic("SuccessorVisitor.out: an index past the end")
+	end 'outAt'
+end 'SuccessorVisitor'
+
+// RenumberVisitor makes a terminator with the blocks it names in its record, not in the cases pool, renumbered.
+export type RenumberVisitor implements TermVisitor
+	export var newID as BlockIDList
+	export var out as Term
+
+	export static function new(consumes newID BlockIDList, consumes t Term) returns RenumberVisitor
+		return RenumberVisitor{newID: newID, out: t}
+	end 'new'
+
+	export function visitJump(mutates self, f IrFunction, t Term)
+		out.target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+	end 'visitJump'
+
+	export function visitBranch(mutates self, f IrFunction, t Term)
+		out.target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+		out.other = try newID.get(blockIndex(t.other)) otherwise panic("newID: index out of range")
+	end 'visitBranch'
+
+	export function visitSwitch(mutates self, f IrFunction, t Term)
+		out.target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+	end 'visitSwitch'
+	export function visitRet(mutates self, f IrFunction, t Term)
+	end 'visitRet'
+	export function visitTrap(mutates self, f IrFunction, t Term)
+	end 'visitTrap'
+	export function visitThrow(mutates self, f IrFunction, t Term)
+	end 'visitThrow'
+end 'RenumberVisitor'
+
+// failTarget is the block an instruction goes to when its check fails, or noBlock for one that has no check.
+export function failTarget(x Instr) returns BlockID
+	// Most instructions cannot fail, and asking instrCanFail first spares them the Option.
+	if not instrCanFail(x) then return noBlock
+	return match consumes instrFail(x) 'fail'
+		some(target) gives target
+		none gives noBlock
+	end 'fail'
+end 'failTarget'
+
+// setFail changes the block an instruction that can fail goes to.
+export function setFail(mutates x Instr, fail BlockID)
+	if not instrFail(x).isSome() then panic("ir: an instruction that cannot fail has no failure block")
+	x.c = fail as Index
+end 'setFail'
+
+// Builder makes the IR of one function at a time. Instructions go into the block that is named, in any order of blocks,
+// and finish gives the function with its blocks in the order they were made, one after another in a single list, minus
+// the blocks nothing reaches.
+export type Builder
+	// f is the function under construction: its slots and registers are made as it goes, and the rest is filled in by
+	// finish.
+	export var f as IrFunction
+	export var instrs as InstrList
+	export var instrBlock as BlockIDList
+	export var terms as TermList
+	// paramRegs are the parameters of the blocks, in the order they were made, and paramBlock the block of each.
+	export var paramRegs as RegList
+	export var paramBlock as BlockIDList
+	// keepsSpans is whether the functions it makes keep their instructions' spans: then pos is the span of what is being
+	// lowered, which emit gives each instruction, in spans.
+	export var keepsSpans as bool
+	export var pos as Word
+	var spans as SpanList
+
+	export static function new() returns Builder
+		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrs: InstrList.create(0), instrBlock: BlockIDList.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: BlockIDList.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0)}
+	end 'new'
+
+	// start begins a function, forgetting the one before it.
+	export function start(mutates self, decl ast.FuncID, consumes name String, paramCount Count)
+		f = IrFunction.new(decl, name: name, paramCount: paramCount)
+		instrs = InstrList.create(0)
+		instrBlock = BlockIDList.create(0)
+		terms = TermList.create(0)
+		paramRegs = RegList.create(0)
+		paramBlock = BlockIDList.create(0)
+		f.keepsSpans = keepsSpans
+		pos = noSpan
+		if keepsSpans then spans = SpanList.create(0)
+	end 'start'
+
+	// blockParam adds a parameter to the end of a block's parameters, a register that each edge into the block sets.
+	export function blockParam(mutates self, block BlockID, kind IrKind) returns Reg
+		let r = f.newReg(kind)
+		paramRegs.push(r)
+		paramBlock.push(block)
+		return r
+	end 'blockParam'
+
+	// newBlock makes a block, which comes after the blocks made before it.
+	export function newBlock(mutates self) returns BlockID
+		let n = terms.count()
+		terms.push(Term.make(TermKind.termNone))
+		return blockOf(n)
+	end 'newBlock'
+
+	// emit adds an instruction to the end of a block.
+	export function emit(mutates self, block BlockID, consumes i Instr)
+		instrs.push(i)
+		instrBlock.push(block)
+		if keepsSpans then spans.push(pos)
+	end 'emit'
+
+	// terminate ends a block.
+	export function terminate(mutates self, block BlockID, consumes t Term)
+		try terms.set(blockIndex(block), value: t) otherwise panic("terms: index out of range")
+	end 'terminate'
+
+	// terminated is whether a block has been ended.
+	export function terminated(block BlockID) returns bool
+		return (try terms.get(blockIndex(block)) otherwise panic("terms: index out of range")).kind != TermKind.termNone
+	end 'terminated'
+
+	export function str(mutates self, dst Reg, consumes text String) returns Instr
+		let n = f.strings.count()
+		f.strings.push(text)
+		return newStr(dst, text: indexOf(n), character: false)
+	end 'str'
+
+	// failure puts the site and then the message of a checked element entry's panic in the strings, and gives the index
+	// of the site, the failure the entry carries.
+	export function failure(mutates self, consumes site String, consumes message String) returns Index
+		let n = f.strings.count()
+		f.strings.push(site)
+		f.strings.push(message)
+		return indexOf(n)
+	end 'failure'
+
+	// character is a Str of a character literal's text (runtime/characters.maxon).
+	export function character(mutates self, dst Reg, consumes text String) returns Instr
+		let n = f.strings.count()
+		f.strings.push(text)
+		return newStr(dst, text: indexOf(n), character: true)
+	end 'character'
+
+	// callImport calls the DLL import name with the words args; the name is one of the function's strings.
+	export function callImport(mutates self, dst Reg, name String, args RegList) returns Instr
+		let n = f.strings.count()
+		f.strings.push(name.clone())
+		let start = self.arguments(args)
+		return newCallImport(dst, name: indexOf(n), argsStart: start, argsCount: regOf(args.count()))
+	end 'callImport'
+
+	// compareExchange compares and exchanges the word at an address: args are the address, the word expected and the word
+	// desired.
+	export function compareExchange(mutates self, dst Reg, args RegList) returns Instr
+		let start = self.arguments(args)
+		return newCompareExchange(dst, argsStart: start, argsCount: regOf(args.count()))
+	end 'compareExchange'
+
+	// carry is the word or the carry op of args: left, right and a carry or borrow in.
+	export function carry(mutates self, dst Reg, op CarryOp, args RegList) returns Instr
+		let start = self.arguments(args)
+		return newCarry(dst, op: op, argsStart: start, argsCount: regOf(args.count()))
+	end 'carry'
+
+	// vecSha is a SHA-256 instruction of the vectors args.
+	export function vecSha(mutates self, dst Reg, op VecShaOp, args RegList) returns Instr
+		let start = self.arguments(args)
+		return newVecSha(dst, op: op, argsStart: start, argsCount: regOf(args.count()))
+	end 'vecSha'
+
+	// syscall calls the kernel: args are the system call's number and then its words.
+	export function syscall(mutates self, dst Reg, args RegList) returns Instr
+		let start = self.arguments(args)
+		return newSyscall(dst, argsStart: start, argsCount: regOf(args.count()))
+	end 'syscall'
+
+	// callCode calls the code at an address with words: args are the address and then the words.
+	export function callCode(mutates self, dst Reg, args RegList) returns Instr
+		let start = self.arguments(args)
+		return newCallCode(dst, argsStart: start, argsCount: regOf(args.count()))
+	end 'callCode'
+
+	// callHost calls the code at an address by the host's convention: args are the address and then the words.
+	export function callHost(mutates self, dst Reg, args RegList) returns Instr
+		let start = self.arguments(args)
+		return newCallHost(dst, argsStart: start, argsCount: regOf(args.count()))
+	end 'callHost'
+
+	// arguments adds the registers of a call to the pool and gives where they start.
+	function arguments(mutates self, args RegList) returns Reg
+		let start = regOf(f.args.count())
+		f.args.append(args.clone())
+		return start
+	end 'arguments'
+
+	// callArguments adds the arguments of a call of a function to the pool, with which of them are floats to the float
+	// pool, and gives where they start.
+	function callArguments(mutates self, args RegList, floats FloatMask) returns Reg
+		let start = self.arguments(args)
+		if args.count() > 0 'some'
+			f.keepFloats(try start as Count otherwise panic("ir: arguments before the pool"), mask: floats)
+		end 'some'
+		return start
+	end 'callArguments'
+
+	// edgeArguments adds the arguments of an edge to the pool and gives where they start.
+	function edgeArguments(mutates self, args RegList) returns Index
+		let start = indexOf(f.args.count())
+		f.args.append(args.clone())
+		return start
+	end 'edgeArguments'
+
+	// jumpWith is a jump to target that passes args to its parameters.
+	export function jumpWith(mutates self, target BlockID, args RegList) returns Term
+		return newJumpWith(target, argsStart: self.edgeArguments(args), argsCount: indexOf(args.count()))
+	end 'jumpWith'
+
+	// branchWith is a branch on cond to ifTrue, passing trueArgs, or to ifFalse, passing falseArgs.
+	export function branchWith(mutates self, cond Reg, ifTrue BlockID, trueArgs RegList, ifFalse BlockID, falseArgs RegList) returns Term
+		let start = self.edgeArguments(trueArgs)
+		_ = self.edgeArguments(falseArgs)
+		return newBranchWith(cond, ifTrue: ifTrue, trueArgsStart: start, trueArgsCount: indexOf(trueArgs.count()), ifFalse: ifFalse, falseArgsCount: indexOf(falseArgs.count()))
+	end 'branchWith'
+
+	function callee(mutates self, target ast.FuncID) returns Index
+		let n = f.callees.count()
+		f.callees.push(target)
+		return indexOf(n)
+	end 'callee'
+
+	export function typed(mutates self, ty ast.TypeID) returns Index
+		let n = f.types.count()
+		f.types.push(ty)
+		return indexOf(n)
+	end 'typed'
+
+	// call calls a function, whose float signature is sig; dst is noReg for one whose value nothing reads.
+	export function call(mutates self, dst Reg, target ast.FuncID, args RegList, sig FloatSignature) returns Instr
+		return self.throwingCall(dst, target: target, args: args, err: noReg, sig: sig)
+	end 'call'
+
+	// throwingCall calls a function that throws, whose error err receives.
+	export function throwingCall(mutates self, dst Reg, target ast.FuncID, args RegList, err Reg, sig FloatSignature) returns Instr
+		let at = self.callee(target)
+		let start = self.callArguments(args, floats: sig.args)
+		return newCall(dst, callee: at, argsStart: start, argsCount: regOf(args.count()), errReg: err, floatResult: sig.result)
+	end 'throwingCall'
+
+	// callRuntime calls a runtime entry. routine is the function the entry stores to call later, noFunc for every entry
+	// but the one that makes a service and the one that gives a service its ending; proven is the flag of an element's entry whose index is proved in range.
+	export function callRuntime(mutates self, dst Reg, symbol Rt, args RegList, routine ast.FuncID, proven bool) returns Instr
+		let start = self.arguments(args)
+		var stored = noRoutine
+		if routine != ast.noFunc then stored = self.callee(routine)
+		return newCallRuntime(dst, symbol: symbol, argsStart: start, argsCount: regOf(args.count()), routine: stored, proven: proven)
+	end 'callRuntime'
+
+	// body adds the body of a `when` or of a closure to the function, which the instruction that schedules or makes it
+	// names by the index this gives.
+	export function body(mutates self, consumes body IrFunction) returns Count
+		let n = f.bodies.count()
+		f.bodies.push(body)
+		return n
+	end 'body'
+
+	// closureInstr makes a closure of a body that body added, holding the captures.
+	export function closureInstr(mutates self, dst Reg, body Count, captures RegList) returns Instr
+		let start = self.arguments(captures)
+		return newClosure(dst, body: body, capturesStart: start, capturesCount: regOf(captures.count()))
+	end 'closureInstr'
+
+	// funcValueInstr makes a closure of a function, which captures nothing.
+	export function funcValueInstr(mutates self, dst Reg, fn ast.FuncID) returns Instr
+		return newFuncValue(dst, callee: self.callee(fn))
+	end 'funcValueInstr'
+
+	// codeAddressInstr gives the address of a function's code.
+	export function codeAddressInstr(mutates self, dst Reg, fn ast.FuncID) returns Instr
+		return newCodeAddress(dst, callee: self.callee(fn))
+	end 'codeAddressInstr'
+
+	// callValueInstr calls the closure in target with args, by the float signature sig of its function type.
+	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature) returns Instr
+		var all = RegList.create(0)
+		all.push(target)
+		all.append(args.clone())
+		let start = self.callArguments(all, floats: sig.args)
+		return newCallValue(dst, argsStart: start, argsCount: regOf(all.count()), floatResult: sig.result)
+	end 'callValueInstr'
+
+	// asyncInstr starts target with args as a coroutine and gives its promise in dst. Its arguments are words, which the
+	// checker holds to: no float is passed to a coroutine.
+	export function asyncInstr(mutates self, dst Reg, target ast.FuncID, args RegList) returns Instr
+		let at = self.callee(target)
+		let start = self.arguments(args)
+		return newAsync(dst, callee: at, argsStart: start, argsCount: regOf(args.count()))
+	end 'asyncInstr'
+
+	// whenInstr schedules a behaviour that body added on serviceRecord, the record of its service.
+	export function whenInstr(mutates self, behaviour Count, serviceRecord Reg, captures RegList) returns Instr
+		let start = self.arguments(argsOf1(serviceRecord))
+		f.args.append(captures.clone())
+		return newWhen(noReg, body: behaviour, serviceStart: start, serviceCount: regOf(1), capturesCount: indexOf(captures.count()))
+	end 'whenInstr'
+
+	// postedWhenInstr makes the record of a posted message's behaviour that body added, which it gives in dst: no acquire
+	// queues it.
+	export function postedWhenInstr(mutates self, dst Reg, behaviour Count, serviceRecord Reg, captures RegList) returns Instr
+		let start = self.arguments(argsOf1(serviceRecord))
+		f.args.append(captures.clone())
+		return newWhen(dst, body: behaviour, serviceStart: start, serviceCount: regOf(1), capturesCount: indexOf(captures.count()))
+	end 'postedWhenInstr'
+
+	// table adds the table of an interface value to the function, once however many boxes name it.
+	function table(mutates self, consumes t WitnessTable) returns Index
+		return indexOf(f.tableIndex(t))
+	end 'table'
+
+	// datum gives the constant d, which the function holds once however many reads name it.
+	export function datum(mutates self, dst Reg, consumes d Datum) returns Instr
+		return newDatum(dst, item: f.datumIndex(d))
+	end 'datum'
+
+	// box makes an interface value of the table t and the value in src, which the box owns.
+	export function box(mutates self, dst Reg, consumes t WitnessTable, src Reg) returns Instr
+		return newBox(dst, table: self.table(t), value: src)
+	end 'box'
+
+	// frameBox makes an interface value of the table t and the value src in a frame box of its own.
+	export function frameBox(mutates self, dst Reg, consumes t WitnessTable, src Reg) returns Instr
+		let index = self.table(t)
+		return newFrameBox(dst, table: index, value: src, box: f.newFrameBox())
+	end 'frameBox'
+
+	// frameArea gives the address of a frame area of words words of its own, the box of a lent tuple of as many elements.
+	export function frameArea(mutates self, dst Reg, words Count) returns Instr
+		return newFrameArea(dst, words: words, box: f.newFrameBoxes(frameAreaBoxes(words)))
+	end 'frameArea'
+
+	// callWitness calls the method in place slot of the table of the interface value recv, with the value it holds given as
+	// conv says, and args, by the float signature sig of the requirement; err is noReg for a method that does not throw.
+	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature) returns Instr
+		var all = RegList.create(0)
+		all.push(recv)
+		all.append(args.clone())
+		let start = self.callArguments(all, floats: sig.args)
+		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(all.count()), errReg: err, floatResult: sig.result)
+	end 'callWitness'
+
+	// drop drops the owned value in a register, such as a temporary that nothing took, a removed element, or the old
+	// value of a place just read. Dropping a value drops what it owns, deeply by type, and a place that holds no value
+	// is dropped as a no-op, so a drop at the end of a scope needs no knowledge of the path that led there.
+	export function drop(mutates self, src Reg, ty ast.TypeID) returns Instr
+		return newDrop(src, ty: self.typed(ty))
+	end 'drop'
+
+	// dropSlot drops what a slot owns, if anything, and leaves it empty.
+	export function dropSlot(mutates self, slot Count, ty ast.TypeID) returns Instr
+		return newDropSlot(slot, ty: self.typed(ty))
+	end 'dropSlot'
+
+	// dropAt drops what the address holds, if anything, and leaves it empty: the old value of a field, an element or a
+	// mutates parameter that is about to be assigned.
+	export function dropAt(mutates self, addr Reg, ty ast.TypeID) returns Instr
+		return newDropAt(addr, ty: self.typed(ty))
+	end 'dropAt'
+
+	// copy is a deep copy of the owned value in src, which is left as it is: a new box for each record, union and array
+	// inside it, and a new string for each string that is not in the executable, so every part of the copy has an owner
+	// of its own to free it. A frozen value or a service reference copies as another owner of the same box. ty is the type of
+	// the value, with an instance's type arguments applied, which is what tells the copy where the managed words of each
+	// box are.
+	export function copy(mutates self, dst Reg, src Reg, ty ast.TypeID) returns Instr
+		return newCopy(dst, src: src, ty: self.typed(ty))
+	end 'copy'
+
+	// switch is a terminator that goes to the target of the value that matches, or to def, passing no arguments.
+	export function switch(mutates self, value Reg, values WordList, targets BlockIDList, def BlockID) returns Term
+		var counts as Array with Count
+		counts = Array.create(values.count())
+		return self.switchWith(value, values: values, targets: targets, caseArgs: RegList.create(0), caseArgCounts: counts, def: def, defArgs: RegList.create(0))
+	end 'switch'
+
+	// switchWith is a switch whose case i passes the next caseArgCounts[i] of caseArgs to its target, and whose fallback
+	// passes defArgs to def.
+	export function switchWith(mutates self, value Reg, values WordList, targets BlockIDList, caseArgs RegList, caseArgCounts Array with Count, def BlockID, defArgs RegList) returns Term
+		return self.switchOf(false, value: value, values: values, targets: targets, caseArgs: caseArgs, caseArgCounts: caseArgCounts, def: def, defArgs: defArgs)
+	end 'switchWith'
+
+	// indexedSwitchWith is switchWith for a switch of consecutive values, from the first on, that native code makes an
+	// indexed jump of.
+	export function indexedSwitchWith(mutates self, value Reg, values WordList, targets BlockIDList, caseArgs RegList, caseArgCounts Array with Count, def BlockID, defArgs RegList) returns Term
+		return self.switchOf(true, value: value, values: values, targets: targets, caseArgs: caseArgs, caseArgCounts: caseArgCounts, def: def, defArgs: defArgs)
+	end 'indexedSwitchWith'
+
+	function switchOf(mutates self, indexed bool, value Reg, values WordList, targets BlockIDList, caseArgs RegList, caseArgCounts Array with Count, def BlockID, defArgs RegList) returns Term
+		let first = f.cases.count()
+		var at = self.edgeArguments(caseArgs)
+		for i in 0 upto values.count() 'each'
+			let count = indexOf(try caseArgCounts.get(i) otherwise panic("caseArgCounts: index out of range"))
+			f.cases.push(SwitchCase.make(values.get(i), target: try targets.get(i) otherwise panic("targets: index out of range"), args: at, argCount: count))
+			at = try at + count otherwise panic("ir: a switch passes more arguments than an index can name")
+		end 'each'
+		let defStart = self.edgeArguments(defArgs)
+		return newSwitchWith(indexed, value: value, casesFirst: indexOf(first), casesCount: indexOf(values.count()), fallback: def, fallbackArgsStart: defStart, fallbackArgsCount: indexOf(defArgs.count()))
+	end 'switchOf'
+
+	// groupParams lists the parameters of the blocks block by block, in the order each block's were made: those of block b
+	// are out[start[b]] up to, not including, out[start[b + 1]].
+	function groupParams(start Array with Count) returns RegList
+		let n = terms.count()
+		var out = RegList.create(try start.get(n) otherwise panic("start: index out of range"))
+		var fill as Array with Count
+		fill = Array.create(0)
+		for blk in 0 upto n 'starts'
+			fill.push(try start.get(blk) otherwise panic("start: index out of range"))
+		end 'starts'
+		for i in 0 upto paramRegs.count() 'each'
+			let blk = blockIndex(try paramBlock.get(i) otherwise panic("paramBlock: index out of range"))
+			try out.set(try fill.get(blk) otherwise panic("fill: index out of range"), value: paramRegs.get(i)) otherwise panic("out: index out of range")
+			try fill.set(blk, value: try (try fill.get(blk) otherwise panic("fill: index out of range")) + 1 otherwise panic("ir: a function has too many block parameters")) otherwise panic("fill: index out of range")
+		end 'each'
+		return out
+	end 'groupParams'
+
+	// paramStarts are where the parameters of each block start in the list groupParams makes, and how many there are in all
+	// at the end.
+	function paramStarts() returns Array with Count
+		let n = terms.count()
+		var start as Array with Count
+		start = Array.create(n + 1)
+		for i in 0 upto paramBlock.count() 'count'
+			let at = try blockIndex(paramBlock.get(i)) + 1 otherwise panic("ir: too many blocks")
+			try start.set(at, value: try (try start.get(at) otherwise panic("start: index out of range")) + 1 otherwise panic("ir: a block has too many parameters")) otherwise panic("start: index out of range")
+		end 'count'
+		for blk in 0 upto n 'sum'
+			try start.set(blk + 1, value: try (try start.get(blk + 1) otherwise panic("start: index out of range")) + (try start.get(blk) otherwise panic("start: index out of range")) otherwise panic("ir: a function has too many block parameters")) otherwise panic("start: index out of range")
+		end 'sum'
+		return start
+	end 'paramStarts'
+
+	// failEdges lists, for each block, the blocks its instructions can fail to: those of block b are
+	// edges[edgeStart[b]] up to, not including, edges[edgeStart[b + 1]].
+	function failEdges(edgeStart Array with Count) returns BlockIDList
+		let n = terms.count()
+		var edges = BlockIDList.create(try edgeStart.get(n) otherwise panic("edgeStart: index out of range"))
+		var fill as Array with Count
+		fill = Array.create(0)
+		for blk in 0 upto n 'starts'
+			fill.push(try edgeStart.get(blk) otherwise panic("edgeStart: index out of range"))
+		end 'starts'
+		for i in 0 upto instrs.count() 'each'
+			let target = failTarget(instrs.get(i))
+			if target != noBlock 'fails'
+				let blk = blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
+				let at = try fill.get(blk) otherwise panic("fill: index out of range")
+				try edges.set(at, value: target) otherwise panic("edges: index out of range")
+				try fill.set(blk, value: try at + 1 otherwise panic("ir: a function has too many failure edges")) otherwise panic("fill: index out of range")
+			end 'fails'
+		end 'each'
+		return edges
+	end 'failEdges'
+
+	// markReachable finds the blocks that the entry reaches.
+	function markReachable() returns Array with bool
+		let n = terms.count()
+		if n == 0 then panic("ir: a function has no blocks")
+		var edgeStart as Array with Count
+		edgeStart = Array.create(n + 1)
+		for i in 0 upto instrs.count() 'count'
+			if failTarget(instrs.get(i)) != noBlock 'fails'
+				let at = try blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")) + 1 otherwise panic("ir: too many blocks")
+				try edgeStart.set(at, value: try (try edgeStart.get(at) otherwise panic("edgeStart: index out of range")) + 1 otherwise panic("ir: a block has too many failure edges")) otherwise panic("edgeStart: index out of range")
+			end 'fails'
+		end 'count'
+		for blk in 0 upto n 'sum'
+			try edgeStart.set(blk + 1, value: try (try edgeStart.get(blk + 1) otherwise panic("edgeStart: index out of range")) + (try edgeStart.get(blk) otherwise panic("edgeStart: index out of range")) otherwise panic("ir: a function has too many failure edges")) otherwise panic("edgeStart: index out of range")
+		end 'sum'
+		let edges = self.failEdges(edgeStart)
+		var reached as Array with bool
+		reached = Array.create(n)
+		var work = BlockIDList.create(0)
+		work.push(0 as BlockID)
+		try reached.set(0, value: true) otherwise panic("reached: index out of range")
+		// The arguments of lazy parameters are entered by nothing until the expansion copies the callee's body in.
+		for r in 0 upto f.lazyRegions.count() 'regions'
+			markRoot(reached, work: work, root: f.lazyRegions.get(r).entry)
+			markRoot(reached, work: work, root: f.lazyRegions.get(r).release)
+		end 'regions'
+		var next = SuccessorVisitor.new()
+		while work.count() > 0 'walk'
+			let blk = blockIndex(work.pop())
+			next.clear()
+			visitTerm(next, f: f, t: try terms.get(blk) otherwise panic("terms: index out of range"))
+			let after = try blk + 1 otherwise panic("ir: too many blocks")
+			for at in (try edgeStart.get(blk) otherwise panic("edgeStart: index out of range")) upto (try edgeStart.get(after) otherwise panic("edgeStart: index out of range")) 'fails'
+				next.out.push(try edges.get(at) otherwise panic("edges: index out of range"))
+			end 'fails'
+			for i in 0 upto next.out.count() 'visit'
+				let target = blockIndex(next.out.get(i))
+				if not (try reached.get(target) otherwise panic("reached: index out of range")) 'new'
+					try reached.set(target, value: true) otherwise panic("reached: index out of range")
+					work.push(next.out.get(i))
+				end 'new'
+			end 'visit'
+		end 'walk'
+		return reached
+	end 'markReachable'
+
+	// edgesInto counts the edges into each block from the reached blocks, the entry's from the caller too.
+	function edgesInto(reached Array with bool) returns Array with Count
+		let n = terms.count()
+		var into as Array with Count
+		into = Array.create(n)
+		try into.set(0, value: 1) otherwise panic("into: index out of range")
+		var next = SuccessorVisitor.new()
+		for blk in 0 upto n 'blocks'
+			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
+				next.clear()
+				visitTerm(next, f: f, t: terms.get(blk))
+				for e in 0 upto next.out.count() 'edges'
+					let target = blockIndex(next.out.get(e))
+					try into.set(target, value: try (try into.get(target) otherwise panic("into: index out of range")) + 1 otherwise panic("ir: a block has too many edges in")) otherwise panic("into: index out of range")
+				end 'edges'
+			end 'live'
+		end 'blocks'
+		for i in 0 upto instrs.count() 'fails'
+			let target = failTarget(instrs.get(i))
+			if target != noBlock 'jumps'
+				if (try reached.get(blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))) otherwise panic("reached: index out of range")) 'live'
+					let at = blockIndex(target)
+					try into.set(at, value: try (try into.get(at) otherwise panic("into: index out of range")) + 1 otherwise panic("ir: a block has too many edges in")) otherwise panic("into: index out of range")
+				end 'live'
+			end 'jumps'
+		end 'fails'
+		return into
+	end 'edgesInto'
+
+	// splitSharedFailures gives each failure edge into a block that another edge also enters a block of its own that jumps
+	// there, since the block an instruction's failure goes to has that edge as its only one in (see verify.maxon), and
+	// gives which blocks are reached, the new ones too.
+	function splitSharedFailures(mutates self, reached Array with bool) returns Array with bool
+		let into = self.edgesInto(reached)
+		var live = reached.clone()
+		for i in 0 upto instrs.count() 'each'
+			let target = failTarget(try instrs.get(i) otherwise panic("instrs: index out of range"))
+			if target != noBlock 'fails'
+				if (try reached.get(blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))) otherwise panic("reached: index out of range")) and (try into.get(blockIndex(target)) otherwise panic("into: index out of range")) > 1 'shared'
+					let own = self.newBlock()
+					self.terminate(own, t: newJump(target))
+					var x = (try instrs.get(i) otherwise panic("instrs: index out of range")).clone()
+					setFail(x, fail: own)
+					try instrs.set(i, value: x) otherwise panic("instrs: index out of range")
+					live.push(true)
+				end 'shared'
+			end 'fails'
+		end 'each'
+		return live
+	end 'splitSharedFailures'
+
+	// finish ends the function: the blocks that nothing reaches are dropped, a failure edge into a block that another
+	// edge enters gets a block of its own (splitSharedFailures), and the blocks keep their order and are
+	// numbered from 0. The builder can start another function.
+	export function finish(mutates self) returns IrFunction
+		let found = self.markReachable()
+		let reached = self.splitSharedFailures(found)
+		let n = terms.count()
+		var counts as Array with Count
+		counts = Array.create(n)
+		for i in 0 upto instrs.count() 'perBlock'
+			let blk = blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
+			try counts.set(blk, value: try (try counts.get(blk) otherwise panic("counts: index out of range")) + 1 otherwise panic("ir: a block has too many instructions")) otherwise panic("counts: index out of range")
+		end 'perBlock'
+		var newID = BlockIDList.create(n)
+		var places as Array with Count
+		places = Array.create(n)
+		var kept = 0 as Count
+		var total = 0 as Count
+		for blk in 0 upto n 'number'
+			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
+				try newID.set(blk, value: blockOf(kept)) otherwise panic("newID: index out of range")
+				try places.set(blk, value: total) otherwise panic("places: index out of range")
+				kept = try kept + 1 otherwise panic("ir: too many blocks")
+				total = try total + (try counts.get(blk) otherwise panic("counts: index out of range")) otherwise panic("ir: a function has too many instructions")
+			end 'live'
+		end 'number'
+		let paramStart = self.paramStarts()
+		let grouped = self.groupParams(paramStart)
+		var blockParams = RegList.create(0)
+		var blocks = BlockList.create(0)
+		for blk in 0 upto n 'blocks'
+			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
+				var renumber = RenumberVisitor.new(newID.clone(), t: terms.get(blk).clone())
+				visitTerm(renumber, f: f, t: terms.get(blk))
+				let stop = try (try places.get(blk) otherwise panic("places: index out of range")) + (try counts.get(blk) otherwise panic("counts: index out of range")) otherwise panic("ir: a function has too many instructions")
+				let params = blockParams.count()
+				for at in (try paramStart.get(blk) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(blk + 1) otherwise panic("paramStart: index out of range")) 'params'
+					blockParams.push(try grouped.get(at) otherwise panic("grouped: index out of range"))
+				end 'params'
+				let paramCount = blockParams.count() - params
+				blocks.push(Block.make(try places.get(blk) otherwise panic("places: index out of range"), endAt: stop, params: params, paramCount: paramCount, term: renumber.out.clone()))
+			end 'live'
+		end 'blocks'
+		var order as Array with Count
+		order = Array.create(total)
+		for i in 0 upto instrs.count() 'order'
+			let blk = blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
+			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
+				try order.set(try places.get(blk) otherwise panic("places: index out of range"), value: i) otherwise panic("order: index out of range")
+				try places.set(blk, value: try (try places.get(blk) otherwise panic("places: index out of range")) + 1 otherwise panic("ir: a function has too many instructions")) otherwise panic("places: index out of range")
+			end 'live'
+		end 'order'
+		var done = exchange(f, value: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count))
+		if keepsSpans 'spans'
+			for k in 0 upto total 'place'
+				done.spans.push(try spans.get(try order.get(k) otherwise panic("order: index out of range")) otherwise panic("spans: index out of range"))
+			end 'place'
+		end 'spans'
+		var listed as Array with bool
+		listed = Array.create(0)
+		table.arrange(instrs, source: order, taken: listed)
+		var spare = Instr.make(Opcode.opNone)
+		for k in 0 upto total 'renumber'
+			var x = exchange(try instrs.get(k) otherwise panic("instrs: index out of range"), value: spare)
+			let target = failTarget(x)
+			if target != noBlock then setFail(x, fail: try newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
+			spare = exchange(try instrs.get(k) otherwise panic("instrs: index out of range"), value: x)
+		end 'renumber'
+		done.instrs = exchange(instrs, value: InstrList.create(0))
+		done.blocks = blocks
+		done.blockParams = blockParams
+		renumberCases(done, newID: newID)
+		for r in 0 upto done.lazyRegions.count() 'regions'
+			var region = done.lazyRegions.get(r).clone()
+			region.entry = try newID.get(blockIndex(region.entry)) otherwise panic("newID: index out of range")
+			region.exit = (try newID.get(blockIndex(region.exit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.exit)) otherwise panic("reached: index out of range")) else noBlock
+			region.release = try newID.get(blockIndex(region.release)) otherwise panic("newID: index out of range")
+			region.releaseExit = (try newID.get(blockIndex(region.releaseExit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.releaseExit)) otherwise panic("reached: index out of range")) else noBlock
+			done.lazyRegions.set(r, value: region)
+		end 'regions'
+		return done
+	end 'finish'
+end 'Builder'
+
+// dropUnreached removes the blocks of f that the walk from its entry does not reach, as a builder's finish does, keeping the
+// order of the others: what the expansion of lazy calls leaves of the regions it copied (opt/lazy.maxon).
+export function dropUnreached(mutates f IrFunction)
+	let n = f.blocks.count()
+	var reached as Array with bool
+	reached = Array.create(n)
+	var work = BlockIDList.create(0)
+	markRoot(reached, work: work, root: 0 as BlockID)
+	var next = SuccessorVisitor.new()
+	while work.count() > 0 'walk'
+		let b = blockIndex(work.pop())
+		next.clear()
+		visitTerm(next, f: f, t: f.blockAt(b).term)
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'fails'
+			let target = failTarget(f.instrAt(k))
+			if target != noBlock then next.out.push(target)
+		end 'fails'
+		for i in 0 upto next.out.count() 'visit'
+			markRoot(reached, work: work, root: next.out.get(i))
+		end 'visit'
+	end 'walk'
+	var newID = BlockIDList.create(n)
+	var kept = 0 as Count
+	for b in 0 upto n 'number'
+		try newID.set(b, value: noBlock) otherwise panic("newID: index out of range")
+		if (try reached.get(b) otherwise panic("reached: index out of range")) 'live'
+			try newID.set(b, value: blockOf(kept)) otherwise panic("newID: index out of range")
+			kept = try kept + 1 otherwise panic("ir: too many blocks")
+		end 'live'
+	end 'number'
+	if kept == n then return
+	var instrs = InstrList.create(0)
+	var spans = SpanList.create(0)
+	var blocks = BlockList.create(0)
+	for b in 0 upto n 'blocks'
+		if not (try reached.get(b) otherwise panic("reached: index out of range")) then continue 'blocks'
+		let first = instrs.count()
+		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+			var x = f.instrAt(k).clone()
+			let target = failTarget(x)
+			if target != noBlock then setFail(x, fail: try newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
+			instrs.push(x)
+			if f.keepsSpans then spans.push(f.spanAt(k))
+		end 'instrs'
+		var renumber = RenumberVisitor.new(newID.clone(), t: f.blocks.get(b).term.clone())
+		visitTerm(renumber, f: f, t: f.blocks.get(b).term)
+		blocks.push(Block.make(first, endAt: instrs.count(), params: f.blocks.get(b).params, paramCount: f.blocks.get(b).paramCount, term: renumber.out.clone()))
+	end 'blocks'
+	f.instrs = instrs
+	if f.keepsSpans then f.spans = spans
+	f.blocks = blocks
+	renumberCases(f, newID: newID)
+end 'dropUnreached'
+
+// markRoot makes root a block the walk of the reached blocks starts from as well.
+function markRoot(mutates reached Array with bool, mutates work BlockIDList, root BlockID)
+	if (try reached.get(blockIndex(root)) otherwise panic("reached: index out of range")) then return
+	try reached.set(blockIndex(root), value: true) otherwise panic("reached: index out of range")
+	work.push(root)
+end 'markRoot'
+
+// renumberCases numbers the targets of the cases that the kept switches use.
+function renumberCases(mutates f IrFunction, newID BlockIDList)
+	for blk in 0 upto f.blocks.count() 'each'
+		let t = f.blocks.get(blk).term.clone()
+		if t.kind == TermKind.termSwitch 'switch'
+			let start = switchCasesStart(t)
+			for i in 0 upto switchCasesCount(t) 'cases'
+				let at = try start + i otherwise panic("ir: a case list is out of range")
+				f.caseAt(at).target = try newID.get(blockIndex(f.caseAt(at).target)) otherwise panic("newID: index out of range")
+			end 'cases'
+		end 'switch'
+	end 'each'
+end 'renumberCases'

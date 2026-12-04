@@ -1,0 +1,1356 @@
+// Colouring, the second half of register allocation: once spilling has brought every instruction under the registers
+// free there, each virtual register is given one physical register for its whole life by one sweep of the blocks in
+// dominance order. In SSA form a value's definition dominates its uses, so the values live where one is defined are
+// already coloured, and the sweep needs no more registers than the most values live at one point.
+//
+// What a value may not be in is known before the sweep: the registers written by an instruction it is live across (a
+// call's caller-saved registers, a division's rax and rdx), and the physical registers that hold a fixed value while it
+// is live (rcx between the copy of a shift's count and the shift). Within what is left, the choice is biased, strongest
+// first, by the fixed register the value is copied to or from; by the register of a value it is copied to or from (an
+// edge's argument and its parameter, a two-address operand, a copy), so that the copy disappears; and otherwise by the
+// lowest free caller-saved register the values defined in its life do not want, so a value live across a call, which
+// may be only in a callee-saved one, finds one free.
+//
+// Where the registers a value may be in are all taken (the count fits, but the values about it are confined to
+// different sets: Hall's condition), the point is repaired by copies. First an augmenting path from the value to a free
+// register through values that die in this block, each moved by one copy into the next register on the path for the
+// rest of its life in the block, giving up its register to the one before it. Failing that, the value is given as its
+// register (its home) one that no value live there has as its home, which the count guarantees, and it is moved by
+// copies wherever its home does not suit it: it starts its life elsewhere while its home is taken, and it leaves its
+// home before an instruction that fixes or clobbers it. Such a value is back in its home, by one parallel copy, before
+// every branch, so every block is entered with each value in its home; between, a value outside its home is in a
+// window, which the rewrite reads. Spilling's bound says the values live across an instruction fit the registers it
+// leaves, so there is always somewhere to move to, and a value that cannot be placed is an internal error.
+//
+// Then the function leaves SSA form: each edge's arguments become one parallel copy before its jump into the target's
+// parameters' registers, sequenced so no copy overwrites a source another still reads, a cycle broken through a free
+// register or, when every register holds a value, by an exchange of three xors; a copy whose source and target got the
+// same register is dropped.
+
+// ColourResult is what colouring a function wrote: the copies a two-address form needed because its operand lived on,
+// the moves and exchanges of the edges' parallel copies, the copies of repairs, and the copies that disappeared.
+export type ColourResult
+	export var reuseCopies as Count
+	export var edgeMoves as Count
+	export var edgeSwaps as Count
+	export var repairMoves as Count
+	export var elided as Count
+
+	static function new() returns ColourResult
+		return ColourResult{reuseCopies: 0, edgeMoves: 0, edgeSwaps: 0, repairMoves: 0, elided: 0}
+	end 'new'
+end 'ColourResult'
+
+// Colourer is the state of colouring, reused from one function to the next so that its arrays keep their capacity. It
+// keeps the function as it was before colouring, which the checker holds the result to.
+export type Colourer
+	var result as ColourResult
+	var callerSaved as RegMask
+	var calleeSaved as RegMask
+	// For each virtual register: its register and whether it has one, where it is now in the sweep, what it may not be
+	// in, the fixed registers it is copied to or from, and the fixed registers that values defined in its life want.
+	var reg as project.CountList
+	var coloured as BoolList
+	var loc as project.CountList
+	var forbid as Array with RegMask
+	var hint as Array with RegMask
+	var contested as Array with RegMask
+	// partnerStart and partnerList are, for each virtual register, the ones it is copied to or from.
+	var pairFrom as project.CountList
+	var pairTo as project.CountList
+	var partnerStart as project.CountList
+	var partnerList as project.CountList
+	// deathAt is the instruction of the block being swept where a value dies, if deathStamp is the block's stamp.
+	var deathAt as project.CountList
+	var deathStamp as project.CountList
+	var stamp as Count
+	// For each instruction: the physical registers that hold fixed values before and after it and that it writes, the
+	// values that die at it, and for a spill that opens a bracket, the restore that closes it.
+	var physBefore as Array with RegMask
+	var physAfter as Array with RegMask
+	// throughAt is, for a parallel copy, the registers of the values live across it, which its cycles may not use.
+	var throughAt as Array with RegMask
+	var written as Array with RegMask
+	var dieAt as project.CountList
+	var dieValue as project.CountList
+	var dieStart as project.CountList
+	var dieList as project.CountList
+	var opens as BoolList
+	var bracketEnd as project.CountList
+	// commuted is whether colouring swapped the two uses of a two-address instruction, to reuse the second's register.
+	var commuted as BoolList
+	// The live set of the survey's walk back through a block, and the values a bracket has out of their registers.
+	var live as BoolList
+	var liveList as project.CountList
+	var livePos as project.CountList
+	var bracketed as BoolList
+	var restoreAt as project.CountList
+	// The sweep of a block: the value in each busy register, the brackets open, with the register each lends.
+	var holder as project.CountList
+	var busy as RegMask
+	var openValue as project.CountList
+	var openReg as project.CountList
+	var openEnd as project.CountList
+	// Windows: value winValue is in winReg, not its own register, from winFrom up to winTo, which it leaves out, of block winBlock. winFirst and
+	// winNext chain each value's windows, the latest first.
+	var winValue as project.CountList
+	var winBlock as project.CountList
+	var winFrom as project.CountList
+	var winTo as project.CountList
+	var winReg as project.CountList
+	var winFirst as IndexList
+	var winNext as IndexList
+	// For each value: its window open in the block being swept, or noDef; and whether it gave its home up to a repair for
+	// the rest of its life, which ends in the block. homes are the homes of the values live in the sweep, a value's own
+	// whether it is in it or in a window; flagged are the values of the block that may have to move: the ones out of their
+	// homes and the ones whose home is a register they may not be in somewhere.
+	var openWin as IndexList
+	var homeless as BoolList
+	var homes as RegMask
+	var flagged as project.CountList
+	// A parallel copy that moves values before one instruction: the values, where they go, and its moves.
+	var moveValue as project.CountList
+	var moveTo as project.CountList
+	var moveDsts as project.CountList
+	var moveSrcs as project.CountList
+	var moveOut as MInstrList
+	// Copies inserted before an instruction: insAt[i] is the instruction insInstr[i] goes before.
+	var insAt as project.CountList
+	var insIndex as project.CountList
+	var insInstr as MInstrSlots
+	var insStart as project.CountList
+	var insList as project.CountList
+	// The search of a repair: the register each register on a path was reached from, and which ones start it.
+	var parent as project.CountList
+	var queue as project.CountList
+	var ops as Operands
+	// The function before colouring, and for each of its instructions where its output starts and the instruction it
+	// became (noDef where it disappeared).
+	var origInstrs as MInstrList
+	var origBlocks as MBlockList
+	var origEdges as MEdgeList
+	var outStart as project.CountList
+	var outSelf as IndexList
+	var outEnd as project.CountList
+	// arch is the architecture of the function being coloured, whose register file it is given.
+	var arch as ast.TargetArch
+	// level is the CPU level of the function being coloured, whose exchange of two registers is written at it.
+	var level as ast.CpuLevel
+	// wide is whether the function being coloured holds a 256-bit vector, so that the exchange of two xmm registers is of whole ymm ones.
+	var wide as bool
+
+	export static function new(arch ast.TargetArch) returns Colourer
+		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partnerStart: project.CountList.create(0), partnerList: project.CountList.create(0), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dieStart: project.CountList.create(0), dieList: project.CountList.create(0), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winBlock: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), winFirst: IndexList.create(0), winNext: IndexList.create(0), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insIndex: project.CountList.create(0), insInstr: MInstrSlots.create(0), insStart: project.CountList.create(0), insList: project.CountList.create(0), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
+	end 'new'
+
+	// start sizes the state for fn under the conventions convs.
+	function start(mutates self, fn MirFunction, convs Conventions)
+		result = ColourResult.new()
+		arch = fn.arch
+		level = fn.level
+		wide = fn.holdsWide
+		calleeSaved = convs.internal.calleeSaved
+		callerSaved = (allocatable(arch, class: RegClass.gpr) or allocatable(arch, class: RegClass.xmm)) and not calleeSaved
+		let regs = fn.vregCount()
+		let n = fn.instrs.count()
+		ir.resetCounts(reg, n: regs)
+		ir.resetFlags(coloured, n: regs)
+		ir.resetCounts(loc, n: regs)
+		resetMasks(forbid, n: regs)
+		resetMasks(hint, n: regs)
+		resetMasks(contested, n: regs)
+		ir.resetCounts(deathAt, n: regs)
+		ir.resetCounts(deathStamp, n: regs)
+		stamp = 0
+		resetMasks(physBefore, n: n)
+		resetMasks(physAfter, n: n)
+		resetMasks(throughAt, n: n)
+		resetMasks(written, n: n)
+		dieAt.clear()
+		dieValue.clear()
+		ir.resetFlags(opens, n: n)
+		ir.resetFlags(commuted, n: n)
+		ir.resetCounts(bracketEnd, n: n)
+		ir.resetFlags(live, n: regs)
+		liveList.clear()
+		ir.resetCounts(livePos, n: regs)
+		ir.resetFlags(bracketed, n: regs)
+		ir.resetCounts(restoreAt, n: regs)
+		ir.resetCounts(holder, n: firstVirtual as Count)
+		ir.resetCounts(parent, n: firstVirtual as Count)
+		winValue.clear()
+		winBlock.clear()
+		winFrom.clear()
+		winTo.clear()
+		winReg.clear()
+		winFirst.clear()
+		openWin.clear()
+		for v in 0 upto regs 'windows'
+			winFirst.push(noDef)
+			openWin.push(noDef)
+		end 'windows'
+		ir.resetFlags(homeless, n: regs)
+		winNext.clear()
+		insAt.clear()
+		insIndex.clear()
+		insInstr.clear()
+	end 'start'
+
+	// findHints finds the fixed registers each value is copied to or from and the values each is copied to or from.
+	function findHints(mutates self, fn MirFunction)
+		pairFrom.clear()
+		pairTo.clear()
+		for k in 0 upto fn.instrs.count() 'instrs'
+			let kind = fn.instrs.get(k).kind
+			match kind 'kind'
+				copy then self.hintCopy(fn.instrs.get(k).a, src: fn.instrs.get(k).b)
+				parallelCopy then self.hintParallelCopy(fn, k: k)
+				target then self.hintTarget(fn, k: k)
+				spill or
+				reload or
+				restore or
+				frameSetup or
+				frameTeardown then continue 'instrs'
+			end 'kind'
+		end 'instrs'
+		ir.buildCsr(pairFrom, targets: pairTo, nodes: fn.vregCount(), starts: partnerStart, list: partnerList)
+	end 'findHints'
+
+	function hintCopy(mutates self, dst MReg, src MReg)
+		if isVirtual(dst) and isVirtual(src) 'partners'
+			self.pair(dst, b: src)
+		end 'partners' else if isVirtual(dst) and isPhysical(src) 'fromFixed'
+			let v = vregIndex(dst)
+			try hint.set(v, value: (try hint.get(v) otherwise panic("hint: index out of range")) or (regBit(physicalNumber(src)) and not reservedMask(arch))) otherwise panic("hint: index out of range")
+		end 'fromFixed' else if isPhysical(dst) and isVirtual(src) 'toFixed'
+			let v = vregIndex(src)
+			try hint.set(v, value: (try hint.get(v) otherwise panic("hint: index out of range")) or (regBit(physicalNumber(dst)) and not reservedMask(arch))) otherwise panic("hint: index out of range")
+		end 'toFixed'
+	end 'hintCopy'
+
+	function hintParallelCopy(mutates self, fn MirFunction, k Count)
+		let start = refIndex(fn.instrAt(k))
+		for i in 0 upto copyCount(fn.instrAt(k)) 'pairs'
+			let at = addCounts(start, b: i)
+			self.hintCopy(fn.copyAt(at).dst, src: fn.copyAt(at).src)
+		end 'pairs'
+	end 'hintParallelCopy'
+
+	function hintTarget(mutates self, fn MirFunction, k Count)
+		if reuses(fn.instrAt(k)) and isVirtual(fn.instrAt(k).a) and isVirtual(fn.instrAt(k).b) 'reuse'
+			self.pair(fn.instrAt(k).a, b: fn.instrAt(k).b)
+		end 'reuse'
+		if fn.instrAt(k).ref != MRef.edge then return
+		let edge = refIndex(fn.instrAt(k))
+		let target = fn.edgeAt(edge).target as Count
+		for i in 0 upto fn.edgeAt(edge).argCount 'args'
+			let arg = fn.edgeArgAt(addCounts(fn.edgeAt(edge).args, b: i))
+			let param = fn.blockParamAt(addCounts(fn.blockAt(target).params, b: i))
+			if isVirtual(arg) then self.pair(arg, b: param)
+		end 'args'
+	end 'hintTarget'
+
+	function pair(mutates self, a MReg, b MReg)
+		pairFrom.push(vregIndex(a))
+		pairTo.push(vregIndex(b))
+		pairFrom.push(vregIndex(b))
+		pairTo.push(vregIndex(a))
+	end 'pair'
+
+	function setLive(mutates self, v Count)
+		if (try live.get(v) otherwise panic("live: index out of range")) then return
+		try live.set(v, value: true) otherwise panic("live: index out of range")
+		try livePos.set(v, value: liveList.count()) otherwise panic("livePos: index out of range")
+		liveList.push(v)
+	end 'setLive'
+
+	function clearLive(mutates self, v Count)
+		if not (try live.get(v) otherwise panic("live: index out of range")) then return
+		try live.set(v, value: false) otherwise panic("live: index out of range")
+		let at = try livePos.get(v) otherwise panic("livePos: index out of range")
+		let last = try liveList.pop() otherwise panic("backend: an empty live set")
+		if last != v 'moved'
+			try liveList.set(at, value: last) otherwise panic("liveList: index out of range")
+			try livePos.set(last, value: at) otherwise panic("livePos: index out of range")
+		end 'moved'
+	end 'clearLive'
+
+	// survey walks every block back from its end and finds, for each value, the registers it may not be in and the ones
+	// it should leave to values defined in its life, and for each instruction, the fixed registers about it and the
+	// values that die at it.
+	function survey(mutates self, fn MirFunction, g MirGraph, lv Liveness)
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.order.get(o) as Count
+			self.surveyBlock(fn, g: g, lv: lv, b: b)
+		end 'blocks'
+		ir.buildCsr(dieAt, targets: dieValue, nodes: fn.instrs.count(), starts: dieStart, list: dieList)
+	end 'survey'
+
+	function surveyBlock(mutates self, fn MirFunction, g MirGraph, lv Liveness, b Count)
+		for e in g.succStartAt(b) upto g.succStartAt(nextCount(b)) 'succs'
+			let s = g.succAt(e)
+			for i in lv.liveInStartAt(s) upto lv.liveInStartAt(nextCount(s)) 'live'
+				self.setLive(lv.liveInAt(i))
+			end 'live'
+		end 'succs'
+		var phys = 0 as RegMask
+		var k = fn.blockAt(b).endAt
+		while k > fn.blockAt(b).first 'instrs'
+			k = prevCount(k)
+			ops.load(lv, k: k)
+			try physAfter.set(k, value: phys) otherwise panic("physAfter: index out of range")
+			try written.set(k, value: ops.physWrites) otherwise panic("written: index out of range")
+			let held = phys or ops.physWrites
+			var wanted = 0 as RegMask
+			for d in 0 upto ops.writeLen 'defs'
+				let v = vregIndex(ops.writeAt(d))
+				try forbid.set(v, value: (try forbid.get(v) otherwise panic("forbid: index out of range")) or held) otherwise panic("forbid: index out of range")
+				wanted = wanted or (try hint.get(v) otherwise panic("hint: index out of range"))
+				if (try live.get(v) otherwise panic("live: index out of range")) 'used'
+					self.clearLive(v)
+				end 'used' else 'dead'
+					dieAt.push(k)
+					dieValue.push(v)
+				end 'dead'
+			end 'defs'
+			if (held or wanted) != 0 'across'
+				for i in 0 upto liveList.count() 'live'
+					let v = liveList.get(i)
+					if not (try bracketed.get(v) otherwise panic("bracketed: index out of range")) 'held'
+						try forbid.set(v, value: (try forbid.get(v) otherwise panic("forbid: index out of range")) or held) otherwise panic("forbid: index out of range")
+						try contested.set(v, value: (try contested.get(v) otherwise panic("contested: index out of range")) or wanted) otherwise panic("contested: index out of range")
+					end 'held'
+				end 'live'
+			end 'across'
+			for u in 0 upto ops.readLen 'reads'
+				let v = vregIndex(ops.readAt(u))
+				if not (try live.get(v) otherwise panic("live: index out of range")) 'dies'
+					dieAt.push(k)
+					dieValue.push(v)
+					self.setLive(v)
+				end 'dies'
+			end 'reads'
+			phys = (phys and not ops.physWrites) or ops.physReads
+			try physBefore.set(k, value: phys) otherwise panic("physBefore: index out of range")
+			self.surveyBracket(fn, k: k)
+		end 'instrs'
+		for p in 0 upto fn.blockAt(b).paramCount 'params'
+			let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+			try forbid.set(v, value: (try forbid.get(v) otherwise panic("forbid: index out of range")) or phys) otherwise panic("forbid: index out of range")
+			self.clearLive(v)
+		end 'params'
+		while liveList.count() > 0 'clear'
+			let last = try liveList.get(prevCount(liveList.count())) otherwise panic("liveList: index out of range")
+			self.clearLive(last)
+		end 'clear'
+	end 'surveyBlock'
+
+	// surveyBracket notes, walking back, a restore as the end of a bracket of its value and the spill of a value out
+	// of its register as the spill that opens it; within a bracket the value is not in a register, so what the
+	// instructions there write does not touch it.
+	function surveyBracket(mutates self, fn MirFunction, k Count)
+		let kind = fn.instrAt(k).kind
+		if kind == MKind.restore 'restore'
+			let v = vregIndex(fn.instrAt(k).a)
+			try bracketed.set(v, value: true) otherwise panic("bracketed: index out of range")
+			try restoreAt.set(v, value: k) otherwise panic("restoreAt: index out of range")
+		end 'restore' else if kind == MKind.spill and isVirtual(fn.instrAt(k).a) and (try bracketed.get(vregIndex(fn.instrAt(k).a)) otherwise panic("bracketed: index out of range")) 'opens'
+			let v = vregIndex(fn.instrAt(k).a)
+			try bracketed.set(v, value: false) otherwise panic("bracketed: index out of range")
+			try opens.set(k, value: true) otherwise panic("opens: index out of range")
+			try bracketEnd.set(k, value: try restoreAt.get(v) otherwise panic("restoreAt: index out of range")) otherwise panic("bracketEnd: index out of range")
+		end 'opens'
+	end 'surveyBracket'
+
+	// occupy puts v in register r for now, its home or a window; place puts it in its home r, which it claims.
+	function occupy(mutates self, v Count, r Count)
+		let bit = maskOfCount(r)
+		if (busy and bit) != 0 'taken'
+			panic("backend: register {r} given to virtual register {vregAt(v)} while it holds virtual register {vregAt(try holder.get(r) otherwise panic("holder: index out of range"))}")
+		end 'taken'
+		busy = busy or bit
+		try holder.set(r, value: v) otherwise panic("holder: index out of range")
+		try loc.set(v, value: r) otherwise panic("loc: index out of range")
+	end 'occupy'
+
+	function place(mutates self, v Count, r Count)
+		self.occupy(v, r: r)
+		homes = homes or maskOfCount(r)
+	end 'place'
+
+	function vacate(mutates self, r Count)
+		busy = busy and not maskOfCount(r)
+	end 'vacate'
+
+	// retire takes v, which dies at the instruction k, out of the sweep: its register and its home are free after k.
+	function retire(mutates self, v Count, k Count)
+		let r = try loc.get(v) otherwise panic("loc: index out of range")
+		self.vacate(r)
+		if not (try homeless.get(v) otherwise panic("homeless: index out of range")) and not maskHas(self.lentMask(), number: regNumOfCount(try reg.get(v) otherwise panic("reg: index out of range"))) 'home'
+			homes = homes and not maskOfCount(try reg.get(v) otherwise panic("reg: index out of range"))
+		end 'home'
+		self.closeWindow(v, stop: nextCount(k))
+	end 'retire'
+
+	function dies(v Count) returns bool
+		return (try deathStamp.get(v) otherwise panic("deathStamp: index out of range")) == stamp
+	end 'dies'
+
+	function isPlaced(v Count) returns bool
+		return (busy and maskOfCount(try loc.get(v) otherwise panic("loc: index out of range"))) != 0 and (try holder.get(try loc.get(v) otherwise panic("loc: index out of range")) otherwise panic("holder: index out of range")) == v
+	end 'isPlaced'
+
+	// isDisplaced is whether v is out of its home, which it must be back in before a branch.
+	function isDisplaced(v Count) returns bool
+		return not (try homeless.get(v) otherwise panic("homeless: index out of range")) and (try loc.get(v) otherwise panic("loc: index out of range")) != (try reg.get(v) otherwise panic("reg: index out of range"))
+	end 'isDisplaced'
+
+	// isAtRisk is whether v's home is a register it may not be in somewhere in its life, which it then leaves.
+	function isAtRisk(v Count) returns bool
+		return not (try homeless.get(v) otherwise panic("homeless: index out of range")) and maskHas(try forbid.get(v) otherwise panic("forbid: index out of range"), number: regNumOfCount(try reg.get(v) otherwise panic("reg: index out of range")))
+	end 'isAtRisk'
+
+	function flag(mutates self, v Count)
+		if not self.isDisplaced(v) and not self.isAtRisk(v) then return
+		for i in 0 upto flagged.count() 'flagged'
+			if flagged.get(i) == v then return
+		end 'flagged'
+		flagged.push(v)
+	end 'flag'
+
+	// sweepBlock colours the parameters of block b and the values its instructions define, in order, with the values
+	// live into it in their registers.
+	function sweepBlock(mutates self, mutates fn MirFunction, lv Liveness, b Count)
+		stamp = nextCount(stamp)
+		let first = fn.blockAt(b).first
+		for k in first upto fn.blockAt(b).endAt 'deaths'
+			for e in (try dieStart.get(k) otherwise panic("dieStart: index out of range")) upto (try dieStart.get(nextCount(k)) otherwise panic("dieStart: index out of range")) 'dying'
+				let v = try dieList.get(e) otherwise panic("dieList: index out of range")
+				try deathAt.set(v, value: k) otherwise panic("deathAt: index out of range")
+				try deathStamp.set(v, value: stamp) otherwise panic("deathStamp: index out of range")
+			end 'dying'
+		end 'deaths'
+		busy = 0
+		homes = 0
+		flagged.clear()
+		openValue.clear()
+		openReg.clear()
+		openEnd.clear()
+		for i in lv.liveInStartAt(b) upto lv.liveInStartAt(nextCount(b)) 'liveIn'
+			let v = lv.liveInAt(i)
+			if not (try coloured.get(v) otherwise panic("coloured: index out of range")) 'uncoloured'
+				panic("backend: virtual register {vregAt(v)} is live into block {b} before it is coloured")
+			end 'uncoloured'
+			// A value gives its home up only in a block it dies in, so it enters every other block in its home.
+			try homeless.set(v, value: false) otherwise panic("homeless: index out of range")
+			let r = try reg.get(v) otherwise panic("reg: index out of range")
+			self.place(v, r: r)
+			self.flag(v)
+		end 'liveIn'
+		self.colourParams(fn, lv: lv, b: b)
+		for k in first upto fn.blockAt(b).endAt 'instrs'
+			self.step(fn, lv: lv, b: b, k: k)
+		end 'instrs'
+		for i in 0 upto flagged.count() 'closed'
+			if (try openWin.get(flagged.get(i)) otherwise panic("openWin: index out of range")) != noDef and self.isPlaced(flagged.get(i)) 'open'
+				panic("backend: virtual register {vregAt(flagged.get(i))} leaves block {b} out of its register")
+			end 'open'
+		end 'closed'
+	end 'sweepBlock'
+
+	// colourParams colours the parameters of block b that are used, those with the fewest registers they may be in
+	// first, so that a parameter confined to a few registers (live across a call, it may be only in a callee-saved one)
+	// finds one free: at the block's entry nothing can be moved to make room, since every edge into the block delivers
+	// its arguments, beside the values live into it, in their homes.
+	function colourParams(mutates self, mutates fn MirFunction, lv Liveness, b Count)
+		let first = fn.blockAt(b).first
+		var left = 0 as Count
+		for p in 0 upto fn.blockAt(b).paramCount 'count'
+			let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+			if lv.useStartAt(v) != lv.useStartAt(nextCount(v)) then left = nextCount(left)
+		end 'count'
+		var room = 0 as Count
+		while left > 0 'levels'
+			for p in 0 upto fn.blockAt(b).paramCount 'params'
+				let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+				if lv.useStartAt(v) != lv.useStartAt(nextCount(v)) and not (try coloured.get(v) otherwise panic("coloured: index out of range")) and maskCount(self.allowed(fn, v: v, k: first, avail: allocatable(arch, class: fn.classAt(v)))) <= room 'due'
+					self.colourAt(fn, v: v, b: b, k: first, avail: allocatable(arch, class: fn.classAt(v)), reads: 0, operand: noDef, atEntry: true)
+					left = prevCount(left)
+				end 'due'
+			end 'params'
+			room = nextCount(room)
+		end 'levels'
+	end 'colourParams'
+
+	// step colours what the instruction at k of block b defines: a definition may take the register of a value that
+	// dies there, since an instruction reads every operand before it writes one. Before a branch, every value out of its
+	// home goes back; before any instruction, a value in a register the instruction fixes or clobbers moves out of it.
+	function step(mutates self, mutates fn MirFunction, lv Liveness, b Count, k Count)
+		let kind = fn.instrAt(k).kind
+		if kind == MKind.restore 'restore'
+			self.closeBracket(fn, v: vregIndex(fn.instrAt(k).a), b: b, k: k)
+			return
+		end 'restore'
+		if kind == MKind.spill and (try opens.get(k) otherwise panic("opens: index out of range")) 'opens'
+			let v = vregIndex(fn.instrAt(k).a)
+			openValue.push(v)
+			openReg.push(try loc.get(v) otherwise panic("loc: index out of range"))
+			openEnd.push(try bracketEnd.get(k) otherwise panic("bracketEnd: index out of range"))
+			let r = try loc.get(v) otherwise panic("loc: index out of range")
+			self.vacate(r)
+			return
+		end 'opens'
+		if flagged.count() > 0 'flagged'
+			if fn.instrAt(k).ref == MRef.edge then self.reconcile(fn, b: b, k: k)
+			self.relocate(fn, b: b, k: k)
+		end 'flagged'
+		ops.load(lv, k: k)
+		var useMask = try physBefore.get(k) otherwise panic("physBefore: index out of range")
+		for u in 0 upto ops.readLen 'uses'
+			useMask = useMask or maskOfCount(try loc.get(vregIndex(ops.readAt(u))) otherwise panic("loc: index out of range"))
+		end 'uses'
+		for e in (try dieStart.get(k) otherwise panic("dieStart: index out of range")) upto (try dieStart.get(nextCount(k)) otherwise panic("dieStart: index out of range")) 'dying'
+			let v = try dieList.get(e) otherwise panic("dieList: index out of range")
+			if not self.definedAt(v, k: k) then self.retire(v, k: k)
+		end 'dying'
+		try throughAt.set(k, value: busy or (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range"))) otherwise panic("throughAt: index out of range")
+		for d in 0 upto ops.writeLen 'defs'
+			let v = vregIndex(ops.writeAt(d))
+			if kind == MKind.target and reuses(fn.instrAt(k)) and isVirtual(fn.instrAt(k).b) 'reuse'
+				self.colourReuse(fn, v: v, b: b, k: k, useMask: useMask)
+			end 'reuse' else 'plain'
+				self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)), reads: useMask, operand: noDef, atEntry: false)
+			end 'plain'
+		end 'defs'
+		for e in (try dieStart.get(k) otherwise panic("dieStart: index out of range")) upto (try dieStart.get(nextCount(k)) otherwise panic("dieStart: index out of range")) 'deadDefs'
+			let v = try dieList.get(e) otherwise panic("dieList: index out of range")
+			if self.definedAt(v, k: k) then self.retire(v, k: k)
+		end 'deadDefs'
+	end 'step'
+
+	function definedAt(v Count, k Count) returns bool
+		for d in 0 upto ops.writeLen 'defs'
+			if vregIndex(ops.writeAt(d)) == v then return true
+		end 'defs'
+		return false
+	end 'definedAt'
+
+	// closeBracket puts a bracketed value back in the register it lent, at the restore at k of block b, first moving out
+	// a value relocate put there for the bracket's length.
+	function closeBracket(mutates self, fn MirFunction, v Count, b Count, k Count)
+		for i in 0 upto openValue.count() 'open'
+			if (try openValue.get(i) otherwise panic("openValue: index out of range")) == v 'found'
+				let r = try openReg.get(i) otherwise panic("openReg: index out of range")
+				if (busy and maskOfCount(r)) != 0 'borrowed'
+					let w = try holder.get(r) otherwise panic("holder: index out of range")
+					self.evict(fn, w: w, b: b, k: k)
+				end 'borrowed'
+				let last = prevCount(openValue.count())
+				try openValue.set(i, value: try openValue.get(last) otherwise panic("openValue: index out of range")) otherwise panic("openValue: index out of range")
+				try openReg.set(i, value: try openReg.get(last) otherwise panic("openReg: index out of range")) otherwise panic("openReg: index out of range")
+				try openEnd.set(i, value: try openEnd.get(last) otherwise panic("openEnd: index out of range")) otherwise panic("openEnd: index out of range")
+				_ = try openValue.pop() otherwise panic("backend: no bracket open")
+				_ = try openReg.pop() otherwise panic("backend: no bracket open")
+				_ = try openEnd.pop() otherwise panic("backend: no bracket open")
+				self.occupy(v, r: r)
+				return
+			end 'found'
+		end 'open'
+		panic("backend: a restore of virtual register {vregAt(v)} that no spill opened")
+	end 'closeBracket'
+
+	// evict moves w out of the register it holds before the instruction at k of block b: into its home if that is free,
+	// otherwise into a free register it may be in, one no other value has as its home if there is one.
+	function evict(mutates self, fn MirFunction, w Count, b Count, k Count)
+		moveValue.clear()
+		moveDsts.clear()
+		moveSrcs.clear()
+		let keep = (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range"))
+		let room = allocatable(arch, class: fn.classAt(w)) and not busy and not keep and not self.bracketMask(w, k: k)
+		if room == 0 'none'
+			panic("backend: in {fn.symbol}, virtual register {vregAt(w)} has nowhere to go out of a lent register before the restore at instruction {k}, which spilling rules out")
+		end 'none'
+		var pick = room and not homes
+		if not (try homeless.get(w) otherwise panic("homeless: index out of range")) and maskHas(room, number: regNumOfCount(try reg.get(w) otherwise panic("reg: index out of range"))) 'home'
+			pick = maskOfCount(try reg.get(w) otherwise panic("reg: index out of range"))
+		end 'home' else if pick == 0 'any'
+			pick = room
+		end 'any'
+		moveValue.push(w)
+		self.moveInto(w, r: lowestRegister(pick))
+		self.emitMoves(b, k: k, through: busy or keep)
+	end 'evict'
+
+	// colourReuse gives a two-address definition the register of the operand it reuses when that operand dies there
+	// and the definition may be in it, or of its other use when that one dies and the form commutes; otherwise another
+	// register, into which a copy before the instruction puts the operand, never the register of another operand,
+	// which the instruction still reads: where no use the definition may share dies (sharesDying), spilling left a
+	// register for it beside the dying ones. The dying reused operand's register stays one the definition may start
+	// in when another value has it as its home (the operand was in a window there): the definition then takes a home
+	// of its own and starts in a window in that register, which spilling counted as the one the definition shares.
+	function colourReuse(mutates self, mutates fn MirFunction, v Count, b Count, k Count, useMask RegMask)
+		let operand = vregIndex(fn.instrAt(k).b)
+		if self.takeDying(fn, v: v, k: k, operand: operand) then return
+		if commutes(fn.instrAt(k)) and isVirtual(fn.instrAt(k).c) 'commutes'
+			if self.takeDying(fn, v: v, k: k, operand: vregIndex(fn.instrAt(k).c)) 'swapped'
+				try commuted.set(k, value: true) otherwise panic("commuted: index out of range")
+				return
+			end 'swapped'
+		end 'commutes'
+		var shared = 0 as RegMask
+		if self.dyingAt(operand, k: k) 'dying'
+			shared = maskOfCount(try loc.get(operand) otherwise panic("backend: an operand past the function's registers"))
+		end 'dying'
+		self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)) and not (useMask and not shared), reads: useMask, operand: indexOfCount(operand), atEntry: false)
+		let from = try loc.get(operand) otherwise panic("loc: index out of range")
+		if (try loc.get(v) otherwise panic("loc: index out of range")) != from 'copy'
+			let r = try loc.get(v) otherwise panic("loc: index out of range")
+			self.insertCopy(k, dst: r, src: from)
+			result.reuseCopies = nextCount(result.reuseCopies)
+		end 'copy'
+	end 'colourReuse'
+
+	// takeDying gives v the register of operand, a use of the instruction at k, if operand dies there, v may be in it and
+	// no other value has it as its home.
+	function takeDying(mutates self, fn MirFunction, v Count, k Count, operand Count) returns bool
+		let r = try loc.get(operand) otherwise panic("loc: index out of range")
+		let bit = maskOfCount(r)
+		if ((busy or (homes and not self.lentMask())) and bit) != 0 or (self.allowed(fn, v: v, k: k, avail: allocatable(arch, class: fn.classAt(v))) and bit) == 0 'kept'
+			return false
+		end 'kept'
+		try reg.set(v, value: r) otherwise panic("reg: index out of range")
+		try coloured.set(v, value: true) otherwise panic("coloured: index out of range")
+		self.place(v, r: r)
+		return true
+	end 'takeDying'
+
+	// takeDyingAtRisk gives v, where no register it may be in can be had, the register of operand, which dies at k, as its
+	// home though v may not be in it somewhere, which it then leaves: a two-address definition need not copy its operand.
+	function takeDyingAtRisk(mutates self, v Count, k Count, operand Count) returns bool
+		let r = try loc.get(operand) otherwise panic("loc: index out of range")
+		let bit = maskOfCount(r)
+		if not self.dyingAt(operand, k: k) or ((busy or (homes and not self.lentMask()) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range")) or self.bracketMask(v, k: k)) and bit) != 0 'kept'
+			return false
+		end 'kept'
+		try reg.set(v, value: r) otherwise panic("reg: index out of range")
+		try coloured.set(v, value: true) otherwise panic("coloured: index out of range")
+		self.place(v, r: r)
+		self.flag(v)
+		return true
+	end 'takeDyingAtRisk'
+
+	// allowed is the registers v may be given at k, out of avail, whoever holds them now.
+	function allowed(fn MirFunction, v Count, k Count, avail RegMask) returns RegMask
+		return avail and allocatable(arch, class: fn.classAt(v)) and not (try forbid.get(v) otherwise panic("forbid: index out of range")) and not self.bracketMask(v, k: k)
+	end 'allowed'
+
+	// lentMask is the registers the open brackets lend, which stay the homes of the values bracketed: a value that dies
+	// before the brackets close may be in one, as bracketMask says.
+	function lentMask() returns RegMask
+		var mask = 0 as RegMask
+		for i in 0 upto openReg.count() 'open'
+			mask = mask or maskOfCount(openReg.get(i))
+		end 'open'
+		return mask
+	end 'lentMask'
+
+	// bracketMask is the registers lent by the brackets open at k whose restore v is live at: v may not be in them.
+	function bracketMask(v Count, k Count) returns RegMask
+		var mask = 0 as RegMask
+		for i in 0 upto openValue.count() 'open'
+			if not self.dies(v) or (try deathAt.get(v) otherwise panic("deathAt: index out of range")) > (try openEnd.get(i) otherwise panic("openEnd: index out of range")) then mask = mask or maskOfCount(try openReg.get(i) otherwise panic("openReg: index out of range"))
+		end 'open'
+		return mask
+	end 'bracketMask'
+
+	// colourAt gives v a free register of avail at the instruction k of block b, which reads the registers reads,
+	// repairing the point when none is free; failing that, it gives v a home of its own that it starts outside of, or that
+	// it is moved out of where it may not be in it. atEntry says that v is a parameter of b, which edges deliver into its
+	// home beside the values live into b: nothing can be moved there, and v starts in its home.
+	function colourAt(mutates self, mutates fn MirFunction, v Count, b Count, k Count, avail RegMask, reads RegMask, operand ir.Index, atEntry bool)
+		let want = self.allowed(fn, v: v, k: k, avail: avail)
+		var free = want and not busy and not (homes and not self.lentMask())
+		if free == 0 and want != 0 and not atEntry 'stuck'
+			free = self.repair(fn, v: v, b: b, k: k, want: want, reads: reads)
+		end 'stuck'
+		if free == 0 'elsewhere'
+			if operand != noDef and self.takeDyingAtRisk(v, k: k, operand: countOfIndex(operand)) then return
+			self.homeElsewhere(fn, v: v, b: b, k: k, avail: avail, atEntry: atEntry)
+			return
+		end 'elsewhere'
+		let r = self.choose(v, free: free)
+		try reg.set(v, value: r) otherwise panic("reg: index out of range")
+		try coloured.set(v, value: true) otherwise panic("coloured: index out of range")
+		self.place(v, r: r)
+	end 'colourAt'
+
+	// homeElsewhere gives v, defined at the instruction k of block b where no register it may be in can be freed, a home
+	// that no live value has, one it may be in if there is one, and starts it there or, where that register is taken or
+	// does not suit the instruction or avail, in a free one that does, until its next branch. A parameter coloured at its
+	// block's entry (atEntry) starts in its home, which no live value has there, and moves out before the first
+	// instruction if that does not suit it.
+	function homeElsewhere(mutates self, fn MirFunction, v Count, b Count, k Count, avail RegMask, atEntry bool)
+		let class = fn.classAt(v)
+		let lent = self.bracketMask(v, k: k)
+		let unclaimed = allocatable(arch, class: class) and not (homes and not self.lentMask())
+		var pick = unclaimed and not (try forbid.get(v) otherwise panic("forbid: index out of range")) and not lent
+		if pick == 0 then pick = unclaimed and not lent
+		if pick == 0 then pick = unclaimed
+		if pick == 0 'none'
+			panic("backend: virtual register {vregAt(v)} has no home at instruction {k}: more values are live there than its class has registers (homes {homes}, busy {busy}), which spilling rules out")
+		end 'none'
+		let h = self.choose(v, free: pick)
+		try reg.set(v, value: h) otherwise panic("reg: index out of range")
+		try coloured.set(v, value: true) otherwise panic("coloured: index out of range")
+		homes = homes or maskOfCount(h)
+		let suits = allocatable(arch, class: class) and avail and not busy and not (try physAfter.get(k) otherwise panic("physAfter: index out of range")) and not (try written.get(k) otherwise panic("written: index out of range")) and not lent
+		if atEntry or maskHas(suits, number: regNumOfCount(h)) 'home'
+			self.occupy(v, r: h)
+		end 'home' else 'window'
+			var start = suits and not homes
+			if start == 0 then start = suits
+			if start == 0 'none'
+				panic("backend: virtual register {vregAt(v)} has no free register at instruction {k}, which spilling rules out")
+			end 'none'
+			let t = lowestRegister(start)
+			self.occupy(v, r: t)
+			self.openWindow(v, b: b, from: k, r: t)
+		end 'window'
+		self.flag(v)
+	end 'homeElsewhere'
+
+	// choose is the register v takes of the free ones: its fixed register, a partner's register, a partner's fixed
+	// register, then the lowest caller-saved one that the values defined in its life do not want.
+	function choose(v Count, free RegMask) returns Count
+		if ((try hint.get(v) otherwise panic("hint: index out of range")) and free) != 0 then return lowestRegister((try hint.get(v) otherwise panic("hint: index out of range")) and free)
+		for e in (try partnerStart.get(v) otherwise panic("partnerStart: index out of range")) upto (try partnerStart.get(nextCount(v)) otherwise panic("partnerStart: index out of range")) 'partners'
+			let p = try partnerList.get(e) otherwise panic("partnerList: index out of range")
+			if (try coloured.get(p) otherwise panic("coloured: index out of range")) and (free and maskOfCount(try reg.get(p) otherwise panic("reg: index out of range"))) != 0 then return try reg.get(p) otherwise panic("reg: index out of range")
+		end 'partners'
+		for e in (try partnerStart.get(v) otherwise panic("partnerStart: index out of range")) upto (try partnerStart.get(nextCount(v)) otherwise panic("partnerStart: index out of range")) 'partnerHints'
+			let p = try partnerList.get(e) otherwise panic("partnerList: index out of range")
+			if ((try hint.get(p) otherwise panic("hint: index out of range")) and free) != 0 then return lowestRegister((try hint.get(p) otherwise panic("hint: index out of range")) and free)
+		end 'partnerHints'
+		var pref = free and callerSaved
+		if pref == 0 then pref = free
+		let calm = pref and not (try contested.get(v) otherwise panic("contested: index out of range"))
+		if calm != 0 then return lowestRegister(calm)
+		return lowestRegister(pref)
+	end 'choose'
+
+	// foreignHomes are the homes of live values that their owner is not in now: no other value may be given one.
+	function foreignHomes() returns RegMask
+		var foreign = 0 as RegMask
+		let lent = self.lentMask()
+		var r = 0 as Count
+		while r < firstVirtual as Count 'registers'
+			let bit = maskOfCount(r)
+			if (homes and bit) != 0 and (lent and bit) == 0 'home'
+				if (busy and bit) == 0 or (try homeless.get(try holder.get(r) otherwise panic("holder: index out of range")) otherwise panic("homeless: index out of range")) or (try reg.get(try holder.get(r) otherwise panic("holder: index out of range")) otherwise panic("reg: index out of range")) != r then foreign = foreign or bit
+			end 'home'
+			r = nextCount(r)
+		end 'registers'
+		return foreign
+	end 'foreignHomes'
+
+	// repair frees a register of want for v at the instruction k of block b, where every one is taken, and gives the
+	// registers it freed, or none. It searches breadth first from want for a free register, through the values holding
+	// the registers on the way, each of which may move to the next register for the rest of its life in this block: one
+	// that dies here, and the next register one it may be in over that stretch. A value moved so gives its home up. A
+	// path is an augmenting path of the matching of the values at k to their registers. A value moves by a copy before
+	// k, so never into a register k reads, nor into a home another value is out of.
+	function repair(mutates self, mutates fn MirFunction, v Count, b Count, k Count, want RegMask, reads RegMask) returns RegMask
+		let foreign = self.foreignHomes()
+		let roots = want and not foreign
+		var seen = want
+		queue.clear()
+		var r = 0 as Count
+		while r < firstVirtual as Count 'roots'
+			if maskHas(roots, number: regNumOfCount(r)) then queue.push(r)
+			r = nextCount(r)
+		end 'roots'
+		var head = 0 as Count
+		var found = false
+		var at = 0 as Count
+		while head < queue.count() 'search'
+			let current = queue.get(head)
+			head = nextCount(head)
+			if (busy and maskOfCount(current)) == 0 'free'
+				found = true
+				at = current
+				break 'search'
+			end 'free'
+			let w = try holder.get(current) otherwise panic("holder: index out of range")
+			if not self.movable(w, k: k) then continue 'search'
+			let next = allocatable(arch, class: fn.classAt(w)) and not self.windowMask(w, k: k) and not self.bracketMask(w, k: k) and not reads and not seen and not foreign
+			var s = 0 as Count
+			while s < firstVirtual as Count 'next'
+				if maskHas(next, number: regNumOfCount(s)) 'reach'
+					seen = seen or maskOfCount(s)
+					try parent.set(s, value: current) otherwise panic("parent: index out of range")
+					queue.push(s)
+				end 'reach'
+				s = nextCount(s)
+			end 'next'
+		end 'search'
+		if not found then return 0
+		while not maskHas(roots, number: regNumOfCount(at)) 'moves'
+			let from = try parent.get(at) otherwise panic("parent: index out of range")
+			let w = try holder.get(from) otherwise panic("holder: index out of range")
+			self.insertCopy(k, dst: at, src: from)
+			self.closeWindow(w, stop: k)
+			if not (try homeless.get(w) otherwise panic("homeless: index out of range")) 'giveUp'
+				try homeless.set(w, value: true) otherwise panic("homeless: index out of range")
+				homes = homes and not maskOfCount(try reg.get(w) otherwise panic("reg: index out of range"))
+			end 'giveUp'
+			self.vacate(from)
+			self.occupy(w, r: at)
+			self.openWindow(w, b: b, from: k, r: at)
+			result.repairMoves = nextCount(result.repairMoves)
+			at = from
+		end 'moves'
+		return maskOfCount(at)
+	end 'repair'
+
+	// movable is whether the value w may move to another register at k for the rest of its life: it dies in this block
+	// and is not defined at k.
+	function movable(w Count, k Count) returns bool
+		return self.dies(w) and (try deathAt.get(w) otherwise panic("deathAt: index out of range")) >= k and not self.definedAt(w, k: k)
+	end 'movable'
+
+	// windowMask is the registers w may not be in from before the instruction at k to where it dies.
+	function windowMask(w Count, k Count) returns RegMask
+		var mask = try physBefore.get(k) otherwise panic("physBefore: index out of range")
+		for j in k upto (try deathAt.get(w) otherwise panic("deathAt: index out of range")) 'window'
+			mask = mask or (try physAfter.get(j) otherwise panic("physAfter: index out of range")) or (try written.get(j) otherwise panic("written: index out of range"))
+		end 'window'
+		return mask
+	end 'windowMask'
+
+	// dyingAt is whether the instruction at k reads v for the last time.
+	function dyingAt(v Count, k Count) returns bool
+		return self.dies(v) and (try deathAt.get(v) otherwise panic("deathAt: index out of range")) == k
+	end 'dyingAt'
+
+	// relocate moves out, by one parallel copy before the instruction at k of block b, each flagged value in a register
+	// the instruction fixes or, for a value live across it, clobbers or leaves fixed: into a free register it may be in
+	// there, one no other value has as its home and it may be in for good if there is one; where none is free, into a
+	// register an open bracket lends, which the value leaves again at the bracket's restore (a bracket about a call lends
+	// a register the call keeps, which a value live across the call may need while the bracketed value is out); failing
+	// that, into the register of a value that dies at k, which moves to a free register or, with none, into the register
+	// vacated.
+	function relocate(mutates self, mutates fn MirFunction, b Count, k Count)
+		let keep = (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range"))
+		moveValue.clear()
+		moveDsts.clear()
+		moveSrcs.clear()
+		var through = busy or keep
+		for i in 0 upto flagged.count() 'flagged'
+			let w = flagged.get(i)
+			if not self.isPlaced(w) then continue 'flagged'
+			let r = try loc.get(w) otherwise panic("loc: index out of range")
+			if maskHas(try physBefore.get(k) otherwise panic("physBefore: index out of range"), number: regNumOfCount(r)) or (not self.dyingAt(w, k: k) and maskHas(keep, number: regNumOfCount(r))) 'conflict'
+				moveValue.push(w)
+			end 'conflict'
+		end 'flagged'
+		if moveValue.count() == 0 then return
+		let moving = moveValue.count()
+		for j in 0 upto moving 'moves'
+			let w = try moveValue.get(j) otherwise panic("moveValue: index out of range")
+			let lent = self.bracketMask(w, k: k)
+			let room = allocatable(arch, class: fn.classAt(w)) and not busy and not keep and not lent
+			if room != 0 'free'
+				var pick = room and not homes and not (try forbid.get(w) otherwise panic("forbid: index out of range"))
+				if pick == 0 then pick = room and not homes
+				if pick == 0 then pick = room
+				self.moveInto(w, r: lowestRegister(pick))
+				continue 'moves'
+			end 'free'
+			let borrowed = allocatable(arch, class: fn.classAt(w)) and not busy and not keep
+			if borrowed != 0 'lent'
+				self.moveInto(w, r: lowestRegister(borrowed))
+				continue 'moves'
+			end 'lent'
+			self.takeFromDying(fn, w: w, k: k, keep: keep, lent: lent)
+		end 'moves'
+		through = through or busy
+		self.emitMoves(b, k: k, through: through)
+	end 'relocate'
+
+	// moveInto moves w into the free register r, noting the copy.
+	function moveInto(mutates self, w Count, r Count)
+		moveDsts.push(r)
+		moveSrcs.push(try loc.get(w) otherwise panic("loc: index out of range"))
+		let from = try loc.get(w) otherwise panic("loc: index out of range")
+		self.vacate(from)
+		self.occupy(w, r: r)
+	end 'moveInto'
+
+	// takeFromDying gives w, which must leave its register before the instruction at k and finds none free that suits it,
+	// the register of a value that dies at k and may be anywhere k does not fix before it: that value moves to a free
+	// register, or with none, takes w's.
+	function takeFromDying(mutates self, fn MirFunction, w Count, k Count, keep RegMask, lent RegMask)
+		let suits = allocatable(arch, class: fn.classAt(w)) and not keep and not lent
+		var r = 0 as Count
+		while r < firstVirtual as Count 'registers'
+			let bit = maskOfCount(r)
+			if (suits and busy and bit) != 0 'held'
+				let d = try holder.get(r) otherwise panic("holder: index out of range")
+				if self.dyingAt(d, k: k) and not self.isMoving(d) and fn.classAt(d) == fn.classAt(w) 'dying'
+					let spare = allocatable(arch, class: fn.classAt(d)) and not busy and not (try physBefore.get(k) otherwise panic("physBefore: index out of range")) and not self.bracketMask(d, k: k)
+					if spare != 0 'spare'
+						moveValue.push(d)
+						self.moveInto(d, r: lowestRegister(spare))
+						self.moveInto(w, r: r)
+						return
+					end 'spare'
+					let mine = try loc.get(w) otherwise panic("loc: index out of range")
+					if not maskHas(try physBefore.get(k) otherwise panic("physBefore: index out of range"), number: regNumOfCount(mine)) 'swap'
+						moveDsts.push(mine)
+						moveSrcs.push(r)
+						moveDsts.push(r)
+						moveSrcs.push(mine)
+						moveValue.push(d)
+						self.vacate(r)
+						self.vacate(mine)
+						self.occupy(d, r: mine)
+						self.occupy(w, r: r)
+						return
+					end 'swap'
+				end 'dying'
+			end 'held'
+			r = nextCount(r)
+		end 'registers'
+		panic("backend: in {fn.symbol}, virtual register {vregAt(w)} must leave its register before instruction {k} and has nowhere to go: the values live across it are more than the registers it leaves, which spilling rules out")
+	end 'takeFromDying'
+
+	function isMoving(v Count) returns bool
+		for i in 0 upto moveValue.count() 'moving'
+			if moveValue.get(i) == v then return true
+		end 'moving'
+		return false
+	end 'isMoving'
+
+	// reconcile puts every flagged value that is out of its home back in it, by one parallel copy before the branch at k
+	// of block b, moving out of the way, into a register no value has as its home, a value that gave its home up.
+	function reconcile(mutates self, mutates fn MirFunction, b Count, k Count)
+		moveValue.clear()
+		moveDsts.clear()
+		moveSrcs.clear()
+		var through = busy or (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range"))
+		for i in 0 upto flagged.count() 'flagged'
+			let w = try flagged.get(i) otherwise panic("flagged: index out of range")
+			if self.isPlaced(w) and self.isDisplaced(w) 'away'
+				moveValue.push(w)
+				moveSrcs.push(try loc.get(w) otherwise panic("loc: index out of range"))
+				moveDsts.push(try reg.get(w) otherwise panic("reg: index out of range"))
+				let from = try loc.get(w) otherwise panic("loc: index out of range")
+				self.vacate(from)
+			end 'away'
+		end 'flagged'
+		if moveValue.count() == 0 then return
+		let returning = moveValue.count()
+		for j in 0 upto returning 'home'
+			let w = try moveValue.get(j) otherwise panic("moveValue: index out of range")
+			let h = try reg.get(w) otherwise panic("reg: index out of range")
+			if (busy and maskOfCount(h)) != 0 'taken'
+				let x = try holder.get(h) otherwise panic("holder: index out of range")
+				if not (try homeless.get(x) otherwise panic("homeless: index out of range")) 'owned'
+					panic("backend: virtual register {vregAt(w)} and virtual register {vregAt(x)} share a home")
+				end 'owned'
+				let room = allocatable(arch, class: fn.classAt(x)) and not busy and not homes and not self.windowMask(x, k: k) and not self.bracketMask(x, k: k)
+				if room == 0 'none'
+					panic("backend: virtual register {vregAt(x)} has nowhere to go out of a home before the branch at instruction {k}, which spilling rules out")
+				end 'none'
+				moveValue.push(x)
+				self.moveInto(x, r: lowestRegister(room))
+			end 'taken'
+			self.occupy(w, r: h)
+		end 'home'
+		through = through or busy
+		self.emitMoves(b, k: k, through: through)
+	end 'reconcile'
+
+	// emitMoves writes the parallel copy of the moves noted before the instruction at k of block b, through no register
+	// of through, and moves the windows of the values moved: one out of its home is in a window from k on.
+	function emitMoves(mutates self, b Count, k Count, through RegMask)
+		moveOut.clear()
+		sequenceCopies(moveOut, arch: arch, level: level, wide: wide, dsts: moveDsts, srcs: moveSrcs, through: through, callerSaved: callerSaved, result: result)
+		for i in 0 upto moveOut.count() 'moves'
+			self.insertInstr(k, x: (try moveOut.get(i) otherwise panic("moveOut: index out of range")).clone())
+			result.repairMoves = nextCount(result.repairMoves)
+		end 'moves'
+		for j in 0 upto moveValue.count() 'windows'
+			let w = try moveValue.get(j) otherwise panic("moveValue: index out of range")
+			self.closeWindow(w, stop: k)
+			if (try homeless.get(w) otherwise panic("homeless: index out of range")) or (try loc.get(w) otherwise panic("loc: index out of range")) != (try reg.get(w) otherwise panic("reg: index out of range")) 'window'
+				let r = try loc.get(w) otherwise panic("loc: index out of range")
+				self.openWindow(w, b: b, from: k, r: r)
+			end 'window'
+			self.flag(w)
+		end 'windows'
+	end 'emitMoves'
+
+	// openWindow notes that w is in r, not its home, from the instruction at from of block b on, until closeWindow. A window
+	// is from the instruction at winFrom up to the one at winTo, which it leaves out.
+	function openWindow(mutates self, w Count, b Count, from Count, r Count)
+		let at = winValue.count()
+		winValue.push(w)
+		winBlock.push(b)
+		winFrom.push(from)
+		winTo.push(from)
+		winReg.push(r)
+		winNext.push(try winFirst.get(w) otherwise panic("winFirst: index out of range"))
+		try winFirst.set(w, value: indexOfCount(at)) otherwise panic("winFirst: index out of range")
+		try openWin.set(w, value: indexOfCount(at)) otherwise panic("openWin: index out of range")
+	end 'openWindow'
+
+	// closeWindow ends w's open window, if it has one, before the instruction at stop.
+	function closeWindow(mutates self, w Count, stop Count)
+		if (try openWin.get(w) otherwise panic("openWin: index out of range")) == noDef then return
+		try winTo.set(countOfIndex(try openWin.get(w) otherwise panic("openWin: index out of range")), value: stop) otherwise panic("winTo: index out of range")
+		try openWin.set(w, value: noDef) otherwise panic("openWin: index out of range")
+	end 'closeWindow'
+
+	function insertCopy(mutates self, k Count, dst Count, src Count)
+		self.insertInstr(k, x: newCopy(physOfCount(dst), src: physOfCount(src)))
+	end 'insertCopy'
+
+	function insertInstr(mutates self, k Count, consumes x MInstr)
+		insAt.push(k)
+		insIndex.push(insInstr.count())
+		insInstr.push(x)
+	end 'insertInstr'
+
+	// locAt is the register value v is in at the instruction k of block b: a window's, or its own.
+	function locAt(v Count, b Count, k Count) returns Count
+		var w = try winFirst.get(v) otherwise panic("winFirst: index out of range")
+		while w != noDef 'windows'
+			let i = countOfIndex(w)
+			if (try winBlock.get(i) otherwise panic("winBlock: index out of range")) == b and (try winFrom.get(i) otherwise panic("winFrom: index out of range")) <= k and k < (try winTo.get(i) otherwise panic("winTo: index out of range")) then return try winReg.get(i) otherwise panic("winReg: index out of range")
+			w = try winNext.get(i) otherwise panic("winNext: index out of range")
+		end 'windows'
+		if not (try coloured.get(v) otherwise panic("coloured: index out of range")) then panic("backend: virtual register {vregAt(v)} is read but has no register")
+		return try reg.get(v) otherwise panic("reg: index out of range")
+	end 'locAt'
+
+	function physAt(r MReg, b Count, k Count) returns MReg
+		if isVirtual(r) then return physOfCount(self.locAt(vregIndex(r), b: b, k: k))
+		return r
+	end 'physAt'
+
+	// rewrite writes the coloured function over physical registers: the copies colouring inserted, each instruction with
+	// its operands' registers, a copy whose source and target got one register left out, and each edge's arguments as
+	// a parallel copy before its jump.
+	function rewrite(mutates self, mutates fn MirFunction, lv Liveness)
+		let n = fn.instrs.count()
+		var emitted = exchange(origInstrs, value: exchange(fn.instrs, value: MInstrList.create(0)))
+		origBlocks = fn.blocks.clone()
+		origEdges = fn.edges.clone()
+		ir.buildCsr(insAt, targets: insIndex, nodes: n, starts: insStart, list: insList)
+		ir.resetCounts(outStart, n: n)
+		ir.resetCounts(outEnd, n: n)
+		outSelf.clear()
+		for k in 0 upto n 'self'
+			outSelf.push(noDef)
+		end 'self'
+		emitted.clear()
+		emitted.reserve(n)
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			let first = emitted.count()
+			for k in (try origBlocks.get(b) otherwise panic("origBlocks: index out of range")).first upto (try origBlocks.get(b) otherwise panic("origBlocks: index out of range")).endAt 'instrs'
+				try outStart.set(k, value: emitted.count()) otherwise panic("outStart: index out of range")
+				for e in (try insStart.get(k) otherwise panic("insStart: index out of range")) upto (try insStart.get(nextCount(k)) otherwise panic("insStart: index out of range")) 'inserted'
+					emitted.push(try insInstr.takeSlot(try insList.get(e) otherwise panic("insList: index out of range")) otherwise panic("backend: an inserted copy taken twice"))
+				end 'inserted'
+				self.rewriteInstr(fn, out: emitted, b: b, k: k, lv: lv)
+				try outEnd.set(k, value: emitted.count()) otherwise panic("outEnd: index out of range")
+			end 'instrs'
+			fn.blockAt(b).first = first
+			fn.blockAt(b).endAt = emitted.count()
+		end 'blocks'
+		for b in 0 upto fn.blocks.count() 'params'
+			fn.blocks.get(b).paramCount = 0
+		end 'params'
+		for e in 0 upto fn.edges.count() 'edges'
+			fn.edges.get(e).argCount = 0
+		end 'edges'
+		if fn.keepsSpans 'spans'
+			var spans = ir.SpanList.filled(emitted.count(), value: ir.noSpan)
+			for k in 0 upto n 'kept'
+				if (try outSelf.get(k) otherwise panic("outSelf: index out of range")) != noDef then try spans.set(countOfIndex(try outSelf.get(k) otherwise panic("outSelf: index out of range")), value: fn.spanAt(k)) otherwise panic("spans: index out of range")
+			end 'kept'
+			fn.spans = spans
+		end 'spans'
+		fn.instrs = emitted
+		fn.savedRegs = self.savedRegisters(fn)
+	end 'rewrite'
+
+	// rewriteInstr writes what the instruction at k of block b becomes, reading it in place.
+	function rewriteInstr(mutates self, mutates fn MirFunction, mutates out MInstrList, b Count, k Count, lv Liveness)
+		let kind = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).kind
+		match kind 'kind'
+			target then self.rewriteTarget(fn, out: out, b: b, k: k, lv: lv)
+			copy then self.rewriteCopy(out, b: b, k: k)
+			parallelCopy then self.rewriteParallelCopy(fn, out: out, b: b, k: k)
+			spill or
+			reload or
+			restore then self.rewriteSpillCode(fn, out: out, b: b, k: k)
+			frameSetup or
+			frameTeardown then self.emitAt(out, x: (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone(), k: k)
+		end 'kind'
+	end 'rewriteInstr'
+
+	// rewriteSpillCode writes a spill, reload or restore over its register, and says by its imm how much of the register it moves,
+	// which only the virtual register it was made for knows.
+	function rewriteSpillCode(mutates self, fn MirFunction, mutates out MInstrList, b Count, k Count)
+		var y = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone()
+		if isVirtual(y.a) then y.imm = widthOfMove(fn.isWide(vregIndex(y.a)))
+		y.a = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, b: b, k: k)
+		self.emitAt(out, x: y, k: k)
+	end 'rewriteSpillCode'
+
+	function emitAt(mutates self, mutates out MInstrList, consumes x MInstr, k Count)
+		try outSelf.set(k, value: indexOfCount(out.count())) otherwise panic("outSelf: index out of range")
+		out.push(x)
+	end 'emitAt'
+
+	function rewriteTarget(mutates self, mutates fn MirFunction, mutates out MInstrList, b Count, k Count, lv Liveness)
+		var y = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone()
+		for i in 0 upto operandCount(y) 'operands'
+			setOperand(y, index: i, r: self.physAt(operandAt(try origInstrs.get(k) otherwise panic("origInstrs: index out of range"), index: i), b: b, k: k))
+		end 'operands'
+		if (try commuted.get(k) otherwise panic("commuted: index out of range")) 'swap'
+			let second = y.c
+			y.c = y.b
+			y.b = second
+		end 'swap' else if reuses(y) and isVirtual((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).b) 'reuse'
+			y.b = y.a
+		end 'reuse'
+		if y.ref == MRef.edge 'edge'
+			let edge = refIndex(y)
+			if fn.edgeAt(edge).argCount > 0 'args'
+				if not isUnconditionalJump(y) 'conditional'
+					panic("backend: a conditional branch with arguments, which spilling gives a block of its own")
+				end 'conditional'
+				self.edgeCopies(fn, out: out, edge: edge, b: b, k: k, lv: lv)
+			end 'args'
+		end 'edge'
+		self.emitAt(out, x: y, k: k)
+	end 'rewriteTarget'
+
+	function rewriteCopy(mutates self, mutates out MInstrList, b Count, k Count)
+		let dst = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, b: b, k: k)
+		let src = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).b, b: b, k: k)
+		if dst == src 'same'
+			result.elided = nextCount(result.elided)
+			return
+		end 'same'
+		self.emitAt(out, x: newCopy(dst, src: src), k: k)
+	end 'rewriteCopy'
+
+	function rewriteParallelCopy(mutates self, fn MirFunction, mutates out MInstrList, b Count, k Count)
+		var dsts = project.CountList.create(0)
+		var srcs = project.CountList.create(0)
+		let start = refIndex(try origInstrs.get(k) otherwise panic("origInstrs: index out of range"))
+		for i in 0 upto copyCount(try origInstrs.get(k) otherwise panic("origInstrs: index out of range")) 'pairs'
+			let at = addCounts(start, b: i)
+			let dst = fn.copyAt(at).dst
+			if isVirtual(dst) and not (try coloured.get(vregIndex(dst)) otherwise panic("coloured: index out of range")) then continue 'pairs'
+			dsts.push(countOfMReg(self.physAt(dst, b: b, k: k)))
+			srcs.push(countOfMReg(self.physAt(fn.copyAt(at).src, b: b, k: k)))
+		end 'pairs'
+		let through = try throughAt.get(k) otherwise panic("throughAt: index out of range")
+		sequenceCopies(out, arch: arch, level: level, wide: wide, dsts: dsts, srcs: srcs, through: through, callerSaved: callerSaved, result: result)
+	end 'rewriteParallelCopy'
+
+	// edgeCopies writes the parallel copy of an edge's arguments into its target's parameters' registers.
+	function edgeCopies(mutates self, fn MirFunction, mutates out MInstrList, edge Count, b Count, k Count, lv Liveness)
+		let target = fn.edgeAt(edge).target as Count
+		var dsts = project.CountList.create(0)
+		var srcs = project.CountList.create(0)
+		for i in 0 upto fn.edgeAt(edge).argCount 'args'
+			let param = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(target).params, b: i)))
+			if not (try coloured.get(param) otherwise panic("coloured: index out of range")) then continue 'args'
+			dsts.push(try reg.get(param) otherwise panic("reg: index out of range"))
+			srcs.push(countOfMReg(self.physAt(fn.edgeArgAt(addCounts(fn.edgeAt(edge).args, b: i)), b: b, k: k)))
+		end 'args'
+		var through = 0 as RegMask
+		for i in lv.liveInStartAt(target) upto lv.liveInStartAt(nextCount(target)) 'live'
+			through = through or maskOfCount(try reg.get(lv.liveInAt(i)) otherwise panic("reg: index out of range"))
+		end 'live'
+		sequenceCopies(out, arch: arch, level: level, wide: wide, dsts: dsts, srcs: srcs, through: through, callerSaved: callerSaved, result: result)
+	end 'edgeCopies'
+
+	// savedRegisters is the callee-saved registers the coloured function writes, which its frame keeps for its caller: the
+	// registers its instructions define, and those a form writes that no operand names (cpuid's ebx).
+	function savedRegisters(fn MirFunction) returns RegMask
+		var used = 0 as RegMask
+		for k in 0 upto fn.instrs.count() 'instrs'
+			if fn.instrs.get(k).kind == MKind.target or fn.instrs.get(k).kind == MKind.copy or fn.instrs.get(k).kind == MKind.reload or fn.instrs.get(k).kind == MKind.restore 'writes'
+				if defines(fn.instrs.get(k)) or fn.instrs.get(k).kind == MKind.restore 'defines'
+					used = used or maskOfMReg(fn.instrs.get(k).a)
+				end 'defines'
+			end 'writes'
+			if fn.instrs.get(k).kind == MKind.target then used = used or formWrites(fn.instrs.get(k).form)
+		end 'instrs'
+		return used and calleeSaved and not reservedMask(arch)
+	end 'savedRegisters'
+
+	function bracketEndAt(at Count) returns borrowed Count
+		return try bracketEnd.get(at) otherwise panic("Colourer.bracketEnd: an index past the end")
+	end 'bracketEndAt'
+
+	function colouredAt(at Count) returns borrowed bool
+		return try coloured.get(at) otherwise panic("Colourer.coloured: an index past the end")
+	end 'colouredAt'
+
+	function commutedAt(at Count) returns borrowed bool
+		return try commuted.get(at) otherwise panic("Colourer.commuted: an index past the end")
+	end 'commutedAt'
+
+	function openAt(at Count) returns borrowed bool
+		return try opens.get(at) otherwise panic("Colourer.opens: an index past the end")
+	end 'openAt'
+
+	function origBlockAt(at Count) returns borrowed MBlock
+		return try origBlocks.get(at) otherwise panic("Colourer.origBlocks: an index past the end")
+	end 'origBlockAt'
+
+	function origEdgeAt(at Count) returns borrowed MEdge
+		return try origEdges.get(at) otherwise panic("Colourer.origEdges: an index past the end")
+	end 'origEdgeAt'
+
+	function origInstrAt(at Count) returns borrowed MInstr
+		return try origInstrs.get(at) otherwise panic("Colourer.origInstrs: an index past the end")
+	end 'origInstrAt'
+
+	function outEndAt(at Count) returns borrowed Count
+		return try outEnd.get(at) otherwise panic("Colourer.outEnd: an index past the end")
+	end 'outEndAt'
+
+	function outSelfAt(at Count) returns borrowed ir.Index
+		return try outSelf.get(at) otherwise panic("Colourer.outSelf: an index past the end")
+	end 'outSelfAt'
+
+	function outStartAt(at Count) returns borrowed Count
+		return try outStart.get(at) otherwise panic("Colourer.outStart: an index past the end")
+	end 'outStartAt'
+
+	function regAt(at Count) returns borrowed Count
+		return try reg.get(at) otherwise panic("Colourer.reg: an index past the end")
+	end 'regAt'
+
+	function winBlockAt(at Count) returns borrowed Count
+		return try winBlock.get(at) otherwise panic("Colourer.winBlock: an index past the end")
+	end 'winBlockAt'
+
+	function winFirstAt(at Count) returns borrowed ir.Index
+		return try winFirst.get(at) otherwise panic("Colourer.winFirst: an index past the end")
+	end 'winFirstAt'
+
+	function winFromAt(at Count) returns borrowed Count
+		return try winFrom.get(at) otherwise panic("Colourer.winFrom: an index past the end")
+	end 'winFromAt'
+
+	function winNextAt(at Count) returns borrowed ir.Index
+		return try winNext.get(at) otherwise panic("Colourer.winNext: an index past the end")
+	end 'winNextAt'
+
+	function winToAt(at Count) returns borrowed Count
+		return try winTo.get(at) otherwise panic("Colourer.winTo: an index past the end")
+	end 'winToAt'
+end 'Colourer'
+
+function resetMasks(mutates a Array with RegMask, n Count)
+	a.clear()
+	a.resize(n)
+end 'resetMasks'
+
+function regNumOfCount(r Count) returns RegNum
+	return try r as RegNum otherwise panic("backend: a register past the register file")
+end 'regNumOfCount'
+
+function maskOfCount(r Count) returns RegMask
+	return regBit(regNumOfCount(r))
+end 'maskOfCount'
+
+function physOfCount(r Count) returns MReg
+	return try r as MReg otherwise panic("backend: a register past an operand")
+end 'physOfCount'
+
+function countOfMReg(r MReg) returns Count
+	return physicalNumber(r) as Count
+end 'countOfMReg'
+
+// maskOfMReg is the register a physical operand names, as a mask, or none for an operand that is absent.
+function maskOfMReg(r MReg) returns RegMask
+	if isPhysical(r) then return regBit(physicalNumber(r))
+	if r == noMReg or isVirtual(r) then return 0
+	panic("backend: an operand that is neither a register nor absent")
+end 'maskOfMReg'
+
+// lowestRegister is the lowest-numbered register of a mask that holds one.
+function lowestRegister(mask RegMask) returns Count
+	if mask == 0 then panic("backend: the lowest register of an empty mask")
+	var m = mask
+	var r = 0 as Count
+	while (m and 1) == 0 'registers'
+		m = m shr 1
+		r = nextCount(r)
+	end 'registers'
+	return r
+end 'lowestRegister'
+
+// colourFunction colours fn, which spillFunction has spilled with s without a refusal, over physical registers, and
+// takes it out of SSA form.
+export function colourFunction(mutates fn MirFunction, mutates s Spiller, mutates c Colourer) returns ColourResult
+	s.analyze(fn)
+	c.start(fn, convs: s.convs)
+	c.findHints(fn)
+	c.survey(fn, g: s.graph, lv: s.lv)
+	for o in 0 upto fn.order.count() 'blocks'
+		let b = fn.orderAt(o) as Count
+		c.sweepBlock(fn, lv: s.lv, b: b)
+	end 'blocks'
+	s.clock.lap(EmitPhase.colouring)
+	c.rewrite(fn, lv: s.lv)
+	s.clock.lap(EmitPhase.rewrite)
+	return exchange(c.result, value: ColourResult.new())
+end 'colourFunction'
+
+// Allocator is register allocation's state, which a module's functions share so that its arrays keep their capacity.
+// verifies is whether each function is held to the invariants the two halves stand on, pressure after spilling and the
+// colouring's checker after colouring, which --verify-ir asks for.
+export type Allocator
+	var spiller as Spiller
+	var colourer as Colourer
+	var verifies as bool
+
+	export static function new(verifies bool, target ast.Target) returns Allocator
+		return Allocator{spiller: Spiller.new(target), colourer: Colourer.new(target.arch), verifies: verifies}
+	end 'new'
+
+	// allocate gives every virtual register of fn a physical register, spilling first where the registers do not
+	// suffice, after which every operand is physical, no edge has arguments and no parallel copy is left. By rule, it
+	// gives the hot loops E5001 refuses instead, leaving fn unallocated, and only those when it tests.
+	export function allocate(mutates self, mutates fn MirFunction, rule HotLoops) returns PressureRefusalList
+		var spilled = spillFunction(fn, s: spiller, rule: rule)
+		if spilled.refusals.count() > 0 or rule == HotLoops.test 'refused'
+			return exchange(spilled.refusals, value: PressureRefusalList.create(0))
+		end 'refused'
+		if verifies 'pressure'
+			let problems = verifyPressureUnder(fn, convs: spiller.convs)
+			if problems.count() > 0 then panic("backend: {fn.symbol} is spilled wrong: {problems.get(0)}")
+			spiller.clock.lap(EmitPhase.verification)
+		end 'pressure'
+		_ = colourFunction(fn, s: spiller, c: colourer)
+		if verifies 'colouring'
+			let wrong = checkColouring(fn, s: spiller, c: colourer)
+			if wrong.count() > 0 then panic("backend: {fn.symbol} is coloured wrong: {wrong.get(0)}")
+			spiller.clock.lap(EmitPhase.verification)
+		end 'colouring'
+		return PressureRefusalList.create(0)
+	end 'allocate'
+end 'Allocator'

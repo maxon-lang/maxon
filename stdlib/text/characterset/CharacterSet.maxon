@@ -1,0 +1,141 @@
+/// A set of characters for use with string trimming and character classification.
+/// @category Text
+///
+/// Predefined sets are available via static methods, matching Swift's CharacterSet:
+///   CharacterSet.whitespaces             - Unicode whitespace (Zs category + HT)
+///   CharacterSet.whitespacesAndNewlines  - All Unicode whitespace including newlines
+///   CharacterSet.newlines                - Newline characters (Zl, Zp + control newlines)
+///   CharacterSet.decimalDigits           - Unicode decimal digits (Nd category)
+///   CharacterSet.letters                 - Unicode letters and marks (L*, M* categories)
+///   CharacterSet.lowercaseLetters        - Unicode lowercase letters (Ll category)
+///   CharacterSet.uppercaseLetters        - Unicode uppercase/titlecase (Lu, Lt categories)
+///   CharacterSet.alphanumerics           - Unicode letters, marks, and numbers
+///   CharacterSet.punctuation             - Unicode punctuation (P* categories)
+///   CharacterSet.symbols                 - Unicode symbols (S* categories)
+///   CharacterSet.controlCharacters       - Unicode control/format (Cc, Cf categories)
+///
+/// Custom sets can be created from a set of characters:
+///   CharacterSet.from(CharSet from ['a', 'e', 'i', 'o', 'u'])
+public typealias CharSet = set.Set with Character
+
+public type CharacterSet
+	export let chars as CharSet
+	let categoryMask as generalcategory.CategoryBitmask
+	// Built-in sets: 'chars' holds extra characters not covered by category bitmask,
+	// 'categoryMask' holds OR'd bitmask of Unicode General Category codes.
+	// For custom sets, 'categoryMask' is 0 and 'chars' holds all characters.
+	// Whitespace: Zs category + HT (U+0009)
+	/// Space and tab characters (no newlines)
+	public static let whitespaces = CharacterSet{chars: CharSet from ['\t'], categoryMask: generalcategory.GC_MASK_WHITESPACE_ZS}
+	// Newlines: Zl|Zp categories + LF, CR, CRLF, VT, FF, NEL
+	/// Newline characters (LF, CR, CRLF, VT, FF, NEL, LS, PS)
+	public static let newlines = CharacterSet{chars: CharSet from ['\n', '\r', '\r\n', '\x0B', '\x0C', '\u0085'], categoryMask: generalcategory.GC_MASK_LINE_PARA_SEP}
+	// Whitespace + Newlines: Zs|Zl|Zp categories + HT, LF, CR, CRLF, VT, FF, NEL
+	/// All whitespace and newline characters
+	public static let whitespacesAndNewlines = CharacterSet{chars: CharSet from ['\t', '\n', '\r', '\r\n', '\x0B', '\x0C', '\u0085'], categoryMask: generalcategory.whitespaceAndNewlineCategories}
+	// Decimal digits: Nd category
+	/// Unicode decimal digits (Nd category)
+	public static let decimalDigits = CharacterSet{chars: CharSet from ['0'], categoryMask: generalcategory.GC_MASK_DIGITS}
+	// Lowercase letters: Ll category
+	/// Unicode lowercase letters (Ll category)
+	public static let lowercaseLetters = CharacterSet{chars: CharSet from ['a'], categoryMask: generalcategory.GC_MASK_LOWERCASE}
+	// Uppercase letters: Lu|Lt categories
+	/// Unicode uppercase and titlecase letters (Lu, Lt categories)
+	public static let uppercaseLetters = CharacterSet{chars: CharSet from ['A'], categoryMask: generalcategory.GC_MASK_UPPERCASE}
+	// Letters: Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me categories
+	/// Unicode letters and marks (L*, M* categories)
+	public static let letters = CharacterSet{chars: CharSet from ['a'], categoryMask: generalcategory.GC_MASK_LETTERS}
+	// Alphanumerics: Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No categories
+	/// Unicode letters, marks, and numbers
+	public static let alphanumerics = CharacterSet{chars: CharSet from ['a'], categoryMask: generalcategory.GC_MASK_ALPHANUMERICS}
+	// Punctuation: Pc|Pd|Pe|Pf|Pi|Po|Ps categories
+	/// Unicode punctuation (P* categories)
+	public static let punctuation = CharacterSet{chars: CharSet from ['!'], categoryMask: generalcategory.GC_MASK_PUNCTUATION}
+	// Symbols: Sc|Sk|Sm|So categories
+	/// Unicode symbols (S* categories)
+	public static let symbols = CharacterSet{chars: CharSet from ['$'], categoryMask: generalcategory.GC_MASK_SYMBOLS}
+	// Control characters: Cc|Cf categories
+	/// Unicode control and format characters (Cc, Cf categories)
+	public static let controlCharacters = CharacterSet{chars: CharSet from ['\x00'], categoryMask: generalcategory.GC_MASK_CONTROL}
+
+	/// Create a custom character set from a set of characters.
+	public static function from(chars CharSet) returns CharacterSet
+		return CharacterSet{chars: chars.clone(), categoryMask: 0}
+	end 'from'
+
+	/// Returns true if the given character is in this set.
+	public function contains(c Character) returns bool
+		if chars.contains(c) then return true
+		return categoryMask != 0 and generalcategory.isInCategories(c.codepoint(), mask: categoryMask)
+	end 'contains'
+end 'CharacterSet'
+
+// maxon's String.trim, trimStart and trimEnd, written over the built-in String's members, since maxon's scan the grapheme
+// clusters with helpers of its own String: each is a view of the receiver, as maxon's is a slice of its buffer, and a
+// cluster is trimmed when the set holds it (a CR LF is one cluster, held or not as one).
+extension String
+	/// The String without the clusters of the set at either end.
+	public function trim(chars CharacterSet = CharacterSet.whitespacesAndNewlines) returns borrowed String
+		let (first, last) = trimBounds(chars, toEnd: true)
+		if last < first then return sliceBytes(first, endPos: first)
+		return sliceBytes(first, endPos: last)
+	end 'trim'
+
+	/// The String without the clusters of the set at its start.
+	public function trimStart(chars CharacterSet = CharacterSet.whitespacesAndNewlines) returns borrowed String
+		let (first, _) = trimBounds(chars, toEnd: false)
+		return sliceBytes(first, endPos: byteLength())
+	end 'trimStart'
+
+	/// The String without the clusters of the set at its end.
+	public function trimEnd(chars CharacterSet = CharacterSet.whitespacesAndNewlines) returns borrowed String
+		let (_, last) = trimBounds(chars, toEnd: true)
+		return sliceBytes(0, endPos: last)
+	end 'trimEnd'
+
+	/// The pieces of the String between runs of the clusters of the set, in order: none is empty, so a String of nothing
+	/// but the set's clusters has none. Each piece is a copy, as `split`'s are.
+	public function splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines) returns StringArray
+		var pieces = StringArray.create(0)
+		let length = byteLength()
+		var start = 0 as Count
+		var inPiece = false
+		var index = startIndex()
+		while index.bytePos() < length 'clusters'
+			let next = try indexAfter(index) otherwise panic("String.splitOn: a cluster before the end has one after it")
+			let held = chars.contains(charAt(index))
+			if held and inPiece 'close'
+				pieces.push(sliceBytes(start, endPos: index.bytePos()).clone())
+				inPiece = false
+			end 'close' else if not held and not inPiece 'open'
+				start = index.bytePos()
+				inPiece = true
+			end 'open'
+			index = next
+		end 'clusters'
+		if inPiece then pieces.push(sliceBytes(start, endPos: length).clone())
+		return pieces
+	end 'splitOn'
+
+	// trimBounds is the byte position of the first cluster the set does not hold, or the length, and, where toEnd, the
+	// position after the last such cluster, or 0: a String has no index at a byte position to scan back from, so one scan
+	// forward finds both.
+	function trimBounds(chars CharacterSet, toEnd bool) returns (Count, Count)
+		let length = byteLength()
+		var first = length
+		var last = 0 as Count
+		var index = startIndex()
+		while index.bytePos() < length 'clusters'
+			let next = try indexAfter(index) otherwise panic("String.trim: a cluster before the end has one after it")
+			if not chars.contains(charAt(index)) 'kept'
+				if first == length 'firstKept'
+					first = index.bytePos()
+					if not toEnd then return (first, last)
+				end 'firstKept'
+				last = next.bytePos()
+			end 'kept'
+			index = next
+		end 'clusters'
+		return (first, last)
+	end 'trimBounds'
+end 'String'

@@ -1,0 +1,34 @@
+// maxon's MachinePin, the pin of a green thread to its machine (OS thread) that a program holds as a value, over the library's
+// __ManagedPin (managedPin.maxon). maxon's drops it like any record and its release finds a released pin released; here the
+// value has two destructors, release and surrender, so it has no copy and no drop and every path that takes one releases it,
+// surrenders it or moves it on (E3919, E3918 for a clone), and a second release or surrender is a use of a moved value (E3102). Its pin is an OS handle, so a pin
+// never crosses to another green thread (E3217 at a service), as in maxon.
+
+/// A pin of the calling green thread to the machine running it, taken as `Scheduler.pinToMachine()` takes one and released
+/// by `release()`. It stays with the green thread that took it: it is not sent to a service. Releasing it after
+/// `Scheduler.unpinFromMachine()` undid its pin is a fatal runtime error.
+public type MachinePin
+	var pin as __ManagedPin
+
+	/// Pin the calling green thread to the machine running it.
+	public static function acquire() returns MachinePin
+		return MachinePin{pin: __ManagedPin.acquire()}
+	end 'acquire'
+
+	/// True while the pin is held, which is false only where there was no machine to pin to.
+	public function held() returns bool
+		return pin.token() != 0
+	end 'held'
+
+	/// Give the pin up without lifting it, and give its token: the one who gets the token lifts the pin later (a sampler's table
+	/// of seized threads, `__Builtins.unpinFromMachineOf`). Visible in the tree of the module's parent, as maxon's unmarked
+	/// `surrender()` is in its directory's subtree, so the library's own code calls it.
+	export function surrender(destructs self) returns Count
+		return pin.surrender()
+	end 'surrender'
+
+	/// Release the pin.
+	public function release(destructs self)
+		pin.release()
+	end 'release'
+end 'MachinePin'

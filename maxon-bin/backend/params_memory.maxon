@@ -1,0 +1,233 @@
+// Block parameters in memory. A block with more parameters of a class than the class has registers cannot have them all
+// in registers where it starts, nor can an edge into it read all its arguments in registers at its jump. Before
+// spilling, the parameters past what the registers hold are taken off the block, the ones whose uses weigh least, and
+// each lives in a frame slot of its own: an edge into the block stores the argument into the parameter's slot before
+// its jump, and the block starts by reloading each one into the value the parameter was, which spilling takes as
+// stored already. So it stays in a register while there is room and is reloaded from its slot where there is not, and a
+// reload nothing reads is dropped. An edge into its own block (a loop's) that passes one of the block's memory
+// parameters copies it before the stores, so that every store reads a register and none overwrites a slot that a
+// later reload of the same edge would read.
+
+// MemoryParams are the values that held the parameters taken off their blocks, each with its slot.
+type MemoryParams
+	var values as MRegList
+	var slots as project.CountList
+
+	static function new() returns MemoryParams
+		return MemoryParams{values: MRegList.create(0), slots: project.CountList.create(0)}
+	end 'new'
+
+	function slotAt(at Count) returns borrowed Count
+		return try slots.get(at) otherwise panic("MemoryParams.slots: an index past the end")
+	end 'slotAt'
+end 'MemoryParams'
+
+// loopUseWeight is how much heavier a use one loop deeper weighs in the cost of moving a parameter to memory: the factor
+// of a loop's iterations that spill costs usually assume.
+let loopUseWeight = 8
+
+// deepestWeighedDepth caps the depth a use is weighed at, so that a weight stays within a word.
+let deepestWeighedDepth = 16
+
+// paramsToMemory takes off the blocks of fn, laid out with the graph g, the parameters past what the registers of their
+// class hold, and gives the values that held them with their slots.
+function paramsToMemory(mutates fn MirFunction, g MirGraph, convs Conventions) returns MemoryParams
+	var moved = MemoryParams.new()
+	var excess = project.CountList.create(0)
+	var any = false
+	for b in 0 upto fn.blocks.count() 'blocks'
+		for c in 0 upto classCount 'classes'
+			let pool = fullPool(fn.arch, class: classAt(c))
+			let held = paramsOfClass(fn, b: b, c: c)
+			var over = 0 as Count
+			if held > pool 'over'
+				over = held - pool
+				any = true
+			end 'over'
+			excess.push(over)
+		end 'classes'
+	end 'blocks'
+	if not any then return moved
+	let weights = useWeights(fn, g: g, convs: convs)
+	var memory = BoolList.create(0)
+	ir.resetFlags(memory, n: fn.vregCount())
+	var slotOf = project.CountList.create(0)
+	ir.resetCounts(slotOf, n: fn.vregCount())
+	var touched = BoolList.create(0)
+	ir.resetFlags(touched, n: fn.blocks.count())
+	for b in 0 upto fn.blocks.count() 'choose'
+		for c in 0 upto classCount 'classes'
+			var over = try excess.get(addCounts(pointSlots(b), b: c)) otherwise panic("excess: index out of range")
+			while over > 0 'take'
+				let p = lightestParam(fn, b: b, c: c, weights: weights, memory: memory)
+				let free = fn.slotsGiven()
+				let slot = spillSlotGiven(fn.arch, class: fn.classOfVReg(p), wide: fn.isWide(p), free: free)
+				try memory.set(p, value: true) otherwise panic("memory: index out of range")
+				try slotOf.set(p, value: slot) otherwise panic("slotOf: index out of range")
+				fn.spillSlots = spillSlotsAfter(fn.classOfVReg(p), wide: fn.isWide(p), free: free)
+				moved.values.push(vregAt(p))
+				moved.slots.push(slot)
+				try touched.set(b, value: true) otherwise panic("touched: index out of range")
+				over = prevCount(over)
+			end 'take'
+		end 'classes'
+	end 'choose'
+	if moved.values.count() > 0 then rewriteMemoryParams(fn, over: touched, memory: memory, slotOf: slotOf)
+	return moved
+end 'paramsToMemory'
+
+function paramsOfClass(fn MirFunction, b Count, c Count) returns Count
+	var n = 0 as Count
+	for p in 0 upto fn.blockAt(b).paramCount 'params'
+		if classIndex(fn.classAt(vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p))))) == c 'class'
+			n = nextCount(n)
+		end 'class'
+	end 'params'
+	return n
+end 'paramsOfClass'
+
+// useWeights is, for each virtual register, its uses, each weighed by the depth of the loop it is in.
+function useWeights(fn MirFunction, g MirGraph, convs Conventions) returns project.CountList
+	var weights = project.CountList.create(0)
+	ir.resetCounts(weights, n: fn.vregCount())
+	var ops = Operands.new()
+	for b in 0 upto fn.blocks.count() 'blocks'
+		var weight = 1 as Count
+		for _ in 0 upto minCount(g.loops.depthAt(b), b: deepestWeighedDepth) 'depth'
+			weight = try weight * loopUseWeight otherwise panic("backend: a use weight past a word")
+		end 'depth'
+		for k in fn.blocks.get(b).first upto fn.blocks.get(b).endAt 'instrs'
+			ops.gather(fn, x: fn.instrAt(k), convs: convs)
+			for u in 0 upto ops.readLen 'reads'
+				let v = vregIndex(ops.readAt(u))
+				try weights.set(v, value: addCounts(try weights.get(v) otherwise panic("weights: index out of range"), b: weight)) otherwise panic("weights: index out of range")
+			end 'reads'
+		end 'instrs'
+	end 'blocks'
+	return weights
+end 'useWeights'
+
+function minCount(a Count, b Count) returns Count
+	if a < b then return a
+	return b
+end 'minCount'
+
+// lightestParam is the parameter of class c of block b, not in memory yet, whose uses weigh least, the last on a tie.
+function lightestParam(fn MirFunction, b Count, c Count, weights project.CountList, memory BoolList) returns Count
+	var best = noDef
+	var bestWeight = 0 as Count
+	for p in 0 upto fn.blockAt(b).paramCount 'params'
+		let v = vregIndex(fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)))
+		if (try memory.get(v) otherwise panic("memory: index out of range")) or classIndex(fn.classAt(v)) != c then continue 'params'
+		if best == noDef or (try weights.get(v) otherwise panic("weights: index out of range")) <= bestWeight 'lighter'
+			best = indexOfCount(v)
+			bestWeight = try weights.get(v) otherwise panic("weights: index out of range")
+		end 'lighter'
+	end 'params'
+	if best == noDef 'none'
+		panic("backend: block {b} has more parameters of a class than registers, and none of them left to move")
+	end 'none'
+	return countOfIndex(best)
+end 'lightestParam'
+
+// rewriteMemoryParams writes fn with its memory parameters taken off: each block over its registers starts with the
+// reloads of its memory parameters, and each edge into one stores their arguments before its jump.
+function rewriteMemoryParams(mutates fn MirFunction, over BoolList, memory BoolList, slotOf project.CountList)
+	// The instructions are moved out of fn, in the order of its layout (writeLayout), and drained, each written again with
+	// what goes before it; nothing between can fail, so fn is never left without its instructions.
+	var old = exchange(fn.instrs, value: MInstrList.create(0))
+	fn.instrs.reserve(old.count())
+	var spans = ir.SpanList.create(0)
+	var walk = LayoutWalk.start(fn)
+	reloadsOf(fn, walk: walk, over: over, memory: memory, slotOf: slotOf)
+	var k = 0 as Count
+	for x in old.drain() 'instrs'
+		while walk.endsAt(fn, k: k) 'blocks'
+			walk.next(fn, k: k, written: fn.instrs.count())
+			reloadsOf(fn, walk: walk, over: over, memory: memory, slotOf: slotOf)
+		end 'blocks'
+		if x.ref == MRef.edge 'edge'
+			let edge = refIndex(x)
+			if (try over.get(fn.edgeAt(edge).target as Count) otherwise panic("over: index out of range")) then storeMemoryArgs(fn, edge: edge, memory: memory, slotOf: slotOf)
+		end 'edge'
+		padSpans(spans, fn: fn, count: fn.instrs.count())
+		fn.instrs.push(x)
+		keepSpan(spans, fn: fn, k: k)
+		k = nextCount(k)
+	end 'instrs'
+	while walk.endsAt(fn, k: k) 'rest'
+		walk.next(fn, k: k, written: fn.instrs.count())
+		reloadsOf(fn, walk: walk, over: over, memory: memory, slotOf: slotOf)
+	end 'rest'
+	walk.finish(fn, k: k, written: fn.instrs.count())
+	padSpans(spans, fn: fn, count: fn.instrs.count())
+	if fn.keepsSpans then fn.spans = spans
+	for b in 0 upto fn.blocks.count() 'params'
+		if (try over.get(b) otherwise panic("over: index out of range")) 'over'
+			let start = fn.blocks.get(b).params
+			var kept = start
+			for p in 0 upto fn.blocks.get(b).paramCount 'each'
+				let r = fn.blockParamAt(addCounts(start, b: p))
+				if not (try memory.get(vregIndex(r)) otherwise panic("memory: index out of range")) 'register'
+					try fn.blockParams.set(kept, value: r) otherwise panic("MirFunction.blockParams: an index past the end")
+					kept = nextCount(kept)
+				end 'register'
+			end 'each'
+			fn.blocks.get(b).paramCount = try kept - start otherwise panic("backend: parameters before their block")
+		end 'over'
+	end 'params'
+end 'rewriteMemoryParams'
+
+// reloadsOf writes the reloads of the memory parameters of the block the walk has opened, where it is over its registers.
+function reloadsOf(mutates fn MirFunction, walk LayoutWalk, over BoolList, memory BoolList, slotOf project.CountList)
+	if not walk.inBlock(fn) then return
+	let b = walk.block(fn)
+	if (try over.get(b) otherwise panic("over: index out of range")) 'reloads'
+		for p in 0 upto fn.blockAt(b).paramCount 'params'
+			let r = fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p))
+			if (try memory.get(vregIndex(r)) otherwise panic("memory: index out of range")) then fn.instrs.push(newReload(r, slot: spillSlotOfCount(try slotOf.get(vregIndex(r)) otherwise panic("slotOf: index out of range"))))
+		end 'params'
+	end 'reloads'
+end 'reloadsOf'
+
+// storeMemoryArgs writes, before the jump along edge, the copies and stores that pass its arguments for its target's
+// memory parameters, and takes those arguments off the edge. The target's parameters are still all its own here.
+function storeMemoryArgs(mutates fn MirFunction, edge Count, memory BoolList, slotOf project.CountList)
+	let target = fn.edgeAt(edge).target as Count
+	let params = fn.blockAt(target).params
+	let args = fn.edgeAt(edge).args
+	let count = fn.edgeAt(edge).argCount
+	for i in 0 upto count 'own'
+		let a = fn.edgeArgAt(addCounts(args, b: i))
+		if isVirtual(a) and (try memory.get(vregIndex(a)) otherwise panic("memory: index out of range")) and isParamOf(fn, r: a, b: target) 'memory'
+			let copied = fn.newVRegLike(a)
+			fn.instrs.push(newCopy(copied, src: a))
+			for j in i upto count 'same'
+				if fn.edgeArgAt(addCounts(args, b: j)) == a then try fn.edgeArgs.set(addCounts(args, b: j), value: copied) otherwise panic("MirFunction.edgeArgs: an index past the end")
+			end 'same'
+		end 'memory'
+	end 'own'
+	var kept = args
+	for i in 0 upto count 'args'
+		let a = fn.edgeArgAt(addCounts(args, b: i))
+		let param = vregIndex(fn.blockParamAt(addCounts(params, b: i)))
+		if (try memory.get(param) otherwise panic("memory: index out of range")) 'memory'
+			fn.instrs.push(newSpill(a, slot: spillSlotOfCount(try slotOf.get(param) otherwise panic("slotOf: index out of range"))))
+		end 'memory' else 'register'
+			try fn.edgeArgs.set(kept, value: a) otherwise panic("MirFunction.edgeArgs: an index past the end")
+			kept = nextCount(kept)
+		end 'register'
+	end 'args'
+	fn.edgeAt(edge).argCount = try kept - args otherwise panic("backend: arguments before their edge")
+end 'storeMemoryArgs'
+
+function isParamOf(fn MirFunction, r MReg, b Count) returns bool
+	for p in 0 upto fn.blockAt(b).paramCount 'params'
+		if fn.blockParamAt(addCounts(fn.blockAt(b).params, b: p)) == r then return true
+	end 'params'
+	return false
+end 'isParamOf'
+
+function spillSlotOfCount(slot Count) returns SpillSlot
+	return try slot as SpillSlot otherwise panic("backend: a frame past 2 GiB")
+end 'spillSlotOfCount'

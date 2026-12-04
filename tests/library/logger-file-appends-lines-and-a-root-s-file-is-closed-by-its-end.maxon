@@ -1,0 +1,40 @@
+// Logger.file appends text lines to a file, made where it is not there, which stays open for the life of the process; two
+// loggers of one file share its sink, so their lines follow each other whole. The child, this program run again, writes the
+// file, and the parent reads and deletes it once the child's exit has closed it. A root's file sink is closed by the root's end.
+// native-only
+//> file: level=INFO msg=first|level=WARN msg=second n=2|{"level":"INFO","msg":"third"}|
+//> root file: level=INFO msg=rooted|
+function lines(path FilePath) returns String
+	let text = try File.readText(path) otherwise "unread"
+	return text.replace("\n", with: "|")
+end 'lines'
+
+function main() returns ExitCode
+	let plain = LogOptions.create(addTime: false, addSource: false)
+	let name = "minimaxon_loggerfile_{Process.id()}.log"
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		let shared = try FilePath.from(args.get(1).clone()) otherwise panic("step 1 failed")
+		let one = try Logger.file(shared, options: plain) otherwise panic("step 2 failed")
+		let two = try Logger.file(shared, format: LogLineFormat.json, options: plain) otherwise panic("step 3 failed")
+		one.info("first")
+		one.warn("second", attrs: [LogAttr.int("n", value: 2)])
+		two.info("third")
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("step 4 failed")
+	var arguments = StringArray.create(0)
+	arguments.push(name.clone())
+	_ = try MxSubprocess.run(MxExecutable.path(own), arguments: arguments) otherwise panic("step 5 failed")
+	let path = try FilePath.from(name.clone()) otherwise panic("step 6 failed")
+	print("file: {lines(path)}\n")
+	try File.delete(path) otherwise panic("step 7 failed")
+	let rootPath = try FilePath.from("minimaxon_rootfile_{Process.id()}.log") otherwise panic("step 8 failed")
+	var root = LogRoot.create()
+	try root.addFile("file", path: rootPath, format: LogFormat.text(plain)) otherwise panic("step 9 failed")
+	root.logger().info("rooted")
+	_ = try root.end() otherwise panic("step 10 failed")
+	print("root file: {lines(rootPath)}\n")
+	try File.delete(rootPath) otherwise panic("step 11 failed")
+	return 0
+end 'main'

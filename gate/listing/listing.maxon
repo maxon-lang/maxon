@@ -1,0 +1,85 @@
+// stdlib/files.txt, the listing of the files of maxon's library that minimaxon's library holds: a line is `file module [name]
+// [graduated]`, the file's path in maxon's library, the module's directory under stdlib/ in slashes (`text/string`), the name
+// of the file there when it is not the file's own, and `graduated` for a file that is written by hand now. The regeneration
+// of the library reads it here; the converter (convert/listing.maxon) and the generator of the spec runner's tiers
+// (gen/library) read it too: two programs cannot share a module.
+
+// graduated is the last word of a line whose file has graduated: the regeneration neither converts it nor compares it.
+export let graduated = "graduated"
+
+// rootModule is the listing's name for the library's root, which holds no file.
+let rootModule = "."
+
+// path is the listing's path from the repository's root.
+export function path() returns String
+	return sys.joined("stdlib", rel: "files.txt")
+end 'path'
+
+// Entry is one line of the listing.
+export type Entry
+	// source is the file's path in maxon's library, in the system's separators.
+	export var source as String
+	// module is the module's directory under stdlib/, in slashes.
+	export var module as String
+	// name is the file's name in its module.
+	export var name as String
+	export var graduated as bool
+
+	static function make(source String, module String, name String, graduated bool) returns Entry
+		return Entry{source: source.clone(), module: module.clone(), name: name.clone(), graduated: graduated}
+	end 'make'
+
+	// target is the path of the converted file under stdlib/, in the system's separators.
+	export function target() returns String
+		var path = "stdlib"
+		for part in module.split("/") 'parts'
+			path = sys.joined(path, rel: part)
+		end 'parts'
+		return sys.joined(path, rel: name)
+	end 'target'
+end 'Entry'
+
+export typealias Entries = Array with Entry
+
+// read reads the listing at path.
+export function read(listing String) returns Entries throws sys.Failure
+	return try parse(listing, text: try sys.readText(listing))
+end 'read'
+
+// parse reads the text of the listing, which file names in its failures.
+export function parse(file String, text String) returns Entries throws sys.Failure
+	var entries = Entries.create(0)
+	for line in text.split("\n") 'lines'
+		let words = sys.fields(line)
+		if words.count() == 0 then continue 'lines'
+		if words.count() == 1 then throw sys.fail("{file}: '{line}' names no module: write the module's directory after the file")
+		let source = words.get(0)
+		let module = words.get(1)
+		if module == rootModule then throw sys.fail("{file}: '{line}' is a file of the library's root, which holds none: name its module")
+		var rest = StringArray.create(0)
+		for (i, w) in words.enumerated() 'rest'
+			if i > 1 then rest.push(w.clone())
+		end 'rest'
+		var isGraduated = false
+		if rest.count() > 0 and rest.last() == graduated 'graduated'
+			isGraduated = true
+			_ = rest.pop()
+		end 'graduated'
+		var name = lastPart(source)
+		if rest.count() == 1 then name = rest.get(0).clone()
+		if rest.count() > 1 then throw sys.fail("{file}: '{line}' has more than a file, a module, a name and {graduated}")
+		entries.push(Entry.make(inSystemSeparators(source), module: module, name: name, graduated: isGraduated))
+	end 'lines'
+	return entries
+end 'parse'
+
+// lastPart is the name of the last part of a path in slashes, as Go's filepath.Base takes it.
+function lastPart(path String) returns String
+	let parts = path.split("/")
+	return (try parts.last() otherwise panic("listing: a split gave no part")).clone()
+end 'lastPart'
+
+// inSystemSeparators is a path in slashes with the system's separator between its parts, as Go's filepath.FromSlash.
+function inSystemSeparators(path String) returns String
+	return path.replace("/", with: FilePath.separator())
+end 'inSystemSeparators'

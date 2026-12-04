@@ -46,9 +46,10 @@ The shape the row was opened for. In `copyTail`'s versioned fast copy each bound
 `__im_slow` and `tryerr` block of the function sits after its last hot block.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function copyTail(source WordArray, scratch WordArray, n Count)
+function copyTail(source WordArray, mutates scratch WordArray, n Count)
 	for i in 1 upto n 'copy'
 		let element = try source.get(i) otherwise panic("copyTail: i < n = source.count()")
 		try scratch.set(i, value: element) otherwise panic("copyTail: i < n = scratch.count()")
@@ -56,8 +57,8 @@ function copyTail(source WordArray, scratch WordArray, n Count)
 end 'copyTail'
 
 function main() returns ExitCode
-	let source = WordArray.create(0)
-	let scratch = WordArray.create(0)
+	var source = WordArray.create(0)
+	var scratch = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		source.push(i * 3)
 		scratch.push(0)
@@ -65,9 +66,9 @@ function main() returns ExitCode
 	copyTail(source, scratch: scratch, n: 6)
 	var total = 0 as Word
 	for v in scratch 'sum'
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -79,22 +80,23 @@ Control. Four of nine indices are past the end, so the sunk slow arm runs four t
 handler's value joins the sum on the hot path.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function clampedSum(a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		t = t + (try a.get(i) otherwise 7)
+		t = try t + (try a.get(i) otherwise 7) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'clampedSum'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 5 'seed'
 		a.push(i)
 	end 'seed'
-	return clampedSum(a, n: 9)
+	return try clampedSum(a, n: 9) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -106,6 +108,7 @@ Control. The inner loop's slow arm is sunk past the outer loop's body; its succe
 inner loop and its handler edge feeds the outer accumulator.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function grid(a WordArray, rows Word, width Word) returns Word
@@ -113,19 +116,19 @@ function grid(a WordArray, rows Word, width Word) returns Word
 	for r in 0 upto rows 'row'
 		var line = 0 as Word
 		for c in 0 upto width 'col'
-			line = line + (try a.get((r * width + c) as ElementIndex) otherwise 100)
+			line = try line + (try a.get((r * width + c) as ElementIndex) otherwise 100) otherwise panic("out of range")
 		end 'col'
-		t = t + line * (r + 1)
+		t = try t + line * (r + 1) otherwise panic("out of range")
 	end 'row'
 	return t
 end 'grid'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 7 'seed'
 		a.push(i)
 	end 'seed'
-	return grid(a, rows: 3, width: 3) - 600
+	return try grid(a, rows: 3, width: 3) - 600 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -133,9 +136,11 @@ end 'main'
 ```
 
 <!-- test: a-sunk-range-check-still-fires -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Control. The counter walks below zero, so the range check's sunk panic block runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function walkDown(a WordArray, start Word) returns Word
@@ -168,9 +173,11 @@ Stack trace:
 ```
 
 <!-- test: a-sunk-panic-handler-still-fires -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Control. The sixth index is past the end, so the sunk `otherwise panic` handler runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray, n Count) returns Word

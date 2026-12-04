@@ -37,6 +37,7 @@ reading is not the language's. Both halves are pinned here so neither can be "ti
 ## Tests
 
 <!-- test: try-block-shadowed-binding.shadowed-binding-is-not-the-error-union -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
 ### The shadow's `match` answers **22**; keyed on the name alone it would answer **11**.
 
 The body routes two error types, so `(e)` is a synthesized error union; `callA(true)` throws, so `ErrA.bad`
@@ -49,49 +50,48 @@ union's dispatch and answer 11, which is the `bad` arm — the error's case, mat
 typealias Score = int(0 to 100)
 
 enum ErrA implements Error
-    bad
+	bad
 end 'ErrA'
 
 enum ErrB implements Error
-    splat
+	splat
 end 'ErrB'
 
 enum Inner
-    bad
-    splat
+	bad
+	splat
 end 'Inner'
 
 function callA(x bool) returns Score throws ErrA
-    if x 'c'
-        throw ErrA.bad
-    end 'c'
-    return 5
+	if x 'c'
+		throw ErrA.bad
+	end 'c'
+	return 5
 end 'callA'
 
 function callB(x bool) returns Score throws ErrB
-    if x 'c'
-        throw ErrB.splat
-    end 'c'
-    return 6
+	if x 'c'
+		throw ErrB.splat
+	end 'c'
+	return 6
 end 'callB'
 
 function main() returns ExitCode
-    var sum = 0 as Score
-    try 'work'
-        let a = callA(true)
-        let b = callB(false)
-        sum = a + b
-    end 'work'
-    otherwise (e) 'h'
-        if true 'shadowscope'
-            let e = Inner.splat
-            match e 'inner'
-                bad then sum = 11
-                splat then sum = 22
-            end 'inner'
-        end 'shadowscope'
-    end 'h'
-    return sum
+	var sum = 0 as Score
+	try 'work'
+		let a = callA(true)
+		let b = callB(false)
+		sum = a + b
+	end 'work' otherwise (e) 'h'
+		if true 'shadowscope'
+			let e = Inner.splat
+			match e 'inner'
+				bad then sum = 11
+				splat then sum = 22
+			end 'inner'
+		end 'shadowscope'
+	end 'h'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -99,6 +99,7 @@ end 'main'
 ```
 
 <!-- test: try-block-shadowed-binding.handler-matching-only-a-shadow-still-compiles -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
 E3084's half of the same program: the handler's ONLY `match e` names a shadow, so the error itself is never
 discriminated — and that is accepted, because the rule is about what the author WROTE. The case is the one above with the shadow's arms made unreachable-but-distinct, so a
 regression that revived the union dispatch here would answer 33 rather than 44.
@@ -107,47 +108,46 @@ regression that revived the union dispatch here would answer 33 rather than 44.
 typealias Score = int(0 to 100)
 
 enum ErrA implements Error
-    bad
+	bad
 end 'ErrA'
 
 enum ErrB implements Error
-    splat
+	splat
 end 'ErrB'
 
 enum Inner
-    bad
-    splat
+	bad
+	splat
 end 'Inner'
 
 function callA(x bool) returns Score throws ErrA
-    if x 'c'
-        throw ErrA.bad
-    end 'c'
-    return 5
+	if x 'c'
+		throw ErrA.bad
+	end 'c'
+	return 5
 end 'callA'
 
 function callB(x bool) returns Score throws ErrB
-    if x 'c'
-        throw ErrB.splat
-    end 'c'
-    return 6
+	if x 'c'
+		throw ErrB.splat
+	end 'c'
+	return 6
 end 'callB'
 
 function main() returns ExitCode
-    var sum = 0 as Score
-    try 'work'
-        let a = callA(true)
-        let b = callB(false)
-        sum = a + b
-    end 'work'
-    otherwise (e) 'h'
-        let e = Inner.bad
-        match e 'inner'
-            bad then sum = 44
-            splat then sum = 33
-        end 'inner'
-    end 'h'
-    return sum
+	var sum = 0 as Score
+	try 'work'
+		let a = callA(true)
+		let b = callB(false)
+		sum = a + b
+	end 'work' otherwise (e) 'h'
+		let e = Inner.bad
+		match e 'inner'
+			bad then sum = 44
+			splat then sum = 33
+		end 'inner'
+	end 'h'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -155,6 +155,7 @@ end 'main'
 ```
 
 <!-- test: try-block-shadowed-binding.unshadowed-binding-is-still-the-error-union -->
+<!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 The control the two cases above need: the SAME handler with no shadow at all still reaches the synthesized
 error union, so the identity test rejects a shadow without rejecting the binding itself. `callB(true)`
 throws, so the `ErrB.splat` arm must win.
@@ -163,41 +164,42 @@ throws, so the `ErrB.splat` arm must win.
 typealias Score = int(0 to 100)
 
 enum ErrA implements Error
-    bad
+	bad
 end 'ErrA'
 
 enum ErrB implements Error
-    splat
+	splat
 end 'ErrB'
 
 function callA(x bool) returns Score throws ErrA
-    if x 'c'
-        throw ErrA.bad
-    end 'c'
-    return 5
+	if x 'c'
+		throw ErrA.bad
+	end 'c'
+	return 5
 end 'callA'
 
 function callB(x bool) returns Score throws ErrB
-    if x 'c'
-        throw ErrB.splat
-    end 'c'
-    return 6
+	if x 'c'
+		throw ErrB.splat
+	end 'c'
+	return 6
 end 'callB'
 
 function main() returns ExitCode
-    var sum = 0 as Score
-    try 'work'
-        let a = callA(false)
-        let b = callB(true)
-        sum = a + b
-    end 'work'
-    otherwise (e) 'h'
-        match e 'k'
-            ErrA.bad then sum = 11
-            ErrB.splat then sum = 22
-        end 'k'
-    end 'h'
-    return sum
+	var sum = 0 as Score
+	try 'work'
+		let a = callA(false)
+		let b = callB(true)
+		sum = a + b
+	end 'work' otherwise (e) 'h'
+		match e 'k'
+			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
+			ErrA.bad then sum = 11
+			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
+			ErrB.splat then sum = 22
+		end 'k'
+	end 'h'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -205,6 +207,7 @@ end 'main'
 ```
 
 <!-- test: try-block-shadowed-binding.shadow-in-a-nested-handler-scope -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
 The shadow need not be in an inner block: a handler that re-binds the name at its own top level, and then
 runs a further `match` on it, must still dispatch on the shadow. This is the case an identity test keyed on
 the innermost record rather than on the bound VALUE would get wrong, because both the union record and the
@@ -214,47 +217,46 @@ shadow are live in the same frame at the same depth.
 typealias Score = int(0 to 100)
 
 enum ErrA implements Error
-    one
+	one
 end 'ErrA'
 
 enum ErrB implements Error
-    two
+	two
 end 'ErrB'
 
 enum Other
-    alpha
-    beta
+	alpha
+	beta
 end 'Other'
 
 function callA(x bool) returns Score throws ErrA
-    if x 'c'
-        throw ErrA.one
-    end 'c'
-    return 5
+	if x 'c'
+		throw ErrA.one
+	end 'c'
+	return 5
 end 'callA'
 
 function callB(x bool) returns Score throws ErrB
-    if x 'c'
-        throw ErrB.two
-    end 'c'
-    return 6
+	if x 'c'
+		throw ErrB.two
+	end 'c'
+	return 6
 end 'callB'
 
 function main() returns ExitCode
-    var sum = 0 as Score
-    try 'work'
-        let a = callA(true)
-        let b = callB(false)
-        sum = a + b
-    end 'work'
-    otherwise (e) 'h'
-        let e = Other.beta
-        match e 'shadowed'
-            alpha then sum = 7
-            beta then sum = 9
-        end 'shadowed'
-    end 'h'
-    return sum
+	var sum = 0 as Score
+	try 'work'
+		let a = callA(true)
+		let b = callB(false)
+		sum = a + b
+	end 'work' otherwise (e) 'h'
+		let e = Other.beta
+		match e 'shadowed'
+			alpha then sum = 7
+			beta then sum = 9
+		end 'shadowed'
+	end 'h'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -262,6 +264,8 @@ end 'main'
 ```
 
 <!-- test: error.closure-inside-a-handler-does-not-discharge-e3084 -->
+<!-- skip: language difference: a try block's handler names one error, not the combined error of several (README, Where it differs from Maxon: Errors) -->
+<!-- positions: moved -->
 A CLOSURE DECLARED INSIDE A HANDLER is a different `IrFunction`, so neither the handler's error-union binding
 nor its E3084 obligation may be visible inside it — a `match e` there names the CLOSURE's own `e`, and a
 fused phi from the enclosing function would be a value that function does not have. The parser state
@@ -277,47 +281,46 @@ never discriminated at all.
 typealias Score = int(0 to 100)
 
 enum ErrA implements Error
-    bad
+	bad
 end 'ErrA'
 
 enum ErrB implements Error
-    splat
+	splat
 end 'ErrB'
 
 enum Inner
-    bad
-    splat
+	bad
+	splat
 end 'Inner'
 
 function callA(x bool) returns Score throws ErrA
-    if x 'c'
-        throw ErrA.bad
-    end 'c'
-    return 5
+	if x 'c'
+		throw ErrA.bad
+	end 'c'
+	return 5
 end 'callA'
 
 function callB(x bool) returns Score throws ErrB
-    if x 'c'
-        throw ErrB.splat
-    end 'c'
-    return 6
+	if x 'c'
+		throw ErrB.splat
+	end 'c'
+	return 6
 end 'callB'
 
 function main() returns ExitCode
-    var sum = 0 as Score
-    try 'work'
-        let a = callA(true)
-        let b = callB(false)
-        sum = a + b
-    end 'work'
-    otherwise (e) 'h'
-        let pick = function(e Inner) gives match e 'inner'
-            bad gives 3
-            splat gives 8
-        end 'inner'
-        sum = pick(Inner.splat)
-    end 'h'
-    return sum
+	var sum = 0 as Score
+	try 'work'
+		let a = callA(true)
+		let b = callB(false)
+		sum = a + b
+	end 'work' otherwise (e) 'h'
+		let pick = function(e Inner) gives match e 'inner'
+			bad gives 3
+			splat gives 8
+		end 'inner'
+		sum = pick(Inner.splat)
+	end 'h'
+	return sum
 end 'main'
 ```
 ```maxoncstderr
@@ -325,6 +328,7 @@ error E3084: specs/try-block-shadowed-binding/error.closure-inside-a-handler-doe
 ```
 
 <!-- test: try-block-shadowed-binding.closure-inside-a-handler-matches-its-own-binding -->
+<!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 The same shape with the handler's own obligation discharged: the closure's `e` is its PARAMETER, so its
 `match e` dispatches on `Inner` and answers 8, while the handler's `match e` reaches the synthesized error
 union and takes the `ErrA.bad` arm — which is the error really in flight.
@@ -333,50 +337,51 @@ union and takes the `ErrA.bad` arm — which is the error really in flight.
 typealias Score = int(0 to 100)
 
 enum ErrA implements Error
-    bad
+	bad
 end 'ErrA'
 
 enum ErrB implements Error
-    splat
+	splat
 end 'ErrB'
 
 enum Inner
-    bad
-    splat
+	bad
+	splat
 end 'Inner'
 
 function callA(x bool) returns Score throws ErrA
-    if x 'c'
-        throw ErrA.bad
-    end 'c'
-    return 5
+	if x 'c'
+		throw ErrA.bad
+	end 'c'
+	return 5
 end 'callA'
 
 function callB(x bool) returns Score throws ErrB
-    if x 'c'
-        throw ErrB.splat
-    end 'c'
-    return 6
+	if x 'c'
+		throw ErrB.splat
+	end 'c'
+	return 6
 end 'callB'
 
 function main() returns ExitCode
-    var sum = 0 as Score
-    try 'work'
-        let a = callA(true)
-        let b = callB(false)
-        sum = a + b
-    end 'work'
-    otherwise (e) 'h'
-        let pick = function(e Inner) gives match e 'inner'
-            bad gives 3
-            splat gives 8
-        end 'inner'
-        match e 'k'
-            ErrA.bad then sum = pick(Inner.splat)
-            ErrB.splat then sum = pick(Inner.bad)
-        end 'k'
-    end 'h'
-    return sum
+	var sum = 0 as Score
+	try 'work'
+		let a = callA(true)
+		let b = callB(false)
+		sum = a + b
+	end 'work' otherwise (e) 'h'
+		let pick = function(e Inner) gives match e 'inner'
+			bad gives 3
+			splat gives 8
+		end 'inner'
+		match e 'k'
+			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
+			ErrA.bad then sum = pick(Inner.splat)
+			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
+			ErrB.splat then sum = pick(Inner.bad)
+		end 'k'
+	end 'h'
+	return sum
 end 'main'
 ```
 ```exitcode

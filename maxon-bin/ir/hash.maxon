@@ -1,0 +1,206 @@
+// The seeded hash and the ordered words of maxon's library (__Builtins): each is a call of its runtime entry, whose source
+// is runtime/hash.maxon.
+
+function lowerHashSeed(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHashSeed, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHashSeed'
+
+function lowerHashSeedDraw(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHashSeedDraw, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHashSeedDraw'
+
+function lowerRandomFill(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtRandomFill, kind: IrKind.kindScalar, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerRandomFill'
+
+function lowerHashWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHashWord, kind: IrKind.kindScalar, args: argsOf2(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range")))
+end 'lowerHashWord'
+
+function lowerHashBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHashBytes, kind: IrKind.kindScalar, args: argsOf4(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range"), d: try args.get(3) otherwise panic("args: index out of range")))
+end 'lowerHashBytes'
+
+// lowerElementsHashAsStorage is whether the one type parameter of the type or extension of the function that a bound holds
+// to Hashable (ast.hashableParams, which the checker held to one) hashes as its storage in an array (ast.storageHashes),
+// which the instance being lowered knows: maxon's __Builtins.elementsHashAsStorage().
+function lowerElementsHashAsStorage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let params = ast.hashableParams(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.origin)
+	if params.count() != 1 then panic("lower: elementsHashAsStorage is called where no one type parameter is Hashable")
+	let elem = applyType(l, p: p, ms: ms, t: params.get(0))
+	if ast.storageHashes(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, elem: elem) then return konst(l, value: 1 as Word)
+	return konst(l, value: 0 as Word)
+end 'lowerElementsHashAsStorage'
+
+// lowerHashArrayStorage is the fold of the bytes of an array's storage under the process's seed, maxon's
+// __Builtins.hashArrayStorage(array).
+function lowerHashArrayStorage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let site = siteOf(l, p: p, node: c.node)
+	let a = arrayOf(l, p: p, ms: ms, site: site.clone(), t: exprType(p, module: l.module, node: c.orderedAt(0)))
+	let seed = entry(l, p: p, site: site, symbol: Rt.rtHashSeed, kind: IrKind.kindScalar, args: RegList.create(0))
+	return storageFold(l, p: p, ms: ms, c: c, a: a, storage: try args.get(0) otherwise panic("args: index out of range"), seed: seed)
+end 'lowerHashArrayStorage'
+
+// storageFold is the fold of the bytes of the storage of an array that hashes as its storage under a seed: the bytes of an
+// array held one to a byte (rt.hash.bytes), or the words of one held a word to an element, each least significant first
+// (rt.hash.words). The library asks whether the array hashes so first, so an array of any other element never reaches it,
+// and traps.
+function storageFold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, a ArrayBox, storage Reg, seed Reg) returns Reg
+	if not ast.storageHashes(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, elem: arrayElem(p, ms: ms, box: a)) 'elements'
+		seal(l, t: newTrap())
+		return konst(l, value: 0 as Word)
+	end 'elements'
+	let site = siteOf(l, p: p, node: c.node)
+	match elementWay(p, ms: ms, box: a) 'way'
+		heldPacked then return bytesFold(l, p: p, ms: ms, site: site, a: a, storage: storage, seed: seed)
+		heldWord then return entry(l, p: p, site: site, symbol: Rt.rtHashWords, kind: IrKind.kindScalar, args: argsOf2(storage, b: seed))
+		heldInline(_) then break
+		heldString then break
+		heldBox then break
+		heldAddress(_) then break
+	end 'way'
+	panic("lower: an array that hashes as its storage holds its elements in neither bytes nor words")
+end 'storageFold'
+
+// bytesFold is the fold of all the bytes of an array held one to a byte under a seed. An element of an integer type that no
+// alias names, as a bare literal's, is maxon's int, which its array holds in eight bytes: its bytes are folded each widened to
+// a word (rt.hash.widenedBytes), so that `[10, 20, 30]` hashes as the array of int(i64.min to i64.max) of the same values.
+function bytesFold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, a ArrayBox, storage Reg, seed Reg) returns Reg
+	let elem = arrayElem(p, ms: ms, box: a)
+	if ast.typeKind(ms.types, reads: p.types, t: elem) == ast.TypeKind.intRange and ast.typeEntry(ms.types, reads: p.types, t: elem).name.isEmpty() 'anonymous'
+		return entry(l, p: p, site: site, symbol: Rt.rtHashWidenedBytes, kind: IrKind.kindScalar, args: argsOf2(storage, b: seed))
+	end 'anonymous'
+	let from = konst(l, value: 0 as Word)
+	let length = arrayLength(l, p: p, ms: ms, box: a, arr: storage)
+	return entry(l, p: p, site: site, symbol: Rt.rtHashBytes, kind: IrKind.kindScalar, args: argsOf4(storage, b: from, c: length, d: seed))
+end 'bytesFold'
+
+function lowerHashStringBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHashStringBytes, kind: IrKind.kindScalar, args: argsOf4(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range"), d: try args.get(3) otherwise panic("args: index out of range")))
+end 'lowerHashStringBytes'
+
+function lowerReadBigEndian(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readOrderedWord(l, p: p, ms: ms, c: c, args: args, bigEndian: true)
+end 'lowerReadBigEndian'
+
+function lowerReadLittleEndian(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readOrderedWord(l, p: p, ms: ms, c: c, args: args, bigEndian: false)
+end 'lowerReadLittleEndian'
+
+function lowerAppendBigEndian(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return appendOrderedWord(l, p: p, c: c, args: args, bigEndian: true)
+end 'lowerAppendBigEndian'
+
+function lowerAppendLittleEndian(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return appendOrderedWord(l, p: p, c: c, args: args, bigEndian: false)
+end 'lowerAppendLittleEndian'
+
+// readOrderedWord reads the width bytes at an index of an array as a word, which fails with indexOutOfBounds when they are
+// not all inside it. A word of a constant width of 1, 2, 4 or 8 bytes is read whole where its bytes are inside the array,
+// which every target reads little-endian and unaligned, a big-endian one with its bytes then reversed (orderedBytes), and
+// fails where they are not, with no call and no slot, so that the read is a leaf; the entry reads every other word.
+function readOrderedWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, bigEndian bool) returns Reg
+	let bytes = constantWordBytes(p, ms: ms, module: l.module, e: c.orderedAt(2))
+	if isViewArg(l, p: p, ms: ms, c: c, index: 0) then return readViewOrderedWord(l, p: p, ms: ms, c: c, args: args, bytes: bytes, bigEndian: bigEndian)
+	if bytes == 0 then return readOrderedWordByEntry(l, p: p, ms: ms, c: c, args: args, bigEndian: bigEndian)
+	let word = readWholeWord(l, p: p, ms: ms, src: argAt(args, index: 0), index: argAt(args, index: 1), bytes: bytes, of: Collection.collectionArray, errorCase: ast.errorIndexOutOfBounds)
+	return orderedBytes(l, word: word, bytes: bytes, bigEndian: bigEndian)
+end 'readOrderedWord'
+
+// readViewOrderedWord is readOrderedWord of a view: the word read as a whole where it lies in the run the view sees, inside
+// the view's count. The checker holds the width to a constant 2, 4 or 8 (checkOrderedWordWidth).
+function readViewOrderedWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, bytes Count, bigEndian bool) returns Reg
+	if bytes == 0 then panic("lower: a width of a view's ordered word that the checker refuses")
+	let word = viewWordChecked(l, p: p, ms: ms, view: argAt(args, index: 0), at: argAt(args, index: 1), bytes: bytes)
+	return orderedBytes(l, word: word, bytes: bytes, bigEndian: bigEndian)
+end 'readViewOrderedWord'
+
+// orderedBytes is word, the bytes low bytes of a little-endian read, in the order the read names: as it is, or its bytes
+// reversed where bigEndian.
+function orderedBytes(mutates l Lowerer, word Reg, bytes Count, bigEndian bool) returns Reg
+	if not bigEndian or bytes == 1 then return word
+	return swappedWord(l, word: word, bytes: bytes)
+end 'orderedBytes'
+
+function readOrderedWordByEntry(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, bigEndian bool) returns Reg
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	let order = orderFlag(l, bigEndian: bigEndian)
+	let site = siteOf(l, p: p, node: c.node)
+	return failing(l, p: p, ms: ms, site: site, dst: dst, symbol: Rt.rtBytesReadWord, args: argsOf4(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range"), d: order))
+end 'readOrderedWordByEntry'
+
+// constantWordBytes is the width in bytes that the expression e writes as a constant, where it is one a load reads whole
+// (1, 2, 4 or 8), and 0 otherwise.
+function constantWordBytes(p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns Count
+	let t = exprType(p, module: module, node: e)
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.constInt then return 0
+	let bytes = constBits(p, ms: ms, t: t)
+	if bytes == 1 or bytes == 2 or bytes == 4 or bytes == 8 'whole'
+		return try bytes as Count otherwise panic("lower: a width of a word past a word")
+	end 'whole'
+	return 0
+end 'constantWordBytes'
+
+// appendOrderedWord appends the width low bytes of a word to an array in an order.
+function appendOrderedWord(mutates l Lowerer, p ast.Project, c CallSite, args RegList, bigEndian bool) returns Reg
+	let order = orderFlag(l, bigEndian: bigEndian)
+	let site = siteOf(l, p: p, node: c.node)
+	entryVoid(l, p: p, site: site, symbol: Rt.rtBytesAppendWord, args: argsOf4(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range"), d: order))
+	return konst(l, value: 0 as Word)
+end 'appendOrderedWord'
+
+// orderFlag is the bool an ordered-word entry takes: whether the first byte is the most significant.
+function orderFlag(mutates l Lowerer, bigEndian bool) returns Reg
+	if bigEndian then return konst(l, value: 1 as Word)
+	return konst(l, value: 0 as Word)
+end 'orderFlag'
+
+// lowerEnumHash is the hash() that a payload-free enum is given: its ordinal, which is its value, as int's hash() gives
+// any value of 32 bits or fewer.
+function lowerEnumHash(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return recv
+end 'lowerEnumHash'
+
+// lowerEnumEquals is the equals(other) that a payload-free enum is given: whether the two are one case.
+function lowerEnumEquals(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return compare(l, op: CmpOp.cmpEq, a: recv, b: try args.get(0) otherwise panic("args: index out of range"), unsigned: true)
+end 'lowerEnumEquals'
+
+// The counters of the heap that maxon's HeapStats reads (runtime/heap.maxon): each a call of its runtime entry, but the
+// counts by tag, which are 0 with no allocation tags, as maxon's are outside a --debugstream build.
+
+function lowerHeapThreadAllocs(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapThreadAllocs, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapThreadAllocs'
+
+function lowerHeapThreadFrees(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapThreadFrees, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapThreadFrees'
+
+function lowerHeapThreadBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapThreadBytes, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapThreadBytes'
+
+function lowerHeapProcessAllocs(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapProcessAllocs, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapProcessAllocs'
+
+function lowerHeapProcessFrees(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapProcessFrees, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapProcessFrees'
+
+function lowerHeapProcessLive(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapProcessLive, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapProcessLive'
+
+function lowerHeapProcessBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapProcessBytes, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapProcessBytes'
+
+function lowerHeapScavenge(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtHeapScavenge, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerHeapScavenge'
+
+function lowerHeapByTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return konst(l, value: 0 as Word)
+end 'lowerHeapByTag'

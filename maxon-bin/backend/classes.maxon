@@ -1,0 +1,447 @@
+// The register classes of a function's values. Floats are computed in xmm registers and everything else in general ones,
+// and the IR keeps no types, so selection decides the class of each IR register by what reads and writes it: a float
+// operation wants its operands and its result in xmm registers, a constant, a load and a store take either (movsd moves a
+// word as mov does), a call, a parameter and a return want the class their float signature passes each value in, and
+// every other operation wants general ones. The registers that edges join, a block's parameters and the arguments passed
+// to them, are one class, the one more of their reads and writes want; a tie is general. Where a value meets an operand
+// of the other class after all (a float's bits that an integer operation reads, a float that a runtime entry takes as a
+// word), legalizeClasses moves it there by movq, so the choice decides how many moves the code has and never what it
+// computes.
+
+// ClassChoice is the state of the class analysis, kept from one function to the next: a union-find forest over the
+// function's registers, and by root the weight of its set, the reads and writes that want an xmm register less those
+// that want a general one.
+export type ClassChoice
+	var parent as project.CountList
+	var weight as Array with FullRangeInt
+	var reads as ir.RegList
+	var edges as ir.SuccessorVisitor
+
+	export static function new() returns ClassChoice
+		return ClassChoice{parent: project.CountList.create(0), weight: Array.create(0), reads: ir.RegList.create(0), edges: ir.SuccessorVisitor.new()}
+	end 'new'
+
+	// choose gives fn a virtual register for each register of f, of the class f's operations want of it.
+	function choose(mutates self, f ir.IrFunction, mutates fn MirFunction)
+		parent.clear()
+		weight.clear()
+		for r in 0 upto f.regs.count() 'regs'
+			parent.push(r)
+			weight.push(0)
+		end 'regs'
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				self.weigh(f, x: f.instrAt(k))
+			end 'instrs'
+			self.weighTerm(f, b: b)
+		end 'blocks'
+		// A vector is in an xmm register whatever its reads weigh: only the vector operations read and write one. A 256-bit vector
+		// is in the same class, which names the registers, and its virtual register is marked wide.
+		for r in 0 upto f.regs.count() 'classes'
+			if f.kindAt(ir.regOf(r)) == ir.IrKind.kindVector256 'wide'
+				_ = fn.newWideVReg()
+				continue 'classes'
+			end 'wide'
+			let root = self.find(r)
+			_ = fn.newVReg(RegClass.xmm if (try weight.get(root) otherwise panic("weight: index out of range")) > 0 or f.regs.get(r) == ir.IrKind.kindVector else RegClass.gpr)
+		end 'classes'
+	end 'choose'
+
+	function find(mutates self, r Count) returns Count
+		var at = r
+		while (try parent.get(at) otherwise panic("parent: index out of range")) != at 'up'
+			let parentRead = try parent.get(try parent.get(at) otherwise panic("parent: index out of range")) otherwise panic("parent: index out of range")
+			try parent.set(at, value: parentRead) otherwise panic("parent: index out of range")
+			at = try parent.get(at) otherwise panic("parent: index out of range")
+		end 'up'
+		return at
+	end 'find'
+
+	function join(mutates self, a ir.Reg, b ir.Reg)
+		let x = self.find(regIndex(a))
+		let y = self.find(regIndex(b))
+		if x == y then return
+		try parent.set(y, value: x) otherwise panic("parent: index out of range")
+		try weight.set(x, value: try (try weight.get(x) otherwise panic("weight: index out of range")) + (try weight.get(y) otherwise panic("weight: index out of range")) otherwise panic("backend: a class weight past a word")) otherwise panic("weight: index out of range")
+		try weight.set(y, value: 0) otherwise panic("weight: index out of range")
+	end 'join'
+
+	function favour(mutates self, r ir.Reg, by FullRangeInt)
+		let root = self.find(regIndex(r))
+		try weight.set(root, value: try (try weight.get(root) otherwise panic("weight: index out of range")) + by otherwise panic("backend: a class weight past a word")) otherwise panic("weight: index out of range")
+	end 'favour'
+
+	function wantsXmm(mutates self, r ir.Reg)
+		self.favour(r, by: 1)
+	end 'wantsXmm'
+
+	function wantsGpr(mutates self, r ir.Reg)
+		self.favour(r, by: -1)
+	end 'wantsGpr'
+
+	function wantsGprBoth(mutates self, a ir.Reg, b ir.Reg)
+		self.wantsGpr(a)
+		self.wantsGpr(b)
+	end 'wantsGprBoth'
+
+	// weighFloat has the operands of a float operation, and its result where it is a float (noReg for a comparison's,
+	// which is a flag), want xmm registers.
+	function weighFloat(mutates self, result ir.Reg, left ir.Reg, right ir.Reg)
+		self.wantsXmmIf(result)
+		self.wantsXmmIf(left)
+		self.wantsXmmIf(right)
+	end 'weighFloat'
+
+	function wantsXmmIf(mutates self, r ir.Reg)
+		if r != ir.noReg then self.wantsXmm(r)
+	end 'wantsXmmIf'
+
+	// weighConversion has the float of a conversion want an xmm register, and the integer a general one.
+	function weighConversion(mutates self, float ir.Reg, general ir.Reg)
+		self.wantsXmm(float)
+		self.wantsGpr(general)
+	end 'weighConversion'
+
+	// wantsClass has r want an xmm register for a float and a general one for a word.
+	function wantsClass(mutates self, r ir.Reg, float bool)
+		if float 'float'
+			self.wantsXmm(r)
+		end 'float' else 'word'
+			self.wantsGpr(r)
+		end 'word'
+	end 'wantsClass'
+
+	// weighCall has each argument of a call, args[start] on, count of them, and its result want the class the call's float
+	// signature passes them in, and its error a general register.
+	function weighCall(mutates self, f ir.IrFunction, x ir.Instr, start Count, count Count)
+		let floats = ir.callFloats(f, x: x)
+		let floatResult = ir.callReturnsFloat(x)
+		for i in 0 upto count 'args'
+			let r = f.argAt(try start + i otherwise panic("backend: an argument past the pool"))
+			self.wantsClass(passedWord(f, r: r), float: ir.isFloatAt(floats, place: i))
+		end 'args'
+		reads.clear()
+		ir.instrWrites(x, out: reads)
+		for i in 0 upto reads.count() 'writes'
+			let r = try reads.get(i) otherwise panic("reads: index out of range")
+			self.wantsClass(r, float: floatResult and r == x.dst)
+		end 'writes'
+	end 'weighCall'
+
+	// wantsGprAll has every register x reads and writes want a general register.
+	function wantsGprAll(mutates self, f ir.IrFunction, x ir.Instr)
+		reads.clear()
+		ir.instrReads(f, x: x, out: reads)
+		ir.instrWrites(x, out: reads)
+		for i in 0 upto reads.count() 'regs'
+			let r = try reads.get(i) otherwise panic("reads: index out of range")
+			self.wantsGpr(r)
+		end 'regs'
+	end 'wantsGprAll'
+
+	function weigh(mutates self, f ir.IrFunction, x ir.Instr)
+		match x.op 'op'
+			opNone then panic("backend: an instruction with no operation")
+			opLazyArg or
+			opLazyRead or
+			opLazyRelease then panic("backend: a lazy call that its expansion left")
+			opFBin then self.weighFloat(x.dst, left: ir.fBinLeft(x), right: ir.fBinRight(x))
+			opFUnary then self.weighFloat(x.dst, left: ir.fUnarySrc(x), right: ir.noReg)
+			opFCmp then self.weighFloat(ir.noReg, left: ir.fCmpLeft(x), right: ir.fCmpRight(x))
+			opIntToFloat then self.weighConversion(x.dst, general: ir.intToFloatSrc(x))
+			opFloatToInt then self.weighConversion(ir.floatToIntSrc(x), general: x.dst)
+			opConst or
+			opLoadSlot or
+			opStoreSlot then return
+			opLoadField then self.wantsGpr(ir.loadFieldObj(x))
+			opStoreField then self.wantsGpr(ir.storeFieldObj(x))
+			opLoadAt then self.wantsGpr(ir.loadAtAddr(x))
+			opStoreAt then self.wantsGpr(ir.storeAtAddr(x))
+			opLoadByteAt then self.wantsGpr(ir.loadByteAtAddr(x))
+			opStoreByteAt then self.wantsGpr(ir.storeByteAtAddr(x))
+			opElemLoad then self.wantsGprBoth(ir.elemLoadArr(x), b: ir.elemLoadIndex(x))
+			opElemAt then self.wantsGprBoth(ir.elemAtData(x), b: ir.elemAtIndex(x))
+			opLoadParam then self.wantsClass(passedWord(f, r: x.dst), float: ir.isFloatAt(f.floatParams, place: ir.loadParamParam(x)))
+			opCall then self.weighCall(f, x: x, start: ir.callArgsStart(x), count: ir.callArgsCount(x))
+			opCallValue then self.weighCall(f, x: x, start: ir.callValueArgsStart(x), count: ir.callValueArgsCount(x))
+			opCallWitness then self.weighCall(f, x: x, start: ir.callWitnessArgsStart(x), count: ir.callWitnessArgsCount(x))
+			opVecLoad then self.wantsGpr(ir.vecLoadAddr(x))
+			opVecStore then self.wantsGpr(ir.vecStoreAddr(x))
+			opVecFromWords then self.wantsGprBoth(ir.vecFromWordsLow(x), b: ir.vecFromWordsHigh(x))
+			opVecConst then self.wantsGprBoth(ir.vecConstLow(x), b: ir.vecConstHigh(x))
+			opVecWord or
+			opVecMatchMask then self.wantsGpr(x.dst)
+			opVecZero or
+			opVecBin or
+			opVecShift or
+			opVecShuffleDwords or
+			opVecAlignBytes or
+			opVecBlendWords or
+			opVecBlendDwords or
+			opVecHalves or
+			opVecPermute128 or
+			opVecAes or
+			opVecAesInvMix or
+			opVecAesArm or
+			opVecAesMix or
+			opVecClmul or
+			opVecSha or
+			opVecSha1Rounds4 then return
+			opCpuid or
+			opXgetbv or
+			opStr or
+			opDatum or
+			opSlotAddr or
+			opFieldAddr or
+			opLoadGlobal or
+			opLoadRaw or
+			opStoreRaw or
+			opLoadAcquire or
+			opStoreRelease or
+			opGlobalAddr or
+			opCallImport or
+			opSyscall or
+			opAtomicAdd or
+			opAtomicExchange or
+			opCompareExchange or
+			opSpinPause or
+			opThreadContext or
+			opCalleeStackDepth or
+			opCallCode or
+			opCallHost or
+			opCodeAddress or
+			opBodyAddress or
+			opBin or
+			opCmp or
+			opNeg or
+			opNot or
+			opTrailingZeros or
+			opByteSwap or
+			opRotateLeft or
+			opRotateLeft32 or
+			opCarry or
+			opGuard or
+			opLength or
+			opBounds or
+			opElemAddr or
+			opElemAddrAt or
+			opLoadByte or
+			opLoadWord or
+			opBuffer or
+			opByteAt or
+			opStrPtr or
+			opStrBytes or
+			opStrWord or
+			opStrMake or
+			opAlloc or
+			opCallRuntime or
+			opWhen or
+			opAsync or
+			opClosure or
+			opFuncValue or
+			opBox or
+			opFrameBox or
+			opFrameArea or
+			opFrameWipe or
+			opIsType or
+			opDrop or
+			opDropSlot or
+			opDropAt or
+			opMoveSlot or
+			opMoveAt or
+			opCopy then self.wantsGprAll(f, x: x)
+		end 'op'
+	end 'weigh'
+
+	// weighTerm joins each edge of block b's terminator with its target's parameters, and has what else the terminator
+	// reads (a condition, a switch's value, a returned value) want a general register, but a float the function returns,
+	// which wants an xmm one.
+	function weighTerm(mutates self, f ir.IrFunction, b Count)
+		reads.clear()
+		ir.termReads(f, t: f.blockAt(b).term, out: reads)
+		let returnsFloat = f.floatResult and f.blockAt(b).term.kind == ir.TermKind.termRet
+		for i in 0 upto reads.count() 'reads'
+			let r = try reads.get(i) otherwise panic("reads: index out of range")
+			if f.blockAt(b).term.kind == ir.TermKind.termRet then _ = passedWord(f, r: r)
+			self.wantsClass(r, float: returnsFloat)
+		end 'reads'
+		edges.clear()
+		ir.visitTerm(edges, f: f, t: f.blockAt(b).term)
+		for e in 0 upto edges.out.count() 'edges'
+			let target = ir.blockIndex(edges.outAt(e))
+			for i in 0 upto edges.argsCountAt(e) 'args'
+				let arg = f.argAt(try edges.argsStartAt(e) + i otherwise panic("backend: an edge's arguments past the pool"))
+				self.wantsXmm(arg)
+				self.join(f.blockParam(target, i: i), b: arg)
+			end 'args'
+		end 'edges'
+	end 'weighTerm'
+end 'ClassChoice'
+
+// passedWord is r, a register that a call, a parameter or a return passes by the calling convention, which has no place for a
+// vector: the runtime's source keeps its vectors in locals.
+function passedWord(f ir.IrFunction, r ir.Reg) returns ir.Reg
+	if ir.isVectorKind(f.kindAt(r)) 'vector'
+		panic("backend: a vector passed to or from a function, which no convention passes")
+	end 'vector'
+	return r
+end 'passedWord'
+
+// classOfReg is the class of a register operand.
+function classOfReg(fn MirFunction, r MReg) returns RegClass
+	if isVirtual(r) then return fn.classAt(vregIndex(r))
+	return classOfNumber(fn.arch, number: physicalNumber(r))
+end 'classOfReg'
+
+// operandClass is the class of register operand i, in machine order, of a form.
+function operandClass(form FormID, index Count) returns RegClass
+	let bit = try (1 as Count) shl index otherwise panic("backend: an operand past a machine instruction")
+	return RegClass.xmm if (vectorOperands(form) and bit) != 0 else RegClass.gpr
+end 'operandClass'
+
+// conversion is the move of the architecture's that puts in dst the bits of src, a register of the other class.
+function conversion(fn MirFunction, dst MReg, src MReg) returns MInstr
+	return newMachine(classMoveForm(fn.arch, into: classOfReg(fn, r: dst)), a: dst, b: src, c: noMReg, aux: 0, imm: 0)
+end 'conversion'
+
+// legalizeClasses gives every operand of fn a register of the class its form names, moving a value of the other class
+// into a new register before an instruction that reads it, and out of one after an instruction that writes it; a copy
+// between the classes becomes the move, through a new register where one side is fixed; and an edge's argument of the
+// other class than its parameter is moved before the branch, which movq leaves the flags of.
+function legalizeClasses(mutates fn MirFunction)
+	if not mixesClasses(fn) then return
+	let old = exchange(fn.instrs, value: MInstrList.create(0))
+	var oldSpans = ir.SpanList.create(0)
+	if fn.keepsSpans then oldSpans = exchange(fn.spans, value: ir.SpanList.create(0))
+	for o in 0 upto fn.order.count() 'blocks'
+		let b = fn.orderAt(o) as Count
+		let first = fn.blockAt(b).first
+		let endAt = fn.blockAt(b).endAt
+		fn.blockAt(b).first = fn.instrs.count()
+		for k in first upto endAt 'instrs'
+			if fn.keepsSpans then fn.pos = try oldSpans.get(k) otherwise panic("oldSpans: index out of range")
+			legalizeInstr(fn, x: (try old.get(k) otherwise panic("old: index out of range")).clone())
+		end 'instrs'
+		fn.blockAt(b).endAt = fn.instrs.count()
+	end 'blocks'
+	fn.pos = ir.noSpan
+end 'legalizeClasses'
+
+// mixesClasses is whether some operand of fn has a register of another class than it names.
+function mixesClasses(fn MirFunction) returns bool
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if not instrLegal(fn, x: fn.instrs.get(k)) then return true
+	end 'instrs'
+	return false
+end 'mixesClasses'
+
+function instrLegal(fn MirFunction, x MInstr) returns bool
+	match x.kind 'kind'
+		copy then return classOfReg(fn, r: x.a) == classOfReg(fn, r: x.b)
+		target then return targetLegal(fn, x: x)
+		spill or
+		reload or
+		restore or
+		parallelCopy or
+		frameSetup or
+		frameTeardown then return true
+	end 'kind'
+end 'instrLegal'
+
+function targetLegal(fn MirFunction, x MInstr) returns bool
+	for i in 0 upto machineOperandCount(x.form) 'operands'
+		if classOfReg(fn, r: operandAt(x, index: i)) != operandClass(x.form, index: i) then return false
+	end 'operands'
+	if x.ref == MRef.edge then return edgeLegal(fn, edge: refIndex(x))
+	return true
+end 'targetLegal'
+
+function edgeLegal(fn MirFunction, edge Count) returns bool
+	let target = fn.edgeAt(edge).target as Count
+	for i in 0 upto fn.edgeAt(edge).argCount 'args'
+		let arg = fn.edgeArgAt(addCounts(fn.edgeAt(edge).args, b: i))
+		let param = fn.blockParamAt(addCounts(fn.blockAt(target).params, b: i))
+		if classOfReg(fn, r: arg) != classOfReg(fn, r: param) then return false
+	end 'args'
+	return true
+end 'edgeLegal'
+
+function legalizeInstr(mutates fn MirFunction, consumes x MInstr)
+	match x.kind 'kind'
+		copy then legalizeCopy(fn, x: x)
+		target then legalizeTarget(fn, x: x)
+		spill or
+		reload or
+		restore or
+		parallelCopy or
+		frameSetup or
+		frameTeardown then fn.emit(x)
+	end 'kind'
+end 'legalizeInstr'
+
+function legalizeCopy(mutates fn MirFunction, consumes x MInstr)
+	let into = classOfReg(fn, r: x.a)
+	let from = classOfReg(fn, r: x.b)
+	if into == from 'same'
+		fn.emit(x)
+		return
+	end 'same'
+	if isVirtual(x.a) and isVirtual(x.b) 'virtual'
+		fn.emit(conversion(fn, dst: x.a, src: x.b))
+		return
+	end 'virtual'
+	if isPhysical(x.a) 'intoFixed'
+		let t = fn.newVReg(into)
+		fn.emit(conversion(fn, dst: t, src: x.b))
+		fn.emit(newCopy(x.a, src: t))
+		return
+	end 'intoFixed'
+	let t = fn.newVReg(from)
+	fn.emit(newCopy(t, src: x.b))
+	fn.emit(conversion(fn, dst: x.a, src: t))
+end 'legalizeCopy'
+
+function legalizeTarget(mutates fn MirFunction, consumes x MInstr)
+	var y = x
+	let n = machineOperandCount(y.form)
+	var start = 0 as Count
+	var defined = noMReg
+	var temp = noMReg
+	if definesOperand(y.form) 'defines'
+		start = 1
+		let want = operandClass(y.form, index: 0)
+		if classOfReg(fn, r: y.a) != want 'mixed'
+			if not isVirtual(y.a) then panic("backend: a form defines a fixed register of the other class")
+			defined = y.a
+			temp = fn.newVReg(want)
+			y.a = temp
+		end 'mixed'
+	end 'defines'
+	for i in start upto n 'uses'
+		let r = operandAt(y, index: i)
+		let want = operandClass(y.form, index: i)
+		if classOfReg(fn, r: r) != want 'mixed'
+			if not isVirtual(r) then panic("backend: a form reads a fixed register of the other class")
+			let t = fn.newVReg(want)
+			fn.emit(conversion(fn, dst: t, src: r))
+			setOperand(y, index: i, r: t)
+		end 'mixed'
+	end 'uses'
+	if y.ref == MRef.edge then legalizeEdge(fn, edge: refIndex(y))
+	fn.emit(y)
+	if temp != noMReg then fn.emit(conversion(fn, dst: defined, src: temp))
+end 'legalizeTarget'
+
+function legalizeEdge(mutates fn MirFunction, edge Count)
+	let target = fn.edgeAt(edge).target as Count
+	for i in 0 upto fn.edgeAt(edge).argCount 'args'
+		let at = addCounts(fn.edgeAt(edge).args, b: i)
+		let arg = fn.edgeArgAt(at)
+		let want = classOfReg(fn, r: fn.blockParamAt(addCounts(fn.blockAt(target).params, b: i)))
+		if classOfReg(fn, r: arg) != want 'mixed'
+			let t = fn.newVReg(want)
+			fn.emit(conversion(fn, dst: t, src: arg))
+			try fn.edgeArgs.set(at, value: t) otherwise panic("MirFunction.edgeArgs: an index past the end")
+		end 'mixed'
+	end 'args'
+end 'legalizeEdge'

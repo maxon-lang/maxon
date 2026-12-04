@@ -79,11 +79,11 @@ The seventh argument is the first one that does not fit the register file.
 typealias Integer = int(i64.min to i64.max)
 
 function sum7(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer) returns Integer
-	return a + b + c + d + e + f + g
+	return try a + b + c + d + e + f + g otherwise panic("out of range")
 end 'sum7'
 
 function main() returns ExitCode
-	return sum7(1, b: 2, c: 4, d: 8, e: 16, f: 32, g: 64)
+	return try sum7(1, b: 2, c: 4, d: 8, e: 16, f: 32, g: 64) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -96,11 +96,11 @@ Two stack slots, so the second one's displacement is exercised as well as the fi
 typealias Integer = int(i64.min to i64.max)
 
 function sum8(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer) returns Integer
-	return a + b + c + d + e + f + g + h
+	return try a + b + c + d + e + f + g + h otherwise panic("out of range")
 end 'sum8'
 
 function main() returns ExitCode
-	return sum8(1, b: 2, c: 4, d: 8, e: 16, f: 32, g: 64, h: 128)
+	return try sum8(1, b: 2, c: 4, d: 8, e: 16, f: 32, g: 64, h: 128) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -113,18 +113,19 @@ six written parameters can already need seven slots. The count the ABI uses is t
 which arguments go on the stack.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias IntFn = function(x Integer) returns Integer
+
+typealias IntFn = function(Integer) returns Integer
 
 function twice(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'twice'
 
 function apply(fn IntFn, a Integer, b Integer, c Integer, d Integer, e Integer) returns Integer
-	return fn(a) + b + c + d + e
+	return try fn(a) + b + c + d + e otherwise panic("out of range")
 end 'apply'
 
 function main() returns ExitCode
-	return apply(twice, a: 10, b: 1, c: 2, d: 4, e: 8)
+	return try apply(twice, a: 10, b: 1, c: 2, d: 4, e: 8) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -146,6 +147,7 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -161,14 +163,15 @@ typealias Integer = int(i64.min to i64.max)
 
 function mix(i1 Integer, i2 Integer, i3 Integer, i4 Integer, i5 Integer, i6 Integer, i7 Integer, f1 Real, f2 Real, f3 Real, f4 Real, f5 Real, f6 Real, f7 Real) returns Integer
 	if f1 + f2 + f3 + f4 + f5 + f6 + f7 == 127.0 'floatsOk'
-		return i1 + i2 + i3 + i4 + i5 + i6 + i7
+		return try i1 + i2 + i3 + i4 + i5 + i6 + i7 otherwise panic("out of range")
 	end 'floatsOk'
 	return 0
 end 'mix'
 
 function main() returns ExitCode
-	return mix(1, i2: 2, i3: 4, i4: 8, i5: 16, i6: 32, i7: 64, f1: 1.0, f2: 2.0, f3: 4.0, f4: 8.0, f5: 16.0, f6: 32.0, f7: 64.0)
+	return try mix(1, i2: 2, i3: 4, i4: 8, i5: 16, i6: 32, i7: 64, f1: 1.0, f2: 2.0, f3: 4.0, f4: 8.0, f5: 16.0, f6: 32.0, f7: 64.0) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -182,16 +185,16 @@ caller-saved register — it is loaded once at entry and preserved like any othe
 typealias Integer = int(i64.min to i64.max)
 
 function noise(x Integer) returns Integer
-	return x + 1
+	return try x + 1 otherwise panic("out of range")
 end 'noise'
 
 function tail(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer) returns Integer
-	let churn = noise(noise(noise(a + b + c + d + e + f)))
-	return g + churn
+	let churn = noise(noise(noise(try a + b + c + d + e + f otherwise panic("out of range"))))
+	return try g + churn otherwise panic("out of range")
 end 'tail'
 
 function main() returns ExitCode
-	return tail(1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 60)
+	return try tail(1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 60) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -208,11 +211,11 @@ function countdown(n Integer, b Integer, c Integer, d Integer, e Integer, f Inte
 	if n == 0 'done'
 		return acc
 	end 'done'
-	return countdown(n - 1, b: b, c: c, d: d, e: e, f: f, acc: acc + n)
+	return countdown(try n - 1 otherwise panic("out of range"), b: b, c: c, d: d, e: e, f: f, acc: try acc + n otherwise panic("out of range"))
 end 'countdown'
 
 function main() returns ExitCode
-	return countdown(10, b: 0, c: 0, d: 0, e: 0, f: 0, acc: 0)
+	return try countdown(10, b: 0, c: 0, d: 0, e: 0, f: 0, acc: 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -228,7 +231,7 @@ changes the answer rather than merely reordering it.
 typealias ByteTotal = int(0 to 100000)
 
 function joinLengths(a String, b String, c String, d String, e String, f String, g String, h String) returns ByteTotal
-	return a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength()
+	return try a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength() otherwise panic("out of range")
 end 'joinLengths'
 
 function main() returns ExitCode
@@ -244,23 +247,24 @@ The same for `Array`: the seventh and eighth arguments are heap arrays reached t
 and both are dropped by the callee.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function totalCount(a Integer, b Integer, c Integer, d Integer, e Integer, f IntArray, g IntArray, h IntArray) returns Integer
-	return a + b + c + d + e + (f.count() as Integer) + (g.count() as Integer) + (h.count() as Integer)
+	return try a + b + c + d + e + (f.count() as Integer) + (g.count() as Integer) + (h.count() as Integer) otherwise panic("out of range")
 end 'totalCount'
 
 function main() returns ExitCode
-	let first = IntArray.create(0)
+	var first = IntArray.create(0)
 	first.push(1)
 	first.push(2)
-	let second = IntArray.create(0)
+	var second = IntArray.create(0)
 	second.push(3)
 	second.push(4)
 	second.push(5)
-	let third = IntArray.create(0)
+	var third = IntArray.create(0)
 	third.push(6)
-	return totalCount(10, b: 20, c: 30, d: 40, e: 50, f: first, g: second, h: third)
+	return try totalCount(10, b: 20, c: 30, d: 40, e: 50, f: first, g: second, h: third) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -268,6 +272,7 @@ end 'main'
 ```
 
 <!-- test: argument-slots-are-capped-and-the-cap-is-stated -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 The remaining ceiling is the width of the per-argument float mask that routes each argument to its
 register file, not a register count — and it is diagnosed rather than silently miscompiled.
 ```maxon
@@ -294,7 +299,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function wide7(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer) returns bool
 	Scheduler.yield()
-	return a + b + c + d + e + f + g == 127
+	return (try a + b + c + d + e + f + g otherwise panic("out of range")) == 127
 end 'wide7'
 
 function main() returns ExitCode
@@ -318,11 +323,11 @@ moving the total.
 typealias Integer = int(i64.min to i64.max)
 
 function sum22(a1 Integer, a2 Integer, a3 Integer, a4 Integer, a5 Integer, a6 Integer, a7 Integer, a8 Integer, a9 Integer, a10 Integer, a11 Integer, a12 Integer, a13 Integer, a14 Integer, a15 Integer, a16 Integer, a17 Integer, a18 Integer, a19 Integer, a20 Integer, a21 Integer, a22 Integer) returns Integer
-	return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19 + a20 + a21 + a22
+	return try a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19 + a20 + a21 + a22 otherwise panic("out of range")
 end 'sum22'
 
 function main() returns ExitCode
-	return sum22(1, a2: 2, a3: 3, a4: 4, a5: 5, a6: 6, a7: 7, a8: 8, a9: 9, a10: 10, a11: 11, a12: 12, a13: 13, a14: 14, a15: 15, a16: 16, a17: 17, a18: 18, a19: 19, a20: 20, a21: 21, a22: 22)
+	return try sum22(1, a2: 2, a3: 3, a4: 4, a5: 5, a6: 6, a7: 7, a8: 8, a9: 9, a10: 10, a11: 11, a12: 12, a13: 13, a14: 14, a15: 15, a16: 16, a17: 17, a18: 18, a19: 19, a20: 20, a21: 21, a22: 22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -330,6 +335,7 @@ end 'main'
 ```
 
 <!-- test: stack-arguments.error.a-free-function-defaulting-its-sixty-fifth-parameter-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 <!-- process: own -->
 A free function with 66 parameters, the last two defaulted, is past the 64 argument slots a call can carry, so the declaration is refused whatever its defaults are.
 ```maxon
@@ -346,6 +352,7 @@ error E2015: <fragment>:2:10: Unsupported: a function with 66 argument slots —
 ```
 
 <!-- test: stack-arguments.error.a-method-defaulting-its-sixty-fifth-parameter-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 <!-- process: own -->
 A method with 66 parameters, the last two defaulted, is past the argument slots a call can carry, so the declaration is refused.
 ```maxon
@@ -366,6 +373,7 @@ error E2015: <fragment>:5:11: Unsupported: a function with 67 argument slots —
 ```
 
 <!-- test: stack-arguments.error.a-static-defaulting-its-sixty-fifth-parameter-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 <!-- process: own -->
 A static with 66 parameters, the last two defaulted, is past the argument slots a call can carry, so the declaration is refused.
 ```maxon

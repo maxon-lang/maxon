@@ -271,6 +271,7 @@ function main() returns ExitCode
 	p = Point.create(2)
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

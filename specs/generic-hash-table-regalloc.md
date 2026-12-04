@@ -49,6 +49,7 @@ is confined and nothing there moves.
 ## Tests
 
 <!-- test: generic-hash-table-regalloc.rehash-loop-forwards-hidden-parameters -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 The reproducer, and the reason this file exists. `Tbl.grow`'s rehash loop holds 16 GPR values at
 one op against a pool of 14; two of them are the `Hashable` and `Equatable` witness parameters,
@@ -62,6 +63,7 @@ refusal — it would PANIC, in `defRangeOf`'s RULE 3 backstop.
 subject here is the ALLOCATION, and the two accessors pin that the function still did its work.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Cap = int(0 to u64.max) implements ElementIndex
 
 enum SlotState
@@ -70,12 +72,11 @@ enum SlotState
 	Deleted
 end 'SlotState'
 
-type Tbl uses Key where Key is Hashable and Equatable
+type Tbl uses Key where Key implements Hashable and Equatable
 	typealias KeyArray = Array with Key
 	typealias ValueArray = Array with Integer
 	typealias StateArray = Array with SlotState
 	typealias HashSlotArray = Array with HashValue
-
 	var keys as KeyArray
 	var values as ValueArray
 	var states as StateArray
@@ -109,7 +110,6 @@ type Tbl uses Key where Key is Hashable and Equatable
 		if newCapacity == 0 'handle_zero'
 			newCapacity = 16
 		end 'handle_zero'
-
 		let newKeys = KeyArray{}
 		newKeys.resize(newCapacity)
 		let newValues = ValueArray{}
@@ -118,7 +118,6 @@ type Tbl uses Key where Key is Hashable and Equatable
 		newStates.resize(newCapacity)
 		let newHashes = HashSlotArray{}
 		newHashes.resize(newCapacity)
-
 		let oldKeys = keys
 		let oldValues = values
 		let oldStates = states
@@ -129,12 +128,9 @@ type Tbl uses Key where Key is Hashable and Equatable
 		hashes = newHashes
 		capacity = newCapacity
 		count = 0
-
 		let mask = (newCapacity - 1) as HashValue
-
 		for i in 0 upto oldCapacity 'rehash'
 			let state = try oldStates.get(i) otherwise SlotState.Empty
-
 			let isOccupied = match state 'so1'
 				Occupied gives true
 				Empty gives false
@@ -150,7 +146,6 @@ type Tbl uses Key where Key is Hashable and Equatable
 				let hash = try oldHashes.get(i) otherwise 'skip_hash'
 					continue
 				end 'skip_hash'
-
 				var index = spreadHash(hash) and mask
 				var currentState = try states.get(index as ElementIndex) otherwise SlotState.Empty
 				var isNotEmpty = match currentState 'ns1'
@@ -167,7 +162,6 @@ type Tbl uses Key where Key is Hashable and Equatable
 						Deleted gives true
 					end 'ns2'
 				end 'find_slot'
-
 				insertAtSlot(index as Cap, key: key, value: value, hash: hash)
 			end 'occupied'
 		end 'rehash'
@@ -209,13 +203,14 @@ byte-identically with and without `confinedOverflowAtPeak`.
 `+21`. So they end at `22..33`, summing to 330.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntKey = int(0 to u32.max)
 
 function bump(x Integer) returns Integer
-	return x + 1
+	return try x + 1 otherwise panic("out of range")
 end 'bump'
 
-type Mixer uses T where T is Hashable and Equatable
+type Mixer uses T where T implements Hashable and Equatable
 	var base as Integer
 
 	static function create(base Integer) returns Self
@@ -223,41 +218,41 @@ type Mixer uses T where T is Hashable and Equatable
 	end 'create'
 
 	function mix(key T) returns Integer
-		var a1 = base + 1
-		var a2 = base + 2
-		var a3 = base + 3
-		var a4 = base + 4
-		var a5 = base + 5
-		var a6 = base + 6
-		var a7 = base + 7
-		var a8 = base + 8
-		var a9 = base + 9
-		var a10 = base + 10
-		var a11 = base + 11
-		var a12 = base + 12
+		var a1 = try base + 1 otherwise panic("out of range")
+		var a2 = try base + 2 otherwise panic("out of range")
+		var a3 = try base + 3 otherwise panic("out of range")
+		var a4 = try base + 4 otherwise panic("out of range")
+		var a5 = try base + 5 otherwise panic("out of range")
+		var a6 = try base + 6 otherwise panic("out of range")
+		var a7 = try base + 7 otherwise panic("out of range")
+		var a8 = try base + 8 otherwise panic("out of range")
+		var a9 = try base + 9 otherwise panic("out of range")
+		var a10 = try base + 10 otherwise panic("out of range")
+		var a11 = try base + 11 otherwise panic("out of range")
+		var a12 = try base + 12 otherwise panic("out of range")
 		var i = 0 as Integer
 		while i < 3 'loop'
 			let d = bump(i)
 			let h = key.hash()
 			var step = d
 			if key.equals(key) 'sameKey'
-				step = d + (h as Integer)
+				step = try d + (h as Integer) otherwise panic("out of range")
 			end 'sameKey'
-			a1 = a1 + step
-			a2 = a2 + step
-			a3 = a3 + step
-			a4 = a4 + step
-			a5 = a5 + step
-			a6 = a6 + step
-			a7 = a7 + step
-			a8 = a8 + step
-			a9 = a9 + step
-			a10 = a10 + step
-			a11 = a11 + step
-			a12 = a12 + step
+			a1 = try a1 + step otherwise panic("out of range")
+			a2 = try a2 + step otherwise panic("out of range")
+			a3 = try a3 + step otherwise panic("out of range")
+			a4 = try a4 + step otherwise panic("out of range")
+			a5 = try a5 + step otherwise panic("out of range")
+			a6 = try a6 + step otherwise panic("out of range")
+			a7 = try a7 + step otherwise panic("out of range")
+			a8 = try a8 + step otherwise panic("out of range")
+			a9 = try a9 + step otherwise panic("out of range")
+			a10 = try a10 + step otherwise panic("out of range")
+			a11 = try a11 + step otherwise panic("out of range")
+			a12 = try a12 + step otherwise panic("out of range")
 			i = i + 1
 		end 'loop'
-		return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12
+		return try a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 otherwise panic("out of range")
 	end 'mix'
 end 'Mixer'
 

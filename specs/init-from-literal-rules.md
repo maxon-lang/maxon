@@ -55,12 +55,13 @@ reported by the parser, where the type is known.
 ## Tests
 
 <!-- test: error.from-literal-requires-the-conformance -->
+<!-- positions: moved -->
 ```maxon
 type Wrapper
 	export let value as String
 
 	static function init(value String) returns Wrapper
-		return Wrapper{value: value}
+		return Wrapper{value: value.clone()}
 	end 'init'
 end 'Wrapper'
 
@@ -147,14 +148,15 @@ error E3005: <fragment>:15:7: type mismatch: 'cannot compare Box with Box'
 ```
 
 <!-- test: error.comparing-two-generic-instances-without-equals-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
 type Box uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Box'
 
@@ -281,15 +283,14 @@ end 'main'
 <!-- test: a-list-alias-takes-from-an-array-literal -->
 ```maxon
 typealias Reading = int(0 to 1000)
+
 typealias Readings = List with Reading
 
 function main() returns ExitCode
 	let readings = Readings from [30, 10, 20]
-
 	for r in readings 'each'
 		print("{r} ")
 	end 'each'
-
 	print("count={readings.count()}\n")
 	return 0
 end 'main'
@@ -304,15 +305,14 @@ end 'main'
 <!-- test: a-fixed-array-alias-takes-from-an-array-literal -->
 ```maxon
 typealias Reading = int(0 to 1000)
+
 typealias ReadingTriple = FixedArray with 3 Reading
 
 function main() returns ExitCode
 	let readings = ReadingTriple from [30, 10, 20]
-
 	for r in readings 'each'
 		print("{r} ")
 	end 'each'
-
 	print("count={readings.count()}\n")
 	return 0
 end 'main'
@@ -329,7 +329,9 @@ A user type that implements `InitableFromArrayLiteral` takes `from [...]` exactl
 collections do: the literal becomes the `Array` its `init` receives, in order.
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias DigitArray = Array with Digit
+
 typealias Number = int(0 to i64.max)
 
 type Digits implements InitableFromArrayLiteral with Digit
@@ -338,11 +340,9 @@ type Digits implements InitableFromArrayLiteral with Digit
 
 	static function init(digits DigitArray) returns Self
 		var total = 0 as Number
-
 		for d in digits 'each'
-			total = total * 10 + (d as Number)
+			total = try total * 10 + (d as Number) otherwise panic("out of range")
 		end 'each'
-
 		return Self{value: total, length: digits.count() as Number}
 	end 'init'
 end 'Digits'
@@ -365,7 +365,9 @@ The same construction as a module-scope initializer: like `FilePath from ""` the
 type's `init` that the module initializer makes before `main`.
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias DigitArray = Array with Digit
+
 typealias Number = int(0 to i64.max)
 
 type Digits implements InitableFromArrayLiteral with Digit
@@ -374,11 +376,9 @@ type Digits implements InitableFromArrayLiteral with Digit
 
 	static function init(digits DigitArray) returns Self
 		var total = 0 as Number
-
 		for d in digits 'each'
-			total = total * 10 + (d as Number)
+			total = try total * 10 + (d as Number) otherwise panic("out of range")
 		end 'each'
-
 		return Self{value: total, length: digits.count() as Number}
 	end 'init'
 end 'Digits'
@@ -398,11 +398,14 @@ end 'main'
 ```
 
 <!-- test: error.a-module-scope-array-literal-init-element-outside-its-range -->
+<!-- positions: moved -->
 At module scope the literal is built at the array its `init` declares, so an element is held to that array's
 element range exactly as a struct field's constant is held to the field's.
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias DigitArray = Array with Digit
+
 typealias Number = int(0 to i64.max)
 
 type Digits implements InitableFromArrayLiteral with Digit
@@ -411,11 +414,9 @@ type Digits implements InitableFromArrayLiteral with Digit
 
 	static function init(digits DigitArray) returns Self
 		var total = 0 as Number
-
 		for d in digits 'each'
-			total = total * 10 + (d as Number)
+			total = try total * 10 + (d as Number) otherwise panic("out of range")
 		end 'each'
-
 		return Self{value: total, length: digits.count() as Number}
 	end 'init'
 end 'Digits'
@@ -441,11 +442,9 @@ typealias ReadingArray = Array with RangeBound
 function main() returns ExitCode
 	let span = 3 to 6
 	let readings = ReadingArray.from(span)
-
 	for r in readings 'each'
 		print("{r} ")
 	end 'each'
-
 	print("count={readings.count()}\n")
 	return 0
 end 'main'
@@ -467,18 +466,16 @@ The alias is over the type's own parameter, so it exists only per instantiation 
 ```maxon
 type Bag uses T
 	typealias Items = Array with T
-
 	export var first as T
 	export var second as T
 
-	static function create(first T, second T) returns Self
-		return Self{first: first, second: second}
+	static function create(first T, second T) returns Self where T implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function later() returns T
-		let items = Items from [self.first, self.second]
-
-		return try items.get(1) otherwise self.first
+	function later() returns T where T implements Copyable
+		let items = Items from [self.first.clone(), self.second.clone()]
+		return (try items.get(1) otherwise self.first).clone()
 	end 'later'
 end 'Bag'
 
@@ -489,6 +486,7 @@ function main() returns ExitCode
 	print("{bag.later()}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```exitcode
@@ -504,18 +502,16 @@ type Shelf uses T
 	typealias Letters = Set with Character
 	typealias Readings = List with Reading
 	typealias ReadingTriple = FixedArray with 3 Reading
-
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function show()
 		let vowels = Letters from ['a', 'e', 'i']
 		let readings = Readings from [30, 10, 20]
 		let triple = ReadingTriple from [7, 8, 9]
-
 		print("{vowels.count()} {readings.count()} {triple.count()}\n")
 	end 'show'
 end 'Shelf'
@@ -527,6 +523,7 @@ function main() returns ExitCode
 	shelf.show()
 	return 0
 end 'main'
+
 typealias Reading = int(0 to 1000)
 ```
 ```exitcode
@@ -549,7 +546,6 @@ export extension Tagged
 
 	function tags() returns Count
 		let result = TagArray from [self.tag(), self.tag()]
-
 		return result.count()
 	end 'tags'
 end 'Tagged'

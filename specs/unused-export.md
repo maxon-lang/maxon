@@ -67,6 +67,7 @@ outside the declaring directory's subtree. The fixture's interior symbol
 (`unusedHelper`, `LocalPoint`, etc.) is the one the diagnostic targets.
 
 <!-- test: error.unused-exported-function -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -89,6 +90,7 @@ error E3092: api/<fragment>:5:17: exported function 'api.unusedHelper' is never 
 ```
 
 <!-- test: error.an-unused-export-whose-name-contains-union-cases-is-reported -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 `int.unionCasesFor` is an extension method its author wrote, whose qualified name only CONTAINS the word
 a union's companion member is named by: an `export` nothing outside its file calls is reported like any
 other.
@@ -114,6 +116,7 @@ error E3092: api/<fragment>:4:18: exported function 'api.int.unionCasesFor' is n
 ```
 
 <!-- test: error.unused-exported-type -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ⭐ **ONE diagnostic, about the TYPE, though `LocalPoint` declares two exported METHODS.** A method takes
 its visibility from its declaring type by convention, so auditing methods separately would report an
 internal helper of a public type as dead. The type owns the finding.
@@ -149,6 +152,7 @@ error E3092: api/<fragment>:5:13: exported type 'LocalPoint' is never referenced
 ```
 
 <!-- test: error.unused-exported-typealias -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 The alias IS named in its declaring file — `consumeAlias`'s parameter is typed by it — and is still
 E3092, because the question is whether anything OUTSIDE its directory names it.
 ```maxon
@@ -175,6 +179,7 @@ error E3092: api/<fragment>:3:18: exported typealias 'UnusedAlias' is never refe
 ```
 
 <!-- test: error.unused-exported-var -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/counter.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -195,6 +200,7 @@ error E3092: api/<fragment>:5:12: exported constant 'unusedCounter' is never ref
 ```
 
 <!-- test: error.unused-exported-const -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/limits.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -215,6 +221,7 @@ error E3092: api/<fragment>:5:12: exported constant 'MAX_UNUSED' is never refere
 ```
 
 <!-- test: error.unused-exported-enum -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/status.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -275,7 +282,7 @@ end 'publicEntry'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return publicEntry()
+	return try api.publicEntry() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -296,7 +303,7 @@ public type LocalPoint
 	end 'origin'
 
 	export function sum() returns Integer
-		return x + y
+		return try x + y otherwise panic("out of range")
 	end 'sum'
 end 'LocalPoint'
 
@@ -307,7 +314,7 @@ end 'entry'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return entry()
+	return try api.entry() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -331,7 +338,7 @@ end 'entry'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return entry()
+	return try api.entry() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -351,7 +358,7 @@ end 'readMax'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return readMax()
+	return try api.readMax() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -371,7 +378,7 @@ end 'readCounter'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return readCounter()
+	return try api.readCounter() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -395,7 +402,7 @@ end 'publicEntry'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return publicEntry()
+	return try api.publicEntry() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -417,7 +424,7 @@ export let MAX_USED = 7
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return MAX_USED
+	return api.MAX_USED
 end 'main'
 ```
 ```exitcode
@@ -430,14 +437,14 @@ which is folded during the declaration sweep rather than read at a use site. Hoo
 would report every link of a cross-file chain as unreferenced.
 ```maxon
 // --- file: app/main.maxon
-let FINAL = MIDDLE + 2
+let FINAL = api.MIDDLE + 2
 
 function main() returns ExitCode
 	return FINAL
 end 'main'
 
 // --- file: api/middle.maxon
-export let MIDDLE = ROOT * 4
+export let MIDDLE = root.ROOT * 4
 
 // --- file: root/root.maxon
 export let ROOT = 10
@@ -460,11 +467,11 @@ export function widen(v ColumnWidth) returns ColumnWidth
 end 'widen'
 
 // --- file: app/main.maxon
-let PAD = 7 as ColumnWidth
+let PAD = 7 as api.ColumnWidth
 
 function main() returns ExitCode
 	var width = PAD
-	width = widen(width)
+	width = api.widen(width)
 	return width
 end 'main'
 ```
@@ -479,7 +486,7 @@ export let usedCounter = 9 as FullRangeInt
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return usedCounter
+	return api.usedCounter
 end 'main'
 ```
 ```exitcode
@@ -501,7 +508,7 @@ end 'UsedPoint'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let p = UsedPoint.origin()
+	let p = api.UsedPoint.origin()
 	return p.x
 end 'main'
 ```
@@ -518,7 +525,7 @@ in a type position — the same set E3062 is answered from.
 export typealias Score = int(0 to 100)
 
 // --- file: app/main.maxon
-function scoreOf(s Score) returns Score
+function scoreOf(s api.Score) returns api.Score
 	return s
 end 'scoreOf'
 
@@ -543,7 +550,7 @@ end 'Color'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let c = Color.blue
+	let c = api.Color.blue
 	match c 'check'
 		blue then return 42
 		red then return 0
@@ -580,12 +587,12 @@ export type Holder
 	export let items as ItemArray
 
 	export static function create(items ItemArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 end 'Holder'
 
 export function makeHolder() returns Holder
-	let xs = ItemArray.create(0)
+	var xs = ItemArray.create(0)
 	xs.push(Item.create(7))
 	return Holder.create(xs)
 end 'makeHolder'
@@ -593,16 +600,16 @@ end 'makeHolder'
 // --- file: app/main.maxon
 typealias Count = int(i64.min to i64.max)
 
-function total(h Holder) returns Count
+function total(h api.Holder) returns Count
 	var t = 0 as Count
 	for it in h.items 'each'
-		t = t + it.n as Count
+		t = try t + it.n as Count otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	return total(makeHolder())
+	return try total(api.makeHolder()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -631,8 +638,8 @@ end 'build'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let a = build()
-	return a.n
+	let a = api.build()
+	return try a.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -665,9 +672,9 @@ end 'classify'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return match classify(42) 'a'
+	return match api.classify(42) 'a'
 		small gives 1
-		big(n) gives n
+		big(n) gives try n as ExitCode otherwise panic("out of range")
 	end 'a'
 end 'main'
 ```
@@ -698,7 +705,7 @@ end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return match pick(7) 'c'
+	return match api.pick(7) 'c'
 		dim gives 1
 		bright gives 9
 	end 'c'
@@ -729,8 +736,8 @@ end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let s = pick(7)
-	return s.ordinal as ExitCode
+	let s = api.pick(7)
+	return try s.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -738,6 +745,8 @@ end 'main'
 ```
 
 <!-- test: error.unused-exported-element-nothing-outside-reaches -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ⭐⭐ **THE DISCRIMINATING CONTROL FOR THE TWO CASES ABOVE.** The count happens inside `api/store.maxon`
 instead of `app/main.maxon` reading `it.n`, and the verdict flips back. Nothing outside `api/store.maxon` reaches INTO an `Item`, so nothing outside needs it
 visible, and the finding is correct. Crediting every type merely REACHABLE from one a file names would
@@ -768,11 +777,9 @@ export type Holder
 
 	export function total() returns ExitCode
 		var t = 0 as ExitCode
-
 		for _ in self.items 'each'
 			t = t + 1
 		end 'each'
-
 		return t
 	end 'total'
 end 'Holder'
@@ -793,6 +800,8 @@ error E3092: api/<fragment>:3:13: exported type 'Item' is never referenced outsi
 ```
 
 <!-- test: error.unused-exported-union-nothing-outside-reaches -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ⭐⭐ **THE DISCRIMINATING CONTROL FOR THE THREE `match` / ACCESSOR CASES ABOVE.** An `Answer` is produced,
 held and matched entirely inside `api/answer.maxon`; `app/main.maxon` gets a number. Nothing outside the
 declaring directory names the union or reaches into one, so the finding is correct — and it is the credit taken
@@ -814,7 +823,6 @@ function classify(n Integer) returns Answer
 	if n > 10 'big'
 		return Answer.big(n)
 	end 'big'
-
 	return Answer.small
 end 'classify'
 
@@ -841,6 +849,7 @@ error E3092: api/<fragment>:5:14: exported type 'Answer' is never referenced out
 ## Referenced, but only from inside the declaring subtree
 
 <!-- test: error.an-export-read-only-from-a-subdirectory-is-reported -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 `pkg/sub/user.maxon` is nested under `pkg/`, so an unmarked `subtreeOnly` would reach it, and `export` was
 never needed. `Integer` is `public`, so the signature that names it owes nothing.
 ```maxon
@@ -868,6 +877,7 @@ error E3092: pkg/<fragment>:5:17: exported function 'pkg.subtreeOnly' is never r
 ```
 
 <!-- test: subtree-only-is-not-a-finding-when-an-outside-file-reaches-a-member -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
 ⭐⭐ **THE SUBTREE RULE HAS THE SAME HOLE, AND IT IS CLOSED BY THE SAME REFERENCE.** `pkg/sub/user.maxon` is the
 only file that NAMES `Item` and it is strictly nested, so a subtree rule counting names would fire — while
 `main.maxon`, which is outside the subtree entirely, reaches INTO an `Item` through `h.items`. Narrowing
@@ -930,6 +940,8 @@ end 'main'
 ## A finding may not depend on WHICH INTERNER an id is resolved in
 
 <!-- test: error.unused-exported-type-when-the-two-interners-disagree -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ⛔⛔ **A PROGRAM'S VERDICT MUST NOT MOVE WHEN AN UNRELATED FILE IS ADDED, AND THIS IS THE SMALLEST PROGRAM
 THAT SHOWS HOW IT COULD.** A merged function's `maxonParamTypes` carry ids minted against the PROJECT interner
 (`ParseStaging.remapArtifact`, then `TypeResolution.resolveNamedType`); the whole-program signature index
@@ -949,6 +961,7 @@ two tables agree and even that resolution reports the diagnostic, so that file i
 ```maxon
 // --- file: aliases/casts.maxon
 export typealias Wide = int(i64.min to i64.max)
+
 typealias Narrow = int(0 to 100)
 
 export function clampish(v Wide) returns Wide
@@ -989,6 +1002,7 @@ error E3092: records/<fragment>:20:13: exported type 'Victim' is never reference
 ## A one-file program is audited like any other
 
 <!-- test: error.a-single-file-program-is-audited -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ⭐⭐ **A ONE-FILE PROGRAM IS AUDITED LIKE ANY OTHER.** `neverCalled` is `export` and nothing — inside the
 file or out — names it, which is exactly the fact E3092 reports; the file count is not part of the
 question. The declaration is at the fragment's root, so the diagnostic spells the name unqualified
@@ -1014,14 +1028,14 @@ still named by a file of its directory: that is a fact of the source, and E3219 
 
 <!-- test: an-unmarked-library-function-named-by-a-sibling-file-the-program-never-reaches -->
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public typealias OverlayCount = int(0 to 1000)
 
 function overlayShared() returns OverlayCount
 	return 7
 end 'overlayShared'
 
-// --- stdlib-overlay: Math.maxon
+// --- stdlib-overlay: math/Math.maxon
 public function overlayCaller() returns OverlayCount
 	return overlayShared()
 end 'overlayCaller'
@@ -1037,12 +1051,12 @@ end 'main'
 
 <!-- test: an-unmarked-library-constant-named-by-a-sibling-file-the-program-never-reaches -->
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public typealias OverlayCount = int(0 to 1000)
 
 let overlayShared = 5 as OverlayCount
 
-// --- stdlib-overlay: Math.maxon
+// --- stdlib-overlay: math/Math.maxon
 public function overlayCaller() returns OverlayCount
 	return overlayShared
 end 'overlayCaller'
@@ -1057,17 +1071,19 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-library-function-no-sibling-file-names -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The negative control: the declaration is the same, and no other library file spells its name, so the
 audit says what it says of any unmarked declaration nothing in its directory names.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public typealias OverlayCount = int(0 to 1000)
 
 function overlayShared() returns OverlayCount
 	return 7
 end 'overlayShared'
 
-// --- stdlib-overlay: Math.maxon
+// --- stdlib-overlay: math/Math.maxon
 public function overlayCaller() returns OverlayCount
 	return 8
 end 'overlayCaller'
@@ -1082,24 +1098,24 @@ error E3219: <fragment>:5:10: unused function: 'overlayShared' is not exported a
 ```
 
 <!-- test: an-unmarked-library-function-named-by-a-never-instantiated-template-in-a-built-file -->
+<!-- skip: language difference: maxon's library root is one module of several files, which here are files of the core and of other modules, and the root holds no file, so a declaration of one is named qualified from another and stdlib.X names the root's own declaration, which it has none of (README, Where it differs from Maxon: The standard library's modules sit in group directories) -->
 The reader's file is built here (`main` calls into it), so it is the template, not the file, whose body
 no op exists for: `overlayTemplate` is never instantiated.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public typealias OverlayCount = int(0 to 1000)
 
 function overlayShared() returns OverlayCount
 	return 7
 end 'overlayShared'
 
-// --- stdlib-overlay: Math.maxon
+// --- stdlib-overlay: math/Math.maxon
 public function overlayCaller() returns OverlayCount
 	return 1
 end 'overlayCaller'
 
-public function overlayTemplate(a T) uses T returns T where T is Comparable
+public function overlayTemplate(a T) uses T returns T where T implements Comparable
 	let shared = overlayShared()
-
 	return a if shared > 0 else a
 end 'overlayTemplate'
 
@@ -1116,18 +1132,18 @@ end 'main'
 The sibling's only mention sits in a `#if` branch no target takes, so no op and no token of the active
 stream holds it.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public typealias OverlayCount = int(0 to 1000)
 
 function overlayShared() returns OverlayCount
 	return 7
 end 'overlayShared'
 
-// --- stdlib-overlay: Math.maxon
+// --- stdlib-overlay: math/Math.maxon
 #if testing(true)
-public function overlayCaller() returns OverlayCount
-	return overlayShared()
-end 'overlayCaller'
+	public function overlayCaller() returns OverlayCount
+		return overlayShared()
+	end 'overlayCaller'
 #endif
 
 // --- file: main.maxon
@@ -1140,20 +1156,22 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-library-function-no-excluded-branch-names -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The negative control: the excluded branch exists and does not spell the name.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public typealias OverlayCount = int(0 to 1000)
 
 function overlayShared() returns OverlayCount
 	return 7
 end 'overlayShared'
 
-// --- stdlib-overlay: Math.maxon
+// --- stdlib-overlay: math/Math.maxon
 #if testing(true)
-public function overlayCaller() returns OverlayCount
-	return 8
-end 'overlayCaller'
+	public function overlayCaller() returns OverlayCount
+		return 8
+	end 'overlayCaller'
 #endif
 
 // --- file: main.maxon
@@ -1179,10 +1197,9 @@ function helper() returns ExitCode
 end 'helper'
 
 // --- file: generic.maxon
-public function viaGeneric(a T) uses T returns T where T is Comparable
+public function viaGeneric(a T) uses T returns T where T implements Comparable and Copyable
 	let h = helper()
-
-	return a if h > 0 else a
+	return a.clone() if h > 0 else a.clone()
 end 'viaGeneric'
 
 // --- file: main.maxon
@@ -1202,10 +1219,9 @@ export function helper() returns ExitCode
 end 'helper'
 
 // --- file: use/generic.maxon
-public function viaGeneric(a T) uses T returns T where T is Comparable
-	let h = helper()
-
-	return a if h > 0 else a
+public function viaGeneric(a T) uses T returns T where T implements Comparable and Copyable
+	let h = api.helper()
+	return a.clone() if h > 0 else a.clone()
 end 'viaGeneric'
 
 // --- file: use/main.maxon
@@ -1227,9 +1243,8 @@ end 'helper'
 // --- file: main.maxon
 function main() returns ExitCode
 	#if testing(true)
-	return helper()
+		return helper()
 	#endif
-
 	return 0
 end 'main'
 ```
@@ -1238,6 +1253,8 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-function-spelled-only-in-a-string-of-a-generic-function-nothing-instantiates -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The negative control: only an identifier is a reference, so a template that holds the name in a string
 literal leaves the declaration unreferenced.
 ```maxon
@@ -1247,9 +1264,8 @@ function helper() returns ExitCode
 end 'helper'
 
 // --- file: generic.maxon
-public function viaGeneric(a T) uses T returns T where T is Comparable
+public function viaGeneric(a T) uses T returns T where T implements Comparable
 	print("helper")
-
 	return a
 end 'viaGeneric'
 
@@ -1263,6 +1279,8 @@ error E3219: <fragment>:3:10: unused function: 'helper' is not exported and noth
 ```
 
 <!-- test: error.an-unmarked-function-no-inactive-branch-names -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib.maxon
 function helper() returns ExitCode
@@ -1272,9 +1290,8 @@ end 'helper'
 // --- file: main.maxon
 function main() returns ExitCode
 	#if testing(true)
-	return 1
+		return 1
 	#endif
-
 	return 0
 end 'main'
 ```

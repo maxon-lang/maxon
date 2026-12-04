@@ -1,0 +1,1813 @@
+// failAt reports an error at a node of the module being checked.
+function failAt(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: code, msg: msg, errs: errs)
+end 'failAt'
+
+// failAtStart is failAt for an error that maxon places at the first token of the expression, a call included, and not at
+// the name that failAt gives a call.
+function failAtStart(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: code, msg: msg, errs: errs)
+end 'failAtStart'
+
+// endsInEndlessLoop is whether the last statement of a body is a `while true` loop that no break leaves, as maxon has it: its
+// only ways out are a return, a throw or a panic inside it, so the end of the body is never reached. The jumps of the body
+// are resolved by the time it is asked.
+function endsInEndlessLoop(c Checker, tree ast.Tree, body diag.U32) returns bool
+	let n = tree.listLen(body)
+	if n == 0 then return false
+	let loop = tree.listAt(body, index: n - 1) as ast.NodeID
+	if tree.kindOf(loop) != ast.NodeKind.whileStmt then return false
+	let cond = ast.whileStmtCond(tree, id: loop)
+	if tree.kindOf(cond) != ast.NodeKind.boolLit or not ast.boolLitValue(tree, id: cond) then return false
+	for i in 0 upto c.typing.jumps.capacity() 'jumps'
+		if table.mapSlotOccupied(c.typing.jumps.stateAt(i)) and c.typing.jumps.valueAt(i) == loop and tree.kindOf(try c.typing.jumps.keyAt(i) as ast.NodeID otherwise panic("a jump is recorded at a node")) == ast.NodeKind.breakStmt 'leaves'
+			return false
+		end 'leaves'
+	end 'jumps'
+	return true
+end 'endsInEndlessLoop'
+
+// keywordTerminator is the word that ends a block by being written as a statement: no statement after it runs, whatever
+// follows. A call of a function that never returns, or a statement that ends on every path, does not count: those are not
+// named by a keyword at the start of the statement.
+function keywordTerminator(tree ast.Tree, s ast.NodeID) returns Option with String
+	let k = tree.kindOf(s)
+	if k == ast.NodeKind.returnStmt then return Option.some("return")
+	if k == ast.NodeKind.throwStmt then return Option.some("throw")
+	if k == ast.NodeKind.breakStmt then return Option.some("break")
+	if k == ast.NodeKind.continueStmt then return Option.some("continue")
+	if k == ast.NodeKind.exprStmt and tree.kindOf(ast.exprStmtE(tree, id: s)) == ast.NodeKind.panicExpr 'panic'
+		return Option.some("panic")
+	end 'panic'
+	if k == ast.NodeKind.exprStmt and ast.exitsProcess(tree, e: ast.exprStmtE(tree, id: s)) 'exit'
+		return Option.some("Process.exit")
+	end 'exit'
+	return Option.none
+end 'keywordTerminator'
+
+// failUnreachable reports the statement that follows a keyword terminator, where the code after it starts.
+function failUnreachable(mutates c Checker, tree ast.Tree, body diag.U32, index Count, mutates errs diag.ErrorList)
+	match consumes keywordTerminator(tree, s: tree.listAt(body, index: index) as ast.NodeID) 'terminator'
+		some(word) then failAfter(c, tree: tree, next: tree.listAt(body, index: try index + 1 otherwise panic("a statement follows the last of a block")) as ast.NodeID, word: word, errs: errs)
+		none then break
+	end 'terminator'
+end 'failUnreachable'
+
+function failAfter(mutates c Checker, tree ast.Tree, next ast.NodeID, word String, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: tree.startOf(next), code: diag.errUnreachableCode, msg: diag.unreachableCode(word), errs: errs)
+end 'failAfter'
+
+function checkBlock(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, body diag.U32, mutates errs diag.ErrorList)
+	pushScope(c)
+	checkStmts(c, p: p, ms: ms, body: body, errs: errs)
+	popScope(c)
+end 'checkBlock'
+
+// checkStmts types the statements of a block. Each stops at its first error and the ones after it are typed all the same,
+// until an error halts the body (haltsBody).
+function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, body diag.U32, mutates errs diag.ErrorList)
+	var live = ast.liveCount(ms.tree(), ref: body)
+	let outer = c.dead
+	let count = ms.tree().listLen(body)
+	var seen = errs.count()
+	var leading = body == c.functionBody
+	for i in 0 upto count 'each'
+		if errs.count() != seen 'failed'
+			if haltsBody(c, errs: errs, mark: seen) then break 'each'
+			seen = errs.count()
+		end 'failed'
+		if (i + 1) < count then failUnreachable(c, tree: ms.tree(), body: body, index: i, errs: errs)
+		c.dead = outer or i >= live
+		c.soleStatement = count == 1 and body != c.functionBody
+		let s = ms.tree().listAt(body, index: i) as ast.NodeID
+		if ms.tree().kindOf(s) != ast.NodeKind.requiresStmt 'statement'
+			leading = false
+		end 'statement' else if not leading 'misplaced'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errRequiresMisplaced, msg: requiresMisplacedText(), errs: errs)
+			continue 'each'
+		end 'misplaced'
+		checkStmt(c, p: p, ms: ms, s: s, errs: errs)
+		// A call that never comes back is known to be one once it is checked.
+		if i < live and ast.blockEnds(ms.tree(), s: s) then live = i + 1
+	end 'each'
+	if errs.count() != seen then _ = haltsBody(c, errs: errs, mark: seen)
+	c.dead = outer
+end 'checkStmts'
+
+// haltsBody is whether the errors after mark, or one met earlier in the body, end the check of the body being checked: the
+// checker has no sound state to go on from (diag.haltsSince).
+function haltsBody(mutates c Checker, errs diag.ErrorList, mark Count) returns bool
+	if not c.halted and not c.reportsAll and diag.haltsSince(errs, mark: mark) then c.halted = true
+	return c.halted
+end 'haltsBody'
+
+// checkDiscard types a discard '_ = e', whose value must be made by doing something: a call, a send, an await, an async
+// call, a spawn or a panic in it, outside the body of a closure. A value that is or holds the owner of a service is never
+// dropped (E3919), but for a spawn discarded itself, the one-shot: its owner ends the service it starts. A value that already exists, a name, a field, an element,
+// a literal or a value made of them by operators, casts, constructions and branches, is E3067: the discard does nothing,
+// and ends no owned value, which lives on until its scope ends.
+function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let inArm = c.armAction == s
+	let sole = c.soleStatement
+	let value = ast.discardStmtValue(ms.tree(), id: s)
+	let outer = c.discardedSend
+	c.discardedSend = discardedCall(ms.tree(), value: value)
+	let mark = errs.count()
+	let acts = c.acts
+	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+	c.discardedSend = outer
+	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) != ast.NodeKind.spawnExpr and not ast.isStorage(ms.tree(), typing: c.typing, node: value) and ast.holdsOwner(ms.types, reads: p.types, t: t) 'owner'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errNotDroppable, msg: "'_ =' would drop this '{nameOfType(p, ms: ms, t: t)}', which is or holds the owner of a service, and an owner ends its service and is never dropped; only a spawn discarded itself, '_ = spawn W.f()', is ended so, by a shutdown once it has run what it was sent: bind the value and end the owner with 'wait()', 'shutdown()' or 'stopNow()'", errs: errs)
+		return
+	end 'owner'
+	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
+		noteOneShot(c, p: p, ms: ms, spawn: value, owner: t, errs: errs)
+	end 'oneShot'
+	if c.acts != acts or t == ast.noType or failedSince(errs, mark: mark) then return
+	var fix = diag.Fix.none()
+	if not lacksCap(c, p: p, ms: ms, wantCopy: true, t: t).missing 'plain'
+		fix = discardFix(ms.tree(), s: s, inArm: inArm, sole: sole)
+	end 'plain'
+	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errDiscardOfExistingValue, msg: discardText(), fix: fix, errs: errs)
+end 'checkDiscard'
+
+function discardText() returns String
+	return "'_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end"
+end 'discardText'
+
+function checkStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let k = ms.tree().kindOf(s)
+	if k == ast.NodeKind.letStmt 'let'
+		checkLet(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'let'
+	if k == ast.NodeKind.assignStmt 'assign'
+		checkAssign(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'assign'
+	if k == ast.NodeKind.destructStmt 'destruct'
+		checkDestruct(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'destruct'
+	if k == ast.NodeKind.tupleAssignStmt 'tupleAssign'
+		checkTupleAssign(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'tupleAssign'
+	if k == ast.NodeKind.exprStmt 'expr'
+		checkExprStmt(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'expr'
+	if k == ast.NodeKind.discardStmt 'discard'
+		checkDiscard(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'discard'
+	if k == ast.NodeKind.ifStmt 'if'
+		checkIf(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'if'
+	if k == ast.NodeKind.ifTryStmt 'ifTry'
+		checkIfTryStmt(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'ifTry'
+	if k == ast.NodeKind.whileStmt 'while'
+		checkWhile(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'while'
+	if k == ast.NodeKind.forStmt 'for'
+		checkFor(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'for'
+	if k == ast.NodeKind.matchStmt 'match'
+		_ = checkMatch(c, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), isExpr: false, errs: errs)
+		return
+	end 'match'
+	if k == ast.NodeKind.tryStmt 'try'
+		checkTryStmt(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'try'
+	if k == ast.NodeKind.throwStmt 'throw'
+		checkThrow(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'throw'
+	if k == ast.NodeKind.returnStmt 'return'
+		checkReturn(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'return'
+	if k == ast.NodeKind.breakStmt 'break'
+		checkJump(c, p: p, ms: ms, s: s, isBreak: true, errs: errs)
+		return
+	end 'break'
+	if k == ast.NodeKind.continueStmt 'continue'
+		checkJump(c, p: p, ms: ms, s: s, isBreak: false, errs: errs)
+		return
+	end 'continue'
+	// A precondition is lowered with the function's declaration (requiresOfBody) and never evaluated.
+	if k == ast.NodeKind.requiresStmt then return
+	panic("the node {s} of kind {k.name} is no statement")
+end 'checkStmt'
+
+function requiresMisplacedText() returns String
+	return "a 'requires' line states a precondition of its function, so it stands in the function's own body before every other statement, where the whole body knows it: move it there, or test the condition with 'if' here"
+end 'requiresMisplacedText'
+
+// fieldReadOffName is whether e, the expression of the statement s, reads a field off a name, `h.op` or `a.b.c`, written
+// with no bracket before the name.
+function fieldReadOffName(tree ast.Tree, e ast.NodeID, s ast.NodeID) returns bool
+	if tree.kindOf(e) != ast.NodeKind.memberExpr then return false
+	var root = ast.memberExprObj(tree, id: e)
+	while tree.kindOf(root) == ast.NodeKind.memberExpr 'down'
+		root = ast.memberExprObj(tree, id: root)
+	end 'down'
+	return tree.kindOf(root) == ast.NodeKind.nameExpr and ast.exprStart(tree, e: root) == tree.startOf(s) as Count
+end 'fieldReadOffName'
+
+function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let whole = ast.exprStmtE(ms.tree(), id: s)
+	var e = whole
+	var catches = false
+	if ms.tree().kindOf(e) == ast.NodeKind.tryExpr 'try'
+		c.statement = e
+		catches = ast.tryExprHandler(ms.tree(), id: e) != 0 or ast.tryExprIgnore(ms.tree(), id: e)
+		e = ast.tryExprE(ms.tree(), id: e)
+	end 'try'
+	let k = ms.tree().kindOf(e)
+	if not catches and fieldReadOffName(ms.tree(), e: e, s: s) 'name'
+		// maxon refuses a field read of a name standing alone as a statement of a kind it does not have, where a bare
+		// name or a read through brackets is a token it does not expect (E2001).
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: identifier statement: only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='", errs: errs)
+		return
+	end 'name'
+	if not catches and k != ast.NodeKind.callExpr and k != ast.NodeKind.panicExpr and k != ast.NodeKind.awaitExpr and k != ast.NodeKind.spawnExpr 'notCall'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a call can stand alone as a statement; bind the value with 'let', or discard it with '_ ='", errs: errs)
+		return
+	end 'notCall'
+	let inferred = c.divergingCalls.has(s as Count)
+	let outerCall = c.statementCall
+	c.statementCall = e
+	let checked = checkExpr(c, p: p, ms: ms, e: whole, errs: errs)
+	c.statementCall = outerCall
+	if checked != ast.noType 'typed'
+		requireReplyHandled(c, p: p, ms: ms, call: e, errs: errs)
+		let never = neverComesBack(c, p: p, ms: ms, whole: whole)
+		// inferDiverging marked the statement by the function the callee's name is bound to, which the typed call must be.
+		if inferred and not never then panic("check: a call that inferDiverging found never comes back calls a function that does")
+		if never then ast.setExprStmtDiverges(ms.ownTree, id: s)
+	end 'typed'
+end 'checkExprStmt'
+
+// neverComesBack is whether the expression of a statement is a call that never comes back: a call of a function that never
+// does (FuncEntry.diverges), or, under a try that passes its failure on, of one that can only throw (alwaysThrows). maxon
+// asks it only of a call written with a bare name; here a call of any form (README, "Where it differs from Maxon").
+function neverComesBack(c Checker, p ast.Project, ms ast.ModuleState, whole ast.NodeID) returns bool
+	var call = whole
+	let tried = ms.tree().kindOf(whole) == ast.NodeKind.tryExpr
+	if tried 'try'
+		if not ast.propagates(ms.tree(), e: whole) then return false
+		call = ast.tryExprE(ms.tree(), id: whole)
+	end 'try'
+	if tried then return callAlwaysThrows(c, p: p, ms: ms, call: call)
+	return callNeverReturns(c, p: p, ms: ms, call: call)
+end 'neverComesBack'
+
+// callNeverReturns is whether the expression e is a call of a function that never comes back (FuncEntry.diverges).
+function callNeverReturns(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	return calledEntryFact(c, p: p, ms: ms, call: call, throws: false)
+end 'callNeverReturns'
+
+function callAlwaysThrows(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	return calledEntryFact(c, p: p, ms: ms, call: call, throws: true)
+end 'callAlwaysThrows'
+
+// calledEntryFact is, of the function the call e calls, whether it can only throw (throws) or never comes back.
+function calledEntryFact(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, throws bool) returns bool
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
+	var slot as Count
+	if not c.typing.calls.find(call as Count, slot: slot) then return false
+	let kind = c.typing.calls.valueAt(slot).kind
+	if kind != ast.CallKind.callFunction and kind != ast.CallKind.callMethod and kind != ast.CallKind.callStatic 'notFunction'
+		return false
+	end 'notFunction'
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.valueAt(slot).fn)
+	return entry.alwaysThrows if throws else entry.diverges
+end 'calledEntryFact'
+
+function checkIf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let cond = ast.ifStmtCond(ms.tree(), id: s)
+	if not requireBool(c, p: p, ms: ms, e: cond, keyword: "if", errs: errs) then return
+	// The then-branch of an `if` on the probe itself runs only where the processor has what a function at level avx2 uses.
+	let guards = c.hasLevels and isAvx2Probe(c, ms: ms, cond: cond)
+	let outer = c.guardFn
+	if guards then c.guardFn = c.fn
+	checkBlock(c, p: p, ms: ms, body: ast.ifStmtThenRef(ms.tree(), id: s), errs: errs)
+	if guards then c.guardFn = outer
+	if ast.ifStmtHasElse(ms.tree(), id: s) 'else'
+		checkBlock(c, p: p, ms: ms, body: ast.ifStmtElseRef(ms.tree(), id: s), errs: errs)
+	end 'else'
+end 'checkIf'
+
+// The word 'try' and the space after it, which come right before the call of a conditional try.
+let tryKeywordWidth = 4 as Count
+
+// ifTryKeywordOffset is where the 'try' of a conditional try is, which its errors are reported at.
+function ifTryKeywordOffset(tree ast.Tree, call ast.NodeID) returns diag.U32
+	return try (ast.exprStart(tree, e: call) - tryKeywordWidth) as diag.U32 otherwise panic("a conditional try starts before its 'try'")
+end 'ifTryKeywordOffset'
+
+// failVoidTry refuses a 	ry of a call that returns nothing where a value is needed, and tells whether e was one.
+function failVoidTry(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.tryExpr then return false
+	let call = ast.tryExprE(ms.tree(), id: e)
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
+	if failVoidSend(c, p: p, ms: ms, call: call, errs: errs) then return true
+	failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(voidCalleeText(c, p: p, ms: ms, call: call)), errs: errs)
+	return true
+end 'failVoidTry'
+
+// failVoidSend refuses, as maxon does (E2015), the value of a send of a message that returns and throws nothing, which has no
+// reply slot, and of a handle's own shutdown, which is no message, and tells whether call was one.
+function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
+	let callee = ast.callExprCallee(ms.tree(), id: call)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
+	var slot as Count
+	if not c.typing.calls.find(call as Count, slot: slot) then return false
+	let member = ast.memberExprName(ms.tree(), id: callee)
+	let receiver = c.typing.calls.valueAt(slot).receiverTy
+	if c.typing.calls.valueAt(slot).kind == ast.CallKind.callSend and not ast.isInterfaceHandle(ms.types, reads: p.types, t: receiver) 'send'
+		let state = declaredNameOfType(p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: receiver))
+		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.sendHasNoValue("{state}.{member}", member: member), errs: errs)
+		return true
+	end 'send'
+	let fn = c.typing.calls.valueAt(slot).fn
+	let op = c.typing.calls.valueAt(slot).intrinsic
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic if fn != ast.noFunc else ast.Intrinsic.intrNone
+	if not isShutdown(op) and not isShutdown(declared) then return false
+	let handle = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: callee)))
+	if handle == ast.noType then return false
+	if not ast.isServiceType(ms.types, reads: p.types, t: handle) and not ast.isOwnerType(ms.types, reads: p.types, t: handle) then return false
+	let state = declaredNameOfType(p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: handle))
+	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.shutdownHasNoValue(state), errs: errs)
+	return true
+end 'failVoidSend'
+
+// isShutdown is whether op is a handle's or an owner's shutdown.
+function isShutdown(op ast.Intrinsic) returns bool
+	return op == ast.Intrinsic.intrServiceShutdown or op == ast.Intrinsic.intrServiceOwnerShutdown
+end 'isShutdown'
+
+// voidCalleeText is the callee of a call that returns nothing, as maxon names it: a method of a declared type with its type's name,\n// a method of a built-in type by its own name alone.
+function voidCalleeText(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns String
+	let callee = ast.callExprCallee(ms.tree(), id: call)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return calleeText(ms.tree(), call: call)
+	let name = ast.memberExprName(ms.tree(), id: callee)
+	let holder = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: callee)))
+	if holder != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: holder)).hasDecl and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: holder)).decl.module != diag.stdlibID 'declared'
+		return "{declaredNameOfType(p, ms: ms, t: holder)}.{name}"
+	end 'declared'
+	return name.clone()
+end 'voidCalleeText'
+
+// calleeText is the name a call is written with, as an error names it.
+function calleeText(tree ast.Tree, call ast.NodeID) returns String
+	return placeText(tree, e: ast.callExprCallee(tree, id: call))
+end 'calleeText'
+
+// checkIfTryStmt types a conditional try: its call can fail, and what it gives is bound for the block that runs when it does
+// not. The else block runs on a failure, and names the error when it asks. The error binding is keyed by the call, the
+// binding of the result by the statement.
+function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let call = ast.ifTryStmtCall(ms.tree(), id: s)
+	let name = ast.ifTryStmtName(ms.tree(), id: s).clone()
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr and ms.tree().kindOf(call) != ast.NodeKind.awaitExpr 'notCall'
+		checkFail(c.modID, off: ifTryKeywordOffset(ms.tree(), call: call), code: diag.errExpressionError, msg: "'if try' tests a call that can fail: write the call after 'try'", errs: errs)
+		return
+	end 'notCall'
+	beginCatching(c)
+	let t = checkExpr(c, p: p, ms: ms, e: call, errs: errs)
+	let errors = endCatching(c)
+	if t == ast.noType then return
+	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
+	let at = ifTryKeywordOffset(ms.tree(), call: call)
+	if name == "" and hasValue 'discards'
+		checkFail(c.modID, off: at, code: diag.errIfTryDiscardsResult, msg: diag.ifTryDiscardsResult(ifTryTargetText(c, p: p, ms: ms, target: call)), errs: errs)
+		return
+	end 'discards'
+	if name != "" and not hasValue 'noValue'
+		checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(ifTryVoidText(c, p: p, ms: ms, target: call)), errs: errs)
+		return
+	end 'noValue'
+	pushScope(c)
+	if name != "" 'bind'
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: ast.ifTryStmtIsVar(ms.tree(), id: s), off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
+	end 'bind'
+	checkStmts(c, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), errs: errs)
+	popScope(c)
+	let failed = ast.ifTryStmtErrName(ms.tree(), id: s).clone()
+	if failed == "" then requireErrorsEnded(c, p: p, ms: ms, node: call, errors: errors, errs: errs)
+	if not ast.ifTryStmtHasElse(ms.tree(), id: s) then return
+	let handler = ast.ifTryStmtElseRef(ms.tree(), id: s)
+	pushScope(c)
+	if failed == "" 'anonymous'
+		checkStmts(c, p: p, ms: ms, body: handler, errs: errs)
+	end 'anonymous' else 'named'
+		checkHandlerBinding(c, p: p, ms: ms, s: call, binding: failed, errors: errors, body: handler, requireMatch: false, errs: errs)
+	end 'named'
+	popScope(c)
+end 'checkIfTryStmt'
+
+// ifTryTargetText names what a conditional try tests, as maxon's tryTargetNoun: the callee as the call writes it, or the
+// type of the promise that an await gives the result of.
+function ifTryTargetText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID) returns String
+	if ms.tree().kindOf(target) == ast.NodeKind.awaitExpr then return awaitedText(c, p: p, ms: ms, target: target)
+	return calleeText(ms.tree(), call: target)
+end 'ifTryTargetText'
+
+// ifTryVoidText names what a conditional try tests that gives nothing: the callee as maxon names it, or the promise's type.
+function ifTryVoidText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID) returns String
+	if ms.tree().kindOf(target) == ast.NodeKind.awaitExpr then return awaitedText(c, p: p, ms: ms, target: target)
+	return voidCalleeText(c, p: p, ms: ms, call: target)
+end 'ifTryVoidText'
+
+function awaitedText(c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID) returns String
+	return nameOfType(p, ms: ms, t: ast.nodeType(c.typing, node: ast.awaitExprE(ms.tree(), id: target)))
+end 'awaitedText'
+
+function checkWhile(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	if not requireBool(c, p: p, ms: ms, e: ast.whileStmtCond(ms.tree(), id: s), keyword: "while", errs: errs) 'badCond'
+		return
+	end 'badCond'
+	let invariant = ast.whileStmtInvariant(ms.tree(), id: s)
+	if invariant != 0 and not requireBool(c, p: p, ms: ms, e: invariant, keyword: "requires", errs: errs) then return
+	pushBlock(c, label: ast.whileStmtLabel(ms.tree(), id: s).clone(), isLoop: true, node: s)
+	checkBlock(c, p: p, ms: ms, body: ast.whileStmtBodyRef(ms.tree(), id: s), errs: errs)
+	popBlock(c)
+end 'checkWhile'
+
+// checkLoopSettings checks the settings above a parallel loop, which run before it: `@workers n`, once at most, whose operand is
+// a WorkerCount, and no other word.
+function checkLoopSettings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let settings = ast.forStmtSettingsRef(ms.tree(), id: s)
+	var workers = false
+	for i in 0 upto ms.tree().listLen(settings) 'settings'
+		let setting = ms.tree().listAt(settings, index: i) as ast.NodeID
+		let word = ast.loopSettingName(ms.tree(), id: setting)
+		if word != ast.workersSetting 'unknown'
+			failAt(c, p: p, ms: ms, node: setting, code: diag.errUnexpectedToken, msg: "Unknown loop setting '@{word}' (expected '@{ast.workersSetting}')", errs: errs)
+			continue 'settings'
+		end 'unknown'
+		if workers 'twice'
+			failAt(c, p: p, ms: ms, node: setting, code: diag.errUnexpectedToken, msg: "a parallel loop takes '@{ast.workersSetting}' once; keep one line of it", errs: errs)
+			continue 'settings'
+		end 'twice'
+		workers = true
+		let value = ast.loopSettingValue(ms.tree(), id: setting)
+		let want = p.builtins.workerCountTy
+		let t = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs)
+		_ = coerce(c, p: p, ms: ms, node: value, at: ms.tree().startOf(value), src: t, target: want, wrong: Mismatch.expectedGot, errs: errs)
+	end 'settings'
+end 'checkLoopSettings'
+
+function checkFor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	checkLoopSettings(c, p: p, ms: ms, s: s, errs: errs)
+	if ast.forStmtIsMutates(ms.tree(), id: s) and ast.forStmtIsRange(ms.tree(), id: s) 'mutatesCount'
+		refuseMutatesSource(c, p: p, ms: ms, s: s, what: "counts through a range, whose values are no places", errs: errs)
+		return
+	end 'mutatesCount'
+	if not ast.forStmtIsRange(ms.tree(), id: s) 'iterates'
+		checkForEach(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'iterates'
+	let lowerNode = ast.forStmtFrom(ms.tree(), id: s)
+	let upperNode = ast.forStmtTo(ms.tree(), id: s)
+	let checkedLower = checkExpr(c, p: p, ms: ms, e: lowerNode, errs: errs)
+	if checkedLower == ast.noType then return
+	let checkedUpper = checkExpr(c, p: p, ms: ms, e: upperNode, errs: errs)
+	if checkedUpper == ast.noType then return
+	if ast.forStmtIsCharacterRange(ms.tree(), id: s) and ast.forStmtIsParallel(ms.tree(), id: s) 'parallelCharacters'
+		refuseParallelSource(c, p: p, ms: ms, s: s, what: "counts through characters", errs: errs)
+		return
+	end 'parallelCharacters'
+	if ast.forStmtIsCharacterRange(ms.tree(), id: s) 'characters'
+		// A range of two character literals counts through the scalar values between them, as maxon's does, and gives each
+		// as a Character; a range with one integer bound is of the other's code point.
+		if not ast.charLitCodepoint(ms.tree(), id: lowerNode).isSome() or not ast.charLitCodepoint(ms.tree(), id: upperNode).isSome() 'cluster'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: "a range of characters needs bounds of one code point each", errs: errs)
+			return
+		end 'cluster'
+		checkForBody(c, p: p, ms: ms, s: s, varType: p.builtins.characterTy, borrows: false, brand: ast.noBrand, errs: errs)
+		return
+	end 'characters'
+	let lowerTy = integerized(c, p: p, ms: ms, e: lowerNode, t: checkedLower, other: checkedUpper)
+	let upperTy = integerized(c, p: p, ms: ms, e: upperNode, t: checkedUpper, other: lowerTy)
+	if not ast.isIntType(ms.types, reads: p.types, t: lowerTy) 'lowerNotInt'
+		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: lowerNode), code: diag.errUnsupportedFeature, msg: diag.uncountableRangeBound(nameOfType(p, ms: ms, t: lowerTy)), errs: errs)
+		return
+	end 'lowerNotInt'
+	if not ast.isIntType(ms.types, reads: p.types, t: upperTy) 'upperNotInt'
+		checkFail(c.modID, off: rangeKeywordOffset(c, p: p, ms: ms, lower: lowerNode, upper: upperNode), code: diag.errUnsupportedFeature, msg: diag.uncountableRangeBound(nameOfType(p, ms: ms, t: upperTy)), errs: errs)
+		return
+	end 'upperNotInt'
+	let varType = forVariableType(c, p: p, ms: ms, s: s, lowerTy: lowerTy, upperTy: upperTy, errs: errs)
+	if varType == ast.noType then return
+	checkForBody(c, p: p, ms: ms, s: s, varType: varType, borrows: false, brand: ast.noBrand, errs: errs)
+end 'checkFor'
+
+// rangeKeywordOffset is where the `to` or `upto` of a counted range stands, which is where maxon reports its end bound.
+function rangeKeywordOffset(c Checker, p ast.Project, ms ast.ModuleState, lower ast.NodeID, upper ast.NodeID) returns diag.U32
+	match ast.exprEnd(ms.tree(), e: lower) 'end'
+		some(finish) then return try ast.skipSpace(ms.tree().text, at: finish) as diag.U32 otherwise panic("a range ends past its module")
+		none then return exprOffset(c, p: p, ms: ms, node: upper)
+	end 'end'
+end 'rangeKeywordOffset'
+
+// checkForBody declares the variable of a for and checks the body it is in scope for. A variable that borrows is an
+// element the collection lends, as a match binding of a payload is. brand is the brand of the elements.
+function checkForBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, borrows bool, brand ast.Brand, mutates errs diag.ErrorList)
+	enterForBody(c, p: p, ms: ms, s: s)
+	let destructures = ms.tree().listLen(ast.forStmtVarsRef(ms.tree(), id: s)) > 0
+	var local = ast.noLocal
+	var bound = ast.NodeIDList.create(0)
+	if destructures 'tuples'
+		local = declareTupleVariable(c, p: p, ms: ms, s: s, varType: varType, lends: borrows, bound: bound, errs: errs)
+	end 'tuples' else 'single'
+		let name = ast.forStmtVar(ms.tree(), id: s)
+		local = declareLocal(c, p: p, ms: ms, name: name, t: varType, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
+	end 'single'
+	if local != ast.noLocal 'declared'
+		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).projected = borrows
+		if not destructures 'brand'
+			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brand
+		end 'brand'
+		c.typing.nodeLocals.insert(s as Count, value: local)
+		checkStmts(c, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s), errs: errs)
+		if destructures then putStepsBeforeBody(c, p: p, ms: ms, s: s, steps: bound)
+	end 'declared'
+	leaveForBody(c)
+end 'checkForBody'
+
+function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+	pushBlock(c, label: ast.forStmtLabel(ms.tree(), id: s).clone(), isLoop: true, node: s)
+	if ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
+		let top = try c.blocks.count() - 1 otherwise panic("check: a for's block was not pushed")
+		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).isParallel = true
+		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).firstInner = try c.typing.locals.count() as ast.LocalID otherwise panic("check: more variables than a LocalID counts")
+		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).walked = walkedVariable(c, p: p, ms: ms, s: s)
+	end 'parallel'
+	pushScope(c)
+end 'enterForBody'
+
+// refuseMutatesSource is the error of a `for mutates` over what lends no element to change: what names it.
+function refuseMutatesSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, what String, mutates errs diag.ErrorList)
+	failAt(c, p: p, ms: ms, node: s, code: diag.errMutatesLoopSource, msg: "a 'for mutates' lends each element of an Array to its variable to change, which takes an array place the function may write: a 'var', a 'mutates' parameter or a field of a mutable 'self'; this one {what}; walk such an Array, or drop 'mutates'", errs: errs)
+end 'refuseMutatesSource'
+
+// refuseParallelSource is the error of a parallel loop over what its iterations cannot be split by: what names it.
+function refuseParallelSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, what String, mutates errs diag.ErrorList)
+	failAt(c, p: p, ms: ms, node: s, code: diag.errParallelSource, msg: "a parallel loop splits a range of integers or the elements of an Array among the processors, and this one {what}; walk an Array of what it needs, or use a plain 'for'", errs: errs)
+end 'refuseParallelSource'
+
+// walkedVariable is the variable at the root of what a parallel loop over an array walks when the function may change it,
+// so that its iterations are each lent an element to change and the body may not name the array, or none.
+function walkedVariable(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns ast.LocalID
+	if ast.forStmtIsRange(ms.tree(), id: s) then return ast.noLocal
+	var e = ast.forStmtFrom(ms.tree(), id: s)
+	while ms.tree().kindOf(e) == ast.NodeKind.memberExpr 'parts'
+		e = ast.memberExprObj(ms.tree(), id: e)
+	end 'parts'
+	var root = ast.noLocal
+	if ms.tree().kindOf(e) == ast.NodeKind.selfExpr 'receiver'
+		root = ast.receiverLocal(p, ms: ms, f: c.fn)
+	end 'receiver' else if ms.tree().kindOf(e) == ast.NodeKind.nameExpr and nameInfoOf(c.typing, node: e).kind == ast.NameKind.nameLocal 'local'
+		root = nameInfoOf(c.typing, node: e).local
+	end 'local'
+	if root == ast.noLocal or not isMutableLocal(c.typing.localAt(root as Count)) then return ast.noLocal
+	return root
+end 'walkedVariable'
+
+// innermostParallel is the index of the block of the innermost parallel loop whose body is being checked, or none.
+function innermostParallel(c Checker) returns Option with Count
+	var i = c.blocks.count()
+	while i > 0 'blocks'
+		i = i - 1
+		if c.blockAt(i).isParallel then return Option.some(i)
+	end 'blocks'
+	return Option.none
+end 'innermostParallel'
+
+// requireParallelRead refuses a variable from around a parallel loop that its body names where the iterations cannot all
+// read it at once: the array whose elements they are lent, and a value that cannot be read from another thread. Each is
+// refused once a loop.
+function requireParallelRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, local ast.LocalID, mutates errs diag.ErrorList)
+	var i = c.blocks.count()
+	while i > 0 'blocks'
+		i = i - 1
+		if not c.blockAt(i).isParallel or (local as Count) >= (c.blockAt(i).firstInner as Count) then continue 'blocks'
+		for refusedItem in c.blockAt(i).refused 'refused'
+			if refusedItem == local then return
+		end 'refused'
+		let name = c.typing.localAt(local as Count).name.clone()
+		if local == c.blockAt(i).walked 'walked'
+			c.blockAt(i).refused.push(local)
+			failAt(c, p: p, ms: ms, node: use, code: diag.errParallelWrite, msg: "the parallel loop lends each element of '{name}' to its own iteration to change, so its body cannot name '{name}', which another iteration is changing; use the loop's element, and walk '{name}.enumerated()' for its index", errs: errs)
+			return
+		end 'walked'
+		let t = c.typing.localAt(local as Count).ty
+		if t == ast.noType or ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then continue 'blocks'
+		let why = ast.unsharable(ms.types, reads: p.types, t: t)
+		if why != "" 'unsharable'
+			c.blockAt(i).refused.push(local)
+			failAt(c, p: p, ms: ms, node: use, code: diag.errParallelCapture, msg: "the body of a parallel loop reads '{name}' on several threads at once, and {why}; read what it needs into a value that crosses before the loop", errs: errs)
+			return
+		end 'unsharable'
+	end 'blocks'
+end 'requireParallelRead'
+
+// requireParallelElement refuses a parallel loop over an array whose elements cannot be read on another thread, which each
+// iteration's processor does, by the rule of what the body reads from around it (ast.unsharable): an OS handle bound to its
+// green thread, a promise, or a value that holds one.
+function requireParallelElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ast.mentionsTypeParam(ms.types, reads: p.types, t: elem) then return true
+	let why = ast.unsharable(ms.types, reads: p.types, t: elem)
+	if why == "" then return true
+	failAt(c, p: p, ms: ms, node: s, code: diag.errParallelCapture, msg: "a parallel loop lends each element of the array it walks to an iteration on another thread, and an element, {describeType(p, ms: ms, t: elem)}, cannot be read there: {why}; walk an Array of what crosses, or use a plain 'for'", errs: errs)
+	return false
+end 'requireParallelElement'
+
+function leaveForBody(mutates c Checker)
+	popScope(c)
+	popBlock(c)
+end 'leaveForBody'
+
+// The methods of maxon's iteration protocol: a cursor's current() is its element and advance() moves it on, throwing
+// IterationError past the last one, and a collection's createIterator() makes a cursor, throwing where it is empty.
+let currentMethod = "current"
+
+let advanceMethod = "advance"
+
+let createIteratorMethod = "createIterator"
+
+// checkForEach types a for over the elements of a collection. An array and a list lend each element to the variable, as a
+// get lends it, and a String lends each grapheme cluster as a view: the lowering walks the three in place, as the
+// iteration protocol would; any other type that has the iteration protocol gives each element as the value its current()
+// returns, or lends it where current() returns borrowed.
+function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let source = ast.forStmtFrom(ms.tree(), id: s)
+	let receiver = enumeratedReceiver(ms.tree(), source: source)
+	if receiver != 0 'enumerated'
+		checkEnumerated(c, p: p, ms: ms, s: s, receiver: receiver, errs: errs)
+		return
+	end 'enumerated'
+	let drained = formReceiver(ms.tree(), source: source, method: drainMethod)
+	if drained != 0 and ast.forStmtIsParallel(ms.tree(), id: s) 'parallelDrain'
+		refuseParallelSource(c, p: p, ms: ms, s: s, what: "moves the elements of an array out", errs: errs)
+		return
+	end 'parallelDrain'
+	if drained != 0 and ast.forStmtIsMutates(ms.tree(), id: s) 'mutatesDrain'
+		refuseMutatesSource(c, p: p, ms: ms, s: s, what: "moves each element out to the variable, which owns it", errs: errs)
+		return
+	end 'mutatesDrain'
+	if drained != 0 'drain'
+		checkDrain(c, p: p, ms: ms, s: s, receiver: drained, errs: errs)
+		return
+	end 'drain'
+	var lent as bool
+	let elem = forElement(c, p: p, ms: ms, s: s, source: source, lent: lent, errs: errs)
+	if elem == ast.noType then return
+	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: elemBrand(c, p: p, ms: ms, collection: source, elem: elem), errs: errs)
+end 'checkForEach'
+
+// forElement types the collection source that the for s walks and gives the type of the element each pass binds, or none,
+// with an error, where the for cannot walk it. It sets lent where the element is lent to the variable rather than owned by
+// it.
+function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source ast.NodeID, sets lent bool, mutates errs diag.ErrorList) returns ast.TypeID
+	lent = false
+	let typed = checkExpr(c, p: p, ms: ms, e: source, errs: errs)
+	if typed == ast.noType then return ast.noType
+	let t = ast.contentType(ms.types, reads: p.types, t: typed)
+	let kind = kindOfType(p, ms: ms, t: t)
+	if kind != ast.TypeKind.builtinArray and ast.forStmtIsMutates(ms.tree(), id: s) 'mutates'
+		refuseMutatesSource(c, p: p, ms: ms, s: s, what: "walks {describeType(p, ms: ms, t: t)}", errs: errs)
+		return ast.noType
+	end 'mutates'
+	// A run of a table's keys gives each key to the variable, a word; the loop holds no borrow of the table, which the run
+	// does not borrow, so the body may push to it.
+	if ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: t) and not ast.forStmtIsParallel(ms.tree(), id: s) then return ast.keyRangeKeyType(ms.types, reads: p.types, t: t)
+	if ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.sideTableOrigin 'side'
+		failAt(c, p: p, ms: ms, node: source, code: diag.errTypeMismatch, msg: "a side table is read by the keys of its table, and a `for` does not walk one: walk the table's keys, `for k in t.keys()`, and read '{exprText(ms.tree(), e: source)}.get(k)'", errs: errs)
+		return ast.noType
+	end 'side'
+	if kind != ast.TypeKind.builtinArray and ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
+		refuseParallelSource(c, p: p, ms: ms, s: s, what: "walks {describeType(p, ms: ms, t: t)}", errs: errs)
+		return ast.noType
+	end 'parallel'
+	if kind == ast.TypeKind.builtinArray 'inPlace'
+		let elem = typeElemType(p, ms: ms, ownerTy: t)
+		lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
+		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelElement(c, p: p, ms: ms, s: s, elem: elem, errs: errs) then return ast.noType
+		return elem
+	end 'inPlace'
+	// A view of an array lends each element of its run where it stands, read-only, as an array's loop lends its own.
+	if kind == ast.TypeKind.builtinView 'view'
+		let elem = typeElemType(p, ms: ms, ownerTy: t)
+		lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
+		return elem
+	end 'view'
+	// Each grapheme cluster of a String is lent to the variable as a view of the String's bytes.
+	if kind == ast.TypeKind.primString 'clusters'
+		lent = true
+		return p.builtins.stringTy
+	end 'clusters'
+	let elem = checkIteration(c, p: p, ms: ms, s: s, t: t, typed: typed, errs: errs)
+	if elem == ast.noType then return ast.noType
+	// A cursor whose current() lends its element lends it to the variable, as an array's loop does.
+	lent = iterationOf(c, s: s).current.result == ast.ResultConv.resultBorrowed and ast.isManagedType(ms.types, reads: p.types, t: elem)
+	return walkedElement(c, p: p, ms: ms, source: source, elem: elem)
+end 'forElement'
+
+// enumeratedMethod is the call that a for walks a collection through with the index of each element, `for (i, x) in
+// xs.enumerated()`, where maxon's loop is `for (iter, x) in xs.withIterator()` and asks the iterator for `iter.index()`
+// (README, "Where it differs from Maxon").
+let enumeratedMethod = "enumerated"
+
+// enumeratedReceiver is the collection of a for whose source is the call `xs.enumerated()`, or 0 when it is no such call.
+function enumeratedReceiver(tree ast.Tree, source ast.NodeID) returns ast.NodeID
+	return formReceiver(tree, source: source, method: enumeratedMethod)
+end 'enumeratedReceiver'
+
+// formReceiver is the receiver of a for whose source is the call `xs.method()` with no arguments, a form of the for, or 0
+// when it is no such call.
+function formReceiver(tree ast.Tree, source ast.NodeID, method String) returns ast.NodeID
+	if tree.kindOf(source) != ast.NodeKind.callExpr or tree.listLen(ast.callExprArgsRef(tree, id: source)) != 0 'notCall'
+		return 0 as ast.NodeID
+	end 'notCall'
+	let callee = ast.callExprCallee(tree, id: source)
+	if tree.kindOf(callee) != ast.NodeKind.memberExpr or ast.memberExprName(tree, id: callee) != method 'notForm'
+		return 0 as ast.NodeID
+	end 'notForm'
+	return ast.memberExprObj(tree, id: callee)
+end 'formReceiver'
+
+// drainMethod is the form of the for that walks an array by moving its elements out, `for x in xs.drain()`, which leaves
+// the array at count 0 with its buffer (README, "Where it differs from Maxon").
+let drainMethod = "drain"
+
+// checkDrain types `for x in xs.drain()`: the for over the elements of the array xs, each of which the variable owns,
+// moved out of its slot. The loop walks xs itself from here on, and the ownership pass holds it for the walk and needs it
+// to be a place the function may change.
+function checkDrain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
+	let typed = checkExpr(c, p: p, ms: ms, e: receiver, errs: errs)
+	if typed == ast.noType then return
+	let t = ast.contentType(ms.types, reads: p.types, t: typed)
+	if ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayOrigin 'notArray'
+		failAt(c, p: p, ms: ms, node: receiver, code: diag.errTypeMismatch, msg: "a `for` over `{drainMethod}()` walks an `Array`, moving each element out, and '{nameOfType(p, ms: ms, t: typed)}' is not one; walk it with `for x in` and the value itself", errs: errs)
+		return
+	end 'notArray'
+	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
+	c.typing.drains.insert(s as Count, value: true)
+	let elem = typeElemType(p, ms: ms, ownerTy: t)
+	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: false, brand: elemBrand(c, p: p, ms: ms, collection: receiver, elem: elem), errs: errs)
+end 'checkDrain'
+
+// checkEnumerated types `for (i, x) in xs.enumerated()`: the for over the elements of xs, which also binds the index of
+// each, from 0, to the first name. It walks whatever a for walks, as that for would. The loop walks xs itself from here on,
+// and the lowering gives the index it counts to the variable recorded for the loop, so no pair and no iterator is made.
+function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
+	var lent as bool
+	let elem = forElement(c, p: p, ms: ms, s: s, source: receiver, lent: lent, errs: errs)
+	if elem == ast.noType then return
+	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
+	if ms.tree().listLen(namesRef) != 2 'notPair'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: a `for` over `{enumeratedMethod}()` names the index and the element, `for (i, x) in xs.{enumeratedMethod}()`, with `_` for the one the body does not use", errs: errs)
+		return
+	end 'notPair'
+	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
+	enterForBody(c, p: p, ms: ms, s: s)
+	let indexAt = ms.tree().listAt(namesRef, index: 0) as ast.NodeID
+	let indexName = ast.bindNameName(ms.tree(), id: indexAt).clone()
+	if indexName != "_" 'index'
+		let index = declareLocal(c, p: p, ms: ms, name: indexName, t: p.builtins.elementIndexTy, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: indexAt), errs: errs)
+		if index == ast.noLocal 'failed'
+			leaveForBody(c)
+			return
+		end 'failed'
+		c.typing.indexes.insert(s as Count, value: index)
+	end 'index'
+	let elementAt = ms.tree().listAt(namesRef, index: 1) as ast.NodeID
+	let elementName = ast.bindNameName(ms.tree(), id: elementAt).clone()
+	var element = ast.noLocal
+	if elementName == "_" 'unnamed'
+		element = declareHidden(c, name: elementName, t: elem, definedAt: s)
+	end 'unnamed' else 'named'
+		element = declareLocal(c, p: p, ms: ms, name: elementName, t: elem, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: elementAt), errs: errs)
+	end 'named'
+	if element != ast.noLocal 'declared'
+		(try c.typing.locals.get(element as Count) otherwise panic("check: no element {element} in locals")).projected = lent
+		c.typing.nodeLocals.insert(s as Count, value: element)
+		checkStmts(c, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s), errs: errs)
+	end 'declared'
+	leaveForBody(c)
+end 'checkEnumerated'
+
+// checkIteration finds how a for walks a value of type t through the iteration protocol, records it for the node, and
+// gives the type of the elements: none, with an error, when t declares no protocol a loop can walk. A type that is a
+// cursor itself is walked from where it stands, and any other through the cursor its createIterator() makes. A type
+// parameter walks through the requirements of its bounds, so the body of an extension of an interface walks every
+// conformer through the protocol, checked once.
+function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, t ast.TypeID, typed ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	var cursor = t
+	var factory = ProtocolCall.none()
+	if not declaresCursor(c, p: p, ms: ms, t: t) 'factory'
+		factory = protocolCall(c, p: p, ms: ms, t: t, name: createIteratorMethod)
+		if not factory.found 'none'
+			failNotIterable(c, p: p, ms: ms, s: s, t: typed, errs: errs)
+			return ast.noType
+		end 'none'
+		if factory.thrown != ast.noType and factory.thrown != p.builtins.iterationErrorTy 'otherError'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}`, whose `{createIteratorMethod}()` throws `{nameOfType(p, ms: ms, t: factory.thrown)}` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `IterationError`; a factory throwing anything else must be called with an explicit `try` and its result iterated", errs: errs)
+			return ast.noType
+		end 'otherError'
+		if refuseUnclaimed(c, p: p, ms: ms, s: s, t: t, call: factory, name: createIteratorMethod, errs: errs) then return ast.noType
+		cursor = ast.contentType(ms.types, reads: p.types, t: factory.result)
+		if not declaresCursor(c, p: p, ms: ms, t: cursor) 'notCursor'
+			failNotIterable(c, p: p, ms: ms, s: s, t: cursor, errs: errs)
+			return ast.noType
+		end 'notCursor'
+	end 'factory'
+	let current = protocolCall(c, p: p, ms: ms, t: cursor, name: currentMethod)
+	let advance = protocolCall(c, p: p, ms: ms, t: cursor, name: advanceMethod)
+	if refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: current, name: currentMethod, errs: errs) or refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: advance, name: advanceMethod, errs: errs) 'unclaimed'
+		return ast.noType
+	end 'unclaimed'
+	var info = ast.IterationInfo.make(cursor, current: current.info.clone(), advance: advance.info.clone())
+	var generic = current.generic or advance.generic
+	if factory.found 'withFactory'
+		info.hasFactory = true
+		info.factory = factory.info.clone()
+		generic = generic or factory.generic
+	end 'withFactory'
+	if not requireProtocolVisible(c, p: p, ms: ms, s: s, call: factory, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: current, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: advance, errs: errs) 'hidden'
+		return ast.noType
+	end 'hidden'
+	if factory.fn != ast.noFunc and not requireOwnedResult(c, p: p, ms: ms, node: s, target: factory.fn, use: "a for", errs: errs) 'borrowed'
+		return ast.noType
+	end 'borrowed'
+	// A loop of the iteration protocol calls the protocol's functions, which may wait.
+	c.waitNow = true
+	c.typing.iterations.insert(s as Count, value: info)
+	if generic then recordUse(c, call: s)
+	return current.result
+end 'checkIteration'
+
+// iterationOf is how the for s walks the iteration protocol, which checkIteration recorded.
+function iterationOf(c Checker, s ast.NodeID) returns ast.IterationInfo
+	return try c.typing.iterations.get(s as Count).clone() otherwise panic("check: the for at node {s} walks no iteration protocol")
+end 'iterationOf'
+
+// failNotIterable refuses a for over a value of type t that has no iteration protocol, in maxon's words. A value whose
+// methods are reached through interfaces, a type parameter or an interface value, walks only through what they require,
+// and where two of them require a method of the protocol the loop is refused as a written call of it is (E3114).
+function failNotIterable(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList)
+	let content = ast.contentType(ms.types, reads: p.types, t: t)
+	let k = ast.typeKind(ms.types, reads: p.types, t: content)
+	if k == ast.TypeKind.typeParam or k == ast.TypeKind.interfaceTy 'dispatched'
+		let ifaces = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: content) if k == ast.TypeKind.typeParam else oneType(content)
+		let through = "the constraints on type parameter '{nameOfType(p, ms: ms, t: content)}'" if k == ast.TypeKind.typeParam else "interface '{nameOfType(p, ms: ms, t: content)}'"
+		for name in [currentMethod, advanceMethod, createIteratorMethod] 'names'
+			let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name)
+			if found.count() > 1 'twice'
+				failAt(c, p: p, ms: ms, node: s, code: diag.errAmbiguousBound, msg: "'{name}' taking 0 argument(s) is provided by both {requirementText(p, ms: ms, req: found.get(0))} and {requirementText(p, ms: ms, req: found.get(1))} through {through} — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
+				return
+			end 'twice'
+		end 'names'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a value dispatched through `{nameOfType(p, ms: ms, t: t)}`, which supplies neither the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError` nor a `{createIteratorMethod}()` factory as a zero-argument requirement — the traversal goes through what the interface requires, so add the requirement; a conformer declaring it is not enough", errs: errs)
+		return
+	end 'dispatched'
+	failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}` value — the compiler iterates an `Array`, a `FixedArray`, a `List`, a `Map`'s `(key, value)` entries, a `String`'s grapheme clusters, the counted ranges `<lo> to <hi>` / `<lo> upto <hi>`, and any type declaring the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError`", errs: errs)
+end 'failNotIterable'
+
+// refuseUnclaimed refuses a for over a value of the bare interface t whose call of the protocol method name, through the
+// requirement that call runs, names an associated type that the value does not say, as a written call of it is refused
+// (E3120, see witnessCall), and says whether it did.
+function refuseUnclaimed(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, t ast.TypeID, call ProtocolCall, name String, mutates errs diag.ErrorList) returns bool
+	if not call.found or call.unclaimed == "" then return false
+	let ifaceName = nameOfType(p, ms: ms, t: t)
+	failAt(c, p: p, ms: ms, node: s, code: diag.errUnclaimedAssociatedType, msg: "a `for` over a value of the bare '{ifaceName}' calls '{ifaceName}.{name}', which names the associated type '{call.unclaimed}', and a value of the bare '{ifaceName}' holds a value of any type that implements it, whatever that type binds '{call.unclaimed}' to, so nothing here says what the loop walks: declare the value at '{ifaceName} with <binding>', which says it", errs: errs)
+	return true
+end 'refuseUnclaimed'
+
+// requireProtocolVisible refuses a for that calls a method of the protocol that the module cannot see. A requirement is
+// called through a bound, which every module that sees the bound may.
+function requireProtocolVisible(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, call ProtocolCall, mutates errs diag.ErrorList) returns bool
+	if call.fn == ast.noFunc then return true
+	return requireVisible(c, p: p, ms: ms, node: s, target: call.fn, errs: errs)
+end 'requireProtocolVisible'
+
+// declaresCursor is whether a type is a cursor: its current() gives a value and cannot fail, and its advance() throws
+// IterationError.
+function declaresCursor(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	let current = protocolCall(c, p: p, ms: ms, t: t, name: currentMethod)
+	let advance = protocolCall(c, p: p, ms: ms, t: t, name: advanceMethod)
+	return current.found and advance.found and current.result != p.builtins.voidTy and current.thrown == ast.noType and advance.thrown == p.builtins.iterationErrorTy
+end 'declaresCursor'
+
+// ProtocolCall is how a for calls a method of the iteration protocol, which takes no arguments, on a value of a type: the
+// call, the type it gives and the error it throws. fn is the method, or none for a requirement of a type parameter's
+// bound, whose method is the one of the type the parameter stands for. unclaimed is the associated type that a requirement
+// called through a value of a bare interface names (unclaimedIn), which nothing about the value says, or empty.
+type ProtocolCall
+	var found as bool
+	var info as ast.CallInfo
+	var fn as ast.FuncID
+	var result as ast.TypeID
+	var thrown as ast.TypeID
+	var generic as bool
+	var unclaimed as String
+
+	static function none() returns ProtocolCall
+		return ProtocolCall{found: false, info: ast.CallInfo.make(ast.CallKind.callMethod, fn: ast.noFunc, receiverTy: ast.noType), fn: ast.noFunc, result: ast.noType, thrown: ast.noType, generic: false, unclaimed: ""}
+	end 'none'
+end 'ProtocolCall'
+
+// protocolCall is the call of the method of that name that takes no arguments on a value of type t: the type's own, or
+// for a type parameter the requirement of its one bound that declares it; not found where there is none.
+function protocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String) returns ProtocolCall
+	return protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: false)
+end 'protocolCall'
+
+// protocolCallTaking is protocolCall for a method that takes no arguments, or, where takesText says so, of a type's own method
+// that takes one String, as an interpolation with a specifier calls `toString(format)` of a FormattedStringable.
+function protocolCallTaking(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
+	if takesText then return ownProtocolCall(p, ms: ms, t: t, method: textArgumentMethod(p, ms: ms, t: t, name: name))
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam 'bound'
+		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t), name: name, generic: true)
+	end 'bound'
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
+		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: oneType(t), name: name, generic: false)
+	end 'interface'
+	return ownProtocolCall(p, ms: ms, t: t, method: zeroArgumentMethod(p, ms: ms, t: t, name: name))
+end 'protocolCallTaking'
+
+// ownProtocolCall is the call of a type's own method on a value of type t, or not found where method is none.
+function ownProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, method ast.FuncID) returns ProtocolCall
+	var out = ProtocolCall.none()
+	if method == ast.noFunc then return out
+	out.found = true
+	out.fn = method
+	out.info = methodCall(p, ms: ms, recv: t, method: method)
+	out.result = methodResult(p, ms: ms, recv: t, method: method)
+	out.thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).errTy
+	out.generic = isGeneric(p, ms: ms, f: method)
+	return out
+end 'ownProtocolCall'
+
+// requirementProtocolCall is protocolCall for a value whose methods are reached through interfaces: a type parameter
+// through its bounds, called as a call written in the source is (boundCall), and an interface value through the table it
+// carries (witnessCall). The method is the requirement of one of ifaces that declares it; two that declare it leave the
+// loop without a protocol.
+function requirementProtocolCall(p ast.Project, mutates ms ast.ModuleState, receiver ast.TypeID, ifaces ast.TypeIDList, name String, generic bool) returns ProtocolCall
+	var out = ProtocolCall.none()
+	let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name)
+	if found.count() != 1 then return out
+	let sig = found.get(0).sig
+	let selfParams = requirementParams(p, ms: ms, iface: found.get(0).iface)
+	let selfArgs = requirementBindings(receiver, req: found.get(0))
+	var info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: ast.ParamSpecList.create(0))
+	out.found = true
+	out.info = info
+	out.result = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy, params: selfParams, args: selfArgs)
+	out.thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
+	out.generic = generic
+	if not generic then out.unclaimed = unclaimedIn(ms, p: p, iface: receiver, req: found.get(0))
+	return out
+end 'requirementProtocolCall'
+
+// fittingRequirements is the requirements of that name of ifaces that a call of the iteration protocol may run: those that
+// take no arguments and are not static. Two of them leave the loop without a protocol, as a written call through them is
+// refused (E3114).
+function fittingRequirements(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDList, name String) returns ast.RequirementList
+	var found = ast.RequirementList.create(0)
+	for i in 0 upto ifaces.count() 'each'
+		let named = requirementsNamed(p, ms: ms, iface: ifaces.get(i), name: name)
+		for j in 0 upto named.count() 'named'
+			let sig = named.get(j).sig
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.count() != 0 then continue 'named'
+			found.push(named.get(j).clone())
+		end 'named'
+	end 'each'
+	return found
+end 'fittingRequirements'
+
+// extendedProtocolCall is protocolCallTaking where a method that takes no arguments may also be one that an extension adds to
+// the type, as a written call finds it: an interpolation calls the `toString()` that a library's extension gives a built-in
+// record, which declares none of its own.
+function extendedProtocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
+	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: takesText)
+	if own.found or takesText or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
+	var added = ast.noFunc
+	match consumes methodLookup(c, p: p, ms: ms, t: t, name: name) 'lookup'
+		absent then added = ast.noFunc
+		found(fid) then added = fid
+		ambiguous(_, _) then added = ast.noFunc
+	end 'lookup'
+	if added == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).params.count() != 0 then return own
+	return ownProtocolCall(p, ms: ms, t: t, method: added)
+end 'extendedProtocolCall'
+
+// zeroArgumentMethod is the method of that name a value of type t has that takes no arguments, or none.
+function zeroArgumentMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
+	if not typeIsNominal(ms.types, reads: p.types, t: t) then return ast.noFunc
+	let method = methodNamed(p, ms: ms, t: t, name: name)
+	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.count() != 0 'unfit'
+		return ast.noFunc
+	end 'unfit'
+	return method
+end 'zeroArgumentMethod'
+
+// textArgumentMethod is the instance method of that name of the nominal type t that takes one String, or none.
+function textArgumentMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
+	if not typeIsNominal(ms.types, reads: p.types, t: t) then return ast.noFunc
+	let method = methodNamed(p, ms: ms, t: t, name: name)
+	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.count() != 1 'unfit'
+		return ast.noFunc
+	end 'unfit'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).paramAt(0).ty != p.builtins.stringTy then return ast.noFunc
+	return method
+end 'textArgumentMethod'
+
+function isGeneric(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics.count() > 0
+end 'isGeneric'
+
+// methodCall is a call of a method that takes no arguments on a value of type recv, as a call written in the source
+// records it.
+function methodCall(p ast.Project, ms ast.ModuleState, recv ast.TypeID, method ast.FuncID) returns ast.CallInfo
+	var info = ast.CallInfo.make(ast.CallKind.callMethod, fn: method, receiverTy: ast.noType)
+	if isGeneric(p, ms: ms, f: method) 'generic'
+		info.typeArgs = ast.typeEntry(ms.types, reads: p.types, t: recv).typeArgs.clone()
+	end 'generic'
+	info.selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv
+	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).result
+	return info
+end 'methodCall'
+
+// methodResult is the type that a method of the type recv returns, with the type's arguments for its parameters.
+function methodResult(p ast.Project, mutates ms ast.ModuleState, recv ast.TypeID, method ast.FuncID) returns ast.TypeID
+	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy
+	if not isGeneric(p, ms: ms, f: method) then return result
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: recv).typeArgs)
+	return ast.substituteType(ms.types, reads: p.types, t: result, params: generics, args: args)
+end 'methodResult'
+
+// forVariableType is the type of the variable of a for: the alias of a bound that has one, else the range from the first
+// value of the lower bound to the last of the upper.
+function forVariableType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, lowerTy ast.TypeID, upperTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let off = offsetOf(c, p: p, ms: ms, node: s)
+	if typeIsNamedInt(ms.types, reads: p.types, t: lowerTy) or typeIsNamedInt(ms.types, reads: p.types, t: upperTy) 'named'
+		return unifyInts(c, p: p, ms: ms, off: off, clash: Clash.other, l: lowerTy, r: upperTy, errs: errs)
+	end 'named'
+	let lowerOff = offsetOf(c, p: p, ms: ms, node: ast.forStmtFrom(ms.tree(), id: s))
+	if not requireSigned64(c, off: lowerOff, t: lowerTy, p: p, ms: ms, errs: errs) then return ast.noType
+	let upperOff = offsetOf(c, p: p, ms: ms, node: ast.forStmtTo(ms.tree(), id: s))
+	if not requireSigned64(c, off: upperOff, t: upperTy, p: p, ms: ms, errs: errs) then return ast.noType
+	let lo = rangeLo(ms.types, reads: p.types, t: lowerTy)
+	var hi = rangeHi(ms.types, reads: p.types, t: upperTy)
+	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
+	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: lo.clone(), maxVal: ast.maxI128(lo, b: hi), inferred: true)
+end 'forVariableType'
+
+function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let name = ast.letStmtName(ms.tree(), id: s).clone()
+	if name == "_" 'discard'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "write '_ = call()' to discard a result", errs: errs)
+		return
+	end 'discard'
+	let isVar = ast.letStmtIsVar(ms.tree(), id: s)
+	let initNode = ast.letStmtInit(ms.tree(), id: s)
+	let off = offsetOf(c, p: p, ms: ms, node: s)
+	if initNode == 0 'declaredOnly'
+		let owner = c.owner
+		let declared = resolveTypeRef(c, p: p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), selfTy: owner, errs: errs)
+		if declared == ast.noType 'badType'
+			bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+			return
+		end 'badType'
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs)
+		return
+	end 'declaredOnly'
+	let checked = checkExpr(c, p: p, ms: ms, e: initNode, errs: errs)
+	if checked == ast.noType 'badInit'
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		return
+	end 'badInit'
+	let t = varAlias(c, p: p, ms: ms, isVar: isVar, initNode: initNode, t: checked, errs: errs)
+	let initOff = exprOffset(c, p: p, ms: ms, node: initNode)
+	// A let is a constant that each use fits, so one above i64.max waits for its uses: a literal written so needs one that
+	// admits it (refuseUnadmittedLets), and any other constant, folded from smaller ones, is refused where a use does not
+	// hold it.
+	let wide = not isVar and isConstInt(p, ms: ms, t: t) and ast.typeEntry(ms.types, reads: p.types, t: t).minVal.gt(ast.I128.i64Max())
+	if not wide and not requireSigned64(c, off: initOff, t: t, p: p, ms: ms, errs: errs) 'wide'
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		return
+	end 'wide'
+	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
+		if not failVoidTry(c, p: p, ms: ms, e: initNode, errs: errs) and not refuseVoidOperand(c, p: p, ms: ms, operand: initNode, t: t, errs: errs) 'plain'
+			failAt(c, p: p, ms: ms, node: initNode, code: diag.errTypeMismatch, msg: "'{name}' is bound to an expression with no value", errs: errs)
+		end 'plain'
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		return
+	end 'noValue'
+	if isVar and (isConstInt(p, ms: ms, t: t) or isConstFloat(p, ms: ms, t: t) or typeIsAnonInt(ms.types, reads: p.types, t: t) or holdsBareNumbers(p, ms: ms, t: t)) 'bareNumber'
+		var fix = diag.Fix.none()
+		let alias = operandAlias(c, p: p, ms: ms, e: initNode)
+		if typeIsAnonInt(ms.types, reads: p.types, t: t) and alias != ast.noType 'named'
+			fix = integerReturnFix(p, ms: ms, e: initNode, target: alias)
+		end 'named'
+		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: initNode), code: diag.errExpressionError, msg: diag.varStartsFromBareNumber(), fix: fix, errs: errs)
+		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
+		return
+	end 'bareNumber'
+	let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs)
+	let literal = ast.through(ms.tree(), e: initNode)
+	if wide and local != ast.noLocal and ms.tree().kindOf(literal) == ast.NodeKind.intLit then c.wideLets.push(WideLet.make(local, literal: literal))
+	if local != ast.noLocal and (bindsLent(c, p: p, ms: ms, e: initNode, t: t) or (not isVar and lendsConstant(c, p: p, ms: ms, e: initNode, t: t))) 'lent'
+		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).projected = true
+	end 'lent'
+end 'checkLet'
+
+// A WideLet is a let bound to an integer literal above i64.max, which needs a use that admits it, as maxon's literal needs a
+// context whose alias admits it: one that fits it into an integer type that holds it, or casts it.
+export type WideLet
+	export var local as ast.LocalID
+	export var literal as ast.NodeID
+	export var admitted as bool
+
+	export static function make(local ast.LocalID, literal ast.NodeID) returns WideLet
+		return WideLet{local: local, literal: literal, admitted: false}
+	end 'make'
+
+	export static function admittedAt(literal ast.NodeID, local ast.LocalID) returns WideLet
+		return WideLet{local: local, literal: literal, admitted: true}
+	end 'admittedAt'
+end 'WideLet'
+
+export typealias WideLetList = Array with WideLet
+
+// admitWide notes that the value of e, a constant above i64.max, goes where an integer type holds it: where e reads a let
+// bound to a literal above i64.max, or a closure's capture of one, the literal is admitted.
+function admitWide(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
+	if c.wideLets.count() == 0 or not isConstInt(p, ms: ms, t: t) or not ast.typeEntry(ms.types, reads: p.types, t: t).minVal.gt(ast.I128.i64Max()) 'none'
+		return
+	end 'none'
+	let node = ast.through(ms.tree(), e: e)
+	if ms.tree().kindOf(node) != ast.NodeKind.nameExpr then return
+	var infoSlot as Count
+	if not c.typing.names.find(node as Count, slot: infoSlot) then return
+	let info = c.typing.names.valueAt(infoSlot)
+	if info.kind != ast.NameKind.nameLocal then return
+	var local = info.local
+	while local != ast.noLocal 'outward'
+		for i in 0 upto c.wideLets.count() 'lets'
+			if c.wideLets.get(i).local == local then c.wideLets.set(i, value: WideLet.admittedAt(c.wideLets.get(i).literal, local: local))
+		end 'lets'
+		local = capturedFrom(c, inner: local) if c.typing.localAt(local as Count).isCapture else ast.noLocal
+	end 'outward'
+end 'admitWide'
+
+// refuseUnadmittedLets refuses each literal above i64.max that a let of the function is bound to and that no use admitted,
+// at the literal, as maxon refuses the literal.
+function refuseUnadmittedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	for wide in c.wideLets 'lets'
+		if not wide.admitted 'unadmitted'
+			var text = ast.typeEntry(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: wide.literal)).minVal.toString()
+			match ast.exprEnd(ms.tree(), e: wide.literal) 'end'
+				some(finish) then text = ms.tree().text.sliceBytes(ms.tree().startOf(wide.literal) as Count, endPos: finish).clone()
+				none then break
+			end 'end'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: wide.literal), code: diag.errIntegerLiteralRange, msg: diag.unsignedLiteralWithoutAlias(text), errs: errs)
+		end 'unadmitted'
+	end 'lets'
+	c.wideLets.truncate(0)
+end 'refuseUnadmittedLets'
+
+// arithmeticAlias is the type of the value of e, of type t, where arithmetic keeps the alias of its operands, as maxon's
+// does: arithmetic of an unnamed range over an operand of an alias is of that alias (`t + 7` over a Tally t is a Tally,
+// held to its range as a value given where a Tally is declared), and so is a try over it whose fallback the alias holds, a
+// conditional whose two branches are of one alias so, and a tuple literal's element so (`(a + 1, b)` over Nums a and b is a
+// `(Num, Num)`), recorded at e and at what it is made of. Any other value keeps its type.
+function arithmeticAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.TypeID
+	let kept = keptAlias(c, p: p, ms: ms, e: e, t: t)
+	if kept != t then recordKeptAlias(c, p: p, ms: ms, e: e, t: t, kept: kept)
+	return kept
+end 'arithmeticAlias'
+
+// keptAlias is the type that arithmeticAlias gives the value of e, of type t, recording nothing.
+function keptAlias(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.TypeID
+	let node = ast.through(ms.tree(), e: e)
+	let k = ms.tree().kindOf(node)
+	if k == ast.NodeKind.tupleExpr 'tuple'
+		if not ast.isTupleType(ms.types, reads: p.types, t: t) then return t
+		let elemsRef = ast.tupleExprElemsRef(ms.tree(), id: node)
+		let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
+		if args.count() != ms.tree().listLen(elemsRef) then return t
+		var elems = ast.TypeIDList.create(0)
+		var changed = false
+		for i in 0 upto args.count() 'each'
+			let elem = keptAlias(c, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, t: args.get(i))
+			if elem != args.get(i) then changed = true
+			elems.push(elem)
+		end 'each'
+		if not changed then return t
+		return ast.tupleType(ms.types, reads: p.types, elems: elems)
+	end 'tuple'
+	if not typeIsAnonInt(ms.types, reads: p.types, t: t) then return t
+	if k == ast.NodeKind.condExpr 'conditional'
+		let thenNode = ast.condExprThen(ms.tree(), id: node)
+		let elseNode = ast.condExprElse(ms.tree(), id: node)
+		let a = keptAlias(c, p: p, ms: ms, e: thenNode, t: ast.nodeType(c.typing, node: thenNode))
+		if a != keptAlias(c, p: p, ms: ms, e: elseNode, t: ast.nodeType(c.typing, node: elseNode)) or not typeIsNamedInt(ms.types, reads: p.types, t: a) then return t
+		return a
+	end 'conditional'
+	var arithmetic = node
+	if k == ast.NodeKind.tryExpr then arithmetic = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: node))
+	if ms.tree().kindOf(arithmetic) != ast.NodeKind.binaryExpr or not isArithmeticOp(ast.binaryExprOp(ms.tree(), id: arithmetic)) 'notArithmetic'
+		return t
+	end 'notArithmetic'
+	let alias = operandAlias(c, p: p, ms: ms, e: arithmetic)
+	if alias == ast.noType then return t
+	if arithmetic != node 'fallback'
+		let value = ast.tryExprValue(ms.tree(), id: node)
+		let given = ast.nodeType(c.typing, node: value) if value != 0 else ast.noType
+		if value != 0 and given != p.builtins.neverTy and not (isConstInt(p, ms: ms, t: given) and intRangeHolds(ms.types, reads: p.types, dst: alias, v: rangeLo(ms.types, reads: p.types, t: given))) 'outside'
+			return t
+		end 'outside'
+	end 'fallback'
+	return alias
+end 'keptAlias'
+
+// recordKeptAlias records kept, the type keptAlias gave the value of e in place of its type t, at e and at the parts of it
+// that keep an alias: the branches of a conditional, the elements of a tuple literal and the arithmetic under a try.
+function recordKeptAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, kept ast.TypeID)
+	if kept == t then return
+	let node = ast.through(ms.tree(), e: e)
+	let k = ms.tree().kindOf(node)
+	if k == ast.NodeKind.tupleExpr 'tuple'
+		let elemsRef = ast.tupleExprElemsRef(ms.tree(), id: node)
+		let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
+		let keptArgs = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: kept).typeArgs)
+		for i in 0 upto args.count() 'each'
+			recordKeptAlias(c, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, t: args.get(i), kept: try keptArgs.get(i) otherwise panic("keptArgs: index out of range"))
+		end 'each'
+		if c.typing.structLits.has(node as Count) 'literal'
+			let ordered = c.typing.structLits.expect(node as Count, what: "tuple literal").ordered.clone()
+			c.typing.structLits.insert(node as Count, value: ast.StructLitInfo.make(kept, ordered: ordered))
+		end 'literal'
+	end 'tuple' else if k == ast.NodeKind.condExpr 'conditional'
+		let thenNode = ast.condExprThen(ms.tree(), id: node)
+		let elseNode = ast.condExprElse(ms.tree(), id: node)
+		recordKeptAlias(c, p: p, ms: ms, e: thenNode, t: ast.nodeType(c.typing, node: thenNode), kept: kept)
+		recordKeptAlias(c, p: p, ms: ms, e: elseNode, t: ast.nodeType(c.typing, node: elseNode), kept: kept)
+	end 'conditional' else if k == ast.NodeKind.tryExpr 'try'
+		recordType(c, e: ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: node)), t: kept)
+	end 'try'
+	recordType(c, e: node, t: kept)
+	if node != e then recordType(c, e: e, t: kept)
+end 'recordKeptAlias'
+
+// varAlias is the type of a var bound to the value of initNode, of type t: a value of arithmetic over an operand of an
+// integer alias is of that alias, as in maxon, where the range the arithmetic computes is inside it ('var w = i mod 7' over
+// a Count i is a Count). Any other value keeps its type.
+function varAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, isVar bool, initNode ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if not isVar or not typeIsAnonInt(ms.types, reads: p.types, t: t) then return t
+	let alias = operandAlias(c, p: p, ms: ms, e: initNode)
+	if alias == ast.noType or not intRangeCovers(ms.types, reads: p.types, dst: alias, src: t) then return t
+	if not coerce(c, p: p, ms: ms, node: initNode, at: offsetOf(c, p: p, ms: ms, node: initNode), src: t, target: alias, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
+		return t
+	end 'unfit'
+	return alias
+end 'varAlias'
+
+// operandAlias is the integer alias of the first operand of the arithmetic e that has one, which maxon gives the result of
+// the arithmetic, or none: the type a var bound to it is cast to by the fix of starting from an anonymous range. A name is the
+// alias of what its own let was bound to.
+function operandAlias(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	let node = ast.through(ms.tree(), e: e)
+	let k = ms.tree().kindOf(node)
+	if k == ast.NodeKind.binaryExpr and isArithmeticOp(ast.binaryExprOp(ms.tree(), id: node)) 'binary'
+		let left = operandAlias(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node))
+		if left != ast.noType then return left
+		return operandAlias(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: node))
+	end 'binary'
+	if k == ast.NodeKind.unaryExpr and ast.unaryExprOp(ms.tree(), id: node) == "-" 'negation'
+		return operandAlias(c, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: node))
+	end 'negation'
+	return leafAlias(c, p: p, ms: ms, node: node)
+end 'operandAlias'
+
+// agreedAlias is the integer alias that the arithmetic e is of where the aliases of its operands agree, as maxon folds a
+// constant: the nearest alias that the alias of every operand that has one is or implements, or none.
+function agreedAlias(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	return aliasMeet(c, p: p, ms: ms, e: e, acc: operandAlias(c, p: p, ms: ms, e: e))
+end 'agreedAlias'
+
+// aliasMeet is the nearest alias that acc and the alias of every operand of the arithmetic e that has one are or implement,
+// or none.
+function aliasMeet(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, acc ast.TypeID) returns ast.TypeID
+	if acc == ast.noType then return acc
+	let node = ast.through(ms.tree(), e: e)
+	let k = ms.tree().kindOf(node)
+	if k == ast.NodeKind.binaryExpr and isArithmeticOp(ast.binaryExprOp(ms.tree(), id: node)) 'binary'
+		let left = aliasMeet(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node), acc: acc)
+		return aliasMeet(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: node), acc: left)
+	end 'binary'
+	if k == ast.NodeKind.unaryExpr and ast.unaryExprOp(ms.tree(), id: node) == "-" 'negation'
+		return aliasMeet(c, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: node), acc: acc)
+	end 'negation'
+	let leaf = leafAlias(c, p: p, ms: ms, node: node)
+	if leaf == ast.noType then return acc
+	return ast.commonSupertype(ms.types, reads: p.types, a: acc, b: leaf)
+end 'aliasMeet'
+
+// leafAlias is the integer alias of an operand that is no arithmetic: its type's, or that of what a name's own let was bound
+// to.
+function leafAlias(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
+	let t = ast.nodeType(c.typing, node: node)
+	if typeIsNamedInt(ms.types, reads: p.types, t: t) then return t
+	if ms.tree().kindOf(node) == ast.NodeKind.nameExpr and c.typing.names.has(node as Count) 'local'
+		let info = nameInfoOf(c.typing, node: node)
+		let defined = c.typing.localAt(info.local as Count).definedAt
+		if info.kind == ast.NameKind.nameLocal and defined != 0 and ms.tree().kindOf(defined) == ast.NodeKind.letStmt and ast.letStmtInit(ms.tree(), id: defined) != 0 'bound'
+			return operandAlias(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: defined))
+		end 'bound'
+	end 'local'
+	return ast.noType
+end 'leafAlias'
+
+// bindsLent is whether a let or a var bound to e borrows it rather than owning it: e is a call that returns a borrowed
+// place of a managed type, such as a view of a String's bytes that a slicing method lends, so the binding holds what the
+// call lends from for its scope (README, "Ownership"). A var so bound is a view that may be given another view of what it
+// holds (check.viewAssignOwn).
+function bindsLent(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns bool
+	return ast.isManagedType(ms.types, reads: p.types, t: t) and (lendsResult(c, tree: ms.tree(), e: ast.through(ms.tree(), e: e)) or ast.isLentTry(c.typing, e: e))
+end 'bindsLent'
+
+function bindLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList)
+	_ = declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs)
+end 'bindLet'
+
+// declareLet declares the local that the statement s binds, and gives it, or noLocal where the declaration was refused.
+function declareLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
+	let local = declareLocal(c, p: p, ms: ms, name: name, t: t, isVar: isVar, definedAt: s, off: off, errs: errs)
+	if local == ast.noLocal then return local
+	c.typing.nodeLocals.insert(s as Count, value: local)
+	if ms.tree().kindOf(s) == ast.NodeKind.letStmt 'let'
+		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
+		if not isVar 'fn'
+			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = functionOfValue(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
+		end 'fn'
+	end 'let'
+	return local
+end 'declareLet'
+
+// checkAssign types an assignment to a variable, a field or an element.
+function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let targetNode = ast.assignStmtTarget(ms.tree(), id: s)
+	let valueNode = ast.assignStmtValue(ms.tree(), id: s)
+	let k = ms.tree().kindOf(targetNode)
+	var target = ast.noType
+	var wrong = Mismatch.expectedGot
+	let deferredField = k == ast.NodeKind.nameExpr and isDeferredTarget(c, node: targetNode)
+	if k == ast.NodeKind.tryExpr 'try'
+		target = checkTryTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs)
+	end 'try' else if deferredField 'deferredField'
+		let fieldName = ast.nameExprName(ms.tree(), id: targetNode).clone()
+		target = ast.nodeType(c.typing, node: targetNode)
+		wrong = Mismatch.assignment("field '{fieldName}' of '{declaredNameOfType(p, ms: ms, t: c.owner)}'", bare: "field '{fieldName}'")
+	end 'deferredField' else if k == ast.NodeKind.nameExpr 'name'
+		target = checkNameExpr(c, p: p, ms: ms, e: targetNode, errs: errs)
+		if target != ast.noType and nameInfoOf(c.typing, node: targetNode).kind == ast.NameKind.nameConst 'constant'
+			let ref = nameInfoOf(c.typing, node: targetNode).decl.clone()
+			let constant = ast.declName(p, ref: ref)
+			if ast.resolutionOf(p, ms: ms).becomeNames.has(targetNode as Count) and not ast.isNestedAlias(constant) 'qualified'
+				failAt(c, p: p, ms: ms, node: s, code: diag.errExpressionError, msg: diag.undefinedVariable(qualifierHead(p, ref: ref)), errs: errs)
+				return
+			end 'qualified'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: diag.letReassigned(constant), errs: errs)
+			return
+		end 'constant'
+		let varPlace = "variable '{ast.nameExprName(ms.tree(), id: targetNode)}'"
+		wrong = Mismatch.assignment(varPlace.clone(), bare: varPlace)
+	end 'name' else if k == ast.NodeKind.memberExpr 'member'
+		c.assigned = targetNode
+		let mark = errs.count()
+		target = checkMember(c, p: p, ms: ms, e: targetNode, errs: errs)
+		c.assigned = 0 as ast.NodeID
+		let head = ast.memberExprObj(ms.tree(), id: targetNode)
+		if failedSince(errs, mark: mark) and (try errs.get(mark) otherwise panic("errs: index out of range")).code == diag.errUnknownStaticMember and storesThroughDeclaredType(c, p: p, ms: ms, head: head) 'typeBase'
+			// A store through a declared type's name to a member it has no static of is a store through a base that binds no
+			// value, which maxon refuses as that name's undefined variable, at the statement, `Self` too where a parameter takes
+			// the name. A type whose statics the compiler owns keeps the refusal of its roster.
+			errs.truncate(mark)
+			failAt(c, p: p, ms: ms, node: s, code: diag.errExpressionError, msg: diag.undefinedVariable(ast.nameExprName(ms.tree(), id: head)), errs: errs)
+			return
+		end 'typeBase'
+		if target == ast.noType then return
+		let memberName = ast.memberExprName(ms.tree(), id: targetNode)
+		if memberKindOf(c, node: targetNode) != ast.MemberKind.memberField 'notField'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: "'{memberName}' cannot be assigned", errs: errs)
+			return
+		end 'notField'
+		let holder = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: targetNode)))
+		wrong = Mismatch.assignment("field '{memberName}' of '{declaredNameOfType(p, ms: ms, t: holder)}'", bare: "field '{memberName}'")
+	end 'member' else 'other'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a variable or a field can be assigned; set an element with set", errs: errs)
+		return
+	end 'other'
+	if target == ast.noType 'badTarget'
+		// The value's own mistakes are reported beside the target's, as maxon reports them.
+		_ = checkExpr(c, p: p, ms: ms, e: valueNode, errs: errs)
+		return
+	end 'badTarget'
+	ast.setNodeType(c.typing, node: targetNode, ty: target)
+	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs)
+	if value == ast.noType then return
+	if k == ast.NodeKind.nameExpr and not namesAssignable(c, node: targetNode) then return
+	let at = ms.tree().nameExprStart(targetNode) if deferredField else placeOffset(c, p: p, ms: ms, place: targetNode)
+	if not coerce(c, p: p, ms: ms, node: valueNode, at: at, src: value, target: target, wrong: wrong, errs: errs) 'refused'
+		return
+	end 'refused'
+	_ = refusesAssignedBrand(c, p: p, ms: ms, target: targetNode, value: valueNode, wrong: wrong, at: at, errs: errs)
+end 'checkAssign'
+
+// storesThroughDeclaredType is whether the head of a store's target is a name of a type whose members its declaration gives,
+// not one whose surface the compiler owns.
+function storesThroughDeclaredType(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID) returns bool
+	if ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return false
+	var probe = diag.ErrorList.create(0)
+	let t = typeNamed(c, p: p, ms: ms, name: head, errs: probe)
+	return t != ast.noType and surfaceOf(p, ms: ms, t: t) == Surface.none
+end 'storesThroughDeclaredType'
+
+// checkTryTarget types the target of `try p.get(k).n = v`: a field or an element of what a throwing call lends, which the try
+// covers and whose failure it passes on, so nothing is written where the call fails. A try that handles the failure
+// would leave no place to write, and a try of a variable covers no call.
+function checkTryTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, targetNode ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if not ast.propagates(ms.tree(), e: targetNode) 'handles'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target passes its failure on, so it takes no 'otherwise'; handle the failure in a try block around the assignment", errs: errs)
+		return ast.noType
+	end 'handles'
+	let inner = ast.tryExprE(ms.tree(), id: targetNode)
+	let k = ms.tree().kindOf(inner)
+	if k != ast.NodeKind.memberExpr 'notPart'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target covers a field of what a call lends, as in 'try p.get(k).n = v'; assign a variable without it", errs: errs)
+		return ast.noType
+	end 'notPart'
+	let target = checkTry(c, p: p, ms: ms, e: targetNode, errs: errs)
+	if target == ast.noType then return ast.noType
+	if k == ast.NodeKind.memberExpr and memberKindOf(c, node: inner) != ast.MemberKind.memberField 'notField'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: "'{ast.memberExprName(ms.tree(), id: inner)}' cannot be assigned", errs: errs)
+		return ast.noType
+	end 'notField'
+	return target
+end 'checkTryTarget'
+
+// namesAssignable is whether the name that an assignment targets may be reassigned. When it may not, the value is not held to the\n// name's type, since the refusal is the assignment's, which the ownership pass reports.
+function namesAssignable(c Checker, node ast.NodeID) returns bool
+	let info = nameInfoOf(c.typing, node: node)
+	return match info.kind 'k'
+		nameLocal gives isMutableLocal(c.typing.localAt(info.local as Count))
+		nameSelfField gives true
+		nameConst gives false
+		nameFunc gives false
+		nameUnresolved gives false
+	end 'k'
+end 'namesAssignable'
+
+// qualifierHead is the first name of the qualified name that reaches a module's constant: a directory is no variable, so an
+// assignment through it names nothing.
+function qualifierHead(p ast.Project, ref ast.DeclRef) returns String
+	if ref.module == diag.stdlibID then return ast.stdlibQualifier.clone()
+	return ast.headOf(ast.qualifierOf(p.modules, m: p.moduleAt(ast.modIndex(ref.module))))
+end 'qualifierHead'
+
+function memberKindOf(c Checker, node ast.NodeID) returns ast.MemberKind
+	return c.typing.members.expect(node as Count, what: "member").kind
+end 'memberKindOf'
+
+function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
+	let value = ast.returnStmtValue(ms.tree(), id: s)
+	if innermostParallel(c).isSome() 'parallel'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errParallelJump, msg: "a return in a parallel loop's body would leave the function from one iteration while the others run on; write the iteration's result into its element, or throw an error, which the loop throws once it has stopped", errs: errs)
+		return
+	end 'parallel'
+	if value != 0 and defersHere(c, p: p, ms: ms) 'deferred'
+		refuseDeferredReturn(c, p: p, ms: ms, s: s, errs: errs)
+		return
+	end 'deferred'
+	if ret == p.builtins.voidTy 'void'
+		if value != 0 and c.inClosure 'closure'
+			let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+			if given != ast.noType and given != ret and given != p.builtins.neverTy 'valued'
+				failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "the closure gives {nameOfType(p, ms: ms, t: given)}, and its function type returns nothing; call something that returns nothing, or give the function type a result", errs: errs)
+			end 'valued'
+			return
+		end 'closure'
+		if value != 0 'given'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.returnValueFromVoid(fnName), errs: errs)
+		end 'given'
+		return
+	end 'void'
+	if value == 0 'missing'
+		if deferralRefused(errs) 'deferral'
+			// A `reply.later()` the message was refused, which a bare return goes with.
+			return
+		end 'deferral'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errMissingReturn, msg: diag.returnWithoutValue(fnName), errs: errs)
+		return
+	end 'missing'
+	if ret == ast.noType 'inferred'
+		let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+		if given != ast.noType 'typed'
+			let result = arithmeticAlias(c, p: p, ms: ms, e: value, t: given)
+			_ = inferResult(c, p: p, ms: ms, t: result)
+		end 'typed'
+		return
+	end 'inferred'
+	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs)
+	if t == ast.noType then return
+	if refusesRefusedConstant(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, errs: errs) then return
+	if convertsInteger(p, ms: ms, src: t, dst: ret) or convertsFloat(p, ms: ms, src: t, dst: ret) 'converts'
+		setOperand(c, node: s, operand: t)
+		return
+	end 'converts'
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: ret, kind: ast.TypeKind.funcTy) 'function'
+		// A return re-brands a function value of the right shape, as in maxon.
+		if not shapeFits(p, ms: ms, src: t, dst: ret) 'shape'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(clashName(p, ms: ms, t: ret, other: t), got: clashName(p, ms: ms, t: t, other: ret)), errs: errs)
+		end 'shape'
+		return
+	end 'function'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed and lendsContents(p, ms: ms, t: t, want: ret) 'contents'
+		return
+	end 'contents'
+	_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, wrong: Mismatch.returned, errs: errs)
+end 'checkReturn'
+
+// checkThrow types a throw, which fails with a case of an error enum or a value of an error union.
+function checkThrow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	if c.tries.count() == 0 and defersHere(c, p: p, ms: ms) 'deferred'
+		refuseDeferredThrow(c, p: p, ms: ms, node: s, errs: errs)
+		return
+	end 'deferred'
+	let value = ast.throwStmtValue(ms.tree(), id: s)
+	let e = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+	if e == ast.noType then return
+	if not ast.isErrorType(ms.types, reads: p.types, t: e) 'notError'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.thrownValueNotAnErrorEnum(), errs: errs)
+		return
+	end 'notError'
+	recordFailure(c, e: e)
+end 'checkThrow'
+
+function checkJump(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, isBreak bool, mutates errs diag.ErrorList)
+	var label = ast.continueStmtLabel(ms.tree(), id: s).clone()
+	if isBreak then label = ast.breakStmtLabel(ms.tree(), id: s).clone()
+	match consumes resolveJump(c, p: p, ms: ms, s: s, label: label, isBreak: isBreak, errs: errs) 'target'
+		some(node) then refuseParallelJump(c, p: p, ms: ms, s: s, target: node, isBreak: isBreak, errs: errs)
+		none then break
+	end 'target'
+end 'checkJump'
+
+// refuseParallelJump records the target of a break or a continue, or refuses one that would leave a parallel loop: a break
+// of it, or a jump to a loop around it. A continue of the parallel loop ends its own iteration alone, which is allowed.
+function refuseParallelJump(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, target ast.NodeID, isBreak bool, mutates errs diag.ErrorList)
+	var i = c.blocks.count()
+	while i > 0 'blocks'
+		i = i - 1
+		let leaves = c.blockAt(i).node == target
+		if c.blockAt(i).isParallel and (not leaves or isBreak) 'leaves'
+			var fix = "end its iteration with 'continue'; to stop the loop, throw an error, which stops the chunks after it, or use a plain 'for'"
+			if not leaves 'outer'
+				fix = "a parallel loop's iterations cannot leave the loop around it; record what was found in the element and act on it after the loop"
+			end 'outer'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errParallelJump, msg: "this jump leaves a parallel loop, whose iterations run at once on several processors; {fix}", errs: errs)
+			return
+		end 'leaves'
+		if leaves then break 'blocks'
+	end 'blocks'
+	c.typing.jumps.insert(s as Count, value: target)
+end 'refuseParallelJump'
+
+// resolveJump is the loop or match that a break or a continue leaves or repeats, or none after it reported why there is
+// none.
+function resolveJump(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, label String, isBreak bool, mutates errs diag.ErrorList) returns Option with ast.NodeID
+	var word = "continue"
+	if isBreak then word = "break"
+	var i = c.blocks.count()
+	while i > 0 'blocks'
+		i = i - 1
+		let frame = c.blockAt(i).clone()
+		if label == "" 'unlabelled'
+			if isBreak or frame.isLoop then return Option.some(frame.node)
+			continue 'blocks'
+		end 'unlabelled'
+		if frame.label != label then continue 'blocks'
+		if not isBreak and not frame.isLoop 'notLoop'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "'continue' names '{label}', which is not a loop", errs: errs)
+			return Option.none
+		end 'notLoop'
+		return Option.some(frame.node)
+	end 'blocks'
+	if label == "" 'noLoop'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "'{word}' outside a loop", errs: errs)
+		return Option.none
+	end 'noLoop'
+	failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "no enclosing loop or match is labelled '{label}'", errs: errs)
+	return Option.none
+end 'resolveJump'
+
+// catching: beginCatching and endCatching surround code whose failures a try catches, and give the errors they fail with.
+function beginCatching(mutates c Checker)
+	c.tries.push(TryFrame.make())
+end 'beginCatching'
+
+// endCatching gives the errors the try's handler takes. Where one error is certain, the others come only from accesses the
+// range analysis may prove, which cannot fail then: the handler takes the certain one, and the analysis refuses each access
+// it does not prove whose error is another (rangeFallible).
+function endCatching(mutates c Checker) returns ast.TypeIDList
+	let frame = try c.tries.pop() otherwise panic("a try ended that was never begun")
+	if frame.errors.count() > 1 and frame.certain.count() == 1 then return frame.certain.clone()
+	return frame.errors.clone()
+end 'endCatching'
+
+// recordFailure notes that the code being checked can fail with the error e, for the try that catches it.
+function recordFailure(mutates c Checker, e ast.TypeID)
+	if c.tries.count() == 0 then return
+	let last = c.tries.count() - 1
+	addError(c.tries.get(last).errors, e: e)
+	addError(c.tries.get(last).certain, e: e)
+end 'recordFailure'
+
+// recordAccessFailure notes the error e of an access whose precondition the range analysis may prove.
+function recordAccessFailure(mutates c Checker, e ast.TypeID)
+	if c.tries.count() == 0 then return
+	addError(c.tries.get(c.tries.count() - 1).errors, e: e)
+end 'recordAccessFailure'
+
+function addError(mutates errors ast.TypeIDList, e ast.TypeID)
+	for error in errors 'seen'
+		if error == e then return
+	end 'seen'
+	errors.push(e)
+end 'addError'
+
+// requireErrorsEnded is E3919 for a try that does not name the error it catches where that error cannot be dropped: the error of a
+// send of a message that takes a value that cannot be dropped holds the arguments the send gave back (README, "Services"), so
+// the handler names the error, `otherwise (e)`, and ends what it holds.
+function requireErrorsEnded(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, errors ast.TypeIDList, mutates errs diag.ErrorList)
+	for error in errors 'errors'
+		let lacking = lacksCap(c, p: p, ms: ms, wantCopy: false, t: error)
+		if lacking.missing 'cannotDrop'
+			let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: "Droppable")
+			failAt(c, p: p, ms: ms, node: node, code: diag.errNotDroppable, msg: "this try drops the error it catches without naming it, but '{nameOfType(p, ms: ms, t: error)}' cannot be dropped ({why}): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value", errs: errs)
+			return
+		end 'cannotDrop'
+	end 'errors'
+end 'requireErrorsEnded'
+
+// checkTryStmt types the body of a try block and its handler, which may name the error that failed.
+function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let body = ast.tryStmtBodyRef(ms.tree(), id: s)
+	if not ast.tryStmtHasOtherwise(ms.tree(), id: s) 'plain'
+		checkBlock(c, p: p, ms: ms, body: body, errs: errs)
+		return
+	end 'plain'
+	beginCatching(c)
+	checkBlock(c, p: p, ms: ms, body: body, errs: errs)
+	let errors = endCatching(c)
+	let handler = ast.tryStmtHandlerRef(ms.tree(), id: s)
+	let binding = ast.tryStmtBinding(ms.tree(), id: s).clone()
+	pushScope(c)
+	if binding == "" 'anonymous'
+		requireErrorsEnded(c, p: p, ms: ms, node: s, errors: errors, errs: errs)
+		checkStmts(c, p: p, ms: ms, body: handler, errs: errs)
+		popScope(c)
+		return
+	end 'anonymous'
+	// maxon's terminal handler, `otherwise (e) panic(...)` or `otherwise (e) throws ...`, is one statement that reads the error or not.
+	let isBlock = ast.tryStmtHandlerLabelRef(ms.tree(), id: s) != 0
+	checkHandlerBinding(c, p: p, ms: ms, s: s, binding: binding, errors: errors, body: handler, requireMatch: isBlock, errs: errs)
+	popScope(c)
+end 'checkTryStmt'
+
+// checkHandlerBinding types the body of a handler that names the error, which a try block's handler must match on and a
+// try expression's need not.
+function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, errors ast.TypeIDList, body diag.U32, requireMatch bool, mutates errs diag.ErrorList)
+	let handled = handlerError(c, p: p, ms: ms, s: s, binding: binding, errors: errors, errs: errs)
+	if handled == ast.noType then return
+	let local = declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
+	if local == ast.noLocal then return
+	c.typing.nodeLocals.insert(s as Count, value: local)
+	c.bindings.push(TryBinding.make(local))
+	checkStmts(c, p: p, ms: ms, body: body, errs: errs)
+	let frame = try c.bindings.pop() otherwise panic("a handler ended that was never begun")
+	if requireMatch and not frame.matched 'unmatched'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errTryBlockBindingNotMatched, msg: diag.tryBlockBindingNotMatched(binding), errs: errs)
+	end 'unmatched'
+end 'checkHandlerBinding'
+
+// handlerError is the error that a try block's handler names: the one error its body's calls and throws fail with, or with
+// none of those ArithmeticError, the error of an integer operation, which is all that is left to fail.
+function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, errors ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+	if errors.count() == 0 then return p.builtins.arithmeticErrorTy
+	if errors.count() == 1 then return errors.get(0)
+	let merged = mergedAwaitError(c, p: p, ms: ms, s: s, errors: errors)
+	if merged != ast.noType then return merged
+	failAt(c, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "the block fails with '{nameOfType(p, ms: ms, t: errors.get(0))}' and with '{nameOfType(p, ms: ms, t: errors.get(1))}', and '({binding})' names one error: give the calls of one of them a 'try ... otherwise' of their own, or drop '({binding})'", errs: errs)
+	return ast.noType
+end 'handlerError'
+
+// mergedAwaitError is the error that the handler of the try expression s binds where s covers one awaited send of a message
+// whose reply fails with an enum, and errors are the send's error, SendError or a policy's SendBusyError, and that enum: their
+// merged error, as maxon's, an enum of the await's cases and then serviceStopped and busy where it lacks them, whose cases the
+// handler matches by their names. A send through an interface handle merges as one through the type's own handle does. The
+// cases the compiler adds to an await (busy of a shedding policy, serviceStopped of a type that implements StopsNow) are the
+// send's cases of those names; a handler's enum with a serviceStopped or a busy of its own is not merged, since maxon refuses
+// the bare name of two cases (E3085). The send that stops gives its case (typing.mergedStops) and the one a policy refuses
+// gives its (typing.mergedBusy); the await's failures keep their indexes. It is noType for any other handler, which names one
+// error.
+function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList) returns ast.TypeID
+	if errors.count() != 2 or ms.tree().kindOf(s) != ast.NodeKind.tryExpr then return ast.noType
+	let covered = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: s))
+	if ms.tree().kindOf(covered) != ast.NodeKind.awaitExpr then return ast.noType
+	let send = ast.through(ms.tree(), e: ast.awaitExprE(ms.tree(), id: covered))
+	if not c.typing.calls.has(send as Count) then return ast.noType
+	let info = (try c.typing.calls.get(send as Count) otherwise panic("table: no value was recorded for the key"))
+	if info.kind != ast.CallKind.callSend then return ast.noType
+	var sendTy = ast.noType
+	var reply = ast.noType
+	for i in 0 upto errors.count() 'sides'
+		let t = errors.get(i)
+		if (t == p.builtins.sendErrorTy or t == p.builtins.sendBusyErrorTy) and sendTy == ast.noType 'send'
+			sendTy = t
+		end 'send' else 'reply'
+			reply = t
+		end 'reply'
+	end 'sides'
+	if sendTy == ast.noType or reply == ast.noType or ast.typeKind(ms.types, reads: p.types, t: reply) != ast.TypeKind.enumTy 'notEnum'
+		return ast.noType
+	end 'notEnum'
+	let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn))
+	if thrown != ast.noType and ast.typeKind(ms.types, reads: p.types, t: thrown) == ast.TypeKind.enumTy 'ownCases'
+		let handlerCases = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: thrown)).cases.clone()
+		for i in 0 upto handlerCases.count() 'shared'
+			let name = handlerCases.get(i).name.clone()
+			if name == ast.serviceStoppedCaseName or name == ast.busyCaseName then return ast.noType
+		end 'shared'
+	end 'ownCases'
+	let own = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply)).cases.clone()
+	var e = ast.TypeEntry.make(ast.TypeKind.enumTy, name: "{nameOfType(p, ms: ms, t: sendTy)} or {nameOfType(p, ms: ms, t: reply)}")
+	for i in 0 upto own.count() 'cases'
+		e.cases.push(ast.CaseInfo.make(own.get(i).name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
+	end 'cases'
+	let stopped = mergedCase(e, name: ast.serviceStoppedCaseName)
+	c.typing.mergedStops.insert(send as Count, value: stopped)
+	if sendTy == p.builtins.sendBusyErrorTy 'busy'
+		let busy = mergedCase(e, name: ast.busyCaseName)
+		c.typing.mergedBusy.insert(send as Count, value: busy)
+	end 'busy'
+	e.conforms.push(p.builtins.errorTy)
+	e.hasDecl = true
+	e.decl = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply)).decl.clone()
+	return ast.allocType(ms.types, module: c.modID, e: e)
+end 'mergedAwaitError'
+
+// mergedCase is the index of the case name of the merged error e, which it adds where e lacks it.
+function mergedCase(mutates e ast.TypeEntry, name String) returns Count
+	let at = e.cases.count()
+	match consumes e.findCase(name) 'found'
+		some(own) then return own
+		none then e.cases.push(ast.CaseInfo.make(name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
+	end 'found'
+	return at
+end 'mergedCase'
+
+// mergesAwait is whether the handler of the try s binds the merged error of the awaited send it covers (mergedAwaitError),
+// which takes both of its failures.
+function mergesAwait(typing ast.Typing, ms ast.ModuleState, s ast.NodeID) returns bool
+	if s == 0 or ms.tree().kindOf(s) != ast.NodeKind.tryExpr then return false
+	let covered = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: s))
+	if ms.tree().kindOf(covered) != ast.NodeKind.awaitExpr then return false
+	return typing.mergedStops.has(ast.through(ms.tree(), e: ast.awaitExprE(ms.tree(), id: covered)) as Count)
+end 'mergesAwait'
+
+// markMatchedBinding notes a match on the error that a handler names.
+function markMatchedBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, subject ast.NodeID)
+	if ms.tree().kindOf(subject) != ast.NodeKind.nameExpr then return
+	let local = lookupLocal(c, name: ast.nameExprName(ms.tree(), id: subject))
+	for i in 0 upto c.bindings.count() 'each'
+		if c.bindings.get(i).local == local then c.bindings.get(i).matched = true
+	end 'each'
+end 'markMatchedBinding'

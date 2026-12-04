@@ -150,6 +150,8 @@ section is the one statement of that gate.
 ## Tests
 
 <!-- test: sched-runqueue.a-coroutine-spawned-by-a-coroutine-joins-its-owners-queue -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 **THE TRANSITIVITY THE WHOLE PIN RESTS ON.** A coroutine's owner is its SPAWNER'S owner, not its spawner
 — so `inner`, spawned by the coroutine `outer`, belongs to the same green thread `main` does, and lands
 in the SAME queue as `sibling`, which `main` spawned. It is the case that states the transitivity
@@ -170,6 +172,7 @@ a wrong answer. Removing the stamp altogether is the coarser sabotage and does n
 green-thread program takes an access violation (exit `0xC0000005`).
 A zero here is not a benign default and a plausible-looking non-zero is not enough either.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Integer
 
 function tick(order Cell) returns Integer
@@ -179,18 +182,21 @@ function tick(order Cell) returns Integer
 end 'tick'
 
 function inner(order Cell, posC Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	posC.publish(tick(order))
 	return 1
 end 'inner'
 
 function sibling(order Cell, posB Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	posB.publish(tick(order))
 	return 1
 end 'sibling'
 
 function outer(order Cell, posA Cell, posC Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	posA.publish(tick(order))
 	let c = async inner(order.clone(), posC: posC.clone())
@@ -209,6 +215,7 @@ function main() returns ExitCode
 	print("ra={ra} rb={rb} posA={posA.current()} posB={posB.current()} posC={posC.current()}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -219,10 +226,13 @@ ra=1 rb=1 posA=1 posB=2 posC=3
 ```
 
 <!-- test: sched-runqueue.spawn-order-is-fifo-within-one-green-thread -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 **FIFO WITHIN ONE GREEN THREAD.** A strand queue is a queue and not a stack: three coroutines spawned
 in order run in that order, whatever order their promises are awaited in. The awaits here run BACKWARDS
 on purpose — `p3` first — so a queue that handed back the newest entry would be visible as `a3=1`.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Integer
 
 function tick(order Cell) returns Integer
@@ -232,18 +242,21 @@ function tick(order Cell) returns Integer
 end 'tick'
 
 function first(order Cell, a1 Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	a1.publish(tick(order))
 	return 1
 end 'first'
 
 function second(order Cell, a2 Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	a2.publish(tick(order))
 	return 1
 end 'second'
 
 function third(order Cell, a3 Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	a3.publish(tick(order))
 	return 1
@@ -261,6 +274,7 @@ function main() returns ExitCode
 	print("s={s} a1={a1.current()} a2={a2.current()} a3={a3.current()}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -288,10 +302,12 @@ parks in `awaitAny()`; `specs/sched-preempt.md`'s
 forced, pinning the other order.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-type Marker
+service Marker
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -307,16 +323,22 @@ function main() returns ExitCode
 	let a = spawn Marker.create(1)
 	let b = spawn Marker.create(2)
 	let c = spawn Marker.create(3)
-	let replies = ReplyPromiseArray.create(0)
+	var replies = ReplyPromiseArray.create(0)
 	replies.push(try a.rank() otherwise panic("an open mailbox with room takes the send"))
 	replies.push(try b.rank() otherwise panic("an open mailbox with room takes the send"))
 	replies.push(try c.rank() otherwise panic("an open mailbox with room takes the send"))
 	let first = replies.awaitAny()
 	var sum = 0 as Integer
-	for p in replies 'drainthemall'
-		sum = sum + (await p)
+	for p in replies.drain() 'drainthemall'
+		sum = try sum + (await p) otherwise panic("out of range")
 	end 'drainthemall'
 	print("first={first} sum={sum}\n")
+	c.handle.shutdown()
+	c.wait()
+	b.handle.shutdown()
+	b.wait()
+	a.handle.shutdown()
+	a.wait()
 	return 0
 end 'main'
 ```
@@ -328,6 +350,7 @@ first=2 sum=6
 ```
 
 <!-- test: sched-runqueue.a-runnext-ping-pong-pair-cannot-starve-a-bystander -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, so the conversion ends a task's services before it returns, and services that send to one another through handles until nothing is left to do have no order in which they can be ended: maxon's main returns while they run on (README, Where it differs from Maxon: Services) -->
 <!-- procs: 1 -->
 ⭐ **TWO THREADS THAT READY EACH OTHER CANNOT KEEP ONE PROCESSOR FOR EVER.** Each bounce readies its peer into
 the slot, so scheduling alone never reaches the ring, where the bystander waits. The spawn order is what
@@ -349,7 +372,7 @@ typealias Integer = int(i64.min to i64.max)
 
 let totalBounces = 30000000
 
-type Ping
+service Ping
 	var seen as Integer
 	var stopped as bool
 
@@ -359,7 +382,6 @@ type Ping
 
 	export function hit(pong Pong.handle, me Ping.handle, n Integer)
 		self.seen = self.seen + 1
-
 		if n > 0 and not self.stopped 'bounce'
 			try pong.hit(me.clone(), pong: pong.clone(), n: n - 1) otherwise panic("a bounce finds room in the peer's mailbox")
 		end 'bounce' else 'last'
@@ -372,7 +394,7 @@ type Ping
 	end 'stop'
 end 'Ping'
 
-type Pong
+service Pong
 	var seen as Integer
 
 	static function create() returns Self
@@ -381,14 +403,13 @@ type Pong
 
 	export function hit(ping Ping.handle, pong Pong.handle, n Integer)
 		self.seen = self.seen + 1
-
 		if n > 0 'bounce'
 			try ping.hit(pong.clone(), me: ping.clone(), n: n - 1) otherwise panic("a bounce finds room in the peer's mailbox")
 		end 'bounce'
 	end 'hit'
 end 'Pong'
 
-type Bystander
+service Bystander
 	var poked as Integer
 
 	static function create() returns Self
@@ -406,11 +427,8 @@ function main() returns ExitCode
 	let ping = spawn Ping.create()
 	let idle = spawn Bystander.create()
 	let pong = spawn Pong.create()
-
-	try ping.hit(pong.clone(), me: ping.clone(), n: totalBounces) otherwise panic("an open mailbox with room takes the send")
-
-	try idle.poke(ping.clone()) otherwise panic("an open mailbox with room takes the send")
-
+	try ping.hit(pong.handle, me: ping.handle, n: totalBounces) otherwise panic("an open mailbox with room takes the send")
+	try idle.poke(ping.handle) otherwise panic("an open mailbox with room takes the send")
 	return 42
 end 'main'
 ```
@@ -423,6 +441,8 @@ pingpong-done
 ```
 
 <!-- test: sched-runqueue.a-yield-hands-the-processor-to-a-never-run-sibling -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 **THE TAIL, AND THE ARM THAT DOES NOT DECIDE IT.** A yield parks the yielder and the strand runner places
 it: behind whatever its strand already has runnable, or — with nothing else runnable — at the back of its
 strand queue with the strand's token on the GLOBAL queue (`a-yield-goes-behind-the-global-queue`).
@@ -437,6 +457,7 @@ decides whether `sibling` ever gets a turn:
 
 It reads the sibling's flag as its own result, so the assertion is what the YIELDER saw.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Integer
 
 function yielder(siblingRan Cell) returns Integer
@@ -445,11 +466,11 @@ function yielder(siblingRan Cell) returns Integer
 		Scheduler.yield()
 		i = i + 1
 	end 'spin'
-
 	return siblingRan.current()
 end 'yielder'
 
 function sibling(siblingRan Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	siblingRan.publish(1 as Integer)
 	return 1
@@ -464,6 +485,7 @@ function main() returns ExitCode
 	print("seen={seen} done={done}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -474,6 +496,8 @@ seen=1 done=1
 ```
 
 <!-- test: sched-runqueue.a-dropped-coroutine-in-the-queue-is-skipped-not-run -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 **THE POPPER'S HALF OF THE DROPPED-THREAD PROTOCOL.** `marker`'s promise is dropped while two live
 coroutines sit around it in the queue — one ahead of it, one behind — so the drop's own front-of-queue
 sweep cannot reach it and `__gt_strand_next` is what has to refuse it. While `main` is parked on its
@@ -481,9 +505,11 @@ awaits the strand runner reaches `marker`, and it must reclaim that coroutine in
 `ran` stays 0 and the two live results still arrive. A scheduler that ran it would both set `ran` and leave
 a thread nobody awaits, which is the green-thread live-count abort (75) rather than 7.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Integer
 
 function marker(ran Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	let next = ran.current() + 1
 	ran.publish(next)
@@ -491,6 +517,7 @@ function marker(ran Cell) returns Integer
 end 'marker'
 
 function ok(v Integer) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	return v
 end 'ok'
@@ -506,6 +533,7 @@ function main() returns ExitCode
 	print("ran={ran.current()}")
 	return (a + b) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -516,6 +544,8 @@ ran=0
 ```
 
 <!-- test: sched-runqueue.a-spawn-drop-loop-stays-bounded -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 <!-- procs: 1 -->
 **THE SWEEP'S HALF.** Five thousand coroutines are spawned and dropped while `main` never parks, so the
 strand runner never reaches them, nothing would pop them and the mark alone would leave five thousand
@@ -527,9 +557,11 @@ before it, which `Scheduler.counters().recycledThreads` counts.
 ✅ **THIS CASE OWNS THE FRONT SWEEP.** With the drop's front sweep removed, this case reads `recycled=0`
 while the other two drop cases below stay GREEN, so the count is this case's road and nobody else's.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Integer
 
 function neverRuns(ran Cell) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	let next = ran.current() + 1
 	ran.publish(next)
@@ -544,10 +576,10 @@ function main() returns ExitCode
 		p.cancel()
 		i = i + 1
 	end 'loop'
-
 	print("ran={ran.current()} recycled={Scheduler.counters().recycledThreads}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -582,32 +614,29 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var finished = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 1 'warm'
 		let p = async done()
 		let q = async done()
-		total = total + await q
-		finished = finished + (1 if p.isComplete() else 0)
+		total = try total + await q otherwise panic("out of range")
+		finished = try finished + (1 if p.isComplete() else 0) otherwise panic("out of range")
 		p.cancel()
 		i = i + 1
 	end 'warm'
-
 	let recycledBefore = Scheduler.counters().recycledThreads
 	var j = 0 as Integer
-
 	while j < 3 'completedThenDropped'
 		let p = async done()
 		let q = async done()
-		total = total + await q
-		finished = finished + (1 if p.isComplete() else 0)
+		total = try total + await q otherwise panic("out of range")
+		finished = try finished + (1 if p.isComplete() else 0) otherwise panic("out of range")
 		p.cancel()
 		j = j + 1
 	end 'completedThenDropped'
-
-	let recycled = Scheduler.counters().recycledThreads - recycledBefore
+	let recycled = try Scheduler.counters().recycledThreads - recycledBefore otherwise panic("out of range")
 	print("total={total} finished={finished} recycled={recycled}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -666,36 +695,32 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var stillParked = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 1 'warm'
 		let s = async sleeper()
 		let f = async done()
-		total = total + await f
-		stillParked = stillParked + (0 if s.isComplete() else 1)
+		total = try total + await f otherwise panic("out of range")
+		stillParked = try stillParked + (0 if s.isComplete() else 1) otherwise panic("out of range")
 		s.cancel()
 		i = i + 1
 	end 'warm'
-
 	let recycledBefore = Scheduler.counters().recycledThreads
 	var j = 0 as Integer
-
 	while j < 3 'parkedThenDropped'
 		// The previous round's renounced sleeper is queued ahead of us on this strand; one yield lets it run
 		// out, so both records are back before the two spawns below ask for one. See the note above.
 		Scheduler.yield()
-
 		let s = async sleeper()
 		let f = async done()
-		total = total + await f
-		stillParked = stillParked + (0 if s.isComplete() else 1)
+		total = try total + await f otherwise panic("out of range")
+		stillParked = try stillParked + (0 if s.isComplete() else 1) otherwise panic("out of range")
 		s.cancel()
 		j = j + 1
 	end 'parkedThenDropped'
-
-	let recycled = Scheduler.counters().recycledThreads - recycledBefore
+	let recycled = try Scheduler.counters().recycledThreads - recycledBefore otherwise panic("out of range")
 	print("total={total} stillParked={stillParked} recycled={recycled}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -749,18 +774,16 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var stillParked = 0 as Integer
 	var i = 0 as Integer
-
 	while i < rounds 'parkedThenDropped'
 		let s = async sleeper()
 		let f = async done()
-		total = total + await f
-		stillParked = stillParked + (0 if s.isComplete() else 1)
+		total = try total + await f otherwise panic("out of range")
+		stillParked = try stillParked + (0 if s.isComplete() else 1) otherwise panic("out of range")
 		s.cancel()
 		i = i + 1
 	end 'parkedThenDropped'
-
-	let bound = peakLive + listSlack * ((Scheduler.processorCount() as Integer) - 1)
-	let carved = Scheduler.counters().threadRecordsCarved as Integer
+	let bound = try peakLive + listSlack * ((Scheduler.processorCount() as Integer) - 1) otherwise panic("out of range")
+	let carved = try Scheduler.counters().threadRecordsCarved as Integer otherwise panic("out of range")
 	print("total={total} stillParked={stillParked} bounded={carved <= bound}\n")
 	return 0
 end 'main'
@@ -773,6 +796,7 @@ total=1000 stillParked=1000 bounded=true
 ```
 
 <!-- test: sched-runqueue.no-coroutine-is-ever-stolen -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 **THE STEAL COUNTER, AND WHAT IT READS BY CONSTRUCTION.** `Scheduler.counters().steals` walks
 `__sched_procs` and sums every processor's steal counter, so it is the only way a Maxon program can
 observe that work stealing happened at all. A coroutine is never a token on a run queue — it waits on its
@@ -787,6 +811,7 @@ counter it reads are all emitted and all answer. `multicore-stress/pin-matrix.sh
 `MAXON_MAX_PROCS`, is where the zero becomes a measurement of the pin.
 ```maxon
 function work(v Integer) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	return v
 end 'work'
@@ -797,6 +822,7 @@ function main() returns ExitCode
 	print("r={r} steals={Scheduler.counters().steals}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -830,7 +856,9 @@ processor.
 typealias Integer = int(i64.min to i64.max)
 
 let rounds = 40
+
 let spinSteps = 2000
+
 let yieldEvery = 64
 
 function napper(v Integer) returns Integer
@@ -841,17 +869,15 @@ end 'napper'
 function spinner(steps Integer) returns Integer
 	var acc = 0 as Integer
 	for i in 0 upto steps 'spin'
-		acc = acc + i
-
+		acc = try acc + i otherwise panic("out of range")
 		if i mod yieldEvery == 0 'turn'
 			Scheduler.yield()
 		end 'turn'
 	end 'spin'
-
 	return acc
 end 'spinner'
 
-type Hub
+service Hub
 	var pokes as Integer
 
 	static function create() returns Self
@@ -862,11 +888,11 @@ type Hub
 		let a = async napper(r)
 		let b = async spinner(spinSteps)
 		let c = async napper(1)
-		return (await a) + (await b) + (await c)
+		return try (await a) + (await b) + (await c) otherwise panic("out of range")
 	end 'round'
 
-	export function poke()
-		self.pokes = self.pokes + 1
+	export function poke(mutates self)
+		self.pokes = try self.pokes + 1 otherwise panic("out of range")
 	end 'poke'
 
 	export function pokeCount() returns Integer
@@ -877,15 +903,15 @@ end 'Hub'
 function main() returns ExitCode
 	let hub = spawn Hub.create()
 	var total = 0 as Integer
-
 	for r in 0 upto rounds 'eachRound'
 		let reply = try hub.round(r) otherwise panic("an open mailbox with room takes the send")
 		try hub.poke() otherwise panic("an open mailbox with room takes the send")
-		total = total + (await reply)
+		total = try total + (await reply) otherwise panic("out of range")
 	end 'eachRound'
-
 	let pokes = try await hub.pokeCount() otherwise 0
 	print("total={total} pokes={pokes}\n")
+	hub.handle.shutdown()
+	hub.wait()
 	return 0
 end 'main'
 ```
@@ -906,7 +932,9 @@ its twin, it is a control.
 typealias Integer = int(i64.min to i64.max)
 
 let rounds = 40
+
 let spinSteps = 2000
+
 let yieldEvery = 64
 
 function napper(v Integer) returns Integer
@@ -917,17 +945,15 @@ end 'napper'
 function spinner(steps Integer) returns Integer
 	var acc = 0 as Integer
 	for i in 0 upto steps 'spin'
-		acc = acc + i
-
+		acc = try acc + i otherwise panic("out of range")
 		if i mod yieldEvery == 0 'turn'
 			Scheduler.yield()
 		end 'turn'
 	end 'spin'
-
 	return acc
 end 'spinner'
 
-type Hub
+service Hub
 	var pokes as Integer
 
 	static function create() returns Self
@@ -938,11 +964,11 @@ type Hub
 		let a = async napper(r)
 		let b = async spinner(spinSteps)
 		let c = async napper(1)
-		return (await a) + (await b) + (await c)
+		return try (await a) + (await b) + (await c) otherwise panic("out of range")
 	end 'round'
 
-	export function poke()
-		self.pokes = self.pokes + 1
+	export function poke(mutates self)
+		self.pokes = try self.pokes + 1 otherwise panic("out of range")
 	end 'poke'
 
 	export function pokeCount() returns Integer
@@ -953,15 +979,15 @@ end 'Hub'
 function main() returns ExitCode
 	let hub = spawn Hub.create()
 	var total = 0 as Integer
-
 	for r in 0 upto rounds 'eachRound'
 		let reply = try hub.round(r) otherwise panic("an open mailbox with room takes the send")
 		try hub.poke() otherwise panic("an open mailbox with room takes the send")
-		total = total + (await reply)
+		total = try total + (await reply) otherwise panic("out of range")
 	end 'eachRound'
-
 	let pokes = try await hub.pokeCount() otherwise 0
 	print("total={total} pokes={pokes}\n")
+	hub.handle.shutdown()
+	hub.wait()
 	return 0
 end 'main'
 ```
@@ -1004,17 +1030,17 @@ one line, the `emitSchedEnqueueLocked` at `moveDone` — exactly one thread is l
 pushes 1-256 fill the ring, push 257 moves 128 out and drops the new one, and pushes 258-300 fit in the room
 that made. The program then stops at the reply that never comes.
 ```maxon
-typealias SinkHandleArray = Array with Sink.handle
+typealias SinkHandleArray = Array with Sink.owner
 
-type Sink
+service Sink
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function bump()
-		self.n = self.n + 1
+	export function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 
 	export function total() returns Integer
@@ -1023,38 +1049,39 @@ type Sink
 end 'Sink'
 
 function main() returns ExitCode
-	let sinks = SinkHandleArray.create(0)
-
+	var sinks = SinkHandleArray.create(0)
 	var i = 0 as Integer
 	while i < 300 'spawnEach'
-		sinks.push(spawn Sink.create())
+		let sink2 = spawn Sink.create()
+		sinks.push(sink2)
 		i = i + 1
 	end 'spawnEach'
-
 	// Sink #1 is the thread the 257th push moved to the global queue. Nothing has been sent yet, so this
 	// asks the overflow's own victim to answer 0 — see the note above.
-	let first = try sinks.get(0) otherwise panic("sinks.get OOB at 0 — the loop above pushed 300")
+	let first = (try sinks.get(0 as Count) otherwise panic("sinks.get OOB at 0 — the loop above pushed 300")).handle
 	let beforeAnyRan = try await first.total() otherwise 0
 	print("beforeAnyRan={beforeAnyRan}\n")
-
 	var k = 0 as Integer
 	while k < 300 'sendEach'
-		let sink = try sinks.get(k as ElementIndex) otherwise panic("sinks.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let sink = (try sinks.get(k as Count) otherwise panic("sinks.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		try sink.bump() otherwise panic("an open mailbox with room takes the send")
 		k = k + 1
 	end 'sendEach'
-
 	var ran = 0 as Integer
 	var n = 0 as Integer
 	while n < 300 'collect'
-		let sink = try sinks.get(n as ElementIndex) otherwise panic("sinks.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		ran = ran + (try await sink.total() otherwise 0)
+		let sink = (try sinks.get(n as Count) otherwise panic("sinks.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		ran = try ran + (try await sink.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
-
 	print("ran={ran}")
+	for sink3 in sinks.drain() 'sinksDrained'
+		sink3.handle.shutdown()
+		sink3.wait()
+	end 'sinksDrained'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -1102,15 +1129,15 @@ single publish per round would, and 6,000 remains a floor rather than a number t
 service free to migrate between Ps splits its wakes across several rings and each one advances more slowly,
 which is the one change that could put 6,000 rounds back under the threshold.
 ```maxon
-type Step
+service Step
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function tick()
-		self.n = self.n + 1
+	export function tick(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'tick'
 
 	export function total() returns Integer
@@ -1120,7 +1147,6 @@ end 'Step'
 
 function main() returns ExitCode
 	let h = spawn Step.create()
-
 	var sum = 0 as Integer
 	var i = 0 as Integer
 	while i < 6000 'rounds'
@@ -1130,10 +1156,12 @@ function main() returns ExitCode
 		sum = try await h.total() otherwise 0
 		i = i + 1
 	end 'rounds'
-
 	print("sum={sum}")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -1185,15 +1213,17 @@ runner reports as TIMED OUT; a bound in polls would be a clock against how long 
 `main` sleeps between asks: back to back, ask and reply would keep `main` and `Tally` handing the `runnext`
 slot to each other, which `preempt: off` leaves nothing to break.
 ```maxon
-typealias LeafHandleArray = Array with Leaf.handle
+typealias LeafHandleArray = Array with Leaf.owner
 
 let leafCount = 300
+
 let fairnessInterval = 61
+
 let drainPollMs = 1
 
 // The 301st service, and the only shared sequence in the program. A send is an ENQUEUE, so the order these
 // arrive in is the order the leaves ran — with no word two green threads both step.
-type Tally
+service Tally
 	var n as Integer
 	var firstSlice as Integer
 	var oldestSlice as Integer
@@ -1202,13 +1232,11 @@ type Tally
 		return Self{n: 0, firstSlice: 0, oldestSlice: 0}
 	end 'create'
 
-	export function note(id Integer, slice Integer)
-		self.n = self.n + 1
-
+	export function note(mutates self, id Integer, slice Integer)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		if self.n == 1 'firstToRun'
 			self.firstSlice = slice
 		end 'firstToRun'
-
 		if id == 1 'oldest'
 			self.oldestSlice = slice
 		end 'oldest'
@@ -1219,11 +1247,11 @@ type Tally
 	end 'count'
 
 	export function slicesWaited() returns Integer
-		return self.oldestSlice - self.firstSlice
+		return try self.oldestSlice - self.firstSlice otherwise panic("out of range")
 	end 'slicesWaited'
 end 'Tally'
 
-type Leaf
+service Leaf
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -1240,46 +1268,46 @@ type Leaf
 end 'Leaf'
 
 function main() returns ExitCode
-	let leaves = LeafHandleArray.create(0)
-
+	var leaves = LeafHandleArray.create(0)
 	var i = 0 as Integer
 	while i < leafCount 'spawnEach'
-		leaves.push(spawn Leaf.create(i + 1))
+		let leaf2 = spawn Leaf.create(i + 1)
+		leaves.push(leaf2)
 		i = i + 1
 	end 'spawnEach'
-
 	let tally = spawn Tally.create()
-
 	// Each leaf has replied and run on to its park on an empty mailbox, so the burst below is what publishes them.
 	var h = 0 as Integer
 	while h < leafCount 'helloEach'
-		let leaf = try leaves.get(h as ElementIndex) otherwise panic("leaves.get OOB at {h} — the loop is bounded by the count the pushes above filled")
+		let leaf = (try leaves.get(h as Count) otherwise panic("leaves.get OOB at {h} — the loop is bounded by the count the pushes above filled")).handle
 		_ = try await leaf.hello() otherwise panic("a leaf answers while its handle is held")
 		h = h + 1
 	end 'helloEach'
-
 	let pushedBefore = Scheduler.counters().globalPushes
-
 	var k = 0 as Integer
 	while k < leafCount 'sendEach'
-		let leaf = try leaves.get(k as ElementIndex) otherwise panic("leaves.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+		let leaf = (try leaves.get(k as Count) otherwise panic("leaves.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 		// A temporary argument moves, so each leaf gets its own reference to the collector.
-		try leaf.go(tally.clone()) otherwise panic("an open mailbox with room takes the send")
+		try leaf.go(tally.handle) otherwise panic("an open mailbox with room takes the send")
 		k = k + 1
 	end 'sendEach'
-
-	let burstPushes = Scheduler.counters().globalPushes - pushedBefore
-
+	let burstPushes = try Scheduler.counters().globalPushes - pushedBefore otherwise panic("out of range")
 	var runCount = 0 as Integer
 	while runCount < leafCount 'drain'
 		sleep(drainPollMs)
 		runCount = try await tally.count() otherwise 0
 	end 'drain'
-
 	let waited = try await tally.slicesWaited() otherwise 0 - 1
 	print("runCount={runCount} pushed={burstPushes > 0} within={waited <= fairnessInterval}\n")
+	tally.handle.shutdown()
+	tally.wait()
+	for leaf3 in leaves.drain() 'leavesDrained'
+		leaf3.handle.shutdown()
+		leaf3.wait()
+	end 'leavesDrained'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -1331,10 +1359,11 @@ a note that never arrives is a TIMEOUT.
 let drainPollMs = 1
 
 let spawneeId = 1
+
 let yielderId = 2
 
 // The only shared sequence in the program — see the note above.
-type Tally
+service Tally
 	var n as Integer
 	var sPos as Integer
 	var yPos as Integer
@@ -1343,8 +1372,8 @@ type Tally
 		return Self{n: 0, sPos: 0, yPos: 0}
 	end 'create'
 
-	export function note(id Integer)
-		self.n = self.n + 1
+	export function note(mutates self, id Integer)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		if id == spawneeId 'theSpawnee'
 			self.sPos = self.n
 		end 'theSpawnee' else 'theYielder'
@@ -1365,7 +1394,7 @@ type Tally
 	end 'yielderPosition'
 end 'Tally'
 
-type Spawnee
+service Spawnee
 	var n as Integer
 
 	static function create() returns Self
@@ -1377,7 +1406,7 @@ type Spawnee
 	end 'go'
 end 'Spawnee'
 
-type Spawner
+service Spawner
 	var n as Integer
 
 	static function create() returns Self
@@ -1388,10 +1417,11 @@ type Spawner
 		let child = spawn Spawnee.create()
 		// A parameter cannot be moved by a send, so the child gets its own reference.
 		try child.go(sink.clone()) otherwise panic("an open mailbox with room takes the send")
+		child.shutdown()
 	end 'go'
 end 'Spawner'
 
-type Yielder
+service Yielder
 	var n as Integer
 
 	static function create() returns Self
@@ -1408,20 +1438,25 @@ function main() returns ExitCode
 	let y = spawn Yielder.create()
 	let s = spawn Spawner.create()
 	let tally = spawn Tally.create()
-	try y.go(tally.clone()) otherwise panic("an open mailbox with room takes the send")
-	try s.go(tally.clone()) otherwise panic("an open mailbox with room takes the send")
-
+	try y.go(tally.handle) otherwise panic("an open mailbox with room takes the send")
+	try s.go(tally.handle) otherwise panic("an open mailbox with room takes the send")
 	var order = 0 as Integer
 	while order < 2 'drain'
 		sleep(drainPollMs)
 		order = try await tally.count() otherwise 0
 	end 'drain'
-
 	let sPos = try await tally.spawneePosition() otherwise 0
 	let yPos = try await tally.yielderPosition() otherwise 0
 	print("sPos={sPos} yPos={yPos}")
+	tally.handle.shutdown()
+	tally.wait()
+	s.handle.shutdown()
+	s.wait()
+	y.handle.shutdown()
+	y.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -1462,17 +1497,17 @@ and nothing else can produce one.
 `steals=1062`. The `done=1200` half is processor-independent; the `steals=0` half is not, and
 pinning the count is what keeps it the assertion its name makes.
 ```maxon
-typealias WorkHandleArray = Array with Work.handle
+typealias WorkHandleArray = Array with Work.owner
 
-type Work
+service Work
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function go()
-		self.n = self.n + 1
+	export function go(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'go'
 
 	export function total() returns Integer
@@ -1481,37 +1516,39 @@ type Work
 end 'Work'
 
 function main() returns ExitCode
-	let workers = WorkHandleArray.create(0)
-
+	var workers = WorkHandleArray.create(0)
 	var i = 0 as Integer
 	while i < 12 'spawnEach'
-		workers.push(spawn Work.create())
+		let work = spawn Work.create()
+		workers.push(work)
 		i = i + 1
 	end 'spawnEach'
-
 	var r = 0 as Integer
 	while r < 100 'eachRound'
 		var k = 0 as Integer
 		while k < 12 'eachWorker'
-			let worker = try workers.get(k as ElementIndex) otherwise panic("workers.get OOB at {k} — the loop is bounded by the count the pushes above filled")
+			let worker = (try workers.get(k as Count) otherwise panic("workers.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
 			try worker.go() otherwise panic("an open mailbox with room takes the send")
 			k = k + 1
 		end 'eachWorker'
 		r = r + 1
 	end 'eachRound'
-
 	// A reply is queued behind the 100 sends that came before it, so awaiting all twelve is the drain.
 	var done = 0 as Integer
 	var n = 0 as Integer
 	while n < 12 'collect'
-		let worker = try workers.get(n as ElementIndex) otherwise panic("workers.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		done = done + (try await worker.total() otherwise 0)
+		let worker = (try workers.get(n as Count) otherwise panic("workers.get OOB at {n} — the loop is bounded by the count the pushes above filled")).handle
+		done = try done + (try await worker.total() otherwise 0) otherwise panic("out of range")
 		n = n + 1
 	end 'collect'
-
 	print("done={done} steals={Scheduler.counters().steals}")
+	for work2 in workers.drain() 'workersDrained'
+		work2.handle.shutdown()
+		work2.wait()
+	end 'workersDrained'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout

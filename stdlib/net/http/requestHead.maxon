@@ -1,0 +1,597 @@
+// The server's request parser: it reads a request's head in place over the bytes that have come, once, with no split into
+// lines and no copy per field. A field is a range of the head's bytes, its name matched case-insensitively against the bytes
+// themselves; the fields the connection acts on (Content-Length, Transfer-Encoding, Connection, Expect, Host) are found as
+// they are read. The only strings made are those the handler is handed: the head's bytes are kept as one array, and a target
+// or a field's value becomes a String when it is asked for.
+//
+// It is strict where looseness lets two parsers read one message two ways (RFC 9112 §6.3, §11.2): a line ends with CRLF, and a
+// bare CR or LF is a 400; a field line that starts with whitespace (obs-fold) is a 400; a name holds token bytes only and runs
+// up to its colon; a value holds no control byte but a tab; two Content-Lengths, or one beside a Transfer-Encoding, are a 400;
+// an HTTP/1.1 request has exactly one Host, any request at most one, and its value is a host and a port alone; a method
+// past MostMethodBytes is a 400. Up to MostLeadingEmptyLines empty lines before the request line are skipped
+// (RFC 9112 §2.2).
+
+let CarriageReturn = 13 as Byte
+
+let LineFeed = 10 as Byte
+
+let Space = 32 as Byte
+
+let Tab = 9 as Byte
+
+let Colon = 58 as Byte
+
+let Comma = 44 as Byte
+
+let Slash = 47 as Byte
+
+let Asterisk = 42 as Byte
+
+let Dot = 46 as Byte
+
+let DigitZero = 48 as Byte
+
+let DigitNine = 57 as Byte
+
+let DeleteCode = 127 as Byte
+
+// Ored into an ASCII letter, it gives the letter's lowercase, and leaves '-' and the digits as they are.
+let LowercaseBit = 32 as Byte
+
+let MostLeadingEmptyLines = 4 as Count
+
+// The words a field takes in the head's list of fields: where its name starts and ends, where its value starts and ends.
+let FieldWords = 4 as Count
+
+// The most digits a Content-Length is read to: more than any body cap.
+let MostLengthDigits = 15 as Count
+
+// The longest method a request may name, twice the longest registered (UPDATEREDIRECTREF): a longer one is a 400 as soon as
+// its bytes have come, never a 431, since it is no head that the caps are for (RFC 9112 §3).
+let MostMethodBytes = 34 as Count
+
+let Percent = 37 as Byte
+
+// A head's fields, FieldWords words each.
+typealias FieldRanges = Array with Count
+
+// The fields the connection acts on, found as the head is read.
+enum KnownField
+	contentLength
+	transferEncoding
+	connection
+	expect
+	host
+	other
+end 'KnownField'
+
+/// How a request's body is framed: none, a length, or chunks (RFC 9112 §7.1), whose length is known once the last has come.
+public union BodyFraming
+	none
+	length(bytes Count)
+	chunked
+end 'BodyFraming'
+
+/// What looking a field up found: its value, the values of its lines joined by ", " where it has several, or nothing.
+public union FieldLookup
+	found(value String)
+	absent
+end 'FieldLookup'
+
+/// A request's head, over its bytes. The target and the fields' values are made into strings when they are asked for.
+public type RequestHead
+	public let method as HttpMethod
+	/// The minor version of HTTP/1: 0 or 1. A minor version above 1 is read as 1 (RFC 9110 §2.5).
+	public let minorVersion as Count
+	/// How its body is framed.
+	public let framing as BodyFraming
+	/// Whether the connection closes after the answer: `Connection: close`, or HTTP/1.0 without `Connection: keep-alive`.
+	public let closes as bool
+	/// Whether the request asked to be told to send its body (`Expect: 100-continue`).
+	public let expectsContinue as bool
+	let bytes as ByteArray
+	let targetStart as Count
+	let targetEnd as Count
+	let fields as FieldRanges
+
+	static function over(consumes bytes ByteArray, method HttpMethod, minorVersion Count, consumes framing BodyFraming, closes bool, expectsContinue bool, targetStart Count, targetEnd Count, consumes fields FieldRanges) returns RequestHead
+		return RequestHead{method: method, minorVersion: minorVersion, framing: framing, closes: closes, expectsContinue: expectsContinue, bytes: bytes, targetStart: targetStart, targetEnd: targetEnd, fields: fields}
+	end 'over'
+
+	/// The request target, as it was sent.
+	public function target() returns String
+		return String.from(try self.bytes.slice(self.targetStart as ElementIndex, endIndex: self.targetEnd as ElementIndex) otherwise panic("RequestHead.target: the target lies in the head"))
+	end 'target'
+
+	/// How many field lines the head has.
+	public function fieldCount() returns Count
+		return self.fields.count() / FieldWords
+	end 'fieldCount'
+
+	/// The name of the field line at `at`, the lines counted from 0 in the order they came: the common case it spells, in any
+	/// case, or `custom` with its text as it was sent. Walk them with `for i in 0 upto head.fieldCount()`, which allocates
+	/// nothing, and each name is made when it is asked for, so `match head.fieldName(i)` reads a common one in place.
+	public function fieldName(at Count) returns HttpFieldName
+		// The parser let only token bytes into a name, so it is a field name as HttpFieldName.of would make it.
+		return nameAt(self.bytes, start: self.fieldWord(at, word: 0), upTo: self.fieldWord(at, word: 1))
+	end 'fieldName'
+
+	/// The value of the field line at `at`, counted as `fieldName` counts, without the whitespace around it (RFC 9110 §5.5),
+	/// made when it is asked for: the common case where it is a common value exactly, or `text` with its text. A field of
+	/// several lines gives each line's value at its own index, in order.
+	public function fieldValue(at Count) returns HttpFieldValue
+		// The parser let no CR, LF or NUL into a value, so it is a field value as HttpFieldValue.of would make it.
+		return valueAt(self.bytes, start: self.fieldWord(at, word: 2), upTo: self.fieldWord(at, word: 3))
+	end 'fieldValue'
+
+	// fieldWord is a word of the field line at an index: where its name starts (0) and ends (1), where its value starts (2)
+	// and ends (3); an index past the last line panics.
+	function fieldWord(at Count, word Count) returns Count
+		if at >= self.fieldCount() 'past'
+			panic("RequestHead: there is no field line at {at}; the head has {self.fieldCount()}")
+		end 'past'
+		return try self.fields.get(try at * FieldWords + word otherwise panic("RequestHead: a field line's word")) otherwise panic("fields: index out of range")
+	end 'fieldWord'
+
+	/// Whether the head has a field named `name`, matched as `field` matches it, in place: it makes no String, so it allocates
+	/// nothing.
+	public function hasField(name HttpFieldName) returns bool
+		let lines = self.fields.count() / FieldWords
+		for f in 0 upto lines 'each'
+			let at = f * FieldWords
+			if name.matchesAt(self.bytes, start: try self.fields.get(at) otherwise panic("fields: index out of range"), upTo: try self.fields.get(at + 1) otherwise panic("fields: index out of range")) then return true
+		end 'each'
+		return false
+	end 'hasField'
+
+	/// The value of the field named `name`, matched as names are, without regard to case, against the bytes that came: a
+	/// common name against its spelling, a custom one against its text. The values of its lines are joined by ", " where it
+	/// has several (RFC 9110 §5.3).
+	public function field(name HttpFieldName) returns FieldLookup
+		var joined = ""
+		var seen = false
+		let lines = self.fields.count() / FieldWords
+		for f in 0 upto lines 'each'
+			let at = f * FieldWords
+			if name.matchesAt(self.bytes, start: try self.fields.get(at) otherwise panic("fields: index out of range"), upTo: try self.fields.get(at + 1) otherwise panic("fields: index out of range")) 'named'
+				let value = String.from(try self.bytes.slice((try self.fields.get(at + 2) otherwise panic("fields: index out of range")) as ElementIndex, endIndex: (try self.fields.get(at + 3) otherwise panic("fields: index out of range")) as ElementIndex) otherwise panic("RequestHead.field: a value lies in the head"))
+				joined = "{joined}, {value}" if seen else value
+				seen = true
+			end 'named'
+		end 'each'
+		return FieldLookup.found(joined) if seen else FieldLookup.absent
+	end 'field'
+end 'RequestHead'
+
+/// What reading a head out of the bytes that have come found: the head and the count of bytes it took, more to wait for, or
+/// a request to refuse with a status.
+public union HeadParse
+	parsed(head RequestHead, through Count)
+	needsMore
+	refused(status StatusCode)
+end 'HeadParse'
+
+// The fields of a head the parser acts on, as it reads them.
+type FieldFacts
+	var contentLengths as Count
+	var length as Count
+	var transferEncodings as Count
+	var chunkedCodings as Count
+	var otherCodings as Count
+	var hosts as Count
+	var badHost as bool
+	var closes as bool
+	var keepsAlive as bool
+	var expectsContinue as bool
+	var unknownExpectation as bool
+	var malformed as bool
+
+	static function none() returns FieldFacts
+		return FieldFacts{contentLengths: 0, length: 0, transferEncodings: 0, chunkedCodings: 0, otherCodings: 0, hosts: 0, badHost: false, closes: false, keepsAlive: false, expectsContinue: false, unknownExpectation: false, malformed: false}
+	end 'none'
+end 'FieldFacts'
+
+/// Read a request's head out of `bytes`, from `from`, where the bytes before it are those of requests already read (a
+/// connection's pipelined requests are read in place, one after another): at most `maxHead` bytes of head, `maxLine` of
+/// request line and `maxFields` field lines, each past it a 431. `through` is where the head ends in `bytes`.
+public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count) returns HeadParse
+	let count = bytes.count()
+	var start = from
+	var skipped = 0 as Count
+	while skipped < MostLeadingEmptyLines and (try start + 1 otherwise panic("out of range")) < count and (try bytes.get(start) otherwise panic("bytes: index out of range")) == CarriageReturn and (try bytes.get(try start + 1 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == LineFeed 'leading'
+		start = try start + 2 otherwise panic("out of range")
+		skipped = skipped + 1
+	end 'leading'
+	let lineEnd = lineEndFrom(bytes, at: start)
+	if methodLength(bytes, start: start, upTo: lineEnd) > MostMethodBytes 'longMethod'
+		return HeadParse.refused(StatusCode.badRequest)
+	end 'longMethod'
+	if lineEnd == count 'noLine'
+		return HeadParse.refused(StatusCode.headerFieldsTooLarge) if (try count - start otherwise panic("out of range")) > maxLine else HeadParse.needsMore
+	end 'noLine'
+	if not endsInCrlf(bytes, line: start, lineEnd: lineEnd) then return HeadParse.refused(StatusCode.badRequest)
+	let lineStop = try lineEnd - 1 otherwise panic("out of range")
+	if (try lineStop - start otherwise panic("out of range")) > maxLine 'longLine'
+		return HeadParse.refused(StatusCode.headerFieldsTooLarge)
+	end 'longLine'
+	// The method, a token up to one space.
+	var at = start
+	while at < lineStop and isTokenByte(try bytes.get(at) otherwise panic("bytes: index out of range")) 'method'
+		at = at + 1
+	end 'method'
+	if at == start or at == lineStop or (try bytes.get(at) otherwise panic("bytes: index out of range")) != Space then return HeadParse.refused(StatusCode.badRequest)
+	let methodEnd = at
+	// The target, visible bytes up to one space.
+	let targetStart = try at + 1 otherwise panic("out of range")
+	at = targetStart
+	while at < lineStop and isTargetByte(try bytes.get(at) otherwise panic("bytes: index out of range")) 'target'
+		at = at + 1
+	end 'target'
+	if at == targetStart or at == lineStop or (try bytes.get(at) otherwise panic("bytes: index out of range")) != Space then return HeadParse.refused(StatusCode.badRequest)
+	let targetEnd = at
+	// The version, HTTP/1.x and the line's upTo.
+	let versionStart = try at + 1 otherwise panic("out of range")
+	if (try lineStop - versionStart otherwise panic("out of range")) != 8 or not isVersionPrefix(bytes, at: versionStart) or (try bytes.get(try versionStart + 6 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) != Dot or not isDigit(try bytes.get(try versionStart + 5 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) or not isDigit(try bytes.get(try versionStart + 7 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) 'badVersion'
+		return HeadParse.refused(StatusCode.badRequest)
+	end 'badVersion'
+	if (try bytes.get(try versionStart + 5 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) != DigitZero + 1 'otherMajor'
+		return HeadParse.refused(StatusCode.httpVersionNotSupported)
+	end 'otherMajor'
+	let minor = try ((try bytes.get(try versionStart + 7 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) - DigitZero) as Count otherwise panic("out of range")
+	var method = HttpMethod.get
+	match methodOf(bytes, start: start, upTo: methodEnd) 'method'
+		known(m) then method = m
+		unknown then return HeadParse.refused(StatusCode.notImplemented)
+	end 'method'
+	if not targetFits(bytes, start: targetStart, upTo: targetEnd, method: method) 'targetForm'
+		return HeadParse.refused(StatusCode.badRequest)
+	end 'targetForm'
+	// The field lines, up to the empty line.
+	var fields = FieldRanges.create(0)
+	var facts = FieldFacts.none()
+	var line = try (lineEnd + 1) as Count otherwise panic("out of range")
+	while true 'fields'
+		if (try line + 1 otherwise panic("out of range")) < count and (try bytes.get(line) otherwise panic("bytes: index out of range")) == CarriageReturn and (try bytes.get(try line + 1 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == LineFeed 'last'
+			break 'fields'
+		end 'last'
+		let fieldEnd = lineEndFrom(bytes, at: line)
+		if fieldEnd == count 'more'
+			return HeadParse.refused(StatusCode.headerFieldsTooLarge) if (try count - start otherwise panic("out of range")) > maxHead else HeadParse.needsMore
+		end 'more'
+		if not endsInCrlf(bytes, line: line, lineEnd: fieldEnd) then return HeadParse.refused(StatusCode.badRequest)
+		if (try fieldEnd - start otherwise panic("out of range")) > maxHead 'longHead'
+			return HeadParse.refused(StatusCode.headerFieldsTooLarge)
+		end 'longHead'
+		if fields.count() / FieldWords >= maxFields then return HeadParse.refused(StatusCode.headerFieldsTooLarge)
+		match fieldLineOf(bytes, line: line, lineEnd: fieldEnd) 'read'
+			field(nameEnd, valueStart, valueEnd) then keepField(fields, facts: facts, bytes: bytes, line: line, nameEnd: nameEnd, valueStart: valueStart, valueEnd: valueEnd)
+			malformed then return HeadParse.refused(StatusCode.badRequest)
+		end 'read'
+		line = try fieldEnd + 1 otherwise panic("out of range")
+	end 'fields'
+	let through = try line + 2 otherwise panic("out of range")
+	if (try through - start otherwise panic("out of range")) > maxHead 'longHead'
+		return HeadParse.refused(StatusCode.headerFieldsTooLarge)
+	end 'longHead'
+	if facts.malformed or facts.contentLengths > 1 or (facts.contentLengths > 0 and facts.transferEncodings > 0) 'framing'
+		return HeadParse.refused(StatusCode.badRequest)
+	end 'framing'
+	// A request's one transfer coding is chunked, which is its last (RFC 9112 §6.1): another coding, chunked twice and chunked
+	// in HTTP/1.0, which has none, are each a 400.
+	let chunked = facts.transferEncodings > 0
+	if chunked and (facts.otherCodings > 0 or facts.chunkedCodings != 1 or minor == 0) 'coded'
+		return HeadParse.refused(StatusCode.badRequest)
+	end 'coded'
+	if facts.badHost or facts.hosts > 1 or (minor > 0 and facts.hosts == 0) 'host'
+		return HeadParse.refused(StatusCode.badRequest)
+	end 'host'
+	if facts.unknownExpectation then return HeadParse.refused(StatusCode.other(ExpectationFailedStatus))
+	var framing = BodyFraming.length(facts.length) if facts.contentLengths > 0 and facts.length > 0 else BodyFraming.none
+	if chunked then framing = BodyFraming.chunked
+	let closes = facts.closes or (minor == 0 and not facts.keepsAlive)
+	let kept = try bytes.slice(from as ElementIndex, endIndex: through as ElementIndex).toArray() otherwise panic("parseRequestHead: the head lies in what has come")
+	// The head keeps its own bytes, so its ranges are taken from where it starts.
+	if from > 0 'rebased'
+		for i in 0 upto fields.count() 'each'
+			fields.set(i, value: try fields.get(i) - from otherwise panic("parseRequestHead: a field lies in the head"))
+		end 'each'
+	end 'rebased'
+	let shiftedStart = try targetStart - from otherwise panic("parseRequestHead: the target lies in the head")
+	let shiftedEnd = try targetEnd - from otherwise panic("parseRequestHead: the target lies in the head")
+	let head = RequestHead.over(kept, method: method, minorVersion: 1 if minor > 0 else 0, framing: framing, closes: closes, expectsContinue: facts.expectsContinue and minor > 0, targetStart: shiftedStart, targetEnd: shiftedEnd, fields: fields)
+	return HeadParse.parsed(head, through: through)
+end 'parseRequestHead'
+
+// keepField keeps a field line's ranges and notes what it says, where it is one the connection acts on.
+function keepField(mutates fields FieldRanges, mutates facts FieldFacts, bytes ByteArray, line Count, nameEnd Count, valueStart Count, valueEnd Count)
+	fields.push(line)
+	fields.push(nameEnd)
+	fields.push(valueStart)
+	fields.push(valueEnd)
+	noteField(facts, bytes: bytes, known: knownFieldOf(bytes, start: line, upTo: nameEnd), valueStart: valueStart, valueEnd: valueEnd)
+end 'keepField'
+
+// endsInCrlf is whether the line from `line` to its line feed at `lineEnd` ends with a carriage return before it: a bare LF
+// is a 400 (RFC 9112 §2.2).
+function endsInCrlf(bytes ByteArray, line Count, lineEnd Count) returns bool
+	return lineEnd > line and (try bytes.get(lineEnd - 1) otherwise panic("bytes: index out of range")) == CarriageReturn
+end 'endsInCrlf'
+
+// A field line read in place: where its name ends and its value starts and ends, its whitespace left out, or that it is
+// malformed.
+union FieldLine
+	field(nameEnd Count, valueStart Count, valueEnd Count)
+	malformed
+end 'FieldLine'
+
+// fieldLineOf reads the field line from `line` to the CRLF that ends at `lineEnd`, a head's or a chunked body's trailer's
+// (RFC 9112 §5, §7.1.2): a name of token bytes up to its colon, so no obs-fold and no whitespace before the colon, and a value
+// of a field's bytes alone.
+function fieldLineOf(bytes ByteArray, line Count, lineEnd Count) returns FieldLine
+	let stop = try lineEnd - 1 otherwise panic("out of range")
+	var nameEnd = line
+	while nameEnd < stop and isTokenByte(try bytes.get(nameEnd) otherwise panic("bytes: index out of range")) 'name'
+		nameEnd = nameEnd + 1
+	end 'name'
+	if nameEnd == line or nameEnd == stop or (try bytes.get(nameEnd) otherwise panic("bytes: index out of range")) != Colon then return FieldLine.malformed
+	var valueStart = try (nameEnd + 1) as Count otherwise panic("out of range")
+	while valueStart < stop and isWhitespace(try bytes.get(valueStart) otherwise panic("bytes: index out of range")) 'leadingSpace'
+		valueStart = valueStart + 1
+	end 'leadingSpace'
+	var valueEnd = stop as Count
+	while valueEnd > valueStart and isWhitespace(try bytes.get(valueEnd - 1) otherwise panic("bytes: index out of range")) 'trailingSpace'
+		valueEnd = valueEnd - 1
+	end 'trailingSpace'
+	for v in valueStart upto valueEnd 'value'
+		if not isFieldByte(try bytes.get(v) otherwise panic("bytes: index out of range")) then return FieldLine.malformed
+	end 'value'
+	return FieldLine.field(nameEnd, valueStart: valueStart, valueEnd: valueEnd)
+end 'fieldLineOf'
+
+// lineEndFrom is the index of the first line feed at or after at, or the count where there is none.
+function lineEndFrom(bytes ByteArray, at Count) returns Count
+	let count = bytes.count()
+	var i = at
+	while i < count and bytes.get(i) != LineFeed 'seek'
+		i = i + 1
+	end 'seek'
+	return i
+end 'lineEndFrom'
+
+union MethodRead
+	known(method HttpMethod)
+	unknown
+end 'MethodRead'
+
+// methodOf is the method a token names, matched as sent: a method is case-sensitive (RFC 9110 §9.1).
+function methodOf(bytes ByteArray, start Count, upTo Count) returns MethodRead
+	if bytesAre(bytes, start: start, upTo: upTo, text: "GET") then return MethodRead.known(HttpMethod.get)
+	if bytesAre(bytes, start: start, upTo: upTo, text: "POST") then return MethodRead.known(HttpMethod.post)
+	if bytesAre(bytes, start: start, upTo: upTo, text: "HEAD") then return MethodRead.known(HttpMethod.head)
+	if bytesAre(bytes, start: start, upTo: upTo, text: "PUT") then return MethodRead.known(HttpMethod.put)
+	if bytesAre(bytes, start: start, upTo: upTo, text: "DELETE") then return MethodRead.known(HttpMethod.delete)
+	if bytesAre(bytes, start: start, upTo: upTo, text: "PATCH") then return MethodRead.known(HttpMethod.patch)
+	if bytesAre(bytes, start: start, upTo: upTo, text: "OPTIONS") then return MethodRead.known(HttpMethod.options)
+	return MethodRead.unknown
+end 'methodOf'
+
+// targetFits is whether a target has a form the method may send (RFC 9112 §3.2): origin-form, absolute-form, or the asterisk
+// of an OPTIONS. The authority-form is CONNECT's, which is not served.
+function targetFits(bytes ByteArray, start Count, upTo Count, method HttpMethod) returns bool
+	if (try bytes.get(start) otherwise panic("bytes: index out of range")) == Slash then return true
+	if (try upTo - start otherwise panic("out of range")) == 1 and (try bytes.get(start) otherwise panic("bytes: index out of range")) == Asterisk 'asterisk'
+		return method == HttpMethod.options
+	end 'asterisk'
+	return isAbsoluteForm(bytes, start: start, upTo: upTo)
+end 'targetFits'
+
+// isAbsoluteForm is whether a target is a scheme followed by "://".
+function isAbsoluteForm(bytes ByteArray, start Count, upTo Count) returns bool
+	var at = start
+	while at < upTo and isSchemeByte(try bytes.get(at) otherwise panic("bytes: index out of range")) 'scheme'
+		at = at + 1
+	end 'scheme'
+	return at > start and (try at + 3 otherwise panic("out of range")) <= upTo and (try bytes.get(at) otherwise panic("bytes: index out of range")) == Colon and (try bytes.get(try at + 1 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == Slash and (try bytes.get(try at + 2 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == Slash
+end 'isAbsoluteForm'
+
+function isVersionPrefix(bytes ByteArray, at Count) returns bool
+	return (try bytes.get(at) otherwise panic("bytes: index out of range")) == 72 and (try bytes.get(try at + 1 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == 84 and (try bytes.get(try at + 2 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == 84 and (try bytes.get(try at + 3 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == 80 and (try bytes.get(try at + 4 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == Slash
+end 'isVersionPrefix'
+
+// knownFieldOf is which of the fields the connection acts on a name is, by its length and then its bytes.
+function knownFieldOf(bytes ByteArray, start Count, upTo Count) returns KnownField
+	let length = try upTo - start otherwise panic("out of range")
+	if length == 4 and lowerBytesAre(bytes, start: start, upTo: upTo, text: "host") then return KnownField.host
+	if length == 6 and lowerBytesAre(bytes, start: start, upTo: upTo, text: "expect") then return KnownField.expect
+	if length == 10 and lowerBytesAre(bytes, start: start, upTo: upTo, text: "connection") 'connection'
+		return KnownField.connection
+	end 'connection'
+	if length == 14 and lowerBytesAre(bytes, start: start, upTo: upTo, text: "content-length") 'contentLength'
+		return KnownField.contentLength
+	end 'contentLength'
+	if length == 17 and lowerBytesAre(bytes, start: start, upTo: upTo, text: "transfer-encoding") 'transferEncoding'
+		return KnownField.transferEncoding
+	end 'transferEncoding'
+	return KnownField.other
+end 'knownFieldOf'
+
+// noteField records what a field the connection acts on says.
+function noteField(mutates facts FieldFacts, bytes ByteArray, known KnownField, valueStart Count, valueEnd Count)
+	match known 'known'
+		contentLength then noteLength(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
+		transferEncoding then noteCodings(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
+		host then noteHost(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
+		connection then noteConnection(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
+		expect then noteExpectation(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
+		other then return
+	end 'known'
+end 'noteField'
+
+// noteCodings reads a Transfer-Encoding, a comma-separated list of codings, and counts chunked and the others: an empty
+// member, or a coding with parameters, counts as another.
+function noteCodings(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
+	facts.transferEncodings = try facts.transferEncodings + 1 otherwise panic("out of range")
+	var at = start
+	while true 'codings'
+		while at < upTo and isWhitespace(try bytes.get(at) otherwise panic("bytes: index out of range")) 'leading'
+			at = at + 1
+		end 'leading'
+		let codingStart = at
+		while at < upTo and (try bytes.get(at) otherwise panic("bytes: index out of range")) != Comma 'coding'
+			at = at + 1
+		end 'coding'
+		var codingEnd = at
+		while codingEnd > codingStart and isWhitespace(try bytes.get(codingEnd - 1) otherwise panic("bytes: index out of range")) 'trailing'
+			codingEnd = codingEnd - 1
+		end 'trailing'
+		if lowerBytesAre(bytes, start: codingStart, upTo: codingEnd, text: "chunked") 'chunked'
+			facts.chunkedCodings = try facts.chunkedCodings + 1 otherwise panic("out of range")
+		end 'chunked' else 'other'
+			facts.otherCodings = try facts.otherCodings + 1 otherwise panic("out of range")
+		end 'other'
+		if at == upTo then return
+		at = try at + 1 otherwise panic("out of range")
+	end 'codings'
+end 'noteCodings'
+
+// noteHost reads a Host: a uri-host and an optional port (RFC 9112 §3.2, RFC 3986 §3.2.2), so no userinfo, path, list or
+// whitespace, and not empty, since an authority-form target, whose Host alone may be empty, is not served.
+function noteHost(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
+	facts.hosts = try facts.hosts + 1 otherwise panic("out of range")
+	if upTo == start 'empty'
+		facts.badHost = true
+		return
+	end 'empty'
+	for i in start upto upTo 'each'
+		if not isHostByte(try bytes.get(i) otherwise panic("bytes: index out of range")) 'other'
+			facts.badHost = true
+			return
+		end 'other'
+	end 'each'
+end 'noteHost'
+
+// noteLength reads a Content-Length: one or more digits and nothing else (RFC 9110 §8.6); a list of lengths is malformed.
+function noteLength(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
+	facts.contentLengths = try facts.contentLengths + 1 otherwise panic("out of range")
+	if upTo == start or (try upTo - start otherwise panic("out of range")) > MostLengthDigits 'unread'
+		facts.malformed = true
+		return
+	end 'unread'
+	var value = 0 as Count
+	for i in start upto upTo 'digits'
+		let b = try bytes.get(i) otherwise panic("bytes: index out of range")
+		if not isDigit(b) 'notDigit'
+			facts.malformed = true
+			return
+		end 'notDigit'
+		value = try value * 10 + (b - DigitZero) as Count otherwise panic("out of range")
+	end 'digits'
+	facts.length = value
+end 'noteLength'
+
+// noteConnection reads the options of a Connection field, a comma-separated list: close and keep-alive.
+function noteConnection(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
+	var at = start
+	while at < upTo 'options'
+		while at < upTo and (isWhitespace(try bytes.get(at) otherwise panic("bytes: index out of range")) or (try bytes.get(at) otherwise panic("bytes: index out of range")) == Comma) 'gap'
+			at = at + 1
+		end 'gap'
+		let optionStart = at
+		while at < upTo and (try bytes.get(at) otherwise panic("bytes: index out of range")) != Comma and not isWhitespace(try bytes.get(at) otherwise panic("bytes: index out of range")) 'option'
+			at = at + 1
+		end 'option'
+		if lowerBytesAre(bytes, start: optionStart, upTo: at, text: "close") then facts.closes = true
+		if lowerBytesAre(bytes, start: optionStart, upTo: at, text: "keep-alive") then facts.keepsAlive = true
+	end 'options'
+end 'noteConnection'
+
+// noteExpectation reads an Expect field: 100-continue is the one expectation (RFC 9110 §10.1.1), and any other is answered
+// 417.
+function noteExpectation(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
+	if lowerBytesAre(bytes, start: start, upTo: upTo, text: "100-continue") 'continue'
+		facts.expectsContinue = true
+		return
+	end 'continue'
+	facts.unknownExpectation = true
+end 'noteExpectation'
+
+// bytesAre is whether the bytes from start to upTo are the bytes of text.
+function bytesAre(bytes ByteArray, start Count, upTo Count, text String) returns bool
+	let length = text.byteLength()
+	if (try upTo - start otherwise panic("out of range")) != length then return false
+	for i in 0 upto length 'each'
+		if (try bytes.get(try start + i otherwise panic("out of range")) otherwise panic("bytes: index out of range")) != text.byteAt(i) then return false
+	end 'each'
+	return true
+end 'bytesAre'
+
+// lowerBytesAre is whether the bytes from start to upTo are the bytes of text, a lowercase name, whatever their case. text
+// holds only lowercase letters, digits and '-', which the lowercase bit leaves as they are.
+function lowerBytesAre(bytes ByteArray, start Count, upTo Count, text String) returns bool
+	let length = text.byteLength()
+	if (try upTo - start otherwise panic("out of range")) != length then return false
+	for i in 0 upto length 'each'
+		if ((try bytes.get(try start + i otherwise panic("out of range")) otherwise panic("bytes: index out of range")) or LowercaseBit) != text.byteAt(i) then return false
+	end 'each'
+	return true
+end 'lowerBytesAre'
+
+// namesMatch is whether a field's name, from start to upTo, is name, whatever the case of either.
+function namesMatch(bytes ByteArray, start Count, upTo Count, name String) returns bool
+	let length = name.byteLength()
+	if (try upTo - start otherwise panic("out of range")) != length then return false
+	for i in 0 upto length 'each'
+		if lowerOf(try bytes.get(try start + i otherwise panic("out of range")) otherwise panic("bytes: index out of range")) != lowerOf(name.byteAt(i)) then return false
+	end 'each'
+	return true
+end 'namesMatch'
+
+function lowerOf(b Byte) returns Byte
+	return b or LowercaseBit if b >= 65 and b <= 90 else b
+end 'lowerOf'
+
+function isDigit(b Byte) returns bool
+	return b >= DigitZero and b <= DigitNine
+end 'isDigit'
+
+function isWhitespace(b Byte) returns bool
+	return b == Space or b == Tab
+end 'isWhitespace'
+
+// isTokenByte is whether a byte may be in a token (RFC 9110 §5.6.2): a letter, a digit, or one of !#$%&'*+-.^_`|~.
+function isTokenByte(b Byte) returns bool
+	if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or isDigit(b) then return true
+	return b == 33 or (b >= 35 and b <= 39) or b == 42 or b == 43 or b == 45 or b == 46 or b == 94 or b == 95 or b == 96 or b == 124 or b == 126
+end 'isTokenByte'
+
+// isHostByte is whether a byte may be in a Host's value: an unreserved byte, a percent of an escape, a sub-delimiter but the
+// comma, which would make it a list, the colon of a port, and the brackets of an IP literal (RFC 3986 §3.2.2). An at sign
+// (userinfo), a slash (a path) and whitespace are not.
+function isHostByte(b Byte) returns bool
+	if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or isDigit(b) then return true
+	return b == 45 or b == Dot or b == 95 or b == 126 or b == Percent or b == 33 or b == 36 or (b >= 38 and b <= 43) or b == 59 or b == 61 or b == Colon or b == 91 or b == 93
+end 'isHostByte'
+
+// methodLength is how many token bytes start a request line, its method's, up to its end or the bytes that have come.
+function methodLength(bytes ByteArray, start Count, upTo Count) returns Count
+	var at = start
+	while at < upTo and isTokenByte(try bytes.get(at) otherwise panic("bytes: index out of range")) 'method'
+		at = at + 1
+	end 'method'
+	return try at - start otherwise panic("out of range")
+end 'methodLength'
+
+// isTargetByte is whether a byte may be in a request target: a visible ASCII byte.
+function isTargetByte(b Byte) returns bool
+	return b > Space and b < DeleteCode
+end 'isTargetByte'
+
+// isSchemeByte is whether a byte may be in a URI scheme: a letter, a digit, '+', '-' or '.'.
+function isSchemeByte(b Byte) returns bool
+	return (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or isDigit(b) or b == 43 or b == 45 or b == Dot
+end 'isSchemeByte'
+
+// isFieldByte is whether a byte may be in a field's value (RFC 9110 §5.5): a visible byte, a space, a tab or obs-text.
+function isFieldByte(b Byte) returns bool
+	return b == Tab or (b >= Space and b != DeleteCode)
+end 'isFieldByte'

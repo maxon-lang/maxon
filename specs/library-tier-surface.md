@@ -113,10 +113,12 @@ true
 ```
 
 <!-- test: error.a-managed-read-is-refused-outside-the-library-tiers -->
+<!-- positions: moved -->
 `.managed` hands out an array's raw buffer, whose members move elements without the ownership model's
 bookkeeping. It is refused at the member.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias SmallArray = Array with Small
 
 function main() returns ExitCode
@@ -136,11 +138,13 @@ error E3185: <fragment>:10:9: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: a-managed-read-compiles-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier. `shiftRight(1, 1)` releases slot 2, slides slot 1 up into it and zeroes slot 1;
 the length stays 3.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias SmallArray = Array with Small
 
 function main() returns ExitCode
@@ -200,7 +204,7 @@ function main() returns ExitCode
 	let p = async work()
 	let handle = p.inner
 	print("{handle > 0}\n")
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -261,6 +265,7 @@ error E3185: <fragment>:4:25: '__ManagedMemory' named outside the library tiers:
 ```
 
 <!-- test: a-managed-memory-type-compiles-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -297,6 +302,7 @@ error E3185: <fragment>:3:19: '__ManagedMemory' named outside the library tiers:
 ```
 
 <!-- test: a-managed-memory-static-compiles-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -368,11 +374,14 @@ error E3008: <fragment>:3:20: function 'String.fromCString' is not exported
 ```
 
 <!-- test: error.the-cursor-type-is-refused-outside-the-library-tiers -->
+<!-- positions: moved -->
 `__ManagedMemoryCursor` is the raw buffer's cursor, which reads a slot without the `for` loop's count of
 its source. Naming it is refused at the type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntCursor = __ManagedMemoryCursor with Integer
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -388,7 +397,9 @@ error E3185: <fragment>:3:23: '__ManagedMemoryCursor' named outside the library 
 The same program in the library tier.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntCursor = __ManagedMemoryCursor with Integer
+
 typealias IntArray = Array with Integer
 
 function firstOf(c IntCursor) returns Integer
@@ -396,7 +407,7 @@ function firstOf(c IntCursor) returns Integer
 end 'firstOf'
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(7)
 	let c = try xs.managed.createCursor() otherwise return 1
 	print("{firstOf(c)}\n")
@@ -411,10 +422,12 @@ end 'main'
 ```
 
 <!-- test: error.a-cursor-member-is-refused-outside-the-library-tiers -->
+<!-- positions: moved -->
 A method called on a raw cursor is a door of its own. Here it is the first door in the file: the call
 sits in `main`, above the function that hands the cursor out and the alias that names its type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -442,10 +455,11 @@ error E3185: <fragment>:17:23: '__ManagedMemoryCursor' named outside the library
 The same program in the library tier.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(7)
 	let c = cursorOf(xs)
 	print("{c.current()}\n")
@@ -466,9 +480,11 @@ typealias IntCursor = __ManagedMemoryCursor with Integer
 ```
 
 <!-- test: error.a-buffer-member-is-refused-outside-the-library-tiers -->
+<!-- positions: moved -->
 A method called on a raw buffer is refused at the method, however the program came to hold the buffer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -497,10 +513,11 @@ error E3185: <fragment>:18:23: '__ManagedMemory' named outside the library tiers
 The same program in the library tier.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(7)
 	xs.push(8)
 	let m = bufferOf(xs)
@@ -509,7 +526,7 @@ function main() returns ExitCode
 end 'main'
 
 function bufferOf(xs IntArray) returns IntBuffer
-	return xs.managed
+	return xs.clone().managed
 end 'bufferOf'
 
 typealias IntBuffer = __ManagedMemory with Integer
@@ -550,10 +567,13 @@ error E2015: <fragment>:3:27: Unsupported: `async __Builtins.currentProcessId(â€
 ```
 
 <!-- test: error.a-bare-managed-in-a-user-array-extension-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 Inside an `extension Array`, `managed` names the receiver's buffer field without a `self.`; it is the same
 door as `.managed`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 extension Array
@@ -575,10 +595,12 @@ error E3185: <fragment>:7:10: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: a-bare-managed-in-an-array-extension-compiles-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 extension Array
@@ -626,6 +648,7 @@ error E3185: <fragment>:10:21: '__ManagedMemory' named outside the library tiers
 ```
 
 <!-- test: several-raw-doors-compile-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -664,6 +687,7 @@ error E3185: <fragment>:3:16: '__ManagedDirectory' named outside the library tie
 ```
 
 <!-- test: a-managed-directory-static-compiles-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -697,6 +721,7 @@ error E3185: <fragment>:2:23: '__ManagedDirectory' named outside the library tie
 ```
 
 <!-- test: the-managed-directory-type-compiles-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -729,6 +754,7 @@ error E3185: <fragment>:3:14: '__ManagedFile' named outside the library tiers: t
 ```
 
 <!-- test: a-managed-file-static-compiles-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -771,6 +797,7 @@ error E3185: <fragment>:3:14: '__ManagedFile' named outside the library tiers: t
 ```
 
 <!-- test: the-managed-file-type-compiles-in-the-library-tier -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -800,11 +827,16 @@ false
 ```
 
 <!-- test: error.a-managed-socket-static-is-refused-outside-the-library-tiers -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let listener = try __ManagedSocket.bindListener(b"127.0.0.1".managed, port: 0) otherwise return 1
-	let port = try listener.boundPort() otherwise return 2
+	let port = try listener.boundPort() otherwise 'closedExit1'
+		try listener.close() otherwise ignore
+		return 2
+	end 'closedExit1'
 	print("{port > 0}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -818,8 +850,12 @@ The same program in the library tier: it binds a listener on a port the kernel p
 ```maxon
 function main() returns ExitCode
 	let listener = try __ManagedSocket.bindListener(b"127.0.0.1".managed, port: 0) otherwise return 1
-	let port = try listener.boundPort() otherwise return 2
+	let port = try listener.boundPort() otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		return 2
+	end 'listenerEnded'
 	print("{port > 0}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -866,6 +902,8 @@ declared
 ```
 
 <!-- test: error.a-self-managed-read-in-an-array-extension-is-refused-at-the-field -->
+<!-- skip: minimaxon has no identity operator -->
+<!-- positions: moved -->
 An `extension Array` in a program file is not the standard library: `self.managed` is the raw buffer, and the refusal
 lands on the field itself, not on a later member.
 
@@ -873,6 +911,7 @@ lands on the field itself, not on a later member.
 extension Array
 	function probe() returns bool
 		let m = self.managed
+		// TODO: minimaxon has no identity operator
 		return m is self.managed
 	end 'probe'
 end 'Array'
@@ -887,6 +926,7 @@ error E3185: <fragment>:4:16: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: a-self-managed-read-in-an-array-extension-compiles-in-the-library-tier -->
+<!-- skip: minimaxon has no identity operator -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 
@@ -894,6 +934,7 @@ The same program in the library tier.
 extension Array
 	function probe() returns bool
 		let m = self.managed
+		// TODO: minimaxon has no identity operator
 		return m is self.managed
 	end 'probe'
 end 'Array'
@@ -919,7 +960,7 @@ end 'Array'
 
 function main() returns ExitCode
 	let bytes = b"hello".clone()
-	return bytes.rawLength() as ExitCode
+	return try bytes.rawLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -927,6 +968,7 @@ error E3185: <fragment>:4:15: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: error.a-bare-managed-read-in-an-array-extension-is-refused-at-the-field -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The bare spelling of the same field.
 
 ```maxon
@@ -947,12 +989,15 @@ error E3185: <fragment>:4:11: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: error.a-self-managed-read-in-a-string-extension-is-refused-at-the-field -->
+<!-- skip: minimaxon has no identity operator -->
+<!-- positions: moved -->
 A `String`'s buffer is the same raw surface.
 
 ```maxon
 extension String
 	function probe() returns bool
 		let m = self.managed
+		// TODO: minimaxon has no identity operator
 		return m is self.managed
 	end 'probe'
 end 'String'
@@ -971,20 +1016,21 @@ The twin that needs no raw surface: an extension that reads through `get`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 extension Array
-	function second() returns Element throws ArrayError
-		return try self.get(1)
+	function second() returns Element throws ArrayError where Element implements Copyable
+		return try self.get(1).clone()
 	end 'second'
 end 'Array'
 
 function main() returns ExitCode
-	let items = IntArray.create(0)
+	var items = IntArray.create(0)
 	items.push(3)
 	items.push(9)
 	let value = try items.second() otherwise return 1
-	return value as ExitCode
+	return try value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

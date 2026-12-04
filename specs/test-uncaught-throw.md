@@ -243,6 +243,7 @@ error E3059: specs/test-uncaught-throw/error.function-does-not-relax.maxon:16:2:
 ```
 
 <!-- test: error.closure-in-a-test-is-not-a-test -->
+<!-- positions: moved -->
 A closure inside a test body is a separate function, and a function type cannot express `throws`
 (E3101) — so there is no error channel to relax and a bare `try` inside one is refused, exactly as
 it is anywhere else. The relaxation does not follow the `test` keyword down into nested functions.
@@ -257,6 +258,7 @@ function lookup() returns Tally throws ApiError
 end 'lookup'
 
 typealias Tally = int(0 to 100)
+
 typealias Producer = function() returns Tally
 
 function callIt(produce Producer) returns Tally
@@ -348,7 +350,6 @@ function lookup(hit bool) returns Tally throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return 7
 end 'lookup'
 
@@ -381,7 +382,6 @@ function lookup(hit bool) returns Tally throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return 7
 end 'lookup'
 
@@ -452,7 +452,6 @@ type Point implements Digest
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
 		end 'small'
-
 		return self.x
 	end 'digest'
 end 'Point'
@@ -489,11 +488,9 @@ end 'WorkError'
 
 function mayFail(succeed bool) returns Integer throws WorkError
 	Scheduler.yield()
-
 	if succeed 'ok'
 		return 10
 	end 'ok'
-
 	throw WorkError.failed
 end 'mayFail'
 
@@ -527,7 +524,6 @@ function count(hit bool) returns Tally throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return 3
 end 'count'
 
@@ -560,7 +556,6 @@ function count(hit bool) returns Tally throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return 12
 end 'count'
 
@@ -592,11 +587,9 @@ test 'counts up from a peeked bound'
 	let steps = [1, 2, 3]
 	let it = steps.cursor()
 	var total = 0 as FullRangeInt
-
 	for i in it.peek(1) upto 4 'each'
 		total = total + i
 	end 'each'
-
 	Expect.equal(total, expected: 5)
 end 'counts up from a peeked bound'
 
@@ -622,22 +615,18 @@ end 'WorkError'
 
 function start(succeed bool) returns Integer throws WorkError
 	Scheduler.yield()
-
 	if succeed 'ok'
 		return 2
 	end 'ok'
-
 	throw WorkError.failed
 end 'start'
 
 test 'counts up from an awaited bound'
 	let p = async start(true)
 	var total = 0 as Integer
-
 	for i in await p upto 5 'each'
 		total = total + i
 	end 'each'
-
 	Expect.equal(total, expected: 9)
 end 'counts up from an awaited bound'
 
@@ -677,11 +666,9 @@ end 'Holder'
 
 function make(succeed bool) returns Holder throws WorkError
 	Scheduler.yield()
-
 	if succeed 'ok'
 		return Holder.create(3)
 	end 'ok'
-
 	throw WorkError.failed
 end 'make'
 
@@ -705,6 +692,7 @@ cursor, so the TRUE arm's throwing call takes the test body's implied handler ex
 ```maxon
 // --- file: suite.maxtest
 typealias Tally = int(0 to 100)
+
 typealias TallyArray = Array with Tally
 
 enum ApiError implements Error
@@ -715,8 +703,7 @@ function items(hit bool) returns TallyArray throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
-	let found = TallyArray.create(0)
+	var found = TallyArray.create(0)
 	found.push(1)
 	found.push(2)
 	return found
@@ -725,11 +712,9 @@ end 'items'
 test 'walks the chosen items'
 	let useFirst = true
 	var total = 0 as Tally
-
 	for x in items(true) if useFirst else items(true) 'each'
 		total = total + x
 	end 'each'
-
 	Expect.equal(total, expected: 3)
 end 'walks the chosen items'
 
@@ -755,7 +740,6 @@ function first(hit bool) returns RangeBound throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return 2
 end 'first'
 
@@ -763,7 +747,6 @@ function last(hit bool) returns RangeBound throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return 5
 end 'last'
 
@@ -795,14 +778,12 @@ end 'Level'
 typealias LevelArray = Array with Level
 
 test 'counts up from a stored level'
-	let levels = LevelArray.create(0)
+	var levels = LevelArray.create(0)
 	levels.push(Level.high)
 	var total = 0 as FullRangeInt
-
 	for i in levels.get(0).rawValue upto 4 'each'
 		total = total + i
 	end 'each'
-
 	Expect.equal(total, expected: 5)
 end 'counts up from a stored level'
 
@@ -821,15 +802,14 @@ absorbs it: the loop runs zero trips and the test goes on. The implied handler m
 ```maxon
 // --- file: suite.maxtest
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 test 'an empty traversal runs no trips'
 	var total = 0 as Integer
-
-	for (_, value) in IntArray.create(0).withIterator() 'each'
+	for (_, value) in IntArray.create(0).enumerated() 'each'
 		total = total + value
 	end 'each'
-
 	Expect.equal(total, expected: 0)
 end 'an empty traversal runs no trips'
 
@@ -848,15 +828,14 @@ the empty collection's `IterationError` and runs zero trips.
 ```maxon
 // --- file: suite.maxtest
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 test 'an empty parenthesized traversal runs no trips'
 	var total = 0 as Integer
-
-	for (_, value) in (IntArray.create(0).withIterator()) 'each'
+	for (_, value) in IntArray.create(0).enumerated() 'each'
 		total = total + value
 	end 'each'
-
 	Expect.equal(total, expected: 0)
 end 'an empty parenthesized traversal runs no trips'
 
@@ -875,6 +854,7 @@ range's lower bound, so it takes the test body's implied handler.
 ```maxon
 // --- file: suite.maxtest
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
 
 enum ApiError implements Error
@@ -885,17 +865,14 @@ function first(hit bool) returns Integer throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return 2
 end 'first'
 
 test 'counts up from a cast bound'
 	var total = 0 as Small
-
 	for i in first(true) as Small upto 5 'each'
 		total = total + i
 	end 'each'
-
 	Expect.equal(total, expected: 9)
 end 'counts up from a cast bound'
 
@@ -937,7 +914,6 @@ function make(hit bool) returns Holder throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
 	return Holder.create(3)
 end 'make'
 
@@ -955,6 +931,7 @@ end 'main'
 ```
 
 <!-- test: error.implied-try-closure-still-needs-try -->
+<!-- positions: moved -->
 The implied `try` belongs to the test body alone. A closure inside it is a separate function with no
 error channel, so a bare throwing call there is still E3057.
 ```maxon
@@ -968,6 +945,7 @@ function lookup() returns Tally throws ApiError
 end 'lookup'
 
 typealias Tally = int(0 to 100)
+
 typealias Producer = function() returns Tally
 
 function callIt(produce Producer) returns Tally
@@ -994,7 +972,9 @@ error.
 ```maxon
 // --- file: suite.maxtest
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Scores = Array with Integer
 
 enum ApiError implements Error
@@ -1005,8 +985,7 @@ function items(hit bool) returns IntArray throws ApiError
 	if not hit 'miss'
 		throw ApiError.notFound
 	end 'miss'
-
-	let found = IntArray.create(0)
+	var found = IntArray.create(0)
 	found.push(4)
 	found.push(5)
 	return found
@@ -1033,7 +1012,9 @@ group produces and the author's `otherwise` owns its divide-by-zero.
 ```maxon
 // --- file: suite.maxtest
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Wide = int(-1000000000000 to 1000000000000)
 
 test 'divides by a counted value'
@@ -1057,16 +1038,16 @@ its cursor: the rebrand emits no op, so the loop absorbs the empty collection's 
 ```maxon
 // --- file: suite.maxtest
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Walk = ArrayIterator with Integer
 
 test 'an empty rebranded traversal runs no trips'
 	var total = 0 as Integer
-
 	for x in IntArray.create(0).cursor() as Walk 'each'
 		total = total + x
 	end 'each'
-
 	Expect.equal(total, expected: 0)
 end 'an empty rebranded traversal runs no trips'
 

@@ -230,7 +230,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 1.5 if true else 2.5
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -246,7 +246,7 @@ true the float branch is selected, so `trunc(1.0)` is 1.
 function main() returns ExitCode
 	let c = true
 	let x = 1.0 if c else 2
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -292,10 +292,10 @@ function main() returns ExitCode
 	var i = 0 as FullRangeInt
 	while i < 3 'l'
 		let x = 5 if i > 0 else 9
-		total = total + x
+		total = try total + x otherwise panic("out of range")
 		i = i + 1
 	end 'l'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -423,7 +423,7 @@ extension Bounded
 	end 'pickSmaller'
 
 	function describe() returns Small
-		return self.hi() - self.lo()
+		return try self.hi() - self.lo() otherwise panic("out of range")
 	end 'describe'
 end 'Bounded'
 
@@ -456,6 +456,8 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.unused-loopvar-before-ternary -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 
 Regression: a postfix ternary appearing downstream of an inner-loop
 `try ... otherwise` (which allocates a `try_N.merge` block) inside an
@@ -468,6 +470,7 @@ function body.
 
 ```maxon
 typealias Idx = int(i64.min to i64.max)
+
 typealias IdxList = List with Idx
 
 function splice(lst IdxList, anchor Idx, after bool)
@@ -646,14 +649,14 @@ type Entry
 	export var kind as Kind
 
 	static function create(kind Kind) returns Self
-		return Self{kind: kind}
+		return Self{kind: kind.clone()}
 	end 'create'
 end 'Entry'
 
 function remapKind(k Kind) returns Kind
 	return match k 'r'
 		none gives Kind.none
-		value(inner) gives Kind.value(inner + 1)
+		value(inner) gives Kind.value(try inner + 1 otherwise panic("out of range"))
 	end 'r'
 end 'remapKind'
 
@@ -701,14 +704,14 @@ type Entry
 	export var kind as Kind
 
 	static function create(kind Kind) returns Self
-		return Self{kind: kind}
+		return Self{kind: kind.clone()}
 	end 'create'
 end 'Entry'
 
 function remapKind(k Kind) returns Kind
 	return match k 'r'
 		none gives Kind.none
-		value(inner) gives Kind.value(inner + 1)
+		value(inner) gives Kind.value(try inner + 1 otherwise panic("out of range"))
 	end 'r'
 end 'remapKind'
 
@@ -747,7 +750,7 @@ end 'Kind'
 function remapKind(k Kind) returns Kind
 	return match k 'r'
 		none gives Kind.none
-		value(inner) gives Kind.value(inner + 1)
+		value(inner) gives Kind.value(try inner + 1 otherwise panic("out of range"))
 	end 'r'
 end 'remapKind'
 
@@ -786,7 +789,7 @@ end 'Kind'
 function remapKind(k Kind) returns Kind
 	return match k 'r'
 		none gives Kind.none
-		value(inner) gives Kind.value(inner + 1)
+		value(inner) gives Kind.value(try inner + 1 otherwise panic("out of range"))
 	end 'r'
 end 'remapKind'
 
@@ -830,14 +833,14 @@ type Entry
 	export var kind as Kind
 
 	static function create(kind Kind) returns Self
-		return Self{kind: kind}
+		return Self{kind: kind.clone()}
 	end 'create'
 end 'Entry'
 
 function remapKind(k Kind) returns Kind
 	return match k 'r'
 		none gives Kind.none
-		value(inner) gives Kind.value(inner + 1)
+		value(inner) gives Kind.value(try inner + 1 otherwise panic("out of range"))
 	end 'r'
 end 'remapKind'
 
@@ -865,6 +868,7 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.ownership.immutable-binding-arms-are-co-owned -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### An arm reading an IMMUTABLE binding CO-OWNS it — the binding stays readable
 ⭐⭐ **THE MERGE ASKS THE SAME QUESTION `try … otherwise <binding>` ANSWERS.** An arm whose value IS an immutable binding's own value hands the phi a reference
 the binding still owes a drop for, so the phi must take a SECOND one — exactly what
@@ -900,6 +904,7 @@ the `Array` the standard library declares / the `type Array` this program declar
 ```
 
 <!-- test: ternary-expression.ownership.immutable-arm-merged-with-a-fresh-temp -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### One immutable-binding arm, one FRESH arm — one edge increfs, the other transfers
 The two edges owe the phi its single reference by different routes: the binding's edge takes a
 SECOND reference (the binding keeps its own and drops it at scope exit), while the fresh
@@ -930,6 +935,7 @@ held b padded out long enough to be a real heap allocation | held b padded out l
 ```
 
 <!-- test: ternary-expression.ownership.immutable-arm-inside-a-loop -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### The co-owning arm is not held to a LOOP refusal that only a move earns
 ⭐ **A REFUSAL WHOSE PREMISE IS THE MOVE.** `poisonOwningBinding` refuses a move of a binding declared
 outside the innermost loop — the back edge would re-move it next iteration and a `break` would leave it
@@ -987,6 +993,7 @@ error E3102: <fragment>:13:8: use of moved value 't': its ownership moved to ano
 ```
 
 <!-- test: ternary-expression.error.owned-string-arm-undeclared-call -->
+<!-- positions: moved -->
 ### An owned-String arm merged with an undeclared-call arm still reports the call error
 The owned interpolation arm makes the result phi owned, so the false arm is routed through the
 same borrowed-give promotion. Its value is UNRESOLVED (a call no file declares), which is not a
@@ -1002,6 +1009,7 @@ function main() returns ExitCode
 	let s = pick(5, c: true)
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -1026,14 +1034,14 @@ type Entry
 	export var kind as Kind
 
 	static function create(kind Kind) returns Self
-		return Self{kind: kind}
+		return Self{kind: kind.clone()}
 	end 'create'
 end 'Entry'
 
 function remapKind(k Kind) returns Kind
 	return match k 'r'
 		none gives Kind.none
-		value(inner) gives Kind.value(inner + 1)
+		value(inner) gives Kind.value(try inner + 1 otherwise panic("out of range"))
 	end 'r'
 end 'remapKind'
 
@@ -1046,10 +1054,10 @@ end 'record'
 
 function main() returns ExitCode
 	let e = Entry.create(Kind.value(3))
-	let out = KindArray.create(0)
+	var out = KindArray.create(0)
 	let identity = true
 	out.push(e.kind if identity else remapKind(e.kind))
-	print("{record(try out.get(0) otherwise Kind.none)}")
+	print("{record(out.get(0))}")
 	return 0
 end 'main'
 ```
@@ -1084,18 +1092,19 @@ The idiomatic use of the form. If the unselected arm ran, the out-of-range cast 
 a range-check panic instead of answering.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
 
 function clampOrGuard(useDefault bool, big Integer) returns Integer
 	// `big as Small` range-check-panics for big > 10; it sits in the arm that
 	// `useDefault` does NOT select, so it must never run.
-	return 5 if useDefault else (big as Small)
+	return 5 if useDefault else (try big as Small otherwise panic("out of range"))
 end 'clampOrGuard'
 
 function main() returns ExitCode
 	let guarded = clampOrGuard(true, big: 1000) // the cast is in the arm NOT selected
 	let direct = clampOrGuard(false, big: 7)
-	return (guarded + direct) as ExitCode
+	return try (guarded + direct) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1105,8 +1114,8 @@ end 'main'
 <!-- test: ternary-expression.elision.false-arm-not-evaluated -->
 ### The false arm is not evaluated when the condition is true
 ```maxon
-function track(result Integer, count mutable Integer) returns Integer
-	count = count + 1
+function track(result Integer, mutates count Integer) returns Integer
+	count = try count + 1 otherwise panic("out of range")
 	return result
 end 'track'
 
@@ -1118,7 +1127,7 @@ function main() returns ExitCode
 	if x != 7 'v'
 		return 99
 	end 'v'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1128,8 +1137,8 @@ end 'main'
 <!-- test: ternary-expression.elision.true-arm-not-evaluated -->
 ### The true arm is not evaluated when the condition is false
 ```maxon
-function track(result Integer, count mutable Integer) returns Integer
-	count = count + 1
+function track(result Integer, mutates count Integer) returns Integer
+	count = try count + 1 otherwise panic("out of range")
 	return result
 end 'track'
 
@@ -1141,7 +1150,7 @@ function main() returns ExitCode
 	if x != 7 'v'
 		return 99
 	end 'v'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1152,8 +1161,8 @@ end 'main'
 ### The selected arm IS evaluated — exactly once, not zero times and not twice
 The counterpart direction: elision must not become elimination.
 ```maxon
-function track(result Integer, count mutable Integer) returns Integer
-	count = count + 1
+function track(result Integer, mutates count Integer) returns Integer
+	count = try count + 1 otherwise panic("out of range")
 	return result
 end 'track'
 
@@ -1165,7 +1174,7 @@ function main() returns ExitCode
 	if x != 4 'v'
 		return 99
 	end 'v'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1175,8 +1184,8 @@ end 'main'
 <!-- test: ternary-expression.elision.chained-evaluates-only-the-winner -->
 ### In a chain, every arm but the winner is skipped
 ```maxon
-function track(result Integer, count mutable Integer) returns Integer
-	count = count + 1
+function track(result Integer, mutates count Integer) returns Integer
+	count = try count + 1 otherwise panic("out of range")
 	return result
 end 'track'
 
@@ -1189,7 +1198,7 @@ function main() returns ExitCode
 	if x != 2 'v'
 		return 99
 	end 'v'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1199,8 +1208,8 @@ end 'main'
 <!-- test: ternary-expression.elision.condition-always-evaluated -->
 ### The condition itself is always evaluated, exactly once
 ```maxon
-function pick(count mutable FullRangeInt) returns bool
-	count = count + 1
+function pick(mutates count FullRangeInt) returns bool
+	count = try count + 1 otherwise panic("out of range")
 	return false
 end 'pick'
 
@@ -1210,7 +1219,7 @@ function main() returns ExitCode
 	if x != 2 'v'
 		return 99
 	end 'v'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1259,7 +1268,7 @@ type Counter
 	end 'create'
 
 	function bump() returns Integer
-		return self.n + 1
+		return try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 
 	function pick(threshold Integer) returns Integer
@@ -1270,7 +1279,7 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(5)
-	return c.pick(1)
+	return try c.pick(1) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1292,7 +1301,7 @@ type Counter
 	end 'create'
 
 	function bump() returns Integer
-		return self.n + 1
+		return try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 
 	function pick(threshold Integer) returns Integer
@@ -1303,7 +1312,7 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(5)
-	return c.pick(99)
+	return try c.pick(99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1319,17 +1328,17 @@ nothing downstream can recover it and `let h = ...` fails to compile.
 typealias Integer = int(i64.min to i64.max)
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function trp(n Integer) returns Integer
-	return n * 3
+	return try n * 3 otherwise panic("out of range")
 end 'trp'
 
 function main() returns ExitCode
 	let c = 1
 	let h = dbl if c > 0 else trp
-	return h(21)
+	return try h(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1344,16 +1353,16 @@ into a call.
 typealias Integer = int(i64.min to i64.max)
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function trp(n Integer) returns Integer
-	return n * 3
+	return try n * 3 otherwise panic("out of range")
 end 'trp'
 
 function main() returns ExitCode
 	let c = 0
-	return (dbl if c > 0 else trp)(14)
+	return try (dbl if c > 0 else trp)(14) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1361,6 +1370,7 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.function-arm-signature-mismatch -->
+<!-- positions: moved -->
 ### The two function arms must have the SAME signature
 The merged slot holds one signature and either arm may end up in it, so a caller checked
 against one arm's signature could be handed the other's.
@@ -1368,11 +1378,11 @@ against one arm's signature could be handed the other's.
 typealias Integer = int(i64.min to i64.max)
 
 function unary(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'unary'
 
 function binary(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'binary'
 
 function main() returns ExitCode
@@ -1402,11 +1412,11 @@ function main() returns ExitCode
 end 'main'
 
 function unary(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'unary'
 
 function binary(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'binary'
 ```
 ```maxoncstderr
@@ -1414,6 +1424,7 @@ error E2028: specs/ternary-expression/ternary-expression.error.function-arm-sign
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-reads -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by the TRUE arm
 The condition runs first but parses second, so the true arm's read of `u` is parsed before the condition's
 call hands `u` to `idUT`, which keeps it. The refusal is the one the same condition hoisted into a `let` earns
@@ -1427,7 +1438,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1446,14 +1457,14 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = (u if lg(peekUT(idUT(u))) != 0 else UT.none)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -1462,6 +1473,7 @@ error E3102: <fragment>:34:11: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-reads-hoisted -->
+<!-- positions: moved -->
 ### The hoisted control: the keep is made before the conditional
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1471,7 +1483,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1490,7 +1502,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -1498,7 +1510,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let t = lg(peekUT(idUT(u)))
 	let c = (u if t != 0 else UT.none)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -1568,7 +1580,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1587,14 +1599,14 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = (idUT(u) if lg(peekUT(u)) != 0 else UT.none)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -1603,6 +1615,7 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.outer-condition-keeps-inner-arm-reads -->
+<!-- positions: moved -->
 ### A keep in an OUTER condition is seen by a read in a nested conditional's arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1612,7 +1625,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1631,14 +1644,14 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = ((u if lg(1) != 0 else UT.none) if lg(peekUT(idUT(u))) != 0 else UT.none)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -1647,6 +1660,7 @@ error E3102: <fragment>:34:12: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.inner-condition-keeps-inner-arm-reads -->
+<!-- positions: moved -->
 ### A keep in a nested conditional's own condition is seen by that conditional's true arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1656,7 +1670,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1675,14 +1689,14 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = ((u if lg(peekUT(idUT(u))) != 0 else UT.none) if lg(1) != 0 else UT.none)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -1691,6 +1705,7 @@ error E3102: <fragment>:34:12: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-closure-captures -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a closure the TRUE arm builds over the kept value
 The closure literal captures `u` by value, which is a read of `u`; the condition's call keeps `u` first.
 ```maxon
@@ -1701,7 +1716,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1720,14 +1735,14 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let f = (function() gives peekUT(u)) if lg(peekUT(idUT(u))) != 0 else (function() gives lg(0))
-	return f()
+	return try f() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1735,11 +1750,12 @@ error E3102: <fragment>:34:35: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-field-read -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a field read in the TRUE arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1755,14 +1771,14 @@ function peekTk(x Tk) returns Num
 	return x.n
 end 'peekTk'
 
-function idTk(x Tk) returns Tk
+function idTk(consumes x Tk) returns Tk
 	return x
 end 'idTk'
 
 function main() returns ExitCode
 	let u = Tk.create(1)
 	let r = u.n if lg(peekTk(idTk(u))) != 0 else 0
-	return r
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1770,11 +1786,12 @@ error E3102: <fragment>:26:10: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-method-call -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a method call in the TRUE arm
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1794,14 +1811,14 @@ function peekTk(x Tk) returns Num
 	return x.n
 end 'peekTk'
 
-function idTk(x Tk) returns Tk
+function idTk(consumes x Tk) returns Tk
 	return x
 end 'idTk'
 
 function main() returns ExitCode
 	let u = Tk.create(1)
 	let r = u.peek() if lg(peekTk(idTk(u))) != 0 else 0
-	return r
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1809,6 +1826,8 @@ error E3102: <fragment>:30:10: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-lends-then-arm-reads-scalar -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 ### A lend made in the CONDITION is seen by a scalar read in the TRUE arm
 The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the true arm
@@ -1816,10 +1835,9 @@ reads it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
 	n = n + 1
-
 	return k
 end 'bump'
 
@@ -1841,6 +1859,7 @@ error E3102: <fragment>:19:10: use of moved value 'n': it is lent to the corouti
 ```
 
 <!-- test: ternary-expression.arm-local-binding-moved-inside-the-true-arm -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 ### A binding the TRUE arm declares and moves is not the ternary's to re-check
 The arm's `match` binds `t`, reads `t.n`, then hands `t` to a closure that captures it. `t` ends with the arm, so
 the condition that runs first has nothing to say about it.
@@ -1854,7 +1873,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1876,6 +1895,7 @@ end 'add'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(7))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let n = (match u 'm'
 		none gives 0
 		have(t) gives add(t.n, b: run(function() gives t.n))
@@ -1888,6 +1908,8 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-statement-reads -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read in a statement nested in the TRUE arm
 The true arm is a `try` whose handler block holds a `print`. The statement runs inside the arm, after the condition's call kept `u`, so its read of `u` is the use after the move that the hoisted control earns for the same condition made before the conditional.
 ```maxon
@@ -1898,7 +1920,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1929,12 +1951,12 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		print("{peekUT(u)}\n")
 		return 0
@@ -1943,7 +1965,7 @@ function probe(k Num) returns Num
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -1952,6 +1974,8 @@ error E3102: <fragment>:47:18: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-statement-reads-hoisted -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 ### The hoisted control: the keep is made before the conditional
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1961,7 +1985,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1992,13 +2016,13 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
 	let t = lg(peekUT(idUT(u)))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		print("{peekUT(u)}\n")
 		return 0
@@ -2007,7 +2031,7 @@ function probe(k Num) returns Num
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -2016,6 +2040,8 @@ error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-return-reads -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a `return` nested in the TRUE arm
 The read is inside the nested statement itself, and the statement is a `return`.
 ```maxon
@@ -2026,7 +2052,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2057,12 +2083,12 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		return peekUT(u)
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
@@ -2070,7 +2096,7 @@ function probe(k Num) returns Num
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -2079,6 +2105,8 @@ error E3102: <fragment>:47:17: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-read-before-nested-statement -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read that precedes the TRUE arm's nested statement
 The `try`'s call reads `u` before the handler block's statement is entered.
 ```maxon
@@ -2089,7 +2117,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2120,12 +2148,12 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(peekUT(u)) otherwise 'h'
 		return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
@@ -2133,7 +2161,7 @@ function probe(k Num) returns Num
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -2142,6 +2170,8 @@ error E3102: <fragment>:46:30: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-if-reads -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read in an `if` nested in the TRUE arm
 The handler block holds an `if` whose body reads `u`.
 ```maxon
@@ -2152,7 +2182,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2183,24 +2213,22 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		if k > 0 'positive'
 			return peekUT(u)
-		end 'positive'
-
-		return 0
+		end 'positive' return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
 	return c
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -2209,6 +2237,8 @@ error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-while-reads -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 ### A keep made in the CONDITION is seen by a read in a `while` nested in the TRUE arm
 The handler block holds a `while` whose body reads `u`.
 ```maxon
@@ -2219,7 +2249,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2250,24 +2280,22 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		while k > 0 'spin'
 			return peekUT(u)
-		end 'spin'
-
-		return 0
+		end 'spin' return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
 	return c
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -2276,6 +2304,8 @@ error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-nested-then-arm-statement-reads -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 ### A keep made in the OUTER condition is seen by a statement nested in a nested conditional's TRUE arm
 The inner conditional's true arm is the `try` whose handler block reads `u`; the outer condition keeps it.
 ```maxon
@@ -2286,7 +2316,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2317,12 +2347,12 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = ((try mayFail(k) otherwise 'h'
 		print("{peekUT(u)}\n")
 		return 0
@@ -2331,7 +2361,7 @@ function probe(k Num) returns Num
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -2340,6 +2370,7 @@ error E3102: <fragment>:47:18: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: ternary-expression.arm-local-binding-read-in-nested-statement -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 ### A binding the TRUE arm's nested statements declare is not the conditional's to re-check
 The handler block binds `local` and reads it inside an `if`; the condition that runs first keeps `u`, and has nothing to say about `local`.
 ```maxon
@@ -2350,7 +2381,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2381,26 +2412,23 @@ function mayFail(k Num) returns Num throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		let local = UT.have(Tk.create(2))
-
 		if k > 0 'positive'
 			return peekUT(local)
-		end 'positive'
-
-		return 0
+		end 'positive' return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
 	return c
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```
@@ -2409,6 +2437,8 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.condition-lends-then-arm-statement-reads -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 ### A lend made in the CONDITION is seen by a read in a statement nested in the TRUE arm
 The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the `print` in the
@@ -2424,14 +2454,12 @@ function mayFail(k Tally) returns Tally throws Oops
 	if k > 100 'big'
 		throw Oops.bad
 	end 'big'
-
 	return k
 end 'mayFail'
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
 	n = n + 1
-
 	return k
 end 'bump'
 
@@ -2443,6 +2471,7 @@ end 'started'
 
 function probe(k Tally) returns Tally
 	var n = 5 as Tally
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		print("{n}\n")
 		return 0
@@ -2451,7 +2480,7 @@ function probe(k Tally) returns Tally
 end 'probe'
 
 function main() returns ExitCode
-	let _ = probe(1)
+	_ = probe(1)
 	return 0
 end 'main'
 ```

@@ -1,0 +1,66 @@
+// The target table's rules on a small table, and the declarations generated from it.
+
+let smallOs = "os\tlinux\tLinux\telf\tsyscalls\t-\t/\tTMPDIR\t/tmp\tHOME\t-\n"
+
+let smallTarget = "target\ttoy\tyes\t16\tsp\nregisters\ttoy\tgeneral\ta b c sp\nregisters\ttoy\tvector\tv0 v1\nlist\ttoy\tkept\tc v1\n"
+
+let smallInternal = "convention\ttoy\t-\tinternal\ta\tv0\tb\tv0\t-\t-\t-\t0\tregisters\t@kept\ta b v0\tthe toy's own\n"
+
+let smallSystem = "system\ttoy\tlinux\tfsWord\tyes\n"
+
+let smallHost = "convention\ttoy\tlinux\thost\ta\t-\tb\t-\t-\t-\t-\t0\tregisters\tc v1\ta b v0\tthe toy's host\n"
+
+let smallSyscall = "convention\ttoy\tlinux\tsyscall\ta\t-\tb\t-\t-\t-\tb\t0\tregisters\tc v1\ta b v0\tthe toy's kernel\n"
+
+function smallTable() returns String
+	return "{smallOs}{smallTarget}{smallInternal}{smallSystem}{smallHost}{smallSyscall}"
+end 'smallTable'
+
+// tableProblem is the refusal of a table's text, or empty where it generates.
+function tableProblem(src String) returns String
+	_ = try generate(src) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'tableProblem'
+
+function expectProblem(src String, want String, what String)
+	let got = tableProblem(src)
+	if want == "" and got != "" then panic("{what}: {got}")
+	if want != "" and not got.contains(want) then panic("{what}: problem {output.quoted(got)}, want one naming {output.quoted(want)}")
+end 'expectProblem'
+
+// regsOf is the declarations generated for the toy target of the table.
+function regsOf(src String) returns String
+	let outs = try generate(src) otherwise panic("a good table was refused: {tableProblem(src)}")
+	for o in outs 'outs'
+		if o.path == "maxon-bin/backend/regs_toy_gen.maxon" then return o.code.clone()
+	end 'outs'
+	panic("no declarations of the toy target")
+end 'regsOf'
+
+test 'a small table generates its target model and its declarations'
+	expectProblem(smallTable(), want: "", what: "the small table")
+	let regs = regsOf(smallTable())
+	if not regs.contains("export let toyFirstVector = 4\n") then panic("first vector: {regs}")
+	if not regs.contains("export function toyInternalCalleeSaved() returns RegMask\n\treturn 0x24\n") then panic("a list's registers: {regs}")
+	if not regs.contains("\t\tlinux gives toyLinuxSyscallNumber\n") then panic("the system call's number by system: {regs}")
+	if not regs.contains("\t\tlinux gives ToyThreadContext.fsWord\n") then panic("the thread's context: {regs}")
+end 'a small table generates its target model and its declarations'
+
+test 'a row the table cannot read is refused at its line'
+	expectProblem("{smallTable()}frob\tx\n", want: ":10: \"frob\" is no kind of row", what: "an unknown kind")
+	expectProblem("{smallTable()}system\ttoy\tlinux\n", want: "a system row has 5 tab-separated columns, found 3", what: "a short row")
+	expectProblem("{smallTable()}registers\tnone\tgeneral\tx\n", want: "none is no target", what: "a row of no target")
+	expectProblem("{smallOs}{smallTarget}{smallInternal}{smallHost}", want: "toy has no system row of linux", what: "a convention of a system the target does not run")
+	expectProblem("{smallOs}{smallTarget}{smallSystem}{smallHost}{smallSyscall}", want: "toy has no internal convention", what: "no internal convention")
+	expectProblem("{smallOs}{smallTarget}{smallInternal.replace("@kept", with: "@lost")}{smallSystem}{smallHost}{smallSyscall}", want: "@lost is no list", what: "an unknown list")
+	expectProblem("{smallOs}{smallOs}{smallTarget}", want: "the os linux is declared twice", what: "a system twice")
+end 'a row the table cannot read is refused at its line'
+
+test 'a target whose table contradicts itself is refused in the words of the generator'
+	expectProblem("{smallOs}{smallTarget}{smallInternal}{smallSystem}{smallHost}", want: "toy on Linux: a system has a system call convention exactly when its programs reach it by system calls", what: "no system call convention")
+	expectProblem(smallTable().replace("@kept\ta b v0\tthe toy's own", with: "@kept\ta v0\tthe toy's own"), want: "toy toyInternal: the callee-saved, caller-saved and reserved registers do not split the register file", what: "a register of no set")
+	expectProblem(smallTable().replace("\tfsWord\t", with: "\t-\t"), want: "toy on Linux: no ThreadContext", what: "no thread context")
+	expectProblem(smallTable().replace("internal\ta\tv0\tb", with: "internal\ta\tv0\tz"), want: "toy: z is no register", what: "an unknown register")
+end 'a target whose table contradicts itself is refused in the words of the generator'

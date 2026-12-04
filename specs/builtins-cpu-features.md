@@ -48,11 +48,9 @@ answer permits.
 function main() returns ExitCode
 	let usable = __Builtins.cpuHasAes()
 	let again = not not __Builtins.cpuHasAes()
-
 	if usable == again and not (usable and not again) 'consistent'
 		print("a bool\n")
 	end 'consistent'
-
 	return 0
 end 'main'
 ```
@@ -71,7 +69,6 @@ function main() returns ExitCode
 	let first = __Builtins.cpuHasAes()
 	let second = __Builtins.cpuHasAes()
 	let third = __Builtins.cpuHasAes()
-
 	print("{first == second and second == third}\n")
 	return 0
 end 'main'
@@ -95,7 +92,6 @@ function main() returns ExitCode
 	#else
 		let expected = false
 	#endif
-
 	print("{__Builtins.cpuHasAes() == expected}\n")
 	return 0
 end 'main'
@@ -198,11 +194,9 @@ function main() returns ExitCode
 	let first = __Builtins.cpuHasSha()
 	let second = not not __Builtins.cpuHasSha()
 	let third = __Builtins.cpuHasSha()
-
 	if first == second and not (first and not second) 'consistent'
 		print("a bool\n")
 	end 'consistent'
-
 	print("{first == second and second == third}\n")
 	return 0
 end 'main'

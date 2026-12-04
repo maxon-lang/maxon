@@ -1,0 +1,163 @@
+// The registers of a target by their numbers, and the check that a target's table does not contradict itself.
+
+// RegBits is a set of registers of a target's register file, a bit per number.
+typealias RegBits = bits(64)
+
+// maskBits is how many registers a RegBits holds.
+let maskBits = 64 as Count
+
+// CheckError is a target whose table contradicts itself.
+export union CheckError implements Error
+	notRegister(target String, name String)
+	notGeneral(target String, name String)
+	classOrder(target String, name String)
+	pastMask(target String)
+	syscallReach(target String, system String)
+	notSplit(target String, prefix String)
+	numberRegister(target String, prefix String)
+	floatResult(target String, prefix String)
+	notVector(target String, prefix String, name String)
+	notCallerSaved(target String, prefix String, name String)
+	secondResult(target String, prefix String)
+	errorFlag(target String, prefix String)
+	noThreadContext(target String, system String)
+
+	export function text() returns String
+		return match self 'error'
+			notRegister(target, name) gives "{target}: {name} is no register"
+			notGeneral(target, name) gives "{target}: {name} passes a word but is no general register"
+			classOrder(target, name) gives "{target}: {name} comes after a register of a later class"
+			pastMask(target) gives "{target}: a register file past the 64 bits of a mask"
+			syscallReach(target, system) gives "{target} on {system}: a system has a system call convention exactly when its programs reach it by system calls"
+			notSplit(target, prefix) gives "{target} {prefix}: the callee-saved, caller-saved and reserved registers do not split the register file"
+			numberRegister(target, prefix) gives "{target} {prefix}: a system call's number is in a register it may lose that passes no argument, and it passes no float"
+			floatResult(target, prefix) gives "{target} {prefix}: a convention has float arguments exactly when it has a float result"
+			notVector(target, prefix, name) gives "{target} {prefix}: {name} passes a float but is no vector register"
+			notCallerSaved(target, prefix, name) gives "{target} {prefix}: {name} passes a value but is not caller-saved"
+			secondResult(target, prefix) gives "{target} {prefix}: the second word of a String result shares a register with the result or the error flag"
+			errorFlag(target, prefix) gives "{target} {prefix}: the error flag shares a register with a value"
+			noThreadContext(target, system) gives "{target} on {system}: no ThreadContext"
+		end 'error'
+	end 'text'
+end 'CheckError'
+
+// registerNumber is a register's number in the target's register file.
+function registerNumber(t Target, name String) returns Count throws CheckError
+	for (i, r) in t.registers.enumerated() 'registers'
+		if r.name == name then return i
+	end 'registers'
+	throw CheckError.notRegister(t.name.clone(), name: name.clone())
+end 'registerNumber'
+
+// mask is the set of the named registers.
+function mask(t Target, names StringArray) returns RegBits throws CheckError
+	var m = 0 as RegBits
+	for name in names 'names'
+		let i = try registerNumber(t, name: name)
+		m = m or bit(i)
+	end 'names'
+	return m
+end 'mask'
+
+// maskOf is the set of one register.
+function maskOf(t Target, name String) returns RegBits throws CheckError
+	return bit(try registerNumber(t, name: name))
+end 'maskOf'
+
+// bit is the set of the register numbered i, empty past the bits of a set.
+function bit(i Count) returns RegBits
+	if i >= maskBits then return 0
+	return (1 as RegBits) shl i
+end 'bit'
+
+// names are the names of a target's registers of a class, in the order of the register file.
+function names(t Target, vector bool) returns StringArray
+	var out = StringArray.create(0)
+	for r in t.registers 'registers'
+		if r.vector == vector then out.push(r.name.clone())
+	end 'registers'
+	return out
+end 'names'
+
+// isVector is whether a register of a target is a vector register.
+function isVector(t Target, name String) returns bool throws CheckError
+	for r in t.registers 'registers'
+		if r.name == name then return r.vector
+	end 'registers'
+	throw CheckError.notRegister(t.name.clone(), name: name.clone())
+end 'isVector'
+
+// hasConvention is whether a target has a convention of a role on a system.
+function hasConvention(t Target, role Role, system String) returns bool
+	for c in t.conventions 'conventions'
+		if c.role == role and c.system == system then return true
+	end 'conventions'
+	return false
+end 'hasConvention'
+
+// generalRegister is the name of a general register in the backend's register enum, which a convention passes a value in.
+function generalRegister(t Target, name String) returns String throws CheckError
+	for r in t.registers 'registers'
+		if r.name != name then continue 'registers'
+		if r.vector then throw CheckError.notGeneral(t.name.clone(), name: name.clone())
+		return "{registerType(t)}.{name}"
+	end 'registers'
+	throw CheckError.notRegister(t.name.clone(), name: name.clone())
+end 'generalRegister'
+
+// registerType is the backend's enum of a target's general registers.
+function registerType(t Target) returns String
+	return "{output.upperFirst(t.name)}Register"
+end 'registerType'
+
+// checkTarget refuses a table that contradicts itself: a register file out of its classes' order, a convention whose saved
+// registers do not split the registers that are not reserved, or whose argument, result or error registers are not
+// registers it may leave holding anything.
+function checkTarget(t Target) throws CheckError
+	var vectorSeen = false
+	for r in t.registers 'order'
+		if vectorSeen and not r.vector then throw CheckError.classOrder(t.name.clone(), name: r.name.clone())
+		if r.vector then vectorSeen = true
+	end 'order'
+	if t.registers.count() > maskBits then throw CheckError.pastMask(t.name.clone())
+	for s in t.systems 'systems'
+		if (s.os.reach == syscallsWord) != hasConvention(t, role: Role.syscall, system: s.os.name) then throw CheckError.syscallReach(t.name.clone(), system: s.os.display.clone())
+	end 'systems'
+	let reserved = try mask(t, names: t.reserved)
+	let all = not (0 as RegBits) if t.registers.count() == maskBits else bit(t.registers.count()) - 1
+	for c in t.conventions 'conventions'
+		try checkConvention(t, c: c, reserved: reserved, all: all)
+	end 'conventions'
+end 'checkTarget'
+
+// checkConvention refuses a convention of a target that contradicts itself or the target's reserved registers.
+function checkConvention(t Target, c Convention, reserved RegBits, all RegBits) throws CheckError
+	let kept = try mask(t, names: c.calleeSaved)
+	let lost = try mask(t, names: c.callerSaved)
+	let none = 0 as RegBits
+	if (kept and lost) != none or (kept and reserved) != none or (lost and reserved) != none or (kept or lost or reserved) != all then throw CheckError.notSplit(t.name.clone(), prefix: c.prefix.clone())
+	if c.number != "" 'number'
+		let m = try maskOf(t, name: c.number)
+		if (m and lost) == none or c.args.contains(c.number) or c.floatArgs.count() > 0 then throw CheckError.numberRegister(t.name.clone(), prefix: c.prefix.clone())
+	end 'number'
+	if (c.floatArgs.count() == 0) != (c.floatResult == "") then throw CheckError.floatResult(t.name.clone(), prefix: c.prefix.clone())
+	var floats = c.floatArgs.clone()
+	if c.floatResult != "" then floats.push(c.floatResult.clone())
+	for name in floats 'floats'
+		if not (try isVector(t, name: name)) then throw CheckError.notVector(t.name.clone(), prefix: c.prefix.clone(), name: name.clone())
+	end 'floats'
+	var moved = c.args.clone()
+	for name in c.floatArgs 'floatArgs'
+		moved.push(name.clone())
+	end 'floatArgs'
+	moved.push(c.result.clone())
+	if c.floatResult != "" then moved.push(c.floatResult.clone())
+	if c.error != "" then moved.push(c.error.clone())
+	if c.secondResult != "" then moved.push(c.secondResult.clone())
+	for name in moved 'moved'
+		let m = try maskOf(t, name: name)
+		if (m and lost) == none then throw CheckError.notCallerSaved(t.name.clone(), prefix: c.prefix.clone(), name: name.clone())
+	end 'moved'
+	if c.secondResult != "" and (c.secondResult == c.result or c.secondResult == c.error) then throw CheckError.secondResult(t.name.clone(), prefix: c.prefix.clone())
+	if c.error != "" and (c.error == c.result or c.args.contains(c.error)) then throw CheckError.errorFlag(t.name.clone(), prefix: c.prefix.clone())
+end 'checkConvention'

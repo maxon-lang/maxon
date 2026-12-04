@@ -1,0 +1,425 @@
+// gate selfab compares two versions of the compiler by what each costs to build maxon-bin/ and by the run-time checks that the
+// compiler it makes still holds. It builds C1 of each version (the version's own seed builds maxon-bin/, so only the work the
+// compiler does differs, not the quality of the code that built it), then times a rebuild of maxon-bin/ with a warm build cache
+// after one module's source is touched, alternately on both, for a leaf module and for a low one, or with --full a build of
+// maxon-bin/ with the cache off. It reports the medians, their ratios, the share of the check in a build and the count of bounds
+// tests and empty-slot tests in the IR of the compiler (README, "Tools").
+
+let defaultRuns = 11
+
+// compilerName and outputName are the files each version's bin/ holds while the command runs.
+let compilerName = "selfab-c1"
+
+let outputName = "selfab-out"
+
+let binName = "bin"
+
+let cacheOff = "off"
+
+let irSuffix = ".ir"
+
+// usageText is what a refused command line is told.
+function usageText() returns String
+	var lines = StringArray.create(0)
+	lines.push("usage: gate selfab [--base=<git revision>] [--base-compiler=<C1 executable>] [--runs=N] [--full] [--root=.] [--note=TEXT]")
+	lines.push("  A is the version to compare with (default HEAD, built in a temporary worktree), B the working tree. Each is built as C1")
+	lines.push("  by its seed. Each is then copied, with its C1, into a temporary directory with a build cache of its own, built once to")
+	lines.push("  warm the cache, and N times (default 11) one comment line is written to a source file of the leaf module (driver) or of a")
+	lines.push("  low one (diag) and the rebuild of maxon-bin/ is timed, on both, interleaved with the order alternating. That makes two ratios,")
+	lines.push("  one for each module. The checkout is not touched.")
+	lines.push("  --full times a build of maxon-bin/ with the cache off (MAXON_RUN_CACHE_ROOT=off) instead, after one run of each that is not counted.")
+	lines.push("  --base-compiler uses an executable made of A's sources instead of building the revision; it finds runtime/ by its")
+	lines.push("  place, so it must lie in a checkout, and it builds the working tree's maxon-bin/. A relative path is from the repository's root.")
+	lines.push("  --note, with --full, adds a row for docs/self-compile-times.md, with the note as its description.")
+	lines.push("Run on a machine with nothing else running.")
+	return lines.joined(separator: "\n")
+end 'usageText'
+
+// Times are the wall times of the runs of one side.
+export typealias Times = Array with sys.Nanos
+
+// Options are the arguments of the command.
+export type Options
+	export var base as String
+	export var baseCompiler as String
+	export var runs as Count
+	export var full as bool
+	export var root as String
+	export var note as String
+
+	static function defaults() returns Options
+		return Options{base: "HEAD", baseCompiler: "", runs: defaultRuns, full: false, root: ".", note: ""}
+	end 'defaults'
+end 'Options'
+
+// Parsed is the options of a command line, or that the line is refused.
+export union Parsed
+	options(o Options)
+	refused
+end 'Parsed'
+
+let equalsByte = 61 as Byte
+
+let dashByte = 45 as Byte
+
+// parseOptions reads the flags as Go's flag package reads them: -name=value or --name=value, -name value, and -full alone,
+// whose value is true; the flags end at the first argument that is none, which the command refuses.
+export function parseOptions(args StringArray) returns Parsed
+	var o = Options.defaults()
+	var i = 0 as Count
+	while i < args.count() 'args'
+		let arg = args.get(i)
+		i = i + 1
+		if arg.byteLength() < 2 or arg.byteAt(0) != dashByte then return Parsed.refused
+		var start = 1 as Count
+		if arg.byteAt(1) == dashByte then start = 2
+		var stop = start
+		while stop < arg.byteLength() and arg.byteAt(stop) != equalsByte 'name'
+			stop = stop + 1
+		end 'name'
+		let name = arg.sliceBytes(start, endPos: stop).clone()
+		let valued = stop < arg.byteLength()
+		var value = ""
+		if valued then value = arg.sliceBytes(stop + 1, endPos: arg.byteLength()).clone()
+		if name == "full" 'full'
+			if valued and value != "true" and value != "false" then return Parsed.refused
+			o.full = not valued or value == "true"
+			continue 'args'
+		end 'full'
+		if name != "base" and name != "base-compiler" and name != "runs" and name != "root" and name != "note" then return Parsed.refused
+		if not valued 'next'
+			if i >= args.count() then return Parsed.refused
+			value = args.get(i).clone()
+			i = i + 1
+		end 'next'
+		if name == "base" 'base'
+			o.base = value
+		end 'base' else if name == "base-compiler" 'baseCompiler'
+			o.baseCompiler = value
+		end 'baseCompiler' else if name == "runs" 'runs'
+			o.runs = try Count.fromString(value) otherwise return Parsed.refused
+		end 'runs' else if name == "root" 'root'
+			o.root = value
+		end 'root' else 'note'
+			o.note = value
+		end 'note'
+	end 'args'
+	if o.runs < 1 or (o.note != "" and not o.full) then return Parsed.refused
+	return Parsed.options(o)
+end 'parseOptions'
+
+// run is the command: it builds the two compilers, measures them, and says what it found.
+export function run(args StringArray) returns ExitCode
+	var o = Options.defaults()
+	var refusedLine = false
+	match parseOptions(args) 'parsed'
+		options(found) then o = found.clone()
+		refused then refusedLine = true
+	end 'parsed'
+	if refusedLine 'usage'
+		printError("{usageText()}\n")
+		return exitUsage
+	end 'usage'
+	try compare(o) otherwise (error) 'failed'
+		printError("selfab: {error.text()}\n")
+		return exitFailure
+	end 'failed'
+	return exitOK
+end 'run'
+
+let exitOK = 0 as ExitCode
+
+let exitFailure = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+// Side is one of the two versions compared: the checkout its sources are in and the C1 that builds them.
+export type Side
+	export var name as String
+	export var tree as String
+	export var compiler as String
+	export var spelling as hosts.OutputSpelling
+
+	static function make(name String, tree String) returns Side
+		return Side{name: name.clone(), tree: tree.clone(), compiler: "", spelling: hosts.OutputSpelling.flag}
+	end 'make'
+
+	// output is where a build of the side writes its executable, inside the checkout, which is where its runtime/ is.
+	export function output() returns String
+		return sys.joined(sys.joined(tree, rel: binName), rel: "{outputName}{hosts.executableSuffix()}")
+	end 'output'
+
+	// buildArgs are the arguments that build maxon-bin/ with the side's compiler, then extra, to its output.
+	export function buildArgs(extra StringArray) returns StringArray
+		var args = StringArray.create(0)
+		args.push("build")
+		args.push("maxon-bin")
+		args.append(extra.clone())
+		args.append(hosts.outputArgs(spelling, path: self.output()))
+		return args
+	end 'buildArgs'
+end 'Side'
+
+// compare builds the two compilers, measures them and says what it found, and removes what it made, whether or not it
+// succeeded.
+function compare(o Options) throws sys.Failure
+	let root = try sys.absolute(o.root)
+	var b = Side.make("B (working tree)", tree: root)
+	try buildC1(b) otherwise (error) 'b'
+		cleanup(b, worktree: "", root: root)
+		throw error
+	end 'b'
+	if o.baseCompiler != "" 'given'
+		var a = Side.make("A ({o.baseCompiler})", tree: root)
+		try measured(o, root: root, a: a, b: b, compiler: o.baseCompiler) otherwise (error) 'failed'
+			cleanup(b, worktree: "", root: root)
+			throw error
+		end 'failed'
+		cleanup(b, worktree: "", root: root)
+		return
+	end 'given'
+	let worktree = try checkoutRevision(root, revision: o.base) otherwise (error) 'checkout'
+		cleanup(b, worktree: "", root: root)
+		throw error
+	end 'checkout'
+	var a = Side.make("A ({o.base})", tree: sys.joined(worktree, rel: "base"))
+	try measured(o, root: root, a: a, b: b, compiler: "") otherwise (error) 'failed'
+		cleanup(b, worktree: worktree, root: root)
+		throw error
+	end 'failed'
+	cleanup(b, worktree: worktree, root: root)
+end 'compare'
+
+// measured measures the two sides, A's compiler the one given, or built from its tree where none is.
+function measured(o Options, root String, mutates a Side, b Side, compiler String) throws sys.Failure
+	if compiler == "" 'build'
+		try buildC1(a)
+	end 'build' else 'given'
+		a.compiler = try sys.absolute(compiler)
+		a.spelling = try hosts.outputSpelling(a.compiler)
+	end 'given'
+	var timesA = Times.create(0)
+	var timesB = Times.create(0)
+	if o.full 'full'
+		try measureFullBuilds(a, b: b, runs: o.runs, timesA: timesA, timesB: timesB)
+	end 'full' else 'touches'
+		try measureTouches(a, b: b, runs: o.runs)
+	end 'touches'
+	let reportA = try inspect(a, counter: b.compiler)
+	let reportB = try inspect(b, counter: b.compiler)
+	printChecks(a, b: b, reportA: reportA, reportB: reportB)
+	if o.note != "" 'row'
+		let row = try tableRow(root, note: o.note, timesA: timesA, timesB: timesB, b: reportB)
+		print("\n{row}\n")
+	end 'row'
+end 'measured'
+
+// cleanup removes what compare made, whether or not it succeeded: the compilers of B's bin/ and A's worktree.
+function cleanup(b Side, worktree String, root String)
+	removeBuilt(b)
+	if worktree == "" then return
+	var args = StringArray.create(0)
+	args.append(["worktree", "remove", "--force", sys.joined(worktree, rel: "base")])
+	try sys.execute(root, env: sys.noEnvironment(), name: "git", args: args) otherwise (error) 'left'
+		printError("{error.text()}\n")
+	end 'left'
+	sys.removeTree(worktree)
+end 'cleanup'
+
+// buildC1 builds maxon-bin/ of the side's checkout with the checkout's own seed, into its bin/.
+function buildC1(mutates s Side) throws sys.Failure
+	let seed = hosts.seedPath(hosts.target())
+	if seed == "" then throw sys.fail("{hosts.target()} has no seed to build C1 with")
+	let bin = sys.joined(s.tree, rel: binName)
+	try sys.makeDirectories(bin)
+	let compiler = sys.joined(bin, rel: "{compilerName}{hosts.executableSuffix()}")
+	printError("building C1 of {s.name}\n")
+	let seedPath = try sys.absolute(seed)
+	var args = StringArray.create(0)
+	args.push("build")
+	args.push("maxon-bin")
+	args.append(hosts.outputArgs(try hosts.outputSpelling(seedPath), path: compiler))
+	try sys.execute(s.tree, env: sys.noEnvironment(), name: seedPath, args: args)
+	s.spelling = try hosts.outputSpelling(compiler)
+	s.compiler = compiler
+end 'buildC1'
+
+function removeBuilt(s Side)
+	for name in [compilerName, outputName] 'names'
+		let path = sys.joined(sys.joined(s.tree, rel: binName), rel: "{name}{hosts.executableSuffix()}")
+		sys.remove(path)
+		sys.remove("{path}{irSuffix}")
+	end 'names'
+end 'removeBuilt'
+
+// checkoutRevision makes a detached worktree of the revision, base, in a temporary directory that it gives.
+function checkoutRevision(root String, revision String) returns String throws sys.Failure
+	let parent = try sys.temporaryDirectory("selfab-")
+	var args = StringArray.create(0)
+	args.append(["worktree", "add", "--detach", sys.joined(parent, rel: "base"), revision.clone()])
+	try sys.execute(root, env: sys.noEnvironment(), name: "git", args: args) otherwise (error) 'refused'
+		sys.removeTree(parent)
+		throw error
+	end 'refused'
+	return parent
+end 'checkoutRevision'
+
+// cacheOffEnvironment is the environment of a compile that neither reads nor writes the build cache.
+function cacheOffEnvironment() returns EnvMap
+	var env = EnvMap.create()
+	env.upsert(selftouch.cacheVariable.clone(), value: cacheOff.clone())
+	return env
+end 'cacheOffEnvironment'
+
+// timeBuild is the wall time of the side's compiler building maxon-bin/ without the build cache.
+function timeBuild(s Side) returns sys.Nanos throws sys.Failure
+	let args = s.buildArgs(StringArray.create(0))
+	let start = sys.now()
+	try sys.execute(s.tree, env: cacheOffEnvironment(), name: s.compiler, args: args)
+	return sys.since(start)
+end 'timeBuild'
+
+// measureFullBuilds times builds of maxon-bin/ with the build cache off on both sides, interleaved.
+function measureFullBuilds(a Side, b Side, runs Count, mutates timesA Times, mutates timesB Times) throws sys.Failure
+	printError("warming up\n")
+	_ = try timeBuild(a)
+	_ = try timeBuild(b)
+	for i in 0 upto runs 'runs'
+		var pair = Times.create(0)
+		pair.append([0, 0])
+		for side in order(i) 'sides'
+			let t = try timeBuild(a) if side == 0 else try timeBuild(b)
+			try pair.set(side, value: t) otherwise panic("selfab: a side of no index")
+		end 'sides'
+		recordPair(i, runs: runs, pair: pair, timesA: timesA, timesB: timesB)
+	end 'runs'
+	print(timesText("self-build, cache off", a: a.name, b: b.name, timesA: timesA, timesB: timesB))
+end 'measureFullBuilds'
+
+// recordPair adds a run of both sides to their times and says it.
+function recordPair(i Count, runs Count, pair Times, mutates timesA Times, mutates timesB Times)
+	let ta = try pair.get(0) otherwise panic("selfab: no time of A")
+	let tb = try pair.get(1) otherwise panic("selfab: no time of B")
+	timesA.push(ta)
+	timesB.push(tb)
+	printError("run {try i + 1 otherwise panic("selfab: too many runs")} of {runs}: A {sys.durationText(sys.roundedTo(ta, unit: sys.millisecond))}, B {sys.durationText(sys.roundedTo(tb, unit: sys.millisecond))}\n")
+end 'recordPair'
+
+// TouchCase is a module whose source a measurement touches, one module of the compiler: the one nothing but main names, or one
+// that every other module names.
+type TouchCase
+	export var name as String
+	export var module as String
+
+	static function make(name String, module String) returns TouchCase
+		return TouchCase{name: name.clone(), module: module.clone()}
+	end 'make'
+end 'TouchCase'
+
+function touchCases() returns TouchCases
+	var cases = TouchCases.create(0)
+	cases.push(TouchCase.make("leaf", module: "driver"))
+	cases.push(TouchCase.make("low", module: "diag"))
+	return cases
+end 'touchCases'
+
+// newIncremental copies the side's tree and compiler, for touches of each touch case's module, and builds maxon-bin/ there once,
+// newIncremental copies the side's tree and compiler, for touches of each touch case's module, and builds maxon-bin/ there once,
+// which fills the copy's cache.
+function newIncremental(s Side) returns selftouch.Copy throws sys.Failure
+	var modules = StringArray.create(0)
+	for c in touchCases() 'cases'
+		modules.push(c.module.clone())
+	end 'cases'
+	var copied = try selftouch.Copy.make(s.tree, compiler: s.compiler, modules: modules)
+	printError("warming the cache of {s.name}\n")
+	var log = ""
+	_ = try copied.build(log) otherwise (error) 'cold'
+		printError(log)
+		copied.remove()
+		throw error
+	end 'cold'
+	printError(log)
+	return copied
+end 'newIncremental'
+
+// touchOnce is the rebuild of the copy after the module of index m is touched, with what the compiler wrote on the standard
+// error.
+function touchOnce(mutates copied selftouch.Copy, m Count) returns sys.Nanos throws sys.Failure
+	var log = ""
+	let t = try copied.touch(m, log: log) otherwise (error) 'failed'
+		printError(log)
+		throw error
+	end 'failed'
+	printError(log)
+	return t
+end 'touchOnce'
+
+// measureTouches times the rebuild of both sides after each touch case's module is touched, N runs of each case, with the
+// sides interleaved, and says for each case what it measured.
+function measureTouches(a Side, b Side, runs Count) throws sys.Failure
+	var copyA = try newIncremental(a)
+	var copyB = try newIncremental(b) otherwise (error) 'refused'
+		copyA.remove()
+		throw error
+	end 'refused'
+	try touchBoth(a, b: b, runs: runs, copyA: copyA, copyB: copyB) otherwise (error) 'failed'
+		copyA.remove()
+		copyB.remove()
+		throw error
+	end 'failed'
+	copyA.remove()
+	copyB.remove()
+end 'measureTouches'
+
+function touchBoth(a Side, b Side, runs Count, mutates copyA selftouch.Copy, mutates copyB selftouch.Copy) throws sys.Failure
+	var summary = StringArray.create(0)
+	for (c, tc) in touchCases().enumerated() 'cases'
+		printError("touching the {tc.name} module {tc.module}\n")
+		var timesA = Times.create(0)
+		var timesB = Times.create(0)
+		for i in 0 upto runs 'runs'
+			var pair = Times.create(0)
+			pair.append([0, 0])
+			for side in order(i) 'sides'
+				var t = 0 as sys.Nanos
+				if side == 0 'a'
+					t = try touchOnce(copyA, m: c as Count)
+				end 'a' else 'b'
+					t = try touchOnce(copyB, m: c as Count)
+				end 'b'
+				try pair.set(side, value: t) otherwise panic("selfab: a side of no index")
+			end 'sides'
+			recordPair(i, runs: runs, pair: pair, timesA: timesA, timesB: timesB)
+		end 'runs'
+		print(timesText("rebuild of maxon-bin/ after touching the {tc.name} module ({tc.module}), cache warm", a: a.name, b: b.name, timesA: timesA, timesB: timesB))
+		summary.push("{tc.name} B/A {ratio(median(timesB), over: median(timesA)):.4}")
+	end 'cases'
+	print("\n{summary.joined(separator: ", ")}\n")
+end 'touchBoth'
+
+// printChecks says how much of a build of each side the check of bodies is and how many run-time checks its compiler holds.
+function printChecks(a Side, b Side, reportA Report, reportB Report)
+	print("the compiler that each makes of maxon-bin/\n")
+	print("  {sys.padRight(a.name, width: 28)} check {reportA.checkShare:5.1}%  bounds {reportA.bounds}  empty-slot {reportA.emptySlots}\n")
+	print("  {sys.padRight(b.name, width: 28)} check {reportB.checkShare:5.1}%  bounds {reportB.bounds}  empty-slot {reportB.emptySlots}\n")
+end 'printChecks'
+
+// tableRow is the row of docs/self-compile-times.md that the measurement of full builds makes, with the note as its
+// description.
+function tableRow(root String, note String, timesA Times, timesB Times, b Report) returns String throws sys.Failure
+	var revParse = StringArray.create(0)
+	revParse.append(["rev-parse", "--short", "HEAD"])
+	var commit = (try sys.capture(root, env: sys.noEnvironment(), name: "git", args: revParse)).trim().clone()
+	var status = StringArray.create(0)
+	status.append(["status", "--porcelain", "--untracked-files=no"])
+	let dirty = try sys.capture(root, env: sys.noEnvironment(), name: "git", args: status)
+	if dirty.trim() != "" then commit = "{commit}+"
+	let medianA = median(timesA)
+	let medianB = median(timesB)
+	let range = ratioRange(timesA, timesB: timesB)
+	let date = WallClock.rfc3339Millis(WallClock.nowUnixNanos()).sliceBytes(0, endPos: 10).clone()
+	return "| {date} | {commit} | {note} | {timesB.count()} | {sys.milliseconds(medianA):.0} | {sys.milliseconds(medianB):.0} | {ratio(medianB, over: medianA):.3} | {range.low:.3}-{range.high:.3} | {b.checkShare:.1}% | {b.bounds} | {b.emptySlots} |"
+end 'tableRow'
+
+typealias TouchCases = Array with TouchCase

@@ -52,6 +52,7 @@ and a missing release turns into exit 101.
 <!-- test: a-borrowed-element-read-from-another-container-is-stored -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Strs = Array with String
 
 type Bag uses Element
@@ -66,30 +67,30 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function takeFirstOf(other Items)
+	function takeFirstOf(mutates self, other Items) where Element implements Copyable
 		let borrowed = try other.get(0) otherwise 'getErr'
 			panic("Bag.takeFirstOf: get(0) OOB — the caller passed a non-empty container")
 		end 'getErr'
-		items.push(borrowed)
+		items.push(borrowed.clone())
 	end 'takeFirstOf'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
-	let source = Strs.create(0)
+	var b = StrBag.create()
+	var source = Strs.create(0)
 	source.push("a borrowed string long enough to force a heap allocation")
 	b.takeFirstOf(source)
 	let stored = try b.at(0) otherwise return 1
-	let original = try source.get(0) otherwise return 1
+	let original = source.get(0)
 	print("{stored}\n")
 	print("{original}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -108,6 +109,7 @@ does not own, and push it. Each iteration takes its own reference and each slot 
 <!-- test: the-loop-form-copies-every-borrowed-element -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Strs = Array with String
 
 type Bag uses Element
@@ -122,26 +124,24 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function copyFrom(other Items)
+	function copyFrom(mutates self, other Items) where Element implements Copyable
 		let n = other.count()
 		for i in 0 upto n 'copy'
-			let value = try other.get(i) otherwise 'getErr'
-				panic("Bag.copyFrom: get OOB — i < the count just read")
-			end 'getErr'
-			items.push(value)
+			let value = other.get(i)
+			items.push(value.clone())
 		end 'copy'
 	end 'copyFrom'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
-	let source = Strs.create(0)
+	var b = StrBag.create()
+	var source = Strs.create(0)
 	source.push("the first copied string, long enough to force a heap allocation")
 	source.push("the second copied string, long enough to force a heap allocation")
 	source.push("the third copied string, long enough to force a heap allocation")
@@ -150,7 +150,7 @@ function main() returns ExitCode
 	let last = try b.at(2) otherwise return 1
 	print("{first}\n")
 	print("{last}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -170,6 +170,7 @@ faults on the poison byte.
 <!-- test: a-hundred-borrowed-stores-balance -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Strs = Array with String
 
 type Bag uses Element
@@ -184,27 +185,27 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillFrom(other Items, times Idx)
+	function fillFrom(mutates self, other Items, times Idx) where Element implements Copyable
 		var n = 0 as Idx
 		while n < times 'fill'
 			let value = try other.get(0) otherwise 'getErr'
 				panic("Bag.fillFrom: get(0) OOB — the caller passed a non-empty container")
 			end 'getErr'
-			items.push(value)
+			items.push(value.clone())
 			n = n + 1
 		end 'fill'
 	end 'fillFrom'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
-	let source = Strs.create(0)
+	var b = StrBag.create()
+	var source = Strs.create(0)
 	source.push("a repeated borrowed string long enough to force a heap allocation")
 	b.fillFrom(source, times: 100)
 	let middle = try b.at(50) otherwise return 1
@@ -228,6 +229,7 @@ afterwards, and the record is freed once when the source itself goes.
 <!-- test: a-container-dropped-after-the-store-releases-what-it-took -->
 ```maxon
 typealias Idx = int(0 to u64.max)
+
 typealias Strs = Array with String
 
 type Bag uses Element
@@ -240,12 +242,12 @@ type Bag uses Element
 
 	// The scratch container never leaves this frame: it takes a reference at the store and releases it
 	// at the method's exit, so the count it reports is the only thing that survives.
-	function scratchCountOf(other Items) returns Idx
-		let scratch = Items.create(0)
+	function scratchCountOf(other Items) returns Idx where Element implements Copyable
+		var scratch = Items.create(0)
 		let borrowed = try other.get(0) otherwise 'getErr'
 			panic("Bag.scratchCountOf: get(0) OOB — the caller passed a non-empty container")
 		end 'getErr'
-		scratch.push(borrowed)
+		scratch.push(borrowed.clone())
 		return scratch.count()
 	end 'scratchCountOf'
 end 'Bag'
@@ -254,12 +256,12 @@ typealias StrBag = Bag with String
 
 function main() returns ExitCode
 	let b = StrBag.create()
-	let source = Strs.create(0)
+	var source = Strs.create(0)
 	source.push("a scratch-stored string long enough to force a heap allocation")
 	let n = b.scratchCountOf(source)
-	let survivor = try source.get(0) otherwise return 1
+	let survivor = source.get(0)
 	print("{survivor}\n")
-	return n as ExitCode
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -283,32 +285,32 @@ type Bag uses Element
 	export var items as Items
 	export var saved as Element
 
-	static function of(value Element) returns Self
-		return Self{items: Items.create(0), saved: value}
+	static function of(value Element) returns Self where Element implements Copyable
+		return Self{items: Items.create(0), saved: value.clone()}
 	end 'of'
 
 	function count() returns Idx
 		return items.count()
 	end 'count'
 
-	function keepSaved()
-		items.push(saved)
+	function keepSaved(mutates self) where Element implements Copyable
+		items.push(saved.clone())
 	end 'keepSaved'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.of("a saved field string long enough to force a heap allocation")
+	var b = StrBag.of("a saved field string long enough to force a heap allocation")
 	b.keepSaved()
 	b.keepSaved()
 	let stored = try b.at(1) otherwise return 1
 	print("{stored}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -327,7 +329,9 @@ an argument that owns no record, so the store costs a load and the container's w
 <!-- test: a-trivial-elements-borrowed-store-is-inert -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Num = int(0 to 1000)
+
 typealias Nums = Array with Num
 
 type Bag uses Element
@@ -342,26 +346,24 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function copyFrom(other Items)
+	function copyFrom(mutates self, other Items) where Element implements Copyable
 		let n = other.count()
 		for i in 0 upto n 'copy'
-			let value = try other.get(i) otherwise 'getErr'
-				panic("Bag.copyFrom: get OOB — i < the count just read")
-			end 'getErr'
-			items.push(value)
+			let value = other.get(i)
+			items.push(value.clone())
 		end 'copy'
 	end 'copyFrom'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias NumBag = Bag with Num
 
 function main() returns ExitCode
-	let b = NumBag.create()
-	let source = Nums.create(0)
+	var b = NumBag.create()
+	var source = Nums.create(0)
 	source.push(4 as Num)
 	source.push(7 as Num)
 	b.copyFrom(source)
@@ -381,6 +383,7 @@ the element survives its original owner and prints after it is gone.
 <!-- test: the-borrows-owner-may-be-destroyed-first -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Strs = Array with String
 
 type Bag uses Element
@@ -395,23 +398,23 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function takeFirstOf(other Items)
+	function takeFirstOf(mutates self, other Items) where Element implements Copyable
 		let borrowed = try other.get(0) otherwise 'getErr'
 			panic("Bag.takeFirstOf: get(0) OOB — the caller passed a non-empty container")
 		end 'getErr'
-		items.push(borrowed)
+		items.push(borrowed.clone())
 	end 'takeFirstOf'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function filled() returns StrBag
-	let b = StrBag.create()
-	let source = Strs.create(0)
+	var b = StrBag.create()
+	var source = Strs.create(0)
 	source.push("an outliving string long enough to force a heap allocation")
 	b.takeFirstOf(source)
 	return b
@@ -421,7 +424,7 @@ function main() returns ExitCode
 	let b = filled()
 	let stored = try b.at(0) otherwise return 1
 	print("{stored}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -440,6 +443,7 @@ written inside the shared body has no such frame. Accepted, a `Bag with Int` wou
 record and release it through a zero word; refused, the program gets a position.
 
 <!-- test: error.a-borrowed-concrete-value-is-refused -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Idx = int(0 to u64.max)
 

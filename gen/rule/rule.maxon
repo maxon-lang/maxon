@@ -1,0 +1,254 @@
+// The generator of the rewrite rules and of instruction selection: from the rewrite rules in
+// maxon-bin/opt/generic.rules and pressure.rules, the matcher of maxon-bin/opt that rewrites an IR instruction by the first rule that matches it
+// and the instructions that define its operands (the rules of pressure.rules only where the caller says they may raise
+// register pressure), maxon-bin/opt/rewrite_gen.maxon; and from the rules of each instruction set (maxon-bin/backend/x64.rules,
+// arm64.rules) its instruction selection in maxon-bin/backend (lower_<isa>_gen.maxon), which writes the machine instructions of each IR
+// instruction. README "Generated code", "The rewrite rules", describes the rule language.
+//
+// The operations and operands a rule names are checked against the IR table (maxon-bin/ir/ops.tsv, which ir/ reads), and those of
+// an instruction selection rule against its instruction set (x64/ and arm64/), so a rule that names what the tables do not
+// have fails here, at the rule, rather than in the Maxon compile of what it generates.
+
+// genericDir is where the generic rules are, from the repository's root, and machineDir where the selection rules are; a
+// message and the generated code name a file of rules by its name alone.
+let genericDir = "maxon-bin/opt/"
+
+let machineDir = "maxon-bin/backend/"
+
+let genericRules = "generic.rules"
+
+let pressureRules = "pressure.rules"
+
+let genericFile = "maxon-bin/opt/rewrite_gen.maxon"
+
+// machineRules is the file of an instruction set's selection rules, and machineFile the selection it generates.
+function machineRules(name String) returns String
+	return "{name}.rules"
+end 'machineRules'
+
+function machineFile(name String) returns String
+	return "maxon-bin/backend/lower_{name}_gen.maxon"
+end 'machineFile'
+
+// Problem is a rule, or a table of the generator's own, that the generator cannot make code of: a rule at its line, with its
+// text; a file of rules as a whole; or a row of a table at its line.
+export union Problem implements Error
+	at(file String, line Count, rule String, what String)
+	whole(file String, what String)
+	row(file String, line Count, what String)
+
+	export function text() returns String
+		return match self 'problem'
+			at(file, line, rule, what) gives "{file}:{line}: {rule}: {what}"
+			whole(file, what) gives "{file}: {what}"
+			row(file, line, what) gives "{file}:{line}: {what}"
+		end 'problem'
+	end 'text'
+end 'Problem'
+
+// RuleError is what stopped the generator.
+export union RuleError implements Error
+	argument(text String)
+	unread(path String)
+	ir(problem ir.Problem)
+	target(error target.TargetError)
+	x64(problem x64.Problem)
+	arm64(problem arm64.Problem)
+	rule(problem Problem)
+	output(error output.OutputError)
+
+	export function text() returns String
+		return match self 'error'
+			argument(text) gives "unknown argument {output.quoted(text)}; rule takes none"
+			unread(path) gives "cannot read {path}"
+			ir(problem) gives "{ir.tablePath}:{problem.text()}"
+			target(error) gives error.text()
+			x64(problem) gives problem.text()
+			arm64(problem) gives problem.text()
+			rule(problem) gives problem.text()
+			output(error) gives error.text()
+		end 'error'
+	end 'text'
+end 'RuleError'
+
+// run is the generator, which takes no arguments.
+export function run(args StringArray) throws RuleError
+	for arg in args 'args'
+		throw RuleError.argument(arg.clone())
+	end 'args'
+	let outs = try generate()
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw RuleError.output(error)
+	end 'unwritten'
+end 'run'
+
+// readText is the text of a file, from the repository's root.
+function readText(path String) returns String throws RuleError
+	let at = try FilePath.from(path) otherwise throw RuleError.unread(path.clone())
+	return try File.readText(at) otherwise throw RuleError.unread(path.clone())
+end 'readText'
+
+// fileOf is the register file of the target of a name, which the target table has.
+function fileOf(targets target.MachineTargets, name String) returns target.RegisterFile
+	for t in targets 'targets'
+		if t.name == name then return t.file.clone()
+	end 'targets'
+	panic("rule: {name} has no target row")
+end 'fileOf'
+
+typealias InstructionSets = Array with isa.InstructionSet
+
+// generate is every output: the tables first (the IR's, the commutative cases and the backend's source, then the targets',
+// arm64's and x64's), then the generic rules, then each instruction set's.
+function generate() returns output.Outputs throws RuleError
+	let tables = try readTables()
+	let targets = try target.machineTargets() otherwise (error) 'targets'
+		throw RuleError.target(error)
+	end 'targets'
+	let a = try arm64.instructionSet(fileOf(targets, name: "arm64")) otherwise (problem) 'arm64'
+		throw RuleError.arm64(problem)
+	end 'arm64'
+	let x = try x64.instructionSet(fileOf(targets, name: "x64")) otherwise (problem) 'x64'
+		throw RuleError.x64(problem)
+	end 'x64'
+	var sources = RuleSources.create(0)
+	sources.push(RuleSource.make(genericRules.clone(), src: try readText("{genericDir}{genericRules}"), raises: false))
+	sources.push(RuleSource.make(pressureRules.clone(), src: try readText("{genericDir}{pressureRules}"), raises: true))
+	var outs = output.Outputs.create(0)
+	let code = try generateRuleSets(sources, tables: tables) otherwise (problem) 'generic'
+		throw RuleError.rule(problem)
+	end 'generic'
+	outs.push(output.Output.make(genericFile.clone(), code: code))
+	var machines = InstructionSets.create(0)
+	machines.push(x)
+	machines.push(a)
+	for m in machines 'machines'
+		let file = machineRules(m.name)
+		let src = try readText("{machineDir}{file}")
+		let selection = try generateMachine(file, src: src, m: m, tables: tables) otherwise (problem) 'machine'
+			throw RuleError.rule(problem)
+		end 'machine'
+		outs.push(output.Output.make(machineFile(m.name), code: selection))
+	end 'machines'
+	return outs
+end 'generate'
+
+// readMachine is the instruction set of a target's name, of the tables at the repository's root.
+function readMachine(name String) returns isa.InstructionSet throws RuleError
+	let targets = try target.machineTargets() otherwise (error) 'targets'
+		throw RuleError.target(error)
+	end 'targets'
+	if name == "arm64" 'arm64'
+		return try arm64.instructionSet(fileOf(targets, name: name)) otherwise (problem) 'refused'
+			throw RuleError.arm64(problem)
+		end 'refused'
+	end 'arm64'
+	return try x64.instructionSet(fileOf(targets, name: name)) otherwise (problem) 'refused'
+		throw RuleError.x64(problem)
+	end 'refused'
+end 'readMachine'
+
+// readTables are the tables at the repository's root that every file of rules is checked against: the IR's, the commutative
+// cases and the backend's source.
+function readTables() returns Tables throws RuleError
+	let irText = try readText(ir.tablePath)
+	let table = try ir.parseTable(irText) otherwise (problem) 'ir'
+		throw RuleError.ir(problem)
+	end 'ir'
+	let commutativeText = try readText(commutativePath)
+	let commutative = try readCommutative(commutativeText) otherwise (problem) 'commutative'
+		throw RuleError.rule(problem)
+	end 'commutative'
+	return Tables.make(table, commutative: commutative, support: readSupport())
+end 'readTables'
+
+// RuleSource is a file of generic rules: its name, its text, and whether its rules may raise register pressure, which the
+// matcher applies only where its caller allows them.
+type RuleSource
+	var file as String
+	var src as String
+	var raises as bool
+
+	static function make(consumes file String, consumes src String, raises bool) returns RuleSource
+		return RuleSource{file: file, src: src, raises: raises}
+	end 'make'
+end 'RuleSource'
+
+typealias RuleSources = Array with RuleSource
+
+// Tables are what the rules are checked and written against: the IR's operations, the cases whose operands commute, and what
+// the backend's source declares.
+type Tables
+	var ir as ir.Table
+	var commutative as Commutatives
+	var support as Support
+
+	static function make(consumes table ir.Table, consumes commutative Commutatives, consumes support Support) returns Tables
+		return Tables{ir: table, commutative: commutative, support: support}
+	end 'make'
+end 'Tables'
+
+// generateGeneric is the Maxon of the matcher of one file of generic rules that never raise register pressure.
+function generateGeneric(file String, src String, tables Tables) returns String throws Problem
+	var sources = RuleSources.create(0)
+	sources.push(RuleSource.make(file.clone(), src: src.clone(), raises: false))
+	return try generateRuleSets(sources, tables: tables)
+end 'generateGeneric'
+
+// generateRuleSets is the Maxon of the matcher of the files of generic rules, whose rules of one operation it tries in the
+// order of the files.
+function generateRuleSets(sources RuleSources, tables Tables) returns String throws Problem
+	var groups = RuleSets.create(0)
+	let tg = Target.generic()
+	for s in sources 'sources'
+		let rules = try parseRules(s.file, src: s.src)
+		groups.push(RuleSet.make(s.file.clone(), raises: s.raises, rules: try checkRules(s.file, rules: rules, tg: tg, tables: tables)))
+	end 'sources'
+	return try emitGeneric(groups, tables: tables)
+end 'generateRuleSets'
+
+// generateMachine is the Maxon of instruction selection from a file of rules for an instruction set.
+function generateMachine(file String, src String, m isa.InstructionSet, tables Tables) returns String throws Problem
+	let tg = Target.of(m)
+	let rules = try parseRules(file, src: src)
+	return try emitMachine(file, rules: try checkRules(file, rules: rules, tg: tg, tables: tables), tg: tg, tables: tables)
+end 'generateMachine'
+
+// commutativePath is the table of the cases of the IR's operations whose two register operands can be swapped.
+let commutativePath = "maxon-bin/ir/commutative.tsv"
+
+let commutesKind = "commutes"
+
+let commutesColumns = 3
+
+// Commutative is an operation and its cases whose two register operands can be swapped.
+type Commutative
+	var op as String
+	var cases as StringArray
+
+	static function make(consumes op String, consumes cases StringArray) returns Commutative
+		return Commutative{op: op, cases: cases}
+	end 'make'
+end 'Commutative'
+
+typealias Commutatives = Array with Commutative
+
+// readCommutative reads the commutes rows of the table's text.
+function readCommutative(src String) returns Commutatives throws Problem
+	var out = Commutatives.create(0)
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		if kind != commutesKind then throw Problem.row(commutativePath.clone(), line: row.line, what: "{kind} is no kind of row")
+		if row.count() != commutesColumns then throw Problem.row(commutativePath.clone(), line: row.line, what: "a {kind} row has {commutesColumns} columns, found {row.count()}")
+		out.push(Commutative.make(row.column(1), cases: tsv.words(row.column(2))))
+	end 'rows'
+	return out
+end 'readCommutative'
+
+// commutes is whether the case of an operation's enum lets its two register operands be swapped.
+function commutes(tables Tables, op String, cas String) returns bool
+	for c in tables.commutative 'rows'
+		if c.op == op and c.cases.contains(cas) then return true
+	end 'rows'
+	return false
+end 'commutes'

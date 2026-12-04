@@ -48,7 +48,7 @@ if [ "$#" -eq 1 ]; then
 fi
 
 compiler="$(maxon_compiler_path .)"
-[ -x "$compiler" ] || { echo "lint-tree.sh: no compiler at $compiler — run \`./maxon-bin/.maxon/maxon run build\` at the repo root" >&2; exit 1; }
+[ -x "$compiler" ] || { echo "lint-tree.sh: no compiler at $compiler — run \`./gate.sh build\` at the repo root" >&2; exit 1; }
 
 out="temp/lint-tree"
 rm -rf "$out"

@@ -37,35 +37,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -84,7 +78,6 @@ end 'errorName'
 function cipher(direction Direction, keyHex String, blockHex String) returns ByteArray throws AesError
 	let aes = try Aes.create(fromHex(keyHex))
 	let block = fromHex(blockHex)
-
 	match direction 'operation'
 		encrypt then return try aes.encryptBlock(block)
 		decrypt then return try aes.decryptBlock(block)
@@ -172,35 +165,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -219,7 +206,6 @@ end 'errorName'
 function cipher(direction Direction, keyHex String, blockHex String) returns ByteArray throws AesError
 	let aes = try Aes.create(fromHex(keyHex))
 	let block = fromHex(blockHex)
-
 	match direction 'operation'
 		encrypt then return try aes.encryptBlock(block)
 		decrypt then return try aes.decryptBlock(block)
@@ -283,35 +269,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -330,7 +310,6 @@ end 'errorName'
 function cipher(direction Direction, keyHex String, blockHex String) returns ByteArray throws AesError
 	let aes = try Aes.create(fromHex(keyHex))
 	let block = fromHex(blockHex)
-
 	match direction 'operation'
 		encrypt then return try aes.encryptBlock(block)
 		decrypt then return try aes.decryptBlock(block)
@@ -403,35 +382,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -544,45 +517,37 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function patterned(count Count) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for index in 0 upto count 'eachByte'
-		bytes.push(((index * 7 + 3) and 0xFF) as Byte)
+		bytes.push(((try index * 7 + 3 otherwise panic("out of range")) and 0xFF) as Byte)
 	end 'eachByte'
-
 	return bytes
 end 'patterned'
 
@@ -596,23 +561,18 @@ function main() returns ExitCode
 	let k128 = "2b7e151628aed2a6abf7158809cf4f3c"
 	let k192 = "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b"
 	let k256 = "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4"
-
 	for count in [0, 1, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 39, 40, 41, 47, 48] 'wrapCounts'
 		report("wrap", keyHex: k128, counter: 4294967293, count: count)
 	end 'wrapCounts'
-
 	for count in [55, 56, 57, 63, 64, 65, 71, 72, 73, 79, 80, 127, 128, 129, 130, 136] 'carryCounts'
 		report("carry", keyHex: k128, counter: 65530, count: count)
 	end 'carryCounts'
-
 	for count in [129, 144] 'lastCounts'
 		report("last192", keyHex: k192, counter: 4294967287, count: count)
 	end 'lastCounts'
-
 	for count in [65, 120] 'batchCounts'
 		report("batch256", keyHex: k256, counter: 255, count: count)
 	end 'batchCounts'
-
 	return 0
 end 'main'
 ```
@@ -671,35 +631,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -708,11 +662,10 @@ function blockVector(keyHex String, expectedHex String)
 	let plain = fromHex("00112233445566778899aabbccddeeff")
 	let sealed = try software.cryptBlock(plain, direction: AesDirection.encrypt) otherwise panic("the block is 16 bytes")
 	let opened = try software.cryptBlock(sealed, direction: AesDirection.decrypt) otherwise panic("the block is 16 bytes")
-	let into = ByteArray.create(0)
+	var into = ByteArray.create(0)
 	try software.cryptBlockInto(plain, output: into, at: 2, direction: AesDirection.encrypt) otherwise panic("the block is 16 bytes")
-	let intoOpened = fromHex("ff")
+	var intoOpened = fromHex("ff")
 	try software.cryptBlockInto(sealed, output: intoOpened, at: 0, direction: AesDirection.decrypt) otherwise panic("the block is 16 bytes")
-
 	print("{toHex(sealed) == expectedHex} {toHex(opened) == toHex(plain)} {toHex(into) == "0000{expectedHex}"} {toHex(intoOpened) == toHex(plain)}\n")
 end 'blockVector'
 
@@ -727,11 +680,9 @@ function keyRefusal(key ByteArray) returns String
 	let software = try AesBitsliced.create(key) otherwise (failure) 'refused'
 		return errorName(failure)
 	end 'refused'
-
 	let sealed = try software.cryptBlock(fromHex("00112233445566778899aabbccddeeff"), direction: AesDirection.encrypt) otherwise (failure) 'blockRefused'
 		return errorName(failure)
 	end 'blockRefused'
-
 	return "created {toHex(sealed)}"
 end 'keyRefusal'
 
@@ -739,7 +690,6 @@ function blockRefusal(software AesBitsliced) returns String
 	let sealed = try software.cryptBlock(fromHex("00"), direction: AesDirection.encrypt) otherwise (failure) 'refused'
 		return errorName(failure)
 	end 'refused'
-
 	return toHex(sealed)
 end 'blockRefusal'
 
@@ -747,29 +697,24 @@ function main() returns ExitCode
 	blockVector("000102030405060708090a0b0c0d0e0f", expectedHex: "69c4e0d86a7b0430d8cdb78070b4c55a")
 	blockVector("000102030405060708090a0b0c0d0e0f1011121314151617", expectedHex: "dda97ca4864cdfe06eaf70a0ec0d7191")
 	blockVector("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", expectedHex: "8ea2b7ca516745bfeafc49904b496089")
-
 	let key = fromHex("2b7e151628aed2a6abf7158809cf4f3c")
 	let nonce = fromHex("f0f1f2f3f4f5f6f7f8f9fafb")
 	let software = try AesBitsliced.create(key) otherwise panic("the key is valid")
 	let aes = try Aes.create(key) otherwise panic("the key is valid")
-	let data = ByteArray.create(0)
-
+	var data = ByteArray.create(0)
 	for position in 0 upto 133 'eachByte'
 		data.push(((position * 7 + 3) and 0xFF) as Byte)
 	end 'eachByte'
-
 	let throughSoftware = try software.xorKeyStream(nonce, counter: 0xFFFFFFF0, data: data) otherwise panic("the nonce is 12 bytes")
 	let throughAes = try aes.xorKeyStream(nonce, counter: 0xFFFFFFF0, data: data) otherwise panic("the nonce is 12 bytes")
 	print("{toHex(throughSoftware) == toHex(throughAes)}\n")
-
-	let pastMaskSoftware = ByteArray.create(0)
-	let pastMaskAes = ByteArray.create(0)
+	var pastMaskSoftware = ByteArray.create(0)
+	var pastMaskAes = ByteArray.create(0)
 	pastMaskSoftware.reserve(data.count())
 	pastMaskAes.reserve(data.count())
 	let (softwareLow, softwareHigh) = try software.xorKeyStreamPastFirstBlock(nonce, counter: 1, data: data, output: pastMaskSoftware) otherwise panic("the nonce is 12 bytes")
 	let (aesLow, aesHigh) = try aes.xorKeyStreamPastFirstBlock(nonce, counter: 1, data: data, output: pastMaskAes) otherwise panic("the nonce is 12 bytes")
 	print("{toHex(pastMaskSoftware) == toHex(pastMaskAes)} {softwareLow == aesLow and softwareHigh == aesHigh}\n")
-
 	print("{keyRefusal(fromHex("00"))} {blockRefusal(software)}\n")
 	return 0
 end 'main'
@@ -796,45 +741,37 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function filler(count Count) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for _ in 0 upto count 'eachByte'
 		bytes.push(0x5A)
 	end 'eachByte'
-
 	return bytes
 end 'filler'
 
@@ -842,23 +779,18 @@ function vector(keyHex String, expectedHex String)
 	let aes = try Aes.create(fromHex(keyHex)) otherwise panic("the key is valid")
 	let plain = fromHex("00112233445566778899aabbccddeeff")
 	let expected = fromHex(expectedHex)
-
-	let middle = filler(40)
+	var middle = filler(40)
 	try aes.encryptBlockInto(plain, output: middle, at: 11) otherwise panic("the block is 16 bytes")
 	let framed = "{toHex(filler(11))}{expectedHex}{toHex(filler(13))}"
-
-	let opened = filler(20)
+	var opened = filler(20)
 	try aes.decryptBlockInto(expected, output: opened, at: 2) otherwise panic("the block is 16 bytes")
 	let restored = "{toHex(filler(2))}00112233445566778899aabbccddeeff{toHex(filler(2))}"
-
-	let inPlace = plain.clone()
-	try aes.encryptBlockInto(inPlace, output: inPlace, at: 0) otherwise panic("the block is 16 bytes")
-	try aes.decryptBlockInto(inPlace, output: inPlace, at: 0) otherwise panic("the block is 16 bytes")
-
-	let grown = filler(3)
+	var inPlace = plain.clone()
+	try aes.encryptBlockInto(inPlace.clone(), output: inPlace, at: 0) otherwise panic("the block is 16 bytes")
+	try aes.decryptBlockInto(inPlace.clone(), output: inPlace, at: 0) otherwise panic("the block is 16 bytes")
+	var grown = filler(3)
 	try aes.encryptBlockInto(plain, output: grown, at: 6) otherwise panic("the block is 16 bytes")
 	let gap = "{toHex(filler(3))}000000{expectedHex}"
-
 	print("{toHex(middle) == framed} {toHex(opened) == restored} {toHex(inPlace) == toHex(plain)} {toHex(grown) == gap}\n")
 end 'vector'
 
@@ -866,25 +798,21 @@ function main() returns ExitCode
 	vector("000102030405060708090a0b0c0d0e0f", expectedHex: "69c4e0d86a7b0430d8cdb78070b4c55a")
 	vector("000102030405060708090a0b0c0d0e0f1011121314151617", expectedHex: "dda97ca4864cdfe06eaf70a0ec0d7191")
 	vector("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", expectedHex: "8ea2b7ca516745bfeafc49904b496089")
-
 	let aes = try Aes.create(fromHex("000102030405060708090a0b0c0d0e0f")) otherwise panic("the key is valid")
-	let untouched = filler(20)
+	var untouched = filler(20)
 	var refusals = ""
-
 	try aes.encryptBlockInto(fromHex("00112233"), output: untouched, at: 1) otherwise (failure) 'encryptRefused'
 		match failure 'reason'
-			invalidKeyLength then refusals.append("key ")
-			invalidBlockLength then refusals.append("block ")
+			invalidKeyLength then refusals = "{refusals}key "
+			invalidBlockLength then refusals = "{refusals}block "
 		end 'reason'
 	end 'encryptRefused'
-
 	try aes.decryptBlockInto(fromHex("00112233"), output: untouched, at: 1) otherwise (failure) 'decryptRefused'
 		match failure 'reason'
-			invalidKeyLength then refusals.append("key ")
-			invalidBlockLength then refusals.append("block ")
+			invalidKeyLength then refusals = "{refusals}key "
+			invalidBlockLength then refusals = "{refusals}block "
 		end 'reason'
 	end 'decryptRefused'
-
 	print("{refusals}{toHex(untouched) == toHex(filler(20))}\n")
 	return 0
 end 'main'
@@ -900,34 +828,30 @@ block block true
 ```
 
 <!-- test: aes.block-calls-grow-an-output-by-exactly-the-bytes-it-lacks -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A block written at index 5 needs the output to reach 21 bytes. An output of 20 bytes is one short and grows to 21; one of 21 holds the block exactly and stays 21; one of 22 holds it with a byte to spare and stays 22. `Aes` (the hardware cipher where the host has one) and `AesBitsliced` answer alike, in both directions.
 ```maxon
 function filler(count Count) returns ByteArray
 	let bytes = ByteArray.create(0)
-
 	for _ in 0 upto count 'eachByte'
 		bytes.push(0x5A)
 	end 'eachByte'
-
 	return bytes
 end 'filler'
 
 function lengthThroughAes(aes Aes, size Count, opening bool) returns Count
 	let output = filler(size)
-
 	if opening 'open'
 		try aes.decryptBlockInto(filler(16), output: output, at: 5) otherwise panic("the block is 16 bytes")
 	end 'open' else 'seal'
 		try aes.encryptBlockInto(filler(16), output: output, at: 5) otherwise panic("the block is 16 bytes")
 	end 'seal'
-
 	return output.count()
 end 'lengthThroughAes'
 
 function lengthThroughBitsliced(cipher AesBitsliced, size Count, direction AesDirection) returns Count
 	let output = filler(size)
 	try cipher.cryptBlockInto(filler(16), output: output, at: 5, direction: direction) otherwise panic("the block is 16 bytes")
-
 	return output.count()
 end 'lengthThroughBitsliced'
 
@@ -935,11 +859,9 @@ function main() returns ExitCode
 	let key = filler(16)
 	let aes = try Aes.create(key) otherwise panic("the key is valid")
 	let software = try AesBitsliced.create(key) otherwise panic("the key is valid")
-
 	for size in 20 to 22 'eachSize'
 		print("{size} {lengthThroughAes(aes, size: size, opening: false)} {lengthThroughAes(aes, size: size, opening: true)} {lengthThroughBitsliced(software, size: size, direction: AesDirection.encrypt)} {lengthThroughBitsliced(software, size: size, direction: AesDirection.decrypt)}\n")
 	end 'eachSize'
-
 	return 0
 end 'main'
 ```
@@ -953,6 +875,8 @@ end 'main'
 ```
 
 <!-- test: aes.a-discarded-block-or-key-stream-result-is-refused-on-every-target -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
+<!-- positions: moved -->
 `Aes.encryptBlock`, `Aes.decryptBlock` and `Aes.xorKeyStream` write only the array they create, so they are pure on every
 target, the hardware ones included: discarding a result is E3064 whether the host has AES instructions or not.
 ```maxon
@@ -965,7 +889,6 @@ function main() returns ExitCode
 	_ = try aes.encryptBlock(key) otherwise panic("the block is 16 bytes")
 	_ = try aes.decryptBlock(key) otherwise panic("the block is 16 bytes")
 	_ = try aes.xorKeyStream(nonce, counter: 1, data: key) otherwise panic("the nonce is 12 bytes")
-
 	return 0
 end 'main'
 ```
@@ -980,22 +903,20 @@ error E3064: <fragment>:10:2: result of pure function 'Aes.xorKeyStream' must be
 impure on every target: discarding that function's result with `_ =` is not E3064, whether the host has AES instructions
 or not.
 ```maxon
-function encryptedCount(aes Aes, block ByteArray, output ByteArray) returns Count
+function encryptedCount(aes Aes, block ByteArray, mutates output ByteArray) returns Count
 	try aes.encryptBlockInto(block, output: output, at: 0) otherwise panic("the block is 16 bytes")
-
 	return output.count()
 end 'encryptedCount'
 
 function main() returns ExitCode
-	let key = ByteArray.create(0)
+	var key = ByteArray.create(0)
 	key.resize(16)
-	let block = ByteArray.create(0)
+	var block = ByteArray.create(0)
 	block.resize(16)
-	let output = ByteArray.create(0)
+	var output = ByteArray.create(0)
 	let aes = try Aes.create(key) otherwise panic("the key is valid")
 	_ = encryptedCount(aes, block: block, output: output)
 	print("{try output.get(0) otherwise 0}\n")
-
 	return 0
 end 'main'
 ```
@@ -1017,8 +938,6 @@ a buffer of its own.**
 function main() returns ExitCode
 	let key = ByteArray.create(16)
 	let aes = try Aes.create(key) otherwise panic("the key is valid")
-	_ = aes
-
 	return 0
 end 'main'
 ```

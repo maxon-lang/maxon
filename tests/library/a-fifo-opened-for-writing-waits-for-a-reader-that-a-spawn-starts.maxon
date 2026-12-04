@@ -1,0 +1,139 @@
+// An open for writing of a FIFO that no reader has open waits for the reader without holding the starts of children back:
+// one service opens the FIFO through an open file while the program starts the reader, a shell's cat of it. On Linux the
+// open of a file for writing is made under the fork lock, which a spawn waits for, so it is made there without waiting
+// (O_NONBLOCK), and a FIFO with no reader is opened again, waiting, after the lock is given back (runtime/linux.maxon,
+// openWriterBytes); a wait under the lock would never end, since the reader is never started. A watchdog ends the program
+// with a message after 5 seconds, so that such a hang fails the test with that message, before the runner's time limit.
+// unsupported-targets: x64-windows
+// native-only
+//> the reader got pong
+let watchMillis = 5000 as Milliseconds
+
+// A Writer writes to a FIFO through an open file, and says how it went.
+service Writer
+	var endedAs as String
+
+	static function create() returns Self
+		return Self{endedAs: ""}
+	end 'create'
+
+	export function write(mutates self, path String)
+		var file = try __ManagedFile.openWrite(path.addressableBytes()) otherwise 'unopened'
+			self.endedAs = "unopened"
+			return
+		end 'unopened'
+		_ = try file.write("pong".toByteArray().managed) otherwise 'unwritten'
+			try file.close() otherwise ignore
+			self.endedAs = "unwritten"
+			return
+		end 'unwritten'
+		try file.close() otherwise 'unclosed'
+			self.endedAs = "unclosed"
+			return
+		end 'unclosed'
+		self.endedAs = "written"
+	end 'write'
+
+	export function ended() returns String
+		return self.endedAs.clone()
+	end 'ended'
+end 'Writer'
+
+// A Watchdog ends the program when it is still running after watchMillis.
+service Watchdog
+	var unused as Count
+
+	static function create() returns Self
+		return Self{unused: 0}
+	end 'create'
+
+	export function watch()
+		sleep(watchMillis)
+		print("the start of the reader waited for the open of the FIFO\n")
+		Process.exit(1)
+	end 'watch'
+end 'Watchdog'
+
+function shellArguments(script String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	return arguments
+end 'shellArguments'
+
+// shell runs a script to its end and says whether it ran and exited 0.
+function shell(script String) returns bool
+	let sh = try FilePath.from("/bin/sh") otherwise return false
+	let out = try Subprocess.run(Executable.path(sh), arguments: shellArguments(script)) otherwise return false
+	return out.exitCode() == 0
+end 'shell'
+
+// finish says how the program ended and ends it at once, without waiting for the watchdog.
+function finish(text String, code ExitCode) returns ExitCode
+	print("{text}\n")
+	Process.exit(code)
+end 'finish'
+
+function main() returns ExitCode
+	let base = "/tmp/minimaxon_fifo_spawn_{Process.id()}"
+	let fifo = "{base}_fifo"
+	let copy = "{base}_copy"
+	if not shell("mkfifo '{fifo}'") then return finish("no FIFO", code: 2)
+	let dog = spawn Watchdog.create()
+	try dog.watch() otherwise 'dogEnded'
+		let result = finish("no watchdog", code: 3)
+		dog.handle.shutdown()
+		dog.wait()
+		return result
+	end 'dogEnded'
+	let writer = spawn Writer.create()
+	try writer.write(fifo.clone()) otherwise 'dogEnded'
+		let result = finish("no writer", code: 4)
+		writer.handle.shutdown()
+		writer.wait()
+		dog.handle.shutdown()
+		dog.wait()
+		return result
+	end 'dogEnded'
+	sleep(200)
+	if not shell("cat '{fifo}' > '{copy}'") 'unread'
+		let result = finish("the reader did not run", code: 5)
+		writer.handle.shutdown()
+		writer.wait()
+		dog.handle.shutdown()
+		dog.wait()
+		return result
+	end 'unread'
+	let ended = try await writer.ended() otherwise 'dogEnded'
+		let result = finish("the writer did not answer", code: 6)
+		writer.handle.shutdown()
+		writer.wait()
+		dog.handle.shutdown()
+		dog.wait()
+		return result
+	end 'dogEnded'
+	if ended != "written" 'unwritten'
+		let result = finish("the writer: {ended}", code: 7)
+		writer.handle.shutdown()
+		writer.wait()
+		dog.handle.shutdown()
+		dog.wait()
+		return result
+	end 'unwritten'
+	let out = try FilePath.from(copy) otherwise 'dogEnded'
+		let result = finish("not a path: {copy}", code: 8)
+		writer.handle.shutdown()
+		writer.wait()
+		dog.handle.shutdown()
+		dog.wait()
+		return result
+	end 'dogEnded'
+	let text = try File.readText(out) otherwise "nothing"
+	_ = shell("rm -f '{fifo}' '{copy}'")
+	let result = finish("the reader got {text}", code: 0)
+	writer.handle.shutdown()
+	writer.wait()
+	dog.handle.shutdown()
+	dog.wait()
+	return result
+end 'main'

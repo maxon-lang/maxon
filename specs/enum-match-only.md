@@ -213,7 +213,7 @@ function main() returns ExitCode
 	let c = make()
 	match c 'k'
 		empty then return 0
-		value(n) then return n
+		value(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'k'
 end 'main'
 ```
@@ -289,6 +289,7 @@ error E3005: specs/enum-match-only/error.callarg-wrong-union-borrowed.maxon:20:9
 ```
 
 <!-- test: error.callarg-wrong-union-consumed -->
+<!-- positions: moved -->
 The union identity check is a memory-safety check, not merely a wrong-answer one, exactly as for structs.
 At a CONSUMING argument — `WrapA.create` moves its `BoxA` argument into a managed
 field — passing a `BoxB` would store the wrong box and later drop it under `BoxA`'s destructor, which
@@ -311,7 +312,7 @@ type WrapA
 	export var inner as BoxA
 
 	static function create(inner BoxA) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'WrapA'
 
@@ -394,7 +395,7 @@ function readA(e BoxA) returns Integer
 end 'readA'
 
 function main() returns ExitCode
-	return readA(BoxA.num(42)) as ExitCode
+	return try readA(BoxA.num(42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -528,8 +529,8 @@ end 'MatchError'
 
 function getValue(r Result) returns ExitCode throws MatchError
 	match r 'check'
-		success(v) then return v
-		failure(c) then return c
+		success(v) then return try v as ExitCode otherwise panic("out of range")
+		failure(c) then return try c as ExitCode otherwise panic("out of range")
 		default throws MatchError.unmatched
 	end 'check'
 end 'getValue'
@@ -553,14 +554,15 @@ enum Color
 end 'Color'
 
 typealias Int = int(i64.min to i64.max)
+
 typealias ColorMap = Map with (Color, Int)
 
 function main() returns ExitCode
-	let m = ColorMap.create()
+	var m = ColorMap.create()
 	try m.insert(Color.red, value: 10) otherwise ignore
 	try m.insert(Color.green, value: 20) otherwise ignore
 	let result = try m.get(Color.green) otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

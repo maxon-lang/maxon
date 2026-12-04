@@ -1,0 +1,147 @@
+// A discard of a value that already exists is E3067 in minimaxon (README, "Where it differs from Maxon": A discard takes a
+// value something made). maxon writes `_ = name` to name a binding that its unused-name rule (E3012) would refuse otherwise,
+// which does nothing else, and `let _ = value` as a statement that reads a value: a use that a test of a moved value refuses,
+// or the statement of a block that has nothing else to do (`let _ = 0 as Num`). minimaxon checks no unused name, so the line
+// goes, and the statement of a match arm becomes the `break` that leaves the match. Where the reading is the point, at a line
+// that a test's expected error names, the discard binds the value to a name of its own that nothing reads, which reads it as
+// maxon does; so does `let _ = value` where the block needs a statement, the one statement of its block. A bare `_ = name`
+// there, which maxon writes only to name a binding, stays, with this warning, which skips its test.
+let discardWarning = "language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (README, Where it differs from Maxon: A discard takes a value something made)"
+
+// isDiscardEffectWord is whether a word of an operand does something, or ends the value of a match arm's statement.
+function isDiscardEffectWord(word String) returns bool
+	return word == "await" or word == "async" or word == "spawn" or word == "panic" or word == "try" or word == "function" or word == "match" or word == "if" or word == "else" or word == "and" or word == "or" or word == "fallthrough" or word == "gives" or word == "freeze" or word == "merge" or word == "swap" or word == "destruct" or word == "modify" or word == "acquire" or word == "with"
+end 'isDiscardEffectWord'
+
+// ignoredName is the start of the name that a read which a discard wrote is bound to.
+let ignoredName = "ignored"
+
+// IgnoredNames gives the names that discards are bound to, `ignored1` on, each one that the program names nowhere.
+type IgnoredNames
+	export var taken as Names
+	export var n as Count
+
+	static function of(lines SourceLines) returns IgnoredNames
+		var taken = Names.create()
+		for l in lines 'lines'
+			for t in l.code 'tokens'
+				if t.kind == TokKind.ident and t.text.startsWith(ignoredName) then taken.insert(t.text.clone())
+			end 'tokens'
+		end 'lines'
+		return IgnoredNames{taken: taken, n: 0}
+	end 'of'
+
+	function next(mutates self) returns String
+		while true 'names'
+			n = try n + 1 otherwise panic("out of range")
+			let name = "{ignoredName}{n}"
+			if not taken.contains(name) then return name
+		end 'names'
+		panic("unreachable")
+	end 'next'
+end 'IgnoredNames'
+
+// dropDiscardsOfExistingValues removes or rewrites each discard of a value that already exists, in maxon's spelling (before
+// the `let` of `let _ =` goes).
+function dropDiscardsOfExistingValues(mutates lines SourceLines, names ProgramNames, mutates w Warner)
+	var fresh = IgnoredNames.of(lines)
+	for i in 0 upto lines.count() 'lines'
+		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
+		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
+		let discard = existingDiscardAt(code)
+		if not discard.found then continue 'lines'
+		// maxon numbers the lines of a fragment from the line of its opening fence.
+		let named = names.expectsError and names.errorLines.contains(try names.lineOffset + lines.get(i).origLine + 1 otherwise panic("out of range"))
+		if named 'named'
+			setCode(lines, at: i, code: bindDiscard(code, at: discard.at, bound: discard.bound, name: fresh.next()))
+		end 'named' else if discard.at > 0 'arm'
+			var out = tokensBetween(code, start: 0, stop: discard.at)
+			var brk = ident("break")
+			brk.line = (try code.get(discard.at) otherwise panic("out of range")).line
+			out.push(brk)
+			setCode(lines, at: i, code: out)
+		end 'arm' else if isSoleStatement(lines, i: i) 'sole'
+			if not discard.bound 'bare'
+				warnLine(w, lines: lines, at: i, message: discardWarning)
+				continue 'lines'
+			end 'bare'
+			setCode(lines, at: i, code: bindDiscard(code, at: discard.at, bound: discard.bound, name: fresh.next()))
+		end 'sole' else 'drop'
+			markRemoved(lines, at: i)
+		end 'drop'
+	end 'lines'
+end 'dropDiscardsOfExistingValues'
+
+// bindDiscard writes the discard at at, `let _ = value` or `_ = value`, as `let name = value`.
+function bindDiscard(toks Tokens, at Count, bound bool, name String) returns Tokens
+	let value = tokensFrom(toks, start: try at + (3 if bound else 2) otherwise panic("out of range"))
+	var out = tokensBetween(toks, start: 0, stop: at)
+	out.push(ident("let"))
+	out.push(ident(name))
+	out.push(punct("="))
+	out.append(value)
+	return out
+end 'bindDiscard'
+
+// DiscardAt is where a line's discard of a value that already exists starts, at its `let` if it has one.
+type DiscardAt
+	export var found as bool
+	export var at as Count
+	export var bound as bool
+
+	static function make(found bool, at Count, bound bool) returns DiscardAt
+		return DiscardAt{found: found, at: at, bound: bound}
+	end 'make'
+end 'DiscardAt'
+
+// existingDiscardAt is where a line's discard of a value that already exists starts: the start of the line, or the statement
+// after an arm's `then`. The value is names joined by dots, literals and casts, which call, send and await nothing; a value of
+// any other form is left to the compiler, which decides by what each call resolves to.
+function existingDiscardAt(toks Tokens) returns DiscardAt
+	var i = 0 as Count
+	while (i + 2) < toks.count() 'starts'
+		let start = i
+		i = i + 1
+		if start > 0 and textAt(toks, at: start - 1) != "then" then continue 'starts'
+		let bound = textAt(toks, at: start) == "let"
+		let at = (start + 1) if bound else start
+		if (at + 2) >= toks.count() or textAt(toks, at: at) != "_" or textAt(toks, at: at + 1) != "=" then continue 'starts'
+		if isExistingValue(tokensFrom(toks, start: at + 2)) then return DiscardAt.make(true, at: start, bound: bound)
+		return DiscardAt.make(false, at: 0, bound: false)
+	end 'starts'
+	return DiscardAt.make(false, at: 0, bound: false)
+end 'existingDiscardAt'
+
+// isExistingValue is whether an operand's tokens are names joined by dots, literals and casts alone.
+function isExistingValue(toks Tokens) returns bool
+	for t in toks 'tokens'
+		if t.kind == TokKind.ident 'ident'
+			if isDiscardEffectWord(t.text) then return false
+		end 'ident' else if t.kind == TokKind.string 'string'
+			if t.text.contains("\{") then return false
+		end 'string' else if t.kind == TokKind.punct 'punct'
+			if t.text != "." and t.text != "-" then return false
+		end 'punct' else if t.kind != TokKind.int and t.kind != TokKind.float 'other'
+			return false
+		end 'other'
+	end 'tokens'
+	return true
+end 'isExistingValue'
+
+// isSoleStatement is whether the line at i is the one statement of a block: the line of code before it opens the block,
+// ending with its label, and the one after it ends one.
+function isSoleStatement(lines SourceLines, i Count) returns bool
+	var prev = Found.nowhere()
+	var j = i
+	while j > 0 'back'
+		j = j - 1
+		if not (try lines.get(j) otherwise panic("out of range")).removed and (try lines.get(j) otherwise panic("out of range")).code.count() > 0 'found'
+			prev = Found.of(j)
+			break 'back'
+		end 'found'
+	end 'back'
+	let next = nextCodeLine(lines, from: try i + 1 otherwise panic("out of range"))
+	if not prev.found or not next.found then return false
+	let opener = (try lines.get(prev.at) otherwise panic("out of range")).code.clone()
+	return kindAt(opener, at: try opener.count() - 1 otherwise panic("out of range")) == TokKind.label and (try lines.get(next.at) otherwise panic("out of range")).first() == "end"
+end 'isSoleStatement'

@@ -1,0 +1,189 @@
+// What the emitters share: the dispatch on an operation, which splits a long one by the ordinal of the operation.
+
+// dispatchGroup is the most arms of a dispatch on an operation that are tried one after another: a dispatch of more is split
+// by the ordinal of the operation, so that it takes about log2(n) tests and a group's, not half of n's. An instruction pass
+// asks it of every instruction, and the opcodes are a hundred.
+let dispatchGroup = 8 as Count
+
+// Arm is what each arm of a dispatch writes for its operation, ending in a return (the Go's closures).
+union Arm
+	effects(sel String)
+	def
+	fail
+	canFail
+	visit(v String, sel String)
+	reads(v String)
+	writes
+	renames(v String)
+end 'Arm'
+
+// ordinalOf is the place of an operation among the cases of its enum (Opcode or TermKind), whose first case, the one of no
+// operation, is 0.
+function ordinalOf(t Table, op Count) returns Count
+	let term = opAt(t, i: op).term
+	var n = 0 as Count
+	for (i, o) in t.ops.enumerated() 'ops'
+		if o.term != term then continue 'ops'
+		n = try n + 1 otherwise panic("ir: an ordinal past a Count")
+		if i == op then return n
+	end 'ops'
+	panic("ir: an operation is in no list: {opAt(t, i: op).name}")
+end 'ordinalOf'
+
+// emitDispatch writes the arms of the operations of list, each of which ends in a return, as the arms of one dispatch on sel,
+// the operation of the record: an `if` chain where there are few, and else two halves behind a test of sel's ordinal.
+function emitDispatch(mutates w String, t Table, sel String, list Ids, arm Arm)
+	if list.count() <= dispatchGroup 'chain'
+		for o in list 'arms'
+			emitArm(w, t: t, o: opAt(t, i: o), arm: arm)
+		end 'arms'
+		return
+	end 'chain'
+	let half = list.count() / 2
+	let at = ordinalOf(t, op: try list.get(half) otherwise panic("ir: a dispatch past its list"))
+	var low = Ids.create(0)
+	var high = Ids.create(0)
+	for (i, o) in list.enumerated() 'split'
+		if i < half 'low'
+			low.push(o)
+		end 'low' else 'high'
+			high.push(o)
+		end 'high'
+	end 'split'
+	w = "{w}\tif {sel}.ordinal < {at} 'below{at}'\n"
+	var sub = ""
+	emitDispatch(sub, t: t, sel: sel, list: low, arm: arm)
+	w = "{w}{indented(sub)}"
+	w = "{w}\tend 'below{at}' else 'from{at}'\n"
+	sub = ""
+	emitDispatch(sub, t: t, sel: sel, list: high, arm: arm)
+	w = "{w}{indented(sub)}"
+	w = "{w}\tend 'from{at}'\n"
+end 'emitDispatch'
+
+// indented is text one level deeper: a tab before each line that is not empty.
+function indented(text String) returns String
+	var out = ""
+	for (i, line) in text.split("\n").enumerated() 'lines'
+		if i > 0 then out = "{out}\n"
+		if line != "" then out = "{out}\t"
+		out = "{out}{line}"
+	end 'lines'
+	return out
+end 'indented'
+
+// failOperand is the operand of o that is its failure block, if it has one.
+function failOperand(o Op, sets at Count) returns bool
+	for (i, x) in o.operands.enumerated() 'operands'
+		if x.kind != Kind.fail then continue 'operands'
+		at = i as Count
+		return true
+	end 'operands'
+	at = 0
+	return false
+end 'failOperand'
+
+function operandAt(o Op, i Count) returns borrowed Operand
+	return try o.operands.get(i) otherwise panic("ir: an operand past its operation")
+end 'operandAt'
+
+function article(name String) returns String
+	if name == "" then return ""
+	let c = name.byteAt(0)
+	if c == 'A' or c == 'E' or c == 'I' or c == 'O' or c == 'U' then return "n"
+	return ""
+end 'article'
+
+// emitArm writes the arm of a dispatch for one operation.
+function emitArm(mutates w String, t Table, o Op, arm Arm)
+	let text = match arm 'arm'
+		effects(sel) gives effectsArm(t, o: o, sel: sel)
+		def gives defArm(o)
+		fail gives failArm(o)
+		canFail gives canFailArm(o)
+		visit(v, sel) gives "\tif {v}.{sel} == {maxonConst(o)} '{maxonCase(o)}'\n\t\tvisitor.visit{o.name}(f, {v}: {v})\n\t\treturn\n\tend '{maxonCase(o)}'\n"
+		reads(v) gives readsArm(o, v: v)
+		writes gives writesArm(o)
+		renames(v) gives renamesArm(o, v: v)
+	end 'arm'
+	w = "{w}{text}"
+end 'emitArm'
+
+function effectsArm(t Table, o Op, sel String) returns String
+	var bits = 0 as Count
+	for e in opEffects(o) 'each'
+		bits = bits or bit(effectBit(t, e: e))
+	end 'each'
+	return "\tif {sel} == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn {bits}\n\tend '{maxonCase(o)}'\n"
+end 'effectsArm'
+
+function defArm(o Op) returns String
+	let body = match o.result 'result'
+		value gives "\t\treturn Option.some(x.dst)\n"
+		optional gives "\t\tif x.dst == noReg 'none'\n\t\t\treturn Option.none\n\t\tend 'none'\n\t\treturn Option.some(x.dst)\n"
+		none gives "\t\treturn Option.none\n"
+	end 'result'
+	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
+end 'defArm'
+
+function failArm(o Op) returns String
+	var at as Count
+	var body = "\t\treturn Option.none\n"
+	if failOperand(o, at: at) 'fails'
+		let x = operandAt(o, i: at)
+		body = "\t\treturn {maxonGetter(o, x: x)}(x)\n" if optional(x) else "\t\treturn Option.some({maxonGetter(o, x: x)}(x))\n"
+	end 'fails'
+	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
+end 'failArm'
+
+function canFailArm(o Op) returns String
+	var at as Count
+	_ = failOperand(o, at: at)
+	let x = operandAt(o, i: at)
+	let body = "\t\treturn {maxonHas(o, x: x)}(x)\n" if optional(x) else "\t\treturn true\n"
+	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
+end 'canFailArm'
+
+function readsArm(o Op, v String) returns String
+	var w = "\tif {v}.{recordSelector(o)} == {maxonConst(o)} '{maxonCase(o)}'\n"
+	for x in o.operands 'operands'
+		let g = maxonGetter(o, x: x)
+		if x.kind == Kind.reg 'reg'
+			w = "{w}\t\tout.push({g}({v}))\n"
+		end 'reg' else if x.kind == Kind.regs or x.kind == Kind.moreRegs or isEdgeArgs(x) 'regs'
+			w = "{w}\t\tf.regsInto({g}Start({v}), count: {g}Count({v}), out: out)\n"
+		end 'regs' else if x.kind == Kind.cases 'cases'
+			w = "{w}\t\tf.caseArgsInto({g}Start({v}), count: {g}Count({v}), out: out)\n"
+		end 'cases'
+	end 'operands'
+	return "{w}\t\treturn\n\tend '{maxonCase(o)}'\n"
+end 'readsArm'
+
+function writesArm(o Op) returns String
+	var w = "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n"
+	let body = match o.result 'result'
+		value gives "\t\tout.push(x.dst)\n"
+		optional gives "\t\tif x.dst != noReg 'value'\n\t\t\tout.push(x.dst)\n\t\tend 'value'\n"
+		none gives ""
+	end 'result'
+	w = "{w}{body}"
+	for x in o.operands 'operands'
+		if x.kind == Kind.errorReg then w = "{w}\t\tif {maxonHas(o, x: x)}(x) 'error'\n\t\t\tout.push({maxonGetter(o, x: x)}(x).unwrap())\n\t\tend 'error'\n"
+	end 'operands'
+	return "{w}\t\treturn\n\tend '{maxonCase(o)}'\n"
+end 'writesArm'
+
+function renamesArm(o Op, v String) returns String
+	var w = "\tif {v}.{recordSelector(o)} == {maxonConst(o)} '{maxonCase(o)}'\n"
+	for x in o.operands 'operands'
+		let g = maxonGetter(o, x: x)
+		if x.kind == Kind.reg 'reg'
+			w = "{w}\t\t{v}.{x.field} = renamedReg(names, r: {v}.{x.field})\n"
+		end 'reg' else if x.kind == Kind.regs or x.kind == Kind.moreRegs or isEdgeArgs(x) 'regs'
+			w = "{w}\t\trenameRegs(args, start: {g}Start({v}), count: {g}Count({v}), names: names)\n"
+		end 'regs' else if x.kind == Kind.cases 'cases'
+			w = "{w}\t\trenameCaseArgs(args, cases: cases, start: {g}Start({v}), count: {g}Count({v}), names: names)\n"
+		end 'cases'
+	end 'operands'
+	return "{w}\t\treturn\n\tend '{maxonCase(o)}'\n"
+end 'renamesArm'

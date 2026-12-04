@@ -1,0 +1,36 @@
+// The listing of the library, stdlib/files.txt: a line is `file module [name] [graduated]`, the file's path in maxon's
+// library, the module's directory under stdlib/ in slashes (`text/string`), the name of the file there when it is not the
+// file's own, and `graduated` for a file that is written by hand now. The words after the module do not matter to the rule
+// of export (visibility.maxon), which reads only which module each file goes to.
+
+let graduatedWord = "graduated"
+
+// rootModule is the listing's name for the library's root, which holds no file.
+let rootModule = "."
+
+typealias ModulesByFile = Map with String, String
+
+union ListingRead
+	ok(modules ModulesByFile)
+	failed(message String)
+end 'ListingRead'
+
+// readLibraryListing maps each file the listing names, by its path from the library's root in slashes, to its module.
+function readLibraryListing(file String) returns ListingRead
+	let path = try FilePath.from(file) otherwise return ListingRead.failed("{file}: not a path")
+	let text = try File.readText(path) otherwise return ListingRead.failed("open {file}: cannot read it")
+	var modules = ModulesByFile.create()
+	for line in text.split("\n") 'lines'
+		let words = line.splitOn()
+		if words.count() == 0 then continue 'lines'
+		if words.count() == 1 then return ListingRead.failed("{file}: '{line}' names no module: write the module's directory after the file")
+		let source = words.get(0)
+		let module = words.get(1)
+		if module == rootModule then return ListingRead.failed("{file}: '{line}' is a file of the library's root, which holds none: name its module")
+		var rest = words.count() - 2
+		if rest > 0 and (words.get(words.count() - 1)) == graduatedWord then rest = rest - 1
+		if rest > 1 then return ListingRead.failed("{file}: '{line}' has more than a file, a module, a name and {graduatedWord}")
+		modules.upsert(source.replace("\\", with: "/"), value: module.clone())
+	end 'lines'
+	return ListingRead.ok(modules)
+end 'readLibraryListing'

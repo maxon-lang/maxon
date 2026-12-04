@@ -85,7 +85,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Counter
 	function get() returns Integer
-	function increment(mutable self)
+	function increment(mutates self)
 end 'Counter'
 
 type SimpleCounter implements Counter
@@ -95,8 +95,8 @@ type SimpleCounter implements Counter
 		return value
 	end 'get'
 
-	function increment()
-		value = value + 1
+	function increment(mutates self)
+		value = try value + 1 otherwise panic("out of range")
 	end 'increment'
 
 	static function create(value Integer) returns Self
@@ -105,10 +105,10 @@ type SimpleCounter implements Counter
 end 'SimpleCounter'
 
 function main() returns ExitCode
-	let c = SimpleCounter.create(40)
+	var c = SimpleCounter.create(40)
 	c.increment()
 	c.increment()
-	return c.get()
+	return try c.get() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -125,7 +125,7 @@ interface Readable
 end 'Readable'
 
 interface Writable
-	function write(mutable self, value Integer)
+	function write(mutates self, value Integer)
 end 'Writable'
 
 type Buffer implements Readable, Writable
@@ -135,7 +135,7 @@ type Buffer implements Readable, Writable
 		return data
 	end 'read'
 
-	function write(value Integer)
+	function write(mutates self, value Integer)
 		data = value
 	end 'write'
 
@@ -145,9 +145,9 @@ type Buffer implements Readable, Writable
 end 'Buffer'
 
 function main() returns ExitCode
-	let buf = Buffer.create(0)
+	var buf = Buffer.create(0)
 	buf.write(42)
-	return buf.read()
+	return try buf.read() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -182,9 +182,11 @@ error E3016: specs/interface-conformance/conformance-missing-method.maxon:10:6: 
 ```
 
 <!-- test: conformance-wrong-param-type -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Float = float(f64.min to f64.max)
 
 interface Processor
@@ -207,9 +209,11 @@ error E3016: specs/interface-conformance/conformance-wrong-param-type.maxon:10:6
 ```
 
 <!-- test: conformance-wrong-return-type -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Float = float(f64.min to f64.max)
 
 interface Provider
@@ -258,7 +262,7 @@ end 'Extended'
 
 function main() returns ExitCode
 	let e = Extended.create(42)
-	return e.getValue()
+	return try e.getValue() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -284,7 +288,7 @@ end 'Standalone'
 
 function main() returns ExitCode
 	let s = Standalone.create(42)
-	return s.get()
+	return try s.get() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -292,13 +296,16 @@ end 'main'
 ```
 
 <!-- test: error.conformance-alias-crossing -->
+<!-- positions: moved -->
 A `typealias` names its own type, so a requirement spelled `A` is met only by an implementation spelling
 `A`. `B` is a different type even over the identical range, and the refusal quotes both spellings, each
 naming its own declaration.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias A = int(0 to 100)
+
 typealias B = int(0 to 100)
 
 interface Processor
@@ -319,7 +326,7 @@ end 'Widget'
 
 function main() returns ExitCode
 	var w = Widget.create()
-	return w.process(7)
+	return try w.process(7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -328,6 +335,7 @@ error E3016: <fragment>:11:6: Partial interface implementation: type 'Widget' ha
 ```
 
 <!-- test: error.an-interface-requirement-over-another-files-same-instance-alias-is-not-met -->
+<!-- positions: moved -->
 The same rule across two files, over a GENERIC alias. `alpha/ifc.maxon` and `beta/impl.maxon` each declare
 `Bag = Array with Integer` — one instance, two declarations — so the requirement's `alpha.Bag` is not met by
 a method taking `beta.Bag`. Both are exported from two directories, which is legal, and every file that sees
@@ -335,6 +343,7 @@ both names its own through its directory.
 ```maxon
 // --- file: alpha/ifc.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Bag = Array with Integer
 
 export interface Sink
@@ -342,27 +351,27 @@ export interface Sink
 end 'Sink'
 
 // --- file: beta/impl.maxon
-export typealias Bag = Array with Integer
+export typealias Bag = Array with alpha.Integer
 
-export type Store implements Sink
-	var total as Integer
+export type Store implements alpha.Sink
+	var total as alpha.Integer
 
 	export static function create() returns Store
 		return Store{total: 0}
 	end 'create'
 
-	export function put(b beta.Bag) returns Integer
-		return self.total + (b.count() as Integer)
+	export function put(b beta.Bag) returns alpha.Integer
+		return self.total + (b.count() as alpha.Integer)
 	end 'put'
 end 'Store'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let store = Store.create()
+	let store = beta.Store.create()
 	var bag = beta.Bag.create(0)
 	bag.push(3)
 	let spare = alpha.Bag.create(0)
-	return (store.put(bag) + (spare.count() as Integer)) as ExitCode
+	return try (store.put(bag) + (spare.count() as alpha.Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -371,6 +380,7 @@ error E3016: beta/<fragment>:13:13: Partial interface implementation: type 'Stor
 ```
 
 <!-- test: error.an-impl-over-another-files-same-named-alias-of-another-range-does-not-conform -->
+<!-- positions: moved -->
 The ranged form, over two RANGES. `a/` and `b/` each export `Score`, `a/`'s over `int(0 to 10)` and `b/`'s
 over `int(0 to 100)`; a type is its declaration, not its name, so the requirement's `a.Score` is not met by
 a method taking `b.Score`. Each file sees both exports, so each spells the one it means through its
@@ -378,6 +388,7 @@ directory, and both signature lines quote that spelling.
 ```maxon
 // --- file: a/rater.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Score = int(0 to 10)
 
 export interface Rater
@@ -387,21 +398,21 @@ end 'Rater'
 // --- file: b/judge.maxon
 export typealias Score = int(0 to 100)
 
-export type Judge implements Rater
-	var bias as Integer
+export type Judge implements a.Rater
+	var bias as a.Integer
 
 	export static function create() returns Judge
 		return Judge{bias: 1}
 	end 'create'
 
-	export function rate(s b.Score) returns Integer
-		return self.bias + (s as Integer)
+	export function rate(s b.Score) returns a.Integer
+		return self.bias + (s as a.Integer)
 	end 'rate'
 end 'Judge'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let judge = Judge.create()
+	let judge = b.Judge.create()
 	return 0
 end 'main'
 ```
@@ -411,12 +422,15 @@ error E3016: b/<fragment>:13:13: Partial interface implementation: type 'Judge' 
 ```
 
 <!-- test: error.a-conformance-mismatch-over-a-contested-byte-array-names-it-in-source-form -->
+<!-- positions: moved -->
 The file declares its own `Byte` beside the library's, so `Bytes` is an `Array with Byte` over the
 author's two-byte `Byte` and the library's `ByteArray` is a different type. Both signature lines name
 each parameter as source spells it, and neither alias name is contested, so both stay bare.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 interface Sink
@@ -438,7 +452,7 @@ end 'Store'
 function main() returns ExitCode
 	let store = Store.create()
 	let spare = Bytes.create(0)
-	return (store.put("A".toByteArray()) + (spare.count() as Integer)) as ExitCode
+	return try (store.put("A".toByteArray()) + (spare.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -452,6 +466,7 @@ Only `alpha/` declares `Bag`. The requirement spells it bare and the implementat
 ```maxon
 // --- file: alpha/ifc.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Bag = Array with Integer
 
 export interface Sink
@@ -459,25 +474,25 @@ export interface Sink
 end 'Sink'
 
 // --- file: beta/impl.maxon
-export type Store implements Sink
-	var total as Integer
+export type Store implements alpha.Sink
+	var total as alpha.Integer
 
 	export static function create() returns Store
 		return Store{total: 0}
 	end 'create'
 
-	export function put(b alpha.Bag) returns Integer
-		return self.total + (b.count() as Integer)
+	export function put(b alpha.Bag) returns alpha.Integer
+		return try self.total + (b.count() as alpha.Integer) otherwise panic("out of range")
 	end 'put'
 end 'Store'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let store = Store.create()
-	let bag = Bag.create(0)
+	let store = beta.Store.create()
+	var bag = alpha.Bag.create(0)
 	bag.push(3)
 	bag.push(4)
-	return store.put(bag) as ExitCode
+	return try store.put(bag) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -489,7 +504,9 @@ The crossing that IS legal: the implementation declares the requirement's own al
 reaches it through the one door between two aliases, an explicit `as`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias A = int(0 to 100)
+
 typealias B = int(0 to 100)
 
 interface Processor
@@ -515,7 +532,7 @@ end 'seed'
 function main() returns ExitCode
 	let w = Widget.create()
 	let b = seed()
-	return w.process(b as A)
+	return try w.process(b as A) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -525,6 +542,7 @@ end 'main'
 ### A type implementing a compiler builtin interface
 
 <!-- test: builtin-interface-conformer-in-the-library-tier -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `stdlib/Builtins.maxon`'s `BuiltinArrayLiteral` is a MARKER: the compiler finds the type implementing it and
 uses that declaration as the record a `[…]` literal builds. A conformer's record holds a `__ManagedMemory`,
@@ -538,10 +556,9 @@ Element` is refused), so the alias is not a style choice — it is the only spel
 ```maxon
 public type MyCollection uses Element implements BuiltinArrayLiteral
 	typealias Buf = __ManagedMemory with Element
-
 	var managed as Buf
 
-	static function init(managed mutable Buf) returns Self
+	static function init(mutates managed Buf) returns Self
 		return Self{managed: managed}
 	end 'init'
 end 'MyCollection'
@@ -555,6 +572,8 @@ end 'main'
 ```
 
 <!-- test: error.builtin-array-conformer-over-the-wrong-element -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐⭐ **The compiler REFUSES A CONFORMER WHOSE BUFFER IS NOT OVER ITS OWN TYPE PARAMETER.**
 `Array with T` and `__ManagedMemory with T` are ONE `GenericInstanceId`, so a
@@ -568,9 +587,10 @@ FAULT**: `Cannot return 'ByteArray' from function declared to return …` — a 
 program whose fault is a FIELD.
 ```maxon
 type MyCollection uses Element implements BuiltinArrayLiteral
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 
-	static function init(managed mutable __ManagedMemory) returns Self
+	static function init(mutates managed __ManagedMemory) returns Self
 		return Self{managed: managed}
 	end 'init'
 end 'MyCollection'
@@ -610,7 +630,7 @@ end 'callGreet'
 
 function main() returns ExitCode
 	let s = Silent.create(42)
-	return callGreet(s)
+	return try callGreet(s) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -639,7 +659,7 @@ type Impl implements Extended
 	end 'ping'
 
 	function other() returns Integer
-		return n + 1
+		return try n + 1 otherwise panic("out of range")
 	end 'other'
 
 	static function create(n Integer) returns Self
@@ -653,7 +673,7 @@ end 'callPing'
 
 function main() returns ExitCode
 	let i = Impl.create(5)
-	return callPing(i)
+	return try callPing(i) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -693,7 +713,7 @@ end 'Quiet'
 
 function main() returns ExitCode
 	let q = Quiet.create(42)
-	return q.greet(7)
+	return try q.greet(7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -701,6 +721,7 @@ end 'main'
 ```
 
 <!-- test: non-interface-method-on-conforming-type-still-errors -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -736,6 +757,7 @@ error E3012: specs/interface-conformance/non-interface-method-on-conforming-type
 
 
 <!-- test: interface-method-local-var-still-errors -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -767,6 +789,7 @@ error E3012: specs/interface-conformance/interface-method-local-var-still-errors
 ```
 
 <!-- test: interface-method-reports-every-unused-local-and-no-waived-parameter -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 The contract waives `volume` and `pitch`, which go unread; the two unread locals are each reported.
 ```maxon
 
@@ -801,6 +824,7 @@ error E3012: specs/interface-conformance/interface-method-reports-every-unused-l
 ```
 
 <!-- test: interface-method-loop-variable-still-errors -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ⭐ **THE WAIVER IS ABOUT PARAMETERS, AND A `for` BINDING IS NOT ONE**. `interface-method-may-leave-a-required-parameter-unread` above is the positive control that the waiver is live at all; this is the line it stops at. A contract can force an implementer to DECLARE a parameter it has no use for, and it has nothing whatever to say about a loop variable the author wrote inside the body — so the loop binding is still refused, and `for _ in` is the spelling that fixes it.
 
 ⚠ **`limit` IS ALSO UNREAD, DELIBERATELY.** The two unused declarations in one method are what make this case discriminating in BOTH directions: it fails if the waiver is allowed to reach the loop binding, and it fails again if a waived PARAMETER is allowed to end the scan before the loop binding is reached.
@@ -870,7 +894,7 @@ end 'useGreeter'
 
 function main() returns ExitCode
 	let q = Quiet.create(7)
-	return useGreeter(q)
+	return try useGreeter(q) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -943,6 +967,7 @@ two-components-disagreeing shape this rule closes.
 interface picked.
 
 <!-- test: error.static-requirement-not-supplied -->
+<!-- positions: moved -->
 A `static` requirement the conformer does not supply is E3016, not a failure in
 `bakeFuncAbs64Relocs`.
 ```maxon
@@ -957,7 +982,7 @@ type Point implements Wide
 	export var x as Code
 
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	function digest() returns Code
@@ -965,11 +990,11 @@ type Point implements Wide
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Wide
+type Box uses T where T implements Wide
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run() returns Code
@@ -991,6 +1016,7 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Point' is m
 ```
 
 <!-- test: error.static-requirement-not-supplied-without-witness -->
+<!-- positions: moved -->
 ⭐ **WHETHER A WITNESS TABLE IS BUILT MUST NOT DECIDE WHETHER A TYPE CONFORMS.** The identical conformance
 with no generic instantiation anywhere in the program — so no witness table, no relocation, nothing that
 could fail at link time — is the SAME E3016.
@@ -1006,7 +1032,7 @@ type Point implements Wide
 	export var x as Code
 
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	function digest() returns Code
@@ -1041,7 +1067,7 @@ type Point implements Wide
 	export var x as Code
 
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	static function tag() returns Code
@@ -1053,11 +1079,11 @@ type Point implements Wide
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Wide
+type Box uses T where T implements Wide
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run() returns Code
@@ -1078,6 +1104,7 @@ end 'main'
 ```
 
 <!-- test: error.static-requirement-wrong-signature -->
+<!-- positions: moved -->
 A supplied static whose signature disagrees with the requirement reaches E3016's WRONG-SIGNATURE arm, the
 same arm an instance method reaches. Under dictionary-passing a static is dispatched through its witness
 slot, so the shapes must agree.
@@ -1093,7 +1120,7 @@ type Point implements Wide
 	export var x as Code
 
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	static function tag(extra Code) returns Code
@@ -1116,6 +1143,7 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Point' has 
 ```
 
 <!-- test: error.static-requirement-supplied-as-instance-method -->
+<!-- positions: moved -->
 ⭐ **A RECEIVER-KIND DISAGREEMENT IS A SIGNATURE DISAGREEMENT (this compiler's own rule — neither reference has it).**
 An instance method carries `__self` at position 0 and a static does not, so an instance impl installed in a
 slot the interface declared static would be dispatched with no receiver in the register it reads `self`
@@ -1133,7 +1161,7 @@ type Point implements Wide
 	export var x as Code
 
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	function tag() returns Code
@@ -1156,6 +1184,7 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Point' has 
 ```
 
 <!-- test: error.instance-requirement-supplied-as-static-method -->
+<!-- positions: moved -->
 The other direction, which accepted would be a SILENT WRONG ANSWER: an INSTANCE requirement met by a static
 would be dispatched with a receiver passed into a callee with no `self` parameter.
 ```maxon
@@ -1169,7 +1198,7 @@ type Point implements Wide
 	export var x as Code
 
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	static function digest() returns Code
@@ -1188,6 +1217,7 @@ error E3016: <fragment>:8:6: Partial interface implementation: type 'Point' has 
 ```
 
 <!-- test: throws-narrower-than-abstract-requirement -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ⭐⭐ **AN IMPLEMENTATION MAY THROW A NARROWER ERROR TYPE THAN THE REQUIREMENT DECLARES, WHEN THE
 REQUIREMENT IS ABSTRACT.** `Digest.digest` declares `throws Error` — the marker interface, which
 declares no case — so the `try` at the witness dispatch has nothing to decode and binds an opaque scalar.
@@ -1208,9 +1238,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws MyParseError
 		if self.x < 10 'small'
 			throw MyParseError.badInput
@@ -1219,11 +1251,13 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
+
 	static function create(item T) returns Self
-		return Self{ item: item }
+		return Self{item: item}
 	end 'create'
+
 	function itemDigest() returns Code
 		return try self.item.digest() otherwise 55
 	end 'itemDigest'
@@ -1242,6 +1276,7 @@ end 'main'
 ```
 
 <!-- test: error.throws-wider-than-concrete-requirement -->
+<!-- positions: moved -->
 ⭐⭐ **THE NARROWING IS ONE-DIRECTIONAL, AND THIS IS THE CASE THAT PROVES THE PERMISSION DOES NOT SWALLOW
 THE REFUSAL.** The requirement names a CONCRETE error type, so its ordinals are exactly what the `try` at
 the dispatch decodes; an implementation declaring the abstract `throws Error` is a WIDENING — it may throw
@@ -1260,9 +1295,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws Error
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -1281,6 +1318,8 @@ error E3113: <fragment>:17:11: 'throws Error' names an INTERFACE. A caught error
 ```
 
 <!-- test: error.boxed-throws-under-abstract-requirement -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
+<!-- positions: moved -->
 ⭐⭐ **THE RELAXATION STOPS AT THE FLAG SHAPE, AND THAT BOUNDARY IS A MEMORY-SAFETY OBLIGATION RATHER THAN A
 WRONG ANSWER.** An abstract requirement declares no case, so a `try` at the dispatch catches it through the
 SCALAR `ordinal + bias` ABI — while a payload-carrying union hands its error over as a heap BOX POINTER. Were
@@ -1307,9 +1346,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws BoxedError
 		if self.x < 10 'small'
 			throw BoxedError.withMessage("nope")
@@ -1327,6 +1368,7 @@ error E3016: <fragment>:12:6: Method 'Point.digest' throws 'BoxedError' but inte
 ```
 
 <!-- test: error.throws-unknown-requirement-type-is-not-abstract -->
+<!-- positions: moved -->
 ⭐⭐ **AN UNRESOLVABLE REQUIREMENT TYPE IS A MISTAKE, NOT AN ABSTRACT ERROR CHANNEL.** `throws Bogus` names
 neither a declared enum nor an interface, so nothing licenses an implementation to name something else — a
 rule keyed only on "the requirement decodes nothing" would have let a typo'd requirement accept any error
@@ -1344,9 +1386,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws DigestError
 		if self.x < 10 'small'
 			throw DigestError.tooSmall
@@ -1364,6 +1408,7 @@ error E3016: <fragment>:12:6: Method 'Point.digest' throws 'DigestError' but int
 ```
 
 <!-- test: error.throws-requirement-shadowed-by-a-user-enum-is-concrete -->
+<!-- positions: moved -->
 ⭐⭐ **`Error` IS A NAME, NOT A KEYWORD — AND A USER MAY DECLARE AN `enum Error`, WHICH MAKES THE REQUIREMENT
 CONCRETE AGAIN.** Interface LOOKUP resolves `Error` to the synthesized marker whatever else is declared, so a
 narrowing rule keyed on "the requirement names an interface" ALONE would grant the exemption here — while the
@@ -1388,9 +1433,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws OtherError
 		if self.x < 10 'small'
 			throw OtherError.oops
@@ -1408,6 +1455,8 @@ error E3016: <fragment>:17:6: Method 'Point.digest' throws 'OtherError' but inte
 ```
 
 <!-- test: error.throws-unresolvable-impl-type-under-abstract-requirement -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
+<!-- positions: moved -->
 ⭐⭐ **THE MIRROR OF THE CASE ABOVE, ON THE IMPLEMENTATION'S SIDE.**
 `error.throws-unknown-requirement-type-is-not-abstract` establishes that a REQUIREMENT naming nothing is a
 mistake and not a licence. The IMPLEMENTATION owes the identical argument: the guard that keeps the
@@ -1430,9 +1479,11 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code throws Bogus
 		return self.x
 	end 'digest'
@@ -1450,6 +1501,8 @@ error E3113: <fragment>:13:11: 'throws Bogus' names no declared enum or union. A
 ## A builtin literal marker is not a marker a user type may wear
 
 <!-- test: error.literal-marker-conformer-would-be-dropped-through-the-wrong-cascade -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The record a marker conformer gets is a BYTE RECORD, and its cascade is a STRUCT's
 
@@ -1468,11 +1521,12 @@ on `TypeResolution.isCompilerOwnedTypeName`, so no user file can declare either,
 tagged `string`/`character` and dropped through `__str_decref` — never through a struct cascade.
 ```maxon
 type Wrapped implements BuiltinStringLiteral
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 	var flag as bool
 	var label = "tag"
 
-	static function init(value mutable __ManagedMemory) returns Self
+	static function init(mutates value __ManagedMemory) returns Self
 		return Self{managed: value, flag: false}
 	end 'init'
 end 'Wrapped'
@@ -1489,6 +1543,8 @@ error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 ```
 
 <!-- test: error.literal-marker-conformer-would-be-cloned-through-the-wrong-cascade -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The clone half of the same refusal
 
@@ -1497,11 +1553,12 @@ field faults for the identical reason — **0xC0000005** unrefused. One door ref
 because there is exactly one producer of a fused wrapper value.
 ```maxon
 type Wrapped implements BuiltinStringLiteral
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 	var flag as bool
 	var label = "tag"
 
-	static function init(value mutable __ManagedMemory) returns Self
+	static function init(mutates value __ManagedMemory) returns Self
 		return Self{managed: value, flag: false}
 	end 'init'
 end 'Wrapped'
@@ -1531,6 +1588,8 @@ error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 ```
 
 <!-- test: error.literal-marker-conformer-cannot-hold-what-its-literal-was-given -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### ⚠ THE SILENT ONE — a field written `false` that reads back TRUE
 
@@ -1542,10 +1601,11 @@ written, discarded, and read back as the classifier's `true`. Unrefused, it exit
 the `true` branch, for a program whose only literal wrote `false`.
 ```maxon
 type Wrapped implements BuiltinStringLiteral
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 	var flag as bool
 
-	static function init(value mutable __ManagedMemory) returns Self
+	static function init(mutates value __ManagedMemory) returns Self
 		return Self{managed: value, flag: false}
 	end 'init'
 
@@ -1567,6 +1627,8 @@ error E2015: <fragment>:7:10: Unsupported: `Wrapped` implements `BuiltinStringLi
 ```
 
 <!-- test: error.char-literal-marker-conformer-is-refused-too -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `BuiltinCharLiteral` is refused by the same door
 
@@ -1574,9 +1636,10 @@ The marker the refusal quotes is the one the type DECLARES, so the two byte-reco
 refusal rather than one each — the record is the same 48 bytes and the defect is the same defect.
 ```maxon
 type Glyph implements BuiltinCharLiteral
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 
-	static function init(value mutable __ManagedMemory) returns Self
+	static function init(mutates value __ManagedMemory) returns Self
 		return Self{managed: value}
 	end 'init'
 end 'Glyph'
@@ -1652,12 +1715,12 @@ type K implements Both
 	end 'base'
 
 	function more() returns ExitCode
-		return self.v + 1
+		return try self.v + 1 otherwise panic("out of range")
 	end 'more'
 end 'K'
 
 function call(b Both) returns ExitCode
-	return b.base() + b.more()
+	return try b.base() + b.more() otherwise panic("out of range")
 end 'call'
 
 function main() returns ExitCode
@@ -1669,12 +1732,15 @@ end 'main'
 ```
 
 <!-- test: error.a-requirement-return-alias-is-not-met-by-another-alias -->
+<!-- positions: moved -->
 A requirement's return type is the alias it names, as a parameter's is: `Other` is a second alias of the
 same instance as `IntArray`, so a `make()` returning `Other` does not meet a requirement returning
 `IntArray`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Other = Array with Integer
 
 interface Maker

@@ -108,7 +108,7 @@ end 'main'
 <!-- test: trunc-division-optimizes -->
 ```maxon
 function main() returns ExitCode
-	return 20 / 3             // int/int = truncating int, returns 6
+	return 20 / 3 // int/int = truncating int, returns 6
 end 'main'
 ```
 ```exitcode
@@ -121,7 +121,7 @@ end 'main'
 function main() returns ExitCode
 	let a = 7
 	let b = 2
-	return a / b              // int/int = truncating int, returns 3
+	return a / b // int/int = truncating int, returns 3
 end 'main'
 ```
 ```exitcode
@@ -133,9 +133,9 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let neg = -7
-	let a = neg / 2           // -7/2 = -3 (truncating toward zero)
+	let a = neg / 2 // -7/2 = -3 (truncating toward zero)
 	if a == -3 'pass'
-			return 0
+		return 0
 	end 'pass'
 	return 1
 end 'main'
@@ -185,12 +185,13 @@ end 'base'
 
 function widen(j Integer) returns Integer
 	let r = base()
-	return (r as Integer) + j
+	return try (r as Integer) + j otherwise panic("out of range")
 end 'widen'
 
 function main() returns ExitCode
-	return widen(10)
+	return try widen(10) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

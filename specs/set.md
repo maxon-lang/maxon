@@ -26,6 +26,7 @@ Create an empty set and verify it starts empty.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntSet = Set with Int
 
 function main() returns ExitCode
@@ -44,7 +45,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let s = Set from [1, 2, 3]
-	return s.count()
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -66,6 +67,7 @@ end 'main'
 ```
 
 <!-- test: basic.contains-false -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let s = Set from [10, 20, 30]
@@ -80,6 +82,7 @@ end 'main'
 ```
 
 <!-- test: insert.new-element -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let s = Set from [1, 2, 3]
@@ -94,9 +97,9 @@ end 'main'
 <!-- test: insert.duplicate -->
 ```maxon
 function main() returns ExitCode
-	let s = Set from [1, 2, 3]
+	var s = Set from [1, 2, 3]
 	s.insert(2)
-	return s.count()
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -104,6 +107,7 @@ end 'main'
 ```
 
 <!-- test: insert.then-contains -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let s = Set from [1, 2, 3]
@@ -121,10 +125,10 @@ end 'main'
 <!-- test: remove.existing -->
 ```maxon
 function main() returns ExitCode
-	let s = Set from [1, 2, 3]
+	var s = Set from [1, 2, 3]
 	let removed = s.remove(2)
 	if removed 'check'
-		return s.count()
+		return try s.count() as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 1
 end 'main'
@@ -134,6 +138,7 @@ end 'main'
 ```
 
 <!-- test: remove.nonexistent -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let s = Set from [1, 2, 3]
@@ -151,7 +156,7 @@ end 'main'
 <!-- test: remove.then-contains -->
 ```maxon
 function main() returns ExitCode
-	let s = Set from [1, 2, 3]
+	var s = Set from [1, 2, 3]
 	_ = s.remove(2)
 	if s.contains(2) 'check'
 		return 1
@@ -175,7 +180,7 @@ function main() returns ExitCode
 		end 'missing'
 		i = i + 1
 	end 'check'
-	return allPresent
+	return try allPresent as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -186,7 +191,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let s = Set from [42]
-	return s.count()
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -196,11 +201,11 @@ end 'main'
 <!-- test: remove-reinsert -->
 ```maxon
 function main() returns ExitCode
-	let s = Set from [1, 2, 3]
+	var s = Set from [1, 2, 3]
 	_ = s.remove(2)
 	s.insert(2)
 	if s.contains(2) 'check'
-		return s.count()
+		return try s.count() as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 1
 end 'main'
@@ -214,7 +219,7 @@ end 'main'
 function main() returns ExitCode
 	let s = Set from [-5, -3, -1, 0, 1, 3, 5]
 	if s.contains(-3) 'check'
-		return s.count()
+		return try s.count() as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 1
 end 'main'
@@ -229,10 +234,11 @@ forces a grow-and-rehash; every element survives, the count is exact, and a neve
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntSet = Set with Int
 
 function main() returns ExitCode
-	let s = IntSet.create()
+	var s = IntSet.create()
 	var i = 0 as Int
 	while i < 20 'fill'
 		s.insert(i)
@@ -266,18 +272,19 @@ spelled `== integer` rather than "is integral" rejected it as *"`Set with int` r
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntSet = Set with Int
 
-function add(s IntSet, v Int)
+function add(mutates s IntSet, v Int)
 	s.insert(v)
 end 'add'
 
 function main() returns ExitCode
-	let s = IntSet.create()
+	var s = IntSet.create()
 	add(s, v: 3)
 	add(s, v: 4)
 	add(s, v: 3)
-	return s.count() as ExitCode
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -291,6 +298,7 @@ dispatch — taking it directly handed `__set_count` the enclosing struct's box.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntSet = Set with Int
 
 type Reg
@@ -300,21 +308,21 @@ type Reg
 		return Self{seen: IntSet.create()}
 	end 'create'
 
-	function add(v Int)
+	function add(mutates self, v Int)
 		seen.insert(v)
 	end 'add'
 
 	function size() returns Int
-		return seen.count()
+		return try seen.count() as Int otherwise panic("out of range")
 	end 'size'
 end 'Reg'
 
 function main() returns ExitCode
-	let r = Reg.create()
+	var r = Reg.create()
 	r.add(3)
 	r.add(4)
 	r.add(3)
-	return r.size() as ExitCode
+	return try r.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -329,27 +337,27 @@ inserted into and removed from in turn rehashes to clear them instead of spendin
 every miss probes the whole capacity. `specs/map.md`'s churn case states it in full.
 
 <!-- test: churn.insert-and-remove-stays-flat -->
+<!-- native: its interpreted run takes some 105 s (52 ms for each of its 2000 rounds), beyond the 10 s run deadline -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallySet = Set with Tally
 
 let Live = 2000 as Tally
+
 let Rounds = 2000 as Tally
 
 function main() returns ExitCode
-	let s = TallySet.create()
-
+	var s = TallySet.create()
 	for i in 0 upto Live 'seed'
 		s.insert(i)
 	end 'seed'
-
 	for round in 1 to Rounds 'eachRound'
 		for i in 0 upto Live 'eachKey'
 			s.insert(round * Live + i)
 			_ = s.remove((round - 1) * Live + i)
 		end 'eachKey'
 	end 'eachRound'
-
 	return 7 if s.count() == (Live as MemberCount) and s.contains(Rounds * Live + 1) else 1
 end 'main'
 ```
@@ -381,10 +389,13 @@ error E3008: <fragment>:13:10: typealias 'Counts' is not exported
 ```
 
 <!-- test: from-an-array-variable -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 An alias head takes any array of its element type as the source of `from`, not only a literal.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
+
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
@@ -392,6 +403,7 @@ function main() returns ExitCode
 	codes.push(3)
 	codes.push(7)
 	codes.push(11)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = CodeSet from codes
 	print("{s.count()} {s.contains(7)} {s.contains(8)}\n")
 	return 0
@@ -405,9 +417,11 @@ end 'main'
 ```
 
 <!-- test: from-a-call-result-infers-the-element -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A bare `Set` head takes its element type from the array a call returns.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
 
 function makeCodes() returns Codes
@@ -418,6 +432,7 @@ function makeCodes() returns Codes
 end 'makeCodes'
 
 function main() returns ExitCode
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from makeCodes()
 	print("{s.count()} {s.contains(40)} {s.contains(2)}\n")
 	return 0
@@ -431,10 +446,13 @@ end 'main'
 ```
 
 <!-- test: from-an-array-collapses-duplicates -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A source array holding an element twice yields a set holding it once.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
+
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
@@ -444,6 +462,7 @@ function main() returns ExitCode
 	codes.push(5)
 	codes.push(9)
 	codes.push(5)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = CodeSet from codes
 	print("{s.count()}\n")
 	return 0
@@ -457,14 +476,18 @@ end 'main'
 ```
 
 <!-- test: from-an-empty-array-is-empty -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 An empty array VALUE is a valid source, though an empty literal `[]` is not.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
+
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
 	let codes = Codes.create(0)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = CodeSet from codes
 	print("{s.count()} {s.contains(0)}\n")
 	return 0
@@ -478,12 +501,16 @@ end 'main'
 ```
 
 <!-- test: error.from-a-source-that-is-not-an-array-is-a-type-mismatch -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
+<!-- positions: moved -->
 The source of `from` must be an array; any other value is a type mismatch naming the array the head expects.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = CodeSet from 5
 	return s.count()
 end 'main'
@@ -493,15 +520,20 @@ error E3005: <fragment>:6:23: argument type mismatch for 'source': expected 'Arr
 ```
 
 <!-- test: error.from-an-array-of-another-element-is-a-type-mismatch -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
+<!-- positions: moved -->
 An alias head takes only an array of its own element type.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
+
 typealias Names = Set with String
 
 function main() returns ExitCode
 	var codes = Codes.create(0)
 	codes.push(1)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Names from codes
 	return s.count()
 end 'main'
@@ -511,12 +543,15 @@ error E3005: <fragment>:9:21: argument type mismatch for 'source': expected 'Arr
 ```
 
 <!-- test: from-a-function-declared-later -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A source call to a function declared further down the file is a valid source.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
 
 function main() returns ExitCode
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from laterCodes()
 	print("{s.count()} {s.contains(6)}\n")
 	return 0
@@ -538,6 +573,7 @@ end 'laterCodes'
 ```
 
 <!-- test: from-a-struct-array-infers-the-key -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A bare `Set` head over an array of a user `Hashable` struct builds a set of that struct.
 ```maxon
 typealias Coord = int(0 to 1000)
@@ -566,6 +602,7 @@ function main() returns ExitCode
 	points.push(Point.create(1, y: 2))
 	points.push(Point.create(3, y: 4))
 	points.push(Point.create(1, y: 2))
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from points
 	print("{s.count()} {s.contains(Point.create(3, y: 4))}\n")
 	return 0
@@ -579,6 +616,8 @@ end 'main'
 ```
 
 <!-- test: error.from-an-array-of-an-unhashable-element -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
+<!-- positions: moved -->
 A bare `Set` head over an array whose element is not `Hashable` and `Equatable` is refused by `Set`'s `where` clause, at the head.
 ```maxon
 typealias Coord = int(0 to 1000)
@@ -596,6 +635,7 @@ typealias Spots = Array with Spot
 function main() returns ExitCode
 	var spots = Spots.create(0)
 	spots.push(Spot.create(1))
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from spots
 	return s.count()
 end 'main'
@@ -606,16 +646,19 @@ error E3017: <fragment>:17:10: Type 'Spot' does not satisfy constraint 'Equatabl
 ```
 
 <!-- test: two-files-each-build-the-same-inferred-instance -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 Two files that each build a bare `Set from` over the same element mint one instance between them.
 ```maxon
 // --- file: a.maxon
 function countA(codes Codes) returns Count
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from codes
 	return s.count()
 end 'countA'
 
 // --- file: main.maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
 
 function main() returns ExitCode
@@ -623,6 +666,7 @@ function main() returns ExitCode
 	codes.push(2)
 	codes.push(2)
 	codes.push(9)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from codes
 	print("{s.count()} {countA(codes)}\n")
 	return 0
@@ -636,9 +680,11 @@ end 'main'
 ```
 
 <!-- test: from-a-character-array-under-an-alias-or-a-bare-head -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A `Character` array is a source like any other: an alias head of `Set with Character` and a bare `Set` head both take one.
 ```maxon
 typealias Chars = Array with Character
+
 typealias CharSet = Set with Character
 
 function main() returns ExitCode
@@ -646,7 +692,9 @@ function main() returns ExitCode
 	chars.push('a')
 	chars.push('b')
 	chars.push('a')
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let named = CharSet from chars
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let bare = Set from chars
 	print("{named.count()} {named.contains('b')} {bare.count()} {bare.contains('c')}\n")
 	return 0
@@ -660,6 +708,7 @@ end 'main'
 ```
 
 <!-- test: from-a-struct-array-under-an-alias -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 An alias head over a user `Hashable` struct takes an array of that struct.
 ```maxon
 typealias Coord = int(0 to 1000)
@@ -681,6 +730,7 @@ type Cell implements Hashable, Equatable
 end 'Cell'
 
 typealias Cells = Array with Cell
+
 typealias CellSet = Set with Cell
 
 function main() returns ExitCode
@@ -688,6 +738,7 @@ function main() returns ExitCode
 	cells.push(Cell.create(4))
 	cells.push(Cell.create(4))
 	cells.push(Cell.create(5))
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = CellSet from cells
 	print("{s.count()} {s.contains(Cell.create(5))}\n")
 	return 0
@@ -701,10 +752,13 @@ end 'main'
 ```
 
 <!-- test: an-alias-head-literal-builds-the-alias-instance -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 An alias head states the set's key type for a literal source as it does for an array value, so both build a value of the alias's type.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
+
 typealias CodeSet = Set with Code
 
 function total(s CodeSet) returns Count
@@ -714,6 +768,7 @@ end 'total'
 function main() returns ExitCode
 	let codes = Codes.create(0)
 	codes.push(4)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	print("{total(CodeSet from [1, 2])} {total(CodeSet from codes)}\n")
 	return 0
 end 'main'
@@ -760,9 +815,11 @@ end 'main'
 ```
 
 <!-- test: error.an-alias-head-literal-member-of-another-type -->
+<!-- positions: moved -->
 Every member of an alias-headed literal is held to the alias's key type.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
@@ -781,13 +838,19 @@ different odd constant, so each run lays the keys and the tombstones out differe
 count the same allocations.
 ```maxon
 typealias Key = int(0 to 4000)
+
 typealias Wide = int(0 to u64.max)
+
 typealias SaltedSet = Set with Salted
+
 typealias Multipliers = Array with Wide
+
 typealias Tallies = Array with HeapCount
 
 let HashSpace = 4294967296
+
 let ChurnLength = 2000
+
 let LiveWindow = 5
 
 type Salted implements Hashable, Equatable
@@ -799,7 +862,7 @@ type Salted implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return ((self.value as Wide * self.multiplier) mod HashSpace) as HashValue
+		return try ((self.value as Wide * self.multiplier) mod HashSpace) as HashValue otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Salted) returns bool
@@ -808,40 +871,32 @@ type Salted implements Hashable, Equatable
 end 'Salted'
 
 function churnAllocations(multiplier Wide) returns HeapCount
-	let table = SaltedSet.create()
+	var table = SaltedSet.create()
 	let before = HeapStats.allocationsMade()
-
 	for i in 0 upto ChurnLength 'eachStep'
 		let k = i as Key
 		table.insert(Salted.create(k, multiplier: multiplier))
-
 		if k >= LiveWindow 'oneLeavesTheWindow'
 			_ = table.remove(Salted.create((k - LiveWindow) as Key, multiplier: multiplier))
 		end 'oneLeavesTheWindow'
 	end 'eachStep'
-
-	return HeapStats.allocationsMade() - before
+	return try HeapStats.allocationsMade() - before otherwise panic("out of range")
 end 'churnAllocations'
 
 function main() returns ExitCode
-	let tallies = Tallies.create(0)
-
+	var tallies = Tallies.create(0)
 	for multiplier in Multipliers from [2654435761, 2246822519, 3266489917, 668265263] 'eachLayout'
 		tallies.push(churnAllocations(multiplier))
 	end 'eachLayout'
-
 	let first = try tallies.get(0) otherwise panic("four tallies were pushed")
-
 	for tally in tallies 'eachTally'
 		if tally != first 'differs'
 			for shown in tallies 'eachShown'
 				print("{shown} ")
 			end 'eachShown'
-
 			return 1
 		end 'differs'
 	end 'eachTally'
-
 	print("equal\n")
 	return 0
 end 'main'

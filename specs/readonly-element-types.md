@@ -43,35 +43,29 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
-	let roster = Roster.create(0)
-	let shared = freeze Counter.create(4)
-	roster.push(shared)
-	roster.push(freeze Counter.create(5))
-
-	let built = freeze Counter.create(6)
-	roster.push(built)
-
+	var roster = Roster.create(0)
+	let shared = freeze(Counter.create(4))
+	roster.push(thaw(shared))
+	roster.push(thaw(freeze(Counter.create(5))))
+	let built = freeze(Counter.create(6))
+	roster.push(thaw(built))
 	var total = 0 as Integer
-
 	for entry in roster 'each'
-		total = total + entry.n
+		total = try total + entry.n otherwise panic("out of range")
 	end 'each'
-
-	let head = try roster.first() otherwise return 1
-	let second = try roster.get(1) otherwise return 1
-	total = total + head.n + second.n
-
-	try roster.set(0, value: freeze Counter.create(10)) otherwise return 1
-	let removed = try roster.remove(2) otherwise return 1
-	total = total + removed.n
-	roster.insert(0, value: shared)
-	total = total + (roster.count() as Integer)
+	let head = roster.first()
+	let second = roster.get(1)
+	total = try total + head.n + second.n otherwise panic("out of range")
+	roster.set(0, value: thaw(freeze(Counter.create(10))))
+	let removed = roster.remove(2)
+	total = try total + removed.n otherwise panic("out of range")
+	roster.insert(0, value: thaw(shared))
+	total = try total + (roster.count() as Integer) otherwise panic("out of range")
 	roster.clear()
-
-	return (total + (roster.count() as Integer)) as ExitCode
+	return try (total + (roster.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -93,27 +87,23 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Index = Map with String, immutable Counter
+typealias Index = Map with String, Counter
 
 function main() returns ExitCode
-	let index = Index.create()
-	let shared = freeze Counter.create(5)
-	index.upsert("a", value: shared)
-	index.upsert("b", value: freeze Counter.create(6))
-
-	let late = freeze Counter.create(2)
-	try index.insert("c", value: late) otherwise return 1
-
-	index.upsert("a", value: freeze Counter.create(7))
-	let seen = try index.get("a") otherwise return 1
+	var index = Index.create()
+	let shared = freeze(Counter.create(5))
+	index.upsert("a", value: thaw(shared))
+	index.upsert("b", value: thaw(freeze(Counter.create(6))))
+	let late = freeze(Counter.create(2))
+	try index.insert("c", value: thaw(late)) otherwise return 1
+	index.upsert("a", value: thaw(freeze(Counter.create(7))))
+	let seen = (try index.get("a") otherwise return 1).clone()
 	let gone = index.remove("b")
-	var total = seen.n + shared.n
-
+	var total = try seen.n + shared.n otherwise panic("out of range")
 	if gone 'removed'
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 	end 'removed'
-
-	return (total + (index.count() as Integer)) as ExitCode
+	return try (total + (index.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -137,23 +127,23 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Index = Map with (String, immutable Counter)
-typealias Spelled = Map with String, immutable Counter
-typealias Queue = List with immutable Counter
+typealias Index = Map with (String, Counter)
+
+typealias Spelled = Map with String, Counter
+
+typealias Queue = List with Counter
 
 function main() returns ExitCode
-	let shared = freeze Counter.create(2)
-	let index = Index.create()
-	index.upsert("a", value: shared)
-	let spelled = Spelled.create()
-	spelled.upsert("b", value: shared)
-	let queue = Queue.create()
-	queue.append(shared)
+	let shared = freeze(Counter.create(2))
+	var index = Index.create()
+	index.upsert("a", value: thaw(shared))
+	var spelled = Spelled.create()
+	spelled.upsert("b", value: thaw(shared))
+	var queue = Queue.create()
+	queue.append(thaw(shared))
 	let first = try queue.first() otherwise return 1
-
-	let total = (index.count() as Integer) + (spelled.count() as Integer) + (queue.count() as Integer) + first.n + shared.n
-
-	return total as ExitCode
+	let total = try (index.count() as Integer) + (spelled.count() as Integer) + (queue.count() as Integer) + first.n + shared.n otherwise panic("out of range")
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -183,25 +173,22 @@ type Counter implements Comparable, Equatable
 	end 'equals'
 end 'Counter'
 
-typealias Counters = Array with immutable Counter
+typealias Counters = Array with Counter
 
 function main() returns ExitCode
-	let counters = Counters.create(0)
-	counters.push(freeze Counter.create(3))
-	counters.push(freeze Counter.create(1))
-	counters.push(freeze Counter.create(2))
+	var counters = Counters.create(0)
+	counters.push(thaw(freeze(Counter.create(3))))
+	counters.push(thaw(freeze(Counter.create(1))))
+	counters.push(thaw(freeze(Counter.create(2))))
 	counters.sort()
 	var total = 0 as Integer
-
 	for counter in counters 'each'
-		total = total + counter.n
+		total = try total + counter.n otherwise panic("out of range")
 	end 'each'
-
 	if counters.contains(Counter.create(2)) 'found'
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 	end 'found'
-
-	return (total + (counters.count() as Integer)) as ExitCode
+	return try (total + (counters.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -209,6 +196,8 @@ end 'main'
 ```
 
 <!-- test: error.a-var-pushed-and-written-afterwards-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A mutable record has another writer, so an `immutable` element refuses it until it is frozen: E3196.
 
 ```maxon
@@ -222,14 +211,13 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
 	var counter = Counter.create(1)
 	roster.push(counter)
 	counter.n = 2
-
 	return roster.count() as ExitCode
 end 'main'
 ```
@@ -238,6 +226,8 @@ error E3196: specs/readonly-element-types/error.a-var-pushed-and-written-afterwa
 ```
 
 <!-- test: error.a-map-value-upserted-and-written-afterwards-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The same refusal for a `Map`'s `immutable` value.
 
 ```maxon
@@ -251,14 +241,13 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Index = Map with String, immutable Counter
+typealias Index = Map with String, Counter
 
 function main() returns ExitCode
 	var index = Index.create()
 	var counter = Counter.create(1)
 	index.upsert("a", value: counter)
 	counter.n = 2
-
 	return index.count() as ExitCode
 end 'main'
 ```
@@ -267,6 +256,7 @@ error E3196: specs/readonly-element-types/error.a-map-value-upserted-and-written
 ```
 
 <!-- test: error.an-element-read-by-get-is-not-written -->
+<!-- positions: moved -->
 An element read out by `get` is immutable, so a write through it is E3197.
 
 ```maxon
@@ -280,14 +270,13 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-	roster.push(freeze Counter.create(1))
+	roster.push(freeze(Counter.create(1)))
 	let first = try roster.get(0) otherwise return 1
 	first.n = 5
-
 	return first.n as ExitCode
 end 'main'
 ```
@@ -296,6 +285,7 @@ error E3197: specs/readonly-element-types/error.an-element-read-by-get-is-not-wr
 ```
 
 <!-- test: error.a-for-variable-over-immutable-elements-is-not-written -->
+<!-- positions: moved -->
 A `for` variable over an `immutable` array is immutable even though the array itself is mutable.
 
 ```maxon
@@ -309,16 +299,14 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-	roster.push(freeze Counter.create(1))
-
+	roster.push(freeze(Counter.create(1)))
 	for entry in roster 'each'
 		entry.n = 7
 	end 'each'
-
 	return roster.count() as ExitCode
 end 'main'
 ```
@@ -327,6 +315,7 @@ error E3197: specs/readonly-element-types/error.a-for-variable-over-immutable-el
 ```
 
 <!-- test: error.an-element-is-not-bound-to-a-var -->
+<!-- positions: moved -->
 An element bound to a `var` is still immutable: a write through the `var` is E3197.
 
 ```maxon
@@ -340,14 +329,13 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-	roster.push(freeze Counter.create(1))
+	roster.push(freeze(Counter.create(1)))
 	var mine = try roster.get(0) otherwise return 1
 	mine.n = 3
-
 	return mine.n as ExitCode
 end 'main'
 ```
@@ -356,6 +344,8 @@ error E3197: specs/readonly-element-types/error.an-element-is-not-bound-to-a-var
 ```
 
 <!-- test: error.an-element-is-not-pushed-into-a-plain-array -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Storing an element into an array of writable elements would give it a second, writable holder.
 
 ```maxon
@@ -369,16 +359,16 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
+
 typealias Plain = Array with Counter
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-	roster.push(freeze Counter.create(1))
+	roster.push(freeze(Counter.create(1)))
 	var plain = Plain.create(0)
 	let first = try roster.get(0) otherwise return 1
 	plain.push(first)
-
 	return plain.count() as ExitCode
 end 'main'
 ```
@@ -387,6 +377,8 @@ error E3196: specs/readonly-element-types/error.an-element-is-not-pushed-into-a-
 ```
 
 <!-- test: error.an-immutable-array-is-not-a-plain-array -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An `Array with immutable T` is not accepted where an `Array with T` is declared.
 
 ```maxon
@@ -400,7 +392,8 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
+
 typealias Plain = Array with Counter
 
 function takesPlain(items Plain) returns Count
@@ -409,7 +402,6 @@ end 'takesPlain'
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-
 	return takesPlain(roster) as ExitCode
 end 'main'
 ```
@@ -418,6 +410,8 @@ error E3005: specs/readonly-element-types/error.an-immutable-array-is-not-a-plai
 ```
 
 <!-- test: error.a-plain-array-is-not-an-immutable-array -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 And an `Array with T` is not accepted where an `Array with immutable T` is declared.
 
 ```maxon
@@ -431,7 +425,8 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
+
 typealias Plain = Array with Counter
 
 function takesRoster(items Roster) returns Count
@@ -440,7 +435,6 @@ end 'takesRoster'
 
 function main() returns ExitCode
 	var plain = Plain.create(0)
-
 	return takesRoster(plain) as ExitCode
 end 'main'
 ```
@@ -449,15 +443,16 @@ error E3005: specs/readonly-element-types/error.a-plain-array-is-not-an-immutabl
 ```
 
 <!-- test: error.immutable-on-a-map-key-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `Map` key is read-only once stored already, so it takes no qualifier.
 
 ```maxon
-typealias Index = Map with immutable String, String
+typealias Index = Map with String, String
 
 function main() returns ExitCode
 	var index = Index.create()
 	index.upsert("a", value: "b")
-
 	return index.count() as ExitCode
 end 'main'
 ```
@@ -466,15 +461,16 @@ error E2010: <fragment>:2:28: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: error.immutable-on-a-set-element-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `Set` element is read-only once stored already, so it takes no qualifier.
 
 ```maxon
-typealias Names = Set with immutable String
+typealias Names = Set with String
 
 function main() returns ExitCode
 	var names = Names.create()
 	names.insert("a")
-
 	return names.count() as ExitCode
 end 'main'
 ```
@@ -483,6 +479,7 @@ error E2010: <fragment>:2:28: Expected 'a type' but got 'immutable'
 ```
 
 <!-- test: error.a-for-variable-over-an-immutable-list-is-not-written -->
+<!-- positions: moved -->
 A `List` iterates through a cursor, and the cursor reads the same read-only elements.
 
 ```maxon
@@ -496,16 +493,14 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Queue = List with immutable Counter
+typealias Queue = List with Counter
 
 function main() returns ExitCode
 	var queue = Queue.create()
-	queue.append(freeze Counter.create(1))
-
+	queue.append(freeze(Counter.create(1)))
 	for item in queue 'each'
 		item.n = 7
 	end 'each'
-
 	return queue.count() as ExitCode
 end 'main'
 ```
@@ -514,6 +509,7 @@ error E3197: specs/readonly-element-types/error.a-for-variable-over-an-immutable
 ```
 
 <!-- test: error.a-for-value-over-an-immutable-map-is-not-written -->
+<!-- positions: moved -->
 A `Map`'s `immutable` value stays immutable when a `for` loop destructures an entry.
 
 ```maxon
@@ -527,16 +523,14 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Index = Map with String, immutable Counter
+typealias Index = Map with String, Counter
 
 function main() returns ExitCode
 	var index = Index.create()
-	index.upsert("a", value: freeze Counter.create(1))
-
+	index.upsert("a", value: freeze(Counter.create(1)))
 	for (_, value) in index 'each'
 		value.n = 7
 	end 'each'
-
 	return index.count() as ExitCode
 end 'main'
 ```
@@ -545,6 +539,7 @@ error E3197: specs/readonly-element-types/error.a-for-value-over-an-immutable-ma
 ```
 
 <!-- test: error.an-element-an-iterator-pair-yields-is-not-written -->
+<!-- positions: moved -->
 The element of a `withIterator()` pair is read out of the same array.
 
 ```maxon
@@ -558,16 +553,14 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-	roster.push(freeze Counter.create(1))
-
-	for (_, item) in roster.withIterator() 'each'
+	roster.push(freeze(Counter.create(1)))
+	for (_, item) in roster.enumerated() 'each'
 		item.n = 7
 	end 'each'
-
 	return roster.count() as ExitCode
 end 'main'
 ```
@@ -576,6 +569,7 @@ error E3197: specs/readonly-element-types/error.an-element-an-iterator-pair-yiel
 ```
 
 <!-- test: error.the-element-a-cursor-reads-is-not-bound-to-a-var -->
+<!-- positions: moved -->
 An explicit cursor over an `immutable` array hands back the stored element, which nothing may write through.
 
 ```maxon
@@ -589,15 +583,14 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-	roster.push(freeze Counter.create(1))
+	roster.push(freeze(Counter.create(1)))
 	var cursor = try roster.createIterator() otherwise return 1
 	var current = cursor.current()
 	current.n = 9
-
 	return roster.count() as ExitCode
 end 'main'
 ```
@@ -611,13 +604,14 @@ the value where something may write it, so the immutable `source.title` is accep
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias Roster = Array with immutable ByteArray
+
+typealias Roster = Array with ByteArray
 
 type Source
-	export let title as immutable ByteArray
+	export let title as frozen with ByteArray
 
 	static function create() returns Self
-		return Self{title: b"title"}
+		return Self{title: freeze(b"title")}
 	end 'create'
 end 'Source'
 
@@ -628,11 +622,11 @@ type Catalog
 		return Self{names: Roster.create(0)}
 	end 'create'
 
-	function add(name ByteArray)
-		self.names.push(name)
+	function add(mutates self, name ByteArray)
+		self.names.push(name.clone())
 	end 'add'
 
-	function register(name ByteArray)
+	function register(mutates self, name ByteArray)
 		self.add(name)
 	end 'register'
 
@@ -642,12 +636,11 @@ type Catalog
 end 'Catalog'
 
 function main() returns ExitCode
-	let catalog = Catalog.create()
+	var catalog = Catalog.create()
 	let source = Source.create()
 	catalog.add(source.title)
 	catalog.register(source.title)
-
-	return catalog.total() as ExitCode
+	return try catalog.total() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -655,15 +648,18 @@ end 'main'
 ```
 
 <!-- test: error.a-wrapper-storing-into-a-plain-element-refuses-an-immutable-argument -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The same wrappers over an `Array with ByteArray` keep the value where something may write it, so the read-only
 `source.title` is refused for `register`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Roster = Array with ByteArray
 
 type Source
-	export let title as immutable ByteArray
+	export let title as frozen with ByteArray
 
 	static function create() returns Self
 		return Self{title: b"title"}
@@ -694,7 +690,6 @@ function main() returns ExitCode
 	var catalog = Catalog.create()
 	let source = Source.create()
 	catalog.register(source.title)
-
 	return catalog.total() as ExitCode
 end 'main'
 ```
@@ -708,30 +703,29 @@ function that keeps it in a `let` field with no copy.
 
 ```maxon
 typealias NameSet = Set with ByteArray
+
 typealias CreditArray = Array with Credit
 
 type Credit
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
-	static function create(name immutable ByteArray) returns Self
-		return Self{name: name}
+	static function create(name frozen with ByteArray) returns Self
+		return Self{name: name.clone()}
 	end 'create'
 end 'Credit'
 
-function note(credits CreditArray, name immutable ByteArray)
+function note(mutates credits CreditArray, name frozen with ByteArray)
 	credits.push(Credit.create(name))
 end 'note'
 
 function main() returns ExitCode
-	let reached = NameSet.create()
+	var reached = NameSet.create()
 	reached.insert(b"a")
-	let credits = CreditArray.create(0)
-
+	var credits = CreditArray.create(0)
 	for name in reached 'eachReached'
-		note(credits, name: name)
+		note(credits, name: freeze(name.clone()))
 	end 'eachReached'
-
-	return credits.count() as ExitCode
+	return try credits.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -739,11 +733,14 @@ end 'main'
 ```
 
 <!-- test: error.a-map-key-read-by-for-is-not-stored-into-a-var-field -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A key read back out of a `Map` is read-only, so it cannot be stored into a `var` field, where it would have a
 second writer.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias CountMap = Map with (ByteArray, Integer)
 
 type Tally
@@ -769,7 +766,6 @@ function main() returns ExitCode
 	var tally = Tally.create()
 	tally.record(b"a")
 	tally.rememberKeys()
-
 	return tally.last.count() as ExitCode
 end 'main'
 ```
@@ -778,6 +774,8 @@ error E3196: specs/readonly-element-types/error.a-map-key-read-by-for-is-not-sto
 ```
 
 <!-- test: error.a-set-element-read-by-for-is-not-stored-into-a-var-field -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An element read back out of a `Set` is read-only, so it cannot be stored into a `var` field, where it would have a
 second writer.
 
@@ -807,7 +805,6 @@ function main() returns ExitCode
 	var tally = Tally.create()
 	tally.record(b"a")
 	tally.rememberElements()
-
 	return tally.last.count() as ExitCode
 end 'main'
 ```
@@ -834,31 +831,31 @@ end 'Counter'
 type Wide uses A, B, C, D, E, F, G, H, I
 	let last as I
 
-	static function create(last I) returns Self
-		return Self{last: last}
+	static function create(last I) returns Self where I implements Copyable
+		return Self{last: last.clone()}
 	end 'create'
 
-	function item() returns I
-		return self.last
+	function item() returns I where I implements Copyable
+		return self.last.clone()
 	end 'item'
 end 'Wide'
 
 extension Array
 	typealias NineWide = Wide with (Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Element)
 
-	function wide() returns NineWide throws ArrayError
+	function wide() returns NineWide throws ArrayError where Element implements Copyable
 		let first = try self.get(0)
 		return NineWide.create(first)
 	end 'wide'
 end 'Array'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
-	let roster = Roster.create(0)
-	roster.push(freeze Counter.create(7))
+	var roster = Roster.create(0)
+	roster.push(thaw(freeze(Counter.create(7))))
 	let nine = try roster.wide() otherwise return 1
-	return nine.item().n as ExitCode
+	return try nine.item().n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -883,31 +880,31 @@ end 'Counter'
 type Widest uses P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19, P20, P21, P22, P23, P24, P25, P26, P27, P28, P29, P30, P31, P32, P33, P34, P35, P36, P37, P38, P39, P40, P41, P42, P43, P44, P45, P46, P47, P48, P49, P50, P51, P52, P53, P54, P55, P56, P57, P58, P59, P60, P61, P62, P63
 	let last as P63
 
-	static function create(last P63) returns Self
-		return Self{last: last}
+	static function create(last P63) returns Self where P63 implements Copyable
+		return Self{last: last.clone()}
 	end 'create'
 
-	function item() returns P63
-		return self.last
+	function item() returns P63 where P63 implements Copyable
+		return self.last.clone()
 	end 'item'
 end 'Widest'
 
 extension Array
 	typealias SixtyFourWide = Widest with (Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Element)
 
-	function widest() returns SixtyFourWide throws ArrayError
+	function widest() returns SixtyFourWide throws ArrayError where Element implements Copyable
 		let first = try self.get(0)
 		return SixtyFourWide.create(first)
 	end 'widest'
 end 'Array'
 
-typealias Roster = Array with immutable Counter
+typealias Roster = Array with Counter
 
 function main() returns ExitCode
-	let roster = Roster.create(0)
-	roster.push(freeze Counter.create(9))
+	var roster = Roster.create(0)
+	roster.push(thaw(freeze(Counter.create(9))))
 	let wide = try roster.widest() otherwise return 1
-	return wide.item().n as ExitCode
+	return try wide.item().n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

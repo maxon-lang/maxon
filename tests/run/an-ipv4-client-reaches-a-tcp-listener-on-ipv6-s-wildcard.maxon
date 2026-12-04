@@ -1,0 +1,49 @@
+// A TcpListener bound to IPv6's wildcard, ::, takes IPv4 connections too, as Go's listen on the wildcard does: a client that
+// connects to 127.0.0.1 reaches it, and the line it sends comes back. A listen on a wildcard raises a Windows Firewall prompt for
+// each new executable, and the corpus's executables are each at a path of their own, so x64-windows leaves the program out; it is
+// run there by hand, which raises the prompt: `maxon-bin\.maxon\maxon.exe execute tests\run\an-ipv4-client-reaches-a-tcp-listener-on-ipv6-s-wildcard.maxon`
+// prints the two lines below.
+//
+// The port is the system's choice, and another program may listen on 127.0.0.1 at that port: macOS gives a port to a bind of :: without
+// asking whether an IPv4 socket holds it, and the more specific listener takes the client's connection, so the accept would wait for
+// ever. The accept has a deadline, and the program binds again where it passes, failing with a message only when every attempt does.
+// unsupported-targets: x64-windows
+// native-only
+//> the listener on :: heard: over IPv4
+//> the IPv4 client heard: over IPv4
+let PieceBytes = 64
+
+let Attempts = 3
+
+let AcceptDeadlineMs = 2000 as SocketDeadlineMs
+
+// exchange binds a listener on ::, connects an IPv4 client to it and echoes a line, and says whether the listener took the client's
+// connection before the accept's deadline.
+function exchange() returns bool
+	var listener = try TcpListener.bind("::", port: 0) otherwise panic("the bind to :: failed")
+	try listener.setAcceptDeadline(AcceptDeadlineMs) otherwise panic("the accept's deadline was refused")
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the IPv4 connect failed")
+	var accepted = try listener.accept() otherwise (e) 'unaccepted'
+		if e != NetworkError.timedOut then panic("the accept failed")
+		try client.close() otherwise panic("a close failed")
+		try listener.close() otherwise panic("a close failed")
+		return false
+	end 'unaccepted'
+	_ = try client.send("over IPv4") otherwise panic("the send failed")
+	let heard = String.from(try accepted.readSome(PieceBytes) otherwise panic("the read failed"))
+	print("the listener on :: heard: {heard}\n")
+	_ = try accepted.send(heard) otherwise panic("the echo failed")
+	let echo = String.from(try client.readSome(PieceBytes) otherwise panic("the client's read failed"))
+	print("the IPv4 client heard: {echo}\n")
+	try accepted.close() otherwise panic("a close failed")
+	try client.close() otherwise panic("a close failed")
+	try listener.close() otherwise panic("a close failed")
+	return true
+end 'exchange'
+
+function main() returns ExitCode
+	for _ in 0 upto Attempts 'attempt'
+		if exchange() then return 0
+	end 'attempt'
+	panic("the IPv4 client's connection never reached the listener on ::: each port it was given was another listener's on 127.0.0.1")
+end 'main'

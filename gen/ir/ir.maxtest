@@ -1,0 +1,139 @@
+// The IR table's rules on a small table, and the code generated from it.
+
+let smallEffects = "effect\tReads\neffect\tWrites\neffect\tCalls\neffect\tAllocates\neffect\tFrees\neffect\tExits\n"
+
+let smallEnums = "enum\tBinOp\tBin\tBinOp is the operation of a Bin.\ncase\tBinOp\tAdd\tadd\twrap wrapAdd addFitsUnsigned addFitsSigned\ncase\tBinOp\tDiv\tdiv\tquotient\ncase\tBinOp\tShl\tshl\tshift left\nenum\tCmpOp\tCmp\tCmpOp is the comparison of a Cmp.\ncase\tCmpOp\tEq\teq\tholds equal\ncase\tCmpOp\tLt\tlt\tholds less\nenum\tRawWidth\tWidth\tRawWidth is how many bits\\na LoadRaw moves.\ncase\tRawWidth\t8\t8\t-\ncase\tRawWidth\t16\t16\t-\n"
+
+let smallFlags = "flag\tUnsigned\tUnsigned is on a Bin or a Cmp that treats its operands as unsigned.\nflag\tChecked\tChecked is on a Bin that may fail.\ntermflag\tIndexed\tIndexed is on a Switch.\n"
+
+let smallConst = "instr\tConst\tvalue\t-\tnone\tconst \{Value\}\tConst gives a number.\noperand\tConst\tValue\tword\timm\t-\t-\t-\t-\n"
+
+let smallBin = "instr\tBin\tvalue\t-\tcases Op words\t\{Op\}\{Unsigned\} \{Left\}, \{Right\}\{Fail\}\tBin is Left Op Right.\noperand\tBin\tOp\tenum\tsub\t-\tBinOp\t-\t-\noperand\tBin\tLeft\treg\ta\t-\t-\t-\t-\noperand\tBin\tRight\treg\tb\t-\t-\t-\t-\noperand\tBin\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\noperand\tBin\tFail\tfail\tc\t-\t-\tChecked\t\" else \"\n"
+
+let smallCmp = "instr\tCmp\tvalue\t-\tcases Op words\tcmp.\{Op\}\{Unsigned\} \{Left\}, \{Right\}\tCmp gives 1 when Left Op Right holds.\noperand\tCmp\tOp\tenum\tsub\t-\tCmpOp\t-\t-\noperand\tCmp\tLeft\treg\ta\t-\t-\t-\t-\noperand\tCmp\tRight\treg\tb\t-\t-\t-\t-\noperand\tCmp\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\n"
+
+let smallLoad = "instr\tLoadRaw\tvalue\tReads\tnone\tloadraw.\{Width\} \{Addr\}\tLoadRaw reads Width bits.\noperand\tLoadRaw\tAddr\treg\ta\t-\t-\t-\t-\noperand\tLoadRaw\tWidth\tenum\tsub\t-\tRawWidth\t-\t-\n"
+
+let smallNot = "instr\tNot\tvalue\t-\tcall notWord\tnot \{Src\}\tNot inverts every bit.\noperand\tNot\tSrc\treg\ta\t-\t-\t-\t-\n"
+
+let smallCall = "instr\tCall\toptional\tReads Writes Calls\tnone\tcall \{Callee\}(\{Args\})\tCall applies Callee to Args.\noperand\tCall\tCallee\tcallee\tc\t-\t-\t-\t-\noperand\tCall\tArgs\tregs\ta\tb\t-\t-\t-\n"
+
+let smallTerms = "term\tJump\t-\t-\tnone\tjump \{Target\}\{Args\}\tJump goes to Target.\noperand\tJump\tTarget\tblock\ttarget\t-\t-\t-\t-\noperand\tJump\tArgs\tedgeArgs\targs\ttargetArgs\t-\t-\t-\nterm\tRet\t-\tExits\tnone\tret \{Value\}\tRet returns Value.\noperand\tRet\tValue\treg\tvalue\t-\t-\t-\t-\nterm\tTrap\t-\tExits\tnone\ttrap\tTrap stops the program.\n"
+
+function smallTable() returns String
+	return "{smallEffects}{smallEnums}{smallFlags}{smallConst}{smallBin}{smallCmp}{smallLoad}{smallNot}{smallCall}{smallTerms}"
+end 'smallTable'
+
+// changed is the small table with the first place of old replaced by new.
+function changed(old String, new String) returns String
+	let table = smallTable()
+	if not table.contains(old) then panic("the small table has no {output.quoted(old)}")
+	return table.replaceFirst(old, with: new)
+end 'changed'
+
+// tableProblem is the refusal of a table's text, or empty where it generates.
+function tableProblem(src String) returns String
+	_ = try generate(src) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'tableProblem'
+
+function expectProblem(src String, want String)
+	let got = tableProblem(src)
+	if got != want then panic("problem {output.quoted(got)}, want {output.quoted(want)}")
+end 'expectProblem'
+
+// codeOf is the file of path generated from the table.
+function codeOf(src String, path String) returns String
+	let outs = try generate(src) otherwise panic("a good table was refused: {tableProblem(src)}")
+	for o in outs 'outs'
+		if o.path == path then return o.code.clone()
+	end 'outs'
+	panic("no {path}")
+end 'codeOf'
+
+function expectCode(code String, want String)
+	if not code.contains(want) then panic("no {output.quoted(want)} in:\n{code}")
+end 'expectCode'
+
+test 'a small table generates the records, the accessors, the printer and the evaluators'
+	let code = codeOf(smallTable(), path: maxonFile)
+	expectCode(code, want: "export enum Opcode\n\topNone\n\topConst\n\topBin\n\topCmp\n\topLoadRaw\n\topNot\n\topCall\nend 'Opcode'\n")
+	expectCode(code, want: "// RawWidth is how many bits\n// a LoadRaw moves.\nexport enum RawWidth\n")
+	expectCode(code, want: "// flagChecked is on a Bin that may fail.\nexport let flagChecked = 2 as Byte\n")
+	expectCode(code, want: "export let effectFails = 64 as Count\n")
+	expectCode(code, want: "export function binLeft(x Instr) returns Reg\n\tif x.op != Opcode.opBin then wrongInstr(\"binLeft\", found: x.op)\n\treturn x.a\nend 'binLeft'\n")
+	expectCode(code, want: "export function binFail(x Instr) returns Option with BlockID\n")
+	expectCode(code, want: "// Jump goes to Target. Its edges pass no arguments; newJumpWith takes them.\nexport function newJump(target BlockID) returns Term\n")
+	expectCode(code, want: "export function newJumpWith(target BlockID, argsStart Index, argsCount Index) returns Term\n")
+	expectCode(code, want: "\t\tif binUnsigned(x) then text = \"\{text\}.u\"\n")
+	expectCode(code, want: "\tnames.push(\"add\")\n\tnames.push(\"add.u\")\n\tnames.push(\"call\")\n\tnames.push(\"cmp\")\n\tnames.push(\"cmp.eq\")\n")
+	let eval = codeOf(smallTable(), path: evalFile)
+	expectCode(eval, want: "export function evalBin(op BinOp, a Word, b Word, unsigned bool, checked bool, sets value Word) returns Outcome\n")
+	expectCode(eval, want: "export function evalCmp(op CmpOp, a Word, b Word, unsigned bool) returns bool\n")
+	expectCode(eval, want: "\t\t\tcmpEq gives x == y\n")
+	expectCode(eval, want: "export function evalNot(a Word) returns Word\n\treturn notWord(a)\nend 'evalNot'\n")
+end 'a small table generates the records, the accessors, the printer and the evaluators'
+
+test 'a dispatch of many operations is split by their ordinal'
+	var table = smallTable()
+	for i in 0 upto 12 'more'
+		table = "{table}instr\tZz{i}\tvalue\t-\tnone\tzz{i}\tZz{i} is a test.\n"
+	end 'more'
+	let code = codeOf(table, path: maxonFile)
+	expectCode(code, want: "export function instrDef(x Instr) returns Option with Reg\n\tif x.op.ordinal < 10 'below10'\n\t\tif x.op.ordinal < 5 'below5'\n")
+end 'a dispatch of many operations is split by their ordinal'
+
+test 'a row the table cannot read is refused at its line'
+	expectProblem("{smallTable()}bogus\tx\n", want: "maxon-bin/ir/ops.tsv:47: bogus is no kind of row")
+	expectProblem("{smallTable()}effect\tA\tB\n", want: "maxon-bin/ir/ops.tsv:47: a effect row has 2 columns, found 3")
+	expectProblem("{smallTable()}case\tBinOp\tX\tx\t-\n", want: "maxon-bin/ir/ops.tsv:47: a case of BinOp, which is not the enum above it")
+	expectProblem("{smallTable()}operand\tConst\tX\treg\ta\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:47: an operand of Const, which is not the operation above it")
+	expectProblem(changed("operand\tRet\tValue\treg", new: "operand\tRet\tValue\tregister"), want: "maxon-bin/ir/ops.tsv:45: register is no kind of operand")
+	expectProblem(changed("term\tTrap\t-", new: "term\tTrap\tmaybe"), want: "maxon-bin/ir/ops.tsv:46: maybe is no result")
+	expectProblem(changed("\tcall notWord\t", new: "\tcall\t"), want: "maxon-bin/ir/ops.tsv:36: \"call\" is no way to compute")
+	expectProblem(changed("\tshift left\n", new: "\tshift up\n"), want: "maxon-bin/ir/ops.tsv:10: \"shift up\" is no way to compute")
+	expectProblem(changed("\" else \"", new: "else"), want: "maxon-bin/ir/ops.tsv:27: else is no text in double quotes")
+end 'a row the table cannot read is refused at its line'
+
+test 'an operation the generator cannot make consistent code of is refused in the words of the generator'
+	expectProblem("{smallTable()}term\tTrap\t-\tExits\tnone\ttrap\tagain\n", want: "maxon-bin/ir/ops.tsv:47: Trap is in the table twice")
+	expectProblem(changed("term\tTrap\t-", new: "term\tTrap\tvalue"), want: "maxon-bin/ir/ops.tsv:46: terminator Trap gives a value; a terminator ends its block")
+	expectProblem("{changed("\ttrap\tTrap stops", new: "\ttrap \{E\}\tTrap stops")}operand\tTrap\tE\treg\tvalue\t-\t-\t-\t-\noperand\tTrap\tE\treg\tvalue\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Trap has two operands named E")
+	expectProblem(changed("operand\tRet\tValue\treg\tvalue", new: "operand\tRet\tValue\treg\timm"), want: "maxon-bin/ir/ops.tsv:45: Ret.Value cannot be held in the field imm")
+	let zz = "{smallTable()}instr\tZz\tvalue\t-\tnone\t"
+	expectProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tfloats\ta\t-\t-\t-\t\" floats \"\n", want: "maxon-bin/ir/ops.tsv:48: Zz.F follows no list of registers in its field, by whose start its pool holds it")
+	expectProblem("{zz}zz \{A\}\{B\}\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\noperand\tZz\tB\treg\ta\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:49: Zz.B and Zz.A are both in the field a")
+	expectProblem("{zz}zz \{A\}\tZz.\noperand\tZz\tA\treg\ta\tb\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.A has a count but is no list")
+	expectProblem("{zz}zz \{A\}\tZz.\noperand\tZz\tA\tmoreRegs\tc\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.A follows no list of registers")
+	expectProblem("{smallTable()}term\tZt\t-\t-\tnone\tzt \{T\}\{M\}\tZt.\noperand\tZt\tT\tblock\ttarget\t-\t-\t-\t-\noperand\tZt\tM\tmoreEdgeArgs\totherArgs\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:49: Zt.M follows no edge's arguments")
+	expectProblem("{smallTable()}term\tZt\t-\t-\tnone\tzt \{E\}\tZt.\noperand\tZt\tE\tedgeArgs\targs\ttargetArgs\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zt.E follows no block that its edge goes to")
+	expectProblem("{zz}zz \{E\}\tZz.\noperand\tZz\tE\tenum\tsub\t-\tNope\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.E is of the enum Nope, which the table does not have")
+	expectProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tflag\tflags\t-\t-\tNope\t\" f\"\n", want: "maxon-bin/ir/ops.tsv:48: Zz.F names the flag \"Nope\", which it cannot have")
+	expectProblem("{zz}zz\{F\}\tZz.\noperand\tZz\tF\tflag\tflags\t-\t-\tChecked\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.F: an optional operand, a flag or a float signature, and only one, has the text the printer writes when it is there")
+	expectProblem("{zz}zz\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz does not print its operand A")
+	expectProblem("{zz}zz \{Q\}\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz prints \{Q\}, which is none of its operands")
+	expectProblem("{smallTable()}instr\tZz\tvalue\tTeleports\tnone\tzz\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz has the effect Teleports, which the table does not have")
+	expectProblem("{smallTable()}instr\tZz\tvalue\tExits\tnone\tzz\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz leaves the function but is no terminator")
+	expectProblem("{zz}zz \{\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: template \"zz \{\" has an unclosed \{")
+	expectProblem(changed("\tnot \{Src\}\t", new: "\t\{Src\} not\t"), want: "maxon-bin/ir/ops.tsv:36: Not starts its text with operand Src, which has no fixed words")
+	expectProblem(changed("\tnot \{Src\}\t", new: "\tnot\" \{Src\}\t"), want: "maxon-bin/ir/ops.tsv:36: Not prints \"not\\\" \", which a Maxon string cannot hold as it is")
+end 'an operation the generator cannot make consistent code of is refused in the words of the generator'
+
+test 'what an operation computes is refused where it says nothing or contradicts its cases'
+	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcases Op words\tzz\tZz.\n", want: "maxon-bin/ir/ops.tsv:47: Zz has no operand Op")
+	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcall f\tzz \{A\}\{B\}\{C\}\tZz.\noperand\tZz\tA\treg\ta\t-\t-\t-\t-\noperand\tZz\tB\treg\tb\t-\t-\t-\t-\noperand\tZz\tC\treg\tvalue\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:50: Zz has more than two registers, which an evaluator names a and b")
+	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcall f\tzz \{S\}\tZz.\noperand\tZz\tS\tslot\timm\t-\t-\t-\t-\n", want: "maxon-bin/ir/ops.tsv:48: Zz.S is computed from, but is neither a register, a word, a flag, nor the enum of its cases")
+	expectProblem("{smallTable()}instr\tZz\tvalue\t-\tcases W words\tzz.\{W\}\tZz.\noperand\tZz\tW\tenum\tsub\t-\tRawWidth\t-\t-\n", want: "maxon-bin/ir/ops.tsv:47: Zz: the cases of W compute nothing")
+	expectProblem(changed("instr\tConst\tvalue\t-\tnone", new: "instr\tConst\tvalue\t-\t-"), want: "maxon-bin/ir/ops.tsv:20: Const does not say what it computes: Eval is noEval for an operation that is no function of its operand words")
+	expectProblem(changed("call notWord", new: "call notWord notFits"), want: "maxon-bin/ir/ops.tsv:36: Not: it has a function that says whether its value fits if and only if it can be Checked")
+	expectProblem(changed("cases Op words\t\{Op\}", new: "cases Left words\t\{Op\}"), want: "maxon-bin/ir/ops.tsv:22: Bin computes by the cases of Left, which is no enum")
+	expectProblem(changed("case\tRawWidth\t8\t8\t-", new: "case\tRawWidth\t8\t8\tquotient"), want: "maxon-bin/ir/ops.tsv:15: RawWidth.8 computes something, but no operation computes by the cases of RawWidth")
+	expectProblem(changed("\tshift left\n", new: "\t-\n"), want: "maxon-bin/ir/ops.tsv:10: Bin.Shl computes nothing, and Bin computes by its cases")
+	expectProblem(changed("operand\tBin\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\n", new: ""), want: "maxon-bin/ir/ops.tsv:8: Bin.Add needs the flags Unsigned and Checked of its operation")
+	expectProblem(changed("\tquotient\n", new: "\tholds less\n"), want: "maxon-bin/ir/ops.tsv:9: Bin.Div gives something other than the other cases of Op")
+	expectProblem(changed("\tholds equal\n", new: "\tholds\n"), want: "maxon-bin/ir/ops.tsv:12: Cmp.Eq holds for no order")
+	expectProblem(changed("\tholds equal\n", new: "\tholds less equal greater\n"), want: "maxon-bin/ir/ops.tsv:12: Cmp.Eq holds for orders that no comparison operator says")
+	expectProblem(changed("operand\tCmp\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\n", new: "").replaceFirst("cmp.\{Op\}\{Unsigned\}", with: "cmp.\{Op\}"), want: "maxon-bin/ir/ops.tsv:28: Cmp compares integers with no flag that says whether they are unsigned")
+end 'what an operation computes is refused where it says nothing or contradicts its cases'

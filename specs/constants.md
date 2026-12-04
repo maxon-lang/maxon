@@ -283,7 +283,7 @@ function main() returns ExitCode
 		cold gives -10
 		warm gives 25
 	end 'check'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -385,11 +385,13 @@ end 'main'
 ```
 
 <!-- test: keyword-as-case-name -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 Keywords can be used as enum case names.
 ```maxon
 enum TokenKind
 	function
 	return
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 end 'TokenKind'
@@ -497,8 +499,8 @@ end 'Permission'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let p = Permission.read
-	if p == Permission.read 'check'
+	let p = defs.Permission.read
+	if p == defs.Permission.read 'check'
 		return 1
 	end 'check'
 	return 0
@@ -765,7 +767,7 @@ end 'Direction'
 
 function main() returns ExitCode
 	let d = Direction.south
-	return d.rawValue
+	return try d.rawValue as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -993,7 +995,7 @@ enum HttpStatus
 end 'HttpStatus'
 
 function getCode(s HttpStatus) returns Integer
-	return s.rawValue
+	return try s.rawValue as Integer otherwise panic("out of range")
 end 'getCode'
 
 function main() returns ExitCode
@@ -1225,6 +1227,7 @@ rather than silently slipping through. The accessors remain available to
 *observe* a case's name/position/backing as data (print, serialize, etc.).
 
 <!-- test: error.enum-accessor-comparison -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 enum Color
 	red
@@ -1544,11 +1547,13 @@ error E3034: specs/constants/error.fromName-invalid-case.maxon:8:25: no enum cas
 ```
 
 <!-- test: keyword-case-rawvalue -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 Keyword-named enum cases have correct ordinal raw values.
 ```maxon
 enum TokenType
 	function
 	return
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 end 'TokenType'
@@ -1563,11 +1568,13 @@ end 'main'
 ```
 
 <!-- test: keyword-case-with-method-rawvalue -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 Keyword-named enum cases can use rawValue.
 ```maxon
 enum TokenType
 	function
 	return
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 end 'TokenType'

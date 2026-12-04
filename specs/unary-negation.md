@@ -82,7 +82,7 @@ end 'main'
 function main() returns ExitCode
 	let f = 3.5
 	let g = -f
-	return trunc(g + 45.5)
+	return try trunc(g + 45.5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

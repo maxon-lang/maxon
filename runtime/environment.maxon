@@ -1,0 +1,129 @@
+// The process's environment, an entry at a time, as maxon's runtime answers `__Builtins.osEnvironmentEntry`
+// (Compiler/Runtime/EnvironmentRuntime.maxon): a fresh byte array of the NAME=VALUE entry at an index, in the order the system
+// reports them, which is empty past the last entry and one NUL byte where the system handed over no environment. Neither of
+// those two is an entry a real environment holds, since every entry has a name and no entry is a lone NUL, so a reader tells
+// the three answers apart by what it is given and needs no count. Each system walks its own structure (appendEnvironmentEntry):
+// Windows a UTF-16 block that it is handed a copy of, Linux and macOS the vector of the entries the process started with.
+
+// The three ways an entry's walk ends.
+let environmentEntryFound = 0 as Count
+
+let environmentPastTheEnd = 1 as Count
+
+let environmentUnreadable = 2 as Count
+
+// environmentUnreadableByte is the byte of the answer for no environment at all, which `Process.currentEnvironmentEntries`
+// holds a failure to be.
+let environmentUnreadableByte = 0 as Byte
+
+// osEnvironmentEntry is a new byte array of the entry of the environment at an index.
+function osEnvironmentEntry(index Count) returns Count
+	let bytes = bytesNew()
+	if appendEnvironmentEntry(bytes, index: index) == environmentUnreadable 'unreadable'
+		bytesInsert(bytes, index: 0, value: environmentUnreadableByte)
+	end 'unreadable'
+	return bytes
+end 'osEnvironmentEntry'
+
+// osCommandLineArg is a new byte array of the program's argument at an index, the program's own name first, empty past the
+// last: maxon's __Builtins.commandLineArg.
+function osCommandLineArg(index Count) returns Count
+	let bytes = bytesNew()
+	appendCommandLineArg(bytes, index: index)
+	return bytes
+end 'osCommandLineArg'
+
+// appendBytesOf adds the length bytes at an address after the bytes of a byte array.
+function appendBytesOf(bytes Count, address Count, length Count)
+	if length == 0 then return
+	copyBytes(address, target: collectionExtend(bytes, count: length, elementBytes: byteBytes), count: length)
+end 'appendBytesOf'
+
+#if os(Linux) or os(macOS)
+	// appendEnvironmentEntry adds the entry at an index to a byte array and says whether there was one: the vector the process
+	// started with is read in place, a null ending it.
+	function appendEnvironmentEntry(bytes Count, index Count) returns Count
+		var at = environment()
+		for _ in 0 upto index 'skip'
+			if __Raw.loadWord(at, offset: 0) == 0 then return environmentPastTheEnd
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'skip'
+		let entry = __Raw.loadWord(at, offset: 0)
+		if entry == 0 then return environmentPastTheEnd
+		appendBytesOf(bytes, address: entry, length: cLength(entry))
+		return environmentEntryFound
+	end 'appendEnvironmentEntry'
+
+	// appendCommandLineArg adds the argument at an index to a byte array, from the words the process started with, where there
+	// is one.
+	function appendCommandLineArg(bytes Count, index Count)
+		if index >= startWord(0) then return
+		let arg = startWord(__Raw.wrappingAdd(index, right: 1))
+		appendBytesOf(bytes, address: arg, length: cLength(arg))
+	end 'appendCommandLineArg'
+
+	let temporaryDirectoryVariable = "TMPDIR"
+
+	let defaultTemporaryDirectory = "/tmp"
+
+	// osTemporaryPath is the directory of temporary files as Go's os.TempDir names it: TMPDIR, or /tmp where it is unset or
+	// empty. It never fails.
+	function osTemporaryPath(errorAddress Count) returns String
+		var unset = 0 as Count
+		let named = osEnvironmentVariable(temporaryDirectoryVariable, errorAddress: __Raw.addressOf(unset))
+		succeed(errorAddress)
+		if unset != 0 or __Raw.stringLength(named) == 0 then return defaultTemporaryDirectory
+		return named
+	end 'osTemporaryPath'
+#endif
+
+#if os(Windows)
+	// appendEnvironmentEntry adds the entry at an index to a byte array and says whether there was one. The block that
+	// GetEnvironmentStringsW hands over is a copy, released on every way out: the entries back to back as UTF-16, each ended by a
+	// zero unit, and the block by one more, so an entry is narrowed only once it is the one asked for.
+	function appendEnvironmentEntry(bytes Count, index Count) returns Count
+		let block = __Raw.callImport0("GetEnvironmentStringsW")
+		if block == 0 then return environmentUnreadable
+		var at = block
+		var found = environmentPastTheEnd
+		var entries = 0 as Count
+		while unitAt(at, index: 0) != 0 and found == environmentPastTheEnd 'walk'
+			let units = wideLength(at)
+			if units >= textUnitLimit then panic("environment entry too long to convert")
+			if entries == index 'wanted'
+				let room = alloc(units * maxUtf8BytesPerUnit)
+				appendBytesOf(bytes, address: room, length: utf8FromUtf16(at, units: units, dst: room))
+				free(room)
+				found = environmentEntryFound
+			end 'wanted'
+			entries = __Raw.wrappingAdd(entries, right: 1)
+			at = __Raw.wrappingAdd(at, right: (units + 1) * wideUnitBytes)
+		end 'walk'
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: block)
+		return found
+	end 'appendEnvironmentEntry'
+
+	// appendCommandLineArg adds the argument at an index to a byte array, where there is one: the command line is split as
+	// osArgs splits it, by the C runtime's rules, and only the argument asked for is kept.
+	function appendCommandLineArg(bytes Count, index Count)
+		let wideLine = __Raw.callImport0("GetCommandLineW")
+		let units = wideLength(wideLine)
+		if units >= textUnitLimit then panic("command line too long to split")
+		let line = alloc(units * maxUtf8BytesPerUnit + 1)
+		let length = utf8FromUtf16(wideLine, units: units, dst: line)
+		let scratch = alloc(__Raw.wrappingAdd(length, right: wordBytes))
+		var at = 0 as Count
+		var position = skipSeparators(line, length: length, position: 0)
+		while position < length 'each'
+			let next = scanArgument(line, length: length, position: position, scratch: scratch)
+			if at == index 'wanted'
+				appendBytesOf(bytes, address: __Raw.wrappingAdd(scratch, right: wordBytes), length: __Raw.loadWord(scratch, offset: 0))
+				break 'each'
+			end 'wanted'
+			at = __Raw.wrappingAdd(at, right: 1)
+			position = skipSeparators(line, length: length, position: next)
+		end 'each'
+		free(scratch)
+		free(line)
+	end 'appendCommandLineArg'
+#endif

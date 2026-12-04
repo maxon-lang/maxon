@@ -109,13 +109,14 @@ function main() returns ExitCode
 	var result = 0 as Integer
 	try 'work'
 		result = 100 / zero
-	end 'work'
-	otherwise (e) 'handle'
+	end 'work' otherwise (e) 'handle'
 		match e 'kind'
 			divisionByZero then result = 42
+			overflow or
+			negativeShift then panic("out of range")
 		end 'kind'
 	end 'handle'
-	return result as ExitCode
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -142,6 +143,7 @@ end 'main'
 ```
 
 <!-- test: float-divide-by-zero -->
+<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (README, Where it differs from Maxon: Floats) -->
 ### Float divide-by-zero throws DivisionByZero, caught with try/otherwise
 ```maxon
 typealias Float = float(f64.min to f64.max)
@@ -162,8 +164,7 @@ function main() returns ExitCode
 		// Unreachable: the divide throws before this runs. `q > 0.0` keeps the value used so the
 		// divide is not elided, without casting a float to the ExitCode.
 		result = 1 if q > 0.0 else 2
-	end 'work'
-	otherwise (e) 'handle'
+	end 'work' otherwise (e) 'handle'
 		match e 'kind'
 			divisionByZero then result = 42
 		end 'kind'
@@ -200,6 +201,8 @@ function main() returns ExitCode
 	try (100 / zero) otherwise (e) 'handle'
 		match e 'kind'
 			divisionByZero then result = 42
+			overflow or
+			negativeShift then panic("out of range")
 		end 'kind'
 	end 'handle'
 	return result as ExitCode
@@ -210,6 +213,7 @@ end 'main'
 ```
 
 <!-- test: float-divide-by-zero-expression-form -->
+<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (README, Where it differs from Maxon: Floats) -->
 ### A float divide's DivisionByZero is bound and discriminated by match
 ```maxon
 typealias Float = float(f64.min to f64.max)
@@ -254,6 +258,7 @@ refactor the register guard cannot see: a deliberately well-typed bitcast of the
 integer to avoid an xmm compare.
 
 <!-- test: float-divide-by-runtime-negative-zero -->
+<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (README, Where it differs from Maxon: Floats) -->
 ```maxon
 typealias Float = float(f64.min to f64.max)
 
@@ -292,7 +297,7 @@ end 'opaque'
 function main() returns ExitCode
 	let d = opaque(7)
 	let q = 100 / d
-	return q as ExitCode
+	return try q as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -338,6 +343,7 @@ count before parsing the target, and an op older than that mark cannot be the ta
 try form is unaffected, because every one of them emits its call.
 
 <!-- test: error.try-over-a-parenthesized-non-call -->
+<!-- skip: language difference: try x as T is the checked cast of any value, where maxon applies try to a call alone (README, Where it differs from Maxon) -->
 The group is a plain local, so nothing was emitted for it. The blame must land on the `try`, not on
 the non-throwing `opaque` whose call happens to be the last op in the block.
 ```maxon
@@ -358,9 +364,12 @@ error E2015: <fragment>:10:10: Unsupported: `try` must be applied to a call — 
 ```
 
 <!-- test: error.try-over-a-parenthesized-name-cannot-claim-an-earlier-call -->
+<!-- skip: language difference: try x as T is the checked cast of any value, where maxon applies try to a call alone (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 The same shape with a THROWING call in front of it — the case that compiled and answered 99.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -439,6 +448,7 @@ error E3103: <fragment>:5:12: division by zero: the divisor of '/' is always 0
 ```
 
 <!-- test: error.float-divide-by-constant-zero -->
+<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (README, Where it differs from Maxon: Floats) -->
 ```maxon
 function main() returns ExitCode
 	let a = 12.0
@@ -451,6 +461,7 @@ error E3103: <fragment>:4:12: division by zero: the divisor of '/' is always 0
 ```
 
 <!-- test: error.float-divide-by-negative-constant-zero -->
+<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (README, Where it differs from Maxon: Floats) -->
 ```maxon
 function main() returns ExitCode
 	let a = 12.0
@@ -536,6 +547,7 @@ nothing holds the caller to the range the proof read — the same door
 `mod-overflow-premise-enforced-at-the-callee-entry` is what happens when it is walked through.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NegativeOne = int(-1 to -1) implements Integer
 
 function ident(v Integer) returns Integer
@@ -549,7 +561,7 @@ end 'remainder'
 function main() returns ExitCode
 	let n = ident(i64.min)
 	let d = ident(-1)
-	let r = remainder(n, d: d as NegativeOne)
+	let r = remainder(n, d: try d as NegativeOne otherwise panic("out of range"))
 	print("r={r}\n")
 	return 0
 end 'main'
@@ -628,6 +640,7 @@ q=4198346131 r=161219195
 ```
 
 <!-- test: error.try-over-a-total-mod-names-the-operator -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 #### A `try` over a guarded `mod` is refused — and answers as a `mod`, not as a "builtin call"
 The overflow guard makes this `mod` a compiler-expanded CALL rather than a bare `binOp`, so the
 `try` reaches the throwing-target check instead of the not-a-call one. That shape must not change what
@@ -652,6 +665,8 @@ error E3055: <fragment>:10:10: try requires a throwing function: this `mod` cann
 ```
 
 <!-- test: error.try-over-a-total-quotient-names-the-operator -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- positions: moved -->
 #### A `try` over a `/` whose divisor is proven non-zero is the same refusal
 A divisor that is a sum of ranged values carries the interval their ranges give, so `n + 1` over
 `int(0 to 100)` is `1 … 101` and excludes 0. The divide is then a bare `binOp` with no call to rewrite,
@@ -659,6 +674,7 @@ and the `try` is still answered as E3055 naming the OPERATOR, exactly as the gua
 divide that cannot fail is one mistake whichever spelling the author used, not "the expression after `try` is not a call".
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Count = int(0 to 100)
 
 function ident(v Integer) returns Integer
@@ -694,6 +710,7 @@ function main() returns ExitCode
 	print("r={remainder(-13, d: -5)}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -747,6 +764,7 @@ every door that carries a value into a slot whose type excludes zero checks the 
 lands, and the `divide-by-zero-premise-enforced-at-*` cases below pin each door.
 
 <!-- test: divide-by-zero-premise-enforced-at-the-callee-entry -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### ⭐ A runtime zero is refused AT `divide`'S PARAMETER — the `idiv` it would have reached is still bare
 `d` excludes 0, so the divide is proven safe and compiles to the unguarded `idiv` — no throw, no `try`.
 The proof is the CALLER's to keep, and the entry guard holds it to it: the guard fires at line 9,
@@ -756,6 +774,7 @@ the parameter's own declaration, before a single body op runs. Unguarded, this p
 it, so it reaches the parameter with no cast and the guard that refuses it is the callee's own.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 function ident(v Integer) returns Integer
@@ -783,6 +802,7 @@ Stack trace:
 ```
 
 <!-- test: mod-overflow-premise-enforced-at-the-callers-cast -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### ⭐ A runtime `-1` is refused before it reaches `remainder` — what the `i64.min mod -1` guarantee rests on
 
 The twin of the case above, and the one that says what the `i64.min mod -1` guarantee rests on: the
@@ -794,6 +814,7 @@ type stands in front of. **One cure, two hazards** — the divide-by-zero premis
 `i64.min mod -1` premise are one premise.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias BelowMinusOne = int(i64.min to -2)
 
 function ident(v Integer) returns Integer
@@ -820,11 +841,13 @@ Stack trace:
 ```
 
 <!-- test: mod-overflow-premise-enforced-at-the-callee-entry -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### ⭐ A runtime `-1` that wears `BelowMinusOne` without proving it is refused AT `remainder`'S PARAMETER
 
 The callee-entry half of the case above. `a - a - a` is a difference of `BelowMinusOne`s, so it wears the alias and proves nothing about it; here it is `3`. No cast stands at the call, so the guard that refuses it is the one at `remainder`'s own entry, before the bare `idiv` the type licenses.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias BelowMinusOne = int(i64.min to -2)
 
 function ident(v Integer) returns Integer
@@ -852,6 +875,7 @@ Stack trace:
 ```
 
 <!-- test: array-element-premise-enforced-at-the-store -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### ⭐ THE LAST DOOR: a runtime zero is refused at the `push`, not at the `idiv`
 
 The entry guard closes the call-argument door at the CALLEE's entry, and cannot reach this one — an element
@@ -868,7 +892,9 @@ there and does NOT run: the guard fires at the `push`, ahead of it, which is wha
 lands at the store rather than at the read.
 ```maxon
 typealias Offset = int(-50 to 100)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroArray = Array with NonZero
 
 function ident(v Offset) returns Offset
@@ -894,6 +920,7 @@ Stack trace:
 ```
 
 <!-- test: error.resize-cannot-expose-a-zero-to-a-non-zero-alias -->
+<!-- positions: moved -->
 #### The route to `#DE` that a store guard could not close is closed at its source: `resize` refuses an element range that excludes its zero
 
 Growing an array *exposes* zero-initialized slots, and a zero is an element only while the element type
@@ -903,6 +930,7 @@ MANAGED element it cannot invent, with **E3106**; `growFilled` supplies a value 
 
 ```maxon
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroArray = Array with NonZero
 
 function main() returns ExitCode
@@ -930,6 +958,7 @@ the rebind checks the value it stores — so the merge holds only values its typ
 `divide-by-a-loop-carried-divisor-panics-at-the-rebind` below pins it. No producer crosses no door.
 
 <!-- test: negative-range-cast-guard-fires-before-the-divide -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A zero cast into a wholly-negative divisor range is refused at the CAST, not at the `idiv`
 `int(-100 to -1)` excludes `0`, so `100 / d` is a bare `idiv` with no `try` spellable — correct, given
 the declared type. The guard the language promises therefore has to be the thing that stops a runtime
@@ -937,6 +966,7 @@ the declared type. The guard the language promises therefore has to be the thing
 `integer divide by zero` before the bound was checked.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NegativeOnly = int(-100 to -1)
 
 function ident(v Integer) returns Integer
@@ -962,6 +992,7 @@ Stack trace:
 ```
 
 <!-- test: negative-range-cast-guard-fires-before-the-remainder -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### ⭐ The `i64.min mod -1` hazard through the same door — `int(i64.min to -2)` admitting a `-1`
 The remainder's own twin, and the reason this pair belongs beside the `i64.min mod -1` cases rather
 than only in `ranged-typealias.md`: `BelowMinusOne` rules out BOTH of `idiv`'s divisors, so `n mod d`
@@ -970,6 +1001,7 @@ exact fault the overflow guard exists to remove — through a cast the division 
 trust.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias BelowMinusOne = int(i64.min to -2)
 
 function ident(v Integer) returns Integer
@@ -995,10 +1027,12 @@ Stack trace:
 ```
 
 <!-- test: integer-overflow-fault-from-int-min-over-minus-one -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### `i64.min / -1` panics `integer overflow` — its own words, on every target
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NegativeOne = int(-1 to -1) implements Integer
 
 function ident(v Integer) returns Integer
@@ -1030,6 +1064,7 @@ Stack trace:
 ```
 
 <!-- test: a-checked-divide-still-faults-at-int-min-over-minus-one -->
+<!-- skip: language difference: signed arithmetic past the range of its type, a division among it, fails with overflow into the try around it, where maxon's overflow is no throw and panics (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
 #### ⭐ THE BOUNDARY OF THE `mod` RULE: a CHECKED `/` is still fatal here, deliberately
 
 The case above reaches the overflow through a divisor proven non-zero. This one reaches it through the
@@ -1068,6 +1103,7 @@ Stack trace:
 ```
 
 <!-- test: divide-by-a-loop-carried-divisor-panics-at-the-rebind -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### ⚠⚠ A LOOP-CARRIED DIVISOR IS GUARDED AT ITS REBIND
 
 A `var` declared from a `NonZero` and then REASSIGNED inside a loop merges at the loop header. Both edges
@@ -1104,6 +1140,7 @@ Stack trace:
 ```
 
 <!-- test: unbounded-recursion-panics-with-stack-overflow -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- unsupported-targets: wasm32-wasi -->
 ### Unbounded recursion panics `stack overflow`
 A recursion with no base case outgrows its thread's stack. The program stops with the standard fault
@@ -1232,6 +1269,7 @@ Stack trace:
 ```
 
 <!-- test: unbounded-recursion-on-a-green-thread-panics-with-stack-overflow -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- runs: alone -->
 ### Unbounded recursion on a green thread panics `stack overflow` too
@@ -1435,6 +1473,7 @@ Stack trace:
 ```
 
 <!-- test: force-segfault-on-a-green-thread -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 ### A fault on a green thread walks that thread's own stack
 The fault happens on a coroutine's stack while the handler runs elsewhere — on the machine's system stack on
@@ -1451,11 +1490,9 @@ typealias Integer = int(i64.min to i64.max)
 
 function descend(depth Integer) returns Integer
 	Scheduler.yield()
-
 	if depth == 0 'bottom'
 		return 0
 	end 'bottom'
-
 	return descend(depth - 1) + 1
 end 'descend'
 
@@ -1463,7 +1500,6 @@ function faultOnAGreenThread() returns ExitCode
 	if descend(1000) != 1000 'grownWrongly'
 		return 2
 	end 'grownWrongly'
-
 	__Builtins.forceSegfault()
 	return 0
 end 'faultOnAGreenThread'
@@ -1536,12 +1572,10 @@ function main() returns ExitCode
 	let h = Holder.make(maxon_force_segfault)
 	let e = Echo.make(h.held())
 	var bump = 0 as Small
-
 	match Marker.maxon_force_segfault 'which'
 		other then bump = 0
 		maxon_force_segfault then bump = 35
 	end 'which'
-
 	return (e.maxon_force_segfault() + bump) as ExitCode
 end 'main'
 ```
@@ -1550,6 +1584,7 @@ end 'main'
 ```
 
 <!-- test: error.force-segfault-name-is-reserved -->
+<!-- skip: language difference: the runtime has no fault probe, so maxon_force_segfault is not reserved: a free function of that name is an ordinary declaration and the program compiles, where maxon refuses it (E2051) (README, Where it differs from Maxon: maxon_force_segfault) -->
 <!-- tier: stdlib -->
 ⛔⛔ **`maxon_force_segfault` IS THE ONE COMPILER-OWNED FUNCTION SYMBOL WEARING NO RESERVED PREFIX, SO A
 RESERVATION IS WHAT PROTECTS IT.** The three cases above assert the name as a FRAME a backtrace prints, which
@@ -1582,11 +1617,14 @@ error E2051: sub/<fragment>:3:10: identifier 'maxon_force_segfault' is reserved:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-map-value-store -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is stored as a `Map` value, not at the `idiv`
 The map's value type excludes 0, so a value read back out of it is proven non-zero and `100 / d` is a bare `idiv`. The store holds the proof: the zero is refused at `upsert`, ahead of the `print`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroMap = Map with (Count, NonZero)
 
 function ident(v Integer) returns Integer
@@ -1613,9 +1651,11 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-var-assignment -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is assigned to a `NonZero` `var`
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 function ident(v Integer) returns Integer
@@ -1641,9 +1681,11 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-field-store -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is stored in a `NonZero` field
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 type Holder
@@ -1677,10 +1719,13 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-array-set -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused at `Array.set`
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroArray = Array with NonZero
 
 function ident(v Integer) returns Integer
@@ -1708,10 +1753,13 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-array-insert -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused at `Array.insert`
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroArray = Array with NonZero
 
 function ident(v Integer) returns Integer
@@ -1739,10 +1787,13 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-array-grow-filled -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused as the `growFilled` value
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroArray = Array with NonZero
 
 function ident(v Integer) returns Integer
@@ -1769,10 +1820,13 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-array-refill -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused as the `refill` value
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroArray = Array with NonZero
 
 function ident(v Integer) returns Integer
@@ -1800,9 +1854,11 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-a-union-payload -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is built into a `NonZero` union payload
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 union Divisor
@@ -1817,7 +1873,6 @@ function main() returns ExitCode
 	let one = ident(1) as NonZero
 	let wrapped = Divisor.by(one - one)
 	print("before\n")
-
 	match wrapped 'which'
 		by(amount) then return 100 / amount
 	end 'which'
@@ -1834,9 +1889,11 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-struct-literal -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it initialises a `NonZero` field in a struct literal
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 type Holder
@@ -1870,9 +1927,11 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-a-generic-payload -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is stored in a generic record instantiated over `NonZero`
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 type Box uses T
@@ -1907,10 +1966,13 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-map-key-store -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is stored as a `Map` key
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroKeys = Map with (NonZero, Count)
 
 function ident(v Integer) returns Integer
@@ -1936,10 +1998,13 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-set-insert -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is inserted into a `Set`
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroSet = Set with NonZero
 
 function ident(v Integer) returns Integer
@@ -1965,10 +2030,13 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-list-append -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused where it is appended to a `List`
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroList = List with NonZero
 
 function ident(v Integer) returns Integer
@@ -1994,9 +2062,11 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-the-closure-parameter -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused at a closure's `NonZero` parameter
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 function ident(v Integer) returns Integer
@@ -2025,13 +2095,15 @@ Stack trace:
 ```
 
 <!-- test: divide-by-zero-premise-enforced-at-a-service-handler-entry -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 #### A runtime zero is refused at the entry of a service handler whose parameter is `NonZero`
 The handler divides by its `NonZero` parameter with a bare `idiv`, so the proof has to hold when the message arrives; the entry guard on the service's own thread holds it. The zero is a difference of two `NonZero`s, which wears the alias without proving it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
-type Divider
+service Divider
 	var last = 0 as Integer
 
 	static function create() returns Self

@@ -1,0 +1,701 @@
+// Rewrites of the expressions of a line.
+
+typealias TokenGroups = Array with Tokens
+
+// splitTopLevel cuts tokens at the commas outside brackets.
+function splitTopLevel(toks Tokens) returns TokenGroups
+	var groups = TokenGroups.create(0)
+	if toks.count() == 0 then return groups
+	var depth = 0 as Count
+	var start = 0 as Count
+	for (i, t) in toks.enumerated() 'each'
+		if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if t.text == ")" or t.text == "]" or t.text == "\}" 'close'
+			if depth > 0 then depth = depth - 1
+		end 'close' else if t.text == "," and depth == 0 'comma'
+			groups.push(tokensBetween(toks, start: start, stop: i))
+			start = try i + 1 otherwise panic("out of range")
+		end 'comma'
+	end 'each'
+	groups.push(tokensFrom(toks, start: start))
+	return groups
+end 'splitTopLevel'
+
+function isCapabilityWord(word String) returns bool
+	return word == "isolated" or word == "immutable"
+end 'isCapabilityWord'
+
+// isKeywordName is whether word is a keyword of minimaxon, other than the discard `_` that a declaration may name and the
+// keywords that are still names wherever a name is required, as in Maxon: `from` follows a type only to write `Type from
+// value`, and `to` follows a bound or an expression only to close a range.
+function isKeywordName(word String) returns bool
+	return word != "_" and word != "from" and word != "to" and isReservedWord(word)
+end 'isKeywordName'
+
+// keywordNameMessage words the warning for a name that minimaxon reserves and Maxon does not.
+function keywordNameMessage(word String) returns String
+	return "'{word}' is a keyword in minimaxon and cannot be used as a name; rename it"
+end 'keywordNameMessage'
+
+// refusedAsInMaxon is whether a parameter named word is refused as maxon refuses it, so that its test tests the same thing
+// here: maxon's parser refuses a bare read of `while`, `for`, `end` and `match` (E2015), which minimaxon refuses too (`E2015`,
+// a `match` as the syntax error of a match with no subject), and a parameter named `self` (E2051), which minimaxon refuses too.
+function refusedAsInMaxon(word String) returns bool
+	return word == "while" or word == "for" or word == "end" or word == "match" or word == "self"
+end 'refusedAsInMaxon'
+
+// unreadParameterMessage words the warning for a parameter named by a keyword that starts an expression or a statement, or by
+// `end`, which minimaxon declares but does not read as a name.
+function unreadParameterMessage(word String) returns String
+	return "a parameter named '{word}' cannot be read in minimaxon, where the keyword keeps its meaning at the start of an operand; rename it"
+end 'unreadParameterMessage'
+
+// rewriteClosureParams writes the parameters of each closure on the line, `function(...) gives ...`, as a function's are
+// written: `n mutable T` becomes `mutates n T`.
+function rewriteClosureParams(toks Tokens, mutates line SourceLine, mutates w Warner) returns Tokens
+	var out = toks.clone()
+	var i = 0 as Count
+	while (i + 1) < out.count() 'each'
+		if textAt(out, at: i) != "function" or textAt(out, at: i + 1) != "(" 'other'
+			i = i + 1
+			continue 'each'
+		end 'other'
+		let closing = findMatchingParen(out, openIdx: i + 1)
+		if not closing.found then return out
+		let params = rewriteParamList(tokensBetween(out, start: i + 2, stop: closing.at), typeParams: StringArray.create(0), line: line, w: w)
+		var rebuilt = tokensBetween(out, start: 0, stop: i + 2)
+		rebuilt.append(params)
+		rebuilt.append(tokensFrom(out, start: closing.at))
+		out = rebuilt
+		i = i + 1
+	end 'each'
+	return out
+end 'rewriteClosureParams'
+
+// rewriteFunctionType writes the target of a function typealias, `function(...) returns R`, with minimaxon's parameters: a
+// parameter is its convention and its type, so `mutable T` becomes `mutates T` and a parameter's name is left out.
+function rewriteFunctionType(rhs Tokens, mutates line SourceLine, mutates w Warner) returns Tokens
+	if rhs.count() < 2 or textAt(rhs, at: 1) != "(" then return rhs.clone()
+	let closing = findMatchingParen(rhs, openIdx: 1)
+	if not closing.found then return rhs.clone()
+	var params = Tokens.create(0)
+	for (gi, group) in splitTopLevel(tokensBetween(rhs, start: 2, stop: closing.at)).enumerated() 'groups'
+		if gi > 0 then params.push(punct(","))
+		var g = group.clone()
+		if g.count() >= 2 and kindAt(g, at: 0) == TokKind.ident and kindAt(g, at: 1) == TokKind.ident and textAt(g, at: 1) != "with" and textAt(g, at: 0) != "mutable" then g = tokensFrom(g, start: 1)
+		if g.count() >= 1 and textAt(g, at: 0) == "mutable" 'mutable'
+			var rewritten = Tokens.create(0)
+			rewritten.push(ident("mutates"))
+			rewritten.append(tokensFrom(g, start: 1))
+			g = rewritten
+		end 'mutable'
+		params.append(g)
+	end 'groups'
+	var out = tokensBetween(rhs, start: 0, stop: 2)
+	out.append(params)
+	out.append(tokensFrom(rhs, start: closing.at))
+	return out
+end 'rewriteFunctionType'
+
+// rewriteDiscards drops the let of a discard binding, which minimaxon spells `_ = value`, at the start of a statement and as
+// the statement of a match arm.
+function rewriteDiscards(toks Tokens) returns Tokens
+	var i = 0 as Count
+	while (i + 2) < toks.count() 'each'
+		if textAt(toks, at: i) == "let" and textAt(toks, at: i + 1) == "_" and textAt(toks, at: i + 2) == "=" and (i == 0 or textAt(toks, at: i - 1) == "then") 'discard'
+			var out = tokensBetween(toks, start: 0, stop: i)
+			out.append(tokensFrom(toks, start: i + 1))
+			return out
+		end 'discard'
+		i = i + 1
+	end 'each'
+	return toks.clone()
+end 'rewriteDiscards'
+
+// dropRawBufferCasts leaves out the cast of a call's result, or of a local that holds one, to the bare `__ManagedMemory`, with
+// its capability word or without it: maxon's `as isolated __ManagedMemory` says the buffer that a row gave is a fresh one a
+// caller owns, which the built-in table's rows (`ManagedMemory with Byte`) give already, and minimaxon's buffer has an element
+// type that a bare name does not write.
+function dropRawBufferCasts(toks Tokens) returns Tokens
+	var i = 1 as Count
+	while (i + 1) < toks.count() 'each'
+		// A declaration's `as` (`var buf as __ManagedMemory`) names its type and is no cast.
+		let declares = i >= 2 and (textAt(toks, at: i - 2) == "var" or textAt(toks, at: i - 2) == "let")
+		if isWordAt(toks, at: i, word: "as") and not declares and (textAt(toks, at: i - 1) == ")" or kindAt(toks, at: i - 1) == TokKind.ident) 'cast'
+			var at = i + 1
+			if isCapabilityWord(textAt(toks, at: at)) then at = at + 1
+			if textAt(toks, at: at) == "__ManagedMemory" and ((at + 1) == toks.count() or textAt(toks, at: at + 1) != "with") 'raw'
+				var out = tokensBetween(toks, start: 0, stop: i)
+				out.append(tokensFrom(toks, start: at + 1))
+				return dropRawBufferCasts(out)
+			end 'raw'
+		end 'cast'
+		i = i + 1
+	end 'each'
+	return toks.clone()
+end 'dropRawBufferCasts'
+
+// dropBufferCStrings writes maxon's `x.managed.toCString()`, the address of a byte array's own buffer that a row writes into,
+// as `x.managed`: a row of the built-in table that writes into a buffer takes it `mutates`, and minimaxon's cstring is a copy
+// of a String's bytes, which a write would not reach.
+function dropBufferCStrings(toks Tokens) returns Tokens
+	var i = 1 as Count
+	while (i + 4) < toks.count() 'each'
+		if textAt(toks, at: i - 1) == "." and isWordAt(toks, at: i, word: "managed") and textAt(toks, at: i + 1) == "." and textAt(toks, at: i + 2) == "toCString" and textAt(toks, at: i + 3) == "(" and textAt(toks, at: i + 4) == ")" 'cstring'
+			var out = tokensBetween(toks, start: 0, stop: i + 1)
+			out.append(tokensFrom(toks, start: i + 5))
+			return dropBufferCStrings(out)
+		end 'cstring'
+		i = i + 1
+	end 'each'
+	return toks.clone()
+end 'dropBufferCStrings'
+
+// isTupleElementName is whether word is maxon's second spelling of a tuple's element, `_0`: an underscore and digits.
+function isTupleElementName(word String) returns bool
+	if word.byteLength() < 2 or word.byteAt(0) != underscoreByte then return false
+	for i in 1 upto word.byteLength() 'digits'
+		if not isDigit(word.byteAt(i)) then return false
+	end 'digits'
+	return true
+end 'isTupleElementName'
+
+// rewriteInterpolatedTupleElements writes maxon's `t._0` as `t.0` inside the interpolated parts of a string literal's text,
+// `"{t._0}"`: a dot after a name, `)` or `]`, an underscore, digits, and no letter, digit or underscore after them.
+function rewriteInterpolatedTupleElements(text String) returns String
+	var out = ""
+	var depth = 0 as Count
+	var i = 0 as Count
+	let n = text.byteLength()
+	while i < n 'scan'
+		let c = text.byteAt(i)
+		if c == backslashByte and i + 1 < n 'escape'
+			out = "{out}{text.sliceBytes(i, endPos: i + 2)}"
+			i = i + 2
+			continue 'scan'
+		end 'escape'
+		if c == openBraceByte 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if c == closeBraceByte and depth > 0 'close'
+			depth = depth - 1
+		end 'close' else if c == dotByte and depth > 0 and i > 0 and byteOf(text, i: i + 1) == underscoreByte 'dot'
+			let before = text.byteAt(i - 1)
+			var j = i + 2
+			while j < n and isDigit(text.byteAt(j)) 'digits'
+				j = j + 1
+			end 'digits'
+			if j > i + 2 and not isIdentPart(byteOf(text, i: j)) and (isIdentPart(before) or before == closeParenByte or before == closeBracketByte) 'element'
+				out = "{out}.{text.sliceBytes(i + 2, endPos: j)}"
+				i = j
+				continue 'scan'
+			end 'element'
+		end 'dot'
+		out = "{out}{text.sliceBytes(i, endPos: i + 1)}"
+		i = i + 1
+	end 'scan'
+	return out
+end 'rewriteInterpolatedTupleElements'
+
+// rewriteTupleElements writes maxon's `t._0` as `t.0`, the one spelling of a tuple's element minimaxon has, in code and in
+// the interpolated parts of a string literal.
+function rewriteTupleElements(toks Tokens) returns Tokens
+	var out = toks.clone()
+	for (i, t) in toks.enumerated() 'each'
+		if t.kind == TokKind.string and t.text.contains("._") 'text'
+			(try out.get(i) otherwise panic("convert: a token past the last")).text = rewriteInterpolatedTupleElements(t.text)
+		end 'text'
+		if t.kind == TokKind.ident and i > 0 and textAt(toks, at: i - 1) == "." and isTupleElementName(t.text) 'element'
+			(try out.get(i) otherwise panic("convert: a token past the last")).kind = TokKind.int
+			(try out.get(i) otherwise panic("convert: a token past the last")).text = bytesFrom(t.text, start: 1)
+		end 'element'
+	end 'each'
+	return out
+end 'rewriteTupleElements'
+
+// rewriteToStringParts writes each interpolated part of a string literal that calls toString() on an expression with no
+// braces or quotes in it, `{x.toString()}`, as `{x}`.
+function rewriteToStringParts(text String) returns String
+	var out = ""
+	var i = 0 as Count
+	let n = text.byteLength()
+	while i < n 'scan'
+		let c = text.byteAt(i)
+		if c == openBraceByte 'part'
+			var j = i + 1
+			while j < n and text.byteAt(j) != openBraceByte and text.byteAt(j) != closeBraceByte and text.byteAt(j) != quoteByte 'inner'
+				j = j + 1
+			end 'inner'
+			let call = ".toString()"
+			if j < n and text.byteAt(j) == closeBraceByte and (try j - (i + 1) otherwise panic("out of range")) > call.byteLength() 'closed'
+				let inner = text.sliceBytes(i + 1, endPos: j)
+				if inner.endsWith(call) 'call'
+					out = "{out}\{{inner.sliceBytes(0, endPos: try inner.byteLength() - call.byteLength() otherwise panic("out of range"))}\}"
+					i = j + 1
+					continue 'scan'
+				end 'call'
+			end 'closed'
+		end 'part'
+		out = "{out}{text.sliceBytes(i, endPos: i + 1)}"
+		i = i + 1
+	end 'scan'
+	return out
+end 'rewriteToStringParts'
+
+// rewriteToStringCalls writes maxon's `x.toString()` as the interpolation `"{x}"`, the one way minimaxon makes the text of a
+// value: the built-in types have no toString, and the interpolation of a type with one calls it. A call that is the whole of
+// an interpolated part, `"{x.toString()}"`, becomes the part `"{x}"`.
+function rewriteToStringCalls(toks Tokens) returns Tokens
+	var out = Tokens.create(0)
+	var i = 0 as Count
+	while i < toks.count() 'each'
+		var t = toks.get(i).clone()
+		if t.kind == TokKind.string and t.text.contains(".toString()\}") 'part'
+			t.text = rewriteToStringParts(t.text)
+			out.push(t)
+			i = i + 1
+			continue 'each'
+		end 'part'
+		if t.kind == TokKind.ident and t.text == "toString" and i + 2 < toks.count() and textAt(toks, at: i + 1) == "(" and textAt(toks, at: i + 2) == ")" and i > 1 and textAt(toks, at: i - 1) == "." 'call'
+			let start = receiverStart(toks, last: i - 2)
+			if start.found 'receiver'
+				// The operand and the dot are the last tokens out took, unless a rewrite earlier on the line joined some.
+				let taken = try i - start.at otherwise panic("out of range")
+				if out.count() >= taken 'joined'
+					let n = out.count() - taken
+					let first = try toks.get(start.at).clone() otherwise panic("convert: a token past the last")
+					if (try out.get(n).start otherwise 0) == first.start 'same'
+						var text = ""
+						for k in start.at upto i - 1 'operand'
+							text = "{text}{textAt(toks, at: k)}"
+						end 'operand'
+						out.truncate(n)
+						var made = Token.make(TokKind.string, text: "\"\{{text}\}\"", start: first.start, finish: toks.get(i + 2).finish, line: first.line)
+						out.push(made)
+						i = i + 3
+						continue 'each'
+					end 'same'
+				end 'joined'
+			end 'receiver'
+		end 'call'
+		out.push(t)
+		i = i + 1
+	end 'each'
+	return out
+end 'rewriteToStringCalls'
+
+// rewriteTimestampCasts writes maxon's `x as Timestamp`, a count of whole Unix seconds read as a moment, as the constructor
+// `Timestamp.fromUnixSeconds(x)`: minimaxon's Timestamp is a record of seconds and nanoseconds, which no cast makes.
+function rewriteTimestampCasts(toks Tokens) returns Tokens
+	var i = 1 as Count
+	while (i + 1) < toks.count() 'each'
+		if isWordAt(toks, at: i, word: "as") and isWordAt(toks, at: i + 1, word: "Timestamp") and textAt(toks, at: i + 2) != "." 'cast'
+			let start = receiverStart(toks, last: i - 1)
+			if start.found 'operand'
+				var out = tokensBetween(toks, start: 0, stop: start.at)
+				out.push(ident("Timestamp"))
+				out.push(punct("."))
+				out.push(ident("fromUnixSeconds"))
+				out.push(punct("("))
+				out.append(tokensBetween(toks, start: start.at, stop: i))
+				out.push(punct(")"))
+				out.append(tokensFrom(toks, start: i + 2))
+				return rewriteTimestampCasts(out)
+			end 'operand'
+		end 'cast'
+		i = i + 1
+	end 'each'
+	return toks.clone()
+end 'rewriteTimestampCasts'
+
+// rewriteTimeReads writes maxon's `info.modifiedTime as Count` and `info.accessedTime as Count`, a file's time read as a count
+// of whole Unix seconds, as the read of the `seconds` of the Timestamp, which is a record here.
+function rewriteTimeReads(toks Tokens) returns Tokens
+	var out = Tokens.create(0)
+	var i = 0 as Count
+	while i < toks.count() 'each'
+		let t = toks.get(i).clone()
+		out.push(t.clone())
+		if t.kind == TokKind.ident and (t.text == "modifiedTime" or t.text == "accessedTime") and i > 0 and textAt(toks, at: i - 1) == "." and isWordAt(toks, at: i + 1, word: "as") 'read'
+			out.push(punct("."))
+			out.push(ident("seconds"))
+		end 'read'
+		i = i + 1
+	end 'each'
+	return out
+end 'rewriteTimeReads'
+
+// isReceiverWord is whether a token is a name an operand may be: one minimaxon does not reserve, or self.
+function isReceiverWord(t Token) returns bool
+	return t.kind == TokKind.ident and (not isReservedWord(t.text) or t.text == "self")
+end 'isReceiverWord'
+
+// receiverStart is the first token of the operand that ends at the token last: names, literals and self joined by dots, each
+// followed by its calls and indexes, or a parenthesised expression; nowhere where it is none of these.
+function receiverStart(toks Tokens, last Count) returns Found
+	var start = Found.nowhere()
+	var pos = last
+	var more = true
+	while more 'operand'
+		let t = try toks.get(pos).clone() otherwise return start
+		if t.text == ")" or t.text == "]" 'bracket'
+			let open = matchingOpen(toks, closing: pos)
+			if not open.found then return Found.nowhere()
+			start = open.clone()
+			if open.at == 0 then return start
+			pos = open.at - 1
+			let before = try toks.get(pos).clone() otherwise return start
+			if before.text == ")" or before.text == "]" or isReceiverWord(before) then continue 'operand'
+		end 'bracket' else if isReceiverWord(t) or t.kind == TokKind.int or t.kind == TokKind.float or t.kind == TokKind.string 'name'
+			start = Found.of(pos)
+			if pos == 0 then return start
+			pos = pos - 1
+		end 'name' else 'other'
+			return start
+		end 'other'
+		if textAt(toks, at: pos) == "." 'dot'
+			if pos == 0 then return start
+			pos = pos - 1
+			continue 'operand'
+		end 'dot'
+		more = false
+	end 'operand'
+	return start
+end 'receiverStart'
+
+// matchingOpen is the bracket that the closing bracket at closing closes.
+function matchingOpen(toks Tokens, closing Count) returns Found
+	var depth = 0 as Count
+	var k = try closing + 1 otherwise panic("out of range")
+	while k > 0 'scan'
+		k = k - 1
+		let text = textAt(toks, at: k)
+		if text == ")" or text == "]" 'close'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'close' else if text == "(" or text == "[" 'open'
+			if depth == 0 then return Found.nowhere()
+			depth = depth - 1
+			if depth == 0 then return Found.of(k)
+		end 'open'
+	end 'scan'
+	return Found.nowhere()
+end 'matchingOpen'
+
+// rewriteArmThrows turns a match arm `pattern throws E` into `pattern then throw E`, the one form minimaxon's arms have.
+function rewriteArmThrows(toks Tokens) returns Tokens
+	if textAt(toks, at: 0) == "end" or hasText(toks, text: "function") then return toks.clone()
+	var out = Tokens.create(0)
+	for (i, t) in toks.enumerated() 'each'
+		if t.kind == TokKind.ident and t.text == "throws" and i > 0 and textAt(toks, at: i - 1) != "default" 'arm'
+			out.push(ident("then"))
+			out.push(ident("throw"))
+			continue 'each'
+		end 'arm'
+		out.push(t.clone())
+	end 'each'
+	return out
+end 'rewriteArmThrows'
+
+function isRegionOperandStart(t Token) returns bool
+	return t.kind == TokKind.ident and t.text != "with" and t.text != "then" and t.text != "gives"
+end 'isRegionOperandStart'
+
+// rewriteRegionExprs rewrites old Maxon `freeze expr` as `freeze(expr)` and `swap target with expr` as `exchange(target,
+// value: expr)`.
+function rewriteRegionExprs(toks Tokens, mutates line SourceLine, mutates w Warner) returns Tokens
+	var out = Tokens.create(0)
+	var i = 0 as Count
+	while i < toks.count() 'each'
+		let t = toks.get(i).clone()
+		let isMember = i > 0 and textAt(toks, at: i - 1) == "."
+		// A freeze also takes a literal, `freeze "abc".toByteArray()`.
+		let operand = i + 1 < toks.count() and (isRegionOperandStart(toks.get(i + 1).clone()) or (t.text == "freeze" and toks.get(i + 1).kind == TokKind.string))
+		if t.kind == TokKind.ident and not isMember and operand 'region'
+			if t.text == "freeze" 'freeze'
+				let stop = parseUnaryEnd(toks, from: i + 1)
+				out.push(t.clone())
+				out.push(punct("("))
+				out.append(tokensBetween(toks, start: i + 1, stop: stop))
+				out.push(punct(")"))
+				i = stop
+				continue 'each'
+			end 'freeze' else if t.text == "swap" 'swap'
+				let targetEnd = parsePostfixEnd(toks, from: i + 1)
+				if textAt(toks, at: targetEnd) == "with" and (try targetEnd + 1 otherwise panic("out of range")) < toks.count() 'with'
+					let valEnd = parseExprEnd(toks, from: try targetEnd + 1 otherwise panic("out of range"))
+					out.push(ident("exchange"))
+					out.push(punct("("))
+					out.append(tokensBetween(toks, start: i + 1, stop: targetEnd))
+					out.push(punct(","))
+					out.push(ident("value"))
+					out.push(punct(":"))
+					out.append(tokensBetween(toks, start: try targetEnd + 1 otherwise panic("out of range"), stop: valEnd))
+					out.push(punct(")"))
+					i = valEnd
+					continue 'each'
+				end 'with'
+			end 'swap' else if t.text == "merge" 'merge'
+				w.warn(line, message: "'merge' region expressions are not supported in minimaxon")
+			end 'merge'
+		end 'region'
+		out.push(t)
+		i = i + 1
+	end 'each'
+	return out
+end 'rewriteRegionExprs'
+
+function parseUnaryEnd(toks Tokens, from Count) returns Count
+	var i = from
+	while i < toks.count() and (textAt(toks, at: i) == "-" or textAt(toks, at: i) == "not") 'prefix'
+		i = i + 1
+	end 'prefix'
+	// A `try` takes the rest of the expression, its `otherwise` and handler too: `freeze try f() otherwise g()` freezes the
+	// whole of it.
+	if textAt(toks, at: i) == "try" then return parseExprEnd(toks, from: i)
+	return parsePostfixEnd(toks, from: i)
+end 'parseUnaryEnd'
+
+// bracketEnd is past the bracket that opens at i and its match, the open and close given.
+function bracketEnd(toks Tokens, from Count, open String, close String) returns Count
+	var i = from
+	var depth = 0 as Count
+	while i < toks.count() 'scan'
+		let text = textAt(toks, at: i)
+		if text == open 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if text == close 'close'
+			if depth > 0 then depth = depth - 1
+			if depth == 0 then return i + 1
+		end 'close'
+		i = i + 1
+	end 'scan'
+	return i
+end 'bracketEnd'
+
+function parsePostfixEnd(toks Tokens, from Count) returns Count
+	if from >= toks.count() then return from
+	var i = from
+	if textAt(toks, at: i) == "(" 'paren'
+		let closing = findMatchingParen(toks, openIdx: i)
+		if not closing.found then return toks.count()
+		i = try closing.at + 1 otherwise panic("out of range")
+	end 'paren' else 'one'
+		i = i + 1
+	end 'one'
+	while i < toks.count() 'postfix'
+		let text = textAt(toks, at: i)
+		if text == "." 'member'
+			if i + 1 >= toks.count() then return i
+			i = i + 2
+		end 'member' else if text == "(" 'call'
+			let closing = findMatchingParen(toks, openIdx: i)
+			if not closing.found then return toks.count()
+			i = try closing.at + 1 otherwise panic("out of range")
+		end 'call' else if text == "\{" 'braces'
+			i = bracketEnd(toks, from: i, open: "\{", close: "\}")
+		end 'braces' else 'other'
+			return i
+		end 'other'
+	end 'postfix'
+	return i
+end 'parsePostfixEnd'
+
+function parseExprEnd(toks Tokens, from Count) returns Count
+	var depth = 0 as Count
+	var i = from
+	while i < toks.count() 'scan'
+		let text = textAt(toks, at: i)
+		if text == "(" or text == "[" or text == "\{" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if text == ")" or text == "]" or text == "\}" 'close'
+			if depth == 0 then return i
+			depth = depth - 1
+		end 'close' else if text == "," and depth == 0 'comma'
+			return i
+		end 'comma'
+		i = i + 1
+	end 'scan'
+	return toks.count()
+end 'parseExprEnd'
+
+// handlerLabelIndex is the block label that follows the `otherwise` at idx as its handler, with or without the binding of
+// the error. A label further along the line belongs to the statement that holds the expression. The handler block starts on
+// the next line, so the label ends the line unless the expression is in brackets.
+function handlerLabelIndex(toks Tokens, idx Count) returns Found
+	var next = try idx + 1 otherwise panic("out of range")
+	if (try next + 2 otherwise panic("out of range")) < toks.count() and textAt(toks, at: next) == "(" and textAt(toks, at: try next + 2 otherwise panic("out of range")) == ")" then next = try next + 3 otherwise panic("out of range")
+	if kindAt(toks, at: next) == TokKind.label and next < toks.count() then return Found.of(next)
+	return Found.nowhere()
+end 'handlerLabelIndex'
+
+// isTypeFromValue is whether the `from` at idx follows a type name and is followed by anything but the array literal or the
+// string literal that minimaxon writes a type from.
+function isTypeFromValue(toks Tokens, idx Count) returns bool
+	if idx == 0 or kindAt(toks, at: idx - 1) != TokKind.ident or (try idx + 1 otherwise panic("out of range")) >= toks.count() or textAt(toks, at: try idx + 1 otherwise panic("out of range")) == "[" or kindAt(toks, at: try idx + 1 otherwise panic("out of range")) == TokKind.string then return false
+	let prev = textAt(toks, at: idx - 1)
+	let c = prev.byteAt(0)
+	return c >= 65 and c <= 90 and (idx < 2 or textAt(toks, at: idx - 2) != ".")
+end 'isTypeFromValue'
+
+// typeFromValueWarning is the warning on `Type from value` written from another value than a literal.
+let typeFromValueWarning = "'Type from value' takes an array literal or a string literal in minimaxon, not another value"
+
+// interpolatesTypeFromValue is whether a string's interpolation writes `Type from value`, as isTypeFromValue finds it in code.
+function interpolatesTypeFromValue(text String) returns bool
+	for part in interpolationParts(text) 'parts'
+		if part.byteLength() < 2 then continue 'parts'
+		var toks = Tokens.create(0)
+		for t in lex(part.sliceBytes(1, endPos: part.byteLength() - 1)) 'code'
+			if t.kind != TokKind.space and t.kind != TokKind.newline then toks.push(t.clone())
+		end 'code'
+		for i in 0 upto toks.count() 'tokens'
+			if textAt(toks, at: i) == "from" and kindAt(toks, at: i) == TokKind.ident and isTypeFromValue(toks, idx: i) then return true
+		end 'tokens'
+	end 'parts'
+	return false
+end 'interpolatesTypeFromValue'
+
+// rewriteWriteStdout writes maxon's `_ = __Builtins.writeStdout(bytes)`, which gives the count of bytes it wrote, as minimaxon's
+// `__Builtins.writeStandard(0, bytes)`, which writes the bytes whole to standard output (stream 0) and gives nothing.
+function rewriteWriteStdout(toks Tokens) returns Tokens
+	var at = 0 as Count
+	if textAt(toks, at: 0) == "_" and textAt(toks, at: 1) == "=" then at = 2
+	if textAt(toks, at: at) != "__Builtins" or textAt(toks, at: at + 1) != "." or textAt(toks, at: at + 2) != "writeStdout" or textAt(toks, at: at + 3) != "(" then return toks.clone()
+	let name = try toks.get(at + 2).clone() otherwise panic("convert: a token past the last")
+	let open = try toks.get(at + 3).clone() otherwise panic("convert: a token past the last")
+	var out = tokensBetween(toks, start: at, stop: at + 2)
+	out.push(Token.make(TokKind.ident, text: "writeStandard", start: name.start, finish: name.finish, line: name.line))
+	let after = open.finish
+	let line = open.line
+	out.push(open)
+	out.push(Token.make(TokKind.int, text: "0", start: after, finish: after, line: line))
+	out.push(Token.make(TokKind.punct, text: ",", start: after, finish: after, line: line))
+	out.append(tokensFrom(toks, start: at + 4))
+	return out
+end 'rewriteWriteStdout'
+
+// rewriteSubprocessDeadline writes a call of `Subprocess.run` that passes maxon's `deadline:` in the library's names, the
+// call `MxSubprocess.run` and the types inside its brackets (`MxExecutable`, `MxWaitDeadline`), since the built-in run takes
+// no deadline: a program whose other uses keep the built-ins (removeTree's WaitDeadline) runs this child through the library.
+function rewriteSubprocessDeadline(toks Tokens) returns Tokens
+	var out = toks.clone()
+	for i in 0 upto toks.count() 'calls'
+		if textAt(toks, at: i) != "Subprocess" or textAt(toks, at: i + 1) != "." or textAt(toks, at: i + 2) != "run" or textAt(toks, at: i + 3) != "(" then continue 'calls'
+		if i > 0 and textAt(toks, at: i - 1) == "." then continue 'calls'
+		var depth = 0 as Count
+		var close = toks.count()
+		var deadline = false
+		for k in i + 3 upto toks.count() 'args'
+			let text = textAt(toks, at: k)
+			if text == "(" or text == "[" then depth = try depth + 1 otherwise panic("convert: brackets past memory")
+			if text == ")" or text == "]" 'closing'
+				depth = try depth - 1 otherwise 0
+				if depth == 0 'done'
+					close = k
+					break 'args'
+				end 'done'
+			end 'closing'
+			if depth == 1 and text == "deadline" and textAt(toks, at: k + 1) == ":" then deadline = true
+		end 'args'
+		if not deadline or close == toks.count() then continue 'calls'
+		for k in i upto close 'names'
+			if k > 0 and textAt(toks, at: k - 1) == "." then continue 'names'
+			let text = textAt(toks, at: k)
+			if text == "Subprocess" or text == "Executable" or text == "WaitDeadline" 'rename'
+				(try out.get(k) otherwise panic("convert: a token past the last")).text = "Mx{text}"
+			end 'rename'
+		end 'names'
+	end 'calls'
+	return out
+end 'rewriteSubprocessDeadline'
+
+// fromPostfixInText is the text of a string whose interpolated parts write `T from [..].m` with the parentheses, `(T from
+// [..]).m`, as rewriteFromPostfix writes it in code.
+function fromPostfixInText(text String) returns String
+	let marker = " from ["
+	let found = indexOf(text, needle: marker, from: 0)
+	if not found.found then return text.clone()
+	let open = try found.at + marker.byteLength() - 1 otherwise panic("out of range")
+	var depth = 0 as Count
+	var close = text.byteLength()
+	for k in open upto text.byteLength() 'scan'
+		let b = byteOf(text, i: k)
+		if b == 0x5B then depth = try depth + 1 otherwise panic("convert: brackets past memory")
+		if b == 0x5D 'closing'
+			depth = try depth - 1 otherwise 0
+			if depth == 0 'done'
+				close = k
+				break 'scan'
+			end 'done'
+		end 'closing'
+	end 'scan'
+	if close >= text.byteLength() or byteOf(text, i: close + 1) != 0x2E then return text.clone()
+	var start = found.at
+	while start > 0 and isHeadByte(byteOf(text, i: start - 1) as Count) 'head'
+		start = start - 1
+	end 'head'
+	if start == found.at then return text.clone()
+	return "{bytesBefore(text, stop: start)}({text.sliceBytes(start, endPos: close + 1)}){bytesFrom(text, start: close + 1)}"
+end 'fromPostfixInText'
+
+// isHeadByte is whether a byte may be in the name of a type before a from inside an interpolation: a letter, a digit, an
+// underscore or a dot.
+function isHeadByte(b Count) returns bool
+	return (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or (b >= 0x30 and b <= 0x39) or b == 0x5F or b == 0x2E
+end 'isHeadByte'
+
+// headContinues is whether the token at at is part of the name of a type before a from: a name that is no reserved word,
+// 'with', or a dot.
+function headContinues(toks Tokens, at Count) returns bool
+	let text = textAt(toks, at: at)
+	if text == "." or text == "with" then return true
+	return kindAt(toks, at: at) == TokKind.ident and not isReservedWord(text)
+end 'headContinues'
+
+// rewriteFromPostfix writes maxon's `T from [a, b].m()` as `(T from [a, b]).m()`: maxon's from ends at its bracketed literal,
+// its string or its character, and a member read or a call after it reads what from made, where minimaxon's from takes the
+// whole expression after it (README, Where it differs from Maxon: from's operand is an expression).
+function rewriteFromPostfix(toks Tokens) returns Tokens
+	for i in 1 upto toks.count() 'froms'
+		if kindAt(toks, at: i) == TokKind.string and textAt(toks, at: i).contains(" from ") 'interpolated'
+			let text = fromPostfixInText(textAt(toks, at: i))
+			if text != textAt(toks, at: i) 'changed'
+				var out = toks.clone()
+				(try out.get(i) otherwise panic("convert: a token past the last")).text = text
+				return rewriteFromPostfix(out)
+			end 'changed'
+		end 'interpolated'
+		if textAt(toks, at: i) != "from" or kindAt(toks, at: i - 1) != TokKind.ident then continue 'froms'
+		var close = toks.count()
+		let open = textAt(toks, at: i + 1)
+		if open == "[" 'bracketed'
+			var depth = 0 as Count
+			for k in i + 1 upto toks.count() 'scan'
+				let text = textAt(toks, at: k)
+				if text == "[" or text == "(" then depth = try depth + 1 otherwise panic("convert: brackets past memory")
+				if text == "]" or text == ")" 'closing'
+					depth = try depth - 1 otherwise 0
+					if depth == 0 'done'
+						close = k
+						break 'scan'
+					end 'done'
+				end 'closing'
+			end 'scan'
+		end 'bracketed' else if kindAt(toks, at: i + 1) == TokKind.string or kindAt(toks, at: i + 1) == TokKind.byteString 'literal'
+			close = i + 1
+		end 'literal'
+		if close >= toks.count() or textAt(toks, at: close + 1) != "." then continue 'froms'
+		// The head is the type's name: the names, dots and 'with's that end at the from.
+		var start = i - 1
+		while start > 0 and headContinues(toks, at: start - 1) 'head'
+			start = start - 1
+		end 'head'
+		var out = tokensBetween(toks, start: 0, stop: start)
+		out.push(punct("("))
+		out.append(tokensBetween(toks, start: start, stop: close + 1))
+		out.push(punct(")"))
+		out.append(tokensFrom(toks, start: close + 1))
+		return rewriteFromPostfix(out)
+	end 'froms'
+	return toks.clone()
+end 'rewriteFromPostfix'

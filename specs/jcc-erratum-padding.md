@@ -51,12 +51,10 @@ typealias Rounds = int(0 to 1000000)
 function spin(rounds Rounds) returns Rounds
 	var acc = 0 as Rounds
 	var i = 0 as Rounds
-
 	while i < rounds 'innerSpin'
-		acc = acc + i
+		acc = try acc + i otherwise panic("out of range")
 		i = i + 1
 	end 'innerSpin'
-
 	return acc mod 251
 end 'spin'
 

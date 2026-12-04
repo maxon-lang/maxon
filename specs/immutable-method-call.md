@@ -22,12 +22,13 @@ Calling `push` on a `let` array writes the array the name denotes; the `let` onl
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(42)
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -35,13 +36,14 @@ end 'main'
 ```
 
 <!-- test: append-on-let-string-error -->
+<!-- positions: moved -->
 Calling `append` on a `let` string should produce a compile-time error.
 
 ```maxon
 
 function main() returns ExitCode
 	let s = "hello"
-	s.append(" world")
+	s = "{s} world"
 	return 0
 end 'main'
 ```
@@ -56,14 +58,14 @@ record it denotes is the caller's and may be written, exactly as an array parame
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function grow(s mutable String) returns Integer
-	s.append("XY")
+function grow(mutates s String) returns Integer
+	s = "{s}XY"
 	return s.byteLength()
 end 'grow'
 
 function main() returns ExitCode
 	var t = "ab"
-	return grow(t) as ExitCode
+	return try grow(t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -75,17 +77,18 @@ A `let` that ALIASES a parameter names the caller's record, so the push is seen 
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function grow(p IntArray) returns Integer
-	let a = p
+	var a = p.clone()
 	a.push(9)
 	return a.count()
 end 'grow'
 
 function main() returns ExitCode
 	let v = IntArray.create(0)
-	return grow(v) as ExitCode
+	return try grow(v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -98,12 +101,13 @@ it writes the record a `let` receiver names.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 function main() returns ExitCode
-	let s = IntSet.create()
+	var s = IntSet.create()
 	s.insert(1)
-	return s.count() as ExitCode
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -115,12 +119,13 @@ The same call on a `var` Set writes it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 function main() returns ExitCode
-	let s = IntSet.create()
+	var s = IntSet.create()
 	s.insert(1)
-	return s.count() as ExitCode
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -132,15 +137,16 @@ The `remove` half of the same ruling: `remove` is a write the `let` receiver tak
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 function main() returns ExitCode
-	let s = IntSet.create()
+	var s = IntSet.create()
 	let gone = s.remove(1)
 	if gone 'g'
 		return 1
 	end 'g'
-	return s.count() as ExitCode
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -152,15 +158,16 @@ The set is empty, so `remove` on a `var` answers false and the count is zero.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 function main() returns ExitCode
-	let s = IntSet.create()
+	var s = IntSet.create()
 	let gone = s.remove(1)
 	if gone 'g'
 		return 1
 	end 'g'
-	return s.count() as ExitCode
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -175,6 +182,7 @@ descriptor costs a target. None of them carries an `unsupported-targets:` marker
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntSet = Set with Integer
 
 function main() returns ExitCode
@@ -183,7 +191,7 @@ function main() returns ExitCode
 	if has 'h'
 		return 1
 	end 'h'
-	return s.count() as ExitCode
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -196,12 +204,13 @@ Calling `set` on a `let` array writes the element.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(1)
+	var arr = IntArray.create(1)
 	try arr.set(0, value: 99) otherwise panic("test invariant: set OOB")
-	return try arr.get(0) otherwise -1
+	return try (try arr.get(0) otherwise -1) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -214,12 +223,13 @@ Reading from a `let` array (non-mutating methods) should work fine.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
 	let arr = IntArray.create(0)
 	let n = arr.count()
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -232,13 +242,14 @@ Calling `push` on a `var` array should work fine.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(42)
-	let x = try arr.get(0) otherwise 0
-	return x
+	let x = arr.get(0)
+	return try x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -253,6 +264,7 @@ read the Bag's second word and answer 0 for an array holding one element, with n
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
@@ -268,9 +280,9 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push(1)
-	return b.size() as ExitCode
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -284,6 +296,7 @@ receiver binding, which is a parameter and therefore never `mutable`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
@@ -293,7 +306,7 @@ type Bag
 		return Self{items: IntArray.create(0)}
 	end 'create'
 
-	function add(v Integer)
+	function add(mutates self, v Integer)
 		items.push(v)
 	end 'add'
 
@@ -303,9 +316,9 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.add(1)
-	return b.size() as ExitCode
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -325,8 +338,8 @@ type Buf
 		return Self{s: "ab"}
 	end 'create'
 
-	function grow()
-		s.append("XY")
+	function grow(mutates self)
+		s = "{s}XY"
 	end 'grow'
 
 	function size() returns Integer
@@ -335,9 +348,9 @@ type Buf
 end 'Buf'
 
 function main() returns ExitCode
-	let b = Buf.create()
+	var b = Buf.create()
 	b.grow()
-	return b.size() as ExitCode
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -349,16 +362,17 @@ A `let` FIELD forbids only reassigning the field, so the array it holds may be p
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
-	export let items as IntArray
+	export var items as IntArray
 
 	static function create() returns Bag
 		return Self{items: IntArray.create(0)}
 	end 'create'
 
-	function add(v Integer)
+	function add(mutates self, v Integer)
 		items.push(v)
 	end 'add'
 
@@ -368,9 +382,9 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.add(1)
-	return b.size() as ExitCode
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -378,23 +392,24 @@ end 'main'
 ```
 
 <!-- test: error.push-through-a-field-chain-off-a-static-let -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A chain through a `static let` reaches immutable image data: `Facts.shared.counts` is a chain, so
 the receiver of the push is the field's own record rather than the binding. The push would write a page mapped
 read-only, which is a fault on x64 and, on wasm32-wasi, a silent rewrite of the constant.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias CountArray = Array with Count
 
 type Facts
 	export var counts as CountArray
-
 	static let shared = Facts{counts: CountArray from [0]}
 end 'Facts'
 
 function main() returns ExitCode
 	Facts.shared.counts.push(1)
-
 	return Facts.shared.counts.count() as ExitCode
 end 'main'
 ```
@@ -409,6 +424,7 @@ inside the type's own method is legal on any receiver.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias CountArray = Array with Count
 
 type Facts
@@ -420,10 +436,9 @@ type Facts
 end 'Facts'
 
 function main() returns ExitCode
-	let facts = Facts.create()
+	var facts = Facts.create()
 	facts.counts.push(1)
-
-	return facts.counts.count() as ExitCode
+	return try facts.counts.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -435,6 +450,7 @@ The same chain off a `var` writes the record the field holds.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias CountArray = Array with Count
 
 type Facts
@@ -446,10 +462,9 @@ type Facts
 end 'Facts'
 
 function main() returns ExitCode
-	let facts = Facts.create()
+	var facts = Facts.create()
 	facts.counts.push(1)
-
-	return facts.counts.count() as ExitCode
+	return try facts.counts.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -457,6 +472,7 @@ end 'main'
 ```
 
 <!-- test: let-record-written-through-a-returned-container -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 ### Writing a `let` Array Through a Call That Returns It
 
 The result of `pass(a)` is the record `a` names, so the push lands in it.
@@ -464,6 +480,7 @@ The result of `pass(a)` is the record `a` names, so the push lands in it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function pass(s IntArray) returns IntArray
@@ -489,13 +506,13 @@ type Holder
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create("ab")
-	h.name.append("XY")
+	var h = Holder.create("ab")
+	h.name = "{h.name}XY"
 	print("{h.name}\n")
 	return 0
 end 'main'
@@ -508,10 +525,11 @@ abXY
 ```
 
 <!-- test: error.append-to-a-string-field-off-a-static-let -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 ```maxon
 type Holder
 	export var name as String
-
 	static let shared = Holder{name: "ab"}
 end 'Holder'
 

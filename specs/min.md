@@ -37,7 +37,7 @@ let z = min(-1.0, 1.0)   // -1.0
 ```maxon
 function main() returns ExitCode
 	let x = min(3.0, 5.0)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -48,7 +48,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = min(10.0, 2.0)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -83,7 +83,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = min(7.0, 7.0)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -95,7 +95,7 @@ end 'main'
 function main() returns ExitCode
 	let x = min(3.5, 5.2)
 	// min of 3.5 and 5.2 is 3.5, trunc gives 3
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -123,7 +123,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	let a = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
 	let b = try float.fromString(try args.get(2) otherwise "") otherwise 0.0
-	return trunc(min(a, b))
+	return try trunc(min(a, b)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -137,7 +137,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	let a = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
 	let b = try float.fromString(try args.get(2) otherwise "") otherwise 0.0
-	return trunc(min(a, b))
+	return try trunc(min(a, b)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -151,7 +151,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	let a = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
 	let b = try float.fromString(try args.get(2) otherwise "") otherwise 0.0
-	return trunc(min(a, b)) + 10
+	return try trunc(min(a, b)) + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -165,7 +165,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	let a = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
 	let b = try float.fromString(try args.get(2) otherwise "") otherwise 0.0
-	return trunc(min(a, b)) + 10
+	return try trunc(min(a, b)) + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -179,7 +179,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	let a = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
 	let b = try float.fromString(try args.get(2) otherwise "") otherwise 0.0
-	return trunc(min(a, b))
+	return try trunc(min(a, b)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -193,7 +193,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	let a = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
 	let b = try float.fromString(try args.get(2) otherwise "") otherwise 0.0
-	return trunc(min(a, b))
+	return try trunc(min(a, b)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

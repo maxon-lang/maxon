@@ -1,0 +1,30 @@
+// The drain's end, case (a): everything main started has finished when it returns, including a green thread that waited for a
+// socket's event, so the end is decided with nothing live and the program exits with main's code.
+// native-only
+//> the client read the end
+let PieceBytes = 64
+
+// client connects and reads until the server's close ends the stream.
+function client(port NetworkPort) returns String
+	var connection = try TcpClient.connect("127.0.0.1", port: port) otherwise return "refused"
+	while true 'read'
+		let piece = try connection.readSome(PieceBytes) otherwise 'unread'
+			try connection.close() otherwise ignore
+			return "recv-failed"
+		end 'unread'
+		if piece.isEmpty() 'ended'
+			try connection.close() otherwise return "close-failed"
+			return "the client read the end"
+		end 'ended'
+	end 'read'
+end 'client'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let talk = async client(listener.port())
+	var accepted = try listener.accept() otherwise panic("the listener accepts its client")
+	try accepted.close() otherwise panic("the accepted connection closes")
+	print("{await talk}\n")
+	try listener.close() otherwise return 2
+	return 0
+end 'main'

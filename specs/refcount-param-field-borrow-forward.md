@@ -49,6 +49,7 @@ leak a token per call and the leak gate would exit 101 instead.
 ## Tests
 
 <!-- test: forward-param-field-borrow -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 Forwarding a self-field-owned iterator borrow through a try-wrapper must not retain.
 ```maxon
 enum IterErr implements Error
@@ -64,6 +65,7 @@ type Tok
 end 'Tok'
 
 typealias TokBuf = Array with Tok
+
 typealias TokCur = ArrayIterator with Tok
 
 type Lex
@@ -135,6 +137,7 @@ function main() returns ExitCode
 	let s = try run() otherwise 0
 	return s mod 256
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

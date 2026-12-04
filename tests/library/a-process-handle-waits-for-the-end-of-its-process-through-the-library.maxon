@@ -1,0 +1,242 @@
+// `ProcessHandle.waitExit(deadline)` parks the calling green thread until the open process has ended or the deadline has passed,
+// whichever process it is, and says which: `ended` with the exit code where the host gives it for any process (Windows) or
+// `stillRunning`. This program starts a child of itself that waits for the end of its input and opens it by its id: a wait with a deadline
+// gives up with the child running; three waits, each on a handle of its own (a handle is linear, so a coroutine opens its own) all
+// end with the child; a wait for an ended process returns at once, on the handle that saw it end and on one opened after; the exit code
+// is the child's where the host gives one and `unsupported` elsewhere; and the streaming child itself reads its details, says it has
+// ended and waits through the handle it holds, with the code its own `wait` gives. The close of a handle during a wait cannot be written
+// here (the wait holds the handle, which a close consumes), so the runtime's own test covers that answer.
+// native-only
+//> a wait with a deadline gives up while the child runs: true
+//> three waits on one process end with it: true
+//> a wait for an ended process returns at once, on both handles: true
+//> the exit code is the child's where the host gives one: true
+//> the streaming child reads its details and has not ended: true
+//> the streaming child's wait ends with its own code: true
+//> the streaming child has ended: true
+//> a released child is no process, and a second release is safe: true
+
+// The deadline of a wait that gives up while the child runs, in milliseconds, and the most that a wait that ought to return at once
+// may take.
+let shortDeadline = 50 as Count
+
+let atOnceMillis = 500 as Count
+
+let childLeastMillis = 40 as Count
+
+let childMostMillis = 2000 as Count
+
+let settleMillis = 50 as Milliseconds
+
+let noExitCode = -1 as FullRangeInt
+
+// The code the child ends with, which a wait reports where the host gives it.
+let childEndsWith = 7
+
+// child reads its standard input to the end, which is the end of the run that the parent ends.
+function child() returns ExitCode
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 2
+	return childEndsWith
+end 'child'
+
+function childArguments() returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	return arguments
+end 'childArguments'
+
+function spawnChild() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: childArguments())
+end 'spawnChild'
+
+// hasExitCode is whether the host gives the exit code of any process, which Windows does.
+function hasExitCode() returns bool
+	#if os(Windows)
+		return true
+	#else
+		return false
+	#endif
+end 'hasExitCode'
+
+// isStillRunning says whether a wait found the process still running.
+function isStillRunning(found ProcessWait) returns bool
+	return match found 'found'
+		ended gives false
+		stillRunning gives true
+	end 'found'
+end 'isStillRunning'
+
+// endedCode is the exit code of a wait that found the process ended, or noExitCode where it has none or ran on.
+function endedCode(found ProcessWait) returns FullRangeInt
+	return match found 'found'
+		ended(code) gives codeOf(code)
+		stillRunning gives noExitCode
+	end 'found'
+end 'endedCode'
+
+function codeOf(code Reading with ProcessExitCode) returns FullRangeInt
+	return match code 'code'
+		value(figure) gives figure as FullRangeInt
+		unsupported or
+		denied or
+		ended gives noExitCode
+	end 'code'
+end 'codeOf'
+
+function startIsKnown(start Reading with Timestamp) returns bool
+	return match start 'start'
+		value gives true
+		unsupported or
+		denied or
+		ended gives false
+	end 'start'
+end 'startIsKnown'
+
+// hasEnded says whether a wait found the process ended.
+function hasEnded(found ProcessWait) returns bool
+	return not isStillRunning(found)
+end 'hasEnded'
+
+// endsWith opens the process of an id as a handle of the coroutine's own, waits for its end with no deadline and says whether it ended.
+function endsWith(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise return false
+	let found = try handle.waitExit() otherwise (e) 'unwaited'
+		handle.close()
+		return false
+	end 'unwaited'
+	handle.close()
+	return hasEnded(found)
+end 'endsWith'
+
+// waitsAtOnce says whether a wait with no deadline on the handle returns at once, ended.
+function waitsAtOnce(handle ProcessHandle) returns bool
+	let started = Clock.nowMs()
+	let found = try handle.waitExit() otherwise return false
+	let spent = try Clock.nowMs() - started otherwise atOnceMillis
+	return hasEnded(found) and spent < atOnceMillis
+end 'waitsAtOnce'
+
+// codeIsRight says whether the exit code of the ended child is 0 where the host gives one and absent elsewhere.
+function codeIsRight(found ProcessWait) returns bool
+	if hasExitCode() then return endedCode(found) == childEndsWith
+	return match found 'found'
+		ended(code) gives codeOf(code) == noExitCode
+		stillRunning gives false
+	end 'found'
+end 'codeIsRight'
+
+// givesUpWhileRunning says whether a wait with a short deadline finds the child running, after about the deadline.
+function givesUpWhileRunning(handle ProcessHandle) returns bool
+	let started = Clock.nowMs()
+	let found = try handle.waitExit(WaitDeadline.within(shortDeadline)) otherwise return false
+	let spent = try Clock.nowMs() - started otherwise 0
+	return isStillRunning(found) and spent >= childLeastMillis and spent < childMostMillis
+end 'givesUpWhileRunning'
+
+// theChild runs the waits on one child through handles opened by its id, and ends it by closing its input.
+function theChild() returns bool
+	var streaming = try spawnChild() otherwise return false
+	let pid = try streaming.processId() otherwise (e) 'noId'
+		streaming.release()
+		return false
+	end 'noId'
+	let handle = try Process.open(pid) otherwise (e) 'unopened'
+		streaming.release()
+		return false
+	end 'unopened'
+	let read = waitsOnChild(handle, streaming: streaming, pid: pid)
+	handle.close()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return read
+end 'theChild'
+
+// waitsOnChild runs the waits on one child through the handle and through coroutines that open the id again, ends the child by closing
+// its input, and runs the waits that follow its end.
+function waitsOnChild(handle ProcessHandle, streaming StreamingSubprocess, pid Pid) returns bool
+	print("a wait with a deadline gives up while the child runs: {givesUpWhileRunning(handle)}\n")
+	let w1 = async endsWith(pid)
+	let w2 = async endsWith(pid)
+	let w3 = async endsWith(pid)
+	sleep(settleMillis)
+	streaming.closeStdin()
+	let a1 = await w1
+	let a2 = await w2
+	let a3 = await w3
+	print("three waits on one process end with it: {a1 and a2 and a3}\n")
+	return waitsAfterEnd(handle, pid: pid)
+end 'waitsOnChild'
+
+// waitsAfterEnd runs the waits on the process that has ended and is not yet waited for, which a POSIX child stays a zombie until: a
+// handle opened now names it.
+function waitsAfterEnd(handle ProcessHandle, pid Pid) returns bool
+	let late = try Process.open(pid) otherwise return false
+	print("a wait for an ended process returns at once, on both handles: {waitsAtOnce(handle) and waitsAtOnce(late)}\n")
+	late.close()
+	let found = try handle.waitExit() otherwise return false
+	print("the exit code is the child's where the host gives one: {codeIsRight(found)}\n")
+	return true
+end 'waitsAfterEnd'
+
+// theStreamingChild reads the details of a streaming child while it runs, waits through its own handle after its input ends, and
+// finds it ended.
+function theStreamingChild() returns bool
+	var streaming = try spawnChild() otherwise return false
+	let details = try streaming.details() otherwise return false
+	let running = try streaming.hasEnded() otherwise return false
+	print("the streaming child reads its details and has not ended: {not running and startIsKnown(details.startTime)}\n")
+	streaming.closeStdin()
+	let found = try streaming.waitExit() otherwise return false
+	print("the streaming child's wait ends with its own code: {endedCode(found) == childEndsWith}\n")
+	let ended = try streaming.hasEnded() otherwise return false
+	print("the streaming child has ended: {ended}\n")
+	streaming.release()
+	streaming.release()
+	print("a released child is no process, and a second release is safe: {refusesAfterRelease(streaming)}\n")
+	return true
+end 'theStreamingChild'
+
+function isNotFound(error ProcessError) returns bool
+	return match error 'error'
+		notFound gives true
+		notPermitted or
+		unsupported or
+		failed gives false
+	end 'error'
+end 'isNotFound'
+
+function detailsAreRefused(streaming StreamingSubprocess) returns bool
+	_ = try streaming.details() otherwise (e) 'refused'
+		return isNotFound(e)
+	end 'refused'
+	return false
+end 'detailsAreRefused'
+
+function hasEndedIsRefused(streaming StreamingSubprocess) returns bool
+	_ = try streaming.hasEnded() otherwise (e) 'refused'
+		return isNotFound(e)
+	end 'refused'
+	return false
+end 'hasEndedIsRefused'
+
+function waitExitIsRefused(streaming StreamingSubprocess) returns bool
+	_ = try streaming.waitExit() otherwise (e) 'refused'
+		return isNotFound(e)
+	end 'refused'
+	return false
+end 'waitExitIsRefused'
+
+// refusesAfterRelease says whether each of the three reads of a released child throws `notFound`.
+function refusesAfterRelease(streaming StreamingSubprocess) returns bool
+	return detailsAreRefused(streaming) and hasEndedIsRefused(streaming) and waitExitIsRefused(streaming)
+end 'refusesAfterRelease'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child()
+	if not theChild() then return 1
+	if not theStreamingChild() then return 2
+	return 0
+end 'main'

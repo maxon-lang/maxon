@@ -1,0 +1,783 @@
+// The fuzz command: it writes random programs the checker should accept, checks them, runs each under the tracking interpreter,
+// and reports a program the checker accepted that the interpreter convicts of a memory-model violation or a leak (a hole in the
+// checker or in the lowering), a program that the checker refuses (a hole in the generator, when it does not parse) and, with
+// --native, one whose executable gives other output than the interpreter. A program is a pure function of its seed, so a failure
+// is reproduced by its seed alone. With --proofs the programs are the proof generator's (maxon-bin/fuzz/proofs.maxon), which aims at the
+// range analysis's proofs of access and arithmetic: each is fixed by the compiler's own fix pass, which removes the handler of an
+// access the analysis proves, and then every refusal is a hole in the generator, and an access the interpreter finds outside its
+// array, or an output that differs from the executable's, is a hole in a proof.
+
+// programsPerWorker is how many seeds one worker process runs: what an internal compiler error costs is the other programs of its
+// chunk, run again.
+let programsPerWorker = 100 as Count
+
+// workerMarker starts the line that a worker writes before each program, which says where it was if it dies.
+let workerMarker = "@"
+
+// workerTally starts the line that a worker ends with, which is its counts: tallyWords words, the marker and the numbers,
+// then the rejected codes.
+let workerTally = "tally "
+
+let tallyWords = 12 as Count
+
+let defaultGeneratedPrograms = 300 as Count
+
+// generatedStepLimit is how many instructions a generated program may outcome under the interpreter before it counts as a timeout.
+let generatedStepLimit = 20000000 as Count
+
+// defaultScheduleSeeds is how many schedules a program that has behaviours runs under.
+let defaultScheduleSeeds = 3 as Count
+
+// concurrentScheduleSeeds is how many schedules a --concurrent run runs each program under unless --schedules says.
+let concurrentScheduleSeeds = 6 as Count
+
+// nativeBehaviourRuns is how many times --native runs the executable of a program that schedules behaviours, each run
+// under another schedule, with the worker count of the fuzzer's environment (MAXON_MAX_PROCS).
+let nativeBehaviourRuns = 3 as Count
+
+// maxReportedFailures is how many failing programs are printed whole; the others only say their seed.
+let maxReportedFailures = 3 as Count
+
+// A outcome of at least minProgramsForAcceptedShare programs must have 1 in minAcceptedDivisor accepted: only an accepted program
+// reaches the interpreter, so a change to the language that the generator did not follow would otherwise pass with every program
+// refused.
+let minProgramsForAcceptedShare = 100 as Count
+
+let minAcceptedDivisor = 10 as Count
+
+// leakMessage is what an executable that counts its allocations says when main returns with a heap box still live.
+let leakMessage = "leaked allocations"
+
+// generatedPath names the program of a seed in diagnostics; it is never written.
+let generatedPath = "p.maxon"
+
+let libraryFileName = "library.txt"
+
+// proofsLibraryFileName is the library of the proof generator's programs.
+let proofsLibraryFileName = "proofs.txt"
+
+// servicesProgramFileName is the program of the services lane (services.maxon).
+let servicesProgramFileName = "services.txt"
+
+// concurrentLibraryFileName is the library of the concurrency generator's programs.
+let concurrentLibraryFileName = "concurrent.txt"
+
+// proofsKeepDirName is where --proofs keeps the programs that fail when --keep names no directory, under the system's temporary
+// directory.
+let proofsKeepDirName = "minimaxon-fuzz-proofs"
+
+// maxRefusedDivisor is the share of the programs of a --proofs run that the checker may refuse for a fact it knows of the code
+// (isStaticRefusal), as 1 in this many.
+let maxRefusedDivisor = 4 as Count
+
+// minProvenDivisor is the share of the accesses of a --proofs run that the analysis must prove, as 1 in this many: a generator
+// whose programs the analysis proves nothing of tests no proof.
+let minProvenDivisor = 8 as Count
+
+let fuzzDirName = "fuzz"
+
+// fuzzFlagValue is what a flag with a value gives, when the argument is that flag.
+function fuzzFlagValue(arg String, prefix String) returns Option with String
+	if hasPrefix(arg, prefix: prefix) 'flag'
+		return Option.some(arg.sliceBytes(prefix.byteLength(), endPos: arg.byteLength()).clone())
+	end 'flag'
+	return Option.none
+end 'fuzzFlagValue'
+
+// fuzzNumber is the number a flag's value writes, or a usage error.
+function fuzzNumber(text String, flag String) returns Option with Count
+	let number = parseSeed(text)
+	if not number.isSome() then printError("{flag} takes a number\n")
+	return number
+end 'fuzzNumber'
+
+// libraryText is the generic code that every generated program starts with, which lives beside the generator's source: the file
+// of the generator the options choose.
+function libraryText(options FuzzOptions) returns Option with String
+	let selfDir = options.home.compiler.clone()
+	if not selfDir.isSome() then return Option.none
+	let fuzzDir = project.joinPath(selfDir.unwrap(), name: fuzzDirName)
+	return project.readTextFile(project.joinPath(fuzzDir, name: libraryFileOf(options)))
+end 'libraryText'
+
+function libraryFileOf(options FuzzOptions) returns String
+	if options.proofs then return proofsLibraryFileName.clone()
+	if options.services then return servicesProgramFileName.clone()
+	if options.concurrent then return concurrentLibraryFileName.clone()
+	return libraryFileName.clone()
+end 'libraryFileOf'
+
+// generatedProgram is the program of a seed, from the generator the options choose.
+function generatedProgram(options FuzzOptions, seed Count, library String) returns fuzz.GeneratedProgram
+	if options.proofs then return fuzz.generateProof(seed, library: library)
+	if options.concurrent then return fuzz.generateConcurrent(seed, library: library)
+	return fuzz.generate(seed, library: library)
+end 'generatedProgram'
+
+// FuzzOptions are what the flags of the fuzz command say.
+type FuzzOptions
+	var first as Count
+	var count as Count
+	var schedules as Count
+	var keep as String
+	var dump as bool
+	var native as bool
+	// proofs says that the programs are the proof generator's.
+	var proofs as bool
+	// worker says that this process is one that a run of the command started for some of its seeds, so that an internal compiler error
+	// on one program ends only that process.
+	var worker as bool
+	// services says that the run is the services lane (services.maxon), whose count is of send graphs, every one unless
+	// --count says fewer, and whose schedules are per graph.
+	var services as bool
+	// concurrent says that the programs are the concurrency generator's, each written to be accepted and to give one output
+	// under every schedule, so each runs under every schedule and the outputs are compared.
+	var concurrent as bool
+	// home is where the compiler's runtime, library and own source are (ast.Home).
+	var home as ast.Home
+
+	static function new(consumes home ast.Home) returns FuzzOptions
+		return FuzzOptions{home: home, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, keep: "", dump: false, native: false, proofs: false, worker: false, services: false, concurrent: false}
+	end 'new'
+end 'FuzzOptions'
+
+// readFuzzOptions reads the flags after the command, or says why it cannot.
+function readFuzzOptions(args StringArray, home ast.Home) returns Option with FuzzOptions
+	var options = FuzzOptions.new(home.clone())
+	var counted = false
+	var scheduled = false
+	for i in 1 upto args.count() 'args'
+		let seed = fuzzFlagValue(args.get(i), prefix: commandline.fuzzSeedFlag)
+		let count = fuzzFlagValue(args.get(i), prefix: commandline.fuzzCountFlag)
+		let schedules = fuzzFlagValue(args.get(i), prefix: commandline.fuzzSchedulesFlag)
+		let keep = fuzzFlagValue(args.get(i), prefix: commandline.fuzzKeepFlag)
+		if seed.isSome() 'seed'
+			let number = fuzzNumber(seed.unwrap(), flag: "--seed")
+			if not number.isSome() then return Option.none
+			options.first = number.unwrap()
+		end 'seed' else if count.isSome() 'count'
+			let number = fuzzNumber(count.unwrap(), flag: "--count")
+			if not number.isSome() then return Option.none
+			options.count = number.unwrap()
+			counted = true
+		end 'count' else if schedules.isSome() 'schedules'
+			let number = fuzzNumber(schedules.unwrap(), flag: "--schedules")
+			if not number.isSome() then return Option.none
+			options.schedules = number.unwrap()
+			scheduled = true
+		end 'schedules' else if keep.isSome() 'keep'
+			options.keep = keep.unwrap()
+		end 'keep' else if args.get(i) == commandline.fuzzDumpFlag 'dump'
+			options.dump = true
+		end 'dump' else if args.get(i) == commandline.fuzzNativeFlag 'native'
+			options.native = true
+		end 'native' else if args.get(i) == commandline.fuzzProofsFlag 'proofs'
+			options.proofs = true
+		end 'proofs' else if args.get(i) == commandline.fuzzWorkerFlag 'worker'
+			options.worker = true
+		end 'worker' else if args.get(i) == commandline.fuzzServicesFlag 'services'
+			options.services = true
+		end 'services' else if args.get(i) == commandline.fuzzConcurrentFlag 'concurrent'
+			options.concurrent = true
+		end 'concurrent' else 'unknown'
+			printError("fuzz: unknown argument {args.get(i)}\n")
+			return Option.none
+		end 'unknown'
+	end 'args'
+	if options.services and not counted then options.count = everyGraph
+	if options.concurrent and not scheduled then options.schedules = concurrentScheduleSeeds
+	if options.services and not scheduled then options.schedules = laneScheduleSeeds
+	if options.proofs and options.keep == "" then options.keep = ast.temporaryPath(proofsKeepDirName)
+	return Option.some(options)
+end 'readFuzzOptions'
+
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--proofs] [--concurrent] [--services] [--dump]`: it runs
+// the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
+// it runs the services lane instead.
+function fuzzCommand(args StringArray, home ast.Home) returns ExitCode
+	let read = readFuzzOptions(args, home: home)
+	if not read.isSome() 'invalid'
+		printError(usage(commandline.fuzzCommandName))
+		return usageExitCode
+	end 'invalid'
+	let options = read.unwrap()
+	let found = libraryText(options)
+	if not found.isSome() 'noLibrary'
+		printError("fuzz: no {project.compilerDirName}/{fuzzDirName}/{libraryFileOf(options)} in the compiler's directory or above it\n")
+		return usageExitCode
+	end 'noLibrary'
+	let library = found.unwrap()
+	if options.dump 'dump'
+		print(generatedProgram(options, seed: options.first, library: library).source)
+		return 0
+	end 'dump'
+	if options.services then return servicesLane(options, program: library)
+	if options.worker then return fuzzWorker(options, library: library)
+	return fuzzSupervisor(options)
+end 'fuzzCommand'
+
+// isStaticRefusal is whether the code says that the checker knows an access or a division of the program to be wrong whatever
+// is run: an index that a condition made a known number outside a fixed array, or a divisor of 0. The generator cannot tell
+// which values a condition made known, so such a program is left out, as a refusal.
+function isStaticRefusal(code String) returns bool
+	return code == diag.errTypeMismatch or code == diag.errDivisionByZero
+end 'isStaticRefusal'
+
+// GeneratedRun is what happened to one generated program.
+type GeneratedRun
+	// rejected says that the front end refused the program, which is no failure unless it did not parse.
+	var rejected as bool
+	var syntaxFail as bool
+	var rejectedCode as String
+	var rejectedText as String
+	var violations as ast.StringList
+	// deadlocked says that the run ended in the runtime's deadlock abort, which the generator writes no program to meet.
+	var deadlocked as bool
+	var timedOut as bool
+	var exitCode as ExitCode
+	var stdout as String
+	var behaviours as Count
+	// scheduleSeed is the schedule that gave the result, which for a program that breaks a rule is the first that did.
+	var scheduleSeed as Count
+	// everySchedule says that the program ran under every schedule whether it scheduled behaviours or not, and scheduleMismatch
+	// how the output of one differed from the first's, or nothing.
+	var everySchedule as bool
+	var scheduleMismatch as String
+
+	static function new() returns GeneratedRun
+		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", violations: ast.StringList.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: ""}
+	end 'new'
+end 'GeneratedRun'
+
+// isSyntaxCode is whether the diagnostic means the program is not well formed, which the generator must never write.
+function isSyntaxCode(code String) returns bool
+	return code == diag.errUnexpectedToken or code == diag.errUnexpectedCharacter or code == diag.errControlCharacter or code == diag.errLineSeparator or code == diag.errBidiControl or code == diag.errByteOrderMark or code == diag.errUnexpectedEnd or code == diag.errMismatchedEndLabel or code == diag.errExpectedToken or code == diag.errIntegerLiteralRange
+end 'isSyntaxCode'
+
+// runGenerated checks a program and runs it under the interpreter, under as many schedules as the program's behaviours want,
+// or under every one of them with everySchedule, whose outputs must then agree.
+// A generated program is staged in the library tier, as every check of one is: it tests the rules of services and their messages,
+// which only the library tiers write (E3185 elsewhere).
+function runGenerated(source String, schedules Count, everySchedule bool, home ast.Home) returns GeneratedRun
+	var outcome = GeneratedRun.new()
+	outcome.everySchedule = everySchedule
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: home.clone())
+	project.loadSourceInto(p, path: generatedPath, text: source, errs: errs)
+	stageInLibrary(p, first: 0, module: "")
+	runLoaded(p, schedules: schedules, outcome: outcome, errs: errs)
+	return outcome
+end 'runGenerated'
+
+function runLoaded(mutates p ast.Project, schedules Count, mutates outcome GeneratedRun, mutates errs diag.ErrorList)
+	let generated = lowerForInterpreter(p, errs: errs)
+	if errs.count() > 0 'rejected'
+		diag.sortErrors(errs)
+		outcome.rejected = true
+		outcome.rejectedCode = (try errs.get(0) otherwise panic("errs: index out of range")).code.clone()
+		outcome.rejectedText = joinErrors(errs)
+		for i in 0 upto errs.count() 'each'
+			if isSyntaxCode(errs.get(i).code) then outcome.syntaxFail = true
+		end 'each'
+		return
+	end 'rejected'
+	var out = interp.run(p, modules: generated.modules, entry: generated.entry, stepLimit: generatedStepLimit, deadlineMs: interp.noDeadlineMs, workingDirectory: inheritedDirectory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", honoursHashEnvironment: true)
+	if out.behaviours > 0 or outcome.everySchedule 'scheduled'
+		// The schedule of behaviours is random, so a program that has some runs under several, and a rule that only some of them
+		// break is still broken.
+		var schedule = 1 as Count
+		while schedule < schedules and out.violations.count() == 0 and not out.deadlocked 'schedules'
+			let again = interp.run(p, modules: generated.modules, entry: generated.entry, stepLimit: generatedStepLimit, deadlineMs: interp.noDeadlineMs, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: "", honoursHashEnvironment: true)
+			if again.violations.count() > 0 or again.deadlocked 'broken'
+				out = again
+				outcome.scheduleSeed = schedule
+			end 'broken' else if outcome.everySchedule and outcome.scheduleMismatch == "" and (again.stdout != out.stdout or again.exitCode != out.exitCode or again.timedOut != out.timedOut) 'differs'
+				outcome.scheduleMismatch = "the schedule of seed {schedule} gives exit code {again.exitCode} and the output:\n{again.stdout}\nwhere the schedule of seed 0 gives exit code {out.exitCode} and:\n{out.stdout}"
+			end 'differs'
+			schedule = schedule + 1
+		end 'schedules'
+	end 'scheduled'
+	outcome.violations = out.violations.clone()
+	outcome.deadlocked = out.deadlocked
+	outcome.timedOut = out.timedOut
+	outcome.exitCode = interp.exitStatus(out.exitCode)
+	outcome.stdout = out.stdout.clone()
+	outcome.behaviours = out.behaviours
+end 'runLoaded'
+
+// NativeCheck is how an executable of a program compares with the interpreter's outcome of it: the difference, and whether it ran.
+type NativeCheck
+	var mismatch as String
+	var ran as bool
+
+	static function agreed(ran bool) returns NativeCheck
+		return NativeCheck{mismatch: "", ran: ran}
+	end 'agreed'
+
+	static function differs(consumes mismatch String, ran bool) returns NativeCheck
+		return NativeCheck{mismatch: mismatch, ran: ran}
+	end 'differs'
+end 'NativeCheck'
+
+// compareNative compiles the program the interpreter just ran and runs the executable. A program that schedules behaviours
+// runs several times, and a run that ends in a trap may have printed more or
+// less of main's output first than the interpreter did, since a behaviour runs beside main: one output must be the start
+// of the other.
+function compareNative(shared SharedRuntime, source String, outcome GeneratedRun) returns NativeCheck
+	let exe = temporaryExecutable("fuzz.maxon", suffix: executableExtension(hostTarget()))
+	var options = Options.new(shared.p.home.clone())
+	options.countAllocations = true
+	options.honoursHashEnvironment = true
+	options.stagesInLibrary = true
+	var errs = diag.ErrorList.create(0)
+	_ = compileSourceWith(shared, path: generatedPath, text: source, output: exe, options: options, errs: errs)
+	diag.sortErrors(errs)
+	if errs.count() > 0 then return NativeCheck.differs("the program did not compile: {joinErrors(errs)}", ran: false)
+	let exePath = try FilePath.from(exe) otherwise return NativeCheck.differs("{exe} is not a path", ran: false)
+	var runs = 1 as Count
+	if outcome.behaviours > 0 or outcome.everySchedule then runs = nativeBehaviourRuns
+	for run in 0 upto runs 'runs'
+		let check = compareExecutable(exe, outcome: outcome)
+		if check.mismatch != "" 'mismatch'
+			try File.delete(exePath) otherwise panic("fuzz: cannot delete {exe}")
+			if runs == 1 then return check
+			return NativeCheck.differs("run {run + 1} of {runs}, {workerCountText()}: {check.mismatch}", ran: check.ran)
+		end 'mismatch'
+	end 'runs'
+	try File.delete(exePath) otherwise panic("fuzz: cannot delete {exe}")
+	return NativeCheck.agreed(true)
+end 'compareNative'
+
+// compareExecutable runs the executable of a generated program under the deadline of every program the driver runs (runExecutable),
+// and compares it with the interpreter's outcome: a program that outlives it is a difference that says so.
+function compareExecutable(exe String, outcome GeneratedRun) returns NativeCheck
+	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), envRunner: "", arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs) 'run'
+		ran(out) gives compareRun(out, outcome: outcome)
+		cannotStart(reason) gives NativeCheck.differs("cannot run {exe}: {reason}", ran: false)
+		timedOut(report) gives NativeCheck.differs("{exe}: {report}", ran: false)
+	end 'run'
+end 'compareExecutable'
+
+// compareRun is how one run of the executable compares with the interpreter's outcome.
+function compareRun(out CollectedOutput, outcome GeneratedRun) returns NativeCheck
+	if findText(out.stderr, needle: leakMessage).isSome() 'leaked'
+		// The interpreter found no leak, so a box the executable still holds is one that it did not free.
+		return NativeCheck.differs("the executable ended with live heap boxes: {out.stderr}", ran: true)
+	end 'leaked'
+	if out.exitCode() != outcome.exitCode 'exit'
+		return NativeCheck.differs("exit code {out.exitCode()} against {outcome.exitCode}, standard error: {out.stderr}", ran: true)
+	end 'exit'
+	if out.stdout == outcome.stdout then return NativeCheck.agreed(true)
+	let trappedBeside = outcome.behaviours > 0 and outcome.exitCode != 0
+	if trappedBeside and (hasPrefix(out.stdout, prefix: outcome.stdout) or hasPrefix(outcome.stdout, prefix: out.stdout)) 'cutShort'
+		return NativeCheck.agreed(true)
+	end 'cutShort'
+	return NativeCheck.differs("standard output differs", ran: true)
+end 'compareRun'
+
+// keepSource saves a program in the directory, when there is one, to look at it later.
+function keepSource(dir String, name String, source String)
+	if dir == "" then return
+	let dirPath = try FilePath.from(dir) otherwise return
+	_ = Directory.create(dirPath)
+	let file = try FilePath.from(project.joinPath(dir, name: name)) otherwise return
+	try File.writeText(file, content: source) otherwise return
+end 'keepSource'
+
+// numbered is the source with the number of each line before it.
+function numbered(source String) returns String
+	var out = ByteArray.create(0)
+	var start = 0 as Count
+	var number = 1 as Count
+	let n = source.byteLength()
+	for i in 0 upto n 'bytes'
+		if source.byteAt(i) == 10 'line'
+			out.append(numberedLine(number, text: source.sliceBytes(start, endPos: i)).toByteArray())
+			start = i + 1
+			number = try number + 1 otherwise panic("fuzz: more lines than memory")
+		end 'line'
+	end 'bytes'
+	out.append(numberedLine(number, text: source.sliceBytes(start, endPos: n)).toByteArray())
+	return String.from(out)
+end 'numbered'
+
+function numberedLine(number Count, text String) returns String
+	var digits = "{number}"
+	while digits.byteLength() < 4 'pad'
+		digits = " {digits}"
+	end 'pad'
+	return "{digits}  {text}\n"
+end 'numberedLine'
+
+// FuzzTally is what the programs of a run came to.
+type FuzzTally
+	var accepted as Count
+	var trapped as Count
+	var timedOut as Count
+	var failures as Count
+	var compared as Count
+	// comparedConcurrent is how many of the compared programs scheduled behaviours.
+	var comparedConcurrent as Count
+	var concurrent as Count
+	var behaviours as Count
+	// accesses is how many accesses the proof programs had, and proven how many of them the analysis proved.
+	var accesses as Count
+	var proven as Count
+	// planted is how many accepted programs had a shape planted that the checker refused as it must.
+	var planted as Count
+	var rejectedCodes as ast.StringList
+	var rejectedCounts as table.StringMap with Count
+
+	static function new() returns FuzzTally
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, planted: 0, rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new()}
+	end 'new'
+
+	// reject counts programs that the checker refused, by the code of the first diagnostic of each.
+	function reject(mutates self, code String, programs Count)
+		let seen = rejectedCounts.copied(code)
+		if seen.isSome() 'again'
+			rejectedCounts.insert(code.clone(), value: try seen.unwrap() + programs otherwise panic("fuzz: more programs than memory"))
+		end 'again' else 'first'
+			rejectedCodes.push(code.clone())
+			rejectedCounts.insert(code.clone(), value: programs)
+		end 'first'
+	end 'reject'
+
+	// countAccesses adds the accesses of a proof program and the share the analysis proved: proofAccessTally's two numbers.
+	function countAccesses(mutates self, counts project.CountList)
+		accesses = try accesses + (try counts.get(0) otherwise panic("counts: index out of range")) otherwise panic("fuzz: more accesses than memory")
+		proven = try proven + (try counts.get(1) otherwise panic("counts: index out of range")) otherwise panic("fuzz: more accesses than memory")
+	end 'countAccesses'
+
+	// the counts of the worker's line, which ends a worker's output: its numbers in order, then the rejected codes with their counts.
+	function line() returns String
+		var text = "{workerTally}{accepted} {trapped} {timedOut} {failures} {compared} {comparedConcurrent} {concurrent} {behaviours} {accesses} {proven} {planted}"
+		for i in 0 upto rejectedCodes.count() 'codes'
+			let count = (try rejectedCounts.get(rejectedCodes.get(i)) otherwise panic("table: no value was recorded for the key"))
+			text = "{text} {rejectedCodes.get(i)}:{count}"
+		end 'codes'
+		return text
+	end 'line'
+
+	// add takes in the counts of a worker's line, which says whether it was one.
+	function add(mutates self, tallyLine String) returns bool
+		let words = splitWords(tallyLine)
+		if words.count() < tallyWords or words.get(0) != "tally" then return false
+		var numbers = project.CountList.create(0)
+		for i in 1 upto tallyWords 'numbers'
+			let n = parseSeed(words.get(i))
+			if not n.isSome() then return false
+			numbers.push(n.unwrap())
+		end 'numbers'
+		// The count of planted shapes is the last number.
+		let plantedNumber = try numbers.pop() otherwise panic("fuzz: a tally line of no numbers")
+		planted = try planted + plantedNumber otherwise panic("fuzz: more programs than memory")
+		accepted = try accepted + (try numbers.get(0) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		trapped = try trapped + (try numbers.get(1) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		timedOut = try timedOut + (try numbers.get(2) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		failures = try failures + (try numbers.get(3) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		compared = try compared + (try numbers.get(4) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		comparedConcurrent = try comparedConcurrent + (try numbers.get(5) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		concurrent = try concurrent + (try numbers.get(6) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		behaviours = try behaviours + (try numbers.get(7) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
+		accesses = try accesses + (try numbers.get(8) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more accesses than memory")
+		proven = try proven + (try numbers.get(9) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more accesses than memory")
+		for i in tallyWords upto words.count() 'codes'
+			let split = findText(words.get(i), needle: ":")
+			if split.isSome() 'pair'
+				let at = split.unwrap()
+				let code = words.get(i).sliceBytes(0, endPos: at)
+				let count = parseSeed(words.get(i).sliceBytes(try at + 1 otherwise panic("fuzz: a colon past memory"), endPos: words.get(i).byteLength()))
+				if count.isSome() then self.reject(code, programs: count.unwrap())
+			end 'pair'
+		end 'codes'
+		return true
+	end 'add'
+end 'FuzzTally'
+
+// splitWords is the words of a line, which are cut at spaces.
+function splitWords(text String) returns ast.StringList
+	var words = ast.StringList.create(0)
+	var start = 0 as Count
+	let n = text.byteLength()
+	for i in 0 upto n 'bytes'
+		if text.byteAt(i) == spaceByte 'cut'
+			if i > start then words.push(text.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'cut'
+	end 'bytes'
+	if n > start then words.push(text.sliceBytes(start, endPos: n).clone())
+	return words
+end 'splitWords'
+
+// fail reports a program that is a failure: it is kept, and the first few are printed whole.
+function fail(mutates tally FuzzTally, options FuzzOptions, seed Count, source String, message String)
+	tally.failures = try tally.failures + 1 otherwise panic("fuzz: more failures than memory")
+	keepSource(options.keep, name: "seed{seed}.maxon", source: source)
+	if tally.failures <= maxReportedFailures 'whole'
+		print("seed {seed}: {message}\n{numbered(source)}\n")
+	end 'whole' else 'brief'
+		print("seed {seed}: {message}\n")
+	end 'brief'
+end 'fail'
+
+// fixedProgram is the program after the compiler's own fix pass: it removes the handler of each access, and the try of each
+// piece of arithmetic, that the analysis proves cannot fail (E3944), and adds a try that panics to what the generator wrote
+// bare, so the program that is left is what the analysis accepts. With only, the fixes of that kind are the only ones made.
+function fixedProgram(source String, libraries FixLibraries, only Option with String, home ast.Home) returns String
+	var files = project.SourceFiles.create(0)
+	files.push(project.SourceFile.make(generatedPath.clone(), text: source.clone()))
+	var prog = FixProgram.make(generatedPath.clone(), name: generatedPath.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone())
+	// A generated program is checked in the library tier (runGenerated), so its fixes are made there too.
+	prog.inLibrary = true
+	let outcome = fixProgram(prog, libraries: libraries, expected: Option.none, watches: ast.StringList.create(0), only: only)
+	return outcome.fileAt(0).text.clone()
+end 'fixedProgram'
+
+// proofLibraries is the library that the fixes of a --proofs run share, prepared once: the first target's, which is the one a
+// program of one file is checked for. Another run has none to prepare.
+function proofLibraries(options FuzzOptions) returns FixLibraries
+	if not options.proofs then return noFixLibraries()
+	var needed = Flags.create(0)
+	let known = ast.knownTargets()
+	for i in 0 upto known.count() 'targets'
+		needed.push(i == 0)
+	end 'targets'
+	return prepareFixLibraries(needed, home: options.home)
+end 'proofLibraries'
+
+// nativeRuntime is the runtime that executables of generated programs link with, which only a run with --native makes, since
+// checking and compiling it is what no other run needs.
+function nativeRuntime(options FuzzOptions) returns SharedRuntime
+	if options.native then return prepareSharedRuntime(hostTarget(), home: options.home)
+	return SharedRuntime.none()
+end 'nativeRuntime'
+
+// isOwnershipCode is whether an error refuses a program for what it does with a value's owner: a use after a move, a change
+// or a move of a place that something still borrows, or a move out of what the program only borrows.
+function isOwnershipCode(code String) returns bool
+	return code == diag.errUseAfterMove or code == diag.errExclusivity or code == diag.errMoveOutOfBorrow or code == diag.errMoveOutOfField
+end 'isOwnershipCode'
+
+// plantedRefusal is what the checker did with the program's planted shape when it did not refuse it as it must, with an
+// ownership error on one of the shape's lines, or nothing when it did. The planted program is the generator's text, which no
+// fix has touched, so a try that fixedProgram removes from the program that runs can neither accept nor hide a planted shape:
+// E3944 is reported only for a module with no other error, and a refusal for it alone is no ownership error.
+function plantedRefusal(generated fuzz.GeneratedProgram, home ast.Home) returns String
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: home.clone())
+	project.loadSourceInto(p, path: generatedPath, text: generated.planted, errs: errs)
+	stageInLibrary(p, first: 0, module: "")
+	_ = checkLoaded(p, goal: Goal.checked, makesProgram: true, errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	for e in errs 'errors'
+		if isOwnershipCode(e.code) and e.line >= generated.plantFirst and e.line <= generated.plantLast then return ""
+	end 'errors'
+	if errs.count() == 0 then return "it accepted it"
+	diag.sortErrors(errs)
+	return "it refused it otherwise: {joinErrors(errs)}"
+end 'plantedRefusal'
+
+// fuzzWorker runs the programs of the seeds in this process, and says how they went as a line of counts. A program that is
+// refused is no failure, since most of what the generator writes is written to reach the edges of the rules; a program that is
+// accepted and then breaks a rule is a hole in the checker, and one that is not well formed is a bug in the generator.
+function fuzzWorker(options FuzzOptions, library String) returns ExitCode
+	var tally = FuzzTally.new()
+	var shared = nativeRuntime(options)
+	let libraries = proofLibraries(options)
+	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
+	var seed = options.first
+	while seed < last 'seeds'
+		print("{workerMarker}{seed}\n")
+		let generated = generatedProgram(options, seed: seed, library: library)
+		var source = generated.source.clone()
+		if options.proofs then source = fixedProgram(source, libraries: libraries, only: Option.none, home: options.home)
+		var outcome = runGenerated(source, schedules: options.schedules, everySchedule: options.concurrent, home: options.home)
+		if outcome.rejected and outcome.rejectedCode == diag.errNeedlessTry 'needless'
+			// The generator writes a try on every piece of arithmetic, which the analysis may prove cannot fail; what it is
+			// refused for is nothing the program is about, so the program runs without those tries.
+			source = fixedProgram(source, libraries: libraries, only: Option.some(check.fixKindUntry.clone()), home: options.home)
+			outcome = runGenerated(source, schedules: options.schedules, everySchedule: options.concurrent, home: options.home)
+		end 'needless'
+		if outcome.syntaxFail 'syntax'
+			fail(tally, options: options, seed: seed, source: source, message: "the generator wrote a program that does not parse: {outcome.rejectedText}")
+		end 'syntax' else if outcome.rejected and options.concurrent 'refusedConcurrent'
+			fail(tally, options: options, seed: seed, source: source, message: "the checker refuses the program after the fix, which a concurrency program is written never to need: {outcome.rejectedText}")
+		end 'refusedConcurrent' else if outcome.rejected and options.proofs and not isStaticRefusal(outcome.rejectedCode) 'refused'
+			fail(tally, options: options, seed: seed, source: source, message: "the checker refuses the program after the fix, which a proof program never needs: {outcome.rejectedText}")
+		end 'refused' else if outcome.rejected 'rejected'
+			tally.reject(outcome.rejectedCode, programs: 1)
+		end 'rejected' else if outcome.violations.count() > 0 'violated'
+			var report = ""
+			for i in 0 upto outcome.violations.count() 'each'
+				report = "{report}{outcome.violations.get(i)}\n"
+			end 'each'
+			fail(tally, options: options, seed: seed, source: source, message: "a program the checker accepted breaks the memory model (schedule of seed {outcome.scheduleSeed}):\n{report}")
+		end 'violated' else if outcome.deadlocked 'deadlocked'
+			fail(tally, options: options, seed: seed, source: source, message: "a program the checker accepted ends in the scheduler's deadlock (schedule of seed {outcome.scheduleSeed})")
+		end 'deadlocked' else if outcome.scheduleMismatch != "" 'mismatch'
+			fail(tally, options: options, seed: seed, source: source, message: "a program written to give one output under every schedule gives another: {outcome.scheduleMismatch}")
+		end 'mismatch' else if outcome.timedOut 'timedOut'
+			tally.timedOut = try tally.timedOut + 1 otherwise panic("fuzz: more programs than memory")
+			keepSource(options.keep, name: "timeout{seed}.maxon", source: source)
+		end 'timedOut' else 'accepted'
+			tally.accepted = try tally.accepted + 1 otherwise panic("fuzz: more programs than memory")
+			if options.proofs then tally.countAccesses(fuzz.proofAccessTally(source))
+			if outcome.exitCode != 0 'trapped'
+				tally.trapped = try tally.trapped + 1 otherwise panic("fuzz: more programs than memory")
+			end 'trapped'
+			if outcome.behaviours > 0 'concurrent'
+				tally.concurrent = try tally.concurrent + 1 otherwise panic("fuzz: more programs than memory")
+				tally.behaviours = try tally.behaviours + outcome.behaviours otherwise panic("fuzz: more behaviours than memory")
+			end 'concurrent'
+			if generated.isPlanted() 'planted'
+				let refusal = plantedRefusal(generated, home: options.home)
+				if refusal != "" 'plantAccepted'
+					fail(tally, options: options, seed: seed, source: generated.planted, message: "the checker must refuse the planted {generated.plantName} at lines {generated.plantFirst} to {generated.plantLast} with an ownership error, and {refusal}")
+				end 'plantAccepted' else 'plantRefused'
+					tally.planted = try tally.planted + 1 otherwise panic("fuzz: more programs than memory")
+				end 'plantRefused'
+			end 'planted'
+			if options.native 'native'
+				let check = compareNative(shared, source: source, outcome: outcome)
+				if check.mismatch != "" 'mismatch'
+					fail(tally, options: options, seed: seed, source: source, message: "the executable and the interpreter differ: {check.mismatch}")
+				end 'mismatch' else if check.ran 'ran'
+					tally.compared = try tally.compared + 1 otherwise panic("fuzz: more programs than memory")
+					if outcome.behaviours > 0 'concurrent'
+						tally.comparedConcurrent = try tally.comparedConcurrent + 1 otherwise panic("fuzz: more programs than memory")
+					end 'concurrent'
+				end 'ran'
+			end 'native'
+		end 'accepted'
+		seed = seed + 1
+	end 'seeds'
+	print("{tally.line()}\n")
+	return 0
+end 'fuzzWorker'
+
+// fuzzSupervisor runs the programs of the seeds in worker processes, programsPerWorker at a time, so that an internal compiler
+// error, which ends the process it happens in, is only one failed program: the worker's last marker says which, and the rest of
+// its chunk is run again by new workers.
+function fuzzSupervisor(options FuzzOptions) returns ExitCode
+	var tally = FuzzTally.new()
+	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
+	var first = options.first
+	while first < last 'chunks'
+		let room = last - first
+		var size = programsPerWorker
+		if room < size then size = room
+		if not runChunk(options, first: first, count: size, tally: tally) then return usageExitCode
+		first = try first + size otherwise panic("fuzz: the seeds pass the largest number")
+	end 'chunks'
+	return fuzzSummary(tally, options: options)
+end 'fuzzSupervisor'
+
+// workerArguments are the arguments of a worker for the seeds from first, count of them.
+function workerArguments(options FuzzOptions, first Count, count Count) returns StringArray
+	var args = StringArray.create(0)
+	args.push("fuzz")
+	args.push(commandline.fuzzWorkerFlag)
+	args.push("{commandline.fuzzSeedFlag}{first}")
+	args.push("{commandline.fuzzCountFlag}{count}")
+	args.push("{commandline.fuzzSchedulesFlag}{options.schedules}")
+	if options.keep != "" then args.push("{commandline.fuzzKeepFlag}{options.keep}")
+	if options.native then args.push(commandline.fuzzNativeFlag)
+	if options.proofs then args.push(commandline.fuzzProofsFlag)
+	if options.concurrent then args.push(commandline.fuzzConcurrentFlag)
+	return args
+end 'workerArguments'
+
+// runChunk has a worker run the seeds from first, count of them, and adds what it found to the tally. A worker that dies has met an
+// internal compiler error in the program of its last marker: that program is a failure, and the seeds before it and after it are run
+// by other workers. It says whether it could go on.
+function runChunk(options FuzzOptions, first Count, count Count, mutates tally FuzzTally) returns bool
+	if count == 0 then return true
+	let exe = try Process.executablePath() otherwise panic("fuzz: the compiler's own path is unavailable")
+	let result = try Subprocess.run(Executable.path(exe.clone()), arguments: workerArguments(options, first: first, count: count)) otherwise panic("fuzz: cannot start a worker")
+	var counted = false
+	var started = false
+	var current = 0 as Count
+	let text = withoutCarriageReturns(result.stdout, loneToo: false)
+	var start = 0 as Count
+	let n = text.byteLength()
+	for i in 0 upto n 'bytes'
+		if text.byteAt(i) == newlineByte 'line'
+			let line = text.sliceBytes(start, endPos: i)
+			start = i + 1
+			if hasPrefix(line, prefix: workerMarker) 'marker'
+				let number = parseSeed(line.sliceBytes(workerMarker.byteLength(), endPos: line.byteLength()))
+				if number.isSome() 'seed'
+					current = number.unwrap()
+					started = true
+				end 'seed'
+			end 'marker' else if hasPrefix(line, prefix: workerTally) 'counts'
+				counted = tally.add(line)
+			end 'counts' else 'echo'
+				print("{line}\n")
+			end 'echo'
+		end 'line'
+	end 'bytes'
+	if counted then return true
+	if not started 'unstarted'
+		printError("fuzz: a worker ended before its first program: {result.stderr}")
+		return false
+	end 'unstarted'
+	// The seeds before the one that failed ran with no trouble, and run the same again.
+	let before = try current - first otherwise panic("fuzz: a worker's marker is before its chunk")
+	if not runChunk(options, first: first, count: before, tally: tally) then return false
+	let found = libraryText(options)
+	if not found.isSome() then return false
+	let source = generatedProgram(options, seed: current, library: found.unwrap()).source.clone()
+	fail(tally, options: options, seed: current, source: source, message: "internal compiler error: {trimSpace(result.stderr)}")
+	let after = try (first + count) - (current + 1) otherwise panic("fuzz: a worker's marker is after its chunk")
+	return runChunk(options, first: try current + 1 otherwise panic("fuzz: the seeds pass the largest number"), count: after, tally: tally)
+end 'runChunk'
+
+// fuzzSummary prints the counts of a run and gives its exit code: 0 for a run with no failure.
+function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitCode
+	tally.rejectedCodes.sort()
+	var total = 0 as Count
+	var parts = ast.StringList.create(0)
+	for i in 0 upto tally.rejectedCodes.count() 'codes'
+		let count = (try tally.rejectedCounts.get(tally.rejectedCodes.get(i)) otherwise panic("table: no value was recorded for the key"))
+		total = try total + count otherwise panic("fuzz: more programs than memory")
+		parts.push("{tally.rejectedCodes.get(i)}:{count}")
+	end 'codes'
+	if tally.compared > 0 'compared'
+		print("{tally.compared} accepted programs also ran as executables with the same output and exit code, {tally.comparedConcurrent} of them scheduling behaviours, each run {nativeBehaviourRuns} times with {workerCountText()}\n")
+	end 'compared'
+	print("{options.count} programs: {tally.accepted} accepted and clean ({tally.trapped} of them ended in a trap, {tally.timedOut} ran out of steps), {total} rejected by the checker [{fuzz.joinStrings(parts, separator: " ")}], {tally.failures} failed\n")
+	if options.proofs 'proofs'
+		print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
+	end 'proofs' else if options.concurrent 'concurrent'
+		print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")
+	end 'concurrent' else 'schedules'
+		print("{tally.planted} of the accepted programs refused, as they must, the shape planted in them\n")
+		print("{tally.concurrent} of the accepted programs scheduled behaviours ({tally.behaviours} in all), each under {options.schedules} schedules\n")
+	end 'schedules'
+	var failed = tally.failures > 0
+	let reached = try tally.accepted + tally.failures otherwise panic("fuzz: more programs than memory")
+	let wanted = try reached * minAcceptedDivisor otherwise panic("fuzz: more programs than memory")
+	if options.count >= minProgramsForAcceptedShare and wanted < options.count 'few'
+		print("the checker accepted {reached} of {options.count} programs, fewer than 1 in {minAcceptedDivisor}: a run that accepts almost nothing tests nothing, so the generator or its library no longer follows the language\n")
+		failed = true
+	end 'few'
+	let refusedLimit = try total * maxRefusedDivisor otherwise panic("fuzz: more programs than memory")
+	if options.proofs and refusedLimit > options.count 'refused'
+		print("the checker refused {total} of {options.count} programs for what it knows of their code, more than 1 in {maxRefusedDivisor}: the generator writes too many accesses that the code makes wrong\n")
+		failed = true
+	end 'refused'
+	let provenWanted = try tally.proven * minProvenDivisor otherwise panic("fuzz: more accesses than memory")
+	if options.proofs and tally.accesses > 0 and provenWanted < tally.accesses 'unproven'
+		print("the analysis proved {tally.proven} of {tally.accesses} accesses, fewer than 1 in {minProvenDivisor}: a run whose programs prove almost nothing tests no proof, so the generator is biased toward what the analysis refuses\n")
+		failed = true
+	end 'unproven'
+	if failed 'failed'
+		if options.keep != "" and tally.failures > 0 'kept'
+			print("the programs that failed are in {options.keep}, each as seed<N>.maxon\n")
+		end 'kept'
+		return diagnosticsExitCode
+	end 'failed'
+	return 0
+end 'fuzzSummary'

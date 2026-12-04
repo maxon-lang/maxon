@@ -1,0 +1,175 @@
+// The search of a String for one byte (contains and findFirst; stringFind of runtime/textops.maxon) is made on vectors of 16
+// bytes by a program that runs natively where a text has 16 bytes or more to search (the vector at the start first, then two
+// vectors at a time where 32 bytes or more remain and then one), a word at a time by the interpreter there, on two words where 8
+// to 15 bytes remain and a byte at a time where fewer remain. Every case here is held
+// to the place a text was made to have the byte at: texts of 0 to 96 bytes, which cross the first vector, the two vectors of a
+// trip (the hit in the first and in the second), the step of one vector, the overlapping last read, the two words and the
+// fewer than 8 bytes that remain,
+// whose other bytes are all 0x00, 0x01, 0x7F, 0x80 or 0xFF and differ from the byte searched for, which is 0x00 or 0x80, with
+// the byte at each place and a second hit 1 and 17 places on, and with none; needles of two to four bytes of UTF-8 (searched byte by byte), over texts of
+// their own first byte, at each place; and texts of thousands of bytes.
+
+let longest = 97 as Count
+
+let fills = [0x00 as Byte, 0x01, 0x7F, 0x80, 0xFF]
+
+// hits are the bytes searched for, against each of the fills but the same one: a byte of 0 and one with the top bit set.
+let hits = [0x00 as Byte, 0x80]
+
+// gaps are how many places after the first hit the second goes: the next byte, and a vector and a byte on.
+let gaps = [1 as Count, 17]
+
+let letterA = 0x61 as Byte
+
+let letterB = 0x62 as Byte
+
+let longText = 65536 as Count
+
+// earlyPlaces is how many places from the start of the text of 64 KiB get the hit alone, each in the vector that the search
+// reads first or in the first trip that follows it.
+let earlyPlaces = 70 as Count
+
+// startPlaces and endPlaces are the places of the hit in a text of thousands of bytes: that far from the start, and that
+// many bytes before its end.
+let startPlaces = [0 as Count, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 79, 80, 95, 96, 112, 127]
+
+let endPlaces = [1 as Count, 2, 8, 9, 15, 16, 17]
+
+type Tally
+	export var cases as Count
+	export var wrong as Count
+
+	static function new() returns Tally
+		return Self{cases: 0, wrong: 0}
+	end 'new'
+
+	function check(mutates self, same bool)
+		self.cases = try self.cases + 1 otherwise panic("a count past memory")
+		if not same then self.wrong = try self.wrong + 1 otherwise panic("a count past memory")
+	end 'check'
+end 'Tally'
+
+function plus(left Count, right Count) returns Count
+	return try left + right otherwise panic("a count past memory")
+end 'plus'
+
+function minus(left Count, right Count) returns Count
+	return try left - right otherwise panic("a count below 0")
+end 'minus'
+
+// filled is size bytes of fill.
+function filled(size Count, fill Byte) returns String
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto size 'bytes'
+		bytes.push(fill)
+	end 'bytes'
+	return String.from(bytes)
+end 'filled'
+
+function oneByte(value Byte) returns String
+	var bytes = ByteArray.create(0)
+	bytes.push(value)
+	return String.from(bytes)
+end 'oneByte'
+
+// withHit is text with the byte at the place at taken for hit, and the text as it is where the place is past it.
+function withHit(text String, hit String, at Count) returns String
+	let size = text.byteLength()
+	if at >= size then return text.clone()
+	return "{text.sliceBytes(0, endPos: at)}{hit}{text.sliceBytes(plus(at, right: 1), endPos: size)}"
+end 'withHit'
+
+// inserted is text with needle put in at the place at, which is no more than the size.
+function inserted(text String, needle String, at Count) returns String
+	return "{text.sliceBytes(0, endPos: at)}{needle}{text.sliceBytes(at, endPos: text.byteLength())}"
+end 'inserted'
+
+// bySearch is the place, plus 1, of the first occurrence of needle in text by findFirst, or 0.
+function bySearch(text String, needle String) returns Count
+	let index = try text.findFirst(needle) otherwise return 0
+	return plus(index.bytePos(), right: 1)
+end 'bySearch'
+
+// agree holds findFirst and contains to the place, plus 1, that a text was made to have the first occurrence of the needle at,
+// or 0.
+function agree(mutates t Tally, text String, needle String, place Count)
+	t.check(bySearch(text, needle: needle) == place)
+	t.check(text.contains(needle) == (place != 0))
+end 'agree'
+
+// sweep puts the byte hit at each place of every size of text of fill bytes, with a second hit after it at each gap, and with
+// no hit.
+function sweep(mutates t Tally, fill Byte, hit Byte)
+	let needle = oneByte(hit)
+	for size in 0 to longest 'sizes'
+		let base = filled(size, fill: fill)
+		agree(t, text: base, needle: needle, place: 0)
+		for at in 0 upto size 'places'
+			let first = withHit(base, hit: needle, at: at)
+			let place = plus(at, right: 1)
+			agree(t, text: first, needle: needle, place: place)
+			for gap in gaps 'gaps'
+				agree(t, text: withHit(first, hit: needle, at: plus(at, right: gap)), needle: needle, place: place)
+			end 'gaps'
+		end 'places'
+	end 'sizes'
+end 'sweep'
+
+// sweeps runs the sweep with each of the fills as the other bytes and each of the hits as the byte searched for.
+function sweeps(mutates t Tally)
+	for fill in fills 'fills'
+		for hit in hits 'hits'
+			if fill != hit then sweep(t, fill: fill, hit: hit)
+		end 'hits'
+	end 'fills'
+end 'sweeps'
+
+// multiBytes puts each needle of several bytes of UTF-8 at each place of every size of text of letters, and of text of the
+// needle's first byte, which starts a false match at every byte before the hit.
+function multiBytes(mutates t Tally)
+	for needle in ["é", "€", "𝄞"] 'needles'
+		for fill in [letterA, needle.byteAt(0)] 'fills'
+			for size in 0 to longest 'sizes'
+				let base = filled(size, fill: fill)
+				agree(t, text: base, needle: needle, place: 0)
+				for at in 0 to size 'places'
+					agree(t, text: inserted(base, needle: needle, at: at), needle: needle, place: plus(at, right: 1))
+				end 'places'
+			end 'sizes'
+		end 'fills'
+	end 'needles'
+end 'multiBytes'
+
+// large puts the hit around the vectors of texts of 1000 and 2051 bytes, from their start and from their end, and searches a
+// text of 64 KiB for a byte it does not have and one it ends with.
+function large(mutates t Tally)
+	let hit = oneByte(letterB)
+	for size in [1000 as Count, 2051] 'sizes'
+		let base = filled(size, fill: letterA)
+		agree(t, text: base, needle: hit, place: 0)
+		for at in startPlaces 'starts'
+			agree(t, text: withHit(base, hit: hit, at: at), needle: hit, place: plus(at, right: 1))
+		end 'starts'
+		for back in endPlaces 'ends'
+			let at = minus(size, right: back)
+			agree(t, text: withHit(base, hit: hit, at: at), needle: hit, place: plus(at, right: 1))
+		end 'ends'
+	end 'sizes'
+	let long = filled(longText, fill: letterA)
+	agree(t, text: long, needle: hit, place: 0)
+	agree(t, text: withHit(long, hit: hit, at: minus(longText, right: 1)), needle: hit, place: longText)
+	for at in 0 to earlyPlaces 'early'
+		agree(t, text: withHit(long, hit: hit, at: at), needle: hit, place: plus(at, right: 1))
+	end 'early'
+end 'large'
+
+function main() returns ExitCode
+	var t = Tally.new()
+	sweeps(t)
+	multiBytes(t)
+	large(t)
+	print("{t.cases} {t.wrong}\n")
+	return 0
+end 'main'
+
+//> 289362 0

@@ -19,8 +19,8 @@ typealias Integer = int(i64.min to i64.max)
 type Sizer uses T
 	export var dummy as T
 
-	static function create(dummy T) returns Self
-		return Self{dummy: dummy}
+	static function create(dummy T) returns Self where T implements Copyable
+		return Self{dummy: dummy.clone()}
 	end 'create'
 
 	function typeSize() returns Integer
@@ -32,7 +32,7 @@ typealias BoolSizer = Sizer with bool
 
 function main() returns ExitCode
 	let s = BoolSizer.create(false)
-	return s.typeSize()
+	return try s.typeSize() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -55,8 +55,8 @@ end 'Pair'
 type Sizer uses T
 	export var dummy as T
 
-	static function create(dummy T) returns Self
-		return Self{dummy: dummy}
+	static function create(dummy T) returns Self where T implements Copyable
+		return Self{dummy: dummy.clone()}
 	end 'create'
 
 	function typeSize() returns Integer
@@ -68,7 +68,7 @@ typealias PairSizer = Sizer with Pair
 
 function main() returns ExitCode
 	let s = PairSizer.create(Pair.create(0, b: 0))
-	return s.typeSize()
+	return try s.typeSize() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -103,8 +103,8 @@ typealias Integer = int(i64.min to i64.max)
 type Sizer uses T
 	export var dummy as T
 
-	static function create(dummy T) returns Self
-		return Self{dummy: dummy}
+	static function create(dummy T) returns Self where T implements Copyable
+		return Self{dummy: dummy.clone()}
 	end 'create'
 
 	function directSize() returns Integer
@@ -120,7 +120,7 @@ typealias BoolSizer = Sizer with bool
 
 function main() returns ExitCode
 	let s = BoolSizer.create(false)
-	return s.indirectSize()
+	return try s.indirectSize() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -143,8 +143,8 @@ end 'Pair'
 type Sizer uses T
 	export var dummy as T
 
-	static function create(dummy T) returns Self
-		return Self{dummy: dummy}
+	static function create(dummy T) returns Self where T implements Copyable
+		return Self{dummy: dummy.clone()}
 	end 'create'
 
 	function level0() returns Integer
@@ -164,7 +164,7 @@ typealias PairSizer = Sizer with Pair
 
 function main() returns ExitCode
 	let s = PairSizer.create(Pair.create(0, b: 0))
-	return s.level2()
+	return try s.level2() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -202,6 +202,7 @@ end 'main'
 ```
 
 <!-- test: sizeof.byte -->
+<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (README, Where it differs from Maxon: sizeof) -->
 ```maxon
 function main() returns ExitCode
 	return sizeof(byte)
@@ -284,6 +285,7 @@ end 'main'
 ```
 
 <!-- test: sizeof.the-corpus-byte-record-embeds-the-buffer-record -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ### A `managed` field of a builtin-literal conformer is embedded whole
 
 THE ENVELOPE COLLAPSE. A type whose `implements` clause names one of `stdlib/Builtins.maxon`'s three
@@ -317,6 +319,7 @@ end 'main'
 ```
 
 <!-- test: sizeof.a-plain-managed-field-is-still-a-pointer -->
+<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers') -->
 <!-- tier: stdlib -->
 ### Without the marker, `managed` is an ordinary pointer field
 
@@ -326,6 +329,7 @@ keying on the name alone would silently widen every one of them by 40 bytes.
 
 ```maxon
 type Plain
+	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (README, Modules: The raw surface is the library tiers')
 	var managed as __ManagedMemory
 	var flag as bool
 end 'Plain'
@@ -349,11 +353,11 @@ descriptor to forward; without that edge the call is refused — *"calling 'slot
 function that carries no layout descriptor of its own to forward"*.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntBag = Bag with Int
 
 type Bag uses Element
 	typealias Items = Array with Element
-
 	var items as Items
 
 	static function create() returns Self
@@ -372,7 +376,7 @@ end 'Bag'
 function main() returns ExitCode
 	let a = IntBag.create()
 	let b = IntBag.create()
-	return a.pairWith(b)
+	return try a.pairWith(b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -380,12 +384,14 @@ end 'main'
 ```
 
 <!-- test: sizeof-in-a-static-reads-the-descriptor-of-the-instance-the-call-names -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 `sizeof(T)` in statics, one through an alias (`ByteCell`, `WideCell`) and one through a bare generic base whose argument fixes the instance (`Cell.widthOf(true)`). `width` is reached directly, through `Self.width` from a sibling static, and each answers the size of the instance its call names.
 ```maxon
 typealias Byte = int(0 to 255)
+
 typealias Wide = int(i64.min to i64.max)
 
-type Cell uses T where T is Equatable
+type Cell uses T where T implements Equatable
 	export var v as T
 
 	static function make(v T) returns Self
@@ -403,6 +409,7 @@ type Cell uses T where T is Equatable
 end 'Cell'
 
 typealias ByteCell = Cell with bool
+
 typealias WideCell = Cell with Wide
 
 function main() returns ExitCode
@@ -427,17 +434,16 @@ typealias Int = int(i64.min to i64.max)
 type Cell uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function sized(v T, n Int) returns Self
-		let f = function() gives (sizeof(T) as Int) + n
+	static function sized(v T, n Int) returns Self where T implements Copyable
+		let f = function() gives try (sizeof(T) as Int) + n otherwise panic("out of range")
 		if f() != 9 'theSizeOfAnIntegerPlusOne'
 			panic("the closure read the wrong size")
 		end 'theSizeOfAnIntegerPlusOne'
-
-		return Self{v: v}
+		return Self{v: v.clone()}
 	end 'sized'
 end 'Cell'
 
@@ -446,7 +452,7 @@ typealias IntCell = Cell with Int
 function main() returns ExitCode
 	let c = IntCell.create(4)
 	let d = IntCell.sized(2, n: 1)
-	return (d.v + c.v) as ExitCode
+	return try (d.v + c.v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -454,6 +460,7 @@ end 'main'
 ```
 
 <!-- test: error.sizeof-is-a-count -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
 `sizeof` produces a `Count`, which a parameter of another alias refuses.
 ```maxon
 typealias Score = int(0 to u64.max)
@@ -476,6 +483,7 @@ error E3005: <fragment>:9:2: argument type mismatch for 'v': expected 'Score', g
 Each parameter's block of the descriptor holds that parameter's own size.
 
 <!-- test: sizeof-of-each-parameter-of-a-two-parameter-generic -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -520,6 +528,7 @@ end 'main'
 A sibling call forwards the whole descriptor, and a nested instance over a run of the caller's parameters forwards the block the run begins at.
 
 <!-- test: sizeof-of-a-two-parameter-generic-through-forwarded-descriptors -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -575,6 +584,7 @@ end 'main'
 ### `sizeof` of a two-parameter generic's parameter through a permuted instance, a closure and a static
 
 <!-- test: sizeof-of-a-two-parameter-generic-through-a-permutation-a-closure-and-a-static -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -637,8 +647,8 @@ typealias Small = int(0 to 65535)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function size() returns Count
@@ -650,20 +660,21 @@ type Outer uses T
 	typealias Held = Inner with T
 	var held as Held
 
-	static function create(x T) returns Self
+	static function create(x T) returns Self where T implements Copyable
 		return Self{held: Held.create(x)}
 	end 'create'
 
-	function make() returns Held
-		return held
+	function make() returns Held where T implements Copyable
+		return held.clone()
 	end 'make'
 
-	function probe() returns Count
+	function probe() returns Count where T implements Copyable
 		return self.make().size()
 	end 'probe'
 end 'Outer'
 
 typealias SmallOuter = Outer with Small
+
 typealias BoolOuter = Outer with bool
 
 function main() returns ExitCode
@@ -761,6 +772,7 @@ end 'main'
 ### `sizeof` behind a method taken as a value, and read by a field default built from outside
 
 <!-- test: sizeof.error.a-static-of-a-generic-type-is-not-a-function-value -->
+<!-- positions: moved -->
 A method of a generic type is not a function value, so no thunk is ever asked to call one without the descriptor it reads.
 ```maxon
 type Box uses T
@@ -781,6 +793,7 @@ type Box uses T
 end 'Box'
 
 typealias Small = int(0 to 65535)
+
 typealias SmallBox = Box with Small
 
 function main() returns ExitCode
@@ -804,7 +817,9 @@ type Box uses T
 end 'Box'
 
 typealias Small = int(0 to 65535)
+
 typealias SmallBox = Box with Small
+
 typealias FlagBox = Box with bool
 
 function main() returns ExitCode
@@ -822,6 +837,7 @@ end 'main'
 ```
 
 <!-- test: sizeof.error.a-static-of-a-generic-type-is-not-a-function-value-from-main -->
+<!-- positions: moved -->
 ```maxon
 type Box uses T
 	var n as Count
@@ -836,6 +852,7 @@ type Box uses T
 end 'Box'
 
 typealias Small = int(0 to 65535)
+
 typealias SmallBox = Box with Small
 
 function main() returns ExitCode

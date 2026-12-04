@@ -52,6 +52,7 @@ error E3013: specs/missing-return-error/no-return.maxon:2:10: missing return sta
 ```
 
 <!-- test: missing-else-return -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -60,11 +61,11 @@ function test(x Integer) returns Integer
 	if x > 0 'check'
 		return 1
 	end 'check'
-	// Missing return for else path
+// Missing return for else path
 end 'test'
 
 function main() returns ExitCode
-	return test(5)
+	return try test(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -84,7 +85,7 @@ function test(x Integer) returns Integer
 end 'test'
 
 function main() returns ExitCode
-	return test(5)
+	return try test(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -129,18 +130,16 @@ typealias Integer = int(i64.min to i64.max)
 
 function firstAbove(limit Integer) returns Integer
 	var n = 0 as Integer
-
 	while true 'search'
 		if n > limit 'found'
 			return n
 		end 'found'
-
-		n = n + 7
+		n = try n + 7 otherwise panic("out of range")
 	end 'search'
 end 'firstAbove'
 
 function main() returns ExitCode
-	return firstAbove(20) as ExitCode
+	return try firstAbove(20) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -148,24 +147,23 @@ end 'main'
 ```
 
 <!-- test: while-true-with-a-break-still-falls-off-the-end -->
+<!-- positions: moved -->
 A `break` gives the loop an exit, so control can reach the end of the function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function firstAbove(limit Integer) returns Integer
 	var n = 0 as Integer
-
 	while true 'search'
 		if n > limit 'found'
 			break
 		end 'found'
-
 		n = n + 7
 	end 'search'
 end 'firstAbove'
 
 function main() returns ExitCode
-	return firstAbove(20) as ExitCode
+	return try firstAbove(20) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -173,17 +171,16 @@ error E3013: specs/missing-return-error/while-true-with-a-break-still-falls-off-
 ```
 
 <!-- test: while-true-left-by-a-labelled-break-from-an-inner-loop-still-falls-off-the-end -->
+<!-- positions: moved -->
 A labelled `break` in an inner loop that targets the outer `while true` gives the outer loop an exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function drain(limit Integer) returns Integer
 	var n = 0 as Integer
-
 	while true 'outer'
 		while true 'inner'
 			n = n + 1
-
 			if n > limit 'done'
 				break 'outer'
 			end 'done'
@@ -192,7 +189,7 @@ function drain(limit Integer) returns Integer
 end 'drain'
 
 function main() returns ExitCode
-	return drain(4) as ExitCode
+	return try drain(4) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr

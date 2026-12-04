@@ -1,0 +1,316 @@
+// declareRecordMembers declares what a type holds: the interfaces it implements and its fields. A field without a type
+// takes one from its default, which declareFieldDefaults finds.
+function declareRecordMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	declareConforms(c, p: p, ms: ms, interfaces: td.conforms, nt: tid, decl: td.id, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	for i in 0 upto td.fields.count() 'each'
+		let f = td.fields.get(i).clone()
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).findField(f.name).isSome() 'dup'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errDuplicateDefinition, msg: diag.duplicateField(f.name, typeName: td.name), errs: errs)
+			return
+		end 'dup'
+		var ft = p.builtins.voidTy
+		if f.typeRef != 0 'typed'
+			ft = resolveTypeRef(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, errs: errs)
+			if failedSince(errs, mark: mark) then return
+			if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), t: ft, place: "a field", errs: errs) 'vector'
+				return
+			end 'vector'
+		end 'typed'
+		if f.typeRef != 0 and ast.holdsGrowingInstance(ms.types, reads: p.types, t: ft, origin: tid) 'grows'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), code: diag.errGenericGrowsWithoutBound, msg: diag.genericTypeGrowsWithoutBound(f.name, owner: td.name, declared: declaredTypeName(p, ms: ms, c: c, tr: f.typeRef, t: ft)), errs: errs)
+			return
+		end 'grows'
+		let level = ast.visibilityOf(f.visibility)
+		var info = ast.FieldInfo.make(f.name.clone(), ty: ft, isVar: f.isVar, exported: level != ast.Visibility.unexported, hasDefault: f.defaultRef != 0, defaultExpr: f.defaultRef, index: ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count())
+		info.level = level
+		info.brand = brandOfFieldTypeRef(p, ms: ms, tr: f.typeRef, t: ft)
+		(try ms.types.listAt(ast.typeList(ms.types, t: tid)).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("listAt: index out of range")).fields.push(info)
+	end 'each'
+end 'declareRecordMembers'
+
+// declaredTypeName is how a declaration writes a type in a message: the typealias that names it, else the type.
+function declaredTypeName(p ast.Project, ms ast.ModuleState, c Checker, tr ast.NodeID, t ast.TypeID) returns String
+	match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'bound'
+		some(ref) then return aliasOrTypeName(p, ms: ms, ref: ref, t: t)
+		none then return ast.typeName(ms.types, reads: p.types, t: t)
+	end 'bound'
+end 'declaredTypeName'
+
+function aliasOrTypeName(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, t ast.TypeID) returns String
+	return match ast.moduleDecl(p, ref: ref) 'd'
+		aliasDecl(_) gives ast.declName(p, ref: ref)
+		funcDecl(_) gives ast.typeName(ms.types, reads: p.types, t: t)
+		constDecl(_) gives ast.typeName(ms.types, reads: p.types, t: t)
+		typeDecl(_) gives ast.typeName(ms.types, reads: p.types, t: t)
+		enumDecl(_) gives ast.typeName(ms.types, reads: p.types, t: t)
+		unionDecl(_) gives ast.typeName(ms.types, reads: p.types, t: t)
+		interfaceDecl(_) gives ast.typeName(ms.types, reads: p.types, t: t)
+		extensionDecl(_) gives ast.typeName(ms.types, reads: p.types, t: t)
+	end 'd'
+end 'aliasOrTypeName'
+
+// RawState is the raw values of the cases of an enum or a union read so far: what they are, which the first case settles
+// (a case that writes none is an integer; one that writes a value that is no literal makes them all values, whose types
+// the constants stage compares), and the integer that the next case without one has.
+type RawState
+	var kind as ast.RawKind
+	var started as bool
+	var next as ast.I128
+	// value, text and explicit are the raw value of the case read last: its integer or the bits of its float, the text of its
+	// string, and whether it wrote one.
+	var value as ast.I128
+	var text as String
+	var explicit as bool
+	// expr is the expression of the case read last when it is a value, and 0 otherwise.
+	var expr as ast.NodeID
+
+	static function new() returns RawState
+		return RawState{kind: ast.RawKind.integer, started: false, next: ast.I128.zero(), value: ast.I128.zero(), text: "", explicit: false, expr: 0 as ast.NodeID}
+	end 'new'
+end 'RawState'
+
+// rawKindOf is the kind of raw value that a case writes: the literal's kind, an integer for a case that writes none, and a
+// value for any other expression.
+function rawKindOf(p ast.Project, ms ast.ModuleState, raw ast.NodeID) returns ast.RawKind
+	if raw == 0 then return ast.RawKind.integer
+	let k = ms.tree().kindOf(raw)
+	if k == ast.NodeKind.intLit then return ast.RawKind.integer
+	if k == ast.NodeKind.floatLit then return ast.RawKind.float
+	if k == ast.NodeKind.strLit then return ast.RawKind.string
+	return ast.RawKind.value
+end 'rawKindOf'
+
+// readRaw reads the raw value that a case writes, or the integer that counts up for a case that writes none, into st, and
+// refuses a literal that is not of the kind the first case settled or that another case of the type has. A value that is no
+// literal is typed by the constants stage, which compares it with the others there, so it makes every case a value. It gives
+// whether it did not refuse.
+function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeID, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
+	st.explicit = raw != 0
+	let kind = rawKindOf(p, ms: ms, raw: raw)
+	let valued = kind == ast.RawKind.value or (st.started and st.kind == ast.RawKind.value)
+	if st.started and not valued and st.kind != kind 'mismatch'
+		checkFail(c.modID, off: off, code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValueTypeMismatch(st.kind.noun(), got: kind.noun()), errs: errs)
+		return false
+	end 'mismatch'
+	st.started = true
+	st.kind = ast.RawKind.value if valued else kind
+	st.expr = raw if kind == ast.RawKind.value else 0 as ast.NodeID
+	var shown = ""
+	if kind == ast.RawKind.integer 'integer'
+		st.value = st.next.clone()
+		if st.explicit then st.value = ast.intLitValue(ms.tree(), id: raw)
+		st.next = st.value.add(ast.I128.one())
+		st.text = ""
+		shown = st.value.toString()
+	end 'integer' else if kind == ast.RawKind.float 'floatKind'
+		let bits = ast.floatLitBits(ms.tree(), id: raw)
+		st.value = ast.I128.fromCount(bits)
+		st.text = ""
+		shown = ast.floatDiagnosticText(bits)
+	end 'floatKind' else if kind == ast.RawKind.string 'stringKind'
+		let parts = ast.strLitPartsRef(ms.tree(), id: raw)
+		if not ms.tree().strIsPlain(parts) 'interpolated'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: raw), code: diag.errRawValueNotLiteral, msg: "a raw value is a constant: write the string without an interpolated value", errs: errs)
+			return false
+		end 'interpolated'
+		st.value = ast.I128.zero()
+		st.text = ast.strPartsText(ms.tree(), partsRef: parts)
+		shown = st.text.clone()
+	end 'stringKind' else 'valueKind'
+		st.value = ast.I128.zero()
+		st.text = ""
+	end 'valueKind'
+	if valued then return true
+	for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'rawDup'
+		let other = case.clone()
+		if other.rawValue.eq(st.value) and other.rawText == st.text 'same'
+			checkFail(c.modID, off: off, code: diag.errEnumDuplicateRawValue, msg: diag.duplicateRawValue(shown), errs: errs)
+			return false
+		end 'same'
+	end 'rawDup'
+	return true
+end 'readRaw'
+
+// pushRawCase adds the case that readRaw has read to the type, with the payload it has.
+function pushRawCase(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, consumes name String, consumes payload ast.CaseFieldList, st RawState)
+	var info = ast.CaseInfo.make(name, payload: payload, hasRaw: st.explicit, rawValue: st.value.clone())
+	info.rawText = st.text.clone()
+	info.rawExpr = st.expr
+	(try ms.types.listAt(ast.typeList(ms.types, t: tid)).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("listAt: index out of range")).cases.push(info)
+	(try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).rawKind = st.kind
+	if st.explicit and st.kind != ast.RawKind.value 'explicit'
+		(try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).hasExplicitRaw = true
+	end 'explicit'
+end 'pushRawCase'
+
+// declareEnumMembers declares the cases of an enum, each with the raw value it writes or else the one after the case
+// before.
+function declareEnumMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	declareConforms(c, p: p, ms: ms, interfaces: ed.conforms, nt: tid, decl: ed.id, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	var st = RawState.new()
+	for i in 0 upto ed.cases.count() 'each'
+		let cs = ed.cases.get(i).clone()
+		let off = offsetOf(c, p: p, ms: ms, node: cs.id)
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(cs.name).isSome() 'dup'
+			checkFail(c.modID, off: off, code: diag.errEnumDuplicateCase, msg: diag.duplicateEnumCase(cs.name), errs: errs)
+			return
+		end 'dup'
+		if not readRaw(c, p: p, ms: ms, tid: tid, raw: cs.raw, off: off, st: st, errs: errs) then return
+		pushRawCase(p, ms: ms, tid: tid, name: cs.name.clone(), payload: ast.CaseFieldList.create(0), st: st)
+	end 'each'
+end 'declareEnumMembers'
+
+// declareUnionMembers declares the cases of a union and the payload of each.
+function declareUnionMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ud ast.UnionDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	declareConforms(c, p: p, ms: ms, interfaces: ud.conforms, nt: tid, decl: ud.id, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	var st = RawState.new()
+	for i in 0 upto ud.cases.count() 'each'
+		let cs = ud.cases.get(i).clone()
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(cs.name).isSome() 'dup'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: cs.id), code: diag.errEnumDuplicateCase, msg: diag.duplicateEnumCase(cs.name), errs: errs)
+			return
+		end 'dup'
+		var payload = ast.CaseFieldList.create(0)
+		for j in 0 upto cs.fields.count() 'fields'
+			let f = cs.fields.get(j).clone()
+			if f.convention != "" 'convention'
+				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errUnexpectedToken, msg: "a union payload is not a parameter and takes no '{f.convention}'", errs: errs)
+				return
+			end 'convention'
+			let t = resolveTypeRef(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, errs: errs)
+			if failedSince(errs, mark: mark) then return
+			if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), t: t, place: "a union's payload", errs: errs) 'vector'
+				return
+			end 'vector'
+			var field = ast.CaseFieldInfo.make(f.name.clone(), ty: t)
+			field.brand = brandOfTypeRef(p, ms: ms, tr: f.typeRef, t: t)
+			payload.push(field)
+		end 'fields'
+		if not readRaw(c, p: p, ms: ms, tid: tid, raw: cs.raw, off: offsetOf(c, p: p, ms: ms, node: cs.id), st: st, errs: errs) 'refused'
+			return
+		end 'refused'
+		pushRawCase(p, ms: ms, tid: tid, name: cs.name.clone(), payload: payload, st: st)
+	end 'each'
+end 'declareUnionMembers'
+
+// declareParentInterfaces records the interfaces that each interface of the module extends in its conforms, at the types
+// it binds their associated types to (parentEntry), before anything is declared over them. A parent that the module
+// declares is declared first, and one that extends the interface again is a cycle.
+export function declareParentInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, waiting ByteArray, after bool, mutates errs diag.ErrorList)
+	let count = p.moduleAt(c.modIdx).decls.count()
+	var state = ByteArray.create(count)
+	for i in 0 upto count 'passed'
+		// The parents of an interface that waits for the module's typealiases are declared after them (waitingForAliases), and
+		// the others before; a pass leaves the other's alone.
+		if ((try waiting.get(i) otherwise panic("waiting: index out of range")) != 0) != after then try state.set(i, value: parentsDeclared) otherwise panic("check: no element {i} in state")
+	end 'passed'
+	for i in 0 upto count 'each'
+		declareParentsOf(c, p: p, ms: ms, ord: i, state: state, errs: errs)
+	end 'each'
+end 'declareParentInterfaces'
+
+// parentsUnseen is a declaration whose parents declareParentsOf has not come to.
+let parentsUnseen = 0 as Byte
+
+// parentsDeclaring is one whose parents it is declaring, which a cycle comes back to.
+let parentsDeclaring = 1 as Byte
+
+// parentsDeclared is one whose parents it has declared.
+let parentsDeclared = 2 as Byte
+
+function declareParentsOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord Count, mutates state ByteArray, mutates errs diag.ErrorList)
+	if (try state.get(ord) otherwise panic("state: index out of range")) != parentsUnseen then return
+	try state.set(ord, value: parentsDeclaring) otherwise panic("check: no element {ord} in state")
+	let ref = ast.DeclRef.make(c.modID, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations"))
+	match p.moduleAt(c.modIdx).declAt(ord).clone() 'k'
+		interfaceDecl(ifd) then declareParentsOfInterface(c, p: p, ms: ms, ifd: ifd, tid: declTypeOf(p, ms: ms, ref: ref), state: state, errs: errs)
+		funcDecl(_) then break
+		typeDecl(_) then break
+		enumDecl(_) then break
+		unionDecl(_) then break
+		constDecl(_) then break
+		aliasDecl(_) then break
+		extensionDecl(_) then break
+	end 'k'
+	try state.set(ord, value: parentsDeclared) otherwise panic("check: no element {ord} in state")
+end 'declareParentsOf'
+
+function declareParentsOfInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, tid ast.TypeID, mutates state ByteArray, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: ifd.id)
+	let parents = conformedInterfaces(c, p: p, ms: ms, interfaces: ifd.parents, capabilities: true, selfTy: ast.noType, errs: errs)
+	for i in 0 upto parents.count() 'each'
+		let parent = ast.originOf(ms.types, reads: p.types, t: parents.get(i))
+		var comesBack = false
+		if ast.typeEntry(ms.types, reads: p.types, t: parent).hasDecl and ast.typeEntry(ms.types, reads: p.types, t: parent).decl.module == c.modID 'own'
+			let at = ast.typeEntry(ms.types, reads: p.types, t: parent).decl.ordinal as Count
+			comesBack = (try state.get(at) otherwise panic("state: index out of range")) == parentsDeclaring
+			declareParentsOf(c, p: p, ms: ms, ord: at, state: state, errs: errs)
+		end 'own'
+		let parentName = ast.typeEntry(ms.types, reads: p.types, t: parent).name.clone()
+		if comesBack or ast.extendsInterface(ms.types, reads: p.types, have: parent, want: tid) 'cycle'
+			checkFail(c.modID, off: off, code: diag.errResolutionCycle, msg: "interface '{ifd.name}' forms a type cycle: the interface it extends, '{parentName}', extends '{ifd.name}'", errs: errs)
+			return
+		end 'cycle'
+		if refusesWrittenOverOwn(c, p: p, ms: ms, off: off, child: tid, written: parents.get(i), errs: errs) then return
+		let entry = parentEntry(p, ms: ms, child: tid, written: parents.get(i), parent: parent)
+		(try ms.types.listAt(ast.typeList(ms.types, t: tid)).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("listAt: index out of range")).conforms.push(entry)
+	end 'each'
+end 'declareParentsOfInterface'
+
+// parentEntry is how the interface child holds parent, an interface it extends that its 'extends' clause writes as written:
+// at the types the clause binds parent's associated types to (`extends Walker with Ints`), else at child's own associated
+// types of the same names, as maxon binds them, and bare where child binds none. An associated type of parent's is not
+// child's: a conformance to child binds child's own alone, and one of parent's that neither binds stays parent's own, which a
+// conformance to parent beside it binds (README, "Generics").
+function parentEntry(p ast.Project, mutates ms ast.ModuleState, child ast.TypeID, written ast.TypeID, parent ast.TypeID) returns ast.TypeID
+	if written != parent then return written
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: parent).typeParams)
+	var args = ast.TypeIDList.create(0)
+	var binds = false
+	for i in 0 upto params.count() 'each'
+		let own = match consumes paramNamed(p, ms: ms, owner: child, name: ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).name.clone()) 'own'
+			some(t) gives t
+			none gives params.get(i)
+		end 'own'
+		if own != params.get(i) then binds = true
+		args.push(own)
+	end 'each'
+	if not binds then return parent
+	return ast.instantiateType(ms.types, reads: p.types, origin: parent, args: args)
+end 'parentEntry'
+
+// refusesWrittenOverOwn refuses a type that an 'extends' clause binds a parent's associated type to which is written with
+// one of the interface's own without being one (`extends Walker with (Array with Extra)`): an inherited requirement is read
+// at what a conformance binds the interface's own to, each in place of one written alone.
+function refusesWrittenOverOwn(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, child ast.TypeID, written ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let own = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: child).typeParams)
+	for arg in ast.typeEntry(ms.types, reads: p.types, t: written).typeArgs 'args'
+		if own.contains(arg) then continue 'args'
+		for param in own 'own'
+			if ast.mentionsType(ms.types, reads: p.types, t: arg, target: param) 'inside'
+				let name = ast.typeEntry(ms.types, reads: p.types, t: child).name.clone()
+				checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: the 'extends' clause of '{name}' binds an associated type to '{ast.typeName(ms.types, reads: p.types, t: arg)}', which is written with '{name}'s own associated type '{ast.typeEntry(ms.types, reads: p.types, t: param).name}': bind it to the associated type itself, or to a type written without it", errs: errs)
+				return true
+			end 'inside'
+		end 'own'
+	end 'args'
+	return false
+end 'refusesWrittenOverOwn'
+
+// declareInterfaceMembers declares the methods an interface requires, each a signature in which 'Self' is the type that
+// implements the interface.
+function declareInterfaceMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	let selfParam = ast.allocType(ms.types, module: c.modID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "Self"))
+	(try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).selfParam = selfParam
+	for i in 0 upto ifd.methods.count() 'each'
+		declareSignature(c, p: p, ms: ms, it: tid, m: ifd.methods.get(i).clone(), errs: errs)
+	end 'each'
+end 'declareInterfaceMembers'

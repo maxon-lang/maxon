@@ -1,0 +1,168 @@
+// The doors of maxon's raw surface (E3185): naming a type of it, calling a function or a method of it, and reading a view.
+// They read and write memory past the ownership model's bookkeeping, so only a module of a library tier goes through one;
+// each refusal is at the door, in maxon's words, with what a program uses instead.
+
+// checksLibraryTier is whether the module being checked is in a library tier, which may go through the raw surface's
+// doors.
+function checksLibraryTier(c Checker, p ast.Project) returns bool
+	return p.moduleAt(c.modIdx).inLibraryTier()
+end 'checksLibraryTier'
+
+// refusesRawType refuses a type of the raw surface that a module outside the library tiers names at off. Where keeps says so,
+// as on the right side of a typealias, the name is refused and the type kept, as maxon keeps it: a use of its surface is
+// refused again at its own door.
+function refusesRawType(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, keeps bool, mutates errs diag.ErrorList) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	if refusesMissingFacility(c, p: p, ms: ms, off: off, origin: origin, errs: errs) then return true
+	if checksLibraryTier(c, p: p) then return false
+	match consumes ast.rawTypeSurface(p.builtins, origin: origin) 'raw'
+		some(door) then checkFail(c.modID, off: off, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawTypeOutsideLibrary(ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone(), what: door.what, instead: door.instead), errs: errs)
+		none then return refusesRawLibraryType(c, p: p, ms: ms, off: off, origin: origin, errs: errs) and not keeps
+	end 'raw'
+	return not keeps
+end 'refusesRawType'
+
+// isRawSurfaceType is whether t is a type of the raw surface, a built-in one or one the library declares (__ManagedFile).
+function isRawSurfaceType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	if ast.rawTypeSurface(p.builtins, origin: origin).isSome() then return true
+	return ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and ast.rawLibraryTypeSurface(ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()).isSome()
+end 'isRawSurfaceType'
+
+// refusesMissingFacility refuses a type of the library that is a facility the target's system does not have yet (E3104,
+// ast.missingFacility), named at off by a module outside the library: TcpClient on x64-windows. The library's own modules name
+// it freely, since a program that never names it compiles them too.
+function refusesMissingFacility(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, origin ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if p.moduleAt(c.modIdx).isLibrary or p.moduleAt(c.modIdx).isRuntime then return false
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
+	if not entry.hasDecl or entry.decl.module == diag.stdlibID or not ast.isLibraryModule(p, modID: entry.decl.module) 'unlisted'
+		return false
+	end 'unlisted'
+	let why = ast.missingFacility(entry.name.clone(), system: p.target.system)
+	if why.isEmpty() then return false
+	checkFail(c.modID, off: off, code: diag.errTargetUnsupported, msg: "'{entry.name}' is not available for {p.target.name()}: {why}", errs: errs)
+	return true
+end 'refusesMissingFacility'
+
+// refusesRawLibraryType refuses a type of the raw surface that the library declares (__ManagedFile), named at off outside the
+// library tiers. Only a module of a library tier declares a name that starts with `__` (E2051), so a declared type of such a
+// name is the library's.
+function refusesRawLibraryType(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, origin ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl then return false
+	let name = ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()
+	match consumes ast.rawLibraryTypeSurface(name.clone()) 'raw'
+		some(door) then checkFail(c.modID, off: off, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawTypeOutsideLibrary(name, what: door.what, instead: door.instead), errs: errs)
+		none then return false
+	end 'raw'
+	return true
+end 'refusesRawLibraryType'
+
+// refusesAbsentRawType refuses head, a name of a handle type of maxon's raw surface that nothing here declares, where a module
+// outside the library tiers names it, and is whether it did: maxon refuses the name before anything is resolved on it.
+function refusesAbsentRawType(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if checksLibraryTier(c, p: p) then return false
+	let name = ast.nameExprName(ms.tree(), id: head).clone()
+	match consumes ast.rawAbsentTypeSurface(name.clone()) 'raw'
+		some(door) then checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: head), code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawTypeOutsideLibrary(name, what: door.what, instead: door.instead), errs: errs)
+		none then return false
+	end 'raw'
+	return true
+end 'refusesAbsentRawType'
+
+// refusesRawCall refuses a call that a module outside the library tiers makes of a raw static function, of a raw member of a
+// type that is not raw (a door such as `SlotKey.fromWord`), or of a method of a type of the raw surface. Any other static
+// function of such a type is called on its name, which refusesRawType refused already.
+function refusesRawCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
+	if p.moduleAt(c.modIdx).inLibraryTier() or writesSelfStop(ms, call: call, target: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic) 'tier'
+		return false
+	end 'tier'
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy
+	if owner == ast.noType then return false
+	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name.clone()
+	match consumes ast.rawCallInstead(p.builtins, owner: origin, name: name) 'call'
+		some(instead) then return refuseRawCall(c, p: p, ms: ms, call: call, ownerName: ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone(), name: name, instead: instead, errs: errs)
+		none then break
+	end 'call'
+	if ast.rawMemberHidden(p.builtins, owner: origin, name: name) 'hidden'
+		let ownerName = ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()
+		if not refusesArgumentFirst(c, p: p, ms: ms, call: call, errs: errs) then failAt(c, p: p, ms: ms, node: call, code: diag.errNotExported, msg: diag.functionNotExported("{ownerName}.{name}"), errs: errs)
+		return true
+	end 'hidden'
+	match consumes ast.rawMemberSurface(p.builtins, owner: origin, name: name.clone()) 'member'
+		some(door) then return refuseRawMember(c, p: p, ms: ms, call: call, name: name, door: door, errs: errs)
+		none then break
+	end 'member'
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).hasReceiver then return false
+	match consumes ast.rawMethodSurface(p.builtins, origin: origin) 'method'
+		some(door) then return refuseRawMember(c, p: p, ms: ms, call: call, name: name, door: door, errs: errs)
+		none then return false
+	end 'method'
+	return false
+end 'refusesRawCall'
+
+function refuseRawMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, name String, door ast.RawSurface, mutates errs diag.ErrorList) returns bool
+	if not refusesArgumentFirst(c, p: p, ms: ms, call: call, errs: errs) 'sound'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawMemberOutsideLibrary("{name}()", what: door.what, instead: door.instead), errs: errs)
+	end 'sound'
+	return true
+end 'refuseRawMember'
+
+function refuseRawCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ownerName String, name String, instead String, mutates errs diag.ErrorList) returns bool
+	if not refusesArgumentFirst(c, p: p, ms: ms, call: call, errs: errs) 'sound'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawCallOutsideLibrary("{ownerName}.{name}", owner: ownerName, replacement: rawCallReplacement(instead)), errs: errs)
+	end 'sound'
+	return true
+end 'refuseRawCall'
+
+// noPublicReplacement is what a function row of the built-ins (maxon-bin/ast/builtins_library.tsv) that no program calls anything in place of names instead, which
+// is also maxon's end of its refusal.
+let noPublicReplacement = "it has no public replacement"
+
+// rawCallReplacement is how the refusal of a raw call ends, in maxon's words: what a program uses instead, or that nothing
+// replaces it.
+function rawCallReplacement(instead String) returns String
+	if instead == noPublicReplacement then return instead.clone()
+	return "use '{instead}'"
+end 'rawCallReplacement'
+
+// refusesArgumentFirst is whether an argument of a call that a module outside the library tiers makes of a raw door is refused
+// itself. Maxon types the arguments before it refuses the door, so a raw door in an argument, which stands earlier in the
+// source, is the one it reports.
+function refusesArgumentFirst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
+	let mark = errs.count()
+	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
+	for i in 0 upto ms.tree().listLen(argsRef) 'each'
+		_ = checkExpr(c, p: p, ms: ms, e: ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID), errs: errs)
+	end 'each'
+	return diag.shownSince(errs, mark: mark)
+end 'refusesArgumentFirst'
+
+// checkViewMember types a view of a built-in generic value, `xs.managed`: the same value as an instance of the view's type
+// at the value's type arguments, which a module outside the library tiers may not read.
+function checkViewMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, consumes view ast.BuiltinView, mutates errs diag.ErrorList) returns ast.TypeID
+	if not p.moduleAt(c.modIdx).inLibraryTier() 'outside'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawMemberOutsideLibrary(member, what: view.surface.what, instead: view.surface.instead), errs: errs)
+		return ast.noType
+	end 'outside'
+	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberView, ownerTy: t))
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
+	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: view.origin, args: args, errs: errs)
+end 'checkViewMember'
+
+// refusesHeldVector refuses the runtime's 128-bit or 256-bit vector written at off as place: a parameter, a result, a field, a
+// payload, an element or a type argument. No calling convention passes one and no layout holds one, so a vector lives only in a
+// local, which keeps it in a vector register or a slot of the frame.
+function refusesHeldVector(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, place String, mutates errs diag.ErrorList) returns bool
+	if t == ast.noType then return false
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.builtinVector128 'narrow'
+		checkFail(c.modID, off: off, code: diag.errVectorOutsideLocal, msg: "a __Vector128 cannot be {place}, which no convention passes and no layout holds: keep the vector in a local, and pass its two words (__Raw.vectorWord) or the address it is stored at", errs: errs)
+		return true
+	end 'narrow'
+	if kind == ast.TypeKind.builtinVector256 'wide'
+		checkFail(c.modID, off: off, code: diag.errVectorOutsideLocal, msg: "a __Vector256 cannot be {place}, which no convention passes and no layout holds: keep the vector in a local, and pass the address it is stored at (__Raw.vector256Store)", errs: errs)
+		return true
+	end 'wide'
+	return false
+end 'refusesHeldVector'

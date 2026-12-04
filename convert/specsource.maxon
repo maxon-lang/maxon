@@ -1,0 +1,224 @@
+// The pin of the maxon spec tests that specs/ is converted from: one line in specs/SOURCE, the git tree hash of maxon's specs
+// directory, which is its content, and the maxon commit it was taken at, for people to read. A conversion from a directory of
+// other content is refused unless it is told that the source is advanced on purpose, so two machines never convert from two
+// different checkouts of maxon without anyone saying so. The content is compared, not the commit: a later commit of maxon
+// whose specs are the same passes.
+
+let pinFileName = "SOURCE"
+
+// unknownCommit stands for the commit of a source that is not a clean git checkout, such as an archive.
+let unknownCommit = "unknown"
+
+// treeHashDigits is the length of a tree hash in hexadecimal digits, SHA-1's 20 bytes.
+let treeHashDigits = 40
+
+let pinFields = 4
+
+let lowerHexDigits = "0123456789abcdef"
+
+// Pin is the line of specs/SOURCE: the tree hash of maxon's specs directory, and its commit when it is known.
+type Pin
+	export var tree as String
+	export var commit as String
+
+	static function none() returns Pin
+		return Pin{tree: "", commit: ""}
+	end 'none'
+
+	static function make(tree String, commit String) returns Pin
+		return Pin{tree: tree.clone(), commit: commit.clone()}
+	end 'make'
+
+	function toString() returns String
+		return "tree {tree} commit {commit}"
+	end 'toString'
+end 'Pin'
+
+union PinCheck
+	ok(pin Pin)
+	failed(message String)
+end 'PinCheck'
+
+// TreeSum is the hash of a directory's tree, or none where it holds no file, which git keeps no tree for.
+union TreeSum
+	sum(bytes ByteArray)
+	none
+	failed(message String)
+end 'TreeSum'
+
+// TreeEntry is an entry of a git tree: its mode, its name, the key git orders it by (a directory's name with a slash after
+// it) and the hash of its object.
+type TreeEntry
+	export var mode as String
+	export var name as String
+	export var key as String
+	export var sum as ByteArray
+
+	static function make(mode String, name String, key String, consumes sum ByteArray) returns TreeEntry
+		return TreeEntry{mode: mode.clone(), name: name.clone(), key: key.clone(), sum: sum}
+	end 'make'
+end 'TreeEntry'
+
+typealias TreeEntries = Array with TreeEntry
+
+// checkPin compares the pin of the source directory with the one recorded in outDir, and gives the pin to record. A source of
+// the recorded content passes and keeps the recorded line. Another one is refused, naming both, unless advance says that
+// the source is moved on purpose. With no pin recorded yet, the source's pin is the first.
+function checkPin(source String, outDir String, advance bool) returns PinCheck
+	var tree = ""
+	match treeHash(source) 'hash'
+		sum(bytes) then tree = hexOf(bytes)
+		none then return PinCheck.failed("{source} holds no file")
+		failed(message) then return PinCheck.failed(message.clone())
+	end 'hash'
+	let pin = Pin.make(tree, commit: commitOf(source, tree: tree))
+	let file = joinPath(outDir, rel: pinFileName)
+	let at = try FilePath.from(file) otherwise return PinCheck.failed("{file}: not a path")
+	if not File.exists(at) then return PinCheck.ok(pin)
+	let text = try File.readText(at) otherwise return PinCheck.failed("open {file}: cannot read it")
+	let fields = text.splitOn()
+	if fields.count() != pinFields or fields.get(0) != "tree" or fields.get(2) != "commit" or fields.get(1).byteLength() != treeHashDigits 'malformed'
+		return PinCheck.failed("{pinFileName}: want one line `tree <hash> commit <commit>`, got \"{text.trim()}\"")
+	end 'malformed'
+	let recorded = Pin.make(fields.get(1), commit: fields.get(3))
+	if recorded.tree == pin.tree then return PinCheck.ok(recorded)
+	if advance then return PinCheck.ok(pin)
+	return PinCheck.failed("the specs are pinned to maxon's specs tree {recorded.tree} (commit {recorded.commit}) in {at.toString()}, but {source} holds tree {pin.tree} (commit {pin.commit}): convert from a checkout of the pinned specs, or pass {advanceFlag} to move the pin to this source on purpose")
+end 'checkPin'
+
+// Removal is whether removeConverted removed every file it had to.
+union Removal
+	removed
+	failed(message String)
+end 'Removal'
+
+let readmeName = "readme.md"
+
+// removeConverted deletes the spec files that a conversion into outDir writes, every .md file there but the README that
+// describes the directory, so that one whose tests maxon no longer has does not stay. It runs once the pin is checked, so a
+// refused source deletes nothing.
+function removeConverted(outDir String) returns Removal
+	let dir = try FilePath.from(outDir) otherwise return Removal.failed("{outDir}: not a path")
+	if not Directory.isDirectory(dir) then return Removal.removed
+	let listed = try Directory.list(dir) otherwise return Removal.failed("{outDir}: cannot list it")
+	for entry in listed 'each'
+		let name = entry.filename()
+		if not name.endsWith(specExt) or name.toLower() == readmeName then continue 'each'
+		let file = try FilePath.from(joinPath(outDir, rel: name)) otherwise return Removal.failed("{name}: not a path")
+		if Directory.isDirectory(file) then continue 'each'
+		try File.delete(file) otherwise return Removal.failed("remove {file.toString()}: cannot delete it")
+	end 'each'
+	return Removal.removed
+end 'removeConverted'
+
+// writePin records a pin in outDir.
+function writePin(outDir String, pin Pin) returns PinCheck
+	let file = try FilePath.from(joinPath(outDir, rel: pinFileName)) otherwise return PinCheck.failed("{outDir}: not a path")
+	try File.writeText(file, content: "{pin.toString()}\n") otherwise return PinCheck.failed("open {file.toString()}: cannot write it")
+	return PinCheck.ok(pin.clone())
+end 'writePin'
+
+// treeHash is the git tree hash of the files under dir as git would store them: a blob for each file, a tree for each
+// directory that holds one, entries in git's order, a file executable by its owner as mode 100755 (never on Windows, which
+// keeps no such bit) and a symbolic link as 120000. A .git entry is left out, as git leaves it out.
+function treeHash(dir String) returns TreeSum
+	let at = try FilePath.from(dir) otherwise return TreeSum.failed("{dir}: not a path")
+	let listed = try Directory.list(at) otherwise return TreeSum.failed("open {dir}: cannot list it")
+	var kept = TreeEntries.create(0)
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if name == ".git" then continue 'entries'
+		let mode = try File.linkMode(entry) otherwise return TreeSum.failed("lstat {entry.toString()}: cannot read it")
+		if mode.kind == FileKind.directory 'directory'
+			match treeHash(entry.toString()) 'below'
+				sum(bytes) then kept.push(TreeEntry.make("40000", name: name, key: "{name}/", sum: bytes.clone()))
+				none then continue 'entries'
+				failed(message) then return TreeSum.failed(message.clone())
+			end 'below'
+		end 'directory' else if mode.kind == FileKind.symbolicLink 'link'
+			let target = try File.readLink(entry) otherwise return TreeSum.failed("readlink {entry.toString()}: cannot read it")
+			let text = target.replace(FilePath.separator(), with: "/")
+			kept.push(TreeEntry.make("120000", name: name, key: name, sum: gitObject("blob", data: text.toByteArray())))
+		end 'link' else if mode.kind == FileKind.regular 'file'
+			let data = try File.readBinary(entry) otherwise return TreeSum.failed("open {entry.toString()}: cannot read it")
+			let fileMode = "100755" if executableSuffix() == "" and mode.isExecutableByOwner() else "100644"
+			kept.push(TreeEntry.make(fileMode, name: name, key: name, sum: gitObject("blob", data: data)))
+		end 'file' else 'other'
+			return TreeSum.failed("{entry.toString()}: neither a file, a directory nor a link")
+		end 'other'
+	end 'entries'
+	if kept.count() == 0 then return TreeSum.none
+	// Git orders a tree's entries by name, a directory's name compared as if it ended in a slash.
+	var keys = StringArray.create(0)
+	for entry in kept 'keys'
+		keys.push(entry.key.clone())
+	end 'keys'
+	keys.sort()
+	var body = ByteArray.create(0)
+	for key in keys 'body'
+		for entry in kept 'find'
+			if entry.key != key then continue 'find'
+			body.append("{entry.mode} {entry.name}".toByteArray())
+			body.push(0)
+			body.append(entry.sum.clone())
+		end 'find'
+	end 'body'
+	return TreeSum.sum(gitObject("tree", data: body))
+end 'treeHash'
+
+// gitObject is the hash of a git object of a kind and content: SHA-1 of the kind, the length and a NUL, then the content.
+function gitObject(kind String, data ByteArray) returns ByteArray
+	var digest = Digest.createSha1()
+	var header = "{kind} {data.count()}".toByteArray()
+	header.push(0)
+	digest.update(header)
+	digest.update(data)
+	return digest.finalize()
+end 'gitObject'
+
+// commitOf is the HEAD of the git checkout that holds dir when HEAD's tree at dir is the given one, and unknownCommit
+// otherwise (no git, no checkout, or a working directory that differs from HEAD).
+function commitOf(dir String, tree String) returns String
+	let prefix = gitAnswer(dir, query: "--show-prefix")
+	if not prefix.found then return unknownCommit
+	let head = gitAnswer(dir, query: "HEAD")
+	if not head.found then return unknownCommit
+	var place = prefix.text.clone()
+	if place.endsWith("/") then place = place.sliceBytes(0, endPos: place.byteLength() - 1).clone()
+	let headTree = gitAnswer(dir, query: "HEAD:{place}")
+	if not headTree.found or headTree.text != tree then return unknownCommit
+	return head.text.clone()
+end 'commitOf'
+
+// GitAnswer is what `git rev-parse` printed, trimmed, and whether it ran and succeeded.
+type GitAnswer
+	export var text as String
+	export var found as bool
+
+	static function of(text String, found bool) returns GitAnswer
+		return GitAnswer{text: text.clone(), found: found}
+	end 'of'
+end 'GitAnswer'
+
+// gitAnswer is `git -C dir rev-parse query`.
+function gitAnswer(dir String, query String) returns GitAnswer
+	var arguments = StringArray.create(0)
+	arguments.push("-C")
+	arguments.push(dir.clone())
+	arguments.push("rev-parse")
+	arguments.push(query.clone())
+	let ran = try Subprocess.run(Executable.name("git"), arguments: arguments) otherwise return GitAnswer.of("", found: false)
+	if ran.exitCode() != 0 then return GitAnswer.of("", found: false)
+	return GitAnswer.of(ran.stdout.trim(), found: true)
+end 'gitAnswer'
+
+// hexOf is the lower-case hexadecimal digits of bytes, two to a byte.
+function hexOf(bytes ByteArray) returns String
+	var out = ""
+	for b in bytes 'each'
+		let high = (b shr 4) as Count
+		let low = (b and 15) as Count
+		out = "{out}{lowerHexDigits.sliceBytes(high, endPos: high + 1)}{lowerHexDigits.sliceBytes(low, endPos: low + 1)}"
+	end 'each'
+	return out
+end 'hexOf'

@@ -1,0 +1,157 @@
+// The interpreter's entries of the text operations. The operations themselves are the runtime's source (textops_gen.maxon),
+// run over the strings the interpreter holds.
+
+// stringArg is the contents of a string that an entry is given.
+function stringArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, i Count, what String) returns String throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: i), what: what)
+	return vm.h.textAt(at).clone()
+end 'stringArg'
+
+function countArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
+	return ir.bitsOfWord(argNum(vm, f: f, x: x, i: i))
+end 'countArg'
+
+function giveCount(mutates vm Vm, x ir.Instr, n Count)
+	giveNum(vm, x: x, n: try n as ir.Word otherwise panic("interp: a count past a word"))
+end 'giveCount'
+
+function giveText(mutates vm Vm, x ir.Instr, consumes text String)
+	let made = newString(vm, text: text)
+	giveRef(vm, x: x, o: made)
+end 'giveText'
+
+function entryStrCount(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string count")
+	giveCount(vm, x: x, n: stringCount(text))
+end 'entryStrCount'
+
+function entryStrIsAscii(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string's ASCII question")
+	giveFlag(vm, x: x, b: stringIsAscii(text))
+end 'entryStrIsAscii'
+
+function entryStrSingleByteGraphemes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string's clusters of one byte")
+	giveFlag(vm, x: x, b: stringSingleByteGraphemes(text))
+end 'entryStrSingleByteGraphemes'
+
+function entryStrGraphemeIndex(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string index")
+	giveCount(vm, x: x, n: stringGraphemeIndex(text, bytePos: countArg(vm, f: f, x: x, i: 1)))
+end 'entryStrGraphemeIndex'
+
+function entryStrGraphemeBytePos(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string slice")
+	giveCount(vm, x: x, n: stringGraphemeBytePos(text, from: countArg(vm, f: f, x: x, i: 1), count: countArg(vm, f: f, x: x, i: 2)))
+end 'entryStrGraphemeBytePos'
+
+// entryUcdByteAt is __Builtins.ucdByteAt, the runtime's ucdBmpCategory, which traps past the plane as the runtime panics.
+function entryUcdByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let offset = countArg(vm, f: f, x: x, i: 0)
+	if offset >= strUcdBmpTable.byteLength() then throw trap(vm, message: "string byte position out of bounds")
+	giveCount(vm, x: x, n: ucdBmpCategory(offset) as Count)
+end 'entryUcdByteAt'
+
+// entryUcdI64At is __Builtins.ucdI64At, the runtime's ucdSuppEntry, which traps past the last entry as the runtime panics.
+function entryUcdI64At(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let index = countArg(vm, f: f, x: x, i: 0)
+	if index >= strUcdSuppEntryCount then throw trap(vm, message: "string byte position out of bounds")
+	giveCount(vm, x: x, n: ucdSuppEntry(index))
+end 'entryUcdI64At'
+
+// entryStrCStr is the cstring of a String, which the interpreter tracks as it does any String: a copy of the text.
+function entryStrCStr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a cstring")
+	giveText(vm, x: x, text: text.clone())
+end 'entryStrCStr'
+
+// entryStrFromCString is the bytes of a cstring before its first zero byte, as a new String.
+function entryStrFromCString(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a cstring")
+	for i in 0 upto text.byteLength() 'scan'
+		if text.byteAt(i) == 0 'zero'
+			giveText(vm, x: x, text: text.sliceBytes(0, endPos: i).clone())
+			return
+		end 'zero'
+	end 'scan'
+	giveText(vm, x: x, text: text.clone())
+end 'entryStrFromCString'
+
+function entryStrFind(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string search")
+	let needle = try stringArg(vm, f: f, x: x, i: 1, what: "a string search")
+	giveCount(vm, x: x, n: stringFind(text, needle: needle, from: countArg(vm, f: f, x: x, i: 2)))
+end 'entryStrFind'
+
+function entryStrFindLast(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string search")
+	let needle = try stringArg(vm, f: f, x: x, i: 1, what: "a string search")
+	giveCount(vm, x: x, n: stringFindLast(text, needle: needle))
+end 'entryStrFindLast'
+
+function entryStrHasAffix(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string affix")
+	let affix = try stringArg(vm, f: f, x: x, i: 1, what: "a string affix")
+	giveFlag(vm, x: x, b: stringHasAffix(text, affix: affix, atEnd: argNum(vm, f: f, x: x, i: 2) != 0))
+end 'entryStrHasAffix'
+
+function entryStrReplace(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string replace")
+	let old = try stringArg(vm, f: f, x: x, i: 1, what: "a string replace")
+	let replacement = try stringArg(vm, f: f, x: x, i: 2, what: "a string replace")
+	giveText(vm, x: x, text: stringReplace(text, old: old, replacement: replacement, all: argNum(vm, f: f, x: x, i: 3) != 0))
+end 'entryStrReplace'
+
+function entryFmtInt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	giveText(vm, x: x, text: formatInteger(countArg(vm, f: f, x: x, i: 0), radix: countArg(vm, f: f, x: x, i: 1), flags: countArg(vm, f: f, x: x, i: 2), width: countArg(vm, f: f, x: x, i: 3)))
+end 'entryFmtInt'
+
+function entryFmtPad(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a number field")
+	giveText(vm, x: x, text: formatPadded(text, width: countArg(vm, f: f, x: x, i: 1), zeroFill: argNum(vm, f: f, x: x, i: 2) != 0))
+end 'entryFmtPad'
+
+function entryFmtQuoted(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a quoted text")
+	giveText(vm, x: x, text: formatQuoted(text, single: argNum(vm, f: f, x: x, i: 1) != 0, width: countArg(vm, f: f, x: x, i: 2)))
+end 'entryFmtQuoted'
+
+function entryFmtFixed(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let magnitude = try stringArg(vm, f: f, x: x, i: 0, what: "a fixed float")
+	giveText(vm, x: x, text: formatFixed(magnitude, negative: argNum(vm, f: f, x: x, i: 1) != 0, precision: countArg(vm, f: f, x: x, i: 2)))
+end 'entryFmtFixed'
+
+function entryStrMapCase(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a string case")
+	giveText(vm, x: x, text: stringMapCase(text, upper: argNum(vm, f: f, x: x, i: 1) != 0))
+end 'entryStrMapCase'
+
+function entryStrCodePointAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a code point read")
+	giveCount(vm, x: x, n: stringCodePointAt(text, bytePos: countArg(vm, f: f, x: x, i: 1)))
+end 'entryStrCodePointAt'
+
+function entryStrCodePointNext(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a code point step")
+	giveCount(vm, x: x, n: stringCodePointNext(text, bytePos: countArg(vm, f: f, x: x, i: 1)))
+end 'entryStrCodePointNext'
+
+function entryStrCodePointCount(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a code point count")
+	giveCount(vm, x: x, n: stringCodePointCount(text))
+end 'entryStrCodePointCount'
+
+function entryStrUtf16Unit(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a UTF-16 unit read")
+	giveCount(vm, x: x, n: stringUtf16Unit(text, state: countArg(vm, f: f, x: x, i: 1)))
+end 'entryStrUtf16Unit'
+
+function entryStrUtf16Next(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a UTF-16 step")
+	giveCount(vm, x: x, n: stringUtf16Next(text, state: countArg(vm, f: f, x: x, i: 1)))
+end 'entryStrUtf16Next'
+
+function entryStrUtf16Count(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let text = try stringArg(vm, f: f, x: x, i: 0, what: "a UTF-16 count")
+	giveCount(vm, x: x, n: stringUtf16Count(text))
+end 'entryStrUtf16Count'

@@ -39,15 +39,15 @@ The immutable `source.title` is stored into the `let` payload `callee`, which is
 typealias Integer = int(i64.min to i64.max)
 
 union Op
-	call(callee immutable ByteArray, weight Integer)
+	call(callee ByteArray, weight Integer)
 	nop
 end 'Op'
 
 type Source
-	export let title as immutable ByteArray
+	export let title as frozen with ByteArray
 
 	static function create() returns Self
-		return Self{title: b"title"}
+		return Self{title: freeze(b"title")}
 	end 'create'
 end 'Source'
 
@@ -60,8 +60,8 @@ end 'size'
 
 function main() returns ExitCode
 	let source = Source.create()
-	let op = Op.call(source.title, weight: 1)
-	return size(op) as ExitCode
+	let op = Op.call(thaw(source.title), weight: 1)
+	return try size(op) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -87,11 +87,11 @@ function size(op Op) returns Integer
 end 'size'
 
 function main() returns ExitCode
-	let name = ByteArray.create(0)
+	var name = ByteArray.create(0)
 	name.push(65)
 	name.push(66)
 	let op = Op.call(name, weight: 1)
-	return size(op) as ExitCode
+	return try size(op) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -110,13 +110,12 @@ union Op
 end 'Op'
 
 function main() returns ExitCode
-	let name = ByteArray.create(0)
+	var name = ByteArray.create(0)
 	name.push(65)
-	let op = Op.call(name, weight: 1)
+	let op = Op.call(name.clone(), weight: 1)
 	name.push(66)
-
 	match op 'shape'
-		call(_, weight) then return weight as ExitCode
+		call(_, weight) then return try weight as ExitCode otherwise panic("out of range")
 		nop then return 0
 	end 'shape'
 end 'main'
@@ -126,6 +125,7 @@ end 'main'
 ```
 
 <!-- test: a-field-write-through-the-binding-of-a-let-payload -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 `cell` is bound out of a `let` payload; the payload forbids only reassigning, so a field write through `cell` writes the record the union holds.
 
 ```maxon
@@ -146,12 +146,10 @@ end 'Holder'
 
 function main() returns ExitCode
 	let holder = Holder.held(Cell.create())
-
 	match holder 'write'
 		held(cell) then cell.level = 5
 		empty then return 1
 	end 'write'
-
 	return 0
 end 'main'
 ```
@@ -160,6 +158,7 @@ end 'main'
 ```
 
 <!-- test: a-writing-method-on-the-binding-of-a-let-payload -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 `items.push` writes the record bound out of the `let` payload.
 
 ```maxon
@@ -170,12 +169,10 @@ end 'Holder'
 
 function main() returns ExitCode
 	let holder = Holder.held(ByteArray.create(0))
-
 	match holder 'write'
 		held(items) then items.push(1)
 		empty then return 1
 	end 'write'
-
 	return 0
 end 'main'
 ```
@@ -184,6 +181,7 @@ end 'main'
 ```
 
 <!-- test: error.assigning-to-the-binding-of-a-let-payload -->
+<!-- positions: moved -->
 Assigning to the binding of a payload reassigns a `let`.
 
 ```maxon
@@ -204,12 +202,10 @@ end 'Holder'
 
 function main() returns ExitCode
 	var holder = Holder.held(Cell.create())
-
 	match holder 'write'
 		held(cell) then cell = Cell.create()
 		empty then return 1
 	end 'write'
-
 	return 0
 end 'main'
 ```
@@ -218,6 +214,7 @@ error E2013: specs/let-union-payloads/error.assigning-to-the-binding-of-a-let-pa
 ```
 
 <!-- test: error.assigning-to-the-binding-of-a-payload-under-a-var-scrutinee -->
+<!-- positions: moved -->
 A `var` scrutinee does not make a payload reassignable: every payload is a `let`.
 
 ```maxon
@@ -230,12 +227,10 @@ end 'Holder'
 
 function main() returns ExitCode
 	var holder = Holder.held(1)
-
 	match holder 'write'
 		held(level) then level = 5
 		empty then return 1
 	end 'write'
-
 	return 0
 end 'main'
 ```
@@ -282,13 +277,11 @@ end 'Holder'
 function main() returns ExitCode
 	let holder = Holder.held(Cell.create())
 	var copy = Cell.create()
-
 	match holder 'read'
-		held(cell) then copy = cell
+		held(cell) then copy = cell.clone()
 		empty then return 1
 	end 'read'
-
-	return copy.level as ExitCode
+	return try copy.level as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -296,6 +289,7 @@ end 'main'
 ```
 
 <!-- test: the-binding-of-a-let-payload-passed-to-a-callee-that-writes-it -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 `bump` writes its parameter, and the record bound out of the `let` payload may be passed to it.
 
 ```maxon
@@ -320,12 +314,10 @@ end 'bump'
 
 function main() returns ExitCode
 	let holder = Holder.held(Cell.create())
-
 	match holder 'write'
 		held(cell) then bump(cell)
 		empty then return 1
 	end 'write'
-
 	return 0
 end 'main'
 ```
@@ -359,21 +351,19 @@ type Pocket
 		return Self{kept: Cell.create()}
 	end 'create'
 
-	function keep(cell Cell)
-		self.kept = cell
+	function keep(mutates self, cell Cell)
+		self.kept = cell.clone()
 	end 'keep'
 end 'Pocket'
 
 function main() returns ExitCode
 	let holder = Holder.held(Cell.create())
-	let pocket = Pocket.create()
-
+	var pocket = Pocket.create()
 	match holder 'read'
 		held(cell) then pocket.keep(cell)
 		empty then return 1
 	end 'read'
-
-	return pocket.kept.level as ExitCode
+	return try pocket.kept.level as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -401,16 +391,15 @@ end 'Holder'
 
 function payloadOf(holder Holder) returns Cell
 	return match holder 'read'
-		held(cell) gives cell
+		held(cell) gives cell.clone()
 		empty gives Cell.create()
 	end 'read'
 end 'payloadOf'
 
 function main() returns ExitCode
 	let holder = Holder.held(Cell.create())
-	let copy = payloadOf(holder)
+	var copy = payloadOf(holder)
 	copy.level = 4
-
 	return copy.level as ExitCode
 end 'main'
 ```
@@ -423,6 +412,7 @@ A record bound out of one `let` payload is stored into another, and the new hold
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias HolderArray = Array with Holder
 
 type Cell
@@ -445,8 +435,8 @@ type Shelf
 		return Self{holders: HolderArray.create(0)}
 	end 'create'
 
-	function shelve(cell Cell)
-		self.holders.push(Holder.held(cell))
+	function shelve(mutates self, cell Cell)
+		self.holders.push(Holder.held(cell.clone()))
 	end 'shelve'
 
 	function count() returns Integer
@@ -455,15 +445,13 @@ type Shelf
 end 'Shelf'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	let source = Holder.held(Cell.create())
-
 	match source 'copy'
 		held(cell) then shelf.shelve(cell)
 		empty then return 1
 	end 'copy'
-
-	return shelf.count() as ExitCode
+	return try shelf.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -475,6 +463,7 @@ end 'main'
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias HolderArray = Array with Holder
 
 type Cell
@@ -497,8 +486,8 @@ type Shelf
 		return Self{holders: HolderArray.create(0)}
 	end 'create'
 
-	function shelve(cell Cell)
-		self.holders.push(Holder.held(cell))
+	function shelve(mutates self, cell Cell)
+		self.holders.push(Holder.held(cell.clone()))
 	end 'shelve'
 
 	function count() returns Integer
@@ -507,12 +496,11 @@ type Shelf
 end 'Shelf'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
-	let cell = Cell.create()
+	var shelf = Shelf.create()
+	var cell = Cell.create()
 	shelf.shelve(cell)
 	cell.level = 9
-
-	return shelf.count() as ExitCode
+	return try shelf.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -543,11 +531,10 @@ end 'Mark'
 function main() returns ExitCode
 	let point = Point.create(3, y: 4)
 	var tick = 5 as Integer
-	let mark = Mark.at(point, tick: tick)
-	tick = tick + point.x
-
+	let mark = Mark.at(point.clone(), tick: tick)
+	tick = try tick + point.x otherwise panic("out of range")
 	return match mark 'read'
-		at(p, t) gives (p.x + p.y + t + tick) as ExitCode
+		at(p, t) gives try (p.x + p.y + t + tick) as ExitCode otherwise panic("out of range")
 		cleared gives 0
 	end 'read'
 end 'main'
@@ -557,6 +544,7 @@ end 'main'
 ```
 
 <!-- test: a-var-read-again-after-a-wrapper-that-stores-into-a-let-payload -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `wrapOp` hands its parameter on to a function that stores it in a `let` payload, and a `var` that is read again names the same record.
 
 ```maxon
@@ -578,7 +566,6 @@ function main() returns ExitCode
 	scratch.push(1)
 	let op = wrapOp(scratch)
 	scratch.push(2)
-
 	return match op 'shape'
 		call(callee) gives callee.count() as ExitCode
 		nop gives 0
@@ -607,11 +594,10 @@ end 'split'
 
 function main() returns ExitCode
 	let (a, b) = match split() 'm'
-		parts(x, y) gives (x, y)
+		parts(x, y) gives (x.clone(), y.clone())
 		none panic("none")
 	end 'm'
-
-	return (a.count() + b.count()) as ExitCode
+	return try (a.count() + b.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -637,11 +623,10 @@ end 'split'
 
 function main() returns ExitCode
 	let (a, b) = match split() 'm'
-		parts(x, y) gives (x, y)
+		parts(x, y) gives (x.clone(), y.clone())
 		none panic("none")
 	end 'm'
-
-	return (a.count() + b.count()) as ExitCode
+	return try (a.count() + b.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: b/b.maxon
@@ -657,10 +642,12 @@ end 'names'
 ```
 
 <!-- test: a-var-read-again-after-a-wrapper-that-stores-it-into-a-let-payload-of-an-alias-over-an-alias -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The payload's type `Grid` is an array of `Row`, which is itself an alias of an instance, so the payload's kind is spelled through both aliases; a `var` stored into it by a wrapper and read again names the same record.
 
 ```maxon
 typealias Row = Array with Byte
+
 typealias Grid = Array with Row
 
 union Op
@@ -681,7 +668,6 @@ function main() returns ExitCode
 	scratch.push(Row.create(0))
 	let op = wrapOp(scratch)
 	scratch.push(Row.create(0))
-
 	return match op 'shape'
 		call(grid) gives grid.count() as ExitCode
 		nop gives 0
@@ -715,7 +701,7 @@ type Shape
 	export var cell as Cell
 
 	static function create(cell Cell) returns Self
-		return Self{cell: cell}
+		return Self{cell: cell.clone()}
 	end 'create'
 end 'Shape'
 
@@ -729,8 +715,7 @@ end 'shapeOf'
 function main() returns ExitCode
 	let holder = Holder.held(Cell.create())
 	let shape = shapeOf(holder)
-
-	return shape.cell.level as ExitCode
+	return try shape.cell.level as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -758,7 +743,7 @@ end 'Holder'
 
 function partsOf(holder Holder) returns (Cell, Integer)
 	match holder 'which'
-		held(cell, tag) then return (cell, tag)
+		held(cell, tag) then return (cell.clone(), tag)
 		empty then return (Cell.create(), 0)
 	end 'which'
 end 'partsOf'
@@ -766,7 +751,6 @@ end 'partsOf'
 function main() returns ExitCode
 	let holder = Holder.held(Cell.create(), tag: 3)
 	let parts = partsOf(holder)
-
 	print("{parts.0.level} {parts.1}\n")
 	return 0
 end 'main'

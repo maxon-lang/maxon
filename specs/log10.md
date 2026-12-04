@@ -120,8 +120,8 @@ end 'main'
 <!-- test: log10.with-int-promotion -->
 ```maxon
 function main() returns ExitCode
-	let x = 100  // int
-	let result = Math.log10(x)  // x promoted to 100.0
+	let x = 100 // int
+	let result = Math.log10(x) // x promoted to 100.0
 	print("{result}\n")
 	return 0
 end 'main'
@@ -160,27 +160,22 @@ function main() returns ExitCode
 	if powers.count() != 23 'everyPower'
 		return 4
 	end 'everyPower'
-
-	for (iter, power) in powers.withIterator() 'eachPower'
-		let k = iter.index() as FullRangeFloat
+	for (iter, power) in powers.enumerated() 'eachPower'
+		let k = iter as FullRangeFloat
 		let answer = Math.log10(power)
-
 		if answer > k 'above'
-			print("log10(1e{iter.index()}) = {answer}\n")
+			print("log10(1e{iter}) = {answer}\n")
 			return 1
 		end 'above'
-
 		if answer < k 'below'
-			print("log10(1e{iter.index()}) = {answer}\n")
+			print("log10(1e{iter}) = {answer}\n")
 			return 2
 		end 'below'
-
 		if answer != k 'unordered'
-			print("log10(1e{iter.index()}) = {answer}\n")
+			print("log10(1e{iter}) = {answer}\n")
 			return 3
 		end 'unordered'
 	end 'eachPower'
-
 	return 0
 end 'main'
 ```

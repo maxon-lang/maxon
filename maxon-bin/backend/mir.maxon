@@ -1,0 +1,650 @@
+// The machine IR: a function as blocks of target instructions over virtual registers, in SSA form with block
+// parameters, between instruction selection and the encoder. It names no target: an instruction is a form of the
+// function's architecture, by its FormID, or one of the pseudo-instructions the allocator and the frame need, and what an
+// operand must be (defined or used, reused by a two-address definition, a fixed register, a clobber) is asked of the
+// tables of the forms (machine_gen.maxon, through machine.maxon), never of the forms' encodings. Every reference is an
+// index into one of the function's pools.
+
+// FormID is a form of an instruction set: the forms of every instruction set the backend writes are numbered in one space
+// (machine_gen.maxon), each set's in a range of its own, so that what the machine IR asks of a form is one table indexed
+// by its FormID, whatever the target.
+export typealias FormID = int(0 to 65535)
+
+// noForm is the form field of a pseudo-instruction, which nothing reads.
+let noForm = 0 as FormID
+
+// noCond is the condition of an instruction that has none, which nothing reads.
+let noCond = MCond.overflow
+
+// RegNum is a register's number in the target's register file.
+export typealias RegNum = int(0 to 63)
+
+// RegMask is a set of registers of the register file, a bit per number.
+export typealias RegMask = bits(64)
+
+typealias RegMaskList = Array with RegMask
+
+// MReg is a register operand: a physical register by its RegNum, or from firstVirtual on, a virtual register.
+export typealias MReg = int(-1 to 2147483647)
+
+export typealias MRegList = Array with MReg
+
+// noMReg is an operand field that the instruction does not have.
+export let noMReg = -1 as MReg
+
+// firstVirtual is one past every number a RegMask can hold, so a physical register of any target is below it.
+let firstVirtual = 64 as MReg
+
+export typealias MBlockID = int(0 to 2147483647)
+
+export typealias MBlockIDList = Array with MBlockID
+
+// SpillSlot is a word of the frame that a value lives in while it is not in a register.
+export typealias SpillSlot = int(0 to 2147483647)
+
+// spillSlotBytes is the size of a spill slot: a word. A value of an xmm register takes vectorSlotWords of them, which hold
+// a 128-bit vector whole, or wideSlotWords of them where the value is a 256-bit vector (MirFunction.isWide).
+let spillSlotBytes = 8
+
+let vectorSlotWords = 2
+
+let wideSlotWords = 4
+
+// slotWordsOf is how many slots a value of an xmm register takes.
+function slotWordsOf(wide bool) returns Count
+	return wideSlotWords if wide else vectorSlotWords
+end 'slotWordsOf'
+
+// vectorSlotBelow is which of the slots of an xmm register's value is at their lowest address, the one a spill names: x64's
+// slots go down from the frame pointer, so the last of them, and arm64's up, so the first.
+function vectorSlotBelow(arch ast.TargetArch, words Count) returns Count
+	return match arch 'arch'
+		x64 gives prevCount(words)
+		arm64 gives 0
+	end 'arch'
+end 'vectorSlotBelow'
+
+// spillSlotGiven is the spill slot a value of the class takes when the slots from free on are free: a word, or for an xmm
+// register's value the pair, or for a wide one the four, from the first even slot on, named by its slot at the lowest address.
+// A value that is moved with vmovups needs no alignment past the pair's. Every spill slot is given out through it and
+// spillSlotsAfter.
+function spillSlotGiven(arch ast.TargetArch, class RegClass, wide bool, free Count) returns Count
+	return match class 'class'
+		gpr gives free
+		xmm gives try free + free mod vectorSlotWords + vectorSlotBelow(arch, words: slotWordsOf(wide)) otherwise panic("backend: a frame past 2 GiB")
+	end 'class'
+end 'spillSlotGiven'
+
+// spillSlotsAfter is the first free slot once a value of the class took its slot from free on.
+function spillSlotsAfter(class RegClass, wide bool, free Count) returns Count
+	return match class 'class'
+		gpr gives nextCount(free)
+		xmm gives try free + free mod vectorSlotWords + slotWordsOf(wide) otherwise panic("backend: a frame past 2 GiB")
+	end 'class'
+end 'spillSlotsAfter'
+
+// A spill, reload or restore of an xmm register says by its imm how much of the register it moves: the 128 bits of a narrow value,
+// or the 256 of a wide one (the instruction is made while its register is virtual, and the width is the virtual register's).
+export let movesNarrow = 0 as FullRangeInt
+
+export let movesWide = 1 as FullRangeInt
+
+// widthOfMove is what a spill, reload or restore moves.
+function widthOfMove(wide bool) returns FullRangeInt
+	return movesWide if wide else movesNarrow
+end 'widthOfMove'
+
+// movesWholeWide is whether a spill, reload or restore moves the 256 bits of a ymm register.
+function movesWholeWide(x MInstr) returns bool
+	return x.imm == movesWide
+end 'movesWholeWide'
+
+// RegClass is the register file a value lives in: a general register, or a vector register, which holds a float.
+export enum RegClass
+	gpr
+	xmm
+end 'RegClass'
+
+export typealias RegClassList = Array with RegClass
+
+// MKind is what an instruction is: a form of the target, or a pseudo-instruction.
+export enum MKind
+	// target is the form `form` with the registers a, b and c, in the order machine.maxon gives.
+	target
+	// copy sets a to b; either may be physical, which is how selection fixes a value to a register.
+	copy
+	// parallelCopy is the copies aux to aux + imm of the function's copies, every source read before any target is
+	// written.
+	parallelCopy
+	// spill stores a to the spill slot aux, and reload loads a from it.
+	spill
+	reload
+	// restore loads a back from the spill slot aux into its own register after an instruction that clobbered it: the
+	// end of a bracket that a spill of a opened. It is not a definition of a, which keeps its one definition and its
+	// register; only the bracketed instruction may leave that register holding something else.
+	restore
+	// frameSetup and frameTeardown are the prologue and the epilogue, which the frame writes once allocation has said
+	// how big it is.
+	frameSetup
+	frameTeardown
+end 'MKind'
+
+// MRef is what the 32-bit field a form ends with refers to, which the encoder turns into a label use or a fixup.
+export enum MRef
+	none
+	// edge: aux is an edge of the function, a branch to its target block.
+	edge
+	// symbol: aux indexes the function's symbols, a function or a word that the link finds.
+	symbol
+	// data: aux is an offset into the code unit's data.
+	data
+	// importSlot: aux indexes the function's symbols, the name of a library function whose import slot a call goes through.
+	importSlot
+	// table: the table of the indexed jump that ends the block, whose edges the TableEntry forms before the jump name; the
+	// encoder writes it after the jump.
+	table
+end 'MRef'
+
+// MInstr is one machine instruction, a fixed-size record as the IR's Instr is: 32 bytes when its fields are packed.
+// aux is the displacement of a memory operand, or the index or offset a reference or a pseudo-instruction names; imm is
+// the immediate, or the number of copies of a parallel copy.
+export type MInstr
+	export var kind as MKind
+	export var ref as MRef
+	export var form as FormID
+	export var cond as MCond
+	export var a as MReg
+	export var b as MReg
+	export var c as MReg
+	export var aux as Imm32
+	export var imm as FullRangeInt
+
+	export static function make(kind MKind, form FormID, a MReg, b MReg, c MReg) returns MInstr
+		return MInstr{kind: kind, ref: MRef.none, form: form, cond: noCond, a: a, b: b, c: c, aux: 0, imm: 0}
+	end 'make'
+end 'MInstr'
+
+export typealias MInstrList = Array with MInstr
+
+// MInstrSlots is a pool of instructions that a pass takes out in another order than it put them in, which leaves its slots
+// empty.
+export typealias MInstrSlots = __SlotArray with MInstr
+
+// newMachine is a form with its register operands, the displacement of a memory operand and an immediate.
+export function newMachine(form FormID, a MReg, b MReg, c MReg, aux Imm32, imm FullRangeInt) returns MInstr
+	var x = MInstr.make(MKind.target, form: form, a: a, b: b, c: c)
+	x.aux = aux
+	x.imm = imm
+	return x
+end 'newMachine'
+
+// newMachineReferring is a form whose last field refers to an edge, a symbol, data or an import.
+export function newMachineReferring(form FormID, a MReg, ref MRef, aux Imm32) returns MInstr
+	var x = MInstr.make(MKind.target, form: form, a: a, b: noMReg, c: noMReg)
+	x.ref = ref
+	x.aux = aux
+	return x
+end 'newMachineReferring'
+
+export function newCopy(dst MReg, src MReg) returns MInstr
+	return MInstr.make(MKind.copy, form: noForm, a: dst, b: src, c: noMReg)
+end 'newCopy'
+
+export function newSpill(src MReg, slot SpillSlot) returns MInstr
+	var x = MInstr.make(MKind.spill, form: noForm, a: src, b: noMReg, c: noMReg)
+	x.aux = slot as Imm32
+	return x
+end 'newSpill'
+
+export function newReload(dst MReg, slot SpillSlot) returns MInstr
+	var x = MInstr.make(MKind.reload, form: noForm, a: dst, b: noMReg, c: noMReg)
+	x.aux = slot as Imm32
+	return x
+end 'newReload'
+
+function newRestore(r MReg, slot SpillSlot) returns MInstr
+	var x = MInstr.make(MKind.restore, form: noForm, a: r, b: noMReg, c: noMReg)
+	x.aux = slot as Imm32
+	return x
+end 'newRestore'
+
+export function newFrameSetup() returns MInstr
+	return MInstr.make(MKind.frameSetup, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+end 'newFrameSetup'
+
+export function newFrameTeardown() returns MInstr
+	return MInstr.make(MKind.frameTeardown, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+end 'newFrameTeardown'
+
+// spillSlotOf is the slot an instruction spills to or reloads from.
+function spillSlotOf(x MInstr) returns SpillSlot
+	return try x.aux as SpillSlot otherwise panic("backend: a spill slot below 0")
+end 'spillSlotOf'
+
+// refIndex is the index a reference names.
+function refIndex(x MInstr) returns Count
+	return try x.aux as Count otherwise panic("backend: a reference to an index below 0")
+end 'refIndex'
+
+// operandAt and setOperand are register operand i of an instruction, in the order of its fields a, b and c.
+function operandAt(x MInstr, index Count) returns MReg
+	if index == 0 then return x.a
+	if index == 1 then return x.b
+	if index == 2 then return x.c
+	panic("backend: a machine instruction has three register operands")
+end 'operandAt'
+
+function setOperand(mutates x MInstr, index Count, r MReg)
+	if index == 0 'a'
+		x.a = r
+		return
+	end 'a'
+	if index == 1 'b'
+		x.b = r
+		return
+	end 'b'
+	if index == 2 'c'
+		x.c = r
+		return
+	end 'c'
+	panic("backend: a machine instruction has three register operands")
+end 'setOperand'
+
+function isVirtual(r MReg) returns bool
+	return r >= firstVirtual
+end 'isVirtual'
+
+function isPhysical(r MReg) returns bool
+	return r >= 0 and r < firstVirtual
+end 'isPhysical'
+
+// physicalNumber is the register number of a physical operand.
+function physicalNumber(r MReg) returns RegNum
+	return try r as RegNum otherwise panic("backend: a register operand that is not physical")
+end 'physicalNumber'
+
+// physOfNumber is the physical register of a number in the register file.
+function physOfNumber(number RegNum) returns MReg
+	return number as MReg
+end 'physOfNumber'
+
+function regBit(number RegNum) returns RegMask
+	return (1 as RegMask) shl number
+end 'regBit'
+
+export function maskHas(mask RegMask, number RegNum) returns bool
+	return (mask and regBit(number)) != 0
+end 'maskHas'
+
+// Likelihood is how often a block runs compared with its function, which block layout and spill placement read.
+export enum Likelihood
+	usual
+	// cold blocks are the ones a check fails into: they are laid out last, and a spill prefers them.
+	cold
+end 'Likelihood'
+
+// MBlock is a block's instructions, first to endAt, and its parameters, paramCount of the function's blockParams from
+// params, which edges into it give values to.
+export type MBlock
+	export var first as Count
+	export var endAt as Count
+	export var params as Count
+	export var paramCount as Count
+	export var loopDepth as Count
+	export var likelihood as Likelihood
+
+	export static function make(first Count, params Count) returns MBlock
+		return MBlock{first: first, endAt: first, params: params, paramCount: 0, loopDepth: 0, likelihood: Likelihood.usual}
+	end 'make'
+end 'MBlock'
+
+export typealias MBlockList = Array with MBlock
+
+// MEdge is a branch to a block with the arguments that become its parameters: argCount of the function's edgeArgs
+// from args.
+export type MEdge
+	export var target as MBlockID
+	export var args as Count
+	export var argCount as Count
+
+	export static function make(target MBlockID, args Count, argCount Count) returns MEdge
+		return MEdge{target: target, args: args, argCount: argCount}
+	end 'make'
+end 'MEdge'
+
+export typealias MEdgeList = Array with MEdge
+
+// MCopy is one copy of a parallel copy.
+export type MCopy
+	export var dst as MReg
+	export var src as MReg
+
+	export static function make(dst MReg, src MReg) returns MCopy
+		return MCopy{dst: dst, src: src}
+	end 'make'
+end 'MCopy'
+
+export typealias MCopyList = Array with MCopy
+
+// MirFunction is the machine IR of one function, whose forms are its architecture's. Its blocks are numbered in the
+// order they are made, and order is the order the encoder lays them out in. classes holds the class of each virtual
+// register, from firstVirtual.
+export type MirFunction
+	export var symbol as String
+	export var arch as ast.TargetArch
+	export var instrs as MInstrList
+	export var blocks as MBlockList
+	export var order as MBlockIDList
+	export var blockParams as MRegList
+	export var edges as MEdgeList
+	export var edgeArgs as MRegList
+	export var copies as MCopyList
+	export var symbols as NameList
+	export var classes as RegClassList
+	// fixedSlots are the words below the frame pointer that selection gives what the IR keeps in the frame, its slots
+	// and frame boxes; allocation numbers the spill slots it adds from there.
+	export var fixedSlots as Count
+	// spillSlots is how many words the frame holds below the frame pointer, which allocation decides.
+	export var spillSlots as Count
+	// savedRegs are the callee-saved registers allocation gave the function's values, which its prologue pushes below the
+	// slots and its epilogues pop for its caller.
+	export var savedRegs as RegMask
+	// canThrow is whether the function returns an error beside its value, so a return reads the convention's error
+	// register too.
+	export var canThrow as bool
+	// floatResult is whether the function's result is a float, which a return reads from the convention's float result
+	// register rather than its word's.
+	export var floatResult as bool
+	// stringResult is whether the function's result is a String, whose second word a return reads from the convention's
+	// second result register.
+	export var stringResult as bool
+	// level is the CPU level of the function (README, "CPU levels"), which instruction selection took its instructions at and
+	// the encoder writes the code that no machine instruction stands for at: the copies, spills and reloads of vectors, and the
+	// saves of the prologue.
+	export var level as ast.CpuLevel
+	// outgoingBytes is the room at the stack pointer that the function's calls pass the arguments past the registers in,
+	// on an architecture whose calls store them there (arm64), which its frame keeps below everything else.
+	export var outgoingBytes as Count
+	// incomingStack is whether the function takes arguments on the stack, whose address its prologue then gives where
+	// the architecture's selection reads them (arm64IncomingBase).
+	export var incomingStack as bool
+	// belowFrame is the most that the function's code takes of the stack below its frame for a call, on an architecture whose
+	// calls push their arguments past the registers or a host call's room (x64).
+	export var belowFrame as Count
+	// keepsSpans is whether the function keeps the span of each instruction, by its index, in spans, as its IR did
+	// (ir.IrFunction.spans): selection gives what it writes for an IR instruction that one's span, pos, and a pass that
+	// lays the instructions out again carries them (keepSpan); what allocation adds has none, so it is the code of the
+	// statement whose code it is among.
+	export var keepsSpans as bool
+	export var pos as ir.Word
+	export var spans as ir.SpanList
+	// lengthened is, by virtual register, whether the optimizer made the value live where the program as written did not
+	// hold it (ir.IrFunction.lengthened), which spilling may reload in a loop with no room for it before it refuses the
+	// loop. A register past its end, which selection made, was not.
+	export var lengthened as Array with bool
+	// wide is, by virtual register, whether it holds a 256-bit vector (ir.IrKind.kindVector256) in an xmm register: the one class
+	// stays, and the width changes only the room a spill takes, the instructions that move the register to and from the frame and
+	// between registers, and the exchange of two. holdsWide is whether any register is wide, which the function's copies and exchanges
+	// then move whole (a ymm register's move also moves an xmm value's low half, so no copy needs to know which it is).
+	export var wide as Array with bool
+	export var holdsWide as bool
+
+	export static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
+		return MirFunction{symbol: symbol.clone(), arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
+	end 'new'
+
+	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
+	export function noteBelowFrame(mutates self, bytes Count)
+		belowFrame = maxOf(belowFrame, b: bytes)
+	end 'noteBelowFrame'
+
+	export function newVReg(mutates self, class RegClass) returns MReg
+		let r = try (firstVirtual as Count + classes.count()) as MReg otherwise panic("backend: more virtual registers than an operand names")
+		classes.push(class)
+		wide.push(false)
+		return r
+	end 'newVReg'
+
+	// newWideVReg is a new virtual register of a 256-bit vector, in the xmm class.
+	export function newWideVReg(mutates self) returns MReg
+		let r = self.newVReg(RegClass.xmm)
+		_ = try wide.pop() otherwise panic("backend: a virtual register without a width")
+		wide.push(true)
+		holdsWide = true
+		return r
+	end 'newWideVReg'
+
+	// newVRegLike is a new virtual register of the class and the width of r, which a piece of r's live range is given.
+	export function newVRegLike(mutates self, r MReg) returns MReg
+		if self.isWide(vregIndex(r)) then return self.newWideVReg()
+		return self.newVReg(self.classOfVReg(vregIndex(r)))
+	end 'newVRegLike'
+
+	// classOfVReg is the class of the virtual register numbered v.
+	export function classOfVReg(v Count) returns RegClass
+		return try classes.get(v) otherwise panic("backend: a virtual register past the function's")
+	end 'classOfVReg'
+
+	// isWide is whether the virtual register numbered v holds a 256-bit vector.
+	export function isWide(v Count) returns bool
+		return try wide.get(v) otherwise panic("backend: a virtual register past the function's")
+	end 'isWide'
+
+	function vregCount() returns Count
+		return classes.count()
+	end 'vregCount'
+
+	// slotsGiven is how many words of the frame the slots given so far take, and the number of the next slot a pass
+	// gives: the IR's fixed slots come first, then the ones spilling gives out, numbered from fixedSlots, so that once
+	// spilling has run spillSlots counts both.
+	function slotsGiven() returns Count
+		if spillSlots < fixedSlots then return fixedSlots
+		return spillSlots
+	end 'slotsGiven'
+
+	// addBlock is a block that is not written yet, so that a branch can name it before it is.
+	export function addBlock(mutates self) returns MBlockID
+		let id = try blocks.count() as MBlockID otherwise panic("backend: more blocks than a branch names")
+		blocks.push(MBlock.make(0, params: 0))
+		return id
+	end 'addBlock'
+
+	// writeBlock ends the block being written, if any, and starts writing the block id, which comes next in the order.
+	export function writeBlock(mutates self, id MBlockID)
+		self.endBlock()
+		(try blocks.get(id as Count) otherwise panic("blocks: index out of range")).first = instrs.count()
+		(try blocks.get(id as Count) otherwise panic("blocks: index out of range")).endAt = instrs.count()
+		(try blocks.get(id as Count) otherwise panic("blocks: index out of range")).params = blockParams.count()
+		order.push(id)
+	end 'writeBlock'
+
+	// startBlock ends the block being written, if any, and starts the next one, which comes next in the order.
+	export function startBlock(mutates self) returns MBlockID
+		let id = self.addBlock()
+		self.writeBlock(id)
+		return id
+	end 'startBlock'
+
+	// writing is the block being written: the last one in the order.
+	function writing() returns Count
+		let n = order.count()
+		if n == 0 then panic("backend: no block is being written")
+		return order.get(n - 1) as Count
+	end 'writing'
+
+	// endBlock makes the instructions since the last block started its body.
+	export function endBlock(mutates self)
+		if order.count() > 0 then (try blocks.get(self.writing()) otherwise panic("blocks: index out of range")).endAt = instrs.count()
+	end 'endBlock'
+
+	// addParam gives the block being written a parameter; its parameters are added before another block starts.
+	export function addParam(mutates self, class RegClass) returns MReg
+		let r = self.newVReg(class)
+		self.addBlockParam(r)
+		return r
+	end 'addParam'
+
+	// addBlockParam makes the virtual register r a parameter of the block being written.
+	export function addBlockParam(mutates self, r MReg)
+		let last = self.writing()
+		let after = try (try blocks.get(last) otherwise panic("blocks: index out of range")).params + (try blocks.get(last) otherwise panic("blocks: index out of range")).paramCount otherwise panic("backend: more parameters than memory")
+		if after != blockParams.count() then panic("backend: a block's parameters are added after another block's")
+		blockParams.push(r)
+		(try blocks.get(last) otherwise panic("blocks: index out of range")).paramCount = try (try blocks.get(last) otherwise panic("blocks: index out of range")).paramCount + 1 otherwise panic("backend: more parameters than memory")
+	end 'addBlockParam'
+
+	// addEdge is an edge to a block with the given arguments, for a branch to name.
+	export function addEdge(mutates self, target MBlockID, args MRegList) returns Imm32
+		let at = try edges.count() as Imm32 otherwise panic("backend: more edges than a branch names")
+		edges.push(MEdge.make(target, args: edgeArgs.count(), argCount: args.count()))
+		edgeArgs.append(args.clone())
+		return at
+	end 'addEdge'
+
+	export function addSymbol(mutates self, name String) returns Imm32
+		let at = try symbols.count() as Imm32 otherwise panic("backend: more symbols than an instruction names")
+		symbols.push(name.clone())
+		return at
+	end 'addSymbol'
+
+	// addParallelCopy is a parallel copy of the pairs dsts[i] := srcs[i].
+	function addParallelCopy(mutates self, dsts MRegList, srcs MRegList) returns MInstr
+		if dsts.count() != srcs.count() then panic("backend: a parallel copy with more targets than sources")
+		var x = MInstr.make(MKind.parallelCopy, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+		x.aux = try copies.count() as Imm32 otherwise panic("backend: more copies than an instruction names")
+		x.imm = dsts.count() as FullRangeInt
+		for i in 0 upto dsts.count() 'pairs'
+			copies.push(MCopy.make(dsts.get(i), src: srcs.get(i)))
+		end 'pairs'
+		return x
+	end 'addParallelCopy'
+
+	export function emit(mutates self, consumes x MInstr)
+		instrs.push(x)
+		if keepsSpans then spans.push(pos)
+	end 'emit'
+
+	// instrAt lends instruction k where it lies.
+	export function instrAt(k Count) returns borrowed MInstr
+		return try instrs.get(k) otherwise panic("backend: an instruction past the function's")
+	end 'instrAt'
+
+	// kindAt, formAt and refAt are the kind, the form and the reference of instruction k, read where it stands: a pass that
+	// looks at the instructions of every block takes no copy of them.
+	function kindAt(k Count) returns MKind
+		return try instrs.get(k).kind otherwise panic("backend: an instruction past the function's")
+	end 'kindAt'
+
+	function formAt(k Count) returns FormID
+		return try instrs.get(k).form otherwise panic("backend: an instruction past the function's")
+	end 'formAt'
+
+	function refAt(k Count) returns MRef
+		return try instrs.get(k).ref otherwise panic("backend: an instruction past the function's")
+	end 'refAt'
+
+	// edgeOf is the edge that instruction k, a branch along an edge, takes.
+	function edgeOf(k Count) returns Count
+		return try instrs.get(k).aux as Count otherwise panic("backend: a branch to an edge below 0")
+	end 'edgeOf'
+
+	// blockFirst, blockEnd, blockDepth and blockLikelihood are where block b starts and ends, how many loops hold it and how
+	// often it runs.
+	function blockFirst(b Count) returns Count
+		return try blocks.get(b).first otherwise panic("backend: a block past the function's")
+	end 'blockFirst'
+
+	function blockEnd(b Count) returns Count
+		return try blocks.get(b).endAt otherwise panic("backend: a block past the function's")
+	end 'blockEnd'
+
+	function blockDepth(b Count) returns Count
+		return try blocks.get(b).loopDepth otherwise panic("backend: a block past the function's")
+	end 'blockDepth'
+
+	function blockLikelihood(b Count) returns Likelihood
+		return try blocks.get(b).likelihood otherwise panic("backend: a block past the function's")
+	end 'blockLikelihood'
+
+	// spanAt is the span of instruction k, or ir.noSpan when the function keeps none.
+	export function spanAt(k Count) returns ir.Word
+		if not keepsSpans then return ir.noSpan
+		return try spans.get(k) otherwise panic("spans: index out of range")
+	end 'spanAt'
+
+	// frameBytes is the size of the slots below the frame pointer, which the callee-saved registers are pushed below.
+	function frameBytes() returns Count
+		return try self.slotsGiven() * spillSlotBytes otherwise panic("backend: a frame past memory")
+	end 'frameBytes'
+
+	function blockAt(at Count) returns borrowed MBlock
+		return try blocks.get(at) otherwise panic("MirFunction.blocks: an index past the end")
+	end 'blockAt'
+
+	function blockParamAt(at Count) returns borrowed MReg
+		return try blockParams.get(at) otherwise panic("MirFunction.blockParams: an index past the end")
+	end 'blockParamAt'
+
+	function classAt(at Count) returns borrowed RegClass
+		return try classes.get(at) otherwise panic("MirFunction.classes: an index past the end")
+	end 'classAt'
+
+	function copyAt(at Count) returns borrowed MCopy
+		return try copies.get(at) otherwise panic("MirFunction.copies: an index past the end")
+	end 'copyAt'
+
+	function edgeArgAt(at Count) returns borrowed MReg
+		return try edgeArgs.get(at) otherwise panic("MirFunction.edgeArgs: an index past the end")
+	end 'edgeArgAt'
+
+	function edgeAt(at Count) returns borrowed MEdge
+		return try edges.get(at) otherwise panic("MirFunction.edges: an index past the end")
+	end 'edgeAt'
+
+	function orderAt(at Count) returns borrowed MBlockID
+		return try order.get(at) otherwise panic("MirFunction.order: an index past the end")
+	end 'orderAt'
+
+	function symbolAt(at Count) returns borrowed String
+		return try symbols.get(at) otherwise panic("MirFunction.symbols: an index past the end")
+	end 'symbolAt'
+end 'MirFunction'
+
+export typealias MirFunctionList = Array with MirFunction
+
+// spillSlotOffset is where a spill slot sits below the frame pointer.
+function spillSlotOffset(slot SpillSlot) returns Imm32
+	let below = (slot as Count + 1) * spillSlotBytes
+	let signed = below as FullRangeInt
+	return try 0 - signed otherwise panic("backend: a frame past 2 GiB")
+end 'spillSlotOffset'
+
+// copyCount is how many copies a parallel copy has.
+function copyCount(x MInstr) returns Count
+	return try x.imm as Count otherwise panic("backend: a parallel copy of fewer than no copies")
+end 'copyCount'
+
+// keepSpan puts the span of instruction k of fn at the end of out, which a pass lays out beside the instructions it writes
+// again, when fn keeps spans.
+function keepSpan(mutates out ir.SpanList, fn MirFunction, k Count)
+	if fn.keepsSpans then out.push(fn.spanAt(k))
+end 'keepSpan'
+
+// padSpans gives the instructions a pass has added since the last whose span it kept, up to count of them, no span, when
+// fn keeps spans: what allocation adds is the code of the statement whose code it is among.
+function padSpans(mutates out ir.SpanList, fn MirFunction, count Count)
+	if fn.keepsSpans 'kept'
+		while out.count() < count 'added'
+			out.push(ir.noSpan)
+		end 'added'
+	end 'kept'
+end 'padSpans'
+
+// noteSpans gives the unit the spans of the instructions of fn from from up to upTo, which it has just written as one from
+// at on, and notes where their code starts in lay.
+function noteSpans(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, from Count, upTo Count, at Count)
+	for j in from upto upTo 'each'
+		u.noteSpan(fn.spanAt(j), at: at)
+		try lay.codeAt.set(j, value: at) otherwise panic("BlockLayout.codeAt: an index past the end")
+	end 'each'
+end 'noteSpans'

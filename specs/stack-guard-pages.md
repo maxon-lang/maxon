@@ -45,6 +45,8 @@ On `wasm32-wasi` the engine owns the stack, and running out of it is wasmtime's 
 ## Tests
 
 <!-- test: error.a-recursion-among-unguarded-functions-fails-the-build -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 `__probe_descend` is tier source, so its prologue carries no stack guard and its stack never grows; a
 recursion there would run on whatever stack it was entered from until it ran off the bottom. No margin bounds
@@ -62,7 +64,7 @@ end '__probe_enter'
 function __probe_descend(depth MachineWord) returns MachineWord
 	return __probe_descend(depth + 1) + 1
 end '__probe_descend'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeDescend(depth ExitCode) returns ExitCode
 	return __probe_enter(depth)
 end 'probeDescend'
@@ -79,6 +81,8 @@ error E5004: <fragment>:7:10: '__probe_descend' has no stack guard and reaches i
 ```
 
 <!-- test: error.an-unguarded-chain-wider-than-the-guard-margin-fails-the-build -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 ⭐ **THE BOUND IS ON THE WHOLE CHAIN, NOT ON ONE FRAME.** `__probe_wide` keeps two hundred words live across
 its call to `__probe_leaf`, so its frame alone is over a kilobyte, and the chain `__probe_enter` →
@@ -295,10 +299,11 @@ function __probe_wide(n MachineWord) returns MachineWord
 	let below = __probe_leaf(n)
 	return below + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 + v16 + v17 + v18 + v19 + v20 + v21 + v22 + v23 + v24 + v25 + v26 + v27 + v28 + v29 + v30 + v31 + v32 + v33 + v34 + v35 + v36 + v37 + v38 + v39 + v40 + v41 + v42 + v43 + v44 + v45 + v46 + v47 + v48 + v49 + v50 + v51 + v52 + v53 + v54 + v55 + v56 + v57 + v58 + v59 + v60 + v61 + v62 + v63 + v64 + v65 + v66 + v67 + v68 + v69 + v70 + v71 + v72 + v73 + v74 + v75 + v76 + v77 + v78 + v79 + v80 + v81 + v82 + v83 + v84 + v85 + v86 + v87 + v88 + v89 + v90 + v91 + v92 + v93 + v94 + v95 + v96 + v97 + v98 + v99 + v100 + v101 + v102 + v103 + v104 + v105 + v106 + v107 + v108 + v109 + v110 + v111 + v112 + v113 + v114 + v115 + v116 + v117 + v118 + v119 + v120 + v121 + v122 + v123 + v124 + v125 + v126 + v127 + v128 + v129 + v130 + v131 + v132 + v133 + v134 + v135 + v136 + v137 + v138 + v139 + v140 + v141 + v142 + v143 + v144 + v145 + v146 + v147 + v148 + v149 + v150 + v151 + v152 + v153 + v154 + v155 + v156 + v157 + v158 + v159 + v160 + v161 + v162 + v163 + v164 + v165 + v166 + v167 + v168 + v169 + v170 + v171 + v172 + v173 + v174 + v175 + v176 + v177 + v178 + v179 + v180 + v181 + v182 + v183 + v184 + v185 + v186 + v187 + v188 + v189 + v190 + v191 + v192 + v193 + v194 + v195 + v196 + v197 + v198 + v199
 end '__probe_wide'
+
 function __probe_leaf(n MachineWord) returns MachineWord
 	return n + 1
 end '__probe_leaf'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeWide(depth ExitCode) returns ExitCode
 	return __probe_enter(depth)
 end 'probeWide'
@@ -315,6 +320,7 @@ error E5004: <fragment>:3:10: the unguarded chain '__probe_enter' → '__probe_w
 ```
 
 <!-- test: an-unguarded-chain-within-the-guard-margin-builds-and-runs -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The accepted twin of the two refusals above: `__probe_enter` → `__probe_leaf` is a chain of unguarded functions
 whose frames fit the 928-byte margin and that reach no function twice, so the build proves it and the program runs.
 ```maxon
@@ -326,7 +332,7 @@ end '__probe_enter'
 function __probe_leaf(n MachineWord) returns MachineWord
 	return n + 1
 end '__probe_leaf'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeDescend(depth ExitCode) returns ExitCode
 	return __probe_enter(depth)
 end 'probeDescend'
@@ -346,6 +352,7 @@ end 'main'
 ```
 
 <!-- test: a-recursion-with-a-frame-over-16-kib-on-the-main-thread-panics-with-stack-overflow -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- unsupported-targets: wasm32-wasi -->
 `deep` keeps 2600 values live across its own call, so each of its frames is over 20 KiB — wider than
 the 16 KiB guard below arm64-macOS's main-thread stack. The program starts no green thread, so the recursion
@@ -357,6 +364,7 @@ can only be red on the arm64 lanes. x64-windows gives the main thread a 1 MiB st
 On wasm32-wasi the engine owns the call stack: a recursion that outgrows it ends in wasmtime's `call stack exhausted` trap, whose exit status is the host's (3 on Windows), because a guest cannot observe how much of the engine's stack is left. The case is pinned on the native lanes.
 ```maxon
 typealias Depth = int(0 to i64.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 function sink(x Integer) returns Integer
@@ -3140,6 +3148,7 @@ Stack trace:
 ```
 
 <!-- test: a-guarded-recursion-on-a-grown-green-thread-stack-panics-with-stack-overflow -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- runs: alone -->
 ⭐ **WITH NO GUARD PAGE UNDER IT, A GREEN THREAD'S STACK OVERFLOWS AT ITS PROLOGUE GUARD.** `descend` is the
 program's own function, so every frame's prologue checks the stack, and the spawned green thread's stack is
@@ -3155,7 +3164,6 @@ function descend(depth Depth) returns Depth
 	if depth == 0 'first'
 		sleep(1)
 	end 'first'
-
 	return descend(depth + 1) + 1
 end 'descend'
 

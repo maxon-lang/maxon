@@ -1,0 +1,218 @@
+/// The ChaCha20 stream cipher (RFC 8439) with a 12-byte nonce and a 32-bit block counter.
+/// @category Crypto
+typealias ChaChaWord = bits(64)
+
+typealias ChaChaWords = Array with ChaChaWord
+
+typealias ChaChaQuad = (ChaChaWord, ChaChaWord, ChaChaWord, ChaChaWord)
+
+typealias ChaChaRotateAmount = int(7 to 16)
+
+typealias ChaChaSlot = int(0 to 15) implements ElementIndex
+
+/// The ChaCha20 block counter.
+public typealias ChaCha20Counter = int(0 to u32.max)
+
+/// Why `ChaCha20.xorKeyStream` refused a key, a nonce or a length.
+public enum ChaCha20Error implements Error
+	invalidKeyLength
+	invalidNonceLength
+	counterOverflow
+end 'ChaCha20Error'
+
+let chaChaKeyBytes = 32
+
+let chaChaNonceBytes = 12
+
+let chaChaBlockBytes = 64
+
+let chaChaBlockWords = 16
+
+let chaChaWordBytes = 4
+
+let chaChaWordBits = 32
+
+let chaChaKeyWords = 8
+
+let chaChaNonceWords = 3
+
+let chaChaDoubleRounds = 10
+
+let chaChaBlockShift = 6
+
+let chaChaCounterSlot = 12
+
+let chaChaCounterLimit = 4294967296
+
+let chaChaBitsPerByte = 8
+
+let chaChaWordMask = 0xFFFFFFFF as ChaChaWord
+
+let chaChaByteMask = 0xFF as ChaChaWord
+
+let chaChaZeroWord = 0 as ChaChaWord
+
+let chaChaConstantWords = ChaChaWords from [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+
+function chaChaRotL(v ChaChaWord, n ChaChaRotateAmount) returns ChaChaWord
+	return ((v shl n) or (v shr (chaChaWordBits - n))) and chaChaWordMask
+end 'chaChaRotL'
+
+function chaChaQuarterRound(a ChaChaWord, b ChaChaWord, c ChaChaWord, d ChaChaWord) returns ChaChaQuad
+	let a1 = (a + b) and chaChaWordMask
+	let d1 = chaChaRotL(d xor a1, n: 16)
+	let c1 = (c + d1) and chaChaWordMask
+	let b1 = chaChaRotL(b xor c1, n: 12)
+	let a2 = (a1 + b1) and chaChaWordMask
+	let d2 = chaChaRotL(d1 xor a2, n: 8)
+	let c2 = (c1 + d2) and chaChaWordMask
+	let b2 = chaChaRotL(b1 xor c2, n: 7)
+	return (a2, b2, c2, d2)
+end 'chaChaQuarterRound'
+
+function chaChaInitialState(key ByteArray, nonce ArrayView with Byte) returns ChaChaWords
+	var state = ChaChaWords.create(chaChaBlockWords, zeroed: false)
+	state.append(chaChaConstantWords)
+	for i in 0 upto chaChaKeyWords 'keyWords'
+		state.push((try key.readWord32(i * chaChaWordBytes) otherwise panic("chaChaInitialState: the key was checked to hold its words")) as ChaChaWord)
+	end 'keyWords'
+	state.push(chaChaZeroWord)
+	for i in 0 upto chaChaNonceWords 'nonceWords'
+		state.push((try nonce.readWord32(i * chaChaWordBytes) otherwise panic("chaChaInitialState: the nonce was checked to hold its words")) as ChaChaWord)
+	end 'nonceWords'
+	return state
+end 'chaChaInitialState'
+
+function chaChaRound(mutates working ChaChaWords, a ChaChaSlot, b ChaChaSlot, c ChaChaSlot, d ChaChaSlot)
+	let wa = try working.get(a) otherwise panic("chacha20: working index unreachable")
+	let wb = try working.get(b) otherwise panic("chacha20: working index unreachable")
+	let wc = try working.get(c) otherwise panic("chacha20: working index unreachable")
+	let wd = try working.get(d) otherwise panic("chacha20: working index unreachable")
+	let (ra, rb, rc, rd) = chaChaQuarterRound(wa, b: wb, c: wc, d: wd)
+	try working.set(a, value: ra) otherwise panic("chacha20: working index unreachable")
+	try working.set(b, value: rb) otherwise panic("chacha20: working index unreachable")
+	try working.set(c, value: rc) otherwise panic("chacha20: working index unreachable")
+	try working.set(d, value: rd) otherwise panic("chacha20: working index unreachable")
+end 'chaChaRound'
+
+function chaChaDoubleRound(mutates working ChaChaWords)
+	chaChaRound(working, a: 0, b: 4, c: 8, d: 12)
+	chaChaRound(working, a: 1, b: 5, c: 9, d: 13)
+	chaChaRound(working, a: 2, b: 6, c: 10, d: 14)
+	chaChaRound(working, a: 3, b: 7, c: 11, d: 15)
+	chaChaRound(working, a: 0, b: 5, c: 10, d: 15)
+	chaChaRound(working, a: 1, b: 6, c: 11, d: 12)
+	chaChaRound(working, a: 2, b: 7, c: 8, d: 13)
+	chaChaRound(working, a: 3, b: 4, c: 9, d: 14)
+end 'chaChaDoubleRound'
+
+// The working state is an Array rather than sixteen locals: a loop holding seventeen live values is
+// refused (E5001).
+function chaChaBlock(state ChaChaWords, mutates block ChaChaWords)
+	block.clear()
+	block.append(state.clone())
+	for _ in 0 upto chaChaDoubleRounds 'rounds'
+		chaChaDoubleRound(block)
+	end 'rounds'
+	for (iter, initial) in state.enumerated() 'addState'
+		let slot = iter
+		let mixed = try block.get(slot) otherwise panic("chacha20: block index unreachable")
+		try block.set(slot, value: (initial + mixed) and chaChaWordMask) otherwise panic("chacha20: block index unreachable")
+	end 'addState'
+end 'chaChaBlock'
+
+function chaChaXorBlock(mutates output ByteArray, data ArrayView with Byte, keystream ChaChaWords, blockOff ElementIndex)
+	var index = blockOff
+	for word in keystream 'eachWord'
+		for i in 0 upto chaChaWordBytes 'eachByte'
+			if index >= data.count() then return
+			let plain = data.get(index)
+			output.push(plain xor (((word shr (i * chaChaBitsPerByte)) and chaChaByteMask) as Byte))
+			index = index + 1
+		end 'eachByte'
+	end 'eachWord'
+end 'chaChaXorBlock'
+
+/// The ChaCha20 stream cipher.
+public type ChaCha20
+	/// `data` XORed with the key stream of a 32-byte `key` and a 12-byte `nonce`, starting at block
+	/// `counter`. Encryption and decryption are the same call.
+	public static function xorKeyStream(key ByteArray, nonce ArrayView with Byte, counter ChaCha20Counter, data ArrayView with Byte) returns ByteArray throws ChaCha20Error
+		if key.count() != chaChaKeyBytes then throw ChaCha20Error.invalidKeyLength
+		if nonce.count() != chaChaNonceBytes then throw ChaCha20Error.invalidNonceLength
+		let blocks = (data.count() + chaChaBlockBytes - 1) shr chaChaBlockShift
+		let firstBlock = counter as Count
+		if (firstBlock + blocks) > chaChaCounterLimit then throw ChaCha20Error.counterOverflow
+		if __Builtins.cpuHasChaCha() 'vectors'
+			// Four blocks at a time on the processor's vectors (runtime/chacha.maxon), the key stream XORed into a copy of the data.
+			var streamed = data.toArray()
+			__Builtins.chacha20Xor(streamed, 0, key, nonce, counter as Count, data)
+			return streamed
+		end 'vectors'
+		return chaChaPortable(key, nonce: nonce, counter: counter, data: data)
+	end 'xorKeyStream'
+
+	// xorKeyStreamInPlace XORs the key stream into buffer's bytes from from to until where they are, as xorKeyStream gives
+	// it for those bytes; it refuses what xorKeyStream refuses, and the range lying in buffer is what it requires.
+	export static function xorKeyStreamInPlace(key ByteArray, nonce ArrayView with Byte, counter ChaCha20Counter, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws ChaCha20Error
+		requires from <= until
+		requires until <= buffer.count()
+
+		if key.count() != chaChaKeyBytes then throw ChaCha20Error.invalidKeyLength
+		if nonce.count() != chaChaNonceBytes then throw ChaCha20Error.invalidNonceLength
+		let blocks = (until - from + chaChaBlockBytes - 1) shr chaChaBlockShift
+		if (counter as Count) + blocks > chaChaCounterLimit then throw ChaCha20Error.counterOverflow
+		if __Builtins.cpuHasChaCha() 'vectors'
+			__Builtins.chacha20XorRange(buffer, from, until, key, nonce, counter as Count)
+			return
+		end 'vectors'
+		chaChaPortableInPlace(key, nonce: nonce, counter: counter, buffer: buffer, from: from, until: until)
+	end 'xorKeyStreamInPlace'
+
+	// xorKeyStreamPortable is xorKeyStream on the portable rounds alone, the path of a processor without the vectors and of the
+	// interpreter, which a test holds the vector path to.
+	export static function xorKeyStreamPortable(key ByteArray, nonce ArrayView with Byte, counter ChaCha20Counter, data ArrayView with Byte) returns ByteArray throws ChaCha20Error
+		if key.count() != chaChaKeyBytes then throw ChaCha20Error.invalidKeyLength
+		if nonce.count() != chaChaNonceBytes then throw ChaCha20Error.invalidNonceLength
+		let blocks = (data.count() + chaChaBlockBytes - 1) shr chaChaBlockShift
+		if ((counter as Count) + blocks) > chaChaCounterLimit then throw ChaCha20Error.counterOverflow
+		return chaChaPortable(key, nonce: nonce, counter: counter, data: data)
+	end 'xorKeyStreamPortable'
+end 'ChaCha20'
+
+// chaChaPortableInPlace is the key stream of the portable rounds XORed into buffer's bytes from from to until, a block at a
+// time, where they are.
+function chaChaPortableInPlace(key ByteArray, nonce ArrayView with Byte, counter ChaCha20Counter, mutates buffer ByteArray, from ElementIndex, until ElementIndex)
+	var state = chaChaInitialState(key, nonce: nonce)
+	var keystream = ChaChaWords.create(chaChaBlockWords, zeroed: false)
+	var block = counter as Count
+	var index = from
+	while index < until 'eachBlock'
+		try state.set(chaChaCounterSlot, value: block as ChaChaWord) otherwise panic("chacha20: counter slot unreachable")
+		chaChaBlock(state, block: keystream)
+		for word in keystream 'eachWord'
+			for i in 0 upto chaChaWordBytes 'eachByte'
+				if index >= until then return
+				let streamed = ((word shr (i * chaChaBitsPerByte)) and chaChaByteMask) as Byte
+				try buffer.set(index, value: (try buffer.get(index) otherwise panic("chacha20: the range lies in the buffer")) xor streamed) otherwise panic("chacha20: the range lies in the buffer")
+				index = index + 1
+			end 'eachByte'
+		end 'eachWord'
+		block = try block + 1 otherwise panic("out of range")
+	end 'eachBlock'
+end 'chaChaPortableInPlace'
+
+// chaChaPortable is the key stream of the portable rounds XORed into the data, a block at a time.
+function chaChaPortable(key ByteArray, nonce ArrayView with Byte, counter ChaCha20Counter, data ArrayView with Byte) returns ByteArray
+	let blocks = (data.count() + chaChaBlockBytes - 1) shr chaChaBlockShift
+	let firstBlock = counter as Count
+	var state = chaChaInitialState(key, nonce: nonce)
+	var keystream = ChaChaWords.create(chaChaBlockWords, zeroed: false)
+	var output = ByteArray.create(data.count(), zeroed: false)
+	for blockIndex in 0 upto blocks 'eachBlock'
+		try state.set(chaChaCounterSlot, value: (firstBlock + blockIndex) as ChaChaWord) otherwise panic("chacha20: counter slot unreachable")
+		chaChaBlock(state, block: keystream)
+		chaChaXorBlock(output, data: data, keystream: keystream, blockOff: try blockIndex shl chaChaBlockShift otherwise panic("out of range"))
+	end 'eachBlock'
+	return output
+end 'chaChaPortable'

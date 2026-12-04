@@ -112,9 +112,11 @@ which is precisely why it goes through the same shared predicate as the loud hal
 ## Tests
 
 <!-- test: closer-case-member-in-if-condition -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -122,6 +124,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -133,6 +136,7 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -140,9 +144,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-in-while-condition -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -150,6 +156,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -164,6 +171,7 @@ function main() returns ExitCode
 	end 'spin'
 	return acc as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -171,9 +179,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-in-for-iterable -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -181,6 +191,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -193,6 +204,7 @@ function main() returns ExitCode
 	end 'each'
 	return acc as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -200,9 +212,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-as-match-scrutinee -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -210,6 +224,7 @@ end 'Kw'
 function main() returns ExitCode
 	match Kw.end 'm'
 		alpha then return 11
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 22
 		omega then return 33
 	end 'm'
@@ -220,9 +235,11 @@ end 'main'
 ```
 
 <!-- test: closer-case-member-in-match-arm-body -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -230,6 +247,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -245,6 +263,7 @@ end 'pick'
 function main() returns ExitCode
 	return pick(0) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -252,9 +271,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-in-else-if-chain -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -262,6 +283,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -276,6 +298,7 @@ function main() returns ExitCode
 		return 3
 	end 'rest'
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -283,9 +306,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-spelling-a-labelled-end-in-a-header -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -327,14 +352,12 @@ function main() returns ExitCode
 	let k = Kw.alpha
 	var i = 0 as Count
 	while k == Kw.otherwise 'loop'
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 	end 'loop'
-
 	if k == Kw.otherwise 'chk'
 		i = 9
 	end 'chk'
-
-	return (42 + i) as ExitCode
+	return try (42 + i) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -342,9 +365,11 @@ end 'main'
 ```
 
 <!-- test: closer-case-member-before-a-ternary-else -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -386,6 +411,7 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -431,10 +457,11 @@ end 'tagOf'
 function main() returns ExitCode
 	var acc = 0 as Integer
 	for i in 0 upto tagOf(Kw.for) 'each'
-		acc = acc + 10 + i
+		acc = try acc + 10 + i otherwise panic("out of range")
 	end 'each'
-	return acc as ExitCode
+	return try acc as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -442,10 +469,12 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: every-block-keyword-as-a-case-member -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	if
 	else
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	while
 	match
@@ -457,6 +486,7 @@ function tagOf(k Kw) returns Integer
 	match k 'm'
 		if then return 1
 		else then return 2
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 4
 		while then return 8
 		match then return 16
@@ -472,6 +502,7 @@ function main() returns ExitCode
 	end 'guard'
 	return sum as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -479,9 +510,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-nested-two-deep -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -489,6 +522,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -505,6 +539,7 @@ function main() returns ExitCode
 	end 'outer'
 	return total as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -512,9 +547,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-in-a-method-body-keeps-later-siblings -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -522,6 +559,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -547,6 +585,7 @@ function main() returns ExitCode
 	let h = Holder.create()
 	return h.total() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -577,7 +616,7 @@ type Holder
 	end 'create'
 
 	function total() returns Integer
-		return self.base + helper()
+		return try self.base + helper() otherwise panic("out of range")
 	end 'total'
 end 'Holder'
 
@@ -587,8 +626,9 @@ end 'helper'
 
 function main() returns ExitCode
 	let h = Holder.create()
-	return h.total() as ExitCode
+	return try h.total() as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -596,11 +636,13 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: closer-case-member-with-a-payload-binding-list -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(m Num)
 	omega
 end 'Kw'
@@ -608,6 +650,7 @@ end 'Kw'
 function tagOf(k Kw) returns Num
 	match k 'm'
 		alpha(n) then return n
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(m) then return m + 40
 		omega then return 3
 	end 'm'
@@ -638,7 +681,7 @@ end 'Kw'
 function tagOf(k Kw) returns Num
 	match k 'm'
 		alpha(n) then return n
-		while(m) then return m + 40
+		while(m) then return try m + 40 otherwise panic("out of range")
 		omega then return 3
 	end 'm'
 end 'tagOf'
@@ -656,17 +699,20 @@ end 'main'
 ```
 
 <!-- test: payload-case-member-with-two-slots-in-a-gives-arm -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(a Num, b Num)
 end 'Kw'
 
 function tagOf(k Kw) returns Num
 	return match k 'm'
 		alpha(n) gives n
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(a, b) gives a + b
 	end 'm'
 end 'tagOf'
@@ -683,12 +729,14 @@ end 'main'
 ```
 
 <!-- test: every-block-keyword-as-a-payload-carrying-case -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	if(a Num)
 	else(b Num)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(c Num)
 	while(d Num)
 	match(e Num)
@@ -700,6 +748,7 @@ function tagOf(k Kw) returns Num
 	match k 'm'
 		if(a) then return a
 		else(b) then return b
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(c) then return c
 		while(d) then return d
 		match(e) then return e
@@ -726,17 +775,20 @@ end 'main'
 ```
 
 <!-- test: constructing-a-payload-carrying-keyword-case -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(a Num, b Num)
 end 'Kw'
 
 function tagOf(k Kw) returns Num
 	match k 'm'
 		alpha(n) then return n
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(a, b) then return a + b
 	end 'm'
 end 'tagOf'
@@ -764,9 +816,9 @@ function main() returns ExitCode
 	var acc = 0 as Count
 	while ((i < 2) or (i < 0)) or false 'spin'
 		if ((i == 0) or (i == 1)) and true 'inner'
-			acc = acc + 21
+			acc = try acc + 21 otherwise panic("out of range")
 		end 'inner'
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 	end 'spin'
 	if acc == 42 'ok'
 		return 42
@@ -779,9 +831,11 @@ end 'main'
 ```
 
 <!-- test: closer-case-member-and-the-declaration-sweep -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Kw
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 end 'Kw'
@@ -789,6 +843,7 @@ end 'Kw'
 function tagOf(k Kw) returns Integer
 	match k 'm'
 		alpha then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end then return 2
 		omega then return 3
 	end 'm'
@@ -805,6 +860,7 @@ function main() returns ExitCode
 	let counter = 10
 	return (shadowing() + counter) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -867,7 +923,7 @@ enum Kw
 end 'Kw'
 
 function gives(x Idx) returns Idx
-	return x * 10
+	return try x * 10 otherwise panic("out of range")
 end 'gives'
 
 union Victim
@@ -900,6 +956,7 @@ end 'main'
 ```
 
 <!-- test: a-case-named-enum-sharing-a-line-with-the-next-case -->
+<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
 Two cases may share a line, so a case named `enum` (or `union`) followed by the next case spells a
 DECLARATION's lookaround — the keyword, then an identifier — and only the case-list context says it is a
 name. Read as a declaration it leaks an opener past the enum's `end`; the rest of the file then reads as a

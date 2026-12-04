@@ -1,0 +1,141 @@
+// A described build's dotted `version`, checked against the version field of the format it is stamped into, as maxon's
+// ProductVersion does: once, before the build, so the writer of an image is handed only components its field holds.
+
+let versionSeparator = 46 as Byte
+
+let digitZero = 48 as Byte
+
+let digitNine = 57 as Byte
+
+let decimalRadix = 10 as Count
+
+// A Windows version resource holds four components of 16 bits.
+let peVersionComponents = 4 as Count
+
+let peVersionComponentMax = 65535 as Count
+
+// A macOS LC_SOURCE_VERSION packs five components as a24.b10.c10.d10.e10.
+let machOVersionComponents = 5 as Count
+
+let machOVersionFirstMax = 16777215 as Count
+
+let machOVersionRestMax = 1023 as Count
+
+// VersionLayout is one format's version field: its name as a reader knows it, and the largest value each component holds, in
+// order, as many as the field has components.
+type VersionLayout
+	var name as String
+	var limits as project.CountList
+
+	static function make(consumes name String, consumes limits project.CountList) returns VersionLayout
+		return VersionLayout{name: name, limits: limits}
+	end 'make'
+end 'VersionLayout'
+
+// VersionStampSite is where a format's executable carries a product version: a field of a layout, or none (an ELF).
+union VersionStampSite
+	field(layout VersionLayout)
+	noField
+end 'VersionStampSite'
+
+function versionStampSiteOf(format ast.ImageFormat) returns VersionStampSite
+	return match format 'format'
+		pe gives VersionStampSite.field(VersionLayout.make("a Windows version resource", limits: repeated(peVersionComponentMax, count: peVersionComponents)))
+		machO gives VersionStampSite.field(machOLayout())
+		elf gives VersionStampSite.noField
+	end 'format'
+end 'versionStampSiteOf'
+
+function machOLayout() returns VersionLayout
+	var limits = project.CountList.create(0)
+	limits.push(machOVersionFirstMax)
+	limits.append(repeated(machOVersionRestMax, count: machOVersionComponents - 1))
+	return VersionLayout.make("a macOS LC_SOURCE_VERSION", limits: limits)
+end 'machOLayout'
+
+function repeated(value Count, count Count) returns project.CountList
+	var out = project.CountList.create(0)
+	for _ in 0 upto count 'each'
+		out.push(value)
+	end 'each'
+	return out
+end 'repeated'
+
+// ProductVersion is the components a dotted version stamps into a target's executable, or what is wrong with it, as maxon's
+// ProductVersionError says it.
+union ProductVersion
+	stamped(components project.CountList)
+	notANumber(component String)
+	doesNotFit(component String, position Count, limit Count, fieldName String)
+	tooManyComponents(count Count, held Count, fieldName String)
+
+	function isStamped() returns bool
+		return match self 'version'
+			stamped(_) gives true
+			notANumber(_) gives false
+			doesNotFit(_, _, _, _) gives false
+			tooManyComponents(_, _, _) gives false
+		end 'version'
+	end 'isStamped'
+
+	// components are the components of a version that can be stamped.
+	function components() returns project.CountList
+		return match self 'version'
+			stamped(fitted) gives fitted.clone()
+			notANumber(_) panic("manifest: a version that is not a number has no components")
+			doesNotFit(_, _, _, _) panic("manifest: a version that does not fit has no components")
+			tooManyComponents(_, _, _) panic("manifest: a version of too many components has no components")
+		end 'version'
+	end 'components'
+end 'ProductVersion'
+
+// productVersionFor is the components dotted stamps into the executable of target: none for an unversioned build or a format
+// with no version field. A component that is not a number is refused on every target, since it is no version whether or not
+// the target stamps one.
+function productVersionFor(dotted String, target ast.Target) returns ProductVersion
+	if dotted == "" then return ProductVersion.stamped(project.CountList.create(0))
+	let components = project.splitAtByte(dotted, separator: versionSeparator)
+	for component in components 'numerals'
+		if not isDecimalNumeral(component) then return ProductVersion.notANumber(component.clone())
+	end 'numerals'
+	return match versionStampSiteOf(ast.imageFormatOf(target.system)) 'site'
+		field(layout) gives componentsFitting(components, layout: layout)
+		noField gives ProductVersion.stamped(project.CountList.create(0))
+	end 'site'
+end 'productVersionFor'
+
+function componentsFitting(components ast.StringList, layout VersionLayout) returns ProductVersion
+	if components.count() > layout.limits.count() 'tooMany'
+		return ProductVersion.tooManyComponents(components.count(), held: layout.limits.count(), fieldName: layout.name.clone())
+	end 'tooMany'
+	var fitted = project.CountList.create(0)
+	for i in 0 upto components.count() 'components'
+		let component = components.get(i)
+		let limit = layout.limits.get(i)
+		var value = 0 as Count
+		for b in component.toByteArray() 'digits'
+			value = try value * decimalRadix + (b - digitZero) as Count otherwise panic("manifest: a version component past the range of a count")
+			if value > limit then return ProductVersion.doesNotFit(component.clone(), position: i + 1, limit: limit, fieldName: layout.name.clone())
+		end 'digits'
+		fitted.push(value)
+	end 'components'
+	return ProductVersion.stamped(fitted)
+end 'componentsFitting'
+
+function isDecimalNumeral(text String) returns bool
+	if text == "" then return false
+	for b in text.toByteArray() 'digits'
+		if b < digitZero or b > digitNine then return false
+	end 'digits'
+	return true
+end 'isDecimalNumeral'
+
+// versionProblem is the predicate of the sentence about a version that cannot be stamped, maxon's productVersionProblem.
+function versionProblem(version ProductVersion) returns String
+	return match version 'problem'
+		stamped(_) panic("manifest: a version that can be stamped has no problem")
+		notANumber(component) gives "component `{component}` is not a number"
+		doesNotFit(component, position, limit, fieldName) gives "component `{component}` does not fit {fieldName}, whose component {position} holds 0 to {limit}"
+		tooManyComponents(count, held, fieldName) gives "has {count} components, and {fieldName} holds {held}"
+	end 'problem'
+end 'versionProblem'

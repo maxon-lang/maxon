@@ -1,0 +1,149 @@
+// Every answer carries a Date field (RFC 9110 §6.6.1: an origin server with a clock sends one in each 2xx, 3xx and 4xx answer,
+// and may in a 5xx): the second the answer was made in, as an IMF-fixdate (§5.6.7), here checked against the wall clock read
+// before and after the request. A handler's answer, a fail, the answer to a HEAD and a refusal by the connection each carry
+// it, after the status line; a 100 Continue does not. The cases are Http11Probe's COMP-DATE-HEADER and COMP-DATE-FORMAT.
+// native-only
+//> a 200: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 14\r\n\r\nGET / HTTP/1.1HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+//> its dates: the second it was made in, twice
+//> a HEAD: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 15\r\nConnection: close\r\n\r\n
+//> its date: the second it was made in, once
+//> a 400: HTTP/1.1 400 Bad Request\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+//> its date: the second it was made in, once
+//> stopped
+function shown(text String) returns String
+	return undated(text).replace("\r\n", with: "\\r\\n")
+end 'shown'
+
+// undated is text with the value of each Date field that is an IMF-fixdate, the second its answer was made in, as <date>.
+function undated(text String) returns String
+	let count = text.byteLength()
+	var kept = ""
+	var done = 0 as Count
+	var at = 0 as Count
+	while (try at + 35 otherwise count) <= count 'scan'
+		if text.sliceBytes(at, endPos: try at + 6 otherwise count) == "Date: " and isFixdate(text.sliceBytes(try at + 6 otherwise count, endPos: try at + 35 otherwise count)) 'date'
+			kept = "{kept}{text.sliceBytes(done, endPos: try at + 6 otherwise count)}<date>"
+			at = try at + 35 otherwise count
+			done = at
+		end 'date' else 'other'
+			at = try at + 1 otherwise count
+		end 'other'
+	end 'scan'
+	return "{kept}{text.sliceBytes(done, endPos: count)}"
+end 'undated'
+
+// isFixdate is whether a value has an IMF-fixdate's shape, `Sun, 06 Nov 1994 08:49:37 GMT`.
+function isFixdate(value String) returns bool
+	return value.byteLength() == 29 and value.byteAt(3) == 44 and value.byteAt(19) == 58 and value.byteAt(22) == 58 and value.sliceBytes(25, endPos: 29) == " GMT"
+end 'isFixdate'
+
+// readToEnd reads what the server sends until it closes the connection, as it was sent.
+function readToEnd(mutates client TcpClient) returns String
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try client.readSome(4096) otherwise return "{String.from(all)} [the read failed]"
+		if chunk.isEmpty() then break 'reading'
+		all.append(chunk)
+	end 'reading'
+	return String.from(all)
+end 'readToEnd'
+
+function answerTo(port NetworkPort, request String) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "no connection"
+	try client.setReadDeadline(5000) otherwise ignore
+	_ = try client.send(request) otherwise 0
+	let answer = readToEnd(client)
+	try client.close() otherwise ignore
+	return answer
+end 'answerTo'
+
+// The content type of the answers: maxon's text/plain, with no charset.
+let PlainText = HttpFieldValue from "text/plain"
+
+// Echo answers each request with its request line, and a request for /missing with a 404, by fail.
+type Echo implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		if exchange.request.target() == "/missing" then return exchange.fail(StatusCode.notFound)
+		let line = "{methodName(exchange.request.method)} {exchange.request.target()} HTTP/1.{exchange.request.minorVersion}"
+		return exchange.respondWith(StatusCode.ok, body: line, contentType: PlainText)
+	end 'handle'
+end 'Echo'
+
+function methodName(method HttpMethod) returns String
+	return match method 'method'
+		get gives "GET"
+		post gives "POST"
+		put gives "PUT"
+		delete gives "DELETE"
+		head gives "HEAD"
+		patch gives "PATCH"
+		options gives "OPTIONS"
+	end 'method'
+end 'methodName'
+
+// The names of an IMF-fixdate's days of the week, from Sunday, and of its months.
+let DayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+let MonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+// fixdate is the IMF-fixdate of a second since 1970, made from the library's calendar.
+function fixdate(second Count) returns String
+	let days = second / 86400
+	let inDay = second mod 86400
+	let date = CivilDate.fromDays(days as UnixDays)
+	let weekday = (days + 4) mod 7
+	let month = (date.month as Count) - 1
+	return "{try DayNames.get(weekday) otherwise panic("DayNames: index out of range")}, {date.day:02} {try MonthNames.get(month) otherwise panic("MonthNames: index out of range")} {date.year:04} {inDay / 3600:02}:{inDay mod 3600 / 60:02}:{inDay mod 60:02} GMT"
+end 'fixdate'
+
+// datesIn says whether each Date field of an answer is one of the seconds from `before` to `after`, and how many there are.
+function datesIn(answer String, before Count, after Count) returns String
+	let count = answer.byteLength()
+	var seen = 0 as Count
+	var at = 0 as Count
+	while (try at + 35 otherwise count) <= count 'scan'
+		if answer.sliceBytes(at, endPos: try at + 6 otherwise count) == "Date: " 'date'
+			let value = answer.sliceBytes(try at + 6 otherwise count, endPos: try at + 35 otherwise count)
+			var made = false
+			for second in before upto (try after + 1 otherwise after) 'seconds'
+				if fixdate(second) == value then made = true
+			end 'seconds'
+			if not made then return "{value}, not a second from {fixdate(before)} to {fixdate(after)}"
+			seen = try seen + 1 otherwise seen
+		end 'date'
+		at = try at + 1 otherwise count
+	end 'scan'
+	return "the second it was made in, {"twice" if seen == 2 else "once" if seen == 1 else "{seen} times"}"
+end 'datesIn'
+
+function now() returns Count
+	return try WallClock.nowUnixSeconds() as Count otherwise 0
+end 'now'
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	let serving = server.serve(freeze(Echo.create()), config: ServerConfig.create())
+	var before = now()
+	let ok = answerTo(port, request: "GET / HTTP/1.1\r\nHost: 127.0.0.1:18083\r\n\r\nGET /missing HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+	var after = now()
+	print("a 200: {shown(ok)}\n")
+	print("its dates: {datesIn(ok, before: before, after: after)}\n")
+	before = now()
+	let head = answerTo(port, request: "HEAD / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+	after = now()
+	print("a HEAD: {shown(head)}\n")
+	print("its date: {datesIn(head, before: before, after: after)}\n")
+	before = now()
+	let refused = answerTo(port, request: "GET / HTTP/1.1\r\nHost: a b\r\n\r\n")
+	after = now()
+	print("a 400: {shown(refused)}\n")
+	print("its date: {datesIn(refused, before: before, after: after)}\n")
+	serving.stop(1000)
+	print("stopped\n")
+	return 0
+end 'main'

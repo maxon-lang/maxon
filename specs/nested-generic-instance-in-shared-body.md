@@ -27,8 +27,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -36,12 +36,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -54,12 +54,12 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function run() returns Tally
-		let g = Nested.create(CellA.create(self.left))
+	function run() returns Tally where A implements Copyable
+		var g = Nested.create(CellA.create(self.left))
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -89,15 +89,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -105,12 +105,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -123,12 +123,12 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function run() returns Tally
-		let g = Nested.create(CellA.create(self.left))
+	function run() returns Tally where A implements Copyable
+		var g = Nested.create(CellA.create(self.left))
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -157,7 +157,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -166,8 +166,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -175,12 +175,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -193,12 +193,12 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function run() returns Tally
-		let g = Nested.create(CellA.create(self.left))
+	function run() returns Tally where A implements Copyable
+		var g = Nested.create(CellA.create(self.left))
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -227,8 +227,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -236,12 +236,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -255,12 +255,12 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function run() returns Tally
-		let g = Nested.create(CellCell.create(CellA.create(self.left)))
+	function run() returns Tally where A implements Copyable
+		var g = Nested.create(CellCell.create(CellA.create(self.left)))
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -290,15 +290,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -306,12 +306,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -325,12 +325,12 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function run() returns Tally
-		let g = Nested.create(CellCell.create(CellA.create(self.left)))
+	function run() returns Tally where A implements Copyable
+		var g = Nested.create(CellCell.create(CellA.create(self.left)))
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -359,7 +359,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -368,8 +368,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -377,12 +377,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -396,12 +396,12 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function run() returns Tally
-		let g = Nested.create(CellCell.create(CellA.create(self.left)))
+	function run() returns Tally where A implements Copyable
+		var g = Nested.create(CellCell.create(CellA.create(self.left)))
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -430,8 +430,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -439,12 +439,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -457,16 +457,16 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellA.create(self.left))
 	end 'build'
 
-	function run() returns Tally
-		let g = self.build()
+	function run() returns Tally where A implements Copyable
+		var g = self.build()
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -496,15 +496,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -512,12 +512,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -530,16 +530,16 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellA.create(self.left))
 	end 'build'
 
-	function run() returns Tally
-		let g = self.build()
+	function run() returns Tally where A implements Copyable
+		var g = self.build()
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -568,7 +568,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -577,8 +577,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -586,12 +586,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -604,16 +604,16 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellA.create(self.left))
 	end 'build'
 
-	function run() returns Tally
-		let g = self.build()
+	function run() returns Tally where A implements Copyable
+		var g = self.build()
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -642,8 +642,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -651,12 +651,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -670,16 +670,16 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellCell.create(CellA.create(self.left)))
 	end 'build'
 
-	function run() returns Tally
-		let g = self.build()
+	function run() returns Tally where A implements Copyable
+		var g = self.build()
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -709,15 +709,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -725,12 +725,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -744,16 +744,16 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellCell.create(CellA.create(self.left)))
 	end 'build'
 
-	function run() returns Tally
-		let g = self.build()
+	function run() returns Tally where A implements Copyable
+		var g = self.build()
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -782,7 +782,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -791,8 +791,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -800,12 +800,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -819,16 +819,16 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellCell.create(CellA.create(self.left)))
 	end 'build'
 
-	function run() returns Tally
-		let g = self.build()
+	function run() returns Tally where A implements Copyable
+		var g = self.build()
 		g.bump(1)
 		return g.total()
 	end 'run'
@@ -857,8 +857,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -866,12 +866,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -884,11 +884,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var slot as Nested
 
-	static function create(left A) returns Self
+	static function create(left A) returns Self where A implements Copyable
 		return Self{slot: Nested.create(CellA.create(left))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		self.slot.bump(1)
 		return self.slot.total()
 	end 'run'
@@ -897,7 +897,7 @@ end 'Wrap'
 typealias Held = Wrap with String
 
 function main() returns ExitCode
-	let w = Held.create("alpha beta gamma delta epsilon zeta")
+	var w = Held.create("alpha beta gamma delta epsilon zeta")
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -918,15 +918,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -934,12 +934,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -952,11 +952,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var slot as Nested
 
-	static function create(left A) returns Self
+	static function create(left A) returns Self where A implements Copyable
 		return Self{slot: Nested.create(CellA.create(left))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		self.slot.bump(1)
 		return self.slot.total()
 	end 'run'
@@ -965,7 +965,7 @@ end 'Wrap'
 typealias Held = Wrap with Pad
 
 function main() returns ExitCode
-	let w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
+	var w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -985,7 +985,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -994,8 +994,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1003,12 +1003,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1021,11 +1021,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var slot as Nested
 
-	static function create(left A) returns Self
+	static function create(left A) returns Self where A implements Copyable
 		return Self{slot: Nested.create(CellA.create(left))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		self.slot.bump(1)
 		return self.slot.total()
 	end 'run'
@@ -1034,7 +1034,7 @@ end 'Wrap'
 typealias Held = Wrap with NameArray
 
 function main() returns ExitCode
-	let w = Held.create(names())
+	var w = Held.create(names())
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1054,8 +1054,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1063,12 +1063,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1082,11 +1082,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var slot as Nested
 
-	static function create(left A) returns Self
+	static function create(left A) returns Self where A implements Copyable
 		return Self{slot: Nested.create(CellCell.create(CellA.create(left)))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		self.slot.bump(1)
 		return self.slot.total()
 	end 'run'
@@ -1095,7 +1095,7 @@ end 'Wrap'
 typealias Held = Wrap with String
 
 function main() returns ExitCode
-	let w = Held.create("alpha beta gamma delta epsilon zeta")
+	var w = Held.create("alpha beta gamma delta epsilon zeta")
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1116,15 +1116,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1132,12 +1132,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1151,11 +1151,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var slot as Nested
 
-	static function create(left A) returns Self
+	static function create(left A) returns Self where A implements Copyable
 		return Self{slot: Nested.create(CellCell.create(CellA.create(left)))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		self.slot.bump(1)
 		return self.slot.total()
 	end 'run'
@@ -1164,7 +1164,7 @@ end 'Wrap'
 typealias Held = Wrap with Pad
 
 function main() returns ExitCode
-	let w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
+	var w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1184,7 +1184,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -1193,8 +1193,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1202,12 +1202,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1221,11 +1221,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var slot as Nested
 
-	static function create(left A) returns Self
+	static function create(left A) returns Self where A implements Copyable
 		return Self{slot: Nested.create(CellCell.create(CellA.create(left)))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		self.slot.bump(1)
 		return self.slot.total()
 	end 'run'
@@ -1234,7 +1234,7 @@ end 'Wrap'
 typealias Held = Wrap with NameArray
 
 function main() returns ExitCode
-	let w = Held.create(names())
+	var w = Held.create(names())
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1254,8 +1254,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1263,12 +1263,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1282,11 +1282,11 @@ type Wrap uses A
 	var left as A
 	var slot as Nested
 
-	static function create(left A) returns Self
-		return Self{left: left, slot: Nested.create(CellA.create(left))}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone(), slot: Nested.create(CellA.create(left))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally where A implements Copyable
 		self.slot = Nested.create(CellA.create(self.left))
 		self.slot.bump(1)
 		return self.slot.total()
@@ -1296,7 +1296,7 @@ end 'Wrap'
 typealias Held = Wrap with String
 
 function main() returns ExitCode
-	let w = Held.create("alpha beta gamma delta epsilon zeta")
+	var w = Held.create("alpha beta gamma delta epsilon zeta")
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1317,15 +1317,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1333,12 +1333,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1352,11 +1352,11 @@ type Wrap uses A
 	var left as A
 	var slot as Nested
 
-	static function create(left A) returns Self
-		return Self{left: left, slot: Nested.create(CellA.create(left))}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone(), slot: Nested.create(CellA.create(left))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally where A implements Copyable
 		self.slot = Nested.create(CellA.create(self.left))
 		self.slot.bump(1)
 		return self.slot.total()
@@ -1366,7 +1366,7 @@ end 'Wrap'
 typealias Held = Wrap with Pad
 
 function main() returns ExitCode
-	let w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
+	var w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1386,7 +1386,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -1395,8 +1395,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1404,12 +1404,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1423,11 +1423,11 @@ type Wrap uses A
 	var left as A
 	var slot as Nested
 
-	static function create(left A) returns Self
-		return Self{left: left, slot: Nested.create(CellA.create(left))}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone(), slot: Nested.create(CellA.create(left))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally where A implements Copyable
 		self.slot = Nested.create(CellA.create(self.left))
 		self.slot.bump(1)
 		return self.slot.total()
@@ -1437,7 +1437,7 @@ end 'Wrap'
 typealias Held = Wrap with NameArray
 
 function main() returns ExitCode
-	let w = Held.create(names())
+	var w = Held.create(names())
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1457,8 +1457,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1466,12 +1466,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1486,11 +1486,11 @@ type Wrap uses A
 	var left as A
 	var slot as Nested
 
-	static function create(left A) returns Self
-		return Self{left: left, slot: Nested.create(CellCell.create(CellA.create(left)))}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone(), slot: Nested.create(CellCell.create(CellA.create(left)))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally where A implements Copyable
 		self.slot = Nested.create(CellCell.create(CellA.create(self.left)))
 		self.slot.bump(1)
 		return self.slot.total()
@@ -1500,7 +1500,7 @@ end 'Wrap'
 typealias Held = Wrap with String
 
 function main() returns ExitCode
-	let w = Held.create("alpha beta gamma delta epsilon zeta")
+	var w = Held.create("alpha beta gamma delta epsilon zeta")
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1521,15 +1521,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1537,12 +1537,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1557,11 +1557,11 @@ type Wrap uses A
 	var left as A
 	var slot as Nested
 
-	static function create(left A) returns Self
-		return Self{left: left, slot: Nested.create(CellCell.create(CellA.create(left)))}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone(), slot: Nested.create(CellCell.create(CellA.create(left)))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally where A implements Copyable
 		self.slot = Nested.create(CellCell.create(CellA.create(self.left)))
 		self.slot.bump(1)
 		return self.slot.total()
@@ -1571,7 +1571,7 @@ end 'Wrap'
 typealias Held = Wrap with Pad
 
 function main() returns ExitCode
-	let w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
+	var w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1591,7 +1591,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -1600,8 +1600,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1609,12 +1609,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1629,11 +1629,11 @@ type Wrap uses A
 	var left as A
 	var slot as Nested
 
-	static function create(left A) returns Self
-		return Self{left: left, slot: Nested.create(CellCell.create(CellA.create(left)))}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone(), slot: Nested.create(CellCell.create(CellA.create(left)))}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally where A implements Copyable
 		self.slot = Nested.create(CellCell.create(CellA.create(self.left)))
 		self.slot.bump(1)
 		return self.slot.total()
@@ -1643,7 +1643,7 @@ end 'Wrap'
 typealias Held = Wrap with NameArray
 
 function main() returns ExitCode
-	let w = Held.create(names())
+	var w = Held.create(names())
 	print("{w.run()}\n")
 	return 0
 end 'main'
@@ -1663,8 +1663,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1672,12 +1672,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1690,11 +1690,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellA.create(self.left))
 	end 'build'
 end 'Wrap'
@@ -1703,7 +1703,7 @@ typealias Held = Wrap with String
 
 function main() returns ExitCode
 	let w = Held.create("alpha beta gamma delta epsilon zeta")
-	let g = w.build()
+	var g = w.build()
 	g.bump(1)
 	print("{g.total()}\n")
 	return 0
@@ -1725,15 +1725,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1741,12 +1741,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1759,11 +1759,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellA.create(self.left))
 	end 'build'
 end 'Wrap'
@@ -1772,7 +1772,7 @@ typealias Held = Wrap with Pad
 
 function main() returns ExitCode
 	let w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
-	let g = w.build()
+	var g = w.build()
 	g.bump(1)
 	print("{g.total()}\n")
 	return 0
@@ -1793,7 +1793,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -1802,8 +1802,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1811,12 +1811,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1829,11 +1829,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellA
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellA.create(self.left))
 	end 'build'
 end 'Wrap'
@@ -1842,7 +1842,7 @@ typealias Held = Wrap with NameArray
 
 function main() returns ExitCode
 	let w = Held.create(names())
-	let g = w.build()
+	var g = w.build()
 	g.bump(1)
 	print("{g.total()}\n")
 	return 0
@@ -1863,8 +1863,8 @@ typealias Tally = int(0 to u64.max)
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1872,12 +1872,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1891,11 +1891,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellCell.create(CellA.create(self.left)))
 	end 'build'
 end 'Wrap'
@@ -1904,7 +1904,7 @@ typealias Held = Wrap with String
 
 function main() returns ExitCode
 	let w = Held.create("alpha beta gamma delta epsilon zeta")
-	let g = w.build()
+	var g = w.build()
 	g.bump(1)
 	print("{g.total()}\n")
 	return 0
@@ -1926,15 +1926,15 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1942,12 +1942,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -1961,11 +1961,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellCell.create(CellA.create(self.left)))
 	end 'build'
 end 'Wrap'
@@ -1974,7 +1974,7 @@ typealias Held = Wrap with Pad
 
 function main() returns ExitCode
 	let w = Held.create(Pad.create("alpha beta gamma delta epsilon zeta"))
-	let g = w.build()
+	var g = w.build()
 	g.bump(1)
 	print("{g.total()}\n")
 	return 0
@@ -1995,7 +1995,7 @@ typealias Tally = int(0 to u64.max)
 typealias NameArray = Array with String
 
 function names() returns NameArray
-	let result = NameArray.create(0)
+	var result = NameArray.create(0)
 	result.push("alpha beta gamma delta epsilon zeta")
 	result.push("alpha beta gamma delta epsilon zeta two")
 	return result
@@ -2004,8 +2004,8 @@ end 'names'
 type Cell uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -2013,12 +2013,12 @@ type Gen uses T
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function bump(by Tally)
-		self.seen = self.seen + by
+	function bump(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'bump'
 
 	function total() returns Tally
@@ -2032,11 +2032,11 @@ type Wrap uses A
 	typealias Nested = Gen with CellCell
 	var left as A
 
-	static function create(left A) returns Self
-		return Self{left: left}
+	static function create(left A) returns Self where A implements Copyable
+		return Self{left: left.clone()}
 	end 'create'
 
-	function build() returns Nested
+	function build() returns Nested where A implements Copyable
 		return Nested.create(CellCell.create(CellA.create(self.left)))
 	end 'build'
 end 'Wrap'
@@ -2045,7 +2045,7 @@ typealias Held = Wrap with NameArray
 
 function main() returns ExitCode
 	let w = Held.create(names())
-	let g = w.build()
+	var g = w.build()
 	g.bump(1)
 	print("{g.total()}\n")
 	return 0

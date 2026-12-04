@@ -1,0 +1,459 @@
+export let usageExitCode = 2 as ExitCode
+
+let diagnosticsExitCode = 1 as ExitCode
+
+let irExtension = ".ir"
+
+let mapExtension = ".map"
+
+// scriptExtension ends a first argument that is a program to run, as maxon's: `maxon hello.maxon a b` is `maxon execute hello.maxon a b`,
+// which is what a kernel hands the interpreter of a file whose first line is `#!/usr/bin/env maxon`.
+let scriptExtension = ".maxon"
+
+// usage is what a command's own refusal of its arguments prints after it: its usage line and where its options are listed.
+export function usage(command String) returns String
+	return "{commandline.usageOf(command)}\nRun `{commandline.programName} {commandline.helpCommandName} {command}` for its options.\n"
+end 'usage'
+
+// Options say how a program is compiled to an executable.
+type Options
+	// emitIr writes the IR of every function beside the executable, as <output>.ir.
+	var emitIr as bool
+	// keepsIrText keeps the text of that IR (ir.moduleIrText) in what the compile generated, for a test of the IR to read without a file; it is for a compile without the build cache, as a test is.
+	var keepsIrText as bool
+	// verifyIr checks the IR of every function with the verifier before any code is made.
+	var verifyIr as bool
+	// emitMap writes the map of the executable's code symbols beside it, as <output>.map.
+	var emitMap as bool
+	// countAllocations makes the executable count its live heap boxes and fail at exit if any is left.
+	var countAllocations as bool
+	// countsBoundsTests makes the executable count the bounds tests it runs and write the count on standard error after main.
+	var countsBoundsTests as bool
+	// honoursHashEnvironment makes the executable, or the interpreter's run, read MAXON_HASH_SEED and MAXON_HASH_TIER
+	// (--hash-env, which the runners imply); without it the program draws its hash seed and takes the processor's tier.
+	var honoursHashEnvironment as bool
+	// preemptsFast makes the executable's monitor stop its green threads a hundred times as often (--fast-preemption).
+	var preemptsFast as bool
+	// debugStream builds an executable that writes the events of __DebugStream to the ring of a monitor's shared segment
+	// (--debugstream, README "The debug stream").
+	var debugStream as bool
+	// debugInfo writes the executable's debug info beside it, as <output>.mxdbg (README, "Debug info").
+	var debugInfo as bool
+	// timings prints the time of each stage and of the slowest modules on standard error when the compile ends.
+	var timings as bool
+	// trace is the file that the timeline of a build or check's tasks is written to, or nothing.
+	var trace as String
+	// keepsLowered keeps the IR as lowered, before the optimizer changes it for codegen, for the interpreter to run after
+	// the executable is made, as a test does.
+	var keepsLowered as bool
+	// reversesModules runs the modules of each stage in another order that keeps each after the modules it names, which
+	// shows that what a compile makes does not depend on that order.
+	var reversesModules as bool
+	// verifiesReads names the task that reads a type or function entry that is the product of a stage it did not wait on,
+	// which is a fault of the task graph.
+	var verifiesReads as bool
+	// runsTests makes the compile one of tests: the modules under testsUnder are read with their files of tests, which are
+	// lowered with them, only they and the modules they name are compiled past the resolve, and the executable, whose entry
+	// calls each test, is run when the compile ends, unless compilesTestsOnly, which makes the executable for the target,
+	// through code generation, and runs nothing.
+	var runsTests as bool
+	var testsUnder as String
+	var compilesTestsOnly as bool
+	// includesManual makes a compile of tests read the files of tests that are run by hand (project.isManualTestFile) as well,
+	// which a compile that runs none (compilesTestsOnly) reads anyway.
+	var includesManual as bool
+	// minted are the reserved names that the compiler's own source declares, each as the name of the file that declares it, a
+	// line break and the name: what the staged tree of a run of `test` generates (testrun.mintedNames).
+	var minted as ast.StringList
+	// stagedFrom is the root of the project that a compile of tests compiles a staged copy of (testrun.maxon), or empty.
+	var stagedFrom as String
+	// checksTests makes a check read every module's files of tests with its source, so that they are held to the same rules.
+	var checksTests as bool
+	// generatesCode makes a check carry every function of its modules, and every instance they need, through lowering, the
+	// optimizer and the back end for the target, as maxon's check-stdlib does, so that what no program reaches is compiled too;
+	// it links nothing and writes no file.
+	var generatesCode as bool
+	// cacheDir is the build cache's directory, or nothing for a compile that uses none; compiler is the digest of the compiler
+	// that every key holds; verifiesCache compiles every module and holds what it makes to the entries the cache has.
+	var cacheDir as String
+	var compiler as table.Digest
+	var verifiesCache as bool
+	// speculates lets the compile take a module's summary from before it is lowered (CacheSetup.speculates).
+	var speculates as bool
+	// target is the platform the executable is made for, and whose branches of a #if the compile reads.
+	var target as ast.Target
+	// stagesInLibrary compiles the program's modules in the library tier, as maxon's spec runner compiles a case marked
+	// `tier: stdlib`: they may name maxon's raw surface.
+	var stagesInLibrary as bool
+	// stagedModule is the path of the library module that a program staged in the library is compiled in (ast.Module.stagedModule),
+	// or "".
+	var stagedModule as String
+	// sharesLibrary compiles the program on the library that the run's shared runtime holds checked and compiled, after
+	// the runtime, instead of adding the library's modules to the program; the options that SharedRuntime.prepare is given
+	// ask it to compile the library, with its IR as lowered where keepsLowered.
+	var sharesLibrary as bool
+	// reportsAll makes the check report, as `fix` needs, every error it meets: past the errors that halt a body
+	// (diag.codeHalts), and in the stages of the check that run past a failure, as a compile reports them.
+	var reportsAll as bool
+	// reportsOwners makes the check report what the owner analysis finds (check.Checker.reportsOwners), as a fix that writes
+	// the ends of owners needs: `rewrite --owners` and the fix of the spec tests.
+	var reportsOwners as bool
+	// reachesAlso are the library modules, by their paths below the library's root, that the compile reaches whatever the
+	// program writes: those that the retry of a failed compile adds, where it found a name the program wrote that they hide
+	// (hiddenModules). A compile with any is the retry, which is not retried.
+	var reachesAlso as ast.StringList
+	// entry is the function the program starts in: main, or the target of a project file that a build runs (maxon-bin/projectfile).
+	var entry as ast.ProgramEntry
+	// keepsRunning makes a build return to its caller when it ends, where it would exit at once: a build that a build of a
+	// project file runs before or after it.
+	var keepsRunning as bool
+	// productVersion is the version's components that a described build stamps its executable with (backend.ImageStamp), none for an
+	// unversioned build; it changes only the link, so no key of the cache holds it.
+	var productVersion as project.CountList
+	// defines are the defines of the build, in order, a described build's before the command line's, so that a later one of a
+	// name wins (bindDefines).
+	var defines as projectfile.Defines
+	// home is where the compiler's runtime, library and own source are (ast.Home), which every project of the compile holds.
+	var home as ast.Home
+
+	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
+	static function new(consumes home ast.Home) returns Options
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
+	end 'new'
+
+	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
+	function timesTasks() returns bool
+		return timings or trace != ""
+	end 'timesTasks'
+end 'Options'
+
+// run is the compiler's command line; args holds the program's own name first, as CommandLine.args() gives it. As maxon's, the
+// first word that names a command is the command and the options may stand anywhere after the program's name; what follows the
+// word execute, or commandline.programArgumentsMark, is a program's. A line with an option that the command does not take, or
+// that no command takes, is refused before anything runs (commandline.refusesCommandLine).
+export function run(args Array with String) returns ExitCode
+	var options = Options.new(project.findHome())
+	var command = ""
+	var words = StringArray.create(0)
+	var seen = StringArray.create(0)
+	var output = ""
+	var unknownTarget = ""
+	var malformedDefine = ""
+	var programArguments = false
+	for i in 1 upto args.count() 'arguments'
+		let arg = args.get(i)
+		if programArguments 'program'
+			words.push(arg.clone())
+		end 'program' else if i == 1 and arg.endsWith(scriptExtension) 'script'
+			command = commandline.executeCommandName.clone()
+			programArguments = true
+			words.push(arg.clone())
+		end 'script' else if arg == commandline.programArgumentsMark 'mark'
+			programArguments = true
+			words.push(arg.clone())
+		end 'mark' else if command == "" and commandline.isCommandWord(arg) 'command'
+			command = arg.clone()
+			programArguments = command == commandline.executeCommandName
+		end 'command' else if not commandline.isOption(arg) 'word'
+			words.push(arg.clone())
+		end 'word' else 'option'
+			seen.push(arg.clone())
+			if arg == commandline.emitIrFlag 'emitIr'
+				options.emitIr = true
+			end 'emitIr' else if arg == commandline.verifyIrFlag 'verifyIr'
+				options.verifyIr = true
+			end 'verifyIr' else if arg == commandline.emitMapFlag 'emitMap'
+				options.emitMap = true
+			end 'emitMap' else if arg == commandline.countAllocationsFlag 'count'
+				options.countAllocations = true
+			end 'count' else if arg == commandline.countBoundsTestsFlag 'countBounds'
+				options.countsBoundsTests = true
+			end 'countBounds' else if arg == commandline.hashEnvironmentFlag 'hashEnvironment'
+				options.honoursHashEnvironment = true
+			end 'hashEnvironment' else if arg == commandline.fastPreemptionFlag 'fastPreemption'
+				options.preemptsFast = true
+			end 'fastPreemption' else if arg == commandline.debugStreamFlag 'debugStream'
+				options.debugStream = true
+			end 'debugStream' else if arg == commandline.debugInfoFlag 'debugInfo'
+				options.debugInfo = true
+			end 'debugInfo' else if arg == commandline.noDebugInfoFlag 'noDebugInfo'
+				options.debugInfo = false
+			end 'noDebugInfo' else if arg == commandline.reverseModulesFlag 'reverse'
+				options.reversesModules = true
+			end 'reverse' else if arg == commandline.verifyReadsFlag 'verifyReads'
+				options.verifiesReads = true
+			end 'verifyReads' else if arg == commandline.verifyCacheFlag 'verifyCache'
+				options.verifiesCache = true
+			end 'verifyCache' else if arg == commandline.testsFlag 'tests'
+				options.checksTests = true
+			end 'tests' else if arg == commandline.codegenFlag 'codegen'
+				options.generatesCode = true
+			end 'codegen' else if arg == commandline.timingsFlag 'timings'
+				options.timings = true
+			end 'timings' else if hasPrefix(arg, prefix: commandline.traceFlag) 'trace'
+				options.trace = afterPrefix(arg, prefix: commandline.traceFlag).clone()
+			end 'trace' else if hasPrefix(arg, prefix: commandline.outputFlag) 'output'
+				output = afterPrefix(arg, prefix: commandline.outputFlag).clone()
+			end 'output' else if hasPrefix(arg, prefix: commandline.targetFlag) 'target'
+				let name = afterPrefix(arg, prefix: commandline.targetFlag)
+				match consumes targetNamed(name) 'named'
+					some(target) then options.target = target
+					none then unknownTarget = name.clone()
+				end 'named'
+			end 'target' else if hasPrefix(arg, prefix: commandline.defineFlag) 'define'
+				match consumes projectfile.defineFromPair(afterPrefix(arg, prefix: commandline.defineFlag)) 'pair'
+					pair(define) then options.defines.push(define)
+					noSeparator then malformedDefine = arg.clone()
+				end 'pair'
+			end 'define' else 'commandOption'
+				words.push(arg.clone())
+			end 'commandOption'
+		end 'option'
+	end 'arguments'
+	var positionals = StringArray.create(0)
+	for word in words 'positionals'
+		if not commandline.isOption(word) then positionals.push(word.clone())
+	end 'positionals'
+	if commandline.refusesCommandLine(command, options: seen, words: positionals) then return commandline.refusedExitCodeOf(command)
+	if malformedDefine != "" then return refusedOptionValue(malformedDefine)
+	if unknownTarget != "" 'unknownTarget'
+		printError("error: unknown --target '{unknownTarget}' (expected one of: {targetRoster()})\n")
+		return diagnosticsExitCode
+	end 'unknownTarget'
+	if command == commandline.checkCommandName and options.verifyIr and not options.generatesCode 'verifiesNothing'
+		printError("error: {commandline.verifyIrFlag} verifies the code a check makes only with {commandline.codegenFlag}; add {commandline.codegenFlag}\n")
+		return usageExitCode
+	end 'verifiesNothing'
+	if command == "" 'noCommand'
+		if positionals.count() > 0 then return commandline.refuseUnknownCommand(positionals.get(0))
+		if seen.count() > 0 then return commandline.refuseOptionWithoutCommand(seen.get(0))
+		commandline.printOverview(hostTarget().name())
+		return 0
+	end 'noCommand'
+	var rest = StringArray.create(0)
+	rest.push(command.clone())
+	rest.append(words.clone())
+	// A runner implies --hash-env for every program it builds or interprets, so that a pin of its environment holds for them.
+	if isRunner(command) then options.honoursHashEnvironment = true
+	if runsAtBackgroundPriority(command) then _ = Process.enterBackgroundPriority()
+	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
+	if command == commandline.corpusCommandName then return testCommand(rest, given: options, mode: TestMode.corpus)
+	if command == commandline.specTestCommandName then return testCommand(rest, given: options, mode: TestMode.specs)
+	if command == commandline.testCommandName then return testCommand(rest, given: options, mode: TestMode.projectTests)
+	if command == commandline.selftestCommandName then return selftestCommand(rest, given: options)
+	if command == commandline.fuzzCommandName then return fuzzCommand(rest, home: options.home)
+	if command == commandline.rewriteCommandName then return rewriteCommand(rest, home: options.home)
+	if command == commandline.fixCommandName then return fixCommand(rest, home: options.home)
+	if command == commandline.qualifyCommandName then return qualifyCommand(rest, home: options.home)
+	if command == commandline.renameCommandName then return renameCommand(rest, home: options.home)
+	if command == commandline.ircountCommandName then return irCountCommand(rest)
+	if command == commandline.cacheCommandName then return cacheCommand(rest)
+	if command == commandline.debugCommandName then return debugCommand(rest)
+	if command == commandline.monitorCommandName then return monitorCommand(rest)
+	if command == commandline.initCommandName then return projectfile.initCommand(positionals)
+	if command == commandline.helpCommandName then return commandline.helpCommand(positionals, targets: targetRoster())
+	if command == commandline.upgradeCommandName then return upgradeCommand(positionals, words: words, home: options.home)
+	if command == commandline.versionCommandName then return commandline.versionCommand(positionals, target: hostTarget().name())
+	if command == commandline.buildCommandName then return buildCommand(rest, output: output, options: options)
+	if command == commandline.runCommandName then return runCommand(rest, output: output, options: options)
+	if rest.count() < 2 'unnamed'
+		printError(usage(command))
+		return usageExitCode
+	end 'unnamed'
+	let path = rest.get(1).clone()
+	if command == commandline.checkCommandName then return buildPath(path, output: "", options: options)
+	if command == commandline.executeCommandName then return executeProgram(path, arguments: wordsFrom(rest, first: 2), options: options)
+	if command == commandline.fmtCommandName then return formatCommand(rest)
+	if command == commandline.interpCommandName then return interpCommand(rest, honoursHashEnvironment: options.honoursHashEnvironment, home: options.home)
+	panic("driver: the command {command} has no dispatch")
+end 'run'
+
+// refusedOptionValue refuses a flag whose value is malformed, as maxon refuses one before any command runs.
+function refusedOptionValue(arg String) returns ExitCode
+	printError("error: invalid option value: {arg}\n")
+	return projectfile.refusedExitCode
+end 'refusedOptionValue'
+
+// buildCommand is `build`: the path it names, or with none the one target of the project file of the working directory, or
+// the target that a lone word names (maxon-bin/projectfile), to output, the executable that --output= names or "".
+function buildCommand(rest StringArray, output String, options Options) returns ExitCode
+	var words = ast.StringList.create(0)
+	for i in 1 upto rest.count() 'arguments'
+		words.push(rest.get(i).clone())
+	end 'arguments'
+	let dir = Directory.currentPath().toString()
+	return match consumes projectfile.buildNamingOf(words, dir: dir) 'naming'
+		byProject gives buildThroughSteps(projectfile.projectStep(dir), output: output, options: options)
+		byTarget(projectFile, name) gives buildThroughSteps(projectfile.targetStep(projectFile, target: name), output: output, options: options)
+		byPaths gives buildPaths(words, output: output, options: options)
+		refused gives projectfile.refusedExitCode
+	end 'naming'
+end 'buildCommand'
+
+// buildThroughSteps compiles and runs the program of each run of a project file until one describes the build, and builds it
+// to output, the executable that --output= names or "".
+function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode
+	return match consumes describedThroughSteps(step, home: options.home) 'step'
+		run(_) panic("driver: the steps of a project file ended at a run")
+		resolved(described) gives buildDescribed(described, output: output, options: options)
+		ended(code) gives code
+	end 'step'
+end 'buildThroughSteps'
+
+// describedThroughSteps compiles and runs the program of each run of a project file until one describes a build or the runs end.
+function describedThroughSteps(consumes step projectfile.Step, home ast.Home) returns projectfile.Step
+	return match consumes step 'step'
+		run(request) gives describedThroughSteps(stepAfterRunner(request, home: home), home: home)
+		resolved(described) gives projectfile.Step.resolved(described)
+		ended(code) gives projectfile.Step.ended(code)
+	end 'step'
+end 'describedThroughSteps'
+
+// stepAfterRunner compiles the program of the run, with its target as the function it starts in, and runs it.
+function stepAfterRunner(request projectfile.RunRequest, home ast.Home) returns projectfile.Step
+	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()))
+	var options = Options.new(home.clone())
+	options.entry = ast.ProgramEntry.ofProjectFile(request.entry.clone())
+	options.keepsRunning = true
+	if buildPath(request.manifest, output: runner, options: withCache(options)) != 0 then return projectfile.unbuiltRunner(request)
+	return projectfile.stepAfterRun(request, runner: runner)
+end 'stepAfterRunner'
+
+// buildDescribed compiles the build a project file described. Either side can turn the debug info off and neither can force it
+// on: a project file that says false never wants it.
+function buildDescribed(described projectfile.DescribedBuild, output String, options Options) returns ExitCode
+	return match consumes projectfile.buildOf(described, requested: output, target: options.target) 'build'
+		ready(source, exe, debugInfo, rebuild, version, defines) gives builtAndRepeated(source, output: exe, debugInfo: debugInfo, rebuild: rebuild, version: version, defines: defines, options: options)
+		refused(code) gives code
+	end 'build'
+end 'buildDescribed'
+
+// builtAndRepeated compiles the source root to output, stamped with version and with the described defines before those of the
+// command line, and where the description asks, builds again with the program it wrote.
+function builtAndRepeated(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines projectfile.Defines, options Options) returns ExitCode
+	var built = options.clone()
+	built.productVersion = version.clone()
+	built.defines = defines.clone()
+	built.defines.append(options.defines.clone())
+	built.debugInfo = built.debugInfo and debugInfo
+	built.keepsRunning = rebuild
+	let code = buildPath(source, output: output, options: withCache(built))
+	if code != 0 or not rebuild then return code
+	return projectfile.repeatedWithOutput(output, target: options.target)
+end 'builtAndRepeated'
+
+// runCommand is `run`: the task of the working directory's file of tasks that the first word names, with the words after it
+// as its arguments, or with none the list of its tasks (maxon-bin/projectfile). The first commandline.programArgumentsMark only ends the flags.
+function runCommand(rest StringArray, output String, options Options) returns ExitCode
+	var words = ast.StringList.create(0)
+	var marked = false
+	for i in 1 upto rest.count() 'arguments'
+		let arg = rest.get(i)
+		if arg == commandline.programArgumentsMark and not marked 'mark'
+			marked = true
+		end 'mark' else 'word'
+			words.push(arg.clone())
+		end 'word'
+	end 'arguments'
+	return buildThroughSteps(projectfile.taskStep(Directory.currentPath().toString(), words: words), output: output, options: options)
+end 'runCommand'
+
+// buildPaths builds the program at the one path, to output or else to the executable named for the path. A program is one
+// source root (README, "Where it differs from Maxon"), so a second path is refused, naming the fix, where maxon compiles every
+// path given as one program.
+function buildPaths(words ast.StringList, output String, options Options) returns ExitCode
+	let path = try words.first() otherwise panic("driver: a build of paths names none")
+	if words.count() > 1 'several'
+		printError("error: unexpected extra argument: {words.get(1)}\nA program is built from one path, the directory that holds its source, or its one file: name the directory that holds every file of the program, or build each program on its own.\n{commandline.usageOf(commandline.buildCommandName)}\n")
+		return commandline.refusedExitCode
+	end 'several'
+	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
+		named(exe) gives buildPath(path, output: exe, options: withCache(options))
+		refused(code) gives code
+	end 'output'
+end 'buildPaths'
+
+// runsAtBackgroundPriority is whether a command is one that keeps every core busy: it puts the compiler's own process at
+// background priority before it starts anything, so a foreground job preempts it, and the compilers and executables it
+// starts inherit that. `execute` and `run` are not, since the program they start is the user's.
+function runsAtBackgroundPriority(command String) returns bool
+	return isRunner(command) or command == "build" or command == "check"
+end 'runsAtBackgroundPriority'
+
+// endsChildrenWithItself is whether a command is a runner, one that starts many programs and waits for them: it asks that every
+// process it starts, a test's program created suspended and not yet resumed among them, ends with it however it dies (a gate
+// stopped by hand, a task stopped, Ctrl-C), where otherwise those programs are left behind, running or suspended for ever. A
+// system that cannot hold them to it leaves the runner as it was, and the answer is not looked at.
+function endsChildrenWithItself(command String) returns bool
+	return isRunner(command)
+end 'endsChildrenWithItself'
+
+// isRunner is whether a command starts many programs and waits for them.
+function isRunner(command String) returns bool
+	return command == commandline.corpusCommandName or command == commandline.specTestCommandName or command == commandline.testCommandName or command == commandline.selftestCommandName or command == commandline.fuzzCommandName
+end 'isRunner'
+
+// executableName is the name that execute gives the executable of the program at path: the path without its extension and
+// with the executable's.
+function executableName(path String, suffix String) returns String
+	var finish = path.byteLength()
+	while finish > 0 and project.isSeparator(path.byteAt(finish - 1)) 'trim'
+		finish = finish - 1
+	end 'trim'
+	let trimmed = path.sliceBytes(0, endPos: finish)
+	var at = finish
+	while at > 0 'back'
+		let before = at - 1
+		let c = trimmed.byteAt(before)
+		if project.isSeparator(c) then break 'back'
+		if c == dotByte then return "{trimmed.sliceBytes(0, endPos: before)}{suffix}"
+		at = before
+	end 'back'
+	return "{trimmed}{suffix}"
+end 'executableName'
+
+let slashByte = 47 as Byte
+
+let backslashByte = 92 as Byte
+
+let dotByte = 46 as Byte
+
+// executeProgram builds the program to a temporary executable, runs it and passes on what it wrote and its exit code.
+function executeProgram(path String, arguments StringArray, options Options) returns ExitCode
+	let exe = temporaryExecutable(path, suffix: executableExtension(options.target))
+	let built = compilePath(path, output: exe, options: options)
+	if built != 0 then return built
+	let code = projectfile.forwarded(exe, arguments: arguments)
+	let exePath = try FilePath.from(exe) otherwise panic("driver: the temporary executable has no path")
+	try File.delete(exePath) otherwise panic("driver: cannot delete {exe}")
+	return code
+end 'executeProgram'
+
+// wordsFrom is the arguments of rest from the index first on.
+function wordsFrom(rest StringArray, first Count) returns StringArray
+	var words = StringArray.create(0)
+	for i in first upto rest.count() 'words'
+		words.push(rest.get(i).clone())
+	end 'words'
+	return words
+end 'wordsFrom'
+
+// temporaryExecutable is where execute builds the program at path: in the temporary directory, named after the process and the
+// program, so that two compilers running at once never write the same file.
+function temporaryExecutable(path String, suffix String) returns String
+	let name = executableName(path, suffix: suffix)
+	var at = name.byteLength()
+	while at > 0 and not project.isSeparator(name.byteAt(at - 1)) 'back'
+		at = at - 1
+	end 'back'
+	return ast.temporaryPath("minimaxon-execute-{Process.id()}-{name.sliceBytes(at, endPos: name.byteLength())}")
+end 'temporaryExecutable'
+
+function report(mutates errs diag.ErrorList) returns ExitCode
+	diag.sortErrors(errs)
+	for i in 0 upto errs.count() 'each'
+		printError("{errs.get(i).format()}\n")
+	end 'each'
+	if errs.count() == 0 then return 0
+	return diagnosticsExitCode
+end 'report'

@@ -53,7 +53,7 @@ never given — and the count below would not be the length.
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(false)
 	arr.push(true)
 	arr.push(false)
@@ -61,10 +61,10 @@ function main() returns ExitCode
 	var lit = 0 as Count
 	for b in arr 'count'
 		if b 'set'
-			lit = lit + 1
+			lit = try lit + 1 otherwise panic("out of range")
 		end 'set'
 	end 'count'
-	return lit
+	return try lit as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -79,16 +79,16 @@ a fill that skipped the read-modify-write would leave one standing.
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.refill(9, value: true)
 	arr.refill(9, value: false)
 	var lit = 0 as Count
 	for b in arr 'count'
 		if b 'set'
-			lit = lit + 1
+			lit = try lit + 1 otherwise panic("out of range")
 		end 'set'
 	end 'count'
-	return lit + arr.count()
+	return try lit + arr.count() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -96,12 +96,14 @@ end 'main'
 ```
 
 <!-- test: refill-packed-ranged-int -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 ### refill writes every field of a 2-bit ranged-int array
 `int(0 to 3)` packs 4 elements per byte, so the same field-granular write has to hold at a width
 that is neither a byte nor a bit.
 ```maxon
 typealias Quarter = int(0 to 3)
+
 typealias QuarterArray = Array with Quarter
 
 function main() returns ExitCode
@@ -125,20 +127,21 @@ A slice is a zero-copy VIEW of the array's own bytes. Filling in place would rew
 viewer is looking at; the fill detaches first, so the view keeps what it was cut from.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
 	arr.push(4)
-	let view = try arr.slice(0, endIndex: 2) otherwise panic("slice: [0, 2) is inside a four-element array")
+	let view = arr.slice(0, endIndex: 2).toArray()
 	arr.refill(4, value: 9)
 	let v0 = try view.get(0) otherwise 0
 	let v1 = try view.get(1) otherwise 0
 	let a0 = try arr.get(0) otherwise 0
-	return v0 + v1 + a0
+	return try v0 + v1 + a0 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -152,14 +155,15 @@ the LOW byte would round-trip every value under 256 unchanged and truncate every
 value here has bytes set above the first, which is the only kind that can tell the two apart.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.refill(3, value: 16909060)
 	var total = 0 as Integer
 	for v in arr 'sum'
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'sum'
 	if total == 50727180 'everyByteSurvived'
 		return 7
@@ -177,14 +181,15 @@ The degenerate range, which the fill must accept rather than treat as an out-of-
 window `[0, 0)` is empty, not invalid.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(5)
 	arr.push(6)
 	arr.refill(0, value: 9)
-	return arr.count() + 7
+	return try arr.count() + 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -197,18 +202,19 @@ Its whole difference from `refill` is the range it touches, so the standing pref
 through untouched.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.growFilled(5, value: 9)
 	var total = 0 as Integer
 	for v in arr 'sum'
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -221,18 +227,19 @@ end 'main'
 their values.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(4)
 	arr.push(5)
 	arr.growFilled(2, value: 9)
 	var total = 0 as Integer
 	for v in arr 'sum'
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'sum'
-	return total + arr.count() as Integer
+	return try total + arr.count() as Integer otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -245,16 +252,17 @@ The `[length, capacity)`-reads-ZERO invariant, observed from the outside: the sl
 refill gave up must not hand their old contents back to a later grow.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.refill(4, value: 7)
 	arr.refill(2, value: 7)
 	arr.resize(4)
 	let a2 = try arr.get(2) otherwise -1
 	let a3 = try arr.get(3) otherwise -1
-	return a2 + a3 + 5
+	return try a2 + a3 + 5 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -270,7 +278,7 @@ short would hand the old bytes straight back to the grow. The case above is the 
 two 8-byte elements is sixteen bytes, two whole words and no tail at all.
 ```maxon
 function main() returns ExitCode
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	var i = 0 as Count
 	while i < 5 'fill'
 		b.push(9)
@@ -281,10 +289,10 @@ function main() returns ExitCode
 	var total = 0 as Count
 	var k = 2 as Count
 	while k < 5 'sum'
-		total = total + (try b.get(k) otherwise 99) as Count
+		total = try total + (try b.get(k) otherwise 99) as Count otherwise panic("out of range")
 		k = k + 1
 	end 'sum'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -300,17 +308,17 @@ double-frees.
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("alpha")
 	arr.push("beta")
 	arr.refill(4, value: "zeta")
 	var hits = 0 as Count
 	for s in arr 'sum'
 		if s == "zeta" 'match'
-			hits = hits + 1
+			hits = try hits + 1 otherwise panic("out of range")
 		end 'match'
 	end 'sum'
-	return hits + arr.count()
+	return try hits + arr.count() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -335,14 +343,14 @@ end 'Slot'
 typealias SlotArray = Array with Slot
 
 function main() returns ExitCode
-	let arr = SlotArray.create(0)
+	var arr = SlotArray.create(0)
 	arr.push(Slot.create(1))
 	arr.refill(3, value: Slot.create(4))
 	var total = 0 as Integer
 	for s in arr 'sum'
-		total = total + s.value
+		total = try total + s.value otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -357,20 +365,20 @@ already holds and only the added slots take new ones.
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("ab")
 	arr.growFilled(4, value: "cde")
 	var hits = 0 as Count
 	for s in arr 'sum'
 		if s == "cde" 'match'
-			hits = hits + 1
+			hits = try hits + 1 otherwise panic("out of range")
 		end 'match'
 	end 'sum'
 	let first = try arr.get(0) otherwise "??"
 	if first == "ab" 'prefixKept'
-		hits = hits + 10
+		hits = try hits + 10 otherwise panic("out of range")
 	end 'prefixKept'
-	return hits
+	return try hits as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -395,14 +403,14 @@ end 'Slot'
 typealias SlotArray = Array with Slot
 
 function main() returns ExitCode
-	let arr = SlotArray.create(0)
+	var arr = SlotArray.create(0)
 	arr.push(Slot.create(6))
 	arr.growFilled(3, value: Slot.create(7))
 	var total = 0 as Integer
 	for s in arr 'sum'
-		total = total + s.value
+		total = try total + s.value otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -410,6 +418,7 @@ end 'main'
 ```
 
 <!-- test: fill-detaches-from-a-buffer-someone-is-viewing -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill detaches from a buffer someone is viewing
 `refill` reaches `fill` only after `resize`, which has already detached — so this calls the primitive
@@ -417,6 +426,7 @@ DIRECTLY, which is the only program in which the fill's own copy-on-write detach
 A slice is a zero-copy VIEW of the same bytes; filling in place would rewrite what the viewer sees.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -441,6 +451,7 @@ end 'main'
 ```
 
 <!-- test: fill-declines-a-managed-element-and-writes-nothing -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill declines a managed element and writes nothing
 The answer `refill` reads. A `String` element's slot holds exactly one reference, and the retain/release
@@ -470,6 +481,7 @@ end 'main'
 ```
 
 <!-- test: fill-refuses-a-window-past-the-live-length -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill refuses a window past the live length
 The window is `[start, start + count)` and the bound is the LIVE LENGTH, not the capacity: a fill writes
@@ -491,6 +503,7 @@ end 'main'
 ```
 
 <!-- test: fill-refuses-a-negative-start -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill refuses a negative start
 `StdCmpPred` is signed, so `start + count > length` is FALSE for a negative `start` and reads as in range —
@@ -511,6 +524,7 @@ end 'main'
 ```
 
 <!-- test: fill-refuses-a-negative-count -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill refuses a negative count
 The other half of the same signed-compare hazard, and the one whose silent answer would be a LIE rather
@@ -532,6 +546,7 @@ end 'main'
 ```
 
 <!-- test: fill-refuses-a-window-whose-end-overflows -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill refuses a window whose end overflows
 The THIRD way a signed compare can read a wrong answer, and the one no negative ARGUMENT can produce:
@@ -557,6 +572,7 @@ end 'main'
 ```
 
 <!-- test: fill-writes-only-its-own-window -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill writes only its own window
 `growFilled` reaches the primitive with a non-zero `start`, so the window's LOW end has to bind as well as
@@ -585,6 +601,7 @@ end 'main'
 ```
 
 <!-- test: fill-writes-only-its-own-window-at-a-byte-stride -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### the buffer fill writes ONE BYTE per entry at a one-byte stride
 The stride is dispatched ONCE above the fill's loop and each width runs a loop of its own, so a BYTE

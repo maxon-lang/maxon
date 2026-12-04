@@ -1,0 +1,152 @@
+// The system calls of a socket on Linux (socket.maxon), each giving what the kernel returned, a count or -errno: a socket or an
+// accepted one is made not to wait and to close in a child that execs in the same call (SOCK_NONBLOCK | SOCK_CLOEXEC, accept4),
+// as Go's sysSocket and accept do. A send to a peer that has gone fails with EPIPE, since the runtime ignores SIGPIPE.
+
+#if os(Linux)
+	let afInet = linuxAfInet
+
+	let afInet6 = linuxAfInet6
+
+	let solSocket = linuxSolSocket
+
+	let soError = linuxSoError
+
+	let soReuseaddr = linuxSoReuseaddr
+
+	let ipprotoTcp = linuxIpprotoTcp
+
+	let tcpNodelay = linuxTcpNodelay
+
+	let soKeepalive = linuxSoKeepalive
+
+	let tcpKeepIdle = linuxTcpKeepidle
+
+	let tcpKeepInterval = linuxTcpKeepintvl
+
+	let tcpKeepCount = linuxTcpKeepcnt
+
+	let ipprotoIpv6 = linuxIpprotoIpv6
+
+	let ipv6V6only = linuxIpv6V6only
+
+	let sockaddrIn4Bytes = linuxSockaddrIn4Bytes
+
+	let sockaddrIn6Bytes = linuxSockaddrIn6Bytes
+
+	let sockaddrPortOffset = linuxSockaddrPortOffset
+
+	let sockaddrIn4AddressOffset = linuxSockaddrIn4AddressOffset
+
+	let sockaddrIn6AddressOffset = linuxSockaddrIn6AddressOffset
+
+	let einprogress = linuxEinprogress
+
+	let ealready = linuxEalready
+
+	let eisconn = linuxEisconn
+
+	let econnaborted = linuxEconnaborted
+
+	let enotsock = linuxEnotsock
+
+	let ebadf = linuxEbadf
+
+	let einval = linuxEinval
+
+	let efault = linuxEfault
+
+	// socketFlags are the flags of every socket the runtime opens or accepts: it does not wait, and an exec closes it.
+	let socketFlags = linuxSockNonblock or linuxSockCloexec
+
+	// noPeer is the address a call of a connected socket names for its peer, or for the peer it gives: none.
+	let noPeer = 0 as Count
+
+	let noSocketFlags = 0 as Count
+
+	// socketOpen opens a TCP socket of the family of an address of a length, and gives its fd or -errno.
+	function socketOpen(length Count) returns Count
+		return __Raw.syscall3(linuxSysSocket, arg1: systemFamily(length), arg2: linuxSockStream or socketFlags, arg3: 0)
+	end 'socketOpen'
+
+	function socketBind(fd Count, name Count, length Count) returns Count
+		return __Raw.syscall3(linuxSysBind, arg1: fd, arg2: name, arg3: length)
+	end 'socketBind'
+
+	// listenerOptions sets what a socket that will listen takes before its bind, as Go's setDefaultListenerSockopts does on
+	// this system, and gives 0 or -errno: SO_REUSEADDR, so that a listener binds a port that a connection of one before it
+	// still holds in TIME_WAIT.
+	function listenerOptions(fd Count) returns Count
+		return intOption(fd, level: solSocket, option: soReuseaddr, value: 1)
+	end 'listenerOptions'
+
+	function socketListenCall(fd Count, backlog Count) returns Count
+		return __Raw.syscall2(linuxSysListen, arg1: fd, arg2: backlog)
+	end 'socketListenCall'
+
+	function socketName(fd Count, name Count, lengthAddress Count) returns Count
+		return __Raw.syscall3(linuxSysGetsockname, arg1: fd, arg2: name, arg3: lengthAddress)
+	end 'socketName'
+
+	function peerName(fd Count, name Count, lengthAddress Count) returns Count
+		return __Raw.syscall3(linuxSysGetpeername, arg1: fd, arg2: name, arg3: lengthAddress)
+	end 'peerName'
+
+	function acceptCall(fd Count) returns Count
+		return __Raw.syscall4(linuxSysAccept4, arg1: fd, arg2: noPeer, arg3: noPeer, arg4: socketFlags)
+	end 'acceptCall'
+
+	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
+		return __Raw.syscall3(linuxSysConnect, arg1: fd, arg2: name, arg3: length)
+	end 'connectCall'
+
+	function socketOptionRead(fd Count, level Count, option Count, value Count, lengthAddress Count) returns Count
+		return __Raw.syscall5(linuxSysGetsockopt, arg1: fd, arg2: level, arg3: option, arg4: value, arg5: lengthAddress)
+	end 'socketOptionRead'
+
+	function socketOptionWrite(fd Count, level Count, option Count, value Count, length Count) returns Count
+		return __Raw.syscall5(linuxSysSetsockopt, arg1: fd, arg2: level, arg3: option, arg4: value, arg5: length)
+	end 'socketOptionWrite'
+
+	function shutdownWriteCall(fd Count) returns Count
+		return __Raw.syscall2(linuxSysShutdown, arg1: fd, arg2: linuxShutWrite)
+	end 'shutdownWriteCall'
+
+	// socketCall is one read (recvfrom) or send (sendto) of a connected socket, its count or -errno.
+	function socketCall(fd Count, mode Count, buffer Count, length Count) returns Count
+		if mode == eventWrite 'send'
+			return __Raw.syscall6(linuxSysSendto, arg1: fd, arg2: buffer, arg3: length, arg4: noSocketFlags, arg5: noPeer, arg6: 0)
+		end 'send'
+		return __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: buffer, arg3: length, arg4: noSocketFlags, arg5: noPeer, arg6: noPeer)
+	end 'socketCall'
+
+	// sockaddrFamily writes the family of an address of a length into a sockaddr, 16 bits at its start.
+	function sockaddrFamily(name Count, length Count)
+		__Raw.storeWord16(name, offset: 0, value: systemFamily(length))
+	end 'sockaddrFamily'
+
+	let iovecBytes = linuxIovecBytes
+
+	let iovecLengthOffset = linuxIovecLengthOffset
+
+	// vectorCallRoom is what sendVectorCall needs before the io vector: the message header that sendmsg reads.
+	let vectorCallRoom = linuxMsghdrBytes
+
+	// sendVectorCall is one send of the count buffers of an io vector (sendmsg), its count or -errno.
+	// The caller zeroed the message header before the vector.
+	function sendVectorCall(fd Count, vector Count, count Count) returns Count
+		let header = __Raw.wrappingSub(vector, right: vectorCallRoom)
+		__Raw.storeWord(header, offset: linuxMsghdrIovOffset, value: vector)
+		__Raw.storeWord(header, offset: linuxMsghdrIovlenOffset, value: count)
+		return __Raw.syscall3(linuxSysSendmsg, arg1: fd, arg2: header, arg3: noSocketFlags)
+	end 'sendVectorCall'
+
+	// sendFileCall is one sendfile of up to count bytes of a file from its position, which it moves on (no offset is given),
+	// its count, 0 at the end of the file, or -errno. A regular file's read may wait on its device, so it is made in the
+	// blocking bracket.
+	function sendFileCall(fd Count, file Count, count Count) returns Count
+		enterBlocking()
+		let result = __Raw.syscall4(linuxSysSendfile, arg1: fd, arg2: file, arg3: 0, arg4: count)
+		exitBlocking()
+		return result
+	end 'sendFileCall'
+#endif

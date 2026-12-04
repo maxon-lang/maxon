@@ -1,0 +1,159 @@
+// A conversion formats every snippet it writes with the compiler, which is most of its time. The layout of a text is a
+// function of the text and of the formatter, so a run that is told what the formatter is (--layout-key) keeps what it was
+// given in a file (--layout-cache) and takes the layout of a text it has seen from it. The caller owns the key: it must
+// change whenever the formatter's output for some text can, and it is the only thing that says so. A cache of another key, a
+// file that is missing or one that does not decode is an empty cache, never an error, since it is rebuilt by the run that
+// found it so.
+//
+// The file is the magic line, the key and its length, then each layout: the digest of its text, whether it was formatted, and
+// the layout's text and refusal, each a length in a little-endian 64-bit word and its bytes.
+
+let cacheMagic = "minimaxon convert layouts 1\n"
+
+union FoundLayout
+	some(layout LaidOut)
+	none
+end 'FoundLayout'
+
+typealias CachedLayouts = Map with String, LaidOut
+
+typealias Digests = Set with String
+
+// LayoutCache holds the layouts of the texts of the last run that wrote it, by their text's digest, and which of them this
+// run used.
+type LayoutCache
+	export var path as String
+	export var key as String
+	export var entries as CachedLayouts
+	// used are the digests of the layouts this run took or put.
+	export var used as Digests
+	// loaded is how many entries the file had, so that a run that used and added exactly those writes nothing.
+	export var loaded as Count
+	export var changed as bool
+
+	static function none() returns LayoutCache
+		return LayoutCache{path: "", key: "", entries: CachedLayouts.create(), used: Digests.create(), loaded: 0, changed: false}
+	end 'none'
+
+	// open reads the cache at path, empty when the file is not one written for key.
+	static function open(consumes path String, consumes key String) returns LayoutCache
+		var cache = LayoutCache{path: path, key: key, entries: CachedLayouts.create(), used: Digests.create(), loaded: 0, changed: false}
+		let file = try FilePath.from(cache.path) otherwise return cache
+		let data = try File.readBinary(file) otherwise return cache
+		var reader = CacheReader.over(data)
+		if reader.text(cacheMagic.byteLength()) != cacheMagic then return cache
+		if reader.field() != cache.key then return cache
+		var read = CachedLayouts.create()
+		while not reader.atEnd() 'entries'
+			let digest = reader.text(digestHexBytes)
+			let formatted = reader.text(1) == "1"
+			let text = reader.field()
+			let rejected = reader.field()
+			if reader.failed then return cache
+			read.upsert(digest, value: LaidOut.make(text, formatted: formatted, rejected: rejected))
+		end 'entries'
+		cache.loaded = read.count()
+		cache.entries = read
+		return cache
+	end 'open'
+
+	// take is the cached layout of text, marked used.
+	function take(mutates self, text String) returns FoundLayout
+		let digest = digestOf(text)
+		if not entries.contains(digest) then return FoundLayout.none
+		used.insert(digest.clone())
+		return FoundLayout.some(try entries.get(digest).clone() otherwise return FoundLayout.none)
+	end 'take'
+
+	// put keeps the layout of text.
+	function put(mutates self, text String, layout LaidOut)
+		let digest = digestOf(text)
+		used.insert(digest.clone())
+		entries.upsert(digest, value: layout.clone())
+		changed = true
+	end 'put'
+
+	// save writes the layouts this run used, so that a text no run reads any more is dropped, unless that is the file as it is.
+	function save(mutates self)
+		if used.count() == loaded and used.count() == entries.count() then return
+		var out = cacheMagic.toByteArray()
+		appendField(out, text: key)
+		for (digest, entry) in entries 'each'
+			if not used.contains(digest) then continue 'each'
+			out.append(digest.toByteArray())
+			out.append(("1" if entry.formatted else "0").toByteArray())
+			appendField(out, text: entry.text)
+			appendField(out, text: entry.rejected)
+		end 'each'
+		let file = try FilePath.from(path) otherwise panic("convert: {path} is not a path")
+		let parent = try file.parent() otherwise panic("convert: {path} has no directory")
+		_ = Directory.create(parent)
+		// Written whole beside the cache and renamed over it, so that a run that ends in the middle leaves no half of a file.
+		let scratch = try FilePath.from("{path}.tmp") otherwise panic("convert: {path}.tmp is not a path")
+		try File.writeBinary(scratch, content: out) otherwise panic("convert: cannot write {path}.tmp")
+		try File.rename(scratch, to: file) otherwise panic("convert: cannot rename {path}.tmp to {path}")
+	end 'save'
+end 'LayoutCache'
+
+let digestHexBytes = 64 as Count
+
+let hexDigits = "0123456789abcdef"
+
+// digestOf is the SHA-256 digest of text in hexadecimal.
+function digestOf(text String) returns String
+	var digest = Digest.create(HashAlgorithm.sha256)
+	digest.update(text.toByteArray())
+	let sum = digest.finalize()
+	var hex = ByteArray.create(0)
+	for b in sum 'each'
+		hex.push(hexDigits.byteAt((b / 16) as Count))
+		hex.push(hexDigits.byteAt((b mod 16) as Count))
+	end 'each'
+	return String.from(hex)
+end 'digestOf'
+
+function appendField(mutates out ByteArray, text String)
+	out.appendWord64(text.byteLength() as Word64)
+	out.append(text.toByteArray())
+end 'appendField'
+
+// CacheReader reads the fields of a cache file, failed from the first that runs past its end.
+type CacheReader
+	export var data as ByteArray
+	export var at as Count
+	export var failed as bool
+
+	static function over(consumes data ByteArray) returns CacheReader
+		return CacheReader{data: data, at: 0, failed: false}
+	end 'over'
+
+	function atEnd() returns bool
+		return failed or at >= data.count()
+	end 'atEnd'
+
+	// text is the next count bytes as text.
+	function text(mutates self, count Count) returns String
+		let stop = try at + count otherwise data.count() + 1
+		if failed or stop > data.count() 'short'
+			failed = true
+			return ""
+		end 'short'
+		let bytes = try data.slice(at, endIndex: stop).toArray() otherwise ByteArray.create(0)
+		at = stop
+		return String.from(bytes)
+	end 'text'
+
+	// field is the next length and the text of that many bytes.
+	function field(mutates self) returns String
+		if failed or (try at + 8 otherwise data.count() + 1) > data.count() 'short'
+			failed = true
+			return ""
+		end 'short'
+		let length = try data.readWord64(at) otherwise 'short'
+			failed = true
+			return ""
+		end 'short'
+		at = try at + 8 otherwise panic("out of range")
+		return text(length as Count)
+	end 'field'
+end 'CacheReader'

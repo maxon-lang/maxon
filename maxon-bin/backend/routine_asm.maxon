@@ -1,0 +1,690 @@
+// The instructions that the drop and copy routines, the tables of interface values, the thunks and the start routines
+// are written with, each by the assembler of the architecture compiled for (asm_x64.maxon, asm_arm64.maxon): a load, a
+// store, an addition, a comparison, a branch, a call, a frame, the passing of an argument. They name registers by the
+// role the routines give them (RoutineReg), which each architecture's own registers play. Every register they work in is
+// one that every call may leave holding anything, so a routine keeps no callee-saved register. On x64 each of them is the
+// one instruction the routines were first written in, so its code is what it was.
+
+// RoutineReg is a register of the routines by its role.
+enum RoutineReg
+	// work, second and third hold the routine's values between calls; work is the one a routine's call takes its
+	// argument from and gives its result in.
+	work
+	second
+	third
+	// copyTo and copyFrom are the addresses a copy of bytes writes and reads, and second their count, which the copy
+	// leaves holding anything, third among them.
+	copyTo
+	copyFrom
+	// frame points at the routine's frame, whose words below it hold its argument and its locals; stack is the stack
+	// pointer.
+	frame
+	stack
+	// arg, result and error are the internal convention's first argument, result and error registers, and argWord and
+	// resultWord its second argument and its second result, which a String's word is passed and given in, and argThird
+	// its third argument.
+	arg
+	result
+	error
+	argWord
+	argThird
+	resultWord
+	// thunkBase holds the record a thunk passes the words of, and thunkWord a word it passes on the stack, apart from
+	// every argument register.
+	thunkBase
+	thunkWord
+end 'RoutineReg'
+
+let rWork = RoutineReg.work
+
+let rSecond = RoutineReg.second
+
+let rThird = RoutineReg.third
+
+let rCopyTo = RoutineReg.copyTo
+
+let rCopyFrom = RoutineReg.copyFrom
+
+let rFrame = RoutineReg.frame
+
+let rStack = RoutineReg.stack
+
+let rArg = RoutineReg.arg
+
+let rResult = RoutineReg.result
+
+let rError = RoutineReg.error
+
+let rArgWord = RoutineReg.argWord
+
+let rArgThird = RoutineReg.argThird
+
+let rResultWord = RoutineReg.resultWord
+
+let rThunkBase = RoutineReg.thunkBase
+
+let rThunkWord = RoutineReg.thunkWord
+
+// x64RoutineRegister is the x64 register of a role: the registers the routines were written in.
+function x64RoutineRegister(r RoutineReg) returns X64Register
+	return match r 'role'
+		work gives rax
+		second gives rcx
+		third gives rdx
+		copyTo gives rdi
+		copyFrom gives rsi
+		frame gives rbp
+		stack gives rsp
+		arg gives argWord()
+		result gives resultWord()
+		error gives x64InternalError
+		argWord gives x64InternalArg(1)
+		argThird gives x64InternalArg(2)
+		resultWord gives x64InternalSecondResult
+		thunkBase gives r11
+		thunkWord gives r10
+	end 'role'
+end 'x64RoutineRegister'
+
+// arm64RoutineRegister is the arm64 register of a role: of the registers every call may leave holding anything, the
+// ones the internal convention passes no value in, x8 and x10 to x14. The roles of a copy of bytes share the thunk's
+// registers, since no thunk copies bytes.
+function arm64RoutineRegister(r RoutineReg) returns Arm64Register
+	return match r 'role'
+		work gives Arm64Register.x10
+		second gives Arm64Register.x11
+		third gives Arm64Register.x12
+		copyTo gives Arm64Register.x13
+		copyFrom gives Arm64Register.x14
+		frame gives arm64FramePointer
+		stack gives Arm64Register.sp
+		arg gives arm64ArgWord()
+		result gives arm64ResultWord()
+		error gives arm64InternalError
+		argWord gives arm64InternalArg(1)
+		argThird gives arm64InternalArg(2)
+		resultWord gives arm64InternalSecondResult
+		thunkBase gives Arm64Register.x13
+		thunkWord gives Arm64Register.x14
+	end 'role'
+end 'arm64RoutineRegister'
+
+// The frame of a routine: the frame pointer and, on arm64, the return address saved, the frame pointer pointed at them,
+// and room for the argument and the locals below it, where the prologue stores the argument.
+function rPrologue(mutates u CodeUnit, a ast.TargetArch, words Count)
+	let bytes = try words * wordBytes otherwise panic("routines: a routine with locals past memory")
+	match a 'arch'
+		x64 then x64RoutinePrologue(u, bytes: bytes)
+		arm64 then arm64RoutinePrologue(u, bytes: bytes)
+	end 'arch'
+end 'rPrologue'
+
+function x64RoutinePrologue(mutates u CodeUnit, bytes Count)
+	u.asm.push(rbp)
+	u.asm.mov(rbp, src: rsp)
+	u.asm.subImm(rsp, imm: imm32Of(bytes))
+	u.asm.store(rbp, disp: routineArg, src: argWord())
+end 'x64RoutinePrologue'
+
+function arm64RoutinePrologue(mutates u CodeUnit, bytes Count)
+	u.asm.arm64Enter()
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(alignUp(bytes, alignment: arm64StackAlignment))))
+	u.asm.arm64Store(arm64FramePointer, disp: routineArg as FullRangeInt, src: arm64ArgWord())
+end 'arm64RoutinePrologue'
+
+// rEpilogue gives the frame back and returns.
+function rEpilogue(mutates u CodeUnit, a ast.TargetArch)
+	rLeaveFrame(u, a: a)
+	match a 'arch'
+		x64 then u.asm.ret()
+		arm64 then u.asm.arm64Ret()
+	end 'arch'
+end 'rEpilogue'
+
+// rLeaveFrame gives the frame of rPrologue back, leaving the stack as the routine was entered with it.
+function rLeaveFrame(mutates u CodeUnit, a ast.TargetArch)
+	match a 'arch'
+		x64 then x64LeaveFrame(u)
+		arm64 then arm64LeaveFrame(u)
+	end 'arch'
+end 'rLeaveFrame'
+
+function x64LeaveFrame(mutates u CodeUnit)
+	u.asm.mov(rsp, src: rbp)
+	u.asm.pop(rbp)
+end 'x64LeaveFrame'
+
+function arm64LeaveFrame(mutates u CodeUnit)
+	u.asm.arm64Mov(Arm64Register.sp, src: arm64FramePointer)
+	u.asm.arm64Leave()
+end 'arm64LeaveFrame'
+
+// rEnterStub and rLeaveStub bracket a routine with no frame of its own that calls: on arm64 the call writes the link
+// register, which the bracket keeps; x64's call keeps its return address on the stack.
+function rEnterStub(mutates u CodeUnit, a ast.TargetArch)
+	match a 'arch'
+		x64 then return
+		arm64 then u.asm.arm64Enter()
+	end 'arch'
+end 'rEnterStub'
+
+function rLeaveStub(mutates u CodeUnit, a ast.TargetArch)
+	match a 'arch'
+		x64 then return
+		arm64 then u.asm.arm64Leave()
+	end 'arch'
+end 'rLeaveStub'
+
+function rLoad(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, base RoutineReg, disp Imm32)
+	match a 'arch'
+		x64 then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
+		arm64 then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
+	end 'arch'
+end 'rLoad'
+
+function rStore(mutates u CodeUnit, a ast.TargetArch, base RoutineReg, disp Imm32, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.store(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
+		arm64 then u.asm.arm64Store(arm64RoutineRegister(base), disp: disp as FullRangeInt, src: arm64RoutineRegister(src))
+	end 'arch'
+end 'rStore'
+
+function rMov(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.mov(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		arm64 then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64RoutineRegister(src))
+	end 'arch'
+end 'rMov'
+
+function rMovImm(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, imm FullRangeInt)
+	match a 'arch'
+		x64 then u.asm.movImm(x64RoutineRegister(dst), imm: imm)
+		arm64 then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: imm)
+	end 'arch'
+end 'rMovImm'
+
+// rZero sets a register to 0.
+function rZero(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg)
+	match a 'arch'
+		x64 then u.asm.bitXor(x64RoutineRegister(dst), src: x64RoutineRegister(dst))
+		arm64 then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: 0)
+	end 'arch'
+end 'rZero'
+
+// rAddImm, rAdd, rSub and rMul set dst to itself and the operand.
+function rAddImm(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, imm Imm32)
+	match a 'arch'
+		x64 then u.asm.addImm(x64RoutineRegister(dst), imm: imm)
+		arm64 then u.asm.arm64AddImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), value: imm as FullRangeInt)
+	end 'arch'
+end 'rAddImm'
+
+function rShrImm(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, shift Count)
+	match a 'arch'
+		x64 then u.asm.shrImm(x64RoutineRegister(dst), imm: try shift as Imm8 otherwise panic("routines: a shift past the word"))
+		arm64 then u.asm.arm64ShrImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), shift: try shift as Arm64Imm6 otherwise panic("routines: a shift past the word"))
+	end 'arch'
+end 'rShrImm'
+
+function rAdd(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.add(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		arm64 then u.asm.arm64Add(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+	end 'arch'
+end 'rAdd'
+
+function rSub(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.sub(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		arm64 then u.asm.arm64Sub(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+	end 'arch'
+end 'rSub'
+
+function rMul(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.imul(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		arm64 then u.asm.arm64Mul(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+	end 'arch'
+end 'rMul'
+
+// rCmp, rCmpImm and rTest set the flags, which a branch of a condition reads: a comparison, and the and of two registers,
+// which sets them as a comparison of it with 0.
+function rCmp(mutates u CodeUnit, a ast.TargetArch, left RoutineReg, right RoutineReg)
+	match a 'arch'
+		x64 then u.asm.cmp(x64RoutineRegister(left), right: x64RoutineRegister(right))
+		arm64 then u.asm.arm64Cmp(arm64RoutineRegister(left), right: arm64RoutineRegister(right))
+	end 'arch'
+end 'rCmp'
+
+function rCmpImm(mutates u CodeUnit, a ast.TargetArch, left RoutineReg, imm Imm32)
+	match a 'arch'
+		x64 then u.asm.cmpImm(x64RoutineRegister(left), imm: imm)
+		arm64 then u.asm.arm64CmpImm(arm64RoutineRegister(left), value: imm as FullRangeInt)
+	end 'arch'
+end 'rCmpImm'
+
+function rTest(mutates u CodeUnit, a ast.TargetArch, left RoutineReg, right RoutineReg)
+	match a 'arch'
+		x64 then u.asm.test(x64RoutineRegister(left), right: x64RoutineRegister(right))
+		arm64 then encodeArm64TstRegReg(u.asm.code, left: arm64RoutineRegister(left), right: arm64RoutineRegister(right))
+	end 'arch'
+end 'rTest'
+
+function rBranch(mutates u CodeUnit, a ast.TargetArch, cond MCond, label LabelID)
+	match a 'arch'
+		x64 then u.asm.jcc(cond, label: label)
+		arm64 then u.asm.arm64BranchIf(cond, label: label)
+	end 'arch'
+end 'rBranch'
+
+function rJump(mutates u CodeUnit, a ast.TargetArch, label LabelID)
+	match a 'arch'
+		x64 then u.asm.jmp(label)
+		arm64 then u.asm.arm64Jump(label)
+	end 'arch'
+end 'rJump'
+
+function rCallSymbol(mutates u CodeUnit, a ast.TargetArch, symbol String)
+	match a 'arch'
+		x64 then u.asm.callSymbol(symbol)
+		arm64 then u.asm.arm64CallSymbol(symbol)
+	end 'arch'
+end 'rCallSymbol'
+
+function rJumpSymbol(mutates u CodeUnit, a ast.TargetArch, symbol String)
+	match a 'arch'
+		x64 then u.asm.jmpSymbol(symbol)
+		arm64 then u.asm.arm64JumpSymbol(symbol)
+	end 'arch'
+end 'rJumpSymbol'
+
+function rCallRegister(mutates u CodeUnit, a ast.TargetArch, reg RoutineReg)
+	match a 'arch'
+		x64 then u.asm.callRegister(x64RoutineRegister(reg))
+		arm64 then u.asm.arm64CallRegister(arm64RoutineRegister(reg))
+	end 'arch'
+end 'rCallRegister'
+
+// rAddress puts the address of a symbol in a register, and rLoadSymbol and rStoreSymbol read and write the word it names.
+function rAddress(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, symbol String)
+	match a 'arch'
+		x64 then u.asm.leaSymbol(x64RoutineRegister(dst), symbol: symbol)
+		arm64 then u.asm.arm64Address(arm64RoutineRegister(dst), symbol: symbol)
+	end 'arch'
+end 'rAddress'
+
+function rLoadSymbol(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, symbol String)
+	match a 'arch'
+		x64 then u.asm.loadSymbol(x64RoutineRegister(dst), symbol: symbol)
+		arm64 then u.asm.arm64LoadSymbol(arm64RoutineRegister(dst), symbol: symbol)
+	end 'arch'
+end 'rLoadSymbol'
+
+function rStoreSymbol(mutates u CodeUnit, a ast.TargetArch, symbol String, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.storeSymbol(symbol, src: x64RoutineRegister(src))
+		arm64 then u.asm.arm64StoreSymbol(symbol, src: arm64RoutineRegister(src))
+	end 'arch'
+end 'rStoreSymbol'
+
+function rRet(mutates u CodeUnit, a ast.TargetArch)
+	match a 'arch'
+		x64 then u.asm.ret()
+		arm64 then u.asm.arm64Ret()
+	end 'arch'
+end 'rRet'
+
+// rTrap stops the program where no code should run.
+function rTrap(mutates u CodeUnit, a ast.TargetArch)
+	match a 'arch'
+		x64 then u.asm.ud2()
+		arm64 then u.asm.arm64Brk()
+	end 'arch'
+end 'rTrap'
+
+// rLockAdd adds src to the word at base plus disp as one atomic step, a full fence, and leaves the word it found in src.
+function rLockAdd(mutates u CodeUnit, a ast.TargetArch, base RoutineReg, disp Imm32, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.lockXadd(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
+		arm64 then arm64LockAdd(u, base: arm64RoutineRegister(base), disp: disp, src: arm64RoutineRegister(src))
+	end 'arch'
+end 'rLockAdd'
+
+function arm64LockAdd(mutates u CodeUnit, base Arm64Register, disp Imm32, src Arm64Register)
+	var at = base
+	if disp != 0 'offset'
+		u.asm.arm64AddImm(arm64AddressScratch, src: base, value: disp as FullRangeInt)
+		at = arm64AddressScratch
+	end 'offset'
+	encodeArm64Ldaddal(u.asm.code, dest: src, src: src, base: at)
+end 'arm64LockAdd'
+
+// rCopyBytes copies as many bytes as second says from copyFrom to copyTo, and leaves the three and third holding anything;
+// on arm64 it leaves x0 to x8 holding anything too, as every call may (its routine holds nothing in them across it). Its
+// target is always a box its routine has just allocated, so the two never overlap, and a copy may read and write them in
+// any order. The count is above 0: a routine with nothing to copy skips the copy itself, and the copy checks nothing.
+function rCopyBytes(mutates u CodeUnit, a ast.TargetArch)
+	match a 'arch'
+		x64 then u.asm.repMovsb()
+		arm64 then arm64CopyBytes(u)
+	end 'arch'
+end 'rCopyBytes'
+
+// The sizes of arm64CopyBytes's cases, Go's memmove's plan: up to copySmallBytes bytes are a word, a half word, a quarter
+// word or a byte from each end, overlapping in the middle; up to copyMediumBytes, the pairs of words from each end; above
+// it a loop of copyLoopBytes at a time, and then the last copyLoopBytes from the end, overlapping what the loop wrote.
+let copySmallBytes = 16
+
+let copyPairsBytes = 32
+
+let copyMediumBytes = 64
+
+let copyLoopBytes = 64
+
+let copyWordBytes = 8
+
+let copyQuarterBytes = 4
+
+let copyHalfWordBytes = 2
+
+// arm64CopyFirst and arm64CopySecond are the registers of pair k of those arm64CopyBytes holds the bytes it copies in:
+// x0 to x7, four pairs.
+function arm64CopyFirst(k Count) returns Arm64Register
+	return match k 'pair'
+		0 gives Arm64Register.x0
+		1 gives Arm64Register.x2
+		2 gives Arm64Register.x4
+		3 gives Arm64Register.x6
+		default panic("backend: arm64CopyBytes holds its data in four pairs")
+	end 'pair'
+end 'arm64CopyFirst'
+
+function arm64CopySecond(k Count) returns Arm64Register
+	return match k 'pair'
+		0 gives Arm64Register.x1
+		1 gives Arm64Register.x3
+		2 gives Arm64Register.x5
+		3 gives Arm64Register.x7
+		default panic("backend: arm64CopyBytes holds its data in four pairs")
+	end 'pair'
+end 'arm64CopySecond'
+
+// arm64PairDisp is the offset of pair k from a base, or before an end base the offset of pair k of the last of them.
+function arm64PairDisp(k Count, of Count, fromEnd bool) returns Imm32
+	let at = try k * arm64PairBytes otherwise panic("backend: a pair's offset past its field")
+	if not fromEnd then return try at as Imm32 otherwise panic("backend: a pair's offset past its field")
+	let span = try of * arm64PairBytes otherwise panic("backend: a pair's offset past its field")
+	return try ((at as FullRangeInt) - (span as FullRangeInt)) as Imm32 otherwise panic("backend: a pair's offset past its field")
+end 'arm64PairDisp'
+
+// arm64CopyPairs copies the first starts pairs of words from from to to and the last ends pairs before fromEnd to before
+// toEnd, every load before the first store.
+function arm64CopyPairs(mutates u CodeUnit, from Arm64Register, to Arm64Register, fromEnd Arm64Register, toEnd Arm64Register, starts Count, ends Count)
+	for k in 0 upto starts 'loadStarts'
+		encodeArm64Ldp64(u.asm.code, first: arm64CopyFirst(k), second: arm64CopySecond(k), base: from, disp: arm64PairDisp(k, of: starts, fromEnd: false))
+	end 'loadStarts'
+	for k in 0 upto ends 'loadEnds'
+		let r = try starts + k otherwise panic("backend: arm64CopyBytes holds its data in four pairs")
+		encodeArm64Ldp64(u.asm.code, first: arm64CopyFirst(r), second: arm64CopySecond(r), base: fromEnd, disp: arm64PairDisp(k, of: ends, fromEnd: true))
+	end 'loadEnds'
+	for k in 0 upto starts 'storeStarts'
+		encodeArm64Stp64(u.asm.code, first: arm64CopyFirst(k), second: arm64CopySecond(k), base: to, disp: arm64PairDisp(k, of: starts, fromEnd: false))
+	end 'storeStarts'
+	for k in 0 upto ends 'storeEnds'
+		let r = try starts + k otherwise panic("backend: arm64CopyBytes holds its data in four pairs")
+		encodeArm64Stp64(u.asm.code, first: arm64CopyFirst(r), second: arm64CopySecond(r), base: toEnd, disp: arm64PairDisp(k, of: ends, fromEnd: true))
+	end 'storeEnds'
+end 'arm64CopyPairs'
+
+// arm64CopyBytes is rCopyBytes on arm64, by size as Go's memmove copies: no loop below copyMediumBytes, and every byte
+// read once or twice but never a byte outside the source.
+function arm64CopyBytes(mutates u CodeUnit)
+	let count = arm64RoutineRegister(rSecond)
+	let fromEnd = arm64RoutineRegister(rThird)
+	let to = arm64RoutineRegister(rCopyTo)
+	let from = arm64RoutineRegister(rCopyFrom)
+	let toEnd = Arm64Register.x8
+	let first = arm64CopyFirst(0)
+	let last = arm64CopySecond(0)
+	let done = u.asm.newLabel()
+	let large = u.asm.newLabel()
+	let medium = u.asm.newLabel()
+	let pairs = u.asm.newLabel()
+	let quarters = u.asm.newLabel()
+	let halves = u.asm.newLabel()
+	let single = u.asm.newLabel()
+	encodeArm64AddRegReg(u.asm.code, dest: fromEnd, left: from, right: count)
+	encodeArm64AddRegReg(u.asm.code, dest: toEnd, left: to, right: count)
+	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copySmallBytes as Arm64Imm12)
+	u.asm.arm64BranchIf(MCond.above, label: pairs)
+	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyWordBytes as Arm64Imm12)
+	u.asm.arm64BranchIf(MCond.below, label: quarters)
+	encodeArm64Ldr64Off(u.asm.code, dest: first, base: from, disp: 0)
+	encodeArm64Ldr64Unscaled(u.asm.code, dest: last, base: fromEnd, disp: 0 - copyWordBytes)
+	encodeArm64Str64Off(u.asm.code, src: first, base: to, disp: 0)
+	encodeArm64Str64Unscaled(u.asm.code, src: last, base: toEnd, disp: 0 - copyWordBytes)
+	u.asm.arm64Jump(done)
+	u.asm.bind(quarters)
+	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyQuarterBytes as Arm64Imm12)
+	u.asm.arm64BranchIf(MCond.below, label: halves)
+	encodeArm64Ldr32Off(u.asm.code, dest: first, base: from, disp: 0)
+	encodeArm64Ldr32Unscaled(u.asm.code, dest: last, base: fromEnd, disp: 0 - copyQuarterBytes)
+	encodeArm64Str32Off(u.asm.code, src: first, base: to, disp: 0)
+	encodeArm64Str32Unscaled(u.asm.code, src: last, base: toEnd, disp: 0 - copyQuarterBytes)
+	u.asm.arm64Jump(done)
+	u.asm.bind(halves)
+	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyHalfWordBytes as Arm64Imm12)
+	u.asm.arm64BranchIf(MCond.below, label: single)
+	encodeArm64LdrhOff(u.asm.code, dest: first, base: from, disp: 0)
+	encodeArm64LdrhUnscaled(u.asm.code, dest: last, base: fromEnd, disp: 0 - copyHalfWordBytes)
+	encodeArm64StrhOff(u.asm.code, src: first, base: to, disp: 0)
+	encodeArm64StrhUnscaled(u.asm.code, src: last, base: toEnd, disp: 0 - copyHalfWordBytes)
+	u.asm.arm64Jump(done)
+	u.asm.bind(single)
+	encodeArm64LdrbOff(u.asm.code, dest: first, base: from, disp: 0)
+	encodeArm64StrbOff(u.asm.code, src: first, base: to, disp: 0)
+	u.asm.arm64Jump(done)
+	u.asm.bind(pairs)
+	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyPairsBytes as Arm64Imm12)
+	u.asm.arm64BranchIf(MCond.above, label: medium)
+	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: 1, ends: 1)
+	u.asm.arm64Jump(done)
+	u.asm.bind(medium)
+	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyMediumBytes as Arm64Imm12)
+	u.asm.arm64BranchIf(MCond.above, label: large)
+	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: 2, ends: 2)
+	u.asm.arm64Jump(done)
+	// Above copyMediumBytes: copyLoopBytes at a time while more than that are left, and then the last copyLoopBytes,
+	// which overlap what the loop wrote last where fewer were left.
+	u.asm.bind(large)
+	let loop = u.asm.newLabel()
+	u.asm.bind(loop)
+	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: copyLoopBytes / arm64PairBytes, ends: 0)
+	u.asm.arm64AddImm(from, src: from, value: copyLoopBytes)
+	u.asm.arm64AddImm(to, src: to, value: copyLoopBytes)
+	encodeArm64SubRegImm(u.asm.code, dest: count, src: count, imm: copyLoopBytes as Arm64Imm12)
+	encodeArm64CmpRegImm(u.asm.code, left: count, imm: copyLoopBytes as Arm64Imm12)
+	u.asm.arm64BranchIf(MCond.above, label: loop)
+	arm64CopyPairs(u, from: from, to: to, fromEnd: fromEnd, toEnd: toEnd, starts: 0, ends: copyLoopBytes / arm64PairBytes)
+	u.asm.bind(done)
+end 'arm64CopyBytes'
+
+// The calls of a thunk, which passes the words of a record as a call's arguments by the internal convention.
+
+// rPlaceArgs gives each argument of a call of the internal convention its place, by whether it is a float.
+function rPlaceArgs(a ast.TargetArch, floats Array with bool, mutates places project.CountList) returns Count
+	return match a 'arch'
+		x64 gives placeArgs(floats, places: places)
+		arm64 gives arm64PlaceArgs(floats, places: places)
+	end 'arch'
+end 'rPlaceArgs'
+
+function rIsStackPlace(a ast.TargetArch, place Count) returns bool
+	return match a 'arch'
+		x64 gives isStackPlace(place)
+		arm64 gives arm64IsStackPlace(place)
+	end 'arch'
+end 'rIsStackPlace'
+
+// rInternalArgsInRegisters is how many of a call's words, count of them, the internal convention passes in registers.
+function rInternalArgsInRegisters(a ast.TargetArch, count Count) returns Count
+	return match a 'arch'
+		x64 gives internalArgsInRegisters(count)
+		arm64 gives count if count < arm64InternalArgCount else arm64InternalArgCount
+	end 'arch'
+end 'rInternalArgsInRegisters'
+
+// requireThunkScratch holds a thunk's scratch registers to what it asks of them: neither passes one of a call's first
+// count words, and every call may leave both holding anything, so the thunk keeps no register of its caller's.
+function requireThunkScratch(a ast.TargetArch, count Count)
+	let args = match a 'arch'
+		x64 gives internalArgRegs(internalArgsInRegisters(count))
+		arm64 gives arm64InternalArgRegs(rInternalArgsInRegisters(a, count: count))
+	end 'arch'
+	let scratch = match a 'arch'
+		x64 gives regMaskOf(x64RoutineRegister(rThunkBase)) or regMaskOf(x64RoutineRegister(rThunkWord))
+		arm64 gives arm64RegMaskOf(arm64RoutineRegister(rThunkBase)) or arm64RegMaskOf(arm64RoutineRegister(rThunkWord))
+	end 'arch'
+	let lost = match a 'arch'
+		x64 gives x64InternalCallerSaved()
+		arm64 gives arm64InternalCallerSaved()
+	end 'arch'
+	if (scratch and (args or not lost)) != 0 'scratch'
+		panic("routines: a thunk's scratch register passes an argument or is one a call keeps")
+	end 'scratch'
+end 'requireThunkScratch'
+
+// rOpenArgs, rPassArg and rCloseArgs pass the words of a call past the convention's registers, count of them, on the
+// stack: on x64 each is pushed, from the last down, and taken off the stack after the call; on arm64 the stack is moved
+// down for all of them first, each is stored at its place from the stack pointer, and the stack is moved back after.
+function rOpenArgs(mutates u CodeUnit, a ast.TargetArch, count Count)
+	match a 'arch'
+		x64 then return
+		arm64 then arm64OpenArgs(u, count: count)
+	end 'arch'
+end 'rOpenArgs'
+
+function arm64OpenArgs(mutates u CodeUnit, count Count)
+	if count > 0 'room'
+		u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(arm64ArgRoom(count))))
+	end 'room'
+end 'arm64OpenArgs'
+
+function rPassArg(mutates u CodeUnit, a ast.TargetArch, slot Count, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.push(x64RoutineRegister(src))
+		arm64 then u.asm.arm64Store(Arm64Register.sp, disp: arm64Disp(try slot * wordBytes otherwise panic("routines: an argument past memory")), src: arm64RoutineRegister(src))
+	end 'arch'
+end 'rPassArg'
+
+function rCloseArgs(mutates u CodeUnit, a ast.TargetArch, count Count)
+	if count == 0 then return
+	match a 'arch'
+		x64 then u.asm.addImm(rsp, imm: imm32Of(try count * wordBytes otherwise panic("routines: a call past memory")))
+		arm64 then u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(arm64ArgRoom(count)))
+	end 'arch'
+end 'rCloseArgs'
+
+// arm64ArgRoom is the room on the stack of count words of arguments, which keeps the stack pointer aligned.
+function arm64ArgRoom(count Count) returns Count
+	return alignUp(try count * wordBytes otherwise panic("routines: a call past memory"), alignment: arm64StackAlignment)
+end 'arm64ArgRoom'
+
+// rLoadArgWord loads into the register of the internal convention's word argument i the word at base plus disp.
+function rLoadArgWord(mutates u CodeUnit, a ast.TargetArch, index Count, base RoutineReg, disp Imm32)
+	match a 'arch'
+		x64 then u.asm.load(x64InternalArg(index), base: x64RoutineRegister(base), disp: disp)
+		arm64 then u.asm.arm64Load(arm64InternalArg(index), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
+	end 'arch'
+end 'rLoadArgWord'
+
+// rArgFrom moves into the register of the internal convention's word argument i that of its word argument from.
+function rArgFrom(mutates u CodeUnit, a ast.TargetArch, index Count, from Count)
+	match a 'arch'
+		x64 then u.asm.mov(x64InternalArg(index), src: x64InternalArg(from))
+		arm64 then u.asm.arm64Mov(arm64InternalArg(index), src: arm64InternalArg(from))
+	end 'arch'
+end 'rArgFrom'
+
+// rArgOfRole moves into the register of the internal convention's word argument i a routine register.
+function rArgOfRole(mutates u CodeUnit, a ast.TargetArch, index Count, src RoutineReg)
+	match a 'arch'
+		x64 then u.asm.mov(x64InternalArg(index), src: x64RoutineRegister(src))
+		arm64 then u.asm.arm64Mov(arm64InternalArg(index), src: arm64RoutineRegister(src))
+	end 'arch'
+end 'rArgOfRole'
+
+// rRoleOfArg moves into a routine register the register of the internal convention's word argument i.
+function rRoleOfArg(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, index Count)
+	match a 'arch'
+		x64 then u.asm.mov(x64RoutineRegister(dst), src: x64InternalArg(index))
+		arm64 then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64InternalArg(index))
+	end 'arch'
+end 'rRoleOfArg'
+
+// rWordArgRegisters is how many word arguments the internal convention passes in registers.
+function rWordArgRegisters(a ast.TargetArch) returns Count
+	return match a 'arch'
+		x64 gives x64InternalArgCount
+		arm64 gives arm64InternalArgCount
+	end 'arch'
+end 'rWordArgRegisters'
+
+// rAddImmArg adds a constant to the register of the internal convention's word argument i.
+function rAddImmArg(mutates u CodeUnit, a ast.TargetArch, index Count, imm Imm32)
+	match a 'arch'
+		x64 then u.asm.addImm(x64InternalArg(index), imm: imm)
+		arm64 then u.asm.arm64AddImm(arm64InternalArg(index), src: arm64InternalArg(index), value: imm as FullRangeInt)
+	end 'arch'
+end 'rAddImmArg'
+
+// rStackSlotOf is the place among the arguments on the stack of a place there.
+function rStackSlotOf(a ast.TargetArch, place Count) returns Count
+	return match a 'arch'
+		x64 gives stackSlotOf(place)
+		arm64 gives arm64StackSlotOf(place)
+	end 'arch'
+end 'rStackSlotOf'
+
+// rLoadPlace loads into the register of a place in one, by its number in the register file, the word at base plus disp:
+// a float's bits into its vector register.
+function rLoadPlace(mutates u CodeUnit, a ast.TargetArch, place Count, float bool, base RoutineReg, disp Imm32)
+	let number = try place as RegNum otherwise panic("routines: a place past the register file")
+	match a 'arch'
+		x64 then x64LoadPlace(u, number: number, float: float, base: x64RoutineRegister(base), disp: disp)
+		arm64 then arm64LoadPlace(u, number: number, float: float, base: arm64RoutineRegister(base), disp: disp)
+	end 'arch'
+end 'rLoadPlace'
+
+function x64LoadPlace(mutates u CodeUnit, number RegNum, float bool, base X64Register, disp Imm32)
+	if float 'vector'
+		u.asm.loadFloatWord(x64RegisterOf(try (number - x64FirstVector) as RegNum otherwise panic("routines: a float in a general register")), base: base, disp: disp)
+	end 'vector' else 'word'
+		u.asm.load(x64RegisterOf(number), base: base, disp: disp)
+	end 'word'
+end 'x64LoadPlace'
+
+function arm64LoadPlace(mutates u CodeUnit, number RegNum, float bool, base Arm64Register, disp Imm32)
+	if float 'vector'
+		u.asm.arm64LoadVector(try (number as Count) - arm64FirstVector otherwise panic("routines: a float in a general register"), base: base, disp: disp as FullRangeInt)
+	end 'vector' else 'word'
+		u.asm.arm64Load(arm64RegisterOf(number), base: base, disp: disp as FullRangeInt)
+	end 'word'
+end 'arm64LoadPlace'
+
+// rResultFromFloat moves the bits of the convention's float result into its word result.
+function rResultFromFloat(mutates u CodeUnit, a ast.TargetArch)
+	match a 'arch'
+		x64 then u.asm.moveFromVector(resultWord(), src: x64RegisterOf((x64InternalFloatResult - x64FirstVector) as RegNum))
+		arm64 then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - arm64FirstVector))
+	end 'arch'
+end 'rResultFromFloat'
+
+// tableEntrySize is the size of an entry of the table of an interface value on an architecture: on arm64 the address of
+// a type's name and the return take three instructions.
+function tableEntrySize(a ast.TargetArch) returns Count
+	return match a 'arch'
+		x64 gives tableEntryBytes
+		arm64 gives arm64TableEntryBytes
+	end 'arch'
+end 'tableEntrySize'

@@ -1,0 +1,297 @@
+// `upgrade [--dry-run]`, maxon's (maxon-bin/Upgrade/UpgradeCommand.maxon): it updates the install this compiler runs from by
+// running the published install script against it again. The install is where this executable is, never where the caller's
+// environment points: the script installs into commandline.installRootVariable, so the child is handed the root this compiler
+// sits in over whatever the caller set. The script's interface (that variable, --no-modify-path or -NoPathUpdate, and its exit
+// status) is a contract with maxon's install.sh and install.ps1. Every refusal goes to standard error and leaves standard output
+// empty, which is the dry run's report.
+
+// imageVariable is set by the published container image to the newest image of its own variant, which is what upgrades it.
+let imageVariable = "MAXON_IMAGE"
+
+// A Homebrew keg is Cellar/<formula>/<version>/, and only Homebrew replaces what it installed.
+let homebrewCellarDirName = "Cellar"
+
+let homebrewFormulaDirName = "maxon"
+
+let brewUpgradeCommand = "brew upgrade maxon-lang/tap/maxon"
+
+// A script install keeps the compiler in bin/ beside stdlib/; a source checkout keeps the compiler's source beside stdlib/.
+let scriptInstallBinDirName = "bin"
+
+let windowsInstallScriptUrl = "https://maxon.dev/install.ps1"
+
+let posixInstallScriptUrl = "https://maxon.dev/install.sh"
+
+// Windows PowerShell by absolute path under the Windows directory, so that nothing on PATH can stand in for it, with its module
+// path set to its own: pwsh rewrites PSModulePath only for a Windows PowerShell it starts, so one started from here would
+// otherwise find another edition's modules first.
+let systemRootVariable = "SystemRoot"
+
+let powerShellUnderSystemRoot = "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+
+let powerShellModulePathVariable = "PSModulePath"
+
+let powerShellModulesUnderSystemRoot = "System32\\WindowsPowerShell\\v1.0\\Modules"
+
+let powerShellOptions = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]
+
+// The script's own switches: an upgrade leaves PATH as the install that is upgraded left it.
+let noPathUpdateSwitch = "-NoPathUpdate"
+
+let noModifyPathFlag = "--no-modify-path"
+
+// The script reports through $LASTEXITCODE and never exits, since it may run in a user's own session, so the status is forwarded;
+// it starts at failure, because a download that fails leaves it unset and `exit` of an unset status is 0.
+let presumeScriptFailed = "$LASTEXITCODE = 1"
+
+let forwardScriptStatus = "exit $LASTEXITCODE"
+
+// Only https, and only TLS 1.2 or later: the script's own rule for everything it fetches.
+let curlName = "curl"
+
+let curlOptions = ["--proto", "=https", "--tlsv1.2", "-fsSL"]
+
+// installScriptDownloadLimit is far above the script's size: a copy that reaches it is refused rather than run, since the script
+// keeps everything inside main, so that a copy cut short runs nothing and exits 0.
+let installScriptDownloadLimit = 1048576 as Count
+
+// `sh -s` reads the script from standard input, and what follows `--` is the script's own command line.
+let shPath = "/bin/sh"
+
+let shReadsScriptFromStdin = "-s"
+
+let scriptArgumentsFollow = "--"
+
+let wordBreak = " "
+
+let wordQuote = "\""
+
+// InstallOrigin is where this compiler came from, which decides whether upgrade updates it or names what does.
+union InstallOrigin
+	containerImage(image String)
+	homebrewKeg(executable String)
+	sourceCheckout(root String)
+	scriptInstall(root String)
+	unrecognised(executable String)
+	unlocated
+end 'InstallOrigin'
+
+// upgradeCommand is `upgrade [--dry-run]`: positionals are its words that are no option and words all of them.
+function upgradeCommand(positionals StringArray, words StringArray, home ast.Home) returns ExitCode
+	if positionals.count() > 0 'extra'
+		printError("error: unexpected extra argument: {positionals.get(0)}\nUsage: {upgradeUsageLine()}\n")
+		return projectfile.refusedExitCode
+	end 'extra'
+	let dryRun = words.contains(commandline.dryRunFlag)
+	return match installOrigin(home) 'origin'
+		scriptInstall(root) gives upgradeScriptInstall(root, dryRun: dryRun)
+		containerImage(image) gives refuseUpgrade("this compiler is the container image {image}; a newer compiler is a newer image: docker pull {image}")
+		homebrewKeg(executable) gives refuseUpgrade("{executable} is in a Homebrew keg, which only Homebrew replaces; update it with `{brewUpgradeCommand}`")
+		sourceCheckout(root) gives refuseUpgrade("this compiler was built from the checkout at {root}; update it with `git -C {shellWord(root)} pull`, then build it again there with `{checkoutRebuildCommand()}`")
+		unrecognised(executable) gives refuseUpgrade("{executable} is not an install {upgradeAsTyped()} manages. It updates installs made by the install script, <root>/{scriptInstallBinDirName}/{commandline.programName} beside <root>/stdlib. Install that way with: {installOneLiner()}")
+		unlocated gives refuseUpgrade("the operating system did not say where this compiler is, so there is no install to update. Install with: {installOneLiner()}")
+	end 'origin'
+end 'upgradeCommand'
+
+function upgradeAsTyped() returns String
+	return "{commandline.programName} {commandline.upgradeCommandName}"
+end 'upgradeAsTyped'
+
+function upgradeUsageLine() returns String
+	return "{upgradeAsTyped()} [{commandline.dryRunFlag}]"
+end 'upgradeUsageLine'
+
+function refuseUpgrade(reason String) returns ExitCode
+	printError("{upgradeAsTyped()}: {reason}\n")
+	return projectfile.refusedExitCode
+end 'refuseUpgrade'
+
+function hostIsWindows() returns bool
+	return hostTarget().system == ast.TargetSystem.windows
+end 'hostIsWindows'
+
+// installOneLiner is the install page's command for this host, character for character.
+function installOneLiner() returns String
+	if hostIsWindows() then return "irm {windowsInstallScriptUrl} | iex"
+	return "curl -fsSL {posixInstallScriptUrl} | sh"
+end 'installOneLiner'
+
+// checkoutRebuildCommand is the command that builds the compiler of a checkout again, on this host.
+function checkoutRebuildCommand() returns String
+	if hostIsWindows() then return ".\\build.ps1"
+	return "./gate.sh build"
+end 'checkoutRebuildCommand'
+
+// installOrigin is where this compiler came from. The first match wins: inside the image the compiler may sit in any layout, so
+// the image is asked first, and a keg is a flat archive's layout but for its path, so it is asked before the layout is. The root
+// is found as the compiler finds the library it compiles against, so that an upgrade replaces the very stdlib/ it reads.
+function installOrigin(home ast.Home) returns InstallOrigin
+	let image = try Process.environmentVariable(imageVariable) otherwise ""
+	if image != "" then return InstallOrigin.containerImage(image.clone())
+	let exe = try Process.executablePath() otherwise return InstallOrigin.unlocated
+	let executable = exe.toString()
+	if isInHomebrewKeg(executable) then return InstallOrigin.homebrewKeg(executable.clone())
+	let library = match home.library 'library'
+		some(dir) gives dir.clone()
+		none gives ""
+	end 'library'
+	if library == "" then return InstallOrigin.unrecognised(executable.clone())
+	let root = project.parentDir(library)
+	if project.isDirectoryPath(project.joinPath(root, name: project.compilerDirName)) then return InstallOrigin.sourceCheckout(root.clone())
+	if project.samePath(project.parentDir(executable), b: project.joinPath(root, name: scriptInstallBinDirName)) then return InstallOrigin.scriptInstall(root.clone())
+	return InstallOrigin.unrecognised(executable.clone())
+end 'installOrigin'
+
+// isInHomebrewKeg is whether a directory above path is Cellar/maxon with path, or something under it, as the version a keg
+// needs, compared component by component, so that a directory whose name merely ends in Cellar is none.
+function isInHomebrewKeg(path String) returns bool
+	var below = path.clone()
+	while true 'up'
+		let dir = project.parentDir(below)
+		let above = project.parentDir(dir)
+		if dir == below or above == dir then return false
+		if project.lastComponent(dir) == homebrewFormulaDirName and project.lastComponent(above) == homebrewCellarDirName then return true
+		below = dir
+	end 'up'
+	return false
+end 'isInHomebrewKeg'
+
+// UpgradeStep is a program the upgrade runs, which both the run and the dry run read, so that a dry run cannot print a command the
+// run would not start.
+type UpgradeStep
+	var program as String
+	var arguments as StringArray
+
+	static function make(consumes program String, consumes arguments StringArray) returns UpgradeStep
+		return UpgradeStep{program: program, arguments: arguments}
+	end 'make'
+
+	function rendered() returns String
+		var line = shellWord(program)
+		for argument in arguments 'arguments'
+			line = "{line}{wordBreak}{shellWord(argument)}"
+		end 'arguments'
+		return line
+	end 'rendered'
+end 'UpgradeStep'
+
+function shellWord(word String) returns String
+	if word.contains(wordBreak) then return "{wordQuote}{word}{wordQuote}"
+	return word.clone()
+end 'shellWord'
+
+// argumentsEndingIn is a program's fixed options and then the one argument that completes them.
+function argumentsEndingIn(leading StringArray, last String) returns StringArray
+	var arguments = leading.clone()
+	arguments.push(last.clone())
+	return arguments
+end 'argumentsEndingIn'
+
+// UpgradeVariable is a variable the upgrade sets and its value.
+type UpgradeVariable
+	var name as String
+	var value as String
+
+	static function make(consumes name String, consumes value String) returns UpgradeVariable
+		return UpgradeVariable{name: name, value: value}
+	end 'make'
+end 'UpgradeVariable'
+
+typealias UpgradeVariables = Array with UpgradeVariable
+
+// UpgradeEnvironment is the variables the upgrade sets, in order, which both the run and the dry run read, so that neither names
+// a variable the other does not.
+type UpgradeEnvironment
+	var variables as UpgradeVariables
+
+	static function make() returns UpgradeEnvironment
+		return UpgradeEnvironment{variables: UpgradeVariables.create(0)}
+	end 'make'
+
+	function set(mutates self, name String, value String)
+		variables.push(UpgradeVariable.make(name.clone(), value: value.clone()))
+	end 'set'
+
+	function rendered() returns String
+		var line = ""
+		for v in variables 'variables'
+			let separator = "" if line == "" else wordBreak
+			line = "{line}{separator}{v.name}={shellWord(v.value)}"
+		end 'variables'
+		return line
+	end 'rendered'
+
+	function overrides() returns EnvMap
+		var all = EnvMap.create()
+		for v in variables 'variables'
+			all.upsert(v.name.clone(), value: v.value.clone())
+		end 'variables'
+		return all
+	end 'overrides'
+end 'UpgradeEnvironment'
+
+// upgradeScriptInstall runs the install script against the install at root, or with dryRun prints the root and the command.
+function upgradeScriptInstall(root String, dryRun bool) returns ExitCode
+	var environment = UpgradeEnvironment.make()
+	environment.set(commandline.installRootVariable, value: root)
+	if hostIsWindows() 'windows'
+		let noPowerShell = "Windows PowerShell, which runs the install script, is looked for under the absolute directory {systemRootVariable} names, and it names none here"
+		let windowsDir = try Process.environmentVariable(systemRootVariable) otherwise return refuseUpgrade(noPowerShell)
+		let windowsPath = try FilePath.from(windowsDir) otherwise return refuseUpgrade(noPowerShell)
+		if not windowsPath.isAbsolute() then return refuseUpgrade(noPowerShell)
+		environment.set(powerShellModulePathVariable, value: project.joinPath(windowsDir, name: powerShellModulesUnderSystemRoot))
+		let script = "{presumeScriptFailed}; & ([scriptblock]::Create((irm {windowsInstallScriptUrl}))) {noPathUpdateSwitch}; {forwardScriptStatus}"
+		let installer = UpgradeStep.make(project.joinPath(windowsDir, name: powerShellUnderSystemRoot), arguments: argumentsEndingIn(powerShellOptions, last: script))
+		if dryRun then return printUpgradePlan(root, command: "{environment.rendered()} {installer.rendered()}")
+		announceUpgrade(root)
+		return projectfile.forwardedFrom(installer.program, arguments: installer.arguments, overrides: environment.overrides(), directory: WorkingDirectory.inherit, input: InputSource.none, speaker: upgradeAsTyped())
+	end 'windows'
+	let download = UpgradeStep.make(curlName.clone(), arguments: argumentsEndingIn(curlOptions, last: posixInstallScriptUrl))
+	let installer = UpgradeStep.make(shPath.clone(), arguments: [shReadsScriptFromStdin, scriptArgumentsFollow, noModifyPathFlag])
+	if dryRun then return printUpgradePlan(root, command: "{download.rendered()} | {environment.rendered()} {installer.rendered()}")
+	announceUpgrade(root)
+	// Two steps rather than `curl | sh`: a pipeline's status is its last command's, so a download that failed would hand sh an
+	// empty script and report success.
+	match consumes downloadScript(download) 'download'
+		fetched(script) then return projectfile.forwardedFrom(installer.program, arguments: installer.arguments, overrides: environment.overrides(), directory: WorkingDirectory.inherit, input: InputSource.bytes(script), speaker: upgradeAsTyped())
+		failed(reason) then return refuseUpgrade(reason)
+	end 'download'
+	return projectfile.refusedExitCode
+end 'upgradeScriptInstall'
+
+function printUpgradePlan(root String, command String) returns ExitCode
+	print("install root: {root}\n")
+	print("command: {command}\n")
+	return 0
+end 'printUpgradePlan'
+
+function announceUpgrade(root String)
+	printError("{upgradeAsTyped()}: updating the install in {root} ({commandline.programName} {commandline.compilerVersion})\n")
+end 'announceUpgrade'
+
+union ScriptDownload
+	fetched(script String)
+	failed(reason String)
+end 'ScriptDownload'
+
+// downloadScript fetches the install script with curl, whose standard error is the reader's, so that a failed download says why
+// in curl's own words above the refusal.
+function downloadScript(download UpgradeStep) returns ScriptDownload
+	var config = Configuration.create(MxExecutable.name(download.program.clone()))
+	config.arguments = download.arguments.clone()
+	config.standardOutput = OutputDestination.collect(installScriptDownloadLimit as ByteLimit)
+	config.standardError = OutputDestination.inherit
+	let fetched = try config.run() otherwise (e) 'notRun'
+		return ScriptDownload.failed("could not run {curlName} to download the install script ({e.displayReason()})")
+	end 'notRun'
+	if not fetched.succeeded() then return ScriptDownload.failed("could not download {posixInstallScriptUrl} ({curlName} {howItEnded(fetched.status)})")
+	if fetched.stdout.byteLength() >= installScriptDownloadLimit then return ScriptDownload.failed("{posixInstallScriptUrl} reached the {installScriptDownloadLimit}-byte limit on an install script, so the copy may be cut short and is not run")
+	return ScriptDownload.fetched(fetched.stdout.clone())
+end 'downloadScript'
+
+function howItEnded(status TerminationStatus) returns String
+	return match status 'ended'
+		exited(code) gives "exited {code}"
+		signalled(code) gives "was killed by signal {code}"
+	end 'ended'
+end 'howItEnded'

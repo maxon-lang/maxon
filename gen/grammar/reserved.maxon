@@ -1,0 +1,77 @@
+// The keywords for the converter (convert/), which warns of a Maxon name that minimaxon reserves:
+// convert/reserved_gen.maxon.
+
+let reservedOutput = "convert/reserved_gen.maxon"
+
+// operandNameRule and operandNameLabel are the rule and the label of the name that an operand reads, whose keywords are those
+// a function or a parameter named by a keyword can be read or called by.
+let operandNameRule = "nameExpr"
+
+let operandNameLabel = "name"
+
+// operandKeywords are the keywords of the name an operand reads, in the grammar's order of keywords; a grammar with no such
+// rule has none.
+function operandKeywords(m Model) returns StringArray throws Problem
+	var words = StringArray.create(0)
+	if not m.ruleByName.contains(operandNameRule) then return words
+	let r = m.ruleNamed(operandNameRule)
+	var found = false
+	var taken = Names.create()
+	for id in elemsUnder(m.g, alts: m.g.rule(r).alts) 'elems'
+		let e = m.g.elem(id)
+		if e.kind != ElemKind.group or e.label != operandNameLabel then continue 'elems'
+		found = true
+		taken = Names.create()
+		for a in e.group 'alts'
+			let alt = m.g.alt(a)
+			if alt.elems.count() != 1 then continue 'alts'
+			let only = m.g.elem(alt.elems.get(0))
+			if only.kind == ElemKind.literal then taken.insert(only.text.clone())
+		end 'alts'
+	end 'elems'
+	if not found then throw Problem.noOperandGroup(m.g.rule(r).line)
+	for k in m.keywords 'keywords'
+		if taken.contains(k) then words.push(k.clone())
+	end 'keywords'
+	return words
+end 'operandKeywords'
+
+// emitMaxonReserved writes the keywords for the converter: isReservedWord and isOperandWord, each a chain of comparisons by
+// the word's length first.
+function emitMaxonReserved(m Model) returns String throws Problem
+	var w = "// {generatedNote}\n\n"
+	w = "{w}{wordTest("isReservedWord", doc: "is whether word is a keyword of minimaxon", words: m.keywords)}"
+	w = "{w}\n"
+	let operands = try operandKeywords(m)
+	return "{w}{wordTest("isOperandWord", doc: "is whether word is a keyword an operand may be: a function or a parameter named by one of them can be\n// called or read", words: operands)}"
+end 'emitMaxonReserved'
+
+// wordTest is a function that tells whether its word is one of words.
+function wordTest(name String, doc String, words StringArray) returns String
+	var w = "// {name} {doc}.\n"
+	w = "{w}function {name}(word String) returns bool\n"
+	var lengths = Ids.create(0)
+	for k in words 'lengths'
+		if not lengths.contains(k.byteLength()) then lengths.push(k.byteLength())
+	end 'lengths'
+	lengths.sort()
+	w = "{w}\tlet length = word.byteLength()\n"
+	for n in lengths 'groups'
+		var group = StringArray.create(0)
+		for k in words 'words'
+			if k.byteLength() == n then group.push(k.clone())
+		end 'words'
+		if group.count() == 1 'one'
+			w = "{w}\tif length == {n} then return word == {output.quoted(group.get(0))}\n"
+			continue 'groups'
+		end 'one'
+		w = "{w}\tif length == {n} 'length{n}'\n"
+		for k in group 'group'
+			w = "{w}\t\tif word == {output.quoted(k)} then return true\n"
+		end 'group'
+		w = "{w}\t\treturn false\n"
+		w = "{w}\tend 'length{n}'\n"
+	end 'groups'
+	w = "{w}\treturn false\n"
+	return "{w}end '{name}'\n"
+end 'wordTest'

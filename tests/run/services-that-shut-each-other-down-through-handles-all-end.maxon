@@ -1,0 +1,45 @@
+// A handle's shutdown ends a service as its owner's does: two peers shut each other down through handles, and a third
+// shuts itself down through `self.handle`; all three end, the watches made of them complete, and their owners' waits return.
+//> a and b ended each other, c ended itself
+export typealias Amount = int(0 to 1000)
+
+service Peer
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	// kick asks the peer to shut this one down, and then shuts the peer down: the ask was queued before the shutdown, so it runs.
+	export function kick(peer Peer.handle)
+		try peer.stopThrough(self.handle) otherwise panic("a running peer takes the send")
+		peer.shutdown()
+	end 'kick'
+
+	export function stopThrough(peer Peer.handle)
+		peer.shutdown()
+	end 'stopThrough'
+
+	export function stopMe()
+		self.handle.shutdown()
+	end 'stopMe'
+end 'Peer'
+
+function main() returns ExitCode
+	let a = spawn Peer.create()
+	let b = spawn Peer.create()
+	let c = spawn Peer.create()
+	let aStopped = a.stopped()
+	let bStopped = b.stopped()
+	let cStopped = c.stopped()
+	try a.kick(b.handle) otherwise panic("a running peer takes the send")
+	try c.stopMe() otherwise panic("a running peer takes the send")
+	await aStopped
+	await bStopped
+	await cStopped
+	a.wait()
+	b.wait()
+	c.wait()
+	print("a and b ended each other, c ended itself\n")
+	return 0
+end 'main'

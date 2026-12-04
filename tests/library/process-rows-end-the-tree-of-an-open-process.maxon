@@ -1,0 +1,161 @@
+// The raw row that ends the tree of an open process (__Builtins.processEndTree; rt.os.processEndTree) ends the process that the word
+// names and every process below it by parent, whether or not this process started it: the host's knowledge of the tree is the
+// parent of each process, and nothing the host's job or session holds. The child of this program starts a grandchild that runs until
+// it is ended and says its id on its standard output, which this program reads from the child's pipe (StreamingSubprocess) and asks
+// of the system whether that process runs; both are this program run again, which every system runs, and on Linux and macOS the child is
+// a shell that starts the grandchild in the background (the child of a spawn leads a group of its own there, so the grandchild is in
+// the group of the shell). The child is opened by its id, as any process is, and the end of its tree is asked: it answers 0, the
+// grandchild has ended, the child was ended by the kill (the exit code 1 of Windows' TerminateProcess, 128 plus the signal 9
+// elsewhere), the end of a tree whose root has ended answers as its host does, and a closed word answers -1. A root that has ended has
+// nothing below it that is found by an id on Linux and macOS: its children are another's (init's) by then, and what has its id may be
+// any process, so nothing is touched and the answer is -1, as a signal to it answers; Windows keeps the id of a process for as long as
+// the record's handle is open, which is what lets its sweep find the orphans of a root that has ended (the next test), so it answers 0.
+// native-only
+//> the grandchild runs: true
+//> the end of the open tree: 0
+//> after the end the grandchild has ended: true
+//> the child was ended by the kill: true
+//> the end of a tree whose root has ended answers the host's: true
+//> the end of a closed word: -1
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let noFlags = 0
+
+let parentEnvironment = 1
+
+let idleMs = 60000 as Milliseconds
+
+let killNumber = 9
+
+// The exit code of a child that the kill ended: Windows' TerminateProcess gives 1, and elsewhere it is 128 plus the signal.
+#if os(Windows)
+	let killedExit = 1 as ExitInt
+#else
+	let killedExit = 137 as ExitInt
+#endif
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// selfBlob is this program and the arguments that make it a child of a mode.
+function selfBlob(mode String) returns Blob
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return argv
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: mode)
+	return argv
+end 'selfBlob'
+
+// spawnBlob starts the program that a blob of tokens names, its output discarded, and gives its handle, or -1.
+function spawnBlob(argv Blob, tokens Count) returns FullRangeInt
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, noFlags, 0)
+end 'spawnBlob'
+
+// The child's script on Linux and macOS: it starts the grandchild (this program, $1, in the mode beat) in the background, which keeps
+// the group of the shell, says its id and goes on.
+let treeScript = "\"$1\" child beat >/dev/null 2>&1 & printf '%s\\n' \"$!\"; sleep 60"
+
+// spawnTree starts the child of the tree, which has a grandchild in its tree.
+function spawnTree() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		arguments.push("child")
+		arguments.push("tree")
+		return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+	#else
+		arguments.push("-c")
+		arguments.push(treeScript.clone())
+		arguments.push("sh")
+		arguments.push(own.path.clone())
+		return try StreamingSubprocess.spawn(MxExecutable.name("sh"), arguments: arguments)
+	#endif
+end 'spawnTree'
+
+// beat is the grandchild: it runs until it is ended.
+function beat() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// tree is the child on Windows: it starts the grandchild, says its id and goes on.
+function tree() returns ExitCode
+	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3)
+	if grandchild == -1 then return 3
+	print("{__Builtins.subprocessGetPid(grandchild)}\n")
+	sleep(idleMs)
+	return 0
+end 'tree'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "tree" then return tree()
+	return 9
+end 'child'
+
+// grandchildOf is the id that the child said, the first line of its output.
+function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
+end 'grandchildOf'
+
+// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(id Pid)
+	if not Process.isAlive(id) then return
+	let word = __Builtins.processOpen(id as Count, 0, 0)
+	_ = __Builtins.processSignal(word, killNumber)
+	__Builtins.processClose(word)
+end 'endGrandchild'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	var started = try spawnTree() otherwise (e) 'unspawned'
+		print("the tree did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let grandchild = try grandchildOf(started) otherwise (e) 'unsaid'
+		print("the tree did not start: {e.displayReason()}\n")
+		return 1
+	end 'unsaid'
+	let childId = try started.processId() otherwise return 1
+	let word = __Builtins.processOpen(childId as Count, 0, 0)
+	print("the grandchild runs: {Process.isAlive(grandchild)}\n")
+	print("the end of the open tree: {__Builtins.processEndTree(word)}\n")
+	print("after the end the grandchild has ended: {not Process.isAlive(grandchild)}\n")
+	let code = try started.wait() otherwise 0
+	print("the child was ended by the kill: {code == killedExit}\n")
+	let rootEnded = __Builtins.processEndTree(word)
+	#if os(Windows)
+		let expected = 0
+	#else
+		let expected = -1
+	#endif
+	print("the end of a tree whose root has ended answers the host's: {rootEnded == expected}\n")
+	__Builtins.processClose(word)
+	print("the end of a closed word: {__Builtins.processEndTree(word)}\n")
+	started.release()
+	endGrandchild(grandchild)
+	return 0
+end 'main'

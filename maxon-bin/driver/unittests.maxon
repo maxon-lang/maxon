@@ -1,0 +1,112 @@
+// The tests of a project's modules: `test 'name'` declarations in each module's files of tests (`.maxtest`), which only a
+// compile of tests reads. `test` resolves what its words name here, and testrun.maxon stages, compiles and runs the tests.
+
+// selfDirectory is the compiler's own project, from the root of the repository, which selftest tests.
+let selfDirectory = project.compilerDirName
+
+// moduleTests runs the tests of the modules under the directory at path, or of the one file of tests at path, in the project
+// around it, with the flags (testrun.runSubject).
+function moduleTests(path String, options Options, flags TestFlags) returns ExitCode
+	let under = project.absolutePath(path)
+	if project.endsWithMaxtest(under) then return runSubject(TestSubject.make("", file: under), options: options, flags: flags)
+	return runSubject(TestSubject.make(under, file: ""), options: options, flags: flags)
+end 'moduleTests'
+
+// testPositionalBudget is how many words `test` takes: a target and a directory or a file of tests.
+let testPositionalBudget = 2 as Count
+
+// TestPlace is what the words of `test` name, maxon's TestPlace: a directory with the target of its project file that a word
+// names or "", one file of tests, or nothing, with the reason.
+union TestPlace
+	directory(dir String, target String)
+	file(path String)
+	refused(problem String)
+end 'TestPlace'
+
+// projectTests is `test [target] [dir|file.maxtest]`, as maxon's `maxon test` runs a project's tests: those of the modules
+// under the directory, or under the source root of its project file's target, or of the one file of tests.
+function projectTests(words ast.StringList, options Options, flags TestFlags) returns ExitCode
+	if words.count() > testPositionalBudget 'tooMany'
+		return refusedExtraArgument(words.get(testPositionalBudget), usage: testUsageLine)
+	end 'tooMany'
+	return match consumes testPlaceOf(words) 'place'
+		directory(dir, target) gives directoryTests(dir, target: target, options: options, flags: flags)
+		file(path) gives moduleTests(path, options: options, flags: flags)
+		refused(problem) gives refuseTestRun(problem)
+	end 'place'
+end 'projectTests'
+
+// testPlaceOf is what the words of `test` name: a lone word is a target of the working directory's project file where it
+// declares one, and otherwise a path.
+function testPlaceOf(words ast.StringList) returns TestPlace
+	let first = try words.first() otherwise return TestPlace.directory(".", target: "")
+	if words.count() == testPositionalBudget 'targetAndPlace'
+		let spelled = words.get(1)
+		return match consumes testLocation(spelled) 'location'
+			directory(dir, _) gives TestPlace.directory(dir, target: first.clone())
+			file(path) gives TestPlace.refused("'{first}' names a target of a project, and {path} is a `.maxtest` file, which no target holds")
+			refused(problem) gives TestPlace.refused(problem)
+		end 'location'
+	end 'targetAndPlace'
+	var lone = ast.StringList.create(0)
+	lone.push(first.clone())
+	return match consumes projectfile.buildNamingOf(lone, dir: Directory.currentPath().toString()) 'reading'
+		byTarget(_, _) gives TestPlace.directory(".", target: first.clone())
+		byPaths gives testLocation(first)
+		byProject gives testLocation(first)
+		refused gives TestPlace.refused("the targets of the `.maxproj` file here could not be read, so `{first}` could not be told apart from a path")
+	end 'reading'
+end 'testPlaceOf'
+
+// testLocation is the directory or the file of tests that a path names.
+function testLocation(spelled String) returns TestPlace
+	_ = try FilePath.from(spelled) otherwise return TestPlace.refused("'{spelled}' is not a valid path")
+	if project.isDirectoryPath(spelled) then return TestPlace.directory(spelled.clone(), target: "")
+	if testPathMissing(spelled) then return TestPlace.refused("no such directory or `.maxtest` file: {spelled}")
+	if not project.endsWithMaxtest(spelled) then return TestPlace.refused("not a directory or a `.maxtest` file: {spelled}")
+	return TestPlace.file(spelled.clone())
+end 'testLocation'
+
+// directoryTests runs the tests of the directory, or of the source root of the target of its project file that target names,
+// or of its one target where target is "" (projectfile.testPlan). A project file that gives no sources runs nothing.
+function directoryTests(dir String, target String, options Options, flags TestFlags) returns ExitCode
+	return match consumes projectfile.testPlan(dir, word: target) 'plan'
+		walk gives walkedTests(dir, options: options, flags: flags)
+		sources(step) gives describedTests(step, options: options, flags: flags)
+		ended(_) gives usageExitCode
+	end 'plan'
+end 'directoryTests'
+
+function describedTests(consumes step projectfile.Step, options Options, flags TestFlags) returns ExitCode
+	return match consumes describedThroughSteps(step, home: options.home) 'step'
+		run(_) panic("test: the steps of a project file ended at a run")
+		resolved(described) gives walkedTests(projectfile.sourceOf(described), options: options, flags: flags)
+		ended(_) gives usageExitCode
+	end 'step'
+end 'describedTests'
+
+// walkedTests runs the tests of the modules under the directory at path.
+function walkedTests(path String, options Options, flags TestFlags) returns ExitCode
+	return moduleTests(path, options: options, flags: flags)
+end 'walkedTests'
+
+// selftestCommand is `selftest [--compile-only] [--manual]`: the tests of the compiler's own modules (moduleTests of self). A file
+// of tests that is run by hand (project.isManualTestFile) is left out unless --manual.
+function selftestCommand(rest StringArray, given Options) returns ExitCode
+	var flags = TestFlags.new()
+	for arg in rest 'arguments'
+		if arg == commandline.compileOnlyFlag 'compileOnly'
+			flags.compilesOnly = true
+		end 'compileOnly' else if arg == commandline.manualFlag 'manual'
+			flags.includesManual = true
+		end 'manual' else if arg != commandline.selftestCommandName 'unknown'
+			printError("selftest: unknown argument '{arg}' (it takes {commandline.compileOnlyFlag} and {commandline.manualFlag})\n")
+			return usageExitCode
+		end 'unknown'
+	end 'arguments'
+	if testPathMissing(selfDirectory) 'elsewhere'
+		printError("selftest: no directory {selfDirectory} here: run it in the repository's root\n")
+		return usageExitCode
+	end 'elsewhere'
+	return moduleTests(selfDirectory, options: given, flags: flags)
+end 'selftestCommand'

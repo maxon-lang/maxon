@@ -25,24 +25,22 @@ the arm's block would leave it uncounted and print a freed string.
 ```maxon
 typealias StringArray = Array with String
 
-function clearsAndAnswers(arr StringArray) returns bool
+function clearsAndAnswers(mutates arr StringArray) returns bool
 	arr.clear()
 	return true
 end 'clearsAndAnswers'
 
-function pick(arr StringArray, flag bool) returns String
-	let s = try arr.get(0) otherwise ""
+function pick(mutates arr StringArray, flag bool) returns String
+	let s = (try arr.get(0) otherwise "").clone()
 	let both = (flag and clearsAndAnswers(arr)) if flag else false
-
 	if both 'cleared'
 		return "{s} cleared"
 	end 'cleared'
-
 	return "{s} kept"
 end 'pick'
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
 	let s = pick(arr, flag: arr.count() == 1)
 	print("[{s}] {arr.count()}\n")
 	return 0
@@ -69,11 +67,9 @@ end 'readsOnly'
 function pick(arr StringArray, flag bool) returns String
 	let s = try arr.get(0) otherwise ""
 	let both = (flag and readsOnly(arr)) if flag else false
-
 	if both 'seen'
 		return "{s} seen"
 	end 'seen'
-
 	return "{s} missed"
 end 'pick'
 
@@ -99,18 +95,19 @@ prints its answer.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Octet = int(0 to 255)
 
 type Label
 	export var text as String
 
 	static function create(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 end 'Label'
 
 function choose(label Label, wide Integer, flag bool) returns Integer
-	let r = (label.text.byteLength() + label.text.byteLength() + label.text.byteLength() + label.text.byteLength() > 0 and (wide + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) as Octet > 3) if flag else false
+	let r = ((try label.text.byteLength() + label.text.byteLength() + label.text.byteLength() + label.text.byteLength() otherwise panic("out of range")) > 0 and (try (wide + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) as Octet otherwise panic("out of range")) > 3) if flag else false
 	return 1 if r else 0
 end 'choose'
 
@@ -129,11 +126,13 @@ ok 1
 ```
 
 <!-- test: the-range-check-in-a-short-circuit-arm-still-fires -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The same shape with a value past the range: the check is in front of its value, so the program stops at the
 cast instead of running on.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Octet = int(0 to 255)
 
 type Label

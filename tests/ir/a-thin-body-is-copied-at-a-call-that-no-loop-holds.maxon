@@ -1,0 +1,128 @@
+// A body that only passes its call on is copied at every call outside a loop and outside a cold block, whatever its
+// arguments: a wrapper over one call (wrapped), a dispatch of two calls on a test (dispatch), and a reader that makes its
+// argument of what it loads (readSource), and a dispatch of the shape thinBodyOps is derived from, a size test and a test of a flag that
+// end in two calls (gated). The copy is no larger than the call it replaces, and the callers then call the
+// function behind it, with no layer between. A body over thinBodyOps (pick, four tests and five calls), and one that tests or
+// passes on the result of a call before it returns (twice) stay calls.
+// expect-ir: callGated does not call gated
+// expect-ir: callGated calls work
+// expect-ir: callGated calls other
+// expect-ir: callWrapped does not call wrapped
+// expect-ir: callWrapped calls work
+// expect-ir: callDispatch does not call dispatch
+// expect-ir: callDispatch calls work
+// expect-ir: callDispatch calls other
+// expect-ir: callSource does not call readSource
+// expect-ir: callSource calls work
+// expect-ir: callPick calls pick
+// expect-ir: callTwice calls twice
+
+typealias Word = bits(64)
+
+type Source
+	var seed as Word
+	var step as Word
+
+	static function make(seed Word, step Word) returns Source
+		return Source{seed: seed, step: step}
+	end 'make'
+end 'Source'
+
+function work(xs Array with Word, seed Word) returns Word
+	var h = seed
+	for x in xs 'each'
+		let a = (h xor (x shl 3)) and 0xFFFFFFFF
+		let b = (a + (h shr 5)) and 0xFFFFFFFF
+		let c = (b xor (a shl 7)) and 0xFFFFFFFF
+		let d = (c + (b shr 11) + (a and x)) and 0xFFFFFFFF
+		let e = (d xor (c shl 9) xor (b shr 3)) and 0xFFFFFFFF
+		h = (e + (d shr 13) + (c and a) + (b xor x)) and 0xFFFFFFFF
+	end 'each'
+	return h
+end 'work'
+
+function other(xs Array with Word, seed Word) returns Word
+	var h = seed
+	for x in xs 'each'
+		let a = (h + (x shl 5)) and 0xFFFFFFFF
+		let b = (a xor (h shr 3)) and 0xFFFFFFFF
+		let c = (b + (a shl 9)) and 0xFFFFFFFF
+		let d = (c xor (b shr 7) xor (a and x)) and 0xFFFFFFFF
+		let e = (d + (c shl 11) + (b shr 5)) and 0xFFFFFFFF
+		h = (e xor (d shr 9) xor (c and a) xor (b + x)) and 0xFFFFFFFF
+	end 'each'
+	return h
+end 'other'
+
+function wrapped(xs Array with Word, seed Word) returns Word
+	return work(xs, seed: seed)
+end 'wrapped'
+
+function dispatch(xs Array with Word, seed Word, wide bool) returns Word
+	if wide then return work(xs, seed: seed)
+	return other(xs, seed: seed)
+end 'dispatch'
+
+function readSource(s Source, xs Array with Word) returns Word
+	return work(xs, seed: s.seed xor s.step)
+end 'readSource'
+
+let gateSize = 3 as Count
+
+let gateMask = 4 as Word
+
+function gated(xs Array with Word, seed Word, floor Count, s Source) returns Word
+	requires floor <= xs.count()
+
+	if xs.count() - floor >= gateSize 'wide'
+		if (s.step and gateMask) != 0 then return work(xs, seed: seed)
+	end 'wide'
+	return other(xs, seed: seed)
+end 'gated'
+
+function pick(xs Array with Word, seed Word, which Count) returns Word
+	if which == 0 then return work(xs, seed: seed)
+	if which == 1 then return other(xs, seed: seed)
+	if which == 2 then return work(xs, seed: seed xor 1)
+	if which == 3 then return other(xs, seed: seed xor 2)
+	return work(xs, seed: seed xor 3)
+end 'pick'
+
+function twice(xs Array with Word, seed Word) returns Word
+	let first = work(xs, seed: seed)
+	return work(xs, seed: first)
+end 'twice'
+
+function callWrapped(xs Array with Word, seed Word) returns Word
+	return wrapped(xs, seed: seed) + 1
+end 'callWrapped'
+
+function callDispatch(xs Array with Word, seed Word, wide bool) returns Word
+	return dispatch(xs, seed: seed, wide: wide) + 1
+end 'callDispatch'
+
+function callSource(s Source, xs Array with Word) returns Word
+	return readSource(s, xs: xs) + 1
+end 'callSource'
+
+function callGated(s Source, xs Array with Word) returns Word
+	return gated(xs, seed: 6, floor: 0, s: s) + 1
+end 'callGated'
+
+function callPick(xs Array with Word, seed Word, which Count) returns Word
+	return pick(xs, seed: seed, which: which) + 1
+end 'callPick'
+
+function callTwice(xs Array with Word, seed Word) returns Word
+	return twice(xs, seed: seed) + 1
+end 'callTwice'
+
+function main() returns ExitCode
+	var xs = Array.create(0) as Array with Word
+	for i in 0 upto 5 'fill'
+		xs.push((i * 1000003) as Word)
+	end 'fill'
+	let s = Source.make(5, step: 7)
+	print("{callWrapped(xs, seed: 3)} {callDispatch(xs, seed: 4, wide: true)} {callSource(s, xs: xs)} {callGated(s, xs: xs)} {callPick(xs, seed: 1, which: 2)} {callTwice(xs, seed: 2)}\n")
+	return 0
+end 'main'

@@ -1,0 +1,85 @@
+// File.mode and File.linkMode give a file's kind and permissions, which Windows reports none of, and File.readLink refuses a
+// path that is no link (notALink) and one that names nothing (notFound). A file written as executable has the owner's
+// execute bit where the system keeps permission bits. It deletes what it made with Directory.delete, which the interpreter
+// does not run.
+// native-only
+//> file: regular regular
+//> directory: directory directory
+//> permissions as the system keeps them: true
+//> executable as the system keeps it: true
+//> readLink of a file: notALink
+//> readLink of nothing: notFound
+//> mode of nothing: notFound
+
+function kindText(kind FileKind) returns String
+	return match kind 'kind'
+		regular gives "regular"
+		directory gives "directory"
+		symbolicLink gives "symbolicLink"
+		namedPipe gives "namedPipe"
+		socket gives "socket"
+		device gives "device"
+		characterDevice gives "characterDevice"
+		irregular gives "irregular"
+	end 'kind'
+end 'kindText'
+
+function linkFailure(path FilePath) returns String
+	_ = try File.readLink(path) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			notALink gives "notALink"
+			failed gives "failed"
+		end 'why'
+	end 'refused'
+	return "a link"
+end 'linkFailure'
+
+function modeFailure(path FilePath) returns String
+	_ = try File.mode(path) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			busy gives "busy"
+			failed gives "failed"
+		end 'why'
+	end 'refused'
+	return "found"
+end 'modeFailure'
+
+function reported(permissions FilePermissions) returns bool
+	return match permissions 'permissions'
+		bits(_) gives true
+		notReported gives false
+	end 'permissions'
+end 'reported'
+
+function main() returns ExitCode
+	let place = (try Directory.temporary() otherwise panic("no directory of temporary files")).join("minimaxon-file-mode-{Process.id()}")
+	_ = Directory.create(place)
+	let file = place.join("plain.txt")
+	let tool = place.join("tool")
+	try File.writeText(file, content: "text") otherwise panic("cannot write the file")
+	try File.writeText(tool, content: "#!/bin/sh\n", mode: FilePermission.executable) otherwise panic("cannot write the tool")
+	let fileMode = try File.mode(file) otherwise panic("no mode of the file")
+	let fileLinkMode = try File.linkMode(file) otherwise panic("no link mode of the file")
+	print("file: {kindText(fileMode.kind)} {kindText(fileLinkMode.kind)}\n")
+	let dirMode = try File.mode(place) otherwise panic("no mode of the directory")
+	let dirLinkMode = try File.linkMode(place) otherwise panic("no link mode of the directory")
+	print("directory: {kindText(dirMode.kind)} {kindText(dirLinkMode.kind)}\n")
+	let toolMode = try File.mode(tool) otherwise panic("no mode of the tool")
+	#if os(Windows)
+		let keeps = false
+	#else
+		let keeps = true
+	#endif
+	print("permissions as the system keeps them: {reported(fileMode.permissions) == keeps}\n")
+	print("executable as the system keeps it: {toolMode.isExecutableByOwner() == keeps}\n")
+	print("readLink of a file: {linkFailure(file)}\n")
+	print("readLink of nothing: {linkFailure(place.join("missing"))}\n")
+	let missing = modeFailure(place.join("missing"))
+	print("mode of nothing: {missing}\n")
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

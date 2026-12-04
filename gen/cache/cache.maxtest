@@ -1,0 +1,103 @@
+// The generator on declarations given directly: what it refuses and names, and how its scans read the lines of a declaration.
+
+// worldOf is the world of one file of module ast.
+function worldOf(src String) returns World throws Problem
+	var w = World.new()
+	try readFile(w, module: "ast", file: "maxon-bin/ast/test.maxon", lines: splitLines(src))
+	return w
+end 'worldOf'
+
+// refusal is what the generator says of the roots of ast in src, or empty where it generates.
+function refusal(src String, roots String) returns String
+	let w = try worldOf(src) otherwise (problem) 'unread'
+		return problem.text()
+	end 'unread'
+	var rs = Roots.create(0)
+	for name in tsv.fields(roots) 'roots'
+		rs.push(Root.make("ast", name: name.clone(), line: 1))
+	end 'roots'
+	var g = Gen.make(w, derived: Derived.create())
+	_ = try g.run(rs) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'refusal'
+
+// generated is the file of ast that the roots of src generate.
+function generated(src String, roots String) returns String
+	let w = try worldOf(src) otherwise panic("{output.quoted(src)} is refused")
+	var rs = Roots.create(0)
+	for name in tsv.fields(roots) 'roots'
+		rs.push(Root.make("ast", name: name.clone(), line: 1))
+	end 'roots'
+	var g = Gen.make(w, derived: Derived.create())
+	let files = try g.run(rs) otherwise (error) 'refused'
+		panic("{output.quoted(src)} is refused: {error.text()}")
+	end 'refused'
+	return (try files.get(layerOf("ast")) otherwise panic("no file of ast")).clone()
+end 'generated'
+
+function expectRefusal(src String, roots String, says String)
+	let got = refusal(src, roots: roots)
+	if not got.contains(says) then panic("{output.quoted(src)} is refused with {output.quoted(got)}, which does not say {output.quoted(says)}")
+end 'expectRefusal'
+
+test 'a field of a type the cache cannot store is refused by name'
+	expectRefusal("type Held\n\tvar count as Count\n\tvar value as cown with Count\nend 'Held'", roots: "Held", says: "maxon-bin/ast/test.maxon:3: ast.Held.value: the type cown with Count, which the build cache does not know how to store")
+end 'a field of a type the cache cannot store is refused by name'
+
+test 'a declaration is refused at its line'
+	expectRefusal("type A\n\tvar x as Count\n", roots: "A", says: "maxon-bin/ast/test.maxon:1: A has no end 'A'")
+	expectRefusal("type A\nend 'A'\nunion A\nend 'A'", roots: "A", says: "maxon-bin/ast/test.maxon:3: ast.A is declared twice (also at maxon-bin/ast/test.maxon:1)")
+	expectRefusal("union U\n\tone(x)\nend 'U'", roots: "U", says: "maxon-bin/ast/test.maxon:2: the payload \"x\" of U.one has no type")
+	expectRefusal("enum E\n\tone = 1\nend 'E'\ntype A\n\tvar e as E\nend 'A'", roots: "A", says: "E.one writes a raw value")
+	expectRefusal("type A\n\tvar n as int(0 to x)\nend 'A'", roots: "A", says: "ast.A.n: the bound \"x\" in int(0 to x)")
+	expectRefusal("type A\n\tvar n as bits(y)\nend 'A'", roots: "A", says: "ast.A.n: the pattern bits(y)")
+	expectRefusal("type A\n\tvar n as nope.T\nend 'A'", roots: "A", says: "the type nope.T is of module nope, which the generator does not read")
+	expectRefusal("type A uses T\nend 'A'\ntype B\n\tvar a as A\nend 'B'", roots: "B", says: "ast.A takes 1 type arguments, not 0")
+end 'a declaration is refused at its line'
+
+test 'the scans read a line as the regular expressions did'
+	let t = typeHeader("export union U uses A, B implements Error")
+	if not t.matched or t.kind != DeclKind.unionDecl or t.name != "U" or t.rest != "A, B" then panic("the uses of a union that implements are not read")
+	// implements with no space after it is no clause: the parameters run to the line's end.
+	if typeHeader("type T uses A implements").rest != "A implements" then panic("implements with no space after it ends the parameters")
+	if typeHeader("type T(").matched then panic("a name followed by no clause is taken")
+	if not typeHeader("enum E").matched then panic("a bare enum is not read")
+	let a = aliasHeader("typealias N = int(0 to 9)")
+	if not a.matched or a.name != "N" or a.rest != "int(0 to 9)" then panic("an alias is not read")
+	if aliasHeader("typealias N = ").matched then panic("an alias of nothing is taken")
+	let f = fieldLine("\texport var x as Array with (Count)")
+	if not f.matched or f.name != "x" or f.rest != "Array with (Count)" then panic("a field is not read")
+	if fieldLine("\t\tvar x as Count").matched then panic("a local is taken as a field")
+	let c = caseLine("\tpair(a A, b (B)) = 3")
+	if not c.matched or c.name != "pair" or c.rest != "a A, b (B)" or not c.raw then panic("a case's payload ends at the wrong parenthesis: {c.rest}")
+	let greedy = caseLine("\tone(a) = (b)")
+	if greedy.rest != "a) = (b" or greedy.raw then panic("the payload is not the longest that the line's end follows: {greedy.rest}")
+	if caseLine("\tone(a) junk").matched then panic("a case with text after its payload is taken")
+	let parts = splitTop("a (B, C), d E")
+	if parts.count() != 2 then panic("a comma inside parentheses splits a payload")
+end 'the scans read a line as the regular expressions did'
+
+test 'a bound is read as Go reads an integer of base 0'
+	let good = StringArray from ["0", "-0", "017", "0x_F", "0b1", "0o7", "1_000", "+5", "99999999999999999999999"]
+	for s in good 'good'
+		_ = try integerOf(s) otherwise panic("{s} is refused")
+	end 'good'
+	let bad = StringArray from ["", "-", "0x", "08", "1__0", "_1", "1_", "x"]
+	for s in bad 'bad'
+		_ = try integerOf(s) otherwise continue 'bad'
+		panic("{s} is taken")
+	end 'bad'
+	let octal = try integerOf("017") otherwise panic("017 is refused")
+	if octal.magnitude != 15 then panic("017 is not octal")
+	let huge = try integerOf("99999999999999999999999") otherwise panic("a huge bound is refused")
+	if not huge.huge or huge.atMost(maxCount) then panic("a bound past 64 bits is not huge")
+end 'a bound is read as Go reads an integer of base 0'
+
+test 'a stored record is written with its fields and its load at a place'
+	let got = generated("type Pair\n\tvar a as Count\n\tvar b as bool\nend 'Pair'\ntype Holder\n\tvar pairs as Array with Pair\nend 'Holder'", roots: "Holder")
+	if not got.contains("export function storeHolder(mutates w table.CacheWriter, v Holder)") then panic("the root is not stored: {got}")
+	if not got.contains("let first = r.block(9, count: n)") then panic("an array of records of 9 bytes is not one block: {got}")
+	if not got.contains("static function cacheLoadAt(r table.CacheReader, at Count) returns Pair") then panic("a record of a fixed size has no load at a place: {got}")
+end 'a stored record is written with its fields and its load at a place'

@@ -1,0 +1,176 @@
+// The landing lock lets one landing at a time rebase onto main, repeat the gate on the result and push, so that a tip is never
+// pushed on a main it was not checked against. It is a branch of origin that exists while a landing holds it, and git makes taking
+// it atomic: a push that is to create the ref, and that the server refuses when the ref exists. The branch points at a commit on
+// main's tree whose message names who holds it and since when.
+
+// Timing holds the times of the lock in seconds, which tests shorten: a lock is stale, and anyone may break it, once it is older
+// than stale; a landing refreshes its lock every refresh, between the steps of its checks; one that waits for the lock looks again
+// every poll, for at most wait.
+export type Timing
+	export var stale as Count
+	export var refresh as Count
+	export var poll as Count
+	export var wait as Count
+
+	export static function standard() returns Timing
+		return Timing{stale: 900, refresh: 300, poll: 15, wait: 1200}
+	end 'standard'
+
+	export static function of(stale Count, refresh Count, poll Count, wait Count) returns Timing
+		return Timing{stale: stale, refresh: refresh, poll: poll, wait: wait}
+	end 'of'
+end 'Timing'
+
+let millisPerSecond = 1000
+
+// Taken is how taking the lock ended: taken, or refused by origin, which refuses an agent whose credentials reach its own branches
+// alone: the landing goes on without one.
+export union Taken
+	taken
+	refused(reason String)
+end 'Taken'
+
+// Lock is the lock of one landing.
+export type Lock
+	var repo as Repo
+	var who as String
+	var branch as String
+	var timing as Timing
+	// sha is the commit of the lock this landing holds, "" when it holds none; fresh is when it was taken or last refreshed, in
+	// seconds since 1970; lost is why the lock stopped being ours, set when a refresh finds another's.
+	var sha as String
+	var fresh as Count
+	var lost as String
+
+	export static function make(repo Repo, who String, branch String, timing Timing) returns Lock
+		return Lock{repo: repo.clone(), who: who.clone(), branch: branch.clone(), timing: timing.clone(), sha: "", fresh: 0, lost: ""}
+	end 'make'
+
+	// message is the text of a lock's commit.
+	function message(at Count) returns String
+		return "{who} {branch} {utcText(at)}"
+	end 'message'
+
+	function newCommit(at Count) returns String throws sys.Failure
+		return try repo.newLockCommit(who, at: at, message: self.message(at))
+	end 'newCommit'
+
+	// read is who holds the lock on origin, none when nobody does.
+	function read() returns Option with Holder throws sys.Failure
+		if (try repo.lockRef()) == "" then return Option.none
+		let holder = try repo.fetchLock() otherwise (error) 'unread'
+			// Released between the two commands.
+			if (try repo.lockRef()) == "" then return Option.none
+			throw error
+		end 'unread'
+		return Option.some(holder)
+	end 'read'
+
+	// acquire takes the lock, waiting for the one who holds it, at most the wait, and breaking one that is stale. The time it waits
+	// is counted by the clock as the wait for the landing lock.
+	export function acquire(mutates self, mutates clock WorkClock) returns Taken throws sys.Failure
+		let deadline = try nowSeconds() + timing.wait otherwise panic("land: a deadline past the count")
+		var refusedBefore = false
+		var waitedSince = 0 as sys.Nanos
+		var waiting = false
+		while true 'attempts'
+			let candidate = try self.newCommit(nowSeconds())
+			var pushError = ""
+			try repo.pushLock("", sha: candidate) otherwise (error) 'refused'
+				pushError = error.text()
+			end 'refused'
+			if pushError == "" 'taken'
+				if waiting then clock.waited(Wait.origin, span: sys.since(waitedSince))
+				self.sha = candidate.clone()
+				self.fresh = nowSeconds()
+				return Taken.taken
+			end 'taken'
+			let holder = try self.read() otherwise (error) 'unread'
+				throw sys.fail("the lock cannot be looked at ({error.text()}) after it could not be taken ({pushError})")
+			end 'unread'
+			if not holder.isSome() 'nobody'
+				// Nobody holds it, so the push was refused for what it is, or the holder let go in between: once more tells which.
+				if refusedBefore 'refusedTwice'
+					if waiting then clock.waited(Wait.origin, span: sys.since(waitedSince))
+					return Taken.refused("origin refuses to create the lock: {pushError}")
+				end 'refusedTwice'
+				refusedBefore = true
+				continue 'attempts'
+			end 'nobody'
+			refusedBefore = false
+			let held = holder.unwrap()
+			let now = nowSeconds()
+			var age = 0 as Count
+			if now > held.at then age = now - held.at
+			let ageText = sys.durationText(try (try age * secondNanos otherwise 0) as sys.Nanos otherwise 0)
+			if age >= timing.stale 'stale'
+				var broken = true
+				try repo.deleteLock(held.sha) otherwise 'notBroken'
+					broken = false
+				end 'notBroken'
+				if broken then print("Broke the lock of \"{held.text}\": it is {ageText} old, and a lock is stale after {sys.durationText(try (try timing.stale * secondNanos otherwise 0) as sys.Nanos otherwise 0)}\n")
+				continue 'attempts'
+			end 'stale'
+			if now >= deadline 'givenUp'
+				if waiting then clock.waited(Wait.origin, span: sys.since(waitedSince))
+				throw sys.fail("the lock is held by \"{held.text}\" ({ageText} old) after waiting {sys.durationText(try (try timing.wait * secondNanos otherwise 0) as sys.Nanos otherwise 0)}: land again later, or break it by hand if its holder is gone (git push {remote} --delete {lockRefName})")
+			end 'givenUp'
+			if not waiting 'startWait'
+				waiting = true
+				waitedSince = sys.now()
+			end 'startWait'
+			print("Waiting for the lock held by \"{held.text}\" ({ageText} old); looking again in {timing.poll}s\n")
+			sleep(try timing.poll * millisPerSecond otherwise 0)
+		end 'attempts'
+		panic("land: the attempts to take the lock ended")
+	end 'acquire'
+
+	// refreshIfDue gives the lock a new time once it is refresh old, so that a landing whose checks run longer than the staleness is not
+	// broken. A lease on the commit it holds fails when another has broken the lock, which the landing learns before it pushes.
+	export function refreshIfDue(mutates self)
+		if sha == "" or lost != "" then return
+		let now = nowSeconds()
+		if now < fresh or now - fresh < timing.refresh then return
+		let renewed = try self.newCommit(now) otherwise (error) 'uncommitted'
+			lost = error.text()
+			print("The lock could not be refreshed: {lost}\n")
+			return
+		end 'uncommitted'
+		try repo.pushLock(sha, sha: renewed) otherwise (error) 'unpushed'
+			lost = error.text()
+			print("The lock could not be refreshed: {lost}\n")
+			return
+		end 'unpushed'
+		sha = renewed
+		fresh = now
+	end 'refreshIfDue'
+
+	// stillHeld fails when the lock is no longer this landing's: another broke it as stale. A landing that holds none (origin refused
+	// one) has nothing to lose.
+	export function stillHeld() throws sys.Failure
+		if sha == "" then return
+		if lost != "" then throw sys.fail("the lock was lost: {lost}")
+		let now = nowSeconds()
+		// Another may break the lock only once it is stale, which the refreshing prevents: asking origin is for a landing that went
+		// longer than that without a refresh.
+		if now >= fresh and now - fresh < timing.stale then return
+		if (try repo.lockRef()) != sha then throw sys.fail("the lock was lost: another landing broke it as stale")
+	end 'stillHeld'
+
+	// release lets the lock go, with a lease on its own commit so that it never deletes one that another took after breaking this
+	// one. It does nothing for a landing that holds none.
+	export function release(mutates self) throws sys.Failure
+		if sha == "" then return
+		let held = sha.clone()
+		sha = ""
+		try repo.deleteLock(held) otherwise (error) 'kept'
+			throw sys.fail("the lock could not be released (it goes stale after {timing.stale}s): {error.text()}")
+		end 'kept'
+	end 'release'
+
+	export function holds() returns bool
+		return sha != ""
+	end 'holds'
+end 'Lock'
+
+let secondNanos = 1000000000

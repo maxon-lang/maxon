@@ -1,0 +1,110 @@
+// The files a generator writes, and the text it writes them with.
+
+let maxonExtension = ".maxon"
+
+// Output is a generated file: its path from the repository's root and its text, a Maxon file's with its ifs in the
+// single-line form where that says the same (the library's lineif), as the compiler's layout has them.
+export type Output
+	export var path as String
+	export var code as String
+
+	export static function make(consumes path String, consumes code String) returns Output
+		if path.endsWith(maxonExtension) then return Output{path: path, code: writeLineIfs(code)}
+		return Output{path: path, code: code}
+	end 'make'
+end 'Output'
+
+export typealias Outputs = Array with Output
+
+// OutputError is a generated file that could not be written.
+export union OutputError implements Error
+	notPath(path String)
+	unwritable(path String)
+
+	export function text() returns String
+		return match self 'error'
+			notPath(path) gives "{path} is not a path"
+			unwritable(path) gives "cannot write {path}"
+		end 'error'
+	end 'text'
+end 'OutputError'
+
+// written writes each output whose file does not already hold its text. A file that holds its text is left alone, so that
+// its time does not change and a build that reads it is not redone.
+export function written(outputs Outputs) throws OutputError
+	for o in outputs 'each'
+		let path = try FilePath.from(o.path) otherwise throw OutputError.notPath(o.path.clone())
+		let current = try File.readText(path) otherwise ""
+		if current == o.code then continue 'each'
+		try File.writeText(path, content: o.code) otherwise throw OutputError.unwritable(o.path.clone())
+	end 'each'
+end 'written'
+
+// firstPrintable and deleteByte bound the ASCII control characters, which %q writes as \x and two hex digits.
+let firstPrintable = 32 as Byte
+
+let deleteByte = 127 as Byte
+
+let quoteByte = 34 as Byte
+
+let backslashByte = 92 as Byte
+
+let newlineByte = 10 as Byte
+
+let tabByte = 9 as Byte
+
+let returnByte = 13 as Byte
+
+// quoted is text as a string literal, written as Go's %q writes its ASCII: Maxon and Go read the escapes it uses alike,
+// and a character outside ASCII is written as it is. A brace is written as it is, so that a caller that must not
+// interpolate refuses one first.
+export function quoted(text String) returns String
+	var out = "\""
+	var plain = 0 as Count
+	let n = text.byteLength()
+	for i in 0 upto n 'each'
+		let c = text.byteAt(i)
+		let escape = escaped(c)
+		if escape == "" then continue 'each'
+		out = "{out}{text.sliceBytes(plain, endPos: i)}{escape}"
+		plain = i + 1
+	end 'each'
+	return "{out}{text.sliceBytes(plain, endPos: n)}\""
+end 'quoted'
+
+// escaped is how quoted writes a byte that it escapes, and empty for one it writes as it is.
+function escaped(c Byte) returns String
+	if c == quoteByte then return "\\\""
+	if c == backslashByte then return "\\\\"
+	if c == newlineByte then return "\\n"
+	if c == tabByte then return "\\t"
+	if c == returnByte then return "\\r"
+	if c < firstPrintable or c == deleteByte then return "\\x{c:02x}"
+	return ""
+end 'escaped'
+
+// lowerFirst is a name with its first letter, an ASCII one, made lower case: the Maxon name of a Go-style constant.
+export function lowerFirst(name String) returns String
+	if name == "" then return ""
+	let first = name.sliceBytes(0, endPos: 1).toLower()
+	let rest = name.sliceBytes(1, endPos: name.byteLength())
+	return "{first}{rest}"
+end 'lowerFirst'
+
+// joined are parts with a separator between each two, as Go's strings.Join.
+export function joined(parts StringArray, separator String) returns String
+	var out = ""
+	for (i, p) in parts.enumerated() 'parts'
+		if i > 0 then out = "{out}{separator}"
+		out = "{out}{p}"
+	end 'parts'
+	return out
+end 'joined'
+
+// upperFirst is a name with its first letter, an ASCII one, made upper case.
+export function upperFirst(name String) returns String
+	if name == "" then return ""
+	let first = name.sliceBytes(0, endPos: 1).toUpper()
+	let rest = name.sliceBytes(1, endPos: name.byteLength())
+	return "{first}{rest}"
+end 'upperFirst'

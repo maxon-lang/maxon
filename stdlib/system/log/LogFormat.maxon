@@ -1,0 +1,305 @@
+// What a record holds and how it is written: attributes, the record a custom formatter is lent, the text and JSON lines, and
+// the interfaces of a program's own formatter and writer.
+
+public typealias LogInteger = int(i64.min to i64.max)
+
+public typealias LogReal = float(f64.min to f64.max)
+
+/// One attribute of a record: a key and a typed value, or a group, whose attributes are nested under its name (`req.method`
+/// in text, `"req":{"method":…}` in JSON). An attribute is evaluated only where the record is written.
+public union LogAttr
+	string(key String, value String)
+	count(key String, value Count)
+	int(key String, value LogInteger)
+	float(key String, value LogReal)
+	bool(key String, value bool)
+	group(name String, attrs LogAttrs)
+end 'LogAttr'
+
+public typealias LogAttrs = Array with LogAttr
+
+/// The standard stream a console sink writes to.
+public enum LogStream
+	standardOutput
+	standardError
+end 'LogStream'
+
+/// Whether each line carries its time (RFC 3339, UTC, to the millisecond in text and the nanosecond in JSON) and the
+/// `file:line` that logged it.
+public type LogOptions
+	public let addTime as bool
+	public let addSource as bool
+
+	public static function create(addTime bool = true, addSource bool = false) returns LogOptions
+		return LogOptions{addTime: addTime, addSource: addSource}
+	end 'create'
+
+	/// With the time and without the source.
+	public static function standard() returns LogOptions
+		return LogOptions{addTime: true, addSource: false}
+	end 'standard'
+end 'LogOptions'
+
+/// The line format of `Logger.console` and `Logger.file`.
+public enum LogLineFormat
+	text
+	json
+end 'LogLineFormat'
+
+/// How a sink writes a record: a line of `key=value` pairs, a JSON object per line, or a program's own formatter.
+public union LogFormat
+	text(options LogOptions)
+	json(options LogOptions)
+	custom(formatter LogFormatter)
+
+	static function of(format LogLineFormat, options LogOptions) returns LogFormat
+		return match format 'format'
+			text gives LogFormat.text(options.clone())
+			json gives LogFormat.json(options.clone())
+		end 'format'
+	end 'of'
+end 'LogFormat'
+
+/// A program's own format. `formatBound` writes the attributes that `Logger.withAttrs` binds, once, at that call, under the
+/// dotted group path that `withGroup` has named so far; `format` writes a whole record, which holds those bytes as `bound`.
+/// Both run on whatever thread logs, so the interface requires service, and each logger keeps its copy.
+public interface LogFormatter extends Copyable requires service
+	function format(record LogRecord, mutates into ByteArray)
+	function formatBound(attrs LogAttrs, group String, mutates into ByteArray)
+end 'LogFormatter'
+
+/// A program's own destination. The sink owns the writer and calls `write` under its lock, one record whole at a time, so the
+/// writer keeps its state with no lock of its own; `LogRoot.end` gives it back and calls `finish`.
+public interface LogWriter requires service
+	function write(mutates self, bytes ByteArray)
+	function finish(consumes self)
+end 'LogWriter'
+
+/// A record as a custom formatter is lent it: its time, level, message and attributes, the bytes of the logger's bound
+/// attributes as the formatter wrote them, the group path they and the record's attributes sit under, and the place that
+/// logged it.
+public type LogRecord
+	public let time as UnixNanos
+	public let level as LogLevel
+	public let message as String
+	public let attrs as LogAttrs
+	public let bound as ByteArray
+	public let group as String
+	public let file as String
+	public let line as SourceLineNumber
+
+	static function make(time UnixNanos, consumes level LogLevel, consumes message String, consumes attrs LogAttrs, consumes bound ByteArray, consumes group String, consumes file String, line SourceLineNumber) returns LogRecord
+		return LogRecord{time: time, level: level, message: message, attrs: attrs, bound: bound, group: group, file: file, line: line}
+	end 'make'
+end 'LogRecord'
+
+/// The bytes of a text value: as it is, or quoted as JSON quotes a string where it is empty or holds a space, a control byte,
+/// a quote, `=` or the delete byte (maxon's rule).
+function appendTextValue(text String, mutates into ByteArray)
+	if textNeedsQuoting(text) 'quoted'
+		json.Json.appendQuoted(text, into: into)
+	end 'quoted' else 'plain'
+		appendText(text, into: into)
+	end 'plain'
+end 'appendTextValue'
+
+function textNeedsQuoting(text String) returns bool
+	if text.isEmpty() then return true
+	for b in text.bytes() 'each'
+		if isSpecialTextByte(b) then return true
+	end 'each'
+	return false
+end 'textNeedsQuoting'
+
+function isSpecialTextByte(b Byte) returns bool
+	return b <= spaceByte or b == quoteByte or b == equalsByte or b == deleteByte
+end 'isSpecialTextByte'
+
+let spaceByte = 0x20 as Byte
+
+let quoteByte = 0x22 as Byte
+
+let equalsByte = 0x3D as Byte
+
+let deleteByte = 0x7F as Byte
+
+let colonByte = 0x3A as Byte
+
+let minusByte = 0x2D as Byte
+
+let zeroByte = 0x30 as Byte
+
+let lineEndByte = 0x0A as Byte
+
+let openBraceByte = 0x7B as Byte
+
+let closeBraceByte = 0x7D as Byte
+
+let commaByte = 0x2C as Byte
+
+let decimalBase = 10 as Count
+
+/// The bytes of a String after those of `into`.
+function appendText(text String, mutates into ByteArray)
+	for b in text.bytes() 'each'
+		into.push(b)
+	end 'each'
+end 'appendText'
+
+/// The bytes of a byte array after those of `into`, with no copy of it made.
+function appendBytes(bytes ByteArray, mutates into ByteArray)
+	for b in bytes 'each'
+		into.push(b)
+	end 'each'
+end 'appendBytes'
+
+/// The decimal digits of a count.
+function appendCount(value Count, mutates into ByteArray)
+	if value < decimalBase 'one'
+		into.push(zeroByte + (value as Byte))
+		return
+	end 'one'
+	appendCount(value / decimalBase, into: into)
+	into.push(zeroByte + ((value mod decimalBase) as Byte))
+end 'appendCount'
+
+/// The decimal digits of an integer, with its sign where it is below 0.
+function appendInteger(value LogInteger, mutates into ByteArray)
+	if value >= 0 'positive'
+		appendCount(value as Count, into: into)
+		return
+	end 'positive'
+	into.push(minusByte)
+	// The magnitude of the least integer is one past the greatest, so it is taken one short and added back as a count.
+	let short = 0 - (value + 1)
+	appendCount((short as Count) + 1, into: into)
+end 'appendInteger'
+
+/// The shortest decimal that reads back as the float, as an interpolation writes it.
+function appendReal(value LogReal, mutates into ByteArray)
+	appendText("{value}", into: into)
+end 'appendReal'
+
+/// Whether a float is a number JSON can write: NaN and the infinities are not.
+function isFinite(value LogReal) returns bool
+	return value - value == 0.0
+end 'isFinite'
+
+/// The text line's attributes, each ` key=value` with its key under the dotted group prefix.
+function appendTextAttrs(attrs LogAttrs, prefix String, mutates into ByteArray)
+	for attr in attrs 'each'
+		match attr 'attr'
+			group(name, inner) then appendTextAttrs(inner, prefix: "{prefix}{name}.", into: into)
+			string(key, value) then appendTextString(prefix, key: key, value: value, into: into)
+			count(key, value) then appendTextCount(prefix, key: key, value: value, into: into)
+			int(key, value) then appendTextInteger(prefix, key: key, value: value, into: into)
+			float(key, value) then appendTextReal(prefix, key: key, value: value, into: into)
+			bool(key, value) then appendTextBool(prefix, key: key, value: value, into: into)
+		end 'attr'
+	end 'each'
+end 'appendTextAttrs'
+
+function appendTextString(prefix String, key String, value String, mutates into ByteArray)
+	appendTextKey(prefix, key: key, into: into)
+	appendTextValue(value, into: into)
+end 'appendTextString'
+
+function appendTextCount(prefix String, key String, value Count, mutates into ByteArray)
+	appendTextKey(prefix, key: key, into: into)
+	appendCount(value, into: into)
+end 'appendTextCount'
+
+function appendTextInteger(prefix String, key String, value LogInteger, mutates into ByteArray)
+	appendTextKey(prefix, key: key, into: into)
+	appendInteger(value, into: into)
+end 'appendTextInteger'
+
+function appendTextReal(prefix String, key String, value LogReal, mutates into ByteArray)
+	appendTextKey(prefix, key: key, into: into)
+	appendReal(value, into: into)
+end 'appendTextReal'
+
+function appendTextBool(prefix String, key String, value bool, mutates into ByteArray)
+	appendTextKey(prefix, key: key, into: into)
+	appendBool(value, into: into)
+end 'appendTextBool'
+
+function appendBool(value bool, mutates into ByteArray)
+	appendText("true" if value else "false", into: into)
+end 'appendBool'
+
+/// ` key=` of a text attribute, its dotted key quoted as a value is where it needs it.
+function appendTextKey(prefix String, key String, mutates into ByteArray)
+	into.push(spaceByte)
+	if prefix.isEmpty() 'bare'
+		appendTextValue(key, into: into)
+	end 'bare' else if textNeedsQuoting(prefix) or textNeedsQuoting(key) 'quoted'
+		json.Json.appendQuoted("{prefix}{key}", into: into)
+	end 'quoted' else 'plain'
+		appendText(prefix, into: into)
+		appendText(key, into: into)
+	end 'plain'
+	into.push(equalsByte)
+end 'appendTextKey'
+
+/// The JSON members of attributes, each after a comma unless it is the first of its object (empty says it is), a group as
+/// an object of its own; a group with no attributes is left out.
+function appendJsonAttrs(attrs LogAttrs, mutates empty bool, mutates into ByteArray)
+	for attr in attrs 'each'
+		match attr 'attr'
+			group(name, inner) then appendJsonGroup(name, attrs: inner, empty: empty, into: into)
+			string(key, value) then appendJsonString(key, value: value, empty: empty, into: into)
+			count(key, value) then appendJsonCount(key, value: value, empty: empty, into: into)
+			int(key, value) then appendJsonInteger(key, value: value, empty: empty, into: into)
+			float(key, value) then appendJsonReal(key, value: value, empty: empty, into: into)
+			bool(key, value) then appendJsonBool(key, value: value, empty: empty, into: into)
+		end 'attr'
+	end 'each'
+end 'appendJsonAttrs'
+
+function appendJsonGroup(name String, attrs LogAttrs, mutates empty bool, mutates into ByteArray)
+	if attrs.count() == 0 then return
+	appendJsonKey(name, empty: empty, into: into)
+	into.push(openBraceByte)
+	var innerEmpty = true
+	appendJsonAttrs(attrs, empty: innerEmpty, into: into)
+	into.push(closeBraceByte)
+end 'appendJsonGroup'
+
+function appendJsonString(key String, value String, mutates empty bool, mutates into ByteArray)
+	appendJsonKey(key, empty: empty, into: into)
+	json.Json.appendQuoted(value, into: into)
+end 'appendJsonString'
+
+function appendJsonCount(key String, value Count, mutates empty bool, mutates into ByteArray)
+	appendJsonKey(key, empty: empty, into: into)
+	appendCount(value, into: into)
+end 'appendJsonCount'
+
+function appendJsonInteger(key String, value LogInteger, mutates empty bool, mutates into ByteArray)
+	appendJsonKey(key, empty: empty, into: into)
+	appendInteger(value, into: into)
+end 'appendJsonInteger'
+
+/// A float JSON can hold as its digits, and NaN or an infinity as a string.
+function appendJsonReal(key String, value LogReal, mutates empty bool, mutates into ByteArray)
+	appendJsonKey(key, empty: empty, into: into)
+	if isFinite(value) 'finite'
+		appendReal(value, into: into)
+	end 'finite' else 'other'
+		json.Json.appendQuoted("{value}", into: into)
+	end 'other'
+end 'appendJsonReal'
+
+function appendJsonBool(key String, value bool, mutates empty bool, mutates into ByteArray)
+	appendJsonKey(key, empty: empty, into: into)
+	appendBool(value, into: into)
+end 'appendJsonBool'
+
+/// `"key":` of a JSON member, after a comma unless its object is empty so far.
+function appendJsonKey(key String, mutates empty bool, mutates into ByteArray)
+	if not empty then into.push(commaByte)
+	empty = false
+	json.Json.appendQuoted(key, into: into)
+	into.push(colonByte)
+end 'appendJsonKey'

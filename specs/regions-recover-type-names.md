@@ -28,9 +28,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -47,18 +46,16 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -91,9 +88,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -110,19 +106,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -137,6 +131,7 @@ consumed 7
 The owned payload of type `Box`, declared after 2 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
 
 type Filler
@@ -157,9 +152,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -176,19 +170,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -203,7 +195,9 @@ consumed 7
 The owned payload of type `Box`, declared after 3 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
 
 type Filler
@@ -225,9 +219,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -244,19 +237,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -271,8 +262,11 @@ consumed 7
 The owned payload of type `Box`, declared after 4 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
 
 type Filler
@@ -295,9 +289,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -314,19 +307,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -341,9 +332,13 @@ consumed 7
 The owned payload of type `Box`, declared after 5 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
 
 type Filler
@@ -367,9 +362,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -386,19 +380,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -413,10 +405,15 @@ consumed 7
 The owned payload of type `Box`, declared after 6 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
 
 type Filler
@@ -441,9 +438,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -460,19 +456,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -487,11 +481,17 @@ consumed 7
 The owned payload of type `Box`, declared after 7 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
 
 type Filler
@@ -517,9 +517,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -536,19 +535,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -563,12 +560,19 @@ consumed 7
 The owned payload of type `Box`, declared after 8 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
 
 type Filler
@@ -595,9 +599,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -614,19 +617,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -641,13 +642,21 @@ consumed 7
 The owned payload of type `Box`, declared after 9 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
 
 type Filler
@@ -675,9 +684,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -694,19 +702,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -721,14 +727,23 @@ consumed 7
 The owned payload of type `Box`, declared after 10 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
 
 type Filler
@@ -757,9 +772,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -776,19 +790,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -803,15 +815,25 @@ consumed 7
 The owned payload of type `Box`, declared after 11 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
 
 type Filler
@@ -841,9 +863,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -860,19 +881,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -887,16 +906,27 @@ consumed 7
 The owned payload of type `Box`, declared after 12 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
 
 type Filler
@@ -927,9 +957,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -946,19 +975,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -973,17 +1000,29 @@ consumed 7
 The owned payload of type `Box`, declared after 13 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
 
 type Filler
@@ -1015,9 +1054,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1034,19 +1072,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1061,18 +1097,31 @@ consumed 7
 The owned payload of type `Box`, declared after 14 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
 
 type Filler
@@ -1105,9 +1154,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1124,19 +1172,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1151,19 +1197,33 @@ consumed 7
 The owned payload of type `Box`, declared after 15 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
 
 type Filler
@@ -1197,9 +1257,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1216,19 +1275,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1243,20 +1300,35 @@ consumed 7
 The owned payload of type `Box`, declared after 16 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
 
 type Filler
@@ -1291,9 +1363,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1310,19 +1381,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1337,21 +1406,37 @@ consumed 7
 The owned payload of type `Box`, declared after 17 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
 
 type Filler
@@ -1387,9 +1472,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1406,19 +1490,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1433,22 +1515,39 @@ consumed 7
 The owned payload of type `Box`, declared after 18 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
 
 type Filler
@@ -1485,9 +1584,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1504,19 +1602,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1531,23 +1627,41 @@ consumed 7
 The owned payload of type `Box`, declared after 19 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
 
 type Filler
@@ -1585,9 +1699,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1604,19 +1717,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1631,24 +1742,43 @@ consumed 7
 The owned payload of type `Box`, declared after 20 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
 
 type Filler
@@ -1687,9 +1817,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1706,19 +1835,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1733,25 +1860,45 @@ consumed 7
 The owned payload of type `Box`, declared after 21 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
 
 type Filler
@@ -1791,9 +1938,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1810,19 +1956,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1837,26 +1981,47 @@ consumed 7
 The owned payload of type `Box`, declared after 22 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
 
 type Filler
@@ -1897,9 +2062,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -1916,19 +2080,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -1943,27 +2105,49 @@ consumed 7
 The owned payload of type `Box`, declared after 23 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
 
 type Filler
@@ -2005,9 +2189,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2024,19 +2207,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2051,28 +2232,51 @@ consumed 7
 The owned payload of type `Box`, declared after 24 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
 
 type Filler
@@ -2115,9 +2319,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2134,19 +2337,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2161,29 +2362,53 @@ consumed 7
 The owned payload of type `Box`, declared after 25 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
 
 type Filler
@@ -2227,9 +2452,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2246,19 +2470,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2273,30 +2495,55 @@ consumed 7
 The owned payload of type `Box`, declared after 26 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
 
 type Filler
@@ -2341,9 +2588,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2360,19 +2606,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2387,31 +2631,57 @@ consumed 7
 The owned payload of type `Box`, declared after 27 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
 
 type Filler
@@ -2457,9 +2727,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2476,19 +2745,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2503,32 +2770,59 @@ consumed 7
 The owned payload of type `Box`, declared after 28 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
 
 type Filler
@@ -2575,9 +2869,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2594,19 +2887,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2621,33 +2912,61 @@ consumed 7
 The owned payload of type `Box`, declared after 29 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
 
 type Filler
@@ -2695,9 +3014,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2714,19 +3032,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2741,34 +3057,63 @@ consumed 7
 The owned payload of type `Box`, declared after 30 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
 
 type Filler
@@ -2817,9 +3162,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2836,19 +3180,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2863,35 +3205,65 @@ consumed 7
 The owned payload of type `Box`, declared after 31 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
 
 type Filler
@@ -2941,9 +3313,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -2960,19 +3331,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -2987,36 +3356,67 @@ consumed 7
 The owned payload of type `Box`, declared after 32 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
 
 type Filler
@@ -3067,9 +3467,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -3086,19 +3485,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -3113,37 +3510,69 @@ consumed 7
 The owned payload of type `Box`, declared after 33 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
 
 type Filler
@@ -3195,9 +3624,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -3214,19 +3642,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -3241,38 +3667,71 @@ consumed 7
 The owned payload of type `Box`, declared after 34 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
+
 typealias A34 = int(0 to 34)
 
 type Filler
@@ -3325,9 +3784,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -3344,19 +3802,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -3371,39 +3827,73 @@ consumed 7
 The owned payload of type `Box`, declared after 35 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
+
 typealias A34 = int(0 to 34)
+
 typealias A35 = int(0 to 35)
 
 type Filler
@@ -3457,9 +3947,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -3476,19 +3965,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -3503,40 +3990,75 @@ consumed 7
 The owned payload of type `Box`, declared after 36 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
+
 typealias A34 = int(0 to 34)
+
 typealias A35 = int(0 to 35)
+
 typealias A36 = int(0 to 36)
 
 type Filler
@@ -3591,9 +4113,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -3610,19 +4131,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -3637,41 +4156,77 @@ consumed 7
 The owned payload of type `Box`, declared after 37 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
+
 typealias A34 = int(0 to 34)
+
 typealias A35 = int(0 to 35)
+
 typealias A36 = int(0 to 36)
+
 typealias A37 = int(0 to 37)
 
 type Filler
@@ -3727,9 +4282,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -3746,19 +4300,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -3773,42 +4325,79 @@ consumed 7
 The owned payload of type `Box`, declared after 38 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
+
 typealias A34 = int(0 to 34)
+
 typealias A35 = int(0 to 35)
+
 typealias A36 = int(0 to 36)
+
 typealias A37 = int(0 to 37)
+
 typealias A38 = int(0 to 38)
 
 type Filler
@@ -3865,9 +4454,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -3884,19 +4472,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -3911,43 +4497,81 @@ consumed 7
 The owned payload of type `Box`, declared after 39 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
+
 typealias A34 = int(0 to 34)
+
 typealias A35 = int(0 to 35)
+
 typealias A36 = int(0 to 36)
+
 typealias A37 = int(0 to 37)
+
 typealias A38 = int(0 to 38)
+
 typealias A39 = int(0 to 39)
 
 type Filler
@@ -4005,9 +4629,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -4024,19 +4647,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```
@@ -4051,44 +4672,83 @@ consumed 7
 The owned payload of type `Box`, declared after 40 other type names, goes to an `isolated` parameter.
 ```maxon
 typealias A1 = int(0 to 1)
+
 typealias A2 = int(0 to 2)
+
 typealias A3 = int(0 to 3)
+
 typealias A4 = int(0 to 4)
+
 typealias A5 = int(0 to 5)
+
 typealias A6 = int(0 to 6)
+
 typealias A7 = int(0 to 7)
+
 typealias A8 = int(0 to 8)
+
 typealias A9 = int(0 to 9)
+
 typealias A10 = int(0 to 10)
+
 typealias A11 = int(0 to 11)
+
 typealias A12 = int(0 to 12)
+
 typealias A13 = int(0 to 13)
+
 typealias A14 = int(0 to 14)
+
 typealias A15 = int(0 to 15)
+
 typealias A16 = int(0 to 16)
+
 typealias A17 = int(0 to 17)
+
 typealias A18 = int(0 to 18)
+
 typealias A19 = int(0 to 19)
+
 typealias A20 = int(0 to 20)
+
 typealias A21 = int(0 to 21)
+
 typealias A22 = int(0 to 22)
+
 typealias A23 = int(0 to 23)
+
 typealias A24 = int(0 to 24)
+
 typealias A25 = int(0 to 25)
+
 typealias A26 = int(0 to 26)
+
 typealias A27 = int(0 to 27)
+
 typealias A28 = int(0 to 28)
+
 typealias A29 = int(0 to 29)
+
 typealias A30 = int(0 to 30)
+
 typealias A31 = int(0 to 31)
+
 typealias A32 = int(0 to 32)
+
 typealias A33 = int(0 to 33)
+
 typealias A34 = int(0 to 34)
+
 typealias A35 = int(0 to 35)
+
 typealias A36 = int(0 to 36)
+
 typealias A37 = int(0 to 37)
+
 typealias A38 = int(0 to 38)
+
 typealias A39 = int(0 to 39)
+
 typealias A40 = int(0 to 40)
 
 type Filler
@@ -4147,9 +4807,8 @@ type Pad
 		return Self{n: n}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.n}\n")
-		destruct self
 	end 'fin'
 end 'Pad'
 
@@ -4166,19 +4825,17 @@ union Parcel
 	box(b Box)
 end 'Parcel'
 
-function consume(b isolated Box)
+function consume(consumes b Box)
 	print("consumed {b.n}\n")
 end 'consume'
 
 function main() returns ExitCode
-	let _ = Filler.create()
-	let parcel = Parcel.box(Box.create(7)) as isolated Parcel
-
-	match parcel 'unpack'
+	_ = Filler.create()
+	let parcel = Parcel.box(Box.create(7)) as Parcel
+	match consumes parcel 'unpack'
 		pad(p) then p.fin()
-		box(b) then consume(b)
+		box(b) then consume(b.clone())
 	end 'unpack'
-
 	return 0
 end 'main'
 ```

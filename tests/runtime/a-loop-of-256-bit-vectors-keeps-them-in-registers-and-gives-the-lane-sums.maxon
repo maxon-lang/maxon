@@ -1,0 +1,75 @@
+// A loop of a count that only the run knows adds the 64-bit lanes of 256-bit vectors read from memory into one that the loop carries,
+// and gives the sums that scalar code computes. The loop makes no call, so the function writes vzeroupper once, before its return, and
+// none inside the loop (maxon-bin/backend/vector256.maxtest holds the code of such a loop to that). The processor is probed as the
+// built-ins' test does; where it has no AVX2, and on arm64, which never parses the routine, the check is passed over.
+//> lane sums ok
+
+#if arch(x64)
+	typealias Word = bits(64)
+
+	let testBlocks = 8
+
+	function hasAvx2() returns bool
+		if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
+		let features = __Raw.cpuid(1, subleaf: 0, register: 2)
+		if (features and 0x18000000) != 0x18000000 then return false
+		if (__Raw.xgetbv(0) and 6) != 6 then return false
+		let extended = __Raw.cpuid(7, subleaf: 0, register: 1)
+		return (extended and 0x128) == 0x128
+	end 'hasAvx2'
+
+	// sums adds count vectors of 32 bytes from buf, a lane at a time, and stores the four lanes of the sum at out.
+	function sums(buf Count, count Count, out Count)
+		__Raw.avx2Level()
+		var acc = __Raw.vector256Load(buf, offset: 0)
+		var at = 32 as Count
+		for _ in 1 upto count 'blocks'
+			acc = __Raw.vector256AddLanes64(acc, right: __Raw.vector256Load(buf, offset: at))
+			at = __Raw.wrappingAdd(at, right: 32)
+		end 'blocks'
+		__Raw.vector256Store(out, offset: 0, value: acc)
+	end 'sums'
+
+	function test() returns bool
+		__Raw.avx2Level()
+		let buf = alloc(testBlocks * 32)
+		let out = alloc(32)
+		var x = (Clock.nowNanos() as Word) or 1
+		for i in 0 upto testBlocks * 4 'fill'
+			x = x * 0x9E3779B97F4A7C15 + 1
+			__Raw.storeWord(buf, offset: i * 8, value: x as Count)
+		end 'fill'
+		let count = (x and 7) as Count + 1
+		sums(buf, count: count, out: out)
+		var ok = true
+		for lane in 0 upto 4 'lanes'
+			var sum = 0 as Word
+			for block in 0 upto testBlocks 'blocks'
+				if block < count then sum = sum + (__Raw.loadWord(buf, offset: block * 32 + lane * 8) as Word)
+			end 'blocks'
+			ok = ok and (__Raw.loadWord(out, offset: lane * 8) as Word) == sum
+		end 'lanes'
+		free(buf)
+		free(out)
+		return ok
+	end 'test'
+
+	function main() returns ExitCode
+		__Raw.avx2Level()
+		if hasAvx2() 'run'
+			if test() 'ok'
+				print("lane sums ok\n")
+			end 'ok' else 'wrong'
+				print("lane sums WRONG\n")
+			end 'wrong'
+		end 'run' else 'skip'
+			print("lane sums ok\n")
+		end 'skip'
+		return 0
+	end 'main'
+#else
+	function main() returns ExitCode
+		print("lane sums ok\n")
+		return 0
+	end 'main'
+#endif

@@ -1,0 +1,239 @@
+// The names of maxon's types that minimaxon writes otherwise, and what the whole of a program says about the names its
+// files write.
+
+// typeNameHere is the name minimaxon types a type of maxon's as, or empty: the payload of WaitDeadline.within is a Count here,
+// where maxon's is its own alias of that range.
+function typeNameHere(name String) returns String
+	if name == "WaitDeadlineMs" then return "Count"
+	return ""
+end 'typeNameHere'
+
+// rewriteTypeNames writes each name that typeNameHere renames as minimaxon's, but in a text that declares the type itself,
+// which keeps its own.
+function rewriteTypeNames(mutates lines SourceLines)
+	for i in 0 upto lines.count() 'lines'
+		for k in 0 upto (try lines.get(i) otherwise panic("out of range")).code.count() 'tokens'
+			let t = try (try lines.get(i) otherwise panic("out of range")).code.get(k) otherwise panic("out of range")
+			let here = typeNameHere(t.text)
+			if here != "" and t.kind == TokKind.ident and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") and not declaresType(lines, name: t.text) then setLineText(lines, line: i, at: k, text: here)
+		end 'tokens'
+	end 'lines'
+end 'rewriteTypeNames'
+
+// libraryBesideBuiltins are the types of maxon's Subprocess library that minimaxon also builds in. The library declares each
+// as its own, so that a program can name either: the library's is written with besideBuiltinPrefix until the built-ins go,
+// and a spec test's program that runs a child through the library names them so.
+function isLibraryBesideBuiltin(name String) returns bool
+	return name == "CollectedOutput" or name == "Executable" or name == "Subprocess" or name == "SubprocessError" or name == "WaitDeadline"
+end 'isLibraryBesideBuiltin'
+
+function libraryBesideBuiltins() returns StringArray
+	var names = StringArray.create(0)
+	names.push("CollectedOutput")
+	names.push("Executable")
+	names.push("Subprocess")
+	names.push("SubprocessError")
+	names.push("WaitDeadline")
+	return names
+end 'libraryBesideBuiltins'
+
+// besideBuiltinPrefix starts the name of a type of libraryBesideBuiltins that the library declares.
+let besideBuiltinPrefix = "Mx"
+
+// libraryOnlySubprocessTypes are the types of the library's Subprocess that the built-ins have no counterpart of, besides
+// Subprocess itself: a program that names one runs a child through the library.
+function libraryOnlySubprocessTypes() returns StringArray
+	var names = StringArray.create(0)
+	for name in "Subprocess Configuration InputSource OutputDestination WorkingDirectory TerminationStatus PlatformOptions StreamingSubprocess StdioStream TreeEnd ExitPoll TerminationPoll".split(" ") 'each'
+		names.push(name.clone())
+	end 'each'
+	return names
+end 'libraryOnlySubprocessTypes'
+
+// buildsLibraryError is whether src makes a case of SubprocessError that carries a payload, which the library's union has and
+// the built-in enum, whose cases carry none, does not.
+function buildsLibraryError(src String) returns bool
+	let word = "SubprocessError."
+	var from = 0 as Count
+	while true 'scan'
+		let found = indexOf(src, needle: word, from: from)
+		if not found.found then return false
+		from = try found.at + 1 otherwise panic("out of range")
+		if found.at > 0 'before'
+			let c = src.byteAt(found.at - 1)
+			if isIdentPart(c) or c == dotByte then continue 'scan'
+		end 'before'
+		let caseStart = try found.at + word.byteLength() otherwise panic("out of range")
+		let caseEnd = wordCharsEnd(src, from: caseStart)
+		let name = src.sliceBytes(caseStart, endPos: caseEnd).clone()
+		if byteOf(src, i: caseEnd) == openParenByte and isPayloadErrorCase(name) then return true
+	end 'scan'
+	return false
+end 'buildsLibraryError'
+
+function isPayloadErrorCase(name String) returns bool
+	return name == "executableNotFound" or name == "spawnFailed" or name == "ioFailed" or name == "timeout" or name == "treeNotEnded" or name == "detachRefused" or name == "statusLost"
+end 'isPayloadErrorCase'
+
+// programNamesOf reads the names of a program from its source, all its files together.
+function programNamesOf(src String) returns ProgramNames
+	let lines = splitLines(src)
+	var names = ProgramNames.withSpawned(spawnedTypesIn(lines))
+	if declaresType(lines, name: "Slot") then names.own.push("Slot")
+	for name in libraryBesideBuiltins() 'beside'
+		if declaresType(lines, name: name) then names.own.push(name.clone())
+	end 'beside'
+	names.ownLog = ownLogTypes(lines)
+	names.interfaceArities = interfaceArities(lines)
+	let words = wordsOf(src)
+	var libraryOnly = false
+	for word in libraryOnlySubprocessTypes() 'libraryOnly'
+		if words.contains(word) and not declaresType(lines, name: word) then libraryOnly = true
+	end 'libraryOnly'
+	let reaches = libraryOnly or (buildsLibraryError(src) and not declaresType(lines, name: "SubprocessError"))
+	names.usesLibrarySubprocess = reaches
+	names.bytesBuffers = declaresBareBufferField(lines) and fillsBuffersWithBytes(src)
+	return names
+end 'programNamesOf'
+
+// declaresBareBufferField is whether a line declares a field of maxon's bare buffer, `var buf as __ManagedMemory`.
+function declaresBareBufferField(lines SourceLines) returns bool
+	for l in lines 'lines'
+		if isBareBufferField(l.code) then return true
+	end 'lines'
+	return false
+end 'declaresBareBufferField'
+
+// isBareBufferField is whether code declares a field or a variable of maxon's bare buffer, with no element type.
+function isBareBufferField(code Tokens) returns bool
+	let declIdx = skipModifiers(code)
+	let word = textAt(code, at: declIdx)
+	return (word == "var" or word == "let") and textAt(code, at: try declIdx + 2 otherwise panic("out of range")) == "as" and textAt(code, at: try declIdx + 3 otherwise panic("out of range")) == "__ManagedMemory" and textAt(code, at: try declIdx + 4 otherwise panic("out of range")) != "with"
+end 'isBareBufferField'
+
+// fillsBuffersWithBytes is whether a program's source makes a buffer of bytes for maxon's bare __ManagedMemory: the bytes of
+// a String or a Character (`toByteArray()`, `bytes()`), a path the system gives (`__ManagedDirectory`), a create of the
+// element size 1, or a file's or a socket's rows.
+function fillsBuffersWithBytes(src String) returns bool
+	for producer in [".toByteArray()", ".bytes()", "__ManagedDirectory.", "__ManagedFile", "__ManagedSocket"] 'producers'
+		if src.contains(producer) then return true
+	end 'producers'
+	return src.contains("__ManagedMemory.create(") and src.contains(", 1)")
+end 'fillsBuffersWithBytes'
+
+// typeKeptByCall is the type of libraryBesideBuiltins that the arguments of the call whose parenthesis is at open keep as the
+// compiler's, since the call is of a built-in that takes it: removeTree and removeContents take the built-in WaitDeadline,
+// runWithInput the built-in Executable. It is empty for every other call.
+function typeKeptByCall(toks Tokens, open Count) returns String
+	if open == 0 then return ""
+	let callee = textAt(toks, at: open - 1)
+	if callee == "removeTree" or callee == "removeContents" then return "WaitDeadline"
+	if callee == "runWithInput" then return "Executable"
+	return ""
+end 'typeKeptByCall'
+
+// keptBuiltin is whether the token at k, which names a type of libraryBesideBuiltins, stands inside the parentheses of a call
+// that keeps it the compiler's (typeKeptByCall), so that a program may use both beside each other: the library's in a call of
+// its own, the built-in in the call of a built-in that takes it.
+function keptBuiltin(toks Tokens, k Count) returns bool
+	let name = textAt(toks, at: k)
+	var depth = 0 as Count
+	var at = k
+	while at > 0 'back'
+		at = at - 1
+		let text = textAt(toks, at: at)
+		if text == ")" 'close'
+			depth = try depth + 1 otherwise panic("convert: brackets past memory")
+		end 'close' else if text == "(" and depth > 0 'inner'
+			depth = depth - 1
+		end 'inner' else if text == "(" and typeKeptByCall(toks, open: at) == name 'kept'
+			return true
+		end 'kept'
+	end 'back'
+	return false
+end 'keptBuiltin'
+
+// renameProgramBesideBuiltins writes each type of libraryBesideBuiltins that a program names, and does not declare, as the
+// library's, except where a call of a built-in that takes the built-in type has it as an argument (keptBuiltin).
+function renameProgramBesideBuiltins(mutates lines SourceLines, own StringArray)
+	for i in 0 upto lines.count() 'lines'
+		for k in 0 upto (try lines.get(i) otherwise panic("out of range")).code.count() 'tokens'
+			let t = try (try lines.get(i) otherwise panic("out of range")).code.get(k) otherwise panic("out of range")
+			if t.kind == TokKind.string and t.text.contains("\{") 'string'
+				let renamed = besideBuiltinsInText(t.text, own: own)
+				if renamed != t.text then setLineText(lines, line: i, at: k, text: renamed)
+			end 'string' else if t.kind == TokKind.ident and isLibraryBesideBuiltin(t.text) and not own.contains(t.text) and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") and not keptBuiltin((try lines.get(i) otherwise panic("out of range")).code, k: k) 'ident'
+				setLineText(lines, line: i, at: k, text: "{besideBuiltinPrefix}{t.text}")
+			end 'ident'
+		end 'tokens'
+	end 'lines'
+end 'renameProgramBesideBuiltins'
+
+// besideBuiltinsInText is a string literal's text with each type of libraryBesideBuiltins that its braces name, and that the
+// program does not declare, written as the library's, as renameProgramBesideBuiltins writes it in code.
+function besideBuiltinsInText(literal String, own StringArray) returns String
+	var out = ByteArray.create(0)
+	var depth = 0 as Count
+	let n = literal.byteLength()
+	var at = 0 as Count
+	var i = 0 as Count
+	while i < n 'bytes'
+		let c = literal.byteAt(i)
+		if c == backslashByte and depth == 0 'escape'
+			i = i + 1
+		end 'escape' else if c == openBraceByte 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if c == closeBraceByte and depth > 0 'close'
+			depth = depth - 1
+		end 'close' else if depth > 0 and isIdentStart(c) 'word'
+			let start = i
+			while (i + 1) < n and isIdentPart(literal.byteAt(i + 1)) 'part'
+				i = i + 1
+			end 'part'
+			let word = literal.sliceBytes(start, endPos: i + 1)
+			if isLibraryBesideBuiltin(word) and not own.contains(word) and (start == 0 or literal.byteAt(start - 1) != dotByte) 'rename'
+				out.append(literal.sliceBytes(at, endPos: start).toByteArray())
+				out.append(besideBuiltinPrefix.toByteArray())
+				at = start
+			end 'rename'
+		end 'word'
+		i = i + 1
+	end 'bytes'
+	out.append(literal.sliceBytes(at, endPos: n).toByteArray())
+	return String.from(out)
+end 'besideBuiltinsInText'
+
+// renameLibraryTypes writes maxon's Slot, one value or none, as minimaxon's Cell (README, "Where it differs from Maxon"), in
+// a spec test's program and in any file that names it: Cell is the library's own file now, so no file the conversion reads
+// declares the type. A program that declares a type of that name, or takes a type parameter of it, names its own and keeps
+// it, as does a file of a program whose other files declare it (ownTypes).
+function renameLibraryTypes(mutates lines SourceLines, ownTypes StringArray)
+	let old = "Slot"
+	if declaresType(lines, name: old) or ownTypes.contains(old) then return
+	for i in 0 upto lines.count() 'lines'
+		for k in 0 upto (try lines.get(i) otherwise panic("out of range")).code.count() 'tokens'
+			let t = try (try lines.get(i) otherwise panic("out of range")).code.get(k) otherwise panic("out of range")
+			if t.kind == TokKind.ident and t.text == old and (k == 0 or textAt((try lines.get(i) otherwise panic("out of range")).code, at: k - 1) != ".") then setLineText(lines, line: i, at: k, text: "Cell")
+		end 'tokens'
+	end 'lines'
+end 'renameLibraryTypes'
+
+// declaresType says whether the text declares a type, an enum, a union, an interface or a typealias named name, or takes
+// a type parameter of that name.
+function declaresType(lines SourceLines, name String) returns bool
+	for l in lines 'lines'
+		let at = skipModifiers(l.code)
+		if (try at + 1 otherwise panic("out of range")) < l.code.count() and isTypeWord(textAt(l.code, at: at)) and textAt(l.code, at: try at + 1 otherwise panic("out of range")) == name then return true
+		var inUses = false
+		for t in l.code 'tokens'
+			if t.kind == TokKind.ident and t.text == "uses" 'uses'
+				inUses = true
+			end 'uses' else if t.kind == TokKind.ident and (t.text == "implements" or t.text == "where") 'after'
+				inUses = false
+			end 'after' else if inUses and t.kind == TokKind.ident and t.text == name 'named'
+				return true
+			end 'named'
+		end 'tokens'
+	end 'lines'
+	return false
+end 'declaresType'

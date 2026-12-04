@@ -1,0 +1,145 @@
+// The search of bytes on 256-bit vectors (the runtime's __Raw.vector256CompareBytesEqual and vector256MatchMask, README "The runtime"):
+// the byte that is looked for is spread over a vector by vector256OfWords, 32 bytes of a buffer are compared with it by vpcmpeqb ymm and
+// gathered into a mask of one bit a byte by vpmovmskb ymm, and the lowest hit is trailingZeros(mask) / stride. Two vectors read at a trip
+// and tested together by vpor ymm are searched as the runtime's search will. The byte has its top bit set, which pmovmskb reads. Each
+// place of 32 bytes and of 64 is a hit by itself, the first of two hits is the one found, and no hit gives the end. The processor is
+// probed as the test of the other 256-bit built-ins does, and where it has no AVX2 the checks are passed over. arm64 has no 256-bit
+// register: a function that holds one is E5901 there, so the program is x64's alone.
+//> every place of 32 bytes ok
+//> every place of 64 bytes ok
+//> the first of two hits ok
+//> no hit ok
+// unsupported-targets: arm64-macos, arm64-linux
+
+typealias Word = bits(64)
+
+typealias Index = int(0 to 255)
+
+let everyByteOne = 0x0101010101010101 as Count
+
+let wantedByte = 0xC3 as Byte
+
+let otherByte = 0x3C as Byte
+
+let oneVectorBytes = 32 as Word
+
+let twoVectorBytes = 64 as Word
+
+let testBufferBytes = 64 as Count
+
+// noPlace is a place past the 64 bytes that the searches read.
+let noPlace = 255 as Index
+
+function hasAvx2() returns bool
+	if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
+	let features = __Raw.cpuid(1, subleaf: 0, register: 2)
+	if (features and 0x18000000) != 0x18000000 then return false
+	if (__Raw.xgetbv(0) and 6) != 6 then return false
+	let extended = __Raw.cpuid(7, subleaf: 0, register: 1)
+	return (extended and 0x128) == 0x128
+end 'hasAvx2'
+
+// find32 is the place of the first byte of the 32 at buf that is wanted, or 32.
+function find32(buf Count, wanted Byte) returns Word
+	__Raw.avx2Level()
+	let spread = (wanted as Count) * everyByteOne
+	let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
+	let hits = __Raw.vector256MatchMask(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern))
+	if hits == 0 then return oneVectorBytes
+	return (__Builtins.trailingZeros(hits) / __Raw.vectorMatchStride()) as Word
+end 'find32'
+
+// find64 is the place of the first byte of the 64 at buf that is wanted, or 64: the two vectors are compared and tested together,
+// and only a hit has the mask of each taken.
+function find64(buf Count, wanted Byte) returns Word
+	__Raw.avx2Level()
+	let spread = (wanted as Count) * everyByteOne
+	let pattern = __Raw.vector256OfWords(spread, w1: spread, w2: spread, w3: spread)
+	let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 0), right: pattern)
+	let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(buf, offset: 32), right: pattern)
+	if __Raw.vector256MatchMask(__Raw.vector256Or(first, right: second)) == 0 then return twoVectorBytes
+	let inFirst = __Raw.vector256MatchMask(first)
+	if inFirst != 0 then return (__Builtins.trailingZeros(inFirst) / __Raw.vectorMatchStride()) as Word
+	return oneVectorBytes + ((__Builtins.trailingZeros(__Raw.vector256MatchMask(second)) / __Raw.vectorMatchStride()) as Word)
+end 'find64'
+
+// testFill makes the 64 bytes at buf the other byte but for the wanted one at the places first and second.
+function testFill(buf Count, first Index, second Index)
+	for i in 0 upto 64 'bytes'
+		var value = otherByte
+		if i == first or i == second then value = wantedByte
+		__Raw.storeByte(buf, offset: i as Count, value: value)
+	end 'bytes'
+end 'testFill'
+
+function testPlaces32(buf Count) returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for k in 0 upto 32 'places'
+		testFill(buf, first: k, second: noPlace)
+		if find32(buf, wanted: wantedByte) != (k as Word) then ok = false
+	end 'places'
+	return ok
+end 'testPlaces32'
+
+function testPlaces64(buf Count) returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for k in 0 upto 64 'places'
+		testFill(buf, first: k, second: noPlace)
+		if find64(buf, wanted: wantedByte) != (k as Word) then ok = false
+	end 'places'
+	return ok
+end 'testPlaces64'
+
+// testFirstOfTwo puts a second hit at every place past the first, in the same vector and in the other, and the first is found.
+function testFirstOfTwo(buf Count) returns bool
+	__Raw.avx2Level()
+	var ok = true
+	for k in 0 upto 63 'firsts'
+		for j in k + 1 upto 64 'seconds'
+			testFill(buf, first: k, second: j)
+			if find64(buf, wanted: wantedByte) != (k as Word) then ok = false
+			if k < 32 and j < 32 and find32(buf, wanted: wantedByte) != (k as Word) then ok = false
+		end 'seconds'
+	end 'firsts'
+	return ok
+end 'testFirstOfTwo'
+
+// testNoHit searches buffers whose wanted byte is in neither vector, or past the 32 bytes that find32 reads.
+function testNoHit(buf Count) returns bool
+	__Raw.avx2Level()
+	testFill(buf, first: noPlace, second: noPlace)
+	var ok = find32(buf, wanted: wantedByte) == oneVectorBytes and find64(buf, wanted: wantedByte) == twoVectorBytes
+	testFill(buf, first: 32, second: 63)
+	ok = ok and find32(buf, wanted: wantedByte) == oneVectorBytes
+	return ok
+end 'testNoHit'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} ok\n")
+	end 'ok' else 'wrong'
+		print("{name} WRONG\n")
+	end 'wrong'
+end 'report'
+
+function testAll()
+	__Raw.avx2Level()
+	let buf = alloc(testBufferBytes)
+	report("every place of 32 bytes", ok: testPlaces32(buf))
+	report("every place of 64 bytes", ok: testPlaces64(buf))
+	report("the first of two hits", ok: testFirstOfTwo(buf))
+	report("no hit", ok: testNoHit(buf))
+	free(buf)
+end 'testAll'
+
+function main() returns ExitCode
+	__Raw.avx2Level()
+	if hasAvx2() 'run'
+		testAll()
+	end 'run' else 'skip'
+		print("every place of 32 bytes ok\nevery place of 64 bytes ok\nthe first of two hits ok\nno hit ok\n")
+	end 'skip'
+	return 0
+end 'main'

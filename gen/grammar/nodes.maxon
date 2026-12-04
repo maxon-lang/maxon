@@ -1,0 +1,321 @@
+// The AST's nodes, maxon-bin/ast/nodes_gen.maxon: the kinds, the keywords, the slots, each struct with its constructor, and
+// each record's constructor and the accessors of its fields.
+
+let nodesOutput = "maxon-bin/ast/nodes_gen.maxon"
+
+function maxonKindCase(m Model, node Count) returns String
+	return lowerFirst(m.node(node).name)
+end 'maxonKindCase'
+
+// maxonType is whether a field or a helper's value of the type typ has a Maxon type, which is t, with the types of the AST
+// written after pkg: a record or a set of records is its number, a list of records the reference of its list in the tree,
+// and a struct and a list of structs are owned values.
+function maxonType(m Model, typ String, pkg String, sets t String) returns bool
+	if typ == "string" 'string'
+		t = "String"
+		return true
+	end 'string'
+	if typ == "bool" 'bool'
+		t = "bool"
+		return true
+	end 'bool'
+	if typ == "I128" 'i128'
+		t = "{pkg}I128"
+		return true
+	end 'i128'
+	if typ == "[]string" 'texts'
+		t = "{pkg}StringList"
+		return true
+	end 'texts'
+	var name as String
+	var isList as bool
+	if refersToRecord(m, typ: typ, name: name, isList: isList) 'record'
+		t = u32Type.clone() if isList else "{pkg}NodeID"
+		return true
+	end 'record'
+	let list = typ.startsWith(listPrefix)
+	let elem = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone() if list else typ.clone()
+	t = ""
+	if not elem.startsWith(pointerPrefix) then return false
+	let nodeName = elem.sliceBytes(pointerPrefix.byteLength(), endPos: elem.byteLength())
+	if not m.nodeByName.contains(nodeName) or m.node(m.nodeNamed(nodeName)).record then return false
+	t = "{pkg}{nodeName}List" if list else "{pkg}{nodeName}"
+	return true
+end 'maxonType'
+
+// maxonZero is the value a field or a helper's value of the type typ starts as: nothing parsed yet.
+function maxonZero(m Model, typ String, pkg String) returns String throws Problem
+	var t as String
+	if not maxonType(m, typ: typ, pkg: pkg, t: t) then throw Problem.noMaxonType(0, typ: typ.clone())
+	if t == "String" then return "\"\""
+	if t == "bool" then return "false"
+	if t == "{pkg}I128" then return "{pkg}I128.fromCount(0 as Count)"
+	if t == u32Type or t == "{pkg}NodeID" then return "0 as {t}"
+	if t.endsWith("List") then return "{t}.create(0)"
+	return "{t}.make(0 as {pkg}NodeID)"
+end 'maxonZero'
+
+// structIDField is the field of a struct that holds its node in the tree, which says where it starts.
+let structIDField = "id"
+
+// maxonField is the name of a struct's field in Maxon: the label's, or for a label that is a keyword, which no field can be
+// named, the label with what the field holds.
+function maxonField(m Model, field Count) returns String throws Problem
+	let f = m.field(field)
+	let name = lowerFirst(f.name)
+	if name == structIDField then throw Problem.fieldIsNode(f.line, field: f.name.clone())
+	if not m.keywords.contains(name) then return name
+	var record as String
+	var isList as bool
+	let records = refersToRecord(m, typ: f.typ, name: record, isList: isList)
+	if f.typ == "bool" then return "is{f.name}"
+	if records and not isList then return "{name}Ref"
+	if records or f.typ.startsWith(listPrefix) then return "{name}List"
+	throw Problem.keywordField(f.line, field: f.name.clone(), typ: f.typ.clone())
+end 'maxonField'
+
+// parsedFields are the fields of a node that its rules assign, in the order of allFields; Maxon has none of those that
+// later phases fill in, since its phases keep what they find in tables of their own.
+function parsedFields(m Model, node Count) returns Ids throws Problem
+	var assigned = IdSet.create()
+	for e in elemsUnder(m.g, alts: m.node(node).alts) 'elems'
+		let el = m.g.elem(e)
+		if el.label != "" then assigned.insert(try fieldOf(m, node: node, label: el.label, line: el.line))
+	end 'elems'
+	var fields = Ids.create(0)
+	for f in allFields(m, node: node) 'all'
+		if assigned.contains(f) then fields.push(f)
+	end 'all'
+	return fields
+end 'parsedFields'
+
+// emitMaxonStruct writes the struct of a declaration node: its node in the tree and the fields its rules assign, a
+// constructor of the struct with nothing parsed, its list, and the function that makes one for a node starting at start.
+function emitMaxonStruct(m Model, node Count) returns String throws Problem
+	let name = m.node(node).name.clone()
+	var w = "\nexport type {name}\n\texport var {structIDField} as NodeID\n"
+	var inits = "{structIDField}: {structIDField}"
+	var lenders = ""
+	for f in try parsedFields(m, node: node) 'fields'
+		let field = m.field(f)
+		var t as String
+		if not maxonType(m, typ: field.typ, pkg: "", t: t) then throw Problem.fieldType(field.line, field: field.name.clone(), node: name.clone(), typ: field.typ.clone())
+		let member = try maxonField(m, field: f)
+		w = "{w}\texport var {member} as {t}\n"
+		inits = "{inits}, {member}: {try maxonZero(m, typ: field.typ, pkg: "")}"
+		if field.typ.startsWith(listPrefix) and t.endsWith(listSuffix) then lenders = "{lenders}{elementLender(name, member: member, list: t)}"
+	end 'fields'
+	w = "{w}\n\texport static function make({structIDField} NodeID) returns {name}\n"
+	w = "{w}\t\treturn {name}\{{inits}\}\n"
+	w = "{w}\tend 'make'\n{lenders}end '{name}'\n"
+	w = "{w}\nexport typealias {name}List = Array with {name}\n"
+	let ctor = "new{name}"
+	w = "{w}\nexport function {ctor}(mutates t Tree, start diag.U32) returns {name}\n"
+	w = "{w}\treturn {name}.make(t.alloc(NodeKind.{maxonKindCase(m, node: node)}, start: start))\n"
+	return "{w}end '{ctor}'\n"
+end 'emitMaxonStruct'
+
+// listSuffix ends the name of the Maxon list of a record, whose element's name is what comes before it.
+let listSuffix = "List"
+
+// elementLender is the method of a declaration's struct that lends the element at an index of its list member, of the Maxon
+// type list, and panics naming the list past its end: a list member is read by index through it.
+function elementLender(owner String, member String, list String) returns String
+	let elem = list.sliceBytes(0, endPos: try list.byteLength() - listSuffix.byteLength() otherwise panic("grammar: a list name shorter than its suffix"))
+	let lender = "{singularOf(member)}At"
+	var w = "\n\texport function {lender}(at Count) returns borrowed {elem}\n"
+	w = "{w}\t\treturn try {member}.get(at) otherwise panic(\"{owner}.{member}: an index past the end\")\n"
+	return "{w}\tend '{lender}'\n"
+end 'elementLender'
+
+// singularOf is the name of one element of the list member: the member less its List, or less its plural's es (aliases) or s.
+function singularOf(member String) returns String
+	if member.endsWith(listSuffix) then return member.sliceBytes(0, endPos: try member.byteLength() - listSuffix.byteLength() otherwise panic("grammar: a member shorter than its suffix")).clone()
+	if member.endsWith("iases") then return member.sliceBytes(0, endPos: member.byteLength() - 2).clone()
+	if member.endsWith("s") then return member.sliceBytes(0, endPos: member.byteLength() - 1).clone()
+	return member.clone()
+end 'singularOf'
+
+// maxonRecord is the record of the node id, lent by the tree's list where it lies: the generated accessors read and change
+// its words through it.
+let maxonRecord = "(try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\"))"
+
+function maxonWordRead(p Plan, word Count) returns String
+	if word == 0 then return "{maxonRecord}.a"
+	if p.blockWords() == 0 then return "{maxonRecord}.b"
+	return "t.blockWordAt(id, offset: {word - 1} as Count)"
+end 'maxonWordRead'
+
+function maxonWordWrite(p Plan, word Count, value String) returns String
+	if word == 0 then return "{maxonRecord}.a = {value}"
+	if p.blockWords() == 0 then return "{maxonRecord}.b = {value}"
+	return "t.setBlockWordAt(id, offset: {word - 1} as Count, value: {value})"
+end 'maxonWordWrite'
+
+// emitMaxonNodes generates maxon-bin/ast/nodes_gen.maxon.
+function emitMaxonNodes(m Model) returns String throws Problem
+	var w = "// {generatedNote}\n"
+	w = "{w}export enum NodeKind\n"
+	w = "{w}\tnone\n"
+	for n in 0 upto m.nodes.count() 'kinds'
+		w = "{w}\t{maxonKindCase(m, node: n)}\n"
+	end 'kinds'
+	w = "{w}end 'NodeKind'\n"
+	w = "{w}\nexport function isReserved(word String) returns bool\n"
+	if m.keywords.count() == 0 'none'
+		w = "{w}\treturn false\n"
+	end 'none' else 'some'
+		w = "{w}\treturn match word 'kw'\n"
+		let last = m.keywords.count() - 1
+		for (i, k) in m.keywords.enumerated() 'keywords'
+			if i < last 'or'
+				w = "{w}\t\t{output.quoted(k)} or\n"
+			end 'or' else 'gives'
+				w = "{w}\t\t{output.quoted(k)} gives true\n"
+			end 'gives'
+		end 'keywords'
+		w = "{w}\t\tdefault gives false\n"
+		w = "{w}\tend 'kw'\n"
+	end 'some'
+	w = "{w}end 'isReserved'\n"
+	if m.slots.count() > 0 'slots'
+		w = "{w}\nexport type Slots\n"
+		for c in m.slots 'fields'
+			w = "{w}\texport var {lowerFirst(c)}Slots as diag.U32\n"
+		end 'fields'
+		w = "{w}\n\texport static function zero() returns Slots\n"
+		var inits = ""
+		for (i, c) in m.slots.enumerated() 'inits'
+			if i > 0 then inits = "{inits}, "
+			inits = "{inits}{lowerFirst(c)}Slots: 0 as diag.U32"
+		end 'inits'
+		w = "{w}\t\treturn Slots\{{inits}\}\n"
+		w = "{w}\tend 'zero'\n"
+		w = "{w}end 'Slots'\n"
+		w = "{w}\nexport function numberSlots(tree Tree, mutates slots U32List) returns Slots\n"
+		w = "{w}\tvar count = Slots.zero()\n"
+		w = "{w}\tfor id in 1 upto tree.records.count() 'each'\n"
+		w = "{w}\t\tlet k = tree.records.get(id).kind\n"
+		for c in m.slots 'counters'
+			var conds = ""
+			for n in 0 upto m.nodes.count() 'nodes'
+				for f in allFields(m, node: n) 'fields'
+					if m.field(f).slot != c then continue 'fields'
+					if conds != "" then conds = "{conds} or "
+					conds = "{conds}k == NodeKind.{maxonKindCase(m, node: n)}"
+				end 'fields'
+			end 'nodes'
+			if conds == "" then continue 'counters'
+			let field = "{lowerFirst(c)}Slots"
+			w = "{w}\t\tif {conds} 'c_{field}'\n"
+			w = "{w}\t\t\tcount.{field} = try count.{field} + 1 otherwise panic(\"slot overflow\")\n"
+			w = "{w}\t\t\ttry slots.set(id, value: count.{field}) otherwise panic(\"a node past its slots\")\n"
+			w = "{w}\t\tend 'c_{field}'\n"
+		end 'counters'
+		w = "{w}\tend 'each'\n"
+		w = "{w}\treturn count\n"
+		w = "{w}end 'numberSlots'\n"
+	end 'slots'
+	for n in 0 upto m.nodes.count() 'nodes'
+		if not m.node(n).record 'struct'
+			w = "{w}{try emitMaxonStruct(m, node: n)}"
+			continue 'nodes'
+		end 'struct'
+		w = "{w}{emitMaxonRecord(m, node: n)}"
+	end 'nodes'
+	return w
+end 'emitMaxonNodes'
+
+// emitMaxonRecord writes a record's constructor and the accessors of its fields.
+function emitMaxonRecord(m Model, node Count) returns String
+	let p = try m.plans.get(node) otherwise panic("grammargen: no plan of node {node}")
+	let name = m.node(node).name.clone()
+	let ctor = "new{name}"
+	var w = "\nexport function {ctor}(mutates t Tree, start diag.U32) returns NodeID\n"
+	w = "{w}\tlet id = t.alloc(NodeKind.{maxonKindCase(m, node: node)}, start: start)\n"
+	if p.blockWords() > 0 'block'
+		w = "{w}\tlet blk = t.reserve({p.blockWords()} as Count)\n"
+		w = "{w}\t{maxonRecord}.b = blk\n"
+	end 'block'
+	w = "{w}\treturn id\n"
+	w = "{w}end '{ctor}'\n"
+	let prefix = lowerFirst(name)
+	for fp in p.fields 'fields'
+		let fname = m.field(fp.f).name.clone()
+		let getter = "{prefix}{fname}"
+		let setter = "set{name}{fname}"
+		if fp.st == Storage.flag 'flag'
+			let mask = try (1 as Count) shl fp.bit otherwise panic("grammargen: a flag past a Count")
+			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns bool\n"
+			w = "{w}\treturn ({maxonRecord}.flags and ({mask} as Byte)) != 0\n"
+			w = "{w}end '{getter}'\n"
+			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID)\n"
+			w = "{w}\t{maxonRecord}.flags = {maxonRecord}.flags or ({mask} as Byte)\n"
+			w = "{w}end '{setter}'\n"
+		end 'flag' else if fp.st == Storage.choice 'choice'
+			let shift = try fp.lane * 8 otherwise panic("grammargen: a lane past a Count")
+			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns String\n"
+			if shift == 0 'low'
+				w = "{w}\tlet code = ({maxonRecord}.aux and (255 as U16)) as Count\n"
+			end 'low' else 'high'
+				w = "{w}\tlet code = (({maxonRecord}.aux shr {shift}) and (255 as U16)) as Count\n"
+			end 'high'
+			w = "{w}\treturn match code 'lit'\n"
+			for (i, l) in fp.lits.enumerated() 'lits'
+				w = "{w}\t\t{plusOne(i as Count)} gives {output.quoted(l)}\n"
+			end 'lits'
+			w = "{w}\t\tdefault gives \"\"\n"
+			w = "{w}\tend 'lit'\n"
+			w = "{w}end '{getter}'\n"
+			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, text String)\n"
+			w = "{w}\tlet code = match text 'lit'\n"
+			for (i, l) in fp.lits.enumerated() 'codes'
+				w = "{w}\t\t{output.quoted(l)} gives {plusOne(i as Count)} as U16\n"
+			end 'codes'
+			w = "{w}\t\tdefault panic(\"invalid enum text\")\n"
+			w = "{w}\tend 'lit'\n"
+			if shift == 0 'low'
+				w = "{w}\t{maxonRecord}.aux = ({maxonRecord}.aux and (65280 as U16)) or code\n"
+			end 'low' else 'high'
+				w = "{w}\t{maxonRecord}.aux = ({maxonRecord}.aux and (255 as U16)) or (try code shl {shift} otherwise 0 as U16)\n"
+			end 'high'
+			w = "{w}end '{setter}'\n"
+		end 'choice' else if fp.st == Storage.text or fp.st == Storage.label 'text'
+			let readFn = "labelAt" if fp.st == Storage.label else "nameAt"
+			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns borrowed String\n"
+			w = "{w}\treturn t.{readFn}({maxonWordRead(p, word: fp.word)})\n"
+			w = "{w}end '{getter}'\n"
+			w = "{w}{refAccessors(p, fp: fp, getter: getter, setter: setter)}"
+		end 'text' else if fp.st == Storage.node 'node'
+			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns NodeID\n"
+			w = "{w}\treturn {maxonWordRead(p, word: fp.word)} as NodeID\n"
+			w = "{w}end '{getter}'\n"
+			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value NodeID)\n"
+			w = "{w}\t{maxonWordWrite(p, word: fp.word, value: "value as diag.U32")}\n"
+			w = "{w}end '{setter}'\n"
+		end 'node' else if fp.st == Storage.list or fp.st == Storage.texts or fp.st == Storage.word 'ref'
+			w = "{w}{refAccessors(p, fp: fp, getter: getter, setter: setter)}"
+		end 'ref' else if fp.st == Storage.i128 'i128'
+			w = "{w}\nexport function {getter}(t Tree, id NodeID) returns I128\n"
+			w = "{w}\tlet lo = {maxonWordRead(p, word: fp.word)} as Count\n"
+			w = "{w}\tlet hi = {maxonWordRead(p, word: plusOne(fp.word))} as Count\n"
+			w = "{w}\treturn I128.fromCount(lo or (hi shl 32))\n"
+			w = "{w}end '{getter}'\n"
+			w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value I128)\n"
+			w = "{w}\t{maxonWordWrite(p, word: fp.word, value: "(value.lo and (4294967295 as Count)) as diag.U32")}\n"
+			w = "{w}\t{maxonWordWrite(p, word: plusOne(fp.word), value: "((value.lo shr 32) and (4294967295 as Count)) as diag.U32")}\n"
+			w = "{w}end '{setter}'\n"
+		end 'i128'
+	end 'fields'
+	return w
+end 'emitMaxonRecord'
+
+// refAccessors read and write the word of a field that holds a reference: of a text, a list or a word.
+function refAccessors(p Plan, fp FieldPlan, getter String, setter String) returns String
+	var w = "\nexport function {getter}Ref(t Tree, id NodeID) returns diag.U32\n"
+	w = "{w}\treturn {maxonWordRead(p, word: fp.word)}\n"
+	w = "{w}end '{getter}Ref'\n"
+	w = "{w}\nexport function {setter}Ref(mutates t Tree, id NodeID, ref diag.U32)\n"
+	w = "{w}\t{maxonWordWrite(p, word: fp.word, value: "ref")}\n"
+	return "{w}end '{setter}Ref'\n"
+end 'refAccessors'

@@ -1,0 +1,186 @@
+// A table is tab-separated text, a row a line, where an empty line or one that starts with # says nothing and a line may
+// end in a carriage return.
+
+// Row is a line of a table that holds a row: its number from 1 and its columns.
+export type Row
+	export var line as Count
+	export var cols as StringArray
+
+	static function make(line Count, consumes cols StringArray) returns Row
+		return Row{line: line, cols: cols}
+	end 'make'
+
+	// column is the column at i, which the caller has counted the row to have.
+	export function column(i Count) returns String
+		return (try cols.get(i) otherwise panic("tsv: a row of {cols.count()} columns has none at {i}")).clone()
+	end 'column'
+
+	export function count() returns Count
+		return cols.count()
+	end 'count'
+end 'Row'
+
+export typealias Rows = Array with Row
+
+let commentStart = "#"
+
+let carriageReturn = "\r"
+
+// rows are the rows of a table's text, in order.
+export function rows(src String) returns Rows
+	var out = Rows.create(0)
+	for (i, text) in src.split("\n").enumerated() 'lines'
+		let line = withoutSuffix(text, suffix: carriageReturn)
+		if line == "" or line.startsWith(commentStart) then continue 'lines'
+		out.push(Row.make(try i + 1 otherwise panic("tsv: a table of more lines than a Count"), cols: line.split("\t")))
+	end 'lines'
+	return out
+end 'rows'
+
+// withoutSuffix is text without suffix at its end, where it ends in it.
+export function withoutSuffix(text String, suffix String) returns String
+	if not text.endsWith(suffix) then return text.clone()
+	return text.sliceBytes(0, endPos: try text.byteLength() - suffix.byteLength() otherwise panic("tsv: text that ends in a suffix is shorter than it")).clone()
+end 'withoutSuffix'
+
+// withoutPrefix is text without prefix at its start, where it starts with it.
+export function withoutPrefix(text String, prefix String) returns String
+	if not text.startsWith(prefix) then return text.clone()
+	return text.sliceBytes(prefix.byteLength(), endPos: text.byteLength()).clone()
+end 'withoutPrefix'
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+let newlineByte = 10 as Byte
+
+let returnByte = 13 as Byte
+
+let verticalTabByte = 11 as Byte
+
+let formFeedByte = 12 as Byte
+
+// isSpace is whether c is ASCII white space, as Go's strings.Fields takes it.
+export function isSpace(c Byte) returns bool
+	return c == spaceByte or c == tabByte or c == newlineByte or c == returnByte or c == verticalTabByte or c == formFeedByte
+end 'isSpace'
+
+// fields are the words of text that white space separates, as Go's strings.Fields gives them: a cell's list of words.
+export function fields(text String) returns StringArray
+	var words = StringArray.create(0)
+	let n = text.byteLength()
+	var i = 0 as Count
+	while i < n 'words'
+		if isSpace(text.byteAt(i)) 'space'
+			i = i + 1
+			continue 'words'
+		end 'space'
+		let start = i
+		while i < n and not isSpace(text.byteAt(i)) 'word'
+			i = i + 1
+		end 'word'
+		words.push(text.sliceBytes(start, endPos: i).clone())
+	end 'words'
+	return words
+end 'fields'
+
+// trimmed is text without the ASCII white space at its ends, as Go's strings.TrimSpace takes it from ASCII text: the
+// library's trim takes a Character, not a byte.
+export function trimmed(text String) returns String
+	var start = 0 as Count
+	var stop = text.byteLength()
+	while start < stop and isSpace(text.byteAt(start)) 'start'
+		start = start + 1
+	end 'start'
+	while stop > start and isSpace(text.byteAt(stop - 1)) 'stop'
+		stop = stop - 1
+	end 'stop'
+	return text.sliceBytes(start, endPos: stop).clone()
+end 'trimmed'
+
+// noneCell is a cell that holds nothing.
+export let noneCell = "-"
+
+// words are the words of a cell, none where it is noneCell.
+export function words(cell String) returns StringArray
+	if cell == noneCell then return StringArray.create(0)
+	return fields(cell)
+end 'words'
+
+// CellError is a cell that does not hold what its column does.
+export union CellError implements Error
+	notNumber(cell String)
+	notPattern(cell String)
+
+	export function text() returns String
+		return match self 'error'
+			notNumber(cell) gives "{cell} is no number"
+			notPattern(cell) gives "{cell} is no pattern"
+		end 'error'
+	end 'text'
+end 'CellError'
+
+let hexDigits = "0123456789ABCDEF"
+
+let hexBase = 16
+
+let decimalBase = 10
+
+// maxDigits is the most digits an integer of a cell has, so that none overflows a word, and patternDigits the most a
+// pattern has, its 64 bits.
+let maxDigits = 15
+
+let patternDigits = 16
+
+let minus = "-"
+
+let hexStart = "0x"
+
+// Pattern is the 64 bits of a pattern cell.
+export typealias Pattern = bits(64)
+
+// hexDigit is the value of an upper-case hexadecimal digit, or base where it is none of the first base.
+export function hexDigit(c Byte, base Count) returns Count
+	for i in 0 upto base 'digits'
+		if hexDigits.byteAt(i) == c then return i
+	end 'digits'
+	return base
+end 'hexDigit'
+
+// integer is a cell's integer: decimal, or hexadecimal after 0x, with an optional minus sign.
+export function integer(cell String) returns FullRangeInt throws CellError
+	var digits = cell.clone()
+	let negative = digits.startsWith(minus)
+	if negative then digits = withoutPrefix(digits, prefix: minus)
+	var base = decimalBase as Count
+	if digits.startsWith(hexStart) 'hex'
+		digits = withoutPrefix(digits, prefix: hexStart)
+		base = hexBase
+	end 'hex'
+	let n = digits.byteLength()
+	if n == 0 or n > maxDigits then throw CellError.notNumber(cell.clone())
+	var v = 0 as FullRangeInt
+	for i in 0 upto n 'digits'
+		let d = hexDigit(digits.byteAt(i), base: base)
+		if d >= base then throw CellError.notNumber(cell.clone())
+		v = try v * (base as FullRangeInt) + (d as FullRangeInt) otherwise panic("tsv: a number of the digits a word holds")
+	end 'digits'
+	if negative then return try 0 - v otherwise panic("tsv: a number of the digits a word holds")
+	return v
+end 'integer'
+
+// pattern is a cell's bit pattern: 0x and up to 16 hexadecimal digits.
+export function pattern(cell String) returns Pattern throws CellError
+	if not cell.startsWith(hexStart) then throw CellError.notPattern(cell.clone())
+	let digits = withoutPrefix(cell, prefix: hexStart)
+	let n = digits.byteLength()
+	if n == 0 or n > patternDigits then throw CellError.notPattern(cell.clone())
+	var v = 0 as Pattern
+	for i in 0 upto n 'digits'
+		let d = hexDigit(digits.byteAt(i), base: hexBase)
+		if d >= hexBase then throw CellError.notPattern(cell.clone())
+		v = (v shl 4) or (d as Pattern)
+	end 'digits'
+	return v
+end 'pattern'

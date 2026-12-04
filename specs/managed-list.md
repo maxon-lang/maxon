@@ -113,8 +113,10 @@ Get the previous node. Throws `__ManagedListError.endOfList` if at the beginning
 ## Tests
 
 <!-- test: core.create-empty -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -134,8 +136,10 @@ end 'main'
 ```
 
 <!-- test: core.insert-first -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -155,8 +159,10 @@ end 'main'
 ```
 
 <!-- test: core.insert-last -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -176,8 +182,10 @@ end 'main'
 ```
 
 <!-- test: core.insert-first-multiple -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -204,8 +212,10 @@ end 'main'
 ```
 
 <!-- test: core.insert-last-multiple -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -232,8 +242,10 @@ end 'main'
 ```
 
 <!-- test: core.insert-after -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -273,8 +285,10 @@ end 'main'
 ```
 
 <!-- test: core.insert-before -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -314,8 +328,10 @@ end 'main'
 ```
 
 <!-- test: core.remove -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -344,8 +360,10 @@ end 'main'
 ```
 
 <!-- test: core.detach -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -375,8 +393,10 @@ end 'main'
 ```
 
 <!-- test: core.count -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -409,8 +429,10 @@ end 'main'
 ```
 
 <!-- test: node.value -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -428,8 +450,10 @@ end 'main'
 ```
 
 <!-- test: node.next-prev -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -472,8 +496,10 @@ end 'main'
 ```
 
 <!-- test: node.set-value -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -500,6 +526,7 @@ end 'main'
 ```
 
 <!-- test: node.set-value-old-survives -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias StringManagedList = __ManagedList with String
 
@@ -522,8 +549,10 @@ replacement!!!!!!!!!!!!!!
 ```
 
 <!-- test: core.clear -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -554,8 +583,10 @@ end 'main'
 ```
 
 <!-- test: core.head-empty-throws -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -577,8 +608,10 @@ caught
 ```
 
 <!-- test: core.tail-empty-throws -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -600,8 +633,10 @@ caught
 ```
 
 <!-- test: node.next-end-throws -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -631,8 +666,10 @@ caught
 ```
 
 <!-- test: node.prev-begin-throws -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -662,8 +699,10 @@ caught
 ```
 
 <!-- test: core.reinsert-first -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -703,8 +742,10 @@ end 'main'
 ```
 
 <!-- test: core.reinsert-last -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -744,8 +785,10 @@ end 'main'
 ```
 
 <!-- test: core.remove-head -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -779,8 +822,10 @@ end 'main'
 ```
 
 <!-- test: core.remove-tail -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode
@@ -814,8 +859,10 @@ end 'main'
 ```
 
 <!-- test: core.remove-all -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntManagedList = __ManagedList with Integer
 
 function main() returns ExitCode

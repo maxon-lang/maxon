@@ -1,0 +1,120 @@
+// Stamps: how the gate tells that a result it kept (a compiler it built, a program, the results of the spec tests, the specs
+// the conversion wrote) is of the inputs it has now. A stamp is the digest of every byte an output follows, and a kept result
+// is used only when its stamp is equal to the current one; anything else, or no stamp, redoes the work.
+
+// Omitted are the files a digest leaves out: by their full names, and by the end of their names.
+export type Omitted
+	export var files as StringArray
+	export var suffixes as StringArray
+
+	export static function none() returns Omitted
+		return Omitted{files: StringArray.create(0), suffixes: StringArray.create(0)}
+	end 'none'
+
+	export static function make(consumes files StringArray, consumes suffixes StringArray) returns Omitted
+		return Omitted{files: files, suffixes: suffixes}
+	end 'make'
+
+	// omits is whether the file of the full name is left out.
+	function omits(file String) returns bool
+		if files.contains(file) then return true
+		for suffix in suffixes 'suffixes'
+			if file.endsWith(suffix) then return true
+		end 'suffixes'
+		return false
+	end 'omits'
+end 'Omitted'
+
+// pathsDigest is the SHA-256 of the files at paths (a directory stands for every file below it) in the order of their full
+// names, each with its name and length so that a moved or split file changes it, in capital hex digits. The files omit names
+// are left out.
+export function pathsDigest(paths StringArray, omit Omitted) returns String throws sys.Failure
+	var files = StringArray.create(0)
+	for path in paths 'paths'
+		let full = try sys.absolute(path)
+		let at = try sys.pathOf(full)
+		if Directory.isDirectory(at) 'directory'
+			try walk(full, omit: omit, files: files)
+		end 'directory' else if File.exists(at) 'file'
+			files.push(full)
+		end 'file' else 'missing'
+			throw sys.fail("stamp: {path} does not exist")
+		end 'missing'
+	end 'paths'
+	files.sort()
+	var digest = Digest.create(HashAlgorithm.sha256)
+	for file in files 'files'
+		let data = try sys.readBytes(file)
+		digest.update("{file}\0{data.count()}\0".toByteArray())
+		digest.update(data)
+	end 'files'
+	return upperHex(digest.finalize())
+end 'pathsDigest'
+
+// walk adds every file below dir that omit keeps, but in a directory below it whose name starts with a dot, which holds no
+// module (the compiler's listDirectory), as `.maxon/`, where `maxon test` stages a copy of the sources it tests.
+function walk(dir String, omit Omitted, mutates files StringArray) throws sys.Failure
+	let listed = try Directory.list(try sys.pathOf(dir)) otherwise throw sys.fail("stamp: cannot list {dir}")
+	for entry in listed 'entries'
+		let name = entry.filename()
+		let path = sys.joined(dir, rel: name)
+		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
+			if not name.startsWith(".") then try walk(path, omit: omit, files: files)
+		end 'directory' else if not omit.omits(path) 'file'
+			files.push(path)
+		end 'file'
+	end 'entries'
+end 'walk'
+
+// fileDigest is the SHA-256 of one file, as pathsDigest gives it.
+export function fileDigest(path String) returns String throws sys.Failure
+	var paths = StringArray.create(0)
+	paths.push(path.clone())
+	return try pathsDigest(paths, omit: Omitted.none())
+end 'fileDigest'
+
+// stampID is a short name of a stamp, to say which one a result was kept under: the first twelve hex digits of its SHA-256.
+export function stampID(stamp String) returns String
+	let hex = lowerHex(sha256(stamp.toByteArray()))
+	return hex.sliceBytes(0, endPos: stampIDDigits).clone()
+end 'stampID'
+
+let stampIDDigits = 12
+
+// stampHolds is whether the stamp kept in the file is the one given.
+export function stampHolds(file String, stamp String) returns bool
+	let at = try FilePath.from(file) otherwise return false
+	let kept = try File.readText(at) otherwise return false
+	return kept == stamp
+end 'stampHolds'
+
+let upperDigits = "0123456789ABCDEF"
+
+let lowerDigits = "0123456789abcdef"
+
+function upperHex(bytes ByteArray) returns String
+	return hexOf(bytes, digits: upperDigits)
+end 'upperHex'
+
+function lowerHex(bytes ByteArray) returns String
+	return hexOf(bytes, digits: lowerDigits)
+end 'lowerHex'
+
+let nibbleBits = 4
+
+let nibbleMask = 15
+
+// hexOf is the bytes as two hex digits each, high first, as Go's hex.EncodeToString writes them.
+function hexOf(bytes ByteArray, digits String) returns String
+	var out = ByteArray.create(0)
+	for b in bytes 'bytes'
+		out.push(digits.byteAt((b shr nibbleBits) as Count))
+		out.push(digits.byteAt((b and nibbleMask) as Count))
+	end 'bytes'
+	return String.from(out)
+end 'hexOf'
+
+// textDigest is the SHA-256 of the text in small hex digits, as Go's hex.EncodeToString of sha256.Sum256 writes it.
+export function textDigest(text String) returns String
+	return lowerHex(sha256(text.toByteArray()))
+end 'textDigest'

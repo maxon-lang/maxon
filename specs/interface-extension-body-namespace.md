@@ -57,24 +57,24 @@ typealias Int = int(i64.min to i64.max)
 export type BagIter uses Element implements Iterator with Element
 	var item as Element
 
-	static function create(v Element) returns Self
-		return Self{item: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 
-	export function current() returns Element
+	export function current() returns borrowed Element
 		return item
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		throw IterationError.exhausted
 	end 'advance'
 end 'BagIter'
 
-type Bag uses Element implements Iterable with (Element, BagIter)
+type Bag uses Element implements Iterable with (Element, BagIter) where Element implements Copyable
 	var item as Element
 
-	static function create(v Element) returns Self
-		return Self{item: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 
 	export function createIterator() returns BagIter throws IterationError
@@ -113,25 +113,25 @@ typealias Int = int(i64.min to i64.max)
 export type BagIter uses Element implements Iterator with Element
 	var item as Element
 
-	static function create(v Element) returns Self
-		return Self{item: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 
-	export function current() returns Element
+	export function current() returns borrowed Element
 		return item
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		throw IterationError.exhausted
 	end 'advance'
 end 'BagIter'
 
-type Bag uses Element implements Iterable with (Element, BagIter)
+type Bag uses Element implements Iterable with (Element, BagIter) where Element implements Copyable
 	var item as Element
 	var result as Int
 
-	static function create(v Element) returns Self
-		return Self{item: v, result: 0}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{item: v.clone(), result: 0}
 	end 'create'
 
 	export function createIterator() returns BagIter throws IterationError
@@ -197,7 +197,7 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(3)
-	return c.doubled()
+	return try c.doubled() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -250,7 +250,7 @@ end 'Shape'
 
 function main() returns ExitCode
 	let s = Square0.create(3)
-	return (s.good() + s.bad()) as ExitCode
+	return try (s.good() + s.bad()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -303,7 +303,7 @@ end 'Shape'
 
 function main() returns ExitCode
 	let s = Square0.create(3)
-	return (s.good() + s.bad()) as ExitCode
+	return try (s.good() + s.bad()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr

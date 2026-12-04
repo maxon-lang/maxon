@@ -1,0 +1,213 @@
+// What benchrun does with the system: a failure that says what went wrong, the programs it runs, and the files and
+// directories it reads and writes.
+
+// Failure is a command that cannot go on, with what it says.
+union Failure implements Error
+	failed(message String)
+
+	function text() returns String
+		return match self 'failure'
+			failed(message) gives message.clone()
+		end 'failure'
+	end 'text'
+end 'Failure'
+
+function fail(message String) returns Failure
+	return Failure.failed(message.clone())
+end 'fail'
+
+// executableOf is the program to run of a name: a path where it holds a separator, else a name the system searches its PATH
+// for, as Go's exec.Command takes it.
+function executableOf(name String) returns MxExecutable throws Failure
+	if not name.contains("/") and not name.contains("\\") then return MxExecutable.name(name.clone())
+	return MxExecutable.path(try FilePath.from(name) otherwise throw fail("{name} is not a path"))
+end 'executableOf'
+
+function commandText(name String, args StringArray) returns String
+	if args.count() == 0 then return name.clone()
+	return "{name} {args.joined(separator: " ")}"
+end 'commandText'
+
+function endingOf(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exit status {code}"
+		signalled(signal) gives "signal {signal}"
+	end 'status'
+end 'endingOf'
+
+// configured is a run of the program in dir ("" for benchrun's own) with benchrun's environment updated by env.
+function configured(dir String, env EnvMap, name String, args StringArray) returns Configuration throws Failure
+	var config = Configuration.create(try executableOf(name))
+	config.arguments = args.clone()
+	config.environment = Environment.inheritUpdating(env.clone())
+	if dir != "" then config.workingDirectory = WorkingDirectory.at(try pathOf(dir))
+	return config
+end 'configured'
+
+// runCommand runs a command in dir with the environment's additions, and reports its output if it fails.
+function runCommand(dir String, env EnvMap, name String, args StringArray) throws Failure
+	let config = try configured(dir, env: env, name: name, args: args)
+	let out = try config.run() otherwise (e) 'unstarted'
+		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
+	end 'unstarted'
+	if not out.status.isSuccess() then throw fail("{commandText(name, args: args)}: {endingOf(out.status)}\n{out.stdout}{out.stderr}")
+end 'runCommand'
+
+// commandLine is the first line a command prints.
+function commandLine(dir String, name String, args StringArray) returns String
+	let config = try configured(dir, env: EnvMap.create(), name: name, args: args) otherwise (e) 'unconfigured'
+		return "unknown ({e.text()})"
+	end 'unconfigured'
+	let out = try config.run() otherwise (e) 'unstarted'
+		return "unknown ({e.displayReason()})"
+	end 'unstarted'
+	if not out.status.isSuccess() then return "unknown ({endingOf(out.status)})"
+	let lines = trimmed(out.stdout).split("\n")
+	if lines.count() == 0 then return ""
+	return trimmed(lines.get(0))
+end 'commandLine'
+
+// streamCommand runs a command with its standard error shown, which is where the scripts say which program they are on.
+function streamCommand(env EnvMap, name String, args StringArray) throws Failure
+	var config = try configured("", env: env, name: name, args: args)
+	config.standardOutput = OutputDestination.discard
+	config.standardError = OutputDestination.inherit
+	let out = try config.run() otherwise (e) 'unstarted'
+		throw fail("{name}: {e.displayReason()}")
+	end 'unstarted'
+	if not out.status.isSuccess() then throw fail("{name}: {endingOf(out.status)}")
+end 'streamCommand'
+
+// outputOf runs a command with its standard error shown and gives what it printed, without the white space around it.
+function outputOf(name String, args StringArray) returns String throws Failure
+	var config = try configured("", env: EnvMap.create(), name: name, args: args)
+	config.standardError = OutputDestination.inherit
+	let out = try config.run() otherwise (e) 'unstarted'
+		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
+	end 'unstarted'
+	if not out.status.isSuccess() then throw fail("{commandText(name, args: args)}: {endingOf(out.status)}")
+	return trimmed(out.stdout)
+end 'outputOf'
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+let newlineByte = 10 as Byte
+
+let returnByte = 13 as Byte
+
+let verticalTabByte = 11 as Byte
+
+let formFeedByte = 12 as Byte
+
+function isSpace(c Byte) returns bool
+	return c == spaceByte or c == tabByte or c == newlineByte or c == returnByte or c == verticalTabByte or c == formFeedByte
+end 'isSpace'
+
+// trimmed is text without the ASCII white space at its ends, as Go's strings.TrimSpace gives it.
+function trimmed(text String) returns String
+	var start = 0 as Count
+	var stop = text.byteLength()
+	while start < stop and isSpace(text.byteAt(start)) 'front'
+		start = start + 1
+	end 'front'
+	while stop > start and isSpace(text.byteAt(stop - 1)) 'back'
+		stop = stop - 1
+	end 'back'
+	return text.sliceBytes(start, endPos: stop).clone()
+end 'trimmed'
+
+// joined is the path rel under dir, with the system's separator between them.
+function joined(dir String, rel String) returns String
+	if dir == "" then return rel.clone()
+	let separator = FilePath.separator()
+	if dir.endsWith(separator) or dir.endsWith("/") then return "{dir}{rel}"
+	return "{dir}{separator}{rel}"
+end 'joined'
+
+function pathOf(path String) returns FilePath throws Failure
+	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
+end 'pathOf'
+
+// absolute is a path made absolute from benchrun's working directory.
+function absolute(path String) returns String throws Failure
+	return (try pathOf(path)).resolve(Directory.currentPath()).toString()
+end 'absolute'
+
+function baseName(path String) returns String throws Failure
+	return (try pathOf(path)).filename()
+end 'baseName'
+
+// makeDirectories creates the directory and every one above it that is missing.
+function makeDirectories(path String) throws Failure
+	let dir = try pathOf(path)
+	if Directory.isDirectory(dir) then return
+	let parent = try dir.parent() otherwise throw fail("cannot create {path}")
+	if parent.toString() != "" and parent.toString() != path then try makeDirectories(parent.toString())
+	_ = Directory.create(dir)
+	if not Directory.isDirectory(dir) then throw fail("cannot create {path}")
+end 'makeDirectories'
+
+function readText(path String) returns String throws Failure
+	return try File.readText(try pathOf(path)) otherwise throw fail("open {path}: cannot read it")
+end 'readText'
+
+function writeText(path String, text String) throws Failure
+	try File.writeText(try pathOf(path), content: text) otherwise throw fail("cannot write {path}")
+end 'writeText'
+
+// copyFile writes the content of from to to, executable where it is asked to be.
+function copyFile(from String, to String, executable bool) throws Failure
+	let data = try File.readBinary(try pathOf(from)) otherwise throw fail("cannot read {from}")
+	var mode = FilePermission.normal
+	if executable then mode = FilePermission.executable
+	try File.writeBinary(try pathOf(to), content: data, mode: mode) otherwise throw fail("cannot write {to}")
+end 'copyFile'
+
+function removeTree(path String)
+	let at = try FilePath.from(path) otherwise return
+	_ = Directory.removeTree(at)
+end 'removeTree'
+
+// temporaryDirectory makes a new directory whose name starts with prefix in the system's directory of temporary files, as
+// Go's os.MkdirTemp does.
+function temporaryDirectory(prefix String) returns String throws Failure
+	let parent = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
+	for attempt in 0 upto 10000 'names'
+		let dir = joined(parent, rel: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
+		let at = try pathOf(dir)
+		if Directory.isDirectory(at) then continue 'names'
+		if Directory.create(at) then return dir
+	end 'names'
+	throw fail("cannot create a directory {prefix}* in {parent}")
+end 'temporaryDirectory'
+
+// pathListSeparator separates the directories of PATH.
+function pathListSeparator() returns String
+	#if os(Windows)
+		return ";"
+	#else
+		return ":"
+	#endif
+end 'pathListSeparator'
+
+// executableSuffix ends the name of an executable of this system.
+function executableSuffix() returns String
+	#if os(Windows)
+		return ".exe"
+	#else
+		return ""
+	#endif
+end 'executableSuffix'
+
+// onPath is whether the system finds a program of that name on its PATH, as Go's exec.LookPath does.
+function onPath(name String) returns bool
+	let path = try Process.environmentVariable("PATH") otherwise ""
+	for dir in path.split(pathListSeparator()) 'dirs'
+		if dir == "" then continue 'dirs'
+		let at = try FilePath.from(joined(dir, rel: "{name}{executableSuffix()}")) otherwise continue 'dirs'
+		if File.exists(at) then return true
+	end 'dirs'
+	return false
+end 'onPath'

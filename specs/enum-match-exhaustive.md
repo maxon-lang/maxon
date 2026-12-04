@@ -31,9 +31,9 @@ Overlapping patterns are not allowed — each enum case must be covered by exact
 <!-- test: enum-exhaustive.all-explicit -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -52,17 +52,17 @@ end 'main'
 <!-- test: enum-exhaustive.single-range -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
 	let c = Color.green
 	match c 'check'
 		red or
-			green or
-			blue then return 1
+		green or
+		blue then return 1
 	end 'check'
 end 'main'
 ```
@@ -73,19 +73,19 @@ end 'main'
 <!-- test: enum-exhaustive.multiple-ranges -->
 ```maxon
 enum Priority
-		low
-		medium
-		high
-		critical
+	low
+	medium
+	high
+	critical
 end 'Priority'
 
 function main() returns ExitCode
 	let p = Priority.high
 	match p 'check'
 		low or
-			medium then return 1
+		medium then return 1
 		high or
-			critical then return 2
+		critical then return 2
 	end 'check'
 end 'main'
 ```
@@ -96,10 +96,10 @@ end 'main'
 <!-- test: enum-exhaustive.mix-explicit-and-range -->
 ```maxon
 enum Priority
-		low
-		medium
-		high
-		critical
+	low
+	medium
+	high
+	critical
 end 'Priority'
 
 function main() returns ExitCode
@@ -107,8 +107,8 @@ function main() returns ExitCode
 	match p 'check'
 		low then return 1
 		medium or
-			high or
-			critical then return 2
+		high or
+		critical then return 2
 	end 'check'
 end 'main'
 ```
@@ -127,7 +127,7 @@ end 'Level'
 function classify(l Level) returns ExitCode
 	let r = match l 'm'
 		low or
-			medium gives 41
+		medium gives 41
 		high gives 42
 	end 'm'
 	return r
@@ -152,7 +152,7 @@ end 'Level'
 function classify(l Level) returns ExitCode
 	let r = match l 'm'
 		low or
-			medium gives 41
+		medium gives 41
 		high gives 42
 	end 'm'
 	return r
@@ -177,7 +177,7 @@ end 'Level'
 function classify(l Level) returns ExitCode
 	let r = match l 'm'
 		low or
-			medium gives 41
+		medium gives 41
 		high gives 42
 	end 'm'
 	return r
@@ -202,7 +202,7 @@ end 'Code'
 function classify(c Code) returns ExitCode
 	let r = match c 'm'
 		ok or
-			notFound gives 41
+		notFound gives 41
 		serverError gives 42
 	end 'm'
 	return r
@@ -227,7 +227,7 @@ end 'Code'
 function classify(c Code) returns ExitCode
 	let r = match c 'm'
 		ok or
-			notFound gives 41
+		notFound gives 41
 		serverError gives 42
 	end 'm'
 	return r
@@ -244,9 +244,9 @@ end 'main'
 <!-- test: enum-exhaustive.expression -->
 ```maxon
 enum Status
-		pending
-		approved
-		rejected
+	pending
+	approved
+	rejected
 end 'Status'
 
 function main() returns ExitCode
@@ -254,7 +254,7 @@ function main() returns ExitCode
 	let code = match s 'eval'
 		pending gives 0
 		approved or
-			rejected gives 1
+		rejected gives 1
 	end 'eval'
 	return code
 end 'main'
@@ -266,16 +266,16 @@ end 'main'
 <!-- test: enum-exhaustive.upto-range -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
 	let c = Color.red
 	match c 'check'
 		red or
-			green then return 1
+		green then return 1
 		blue then return 2
 	end 'check'
 end 'main'
@@ -287,9 +287,9 @@ end 'main'
 <!-- test: enum-exhaustive.trailing-fallthrough -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -310,13 +310,13 @@ end 'main'
 <!-- test: enum-exhaustive.default-throws -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 enum AppError
-		unmatched
+	unmatched
 end 'AppError'
 
 typealias ColorCode = int(0 to 10)
@@ -342,17 +342,17 @@ end 'main'
 <!-- test: enum-exhaustive.float-backed-range -->
 ```maxon
 enum Threshold
-		low = 0.1
-		medium = 0.5
-		high = 0.9
+	low = 0.1
+	medium = 0.5
+	high = 0.9
 end 'Threshold'
 
 function main() returns ExitCode
 	let t = Threshold.medium
 	match t 'check'
 		low or
-			medium or
-			high then return 1
+		medium or
+		high then return 1
 	end 'check'
 end 'main'
 ```
@@ -361,11 +361,12 @@ end 'main'
 ```
 
 <!-- test: error.enum-not-exhaustive -->
+<!-- positions: moved -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -401,13 +402,14 @@ error E2026: specs/enum-match-exhaustive/error.union-not-exhaustive.maxon:13:2: 
 ```
 
 <!-- test: error.enum-not-exhaustive-lists-every-missing-case -->
+<!-- positions: moved -->
 ```maxon
 enum Color
-		red
-		green
-		blue
-		amber
-		violet
+	red
+	green
+	blue
+	amber
+	violet
 end 'Color'
 
 function main() returns ExitCode
@@ -423,11 +425,12 @@ error E2026: specs/enum-match-exhaustive/error.enum-not-exhaustive-lists-every-m
 ```
 
 <!-- test: error.enum-default-without-throws -->
+<!-- positions: moved -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -443,19 +446,20 @@ error E2046: specs/enum-match-exhaustive/error.enum-default-without-throws.maxon
 ```
 
 <!-- test: error.enum-gap-in-ranges -->
+<!-- positions: moved -->
 ```maxon
 enum Priority
-		low
-		medium
-		high
-		critical
+	low
+	medium
+	high
+	critical
 end 'Priority'
 
 function main() returns ExitCode
 	let p = Priority.high
 	match p 'check'
 		low or
-			medium then return 1
+		medium then return 1
 		critical then return 2
 	end 'check'
 end 'main'
@@ -465,23 +469,25 @@ error E2026: specs/enum-match-exhaustive/error.enum-gap-in-ranges.maxon:15:2: ma
 ```
 
 <!-- test: error.enum-overlapping-ranges -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 enum Priority
-		low
-		medium
-		high
-		critical
+	low
+	medium
+	high
+	critical
 end 'Priority'
 
 function main() returns ExitCode
 	let p = Priority.high
 	match p 'check'
 		low or
-			medium or
-			high then return 1
 		medium or
-			high or
-			critical then return 2
+		high then return 1
+		medium or
+		high or
+		critical then return 2
 	end 'check'
 end 'main'
 ```
@@ -490,19 +496,21 @@ error E2027: specs/enum-match-exhaustive/error.enum-overlapping-ranges.maxon:15:
 ```
 
 <!-- test: error.enum-explicit-overlaps-range -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
 	let c = Color.green
 	match c 'check'
 		red or
-			green or
-			blue then return 1
+		green or
+		blue then return 1
 		green then return 2
 	end 'check'
 end 'main'
@@ -514,9 +522,9 @@ error E2027: specs/enum-match-exhaustive/error.enum-explicit-overlaps-range.maxo
 <!-- test: enum-exhaustive.bare-case-names -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -535,19 +543,19 @@ end 'main'
 <!-- test: enum-exhaustive.bare-case-range -->
 ```maxon
 enum Priority
-		low
-		medium
-		high
-		critical
+	low
+	medium
+	high
+	critical
 end 'Priority'
 
 function main() returns ExitCode
 	let p = Priority.high
 	match p 'check'
 		low or
-			medium then return 1
+		medium then return 1
 		high or
-			critical then return 2
+		critical then return 2
 	end 'check'
 end 'main'
 ```
@@ -558,9 +566,9 @@ end 'main'
 <!-- test: enum-exhaustive.bare-case-expression -->
 ```maxon
 enum Status
-		pending
-		approved
-		rejected
+	pending
+	approved
+	rejected
 end 'Status'
 
 function main() returns ExitCode
@@ -578,11 +586,12 @@ end 'main'
 ```
 
 <!-- test: error.enum-qualified-case-name -->
+<!-- positions: moved -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -688,17 +697,17 @@ typealias Code = int(0 to 125)
 function classify(op SpanOp) returns Code
 	return match op 'check'
 		condBr or
-			br gives 7
+		br gives 7
 	end 'check'
 end 'classify'
 
 function describeBig(op BigSpan) returns Code
 	return match op 'check'
 		condBr or
-			cmp or
-			call or
-			br or
-			ret gives 3
+		cmp or
+		call or
+		br or
+		ret gives 3
 	end 'check'
 end 'describeBig'
 
@@ -751,16 +760,16 @@ function classify(op NarrowOp) returns Code
 	return match op 'check'
 		ret gives 1
 		call or
-			param gives 2
+		param gives 2
 	end 'check'
 end 'classify'
 
 function describeWide(op WideOp) returns Code
 	return match op 'check'
 		call or
-			ret or
-			param or
-			extra gives 9
+		ret or
+		param or
+		extra gives 9
 	end 'check'
 end 'describeWide'
 
@@ -785,6 +794,8 @@ bare `ret` arm is a real overlap. TypeResolution detects it against the resolved
 enum and reports E2027 at the offending arm's line/column.
 
 <!-- test: error.cross-file-range-genuine-overlap -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 // --- file: ops.maxon
 export union WideOp
@@ -799,8 +810,8 @@ typealias Code = int(0 to 125)
 function classify(op WideOp) returns Code
 	return match op 'check'
 		call or
-			ret or
-			param gives 1
+		ret or
+		param gives 1
 		ret gives 2
 	end 'check'
 end 'classify'

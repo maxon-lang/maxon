@@ -1,0 +1,794 @@
+// The locals of a function's source in its machine code, which a build that writes debug info describes (README, "Debug
+// info"): where each local and parameter is over each stretch of the function's code, read from what allocation decided once
+// it is done, and the function's frame. Like the line rows it only observes code already allocated and changes none of it.
+//
+// A binding names, after selection, the virtual registers of its values (MNamed), and a slot that stays in the frame or a
+// parameter on the stack a displacement from the frame pointer. A value is where its register is (or a window of colouring
+// moved it to) wherever it is live, and in its spill slot where its value is still to be reloaded and no register holds it;
+// a reload is the value it reloads. Where two values of one name are live, the name is the one defined last, by the layout,
+// which is the order of dominance.
+
+// DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and type, where it is (a location
+// kind of the sidecar and its figure: a register's number, a displacement from the frame pointer), whether it is the
+// second word of a String, and whether it is a parameter the caller's place holds (byRef).
+export type DebugLocal
+	export var name as String
+	export var ty as ast.TypeID
+	export var kind as mxdbg.MxdbgIndex
+	export var value as mxdbg.MxdbgRecordFigure
+	export var start as Count
+	export var stop as Count
+	export var second as bool
+	export var byRef as bool
+
+	static function make(consumes name String, ty ast.TypeID, kind mxdbg.MxdbgIndex, value mxdbg.MxdbgRecordFigure, start Count, stop Count, second bool, byRef bool) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, start: start, stop: stop, second: second, byRef: byRef}
+	end 'make'
+end 'DebugLocal'
+
+export typealias DebugLocalList = Array with DebugLocal
+
+// DebugFrame is the frame of a function whose code starts at start in its unit: the bytes it takes below its caller's stack
+// pointer, its parameters, and how far its prologue goes from its start.
+export type DebugFrame
+	export var start as Count
+	export var size as Count
+	export var params as Count
+	export var prologue as Count
+
+	static function make(start Count, size Count, params Count, prologue Count) returns DebugFrame
+		return DebugFrame{start: start, size: size, params: params, prologue: prologue}
+	end 'make'
+end 'DebugFrame'
+
+export typealias DebugFrameList = Array with DebugFrame
+
+// MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is noMReg, at a
+// displacement from the frame pointer for the whole function.
+type MNamed
+	var binding as Count
+	var reg as MReg
+	var disp as FullRangeInt
+	var word as Count
+
+	static function inRegister(binding Count, reg MReg, word Count) returns MNamed
+		return MNamed{binding: binding, reg: reg, disp: 0, word: word}
+	end 'inRegister'
+
+	static function inFrame(binding Count, disp FullRangeInt, word Count) returns MNamed
+		return MNamed{binding: binding, reg: noMReg, disp: disp, word: word}
+	end 'inFrame'
+end 'MNamed'
+
+typealias MNamedList = Array with MNamed
+
+let firstWord = 0 as Count
+
+let secondWord = 1 as Count
+
+// noValue is a slot no value is spilled to, or a piece of a binding that is its slot's; mixedSlot a slot that holds more than
+// one value (block parameters in memory), whose reloads are values of their own.
+let noValue = 4294967295 as Count
+
+let mixedSlot = 4294967294 as Count
+
+// wholeFunction is the block of a record that holds from the prologue's end to the function's: a slot or a parameter in the
+// frame.
+let wholeFunction = 4294967295 as Count
+
+// notPlaced is an instruction or a block the layout of the code left out.
+let notPlaced = 4294967295 as Count
+
+// namedValues are the words of f's bindings as selection left them, which sel has just selected.
+function namedValues(sel Selector, f ir.IrFunction) returns MNamedList
+	var named = MNamedList.create(0)
+	for i in 0 upto f.debug.count() 'entries'
+		match f.debug.get(i).kind 'kind'
+			debugSite then break
+			debugLocal then nameLocal(named, sel: sel, f: f, binding: i)
+			debugValue then nameRegister(named, sel: sel, f: f, binding: f.debug.get(i).binding, r: f.debug.get(i).reg)
+		end 'kind'
+	end 'entries'
+	return named
+end 'namedValues'
+
+// nameRegister names the virtual registers of the IR register r, two for a String.
+function nameRegister(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, r ir.Reg)
+	named.push(MNamed.inRegister(binding, reg: vregOf(r), word: firstWord))
+	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondAt(regIndex(r)), word: secondWord))
+end 'nameRegister'
+
+// nameSlot names the words of a slot that stays in the frame, two for a String.
+function nameSlot(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, slot Count)
+	let disp = slotFrameDisp(sel.arch, slot: slot)
+	named.push(MNamed.inFrame(binding, disp: disp as FullRangeInt, word: firstWord))
+	if f.slotAt(slot) == ir.IrKind.kindString 'string'
+		named.push(MNamed.inFrame(binding, disp: secondWordDisp(disp) as FullRangeInt, word: secondWord))
+	end 'string'
+end 'nameSlot'
+
+// nameLocal names the words of the binding where the function holds them for its whole body: the parameter it is and the
+// slot of the frame it stays in.
+function nameLocal(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count)
+	nameParam(named, sel: sel, f: f, binding: binding, place: f.debugAt(binding).param)
+	if f.debugAt(binding).slot != ir.noBinding 'framed'
+		nameSlot(named, sel: sel, f: f, binding: binding, slot: f.debugAt(binding).slot)
+	end 'framed'
+end 'nameLocal'
+
+// nameParam names the words of the parameter at place, when the binding is one: the register the prologue copied each into,
+// or where it is on the stack.
+function nameParam(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, place Count)
+	if place == ir.noBinding or place >= sel.paramWordAt.count() then return
+	let w = sel.paramWordAt.get(place)
+	nameParamWord(named, sel: sel, binding: binding, w: w, word: firstWord)
+	if ir.isFloatAt(f.stringParams, place: place) 'string'
+		nameParamWord(named, sel: sel, binding: binding, w: nextCount(w), word: secondWord)
+	end 'string'
+end 'nameParam'
+
+function nameParamWord(mutates named MNamedList, sel Selector, binding Count, w Count, word Count)
+	let v = sel.paramAt(w)
+	if v != noMReg 'register'
+		named.push(MNamed.inRegister(binding, reg: v, word: word))
+		return
+	end 'register'
+	match sel.arch 'arch'
+		x64 then named.push(MNamed.inFrame(binding, disp: paramDisp(sel.paramPlaceAt(w)) as FullRangeInt, word: word))
+		arm64 then panic("backend: an arm64 parameter on the stack that the prologue did not load")
+	end 'arch'
+end 'nameParamWord'
+
+// followCopies names, in place of each register a copy defined, the register the dead code removal has its reads read.
+function followCopies(mutates named MNamedList, dead DeadCode)
+	for i in 0 upto named.count() 'named'
+		let r = named.get(i).reg
+		if r != noMReg and isVirtual(r) and vregIndex(r) < dead.alias.count() then named.get(i).reg = dead.root(r)
+	end 'named'
+end 'followCopies'
+
+// slotFrameDisp is where the IR's slot of the frame starts from the frame pointer; spillFrameDisp where a word of the slots
+// given by allocation is.
+function slotFrameDisp(arch ast.TargetArch, slot Count) returns Imm32
+	return match arch 'arch'
+		x64 gives slotDisp(slot)
+		arm64 gives arm64SlotDisp(slot)
+	end 'arch'
+end 'slotFrameDisp'
+
+function spillFrameDisp(arch ast.TargetArch, slot SpillSlot) returns FullRangeInt
+	return match arch 'arch'
+		x64 gives spillSlotOffset(slot) as FullRangeInt
+		arm64 gives arm64WordDisp(slot as Count) as FullRangeInt
+	end 'arch'
+end 'spillFrameDisp'
+
+// debugFrameSize is the bytes the frame of an allocated function takes below its caller's stack pointer, as its prologue makes
+// it.
+function debugFrameSize(fn MirFunction, framed bool) returns Count
+	return match fn.arch 'arch'
+		x64 gives x64FrameSize(fn, framed: framed)
+		arm64 gives arm64FrameSize(fn) if framed else 0
+	end 'arch'
+end 'debugFrameSize'
+
+// LocalHarvest is the work of describing a function's locals, which a module's functions share so that its arrays keep their
+// capacity: named is the words of the function's bindings, and the records are pending until the code is laid out.
+type LocalHarvest
+	var named as MNamedList
+	// By virtual register, the value a reload of it reloads, or itself; by spill slot, the value spilled to it, noValue or
+	// mixedSlot; the registers reloads define; and the brackets, a value out of its register from one instruction up to
+	// another of a block.
+	var rootOf as project.CountList
+	var slotValue as project.CountList
+	var reloads as project.CountList
+	var bracketValue as project.CountList
+	var bracketBlock as project.CountList
+	var bracketFrom as project.CountList
+	var bracketTo as project.CountList
+	// The pieces of the name being described: the binding, a block, the instructions from lo up to hi, the value whose
+	// register holds it (or noValue for its slot, at disp), and the key of the value it is, where its definition is in the
+	// layout.
+	var pieceBinding as project.CountList
+	var pieceBlock as project.CountList
+	var pieceLo as project.CountList
+	var pieceHi as project.CountList
+	var pieceMember as project.CountList
+	var pieceKey as project.CountList
+	var pieceDisp as Array with FullRangeInt
+	// The spill slot and instruction of each spill and of each reload or restore.
+	var storeSlot as project.CountList
+	var storeAt as project.CountList
+	var readSlot as project.CountList
+	var readAt as project.CountList
+	// By block, stamped with mark: whether the walk of a slot passed it (stamp), whether the value being described is live
+	// into it (liveStamp), and where its last use there is (useStamp, lastUse); and the first of its pieces, which pieceNext
+	// chains (blockHead), with the blocks that have one.
+	var blocks as project.CountList
+	var points as project.CountList
+	var stamp as project.CountList
+	var liveStamp as project.CountList
+	var useStamp as project.CountList
+	var lastUse as project.CountList
+	var blockHead as project.CountList
+	var pieceNext as project.CountList
+	var scratch as project.CountList
+	var mark as Count
+	var work as project.CountList
+	// The records: the binding, the word, the location's kind and figure, and the code from lo up to hi of block, numbered as
+	// the coloured function's instructions are once harvest ends.
+	var outBinding as project.CountList
+	var outWord as project.CountList
+	var outKind as Array with mxdbg.MxdbgIndex
+	var outValue as Array with FullRangeInt
+	var outBlock as project.CountList
+	var outLo as project.CountList
+	var outHi as project.CountList
+
+	static function new() returns LocalHarvest
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0)}
+	end 'new'
+
+	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
+	function harvest(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
+		outBinding.clear()
+		outWord.clear()
+		outKind.clear()
+		outValue.clear()
+		outBlock.clear()
+		outLo.clear()
+		outHi.clear()
+		self.findFamilies(s, c: c)
+		for i in 0 upto named.count() 'groups'
+			if self.seenBefore(f, i: i) then continue 'groups'
+			let word = (try named.get(i) otherwise panic("named: index out of range")).word
+			self.clearPieces()
+			for j in i upto named.count() 'members'
+				if not self.sameWord(f, a: i, b: j) then continue 'members'
+				let binding = (try named.get(j) otherwise panic("named: index out of range")).binding
+				let reg = (try named.get(j) otherwise panic("named: index out of range")).reg
+				let disp = (try named.get(j) otherwise panic("named: index out of range")).disp
+				if reg == noMReg 'framed'
+					if self.onlyFramed(f, i: i) 'whole'
+						self.record(binding, word: word, kind: mxdbg.MxdbgLocKindStackSlot, value: disp, block: wholeFunction, lo: 0, hi: 0)
+					end 'whole' else 'everyBlock'
+						self.addFramePieces(c, binding: binding, disp: disp)
+					end 'everyBlock'
+					continue 'members'
+				end 'framed'
+				self.addFamily(fn, s: s, c: c, r: reg, binding: binding)
+			end 'members'
+			self.sweep(s, c: c, word: word)
+		end 'groups'
+		self.renumber(fn, c: c)
+	end 'harvest'
+
+	// seenBefore is whether a named word before i is the same word of a binding of the same name as i's, which its group
+	// described: the bindings of one name are one group, so that where two are live the one defined last is the name's.
+	function seenBefore(f ir.IrFunction, i Count) returns bool
+		for j in 0 upto i 'before'
+			if self.sameWord(f, a: j, b: i) then return true
+		end 'before'
+		return false
+	end 'seenBefore'
+
+	// onlyFramed is whether every word of i's group is in the frame, so that each holds its name over the whole function.
+	function onlyFramed(f ir.IrFunction, i Count) returns bool
+		for j in i upto named.count() 'members'
+			if self.sameWord(f, a: i, b: j) and named.get(j).reg != noMReg then return false
+		end 'members'
+		return true
+	end 'onlyFramed'
+
+	// addFramePieces adds a slot of the frame as a piece of every block, below any value of the name: a binding that stays
+	// in the frame holds the name wherever a value of another binding of it is not live.
+	function addFramePieces(mutates self, c Colourer, binding Count, disp FullRangeInt)
+		for b in 0 upto c.origBlocks.count() 'blocks'
+			self.addPiece(b, lo: c.origBlocks.get(b).first, hi: c.origBlocks.get(b).endAt, member: noValue, key: 0, binding: binding, disp: disp)
+		end 'blocks'
+	end 'addFramePieces'
+
+	// sameWord is whether the named words a and b are the same word of bindings of one name.
+	function sameWord(f ir.IrFunction, a Count, b Count) returns bool
+		return (try named.get(a) otherwise panic("named: index out of range")).word == (try named.get(b) otherwise panic("named: index out of range")).word and f.debugAt((try named.get(a) otherwise panic("named: index out of range")).binding).name == f.debugAt((try named.get(b) otherwise panic("named: index out of range")).binding).name
+	end 'sameWord'
+
+	// findFamilies finds the value each spill slot holds, the value each reload reloads, and the brackets.
+	function findFamilies(mutates self, s Spiller, c Colourer)
+		let vregs = s.lv.vregCount()
+		rootOf.clear()
+		for v in 0 upto vregs 'identity'
+			rootOf.push(v)
+		end 'identity'
+		slotValue.clear()
+		reloads.clear()
+		bracketValue.clear()
+		bracketBlock.clear()
+		bracketFrom.clear()
+		bracketTo.clear()
+		storeSlot.clear()
+		storeAt.clear()
+		readSlot.clear()
+		readAt.clear()
+		let blockCount = s.graph.blockCount()
+		while stamp.count() < blockCount 'room'
+			stamp.push(0)
+			liveStamp.push(0)
+			useStamp.push(0)
+			lastUse.push(0)
+			blockHead.push(noValue)
+		end 'room'
+		for k in 0 upto c.origInstrs.count() 'spills'
+			let kind = c.origInstrs.get(k).kind
+			if kind == MKind.reload or kind == MKind.restore 'read'
+				readSlot.push(spillSlotOf(c.origInstrs.get(k)) as Count)
+				readAt.push(k)
+			end 'read'
+			if kind == MKind.spill 'store'
+				storeSlot.push(spillSlotOf(c.origInstrs.get(k)) as Count)
+				storeAt.push(k)
+			end 'store'
+			if c.origInstrs.get(k).kind == MKind.spill and isVirtual(c.origInstrs.get(k).a) 'spill'
+				let slot = spillSlotOf(c.origInstrs.get(k)) as Count
+				while slotValue.count() <= slot 'room'
+					slotValue.push(noValue)
+				end 'room'
+				let v = vregIndex(c.origInstrs.get(k).a)
+				if slotValue.get(slot) == noValue 'first'
+					slotValue.set(slot, value: v)
+				end 'first' else if slotValue.get(slot) != v 'another'
+					slotValue.set(slot, value: mixedSlot)
+				end 'another'
+				if c.openAt(k) 'bracket'
+					bracketValue.push(v)
+					bracketBlock.push(s.graph.blockAtAt(k))
+					bracketFrom.push(nextCount(k))
+					bracketTo.push(c.bracketEndAt(k))
+				end 'bracket'
+			end 'spill'
+		end 'spills'
+		for k in 0 upto c.origInstrs.count() 'reloads'
+			if c.origInstrs.get(k).kind == MKind.reload and isVirtual(c.origInstrs.get(k).a) 'reload'
+				let slot = spillSlotOf(c.origInstrs.get(k)) as Count
+				let v = vregIndex(c.origInstrs.get(k).a)
+				if slot < slotValue.count() and slotValue.get(slot) < mixedSlot and v < vregs 'one'
+					try rootOf.set(v, value: slotValue.get(slot)) otherwise panic("rootOf: index out of range")
+					reloads.push(v)
+				end 'one'
+			end 'reload'
+		end 'reloads'
+	end 'findFamilies'
+
+	function clearPieces(mutates self)
+		pieceBinding.clear()
+		pieceBlock.clear()
+		pieceLo.clear()
+		pieceHi.clear()
+		pieceMember.clear()
+		pieceKey.clear()
+		pieceDisp.clear()
+	end 'clearPieces'
+
+	function addPiece(mutates self, b Count, lo Count, hi Count, member Count, key Count, binding Count, disp FullRangeInt)
+		if hi <= lo then return
+		pieceBinding.push(binding)
+		pieceBlock.push(b)
+		pieceLo.push(lo)
+		pieceHi.push(hi)
+		pieceMember.push(member)
+		pieceKey.push(key)
+		pieceDisp.push(disp)
+	end 'addPiece'
+
+	// addFamily adds the pieces of the value in r: where it, or a reload of it, is live, and where its slot holds it.
+	function addFamily(mutates self, fn MirFunction, s Spiller, c Colourer, r MReg, binding Count)
+		if not isVirtual(r) then return
+		let v = vregIndex(r)
+		if v >= s.lv.vregCount() or s.lv.defBlockAt(v) == noBlock or (try rootOf.get(v) otherwise panic("rootOf: index out of range")) != v then return
+		let key = self.defKey(s, c: c, v: v)
+		self.addStretches(s, c: c, m: v, key: key, binding: binding)
+		for i in 0 upto reloads.count() 'reloads'
+			let m = try reloads.get(i) otherwise panic("reloads: index out of range")
+			if (try rootOf.get(m) otherwise panic("rootOf: index out of range")) == v then self.addStretches(s, c: c, m: m, key: key, binding: binding)
+		end 'reloads'
+		for slot in 0 upto slotValue.count() 'slots'
+			if (try slotValue.get(slot) otherwise panic("slotValue: index out of range")) == v then self.addSlotPieces(fn, s: s, c: c, slot: slot, key: key, binding: binding)
+		end 'slots'
+	end 'addFamily'
+
+	// defKey is where the value v is defined in the layout: a parameter of a block after the instructions before the block
+	// and before its own, an instruction's value after the instruction, each key twice the place plus one for an instruction.
+	function defKey(s Spiller, c Colourer, v Count) returns Count
+		let at = s.lv.defAtAt(v)
+		if at == noDef 'param'
+			return try c.origBlockAt(countOfIndex(s.lv.defBlockAt(v))).first * 2 otherwise panic("backend: a key past memory")
+		end 'param'
+		return try countOfIndex(at) * 2 + 1 otherwise panic("backend: a key past memory")
+	end 'defKey'
+
+	// addStretches adds the stretches where the value m is live: after its definition in its block, and in each block it is
+	// live into, up to its last use there or the block's end when it is live out of it.
+	function addStretches(mutates self, s Spiller, c Colourer, m Count, key Count, binding Count)
+		if m >= c.coloured.count() or not c.coloured.get(m) then return
+		mark = nextCount(mark)
+		for e in s.lv.valueLiveStartAt(m) upto s.lv.valueLiveStartAt(nextCount(m)) 'liveIn'
+			try liveStamp.set(s.lv.valueLiveAt(e), value: mark) otherwise panic("liveStamp: index out of range")
+		end 'liveIn'
+		for e in s.lv.useStartAt(m) upto s.lv.useStartAt(nextCount(m)) 'uses'
+			let k = s.lv.recordAtAt(s.lv.useListAt(e))
+			let b = s.graph.blockAtAt(k)
+			if (try useStamp.get(b) otherwise panic("useStamp: index out of range")) != mark or (try lastUse.get(b) otherwise panic("lastUse: index out of range")) < nextCount(k) 'later'
+				try useStamp.set(b, value: mark) otherwise panic("useStamp: index out of range")
+				try lastUse.set(b, value: nextCount(k)) otherwise panic("lastUse: index out of range")
+			end 'later'
+		end 'uses'
+		self.stretchIn(s, c: c, m: m, b: countOfIndex(s.lv.defBlockAt(m)), key: key, binding: binding, defined: true)
+		for e in s.lv.valueLiveStartAt(m) upto s.lv.valueLiveStartAt(nextCount(m)) 'live'
+			self.stretchIn(s, c: c, m: m, b: s.lv.valueLiveAt(e), key: key, binding: binding, defined: false)
+		end 'live'
+	end 'addStretches'
+
+	function stretchIn(mutates self, s Spiller, c Colourer, m Count, b Count, key Count, binding Count, defined bool)
+		var lo = c.origBlockAt(b).first
+		if defined and s.lv.defAtAt(m) != noDef then lo = nextCount(countOfIndex(s.lv.defAtAt(m)))
+		var hi = lo
+		if self.liveOut(s, b: b) 'out'
+			hi = c.origBlockAt(b).endAt
+		end 'out' else if (try useStamp.get(b) otherwise panic("useStamp: index out of range")) == mark and (try lastUse.get(b) otherwise panic("lastUse: index out of range")) > hi 'dies'
+			hi = try lastUse.get(b) otherwise panic("lastUse: index out of range")
+		end 'dies'
+		self.addPiece(b, lo: lo, hi: hi, member: m, key: key, binding: binding, disp: 0)
+	end 'stretchIn'
+
+	// liveOut is whether the value whose live blocks liveStamp holds is live out of block b: into one of its successors.
+	function liveOut(s Spiller, b Count) returns bool
+		for e in s.graph.succStartAt(b) upto s.graph.succStartAt(nextCount(b)) 'succs'
+			if (try liveStamp.get(s.graph.succAt(e)) otherwise panic("liveStamp: index out of range")) == mark then return true
+		end 'succs'
+		return false
+	end 'liveOut'
+
+	// lastStore is the last spill to the slot from instruction from up to before, or noValue.
+	function lastStore(slot Count, from Count, before Count) returns Count
+		var last = noValue
+		for i in 0 upto storeAt.count() 'stores'
+			let k = storeAt.get(i)
+			if (try storeSlot.get(i) otherwise panic("storeSlot: index out of range")) == slot and k >= from and k < before and (last == noValue or k > last) then last = k
+		end 'stores'
+		return last
+	end 'lastStore'
+
+	// addSlotPieces adds where the spill slot holds its value: from each reload or restore of it back to the spill before it,
+	// through every block between.
+	function addSlotPieces(mutates self, fn MirFunction, s Spiller, c Colourer, slot Count, key Count, binding Count)
+		let disp = spillFrameDisp(fn.arch, slot: try slot as SpillSlot otherwise panic("backend: a spill slot past 2 GiB"))
+		mark = nextCount(mark)
+		work.clear()
+		for r in 0 upto readAt.count() 'reads'
+			if (try readSlot.get(r) otherwise panic("readSlot: index out of range")) == slot 'read'
+				let k = try readAt.get(r) otherwise panic("readAt: index out of range")
+				let b = s.graph.blockAtAt(k)
+				let store = self.lastStore(slot, from: c.origBlockAt(b).first, before: k)
+				if store != noValue 'stored'
+					self.addPiece(b, lo: nextCount(store), hi: nextCount(k), member: noValue, key: key, binding: binding, disp: disp)
+				end 'stored' else 'through'
+					self.addPiece(b, lo: c.origBlockAt(b).first, hi: nextCount(k), member: noValue, key: key, binding: binding, disp: disp)
+					self.queuePreds(s, b: b)
+				end 'through'
+			end 'read'
+		end 'reads'
+		while work.count() > 0 'walk'
+			let b = work.pop()
+			if (try stamp.get(b) otherwise panic("stamp: index out of range")) == mark then continue 'walk'
+			try stamp.set(b, value: mark) otherwise panic("stamp: index out of range")
+			let store = self.lastStore(slot, from: c.origBlockAt(b).first, before: c.origBlockAt(b).endAt)
+			if store != noValue 'stored'
+				self.addPiece(b, lo: nextCount(store), hi: c.origBlockAt(b).endAt, member: noValue, key: key, binding: binding, disp: disp)
+			end 'stored' else 'through'
+				self.addPiece(b, lo: c.origBlockAt(b).first, hi: c.origBlockAt(b).endAt, member: noValue, key: key, binding: binding, disp: disp)
+				self.queuePreds(s, b: b)
+			end 'through'
+		end 'walk'
+	end 'addSlotPieces'
+
+	function queuePreds(mutates self, s Spiller, b Count)
+		for e in s.graph.predStartAt(b) upto s.graph.predStartAt(nextCount(b)) 'preds'
+			let p = s.graph.predAt(e)
+			if s.graph.reachedAt(p) and (try stamp.get(p) otherwise panic("stamp: index out of range")) != mark then work.push(p)
+		end 'preds'
+	end 'queuePreds'
+
+	// sweep records where the binding's word is over each block its pieces are in: at each point where a piece, a window or
+	// a bracket begins or ends, the piece of the value defined last, its register before its slot.
+	function sweep(mutates self, s Spiller, c Colourer, word Count)
+		blocks.clear()
+		pieceNext.clear()
+		for p in 0 upto pieceBlock.count() 'pieces'
+			let b = pieceBlock.get(p)
+			if (try blockHead.get(b) otherwise panic("blockHead: index out of range")) == noValue then blocks.push(b)
+			pieceNext.push(try blockHead.get(b) otherwise panic("blockHead: index out of range"))
+			try blockHead.set(b, value: p) otherwise panic("blockHead: index out of range")
+		end 'pieces'
+		sortCounts(blocks, scratch: scratch, from: 0, to: blocks.count())
+		for i in 0 upto blocks.count() 'blocks'
+			let b = try blocks.get(i) otherwise panic("blocks: index out of range")
+			points.clear()
+			var p = try blockHead.get(b) otherwise panic("blockHead: index out of range")
+			while p != noValue 'points'
+				insertSorted(points, value: try pieceLo.get(p) otherwise panic("pieceLo: index out of range"))
+				insertSorted(points, value: try pieceHi.get(p) otherwise panic("pieceHi: index out of range"))
+				let m = try pieceMember.get(p) otherwise panic("pieceMember: index out of range")
+				if m != noValue 'register'
+					self.addWindowPoints(c, m: m, b: b)
+					self.addBracketPoints(m, b: b)
+				end 'register'
+				p = try pieceNext.get(p) otherwise panic("pieceNext: index out of range")
+			end 'points'
+			for t in 1 upto points.count() 'spans'
+				let k = try points.get(t - 1) otherwise panic("points: index out of range")
+				let best = self.bestPiece(c, b: b, k: k)
+				if best == noValue then continue 'spans'
+				let m = try pieceMember.get(best) otherwise panic("pieceMember: index out of range")
+				let binding = try pieceBinding.get(best) otherwise panic("pieceBinding: index out of range")
+				let disp = try pieceDisp.get(best) otherwise panic("pieceDisp: index out of range")
+				let next = try points.get(t) otherwise panic("points: index out of range")
+				if m == noValue 'slot'
+					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindStackSlot, value: disp, block: b, lo: k, hi: next)
+				end 'slot' else 'register'
+					self.record(binding, word: word, kind: mxdbg.MxdbgLocKindRegister, value: try c.locAt(m, b: b, k: k) as FullRangeInt otherwise panic("backend: a register past a figure"), block: b, lo: k, hi: next)
+				end 'register'
+			end 'spans'
+		end 'blocks'
+		for i in 0 upto blocks.count() 'reset'
+			try blockHead.set(blocks.get(i), value: noValue) otherwise panic("blockHead: index out of range")
+		end 'reset'
+	end 'sweep'
+
+	function addWindowPoints(mutates self, c Colourer, m Count, b Count)
+		var w = c.winFirstAt(m)
+		while w != noDef 'windows'
+			let i = countOfIndex(w)
+			if c.winBlockAt(i) == b 'here'
+				insertSorted(points, value: c.winFromAt(i))
+				insertSorted(points, value: c.winToAt(i))
+			end 'here'
+			w = c.winNextAt(i)
+		end 'windows'
+	end 'addWindowPoints'
+
+	function addBracketPoints(mutates self, m Count, b Count)
+		for i in 0 upto bracketValue.count() 'brackets'
+			if bracketValue.get(i) == m and (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b 'here'
+				insertSorted(points, value: try bracketFrom.get(i) otherwise panic("bracketFrom: index out of range"))
+				insertSorted(points, value: try bracketTo.get(i) otherwise panic("bracketTo: index out of range"))
+			end 'here'
+		end 'brackets'
+	end 'addBracketPoints'
+
+	// bestPiece is the piece of block b that holds the binding at instruction k, or noValue: of the pieces over k, that of
+	// the value defined last, a register over a slot; a register piece of a value a bracket has out of its register holds
+	// nothing there.
+	function bestPiece(c Colourer, b Count, k Count) returns Count
+		var best = noValue
+		var p = try blockHead.get(b) otherwise panic("blockHead: index out of range")
+		while p != noValue 'pieces'
+			let at = p
+			p = try pieceNext.get(at) otherwise panic("pieceNext: index out of range")
+			if k < (try pieceLo.get(at) otherwise panic("pieceLo: index out of range")) or k >= (try pieceHi.get(at) otherwise panic("pieceHi: index out of range")) then continue 'pieces'
+			let m = try pieceMember.get(at) otherwise panic("pieceMember: index out of range")
+			if m != noValue and self.inBracket(m, b: b, k: k) then continue 'pieces'
+			if best == noValue or (try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) > (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) or ((try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) == (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) and m != noValue and (try pieceMember.get(best) otherwise panic("pieceMember: index out of range")) == noValue) 'better'
+				best = at
+			end 'better'
+		end 'pieces'
+		return best
+	end 'bestPiece'
+
+	function inBracket(m Count, b Count, k Count) returns bool
+		for i in 0 upto bracketValue.count() 'brackets'
+			if bracketValue.get(i) == m and (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b and (try bracketFrom.get(i) otherwise panic("bracketFrom: index out of range")) <= k and k < (try bracketTo.get(i) otherwise panic("bracketTo: index out of range")) 'inside'
+				return true
+			end 'inside'
+		end 'brackets'
+		return false
+	end 'inBracket'
+
+	// record adds a record, or extends the last one where it is the same place and goes on from there.
+	function record(mutates self, binding Count, word Count, kind mxdbg.MxdbgIndex, value FullRangeInt, block Count, lo Count, hi Count)
+		let n = outBinding.count()
+		if n > 0 and block != wholeFunction 'extend'
+			let last = n - 1
+			if outBinding.get(last) == binding and (try outWord.get(last) otherwise panic("outWord: index out of range")) == word and (try outKind.get(last) otherwise panic("outKind: index out of range")) == kind and (try outValue.get(last) otherwise panic("outValue: index out of range")) == value and (try outBlock.get(last) otherwise panic("outBlock: index out of range")) == block and (try outHi.get(last) otherwise panic("outHi: index out of range")) == lo 'same'
+				try outHi.set(last, value: hi) otherwise panic("outHi: index out of range")
+				return
+			end 'same'
+		end 'extend'
+		outBinding.push(binding)
+		outWord.push(word)
+		outKind.push(kind)
+		outValue.push(value)
+		outBlock.push(block)
+		outLo.push(lo)
+		outHi.push(hi)
+	end 'record'
+
+	// renumber numbers the records' instructions as the coloured function has them, after the rewrite: an instruction that
+	// disappeared is where the next one is, and a block's end its end.
+	function renumber(mutates self, fn MirFunction, c Colourer)
+		for i in 0 upto outBlock.count() 'records'
+			let b = outBlock.get(i)
+			if b == wholeFunction then continue 'records'
+			try outLo.set(i, value: newIndex(c, k: try outLo.get(i) otherwise panic("outLo: index out of range"))) otherwise panic("outLo: index out of range")
+			if (try outHi.get(i) otherwise panic("outHi: index out of range")) == c.origBlockAt(b).endAt 'end'
+				try outHi.set(i, value: fn.blockAt(b).endAt) otherwise panic("outHi: index out of range")
+			end 'end' else 'inside'
+				try outHi.set(i, value: newIndex(c, k: try outHi.get(i) otherwise panic("outHi: index out of range"))) otherwise panic("outHi: index out of range")
+			end 'inside'
+		end 'records'
+	end 'renumber'
+
+	// finish gives the unit the frame of fn, which f was selected into and the encoder has just written as lay says, and the
+	// records of its locals at their places in the code: a binding with none is optimized out over the whole function.
+	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
+		let functionEnd = u.asm.pos()
+		let prologueEnd = prologueEndOf(fn, lay: lay, functionEnd: functionEnd)
+		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEnd - lay.codeStart otherwise panic("backend: a prologue that ends before its function")))
+		var placed = BoolList.create(0)
+		ir.resetFlags(placed, n: f.debug.count())
+		var group = u.debugLocals.count()
+		for i in 0 upto outBlock.count() 'records'
+			if i > 0 and ((try outWord.get(i) otherwise panic("outWord: index out of range")) != (try outWord.get(prevCount(i)) otherwise panic("outWord: index out of range")) or f.debugAt(try outBinding.get(i) otherwise panic("outBinding: index out of range")).name != f.debugAt(try outBinding.get(prevCount(i)) otherwise panic("outBinding: index out of range")).name) 'nextGroup'
+				settleRecords(u.debugLocals, from: group)
+				group = u.debugLocals.count()
+			end 'nextGroup'
+			let b = outBlock.get(i)
+			var start = prologueEnd
+			var stop = functionEnd
+			if b != wholeFunction 'stretch'
+				start = notPlaced
+				if (try outLo.get(i) otherwise panic("outLo: index out of range")) < lay.codeAt.count() then start = lay.codeAtAt(try outLo.get(i) otherwise panic("outLo: index out of range"))
+				if (try outHi.get(i) otherwise panic("outHi: index out of range")) == fn.blockAt(b).endAt 'blockEnd'
+					stop = lay.codeEndAt(b)
+				end 'blockEnd' else 'inside'
+					stop = lay.codeAtAt(try outHi.get(i) otherwise panic("outHi: index out of range"))
+				end 'inside'
+			end 'stretch'
+			if start == notPlaced or stop == notPlaced or start >= stop then continue 'records'
+			let binding = try outBinding.get(i) otherwise panic("outBinding: index out of range")
+			try placed.set(binding, value: true) otherwise panic("placed: index out of range")
+			u.debugLocals.push(DebugLocal.make(f.debugAt(binding).name.clone(), ty: f.debugAt(binding).ty, kind: try outKind.get(i) otherwise panic("outKind: index out of range"), value: try (try outValue.get(i) otherwise panic("outValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), start: start, stop: stop, second: (try outWord.get(i) otherwise panic("outWord: index out of range")) == secondWord, byRef: f.debugAt(binding).byRef))
+		end 'records'
+		settleRecords(u.debugLocals, from: group)
+		for i in 0 upto f.debug.count() 'unplaced'
+			if f.debug.get(i).kind == ir.DebugKind.debugLocal and not (try placed.get(i) otherwise panic("placed: index out of range")) and not namePlaced(f, placed: placed, name: f.debug.get(i).name) and lay.codeStart < functionEnd 'gone'
+				u.debugLocals.push(DebugLocal.make(f.debug.get(i).name.clone(), ty: f.debug.get(i).ty, kind: mxdbg.MxdbgLocKindOptimizedOut, value: 0, start: lay.codeStart, stop: functionEnd, second: false, byRef: f.debug.get(i).byRef))
+			end 'gone'
+		end 'unplaced'
+	end 'finish'
+end 'LocalHarvest'
+
+// namePlaced is whether a binding of f of the name has a place somewhere, which the name then is.
+function namePlaced(f ir.IrFunction, placed BoolList, name String) returns bool
+	for i in 0 upto f.debug.count() 'bindings'
+		if (try placed.get(i) otherwise panic("placed: index out of range")) and f.debug.get(i).kind == ir.DebugKind.debugLocal and f.debug.get(i).name == name then return true
+	end 'bindings'
+	return false
+end 'namePlaced'
+
+// settleRecords puts the records of one word of a binding, from from on, in the order of the code, and joins each to the one
+// before it where both say the same place and the code of one goes on into the other's.
+function settleRecords(mutates list DebugLocalList, from Count)
+	if list.count() <= from then return
+	for i in nextCount(from) upto list.count() 'sort'
+		var j = i
+		while j > from and (try list.get(prevCount(j)) otherwise panic("list: index out of range")).start > (try list.get(j) otherwise panic("list: index out of range")).start 'back'
+			let earlier = (try list.get(prevCount(j)) otherwise panic("list: index out of range")).clone()
+			try list.set(prevCount(j), value: (try list.get(j) otherwise panic("list: index out of range")).clone()) otherwise panic("list: index out of range")
+			try list.set(j, value: earlier) otherwise panic("list: index out of range")
+			j = prevCount(j)
+		end 'back'
+	end 'sort'
+	var kept = from
+	for i in from upto list.count() 'merge'
+		if kept > from 'joins'
+			let last = prevCount(kept)
+			if (try list.get(last) otherwise panic("list: index out of range")).kind == list.get(i).kind and (try list.get(last) otherwise panic("list: index out of range")).value == list.get(i).value and (try list.get(last) otherwise panic("list: index out of range")).stop >= list.get(i).start 'same'
+				if list.get(i).stop > (try list.get(last) otherwise panic("list: index out of range")).stop then (try list.get(last) otherwise panic("list: index out of range")).stop = list.get(i).stop
+				continue 'merge'
+			end 'same'
+		end 'joins'
+		if kept != i then try list.set(kept, value: list.get(i).clone()) otherwise panic("list: index out of range")
+		kept = nextCount(kept)
+	end 'merge'
+	list.truncate(kept)
+end 'settleRecords'
+
+// newIndex is where the code of the instruction k of the function before the rewrite starts after it, with the copies the
+// rewrite put before it: a change of place at k is one there, so the stretches on either side of it still meet.
+function newIndex(c Colourer, k Count) returns Count
+	return c.outStartAt(k)
+end 'newIndex'
+
+// prologueEndOf is where the prologue of fn ends in its code: the code after its frame setup.
+function prologueEndOf(fn MirFunction, lay BlockLayout, functionEnd Count) returns Count
+	for b in 0 upto fn.blocks.count() 'blocks'
+		for k in fn.blocks.get(b).first upto fn.blocks.get(b).endAt 'instrs'
+			if fn.instrAt(k).kind == MKind.frameSetup 'setup'
+				let after = nextCount(k)
+				if after < fn.blocks.get(b).endAt and lay.codeAtAt(after) != notPlaced then return lay.codeAtAt(after)
+				if lay.codeEndAt(b) != notPlaced then return lay.codeEndAt(b)
+			end 'setup'
+		end 'instrs'
+	end 'blocks'
+	return lay.codeStart
+end 'prologueEndOf'
+
+// registerName is how a dump names the register of a number in the register file of the architecture (a local's location):
+// x64's general registers by name and its vector ones from xmm0, arm64's from x0 and its vector ones from v0.
+export function registerName(arch ast.TargetArch, number Count) returns String
+	return match arch 'arch'
+		x64 gives x64RegisterName(number)
+		arm64 gives arm64RegisterName(number)
+	end 'arch'
+end 'registerName'
+
+// framePointerNumber is the number of the architecture's frame pointer in its register file, which a slot is measured from.
+export function framePointerNumber(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives regNumOf(rbp) as Count
+		arm64 gives arm64RegNumOf(arm64FramePointer) as Count
+	end 'arch'
+end 'framePointerNumber'
+
+function x64RegisterName(number Count) returns String
+	if number < x64FirstVector then return (try X64Register.allCases.get(number) otherwise panic("X64Register.allCases: index out of range")).name
+	return "xmm{number - x64FirstVector}"
+end 'x64RegisterName'
+
+function arm64RegisterName(number Count) returns String
+	if number < arm64FirstVector then return (try Arm64Register.allCases.get(number) otherwise panic("Arm64Register.allCases: index out of range")).name
+	return "v{number - arm64FirstVector}"
+end 'arm64RegisterName'
+
+// sortCounts sorts the counts from from up to to of list in ascending order, through scratch: a merge sort.
+function sortCounts(mutates list project.CountList, mutates scratch project.CountList, from Count, to Count)
+	if from >= to or nextCount(from) >= to then return
+	while scratch.count() < to 'room'
+		scratch.push(0)
+	end 'room'
+	let mid = from + (to - from) / 2
+	sortCounts(list, scratch: scratch, from: from, to: mid)
+	sortCounts(list, scratch: scratch, from: mid, to: to)
+	var i = from as Count
+	var j = mid as Count
+	var k = from as Count
+	while k < to 'merge'
+		if j >= to or (i < mid and (try list.get(i) otherwise panic("list: index out of range")) <= (try list.get(j) otherwise panic("list: index out of range"))) 'left'
+			try scratch.set(k, value: try list.get(i) otherwise panic("list: index out of range")) otherwise panic("scratch: index out of range")
+			i = nextCount(i)
+		end 'left' else 'right'
+			try scratch.set(k, value: try list.get(j) otherwise panic("list: index out of range")) otherwise panic("scratch: index out of range")
+			j = nextCount(j)
+		end 'right'
+		k = nextCount(k)
+	end 'merge'
+	for x in from upto to 'copy'
+		try list.set(x, value: try scratch.get(x) otherwise panic("scratch: index out of range")) otherwise panic("list: index out of range")
+	end 'copy'
+end 'sortCounts'
+
+// insertSorted puts value in the ascending list, once.
+function insertSorted(mutates list project.CountList, value Count)
+	var at = list.count()
+	while at > 0 and (try list.get(prevCount(at)) otherwise panic("list: index out of range")) >= value 'back'
+		at = prevCount(at)
+	end 'back'
+	if at < list.count() and list.get(at) == value then return
+	list.push(value)
+	var i = prevCount(list.count())
+	while i > at 'shift'
+		try list.set(i, value: try list.get(prevCount(i)) otherwise panic("list: index out of range")) otherwise panic("list: index out of range")
+		i = prevCount(i)
+	end 'shift'
+	try list.set(at, value: value) otherwise panic("list: index out of range")
+end 'insertSorted'

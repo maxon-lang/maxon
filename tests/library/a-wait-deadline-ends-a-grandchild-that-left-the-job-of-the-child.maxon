@@ -1,0 +1,162 @@
+// A deadline of a wait (StreamingSubprocess.wait, over the runtime's one wait row), and the end of a child's tree (endTree), end the
+// processes of the tree that left the job that Windows holds the child's tree in, and say so truthfully: a job lets a process of it
+// create one that breaks away from it (CREATE_BREAKAWAY_FROM_JOB, which a detached start is, and which the sh of Git for Windows uses
+// for each process it forks), such a process is no part of the job's count, and the end of the job does not end it. The child of this
+// program starts a grandchild detached that runs until it is ended and says its id on its standard output, which this program reads
+// from the child's pipe; both are this program run again. This program asks whether that grandchild runs, ends the child's tree at a
+// deadline, and asks whether the grandchild has ended: the result is timedOut (kind 2), never treeNotEnded (3), since the grandchild
+// ended with the tree; and the same end of the tree of another such child, by endTree, ends the grandchild too. A job that forbids the
+// breakaway (CI's, maybe) keeps the grandchild from being started, which the program says.
+// native-only
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the grandchild runs: true
+//> the deadline ended the tree: kind=2
+//> after the deadline the grandchild has ended: true
+//> the end of the tree: ended
+//> after the end the grandchild has ended: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let noFlags = 0
+
+let detachFlag = 4
+
+let parentEnvironment = 1
+
+let idleMs = 60000 as Milliseconds
+
+let deadlineMilliseconds = 300
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// selfBlob is this program and the arguments that make it a child of a mode.
+function selfBlob(mode String) returns Blob
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return argv
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: mode)
+	return argv
+end 'selfBlob'
+
+// spawnBlob starts the program that a blob of tokens names with the flags, its output discarded, and gives its handle, or -1; a
+// detached start gives the id of the process.
+function spawnBlob(argv Blob, tokens Count, flags Count) returns FullRangeInt
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, flags, 0)
+end 'spawnBlob'
+
+// beat is the grandchild: it runs until it is ended.
+function beat() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// away is the child: it starts the grandchild detached, which leaves the job that holds the child, says its id and goes on.
+function away() returns ExitCode
+	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3, flags: detachFlag)
+	if grandchild < 0 then return 3
+	print("{grandchild}\n")
+	sleep(idleMs)
+	return 0
+end 'away'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "away" then return away()
+	return 9
+end 'child'
+
+// grandchildOf is the id that the child said, the first line of its output, which is none when the grandchild could not be started.
+function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
+end 'grandchildOf'
+
+// spawnAway starts the child whose grandchild left its job.
+function spawnAway() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push("away")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+end 'spawnAway'
+
+// kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
+// deadline.
+function kindOf(mutates streaming StreamingSubprocess) returns Count
+	try 'wait'
+		_ = streaming.wait(MxWaitDeadline.within(deadlineMilliseconds))
+		return 0
+	end 'wait' otherwise (e) 'ended'
+		match e 'kind'
+			timeout then return 2
+			treeNotEnded then return 3
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost then return 0
+		end 'kind'
+	end 'ended'
+end 'kindOf'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(id Pid)
+	if not Process.isAlive(id) then return
+	let word = __Builtins.processOpen(id as Count, 0, 0)
+	_ = __Builtins.processSignal(word, 9)
+	__Builtins.processClose(word)
+end 'endGrandchild'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	var first = try spawnAway() otherwise return 1
+	let firstId = try grandchildOf(first) otherwise (e) 'unstarted'
+		print("the tree did not start (a job that forbids the breakaway?): {e.displayReason()}\n")
+		return 1
+	end 'unstarted'
+	print("the grandchild runs: {Process.isAlive(firstId)}\n")
+	print("the deadline ended the tree: kind={kindOf(first)}\n")
+	first.release()
+	print("after the deadline the grandchild has ended: {not Process.isAlive(firstId)}\n")
+	endGrandchild(firstId)
+	var second = try spawnAway() otherwise return 1
+	let secondId = try grandchildOf(second) otherwise return 1
+	print("the end of the tree: {treeText(second.endTree())}\n")
+	print("after the end the grandchild has ended: {not Process.isAlive(secondId)}\n")
+	_ = try second.wait() otherwise 0
+	second.release()
+	endGrandchild(secondId)
+	return 0
+end 'main'

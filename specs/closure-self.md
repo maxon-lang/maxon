@@ -32,6 +32,7 @@ A closure inside an instance method captures `self` and reads a field through it
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
@@ -50,7 +51,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create(7)
-	return h.readViaClosure()
+	return try h.readViaClosure() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -65,6 +66,7 @@ A closure may invoke an instance method on the captured `self`. This proves the 
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
@@ -77,7 +79,7 @@ type Doubler
 	end 'create'
 
 	function doubled() returns Integer
-		return self.base + self.base
+		return try self.base + self.base otherwise panic("out of range")
 	end 'doubled'
 
 	function run() returns Integer
@@ -87,7 +89,7 @@ end 'Doubler'
 
 function main() returns ExitCode
 	let d = Doubler.create(5)
-	return d.run()
+	return try d.run() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -102,6 +104,7 @@ Inside an instance method, a field may be referenced by its bare name (the compi
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function() returns Integer
+
 function callIt(f FnTypeAlias1) returns Integer
 	return f()
 end 'callIt'
@@ -116,13 +119,13 @@ type Widget
 
 	function compute() returns Integer
 		// `n` and `bump` are bare self-field names captured through `self`.
-		return callIt(function() gives n + bump)
+		return callIt(function() gives try n + bump otherwise panic("out of range"))
 	end 'compute'
 end 'Widget'
 
 function main() returns ExitCode
 	let w = Widget.create(4, bump: 6)
-	return w.compute()
+	return try w.compute() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

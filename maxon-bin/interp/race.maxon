@@ -1,0 +1,339 @@
+// The race oracle. The checker claims that a program it accepts has no data race: a parallel loop's body writes only its own
+// element, a value lent to an async call is not used before the await, and a service's state is its behaviours' alone. The
+// oracle checks the claim at run time, as a vector-clock detector (FastTrack's): every read and write of a place, and every
+// change to an array's structure and read of it, is attributed to the thread that made it, and two accesses of one place by
+// different threads, one of them a write, that no fork and join orders is a failure, which the run makes an internal error
+// naming the place, the two threads and the seed.
+//
+// The orderings are the fork of a coroutine or of a parallel loop's worker, which comes after what its maker did before
+// it, and the join of one, by the await, take or drop of its promise or by the end of its loop, after which its maker has
+// what it did. The handing over of the strand is no ordering: members of a strand never run at once, but a coroutine that a
+// value was lent to and the caller that uses the value before the await are unordered all the same, as the checker's rule
+// says. A thread, its coroutines and its loops' workers are one family, from the thread no one forked, and the oracle
+// orders only accesses of one family: what threads of different families share, the state of a service or a message's
+// payload, is the domain rule's (sched.maxon), which refuses a touch from outside the owner's family at the touch, so an
+// access from another family starts the place's history again. A family whose forks have all been joined has one thread
+// left, which every earlier access of the family comes before, so it records nothing: a program with no async call and no
+// parallel loop pays one branch an access.
+let oracleRace = "data race"
+
+// Clocks are the vector clocks, by thread: the thread's own clock, and what it has of the others', as a list sorted by
+// thread; the family each thread is of, 0 for a thread that is its own root; and the forks of each family not yet joined.
+type Clocks
+	var clock as project.CountList
+	var otherT as CountLists
+	var otherC as CountLists
+	var family as project.CountList
+	var open as project.CountList
+
+	static function new() returns Clocks
+		return Clocks{clock: project.CountList.create(0), otherT: CountLists.create(0), otherC: CountLists.create(0), family: project.CountList.create(0), open: project.CountList.create(0)}
+	end 'new'
+
+	function ensure(mutates self, t Count)
+		while clock.count() <= t 'grow'
+			clock.push(1)
+			otherT.push(project.CountList.create(0))
+			otherC.push(project.CountList.create(0))
+			family.push(0)
+			open.push(0)
+		end 'grow'
+	end 'ensure'
+
+	// familyOf is the thread no one forked that t descends from.
+	function familyOf(t Count) returns Count
+		if t < family.count() and family.get(t) != 0 then return family.get(t)
+		return t
+	end 'familyOf'
+
+	// now is t's own clock, 1 for a thread that has neither forked nor been forked.
+	function now(t Count) returns Count
+		if t < clock.count() then return clock.get(t)
+		return 1
+	end 'now'
+
+	// active is whether t's family has a fork not yet joined, so that its accesses may race.
+	function active(t Count) returns bool
+		let f = self.familyOf(t)
+		return f < open.count() and open.get(f) > 0
+	end 'active'
+
+	// knows is the clock of u that t has, 0 for none.
+	function knows(t Count, u Count) returns Count
+		if t >= otherT.count() then return 0
+		var lo = 0 as Count
+		var hi = otherT.get(t).count()
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			let at = try otherT.get(t).get(mid) otherwise panic("otherT: index out of range")
+			if at == u then return try otherC.get(t).get(mid) otherwise panic("otherC: index out of range")
+			if at < u 'above'
+				lo = mid + 1
+			end 'above' else 'below'
+				hi = mid
+			end 'below'
+		end 'search'
+		return 0
+	end 'knows'
+
+	// ordered is whether the access of u at clock c comes before what t does now.
+	function ordered(u Count, c Count, t Count) returns bool
+		return u == t or self.knows(t, u: u) >= c
+	end 'ordered'
+
+	// learn raises what t has of u's clock to c.
+	function learn(mutates self, t Count, u Count, c Count)
+		var lo = 0 as Count
+		var hi = (try otherT.get(t) otherwise panic("otherT: index out of range")).count()
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			let at = try otherT.get(t).get(mid) otherwise panic("otherT: index out of range")
+			if at == u 'found'
+				if (try otherC.get(t).get(mid) otherwise panic("otherC: index out of range")) < c then try otherC.get(t).set(mid, value: c) otherwise panic("otherC: index out of range")
+				return
+			end 'found'
+			if at < u 'above'
+				lo = mid + 1
+			end 'above' else 'below'
+				hi = mid
+			end 'below'
+		end 'search'
+		(try otherT.get(t) otherwise panic("otherT: index out of range")).insert(lo, value: u)
+		(try otherC.get(t) otherwise panic("otherC: index out of range")).insert(lo, value: c)
+	end 'learn'
+
+	// fork makes k a thread that parent forked: k has what parent has done so far, and parent's clock moves on, so that
+	// what it does from here is unordered with k.
+	function fork(mutates self, parent Count, k Count)
+		let top = parent if parent > k else k
+		self.ensure(top)
+		let f = self.familyOf(parent)
+		try family.set(k, value: f) otherwise panic("family: index out of range")
+		try open.set(f, value: try (try open.get(f) otherwise panic("open: index out of range")) + 1 otherwise panic("interp: more forks than a word")) otherwise panic("open: index out of range")
+		try otherT.set(k, value: (try otherT.get(parent) otherwise panic("otherT: index out of range")).clone()) otherwise panic("otherT: index out of range")
+		try otherC.set(k, value: (try otherC.get(parent) otherwise panic("otherC: index out of range")).clone()) otherwise panic("otherC: index out of range")
+		let at = try clock.get(parent) otherwise panic("clock: index out of range")
+		self.learn(k, u: parent, c: at)
+		try clock.set(k, value: 1) otherwise panic("clock: index out of range")
+		try clock.set(parent, value: try (try clock.get(parent) otherwise panic("clock: index out of range")) + 1 otherwise panic("interp: a clock past a word")) otherwise panic("clock: index out of range")
+	end 'fork'
+
+	// join gives w what k, which has finished, did.
+	function join(mutates self, w Count, k Count)
+		let top = w if w > k else k
+		self.ensure(top)
+		let ts = (try otherT.get(k) otherwise panic("otherT: index out of range")).clone()
+		let cs = (try otherC.get(k) otherwise panic("otherC: index out of range")).clone()
+		for i in 0 upto ts.count() 'others'
+			if ts.get(i) != w then self.learn(w, u: ts.get(i), c: try cs.get(i) otherwise panic("cs: index out of range"))
+		end 'others'
+		let done = try clock.get(k) otherwise panic("clock: index out of range")
+		self.learn(w, u: k, c: done)
+		let f = self.familyOf(k)
+		try open.set(f, value: try (try open.get(f) otherwise panic("open: index out of range")) - 1 otherwise panic("interp: a join of a family with no fork open")) otherwise panic("open: index out of range")
+	end 'join'
+end 'Clocks'
+
+// Shadow is the history of the places of one kind, cells or objects, by handle: the last write's thread and clock, 0 for
+// none, and the reads since it: one read's thread and clock, or, where reads that no ordering separates came after it,
+// a list of them (reads, from 1).
+type Shadow
+	var writeT as project.CountList
+	var writeC as project.CountList
+	var readT as project.CountList
+	var readC as project.CountList
+	var reads as project.CountList
+	var readsT as CountLists
+	var readsC as CountLists
+	// otherWrote is whether the access that the last conflict found was a write.
+	var otherWrote as bool
+
+	static function new() returns Shadow
+		var s = Shadow{writeT: project.CountList.create(0), writeC: project.CountList.create(0), readT: project.CountList.create(0), readC: project.CountList.create(0), reads: project.CountList.create(0), readsT: CountLists.create(0), readsC: CountLists.create(0), otherWrote: false}
+		s.readsT.push(project.CountList.create(0))
+		s.readsC.push(project.CountList.create(0))
+		return s
+	end 'new'
+
+	function ensure(mutates self, at Count)
+		while writeT.count() <= at 'grow'
+			writeT.push(0)
+			writeC.push(0)
+			readT.push(0)
+			readC.push(0)
+			reads.push(0)
+		end 'grow'
+	end 'ensure'
+
+	// clear forgets the history of a place that is taken again for a new value.
+	function clear(mutates self, at Count)
+		if at >= writeT.count() then return
+		writeT.set(at, value: 0)
+		try readT.set(at, value: 0) otherwise panic("readT: index out of range")
+		self.clearReads(at)
+	end 'clear'
+
+	function clearReads(mutates self, at Count)
+		try readT.set(at, value: 0) otherwise panic("readT: index out of range")
+		let r = try reads.get(at) otherwise panic("reads: index out of range")
+		if r != 0 'list'
+			(try readsT.get(r) otherwise panic("readsT: index out of range")).clear()
+			(try readsC.get(r) otherwise panic("readsC: index out of range")).clear()
+		end 'list'
+	end 'clearReads'
+
+	// access records a read or a write of a place by t, and gives the thread of an earlier access that it races with, or 0.
+	function access(mutates self, at Count, t Count, write bool, clocks Clocks) returns Count
+		if at >= writeT.count() then self.ensure(at)
+		let now = clocks.now(t)
+		let w = try writeT.get(at) otherwise panic("writeT: index out of range")
+		// The same thread's access again at the same clock adds nothing to what is known.
+		if w == t and (try writeC.get(at) otherwise panic("writeC: index out of range")) == now then return 0
+		if not write and (try readT.get(at) otherwise panic("readT: index out of range")) == t and (try readC.get(at) otherwise panic("readC: index out of range")) == now then return 0
+		let f = clocks.familyOf(t)
+		if w != 0 and clocks.familyOf(w) != f 'otherFamily'
+			self.clear(at)
+		end 'otherFamily' else if w != 0 and not clocks.ordered(w, c: try writeC.get(at) otherwise panic("writeC: index out of range"), t: t) 'writeRaces'
+			otherWrote = true
+			return w
+		end 'writeRaces'
+		let r = try reads.get(at) otherwise panic("reads: index out of range")
+		let listed = r != 0 and (try readsT.get(r) otherwise panic("readsT: index out of range")).count() > 0
+		if listed and clocks.familyOf(try readsT.get(r).get(0) otherwise panic("readsT: index out of range")) != f 'otherReaders'
+			self.clearReads(at)
+		end 'otherReaders' else if not listed and (try readT.get(at) otherwise panic("readT: index out of range")) != 0 and clocks.familyOf(try readT.get(at) otherwise panic("readT: index out of range")) != f 'otherReader'
+			try readT.set(at, value: 0) otherwise panic("readT: index out of range")
+		end 'otherReader'
+		if write 'write'
+			let raced = self.readRacing(at, t: t, clocks: clocks)
+			if raced != 0 'races'
+				otherWrote = false
+				return raced
+			end 'races'
+			try writeT.set(at, value: t) otherwise panic("writeT: index out of range")
+			try writeC.set(at, value: now) otherwise panic("writeC: index out of range")
+			self.clearReads(at)
+			return 0
+		end 'write'
+		self.addRead(at, t: t, now: now, clocks: clocks)
+		return 0
+	end 'access'
+
+	// readRacing is a read since the last write that the write of t now is unordered with, or 0.
+	function readRacing(at Count, t Count, clocks Clocks) returns Count
+		let r = try reads.get(at) otherwise panic("reads: index out of range")
+		if r != 0 and (try readsT.get(r) otherwise panic("readsT: index out of range")).count() > 0 'list'
+			for i in 0 upto (try readsT.get(r) otherwise panic("readsT: index out of range")).count() 'reads'
+				if not clocks.ordered(try readsT.get(r).get(i) otherwise panic("readsT: index out of range"), c: try readsC.get(r).get(i) otherwise panic("readsC: index out of range"), t: t) then return try readsT.get(r).get(i) otherwise panic("readsT: index out of range")
+			end 'reads'
+			return 0
+		end 'list'
+		let u = try readT.get(at) otherwise panic("readT: index out of range")
+		if u != 0 and not clocks.ordered(u, c: try readC.get(at) otherwise panic("readC: index out of range"), t: t) then return u
+		return 0
+	end 'readRacing'
+
+	// addRead records a read: it replaces the one read before it that it comes after, and joins the list of the reads it is
+	// unordered with.
+	function addRead(mutates self, at Count, t Count, now Count, clocks Clocks)
+		var r = try reads.get(at) otherwise panic("reads: index out of range")
+		if r != 0 and (try readsT.get(r) otherwise panic("readsT: index out of range")).count() > 0 'list'
+			for i in 0 upto (try readsT.get(r) otherwise panic("readsT: index out of range")).count() 'reads'
+				if (try readsT.get(r).get(i) otherwise panic("readsT: index out of range")) == t 'mine'
+					try readsC.get(r).set(i, value: now) otherwise panic("readsC: index out of range")
+					return
+				end 'mine'
+			end 'reads'
+			(try readsT.get(r) otherwise panic("readsT: index out of range")).push(t)
+			(try readsC.get(r) otherwise panic("readsC: index out of range")).push(now)
+			return
+		end 'list'
+		let u = try readT.get(at) otherwise panic("readT: index out of range")
+		if u == 0 or clocks.ordered(u, c: try readC.get(at) otherwise panic("readC: index out of range"), t: t) 'replaces'
+			try readT.set(at, value: t) otherwise panic("readT: index out of range")
+			try readC.set(at, value: now) otherwise panic("readC: index out of range")
+			return
+		end 'replaces'
+		if r == 0 'make'
+			r = readsT.count()
+			readsT.push(project.CountList.create(0))
+			readsC.push(project.CountList.create(0))
+			try reads.set(at, value: r) otherwise panic("reads: index out of range")
+		end 'make'
+		(try readsT.get(r) otherwise panic("readsT: index out of range")).push(u)
+		(try readsC.get(r) otherwise panic("readsC: index out of range")).push(try readC.get(at) otherwise panic("readC: index out of range"))
+		(try readsT.get(r) otherwise panic("readsT: index out of range")).push(t)
+		(try readsC.get(r) otherwise panic("readsC: index out of range")).push(now)
+		try readT.set(at, value: 0) otherwise panic("readT: index out of range")
+	end 'addRead'
+end 'Shadow'
+
+// Race is the oracle's state: enabled for a run that asks for the oracle, on once such a run has forked a thread, the clocks, the history of cells and of objects (the
+// structure of an array), and by promise row whether it is a fork that has not been joined.
+type Race
+	var enabled as bool
+	var on as bool
+	var failed as bool
+	var clocks as Clocks
+	var cells as Shadow
+	var objects as Shadow
+	var forked as BoolList
+
+	static function new() returns Race
+		return Race{enabled: false, on: false, failed: false, clocks: Clocks.new(), cells: Shadow.new(), objects: Shadow.new(), forked: BoolList.create(0)}
+	end 'new'
+end 'Race'
+
+// raceFork records that the thread that runs forked thread k, whose promise row is row.
+function raceFork(mutates vm Vm, k Count, row Count)
+	if not vm.race.enabled then return
+	vm.race.on = true
+	vm.race.clocks.fork(vm.cur, k: k)
+	while vm.race.forked.count() <= row 'grow'
+		vm.race.forked.push(false)
+	end 'grow'
+	vm.race.forked.set(row, value: true)
+end 'raceFork'
+
+// raceJoin records that the thread that runs has what the coroutine or worker of promise row did, once.
+function raceJoin(mutates vm Vm, row Count)
+	if not vm.race.on or row >= vm.race.forked.count() or not vm.race.forked.get(row) then return
+	vm.race.forked.set(row, value: false)
+	vm.race.clocks.join(vm.cur, k: vm.promises.threadAt(row))
+end 'raceJoin'
+
+// raceCell records a read or a write of the cell c by the thread that runs.
+function raceCell(mutates vm Vm, c Count, write bool)
+	if vm.race.on then raceAccess(vm, at: c, onCells: true, write: write)
+end 'raceCell'
+
+// raceStructure records a read or a change of the structure of the array o.
+function raceStructure(mutates vm Vm, o Count, write bool)
+	if vm.race.on then raceAccess(vm, at: o, onCells: false, write: write)
+end 'raceStructure'
+
+// raceFresh forgets the history of a cell that is taken again: a frame's slot or an element's place.
+function raceFresh(mutates vm Vm, c Count)
+	if vm.race.on then vm.race.cells.clear(c)
+end 'raceFresh'
+
+function raceAccess(mutates vm Vm, at Count, onCells bool, write bool)
+	let t = vm.cur
+	if vm.race.failed or not vm.race.clocks.active(t) then return
+	var other = 0 as Count
+	var otherWrote = false
+	if onCells 'cells'
+		other = vm.race.cells.access(at, t: t, write: write, clocks: vm.race.clocks)
+		otherWrote = vm.race.cells.otherWrote
+	end 'cells' else 'objects'
+		other = vm.race.objects.access(at, t: t, write: write, clocks: vm.race.clocks)
+		otherWrote = vm.race.objects.otherWrote
+	end 'objects'
+	if other == 0 then return
+	vm.race.failed = true
+	var place = "the structure of {objectText(vm, o: at)}"
+	if onCells then place = cellText(vm, c: at)
+	let verb = "writes" if write else "reads"
+	let before = "wrote" if otherWrote else "read"
+	oracleFails(vm, oracle: oracleRace, found: "{describeThread(vm, t: t)} {verb} {place} at {siteText(vm, site: vm.site())}, which {describeThread(vm, t: other)} {before} with no fork, join or await between them")
+end 'raceAccess'

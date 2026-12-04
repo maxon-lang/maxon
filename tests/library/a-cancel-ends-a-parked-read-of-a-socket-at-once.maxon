@@ -1,0 +1,43 @@
+// A cancel ends a coroutine's read of a socket that is parked on the event queue at once, as it ends a sleep: a client
+// connects over loopback to a listener whose accepted end writes nothing, its read parks, and the cancel 100 ms later
+// returns within a second; both ends then close. The read's answer is dropped by the cancel.
+// The interpreter has no sockets, so the program is native-only.
+//> cancelled within a second: true
+//> closed: true
+// native-only
+
+function readSomeOf(mutates client TcpClient) returns Count
+	let got = try client.readSome(16) otherwise return 0
+	return got.count()
+end 'readSomeOf'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise (e) 'unconnected'
+		try listener.close() otherwise ignore
+		return 2
+	end 'unconnected'
+	var server = try listener.accept() otherwise (e) 'unaccepted'
+		try client.close() otherwise ignore
+		try listener.close() otherwise ignore
+		return 3
+	end 'unaccepted'
+	let started = Clock.nowMs()
+	let p = async readSomeOf(client)
+	sleep(100)
+	p.cancel()
+	let took = try Clock.nowMs() - started otherwise 0
+	print("cancelled within a second: {took < 1000}\n")
+	var closed = true
+	try client.close() otherwise (e) 'client'
+		closed = false
+	end 'client'
+	try server.close() otherwise (e) 'server'
+		closed = false
+	end 'server'
+	try listener.close() otherwise (e) 'listener'
+		closed = false
+	end 'listener'
+	print("closed: {closed}\n")
+	return 0
+end 'main'

@@ -1,0 +1,374 @@
+// The lexer reads maxon source losslessly (after the line endings and the byte order mark are normalized): every byte of
+// the text is in exactly one token, so the tokens of a line put back together are the line.
+
+enum TokKind
+	ident
+	int
+	float
+	string
+	byteString
+	label
+	lineComment
+	blockComment
+	shebang
+	hashDirective
+	annot
+	punct
+	space
+	newline
+	other
+end 'TokKind'
+
+type Token
+	export var kind as TokKind
+	export var text as String
+	export var start as Count
+	export var finish as Count
+	// line is the 1-based line on which the token starts.
+	export var line as Count
+	// unclosed marks a string literal that its line ends, which maxon's lexer refuses there.
+	export var unclosed as bool
+
+	static function make(kind TokKind, consumes text String, start Count, finish Count, line Count) returns Token
+		return Token{kind: kind, text: text, start: start, finish: finish, line: line, unclosed: false}
+	end 'make'
+
+	// of is a token made by a rewrite, which has no place in the input.
+	static function of(kind TokKind, consumes text String) returns Token
+		return Token{kind: kind, text: text, start: 0, finish: 0, line: 0, unclosed: false}
+	end 'of'
+end 'Token'
+
+typealias Tokens = Array with Token
+
+let newlineByte = 10 as Byte
+
+let tabByte = 9 as Byte
+
+let spaceByte = 32 as Byte
+
+let quoteByte = 34 as Byte
+
+let hashByte = 35 as Byte
+
+let apostropheByte = 39 as Byte
+
+let openParenByte = 40 as Byte
+
+let closeParenByte = 41 as Byte
+
+let starByte = 42 as Byte
+
+let plusByte = 43 as Byte
+
+let commaByte = 44 as Byte
+
+let minusByte = 45 as Byte
+
+let dotByte = 46 as Byte
+
+let slashByte = 47 as Byte
+
+let colonByte = 58 as Byte
+
+let lessByte = 60 as Byte
+
+let equalsByte = 61 as Byte
+
+let greaterByte = 62 as Byte
+
+let atByte = 64 as Byte
+
+let openBracketByte = 91 as Byte
+
+let backslashByte = 92 as Byte
+
+let closeBracketByte = 93 as Byte
+
+let underscoreByte = 95 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
+let bangByte = 33 as Byte
+
+let zeroByte = 48 as Byte
+
+let lowerB = 98 as Byte
+
+let lowerE = 101 as Byte
+
+let upperE = 69 as Byte
+
+let lowerO = 111 as Byte
+
+let lowerX = 120 as Byte
+
+// byteOf is the byte of src at i, or 0 past its end, so a look ahead needs no test of its own.
+function byteOf(src String, i Count) returns Byte
+	if i >= src.byteLength() then return 0
+	return src.byteAt(i)
+end 'byteOf'
+
+function isIdentStart(c Byte) returns bool
+	return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == underscoreByte
+end 'isIdentStart'
+
+function isIdentPart(c Byte) returns bool
+	return isIdentStart(c) or isDigit(c)
+end 'isIdentPart'
+
+function isDigit(c Byte) returns bool
+	return c >= 48 and c <= 57
+end 'isDigit'
+
+function isHexDigit(c Byte) returns bool
+	return isDigit(c) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+end 'isHexDigit'
+
+function isTwoCharPunct(src String, i Count) returns bool
+	let second = byteOf(src, i: try i + 1 otherwise panic("out of range"))
+	if second != equalsByte then return false
+	let first = src.byteAt(i)
+	return first == equalsByte or first == bangByte or first == lessByte or first == greaterByte
+end 'isTwoCharPunct'
+
+function isSinglePunct(c Byte) returns bool
+	return c == openParenByte or c == closeParenByte or c == openBraceByte or c == closeBraceByte or c == openBracketByte or c == closeBracketByte or c == commaByte or c == colonByte or c == dotByte or c == plusByte or c == minusByte or c == starByte or c == slashByte or c == equalsByte or c == lessByte or c == greaterByte
+end 'isSinglePunct'
+
+// utf8Width is how many bytes the character that starts with c takes, one for a byte that starts none.
+function utf8Width(c Byte) returns Count
+	if c >= 240 and c < 248 then return 4
+	if c >= 224 then return 3
+	if c >= 192 then return 2
+	return 1
+end 'utf8Width'
+
+// lex tokenizes maxon source losslessly.
+function lex(src String) returns Tokens
+	var toks = Tokens.create(0)
+	let n = src.byteLength()
+	var i = 0 as Count
+	var line = 1 as Count
+	while i < n 'tokens'
+		let start = i
+		let startLine = line
+		let c = src.byteAt(i)
+		var kind = TokKind.other
+		var unclosed = false
+		if c == newlineByte 'newline'
+			i = i + 1
+			line = try line + 1 otherwise panic("out of range")
+			kind = TokKind.newline
+		end 'newline' else if c == spaceByte or c == tabByte 'space'
+			while i < n and (src.byteAt(i) == spaceByte or src.byteAt(i) == tabByte) 'run'
+				i = i + 1
+			end 'run'
+			kind = TokKind.space
+		end 'space' else if c == slashByte and byteOf(src, i: i + 1) == slashByte 'lineComment'
+			i = lineEnd(src, from: i)
+			kind = TokKind.lineComment
+		end 'lineComment' else if c == slashByte and byteOf(src, i: i + 1) == starByte 'blockComment'
+			i = i + 2
+			while i < n 'body'
+				if src.byteAt(i) == starByte and byteOf(src, i: i + 1) == slashByte 'close'
+					i = i + 2
+					break 'body'
+				end 'close'
+				if src.byteAt(i) == newlineByte then line = try line + 1 otherwise panic("out of range")
+				i = i + 1
+			end 'body'
+			kind = TokKind.blockComment
+		end 'blockComment' else if c == hashByte and i == 0 and byteOf(src, i: i + 1) == bangByte 'shebang'
+			i = lineEnd(src, from: i)
+			kind = TokKind.shebang
+		end 'shebang' else if c == hashByte and isIdentStart(byteOf(src, i: i + 1)) 'directive'
+			i = identEnd(src, from: i + 1)
+			kind = TokKind.hashDirective
+		end 'directive' else if c == atByte and isIdentStart(byteOf(src, i: i + 1)) 'annot'
+			i = identEnd(src, from: i + 1)
+			kind = TokKind.annot
+		end 'annot' else if c == lowerB and byteOf(src, i: i + 1) == quoteByte 'bytes'
+			i = byteStringEnd(src, from: i + 2)
+			line = try line + newlinesBetween(src, start: start, finish: i) otherwise panic("out of range")
+			kind = TokKind.byteString
+		end 'bytes' else if c == quoteByte 'string'
+			let scanned = scanLiteral(src, i: i)
+			i = scanned.finish
+			unclosed = not scanned.closed
+			kind = TokKind.string
+		end 'string' else if c == apostropheByte 'label'
+			i = quotedEnd(src, from: i + 1, quote: apostropheByte)
+			kind = TokKind.label
+		end 'label' else if isIdentStart(c) 'ident'
+			i = identEnd(src, from: i + 1)
+			kind = TokKind.ident
+		end 'ident' else if isDigit(c) 'number'
+			kind = TokKind.int
+			let next = byteOf(src, i: i + 1)
+			if c == zeroByte and (next == lowerX or next == lowerB or next == lowerO) 'based'
+				i = i + 2
+				while i < n and (isHexDigit(src.byteAt(i)) or src.byteAt(i) == underscoreByte) 'digits'
+					i = i + 1
+				end 'digits'
+			end 'based' else 'decimal'
+				while i < n and (isDigit(src.byteAt(i)) or src.byteAt(i) == underscoreByte) 'digits'
+					i = i + 1
+				end 'digits'
+				if byteOf(src, i: i) == dotByte and isDigit(byteOf(src, i: i + 1)) 'fraction'
+					kind = TokKind.float
+					i = i + 1
+					while i < n and isDigit(src.byteAt(i)) 'digits'
+						i = i + 1
+					end 'digits'
+					let e = byteOf(src, i: i)
+					if e == lowerE or e == upperE 'exponent'
+						var j = i + 1
+						let sign = byteOf(src, i: j)
+						if sign == plusByte or sign == minusByte then j = j + 1
+						if isDigit(byteOf(src, i: j)) 'digits'
+							i = j
+							while i < n and isDigit(src.byteAt(i)) 'more'
+								i = i + 1
+							end 'more'
+						end 'digits'
+					end 'exponent'
+				end 'fraction'
+			end 'decimal'
+		end 'number' else if isTwoCharPunct(src, i: i) 'two'
+			i = i + 2
+			kind = TokKind.punct
+		end 'two' else if isSinglePunct(c) 'one'
+			i = i + 1
+			kind = TokKind.punct
+		end 'one' else 'other'
+			// A character that starts no token stays whole, so a non-ASCII one is never split into bytes.
+			i = try i + utf8Width(c) otherwise panic("out of range")
+			if i > n then i = n
+		end 'other'
+		var tok = Token.make(kind, text: src.sliceBytes(start, endPos: i).clone(), start: start, finish: i, line: startLine)
+		tok.unclosed = unclosed
+		toks.push(tok)
+	end 'tokens'
+	return toks
+end 'lex'
+
+function lineEnd(src String, from Count) returns Count
+	var i = from
+	let n = src.byteLength()
+	while i < n and src.byteAt(i) != newlineByte 'scan'
+		i = i + 1
+	end 'scan'
+	return i
+end 'lineEnd'
+
+function identEnd(src String, from Count) returns Count
+	var i = from
+	let n = src.byteLength()
+	while i < n and isIdentPart(src.byteAt(i)) 'scan'
+		i = i + 1
+	end 'scan'
+	return i
+end 'identEnd'
+
+// quotedEnd is where a label that runs from from ends: after its closing quote, or at its line's end.
+function quotedEnd(src String, from Count, quote Byte) returns Count
+	var i = from
+	let n = src.byteLength()
+	while i < n and src.byteAt(i) != newlineByte 'scan'
+		let c = src.byteAt(i)
+		if c == backslashByte and i + 1 < n and src.byteAt(i + 1) != newlineByte 'escape'
+			i = i + 2
+			continue 'scan'
+		end 'escape'
+		if c == quote then return i + 1
+		i = i + 1
+	end 'scan'
+	return i
+end 'quotedEnd'
+
+// byteStringEnd is where a byte string that runs from from ends: after its closing quote, or at the end of the source. As in
+// maxon, a byte string may span lines, a raw newline in it being one of its bytes.
+function byteStringEnd(src String, from Count) returns Count
+	var i = from
+	let n = src.byteLength()
+	while i < n 'scan'
+		let c = src.byteAt(i)
+		if c == backslashByte and i + 1 < n 'escape'
+			i = i + 2
+			continue 'scan'
+		end 'escape'
+		if c == quoteByte then return i + 1
+		i = i + 1
+	end 'scan'
+	return i
+end 'byteStringEnd'
+
+function newlinesBetween(src String, start Count, finish Count) returns Count
+	var count = 0 as Count
+	for at in start upto finish 'bytes'
+		if src.byteAt(at) == newlineByte then count = try count + 1 otherwise panic("out of range")
+	end 'bytes'
+	return count
+end 'newlinesBetween'
+
+type Scanned
+	export var finish as Count
+	export var closed as bool
+
+	static function make(finish Count, closed bool) returns Scanned
+		return Scanned{finish: finish, closed: closed}
+	end 'make'
+end 'Scanned'
+
+// scanString is where the string literal that opens at i ends, its escapes and nested interpolations passed over.
+function scanString(src String, i Count) returns Count
+	return scanLiteral(src, i: i).finish
+end 'scanString'
+
+// scanLiteral is scanString, and whether the literal's closing quote ended it rather than its line.
+function scanLiteral(src String, i Count) returns Scanned
+	let n = src.byteLength()
+	var at = try i + 1 otherwise panic("out of range")
+	while at < n and src.byteAt(at) != newlineByte 'scan'
+		let c = src.byteAt(at)
+		if c == backslashByte 'escape'
+			if at + 1 < n and src.byteAt(at + 1) != newlineByte 'pair'
+				at = at + 2
+			end 'pair' else 'single'
+				at = at + 1
+			end 'single'
+		end 'escape' else if c == quoteByte 'close'
+			return Scanned.make(at + 1, closed: true)
+		end 'close' else if c == openBraceByte 'interp'
+			at = scanInterp(src, i: at)
+		end 'interp' else 'plain'
+			at = at + 1
+		end 'plain'
+	end 'scan'
+	return Scanned.make(at, closed: false)
+end 'scanLiteral'
+
+// scanInterp is where the interpolation that opens at i inside a string literal ends, nested braces and strings passed over.
+function scanInterp(src String, i Count) returns Count
+	let n = src.byteLength()
+	var depth = 1 as Count
+	var at = try i + 1 otherwise panic("out of range")
+	while at < n and src.byteAt(at) != newlineByte and depth > 0 'scan'
+		let c = src.byteAt(at)
+		if c == quoteByte 'string'
+			at = scanString(src, i: at)
+		end 'string' else if c == openBraceByte 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+			at = at + 1
+		end 'open' else if c == closeBraceByte 'close'
+			depth = depth - 1
+			at = at + 1
+		end 'close' else 'plain'
+			at = at + 1
+		end 'plain'
+	end 'scan'
+	return at
+end 'scanInterp'

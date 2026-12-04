@@ -1,0 +1,268 @@
+// A results file: what run.sh or run.ps1 wrote for a target, read into the measures of each benchmark.
+
+// The two implementations of each benchmark, as the directories of a batch and the columns of a report name them.
+let implMinimaxon = "minimaxon"
+
+let implGo = "go"
+
+// workPhase is the phase that spans a whole program.
+let workPhase = "work"
+
+// missing stands for a measurement that a system does not give.
+let missing = "-"
+
+// The positions of the implementations in impls, and so in a benchmark's measures.
+let minimaxonAt = 0 as Count
+
+let goAt = 1 as Count
+
+function impls() returns StringArray
+	var all = StringArray.create(0)
+	all.push(implMinimaxon)
+	all.push(implGo)
+	return all
+end 'impls'
+
+// implName is the name of the implementation at that place of impls.
+function implName(at Count) returns String
+	if at == minimaxonAt then return implMinimaxon.clone()
+	if at == goAt then return implGo.clone()
+	panic("implName: no implementation at {at}")
+end 'implName'
+
+typealias Values = Array with FullRangeInt
+
+// PhaseTimes is the nanoseconds of one phase, one for each round.
+type PhaseTimes
+	var phase as String
+	var times as Values
+
+	static function make(phase String) returns Self
+		return Self{phase: phase.clone(), times: Values.create(0)}
+	end 'make'
+end 'PhaseTimes'
+
+typealias PhaseTimesArray = Array with PhaseTimes
+
+// Measure is what the runs of one executable of one benchmark gave.
+type Measure
+	// phases is the phases in the order they were printed.
+	var phases as PhaseTimesArray
+	// rssKB and wallNanos have an entry for each round in which the system gave one, exits for every round.
+	var rssKB as Values
+	var wallNanos as Values
+	var exits as Values
+	var size as FullRangeInt
+	// result is the lines the first round printed besides its timings.
+	var result as StringArray
+
+	static function empty() returns Self
+		return Self{phases: PhaseTimesArray.create(0), rssKB: Values.create(0), wallNanos: Values.create(0), exits: Values.create(0), size: 0, result: StringArray.create(0)}
+	end 'empty'
+
+	function phaseNames() returns StringArray
+		var names = StringArray.create(0)
+		for p in phases 'phases'
+			names.push(p.phase.clone())
+		end 'phases'
+		return names
+	end 'phaseNames'
+
+	function addPhase(mutates self, phase String, nanos FullRangeInt)
+		var at = phases.count()
+		for (i, p) in phases.enumerated() 'phases'
+			if p.phase == phase then at = i as Count
+		end 'phases'
+		if at == phases.count() then phases.push(PhaseTimes.make(phase))
+		if at >= phases.count() then panic("addPhase: the phase {phase} was not added")
+		phases.get(at).times.push(nanos)
+	end 'addPhase'
+
+	// record adds a measurement of the kind, a line of the results file.
+	function record(mutates self, kind String, value FullRangeInt)
+		if kind == "size" 'size'
+			size = value
+			return
+		end 'size'
+		if kind == "exit" 'exit'
+			exits.push(value)
+			return
+		end 'exit'
+		if kind == "wall" 'wall'
+			wallNanos.push(value)
+			return
+		end 'wall'
+		if kind == "rss" 'rss'
+			rssKB.push(value)
+			return
+		end 'rss'
+		panic("record: unhandled kind of line {kind}")
+	end 'record'
+end 'Measure'
+
+typealias Measures = Array with Measure
+
+// Benchmark holds the measures of the two implementations of one program.
+type Benchmark
+	var name as String
+	var expected as StringArray
+	var measures as Measures
+
+	static function named(name String) returns Self
+		var measures = Measures.create(0)
+		for _ in impls() 'impls'
+			measures.push(Measure.empty())
+		end 'impls'
+		return Self{name: name.clone(), expected: StringArray.create(0), measures: measures}
+	end 'named'
+
+	// measure is the measure of the implementation at that place of impls.
+	function measure(at Count) returns Measure
+		if at >= measures.count() then panic("measure: no implementation at {at}")
+		return measures.get(at).clone()
+	end 'measure'
+
+	function addResult(mutates self, at Count, line String)
+		if at >= measures.count() then panic("addResult: no implementation at {at}")
+		measures.get(at).result.push(line.clone())
+	end 'addResult'
+
+	function addPhase(mutates self, at Count, phase String, nanos FullRangeInt)
+		if at >= measures.count() then panic("addPhase: no implementation at {at}")
+		measures.get(at).addPhase(phase, nanos: nanos)
+	end 'addPhase'
+
+	function record(mutates self, at Count, kind String, value FullRangeInt)
+		if at >= measures.count() then panic("record: no implementation at {at}")
+		measures.get(at).record(kind, value: value)
+	end 'record'
+end 'Benchmark'
+
+typealias Benchmarks = Array with Benchmark
+
+type MetaLine
+	var key as String
+	var value as String
+
+	static function make(key String, value String) returns Self
+		return Self{key: key.clone(), value: value.clone()}
+	end 'make'
+end 'MetaLine'
+
+typealias MetaLines = Array with MetaLine
+
+// Results is one results file.
+type Results
+	var file as String
+	var target as String
+	var meta as MetaLines
+	var benchmarks as Benchmarks
+
+	static function of(file String) returns Self
+		return Self{file: file.clone(), target: "", meta: MetaLines.create(0), benchmarks: Benchmarks.create(0)}
+	end 'of'
+
+	function metaValue(key String) returns String
+		for m in meta 'meta'
+			if m.key == key then return m.value.clone()
+		end 'meta'
+		return missing.clone()
+	end 'metaValue'
+
+	// setMeta gives a line of the system a value, replacing the one it has.
+	function setMeta(mutates self, key String, value String)
+		var at = meta.count()
+		for (i, m) in meta.enumerated() 'meta'
+			if m.key == key then at = i as Count
+		end 'meta'
+		if at < meta.count() 'found'
+			meta.get(at).value = value.clone()
+			return
+		end 'found'
+		meta.push(MetaLine.make(key, value: value))
+	end 'setMeta'
+
+	// benchmarkAt is the place of the benchmark of that name, added where there is none.
+	function benchmarkAt(mutates self, name String) returns Count
+		for (i, b) in benchmarks.enumerated() 'benchmarks'
+			if b.name == name then return i as Count
+		end 'benchmarks'
+		benchmarks.push(Benchmark.named(name))
+		return benchmarks.count() - 1
+	end 'benchmarkAt'
+
+	// lines adds the line of a results file whose tab-separated fields are given.
+	function addLine(mutates self, fields StringArray) throws Failure
+		let kind = field(fields, at: 0)
+		let want = fieldCount(kind)
+		if want == 0 then throw fail("unknown kind of line {kind:q}")
+		if fields.count() != want then throw fail("a {kind} line has {fields.count()} fields, not {want}")
+		if kind == "meta" 'meta'
+			meta.push(MetaLine.make(field(fields, at: 1), value: field(fields, at: 2)))
+			if field(fields, at: 1) == "target" then target = field(fields, at: 2)
+			return
+		end 'meta'
+		if kind == "expect" 'expect'
+			let b = benchmarkAt(field(fields, at: 1))
+			if b >= benchmarks.count() then panic("addLine: no benchmark at {b}")
+			benchmarks.get(b).expected.push(field(fields, at: 2))
+			return
+		end 'expect'
+		let i = try implIndex(field(fields, at: 1))
+		let at = benchmarkAt(field(fields, at: 2))
+		if at >= benchmarks.count() then panic("addLine: no benchmark at {at}")
+		if kind == "result" 'result'
+			benchmarks.get(at).addResult(i, line: field(fields, at: 3))
+			return
+		end 'result'
+		let last = field(fields, at: fields.count() - 1)
+		if last == missing then return
+		let value = try FullRangeInt.fromString(last) otherwise throw fail("{kind}: parsing {last:q}: invalid syntax")
+		if kind == "phase" 'phase'
+			benchmarks.get(at).addPhase(i, phase: field(fields, at: 4), nanos: value)
+			return
+		end 'phase'
+		benchmarks.get(at).record(i, kind: kind, value: value)
+	end 'addLine'
+end 'Results'
+
+typealias ResultsArray = Array with Results
+
+// field is the field at that place of a line whose count of fields was checked.
+function field(fields StringArray, at Count) returns String
+	return (try fields.get(at) otherwise panic("field: a line with no field {at}")).clone()
+end 'field'
+
+function readResults(file String) returns Results throws Failure
+	var r = Results.of(file)
+	var lineNumber = 0 as Count
+	for raw in (try readText(file)).split("\n") 'lines'
+		lineNumber = try lineNumber + 1 otherwise panic("readResults: more lines than a count holds")
+		var line = raw.clone()
+		while line.endsWith("\r") 'returns'
+			line = line.sliceBytes(0, endPos: line.byteLength() - 1).clone()
+		end 'returns'
+		if line == "" then continue 'lines'
+		try r.addLine(line.split("\t")) otherwise (e) 'line'
+			throw fail("{file}:{lineNumber}: {e.text()}")
+		end 'line'
+	end 'lines'
+	if r.target == "" then throw fail("{file}: no target line")
+	return r
+end 'readResults'
+
+// fieldCount is how many tab-separated fields a line of the kind has, its kind included, or 0 for a kind that is unknown.
+function fieldCount(kind String) returns Count
+	if kind == "meta" or kind == "expect" then return 3
+	if kind == "size" or kind == "result" then return 4
+	if kind == "exit" or kind == "wall" or kind == "rss" then return 5
+	if kind == "phase" then return 6
+	return 0
+end 'fieldCount'
+
+function implIndex(impl String) returns Count throws Failure
+	for (i, name) in impls().enumerated() 'impls'
+		if name == impl then return i as Count
+	end 'impls'
+	throw fail("unknown implementation {impl:q}")
+end 'implIndex'

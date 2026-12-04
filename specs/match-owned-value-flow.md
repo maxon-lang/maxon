@@ -55,7 +55,7 @@ end 'Num'
 function main() returns ExitCode
 	match Num.val(5) 'check'
 		zero then return 0
-		val(n) then return n
+		val(n) then return try n as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 0
 end 'main'
@@ -77,7 +77,7 @@ end 'Num'
 
 function main() returns ExitCode
 	match Num.val(5) 'check'
-		val(n) then return n
+		val(n) then return try n as ExitCode otherwise panic("out of range")
 		zero then return 0
 	end 'check'
 	return 0
@@ -108,7 +108,7 @@ end 'Message'
 function main() returns ExitCode
 	match Message.text("a long enough heap string to really allocate", code: 5) 'check'
 		silent then return 0
-		text(_, code) then return code
+		text(_, code) then return try code as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 0
 end 'main'
@@ -249,7 +249,7 @@ function main() returns ExitCode
 	let m = Message.text("the moved payload string, long enough to be a real heap allocation")
 	let out = match m 'check'
 		silent gives "a fallback literal also long enough to be a real heap string"
-		text(s) gives s
+		text(s) gives s.clone()
 	end 'check'
 	print(out)
 	return 0
@@ -275,7 +275,7 @@ end 'Message'
 function main() returns ExitCode
 	let out = match Message.text("temporary scrutinee payload long enough to heap") 'check'
 		silent gives "a fallback literal long enough to be a real heap string"
-		text(s) gives s
+		text(s) gives s.clone()
 	end 'check'
 	print(out)
 	return 0
@@ -307,20 +307,20 @@ type Entry
 	export var kind as Kind
 
 	static function create(kind Kind) returns Self
-		return Self{kind: kind}
+		return Self{kind: kind.clone()}
 	end 'create'
 end 'Entry'
 
 function remapKind(k Kind) returns Kind
 	return match k 'r'
 		none gives Kind.none
-		value(inner) gives Kind.value(inner + 1)
+		value(inner) gives Kind.value(try inner + 1 otherwise panic("out of range"))
 	end 'r'
 end 'remapKind'
 
 function chooseKind(e Entry, sel Id) returns Kind
 	return match sel 'c'
-		0 gives e.kind
+		0 gives e.kind.clone()
 		default gives remapKind(e.kind)
 	end 'c'
 end 'chooseKind'
@@ -347,6 +347,7 @@ end 'main'
 ```
 
 <!-- test: gives-owned-string-arm-undeclared-call -->
+<!-- positions: moved -->
 An owned interpolation give in one arm makes the result phi owned, so the other arm is routed
 through the borrowed-give promotion. Here that arm is an UNDECLARED call — an UNRESOLVED give that
 is neither a String to promote nor an aggregate to refuse. The merge must DEFER it so semantic
@@ -364,6 +365,7 @@ function main() returns ExitCode
 	let s = pick(5, c: true)
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -371,6 +373,7 @@ error E3004: specs/match-owned-value-flow/gives-owned-string-arm-undeclared-call
 ```
 
 <!-- test: gives-immutable-binding-is-co-owned -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ⭐⭐ **AN ARM GIVING AN IMMUTABLE BINDING'S OWN VALUE CO-OWNS IT, IT DOES NOT MOVE IT.**
 The two constructs share one door (`Parser.settleArmGive`), so this is the ternary case's twin and the
 reason the rule is written down once: `let u = t` from an immutable `t` ALIASES at a rebind, and a

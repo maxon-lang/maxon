@@ -76,7 +76,7 @@ end 'E'
 
 function pick(x Integer) returns ExitCode throws E
 	let result = match x 'eval'
-		1 throws E.bad
+		1 then throw E.bad
 		2 gives 20
 		3 gives 30
 		default gives 0
@@ -103,7 +103,7 @@ end 'E'
 
 function pick(x Integer) returns ExitCode throws E
 	let result = match x 'eval'
-		1 throws E.bad
+		1 then throw E.bad
 		2 gives 20
 		3 gives 30
 		default gives 0
@@ -156,7 +156,7 @@ end 'E'
 
 function classify(c Color) returns ExitCode throws E
 	let result = match c 'eval'
-		red throws E.rejected
+		red then throw E.rejected
 		green gives 1
 		blue gives 2
 	end 'eval'

@@ -1,0 +1,353 @@
+// The helpers that the conditions and expressions of x64.rules and arm64.rules call, and the constants they name.
+
+// The rounding modes of roundsd's immediate: to the nearest (ties to even), down and up.
+let roundNearest = 0 as Imm8
+
+let roundDown = 1 as Imm8
+
+let roundUp = 2 as Imm8
+
+// fitsImm32 is whether a word is the sign extension of a 32-bit immediate, which the forms with one hold.
+function fitsImm32(c ir.Word) returns bool
+	return c >= imm32Min and c <= imm32Max
+end 'fitsImm32'
+
+// wordElementFits is whether the element of a word at the constant index c, c words past the buffer's start, is a
+// displacement of 32 bits.
+function wordElementFits(c ir.Word) returns bool
+	return c >= imm32Min / wordBytes and c <= imm32Max / wordBytes
+end 'wordElementFits'
+
+// wordElementDisp is the displacement of the element of a word at the constant index c, which fits (wordElementFits).
+function wordElementDisp(c ir.Word) returns ir.Word
+	return elementDisp(c, shift: wordElementShift)
+end 'wordElementDisp'
+
+// elementDisp is the displacement in bytes of an element access that is displaced by disp elements of 1 shl shift bytes,
+// which fits (displaces, in the optimizer, keeps it within 32 bits).
+function elementDisp(disp ir.Word, shift Count) returns ir.Word
+	return try disp * ((1 as ir.Word) shl shift) otherwise panic("backend: an element past the displacements")
+end 'elementDisp'
+
+// The widths of a ByteSwap, in bits: the low half of a word and the low quarter, the whole word being the rule that no other
+// width matches.
+let wordBits32 = 32 as ir.Word
+
+let wordBits16 = 16 as ir.Word
+
+// The widths of a LoadWord, in bits, a count: a byte, two and four; the whole word being the rule that no other width matches.
+let loadBits8 = 8 as Count
+
+let loadBits16 = 16 as Count
+
+let loadBits32 = 32 as Count
+
+// lowWordMask is the mask of a word's low 32 bits, which a 32-bit move applies on x64.
+let lowWordMask = 0xFFFFFFFF as ir.Word
+
+// turnRight is the count that turns a register of width bits right to what turning it left by k gives: the rest of the
+// width. It is the lsb of arm64's extr of a register with itself, and the immediate of x64's rorx.
+function turnRight(k ir.Word, width ir.Word) returns ir.Word
+	return try width - k otherwise panic("backend: a turn past the word")
+end 'turnRight'
+
+// vectorBytes is the size of a vector of the IR, which ext's byte positions count in, and laneShiftLimit the most its
+// 64-bit lanes shift by, which ushr's field takes the shift from.
+let vectorBytes = 16 as Count
+
+let laneShiftLimit = 64 as Count
+
+// lane32ShiftLimit is the most a 32-bit lane is shifted by, which ushr's field of 32-bit lanes takes the shift from.
+let lane32ShiftLimit = 32 as Count
+
+// arm64ExtUpPosition is the position of ext that shifts a vector up by n bytes: its bytes from 16 - n on, after n zeros.
+function arm64ExtUpPosition(n Count) returns Count
+	return try vectorBytes - n otherwise panic("backend: a vector shifted past its bytes")
+end 'arm64ExtUpPosition'
+
+// arm64UshrField is the field of ushr that shifts each 64-bit lane right by n bits.
+function arm64UshrField(n Count) returns Count
+	return try laneShiftLimit - n otherwise panic("backend: a lane shifted past its bits")
+end 'arm64UshrField'
+
+// arm64Ushr32Field is the field of ushr that shifts each 32-bit lane right by n bits.
+function arm64Ushr32Field(n Count) returns Count
+	return try lane32ShiftLimit - n otherwise panic("backend: a lane shifted past its bits")
+end 'arm64Ushr32Field'
+
+// imm8OfByte is the signed imm8 whose byte is a byte's (byteValues): the order of pshufd and the mask of pblendw are a
+// byte, which the encoder takes as the imm8 of the same bits.
+function imm8OfByte(n Count) returns ir.Word
+	let b = try n as Byte otherwise panic("backend: an immediate past a byte")
+	if b as Count > imm8Max as Count then return (b as ir.Word) - (byteValues as ir.Word)
+	return b as ir.Word
+end 'imm8OfByte'
+
+// fitsImm8 is whether a word is the sign extension of an 8-bit immediate.
+function fitsImm8(c ir.Word) returns bool
+	return c >= imm8Min and c <= imm8Max
+end 'fitsImm8'
+
+// shiftsInWord is whether a shift count leaves some bit of the word in it, which a shift by an immediate counts by.
+function shiftsInWord(c ir.Word) returns bool
+	return c >= 0 and c < shiftBitCount
+end 'shiftsInWord'
+
+// frameWordDisp is the displacement of word number word of a frame area that starts at the displacement start, upward.
+function frameWordDisp(start Imm32, word Count) returns Imm32
+	let offset = try (word * wordBytes) as FullRangeInt otherwise panic("backend: a frame area past memory")
+	return try ((start as FullRangeInt) + offset) as Imm32 otherwise panic("backend: a frame area past 2 GiB")
+end 'frameWordDisp'
+
+// slotWords is how many words of the frame a slot of the IR takes: a String's two, the most a value takes, whatever the
+// slot holds.
+let slotWords = 2
+
+// slotsWords is how many words of the frame the IR's slots take, the first of the fixed slots.
+function slotsWords(f ir.IrFunction) returns Count
+	return f.slots.count() * slotWords
+end 'slotsWords'
+
+// slotDisp is where a slot of the IR's frame sits below the frame pointer: the slots are the first of the fixed slots,
+// each slotWords words from its lowest, which a String's first word is at and a word is.
+function slotDisp(slot Count) returns Imm32
+	let lowest = try slot * slotWords + slotWords - 1 otherwise panic("backend: a slot past 2 GiB")
+	return spillSlotOffset(try lowest as SpillSlot otherwise panic("backend: a slot past 2 GiB"))
+end 'slotDisp'
+
+// isStringReg is whether the IR register r of f holds a String, which selection gives two virtual registers.
+function isStringReg(f ir.IrFunction, r ir.Reg) returns bool
+	return r != ir.noReg and f.regAt(r as Count) == ir.IrKind.kindString
+end 'isStringReg'
+
+// cmpCondition is the condition code that holds when a comparison does.
+function cmpCondition(x ir.Instr) returns MCond
+	let unsigned = ir.cmpUnsigned(x)
+	return match ir.cmpOp(x) 'op'
+		cmpEq gives MCond.equal
+		cmpNe gives MCond.notEqual
+		cmpLt gives MCond.below if unsigned else MCond.less
+		cmpLe gives MCond.belowEqual if unsigned else MCond.lessEqual
+		cmpGt gives MCond.above if unsigned else MCond.greater
+		cmpGe gives MCond.aboveEqual if unsigned else MCond.greaterEqual
+	end 'op'
+end 'cmpCondition'
+
+// condOf is the condition code that holds when the comparison that defines r does.
+function condOf(sel Selector, fn ir.IrFunction, r ir.Reg) returns MCond
+	return cmpCondition(fn.instrAt(sel.defOf(r)))
+end 'condOf'
+
+// negated is the condition code that holds where cond does not.
+function negated(cond MCond) returns MCond
+	return match cond 'cond'
+		overflow gives MCond.noOverflow
+		noOverflow gives MCond.overflow
+		below gives MCond.aboveEqual
+		aboveEqual gives MCond.below
+		equal gives MCond.notEqual
+		notEqual gives MCond.equal
+		belowEqual gives MCond.above
+		above gives MCond.belowEqual
+		sign gives MCond.noSign
+		noSign gives MCond.sign
+		parity gives MCond.noParity
+		noParity gives MCond.parity
+		less gives MCond.greaterEqual
+		greaterEqual gives MCond.less
+		lessEqual gives MCond.greater
+		greater gives MCond.lessEqual
+	end 'cond'
+end 'negated'
+
+// swapped is the condition code of a comparison whose operands are swapped: x < y where y > x.
+function swapped(cond MCond) returns MCond
+	return match cond 'cond'
+		equal or
+		notEqual gives cond
+		below gives MCond.above
+		above gives MCond.below
+		aboveEqual gives MCond.belowEqual
+		belowEqual gives MCond.aboveEqual
+		less gives MCond.greater
+		greater gives MCond.less
+		lessEqual gives MCond.greaterEqual
+		greaterEqual gives MCond.lessEqual
+		overflow or
+		noOverflow or
+		sign or
+		noSign or
+		parity or
+		noParity gives panic("backend: a condition of no comparison of two operands swapped")
+	end 'cond'
+end 'swapped'
+
+// guardFailure is the condition code, after a comparison of a guard's value with its bound, that says the value is out
+// of the guard's range.
+function guardFailure(x ir.Instr) returns MCond
+	return match ir.guardKind(x) 'kind'
+		guardSignedAtLeast gives MCond.less
+		guardSignedAtMost gives MCond.greater
+		guardUnsignedAtLeast gives MCond.below
+		guardUnsignedAtMost gives MCond.above
+		guardNonNegative or
+		guardNonZero gives panic("backend: a guard against 0 is compared with no bound")
+	end 'kind'
+end 'guardFailure'
+
+// arm64's helpers.
+
+// arm64Imm12Max is the largest immediate that the 12 bits of an add, a sub and a cmp hold.
+let arm64Imm12Max = 4095
+
+// arm64SignShift is the shift that leaves a word's sign alone, and the top bit of a bitfield move of the whole word.
+let arm64SignShift = 63
+
+// arm64FrameRecordBytes is the frame record at the frame pointer, the caller's frame pointer and the return address,
+// which the slots are above.
+let arm64FrameRecordBytes = 16
+
+// arm64TsdMask clears the low bits of tpidrro_el0, which macOS keeps the processor's number in.
+let arm64TsdMask = -8 as ir.Word
+
+// arm64HoldsImm12 is whether a word is an immediate of add, sub and cmp.
+function arm64HoldsImm12(c FullRangeInt) returns bool
+	return c >= 0 and c <= arm64Imm12Max
+end 'arm64HoldsImm12'
+
+// arm64HoldsNegatedImm12 is whether a word is the negation of an immediate of add, sub and cmp other than 0, which the
+// other operation of the two takes.
+function arm64HoldsNegatedImm12(c FullRangeInt) returns bool
+	return c < 0 and c >= 0 - arm64Imm12Max
+end 'arm64HoldsNegatedImm12'
+
+// arm64Disp is an offset in bytes as the helpers of the forms take it.
+function arm64Disp(n Count) returns FullRangeInt
+	return try n as FullRangeInt otherwise panic("backend: an offset past the word")
+end 'arm64Disp'
+
+// arm64Negated is the negation of a word that is not i64.min, which the immediate of the other operation of two takes.
+function arm64Negated(value FullRangeInt) returns FullRangeInt
+	return try 0 - value otherwise panic("backend: the negation of i64.min")
+end 'arm64Negated'
+
+// arm64Field32 is an offset or an immediate that the 32 bits of a machine instruction's aux hold.
+function arm64Field32(value FullRangeInt) returns Imm32
+	return try value as Imm32 otherwise panic("backend: an offset past 32 bits")
+end 'arm64Field32'
+
+// arm64SlotDisp is where a slot of the IR's frame sits above the frame pointer, after the frame record: the slots are the
+// first of the fixed slots, slotWords words each, and the spill slots follow them.
+function arm64SlotDisp(slot Count) returns Imm32
+	return arm64WordDisp(try slot * slotWords otherwise panic("backend: a slot past 2 GiB"))
+end 'arm64SlotDisp'
+
+// arm64WordDisp is where a word of the fixed or spill slots sits above the frame pointer, after the frame record.
+function arm64WordDisp(word Count) returns Imm32
+	return imm32Of(try arm64FrameRecordBytes + word * spillSlotBytes otherwise panic("backend: a slot past 2 GiB"))
+end 'arm64WordDisp'
+
+// arm64LslImmr and arm64LslImms are the fields of the bitfield move that shifts left by a count within the word.
+function arm64LslImmr(c ir.Word) returns Count
+	return try ((shiftBitCount - c) mod shiftBitCount) as Count otherwise panic("backend: a shift past the word")
+end 'arm64LslImmr'
+
+function arm64LslImms(c ir.Word) returns Count
+	return try (arm64SignShift - c) as Count otherwise panic("backend: a shift past the word")
+end 'arm64LslImms'
+
+// The bits of a double that fmov's 8-bit immediate holds: the low 48 are 0; above the fraction's top 4 bits and the
+// exponent's low 2, the next 8 bits are all the same, and the one above them is their inverse, under the sign. The
+// immediate is the sign, the repeated bit, and the 6 bits below the repeated ones.
+let arm64FloatLowBits = 48
+
+let arm64FloatLowMask = 0xFFFFFFFFFFFF
+
+let arm64FloatKeptBits = 0x3F
+
+let arm64FloatRepeatedAt = 54
+
+let arm64FloatRepeatedMask = 0xFF
+
+let arm64FloatInverseAt = 62
+
+let arm64FloatSignAt = 63
+
+let arm64FloatImmSignAt = 7
+
+let arm64FloatImmRepeatedAt = 6
+
+// arm64HoldsFloatImmediate is whether the bits of a double are a value that fmov's immediate holds.
+function arm64HoldsFloatImmediate(c ir.Word) returns bool
+	let word = c as Arm64Bits
+	if (word and arm64FloatLowMask) != 0 then return false
+	let repeated = (word shr arm64FloatRepeatedAt) and arm64FloatRepeatedMask
+	let inverse = (word shr arm64FloatInverseAt) and 1
+	return (repeated == arm64FloatRepeatedMask and inverse == 0) or (repeated == 0 and inverse == 1)
+end 'arm64HoldsFloatImmediate'
+
+// arm64FloatImmediate is fmov's immediate of the bits of a double that arm64HoldsFloatImmediate says it holds.
+function arm64FloatImmediate(c ir.Word) returns Count
+	let word = c as Arm64Bits
+	let sign = (word shr arm64FloatSignAt) and 1
+	let repeated = (word shr arm64FloatRepeatedAt) and 1
+	let kept = (word shr arm64FloatLowBits) and arm64FloatKeptBits
+	return ((sign shl arm64FloatImmSignAt) or (repeated shl arm64FloatImmRepeatedAt) or kept) as Count
+end 'arm64FloatImmediate'
+
+// arm64HoldsAtZero is whether a comparison of a word with 0 on its right, by its condition, holds where the word is 0
+// and nowhere else: equality, or an unsigned word at most 0.
+function arm64HoldsAtZero(cond MCond) returns bool
+	return cond == MCond.equal or cond == MCond.belowEqual
+end 'arm64HoldsAtZero'
+
+// arm64HoldsOffZero is whether such a comparison holds where the word is not 0 and nowhere else: inequality, or an
+// unsigned word above 0.
+function arm64HoldsOffZero(cond MCond) returns bool
+	return cond == MCond.notEqual or cond == MCond.above
+end 'arm64HoldsOffZero'
+
+// arm64ShiftedAddFactor is whether a factor is one more than a power of two past 1, so that a product by it is the operand
+// added to itself shifted left by arm64ShiftOfFactor.
+function arm64ShiftedAddFactor(c ir.Word) returns bool
+	if c <= 2 then return false
+	let below = (c - 1) as Arm64Bits
+	return (below and (below - 1)) == 0
+end 'arm64ShiftedAddFactor'
+
+function arm64ShiftOfFactor(c ir.Word) returns Count
+	var shift = 0 as Count
+	var rest = (try c - 1 otherwise panic("backend: a factor of i64.min")) as Arm64Bits
+	while rest > 1 'halve'
+		rest = rest shr 1
+		shift = nextCount(shift)
+	end 'halve'
+	return shift
+end 'arm64ShiftOfFactor'
+
+// arm64LiveHalfword is the one halfword of a word that its ladder writes, which arm64OneMove says it has, or the first
+// for a word whose ladder writes none.
+function arm64LiveHalfword(c ir.Word) returns Count
+	for hw in 0 upto arm64LadderSteps 'halfwords'
+		if not arm64LadderSkips(c as FullRangeInt, hw: hw) then return hw
+	end 'halfwords'
+	return 0
+end 'arm64LiveHalfword'
+
+// arm64OneMove is whether the ladder of a word is one movz or movn.
+function arm64OneMove(c ir.Word) returns bool
+	var live = 0 as Count
+	for hw in 0 upto arm64LadderSteps 'halfwords'
+		if not arm64LadderSkips(c as FullRangeInt, hw: hw) then live = nextCount(live)
+	end 'halfwords'
+	return live <= 1
+end 'arm64OneMove'
+
+// arm64OneMoveHalfword and arm64OneMoveShift are the fields of the one move of a word that arm64OneMove says has one.
+function arm64OneMoveHalfword(c ir.Word) returns Arm64Imm16
+	return arm64LadderFirst(c as FullRangeInt, hw: arm64LiveHalfword(c))
+end 'arm64OneMoveHalfword'
+
+function arm64OneMoveShift(c ir.Word) returns Arm64Imm2
+	return arm64LadderShift(arm64LiveHalfword(c))
+end 'arm64OneMoveShift'

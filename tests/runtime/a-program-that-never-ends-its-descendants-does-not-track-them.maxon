@@ -1,0 +1,45 @@
+// A program that starts children but never ends its descendants (no Process.endDescendants) does not track them where no
+// token asks (runtime/process.maxon): it is not the subreaper of its orphans, which prctl's PR_GET_CHILD_SUBREAPER reads back
+// as 0, and the children it starts are its runs' to wait for, each run giving its child's exit code. Before the tracking was
+// decided at start from the link's choice, the inliner folded the answer that every program tracks its descendants into
+// the decision, so every program on Linux was a subreaper that held a lock across each start, and starts on green threads
+// at once deadlocked.
+// unsupported-targets: x64-windows, arm64-macos
+//> subreaper: 0
+//> runs: 8 of 8 exited with 0
+
+// prGetChildSubreaper is prctl's PR_GET_CHILD_SUBREAPER: it stores whether the process is a subreaper at the address.
+let prGetChildSubreaper = 37 as Count
+
+let childRuns = 8 as Count
+
+function main() returns ExitCode
+	var ran = 0 as Count
+	for _ in 0 upto childRuns 'runs'
+		let out = alloc(__Raw.stringSize())
+		let err = alloc(__Raw.stringSize())
+		let failure = alloc(wordBytes)
+		__Raw.storeWord(failure, offset: 0, value: 0)
+		let arguments = stringArrayNew()
+		let code = osRun("true", arguments: arguments, deadlineMs: 0, stdout: out, stderr: err, errorAddress: failure)
+		if __Raw.loadWord(failure, offset: 0) == 0 and code == 0 then ran = ran + 1
+		free(failure)
+		dropRunString(out)
+		dropRunString(err)
+		free(__Raw.loadWord(arguments, offset: osArrayDataOffset))
+		free(arguments)
+	end 'runs'
+	let answer = alloc(wordBytes)
+	__Raw.storeWord(answer, offset: 0, value: 0)
+	_ = __Raw.syscall2(linuxSysPrctl, arg1: prGetChildSubreaper, arg2: answer)
+	print("subreaper: {__Raw.loadWord(answer, offset: 0) and 0xffffffff}\n")
+	print("runs: {ran} of {childRuns} exited with 0\n")
+	free(answer)
+	return 0
+end 'main'
+
+// dropRunString frees a string that a run stored at an address, and the address.
+function dropRunString(slot Count)
+	if __Raw.loadWord(slot, offset: wordBytes) < signBit then __Raw.freeStringRoom(__Raw.stringBytesAt(slot, offset: 0))
+	free(slot)
+end 'dropRunString'

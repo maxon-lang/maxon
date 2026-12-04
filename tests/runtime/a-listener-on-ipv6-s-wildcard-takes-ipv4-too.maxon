@@ -1,0 +1,103 @@
+// A listener on IPv6's wildcard, ::, is dual-stack, as Go's wildcard listen is: IPV6_V6ONLY is 0, which getsockopt reads back,
+// whatever the system's default (Linux's net.ipv6.bindv6only, macOS's net.inet6.ip6.v6only), and a client that connects over
+// IPv4's loopback reaches it, its bytes read by the connection the listener accepts.
+// The port is the system's choice, and on macOS it may be one that another program listens on at 127.0.0.1, whose listener, the more
+// specific, takes the client's connection (README, "Targets"): the accept has a deadline, and the program listens again where it
+// passes, failing with a message only when every attempt does.
+// A listen on a wildcard raises a Windows Firewall prompt for each new executable, and the corpus's executables are each at a path
+// of their own, so x64-windows leaves the program out (tests/run/an-ipv4-client-reaches-a-tcp-listener-on-ipv6-s-wildcard.maxon
+// is the one that is run there by hand). To run this one there, which raises the prompt, put it in a corpus of its own without the
+// directive: `mkdir $env:TEMP\dual\runtime; (Get-Content -Raw <this file>).Replace("// unsupported-targets: x64-windows`n", '') |
+// Set-Content -NoNewline $env:TEMP\dual\runtime\wildcard.maxon; maxon-bin\.maxon\maxon.exe test $env:TEMP\dual`.
+// unsupported-targets: x64-windows
+//> IPV6_V6ONLY on the listener of ::: 0
+//> the IPv4 client's bytes: v4
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testDualStack"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+// attempts is how many listeners on :: the program makes, each on a port of the system's choice, before it says that every one was
+// another listener's at 127.0.0.1; acceptDeadlineMs is how long each waits for the client's connection.
+let attempts = 3 as Count
+
+let acceptDeadlineMs = 2000 as Count
+
+function testDualStack(g Count) returns Count
+	let wildcard = bytesNew()
+	for i in 0 upto 16 'zeros'
+		bytesInsert(wildcard, index: i, value: 0 as Byte)
+	end 'zeros'
+	let loopback = bytesNew()
+	bytesInsert(loopback, index: 0, value: 127 as Byte)
+	bytesInsert(loopback, index: 1, value: 0 as Byte)
+	bytesInsert(loopback, index: 2, value: 0 as Byte)
+	bytesInsert(loopback, index: 3, value: 1 as Byte)
+	for _ in 0 upto attempts 'attempt'
+		if testExchange(wildcard, loopback: loopback) 'reached'
+			testFreeBytes(wildcard)
+			testFreeBytes(loopback)
+			return 0
+		end 'reached'
+	end 'attempt'
+	panic("the IPv4 client's connection never reached the listener on ::: each port it was given was another listener's on 127.0.0.1")
+end 'testDualStack'
+
+// testExchange listens on :: and has an IPv4 client send it two bytes, and says whether the listener took the client's connection
+// before the accept's deadline.
+function testExchange(wildcard Count, loopback Count) returns bool
+	var error = 0 as Count
+	let listener = socketListen(wildcard, port: 0, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the listen on ::")
+	socketSetReadDeadline(listener, ms: acceptDeadlineMs)
+	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the bound port")
+	let client = socketConnect(loopback, port: port, ms: 0, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the IPv4 connect")
+	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	if error != 0 'unaccepted'
+		if not socketTimedOut(listener) then panic("the accept failed")
+		socketClose(client, errorAddress: __Raw.addressOf(error))
+		socketClose(listener, errorAddress: __Raw.addressOf(error))
+		return false
+	end 'unaccepted'
+	let fd = __Raw.loadWord(listener, offset: socketFdOffset)
+	var value = 0 as Count
+	var length = intBytes
+	if failed(socketOptionRead(fd, level: ipprotoIpv6, option: ipv6V6only, value: __Raw.addressOf(value), lengthAddress: __Raw.addressOf(length))) 'refused'
+		panic("getsockopt refused IPV6_V6ONLY")
+	end 'refused'
+	testWrite("IPV6_V6ONLY on the listener of ::: {value and lowHalfMask}\n")
+	let sent = bytesNew()
+	bytesAppendStr(sent, text: "v4")
+	_ = socketSendFrom(client, buffer: sent, at: 0, count: 2, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the send")
+	let received = bytesNew()
+	bytesReserve(received, count: 16)
+	_ = socketReadAppending(accepted, buffer: received, most: 16, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the read")
+	let text = bytesToStringSpan(received, at: 0, count: collectionLength(received))
+	testWrite("the IPv4 client's bytes: {text}\n")
+	socketClose(accepted, errorAddress: __Raw.addressOf(error))
+	socketClose(client, errorAddress: __Raw.addressOf(error))
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	testFreeBytes(sent)
+	testFreeBytes(received)
+	return true
+end 'testExchange'
+
+function testFreeBytes(bytes Count)
+	free(collectionData(bytes))
+	free(bytes)
+end 'testFreeBytes'
+
+function testCheck(error Count, what String)
+	if error != 0 then panic("{what} failed")
+end 'testCheck'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

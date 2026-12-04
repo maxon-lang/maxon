@@ -1,0 +1,507 @@
+// The reader of a sidecar, after maxon's MxdbgReader (maxon-bin/Compiler/Debug/MxdbgReader.maxon): parse holds the file to the
+// layout of format.maxon and refuses one whose magic, version or tables are not that, and the accessors read the records
+// where they are, by index.
+
+// MxdbgParse is a sidecar read, or why it was refused.
+export union MxdbgParse
+	read(reader MxdbgReader)
+	refused(reason String)
+end 'MxdbgParse'
+
+// A section of the file: where its records start and how many there are.
+type MxdbgTable
+	var offset as Count
+	var count as Count
+
+	static function make(offset Count, count Count) returns MxdbgTable
+		return MxdbgTable{offset: offset, count: count}
+	end 'make'
+end 'MxdbgTable'
+
+export type MxdbgReader
+	var image as ByteArray
+	var pool as Count
+	var poolSize as Count
+	var files as MxdbgTable
+	var funcs as MxdbgTable
+	var lines as MxdbgTable
+	var types as MxdbgTable
+	var fields as MxdbgTable
+	var locals as MxdbgTable
+	var sites as MxdbgTable
+	var ranges as MxdbgTable
+	var figures as MxdbgTable
+
+	// parse reads a sidecar's bytes.
+	export static function parse(consumes image ByteArray) returns MxdbgParse
+		if not mxdbgMagicMatches(image) then return MxdbgParse.refused("it is not a .mxdbg sidecar")
+		let version = readDword(image, offset: MxdbgOffVersion) as Count
+		if version != MxdbgFormatVersion 'version'
+			return MxdbgParse.refused("it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
+		end 'version'
+		var r = MxdbgReader{image: ByteArray.create(0), pool: readDword(image, offset: MxdbgOffStringPoolOff) as Count, poolSize: readDword(image, offset: MxdbgOffStringPoolSize) as Count, files: tableAt(image, at: MxdbgOffFileTableOff), funcs: tableAt(image, at: MxdbgOffFuncTableOff), lines: tableAt(image, at: MxdbgOffLineTableOff), types: tableAt(image, at: MxdbgOffTypeTableOff), fields: tableAt(image, at: MxdbgOffFieldTableOff), locals: tableAt(image, at: MxdbgOffLocalTableOff), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff), figures: tableAt(image, at: MxdbgOffLayoutTableOff)}
+		let size = image.count()
+		if not fits(r.pool, count: r.poolSize, stride: 1, size: size) or not fits(r.files.offset, count: r.files.count, stride: MxdbgFileEntrySize, size: size) or not fits(r.funcs.offset, count: r.funcs.count, stride: MxdbgFuncEntrySize, size: size) or not fits(r.lines.offset, count: r.lines.count, stride: MxdbgLineEntrySize, size: size) or not fits(r.types.offset, count: r.types.count, stride: MxdbgTypeEntrySize, size: size) or not fits(r.fields.offset, count: r.fields.count, stride: MxdbgFieldEntrySize, size: size) or not fits(r.locals.offset, count: r.locals.count, stride: MxdbgLocalEntrySize, size: size) or not fits(r.sites.offset, count: r.sites.count, stride: MxdbgInlineSiteEntrySize, size: size) or not fits(r.ranges.offset, count: r.ranges.count, stride: MxdbgInlineRangeEntrySize, size: size) or not fits(r.figures.offset, count: r.figures.count, stride: MxdbgLayoutEntrySize, size: size) 'past'
+			return MxdbgParse.refused("a table reaches past the end of the file")
+		end 'past'
+		r.image = image
+		for i in 0 upto r.funcs.count 'windows'
+			if not fits(r.funcLineFirst(i), count: r.funcLineCount(i), stride: 1, size: r.lines.count) 'window'
+				return MxdbgParse.refused("function {i}'s rows reach past the line table")
+			end 'window'
+			if not fits(r.funcLocalFirst(i), count: r.funcLocalCount(i), stride: 1, size: r.locals.count) 'locals'
+				return MxdbgParse.refused("function {i}'s locals reach past the local table")
+			end 'locals'
+		end 'windows'
+		for i in 0 upto r.types.count 'types'
+			if not fits(r.typeFieldFirst(i), count: r.typeFieldCount(i), stride: 1, size: r.fields.count) 'fields'
+				return MxdbgParse.refused("type {i}'s fields reach past the field table")
+			end 'fields'
+			if r.typeElement(i) != MxdbgNoElementType and r.typeElement(i) as Count >= r.types.count 'element'
+				return MxdbgParse.refused("type {i} names an element type past the type table")
+			end 'element'
+		end 'types'
+		for i in 0 upto r.fields.count 'fields'
+			if r.fieldType(i) as Count >= r.types.count 'fieldType'
+				return MxdbgParse.refused("field {i} names a type past the type table")
+			end 'fieldType'
+		end 'fields'
+		for i in 0 upto r.locals.count 'locals'
+			if r.localType(i) as Count >= r.types.count 'localType'
+				return MxdbgParse.refused("local {i} names a type past the type table")
+			end 'localType'
+		end 'locals'
+		for i in 0 upto r.sites.count 'sites'
+			if r.siteParent(i) != MxdbgNoInlineSite and r.siteParent(i) as Count >= i 'parent'
+				return MxdbgParse.refused("inline site {i} names a parent that is not recorded before it")
+			end 'parent'
+		end 'sites'
+		for i in 0 upto r.ranges.count 'ranges'
+			if r.rangeSite(i) as Count >= r.sites.count 'site'
+				return MxdbgParse.refused("inline range {i} names a site past the table")
+			end 'site'
+		end 'ranges'
+		return MxdbgParse.read(r)
+	end 'parse'
+
+	function word(at Count) returns MxdbgIndex
+		return readDword(image, offset: at)
+	end 'word'
+
+	function recordWord(t MxdbgTable, stride Count, i Count, field Count) returns MxdbgIndex
+		return self.word(try t.offset + stride * i + field otherwise panic("mxdbg: a record past memory"))
+	end 'recordWord'
+
+	// text is the pool's text of a name whose slice is at the words off and len.
+	function text(off MxdbgIndex, len MxdbgIndex) returns String
+		if len == 0 then return ""
+		let start = try self.pool + (off as Count) otherwise panic("mxdbg: a name past memory")
+		let stop = try start + (len as Count) otherwise panic("mxdbg: a name past memory")
+		if stop > try self.pool + self.poolSize otherwise panic("mxdbg: a pool past memory") 'past'
+			return "<a name past the pool>"
+		end 'past'
+		var bytes = ByteArray.create(0)
+		for i in start upto stop 'bytes'
+			bytes.push(try image.get(i) otherwise panic("image: index out of range"))
+		end 'bytes'
+		return String.from(bytes)
+	end 'text'
+
+	function headerText(off Count, len Count) returns String
+		return self.text(self.word(off), len: self.word(len))
+	end 'headerText'
+
+	// buildIdHex is the build id as maxon prints it, 0x and sixteen hexadecimal digits.
+	export function buildIdHex() returns String
+		var bytes = ByteArray.create(0)
+		for i in 0 upto buildIdLength 'bytes'
+			bytes.push(try image.get(MxdbgOffBuildId + buildIdLength - 1 - i) otherwise panic("image: index out of range"))
+		end 'bytes'
+		return "0x{hexOf(bytes)}"
+	end 'buildIdHex'
+
+	// buildIdMatches is whether the build id is the one whose bytes, in their order, are id.
+	export function buildIdMatches(id ByteArray) returns bool
+		if id.count() != buildIdLength then return false
+		for i in 0 upto buildIdLength 'bytes'
+			if (try image.get(MxdbgOffBuildId + buildIdLength - 1 - i) otherwise panic("image: index out of range")) != id.get(i) then return false
+		end 'bytes'
+		return true
+	end 'buildIdMatches'
+
+	export function target() returns String
+		return self.headerText(MxdbgOffTripleOff, len: MxdbgOffTripleLen)
+	end 'target'
+
+	export function sourceRoot() returns String
+		return self.headerText(MxdbgOffSourceRootOff, len: MxdbgOffSourceRootLen)
+	end 'sourceRoot'
+
+	export function compiler() returns String
+		return self.headerText(MxdbgOffCompilerOff, len: MxdbgOffCompilerLen)
+	end 'compiler'
+
+	export function imageBase() returns Count
+		let low = self.word(MxdbgOffImageBase) as Count
+		let high = self.word(MxdbgOffImageBase + dwordBytes) as Count
+		return (high shl readerWordBits) or low
+	end 'imageBase'
+
+	export function typeCount() returns Count
+		return types.count
+	end 'typeCount'
+
+	export function fileCount() returns Count
+		return files.count
+	end 'fileCount'
+
+	export function fileName(i Count) returns String
+		return self.text(self.recordWord(files, stride: MxdbgFileEntrySize, i: i, field: MxdbgFileNameOff), len: self.recordWord(files, stride: MxdbgFileEntrySize, i: i, field: MxdbgFileNameLen))
+	end 'fileName'
+
+	export function functionCount() returns Count
+		return funcs.count
+	end 'functionCount'
+
+	function funcWord(i Count, field Count) returns MxdbgIndex
+		return self.recordWord(funcs, stride: MxdbgFuncEntrySize, i: i, field: field)
+	end 'funcWord'
+
+	export function funcName(i Count) returns String
+		return self.text(self.funcWord(i, field: MxdbgFuncNameOff), len: self.funcWord(i, field: MxdbgFuncNameLen))
+	end 'funcName'
+
+	export function funcStart(i Count) returns Count
+		return self.funcWord(i, field: MxdbgFuncCodeStart) as Count
+	end 'funcStart'
+
+	export function funcEnd(i Count) returns Count
+		return self.funcWord(i, field: MxdbgFuncCodeEnd) as Count
+	end 'funcEnd'
+
+	export function funcLineFirst(i Count) returns Count
+		return self.funcWord(i, field: MxdbgFuncLineFirst) as Count
+	end 'funcLineFirst'
+
+	export function funcLineCount(i Count) returns Count
+		return self.funcWord(i, field: MxdbgFuncLineCount) as Count
+	end 'funcLineCount'
+
+	export function funcOrigin(i Count) returns MxdbgIndex
+		return self.funcWord(i, field: MxdbgFuncOrigin)
+	end 'funcOrigin'
+
+	export function funcFrameSize(i Count) returns MxdbgIndex
+		return self.funcWord(i, field: MxdbgFuncFrameSize)
+	end 'funcFrameSize'
+
+	export function funcParamCount(i Count) returns MxdbgIndex
+		return self.funcWord(i, field: MxdbgFuncParamCount)
+	end 'funcParamCount'
+
+	export function funcPrologueOffset(i Count) returns MxdbgIndex
+		return self.funcWord(i, field: MxdbgFuncPrologueOffset)
+	end 'funcPrologueOffset'
+
+	export function funcLocalFirst(i Count) returns Count
+		return self.funcWord(i, field: MxdbgFuncLocalFirst) as Count
+	end 'funcLocalFirst'
+
+	export function funcLocalCount(i Count) returns Count
+		return self.funcWord(i, field: MxdbgFuncLocalCount) as Count
+	end 'funcLocalCount'
+
+	export function fieldCount() returns Count
+		return fields.count
+	end 'fieldCount'
+
+	export function localCount() returns Count
+		return locals.count
+	end 'localCount'
+
+	function typeWord(i Count, field Count) returns MxdbgIndex
+		return self.recordWord(types, stride: MxdbgTypeEntrySize, i: i, field: field)
+	end 'typeWord'
+
+	export function typeName(i Count) returns String
+		return self.text(self.typeWord(i, field: MxdbgTypeNameOff), len: self.typeWord(i, field: MxdbgTypeNameLen))
+	end 'typeName'
+
+	export function typeKind(i Count) returns MxdbgIndex
+		return self.typeWord(i, field: MxdbgTypeKindWord)
+	end 'typeKind'
+
+	export function typeSize(i Count) returns MxdbgIndex
+		return self.typeWord(i, field: MxdbgTypeSize)
+	end 'typeSize'
+
+	export function typeAlign(i Count) returns MxdbgIndex
+		return self.typeWord(i, field: MxdbgTypeAlign)
+	end 'typeAlign'
+
+	export function typeFieldFirst(i Count) returns Count
+		return self.typeWord(i, field: MxdbgTypeFieldFirst) as Count
+	end 'typeFieldFirst'
+
+	export function typeFieldCount(i Count) returns Count
+		return self.typeWord(i, field: MxdbgTypeFieldCount) as Count
+	end 'typeFieldCount'
+
+	export function typeElement(i Count) returns MxdbgIndex
+		return self.typeWord(i, field: MxdbgTypeElementTypeId)
+	end 'typeElement'
+
+	export function typeFlags(i Count) returns MxdbgIndex
+		return self.typeWord(i, field: MxdbgTypeFlags)
+	end 'typeFlags'
+
+	function fieldWord(i Count, field Count) returns MxdbgIndex
+		return self.recordWord(fields, stride: MxdbgFieldEntrySize, i: i, field: field)
+	end 'fieldWord'
+
+	export function fieldName(i Count) returns String
+		return self.text(self.fieldWord(i, field: MxdbgFieldNameOff), len: self.fieldWord(i, field: MxdbgFieldNameLen))
+	end 'fieldName'
+
+	export function fieldOffset(i Count) returns MxdbgIndex
+		return self.fieldWord(i, field: MxdbgFieldOffset)
+	end 'fieldOffset'
+
+	export function fieldType(i Count) returns MxdbgIndex
+		return self.fieldWord(i, field: MxdbgFieldTypeId)
+	end 'fieldType'
+
+	function localWord(i Count, field Count) returns MxdbgIndex
+		return self.recordWord(locals, stride: MxdbgLocalEntrySize, i: i, field: field)
+	end 'localWord'
+
+	export function localName(i Count) returns String
+		return self.text(self.localWord(i, field: MxdbgLocalNameOff), len: self.localWord(i, field: MxdbgLocalNameLen))
+	end 'localName'
+
+	export function localKind(i Count) returns MxdbgIndex
+		return self.localWord(i, field: MxdbgLocalLocKind)
+	end 'localKind'
+
+	export function localValue(i Count) returns MxdbgRecordFigure
+		return mxdbgSignedWord(self.localWord(i, field: MxdbgLocalLocValue))
+	end 'localValue'
+
+	export function localType(i Count) returns MxdbgIndex
+		return self.localWord(i, field: MxdbgLocalTypeId)
+	end 'localType'
+
+	export function localStart(i Count) returns Count
+		return self.localWord(i, field: MxdbgLocalScopeStart) as Count
+	end 'localStart'
+
+	export function localEnd(i Count) returns Count
+		return self.localWord(i, field: MxdbgLocalScopeEnd) as Count
+	end 'localEnd'
+
+	export function localFlags(i Count) returns MxdbgIndex
+		return self.localWord(i, field: MxdbgLocalFlags)
+	end 'localFlags'
+
+	export function localSite(i Count) returns MxdbgIndex
+		return self.localWord(i, field: MxdbgLocalSite)
+	end 'localSite'
+
+	export function lineCount() returns Count
+		return lines.count
+	end 'lineCount'
+
+	function lineWord(i Count, field Count) returns MxdbgIndex
+		return self.recordWord(lines, stride: MxdbgLineEntrySize, i: i, field: field)
+	end 'lineWord'
+
+	export function lineOffset(i Count) returns Count
+		return self.lineWord(i, field: MxdbgLineCodeOffset) as Count
+	end 'lineOffset'
+
+	export function lineFile(i Count) returns MxdbgIndex
+		return self.lineWord(i, field: MxdbgLineFileId)
+	end 'lineFile'
+
+	export function lineLine(i Count) returns MxdbgIndex
+		return self.lineWord(i, field: MxdbgLineLine)
+	end 'lineLine'
+
+	export function lineColumn(i Count) returns MxdbgIndex
+		return self.lineWord(i, field: MxdbgLineCol)
+	end 'lineColumn'
+
+	export function lineFlags(i Count) returns MxdbgIndex
+		return self.lineWord(i, field: MxdbgLineFlags)
+	end 'lineFlags'
+
+	export function siteCount() returns Count
+		return sites.count
+	end 'siteCount'
+
+	function siteWord(i Count, field Count) returns MxdbgIndex
+		return self.recordWord(sites, stride: MxdbgInlineSiteEntrySize, i: i, field: field)
+	end 'siteWord'
+
+	export function siteName(i Count) returns String
+		return self.text(self.siteWord(i, field: MxdbgInlineSiteNameOff), len: self.siteWord(i, field: MxdbgInlineSiteNameLen))
+	end 'siteName'
+
+	export function siteParent(i Count) returns MxdbgIndex
+		return self.siteWord(i, field: MxdbgInlineSiteParent)
+	end 'siteParent'
+
+	export function siteCallFile(i Count) returns MxdbgIndex
+		return self.siteWord(i, field: MxdbgInlineSiteCallFileId)
+	end 'siteCallFile'
+
+	export function siteCallLine(i Count) returns MxdbgIndex
+		return self.siteWord(i, field: MxdbgInlineSiteCallLine)
+	end 'siteCallLine'
+
+	export function siteCallColumn(i Count) returns MxdbgIndex
+		return self.siteWord(i, field: MxdbgInlineSiteCallCol)
+	end 'siteCallColumn'
+
+	export function siteOrigin(i Count) returns MxdbgIndex
+		return self.siteWord(i, field: MxdbgInlineSiteOrigin)
+	end 'siteOrigin'
+
+	export function rangeCount() returns Count
+		return ranges.count
+	end 'rangeCount'
+
+	export function rangeStart(i Count) returns Count
+		return self.recordWord(ranges, stride: MxdbgInlineRangeEntrySize, i: i, field: MxdbgInlineRangeCodeStart) as Count
+	end 'rangeStart'
+
+	export function rangeEnd(i Count) returns Count
+		return self.recordWord(ranges, stride: MxdbgInlineRangeEntrySize, i: i, field: MxdbgInlineRangeCodeEnd) as Count
+	end 'rangeEnd'
+
+	export function rangeSite(i Count) returns MxdbgIndex
+		return self.recordWord(ranges, stride: MxdbgInlineRangeEntrySize, i: i, field: MxdbgInlineRangeSite)
+	end 'rangeSite'
+
+	export function figureCount() returns Count
+		return figures.count
+	end 'figureCount'
+
+	export function figureName(i Count) returns String
+		return self.text(self.recordWord(figures, stride: MxdbgLayoutEntrySize, i: i, field: MxdbgLayoutNameOff), len: self.recordWord(figures, stride: MxdbgLayoutEntrySize, i: i, field: MxdbgLayoutNameLen))
+	end 'figureName'
+
+	export function figure(i Count) returns MxdbgRecordFigure
+		return mxdbgSignedWord(self.recordWord(figures, stride: MxdbgLayoutEntrySize, i: i, field: MxdbgLayoutFigure))
+	end 'figure'
+
+	// figureNamed is the layout figure of the name, or none.
+	export function figureNamed(name String) returns Option with MxdbgRecordFigure
+		for i in 0 upto figures.count 'figures'
+			if self.figureName(i) == name then return Option.some(self.figure(i))
+		end 'figures'
+		return Option.none
+	end 'figureNamed'
+
+	// figureCountNamed is the layout figure of the name when there is one and it counts something, which is not below 0.
+	export function figureCountNamed(name String) returns Option with Count
+		for i in 0 upto figures.count 'figures'
+			if self.figureName(i) == name 'found'
+				let figure = self.figure(i)
+				if figure < 0 then return Option.none
+				return Option.some(figure as Count)
+			end 'found'
+		end 'figures'
+		return Option.none
+	end 'figureCountNamed'
+
+	// functionAt is the function whose code holds the code offset, or none.
+	export function functionAt(offset Count) returns Option with Count
+		var lo = 0 as Count
+		var hi = funcs.count
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			if self.funcEnd(mid) <= offset 'after'
+				lo = mid + 1
+			end 'after' else 'before'
+				hi = mid
+			end 'before'
+		end 'search'
+		if lo < funcs.count and self.funcStart(lo) <= offset and offset < self.funcEnd(lo) then return Option.some(lo)
+		return Option.none
+	end 'functionAt'
+
+	// rowAt is the line row of function f that holds the code offset: the last at or before it, or none before its first.
+	export function rowAt(f Count, offset Count) returns Option with Count
+		let first = self.funcLineFirst(f)
+		var lo = first
+		let stop = try first + self.funcLineCount(f) otherwise panic("mxdbg: a window past memory")
+		var hi = stop as Count
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			if self.lineOffset(mid) <= offset 'atOrBefore'
+				lo = mid + 1
+			end 'atOrBefore' else 'after'
+				hi = mid
+			end 'after'
+		end 'search'
+		if lo == first then return Option.none
+		return Option.some(try lo - 1 otherwise panic("mxdbg: a row before the first"))
+	end 'rowAt'
+
+	// siteAt is the innermost inline site whose code holds the code offset, or none.
+	export function siteAt(offset Count) returns Option with Count
+		var lo = 0 as Count
+		var hi = ranges.count
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			if self.rangeEnd(mid) <= offset 'after'
+				lo = mid + 1
+			end 'after' else 'before'
+				hi = mid
+			end 'before'
+		end 'search'
+		if lo < ranges.count and self.rangeStart(lo) <= offset and offset < self.rangeEnd(lo) 'held'
+			return Option.some(self.rangeSite(lo) as Count)
+		end 'held'
+		return Option.none
+	end 'siteAt'
+
+	// place is file:line:column of a row, or of an inline site's call, by its file, line and column words.
+	export function place(file MxdbgIndex, line MxdbgIndex, column MxdbgIndex) returns String
+		if file == MxdbgNoSourceFile or file as Count >= files.count then return "<no source>"
+		return "{self.fileName(file as Count)}:{line}:{column}"
+	end 'place'
+end 'MxdbgReader'
+
+let buildIdLength = 8 as Count
+
+let readerWordBits = 32 as Count
+
+function tableAt(image ByteArray, at Count) returns MxdbgTable
+	return MxdbgTable.make(readDword(image, offset: at) as Count, count: readDword(image, offset: try at + dwordBytes otherwise panic("mxdbg: a header past memory")) as Count)
+end 'tableAt'
+
+// fits is whether count records of stride bytes from offset end within size.
+function fits(offset Count, count Count, stride Count, size Count) returns bool
+	let bytes = try count * stride otherwise return false
+	let finish = try offset + bytes otherwise return false
+	return finish <= size
+end 'fits'
+
+let hexDigits = "0123456789abcdef"
+
+let nibbleBits = 4 as Count
+
+let nibbleMask = 15 as Count
+
+// hexOf is the bytes as hexadecimal digits, two to a byte.
+export function hexOf(bytes ByteArray) returns String
+	var out = ByteArray.create(0)
+	for i in 0 upto bytes.count() 'bytes'
+		let b = bytes.get(i) as Count
+		out.push(hexDigits.byteAt(b shr nibbleBits))
+		out.push(hexDigits.byteAt(b and nibbleMask))
+	end 'bytes'
+	return String.from(out)
+end 'hexOf'

@@ -1,0 +1,709 @@
+// The assembler and the code unit: what codegen, the routines and the entry stub write instructions into, and what the
+// linker reads. The architecture's assembler (asm_x64.maxon, over the encoder of x64_gen.maxon) writes the instructions;
+// this is what every one leaves to the backend: labels, the fixups that the linker patches, each of a kind, and the
+// symbols a unit defines.
+
+// imm32Of is a size or an offset that an instruction holds in 32 bits.
+export function imm32Of(value Count) returns Imm32
+	return try value as Imm32 otherwise panic("backend: an offset past 2 GiB")
+end 'imm32Of'
+
+typealias StringOffsets = table.StringMap with Count
+
+typealias WordOffsets = table.IntMap with Count
+
+// vectorAlignment is the boundary a vector constant's piece starts on, which the aligned 16-byte load that reads it needs.
+let vectorAlignment = 16 as Count
+
+// LabelID is a label of the function or routine being written, an index into its Asm.
+export typealias LabelID = int(0 to 2147483647)
+
+// Label is a place in the code that a branch goes to. The uses of a label that is not bound yet are a chain through the
+// assembler's table of uses, which binding walks.
+type Label
+	var bound as bool
+	var pos as Count
+	// last is one past the index in the table of uses of the last use of the label before it was bound, and 0 for none.
+	var last as Count
+
+	static function make() returns Label
+		return Label{bound: false, pos: 0 as Count, last: 0 as Count}
+	end 'make'
+end 'Label'
+
+typealias LabelList = Array with Label
+
+// FixupKind is what a field that the link or a label fills in holds: on x64 a 32-bit offset from the field's end to
+// the target (rel32), in a branch, a call or a rip-relative operand; on arm64 a field of the instruction word at the
+// fixup, which holds the distance from the instruction in words, of b and bl (branch26) or of b.cond, cbz and cbnz
+// (branch19), the distance in pages of adrp (page21), or the low 12 bits of the target's address, as they are for an
+// add (pageOffset12), in words for the load or the store of a word (pageOffset12Word) and in 16 bytes for the load of a
+// vector (pageOffset12Vector). Two kinds are a label's alone: the distance in bytes of adr (adr21), and a doubleword of
+// the table of an indexed jump, which holds the target's distance from the start of the table, that a pass wrote the
+// negated place of the table's start in until the label is bound (tableOffset).
+export enum FixupKind
+	rel32
+	branch26
+	branch19
+	page21
+	pageOffset12
+	pageOffset12Word
+	pageOffset12Vector
+	adr21
+	tableOffset
+end 'FixupKind'
+
+// fixupKindOf is the kind with a number, its rawValue, which a unit kept by the build cache holds.
+function fixupKindOf(number Count) returns FixupKind
+	return match number 'number'
+		0 gives FixupKind.rel32
+		1 gives FixupKind.branch26
+		2 gives FixupKind.branch19
+		3 gives FixupKind.page21
+		4 gives FixupKind.pageOffset12
+		5 gives FixupKind.pageOffset12Word
+		6 gives FixupKind.pageOffset12Vector
+		7 gives FixupKind.adr21
+		8 gives FixupKind.tableOffset
+		default panic("backend: a kept unit holds a fixup of no kind")
+	end 'number'
+end 'fixupKindOf'
+
+// DataFixup is a reference of a kind to an offset of the data section, written at pos.
+export type DataFixup
+	export var kind as FixupKind
+	export var pos as Count
+	export var dataOffset as Count
+
+	export static function make(kind FixupKind, pos Count, dataOffset Count) returns DataFixup
+		return DataFixup{kind: kind, pos: pos, dataOffset: dataOffset}
+	end 'make'
+end 'DataFixup'
+
+export typealias DataFixupList = Array with DataFixup
+
+// ImportFixup is a reference of a kind to the import slot of a library function, by its name, written at pos. The link
+// gives a slot to each function that a live section calls, and to no other.
+export type ImportFixup
+	export var kind as FixupKind
+	export var pos as Count
+	export var name as String
+
+	export static function make(kind FixupKind, pos Count, name String) returns ImportFixup
+		return ImportFixup{kind: kind, pos: pos, name: name.clone()}
+	end 'make'
+end 'ImportFixup'
+
+export typealias ImportFixupList = Array with ImportFixup
+
+// SymbolFixup is a reference of a kind, written at pos, to a symbol that this unit or another one defines.
+export type SymbolFixup
+	export var kind as FixupKind
+	export var pos as Count
+	export var symbol as String
+
+	export static function make(kind FixupKind, pos Count, consumes symbol String) returns SymbolFixup
+		return SymbolFixup{kind: kind, pos: pos, symbol: symbol}
+	end 'make'
+end 'SymbolFixup'
+
+export typealias SymbolFixupList = Array with SymbolFixup
+
+// SymbolDef is a symbol that a unit defines and where: an offset in its code or in its data. A symbol is the text that
+// the unit's code and the link name it by, so a unit does not depend on the compile that made it.
+export type SymbolDef
+	export var symbol as String
+	export var offset as Count
+	// instance says the symbol is an instance of a generic function, which every unit that needs it defines, and the link
+	// keeps one of; any other symbol is defined once.
+	export var instance as bool
+
+	export static function make(consumes symbol String, offset Count, instance bool) returns SymbolDef
+		return SymbolDef{symbol: symbol, offset: offset, instance: instance}
+	end 'make'
+end 'SymbolDef'
+
+export typealias SymbolDefList = Array with SymbolDef
+
+// Asm is the code of a unit and the references in it that are not known until the link: what every architecture's
+// assembler writes into (asm_x64.maxon). A branch to a label not bound yet is a use in a table of its own, which the
+// label's binding patches by the use's kind, so that no field has to hold the chain of a label's uses.
+export type Asm
+	export var code as ByteArray
+	export var dataFixups as DataFixupList
+	export var importFixups as ImportFixupList
+	export var symbolFixups as SymbolFixupList
+	var labels as LabelList
+	// The uses of labels not bound yet: where each field is, its kind, and the use before it of the same label, one past
+	// its index, or 0 for none.
+	var useAt as project.CountList
+	var useKind as Array with FixupKind
+	var usePrevious as project.CountList
+	// relaxes says that the code being written is a function that the arm64 encoder writes again when one of its
+	// conditional branches goes past the reach of its field (encode_arm64.maxon), so such a branch is left unpatched and
+	// noted in farBranches, where it is no defect.
+	var relaxes as bool
+	var farBranches as project.CountList
+
+	export static function new() returns Asm
+		return Asm{code: ByteArray.create(0), dataFixups: DataFixupList.create(0), importFixups: ImportFixupList.create(0), symbolFixups: SymbolFixupList.create(0), labels: LabelList.create(0), useAt: project.CountList.create(0), useKind: Array.create(0), usePrevious: project.CountList.create(0), relaxes: false, farBranches: project.CountList.create(0)}
+	end 'new'
+
+	export function pos() returns Count
+		return code.count()
+	end 'pos'
+
+	// addDataFixup notes a field of a kind at at that refers to an offset of the data section.
+	function addDataFixup(mutates self, kind FixupKind, at Count, dataOffset Count)
+		dataFixups.push(DataFixup.make(kind, pos: at, dataOffset: dataOffset))
+	end 'addDataFixup'
+
+	// addSymbolFixup notes a field of a kind at at that refers to a symbol.
+	function addSymbolFixup(mutates self, kind FixupKind, at Count, symbol String)
+		symbolFixups.push(SymbolFixup.make(kind, pos: at, symbol: symbol.clone()))
+	end 'addSymbolFixup'
+
+	// addImportFixup notes a field of a kind at at that refers to the import slot of the library function of a name.
+	function addImportFixup(mutates self, kind FixupKind, at Count, name String)
+		importFixups.push(ImportFixup.make(kind, pos: at, name: name))
+	end 'addImportFixup'
+
+	// newLabel makes a label that stays valid until the next section starts.
+	export function newLabel(mutates self) returns LabelID
+		let id = try labels.count() as LabelID otherwise panic("a function has more labels than any code can name")
+		labels.push(Label.make())
+		return id
+	end 'newLabel'
+
+	// addLabelUse makes the field of a kind at at go to the label: now, if it is bound, and when it is otherwise.
+	function addLabelUse(mutates self, label LabelID, kind FixupKind, at Count)
+		let index = label as Count
+		if (try labels.get(index) otherwise panic("labels: index out of range")).bound 'bound'
+			let target = (try labels.get(index) otherwise panic("labels: index out of range")).pos
+			self.patchUse(kind, at: at, target: target)
+			return
+		end 'bound'
+		useAt.push(at)
+		useKind.push(kind)
+		usePrevious.push((try labels.get(index) otherwise panic("labels: index out of range")).last)
+		(try labels.get(index) otherwise panic("labels: index out of range")).last = useAt.count()
+	end 'addLabelUse'
+
+	// bind puts the label here and makes every branch that went to it before go here.
+	export function bind(mutates self, label LabelID)
+		let index = label as Count
+		let target = code.count()
+		var use = (try labels.get(index) otherwise panic("labels: index out of range")).last
+		while use != 0 'uses'
+			let at = use - 1
+			let kind = try useKind.get(at) otherwise panic("useKind: index out of range")
+			let field = try useAt.get(at) otherwise panic("useAt: index out of range")
+			self.patchUse(kind, at: field, target: target)
+			use = try usePrevious.get(at) otherwise panic("usePrevious: index out of range")
+		end 'uses'
+		(try labels.get(index) otherwise panic("labels: index out of range")).bound = true
+		(try labels.get(index) otherwise panic("labels: index out of range")).pos = target
+		(try labels.get(index) otherwise panic("labels: index out of range")).last = 0
+	end 'bind'
+
+	// patchUse makes the field of a kind at at go to target, or notes it in farBranches when it is a conditional branch
+	// of code that relaxes them and target is past its reach.
+	function patchUse(mutates self, kind FixupKind, at Count, target Count)
+		if kind == FixupKind.branch19 and relaxes and not arm64BranchReaches(kind, distance: distanceOf(at, target: target)) 'far'
+			farBranches.push(at)
+			return
+		end 'far'
+		patchLabelField(code, kind: kind, at: at, target: target)
+	end 'patchUse'
+
+	// writeTable writes the table of an indexed jump here, on a boundary of a doubleword, and binds the label of its start: a
+	// doubleword for each label of entries, the distance from the start of the table to where the label is bound.
+	export function writeTable(mutates self, table LabelID, entries Array with LabelID)
+		encodeInt3s(code, bytes: (imm32Bytes - code.count() mod imm32Bytes) mod imm32Bytes)
+		self.bind(table)
+		let negated = 0 - (code.count() as FullRangeInt)
+		for entry in entries 'entries'
+			writeImm32(code, value: try negated as Imm32 otherwise panic("backend: a table past 2 GiB"))
+			self.addLabelUse(entry, kind: FixupKind.tableOffset, at: lastField32(code))
+		end 'entries'
+	end 'writeTable'
+
+	// endLabels checks that every label of the section that ends was bound and every branch to one patched, and forgets
+	// them.
+	export function endLabels(mutates self)
+		for i in 0 upto labels.count() 'each'
+			if labels.get(i).last != 0 then panic("backend: a branch goes to a label that was never bound")
+		end 'each'
+		if farBranches.count() != 0 'far'
+			panic("backend: a conditional branch past the reach of its field that was not written again")
+		end 'far'
+		labels = LabelList.create(0)
+		useAt.clear()
+		useKind.clear()
+		usePrevious.clear()
+	end 'endLabels'
+
+	function dataFixupAt(at Count) returns borrowed DataFixup
+		return try dataFixups.get(at) otherwise panic("Asm.dataFixups: an index past the end")
+	end 'dataFixupAt'
+
+	function importFixupAt(at Count) returns borrowed ImportFixup
+		return try importFixups.get(at) otherwise panic("Asm.importFixups: an index past the end")
+	end 'importFixupAt'
+
+	function symbolFixupAt(at Count) returns borrowed SymbolFixup
+		return try symbolFixups.get(at) otherwise panic("Asm.symbolFixups: an index past the end")
+	end 'symbolFixupAt'
+end 'Asm'
+
+// patchLabelField makes the field of a kind at at of the code go to target, an offset of the same code.
+function patchLabelField(mutates code ByteArray, kind FixupKind, at Count, target Count)
+	match kind 'kind'
+		rel32 then patchRel32(code, at: at, target: target)
+		branch26 or
+		branch19 then arm64PatchBranch(code, kind: kind, at: at, distance: distanceOf(at, target: target))
+		adr21 then arm64PatchAdr(code, at: at, distance: distanceOf(at, target: target))
+		tableOffset then patchTableOffset(code, at: at, target: target)
+		page21 or
+		pageOffset12 or
+		pageOffset12Word or
+		pageOffset12Vector then panic("backend: a label of the code is the target of an address's page or its low bits, which only the link fills in")
+	end 'kind'
+end 'patchLabelField'
+
+// patchTableOffset adds target, an offset of the code, to the doubleword at at, which holds the negated offset of the start of
+// its table: the distance of the target from there.
+function patchTableOffset(mutates code ByteArray, at Count, target Count)
+	var word = 0 as Count
+	for i in 0 upto imm32Bytes 'bytes'
+		let index = try at + (imm32Bytes - 1 - i) otherwise panic("backend: a field is past the end of memory")
+		let byte = try code.get(index) otherwise panic("backend: a field is past the end of the code")
+		word = try word * byteValues + (byte as Count) otherwise panic("backend: a doubleword past 32 bits")
+	end 'bytes'
+	var stored = try word as FullRangeInt otherwise panic("backend: a doubleword past the word")
+	if word >= imm32Values / 2 then stored = stored - (imm32Values as FullRangeInt)
+	let sum = try stored + (try target as FullRangeInt otherwise panic("backend: a target past the word")) otherwise panic("backend: a table entry past the word")
+	patch32(code, at: at, value: try sum as Imm32 otherwise panic("backend: a table entry past 2 GiB"))
+end 'patchTableOffset'
+
+// distanceOf is how far target is from at, both offsets of one code, in bytes.
+function distanceOf(at Count, target Count) returns FullRangeInt
+	return try (target as FullRangeInt) - (at as FullRangeInt) otherwise panic("backend: a distance past the word")
+end 'distanceOf'
+
+// CodeSection is where a part of a unit's code begins, and where its fixups of each kind begin, which are in the order of
+// their positions, and the boundary the link starts it on: the code in it is aligned from its start, so it is aligned in
+// the image only on that boundary. preemptible says that the monitor may stop a green thread anywhere in it: it is the
+// program's code, which holds nothing of the thread it runs on, and not the runtime's or the compiler's own (README,
+// "Green threads").
+export type CodeSection
+	export var code as Count
+	export var symbolFixups as Count
+	export var dataFixups as Count
+	export var importFixups as Count
+	export var alignment as Count
+	export var preemptible as bool
+	// stackBytes is the most that the code of the section takes of the stack below its caller's stack pointer, not counting
+	// what the calls it makes take, when stackKnown: the frame of a compiled function and what it pushes for a call.
+	export var stackBytes as Count
+	export var stackKnown as bool
+
+	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, preemptible bool) returns CodeSection
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, preemptible: preemptible, stackBytes: 0, stackKnown: false}
+	end 'make'
+end 'CodeSection'
+
+export typealias CodeSectionList = Array with CodeSection
+
+// DataPointer is a word of the data that holds the address of other data of the same piece: the link writes the address,
+// and the loader moves it with the image.
+export type DataPointer
+	export var pos as Count
+	export var target as Count
+
+	export static function make(pos Count, target Count) returns DataPointer
+		return DataPointer{pos: pos, target: target}
+	end 'make'
+end 'DataPointer'
+
+export typealias DataPointerList = Array with DataPointer
+
+// StackDepthWord is a word of the data that the link fills in with the most of the stack that the calls of a function's code
+// may take below its stack pointer (__Raw.calleeStackDepth), the function named by its symbol.
+export type StackDepthWord
+	export var pos as Count
+	export var symbol as String
+
+	export static function make(pos Count, consumes symbol String) returns StackDepthWord
+		return StackDepthWord{pos: pos, symbol: symbol}
+	end 'make'
+end 'StackDepthWord'
+
+export typealias StackDepthWordList = Array with StackDepthWord
+
+// DataSection is the bytes of the executable's data: the strings that code names, the constants it reads and the globals
+// it reads.
+export type DataSection
+	export var bytes as ByteArray
+	var strings as StringOffsets
+	var literals as StringOffsets
+	// inlines are where the two words of a literal that holds its bytes in them are (runtime/inline.maxon).
+	var inlines as StringOffsets
+	// words are the offsets of the words that constants read into xmm registers are, by their bits.
+	var words as WordOffsets
+	// pieces are the offsets where each string, each constant and each reserved value begins, which the link keeps or
+	// drops whole.
+	export var pieces as project.CountList
+	// readOnly says, for each piece, that nothing ever writes it and it holds no address: the bytes of a literal and of a
+	// counted text, and a float constant's word, which the link puts in the image's read-only data.
+	export var readOnly as Array with bool
+	// wide says, for each piece, that it starts on a vectorAlignment boundary: a vector constant, which one aligned load reads.
+	export var wide as Array with bool
+	// vectors are the vector constants put there, their low and high words and where each is, each put there once.
+	var vectorLows as project.CountList
+	var vectorHighs as project.CountList
+	var vectorAts as project.CountList
+	// pointers are the words of the constants that hold addresses, in the order of their offsets.
+	export var pointers as DataPointerList
+	// depths are the words of the constants that the link fills in with a stack depth, in the order of their offsets.
+	export var depths as StackDepthWordList
+
+	export static function new() returns DataSection
+		return DataSection{bytes: ByteArray.create(0), strings: StringOffsets.new(), literals: StringOffsets.new(), inlines: StringOffsets.new(), words: WordOffsets.new(), pieces: project.CountList.create(0), readOnly: Array.create(0), wide: Array.create(0), vectorLows: project.CountList.create(0), vectorHighs: project.CountList.create(0), vectorAts: project.CountList.create(0), pointers: DataPointerList.create(0), depths: StackDepthWordList.create(0)}
+	end 'new'
+
+	// stackDepthOffset is where the word is that the link fills in with the stack depth of the calls of the function of a
+	// symbol, put there once however often it is asked for.
+	export function stackDepthOffset(mutates self, symbol String) returns Count
+		for i in 0 upto depths.count() 'known'
+			if depths.get(i).symbol == symbol then return depths.get(i).pos
+		end 'known'
+		let at = self.startPiece(true)
+		for _ in 0 upto wordBytes 'room'
+			bytes.push(0)
+		end 'room'
+		depths.push(StackDepthWord.make(at, symbol: symbol.clone()))
+		return at
+	end 'stackDepthOffset'
+
+	// startPiece begins a piece, aligned to a word, which is read-only (constant) or not, and gives its offset.
+	export function startPiece(mutates self, constant bool) returns Count
+		return self.startPieceOf(constant, onVectorBoundary: false)
+	end 'startPiece'
+
+	// startPieceOf begins a piece as startPiece does, which the link puts on a vectorAlignment boundary where onVectorBoundary.
+	function startPieceOf(mutates self, constant bool, onVectorBoundary bool) returns Count
+		self.align8()
+		let at = bytes.count()
+		pieces.push(at)
+		readOnly.push(constant)
+		wide.push(onVectorBoundary)
+		return at
+	end 'startPieceOf'
+
+	// vectorOffset is where the 16 bytes of a vector constant of the low and high words given are, in a read-only piece on a
+	// vectorAlignment boundary, put there once however often it is asked for.
+	export function vectorOffset(mutates self, low Count, high Count) returns Count
+		for i in 0 upto vectorAts.count() 'known'
+			if (try vectorLows.get(i) otherwise panic("vectorLows: index out of range")) == low and (try vectorHighs.get(i) otherwise panic("vectorHighs: index out of range")) == high then return vectorAts.get(i)
+		end 'known'
+		while bytes.count() mod vectorAlignment != 0 'pad'
+			bytes.push(0)
+		end 'pad'
+		let at = self.startPieceOf(true, onVectorBoundary: true)
+		pushU64(bytes, v: low)
+		pushU64(bytes, v: high)
+		vectorLows.push(low)
+		vectorHighs.push(high)
+		vectorAts.push(at)
+		return at
+	end 'vectorOffset'
+
+	export function align8(mutates self)
+		while bytes.count() mod wordBytes != 0 'pad'
+			bytes.push(0)
+		end 'pad'
+	end 'align8'
+
+	export function reserve(mutates self, size Count) returns Count
+		let at = self.startPiece(false)
+		for _ in 0 upto size 'zeros'
+			bytes.push(0)
+		end 'zeros'
+		return at
+	end 'reserve'
+
+	// wordOffset is where a word of the bits given is, put there once however often it is asked for.
+	export function wordOffset(mutates self, bits Count) returns Count
+		var knownSlot as Count
+		if words.find(bits, slot: knownSlot) 'foundKnown'
+			let at = words.valueAt(knownSlot)
+			return at
+		end 'foundKnown'
+		let at = self.startPiece(true)
+		for _ in 0 upto wordBytes 'room'
+			bytes.push(0)
+		end 'room'
+		var rest = bits
+		for i in 0 upto wordBytes 'bytes'
+			try bytes.set(addCounts(at, b: i), value: (rest mod byteValues) as Byte) otherwise panic("bytes: index out of range")
+			rest = rest / byteValues
+		end 'bytes'
+		words.insert(bits, value: at)
+		return at
+	end 'wordOffset'
+
+	// textOffset is where the bytes of a literal are, which a String's first word points at, put there once however often
+	// it is asked for: aligned to a word, so a word-at-a-time read of them stays in the piece. The empty literal takes a
+	// byte all the same, since its address, never 0, is what tells it from an empty place.
+	export function textOffset(mutates self, text String) returns Count
+		var knownSlot as Count
+		if literals.find(text, slot: knownSlot) 'foundKnown'
+			let at = literals.valueAt(knownSlot)
+			return at
+		end 'foundKnown'
+		let at = self.startPiece(true)
+		bytes.append(text.toByteArray())
+		if text.byteLength() == 0 then bytes.push(0)
+		literals.insert(text.clone(), value: at)
+		return at
+	end 'textOffset'
+
+	// inlineOffset is where the two words of a literal that holds its bytes in them are, first and second, put there once
+	// however often they are asked for: two loads make the literal where the moves of the words would take up to eight.
+	export function inlineOffset(mutates self, text String, first Count, second Count) returns Count
+		var knownSlot as Count
+		if inlines.find(text, slot: knownSlot) 'foundKnown'
+			let at = inlines.valueAt(knownSlot)
+			return at
+		end 'foundKnown'
+		let at = self.startPiece(true)
+		var word = first
+		for _ in 0 upto wordBytes 'first'
+			bytes.push((word mod byteValues) as Byte)
+			word = word / byteValues
+		end 'first'
+		word = second
+		for _ in 0 upto wordBytes 'second'
+			bytes.push((word mod byteValues) as Byte)
+			word = word / byteValues
+		end 'second'
+		inlines.insert(text.clone(), value: at)
+		return at
+	end 'inlineOffset'
+
+	// countedTextOffset is where a text is, as the length and then the bytes, which the entry stubs read themselves, put
+	// there once however often it is asked for.
+	export function countedTextOffset(mutates self, text String) returns Count
+		var knownSlot as Count
+		if strings.find(text, slot: knownSlot) 'foundKnown'
+			let at = strings.valueAt(knownSlot)
+			return at
+		end 'foundKnown'
+		let at = self.startPiece(true)
+		var length = text.byteLength()
+		for _ in 0 upto wordBytes 'length'
+			bytes.push((length mod byteValues) as Byte)
+			length = length / byteValues
+		end 'length'
+		bytes.append(text.toByteArray())
+		strings.insert(text.clone(), value: at)
+		return at
+	end 'countedTextOffset'
+
+	function readOnlyAt(at Count) returns borrowed bool
+		return try readOnly.get(at) otherwise panic("DataSection.readOnly: an index past the end")
+	end 'readOnlyAt'
+
+	function wideAt(at Count) returns borrowed bool
+		return try wide.get(at) otherwise panic("DataSection.wide: an index past the end")
+	end 'wideAt'
+end 'DataSection'
+
+// CodeUnit is the code and data of one module, of the routines of some types, or of the entry, with the symbols it defines.
+export type CodeUnit
+	export var asm as Asm
+	export var data as DataSection
+	// codeSymbols and dataSymbols are in the order the unit defined them. A symbol that is defined twice, and is not an
+	// instance of a generic, is found by the link, which meets every definition of every unit.
+	export var codeSymbols as SymbolDefList
+	export var dataSymbols as SymbolDefList
+	// sections are the parts of the code that the link keeps or drops whole, in order: a function or a routine each. A
+	// unit that starts none is one section, so its code may jump between its own symbols.
+	export var sections as CodeSectionList
+	// needed are the drop and copy routines this unit's code calls, in the order its code first does.
+	export var needed as RoutineSet
+	// preemptible is whether the sections it begins from now on are (CodeSection): none is until the unit's maker says
+	// that what it writes next is the program's own code.
+	export var preemptible as bool
+	// lines are where the code of each statement starts, of the functions whose IR kept spans (README, "Debug info"): a row
+	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose site field names the unit's inline
+	// sites, siteCallees and siteCalls, as an IR function's names its own. A row holds until the next; code that no
+	// statement made, such as a spill, is the code of the row before it.
+	export var lineOffsets as project.CountList
+	export var lineSpans as ir.SpanList
+	export var siteCallees as ast.StringList
+	export var siteCalls as ir.SpanList
+	// debugFrames and debugLocals are, of the same functions, the frame of each and where each of their locals is over the
+	// stretches of their code (locals.maxon), in the order the functions were written.
+	export var debugFrames as DebugFrameList
+	export var debugLocals as DebugLocalList
+	// siteBase is where the sites of the function being written start, less one; opensRows says that the next row starts the
+	// function, at rowStart, so that its prologue is the code of its first statement.
+	var siteBase as Count
+	var opensRows as bool
+	var rowStart as Count
+	var blockOpens as bool
+
+	export static function new() returns CodeUnit
+		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), siteBase: 0, opensRows: false, rowStart: 0, blockOpens: false}
+	end 'new'
+
+	// addSites makes the inline sites of the function to be written next, whose callees' link names are callees, the unit's.
+	export function addSites(mutates self, callees ast.StringList, sites ir.InlineSiteList)
+		siteBase = siteCallees.count()
+		for s in 0 upto sites.count() 'sites'
+			siteCallees.push((try callees.get(s) otherwise panic("callees: index out of range")).clone())
+			siteCalls.push(self.unitSpan(sites.get(s).call))
+		end 'sites'
+	end 'addSites'
+
+	// unitSpan is a span of the function being written with its site named among the unit's.
+	function unitSpan(s ir.Word) returns ir.Word
+		let site = ir.spanSite(s)
+		if s == ir.noSpan or site == ir.ownBody then return s
+		return ir.withSite(s, site: try siteBase + site otherwise panic("backend: an inline site past memory"))
+	end 'unitSpan'
+
+	// startRows starts the rows of a function whose code is written from here.
+	export function startRows(mutates self)
+		opensRows = true
+		blockOpens = false
+		rowStart = asm.pos()
+	end 'startRows'
+
+	// noteBlockStart says that an exit begins here, laid out away from the code that reaches it, so that the first span noted
+	// in it gets a row of its own even where the span is the one of the row before: control enters the exit there, which a
+	// statement that returns by two exits that follow each other has twice (a row that repeats the span of the one before is a
+	// line entry, sidecar.maxon).
+	export function noteBlockStart(mutates self)
+		blockOpens = true
+	end 'noteBlockStart'
+
+	// noteSpan says that the code written from at on is the span's, of the function being written: a row where it differs
+	// from the row before, the first at the function's start, and one in place of a row at at, whose code was none.
+	export function noteSpan(mutates self, span ir.Word, at Count)
+		if span == ir.noSpan then return
+		let s = self.unitSpan(span)
+		let opened = blockOpens
+		blockOpens = false
+		if opensRows 'first'
+			opensRows = false
+			lineOffsets.push(rowStart)
+			lineSpans.push(s)
+			return
+		end 'first'
+		let last = try lineOffsets.count() - 1 otherwise panic("backend: a row after none")
+		if (try lineSpans.get(last) otherwise panic("lineSpans: index out of range")) == s and not opened then return
+		if (try lineOffsets.get(last) otherwise panic("lineOffsets: index out of range")) == at 'empty'
+			try lineSpans.set(last, value: s) otherwise panic("lineSpans: index out of range")
+			if last > 0 'merge'
+				let before = try lineSpans.get(prevCount(last)) otherwise panic("backend: a row before the first")
+				if before == s and not opened 'same'
+					_ = try lineSpans.pop() otherwise panic("backend: a row after none")
+					_ = try lineOffsets.pop() otherwise panic("backend: a row after none")
+				end 'same'
+			end 'merge'
+			return
+		end 'empty'
+		lineOffsets.push(at)
+		lineSpans.push(s)
+	end 'noteSpan'
+
+	export function defineCode(mutates self, symbol String)
+		codeSymbols.push(SymbolDef.make(symbol.clone(), offset: asm.pos(), instance: false))
+	end 'defineCode'
+
+	// defineFunction defines the code of a function by its link name.
+	export function defineFunction(mutates self, symbol String, instance bool)
+		codeSymbols.push(SymbolDef.make(symbol.clone(), offset: asm.pos(), instance: instance))
+	end 'defineFunction'
+
+	// beginSection starts a part of the code that the link keeps only if the entry reaches it. Code in it reaches other
+	// sections only through symbols.
+	export function beginSection(mutates self)
+		asm.endLabels()
+		sections.push(CodeSection.make(asm.pos(), symbolFixups: asm.symbolFixups.count(), dataFixups: asm.dataFixups.count(), importFixups: asm.importFixups.count(), alignment: functionAlignment, preemptible: preemptible))
+	end 'beginSection'
+
+	// setSectionStack says how much of the stack the code of the section begun last takes below its caller's stack pointer.
+	export function setSectionStack(mutates self, bytes Count)
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).stackBytes = bytes
+		(try sections.get(last) otherwise panic("sections: index out of range")).stackKnown = true
+	end 'setSectionStack'
+
+	// sectionOffset is how far the code written next is from the start of the section begun last.
+	function sectionOffset() returns Count
+		return try asm.pos() - (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).code otherwise panic("backend: code before its section")
+	end 'sectionOffset'
+
+	// rewindSection forgets the code, the references and the labels of the section begun last, so that it can be written
+	// again.
+	function rewindSection(mutates self)
+		let s = (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).clone()
+		asm.code.truncate(s.code)
+		asm.symbolFixups.truncate(s.symbolFixups)
+		asm.dataFixups.truncate(s.dataFixups)
+		asm.importFixups.truncate(s.importFixups)
+		asm.endLabels()
+		while lineOffsets.count() > 0 and lineOffsets.get(lineOffsets.count() - 1) >= s.code 'rows'
+			_ = lineOffsets.pop()
+			try lineSpans.pop() otherwise panic("backend: no row")
+		end 'rows'
+	end 'rewindSection'
+
+	// alignSection has the link start the section begun last on a boundary, which its code was placed from.
+	function alignSection(mutates self, alignment Count)
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).alignment = maxOf((try sections.get(last) otherwise panic("sections: index out of range")).alignment, b: alignment)
+	end 'alignSection'
+
+	function lastSection() returns Count
+		return try sections.count() - 1 otherwise panic("backend: code outside a section")
+	end 'lastSection'
+
+	export function defineData(mutates self, symbol String, size Count)
+		dataSymbols.push(SymbolDef.make(symbol.clone(), offset: data.reserve(size), instance: false))
+	end 'defineData'
+
+	// defineSharedData reserves data that every unit that names it defines, of which the link keeps one, as it does of an
+	// instance: the address is what names the thing, whichever unit's is kept.
+	export function defineSharedData(mutates self, symbol String, size Count)
+		dataSymbols.push(SymbolDef.make(symbol.clone(), offset: data.reserve(size), instance: true))
+	end 'defineSharedData'
+
+	// defineDatum lays out a constant as a piece of the data, which every unit that reads it defines and the link keeps one
+	// of, as it does of an instance.
+	export function defineDatum(mutates self, d ir.Datum)
+		dataSymbols.push(SymbolDef.make(d.symbol.clone(), offset: layOutDatum(data, d: d), instance: true))
+	end 'defineDatum'
+
+	function codeSymbolAt(at Count) returns borrowed SymbolDef
+		return try codeSymbols.get(at) otherwise panic("CodeUnit.codeSymbols: an index past the end")
+	end 'codeSymbolAt'
+
+	function lineSpanAt(at Count) returns borrowed ir.Word
+		return try lineSpans.get(at) otherwise panic("CodeUnit.lineSpans: an index past the end")
+	end 'lineSpanAt'
+
+	function siteCalleeAt(at Count) returns borrowed String
+		return try siteCallees.get(at) otherwise panic("CodeUnit.siteCallees: an index past the end")
+	end 'siteCalleeAt'
+
+	function siteCallAt(at Count) returns borrowed ir.Word
+		return try siteCalls.get(at) otherwise panic("CodeUnit.siteCalls: an index past the end")
+	end 'siteCallAt'
+end 'CodeUnit'
+
+export typealias UnitList = Array with CodeUnit

@@ -79,8 +79,9 @@ end 'compute'
 function main() returns ExitCode
 	let p = async compute()
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -106,8 +107,9 @@ function main() returns ExitCode
 	let b = async twenty()
 	let ra = await a
 	let rb = await b
-	return (ra + rb) as ExitCode
+	return try (ra + rb) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -120,7 +122,7 @@ A spawn/await chain threads a value through two green threads.
 
 function inc(x Integer) returns Integer
 	Scheduler.yield()
-	return x + 1
+	return try x + 1 otherwise panic("out of range")
 end 'inc'
 
 function main() returns ExitCode
@@ -128,8 +130,9 @@ function main() returns ExitCode
 	let r1 = await p1
 	let p2 = async inc(r1)
 	let r2 = await p2
-	return r2 as ExitCode
+	return try r2 as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -142,14 +145,15 @@ A scalar argument is spilled into the green thread's argument buffer and read ba
 
 function sixtimes(x Integer) returns Integer
 	Scheduler.yield()
-	return x * 6
+	return try x * 6 otherwise panic("out of range")
 end 'sixtimes'
 
 function main() returns ExitCode
 	let p = async sixtimes(7)
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -162,14 +166,15 @@ Several scalar arguments (positional first, then labelled) fill the argument buf
 
 function combine(a Integer, b Integer, c Integer) returns Integer
 	Scheduler.yield()
-	return a + b * c
+	return try a + b * c otherwise panic("out of range")
 end 'combine'
 
 function main() returns ExitCode
 	let p = async combine(2, b: 4, c: 10)
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -181,6 +186,7 @@ A `float` argument handed to a parameter the callee only reads travels in the th
 which the trampoline loads into the float argument registers.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 function half(x Real) returns Integer
@@ -190,7 +196,7 @@ end 'half'
 
 function main() returns ExitCode
 	let p = async half(84.0)
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -203,12 +209,13 @@ slot 0 and the second integer is integer slot 1. Every argument carries a distin
 the wrong register shows in the total.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 function weigh(a Integer, x Real, b Integer, y Real, c Integer) returns Integer
 	Scheduler.yield()
-	let wholes = (trunc(x) as Integer) * 1000 + (trunc(y) as Integer) * 10000
-	return a + b * 10 + c * 100 + wholes
+	let wholes = try (trunc(x) as Integer) * 1000 + (trunc(y) as Integer) * 10000 otherwise panic("out of range")
+	return try a + b * 10 + c * 100 + wholes otherwise panic("out of range")
 end 'weigh'
 
 function main() returns ExitCode
@@ -229,6 +236,7 @@ An integer handed to a `float` parameter is converted at the spawn, as an ordina
 float argument region holds a double.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 function half(x Real) returns Integer
@@ -238,7 +246,7 @@ end 'half'
 
 function main() returns ExitCode
 	let p = async half(84)
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -249,9 +257,10 @@ end 'main'
 `x` is read and travels in float slot 0; `y` is reassigned, so its cell address travels in integer slot 0.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
-function blend(x Real, y mutable Real) returns Integer
+function blend(x Real, mutates y Real) returns Integer
 	Scheduler.yield()
 	y = y + x
 	return trunc(y)
@@ -260,7 +269,7 @@ end 'blend'
 function main() returns ExitCode
 	var y = 40.5 as Real
 	let p = async blend(1.5, y: y)
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -272,9 +281,10 @@ The same spawn, with a callee that reassigns its parameter: the argument rides a
 the cell is one integer word whatever it holds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
-function half(x mutable Real) returns Integer
+function half(mutates x Real) returns Integer
 	Scheduler.yield()
 	x = x / 2.0
 	return trunc(x)
@@ -283,7 +293,7 @@ end 'half'
 function main() returns ExitCode
 	var x = 84.0 as Real
 	let p = async half(x)
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -291,6 +301,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-value-held-at-an-interface-type-rides-two-integer-slots -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 A value held at an interface type, handed to a parameter the callee only reads, travels as two words: the
 value in its integer slot and its witness table in the integer slot after the declared arguments.
 ```maxon
@@ -331,6 +342,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-concrete-conformer-is-widened-to-an-interface-parameter-at-the-spawn -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 The spawn names the witness table of the conformer the argument widens through.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -370,10 +382,12 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-argument-shares-the-files-with-floats-and-integers -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 The witness table takes the integer slot after the last integer argument, the float between them takes
 float slot 0, and the callee reads all four.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 interface Shape
@@ -415,6 +429,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-cancelled-spawn-releases-its-interface-argument -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 A spawn dropped before it runs gives back the reference it took to the interface value, through the witness
 table stored beside it. The run is leak-free.
 ```maxon
@@ -456,6 +471,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-argument-past-the-last-register-rides-the-thread-stack -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Five integers and an interface value need seven integer slots: the value takes the sixth and its witness
 table the seventh, which is past the six integer argument registers x64 passes and so rides the new thread's
 stack.
@@ -508,7 +524,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function weigh(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer) returns Integer
 	Scheduler.yield()
-	return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000 + h * 10000000
+	return try a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000 + h * 10000000 otherwise panic("out of range")
 end 'weigh'
 
 function main() returns ExitCode
@@ -525,6 +541,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.ten-integer-arguments-spill-onto-the-thread-stack -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Ten integers overflow both targets' integer argument registers. The overflow words are copied onto the new
 thread's stack in the order the callee reads them.
 ```maxon
@@ -549,9 +566,11 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.ten-float-arguments-spill-onto-the-thread-stack -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 The same with ten floats: six or eight ride the float argument registers and the rest the stack.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 function weigh(a Real, b Real, c Real, d Real, e Real, f Real, g Real, h Real, i Real, j Real) returns Integer
@@ -575,11 +594,13 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.integers-floats-and-interface-values-past-both-register-files -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Ten integers, ten floats and two interface values: integers and floats overflow their own files
 independently, the overflow shares one run of stack words in argument order, and both witness tables are
 hidden integer arguments after the declared ones.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 interface Shape
@@ -617,6 +638,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.managed-arguments-past-the-registers-are-released-by-the-thread -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Ten strings: the ones past the argument registers sit on the new thread's stack, and the thread's own copy of
 each is given back after the await. The run is leak-free.
 ```maxon
@@ -641,10 +663,12 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-cancelled-spawn-releases-the-arguments-it-holds-past-the-registers -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 A spawn dropped before it runs gives back the strings, the interface value and the argument image alike. The
 run is leak-free.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 interface Shape
@@ -680,12 +704,13 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.parameters-the-callee-reassigns-ride-cells-past-the-registers -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Two parameters past the eighth argument are reassigned, so their cell addresses travel on the stack on both
 targets, and the coroutine owns the cells.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function bump(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, i mutable Integer, j mutable Integer) returns Integer
+function bump(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, mutates i Integer, mutates j Integer) returns Integer
 	Scheduler.yield()
 	i = i + 100
 	j = j + 200
@@ -708,6 +733,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-value-and-its-witness-both-ride-the-thread-stack -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Nine integers put the interface value on the stack on both targets, and its witness table follows it there.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -747,6 +773,7 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.stack-arguments-survive-a-stack-grow-before-the-callee-reads-them -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 The callee recurses far past the seed stack before it reads its last arguments, so the stack is relocated
 with the overflow words still on it.
 ```maxon
@@ -756,7 +783,6 @@ function deep(n Integer) returns Integer
 	if n == 0 'bottom'
 		return 0
 	end 'bottom'
-
 	return 1 + deep(n - 1)
 end 'deep'
 
@@ -785,21 +811,19 @@ instance they fix.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	Scheduler.yield()
-
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-
-	return b
+	return b.clone()
 end 'larger'
 
 function main() returns ExitCode
 	let p = async larger(30 as Integer, b: 42)
 	let q = async larger("ab", b: "cd")
 	print("{await q}\n")
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -821,14 +845,15 @@ end 'leaf'
 function middle() returns Integer
 	let inner = async leaf()
 	let got = await inner
-	return got + 22
+	return try got + 22 otherwise panic("out of range")
 end 'middle'
 
 function main() returns ExitCode
 	let p = async middle()
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -846,8 +871,9 @@ end 'answer'
 
 function main() returns ExitCode
 	let r = await async answer()
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -870,6 +896,7 @@ function main() returns ExitCode
 	p.cancel()
 	return 7
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -877,6 +904,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-scheduler.await-loop-bounded -->
+<!-- native: its interpreted run takes 11.7 s, beyond the 10 s run deadline -->
 A spawn/await loop stays bounded: each completed thread's record keeps its stack when it is still the
 current seed size, so the next spawn takes record and stack together from the free list, and a stack the
 relocating morestack resized is returned to the stack pool as its runner finishes with the thread. 5000 iterations
@@ -898,11 +926,12 @@ function main() returns ExitCode
 	while i < 5000 'loop'
 		let p = async noop()
 		let r = await p
-		acc = acc + r
+		acc = try acc + r otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return acc as ExitCode
+	return try acc as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -920,7 +949,7 @@ short-circuit to the PRIOR result without ever running the new thread — a wron
 
 function dbl(x Integer) returns Integer
 	Scheduler.yield()
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'dbl'
 
 function main() returns ExitCode
@@ -929,11 +958,12 @@ function main() returns ExitCode
 	while i <= 5 'loop'
 		let p = async dbl(i)
 		let r = await p
-		acc = acc + r
+		acc = try acc + r otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return acc as ExitCode
+	return try acc as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -951,7 +981,7 @@ answer).
 
 function w(x Integer) returns Integer
 	Scheduler.yield()
-	return x * 10
+	return try x * 10 otherwise panic("out of range")
 end 'w'
 
 function main() returns ExitCode
@@ -963,8 +993,9 @@ function main() returns ExitCode
 	let r3 = await p3
 	let r4 = await p4
 	let r1 = await p1
-	return (r1 + r2 + r3 + r4) as ExitCode
+	return try (r1 + r2 + r3 + r4) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -999,11 +1030,11 @@ function threadA() returns Integer
 	let a8 = 9.5
 	let a9 = 10.5
 	sleep(4)
-	let s1 = trunc(a0) + trunc(a1) + trunc(a2) + trunc(a3) + trunc(a4)
-	let s2 = trunc(a5) + trunc(a6) + trunc(a7) + trunc(a8) + trunc(a9)
+	let s1 = try trunc(a0) + trunc(a1) + trunc(a2) + trunc(a3) + trunc(a4) otherwise panic("out of range")
+	let s2 = try trunc(a5) + trunc(a6) + trunc(a7) + trunc(a8) + trunc(a9) otherwise panic("out of range")
 	sleep(4)
-	let s3 = trunc(a0 * 2.0) + trunc(a9 * 2.0)
-	return s1 + s2 + s3
+	let s3 = try trunc(a0 * 2.0) + trunc(a9 * 2.0) otherwise panic("out of range")
+	return try s1 + s2 + s3 otherwise panic("out of range")
 end 'threadA'
 
 function threadB() returns Integer
@@ -1018,11 +1049,11 @@ function threadB() returns Integer
 	let b8 = 900.5
 	let b9 = 1000.5
 	sleep(2)
-	let t1 = trunc(b0) + trunc(b1) + trunc(b2) + trunc(b3) + trunc(b4)
-	let t2 = trunc(b5) + trunc(b6) + trunc(b7) + trunc(b8) + trunc(b9)
+	let t1 = try trunc(b0) + trunc(b1) + trunc(b2) + trunc(b3) + trunc(b4) otherwise panic("out of range")
+	let t2 = try trunc(b5) + trunc(b6) + trunc(b7) + trunc(b8) + trunc(b9) otherwise panic("out of range")
 	sleep(2)
-	let t3 = trunc(b0 * 2.0) + trunc(b9 * 2.0)
-	return t1 + t2 + t3
+	let t3 = try trunc(b0 * 2.0) + trunc(b9 * 2.0) otherwise panic("out of range")
+	return try t1 + t2 + t3 otherwise panic("out of range")
 end 'threadB'
 
 function main() returns ExitCode
@@ -1032,12 +1063,13 @@ function main() returns ExitCode
 	let pb = async threadB()
 	let ra = await pa
 	let rb = await pb
-	let mine = trunc(m0) + trunc(m1)
+	let mine = try trunc(m0) + trunc(m1) otherwise panic("out of range")
 	if ra == 79 and rb == 7702 and mine == 33 'ok'
 		return 0
 	end 'ok'
 	return 9
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1064,7 +1096,7 @@ function scale(x Real, depth Integer) returns Integer
 	if depth == 0 'base'
 		return trunc(x) as Integer
 	end 'base'
-	return (trunc(x) as Integer) + scale(x * 2.0, depth: depth - 1)
+	return try (trunc(x) as Integer) + scale(x * 2.0, depth: try depth - 1 otherwise panic("out of range")) otherwise panic("out of range")
 end 'scale'
 
 function sweep() returns Integer
@@ -1073,31 +1105,29 @@ function sweep() returns Integer
 	if d0 != 20 'bad0'
 		return 1
 	end 'bad0'
-
 	let d1 = scale(20.0, depth: 1)
 	if d1 != 60 'bad1'
 		return 2
 	end 'bad1'
-
 	let d2 = scale(20.0, depth: 2)
 	if d2 != 140 'bad2'
 		return 3
 	end 'bad2'
-
 	let d3 = scale(20.0, depth: 3)
 	if d3 != 300 'bad3'
 		return 4
 	end 'bad3'
-
 	return 0
 end 'sweep'
 
 function main() returns ExitCode
 	let p = async sweep()
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -1115,11 +1145,11 @@ recursion runs while `a >= 1.0` from 6.0 down to 0.0 — seven levels, 105. A de
 recursion at the first level (15); a destroyed xmm1–5 drops that register's term from every level.
 ```maxon
 function six(a Real, b Real, c Real, d Real, e Real, f Real) returns Integer
-	let sum = (trunc(b) + trunc(c) + trunc(d) + trunc(e) + trunc(f)) as Integer
+	let sum = try (trunc(b) + trunc(c) + trunc(d) + trunc(e) + trunc(f)) as Integer otherwise panic("out of range")
 	if a < 1.0 'base'
 		return sum
 	end 'base'
-	return sum + six(a - 1.0, b: b, c: c, d: d, e: e, f: f)
+	return try sum + six(a - 1.0, b: b, c: c, d: d, e: e, f: f) otherwise panic("out of range")
 end 'six'
 
 function fpArgs() returns Integer
@@ -1135,7 +1165,9 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -1161,7 +1193,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function square(n Integer) returns Integer
 	Scheduler.yield()
-	return n * n
+	return try n * n otherwise panic("out of range")
 end 'square'
 
 function main() returns ExitCode
@@ -1169,7 +1201,7 @@ function main() returns ExitCode
 	var i = 0 as Integer
 	while i < 200 'rounds'
 		let p = async square(i)
-		sum = sum + await p
+		sum = try sum + await p otherwise panic("out of range")
 		i = i + 1
 	end 'rounds'
 	print("sum={sum} recycled={Scheduler.counters().recycledThreads}\n")
@@ -1184,6 +1216,7 @@ sum=2646700 recycled=199
 ```
 
 <!-- test: async-scheduler.gt-recycle-a-hundred-returned-records-serve-the-next-hundred-spawns -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 <!-- procs: 1 -->
 **EVERY RECORD GIVEN BACK IS THERE FOR THE NEXT SPAWN.** A hundred threads are all outstanding before any is
 awaited, so no spawn in the first wave can reuse anything, and all hundred records are given back together.
@@ -1203,7 +1236,9 @@ Every one of the second wave's hundred spawns is served from a list, so a record
 reads below 100.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function twice(n Integer) returns Integer

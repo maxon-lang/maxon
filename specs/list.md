@@ -98,7 +98,7 @@ Elements are iterated front to back. Iteration uses a cached cursor on the under
 ```maxon
 function main() returns ExitCode
 	let list = List from [10, 20, 30]
-	return list.count()
+	return try list.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -108,6 +108,7 @@ end 'main'
 <!-- test: basic.empty -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
@@ -144,12 +145,13 @@ end 'main'
 <!-- test: basic.first-empty -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
 	let list = IntList.create()
 	let f = try list.first() otherwise 99
-	return f
+	return try f as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -159,12 +161,13 @@ end 'main'
 <!-- test: basic.last-empty -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
 	let list = IntList.create()
 	let l = try list.last() otherwise 99
-	return l
+	return try l as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -174,13 +177,14 @@ end 'main'
 <!-- test: prepend.single -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
-	let list = IntList.create()
+	var list = IntList.create()
 	list.prepend(42)
 	let f = try list.first() otherwise 0
-	return f
+	return try f as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -190,10 +194,11 @@ end 'main'
 <!-- test: prepend.multiple -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
-	let list = IntList.create()
+	var list = IntList.create()
 	list.prepend(3)
 	list.prepend(2)
 	list.prepend(1)
@@ -217,13 +222,14 @@ end 'main'
 <!-- test: append.single -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
-	let list = IntList.create()
+	var list = IntList.create()
 	list.append(42)
 	let f = try list.first() otherwise 0
-	return f
+	return try f as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -233,10 +239,11 @@ end 'main'
 <!-- test: append.multiple -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
-	let list = IntList.create()
+	var list = IntList.create()
 	list.append(1)
 	list.append(2)
 	list.append(3)
@@ -287,7 +294,7 @@ end 'main'
 function main() returns ExitCode
 	let list = List from [10, 20, 30]
 	let v = (try list.get(5) otherwise 99) as FullRangeInt
-	return v as ExitCode
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -297,7 +304,7 @@ end 'main'
 <!-- test: insert.at-beginning -->
 ```maxon
 function main() returns ExitCode
-	let list = List from [20, 30]
+	var list = List from [20, 30]
 	try list.insert(0, value: 10) otherwise 'err'
 		return 1
 	end 'err'
@@ -322,7 +329,7 @@ end 'main'
 <!-- test: insert.at-middle -->
 ```maxon
 function main() returns ExitCode
-	let list = List from [10, 30]
+	var list = List from [10, 30]
 	try list.insert(1, value: 20) otherwise 'err'
 		return 1
 	end 'err'
@@ -347,7 +354,7 @@ end 'main'
 <!-- test: insert.at-end -->
 ```maxon
 function main() returns ExitCode
-	let list = List from [10, 20]
+	var list = List from [10, 20]
 	try list.insert(2, value: 30) otherwise 'err'
 		return 1
 	end 'err'
@@ -377,7 +384,7 @@ unchanged, rather than clamp the index to the tail and grow the list.
 
 ```maxon
 function main() returns ExitCode
-	let list = List from [10]
+	var list = List from [10]
 	try list.insert(5, value: 99) otherwise 'oob'
 		print("threw\n")
 		print("{list.count()}\n")
@@ -398,7 +405,7 @@ threw
 <!-- test: remove-first -->
 ```maxon
 function main() returns ExitCode
-	let list = List from [10, 20, 30]
+	var list = List from [10, 20, 30]
 	let removed = (try list.removeFirst() otherwise 0) as FullRangeInt
 	print("{removed}\n")
 	print("{list.count()}\n")
@@ -419,7 +426,7 @@ end 'main'
 <!-- test: remove-last -->
 ```maxon
 function main() returns ExitCode
-	let list = List from [10, 20, 30]
+	var list = List from [10, 20, 30]
 	let removed = (try list.removeLast() otherwise 0) as FullRangeInt
 	print("{removed}\n")
 	print("{list.count()}\n")
@@ -440,7 +447,7 @@ end 'main'
 <!-- test: remove.at-index -->
 ```maxon
 function main() returns ExitCode
-	let list = List from [10, 20, 30, 40]
+	var list = List from [10, 20, 30, 40]
 	let removed = (try list.remove(1) otherwise 0) as FullRangeInt
 	print("{removed}\n")
 	print("{list.count()}\n")
@@ -486,18 +493,19 @@ end 'main'
 <!-- test: iteration.large-list -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
-	let list = IntList.create()
+	var list = IntList.create()
 	for i in 1 to 100 'build'
 		list.append(i)
 	end 'build'
 	var sum = 0 as Integer
 	for item in list 'loop'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'loop'
-	return sum - 5050
+	return try sum - 5050 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -510,11 +518,11 @@ function main() returns ExitCode
 	let list = List from [1, 2, 3]
 	var sum1 = 0 as FullRangeInt
 	for item in list 'loop1'
-		sum1 = sum1 + item
+		sum1 = try sum1 + item otherwise panic("out of range")
 	end 'loop1'
 	var sum2 = 0 as FullRangeInt
 	for item in list 'loop2'
-		sum2 = sum2 + item
+		sum2 = try sum2 + item otherwise panic("out of range")
 	end 'loop2'
 	if sum1 == sum2 'check'
 		return 0
@@ -529,10 +537,11 @@ end 'main'
 <!-- test: mixed-operations -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
-	let list = IntList.create()
+	var list = IntList.create()
 	list.append(2)
 	list.append(3)
 	list.prepend(1)
@@ -565,7 +574,7 @@ end 'main'
 typealias StringList = List with String
 
 function main() returns ExitCode
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("hello")
 	list.append("world")
 	let f = try list.first() otherwise "none"
@@ -586,7 +595,7 @@ world
 <!-- test: clear -->
 ```maxon
 function main() returns ExitCode
-	let list = List from [1, 2, 3]
+	var list = List from [1, 2, 3]
 	list.clear()
 	if list.isEmpty() 'check'
 		return 0
@@ -603,7 +612,7 @@ end 'main'
 typealias StringList = List with String
 
 function testRemove()
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("hello world!!!!!!!!!!!!!!")
 	list.append("goodbye world!!!!!!!!!!!!!")
 	let removed = try list.removeFirst() otherwise "none"
@@ -629,7 +638,7 @@ hello world!!!!!!!!!!!!!!
 typealias StringList = List with String
 
 function testRemove() returns String
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("hello world!!!!!!!!!!!!!!")
 	list.append("goodbye world!!!!!!!!!!!!!")
 	return try list.removeFirst() otherwise "none"
@@ -653,7 +662,7 @@ hello world!!!!!!!!!!!!!!
 typealias StringList = List with String
 
 function testClear()
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("alpha string!!!!!!!!!!!!!!!")
 	list.append("beta string!!!!!!!!!!!!!!!!")
 	list.append("gamma string!!!!!!!!!!!!!!!")
@@ -677,12 +686,12 @@ end 'main'
 ```maxon
 typealias StringList = List with String
 
-function clearList(list StringList)
+function clearList(mutates list StringList)
 	list.clear()
 end 'clearList'
 
 function main() returns ExitCode
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("alpha string!!!!!!!!!!!!!!!")
 	list.append("beta string!!!!!!!!!!!!!!!!")
 	list.append("gamma string!!!!!!!!!!!!!!!")
@@ -706,14 +715,14 @@ across a function boundary as much as inside one.
 ```maxon
 typealias StringList = List with String
 
-function clearList(list StringList) returns String
-	let val = try list.first() otherwise "none"
+function clearList(mutates list StringList) returns String
+	let val = (try list.first() otherwise "none").clone()
 	list.clear()
-	return val
+	return val.clone()
 end 'clearList'
 
 function main() returns ExitCode
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("hello world {40 + 2}!!!!!!!!!!!!!!")
 	let result = clearList(list)
 	print("{result}\n")
@@ -735,14 +744,14 @@ parameter. The route to the `clear()` changes nothing, because the safety was es
 ```maxon
 typealias StringList = List with String
 
-function clearList(list StringList)
+function clearList(mutates list StringList)
 	list.clear()
 end 'clearList'
 
 function main() returns ExitCode
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("hello world {40 + 2}!!!!!!!!!!!!!!")
-	let val = try list.first() otherwise "none"
+	let val = (try list.first() otherwise "none").clone()
 	clearList(list)
 	print("{val}\n")
 	return 0
@@ -765,9 +774,9 @@ immortal record no `clear()` could free.
 typealias StringList = List with String
 
 function main() returns ExitCode
-	let list = StringList.create()
+	var list = StringList.create()
 	list.append("hello world {40 + 2}!!!!!!!!!!!!!!")
-	let val = try list.first() otherwise "none"
+	let val = (try list.first() otherwise "none").clone()
 	list.clear()
 	print("{val}\n")
 	return 0
@@ -789,6 +798,7 @@ the walked node is double-freed (the self-hosted `rewriteUnresolvedOpsPerFunctio
 over-release). Summing every element via `get(i)` in a loop must complete cleanly.
 ```maxon
 typealias N = int(0 to u64.max)
+
 typealias NList = List with N
 
 function walkSum(list NList, n N) returns N
@@ -796,14 +806,14 @@ function walkSum(list NList, n N) returns N
 	var i = 0 as N
 	while i < n 'loop'
 		let v = try list.get(i as ElementIndex) otherwise panic("oob")
-		sum = sum + v
+		sum = try sum + v otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	return sum
 end 'walkSum'
 
 function main() returns ExitCode
-	let list = NList.create()
+	var list = NList.create()
 	var k = 0 as N
 	while k < 12 'build'
 		list.append(k * 10)
@@ -822,6 +832,7 @@ sum=660
 ```
 
 <!-- test: memory.mutating-the-list-inside-for-in-ends-the-loop -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### Clearing a list from inside `for … in` ends the walk
 ⭐ **`l.clear()` UNDER A LIVE WALK COMPILES.** `l` is a `var`, and `clear` is an ordinary mutating method
 on it; the loop holds its own reference to the list it walks.
@@ -832,6 +843,7 @@ successor and the loop simply ends: the first element prints, the `clear()` take
 is 0. **Exit 0, no leak, no fault.**
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntList = List with Int
 
 function main() returns ExitCode
@@ -875,14 +887,14 @@ type Point
 	export var y as Int
 
 	static function at(x Int, y Int) returns Self
-		return Self { x: x, y: y }
+		return Self{x: x, y: y}
 	end 'at'
 end 'Point'
 
 typealias PointList = List with Point
 
 function main() returns ExitCode
-	let l = PointList.create()
+	var l = PointList.create()
 	l.append(Point.at(3, y: 4))
 	l.append(Point.at(5, y: 6))
 	let p = try l.first() otherwise Point.at(0, y: 0)
@@ -921,10 +933,13 @@ error E3008: <fragment>:13:10: typealias 'Readings' is not exported
 ```
 
 <!-- test: from-an-array-variable-keeps-order-and-duplicates -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 An alias head takes any array of its element type as the source of `from`; the list keeps the array's order and its repeats.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
+
 typealias CodeList = List with Code
 
 function main() returns ExitCode
@@ -932,6 +947,7 @@ function main() returns ExitCode
 	codes.push(30)
 	codes.push(10)
 	codes.push(30)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = CodeList from codes
 	print("{list.count()}\n")
 	for item in list 'loop'
@@ -951,9 +967,11 @@ end 'main'
 ```
 
 <!-- test: from-a-call-result-infers-the-element -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A bare `List` head takes its element type from the array a call returns.
 ```maxon
 typealias Code = int(0 to 100)
+
 typealias Codes = Array with Code
 
 function makeCodes() returns Codes
@@ -964,6 +982,7 @@ function makeCodes() returns Codes
 end 'makeCodes'
 
 function main() returns ExitCode
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = List from makeCodes()
 	for item in list 'loop'
 		print("{item}\n")
@@ -980,12 +999,15 @@ end 'main'
 ```
 
 <!-- test: error.from-a-source-that-is-not-an-array-is-a-type-mismatch -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
+<!-- positions: moved -->
 A bare `List` head needs an array to take its element type from; any other value is a type mismatch.
 ```maxon
 typealias Code = int(0 to 100)
 
 function main() returns ExitCode
 	let n = 3 as Code
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = List from n
 	return list.count()
 end 'main'
@@ -995,22 +1017,23 @@ error E3005: <fragment>:6:23: argument type mismatch for 'source': expected 'Arr
 ```
 
 <!-- test: from-a-string-array-variable-leaves-the-source-intact -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 `List from <array>` copies each `String` out of an array the program still holds.
 ```maxon
 typealias Names = Array with String
+
 typealias NameList = List with String
 
 function main() returns ExitCode
 	let names = Names.create(0)
 	names.push("a{2}")
 	names.push("b")
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = NameList from names
 	names.push("c")
-
 	for name in list 'each'
 		print("{name}\n")
 	end 'each'
-
 	print("{names.count()}\n")
 	return 0
 end 'main'
@@ -1025,17 +1048,17 @@ b
 ```
 
 <!-- test: from-a-function-declared-later -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A bare `List` head over a call to a function declared further down the file.
 ```maxon
 typealias Names = Array with String
 
 function main() returns ExitCode
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = List from laterNames()
-
 	for name in list 'each'
 		print("{name}\n")
 	end 'each'
-
 	return 0
 end 'main'
 
@@ -1055,15 +1078,18 @@ q
 ```
 
 <!-- test: a-let-list-from-a-string-array-variable -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A `let` may bind `List from` over a `String` array the program holds in a `var`.
 ```maxon
 typealias Names = Array with String
+
 typealias NameList = List with String
 
 function main() returns ExitCode
 	let names = Names.create(0)
 	names.push("a")
 	names.push("b")
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = NameList from names
 	print("{list.count()} {names.count()}\n")
 	return 0
@@ -1077,11 +1103,15 @@ end 'main'
 ```
 
 <!-- test: a-let-list-from-an-array-of-buffers-a-var-still-writes -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A `let` may bind `List from` over an array whose elements are byte buffers a `var` still writes: the list holds those same buffers, so the later `push` is seen through the list.
 ```maxon
 typealias Octet = int(0 to 255)
+
 typealias Buffer = Array with Octet
+
 typealias Buffers = Array with Buffer
+
 typealias BufferList = List with Buffer
 
 function main() returns ExitCode
@@ -1089,6 +1119,7 @@ function main() returns ExitCode
 	buffer.push(1)
 	let buffers = Buffers.create(0)
 	buffers.push(buffer)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = BufferList from buffers
 	buffer.push(2)
 	let first = try list.first() otherwise return 9
@@ -1100,22 +1131,23 @@ end 'main'
 ```
 
 <!-- test: a-let-list-from-strings-a-var-string-appends-to-afterwards -->
+<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
 A `String` is a value: appending to the `var` a list's member was copied from extends that `var` alone, so the `let` list holds nothing that is still written.
 ```maxon
 typealias Names = Array with String
+
 typealias NameList = List with String
 
 function main() returns ExitCode
 	var name = "a{1}"
 	let names = Names.create(0)
 	names.push(name)
+	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = NameList from names
 	name.append("z")
-
 	for item in list 'each'
 		print("{item}\n")
 	end 'each'
-
 	print("{name} {names.count()}\n")
 	return 0
 end 'main'

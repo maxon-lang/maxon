@@ -17,27 +17,26 @@ category: collections
 Check that ByteArrayArray.contains() uses content equality, not pointer identity.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
-typealias ByteArrayArray = Array with immutable ByteArray
+
+typealias ByteArrayArray = Array with ByteArray
 
 function main() returns ExitCode
-	let names = ByteArrayArray.create(0)
+	var names = ByteArrayArray.create(0)
 	names.push(b"hello")
 	names.push(b"world")
-
 	// Contains should match by content, not by pointer
 	if names.contains(b"hello") 'found'
 		print("found\n")
 	end 'found' else 'notFound'
 		print("not found\n")
 	end 'notFound'
-
 	if names.contains(b"missing") 'found2'
 		print("found\n")
 	end 'found2' else 'notFound2'
 		print("not found\n")
 	end 'notFound2'
-
 	return 0
 end 'main'
 ```

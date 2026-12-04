@@ -26,7 +26,7 @@ typealias Num = int(i64.min to i64.max)
 type Hd13
 	var t as Tk13
 
-	static function create(t Tk13) returns Self
+	static function create(consumes t Tk13) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd13'
@@ -36,11 +36,11 @@ type Rd13
 	var pos as Num
 
 	static function create(bytes Bt13, pos Num) returns Self
-		return Self{bytes: bytes, pos: pos}
+		return Self{bytes: bytes.clone(), pos: pos}
 	end 'create'
 end 'Rd13'
 
-type Tk13 is unique
+type Tk13 is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -61,28 +61,23 @@ function nowT13(tV Tk13) returns Num
 end 'nowT13'
 
 function keepX13(h Hd13, tV Tk13, c Num)
-	let _ = h
-	let _ = tV.n
-	let _ = c
 end 'keepX13'
 
 function pickT13(tV Tk13, c Num) returns Tk13
-	let _ = tV.n
-	let _ = c
 	return Tk13.create(5)
 end 'pickT13'
 
 function f13_3(p0 Tk13, p1 Rd13, p2 Hd13, c Num) returns Rd13
 	keepX13(p2, tV: pickT13(p0, c: c), c: 0)
-	return p1
+	return p1.clone()
 end 'f13_3'
 
 function main() returns ExitCode
 	let a13x0 = Tk13.create(7)
 	let a13x1 = Rd13.create(Bt13.create(7), pos: 0)
 	let a13x2 = Hd13.create(Tk13.create(7))
-	let _ = f13_3(a13x0, p1: a13x1, p2: a13x2, c: 1)
-	let _ = nowT13(a13x2.t)
+	_ = f13_3(a13x0, p1: a13x1, p2: a13x2, c: 1)
+	_ = nowT13(a13x2.t)
 	return 0
 end 'main'
 ```
@@ -99,12 +94,12 @@ typealias Num = int(i64.min to i64.max)
 type Hd
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -117,12 +112,9 @@ function nowT(tV Tk) returns Num
 end 'nowT'
 
 function keepX(h Hd, tV Tk)
-	let _ = h
-	let _ = tV.n
 end 'keepX'
 
 function pickT(tV Tk) returns Tk
-	let _ = tV.n
 	return Tk.create(5)
 end 'pickT'
 
@@ -134,7 +126,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	f(a0, p2: a2)
-	let _ = nowT(a2.t)
+	_ = nowT(a2.t)
 	return 0
 end 'main'
 ```
@@ -151,12 +143,12 @@ typealias Num = int(i64.min to i64.max)
 type Hd
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -169,12 +161,9 @@ function nowT(tV Tk) returns Num
 end 'nowT'
 
 function keepX(h Hd, tV Tk)
-	let _ = h
-	let _ = tV.n
 end 'keepX'
 
 function pickT(tV Tk) returns Tk
-	let _ = tV.n
 	return Tk.create(5)
 end 'pickT'
 
@@ -182,7 +171,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	keepX(a2, tV: pickT(a0))
-	let _ = nowT(a2.t)
+	_ = nowT(a2.t)
 	return 0
 end 'main'
 ```
@@ -199,12 +188,12 @@ typealias Num = int(i64.min to i64.max)
 type Hd
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -217,14 +206,12 @@ function nowT(tV Tk) returns Num
 end 'nowT'
 
 function keepX(h Hd, tV Tk)
-	let _ = h
-	let _ = tV.n
 end 'keepX'
 
 function main() returns ExitCode
 	let a2 = Hd.create(Tk.create(7))
 	keepX(a2, tV: Tk.create(1))
-	let _ = nowT(a2.t)
+	_ = nowT(a2.t)
 	return 0
 end 'main'
 ```
@@ -241,12 +228,12 @@ typealias Num = int(i64.min to i64.max)
 type Hd
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -255,12 +242,9 @@ type Tk is unique
 end 'Tk'
 
 function keepX(h Hd, tV Tk)
-	let _ = h
-	let _ = tV.n
 end 'keepX'
 
 function pickT(tV Tk) returns Tk
-	let _ = tV.n
 	return Tk.create(5)
 end 'pickT'
 
@@ -288,12 +272,12 @@ typealias Num = int(i64.min to i64.max)
 type Hd
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -307,7 +291,7 @@ end 'nowT'
 
 function main() returns ExitCode
 	let a2 = Hd.create(Tk.create(7))
-	let _ = nowT(a2.t)
+	_ = nowT(a2.t)
 	return 0
 end 'main'
 ```
@@ -324,12 +308,12 @@ typealias Num = int(i64.min to i64.max)
 type Hd
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -342,8 +326,6 @@ function nowT(tV Tk) returns Num
 end 'nowT'
 
 function keepX(h Hd, tV Tk)
-	let _ = h
-	let _ = tV.n
 end 'keepX'
 
 function f(p0 Tk, p2 Hd)
@@ -354,7 +336,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	f(a0, p2: a2)
-	let _ = nowT(a2.t)
+	_ = nowT(a2.t)
 	return 0
 end 'main'
 ```
@@ -368,7 +350,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -377,18 +359,15 @@ type Tk is unique
 end 'Tk'
 
 function keepX(t Tk)
-	let _ = t.n
 end 'keepX'
 
 function pickT(t Tk) returns Tk
-	let _ = t.n
 	return Tk.create(5)
 end 'pickT'
 
 function main() returns ExitCode
 	let a0 = Tk.create(7)
 	keepX(pickT(a0))
-	let _ = 1 as Num
 	return 0
 end 'main'
 ```
@@ -405,12 +384,12 @@ typealias Num = int(i64.min to i64.max)
 type Hd
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Hd'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -423,12 +402,9 @@ function nowT(tV Tk) returns Num
 end 'nowT'
 
 function keepX(h Hd, tV Tk)
-	let _ = h
-	let _ = tV.n
 end 'keepX'
 
 function pickT(tV Tk) returns Tk
-	let _ = tV.n
 	return Tk.create(5)
 end 'pickT'
 
@@ -440,7 +416,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	f(a0, p2: a2)
-	let _ = nowT(a0)
+	_ = nowT(a0)
 	return 0
 end 'main'
 ```
@@ -453,6 +429,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias Tk2Array = Array with Tk2
 
 type Bytes
@@ -468,30 +445,30 @@ type Reader
 	var pos as Num
 
 	static function create(bytes Bytes, pos Num) returns Self
-		return Self{bytes: bytes, pos: pos}
+		return Self{bytes: bytes.clone(), pos: pos}
 	end 'create'
 end 'Reader'
 
-type Tk2 is unique
+type Tk2 is noncopyable
 	var bytes as Bytes
 	var n as Num
 
 	static function create(bytes Bytes, n Num) returns Self
-		return Self{bytes: bytes, n: n}
+		return Self{bytes: bytes.clone(), n: n}
 	end 'create'
 end 'Tk2'
 
 function mkr(bV Bytes) returns Num
-	let _ = Reader.create(bV, pos: 0)
+	_ = Reader.create(bV, pos: 0)
 	return 0
 end 'mkr'
 
 function main() returns ExitCode
-	let _ = Bytes.create(7)
-	let ta = Tk2Array.create(0)
+	_ = Bytes.create(7)
+	var ta = Tk2Array.create(0)
 	ta.push(Tk2.create(Bytes.create(1), n: 0))
 	for t in ta 'f1'
-		let _ = mkr(t.bytes)
+		_ = mkr(t.bytes)
 	end 'f1'
 	return 0
 end 'main'
@@ -501,6 +478,8 @@ end 'main'
 ```
 
 <!-- test: model-finding-s-k2-cond-of-bytes-two-holders-the-same-with-a-plain-cond-of-two-mixed-v -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3197. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `K2-cond-of-bytes-two-holders: the same with a plain cond of two mixed values` of redteamS/h_ks.txt, in capmodel `reggio/REPORTRTS.txt`.
 
 ```maxon
@@ -531,7 +510,7 @@ function f(a Bytes, bV Bytes, c Bytes, j Num)
 end 'f'
 
 function main() returns ExitCode
-	let fb = freeze (Bytes.create(1))
+	let fb = freeze(Bytes.create(1))
 	let ma = Bytes.create(2)
 	let mc = Bytes.create(3)
 	f(ma, bV: fb, c: mc, j: 0)
@@ -543,12 +522,13 @@ error E3197: <fragment>:25:2: cannot write 'b' through 'v', which is read-only, 
 ```
 
 <!-- test: model-finding-s-u1-unique-into-holder-then-reuse-a-callee-moves-its-unique-parameter-i -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `U1-unique-into-holder-then-reuse: a callee moves its unique parameter into a holder; the caller uses the token after` of redteamS/h_uniq.txt, in capmodel `reggio/REPORTRTS.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -560,21 +540,21 @@ type Th
 	var t as Tk
 	var pos as Num
 
-	static function create(t Tk, pos Num) returns Self
+	static function create(consumes t Tk, pos Num) returns Self
 		return Self{t: t, pos: pos}
 	end 'create'
 end 'Th'
 
-function view(tV Tk) returns Num
-	let h = Th.create(tV, pos: 0)
+function view(consumes tV Tk) returns Num
+	var h = Th.create(tV, pos: 0)
 	h.pos = 1
 	return 0
 end 'view'
 
 function main() returns ExitCode
 	let tV = Tk.create(1)
-	let _ = view(tV)
-	let _ = tV.n
+	_ = view(tV)
+	let ignored1 = tV.n
 	return 0
 end 'main'
 ```
@@ -588,7 +568,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -602,8 +582,7 @@ end 'look'
 
 function main() returns ExitCode
 	let t = Tk.create(1)
-	let _ = look(t)
-	let _ = t.n
+	_ = look(t)
 	return 0
 end 'main'
 ```
@@ -612,12 +591,13 @@ end 'main'
 ```
 
 <!-- test: model-finding-s-u3-unique-in-holder-two-calls-two-calls-each-moving-the-token-into-a-h -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `U3-unique-in-holder-two-calls: two calls, each moving the token into a holder` of redteamS/h_uniq.txt, in capmodel `reggio/REPORTRTS.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -629,21 +609,21 @@ type Th
 	var t as Tk
 	var pos as Num
 
-	static function create(t Tk, pos Num) returns Self
+	static function create(consumes t Tk, pos Num) returns Self
 		return Self{t: t, pos: pos}
 	end 'create'
 end 'Th'
 
-function view(tV Tk) returns Num
-	let h = Th.create(tV, pos: 0)
+function view(consumes tV Tk) returns Num
+	var h = Th.create(tV, pos: 0)
 	h.pos = 1
 	return 0
 end 'view'
 
 function main() returns ExitCode
 	let tV = Tk.create(1)
-	let _ = view(tV)
-	let _ = view(tV)
+	_ = view(tV)
+	_ = view(tV)
 	return 0
 end 'main'
 ```
@@ -657,7 +637,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -669,20 +649,18 @@ type Th
 	var t as Tk
 	var pos as Num
 
-	static function create(t Tk, pos Num) returns Self
+	static function create(consumes t Tk, pos Num) returns Self
 		return Self{t: t, pos: pos}
 	end 'create'
 end 'Th'
 
-function wrap(tV Tk) returns Th
+function wrap(consumes tV Tk) returns Th
 	return Th.create(tV, pos: 0)
 end 'wrap'
 
 function main() returns ExitCode
 	let tV = Tk.create(1)
 	let h = wrap(tV)
-	let _ = h.t.n
-	let _ = h.t.n
 	return 0
 end 'main'
 ```
@@ -708,17 +686,17 @@ type Plain
 	var h as Bt
 
 	static function create(h Bt) returns Self
-		return Self{h: h}
+		return Self{h: h.clone()}
 	end 'create'
 end 'Plain'
 
 function leak(p Plain) returns Bt
-	return p.h
+	return p.h.clone()
 end 'leak'
 
 function main() returns ExitCode
 	let x = Plain.create(Bt.create(1))
-	let a = leak(x)
+	var a = leak(x)
 	a.b = 5
 	return 0
 end 'main'
@@ -734,7 +712,6 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 typealias Num = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	let _ = 1 as Num
 	return 0
 end 'main'
 ```
@@ -760,7 +737,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -769,11 +746,10 @@ type Tok is unique
 end 'Tok'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
-	let t = Tok.create(0) as isolated Tok
+	let t = Tok.create(0) as Tok
 	keepLocal(t)
 	keepLocal(t)
 	return 0
@@ -784,6 +760,8 @@ end 'main'
 ```
 
 <!-- test: model-finding-ad-swap-field-self -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3198. Model program `swap-field-self` of redteamAD/t3.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -798,17 +776,17 @@ type Box
 end 'Box'
 
 type Hd
-	var b as isolated Box
+	var b as Box
 
-	static function create(b isolated Box) returns Self
+	static function create(consumes b Box) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
 	let h = Hd.create(Box.create(0))
-	let _ = swap h.b with h.b
-	let _ = swap h.b with Box.create(1)
+	_ = exchange(h.b, value: h.b)
+	_ = exchange(h.b, value: Box.create(1))
 	return 0
 end 'main'
 ```
@@ -837,23 +815,23 @@ type Bx
 		return Self{n: n}
 	end 'create'
 
-	function touch(c Cnt)
+	function touch(mutates c Cnt)
 		c.k = 3
 	end 'touch'
 end 'Bx'
 
 type Hd
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(item isolated Bx) returns Self
+	static function create(consumes item Bx) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let h = Hd.create(Bx.create(1)) as isolated Hd
-	let fh = freeze h
-	let c = Cnt.create(0)
+	let h = Hd.create(Bx.create(1)) as Hd
+	let fh = freeze(h)
+	var c = Cnt.create(0)
 	fh.item.touch(c)
 	return 0
 end 'main'
@@ -863,6 +841,8 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-mutable-field-iso-recv-call-writes-outer-ctl -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `mutable-field-iso-recv-call-writes-outer-ctl` of redteamAE/p19.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -889,9 +869,9 @@ type Bx
 end 'Bx'
 
 type Hd
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(item isolated Bx) returns Self
+	static function create(consumes item Bx) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Hd'
@@ -922,8 +902,8 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let b = Box.create(0) as isolated Box
-	let _ = freeze b
+	let b = Box.create(0) as Box
+	_ = freeze(b)
 	return 0
 end 'main'
 ```
@@ -947,7 +927,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = Box.create(0)
-	let _ = b.clone()
+	_ = b.clone()
 	return 0
 end 'main'
 ```
@@ -960,6 +940,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BoxArray = Array with Box
 
 type Box
@@ -973,7 +954,7 @@ end 'Box'
 function main() returns ExitCode
 	let a = BoxArray.create(0)
 	for _ in a 'f1'
-		let _ = 0 as Num
+		let ignored1 = 0 as Num
 	end 'f1'
 	return 0
 end 'main'
@@ -993,7 +974,7 @@ function side() returns Num
 end 'side'
 
 function main() returns ExitCode
-	let _ = (side() if 1 != 0 else side())
+	_ = (side() if 1 != 0 else side())
 	return 0
 end 'main'
 ```
@@ -1007,7 +988,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1016,11 +997,10 @@ type Tok is unique
 end 'Tok'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
-	let t = Tok.create(0) as isolated Tok
+	let t = Tok.create(0) as Tok
 	keepLocal(t)
 	return 0
 end 'main'
@@ -1035,7 +1015,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1048,13 +1028,12 @@ function rd(t Tok) returns Num
 end 'rd'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
-	let t = Tok.create(0) as isolated Tok
+	let t = Tok.create(0) as Tok
 	keepLocal(t)
-	let _ = rd(t)
+	_ = rd(t)
 	return 0
 end 'main'
 ```
@@ -1068,7 +1047,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1077,11 +1056,10 @@ type Tok is unique
 end 'Tok'
 
 function keepVar(t Tok)
-	let _ = t
 end 'keepVar'
 
 function main() returns ExitCode
-	let t = Tok.create(0) as isolated Tok
+	let t = Tok.create(0) as Tok
 	keepVar(t)
 	keepVar(t)
 	return 0
@@ -1097,7 +1075,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1106,7 +1084,6 @@ type Tok is unique
 end 'Tok'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
@@ -1121,13 +1098,15 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-k-arr -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k-arr` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TokArray = Array with Tok
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1135,13 +1114,13 @@ type Tok is unique
 	end 'create'
 end 'Tok'
 
-function keepArr(t Tok)
-	let xs = TokArray.create(0)
+function keepArr(consumes t Tok)
+	var xs = TokArray.create(0)
 	xs.push(t)
 end 'keepArr'
 
 function main() returns ExitCode
-	let t = Tok.create(0) as isolated Tok
+	let t = Tok.create(0) as Tok
 	keepArr(t)
 	keepArr(t)
 	return 0
@@ -1152,12 +1131,13 @@ error E3102: <fragment>:21:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-ad-k-cell -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k-cell` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1168,17 +1148,17 @@ end 'Tok'
 type Cell
 	var t as Tok
 
-	static function create(t Tok) returns Self
+	static function create(consumes t Tok) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Cell'
 
-function keepCell(tV Tok)
-	let _ = Cell.create(tV)
+function keepCell(consumes tV Tok)
+	_ = Cell.create(tV)
 end 'keepCell'
 
 function main() returns ExitCode
-	let tV = Tok.create(0) as isolated Tok
+	let tV = Tok.create(0) as Tok
 	keepCell(tV)
 	keepCell(tV)
 	return 0
@@ -1189,12 +1169,14 @@ error E3102: <fragment>:27:11: use of moved value 'tV': its ownership moved to t
 ```
 
 <!-- test: model-hand-ad-k-id -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-id` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1207,9 +1189,9 @@ function idt(t Tok) returns Tok
 end 'idt'
 
 function main() returns ExitCode
-	let t = Tok.create(0) as isolated Tok
-	let _ = idt(t)
-	let _ = idt(t)
+	let t = Tok.create(0) as Tok
+	_ = idt(t)
+	_ = idt(t)
 	return 0
 end 'main'
 ```
@@ -1218,12 +1200,14 @@ error E3201: <fragment>:18:10: 'idt' hands back mutable data of the isolated reg
 ```
 
 <!-- test: model-hand-ad-k-id-then-use -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-id-then-use` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1240,9 +1224,9 @@ function idt(t Tok) returns Tok
 end 'idt'
 
 function main() returns ExitCode
-	let t = Tok.create(0) as isolated Tok
-	let _ = idt(t)
-	let _ = rd(t)
+	let t = Tok.create(0) as Tok
+	_ = idt(t)
+	_ = rd(t)
 	return 0
 end 'main'
 ```
@@ -1251,12 +1235,14 @@ error E3201: <fragment>:22:10: 'idt' hands back mutable data of the isolated reg
 ```
 
 <!-- test: model-hand-ad-k-put -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-put` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1279,7 +1265,7 @@ end 'put'
 
 function main() returns ExitCode
 	let c = Cell2.create(0, t: Tok.create(0))
-	let tV = Tok.create(1) as isolated Tok
+	let tV = Tok.create(1) as Tok
 	put(c, tV: tV)
 	put(c, tV: tV)
 	return 0
@@ -1290,12 +1276,14 @@ error E3201: <fragment>:28:6: 'c' is mutable outside 'tV'; a call into an isolat
 ```
 
 <!-- test: model-hand-ad-k-put-iso-cell -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-put-iso-cell` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1317,8 +1305,8 @@ function put(c Cell2, tV Tok)
 end 'put'
 
 function main() returns ExitCode
-	let c = Cell2.create(0, t: Tok.create(0)) as isolated Cell2
-	let tV = Tok.create(1) as isolated Tok
+	let c = Cell2.create(0, t: Tok.create(0)) as Cell2
+	let tV = Tok.create(1) as Tok
 	put(c, tV: tV)
 	put(c, tV: tV)
 	return 0
@@ -1329,12 +1317,14 @@ error E3201: <fragment>:28:13: one statement reaches through two isolated values
 ```
 
 <!-- test: model-hand-ad-k-put-iso-cell-once -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-put-iso-cell-once` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1360,10 +1350,10 @@ function put(c Cell2, tV Tok)
 end 'put'
 
 function main() returns ExitCode
-	let c = Cell2.create(0, t: Tok.create(0)) as isolated Cell2
-	let tV = Tok.create(1) as isolated Tok
+	let c = Cell2.create(0, t: Tok.create(0)) as Cell2
+	let tV = Tok.create(1) as Tok
 	put(c, tV: tV)
-	let _ = rd(tV)
+	_ = rd(tV)
 	return 0
 end 'main'
 ```
@@ -1372,12 +1362,14 @@ error E3201: <fragment>:32:13: one statement reaches through two isolated values
 ```
 
 <!-- test: model-hand-ad-k-new-cell -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `k-new-cell` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1398,9 +1390,9 @@ function rd(tV Tok) returns Num
 end 'rd'
 
 function main() returns ExitCode
-	let tV = Tok.create(1) as isolated Tok
-	let _ = Cell.create(tV)
-	let _ = rd(tV)
+	let tV = Tok.create(1) as Tok
+	_ = Cell.create(tV)
+	_ = rd(tV)
 	return 0
 end 'main'
 ```
@@ -1409,12 +1401,14 @@ error E3201: <fragment>:26:15: 'create' hands back mutable data of the isolated 
 ```
 
 <!-- test: model-hand-ad-k-new-cell-twice -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `k-new-cell-twice` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1431,9 +1425,9 @@ type Cell
 end 'Cell'
 
 function main() returns ExitCode
-	let tV = Tok.create(1) as isolated Tok
-	let _ = Cell.create(tV)
-	let _ = Cell.create(tV)
+	let tV = Tok.create(1) as Tok
+	_ = Cell.create(tV)
+	_ = Cell.create(tV)
 	return 0
 end 'main'
 ```
@@ -1442,13 +1436,16 @@ error E3201: <fragment>:22:15: 'create' hands back mutable data of the isolated 
 ```
 
 <!-- test: model-hand-ad-k-array-push -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `k-array-push` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TokArray = Array with Tok
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1461,10 +1458,10 @@ function rd(t Tok) returns Num
 end 'rd'
 
 function main() returns ExitCode
-	let t = Tok.create(1) as isolated Tok
+	let t = Tok.create(1) as Tok
 	let xs = TokArray.create(0)
 	xs.push(t)
-	let _ = rd(t)
+	_ = rd(t)
 	return 0
 end 'main'
 ```
@@ -1473,12 +1470,14 @@ error E3196: <fragment>:20:10: cannot store an isolated 'Tok' into 'an element o
 ```
 
 <!-- test: model-hand-ad-k-method-keep -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `k-method-keep` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1492,15 +1491,13 @@ type Ek
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
 	function eat(t Tok)
-		let _ = t
 	end 'eat'
 end 'Ek'
 
 function main() returns ExitCode
 	let e = Ek.create(0)
-	let t = Tok.create(1) as isolated Tok
+	let t = Tok.create(1) as Tok
 	e.eat(t)
 	e.eat(t)
 	return 0
@@ -1511,12 +1508,14 @@ error E3201: <fragment>:27:2: 'e' is mutable outside 't'; a call into an isolate
 ```
 
 <!-- test: model-hand-ad-k-method-keep-iso-recv -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `k-method-keep-iso-recv` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1530,15 +1529,13 @@ type Ek
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
 	function eat(t Tok)
-		let _ = t
 	end 'eat'
 end 'Ek'
 
 function main() returns ExitCode
-	let e = Ek.create(0) as isolated Ek
-	let t = Tok.create(1) as isolated Tok
+	let e = Ek.create(0) as Ek
+	let t = Tok.create(1) as Tok
 	e.eat(t)
 	e.eat(t)
 	return 0
@@ -1549,12 +1546,14 @@ error E3201: <fragment>:27:8: one statement reaches through two isolated values,
 ```
 
 <!-- test: model-hand-ad-k-cond -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-cond` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1571,15 +1570,14 @@ function rd(t Tok) returns Num
 end 'rd'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
-	let t = Tok.create(1) as isolated Tok
-	let u = Tok.create(2) as isolated Tok
+	let t = Tok.create(1) as Tok
+	let u = Tok.create(2) as Tok
 	keepLocal((t if lg(1) != 0 else u))
-	let _ = rd(t)
-	let _ = rd(u)
+	_ = rd(t)
+	_ = rd(u)
 	return 0
 end 'main'
 ```
@@ -1593,7 +1591,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1606,11 +1604,10 @@ function lg(x Num) returns Num
 end 'lg'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
-	let t = Tok.create(1) as isolated Tok
+	let t = Tok.create(1) as Tok
 	var i = 2 as Num
 	while i != 0 'w1'
 		keepLocal(t)
@@ -1628,9 +1625,10 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1639,12 +1637,11 @@ type Tok is unique
 end 'Tok'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
 function main() returns ExitCode
-	let t = Tok.create(1) as isolated Tok
-	let xs = NumArray.create(0)
+	let t = Tok.create(1) as Tok
+	var xs = NumArray.create(0)
 	xs.push(1)
 	xs.push(2)
 	for _ in xs 'f1'
@@ -1663,7 +1660,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tok is unique
+type Tok is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1672,10 +1669,9 @@ type Tok is unique
 end 'Tok'
 
 function keepLocal(t Tok)
-	let _ = t
 end 'keepLocal'
 
-function two(t isolated Tok)
+function two(consumes t Tok)
 	keepLocal(t)
 	keepLocal(t)
 end 'two'
@@ -1707,14 +1703,13 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let q = Bx.create(9) as isolated Bx
+	let q = Bx.create(9) as Bx
 	if lg(1) != 0 'i1'
-		let q = Bx.create(3) as isolated Bx
+		let q = Bx.create(3) as Bx
 		takeB(q)
 	end 'i1'
 	takeB(q)
@@ -1726,13 +1721,15 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-m17-for-unique-array-copy -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m17-for-unique-array-copy` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1741,11 +1738,10 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let xs = TkArray.create(0)
+	var xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for t in xs 'f1'
-		let _ = xs
-		let _ = t.n
+		let ignored1 = xs
 	end 'f1'
 	return 0
 end 'main'
@@ -1759,9 +1755,10 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1770,16 +1767,14 @@ type Tk is unique
 end 'Tk'
 
 function len(xs TkArray) returns Num
-	let _ = xs
 	return 1
 end 'len'
 
 function main() returns ExitCode
-	let xs = TkArray.create(0)
+	var xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for t in xs 'f1'
-		let _ = len(xs)
-		let _ = t.n
+		_ = len(xs)
 	end 'f1'
 	return 0
 end 'main'
@@ -1793,9 +1788,10 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1804,11 +1800,11 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let xs = TkArray.create(0)
+	var xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for _ in xs 'f1'
 		for t2 in xs 'f2'
-			let _ = t2.n
+			let ignored1 = t2.n
 		end 'f2'
 	end 'f1'
 	return 0
@@ -1819,13 +1815,16 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u19-nested-for-unique-array-write -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `u19-nested-for-unique-array-write` of redteamAG.hand_ag14, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1862,8 +1861,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -1877,6 +1875,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-i3-fresh-twice-in-one-call -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i3-fresh-twice-in-one-call` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -1890,9 +1890,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function two(a isolated Bx, b Bx)
-	let _ = a
-	let _ = b.n
+function two(consumes a Bx, b Bx)
 end 'two'
 
 function main() returns ExitCode
@@ -1923,8 +1921,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -1957,8 +1954,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -1974,6 +1970,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-i3-fresh-clone-before -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i3-fresh-clone-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -1987,8 +1985,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -2004,10 +2001,13 @@ error E3200: <fragment>:20:9: 'w' is not isolated: only a clean call, a `swap` o
 ```
 
 <!-- test: model-hand-ah-b-array-push-then-take -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-array-push-then-take` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 type Bx
@@ -2018,9 +2018,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeArr(a isolated BxArray)
-	let _ = a
-	let _ = 1 as Num
+function takeArr(consumes a BxArray)
 end 'takeArr'
 
 function main() returns ExitCode
@@ -2035,10 +2033,13 @@ error E3200: <fragment>:21:10: 'a' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-ah-b-array-loop-push -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-array-loop-push` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 type Bx
@@ -2053,9 +2054,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeArr(a isolated BxArray)
-	let _ = a
-	let _ = 1 as Num
+function takeArr(consumes a BxArray)
 end 'takeArr'
 
 function main() returns ExitCode
@@ -2076,10 +2075,13 @@ error E3200: <fragment>:31:10: 'a' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-ah-b-array-for-write -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-array-for-write` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 type Bx
@@ -2090,9 +2092,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeArr(a isolated BxArray)
-	let _ = a
-	let _ = 1 as Num
+function takeArr(consumes a BxArray)
 end 'takeArr'
 
 function main() returns ExitCode
@@ -2110,10 +2110,13 @@ error E3200: <fragment>:24:10: 'a' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-ah-b-record-push-into-field-array -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-record-push-into-field-array` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias BxArray = Array with Bx
 
 type Bx
@@ -2133,8 +2136,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function takeBag(b isolated Bag)
-	let _ = b.n
+function takeBag(consumes b Bag)
 end 'takeBag'
 
 function main() returns ExitCode
@@ -2166,8 +2168,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -2202,8 +2203,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -2236,8 +2236,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -2272,8 +2271,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
 function main() returns ExitCode
@@ -2306,16 +2304,14 @@ function lg10(x Num) returns Num
 	return x
 end 'lg10'
 
-function takeB10(b isolated Bx10)
-	let _ = b.n
+function takeB10(consumes b Bx10)
 end 'takeB10'
 
 function soup()
 	var w = Bx10.create(1)
-	let a = w as isolated Bx10
+	let a = w as Bx10
 	takeB10(a)
 	w = Bx10.create(lg10(2))
-	let _ = w.n
 end 'soup'
 
 function main() returns ExitCode
@@ -2328,12 +2324,14 @@ end 'main'
 ```
 
 <!-- test: model-hand-aj-m-store-self -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-store-self` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tm is unique
+type Tm is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2362,7 +2360,7 @@ function main() returns ExitCode
 	let h = Km.create(Tm.create(0))
 	let t = Tm.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2371,12 +2369,14 @@ error E3102: <fragment>:33:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-m-returns-self -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-returns-self` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tm is unique
+type Tm is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2406,7 +2406,7 @@ function main() returns ExitCode
 	let h = Km.create(Tm.create(0))
 	let t = Tm.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2415,12 +2415,14 @@ error E3102: <fragment>:34:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-m-returns-self-direct -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-returns-self-direct` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tm is unique
+type Tm is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2449,7 +2451,7 @@ function main() returns ExitCode
 	let h = Km.create(Tm.create(0))
 	let t = Tm.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2463,14 +2465,14 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tm is unique
+type Tm is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
 
-	function bump()
+	function bump(mutates self)
 		self.n = 2
 	end 'bump'
 end 'Tm'
@@ -2478,14 +2480,13 @@ end 'Tm'
 type Km
 	var k as Tm
 
-	static function create(k Tm) returns Self
+	static function create(consumes k Tm) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Km'
 
-function f(t Tm, h Km)
-	let _ = h
-	let u = t
+function f(consumes t Tm, h Km)
+	var u = t
 	u.bump()
 end 'f'
 
@@ -2493,7 +2494,6 @@ function main() returns ExitCode
 	let h = Km.create(Tm.create(0))
 	let t = Tm.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -2502,12 +2502,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-aj-id-call -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `id-call` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2518,26 +2519,26 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function idTk(x Tk) returns Tk
+function idTk(consumes x Tk) returns Tk
 	return x
 end 'idTk'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	let w = idTk(u)
 	h.k = w
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2546,12 +2547,13 @@ error E3102: <fragment>:34:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-id-call-rename -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `id-call-rename` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2562,26 +2564,26 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function idTk(x Tk) returns Tk
+function idTk(consumes x Tk) returns Tk
 	return x
 end 'idTk'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let w = idTk(t)
 	let u = w
 	h.k = u
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2590,12 +2592,13 @@ error E3102: <fragment>:34:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-pass2-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `pass2-store` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2606,27 +2609,26 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function pass2(x Tk, h Kp) returns Tk
-	let _ = h
+function pass2(consumes x Tk, h Kp) returns Tk
 	let y = x
 	return y
 end 'pass2'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	h.k = pass2(u, h: h)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2635,12 +2637,13 @@ error E3102: <fragment>:35:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-keep2 -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `keep2` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2651,30 +2654,30 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function keepTk(x Tk, h Kp)
+function keepTk(consumes x Tk, mutates h Kp)
 	h.k = x
 end 'keepTk'
 
-function keepTk2(x Tk, h Kp)
+function keepTk2(consumes x Tk, mutates h Kp)
 	let y = x
 	keepTk(y, h: h)
 end 'keepTk2'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	keepTk2(u, h: h)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2683,13 +2686,15 @@ error E3102: <fragment>:38:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-push -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `push` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2697,16 +2702,16 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function f(t Tk, a TkArray)
+function f(consumes t Tk, mutates a TkArray)
 	let u = t
 	a.push(u)
 end 'f'
 
 function main() returns ExitCode
-	let a = TkArray.create(0)
+	var a = TkArray.create(0)
 	let t = Tk.create(1)
 	f(t, a: a)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2715,12 +2720,13 @@ error E3102: <fragment>:22:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-record-literal-field -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `record-literal-field` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2728,11 +2734,11 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tw2 is unique
+type Tw2 is noncopyable
 	var n as Num
 	var t as Tk
 
-	static function create(n Num, t Tk) returns Self
+	static function create(n Num, consumes t Tk) returns Self
 		return Self{n: n, t: t}
 	end 'create'
 end 'Tw2'
@@ -2740,21 +2746,21 @@ end 'Tw2'
 type Kw2
 	var w as Tw2
 
-	static function create(w Tw2) returns Self
+	static function create(consumes w Tw2) returns Self
 		return Self{w: w}
 	end 'create'
 end 'Kw2'
 
-function f(tV Tk, h Kw2)
+function f(consumes tV Tk, mutates h Kw2)
 	let u = tV
 	h.w = Tw2.create(1, t: u)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kw2.create(Tw2.create(0, t: Tk.create(0)))
+	var h = Kw2.create(Tw2.create(0, t: Tk.create(0)))
 	let tV = Tk.create(1)
 	f(tV, h: h)
-	let _ = tV.n
+	let ignored1 = tV.n
 	return 0
 end 'main'
 ```
@@ -2763,12 +2769,13 @@ error E3102: <fragment>:38:10: use of moved value 'tV': its ownership moved to t
 ```
 
 <!-- test: model-hand-aj-cond-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `cond-store` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2779,7 +2786,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -2788,17 +2795,17 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	let w = Tk.create(0)
 	h.k = (u if lg(1) != 0 else w)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2807,12 +2814,13 @@ error E3102: <fragment>:34:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-cond-rename-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `cond-rename-store` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2823,7 +2831,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -2832,16 +2840,16 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f2(t Tk, t2 Tk, h Kp)
+function f2(consumes t Tk, consumes t2 Tk, mutates h Kp)
 	let u = (t if lg(1) != 0 else t2)
 	h.k = u
 end 'f2'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f2(t, t2: Tk.create(2), h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2850,12 +2858,14 @@ error E3102: <fragment>:33:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-loop-store-then-rename -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, so a let passed to a mutates parameter is E2013 beside maxon's errors, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A let is a read-only place) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `loop-store-then-rename` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2891,7 +2901,7 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2901,12 +2911,14 @@ error E3102: <fragment>:40:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-loop-break -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, so a let passed to a mutates parameter is E2013 beside maxon's errors, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A let is a read-only place) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `loop-break` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2943,7 +2955,7 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -2953,13 +2965,16 @@ error E3102: <fragment>:41:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-loop-for -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, so a let passed to a mutates parameter is E2013 beside maxon's errors, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A let is a read-only place) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `loop-for` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2990,7 +3005,7 @@ function main() returns ExitCode
 	xs.push(1)
 	xs.push(2)
 	f(t, h: h, xs: xs)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -3000,12 +3015,13 @@ error E3102: <fragment>:36:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-recursion -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `recursion` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3016,7 +3032,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -3025,7 +3041,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function r1(t Tk, h Kp, nV Num)
+function r1(consumes t Tk, mutates h Kp, nV Num)
 	let u = t
 	if nV != 0 'i1'
 		r1(u, h: h, nV: lg(0))
@@ -3034,15 +3050,15 @@ function r1(t Tk, h Kp, nV Num)
 	end 'e2'
 end 'r1'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	r1(t, h: h, nV: 2)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -3051,12 +3067,13 @@ error E3102: <fragment>:41:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-mutual -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `mutual` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3067,7 +3084,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -3076,7 +3093,7 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function ra(t Tk, h Kp, nV Num)
+function ra(consumes t Tk, mutates h Kp, nV Num)
 	let u = t
 	if nV != 0 'i1'
 		rb(u, h: h, nV: lg(0))
@@ -3085,7 +3102,7 @@ function ra(t Tk, h Kp, nV Num)
 	end 'e2'
 end 'ra'
 
-function rb(t Tk, h Kp, nV Num)
+function rb(consumes t Tk, mutates h Kp, nV Num)
 	let w = t
 	if nV != 0 'i1'
 		ra(w, h: h, nV: lg(0))
@@ -3094,15 +3111,15 @@ function rb(t Tk, h Kp, nV Num)
 	end 'e2'
 end 'rb'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	ra(t, h: h, nV: 3)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -3111,12 +3128,13 @@ error E3102: <fragment>:50:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-fits-local-two-vars -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `fits-local-two-vars` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3127,12 +3145,12 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	var a = Tk.create(0)
 	var b = Tk.create(0)
 	a = t
@@ -3141,10 +3159,10 @@ function f(t Tk, h Kp)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -3153,12 +3171,14 @@ error E3102: <fragment>:32:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-merge-renamed -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `merge-renamed` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3176,6 +3196,7 @@ end 'Kp'
 
 function f(t Tk, h Kp)
 	let u = t
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	let w = merge u
 	h.k = w
 end 'f'
@@ -3184,7 +3205,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -3193,12 +3213,14 @@ error E3200: <fragment>:22:10: 'u' is not an isolated value; `merge` moves an is
 ```
 
 <!-- test: model-hand-aj-iso-renamed -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `iso-renamed` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3214,14 +3236,12 @@ type Kp
 	end 'create'
 end 'Kp'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
 function f(t Tk, h Kp)
-	let _ = h
 	let u = t
-	let w = u as isolated Tk
+	let w = u as Tk
 	takeT(w)
 end 'f'
 
@@ -3229,7 +3249,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -3238,12 +3257,13 @@ error E3200: <fragment>:27:10: 'u as isolated Tk' is not isolated: only a clean 
 ```
 
 <!-- test: model-hand-aj-lend-then-keep-alias -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `lend-then-keep-alias` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3254,25 +3274,25 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function idTk(x Tk) returns Tk
+function idTk(consumes x Tk) returns Tk
 	return x
 end 'idTk'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	h.k = idTk(u)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -3285,6 +3305,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Bx
@@ -3304,7 +3325,7 @@ function sc(xs NumArray)
 end 'sc'
 
 function main() returns ExitCode
-	let xs = NumArray.create(0)
+	var xs = NumArray.create(0)
 	xs.push(1)
 	sc(xs)
 	return 0
@@ -3315,6 +3336,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-k-value-cond -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `k-value-cond` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -3328,7 +3350,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -3366,6 +3388,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-ca-let-cond-alias -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `ca-let-cond-alias` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -3379,18 +3402,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
 function main() returns ExitCode
-	let q = Tq.create(1, b: Bx.create(2))
-	let q2 = (q if 1 != 0 else q)
+	var q = Tq.create(1, b: Bx.create(2))
+	var q2 = (q if 1 != 0 else q)
 	q2.n = 5
 	q.n = 6
 	return 0
@@ -3401,10 +3424,12 @@ error E3102: <fragment>:25:2: use of moved value 'q': its ownership moved to ano
 ```
 
 <!-- test: model-hand-al-ca-push-cond -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `ca-push-cond` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -3415,18 +3440,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
 function main() returns ExitCode
-	let q = Tq.create(1, b: Bx.create(2))
-	let xs = TqArray.create(0)
+	var q = Tq.create(1, b: Bx.create(2))
+	var xs = TqArray.create(0)
 	xs.push((q if 1 != 0 else q))
 	q.n = 6
 	return 0
@@ -3437,6 +3462,7 @@ error E3102: <fragment>:26:2: use of moved value 'q': its ownership moved to ano
 ```
 
 <!-- test: model-hand-al-ca-lend-cond-write-other -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `ca-lend-cond-write-other` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -3450,7 +3476,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -3470,7 +3496,7 @@ end 'wrT'
 function main() returns ExitCode
 	let q = Tq.create(1, b: Bx.create(2))
 	let q2 = Tq.create(1, b: Bx.create(2))
-	let _ = rdQ((q if 1 != 0 else q2))
+	_ = rdQ((q if 1 != 0 else q2))
 	wrT(q)
 	return 0
 end 'main'
@@ -3480,10 +3506,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-nl-for-for-same -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `nl-for-for-same` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -3494,7 +3523,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -3528,6 +3557,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -3538,12 +3568,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
@@ -3552,9 +3582,9 @@ function rdQ(t Tq) returns Num
 end 'rdQ'
 
 function main() returns ExitCode
-	let xs = TqArray.create(0)
+	var xs = TqArray.create(0)
 	xs.push(Tq.create(1, b: Bx.create(2)))
-	for a in xs 'f1'
+	for mutates a in xs 'f1'
 		for bV in xs 'f2'
 			a.n = rdQ(bV)
 		end 'f2'
@@ -3567,10 +3597,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-nl-for-for-inner-lent-writer -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `nl-for-for-inner-lent-writer` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -3581,7 +3614,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -3611,6 +3644,8 @@ error E3207: <fragment>:31:8: 'wrT' needs a writable parameter 't' at line 23; '
 ```
 
 <!-- test: model-hand-am-kt-b-param-let -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-b-param-let` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
 
 ```maxon
@@ -3624,7 +3659,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -3650,7 +3685,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Wq is unique
+type Wq is noncopyable
 	var q as Tq
 
 	static function create(q Tq) returns Self
@@ -3663,13 +3698,13 @@ function keepW(t Tq) returns Wq
 end 'keepW'
 
 function wrapP(bV Bx) returns Wq
-	let k = keepW(Tq.create(1, b: bV)) as isolated Wq
+	let k = keepW(Tq.create(1, b: bV)) as Wq
 	return k
 end 'wrapP'
 
 function main() returns ExitCode
 	let bV = Bx.create(2)
-	let _ = wrapP(bV)
+	_ = wrapP(bV)
 	bV.n = 3
 	return 0
 end 'main'
@@ -3683,9 +3718,10 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TcArray = Array with Tc
 
-type Tc is unique
+type Tc is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3694,14 +3730,13 @@ type Tc is unique
 end 'Tc'
 
 function pa(xs TcArray) returns Num
-	let _ = xs
 	return 1
 end 'pa'
 
 function main() returns ExitCode
-	let xs = TcArray.create(0)
+	var xs = TcArray.create(0)
 	xs.push(Tc.create(1))
-	let _ = pa(xs)
+	_ = pa(xs)
 	return 0
 end 'main'
 ```
@@ -3723,22 +3758,23 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
-	var b as isolated Bx
+type Hi is noncopyable
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hi'
 
-function wr(x Bx)
+function wr(mutates x Bx)
 	x.n = 5
 end 'wr'
 
 function main() returns ExitCode
 	let h = Hi.create(Bx.create(1))
 	let g = Hi.create(Bx.create(2))
-	wr((h if 1 != 0 else g).b)
+	var bx = (h if 1 != 0 else g).b.clone()
+	wr(bx)
 	return 0
 end 'main'
 ```
@@ -3747,12 +3783,14 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-o1-onecall-open-cond-field-plus-holder -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1-onecall-open-cond-field-plus-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3760,7 +3798,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
 	static function create(t Tk) returns Self
@@ -3785,12 +3823,14 @@ error E3102: <fragment>:28:33: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ao-o1c-onecall-open-field-plus-holder-control -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1c-onecall-open-field-plus-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3798,7 +3838,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
 	static function create(t Tk) returns Self
@@ -3813,7 +3853,7 @@ end 'two'
 
 function main() returns ExitCode
 	let h = Ht.create(Tk.create(1))
-	let _ = Ht.create(Tk.create(2))
+	_ = Ht.create(Tk.create(2))
 	two(h.t, b: h)
 	return 0
 end 'main'
@@ -3823,12 +3863,14 @@ error E3102: <fragment>:28:14: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ao-o1e-onecall-open-cond-field-else-arm -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1e-onecall-open-cond-field-else-arm` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3836,7 +3878,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
 	static function create(t Tk) returns Self
@@ -3865,12 +3907,14 @@ error E3102: <fragment>:32:37: 'g' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ao-o1r-onecall-open-cond-field-holder-first -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1r-onecall-open-cond-field-holder-first` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3878,7 +3922,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
 	static function create(t Tk) returns Self
@@ -3903,6 +3947,8 @@ error E3102: <fragment>:28:13: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ao-o3-onecall-open-cond-iso-plus-holder -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3-onecall-open-cond-iso-plus-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -3916,16 +3962,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
-	var b as isolated Bx
+type Hi is noncopyable
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hi'
 
 function wr2(x Bx, hh Hi)
-	let _ = swap hh.b with Bx.create(9)
+	_ = exchange(hh.b, value: Bx.create(9))
 	x.n = 5
 end 'wr2'
 
@@ -3941,6 +3987,8 @@ error E3201: <fragment>:28:34: 'h' is mutable outside 'b'; a call into an isolat
 ```
 
 <!-- test: model-hand-ao-o3c-onecall-open-iso-plus-holder-control -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3c-onecall-open-iso-plus-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -3954,22 +4002,22 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
-	var b as isolated Bx
+type Hi is noncopyable
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hi'
 
 function wr2(x Bx, hh Hi)
-	let _ = swap hh.b with Bx.create(9)
+	_ = exchange(hh.b, value: Bx.create(9))
 	x.n = 5
 end 'wr2'
 
 function main() returns ExitCode
 	let h = Hi.create(Bx.create(1))
-	let _ = Hi.create(Bx.create(2))
+	_ = Hi.create(Bx.create(2))
 	wr2(h.b, hh: h)
 	return 0
 end 'main'
@@ -3979,6 +4027,8 @@ error E3201: <fragment>:28:15: 'h' is mutable outside 'b'; a call into an isolat
 ```
 
 <!-- test: model-hand-ao-o3p-onecall-open-cond-iso-plain-holder -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3p-onecall-open-cond-iso-plain-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -3993,15 +4043,15 @@ type Bx
 end 'Bx'
 
 type Hq
-	var b as isolated Bx
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hq'
 
 function wr2(x Bx, hh Hq)
-	let _ = swap hh.b with Bx.create(9)
+	_ = exchange(hh.b, value: Bx.create(9))
 	x.n = 5
 end 'wr2'
 
@@ -4017,6 +4067,8 @@ error E3201: <fragment>:28:34: 'h' is mutable outside 'b'; a call into an isolat
 ```
 
 <!-- test: model-hand-ao-o3pc-onecall-open-iso-plain-holder-control -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3pc-onecall-open-iso-plain-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -4031,21 +4083,21 @@ type Bx
 end 'Bx'
 
 type Hq
-	var b as isolated Bx
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hq'
 
 function wr2(x Bx, hh Hq)
-	let _ = swap hh.b with Bx.create(9)
+	_ = exchange(hh.b, value: Bx.create(9))
 	x.n = 5
 end 'wr2'
 
 function main() returns ExitCode
 	let h = Hq.create(Bx.create(1))
-	let _ = Hq.create(Bx.create(2))
+	_ = Hq.create(Bx.create(2))
 	wr2(h.b, hh: h)
 	return 0
 end 'main'
@@ -4055,6 +4107,8 @@ error E3201: <fragment>:28:15: 'h' is mutable outside 'b'; a call into an isolat
 ```
 
 <!-- test: model-hand-ao-o3pa-onecall-open-cond-iso-plain-alias -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3pa-onecall-open-cond-iso-plain-alias` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -4069,15 +4123,15 @@ type Bx
 end 'Bx'
 
 type Hq
-	var b as isolated Bx
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hq'
 
 function wr2(x Bx, hh Hq)
-	let _ = swap hh.b with Bx.create(9)
+	_ = exchange(hh.b, value: Bx.create(9))
 	x.n = 5
 end 'wr2'
 
@@ -4094,6 +4148,8 @@ error E3201: <fragment>:29:34: 'a' is mutable outside 'b'; a call into an isolat
 ```
 
 <!-- test: model-hand-ao-o3pac-onecall-open-iso-plain-alias-control -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3pac-onecall-open-iso-plain-alias-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -4108,21 +4164,21 @@ type Bx
 end 'Bx'
 
 type Hq
-	var b as isolated Bx
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hq'
 
 function wr2(x Bx, hh Hq)
-	let _ = swap hh.b with Bx.create(9)
+	_ = exchange(hh.b, value: Bx.create(9))
 	x.n = 5
 end 'wr2'
 
 function main() returns ExitCode
 	let h = Hq.create(Bx.create(1))
-	let _ = Hq.create(Bx.create(2))
+	_ = Hq.create(Bx.create(2))
 	let a = h
 	wr2(h.b, hh: a)
 	return 0
@@ -4133,12 +4189,14 @@ error E3201: <fragment>:29:15: 'a' is mutable outside 'b'; a call into an isolat
 ```
 
 <!-- test: model-hand-ao-o6-two-opens-same-cond-slot -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o6-two-opens-same-cond-slot` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4146,7 +4204,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
 	static function create(t Tk) returns Self
@@ -4171,12 +4229,13 @@ error E3102: <fragment>:28:34: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ao-o6c-two-opens-same-slot-control -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o6c-two-opens-same-slot-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4184,22 +4243,22 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
-	static function create(t Tk) returns Self
+	static function create(consumes t Tk) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Ht'
 
-function two(a Tk, b Tk)
+function two(mutates a Tk, mutates b Tk)
 	a.n = 3
 	b.n = 4
 end 'two'
 
 function main() returns ExitCode
-	let h = Ht.create(Tk.create(1))
-	let _ = Ht.create(Tk.create(2))
+	var h = Ht.create(Tk.create(1))
+	_ = Ht.create(Tk.create(2))
 	two(h.t, b: h.t)
 	return 0
 end 'main'
@@ -4209,12 +4268,14 @@ error E3102: <fragment>:28:14: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ao-o6m-open-cond-slot-plus-path-slot -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o6m-open-cond-slot-plus-path-slot` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4222,7 +4283,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
 	static function create(t Tk) returns Self
@@ -4247,6 +4308,8 @@ error E3102: <fragment>:28:33: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ao-o6i-two-iso-opens-cond -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o6i-two-iso-opens-cond` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -4261,9 +4324,9 @@ type Bx
 end 'Bx'
 
 type Hq
-	var b as isolated Bx
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hq'
@@ -4285,13 +4348,16 @@ error E3201: <fragment>:28:33: one statement reaches through two isolated values
 ```
 
 <!-- test: model-hand-ao-n1-nested-for-cond-and-path-two-lends -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n1-nested-for-cond-and-path-two-lends` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4299,7 +4365,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ha is unique
+type Ha is noncopyable
 	var xs as TkArray
 
 	static function create(xs TkArray) returns Self
@@ -4329,13 +4395,16 @@ error E3207: <fragment>:32:11: 'two' needs a writable parameter 'b' at line 23; 
 ```
 
 <!-- test: model-hand-ao-n1c-nested-for-path-path-two-lends-control -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n1c-nested-for-path-path-two-lends-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4343,7 +4412,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ha is unique
+type Ha is noncopyable
 	var xs as TkArray
 
 	static function create(xs TkArray) returns Self
@@ -4358,7 +4427,7 @@ end 'two'
 
 function main() returns ExitCode
 	let h = Ha.create(TkArray.create(0))
-	let _ = Ha.create(TkArray.create(0))
+	_ = Ha.create(TkArray.create(0))
 	h.xs.push(Tk.create(1))
 	for e in h.xs 'f1'
 		for f in h.xs 'f2'
@@ -4373,13 +4442,16 @@ error E3207: <fragment>:32:11: 'two' needs a writable parameter 'b' at line 23; 
 ```
 
 <!-- test: model-hand-ao-n2-nested-for-cond-cond-two-lends -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n2-nested-for-cond-cond-two-lends` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4387,7 +4459,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ha is unique
+type Ha is noncopyable
 	var xs as TkArray
 
 	static function create(xs TkArray) returns Self
@@ -4417,10 +4489,13 @@ error E3207: <fragment>:32:11: 'two' needs a writable parameter 'b' at line 23; 
 ```
 
 <!-- test: model-hand-ao-s2-stmt-open-cond-iso-field-push-holder -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3207. Model program `s2-stmt-open-cond-iso-field-push-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Bx
@@ -4432,16 +4507,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
-	var b as isolated Bx
+type Hi is noncopyable
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hi'
 
 function bump(h Hi) returns Num
-	let _ = swap h.b with Bx.create(7, ys: NumArray.create(0))
+	_ = exchange(h.b, value: Bx.create(7, ys: NumArray.create(0)))
 	return 1
 end 'bump'
 
@@ -4457,10 +4532,13 @@ error E3207: <fragment>:30:38: 'bump' needs a writable parameter 'h' at line 23;
 ```
 
 <!-- test: model-hand-ao-s2c-stmt-open-iso-field-push-holder-control -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `s2c-stmt-open-iso-field-push-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Bx
@@ -4472,22 +4550,22 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
-	var b as isolated Bx
+type Hi is noncopyable
+	var b as Bx
 
-	static function create(b isolated Bx) returns Self
+	static function create(consumes b Bx) returns Self
 		return Self{b: b}
 	end 'create'
 end 'Hi'
 
 function bump(h Hi) returns Num
-	let _ = swap h.b with Bx.create(7, ys: NumArray.create(0))
+	_ = exchange(h.b, value: Bx.create(7, ys: NumArray.create(0)))
 	return 1
 end 'bump'
 
 function main() returns ExitCode
 	let h = Hi.create(Bx.create(1, ys: NumArray.create(0)))
-	let _ = Hi.create(Bx.create(2, ys: NumArray.create(0)))
+	_ = Hi.create(Bx.create(2, ys: NumArray.create(0)))
 	h.b.ys.push(bump(h))
 	return 0
 end 'main'
@@ -4497,12 +4575,14 @@ error E3207: <fragment>:30:19: 'bump' needs a writable parameter 'h' at line 23;
 ```
 
 <!-- test: model-hand-ao-m4-method-receiver-cond-field -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m4-method-receiver-cond-field` of redteamAO/hand_ao3.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4515,7 +4595,7 @@ type Tk is unique
 	end 'bump'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var t as Tk
 
 	static function create(t Tk) returns Self
@@ -4535,13 +4615,16 @@ error E3102: <fragment>:28:30: 'g' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ap-h14-for-lend-root-iso -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h14-for-lend-root-iso` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4553,7 +4636,7 @@ function main() returns ExitCode
 	let a = TkArray.create(0)
 	a.push(Tk.create(1))
 	for _ in a 'f1'
-		let _ = a as isolated TkArray
+		let ignored1 = a as TkArray
 	end 'f1'
 	return 0
 end 'main'
@@ -4563,13 +4646,16 @@ error E3200: <fragment>:17:11: 'a as isolated TkArray' is not isolated: only a c
 ```
 
 <!-- test: model-hand-ap-h14-for-lend-root-merge -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h14-for-lend-root-merge` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4581,7 +4667,8 @@ function main() returns ExitCode
 	let a = TkArray.create(0)
 	a.push(Tk.create(1))
 	for _ in a 'f1'
-		let _ = merge a
+		// TODO: 'merge' region expressions are not supported in minimaxon
+		_ = merge a
 	end 'f1'
 	return 0
 end 'main'
@@ -4591,6 +4678,8 @@ error E3200: <fragment>:17:11: 'a' is not an isolated value; `merge` moves an is
 ```
 
 <!-- test: model-hand-fa14-v-fill-plain-var -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `v-fill-plain-var` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -4604,11 +4693,10 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeBx(b isolated Bx)
-	let _ = b.n
+function takeBx(consumes b Bx)
 end 'takeBx'
 
-function f(z isolated Bx)
+function f(consumes z Bx)
 	var v = Bx.create(1)
 	v = z
 	takeBx(v)
@@ -4624,6 +4712,8 @@ error E3196: <fragment>:18:6: cannot store an isolated 'Bx' into 'v', which hold
 ```
 
 <!-- test: model-hand-fa14-m-fn-param -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-fn-param` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -4645,7 +4735,7 @@ type Zp
 	end 'create'
 end 'Zp'
 
-function zkeep(h Zp, bV isolated Bx)
+function zkeep(h Zp, consumes bV Bx)
 	h.b = bV
 end 'zkeep'
 
@@ -4660,6 +4750,8 @@ error E3196: <fragment>:21:8: cannot store an isolated 'Bx' into 'b', which hold
 ```
 
 <!-- test: model-hand-fa14-m-local-iso -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-local-iso` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -4683,7 +4775,7 @@ end 'Zp'
 
 function main() returns ExitCode
 	let h = Zp.create(Bx.create(0))
-	let bV = Bx.create(1) as isolated Bx
+	let bV = Bx.create(1) as Bx
 	h.b = bV
 	return 0
 end 'main'
@@ -4710,16 +4802,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function soup()
 	var w = Bx.create(1)
-	let a = w as isolated Bx
+	let a = w as Bx
 	takeB(a)
 	w = Bx.create(lg(2))
-	let _ = w.n
 end 'soup'
 
 function main() returns ExitCode
@@ -4737,7 +4827,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4748,14 +4838,13 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
-	let _ = h
-	let u = t
+function f(consumes t Tk, h Kp)
+	var u = t
 	u.n = 3
 end 'f'
 
@@ -4763,7 +4852,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -4777,7 +4865,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4788,13 +4876,12 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	var u = t
 	u.n = 3
 	u = Tk.create(2)
@@ -4805,7 +4892,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -4819,7 +4905,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4830,16 +4916,15 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	let u = t
 	let w = u
-	let x = w
+	var x = w
 	x.n = 1
 end 'f'
 
@@ -4847,7 +4932,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -4861,7 +4945,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4872,13 +4956,12 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	var u = Tk.create(0)
 	u = t
 	u.n = 1
@@ -4888,7 +4971,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -4902,7 +4984,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4913,17 +4995,15 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
 function rdTk(x Tk)
-	let _ = x.n
 end 'rdTk'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	let u = t
 	rdTk(u)
 	rdTk(u)
@@ -4933,7 +5013,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -4947,7 +5026,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4958,7 +5037,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -4967,10 +5046,9 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	if lg(1) != 0 'i1'
-		let u = t
+		var u = t
 		u.n = 2
 	end 'i1'
 end 'f'
@@ -4979,7 +5057,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -4993,7 +5070,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5008,8 +5085,8 @@ type Mm
 		return Self{n: n}
 	end 'create'
 
-	function g(t Tk)
-		let u = t
+	function g(consumes t Tk)
+		var u = t
 		u.n = 2
 	end 'g'
 end 'Mm'
@@ -5018,7 +5095,6 @@ function main() returns ExitCode
 	let m = Mm.create(0)
 	let t = Tk.create(1)
 	m.g(t)
-	let _ = t.n
 	return 0
 end 'main'
 ```
@@ -5032,7 +5108,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5043,20 +5119,19 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function fs(t Tk)
-	let u = t
+function fs(consumes t Tk)
+	var u = t
 	u.n = 3
 end 'fs'
 
 function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	fs(h.k)
-	let _ = h.k.n
 	return 0
 end 'main'
 ```
@@ -5065,12 +5140,14 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-r-slot-lend-store -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `r-slot-lend-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5095,7 +5172,6 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let g = Kp.create(Tk.create(1))
 	fs2(h.k, h2: g)
-	let _ = h.k.n
 	return 0
 end 'main'
 ```
@@ -5104,12 +5180,13 @@ error E3214: <fragment>:28:2: cannot pass 'h.k' to parameter 't' of 'fs2': it ke
 ```
 
 <!-- test: model-hand-fa17-r-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5120,21 +5197,21 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	h.k = u
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5143,12 +5220,13 @@ error E3102: <fragment>:29:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-r-chain-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-chain-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5159,22 +5237,22 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	let w = u
 	h.k = w
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5183,12 +5261,13 @@ error E3102: <fragment>:30:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-r-assign-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-assign-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5199,22 +5278,22 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	var u = Tk.create(0)
 	u = t
 	h.k = u
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5223,12 +5302,13 @@ error E3102: <fragment>:30:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-r-var2-assign-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-var2-assign-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5239,22 +5319,22 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f2(t Tk, t2 Tk, h Kp)
+function f2(consumes t Tk, consumes t2 Tk, mutates h Kp)
 	var u = t2
 	u = t
 	h.k = u
 end 'f2'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f2(t, t2: Tk.create(2), h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5263,12 +5343,13 @@ error E3102: <fragment>:30:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-r-return -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-return` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5279,13 +5360,12 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp) returns Tk
-	let _ = h
+function f(consumes t Tk, h Kp) returns Tk
 	let u = t
 	return u
 end 'f'
@@ -5293,8 +5373,8 @@ end 'f'
 function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
-	let _ = f(t, h: h)
-	let _ = t.n
+	_ = f(t, h: h)
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5303,12 +5383,13 @@ error E3102: <fragment>:30:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-r-record-literal -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-record-literal` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5319,22 +5400,21 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	let u = t
-	let _ = Kp.create(u)
+	_ = Kp.create(u)
 end 'f'
 
 function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5343,12 +5423,13 @@ error E3102: <fragment>:30:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-r-keeping-callee -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-keeping-callee` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5359,25 +5440,25 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
-function keepTk(x Tk, h Kp)
+function keepTk(consumes x Tk, mutates h Kp)
 	h.k = x
 end 'keepTk'
 
-function f(t Tk, h Kp)
+function f(consumes t Tk, mutates h Kp)
 	let u = t
 	keepTk(u, h: h)
 end 'f'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5386,12 +5467,13 @@ error E3102: <fragment>:33:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-r-method-store -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-method-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5402,7 +5484,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -5414,7 +5496,7 @@ type Mm
 		return Self{n: n}
 	end 'create'
 
-	function g(t Tk, h Kp)
+	function g(consumes t Tk, mutates h Kp)
 		let u = t
 		h.k = u
 	end 'g'
@@ -5422,10 +5504,10 @@ end 'Mm'
 
 function main() returns ExitCode
 	let m = Mm.create(0)
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	m.g(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -5434,6 +5516,8 @@ error E3102: <fragment>:38:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-i-fn-store -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `i-fn-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -5449,14 +5533,14 @@ end 'Bx'
 
 type Wo
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 
-	static function create(keep Bx, item isolated Bx) returns Self
+	static function create(keep Bx, consumes item Bx) returns Self
 		return Self{keep: keep, item: item}
 	end 'create'
 end 'Wo'
 
-function st(b isolated Bx, w Wo)
+function st(consumes b Bx, w Wo)
 	w.keep = b
 end 'st'
 
@@ -5470,6 +5554,8 @@ error E3196: <fragment>:22:11: cannot store an isolated 'Bx' into 'keep', which 
 ```
 
 <!-- test: model-hand-fa17-i-method-store -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `i-method-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -5490,7 +5576,7 @@ type Mqq
 		return Self{keep: keep}
 	end 'create'
 
-	function st(b isolated Bx)
+	function st(consumes b Bx)
 		self.keep = b
 	end 'st'
 end 'Mqq'
@@ -5519,14 +5605,13 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function g(b mutable Bx)
+function g(mutates b Bx)
 	b.n = 3
 end 'g'
 
 function main() returns ExitCode
-	let b = Bx.create(1)
+	var b = Bx.create(1)
 	g(b)
-	let _ = b.n
 	return 0
 end 'main'
 ```
@@ -5548,12 +5633,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
@@ -5562,7 +5647,7 @@ function n(t Tq) returns Num
 end 'n'
 
 function main() returns ExitCode
-	let q = Tq.create(1, b: Bx.create(2))
+	var q = Tq.create(1, b: Bx.create(2))
 	let z = n(q)
 	q.b.n = z
 	return 0
@@ -5573,6 +5658,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa20-p2-value-result -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-value-result` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -5586,7 +5672,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -5619,7 +5705,7 @@ end 'size'
 function main() returns ExitCode
 	let q = Tq.create(1, b: Bx.create(2))
 	let q2 = Tq.create(1, b: Bx.create(2))
-	let _ = Tq.create(1, b: Bx.create(2))
+	_ = Tq.create(1, b: Bx.create(2))
 	let r = size((q if 1 != 0 else q2))
 	q.n = r
 	return 0
@@ -5630,6 +5716,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa20-p2-not-isolated -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-not-isolated` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
@@ -5643,7 +5730,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -5676,7 +5763,7 @@ end 'part'
 function main() returns ExitCode
 	let q = Tq.create(1, b: Bx.create(2))
 	let q2 = Tq.create(1, b: Bx.create(2))
-	let _ = Tq.create(1, b: Bx.create(2))
+	_ = Tq.create(1, b: Bx.create(2))
 	let r = part((q if 1 != 0 else q2))
 	r.n = 4
 	q.n = 3
@@ -5701,12 +5788,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 
 	function mkK() returns Ko
@@ -5714,7 +5801,7 @@ type Tq is unique
 	end 'mkK'
 
 	function part() returns Bx
-		return self.b
+		return self.b.clone()
 	end 'part'
 end 'Tq'
 
@@ -5723,25 +5810,25 @@ type Ko
 	var n as Num
 
 	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
+		return Self{keep: keep.clone(), n: n}
 	end 'create'
 end 'Ko'
 
-type Wq is unique
+type Wq is noncopyable
 	var q as Tq
 
-	static function create(q Tq) returns Self
+	static function create(consumes q Tq) returns Self
 		return Self{q: q}
 	end 'create'
 end 'Wq'
 
-function keepW(t Tq) returns Wq
+function keepW(consumes t Tq) returns Wq
 	return Wq.create(t)
 end 'keepW'
 
 function main() returns ExitCode
 	let qV = Tq.create(1, b: Bx.create(2))
-	let w = keepW(qV)
+	var w = keepW(qV)
 	w.q.n = 4
 	return 0
 end 'main'
@@ -5764,12 +5851,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 
 	function mkK() returns Ko
@@ -5777,7 +5864,7 @@ type Tq is unique
 	end 'mkK'
 
 	function part() returns Bx
-		return self.b
+		return self.b.clone()
 	end 'part'
 end 'Tq'
 
@@ -5786,17 +5873,17 @@ type Ko
 	var n as Num
 
 	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
+		return Self{keep: keep.clone(), n: n}
 	end 'create'
 end 'Ko'
 
 function rdPart(t Tq) returns Num
-	let x = t.b
+	let x = t.b.clone()
 	return x.n
 end 'rdPart'
 
 function main() returns ExitCode
-	let q = Tq.create(1, b: Bx.create(2))
+	var q = Tq.create(1, b: Bx.create(2))
 	let r = rdPart(q)
 	q.n = r
 	return 0
@@ -5820,12 +5907,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 
 	function mkK() returns Ko
@@ -5833,7 +5920,7 @@ type Tq is unique
 	end 'mkK'
 
 	function part() returns Bx
-		return self.b
+		return self.b.clone()
 	end 'part'
 end 'Tq'
 
@@ -5842,17 +5929,17 @@ type Ko
 	var n as Num
 
 	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
+		return Self{keep: keep.clone(), n: n}
 	end 'create'
 end 'Ko'
 
 function part(t Tq) returns Bx
-	return t.b
+	return t.b.clone()
 end 'part'
 
 function main() returns ExitCode
-	let q = Tq.create(1, b: Bx.create(2))
-	let _ = part(q)
+	var q = Tq.create(1, b: Bx.create(2))
+	_ = part(q)
 	q.n = 3
 	return 0
 end 'main'
@@ -5875,12 +5962,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 
 	function mkK() returns Ko
@@ -5888,7 +5975,7 @@ type Tq is unique
 	end 'mkK'
 
 	function part() returns Bx
-		return self.b
+		return self.b.clone()
 	end 'part'
 end 'Tq'
 
@@ -5897,17 +5984,17 @@ type Ko
 	var n as Num
 
 	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
+		return Self{keep: keep.clone(), n: n}
 	end 'create'
 end 'Ko'
 
-function stPart(t Tq, o Ko)
-	o.keep = t.b
+function stPart(t Tq, mutates o Ko)
+	o.keep = t.b.clone()
 end 'stPart'
 
 function main() returns ExitCode
-	let q = Tq.create(1, b: Bx.create(2))
-	let o = Ko.create(Bx.create(0), n: 0)
+	var q = Tq.create(1, b: Bx.create(2))
+	var o = Ko.create(Bx.create(0), n: 0)
 	stPart(q, o: o)
 	q.n = 3
 	return 0
@@ -5931,12 +6018,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 
 	function mkK() returns Ko
@@ -5944,7 +6031,7 @@ type Tq is unique
 	end 'mkK'
 
 	function part() returns Bx
-		return self.b
+		return self.b.clone()
 	end 'part'
 end 'Tq'
 
@@ -5953,24 +6040,24 @@ type Ko
 	var n as Num
 
 	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
+		return Self{keep: keep.clone(), n: n}
 	end 'create'
 end 'Ko'
 
 function part(t Tq) returns Bx
-	return t.b
+	return t.b.clone()
 end 'part'
 
 function rdPart(t Tq) returns Num
-	let x = t.b
+	let x = t.b.clone()
 	return x.n
 end 'rdPart'
 
 function main() returns ExitCode
-	let q = Tq.create(1, b: Bx.create(2))
+	var q = Tq.create(1, b: Bx.create(2))
 	let a = rdPart(q)
 	q.n = a
-	let _ = part(q)
+	_ = part(q)
 	q.n = 4
 	return 0
 end 'main'
@@ -5980,10 +6067,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-k-for-field-container-write -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `k-for-field-container-write` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 type Bx
@@ -5994,7 +6084,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -6003,7 +6093,7 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Ha is unique
+type Ha is noncopyable
 	var xs as TqArray
 	var n as Num
 
@@ -6027,13 +6117,15 @@ error E3197: <fragment>:35:3: cannot write 'n' through 'h', which is read-only w
 ```
 
 <!-- test: model-hand-fa24-a1-for-cond-path-elem-write -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a1-for-cond-path-elem-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6041,7 +6133,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ha is unique
+type Ha is noncopyable
 	var xs as TkArray
 
 	static function create(xs TkArray) returns Self
@@ -6064,13 +6156,15 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa24-a3-for-cond-locals-unrelated-write -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a3-for-cond-locals-unrelated-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6078,7 +6172,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ha is unique
+type Ha is noncopyable
 	var xs as TkArray
 	var c as Num
 
@@ -6104,6 +6198,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-c-plain-part-record -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-record` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -6117,7 +6213,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -6126,7 +6222,7 @@ type Tp is unique
 	end 'create'
 end 'Tp'
 
-type Hq is unique
+type Hq is noncopyable
 	var t as Tp
 
 	static function create(t Tp) returns Self
@@ -6135,13 +6231,9 @@ type Hq is unique
 end 'Hq'
 
 function peekHq(x Hq)
-	let _ = x
-	let _ = 1 as Num
 end 'peekHq'
 
-function isoHq(x isolated Hq)
-	let _ = x
-	let _ = 1 as Num
+function isoHq(consumes x Hq)
 end 'isoHq'
 
 function main() returns ExitCode
@@ -6157,6 +6249,8 @@ error E3200: <fragment>:43:8: 'h' is not isolated: only a clean call, a `swap` o
 ```
 
 <!-- test: model-hand-fa25-a-cond-plain-twice -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a-cond-plain-twice` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -6175,13 +6269,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function readB(b Bx)
-	let _ = b.n
 end 'readB'
 
 function main() returns ExitCode
 	let b = Bx.create(1)
 	readB(b)
-	let _ = (b if lg(1) != 0 else b) as isolated Bx
+	_ = (b if lg(1) != 0 else b) as Bx
 	return 0
 end 'main'
 ```
@@ -6190,6 +6283,8 @@ error E3200: <fragment>:23:10: '(b if lg(1) != 0 else b) as isolated Bx' is not 
 ```
 
 <!-- test: model-hand-fa25-c-kept-part-merge -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -6203,7 +6298,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -6213,7 +6308,6 @@ type Tp is unique
 end 'Tp'
 
 function peekP(x Tp)
-	let _ = x.n
 end 'peekP'
 
 function main() returns ExitCode
@@ -6221,6 +6315,7 @@ function main() returns ExitCode
 	let k = u.b
 	peekP(u)
 	peekP(u)
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	let m = merge u
 	m.b.n = 9
 	k.n = 5

@@ -1,0 +1,72 @@
+// maxon's stdlib/TlsError.maxon, written here but for TlsError itself, which is the tlserror module's (README, "Where it
+// differs from Maxon"): the functions that make a TlsError of a network failure, of a handshake's failure and of an alert,
+// and the stream's fault of one. The names and the behaviour are maxon's.
+
+function tlsNetworkFailure(failure net.NetworkError) returns tlserror.TlsError
+	return match failure 'failure'
+		resolveFailed gives tlserror.TlsError.resolveFailed
+		connectFailed gives tlserror.TlsError.connectFailed
+		sendFailed gives tlserror.TlsError.sendFailed
+		connectionClosed gives tlserror.TlsError.connectionClosed
+		timedOut gives tlserror.TlsError.timedOut
+		bindFailed gives tlserror.TlsError.bindFailed
+		acceptFailed gives tlserror.TlsError.acceptFailed
+		acceptInterrupted gives tlserror.TlsError.acceptInterrupted
+	end 'failure'
+end 'tlsNetworkFailure'
+
+function streamFaultOfTls(error tlserror.TlsError) returns stream.StreamError
+	return match error 'error'
+		timedOut gives stream.StreamError.timedOut
+		closed gives stream.StreamError.closed
+		handshakeTimedOut or
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		handshakePending or
+		trustStoreUnavailable or
+		entropyUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem or
+		certificateRejected or
+		protocolError or
+		peerAlert or
+		peerAlertUnrecognised gives stream.StreamError.secure(error.clone())
+	end 'error'
+end 'streamFaultOfTls'
+
+// A refusal is recorded only by the chain check, which ends the handshake, so a recorded one is
+// the cause.
+function tlsPublicFailure(failure TlsHandshakeError, session TlsSession, refusal TlsPeerVerdict) returns tlserror.TlsError
+	match refusal 'refusal'
+		refused(reason) then return tlserror.TlsError.certificateRejected(reason)
+		platformUnavailable then return tlserror.TlsError.trustStoreUnavailable
+		none then return tlsSessionFailure(failure, session: session)
+	end 'refusal'
+end 'tlsPublicFailure'
+
+function tlsSessionFailure(failure TlsHandshakeError, session TlsSession) returns tlserror.TlsError
+	if failure == TlsHandshakeError.alertReceived then return tlsReceivedAlertFailure(session.input.receivedAlert)
+	let alert = try failure.sentAlert() otherwise panic("tlsSessionFailure: every failure but alertReceived names the alert it sent")
+	return tlserror.TlsError.protocolError(alert)
+end 'tlsSessionFailure'
+
+function tlsReceivedAlertFailure(received TlsReceivedAlert) returns tlserror.TlsError
+	match received 'received'
+		described(code) then return tlsDescribedAlertFailure(code)
+		none then panic("tlsReceivedAlertFailure: alertReceived is thrown only after the alert was recorded")
+	end 'received'
+end 'tlsReceivedAlertFailure'
+
+function tlsDescribedAlertFailure(code Byte) returns tlserror.TlsError
+	let alert = try tlserror.TlsAlert.fromRawValue(code) otherwise return tlserror.TlsError.peerAlertUnrecognised(code)
+	return tlserror.TlsError.peerAlert(alert)
+end 'tlsDescribedAlertFailure'

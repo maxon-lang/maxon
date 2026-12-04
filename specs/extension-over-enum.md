@@ -72,7 +72,7 @@ end 'Shape'
 extension Shape
 	function span() returns Measure
 		return match self 'which'
-			circle(radius) gives radius + radius
+			circle(radius) gives try radius + radius otherwise panic("out of range")
 			square(side) gives side
 			empty gives 0
 		end 'which'
@@ -119,12 +119,12 @@ extension Direction
 	end 'oppositeCode'
 
 	function bareOppositeCode() returns ExitCode
-		return opposite().code() + 1
+		return try opposite().code() + 1 otherwise panic("out of range")
 	end 'bareOppositeCode'
 end 'Direction'
 
 function main() returns ExitCode
-	return Direction.north.oppositeCode() + Direction.south.bareOppositeCode() - 10
+	return try Direction.north.oppositeCode() + Direction.south.bareOppositeCode() - 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -158,7 +158,7 @@ extension Shape
 	function longer() returns Self
 		return match self 'which'
 			dot gives Self.line(1)
-			line(length) gives Self.line(length + 1)
+			line(length) gives Self.line(try length + 1 otherwise panic("out of range"))
 		end 'which'
 	end 'longer'
 
@@ -175,8 +175,7 @@ function main() returns ExitCode
 		north gives 100
 		south gives 40
 	end 'which'
-
-	return (flipped + Shape.dot.longer().longer().size()) as ExitCode
+	return try (flipped + Shape.dot.longer().longer().size()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -218,17 +217,15 @@ end 'Level'
 
 extension Level
 	function twice() returns ExitCode
-		return (self.rawValue * 2) as ExitCode
+		return try (self.rawValue * 2) as ExitCode otherwise panic("out of range")
 	end 'twice'
 end 'Level'
 
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	for level in Level.allCases 'eachLevel'
-		total = total + level.twice()
+		total = try total + level.twice() otherwise panic("out of range")
 	end 'eachLevel'
-
 	return total
 end 'main'
 ```
@@ -257,7 +254,7 @@ end 'Suite'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return Suite.a.width() + Suite.b.width()
+	return try Suite.a.width() + Suite.b.width() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -284,7 +281,7 @@ end 'Shape'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return Shape.dot.length() + Shape.line(40).length()
+	return try Shape.dot.length() + Shape.line(40).length() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -311,7 +308,7 @@ extension sub.Suite
 end 'Suite'
 
 function main() returns ExitCode
-	return sub.Suite.a.width() + sub.Suite.b.width() - 20
+	return try sub.Suite.a.width() + sub.Suite.b.width() - 20 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -347,6 +344,7 @@ end 'main'
 ```
 
 <!-- test: error.a-private-enum-extension-method-is-not-callable-from-another-file -->
+<!-- skip: language difference: extensions and the conformances they declare are scoped as Hylo scopes them, so what an extension adds is judged where it is seen (E4006 for a method of an extension the call does not see, E3941 for a second conformance seen at one place), where maxon sees every extension of the program and refuses by the member (E3008, E3006) (README, Where it differs from Maxon: extension) -->
 An unmarked extension method is visible only in its declaring directory and its subdirectories, as a type's is.
 ```maxon
 // --- file: suite.maxon
@@ -392,16 +390,16 @@ extension Suite implements Describable
 	end 'describe'
 end 'Suite'
 
-function viaGeneric(item T) uses T returns ExitCode where T is Describable
+function viaGeneric(item T) uses T returns ExitCode where T implements Describable
 	return item.describe()
 end 'viaGeneric'
 
 function viaInterface(item Describable) returns ExitCode
-	return item.describe() + 1
+	return try item.describe() + 1 otherwise panic("out of range")
 end 'viaInterface'
 
 function main() returns ExitCode
-	return viaGeneric(Suite.hearts) + viaInterface(Suite.spades)
+	return try viaGeneric(Suite.hearts) + viaInterface(Suite.spades) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -428,7 +426,7 @@ extension Reading implements Describable
 	end 'describe'
 end 'Reading'
 
-function viaGeneric(item T) uses T returns ExitCode where T is Describable
+function viaGeneric(item T) uses T returns ExitCode where T implements Describable
 	return item.describe()
 end 'viaGeneric'
 
@@ -437,7 +435,7 @@ function viaInterface(item Describable) returns ExitCode
 end 'viaInterface'
 
 function main() returns ExitCode
-	return viaGeneric(Reading.value(30)) + viaInterface(Reading.value(12)) + viaInterface(Reading.absent)
+	return try viaGeneric(Reading.value(30)) + viaInterface(Reading.value(12)) + viaInterface(Reading.absent) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -479,7 +477,7 @@ function measure(s Sizer) returns ExitCode
 end 'measure'
 
 function main() returns ExitCode
-	return display(Mode.fast) + measure(Mode.slow)
+	return try display(Mode.fast) + measure(Mode.slow) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -513,6 +511,7 @@ error E3016: <fragment>:10:11: Partial interface implementation: type 'Suite' is
 ```
 
 <!-- test: error.static-function-in-an-enum-extension -->
+<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (README, Where it differs from Maxon: Static members follow Swift's rule) -->
 An enum has no `static function`, and an extension of one refuses it with the sentence the body gives.
 ```maxon
 enum Color
@@ -534,6 +533,7 @@ error E2015: <fragment>:7:2: Unsupported: a `static function` on `enum Color` (a
 ```
 
 <!-- test: error.static-function-in-a-union-extension -->
+<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (README, Where it differs from Maxon: Static members follow Swift's rule) -->
 ```maxon
 union Shape
 	circle(radius ExitCode)
@@ -625,6 +625,7 @@ error E3006: <fragment>:13:11: Duplicate method 'code' in type 'Direction'
 ```
 
 <!-- test: error.an-enum-extension-may-not-declare-storage -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2015 for a var or let declared in an extension body is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 enum Color
 	red
@@ -643,13 +644,14 @@ error E2015: <fragment>:7:2: Unsupported: a `var` declaration in an `extension` 
 ```
 
 <!-- test: error.an-enum-extension-takes-no-where-clause -->
+<!-- positions: moved -->
 An enum declares no `uses` list, so there is no parameter for a `where` clause to constrain.
 ```maxon
 enum Color
 	red
 end 'Color'
 
-extension Color where T is Hashable
+extension Color where T implements Hashable
 	function code() returns ExitCode
 		return 1
 	end 'code'
@@ -721,7 +723,7 @@ extension Note implements Describable
 	function describe() returns ExitCode
 		return match self 'which'
 			blank gives 0
-			text(body) gives body.byteLength() as ExitCode
+			text(body) gives try body.byteLength() as ExitCode otherwise panic("out of range")
 		end 'which'
 	end 'describe'
 end 'Note'
@@ -731,7 +733,7 @@ function measure(item Describable) returns ExitCode
 end 'measure'
 
 function main() returns ExitCode
-	return measure(Note.text("hello")) + measure(Note.blank)
+	return try measure(Note.text("hello")) + measure(Note.blank) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -756,7 +758,7 @@ extension Note implements Describable
 	function describe() returns ExitCode
 		return match self 'which'
 			blank gives 0
-			text(body) gives body.byteLength() as ExitCode
+			text(body) gives try body.byteLength() as ExitCode otherwise panic("out of range")
 		end 'which'
 	end 'describe'
 end 'Note'
@@ -767,7 +769,7 @@ function measure(item Describable) returns ExitCode
 end 'measure'
 
 function main() returns ExitCode
-	return measure(Note.text("hello")) + measure(Note.blank)
+	return try measure(Note.text("hello")) + measure(Note.blank) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -775,6 +777,7 @@ end 'main'
 ```
 
 <!-- test: an-enum-extension-may-declare-the-error-conformance -->
+<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 `extension Failure implements Error` is the enum's `Error` conformance, so an implementation of an abstract
 `throws Error` requirement may narrow to it, and the error is thrown and caught.
 ```maxon
@@ -797,7 +800,6 @@ type Value implements Parsable
 		if input.byteLength() == 0 'check'
 			throw Failure.empty
 		end 'check'
-
 		return Value{n: input.byteLength() as Integer}
 	end 'fromString'
 end 'Value'
@@ -806,7 +808,6 @@ function main() returns ExitCode
 	let v = try Value.fromString("") otherwise 'err'
 		return Failure.empty.code() as ExitCode
 	end 'err'
-
 	return v.n as ExitCode
 end 'main'
 ```
@@ -820,10 +821,11 @@ its own clause declares (`enum-interface-conformance.md`). A `let` forbids only 
 lands in the array it names and the read finds `9`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 end 'Grower'
 
 enum Step
@@ -832,19 +834,19 @@ enum Step
 end 'Step'
 
 extension Step implements Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 		dest.push(9)
 	end 'grow'
 end 'Step'
 
-function through(g Grower, dest IntArray)
+function through(g Grower, mutates dest IntArray)
 	g.grow(dest)
 end 'through'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	through(Step.one, dest: a)
-	return try a.get(0) otherwise 55
+	return try (try a.get(0) otherwise 55) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -855,10 +857,11 @@ end 'main'
 The twin of the case above: the same program with `var a` answers 9.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 end 'Grower'
 
 enum Step
@@ -867,19 +870,19 @@ enum Step
 end 'Step'
 
 extension Step implements Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 		dest.push(9)
 	end 'grow'
 end 'Step'
 
-function through(g Grower, dest IntArray)
+function through(g Grower, mutates dest IntArray)
 	g.grow(dest)
 end 'through'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	through(Step.one, dest: a)
-	return try a.get(0) otherwise 55
+	return try (try a.get(0) otherwise 55) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -947,14 +950,14 @@ end 'Suite'
 type Container uses Element
 	var item as Element
 
-	static function create(item Element) returns Self
-		return Self{item: item}
+	static function create(item Element) returns Self where Element implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Container'
 
-extension Container where Element is Sizer
+extension Container where Element implements Sizer
 	function total() returns ExitCode
-		return self.item.size() + 2
+		return try self.item.size() + 2 otherwise panic("out of range")
 	end 'total'
 end 'Container'
 
@@ -995,8 +998,8 @@ interface HasItems uses Element
 	function current() returns Element
 end 'HasItems'
 
-extension HasItems where Element is Sizer
-	function currentSize() returns ExitCode
+extension HasItems where Element implements Sizer
+	function currentSize() returns ExitCode where Element implements Droppable
 		return self.current().size()
 	end 'currentSize'
 end 'HasItems'

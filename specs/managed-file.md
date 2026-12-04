@@ -75,6 +75,7 @@ end
 ## Tests
 
 <!-- test: managed-file.open-read-nonexistent -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -93,6 +94,7 @@ not found
 ```
 
 <!-- test: managed-file.write-and-read -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 enum TestFileError implements Error
@@ -102,14 +104,14 @@ end 'TestFileError'
 type TestFile
 	export var file as __ManagedFile
 
-	static function openWrite(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openWrite(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openWrite(path) otherwise 'fail'
 			throw TestFileError.openFailed
 		end 'fail'
 		return TestFile{file: handle}
 	end 'openWrite'
 
-	static function openRead(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openRead(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openRead(path) otherwise 'fail'
 			throw TestFileError.openFailed
 		end 'fail'
@@ -130,7 +132,6 @@ function main() returns ExitCode
 		return 3
 	end 'wErr'
 	wf.file.close()
-
 	// Read it back
 	let rf = try TestFile.openRead(path.toByteArray().managed) otherwise 'readFail'
 		print("read open failed")
@@ -139,7 +140,7 @@ function main() returns ExitCode
 	let size = try rf.file.size() otherwise 'sizeErr'
 		return 8
 	end 'sizeErr'
-	let buffer = try __ManagedMemory.create(size + 1, 1) otherwise 'allocFail'
+	let buffer = try ByteMemory.create(size + 1, 1) otherwise 'allocFail'
 		return 5
 	end 'allocFail'
 	let bytesRead = try rf.file.read(buffer, size) otherwise 'rErr'
@@ -162,12 +163,10 @@ function main() returns ExitCode
 	end 'setLenFail3'
 	let readContent = String.init(buffer)
 	print("{readContent}")
-
 	// Clean up
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise 'delErr'
 		return 4
 	end 'delErr'
-
 	return 42
 end 'main'
 ```
@@ -179,6 +178,7 @@ Hello Managed
 ```
 
 <!-- test: managed-file.exists -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 enum TestFileError implements Error
@@ -188,7 +188,7 @@ end 'TestFileError'
 type TestFile
 	export var file as __ManagedFile
 
-	static function openWrite(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openWrite(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openWrite(path) otherwise 'fail'
 			throw TestFileError.openFailed
 		end 'fail'
@@ -207,7 +207,6 @@ function main() returns ExitCode
 	if e1 != 0 'check1'
 		return 1
 	end 'check1'
-
 	// Create a file, check exists, delete it
 	let path = "test_managed_exists.txt"
 	try createEmptyFile(path) otherwise 'createFail'
@@ -228,6 +227,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.delete-nonexistent -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -246,6 +246,7 @@ delete failed as expected
 ```
 
 <!-- test: managed-file.auto-close -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 ```maxon
 enum TestFileError implements Error
@@ -255,14 +256,14 @@ end 'TestFileError'
 type TestFile
 	export var file as __ManagedFile
 
-	static function openWrite(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openWrite(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openWrite(path) otherwise 'fail'
 			throw TestFileError.openFailed
 		end 'fail'
 		return TestFile{file: handle}
 	end 'openWrite'
 
-	static function openRead(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openRead(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openRead(path) otherwise 'fail'
 			throw TestFileError.openFailed
 		end 'fail'
@@ -273,13 +274,12 @@ end 'TestFile'
 function writeFile(path String)
 	let wf = try TestFile.openWrite(path.toByteArray().managed) otherwise panic("write open failed")
 	try wf.file.write("auto".toByteArray().managed) otherwise panic("write failed")
-	// wf goes out of scope here, destructor closes handle
+// wf goes out of scope here, destructor closes handle
 end 'writeFile'
 
 function main() returns ExitCode
 	let path = "test_managed_autoclose.txt"
 	writeFile(path)
-
 	// Verify we can read it (file was properly closed by destructor)
 	let rf = try TestFile.openRead(path.toByteArray().managed) otherwise 'readFail'
 		print("read failed")
@@ -327,6 +327,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.delete-not-found-variant -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -345,6 +346,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.stat-not-found-variant -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -389,6 +391,7 @@ error E3072: <fragment>:3:24: '__ManagedFile' is a compiler builtin type and can
 ```
 
 <!-- test: managed-file.unknown-instance-method-is-refused-by-name -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 This case pins the instance-method DISPATCHER.
 
@@ -419,6 +422,7 @@ error E2015: <fragment>:6:12: Unsupported: `__ManagedFile` method 'seek' — the
 ```
 
 <!-- test: managed-file.rename-round-trip -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `rename` is the ONLY one of the thirteen methods that no other case reaches SUCCESSFULLY at the builtin
 level: `specs/file-io.md` goes through `File.rename`, whose signature takes a `FilePath`, and
@@ -444,7 +448,6 @@ function main() returns ExitCode
 		return 2
 	end 'writeFail'
 	f.close()
-
 	try __ManagedFile.rename(oldPath.toByteArray().managed, newPath.toByteArray().managed) otherwise 'renameFail'
 		return 3
 	end 'renameFail'
@@ -465,6 +468,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.open-create-new-refuses-an-existing-path -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `openCreateNew` creates a file that does not exist, and a second `openCreateNew` of the same path throws and
 leaves the first file's bytes in place.
@@ -485,9 +489,7 @@ function main() returns ExitCode
 		return 2
 	end 'writeFail'
 	first.close()
-
 	let refused = not createsNew(path)
-
 	let reader = try __ManagedFile.openRead(path.toByteArray().managed) otherwise 'readFail'
 		return 3
 	end 'readFail'
@@ -495,15 +497,12 @@ function main() returns ExitCode
 		return 4
 	end 'sizeFail'
 	reader.close()
-
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise 'deleteFail'
 		return 5
 	end 'deleteFail'
-
 	if refused and size == 5 'createdOnce'
 		return 42
 	end 'createdOnce'
-
 	return 6
 end 'main'
 ```
@@ -512,6 +511,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.open-create-new-of-an-existing-path-throws-already-exists -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The refusal of an existing path is the `alreadyExists` case, not the catch-all `openFailed`.
 ```maxon
@@ -521,15 +521,12 @@ function main() returns ExitCode
 		return 1
 	end 'firstFail'
 	first.close()
-
 	var answer = 2 as ExitCode
-
 	let second = try __ManagedFile.openCreateNew(path.toByteArray().managed) otherwise (e) 'refused'
 		answer = 42 if e == __ManagedFileError.alreadyExists else 3
 		try __ManagedFile.delete(path.toByteArray().managed) otherwise return 4
 		return answer
 	end 'refused'
-
 	second.close()
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise return 5
 	return answer
@@ -540,6 +537,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.read-appending-continues-after-the-live-length -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 Two `readAppending` calls fill one buffer end to end: the second lands after the bytes the first left, and
 each grows the buffer's length by what it read.
@@ -549,15 +547,13 @@ function main() returns ExitCode
 	let w = try __ManagedFile.openWrite(path.toByteArray().managed) otherwise return 1
 	try w.write("hello world".toByteArray().managed) otherwise return 2
 	w.close()
-
 	let r = try __ManagedFile.openRead(path.toByteArray().managed) otherwise return 3
-	let buffer = try __ManagedMemory.create(32, 1) otherwise return 4
-	let first = try r.readAppending(buffer, 5) otherwise return 5
-	let second = try r.readAppending(buffer, 20) otherwise return 6
-	let third = try r.readAppending(buffer, 20) otherwise return 7
+	let buffer = try ByteMemory.create(32, 1) otherwise return 4
+	let first = try r.readAppending(buffer, most: 5) otherwise return 5
+	let second = try r.readAppending(buffer, most: 20) otherwise return 6
+	let third = try r.readAppending(buffer, most: 20) otherwise return 7
 	r.close()
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise return 8
-
 	let head = try buffer.byteAt(0) otherwise return 9
 	let joint = try buffer.byteAt(5) otherwise return 10
 	let tail = try buffer.byteAt(10) otherwise return 11
@@ -573,6 +569,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.read-appending-past-the-capacity-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A `readAppending` whose bytes would run past the buffer's capacity is `readFailed`, and reads nothing.
 ```maxon
@@ -581,18 +578,15 @@ function main() returns ExitCode
 	let w = try __ManagedFile.openWrite(path.toByteArray().managed) otherwise return 1
 	try w.write("abcdef".toByteArray().managed) otherwise return 2
 	w.close()
-
 	let r = try __ManagedFile.openRead(path.toByteArray().managed) otherwise return 3
-	let buffer = try __ManagedMemory.create(4, 1) otherwise return 4
-	let first = try r.readAppending(buffer, 3) otherwise return 5
+	let buffer = try ByteMemory.create(4, 1) otherwise return 4
+	let first = try r.readAppending(buffer, most: 3) otherwise return 5
 	var answer = 6 as ExitCode
-
-	if let over = try r.readAppending(buffer, 2) 'read'
+	if let over = try r.readAppending(buffer, most: 2) 'read'
 		answer = (10 + over) as ExitCode
 	end 'read' else (e) 'refused'
 		answer = 42 if e == __ManagedFileError.readFailed and (buffer.length() as FileSize) == first else 7
 	end 'refused'
-
 	r.close()
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise return 8
 	return answer
@@ -603,16 +597,17 @@ end 'main'
 ```
 
 <!-- test: managed-file.a-buffer-passed-through-a-function-value-keeps-its-surface-for-a-builtin -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A buffer passed to a function value of a by-reference arity lives in a cell, and the file member that fills it and the buffer's own members are still served through that cell.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function observe(held __ManagedMemory, step Integer)
+function observe(held __ManagedMemory with Byte, step Integer)
 	print("{held.length()} {step}\n")
 end 'observe'
 
-function advance(dest mutable Integer, step Integer)
+function advance(mutates dest Integer, step Integer)
 	dest = dest + step
 end 'advance'
 
@@ -621,12 +616,11 @@ function main() returns ExitCode
 	let w = try __ManagedFile.openWrite(path.toByteArray().managed) otherwise return 1
 	try w.write("abcdef".toByteArray().managed) otherwise return 2
 	w.close()
-
 	let r = try __ManagedFile.openRead(path.toByteArray().managed) otherwise return 3
-	let buffer = try __ManagedMemory.create(8, 1) otherwise return 4
+	let buffer = try ByteMemory.create(8, 1) otherwise return 4
 	let look = observe
 	look(buffer, 1)
-	let got = try r.readAppending(buffer, 6) otherwise return 5
+	let got = try r.readAppending(buffer, most: 6) otherwise return 5
 	look(buffer, 2)
 	var total = 0 as Integer
 	advance(total, step: buffer.length() as Integer)
@@ -646,14 +640,16 @@ end 'main'
 ```
 
 <!-- test: error.managed-file.read-appending-into-a-buffer-of-wider-elements-is-refused -->
+<!-- skip: language difference: a raw buffer has an element type, so a create of one whose elementSize is not its element's bytes fails invalidAllocation, where maxon's makes a buffer of wider elements (README, Modules) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `readAppending` grows the buffer's length by the bytes it read, and a length counts elements, so only a byte
 buffer is accepted: a buffer of wider elements is refused where it is passed.
 ```maxon
 function main() returns ExitCode
 	var r = try __ManagedFile.openRead("test_managed_read_appending_wide.txt".toByteArray().managed) otherwise return 1
-	var buffer = try __ManagedMemory.create(4, 8) otherwise return 2
-	let got = try r.readAppending(buffer, 8) otherwise return 3
+	var buffer = try ByteMemory.create(4, 8) otherwise return 2
+	let got = try r.readAppending(buffer, most: 8) otherwise return 3
 	r.close()
 	return got as ExitCode
 end 'main'
@@ -663,6 +659,7 @@ error E3005: <fragment>:5:18: argument type mismatch for 'managed': expected '__
 ```
 
 <!-- test: managed-file.a-file-held-open-for-reading-can-be-rewritten-and-deleted -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A read handle shares the file with every other open: while one is held, the same path can be opened for
 writing, written, and deleted.
@@ -672,25 +669,20 @@ function main() returns ExitCode
 	let first = try __ManagedFile.openWrite(path.toByteArray().managed) otherwise return 1
 	try first.write("held".toByteArray().managed) otherwise return 2
 	first.close()
-
 	let held = try __ManagedFile.openRead(path.toByteArray().managed) otherwise return 3
 	var answer = 42 as ExitCode
-
 	if let rewrite = try __ManagedFile.openWrite(path.toByteArray().managed) 'rewritten'
 		let w = rewrite
 		try w.write("rewritten".toByteArray().managed) otherwise 'unwritten'
 			answer = 4
 		end 'unwritten'
-
 		w.close()
 	end 'rewritten' else (e) 'refused'
 		answer = (10 + e.ordinal) as ExitCode
 	end 'refused'
-
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise (e) 'undeleted'
 		answer = (30 + e.ordinal) as ExitCode
 	end 'undeleted'
-
 	held.close()
 	return answer
 end 'main'
@@ -700,6 +692,7 @@ end 'main'
 ```
 
 <!-- test: managed-file.stat-round-trip -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 This is the case that reaches a SUCCESSFUL `stat` at the builtin level. Every other successful
 `stat` goes through `File.info`, and `stat-not-found-variant` throws before a buffer exists.
@@ -732,7 +725,6 @@ function main() returns ExitCode
 		return 2
 	end 'writeFail'
 	f.close()
-
 	let st = try __ManagedFile.stat(path.toByteArray().managed) otherwise 'statFail'
 		return 3
 	end 'statFail'
@@ -746,13 +738,11 @@ function main() returns ExitCode
 	end 'stamps'
 	print("implausibleTimestamps={implausible}\n")
 	__ManagedFile.statFree(st)
-
 	let dst = try __ManagedFile.stat(".".toByteArray().managed) otherwise 'dirStatFail'
 		return 4
 	end 'dirStatFail'
 	print("dirIsDirectory={__ManagedFile.statField(dst, 4)}\n")
 	__ManagedFile.statFree(dst)
-
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise 'deleteFail'
 		return 5
 	end 'deleteFail'
@@ -807,6 +797,7 @@ error E3057: specs/managed-file/managed-file.open-write-executable-without-try.m
 ```
 
 <!-- test: managed-file.read-into-a-non-owned-buffer-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⛔⛔ **A `read` IS A WRITE INTO THE CALLER'S BUFFER, AND A BUFFER THE RECORD DOES NOT OWN IS REFUSED —
@@ -833,12 +824,12 @@ end 'TestFileError'
 type TestFile
 	export var file as __ManagedFile
 
-	static function openWrite(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openWrite(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openWrite(path) otherwise throw TestFileError.openFailed
 		return TestFile{file: handle}
 	end 'openWrite'
 
-	static function openRead(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openRead(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openRead(path) otherwise throw TestFileError.openFailed
 		return TestFile{file: handle}
 	end 'openRead'
@@ -849,30 +840,25 @@ function main() returns ExitCode
 	let wf = try TestFile.openWrite(path.toByteArray().managed) otherwise panic("openWrite: the runner's working directory is writable")
 	try wf.file.write("ZZZZZZZZZZZZZZZZZZZZZZZZ".toByteArray().managed) otherwise panic("write: 24 bytes to a freshly opened file")
 	wf.file.close()
-
 	let arr = ByteArray.create(0)
 	arr.push(65)
 	arr.push(66)
 	arr.push(67)
 	arr.push(68)
 	let view = try arr.slice(0, endIndex: 4) otherwise panic("slice: 0..4 of a length-4 array")
-
 	// Guard the PREMISE rather than the sentinel's value: if a slice ever stops being a zero-copy view this
 	// case stops testing its subject, and it must go red then rather than quiet.
 	if view.managed.capacity() >= 0 'sliceMustStillBeAView'
 		print("a slice is no longer a non-owned view; this case no longer tests its subject")
 		return 1
 	end 'sliceMustStillBeAView'
-
 	let rf = try TestFile.openRead(path.toByteArray().managed) otherwise panic("openRead: the file just written")
 	let within = try rf.file.read(view.managed, 2) otherwise 999
 	let over = try rf.file.read(view.managed, 24) otherwise 999
 	rf.file.close()
-
 	let p0 = try arr.get(0) otherwise panic("get: index 0 of a length-4 array")
 	let p3 = try arr.get(3) otherwise panic("get: index 3 of a length-4 array")
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise panic("delete: the file this case created")
-
 	print("within={within} over={over} parent={p0},{p3}")
 	return 42
 end 'main'
@@ -885,6 +871,7 @@ within=999 over=999 parent=65,68
 ```
 
 <!-- test: managed-file.read-bound-is-the-owned-capacity -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE CONTROL THAT MAKES THE REFUSAL ABOVE MEAN SOMETHING.** "A read into a non-owned buffer throws" is
@@ -904,12 +891,12 @@ end 'TestFileError'
 type TestFile
 	export var file as __ManagedFile
 
-	static function openWrite(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openWrite(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openWrite(path) otherwise throw TestFileError.openFailed
 		return TestFile{file: handle}
 	end 'openWrite'
 
-	static function openRead(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openRead(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let handle = try __ManagedFile.openRead(path) otherwise throw TestFileError.openFailed
 		return TestFile{file: handle}
 	end 'openRead'
@@ -920,17 +907,14 @@ function main() returns ExitCode
 	let wf = try TestFile.openWrite(path.toByteArray().managed) otherwise panic("openWrite: the runner's working directory is writable")
 	try wf.file.write("0123456789".toByteArray().managed) otherwise panic("write: 10 bytes to a freshly opened file")
 	wf.file.close()
-
 	let rf = try TestFile.openRead(path.toByteArray().managed) otherwise panic("openRead: the file just written")
-	let mm = try __ManagedMemory.create(4, elementSize: 1) otherwise panic("create: a 4-byte owned buffer")
+	let mm = try ByteMemory.create(4, elementSize: 1) otherwise panic("create: a 4-byte owned buffer")
 	let atCapacity = try rf.file.read(mm, 4) otherwise 999
 	let overCapacity = try rf.file.read(mm, 5) otherwise 999
 	rf.file.close()
-
 	try mm.setLength(4) otherwise panic("setLength: 4 bytes of a capacity-4 buffer")
 	let first = try mm.byteAt(0) otherwise panic("byteAt: offset 0 of a 4-byte live range")
 	try __ManagedFile.delete(path.toByteArray().managed) otherwise panic("delete: the file this case created")
-
 	print("at={atCapacity} first={first} over={overCapacity}")
 	return 42
 end 'main'
@@ -943,6 +927,8 @@ at=4 first=48 over=999
 ```
 
 <!-- test: error.a-managed-memory-parameter-mismatch-names-managed-memory -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 A bare `__ManagedMemory` parameter holds the library's `Byte`. A buffer over a `Byte` the program declares
 is another type, and the refusal names the parameter's side as `__ManagedMemory` over `stdlib.Byte`, not
@@ -955,6 +941,7 @@ end 'open'
 
 // --- file: app/main.maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode

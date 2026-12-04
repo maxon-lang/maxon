@@ -1,0 +1,100 @@
+// The rules' check on rules given directly, against the repository's tables: what each refuses and at which rule, the rules
+// that may fire, and the instruction selection rules' check against the x64 instruction set.
+
+function tables() returns Tables
+	return try readTables() otherwise (error) 'refused'
+		panic("the tables are refused: {error.text()}")
+	end 'refused'
+end 'tables'
+
+// genericProblem is the refusal of a file of generic rules, or empty where it generates.
+function genericProblem(rules String, t Tables) returns String
+	_ = try generateGeneric("test.rules", src: rules, tables: t) otherwise (problem) 'refused'
+		return problem.text()
+	end 'refused'
+	return ""
+end 'genericProblem'
+
+function expectRefused(rules String, says String, t Tables)
+	let got = genericProblem(rules, t: t)
+	if got == "" then panic("{output.quoted(rules)} is not refused")
+	if not got.contains(says) then panic("{output.quoted(rules)} is refused with {output.quoted(got)}, which does not say {output.quoted(says)}")
+end 'expectRefused'
+
+test 'each rule is refused at its rule'
+	let t = tables()
+	expectRefused("(bin.add x (const [0])) x", says: "a rule is a pattern, => and what it is rewritten to", t: t)
+	expectRefused("(binary.add x y) => x", says: "there is no IR operation binary", t: t)
+	expectRefused("(bin.plus x y) => x", says: "BinOp has no case plus", t: t)
+	expectRefused("(bin.add.sub x y) => x", says: "bin names two cases of BinOp", t: t)
+	expectRefused("(bin.add.!wide x y) => x", says: "bin has no flag wide", t: t)
+	expectRefused("(bin.add.unsigned.!unsigned x y) => x", says: "names the flag unsigned twice", t: t)
+	expectRefused("(bin.add x y [f] z) => x", says: "bin has 3 operands after its case and flags (left right fail), and the rule gives it 4", t: t)
+	expectRefused("(bin.add x [y]) => x", says: "bin's operand Right is written a register's term", t: t)
+	expectRefused("(bin.add x (const y)) => x", says: "const's operand Value is written [...]", t: t)
+	expectRefused("(bin.add x y [f]) => x", says: "only a bin with .checked has the block fail", t: t)
+	expectRefused("(bin.add x (storeSlot [_] y)) => x", says: "storeSlot gives no register for an operand to be", t: t)
+	expectRefused("(bin.add x y) => z", says: "z is no variable of the pattern", t: t)
+	expectRefused("(bin.add x (const [c])) && c == d => x", says: "d is no variable of the pattern", t: t)
+	expectRefused("(bin.add x (const [c])) => (const [c + k])", says: "k is no variable of the pattern", t: t)
+	expectRefused("(bin.add x (const [c])) => c", says: "c is no register", t: t)
+	expectRefused("(bin.add x y) => (bin.shl x)", says: "bin is given no right", t: t)
+	expectRefused("(bin.add x y) => (bin x y)", says: "bin names no case of BinOp", t: t)
+	expectRefused("(bin.add x y) => (bin.shl.!unsigned x y)", says: "a result leaves out the flags that are clear", t: t)
+	expectRefused("(bin.add x y) => (bin.shl.checked x y)", says: "a result gives bin its operand fail, which says it is .checked, rather than the flag", t: t)
+	expectRefused("(bin.add x y) => (bin.shl x _)", says: "a result has no _", t: t)
+	expectRefused("(bin.add x y) => (storeSlot [0] x)", says: "bin and storeSlot do not both give a register", t: t)
+	expectRefused("(bin.add x y) => (call [0] [_])", says: "a result cannot build call, whose operand Args is a list", t: t)
+	expectRefused("(bin.add x y) => (bin.sub h:(bin.mul x y) x)", says: "h: binds a register in a result that nothing after it reads", t: t)
+	expectRefused("(bin.add x y) => (bin.sub h (bin.add h:(bin.mul x y) y))", says: "h is no variable of the pattern, nor a register the result binds before it", t: t)
+	expectRefused("(jump [b]) => x", says: "a generic rule rewrites an instruction, and jump is a terminator", t: t)
+	expectRefused("(bin.add X y) => y", says: "X is no variable", t: t)
+	expectRefused("(bin.add x y) => x\n(bin.add x (const [0])) => x", says: "can never fire: the rule at line 1, (bin.add x y) => x, matches everything it matches", t: t)
+	expectRefused("(bin x y) => x\n(bin.mul.checked x y [f]) => y", says: "can never fire: the rule at line 1", t: t)
+	expectRefused("(bin.add x (const [0])) => x\n(bin.add (const [0]) y) => y", says: "can never fire: the rule at line 1", t: t)
+end 'each rule is refused at its rule'
+
+test 'a message names the file, the line and the rule'
+	let got = genericProblem("\n// a comment\n(bin.add x y) => (neg é)\n", t: tables())
+	if got != "test.rules:3: (bin.add x y) => (neg é): 'Ã' is not part of a pattern" then panic("refused with {output.quoted(got)}")
+end 'a message names the file, the line and the rule'
+
+test 'a condition, a literal or a variable named twice narrows what an earlier rule matches'
+	let rules = "(bin.add x (const [c])) && c == 0 => x\n(bin.add x x) => x\n(bin.add x (const [1])) => x\n(bin.add.checked x (const [2]) [f]) => (neg x [f])\nd:(bin.or x (const [0])) => d\n(bin.add x y)\n  => y\n"
+	let got = genericProblem(rules, t: tables())
+	if got != "" then panic("refused with {output.quoted(got)}")
+end 'a condition, a literal or a variable named twice narrows what an earlier rule matches'
+
+// selectionRules are instruction selection rules: some that select by the operands, and then one per IR operation that
+// matches all of it (the rule of loadField already does), but the one of leaveOut.
+function selectionRules(leaveOut String, t Tables) returns String
+	var b = "(bin.add x (const [c])) && fitsImm32(c) => (AddRegImm x [c])\n(branch (cmp.lt.unsigned x y) [yes] [no]) => (CmpRegReg x y) (JccRel32 [MCond.below] [yes]) (JmpRel32 [no])\nd:(loadField obj [off]) => (LoadRegBaseDisp d obj [off])\n(loadRaw.8 a) => (MovzxRegByteBaseDisp r a [0])\n(loadRaw a) => (LoadRegBaseDisp r a [0])\n"
+	for o in t.ir.ops 'ops'
+		if o.name != leaveOut and o.name != "LoadField" and o.name != "LoadRaw" then b = "{b}({output.lowerFirst(o.name)}) => (helper)\n"
+	end 'ops'
+	return b
+end 'selectionRules'
+
+function machineProblem(rules String, t Tables, m isa.InstructionSet) returns String
+	_ = try generateMachine("x64.rules", src: rules, m: m, tables: t) otherwise (problem) 'refused'
+		return problem.text()
+	end 'refused'
+	return ""
+end 'machineProblem'
+
+test 'instruction selection rules are checked against the instruction set'
+	let t = tables()
+	let m = try readMachine("x64") otherwise (error) 'x64'
+		panic("x64 is refused: {error.text()}")
+	end 'x64'
+	let all = selectionRules("", t: t)
+	let ok = machineProblem(all, t: t, m: m)
+	if ok != "" then panic("refused with {output.quoted(ok)}")
+	let cases = [selectionRules("Bin", t: t), "(bin.add x y) => (AddRegRegReg x y)\n{all}", "(bin.add x y) => (AddRegReg x)\n{all}", "(bin.add x y) => (AddRegReg x z)\n{all}", "(bin.add x y) => (AddRegReg.wide x y)\n{all}", "(cmp x y) => (CmpRegReg x y) (SetccRax [MCond.equal])\n{all}", "(bin x y) => (MovRegReg x y)\n{all}", "d:(bin x y) => (AddRegReg x y)\n{all}", "(bin x y) => (CmpRegReg x y)\n{all}", "(bin rax y) => (AddRegReg rax y)\n{all}", "(bin x y) => (helper) (Ud2)\n{all}", all.replaceFirst("(loadRaw a)", with: "(loadRaw.16 a)")]
+	let says = ["x64.rules: no rule matches every bin", "there is no x64 form or choice AddRegRegReg", "AddRegReg takes 2 operands (dest src), and the rule gives it 1", "AddRegReg's src reads z, which nothing defines before it", "an x64 form has no binding and no suffixes", "there is no x64 form or choice SetccRax", "MovRegReg's dest defines x, a register of the pattern", "no form defines d, the result", "bin gives a register, and no form defines one", "rax is a register or a name of the selector's", "a helper is the only result of its rule", "no rule matches every loadRaw.32"]
+	for (i, rules) in cases.enumerated() 'cases'
+		let want = try says.get(i) otherwise panic("no message for case {i}")
+		let got = machineProblem(rules, t: t, m: m)
+		if not got.contains(want) or got == "" then panic("case {i} is refused with {output.quoted(got)}, which does not say {output.quoted(want)}")
+	end 'cases'
+end 'instruction selection rules are checked against the instruction set'

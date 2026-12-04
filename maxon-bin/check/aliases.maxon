@@ -1,0 +1,380 @@
+typealias DeclRefList = Array with ast.DeclRef
+
+let aliasUnvisited = 0 as Byte
+
+let aliasVisiting = 1 as Byte
+
+let aliasDone = 2 as Byte
+
+// AliasWalk is where the aliases stage is in a module's typealiases of instances.
+type AliasWalk
+	// state is by the typealias's place among the module's declarations.
+	export var state as ByteArray
+	// path is the typealiases being visited, outermost first.
+	export var path as ast.OrdinalList
+	// via is where the typealias being visited is named by the one that names it: where a cycle that it closes is reported.
+	export var via as diag.U32
+
+	static function make(declCount Count) returns AliasWalk
+		return AliasWalk{state: ByteArray.create(declCount), path: ast.OrdinalList.create(0), via: 0 as diag.U32}
+	end 'make'
+
+	function stateAt(at Count) returns borrowed Byte
+		return try state.get(at) otherwise panic("AliasWalk.state: an index past the end")
+	end 'stateAt'
+end 'AliasWalk'
+
+// positionIn is where the declaration at ord is among those of a path of declarations that is being visited, or the end
+// of the path where it is not.
+function positionIn(path ast.OrdinalList, ord ast.DeclOrdinal) returns Count
+	for i in 0 upto path.count() 'find'
+		if path.get(i) == ord then return i
+	end 'find'
+	return path.count()
+end 'positionIn'
+
+// aliasCycle spells the loop that visiting the typealias at ord closes, from the first alias of path that is it: one
+// name for an alias that names itself, else each alias in turn and the first again.
+// How a cycle of typealiases closes, which decides maxon's code for it: through a tuple's element (E3005, which maxon reports
+// where a value meets the type that has no tuple), or otherwise (E2012). maxon's E3091 for a cycle through type arguments
+// rests on its typealiases being scoped by file, and a name that two files declare: here a typealias is the module's.
+let cycleThroughTuple = 1 as Count
+
+let cycleThroughOther = 0 as Count
+
+// cycleThrough is how the cycle of typealiases that path closes at ord passes from one to the next.
+function cycleThrough(p ast.Project, ms ast.ModuleState, m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) returns Count
+	for i in positionIn(path, ord: ord) upto path.count() 'each'
+		if aliasStep(ms, decl: m.declAt(path.get(i) as Count).clone()) == cycleThroughTuple then return cycleThroughTuple
+	end 'each'
+	return cycleThroughOther
+end 'cycleThrough'
+
+// aliasStep is how the typealias decl names the next typealias of a cycle: inside a tuple, or otherwise.
+function aliasStep(ms ast.ModuleState, decl ast.Decl) returns Count
+	let instance = match decl 'k'
+		aliasDecl(ad) gives ad.instance if ad.fn == 0 else 0
+		funcDecl(_) gives 0
+		constDecl(_) gives 0
+		typeDecl(_) gives 0
+		enumDecl(_) gives 0
+		unionDecl(_) gives 0
+		interfaceDecl(_) gives 0
+		extensionDecl(_) gives 0
+	end 'k'
+	if instance == 0 then return cycleThroughOther
+	return cycleThroughTuple if ast.typeRefIsTuple(ms.tree(), id: instance) else cycleThroughOther
+end 'aliasStep'
+
+function aliasCycle(m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) returns String
+	let first = positionIn(path, ord: ord)
+	var names = ast.StringList.create(0)
+	for i in first upto path.count() 'each'
+		names.push(m.declAt(path.get(i) as Count).name())
+	end 'each'
+	if names.count() > 1 then names.push(names.get(0).clone())
+	var buf = ByteArray.create(0)
+	for i in 0 upto names.count() 'join'
+		if i > 0 then buf.append(" -> ".toByteArray())
+		buf.append(names.get(i).toByteArray())
+	end 'join'
+	return String.from(buf)
+end 'aliasCycle'
+
+function pushIfInstanceAlias(p ast.Project, consumes ref ast.DeclRef, off diag.U32, mutates out DeclRefList, mutates offs ast.U32List)
+	if ast.isInstanceAlias(p, ref: ref) 'alias'
+		out.push(ref)
+		offs.push(off)
+	end 'alias'
+end 'pushIfInstanceAlias'
+
+// namedAliases appends the typealiases of instances that a type reference of the module names, itself or in its type
+// arguments.
+function namedAliases(p ast.Project, ms ast.ModuleState, tr ast.NodeID, mutates out DeclRefList, mutates offs ast.U32List)
+	match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'bound'
+		some(ref) then pushIfInstanceAlias(p, ref: ref, off: ms.tree().startOf(tr), out: out, offs: offs)
+		none then break
+	end 'bound'
+	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
+	for i in 0 upto ms.tree().listLen(argsRef) 'args'
+		namedAliases(p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, out: out, offs: offs)
+	end 'args'
+	let elemsRef = ast.typeRefElemsRef(ms.tree(), id: tr)
+	for i in 0 upto ms.tree().listLen(elemsRef) 'elems'
+		namedAliases(p, ms: ms, tr: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, out: out, offs: offs)
+	end 'elems'
+end 'namedAliases'
+
+// aliasSelf is the type that 'Self' names in the target of a typealias: the type whose body or extension declares it, at its own
+// parameters, or none for a typealias of the module.
+function aliasSelf(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef) returns ast.TypeID
+	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) 'extension'
+		return ast.selfType(ms.types, reads: p.types, declTy: ast.extendedBy(p, ms: ms, ref: ref))
+	end 'extension'
+	match consumes ast.nestedAliasOwner(a.name) 'owner'
+		some(ownerName) then return selfOfOwner(c, p: p, ms: ms, ownerName: ownerName)
+		none then return ast.noType
+	end 'owner'
+end 'aliasSelf'
+
+function selfOfOwner(c Checker, p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
+	let ord = try p.moduleAt(c.modIdx).names.get(ownerName) otherwise panic("the owner '{ownerName}' of a nested typealias is not declared")
+	return selfOfDecl(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
+end 'selfOfOwner'
+
+function selfOfDecl(p ast.Project, mutates ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
+	match consumes ast.declType(p, ms: ms, ref: ref) 'type'
+		some(tid) then return ast.selfType(ms.types, reads: p.types, declTy: tid)
+		none then panic("the declaration at ordinal {ref.ordinal} has no type")
+	end 'type'
+end 'selfOfDecl'
+
+// funcTypeRefs are the type references a function type names: its parameters' types and its result's.
+function funcTypeRefs(p ast.Project, ms ast.ModuleState, fn ast.NodeID) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	let paramsRef = ast.funcTypeParamsRef(ms.tree(), id: fn)
+	for i in 0 upto ms.tree().listLen(paramsRef) 'params'
+		out.push(ast.funcTypeParamType(ms.tree(), id: ms.tree().listAt(paramsRef, index: i) as ast.NodeID))
+	end 'params'
+	let ret = ast.funcTypeReturns(ms.tree(), id: fn)
+	if ret != 0 then out.push(ret)
+	return out
+end 'funcTypeRefs'
+
+// declareFuncAlias gives a typealias of a function type its type. One at the top of a module, or in the body of a type or an
+// extension that is not generic, is a brand, as in maxon: a name an author chose to tell two shapes apart. One in the body of
+// a generic type spells the signature that its instances share, and is not.
+function declareFuncAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef, mutates errs diag.ErrorList)
+	let selfTy = aliasSelf(c, p: p, ms: ms, a: a, ref: ref)
+	let paramsRef = ast.funcTypeParamsRef(ms.tree(), id: a.fn)
+	var params = ast.TypeIDList.create(0)
+	var convs = ast.ConventionList.create(0)
+	for i in 0 upto ms.tree().listLen(paramsRef) 'params'
+		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
+		let t = resolveTypeRef(c, p: p, ms: ms, tr: ast.funcTypeParamType(ms.tree(), id: param), selfTy: selfTy, errs: errs)
+		if t == ast.noType then return
+		params.push(t)
+		convs.push(ast.parseConvention(ast.funcTypeParamConvention(ms.tree(), id: param)))
+	end 'params'
+	var result = p.builtins.voidTy
+	let ret = ast.funcTypeReturns(ms.tree(), id: a.fn)
+	if ret != 0 'returns'
+		result = resolveTypeRef(c, p: p, ms: ms, tr: ret, selfTy: selfTy, errs: errs)
+		if result == ast.noType then return
+	end 'returns'
+	var shape = ast.FuncShape.make(convs, mutatesCaptures: ast.funcTypeCapturesRef(ms.tree(), id: a.fn) != 0)
+	if selfTy == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: selfTy)).typeParams.count() == 0 'brand'
+		shape.brand = ast.FuncBrand.make("{ast.declKey(ref)}", name: a.name.clone())
+	end 'brand'
+	let t = ast.internFuncType(ms.types, reads: p.types, params: params, shape: shape, result: result)
+	ast.setDeclType(ms, ref: ref, t: t)
+end 'declareFuncAlias'
+
+// declareAlias gives a typealias of an instance its type, the instance, once every typealias it names has its own.
+function declareAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef, mutates errs diag.ErrorList)
+	c.bareNumbers = true
+	c.declaringAlias = true
+	c.aliasAt = ms.tree().reportStartOf(a.id)
+	declareAliasType(c, p: p, ms: ms, a: a, ref: ref, errs: errs)
+	c.declaringAlias = false
+	c.bareNumbers = false
+end 'declareAlias'
+
+// declareAliasType is declareAlias with a bare 'int' or 'float' meaning the full range of its kind.
+function declareAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef, mutates errs diag.ErrorList)
+	// A typealias declared twice stands by its name alone, without a type: a use of it is a consequence of the duplicate.
+	if ms.tree().isAbandoned(a.id) then return
+	if a.fn != 0 'function'
+		declareFuncAlias(c, p: p, ms: ms, a: a, ref: ref, errs: errs)
+		return
+	end 'function'
+	let off = ms.tree().startOf(a.instance)
+	if not ast.typeRefIsTuple(ms.tree(), id: a.instance) and ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: a.instance)) == 0 'plain'
+		let target = ast.typeRefName(ms.tree(), id: a.instance)
+		if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: a.instance)) == 0 and ast.isSizedTypeName(target) 'sized'
+			checkFail(c.modID, off: off, code: diag.errExpectedType, msg: "Bare sized type '{target}' is not allowed. Use explicit range syntax, e.g. 'int({target}.min to {target}.max)'", errs: errs)
+			return
+		end 'sized'
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`): write '{target}' itself where '{a.name}' is used", errs: errs)
+		return
+	end 'plain'
+	let selfTy = aliasSelf(c, p: p, ms: ms, a: a, ref: ref)
+	let t = resolveTypeRef(c, p: p, ms: ms, tr: a.instance, selfTy: selfTy, errs: errs)
+	if t != ast.noType 'named'
+		ast.setDeclType(ms, ref: ref, t: t)
+		return
+	end 'named'
+	// A member typealias that is refused refuses the type that declares it, as a refused field does, so a use of the
+	// type's members is a consequence of the refusal.
+	if selfTy != ast.noType and not ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) 'member'
+		let owner = ast.originOf(ms.types, reads: p.types, t: selfTy)
+		(try (try ms.types.lists.get(ast.typeList(ms.types, t: owner)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: owner)) otherwise panic("check: a type is not in its list")).refused = true
+	end 'member'
+end 'declareAliasType'
+
+// visitAlias declares the typealias at ord after the typealiases it names, and refuses one that names itself through
+// others. Its own failure leaves it without a type, which the typealiases that name it find.
+function visitAlias(mutates w AliasWalk, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
+	let st = w.stateAt(ord as Count)
+	if st == aliasDone then return
+	if st == aliasVisiting 'cycle'
+		let chain = aliasCycle(p.moduleAt(c.modIdx), path: w.path, ord: ord)
+		let through = cycleThrough(p, ms: ms, m: p.moduleAt(c.modIdx), path: w.path, ord: ord)
+		if through == cycleThroughTuple 'tuple'
+			checkFail(c.modID, off: w.via, code: diag.errTypeMismatch, msg: "the tuple typealias '{p.moduleAt(c.modIdx).declAt(ord as Count).name()}' holds itself ({chain}), so no tuple is of its type", errs: errs)
+		end 'tuple' else 'plain'
+			checkFail(c.modID, off: w.via, code: diag.errDependsOnItself, msg: diag.circularTypealias(chain), errs: errs)
+		end 'plain'
+		ast.refuseDecl(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
+		return
+	end 'cycle'
+	try w.state.set(ord as Count, value: aliasVisiting) otherwise panic("check: no element {ord} in state")
+	w.path.push(ord)
+	declareVisitedAlias(w, c: c, p: p, ms: ms, ord: ord, errs: errs)
+	try w.state.set(ord as Count, value: aliasDone) otherwise panic("check: no element {ord} in state")
+	try w.path.pop() otherwise ignore
+end 'visitAlias'
+
+function declareVisitedAlias(mutates w AliasWalk, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
+	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+	var a as ast.AliasDecl
+	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
+		aliasDecl(ad) then a = ad.clone()
+		funcDecl(_) then panic("the aliases stage visited a function")
+		constDecl(_) then panic("the aliases stage visited a constant")
+		typeDecl(_) then panic("the aliases stage visited a type")
+		enumDecl(_) then panic("the aliases stage visited an enum")
+		unionDecl(_) then panic("the aliases stage visited a union")
+		interfaceDecl(_) then panic("the aliases stage visited an interface")
+		extensionDecl(_) then panic("the aliases stage visited an extension")
+	end 'k'
+	var named = DeclRefList.create(0)
+	var offs = ast.U32List.create(0)
+	if a.fn != 0 'function'
+		let refs = funcTypeRefs(p, ms: ms, fn: a.fn)
+		for i in 0 upto refs.count() 'refs'
+			namedAliases(p, ms: ms, tr: refs.get(i), out: named, offs: offs)
+		end 'refs'
+	end 'function' else 'instance'
+		namedAliases(p, ms: ms, tr: a.instance, out: named, offs: offs)
+	end 'instance'
+	for i in 0 upto named.count() 'deps'
+		let dep = named.get(i).clone()
+		if dep.module == c.modID 'own'
+			w.via = try offs.get(i) otherwise panic("a typealias is named at no place")
+			visitAlias(w, c: c, p: p, ms: ms, ord: dep.ordinal, errs: errs)
+		end 'own'
+		if not ast.declType(p, ms: ms, ref: dep).isSome() 'refusedDep'
+			// A typealias it names was refused, which reported why: this one is refused as its consequence.
+			ast.refuseDecl(ms, ref: ref)
+			return
+		end 'refusedDep'
+	end 'deps'
+	declareAlias(c, p: p, ms: ms, a: a, ref: ref, errs: errs)
+	if not ast.declType(p, ms: ms, ref: ref).isSome() then ast.refuseDecl(ms, ref: ref)
+	declareElemBrand(p, ms: ms, ad: a, ref: ref)
+end 'declareVisitedAlias'
+
+// declareAliases gives each typealias of an instance that the module declares its type, and the brand of its elements, after
+// the typealiases it names: all that a module that names it reads of it (ast.stageReads).
+// A typealias of another module that it names is done already: the module graph has no cycle, and the module's aliases
+// stage waits for those of the modules it names. The module's own go in source order, each after the ones it names, and
+// a typealias that names itself through others is refused. Before them, the extensions' typealiases are filed and the types
+// written Owner.member bound.
+export function declareAliases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, waiting ByteArray, mutates errs diag.ErrorList)
+	declareExtensionAliases(c, p: p, ms: ms, memberTargets: false, errs: errs)
+	bindMemberRefs(c, p: p, ms: ms, errs: errs)
+	declareExtensionAliases(c, p: p, ms: ms, memberTargets: true, errs: errs)
+	var w = AliasWalk.make(p.moduleAt(c.modIdx).decls.count())
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'each'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		if ast.isInstanceAlias(p, ref: ast.DeclRef.make(c.modID, ordinal: ord)) and not ast.isRefusedExtensionAlias(ms.tables, ordinal: ord) 'alias'
+			visitAlias(w, c: c, p: p, ms: ms, ord: ord, errs: errs)
+		end 'alias'
+	end 'each'
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'supertypes'
+		match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
+			aliasDecl(ad) then declareSupertype(c, p: p, ms: ms, a: ad, ref: ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")), errs: errs)
+			funcDecl(_) then break
+			constDecl(_) then break
+			typeDecl(_) then break
+			enumDecl(_) then break
+			unionDecl(_) then break
+			interfaceDecl(_) then break
+			extensionDecl(_) then break
+		end 'k'
+	end 'supertypes'
+end 'declareAliases'
+
+// declareSupertype links a ranged typealias to the one it implements, which holds its range over the same primitive and
+// signedness. The typealiases of the modules it names have their links already, so a chain that comes back to the
+// typealias is found within its module.
+function declareSupertype(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef, mutates errs diag.ErrorList)
+	if a.parent == 0 then return
+	var own = ast.noType
+	match ast.declType(p, ms: ms, ref: ref) 'own'
+		some(t) then own = t
+		none then return
+	end 'own'
+	let off = ms.tree().startOf(a.parent)
+	let parentName = ast.typeRefName(ms.tree(), id: a.parent).clone()
+	var parent = ast.noType
+	if not ast.nodeDecl(p, ms: ms, node: a.parent as Count).isSome() 'unbound'
+		// A qualified name the resolve did not bind was reported there; a bare one names nothing this module sees.
+		if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: a.parent)) == 0 'bare'
+			failUnknownType(c, p: p, ms: ms, tr: a.parent, errs: errs)
+		end 'bare'
+		return
+	end 'unbound'
+	match ast.nodeDecl(p, ms: ms, node: a.parent as Count) 'named'
+		some(pref) then parent = declTypeOrNone(p, ms: ms, ref: pref)
+		none then return
+	end 'named'
+	if parent == ast.noType or not isRangedAlias(p, ms: ms, t: parent) 'notRanged'
+		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(parentName), errs: errs)
+		return
+	end 'notRanged'
+	let ownKind = rangePrimitiveName(p, ms: ms, t: own)
+	let parentKind = rangePrimitiveName(p, ms: ms, t: parent)
+	if ownKind != parentKind 'primitive'
+		checkFail(c.modID, off: off, code: diag.errAliasRangeDoesNotFit, msg: diag.implementsPrimitiveDiffers(a.name, parentName: parentName, own: ownKind, parents: parentKind), errs: errs)
+		return
+	end 'primitive'
+	if not rangeInside(p, ms: ms, inner: own, outer: parent) 'outside'
+		checkFail(c.modID, off: off, code: diag.errAliasRangeDoesNotFit, msg: diag.implementsRangeDoesNotFit(a.name, parentName: parentName), errs: errs)
+		return
+	end 'outside'
+	if parent == own or ast.isSubtypeOf(ms.types, reads: p.types, sub: parent, sup: own) 'cycle'
+		checkFail(c.modID, off: ms.tree().reportStartOf(a.id), code: diag.errResolutionCycle, msg: diag.aliasCycle(a.name), errs: errs)
+		return
+	end 'cycle'
+	(try (try ms.types.lists.get(ast.typeList(ms.types, t: own)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: own)) otherwise panic("check: a type is not in its list")).supertype = parent
+end 'declareSupertype'
+
+function declTypeOrNone(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
+	match ast.declType(p, ms: ms, ref: ref) 'dt'
+		some(t) then return t
+		none then return ast.noType
+	end 'dt'
+end 'declTypeOrNone'
+
+// isRangedAlias is whether t is a typealias of an int or a float range.
+function isRangedAlias(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	return (kind == ast.TypeKind.intRange or kind == ast.TypeKind.floatRange) and ast.typeEntry(ms.types, reads: p.types, t: t).name != ""
+end 'isRangedAlias'
+
+// rangePrimitiveName is the primitive a ranged alias is over, as maxon words it: an int range is unsigned when it holds
+// no negative value.
+function rangePrimitiveName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.floatRange then return "a `float` range"
+	if ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isNeg() then return "a signed `int` range"
+	return "an unsigned `int` range"
+end 'rangePrimitiveName'
+
+function rangeInside(p ast.Project, ms ast.ModuleState, inner ast.TypeID, outer ast.TypeID) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: inner) == ast.TypeKind.floatRange 'float'
+		return ast.floatRangeCovers(ms.types, reads: p.types, dst: outer, src: inner)
+	end 'float'
+	return intRangeCovers(ms.types, reads: p.types, dst: outer, src: inner)
+end 'rangeInside'

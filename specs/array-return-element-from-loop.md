@@ -26,7 +26,7 @@ type Entry
 	export var key as String
 
 	static function create(key String) returns Entry
-		return Self{key: key}
+		return Self{key: key.clone()}
 	end 'create'
 end 'Entry'
 
@@ -35,14 +35,14 @@ typealias EntryArray = Array with Entry
 function findEntry(entries EntryArray, key String) returns Entry
 	for e in entries 'search'
 		if e.key == key 'found'
-			return e
+			return e.clone()
 		end 'found'
 	end 'search'
 	return Entry.create("")
 end 'findEntry'
 
 function main() returns ExitCode
-	let arr = EntryArray.create(0)
+	var arr = EntryArray.create(0)
 	arr.push(Entry.create("apple"))
 	arr.push(Entry.create("banana"))
 	let found = findEntry(arr, key: "banana")

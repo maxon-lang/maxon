@@ -1,0 +1,89 @@
+// Files held by their paths, to compare a tree with how it was and to put it back.
+
+export typealias Contents = Array with ByteArray
+
+export typealias Places = Map with String, Count
+
+// Files are files by their paths, in the system's separators, in the order they were added.
+export type Files
+	export var paths as StringArray
+	export var contents as Contents
+	export var places as Places
+
+	export static function create() returns Files
+		return Files{paths: StringArray.create(0), contents: Contents.create(0), places: Places.create()}
+	end 'create'
+
+	// below is every file below the directory.
+	export static function below(dir String) returns Files throws Failure
+		var files = Files.create()
+		try files.addBelow(dir)
+		return files
+	end 'below'
+
+	function addBelow(mutates self, dir String) throws Failure
+		let listed = try Directory.list(try pathOf(dir)) otherwise throw fail("cannot list {dir}")
+		var names = StringArray.create(0)
+		for entry in listed 'each'
+			names.push(entry.filename())
+		end 'each'
+		names.sort()
+		for name in names 'names'
+			let path = joined(dir, rel: name)
+			if Directory.isDirectory(try pathOf(path)) 'directory'
+				try self.addBelow(path)
+			end 'directory' else 'file'
+				self.add(path, data: try readBytes(path))
+			end 'file'
+		end 'names'
+	end 'addBelow'
+
+	// add holds the content of the file at path.
+	export function add(mutates self, path String, data ByteArray)
+		places.upsert(path.clone(), value: paths.count())
+		paths.push(path.clone())
+		contents.push(data.clone())
+	end 'add'
+
+	// has is whether the file at path is held.
+	export function has(path String) returns bool
+		return places.contains(path)
+	end 'has'
+
+	// holds is whether the file at path is held with the content.
+	export function holds(path String, data ByteArray) returns bool
+		if not places.contains(path) then return false
+		let at = try places.get(path) otherwise panic("gate: a held path has no place")
+		return (try contents.get(at) otherwise panic("gate: a place past the contents")) == data
+	end 'holds'
+
+	// dataAt is the content of the file of index i.
+	export function dataAt(i Count) returns ByteArray
+		return (try contents.get(i) otherwise panic("gate: no file {i}")).clone()
+	end 'dataAt'
+
+	// restore writes each file again where it differs from what is on disk.
+	export function restore() throws Failure
+		for (i, path) in paths.enumerated() 'files'
+			let data = self.dataAt(i as Count)
+			let current = try File.readBinary(try pathOf(path)) otherwise ByteArray.create(0)
+			if current != data or not File.exists(try pathOf(path)) then try writeBytes(path, data: data)
+		end 'files'
+	end 'restore'
+
+	// restoreTree makes the files below dir what these are: files that were rewritten are written back, and files that were added
+	// are removed with the directories they leave empty.
+	export function restoreTree(dir String) throws Failure
+		let now = try Files.below(dir)
+		try self.restore()
+		for path in now.paths 'added'
+			if self.has(path) then continue 'added'
+			try File.delete(try pathOf(path)) otherwise throw fail("cannot remove {path}")
+			var parent = try directoryOf(path)
+			while parent != dir 'parents'
+				try Directory.delete(try pathOf(parent)) otherwise break 'parents'
+				parent = try directoryOf(parent)
+			end 'parents'
+		end 'added'
+	end 'restoreTree'
+end 'Files'

@@ -95,6 +95,7 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Float = float(f64.min to f64.max)
 
 function takeFloat(x Float) returns Integer
@@ -102,7 +103,7 @@ function takeFloat(x Float) returns Integer
 end 'takeFloat'
 
 function main() returns ExitCode
-	return takeFloat(42)
+	return try takeFloat(42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -113,6 +114,7 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Float = float(f64.min to f64.max)
 
 function takeFloat(x Float) returns Integer
@@ -121,7 +123,7 @@ end 'takeFloat'
 
 function main() returns ExitCode
 	let i = 42
-	return takeFloat(i)
+	return try takeFloat(i) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -162,7 +164,7 @@ end 'takeInt'
 
 function main() returns ExitCode
 	let f = 3.7
-	return takeInt(trunc(f) as Integer)
+	return try takeInt(trunc(f) as Integer) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -182,7 +184,7 @@ function narrow() returns Integer
 end 'narrow'
 
 function main() returns ExitCode
-	return narrow()
+	return try narrow() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -193,6 +195,7 @@ error E3009: specs/implicit-type-conversion/float-to-int-return-rejected.maxon:7
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Float = float(f64.min to f64.max)
 
 function takeFloat(x Float) returns Integer
@@ -202,7 +205,7 @@ end 'takeFloat'
 function main() returns ExitCode
 	let a = 20
 	let b = 22
-	return takeFloat(a + b)
+	return try takeFloat(a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -213,7 +216,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let result = sqrt(16)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -295,7 +298,7 @@ function widen() returns Float
 end 'widen'
 
 function main() returns ExitCode
-	return trunc(widen() * 14.0)
+	return try trunc(widen() * 14.0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -310,12 +313,13 @@ same rule, exactly as `expression-to-float-param` does at the argument site.
 typealias Float = float(f64.min to f64.max)
 
 function widen(a Integer, b Integer) returns Float
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'widen'
 
 function main() returns ExitCode
-	return trunc(widen(20, b: 22) + 0.5)
+	return try trunc(widen(20, b: 22) + 0.5) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -342,10 +346,11 @@ end 'Reading'
 function main() returns ExitCode
 	let r = Reading.make()
 	if r.raw() == 3.0 'exact'
-		return trunc(r.raw() * 14.0)
+		return try trunc(r.raw() * 14.0) as ExitCode otherwise panic("out of range")
 	end 'exact'
 	return 7
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -365,13 +370,14 @@ type Reading
 end 'Reading'
 
 function main() returns ExitCode
-	let r = Reading.make()
+	var r = Reading.make()
 	r.value = 3
 	if r.value == 3.0 'exact'
-		return trunc(r.value * 14.0)
+		return try trunc(r.value * 14.0) as ExitCode otherwise panic("out of range")
 	end 'exact'
 	return 7
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -384,7 +390,7 @@ And the third spelling of that one write: the bare field name inside an instance
 type Reading
 	export var value = 0.0 as Real
 
-	function bump() returns FullRangeInt
+	function bump(mutates self) returns FullRangeInt
 		value = 3
 		return 0
 	end 'bump'
@@ -395,13 +401,14 @@ type Reading
 end 'Reading'
 
 function main() returns ExitCode
-	let r = Reading.make()
+	var r = Reading.make()
 	let done = r.bump()
 	if r.value == 3.0 'exact'
-		return trunc(r.value * 14.0) + done
+		return try trunc(r.value * 14.0) + done otherwise panic("out of range")
 	end 'exact'
 	return 7
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -423,10 +430,11 @@ end 'Reading'
 function main() returns ExitCode
 	let r = Reading.make()
 	if r.value == 3.0 'exact'
-		return trunc(r.value * 14.0)
+		return try trunc(r.value * 14.0) as ExitCode otherwise panic("out of range")
 	end 'exact'
 	return 7
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -443,7 +451,7 @@ function main() returns ExitCode
 	var scale = 0.0 as FullRangeFloat
 	scale = 3
 	if scale == 3.0 'exact'
-		return trunc(scale * 14.0)
+		return try trunc(scale * 14.0) as ExitCode otherwise panic("out of range")
 	end 'exact'
 	return 7
 end 'main'
@@ -453,6 +461,7 @@ end 'main'
 ```
 
 <!-- test: float-to-int-field-literal-rejected -->
+<!-- positions: moved -->
 ⭐ **THE OTHER DIRECTION IS STILL REFUSED AT EVERY ONE OF THOSE DOORS**, and that is what makes the
 widening above safe to add: a rule that promoted in both directions would be a far worse bug than the
 one it replaced. Seven rejections, one message.
@@ -467,8 +476,9 @@ end 'Reading'
 
 function main() returns ExitCode
 	let r = Reading.make()
-	return r.value
+	return try r.value as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -476,6 +486,7 @@ error E3009: specs/implicit-type-conversion/float-to-int-field-literal-rejected.
 ```
 
 <!-- test: float-to-int-field-write-rejected -->
+<!-- positions: moved -->
 ```maxon
 type Reading
 	export var value = 0 as Integer
@@ -490,6 +501,7 @@ function main() returns ExitCode
 	r.value = 3.7
 	return r.value
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -497,6 +509,7 @@ error E3009: specs/implicit-type-conversion/float-to-int-field-write-rejected.ma
 ```
 
 <!-- test: float-to-int-self-field-rejected -->
+<!-- positions: moved -->
 ```maxon
 type Reading
 	export var value = 0 as Integer
@@ -513,8 +526,9 @@ end 'Reading'
 
 function main() returns ExitCode
 	var r = Reading.make()
-	return r.bump()
+	return try r.bump() as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -522,6 +536,7 @@ error E3009: specs/implicit-type-conversion/float-to-int-self-field-rejected.max
 ```
 
 <!-- test: float-to-int-field-default-rejected -->
+<!-- positions: moved -->
 ```maxon
 type Reading
 	export var value = 3.7 as Integer
@@ -533,8 +548,9 @@ end 'Reading'
 
 function main() returns ExitCode
 	let r = Reading.make()
-	return r.value
+	return try r.value as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -561,7 +577,7 @@ end 'Bag'
 
 function main() returns ExitCode
 	let b = Bag.make()
-	return b.n
+	return try b.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -569,12 +585,14 @@ error E3009: specs/implicit-type-conversion/float-to-int-alias-field-default-rej
 ```
 
 <!-- test: float-to-int-local-rejected -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var counter = 0 as Integer
 	counter = 3.7
 	return counter
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr

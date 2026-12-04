@@ -72,24 +72,24 @@ typealias Int = int(i64.min to i64.max)
 export type BagIter uses Element implements Iterator with Element
 	var slot as Element
 
-	static function create(v Element) returns Self
-		return Self{slot: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{slot: v.clone()}
 	end 'create'
 
-	export function current() returns Element
+	export function current() returns borrowed Element
 		return slot
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		throw IterationError.exhausted
 	end 'advance'
 end 'BagIter'
 
-type Bag uses Element implements Iterable with (Element, BagIter)
+type Bag uses Element implements Iterable with (Element, BagIter) where Element implements Copyable
 	var slot as Element
 
-	static function create(v Element) returns Self
-		return Self{slot: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{slot: v.clone()}
 	end 'create'
 
 	export function createIterator() returns BagIter throws IterationError
@@ -130,25 +130,25 @@ typealias Int = int(i64.min to i64.max)
 export type BagIterator uses Element implements Iterator with Element
 	var slot as Element
 
-	static function create(v Element) returns Self
-		return Self{slot: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{slot: v.clone()}
 	end 'create'
 
-	export function current() returns Element
+	export function current() returns borrowed Element
 		return slot
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		throw IterationError.exhausted
 	end 'advance'
 end 'BagIterator'
 
-type Bag uses Element implements Iterable with (Element, BagIter)
+type Bag uses Element implements Iterable with (Element, BagIter) where Element implements Copyable
 	export typealias BagIter = BagIterator with Element
 	var slot as Element
 
-	static function create(v Element) returns Self
-		return Self{slot: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{slot: v.clone()}
 	end 'create'
 
 	export function createIterator() returns BagIter throws IterationError
@@ -188,15 +188,15 @@ export type BagIterator uses Element implements Iterator with Element
 	var slot as Element
 	var remaining as Count
 
-	static function create(v Element, remaining Count) returns Self
-		return Self{slot: v, remaining: remaining}
+	static function create(v Element, remaining Count) returns Self where Element implements Copyable
+		return Self{slot: v.clone(), remaining: remaining}
 	end 'create'
 
-	export function current() returns Element
+	export function current() returns borrowed Element
 		return slot
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		if remaining <= 1 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -204,13 +204,13 @@ export type BagIterator uses Element implements Iterator with Element
 	end 'advance'
 end 'BagIterator'
 
-type Bag uses Element implements Iterable with (Element, BagIter)
+type Bag uses Element implements Iterable with (Element, BagIter) where Element implements Copyable
 	export typealias BagIter = BagIterator with Element
 	var slot as Element
 	let repeats as Count
 
-	static function create(v Element, repeats Count) returns Self
-		return Self{slot: v, repeats: repeats}
+	static function create(v Element, repeats Count) returns Self where Element implements Copyable
+		return Self{slot: v.clone(), repeats: repeats}
 	end 'create'
 
 	export function createIterator() returns BagIter throws IterationError
@@ -251,24 +251,24 @@ bag still holds.
 export type BagIter uses Element implements Iterator with Element
 	var slot as Element
 
-	static function create(v Element) returns Self
-		return Self{slot: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{slot: v.clone()}
 	end 'create'
 
-	export function current() returns Element
+	export function current() returns borrowed Element
 		return slot
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		throw IterationError.exhausted
 	end 'advance'
 end 'BagIter'
 
-type Bag uses Element implements Iterable with (Element, BagIter)
+type Bag uses Element implements Iterable with (Element, BagIter) where Element implements Copyable
 	var slot as Element
 
-	static function create(v Element) returns Self
-		return Self{slot: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{slot: v.clone()}
 	end 'create'
 
 	export function createIterator() returns BagIter throws IterationError
@@ -313,15 +313,15 @@ export type BagIter uses Element implements Iterator with Element
 	var slot as Element
 	var remaining as Count
 
-	static function create(v Element, remaining Count) returns Self
-		return Self{slot: v, remaining: remaining}
+	static function create(v Element, remaining Count) returns Self where Element implements Copyable
+		return Self{slot: v.clone(), remaining: remaining}
 	end 'create'
 
-	export function current() returns Element
+	export function current() returns borrowed Element
 		return slot
 	end 'current'
 
-	export function advance() throws IterationError
+	export function advance(mutates self) throws IterationError
 		if remaining <= 1 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -329,12 +329,12 @@ export type BagIter uses Element implements Iterator with Element
 	end 'advance'
 end 'BagIter'
 
-type Bag uses Element implements Iterable with (Element, BagIter)
+type Bag uses Element implements Iterable with (Element, BagIter) where Element implements Copyable
 	var slot as Element
 	let repeats as Count
 
-	static function create(v Element, repeats Count) returns Self
-		return Self{slot: v, repeats: repeats}
+	static function create(v Element, repeats Count) returns Self where Element implements Copyable
+		return Self{slot: v.clone(), repeats: repeats}
 	end 'create'
 
 	export function createIterator() returns BagIter throws IterationError
@@ -375,6 +375,7 @@ the one spelling that can never be an existential, which is why it is served whi
 ABI that carries a descriptor.
 
 <!-- test: error.a-cursor-over-a-parameter-is-still-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

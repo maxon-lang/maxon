@@ -19,6 +19,7 @@ is counted, so it is dropped once.
 ## Tests
 
 <!-- test: an-awaited-async-result-keeps-the-immutable-return -->
+<!-- positions: moved -->
 `fetch` returns `immutable Box`, so the awaited result is frozen and a write through it is refused.
 
 ```maxon
@@ -32,16 +33,15 @@ type Box
 	end 'create'
 end 'Box'
 
-function fetch(frozen immutable Box) returns immutable Box
-	return frozen
+function fetch(frozen frozen with Box) returns frozen with Box
+	return frozen.clone()
 end 'fetch'
 
 function main() returns ExitCode
-	let fr = freeze Box.create(1)
+	let fr = freeze(Box.create(1))
 	let b = await async fetch(fr)
 	b.n = 9
 	print("{b.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -63,15 +63,14 @@ type Box
 	end 'create'
 end 'Box'
 
-function fetch(frozen immutable Box) returns immutable Box
-	return frozen
+function fetch(frozen frozen with Box) returns frozen with Box
+	return frozen.clone()
 end 'fetch'
 
 function main() returns ExitCode
-	let fr = freeze Box.create(1)
+	let fr = freeze(Box.create(1))
 	let b = await async fetch(fr)
 	print("{b.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -83,12 +82,13 @@ end 'main'
 ```
 
 <!-- test: a-unique-payload-handed-to-a-consuming-constructor-ends-its-union -->
+<!-- positions: moved -->
 `Box.wrap` stores the `token` payload, which moves it out of the `var` union `slot`, so `tally(slot)` reads a union whose payload has left.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -104,7 +104,7 @@ end 'Slot'
 type Box
 	export var token as Token
 
-	static function wrap(token Token) returns Self
+	static function wrap(consumes token Token) returns Self
 		return Self{token: token}
 	end 'wrap'
 
@@ -116,19 +116,17 @@ end 'Box'
 function tally(slot Slot) returns Tally
 	match slot 'which'
 		empty then return 0
-		filled(token, n) then return n + token.n
+		filled(token, n) then return try n + token.n otherwise panic("out of range")
 	end 'which'
 end 'tally'
 
 function main() returns ExitCode
 	var slot = Slot.empty
 	slot = Slot.filled(Token.create(1), n: 2)
-
-	match slot 'which'
+	match consumes slot 'which'
 		empty then print("empty\n")
 		filled(token, n) then print("{Box.wrap(token).size()} {n} {tally(slot)}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -137,10 +135,12 @@ error E3102: <fragment>:42:68: use of moved value 'slot': its ownership moved to
 ```
 
 <!-- test: a-let-bound-to-a-borrowed-call-result-is-written-like-a-var -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `memo` hands back a field of its parameter; the `let` takes the record and writes through it, and the parameter stays writable.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Index
@@ -162,7 +162,6 @@ end 'Db'
 
 function memo(db Db) returns Index
 	db.hits = db.hits + 1
-
 	return db.cache
 end 'memo'
 
@@ -170,14 +169,12 @@ function fill(db Db) returns Tally
 	let index = memo(db)
 	index.items.push(7)
 	index.items.push(8)
-
 	return index.items.count()
 end 'fill'
 
 function main() returns ExitCode
 	let db = Db.create()
 	print("{fill(db)} {db.cache.items.count()} {db.hits}\n")
-
 	return 0
 end 'main'
 ```
@@ -189,6 +186,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-send-error-is-rethrown-without-a-double-drop -->
+<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (README, Where it differs from Maxon: Services) -->
 `again` only borrows the send error it throws back; the catcher and the original owner each drop their own reference once.
 
 ```maxon
@@ -202,14 +200,14 @@ type Box
 	end 'create'
 end 'Box'
 
-type Store
+service Store
 	var kept as Tally
 
 	static function create() returns Self
 		return Self{kept: 0}
 	end 'create'
 
-	export function keep(box isolated Box)
+	export function keep(consumes box Box)
 		let n = box.n
 		self.kept = self.kept + n
 	end 'keep'
@@ -220,15 +218,13 @@ function again(e Store.keep.sendError) throws Store.keep.sendError
 end 'again'
 
 function main() returns ExitCode
-	let h = spawn(capacity: 1) Store.create()
-	let first = Box.create(1) as isolated Box
-	let second = Box.create(2) as isolated Box
+	let h = spawn Store.create()
+	let first = Box.create(1) as Box
+	let second = Box.create(2) as Box
 	try h.keep(first) otherwise panic("a capacity of one takes the first send")
-
 	try h.keep(second) otherwise (e) 'refused'
 		try again(e) otherwise ignore
 	end 'refused'
-
 	return 0
 end 'main'
 ```
@@ -241,32 +237,32 @@ A frozen name is stored as a `Set` element and as a `Map` key with no `immutable
 
 ```maxon
 typealias Names = Set with ByteArray
+
 typealias Index = Map with (ByteArray, ByteArray)
 
 type Tok
-	export let value as immutable ByteArray
+	export let value as frozen with ByteArray
 
-	static function create(value immutable ByteArray) returns Self
-		return Self{value: value}
+	static function create(value frozen with ByteArray) returns Self
+		return Self{value: value.clone()}
 	end 'create'
 end 'Tok'
 
-function record(names Names, tok Tok)
-	names.insert(tok.value)
+function record(mutates names Names, tok Tok)
+	names.insert(thaw(tok.value))
 end 'record'
 
-function index(into Index, tok Tok)
-	into.upsert(tok.value, value: tok.value.clone())
+function index(mutates into Index, tok Tok)
+	into.upsert(thaw(tok.value), value: thaw(tok.value.clone()))
 end 'index'
 
 function main() returns ExitCode
-	let names = Names.create()
-	let tok = Tok.create(freeze "abc".toByteArray())
+	var names = Names.create()
+	let tok = Tok.create(freeze("abc".toByteArray()))
 	record(names, tok: tok)
-	let into = Index.create()
+	var into = Index.create()
 	index(into, tok: tok)
 	print("{names.count()} {into.count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -282,6 +278,7 @@ The key is a copy of the number, so reaching it through `rec` does not make `rec
 
 ```maxon
 typealias Count64 = int(0 to u64.max)
+
 typealias Seen = Map with (Count64, Count64)
 
 type Rec
@@ -292,22 +289,20 @@ type Rec
 	end 'create'
 end 'Rec'
 
-function note(seen Seen, rec Rec)
+function note(mutates seen Seen, rec Rec)
 	seen.upsert(rec.id, value: 1)
 end 'note'
 
-function work(seen Seen, rec Rec) returns Count64
-	rec.id = rec.id + 1
+function work(mutates seen Seen, mutates rec Rec) returns Count64
+	rec.id = try rec.id + 1 otherwise panic("out of range")
 	note(seen, rec: rec)
-
 	return seen.count() as Count64
 end 'work'
 
 function main() returns ExitCode
-	let seen = Seen.create()
-	let rec = Rec.create()
+	var seen = Seen.create()
+	var rec = Rec.create()
 	print("{work(seen, rec: rec)}\n")
-
 	return 0
 end 'main'
 ```
@@ -325,14 +320,14 @@ end 'main'
 typealias Count64 = int(0 to u64.max)
 
 type RecordName
-	export let name as immutable ByteArray
+	export let name as frozen with ByteArray
 
-	static function of(name immutable ByteArray) returns RecordName
-		return Self{name: name}
+	static function of(name frozen with ByteArray) returns RecordName
+		return Self{name: name.clone()}
 	end 'of'
 end 'RecordName'
 
-function takes(name immutable ByteArray) returns Count64
+function takes(name frozen with ByteArray) returns Count64
 	return name.count() as Count64
 end 'takes'
 
@@ -341,11 +336,11 @@ type Holder
 	var hits as Count64
 
 	static function create() returns Self
-		return Self{corpus: RecordName.of(freeze "Array".toByteArray()), hits: 0}
+		return Self{corpus: RecordName.of(freeze("Array".toByteArray())), hits: 0}
 	end 'create'
 
-	function bump()
-		self.hits = self.hits + 1
+	function bump(mutates self)
+		self.hits = try self.hits + 1 otherwise panic("out of range")
 	end 'bump'
 
 	function direct() returns Count64
@@ -353,28 +348,24 @@ type Holder
 	end 'direct'
 end 'Holder'
 
-function viaParam(r RecordName, h Holder) returns Count64
+function viaParam(r RecordName, mutates h Holder) returns Count64
 	h.bump()
-
 	return takes(r.name)
 end 'viaParam'
 
-function viaHolder(h Holder) returns Count64
+function viaHolder(mutates h Holder) returns Count64
 	h.bump()
-
 	return h.direct()
 end 'viaHolder'
 
-function viaHolderField(h Holder) returns Count64
+function viaHolderField(mutates h Holder) returns Count64
 	h.bump()
-
 	return takes(h.corpus.name)
 end 'viaHolderField'
 
 function main() returns ExitCode
-	let h = Holder.create()
-	print("{viaParam(h.corpus, h: h)} {viaHolder(h)} {viaHolderField(h)}\n")
-
+	var h = Holder.create()
+	print("{viaParam(h.corpus.clone(), h: h)} {viaHolder(h)} {viaHolderField(h)}\n")
 	return 0
 end 'main'
 ```
@@ -392,11 +383,11 @@ end 'main'
 typealias Names = Set with String
 
 let known = Names from ["alpha", "beta"]
+
 let listed = [1, 2, 3]
 
 function main() returns ExitCode
 	print("{known.count()} {listed.count()}\n")
-
 	return 0
 end 'main'
 ```

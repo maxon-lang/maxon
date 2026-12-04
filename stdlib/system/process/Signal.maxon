@@ -1,0 +1,126 @@
+/// A signal number as a host gives it: the number a Linux or macOS kernel names a signal by, and on Windows the one that `kill` has
+/// (9).
+public typealias SignalNumber = int(0 to u32.max)
+
+// The numbers that each host names the signals by. Linux and macOS agree on the first five and on the window change, and differ on
+// the stop and the continue and on the two signals that are a program's own.
+#if os(Windows)
+	let KillNumber = 9 as SignalNumber
+#endif
+
+#if os(Linux)
+	let InterruptNumber = 2 as SignalNumber
+
+	let HangupNumber = 1 as SignalNumber
+
+	let TerminateNumber = 15 as SignalNumber
+
+	let QuitNumber = 3 as SignalNumber
+
+	let KillNumber = 9 as SignalNumber
+
+	let StopNumber = 19 as SignalNumber
+
+	let ResumeNumber = 18 as SignalNumber
+
+	let User1Number = 10 as SignalNumber
+
+	let User2Number = 12 as SignalNumber
+
+	let WindowChangeNumber = 28 as SignalNumber
+#endif
+
+#if os(macOS)
+	let InterruptNumber = 2 as SignalNumber
+
+	let HangupNumber = 1 as SignalNumber
+
+	let TerminateNumber = 15 as SignalNumber
+
+	let QuitNumber = 3 as SignalNumber
+
+	let KillNumber = 9 as SignalNumber
+
+	let StopNumber = 17 as SignalNumber
+
+	let ResumeNumber = 19 as SignalNumber
+
+	let User1Number = 30 as SignalNumber
+
+	let User2Number = 31 as SignalNumber
+
+	let WindowChangeNumber = 28 as SignalNumber
+#endif
+
+/// A signal that `ProcessHandle.signal` can send, named the same on every host. On Linux and macOS each has the number the host
+/// gives it (`number()`), and a process that a signal ends is `TerminationStatus.signalled` with that number, which
+/// `Signal.fromNumber` names. On Windows only `kill` has a number: it ends the process as `TerminateProcess` does, with the exit
+/// code 1, and every other signal is `unsupported`.
+/// @category System
+public enum Signal
+	interrupt
+	hangup
+	terminate
+	quit
+	kill
+	stop
+	resume
+	user1
+	user2
+	windowChange
+
+	/// The number that the host names the signal by: `value` on Linux and macOS for every signal, and on Windows for `kill` alone, the
+	/// other signals being `unsupported` there.
+	public function number() returns core.Reading with SignalNumber
+		#if os(Windows)
+			return match self 'host'
+				kill gives core.Reading.value(KillNumber)
+				interrupt or
+				hangup or
+				terminate or
+				quit or
+				stop or
+				resume or
+				user1 or
+				user2 or
+				windowChange gives core.Reading.unsupported
+			end 'host'
+		#endif
+		#if os(Linux) or os(macOS)
+			let figure = match self 'host'
+				interrupt gives InterruptNumber
+				hangup gives HangupNumber
+				terminate gives TerminateNumber
+				quit gives QuitNumber
+				kill gives KillNumber
+				stop gives StopNumber
+				resume gives ResumeNumber
+				user1 gives User1Number
+				user2 gives User2Number
+				windowChange gives WindowChangeNumber
+			end 'host'
+			return core.Reading.value(figure)
+		#endif
+	end 'number'
+
+	/// The signal that a host's number names, as the code of a `TerminationStatus.signalled` is, or `unsupported` where the host has
+	/// no signal of the number among these (Windows names only 9, the `kill`).
+	public static function fromNumber(raw SignalNumber) returns core.Reading with Signal
+		for candidate in signalCases 'cases'
+			if hasNumber(candidate, raw: raw) then return core.Reading.value(candidate)
+		end 'cases'
+		return core.Reading.unsupported
+	end 'fromNumber'
+end 'Signal'
+
+let signalCases = [Signal.interrupt, Signal.hangup, Signal.terminate, Signal.quit, Signal.kill, Signal.stop, Signal.resume, Signal.user1, Signal.user2, Signal.windowChange]
+
+// hasNumber is whether the host names the signal by the number.
+function hasNumber(signal Signal, raw SignalNumber) returns bool
+	return match signal.number() 'named'
+		value(figure) gives figure == raw
+		unsupported or
+		denied or
+		ended gives false
+	end 'named'
+end 'hasNumber'

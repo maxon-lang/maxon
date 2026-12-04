@@ -72,9 +72,8 @@ The first `readLine()` on a closed stdin answers `LineOrEnd.ended`. If it instea
 empty line a NUL-scanned length would produce — the program returns 1, and a read that threw returns 2.
 ```maxon
 function main() returns ExitCode
-	let stdin = Console.stdin()
+	var stdin = Console.stdin()
 	let read = try stdin.readLine() otherwise return 2
-
 	return match read 'read'
 		ended gives 9
 		line gives 1
@@ -108,9 +107,8 @@ its own latched end, so it asks the OS itself and reaches the same answer. Bytes
 that reader's alone, and the half a closed stdin can reach is that the second construction neither shares
 the first reader's state nor faults on a spent stream.
 ```maxon
-function atEnd(reader StdinReader) returns bool
+function atEnd(mutates reader StdinReader) returns bool
 	let read = try reader.readLine() otherwise return false
-
 	return match read 'read'
 		ended gives true
 		line gives false
@@ -118,18 +116,14 @@ function atEnd(reader StdinReader) returns bool
 end 'atEnd'
 
 function main() returns ExitCode
-	let first = Console.stdin()
-
+	var first = Console.stdin()
 	if not atEnd(first) 'firstRead'
 		return 2
 	end 'firstRead'
-
-	let second = Console.stdin()
-
+	var second = Console.stdin()
 	if not atEnd(second) 'secondRead'
 		return 1
 	end 'secondRead'
-
 	return 3
 end 'main'
 ```
@@ -143,22 +137,18 @@ exactly as the first did. A reader that re-issued the read would still be correc
 stale buffer, or that stopped answering `ended`, would not.
 ```maxon
 function main() returns ExitCode
-	let stdin = Console.stdin()
+	var stdin = Console.stdin()
 	var endings = 0 as Count
 	var i = 0 as Count
-
 	while i < 3 'again'
 		let read = try stdin.readLine() otherwise return 2
-
 		match read 'read'
-			ended then endings = endings + 1
+			ended then endings = try endings + 1 otherwise panic("out of range")
 			line then return 1
 		end 'read'
-
 		i = i + 1
 	end 'again'
-
-	return endings as ExitCode
+	return try endings as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -170,7 +160,7 @@ end 'main'
 leaking into the count would answer 64.
 ```maxon
 function main() returns ExitCode
-	let stdin = Console.stdin()
+	var stdin = Console.stdin()
 	let bytes = try stdin.readBytes(64) otherwise return 2
 	if bytes.count() == 0 'eof'
 		return 5
@@ -188,15 +178,15 @@ hundred of them in a loop is the leak gate's shape: a missing drop is a non-zero
 which the runtime reports as exit 101 rather than as a wrong number.
 ```maxon
 function main() returns ExitCode
-	let stdin = Console.stdin()
+	var stdin = Console.stdin()
 	var total = 0 as Count
 	var i = 0 as Count
 	while i < 100 'reads'
 		let bytes = try stdin.readBytes(4096) otherwise return 2
-		total = total + bytes.count()
+		total = try total + bytes.count() otherwise panic("out of range")
 		i = i + 1
 	end 'reads'
-	return (total + 6) as ExitCode
+	return try (total + 6) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -273,13 +263,13 @@ error E3104: <fragment>:3:22: 'Console.stdin' lowers to the runtime entry '__con
 ```maxon
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
 
 function main() returns ExitCode
-	let input = Console.stdin()
+	var input = Console.stdin()
 	print("ready\n")
 	let first = shown(try input.readLine() otherwise return 2)
 	let second = shown(try input.readLine() otherwise return 3)
@@ -296,16 +286,17 @@ hello|ended
 ```
 
 <!-- test: rejected-on-wasm.a-stream-reader-over-a-library-source-built-in-user-code -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A library source whose `readSome` reads stdin, wrapped in a `StreamReader` by the user's own call, reaches `__con_read_stdin` through the reader's witness. On wasm32-wasi that is refused with `E3104` at the user's call, as when a library factory builds the reader, never a panic from inside the wasm backend.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public type ZSrc implements ByteSource
 	public static function create() returns ZSrc
 		return Self{}
 	end 'create'
 
-	public function readSome(most ReadCapacity) returns isolated ByteArray throws StreamError
+	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
@@ -313,12 +304,10 @@ end 'ZSrc'
 function main() returns ExitCode
 	let reader = StreamReader.over(ZSrc.create())
 	let read = try reader.readLine() otherwise return 2
-
 	match read 'read'
 		line(text) then print("{text}\n")
 		ended then print("ended\n")
 	end 'read'
-
 	return 0
 end 'main'
 ```
@@ -328,10 +317,11 @@ error E3104: <fragment>:14:38: 'ZSrc.create' lowers to the runtime entry '__con_
 ```
 
 <!-- test: rejected-on-wasm.a-library-enum-widened-to-an-interface-reaches-its-witness -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A library function hands back a library enum widened to an interface, and the user calls the requirement on it. The enum's witness reads stdin, so the program reaches `__con_read_stdin` through the interface value and is refused with `E3104` at the user's call of `zLoud`, the library function that does the widening, as it is when the function returns the enum itself.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
 	function shout() returns Count
 end 'ZShouter'
@@ -342,7 +332,6 @@ public enum ZVolume implements ZShouter
 
 	public function shout() returns Count
 		let heard = __Builtins.readStdin(8)
-
 		return match self 'volume'
 			low gives heard.length()
 			high gives heard.length() + 1
@@ -365,16 +354,17 @@ error E3104: <fragment>:26:10: 'zLoud' lowers to the runtime entry '__con_read_s
 ```
 
 <!-- test: rejected-on-wasm.a-reader-named-only-as-an-element-type-reaches-its-source -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The user's program names `StreamReader with ZSrc` only as the element type of the array a library function answers, and reads a line from each element. The reader's `readLine` reaches `ZSrc.readSome` and through it `__con_read_stdin`, so the program is refused with `E3104` on wasm32-wasi.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public type ZSrc implements ByteSource
 	static function create() returns ZSrc
 		return Self{}
 	end 'create'
 
-	public function readSome(most ReadCapacity) returns isolated ByteArray throws StreamError
+	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
@@ -391,12 +381,10 @@ function main() returns ExitCode
 	let readers = zReaders()
 	var reader = try readers.get(0) otherwise return 2
 	let read = try reader.readLine() otherwise return 3
-
 	match read 'read'
 		line(text) then print("{text}\n")
 		ended then print("ended\n")
 	end 'read'
-
 	return 0
 end 'main'
 ```
@@ -406,12 +394,13 @@ error E3104: <fragment>:22:16: 'zReaders' lowers to the runtime entry '__con_rea
 ```
 
 <!-- test: rejected-on-wasm.a-reader-type-named-only-inside-another-type-reaches-its-source -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 `StreamReader with ZSrc` appears only as the element type inside `ZReaderArray`, the type the library functions take and answer, and no body anywhere calls `StreamReader.over`. Building and counting that array instantiates the reader type, whose `readLine` reaches `ZSrc.readSome` and through it `__con_read_stdin`, so both of the user's calls are refused with `E3104` on wasm32-wasi.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public type ZSrc implements ByteSource
-	public function readSome(most ReadCapacity) returns isolated ByteArray throws StreamError
+	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
@@ -439,10 +428,11 @@ error E3104: <fragment>:21:10: 'zSize' lowers to the runtime entry '__con_read_s
 ```
 
 <!-- test: rejected-on-wasm.a-library-struct-widened-to-an-interface-reaches-its-witness -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A library function hands back a library struct widened to an interface, and the user calls the requirement on it. The struct's witness reads stdin, so the program reaches `__con_read_stdin` through the interface value and is refused with `E3104` at the user's call of `zLoud`, the library function that does the widening.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
 	function shout() returns Count
 end 'ZShouter'
@@ -473,6 +463,7 @@ error E3104: <fragment>:23:10: 'zLoud' lowers to the runtime entry '__con_read_s
 ```
 
 <!-- test: rejected-on-wasm.a-host-bound-reader-answered-in-a-tuple-reaches-its-source -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The user's function answers a `FileStreamReader`, whose source is host-bound file IO, as element 0 of a tuple, and the caller reads a line from that element. The program is refused with `E3104` on wasm32-wasi at the host-bound `File.openRead`, never a panic from inside the wasm backend.
 ```maxon
@@ -484,12 +475,10 @@ end 'openPair'
 function main() returns ExitCode
 	let pair = try openPair(FilePath from "input.txt") otherwise return 2
 	let read = try pair.0.readLine() otherwise return 3
-
 	match read 'read'
 		line(text) then print("{text}\n")
 		ended then print("ended\n")
 	end 'read'
-
 	return 0
 end 'main'
 ```
@@ -500,16 +489,17 @@ error E3104: <fragment>:7:10: 'main' lowers to the runtime entry '__mf_read_appe
 ```
 
 <!-- test: rejected-on-wasm.a-library-reader-answered-in-a-tuple-reaches-its-source -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A library function answers a `StreamReader` over a library source whose `readSome` reads stdin as element 0 of a tuple, and the user reads a line from that element. The user's program names the reader only through the tuple, so the reach walk must follow the tuple element's type to `ZSrc.readSome` and `__con_read_stdin`: the program is refused with `E3104` on wasm32-wasi at the user's call of `zPair`, never a panic from inside the wasm backend.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public type ZSrc implements ByteSource
 	static function create() returns ZSrc
 		return Self{}
 	end 'create'
 
-	public function readSome(most ReadCapacity) returns isolated ByteArray throws StreamError
+	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
@@ -523,12 +513,10 @@ end 'zPair'
 function main() returns ExitCode
 	let pair = zPair()
 	let read = try pair.0.readLine() otherwise return 2
-
 	match read 'read'
 		line(text) then print("{text}\n")
 		ended then print("ended\n")
 	end 'read'
-
 	return 0
 end 'main'
 ```
@@ -538,10 +526,11 @@ error E3104: <fragment>:20:13: 'zPair' lowers to the runtime entry '__con_read_s
 ```
 
 <!-- test: rejected-on-wasm.a-user-function-widening-a-library-source-in-its-own-body -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The user's own function widens a library enum, whose witness reads stdin, to the library interface in its own body, and `main` calls the requirement through the interface value. No library function does the widening and no library factory is called: an enum case is a tag literal, so the only library names in the program are the type and its interface. The program reaches `__con_read_stdin` through the witness and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
 	function shout() returns Count
 end 'ZShouter'
@@ -552,7 +541,6 @@ public enum ZVolume implements ZShouter
 
 	public function shout() returns Count
 		let heard = __Builtins.readStdin(8)
-
 		return match self 'volume'
 			low gives heard.length()
 			high gives heard.length() + 1
@@ -575,10 +563,11 @@ error E3104: <fragment>:21:10: 'louder' lowers to the runtime entry '__con_read_
 ```
 
 <!-- test: rejected-on-wasm.a-for-loop-over-a-library-iterable-reaches-its-cursor-witness -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A library collection's cursor reads stdin in its `advance`, and the user's program only loops over the collection. The loop reaches the cursor's `Iterator` witness through the `Iterable` constraint and not through any name the user wrote, so the reach walk must credit the cursor's impls implicitly: the program reaches `__con_read_stdin` and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public type ZCursor implements Iterator with Count
 	var steps as Count
 
@@ -590,13 +579,11 @@ public type ZCursor implements Iterator with Count
 		return self.steps
 	end 'current'
 
-	public function advance(mutable self) throws IterationError
+	public function advance(mutates self) throws IterationError
 		let heard = __Builtins.readStdin(8)
-
 		if heard.length() == 0 'quiet'
 			throw IterationError.exhausted
 		end 'quiet'
-
 		self.steps = self.steps + 1
 	end 'advance'
 end 'ZCursor'
@@ -613,11 +600,9 @@ end 'ZBag'
 // --- file: main.maxon
 function main() returns ExitCode
 	var total = 0 as Count
-
 	for step in ZBag.create() 'steps'
 		total = total + step
 	end 'steps'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -630,10 +615,11 @@ error E3104: <fragment>:38:19: 'ZBag.create' lowers to the runtime entry '__con_
 ```
 
 <!-- test: rejected-on-wasm.a-where-constrained-user-type-over-a-library-enum-reaches-its-witness -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The user's own generic type constrains its parameter to a library interface and is instantiated at a library enum. An enum case is a tag literal, so no function of the enum is reached for the value to exist, and the only route to the enum's witness is the `where` constraint of the user's method. The enum's requirement reads stdin, so the program reaches `__con_read_stdin` and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
 ```maxon
-// --- stdlib-overlay: Console.maxon
+// --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
 	function shout() returns Count
 end 'ZShouter'
@@ -644,7 +630,6 @@ public enum ZVolume implements ZShouter
 
 	public function shout() returns Count
 		let heard = __Builtins.readStdin(8)
-
 		return match self 'volume'
 			low gives heard.length()
 			high gives heard.length() + 1
@@ -652,7 +637,7 @@ public enum ZVolume implements ZShouter
 	end 'shout'
 end 'ZVolume'
 // --- file: main.maxon
-type Amp uses Source where Source is ZShouter
+type Amp uses Source where Source implements ZShouter
 	var gain as Count
 
 	static function create() returns Amp

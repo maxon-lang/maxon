@@ -32,7 +32,7 @@ type Arrived
 	export let flag as bool
 
 	static function create(body String, flag bool) returns Arrived
-		return Arrived{body: body, flag: flag}
+		return Arrived{body: body.clone(), flag: flag}
 	end 'create'
 end 'Arrived'
 
@@ -41,11 +41,11 @@ type Request
 	let path as String
 
 	static function create(path String) returns Request
-		return Request{body: "", path: path}
+		return Request{body: "", path: path.clone()}
 	end 'create'
 
-	function setBody(text String)
-		self.body = text
+	function setBody(mutates self, text String)
+		self.body = text.clone()
 	end 'setBody'
 end 'Request'
 
@@ -54,11 +54,11 @@ type Exchange
 	let parsed as Request
 
 	static function create(parsed Request) returns Exchange
-		return Exchange{stage: 0, parsed: parsed}
+		return Exchange{stage: 0, parsed: parsed.clone()}
 	end 'create'
 
-	function bump()
-		self.stage = self.stage + 1
+	function bump(mutates self)
+		self.stage = try self.stage + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Exchange'
 
@@ -68,9 +68,8 @@ union Arrival
 end 'Arrival'
 
 function exchangeFor(arrived Arrived) returns Exchange
-	let request = Request.create("p")
+	var request = Request.create("p")
 	request.setBody(arrived.body)
-
 	return Exchange.create(request)
 end 'exchangeFor'
 
@@ -78,27 +77,23 @@ function arrive(arrived Arrived) returns Arrival
 	if arrived.flag 'nothing'
 		return Arrival.forNothing(true)
 	end 'nothing'
-
 	return Arrival.forExchange(exchangeFor(arrived))
 end 'arrive'
 
 function next(arrived Arrived) returns Exchange
 	let arrival = arrive(arrived)
-
 	match arrival 'which'
-		forExchange(exchange) then return exchange
+		forExchange(exchange) then return exchange.clone()
 		forNothing then print("none\n")
 	end 'which'
-
 	panic("unreachable")
 end 'next'
 
 function main() returns ExitCode
 	let arrived = Arrived.create("hi", flag: false)
-	let exchange = next(arrived)
+	var exchange = next(arrived)
 	exchange.bump()
-	exchange.stage = exchange.stage + 1
-
+	exchange.stage = try exchange.stage + 1 otherwise panic("out of range")
 	return exchange.stage as ExitCode
 end 'main'
 ```
@@ -124,15 +119,14 @@ type Owner
 	export let settings as Settings
 
 	static function create(settings Settings) returns Owner
-		return Owner{settings: settings}
+		return Owner{settings: settings.clone()}
 	end 'create'
 end 'Owner'
 
 function main() returns ExitCode
 	let owner = Owner.create(Settings.create(1))
-	let copy = owner.settings
+	var copy = owner.settings
 	copy.level = 2
-
 	return copy.level as ExitCode
 end 'main'
 ```
@@ -158,7 +152,7 @@ type Owner
 	export let settings as Settings
 
 	static function create(settings Settings) returns Owner
-		return Owner{settings: settings}
+		return Owner{settings: settings.clone()}
 	end 'create'
 end 'Owner'
 
@@ -168,7 +162,6 @@ function main() returns ExitCode
 	var copy = Settings.create(5)
 	copy = held
 	copy.level = 2
-
 	return copy.level as ExitCode
 end 'main'
 ```
@@ -194,7 +187,6 @@ function main() returns ExitCode
 	var copy = Settings.create(5)
 	copy = Settings.create(6)
 	copy.level = 2
-
 	return copy.level as ExitCode
 end 'main'
 ```
@@ -207,7 +199,7 @@ end 'main'
 fresh value, nothing else holds the old record, so `old` is its only holder and a `let` field may take it.
 
 ```maxon
-typealias NameList = Array with immutable ByteArray
+typealias NameList = Array with ByteArray
 
 type Told
 	export var names as NameList
@@ -216,8 +208,8 @@ type Told
 		return Self{names: NameList.create(0)}
 	end 'create'
 
-	function note(name immutable ByteArray)
-		self.names.push(name)
+	function note(mutates self, name frozen with ByteArray)
+		self.names.push(thaw(name))
 	end 'note'
 end 'Told'
 
@@ -233,7 +225,7 @@ type KeepLog
 	export let log as Log
 
 	static function create(log Log) returns Self
-		return Self{log: log}
+		return Self{log: log.clone()}
 	end 'create'
 end 'KeepLog'
 
@@ -244,23 +236,22 @@ type Holder
 		return Self{log: Log.create()}
 	end 'create'
 
-	function note(name immutable ByteArray)
+	function note(mutates self, name frozen with ByteArray)
 		self.log.told.note(name)
 	end 'note'
 
-	function closeWhole() returns KeepLog
-		let old = self.log
+	function closeWhole(mutates self) returns KeepLog
+		let old = self.log.clone()
 		self.log = Log.create()
 		return KeepLog.create(old)
 	end 'closeWhole'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
-	holder.note(b"a")
+	var holder = Holder.create()
+	holder.note(freeze(b"a"))
 	let kept = holder.closeWhole()
-
-	return kept.log.told.names.count() as ExitCode
+	return try kept.log.told.names.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -274,7 +265,7 @@ load and the store: the old record is still the only holder when the replacement
 ```maxon
 typealias Count = int(0 to 1000)
 
-typealias NameList = Array with immutable ByteArray
+typealias NameList = Array with ByteArray
 
 type Told
 	export var names as NameList
@@ -283,8 +274,8 @@ type Told
 		return Self{names: NameList.create(0)}
 	end 'create'
 
-	function note(name immutable ByteArray)
-		self.names.push(name)
+	function note(mutates self, name frozen with ByteArray)
+		self.names.push(thaw(name))
 	end 'note'
 end 'Told'
 
@@ -300,7 +291,7 @@ type KeepLog
 	export let log as Log
 
 	static function create(log Log) returns Self
-		return Self{log: log}
+		return Self{log: log.clone()}
 	end 'create'
 end 'KeepLog'
 
@@ -312,25 +303,24 @@ type Holder
 		return Self{log: Log.create(), generation: 0}
 	end 'create'
 
-	function note(name immutable ByteArray)
+	function note(mutates self, name frozen with ByteArray)
 		self.log.told.note(name)
 	end 'note'
 
-	function closeWhole() returns KeepLog
-		let old = self.log
+	function closeWhole(mutates self) returns KeepLog
+		let old = self.log.clone()
 		let next = self.generation + 1
-		self.generation = next
+		self.generation = try next as Count otherwise panic("out of range")
 		self.log = Log.create()
 		return KeepLog.create(old)
 	end 'closeWhole'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
-	holder.note(b"a")
+	var holder = Holder.create()
+	holder.note(freeze(b"a"))
 	let kept = holder.closeWhole()
-
-	return kept.log.told.names.count() as ExitCode
+	return try kept.log.told.names.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -338,10 +328,11 @@ end 'main'
 ```
 
 <!-- test: a-record-another-holder-also-names-is-swapped-out-and-kept -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 The `Holder` was built around a `Log` that `main` still names. Swapping the field leaves that second holder with the old record, and the `let` field keeps it: a write through `shared` is read through `kept`.
 
 ```maxon
-typealias NameList = Array with immutable ByteArray
+typealias NameList = Array with ByteArray
 
 type Told
 	export var names as NameList
@@ -350,7 +341,7 @@ type Told
 		return Self{names: NameList.create(0)}
 	end 'create'
 
-	function note(name immutable ByteArray)
+	function note(name frozen with ByteArray)
 		self.names.push(name)
 	end 'note'
 end 'Told'
@@ -378,7 +369,7 @@ type Holder
 		return Self{log: log}
 	end 'create'
 
-	function note(name immutable ByteArray)
+	function note(name frozen with ByteArray)
 		self.log.told.note(name)
 	end 'note'
 
@@ -395,7 +386,6 @@ function main() returns ExitCode
 	holder.note(b"a")
 	let kept = holder.closeWhole()
 	shared.told.note(b"b")
-
 	return kept.log.told.names.count() as ExitCode
 end 'main'
 ```

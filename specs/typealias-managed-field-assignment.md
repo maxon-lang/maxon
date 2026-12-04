@@ -49,15 +49,13 @@ end 'Blk'
 
 function main() returns ExitCode
 	var i = 0 as Num
-
 	while i < 3000 'l'
-		let a = Blk.create()
+		var a = Blk.create()
 		a.args.push(i)
-		let b = Blk.create()
+		var b = Blk.create()
 		b.args = a.args
 		i = i + 1
 	end 'l'
-
 	print("done")
 	return 0
 end 'main'
@@ -73,6 +71,7 @@ load) must still release the displaced occupant. The setter runs in a loop so
 a single missed release compounds into a leak-gate failure.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Blk
@@ -82,22 +81,20 @@ type Blk
 		return Self{args: NumArray.create(0)}
 	end 'create'
 
-	function setArgs(x NumArray)
-		self.args = x
+	function setArgs(mutates self, x NumArray)
+		self.args = x.clone()
 	end 'setArgs'
 end 'Blk'
 
 function main() returns ExitCode
 	var i = 0 as Num
-
 	while i < 3000 'l'
-		let a = Blk.create()
+		var a = Blk.create()
 		a.args.push(i)
-		let b = Blk.create()
+		var b = Blk.create()
 		b.setArgs(a.args)
 		i = i + 1
 	end 'l'
-
 	print("done")
 	return 0
 end 'main'
@@ -116,6 +113,7 @@ missed incref shares one array between two struct lifetimes and double-frees it
 at teardown; a spurious extra incref leaks it. Both fault the leak gate.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Blk
@@ -127,23 +125,21 @@ type Blk
 end 'Blk'
 
 function cloneBlk(src Blk) returns Blk
-	let block = Blk.create()
-	block.args = src.args
+	var block = Blk.create()
+	block.args = src.args.clone()
 	return block
 end 'cloneBlk'
 
 function main() returns ExitCode
 	var i = 0 as Num
 	var total = 0 as Num
-
 	while i < 3000 'l'
-		let a = Blk.create()
+		var a = Blk.create()
 		a.args.push(i)
 		let c = cloneBlk(a)
-		total = total + (a.args.count() + c.args.count()) as Num
+		total = try total + (a.args.count() + c.args.count()) as Num otherwise panic("out of range")
 		i = i + 1
 	end 'l'
-
 	print("done {total}")
 	return 0
 end 'main'

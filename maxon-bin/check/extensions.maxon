@@ -1,0 +1,513 @@
+// An extension adds methods, and conformances, to a type that another declaration names. They are declarations of the module
+// that writes the extension, filed under the extended type in that module (ast/extensions.maxon): the declare stage never
+// writes into another module's types.
+
+// declaredExtendedType is the type of the declaration ref names, which an extension may extend when it is a type, an enum,
+// a union or an interface.
+function declaredExtendedType(c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String, off diag.U32, mutates errs diag.ErrorList) returns ast.TypeID
+	match ast.declKindOf(p, ref: ref) 'k'
+		typeDecl then return declTypeOf(p, ms: ms, ref: ref)
+		enumDecl then return declTypeOf(p, ms: ms, ref: ref)
+		unionDecl then return declTypeOf(p, ms: ms, ref: ref)
+		aliasDecl then checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: `extension {name}` — '{name}' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names", errs: errs)
+		interfaceDecl then return declTypeOf(p, ms: ms, ref: ref)
+		funcDecl then panic("the extension of {name} names a function")
+		constDecl then panic("the extension of {name} names a constant")
+		extensionDecl then panic("the extension of {name} names an extension")
+	end 'k'
+	return ast.noType
+end 'declaredExtendedType'
+
+// extendedType is the type an extension extends, or none after it reported why it extends nothing.
+function extendedType(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList) returns ast.TypeID
+	if xd.isInt then return p.builtins.anon64Ty
+	let name = ast.typeRefName(ms.tree(), id: xd.target)
+	let off = offsetOf(c, p: p, ms: ms, node: xd.target)
+	match consumes ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'bound'
+		some(ref) then return declaredExtendedType(c, p: p, ms: ms, ref: ref, name: name, off: off, errs: errs)
+		none then break
+	end 'bound'
+	let unqualified = ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: xd.target)) == 0
+	if unqualified and name == "bool" then return p.builtins.boolTy
+	if unqualified and name == "String" then return p.builtins.stringTy
+	if unqualified and name == "Character" then return p.builtins.characterTy
+	if unqualified and name == "float" then return p.builtins.anonFloatTy
+	failUnknownType(c, p: p, ms: ms, tr: xd.target, errs: errs)
+	return ast.noType
+end 'extendedType'
+
+// bindExtensionParams makes the type parameters the extension's code names the parameters of the extended type: the ones its
+// declaration declares (ast.Decl.declaredTypeParams), which the resolve brought into the extension's scope.
+function bindExtensionParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID)
+	var firstSlot as Count
+	if ast.resolutionOf(p, ms: ms).extParams.find(xd.id as Count, slot: firstSlot) 'foundFirst'
+		let first = ast.resolutionOf(p, ms: ms).extParams.valueAt(firstSlot)
+		let count = match ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'extended'
+			some(ref) gives ast.moduleDecl(p, ref: ref).declaredTypeParams().count()
+			none gives panic("an extension whose target names no declaration took type parameters from it")
+		end 'extended'
+		bindParamsFrom(c, p: p, ms: ms, first: first, count: count, nt: nt)
+	end 'foundFirst'
+end 'bindExtensionParams'
+
+function bindParamsFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, first Count, count Count, nt ast.TypeID)
+	for i in 0 upto count 'params'
+		let slot = try first + i otherwise panic("too many type parameters")
+		let node = ast.resolutionOf(p, ms: ms).typeParamAt(slot).id
+		let name = ast.resolutionOf(p, ms: ms).typeParamAt(slot).name.clone()
+		match paramNamed(p, ms: ms, owner: nt, name: name) 'shell'
+			some(tid) then ast.setParamType(ms, module: c.modID, node: node, t: tid)
+			none then panic("the type parameter '{name}' of an extension is not one of '{ast.typeEntry(ms.types, reads: p.types, t: nt).name}'")
+		end 'shell'
+	end 'params'
+end 'bindParamsFrom'
+
+// interfaceStaticRefusal is why an extension of the interface named may not add the static member of the kind written: as in
+// Swift, an extension of an interface adds to the values of the types that implement it, and a static has no value.
+function interfaceStaticRefusal(kind String, name String) returns String
+	return "Unsupported: a `static {kind}` in an extension of the interface '{name}' — such an extension adds methods to the values of the types that implement '{name}', and a static belongs to no value; declare it in each type, or make it a function"
+end 'interfaceStaticRefusal'
+
+// addExtensionMethod declares a method that an extension adds to the type nt, filed under key. The extension's 'where'
+// is the method's, before its own: the method is one of the instances whose type arguments meet it.
+function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, consumes method ast.FuncDecl, nt ast.TypeID, key ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	var m = method
+	var bounds = xd.whereList.clone()
+	bounds.append(m.whereList)
+	m.whereList = bounds
+	let off = offsetOf(c, p: p, ms: ms, node: m.id)
+	if m.isStatic and ast.typeKind(ms.types, reads: p.types, t: key) == ast.TypeKind.interfaceTy 'static'
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: interfaceStaticRefusal("function", name: ast.typeName(ms.types, reads: p.types, t: key)), errs: errs)
+		return
+	end 'static'
+	if m.receiver == ast.Convention.convDestructs.keyword() 'destructor'
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "a destructor belongs in the body of its type, not in an extension", errs: errs)
+		return
+	end 'destructor'
+	if m.name == cloneMethod 'clone'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{cloneMethod}' is built in for every type; name the method something else", errs: errs)
+		return
+	end 'clone'
+	if ast.methodIn(ms.tables, owner: key, name: m.name) != ast.noFunc 'dup'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: ast.typeName(ms.types, reads: p.types, t: key)), errs: errs)
+		return
+	end 'dup'
+	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
+	if ast.typeKind(ms.types, reads: p.types, t: key) == ast.TypeKind.interfaceTy 'ofInterface'
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).extendedIface = key
+	end 'ofInterface'
+	ms.tables.pushExtMethod(ast.ExtMethod.make(key, name: m.name.clone(), func: fid))
+	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
+	var conditional = 0 as Count
+	for i in 0 upto xd.whereList.count() 'conditions'
+		conditional = try conditional + ms.tree().listLen(xd.whereList.get(i).bounds) otherwise panic("too many bounds")
+	end 'conditions'
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).conditionalBounds = conditional
+end 'addExtensionMethod'
+
+// declareExtension declares the methods and the conformances an extension adds, under the key of the type it extends.
+function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	let nt = extendedType(c, p: p, ms: ms, xd: xd, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	bindExtensionParams(c, p: p, ms: ms, xd: xd, nt: nt)
+	if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.interfaceTy 'ofInterface'
+		declareInterfaceExtension(c, p: p, ms: ms, xd: xd, iface: nt, declared: declared, errs: errs)
+		return
+	end 'ofInterface'
+	let key = ast.extensionKey(p, ms: ms, t: nt).unwrap()
+	let interfaces = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, errs: errs)
+	var conditions = ast.ParamBoundList.create(0)
+	if interfaces.count() > 0 then conditions = extensionConditions(c, p: p, ms: ms, xd: xd, errs: errs)
+	for iface in interfaces 'conforms'
+		ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone()))
+	end 'conforms'
+	if failedSince(errs, mark: mark) then return
+	let familySelf = familySelfParam(c, p: p, ms: ms, xd: xd, family: nt)
+	for i in 0 upto xd.methods.count() 'methods'
+		var owner = nt
+		if xd.methods.get(i).isStatic and familySelf != ast.noType then owner = familySelf
+		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: owner, key: key, declared: declared, errs: errs)
+	end 'methods'
+end 'declareExtension'
+
+// extensionConditions are the bounds of the 'where' of an extension, over the parameters of the type it extends, which a
+// conformance it declares holds under.
+function extensionConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList) returns ast.ParamBoundList
+	var conditions = ast.ParamBoundList.create(0)
+	for cs in xd.whereList 'clauses'
+		let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
+		for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
+			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID, isBound: true, selfTy: ast.noType, errs: errs)
+			conditions.push(ast.ParamBound.make(constrained, ifaceTy: iface))
+		end 'bounds'
+	end 'clauses'
+	return conditions
+end 'extensionConditions'
+
+// familySelfParam is the `Self` of the static functions of an extension of the primitive family, or none where the extension
+// is of another type or adds no static function. Such a function is generic over it: a call through the family's name binds
+// it to the family's full type, and one through a typealias of the family to the alias, so that `Port.fromString(text)`
+// returns a `Port`. The parameter is bounded by the family alone, so the body converts into it with `as` and does no more.
+function familySelfParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, family ast.TypeID) returns ast.TypeID
+	if not isFamilyType(p, t: family) then return ast.noType
+	var hasStatic = false
+	for i in 0 upto xd.methods.count() 'methods'
+		hasStatic = hasStatic or xd.methods.get(i).isStatic
+	end 'methods'
+	if not hasStatic then return ast.noType
+	let selfParam = ast.allocType(ms.types, module: c.modID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "Self"))
+	(try (try ms.types.lists.get(ast.typeList(ms.types, t: selfParam)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: selfParam)) otherwise panic("check: a type is not in its list")).family = family
+	return selfParam
+end 'familySelfParam'
+
+// declareInterfaceExtension declares the methods that an extension adds to every type that implements the interface iface.
+// As in Hylo, each is generic over that type, a parameter 'Self' of the extension's own bounded by the interface, and over
+// the interface's associated types, and its body is checked once against the bound. It is no requirement: a call reaches
+// it where the code knows no method of that name of the type.
+function declareInterfaceExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, iface ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+	if ms.tree().listLen(xd.conforms) > 0 'conforms'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: xd.id), code: diag.errUnsupportedFeature, msg: "Unsupported: `extension {name} implements ...` — an extension of an interface adds methods to the types that implement it and declares no conformance; let '{name}' extend the other interface, or say `implements` on each type", errs: errs)
+		return
+	end 'conforms'
+	let selfParam = ast.allocType(ms.types, module: c.modID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "Self"))
+	let bound = ast.selfType(ms.types, reads: p.types, declTy: iface)
+	(try ms.types.listAt(ast.typeList(ms.types, t: selfParam)).get(ast.typeIndex(ms.types, t: selfParam)) otherwise panic("listAt: index out of range")).bounds.push(ast.ParamBound.make(selfParam, ifaceTy: bound))
+	(try (try ms.types.lists.get(ast.typeList(ms.types, t: selfParam)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: selfParam)) otherwise panic("check: a type is not in its list")).mayBorrow = true
+	for i in 0 upto xd.methods.count() 'methods'
+		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: selfParam, key: iface, declared: declared, errs: errs)
+	end 'methods'
+end 'declareInterfaceExtension'
+
+// checkExtensionConformances checks each interface the module's extensions say a type implements against the type's methods,
+// which are the type's own and those that extensions add, and refuses one that another declaration the module sees says
+// too: a type has one conformance to an interface wherever it is used.
+export function checkExtensionConformances(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto ms.tables.extConformCount() 'each'
+		let entry = ms.tables.extConform(i).clone()
+		let mark = errs.count()
+		match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: entry.owner, iface: entry.iface) 'source'
+			ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: offsetOf(c, p: p, ms: ms, node: entry.site), typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, errs: errs)
+			found(_) then break
+			absent then panic("the conformance of an extension of {ast.typeName(ms.types, reads: p.types, t: entry.owner)} is not seen from its own module")
+		end 'source'
+		if failedSince(errs, mark: mark) then continue 'each'
+		if not requireOnceInModule(c, p: p, ms: ms, index: i, errs: errs) then continue 'each'
+		var lacks = Shortfall.new()
+		checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, conditions: entry.conditions, lacks: lacks, errs: errs)
+		failIncomplete(c, p: p, ms: ms, site: entry.site, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), lacks: lacks, errs: errs)
+	end 'each'
+end 'checkExtensionConformances'
+
+// requireOnceInModule refuses the index-th conformance that the module's extensions declare where an earlier one of them
+// says the same: one of the type to the same interface, or to one that this one extends or that extends it, which would
+// give the type two sets of methods for one interface.
+function requireOnceInModule(mutates c Checker, p ast.Project, ms ast.ModuleState, index Count, mutates errs diag.ErrorList) returns bool
+	let entry = ms.tables.extConform(index).clone()
+	for j in 0 upto index 'earlier'
+		let other = ms.tables.extConform(j).clone()
+		if other.owner == entry.owner and (ast.extendsInterface(ms.types, reads: p.types, have: other.iface, want: entry.iface) or ast.extendsInterface(ms.types, reads: p.types, have: entry.iface, want: other.iface)) 'same'
+			let typeName = ast.typeName(ms.types, reads: p.types, t: entry.owner)
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.site), code: diag.errAmbiguousConformance, msg: "'{typeName}' implements {spelled(c, p: p, ms: ms, iface: entry.iface)} twice in {ast.describeModule(p, modID: c.modID)}: by this extension and by an earlier one, which already says '{typeName}' implements {spelled(c, p: p, ms: ms, iface: other.iface)}; remove one of them", errs: errs)
+			return false
+		end 'same'
+	end 'earlier'
+	return true
+end 'requireOnceInModule'
+
+// verifyExtensions refuses a method that an extension adds under the name of one the type's own body declares. The type may
+// be declared in another module, so this waits for the verify stage, when its methods are declared.
+export function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto ms.tables.extMethodCount() 'each'
+		let entry = ms.tables.extMethod(i).clone()
+		if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner)), errs: errs)
+		end 'dup'
+	end 'each'
+	for i in 0 upto ms.tables.extAliasCount() 'statics'
+		let entry = ms.tables.extAlias(i).clone()
+		if entry.isStatic and entry.owner != ast.noType 'static'
+			verifyExtensionStatic(c, p: p, ms: ms, entry: entry, errs: errs)
+		end 'static'
+	end 'statics'
+end 'verifyExtensions'
+
+// verifyExtensionStatic refuses a static let that an extension adds under a name that the type's own declaration or a method of
+// an extension of the module gives a member of the type: a static is a member of the type, as a method is.
+function verifyExtensionStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, entry ast.ExtAlias, mutates errs diag.ErrorList)
+	var declaredBy = ""
+	if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) or bodyDeclaresValue(p, ms: ms, owner: entry.owner, name: entry.name) 'body'
+		declaredBy = "its declaration"
+	end 'body' else if ast.methodIn(ms.tables, owner: entry.owner, name: entry.name) != ast.noFunc 'method'
+		declaredBy = "a method of an extension in {ast.describeModule(p, modID: c.modID)}"
+	end 'method' else 'free'
+		return
+	end 'free'
+	let node = ast.declNodeID(p, ref: ast.DeclRef.make(c.modID, ordinal: entry.ordinal))
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateStatic(entry.name, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), declaredBy: declaredBy), errs: errs)
+end 'verifyExtensionStatic'
+
+// bodyDeclaresValue is whether the declaration of the type owner has a field, a case or a static let of that name.
+function bodyDeclaresValue(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: owner)
+	if entry.findField(name).isSome() or entry.findCase(name).isSome() then return true
+	if not ast.declaresItself(p, tt: ms.types, reads: p.types, t: owner) then return false
+	let statics = ast.moduleDecl(p, ref: entry.decl).staticLets()
+	for i in 0 upto statics.count() 'each'
+		if statics.get(i).name == name then return true
+	end 'each'
+	return false
+end 'bodyDeclaresValue'
+
+// bodyDeclares is whether the declaration of the type owner has a method of that name of its own.
+function bodyDeclares(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
+	if ast.hasPrimitiveMethods(p.builtins, t: owner) 'primitive'
+		return primitiveMethodNamed(p, t: owner, name: name) != ast.noFunc
+	end 'primitive'
+	return ast.typeEntry(ms.types, reads: p.types, t: owner).findMethod(name).isSome()
+end 'bodyDeclares'
+
+// declareExtensionAliases files the typealiases that the module's extensions declare under the types they extend, which the
+// aliases stage needs before it gives the typealiases their types: an alias names the type parameters of the type it
+// extends, and `Self` is that type. It files those of the extensions whose target is written Owner.member (memberTargets)
+// or of the others: such a target names a typealias that the body of Owner's declaration or another extension declares, which
+// bindMemberRefs binds once the others are filed, and the extension is refused (E2015) as an extension of any typealias.
+export function declareExtensionAliases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, memberTargets bool, mutates errs diag.ErrorList)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'each'
+		if p.moduleAt(c.modIdx).declAt(i).isExtension() 'extension'
+			match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
+				extensionDecl(xd) then declareAliasesOfTarget(c, p: p, ms: ms, xd: xd, memberTargets: memberTargets, errs: errs)
+				funcDecl(_) then panic("the extension at ordinal {i} is a function")
+				constDecl(_) then panic("the extension at ordinal {i} is a constant")
+				typeDecl(_) then panic("the extension at ordinal {i} is a type")
+				enumDecl(_) then panic("the extension at ordinal {i} is an enum")
+				unionDecl(_) then panic("the extension at ordinal {i} is a union")
+				aliasDecl(_) then panic("the extension at ordinal {i} is a typealias")
+				interfaceDecl(_) then panic("the extension at ordinal {i} is an interface")
+			end 'k'
+		end 'extension'
+	end 'each'
+end 'declareExtensionAliases'
+
+function declareAliasesOfTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, memberTargets bool, mutates errs diag.ErrorList)
+	if (not xd.isInt and namesMemberTypealias(p, ms: ms, tr: xd.target)) == memberTargets then declareAliasesOfExtension(c, p: p, ms: ms, xd: xd, errs: errs)
+end 'declareAliasesOfTarget'
+
+function declareAliasesOfExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates errs diag.ErrorList)
+	if xd.aliases.count() == 0 and xd.statics.count() == 0 then return
+	let mark = errs.count()
+	var nt = extendedType(c, p: p, ms: ms, xd: xd, errs: errs)
+	if failedSince(errs, mark: mark) then nt = ast.noType
+	var key = ast.noType
+	if nt != ast.noType 'extended'
+		bindExtensionParams(c, p: p, ms: ms, xd: xd, nt: nt)
+		key = extensionAliasKey(p, ms: ms, nt: nt)
+	end 'extended'
+	let owner = ast.extensionOwnerName(ms.tree(), xd: xd)
+	for i in 0 upto xd.statics.count() 'statics'
+		let ord = try p.moduleAt(c.modIdx).names.get(ast.nestedAliasName(owner, name: xd.statics.get(i).name)) otherwise panic("the static let '{xd.statics.get(i).name}' of an extension of '{owner}' is not among the declarations of its module")
+		ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: xd.statics.get(i).name.clone(), ordinal: ord, extended: nt, isStatic: true))
+	end 'statics'
+	if nt != ast.noType and (ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy or ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy) 'cases'
+		refuseExtensionAliases(c, p: p, ms: ms, xd: xd, code: diag.errExpectedToken, msg: diag.expectedToken("'function'", got: "typealias"), errs: errs)
+		nt = ast.noType
+		key = ast.noType
+	end 'cases'
+	for i in 0 upto xd.aliases.count() 'aliases'
+		let ord = try p.moduleAt(c.modIdx).names.get(ast.nestedAliasName(owner, name: xd.aliases.get(i).name)) otherwise panic("the typealias '{xd.aliases.get(i).name}' of an extension of '{owner}' is not among the declarations of its module")
+		fileExtensionAlias(c, p: p, ms: ms, a: xd.aliases.get(i).clone(), ord: ord, key: key, nt: nt, errs: errs)
+	end 'aliases'
+end 'declareAliasesOfExtension'
+
+// extensionAliasKey is the type that the typealiases of an extension of nt are filed under, as its methods are: an interface
+// itself, whose associated types they name as its methods do, and the extension key of any other type.
+function extensionAliasKey(p ast.Project, ms ast.ModuleState, nt ast.TypeID) returns ast.TypeID
+	if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.interfaceTy then return nt
+	return ast.extensionKey(p, ms: ms, t: nt).unwrap()
+end 'extensionAliasKey'
+
+// refuseExtensionAliases refuses the typealiases of an extension of a type that cannot take them: an enum or a union, whose
+// declarations hold cases and methods only.
+function refuseExtensionAliases(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, code String, msg String, mutates errs diag.ErrorList)
+	for i in 0 upto xd.aliases.count() 'each'
+		checkFail(c.modID, off: ms.tree().startOf(xd.aliases.get(i).id), code: code.clone(), msg: msg.clone(), errs: errs)
+	end 'each'
+end 'refuseExtensionAliases'
+
+// fileExtensionAlias records that an extension adds the typealias at ord to the type nt, which is none for an extension that
+// was refused. A refused alias is filed with no type, so that the aliases stage leaves it without one.
+function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ord ast.DeclOrdinal, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList)
+	if nt == ast.noType or refuseExtensionAlias(c, p: p, ms: ms, a: a, key: key, nt: nt, errs: errs) 'refused'
+		ms.tables.pushExtAlias(ast.ExtAlias.make(ast.noType, name: a.name.clone(), ordinal: ord, extended: ast.noType, isStatic: false))
+		if not ast.declType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)).isSome() then ast.refuseDecl(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
+		return
+	end 'refused'
+	ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: a.name.clone(), ordinal: ord, extended: nt, isStatic: false))
+end 'fileExtensionAlias'
+
+// refuseExtensionAlias reports why an extension of the type nt may not declare the typealias a, and tells whether it did: a
+// ranged one would be a type for each instance of a generic type, and the body of the type may declare the name.
+function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.AliasDecl, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 and not ast.aliasNamesInstance(a) 'perInstance'
+		checkFail(c.modID, off: ms.tree().startOf(a.id), code: diag.errUnsupportedFeature, msg: ast.perInstanceRangeRefusal(a.name), errs: errs)
+		return true
+	end 'perInstance'
+	if ast.bodyAlias(p, ms: ms, t: nt, member: a.name).isSome() 'declared'
+		let owner = ast.typeName(ms.types, reads: p.types, t: key)
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}`"), errs: errs)
+		return true
+	end 'declared'
+	return false
+end 'refuseExtensionAlias'
+
+// bindMemberRefs finds the typealias that each type written Owner.member in the module names: one that the body of Owner's
+// declaration declares, or one that an extension seen from the module adds, as its methods are found.
+export function bindMemberRefs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto ast.resolutionOf(p, ms: ms).memberRefs.count() 'each'
+		let ref = ast.resolutionOf(p, ms: ms).memberRefAt(i).clone()
+		let mark = errs.count()
+		bindMemberRef(c, p: p, ms: ms, ref: ref, errs: errs)
+		if failedSince(errs, mark: mark) then ms.tables.refuseMember(ref.node)
+	end 'each'
+end 'bindMemberRefs'
+
+function bindMemberRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, mutates errs diag.ErrorList)
+	let off = ms.tree().startOf(ref.node)
+	let ownerName = ast.declName(p, ref: ref.owner)
+	if isHandleRef(p, ref: ref) or isRequestRef(p, ref: ref) then return
+	if ast.declKindOf(p, ref: ref.owner) == ast.DeclKind.interfaceDecl 'interface'
+		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{ref.member}"), errs: errs)
+		return
+	end 'interface'
+	match consumes memberOwnerType(p, ms: ms, owner: ref.owner) 'owner'
+		some(ot) then bindMemberOf(c, p: p, ms: ms, ref: ref, ownerTy: ot, off: off, errs: errs)
+		none then checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{ownerName}.{ref.member}' names a typealias through '{ownerName}', which is not a type, an enum or a union; name it through the type that declares it", errs: errs)
+	end 'owner'
+end 'bindMemberRef'
+
+// isHandleRef is whether Owner.member names the handle of a service of the type Owner, `Calc.handle`, or of a service
+// known by an interface Owner, `Logger.handle`, or the owner of a service of the type Owner, `Calc.owner`, which is no
+// typealias: the type reference is the handle's or the owner's type (handleTypeOf). A spawn gives the owner of a service of
+// a type, so an interface names no owner.
+function isHandleRef(p ast.Project, ref ast.MemberRef) returns bool
+	let kind = ast.declKindOf(p, ref: ref.owner)
+	if ref.member == ast.serviceOwnerMember then return kind == ast.DeclKind.typeDecl
+	return ref.member == ast.serviceHandleMember and (kind == ast.DeclKind.typeDecl or kind == ast.DeclKind.interfaceDecl)
+end 'isHandleRef'
+
+// handleTypeOf is the handle or the owner type that the type reference tr names, `Owner.handle` or `Owner.owner`, when it
+// is one. The handle of a generic service is at an instance of it, which the reference writes after 'with' (`Box.handle with
+// Small`), as any generic type's instance is written; written bare inside the type, it is at the type's own parameters.
+function handleTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	for i in 0 upto ast.resolutionOf(p, ms: ms).memberRefs.count() 'each'
+		if ast.resolutionOf(p, ms: ms).memberRefAt(i).node == tr and isHandleRef(p, ref: ast.resolutionOf(p, ms: ms).memberRefAt(i)) 'hit'
+			let owner = ast.resolutionOf(p, ms: ms).memberRefAt(i).owner.clone()
+			let isOwner = ast.resolutionOf(p, ms: ms).memberRefAt(i).member == ast.serviceOwnerMember
+			var declared = ast.noType
+			match consumes typeOfDecl(p, ms: ms, ref: owner) 'state'
+				some(t) then declared = t
+				none then return Option.none
+			end 'state'
+			// A type that is no service is refused by its own name, before any type argument written after it is read.
+			if not ast.typeEntry(ms.types, reads: p.types, t: declared).isService then return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: declared, owner: isOwner, errs: errs)
+			let state = handleStateOf(c, p: p, ms: ms, tr: tr, declared: declared, selfTy: selfTy, errs: errs)
+			if state == ast.noType then return Option.some(ast.noType)
+			return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: state, owner: isOwner, errs: errs)
+		end 'hit'
+	end 'each'
+	return Option.none
+end 'handleTypeOf'
+
+// handleOrRefusal is the handle (or, where owner says so, the owner) of the service whose state is state, or maxon's E3011 for
+// a type that is no service, which nothing spawns, and so has neither.
+function handleOrRefusal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, state ast.TypeID, owner bool, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	let off = ms.tree().startOf(tr)
+	if ast.typeKind(ms.types, reads: p.types, t: state) == ast.TypeKind.record and not ast.typeEntry(ms.types, reads: p.types, t: state).isService 'plain'
+		let member = ast.serviceOwnerMember if owner else ast.serviceHandleMember
+		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "Unknown type '{nameOfType(p, ms: ms, t: state)}.{member}': '{nameOfType(p, ms: ms, t: state)}' is no service, so nothing spawns it", errs: errs)
+		return Option.some(ast.noType)
+	end 'plain'
+	if owner then return Option.some(serviceOwnerType(c, p: p, ms: ms, off: off, state: state, errs: errs))
+	return Option.some(serviceHandleType(c, p: p, ms: ms, off: off, state: state, errs: errs))
+end 'handleOrRefusal'
+
+// handleStateOf is the state type of the handle or the owner that tr names, of the service declared: declared itself, or for a
+// generic one its instance at the type arguments tr writes. It is none after it reported why there is none.
+function handleStateOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, declared ast.TypeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
+	let argCount = ms.tree().listLen(argsRef)
+	let off = ms.tree().startOf(tr)
+	if ast.typeKind(ms.types, reads: p.types, t: declared) == ast.TypeKind.interfaceTy then return declared
+	if ast.typeEntry(ms.types, reads: p.types, t: declared).typeParams.count() == 0 'plain'
+		if argCount > 0 then failNotGeneric(c, off: off, name: ast.typeName(ms.types, reads: p.types, t: declared), errs: errs)
+		return declared
+	end 'plain'
+	var args = ast.TypeIDList.create(0)
+	if argCount == 0 then args = boundByName(p, ms: ms, target: declared, selfTy: selfTy)
+	for i in 0 upto argCount 'args'
+		let arg = resolveTypeArg(c, p: p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, selfTy: selfTy, buffer: false, errs: errs)
+		if arg == ast.noType then return ast.noType
+		args.push(arg)
+	end 'args'
+	return instantiateGeneric(c, p: p, ms: ms, off: off, orig: declared, args: args, errs: errs)
+end 'handleStateOf'
+
+// memberOwnerType is the type that Owner names in Owner.member, or none where it names something that declares no typealiases.
+function memberOwnerType(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns Option with ast.TypeID
+	match ast.declKindOf(p, ref: owner) 'k'
+		typeDecl then return typeOfDecl(p, ms: ms, ref: owner)
+		enumDecl then return typeOfDecl(p, ms: ms, ref: owner)
+		unionDecl then return typeOfDecl(p, ms: ms, ref: owner)
+		funcDecl then return Option.none
+		constDecl then return Option.none
+		aliasDecl then return Option.none
+		interfaceDecl then return Option.none
+		extensionDecl then return Option.none
+	end 'k'
+end 'memberOwnerType'
+
+function typeOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ast.TypeID
+	match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
+		some(tid) then return Option.some(tid)
+		none then panic("the declaration at ordinal {ref.ordinal} has no type")
+	end 'declared'
+end 'typeOfDecl'
+
+function bindMemberOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, ownerTy ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
+	let ownerName = ast.typeName(ms.types, reads: p.types, t: ownerTy)
+	if ast.typeEntry(ms.types, reads: p.types, t: ownerTy).typeParams.count() > 0 'generic'
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{ownerName}.{ref.member}' names a typealias through the generic type '{ownerName}', whose typealiases are at its own type parameters: write it inside the type or an extension of it", errs: errs)
+		return
+	end 'generic'
+	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: ref.member) 'body'
+		some(found) then bindMemberDecl(c, p: p, ms: ms, node: ref.node, found: found, off: off, errs: errs)
+		none then bindExtensionMember(c, p: p, ms: ms, ref: ref, ownerTy: ownerTy, off: off, errs: errs)
+	end 'body'
+end 'bindMemberOf'
+
+function bindExtensionMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, ownerTy ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
+	let ownerName = ast.typeName(ms.types, reads: p.types, t: ownerTy)
+	match consumes ast.extensionKey(p, ms: ms, t: ownerTy) 'key'
+		some(key) then bindExtensionAlias(c, p: p, ms: ms, ref: ref, key: key, ownerName: ownerName, off: off, errs: errs)
+		none then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{ref.member}"), errs: errs)
+	end 'key'
+end 'bindExtensionMember'
+
+function bindExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, key ast.TypeID, ownerName String, off diag.U32, mutates errs diag.ErrorList)
+	match consumes ast.extensionAlias(p, ms: ms, from: c.modID, owner: key, name: ref.member) 'lookup'
+		found(declared) then bindMemberDecl(c, p: p, ms: ms, node: ref.node, found: declared, off: off, errs: errs)
+		ambiguous(first, second) then checkFail(c.modID, off: off, code: diag.errAmbiguousExtension, msg: "'{ownerName}.{ref.member}' is ambiguous here: an extension in {ast.describeModule(p, modID: first.module)} and an extension in {ast.describeModule(p, modID: second.module)} both add the typealias '{ref.member}' to '{ownerName}', and {ast.describeModule(p, modID: c.modID)} sees both; a type cannot name it through its module, so rename or remove one of the two", errs: errs)
+		absent then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{ref.member}"), errs: errs)
+	end 'lookup'
+end 'bindExtensionAlias'
+
+// bindMemberDecl binds the type written at node to the typealias found, unless the module may not name it.
+function bindMemberDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, found ast.DeclRef, off diag.U32, mutates errs diag.ErrorList)
+	let level = ast.declLevel(p, ref: found)
+	if found.module != c.modID and not ast.isVisibleFrom(p, v: level, owner: found.module, from: c.modID) 'hidden'
+		checkFail(c.modID, off: off, code: diag.errNotExported, msg: ast.notVisible(p, name: ast.declName(p, ref: found), v: level, owner: found.module, from: c.modID), errs: errs)
+		return
+	end 'hidden'
+	ms.tables.bindMemberDecl(node, d: found.clone())
+end 'bindMemberDecl'

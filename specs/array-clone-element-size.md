@@ -76,38 +76,38 @@ literal appended into the CLONE, so the clone must have carried the 1-byte strid
 At an 8-byte stride the two records disagree and the append aborts.
 ```maxon
 typealias Narrow = int(0 to 16)
+
 typealias Wide = int(0 to u64.max)
+
 typealias NarrowCol = Array with Narrow
+
 typealias WideCol = Array with Wide
+
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
-	let n = NarrowCol.create(0)
+	var n = NarrowCol.create(0)
 	n.push(1)
 	n.push(2)
 	n.push(3)
-
-	let w = WideCol.create(0)
+	var w = WideCol.create(0)
 	w.push(9)
-
 	let c = n.clone()
 	let c0 = try c.get(0) otherwise 0
 	let c1 = try c.get(1) otherwise 0
 	let c2 = try c.get(2) otherwise 0
-
-	let s = try n.slice(1, endIndex: 3) otherwise panic("slice 1..3 is in bounds")
+	let s = n.slice(1, endIndex: 3)
 	let s0 = try s.get(0) otherwise 0
 	let s1 = try s.get(1) otherwise 0
-
-	let b = Bytes.create(0)
+	var b = Bytes.create(0)
 	b.push(65)
-	let bc = b.clone()
+	var bc = b.clone()
 	bc.append(b"CD")
 	let b0 = try bc.get(0) otherwise 0
 	let b1 = try bc.get(1) otherwise 0
 	let b2 = try bc.get(2) otherwise 0
-
 	let ok = c0 == 1 and c1 == 2 and c2 == 3 and s0 == 2 and s1 == 3
 	let strideOk = bc.count() == 3 and b0 == 65 and b1 == 67 and b2 == 68 and b.count() == 1
 	return 0 if ok and strideOk else 1
@@ -125,37 +125,38 @@ stride, leaving the original untouched: a wrong element size here would either c
 the neighbouring element or write into the parent's buffer.
 ```maxon
 typealias Narrow = int(0 to 16)
+
 typealias Mid = int(0 to 100000)
+
 typealias Wide = int(0 to u64.max)
+
 typealias NarrowCol = Array with Narrow
+
 typealias MidCol = Array with Mid
+
 typealias WideCol = Array with Wide
 
 function main() returns ExitCode
-	let n = NarrowCol.create(0)
+	var n = NarrowCol.create(0)
 	n.push(1)
 	n.push(2)
-	let m = MidCol.create(0)
+	var m = MidCol.create(0)
 	m.push(3)
 	m.push(4)
-	let w = WideCol.create(0)
+	var w = WideCol.create(0)
 	w.push(5)
 	w.push(6)
-
-	let nc = n.clone()
+	var nc = n.clone()
 	let mc = m.clone()
 	let wc = w.clone()
-
 	let n0 = try nc.get(0) otherwise 0
 	let m0 = try mc.get(0) otherwise 0
 	let w0 = try wc.get(0) otherwise 0
-
 	// Mutating a clone must not disturb the original (COW at the element's own stride).
 	try nc.set(0, value: 15) otherwise panic("index 0 is in bounds")
-	let nOrig = try n.get(0) otherwise 0
+	let nOrig = n.get(0)
 	let nClone = try nc.get(0) otherwise 0
 	let nNeighbour = try nc.get(1) otherwise 0
-
 	let ok = n0 == 1 and m0 == 3 and w0 == 5 and nOrig == 1 and nClone == 15 and nNeighbour == 2
 	return 0 if ok else 1
 end 'main'

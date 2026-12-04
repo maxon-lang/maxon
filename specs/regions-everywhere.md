@@ -17,6 +17,8 @@ it writes, keeps or returns is marked, and a function type never waits or yields
 ## Tests
 
 <!-- test: a-function-value-keeping-its-parameter-in-a-container-does-not-convert-to-a-plain-function-type -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `stash` pushes `thing` into the shelf it was handed, so it keeps `thing`. `Stasher` declares nothing about its
 second parameter, so a caller holding that argument read-only would have it written through.
 
@@ -45,13 +47,13 @@ type Shelf
 	end 'count'
 end 'Shelf'
 
-typealias Stasher = function(mutable Shelf, Thing)
+typealias Stasher = function(mutates Shelf, Thing)
 
-function stash(shelf mutable Shelf, thing Thing)
+function stash(mutates shelf Shelf, thing Thing)
 	shelf.things.push(thing)
 end 'stash'
 
-function apply(stasher Stasher, shelf mutable Shelf, thing Thing)
+function apply(stasher Stasher, mutates shelf Shelf, thing Thing)
 	stasher(shelf, thing)
 end 'apply'
 
@@ -93,21 +95,21 @@ type Shelf
 	end 'count'
 end 'Shelf'
 
-typealias Stasher = function(mutable Shelf, mutable Thing)
+typealias Stasher = function(mutates Shelf, mutates Thing)
 
-function stash(shelf mutable Shelf, thing mutable Thing)
-	shelf.things.push(thing)
+function stash(mutates shelf Shelf, mutates thing Thing)
+	shelf.things.push(thing.clone())
 end 'stash'
 
-function apply(stasher Stasher, shelf mutable Shelf, thing mutable Thing)
+function apply(stasher Stasher, mutates shelf Shelf, mutates thing Thing)
 	stasher(shelf, thing)
 end 'apply'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
-	let thing = Thing.create(1)
+	var shelf = Shelf.create()
+	var thing = Thing.create(1)
 	apply(stash, shelf: shelf, thing: thing)
-	return shelf.count() as ExitCode
+	return try shelf.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -115,12 +117,15 @@ end 'main'
 ```
 
 <!-- test: a-result-through-an-interface-over-frozen-data-cannot-be-written -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Bag.open` returns a `Cursor` that holds the bag's `items`, and `first` answers through the `Cursors` interface, so its
 result is never fresh: it takes the capability of the interface value it was reached through. A bag frozen before it
 reaches `first` hands back a read-only cursor, and `grow` would write the frozen bag's items.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Cursor
@@ -160,7 +165,7 @@ function first(source Cursors) returns Cursor
 end 'first'
 
 function main() returns ExitCode
-	let bag = freeze Bag.create()
+	let bag = freeze(Bag.create())
 	let c = first(bag)
 	c.grow()
 	return c.size() as ExitCode
@@ -175,13 +180,14 @@ The accepted twin of the refusal above: the cursor is only read, so the frozen b
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Cursor
 	var items as TallyArray
 
 	static function create(items TallyArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 
 	function size() returns Count
@@ -210,8 +216,8 @@ function first(source Cursors) returns Cursor
 end 'first'
 
 function main() returns ExitCode
-	let bag = freeze Bag.create()
-	return first(bag).size() as ExitCode
+	let bag = freeze(Bag.create())
+	return try first(bag).size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -219,10 +225,13 @@ end 'main'
 ```
 
 <!-- test: a-result-through-an-interface-written-in-its-function-pins-the-interface-parameter -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `poke` writes the cursor `source.open()` handed back, so `source` is mutable-only and the frozen bag cannot be passed.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Cursor
@@ -259,7 +268,7 @@ function poke(source Cursors)
 end 'poke'
 
 function main() returns ExitCode
-	let bag = freeze Bag.create()
+	let bag = freeze(Bag.create())
 	poke(bag)
 	return 0
 end 'main'
@@ -269,10 +278,13 @@ error E3207: <fragment>:40:7: 'poke' writes 'source' (it calls 'grow', which wri
 ```
 
 <!-- test: a-result-through-an-interface-passed-to-a-writing-function-pins-the-interface-parameter -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `grower` writes the cursor it is handed, so `poke` passing it `source.open()` makes `source` mutable-only.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Cursor
@@ -312,7 +324,7 @@ function poke(source Cursors)
 end 'poke'
 
 function main() returns ExitCode
-	let bag = freeze Bag.create()
+	let bag = freeze(Bag.create())
 	poke(bag)
 	return 0
 end 'main'
@@ -322,10 +334,12 @@ error E3207: <fragment>:43:7: 'poke' writes 'source' (it calls 'grower', which c
 ```
 
 <!-- test: a-result-through-an-interface-written-in-its-function-accepts-a-writable-argument -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The accepted twin: the same `poke` is handed a bag nobody froze.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Cursor
@@ -376,6 +390,8 @@ end 'main'
 ```
 
 <!-- test: a-conformer-returning-its-receiver-field-hands-back-read-only-data-through-an-interface -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Shelf.part` returns a bare field of its receiver. `through` answers through the `Parts` interface, so the part a frozen
 shelf hands back is read-only and `bump` would write the frozen shelf's field.
 
@@ -415,7 +431,7 @@ function through(holder Parts) returns Part
 end 'through'
 
 function main() returns ExitCode
-	let shelf = freeze Shelf.create()
+	let shelf = freeze(Shelf.create())
 	let p = through(shelf)
 	p.bump()
 	return p.n as ExitCode
@@ -451,7 +467,7 @@ type Shelf implements Parts
 	end 'create'
 
 	function part() returns Part
-		return self.inner
+		return self.inner.clone()
 	end 'part'
 end 'Shelf'
 
@@ -460,9 +476,9 @@ function through(holder Parts) returns Part
 end 'through'
 
 function main() returns ExitCode
-	let shelf = freeze Shelf.create()
+	let shelf = freeze(Shelf.create())
 	let p = through(shelf)
-	return p.n as ExitCode
+	return try p.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -475,16 +491,17 @@ writable: the result takes the capability of the value it was reached through.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Cursor
 	var items as TallyArray
 
 	static function create(items TallyArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 
-	function grow()
+	function grow(mutates self)
 		self.items.push(1)
 	end 'grow'
 
@@ -515,9 +532,9 @@ end 'first'
 
 function main() returns ExitCode
 	let bag = Bag.create()
-	let c = first(bag)
+	var c = first(bag)
 	c.grow()
-	return c.size() as ExitCode
+	return try c.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -525,10 +542,12 @@ end 'main'
 ```
 
 <!-- test: a-conformer-whose-result-holds-its-receiver-data-conforms-to-a-mutable-self-requirement -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 The requirement declares `mutable self`, so `first` takes a writable `source` and hands back a writable cursor.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Cursor
@@ -544,7 +563,7 @@ type Cursor
 end 'Cursor'
 
 interface Cursors
-	function open(mutable self) returns Cursor
+	function open(mutates self) returns Cursor
 end 'Cursors'
 
 type Bag implements Cursors
@@ -573,6 +592,7 @@ end 'main'
 ```
 
 <!-- test: a-function-value-returning-its-read-only-parameter-does-not-convert-to-a-plain-function-type -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 `same` returns data reached from its read-only parameter, and a function type promises nothing about what its
 result shares with its argument.
 
@@ -616,7 +636,7 @@ type Key
 	var text as String
 
 	static function create(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 
 	function length() returns Count
@@ -636,7 +656,7 @@ end 'apply'
 
 function main() returns ExitCode
 	let key = Key.create("abc")
-	return apply(same, key: key).length() as ExitCode
+	return try apply(same, key: key).length() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -644,6 +664,7 @@ end 'main'
 ```
 
 <!-- test: a-function-value-throwing-its-parameter-in-a-payload-does-not-convert-to-a-plain-function-type -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A thrown payload stores its argument, so `find` keeps `key`, and `lookup`, which hands `key` to it, keeps `key` too.
 
 ```maxon
@@ -693,7 +714,7 @@ type Key
 	export var text as String
 
 	static function create(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 end 'Key'
 
@@ -720,7 +741,7 @@ end 'apply'
 
 function main() returns ExitCode
 	let key = Key.create("abc")
-	return apply(lookup, key: key) as ExitCode
+	return try apply(lookup, key: key) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -728,12 +749,14 @@ end 'main'
 ```
 
 <!-- test: a-function-value-that-awaits-a-service-does-not-convert-to-a-plain-function-type -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `viaService` calls `ask`, which awaits a reply, so it may wait; a function type never waits or yields.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Doubler
+service Doubler
 	var calls as Tally
 
 	static function create() returns Self
@@ -770,11 +793,13 @@ error E3210: <fragment>:33:15: function value for 'Step' may wait (it calls 'ask
 ```
 
 <!-- test: error.self-referential-tuple-alias-in-a-file-that-spells-async -->
+<!-- positions: moved -->
 The termination case for a tuple alias that names itself, in a file the region checker has always tracked: the
 walk over the alias's items ends and the program is refused with the same sentence as without `async`.
 
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias P = (P, Int)
 
 function make() returns P
@@ -801,11 +826,13 @@ error E3005: <fragment>:6:2: Cannot return '((int, Int), Int)' from function dec
 ```
 
 <!-- test: function-value-call-keeps-its-argument-in-a-let-field-through-a-mutable-parameter -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The conversion rule is met (`Maker` and `shelve` both declare the parameter `mutable`), so the call through
 `build` keeps `v` in a `let` field and `v` is read again afterwards: the `let` field and `v` name one array.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Shelf
@@ -816,13 +843,13 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-typealias Maker = function(mutable IntArray) returns Shelf
+typealias Maker = function(mutates IntArray) returns Shelf
 
-function shelve(d mutable IntArray) returns Shelf
+function shelve(mutates d IntArray) returns Shelf
 	return Shelf.create(d)
 end 'shelve'
 
-function build(m Maker, d mutable IntArray) returns Shelf
+function build(m Maker, mutates d IntArray) returns Shelf
 	return m(d)
 end 'build'
 
@@ -844,16 +871,17 @@ no region word.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
-function grow(d mutable IntArray)
+function grow(mutates d IntArray)
 	d.push(9)
 end 'grow'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	grow(a)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -866,6 +894,7 @@ region analyses accept it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function total(d IntArray) returns Count
@@ -873,10 +902,10 @@ function total(d IntArray) returns Count
 end 'total'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(1)
 	a.push(2)
-	return total(a) as ExitCode
+	return try total(a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -884,30 +913,33 @@ end 'main'
 ```
 
 <!-- test: a-merged-isolated-parameter-fills-a-let-field -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 A `let` field takes `merge` of an isolated parameter as it takes the parameter itself: the merge moves the region in, so
 no other name may still write it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Row
 	export let cells as IntArray
 	export let width as Integer
 
-	static function create(width Integer, cells isolated IntArray) returns Row
+	static function create(width Integer, consumes cells IntArray) returns Row
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Row{width: width, cells: merge cells}
 	end 'create'
 end 'Row'
 
 function main() returns ExitCode
-	let cells = IntArray.create(0) as isolated IntArray
-
+	let cells = IntArray.create(0) as IntArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify cells 'fill'
 		cells.push(7)
 		cells.push(9)
 	end 'fill'
-
 	let row = Row.create(2, cells: cells)
 	return row.cells.count() as ExitCode
 end 'main'

@@ -32,10 +32,12 @@ end 'scan'
 ## Tests
 
 <!-- test: iterated-self-field-bare-source-bare-assign-walks-the-old-record -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 The bare source, the bare write. Both elements of the old record are visited, and the field ends
 up holding the fresh empty array: `21 + 22 + 0`.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -73,9 +75,11 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-bare-source-explicit-assign-walks-the-old-record -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 The bare source, the `self.`-spelled write — the same storage, so the same answer.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -113,9 +117,11 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-explicit-source-bare-assign-walks-the-old-record -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 The `self.`-spelled source, the bare write.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -153,9 +159,11 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-explicit-source-explicit-assign-walks-the-old-record -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 Both halves spelled with `self.`.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -193,10 +201,12 @@ second heap element 45
 ```
 
 <!-- test: iterated-self-field-bare-source-bare-call-ends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 A mutating METHOD on the iterated field changes the record the loop walks: the element already
 read stays valid, and the next step sees the cleared count and ends.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -233,9 +243,11 @@ first heap element 42
 ```
 
 <!-- test: iterated-self-field-bare-source-explicit-call-ends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 The chain spelling of the same call. It reaches a different door and must reach the same answer.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -272,9 +284,11 @@ first heap element 42
 ```
 
 <!-- test: iterated-self-field-explicit-source-bare-call-ends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 The `self.`-spelled source with the bare call.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -311,9 +325,11 @@ first heap element 42
 ```
 
 <!-- test: iterated-self-field-explicit-source-explicit-call-ends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 Both halves of the call spelled with `self.`.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Labels = Array with String
 
 type Bag
@@ -353,6 +369,7 @@ first heap element 42
 Every OTHER field of the same `self` is writable inside the body too, and its write takes effect.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 type Bag
@@ -360,25 +377,25 @@ type Bag
 	export var seen as Int
 
 	static function create() returns Self
-		let a = IntArray.create(0)
+		var a = IntArray.create(0)
 		a.push(5)
 		a.push(7)
 		return Self{items: a, seen: 0}
 	end 'create'
 
-	function sum() returns Int
+	function sum(mutates self) returns Int
 		var total = 0 as Int
 		for it in self.items 'scan'
-			seen = seen + 1
-			total = total + it
+			seen = try seen + 1 otherwise panic("out of range")
+			total = try total + it otherwise panic("out of range")
 		end 'scan'
-		return total + seen
+		return try total + seen otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -390,31 +407,32 @@ The loop's reference to its source is released at its `end`: the field is writte
 next line, and a reference the loop kept would leak the record (exit 101).
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 type Bag
 	export var items as IntArray
 
 	static function create() returns Self
-		let a = IntArray.create(0)
+		var a = IntArray.create(0)
 		a.push(5)
 		a.push(7)
 		return Self{items: a}
 	end 'create'
 
-	function sumThenClear() returns Int
+	function sumThenClear(mutates self) returns Int
 		var total = 0 as Int
 		for it in items 'scan'
-			total = total + it
+			total = try total + it otherwise panic("out of range")
 		end 'scan'
 		items.clear()
-		return total + items.count() as Int
+		return try total + items.count() as Int otherwise panic("out of range")
 	end 'sumThenClear'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sumThenClear() as ExitCode
+	var b = Bag.create()
+	return try b.sumThenClear() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

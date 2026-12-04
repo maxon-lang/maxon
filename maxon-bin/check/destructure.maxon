@@ -1,0 +1,280 @@
+// The tuples that are taken apart: a destructuring declaration, a tuple assignment and a loop over tuples. Each is made
+// up of ordinary statements, which the check writes into the tree and records under the statement (ast.Typing.expansions):
+// a let that holds the tuple, unless it is a variable that can be read again, and then a let or an assignment for each
+// element, of that element read as a field. Every later pass runs those statements, so that the elements move, are
+// borrowed and are copied by the rules of the places they come from, and none has a rule of its own for tuples.
+
+// isPurePlace is whether an expression names a place that reading twice gives the same value and runs no code: a variable,
+// the receiver, and fields and elements of one at an index that is as simple.
+function isPurePlace(tree ast.Tree, typing ast.Typing, e ast.NodeID) returns bool
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.selfExpr then return true
+	if k == ast.NodeKind.nameExpr 'name'
+		var hitSlot as Count
+		if typing.names.find(e as Count, slot: hitSlot) then return typing.names.valueAt(hitSlot).kind == ast.NameKind.nameLocal or typing.names.valueAt(hitSlot).kind == ast.NameKind.nameSelfField
+		return false
+	end 'name'
+	if k == ast.NodeKind.memberExpr 'member'
+		var hitSlot as Count
+		let isField = typing.members.find(e as Count, slot: hitSlot) and typing.members.valueAt(hitSlot).kind == ast.MemberKind.memberField
+		return isField and isPurePlace(tree, typing: typing, e: ast.memberExprObj(tree, id: e))
+	end 'member'
+	return false
+end 'isPurePlace'
+
+// declareHidden makes a local that no name reaches, for a tuple that is taken apart where it is not a variable.
+// nameRefAt is the reference to the name that starts at offset, which a hidden local's statement points at: the keyword that
+// starts the statement, a name no program can bind.
+function nameRefAt(offset diag.U32) returns diag.U32
+	return try (offset + 1) as diag.U32 otherwise panic("a name starts past the last offset of a module")
+end 'nameRefAt'
+
+function declareHidden(mutates c Checker, name String, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID
+	var entry = ast.LocalEntry.make(name.clone(), ty: t, isVar: false, isParam: false, conv: ast.Convention.convLet, definedAt: definedAt)
+	entry.slot = try c.nextSlot as ast.SlotIndex otherwise panic("too many locals in one function")
+	let id = c.typing.allocLocal(entry)
+	c.nextSlot = try c.nextSlot + 1 otherwise panic("too many locals in one function")
+	c.fnLocals.push(id)
+	return id
+end 'declareHidden'
+
+// elementRead makes the expression that reads the element at index of the tuple an expression of the type ownerTy gives, at
+// a binding whose name the message about it uses.
+function elementRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, ownerTy ast.TypeID, index Count, binding diag.U32) returns ast.NodeID
+	let read = ast.newMemberExpr(ms.ownTree, start: try (binding - 1) as diag.U32 otherwise panic("a name starts at the first offset of a module"))
+	ast.setMemberExprObj(ms.ownTree, id: read, value: obj)
+	ast.setMemberExprNameRef(ms.ownTree, id: read, ref: binding)
+	var info = ast.MemberInfo.make(ast.MemberKind.memberField, ownerTy: ownerTy)
+	info.fieldIndex = index
+	c.typing.members.insert(read as Count, value: info)
+	ast.setNodeType(c.typing, node: read, ty: ast.fieldType(ms.types, reads: p.types, owner: ownerTy, index: index))
+	return read
+end 'elementRead'
+
+// TupleSource is the tuple that a destructuring takes apart: the expression the elements are read from, which is the tuple's
+// own place or a name for the hidden local that holds it, and whether the tuple is lent rather than owned, so that its
+// elements are bound as borrows of it.
+type TupleSource
+	var node as ast.NodeID
+	var ty as ast.TypeID
+	var lends as bool
+
+	static function make(node ast.NodeID, ty ast.TypeID, lends bool) returns TupleSource
+		return TupleSource{node: node, ty: ty, lends: lends}
+	end 'make'
+end 'TupleSource'
+
+// placeLends is whether the tuple at the place e is lent: a part of a local that borrows its value, a parameter that does not
+// own its value or a receiver that does not.
+function placeLends(c Checker, tree ast.Tree, e ast.NodeID) returns bool
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.memberExpr then return placeLends(c, tree: tree, e: ast.memberExprObj(tree, id: e))
+	if k == ast.NodeKind.selfExpr then return receiverLends(c)
+	if k == ast.NodeKind.nameExpr 'name'
+		var hitSlot as Count
+		if c.typing.names.find(e as Count, slot: hitSlot) then return (c.typing.names.valueAt(hitSlot).kind == ast.NameKind.nameLocal and isBorrowed(c.typing.localAt(c.typing.names.valueAt(hitSlot).local as Count))) or (c.typing.names.valueAt(hitSlot).kind == ast.NameKind.nameSelfField and (receiverLends(c) if c.typing.names.valueAt(hitSlot).local == ast.noLocal else isBorrowed(c.typing.localAt(c.typing.names.valueAt(hitSlot).local as Count))))
+		return false
+	end 'name'
+	panic("destructure: a place of kind {k.name} is no pure place")
+end 'placeLends'
+
+// receiverLends is whether the receiver of the function being checked borrows its value.
+function receiverLends(c Checker) returns bool
+	for i in 0 upto c.fnLocals.count() 'locals'
+		if c.typing.localAt(c.fnLocals.get(i) as Count).isSelf 'self'
+			return isBorrowed(c.typing.localAt(c.fnLocals.get(i) as Count))
+		end 'self'
+	end 'locals'
+	return false
+end 'receiverLends'
+
+// lendsResult is whether the call at e gives a place that it borrows from its arguments, a tuple that is lent.
+function lendsResult(c Checker, tree ast.Tree, e ast.NodeID) returns bool
+	if tree.kindOf(e) != ast.NodeKind.callExpr then return false
+	return ast.isProjectionCall(c.typing, call: e)
+end 'lendsResult'
+
+// tupleSource types the tuple that the statement s takes apart, and holds it in a local of its own when it is not a place
+// that can be read once for each element. It gives none after it reported why the value is no tuple of as many elements as
+// there are names.
+function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, names Count, assignment bool, mutates syn ast.NodeIDList, mutates errs diag.ErrorList) returns Option with TupleSource
+	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+	if t == ast.noType then return Option.none
+	if not ast.isTupleType(ms.types, reads: p.types, t: t) 'notTuple'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: diag.destructureNonTuple(gotName(p, ms: ms, t: t)), errs: errs)
+		return Option.none
+	end 'notTuple'
+	let elements = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
+	if elements != names 'arity'
+		if assignment 'assign'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.tupleAssignArity("{elements}", names: "{names}"), errs: errs)
+		end 'assign' else 'declare'
+			failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: diag.destructureArity("{names}", elements: "{elements}"), errs: errs)
+		end 'declare'
+		return Option.none
+	end 'arity'
+	if isPurePlace(ms.tree(), typing: c.typing, e: value) 'place'
+		return Option.some(TupleSource.make(value, ty: t, lends: placeLends(c, tree: ms.tree(), e: value)))
+	end 'place'
+	let hold = ast.newLetStmt(ms.ownTree, start: ms.tree().startOf(s))
+	ast.setLetStmtNameRef(ms.ownTree, id: hold, ref: nameRefAt(ms.tree().startOf(s)))
+	ast.setLetStmtInit(ms.ownTree, id: hold, value: value)
+	let local = declareHidden(c, name: "tuple", t: t, definedAt: hold)
+	let lends = lendsResult(c, tree: ms.tree(), e: value)
+	(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).projected = lends
+	c.typing.nodeLocals.insert(hold as Count, value: local)
+	syn.push(hold)
+	let name = ast.newNameExpr(ms.ownTree, start: ms.tree().startOf(value))
+	ast.setNameExprNameRef(ms.ownTree, id: name, ref: nameRefAt(ms.tree().startOf(s)))
+	c.typing.names.insert(name as Count, value: ast.NameInfo.localName(local))
+	ast.setNodeType(c.typing, node: name, ty: t)
+	return Option.some(TupleSource.make(name, ty: t, lends: lends))
+end 'tupleSource'
+
+// bindElement is a let that binds the element at index of the tuple to a name, which the name's node places and the ref
+// of the name spells. An element of a lent tuple is lent to a let, which borrows it; a var owns what it holds.
+function bindElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, source TupleSource, index Count, at ast.NodeID, ref diag.U32, isVar bool, mutates syn ast.NodeIDList, mutates errs diag.ErrorList)
+	let elem = elementRead(c, p: p, ms: ms, obj: source.node, ownerTy: source.ty, index: index, binding: ref)
+	let bound = ast.newLetStmt(ms.ownTree, start: ms.tree().startOf(at))
+	ast.setLetStmtNameRef(ms.ownTree, id: bound, ref: ref)
+	ast.setLetStmtInit(ms.ownTree, id: bound, value: elem)
+	if isVar then ast.setLetStmtIsVar(ms.ownTree, id: bound)
+	let t = ast.nodeType(c.typing, node: elem)
+	let name = ms.tree().nameAt(ref)
+	if isVar and (isConstInt(p, ms: ms, t: t) or typeIsAnonInt(ms.types, reads: p.types, t: t) or holdsBareNumbers(p, ms: ms, t: t)) 'bareNumber'
+		failAt(c, p: p, ms: ms, node: at, code: diag.errExpressionError, msg: diag.varStartsFromBareNumber(), errs: errs)
+		return
+	end 'bareNumber'
+	bindLet(c, p: p, ms: ms, s: bound, name: name, t: t, isVar: isVar, off: offsetOf(c, p: p, ms: ms, node: at), errs: errs)
+	// An element keeps the brand its tuple gives it, as a let of it would.
+	let brand = brandOf(c, p: p, ms: ms, e: elem)
+	if brand != ast.noBrand then setLocalBrand(c, node: bound, brand: brand)
+	if source.lends and not isVar 'lent'
+		var localSlot as Count
+		if c.typing.nodeLocals.find(bound as Count, slot: localSlot) 'foundLocal'
+			let local = c.typing.nodeLocals.valueAt(localSlot)
+			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).projected = ast.isManagedType(ms.types, reads: p.types, t: t)
+		end 'foundLocal'
+	end 'lent'
+	syn.push(bound)
+end 'bindElement'
+
+function checkDestruct(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let namesRef = ast.destructStmtNamesRef(ms.tree(), id: s)
+	let count = ms.tree().listLen(namesRef)
+	var syn = ast.NodeIDList.create(0)
+	let mark = errs.count()
+	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.destructStmtInit(ms.tree(), id: s), names: count, assignment: false, syn: syn, errs: errs) 'source'
+		some(source) then bindElements(c, p: p, ms: ms, s: s, source: source, namesRef: namesRef, syn: syn, errs: errs)
+		none then break
+	end 'source'
+	// A value refused by an error the check goes on past still declares the names, with no type, so their uses are silent.
+	if failedSince(errs, mark: mark) and not diag.haltsSince(errs, mark: mark) 'refused'
+		bindRefusedElements(c, p: p, ms: ms, s: s, namesRef: namesRef, errs: errs)
+	end 'refused'
+end 'checkDestruct'
+
+// bindRefusedElements declares each name of the destructuring s with no type.
+function bindRefusedElements(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, namesRef diag.U32, mutates errs diag.ErrorList)
+	let isVar = ast.destructStmtIsVar(ms.tree(), id: s)
+	for i in 0 upto ms.tree().listLen(namesRef) 'each'
+		let at = ms.tree().listAt(namesRef, index: i) as ast.NodeID
+		let name = ms.tree().nameAt(ast.bindNameNameRef(ms.tree(), id: at))
+		if name != "_" 'named'
+			bindLet(c, p: p, ms: ms, s: at, name: name, t: ast.noType, isVar: isVar, off: offsetOf(c, p: p, ms: ms, node: at), errs: errs)
+		end 'named'
+	end 'each'
+end 'bindRefusedElements'
+
+function bindElements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source TupleSource, namesRef diag.U32, consumes syn ast.NodeIDList, mutates errs diag.ErrorList)
+	let isVar = ast.destructStmtIsVar(ms.tree(), id: s)
+	var steps = syn
+	for i in 0 upto ms.tree().listLen(namesRef) 'each'
+		let at = ms.tree().listAt(namesRef, index: i) as ast.NodeID
+		let ref = ast.bindNameNameRef(ms.tree(), id: at)
+		if ms.tree().nameAt(ref) != "_" 'named'
+			bindElement(c, p: p, ms: ms, source: source, index: i, at: at, ref: ref, isVar: isVar, syn: steps, errs: errs)
+		end 'named'
+	end 'each'
+	c.typing.expansions.insert(s as Count, value: steps)
+end 'bindElements'
+
+// checkTupleAssign types an assignment of the elements of a tuple to variables, which are existing ones, new ones, or none.
+function checkTupleAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let targetsRef = ast.tupleAssignStmtTargetsRef(ms.tree(), id: s)
+	let count = ms.tree().listLen(targetsRef)
+	var syn = ast.NodeIDList.create(0)
+	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.tupleAssignStmtValue(ms.tree(), id: s), names: count, assignment: true, syn: syn, errs: errs) 'source'
+		some(source) then assignElements(c, p: p, ms: ms, s: s, source: source, targetsRef: targetsRef, syn: syn, errs: errs)
+		none then break
+	end 'source'
+end 'checkTupleAssign'
+
+function assignElements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source TupleSource, targetsRef diag.U32, consumes syn ast.NodeIDList, mutates errs diag.ErrorList)
+	var steps = syn
+	for i in 0 upto ms.tree().listLen(targetsRef) 'each'
+		let at = ms.tree().listAt(targetsRef, index: i) as ast.NodeID
+		let ref = ast.assignTargetNameRef(ms.tree(), id: at)
+		if ms.tree().nameAt(ref) == "_" then continue 'each'
+		let declares = ast.assignTargetIsLet(ms.tree(), id: at) or ast.assignTargetIsVar(ms.tree(), id: at)
+		if declares 'declare'
+			bindElement(c, p: p, ms: ms, source: source, index: i, at: at, ref: ref, isVar: ast.assignTargetIsVar(ms.tree(), id: at), syn: steps, errs: errs)
+			continue 'each'
+		end 'declare'
+		let assign = ast.newAssignStmt(ms.ownTree, start: ms.tree().startOf(at))
+		let target = ast.newNameExpr(ms.ownTree, start: ms.tree().startOf(at))
+		ast.setNameExprNameRef(ms.ownTree, id: target, ref: ref)
+		ast.setAssignStmtTarget(ms.ownTree, id: assign, value: target)
+		let elem = elementRead(c, p: p, ms: ms, obj: source.node, ownerTy: source.ty, index: i, binding: ref)
+		ast.setAssignStmtValue(ms.ownTree, id: assign, value: elem)
+		checkAssign(c, p: p, ms: ms, s: assign, errs: errs)
+		steps.push(assign)
+	end 'each'
+	c.typing.expansions.insert(s as Count, value: steps)
+end 'assignElements'
+
+// declareTupleVariable declares the variable of a for over tuples, which no name reaches, and the lets that bind each element
+// of what it holds to the names of the loop. It gives none after it reported why the elements are no tuple of as many
+// elements as there are names.
+function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, lends bool, mutates bound ast.NodeIDList, mutates errs diag.ErrorList) returns ast.LocalID
+	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
+	let count = ms.tree().listLen(namesRef)
+	if not ast.isTupleType(ms.types, reads: p.types, t: varType) 'notTuple'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: diag.destructureNonTuple(gotName(p, ms: ms, t: varType)), errs: errs)
+		return ast.noLocal
+	end 'notTuple'
+	let elements = ast.typeEntry(ms.types, reads: p.types, t: varType).typeArgs.count()
+	if elements != count 'arity'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: diag.destructureArity("{count}", elements: "{elements}"), errs: errs)
+		return ast.noLocal
+	end 'arity'
+	let local = declareHidden(c, name: "tuple", t: varType, definedAt: s)
+	let name = ast.newNameExpr(ms.ownTree, start: ms.tree().startOf(s))
+	ast.setNameExprNameRef(ms.ownTree, id: name, ref: nameRefAt(ms.tree().startOf(s)))
+	c.typing.names.insert(name as Count, value: ast.NameInfo.localName(local))
+	ast.setNodeType(c.typing, node: name, ty: varType)
+	let source = TupleSource.make(name, ty: varType, lends: lends)
+	for i in 0 upto count 'each'
+		let at = ms.tree().listAt(namesRef, index: i) as ast.NodeID
+		let ref = ast.bindNameNameRef(ms.tree(), id: at)
+		if ms.tree().nameAt(ref) != "_" 'named'
+			bindElement(c, p: p, ms: ms, source: source, index: i, at: at, ref: ref, isVar: false, syn: bound, errs: errs)
+		end 'named'
+	end 'each'
+	return local
+end 'declareTupleVariable'
+
+// putStepsBeforeBody makes the lets of a loop over tuples the first statements of its body, which each pass then runs as it
+// runs the rest of the body, at the start of every pass of the loop.
+function putStepsBeforeBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, steps ast.NodeIDList)
+	let body = ast.forStmtBodyRef(ms.tree(), id: s)
+	var items = ast.U32List.create(0)
+	for i in 0 upto steps.count() 'steps'
+		items.push(steps.get(i) as diag.U32)
+	end 'steps'
+	for i in 0 upto ms.tree().listLen(body) 'body'
+		items.push(ms.tree().listAt(body, index: i))
+	end 'body'
+	let ref = ms.ownTree.pushList(items)
+	ast.setForStmtBodyRef(ms.ownTree, id: s, ref: ref)
+end 'putStepsBeforeBody'

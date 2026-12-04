@@ -173,32 +173,28 @@ end 'main'
 A `Map` whose keys differ only in their high word keeps every key reachable, and `contains` finds each one.
 ```maxon
 typealias Key = int(0 to u64.max)
+
 typealias Tally = int(0 to 1000000)
+
 typealias Table = Map with (Key, Tally)
 
 function main() returns ExitCode
-	let table = Table.create()
-
+	var table = Table.create()
 	for i in 0 upto 4096 'eachKey'
 		table.upsert(((i as Key) shl 32) or 2, value: i as Tally)
 	end 'eachKey'
-
 	var found = 0 as Tally
-
 	for i in 0 upto 4096 'eachRead'
 		if table.contains(((i as Key) shl 32) or 2) 'present'
 			found = found + 1
 		end 'present'
 	end 'eachRead'
-
 	if found != 4096 'allFound'
 		return 1
 	end 'allFound'
-
 	if table.count() != 4096 'allKept'
 		return 2
 	end 'allKept'
-
 	return 0
 end 'main'
 ```
@@ -409,6 +405,7 @@ end 'main'
 ```
 
 <!-- test: error.float-type-argument-still-refused -->
+<!-- positions: moved -->
 ⚠ **MAKING `float` CONFORM TO `Hashable` DOES NOT OPEN THE GENERIC DOOR, AND THIS CASE IS WHAT KEEPS
 THE TWO APART.** `float.hash` ships as a DIRECT dispatch on a concrete value, and a float element of an
 `Array` reaches the witness form only through the array's own `equals`, `contains` and `hash`, which pass
@@ -418,13 +415,16 @@ dictionary-passing and a float travels in a floating-point register. `float` con
 thing standing between a user's `where T is Hashable` and a witness slot that could not carry its receiver,
 so the refusal is pinned here rather than left resting on `generic-types.md` alone.
 ```maxon
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var value as T
-	static function create(v T) returns Self
-		return Self{value: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias FloatBox = Box with float
+
 function main() returns ExitCode
 	let b = FloatBox.create(1.5)
 	return 0
@@ -440,7 +440,7 @@ error E2062: <fragment>:8:31: Cannot use 'float' as a type argument: a float typ
 typealias Flags = Array with bool
 
 function main() returns ExitCode
-	let flags = Flags from [true, false, true]
+	var flags = Flags from [true, false, true]
 	let found = flags.contains(false)
 	flags.sort()
 	let first = try flags.get(0) otherwise return 3

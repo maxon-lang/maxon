@@ -92,8 +92,8 @@ needs none.
 
 ```maxon
 function main() returns ExitCode
-		let bytes = b"hello"
-		return bytes.count()
+	let bytes = b"hello"
+	return try bytes.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -104,8 +104,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let bytes = b""
-		return bytes.count()
+	let bytes = b""
+	return try bytes.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -116,8 +116,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let bytes = b"a\nb"
-		return bytes.count()
+	let bytes = b"a\nb"
+	return try bytes.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -128,11 +128,11 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let bytes = b"AB"
-		let a = try bytes.get(0) otherwise 0
-		let b = try bytes.get(1) otherwise 0
-		print("{a} {b}")
-		return 0
+	let bytes = b"AB"
+	let a = try bytes.get(0) otherwise 0
+	let b = try bytes.get(1) otherwise 0
+	print("{a} {b}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -147,11 +147,11 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let m = [b"hello": 1, b"world": 2]
-		let v1 = try m.get(b"hello") otherwise 0
-		let v2 = try m.get(b"world") otherwise 0
-		print("{v1} {v2}")
-		return 0
+	let m = [b"hello": 1, b"world": 2]
+	let v1 = try m.get(b"hello") otherwise 0
+	let v2 = try m.get(b"world") otherwise 0
+	print("{v1} {v2}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -165,11 +165,11 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let m = [b"hello": 1 as Count, b"world": 2 as Count]
-		let v1 = try m.get(b"hello") otherwise 0
-		let v2 = try m.get(b"world") otherwise 0
-		print("{v1} {v2}")
-		return 0
+	let m = [b"hello": 1 as Count, b"world": 2 as Count]
+	let v1 = try m.get(b"hello") otherwise 0
+	let v2 = try m.get(b"world") otherwise 0
+	print("{v1} {v2}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -185,19 +185,19 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 type Info
-		export var value as Integer
+	export var value as Integer
 
-		static function create(value Integer) returns Self
-			return Self{value: value}
-		end 'create'
+	static function create(value Integer) returns Self
+		return Self{value: value}
+	end 'create'
 end 'Info'
 
 function main() returns ExitCode
-		let m = [b"hello": Info.create(10), b"world": Info.create(20)]
-		let v1 = try m.get(b"hello") otherwise Info.create(0)
-		let v2 = try m.get(b"world") otherwise Info.create(0)
-		print("{v1.value} {v2.value}")
-		return 0
+	let m = [b"hello": Info.create(10), b"world": Info.create(20)]
+	let v1 = try m.get(b"hello") otherwise Info.create(0)
+	let v2 = try m.get(b"world") otherwise Info.create(0)
+	print("{v1.value} {v2.value}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -214,11 +214,11 @@ A byte string literal initializes a module-scope `let`, and the global is a `Byt
 let Keyword = b"critsplit"
 
 function takes(b ByteArray) returns ExitCode
-		return 0 if b.count() == 9 else 1
+	return 0 if b.count() == 9 else 1
 end 'takes'
 
 function main() returns ExitCode
-		return takes(Keyword)
+	return takes(Keyword)
 end 'main'
 ```
 ```exitcode
@@ -230,12 +230,12 @@ end 'main'
 A `var` holds a byte string literal and can be reassigned to another one.
 ```maxon
 function main() returns ExitCode
-		var Buffer = b""
-		if Buffer.count() != 0 'notEmpty'
-				return 1
-		end 'notEmpty'
-		Buffer = b"filled"
-		return Buffer.count()
+	var Buffer = b""
+	if Buffer.count() != 0 'notEmpty'
+		return 1
+	end 'notEmpty'
+	Buffer = b"filled"
+	return try Buffer.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -248,14 +248,14 @@ A `let`-bound byte string literal has the same element type as `String.toByteArr
 read out of the two can be ordered-compared.
 ```maxon
 function main() returns ExitCode
-		let fromString = "9223372036854775807".toByteArray()
-		let fromLiteral = b"9223372036854775807"
-		let a = try fromString.get(0) otherwise panic("oob")
-		let b = try fromLiteral.get(0) otherwise panic("oob")
-		if a > b or a < b 'differ'
-				return 1
-		end 'differ'
-		return 0
+	let fromString = "9223372036854775807".toByteArray()
+	let fromLiteral = b"9223372036854775807"
+	let a = try fromString.get(0) otherwise panic("oob")
+	let b = try fromLiteral.get(0) otherwise panic("oob")
+	if a > b or a < b 'differ'
+		return 1
+	end 'differ'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -270,14 +270,15 @@ then left unreleased — dead-code elimination drops the literal along with the 
 public typealias Integer = int(i64.min to i64.max)
 
 let Live = b"aa"
+
 public let Dead = b"bbbb"
 
 public function readDead() returns Integer
-		return Dead.count()
+	return Dead.count()
 end 'readDead'
 
 function main() returns ExitCode
-		return Live.count()
+	return try Live.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -288,10 +289,10 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let b = "critsplit".toByteArray()
-		let first = try b.get(0) otherwise panic("oob")
-		print("{first} {b.count()}\n")
-		return 0
+	let b = "critsplit".toByteArray()
+	let first = try b.get(0) otherwise panic("oob")
+	print("{first} {b.count()}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -302,6 +303,8 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.error.tobytearray-global-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 
 A global's initializer calls nothing, so a method call whose result is a record is refused there; the `ByteArray`
 is built where it is used.
@@ -309,9 +312,9 @@ is built where it is used.
 let B = "critsplit".toByteArray()
 
 function main() returns ExitCode
-		let first = try B.get(0) otherwise panic("oob")
-		print("{first} {B.count()}\n")
-		return 0
+	let first = try B.get(0) otherwise panic("oob")
+	print("{first} {B.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -323,10 +326,10 @@ error E3220: <fragment>:2:9: the initializer of 'B' calls 'String.toByteArray': 
 A method call whose result is a record initializes a body's `let`: the `ByteArray` is built when `main` runs.
 ```maxon
 function main() returns ExitCode
-		let b = "critsplit".toByteArray()
-		let first = try b.get(0) otherwise panic("oob")
-		print("{first} {b.count()}\n")
-		return 0
+	let b = "critsplit".toByteArray()
+	let first = try b.get(0) otherwise panic("oob")
+	print("{first} {b.count()}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -340,8 +343,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let len = b"test".count()
-		return len
+	let len = b"test".count()
+	return try len as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -355,10 +358,10 @@ A throwing `.get()` applied directly to a byte-string literal, with no intermedi
 literal's owned temp must drop on both the in-bounds and the caught out-of-bounds path.
 ```maxon
 function main() returns ExitCode
-		let ok = try b"AB".get(1) otherwise 0
-		let oob = try b"AB".get(9) otherwise 200
-		print("{ok} {oob}")
-		return 0
+	let ok = try b"AB".get(1) otherwise 0
+	let oob = try b"AB".get(9) otherwise 200
+	print("{ok} {oob}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -375,11 +378,11 @@ copied into a heap buffer of its own. Pushing onto it grows that buffer and leav
 alone — the run reports no leak, and the grown array drops leak-free.
 ```maxon
 function main() returns ExitCode
-		let a = b"hi".clone()
-		a.push(88)
-		let g = try a.get(2) otherwise 0
-		print("{a.count()} {g}")
-		return 0
+	var a = b"hi".clone()
+	a.push(88)
+	let g = try a.get(2) otherwise 0
+	print("{a.count()} {g}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -393,10 +396,10 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let bytes = b"À"
-		let b0 = try bytes.get(0) otherwise 0
-		print("{bytes.count()} {b0}")
-		return 0
+	let bytes = b"À"
+	let b0 = try bytes.get(0) otherwise 0
+	print("{bytes.count()} {b0}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -410,11 +413,11 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let bytes = b"Àé"
-		let b0 = try bytes.get(0) otherwise 0
-		let b1 = try bytes.get(1) otherwise 0
-		print("{bytes.count()} {b0} {b1}")
-		return 0
+	let bytes = b"Àé"
+	let b0 = try bytes.get(0) otherwise 0
+	let b1 = try bytes.get(1) otherwise 0
+	print("{bytes.count()} {b0} {b1}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -428,15 +431,15 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let literal = b"À"
-		let hex = b"\xc0"
-		let a = try literal.get(0) otherwise 0
-		let b = try hex.get(0) otherwise 1
-		if a == b 'equal'
-				print("{a}")
-				return 0
-		end 'equal'
-		return 1
+	let literal = b"À"
+	let hex = b"\xc0"
+	let a = try literal.get(0) otherwise 0
+	let b = try hex.get(0) otherwise 1
+	if a == b 'equal'
+		print("{a}")
+		return 0
+	end 'equal'
+	return 1
 end 'main'
 ```
 ```exitcode
@@ -450,12 +453,12 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-		let bytes = b"AÀB"
-		let b0 = try bytes.get(0) otherwise 0
-		let b1 = try bytes.get(1) otherwise 0
-		let b2 = try bytes.get(2) otherwise 0
-		print("{bytes.count()} {b0} {b1} {b2}")
-		return 0
+	let bytes = b"AÀB"
+	let b0 = try bytes.get(0) otherwise 0
+	let b1 = try bytes.get(1) otherwise 0
+	let b2 = try bytes.get(2) otherwise 0
+	print("{bytes.count()} {b0} {b1} {b2}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -472,12 +475,12 @@ literal's `.rdata`, which is mapped read-only. The clone copies the `length · e
 the other elements survive the write.
 ```maxon
 function main() returns ExitCode
-		let a = b"hi".clone()
-		try a.set(0, value: 88) otherwise panic("test invariant: index 0 is in bounds")
-		let v = try a.get(0) otherwise 0
-		let w = try a.get(1) otherwise 0
-		print("{v} {w} {a.count()}")
-		return 0
+	var a = b"hi".clone()
+	try a.set(0, value: 88) otherwise panic("test invariant: index 0 is in bounds")
+	let v = try a.get(0) otherwise 0
+	let w = try a.get(1) otherwise 0
+	print("{v} {w} {a.count()}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -494,12 +497,12 @@ on the `.clone()` it writes the private buffer. The cleared array must remain a 
 push below lands in the clone's buffer, not back in the blob.
 ```maxon
 function main() returns ExitCode
-		let a = b"hey".clone()
-		a.clear()
-		a.push(65)
-		let z = try a.get(0) otherwise 0
-		print("{a.count()} {z}")
-		return 0
+	var a = b"hey".clone()
+	a.clear()
+	a.push(65)
+	let z = a.get(0)
+	print("{a.count()} {z}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -515,11 +518,11 @@ end 'main'
 removed element is read out of the buffer and the survivors are compacted in the private copy.
 ```maxon
 function main() returns ExitCode
-		let a = b"hey".clone()
-		let r = try a.remove(0) otherwise panic("test invariant: index 0 is in bounds")
-		let f = try a.get(0) otherwise 0
-		print("{r} {a.count()} {f}")
-		return 0
+	var a = b"hey".clone()
+	let r = try a.remove(0) otherwise panic("test invariant: index 0 is in bounds")
+	let f = try a.get(0) otherwise 0
+	print("{r} {a.count()} {f}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -535,11 +538,11 @@ end 'main'
 buffer, and so it runs on the `.clone()`.
 ```maxon
 function main() returns ExitCode
-		let a = b"yo".clone()
-		let p = try a.pop() otherwise panic("test invariant: a two-element array is not empty")
-		let f = try a.get(0) otherwise 0
-		print("{p} {a.count()} {f}")
-		return 0
+	var a = b"yo".clone()
+	let p = try a.pop() otherwise panic("test invariant: a two-element array is not empty")
+	let f = try a.get(0) otherwise 0
+	print("{p} {a.count()} {f}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -557,16 +560,16 @@ reallocating a buffer that had just been replaced. Both writes must land in the 
 grow must carry all three earlier bytes forward.
 ```maxon
 function main() returns ExitCode
-		let a = b"abc".clone()
-		try a.set(0, value: 88) otherwise panic("test invariant: index 0 is in bounds")
-		try a.set(2, value: 90) otherwise panic("test invariant: index 2 is in bounds")
-		a.push(89)
-		let v0 = try a.get(0) otherwise 0
-		let v1 = try a.get(1) otherwise 0
-		let v2 = try a.get(2) otherwise 0
-		let v3 = try a.get(3) otherwise 0
-		print("{v0} {v1} {v2} {v3} {a.count()}")
-		return 0
+	var a = b"abc".clone()
+	try a.set(0, value: 88) otherwise panic("test invariant: index 0 is in bounds")
+	try a.set(2, value: 90) otherwise panic("test invariant: index 2 is in bounds")
+	a.push(89)
+	let v0 = a.get(0)
+	let v1 = try a.get(1) otherwise 0
+	let v2 = try a.get(2) otherwise 0
+	let v3 = try a.get(3) otherwise 0
+	print("{v0} {v1} {v2} {v3} {a.count()}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -590,21 +593,22 @@ RANGE and `a.set(0, value: n as Byte)` — an `Integer` cast into a `Byte` slot 
 the slot holds only `movRegReg rcx, r12`.
 ```maxon
 function detachAndRead(n Integer) returns Integer
-		let a = b"hi".clone()
-		try a.set(0, value: n as Byte) otherwise panic("test invariant: index 0 is in bounds")
-		return try a.get(0) otherwise 0
+	var a = b"hi".clone()
+	try a.set(0, value: n as Byte) otherwise panic("test invariant: index 0 is in bounds")
+	return try a.get(0) otherwise 0
 end 'detachAndRead'
 
 function main() returns ExitCode
-		var total = 0 as Integer
-		var i = 0 as Integer
-		while i < 5 'round'
-				total = total + detachAndRead(i)
-				i = i + 1
-		end 'round'
-		print("{total}")
-		return 0
+	var total = 0 as Integer
+	var i = 0 as Integer
+	while i < 5 'round'
+		total = try total + detachAndRead(i) otherwise panic("out of range")
+		i = i + 1
+	end 'round'
+	print("{total}")
+	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -621,16 +625,16 @@ the sentinel and its drop must still skip the buffer free. `__mm_free` on a `.rd
 never allocated corrupts the allocator; three rounds make it loud.
 ```maxon
 function main() returns ExitCode
-		var total = 0 as Count
-		var i = 0 as Count
-		while i < 3 'round'
-				let a = b"hi"
-				let v = try a.get(0) otherwise 0
-				total = total + (v as Count)
-				i = i + 1
-		end 'round'
-		print("{total}")
-		return 0
+	var total = 0 as Count
+	var i = 0 as Count
+	while i < 3 'round'
+		let a = b"hi"
+		let v = try a.get(0) otherwise 0
+		total = try total + (v as Count) otherwise panic("out of range")
+		i = i + 1
+	end 'round'
+	print("{total}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -649,14 +653,14 @@ empty), so the zero-byte buffer is reached through the grow path: `resize` publi
 that the `set`s below then write.
 ```maxon
 function main() returns ExitCode
-		let a = b"".clone()
-		a.resize(2)
-		try a.set(0, value: 65) otherwise panic("test invariant: index 0 is in bounds")
-		try a.set(1, value: 66) otherwise panic("test invariant: index 1 is in bounds")
-		let v0 = try a.get(0) otherwise 0
-		let v1 = try a.get(1) otherwise 0
-		print("{a.count()} {v0} {v1}")
-		return 0
+	var a = b"".clone()
+	a.resize(2)
+	try a.set(0, value: 65) otherwise panic("test invariant: index 0 is in bounds")
+	try a.set(1, value: 66) otherwise panic("test invariant: index 1 is in bounds")
+	let v0 = try a.get(0) otherwise 0
+	let v1 = try a.get(1) otherwise 0
+	print("{a.count()} {v0} {v1}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -667,6 +671,8 @@ end 'main'
 ```
 
 <!-- test: error.byte-string-literal.constant-pushed-into-a-container-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 
 ⭐ **THE EIGHT CLONE CASES ABOVE WRITE A HEAP COPY. A LITERAL'S OWN RECORD, INLINE OR BOUND TO A MODULE-LEVEL
 `let`, IS `.rdata` ITSELF**, so a mutation reached through it would write a read-only page.
@@ -679,13 +685,13 @@ typealias ByteArrayArray = Array with ByteArray
 let Keyword = b"critsplit"
 
 function main() returns ExitCode
-		var a = ByteArrayArray.create(0)
-		a.push(Keyword)
-		var e = try a.get(0) otherwise b""
-		e.push(88)
-		let k = try Keyword.get(0) otherwise 0
-		print("{e.count()} {Keyword.count()} {k}")
-		return 0
+	var a = ByteArrayArray.create(0)
+	a.push(Keyword)
+	var e = try a.get(0) otherwise b""
+	e.push(88)
+	let k = try Keyword.get(0) otherwise 0
+	print("{e.count()} {Keyword.count()} {k}")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -693,6 +699,8 @@ error E3196: <fragment>:8:10: cannot store an immutable 'ByteArray' into 'an ele
 ```
 
 <!-- test: error.byte-string-literal.constant-handed-to-a-factory-that-keeps-it-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 The other durable sink: a field of a record a factory builds. `Holder.create` keeps its argument in a plain
 `ByteArray` field, so the record it returns holds the constant and is read-only for the caller; writing through
@@ -701,19 +709,19 @@ it is E3197. Pass a `clone()`, or declare the field and the parameter `immutable
 let Keyword = b"critsplit"
 
 type Holder
-		export var b as ByteArray
+	export var b as ByteArray
 
-		static function create(b ByteArray) returns Self
-				return Self{b: b}
-		end 'create'
+	static function create(b ByteArray) returns Self
+		return Self{b: b}
+	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
-		var h = Holder.create(Keyword)
-		h.b.push(88)
-		let k = try Keyword.get(0) otherwise 0
-		print("{h.b.count()} {Keyword.count()} {k}")
-		return 0
+	var h = Holder.create(Keyword)
+	h.b.push(88)
+	let k = try Keyword.get(0) otherwise 0
+	print("{h.b.count()} {Keyword.count()} {k}")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -721,6 +729,8 @@ error E3197: <fragment>:14:7: cannot write 'a container' through 'a call result'
 ```
 
 <!-- test: error.byte-string-literal.constant-appended-to-a-corpus-container-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 
 `List.append` is a CORPUS member, so the constant reaches storage through a parameter the stdlib body keeps
 rather than through a compiler-emitted container primitive. The refusal is the same at either door.
@@ -730,13 +740,13 @@ typealias ByteArrayList = List with ByteArray
 let Keyword = b"critsplit"
 
 function main() returns ExitCode
-		var l = ByteArrayList.create()
-		l.append(Keyword)
-		var e = try l.removeFirst() otherwise panic("test invariant: the list holds one element")
-		e.push(88)
-		let k = try Keyword.get(0) otherwise 0
-		print("{e.count()} {Keyword.count()} {k}")
-		return 0
+	var l = ByteArrayList.create()
+	l.append(Keyword)
+	var e = try l.removeFirst() otherwise panic("test invariant: the list holds one element")
+	e.push(88)
+	let k = try Keyword.get(0) otherwise 0
+	print("{e.count()} {Keyword.count()} {k}")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -744,14 +754,16 @@ error E3196: <fragment>:8:12: cannot store an immutable 'ByteArray' into 'List.a
 ```
 
 <!-- test: error.byte-string-literal.a-var-bound-to-a-literal-is-not-writable -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 
 A `var` bound to a literal holds the literal's `immutable` image data, so writing it is E3207; take a
 `.clone()` for a writable array, as the cases above do.
 ```maxon
 function main() returns ExitCode
-		var a = b"hi"
-		a.push(88)
-		return a.count()
+	var a = b"hi"
+	a.push(88)
+	return a.count()
 end 'main'
 ```
 ```maxoncstderr
@@ -759,6 +771,7 @@ error E3207: <fragment>:4:5: 'push' needs a writable receiver; 'a' is immutable
 ```
 
 <!-- test: error.byte-string-literal.negative-resize-is-refused -->
+<!-- positions: moved -->
 
 A NEGATIVE `resize` is the one mutator that could write outside its buffer entirely. With the
 `__ManagedMemory` guard stubbed out, `resize(-2)` on the clone of a byte-string literal takes a private
@@ -775,9 +788,9 @@ is the layer that would still be there if a future caller reached `__managed_mem
 `Array`, and this line is why nothing can redden it.
 ```maxon
 function main() returns ExitCode
-		var a = b"hey".clone()
-		a.resize(-2)
-		return 0
+	var a = b"hey".clone()
+	a.resize(-2)
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -785,18 +798,19 @@ error E3005: <fragment>:4:5: Value -2 is outside the range of 'ElementIndex' (in
 ```
 
 <!-- test: byte-string-literal.laundered-negative-resize-panics-at-the-door -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The laundered twin: the door refuses it at run time instead, BEFORE the buffer's own abort can be reached.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
 function launder(n Signed) returns Signed
-		return n
+	return n
 end 'launder'
 
 function main() returns ExitCode
-		let a = b"hey".clone()
-		a.resize(launder(-2) as ElementIndex)
-		return 0
+	let a = b"hey".clone()
+	a.resize(launder(-2) as ElementIndex)
+	return 0
 end 'main'
 ```
 ```exitcode

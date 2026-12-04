@@ -1,0 +1,25 @@
+// A program started with SIGPIPE ignored still starts its children with the default action, as a program started by Go's
+// os/exec gets it: an ignored action survives an execve, so a runtime that kept what it inherited would hand every child a
+// SIGPIPE it cannot die of (the gate's own start under CI's runner did, and the spec tests of subprocess.md that end a child of
+// SIGPIPE were lost). The program runs itself again under a shell that ignores SIGPIPE (`trap '' PIPE`, then exec), and that
+// run starts a shell that sends itself SIGPIPE: a shell handed the default is ended by it, and its parent reports 128 + 13.
+// unsupported-targets: x64-windows
+// native-only
+//> status=141
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let shell = try FilePath.from("/bin/sh") otherwise return 2
+	if args.count() > 1 and args.get(1) == "child" 'child'
+		var argv = StringArray.create(0)
+		argv.append(["-c", "sh -c 'kill -PIPE $$; echo survived'; echo status=$?"])
+		let result = try MxSubprocess.run(MxExecutable.path(shell.clone()), arguments: argv) otherwise return 3
+		print(result.stdout)
+		return 0
+	end 'child'
+	let me = try Process.executablePath() otherwise return 4
+	var argv = StringArray.create(0)
+	argv.append(["-c", "trap '' PIPE; exec \"$0\" child", me.toString()])
+	let result = try MxSubprocess.run(MxExecutable.path(shell.clone()), arguments: argv) otherwise return 5
+	print(result.stdout)
+	return 0
+end 'main'

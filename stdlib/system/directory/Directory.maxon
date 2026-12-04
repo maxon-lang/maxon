@@ -1,0 +1,172 @@
+typealias BusyPauseMs = int(1 to 100)
+
+let FirstBusyPauseMs = 1
+
+let LongestBusyPauseMs = 100
+
+/// Why `Directory.temporary` names no directory: `unnamed` is a system that gives none.
+public enum TemporaryDirectoryError implements Error
+	unnamed
+end 'TemporaryDirectoryError'
+
+enum RemovalScope
+	tree
+	contents
+end 'RemovalScope'
+
+enum StuckAnswer
+	stillBusy
+	stuckOtherwise
+	gone
+end 'StuckAnswer'
+
+/// Static directory operations.
+extension Directory
+	/// The directory of temporary files, as Go's os.TempDir names it: on Windows what GetTempPathW gives (TMP, TEMP,
+	/// USERPROFILE, then the Windows directory), without the separator at its end unless it is a drive's root, throwing
+	/// `unnamed` where the system names none; elsewhere TMPDIR, or /tmp where that is unset or empty. Whether the directory
+	/// exists is not asked.
+	public static function temporary() returns FilePath throws TemporaryDirectoryError
+		return try Directory.systemTemporaryPath() otherwise throw TemporaryDirectoryError.unnamed
+	end 'temporary'
+
+	/// Remove `path` and everything below it, and answer the entries that could not be removed; an empty
+	/// answer means nothing is left. A path that does not exist answers empty. A link is removed as one
+	/// entry and never followed. `waitForBusy` `none` removes in one pass; `within(ms)` asks a file
+	/// refused as `busy` again, at growing pauses, until it goes or the deadline, which covers the whole
+	/// call, passes. Any other reason an entry stays ends the wait at once.
+	public static function removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns FilePathArray
+		return Directory.removeReporting(path, scope: RemovalScope.tree, waitForBusy: waitForBusy)
+	end 'removeTree'
+
+	/// Remove everything inside the directory `path` and keep the directory, answering the entries that
+	/// could not be removed and waiting for busy files as `removeTree` does.
+	public static function removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns FilePathArray
+		return Directory.removeReporting(path, scope: RemovalScope.contents, waitForBusy: waitForBusy)
+	end 'removeContents'
+
+	static function removeReporting(path FilePath, scope RemovalScope, waitForBusy WaitDeadline) returns FilePathArray
+		return match waitForBusy 'bound'
+			none gives Directory.removeOnce(path, scope: scope)
+			within(timeoutMs) gives Directory.removeWaitingForBusy(path, scope: scope, deadlineMs: timeoutMs)
+		end 'bound'
+	end 'removeReporting'
+
+	static function removeOnce(path FilePath, scope RemovalScope) returns FilePathArray
+		var unremoved = FilePathArray.create(0)
+		match scope 'reach'
+			tree then Directory.removeEntry(path, unremoved: unremoved)
+			contents then Directory.removeContentsOf(path, unremoved: unremoved)
+		end 'reach'
+		return unremoved
+	end 'removeOnce'
+
+	static function removeContentsOf(directory FilePath, mutates unremoved FilePathArray)
+		if Directory.exists(directory) then Directory.removeEntriesOf(directory, unremoved: unremoved)
+	end 'removeContentsOf'
+
+	static function removeWaitingForBusy(path FilePath, scope RemovalScope, deadlineMs Count) returns FilePathArray
+		let started = Clock.nowMs()
+		var unremoved = Directory.removeOnce(path, scope: scope)
+		var pauseMs = FirstBusyPauseMs as BusyPauseMs
+		while not unremoved.isEmpty() 'waiting'
+			let answer = Directory.reaskStuck(unremoved)
+			if answer == StuckAnswer.stuckOtherwise then return unremoved
+			// A re-ask that removed an entry leaves the list stale, a parent perhaps now removable, so
+			// the pass runs again before anything is returned.
+			if answer == StuckAnswer.gone then unremoved = Directory.removeOnce(path, scope: scope)
+			let remainingMs = Clock.remainingMs(started, deadlineMs: deadlineMs as clock.DurationMs)
+			if unremoved.isEmpty() or remainingMs == 0 then return unremoved
+			pauseMs = Directory.pauseForBusyFiles(pauseMs, remainingMs: remainingMs)
+		end 'waiting'
+		return unremoved
+	end 'removeWaitingForBusy'
+
+	// Every entry is asked even once the answer is decided: a re-ask can itself delete a just-released
+	// file, and the answer is then `gone`, which makes the caller run the pass again.
+	static function reaskStuck(unremoved FilePathArray) returns StuckAnswer
+		var answer = StuckAnswer.stillBusy
+		for entry in unremoved 'eachStuck'
+			answer = Directory.outweighing(answer, entryAnswer: Directory.reaskEntry(entry))
+		end 'eachStuck'
+		return answer
+	end 'reaskStuck'
+
+	static function outweighing(answer StuckAnswer, entryAnswer StuckAnswer) returns StuckAnswer
+		return match answer 'sofar'
+			gone gives StuckAnswer.gone
+			stuckOtherwise gives StuckAnswer.gone if entryAnswer == StuckAnswer.gone else StuckAnswer.stuckOtherwise
+			stillBusy gives entryAnswer
+		end 'sofar'
+	end 'outweighing'
+
+	static function reaskEntry(entry FilePath) returns StuckAnswer
+		try File.delete(entry) otherwise (refusal) 'stays'
+			return match refusal 'why'
+				notFound gives StuckAnswer.gone
+				busy gives StuckAnswer.stillBusy
+				accessDenied or
+				failed gives StuckAnswer.stuckOtherwise
+			end 'why'
+		end 'stays'
+		return StuckAnswer.gone
+	end 'reaskEntry'
+
+	static function pauseForBusyFiles(pauseMs BusyPauseMs, remainingMs clock.DurationMs) returns BusyPauseMs
+		let fullPauseMs = pauseMs as clock.DurationMs
+		sleep.sleep((fullPauseMs if fullPauseMs < remainingMs else remainingMs) as sleep.Milliseconds)
+		return pauseMs * 2 if pauseMs < LongestBusyPauseMs / 2 else LongestBusyPauseMs
+	end 'pauseForBusyFiles'
+
+	static function removeEntriesOf(directory FilePath, mutates unremoved FilePathArray)
+		let entries = try Directory.list(directory) otherwise (e) 'unlistable'
+			match e 'why'
+				notFound then return
+				accessDenied or
+				listFailed then unremoved.push(directory.clone())
+			end 'why'
+			return
+		end 'unlistable'
+		for entry in entries 'eachEntry'
+			Directory.removeEntry(entry, unremoved: unremoved)
+		end 'eachEntry'
+	end 'removeEntriesOf'
+
+	// Deleted as a file first, and emptied only once `Directory.delete` refuses it as not empty: a link,
+	// to a file or to a directory, goes in one of those two calls as one entry, so the walk never enters
+	// a link and removes nothing outside the tree.
+	static function removeEntry(entry FilePath, mutates unremoved FilePathArray)
+		try File.delete(entry) otherwise (notAFile) 'notDeletedAsAFile'
+			match notAFile 'why'
+				notFound then return
+				accessDenied or
+				busy or
+				failed then Directory.removeDirectory(entry, unremoved: unremoved)
+			end 'why'
+			return
+		end 'notDeletedAsAFile'
+	end 'removeEntry'
+
+	static function removeDirectory(directory FilePath, mutates unremoved FilePathArray)
+		try Directory.delete(directory) otherwise (refusal) 'notDeletedAsADirectory'
+			match refusal 'why'
+				notFound then return
+				notEmpty then Directory.removeFilledDirectory(directory, unremoved: unremoved)
+				deleteFailed then unremoved.push(directory.clone())
+			end 'why'
+		end 'notDeletedAsADirectory'
+	end 'removeDirectory'
+
+	static function removeFilledDirectory(directory FilePath, mutates unremoved FilePathArray)
+		let before = unremoved.count()
+		Directory.removeEntriesOf(directory, unremoved: unremoved)
+		if unremoved.count() > before then return
+		try Directory.delete(directory) otherwise (refusal) 'stays'
+			match refusal 'why'
+				notFound then return
+				notEmpty or
+				deleteFailed then unremoved.push(directory.clone())
+			end 'why'
+		end 'stays'
+	end 'removeFilledDirectory'
+end 'Directory'

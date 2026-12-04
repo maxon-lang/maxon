@@ -1,0 +1,52 @@
+// A message that calls through an interface may wait on another party (E3221) unless the interface requires service,
+// which the fix declares after the interface's extends and where clauses.
+typealias Integer = int(i64.min to i64.max)
+
+interface Named
+	function name() returns String
+end 'Named'
+
+interface Shape uses Unit extends Named where Unit implements Copyable requires service
+	function area() returns Integer
+end 'Shape'
+
+type Square implements Shape with Integer
+	var side as Integer
+
+	static function create(side Integer) returns Self
+		return Self{side: side}
+	end 'create'
+
+	function name() returns String
+		return "square"
+	end 'name'
+
+	function area() returns Integer
+		return try self.side * self.side otherwise panic("out of range")
+	end 'area'
+end 'Square'
+
+service Calc
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function measure(mutates self, consumes s Shape with Integer)
+		self.count = try self.count + s.area() otherwise panic("out of range")
+	end 'measure'
+
+	export function total() returns Integer
+		return self.count
+	end 'total'
+end 'Calc'
+
+function main() returns ExitCode
+	let h = spawn Calc.create()
+	try h.measure(Square.create(3)) otherwise panic("an open mailbox with room takes the send")
+	let total = try await h.total() otherwise panic("the service is running")
+	print("{total}\n")
+	h.shutdown()
+	return 0
+end 'main'

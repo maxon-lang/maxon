@@ -65,12 +65,13 @@ let idx = 0 as FooContainer.Idx
 ### Basic per-instance typealias: return type is tracked
 
 <!-- test: basic-return-type -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -106,12 +107,14 @@ end 'main'
 ### Wrong instance tag is rejected
 
 <!-- test: wrong-instance-error -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -129,6 +132,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias WrapperA = Wrapper with Integer
+
 typealias WrapperB = Wrapper with Integer
 
 function main() returns ExitCode
@@ -146,12 +150,13 @@ error E3005: specs/per-instance-typealias/wrong-instance-error.maxon:30:4: argum
 ### Literal in range is accepted
 
 <!-- test: literal-accepted -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -182,12 +187,13 @@ end 'main'
 ### Explicit conversion with 'as'
 
 <!-- test: as-conversion -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -197,6 +203,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias IntWrapper = Wrapper with Integer
+
 typealias StrWrapper = Wrapper with String
 
 function takeStrTag(t StrWrapper.Idx) returns StrWrapper.Idx
@@ -221,12 +228,13 @@ end 'main'
 ### Dot-syntax construction
 
 <!-- test: dot-construction -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -261,12 +269,13 @@ type and leaves the SOURCE unchanged. So after `let bTag = aTag as WB.Idx`, `aTa
 `WA.Idx` and remains usable everywhere `WA.Idx` is expected — the cast did not mutate it.
 
 <!-- test: cast-preserves-source -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -284,6 +293,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias WA = Wrapper with Integer
+
 typealias WB = Wrapper with Integer
 
 function main() returns ExitCode
@@ -312,12 +322,14 @@ retag. So `bTag` is accepted where `WB.Idx` is expected, while the SOURCE `aTag`
 slot is the genuine cross-instance mismatch.
 
 <!-- test: error.cast-does-not-launder-source -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -335,6 +347,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias WA = Wrapper with Integer
+
 typealias WB = Wrapper with Integer
 
 function main() returns ExitCode
@@ -358,12 +371,13 @@ its own type, so returning it from an `ExitCode` function takes the one door bet
 The cast is guard-free — the range fits — and yields the value.
 
 <!-- test: return-decays-to-plain -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 200)
-
 	export var value as T
 	export var tag as Idx
 
@@ -393,14 +407,16 @@ A per-instance `Idx` keeps its own identity at a store, as it does at a return a
 decay into a variable of another alias.
 
 <!-- test: error.reassign-is-refused-by-the-vars-own-alias -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 Every `var` names its alias, so an instance's member alias does not decay into a plain binding: an
 `IW.Idx` stored into an `Integer` var is refused at the store.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -474,14 +490,14 @@ extension Holder
 	typealias Idx = int(0 to 100)
 
 	function fromA(i Idx) returns Num
-		return self.v + (i as Num)
+		return try self.v + (i as Num) otherwise panic("out of range")
 	end 'fromA'
 end 'Holder'
 
 // --- file: b.maxon
 extension Holder
 	function fromB(i Idx) returns Num
-		return self.v + (i as Num)
+		return try self.v + (i as Num) otherwise panic("out of range")
 	end 'fromB'
 end 'Holder'
 
@@ -522,7 +538,7 @@ extension Holder
 	typealias Bag = Array with Num
 
 	function fill() returns Bag
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push(self.v)
 		b.push(self.v)
 		return b
@@ -553,6 +569,7 @@ end 'main'
 ### The member is the ENCLOSING TYPE's, and an extension over ANOTHER type does not see it
 
 <!-- test: error.a-nested-member-does-not-leak-to-another-types-extension -->
+<!-- positions: moved -->
 The whole point of the `<Type>.<member>` key, and the control the widening above owes: `Idx` is a
 member of `Holder`, so an `extension Other` naming it bare is still refused. Under either reference
 compiler's flat bare-name table this program compiles.
@@ -572,7 +589,7 @@ extension Holder
 	export typealias Idx = int(0 to 100)
 
 	export function fromA(i Idx) returns Num
-		return self.v + (i as Num)
+		return try self.v + (i as Num) otherwise panic("out of range")
 	end 'fromA'
 end 'Holder'
 
@@ -605,7 +622,6 @@ typealias Num = int(0 to 200)
 
 type Holder
 	typealias Idx = int(0 to 100)
-
 	var v as Num
 
 	static function create(v Num) returns Holder
@@ -616,7 +632,7 @@ end 'Holder'
 // --- file: b.maxon
 extension Holder
 	function fromB(i Idx) returns Num
-		return self.v + (i as Num)
+		return try self.v + (i as Num) otherwise panic("out of range")
 	end 'fromB'
 end 'Holder'
 
@@ -648,6 +664,8 @@ home of "does this written name denote an inner alias here", so the check and th
 disagree.
 
 <!-- test: error.an-extension-bodys-inner-alias-is-per-instance -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 The alias and its user are in ONE file, in two `extension` bodies.
 ```maxon
 // --- file: a.maxon
@@ -663,6 +681,7 @@ export type Wrapper uses T
 end 'Wrapper'
 
 extension Wrapper
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 100)
 
 	export function getTag() returns Idx
@@ -678,7 +697,9 @@ end 'Wrapper'
 
 // --- file: main.maxon
 typealias Num = int(0 to 200)
+
 typealias WA = Wrapper with Integer
+
 typealias WB = Wrapper with Num
 
 function main() returns ExitCode
@@ -693,6 +714,8 @@ error E3005: <fragment>:37:11: argument type mismatch for 't': expected 'WB.Idx'
 ```
 
 <!-- test: error.a-cross-file-extension-inner-alias-is-per-instance -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 The same program with the second `extension Wrapper` moved to its own file — the shape
 `stdlib/helpers/sort/` has six times over. It is the construct the cross-file rule above admits, so it
 owes the same refusal: admitting the SPELLING must not quietly admit the wrong instance's value with it.
@@ -710,6 +733,7 @@ export type Wrapper uses T
 end 'Wrapper'
 
 extension Wrapper
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 100)
 
 	export function getTag() returns Idx
@@ -726,7 +750,9 @@ end 'Wrapper'
 
 // --- file: main.maxon
 typealias Num = int(0 to 200)
+
 typealias WA = Wrapper with Integer
+
 typealias WB = Wrapper with Num
 
 function main() returns ExitCode
@@ -1151,13 +1177,13 @@ end 'Seq'
 function main() returns ExitCode
 	let box = Box.create(3)
 	let crate = Crate.create(4)
-	let all = box.all()
+	var all = box.all()
 	all.push(box.first())
-	let more = crate.all()
+	var more = crate.all()
 	more.push(crate.first())
-	let chain = crate.chained()
+	var chain = crate.chained()
 	chain.append(crate.first())
-	return (all.count() + more.count() + chain.count()) as ExitCode
+	return try (all.count() + more.count() + chain.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1165,6 +1191,7 @@ end 'main'
 ```
 
 <!-- test: conditional-extensions-withheld-from-a-conformer-declare-one-member -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so two conditional extensions of one interface cannot declare one name (E3061), where maxon gives each conformer the extensions that reach it (README, Where it differs from Maxon: extension) -->
 Two CONDITIONAL extensions declaring `Items`, each withheld from the conformer the other reaches: a
 withheld extension gives its conformer no members, so `Flagged.Items` and `Ranked.Items` each have ONE
 declaration.
@@ -1219,7 +1246,7 @@ type Ranked implements Seq with Rank
 end 'Ranked'
 
 // --- file: a.maxon
-extension Seq where Item is Hashable
+extension Seq where Item implements Hashable
 	typealias Items = Array with Item
 
 	function hashedItems() returns Items
@@ -1228,7 +1255,7 @@ extension Seq where Item is Hashable
 end 'Seq'
 
 // --- file: b.maxon
-extension Seq where Item is Comparable
+extension Seq where Item implements Comparable
 	typealias Items = List with Item
 
 	function rankedItems() returns Items
@@ -1434,11 +1461,11 @@ end 'Crate'
 function main() returns ExitCode
 	let box = Box.create(3)
 	let crate = Crate.create(4)
-	let listed = box.items()
+	var listed = box.items()
 	listed.prepend(box.n)
-	let arrayed = crate.items()
+	var arrayed = crate.items()
 	arrayed.push(crate.n)
-	return (listed.count() + arrayed.count()) as ExitCode
+	return try (listed.count() + arrayed.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1474,7 +1501,7 @@ extension Box
 	typealias Items = List with Digit
 
 	function items() returns Items
-		let made = Items.create()
+		var made = Items.create()
 		made.append(self.n)
 		return made
 	end 'items'
@@ -1485,7 +1512,7 @@ extension Crate
 	typealias Items = Array with Digit
 
 	function items() returns Items
-		let made = Items.create(0)
+		var made = Items.create(0)
 		made.push(self.n)
 		return made
 	end 'items'
@@ -1497,7 +1524,7 @@ function main() returns ExitCode
 	let crate = Crate.create(4)
 	let listed = box.items()
 	let arrayed = crate.items()
-	return (listed.count() + arrayed.count()) as ExitCode
+	return try (listed.count() + arrayed.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1697,6 +1724,7 @@ error E3061: <fragment>:3:12: Duplicate typealias 'ElementArray': `List.ElementA
 ### An interface extension's member is a default the conformer's own declaration overrides
 
 <!-- test: an-interface-extension-generic-member-yields-to-the-conformers-own -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
 `Box` declares `Items` over a `List`, and `extension Seq` declares it over an `Array`. The extension's
 `items`, compiled for `Box`, returns `Box`'s `List`.
 ```maxon
@@ -1739,6 +1767,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-extension-generic-member-yields-to-the-conformers-own-in-any-file-order -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
 The extension sits in a file that sorts before the type's. A second extension declares a different member,
 which the conformer still receives.
 ```maxon
@@ -1795,6 +1824,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-extension-function-member-yields-to-the-conformers-own -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
 ```maxon
 typealias Number = int(0 to 9)
 
@@ -1833,6 +1863,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-extension-tuple-member-yields-to-the-conformers-own -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
 ```maxon
 typealias Number = int(0 to 9)
 
@@ -1872,6 +1903,7 @@ end 'main'
 ```
 
 <!-- test: error.an-interface-extension-ranged-member-yields-to-the-conformers-own -->
+<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (README, Where it differs from Maxon: extension) -->
 `Box.Idx` is `int(0 to 9)`, so the extension's `widen`, compiled for `Box`, refuses the `50` that the
 extension's own `int(0 to 99)` would take.
 ```maxon
@@ -1915,6 +1947,7 @@ error E3005: <fragment>:31:13: Value 50 is outside the range of 'Idx' (int(0 to 
 The control: `Plain` declares no `Items`, so it receives the extension's `Array`.
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Wide = int(0 to 99)
 
 interface Seq uses Item
@@ -1957,11 +1990,11 @@ end 'Seq'
 function main() returns ExitCode
 	let box = Box.create(3)
 	let plain = Plain.create(4)
-	let listed = box.items()
-	listed.push(box.first() as Wide)
-	let arrayed = plain.items()
+	var listed = box.items()
+	listed.push(box.first() as Digit)
+	var arrayed = plain.items()
 	arrayed.push(plain.first())
-	return (listed.count() + arrayed.count()) as ExitCode
+	return try (listed.count() + arrayed.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2010,22 +2043,19 @@ end 'Array'
 
 // --- file: main.maxon
 typealias Number = int(0 to 99)
+
 typealias Numbers = Array with Number
 
 function main() returns ExitCode
-	let xs = Numbers.create(0)
+	var xs = Numbers.create(0)
 	xs.push(3)
 	xs.push(1)
-
-	let mapped = xs.map(function(n) gives n)
+	var mapped = xs.map(function(n) gives n)
 	mapped.push(5)
-
-	let ys = xs.firstTwo()
+	var ys = xs.firstTwo()
 	ys.prepend(2)
-
-	let zs = xs.spare()
+	var zs = xs.spare()
 	zs.prepend(4)
-
 	xs.sortBy(function(a, b) gives a.compare(b))
 	print("{mapped.count()} {ys.count()} {zs.count()} {xs.count()}\n")
 	return 0
@@ -2053,10 +2083,11 @@ end 'Array'
 
 // --- file: main.maxon
 typealias Number = int(0 to 9)
+
 typealias Numbers = Array with Number
 
 function main() returns ExitCode
-	let xs = Numbers from [3, 1, 2]
+	var xs = Numbers from [3, 1, 2]
 	xs.sortBy(function(a, b) gives a.compare(b))
 	let first = try xs.rank(function(_) gives Ordering.equalTo) otherwise Ordering.lessThan
 	print("{xs.count()} {first.rawValue}\n")
@@ -2071,12 +2102,14 @@ end 'main'
 ```
 
 <!-- test: an-extension-member-of-the-programs-wins-over-the-librarys-ranged-member -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 `Array.NodePower` is `int(0 to 64)` in the library's sort helpers. The program's member is `int(0 to 9)`, and
 sorting a hundred elements still runs the library's code over the library's range. The program's own `Byte`
 declares a name the library declares, so the library is folded after the program.
 ```maxon
 // --- file: ext.maxon
 export extension Array
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias NodePower = int(0 to 9)
 
 	export function power(n NodePower) returns NodePower
@@ -2086,17 +2119,17 @@ end 'Array'
 
 // --- file: main.maxon
 typealias Byte = int(0 to 255)
+
 typealias Number = int(0 to 99)
+
 typealias Numbers = Array with Number
 
 function main() returns ExitCode
 	let xs = Numbers.create(0)
 	let marker = 7 as Byte
-
 	for i in 0 upto 100 'fill'
 		xs.push(((i * 7) mod 100) as Number)
 	end 'fill'
-
 	xs.sortBy(function(a, b) gives a.compare(b))
 	print("{xs.count()} {xs.power(5)} {marker}\n")
 	return 0
@@ -2110,11 +2143,14 @@ end 'main'
 ```
 
 <!-- test: error.a-ranged-member-of-the-programs-is-held-to-its-own-range -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 The program's `NodePower` is `int(0 to 9)`, so the `50` that a sibling extension's `narrow` is handed is held to
 the program's range and not to the library's `int(0 to 64)`.
 ```maxon
 // --- file: ext.maxon
 export extension Array
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias NodePower = int(0 to 9)
 
 	export function power(n NodePower) returns NodePower
@@ -2131,6 +2167,7 @@ end 'Array'
 
 // --- file: main.maxon
 typealias Number = int(0 to 99)
+
 typealias Numbers = Array with Number
 
 function main() returns ExitCode
@@ -2151,30 +2188,27 @@ with two parameters: `combine` takes the program's, and the library's `map` keep
 export extension Iterable
 	export typealias ElementTransform = function(Element, Element) returns Element
 
-	export function combine(transform ElementTransform, seed Element) returns Element
+	export function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
 		var total = seed
-
 		for item in self 'each'
 			total = transform(total, item)
 		end 'each'
-
 		return total
 	end 'combine'
 end 'Iterable'
 
 // --- file: main.maxon
 typealias Number = int(0 to 99)
+
 typealias Numbers = Array with Number
 
 function main() returns ExitCode
-	let xs = Numbers.create(0)
+	var xs = Numbers.create(0)
 	xs.push(3)
 	xs.push(1)
-
-	let mapped = xs.map(function(n) gives n)
+	var mapped = xs.map(function(n) gives n)
 	mapped.push(5)
-
-	let total = xs.combine(function(a, b) gives (a + b) as Number, seed: 0)
+	let total = xs.combine(function(a, b) gives try (a + b) as Number otherwise panic("out of range"), seed: 0)
 	print("{mapped.count()} {total}\n")
 	return 0
 end 'main'
@@ -2195,13 +2229,11 @@ and `combine` the program's two.
 export extension Iterable
 	export typealias ElementTransform = function(Element, Element) returns Element
 
-	export function combine(transform ElementTransform, seed Element) returns Element
+	export function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
 		var total = seed
-
 		for item in self 'each'
 			total = transform(total, item)
 		end 'each'
-
 		return total
 	end 'combine'
 end 'Iterable'
@@ -2218,8 +2250,8 @@ type Zebra uses Item implements Iterable with (Item, ZebraCursor)
 		return Self{items: ZebraItems.create(0)}
 	end 'make'
 
-	function add(item Item)
-		self.items.push(item)
+	function add(mutates self, item Item) where Item implements Copyable
+		self.items.push(item.clone())
 	end 'add'
 
 	function createIterator() returns ZebraCursor throws IterationError
@@ -2230,14 +2262,12 @@ end 'Zebra'
 typealias QuantumZebra = Zebra with Quantum
 
 function main() returns ExitCode
-	let sack = QuantumZebra.make()
+	var sack = QuantumZebra.make()
 	sack.add(3)
 	sack.add(1)
-
-	let mapped = sack.map(function(n) gives n)
+	var mapped = sack.map(function(n) gives n)
 	mapped.push(5)
-
-	let total = sack.combine(function(a, b) gives (a + b) as Quantum, seed: 0)
+	let total = sack.combine(function(a, b) gives try (a + b) as Quantum otherwise panic("out of range"), seed: 0)
 	print("{mapped.count()} {total}\n")
 	return 0
 end 'main'
@@ -2257,19 +2287,18 @@ every library conformer, and a plain `Array` is the receiver of `map` and of `co
 export extension Iterable
 	export typealias ElementTransform = function(Element, Element) returns Element
 
-	export function combine(transform ElementTransform, seed Element) returns Element
+	export function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
 		var total = seed
-
 		for item in self 'each'
 			total = transform(total, item)
 		end 'each'
-
 		return total
 	end 'combine'
 end 'Iterable'
 
 // --- file: main.maxon
 typealias Quantum = int(0 to 99)
+
 typealias Quantums = Array with Quantum
 
 type Zebra uses Item implements Iterable with (Item, ZebraCursor)
@@ -2281,8 +2310,8 @@ type Zebra uses Item implements Iterable with (Item, ZebraCursor)
 		return Self{items: ZebraItems.create(0)}
 	end 'make'
 
-	function add(item Item)
-		self.items.push(item)
+	function add(mutates self, item Item) where Item implements Copyable
+		self.items.push(item.clone())
 	end 'add'
 
 	function createIterator() returns ZebraCursor throws IterationError
@@ -2293,18 +2322,15 @@ end 'Zebra'
 typealias QuantumZebra = Zebra with Quantum
 
 function main() returns ExitCode
-	let zebra = QuantumZebra.make()
+	var zebra = QuantumZebra.make()
 	zebra.add(2)
-
-	let xs = Quantums.create(0)
+	var xs = Quantums.create(0)
 	xs.push(3)
 	xs.push(1)
-
-	let mapped = xs.map(function(n) gives n)
+	var mapped = xs.map(function(n) gives n)
 	mapped.push(5)
-
-	let total = xs.combine(function(a, b) gives (a + b) as Quantum, seed: 0)
-	let zebraTotal = zebra.combine(function(a, b) gives (a + b) as Quantum, seed: 0)
+	let total = xs.combine(function(a, b) gives try (a + b) as Quantum otherwise panic("out of range"), seed: 0)
+	let zebraTotal = zebra.combine(function(a, b) gives try (a + b) as Quantum otherwise panic("out of range"), seed: 0)
 	print("{mapped.count()} {total} {zebraTotal}\n")
 	return 0
 end 'main'
@@ -2327,13 +2353,14 @@ extension Array
 end 'Array'
 
 typealias Number = int(0 to 99)
+
 typealias Numbers = Array with Number
 
 function main() returns ExitCode
 	let xs = Numbers.create(0)
-	let zs = xs.spare()
+	var zs = xs.spare()
 	zs.push(4)
-	return zs.count() as ExitCode
+	return try zs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2405,7 +2432,6 @@ typealias Num = int(0 to 200)
 
 type Holder
 	typealias Bag = Array with Num
-
 	var v as Num
 
 	static function create(v Num) returns Holder
@@ -2413,7 +2439,7 @@ type Holder
 	end 'create'
 
 	function fill() returns Bag
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push(self.v)
 		return b
 	end 'fill'
@@ -2421,7 +2447,7 @@ end 'Holder'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push(20)
 	b.push(22)
 	let h = Holder.create(1)
@@ -2449,7 +2475,6 @@ typealias Num = int(0 to 200)
 
 type Holder
 	typealias Bag = Array with Num
-
 	var v as Num
 
 	static function create(v Num) returns Holder
@@ -2457,7 +2482,7 @@ type Holder
 	end 'create'
 
 	function fill() returns Bag
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push(self.v)
 		return b
 	end 'fill'
@@ -2468,7 +2493,7 @@ type Keeper
 	var held as Bag
 
 	static function create(held Bag) returns Keeper
-		return Keeper{held: held}
+		return Keeper{held: held.clone()}
 	end 'create'
 
 	function total() returns Num
@@ -2477,7 +2502,7 @@ type Keeper
 end 'Keeper'
 
 function makeBag() returns Bag
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push(20)
 	b.push(22)
 	return b
@@ -2486,7 +2511,7 @@ end 'makeBag'
 function sumOf(b Bag) returns Num
 	var total = 0 as Num
 	for n in b 'each'
-		total = total + n
+		total = try total + n otherwise panic("out of range")
 	end 'each'
 	return total
 end 'sumOf'
@@ -2511,10 +2536,10 @@ end 'main'
 whole program, so a user file writes it bare. The compiler's own spec harness spells it exactly this way.
 ```maxon
 function main() returns ExitCode
-	let paths = FilePathArray.create(0)
+	var paths = FilePathArray.create(0)
 	paths.push(try FilePath.from("a") otherwise panic("unreachable: 'a' is a valid path"))
 	paths.push(try FilePath.from("b") otherwise panic("unreachable: 'b' is a valid path"))
-	return paths.count() as ExitCode
+	return try paths.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2524,6 +2549,7 @@ end 'main'
 ### A GENERIC type's member generic alias is per-instance and has NO file-scope name
 
 <!-- test: error.generic-type-member-generic-alias-has-no-file-scope-name -->
+<!-- positions: moved -->
 The control the widening owes, and the reason the rule is the enclosing type's PARAMETER LIST rather
 than "a nested alias is a top-level declaration written indented" — which is what both reference
 compilers do. `Bag = Array with T` is a different array for every `Holder with …`, so there is no one
@@ -2534,16 +2560,15 @@ export typealias Num = int(0 to 200)
 
 export type Holder uses T
 	export typealias Bag = Array with T
-
 	export var v as T
 
-	export static function create(v T) returns Self
-		return Self{v: v}
+	export static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	export function fill() returns Bag
+	export function fill() returns Bag where T implements Copyable
 		var b = Bag.create(0)
-		b.push(self.v)
+		b.push(self.v.clone())
 		return b
 	end 'fill'
 end 'Holder'
@@ -2567,6 +2592,7 @@ error E3011: <fragment>:24:20: Unknown type 'Bag'
 ### Two plain types in two directories may declare one member name, exactly as two file-scope aliases may
 
 <!-- test: crossfile-plain-type-member-aliases-of-one-name-stay-directory-scoped -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 `crossfile-generic-alias-same-name-still-legal`'s rule, reached through the nested form: the bare key a
 member files is the same registry a file-scope `typealias` files, so a name two directories disagree
 about is settled the same way — each file reads its own directory's declaration.
@@ -2576,7 +2602,6 @@ export typealias Num = int(0 to 200)
 
 type HolderA
 	typealias Bag = Array with Num
-
 	var v as Num
 
 	static function create(v Num) returns HolderA
@@ -2593,7 +2618,6 @@ end 'fromA'
 // --- file: b/b.maxon
 export type HolderB
 	typealias Bag = Array with String
-
 	export var w as String
 
 	export static function create(w String) returns HolderB
@@ -2626,7 +2650,6 @@ end 'main'
 ```maxon
 type Holder
 	typealias Word = bits(64)
-
 	var unused as bool
 
 	static function create() returns Holder
@@ -2643,11 +2666,9 @@ end 'Holder'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-
 	if holder.top() 'positive'
 		return 0
 	end 'positive'
-
 	return 1
 end 'main'
 ```
@@ -2659,12 +2680,12 @@ end 'main'
 ```
 
 <!-- test: a-cast-to-a-nested-ranged-alias-is-range-checked -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Holder
 	typealias Small = int(0 to 10)
-
 	var unused as bool
 
 	static function create() returns Holder

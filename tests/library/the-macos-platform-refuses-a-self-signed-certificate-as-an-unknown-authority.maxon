@@ -1,0 +1,88 @@
+// native-only
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// Default options, which trust the system's, verify by the platform on macOS (Security.framework's trust evaluation under
+// the SSL policy, runtime/macos_trust.maxon), and its codes map as Go's root_darwin.go maps them: a self-signed certificate
+// for localhost, valid for 300 days, which no root of the system's keychains holds, is refused with errSecNotTrusted, an
+// unknown authority, now and at a fixed time past its notAfter (2100), the trust's failure being the code the platform
+// gives first; and one valid for ten years (bench/crypto/tlsloopback.maxon's, 2026 to 2036) is refused with
+// errSecCertificateValidityPeriodTooLong, a code Go names none of, so its untyped default, platformRefused. The 300-day one
+// was made once with openssl in a scratch directory.
+//> now: certificateRejected unknownAuthority
+//> in 2100: certificateRejected unknownAuthority
+//> ten years: certificateRejected platformRefused
+
+let shortPem = "-----BEGIN CERTIFICATE-----\nMIIBozCCAUqgAwIBAgIBFTAKBggqhkjOPQQDAjAUMRIwEAYDVQQDDAlsb2NhbGhv\nc3QwHhcNMjYxMTMwMTMwODUxWhcNMjcwOTI2MTMwODUxWjAUMRIwEAYDVQQDDAls\nb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARgCKY+9L62v9LxW8w7\nvgBWU2brEgbu1POgcIAwZjbM1CM5FYiN5UIicNajUNG/iVtm4b+xlLWPX3CsbI7w\n8ueWo4GMMIGJMB0GA1UdDgQWBBQI/298NLI/oUZrVOyMl/HbiAjnlTAfBgNVHSME\nGDAWgBQI/298NLI/oUZrVOyMl/HbiAjnlTAUBgNVHREEDTALgglsb2NhbGhvc3Qw\nEwYDVR0lBAwwCgYIKwYBBQUHAwEwDgYDVR0PAQH/BAQDAgeAMAwGA1UdEwEB/wQC\nMAAwCgYIKoZIzj0EAwIDRwAwRAIgI8ijbf3kF/0uLSuG19qND0yf8MkNNnkikj34\nN6raTecCIH3ecK7adifK2TYKRdj1TOjiJ08fuihCD8MT7uBTqaN0\n-----END CERTIFICATE-----\n"
+
+let shortKeyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgIjtSebVFm1amvujm\niK9lj60npBC9btvRtxReL0Ed4GuhRANCAARgCKY+9L62v9LxW8w7vgBWU2brEgbu\n1POgcIAwZjbM1CM5FYiN5UIicNajUNG/iVtm4b+xlLWPX3CsbI7w8ueW\n-----END PRIVATE KEY-----\n"
+
+let longPem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let longKeyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+function nameOf(error TlsError) returns String
+	return match error 'error'
+		certificateRejected(reason) gives "certificateRejected {reason.name}"
+		trustStoreUnavailable gives "trustStoreUnavailable"
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		timedOut or
+		handshakeTimedOut or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		closed or
+		handshakePending or
+		entropyUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem or
+		protocolError or
+		peerAlert or
+		peerAlertUnrecognised gives "another failure"
+	end 'error'
+end 'nameOf'
+
+// acceptOne takes one connection and reads it until the client closes it, so the handshake runs whatever the client
+// makes of it.
+function acceptOne(mutates listener TlsListener) returns String
+	var stream = try listener.accept() otherwise return "unaccepted"
+	_ = try stream.readSome(1) otherwise 'ended'
+		stream.close()
+		return "ended"
+	end 'ended'
+	stream.close()
+	return "read"
+end 'acceptOne'
+
+// connectLocal connects to a listener of a self-signed localhost certificate with the options and names what came.
+function connectLocal(options TlsClientOptions, certificate String, key String) returns String
+	let identity = try TlsIdentity.fromPem(certificate, key: key) otherwise return "no identity"
+	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: TlsServerOptions.create(identity)) otherwise return "unbound"
+	let port = listener.port()
+	let server = async acceptOne(listener)
+	var outcome = "verified"
+	var stream = try TlsClient.connect("localhost", port: port, options: options) otherwise (error) 'refused'
+		outcome = nameOf(error)
+		_ = await server
+		listener.close()
+		return outcome
+	end 'refused'
+	stream.close()
+	_ = await server
+	listener.close()
+	return outcome
+end 'connectLocal'
+
+function main() returns ExitCode
+	print("now: {connectLocal(TlsClientOptions.create(), certificate: shortPem, key: shortKeyPem)}\n")
+	var late = TlsClientOptions.create()
+	late.setVerificationTime(4102444800)
+	print("in 2100: {connectLocal(late, certificate: shortPem, key: shortKeyPem)}\n")
+	print("ten years: {connectLocal(TlsClientOptions.create(), certificate: longPem, key: longKeyPem)}\n")
+	return 0
+end 'main'

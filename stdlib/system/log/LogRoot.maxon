@@ -1,0 +1,210 @@
+// The root of a program's log: one linear owner of named sinks, each with its own levels, which makes the loggers, changes
+// the levels and tells the services that subscribed, and whose end closes the files and gives the custom writers back.
+
+/// Why a root refused a call: a sink name it does not have, one it already has, or a file it could not open.
+public union LogError implements Error
+	noSuchSink(name String)
+	duplicateSink(name String)
+	openFailed(name String, cause FileWriteError)
+end 'LogError'
+
+/// Why a root's end failed: the first sink whose close the system reported an error for. Every sink is closed all the same.
+public union LogEndError implements Error
+	closeFailed(sink String)
+end 'LogEndError'
+
+/// A service that keeps a logger takes the root's level changes by this message, and hands the table to its logger's
+/// `applyLevels`. Declare it `@policy Latest`, so only the newest table is handled and the root never waits.
+public interface LogLevelListener
+	function setLogLevels(mutates self, levels frozen with LogLevelTable)
+end 'LogLevelListener'
+
+typealias LogSinkNames = Array with String
+
+typealias LogSinkLevels = Array with LogLevels
+
+typealias LogFormats = Array with LogFormat
+
+typealias LogListeners = Array with LogLevelListener.handle
+
+/// The owner of a program's sinks. It is linear: `end` is its one way out, which closes the files it opened and gives each
+/// custom writer back to its `finish`. The console sinks stay: the standard streams are the process's, so a logger of an
+/// ended root goes on writing to them, and its writes to the root's files and writers are dropped and counted.
+public type LogRoot
+	var names as LogSinkNames
+	var kinds as LogSinkKinds
+	var ids as LogSinkIds
+	var levels as LogSinkLevels
+	var formats as LogFormats
+	var groups as LogGroupNames
+	var table as frozen with LogLevelTable
+	var shape as frozen with LogShape
+	var listeners as LogListeners
+
+	/// A root with no sinks yet.
+	public static function create() returns LogRoot
+		var groups = LogGroupNames.create(0)
+		groups.push("")
+		var rows = LogRanks.create(0)
+		rows.push(noRank)
+		let table = freeze(LogLevelTable.make(LogSinkIds.create(0), kinds: LogSinkKinds.create(0), rows: rows))
+		return LogRoot{names: LogSinkNames.create(0), kinds: LogSinkKinds.create(0), ids: LogSinkIds.create(0), levels: LogSinkLevels.create(0), formats: LogFormats.create(0), groups: groups, table: table, shape: freeze(LogShape.make(LogSinkShapes.create(0))), listeners: LogListeners.create(0)}
+	end 'create'
+
+	/// A sink on standard output (or error). Lines of every sink and logger of one stream, and print to it, never interleave.
+	public function addConsole(mutates self, name String, stream LogStream = LogStream.standardOutput, level LogLevel = LogLevel.info, format LogFormat = LogFormat.text(LogOptions.standard())) throws LogError
+		try self.refuseDuplicate(name)
+		self.addSink(name, kind: LogSinkKind.stream, id: streamSink(stream), level: level, format: format)
+	end 'addConsole'
+
+	/// A sink that appends to a file, made where it is not there, which `end` closes.
+	public function addFile(mutates self, name String, path FilePath, level LogLevel = LogLevel.info, format LogFormat = LogFormat.text(LogOptions.standard())) throws LogError
+		try self.refuseDuplicate(name)
+		let id = try __Builtins.logOpenRootFile(path.path.addressableBytes()) otherwise (e) 'unopened'
+			throw LogError.openFailed(name.clone(), cause: file.writeFailureOf(e))
+		end 'unopened'
+		self.addSink(name, kind: LogSinkKind.file, id: id, level: level, format: format)
+	end 'addFile'
+
+	/// A sink of the program's own writer, which the sink owns and calls under its lock until `end` gives it back.
+	public function addWriter(mutates self, name String, consumes writer LogWriter, level LogLevel = LogLevel.info, format LogFormat = LogFormat.text(LogOptions.standard())) throws LogError
+		try self.refuseDuplicate(name)
+		let id = LogCustomSink.open(LogCustomWriter.make(writer))
+		self.addSink(name, kind: LogSinkKind.custom, id: id, level: level, format: format)
+	end 'addWriter'
+
+	/// A logger of the level group (the root's own where it is empty), whose floor is the least of its sinks' floors for the
+	/// group. A dotted group lies in each group it names a prefix of, and the most specific override wins.
+	public function logger(mutates self, group String = "") returns Logger
+		let at = self.groupNamed(group)
+		return Logger.make(self.table.leastOf(at), group: at, levels: self.table.clone(), shape: self.shape.clone())
+	end 'logger'
+
+	/// Sets a sink's floor, and sends the new table to every subscriber.
+	public function setLevel(mutates self, sink String, level LogLevel) throws LogError
+		let at = try self.sinkNamed(sink)
+		let changed = self.levelsAt(at).withLevel(level)
+		self.changeLevels(at, changed: changed)
+	end 'setLevel'
+
+	/// Overrides a sink's floor for a level group and the groups inside it.
+	public function setGroupLevel(mutates self, sink String, group String, level LogLevel) throws LogError
+		let at = try self.sinkNamed(sink)
+		let changed = self.levelsAt(at).withGroupLevel(group, level: level)
+		self.changeLevels(at, changed: changed)
+	end 'setGroupLevel'
+
+	public function clearGroupLevel(mutates self, sink String, group String) throws LogError
+		let at = try self.sinkNamed(sink)
+		let changed = self.levelsAt(at).withoutGroupLevel(group)
+		self.changeLevels(at, changed: changed)
+	end 'clearGroupLevel'
+
+	/// Sends each level change to the service from now on. A service that has stopped is dropped at the first send it fails.
+	public function subscribe(mutates self, listener LogLevelListener.handle)
+		self.listeners.push(listener.clone())
+	end 'subscribe'
+
+	/// How many records a sink has dropped: a failed write, or one after `end`. A console sink is the stream's, shared by every
+	/// logger of it, and drops only what the system refuses.
+	public function dropped(sink String) returns Count throws LogError
+		let at = try self.sinkNamed(sink)
+		return __Builtins.logDropped(try self.ids.get(at) otherwise panic("LogRoot: a sink past its ids"))
+	end 'dropped'
+
+	/// Ends the root: closes each file sink and gives each custom writer back to its `finish`, and gives how many sinks it
+	/// ended. The console sinks are not ended, since the streams are the process's, and loggers of them go on writing. Every sink
+	/// is ended even where one fails, and the first failure is thrown.
+	public function end(destructs self) returns Count throws LogEndError
+		var ended = 0 as Count
+		var failed = ""
+		for (at, id) in self.ids.enumerated() 'sinks'
+			let kind = try self.kinds.get(at) otherwise panic("LogRoot: a sink past its kinds")
+			if kind == LogSinkKind.stream then continue 'sinks'
+			if not endSink(id, kind: kind) and failed.isEmpty() then failed = (try self.names.get(at) otherwise panic("LogRoot: a sink past its names")).clone()
+			ended = try ended + 1 otherwise ended
+		end 'sinks'
+		if not failed.isEmpty() then throw LogEndError.closeFailed(failed)
+		return ended
+	end 'end'
+
+	function refuseDuplicate(name String) throws LogError
+		if self.names.contains(name) then throw LogError.duplicateSink(name.clone())
+	end 'refuseDuplicate'
+
+	function sinkNamed(name String) returns Count throws LogError
+		for (at, held) in self.names.enumerated() 'each'
+			if held == name then return at
+		end 'each'
+		throw LogError.noSuchSink(name.clone())
+	end 'sinkNamed'
+
+	function levelsAt(at Count) returns LogLevels
+		return (try self.levels.get(at) otherwise panic("LogRoot: a sink past its levels")).clone()
+	end 'levelsAt'
+
+	/// The id of a level group, registered where it is new.
+	function groupNamed(mutates self, name String) returns Count
+		for (at, held) in self.groups.enumerated() 'each'
+			if held == name then return at
+		end 'each'
+		self.groups.push(name.clone())
+		self.rebuildTable()
+		return try self.groups.count() - 1 otherwise panic("LogRoot: a group pushed and not there")
+	end 'groupNamed'
+
+	function addSink(mutates self, name String, kind LogSinkKind, id Count, level LogLevel, format LogFormat)
+		self.names.push(name.clone())
+		self.kinds.push(kind)
+		self.ids.push(id)
+		self.levels.push(LogLevels.minimum(level))
+		self.formats.push(format.clone())
+		var sinks = LogSinkShapes.create(0)
+		for each in self.formats 'each'
+			sinks.push(LogSinkShape.plain(each.clone()))
+		end 'each'
+		self.shape = freeze(LogShape.make(sinks))
+		self.rebuildTable()
+	end 'addSink'
+
+	function changeLevels(mutates self, at Count, changed LogLevels)
+		try self.levels.set(at, value: changed.clone()) otherwise panic("LogRoot: a sink past its levels")
+		self.rebuildTable()
+		var live = LogListeners.create(0)
+		for listener in self.listeners 'each'
+			try listener.setLogLevels(self.table.clone()) otherwise continue 'each'
+			live.push(listener.clone())
+		end 'each'
+		self.listeners = live
+	end 'changeLevels'
+
+	/// The table of the sinks' floors for every group, frozen anew.
+	function rebuildTable(mutates self)
+		var rows = LogRanks.create(0)
+		for group in self.groups 'groups'
+			var least = noRank
+			var floors = LogRanks.create(0)
+			for sink in self.levels 'sinks'
+				let floor = sink.floorIn(group)
+				if floor < least then least = floor
+				floors.push(floor)
+			end 'sinks'
+			rows.push(least)
+			rows.append(floors)
+		end 'groups'
+		self.table = freeze(LogLevelTable.make(self.ids.clone(), kinds: self.kinds.clone(), rows: rows))
+	end 'rebuildTable'
+end 'LogRoot'
+
+/// The floor of a group with no sink: nothing reaches it.
+let noRank = 2147483647 as LogRank
+
+/// Ends a root's file or custom sink, and says whether its close went without an error.
+function endSink(id Count, kind LogSinkKind) returns bool
+	if kind == LogSinkKind.custom 'custom'
+		LogCustomSink.take(id).finish()
+		return true
+	end 'custom'
+	try __Builtins.logEnd(id) otherwise return false
+	return true
+end 'endSink'

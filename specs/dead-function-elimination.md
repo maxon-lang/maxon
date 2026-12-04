@@ -38,7 +38,7 @@ else; nothing in the suite pins it.
 public typealias Integer = int(i64.min to i64.max)
 
 public function unusedHelper(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'unusedHelper'
 
 function main() returns ExitCode
@@ -56,11 +56,11 @@ The whole cone goes, not just its entry: `deadOuter` is unreachable, so `deadInn
 public typealias Integer = int(i64.min to i64.max)
 
 public function deadInner(x Integer) returns Integer
-	return x + 1
+	return try x + 1 otherwise panic("out of range")
 end 'deadInner'
 
 public function deadOuter(x Integer) returns Integer
-	return deadInner(x) * 2
+	return try deadInner(x) * 2 otherwise panic("out of range")
 end 'deadOuter'
 
 function main() returns ExitCode
@@ -85,7 +85,7 @@ public function pingDead(n Integer) returns Integer
 end 'pingDead'
 
 public function pongDead(n Integer) returns Integer
-	return pingDead(n - 1)
+	return pingDead(try n - 1 otherwise panic("out of range"))
 end 'pongDead'
 
 function main() returns ExitCode
@@ -104,12 +104,12 @@ reachability edge; pruning `triple` here would be a link failure, and pruning th
 typealias Integer = int(i64.min to i64.max)
 
 function triple(n Integer) returns Integer
-	return n * 3
+	return try n * 3 otherwise panic("out of range")
 end 'triple'
 
 function main() returns ExitCode
 	let f = triple
-	return f(14)
+	return try f(14) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -122,6 +122,7 @@ there is no `call` naming it anywhere in the module. It is rooted because the ta
 it.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -131,19 +132,23 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -168,34 +173,34 @@ exit code alone would not catch it, but the leak gate would (the elements are ne
 alongside a prune: `unusedInThisProgram` in the same file is dropped.
 ```maxon
 typealias Count = int(0 to u64.max)
+
 public typealias Integer = int(i64.min to i64.max)
 
 type Container uses Element
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	static function create() returns Self
-		return Self{ items: ElementArray.create(0) }
+		return Self{items: ElementArray.create(0)}
 	end 'create'
 
 	function count() returns Count
 		return self.items.count()
 	end 'count'
 
-	function push(item Element)
-		self.items.push(item)
+	function push(mutates self, item Element) where Element implements Copyable
+		self.items.push(item.clone())
 	end 'push'
 end 'Container'
 
 typealias StringContainer = Container with String
 
 public function unusedInThisProgram(x Integer) returns Integer
-	return x * 9
+	return try x * 9 otherwise panic("out of range")
 end 'unusedInThisProgram'
 
 function main() returns ExitCode
-	let sc = StringContainer.create()
+	var sc = StringContainer.create()
 	sc.push("a string long enough to need the heap")
 	sc.push("and a second one, likewise heap-allocated")
 	if sc.count() == 2 'ok'

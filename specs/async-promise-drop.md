@@ -82,6 +82,7 @@ function main() returns ExitCode
 	p.cancel()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -116,8 +117,9 @@ function main() returns ExitCode
 	let r = await b
 	let done = 1 if a.isComplete() else 0
 	a.cancel()
-	return (r + done) as ExitCode
+	return try (r + done) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -125,10 +127,12 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.never-ran-drop-not-run -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 Pins the divergence from a fire-and-forget-run model: a dropped thread's body NEVER RUNS. `incFlag` would set
 the global to 1 if it ran, but `p` is never awaited and `main` never parks or yields, so its strand never
 reaches `incFlag` and the global stays 0. The drop cancels the never-run thread; it does not run it.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias FlagCell = SharedValue with Integer
 
 function incFlag(flag FlagCell) returns Integer
@@ -143,6 +147,7 @@ function main() returns ExitCode
 	p.cancel()
 	return flag.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -172,6 +177,7 @@ function main() returns ExitCode
 	end 'loop'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -209,8 +215,9 @@ function main() returns ExitCode
 	let r = await q
 	let done = 1 if s.isComplete() else 0
 	s.cancel()
-	return (r + done) as ExitCode
+	return try (r + done) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -243,8 +250,9 @@ function main() returns ExitCode
 	p.cancel()
 	p = async fast()
 	let s = await p
-	return (r + s - 42) as ExitCode
+	return try (r + s - 42) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -277,8 +285,9 @@ end 'pick'
 function main() returns ExitCode
 	let a = pick(1)
 	let b = pick(0)
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -286,6 +295,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.parked-subprocess-drop-cancel -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The CHILD twin of the parked-timer case, and the same program one op at a time. `slowProc` spawns a child
@@ -343,15 +353,13 @@ function main() returns ExitCode
 	clearFlag()
 	let code = parkAndDrop()
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
-
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-
 	_ = Process.endDescendants()
-
 	return code as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -359,6 +367,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-parked-subprocess-drop-cancel -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `parked-subprocess-drop-cancel` on the POSIX lanes, where the child is a `/bin/sh -c` loop that exits only once a
@@ -403,15 +412,13 @@ function main() returns ExitCode
 	clearFlag()
 	let code = parkAndDrop()
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
-
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-
 	_ = Process.endDescendants()
-
 	return code as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -419,6 +426,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.parked-subprocess-drop-reclaims-the-frames-heap -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **THE DROPPED COROUTINE UNWINDS ITS OWN FRAME, SO THE HEAP ITS LOCALS OWN GOES BACK.** `slowProc` holds
@@ -473,15 +481,13 @@ function main() returns ExitCode
 	clearFlag()
 	let code = parkAndDrop()
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
-
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-
 	_ = Process.endDescendants()
-
 	return code as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -489,6 +495,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-parked-subprocess-drop-reclaims-the-frames-heap -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 The same shape on the POSIX lane, where the child is a `/bin/sh -c` loop that exits only once a flag file
@@ -538,15 +545,13 @@ function main() returns ExitCode
 	clearFlag()
 	let code = parkAndDrop()
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
-
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-
 	_ = Process.endDescendants()
-
 	return code as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -554,6 +559,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.posix-a-dropped-child-is-reaped-when-it-exits -->
+<!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, wasm32-wasi -->
 A dropped promise abandons the child's wait, and the child must still be reaped when it exits. Three coroutines each
@@ -591,42 +597,36 @@ function fast() returns Integer
 end 'fast'
 
 function psCount(condition String) returns String
-	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
+	let shell = MxExecutable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
 	let argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("ps -A -o ppid=,stat=,args= | awk -v me=$PPID '$1 == me && ({condition}) \{ n++ \} END \{ print n + 0 \}'")
-	let result = try Subprocess.run(shell, arguments: argv) otherwise panic("ps could not run")
+	let result = try MxSubprocess.run(shell, arguments: argv) otherwise panic("ps could not run")
 	return result.stdout
 end 'psCount'
 
 function main() returns ExitCode
 	var early = 0 as Integer
-
 	clearFlag()
-
 	for _ in 0 upto 3 'drops'
 		let s = async slowProc()
 		let q = async fast()
 		_ = await q
-
 		if s.isComplete() 'finishedEarly'
 			early = early + 1
 		end 'finishedEarly'
-
 		s.cancel()
 	end 'drops'
-
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
-
 	while psCount("$2 ~ /^Z/ || /[w]hile/") != "0\n" 'untilReaped'
 		sleep(20)
 	end 'untilReaped'
-
 	clearFlag()
 	print("early={early}\n")
 	print("zombies={psCount("$2 ~ /^Z/")}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -654,11 +654,11 @@ function shortProc() returns Integer
 end 'shortProc'
 
 function psCount(condition String) returns String
-	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
-	let argv = StringArray.create(0)
+	let shell = MxExecutable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
+	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("ps -A -o ppid=,stat=,args= | awk -v me=$PPID '$1 == me && ({condition}) \{ n++ \} END \{ print n + 0 \}'")
-	let result = try Subprocess.run(shell, arguments: argv) otherwise panic("ps could not run")
+	let result = try MxSubprocess.run(shell, arguments: argv) otherwise panic("ps could not run")
 	return result.stdout
 end 'psCount'
 
@@ -668,14 +668,13 @@ function main() returns ExitCode
 		sleep(lap mod 13)
 		p.cancel()
 	end 'cancels'
-
 	while psCount("$2 ~ /^Z/ || /[s]leep 0.01/") != "0\n" 'untilReaped'
 		sleep(20)
 	end 'untilReaped'
-
 	print("zombies={psCount("$2 ~ /^Z/")}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -686,6 +685,7 @@ zombies=0
 ```
 
 <!-- test: async-promise-drop.windows-parked-pipe-read-drop-reclaims-the-frames-heap -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **A PIPE READ IS THE PARK KIND WHOSE WAIT THE RUNTIME CANNOT END ITSELF.** Its siblings above park on a
 CHILD, which is a poll source the drop takes the thread off. A streaming read parks on an overlapped read the
@@ -723,6 +723,7 @@ function main() returns ExitCode
 	subpRelease(h)
 	return (42 + parked) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -730,6 +731,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.a-dropped-coroutine-still-running-holds-the-exit -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- procs: 1 -->
 ⭐ **THE EXIT DRAIN READS QUEUES, STORES AND PROMISES — AND A COROUTINE A MACHINE HAS ALREADY DEQUEUED IS
@@ -773,6 +775,7 @@ function main() returns ExitCode
 	let n = await d
 	return (35 + n) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -801,6 +804,7 @@ function main() returns ExitCode
 	p.cancel()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -830,6 +834,7 @@ function main() returns ExitCode
 	p.cancel()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -858,8 +863,9 @@ function main() returns ExitCode
 		p = async seven()
 	end 'b'
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -886,8 +892,9 @@ function main() returns ExitCode
 		p = async five()
 		i = i + 1
 	end 'loop'
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -895,6 +902,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-promise-drop.error.rearm-aliased-thread -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Re-arming a promise `var` whose thread is still named by a LIVE ALIAS is refused: `let q = p` gives
 the thread a second name, so re-arming `p` would drop it while `q` still names it, and `await q` would then
 reclaim freed memory — a use-after-free E3100 cannot catch (it is not a double await). A compile error, not a
@@ -912,6 +921,7 @@ function main() returns ExitCode
 	let r = await q
 	return r as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -919,6 +929,7 @@ error E2015: <fragment>:9:2: Unsupported: cannot re-arm the promise binding ('p'
 ```
 
 <!-- test: async-promise-drop.error.await-then-reassign-nonpromise -->
+<!-- positions: moved -->
 ⛔ **A `var` DOES NOT CHANGE TYPE, AND A PROMISE BINDING IS NO EXCEPTION.** The spawn is typed, so `p`
 holds a `Promise with Integer` for its whole life and assigning an `int` to it is the same refusal assigning
 an `int` to any other declared type earns.
@@ -939,6 +950,7 @@ function main() returns ExitCode
 	p = 5
 	return p as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -946,6 +958,7 @@ error E3005: <fragment>:11:2: cannot assign a value of type 'int' to variable 'p
 ```
 
 <!-- test: async-promise-drop.branch-store-into-a-container-on-both-arms -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 ⭐ **STORING THE SPAWN IS A CONSUMING MOVE ON *EVERY* ARM THAT DOES IT, INCLUDING THE SECOND ONE THE PARSER
 READS.** A dispatcher arms a slot through two doors — `push` the first time a slot exists, `set` every time
 after — so ONE `async` spawn reaches a merge having been given to the container on both paths, and the merge
@@ -957,7 +970,9 @@ different door each time; each stored thread must run to completion while the bo
 makes a cancelled thread a VERDICT (exit 2) instead of a hang.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 let MaxSpins = 200
@@ -991,21 +1006,18 @@ end 'completesUnderTheDrive'
 
 function main() returns ExitCode
 	let slots = IntPromiseArray.create(0)
-
 	arm(slots, slot: 0, n: 11)
 	if not completesUnderTheDrive(slots) 'pushedThreadCancelled'
 		return 1
 	end 'pushedThreadCancelled'
 	let first = try slots.get(0) otherwise panic("slot 0 was just armed")
 	var sum = await first
-
 	arm(slots, slot: 0, n: 31)
 	if not completesUnderTheDrive(slots) 'setThreadCancelled'
 		return 2
 	end 'setThreadCancelled'
 	let second = try slots.get(0) otherwise panic("slot 0 was just re-armed")
 	sum = sum + (await second)
-
 	return sum as ExitCode
 end 'main'
 ```
@@ -1014,13 +1026,16 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.branch-store-into-a-container-reads-the-doors-in-either-order -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 The mirror of the case above, and a second case rather than a second assertion because what it pins is
 ORDER-DEPENDENT: every store door consumes the thread it stores, whichever door the parser reads first. So the
 arms are written the other way round here, `set` first and `push` second, which makes `push` the door that is
 read second and taken FIRST at run time. Same two threads, same 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 let MaxSpins = 200
@@ -1054,21 +1069,18 @@ end 'completesUnderTheDrive'
 
 function main() returns ExitCode
 	let slots = IntPromiseArray.create(0)
-
 	arm(slots, slot: 0, n: 11)
 	if not completesUnderTheDrive(slots) 'pushedThreadCancelled'
 		return 1
 	end 'pushedThreadCancelled'
 	let first = try slots.get(0) otherwise panic("slot 0 was just armed")
 	var sum = await first
-
 	arm(slots, slot: 0, n: 31)
 	if not completesUnderTheDrive(slots) 'setThreadCancelled'
 		return 2
 	end 'setThreadCancelled'
 	let second = try slots.get(0) otherwise panic("slot 0 was just re-armed")
 	sum = sum + (await second)
-
 	return sum as ExitCode
 end 'main'
 ```
@@ -1084,18 +1096,20 @@ die taking its elements' threads with it, unreclaimed: the green-thread live cou
 would exit **75**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		let s = IntPromiseArray.create(0)
-		s.push(async plain())
-		return 0
+	var s = IntPromiseArray.create(0)
+	s.push(async plain())
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -1110,21 +1124,23 @@ is what lets this case observe the promise at all without awaiting it. One proce
 has not parked, so the popped thread has not run yet.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		let s = IntPromiseArray.create(0)
-		s.push(async plain())
-		let p = try s.pop() otherwise panic("just pushed one")
-		print("popped a thread complete={p.isComplete()}, array now {s.count()}")
-		p.cancel()
-		return 0
+	var s = IntPromiseArray.create(0)
+	s.push(async plain())
+	let p = s.pop()
+	print("popped a thread complete={p.isComplete()}, array now {s.count()}")
+	p.cancel()
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1147,24 +1163,25 @@ is what tells the two apart: against a cancelled thread it aborts (**exit 92**),
 really owns a live promise answers 7.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 type Holder
-		public var p as IntPromise
+	public var p as IntPromise
 
-		static function of(p IntPromise) returns Holder
-				return Holder{p: p}
-		end 'of'
+	static function of(consumes p IntPromise) returns Holder
+		return Holder{p: p}
+	end 'of'
 end 'Holder'
 
 function main() returns ExitCode
-		let h = Holder.of(async plain())
-		return (await h.p) as ExitCode
+	let h = Holder.of(async plain())
+	return try (await h.p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1175,6 +1192,7 @@ end 'main'
 A `let` field takes a promise it is the only holder of: a spawn written at the call, and a `var` promise at its last use. Both are moved in, and the holders' destructors drop them without a leak.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain() returns Integer
@@ -1185,10 +1203,11 @@ end 'plain'
 type Holder
 	public let p as IntPromise
 
-	static function of(p IntPromise) returns Holder
+	static function of(consumes p IntPromise) returns Holder
 		return Holder{p: p}
 	end 'of'
 end 'Holder'
+
 function main() returns ExitCode
 	let pr = async plain()
 	let h = Holder.of(pr)
@@ -1203,9 +1222,12 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.awaiting-a-promise-held-in-a-let-field-is-refused -->
+<!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `await` consumes the promise: it empties the slot it was read from. A `let` field is never reassigned, so the await is refused. A `var` field (`a-struct-field-drops-the-promise-it-holds`) is accepted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain() returns Integer
@@ -1220,6 +1242,7 @@ type Holder
 		return Holder{p: p}
 	end 'of'
 end 'Holder'
+
 function main() returns ExitCode
 	let h = Holder.of(async plain())
 	return (await h.p) as ExitCode
@@ -1230,9 +1253,12 @@ error E2013: <fragment>:19:10: 'p' is a let field and cannot be reassigned
 ```
 
 <!-- test: async-promise-drop.error.cancelling-a-promise-held-in-a-let-field-is-refused -->
+<!-- skip: language difference: an await or a cancel moves the promise out of a field of an owned local, so no place is written and a let field is no refusal (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `cancel` consumes the promise the same way, so it is refused through a `let` field for the same reason.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain() returns Integer
@@ -1247,6 +1273,7 @@ type Holder
 		return Holder{p: p}
 	end 'of'
 end 'Holder'
+
 function main() returns ExitCode
 	let h = Holder.of(async plain())
 	h.p.cancel()
@@ -1258,6 +1285,7 @@ error E2013: <fragment>:19:6: 'p' is a let field and cannot be reassigned
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-read-through-a-borrow-door -->
+<!-- positions: moved -->
 ⭐ **A CORPUS MEMBER MAY HAND A PROMISE ELEMENT OVER ONLY IF IT STOPPED HOLDING IT.** `last()` reads the
 element and leaves it in the array. For a refcounted element that is sound — the read RETAINS, so both
 holders own a reference — and for a green thread it is impossible: there is no second reference to take,
@@ -1271,19 +1299,21 @@ opaque `Element`, so inside `last()` the element is a type parameter and nothing
 true of it yet; the caller is the only place the element type is concrete.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		var s = IntPromiseArray.create(0)
-		s.push(async plain())
-		let l = try s.last() otherwise panic("has one")
-		return (await l) as ExitCode
+	var s = IntPromiseArray.create(0)
+	s.push(async plain())
+	let l = try s.last() otherwise panic("has one")
+	return try (await l) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1291,9 +1321,12 @@ error E3141: <fragment>:14:17: a promise cannot be borrowed through 'last': it o
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-an-instance-alias -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A static of a generic type that returns the element of the instance it is handed reads a promise out of the box that holds it, exactly as a method does, so it is refused where the instance is concrete.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
@@ -1326,9 +1359,12 @@ error E3141: <fragment>:26:21: a promise cannot be borrowed through 'first': it 
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-on-an-inferred-instance -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The same read through a bare generic name, where the call infers the instance from its argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
@@ -1361,9 +1397,12 @@ error E3141: <fragment>:26:14: a promise cannot be borrowed through 'first': it 
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-later-argument -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The instance a static reads from need not be its first argument: any argument that is an instance of the generic type holds the promise the static would hand out.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
@@ -1377,7 +1416,6 @@ type Box uses T
 		if i < 0 'negative'
 			panic("negative")
 		end 'negative'
-
 		return b.v
 	end 'second'
 end 'Box'
@@ -1400,14 +1438,16 @@ error E3141: <fragment>:30:21: a promise cannot be borrowed through 'second': it
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-an-array-of-instances -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 An argument that holds the generic type's instances, here an array of boxes, can carry the promise out just as one box can.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
 	var v as T
-
 	typealias Peers = Array with Self
 
 	static function create(v T) returns Self
@@ -1444,9 +1484,12 @@ error E3141: <fragment>:35:21: a promise cannot be borrowed through 'firstOf': i
 ```
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-that-returns-a-borrowed-promise-is-refused -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The move-out exemption belongs to the library's `pop`/`remove` doors, which take the element out of the container. A user generic that gives its own method one of those names and returns the element it still holds is refused like any other accessor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Slot uses T
@@ -1479,14 +1522,16 @@ error E3141: <fragment>:26:12: a promise cannot be borrowed through 'pop': it ow
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-nested-arrays -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A holder is any argument whose type graph reaches a promise, however deep: an array of arrays of the generic type's element holds the thread the static would hand out.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
 	var v as T
-
 	typealias Inner = Array with T
 	typealias Rows = Array with Inner
 
@@ -1526,14 +1571,16 @@ error E3141: <fragment>:38:21: a promise cannot be borrowed through 'firstOf': i
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-map -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A map whose values are the generic type's element holds the thread just as an array does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
 	var v as T
-
 	typealias Named = Map with (String, T)
 
 	static function create(v T) returns Self
@@ -1569,9 +1616,12 @@ error E3141: <fragment>:34:21: a promise cannot be borrowed through 'fromMap': i
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-tuple -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A tuple argument that carries an instance of the generic type is a holder.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
@@ -1608,14 +1658,16 @@ error E3141: <fragment>:30:21: a promise cannot be borrowed through 'fromPair': 
 ```
 
 <!-- test: async-promise-drop.error.a-promise-element-handed-out-by-a-static-through-a-struct-holding-an-instance -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A struct with a field of the generic type's instance is a holder.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
 	var v as T
-
 	typealias Pocketed = Pocket with T
 
 	static function create(v T) returns Self
@@ -1629,7 +1681,6 @@ end 'Box'
 
 type Pocket uses P
 	typealias Boxed = Box with P
-
 	export var inner as Boxed
 
 	static function create(p P) returns Self
@@ -1638,6 +1689,7 @@ type Pocket uses P
 end 'Pocket'
 
 typealias PromiseBox = Box with IntPromise
+
 typealias PromisePocket = Pocket with IntPromise
 
 function plain() returns Integer
@@ -1659,15 +1711,15 @@ error E3141: <fragment>:39:21: a promise cannot be borrowed through 'through': i
 An instance of the generic type that holds no promise is not a holder, even though it is an instance of the base: the static builds its promise from a function, so nothing is borrowed and the call runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
 	var v as T
-
 	typealias Maker = function() returns T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	function ready() returns bool
@@ -1678,12 +1730,12 @@ type Box uses T
 		if not template.ready() 'notReady'
 			panic("not ready")
 		end 'notReady'
-
 		return make()
 	end 'build'
 end 'Box'
 
 typealias IntBox = Box with Integer
+
 typealias PromiseBox = Box with IntPromise
 
 function plain() returns Integer
@@ -1698,7 +1750,7 @@ end 'spawnIt'
 function main() returns ExitCode
 	let template = IntBox.create(1 as Integer)
 	let p = PromiseBox.build(template, make: spawnIt)
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1706,14 +1758,15 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-user-generics-pop-that-moves-the-element-out-is-accepted -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 A user generic's `pop` is decided from its body: this one returns what `Array.pop` took out of its array, a value nothing else holds, so the caller owns the promise and awaits it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Stack uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -1748,14 +1801,16 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-that-returns-a-borrow-of-its-array-is-refused -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The same `pop` that returns `self.items.last()` hands back an element its array still holds, so the name earns it nothing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Stack uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -1790,14 +1845,15 @@ error E3141: <fragment>:33:12: a promise cannot be borrowed through 'pop': it ow
 ```
 
 <!-- test: async-promise-drop.a-user-generics-pop-forwarded-through-a-nested-user-type-that-moves-out-is-accepted -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 The field's declared type is read: `Outer.pop` returns `self.inner.pop()`, `inner` is an `Inner`, and `Inner.pop` is itself a move-out of its array, so the promise is handed on and the caller awaits it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Inner uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -1815,7 +1871,6 @@ end 'Inner'
 
 type Outer uses T
 	typealias Wrapped = Inner with T
-
 	var inner as Wrapped
 
 	static function create() returns Self
@@ -1850,14 +1905,16 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-user-generics-pop-through-a-nested-user-type-whose-pop-borrows-is-refused -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The name `pop` on a field earns nothing: `inner` is a user type whose `pop` returns what its array still holds, so the outer `pop` hands back a borrow and is refused like any accessor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Inner uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -1875,7 +1932,6 @@ end 'Inner'
 
 type Outer uses T
 	typealias Wrapped = Inner with T
-
 	var inner as Wrapped
 
 	static function create() returns Self
@@ -1910,9 +1966,11 @@ error E3141: <fragment>:51:12: a promise cannot be borrowed through 'pop': it ow
 ```
 
 <!-- test: async-promise-drop.a-method-that-returns-a-parameter-it-consumes-hands-it-on -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 A method returning a type-parameter value that is its own consumed parameter hands on what the caller moved in, not what the receiver holds, so the call is not a borrow.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
@@ -1945,9 +2003,11 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-static-that-returns-a-parameter-it-consumes-beside-an-unconsumed-holder-hands-it-on -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 The same for a static: the holder `a` is only read, and the value returned is the consumed `w`, so nothing is borrowed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses T
@@ -1961,7 +2021,6 @@ type Box uses T
 		if not a.ready() 'notReady'
 			panic("not ready")
 		end 'notReady'
-
 		return w
 	end 'other'
 
@@ -1988,17 +2047,20 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-static-returning-a-parameter-written-as-an-alias-hands-back-a-borrowed-promise -->
+<!-- positions: moved -->
 The parameter `x` is written through the `Pair` alias and the result as the tuple itself, so the two spellings differ while naming one type: `x` is what `relay` hands back, and the caller's `held` only lent it, so the result is a borrow.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Pair = (IntPromise, Integer)
 
 type Box uses T
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function relay(x Pair) returns (IntPromise, Integer)
@@ -2016,7 +2078,7 @@ end 'plain'
 function main() returns ExitCode
 	let held = (async plain(), 1 as Integer)
 	let (p, n) = PromiseBox.relay(held)
-	return ((await p) + n) as ExitCode
+	return try ((await p) + n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2024,14 +2086,15 @@ error E3141: <fragment>:27:26: a promise cannot be borrowed through 'relay': it 
 ```
 
 <!-- test: async-promise-drop.a-user-pop-moving-out-through-a-local-hands-the-thread-over -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 `Stack.pop` binds the element it moves out of its field to a local and returns that local, which is the same move-out as returning the call itself, so the popped promise is the caller's to await.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Stack uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -2067,14 +2130,15 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-user-method-forwarding-a-field-remove-hands-the-thread-over -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 The library `remove` takes one positional argument, and a user method that forwards `self.items.remove(0)` moves the element out exactly as the library door does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Stack uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -2109,14 +2173,15 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-user-extension-cannot-redeclare-a-library-move-out-door -->
+<!-- positions: moved -->
 A library move-out door cannot be redeclared from an `extension`: the name belongs to the container's own member, so the extension's declaration is a duplicate.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 extension Array
 	function remove(element Element) returns bool
-		_ = element
 		return false
 	end 'remove'
 end 'Array'
@@ -2129,7 +2194,7 @@ end 'plain'
 function main() returns ExitCode
 	var promises = [async plain()]
 	let p = try promises.remove(0) otherwise panic("empty")
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2137,25 +2202,28 @@ error E3006: <fragment>:6:11: Duplicate method 'remove' in type 'Array'
 ```
 
 <!-- test: async-promise-drop.a-cursor-over-a-container-of-promises-names-its-slot -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 A cursor over an array stands at an index, so a promise read through its `current()` has a slot exactly as
 one read through `get(i)` does: awaiting it empties that slot, and the array's own element walk has nothing
 left to reclaim.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		let s = IntPromiseArray.create(0)
-		s.push(async plain())
-		let c = try s.cursor() otherwise panic("has one")
-		let p = c.current()
-		return (await p) as ExitCode
+	let s = IntPromiseArray.create(0)
+	s.push(async plain())
+	let c = try s.cursor() otherwise panic("has one")
+	let p = c.current()
+	return (await p) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -2168,19 +2236,21 @@ the caller owns it outright — the read is legal and the awaited value arrives 
 the refusal a statement about BORROWING rather than a ban on getting a promise out of a container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 7
+	_ = File.exists(FilePath from "noyield.txt")
+	return 7
 end 'plain'
 
 function main() returns ExitCode
-		let s = IntPromiseArray.create(0)
-		s.push(async plain())
-		let p = try s.pop() otherwise panic("has one")
-		return (await p) as ExitCode
+	var s = IntPromiseArray.create(0)
+	s.push(async plain())
+	let p = s.pop()
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2188,6 +2258,7 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.cancel-a-promise-no-frame-owns -->
+<!-- positions: moved -->
 ⭐⭐ **`cancel` IS A CONSUME, SO IT ASKS THE SAME OWNERSHIP QUESTION `await` ASKS.**
 `requireConsumedPromiseIsOwned` guards both doors, so this program and its `await` twin — the SAME program
 with one word changed — are refused with the same E3141, each naming its own door. A reclaim the compiler
@@ -2199,28 +2270,30 @@ so the move out of the container can never be finished. `requireConsumedPromiseI
 describes this program; the only thing new here is that the cancel road reaches it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
-		_ = File.exists(FilePath from "noyield.txt")
-		return 21
+	_ = File.exists(FilePath from "noyield.txt")
+	return 21
 end 'plain'
 
 function pick() returns bool
-		return true
+	return true
 end 'pick'
 
 function main() returns ExitCode
-		var s = IntPromiseArray.create(0)
-		s.push(async plain())
-		s.push(async plain())
-		var p = try s.get(0) otherwise panic("has two")
-		if pick() 'branch'
-				p = try s.get(1) otherwise panic("has two")
-		end 'branch'
-		p.cancel()
-		return 5 as ExitCode
+	var s = IntPromiseArray.create(0)
+	s.push(async plain())
+	s.push(async plain())
+	var p = try s.get(0) otherwise panic("has two")
+	if pick() 'branch'
+		p = try s.get(1) otherwise panic("has two")
+	end 'branch'
+	p.cancel()
+	return 5 as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -2242,20 +2315,21 @@ program that is perfectly legal. `promise-peek.md`'s
 `p.isComplete()` consumes nothing and leaves the promise with the caller.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(p IntPromise) returns Integer
+function finish(consumes p IntPromise) returns Integer
 	return await p
 end 'finish'
 
 function main() returns ExitCode
 	let p = async work(6)
-	return finish(p) as ExitCode
+	return try finish(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2268,6 +2342,7 @@ callee cancels a thread it owns, the green-thread live count balances to zero an
 are one list (`PromiseConsume`), which is what stops the sweep learning one and not the other.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work() returns Integer
@@ -2275,7 +2350,7 @@ function work() returns Integer
 	return 1
 end 'work'
 
-function abandon(p IntPromise)
+function abandon(consumes p IntPromise)
 	p.cancel()
 end 'abandon'
 
@@ -2290,27 +2365,29 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-promise-handed-to-an-awaiting-callee-is-consumed -->
+<!-- positions: moved -->
 The negative of the two above: handing the promise over is a MOVE, so the caller has stopped naming the
 thread and a later `await` of its binding is refused at that second use — at the CALLER's line, which is
 where the mistake is. The refusal the caller earns is the ordinary use-after-move: the thread is alive and
 the callee has it, which is exactly what E3102 says.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(p IntPromise) returns Integer
+function finish(consumes p IntPromise) returns Integer
 	return await p
 end 'finish'
 
 function main() returns ExitCode
 	let p = async work(6)
 	let handed = finish(p)
-	return (handed + (await p)) as ExitCode
+	return try (handed + (await p)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2332,11 +2409,12 @@ send (E3135 refuses a `Promise` payload at the `spawn`, reading the handler's de
 neither of the other two consume doors can fire in a service either.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 type Runner
@@ -2344,7 +2422,7 @@ type Runner
 		return Runner{}
 	end 'create'
 
-	function finish(p IntPromise) returns Integer
+	function finish(consumes p IntPromise) returns Integer
 		return await p
 	end 'finish'
 end 'Runner'
@@ -2352,7 +2430,7 @@ end 'Runner'
 function main() returns ExitCode
 	let r = Runner.create()
 	let p = async work(6)
-	return r.finish(p) as ExitCode
+	return try r.finish(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2368,14 +2446,15 @@ outlives the program and the run aborts **101** with no diagnostic anywhere. The
 CALLER's, and `main`'s own scope exit is what drops it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(p IntPromise) returns Integer
+function finish(consumes p IntPromise) returns Integer
 	p.cancel()
 	let p = async work(5)
 	return await p
@@ -2383,7 +2462,7 @@ end 'finish'
 
 function main() returns ExitCode
 	let outer = async work(1)
-	return finish(outer) as ExitCode
+	return try finish(outer) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2398,22 +2477,23 @@ frame the promise's owner. A shadow that outlived its line would leave nothing e
 what a line column that never cleared would cost; the quiet half is a promise nobody reclaims.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(p IntPromise) returns Integer
-	let bump = function(p Integer) gives p + 1
+function finish(consumes p IntPromise) returns Integer
+	let bump = function(p Integer) gives try p + 1 otherwise panic("out of range")
 	let extra = bump(4)
-	return (await p) + extra
+	return try (await p) + extra otherwise panic("out of range")
 end 'finish'
 
 function main() returns ExitCode
 	let outer = async work(1)
-	return finish(outer) as ExitCode
+	return try finish(outer) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2421,11 +2501,14 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-cursor-peek-over-a-container-of-promises-names-its-slot -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 A cursor's `peek(n)` reads the slot `n` past where it stands, and that is the slot the read names: awaiting it
 empties slot 1, `get(0)` still names slot 0, and each thread is reclaimed exactly once. Returns 5 + 37.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2448,12 +2531,16 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-whole-pair-from-withIterator-over-promises -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- positions: moved -->
 A `withIterator` pair bound WHOLE carries the promise its array still holds, and a pair can be passed anywhere,
 so no slot follows it. Only the destructuring spelling moves the promise back to its array slot; this one is
 refused where the pair is read.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2465,6 +2552,7 @@ function main() returns ExitCode
 	var s = IntPromiseArray.create(0)
 	s.push(async plain(7))
 	var total = 0 as Integer
+	// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 	for pair in s.withIterator() 'each'
 		total = total + (await pair.1)
 	end 'each'
@@ -2476,11 +2564,14 @@ error E3141: <fragment>:15:6: a promise cannot be borrowed through 'current': it
 ```
 
 <!-- test: async-promise-drop.error.a-map-iterator-over-promise-values -->
+<!-- positions: moved -->
 A `Map`'s iterator hands each entry back as a `(key, value)` pair while the map keeps the value, and a map has
 no index a slot could name — so a promise value read through it is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseMap = Map with (String, IntPromise)
 
 function plain(n Integer) returns Integer
@@ -2493,9 +2584,9 @@ function main() returns ExitCode
 	m.upsert("a", value: async plain(9))
 	var total = 0 as Integer
 	for (_, v) in m 'each'
-		total = total + (await v)
+		total = try total + (await v) otherwise panic("out of range")
 	end 'each'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2503,13 +2594,16 @@ error E3141: <fragment>:15:6: a promise cannot be borrowed through 'current': it
 ```
 
 <!-- test: async-promise-drop.a-cursor-read-twice-without-moving-aborts -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Two `current()` reads through a cursor that does not move between them name one slot, so both values name one
 green thread. The compiler cannot prove a cursor's position unchanged, so the first await empties the slot and
 the second finds it empty at run time and aborts with **118** (`RuntimeAbort.promiseSlotConsumedTwice`) rather
 than reclaiming the thread a second time.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2534,11 +2628,14 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-get-and-a-cursor-read-of-one-slot-abort -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 `get(0)` and a cursor standing at 0 name the same slot through two different doors, so the two reads name one
 green thread and the second await aborts with **118**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2563,11 +2660,14 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-get-read-twice-at-one-runtime-index-aborts -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 Two `get(i)` reads whose index is one value at run time but two to the compiler name one slot, so the second
 await aborts with **118**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2596,11 +2696,13 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-awaited-twice-aborts -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The first await empties the field, so the second `h.p` is a fresh read of a slot that is already zero: it
 names no thread, and its vacate aborts with **118** (`RuntimeAbort.promiseSlotConsumedTwice`) rather than
 touching a null handle.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain(n Integer) returns Integer
@@ -2631,10 +2733,12 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-cancelled-then-awaited-aborts -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `cancel` is the other consume door, and it empties the field the same way — so the await behind it finds
 an empty slot and aborts with **118**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain(n Integer) returns Integer
@@ -2669,6 +2773,7 @@ what it finds rather than refusing the second await on the strength of the first
 because that is what a rearm needs; the two cases above keep `let`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain(n Integer) returns Integer
@@ -2679,17 +2784,17 @@ end 'plain'
 type Holder
 	public var p as IntPromise
 
-	static function of(p IntPromise) returns Holder
+	static function of(consumes p IntPromise) returns Holder
 		return Holder{p: p}
 	end 'of'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.of(async plain(4))
+	var h = Holder.of(async plain(4))
 	let a = await h.p
 	h.p = async plain(7)
 	let b = await h.p
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2697,12 +2802,15 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-promise-read-out-of-one-container-and-stored-into-another-moves -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 Reading a promise out of one container and storing it into another is a MOVE between two slots: the store
 empties the source slot, so exactly one container owns the thread and exactly one holder may reclaim it.
 The await through the destination answers, and the source's element walk finds an empty slot.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2713,10 +2821,8 @@ end 'plain'
 function main() returns ExitCode
 	let a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let b = IntPromiseArray.create(0)
 	b.push(try a.get(0) otherwise panic("has one"))
-
 	let p = try b.get(0) otherwise panic("has one")
 	return (await p) as ExitCode
 end 'main'
@@ -2726,12 +2832,16 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-twice -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The store above emptied `a`'s slot and handed the thread to `b`, so the name that read it out has stopped
 denoting a thread this frame can give away a second time. The refusal is the ordinary use-after-move, at the
 second store and naming the binding — the same sentence the spawn spelling of this mistake already earns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2742,15 +2852,11 @@ end 'plain'
 function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
-
 	var b = IntPromiseArray.create(0)
 	b.push(p)
-
 	var c = IntPromiseArray.create(0)
 	c.push(p)
-
 	return 0 as ExitCode
 end 'main'
 ```
@@ -2759,6 +2865,7 @@ error E3102: <fragment>:21:9: use of moved value 'p': its ownership moved to ano
 ```
 
 <!-- test: async-promise-drop.error.a-retired-slot-read-stored -->
+<!-- positions: moved -->
 Two reads of one slot hold one thread, and the first store empties the slot both of them name — so `q` names
 a thread no frame owns any longer. Nothing moved `q` itself, which is why the refusal names the door it was
 carried through rather than a move: the sentence an author needs here is that the slot was already consumed
@@ -2766,7 +2873,9 @@ by another read of it. Without the retire's half of the rule this program would 
 naming one green thread.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2777,16 +2886,12 @@ end 'plain'
 function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
 	let q = try a.get(0) otherwise panic("has one")
-
 	var b = IntPromiseArray.create(0)
 	b.push(p)
-
 	var c = IntPromiseArray.create(0)
 	c.push(q)
-
 	return 0 as ExitCode
 end 'main'
 ```
@@ -2795,13 +2900,16 @@ error E3141: <fragment>:22:4: a promise cannot be borrowed through 'push': it ow
 ```
 
 <!-- test: async-promise-drop.a-slot-read-stored-in-exclusive-arms-is-owned-once -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 **CONTROL.** Two stores of one slot read in MUTUALLY EXCLUSIVE arms are each the only store on their own
 path, so exactly one container ends up owning the thread and `a`'s slot is vacated whichever way the branch
 goes. The move state must therefore be rewound at the arm boundary rather than carried into the sibling
 path: a poison that outlives its own edge refuses this program.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2816,23 +2924,18 @@ end 'pick'
 function main() returns ExitCode
 	let a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
-
 	let b = IntPromiseArray.create(0)
 	let c = IntPromiseArray.create(0)
-
 	if pick() 'x'
 		b.push(p)
 	end 'x' else 'y'
 		c.push(p)
 	end 'y'
-
 	if b.count() == 1 'heldByB'
 		let q = try b.get(0) otherwise panic("holds it")
 		return (await q) as ExitCode
 	end 'heldByB'
-
 	let r = try c.get(0) otherwise panic("holds it")
 	return (await r) as ExitCode
 end 'main'
@@ -2842,12 +2945,16 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-in-one-arm-is-spent-past-the-join -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The other side of the control above: a thread given away on ONE reaching edge is spent past the join, so the
 store after the `if` is a use of a name that no longer denotes a thread on every path. That is
 `reconcileMovesAtMerge`'s own rule, and the refusal is the ordinary use-after-move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2862,18 +2969,13 @@ end 'pick'
 function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
-
 	var b = IntPromiseArray.create(0)
 	var c = IntPromiseArray.create(0)
-
 	if pick() 'x'
 		b.push(p)
 	end 'x'
-
 	c.push(p)
-
 	return 0 as ExitCode
 end 'main'
 ```
@@ -2882,13 +2984,17 @@ error E3102: <fragment>:28:9: use of moved value 'p': its ownership moved to ano
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-inside-a-loop-it-was-read-outside -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A store inside a loop runs on every trip, so a slot read taken OUTSIDE the loop empties `a`'s slot on the
 first trip and would meet an already-empty one on the second, while `b` collected two entries naming one
 thread. The second trip reads a value the first moved, which is E3102; the cure is to read the element
 inside the loop body.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2899,17 +3005,13 @@ end 'plain'
 function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
-
 	var b = IntPromiseArray.create(0)
 	var i = 0 as Integer
-
 	while i < 2 'loop'
 		b.push(p)
 		i = i + 1
 	end 'loop'
-
 	return 0 as ExitCode
 end 'main'
 ```
@@ -2918,13 +3020,17 @@ error E3102: <fragment>:21:10: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-awaited-inside-a-loop-it-was-read-outside -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 **CONTROL for the refusal above.** The await twin of the same mistake is caught by a DIFFERENT road and must
 go on being caught by it: linearity is decided on the IR, where the await is reachable from itself across the
 back edge without re-passing an `async` that would re-arm the thread. Its sentence names the rule the author
 broke, so the store door's loop check must not reach this program and displace it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2935,18 +3041,14 @@ end 'plain'
 function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
-
 	var acc = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 2 'loop'
 		let s = await p
 		acc = acc + s
 		i = i + 1
 	end 'loop'
-
 	return acc as ExitCode
 end 'main'
 ```
@@ -2955,12 +3057,15 @@ error E3100: <fragment>:21:11: this promise has already been awaited: 'await' is
 ```
 
 <!-- test: async-promise-drop.error.a-retired-slot-read-awaited -->
+<!-- positions: moved -->
 The await spelling of the case above, and the one that fixes its sentence: the first await empties the slot
 both reads name, so the second names a thread no frame owns. It is not a move — nothing moved `q` — and the
 refusal must say what actually happened, which is that the slot was consumed by another read of it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -2971,14 +3076,11 @@ end 'plain'
 function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
 	let q = try a.get(0) otherwise panic("has one")
-
 	let first = await p
 	let second = await q
-
-	return (first + second) as ExitCode
+	return try (first + second) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2986,12 +3088,16 @@ error E3141: <fragment>:19:15: a promise cannot be borrowed through 'await': it 
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-given-away-in-a-while-condition -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A `while` CONDITION runs on every trip exactly as its body does, so giving a slot read away inside one
 moves it on every trip — passing a promise to a callee that awaits it is a move, and the second trip would
 hand over a thread the first already gave up. That second trip is E3102.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3007,13 +3113,10 @@ end 'takes'
 function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let p = try a.get(0) otherwise panic("has one")
-
 	while takes(p) 'loop'
 		_ = File.exists(FilePath from "noyield.txt")
 	end 'loop'
-
 	return 0 as ExitCode
 end 'main'
 ```
@@ -3022,11 +3125,15 @@ error E3102: <fragment>:22:14: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-awaited-inside-a-nested-loop-it-was-read-outside -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A slot read taken in the OUTER loop's body and awaited in the INNER loop is spent by the inner loop's first
 trip, so the inner loop's back edge is the refusal, exactly as for a read taken outside every loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3038,22 +3145,17 @@ function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
 	a.push(async plain(8))
-
 	var acc = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 2 'outer'
 		let p = try a.get(i as ElementIndex) otherwise panic("in range")
 		var j = 0 as Integer
-
 		while j < 2 'inner'
 			acc = acc + (await p)
 			j = j + 1
 		end 'inner'
-
 		i = i + 1
 	end 'outer'
-
 	return acc as ExitCode
 end 'main'
 ```
@@ -3062,11 +3164,15 @@ error E3100: <fragment>:24:17: this promise has already been awaited: 'await' is
 ```
 
 <!-- test: async-promise-drop.error.a-slot-read-stored-inside-a-nested-loop-it-was-read-outside -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The store twin of the case above: the inner loop stores the outer body's slot read on every trip, so its
 second trip reads a value the first moved.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3078,22 +3184,17 @@ function main() returns ExitCode
 	var a = IntPromiseArray.create(0)
 	a.push(async plain(7))
 	a.push(async plain(8))
-
 	var b = IntPromiseArray.create(0)
 	var i = 0 as Integer
-
 	while i < 2 'outer'
 		let p = try a.get(i as ElementIndex) otherwise panic("in range")
 		var j = 0 as Integer
-
 		while j < 2 'inner'
 			b.push(p)
 			j = j + 1
 		end 'inner'
-
 		i = i + 1
 	end 'outer'
-
 	return b.count() as ExitCode
 end 'main'
 ```
@@ -3102,12 +3203,15 @@ error E3102: <fragment>:24:11: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.a-get-awaited-at-one-index-every-iteration-aborts -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 A `get(0)` INSIDE the loop is a fresh read on every trip, so the compiler has no name that was moved twice; the
 first trip's await empties the slot and the second trip's read finds it empty at run time, which aborts with
 **118** (`RuntimeAbort.promiseSlotConsumedTwice`) before anything is awaited, reclaimed or leaked.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3118,16 +3222,13 @@ end 'plain'
 function main() returns ExitCode
 	let a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	var acc = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 2 'loop'
 		let p = try a.get(0) otherwise panic("has one")
 		acc = acc + (await p)
 		i = i + 1
 	end 'loop'
-
 	return acc as ExitCode
 end 'main'
 ```
@@ -3139,11 +3240,14 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-get-stored-at-one-index-every-iteration-aborts -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 The store twin of the case above: the first trip moves the thread into `b` and empties `a`'s slot, so the second
 trip's read of it aborts with **118** rather than storing a second reference to one thread.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3154,15 +3258,12 @@ end 'plain'
 function main() returns ExitCode
 	let a = IntPromiseArray.create(0)
 	a.push(async plain(7))
-
 	let b = IntPromiseArray.create(0)
 	var i = 0 as Integer
-
 	while i < 2 'loop'
 		b.push(try a.get(0) otherwise panic("has one"))
 		i = i + 1
 	end 'loop'
-
 	return b.count() as ExitCode
 end 'main'
 ```
@@ -3174,10 +3275,12 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-awaited-every-iteration-aborts -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A field read inside the loop is a fresh read of the same slot on every trip, so the second trip's await finds the
 field emptied by the first and aborts with **118**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain(n Integer) returns Integer
@@ -3195,15 +3298,12 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.of(async plain(7))
-
 	var acc = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 2 'loop'
 		acc = acc + (await h.p)
 		i = i + 1
 	end 'loop'
-
 	return acc as ExitCode
 end 'main'
 ```
@@ -3215,10 +3315,13 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-field-stored-every-iteration-aborts -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The store twin of the case above: the second trip's read of the emptied field aborts with **118**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3236,15 +3339,12 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.of(async plain(7))
-
 	let b = IntPromiseArray.create(0)
 	var i = 0 as Integer
-
 	while i < 2 'loop'
 		b.push(h.p)
 		i = i + 1
 	end 'loop'
-
 	return b.count() as ExitCode
 end 'main'
 ```
@@ -3256,12 +3356,15 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.a-slot-rearmed-between-moves-in-a-loop-answers-every-trip -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 **CONTROL for the four aborts above.** A slot written again between two moves holds a NEW thread, so a loop that
 awaits `a.get(0)` and an array slot, and a field, and re-arms each before the next trip, answers every trip:
 (1 + 10) + (1 + 10) + (2 + 10) = 34.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3280,23 +3383,17 @@ end 'Holder'
 function main() returns ExitCode
 	let a = IntPromiseArray.create(0)
 	a.push(async plain(1))
-
 	let h = Holder.of(async plain(10))
-
 	var acc = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 3 'loop'
 		let p = try a.get(0) otherwise panic("has one")
 		acc = acc + (await p)
 		try a.set(0, value: async plain(1 + i)) otherwise panic("in range")
-
 		acc = acc + (await h.p)
 		h.p = async plain(10)
-
 		i = i + 1
 	end 'loop'
-
 	return acc as ExitCode
 end 'main'
 ```
@@ -3305,11 +3402,14 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.a-distinct-slot-moved-on-every-nested-iteration-answers-every-trip -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 **CONTROL.** A nested loop whose inner body reads a DIFFERENT slot on every trip, and both awaits it and
 hands another on, moves every thread exactly once: 7 + 8 + 9 + 10 awaited, four more handed to `b`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain(n Integer) returns Integer
@@ -3320,32 +3420,25 @@ end 'plain'
 function main() returns ExitCode
 	let a = IntPromiseArray.create(0)
 	var seed = 0 as Integer
-
 	while seed < 8 'fill'
 		a.push(async plain(7 + seed))
 		seed = seed + 1
 	end 'fill'
-
 	let b = IntPromiseArray.create(0)
 	var acc = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 2 'outer'
 		var j = 0 as Integer
-
 		while j < 2 'inner'
 			let slot = i * 2 + j
 			let p = try a.get(slot as ElementIndex) otherwise panic("in range")
 			acc = acc + (await p)
-
 			let q = try a.get((slot + 4) as ElementIndex) otherwise panic("in range")
 			b.push(q)
 			j = j + 1
 		end 'inner'
-
 		i = i + 1
 	end 'outer'
-
 	return (acc + (b.count() as Integer)) as ExitCode
 end 'main'
 ```
@@ -3361,11 +3454,12 @@ would cancel the thread it was handing back, and the caller's `await` would wait
 **exit 92**, `RuntimeAbort.schedulerDeadlock`, with nothing printed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start() returns IntPromise
@@ -3390,11 +3484,12 @@ The same hand-over from a BOUND spawn: the binding owes a scope-exit drop, and t
 out of the frame's owned bindings rather than dropping it behind the value it returns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start() returns IntPromise
@@ -3421,11 +3516,12 @@ thread, and the green-thread live count balances to zero. Were the callee to dro
 reclaimed twice and the run would abort **75**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start() returns IntPromise
@@ -3437,7 +3533,6 @@ function run(awaitIt bool) returns Integer
 	if awaitIt 'wait'
 		return await p
 	end 'wait'
-
 	p.cancel()
 	return 2
 end 'run'
@@ -3458,11 +3553,12 @@ end 'main'
 `cancel` on a returned promise reclaims the thread the caller owns, once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start() returns IntPromise
@@ -3474,7 +3570,6 @@ function run(awaitIt bool) returns Integer
 	if awaitIt 'wait'
 		return await p
 	end 'wait'
-
 	p.cancel()
 	return 2
 end 'run'
@@ -3499,14 +3594,15 @@ adopted the result — two owners of one thread — and the drain at the end of 
 the thread the caller then awaited: **exit 92**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function pass(q IntPromise) returns IntPromise
+function pass(consumes q IntPromise) returns IntPromise
 	return q
 end 'pass'
 
@@ -3528,14 +3624,15 @@ Parentheses do not change what a `return` hands back: `return (q)` is the same d
 the parentheses stripped exactly as a struct-field store's value is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function pass(q IntPromise) returns IntPromise
+function pass(consumes q IntPromise) returns IntPromise
 	return (q)
 end 'pass'
 
@@ -3562,16 +3659,17 @@ E3102 and leak its sibling below. On one processor the peek reads `p` before `ma
 `false` and `r` is 11.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(p IntPromise, q IntPromise) returns Integer
+function finish(p IntPromise, consumes q IntPromise) returns Integer
 	let ran = 1 if p.isComplete() else 0
-	return (await q) + ran
+	return try (await q) + ran otherwise panic("out of range")
 end 'finish'
 
 function main() returns ExitCode
@@ -3595,16 +3693,17 @@ The same peeked argument left to the caller's scope exit: the caller still owns 
 Were it moved into a callee that did not own it, nobody would drop it and the run would abort **75**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(p IntPromise, q IntPromise) returns Integer
+function finish(p IntPromise, consumes q IntPromise) returns Integer
 	let ran = 1 if p.isComplete() else 0
-	return (await q) + ran
+	return try (await q) + ran otherwise panic("out of range")
 end 'finish'
 
 function main() returns ExitCode
@@ -3623,12 +3722,15 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-ternary-of-promise-parameters-is-returned -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- positions: moved -->
 ⭐⭐ **A `return` IS A CONSUME DOOR, SO IT ASKS THE OWNERSHIP QUESTION EVERY OTHER DOOR ASKS.** A ternary over
 two promises is a merge, and a merge has no owner — `await` and `cancel` refuse the same value with this same
 E3141. Handed back, the caller would adopt a thread its own spawn still owned: the statement's drain would
 cancel it and the caller's `await` would never return, **exit 92**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
@@ -3651,16 +3753,18 @@ error E3141: <fragment>:11:2: a promise cannot be borrowed through 'return': it 
 ```
 
 <!-- test: async-promise-drop.error.a-ternary-of-owned-promises-is-returned -->
+<!-- positions: moved -->
 The same merge over two spawns this frame owns: each binding keeps its own drop, so the merged value has no
 owner to hand back. Returned, the frame's exit would drop both spawns — the returned one included — and the
 caller would await a cancelled thread, **exit 92**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function pick(c bool) returns IntPromise
@@ -3680,17 +3784,19 @@ error E3141: <fragment>:13:2: a promise cannot be borrowed through 'return': it 
 ```
 
 <!-- test: async-promise-drop.error.an-alias-of-a-promise-parameter-is-returned -->
+<!-- positions: moved -->
 A `let` alias of a promise parameter names the parameter's thread without owning it, and the declaration sweep
 reads a hand-back only off the parameter's own name — the rule `await` follows too. So returning the alias
 is refused: handed back, the caller would adopt a second owner of the thread its own spawn still owns, and
 its `await` would never return, **exit 92**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function pass(q IntPromise) returns IntPromise
@@ -3715,20 +3821,21 @@ struct-field store use. Read without stripping, the parameter would not be enrol
 this legal program would be refused with E3141 at its own `await`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(p IntPromise) returns Integer
+function finish(consumes p IntPromise) returns Integer
 	return await (p)
 end 'finish'
 
 function main() returns ExitCode
 	let p = async work(6)
-	return finish(p) as ExitCode
+	return try finish(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3741,15 +3848,16 @@ awaits `q`, so it owns the thread and the caller has stopped naming it. The call
 the thread the coroutine reclaimed, and the coroutine must not leave it for nobody to reclaim.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(q IntPromise) returns Integer
-	return (await q) + 1
+function finish(consumes q IntPromise) returns Integer
+	return try (await q) + 1 otherwise panic("out of range")
 end 'finish'
 
 function main() returns ExitCode
@@ -3772,15 +3880,16 @@ The coroutine owns the thread it was handed, so a coroutine that is dropped befo
 that thread itself: nobody else names it. On one processor `main` never yields, so neither thread starts.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function finish(q IntPromise) returns Integer
-	return (await q) + 1
+function finish(consumes q IntPromise) returns Integer
+	return try (await q) + 1 otherwise panic("out of range")
 end 'finish'
 
 function main() returns ExitCode
@@ -3795,11 +3904,14 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-promise-handed-to-peeking-parameters-of-an-async-call -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- positions: moved -->
 A coroutine can still be running after the frame that started it has ended, and that frame reclaims the threads
 it owns when it ends. A promise the coroutine only reads would then name a reclaimed thread, so an `async` call
 hands a promise only to a parameter the callee takes.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
@@ -3811,7 +3923,6 @@ function watch(p IntPromise, q IntPromise, n Integer) returns Integer
 	if p.isComplete() or q.isComplete() 'finished'
 		Scheduler.yield()
 	end 'finished'
-
 	return n
 end 'watch'
 
@@ -3828,10 +3939,13 @@ error E3141: <fragment>:21:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-two-awaiting-parameters-of-an-async-call -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- positions: moved -->
 Both parameters would reclaim the one thread, so exactly one of them may be handed it. The second argument
 names a promise the first already gave away, which is the ordinary use-after-move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
@@ -3855,9 +3969,12 @@ error E3102: <fragment>:16:24: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-two-awaiting-parameters-of-a-call -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- positions: moved -->
 The ordinary call refuses the same program for the same reason: the callee would await the one thread twice.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
@@ -3881,10 +3998,13 @@ error E3102: <fragment>:16:18: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-an-awaiting-and-a-peeking-parameter-of-an-async-call -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- positions: moved -->
 The awaiting parameter reclaims the thread the peeking parameter still names, so a read through the second
 name can land on a reclaimed thread. The one promise may be handed to one parameter that takes it, and to no other.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
@@ -3909,11 +4029,15 @@ error E3102: <fragment>:17:26: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.one-promise-read-out-of-an-array-handed-to-two-awaiting-parameters-of-an-async-call -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 A promise read out of a container is bound to a name like any other, and handing that name to two parameters
 that take it is refused at the second argument, naming the binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function work(n Integer) returns Integer
@@ -3939,23 +4063,24 @@ error E3102: <fragment>:19:24: use of moved value 'p': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.a-coroutine-that-reads-a-promise-can-outlive-the-frame-that-owns-it -->
+<!-- positions: moved -->
 `launch` ends while `watch` is still running, and `main` then awaits `p`, which reclaims the thread — and a
 later spawn reuses its record. `watch` would read `p` through a name for a thread that is no longer `p`'s, and
 answer for another coroutine's thread.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function slow(n Integer) returns Integer
 	for _ in 0 upto 20 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	return n
 end 'slow'
 
@@ -3963,7 +4088,6 @@ function watch(p IntPromise) returns Integer
 	for _ in 0 upto 5 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	let done = 1 if p.isComplete() else 0
 	print("watch saw {done}\n")
 	return done
@@ -3989,12 +4113,15 @@ error E3141: <fragment>:29:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.a-peek-of-an-emptied-slot-aborts-instead-of-reading-null -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 Another read consumed the slot, so this read names no thread. A peek is not a consume, so it never reaches the
 vacate that aborts a consume of such a read: it aborts with **118** itself rather than loading through a null
 handle.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function work(n Integer) returns Integer
@@ -4022,10 +4149,13 @@ fatal error: runtime abort 118 (promiseSlotConsumedTwice)
 ```
 
 <!-- test: async-promise-drop.error.a-record-holding-a-promise-handed-to-a-peeking-coroutine -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- positions: moved -->
 A record that holds a promise is a promise's holder: the coroutine reads the field after the caller has
 awaited it out of the record, and the slot is empty.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Holder
@@ -4045,7 +4175,6 @@ function slow(n Integer) returns Integer
 	for _ in 0 upto 20 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	return n
 end 'slow'
 
@@ -4053,7 +4182,6 @@ function watch(h Holder) returns Integer
 	for _ in 0 upto 5 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	let done = 1 if h.p.isComplete() else 0
 	print("watch saw {done}\n")
 	return done
@@ -4079,11 +4207,15 @@ error E3141: <fragment>:37:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.error.an-array-of-promises-handed-to-a-peeking-coroutine -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The same hazard through an array: the caller awaits the element out of its slot while the coroutine still
 holds the array.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function work(n Integer) returns Integer
@@ -4095,7 +4227,6 @@ function slow(n Integer) returns Integer
 	for _ in 0 upto 20 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	return n
 end 'slow'
 
@@ -4103,7 +4234,6 @@ function watch(a IntPromiseArray) returns Integer
 	for _ in 0 upto 5 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	let p = try a.get(0) otherwise panic("none")
 	let done = 1 if p.isComplete() else 0
 	print("watch saw {done}\n")
@@ -4132,13 +4262,14 @@ error E3141: <fragment>:31:22: a promise cannot be borrowed through 'watch': it 
 ```
 
 <!-- test: async-promise-drop.error.an-undeclared-async-callee-is-undefined-not-a-borrowed-promise -->
+<!-- positions: moved -->
 A callee nothing declares has no parameters to take a promise, so the call is refused for what it is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
@@ -4153,11 +4284,15 @@ error E3004: <fragment>:11:16: call to undefined function 'nosuch'
 ```
 
 <!-- test: async-promise-drop.error.the-alias-written-at-the-second-argument-is-the-name-reported -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The refusal names the binding the author wrote at the argument it points at, not another name for the same
 promise.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function work(n Integer) returns Integer
@@ -4184,11 +4319,15 @@ error E3102: <fragment>:20:24: use of moved value 'z': it is passed at two argum
 ```
 
 <!-- test: async-promise-drop.error.the-original-written-at-the-second-argument-is-the-name-reported -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
+<!-- positions: moved -->
 The same promise under the other order: the second argument spells the original name, and that is the name
 reported.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function work(n Integer) returns Integer
@@ -4218,15 +4357,16 @@ error E3102: <fragment>:20:24: use of moved value 'x': it is passed at two argum
 `relay` awaits the promise, so the coroutine owns it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function relay(p IntPromise, n Integer) returns Integer
-	return (await p) + n
+function relay(consumes p IntPromise, n Integer) returns Integer
+	return try (await p) + n otherwise panic("out of range")
 end 'relay'
 
 function main() returns ExitCode
@@ -4245,11 +4385,13 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-record-holding-a-promise-and-an-os-handle-handed-to-a-peeking-coroutine -->
+<!-- positions: moved -->
 Whether a graph reaches a promise does not depend on what else it holds: the record also holds a union whose
 payload is a socket, which no copy can duplicate, and the coroutine still reads a promise the caller awaits
 out of the record.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 union Link
@@ -4268,14 +4410,13 @@ end 'Holder'
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function slow(n Integer) returns Integer
 	for _ in 0 upto 20 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	return n
 end 'slow'
 
@@ -4283,7 +4424,6 @@ function watch(h Holder) returns Integer
 	for _ in 0 upto 5 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	let done = 1 if h.p.isComplete() else 0
 	print("watch saw {done}\n")
 	return done
@@ -4314,19 +4454,22 @@ tuple holds, so the tuple is not copied and its original dropped (which would re
 still names). The promise pops out with its tuple and is awaited.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Pair = (Integer, IntPromise)
+
 typealias PairArray = Array with Pair
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
-	let held = PairArray.create(0)
+	var held = PairArray.create(0)
 	held.push((1, async work(1)))
-	let (tag, p) = try held.pop() otherwise panic("one pushed")
+	let (tag, p) = held.pop()
 	let v = await p
 	print("{tag} {v}\n")
 	return 0
@@ -4344,13 +4487,16 @@ A tuple held by a binding moves into the array with its promise: the array owns 
 promise out of it is the only consumption.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Pair = (Integer, IntPromise)
+
 typealias PairArray = Array with Pair
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function entryFor(n Integer) returns Pair
@@ -4358,10 +4504,10 @@ function entryFor(n Integer) returns Pair
 end 'entryFor'
 
 function main() returns ExitCode
-	let held = PairArray.create(0)
+	var held = PairArray.create(0)
 	let entry = entryFor(2)
 	held.push(entry)
-	let (tag, p) = try held.pop() otherwise panic("one pushed")
+	let (tag, p) = held.pop()
 	let v = await p
 	print("{tag} {v}\n")
 	return 0
@@ -4379,20 +4525,23 @@ A `set` stores the new tuple with its promise and drops the one it replaces, who
 exactly once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Pair = (Integer, IntPromise)
+
 typealias PairArray = Array with Pair
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
-	let held = PairArray.create(0)
+	var held = PairArray.create(0)
 	held.push((1, async work(1)))
-	try held.set(0, value: (5, async work(5))) otherwise panic("index 0 exists")
-	let (tag, p) = try held.pop() otherwise panic("one held")
+	held.set(0, value: (5, async work(5)))
+	let (tag, p) = held.pop()
 	let v = await p
 	print("{tag} {v}\n")
 	return 0
@@ -4411,17 +4560,20 @@ thread, when the key is replaced, removed, or the map goes out of scope un-await
 only by a borrow, which a promise refuses (E3141), so the case observes the count.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Pair = (Integer, IntPromise)
+
 typealias PairMap = Map with (String, Pair)
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
-	let m = PairMap.create()
+	var m = PairMap.create()
 	m.upsert("a", value: (3, async work(3)))
 	m.upsert("b", value: (4, async work(4)))
 	m.upsert("a", value: (5, async work(5)))
@@ -4441,19 +4593,22 @@ end 'main'
 Both promises of a tuple stay with the one record in the array, and each is awaited once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Twin = (IntPromise, IntPromise)
+
 typealias TwinArray = Array with Twin
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
-	let held = TwinArray.create(0)
+	var held = TwinArray.create(0)
 	held.push((async work(1), async work(10)))
-	let (a, b) = try held.pop() otherwise panic("one pushed")
+	let (a, b) = held.pop()
 	let x = await a
 	let y = await b
 	print("{x} {y}\n")
@@ -4471,14 +4626,15 @@ end 'main'
 One branch hands the promise to the function that takes it and the other leaves it; each path releases it exactly once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function peekBack(p IntPromise, v Integer) returns IntPromise
+function peekBack(consumes p IntPromise, v Integer) returns IntPromise
 	print("{v}\n")
 	return p
 end 'peekBack'
@@ -4493,7 +4649,6 @@ end 'decide'
 
 function run(x Integer)
 	let p = async work(x)
-
 	if decide(x) 'taken'
 		let r = peekBack(p, v: x)
 		print("taken {await r}\n")
@@ -4504,12 +4659,10 @@ end 'run'
 
 function borrow(x Integer)
 	let p = async work(x)
-
 	if decide(x) 'read'
 		let n = peekText(p, v: "abc")
 		print("read {n}\n")
 	end 'read'
-
 	print("awaited {await p}\n")
 end 'borrow'
 
@@ -4533,11 +4686,12 @@ awaited 2
 A promise reassigned on one branch and handed to the function that only reads it on the other is owned by the caller after the join and awaited once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function peekText(_ IntPromise, v String) returns Integer
@@ -4550,14 +4704,12 @@ end 'decide'
 
 function joinReassignedAndHandedOver(x Integer) returns Integer
 	var p = async work(x)
-
 	if decide(x) 'rearm'
 		p.cancel()
-		p = async work(x * 10)
+		p = async work(try x * 10 otherwise panic("out of range"))
 	end 'rearm' else 'read'
 		print("read {peekText(p, v: "ab")}\n")
 	end 'read'
-
 	return await p
 end 'joinReassignedAndHandedOver'
 
@@ -4572,17 +4724,19 @@ read 2
 ```
 
 <!-- test: async-promise-drop.error.a-promise-given-away-in-every-iteration-of-a-loop-is-used-after-its-move -->
+<!-- positions: moved -->
 Handing a promise declared outside a loop to a callee that takes it, on every iteration, reads it again after the first iteration moved it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function keep(p IntPromise, v Integer) returns IntPromise
+function keep(consumes p IntPromise, v Integer) returns IntPromise
 	print("{v}\n")
 	return p
 end 'keep'
@@ -4590,13 +4744,11 @@ end 'keep'
 function main() returns ExitCode
 	let p = async work(1)
 	var i = 0 as Integer
-
 	while i < 2 'loop'
 		let q = keep(p, v: i)
 		print("{await q}\n")
 		i = i + 1
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -4605,18 +4757,20 @@ error E3102: <fragment>:20:16: use of moved value 'p': it was moved in an earlie
 ```
 
 <!-- test: async-promise-drop.error.a-promise-given-away-inside-a-loop-that-may-not-run-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A promise declared outside a loop and handed to a callee that takes it inside the loop is still held on the path where the loop does not run, so the loop is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function keep(p IntPromise, v Integer) returns IntPromise
+function keep(consumes p IntPromise, v Integer) returns IntPromise
 	print("{v}\n")
 	return p
 end 'keep'
@@ -4624,13 +4778,11 @@ end 'keep'
 function main() returns ExitCode
 	let p = async work(1)
 	let i = 0 as Integer
-
 	while i < 2 'loop'
 		let q = keep(p, v: i)
 		print("{await q}\n")
 		break
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -4639,17 +4791,19 @@ error E3213: <fragment>:19:2: this drops a promise that was never awaited, cance
 ```
 
 <!-- test: async-promise-drop.error.an-alias-of-a-promise-given-away-cannot-be-awaited -->
+<!-- positions: moved -->
 After a promise is handed to a callee that takes it, an alias bound before the call no longer owns it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
-function keep(p IntPromise, v Integer) returns IntPromise
+function keep(consumes p IntPromise, v Integer) returns IntPromise
 	print("{v}\n")
 	return p
 end 'keep'

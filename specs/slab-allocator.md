@@ -103,12 +103,15 @@ that checked each buffer immediately would read the right bytes back before the 
 overwrites them had been allocated.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Len = int(0 to 4096)
 
 function build(n Len) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(n as ElementIndex)
 	for i in 0 upto n 'fill'
 		b.push(((i + n) mod 251) as Byte)
@@ -117,11 +120,10 @@ function build(n Len) returns ByteArray
 end 'build'
 
 function main() returns ExitCode
-	let bufs = Bufs.create(0)
+	var bufs = Bufs.create(0)
 	for n in 1 upto 261 'alloc'
 		bufs.push(build(n as Len))
 	end 'alloc'
-
 	var bad = 0 as FullRangeInt
 	for n in 1 upto 261 'check'
 		let b = try bufs.get(n - 1) otherwise return 1
@@ -135,7 +137,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
@@ -158,12 +159,15 @@ of the next chunk), and if the refill installed a span without resetting its cur
 would hand out the first one's slots.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Index = int(0 to 65536)
 
 function build(seed Index) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(24)
 	for i in 0 upto 24 'fill'
 		b.push(((seed + i) mod 251) as Byte)
@@ -172,11 +176,10 @@ function build(seed Index) returns ByteArray
 end 'build'
 
 function main() returns ExitCode
-	let bufs = Bufs.create(0)
+	var bufs = Bufs.create(0)
 	for k in 0 upto 3000 'alloc'
 		bufs.push(build(k as Index))
 	end 'alloc'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 3000 'check'
 		let b = try bufs.get(k) otherwise return 1
@@ -187,7 +190,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
@@ -216,16 +218,17 @@ offset instead leaves every case in this file passing.) It is live on
 a `munmap` lane, and inert again on wasm, where `osFreePages` emits nothing at all.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Round = int(0 to 255)
 
 function roundTrip(r Round) returns Integer
-	let big = ByteArray.create(0)
+	var big = ByteArray.create(0)
 	big.reserve(300000)
 	for i in 0 upto 512 'fill'
 		big.push(((r + i) mod 251) as Byte)
 	end 'fill'
-
 	var wrong = 0 as Integer
 	for i in 0 upto 512 'check'
 		let got = try big.get(i) otherwise return 1
@@ -239,14 +242,14 @@ end 'roundTrip'
 function main() returns ExitCode
 	var bad = 0 as Integer
 	for r in 0 upto 64 'rounds'
-		bad = bad + roundTrip(r as Round)
+		bad = try bad + roundTrip(r as Round) otherwise panic("out of range")
 	end 'rounds'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -263,12 +266,15 @@ and every one is read back after all 40 exist.
 mapping's own prefix, so there is no table to fill and no number of live mappings that is too many.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Index = int(0 to 255)
 
 function build(k Index) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve((280000 + k * 4096) as ElementIndex)
 	for i in 0 upto 64 'fill'
 		b.push(((k * 7 + i) mod 251) as Byte)
@@ -277,11 +283,10 @@ function build(k Index) returns ByteArray
 end 'build'
 
 function main() returns ExitCode
-	let bufs = Bufs.create(0)
+	var bufs = Bufs.create(0)
 	for k in 0 upto 40 'alloc'
 		bufs.push(build(k as Index))
 	end 'alloc'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 40 'check'
 		let b = try bufs.get(k) otherwise return 1
@@ -292,7 +297,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
@@ -304,6 +308,7 @@ end 'main'
 ```
 
 <!-- test: slab-allocator.a-fresh-slot-reads-zero -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 **THE ZEROING CONTRACT.** The allocator hands back memory that is always zero, and the bump region is
 what makes that free: a slot that has never been handed out still holds the zeroes the OS gave the
@@ -316,6 +321,7 @@ free list this design deliberately does not build), because that writes a pointe
 of every slot.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function dirty()
@@ -345,12 +351,12 @@ function main() returns ExitCode
 	for _ in 0 upto 8 'rounds'
 		dirty()
 	end 'rounds'
-
 	if countNonZero() != 0 'dirtySlot'
 		return 3
 	end 'dirtySlot'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -365,12 +371,15 @@ slot handed out twice, corrupts a survivor rather than the object being realloca
 exactly why the survivors are what this case reads.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Len = int(0 to 4096)
 
 function build(n Len, seed Len) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(n as ElementIndex)
 	for i in 0 upto n 'fill'
 		b.push(((i + seed) mod 251) as Byte)
@@ -379,7 +388,7 @@ function build(n Len, seed Len) returns ByteArray
 end 'build'
 
 function verify(b ByteArray, n Len, seed Len) returns Integer
-	if (b.count() as Len) != n 'length'
+	if (try b.count() as Len otherwise panic("out of range")) != n 'length'
 		return 1
 	end 'length'
 	var wrong = 0 as Integer
@@ -393,31 +402,29 @@ function verify(b ByteArray, n Len, seed Len) returns Integer
 end 'verify'
 
 function main() returns ExitCode
-	let keep = Bufs.create(0)
+	var keep = Bufs.create(0)
 	for k in 0 upto 120 'survivors'
 		keep.push(build((k + 8) as Len, seed: k as Len))
 	end 'survivors'
-
 	// Four waves of churn. Each wave builds and drops its own population, so the slots it takes come
 	// from — and go back to — the same spans and buckets the survivors were cut from.
 	for wave in 0 upto 4 'waves'
-		let churn = Bufs.create(0)
+		var churn = Bufs.create(0)
 		for k in 0 upto 200 'build'
 			churn.push(build(((k mod 97) + wave * 13 + 1) as Len, seed: (k + wave) as Len))
 		end 'build'
 	end 'waves'
-
 	var bad = 0 as Integer
 	for k in 0 upto 120 'check'
 		let b = try keep.get(k) otherwise return 1
-		bad = bad + verify(b, n: (k + 8) as Len, seed: k as Len)
+		bad = try bad + verify(b, n: (k + 8) as Len, seed: k as Len) otherwise panic("out of range")
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -425,6 +432,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: slab-allocator.empty-buffers-go-back-to-their-span -->
+<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
 **THE SPAN FREE LIST, AT THE SMALLEST BOX THERE IS.** An EMPTY element buffer is a box with a ZERO
 payload — 16 bytes of header and nothing else — so it lands in the smallest class a box reaches, and its
 death pushes that slot back onto its span's free list. Two thousand of them are built and dropped
@@ -445,8 +453,11 @@ into, freed when the first push reallocates it — which is exactly what a progr
 or a String from empty does.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Len = int(0 to 256)
 
 function emptyThenGrow(n Len) returns ByteArray
@@ -462,12 +473,10 @@ function main() returns ExitCode
 	for k in 0 upto 40 'survivors'
 		keep.push(emptyThenGrow((k + 1) as Len))
 	end 'survivors'
-
 	for _ in 0 upto 2000 'churn'
 		let scratch = b"".clone()
 		scratch.push(1)
 	end 'churn'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 40 'check'
 		let b = try keep.get(k) otherwise return 1
@@ -482,7 +491,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
@@ -494,6 +502,7 @@ end 'main'
 ```
 
 <!-- test: slab-allocator.the-header-decides-which-side-of-the-os-direct-boundary-a-box-lands -->
+<!-- native: its interpreted run takes 7.1 s, beyond the 2 s the gate may spend on one test -->
 **THE ROUTING BOUNDARY, AND THE 16 BYTES THAT DECIDE IT.** `__slab_alloc` serves a request of at
 most `SlabMaxSmallSize` (32,768) out of a span and gives anything larger its own mapping.
 `__mm_alloc` asks for the WHOLE box, so the boundary in USER terms sits 16 bytes lower: a 32,752-byte
@@ -510,16 +519,21 @@ of that buffer lands in the following slot, which is its neighbour in this sweep
 of every buffer only after all 26 exist is what makes that visible.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Len = int(0 to 65536)
 
 let FirstLen = 32700
+
 let LenStep = 4
+
 let SweepCount = 26
 
 function build(n Len) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(n as ElementIndex)
 	for i in 0 upto n 'fill'
 		b.push(((i + n) mod 251) as Byte)
@@ -528,11 +542,10 @@ function build(n Len) returns ByteArray
 end 'build'
 
 function sweep() returns Integer
-	let bufs = Bufs.create(0)
+	var bufs = Bufs.create(0)
 	for k in 0 upto SweepCount 'alloc'
 		bufs.push(build((FirstLen + k * LenStep) as Len))
 	end 'alloc'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto SweepCount 'check'
 		let n = FirstLen + k * LenStep
@@ -554,7 +567,6 @@ function main() returns ExitCode
 	if sweep() != 0 'firstRound'
 		return 3
 	end 'firstRound'
-
 	// The first sweep's buffers are all dead by now, so this one re-asks for the same sizes with both
 	// free routes already run — a span slot recycled, a mapping unmapped and re-mapped.
 	if sweep() != 0 'secondRound'
@@ -562,6 +574,7 @@ function main() returns ExitCode
 	end 'secondRound'
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -580,12 +593,15 @@ The sizes sweep the top of the ladder (roughly 9 KB to 30 KB, still below the 32
 boundary), so between them they take spans of one, two, three, five, seven and ten chunks.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Len = int(0 to 65536)
 
 function build(n Len, seed Len) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(n as ElementIndex)
 	for i in 0 upto 32 'fill'
 		b.push(((i + seed) mod 251) as Byte)
@@ -594,11 +610,10 @@ function build(n Len, seed Len) returns ByteArray
 end 'build'
 
 function main() returns ExitCode
-	let bufs = Bufs.create(0)
+	var bufs = Bufs.create(0)
 	for k in 0 upto 96 'alloc'
 		bufs.push(build((9000 + k * 220) as Len, seed: k as Len))
 	end 'alloc'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 96 'check'
 		let b = try bufs.get(k) otherwise return 1
@@ -609,7 +624,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
@@ -632,12 +646,15 @@ chunk.
 REUSE has no producer to drive it — see *What these cases cannot observe* above.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Len = int(0 to 65536)
 
 function build(n Len, seed Len) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(n as ElementIndex)
 	for i in 0 upto 16 'fill'
 		b.push(((i + seed) mod 251) as Byte)
@@ -646,14 +663,13 @@ function build(n Len, seed Len) returns ByteArray
 end 'build'
 
 function main() returns ExitCode
-	let bufs = Bufs.create(0)
+	var bufs = Bufs.create(0)
 	// Sixteen sizes spread across the ladder, forty spans' worth of each: the arena serves a run per
 	// span, and the runs are of sixteen different lengths.
 	for k in 0 upto 640 'alloc'
 		let size = (1000 + (k mod 16) * 1800) as Len
 		bufs.push(build(size, seed: k as Len))
 	end 'alloc'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 640 'check'
 		let b = try bufs.get(k) otherwise return 1
@@ -664,7 +680,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'

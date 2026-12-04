@@ -12,16 +12,18 @@ category: type-system
 ### Generic module with merge extension
 
 <!-- test: generic-module-merge -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Count = int(0 to u64.max) implements ElementIndex
+
 typealias Integer = int(i64.min to i64.max)
 
 interface Mergeable uses Func
 	function itemCount() returns Count
 	function getItem(index Count) returns Func
-	function pushItem(mutable self, item mutable Func)
+	function pushItem(mutates self, mutates item Func)
 	function opsCount() returns Count
-	function appendOps(mutable self, source Self)
+	function appendOps(mutates self, source Self)
 	function cloneItem(src Func) returns Func
 end 'Mergeable'
 
@@ -38,6 +40,7 @@ end 'Mergeable'
 
 type Wrapper
 	export var value as Integer
+
 	static function create(value Integer) returns Self
 		return Self{value: value}
 	end 'create'
@@ -47,15 +50,11 @@ typealias WrapperArray = Array with Wrapper
 
 type Container uses Op implements Mergeable with Wrapper
 	typealias OpArray = Array with Op
-
 	export var ops as OpArray
 	export var items as WrapperArray
 
 	static function create() returns Self
-		return Self{
-			ops: OpArray.create(0),
-			items: WrapperArray.create(0)
-		}
+		return Self{ops: OpArray.create(0), items: WrapperArray.create(0)}
 	end 'create'
 
 	function opsCount() returns Count
@@ -76,7 +75,7 @@ type Container uses Op implements Mergeable with Wrapper
 		end 'unreachable'
 	end 'getItem'
 
-	function pushItem(item mutable Wrapper)
+	function pushItem(mutates item Wrapper)
 		self.items.push(item)
 	end 'pushItem'
 
@@ -99,10 +98,8 @@ function main() returns ExitCode
 	a.pushOp(20)
 	let first = Wrapper.create(99)
 	a.pushItem(first)
-
 	let b = IntContainer.create()
 	b.merge(a)
-
 	if b.opsCount() == 2 and b.itemCount() == 1 'check'
 		let item = b.getItem(0)
 		if item.value == 99 'valueCheck'

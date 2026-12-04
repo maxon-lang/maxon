@@ -40,40 +40,36 @@ being recorded: two generations of ended processes between this process and it.
 <!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("ping"))
-	config.arguments.push("-n")
-	config.arguments.push("30")
-	config.arguments.push("127.0.0.1")
+		var config = Configuration.create(MxExecutable.name("ping"))
+		config.arguments.push("-n")
+		config.arguments.push("30")
+		config.arguments.push("127.0.0.1")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
-	config.arguments.push("30")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		config.arguments.push("30")
 	#endif
-
 	let armed = Process.endDescendants()
 	let pid = try config.runDetached() otherwise return 3
 	let alive = Process.isAlive(pid)
 	let found = Process.endDescendants()
 	var listed = false
 	var named = false
-
 	for entry in found 'eachEntry'
 		if entry.pid == pid 'ours'
 			listed = true
 			named = entry.name.toLower().startsWith("ping") or entry.name.equals("sleep")
 		end 'ours'
 	end 'eachEntry'
-
 	var waitedMs = 0 as DurationMs
-
 	while Process.isAlive(pid) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
 	print("armed={armed.count()} alive={alive} listed={listed} named={named} onlyOne={found.count() == 1} ended={not Process.isAlive(pid)}\n")
 	return 0
 end 'main'
@@ -93,22 +89,25 @@ copies itself to a file named so, runs the copy detached and lists its descendan
 and the newline is a `?` in its name.
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
+
 let CopyName = "nl\nself"
+
 let ListedName = "nl?self"
+
 let CopyScript = "cp \"$0\" \"$(printf 'nl\\nself')\""
+
 let RemoveScript = "rm -f \"$(printf 'nl\\nself')\""
+
 let ChildMode = "child"
 
 function runShell(script String, exePath FilePath) returns ExitCode
-	let argv = StringArray.create(0)
-
+	var argv = StringArray.create(0)
 	argv.push("-c")
-	argv.push(script)
-	argv.push(exePath.toString())
-
-	let result = try Subprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
-
+	argv.push(script.clone())
+	argv.push("{exePath}")
+	let result = try MxSubprocess.run(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
 	return result.status.code() as ExitCode
 end 'runShell'
 
@@ -117,37 +116,28 @@ function main() returns ExitCode
 		sleep(EndsWithinMs)
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let armed = Process.endDescendants()
 	let copied = runShell(CopyScript, exePath: me)
-
 	if copied != 0 'copyFailed'
 		return 4
 	end 'copyFailed'
-
-	let config = Configuration.create(Executable.path(try FilePath.from("./{CopyName}") otherwise return 5))
-
+	var config = Configuration.create(MxExecutable.path(try FilePath.from("./{CopyName}") otherwise return 5))
 	config.arguments.push(ChildMode)
-
 	let pid = try config.runDetached() otherwise return 6
 	let found = Process.endDescendants()
 	let removed = runShell(RemoveScript, exePath: me)
 	var named = false
-
 	for entry in found 'eachEntry'
 		if entry.pid == pid 'ours'
 			named = entry.name.equals(ListedName)
 		end 'ours'
 	end 'eachEntry'
-
 	var waitedMs = 0 as DurationMs
-
 	while Process.isAlive(pid) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
 	print("armed={armed.count()} removed={removed} named={named} onlyOne={found.count() == 1} ended={not Process.isAlive(pid)}\n")
 	return 0
 end 'main'
@@ -165,22 +155,20 @@ armed=0 removed=0 named=true onlyOne=true ended=true
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-	let exe = Executable.name("cmd")
-	let argv = StringArray.create(0)
-	argv.push("/c")
-	argv.push("exit")
-	argv.push("0")
+		let exe = MxExecutable.name("cmd")
+		var argv = StringArray.create(0)
+		argv.push("/c")
+		argv.push("exit")
+		argv.push("0")
 	#else
-	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
-	let argv = StringArray.create(0)
-	argv.push("-c")
-	argv.push("exit 0")
+		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		var argv = StringArray.create(0)
+		argv.push("-c")
+		argv.push("exit 0")
 	#endif
-
 	let armed = Process.endDescendants()
-	let result = try Subprocess.run(exe, arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 3
 	let found = Process.endDescendants()
-
 	print("armed={armed.count()} ran={result.pid != 0} found={found.count()}\n")
 	return 0
 end 'main'
@@ -202,43 +190,36 @@ let FlagName = "process-descendants-signalled-child.flag"
 
 function main() returns ExitCode
 	let flag = try FilePath.from(FlagName) otherwise return 2
-
 	try File.writeText(flag, content: "go") otherwise return 3
-
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("cmd"))
-	config.arguments.push("/c")
-	config.arguments.push("del")
-	config.arguments.push(FlagName)
-	config.arguments.push("&")
-	config.arguments.push("ping")
-	config.arguments.push("-n")
-	config.arguments.push("30")
-	config.arguments.push("127.0.0.1")
-	config.arguments.push(">nul")
+		var config = Configuration.create(MxExecutable.name("cmd"))
+		config.arguments.push("/c")
+		config.arguments.push("del")
+		config.arguments.push(FlagName)
+		config.arguments.push("&")
+		config.arguments.push("ping")
+		config.arguments.push("-n")
+		config.arguments.push("30")
+		config.arguments.push("127.0.0.1")
+		config.arguments.push(">nul")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 4))
-	config.arguments.push("-c")
-	config.arguments.push("rm -f {FlagName}; sleep 30")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 4))
+		config.arguments.push("-c")
+		config.arguments.push("rm -f {FlagName}; sleep 30")
 	#endif
-
 	let armed = Process.endDescendants()
 	let pid = try config.runDetached() otherwise return 5
-
 	while File.exists(flag) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-
 	let aliveAtSignal = Process.isAlive(pid)
 	let found = Process.endDescendants()
 	var listed = false
-
 	for entry in found 'eachEntry'
 		if entry.pid == pid 'ours'
 			listed = true
 		end 'ours'
 	end 'eachEntry'
-
 	print("armed={armed.count()} aliveAtSignal={aliveAtSignal} listed={listed} ended={not Process.isAlive(pid)}\n")
 	return 0
 end 'main'
@@ -257,31 +238,28 @@ A detached child nobody waits for stays an entry of the process table once it en
 POSIX. It has ended all the same, and it is not listed.
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("cmd"))
-	config.arguments.push("/c")
-	config.arguments.push("exit")
-	config.arguments.push("0")
+		var config = Configuration.create(MxExecutable.name("cmd"))
+		config.arguments.push("/c")
+		config.arguments.push("exit")
+		config.arguments.push("0")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
-	config.arguments.push("-c")
-	config.arguments.push("exit 0")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		config.arguments.push("-c")
+		config.arguments.push("exit 0")
 	#endif
-
 	let armed = Process.endDescendants()
 	let pid = try config.runDetached() otherwise return 3
 	var waitedMs = 0 as DurationMs
-
 	while Process.isAlive(pid) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
 	let found = Process.endDescendants()
-
 	print("armed={armed.count()} ended={not Process.isAlive(pid)} found={found.count()}\n")
 	return 0
 end 'main'
@@ -302,22 +280,22 @@ nearest subreaper, which is the process that asked to track its descendants; und
 job the tracking created. Either way it is found, named and ended.
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
+
 let SleeperLabel = "sleeper="
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("ping"))
-	config.arguments.push("-n")
-	config.arguments.push("30")
-	config.arguments.push("127.0.0.1")
+		var config = Configuration.create(MxExecutable.name("ping"))
+		config.arguments.push("-n")
+		config.arguments.push("30")
+		config.arguments.push("127.0.0.1")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
-	config.arguments.push("30")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		config.arguments.push("30")
 	#endif
-
 	let pid = try config.runDetached() otherwise return 3
-
 	print("{SleeperLabel}{pid}\n")
 	return 0
 end 'detachSleeper'
@@ -326,36 +304,29 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'asTheChild'
 		return detachSleeper()
 	end 'asTheChild'
-
 	let armed = Process.endDescendants()
-	let argv = StringArray.create(0)
-
+	var argv = StringArray.create(0)
 	argv.push("child")
-
 	let me = try Process.executablePath() otherwise return 2
-	let child = try Subprocess.run(Executable.path(me), arguments: argv) otherwise return 3
+	let child = try MxSubprocess.run(MxExecutable.path(me), arguments: argv) otherwise return 3
 	let text = child.stdout.trim().replace(SleeperLabel, with: "")
 	let pid = try int.fromString(text) otherwise return 4
-	let alive = Process.isAlive(pid as Pid)
+	let alive = Process.isAlive(try pid as Pid otherwise panic("out of range"))
 	let found = Process.endDescendants()
 	var listed = false
 	var named = false
-
 	for entry in found 'eachEntry'
-		if entry.pid == (pid as Pid) 'ours'
+		if entry.pid == (try pid as Pid otherwise panic("out of range")) 'ours'
 			listed = true
 			named = entry.name.toLower().startsWith("ping") or entry.name.equals("sleep")
 		end 'ours'
 	end 'eachEntry'
-
 	var waitedMs = 0 as DurationMs
-
-	while Process.isAlive(pid as Pid) and waitedMs < EndsWithinMs 'untilEnded'
+	while Process.isAlive(try pid as Pid otherwise panic("out of range")) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
-	print("armed={armed.count()} alive={alive} listed={listed} named={named} onlyOne={found.count() == 1} ended={not Process.isAlive(pid as Pid)}\n")
+	print("armed={armed.count()} alive={alive} listed={listed} named={named} onlyOne={found.count() == 1} ended={not Process.isAlive(try pid as Pid otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -375,24 +346,29 @@ and exits. Only then does the probe call `Process.endDescendants()` for the firs
 sleeper, which was started before the call, and the second, whose parent had ended before the call.
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
+
 let SleeperLabel = "sleeper="
+
 let TrackVariable = "MAXON_TRACK_DESCENDANTS"
+
 let UntrackedValue = "X"
+
 let ProbeMode = "probe"
+
 let OrphanerMode = "orphaner"
 
 function startSleeper() returns Pid
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("ping"))
-	config.arguments.push("-n")
-	config.arguments.push("30")
-	config.arguments.push("127.0.0.1")
+		var config = Configuration.create(MxExecutable.name("ping"))
+		config.arguments.push("-n")
+		config.arguments.push("30")
+		config.arguments.push("127.0.0.1")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is a valid path")))
-	config.arguments.push("30")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is a valid path")))
+		config.arguments.push("30")
 	#endif
-
 	return try config.runDetached() otherwise panic("the sleeper did not start")
 end 'startSleeper'
 
@@ -404,60 +380,44 @@ end 'runAsOrphaner'
 function runAsProbe() returns ExitCode
 	let direct = startSleeper()
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
-
+	var argv = StringArray.create(0)
 	argv.push(OrphanerMode)
-
-	let orphaner = try Subprocess.run(Executable.path(me), arguments: argv) otherwise return 3
+	let orphaner = try MxSubprocess.run(MxExecutable.path(me), arguments: argv) otherwise return 3
 	let orphan = try int.fromString(orphaner.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
 	let found = Process.endDescendants()
 	var listedDirect = false
 	var listedOrphan = false
-
 	for entry in found 'eachEntry'
 		if entry.pid == direct 'theDirectOne'
 			listedDirect = true
 		end 'theDirectOne'
-
-		if entry.pid == (orphan as Pid) 'theOrphan'
+		if entry.pid == (try orphan as Pid otherwise panic("out of range")) 'theOrphan'
 			listedOrphan = true
 		end 'theOrphan'
 	end 'eachEntry'
-
 	var waitedMs = 0 as DurationMs
-
-	while (Process.isAlive(direct) or Process.isAlive(orphan as Pid)) and waitedMs < EndsWithinMs 'untilEnded'
+	while (Process.isAlive(direct) or Process.isAlive(try orphan as Pid otherwise panic("out of range"))) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
-	let ended = not Process.isAlive(direct) and not Process.isAlive(orphan as Pid)
-
+	let ended = not Process.isAlive(direct) and not Process.isAlive(try orphan as Pid otherwise panic("out of range"))
 	print("found={found.count()} direct={listedDirect} orphan={listedOrphan} ended={ended}\n")
 	return 0
 end 'runAsProbe'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-
 	if args.count() > 1 'asAChild'
-		let mode = try args.get(1) otherwise return 2
-
+		let mode = args.get(1)
 		return runAsOrphaner() if mode == OrphanerMode else runAsProbe()
 	end 'asAChild'
-
-	let overrides = EnvMap.create()
-
+	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: UntrackedValue)
-
 	let me = try Process.executablePath() otherwise return 2
-	let config = Configuration.create(Executable.path(me))
-
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments.push(ProbeMode)
 	config.environment = Environment.inheritUpdating(overrides)
-
 	let probe = try config.run() otherwise return 3
-
 	print("exit={probe.status.code()} {probe.stdout.trim()}\n")
 	return 0
 end 'main'
@@ -477,64 +437,62 @@ and returns 0. Its exit gate finds the sleeper, ends it, and writes one framed l
 ending with a tab and the token the child was armed with; the exit code stays 0.
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
+
 let SleeperLabel = "sleeper="
+
 let TrackVariable = "MAXON_TRACK_DESCENDANTS"
+
 let ArmedValue = "A4242"
+
 let ArmedToken = "4242"
+
 let FramePrefix = "@@maxon-spec@@!"
+
 let TokenSeparator = "\t"
 
 typealias PidArray = Array with Pid
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("ping"))
-	config.arguments.push("-n")
-	config.arguments.push("30")
-	config.arguments.push("127.0.0.1")
+		var config = Configuration.create(MxExecutable.name("ping"))
+		config.arguments.push("-n")
+		config.arguments.push("30")
+		config.arguments.push("127.0.0.1")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
-	config.arguments.push("30")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		config.arguments.push("30")
 	#endif
-
 	let pid = try config.runDetached() otherwise return 3
-
 	print("{SleeperLabel}{pid}\n")
 	return 0
 end 'detachSleeper'
 
 function framedPids(text String) returns PidArray
-	let found = PidArray.create(0)
-
+	var found = PidArray.create(0)
 	for line in text.split("\n") 'eachLine'
 		if line.startsWith(FramePrefix) 'framed'
 			let fields = line.replace(FramePrefix, with: "").split(" ")
 			let digits = try fields.get(0) otherwise continue
 			let pid = try int.fromString(digits) otherwise continue
-
-			found.push(pid as Pid)
+			found.push(try pid as Pid otherwise panic("out of range"))
 		end 'framed'
 	end 'eachLine'
-
 	return found
 end 'framedPids'
 
 function framedTokens(text String) returns StringArray
-	let found = StringArray.create(0)
-
+	var found = StringArray.create(0)
 	for line in text.split("\n") 'eachLine'
 		if line.startsWith(FramePrefix) 'framed'
 			let fields = line.split(TokenSeparator)
-
 			if fields.count() == 2 'carriesAToken'
-				let token = try fields.get(1) otherwise continue
-
-				found.push(token.trim())
+				let token = fields.get(1)
+				found.push(token.trim().clone())
 			end 'carriesAToken'
 		end 'framed'
 	end 'eachLine'
-
 	return found
 end 'framedTokens'
 
@@ -542,44 +500,33 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'asTheChild'
 		return detachSleeper()
 	end 'asTheChild'
-
-	let overrides = EnvMap.create()
-
+	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
-
 	let me = try Process.executablePath() otherwise return 2
-	let config = Configuration.create(Executable.path(me))
-
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
-
 	let child = try config.run() otherwise return 3
 	let sleeper = try int.fromString(child.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
 	let framed = framedPids(child.stderr)
 	let tokens = framedTokens(child.stderr)
 	var listed = false
 	var tokened = false
-
 	if tokens.count() == 1 'oneToken'
-		let only = try tokens.get(0) otherwise return 5
-
+		let only = tokens.get(0)
 		tokened = only == ArmedToken
 	end 'oneToken'
-
 	for pid in framed 'eachFrame'
-		if pid == (sleeper as Pid) 'ours'
+		if pid == (try sleeper as Pid otherwise panic("out of range")) 'ours'
 			listed = true
 		end 'ours'
 	end 'eachFrame'
-
 	var waitedMs = 0 as DurationMs
-
-	while Process.isAlive(sleeper as Pid) and waitedMs < EndsWithinMs 'untilEnded'
+	while Process.isAlive(try sleeper as Pid otherwise panic("out of range")) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
-	print("exit={child.status.code()} framed={framed.count()} listed={listed} tokened={tokened} ended={not Process.isAlive(sleeper as Pid)}\n")
+	print("exit={child.status.code()} framed={framed.count()} listed={listed} tokened={tokened} ended={not Process.isAlive(try sleeper as Pid otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -598,32 +545,32 @@ its exit gate. It also reports the token it sees in its own environment: arming 
 into `D`.
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
+
 let TrackVariable = "MAXON_TRACK_DESCENDANTS"
+
 let ArmedValue = "A4242"
+
 let FramePrefix = "@@maxon-spec@@!"
 
 function waitForShortChild() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("ping"))
-	config.arguments.push("-n")
-	config.arguments.push("2")
-	config.arguments.push("127.0.0.1")
+		var config = Configuration.create(MxExecutable.name("ping"))
+		config.arguments.push("-n")
+		config.arguments.push("2")
+		config.arguments.push("127.0.0.1")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
-	config.arguments.push("1")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		config.arguments.push("1")
 	#endif
-
 	let pid = try config.runDetached() otherwise return 3
 	var waitedMs = 0 as DurationMs
-
 	while Process.isAlive(pid) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
 	let token = try Process.environmentVariable(TrackVariable) otherwise "unset"
-
 	print("sawD={token.startsWith("D")} ended={not Process.isAlive(pid)}\n")
 	return 0
 end 'waitForShortChild'
@@ -632,20 +579,14 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'asTheChild'
 		return waitForShortChild()
 	end 'asTheChild'
-
-	let overrides = EnvMap.create()
-
+	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
-
 	let me = try Process.executablePath() otherwise return 2
-	let config = Configuration.create(Executable.path(me))
-
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
-
 	let child = try config.run() otherwise return 3
 	let framed = child.stderr.contains(FramePrefix)
-
 	print("exit={child.status.code()} childSaid={child.stdout.trim()} framed={framed}\n")
 	return 0
 end 'main'
@@ -665,59 +606,58 @@ sleeper and returns; its first byte reads `D`, so it does not arm and reports no
 gate finds the sleeper, so exactly one framed line reaches the parent.
 ```maxon
 let EndsWithinMs = 30000
+
 let PollMs = 50
+
 let SleeperLabel = "sleeper="
+
 let TrackVariable = "MAXON_TRACK_DESCENDANTS"
+
 let ArmedValue = "A4242"
+
 let FramePrefix = "@@maxon-spec@@!"
+
 let ChildMode = "child"
+
 let GrandchildMode = "grandchild"
 
 typealias PidArray = Array with Pid
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("ping"))
-	config.arguments.push("-n")
-	config.arguments.push("30")
-	config.arguments.push("127.0.0.1")
+		var config = Configuration.create(MxExecutable.name("ping"))
+		config.arguments.push("-n")
+		config.arguments.push("30")
+		config.arguments.push("127.0.0.1")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
-	config.arguments.push("30")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		config.arguments.push("30")
 	#endif
-
 	let pid = try config.runDetached() otherwise return 3
 	let token = try Process.environmentVariable(TrackVariable) otherwise "unset"
-
 	print("sawD={token.startsWith("D")}\n")
 	print("{SleeperLabel}{pid}\n")
 	return 0
 end 'detachSleeper'
 
 function framedPids(text String) returns PidArray
-	let found = PidArray.create(0)
-
+	var found = PidArray.create(0)
 	for line in text.split("\n") 'eachLine'
 		if line.startsWith(FramePrefix) 'framed'
 			let fields = line.replace(FramePrefix, with: "").split(" ")
 			let digits = try fields.get(0) otherwise continue
 			let pid = try int.fromString(digits) otherwise continue
-
-			found.push(pid as Pid)
+			found.push(try pid as Pid otherwise panic("out of range"))
 		end 'framed'
 	end 'eachLine'
-
 	return found
 end 'framedPids'
 
 function runAsChild() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
-	let config = Configuration.create(Executable.path(me))
-
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments.push(GrandchildMode)
-
 	let grandchild = try config.run() otherwise return 3
-
 	print("{grandchild.stdout.trim()}\n")
 	print("grandchildFrames={framedPids(grandchild.stderr).count()}\n")
 	return 0
@@ -725,52 +665,37 @@ end 'runAsChild'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-
 	if args.count() > 1 'asAChild'
-		let mode = try args.get(1) otherwise return 2
-
+		let mode = args.get(1)
 		return detachSleeper() if mode == GrandchildMode else runAsChild()
 	end 'asAChild'
-
-	let overrides = EnvMap.create()
-
+	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
-
 	let me = try Process.executablePath() otherwise return 2
-	let config = Configuration.create(Executable.path(me))
-
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments.push(ChildMode)
 	config.environment = Environment.inheritUpdating(overrides)
-
 	let child = try config.run() otherwise return 3
 	var sleeper = 0 as Pid
-
 	for line in child.stdout.split("\n") 'eachLine'
 		if line.startsWith(SleeperLabel) 'theSleeper'
 			let parsed = try int.fromString(line.trim().replace(SleeperLabel, with: "")) otherwise return 4
-
-			sleeper = parsed as Pid
+			sleeper = try parsed as Pid otherwise panic("out of range")
 		end 'theSleeper'
 	end 'eachLine'
-
 	let framed = framedPids(child.stderr)
 	var listed = false
-
 	for pid in framed 'eachFrame'
 		if pid == sleeper 'ours'
 			listed = true
 		end 'ours'
 	end 'eachFrame'
-
 	var waitedMs = 0 as DurationMs
-
 	while Process.isAlive(sleeper) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-
 	let grandchildInert = child.stdout.contains("sawD=true") and child.stdout.contains("grandchildFrames=0")
-
 	print("exit={child.status.code()} framed={framed.count()} listed={listed} grandchildInert={grandchildInert} ended={not Process.isAlive(sleeper)}\n")
 	return 0
 end 'main'
@@ -796,20 +721,15 @@ function main() returns ExitCode
 	var foundShells = 0 as Count
 	var missed = 0 as Count
 	var lap = 0 as Count
-
 	while lap < Laps 'laps'
-		let config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
-
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2))
 		config.arguments.push("-c")
 		config.arguments.push("sleep 60; true")
-
 		_ = try config.runDetached() otherwise return 3
-
-		foundShells = foundShells + Process.endDescendants().count()
-		missed = missed + Process.endDescendants().count()
+		foundShells = try foundShells + Process.endDescendants().count() otherwise panic("out of range")
+		missed = try missed + Process.endDescendants().count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
-
 	print("armed={armed.count()} laps={lap} foundEveryShell={foundShells >= Laps} missed={missed}\n")
 	return 0
 end 'main'
@@ -822,11 +742,11 @@ armed=0 laps=100 foundEveryShell=true missed=0
 ```
 
 <!-- test: process-descendants.rejected-on-wasm -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 ```maxon
 function main() returns ExitCode
 	let found = Process.endDescendants()
-
 	return 0 if found.count() == 0 else 1
 end 'main'
 ```

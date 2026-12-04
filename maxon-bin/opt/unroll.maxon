@@ -1,0 +1,778 @@
+// Loop unrolling: an innermost loop that runs a constant number of times, at most maxUnrolledTrips, gets that many copies
+// of itself in a row before it, each copy's way back going on to the next copy and the last one's to the loop. The fold
+// that follows then knows the counter in each copy as a constant and decides each copy's test, so the last copy leaves
+// and nothing reaches the loop any more: a loop of `for i in 0 upto 4` that pushes a byte of a word per iteration keeps no
+// counter, and computes each byte's shift as a constant.
+//
+// The count is found by running the loop's test on its counter: the header's parameters that enter as constants, the
+// values they get on the way back, and the test of the one block that goes back, each a constant, an arithmetic operation
+// or a comparison of them. Nothing rests on the count being right: a copy whose test the fold cannot decide goes on, and
+// the loop runs what is left. The count bounds the growth: the copies of a loop add at most maxUnrolledInstrs
+// instructions.
+//
+// A value the loop defines that code after it reads is kept in a slot, stored after each of its definitions (at the top of
+// its block, for a block parameter) and loaded before each such read, so SSA construction joins the values of the copies
+// that may leave. A loop whose such value owns what it holds is not unrolled, nor one with a switch or a loop inside it.
+//
+// It runs after loop rotation, which leaves a loop's test in the block that goes back, and before loop-invariant code
+// motion and common subexpression elimination, which then see the copies.
+
+// maxUnrolledTrips is the most iterations of a loop that are copied.
+let maxUnrolledTrips = 16 as Count
+
+// maxUnrolledInstrs is the most instructions the copies of one loop may add.
+let maxUnrolledInstrs = 384 as Count
+
+// maxUnrolledLoops is the most loops of one function that are unrolled in full. Each one is a round of the analyses over
+// the whole function, so a function that holds many small loops (a dispatch over every encoding, each case writing its
+// bytes in a loop) is left with all but these as written.
+let maxUnrolledLoops = 4 as Count
+
+// maxRepeatedInstrs is the most instructions the copies of the loops of one function that are split or peeled may add. What
+// they grow a function by is the bound, not how many of them it has, so the loops of one SHA-2 round function are not left
+// as written because the loops of the other hash functions inlined beside them came first.
+let maxRepeatedInstrs = 2048 as Count
+
+// maxCountedTrips is the most iterations the count of a loop runs the test for: a loop that runs more is not unrolled, and
+// one whose count is known may still have its body repeated (splits), at most maxSplitFactor times and, to be worth it,
+// at least minSplitFactor.
+let maxCountedTrips = 256 as Count
+
+let minSplitFactor = 2 as Count
+
+let maxSplitFactor = 8 as Count
+
+// maxPeeledInstrs is the most instructions a loop whose first iteration is copied before it (Unroller.peels) may have.
+let maxPeeledInstrs = 256 as Count
+
+// maxCounterDepth is how deep the operations that compute a loop's test from its counter are followed.
+let maxCounterDepth = 8 as Count
+
+// noUnrollSlot is a register's slot when code after the loop does not read it.
+let noUnrollSlot = 0 as Count
+
+export type Unroller
+	// unrolled is how many loops the pass unrolled, over every function it was given.
+	export var unrolled as Count
+	// The function being optimized: how many loops were unrolled in full, and how many more instructions the copies of its
+	// splits and peels may add. Of the loop being decided: whether it is unrolled in full, and what it adds otherwise.
+	var fullLoops as Count
+	var room as Count
+	var whole as bool
+	var grown as Count
+	var editor as Editor
+	// The loop being decided: by block, whether it is in it, and its blocks in reverse postorder; its header, the block
+	// that goes back to it, the block that enters it, the edge of the latch's branch that goes back and how many times it
+	// runs.
+	var inLoop as Array with bool
+	var loopBlocks as Array with Count
+	var head as Count
+	var latch as Count
+	var entering as Count
+	var backOnTrue as bool
+	var trips as Count
+	// copies is how many copies rewrite makes: trips, or one where the first iteration is peeled, or, where chained, one fewer
+	// than the loop's body is repeated in it.
+	var copies as Count
+	// chained is whether the copies go after the loop's own blocks and in a chain with them, the loop still running (see
+	// splits), where they otherwise go before it.
+	var chained as bool
+	// The values of the header's parameters while the test is run, by their place, and whether each is known.
+	var known as Array with bool
+	var values as ir.WordList
+	var nextKnown as Array with bool
+	var nextValues as ir.WordList
+	// By register: whether the loop defines it, and, plus 1, the slot that holds it for the code after the loop.
+	var definedIn as Array with bool
+	var slotOf as Array with Count
+	// outside is the registers the loop defines that code after it reads.
+	var outside as ir.RegList
+	var reads as ir.RegList
+	var names as ir.RegList
+	var params as ir.RegList
+	// opened is the instructions of the loop that carryOutside put back after stores of their block's parameters.
+	var opened as Array with Count
+	// taken marks, by place, the header's parameters that another one is given on the way back (shiftChains).
+	var taken as Array with bool
+	var datums as Array with ir.Index
+	var tables as Array with ir.Index
+	// fits is, by register, whether it is a block parameter that every edge gives a value below 2^32 (findLowWordParams).
+	var fits as Array with bool
+
+	export static function new() returns Unroller
+		return Unroller{unrolled: 0, fullLoops: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), loopBlocks: Array.create(0), head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, copies: 0, chained: false, known: Array.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextValues: ir.WordList.create(0), definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0)}
+	end 'new'
+
+	// unroll unrolls one loop of f that runs a constant number of times, if f has one, and gives whether it did. f is in SSA
+	// form and keeps the verifier's rules, and analysis and facts describe it. What it leaves needs SSA construction and the
+	// fold.
+	export function unroll(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
+		for l in 0 upto facts.loops.loopCount() 'loops'
+			if self.decide(f, l: l, analysis: analysis, facts: facts) 'unrolls'
+				editor.begin(f)
+				self.rewrite(f, defs: analysis.flow.defs)
+				editor.finish(f)
+				if whole then fullLoops = plusOne(fullLoops)
+				if not whole then room = try room - grown otherwise 0
+				unrolled = plusOne(unrolled)
+				return true
+			end 'unrolls'
+		end 'loops'
+		return false
+	end 'unroll'
+
+	// peel peels the first iteration of one loop of f, as unroll does for a loop it does not unroll (peels), if f has one,
+	// and gives whether it did: for the loops that a pass after unrolling leaves, such as the elements of an array kept in
+	// slots across a loop, whose words then enter it as parameters. What it leaves needs SSA construction and the fold.
+	export function peel(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
+		for l in 0 upto facts.loops.loopCount() 'loops'
+			var size as Count
+			if self.shape(f, l: l, analysis: analysis, facts: facts, size: size) and self.peels(f, size: size, defs: analysis.flow.defs) and self.findOutside(f, flow: analysis.flow) 'peels'
+				self.copiesOnce()
+				editor.begin(f)
+				self.rewrite(f, defs: analysis.flow.defs)
+				editor.finish(f)
+				unrolled = plusOne(unrolled)
+				return true
+			end 'peels'
+		end 'loops'
+		return false
+	end 'peel'
+
+	// beginFunction gives the next function its loops and room for copies.
+	export function beginFunction(mutates self)
+		fullLoops = 0
+		room = maxRepeatedInstrs
+	end 'beginFunction'
+
+	// decide finds whether loop l may be unrolled, and how many times it runs, or else whether its body is repeated in it
+	// (splits) or its first iteration is peeled (peels), which is one copy. A loop that is unrolled in full when the function
+	// has unrolled maxUnrolledLoops is left as it is. So is a split or peel whose copies add more than the function has room
+	// for, and a later one that adds less may still be copied.
+	function decide(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns bool
+		var size as Count
+		if not self.shape(f, l: l, analysis: analysis, facts: facts, size: size) then return false
+		chained = false
+		whole = false
+		let counted = self.count(f, defs: analysis.flow.defs)
+		if counted and trips <= maxUnrolledTrips and (try size * trips otherwise maxUnrolledInstrs + 1) <= maxUnrolledInstrs 'unrolled'
+			if fullLoops >= maxUnrolledLoops then return false
+			whole = true
+			copies = trips
+		end 'unrolled' else if counted and self.splits(f, size: size) 'split'
+			chained = true
+		end 'split' else 'notUnrolled'
+			if not self.peels(f, size: size, defs: analysis.flow.defs) then return false
+			self.copiesOnce()
+		end 'notUnrolled'
+		grown = try size * copies otherwise maxRepeatedInstrs + 1
+		if not whole and grown > room then return false
+		return self.findOutside(f, flow: analysis.flow)
+	end 'decide'
+
+	// copiesOnce makes the rewrite one copy before the loop.
+	function copiesOnce(mutates self)
+		trips = 1
+		copies = 1
+		chained = false
+	end 'copiesOnce'
+
+	// splits is whether the loop, which runs trips times, is better run with its body repeated in it: a header parameter
+	// that the loop gives another parameter on the way back (a word that moves one place along each trip, as the working
+	// words of a hash round do) moves in a register every trip, however the registers are coloured, unless the body is
+	// repeated as many times as the longest chain of such parameters is long: round k of the copies then reads what round
+	// k - 1 made, and the way back moves nothing. It sets copies to one fewer than the factor, the least one that is at
+	// least that long, divides trips, and keeps the copies within maxUnrolledInstrs; the loop then runs trips / factor times.
+	// Where several chains each start with a value the body makes (the working words of SHA-2: a and e), the register that a
+	// chain's new value takes is the one that another chain's last word leaves, so the registers go round all the chains and
+	// the way back moves them unless the factor is as long as the chains are together: it starts there when that fits.
+	function splits(mutates self, f ir.IrFunction, size Count) returns bool
+		let depth = self.shiftDepth(f)
+		if depth < minSplitFactor then return false
+		let together = try depth * self.shiftChains(f) otherwise maxSplitFactor + 1
+		if self.splitsBy(together, size: size) then return true
+		var factor = depth
+		while factor <= maxSplitFactor 'factors'
+			if self.splitsBy(factor, size: size) then return true
+			factor = plusOne(factor)
+		end 'factors'
+		return false
+	end 'splits'
+
+	// splitsBy is whether the loop's body is repeated factor times in it, which it is where factor divides trips and the
+	// copies are within maxUnrolledInstrs and maxSplitFactor, and sets copies to one fewer.
+	function splitsBy(mutates self, factor Count, size Count) returns bool
+		if factor <= 1 or factor > maxSplitFactor or trips mod factor != 0 then return false
+		if (try size * factor otherwise maxUnrolledInstrs + 1) > maxUnrolledInstrs then return false
+		copies = prevCount(factor)
+		return true
+	end 'splitsBy'
+
+	// shiftChains is how many of the header's parameters are given a value of the body on the way back and are taken by
+	// another parameter, which each start a chain of shiftDepth.
+	function shiftChains(mutates self, f ir.IrFunction) returns Count
+		let pc = f.blockAt(head).paramCount
+		let t = f.blockAt(latch).term.clone()
+		var back = ir.branchFalseArgsStart(t)
+		if backOnTrue then back = ir.branchTrueArgsStart(t)
+		ir.resetFlags(taken, n: pc)
+		for i in 0 upto pc 'params'
+			let source = self.passedFrom(f, back: back, i: i)
+			if source != pc then setFlag(taken, i: source, v: true)
+		end 'params'
+		var chains = 0 as Count
+		for i in 0 upto pc 'heads'
+			if boolAt(taken, i: i) and self.passedFrom(f, back: back, i: i) == pc then chains = plusOne(chains)
+		end 'heads'
+		return chains
+	end 'shiftChains'
+
+	// shiftDepth is the length of the longest chain of the header's parameters in which each is given the one before it on
+	// the way back, a cycle of them counting as long as it is.
+	function shiftDepth(f ir.IrFunction) returns Count
+		let pc = f.blockAt(head).paramCount
+		let t = f.blockAt(latch).term.clone()
+		var back = ir.branchFalseArgsStart(t)
+		if backOnTrue then back = ir.branchTrueArgsStart(t)
+		var longest = 0 as Count
+		for i in 0 upto pc 'params'
+			var length = 1 as Count
+			var at = i
+			var ends = false
+			while length <= pc and not ends 'chain'
+				let source = self.passedFrom(f, back: back, i: at)
+				if source == pc or source == i 'ended'
+					ends = true
+				end 'ended' else 'onward'
+					at = source
+					length = plusOne(length)
+				end 'onward'
+			end 'chain'
+			if ends and length > longest then longest = length
+		end 'params'
+		return longest
+	end 'shiftDepth'
+
+	// passedFrom is the place of the header's parameter that the way back at back gives parameter i, or the count of
+	// parameters where it gives it anything else.
+	function passedFrom(f ir.IrFunction, back Count, i Count) returns Count
+		let pc = f.blockAt(head).paramCount
+		let given = f.argAt(sum(back, b: i))
+		for j in 0 upto pc 'params'
+			if f.blockParam(head, i: j) == given then return j
+		end 'params'
+		return pc
+	end 'passedFrom'
+
+	// shape finds whether loop l is one that may be copied, and sets size to its instructions and the loop's blocks, header,
+	// latch, entering block and back edge: innermost, with no switch, one edge in, one block going back by a branch whose
+	// other edge leaves, and no failure to a block outside it.
+	function shape(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts, sets size Count) returns bool
+		size = 0
+		ir.resetFlags(inLoop, n: f.blocks.count())
+		loopBlocks.clear()
+		for m in facts.memberStartAt(l) upto facts.memberStartAt(plusOne(l)) 'members'
+			let s = facts.memberAt(m)
+			let inner = facts.headerOfAt(s)
+			if inner != ir.noLoop and loopIndex(inner) != l then return false
+			let b = analysis.flow.segBlockAt(s)
+			if not (try inLoop.get(b) otherwise panic("inLoop: index out of range")) 'new'
+				if f.blockAt(b).term.kind == ir.TermKind.termSwitch then return false
+				try inLoop.set(b, value: true) otherwise panic("inLoop: index out of range")
+				loopBlocks.push(b)
+				size = sum(size, b: plusOne(blockSize(f, b: b)))
+			end 'new'
+		end 'members'
+		if self.failsOut(f) then return false
+		let hs = facts.loops.headerAt(l)
+		head = analysis.flow.segBlockAt(hs)
+		var entries = 0 as Count
+		var latches = 0 as Count
+		for e in analysis.flow.predStartAt(hs) upto analysis.flow.predStartAt(plusOne(hs)) 'preds'
+			let p = analysis.flow.predAt(e)
+			if analysis.flow.reachedAt(p) 'reached'
+				let pb = analysis.flow.segBlockAt(p)
+				if (try inLoop.get(pb) otherwise panic("inLoop: index out of range")) 'back'
+					latch = pb
+					latches = plusOne(latches)
+				end 'back' else 'in'
+					entering = pb
+					entries = plusOne(entries)
+				end 'in'
+			end 'reached'
+		end 'preds'
+		if entries != 1 or latches != 1 or f.blockAt(latch).term.kind != ir.TermKind.termBranch then return false
+		let yes = ir.blockIndex(ir.branchIfTrue(f.blockAt(latch).term))
+		let no = ir.blockIndex(ir.branchIfFalse(f.blockAt(latch).term))
+		if yes == head and not (try inLoop.get(no) otherwise panic("inLoop: index out of range")) 'onTrue'
+			backOnTrue = true
+		end 'onTrue' else if no == head and not (try inLoop.get(yes) otherwise panic("inLoop: index out of range")) 'onFalse'
+			backOnTrue = false
+		end 'onFalse' else 'other'
+			return false
+		end 'other'
+		return true
+	end 'shape'
+
+	// peels is whether the loop's first iteration is worth a copy before it, the loop then running the rest: the loop has at
+	// most maxPeeledInstrs instructions and a logical shift right (shiftsRight), and a parameter of its header that the
+	// entry gives a value not shown below 2^32 (findLowWordParams) is given one on the way back while the header's
+	// parameters hold what they may hold on entry. After the copy the entry gives it the copy's value from the way back, so
+	// it fits on every edge.
+	function peels(mutates self, f ir.IrFunction, size Count, defs ir.Defs) returns bool
+		if size > maxPeeledInstrs then return false
+		var shifts = false
+		for j in 0 upto loopBlocks.count() 'blocks'
+			for k in f.blockAt(loopBlocks.get(j)).first upto f.blockAt(loopBlocks.get(j)).endAt 'instrs'
+				shifts = shifts or shiftsRight(f.instrAt(k))
+			end 'instrs'
+		end 'blocks'
+		if not shifts then return false
+		findLowWordParams(f, defs: defs, params: fits, edges: editor.edges)
+		editor.loadEdges(f, b: entering)
+		var into = 0 as Count
+		var start = 0 as Count
+		for i in 0 upto editor.edges.out.count() 'edges'
+			if ir.blockIndex(editor.edges.outAt(i)) == head 'header'
+				into = plusOne(into)
+				start = editor.edges.argsStartAt(i)
+			end 'header'
+		end 'edges'
+		if into != 1 then return false
+		let t = f.blockAt(latch).term.clone()
+		var back = ir.branchFalseArgsStart(t)
+		if backOnTrue then back = ir.branchTrueArgsStart(t)
+		for i in 0 upto f.blockAt(head).paramCount 'params'
+			let entry = f.argAt(sum(start, b: i))
+			let again = f.argAt(sum(back, b: i))
+			if not fitsWithin(f, defs: defs, params: fits, r: entry, depth: maxFitDepth) and fitsWithin(f, defs: defs, params: fits, r: again, depth: maxFitDepth) 'fits'
+				return true
+			end 'fits'
+		end 'params'
+		return false
+	end 'peels'
+
+	// failsOut is whether an instruction of the loop fails to a block outside it, which that failure must be the one way
+	// into, so the copies cannot share it.
+	function failsOut(f ir.IrFunction) returns bool
+		for j in 0 upto loopBlocks.count() 'blocks'
+			let b = loopBlocks.get(j)
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				let fail = ir.failTarget(f.instrAt(k))
+				if fail != ir.noBlock and not (try inLoop.get(ir.blockIndex(fail)) otherwise panic("inLoop: index out of range")) then return true
+			end 'instrs'
+		end 'blocks'
+		return false
+	end 'failsOut'
+
+	// count runs the loop's test from the values its header's parameters enter with, and sets trips to how many times the
+	// loop runs; it gives whether that is a constant no more than maxCountedTrips.
+	function count(mutates self, f ir.IrFunction, defs ir.Defs) returns bool
+		let pc = f.blockAt(head).paramCount
+		ir.resetFlags(known, n: pc)
+		ir.resetFlags(nextKnown, n: pc)
+		values.clear()
+		nextValues.clear()
+		for _ in 0 upto pc 'words'
+			values.push(0)
+			nextValues.push(0)
+		end 'words'
+		editor.loadEdges(f, b: entering)
+		var into = 0 as Count
+		var start = 0 as Count
+		for i in 0 upto editor.edges.out.count() 'edges'
+			if ir.blockIndex(editor.edges.outAt(i)) == head 'header'
+				into = plusOne(into)
+				start = editor.edges.argsStartAt(i)
+			end 'header'
+		end 'edges'
+		if into != 1 then return false
+		for i in 0 upto pc 'entry'
+			var v as ir.Word
+			let arg = f.argAt(sum(start, b: i))
+			try nextKnown.set(i, value: self.evaluate(f, defs: defs, r: arg, depth: 0, value: v)) otherwise panic("nextKnown: index out of range")
+			try nextValues.set(i, value: v) otherwise panic("nextValues: index out of range")
+		end 'entry'
+		self.advance(pc)
+		let t = f.blockAt(latch).term.clone()
+		let cond = ir.branchCond(t)
+		var back = ir.branchFalseArgsStart(t)
+		if backOnTrue then back = ir.branchTrueArgsStart(t)
+		trips = 0
+		while true 'runs'
+			trips = plusOne(trips)
+			if trips > maxCountedTrips then return false
+			var c as ir.Word
+			if not self.evaluate(f, defs: defs, r: cond, depth: 0, value: c) then return false
+			if (c != 0) != backOnTrue then return true
+			for i in 0 upto pc 'next'
+				var v as ir.Word
+				let arg = f.argAt(sum(back, b: i))
+				try nextKnown.set(i, value: self.evaluate(f, defs: defs, r: arg, depth: 0, value: v)) otherwise panic("nextKnown: index out of range")
+				try nextValues.set(i, value: v) otherwise panic("nextValues: index out of range")
+			end 'next'
+			self.advance(pc)
+		end 'runs'
+		return false
+	end 'count'
+
+	// advance makes the values the header's parameters get next the ones they have.
+	function advance(mutates self, pc Count)
+		for i in 0 upto pc 'params'
+			try known.set(i, value: try nextKnown.get(i) otherwise panic("nextKnown: index out of range")) otherwise panic("known: index out of range")
+			try values.set(i, value: try nextValues.get(i) otherwise panic("nextValues: index out of range")) otherwise panic("values: index out of range")
+		end 'params'
+	end 'advance'
+
+	// evaluate sets value to what r holds when the header's parameters hold values, and gives whether that is known: r is
+	// a known parameter, a constant, or an arithmetic operation or a comparison of known values that does not fail.
+	function evaluate(f ir.IrFunction, defs ir.Defs, r ir.Reg, depth Count, sets value ir.Word) returns bool
+		value = 0
+		if depth > maxCounterDepth then return false
+		for i in 0 upto f.blockAt(head).paramCount 'params'
+			if f.blockParam(head, i: i) == r 'param'
+				value = try values.get(i) otherwise panic("values: index out of range")
+				return try known.get(i) otherwise panic("known: index out of range")
+			end 'param'
+		end 'params'
+		let at = defs.instrAt(regIndex(r))
+		if at == ir.noDef then return false
+		let k = at as Count
+		let op = f.instrAt(k).op
+		if op == ir.Opcode.opConst 'const'
+			value = ir.constValue(f.instrAt(k))
+			return true
+		end 'const'
+		if op == ir.Opcode.opBin 'bin'
+			var a as ir.Word
+			if not self.evaluate(f, defs: defs, r: ir.binLeft(f.instrAt(k)), depth: plusOne(depth), value: a) 'unknownLeft'
+				return false
+			end 'unknownLeft'
+			var b as ir.Word
+			if not self.evaluate(f, defs: defs, r: ir.binRight(f.instrAt(k)), depth: plusOne(depth), value: b) 'unknownRight'
+				return false
+			end 'unknownRight'
+			var result as ir.Word
+			let outcome = ir.evalBin(ir.binOp(f.instrAt(k)), a: a, b: b, unsigned: ir.binUnsigned(f.instrAt(k)), checked: ir.binHasFail(f.instrAt(k)), value: result)
+			value = result
+			return outcome == ir.Outcome.outcomeValue
+		end 'bin'
+		if op == ir.Opcode.opCmp 'cmp'
+			var a as ir.Word
+			if not self.evaluate(f, defs: defs, r: ir.cmpLeft(f.instrAt(k)), depth: plusOne(depth), value: a) 'unknownLeft'
+				return false
+			end 'unknownLeft'
+			var b as ir.Word
+			if not self.evaluate(f, defs: defs, r: ir.cmpRight(f.instrAt(k)), depth: plusOne(depth), value: b) 'unknownRight'
+				return false
+			end 'unknownRight'
+			if ir.evalCmp(ir.cmpOp(f.instrAt(k)), a: a, b: b, unsigned: ir.cmpUnsigned(f.instrAt(k))) then value = 1
+			return true
+		end 'cmp'
+		return false
+	end 'evaluate'
+
+	// findOutside finds the registers the loop defines that code outside it reads, and gives whether each is a value that
+	// owns nothing, a word or a vector, that an instruction defines, which a slot may carry.
+	function findOutside(mutates self, f ir.IrFunction, flow ir.Flow) returns bool
+		let regs = f.regs.count()
+		ir.resetFlags(definedIn, n: regs)
+		ir.resetCounts(slotOf, n: regs)
+		outside.clear()
+		for r in 0 upto regs 'regs'
+			try definedIn.set(r, value: flow.defs.definedAt(r) and (try inLoop.get(flow.segBlockAt(flow.defs.segAt(r))) otherwise panic("inLoop: index out of range"))) otherwise panic("definedIn: index out of range")
+		end 'regs'
+		for b in 0 upto f.blocks.count() 'blocks'
+			if (try inLoop.get(b) otherwise panic("inLoop: index out of range")) then continue 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				reads.clear()
+				ir.instrReads(f, x: f.instrAt(k), out: reads)
+				if not self.noteOutside(f, defs: flow.defs) then return false
+			end 'instrs'
+			reads.clear()
+			ir.termReads(f, t: f.blocks.get(b).term, out: reads)
+			if not self.noteOutside(f, defs: flow.defs) then return false
+		end 'blocks'
+		return true
+	end 'findOutside'
+
+	// noteOutside records each register of reads, read outside the loop, that the loop defines, and gives whether a slot
+	// may carry it there.
+	function noteOutside(mutates self, f ir.IrFunction, defs ir.Defs) returns bool
+		for i in 0 upto reads.count() 'reads'
+			let r = regIndex(reads.get(i))
+			if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) and (try slotOf.get(r) otherwise panic("slotOf: index out of range")) == noUnrollSlot 'defined'
+				if ir.owning(f.regAt(r)) then return false
+				outside.push(reads.get(i))
+				try slotOf.set(r, value: plusOne(0)) otherwise panic("slotOf: index out of range")
+			end 'defined'
+		end 'reads'
+		return true
+	end 'noteOutside'
+
+	// rewrite unrolls the loop decide found: its copies before it, the edge into it sent to the first, and the values code
+	// after it reads carried in slots.
+	function rewrite(mutates self, mutates f ir.IrFunction, defs ir.Defs)
+		let regs = f.regs.count()
+		for i in 0 upto outside.count() 'slots'
+			let r = regIndex(outside.get(i))
+			let kind = f.regAt(r)
+			try slotOf.set(r, value: plusOne(f.newSlot(kind))) otherwise panic("slotOf: index out of range")
+		end 'slots'
+		datums.clear()
+		for i in 0 upto f.datums.count() 'datums'
+			datums.push(ir.indexOf(i))
+		end 'datums'
+		tables.clear()
+		for i in 0 upto f.tables.count() 'tables'
+			tables.push(ir.indexOf(i))
+		end 'tables'
+		let original = f.blocks.count()
+		let perCopy = loopBlocks.count()
+		var headAt = perCopy
+		for j in 0 upto perCopy 'head'
+			if loopBlocks.get(j) == head then headAt = j
+		end 'head'
+		if headAt == perCopy then panic("opt: an unrolled loop whose header is not among its blocks")
+		let debugCount = f.debug.count()
+		for c in 0 upto copies 'copies'
+			names.clear()
+			for r in 0 upto regs 'names'
+				if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) 'fresh'
+					let kind = f.regAt(r)
+					names.push(f.newReg(kind))
+				end 'fresh' else 'same'
+					names.push(ir.regOf(r))
+				end 'same'
+			end 'names'
+			var blocks = ir.BlockIDList.create(0)
+			for b in 0 upto original 'blocks'
+				blocks.push(ir.blockOf(b))
+			end 'blocks'
+			let base = sum(original, b: try c * perCopy otherwise panic("opt: more copies than memory"))
+			for j in 0 upto perCopy 'own'
+				try blocks.set(try loopBlocks.get(j) otherwise panic("loopBlocks: index out of range"), value: ir.blockOf(sum(base, b: j))) otherwise panic("blocks: index out of range")
+			end 'own'
+			try blocks.set(head, value: ir.blockOf(head)) otherwise panic("blocks: index out of range")
+			let last = plusOne(c) == copies
+			if not last then try blocks.set(head, value: ir.blockOf(sum(sum(base, b: perCopy), b: headAt))) otherwise panic("blocks: index out of range")
+			let at = ir.Relocation.make(names.clone(), blocks: blocks, args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: datums.clone(), tables: tables.clone())
+			for j in 0 upto perCopy 'copy'
+				let b = try loopBlocks.get(j) otherwise panic("loopBlocks: index out of range")
+				self.copyBlock(f, b: b, at: at, defs: defs, leaves: last or not chained)
+			end 'copy'
+			if f.keepsSpans 'bound'
+				for i in 0 upto debugCount 'values'
+					if f.debugAt(i).kind == ir.DebugKind.debugValue and regIndex(f.debugAt(i).reg) < regs and (try definedIn.get(regIndex(f.debugAt(i).reg)) otherwise panic("definedIn: index out of range")) 'copied'
+						let binding = f.debugAt(i).binding
+						let r = try names.get(regIndex(f.debugAt(i).reg)) otherwise panic("names: index out of range")
+						ir.holdIn(f, binding: binding, r: r)
+					end 'copied'
+				end 'values'
+			end 'bound'
+		end 'copies'
+		self.carryOutside(f, regs: regs, defs: defs)
+		let first = ir.blockOf(sum(original, b: headAt))
+		if chained 'chain'
+			editor.retarget(f, b: latch, t: self.wayBack(f, t: f.blockAt(latch).term, target: first))
+			return
+		end 'chain'
+		editor.loadEdges(f, b: entering)
+		for i in 0 upto editor.edges.out.count() 'enter'
+			if ir.blockIndex(editor.edges.outAt(i)) == head then try editor.edges.out.set(i, value: first) otherwise panic("SuccessorVisitor.out: an index past the end")
+		end 'enter'
+		editor.storeEdges(f, b: entering)
+	end 'rewrite'
+
+	// wayBack is the jump that goes where the way back of the latch's branch t goes, to target, with its arguments: the test
+	// that the loop runs a number of times that its copies divide leaves no way out of a copy but the last.
+	function wayBack(f ir.IrFunction, t ir.Term, target ir.BlockID) returns ir.Term
+		if backOnTrue then return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t)))
+		return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t)))
+	end 'wayBack'
+
+	// copyBlock adds a copy of the loop's block b, its registers and blocks moved by at, with a store into its slot of each
+	// value it defines that code after the loop reads. A copy that does not leave the loop, the latch's test of a chain of
+	// copies that is not its last, is a jump to the next.
+	function copyBlock(mutates self, mutates f ir.IrFunction, b Count, at ir.Relocation, defs ir.Defs, leaves bool)
+		params.clear()
+		for i in 0 upto f.blockAt(b).paramCount 'params'
+			params.push(ir.renamedReg(at.names, r: f.blockParam(b, i: i)))
+		end 'params'
+		let nb = editor.addBlock(f, before: head, params: params, start: 0, count: params.count(), t: ir.newTrap())
+		for i in 0 upto f.blockAt(b).paramCount 'paramStores'
+			let r = f.blockParam(b, i: i)
+			if (try slotOf.get(regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
+				editor.append(nb, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
+			end 'carried'
+		end 'paramStores'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			var x = f.instrAt(k).clone()
+			ir.relocateInstr(x, at: at)
+			self.copyPool(f, x: x, at: at)
+			editor.append(nb, x: x, span: ir.spanAt(f, k: k))
+			for i in 0 upto outside.count() 'stores'
+				let r = outside.get(i)
+				if defs.instrAt(regIndex(r)) == ir.indexOf(k) 'here'
+					editor.append(nb, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
+				end 'here'
+			end 'stores'
+		end 'instrs'
+		var t = f.blockAt(b).term.clone()
+		ir.relocateTerm(t, at: at)
+		self.copyEdgeArgs(f, t: t, at: at)
+		if b == latch and not leaves then t = self.wayBack(f, t: t, target: self.backTarget(t))
+		f.blockAt(nb).term = t
+	end 'copyBlock'
+
+	// backTarget is where the way back of the latch's branch t goes.
+	function backTarget(t ir.Term) returns ir.BlockID
+		if backOnTrue then return ir.branchIfTrue(t)
+		return ir.branchIfFalse(t)
+	end 'backTarget'
+
+	// copyPool gives x, a copy of an instruction of the loop that reads its registers from args (ir.instrPool), a range of
+	// its own, with the registers of the copy and the float signature of the call, so that the copies hold only what they
+	// read and not the whole pool of the function once for each.
+	function copyPool(mutates self, mutates f ir.IrFunction, mutates x ir.Instr, at ir.Relocation)
+		var start as Count
+		var count as Count
+		if not ir.instrPool(x, start: start, count: count) then return
+		let placed = f.args.count()
+		for i in 0 upto count 'args'
+			f.args.push(ir.renamedReg(at.names, r: f.argAt(sum(start, b: i))))
+		end 'args'
+		f.keepFloats(placed, mask: f.floatsAt(start))
+		if count > 0 then f.keepFailure(placed, text: f.failureAt(start))
+		ir.movePool(x, by: try placed - start otherwise panic("opt: a range of args past the pool"))
+	end 'copyPool'
+
+	// copyEdgeArgs gives t, a copy of a terminator of the loop, a range of args of its own for the arguments of its edges,
+	// the false edge's after the true edge's, with the registers of the copy.
+	function copyEdgeArgs(mutates self, mutates f ir.IrFunction, mutates t ir.Term, at ir.Relocation)
+		var start as Count
+		var count as Count
+		if t.kind == ir.TermKind.termJump 'jump'
+			start = ir.jumpArgsStart(t)
+			count = ir.jumpArgsCount(t)
+		end 'jump' else if t.kind == ir.TermKind.termBranch 'branch'
+			start = ir.branchTrueArgsStart(t)
+			count = sum(ir.branchTrueArgsCount(t), b: ir.branchFalseArgsCount(t))
+		end 'branch' else if t.kind == ir.TermKind.termSwitch 'switch'
+			start = ir.switchFallbackArgsStart(t)
+			count = ir.switchFallbackArgsCount(t)
+		end 'switch' else 'none'
+			return
+		end 'none'
+		let placed = f.args.count()
+		for i in 0 upto count 'args'
+			f.args.push(ir.renamedReg(at.names, r: f.argAt(sum(start, b: i))))
+		end 'args'
+		t.args = ir.indexOf(placed)
+	end 'copyEdgeArgs'
+
+	// carryOutside stores each value the loop defines that code after it reads into its slot where the loop defines it, and
+	// loads it from there before each such read. regs is how many registers f had before the copies.
+	function carryOutside(mutates self, mutates f ir.IrFunction, regs Count, defs ir.Defs)
+		if outside.count() == 0 then return
+		opened.clear()
+		for j in 0 upto loopBlocks.count() 'blocks'
+			let b = loopBlocks.get(j)
+			for i in 0 upto f.blockAt(b).paramCount 'params'
+				let r = f.blockParam(b, i: i)
+				if (try slotOf.get(regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
+					let store = ir.newStoreSlot(slotIn(slotOf, r: r), src: r, borrow: false)
+					if f.blockAt(b).first == f.blockAt(b).endAt 'empty'
+						editor.append(b, x: store, span: ir.noSpan)
+					end 'empty' else 'before'
+						editor.replace(f.blockAt(b).first, x: store)
+						if not opened.contains(f.blockAt(b).first) then opened.push(f.blockAt(b).first)
+					end 'before'
+				end 'carried'
+			end 'params'
+		end 'blocks'
+		for i in 0 upto opened.count() 'reopened'
+			let k = opened.get(i)
+			editor.replace(k, x: f.instrAt(k).clone())
+		end 'reopened'
+		for i in 0 upto outside.count() 'defs'
+			let r = outside.get(i)
+			if defs.instrAt(regIndex(r)) == ir.noDef then continue 'defs'
+			let k = try defs.instrAt(regIndex(r)) as Count otherwise panic("opt: a carried value with no definition")
+			var first = not opened.contains(k)
+			for j in 0 upto i 'earlier'
+				if defs.instrAt(regIndex(outside.get(j))) == defs.instrAt(regIndex(r)) then first = false
+			end 'earlier'
+			if first then editor.replace(k, x: f.instrAt(k).clone())
+			editor.replace(k, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: r, borrow: false))
+		end 'defs'
+		names.clear()
+		for r in 0 upto regs 'names'
+			names.push(ir.regOf(r))
+		end 'names'
+		for b in 0 upto f.blocks.count() 'blocks'
+			if b < inLoop.count() and inLoop.get(b) then continue 'blocks'
+			if b >= inLoop.count() then break 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				reads.clear()
+				ir.instrReads(f, x: f.instrAt(k), out: reads)
+				if self.loadCarried(f, b: b, k: k) 'carried'
+					var x = f.instrAt(k).clone()
+					ir.renameInstrReads(x, args: f.args, names: names)
+					editor.replace(k, x: x)
+					self.forget()
+				end 'carried'
+			end 'instrs'
+			reads.clear()
+			ir.termReads(f, t: f.blockAt(b).term, out: reads)
+			if self.loadCarried(f, b: b, k: noInstr) 'carriedTerm'
+				var t = f.blockAt(b).term.clone()
+				ir.renameTermReads(t, args: f.args, cases: f.cases, names: names)
+				f.blockAt(b).term = t
+				self.forget()
+			end 'carriedTerm'
+		end 'blocks'
+	end 'carryOutside'
+
+	// loadCarried loads each register of reads that a slot carries into a new register, put in place of instruction k, or
+	// at the end of block b for its terminator (k is noInstr), names it so, and gives whether there was one.
+	function loadCarried(mutates self, mutates f ir.IrFunction, b Count, k Count) returns bool
+		var any = false
+		for i in 0 upto reads.count() 'reads'
+			let r = regIndex(reads.get(i))
+			if r < slotOf.count() and slotOf.get(r) != noUnrollSlot and (try names.get(r) otherwise panic("names: index out of range")) == reads.get(i) 'carried'
+				let kind = f.regAt(r)
+				let v = f.newReg(kind)
+				let load = ir.newLoadSlot(v, slot: slotIn(slotOf, r: reads.get(i)))
+				if k == noInstr 'term'
+					editor.append(b, x: load, span: ir.noSpan)
+				end 'term' else 'instr'
+					editor.replace(k, x: load)
+				end 'instr'
+				try names.set(r, value: v) otherwise panic("names: index out of range")
+				any = true
+			end 'carried'
+		end 'reads'
+		return any
+	end 'loadCarried'
+
+	// forget names each register of reads as itself again.
+	function forget(mutates self)
+		for i in 0 upto reads.count() 'reads'
+			try names.set(regIndex(reads.get(i)), value: reads.get(i)) otherwise panic("names: index out of range")
+		end 'reads'
+	end 'forget'
+end 'Unroller'
+
+// noInstr is the place of a block's terminator among its instructions, for loadCarried.
+let noInstr = 4294967295 as Count
+
+// slotIn is the slot that slotOf says carries r.
+function slotIn(slotOf Array with Count, r ir.Reg) returns Count
+	return try (try slotOf.get(regIndex(r)) otherwise panic("slotOf: index out of range")) - 1 otherwise panic("opt: a carried value with no slot")
+end 'slotIn'
+
+// blockSize is how many instructions block b of f holds.
+function blockSize(f ir.IrFunction, b Count) returns Count
+	return try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("opt: a block that ends before it starts")
+end 'blockSize'

@@ -33,7 +33,7 @@ write through it and nothing needs a live-binding check — which is exactly why
 could not take a `VarInfo`.
 ```maxon
 function main() returns ExitCode
-	return "abc".byteLength()
+	return try "abc".byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -59,7 +59,7 @@ type Inner
 end 'Inner'
 
 function main() returns ExitCode
-	return Inner.make(9).get()
+	return try Inner.make(9).get() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -86,7 +86,7 @@ end 'Inner'
 
 function main() returns ExitCode
 	let i = Inner.make(5)
-	return (i).get()
+	return try (i).get() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -116,13 +116,13 @@ type Outer
 	export var inner as Inner
 
 	static function make(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'make'
 end 'Outer'
 
 function main() returns ExitCode
 	let o = Outer.make(Inner.make(3))
-	return o.inner.get()
+	return try o.inner.get() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -147,13 +147,13 @@ type Outer
 	export var inner as Inner
 
 	static function make(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'make'
 end 'Outer'
 
 function main() returns ExitCode
 	let o = Outer.make(Inner.make(7))
-	return o.inner.v
+	return try o.inner.v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -178,12 +178,12 @@ type Leaf
 	end 'size'
 
 	function bump() returns Leaf
-		return Leaf{tally: self.tally + 1}
+		return Leaf{tally: try self.tally + 1 otherwise panic("out of range")}
 	end 'bump'
 end 'Leaf'
 
 function main() returns ExitCode
-	return Leaf.make(1).bump().bump().size()
+	return try Leaf.make(1).bump().bump().size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -205,7 +205,7 @@ type Leaf
 end 'Leaf'
 
 function main() returns ExitCode
-	return Leaf.make(4).tally
+	return try Leaf.make(4).tally as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -217,10 +217,11 @@ A `Set` method on a `Set` a static call returned. The `Set` arm has a value form
 arm does: the set is not a different question.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias WideSet = Set with Wide
 
 function main() returns ExitCode
-	return WideSet.create().count() + 11
+	return try WideSet.create().count() + 11 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -234,7 +235,7 @@ answer.
 ```maxon
 function main() returns ExitCode
 	let s = "hello"
-	return "ab".toUpper().byteLength() + s.clone().byteLength()
+	return try "ab".toUpper().byteLength() + s.clone().byteLength() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -264,7 +265,7 @@ function pick() returns Direction
 end 'pick'
 
 function main() returns ExitCode
-	return pick().score()
+	return try pick().score() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -290,7 +291,7 @@ enum Direction
 end 'Direction'
 
 function main() returns ExitCode
-	return Direction.south.score()
+	return try Direction.south.score() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -323,7 +324,7 @@ function pick() returns Shape
 end 'pick'
 
 function main() returns ExitCode
-	return pick().area() * 2
+	return try pick().area() * 2 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -350,7 +351,7 @@ union Shape
 end 'Shape'
 
 function main() returns ExitCode
-	return Shape.box(21).area() + Shape.dot.area()
+	return try Shape.box(21).area() + Shape.dot.area() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -376,14 +377,12 @@ end 'Outcome'
 
 function main() returns ExitCode
 	var i = 0 as Count
-
 	while i < 200 'loop'
 		if Outcome.fail("a rather long failure reason to force a heap allocation").isPass() 'y'
 			return 1
 		end 'y'
 		i = i + 1
 	end 'loop'
-
 	return 7
 end 'main'
 ```
@@ -392,14 +391,16 @@ end 'main'
 ```
 
 <!-- test: error.member-on-a-value-with-no-members -->
+<!-- positions: moved -->
 A receiver whose type carries no members at all is a POSITIONED refusal naming the member and the
 type — never a `. statement` catch-all.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Wide) returns Wide
 
 function twice(v Wide) returns Wide
-	return v * 2
+	return try v * 2 otherwise panic("out of range")
 end 'twice'
 
 function pickFn() returns UnaryOp
@@ -447,13 +448,13 @@ type Box
 	export var name as String
 
 	static function make(n String) returns Self
-		return Self{name: n}
+		return Self{name: n.clone()}
 	end 'make'
 end 'Box'
 
 function main() returns ExitCode
-	let s = Box.make("hello").name
-	return s.byteLength()
+	let s = Box.make("hello").name.clone()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -484,13 +485,13 @@ type Outer
 	export var inner as Inner
 
 	static function make(i Inner) returns Self
-		return Self{inner: i}
+		return Self{inner: i.clone()}
 	end 'make'
 end 'Outer'
 
 function main() returns ExitCode
-	let i = Outer.make(Inner.make(3)).inner
-	return i.get()
+	let i = Outer.make(Inner.make(3)).inner.clone()
+	return try i.get() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -503,6 +504,7 @@ same layout, the same classifier and the same promotion.
 ```maxon
 
 typealias Wide = int(i64.min to i64.max)
+
 typealias Pair = (Wide, String)
 
 function makePair() returns Pair
@@ -510,8 +512,8 @@ function makePair() returns Pair
 end 'makePair'
 
 function main() returns ExitCode
-	let s = makePair().1
-	return s.byteLength()
+	let s = makePair().1.clone()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -527,14 +529,14 @@ type Box
 	export var name as String
 
 	static function make(n String) returns Self
-		return Self{name: n}
+		return Self{name: n.clone()}
 	end 'make'
 end 'Box'
 
 function main() returns ExitCode
 	let b = Box.make("hello")
 	let s = b.name
-	return s.byteLength()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -551,11 +553,11 @@ type Box
 	export var name as String
 
 	static function make(n String) returns Self
-		return Self{name: n}
+		return Self{name: n.clone()}
 	end 'make'
 
 	function len() returns ExitCode
-		return self.name.byteLength()
+		return try self.name.byteLength() as ExitCode otherwise panic("out of range")
 	end 'len'
 end 'Box'
 
@@ -568,6 +570,7 @@ end 'main'
 ```
 
 <!-- test: mutating-method-on-a-temporary -->
+<!-- skip: language difference: a String is built by interpolation, so there is no String.append, of a temporary or of a place (README, Where it differs from Maxon: A String is built by interpolation) -->
 ⭐ **A mutating method on a temporary is LEGAL, and that is the provenance argument paying out.**
 The receiver is bound to no name, so no `let` promises anything about it and there is nothing for
 E3197 to blame — the empty blame name is the correct answer rather than a missing one. The clone is

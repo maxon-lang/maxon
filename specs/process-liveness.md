@@ -49,7 +49,7 @@ end 'main'
 <!-- test: process-liveness.an-id-past-every-host-range-is-not-alive -->
 ```maxon
 function main() returns ExitCode
-	if Process.isAlive(4294967296 + Process.id()) 'claimed'
+	if Process.isAlive(try 4294967296 + Process.id() otherwise panic("out of range")) 'claimed'
 		return 1
 	end 'claimed'
 	return 3
@@ -60,6 +60,7 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-negative-id-is-not-alive -->
+<!-- skip: language difference: __Builtins.processIsAlive takes the id as a word of no sign, so a negative constant id is refused at compile time (E3005) where maxon answers false at run time (README, Where it differs from Maxon: Process.id() gives a Count) -->
 <!-- tier: stdlib -->
 ```maxon
 typealias SignedWord = int(i64.min to i64.max)
@@ -85,7 +86,7 @@ end 'main'
 function main() returns ExitCode
 	let pid = Process.id()
 	for offset in 1 to 3 'offGranule'
-		if Process.isAlive(pid + offset) 'claimed'
+		if Process.isAlive(try pid + offset otherwise panic("out of range")) 'claimed'
 			return offset
 		end 'claimed'
 	end 'offGranule'
@@ -97,28 +98,27 @@ end 'main'
 ```
 
 <!-- test: process-liveness.an-exited-child-still-held-is-not-alive -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-Command")
 	argv.push("$PID")
-	let child = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: argv) otherwise return 2
-	let output = try child.takeStdout() otherwise return 4
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("powershell"), arguments: argv) otherwise return 2
+	var output = try child.takeStdout() otherwise return 4
 	let read = try output.readLine() otherwise return 4
-
 	let printed = match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
-
 	let pid = try int.fromString(printed.trim()) otherwise return 5
 	let code = try child.wait() otherwise return 6
 	var answer = 3 as ExitCode
 	if code != 0 'failed'
 		answer = 8
-	end 'failed' else if Process.isAlive(pid as Pid) 'stillThere'
+	end 'failed' else if Process.isAlive(try pid as Pid otherwise panic("out of range")) 'stillThere'
 		answer = 9
 	end 'stillThere'
 	child.release()
@@ -134,18 +134,18 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-	let exe = Executable.name("cmd")
-	let argv = StringArray.create(0)
-	argv.push("/c")
-	argv.push("exit")
-	argv.push("0")
+		let exe = MxExecutable.name("cmd")
+		var argv = StringArray.create(0)
+		argv.push("/c")
+		argv.push("exit")
+		argv.push("0")
 	#else
-	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
-	let argv = StringArray.create(0)
-	argv.push("-c")
-	argv.push("exit 0")
+		let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+		var argv = StringArray.create(0)
+		argv.push("-c")
+		argv.push("exit 0")
 	#endif
-	let result = try Subprocess.run(exe, arguments: argv) otherwise return 2
+	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
 	if result.pid == 0 'noId'
 		return 4
 	end 'noId'
@@ -163,17 +163,18 @@ end 'main'
 <!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 let ChildEndsWithinMs = 30000
+
 let ChildPollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("ping"))
-	config.arguments.push("-n")
-	config.arguments.push("3")
-	config.arguments.push("127.0.0.1")
+		var config = Configuration.create(MxExecutable.name("ping"))
+		config.arguments.push("-n")
+		config.arguments.push("3")
+		config.arguments.push("127.0.0.1")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
-	config.arguments.push("2")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		config.arguments.push("2")
 	#endif
 	let pid = try config.runDetached() otherwise return 2
 	let aliveAtStart = Process.isAlive(pid)
@@ -200,18 +201,19 @@ end 'main'
 A detached child is one nobody waits for, so under POSIX it stays an unreaped zombie after it ends. It reads as ended all the same: the id still names an entry in the process table, and `isAlive` answers about the process.
 ```maxon
 let ChildEndsWithinMs = 30000
+
 let ChildPollMs = 50
 
 function main() returns ExitCode
 	#if os(Windows)
-	let config = Configuration.create(Executable.name("cmd"))
-	config.arguments.push("/c")
-	config.arguments.push("exit")
-	config.arguments.push("0")
+		var config = Configuration.create(MxExecutable.name("cmd"))
+		config.arguments.push("/c")
+		config.arguments.push("exit")
+		config.arguments.push("0")
 	#else
-	let config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
-	config.arguments.push("-c")
-	config.arguments.push("exit 0")
+		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		config.arguments.push("-c")
+		config.arguments.push("exit 0")
 	#endif
 	let pid = try config.runDetached() otherwise return 2
 	var waitedMs = 0 as DurationMs
@@ -286,15 +288,12 @@ function main() returns ExitCode
 	if Process.isAlive(u64.max as Pid) 'claimed'
 		return 1
 	end 'claimed'
-
 	let pids = [u64.max as Pid, 9223372036854775807 as Pid]
-
 	for pid in pids 'each'
 		if Process.isAlive(pid) 'alive'
 			return 2
 		end 'alive'
 	end 'each'
-
 	return 0
 end 'main'
 ```

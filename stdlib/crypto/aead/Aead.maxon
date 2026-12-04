@@ -1,0 +1,107 @@
+/// Authenticated encryption with associated data: the interface AES-GCM and ChaCha20-Poly1305 share.
+/// @category Crypto
+
+/// Why an `Aead` refused a key, a nonce or a message.
+public enum AeadError implements Error
+	invalidKeyLength
+	invalidNonceLength
+	plaintextTooLong
+	authenticationFailed
+end 'AeadError'
+
+/// An authenticated cipher: `seal` encrypts and tags, `open` checks the tag and decrypts. A nonce must
+/// never be used twice under one key.
+///
+/// The rule of the offset forms, `sealInPlace` and `openInPlace`: the range from `from` to `until`, and
+/// for a seal the 16 bytes of the tag after it, must lie in the buffer. That is the caller's obligation,
+/// not an error the cipher reports: the requirements state it in their `requires` lines, and every call
+/// proves them at compile time. The cipher's own refusals are thrown.
+public interface Aead requires service
+	/// The ciphertext of `plaintext` followed by the tag over it and `additionalData`.
+	function seal(nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte) returns ByteArray throws AeadError
+	/// The plaintext of `sealed`, or `authenticationFailed` when its tag does not match; no plaintext is
+	/// released on failure.
+	function open(nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte) returns ByteArray throws AeadError
+
+	/// Encrypts `buffer`'s bytes from `from` to `until` where they are and writes the 16-byte tag over them
+	/// and `additionalData` into the 16 bytes from `until`. The buffer is never grown. A range longer than
+	/// the cipher takes is `plaintextTooLong`, and on any error `buffer` is exactly as given. The range is
+	/// the caller's obligation (the rule of the offset forms, above).
+	function sealInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte) throws AeadError
+		requires from <= until
+		requires until <= buffer.count() - aeadTagBytes
+
+	/// Takes `buffer`'s bytes from `from` to `until` as a ciphertext followed by its 16-byte tag and
+	/// decrypts the ciphertext where it is, in one pass with the tag's hash: the plaintext is left in the
+	/// bytes from `from` to `until` - 16, and the 16 bytes of the tag are unspecified. A tag that does not
+	/// match zeroes the bytes from `from` to `until` - 16 before `authenticationFailed` is thrown, so no
+	/// unauthenticated plaintext is given back and the ciphertext is lost. An error found before any byte
+	/// is written, a range shorter than a tag (`authenticationFailed`) or longer than the cipher takes
+	/// (`plaintextTooLong`), leaves `buffer` exactly as given. The range is the caller's obligation (the
+	/// rule of the offset forms, above).
+	function openInPlace(mutates buffer ByteArray, from ElementIndex, until ElementIndex, nonce ArrayView with Byte, additionalData ArrayView with Byte) throws AeadError
+		requires from <= until
+		requires until <= buffer.count()
+end 'Aead'
+
+public type AeadSealedParts
+	public let ciphertext as ByteArray
+	public let tag as ByteArray
+
+	export static function create(ciphertext ArrayView with Byte, tag ArrayView with Byte) returns AeadSealedParts
+		return Self{ciphertext: ciphertext.toArray(), tag: tag.toArray()}
+	end 'create'
+end 'AeadSealedParts'
+
+export function aeadRequireNonce(nonce ArrayView with Byte, nonceBytes Count) throws AeadError
+	if nonce.count() != nonceBytes then throw AeadError.invalidNonceLength
+end 'aeadRequireNonce'
+
+export function aeadRequirePlaintextLength(plaintext ArrayView with Byte, limit Count) throws AeadError
+	if plaintext.count() > limit then throw AeadError.plaintextTooLong
+end 'aeadRequirePlaintextLength'
+
+// aeadTagBytes is the length of the tag of every AEAD here, the room a sealInPlace needs after its range.
+let aeadTagBytes = 16
+
+// aeadRequireLength throws plaintextTooLong for an offset form's range longer than limit; that the range lies in its buffer
+// is the requirement's own lines, which every caller proves (the rule of the offset forms, Aead).
+export function aeadRequireLength(from ElementIndex, until ElementIndex, limit Count) throws AeadError
+	requires from <= until
+
+	if until - from > limit then throw AeadError.plaintextTooLong
+end 'aeadRequireLength'
+
+// aeadZeroRange zeroes buffer's bytes from from to until, which lie in it: what an open in place leaves of a range whose tag
+// did not match, so that no unauthenticated plaintext is given back.
+export function aeadZeroRange(mutates buffer ByteArray, from ElementIndex, until ElementIndex)
+	for index in from upto until 'eachByte'
+		try buffer.set(index, value: 0) otherwise panic("aeadZeroRange: the range lies in the buffer")
+	end 'eachByte'
+end 'aeadZeroRange'
+
+// aeadWriteAt writes bytes over buffer's bytes from at, which lie in it.
+export function aeadWriteAt(mutates buffer ByteArray, at ElementIndex, bytes ByteArray)
+	for (offset, byte) in bytes.enumerated() 'eachByte'
+		try buffer.set(try at + offset otherwise panic("out of range"), value: byte) otherwise panic("aeadWriteAt: the bytes lie in the buffer")
+	end 'eachByte'
+end 'aeadWriteAt'
+
+export function aeadCiphertextBytes(sealed ArrayView with Byte, tagBytes Count, plaintextLimit Count) returns Count throws AeadError
+	if sealed.count() < tagBytes or sealed.count() - tagBytes > plaintextLimit then throw AeadError.authenticationFailed
+	return sealed.count() - tagBytes
+end 'aeadCiphertextBytes'
+
+/// The ciphertext and the tag of `sealed`, or `authenticationFailed` when it cannot hold a tag or its
+/// ciphertext is longer than `plaintextLimit`.
+export function aeadSplitSealed(sealed ArrayView with Byte, tagBytes Count, plaintextLimit Count) returns AeadSealedParts throws AeadError
+	let ciphertextBytes = try aeadCiphertextBytes(sealed, tagBytes: tagBytes, plaintextLimit: plaintextLimit)
+	let ciphertext = try sealed.slice(0, endIndex: ciphertextBytes) otherwise panic("aeadSplitSealed: ciphertext range unreachable")
+	let tag = try sealed.slice(ciphertextBytes, endIndex: sealed.count()) otherwise panic("aeadSplitSealed: tag range unreachable")
+	return AeadSealedParts.create(ciphertext, tag: tag)
+end 'aeadSplitSealed'
+
+/// Throws `authenticationFailed` unless the tags are equal, compared in constant time.
+export function aeadRequireTag(expected ArrayView with Byte, received ArrayView with Byte) throws AeadError
+	if not sha2.constantTimeEqual(expected, b: received) then throw AeadError.authenticationFailed
+end 'aeadRequireTag'

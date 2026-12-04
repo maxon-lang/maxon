@@ -1,0 +1,26 @@
+// Frozen values: boxes with a count of owners that threads share, so the count is only ever stepped by a locked
+// operation. Dropping an owner is each type's drop routine (maxon-bin/backend/routines.maxon), since what the box holds is
+// dropped by the routine of its type, which only the compiler knows.
+
+// firstOwner is the count of a box that one place owns.
+let firstOwner = 1 as Count
+
+// frozenFreeze moves a value into a new frozen box, whatever the value holds: one allocation and two stores. The box has
+// room for a String's two words, the second of which the code that freezes one stores itself.
+function frozenFreeze(value Count) returns Count
+	let box = alloc(frozenBoxBytes)
+	__Raw.storeWord(box, offset: frozenCountOffset, value: firstOwner)
+	__Raw.storeWord(box, offset: frozenValueOffset, value: value)
+	return box
+end 'frozenFreeze'
+
+// frozenGet is what a frozen value holds, lent. The backend writes it in place; this is the same load.
+function frozenGet(frozen Count) returns Count
+	return __Raw.loadWord(frozen, offset: frozenValueOffset)
+end 'frozenGet'
+
+// share makes another owner of a frozen value.
+function share(box Count) returns Count
+	_ = __Raw.atomicAdd(box, offset: frozenCountOffset, value: firstOwner)
+	return box
+end 'share'

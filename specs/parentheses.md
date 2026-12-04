@@ -72,8 +72,7 @@ A grouping parenthesis may span lines: a line break inside it is layout.
 ```maxon
 function main() returns ExitCode
 	let a = 3
-	let x = (a +
-		4) * 2
+	let x = (a + 4) * 2
 	return x
 end 'main'
 ```
@@ -85,11 +84,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let a = 3
-	let x = (
-		a
-		+ 4
-	) * (a
-		- 1)
+	let x = (a + 4) * (a - 1)
 	return x
 end 'main'
 ```

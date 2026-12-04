@@ -1,0 +1,159 @@
+// gate cache holds the build cache to the executable an uncached build makes. A project whose main inlines a leaf of the module
+// it names is built cold and warm, then the leaf's body is edited: the order takes the leaf's module to make the summary it made
+// before, main's entry is linked, the leaf's lower finds another summary and the compile is done again, and the executable must
+// be the uncached one of the edited source and print what that source prints. All of it runs on the machine's workers and again
+// on one, each with a cache of its own. The gate's step cache runs it.
+
+let testCase = "a-leaf-of-a-named-module-is-inlined"
+
+let maxProcsVariable = "MAXON_MAX_PROCS"
+
+let cacheOff = "off"
+
+// runtimeCompileReport is the line of --timings that a compile of the runtime's units writes, which a compile of the program
+// does not (its goal is the executable).
+let runtimeCompileReport = "compile timings, goal units"
+
+// The edit of the leaf, and what the program printed before it.
+let leafBefore = "\t\treturn i\n\tend 'inside'"
+
+let leafAfter = "\t\treturn i + 1\n\tend 'inside'"
+
+let printedBeforeEdit = "7909"
+
+let editsOfMain = 2
+
+let firstProbe = 999990
+
+// run is the test, on all workers and then on one.
+export function run(compiler String) throws sys.Failure
+	let project = sys.joined(sys.joined("tests", rel: "modules"), rel: testCase)
+	for procs in ["", "1"] 'procs'
+		try runWith(compiler, testCase: project, procs: procs) otherwise (error) 'failed'
+			let workers = "all workers" if procs == "" else "{procs} worker"
+			throw sys.fail("cache ({workers}): {error.text()}")
+		end 'failed'
+	end 'procs'
+end 'run'
+
+// Run is one run of the test: the copy of the project, its cache and the environments of its builds.
+type Run
+	var compiler as String
+	var root as String
+	var project as String
+	var env as EnvMap
+	var uncachedEnv as EnvMap
+
+	static function make(compiler String, root String, project String, consumes env EnvMap, consumes uncachedEnv EnvMap) returns Run
+		return Run{compiler: compiler.clone(), root: root.clone(), project: project.clone(), env: env, uncachedEnv: uncachedEnv}
+	end 'make'
+
+	// exeOf is where the build of the name is: every build is under one file name, each in a directory of its own, since a Mach-O
+	// image is signed under its file's name.
+	function exeOf(name String) returns String
+		return sys.joined(sys.joined(root, rel: name), rel: "program{hosts.executableSuffix()}")
+	end 'exeOf'
+
+	// built is what the compiler wrote building the project with the flags in the environment, to exeOf(name).
+	function built(buildEnv EnvMap, name String, flags StringArray) returns String throws sys.Failure
+		let exe = exeOf(name)
+		try sys.makeDirectories(try sys.directoryOf(exe))
+		var args = StringArray.create(0)
+		args.push(project.clone())
+		args.append(flags.clone())
+		let all = try compilers.buildArgs(compiler, path: exe, args: args)
+		let out = try sys.ran("", env: buildEnv, name: compiler, args: all)
+		if not out.succeeded then throw sys.fail("the {name} build failed: {out.output}{sys.commandText(compiler, args: all)}: {out.ending}")
+		return out.output.clone()
+	end 'built'
+
+	function buildIn(buildEnv EnvMap, name String) returns ByteArray throws sys.Failure
+		_ = try self.built(buildEnv, name: name, flags: StringArray.create(0))
+		return try sys.readBytes(exeOf(name))
+	end 'buildIn'
+
+	function cached(name String) returns ByteArray throws sys.Failure
+		return try self.buildIn(env, name: name)
+	end 'cached'
+
+	function uncached(name String) returns ByteArray throws sys.Failure
+		return try self.buildIn(uncachedEnv, name: name)
+	end 'uncached'
+
+	// same builds with the cache and fails saying what when the executable is not want.
+	function same(name String, want ByteArray, what String) throws sys.Failure
+		let got = try self.cached(name)
+		if got != want then throw sys.fail(what)
+	end 'same'
+
+	// runtimeNotCompiled holds a warm build to find the runtime's code in the cache under the key its source's digest makes, with
+	// no stage of the runtime run: its timings report no compile of the runtime, where an uncached build's report one, so that
+	// the check would fail if the report were renamed.
+	function runtimeNotCompiled() throws sys.Failure
+		var timings = StringArray.create(0)
+		timings.push("--timings")
+		let cold = try self.built(uncachedEnv, name: "uncached-timings", flags: timings)
+		if not cold.contains(runtimeCompileReport) then throw sys.fail("an uncached build's timings have no \"{runtimeCompileReport}\", so that a warm build has none shows nothing")
+		let warm = try self.built(env, name: "warm-timings", flags: timings)
+		if warm.contains(runtimeCompileReport) then throw sys.fail("a warm build compiled the runtime: its code was not found in the cache under its source's key")
+	end 'runtimeNotCompiled'
+end 'Run'
+
+function runWith(compiler String, testCase String, procs String) throws sys.Failure
+	let root = try sys.temporaryDirectory("minimaxon-cache-test-")
+	try runIn(root, compiler: compiler, testCase: testCase, procs: procs) otherwise (error) 'failed'
+		sys.removeTree(root)
+		throw error
+	end 'failed'
+	sys.removeTree(root)
+end 'runWith'
+
+function runIn(root String, compiler String, testCase String, procs String) throws sys.Failure
+	let project = sys.joined(root, rel: "project")
+	try sys.copyTree(testCase, to: project)
+	var env = EnvMap.create()
+	env.upsert(selftouch.cacheVariable.clone(), value: sys.joined(root, rel: "cache"))
+	if procs != "" then env.upsert(maxProcsVariable.clone(), value: procs.clone())
+	var uncachedEnv = env.clone()
+	uncachedEnv.upsert(selftouch.cacheVariable.clone(), value: cacheOff.clone())
+	let r = Run.make(compiler, root: root, project: project, env: env, uncachedEnv: uncachedEnv)
+	let uncached = try r.uncached("uncached")
+	try r.same("cold", want: uncached, what: "the cold build differs from the uncached one")
+	try r.same("warm", want: uncached, what: "the warm build differs from the uncached one")
+	try r.runtimeNotCompiled()
+	let leaf = sys.joined(sys.joined(project, rel: "gauges"), rel: "gauges.maxon")
+	let text = try sys.readText(leaf)
+	let edited = text.replaceFirst(leafBefore, with: leafAfter)
+	if edited == text then throw sys.fail("the leaf to edit is not in the test project")
+	try sys.writeText(leaf, text: edited)
+	let editedUncached = try r.uncached("edited-uncached")
+	try r.same("edited", want: editedUncached, what: "after a misprediction the build differs from the uncached one")
+	try r.same("edited-warm", want: editedUncached, what: "the warm build of the edited source differs from the uncached one")
+	let printed = try sys.capture("", env: sys.noEnvironment(), name: r.exeOf("edited"), args: StringArray.create(0))
+	if printed.trim() == printedBeforeEdit then throw sys.fail("the edited leaf did not change what the program prints")
+	// Two edits of main's body: the first checks the module main names again and keeps its checked state, the second loads that
+	// state instead.
+	let mainPath = sys.joined(project, rel: "main.maxon")
+	let mainText = try sys.readText(mainPath)
+	for n in 1 upto editsOfMain + 1 'edits'
+		let probe = "\tif total == {firstProbe + n} 'probe'\n\t\tprint(\"probe\")\n\tend 'probe'\n\tprint("
+		try sys.writeText(mainPath, text: mainText.replace("\tprint(", with: probe))
+		let mainUncached = try r.uncached("main{n}-uncached")
+		try r.same("main{n}", want: mainUncached, what: "after edit {n} of main the build differs from the uncached one")
+	end 'edits'
+	if not (try keptCheckedState(selftouch.moduleCacheIn(sys.joined(root, rel: "cache")))) then throw sys.fail("no checked state was kept")
+	var verify = StringArray.create(0)
+	verify.push("--verify-cache")
+	_ = try r.built(r.env, name: "verified", flags: verify)
+end 'runIn'
+
+let checkedSuffix = ".checked"
+
+// keptCheckedState is whether the cache holds a module's checked state, a file of it directly in the cache's directory.
+function keptCheckedState(cache String) returns bool throws sys.Failure
+	let listed = try Directory.list(try sys.pathOf(cache)) otherwise throw sys.fail("cannot list {cache}")
+	for entry in listed 'entries'
+		if entry.filename().endsWith(checkedSuffix) then return true
+	end 'entries'
+	return false
+end 'keptCheckedState'

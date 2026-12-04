@@ -37,7 +37,7 @@ so the declaring file reads its unmarked alias bare and reaches the other with i
 typealias MyInt = int(0 to 1000)
 
 function doubleIt(x MyInt) returns MyInt
-	return x + x
+	return try x + x otherwise panic("out of range")
 end 'doubleIt'
 
 export function doubledFive() returns ExitCode
@@ -48,7 +48,7 @@ end 'doubledFive'
 typealias MyInt = int(0 to 1000)
 
 function tripleIt(x MyInt) returns MyInt
-	return x + x + x
+	return try x + x + x otherwise panic("out of range")
 end 'tripleIt'
 
 export function tripledThree() returns ExitCode
@@ -57,9 +57,9 @@ end 'tripledThree'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let a = doubledFive()
-	let b = tripledThree()
-	return a + b
+	let a = a.doubledFive()
+	let b = b.tripledThree()
+	return try a + b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -92,9 +92,9 @@ end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let a = fromA()
-	let b = fromB()
-	return a + b
+	let a = a.fromA()
+	let b = b.fromB()
+	return try a + b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -106,6 +106,7 @@ The headline case for the FUNCTION form: two files each declare an unmarked `Ste
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally, Tally) returns Tally
 
 function foldA(start Tally, step Step) returns Tally
@@ -113,7 +114,7 @@ function foldA(start Tally, step Step) returns Tally
 end 'foldA'
 
 export function runA() returns ExitCode
-	return foldA(1, step: function(acc, more) gives acc + more) as ExitCode
+	return foldA(1, step: function(acc, more) gives try acc + more otherwise panic("out of range")) as ExitCode
 end 'runA'
 
 // --- file: b/b.maxon
@@ -129,8 +130,8 @@ end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let n = runA()
-	let s = runB("go")
+	let n = a.runA()
+	let s = b.runB("go")
 	print("{n} {s}\n")
 	return 0
 end 'main'
@@ -147,6 +148,7 @@ Two files that AGREE about the shape still declare two types, because an alias's
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally, Tally) returns Tally
 
 function foldA(start Tally, step Step) returns Tally
@@ -154,11 +156,12 @@ function foldA(start Tally, step Step) returns Tally
 end 'foldA'
 
 export function runA() returns ExitCode
-	return foldA(1, step: function(acc, more) gives acc + more) as ExitCode
+	return foldA(1, step: function(acc, more) gives try acc + more otherwise panic("out of range")) as ExitCode
 end 'runA'
 
 // --- file: b/b.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally, Tally) returns Tally
 
 function foldB(start Tally, step Step) returns Tally
@@ -166,14 +169,14 @@ function foldB(start Tally, step Step) returns Tally
 end 'foldB'
 
 export function runB() returns ExitCode
-	return foldB(1, step: function(acc, more) gives acc * more) as ExitCode
+	return foldB(1, step: function(acc, more) gives try acc * more otherwise panic("out of range")) as ExitCode
 end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let a = runA()
-	let b = runB()
-	return a + b
+	let a = a.runA()
+	let b = b.runB()
+	return try a + b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -181,10 +184,12 @@ end 'main'
 ```
 
 <!-- test: error.two-file-private-function-aliases-of-one-shape-are-two-types -->
+<!-- positions: moved -->
 The same two agreeing declarations, and this time a value would have to cross. `Holder.op` is `pkg/lib.maxon`'s `Step` because that is where the field is written, and an exported field cannot be typed by an unmarked alias, so the field is refused (E3167) and the value read from it is refused at `app/main.maxon`'s own `Step` parameter (E3005), because the two are two types.
 ```maxon
 // --- file: pkg/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 typealias Step = function(Integer) returns Integer
 
 export type Holder
@@ -196,14 +201,14 @@ export type Holder
 end 'Holder'
 
 // --- file: app/main.maxon
-typealias Step = function(Integer) returns Integer
+typealias Step = function(pkg.Integer) returns pkg.Integer
 
-function apply(step Step) returns Integer
+function apply(step Step) returns pkg.Integer
 	return step(4)
 end 'apply'
 
 function main() returns ExitCode
-	return apply(Holder.make().op) as ExitCode
+	return apply(pkg.Holder.make().op) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -212,10 +217,12 @@ error E3167: pkg/<fragment>:7:19: exported field 'pkg.Holder.op' names unexporte
 ```
 
 <!-- test: error.two-file-private-generic-aliases-of-one-instance-are-two-types -->
+<!-- positions: moved -->
 The GENERIC form: both files declare `Bag` over the same instance, `Array with Integer`. `Holder.items` is `pkg/lib.maxon`'s `Bag`, and an exported field cannot be typed by an unmarked alias, so the field is refused (E3167) and the value read from it is refused at `app/main.maxon`'s own `Bag` parameter (E3005), because the two are two types.
 ```maxon
 // --- file: pkg/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 typealias Bag = Array with Integer
 
 export type Holder
@@ -229,14 +236,14 @@ export type Holder
 end 'Holder'
 
 // --- file: app/main.maxon
-typealias Bag = Array with Integer
+typealias Bag = Array with pkg.Integer
 
 function size(b Bag) returns ExitCode
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'size'
 
 function main() returns ExitCode
-	return size(Holder.make().items)
+	return size(pkg.Holder.make().items)
 end 'main'
 ```
 ```maxoncstderr
@@ -245,11 +252,14 @@ error E3167: pkg/<fragment>:7:22: exported field 'pkg.Holder.items' names unexpo
 ```
 
 <!-- test: error.an-element-read-from-another-files-same-instance-alias-is-not-this-files -->
+<!-- positions: moved -->
 One level down: `Holder.rows` is a `Rows`, an `Array with Bag` of `pkg/lib.maxon`'s `Bag`. An exported field cannot be typed by an unmarked alias, so the field is refused (E3167), and the value read from it is refused at `app/main.maxon`'s own `Bag` parameter (E3005).
 ```maxon
 // --- file: pkg/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 typealias Bag = Array with Integer
+
 typealias Rows = Array with Bag
 
 export type Holder
@@ -265,14 +275,14 @@ export type Holder
 end 'Holder'
 
 // --- file: app/main.maxon
-typealias Bag = Array with Integer
+typealias Bag = Array with pkg.Integer
 
 function size(b Bag) returns ExitCode
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'size'
 
 function main() returns ExitCode
-	let holder = Holder.make()
+	let holder = pkg.Holder.make()
 	let first = try holder.rows.get(0) otherwise panic("no row")
 	return size(first)
 end 'main'
@@ -283,6 +293,7 @@ error E3167: pkg/<fragment>:8:21: exported field 'pkg.Holder.rows' names unexpor
 ```
 
 <!-- test: error.two-file-private-exit-code-aliases-are-two-types -->
+<!-- positions: moved -->
 `ExitCode` is no exception: each file's own declaration is its own type, whatever the name, so an exported field typed by `pkg/lib.maxon`'s is refused (E3167) and its value is refused at `app/main.maxon`'s parameter (E3005).
 ```maxon
 // --- file: pkg/lib.maxon
@@ -304,7 +315,7 @@ function settle(c ExitCode) returns ExitCode
 end 'settle'
 
 function main() returns ExitCode
-	return settle(Holder.make().code)
+	return settle(pkg.Holder.make().code)
 end 'main'
 ```
 ```maxoncstderr
@@ -342,13 +353,15 @@ The contested `Step` reaches an `Array` ELEMENT. Each file's `Steps` is an array
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally, Tally) returns Tally
+
 typealias Steps = Array with Step
 
 function runA(start Tally) returns Tally
-	let steps = Steps.create(0)
-	steps.push(function(acc Tally, more Tally) gives acc + more)
-	let step = try steps.get(0) otherwise panic("no step")
+	var steps = Steps.create(0)
+	steps.push(function(acc Tally, more Tally) gives try acc + more otherwise panic("out of range"))
+	let step = steps.get(0)
 	return step(start, 3)
 end 'runA'
 
@@ -358,19 +371,20 @@ end 'goA'
 
 // --- file: b/b.maxon
 typealias Step = function(String) returns String
+
 typealias Steps = Array with Step
 
 export function runB(label String) returns String
-	let steps = Steps.create(0)
+	var steps = Steps.create(0)
 	steps.push(function(text String) gives "{text}!")
-	let step = try steps.get(0) otherwise panic("no step")
+	let step = steps.get(0)
 	return step(label)
 end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let n = goA()
-	let s = runB("go")
+	let n = a.goA()
+	let s = b.runB("go")
 	print("{n} {s}\n")
 	return 0
 end 'main'
@@ -383,15 +397,18 @@ end 'main'
 ```
 
 <!-- test: error.a-contested-function-alias-is-named-by-its-source-spelling -->
+<!-- positions: moved -->
 A refusal between two aliases quotes the names the AUTHOR wrote. `Step` is contested and so is carried internally under a per-file spelling, and none of that spelling may reach the message: a diagnostic naming a type the program does not contain is unsearchable.
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally, Tally) returns Tally
+
 typealias Other = function(Tally, Tally) returns Tally
 
 function pick() returns Step
-	return function(acc Tally, more Tally) gives acc + more
+	return function(acc Tally, more Tally) gives try acc + more otherwise panic("out of range")
 end 'pick'
 
 function runA(start Tally, f Other) returns Tally
@@ -416,8 +433,8 @@ end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let n = goA()
-	let s = goB("go")
+	let n = a.goA()
+	let s = b.goB("go")
 	print("{n} {s}\n")
 	return 0
 end 'main'
@@ -431,6 +448,7 @@ Both files spell `Step` identically — `function(Tally) returns Tally` — over
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally) returns Tally
 
 function foldA(start Tally, step Step) returns Tally
@@ -438,11 +456,12 @@ function foldA(start Tally, step Step) returns Tally
 end 'foldA'
 
 export function goA() returns ExitCode
-	return foldA(7, step: function(n) gives n + 1) as ExitCode
+	return foldA(7, step: function(n) gives try n + 1 otherwise panic("out of range")) as ExitCode
 end 'goA'
 
 // --- file: b/b.maxon
 typealias Tally = int(0 to 5)
+
 typealias Step = function(Tally) returns Tally
 
 function foldB(start Tally, step Step) returns Tally
@@ -450,13 +469,13 @@ function foldB(start Tally, step Step) returns Tally
 end 'foldB'
 
 export function goB() returns ExitCode
-	return foldB(2, step: function(n) gives n * 2) as ExitCode
+	return foldB(2, step: function(n) gives try n * 2 otherwise panic("out of range")) as ExitCode
 end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let a = goA()
-	let b = goB()
+	let a = a.goA()
+	let b = b.goB()
 	print("{a} {b}\n")
 	return 0
 end 'main'
@@ -473,11 +492,13 @@ An alias in a SLOT of another: `Outer` takes a `Step`, and each file's `Outer` i
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally) returns Tally
+
 typealias Outer = function(Step) returns Tally
 
 function applyA(outer Outer) returns Tally
-	return outer(function(n Tally) gives n + 1)
+	return outer(function(n Tally) gives try n + 1 otherwise panic("out of range"))
 end 'applyA'
 
 export function goA() returns ExitCode
@@ -486,11 +507,13 @@ end 'goA'
 
 // --- file: b/b.maxon
 typealias Tally = int(0 to 5)
+
 typealias Step = function(Tally) returns Tally
+
 typealias Outer = function(Step) returns Tally
 
 function applyB(outer Outer) returns Tally
-	return outer(function(n Tally) gives n * 2)
+	return outer(function(n Tally) gives try n * 2 otherwise panic("out of range"))
 end 'applyB'
 
 export function goB() returns ExitCode
@@ -499,8 +522,8 @@ end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let a = goA()
-	let b = goB()
+	let a = a.goA()
+	let b = b.goB()
 	print("{a} {b}\n")
 	return 0
 end 'main'
@@ -517,21 +540,22 @@ A struct FIELD declared with a contested alias is the fourth place a name is rea
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally) returns Tally
 
 export type Holder
 	var op as Step
 
-	static function create(op Step) returns Self
+	static function create(consumes op Step) returns Self
 		return Self{op: op}
 	end 'create'
 
 	export static function incrementing() returns Holder
-		return Holder.create(function(n Tally) gives n + 1)
+		return Holder.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))
 	end 'incrementing'
 
 	export function run(start ExitCode) returns ExitCode
-		return self.op(start as Tally) as ExitCode
+		return self.op(try start as Tally otherwise panic("out of range")) as ExitCode
 	end 'run'
 end 'Holder'
 
@@ -548,9 +572,9 @@ end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let holder = Holder.incrementing()
+	let holder = a.Holder.incrementing()
 	let n = holder.run(1)
-	let s = goB("go")
+	let s = b.goB("go")
 	print("{n} {s}\n")
 	return 0
 end 'main'
@@ -567,15 +591,15 @@ end 'main'
 ```maxon
 // --- file: alpha/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Step = function(Tally) returns Tally
 
 function pick() returns Step
-	return function(n Tally) gives n + 1
+	return function(n Tally) gives try n + 1 otherwise panic("out of range")
 end 'pick'
 
 export function goA() returns ExitCode
 	let step = pick()
-
 	return step(6) as ExitCode
 end 'goA'
 
@@ -588,9 +612,8 @@ end 'foldB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{foldB("go", step: function(text) gives "{text}!")}\n")
-
-	return goA()
+	print("{beta.foldB("go", step: function(text) gives "{text}!")}\n")
+	return alpha.goA()
 end 'main'
 ```
 ```exitcode
@@ -605,7 +628,9 @@ A TUPLE alias in the slot. The two `Pair`s differ in element ORDER, which surviv
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Pair = (Tally, String)
+
 typealias Step = function(Pair) returns Tally
 
 function foldA(step Step) returns Tally
@@ -613,12 +638,14 @@ function foldA(step Step) returns Tally
 end 'foldA'
 
 export function goA() returns String
-	return "{foldA(function(pair) gives pair.0 + 1)}"
+	return "{foldA(function(pair) gives try pair.0 + 1 otherwise panic("out of range"))}"
 end 'goA'
 
 // --- file: b/b.maxon
 typealias Tally = int(0 to 5)
+
 typealias Pair = (String, Tally)
+
 typealias Step = function(Pair) returns Tally
 
 function foldB(step Step) returns Tally
@@ -626,12 +653,12 @@ function foldB(step Step) returns Tally
 end 'foldB'
 
 export function goB() returns String
-	return "{foldB(function(pair) gives pair.1 + 1)}"
+	return "{foldB(function(pair) gives try pair.1 + 1 otherwise panic("out of range"))}"
 end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{goA()} {goB()}\n")
+	print("{a.goA()} {b.goB()}\n")
 	return 0
 end 'main'
 ```
@@ -647,37 +674,41 @@ A GENERIC-INSTANCE alias in the slot, contested one level down: both files write
 ```maxon
 // --- file: a/a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Tallies = Array with Tally
+
 typealias Step = function(Tallies) returns Tally
 
 function foldA(step Step) returns Tally
-	let xs = Tallies.create(0)
+	var xs = Tallies.create(0)
 	xs.push(700)
 	return step(xs)
 end 'foldA'
 
 export function goA() returns String
-	return "{foldA(function(xs) gives (try xs.get(0) otherwise 0) + 1)}"
+	return "{foldA(function(xs) gives try (try xs.get(0) otherwise 0) + 1 otherwise panic("out of range"))}"
 end 'goA'
 
 // --- file: b/b.maxon
 typealias Tally = int(0 to 5)
+
 typealias Tallies = Array with Tally
+
 typealias Step = function(Tallies) returns Tally
 
 function foldB(step Step) returns Tally
-	let xs = Tallies.create(0)
+	var xs = Tallies.create(0)
 	xs.push(3)
 	return step(xs)
 end 'foldB'
 
 export function goB() returns String
-	return "{foldB(function(xs) gives (try xs.get(0) otherwise 0) + 1)}"
+	return "{foldB(function(xs) gives try (try xs.get(0) otherwise 0) + 1 otherwise panic("out of range"))}"
 end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{goA()} {goB()}\n")
+	print("{a.goA()} {b.goB()}\n")
 	return 0
 end 'main'
 ```
@@ -695,7 +726,7 @@ The RANGED form of the same rule. `alpha/a.maxon`'s unmarked `Tally` and `beta/b
 typealias Tally = int(0 to 1000)
 
 function bump(n Tally) returns Tally
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'bump'
 
 export function goA() returns ExitCode
@@ -711,7 +742,7 @@ end 'capB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return goA() + (capB(3) as ExitCode) - 112
+	return try alpha.goA() + (beta.capB(3) as ExitCode) - 112 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -723,37 +754,41 @@ The two `Tallies` share an element and differ in their BASE — `Array` against 
 ```maxon
 // --- file: a/a.maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Tallies = Array with Integer
+
 typealias Step = function(Tallies) returns Integer
 
 function foldA(step Step) returns Integer
-	let xs = Tallies.create(0)
+	var xs = Tallies.create(0)
 	xs.push(700)
 	return step(xs)
 end 'foldA'
 
 export function goA() returns String
-	return "{foldA(function(xs) gives (try xs.get(0) otherwise 0) + 1)}"
+	return "{foldA(function(xs) gives try (try xs.get(0) otherwise 0) + 1 otherwise panic("out of range"))}"
 end 'goA'
 
 // --- file: b/b.maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Tallies = List with Integer
+
 typealias Step = function(Tallies) returns Integer
 
 function foldB(step Step) returns Integer
-	let xs = Tallies.create()
+	var xs = Tallies.create()
 	xs.append(3)
 	return step(xs)
 end 'foldB'
 
 export function goB() returns String
-	return "{foldB(function(xs) gives (try xs.get(0) otherwise 0) + 1)}"
+	return "{foldB(function(xs) gives try (try xs.get(0) otherwise 0) + 1 otherwise panic("out of range"))}"
 end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{goA()} {goB()}\n")
+	print("{a.goA()} {b.goB()}\n")
 	return 0
 end 'main'
 ```
@@ -769,6 +804,7 @@ The GENERIC form of the same rule. `beta/b.maxon` keeps an unmarked `Tallies` ov
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Tallies = Array with Integer
 
 export function countA(xs Tallies) returns Integer
@@ -776,21 +812,19 @@ export function countA(xs Tallies) returns Integer
 end 'countA'
 
 // --- file: beta/b.maxon
-typealias Tallies = List with Integer
+typealias Tallies = List with alpha.Integer
 
 export function goB() returns ExitCode
-	let xs = Tallies.create()
+	var xs = Tallies.create()
 	xs.append(3)
-
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'goB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let xs = alpha.Tallies.create(0)
+	var xs = alpha.Tallies.create(0)
 	xs.push(1)
-
-	return goB() + (countA(xs) as ExitCode)
+	return try beta.goB() + (alpha.countA(xs) as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -798,13 +832,16 @@ end 'main'
 ```
 
 <!-- test: error.two-functions-over-a-contested-generic-alias-do-not-merge -->
+<!-- positions: moved -->
 A ternary whose two arms are functions over a contested `Tallies`. The two arms do not merge — agreement is decided on the resolved shapes — and each caption names its `Tallies` by its directory, `alpha.Tallies` and `beta.Tallies`, the spellings a reader that sees both must write.
 
 ⚠ Both files hand a function VALUE across, so both export their `Tallies` — two exported declarations of one name in two directories, which is legal, and still two instances. Each declaring file sees both, so it names its own through its directory as well; the element aliases and `Integer` have one declaration each.
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Tally = int(0 to 1000)
+
 export typealias Tallies = Array with Tally
 
 export function sizeA(t alpha.Tallies) returns Integer
@@ -813,17 +850,17 @@ end 'sizeA'
 
 // --- file: beta/b.maxon
 export typealias Tiny = int(0 to 5)
+
 export typealias Tallies = Array with Tiny
 
-export function sizeB(t beta.Tallies) returns Integer
+export function sizeB(t beta.Tallies) returns alpha.Integer
 	return t.count()
 end 'sizeB'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	let pick = true
-	let f = sizeA if pick else sizeB
-	let _ = f
+	let f = alpha.sizeA if pick else beta.sizeB
 	return 0
 end 'main'
 ```

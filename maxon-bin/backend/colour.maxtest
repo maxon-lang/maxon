@@ -1,0 +1,679 @@
+// calleeSavedFive is the callee-saved set of the target's internal convention (rbx and r12 to r15, and xmm6 to xmm15),
+// which the call kernels are coloured under beside a convention that keeps nothing.
+function calleeSavedFive() returns RegMask
+	return x64InternalCalleeSaved()
+end 'calleeSavedFive'
+
+// colourOf spills and colours a function under a convention that keeps calleeSaved across a call, and holds it to
+// verifyPressure and to the checker.
+function colourOf(label String, mutates fn MirFunction, calleeSaved RegMask) returns ColourResult
+	return colourChecked(label, fn: fn, calleeSaved: calleeSaved, spilled: false)
+end 'colourOf'
+
+// colourChecked is colourOf for a function spilled already, when spilled says so, which it colours as it is.
+function colourChecked(label String, mutates fn MirFunction, calleeSaved RegMask, spilled bool) returns ColourResult
+	var s = Spiller.under(Conventions.keeping(ast.Target.windowsX64(), calleeSaved: calleeSaved))
+	if spilled 'adopt'
+		s.adopt(fn)
+	end 'adopt' else 'spill'
+		let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
+		if result.refusals.count() > 0 then panic("{label}: refused with E5001")
+	end 'spill'
+	let problems = verifyPressureUnder(fn, convs: Conventions.keeping(ast.Target.windowsX64(), calleeSaved: calleeSaved))
+	if problems.count() > 0 then panic("{label}: {problems.get(0)}")
+	var c = Colourer.new(ast.TargetArch.x64)
+	let result = colourFunction(fn, s: s, c: c)
+	let wrong = checkColouring(fn, s: s, c: c)
+	if wrong.count() > 0 then panic("{label}: {wrong.get(0)}")
+	return result
+end 'colourChecked'
+
+// LoopCost is what the hot blocks of a loop cost per iteration: instructions (a jump to the block laid out next is
+// none), register moves, and stack operations (stores and loads of spill slots).
+type LoopCost
+	var instrs as Count
+	var moves as Count
+	var stack as Count
+
+	static function zero() returns LoopCost
+		return LoopCost{instrs: 0, moves: 0, stack: 0}
+	end 'zero'
+end 'LoopCost'
+
+// loopCost is the cost of the hot blocks at loop depth `depth` of an allocated function, but those in skip.
+function loopCost(fn MirFunction, depth Count, skip project.CountList) returns LoopCost
+	var cost = LoopCost.zero()
+	for pos in 0 upto fn.order.count() 'blocks'
+		let b = fn.order.get(pos) as Count
+		if fn.blockAt(b).loopDepth != depth or fn.blockAt(b).likelihood == Likelihood.cold or skip.contains(b) 'other'
+			continue 'blocks'
+		end 'other'
+		var next = b
+		if pos + 1 < fn.order.count() then next = fn.order.get(pos + 1) as Count
+		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+			let x = fn.instrAt(k).clone()
+			if isX64Form(x, form: X64Form.jmpRel32) and x.ref == MRef.edge 'jump'
+				let edge = try x.aux as Count otherwise panic("an edge below 0")
+				if fn.edgeAt(edge).target as Count == next then continue 'instrs'
+			end 'jump'
+			cost.instrs = nextOf(cost.instrs)
+			if x.kind == MKind.copy then cost.moves = nextOf(cost.moves)
+			if x.kind == MKind.spill or x.kind == MKind.reload or x.kind == MKind.restore 'stack'
+				cost.stack = nextOf(cost.stack)
+			end 'stack'
+		end 'instrs'
+	end 'blocks'
+	return cost
+end 'loopCost'
+
+function expectCost(label String, cost LoopCost, moves Count, stack Count)
+	expectCount(label, what: "moves per iteration", got: cost.moves, want: moves)
+	expectCount(label, what: "stack operations per iteration", got: cost.stack, want: stack)
+end 'expectCost'
+
+function noBlocks() returns project.CountList
+	return project.CountList.create(0)
+end 'noBlocks'
+
+function oneBlock(b Count) returns project.CountList
+	var list = project.CountList.create(0)
+	list.push(b)
+	return list
+end 'oneBlock'
+
+// colourIterations is how many times the loops of these tests run.
+let colourIterations = 10
+
+// mirCountedLoop sums 0 to 9 in a loop whose counter and sum are its header's parameters: 45.
+function mirCountedLoop(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let exit = 3 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
+	let zero = mirConst(fn, value: 0)
+	mirJump(fn, target: header, args: mirArgs2(zero, b: zero))
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	let s = fn.addParam(RegClass.gpr)
+	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let sum = mirAdd(fn, left: s, right: i)
+	let step = mirAddImm(fn, left: i, imm: 1)
+	mirJump(fn, target: header, args: mirArgs2(step, b: sum))
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: s)
+	fn.endBlock()
+	return fn
+end 'mirCountedLoop'
+
+// outerCount and innerCount are the trip counts of the nested loops.
+let outerCount = 4
+
+let innerCount = 6
+
+// mirNestedLoops adds i + j for i below 4 and j below 6: 96.
+function mirNestedLoops(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let outerHead = 1 as MBlockID
+	let outerBody = 2 as MBlockID
+	let innerHead = 3 as MBlockID
+	let innerBody = 4 as MBlockID
+	let outerNext = 5 as MBlockID
+	let exit = 6 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let zero = mirConst(fn, value: 0)
+	mirJump(fn, target: outerHead, args: mirArgs2(zero, b: zero))
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	let acc = fn.addParam(RegClass.gpr)
+	fn.emit(newX64Target(chooseCmpRegImm(outerCount), a: i, b: noMReg, c: noMReg, aux: 0, imm: outerCount as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	mirJump(fn, target: outerBody, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let start = mirConst(fn, value: 0)
+	mirJump(fn, target: innerHead, args: mirArgs2(start, b: acc))
+	_ = fn.startBlock()
+	let j = fn.addParam(RegClass.gpr)
+	let a = fn.addParam(RegClass.gpr)
+	fn.emit(newX64Target(chooseCmpRegImm(innerCount), a: j, b: noMReg, c: noMReg, aux: 0, imm: innerCount as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: outerNext, args: MRegList.create(0))
+	mirJump(fn, target: innerBody, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let t = mirAdd(fn, left: a, right: j)
+	let u = mirAdd(fn, left: t, right: i)
+	let stepJ = mirAddImm(fn, left: j, imm: 1)
+	mirJump(fn, target: innerHead, args: mirArgs2(stepJ, b: u))
+	_ = fn.startBlock()
+	let stepI = mirAddImm(fn, left: i, imm: 1)
+	mirJump(fn, target: outerHead, args: mirArgs2(stepI, b: a))
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: acc)
+	fn.endBlock()
+	return fn
+end 'mirNestedLoops'
+
+// mirCallLoop calls mir.double on the counter in a loop with `live` values live across the call: the counter, the
+// bound, and live - 2 accumulators, the first adding the call's result and each other one the one before it.
+function mirCallLoop(symbol String, live Count) returns MirFunction
+	let accs = try live - 2 otherwise panic("fewer than two values live across the call")
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let exit = 3 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let bound = mirValue(fn, n: colourIterations as FullRangeInt)
+	var args = MRegList.create(0)
+	args.push(mirConst(fn, value: 0))
+	for j in 0 upto accs 'start'
+		args.push(mirValue(fn, n: accStart(j)))
+	end 'start'
+	mirJump(fn, target: header, args: args)
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	var acc = MRegList.create(0)
+	for j in 0 upto accs 'params'
+		acc.push(fn.addParam(RegClass.gpr))
+	end 'params'
+	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	var back = MRegList.create(0)
+	let doubled = mirCallDouble(fn, value: i)
+	back.push(mirAddImm(fn, left: i, imm: 1))
+	var last = doubled
+	for j in 0 upto accs 'update'
+		last = mirAdd(fn, left: try acc.get(j) otherwise panic("acc: index out of range"), right: last)
+		back.push(last)
+	end 'update'
+	mirJump(fn, target: header, args: back)
+	_ = fn.startBlock()
+	var total = i
+	for j in 0 upto accs 'sum'
+		total = mirAdd(fn, left: total, right: try acc.get(j) otherwise panic("acc: index out of range"))
+	end 'sum'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirCallLoop'
+
+function callLoopExpected(live Count) returns ExitCode
+	let accs = try live - 2 otherwise panic("fewer than two values live across the call")
+	var a = WordList.create(0)
+	for j in 0 upto accs 'start'
+		a.push(accStart(j))
+	end 'start'
+	for i in 0 upto colourIterations 'iterations'
+		var last = (i * 2) as FullRangeInt
+		for j in 0 upto accs 'update'
+			try a.set(j, value: wrapAdd(try a.get(j) otherwise panic("a: index out of range"), b: last)) otherwise panic("a: index out of range")
+			last = try a.get(j) otherwise panic("a: index out of range")
+		end 'update'
+	end 'iterations'
+	var total = colourIterations as FullRangeInt
+	for j in 0 upto accs 'sum'
+		total = wrapAdd(total, b: try a.get(j) otherwise panic("a: index out of range"))
+	end 'sum'
+	return exitOf(total)
+end 'callLoopExpected'
+
+// The blocks of the branchy loop.
+let branchyEven = 3
+
+let branchyOdd = 4
+
+// mirBranchyLoop adds the even counters to one sum and the odd ones to another, in arms that rejoin: 20 + 2 * 25.
+function mirBranchyLoop(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let even = branchyEven as MBlockID
+	let odd = branchyOdd as MBlockID
+	let join = 5 as MBlockID
+	let exit = 6 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let zero = mirConst(fn, value: 0)
+	var start = mirArgs2(zero, b: zero)
+	start.push(zero)
+	mirJump(fn, target: header, args: start)
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	let s = fn.addParam(RegClass.gpr)
+	let t = fn.addParam(RegClass.gpr)
+	fn.emit(newX64Target(chooseCmpRegImm(colourIterations), a: i, b: noMReg, c: noMReg, aux: 0, imm: colourIterations as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let bit = mirDef(fn, form: chooseAndRegImm(1), b: i, c: noMReg, imm: 1)
+	fn.emit(newX64Target(chooseCmpRegImm(0), a: bit, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	mirBranch(fn, cond: MCond.notEqual, target: odd, args: MRegList.create(0))
+	mirJump(fn, target: even, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let evenSum = mirAdd(fn, left: s, right: i)
+	mirJump(fn, target: join, args: mirArgs2(evenSum, b: t))
+	_ = fn.startBlock()
+	let oddSum = mirAdd(fn, left: t, right: i)
+	mirJump(fn, target: join, args: mirArgs2(s, b: oddSum))
+	_ = fn.startBlock()
+	let s2 = fn.addParam(RegClass.gpr)
+	let t2 = fn.addParam(RegClass.gpr)
+	let step = mirAddImm(fn, left: i, imm: 1)
+	var back = mirArgs2(step, b: s2)
+	back.push(t2)
+	mirJump(fn, target: header, args: back)
+	_ = fn.startBlock()
+	let twice = mirAdd(fn, left: t, right: t)
+	let result = mirAdd(fn, left: s, right: twice)
+	mirReturnMasked(fn, value: result)
+	fn.endBlock()
+	return fn
+end 'mirBranchyLoop'
+
+// divisorBase and shiftMask shape the division and shift kernel: acc becomes ((acc + 100) / (i + 1)) shifted left by
+// i and 3, plus the remainder.
+let divisorBase = 100
+
+let shiftMask = 3
+
+// mirDivShiftLoop divides and shifts by a variable count in a loop, with rax, rdx and rcx fixed.
+function mirDivShiftLoop(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let exit = 3 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let zero = mirConst(fn, value: 0)
+	mirJump(fn, target: header, args: mirArgs2(zero, b: zero))
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	let acc = fn.addParam(RegClass.gpr)
+	fn.emit(newX64Target(chooseCmpRegImm(colourIterations), a: i, b: noMReg, c: noMReg, aux: 0, imm: colourIterations as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let divisor = mirAddImm(fn, left: i, imm: 1)
+	let dividend = mirAddImm(fn, left: acc, imm: divisorBase)
+	mirCopyIn(fn, dst: X64Register.rax, src: dividend)
+	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
+	let quotient = mirCopyOut(fn, src: X64Register.rax)
+	let remainder = mirCopyOut(fn, src: X64Register.rdx)
+	let count = mirDef(fn, form: chooseAndRegImm(shiftMask), b: i, c: noMReg, imm: shiftMask as FullRangeInt)
+	mirCopyIn(fn, dst: X64Register.rcx, src: count)
+	let shifted = mirDef(fn, form: X64Form.shlRegCl, b: quotient, c: noMReg, imm: 0)
+	let next = mirAdd(fn, left: shifted, right: remainder)
+	let step = mirAddImm(fn, left: i, imm: 1)
+	mirJump(fn, target: header, args: mirArgs2(step, b: next))
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: acc)
+	fn.endBlock()
+	return fn
+end 'mirDivShiftLoop'
+
+function divShiftExpected() returns ExitCode
+	var acc = 0 as FullRangeInt
+	for i in 0 upto colourIterations 'iterations'
+		let divisor = (i + 1) as FullRangeInt
+		let dividend = wrapAdd(acc, b: divisorBase)
+		let quotient = dividend / divisor
+		let remainder = dividend mod divisor
+		let shift = (i and shiftMask) as Count
+		var shifted = quotient as FullRangeInt
+		for _ in 0 upto shift 'shift'
+			shifted = wrapAdd(shifted, b: shifted)
+		end 'shift'
+		acc = wrapAdd(shifted, b: remainder)
+	end 'iterations'
+	return exitOf(acc)
+end 'divShiftExpected'
+
+// swapStart and swapOther are the two values the swap kernel's parameters trade on every iteration.
+let swapStart = 1
+
+let swapOther = 100
+
+// mirSwapLoop swaps two parameters around the back edge nine times and gives p + 2q: 100 + 2.
+function mirSwapLoop(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let exit = 3 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let zero = mirConst(fn, value: 0)
+	var start = mirArgs2(zero, b: mirValue(fn, n: swapStart))
+	start.push(mirValue(fn, n: swapOther))
+	mirJump(fn, target: header, args: start)
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	let p = fn.addParam(RegClass.gpr)
+	let q = fn.addParam(RegClass.gpr)
+	let trips = colourIterations - 1
+	fn.emit(newX64Target(chooseCmpRegImm(trips), a: i, b: noMReg, c: noMReg, aux: 0, imm: trips as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let step = mirAddImm(fn, left: i, imm: 1)
+	var back = mirArgs2(step, b: q)
+	back.push(p)
+	mirJump(fn, target: header, args: back)
+	_ = fn.startBlock()
+	let twice = mirAdd(fn, left: q, right: q)
+	let result = mirAdd(fn, left: p, right: twice)
+	mirReturnMasked(fn, value: result)
+	fn.endBlock()
+	return fn
+end 'mirSwapLoop'
+
+// hallConfined is how many values the fixed-register Hall test keeps live across its division, each of which may be in
+// none of rax and rdx.
+let hallConfined = 11
+
+// mirHallFixed is straight-line code in which the count fits everywhere but the colouring as assigned does not: three
+// short values take rax, rcx and rdx, so w and z, defined while they live, take rbx and rsi; once those die, eleven
+// values live across a division, which may not be in rax or rdx, find only ten free registers of the twelve they may
+// be in, with w and z in the other two. The repair moves w into rax for the rest of its life.
+function mirHallFixed(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let u0 = mirValue(fn, n: 1)
+	let u1 = mirValue(fn, n: 2)
+	let u2 = mirValue(fn, n: 3)
+	let w = mirValue(fn, n: 4)
+	let z = mirValue(fn, n: 5)
+	let pair = mirAdd(fn, left: u0, right: u1)
+	let early = mirAdd(fn, left: pair, right: u2)
+	var confined = MRegList.create(0)
+	for k in 0 upto hallConfined 'confined'
+		confined.push(mirAddImm(fn, left: early, imm: k as Imm32))
+	end 'confined'
+	let dividend = mirAdd(fn, left: w, right: z)
+	let divisor = mirValue(fn, n: 2)
+	mirCopyIn(fn, dst: X64Register.rax, src: dividend)
+	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
+	var total = mirCopyOut(fn, src: X64Register.rax)
+	for k in 0 upto hallConfined 'sum'
+		total = mirAdd(fn, left: total, right: try confined.get(k) otherwise panic("confined: index out of range"))
+	end 'sum'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirHallFixed'
+
+function hallFixedExpected() returns ExitCode
+	var total = 4 as FullRangeInt
+	for k in 0 upto hallConfined 'sum'
+		total = wrapAdd(total, b: (6 + k) as FullRangeInt)
+	end 'sum'
+	return exitOf(total)
+end 'hallFixedExpected'
+
+// hallKept is how many values each call of the callee-saved Hall test keeps.
+let hallKept = 3
+
+// mirHallCalls keeps three values across one call and three others across a second, and the first three are still
+// live where the second three are defined: six values that may be only in the five callee-saved registers are live at
+// once, though no call keeps more than three. The repair moves one of the first three, which no call holds any more,
+// into a caller-saved register.
+function mirHallCalls(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var xs = MRegList.create(0)
+	for k in 0 upto hallKept 'xs'
+		xs.push(mirValue(fn, n: (k + 1) as FullRangeInt))
+	end 'xs'
+	var last = mirCallDouble(fn, value: try xs.get(0) otherwise panic("xs: index out of range"))
+	var ys = MRegList.create(0)
+	for k in 0 upto hallKept 'ys'
+		last = mirAdd(fn, left: last, right: try xs.get(k) otherwise panic("xs: index out of range"))
+		ys.push(last)
+	end 'ys'
+	var sum = try xs.get(0) otherwise panic("xs: index out of range")
+	for k in 1 upto hallKept 'sum'
+		sum = mirAdd(fn, left: sum, right: try xs.get(k) otherwise panic("xs: index out of range"))
+	end 'sum'
+	var total = mirCallDouble(fn, value: sum)
+	for k in 0 upto hallKept 'total'
+		total = mirAdd(fn, left: total, right: try ys.get(k) otherwise panic("ys: index out of range"))
+	end 'total'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirHallCalls'
+
+// hallHeld is how many values the across-blocks Hall test keeps live from its first block into its second, beside the
+// shifted one: with it they hold every register but rcx.
+let hallHeld = 12
+
+// shiftBy is the count of the across-blocks Hall test's shifts.
+let shiftBy = 1
+
+// mirHallAcross fills every register but rcx in its first block with values that live on into its second, a shift by
+// cl, whose count is set in rcx itself, keeping them out of it, and then defines v, which a second shift in the second block keeps out of rcx too: v may
+// be in no free register, and no value that holds one dies in the first block. v is given rcx as its home and moves out
+// of it before the second shift's count is set, once the values it gave way to have died, and back into it before the
+// jump to the third block, which reads it there.
+function mirHallAcross(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let second = 1 as MBlockID
+	let third = 2 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var held = MRegList.create(0)
+	for k in 0 upto hallHeld 'held'
+		held.push(mirValue(fn, n: (k + 1) as FullRangeInt))
+	end 'held'
+	let base = mirValue(fn, n: 3)
+	mirOp(fn, form: X64Form.movRegImm32, a: mirPhys(X64Register.rcx), b: noMReg, c: noMReg, imm: shiftBy)
+	let shifted = mirDef(fn, form: X64Form.shlRegCl, b: base, c: noMReg, imm: 0)
+	let v = mirValue(fn, n: 100)
+	mirJump(fn, target: second, args: MRegList.create(0))
+	_ = fn.startBlock()
+	var sum = shifted
+	for k in 0 upto hallHeld 'sum'
+		sum = mirAdd(fn, left: sum, right: try held.get(k) otherwise panic("held: index out of range"))
+	end 'sum'
+	mirOp(fn, form: X64Form.movRegImm32, a: mirPhys(X64Register.rcx), b: noMReg, c: noMReg, imm: shiftBy)
+	let doubled = mirDef(fn, form: X64Form.shlRegCl, b: sum, c: noMReg, imm: 0)
+	mirJump(fn, target: third, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let total = mirAdd(fn, left: doubled, right: v)
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirHallAcross'
+
+function hallAcrossExpected() returns ExitCode
+	var sum = 6 as FullRangeInt
+	for k in 0 upto hallHeld 'sum'
+		sum = wrapAdd(sum, b: (k + 1) as FullRangeInt)
+	end 'sum'
+	return exitOf(wrapAdd(wrapAdd(sum, b: sum), b: 100))
+end 'hallAcrossExpected'
+
+// subHeld is how many values the two-address test keeps live across its subtraction beside the minuend: with it and the
+// subtrahend they fill every register.
+let subHeld = 12
+
+// subMinuend is the value the two-address test subtracts from.
+let subMinuend = 100
+
+// subSubtrahend is the value the two-address test subtracts.
+let subSubtrahend = 30
+
+// mirSubLive subtracts a value that dies from one that lives on, with twelve others live across: fourteen values, as many
+// as there are registers, yet the difference may be in neither operand's register, since the minuend still holds its own
+// and the copy of the minuend into the difference's register comes before the subtraction reads the subtrahend. The
+// difference needs a fifteenth register, and one value is spilled around the subtraction.
+function mirSubLive(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var held = MRegList.create(0)
+	for k in 0 upto subHeld 'held'
+		held.push(mirValue(fn, n: (k + 1) as FullRangeInt))
+	end 'held'
+	let minuend = mirValue(fn, n: subMinuend)
+	let subtrahend = mirValue(fn, n: subSubtrahend)
+	let difference = mirDef(fn, form: X64Form.subRegReg, b: minuend, c: subtrahend, imm: 0)
+	var sum = mirAdd(fn, left: difference, right: minuend)
+	for k in 0 upto subHeld 'sum'
+		sum = mirAdd(fn, left: sum, right: try held.get(k) otherwise panic("held: index out of range"))
+	end 'sum'
+	mirReturnMasked(fn, value: sum)
+	fn.endBlock()
+	return fn
+end 'mirSubLive'
+
+function subLiveExpected() returns ExitCode
+	var sum = (subMinuend - subSubtrahend + subMinuend) as FullRangeInt
+	for k in 0 upto subHeld 'sum'
+		sum = wrapAdd(sum, b: (k + 1) as FullRangeInt)
+	end 'sum'
+	return exitOf(sum)
+end 'subLiveExpected'
+
+// allocateColoured spills and colours a function with the target's convention and checks it, the way runMir runs every
+// function of the machine IR's tests a second time.
+function allocateColoured(mutates fn MirFunction, spilled bool)
+	let label = fn.symbol.clone()
+	_ = colourChecked(label, fn: fn, calleeSaved: calleeSavedFive(), spilled: spilled)
+end 'allocateColoured'
+
+// runKernel colours a kernel under calleeSaved, runs it, and gives the cost of its loop at depth.
+function runKernel(mutates p ast.Project, label String, entry ast.FuncID, consumes fn MirFunction, expectedCode ExitCode, calleeSaved RegMask, depth Count, skip project.CountList) returns LoopCost
+	var kernel = fn
+	_ = colourOf(label, fn: kernel, calleeSaved: calleeSaved)
+	let cost = loopCost(kernel, depth: depth, skip: skip)
+	var fns = oneMir(kernel)
+	fns.push(mirDouble())
+	let double = fns.count() - 1
+	_ = colourOf(label, fn: fns.get(double), calleeSaved: calleeSaved)
+	linkAndRun(p, fns: fns, entry: entry, name: "minimaxon_colour_{label}.exe", expectedCode: expectedCode)
+	return cost
+end 'runKernel'
+
+function testColourLoops(mutates p ast.Project)
+	// The counter and the sum stay in their parameters' registers: no move on the back edge (Maxon 1, Go 1).
+	let counted = addFunction(p, name: "main", errTy: ast.noType)
+	expectCost("counted", cost: runKernel(p, label: "counted", entry: counted, fn: mirCountedLoop(ast.funcLinkName(p, fid: counted)), expectedCode: 45, calleeSaved: 0, depth: 1, skip: noBlocks()), moves: 0, stack: 0)
+	let nested = addFunction(p, name: "main", errTy: ast.noType)
+	expectCost("nested", cost: runKernel(p, label: "nested", entry: nested, fn: mirNestedLoops(ast.funcLinkName(p, fid: nested)), expectedCode: 96, calleeSaved: 0, depth: 2, skip: noBlocks()), moves: 0, stack: 0)
+	// Ten values in the loop: seven accumulators, the counter, the bound and the half in flight. Each half is a shift
+	// of an accumulator that lives on, so each costs one copy, and nothing else moves (Maxon 12, Go 4 at ten live).
+	let ten = addFunction(p, name: "main", errTy: ast.noType)
+	let shape = LoopShape.make(7, memory: 0, idle: 0)
+	expectCost("ten", cost: runKernel(p, label: "ten", entry: ten, fn: mirShapedLoop(ast.funcLinkName(p, fid: ten), shape: shape), expectedCode: loopExpected(shape), calleeSaved: 0, depth: 1, skip: noBlocks()), moves: 7, stack: 0)
+	// The arms of the branchy loop rejoin with every sum in its one register; the test of the counter's low bit is the
+	// only copy (Maxon 4 and 7, Go 4 and 6 moves on the even and the odd arm).
+	let branchy = addFunction(p, name: "main", errTy: ast.noType)
+	var evenFn = mirBranchyLoop(ast.funcLinkName(p, fid: branchy))
+	expectCost("branchy, odd arm", cost: runKernel(p, label: "branchy", entry: branchy, fn: evenFn.clone(), expectedCode: 70, calleeSaved: 0, depth: 1, skip: oneBlock(branchyEven)), moves: 1, stack: 0)
+	_ = colourOf("branchy", fn: evenFn, calleeSaved: 0)
+	expectCost("branchy, even arm", cost: loopCost(evenFn, depth: 1, skip: oneBlock(branchyOdd)), moves: 1, stack: 0)
+	// The division and the variable shift: the dividend and the quotient meet rax, the remainder rdx and the count rcx
+	// with no move; the divisor and the count are made from the counter, which lives on, so each costs a copy.
+	let divShift = addFunction(p, name: "main", errTy: ast.noType)
+	expectCost("divshift", cost: runKernel(p, label: "divshift", entry: divShift, fn: mirDivShiftLoop(ast.funcLinkName(p, fid: divShift)), expectedCode: divShiftExpected(), calleeSaved: 0, depth: 1, skip: noBlocks()), moves: 2, stack: 0)
+	// Two parameters that trade places each iteration are a cycle of the back edge's parallel copy: three moves
+	// through a free register.
+	let swap = addFunction(p, name: "main", errTy: ast.noType)
+	expectCost("swap", cost: runKernel(p, label: "swap", entry: swap, fn: mirSwapLoop(ast.funcLinkName(p, fid: swap)), expectedCode: 102, calleeSaved: 0, depth: 1, skip: noBlocks()), moves: 3, stack: 0)
+end 'testColourLoops'
+
+// callLive are the numbers of values the call kernels keep live across their call, as the study's k05.
+function callLive() returns project.CountList
+	return countsOf(2, b: 4, c: 8)
+end 'callLive'
+
+function countsOf(a Count, b Count, c Count) returns project.CountList
+	var list = project.CountList.create(0)
+	list.push(a)
+	list.push(b)
+	list.push(c)
+	return list
+end 'countsOf'
+
+function testColourCalls(mutates p ast.Project)
+	// With five callee-saved registers, two and four values live across the call stay in them, the one move the copy
+	// of the argument into its register (Maxon 0 stack operations and 3 and 5 moves); of eight, three leave the
+	// registers around it, which costs five stack operations and three moves (Maxon 6 and 14). With a convention that
+	// keeps nothing, every value live across the call is stored or reloaded.
+	let live = callLive()
+	let keptStack = countsOf(0, b: 0, c: 5)
+	let keptMoves = countsOf(1, b: 1, c: 3)
+	let noneStack = countsOf(3, b: 7, c: 15)
+	for n in 0 upto live.count() 'live'
+		let kept = addFunction(p, name: "main", errTy: ast.noType)
+		let label = "call{live.get(n)}kept"
+		let cost = runKernel(p, label: label, entry: kept, fn: mirCallLoop(ast.funcLinkName(p, fid: kept), live: live.get(n)), expectedCode: callLoopExpected(live.get(n)), calleeSaved: calleeSavedFive(), depth: 1, skip: noBlocks())
+		expectCount(label, what: "stack operations per iteration", got: cost.stack, want: try keptStack.get(n) otherwise panic("keptStack: index out of range"))
+		expectCount(label, what: "moves per iteration", got: cost.moves, want: try keptMoves.get(n) otherwise panic("keptMoves: index out of range"))
+		let none = addFunction(p, name: "main", errTy: ast.noType)
+		let noneLabel = "call{live.get(n)}"
+		let noneCost = runKernel(p, label: noneLabel, entry: none, fn: mirCallLoop(ast.funcLinkName(p, fid: none), live: live.get(n)), expectedCode: callLoopExpected(live.get(n)), calleeSaved: 0, depth: 1, skip: noBlocks())
+		expectCount(noneLabel, what: "stack operations per iteration", got: noneCost.stack, want: try noneStack.get(n) otherwise panic("noneStack: index out of range"))
+	end 'live'
+end 'testColourCalls'
+
+function testColourHall(mutates p ast.Project)
+	let fixed = addFunction(p, name: "main", errTy: ast.noType)
+	var fixedFn = mirHallFixed(ast.funcLinkName(p, fid: fixed))
+	let fixedResult = colourOf("hall", fn: fixedFn, calleeSaved: 0)
+	expectCount("hall", what: "repair moves", got: fixedResult.repairMoves, want: 1)
+	expectCount("hall", what: "spills", got: spillCodeCounts(fixedFn).spills, want: 0)
+	linkAndRun(p, fns: oneMir(fixedFn), entry: fixed, name: "minimaxon_colour_hall.exe", expectedCode: hallFixedExpected())
+	let calls = addFunction(p, name: "main", errTy: ast.noType)
+	var callsFn = mirHallCalls(ast.funcLinkName(p, fid: calls))
+	let callsResult = colourOf("hallcalls", fn: callsFn, calleeSaved: calleeSavedFive())
+	expectCount("hallcalls", what: "repair moves", got: callsResult.repairMoves, want: 1)
+	expectCount("hallcalls", what: "spills", got: spillCodeCounts(callsFn).spills, want: 0)
+	var fns = oneMir(callsFn)
+	fns.push(mirDouble())
+	let double = fns.count() - 1
+	_ = colourOf("hallcalls", fn: fns.get(double), calleeSaved: calleeSavedFive())
+	linkAndRun(p, fns: fns, entry: calls, name: "minimaxon_colour_hallcalls.exe", expectedCode: hallCallsExpected())
+	let across = addFunction(p, name: "main", errTy: ast.noType)
+	var acrossFn = mirHallAcross(ast.funcLinkName(p, fid: across))
+	let acrossResult = colourOf("hallacross", fn: acrossFn, calleeSaved: 0)
+	expectCount("hallacross", what: "spills", got: spillCodeCounts(acrossFn).spills, want: 0)
+	expectCount("hallacross", what: "moves out of a home and back", got: acrossResult.repairMoves, want: 2)
+	linkAndRun(p, fns: oneMir(acrossFn), entry: across, name: "minimaxon_colour_hallacross.exe", expectedCode: hallAcrossExpected())
+	let sub = addFunction(p, name: "main", errTy: ast.noType)
+	var subFn = mirSubLive(ast.funcLinkName(p, fid: sub))
+	_ = colourOf("sublive", fn: subFn, calleeSaved: 0)
+	expectCount("sublive", what: "spills", got: spillCodeCounts(subFn).spills, want: 1)
+	linkAndRun(p, fns: oneMir(subFn), entry: sub, name: "minimaxon_colour_sublive.exe", expectedCode: subLiveExpected())
+end 'testColourHall'
+
+function hallCallsExpected() returns ExitCode
+	var last = 2 as FullRangeInt
+	var ys = 0 as FullRangeInt
+	for k in 0 upto hallKept 'ys'
+		last = wrapAdd(last, b: (k + 1) as FullRangeInt)
+		ys = wrapAdd(ys, b: last)
+	end 'ys'
+	return exitOf(wrapAdd(12, b: ys))
+end 'hallCallsExpected'
+
+test 'colouring'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	testColourLoops(p)
+	testColourCalls(p)
+	testColourHall(p)
+	var scale = mirScale(scaleSegments, straight: scaleStraight)
+	allocateColoured(scale, spilled: false)
+end 'colouring'

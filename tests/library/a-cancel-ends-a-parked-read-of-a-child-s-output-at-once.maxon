@@ -1,0 +1,45 @@
+// A cancel ends a coroutine's read of a streaming child's output that is parked on the event queue at once, as it ends a
+// sleep: the child writes nothing for 5 s (`/bin/sleep`, or PowerShell's Start-Sleep on Windows), the read parks, and the cancel 100 ms later returns within a second, with the
+// child still running. The read's answer, a failure of a stream that is still open, is dropped by the cancel.
+// The interpreter runs no streaming child, so the program is native-only.
+//> cancelled within a second: true
+//> the child still ran: true
+// native-only
+
+function readOne(mutates reader ChildOutputReader) returns Count
+	let line = try reader.readLine() otherwise return 2
+	return match line 'line'
+		line(_) gives 1
+		ended gives 0
+	end 'line'
+end 'readOne'
+
+function main() returns ExitCode
+	var argv = StringArray.create(0)
+	#if os(Windows)
+		argv.push("-NoProfile")
+		argv.push("-Command")
+		argv.push("Start-Sleep -Seconds 5")
+		let silent = MxExecutable.name("powershell")
+	#else
+		argv.push("5")
+		let silent = MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 1)
+	#endif
+	var child = try StreamingSubprocess.spawn(silent, arguments: argv) otherwise return 2
+	var out = try child.takeStdout() otherwise return 3
+	let started = Clock.nowMs()
+	let p = async readOne(out)
+	sleep(100)
+	p.cancel()
+	let took = try Clock.nowMs() - started otherwise 0
+	print("cancelled within a second: {took < 1000}\n")
+	let running = match child.pollExit() 'poll'
+		running gives true
+		reapedElsewhere or
+		exited gives false
+	end 'poll'
+	print("the child still ran: {running}\n")
+	_ = child.endTree()
+	child.release()
+	return 0
+end 'main'

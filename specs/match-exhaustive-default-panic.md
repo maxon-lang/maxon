@@ -90,9 +90,9 @@ end 'main'
 <!-- test: default-panic.enum-statement -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -110,9 +110,9 @@ end 'main'
 <!-- test: default-panic.enum-expression -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode
@@ -144,8 +144,8 @@ function main() returns ExitCode
 	let op = Op.sub
 	match op 'check'
 		add or
-			sub or
-			mul then return 1
+		sub or
+		mul then return 1
 		default panic("unexpected op")
 	end 'check'
 end 'main'
@@ -169,7 +169,7 @@ function main() returns ExitCode
 	let op = Op.mul
 	let result = match op 'eval'
 		add or
-			sub gives 1
+		sub gives 1
 		mul gives 2
 		default panic("unexpected op")
 	end 'eval'
@@ -210,11 +210,12 @@ error E2026: specs/match-exhaustive-default-panic/error.no-default-expression.ma
 ```
 
 <!-- test: error.enum-default-plain -->
+<!-- positions: moved -->
 ```maxon
 enum Color
-		red
-		green
-		blue
+	red
+	green
+	blue
 end 'Color'
 
 function main() returns ExitCode

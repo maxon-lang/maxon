@@ -1,0 +1,39 @@
+// A word written over a ByteArray's bytes where a requires proves its room is the proven twin: no test of the index, only the
+// entry that the backend writes in place as one store (rt.bytes.writeWord of a constant width); the checked write tests the
+// first and the last byte first. An appendWord in a loop is the same entry as an ordered append of a constant width
+// (rt.bytes.appendWord, little-endian), which the backend writes in place where the capacity holds it, with no call of the
+// library's appendOrderedWord.
+// expect-ir: stamp has no cmp
+// expect-ir: stamp calls rt.bytes.writeWord
+// expect-ir: stampChecked has some cmp
+// expect-ir: stampChecked calls rt.bytes.writeWord
+// expect-ir: words calls rt.bytes.appendWord
+
+function stamp(mutates bytes ByteArray, at Count, word Word64)
+	requires at + 8 <= bytes.count()
+
+	bytes.writeWord64(at, value: word)
+end 'stamp'
+
+function stampChecked(mutates bytes ByteArray, at Count, word Word32) returns bool
+	try bytes.writeWord32(at, value: word) otherwise return false
+	return true
+end 'stampChecked'
+
+function words(seed Word32) returns ByteArray
+	var out = ByteArray.create(64, zeroed: false)
+	var word = seed
+	for i in 0 upto 16 'each'
+		out.appendWord32(word)
+		word = word * 0x01000193
+	end 'each'
+	return out
+end 'words'
+
+function main() returns ExitCode
+	var bytes = ByteArray.create(16)
+	if bytes.count() >= 11 then stamp(bytes, at: 3, word: 0x1122334455667788 as Word64)
+	let fits = stampChecked(bytes, at: 14, word: 0x11223344 as Word32)
+	print("{try bytes.readWord64(3) otherwise 0} {fits} {words(1 as Word32).count()}\n")
+	return 0
+end 'main'

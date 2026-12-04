@@ -1,0 +1,119 @@
+// A mailbox has no capacity, so every send to a service that runs is taken, however slow its factory. A factory that throws
+// makes the spawn throw. A reply can be dropped on purpose, a handler's error comes back through the reply, and one service
+// sends to another through a handle it was given.
+//> no service: negative
+//> slow=3
+//> risky failed
+//> risky=5
+//> logged=2
+export typealias Amount = int(0 to 1000000)
+
+export enum StartError implements Error
+	negative
+end 'StartError'
+
+export enum RiskError implements Error
+	tooBig
+end 'RiskError'
+
+service Slow
+	var seen as Amount
+
+	static function create() returns Self
+		sleep(200)
+		return Self{seen: 0}
+	end 'create'
+
+	static function checked(start Amount, negative bool) returns Self throws StartError
+		if negative then throw StartError.negative
+		return Self{seen: start}
+	end 'checked'
+
+	export function note(mutates self, text String)
+		if text != "" then self.seen = try self.seen + 1 otherwise 0
+	end 'note'
+
+	export function count() returns Amount
+		return self.seen
+	end 'count'
+
+	export function risky(n Amount) returns Amount throws RiskError
+		if n > 10 then throw RiskError.tooBig
+		return n
+	end 'risky'
+end 'Slow'
+
+service Log
+	var lines as Amount
+
+	static function create() returns Self
+		return Self{lines: 0}
+	end 'create'
+
+	export function add(mutates self, text String)
+		if text != "" then self.lines = try self.lines + 1 otherwise 0
+	end 'add'
+
+	export function count() returns Amount
+		return self.lines
+	end 'count'
+end 'Log'
+
+service Worker
+	var done as Amount
+
+	static function create() returns Self
+		return Self{done: 0}
+	end 'create'
+
+	export function work(mutates self, log Log.handle)
+		self.done = try self.done + 1 otherwise 0
+		try log.add("worked {self.done}") otherwise ignore
+	end 'work'
+end 'Worker'
+
+function startsChecked(negative bool) returns bool
+	let s = try spawn Slow.checked(1, negative: negative) otherwise (e) 'start'
+		match e 'why'
+			negative then print("no service: negative\n")
+		end 'why'
+		return false
+	end 'start'
+	s.handle.shutdown()
+	s.wait()
+	return true
+end 'startsChecked'
+
+function main() returns ExitCode
+	let slow = spawn Slow.create()
+	for i in 0 upto 3 'fill'
+		try slow.note("message {i}") otherwise (e) 'refused'
+			match e 'why'
+				serviceStopped then print("stopped\n")
+			end 'why'
+		end 'refused'
+	end 'fill'
+	if startsChecked(true) then print("unexpected service\n")
+	_ = try slow.count() otherwise panic("the service runs")
+	print("slow={try await slow.count() otherwise 0}\n")
+	let bad = try slow.risky(50) otherwise panic("the service runs")
+	let r = try await bad otherwise 0
+	if r == 0 then print("risky failed\n")
+	let good = try slow.risky(5) otherwise panic("the service runs")
+	print("risky={try await good otherwise 0}\n")
+	let log = spawn Log.create()
+	let worker = spawn Worker.create()
+	try worker.work(log.handle) otherwise ignore
+	try worker.work(log.handle) otherwise ignore
+	worker.handle.shutdown()
+	worker.wait()
+	while (try await log.count() otherwise 0) < 2 'logging'
+		sleep(1)
+	end 'logging'
+	print("logged={try await log.count() otherwise 0}\n")
+	log.handle.shutdown()
+	log.wait()
+	slow.handle.shutdown()
+	slow.wait()
+	return 0
+end 'main'

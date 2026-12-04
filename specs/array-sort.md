@@ -26,10 +26,11 @@ The sort algorithms carry no instrumentation. No entry point takes a sink, no he
 Sorting an empty array is a no-op.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.sort()
 	print("count={a.count()}\n")
 	return 0
@@ -46,10 +47,11 @@ count=0
 Sorting a single-element array is a no-op.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(42)
 	a.sort()
 	let x = try a.get(0) otherwise return 99
@@ -68,10 +70,11 @@ end 'main'
 Already-sorted input remains sorted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(1)
 	a.push(2)
 	a.push(3)
@@ -96,10 +99,11 @@ end 'main'
 Strictly-descending input becomes strictly ascending.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(5)
 	a.push(4)
 	a.push(3)
@@ -124,10 +128,11 @@ end 'main'
 All-equal elements are accepted (no shifts performed).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(7)
 	a.push(7)
 	a.push(7)
@@ -151,10 +156,11 @@ end 'main'
 A scrambled permutation sorts to ascending order.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(3)
 	a.push(1)
 	a.push(4)
@@ -188,11 +194,11 @@ This exercises the refcount-on-swap path through `__ManagedMemory.set/get`.
 typealias StringArray = Array with String
 
 function byLength(a String, b String) returns Ordering
-	return a.count().compare(b.count())
+	return a.count().compare(b.count() as FullRangeInt)
 end 'byLength'
 
 function main() returns ExitCode
-	let a = StringArray.create(0)
+	var a = StringArray.create(0)
 	a.push("banana")
 	a.push("fig")
 	a.push("apple")
@@ -220,6 +226,7 @@ banana
 Custom comparator can invert the natural order.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function descending(x Integer, y Integer) returns Ordering
@@ -227,7 +234,7 @@ function descending(x Integer, y Integer) returns Ordering
 end 'descending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(2)
 	a.push(7)
 	a.push(1)
@@ -253,6 +260,7 @@ end 'main'
 `sortUnstableBy(cmp)` returns a sorted result; ordering of equal elements is not promised.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -260,7 +268,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(4)
 	a.push(2)
 	a.push(5)
@@ -286,10 +294,11 @@ end 'main'
 `sortUnstable()` uses `Comparable.compare`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(9)
 	a.push(2)
 	a.push(7)
@@ -332,7 +341,7 @@ end 'KeyTag'
 typealias KeyTagArray = Array with KeyTag
 
 function main() returns ExitCode
-	let a = KeyTagArray.create(0)
+	var a = KeyTagArray.create(0)
 	a.push(KeyTag.init(2, tag: 0))
 	a.push(KeyTag.init(1, tag: 1))
 	a.push(KeyTag.init(2, tag: 2))
@@ -365,6 +374,7 @@ type-parameter receivers (Phase 11.4).
 pdqsort produces a sorted result on a 50-element scrambled input.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -372,7 +382,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	for v in [50, 40, 30, 20, 10, 45, 35, 25, 15, 5, 48, 38, 28, 18, 8, 46, 36, 26, 16, 6, 44, 34, 24, 14, 4, 42, 32, 22, 12, 2, 49, 39, 29, 19, 9, 47, 37, 27, 17, 7, 43, 33, 23, 13, 3, 41, 31, 21, 11, 1] 'fill'
 		a.push(v)
 	end 'fill'
@@ -404,6 +414,7 @@ The test compiles only when the cycle detector demotes the rematerializable
 to a real spill on the next-to-last iteration.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -411,7 +422,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	for i in 0 upto 100 'fill'
 		a.push((i * 31) + 7)
 	end 'fill'
@@ -434,6 +445,7 @@ end 'main'
 Already-sorted input still produces a sorted result.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -441,7 +453,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	for i in 0 upto 35 'fill'
 		a.push(i + 1)
 	end 'fill'
@@ -465,6 +477,7 @@ Exhaustive: every permutation of [0..4) sorts to ascending order. There are
 24 permutations; we test each via a 4-digit index → permutation mapping.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -478,8 +491,8 @@ function isSorted(a IntArray) returns bool
 	end 'trivial'
 	var i = 1 as Count
 	while i < n 'scan'
-		let prev = try a.get(i - 1) otherwise return false
-		let curr = try a.get(i) otherwise return false
+		let prev = a.get(i - 1)
+		let curr = a.get(i)
 		if prev > curr 'oop'
 			return false
 		end 'oop'
@@ -490,12 +503,12 @@ end 'isSorted'
 
 // Build the k-th permutation of [0,1,2,3] using factoriadic decomposition.
 function nthPerm4(k Integer) returns IntArray
-	let pool = IntArray.create(0)
+	var pool = IntArray.create(0)
 	pool.push(0)
 	pool.push(1)
 	pool.push(2)
 	pool.push(3)
-	let result = IntArray.create(0)
+	var result = IntArray.create(0)
 	var remaining = k
 	let divs = [6, 2, 1, 1]
 	for i in 0 upto 4 'pick'
@@ -514,10 +527,10 @@ function main() returns ExitCode
 	var k = 0 as Integer
 	var failed = 0 as Count
 	while k < 24 'eachPerm'
-		let perm = nthPerm4(k)
+		var perm = nthPerm4(k)
 		perm.sortBy(ascending)
 		if not isSorted(perm) 'bad'
-			failed = failed + 1
+			failed = try failed + 1 otherwise panic("out of range")
 		end 'bad'
 		k = k + 1
 	end 'eachPerm'
@@ -542,6 +555,7 @@ the definition of a sort instead.
 Driftsort produces a sorted result on a 50-element scrambled input.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -549,7 +563,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(50)
 	a.push(40)
 	a.push(30)
@@ -642,7 +656,7 @@ function byKey(a KeyTag, b KeyTag) returns Ordering
 end 'byKey'
 
 function main() returns ExitCode
-	let a = KeyTagArray.create(0)
+	var a = KeyTagArray.create(0)
 	a.push(KeyTag.init(2, tag: 0))
 	a.push(KeyTag.init(1, tag: 1))
 	a.push(KeyTag.init(2, tag: 2))
@@ -684,8 +698,8 @@ function main() returns ExitCode
 	var ok = true
 	var i = 1 as Count
 	while i < a.count() 'check'
-		let prev = try a.get(i - 1) otherwise return 99
-		let curr = try a.get(i) otherwise return 99
+		let prev = a.get(i - 1)
+		let curr = a.get(i)
 		if prev.key == curr.key 'sameKey'
 			if prev.tag > curr.tag 'outOfOrder'
 				ok = false
@@ -741,6 +755,7 @@ come back unchanged, so an output that is ordered because the sort dropped,
 duplicated or invented an element fails here.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -748,7 +763,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(11)
 	a.push(7)
 	a.push(3)
@@ -792,32 +807,25 @@ function main() returns ExitCode
 	let n = a.count()
 	var sum = 0 as Integer
 	var squares = 0 as Integer
-
 	for x in a 'tally'
-		sum = sum + x
-		squares = squares + x * x
+		sum = try sum + x otherwise panic("out of range")
+		squares = try squares + x * x otherwise panic("out of range")
 	end 'tally'
-
 	a.sortBy(ascending)
-
 	var ordered = a.count() == n
 	var sumAfter = 0 as Integer
 	var squaresAfter = 0 as Integer
-
 	for i in 0 upto a.count() 'walk'
-		let v = try a.get(i) otherwise return 99
-		sumAfter = sumAfter + v
-		squaresAfter = squaresAfter + v * v
-
+		let v = a.get(i)
+		sumAfter = try sumAfter + v otherwise panic("out of range")
+		squaresAfter = try squaresAfter + v * v otherwise panic("out of range")
 		if i > 0 'pair'
-			let p = try a.get(i - 1) otherwise return 99
-
+			let p = a.get(i - 1)
 			if p > v 'oop'
 				ordered = false
 			end 'oop'
 		end 'pair'
 	end 'walk'
-
 	if ordered and sumAfter == sum and squaresAfter == squares 'ok'
 		print("sorted\n")
 	end 'ok' else 'bad'
@@ -850,6 +858,7 @@ pairwise and must hold the same multiset it started with: same count, same
 sum, same sum of squares.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -857,7 +866,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	// 50 descending then 50 ascending — two large runs after findRun.
 	a.push(100)
 	a.push(99)
@@ -962,32 +971,25 @@ function main() returns ExitCode
 	let n = a.count()
 	var sum = 0 as Integer
 	var squares = 0 as Integer
-
 	for x in a 'tally'
-		sum = sum + x
-		squares = squares + x * x
+		sum = try sum + x otherwise panic("out of range")
+		squares = try squares + x * x otherwise panic("out of range")
 	end 'tally'
-
 	a.sortBy(ascending)
-
 	var ordered = a.count() == n
 	var sumAfter = 0 as Integer
 	var squaresAfter = 0 as Integer
-
 	for i in 0 upto a.count() 'walk'
-		let v = try a.get(i) otherwise return 99
-		sumAfter = sumAfter + v
-		squaresAfter = squaresAfter + v * v
-
+		let v = a.get(i)
+		sumAfter = try sumAfter + v otherwise panic("out of range")
+		squaresAfter = try squaresAfter + v * v otherwise panic("out of range")
 		if i > 0 'pair'
-			let p = try a.get(i - 1) otherwise return 99
-
+			let p = a.get(i - 1)
 			if p > v 'oop'
 				ordered = false
 			end 'oop'
 		end 'pair'
 	end 'walk'
-
 	if ordered and sumAfter == sum and squaresAfter == squares 'ok'
 		print("sorted\n")
 	end 'ok' else 'bad'
@@ -1010,6 +1012,7 @@ input takes, the result must come out ordered pairwise with its multiset
 intact — same count, same sum, same sum of squares.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -1017,7 +1020,7 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(40)
 	a.push(20)
 	a.push(60)
@@ -1061,32 +1064,25 @@ function main() returns ExitCode
 	let n = a.count()
 	var sum = 0 as Integer
 	var squares = 0 as Integer
-
 	for x in a 'tally'
-		sum = sum + x
-		squares = squares + x * x
+		sum = try sum + x otherwise panic("out of range")
+		squares = try squares + x * x otherwise panic("out of range")
 	end 'tally'
-
 	a.sortBy(ascending)
-
 	var ordered = a.count() == n
 	var sumAfter = 0 as Integer
 	var squaresAfter = 0 as Integer
-
 	for i in 0 upto a.count() 'walk'
-		let v = try a.get(i) otherwise return 99
-		sumAfter = sumAfter + v
-		squaresAfter = squaresAfter + v * v
-
+		let v = a.get(i)
+		sumAfter = try sumAfter + v otherwise panic("out of range")
+		squaresAfter = try squaresAfter + v * v otherwise panic("out of range")
 		if i > 0 'pair'
-			let p = try a.get(i - 1) otherwise return 99
-
+			let p = a.get(i - 1)
 			if p > v 'oop'
 				ordered = false
 			end 'oop'
 		end 'pair'
 	end 'walk'
-
 	if ordered and sumAfter == sum and squaresAfter == squares 'ok'
 		print("sorted\n")
 	end 'ok' else 'bad'
@@ -1111,6 +1107,7 @@ come out ordered pairwise and carrying the same multiset: same count, same
 sum, same sum of squares.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function ascending(x Integer, y Integer) returns Ordering
@@ -1118,43 +1115,34 @@ function ascending(x Integer, y Integer) returns Ordering
 end 'ascending'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	var r = 2463534242 as Integer
-
 	for i in 0 upto 5000 'fill'
-		r = (r * 1103515245 + 12345) and 0x7FFFFFFF
+		r = (try r * 1103515245 + 12345 otherwise panic("out of range")) and 0x7FFFFFFF
 		a.push(r and 0xFFFF)
 	end 'fill'
-
 	let n = a.count()
 	var sum = 0 as Integer
 	var squares = 0 as Integer
-
 	for x in a 'tally'
-		sum = sum + x
-		squares = squares + x * x
+		sum = try sum + x otherwise panic("out of range")
+		squares = try squares + x * x otherwise panic("out of range")
 	end 'tally'
-
 	a.sortBy(ascending)
-
 	var ordered = a.count() == n
 	var sumAfter = 0 as Integer
 	var squaresAfter = 0 as Integer
-
 	for i in 0 upto a.count() 'walk'
-		let v = try a.get(i) otherwise return 99
-		sumAfter = sumAfter + v
-		squaresAfter = squaresAfter + v * v
-
+		let v = a.get(i)
+		sumAfter = try sumAfter + v otherwise panic("out of range")
+		squaresAfter = try squaresAfter + v * v otherwise panic("out of range")
 		if i > 0 'pair'
-			let p = try a.get(i - 1) otherwise return 99
-
+			let p = a.get(i - 1)
 			if p > v 'oop'
 				ordered = false
 			end 'oop'
 		end 'pair'
 	end 'walk'
-
 	if ordered and sumAfter == sum and squaresAfter == squares 'ok'
 		print("sorted\n")
 	end 'ok' else 'bad'
@@ -1171,13 +1159,17 @@ sorted
 ```
 
 <!-- test: driftsort-compare-count-grows-as-n-log-n -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 The stable sort does `O(n log n)` comparisons. 65,536 pseudo-random keys are sorted through a comparator
 that counts its calls, and the count must stay within 32 per element — twice `log2(65536)`. A merge
 policy that folds every new run into the run beside it, or a node power that reads as zero, costs
 `O(n^1.5)` here: more than 150 per element.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias CallCell = SharedValue with Integer
 
 function counted(x Integer, y Integer, tally CallCell) returns Ordering
@@ -1194,31 +1186,24 @@ function main() returns ExitCode
 	let tally = CallCell.create(0 as Integer)
 	let a = IntArray.create(0)
 	var r = 2463534242 as Integer
-
 	for i in 0 upto 65536 'fill'
 		r = (r * 1103515245 + 12345) and 0x7FFFFFFF
 		a.push(r and 0xFFFFF)
 	end 'fill'
-
 	sortCounting(a, tally: tally)
-
 	var ordered = true
-
 	for i in 1 upto a.count() 'walk'
 		let p = try a.get(i - 1) otherwise return 99
 		let v = try a.get(i) otherwise return 99
-
 		if p > v 'outOfOrder'
 			ordered = false
 		end 'outOfOrder'
 	end 'walk'
-
 	if ordered and tally.current() <= 32 * (a.count() as Integer) 'withinTheBound'
 		print("sorted within n log n\n")
 	end 'withinTheBound' else 'overTheBound'
 		print("ordered={ordered} compares={tally.current()}\n")
 	end 'overTheBound'
-
 	return 0
 end 'main'
 ```
@@ -1230,12 +1215,16 @@ sorted within n log n
 ```
 
 <!-- test: driftsort-survives-a-quicksort-adversary -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 let Items = 8192
+
 let ComparesPerItemBound = 64
+
 let RunBreakerStride = 8
 
 type Trace
@@ -1245,13 +1234,11 @@ type Trace
 
 	static function create(items Integer) returns Trace
 		var solid = 0 as Integer
-
 		for i in 0 upto items 'count'
 			if i mod RunBreakerStride == RunBreakerStride - 1 'breaksARun'
 				solid = solid + 1
 			end 'breaksARun'
 		end 'count'
-
 		return Self{solid: solid, candidate: 0, calls: 0}
 	end 'create'
 end 'Trace'
@@ -1262,7 +1249,6 @@ type Numbering
 	static function create(items Integer) returns Numbering
 		let values = IntArray.create(0)
 		var solid = 0 as Integer
-
 		for i in 0 upto items 'fill'
 			if i mod RunBreakerStride == RunBreakerStride - 1 'breaksARun'
 				values.push(solid)
@@ -1271,12 +1257,14 @@ type Numbering
 				values.push(items)
 			end 'undecided'
 		end 'fill'
-
 		return Self{values: values}
 	end 'create'
 end 'Numbering'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ValueCell = SharedValue with Numbering
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias TraceCell = SharedValue with Trace
 
 function valueOf(values ValueCell, item Integer) returns Integer
@@ -1286,7 +1274,6 @@ end 'valueOf'
 function adversarial(x Integer, y Integer, values ValueCell, trace TraceCell) returns Ordering
 	let state = trace.current().clone()
 	state.calls = state.calls + 1
-
 	if valueOf(values, item: x) == Items and valueOf(values, item: y) == Items 'bothUndecided'
 		let fresh = values.current().clone()
 		let victim = x if x == state.candidate else y
@@ -1294,15 +1281,12 @@ function adversarial(x Integer, y Integer, values ValueCell, trace TraceCell) re
 		values.publish(fresh)
 		state.solid = state.solid + 1
 	end 'bothUndecided'
-
 	if valueOf(values, item: x) == Items 'xUndecided'
 		state.candidate = x
 	end 'xUndecided' else if valueOf(values, item: y) == Items 'yUndecided'
 		state.candidate = y
 	end 'yUndecided'
-
 	trace.publish(state)
-
 	return valueOf(values, item: x).compare(valueOf(values, item: y))
 end 'adversarial'
 
@@ -1312,34 +1296,26 @@ end 'sortAgainst'
 
 function main() returns ExitCode
 	let items = IntArray.create(0)
-
 	for i in 0 upto Items 'fill'
 		items.push(i)
 	end 'fill'
-
 	let values = ValueCell.create(Numbering.create(Items))
 	let trace = TraceCell.create(Trace.create(Items))
 	sortAgainst(items, values: values, trace: trace)
-
 	var ordered = true
-
 	for i in 1 upto items.count() 'walk'
 		let before = try items.get(i - 1) otherwise return 99
 		let after = try items.get(i) otherwise return 99
-
 		if valueOf(values, item: before) > valueOf(values, item: after) 'outOfOrder'
 			ordered = false
 		end 'outOfOrder'
 	end 'walk'
-
 	let calls = trace.current().calls
-
 	if ordered and calls <= ComparesPerItemBound * Items 'withinTheBound'
 		print("sorted within the bound\n")
 	end 'withinTheBound' else 'overTheBound'
 		print("ordered={ordered} compares={calls} perItem={calls / Items}\n")
 	end 'overTheBound'
-
 	return 0
 end 'main'
 ```
@@ -1354,13 +1330,17 @@ sorted within the bound
 ## Duplicate-heavy inputs
 
 <!-- test: error.a-let-adversary-a-comparator-closure-writes-is-refused -->
+<!-- positions: moved -->
 The adversary is a `let` handed to `sortAgainst`, whose comparator closure writes the adversary it captured: `SortComparator` does not declare `mutates captures`, so the closure is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 let Items = 65536
+
 let ComparesPerItemBound = 64
+
 let RunBreakerStride = 8
 
 type Adversary
@@ -1373,7 +1353,6 @@ type Adversary
 	static function create(items Integer) returns Adversary
 		var values = IntArray.create(0)
 		var solid = 0 as Integer
-
 		for i in 0 upto items 'fill'
 			if i mod RunBreakerStride == RunBreakerStride - 1 'breaksARun'
 				values.push(solid)
@@ -1382,7 +1361,6 @@ type Adversary
 				values.push(items)
 			end 'undecided'
 		end 'fill'
-
 		return Self{values: values, solid: solid, candidate: 0, gas: items, calls: 0}
 	end 'create'
 
@@ -1390,14 +1368,13 @@ type Adversary
 		return try self.values.get(item as ElementIndex) otherwise panic("Adversary.valueOf: every item the sort holds is one this adversary numbered")
 	end 'valueOf'
 
-	function freeze(item Integer)
+	function freeze(mutates self, item Integer)
 		try self.values.set(item as ElementIndex, value: self.solid) otherwise panic("Adversary.freeze: every item the sort holds is one this adversary numbered")
-		self.solid = self.solid + 1
+		self.solid = try self.solid + 1 otherwise panic("out of range")
 	end 'freeze'
 
-	function compare(x Integer, y Integer) returns Ordering
-		self.calls = self.calls + 1
-
+	function compare(mutates self, x Integer, y Integer) returns Ordering
+		self.calls = try self.calls + 1 otherwise panic("out of range")
 		if self.valueOf(x) == self.gas and self.valueOf(y) == self.gas 'bothUndecided'
 			if x == self.candidate 'freezeTheCandidate'
 				self.freeze(x)
@@ -1405,52 +1382,43 @@ type Adversary
 				self.freeze(y)
 			end 'freezeTheOther'
 		end 'bothUndecided'
-
 		if self.valueOf(x) == self.gas 'xUndecided'
 			self.candidate = x
 		end 'xUndecided' else if self.valueOf(y) == self.gas 'yUndecided'
 			self.candidate = y
 		end 'yUndecided'
-
 		return self.valueOf(x).compare(self.valueOf(y))
 	end 'compare'
 end 'Adversary'
 
-function adversarial(x Integer, y Integer, adversary Adversary) returns Ordering
+function adversarial(x Integer, y Integer, mutates adversary Adversary) returns Ordering
 	return adversary.compare(x, y: y)
 end 'adversarial'
 
-function sortAgainst(items IntArray, adversary Adversary)
+function sortAgainst(mutates items IntArray, adversary Adversary)
 	items.sortBy(function(x Integer, y Integer) gives adversarial(x, y: y, adversary: adversary))
 end 'sortAgainst'
 
 function main() returns ExitCode
 	var items = IntArray.create(0)
-
 	for i in 0 upto Items 'fill'
 		items.push(i)
 	end 'fill'
-
 	let adversary = Adversary.create(Items)
 	sortAgainst(items, adversary: adversary)
-
 	var ordered = true
-
 	for i in 1 upto items.count() 'walk'
 		let before = try items.get(i - 1) otherwise return 99
 		let after = try items.get(i) otherwise return 99
-
 		if adversary.valueOf(before) > adversary.valueOf(after) 'outOfOrder'
 			ordered = false
 		end 'outOfOrder'
 	end 'walk'
-
 	if ordered and adversary.calls <= ComparesPerItemBound * Items 'withinTheBound'
 		print("sorted within the bound\n")
 	end 'withinTheBound' else 'overTheBound'
 		print("ordered={ordered} compares={adversary.calls} perItem={adversary.calls / Items}\n")
 	end 'overTheBound'
-
 	return 0
 end 'main'
 ```
@@ -1459,6 +1427,7 @@ error E3210: <fragment>:67:15: function value for 'Array.SortComparator' writes 
 ```
 
 <!-- test: sort-duplicate-heavy-arrays-come-out-sorted -->
+<!-- native: its interpreted run takes 51.9 s, beyond the 10 s run deadline -->
 `sort()` on arrays of 100 to 400 elements drawn from 2 to 40 distinct values. The
 stable quicksort that builds driftsort's runs keeps hitting a partition whose pivot
 is the smallest value of its range, so nothing lands in the `< pivot` class; every
@@ -1467,63 +1436,58 @@ values come from a fixed linear congruential generator, so every run sorts the
 same 1806 arrays.
 ```maxon
 typealias SortKey = int(0 to u32.max)
+
 typealias Tally = int(0 to u64.max)
+
 typealias Spread = int(1 to 1000)
+
 typealias SortKeyArray = Array with SortKey
+
 typealias SpreadArray = Array with Spread
 
 let ShortestLength = 100
+
 let LongestLength = 400
 
 function nextSeed(seed Tally) returns Tally
-	return (seed * 1103515245 + 12345) mod 2147483648
+	return try (seed * 1103515245 + 12345) mod 2147483648 otherwise panic("out of range")
 end 'nextSeed'
 
 function main() returns ExitCode
-	let spreads = SpreadArray.create(0)
-
+	var spreads = SpreadArray.create(0)
 	for spread in [2, 3, 4, 8, 16, 40] 'spreads'
 		spreads.push(spread)
 	end 'spreads'
-
 	var seed = 1 as Tally
 	var bad = 0 as Tally
-
 	for spread in spreads 'eachSpread'
 		for n in ShortestLength to LongestLength 'eachLength'
-			let values = SortKeyArray.create(0)
+			var values = SortKeyArray.create(0)
 			var sum = 0 as Tally
 			var squares = 0 as Tally
-
 			for _ in 0 upto n 'fill'
 				seed = nextSeed(seed)
-				let v = try ((seed shr 16) mod (spread as Tally)) otherwise panic("a spread is never zero")
+				let v = ((seed shr 16) mod (spread as Tally))
 				values.push(v as SortKey)
 				sum = sum + v
 				squares = squares + v * v
 			end 'fill'
-
 			values.sort()
-
 			var previous = 0 as SortKey
 			var ordered = values.count() == n
-
 			for v in values 'walk'
 				if v < previous 'outOfOrder'
 					ordered = false
 				end 'outOfOrder'
-
 				previous = v
-				sum = sum - (v as Tally)
-				squares = squares - (v as Tally) * (v as Tally)
+				sum = try sum - (v as Tally) otherwise panic("out of range")
+				squares = try squares - (v as Tally) * (v as Tally) otherwise panic("out of range")
 			end 'walk'
-
 			if not ordered or sum != 0 or squares != 0 'broken'
-				bad = bad + 1
+				bad = try bad + 1 otherwise panic("out of range")
 			end 'broken'
 		end 'eachLength'
 	end 'eachSpread'
-
 	print("unsorted arrays: {bad}\n")
 	return 0
 end 'main'
@@ -1536,16 +1500,21 @@ unsorted arrays: 0
 ```
 
 <!-- test: sort-duplicate-heavy-arrays-keep-equal-keys-in-arrival-order -->
+<!-- native: its interpreted run takes 88.4 s, beyond the 10 s run deadline -->
 The same duplicate-heavy shapes as records sorted by key with `sortBy(cmp)`. Each
 record carries its arrival position, so a stable sort leaves every run of equal
 keys in ascending arrival order; the arrivals must also all survive the sort.
 ```maxon
 typealias SortKey = int(0 to u32.max)
+
 typealias Tally = int(0 to u64.max)
+
 typealias Spread = int(1 to 1000)
+
 typealias SpreadArray = Array with Spread
 
 let ShortestLength = 100
+
 let LongestLength = 400
 
 type Ticket
@@ -1564,64 +1533,53 @@ function byKey(a Ticket, b Ticket) returns Ordering
 end 'byKey'
 
 function nextSeed(seed Tally) returns Tally
-	return (seed * 1103515245 + 12345) mod 2147483648
+	return try (seed * 1103515245 + 12345) mod 2147483648 otherwise panic("out of range")
 end 'nextSeed'
 
 function main() returns ExitCode
-	let spreads = SpreadArray.create(0)
-
+	var spreads = SpreadArray.create(0)
 	for spread in [2, 3, 4, 8, 16, 40] 'spreads'
 		spreads.push(spread)
 	end 'spreads'
-
 	var seed = 7 as Tally
 	var unsorted = 0 as Tally
 	var unstable = 0 as Tally
-
 	for spread in spreads 'eachSpread'
 		for n in ShortestLength to LongestLength 'eachLength'
-			let entries = TicketArray.create(0)
-
+			var entries = TicketArray.create(0)
 			for arrival in 0 upto n 'fill'
 				seed = nextSeed(seed)
-				let key = try ((seed shr 16) mod (spread as Tally)) otherwise panic("a spread is never zero")
+				let key = ((seed shr 16) mod (spread as Tally))
 				entries.push(Ticket.create(key as SortKey, arrival: arrival))
 			end 'fill'
-
 			entries.sortBy(byKey)
-
 			var ordered = entries.count() == n
 			var stable = true
 			var arrivals = 0 as Tally
 			var previousKey = 0 as SortKey
 			var previousArrival = 0 as Tally
-
-			for (iter, entry) in entries.withIterator() 'walk'
-				if iter.index() > 0 'hasPrevious'
+			for (iter, entry) in entries.enumerated() 'walk'
+				if iter > 0 'hasPrevious'
 					if entry.key < previousKey 'outOfOrder'
 						ordered = false
 					end 'outOfOrder' else if entry.key == previousKey and entry.arrival < previousArrival 'reordered'
 						stable = false
 					end 'reordered'
 				end 'hasPrevious'
-
 				previousKey = entry.key
 				previousArrival = entry.arrival
-				arrivals = arrivals + entry.arrival
+				arrivals = try arrivals + entry.arrival otherwise panic("out of range")
 			end 'walk'
-
 			if arrivals != n * (n - 1) / 2 'lost'
 				ordered = false
 			end 'lost'
-
 			if not ordered 'countUnsorted'
-				unsorted = unsorted + 1
+				unsorted = try unsorted + 1 otherwise panic("out of range")
 			end 'countUnsorted' else if not stable 'countUnstable'
-				unstable = unstable + 1
+				unstable = try unstable + 1 otherwise panic("out of range")
 			end 'countUnstable'
 		end 'eachLength'
 	end 'eachSpread'
-
 	print("unsorted arrays: {unsorted}\n")
 	print("unstable arrays: {unstable}\n")
 	return 0
@@ -1636,15 +1594,19 @@ unstable arrays: 0
 ```
 
 <!-- test: sort-small-arrays-keep-equal-keys-in-arrival-order -->
+<!-- native: its interpreted run takes 12.9 s, beyond the 10 s run deadline -->
 Stability on the short slices the stable sort handles without partitioning:
 records of 2 to 64 elements over three keys, forty arrays of each length, every
 one checked for order and for equal keys left in arrival order.
 ```maxon
 typealias SortKey = int(0 to u32.max)
+
 typealias Tally = int(0 to u64.max)
 
 let LongestLength = 64
+
 let ArraysPerLength = 40
+
 let KeySpread = 3
 
 type Ticket
@@ -1663,47 +1625,39 @@ function byKey(a Ticket, b Ticket) returns Ordering
 end 'byKey'
 
 function nextSeed(seed Tally) returns Tally
-	return (seed * 1103515245 + 12345) mod 2147483648
+	return try (seed * 1103515245 + 12345) mod 2147483648 otherwise panic("out of range")
 end 'nextSeed'
 
 function main() returns ExitCode
 	var seed = 3 as Tally
 	var unstable = 0 as Tally
-
 	for n in 2 to LongestLength 'eachLength'
 		for _ in 0 upto ArraysPerLength 'eachArray'
-			let entries = TicketArray.create(0)
-
+			var entries = TicketArray.create(0)
 			for arrival in 0 upto n 'fill'
 				seed = nextSeed(seed)
 				entries.push(Ticket.create(((seed shr 16) mod KeySpread) as SortKey, arrival: arrival))
 			end 'fill'
-
 			entries.sortBy(byKey)
-
 			var stable = entries.count() == n
 			var previousKey = 0 as SortKey
 			var previousArrival = 0 as Tally
-
-			for (iter, entry) in entries.withIterator() 'walk'
-				if iter.index() > 0 'hasPrevious'
+			for (iter, entry) in entries.enumerated() 'walk'
+				if iter > 0 'hasPrevious'
 					if entry.key < previousKey 'outOfOrder'
 						stable = false
 					end 'outOfOrder' else if entry.key == previousKey and entry.arrival < previousArrival 'reordered'
 						stable = false
 					end 'reordered'
 				end 'hasPrevious'
-
 				previousKey = entry.key
 				previousArrival = entry.arrival
 			end 'walk'
-
 			if not stable 'countUnstable'
 				unstable = unstable + 1
 			end 'countUnstable'
 		end 'eachArray'
 	end 'eachLength'
-
 	print("unstable arrays: {unstable}\n")
 	return 0
 end 'main'

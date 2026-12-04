@@ -18,6 +18,8 @@ caller's own parameter makes the result read-only unless that parameter is mutab
 ## Tests
 
 <!-- test: a-mixed-return-given-frozen-data-is-read-only-where-immutable-is-required -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `pick` returns its parameter on one path and a fresh box on the other, so given frozen data its result may be fresh and writable: it is read-only, and `take` needs it immutable.
 
 ```maxon
@@ -35,16 +37,15 @@ function pick(p Box, fresh bool) returns Box
 	if fresh 'makeOne'
 		return Box.create(0)
 	end 'makeOne'
-
 	return p
 end 'pick'
 
-function take(item immutable Box) returns Tally
+function take(item frozen with Box) returns Tally
 	return item.n
 end 'take'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(4)
+	let frozen = freeze(Box.create(4))
 	print("{take(pick(frozen, fresh: false))}\n")
 	return 0
 end 'main'
@@ -71,12 +72,11 @@ function pick(p Box, fresh bool) returns Box
 	if fresh 'makeOne'
 		return Box.create(0)
 	end 'makeOne'
-
-	return p
+	return p.clone()
 end 'pick'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(4)
+	let frozen = freeze(Box.create(4))
 	let seen = pick(frozen, fresh: false)
 	print("{seen.n}\n")
 	return 0
@@ -90,6 +90,7 @@ end 'main'
 ```
 
 <!-- test: a-mixed-return-given-a-mutable-argument-is-written-through -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 With a mutable source argument the result is mutable, so a write through it reaches the caller's box.
 
 ```maxon
@@ -107,7 +108,6 @@ function pick(p Box, fresh bool) returns Box
 	if fresh 'makeOne'
 		return Box.create(0)
 	end 'makeOne'
-
 	return p
 end 'pick'
 
@@ -127,6 +127,7 @@ end 'main'
 ```
 
 <!-- test: a-result-from-a-mutable-argument-is-writable-beside-a-frozen-one -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `second` returns only `q`, so the frozen first argument plays no part: the result is mutable and may be written.
 
 ```maxon
@@ -146,7 +147,7 @@ function second(p Box, q Box) returns Box
 end 'second'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(4)
+	let frozen = freeze(Box.create(4))
 	let row = Box.create(1)
 	let r = second(frozen, q: row)
 	r.n = 7
@@ -163,6 +164,8 @@ end 'main'
 ```
 
 <!-- test: a-result-sourced-from-the-callers-own-undecided-parameter-is-read-only -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `viaParam`'s parameter is only read, so it stays undecided, and a result sourced from it is read-only: `take` needs it immutable.
 
 ```maxon
@@ -180,11 +183,10 @@ function pick(p Box, fresh bool) returns Box
 	if fresh 'makeOne'
 		return Box.create(0)
 	end 'makeOne'
-
 	return p
 end 'pick'
 
-function take(item immutable Box) returns Tally
+function take(item frozen with Box) returns Tally
 	return item.n
 end 'take'
 

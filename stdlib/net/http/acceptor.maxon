@@ -1,0 +1,261 @@
+// A serving HttpServer's accept loop: a service driven by the listener's readiness, so no green thread waits for a
+// connection. It is a service, not a task, because it is told of each connection's end by a posted message
+// (`conn.notifyStopped(...)`), which only a service receives, and because its cap is kept by not arming the listener, which
+// a task's parking accept cannot do.
+//
+// - Accepting: once told the listener is acceptable, it accepts every connection waiting, until an accept finds none and
+//   arms the listener again. An arm posts only on a connection that comes after it, so it is armed only once none waits.
+// - The cap (ServerConfig.maxConnections): at the cap it accepts no more and leaves the listener unarmed, so the kernel's
+//   backlog holds the rest, as Go's LimitListener does. A connection's end takes it back below the cap, and it accepts
+//   what waits then.
+// - The slot table: each open connection's owner, at the slot its end is posted with, so a stop reaches every one. A slot
+//   is a union with an empty case, emptied and filled by an exchange, which drops nothing: the owner taken out is ended.
+//   The connection ends itself; its slot's owner is ended when its end comes (`ended`), and the acceptor's `finish` ends
+//   every owner left in the table.
+// - Stopping: the listener closes, each connection is told to stop, and those still open at the stop's deadline are closed.
+//   The service stops once the last has ended.
+
+// The wait before an accept is tried again after one failed, doubling from the first to the most: an accept fails where the
+// process is out of descriptors, and trying again at once would spin until one is freed.
+let FirstAcceptRetryMs = 5 as clock.DurationMs
+
+let MostAcceptRetryMs = 1000 as clock.DurationMs
+
+union ListenerHold
+	open(listener net.TcpListener)
+	closed
+end 'ListenerHold'
+
+union ConnSlot
+	free
+	open(conn Conn.owner)
+end 'ConnSlot'
+
+typealias ConnSlots = Array with ConnSlot
+
+typealias SlotIndices = Array with Count
+
+union AcceptorTimer
+	armed(timer services.Timer)
+	none
+end 'AcceptorTimer'
+
+// What the listener waits on: its arm, an accept tried again after a failure, a connection's end below the cap, or nothing
+// once it is closed.
+enum Listening
+	armed
+	retrying
+	capped
+	closed
+end 'Listening'
+
+enum AcceptorPhase
+	serving
+	stopping
+	closing
+end 'AcceptorPhase'
+
+export service Acceptor implements services.Ends
+	var listener as ListenerHold
+	let handler as frozen with HttpHandler
+	let config as frozen with ServerConfig
+	let security as frozen with ConnSecurity
+	var slots as ConnSlots
+	var freeSlots as SlotIndices
+	var openCount as Count
+	var listening as Listening
+	var phase as AcceptorPhase
+	var retryMs as clock.DurationMs
+	var retry as AcceptorTimer
+	var deadline as AcceptorTimer
+
+	export static function create(consumes listener net.TcpListener, handler frozen with HttpHandler, config frozen with ServerConfig, security frozen with ConnSecurity) returns Self
+		var state = Self{listener: ListenerHold.open(listener), handler: handler.clone(), config: config.clone(), security: security.clone(), slots: ConnSlots.create(0), freeSlots: SlotIndices.create(0), openCount: 0, listening: Listening.retrying, phase: AcceptorPhase.serving, retryMs: FirstAcceptRetryMs, retry: AcceptorTimer.none, deadline: AcceptorTimer.none}
+		// The factory runs as the service's first behaviour, so it starts accepting under the handle of the service it starts.
+		state.acceptWaiting(self.handle)
+		return state
+	end 'create'
+
+	export function acceptable(mutates self)
+		if self.listening == Listening.armed then self.acceptWaiting(self.handle)
+	end 'acceptable'
+
+	export function retryAccept(mutates self)
+		if self.listening == Listening.retrying then self.acceptWaiting(self.handle)
+	end 'retryAccept'
+
+	/// The connection at `slot` has ended.
+	export function ended(mutates self, slot Count)
+		match consumes exchange(try self.slots.get(slot) otherwise panic("slots: index out of range"), value: ConnSlot.free) 'slot'
+			open(conn) then conn.shutdown()
+			free then panic("Acceptor.ended: the slot of a connection that ended was empty")
+		end 'slot'
+		self.freeSlots.push(slot)
+		self.openCount = try self.openCount - 1 otherwise panic("Acceptor.ended: a connection ended that was never counted open")
+		if self.phase != AcceptorPhase.serving 'stopping'
+			if self.openCount == 0 then self.stop()
+			return
+		end 'stopping'
+		if self.listening == Listening.capped then self.acceptWaiting(self.handle)
+	end 'ended'
+
+	/// Stop serving: close the listener, tell every connection to stop, and close those still open `deadlineMs` later.
+	export function stopServing(mutates self, deadlineMs net.SocketDeadlineMs)
+		if self.phase != AcceptorPhase.serving then return
+		self.phase = AcceptorPhase.stopping
+		self.closeListener()
+		self.disarmRetry()
+		for i in 0 upto self.slots.count() 'each'
+			match self.slots.get(i) 'slot'
+				open(conn) then try conn.stopGracefully() otherwise ignore
+				free then continue
+			end 'slot'
+		end 'each'
+		if self.openCount == 0 'none'
+			self.stop()
+			return
+		end 'none'
+		let old = exchange(self.deadline, value: AcceptorTimer.armed(services.Timer.notifyAfter(timerMsOf(deadlineMs), message: self.handle.post(Acceptor.Message.stopDeadline))))
+		match consumes old 'old'
+			armed(timer) then timer.cancel()
+			none then return
+		end 'old'
+	end 'stopServing'
+
+	/// The stop's deadline has passed: close every connection still open.
+	export function stopDeadline(mutates self)
+		if self.phase != AcceptorPhase.stopping then return
+		self.phase = AcceptorPhase.closing
+		for i in 0 upto self.slots.count() 'each'
+			match self.slots.get(i) 'slot'
+				open(conn) then try conn.closeNow() otherwise ignore
+				free then continue
+			end 'slot'
+		end 'each'
+	end 'stopDeadline'
+
+	// acceptWaiting accepts every connection that waits, up to the cap, then arms the listener; at the cap it leaves it
+	// unarmed, and after a failed accept it tries again after a wait.
+	function acceptWaiting(mutates self, me Acceptor.handle)
+		let held = exchange(self.listener, value: ListenerHold.closed)
+		match consumes held 'held'
+			open(socket) then self.acceptFrom(socket, me: me)
+			closed then self.listening = Listening.closed
+		end 'held'
+	end 'acceptWaiting'
+
+	function acceptFrom(mutates self, consumes socket net.TcpListener, me Acceptor.handle)
+		var taking = socket
+		while true 'accepting'
+			if self.atTheCap() 'capped'
+				self.listening = Listening.capped
+				break 'accepting'
+			end 'capped'
+			let attempt = try taking.tryAccept() otherwise 'failed'
+				self.listening = Listening.retrying
+				self.armRetry(me)
+				break 'accepting'
+			end 'failed'
+			var none = false
+			match consumes attempt 'accept'
+				accepted(client) then self.admit(client, me: me)
+				wouldBlock then none = true
+			end 'accept'
+			if none 'drained'
+				self.listening = Listening.armed
+				self.retryMs = FirstAcceptRetryMs
+				taking.notifyAcceptable(me.post(Acceptor.Message.acceptable))
+				break 'accepting'
+			end 'drained'
+		end 'accepting'
+		self.putBack(taking)
+	end 'acceptFrom'
+
+	function putBack(mutates self, consumes socket net.TcpListener)
+		let old = exchange(self.listener, value: ListenerHold.open(socket))
+		match consumes old 'old'
+			open(other) then try other.close() otherwise ignore
+			closed then return
+		end 'old'
+	end 'putBack'
+
+	function atTheCap() returns bool
+		return match self.config.maxConnections 'cap'
+			unlimited gives false
+			atMost(connections) gives self.openCount >= connections
+		end 'cap'
+	end 'atTheCap'
+
+	function admit(mutates self, consumes client net.TcpClient, me Acceptor.handle)
+		let conn = spawn Conn.create(client, handler: share(self.handler), config: share(self.config), security: share(self.security))
+		let slot = self.takeSlot()
+		// The end is posted to this service, so it comes after this message has put the owner in its slot.
+		conn.notifyStopped(me.post(Acceptor.Message.ended(slot)))
+		match consumes exchange(try self.slots.get(slot) otherwise panic("slots: index out of range"), value: ConnSlot.open(conn)) 'slot'
+			free then self.openCount = try self.openCount + 1 otherwise panic("Acceptor.admit: more connections than a count holds")
+			open(old) then panic("Acceptor.admit: a slot taken for a new connection held one")
+		end 'slot'
+	end 'admit'
+
+	// takeSlot is the index of an empty slot: one a connection's end freed, or a new one.
+	function takeSlot(mutates self) returns Count
+		let reused = try self.freeSlots.pop() otherwise 'none'
+			self.slots.push(ConnSlot.free)
+			return self.slots.count() - 1
+		end 'none'
+		return reused
+	end 'takeSlot'
+
+	function closeListener(mutates self)
+		self.listening = Listening.closed
+		let held = exchange(self.listener, value: ListenerHold.closed)
+		match consumes held 'held'
+			open(socket) then try socket.close() otherwise ignore
+			closed then return
+		end 'held'
+	end 'closeListener'
+
+	function armRetry(mutates self, me Acceptor.handle)
+		let waitMs = self.retryMs
+		self.retryMs = MostAcceptRetryMs if waitMs >= MostAcceptRetryMs / 2 else waitMs * 2
+		let old = exchange(self.retry, value: AcceptorTimer.armed(services.Timer.notifyAfter(waitMs, message: me.post(Acceptor.Message.retryAccept))))
+		match consumes old 'old'
+			armed(timer) then timer.cancel()
+			none then return
+		end 'old'
+	end 'armRetry'
+
+	function disarmRetry(mutates self)
+		let old = exchange(self.retry, value: AcceptorTimer.none)
+		match consumes old 'old'
+			armed(timer) then timer.cancel()
+			none then return
+		end 'old'
+	end 'disarmRetry'
+
+	function finish(consumes self)
+		var held = self.listener
+		match consumes held 'listener'
+			open(socket) then try socket.close() otherwise ignore
+			closed then break
+		end 'listener'
+		var retrying = self.retry
+		match consumes retrying 'retry'
+			armed(timer) then timer.cancel()
+			none then break
+		end 'retry'
+		var stopping = self.deadline
+		match consumes stopping 'deadline'
+			armed(timer) then timer.cancel()
+			none then break
+		end 'deadline'
+		// A connection whose end has not come yet is shut down: Conn does not implement StopsNow, and a finish waits for none.
+		var table = self.slots
+		for slot in table.drain() 'slots'
+			match consumes slot 'slot'
+				open(conn) then conn.shutdown()
+				free then continue 'slots'
+			end 'slot'
+		end 'slots'
+	end 'finish'
+end 'Acceptor'

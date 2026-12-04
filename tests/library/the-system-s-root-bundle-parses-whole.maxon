@@ -1,0 +1,33 @@
+// runs: manual
+// native-only
+// unsupported-targets: x64-windows
+// Every certificate of the system's bundle of roots parses: /etc/ssl/cert.pem (macOS, and some Linux), or the first of the
+// Linux bundles that exists. It prints whether all of them parsed, and on standard error how many: 128 of 128 on the Mac
+// it was written on, where 41 of them, old RSA roots that sign themselves with SHA-1, were refused before a certificate
+// whose algorithm nothing verifies parsed. Windows keeps no bundle of roots on disk (its trust is crypt32's), so the
+// case is not run there. It reads a file of the system, so it runs by hand:
+//	maxon-bin/.maxon/maxon test --manual tests/library/the-system-s-root-bundle-parses-whole.maxon
+//> every certificate parsed: true
+
+let bundles = StringArray from ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem"]
+
+function main() returns ExitCode
+	for name in bundles 'eachBundle'
+		let path = try FilePath.from(name) otherwise continue 'eachBundle'
+		let text = try File.readText(path) otherwise continue 'eachBundle'
+		let blocks = try Pem.decode(text) otherwise return 1
+		var parsed = 0 as Count
+		var certificates = 0 as Count
+		for block in blocks 'eachBlock'
+			if block.label != "CERTIFICATE" then continue 'eachBlock'
+			certificates = try certificates + 1 otherwise panic("out of range")
+			_ = try X509.parse(block.bytes) otherwise continue 'eachBlock'
+			parsed = try parsed + 1 otherwise panic("out of range")
+		end 'eachBlock'
+		printError("parsed {parsed} of {certificates}")
+		print("every certificate parsed: {parsed == certificates}\n")
+		return 0
+	end 'eachBundle'
+	print("no bundle of roots\n")
+	return 2
+end 'main'

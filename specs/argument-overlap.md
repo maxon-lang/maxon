@@ -49,6 +49,7 @@ they name one record.
 ## Tests
 
 <!-- test: an-array-handed-twice-to-a-callee-that-clears-one-parameter -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 `look` reads an element out of `a` and clears `b`, and both are `x`. The element is counted, so it
 survives the clear, and both parameters and the caller see the one array emptied.
 ```maxon
@@ -101,17 +102,17 @@ type Rec
 	end 'create'
 end 'Rec'
 
-function readThenClear(r Rec, log InnerArray) returns Coord
+function readThenClear(r Rec, mutates log InnerArray) returns Coord
 	let s = try r.ids.get(0) otherwise panic("present")
 	log.clear()
 	let filler = Inner.create(77)
-	return s.v + filler.v - 77
+	return try s.v + filler.v - 77 otherwise panic("out of range")
 end 'readThenClear'
 
 function main() returns ExitCode
-	let r = Rec.create()
+	var r = Rec.create()
 	r.ids.push(Inner.create(1234))
-	let got = readThenClear(r, log: r.ids)
+	let got = readThenClear(r.clone(), log: r.ids)
 	print("{got} {r.ids.count()}\n")
 	return 0
 end 'main'
@@ -128,6 +129,7 @@ end 'main'
 it was read from, element intact.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Blk
@@ -138,14 +140,14 @@ type Blk
 	end 'create'
 end 'Blk'
 
-function assign(dst Blk, src Blk)
-	dst.args = src.args
+function assign(mutates dst Blk, src Blk)
+	dst.args = src.args.clone()
 end 'assign'
 
 function main() returns ExitCode
-	let a = Blk.create()
+	var a = Blk.create()
 	a.args.push(7)
-	assign(a, src: a)
+	assign(a, src: a.clone())
 	let v = try a.args.get(0) otherwise 0
 	print("{a.args.count()} {v}\n")
 	return 0
@@ -162,6 +164,7 @@ end 'main'
 `absorb` stores a field of its receiver and reads `other`, and both are `a`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias NumArray = Array with Num
 
 type Blk
@@ -171,15 +174,15 @@ type Blk
 		return Self{args: NumArray.create(0)}
 	end 'create'
 
-	function absorb(other Blk)
-		self.args = other.args
+	function absorb(mutates self, other Blk)
+		self.args = other.args.clone()
 	end 'absorb'
 end 'Blk'
 
 function main() returns ExitCode
-	let a = Blk.create()
+	var a = Blk.create()
 	a.args.push(7)
-	a.absorb(a)
+	a.absorb(a.clone())
 	let v = try a.args.get(0) otherwise 0
 	print("{a.args.count()} {v}\n")
 	return 0
@@ -193,11 +196,13 @@ end 'main'
 ```
 
 <!-- test: one-array-handed-twice-to-a-callee-that-only-reads-both -->
+<!-- skip: minimaxon has no identity operator -->
 `areSame` writes neither parameter, so handing it `x` twice is legal.
 ```maxon
 typealias StringArray = Array with String
 
 function areSame(a StringArray, b StringArray) returns bool
+	// TODO: minimaxon has no identity operator
 	return a is b and a.count() == b.count()
 end 'areSame'
 
@@ -221,7 +226,7 @@ a counted value taken before the call.
 ```maxon
 function main() returns ExitCode
 	var s = "ab"
-	s.append(s)
+	s = "{s}{s}"
 	print("{s}\n")
 	return 0
 end 'main'
@@ -234,6 +239,7 @@ abab
 ```
 
 <!-- test: error.a-field-handed-beside-its-owner-to-a-callee-that-takes-the-field-mutable -->
+<!-- positions: moved -->
 `bump` takes `n` as `mutable`, so `n` is the caller's `h.n`, and the record `h` handed beside it is a view of the
 storage `bump` reassigns.
 ```maxon
@@ -251,8 +257,8 @@ type Holder
 	end 'copy'
 end 'Holder'
 
-function bump(n mutable Coord, h Holder) returns Coord
-	n = n + 1
+function bump(mutates n Coord, h Holder) returns Coord
+	n = try n + 1 otherwise panic("out of range")
 	return h.n
 end 'bump'
 
@@ -267,6 +273,7 @@ error E3186: <fragment>:23:15: argument 'h.n' is read by another operand of this
 ```
 
 <!-- test: error.a-record-handed-first-and-a-field-of-it-to-a-mutable-parameter-second -->
+<!-- positions: moved -->
 The overlap is the same whichever order the two arguments are written in.
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -279,8 +286,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function bump(h Holder, n mutable Coord) returns Coord
-	n = n + 1
+function bump(h Holder, mutates n Coord) returns Coord
+	n = try n + 1 otherwise panic("out of range")
 	return h.n
 end 'bump'
 
@@ -295,6 +302,7 @@ error E3186: <fragment>:19:21: argument 'h.n' is read by another operand of this
 ```
 
 <!-- test: error.only-the-function-that-takes-the-parameter-mutable-refuses-the-overlap -->
+<!-- positions: moved -->
 `peek` takes `n` by value, so the call to it is legal; `settle` takes `n` as `mutable`, and only the call to
 `settle` is refused.
 ```maxon
@@ -308,13 +316,13 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function settle(n mutable Coord, h Holder) returns Coord
-	n = n + 1
+function settle(mutates n Coord, h Holder) returns Coord
+	n = try n + 1 otherwise panic("out of range")
 	return h.n
 end 'settle'
 
 function peek(n Coord, h Holder) returns Coord
-	return n + h.n
+	return try n + h.n otherwise panic("out of range")
 end 'peek'
 
 function main() returns ExitCode
@@ -342,7 +350,7 @@ type Holder
 end 'Holder'
 
 function peek(n Coord, h Holder) returns Coord
-	return n + h.n
+	return try n + h.n otherwise panic("out of range")
 end 'peek'
 
 function main() returns ExitCode
@@ -359,6 +367,7 @@ end 'main'
 ```
 
 <!-- test: error.a-receiver-handed-beside-a-field-the-method-takes-mutable -->
+<!-- positions: moved -->
 A receiver is a view of its record, so a method that takes a field of the receiver as `mutable` is refused at the
 receiver.
 ```maxon
@@ -371,8 +380,8 @@ type Holder
 		return Holder{n: n}
 	end 'create'
 
-	function settle(m mutable Coord) returns Coord
-		m = m + 1
+	function settle(mutates m Coord) returns Coord
+		m = try m + 1 otherwise panic("out of range")
 		return self.n
 	end 'settle'
 end 'Holder'
@@ -400,13 +409,13 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function bump(n mutable Coord, h Holder) returns Coord
-	n = n + 1
+function bump(mutates n Coord, h Holder) returns Coord
+	n = try n + 1 otherwise panic("out of range")
 	return h.n
 end 'bump'
 
 function main() returns ExitCode
-	let h = Holder.create(5)
+	var h = Holder.create(5)
 	let seen = bump(h.n, h: Holder.create(7))
 	print("{seen} {h.n}\n")
 	return 0

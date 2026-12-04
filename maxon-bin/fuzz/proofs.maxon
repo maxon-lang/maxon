@@ -1,0 +1,1460 @@
+// The proof generator writes programs that aim at the range analysis's proofs of access and arithmetic: arrays and fixed arrays
+// read and written by index inside guards and loops, mixed with everything that must make the analysis forget what it knows (a
+// mutation of the array or of the index between the fact and its use, a closure that changes either, a call or a record's method
+// that changes the array, an assignment of the array, an early exit). Each access is written with its own handler, as
+// `try xs.get(i) otherwise 7`, or bare, with no try, under a guard that its index lies inside, so that a program the analysis
+// cannot prove runs checked and never panics, but at the bare access a few programs end with (proofTrapPercent); the
+// compiler's own `fix` pass then removes the handler where the analysis proves the access (E3944) and gives a bare access it
+// does not prove a try that panics, so the generator never needs to know what the analysis proves. What is left runs under the interpreter, where an access that was proven and lies outside
+// its array is a violation, and natively, where the output must be the interpreter's.
+//
+// A program is the library of proofs.txt, a few scenario functions and a main that prints each scenario's checksum. A scenario
+// declares the same arrays, index variables and records, then writes a block of statements. The statements that are the point
+// follow a focus: a guard or a loop says that an index is below an array's count, and the statements in its body read that
+// array at that index, or forget it, more often than chance would.
+
+// proofMinScenarios is how many scenario functions a program has at least, and proofExtraScenarios how many more it may have.
+let proofMinScenarios = 4 as Count
+
+let proofExtraScenarios = 4 as Count
+
+// proofBudget is how many statements one scenario writes at most, counting the ones inside its blocks.
+let proofBudget = 40 as Count
+
+let proofDepth = 3 as Count
+
+let proofFocusPercent = 75 as Count
+
+// proofProbePercent is how often a fact is followed by a built-in change of an array and a read under the fact, and
+// proofOtherProbePercent how often the array it changes is another one, which leaves the fact true.
+let proofProbePercent = 40 as Count
+
+let proofOtherProbePercent = 15 as Count
+
+// proofClosureProbePercent is how often a fact is followed by a closure that changes what it is about and a read under it.
+let proofClosureProbePercent = 30 as Count
+
+// proofStepProbePercent is how often a fact on an index is followed by a move of the index by a constant and a read at it.
+let proofStepProbePercent = 30 as Count
+
+// proofEndPercent is how often a fact is followed by a read of an end of its array, a first, a last or a pop, which the
+// analysis proves only where it knows the array is not empty, and how often a second follows the first, as a second pop
+// under a guard that the count is at least 2 is proven by the exact step of the first; proofEndReadPercent is how often a
+// read is one of those.
+let proofEndPercent = 30 as Count
+
+let proofEndReadPercent = 15 as Count
+
+// proofFirstUsePercent is how often a guard or a loop starts with a read under its own fact.
+let proofFirstUsePercent = 45 as Count
+
+// proofFuelLimit is how many times a while loop runs at most, whatever its body does to its condition.
+let proofFuelLimit = 12 as Count
+
+// proofInvariantPercent is how often a loop over a stepping index states that the index stays at most its bound.
+let proofInvariantPercent = 40 as Count
+
+// proofBarePercent is how often a read or a store at the index of a fact on its array is bare, with no handler: where the
+// analysis proves it, it runs with no check, and elsewhere the fix gives it a try that panics outside its array
+// (bareGuardOpen).
+let proofBarePercent = 15 as Count
+
+// proofTrapPercent is how often a program ends in a bare read the analysis cannot prove and that lies outside its array, so
+// that the panic of an unproven access is run natively and under the interpreter; it is the last thing the program does,
+// so nothing goes untested after it.
+let proofTrapPercent = 3 as Count
+
+// proofClampedPercent is how often a loop over a stepping index runs below a var bound that the body may move and that only
+// the loop's invariant keeps at most the array's count.
+let proofClampedPercent = 30 as Count
+
+// proofFixedCount is how many elements the fixed array of the library has.
+let proofFixedCount = 4 as Count
+
+// The kinds of array a scenario has.
+let proofCounts = 0 as Count
+
+let proofNames = 1 as Count
+
+let proofFixed = 2 as Count
+
+// What owns an array, which says how the record that holds it changes it.
+let proofOwnerNone = 0 as Count
+
+let proofOwnerHolder = 1 as Count
+
+let proofOwnerInner = 2 as Count
+
+let proofOwnerOuter = 3 as Count
+
+// proofReadFallback is what a read that fails gives, and proofNameFallback is the same for an array of strings.
+let proofReadFallback = "7"
+
+let proofNameFallback = "\"\""
+
+// proofScenarioMarker is the comment that ends the library and starts the scenarios, whose accesses the tally counts.
+let proofScenarioMarker = "// scenarios"
+
+type ProofArray
+	var text as String
+	var kind as Count
+	// owner is the record variable that holds the array, whose methods change it and which a whole assignment replaces.
+	var owner as String
+	var holds as Count
+
+	static function make(consumes text String, kind Count, consumes owner String, holds Count) returns ProofArray
+		return ProofArray{text: text, kind: kind, owner: owner, holds: holds}
+	end 'make'
+end 'ProofArray'
+
+typealias ProofArrays = Array with ProofArray
+
+// ProofTarget is the array a statement reads or changes and the index it uses.
+type ProofTarget
+	var array as Count
+	var index as String
+
+	static function make(array Count, consumes index String) returns ProofTarget
+		return ProofTarget{array: array, index: index}
+	end 'make'
+end 'ProofTarget'
+
+// proofHandled is the expression with the handler that gives the fallback where it fails.
+function proofHandled(expr String, fallback String) returns String
+	return "{kwTry} {expr} {kwOtherwise} {fallback}"
+end 'proofHandled'
+
+// isWrittenNumber is whether a place is a number written as one, which starts with a digit.
+function isWrittenNumber(place String) returns bool
+	let first = place.byteAt(0)
+	return first >= digitZero and first <= digitNine
+end 'isWrittenNumber'
+
+let digitZero = 48 as Byte
+
+let digitNine = 57 as Byte
+
+function proofLower(depth Count) returns Count
+	return try depth - 1 otherwise panic("fuzz: a proof depth below 0")
+end 'proofLower'
+
+type ProofGen
+	var rng as Rand
+	var out as StringList
+	var indent as Count
+	var names as Count
+	var labels as Count
+	var budget as Count
+	var arrays as ProofArrays
+	var cursors as StringList
+	// readable are the places an index may be read from: the cursors, the snapshot n, and the variables of the loops around.
+	var readable as StringList
+	var loops as StringList
+	// The focus is the facts the guards and loops around the statement being written state: an array and the place that is below
+	// its count, in two lists of one length.
+	var focusArrays as project.CountList
+	var focusPlaces as StringList
+	// The last condition written, when it was one that gives a focus.
+	var condFocused as bool
+	var condArray as Count
+	var condPlace as String
+
+	static function new(seed Count) returns ProofGen
+		var arrays = ProofArrays.create(0)
+		arrays.push(ProofArray.make("xs", kind: proofCounts, owner: "", holds: proofOwnerNone))
+		arrays.push(ProofArray.make("ys", kind: proofCounts, owner: "", holds: proofOwnerNone))
+		arrays.push(ProofArray.make("ss", kind: proofNames, owner: "", holds: proofOwnerNone))
+		arrays.push(ProofArray.make("h.items", kind: proofCounts, owner: "h", holds: proofOwnerHolder))
+		arrays.push(ProofArray.make("o.inner.items", kind: proofCounts, owner: "o.inner", holds: proofOwnerInner))
+		arrays.push(ProofArray.make("o.spare", kind: proofCounts, owner: "o", holds: proofOwnerOuter))
+		arrays.push(ProofArray.make("q", kind: proofFixed, owner: "", holds: proofOwnerNone))
+		var cursors = StringList.create(0)
+		cursors.push("i")
+		cursors.push("j")
+		cursors.push("c.n")
+		cursors.push("m")
+		var readable = StringList.create(0)
+		readable.push("i")
+		readable.push("j")
+		readable.push("c.n")
+		readable.push("m")
+		readable.push("n")
+		return ProofGen{rng: Rand.new(seed), out: StringList.create(0), indent: 0, names: 0, labels: 0, budget: 0, arrays: arrays, cursors: cursors, readable: readable, loops: StringList.create(0), focusArrays: project.CountList.create(0), focusPlaces: StringList.create(0), condFocused: false, condArray: 0, condPlace: ""}
+	end 'new'
+
+	function pick(mutates self, n Count) returns Count
+		return rng.pick(n)
+	end 'pick'
+
+	function chance(mutates self, percent Count) returns bool
+		return rng.chance(percent)
+	end 'chance'
+
+	function fresh(mutates self, prefix String) returns String
+		names = try names + 1 otherwise panic("fuzz: more names than memory")
+		return "{prefix}{names}"
+	end 'fresh'
+
+	function label(mutates self) returns String
+		labels = try labels + 1 otherwise panic("fuzz: more labels than memory")
+		return "'l{labels}'"
+	end 'label'
+
+	function line(mutates self, text String)
+		out.push("{tabs(indent)}{text}")
+	end 'line'
+
+	function indentMore(mutates self)
+		indent = try indent + 1 otherwise panic("fuzz: an indent past memory")
+	end 'indentMore'
+
+	function indentLess(mutates self)
+		indent = try indent - 1 otherwise panic("fuzz: an indent below 0")
+	end 'indentLess'
+
+	function focusMark() returns Count
+		return focusArrays.count()
+	end 'focusMark'
+
+	function focusPush(mutates self, array Count, place String)
+		focusArrays.push(array)
+		focusPlaces.push(place.clone())
+	end 'focusPush'
+
+	function focusRelease(mutates self, mark Count)
+		while focusArrays.count() > mark 'drop'
+			_ = focusArrays.pop()
+			try focusPlaces.pop() otherwise ignore
+		end 'drop'
+	end 'focusRelease'
+
+	// listedArray is an array that has an isEmpty: not the fixed one.
+	function listedArray(mutates self) returns Count
+		var at = self.randomArray()
+		while (try arrays.get(at) otherwise panic("arrays: index out of range")).kind == proofFixed 'again'
+			at = self.randomArray()
+		end 'again'
+		return at
+	end 'listedArray'
+
+	// randomArray is any array of the scenario.
+	function randomArray(mutates self) returns Count
+		return self.pick(arrays.count())
+	end 'randomArray'
+
+	// countsArray is an array of numbers that has a length: not the fixed one.
+	function countsArray(mutates self) returns Count
+		var at = self.randomArray()
+		while (try arrays.get(at) otherwise panic("arrays: index out of range")).kind != proofCounts 'again'
+			at = self.randomArray()
+		end 'again'
+		return at
+	end 'countsArray'
+
+	function isCursor(place String) returns bool
+		for i in 0 upto cursors.count() 'each'
+			if cursors.get(i) == place then return true
+		end 'each'
+		return false
+	end 'isCursor'
+
+	function cursorPlace(mutates self) returns String
+		let at1 = self.pick(cursors.count())
+		return (try cursors.get(at1) otherwise panic("cursors: index out of range")).clone()
+	end 'cursorPlace'
+
+	// scalarPlace is a place that a closure copies, which is one that no record holds.
+	function scalarPlace(mutates self) returns String
+		var place = self.readPlace()
+		while containsText(place, needle: ".") 'again'
+			place = self.readPlace()
+		end 'again'
+		return place
+	end 'scalarPlace'
+
+	function readPlace(mutates self) returns String
+		let at2 = self.pick(readable.count())
+		return (try readable.get(at2) otherwise panic("readable: index out of range")).clone()
+	end 'readPlace'
+
+	// focusedCursor is the cursor of the focus when there is one that a statement may change, or any cursor.
+	function focusedCursor(mutates self) returns String
+		if focusPlaces.count() > 0 and self.chance(proofFocusPercent) 'focused'
+			let at3 = self.pick(focusPlaces.count())
+			let place = (try focusPlaces.get(at3) otherwise panic("focusPlaces: index out of range")).clone()
+			if self.isCursor(place) then return place
+		end 'focused'
+		return self.cursorPlace()
+	end 'focusedCursor'
+
+	// variant is the place itself, or the place a step to either side. An index the checker knows is one number outside its
+	// collection is refused at once, where no fix can help, so a step up never indexes the fixed array, where a guard may have
+	// made the place a known number, and a step down never leaves a number written as one.
+	function variant(mutates self, array Count, place String) returns String
+		if hasPrefix(place, prefix: "(") then return place.clone()
+		let r = self.pick(100)
+		if r < 70 then return place.clone()
+		let up = (try arrays.get(array) otherwise panic("arrays: index out of range")).kind != proofFixed
+		let down = not isWrittenNumber(place)
+		if up and (r < 82 or not down) 'next'
+			if r < 92 then return "({proofHandled("{place} + 1", fallback: "0")})"
+			return "({proofHandled("{place} + 2", fallback: "0")})"
+		end 'next'
+		if down then return "({proofHandled("{place} - 1", fallback: "0")})"
+		return place.clone()
+	end 'variant'
+
+	// countText is the count of an array, or the count less a small number.
+	function countText(mutates self, array Count) returns String
+		if self.chance(85) then return "{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count()"
+		let less = self.pickFrom(1, n: 2)
+		return "({proofHandled("{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count() - {less}", fallback: "0")})"
+	end 'countText'
+
+	// boundLocal binds a new local to the count of an array, or to the count less one, and gives its name: the analysis relates
+	// the local to the count until either changes, so a loop or a guard on the local is one on the count.
+	function boundLocal(mutates self, array Count) returns String
+		let b = self.fresh("b")
+		if self.chance(80) 'count'
+			self.line("{kwLet} {b} = {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count()")
+			return b
+		end 'count'
+		let less = "{kwLet} {b} = {proofHandled("{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count() - 1", fallback: "0")}"
+		self.line(less)
+		return b
+	end 'boundLocal'
+
+	function pickFrom(mutates self, base Count, n Count) returns Count
+		return try base + self.pick(n) otherwise panic("fuzz: a pick past memory")
+	end 'pickFrom'
+
+	// looseIndex is an index into the array that no fact was written for. A literal past the end of a fixed array is refused by the
+	// checker at once, so the literals stay inside it.
+	function looseIndex(mutates self, array Count) returns String
+		let r = self.pick(100)
+		if r < 60 'place'
+			let place = self.readPlace()
+			return self.variant(array, place: place)
+		end 'place'
+		if r < 80 'constant'
+			if (try arrays.get(array) otherwise panic("arrays: index out of range")).kind == proofFixed then return "{self.pick(proofFixedCount)}"
+			return "{self.pick(6)}"
+		end 'constant'
+		let array = self.randomArray()
+		return self.countText(array)
+	end 'looseIndex'
+
+	// accessTarget is the array and index of an access: those of a fact the statement is under, most of the time.
+	function accessTarget(mutates self) returns ProofTarget
+		if focusArrays.count() > 0 and self.chance(proofFocusPercent) 'focused'
+			let f = self.pick(focusArrays.count())
+			var array = try focusArrays.get(f) otherwise panic("focusArrays: index out of range")
+			if self.chance(20) then array = self.randomArray()
+			let place = (try focusPlaces.get(f) otherwise panic("focusPlaces: index out of range")).clone()
+			return ProofTarget.make(array, index: self.variant(array, place: place))
+		end 'focused'
+		let array = self.randomArray()
+		let index = self.looseIndex(array)
+		return ProofTarget.make(array, index: index)
+	end 'accessTarget'
+
+	// mutationTarget is the array a statement changes: the one of a fact the statement is under, half of the time.
+	function mutationTarget(mutates self) returns Count
+		if focusArrays.count() > 0 and self.chance(50) 'focused'
+			let at4 = self.pick(focusArrays.count())
+			return try focusArrays.get(at4) otherwise panic("focusArrays: index out of range")
+		end 'focused'
+		return self.randomArray()
+	end 'mutationTarget'
+
+	// atom is a comparison, and when it states something an access can use, it sets the focus.
+	function atom(mutates self) returns String
+		condFocused = false
+		let r = self.pick(100)
+		if r < 60 'against'
+			var array = self.randomArray()
+			if focusArrays.count() > 0 and self.chance(proofFocusPercent) 'focused'
+				let at5 = self.pick(focusArrays.count())
+				array = try focusArrays.get(at5) otherwise panic("focusArrays: index out of range")
+			end 'focused'
+			let place = self.readPlace()
+			let text = (try arrays.get(array) otherwise panic("arrays: index out of range")).text.clone()
+			condFocused = true
+			condArray = array
+			condPlace = place.clone()
+			let op = self.pick(100)
+			if op < 60 then return "{place} < {text}.count()"
+			if op < 66 then return "{place} <= {text}.count()"
+			if op < 76 then return "{text}.count() > {place}"
+			if op < 80 then return "{text}.count() >= {place}"
+			if op < 86 then return "{place} != {text}.count()"
+			if op < 91 then return "{place} == {text}.count()"
+			if op < 96 'less'
+				return "{place} < ({proofHandled("{text}.count() - {self.pickFrom(1, n: 2)}", fallback: "0")})"
+			end 'less'
+			return "{place} >= {text}.count()"
+		end 'against'
+		if r < 68 'emptiness'
+			let array = self.listedArray()
+			condFocused = true
+			condArray = array
+			condPlace = "0"
+			// The place stays at most 1, so a step from it stays inside the fixed array, which a read under the fact may take.
+			if self.chance(35) 'atLeast'
+				let k = self.pickFrom(1, n: 2)
+				condPlace = "{proofLower(k)}"
+				return "{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count() >= {k}"
+			end 'atLeast'
+			if self.chance(70) then return "{kwNot} {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.isEmpty()"
+			return "{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.isEmpty()"
+		end 'emptiness'
+		if r < 76 'counts'
+			let a = self.randomArray()
+			let b = self.randomArray()
+			let op = self.pick(4)
+			if op == 0 then return "{(try arrays.get(a) otherwise panic("arrays: index out of range")).text}.count() == {(try arrays.get(b) otherwise panic("arrays: index out of range")).text}.count()"
+			if op == 1 then return "{(try arrays.get(a) otherwise panic("arrays: index out of range")).text}.count() != {(try arrays.get(b) otherwise panic("arrays: index out of range")).text}.count()"
+			if op == 2 then return "{(try arrays.get(a) otherwise panic("arrays: index out of range")).text}.count() < {(try arrays.get(b) otherwise panic("arrays: index out of range")).text}.count()"
+			return "{(try arrays.get(a) otherwise panic("arrays: index out of range")).text}.count() > {(try arrays.get(b) otherwise panic("arrays: index out of range")).text}.count()"
+		end 'counts'
+		if r < 84 'stepped'
+			let array = self.randomArray()
+			let place = self.readPlace()
+			let step = "({proofHandled("{place} + {self.pickFrom(1, n: 2)}", fallback: "0")})"
+			condFocused = true
+			condArray = array
+			condPlace = step.clone()
+			return "{step} < {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count()"
+		end 'stepped'
+		if r < 92 'constant'
+			let place = self.readPlace()
+			let limit = self.pick(8)
+			var bound = "{limit}"
+			if limit == 5 then bound = "100"
+			if limit == 6 then bound = "200"
+			if limit == 7 then bound = "201"
+			condFocused = true
+			condArray = 6
+			condPlace = place.clone()
+			let op = self.pick(6)
+			if op == 0 then return "{place} < {bound}"
+			if op == 1 then return "{place} <= {bound}"
+			if op == 2 then return "{place} != {bound}"
+			if op == 3 then return "{place} > {bound}"
+			if op == 4 then return "{place} >= {bound}"
+			// The fact is on the fixed array, so a place it makes one number stays inside it.
+			return "{place} == {self.pick(proofFixedCount)}"
+		end 'constant'
+		condFocused = true
+		condArray = 6
+		let slot = self.slotIndex()
+		condPlace = "({slot})"
+		return "s < {self.pickFrom(1, n: 4)}"
+	end 'atom'
+
+	// slotIndex is the slot variable as an index.
+	function slotIndex(mutates self) returns String
+		return "s {kwAs} ElementIndex"
+	end 'slotIndex'
+
+	// cond is an atom, or two of them joined, and the focus of the last.
+	function cond(mutates self, depth Count) returns String
+		let first = self.atom()
+		if depth > 0 and self.chance(18) 'joined'
+			let second = self.atom()
+			if self.chance(80) then return "{first} {kwAnd} {second}"
+			return "{first} {kwOr} {second}"
+		end 'joined'
+		return first
+	end 'cond'
+
+	// readStatement reads an element and mixes it into the checksum.
+	function readStatement(mutates self)
+		let t = self.accessTarget()
+		if self.chance(proofEndReadPercent) 'end'
+			self.endRead(t.array)
+			return
+		end 'end'
+		self.readAt(t.array, index: t.index)
+	end 'readStatement'
+
+	// endRead reads the first or the last element of an array that is not the fixed one, or pops it, and mixes it into the
+	// checksum.
+	function endRead(mutates self, array Count)
+		if (try arrays.get(array) otherwise panic("arrays: index out of range")).kind == proofFixed then return
+		let text = (try arrays.get(array) otherwise panic("arrays: index out of range")).text.clone()
+		let r = self.pick(3)
+		var call = "{text}.first()"
+		if r == 1 'last'
+			call = "{text}.last()"
+		end 'last' else if r == 2 'pop'
+			call = "{text}.pop()"
+		end 'pop'
+		if (try arrays.get(array) otherwise panic("arrays: index out of range")).kind == proofNames 'names'
+			let v = self.fresh("v")
+			self.line("{kwLet} {v} = {proofHandled(call, fallback: proofNameFallback)}")
+			self.line("acc = mix(acc, v: {v}.byteLength())")
+			return
+		end 'names'
+		self.line("acc = mix(acc, v: {proofHandled(call, fallback: proofReadFallback)})")
+	end 'endRead'
+
+	// endProbe reads an end of the array of the innermost fact, once or twice.
+	function endProbe(mutates self)
+		let top = try focusArrays.count() - 1 otherwise panic("fuzz: a probe of a fact that was never stated")
+		let array = try focusArrays.get(top) otherwise panic("focusArrays: index out of range")
+		self.endRead(array)
+		if self.chance(40) then self.endRead(array)
+	end 'endProbe'
+
+	// focusedRead reads the array of the innermost fact at the place it says, as the first use of a guard or a loop would.
+	function focusedRead(mutates self)
+		let top = try focusArrays.count() - 1 otherwise panic("fuzz: a read of a fact that was never stated")
+		let array = try focusArrays.get(top) otherwise panic("focusArrays: index out of range")
+		let place = (try focusPlaces.get(top) otherwise panic("focusPlaces: index out of range")).clone()
+		self.readAt(array, index: place)
+	end 'focusedRead'
+
+	// focusUses writes what may come first under a fact that was just stated: a read under it, and a change of an array followed by
+	// a read under it.
+	function focusUses(mutates self)
+		if self.chance(proofFirstUsePercent) then self.focusedRead()
+		if self.chance(proofProbePercent) then self.probe()
+		if self.chance(proofClosureProbePercent) then self.closureProbe()
+		if self.chance(proofStepProbePercent) then self.stepProbe()
+		if self.chance(proofEndPercent) then self.endProbe()
+	end 'focusUses'
+
+	// stepProbe moves the index of the innermost fact by a constant, or binds a new local to it moved by one, then reads the array
+	// at the index: the analysis moves what it knows of the index by as much, and the read is proven only if the fact still holds.
+	function stepProbe(mutates self)
+		let top = try focusArrays.count() - 1 otherwise panic("fuzz: a probe of a fact that was never stated")
+		let array = try focusArrays.get(top) otherwise panic("focusArrays: index out of range")
+		let place = (try focusPlaces.get(top) otherwise panic("focusPlaces: index out of range")).clone()
+		if not self.isCursor(place) then return
+		if self.chance(40) 'bound'
+			let b = self.fresh("b")
+			let row = "{kwLet} {b} = {proofHandled("{place} + 1", fallback: "0")}"
+			self.line(row)
+			self.readAt(array, index: b)
+			return
+		end 'bound'
+		var step = "{place} + 1"
+		let r = self.pick(100)
+		if r < 25 'back'
+			step = "{place} - 1"
+		end 'back' else if r < 40 'two'
+			step = "{place} + 2"
+		end 'two'
+		self.line("{place} = {proofHandled(step, fallback: "0")}")
+		self.readAt(array, index: place)
+	end 'stepProbe'
+
+	// closureProbe runs a closure that changes what the innermost fact is about, then reads under the fact: the closure may have
+	// changed the index or the array wherever it was made, and the fact is true afterwards only if nothing it did can matter.
+	function closureProbe(mutates self)
+		let top = try focusArrays.count() - 1 otherwise panic("fuzz: a probe of a fact that was never stated")
+		let array = try focusArrays.get(top) otherwise panic("focusArrays: index out of range")
+		let place = (try focusPlaces.get(top) otherwise panic("focusPlaces: index out of range")).clone()
+		let changing = self.focusedEffect(array, place: place)
+		self.writeClosure(changing)
+		self.readAt(array, index: place)
+	end 'closureProbe'
+
+	// probe changes the array of the innermost fact by one of the built-in operations, or another array by one, then reads the array
+	// under the fact: what each operation does to the count decides whether the fact is still true, and the read is proven only when
+	// the analysis says it is.
+	function probe(mutates self)
+		let top = try focusArrays.count() - 1 otherwise panic("fuzz: a probe of a fact that was never stated")
+		let array = try focusArrays.get(top) otherwise panic("focusArrays: index out of range")
+		let place = (try focusPlaces.get(top) otherwise panic("focusPlaces: index out of range")).clone()
+		if (try arrays.get(array) otherwise panic("arrays: index out of range")).kind == proofFixed then return
+		var changed = array
+		if self.chance(proofOtherProbePercent) then changed = self.listedArray()
+		let text = (try arrays.get(changed) otherwise panic("arrays: index out of range")).text.clone()
+		let isNames = (try arrays.get(changed) otherwise panic("arrays: index out of range")).kind == proofNames
+		let r = self.pick(7)
+		if r == 0 'pop'
+			self.line("{kwTry} {text}.pop() {kwOtherwise} {kwIgnore}")
+		end 'pop' else if r == 1 'remove'
+			var fallback = "0"
+			if isNames then fallback = proofNameFallback
+			let removal = "_ = {proofHandled("{text}.remove({place})", fallback: fallback)}"
+			self.line(removal)
+		end 'remove' else if r == 2 'clear'
+			self.line("{text}.clear()")
+		end 'clear' else if r == 3 'truncate'
+			let cut = "{text}.truncate({self.pick(3)})"
+			self.line(cut)
+		end 'truncate' else if r == 4 'push'
+			if isNames 'names'
+				self.line("{text}.push(\"x\")")
+			end 'names' else 'numbers'
+				self.line("{text}.push(3)")
+			end 'numbers'
+		end 'push' else if r == 5 'insert'
+			if isNames 'names'
+				self.line("{text}.insert(0, value: \"x\")")
+			end 'names' else 'numbers'
+				self.line("{text}.insert(0, value: 4)")
+			end 'numbers'
+		end 'insert' else 'store'
+			var value = "4"
+			if isNames then value = "\"w\""
+			self.storeAt(changed, index: place, value: value)
+		end 'store'
+		self.readAt(array, index: place)
+	end 'probe'
+
+	// bare is whether an access at an index of an array is written with no handler: only under a fact on that array and that
+	// index, where the analysis may prove it, and never at a slot index, which is no position.
+	function bare(mutates self, array Count, index String) returns bool
+		if containsText(index, needle: " {kwAs} ") then return false
+		var focused = false
+		for f in 0 upto focusArrays.count() 'facts'
+			if focusArrays.get(f) == array and (try focusPlaces.get(f) otherwise panic("focusPlaces: index out of range")) == index then focused = true
+		end 'facts'
+		return focused and self.chance(proofBarePercent)
+	end 'bare'
+
+	// bareGuardOpen opens the run-time guard of a bare access: one the analysis does not prove panics outside its array and
+	// would end the program there, so it runs only where the index lies inside. The guard is a call the analysis does not
+	// look into, so the access is proven or not by the facts around it alone, and the other arm makes the same access with
+	// its handler, which the fix strips where those facts prove it: an index outside that the analysis wrongly proves is
+	// still a violation there. It gives the label of the other arm.
+	function bareGuardOpen(mutates self, array Count, index String) returns String
+		let label = self.label()
+		self.line("{kwIf} within({index}, count: {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count()) {label}")
+		self.indentMore()
+		return label
+	end 'bareGuardOpen'
+
+	function bareGuardElse(mutates self, label String) returns String
+		let other = self.label()
+		self.indentLess()
+		self.line("{kwEnd} {label} {kwElse} {other}")
+		self.indentMore()
+		return other
+	end 'bareGuardElse'
+
+	function bareGuardClose(mutates self, other String)
+		self.indentLess()
+		self.line("{kwEnd} {other}")
+	end 'bareGuardClose'
+
+	function readAt(mutates self, array Count, index String)
+		if self.bare(array, index: index) 'bare'
+			let label = self.bareGuardOpen(array, index: index)
+			let text = (try arrays.get(array) otherwise panic("arrays: index out of range")).text.clone()
+			if (try arrays.get(array) otherwise panic("arrays: index out of range")).kind == proofNames 'names'
+				self.line("acc = mix(acc, v: {text}.get({index}).byteLength())")
+			end 'names' else 'numbers'
+				self.line("acc = mix(acc, v: {text}.get({index}))")
+			end 'numbers'
+			let other = self.bareGuardElse(label)
+			self.handledRead(array, index: index)
+			self.bareGuardClose(other)
+			return
+		end 'bare'
+		self.handledRead(array, index: index)
+	end 'readAt'
+
+	// handledRead reads at an index with a handler that gives the fallback where the read fails.
+	function handledRead(mutates self, array Count, index String)
+		let text = (try arrays.get(array) otherwise panic("arrays: index out of range")).text.clone()
+		if (try arrays.get(array) otherwise panic("arrays: index out of range")).kind == proofNames 'names'
+			let v = self.fresh("v")
+			self.line("{kwLet} {v} = {proofHandled("{text}.get({index})", fallback: proofNameFallback)}")
+			self.line("acc = mix(acc, v: {v}.byteLength())")
+			return
+		end 'names'
+		if self.chance(50) 'inline'
+			self.line("acc = mix(acc, v: {proofHandled("{text}.get({index})", fallback: proofReadFallback)})")
+			return
+		end 'inline'
+		let v = self.fresh("v")
+		self.line("{kwLet} {v} = {proofHandled("{text}.get({index})", fallback: proofReadFallback)}")
+		self.line("acc = mix(acc, v: {v})")
+	end 'handledRead'
+
+	// writeStatement stores a number or a string at an index.
+	function writeStatement(mutates self)
+		let t = self.accessTarget()
+		var value = "{self.pick(50)}"
+		if (try arrays.get(t.array) otherwise panic("arrays: index out of range")).kind == proofNames then value = "\"w\""
+		self.storeAt(t.array, index: t.index, value: value)
+	end 'writeStatement'
+
+	// storeAt stores the value at an index of an array, by a set with its handler or by a guarded bare set.
+	function storeAt(mutates self, array Count, index String, value String)
+		let text = (try arrays.get(array) otherwise panic("arrays: index out of range")).text.clone()
+		let handled = "{kwTry} {text}.set({index}, value: {value}) {kwOtherwise} {kwIgnore}"
+		if self.bare(array, index: index) 'bare'
+			let label = self.bareGuardOpen(array, index: index)
+			self.line("{text}.set({index}, value: {value})")
+			let other = self.bareGuardElse(label)
+			self.line(handled)
+			self.bareGuardClose(other)
+			return
+		end 'bare'
+		self.line(handled)
+	end 'storeAt'
+
+	// newArray is an expression for a new value of an array of numbers.
+	function newCounts(mutates self) returns String
+		return "fresh({self.pick(6)}, salt: {self.pick(20)})"
+	end 'newCounts'
+
+	// newHolder is an expression for a new Holder.
+	function newHolder(mutates self) returns String
+		return "Holder.make({self.newCounts()})"
+	end 'newHolder'
+
+	function mutateCounts(mutates self, at Count)
+		let text = (try arrays.get(at) otherwise panic("arrays: index out of range")).text.clone()
+		let r = self.pick(100)
+		if r < 12 'push'
+			let row1 = "{text}.push({self.pick(9)})"
+			self.line(row1)
+			return
+		end 'push'
+		if r < 22 'pop'
+			self.line("{kwTry} {text}.pop() {kwOtherwise} {kwIgnore}")
+			return
+		end 'pop'
+		if r < 30 'remove'
+			let row2 = "_ = {proofHandled("{text}.remove({self.readPlace()})", fallback: "0")}"
+			self.line(row2)
+			return
+		end 'remove'
+		if r < 38 'clear'
+			self.line("{text}.clear()")
+			return
+		end 'clear'
+		if r < 46 'truncate'
+			let row3 = "{text}.truncate({self.looseConstantOrPlace()})"
+			self.line(row3)
+			return
+		end 'truncate'
+		if r < 52 'insert'
+			let row4 = "{text}.insert({self.looseConstantOrPlace()}, value: {self.pick(9)})"
+			self.line(row4)
+			return
+		end 'insert'
+		if r < 62 'assign'
+			let row5 = "{text} = {self.newCounts()}"
+			self.line(row5)
+			return
+		end 'assign'
+		if r < 78 'function'
+			let f = self.pick(5)
+			if f == 0 'shrink'
+				self.line("_ = shrink({text})")
+			end 'shrink' else if f == 1 'wipe'
+				self.line("_ = wipe({text})")
+			end 'wipe' else if f == 2 'grow'
+				self.line("_ = grow({text})")
+			end 'grow' else if f == 3 'cut'
+				let row6 = "_ = cut({text}, to: {self.pick(5)})"
+				self.line(row6)
+			end 'cut' else 'restart'
+				self.line("_ = restart({text})")
+			end 'restart'
+			return
+		end 'function'
+		self.mutateThroughOwner(at)
+	end 'mutateCounts'
+
+	function looseConstantOrPlace(mutates self) returns String
+		if self.chance(50) then return self.readPlace()
+		return "{self.pick(5)}"
+	end 'looseConstantOrPlace'
+
+	// mutateThroughOwner changes the array by a method of the record that holds it, or by assigning the record.
+	function mutateThroughOwner(mutates self, at Count)
+		let owner = (try arrays.get(at) otherwise panic("arrays: index out of range")).owner.clone()
+		let holds = (try arrays.get(at) otherwise panic("arrays: index out of range")).holds
+		if holds == proofOwnerOuter 'outer'
+			let row7 = "{owner} = Outer.make({self.newHolder()}, spare: {self.newCounts()})"
+			self.line(row7)
+			return
+		end 'outer'
+		if holds == proofOwnerNone 'none'
+			let counts = self.newCounts()
+			let row8 = "{(try arrays.get(at) otherwise panic("arrays: index out of range")).text} = {counts}"
+			self.line(row8)
+			return
+		end 'none'
+		let r = self.pick(4)
+		if r == 0 'drain'
+			self.line("{owner}.drain()")
+		end 'drain' else if r == 1 'dropLast'
+			self.line("{owner}.dropLast()")
+		end 'dropLast' else if r == 2 'refill'
+			let row9 = "{owner}.refill({self.pick(6)})"
+			self.line(row9)
+		end 'refill' else 'assign'
+			let row10 = "{owner} = {self.newHolder()}"
+			self.line(row10)
+		end 'assign'
+	end 'mutateThroughOwner'
+
+	// mutateNames changes an array of Strings, whose every slot below its count holds a String, by each operation that moves
+	// Strings in and out of slots, a drain that stops part of the way among them: a read after it that finds a slot empty
+	// is the interpreter's report that one of them left a hole.
+	function mutateNames(mutates self, at Count)
+		let text = (try arrays.get(at) otherwise panic("arrays: index out of range")).text.clone()
+		let r = self.pick(8)
+		if r == 5 'truncate'
+			let row13 = "{text}.truncate({self.looseConstantOrPlace()})"
+			self.line(row13)
+			return
+		end 'truncate'
+		if r == 6 'insert'
+			let row14 = "{text}.insert({self.looseConstantOrPlace()}, value: \"w\")"
+			self.line(row14)
+			return
+		end 'insert'
+		if r == 7 'drain'
+			self.line("_ = drainUntil({text}, stop: \"w\")")
+			return
+		end 'drain'
+		if r == 0 'push'
+			self.line("{text}.push(\"x\")")
+		end 'push' else if r == 1 'pop'
+			self.line("{kwTry} {text}.pop() {kwOtherwise} {kwIgnore}")
+		end 'pop' else if r == 2 'clear'
+			self.line("{text}.clear()")
+		end 'clear' else if r == 3 'remove'
+			let row11 = "_ = {proofHandled("{text}.remove({self.readPlace()})", fallback: proofNameFallback)}"
+			self.line(row11)
+		end 'remove' else 'assign'
+			let row12 = "{text} = Names.filled({self.pick(5)}, value: \"z\")"
+			self.line(row12)
+		end 'assign'
+	end 'mutateNames'
+
+	function mutateFixed(mutates self, at Count)
+		let text = (try arrays.get(at) otherwise panic("arrays: index out of range")).text.clone()
+		if self.chance(50) 'scribble'
+			self.line("_ = scribble({text})")
+			return
+		end 'scribble'
+		let row13 = "{text} = Quad.create(value: {self.pick(9)})"
+		self.line(row13)
+	end 'mutateFixed'
+
+	// mutateStatement changes an array.
+	function mutateStatement(mutates self)
+		let at = self.mutationTarget()
+		let kind = (try arrays.get(at) otherwise panic("arrays: index out of range")).kind
+		if kind == proofCounts 'counts'
+			self.mutateCounts(at)
+			return
+		end 'counts'
+		if kind == proofNames 'names'
+			self.mutateNames(at)
+			return
+		end 'names'
+		self.mutateFixed(at)
+	end 'mutateStatement'
+
+	// moveStatement changes an index.
+	function moveStatement(mutates self)
+		if self.chance(8) 'slot'
+			let row14 = "s = {self.pick(4)}"
+			self.line(row14)
+			return
+		end 'slot'
+		let place = self.focusedCursor()
+		let r = self.pick(100)
+		if r < 25 'constant'
+			let row15 = "{place} = idx({self.pick(6)})"
+			self.line(row15)
+			return
+		end 'constant'
+		if r < 50 'next'
+			self.line("{place} = {proofHandled("{place} + 1", fallback: "0")}")
+			return
+		end 'next'
+		if r < 62 'previous'
+			self.line("{place} = {proofHandled("{place} - 1", fallback: "0")}")
+			return
+		end 'previous'
+		if r < 72 'further'
+			let row16 = "{place} = {proofHandled("{place} + {self.pickFrom(2, n: 2)}", fallback: "0")}"
+			self.line(row16)
+			return
+		end 'further'
+		let array = self.randomArray()
+		if r < 88 'count'
+			self.line("{place} = {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count()")
+			return
+		end 'count'
+		self.line("{place} = {proofHandled("{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count() - 1", fallback: "0")}")
+	end 'moveStatement'
+
+	// indexEffect is an expression that changes an index and gives a count.
+	function indexEffect(mutates self, place String) returns String
+		let r = self.pick(3)
+		if r == 0 then return "bump({place})"
+		if r == 1 then return "setBig({place})"
+		return "setZero({place})"
+	end 'indexEffect'
+
+	// arrayEffect is an expression that changes an array and gives a count.
+	function arrayEffect(mutates self, at Count) returns String
+		let text = (try arrays.get(at) otherwise panic("arrays: index out of range")).text.clone()
+		if (try arrays.get(at) otherwise panic("arrays: index out of range")).kind == proofFixed then return "scribble({text})"
+		if (try arrays.get(at) otherwise panic("arrays: index out of range")).kind == proofNames then return "shrink(ys)"
+		if ((try arrays.get(at) otherwise panic("arrays: index out of range")).holds == proofOwnerHolder or (try arrays.get(at) otherwise panic("arrays: index out of range")).holds == proofOwnerInner) and self.chance(40) 'method'
+			return "{(try arrays.get(at) otherwise panic("arrays: index out of range")).owner}.cutOne()"
+		end 'method'
+		let r = self.pick(5)
+		if r == 0 then return "shrink({text})"
+		if r == 1 then return "grow({text})"
+		if r == 2 then return "wipe({text})"
+		if r == 3 then return "cut({text}, to: {self.pick(5)})"
+		return "restart({text})"
+	end 'arrayEffect'
+
+	// effect is an expression that changes an array or an index and gives a count, for a closure to run.
+	function effect(mutates self) returns String
+		if self.chance(8) then return "setSlot(s)"
+		if self.chance(35) 'index'
+			let place = self.focusedCursor()
+			return self.indexEffect(place)
+		end 'index'
+		let at = self.mutationTarget()
+		return self.arrayEffect(at)
+	end 'effect'
+
+	// focusedEffect is an expression that changes what a fact is about: the index it names, when that is a variable, or the array.
+	function focusedEffect(mutates self, array Count, place String) returns String
+		if self.isCursor(place) and self.chance(45) then return self.indexEffect(place)
+		return self.arrayEffect(array)
+	end 'focusedEffect'
+
+	// closureStatement makes a closure that changes an array or an index and runs it, or one that only reads.
+	function closureStatement(mutates self)
+		if self.chance(84) 'changes'
+			let changing = self.effect()
+			self.writeClosure(changing)
+			return
+		end 'changes'
+		let place = self.scalarPlace()
+		let row20 = "_ = peek(function() {kwGives} {proofHandled("{place} + 1", fallback: "0")})"
+		self.line(row20)
+	end 'closureStatement'
+
+	// writeClosure runs a closure with the effect, passed, bound to a variable, or nested in another.
+	function writeClosure(mutates self, changing String)
+		let r = self.pick(100)
+		if r < 62 'passed'
+			self.line("_ = apply(function() {kwGives} {changing})")
+			return
+		end 'passed'
+		if r < 85 'bound'
+			let scope = self.label()
+			let f = self.fresh("f")
+			self.line("{kwIf} {kwTrue} {scope}")
+			self.indentMore()
+			self.line("{kwVar} {f} = (function() {kwGives} {changing}) {kwAs} Bump")
+			self.line("_ = {f}()")
+			if self.chance(30) then self.line("_ = {f}()")
+			self.indentLess()
+			self.line("{kwEnd} {scope}")
+			return
+		end 'bound'
+		self.line("_ = apply(function() {kwGives} apply(function() {kwGives} {changing}))")
+	end 'writeClosure'
+
+	// block writes statements, which see the facts of the block's own guards and are not seen by what follows it.
+	function block(mutates self, depth Count, statements Count)
+		let mark = self.focusMark()
+		let start = out.count()
+		var written = 0 as Count
+		while written < statements and budget > 0 'each'
+			self.statement(depth)
+			written = written + 1
+		end 'each'
+		if out.count() == start 'empty'
+			let row21 = "acc = mix(acc, v: {self.pick(9)})"
+			self.line(row21)
+		end 'empty'
+		self.focusRelease(mark)
+	end 'block'
+
+	function blockSize(mutates self) returns Count
+		return self.pickFrom(1, n: 4)
+	end 'blockSize'
+
+	// ifStatement writes a guard, whose body knows what the guard says, with an else sometimes.
+	function ifStatement(mutates self, depth Count)
+		let mark = self.focusMark()
+		var c = self.cond(depth)
+		var focused = condFocused
+		var array = condArray
+		var place = condPlace.clone()
+		if self.chance(15) 'local'
+			array = self.randomArray()
+			let b = self.boundLocal(array)
+			place = self.readPlace()
+			if self.chance(30) then place = "({proofHandled("{place} + {self.pickFrom(1, n: 2)}", fallback: "0")})"
+			c = "{place} < {b}"
+			focused = true
+		end 'local'
+		let label = self.label()
+		self.line("{kwIf} {c} {label}")
+		self.indentMore()
+		if focused 'fact'
+			self.focusPush(array, place: place)
+			self.focusUses()
+		end 'fact'
+		let size = self.blockSize()
+		self.block(proofLower(depth), statements: size)
+		self.focusRelease(mark)
+		self.indentLess()
+		if self.chance(25) 'else'
+			let other = self.label()
+			self.line("{kwEnd} {label} {kwElse} {other}")
+			self.indentMore()
+			let more = self.blockSize()
+			self.block(proofLower(depth), statements: more)
+			self.indentLess()
+			self.line("{kwEnd} {other}")
+			return
+		end 'else'
+		self.line("{kwEnd} {label}")
+	end 'ifStatement'
+
+	// exitStatement leaves the function or a loop where a condition holds, which tells the statements after it the opposite.
+	function exitStatement(mutates self)
+		let c = self.cond(0)
+		if condFocused 'fact'
+			let array = condArray
+			let place = condPlace.clone()
+			self.focusPush(array, place: place)
+		end 'fact'
+		let label = self.label()
+		self.line("{kwIf} {c} {label}")
+		self.indentMore()
+		let r = self.pick(3)
+		if loops.count() == 0 or r == 0 'leave'
+			self.line("{kwReturn} acc")
+		end 'leave' else if r == 1 'break'
+			let at6 = self.pick(loops.count())
+			let row22 = "{kwBreak} {try loops.get(at6) otherwise panic("loops: index out of range")}"
+			self.line(row22)
+		end 'break' else 'continue'
+			let at7 = self.pick(loops.count())
+			let row23 = "{kwContinue} {try loops.get(at7) otherwise panic("loops: index out of range")}"
+			self.line(row23)
+		end 'continue'
+		self.indentLess()
+		self.line("{kwEnd} {label}")
+	end 'exitStatement'
+
+	// forStatement writes a loop over an array's count, or another bound, whose variable is below the bound, from 0, 1 or a place.
+	function forStatement(mutates self, depth Count)
+		let v = self.fresh("k")
+		var array = self.randomArray()
+		if focusArrays.count() > 0 and self.chance(proofFocusPercent) 'focused'
+			let at8 = self.pick(focusArrays.count())
+			array = try focusArrays.get(at8) otherwise panic("focusArrays: index out of range")
+		end 'focused'
+		var bound = "{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count()"
+		let r = self.pick(100)
+		if r >= 50 and r < 62 'less'
+			bound = self.countText(array)
+		end 'less' else if r >= 62 and r < 74 'place'
+			bound = self.readPlace()
+		end 'place' else if r >= 74 and r < 84 'constant'
+			bound = "{self.pickFrom(1, n: 6)}"
+		end 'constant' else if r >= 84 and r < 96 'local'
+			bound = self.boundLocal(array)
+		end 'local'
+		var start = "0"
+		var word = kwUpto
+		let shape = self.pick(100)
+		if shape < 8 'second'
+			start = "1"
+		end 'second' else if shape < 16 'inclusive'
+			word = kwTo
+		end 'inclusive' else if shape < 26 'fromPlace'
+			start = self.readPlace()
+		end 'fromPlace'
+		let label = self.label()
+		self.line("{kwFor} {v} {kwIn} {start} {word} {bound} {label}")
+		self.indentMore()
+		loops.push(label.clone())
+		readable.push(v.clone())
+		let mark = self.focusMark()
+		self.focusPush(array, place: v)
+		self.focusUses()
+		if shape >= 16 and shape < 26 and self.chance(60) 'fromStart'
+			// The distance of the counter from where it started, which the analysis knows is at least 0 while the body does not raise
+			// the start.
+			self.readAt(array, index: "({proofHandled("{v} - {start}", fallback: "0")})")
+		end 'fromStart'
+		let size = self.blockSize()
+		self.block(proofLower(depth), statements: size)
+		self.focusRelease(mark)
+		try readable.pop() otherwise ignore
+		try loops.pop() otherwise ignore
+		self.indentLess()
+		self.line("{kwEnd} {label}")
+	end 'forStatement'
+
+	// clampMoves writes, in a loop whose bound clamp only its invariant keeps at most the count of the array, a branch that
+	// repeats the loop by a continue after a change that keeps the invariant or one that breaks it: the analysis must prove the
+	// invariant at the continue or refuse it (E3945), whose fix takes the invariant out.
+	function clampMoves(mutates self, array Count, clamp String, loop String)
+		let text = (try arrays.get(array) otherwise panic("arrays: index out of range")).text.clone()
+		let label = self.label()
+		let c = self.cond(0)
+		self.line("{kwIf} {c} {label}")
+		self.indentMore()
+		let r = self.pick(100)
+		if r < 35 'lower'
+			self.line("{clamp} = {proofHandled("{clamp} - 1", fallback: "0")}")
+		end 'lower' else if r < 70 or (try arrays.get(array) otherwise panic("arrays: index out of range")).kind == proofFixed 'raise'
+			self.line("{clamp} = {proofHandled("{clamp} + 1", fallback: "0")}")
+		end 'raise' else if r < 85 'pop'
+			self.line("{kwTry} {text}.pop() {kwOtherwise} {kwIgnore}")
+		end 'pop' else 'clear'
+			self.line("{text}.clear()")
+		end 'clear'
+		self.line("{kwContinue} {loop}")
+		self.indentLess()
+		self.line("{kwEnd} {label}")
+	end 'clampMoves'
+
+	// whileStatement writes a loop over an index that steps, one that empties an array, or any condition, with a fuel counter that
+	// ends it however the body changes its condition.
+	function whileStatement(mutates self, depth Count)
+		let fuel = self.fresh("f")
+		let label = self.label()
+		let mark = self.focusMark()
+		let kind = self.pick(100)
+		var condition = ""
+		var place = ""
+		var array = self.randomArray()
+		var steps = false
+		var drains = false
+		var invariant = ""
+		var clamp = ""
+		if kind < 60 'stepping'
+			place = self.focusedCursor()
+			if focusArrays.count() > 0 and self.chance(proofFocusPercent) 'focused'
+				let at9 = self.pick(focusArrays.count())
+				array = try focusArrays.get(at9) otherwise panic("focusArrays: index out of range")
+			end 'focused'
+			let row24 = "{place} = idx({self.pick(3)})"
+			self.line(row24)
+			var bound = "{(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count()"
+			if self.chance(proofClampedPercent) 'clamped'
+				// A bound the body may move, which the analysis forgets at the top of the loop: only the invariant keeps it at most
+				// the count there, so the accesses at the place depend on the invariant holding at every continue.
+				clamp = self.fresh("b")
+				self.line("{kwVar} {clamp} = {bound}")
+				condition = "{place} < {clamp}"
+				invariant = "{clamp} <= {bound}"
+			end 'clamped' else if self.chance(25) 'local'
+				bound = self.boundLocal(array)
+				condition = "{place} < {bound}"
+			end 'local' else if self.chance(85) 'below'
+				condition = "{place} < {bound}"
+			end 'below' else 'belowOrAt'
+				condition = "{place} <= {bound}"
+			end 'belowOrAt'
+			// An invariant that a step of one keeps, unless the body moves the place or the bound otherwise: one it cannot prove is
+			// taken out by the fix, and the accesses that needed it are refused.
+			if clamp == "" and self.chance(proofInvariantPercent) then invariant = "{place} <= {bound}"
+			steps = true
+		end 'stepping' else if kind < 85 'draining'
+			array = self.countsArray()
+			condition = "{kwNot} {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.isEmpty()"
+			place = "0"
+			drains = true
+		end 'draining' else 'any'
+			condition = self.cond(0)
+			if condFocused 'fact'
+				array = condArray
+				place = condPlace.clone()
+			end 'fact' else 'none'
+				place = self.readPlace()
+			end 'none'
+		end 'any'
+		self.line("{kwVar} {fuel} = 0 {kwAs} Count")
+		if invariant != "" 'requires'
+			self.line("{kwWhile} {condition} {kwAnd} {fuel} < {proofFuelLimit} {kwRequires} {invariant} {label}")
+		end 'requires' else 'plain'
+			self.line("{kwWhile} {condition} {kwAnd} {fuel} < {proofFuelLimit} {label}")
+		end 'plain'
+		self.indentMore()
+		self.line("{fuel} = {proofHandled("{fuel} + 1", fallback: "0")}")
+		loops.push(label.clone())
+		self.focusPush(array, place: place)
+		let stepsFirst = steps and self.chance(15)
+		if stepsFirst then self.line("{place} = {proofHandled("{place} + 1", fallback: "0")}")
+		self.focusUses()
+		if clamp != "" then self.clampMoves(array, clamp: clamp, loop: label)
+		let size = self.blockSize()
+		self.block(proofLower(depth), statements: size)
+		if drains and self.chance(80) then self.line("{kwTry} {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.pop() {kwOtherwise} {kwIgnore}")
+		if steps and not stepsFirst and self.chance(85) 'step'
+			self.line("{place} = {proofHandled("{place} + 1", fallback: "0")}")
+		end 'step'
+		self.focusRelease(mark)
+		try loops.pop() otherwise ignore
+		self.indentLess()
+		self.line("{kwEnd} {label}")
+	end 'whileStatement'
+
+	// midpointStatement binds a new local to the midpoint of two places and reads an array there, and a step past it: under a
+	// guard that the first is below the second and the second at most the count, the midpoint lies inside and below the second,
+	// its sum cannot fail, and the step stays inside too.
+	function midpointStatement(mutates self)
+		var array = self.listedArray()
+		if focusArrays.count() > 0 and self.chance(proofFocusPercent) 'focused'
+			let at12 = self.pick(focusArrays.count())
+			array = try focusArrays.get(at12) otherwise panic("focusArrays: index out of range")
+		end 'focused'
+		let low = self.readPlace()
+		let high = self.readPlace()
+		let guarded = self.chance(75)
+		let label = self.label()
+		if guarded 'guard'
+			self.line("{kwIf} {low} < {high} {kwAnd} {high} <= {(try arrays.get(array) otherwise panic("arrays: index out of range")).text}.count() {label}")
+			self.indentMore()
+		end 'guard'
+		let m = self.fresh("mid")
+		self.line("{kwLet} {m} = {proofHandled("{low} + ({high} - {low}) / 2", fallback: "0")}")
+		self.readAt(array, index: m)
+		if self.chance(40) then self.readAt(array, index: "({proofHandled("{m} + 1", fallback: "0")})")
+		if guarded 'close'
+			self.indentLess()
+			self.line("{kwEnd} {label}")
+		end 'close'
+	end 'midpointStatement'
+
+	// divideStatement divides by an index or a count, which is proven to be more than 0 only under the right guard.
+	function divideStatement(mutates self)
+		var divisor = self.readPlace()
+		if focusPlaces.count() > 0 and self.chance(proofFocusPercent) 'focused'
+			let at10 = self.pick(focusPlaces.count())
+			divisor = (try focusPlaces.get(at10) otherwise panic("focusPlaces: index out of range")).clone()
+			if divisor == "0" then divisor = self.readPlace()
+		end 'focused' else if self.chance(40) 'count'
+			let array = self.randomArray()
+			divisor = self.countText(array)
+		end 'count'
+		let d = self.fresh("d")
+		self.line("{kwLet} {d} = {proofHandled("1000 / {divisor}", fallback: "999")}")
+		self.line("acc = mix(acc, v: {d})")
+	end 'divideStatement'
+
+	// convertStatement converts a place to a small range, which is proven only under a guard on its size.
+	function convertStatement(mutates self)
+		var place = self.readPlace()
+		if focusPlaces.count() > 0 and self.chance(proofFocusPercent) 'focused'
+			let at11 = self.pick(focusPlaces.count())
+			place = (try focusPlaces.get(at11) otherwise panic("focusPlaces: index out of range")).clone()
+			if containsText(place, needle: " {kwAs} ") then place = self.readPlace()
+		end 'focused'
+		let r = self.fresh("r")
+		self.line("{kwLet} {r} = {proofHandled("{place} {kwAs} Small", fallback: "0 {kwAs} Small")}")
+		self.line("acc = mix(acc, v: {r} {kwAs} Count)")
+	end 'convertStatement'
+
+	// statement writes one statement, a block of them, or a loop, the weights favouring the accesses and what forgets them.
+	function statement(mutates self, depth Count)
+		budget = try budget - 1 otherwise 0
+		let r = self.pick(100)
+		if r < 33 'read'
+			self.readStatement()
+			return
+		end 'read'
+		if r < 36 'midpoint'
+			self.midpointStatement()
+			return
+		end 'midpoint'
+		if r < 44 'write'
+			self.writeStatement()
+			return
+		end 'write'
+		if r < 54 'mutate'
+			self.mutateStatement()
+			return
+		end 'mutate'
+		if r < 60 'move'
+			self.moveStatement()
+			return
+		end 'move'
+		if r < 68 'closure'
+			self.closureStatement()
+			return
+		end 'closure'
+		if depth > 0 and r < 82 'guard'
+			self.ifStatement(depth)
+			return
+		end 'guard'
+		if depth > 0 and r < 90 'loop'
+			self.forStatement(depth)
+			return
+		end 'loop'
+		if depth > 0 and r < 95 'while'
+			self.whileStatement(depth)
+			return
+		end 'while'
+		if r < 97 'exit'
+			self.exitStatement()
+			return
+		end 'exit'
+		if r < 99 'divide'
+			self.divideStatement()
+			return
+		end 'divide'
+		self.convertStatement()
+	end 'statement'
+
+	// scenario writes a function that declares the arrays, the index variables and the records, then a block over them.
+	function scenario(mutates self, number Count)
+		self.line("{kwFunction} s{number}() {kwReturns} Count")
+		self.indentMore()
+		self.line("{kwVar} acc = 1 {kwAs} Count")
+		let row25 = "{kwVar} xs = fresh({self.pick(7)}, salt: {self.pick(20)})"
+		self.line(row25)
+		let row26 = "{kwVar} ys = fresh({self.pick(7)}, salt: {self.pick(20)})"
+		self.line(row26)
+		let row27 = "{kwVar} ss = Names.filled({self.pick(5)}, value: \"ab\")"
+		self.line(row27)
+		let row28 = "{kwVar} h = Holder.make({self.newCounts()})"
+		self.line(row28)
+		let row29 = "{kwVar} o = Outer.make({self.newHolder()}, spare: {self.newCounts()})"
+		self.line(row29)
+		let row30 = "{kwVar} q = Quad.create(value: {self.pick(9)})"
+		self.line(row30)
+		let row31 = "{kwVar} i = idx({self.pick(5)})"
+		self.line(row31)
+		let row32 = "{kwVar} j = idx({self.pick(5)})"
+		self.line(row32)
+		let row33 = "{kwVar} c = Cursor.make(idx({self.pick(5)}))"
+		self.line(row33)
+		self.line("{kwVar} m = xs.count()")
+		let row34 = "{kwVar} s = {self.pick(4)} {kwAs} Slot"
+		self.line(row34)
+		self.line("{kwLet} n = xs.count()")
+		budget = proofBudget
+		let size = self.pickFrom(5, n: 5)
+		self.block(proofDepth, statements: size)
+		self.line("{kwReturn} acc")
+		self.indentLess()
+		self.line("{kwEnd} 's{number}'")
+		self.line("")
+	end 'scenario'
+
+	// mainFunction prints each scenario's checksum, then the checksum of them all.
+	function mainFunction(mutates self, scenarios Count)
+		self.line("{kwFunction} main() {kwReturns} ExitCode")
+		self.indentMore()
+		self.line("{kwVar} total = 1 {kwAs} Count")
+		for k in 0 upto scenarios 'each'
+			self.line("{kwLet} r{k} = s{k}()")
+			self.line(printed("r{k}"))
+			self.line("total = mix(total, v: r{k})")
+		end 'each'
+		self.line(printed("total"))
+		if self.chance(proofTrapPercent) 'trap'
+			self.line("{kwLet} past = fresh(idx(2), salt: 1)")
+			self.line(printed("past.get(idx(2))"))
+		end 'trap'
+		self.line("{kwReturn} 0")
+		self.indentLess()
+		self.line("{kwEnd} 'main'")
+	end 'mainFunction'
+
+	function start(mutates self)
+		self.line(proofScenarioMarker)
+		let scenarios = self.pickFrom(proofMinScenarios, n: proofExtraScenarios)
+		for k in 0 upto scenarios 'each'
+			self.scenario(k)
+		end 'each'
+		self.mainFunction(scenarios)
+	end 'start'
+
+	function finish(library String) returns String
+		return "{trimTrailingNewlines(library)}\n\n{joinStrings(out, separator: "\n")}\n"
+	end 'finish'
+end 'ProofGen'
+
+// generateProof writes the program of a seed, which schedules no behaviour, so its output is the same under every schedule.
+export function generateProof(seed Count, library String) returns GeneratedProgram
+	var g = ProofGen.new(seed)
+	g.start()
+	return GeneratedProgram.unplanted(g.finish(library))
+end 'generateProof'
+
+// proofAccessTally is how many accesses the scenarios of a proof program have, after the fix, and how many of them have lost
+// their handler because the analysis proves them: the lines of the scenarios that read or store at an index, read an end, pop or
+// remove hold one access each, and the handler is a `try` before it.
+export function proofAccessTally(source String) returns project.CountList
+	var accesses = 0 as Count
+	var proven = 0 as Count
+	let marker = textPosition(source, needle: proofScenarioMarker)
+	var tally = project.CountList.create(0)
+	if not marker.isSome() 'none'
+		tally.push(accesses)
+		tally.push(proven)
+		return tally
+	end 'none'
+	var start = marker.unwrap()
+	let n = source.byteLength()
+	for i in start upto n 'bytes'
+		if source.byteAt(i) == 10 'line'
+			let text = source.sliceBytes(start, endPos: i)
+			start = i + 1
+			let access = proofAccessAt(text)
+			if access.isSome() 'access'
+				accesses = try accesses + 1 otherwise panic("fuzz: more accesses than memory")
+				if not containsText(text.sliceBytes(0, endPos: access.unwrap()), needle: "{kwTry} ") 'bare'
+					proven = try proven + 1 otherwise panic("fuzz: more accesses than memory")
+				end 'bare'
+			end 'access'
+		end 'line'
+	end 'bytes'
+	tally.push(accesses)
+	tally.push(proven)
+	return tally
+end 'proofAccessTally'
+
+// proofAccessAt is where the first access of a line begins, when it has one.
+function proofAccessAt(text String) returns Option with Count
+	var found = false
+	var first = 0 as Count
+	for needle in proofAccessNeedles() 'needles'
+		let at = textPosition(text, needle: needle)
+		if at.isSome() 'some'
+			let k = at.unwrap()
+			if not found or k < first 'earlier'
+				found = true
+				first = k
+			end 'earlier'
+		end 'some'
+	end 'needles'
+	if not found then return Option.none
+	return Option.some(first)
+end 'proofAccessAt'
+
+// proofAccessNeedles are how an access of a scenario is written: a get, a set, a first, a last, a pop and a remove.
+function proofAccessNeedles() returns StringList
+	var out = StringList.create(0)
+	out.push(".get(")
+	out.push(".set(")
+	out.push(".first()")
+	out.push(".last()")
+	out.push(".pop()")
+	out.push(".remove(")
+	return out
+end 'proofAccessNeedles'

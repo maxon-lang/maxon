@@ -28,6 +28,7 @@ included, are not part of it either.
 ## Tests
 
 <!-- test: error.unused-function -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 function unusedHelper() returns ExitCode
 	return 3
@@ -42,6 +43,7 @@ error E3219: specs/unused-file-private-declaration/error.unused-function.maxon:2
 ```
 
 <!-- test: error.unused-constant -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 let UnusedLimit = 7
 
@@ -54,6 +56,7 @@ error E3219: specs/unused-file-private-declaration/error.unused-constant.maxon:2
 ```
 
 <!-- test: error.unused-type -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 typealias Coord = int(0 to 100)
 
@@ -70,6 +73,7 @@ error E3219: specs/unused-file-private-declaration/error.unused-type.maxon:4:6: 
 ```
 
 <!-- test: error.unused-enum -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 enum UnusedShade
 	light
@@ -85,6 +89,7 @@ error E3219: specs/unused-file-private-declaration/error.unused-enum.maxon:2:6: 
 ```
 
 <!-- test: error.unused-union -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 union UnusedOutcome
 	success
@@ -100,6 +105,7 @@ error E3219: specs/unused-file-private-declaration/error.unused-union.maxon:2:7:
 ```
 
 <!-- test: error.a-function-that-only-names-itself-is-unused -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 function spin() returns ExitCode
 	return spin()
@@ -114,6 +120,7 @@ error E3219: specs/unused-file-private-declaration/error.a-function-that-only-na
 ```
 
 <!-- test: error.declarations-that-only-name-each-other-are-all-unused -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 let UnusedLimit = 7
 
@@ -136,6 +143,7 @@ error E3219: specs/unused-file-private-declaration/error.declarations-that-only-
 ```
 
 <!-- test: error.reported-in-source-order-whatever-the-kind -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 enum DeadShade
 	light
@@ -165,6 +173,7 @@ error E3219: specs/unused-file-private-declaration/error.reported-in-source-orde
 ```
 
 <!-- test: error.the-same-name-in-another-file-does-not-keep-it-alive -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/lib.maxon
 function helper() returns ExitCode
@@ -189,6 +198,7 @@ error E3219: api/<fragment>:3:10: unused function: 'helper' is not exported and 
 ```
 
 <!-- test: error.unused-interface -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 interface UnusedShape
 	function area() returns ExitCode
@@ -203,6 +213,7 @@ error E3219: specs/unused-file-private-declaration/error.unused-interface.maxon:
 ```
 
 <!-- test: error.an-unused-function-spelled-by-a-keyword -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 function from() returns ExitCode
 	return 3
@@ -239,11 +250,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function from(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'from'
 
 function main() returns ExitCode
-	return from(41)
+	return try from(41) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -287,7 +298,7 @@ function describe(outcome Outcome) returns ExitCode
 end 'describe'
 
 function main() returns ExitCode
-	return Counter.create().start + pick(Shade.dark) + describe(Outcome.success)
+	return try Counter.create().start + pick(Shade.dark) + describe(Outcome.success) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -308,7 +319,7 @@ end
 function main() returns ExitCode
 	match Shade.dark 'which'
 		light then return one()
-		dark then return one() + 1
+		dark then return try one() + 1 otherwise panic("out of range")
 	end 'which'
 end 'main'
 ```
@@ -327,7 +338,7 @@ function inner() returns ExitCode
 end 'inner'
 
 function outer() returns ExitCode
-	return inner() + 1
+	return try inner() + 1 otherwise panic("out of range")
 end 'outer'
 
 function main() returns ExitCode
@@ -384,7 +395,7 @@ end 'publicEntry'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return publicEntry()
+	return api.publicEntry()
 end 'main'
 ```
 ```exitcode
@@ -444,7 +455,7 @@ end 'main'
 	end 'Shade'
 
 	function lift(value ExitCode) returns ExitCode
-		return value + Step
+		return try value + Step otherwise panic("out of range")
 	end 'lift'
 
 	function pick(shade Shade) returns ExitCode
@@ -464,6 +475,7 @@ end 'main'
 ```
 
 <!-- test: error.unused-in-a-file-with-conditional-regions -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 function unusedHere() returns ExitCode
 	return 1

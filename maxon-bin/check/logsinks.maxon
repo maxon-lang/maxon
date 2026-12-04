@@ -1,0 +1,38 @@
+// The writer of a custom log sink, `__LogSink with W` (runtime/logsinks.maxon): the sink's write calls W's own
+// `write(mutates self, bytes ByteArray)` under its lock, directly, so W must declare exactly that method, throwing nothing, and
+// be a record, whose box the sink keeps and lends. It is a requirement by name, which the table cannot state as a bound; a type
+// parameter meets it through its bounds here, and its instances are held to being a record where they are made
+// (ir.logSinkWriter).
+
+// checkLogSinkWriteArgs refuses a call of __LogSink.write whose writer type does not declare the method the sink calls.
+function checkLogSinkWriteArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let info = (try c.typing.calls.get(call as Count) otherwise panic("check: a log sink's write was typed without a record of its call")).clone()
+	let writer = try info.typeArgs.get(0) otherwise panic("check: a log sink's write has no writer type")
+	var method = ast.noFunc
+	let kind = ast.typeKind(ms.types, reads: p.types, t: writer)
+	if kind == ast.TypeKind.typeParam 'parameter'
+		method = boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: writer, name: ast.logWriteMethod).sig
+	end 'parameter' else if kind == ast.TypeKind.record 'record'
+		method = methodOf(c, p: p, ms: ms, t: writer, name: ast.logWriteMethod, node: call, errs: errs)
+	end 'record'
+	if method != ast.noFunc and writesLogBytes(p, ms: ms, method: method) 'writes'
+		// The lowering calls the writer's method directly, which an instance of it must be found for.
+		recordUse(c, call: call)
+		return
+	end 'writes'
+	let name = nameOfType(p, ms: ms, t: writer)
+	failAt(c, p: p, ms: ms, node: call, code: diag.errLogWriterSignature, msg: ast.logWriterText(name), errs: errs)
+end 'checkLogSinkWriteArgs'
+
+// writesLogBytes is whether a method is the one a custom log sink calls: an instance method that mutates its receiver, of one
+// let parameter of an array of bytes, that gives nothing and throws nothing.
+function writesLogBytes(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	if entry.isStatic or entry.selfConv != ast.Convention.convMutates or entry.params.count() != 1 then return false
+	if entry.retTy != p.builtins.voidTy or entry.errTy != ast.noType then return false
+	let bytes = entry.params.get(0)
+	if bytes.conv != ast.Convention.convLet or bytes.has(ast.ParamFlag.lazy) then return false
+	let t = bytes.ty
+	if ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayOrigin then return false
+	return ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 1 and ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0) == p.builtins.byteTy
+end 'writesLogBytes'

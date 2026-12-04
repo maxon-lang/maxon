@@ -1,0 +1,313 @@
+// The platform's verification of a certificate chain on macOS (trust.maxon's platformVerifyChain): Security.framework's
+// trust evaluation under the SSL policy, in the order Go's systemVerify (crypto/x509/root_darwin.go) asks it. A program
+// links libSystem alone, so the frameworks are opened with dlopen and their functions found with dlsym, once, into a table
+// the scheduler's record points at (schedTrustOffset), and called by their addresses (__Raw.callHostN, AAPCS64). Every
+// object a verification makes is released on every path.
+//
+// The verification time is a CFDate, which CFDateCreate makes from a double, a float argument a host call does not pass;
+// so the date is read from a binary property list of one date (CFPropertyListCreateWithData), whose bytes hold the double,
+// written here from the Unix seconds.
+
+#if os(macOS)
+	let trustSecurityPath = "/System/Library/Frameworks/Security.framework/Security"
+
+	let trustFoundationPath = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+
+	// RTLD_NOW: every symbol of the framework bound as it is opened.
+	let trustLoadNow = 2 as Count
+
+	// The slots of the table, a function's address each, and the word that says every function was found.
+	let trustDataCreateSlot = 0 as Count
+
+	let trustStringCreateSlot = 8 as Count
+
+	let trustArrayCreateSlot = 16 as Count
+
+	let trustArrayAppendSlot = 24 as Count
+
+	let trustArrayCountSlot = 32 as Count
+
+	let trustArrayValueSlot = 40 as Count
+
+	let trustReleaseSlot = 48 as Count
+
+	let trustErrorCodeSlot = 56 as Count
+
+	let trustDataLengthSlot = 64 as Count
+
+	let trustDataBytesSlot = 72 as Count
+
+	let trustPropertyListSlot = 80 as Count
+
+	let trustCertificateCreateSlot = 88 as Count
+
+	let trustPolicySlot = 96 as Count
+
+	let trustCreateSlot = 104 as Count
+
+	let trustSetDateSlot = 112 as Count
+
+	let trustEvaluateSlot = 120 as Count
+
+	let trustCopyChainSlot = 128 as Count
+
+	let trustCertificateDataSlot = 136 as Count
+
+	let trustFoundOffset = 144 as Count
+
+	let trustTableBytes = 152 as Count
+
+	typealias TrustBits = bits(64)
+
+	// kCFStringEncodingUTF8.
+	let trustUtf8 = 0x08000100 as Count
+
+	// The Unix seconds of 2001-01-01, where a CFAbsoluteTime counts from.
+	let trustAbsoluteEpoch = 978307200 as Count
+
+	// errSecDecode, what a certificate the platform cannot read is refused with: SecCertificateCreateWithData gives no code.
+	let trustUnreadableCertificate = 26275 as Count
+
+	// The binary property list of one date: "bplist00", the date's marker and its double, the offset table, and the
+	// trailer (offsets and references of a byte, one object, the top one first, the table at trustPlistTableAt).
+	let trustPlistBytes = 50 as Count
+
+	let trustPlistDateAt = 8 as Count
+
+	let trustPlistTableAt = 17 as Count
+
+	// trustTable is the table of the functions, which the first verification makes. A thread late with its own makes the same
+	// table, and its copy is given back.
+	function trustTable() returns Count
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let made = __Raw.loadAcquire(scheduler, offset: schedTrustOffset)
+		if made != 0 then return made
+		let table = trustMake()
+		let first = __Raw.compareExchange(scheduler, offset: schedTrustOffset, expected: 0, desired: table)
+		if first != 0 'lost'
+			unkeep(table, bytes: trustTableBytes)
+			return first
+		end 'lost'
+		return table
+	end 'trustTable'
+
+	// trustMake opens the frameworks and finds their functions; the table says whether every one was found, and a
+	// verification without them answers trustCannotAsk.
+	function trustMake() returns Count
+		let table = keep(trustTableBytes)
+		__Raw.storeWord(table, offset: trustFoundOffset, value: 0)
+		let foundation = trustOpen(trustFoundationPath)
+		let security = trustOpen(trustSecurityPath)
+		if foundation == 0 or security == 0 then return table
+		var found = trustFind(table, slot: trustDataCreateSlot, library: foundation, name: "CFDataCreate")
+		found = trustFind(table, slot: trustStringCreateSlot, library: foundation, name: "CFStringCreateWithBytes") and found
+		found = trustFind(table, slot: trustArrayCreateSlot, library: foundation, name: "CFArrayCreateMutable") and found
+		found = trustFind(table, slot: trustArrayAppendSlot, library: foundation, name: "CFArrayAppendValue") and found
+		found = trustFind(table, slot: trustArrayCountSlot, library: foundation, name: "CFArrayGetCount") and found
+		found = trustFind(table, slot: trustArrayValueSlot, library: foundation, name: "CFArrayGetValueAtIndex") and found
+		found = trustFind(table, slot: trustReleaseSlot, library: foundation, name: "CFRelease") and found
+		found = trustFind(table, slot: trustErrorCodeSlot, library: foundation, name: "CFErrorGetCode") and found
+		found = trustFind(table, slot: trustDataLengthSlot, library: foundation, name: "CFDataGetLength") and found
+		found = trustFind(table, slot: trustDataBytesSlot, library: foundation, name: "CFDataGetBytePtr") and found
+		found = trustFind(table, slot: trustPropertyListSlot, library: foundation, name: "CFPropertyListCreateWithData") and found
+		found = trustFind(table, slot: trustCertificateCreateSlot, library: security, name: "SecCertificateCreateWithData") and found
+		found = trustFind(table, slot: trustPolicySlot, library: security, name: "SecPolicyCreateSSL") and found
+		found = trustFind(table, slot: trustCreateSlot, library: security, name: "SecTrustCreateWithCertificates") and found
+		found = trustFind(table, slot: trustSetDateSlot, library: security, name: "SecTrustSetVerifyDate") and found
+		found = trustFind(table, slot: trustEvaluateSlot, library: security, name: "SecTrustEvaluateWithError") and found
+		found = trustFind(table, slot: trustCopyChainSlot, library: security, name: "SecTrustCopyCertificateChain") and found
+		found = trustFind(table, slot: trustCertificateDataSlot, library: security, name: "SecCertificateCopyData") and found
+		if found then __Raw.storeWord(table, offset: trustFoundOffset, value: 1)
+		return table
+	end 'trustMake'
+
+	function trustOpen(path String) returns Count
+		let text = cStringOf(path)
+		let library = __Raw.callImport2("dlopen", arg1: text, arg2: trustLoadNow)
+		freeUncounted(text)
+		return library
+	end 'trustOpen'
+
+	function trustFind(table Count, slot Count, library Count, name String) returns bool
+		let text = cStringOf(name)
+		let address = __Raw.callImport2("dlsym", arg1: library, arg2: text)
+		freeUncounted(text)
+		__Raw.storeWord(table, offset: slot, value: address)
+		return address != 0
+	end 'trustFind'
+
+	function trustRelease(table Count, object Count)
+		_ = __Raw.callHost1(__Raw.loadWord(table, offset: trustReleaseSlot), arg1: object)
+	end 'trustRelease'
+
+	// trustNegatedStatus is an OSStatus, the low 32 bits of the word a call gave, sign-extended and negated: 0 for noErr, a
+	// positive word for an error's negative code.
+	function trustNegatedStatus(word Count) returns Count
+		var status = word and 0xFFFFFFFF
+		if status >= 0x80000000 then status = status or 0xFFFFFFFF00000000
+		return __Raw.wrappingSub(0, right: status)
+	end 'trustNegatedStatus'
+
+	// macosTrustVerify is platformVerifyChain on macOS. The certificates go in an array made without callbacks, which
+	// retains nothing, so each is released after it, as Go's ReleaseCFArray does.
+	function macosTrustVerify(output Count, chain Count, host Count, at Count) returns Count
+		let table = trustTable()
+		if __Raw.loadWord(table, offset: trustFoundOffset) != 1 then return trustCannotAsk
+		let certificates = __Raw.callHost3(__Raw.loadWord(table, offset: trustArrayCreateSlot), arg1: 0, arg2: 0, arg3: 0)
+		if certificates == 0 then return trustCannotAsk
+		let status = trustWithCertificates(table, output: output, certificates: certificates, chain: chain, host: host, at: at)
+		let count = __Raw.callHost1(__Raw.loadWord(table, offset: trustArrayCountSlot), arg1: certificates)
+		var index = 0 as Count
+		while index < count 'release'
+			trustRelease(table, object: __Raw.callHost2(__Raw.loadWord(table, offset: trustArrayValueSlot), arg1: certificates, arg2: index))
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'release'
+		trustRelease(table, object: certificates)
+		return status
+	end 'macosTrustVerify'
+
+	// trustWithCertificates puts each certificate of the chain into the array, makes the SSL policy for the host and the
+	// trust object of them, and evaluates it.
+	function trustWithCertificates(table Count, output Count, certificates Count, chain Count, host Count, at Count) returns Count
+		let bytes = collectionData(chain)
+		let length = collectionLength(chain)
+		var offset = 0 as Count
+		while __Raw.wrappingAdd(offset, right: wordBytes) <= length 'certificates'
+			let size = __Raw.loadWord(bytes, offset: offset)
+			offset = __Raw.wrappingAdd(offset, right: wordBytes)
+			if size > __Raw.wrappingSub(length, right: offset) then return trustCannotAsk
+			let data = __Raw.callHost3(__Raw.loadWord(table, offset: trustDataCreateSlot), arg1: 0, arg2: __Raw.wrappingAdd(bytes, right: offset), arg3: size)
+			if data == 0 then return trustCannotAsk
+			let certificate = __Raw.callHost2(__Raw.loadWord(table, offset: trustCertificateCreateSlot), arg1: 0, arg2: data)
+			trustRelease(table, object: data)
+			if certificate == 0 then return trustUnreadableCertificate
+			_ = __Raw.callHost2(__Raw.loadWord(table, offset: trustArrayAppendSlot), arg1: certificates, arg2: certificate)
+			offset = __Raw.wrappingAdd(offset, right: size)
+		end 'certificates'
+		var name = 0 as Count
+		let hostLength = collectionLength(host)
+		if hostLength != 0 'named'
+			name = __Raw.callHost5(__Raw.loadWord(table, offset: trustStringCreateSlot), arg1: 0, arg2: collectionData(host), arg3: hostLength, arg4: trustUtf8, arg5: 0)
+			if name == 0 then return trustCannotAsk
+		end 'named'
+		let policy = __Raw.callHost2(__Raw.loadWord(table, offset: trustPolicySlot), arg1: 1, arg2: name)
+		if name != 0 then trustRelease(table, object: name)
+		if policy == 0 then return trustCannotAsk
+		var trust = 0 as Count
+		let created = trustNegatedStatus(__Raw.callHost3(__Raw.loadWord(table, offset: trustCreateSlot), arg1: certificates, arg2: policy, arg3: __Raw.addressOf(trust)))
+		trustRelease(table, object: policy)
+		if created != 0 'refused'
+			if trust != 0 then trustRelease(table, object: trust)
+			return created
+		end 'refused'
+		if trust == 0 then return trustCannotAsk
+		let status = trustEvaluated(table, output: output, trust: trust, at: at)
+		trustRelease(table, object: trust)
+		return status
+	end 'trustWithCertificates'
+
+	// trustEvaluated sets the time where one is given, evaluates the trust in the blocking bracket, since the platform may
+	// fetch an intermediate over the network (AIA), and writes the chain it built into the output when it trusts it.
+	function trustEvaluated(table Count, output Count, trust Count, at Count) returns Count
+		if at != 0 'dated'
+			let date = trustDate(table, at: at)
+			if date == 0 then return trustCannotAsk
+			let set = trustNegatedStatus(__Raw.callHost2(__Raw.loadWord(table, offset: trustSetDateSlot), arg1: trust, arg2: date))
+			trustRelease(table, object: date)
+			if set != 0 then return set
+		end 'dated'
+		var failure = 0 as Count
+		var code = 0 as Count
+		enterBlocking()
+		let trusted = __Raw.callHost2(__Raw.loadWord(table, offset: trustEvaluateSlot), arg1: trust, arg2: __Raw.addressOf(failure)) and 0xFF
+		// The error's code is read before the thread leaves the bracket, as a call's errno is.
+		if trusted != 1 and failure != 0 then code = __Raw.callHost1(__Raw.loadWord(table, offset: trustErrorCodeSlot), arg1: failure)
+		exitBlocking()
+		if trusted != 1 'untrusted'
+			if failure == 0 then return trustCannotAsk
+			trustRelease(table, object: failure)
+			let negated = __Raw.wrappingSub(0, right: code)
+			if negated == 0 or negated == trustCannotAsk then return trustCannotAsk
+			return negated
+		end 'untrusted'
+		return trustCopyChain(table, output: output, trust: trust)
+	end 'trustEvaluated'
+
+	// trustCopyChain writes the chain the platform built, the leaf first, into the output in trust.maxon's form, each
+	// certificate's length and its DER, for the library's checks after the platform's (Go's of root_darwin.go: the
+	// distrusted keys, the host, the extended key usages).
+	function trustCopyChain(table Count, output Count, trust Count) returns Count
+		let built = __Raw.callHost1(__Raw.loadWord(table, offset: trustCopyChainSlot), arg1: trust)
+		if built == 0 then return trustCannotAsk
+		let count = __Raw.callHost1(__Raw.loadWord(table, offset: trustArrayCountSlot), arg1: built)
+		// trust.maxon's output: the best chain's code, 0 here, where the platform judges one chain alone, then the chain, its
+		// count of certificates first.
+		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: 0)
+		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: count)
+		var index = 0 as Count
+		while index < count 'certificates'
+			let certificate = __Raw.callHost2(__Raw.loadWord(table, offset: trustArrayValueSlot), arg1: built, arg2: index)
+			let data = __Raw.callHost1(__Raw.loadWord(table, offset: trustCertificateDataSlot), arg1: certificate)
+			if data == 0 'unread'
+				trustRelease(table, object: built)
+				return trustCannotAsk
+			end 'unread'
+			let size = __Raw.callHost1(__Raw.loadWord(table, offset: trustDataLengthSlot), arg1: data)
+			let source = __Raw.callHost1(__Raw.loadWord(table, offset: trustDataBytesSlot), arg1: data)
+			__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: size)
+			if size != 0 then copyBytes(source, target: collectionExtend(output, count: size, elementBytes: byteBytes), count: size)
+			trustRelease(table, object: data)
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'certificates'
+		trustRelease(table, object: built)
+		return 0
+	end 'trustCopyChain'
+
+	// trustDate is the CFDate of the Unix time at, read from a binary property list of it, or 0.
+	function trustDate(table Count, at Count) returns Count
+		let plist = alloc(trustPlistBytes)
+		zeroRange(plist, from: 0, count: trustPlistBytes as ZeroedBytes)
+		let magic = "bplist00"
+		copyBytes(__Raw.stringBytes(magic), target: plist, count: __Raw.stringLength(magic))
+		__Raw.storeByte(plist, offset: trustPlistDateAt, value: 0x33)
+		let bits = trustAbsoluteSecondsBits(at)
+		var index = 0 as Count
+		while index < wordBytes 'bigEndian'
+			__Raw.storeByte(plist, offset: __Raw.wrappingAdd(__Raw.wrappingAdd(trustPlistDateAt, right: 1), right: index), value: ((bits shr __Raw.wrappingSub(56, right: index * 8)) and 0xFF) as Byte)
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'bigEndian'
+		__Raw.storeByte(plist, offset: trustPlistTableAt, value: trustPlistDateAt as Byte)
+		__Raw.storeByte(plist, offset: 24, value: 1)
+		__Raw.storeByte(plist, offset: 25, value: 1)
+		__Raw.storeByte(plist, offset: 33, value: 1)
+		__Raw.storeByte(plist, offset: 49, value: trustPlistTableAt as Byte)
+		let data = __Raw.callHost3(__Raw.loadWord(table, offset: trustDataCreateSlot), arg1: 0, arg2: plist, arg3: trustPlistBytes)
+		free(plist)
+		if data == 0 then return 0
+		let date = __Raw.callHost5(__Raw.loadWord(table, offset: trustPropertyListSlot), arg1: 0, arg2: data, arg3: 0, arg4: 0, arg5: 0)
+		trustRelease(table, object: data)
+		return date
+	end 'trustDate'
+
+	// trustAbsoluteSecondsBits is the IEEE 754 double of the seconds from 2001-01-01 to the Unix time at, which is exact for
+	// any time within 2^53 seconds of it.
+	function trustAbsoluteSecondsBits(at Count) returns Count
+		let negative = at < trustAbsoluteEpoch
+		let magnitude = __Raw.wrappingSub(trustAbsoluteEpoch, right: at) if negative else __Raw.wrappingSub(at, right: trustAbsoluteEpoch)
+		if magnitude == 0 then return 0
+		var top = 63 as Count
+		while (magnitude shr top) == 0 'top'
+			top = __Raw.wrappingSub(top, right: 1)
+		end 'top'
+		let wide = magnitude as TrustBits
+		var fraction = 0 as TrustBits
+		if top <= 52 'exact'
+			fraction = (wide shl __Raw.wrappingSub(52, right: top)) and 0x000FFFFFFFFFFFFF
+		end 'exact' else 'rounded'
+			fraction = (wide shr __Raw.wrappingSub(top, right: 52)) and 0x000FFFFFFFFFFFFF
+		end 'rounded'
+		var bits = ((__Raw.wrappingAdd(top, right: 1023) as TrustBits) shl 52) or fraction
+		if negative then bits = bits or 0x8000000000000000
+		return bits as Count
+	end 'trustAbsoluteSecondsBits'
+#endif

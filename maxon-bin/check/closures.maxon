@@ -1,0 +1,348 @@
+// Function values: a function named without a call, a closure, and a call through a value of a function type. A closure's
+// body is checked as a function of its own, which captures the variables around it.
+
+// functionValue types a function named as a value: its type is its signature. A generic function, a method and one that
+// throws are not values, since a function type has no type parameters, no receiver and no error.
+function functionValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	let fid = declaredFunction(p, ms: ms, ref: ref)
+	if fid == ast.noFunc 'notFunction'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errExpressionError, msg: diag.undefinedVariable(name), errs: errs)
+		return ast.noType
+	end 'notFunction'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused 'refused'
+		// An error that halts refused the function's signature, which its own error reported: the value has no type to judge.
+		diag.pushConsequence(errs, code: diag.errExpressionError, message: "function '{name}' has no signature", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
+		return ast.noType
+	end 'refused'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).generics.count() > 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic != ast.Intrinsic.intrNone 'generic'
+		// maxon finds no value of the name, as for a name that declares nothing (E2004).
+		failAt(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "{diag.undefinedVariable(name)}: '{name}' is generic or built in, so it is not a value of one function type; pass a closure that calls it: 'function(x T) gives {name}(x)'", errs: errs)
+		return ast.noType
+	end 'generic'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).result != ast.ResultConv.resultOwned 'borrowed'
+		// A function type gives a value, and has no way to say which of its arguments a lent place is borrowed from.
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "'{name}' returns a borrowed place, and a function type has no borrowed result, so it is no function value; pass a closure that copies the place: 'function(x T) gives {name}(x).clone()'", errs: errs)
+		return ast.noType
+	end 'borrowed'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).errTy != ast.noType 'throws'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errFunctionValueThrows, msg: diag.throwingFunctionAsValue(name, errorType: nameOfType(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).errTy)), errs: errs)
+		return ast.noType
+	end 'throws'
+	if refusesPreconditionValue(c, p: p, ms: ms, e: e, fid: fid, name: name, errs: errs) then return ast.noType
+	if refusesLevelValue(c, p: p, ms: ms, e: e, fid: fid, name: name, errs: errs) then return ast.noType
+	if refusesLazyValue(c, p: p, ms: ms, e: e, fid: fid, name: name, errs: errs) then return ast.noType
+	if not requireVisible(c, p: p, ms: ms, node: e, target: fid, errs: errs) then return ast.noType
+	c.typing.names.insert(e as Count, value: ast.NameInfo.funcName(ref, func: fid))
+	return signatureType(p, ms: ms, fid: fid)
+end 'functionValue'
+
+// signatureType is the function type of a function's parameters and result.
+function signatureType(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID) returns ast.TypeID
+	var convs = ast.ConventionList.create(0)
+	for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params 'params'
+		convs.push(param.conv)
+	end 'params'
+	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypes.clone()
+	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy
+	return ast.internFuncType(ms.types, reads: p.types, params: params, shape: ast.FuncShape.make(convs, mutatesCaptures: false), result: result)
+end 'signatureType'
+
+// funcFits is whether a value of the function type src may stand where the function type dst is needed: the same
+// conventions, each parameter that is only read or taken at least as wide as dst's, each one passed by address exactly
+// dst's, a result that fits dst's, no writes to what it captured unless dst allows them, and, as in maxon, not one brand
+// where another is needed.
+function funcFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+	if ast.funcIsBrand(ms.types, reads: p.types, t: src) and ast.funcIsBrand(ms.types, reads: p.types, t: dst) and ast.originOf(ms.types, reads: p.types, t: src) != ast.originOf(ms.types, reads: p.types, t: dst) 'brands'
+		return false
+	end 'brands'
+	return shapeFits(p, ms: ms, src: src, dst: dst)
+end 'funcFits'
+
+// sameShape is whether two function types differ at most by their own brands.
+function sameShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
+	return shapeFits(p, ms: ms, src: a, dst: b) and shapeFits(p, ms: ms, src: b, dst: a)
+end 'sameShape'
+
+// clashName is how a message names the type t that it holds against other, as maxon's do: a function type by its brand
+// where only the brands differ, and by its shape where more does, and a type that is spelled as other is, though it is
+// another type, with where it comes from (clashOrigin). Any other type is named as always. Every message that names two
+// types it holds against each other goes through it.
+function clashName(p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID) returns String
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: other, kind: ast.TypeKind.funcTy) and not sameShape(p, ms: ms, a: t, b: other) 'shapes'
+		return ast.funcShapeSpelling(ms.types, reads: p.types, t: t)
+	end 'shapes'
+	if spelledAlike(p, ms: ms, a: t, b: other) then return "{gotName(p, ms: ms, t: t)} ({clashOrigin(p, ms: ms, t: t, other: other)})"
+	return gotName(p, ms: ms, t: t)
+end 'clashName'
+
+// spelledAlike is whether two types that are not one type are spelled alike, as two files of the module that each declare a
+// typealias of one name have them, or a program's `typealias Byte` and the built-in one.
+function spelledAlike(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
+	if a == b then return false
+	return gotName(p, ms: ms, t: a) == gotName(p, ms: ms, t: b)
+end 'spelledAlike'
+
+// clashOrigin says where the type t, which is spelled as other is, comes from: the file of the module that declares it, the
+// module that does, or that it is built in. A generic instance is told by its first type argument that is spelled as the
+// other's and is another type, which is where two instances of one generic differ without showing it.
+function clashOrigin(p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID) returns String
+	let count = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
+	if count > 0 and count == ast.typeEntry(ms.types, reads: p.types, t: other).typeArgs.count() 'instance'
+		for i in 0 upto count 'args'
+			let arg = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgAt(i)
+			let otherArg = ast.typeEntry(ms.types, reads: p.types, t: other).typeArgAt(i)
+			if spelledAlike(p, ms: ms, a: arg, b: otherArg) then return clashOrigin(p, ms: ms, t: arg, other: otherArg)
+		end 'args'
+	end 'instance'
+	if declaredHere(p, ms: ms, t: t) then return "declared in {declFileName(p, ms: ms, t: t)}"
+	if not ast.typeEntry(ms.types, reads: p.types, t: t).hasDecl or ast.typeEntry(ms.types, reads: p.types, t: t).decl.module == diag.stdlibID then return builtInOrigin
+	return "declared in the module {p.moduleAt(ast.modIndex(ast.typeEntry(ms.types, reads: p.types, t: t).decl.module)).path}"
+end 'clashOrigin'
+
+// builtInOrigin is what a message says of a type that no declaration of the program or of the library made.
+let builtInOrigin = "built in"
+
+function declaredHere(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let e = ast.typeEntry(ms.types, reads: p.types, t: t)
+	return e.hasDecl and e.decl.module == ms.module
+end 'declaredHere'
+
+// declFileName is the name of the file of the module that declares the type t, without its directory.
+function declFileName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	let m = ast.modIndex(ms.module)
+	let off = p.moduleAt(m).declAt(ast.typeEntry(ms.types, reads: p.types, t: t).decl.ordinal as Count).offset(ms.tree())
+	return ast.fileNameOf(p.moduleAt(m).fileAt(ast.findFileIndex(p.moduleAt(m).files, offset: off)).path).clone()
+end 'declFileName'
+
+// joinFunctions is the type of a conditional or a match whose values are function values: the brand where one value
+// has it and the other fits it, and either one where they fit each other. Two brands do not join.
+function joinFunctions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
+	if funcFits(p, ms: ms, src: b, dst: a) and (ast.funcIsBrand(ms.types, reads: p.types, t: a) or not funcFits(p, ms: ms, src: a, dst: b)) 'first'
+		return a
+	end 'first'
+	if funcFits(p, ms: ms, src: a, dst: b) then return b
+	return ast.noType
+end 'joinFunctions'
+
+// shapeFits is funcFits without the brands, which a cast changes and a return changes implicitly.
+function shapeFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+	if ast.funcMutatesCaptures(ms.types, reads: p.types, t: src) and not ast.funcMutatesCaptures(ms.types, reads: p.types, t: dst) 'captures'
+		return false
+	end 'captures'
+	let n = ast.funcParamCount(ms.types, reads: p.types, t: src)
+	if n != ast.funcParamCount(ms.types, reads: p.types, t: dst) then return false
+	for i in 0 upto n 'params'
+		let conv = ast.funcParamConv(ms.types, reads: p.types, t: src, index: i)
+		if conv != ast.funcParamConv(ms.types, reads: p.types, t: dst, index: i) then return false
+		let have = ast.funcParamType(ms.types, reads: p.types, t: src, index: i)
+		let need = ast.funcParamType(ms.types, reads: p.types, t: dst, index: i)
+		if ast.isByAddress(conv) 'exact'
+			if not sameType(ms.types, reads: p.types, a: have, b: need) then return false
+		end 'exact' else if not positionFits(p, ms: ms, src: need, dst: have) 'narrower'
+			return false
+		end 'narrower'
+	end 'params'
+	let result = ast.funcResult(ms.types, reads: p.types, t: src)
+	let wanted = ast.funcResult(ms.types, reads: p.types, t: dst)
+	if wanted == p.builtins.voidTy or result == p.builtins.voidTy then return result == wanted
+	return positionFits(p, ms: ms, src: result, dst: wanted)
+end 'shapeFits'
+
+// positionFits is whether every value of src that goes through a parameter or a result of a function type is one of dst:
+// for two integer ranges, whatever their aliases, when the range of dst holds the range of src, as maxon
+// has it (a function over a wider parameter, or with a narrower result, stands for another); otherwise when src goes where
+// dst is expected.
+function positionFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.intRange) and typeHasKind(p, ms: ms, t: dst, kind: ast.TypeKind.intRange) and not ast.isWordPattern(ms.types, reads: p.types, t: src) and not ast.isWordPattern(ms.types, reads: p.types, t: dst) 'ranges'
+		return not rangeLo(ms.types, reads: p.types, t: src).lt(rangeLo(ms.types, reads: p.types, t: dst)) and not rangeHi(ms.types, reads: p.types, t: dst).lt(rangeHi(ms.types, reads: p.types, t: src))
+	end 'ranges'
+	return assignable(p, ms: ms, src: src, dst: dst)
+end 'positionFits'
+
+// refuseUnofferedParam refuses, as maxon does, the first parameter written without a type past the offered ones of the
+// function type a closure is written for, which has no type to give it. It is whether it refused one.
+function refuseUnofferedParam(mutates c Checker, p ast.Project, ms ast.ModuleState, params diag.U32, offered Count, mutates errs diag.ErrorList) returns bool
+	for i in offered upto ms.tree().listLen(params) 'each'
+		let param = ms.tree().listAt(params, index: i) as ast.NodeID
+		if ast.closureParamType(ms.tree(), id: param) == 0 'untyped'
+			failAt(c, p: p, ms: ms, node: param, code: diag.errExpectedType, msg: diag.uninferrableClosureParam(ast.closureParamName(ms.tree(), id: param).clone()), errs: errs)
+			return true
+		end 'untyped'
+	end 'each'
+	return false
+end 'refuseUnofferedParam'
+
+// checkClosure types a closure. A parameter written without a type takes the type of the function type the closure is
+// written for, and so does the result when the closure does not say it; otherwise the result is what the body gives.
+function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	var shape = ast.noType
+	if typeHasKind(p, ms: ms, t: c.expect, kind: ast.TypeKind.funcTy) then shape = c.expect
+	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
+	let n = ms.tree().listLen(paramsRef)
+	if shape != ast.noType and n != ast.funcParamCount(ms.types, reads: p.types, t: shape) 'arity'
+		if refuseUnofferedParam(c, p: p, ms: ms, params: paramsRef, offered: ast.funcParamCount(ms.types, reads: p.types, t: shape), errs: errs) 'unoffered'
+			return ast.noType
+		end 'unoffered'
+		let refusedAt = c.argCall if e == c.argNode else e
+		failAt(c, p: p, ms: ms, node: refusedAt, code: diag.errTypeMismatch, msg: "the closure takes {n} parameter(s), and '{nameOfType(p, ms: ms, t: shape)}' takes {ast.funcParamCount(ms.types, reads: p.types, t: shape)}; give it one for each", errs: errs)
+		return ast.noType
+	end 'arity'
+	var types = ast.TypeIDList.create(0)
+	var convs = ast.ConventionList.create(0)
+	let owner = c.owner
+	for i in 0 upto n 'params'
+		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
+		let tr = ast.closureParamType(ms.tree(), id: param)
+		var t = ast.noType
+		if tr != 0 'typed'
+			t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, errs: errs)
+			if t == ast.noType then return ast.noType
+		end 'typed' else if shape != ast.noType 'inferred'
+			t = ast.funcParamType(ms.types, reads: p.types, t: shape, index: i)
+		end 'inferred' else 'untyped'
+			let name = ast.closureParamName(ms.tree(), id: param)
+			failAt(c, p: p, ms: ms, node: param, code: diag.errUnsupportedFeature, msg: "the closure parameter '{name}' has no type, which only a closure written where a function type is expected may leave out; write it: 'function({name} Count) gives ...'", errs: errs)
+			return ast.noType
+		end 'untyped'
+		types.push(t)
+		convs.push(ast.parseConvention(ast.closureParamConvention(ms.tree(), id: param)))
+	end 'params'
+	var result = ast.noType
+	let returnsRef = ast.closureExprReturns(ms.tree(), id: e)
+	if returnsRef != 0 'declared'
+		result = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: owner, errs: errs)
+		if result == ast.noType then return ast.noType
+	end 'declared' else if shape != ast.noType 'expected'
+		result = ast.funcResult(ms.types, reads: p.types, t: shape)
+	end 'expected'
+	let mutating = shape != ast.noType and ast.funcMutatesCaptures(ms.types, reads: p.types, t: shape)
+	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, mutating: mutating, errs: errs)
+	if fid != ast.noFunc then checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
+	let made = leaveClosure(c, p: p, e: e)
+	if fid == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy == ast.noType 'failed'
+		return ast.noType
+	end 'failed'
+	let t = ast.internFuncType(ms.types, reads: p.types, params: types, shape: ast.FuncShape.make(convs, mutatesCaptures: mutating), result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy)
+	var info = ast.ClosureInfo.make(made, ty: t, captures: ast.CaptureList.create(0))
+	var capturedSlot as Count
+	if c.typing.closures.find(e as Count, slot: capturedSlot) 'foundCaptured'
+		let found = c.typing.closures.valueAt(capturedSlot)
+		info.captures = found.captures.clone()
+	end 'foundCaptured'
+	c.typing.closures.insert(e as Count, value: info)
+	return t
+end 'checkClosure'
+
+// checkUnofferedClosure checks the body of a closure passed to a call that an error refused, as maxon still compiles it: a
+// parameter written without a type is a local whose type was refused, so its uses are consequences and the rest is checked.
+function checkUnofferedClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
+	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
+	var types = ast.TypeIDList.create(0)
+	var convs = ast.ConventionList.create(0)
+	let owner = c.owner
+	for i in 0 upto ms.tree().listLen(paramsRef) 'params'
+		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
+		let tr = ast.closureParamType(ms.tree(), id: param)
+		var t = ast.noType
+		if tr != 0 'typed'
+			t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, errs: errs)
+			if t == ast.noType then return
+		end 'typed'
+		types.push(t)
+		convs.push(ast.parseConvention(ast.closureParamConvention(ms.tree(), id: param)))
+	end 'params'
+	let fid = enterClosure(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, mutating: false, errs: errs)
+	if fid != ast.noFunc then checkBlock(c, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: e), errs: errs)
+	_ = leaveClosure(c, p: p, e: e)
+end 'checkUnofferedClosure'
+
+// enterClosure starts checking the body of a closure as a function of its own, which takes the closure first and then its
+// parameters. A mutating closure, one written for a type that mutates its captures, borrows the mutable variables it
+// captures to change them. It gives none when a parameter cannot be bound, after reporting why.
+function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, types ast.TypeIDList, convs ast.ConventionList, result ast.TypeID, mutating bool, mutates errs diag.ErrorList) returns ast.FuncID
+	var entry = ast.FuncEntry.make(ast.closureName(funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: c.fn), index: c.bodiesMade), visibility: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).visibility.clone(), module: c.modID, nodeID: e)
+	entry.bodyRef = ast.closureExprBodyRef(ms.tree(), id: e)
+	entry.retTy = result
+	entry.isClosure = true
+	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: entry)
+	c.bodiesMade = try c.bodiesMade + 1 otherwise panic("too many closures in one function")
+	let frame = enterNested(c, fid: fid)
+	(try c.closureFrames.get(frame) otherwise panic("check: no element {frame} in closureFrames")).mutatesCaptures = mutating
+	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
+	var failedParam = false
+	for i in 0 upto types.count() 'params'
+		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
+		let name = ast.closureParamName(ms.tree(), id: param).clone()
+		(try ms.funcs.listAt(ast.funcList(ms.funcs, f: fid)).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("listAt: index out of range")).params.push(ast.ParamSpec.make(name.clone(), ty: types.get(i), conv: try convs.get(i) otherwise panic("convs: index out of range")))
+		(try ms.funcs.listAt(ast.funcList(ms.funcs, f: fid)).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("listAt: index out of range")).paramTypes.push(types.get(i))
+		if name == "_" 'anonymous'
+			ast.pushParamLocal(ms, f: fid, l: ast.noLocal)
+			continue 'params'
+		end 'anonymous'
+		var local = ast.LocalEntry.make(name, ty: types.get(i), isVar: false, isParam: true, conv: try convs.get(i) otherwise panic("convs: index out of range"), definedAt: param)
+		local.paramIndex = i + 1
+		let id = bindLocal(c, p: p, ms: ms, entry: local, off: offsetOf(c, p: p, ms: ms, node: param), errs: errs)
+		ast.pushParamLocal(ms, f: fid, l: id)
+		if id == ast.noLocal then failedParam = true
+		c.fnLocals.push(id)
+	end 'params'
+	if failedParam then return ast.noFunc
+	return fid
+end 'enterClosure'
+
+// leaveClosure finishes the function of a closure's body and gives it. What the body captured is kept for the closure, and
+// read from it, never passed.
+function leaveClosure(mutates c Checker, p ast.Project, e ast.NodeID) returns ast.FuncID
+	let frame = try c.closureFrames.pop() otherwise panic("a closure ended that was never begun")
+	c.fnLocals.append(frame.capturedInner)
+	c.typing.closures.insert(e as Count, value: ast.ClosureInfo.make(frame.fn, ty: ast.noType, captures: frame.captures.clone()))
+	if c.fnLocals.count() > 0 then c.typing.funcLocals.insert(e as Count, value: c.fnLocals.clone())
+	let outer = try c.outers.pop() otherwise panic("a closure ended that was never begun")
+	restoreOuter(c, outer: outer)
+	return frame.fn
+end 'leaveClosure'
+
+// inferResult gives a closure that names no result the type its body gives. A bare number gives a word.
+function inferResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	var result = t
+	if isConstInt(p, ms: ms, t: t) then result = p.builtins.anon64Ty
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: c.fn)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: c.fn)) otherwise panic("check: a function is not in its list")).retTy = result
+	return result
+end 'inferResult'
+
+// callValue types a call of a value of a function type: its arguments are given in the order of the type's parameters.
+function callValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = checkExpr(c, p: p, ms: ms, e: callee, errs: errs)
+	if t == ast.noType then return ast.noType
+	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) 'notFunction'
+		failAt(c, p: p, ms: ms, node: callee, code: diag.errUnknownFunction, msg: "a value of {nameOfType(p, ms: ms, t: t)} is not a function, so it cannot be called", errs: errs)
+		return ast.noType
+	end 'notFunction'
+	let n = ast.funcParamCount(ms.types, reads: p.types, t: t)
+	let named = functionOfValue(c, p: p, ms: ms, e: callee)
+	var specs = ast.ParamSpecList.create(0)
+	for i in 0 upto n 'params'
+		specs.push(ast.ParamSpec.make("{i + 1}", ty: ast.funcParamType(ms.types, reads: p.types, t: t, index: i), conv: ast.funcParamConv(ms.types, reads: p.types, t: t, index: i)))
+		if named != ast.noFunc 'branded'
+			(try specs.get(i) otherwise panic("check: no element {i} in specs")).brand = valueParamBrand(p, ms: ms, fn: named, index: i)
+		end 'branded'
+	end 'params'
+	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
+	let given = ms.tree().listLen(argsRef)
+	if given != n 'arity'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errCallArgCountMismatch, msg: diag.argArityMismatch(nameOfType(p, ms: ms, t: t), expected: "{n}", got: "{given}"), errs: errs)
+		return ast.noType
+	end 'arity'
+	var info = ast.CallInfo.make(ast.CallKind.callValue, fn: ast.noFunc, receiverTy: t)
+	for i in 0 upto n 'args'
+		let value = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID)
+		if checkExpecting(c, p: p, ms: ms, e: value, want: (try specs.get(i) otherwise panic("specs: index out of range")).ty, errs: errs) == ast.noType then return ast.noType
+		if not coerceArg(c, p: p, ms: ms, call: call, value: value, callee: nameOfType(p, ms: ms, t: t), spec: try specs.get(i) otherwise panic("specs: index out of range"), payload: false, errs: errs) 'badArg'
+			return ast.noType
+		end 'badArg'
+		info.ordered.push(value)
+	end 'args'
+	info.paramSpecs = specs
+	c.typing.calls.insert(call as Count, value: info)
+	return ast.funcResult(ms.types, reads: p.types, t: t)
+end 'callValue'

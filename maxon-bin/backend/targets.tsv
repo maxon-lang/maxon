@@ -1,0 +1,88 @@
+# The target table: the systems, each processor's register file and conventions, and the systems each runs. gen/target writes
+# maxon-bin/ast/targets_gen.maxon and maxon-bin/backend/regs_<target>_gen.maxon from it, gen/machine the machine IR's tables of
+# the register files, and gen/x64 and gen/arm64 take their registers from it. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
+#
+# os	name	display	image	reach	executable suffix	path separator	temp variable	temp default	home variable	local data variable
+#   an operating system, a case of ast.TargetSystem in the order of the rows: its name in a target's name and `#if os(...)`
+#   (display), the format of its executables (pe, elf, machO), how its programs reach it (imports of its libraries' functions,
+#   or syscalls they make themselves), what an executable's name ends with, the separator of its paths, the environment
+#   variable that names its directory of temporary files and the directory meant when that is unset or empty (- for a system
+#   that has none and must name one), and the variables that name the user's home directory and, where the system has one,
+#   the directory of local application data, as maxon reads them.
+# facility	name	types	missing	why
+#   a part of the library that some systems do not have yet, maxon's HostFacility of TargetFacilities.maxon: a module outside
+#   the library that names one of its types in a compile for a system of missing is refused at the name (E3104), with why.
+# target	name	compiled	stack alignment	reserved
+#   a processor, a case of ast.TargetArch in the order of the rows that are compiled (yes; no for a target whose instruction
+#   selection is not written, whose declarations are written and which no architecture names), the alignment of the stack
+#   pointer at a call of a host convention, and the registers no value is given: those that hold the stack and the frame,
+#   and those the code or the system keeps for itself.
+# registers	target	class	names
+#   registers of a target's register file, in its numbering: the general registers (class general) by encoding, then the
+#   vector ones (vector).
+# list	target	name	registers
+#   a list of a target's registers that a convention names as @name.
+# system	target	os	thread context	compiled
+#   a system the target runs, in the order its declarations are written: how a thread reads the word of its context there (a
+#   case of the target's ThreadContext enum), and whether the backend compiles for it (no: its declarations are written, and
+#   knownTargets leaves it out).
+# convention	target	os	role	args	float args	result	float result	second result	error	number	shadow bytes	variadic	callee saved	caller saved	doc
+#   a convention of a target: its internal one (os -, role internal), the one between the compiler's own functions, the same
+#   on every system; or of a system the target runs, its host convention (host), the one of the system's libraries, and the
+#   one of a system call (syscall) of a system whose programs call the kernel themselves. The registers of the integer
+#   arguments in order and of the float ones (each class counts its own arguments; the rest go on the stack, and a convention
+#   with no float arguments passes a float as an integer); the registers of an integer result, of a float one (- exactly when
+#   there are no float arguments), of the second word of a String result, of the error flag of a function that throws and of
+#   a system call's number (- for none); the stack the caller keeps below the stack arguments for the callee to write;
+#   whether a variadic function takes every variadic argument on the stack (stack), as Apple's arm64 convention passes them,
+#   or not (registers); the registers a call keeps and those it may leave holding anything, which with the reserved ones
+#   split the register file; and what the convention is for, in the generated file.
+
+os	windows	Windows	pe	imports	.exe	\	TEMP	-	USERPROFILE	LOCALAPPDATA
+os	linux	Linux	elf	syscalls	-	/	TMPDIR	/tmp	HOME	-
+os	macos	macOS	machO	imports	-	/	TMPDIR	/tmp	HOME	-
+
+# x64 on Windows and on Linux. The internal convention is maxon's, the same on every x64 system; Windows' host convention is
+# Win64, and Linux's System V, whose kernel a program calls itself, with no library between.
+target	x64	yes	16	rsp rbp
+registers	x64	general	rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15
+registers	x64	vector	xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15
+convention	x64	-	internal	rcx rdx rax r9 rsi rdi	xmm0 xmm1 xmm2 xmm3 xmm4 xmm5	r8	xmm0	r9	r10	-	0	registers	rbx r12 r13 r14 r15 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15	rax rcx rdx rsi rdi r8 r9 r10 r11 xmm0 xmm1 xmm2 xmm3 xmm4 xmm5	the convention between the compiler's own functions, maxon's
+# A thread's context is in a TLS slot of its TEB, which gs points at, at the index the entry stub keeps in rt.tlsOffset.
+system	x64	windows	tlsSlot	yes
+# No function of a DLL that the runtime imports takes or returns a float, so the host convention passes only words.
+convention	x64	windows	host	rcx rdx r8 r9	-	rax	-	-	-	-	32	registers	rbx rsi rdi r12 r13 r14 r15 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15	rax rcx rdx r8 r9 r10 r11 xmm0 xmm1 xmm2 xmm3 xmm4 xmm5	Win64, the convention of a DLL's functions
+# A thread's context is the word at fs:0, where the entry stub put it.
+system	x64	linux	fsWord	yes
+convention	x64	linux	host	rdi rsi rdx rcx r8 r9	xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7	rax	xmm0	-	-	-	0	registers	rbx r12 r13 r14 r15	rax rcx rdx rsi rdi r8 r9 r10 r11 xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15	System V, the convention of a shared library's functions
+# The kernel keeps every register but rcx and r11, which syscall overwrites, and rax, the result. The table has the call lose
+# its argument registers too, as a call of every other convention does, so that the allocator treats a system call as it
+# does any call.
+convention	x64	linux	syscall	rdi rsi rdx r10 r8 r9	-	rax	-	-	-	rax	0	registers	rbx r12 r13 r14 r15 xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15	rax rcx rdx rsi rdi r8 r9 r10 r11	a system call: the number in rax and up to six words, the result in rax, or -errno
+
+# AArch64 on Linux and on macOS, with maxon's register roles (Arm64Backend.maxon) and internal convention
+# (StdToArm64Conversion.maxon). x15 is the register a stopped green thread resumes through, x16 and x17 the scratch registers
+# of the encoder's immediates, imports and jump tables, x18 Darwin's platform register, which a program never writes on
+# either system so that one code generator serves both, x29 the frame pointer and x30 the link register. sp is the 31 of an
+# operand that names the stack, which is the zero register where an operand names no stack. The host conventions are
+# AAPCS64: Apple's passes every variadic argument on the stack, and Linux's kernel a program calls itself.
+target	arm64	yes	16	x15 x16 x17 x18 x29 x30 sp
+registers	arm64	general	x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 sp
+registers	arm64	vector	d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15 d16 d17 d18 d19 d20 d21 d22 d23 d24 d25 d26 d27 d28 d29 d30 d31
+# The registers of AAPCS64, which maxon's internal convention takes too: eight of each class for arguments, and the callee
+# keeps x19 to x28 and the low halves of v8 to v15, which are d8 to d15.
+list	arm64	args	x0 x1 x2 x3 x4 x5 x6 x7
+list	arm64	floatArgs	d0 d1 d2 d3 d4 d5 d6 d7
+list	arm64	calleeSaved	x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 d8 d9 d10 d11 d12 d13 d14 d15
+list	arm64	callerSaved	x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 d0 d1 d2 d3 d4 d5 d6 d7 d16 d17 d18 d19 d20 d21 d22 d23 d24 d25 d26 d27 d28 d29 d30 d31
+convention	arm64	-	internal	@args	@floatArgs	x0	d0	x1	x9	-	0	registers	@calleeSaved	@callerSaved	the convention between the compiler's own functions, maxon's
+# A thread's context is the value of tpidr_el0, which the entry stub sets.
+system	arm64	linux	threadRegister	yes
+convention	arm64	linux	host	@args	@floatArgs	x0	d0	-	-	-	0	registers	@calleeSaved	@callerSaved	AAPCS64, the convention of a shared library's functions
+# The kernel keeps every register but x0, the result. The table has the call lose its argument registers and the number
+# too, as a call of every other convention loses its own, so that the allocator treats a system call as it does any call.
+convention	arm64	linux	syscall	x0 x1 x2 x3 x4 x5	-	x0	-	-	-	x8	0	registers	x6 x7 x9 x10 x11 x12 x13 x14 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15 d16 d17 d18 d19 d20 d21 d22 d23 d24 d25 d26 d27 d28 d29 d30 d31	x0 x1 x2 x3 x4 x5 x8	a system call: the number in x8 and up to six words, the result in x0, or -errno
+# A thread's context is in a slot of the thread's TSD array, which tpidrro_el0 points at, at the key that the entry stub
+# keeps, as Windows' is in a TLS slot of the TEB.
+system	arm64	macos	tlsSlot	yes
+convention	arm64	macos	host	@args	@floatArgs	x0	d0	-	-	-	0	stack	@calleeSaved	@callerSaved	Apple's AAPCS64, the convention of libSystem's functions, which passes every variadic argument on the stack

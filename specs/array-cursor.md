@@ -19,24 +19,22 @@ A cursor holds its own reference to the array, and the array stays writable whil
 Create a cursor and traverse all elements using advance/current.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	var sum = cursor.current()
 	try cursor.advance() otherwise ignore
-	sum = sum + cursor.current()
+	sum = try sum + cursor.current() otherwise panic("out of range")
 	try cursor.advance() otherwise ignore
-	sum = sum + cursor.current()
-
+	sum = try sum + cursor.current() otherwise panic("out of range")
 	return sum
 end 'main'
 ```
@@ -48,27 +46,25 @@ end 'main'
 Verify that index() returns the current position.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	let i0 = cursor.index()
 	try cursor.advance() otherwise ignore
 	let i1 = cursor.index()
 	try cursor.advance() otherwise ignore
 	let i2 = cursor.index()
-
 	// 0 + 1*10 + 2*100 = 210 (printed, not returned: 210 > the valid
 	// ExitCode range of 0..125 on the wasm target)
-	print("{i0 + i1 * 10 + i2 * 100}\n")
+	print("{try i0 + i1 * 10 + i2 * 100 otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```
@@ -83,22 +79,20 @@ end 'main'
 Peek ahead without moving the cursor.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	let cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	let cur = cursor.current()
 	let p1 = try cursor.peek(1) otherwise 0
 	let p2 = try cursor.peek(2) otherwise 0
-
 	return cur + p1 + p2
 end 'main'
 ```
@@ -110,23 +104,21 @@ end 'main'
 Advance then retreat and verify position.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.advance() otherwise ignore
 	let afterAdv = cursor.current()
 	try cursor.retreat() otherwise ignore
 	let afterRet = cursor.current()
-
 	return afterAdv + afterRet
 end 'main'
 ```
@@ -138,22 +130,20 @@ end 'main'
 Skip multiple positions with advanceBy(n).
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
 	arr.push(50)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.advanceBy(3) otherwise ignore
-
 	return cursor.current()
 end 'main'
 ```
@@ -165,19 +155,18 @@ end 'main'
 Seek jumps to an arbitrary valid position.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.seek(2) otherwise ignore
 	return cursor.current()
 end 'main'
@@ -190,17 +179,16 @@ end 'main'
 Seek to an out-of-bounds index throws and leaves position unchanged.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.seek(5) otherwise 'caught'
 		// position should still be 0
 		return cursor.current()
@@ -216,27 +204,24 @@ end 'main'
 Verify advance throws IterationError.exhausted at end.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	// Advance to last element
 	try cursor.advance() otherwise 'done'
 		return 88
 	end 'done'
-
 	// Try to advance past end — should throw
 	try cursor.advance() otherwise 'caught'
 		return 1
 	end 'caught'
-
 	// Should not reach here
 	return 77
 end 'main'
@@ -249,21 +234,19 @@ end 'main'
 Verify retreat throws IterationError.atStart at position 0.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	// Try to retreat at position 0 — should throw
 	try cursor.retreat() otherwise 'caught'
 		return 1
 	end 'caught'
-
 	// Should not reach here
 	return 77
 end 'main'
@@ -276,23 +259,21 @@ end 'main'
 Rewind the cursor multiple positions with retreatBy.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
 	arr.push(50)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.advanceBy(4) otherwise ignore
 	try cursor.retreatBy(2) otherwise ignore
-
 	return cursor.current()
 end 'main'
 ```
@@ -304,25 +285,22 @@ end 'main'
 Verify retreatBy throws IterationError.atStart when asked to move past position 0.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.advance() otherwise ignore
-
 	// Retreating by 2 from position 1 should throw — only 1 step is possible.
 	try cursor.retreatBy(2) otherwise 'caught'
 		return 1
 	end 'caught'
-
 	return 77
 end 'main'
 ```
@@ -334,15 +312,14 @@ end 'main'
 Verify cursor() throws IterationError.exhausted on empty array.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
 	let arr = ByteArray.create(0)
-
 	try arr.cursor() otherwise 'caught'
 		return 1
 	end 'caught'
-
 	return 77
 end 'main'
 ```
@@ -354,25 +331,22 @@ end 'main'
 Verify peek throws when looking past the end.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
-
 	let cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	// peek(1) should work (element at index 1 exists)
 	let p1 = try cursor.peek(1) otherwise 0
-
 	// peek(2) should throw (only 2 elements, index 2 is out of bounds)
 	try cursor.peek(2) otherwise 'caught'
 		return p1
 	end 'caught'
-
 	return 77
 end 'main'
 ```
@@ -386,17 +360,15 @@ Cursor over a bit-packed `Array with bool` must extract individual bits rather t
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
 	arr.push(true)
 	arr.push(false)
-
 	let cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	var count = 0 as Count
 	if cursor.current() 'c0'
 		count = count + 1
@@ -417,7 +389,6 @@ function main() returns ExitCode
 	if p4 'c4'
 		count = count + 10000
 	end 'c4'
-
 	// true,false,true,true,false → 1 + 100 + 1000 = 1101 (printed, not
 	// returned: 1101 > the valid ExitCode range of 0..125 on the wasm target)
 	print("{count}\n")
@@ -439,13 +410,11 @@ function main() returns ExitCode
 	let it = try bytes.createIterator() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	let cur = it.current()
 	let p1 = try it.peek(1) otherwise 255
 	let p2 = try it.peek(2) otherwise 255
 	let p3 = try it.peek(3) otherwise 255
 	let oob = try it.peek(4) otherwise 255
-
 	print("{cur} {p1} {p2} {p3} {oob}\n")
 	return 0
 end 'main'
@@ -458,6 +427,7 @@ end 'main'
 ```
 
 <!-- test: a-cursor-sees-a-push-to-its-source -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 A push under a live cursor may reallocate the buffer; the cursor still reads the element it
 names, and can seek onto the element the push added.
 ```maxon
@@ -481,6 +451,7 @@ v 42 long enough heap string
 ```
 
 <!-- test: current-past-the-end-after-the-source-is-cleared-panics -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `clear` shortens the array to nothing under a cursor parked at index 3. `current()` finds its position
 past the live length and panics with an index out of range rather than reading the released slot.
 ```maxon
@@ -526,8 +497,10 @@ A written negative is therefore refused where it is WRITTEN, by the ordinary ran
 `while i < n` loop that is false on its first test and returns having moved nothing.
 
 <!-- test: error.cursor-advance-by-a-written-negative-step-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -535,15 +508,12 @@ function main() returns ExitCode
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	let cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.advanceBy(-2) otherwise 'moved'
 		return 98
 	end 'moved'
-
 	return cursor.current()
 end 'main'
 ```
@@ -557,8 +527,10 @@ error E3005: specs/array-cursor/error.cursor-advance-by-a-written-negative-step-
 property of the ALIAS rather than of one call site: a step count is unsigned wherever it is spelled.
 
 <!-- test: error.cursor-retreat-by-a-written-negative-step-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -566,15 +538,12 @@ function main() returns ExitCode
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-
 	let cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.retreatBy(-2) otherwise 'moved'
 		return 98
 	end 'moved'
-
 	return cursor.current()
 end 'main'
 ```
@@ -591,28 +560,25 @@ reads a POSITION back. Four forward then three back from element 0 lands on elem
 <!-- test: cursor-advance-by-and-retreat-by-still-move-in-their-own-directions -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
 	arr.push(50)
-
-	let cursor = try arr.cursor() otherwise 'fail'
+	var cursor = try arr.cursor() otherwise 'fail'
 		return 99
 	end 'fail'
-
 	try cursor.advanceBy(4) otherwise 'forward'
 		return 98
 	end 'forward'
-
 	try cursor.retreatBy(3) otherwise 'backward'
 		return 97
 	end 'backward'
-
 	return cursor.current()
 end 'main'
 ```

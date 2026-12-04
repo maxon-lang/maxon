@@ -28,6 +28,7 @@ green thread's WAIT does not pin it: a coroutine started before a `sleep` runs d
 
 ## Tests
 <!-- test: sched-park.nested-awaits-through-three-coroutines-complete -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 **THREE COROUTINES, EACH AWAITING THE NEXT, AND `main` AWAITING THE FIRST.** `askW` awaits the coroutine `askY`,
 which awaits the coroutine `askZ`, which awaits `Z.get`'s reply; `main` sends `Z.get` directly too, so the
@@ -36,7 +37,7 @@ A message body never waits, so the chain is made of coroutines of `main` and the
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Z
+service Z
 	var n as Integer
 
 	static function create() returns Self
@@ -64,7 +65,7 @@ end 'askW'
 
 function main() returns ExitCode
 	let z = spawn Z.create()
-	let chain = async askW(z.clone())
+	let chain = async askW(z.handle)
 	let direct = try await z.get() otherwise 0
 	let viaChain = await chain
 	return (direct + viaChain) as ExitCode
@@ -75,12 +76,13 @@ end 'main'
 ```
 
 <!-- test: sched-park.nested-awaits-through-three-coroutines-complete-on-four-processors -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 4 -->
 The same chain at four processors.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Z
+service Z
 	var n as Integer
 
 	static function create() returns Self
@@ -108,7 +110,7 @@ end 'askW'
 
 function main() returns ExitCode
 	let z = spawn Z.create()
-	let chain = async askW(z.clone())
+	let chain = async askW(z.handle)
 	let direct = try await z.get() otherwise 0
 	let viaChain = await chain
 	return (direct + viaChain) as ExitCode
@@ -119,6 +121,7 @@ end 'main'
 ```
 
 <!-- test: sched-park.a-coroutine-await-that-needs-main-completes -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 **A COROUTINE'S AWAIT THAT ONLY `main` CAN ANSWER.** `waitFor` is a coroutine of `main` that awaits
 `Waiter.waitForFile`, which polls for a file `main` writes after its own `sleep(5)`. `main` must wake from that
@@ -126,7 +129,7 @@ sleep while `waitFor` is still parked on the reply.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Waiter
+service Waiter
 	var n as Integer
 
 	static function create() returns Self
@@ -137,7 +140,6 @@ type Waiter
 		while not File.exists(FilePath from "sched-park-flag-one.txt") 'poll'
 			sleep(1)
 		end 'poll'
-
 		return 1
 	end 'waitForFile'
 end 'Waiter'
@@ -149,7 +151,7 @@ end 'waitFor'
 function main() returns ExitCode
 	try File.delete(FilePath from "sched-park-flag-one.txt") otherwise ignore
 	let w = spawn Waiter.create()
-	let r = async waitFor(w.clone())
+	let r = async waitFor(w.handle)
 	sleep(5)
 	print("main woke\n")
 	try File.writeText(FilePath from "sched-park-flag-one.txt", content: "x") otherwise ignore
@@ -168,12 +170,13 @@ v=1
 ```
 
 <!-- test: sched-park.a-coroutine-await-that-needs-main-completes-on-four-processors -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 4 -->
 The same shape at four processors.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Waiter
+service Waiter
 	var n as Integer
 
 	static function create() returns Self
@@ -184,7 +187,6 @@ type Waiter
 		while not File.exists(FilePath from "sched-park-flag-four.txt") 'poll'
 			sleep(1)
 		end 'poll'
-
 		return 1
 	end 'waitForFile'
 end 'Waiter'
@@ -196,7 +198,7 @@ end 'waitFor'
 function main() returns ExitCode
 	try File.delete(FilePath from "sched-park-flag-four.txt") otherwise ignore
 	let w = spawn Waiter.create()
-	let r = async waitFor(w.clone())
+	let r = async waitFor(w.handle)
 	sleep(5)
 	print("main woke\n")
 	try File.writeText(FilePath from "sched-park-flag-four.txt", content: "x") otherwise ignore
@@ -215,6 +217,7 @@ v=1
 ```
 
 <!-- test: sched-park.main-wakes-on-time-behind-a-long-coroutine-await -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **`main`'s TEN-MILLISECOND SLEEP ENDS WHILE ITS OWN COROUTINE IS STILL AWAITING A REPLY** that only `main`
 can end. The service polls a flag `main` publishes after its sleep, so a wake that waited for the coroutine would
@@ -222,9 +225,11 @@ wait for ever and the runner would report the case TIMED OUT; no elapsed time is
 slow host cannot turn the order into a race. Nothing the service waits on lies under `main`'s wake.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
-type Slow
+service Slow
 	let released as ReleaseCell
 
 	static function create(released ReleaseCell) returns Self
@@ -235,7 +240,6 @@ type Slow
 		while not self.released.current() 'untilReleased'
 			sleep(1)
 		end 'untilReleased'
-
 		return 7
 	end 'get'
 end 'Slow'
@@ -247,7 +251,7 @@ end 'askSlow'
 function main() returns ExitCode
 	let released = ReleaseCell.create(false)
 	let s = spawn Slow.create(released.clone())
-	let r = async askSlow(s.clone())
+	let r = async askSlow(s.handle)
 	sleep(10)
 	print("woke\n")
 	released.publish(true)
@@ -275,10 +279,10 @@ typealias Integer = int(i64.min to i64.max)
 
 function flip(v Integer) returns Integer
 	Scheduler.yield()
-	return v + 1
+	return try v + 1 otherwise panic("out of range")
 end 'flip'
 
-type Handler
+service Handler
 	var n as Integer
 
 	static function create() returns Self
@@ -288,15 +292,13 @@ type Handler
 	export function work() returns Integer
 		let p = async flip(41)
 		var naps = 0 as Integer
-
 		while not p.isComplete() 'untilFlipped'
 			sleep(1)
-			naps = naps + 1
+			naps = try naps + 1 otherwise panic("out of range")
 		end 'untilFlipped'
-
 		let doneDuringSleep = 1 if naps > 0 else 0
 		let v = await p
-		return v * 10 + doneDuringSleep
+		return try v * 10 + doneDuringSleep otherwise panic("out of range")
 	end 'work'
 end 'Handler'
 
@@ -304,6 +306,8 @@ function main() returns ExitCode
 	let h = spawn Handler.create()
 	let r = try await h.work() otherwise 0
 	print("r={r}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -330,7 +334,7 @@ function child() returns Integer
 	return 1
 end 'child'
 
-type S
+service S
 	var n as Integer
 
 	static function create() returns Self
@@ -344,19 +348,18 @@ end 'S'
 
 function startAndStopAService()
 	let s = spawn S.create()
-	let t = s.clone()
-	_ = t
+	let t = s.handle
+	s.handle.shutdown()
+	s.wait()
 end 'startAndStopAService'
 
 function main() returns ExitCode
 	startAndStopAService()
 	var i = 0 as Integer
-
 	while i < 2000 'settle'
 		Scheduler.yield()
 		i = i + 1
 	end 'settle'
-
 	let p = async child()
 	Scheduler.yield()
 	p.cancel()
@@ -368,6 +371,7 @@ end 'main'
 ```
 
 <!-- test: sched-park.a-timer-lap-that-hands-the-processor-to-a-pinned-thread-wakes-a-machine-for-the-rest -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 2 -->
 <!-- preempt: off -->
 **A LAP THAT FIRES TWO TIMERS AND HANDS ITS PROCESSOR TO A PINNED THREAD STILL PAYS THE WAKE THE SECOND TIMER OWES.**
@@ -392,34 +396,34 @@ timer can fire the two timers one lap apart, and a round spoiled that way passes
 runtime that pays the wake and on one that does not. Each round is on fresh services, the case holds only when every
 round's signaller ran, and the rounds end at the first one that did not.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias HandOffFlag = SharedValue with bool
+
 typealias HandOffTurns = int(0 to u64.max)
 
 let handOffLeadMs = 50
+
 let handOffRounds = 6
+
 let handOffTurnCap = 1500000000
 
 function handOffRemaining(target InstantMs) returns Milliseconds
 	let now = Clock.nowMs()
-
 	if now >= target 'past'
 		return 0
 	end 'past'
-
 	return (target - now) as Milliseconds
 end 'handOffRemaining'
 
 function handOffSpinUntil(deadline InstantMs) returns HandOffTurns
 	var turns = 0 as HandOffTurns
-
 	while Clock.nowMs() < deadline 'spin'
 		turns = turns + 1
 	end 'spin'
-
 	return turns
 end 'handOffSpinUntil'
 
-type HandOffThread
+service HandOffThread
 	var held as HandOffTurns
 
 	static function create() returns Self
@@ -430,14 +434,11 @@ type HandOffThread
 		if not Scheduler.pinToMachine() 'refused'
 			return false
 		end 'refused'
-
 		armed.publish(true)
 		sleep(handOffRemaining(wakeAt))
-
 		while not signalled.current() and self.held < handOffTurnCap 'wait'
 			self.held = self.held + 1
 		end 'wait'
-
 		let arrived = signalled.current()
 		Scheduler.unpinFromMachine()
 		return arrived
@@ -447,7 +448,6 @@ type HandOffThread
 		if not Scheduler.pinToMachine() 'refused'
 			return false
 		end 'refused'
-
 		sleep(handOffRemaining(wakeAt))
 		signalled.publish(true)
 		Scheduler.unpinFromMachine()
@@ -463,15 +463,12 @@ function handOffRound() returns bool
 	let signaller = spawn HandOffThread.create()
 	let waiting = try waiter.waitForTheSignal(dueAt + 1, signalled: signalled.clone(), armed: armed.clone()) otherwise panic("an open mailbox with room takes the send")
 	var looks = 0 as HandOffTurns
-
 	while not armed.current() 'armWaiter'
 		looks = looks + 1
 	end 'armWaiter'
-
 	_ = handOffSpinUntil(Clock.nowMs() + 2)
 	let signalling = try signaller.signalAt(dueAt, signalled: signalled.clone()) otherwise panic("an open mailbox with room takes the send")
 	_ = handOffSpinUntil(dueAt + 2)
-
 	let arrived = await waiting
 	let sent = await signalling
 	return arrived and sent
@@ -480,15 +477,12 @@ end 'handOffRound'
 function main() returns ExitCode
 	var ran = 0 as HandOffTurns
 	var allRan = true
-
 	while allRan and ran < handOffRounds 'rounds'
 		allRan = handOffRound()
-
 		if allRan 'roundRan'
 			ran = ran + 1
 		end 'roundRan'
 	end 'rounds'
-
 	print("rounds in which the signaller ran while the waiter held its machine: {ran} of {handOffRounds}\n")
 	return 0
 end 'main'

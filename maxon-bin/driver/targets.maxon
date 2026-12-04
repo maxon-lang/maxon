@@ -1,0 +1,185 @@
+// The targets on the command line: the one --target names, the one a compile with no --target is for, and what the name
+// of an executable for each ends with.
+
+let rosterSeparator = ", "
+
+// targetNamed is the target that --target names, or none for a name of no target the compiler has.
+function targetNamed(name String) returns Option with ast.Target
+	let targets = ast.knownTargets()
+	for i in 0 upto targets.count() 'targets'
+		if targets.get(i).name() == name then return Option.some(targets.get(i).clone())
+	end 'targets'
+	return Option.none
+end 'targetNamed'
+
+// targetRoster is the names of the targets, as the refusal of an unknown one lists them.
+function targetRoster() returns String
+	let targets = ast.knownTargets()
+	var out = ByteArray.create(0)
+	for i in 0 upto targets.count() 'targets'
+		if i > 0 then out.append(rosterSeparator.toByteArray())
+		out.append(targets.get(i).name().toByteArray())
+	end 'targets'
+	return String.from(out)
+end 'targetRoster'
+
+// hostTarget is the target of the system the compiler runs on, which a compile with no --target is for.
+function hostTarget() returns ast.Target
+	return ast.Target.host()
+end 'hostTarget'
+
+// TargetRunner is how the test runner starts an executable of a target on the system the compiler runs on, as maxon's
+// targets.tsv names a runner for each target: itself when the target is the host's, and a Linux executable on Windows
+// through WSL, in its default distribution, which sees the Windows drives under wslMountRoot (an x64 one: no target of
+// another architecture has a runner, since no host starts an executable through an emulator). An executable that WSL runs
+// gets the variables of the runner's environment that WSLENV names.
+union TargetRunner
+	native
+	wsl
+end 'TargetRunner'
+
+let wslCommand = "wsl.exe"
+
+// wslExecFlag has WSL run the executable itself, with no shell between.
+let wslExecFlag = "--exec"
+
+let wslMountRoot = "/mnt/"
+
+let driveColon = 0x3A as Byte
+
+let windowsSeparator = 0x5C as Byte
+
+let wslSeparator = 0x2F as Byte
+
+// runnerFor is the runner of the target's executables on the system the compiler runs on, or none when there is none.
+function runnerFor(target ast.Target) returns Option with TargetRunner
+	let host = hostTarget()
+	if target.arch == host.arch and target.system == host.system then return Option.some(TargetRunner.native)
+	return match host.system 'host'
+		windows gives runnerOnWindows(target)
+		linux or
+		macos gives Option.none
+	end 'host'
+end 'runnerFor'
+
+// runnerOnWindows is the runner on Windows of the executables of another target: WSL runs x64 Linux's, and no target of
+// another architecture has a runner on Windows (an arm64 executable would need an emulator).
+function runnerOnWindows(target ast.Target) returns Option with TargetRunner
+	return match target.system 'system'
+		linux gives runnerOnWsl(target)
+		windows or
+		macos gives Option.none
+	end 'system'
+end 'runnerOnWindows'
+
+function runnerOnWsl(target ast.Target) returns Option with TargetRunner
+	if target.arch == ast.TargetArch.x64 then return Option.some(TargetRunner.wsl)
+	return Option.none
+end 'runnerOnWsl'
+
+// runnerExecutable is what a run of the executable at exe starts: the executable, or its runner.
+function runnerExecutable(runner TargetRunner, exe FilePath) returns Executable
+	return match runner 'runner'
+		native gives Executable.path(exe.clone())
+		wsl gives Executable.name(wslCommand)
+	end 'runner'
+end 'runnerExecutable'
+
+// runnerArguments are the arguments of what a run of the executable at exe with none of its own starts.
+function runnerArguments(runner TargetRunner, exe String) returns StringArray
+	return match runner 'runner'
+		native gives StringArray.create(0)
+		wsl gives wslArguments(exe)
+	end 'runner'
+end 'runnerArguments'
+
+// How much sooner than the run's deadline envrun/ ends the executable it started, so that it is ended and not left
+// running when the runner ends envrun.
+let envRunnerGraceMs = 1000 as Count
+
+// envRunnerFeedAfterFlag and envRunnerFeedFlag have envrun/ write a line to the executable's standard input once its standard
+// output shows another.
+let envRunnerFeedAfterFlag = "--feed-after="
+
+let envRunnerFeedFlag = "--feed="
+
+// envRunnerFeed are the flags of envrun/ that write fedLine to the executable's standard input once its standard output
+// shows the line anchor.
+function envRunnerFeed(anchor String, fedLine String) returns StringArray
+	var flags = StringArray.create(0)
+	flags.push("{envRunnerFeedAfterFlag}{anchor}")
+	flags.push("{envRunnerFeedFlag}{fedLine}")
+	return flags
+end 'envRunnerFeed'
+
+// envRunnerArguments are the arguments of a run through envrun/ of what started would start with arguments, with the
+// environment's assignments (NAME=VALUE) for it alone and the flags of a fed standard input (envRunnerFeed), which ends the
+// executable endsAtMs milliseconds after it starts.
+function envRunnerArguments(environment StringArray, feed StringArray, consumes started Executable, arguments StringArray, endsAtMs Count) returns StringArray
+	var wrapped = StringArray.create(0)
+	wrapped.push("--deadline={endsAtMs}")
+	for flag in feed 'feed'
+		wrapped.push(flag.clone())
+	end 'feed'
+	for assignment in environment 'environment'
+		wrapped.push(assignment.clone())
+	end 'environment'
+	wrapped.push(executableText(started))
+	for argument in arguments 'arguments'
+		wrapped.push(argument.clone())
+	end 'arguments'
+	return wrapped
+end 'envRunnerArguments'
+
+// executableText is the command or the path that an executable names.
+function executableText(consumes started Executable) returns String
+	return match consumes started 'started'
+		name(text) gives text
+		path(file) gives file.toString()
+	end 'started'
+end 'executableText'
+
+let wordSeparator = 0x2C as Byte
+
+// commaWords are the words of a flag's value, separated by commas.
+function commaWords(text String) returns StringArray
+	var words = StringArray.create(0)
+	var start = 0 as Count
+	for i in 0 upto text.byteLength() 'bytes'
+		if text.byteAt(i) == wordSeparator 'separator'
+			words.push(text.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'separator'
+	end 'bytes'
+	words.push(text.sliceBytes(start, endPos: text.byteLength()).clone())
+	return words
+end 'commaWords'
+
+// wslArguments are the arguments of a run of WSL that executes the executable at exe.
+function wslArguments(exe String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push(wslExecFlag)
+	arguments.push(wslPath(exe))
+	return arguments
+end 'wslArguments'
+
+// wslPath is the path in WSL of a Windows path with a drive, C:\dir\file as /mnt/c/dir/file.
+function wslPath(path String) returns String
+	if path.byteLength() < 2 or path.byteAt(1) != driveColon 'noDrive'
+		panic("test: the executable {path} has no drive, which WSL would find it on")
+	end 'noDrive'
+	var out = ByteArray.create(0)
+	out.append(wslMountRoot.toByteArray())
+	out.append(path.sliceBytes(0, endPos: 1).toLower().toByteArray())
+	for i in 2 upto path.byteLength() 'bytes'
+		let c = path.byteAt(i)
+		out.push(wslSeparator if c == windowsSeparator else c)
+	end 'bytes'
+	return String.from(out)
+end 'wslPath'
+
+// executableExtension is what the name of an executable for the target ends with, as maxon names them: the target
+// table's suffix of its system, .exe on Windows and nothing elsewhere.
+function executableExtension(t ast.Target) returns String
+	return ast.executableSuffix(t.system)
+end 'executableExtension'

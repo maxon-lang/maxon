@@ -1,0 +1,143 @@
+// The raw row that lists the processes (__Builtins.processList, rt.os.processList) fills a buffer with a header of the count of
+// the processes and the nanoseconds of a tick of their start times, and a record of each: its id, its parent's, its start time
+// in those ticks, which of its figures are known, its CPU times in nanoseconds, its resident memory in bytes, its threads, the bytes
+// of its name and the name, zero-padded to a whole word (the processList and processRecord rows of maxon-bin/backend/abi.tsv). This
+// program lists the processes and finds itself, with a name, a start time, CPU times, resident memory and threads, all known and
+// in range (Linux's resident memory in the listing is the global part of the kernel's per-processor page counters, which read 0 for
+// this process in 1 of 300 runs, so it is held to being known and no more); it runs itself as a child, which lists them and says whose child it finds itself; and a buffer that is too small is
+// answered with the bytes the listing needs, which the next buffer holds.
+// native-only
+//> own record: found=true name=true start=true times=true resident=true threads=true
+//> own start is positive and so is a tick: true
+//> a small buffer is told what the listing needs: true
+//> the child finds its parent to be this process: true
+
+let wordBytes = 8 as Count
+
+let headerBytes = 16 as Count
+
+let fixedBytes = 72 as Count
+
+let pidOffset = 0 as Count
+
+let parentOffset = 8 as Count
+
+let startOffset = 16 as Count
+
+let knownOffset = 24 as Count
+
+let userOffset = 32 as Count
+
+let systemOffset = 40 as Count
+
+let residentOffset = 48 as Count
+
+let threadsOffset = 56 as Count
+
+let nameLengthOffset = 64 as Count
+
+let knownStart = 1 as Count
+
+let knownTimes = 2 as Count
+
+let knownResident = 4 as Count
+
+let knownThreads = 8 as Count
+
+let firstRoom = 65536 as Count
+
+let tooSmall = 40 as Count
+
+let byteRange = 256 as Count
+
+// wordAt is the word, a little-endian eight bytes, at an offset of a buffer.
+function wordAt(bytes ByteArray, offset Count) returns Count
+	var value = 0 as Count
+	for k in 0 upto wordBytes 'bytes'
+		let at = try offset + wordBytes - 1 - k otherwise panic("a word of the listing is inside the buffer")
+		let byte = try bytes.get(at as ElementIndex) otherwise panic("a word of the listing is inside the buffer")
+		value = try value * byteRange + (byte as Count) otherwise panic("a word of the listing fits")
+	end 'bytes'
+	return value
+end 'wordAt'
+
+// fieldAt is the word of a record at an offset of it.
+function fieldAt(bytes ByteArray, record Count, field Count) returns Count
+	return wordAt(bytes, offset: try record + field otherwise panic("a record of the listing is inside the buffer"))
+end 'fieldAt'
+
+// listing is the processes in a buffer that holds them, asked again with the bytes the first ask said it needs.
+function listing() returns ByteArray
+	var room = firstRoom
+	while true 'ask'
+		var buffer = ByteArray.create(room as ElementIndex)
+		let answered = __Builtins.processList(buffer.managed, room)
+		if answered < 0 then panic("the host could not list the processes")
+		let needed = answered as Count
+		if needed <= room then return buffer
+		room = needed + firstRoom
+	end 'ask'
+	return ByteArray.create(0)
+end 'listing'
+
+// recordOf is the offset of the record of a process in a listing, or 0 where it lists none: the first record is after the header.
+function recordOf(bytes ByteArray, pid Count) returns Count
+	var at = headerBytes
+	for i in 0 upto wordAt(bytes, offset: 0) 'processes'
+		if fieldAt(bytes, record: at, field: pidOffset) == pid then return at
+		let nameLength = fieldAt(bytes, record: at, field: nameLengthOffset)
+		let padded = try (nameLength + wordBytes - 1) / wordBytes * wordBytes otherwise panic("a name of the listing fits")
+		at = try at + fixedBytes + padded otherwise panic("the listing fits")
+	end 'processes'
+	return 0
+end 'recordOf'
+
+// ownRecord is the offset of this process's record in a listing.
+function ownRecord(bytes ByteArray) returns Count
+	return recordOf(bytes, pid: Process.id() as Count)
+end 'ownRecord'
+
+// child lists the processes and says whose child it is.
+function child() returns ExitCode
+	let bytes = listing()
+	let at = ownRecord(bytes)
+	if at == 0 then return 3
+	print("{fieldAt(bytes, record: at, field: parentOffset)}\n")
+	return 0
+end 'child'
+
+// childFindsItsParent is whether the child of this program lists the processes and finds this process as its parent.
+function childFindsItsParent() returns bool
+	let me = try Process.executablePath() otherwise return false
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(MxExecutable.path(me.clone()))
+	config.arguments = argv
+	let result = try config.run() otherwise return false
+	if result.exitCode() != 0 then return false
+	return result.stdout == "{Process.id()}\n"
+end 'childFindsItsParent'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child()
+	let bytes = listing()
+	let at = ownRecord(bytes)
+	if at == 0 'absent'
+		print("this process is not in the listing of {wordAt(bytes, offset: 0)} processes\n")
+		return 1
+	end 'absent'
+	let known = fieldAt(bytes, record: at, field: knownOffset)
+	let named = fieldAt(bytes, record: at, field: nameLengthOffset) > 0
+	let started = (known and knownStart) != 0
+	let timed = (known and knownTimes) != 0
+	let resident = (known and knownResident) != 0
+	let threaded = (known and knownThreads) != 0 and fieldAt(bytes, record: at, field: threadsOffset) > 0
+	print("own record: found=true name={named} start={started} times={timed} resident={resident} threads={threaded}\n")
+	print("own start is positive and so is a tick: {fieldAt(bytes, record: at, field: startOffset) > 0 and wordAt(bytes, offset: wordBytes) > 0}\n")
+	var small = ByteArray.create(tooSmall as ElementIndex)
+	let told = __Builtins.processList(small.managed, tooSmall)
+	print("a small buffer is told what the listing needs: {told > (tooSmall as FullRangeInt)}\n")
+	print("the child finds its parent to be this process: {childFindsItsParent()}\n")
+	return 0
+end 'main'

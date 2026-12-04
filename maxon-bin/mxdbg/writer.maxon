@@ -1,0 +1,548 @@
+// The writer of a sidecar, maxon's MxdbgWriter (maxon-bin/Compiler/Debug/MxdbgWriter.maxon) ported: the records are added in
+// the order of the code, and build lays them out as format.maxon says, after the checks maxon's writer makes of them. Each
+// table is columns of words rather than an array of records, so a record costs no box.
+
+typealias Words = Array with MxdbgIndex
+
+typealias Figures = Array with MxdbgRecordFigure
+
+export type MxdbgWriter
+	var stringPool as ByteArray
+	// The names: each text interned once, at nameOffs in the pool and nameLens long, by its index, which the tables hold; the
+	// empty name is the first, at 0 and of no length.
+	var interned as table.StringMap with MxdbgIndex
+	var nameOffs as Words
+	var nameLens as Words
+	// files: a name each.
+	var fileNames as Words
+	// functions: a name, the code they hold, and the origin.
+	var funcNames as Words
+	var funcStarts as Words
+	var funcEnds as Words
+	var funcPrologues as Words
+	var funcFrames as Words
+	var funcParams as Words
+	var funcDisplayNames as Words
+	var funcOrigins as Words
+	// lines: the offset, the file, the line, the column and the flags of each row.
+	var lineOffsets as Words
+	var lineFiles as Words
+	var lineLines as Words
+	var lineCols as Words
+	var lineFlags as Words
+	// inline sites: the callee's name, the site the call is in, the call's place and the callee's origin.
+	var siteNames as Words
+	var siteParents as Words
+	var siteFiles as Words
+	var siteLines as Words
+	var siteCols as Words
+	var siteOrigins as Words
+	// inline ranges: the code each site's copy holds, and the site.
+	var rangeStarts as Words
+	var rangeEnds as Words
+	var rangeSites as Words
+	// layout figures: a name and a figure.
+	var figureNames as Words
+	var figures as Figures
+	var imageBase as Count
+	// locals and types are the tables of the locals, the types and their fields (MxdbgLocalColumns, MxdbgTypeColumns).
+	var locals as MxdbgLocalColumns
+	var types as MxdbgTypeColumns
+
+	export static function create() returns MxdbgWriter
+		var nameOffs = Words.create(0)
+		nameOffs.push(0)
+		var nameLens = Words.create(0)
+		nameLens.push(0)
+		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), imageBase: 0, locals: MxdbgLocalColumns.create(), types: MxdbgTypeColumns.create()}
+	end 'create'
+
+	// intern is the index of the name text: the empty one writes nothing to the pool.
+	function intern(mutates self, text String) returns MxdbgIndex
+		if text.byteLength() == 0 then return 0
+		var heldSlot as Count
+		if interned.find(text, slot: heldSlot) 'foundHeld'
+			let name = interned.valueAt(heldSlot)
+			return name
+		end 'foundHeld'
+		let name = mxdbgWord(nameOffs.count())
+		nameOffs.push(mxdbgWord(stringPool.count()))
+		nameLens.push(mxdbgWord(text.byteLength()))
+		stringPool.append(text.toByteArray())
+		interned.insert(text.clone(), value: name)
+		return name
+	end 'intern'
+
+	// addFile registers a source file; its id is its place, which a row names.
+	export function addFile(mutates self, path String)
+		let fileNamesName = self.intern(path)
+		fileNames.push(fileNamesName)
+	end 'addFile'
+
+	export function fileCount() returns Count
+		return fileNames.count()
+	end 'fileCount'
+
+	export function addFunction(mutates self, name String, displayName String, origin MxdbgOrigin, codeStart MxdbgIndex, codeEnd MxdbgIndex, prologueOffset MxdbgIndex, frameSize MxdbgIndex, paramCount MxdbgIndex)
+		let funcNamesName = self.intern(name)
+		funcNames.push(funcNamesName)
+		funcStarts.push(codeStart)
+		funcEnds.push(codeEnd)
+		funcPrologues.push(prologueOffset)
+		funcFrames.push(frameSize)
+		funcParams.push(paramCount)
+		let funcDisplayNamesName = self.intern(displayName)
+		funcDisplayNames.push(funcDisplayNamesName)
+		funcOrigins.push(mxdbgOriginWord(origin))
+		locals.funcLocalFirsts.push(mxdbgWord(locals.localNames.count()))
+	end 'addFunction'
+
+	// addLocal adds a local of the function added last, which its window grows by: there is no function id, so a record
+	// belongs to the function being described.
+	export function addLocal(mutates self, name String, locKind MxdbgIndex, locValue MxdbgRecordFigure, typeId MxdbgIndex, scopeStart MxdbgIndex, scopeEnd MxdbgIndex, flags MxdbgIndex, site MxdbgIndex)
+		if funcNames.count() == 0 'noFunctionYet'
+			panic("MxdbgWriter.addLocal: a local record was added before any function; a local grows the window of the function it belongs to")
+		end 'noFunctionYet'
+		let localName = self.intern(name)
+		locals.localNames.push(localName)
+		locals.localKinds.push(locKind)
+		locals.localValues.push(locValue)
+		locals.localTypes.push(typeId)
+		locals.localStarts.push(scopeStart)
+		locals.localEnds.push(scopeEnd)
+		locals.localFlags.push(flags)
+		locals.localSites.push(site)
+	end 'addLocal'
+
+	// addType registers a type; its id is its place, which a field or a local names it by.
+	export function addType(mutates self, name String, kind MxdbgIndex, size MxdbgIndex, align MxdbgIndex, elementTypeId MxdbgIndex, flags MxdbgIndex)
+		let typeName = self.intern(name)
+		types.typeNames.push(typeName)
+		types.typeKinds.push(kind)
+		types.typeSizes.push(size)
+		types.typeAligns.push(align)
+		types.typeElements.push(elementTypeId)
+		types.typeFlags.push(flags)
+		types.typeFieldFirsts.push(mxdbgWord(types.fieldNames.count()))
+	end 'addType'
+
+	// addField adds a field of the type added last, addLocal's twin.
+	export function addField(mutates self, name String, offset MxdbgIndex, typeId MxdbgIndex)
+		if types.typeNames.count() == 0 'noTypeYet'
+			panic("MxdbgWriter.addField: a field record was added before any type; a field grows the window of the type it belongs to")
+		end 'noTypeYet'
+		let fieldName = self.intern(name)
+		types.fieldNames.push(fieldName)
+		types.fieldOffsets.push(offset)
+		types.fieldTypes.push(typeId)
+	end 'addField'
+
+	export function addLine(mutates self, codeOffset MxdbgIndex, fileId MxdbgIndex, line MxdbgIndex, column MxdbgIndex, flags MxdbgIndex)
+		lineOffsets.push(codeOffset)
+		lineFiles.push(fileId)
+		lineLines.push(line)
+		lineCols.push(column)
+		lineFlags.push(flags)
+	end 'addLine'
+
+	// addInlineSite adds one spliced body; its index is its place, which a range and a nested site name.
+	export function addInlineSite(mutates self, name String, parent MxdbgIndex, callFileId MxdbgIndex, callLine MxdbgIndex, callColumn MxdbgIndex, origin MxdbgOrigin)
+		let siteNamesName = self.intern(name)
+		siteNames.push(siteNamesName)
+		siteParents.push(parent)
+		siteFiles.push(callFileId)
+		siteLines.push(callLine)
+		siteCols.push(callColumn)
+		siteOrigins.push(mxdbgOriginWord(origin))
+	end 'addInlineSite'
+
+	export function addInlineRange(mutates self, codeStart MxdbgIndex, codeEnd MxdbgIndex, site MxdbgIndex)
+		if site as Count >= siteNames.count() 'noSuchSite'
+			panic("MxdbgWriter.addInlineRange: a range names site {site} of {siteNames.count()}; every site is added before the ranges under it")
+		end 'noSuchSite'
+		rangeStarts.push(codeStart)
+		rangeEnds.push(codeEnd)
+		rangeSites.push(site)
+	end 'addInlineRange'
+
+	export function placeImageAt(mutates self, base Count)
+		imageBase = base
+	end 'placeImageAt'
+
+	export function addLayoutFigure(mutates self, name String, figure MxdbgRecordFigure)
+		let figureNamesName = self.intern(name)
+		figureNames.push(figureNamesName)
+		figures.push(figure)
+	end 'addLayoutFigure'
+
+	// build is the file: buildId is the eight bytes of the build id in their order (the digest's first), which the header
+	// holds as maxon's writer does, the word they read as big-endian written little-endian.
+	export function build(mutates self, buildId ByteArray, targetTriple String, sourceRoot String, compilerVersion String) returns ByteArray
+		self.requireAscendingTables()
+		let triple = self.intern(targetTriple)
+		let root = self.intern(sourceRoot)
+		let compiler = self.intern(compilerVersion)
+		// Each offset is the one before plus its stride times its count, in the order the sections are written in.
+		let fileTableOff = MxdbgHeaderSize
+		let funcTableOff = after(fileTableOff, stride: MxdbgFileEntrySize, count: fileNames.count())
+		let lineTableOff = after(funcTableOff, stride: MxdbgFuncEntrySize, count: funcNames.count())
+		let typeTableOff = after(lineTableOff, stride: MxdbgLineEntrySize, count: lineOffsets.count())
+		let fieldTableOff = after(typeTableOff, stride: MxdbgTypeEntrySize, count: types.typeNames.count())
+		let localTableOff = after(fieldTableOff, stride: MxdbgFieldEntrySize, count: types.fieldNames.count())
+		let covTableOff = after(localTableOff, stride: MxdbgLocalEntrySize, count: locals.localNames.count())
+		let inlineSiteTableOff = after(covTableOff, stride: MxdbgCovEntrySize, count: 0)
+		let inlineRangeTableOff = after(inlineSiteTableOff, stride: MxdbgInlineSiteEntrySize, count: siteNames.count())
+		let constTableOff = after(inlineRangeTableOff, stride: MxdbgInlineRangeEntrySize, count: rangeStarts.count())
+		let globalTableOff = after(constTableOff, stride: MxdbgConstEntrySize, count: 0)
+		let layoutTableOff = after(globalTableOff, stride: MxdbgGlobalEntrySize, count: 0)
+		let stringPoolOff = after(layoutTableOff, stride: MxdbgLayoutEntrySize, count: figures.count())
+		var buf = ByteArray.create(0)
+		writeMxdbgMagic(buf)
+		writeZeros(buf, n: try MxdbgHeaderSize - buf.count() otherwise panic("mxdbg: a header shorter than its magic"))
+		patchDword(buf, offset: MxdbgOffVersion, value: mxdbgWord(MxdbgFormatVersion))
+		patchDword(buf, offset: MxdbgOffReserved, value: 0)
+		for i in 0 upto buildId.count() 'buildId'
+			try buf.set(sumOf(MxdbgOffBuildId, b: i), value: try buildId.get(try buildId.count() - 1 - i otherwise panic("mxdbg: a build id byte before the first")) otherwise panic("buildId: index out of range")) otherwise panic("buf: index out of range")
+		end 'buildId'
+		self.patchName(buf, at: 0, offset: MxdbgOffTripleOff, length: MxdbgOffTripleLen, name: triple)
+		self.patchName(buf, at: 0, offset: MxdbgOffSourceRootOff, length: MxdbgOffSourceRootLen, name: root)
+		self.patchName(buf, at: 0, offset: MxdbgOffCompilerOff, length: MxdbgOffCompilerLen, name: compiler)
+		patchDword(buf, offset: MxdbgOffStringPoolOff, value: mxdbgWord(stringPoolOff))
+		patchDword(buf, offset: MxdbgOffStringPoolSize, value: mxdbgWord(stringPool.count()))
+		self.patchTable(buf, at: MxdbgOffFileTableOff, offset: fileTableOff, count: fileNames.count())
+		self.patchTable(buf, at: MxdbgOffFuncTableOff, offset: funcTableOff, count: funcNames.count())
+		self.patchTable(buf, at: MxdbgOffLineTableOff, offset: lineTableOff, count: lineOffsets.count())
+		self.patchTable(buf, at: MxdbgOffTypeTableOff, offset: typeTableOff, count: types.typeNames.count())
+		self.patchTable(buf, at: MxdbgOffFieldTableOff, offset: fieldTableOff, count: types.fieldNames.count())
+		self.patchTable(buf, at: MxdbgOffLocalTableOff, offset: localTableOff, count: locals.localNames.count())
+		self.patchTable(buf, at: MxdbgOffCovTableOff, offset: covTableOff, count: 0)
+		self.patchTable(buf, at: MxdbgOffInlineSiteTableOff, offset: inlineSiteTableOff, count: siteNames.count())
+		self.patchTable(buf, at: MxdbgOffInlineRangeTableOff, offset: inlineRangeTableOff, count: rangeStarts.count())
+		self.patchTable(buf, at: MxdbgOffConstTableOff, offset: constTableOff, count: 0)
+		self.patchTable(buf, at: MxdbgOffGlobalTableOff, offset: globalTableOff, count: 0)
+		self.patchTable(buf, at: MxdbgOffLayoutTableOff, offset: layoutTableOff, count: figures.count())
+		patchDword(buf, offset: MxdbgOffImageBase, value: mxdbgWord(imageBase and lowWordMask))
+		patchDword(buf, offset: sumOf(MxdbgOffImageBase, b: dwordBytes), value: mxdbgWord(imageBase shr wordBits))
+		for i in 0 upto fileNames.count() 'files'
+			let rec = appendedRecord(buf, stride: MxdbgFileEntrySize)
+			self.patchName(buf, at: rec, offset: MxdbgFileNameOff, length: MxdbgFileNameLen, name: fileNames.get(i))
+		end 'files'
+		var lineFirst = 0 as Count
+		for i in 0 upto funcNames.count() 'functions'
+			let first = lineFirst
+			while lineFirst < lineOffsets.count() and lineOffsets.get(lineFirst) < (try funcEnds.get(i) otherwise panic("funcEnds: index out of range")) 'rows'
+				lineFirst = sumOf(lineFirst, b: 1)
+			end 'rows'
+			let count = try lineFirst - first otherwise panic("mxdbg: a window that ends before it starts")
+			let rec = appendedRecord(buf, stride: MxdbgFuncEntrySize)
+			self.patchName(buf, at: rec, offset: MxdbgFuncNameOff, length: MxdbgFuncNameLen, name: funcNames.get(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncCodeStart), value: try funcStarts.get(i) otherwise panic("funcStarts: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncCodeEnd), value: try funcEnds.get(i) otherwise panic("funcEnds: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncFrameSize), value: try funcFrames.get(i) otherwise panic("funcFrames: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncParamCount), value: try funcParams.get(i) otherwise panic("funcParams: index out of range"))
+			// An empty window says 0 for its first row, as maxon's writer has it.
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncLineFirst), value: mxdbgWord(first if count > 0 else 0))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncLineCount), value: mxdbgWord(count))
+			let localFirst = locals.funcLocalFirstAt(i)
+			let localEnd = windowStop(locals.funcLocalFirsts, i: i, total: locals.localNames.count())
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncLocalFirst), value: localFirst)
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncLocalCount), value: mxdbgWord(try localEnd - (localFirst as Count) otherwise panic("mxdbg: a local window that ends before it starts")))
+			self.patchName(buf, at: rec, offset: MxdbgFuncDisplayNameOff, length: MxdbgFuncDisplayNameLen, name: try funcDisplayNames.get(i) otherwise panic("funcDisplayNames: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncOrigin), value: try funcOrigins.get(i) otherwise panic("funcOrigins: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFuncPrologueOffset), value: try funcPrologues.get(i) otherwise panic("funcPrologues: index out of range"))
+		end 'functions'
+		if lineFirst != lineOffsets.count() 'rowsOutside'
+			panic("MxdbgWriter: the functions' windows hold {lineFirst} of the {lineOffsets.count()} line rows; a row outside every function's code is one no reader reaches")
+		end 'rowsOutside'
+		for i in 0 upto lineOffsets.count() 'lines'
+			let rec = appendedRecord(buf, stride: MxdbgLineEntrySize)
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLineCodeOffset), value: lineOffsets.get(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLineFileId), value: try lineFiles.get(i) otherwise panic("lineFiles: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLineLine), value: try lineLines.get(i) otherwise panic("lineLines: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLineCol), value: try lineCols.get(i) otherwise panic("lineCols: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLineFlags), value: try lineFlags.get(i) otherwise panic("lineFlags: index out of range"))
+		end 'lines'
+		self.writeTypes(buf)
+		self.writeLocals(buf)
+		for i in 0 upto siteNames.count() 'sites'
+			let rec = appendedRecord(buf, stride: MxdbgInlineSiteEntrySize)
+			self.patchName(buf, at: rec, offset: MxdbgInlineSiteNameOff, length: MxdbgInlineSiteNameLen, name: siteNames.get(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineSiteParent), value: try siteParents.get(i) otherwise panic("siteParents: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineSiteCallFileId), value: try siteFiles.get(i) otherwise panic("siteFiles: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineSiteCallLine), value: try siteLines.get(i) otherwise panic("siteLines: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineSiteCallCol), value: try siteCols.get(i) otherwise panic("siteCols: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineSiteOrigin), value: try siteOrigins.get(i) otherwise panic("siteOrigins: index out of range"))
+		end 'sites'
+		for i in 0 upto rangeStarts.count() 'ranges'
+			let rec = appendedRecord(buf, stride: MxdbgInlineRangeEntrySize)
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineRangeCodeStart), value: rangeStarts.get(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineRangeCodeEnd), value: try rangeEnds.get(i) otherwise panic("rangeEnds: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgInlineRangeSite), value: try rangeSites.get(i) otherwise panic("rangeSites: index out of range"))
+		end 'ranges'
+		for i in 0 upto figures.count() 'figures'
+			let rec = appendedRecord(buf, stride: MxdbgLayoutEntrySize)
+			self.patchName(buf, at: rec, offset: MxdbgLayoutNameOff, length: MxdbgLayoutNameLen, name: try figureNames.get(i) otherwise panic("figureNames: index out of range"))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLayoutFigure), value: mxdbgFigureWord(figures.get(i)))
+		end 'figures'
+		buf.append(stringPool.clone())
+		return buf
+	end 'build'
+
+	// writeTypes appends the type table and the field table to buf.
+	function writeTypes(mutates buf ByteArray)
+		for i in 0 upto types.typeNames.count() 'types'
+			let rec = appendedRecord(buf, stride: MxdbgTypeEntrySize)
+			let fieldEnd = windowStop(types.typeFieldFirsts, i: i, total: types.fieldNames.count())
+			self.patchName(buf, at: rec, offset: MxdbgTypeNameOff, length: MxdbgTypeNameLen, name: types.typeNames.get(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgTypeKindWord), value: types.typeKindAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgTypeSize), value: types.typeSizeAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgTypeAlign), value: types.typeAlignAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgTypeFieldFirst), value: types.typeFieldFirstAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgTypeFieldCount), value: mxdbgWord(try fieldEnd - (types.typeFieldFirstAt(i) as Count) otherwise panic("mxdbg: a field window that ends before it starts")))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgTypeElementTypeId), value: types.typeElementAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgTypeFlags), value: types.typeFlagAt(i))
+		end 'types'
+		for i in 0 upto types.fieldNames.count() 'fields'
+			let rec = appendedRecord(buf, stride: MxdbgFieldEntrySize)
+			self.patchName(buf, at: rec, offset: MxdbgFieldNameOff, length: MxdbgFieldNameLen, name: types.fieldNames.get(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFieldOffset), value: types.fieldOffsetAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgFieldTypeId), value: types.fieldTypeAt(i))
+		end 'fields'
+	end 'writeTypes'
+
+	// writeLocals appends the local table to buf.
+	function writeLocals(mutates buf ByteArray)
+		for i in 0 upto locals.localNames.count() 'locals'
+			let rec = appendedRecord(buf, stride: MxdbgLocalEntrySize)
+			self.patchName(buf, at: rec, offset: MxdbgLocalNameOff, length: MxdbgLocalNameLen, name: locals.localNames.get(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalLocKind), value: locals.localKindAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalLocValue), value: mxdbgFigureWord(locals.localValueAt(i)))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalTypeId), value: locals.localTypeAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalScopeStart), value: locals.localStartAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalScopeEnd), value: locals.localEndAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalFlags), value: locals.localFlagAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalSite), value: locals.localSiteAt(i))
+		end 'locals'
+	end 'writeLocals'
+
+	// requireLocalsAndTypes holds each local to its function's code, a known location kind, a type and a site the file holds,
+	// and each element type and field type to a type it holds.
+	function requireLocalsAndTypes()
+		for i in 0 upto funcNames.count() 'functionsLocals'
+			let first = locals.funcLocalFirstAt(i) as Count
+			let stop = windowStop(locals.funcLocalFirsts, i: i, total: locals.localNames.count())
+			for k in first upto stop 'locals'
+				if locals.localStartAt(k) >= locals.localEndAt(k) or locals.localStartAt(k) < (try funcStarts.get(i) otherwise panic("funcStarts: index out of range")) or locals.localEndAt(k) > (try funcEnds.get(i) otherwise panic("funcEnds: index out of range")) 'outside'
+					panic("MxdbgWriter: local {k} holds over code that is empty or outside that of its function, {i}")
+				end 'outside'
+				if not mxdbgLocKindIsKnown(locals.localKindAt(k)) 'kind'
+					panic("MxdbgWriter: local {k} names location kind {locals.localKindAt(k)}, which is none the reader knows")
+				end 'kind'
+				if locals.localTypeAt(k) as Count >= types.typeNames.count() 'type'
+					panic("MxdbgWriter: local {k} names type {locals.localTypeAt(k)}, past the {types.typeNames.count()} types")
+				end 'type'
+				if locals.localSiteAt(k) != MxdbgNoInlineSite and locals.localSiteAt(k) as Count >= siteNames.count() 'site'
+					panic("MxdbgWriter: local {k} is in inline site {locals.localSiteAt(k)}, past the {siteNames.count()} sites")
+				end 'site'
+			end 'locals'
+		end 'functionsLocals'
+		for i in 0 upto types.typeNames.count() 'types'
+			if types.typeElementAt(i) != MxdbgNoElementType and types.typeElementAt(i) as Count >= types.typeNames.count() 'element'
+				panic("MxdbgWriter: type {i} names element type {types.typeElementAt(i)}, past the {types.typeNames.count()} types")
+			end 'element'
+		end 'types'
+		for i in 0 upto types.fieldNames.count() 'fields'
+			if types.fieldTypeAt(i) as Count >= types.typeNames.count() 'fieldType'
+				panic("MxdbgWriter: field {i} names type {types.fieldTypeAt(i)}, past the {types.typeNames.count()} types")
+			end 'fieldType'
+		end 'fields'
+	end 'requireLocalsAndTypes'
+
+	// patchTable writes a section's offset and count into the header slots from at.
+	function patchTable(mutates buf ByteArray, at Count, offset Count, count Count)
+		patchDword(buf, offset: at, value: mxdbgWord(offset))
+		patchDword(buf, offset: sumOf(at, b: dwordBytes), value: mxdbgWord(count))
+	end 'patchTable'
+
+	// patchName writes the pool slice of the name whose index is name into the fields of the record at at.
+	function patchName(mutates buf ByteArray, at Count, offset Count, length Count, name MxdbgIndex)
+		patchDword(buf, offset: sumOf(at, b: offset), value: try nameOffs.get(name as Count) otherwise panic("nameOffs: index out of range"))
+		patchDword(buf, offset: sumOf(at, b: length), value: try nameLens.get(name as Count) otherwise panic("nameLens: index out of range"))
+	end 'patchName'
+
+	// requireAscendingTables holds the rows, the functions and the inline ranges to the order the reader searches them in, and
+	// each site's parent to one recorded before it.
+	function requireAscendingTables(mutates self)
+		for i in 1 upto lineOffsets.count() 'rows'
+			if lineOffsets.get(i) < lineOffsets.get(i - 1) 'rowOutOfOrder'
+				panic("MxdbgWriter: line row {i} is at {lineOffsets.get(i)}, behind the row before it; the table is written in the order of the code")
+			end 'rowOutOfOrder'
+		end 'rows'
+		var previousEnd = 0 as MxdbgIndex
+		for i in 0 upto funcNames.count() 'functions'
+			if (try funcStarts.get(i) otherwise panic("funcStarts: index out of range")) > (try funcEnds.get(i) otherwise panic("funcEnds: index out of range")) or (try funcStarts.get(i) otherwise panic("funcStarts: index out of range")) < previousEnd 'funcOutOfOrder'
+				panic("MxdbgWriter: function {i} is [{try funcStarts.get(i) otherwise panic("funcStarts: index out of range")}, {try funcEnds.get(i) otherwise panic("funcEnds: index out of range")}), inverted or starting before {previousEnd}")
+			end 'funcOutOfOrder'
+			previousEnd = try funcEnds.get(i) otherwise panic("funcEnds: index out of range")
+		end 'functions'
+		for i in 0 upto siteParents.count() 'sites'
+			if siteParents.get(i) != MxdbgNoInlineSite and siteParents.get(i) as Count >= i 'notEarlier'
+				panic("MxdbgWriter: inline site {i} names site {siteParents.get(i)} as its parent, which is not recorded before it")
+			end 'notEarlier'
+			if (try siteFiles.get(i) otherwise panic("siteFiles: index out of range")) != MxdbgNoSourceFile and (try siteFiles.get(i) otherwise panic("siteFiles: index out of range")) as Count >= fileNames.count() 'noSuchFile'
+				panic("MxdbgWriter: inline site {i} is called from file {try siteFiles.get(i) otherwise panic("siteFiles: index out of range")}, past the {fileNames.count()} files")
+			end 'noSuchFile'
+		end 'sites'
+		self.requireLocalsAndTypes()
+		var rangeEnd = 0 as MxdbgIndex
+		for i in 0 upto rangeStarts.count() 'ranges'
+			if rangeStarts.get(i) >= (try rangeEnds.get(i) otherwise panic("rangeEnds: index out of range")) or rangeStarts.get(i) < rangeEnd 'rangeOutOfOrder'
+				panic("MxdbgWriter: inline range {i} is [{rangeStarts.get(i)}, {try rangeEnds.get(i) otherwise panic("rangeEnds: index out of range")}), empty or behind {rangeEnd}; the ranges are disjoint and ascending")
+			end 'rangeOutOfOrder'
+			rangeEnd = try rangeEnds.get(i) otherwise panic("rangeEnds: index out of range")
+		end 'ranges'
+	end 'requireAscendingTables'
+end 'MxdbgWriter'
+
+let lowWordMask = 4294967295 as Count
+
+let wordBits = 32 as Count
+
+// after is where a section of count records of stride bytes that starts at offset ends.
+function after(offset Count, stride Count, count Count) returns Count
+	return try offset + stride * count otherwise panic("mxdbg: a section past memory")
+end 'after'
+
+function sumOf(a Count, b Count) returns Count
+	return try a + b otherwise panic("mxdbg: an offset past memory")
+end 'sumOf'
+
+// windowStop is where the window of record i ends in a table of total records whose windows start at firsts: where the next
+// one starts, or the table's end.
+function windowStop(firsts Words, i Count, total Count) returns Count
+	let next = sumOf(i, b: 1)
+	if next < firsts.count() then return firsts.get(next) as Count
+	return total
+end 'windowStop'
+
+// mxdbgWord is a count as a word of the file, which must fit 32 bits.
+export function mxdbgWord(n Count) returns MxdbgIndex
+	return try n as MxdbgIndex otherwise panic("mxdbg: {n} is past a 32-bit word of the sidecar")
+end 'mxdbgWord'
+
+function writeZeros(mutates buf ByteArray, n Count)
+	for _ in 0 upto n 'zeros'
+		buf.push(0)
+	end 'zeros'
+end 'writeZeros'
+
+// appendedRecord appends a record of zeros, which the writer then patches field by field at the offsets the reader reads,
+// and gives where it starts.
+function appendedRecord(mutates buf ByteArray, stride Count) returns Count
+	let rec = buf.count()
+	writeZeros(buf, n: stride)
+	return rec
+end 'appendedRecord'
+
+// MxdbgLocalColumns are the local table as a writer holds it: each function's window from where the table stood when the
+// function was added (funcLocalFirsts), and each local's name, location kind and figure, type, the code it holds over, flags
+// and inline site.
+type MxdbgLocalColumns
+	var funcLocalFirsts as Words
+	var localNames as Words
+	var localKinds as Words
+	var localValues as Figures
+	var localTypes as Words
+	var localStarts as Words
+	var localEnds as Words
+	var localFlags as Words
+	var localSites as Words
+
+	static function create() returns MxdbgLocalColumns
+		return MxdbgLocalColumns{funcLocalFirsts: Words.create(0), localNames: Words.create(0), localKinds: Words.create(0), localValues: Figures.create(0), localTypes: Words.create(0), localStarts: Words.create(0), localEnds: Words.create(0), localFlags: Words.create(0), localSites: Words.create(0)}
+	end 'create'
+
+	function funcLocalFirstAt(at Count) returns borrowed MxdbgIndex
+		return try funcLocalFirsts.get(at) otherwise panic("MxdbgLocalColumns.funcLocalFirsts: an index past the end")
+	end 'funcLocalFirstAt'
+
+	function localEndAt(at Count) returns borrowed MxdbgIndex
+		return try localEnds.get(at) otherwise panic("MxdbgLocalColumns.localEnds: an index past the end")
+	end 'localEndAt'
+
+	function localFlagAt(at Count) returns borrowed MxdbgIndex
+		return try localFlags.get(at) otherwise panic("MxdbgLocalColumns.localFlags: an index past the end")
+	end 'localFlagAt'
+
+	function localKindAt(at Count) returns borrowed MxdbgIndex
+		return try localKinds.get(at) otherwise panic("MxdbgLocalColumns.localKinds: an index past the end")
+	end 'localKindAt'
+
+	function localSiteAt(at Count) returns borrowed MxdbgIndex
+		return try localSites.get(at) otherwise panic("MxdbgLocalColumns.localSites: an index past the end")
+	end 'localSiteAt'
+
+	function localStartAt(at Count) returns borrowed MxdbgIndex
+		return try localStarts.get(at) otherwise panic("MxdbgLocalColumns.localStarts: an index past the end")
+	end 'localStartAt'
+
+	function localTypeAt(at Count) returns borrowed MxdbgIndex
+		return try localTypes.get(at) otherwise panic("MxdbgLocalColumns.localTypes: an index past the end")
+	end 'localTypeAt'
+
+	function localValueAt(at Count) returns borrowed MxdbgRecordFigure
+		return try localValues.get(at) otherwise panic("MxdbgLocalColumns.localValues: an index past the end")
+	end 'localValueAt'
+end 'MxdbgLocalColumns'
+
+// MxdbgTypeColumns are the type table and its field table as a writer holds them: each type's fields from where the field
+// table stood when it was added (typeFieldFirsts), its name, kind, size, alignment, element type and flags, and each field's
+// name, offset and type.
+type MxdbgTypeColumns
+	var typeFieldFirsts as Words
+	var typeNames as Words
+	var typeKinds as Words
+	var typeSizes as Words
+	var typeAligns as Words
+	var typeElements as Words
+	var typeFlags as Words
+	var fieldNames as Words
+	var fieldOffsets as Words
+	var fieldTypes as Words
+
+	static function create() returns MxdbgTypeColumns
+		return MxdbgTypeColumns{typeFieldFirsts: Words.create(0), typeNames: Words.create(0), typeKinds: Words.create(0), typeSizes: Words.create(0), typeAligns: Words.create(0), typeElements: Words.create(0), typeFlags: Words.create(0), fieldNames: Words.create(0), fieldOffsets: Words.create(0), fieldTypes: Words.create(0)}
+	end 'create'
+
+	function fieldOffsetAt(at Count) returns borrowed MxdbgIndex
+		return try fieldOffsets.get(at) otherwise panic("MxdbgTypeColumns.fieldOffsets: an index past the end")
+	end 'fieldOffsetAt'
+
+	function fieldTypeAt(at Count) returns borrowed MxdbgIndex
+		return try fieldTypes.get(at) otherwise panic("MxdbgTypeColumns.fieldTypes: an index past the end")
+	end 'fieldTypeAt'
+
+	function typeAlignAt(at Count) returns borrowed MxdbgIndex
+		return try typeAligns.get(at) otherwise panic("MxdbgTypeColumns.typeAligns: an index past the end")
+	end 'typeAlignAt'
+
+	function typeElementAt(at Count) returns borrowed MxdbgIndex
+		return try typeElements.get(at) otherwise panic("MxdbgTypeColumns.typeElements: an index past the end")
+	end 'typeElementAt'
+
+	function typeFieldFirstAt(at Count) returns borrowed MxdbgIndex
+		return try typeFieldFirsts.get(at) otherwise panic("MxdbgTypeColumns.typeFieldFirsts: an index past the end")
+	end 'typeFieldFirstAt'
+
+	function typeFlagAt(at Count) returns borrowed MxdbgIndex
+		return try typeFlags.get(at) otherwise panic("MxdbgTypeColumns.typeFlags: an index past the end")
+	end 'typeFlagAt'
+
+	function typeKindAt(at Count) returns borrowed MxdbgIndex
+		return try typeKinds.get(at) otherwise panic("MxdbgTypeColumns.typeKinds: an index past the end")
+	end 'typeKindAt'
+
+	function typeSizeAt(at Count) returns borrowed MxdbgIndex
+		return try typeSizes.get(at) otherwise panic("MxdbgTypeColumns.typeSizes: an index past the end")
+	end 'typeSizeAt'
+end 'MxdbgTypeColumns'

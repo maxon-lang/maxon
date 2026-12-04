@@ -1,0 +1,121 @@
+// Floats: a dot product of two arrays, and steps of a small n-body simulation whose bodies are arrays of coordinates,
+// velocities and masses: float arithmetic, a square root, and floats read from and written to arrays in loops.
+typealias Real = float(f64.min to f64.max)
+
+typealias Reals = Array with Real
+
+let size = 1000 as Count
+
+let dotRounds = 20000 as Count
+
+let bodies = 5 as Count
+
+let steps = 400000 as Count
+
+let dt = 0.01
+
+function dot(a Reals, b Reals) returns Real
+	var sum = 0.0 as Real
+	for i in 0 upto a.count() 'each'
+		sum = sum + a.get(i) * (try b.get(i) otherwise panic("b: index out of range"))
+	end 'each'
+	return sum
+end 'dot'
+
+// advance moves every body by its velocity after the pull of every other one, by the inverse square of their distance.
+function advance(mutates x Reals, mutates y Reals, mutates z Reals, mutates vx Reals, mutates vy Reals, mutates vz Reals, mass Reals)
+	for i in 0 upto bodies 'pulled'
+		for j in i + 1 upto bodies 'pulling'
+			let dx = (try x.get(i) otherwise panic("x: index out of range")) - (try x.get(j) otherwise panic("x: index out of range"))
+			let dy = (try y.get(i) otherwise panic("y: index out of range")) - (try y.get(j) otherwise panic("y: index out of range"))
+			let dz = (try z.get(i) otherwise panic("z: index out of range")) - (try z.get(j) otherwise panic("z: index out of range"))
+			let d2 = dx * dx + dy * dy + dz * dz + 0.01
+			let mag = dt / (d2 * sqrt(d2))
+			let mi = (try mass.get(i) otherwise panic("mass: index out of range")) * mag
+			let mj = (try mass.get(j) otherwise panic("mass: index out of range")) * mag
+			try vx.set(i, value: (try vx.get(i) otherwise panic("vx: index out of range")) - dx * mj) otherwise panic("vx: index out of range")
+			try vy.set(i, value: (try vy.get(i) otherwise panic("vy: index out of range")) - dy * mj) otherwise panic("vy: index out of range")
+			try vz.set(i, value: (try vz.get(i) otherwise panic("vz: index out of range")) - dz * mj) otherwise panic("vz: index out of range")
+			try vx.set(j, value: (try vx.get(j) otherwise panic("vx: index out of range")) + dx * mi) otherwise panic("vx: index out of range")
+			try vy.set(j, value: (try vy.get(j) otherwise panic("vy: index out of range")) + dy * mi) otherwise panic("vy: index out of range")
+			try vz.set(j, value: (try vz.get(j) otherwise panic("vz: index out of range")) + dz * mi) otherwise panic("vz: index out of range")
+		end 'pulling'
+	end 'pulled'
+	for i in 0 upto bodies 'moved'
+		try x.set(i, value: (try x.get(i) otherwise panic("x: index out of range")) + dt * (try vx.get(i) otherwise panic("vx: index out of range"))) otherwise panic("x: index out of range")
+		try y.set(i, value: (try y.get(i) otherwise panic("y: index out of range")) + dt * (try vy.get(i) otherwise panic("vy: index out of range"))) otherwise panic("y: index out of range")
+		try z.set(i, value: (try z.get(i) otherwise panic("z: index out of range")) + dt * (try vz.get(i) otherwise panic("vz: index out of range"))) otherwise panic("z: index out of range")
+	end 'moved'
+end 'advance'
+
+function energy(x Reals, y Reals, z Reals, vx Reals, vy Reals, vz Reals, mass Reals) returns Real
+	var e = 0.0 as Real
+	for i in 0 upto bodies 'kinetic'
+		e = e + 0.5 * (try mass.get(i) otherwise panic("mass: index out of range")) * ((try vx.get(i) otherwise panic("vx: index out of range")) * (try vx.get(i) otherwise panic("vx: index out of range")) + (try vy.get(i) otherwise panic("vy: index out of range")) * (try vy.get(i) otherwise panic("vy: index out of range")) + (try vz.get(i) otherwise panic("vz: index out of range")) * (try vz.get(i) otherwise panic("vz: index out of range")))
+		for j in i + 1 upto bodies 'potential'
+			let dx = (try x.get(i) otherwise panic("x: index out of range")) - (try x.get(j) otherwise panic("x: index out of range"))
+			let dy = (try y.get(i) otherwise panic("y: index out of range")) - (try y.get(j) otherwise panic("y: index out of range"))
+			let dz = (try z.get(i) otherwise panic("z: index out of range")) - (try z.get(j) otherwise panic("z: index out of range"))
+			e = e - (try mass.get(i) otherwise panic("mass: index out of range")) * (try mass.get(j) otherwise panic("mass: index out of range")) / sqrt(dx * dx + dy * dy + dz * dz + 0.01)
+		end 'potential'
+	end 'kinetic'
+	return e
+end 'energy'
+
+// lap prints the time of the phase that began at since, which bench.ps1 and benchrun/ read from the line, and gives the
+// time the next one begins.
+function lap(phase String, since InstantNanos) returns InstantNanos
+	let now = Clock.nowNanos()
+	let elapsed = try (now - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	return now
+end 'lap'
+
+function work() returns ExitCode
+	var started = Clock.nowNanos()
+	var a = Reals.create(0)
+	var b = Reals.create(0)
+	for i in 0 upto size 'fill'
+		a.push((i mod 7) as Real * 0.5)
+		b.push((i mod 11) as Real * 0.25 - 1.0)
+	end 'fill'
+	var total = 0.0 as Real
+	for _ in 0 upto dotRounds 'rounds'
+		total = total + dot(a, b: b)
+	end 'rounds'
+	started = lap("dot", since: started)
+	var x = Reals.create(0)
+	var y = Reals.create(0)
+	var z = Reals.create(0)
+	var vx = Reals.create(0)
+	var vy = Reals.create(0)
+	var vz = Reals.create(0)
+	var mass = Reals.create(0)
+	for i in 0 upto bodies 'place'
+		let k = i as Real
+		x.push(k)
+		y.push(k * 0.5 - 1.0)
+		z.push(1.0 - k * 0.25)
+		vx.push(0.0)
+		vy.push(k * 0.1)
+		vz.push(-0.05 * k)
+		mass.push(1.0 + k)
+	end 'place'
+	for _ in 0 upto steps 'steps'
+		advance(x, y: y, z: z, vx: vx, vy: vy, vz: vz, mass: mass)
+	end 'steps'
+	started = lap("nbody", since: started)
+	print("{total} {energy(x, y: y, z: z, vx: vx, vy: vy, vz: vz, mass: mass)}\n")
+	return 0
+end 'work'
+
+// main times the work, which bench.ps1 reads from the line it prints after the result.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> 7417500.0 4.17563179860496

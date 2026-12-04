@@ -40,7 +40,7 @@ end 'identity'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return identity(42)
+	return try api.identity(42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -59,7 +59,7 @@ end 'pickOne'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return pickOne(7)
+	return try api.pickOne(7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -78,7 +78,7 @@ end 'asis'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return asis(3)
+	return try api.asis(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -97,7 +97,7 @@ end 'passthrough'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return passthrough(5)
+	return try api.passthrough(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -113,13 +113,13 @@ produce it.
 typealias StdType = int(i64.min to i64.max)
 
 function repeated(array StdType, of StdType) returns StdType
-	return array * of
+	return try array * of otherwise panic("out of range")
 end 'repeated'
 
 function main() returns ExitCode
 	let array = 6
 	let of = 7
-	return repeated(array, of: of)
+	return try repeated(array, of: of) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

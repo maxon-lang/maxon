@@ -1,0 +1,171 @@
+// On Windows a path \\.\pipe\... names a named pipe, which an open file opens overlapped and gives an event entry (fileOpen), so that
+// its reads and writes park the green thread on the completion port. The server of each pipe is this program's own: its end made
+// by CreateNamedPipeW, overlapped, and driven through the event queue, so that the test needs no child and no wait for one.
+// A read of a pipe whose server has not written parks until it has, and gives 0 once the server has closed its end; a write of
+// the client reaches the server whole; and a write far past what the pipe holds parks until the server has drained it, every
+// byte of it coming through in order.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> a read of the pipe parked until the server wrote: ping
+//> a read after the server closed its end gave 0
+//> a write of 4 bytes reached the server: pong
+//> 65536 bytes written to a full pipe went through to the server in order
+
+let testSleepNanos = 20000000 as Count
+
+let testReadBytes = 4096 as Count
+
+let testBulkBytes = 65536 as Count
+
+let testPatternPeriod = 251 as Count
+
+let testWordBytes = 8 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let base = "\\\\.\\pipe\\mxpipetwin{dword(__Raw.callImport0("GetCurrentProcessId"))}"
+	testReadSide("{base}_in")
+	testWriteSide("{base}_out")
+	return 0
+end 'testCoordinator'
+
+// testReadSide reads a pipe that its server writes to after a sleep, and again once the server has closed it.
+function testReadSide(path String)
+	let failure = alloc(testWordBytes)
+	let server = testServer(path, serverWrites: true)
+	let serverEntry = testRegister(server)
+	let pathBytes = testPath(path)
+	let client = fileOpenRead(pathBytes, errorAddress: failure)
+	free(pathBytes)
+	testCheck(failure, what: "the open of a pipe to read")
+	if __Raw.loadWord(client, offset: fileEntryOffset) == noEntry then panic("a pipe opened by its path has no event entry")
+	let sender = greenSpawn(__Raw.codeAddress("testSender"))
+	greenSetArgument(sender, index: 0, value: serverEntry)
+	greenReady(sender)
+	let buffer = bytesNewWith(16)
+	let first = fileReadAppending(client, buffer: buffer, most: 8, errorAddress: failure)
+	testCheck(failure, what: "the first read")
+	if first != 4 then panic("a read of the pipe before the server wrote gave {first} bytes, not 4")
+	testWrite("a read of the pipe parked until the server wrote: {stringOfBytes(collectionData(buffer), length: first)}\n")
+	_ = greenAwait(sender)
+	eventForget(serverEntry)
+	eventPipeClose(server)
+	let second = fileReadAppending(client, buffer: buffer, most: 8, errorAddress: failure)
+	testCheck(failure, what: "the read after the server closed")
+	testWrite("a read after the server closed its end gave {second}\n")
+	free(buffer)
+	fileClose(client, errorAddress: failure)
+	testCheck(failure, what: "the close of the pipe")
+	free(failure)
+end 'testReadSide'
+
+// testWriteSide writes a pipe that its server reads: a few bytes, then far more than the pipe holds, which the server's own green
+// thread drains.
+function testWriteSide(path String)
+	let failure = alloc(testWordBytes)
+	let server = testServer(path, serverWrites: false)
+	let serverEntry = testRegister(server)
+	let pathBytes = testPath(path)
+	let client = fileOpenWrite(pathBytes, errorAddress: failure)
+	free(pathBytes)
+	testCheck(failure, what: "the open of a pipe to write")
+	if __Raw.loadWord(client, offset: fileEntryOffset) == noEntry then panic("a pipe opened by its path has no event entry")
+	let message = testPath("pong")
+	let wrote = fileWrite(client, buffer: message, errorAddress: failure)
+	free(message)
+	testCheck(failure, what: "the write of the message")
+	let room = alloc(testReadBytes)
+	let got = eventTransfer(serverEntry, mode: eventRead, buffer: room, length: testReadBytes, deadline: eventNoDeadline)
+	if wrote != 4 or got != 4 then panic("a write of {wrote} bytes reached the server as {got}")
+	testWrite("a write of {wrote} bytes reached the server: {stringOfBytes(room, length: got)}\n")
+	free(room)
+	let bulk = bytesNewWith(testBulkBytes)
+	bytesFill(bulk, count: testBulkBytes, value: 0)
+	let data = collectionData(bulk)
+	for i in 0 upto testBulkBytes 'pattern'
+		__Raw.storeByte(data, offset: i, value: i mod testPatternPeriod)
+	end 'pattern'
+	let drainer = greenSpawn(__Raw.codeAddress("testDrainer"))
+	greenSetArgument(drainer, index: 0, value: serverEntry)
+	greenReady(drainer)
+	let sent = fileWrite(client, buffer: bulk, errorAddress: failure)
+	testCheck(failure, what: "the write of the bulk")
+	let drained = greenAwait(drainer)
+	free(data)
+	free(bulk)
+	if sent != testBulkBytes or drained != testBulkBytes then panic("{sent} bytes written to a full pipe came out as {drained}")
+	testWrite("{sent} bytes written to a full pipe went through to the server in order\n")
+	fileClose(client, errorAddress: failure)
+	testCheck(failure, what: "the close of the pipe")
+	eventForget(serverEntry)
+	eventPipeClose(server)
+	free(failure)
+end 'testWriteSide'
+
+// testSender writes "ping" to the server's end, which writes, after a sleep.
+function testSender(g Count) returns Count
+	greenSleep(testSleepNanos)
+	let text = alloc(testWordBytes)
+	__Raw.storeByte(text, offset: 0, value: 112)
+	__Raw.storeByte(text, offset: 1, value: 105)
+	__Raw.storeByte(text, offset: 2, value: 110)
+	__Raw.storeByte(text, offset: 3, value: 103)
+	if eventTransfer(greenArgument(g, index: 0), mode: eventWrite, buffer: text, length: 4, deadline: eventNoDeadline) != 4 then panic("the server's write of 4 bytes was short")
+	free(text)
+	return 0
+end 'testSender'
+
+// testDrainer reads the server's end, which reads, until it has the bulk, each byte the pattern's, and gives how much it read.
+function testDrainer(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	let room = alloc(testReadBytes)
+	var total = 0 as Count
+	while total < testBulkBytes 'drain'
+		let read = eventTransfer(entry, mode: eventRead, buffer: room, length: testReadBytes, deadline: eventNoDeadline)
+		if read == 0 or read > testReadBytes then panic("a read of the full pipe gave {read}")
+		for i in 0 upto read 'bytes'
+			if __Raw.loadByte(room, offset: i) != __Raw.wrappingAdd(total, right: i) mod testPatternPeriod then panic("a byte through the pipe changed")
+		end 'bytes'
+		total = __Raw.wrappingAdd(total, right: read)
+	end 'drain'
+	free(room)
+	return total
+end 'testDrainer'
+
+// testServer makes the server's end of the single-instance pipe of a path, overlapped, which writes where serverWrites is set and
+// reads where it is not, and gives its HANDLE. The pipe is local: its clients are the machine's alone.
+function testServer(path String, serverWrites bool) returns Count
+	let name = wideOf(path)
+	let server = __Raw.callImport8("CreateNamedPipeW", arg1: name, arg2: pipeOpenModeWrite if serverWrites else pipeOpenMode, arg3: pipeMode, arg4: onePipeInstance, arg5: pipeBufferBytes, arg6: pipeBufferBytes, arg7: defaultPipeTimeout, arg8: noSecurity)
+	free(name)
+	if server == invalidHandle then panic("cannot make the server's end of {path}")
+	return server
+end 'testServer'
+
+function testRegister(handle Count) returns Count
+	let entry = eventRegister(handle)
+	if entry == noEntry then panic("the event queue refused the server's end")
+	return entry
+end 'testRegister'
+
+// testPath is a new byte array of the bytes of a path.
+function testPath(path String) returns Count
+	let bytes = bytesNewWith(stringLength(path))
+	bytesAppendStr(bytes, text: path)
+	return bytes
+end 'testPath'
+
+// testCheck panics where the error word that an entry of the runtime's file says it failed with is not 0.
+function testCheck(failure Count, what String)
+	let error = __Raw.loadWord(failure, offset: 0)
+	if error != 0 then panic("{what} failed with {error}")
+end 'testCheck'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

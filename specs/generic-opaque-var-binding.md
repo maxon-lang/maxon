@@ -43,7 +43,7 @@ type Tag implements Hashable, Equatable
 	export let n as Count
 
 	static function create(name String, n Count) returns Tag
-		return Tag{name: name, n: n}
+		return Tag{name: name.clone(), n: n}
 	end 'create'
 
 	function hash() returns HashValue
@@ -56,31 +56,31 @@ type Tag implements Hashable, Equatable
 end 'Tag'
 
 typealias TextCountMap = Map with (String, Count)
+
 typealias TagCountMap = Map with (Tag, Count)
+
 typealias TallyCountMap = Map with (Count, Count)
 
 extension Map
-	function lastKeyViaVar(fallback Key) returns Key
-		var chosen = fallback
+	function lastKeyViaVar(fallback Key) returns Key where Key implements Copyable
+		var chosen = fallback.clone()
 		for (key, _) in self 'eachKey'
-			chosen = key
+			chosen = key.clone()
 		end 'eachKey'
 		return chosen
 	end 'lastKeyViaVar'
 end 'Map'
 
 function main() returns ExitCode
-	let texts = TextCountMap.create()
+	var texts = TextCountMap.create()
 	texts.upsert("key {40 + 2} long enough for a heap record", value: 1)
 	let s = texts.lastKeyViaVar("fallback {40 + 2} long enough for a heap record")
 	print("{s} {s.byteLength()} {texts.contains(s)}\n")
-
-	let tags = TagCountMap.create()
+	var tags = TagCountMap.create()
 	tags.upsert(Tag.create("tag {40 + 2} long enough for a heap record", n: 7), value: 1)
 	let t = tags.lastKeyViaVar(Tag.create("fallback {40 + 2} long enough for a heap record", n: 9))
 	print("{t.name} {t.n} {tags.contains(t)}\n")
-
-	let tallies = TallyCountMap.create()
+	var tallies = TallyCountMap.create()
 	tallies.upsert(5, value: 1)
 	let c = tallies.lastKeyViaVar(3)
 	print("{c} {tallies.contains(c)}\n")
@@ -106,7 +106,7 @@ type Tag implements Hashable, Equatable
 	export let n as Count
 
 	static function create(name String, n Count) returns Tag
-		return Tag{name: name, n: n}
+		return Tag{name: name.clone(), n: n}
 	end 'create'
 
 	function hash() returns HashValue
@@ -119,31 +119,31 @@ type Tag implements Hashable, Equatable
 end 'Tag'
 
 typealias TextSet = Set with String
+
 typealias TagSet = Set with Tag
+
 typealias TallySet = Set with Count
 
 extension Set
-	function lastViaVar(fallback Element) returns Element
-		var chosen = fallback
+	function lastViaVar(fallback Element) returns Element where Element implements Copyable
+		var chosen = fallback.clone()
 		for element in self 'eachElement'
-			chosen = element
+			chosen = element.clone()
 		end 'eachElement'
 		return chosen
 	end 'lastViaVar'
 end 'Set'
 
 function main() returns ExitCode
-	let texts = TextSet.create()
+	var texts = TextSet.create()
 	texts.insert("element {40 + 2} long enough for a heap record")
 	let s = texts.lastViaVar("fallback {40 + 2} long enough for a heap record")
 	print("{s} {s.byteLength()} {texts.contains(s)}\n")
-
-	let tags = TagSet.create()
+	var tags = TagSet.create()
 	tags.insert(Tag.create("tag {40 + 2} long enough for a heap record", n: 7))
 	let t = tags.lastViaVar(Tag.create("fallback {40 + 2} long enough for a heap record", n: 9))
 	print("{t.name} {t.n} {tags.contains(t)}\n")
-
-	let tallies = TallySet.create()
+	var tallies = TallySet.create()
 	tallies.insert(5)
 	let c = tallies.lastViaVar(3)
 	print("{c} {tallies.contains(c)}\n")
@@ -169,7 +169,7 @@ type Tag implements Hashable, Equatable
 	export let n as Count
 
 	static function create(name String, n Count) returns Tag
-		return Tag{name: name, n: n}
+		return Tag{name: name.clone(), n: n}
 	end 'create'
 
 	function hash() returns HashValue
@@ -182,32 +182,32 @@ type Tag implements Hashable, Equatable
 end 'Tag'
 
 typealias TextCountMap = Map with (String, Count)
+
 typealias TagCountMap = Map with (Tag, Count)
+
 typealias TallyCountMap = Map with (Count, Count)
 
 extension Map
-	function lastKeyViaEntry(fallback Key) returns Key
-		var chosen = fallback
+	function lastKeyViaEntry(fallback Key) returns Key where Key implements Copyable
+		var chosen = fallback.clone()
 		for entry in self 'eachEntry'
 			let (key, _) = entry
-			chosen = key
+			chosen = key.clone()
 		end 'eachEntry'
 		return chosen
 	end 'lastKeyViaEntry'
 end 'Map'
 
 function main() returns ExitCode
-	let texts = TextCountMap.create()
+	var texts = TextCountMap.create()
 	texts.upsert("key {40 + 2} long enough for a heap record", value: 1)
 	let s = texts.lastKeyViaEntry("fallback {40 + 2} long enough for a heap record")
 	print("{s} {s.byteLength()} {texts.contains(s)}\n")
-
-	let tags = TagCountMap.create()
+	var tags = TagCountMap.create()
 	tags.upsert(Tag.create("tag {40 + 2} long enough for a heap record", n: 7), value: 1)
 	let t = tags.lastKeyViaEntry(Tag.create("fallback {40 + 2} long enough for a heap record", n: 9))
 	print("{t.name} {t.n} {tags.contains(t)}\n")
-
-	let tallies = TallyCountMap.create()
+	var tallies = TallyCountMap.create()
 	tallies.upsert(5, value: 1)
 	let c = tallies.lastKeyViaEntry(3)
 	print("{c} {tallies.contains(c)}\n")
@@ -233,23 +233,23 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function fresh() returns Item
-		return self.stored
+	function fresh() returns Item where Item implements Copyable
+		return self.stored.clone()
 	end 'fresh'
 
-	function ifAssignOwned(fallback Item, flag bool) returns Item
-		var chosen = fallback
+	function ifAssignOwned(fallback Item, flag bool) returns Item where Item implements Copyable
+		var chosen = fallback.clone()
 		if flag 'taken'
 			chosen = self.fresh()
 		end 'taken'
@@ -258,20 +258,20 @@ type Box uses Item
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
 	let texts = TextBox.create("stored {40 + 2} long enough for a heap record")
 	print("{texts.ifAssignOwned("fallback {40 + 2} long enough for a heap record", flag: true)}\n")
 	print("{texts.ifAssignOwned("fallback {40 + 2} long enough for a heap record", flag: false)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("stored {40 + 2} long enough for a heap record", n: 1))
 	let taken = pebbles.ifAssignOwned(Pebble.create("fallback {40 + 2} long enough for a heap record", n: 2), flag: true)
 	print("{taken.name} {taken.n}\n")
 	let kept = pebbles.ifAssignOwned(Pebble.create("fallback {40 + 2} long enough for a heap record", n: 2), flag: false)
 	print("{kept.name} {kept.n}\n")
-
 	let tallies = TallyBox.create(10)
 	print("{tallies.ifAssignOwned(20, flag: true)}\n")
 	print("{tallies.ifAssignOwned(20, flag: false)}\n")
@@ -300,45 +300,45 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function fresh() returns Item
-		return self.stored
+	function fresh() returns Item where Item implements Copyable
+		return self.stored.clone()
 	end 'fresh'
 
-	function bornOwnedThenIf(fallback Item, flag bool) returns Item
+	function bornOwnedThenIf(fallback Item, flag bool) returns Item where Item implements Copyable
 		var chosen = self.fresh()
 		if flag 'taken'
-			chosen = fallback
+			chosen = fallback.clone()
 		end 'taken'
 		return chosen
 	end 'bornOwnedThenIf'
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
 	let texts = TextBox.create("stored {40 + 2} long enough for a heap record")
 	print("{texts.bornOwnedThenIf("fallback {40 + 2} long enough for a heap record", flag: true)}\n")
 	print("{texts.bornOwnedThenIf("fallback {40 + 2} long enough for a heap record", flag: false)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("stored {40 + 2} long enough for a heap record", n: 1))
 	let taken = pebbles.bornOwnedThenIf(Pebble.create("fallback {40 + 2} long enough for a heap record", n: 2), flag: true)
 	print("{taken.name} {taken.n}\n")
 	let kept = pebbles.bornOwnedThenIf(Pebble.create("fallback {40 + 2} long enough for a heap record", n: 2), flag: false)
 	print("{kept.name} {kept.n}\n")
-
 	let tallies = TallyBox.create(10)
 	print("{tallies.bornOwnedThenIf(20, flag: true)}\n")
 	print("{tallies.bornOwnedThenIf(20, flag: false)}\n")
@@ -367,7 +367,7 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
@@ -379,10 +379,10 @@ type Bag uses Item
 		return Self{items: ItemArray.create(0)}
 	end 'create'
 
-	function addThenSwap(item Item, other Item) returns Item
-		var kept = item
-		items.push(item)
-		kept = other
+	function addThenSwap(mutates self, item Item, other Item) returns Item where Item implements Copyable
+		var kept = item.clone()
+		items.push(item.clone())
+		kept = other.clone()
 		return kept
 	end 'addThenSwap'
 
@@ -390,26 +390,26 @@ type Bag uses Item
 		return items.count()
 	end 'size'
 
-	function first() returns Item
-		return try items.get(0) otherwise panic("empty")
+	function first() returns Item where Item implements Copyable
+		return try items.get(0).clone() otherwise panic("empty")
 	end 'first'
 end 'Bag'
 
 typealias TextBag = Bag with String
+
 typealias PebbleBag = Bag with Pebble
+
 typealias TallyBag = Bag with Count
 
 function main() returns ExitCode
-	let texts = TextBag.create()
+	var texts = TextBag.create()
 	let s = texts.addThenSwap("item {40 + 2} long enough for a heap record", other: "other {40 + 2} long enough for a heap record")
 	print("{s} {texts.size()} {texts.first()}\n")
-
-	let pebbles = PebbleBag.create()
+	var pebbles = PebbleBag.create()
 	let p = pebbles.addThenSwap(Pebble.create("item {40 + 2} long enough for a heap record", n: 1), other: Pebble.create("other {40 + 2} long enough for a heap record", n: 2))
 	let q = pebbles.first()
 	print("{p.name} {p.n} {pebbles.size()} {q.name} {q.n}\n")
-
-	let tallies = TallyBag.create()
+	var tallies = TallyBag.create()
 	let c = tallies.addThenSwap(11, other: 22)
 	print("{c} {tallies.size()} {tallies.first()}\n")
 	return 0
@@ -434,7 +434,7 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
@@ -442,17 +442,19 @@ type Holder uses Item
 	var held as Item
 	var echoed as Item
 
-	static function create(item Item, other Item, swap bool) returns Self
-		var copy = item
+	static function create(item Item, other Item, swap bool) returns Self where Item implements Copyable
+		var copy = item.clone()
 		if swap 'maybeSwap'
-			copy = other
+			copy = other.clone()
 		end 'maybeSwap'
-		return Self{held: item, echoed: copy}
+		return Self{held: item.clone(), echoed: copy}
 	end 'create'
 end 'Holder'
 
 typealias TextHolder = Holder with String
+
 typealias PebbleHolder = Holder with Pebble
+
 typealias TallyHolder = Holder with Count
 
 function main() returns ExitCode
@@ -460,12 +462,10 @@ function main() returns ExitCode
 	print("{keptText.held} {keptText.echoed}\n")
 	let swappedText = TextHolder.create("item {40 + 2} long enough for a heap record", other: "other {40 + 2} long enough for a heap record", swap: true)
 	print("{swappedText.held} {swappedText.echoed}\n")
-
 	let keptPebble = PebbleHolder.create(Pebble.create("item {40 + 2} long enough for a heap record", n: 1), other: Pebble.create("other {40 + 2} long enough for a heap record", n: 2), swap: false)
 	print("{keptPebble.held.name} {keptPebble.held.n} {keptPebble.echoed.name} {keptPebble.echoed.n}\n")
 	let swappedPebble = PebbleHolder.create(Pebble.create("item {40 + 2} long enough for a heap record", n: 1), other: Pebble.create("other {40 + 2} long enough for a heap record", n: 2), swap: true)
 	print("{swappedPebble.held.name} {swappedPebble.held.n} {swappedPebble.echoed.name} {swappedPebble.echoed.n}\n")
-
 	let keptTally = TallyHolder.create(11, other: 22, swap: false)
 	print("{keptTally.held} {keptTally.echoed}\n")
 	let swappedTally = TallyHolder.create(11, other: 22, swap: true)
@@ -488,9 +488,12 @@ item 42 long enough for a heap record 1 other 42 long enough for a heap record 2
 ### A kept promise feed stored twice is moved
 
 <!-- test: error.kept-promise-feed-stored-twice-is-moved -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Binding `item` to `var copy` moves the promise, so storing `item` into a field as well reads it after the move, and the green thread's single owner rule refuses it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Holder uses Item
@@ -533,41 +536,41 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function pick(v Item, which Count) returns Item
+	function pick(v Item, which Count) returns Item where Item implements Copyable
 		let chosen = match which 'arm'
-			0 gives Self.create(v).stored
-			default gives self.stored
+			0 gives Self.create(v).stored.clone()
+			default gives self.stored.clone()
 		end 'arm'
 		return chosen
 	end 'pick'
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
 	let texts = TextBox.create("held {40 + 2} long enough for a heap record")
 	print("{texts.pick("picked {40 + 2} long enough for a heap record", which: 0)}\n")
 	print("{texts.pick("unused {40 + 2} long enough for a heap record", which: 1)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("held {40 + 2} long enough for a heap record", n: 1))
 	let first = pebbles.pick(Pebble.create("picked {40 + 2} long enough for a heap record", n: 2), which: 0)
 	let second = pebbles.pick(Pebble.create("unused {40 + 2} long enough for a heap record", n: 3), which: 1)
 	print("{first.name} {first.n}\n")
 	print("{second.name} {second.n}\n")
-
 	let tallies = TallyBox.create(5)
 	print("{tallies.pick(7, which: 0)}\n")
 	print("{tallies.pick(8, which: 1)}\n")
@@ -596,15 +599,15 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Cell uses T
 	var value as T
 
-	static function create(value T) returns Self
-		return Self{value: value}
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 end 'Cell'
 
@@ -612,34 +615,34 @@ type Box uses Item
 	typealias ItemCell = Cell with Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function pick(v Item, which Count) returns Item
+	function pick(v Item, which Count) returns Item where Item implements Copyable
 		let chosen = match which 'arm'
-			0 gives ItemCell.create(v).value
-			default gives self.stored
+			0 gives ItemCell.create(v).value.clone()
+			default gives self.stored.clone()
 		end 'arm'
 		return chosen
 	end 'pick'
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
 	let texts = TextBox.create("held {40 + 2} long enough for a heap record")
 	print("{texts.pick("picked {40 + 2} long enough for a heap record", which: 0)}\n")
 	print("{texts.pick("unused {40 + 2} long enough for a heap record", which: 1)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("held {40 + 2} long enough for a heap record", n: 1))
 	let first = pebbles.pick(Pebble.create("picked {40 + 2} long enough for a heap record", n: 2), which: 0)
 	let second = pebbles.pick(Pebble.create("unused {40 + 2} long enough for a heap record", n: 3), which: 1)
 	print("{first.name} {first.n}\n")
 	print("{second.name} {second.n}\n")
-
 	let tallies = TallyBox.create(5)
 	print("{tallies.pick(7, which: 0)}\n")
 	print("{tallies.pick(8, which: 1)}\n")
@@ -668,38 +671,38 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function pick(v Item, which Count) returns Item
-		let chosen = Self.create(v).stored if which == 0 else self.stored
+	function pick(v Item, which Count) returns Item where Item implements Copyable
+		let chosen = Self.create(v).stored.clone() if which == 0 else self.stored.clone()
 		return chosen
 	end 'pick'
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
 	let texts = TextBox.create("held {40 + 2} long enough for a heap record")
 	print("{texts.pick("picked {40 + 2} long enough for a heap record", which: 0)}\n")
 	print("{texts.pick("unused {40 + 2} long enough for a heap record", which: 1)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("held {40 + 2} long enough for a heap record", n: 1))
 	let first = pebbles.pick(Pebble.create("picked {40 + 2} long enough for a heap record", n: 2), which: 0)
 	let second = pebbles.pick(Pebble.create("unused {40 + 2} long enough for a heap record", n: 3), which: 1)
 	print("{first.name} {first.n}\n")
 	print("{second.name} {second.n}\n")
-
 	let tallies = TallyBox.create(5)
 	print("{tallies.pick(7, which: 0)}\n")
 	print("{tallies.pick(8, which: 1)}\n")
@@ -728,24 +731,24 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function fresh() returns Item
-		return self.stored
+	function fresh() returns Item where Item implements Copyable
+		return self.stored.clone()
 	end 'fresh'
 
-	function pick(v Item, which Count) returns Item
+	function pick(v Item, which Count) returns Item where Item implements Copyable
 		let chosen = match which 'arm'
-			0 gives v
+			0 gives v.clone()
 			default gives self.fresh()
 		end 'arm'
 		return chosen
@@ -753,20 +756,20 @@ type Box uses Item
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
 	let texts = TextBox.create("held {40 + 2} long enough for a heap record")
 	print("{texts.pick("picked {40 + 2} long enough for a heap record", which: 0)}\n")
 	print("{texts.pick("unused {40 + 2} long enough for a heap record", which: 1)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("held {40 + 2} long enough for a heap record", n: 1))
 	let first = pebbles.pick(Pebble.create("picked {40 + 2} long enough for a heap record", n: 2), which: 0)
 	let second = pebbles.pick(Pebble.create("unused {40 + 2} long enough for a heap record", n: 3), which: 1)
 	print("{first.name} {first.n}\n")
 	print("{second.name} {second.n}\n")
-
 	let tallies = TallyBox.create(5)
 	print("{tallies.pick(7, which: 0)}\n")
 	print("{tallies.pick(8, which: 1)}\n")
@@ -795,29 +798,31 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function pick(v Item, w Item, which Count) returns Item
+	function pick(v Item, w Item, which Count) returns Item where Item implements Copyable
 		let chosen = match which 'arm'
-			0 gives v
-			1 gives self.stored
-			default gives w
+			0 gives v.clone()
+			1 gives self.stored.clone()
+			default gives w.clone()
 		end 'arm'
 		return chosen
 	end 'pick'
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
@@ -825,7 +830,6 @@ function main() returns ExitCode
 	print("{texts.pick("first {40 + 2} long enough for a heap record", w: "second {40 + 2} long enough for a heap record", which: 0)}\n")
 	print("{texts.pick("first {40 + 2} long enough for a heap record", w: "second {40 + 2} long enough for a heap record", which: 1)}\n")
 	print("{texts.pick("first {40 + 2} long enough for a heap record", w: "second {40 + 2} long enough for a heap record", which: 2)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("held {40 + 2} long enough for a heap record", n: 1))
 	let a = pebbles.pick(Pebble.create("first {40 + 2} long enough for a heap record", n: 2), w: Pebble.create("second {40 + 2} long enough for a heap record", n: 3), which: 0)
 	let b = pebbles.pick(Pebble.create("first {40 + 2} long enough for a heap record", n: 2), w: Pebble.create("second {40 + 2} long enough for a heap record", n: 3), which: 1)
@@ -833,7 +837,6 @@ function main() returns ExitCode
 	print("{a.name} {a.n}\n")
 	print("{b.name} {b.n}\n")
 	print("{c.name} {c.n}\n")
-
 	let tallies = TallyBox.create(5)
 	print("{tallies.pick(7, w: 8, which: 0)}\n")
 	print("{tallies.pick(7, w: 8, which: 1)}\n")
@@ -864,14 +867,14 @@ The arms of the `match` give only a parameter and a field of `self`, so no recor
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function pick(v Item, which Count) returns Item
+	function pick(v Item, which Count) returns Item where Item implements Copyable
 		let chosen = match which 'arm'
-			0 gives v
-			default gives self.stored
+			0 gives v.clone()
+			default gives self.stored.clone()
 		end 'arm'
 		return chosen
 	end 'pick'
@@ -884,10 +887,10 @@ function main() returns ExitCode
 	var total = tallies.pick(0, which: 0)
 	let before = HeapStats.allocationsMade()
 	for round in 0 upto 100 'eachRound'
-		total = total + tallies.pick(round, which: round mod 2)
+		total = try total + tallies.pick(round, which: round mod 2) otherwise panic("out of range")
 	end 'eachRound'
 	let after = HeapStats.allocationsMade()
-	let delta = after - before
+	let delta = try after - before otherwise panic("out of range")
 	print("{total} {delta}\n")
 	return 0
 end 'main'
@@ -907,17 +910,17 @@ One arm gives a borrowed parameter and its sibling an owned `self.fresh()` resul
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function fresh() returns Item
-		return self.stored
+	function fresh() returns Item where Item implements Copyable
+		return self.stored.clone()
 	end 'fresh'
 
-	function pick(v Item, which Count) returns Item
+	function pick(v Item, which Count) returns Item where Item implements Copyable
 		let chosen = match which 'arm'
-			0 gives v
+			0 gives v.clone()
 			default gives self.fresh()
 		end 'arm'
 		return chosen
@@ -931,10 +934,10 @@ function main() returns ExitCode
 	var total = tallies.pick(0, which: 0)
 	let before = HeapStats.allocationsMade()
 	for round in 0 upto 100 'eachRound'
-		total = total + tallies.pick(round, which: round mod 2)
+		total = try total + tallies.pick(round, which: round mod 2) otherwise panic("out of range")
 	end 'eachRound'
 	let after = HeapStats.allocationsMade()
-	let delta = after - before
+	let delta = try after - before otherwise panic("out of range")
 	print("{total} {delta}\n")
 	return 0
 end 'main'
@@ -956,7 +959,7 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
@@ -967,35 +970,34 @@ type Slot uses Item
 		return Self{}
 	end 'create'
 
-	function rebind(first Item, second Item) returns Count
-		var held = first
-		held = second
-		_ = held
-		self.swaps = self.swaps + 1
+	function rebind(mutates self, first Item, second Item) returns Count where Item implements Copyable
+		var held = first.clone()
+		held = second.clone()
+		self.swaps = try self.swaps + 1 otherwise panic("out of range")
 		return self.swaps
 	end 'rebind'
 end 'Slot'
 
 typealias TextSlot = Slot with String
+
 typealias PebbleSlot = Slot with Pebble
+
 typealias TallySlot = Slot with Count
 
 function main() returns ExitCode
-	let texts = TextSlot.create()
+	var texts = TextSlot.create()
 	var textSwaps = 0 as Count
 	for round in 0 upto 4 'eachTextRound'
 		textSwaps = texts.rebind("first {round} long enough for a heap record", second: "second {round} long enough for a heap record")
 	end 'eachTextRound'
 	print("{textSwaps}\n")
-
-	let pebbles = PebbleSlot.create()
+	var pebbles = PebbleSlot.create()
 	var pebbleSwaps = 0 as Count
 	for round in 0 upto 4 'eachPebbleRound'
 		pebbleSwaps = pebbles.rebind(Pebble.create("first {round} long enough for a heap record", n: 1), second: Pebble.create("second {round} long enough for a heap record", n: 2))
 	end 'eachPebbleRound'
 	print("{pebbleSwaps}\n")
-
-	let tallies = TallySlot.create()
+	var tallies = TallySlot.create()
 	var tallySwaps = 0 as Count
 	for round in 0 upto 4 'eachTallyRound'
 		tallySwaps = tallies.rebind(round, second: round + 10)
@@ -1022,15 +1024,15 @@ type Slot uses Item
 	var latest as Item
 	var swaps = 0 as Count
 
-	static function create(start Item) returns Self
-		return Self{latest: start}
+	static function create(start Item) returns Self where Item implements Copyable
+		return Self{latest: start.clone()}
 	end 'create'
 
-	function rebind(first Item, second Item) returns Count
-		var held = first
-		held = second
+	function rebind(mutates self, first Item, second Item) returns Count where Item implements Copyable
+		var held = first.clone()
+		held = second.clone()
 		self.latest = held
-		self.swaps = self.swaps + 1
+		self.swaps = try self.swaps + 1 otherwise panic("out of range")
 		return self.swaps
 	end 'rebind'
 end 'Slot'
@@ -1038,7 +1040,7 @@ end 'Slot'
 typealias TallySlot = Slot with Count
 
 function main() returns ExitCode
-	let tallies = TallySlot.create(0)
+	var tallies = TallySlot.create(0)
 	_ = tallies.rebind(1, second: 2)
 	let before = HeapStats.allocationsMade()
 	var swaps = 0 as Count
@@ -1046,7 +1048,7 @@ function main() returns ExitCode
 		swaps = tallies.rebind(round, second: round + 1)
 	end 'eachRound'
 	let after = HeapStats.allocationsMade()
-	let delta = after - before
+	let delta = try after - before otherwise panic("out of range")
 	print("{swaps} {delta}\n")
 	return 0
 end 'main'
@@ -1068,29 +1070,29 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
 type Chooser uses Item
 	var spare as Item
 
-	static function create(spare Item) returns Self
-		return Self{spare: spare}
+	static function create(spare Item) returns Self where Item implements Copyable
+		return Self{spare: spare.clone()}
 	end 'create'
 
-	function fresh() returns Item
-		return self.spare
+	function fresh() returns Item where Item implements Copyable
+		return self.spare.clone()
 	end 'fresh'
 
-	function choose(first Item, other Item, rounds Count) returns Item
-		var chosen = first
+	function choose(first Item, other Item, rounds Count) returns Item where Item implements Copyable
+		var chosen = first.clone()
 		var trip = 0 as Count
 		while trip < rounds 'trips'
 			if trip mod 2 == 0 'even'
 				chosen = self.fresh()
 			end 'even' else 'odd'
-				chosen = other
+				chosen = other.clone()
 			end 'odd'
 			trip = trip + 1
 		end 'trips'
@@ -1099,20 +1101,20 @@ type Chooser uses Item
 end 'Chooser'
 
 typealias TextChooser = Chooser with String
+
 typealias PebbleChooser = Chooser with Pebble
+
 typealias TallyChooser = Chooser with Count
 
 function main() returns ExitCode
 	let texts = TextChooser.create("spare text long enough for a heap record")
 	print("{texts.choose("first text long enough for a heap record", other: "other text long enough for a heap record", rounds: 3)}\n")
 	print("{texts.choose("first text long enough for a heap record", other: "other text long enough for a heap record", rounds: 4)}\n")
-
 	let pebbles = PebbleChooser.create(Pebble.create("spare pebble long enough for a heap record", n: 7))
 	let threeTrips = pebbles.choose(Pebble.create("first pebble long enough for a heap record", n: 1), other: Pebble.create("other pebble long enough for a heap record", n: 2), rounds: 3)
 	print("{threeTrips.name} {threeTrips.n}\n")
 	let fourTrips = pebbles.choose(Pebble.create("first pebble long enough for a heap record", n: 1), other: Pebble.create("other pebble long enough for a heap record", n: 2), rounds: 4)
 	print("{fourTrips.name} {fourTrips.n}\n")
-
 	let tallies = TallyChooser.create(7)
 	print("{tallies.choose(1, other: 2, rounds: 3)}\n")
 	print("{tallies.choose(1, other: 2, rounds: 4)}\n")
@@ -1141,7 +1143,7 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
@@ -1159,7 +1161,7 @@ type TickCursor
 		return self.left
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.left <= 1 'atEnd'
 			throw IterationError.exhausted
 		end 'atEnd'
@@ -1182,16 +1184,16 @@ end 'Ticker'
 type Box uses Item
 	var stored as Item
 
-	static function create(stored Item) returns Self
-		return Self{stored: stored}
+	static function create(stored Item) returns Self where Item implements Copyable
+		return Self{stored: stored.clone()}
 	end 'create'
 
-	function fresh() returns Item
-		return self.stored
+	function fresh() returns Item where Item implements Copyable
+		return self.stored.clone()
 	end 'fresh'
 
-	function pick(fallback Item, n Count) returns Item
-		var chosen = fallback
+	function pick(fallback Item, n Count) returns Item where Item implements Copyable
+		var chosen = fallback.clone()
 		for _ in Ticker.create(n) 'trip'
 			chosen = self.fresh()
 		end 'trip'
@@ -1200,20 +1202,20 @@ type Box uses Item
 end 'Box'
 
 typealias TextBox = Box with String
+
 typealias PebbleBox = Box with Pebble
+
 typealias TallyBox = Box with Count
 
 function main() returns ExitCode
 	let texts = TextBox.create("stored text long enough for a heap record")
 	print("{texts.pick("fallback {40 + 2} long enough for a heap record", n: 0)}\n")
 	print("{texts.pick("fallback {40 + 2} long enough for a heap record", n: 2)}\n")
-
 	let pebbles = PebbleBox.create(Pebble.create("stored pebble long enough for a heap record", n: 7))
 	let none = pebbles.pick(Pebble.create("fallback pebble long enough for a heap record", n: 1), n: 0)
 	print("{none.name} {none.n}\n")
 	let some = pebbles.pick(Pebble.create("fallback pebble long enough for a heap record", n: 1), n: 2)
 	print("{some.name} {some.n}\n")
-
 	let tallies = TallyBox.create(7)
 	print("{tallies.pick(1, n: 0)}\n")
 	print("{tallies.pick(1, n: 2)}\n")
@@ -1242,7 +1244,7 @@ type Pebble
 	export let n as Count
 
 	static function create(name String, n Count) returns Pebble
-		return Pebble{name: name, n: n}
+		return Pebble{name: name.clone(), n: n}
 	end 'create'
 end 'Pebble'
 
@@ -1259,22 +1261,21 @@ end 'check'
 type Chooser uses Item
 	var spare as Item
 
-	static function create(spare Item) returns Self
-		return Self{spare: spare}
+	static function create(spare Item) returns Self where Item implements Copyable
+		return Self{spare: spare.clone()}
 	end 'create'
 
-	function fresh() returns Item
-		return self.spare
+	function fresh() returns Item where Item implements Copyable
+		return self.spare.clone()
 	end 'fresh'
 
-	function attempt(first Item, other Item, step Count) returns Item
-		var chosen = first
+	function attempt(first Item, other Item, step Count) returns Item where Item implements Copyable
+		var chosen = first.clone()
 		try 'work'
 			chosen = self.fresh()
 			check(step)
-			chosen = other
-		end 'work'
-		otherwise (e) 'handler'
+			chosen = other.clone()
+		end 'work' otherwise (e) 'handler'
 			match e 'kind'
 				refused then print("refused\n")
 			end 'kind'
@@ -1284,20 +1285,20 @@ type Chooser uses Item
 end 'Chooser'
 
 typealias TextChooser = Chooser with String
+
 typealias PebbleChooser = Chooser with Pebble
+
 typealias TallyChooser = Chooser with Count
 
 function main() returns ExitCode
 	let texts = TextChooser.create("spare text long enough for a heap record")
 	print("{texts.attempt("first text long enough for a heap record", other: "other text long enough for a heap record", step: 1)}\n")
 	print("{texts.attempt("first text long enough for a heap record", other: "other text long enough for a heap record", step: 2)}\n")
-
 	let pebbles = PebbleChooser.create(Pebble.create("spare pebble long enough for a heap record", n: 7))
 	let passed = pebbles.attempt(Pebble.create("first pebble long enough for a heap record", n: 1), other: Pebble.create("other pebble long enough for a heap record", n: 2), step: 1)
 	print("{passed.name} {passed.n}\n")
 	let refused = pebbles.attempt(Pebble.create("first pebble long enough for a heap record", n: 1), other: Pebble.create("other pebble long enough for a heap record", n: 2), step: 2)
 	print("{refused.name} {refused.n}\n")
-
 	let tallies = TallyChooser.create(7)
 	print("{tallies.attempt(1, other: 2, step: 1)}\n")
 	print("{tallies.attempt(1, other: 2, step: 2)}\n")
@@ -1324,16 +1325,17 @@ refused
 The body is checked once for an unbounded `Item` that may own, so reading `a` after `var b = a` is E3102 even when the only instantiation is a scalar.
 
 <!-- test: error.a-var-bound-from-an-owned-var-is-moved -->
+<!-- positions: moved -->
 ```maxon
 type Holder uses Item
 	var latest as Item
 
-	static function create(start Item) returns Self
-		return Self{latest: start}
+	static function create(start Item) returns Self where Item implements Copyable
+		return Self{latest: start.clone()}
 	end 'create'
 
-	function rebind(first Item) returns Item
-		var a = first
+	function rebind(mutates self, first Item) returns Item where Item implements Copyable
+		var a = first.clone()
 		var b = a
 		self.latest = b
 		return a
@@ -1343,7 +1345,7 @@ end 'Holder'
 typealias CountHolder = Holder with Count
 
 function main() returns ExitCode
-	let holder = CountHolder.create(1)
+	var holder = CountHolder.create(1)
 	_ = holder.rebind(2)
 	return 0
 end 'main'
@@ -1357,16 +1359,17 @@ error E3102: <fragment>:13:10: use of moved value 'a': its ownership moved to an
 Reading `a` after `let b = a` is E3102 in the body even when the only instantiation is a scalar.
 
 <!-- test: error.a-let-bound-from-an-owned-var-is-moved -->
+<!-- positions: moved -->
 ```maxon
 type Holder uses Item
 	var latest as Item
 
-	static function create(start Item) returns Self
-		return Self{latest: start}
+	static function create(start Item) returns Self where Item implements Copyable
+		return Self{latest: start.clone()}
 	end 'create'
 
-	function rebind(first Item) returns Item
-		var a = first
+	function rebind(mutates self, first Item) returns Item where Item implements Copyable
+		var a = first.clone()
 		let b = a
 		self.latest = b
 		return a
@@ -1376,7 +1379,7 @@ end 'Holder'
 typealias CountHolder = Holder with Count
 
 function main() returns ExitCode
-	let holder = CountHolder.create(1)
+	var holder = CountHolder.create(1)
 	_ = holder.rebind(2)
 	return 0
 end 'main'
@@ -1390,17 +1393,18 @@ error E3102: <fragment>:13:10: use of moved value 'a': its ownership moved to an
 Reading `a` after `b = a` is E3102 in the body even when the only instantiation is a scalar.
 
 <!-- test: error.an-owned-var-assigned-to-another-var-is-moved -->
+<!-- positions: moved -->
 ```maxon
 type Holder uses Item
 	var latest as Item
 
-	static function create(start Item) returns Self
-		return Self{latest: start}
+	static function create(start Item) returns Self where Item implements Copyable
+		return Self{latest: start.clone()}
 	end 'create'
 
-	function rebind(first Item, second Item) returns Item
-		var a = first
-		var b = second
+	function rebind(mutates self, first Item, second Item) returns Item where Item implements Copyable
+		var a = first.clone()
+		var b = second.clone()
 		b = a
 		self.latest = b
 		return a
@@ -1410,7 +1414,7 @@ end 'Holder'
 typealias CountHolder = Holder with Count
 
 function main() returns ExitCode
-	let holder = CountHolder.create(1)
+	var holder = CountHolder.create(1)
 	_ = holder.rebind(2, second: 3)
 	return 0
 end 'main'

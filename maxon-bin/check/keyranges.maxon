@@ -1,0 +1,210 @@
+// A run of a table's keys, `KeyRange with K`, is two words, its start and its end, which the range analysis follows as the
+// fields of the place that holds it: keys() relates its end to the table's count, so a for over the run gives keys below
+// the count, and a run stored in a place keeps that relation while the table only grows (README, "Tables").
+
+// KeyRun is what is known of the run an expression gives: its start and its end, each a place moved by a constant where the
+// analysis follows one, or none.
+type KeyRun
+	export var start as Option with Offset
+	export var endExclusive as Option with Offset
+	// startsAtZero is whether the run starts at the table's first key, as keys() does.
+	export var startsAtZero as bool
+
+	static function unknown() returns KeyRun
+		return KeyRun{start: Option.none, endExclusive: Option.none, startsAtZero: false}
+	end 'unknown'
+end 'KeyRun'
+
+// isKeyRun is whether the type t is a run of keys.
+function isKeyRun(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: ast.contentType(ms.types, reads: p.types, t: t))
+end 'isKeyRun'
+
+// keyRunOf is what is known of the run the expression e gives: a call of a table's keys() on a table the analysis follows,
+// whose end is the table's count or the argument it names, or a place that holds a run, whose fields are its start and its
+// end.
+function keyRunOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns KeyRun
+	var run = KeyRun.unknown()
+	if ms.tree().kindOf(e) == ast.NodeKind.callExpr 'call'
+		var slot as Count
+		if not r.typing.calls.find(e as Count, slot: slot) then return run
+		let info = r.typing.calls.valueAt(slot).clone()
+		let op = info.intrinsic
+		if op != ast.Intrinsic.intrTableKeys and op != ast.Intrinsic.intrTableKeysFrom and op != ast.Intrinsic.intrTableKeysBetween then return run
+		let callee = ast.callExprCallee(ms.tree(), id: e)
+		if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return run
+		if op == ast.Intrinsic.intrTableKeys 'whole'
+			run.startsAtZero = true
+		end 'whole' else 'from'
+			run.start = rangeOffsetOf(r, p: p, ms: ms, e: argumentAt(info, i: 0))
+		end 'from'
+		if op == ast.Intrinsic.intrTableKeysBetween 'between'
+			run.endExclusive = rangeOffsetOf(r, p: p, ms: ms, e: argumentAt(info, i: 1))
+			return run
+		end 'between'
+		match consumes rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee)) 'table'
+			some(table) then run.endExclusive = Option.some(Offset.make(placeCount(table), node: e, by: ast.I128.zero(), exact: true))
+			none then break
+		end 'table'
+		return run
+	end 'call'
+	let stored = storedRunEnd(r, p: p, ms: ms, e: e)
+	let place = rangePlaceOf(r, p: p, ms: ms, e: e)
+	if place.isSome() 'place'
+		let at = place.unwrap()
+		run.start = runField(at, field: ast.keyRangeStartField, node: e)
+		run.endExclusive = runField(at, field: ast.keyRangeEndExclusiveField, node: e)
+	end 'place'
+	if stored.isSome() then run.endExclusive = stored
+	return run
+end 'keyRunOf'
+
+// runField is the field of a run held at the place at, as an offset by nothing, where the place is not too deep to follow.
+function runField(at Place, field Count, node ast.NodeID) returns Option with Offset
+	return match consumes placeField(at, field: field) 'field'
+		some(f) gives Option.some(Offset.make(f, node: node, by: ast.I128.zero(), exact: true))
+		none gives Option.none
+	end 'field'
+end 'runField'
+
+// rangeKeyLoop walks a for over a run of keys, which counts from the run's start up to its end, both read once where the
+// loop starts: in the body the variable lies below the end, and at or above the start, wherever the body leaves those
+// places where they were or only moves the end up and the start down, as a push moves a table's count.
+function rangeKeyLoop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+	let source = ast.forStmtFrom(ms.tree(), id: s)
+	_ = rangeEval(r, p: p, ms: ms, e: source)
+	let run = keyRunOf(r, p: p, ms: ms, e: source)
+	let times = rangeScaleTimes(r, trips: pastEveryWord())
+	rangeLoopTop(r, p: p, ms: ms, s: s)
+	let top = rangeKeep(r)
+	r.frames.push(RangeFrame.make(s))
+	let body = rangeKeyLoopBody(r, p: p, ms: ms, s: s, top: top, run: run)
+	r.st = body
+	rangeBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s))
+	let breaks = rangePopFrame(r)
+	r.st = r.states.joined(top, b: breaks)
+	rangeRestoreTimes(r, outer: times)
+end 'rangeKeyLoop'
+
+// rangeKeyLoopBody is the state in the body of a for over a run of keys, whose variable is a key from the run's start up to
+// one below its end.
+function rangeKeyLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, run KeyRun) returns Count
+	let local = match consumes nodeLocalOf(r, node: s) 'local'
+		some(id) gives id
+		none gives ast.noLocal
+	end 'local'
+	if local == ast.noLocal or isDead(r, s: top) then return top
+	let ty = r.typing.localAt(local as Count).ty
+	let body = r.states.copyOf(top)
+	let counter = Place.local(slotOf(r, local: local))
+	var v = typeSpan(ms.types, reads: p.types, t: ty)
+	match run.endExclusive 'endSpan'
+		some(o) then v = Span.make(v.lo.clone(), hi: ast.minI128(v.hi, b: rangeSpanAt(r, p: p, ms: ms, s: body, place: o.at, t: ty).hi.add(o.by).sub(ast.I128.one())))
+		none then break
+	end 'endSpan'
+	if v.isEmpty() 'never'
+		(try r.states.list.get(body) otherwise panic("ranges: no element {body} in list")).dead = true
+		return body
+	end 'never'
+	r.states.listAt(body).refine(counter, v: v)
+	match run.endExclusive 'bound'
+		some(bound) then rangeRelateBound(r, p: p, ms: ms, s: s, body: body, bound: bound, counter: counter)
+		none then break
+	end 'bound'
+	match run.start 'start'
+		some(start) then rangeRelateStart(r, p: p, ms: ms, s: s, body: body, start: start, counter: counter)
+		none then break
+	end 'start'
+	return body
+end 'rangeKeyLoopBody'
+
+// rangeAssignKeyRun gives a place the run that value gives, which the walk evaluated already: its start and its end are
+// where value's are, so a run of a table's keys stored in a place stays below the table's count while the table only grows.
+function rangeAssignKeyRun(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
+	let run = keyRunOf(r, p: p, ms: ms, e: value)
+	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
+	if isDead(r, s: r.st) then return
+	let start = placeField(place, field: ast.keyRangeStartField)
+	if start.isSome() 'start'
+		let at = start.unwrap()
+		let st = r.st
+		if run.startsAtZero then r.states.listAt(st).refine(at, v: Span.exactly(ast.I128.zero()))
+		if run.start.isSome() then relateStart(r, at: at, o: run.start.clone().unwrap(), place: place)
+	end 'start'
+	let past = placeField(place, field: ast.keyRangeEndExclusiveField)
+	if past.isSome() and run.endExclusive.isSome() then relateEnd(r, at: past.unwrap(), o: run.endExclusive.clone().unwrap(), place: place)
+end 'rangeAssignKeyRun'
+
+// relateEnd records that the end of a run just stored at place lies at most where the offset o is, which it was given: o's place
+// lies at least as far above it as o is moved down, which is what bounds the keys of a for over the run. Where o is exact and
+// names no part of the place, whose old value the store replaced.
+function relateEnd(mutates r Ranges, at Place, o Offset, place Place)
+	if not o.exact or place.changes(o.at) then return
+	let st = r.st
+	r.states.listAt(st).relate(o.at, lo: at, gap: o.by.neg())
+end 'relateEnd'
+
+// relateStart records that the start of a run just stored at place lies at least where the offset o is, which it was given.
+function relateStart(mutates r Ranges, at Place, o Offset, place Place)
+	if not o.exact or place.changes(o.at) then return
+	let st = r.st
+	r.states.listAt(st).relate(at, lo: o.at, gap: o.by)
+end 'relateStart'
+
+// unprovenRunText is the error of a run of a table's keys between two keys that the analysis does not know are in order and
+// at most the table's count.
+function unprovenRunText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, start ast.NodeID, endAt ast.NodeID) returns String
+	let table = placeText(t, e: receiver)
+	return "'{exprText(t, e: call)}' needs '{exprText(t, e: start)} <= {exprText(t, e: endAt)} <= {table}.count()', and the range analysis does not know it here: a run between two keys names only keys of the table where they are in order and the end is at most its count, as for an end that '{table}.push' or 'try {table}.check' gave; test 'if {exprText(t, e: start)} <= {exprText(t, e: endAt)}' first, or take 'keys(from: {exprText(t, e: start)})' up to the count"
+end 'unprovenRunText'
+
+// A side table, `SideTable with (K, V)`, holds an element for each key of the table it was made from: t.side(value) makes it
+// with the table's count, and extend(to: t) grows it to the count of t, so its count is at least the table's after either,
+// and a key below the table's count is below the side table's, which a get and a set need (README, "Tables").
+
+// isSideTable is whether the type t is a side table.
+function isSideTable(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)) == p.builtins.sideTableOrigin
+end 'isSideTable'
+
+// rangeAssignSide gives a place the side table that value gives, which the walk evaluated already: one that a table's side()
+// made has that table's count.
+function rangeAssignSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
+	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
+	if isDead(r, s: r.st) or ms.tree().kindOf(value) != ast.NodeKind.callExpr then return
+	var slot as Count
+	if not r.typing.calls.find(value as Count, slot: slot) or r.typing.calls.valueAt(slot).intrinsic != ast.Intrinsic.intrTableSide then return
+	let callee = ast.callExprCallee(ms.tree(), id: value)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return
+	let table = rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee))
+	if table.isSome() then relateCounts(r, side: place, table: table.unwrap())
+end 'rangeAssignSide'
+
+// rangeExtended records that the side table that a call of extend(to: table) changed has at least the table's count.
+function rangeExtended(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.NodeID, table ast.NodeID)
+	if isDead(r, s: r.st) then return
+	let at = rangePlaceOf(r, p: p, ms: ms, e: side)
+	let of = rangePlaceOf(r, p: p, ms: ms, e: table)
+	if at.isSome() and of.isSome() then relateCounts(r, side: at.unwrap(), table: of.unwrap())
+end 'rangeExtended'
+
+// relateCounts records that the side table at side has at least the count of the table at table, where neither holds the other.
+function relateCounts(mutates r Ranges, side Place, table Place)
+	if side.overlaps(table) then return
+	let st = r.st
+	r.states.listAt(st).relate(placeCount(side), lo: placeCount(table), gap: ast.I128.zero())
+end 'relateCounts'
+
+// unprovenSideText is the error of an access of a side table at a key that the analysis does not know is below its count.
+function unprovenSideText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, key ast.NodeID) returns String
+	let side = placeText(t, e: receiver)
+	return "'{exprText(t, e: call)}' needs '{exprText(t, e: key)}' below the count of '{side}', and the range analysis does not know it here: a side table holds an element for each key of the table it was made from, where its side() made it or 'extend(to:)' grew it after the table last grew, and in a function whose parameters hold it and one table of its key, which every call proves; grow it with '{side}.extend(to: table)' first"
+end 'unprovenSideText'
+
+// isGrowOnlyTable is whether the type t is a Table or a SideTable, which only grow: nothing shrinks either but its
+// replacement.
+function isGrowOnlyTable(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.builtinArray then return false
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	return origin == p.builtins.tableOrigin or origin == p.builtins.sideTableOrigin
+end 'isGrowOnlyTable'

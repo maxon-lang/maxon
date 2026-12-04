@@ -1,0 +1,76 @@
+public enum TlsClientAuthentication
+	none
+	request
+	require
+end 'TlsClientAuthentication'
+
+public type TlsServerConfig
+	public var protocols as TlsProtocolArray
+	public var cipherSuites as TlsCipherSuiteCodeArray
+	var groups as TlsGroupCodeArray
+	var signatureAlgorithms as TlsSignatureSchemeCodeArray
+	public var applicationProtocols as TlsProtocolNameArray
+	var chain as ByteArrays
+	var key as TlsPrivateKey
+	public var clientAuthentication as TlsClientAuthentication
+	var clientSignatureAlgorithms as TlsSignatureSchemeCodeArray
+	public var clientAuthorities as ByteArrays
+
+	export static function create(protocols TlsProtocolArray, cipherSuites TlsCipherSuiteCodeArray, groups TlsGroupCodeArray, signatureAlgorithms TlsSignatureSchemeCodeArray, applicationProtocols TlsProtocolNameArray, chain ByteArrays, key TlsPrivateKey, clientAuthentication TlsClientAuthentication, clientSignatureAlgorithms TlsSignatureSchemeCodeArray, clientAuthorities ByteArrays) returns TlsServerConfig
+		return Self{protocols: protocols.clone(), cipherSuites: cipherSuites.clone(), groups: groups.clone(), signatureAlgorithms: signatureAlgorithms.clone(), applicationProtocols: applicationProtocols.clone(), chain: chain.clone(), key: key.clone(), clientAuthentication: clientAuthentication, clientSignatureAlgorithms: clientSignatureAlgorithms.clone(), clientAuthorities: clientAuthorities.clone()}
+	end 'create'
+
+	public static function defaults(chain ByteArrays, key TlsPrivateKey) returns TlsServerConfig
+		return Self{protocols: TlsProtocolArray from [TlsProtocol.tls13, TlsProtocol.tls12], cipherSuites: tlsDefaultCipherSuites(), groups: tlsDefaultGroups.clone(), signatureAlgorithms: tlsServerDefaultSignatureAlgorithms.clone(), applicationProtocols: TlsProtocolNameArray.create(0), chain: chain.clone(), key: key.clone(), clientAuthentication: TlsClientAuthentication.none, clientSignatureAlgorithms: tlsServerDefaultSignatureAlgorithms.clone(), clientAuthorities: ByteArrays.create(0)}
+	end 'defaults'
+
+	function applicationProtocol(scan TlsExtensionScan) returns TlsAlpnChoice throws TlsHandshakeError
+		if applicationProtocols.isEmpty() or not scan.types.contains(TlsExtensionKind.applicationLayerProtocolNegotiation.code()) 'unnegotiated'
+			return TlsAlpnChoice.absent
+		end 'unnegotiated'
+		for name in applicationProtocols 'eachProtocol'
+			if scan.applicationProtocols.contains(name) then return TlsAlpnChoice.negotiated(name.clone())
+		end 'eachProtocol'
+		throw TlsHandshakeError.noApplicationProtocol
+	end 'applicationProtocol'
+
+	function preferredGroup(scan TlsExtensionScan) returns TlsGroupCode throws TlsHandshakeError
+		for group in groups 'eachGroup'
+			if scan.supportedGroups.contains(group) then return group
+		end 'eachGroup'
+		throw TlsHandshakeError.handshakeFailure
+	end 'preferredGroup'
+
+	function requestedSchemes() returns TlsSignatureSchemeCodeArray throws TlsHandshakeError
+		var schemes = TlsSignatureSchemeCodeArray.create(0)
+		for code in clientSignatureAlgorithms 'eachScheme'
+			if not tlsIsPkcs1Code(code) then schemes.push(code)
+		end 'eachScheme'
+		if schemes.isEmpty() then throw TlsHandshakeError.internalError
+		return schemes
+	end 'requestedSchemes'
+end 'TlsServerConfig'
+
+public type TlsServerEntropy
+	var random as ByteArray
+	var keySecrets as TlsKeySecretArray
+	var pssSalt as ByteArray
+
+	export static function create(random ByteArray, keySecrets TlsKeySecretArray, pssSalt ByteArray) returns TlsServerEntropy
+		return Self{random: random.clone(), keySecrets: keySecrets.clone(), pssSalt: pssSalt.clone()}
+	end 'create'
+
+	public static function fresh(config TlsServerConfig) returns TlsServerEntropy throws TlsHandshakeError
+		return Self{random: try tlsDrawBytes(tlsRandomLength), keySecrets: try tlsFreshSecrets(config.groups), pssSalt: try tlsDrawBytes(tlsPssSaltLength)}
+	end 'fresh'
+
+	// forHandshake is minimaxon's: fresh with only the key pairs a handshake sends at once, where fresh, maxon's, draws one
+	// for every configured group; a pair another group needs is drawn where it is needed (tlsSecretDrawn, TlsSession.maxon).
+	export static function forHandshake(config TlsServerConfig) returns TlsServerEntropy throws TlsHandshakeError
+		return Self{random: try tlsDrawBytes(tlsRandomLength), keySecrets: try tlsFreshSecrets(TlsGroupCodeArray.create(0)), pssSalt: try tlsDrawBytes(tlsPssSaltLength)}
+	end 'forHandshake'
+
+	function secret(group TlsGroupCode) returns TlsKeySecret throws TlsHandshakeError
+		return try tlsSecretFor(keySecrets, group: group)
+	end 'secret'
+end 'TlsServerEntropy'

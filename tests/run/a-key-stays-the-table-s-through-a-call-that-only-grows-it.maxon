@@ -1,0 +1,59 @@
+// A call that takes a table, or a record that holds one, to change keeps what is known of the table's count where the function
+// it calls never replaces the table, which the declare stage infers from its body: grow pushes, and passes the record on to
+// a function that only pushes, so a key known before the call still gets with no check, after it and in a loop that calls it.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, Count)
+
+type Tree
+	var nodes as Nodes
+	var calls as Count
+
+	static function new() returns Tree
+		return Tree{nodes: Nodes.create(), calls: 0}
+	end 'new'
+
+	function add(mutates self, v Count) returns NodeKey
+		calls = try calls + 1 otherwise 0
+		return nodes.push(v)
+	end 'add'
+end 'Tree'
+
+function pushTo(mutates nodes Nodes, v Count)
+	_ = nodes.push(v)
+end 'pushTo'
+
+function grow(mutates t Tree, v Count)
+	pushTo(t.nodes, v: v)
+	t.calls = try t.calls + 1 otherwise 0
+	if v > 2 then grow(t, v: v - 1)
+end 'grow'
+
+function afterCall(mutates t Tree) returns Count
+	let k = t.nodes.push(3)
+	grow(t, v: 2)
+	return t.nodes.get(k)
+end 'afterCall'
+
+function inLoop(mutates t Tree) returns Count
+	var sum = 0 as Count
+	for k in t.nodes.keys() 'each'
+		if t.nodes.count() < 8 then grow(t, v: 1)
+		sum = try sum + t.nodes.get(k) otherwise 0
+	end 'each'
+	return sum
+end 'inLoop'
+
+function afterMethod(mutates t Tree) returns Count
+	let k = t.nodes.push(5)
+	_ = t.add(6)
+	return t.nodes.get(k)
+end 'afterMethod'
+
+function main() returns ExitCode
+	var t = Tree.new()
+	print("{afterCall(t)} {inLoop(t)} {afterMethod(t)} {t.nodes.count()} {t.calls}\n")
+	return 0
+end 'main'
+
+//> 3 5 5 6 4

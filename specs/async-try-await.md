@@ -59,8 +59,9 @@ function main() returns ExitCode
 	let r1 = try await p1 otherwise 0
 	let p2 = async mayFail(false)
 	let r2 = try await p2 otherwise 80
-	return (r1 + r2) as ExitCode
+	return try (r1 + r2) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -91,8 +92,9 @@ end 'inner'
 
 function main() returns ExitCode
 	let r = try inner() otherwise 0
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -108,19 +110,18 @@ end 'WorkError'
 
 function succeeds(n Integer) returns Integer throws WorkError
 	Scheduler.yield()
-
 	if n > 1000 'big'
 		throw WorkError.failed
 	end 'big'
-
 	return n
 end 'succeeds'
 
 function main() returns ExitCode
 	let p = async succeeds(7)
 	let r = try await p otherwise panic("should not fail")
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -135,7 +136,7 @@ enum WorkError implements Error
 	failed
 end 'WorkError'
 
-function maySetFlag(succeed bool, flag mutable ExitCode) throws WorkError
+function maySetFlag(succeed bool, mutates flag ExitCode) throws WorkError
 	Scheduler.yield()
 	if succeed 'ok'
 		flag = 1
@@ -183,8 +184,9 @@ function main() returns ExitCode
 			crashed gives 9
 		end 'why'
 	end 'failed'
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -212,12 +214,13 @@ function main() returns ExitCode
 	let p = async work(true)
 	let r = try await p otherwise (e) 'failed'
 		match e 'which'
-			refused(code) then return code as ExitCode
+			refused(code) then return try code as ExitCode otherwise panic("out of range")
 		end 'which'
 		return 0
 	end 'failed'
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -252,8 +255,9 @@ function main() returns ExitCode
 			failed gives 0
 		end 'which'
 	end 'failed'
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -269,7 +273,7 @@ enum TaskError implements Error
 	crashed
 end 'TaskError'
 
-function maySetFlag(succeed bool, flag mutable ExitCode) throws TaskError
+function maySetFlag(succeed bool, mutates flag ExitCode) throws TaskError
 	Scheduler.yield()
 	if succeed 'ok'
 		flag = 1
@@ -295,6 +299,7 @@ end 'main'
 ```
 
 <!-- test: async-try-await.error.propagate-type-mismatch -->
+<!-- positions: moved -->
 A bare `try await p` re-throws the awaited thunk's error through the enclosing function's error-return ABI.
 If the two error types differ the caller would decode one enum's ordinals as another's tags — a silent
 miscompile — so the mismatch is refused (E3059), exactly as it is for a `try` CALL.
@@ -320,8 +325,9 @@ end 'caller'
 
 function main() returns ExitCode
 	let v = try caller() otherwise 0
-	return v as ExitCode
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -329,6 +335,7 @@ error E3059: <fragment>:17:10: try propagates 'AError' but enclosing function th
 ```
 
 <!-- test: async-try-await.error.double-try-await -->
+<!-- positions: moved -->
 `try await` is LINEAR exactly as plain `await` is — awaiting one throwing promise twice would release its
 green thread twice. The linearity pass counts `tryAwait` sites, not only plain `await`, so the second
 `try await` of the same promise is refused. This locks in the soundness that the exhaustive
@@ -347,8 +354,9 @@ function main() returns ExitCode
 	let p = async compute()
 	let a = try await p otherwise 0
 	let b = try await p otherwise 0
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -371,8 +379,9 @@ end 'compute'
 function main() returns ExitCode
 	let p = async compute()
 	let a = try (await p) otherwise 7
-	return a as ExitCode
+	return try a as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

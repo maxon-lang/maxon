@@ -1,0 +1,86 @@
+// An interface value crosses to the thread that runs a message as the value in its box does (ast.unsendable): a service
+// holds one, a message that takes one owns it from then on, and a frozen one is shared into messages to many services,
+// each of which calls through the table of the box. Each box is dropped once, by whichever thread ends it last.
+interface Shape requires service
+	function area() returns Count
+end 'Shape'
+
+type Square implements Shape
+	var side as Count
+
+	static function make(side Count) returns Self
+		return Self{side: side}
+	end 'make'
+
+	function area() returns Count
+		return try side * side otherwise 0
+	end 'area'
+end 'Square'
+
+type Rule implements Shape
+	var label as String
+	var input as Count
+
+	static function make(label String, input Count) returns Self
+		return Self{label: label.clone(), input: input}
+	end 'make'
+
+	function area() returns Count
+		return try self.input * 3 + self.label.byteLength() otherwise 0
+	end 'area'
+end 'Rule'
+
+service Tally
+	var total as Count
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Count)
+		self.total = try self.total + n otherwise 0
+	end 'add'
+
+	export function addOwned(mutates self, consumes shape Shape)
+		self.total = try self.total + shape.area() otherwise 0
+	end 'addOwned'
+
+	export function addFrozen(mutates self, shape frozen with Shape)
+		self.total = try self.total + shape.area() otherwise 0
+	end 'addFrozen'
+
+	export function read() returns Count
+		return self.total
+	end 'read'
+end 'Tally'
+
+service Holder
+	var shape as Shape
+
+	static function create(consumes shape Shape) returns Self
+		return Self{shape: shape}
+	end 'create'
+
+	export function report(to Tally.handle)
+		try to.add(self.shape.area()) otherwise ignore
+	end 'report'
+end 'Holder'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create()
+	let held = spawn Holder.create(Square.make(4) as Shape)
+	try held.report(tally.handle) otherwise ignore
+	try tally.addOwned(Rule.make("x", input: 7) as Shape) otherwise ignore
+	let table = freeze(Square.make(3) as Shape)
+	for i in 0 upto 4 'readers'
+		try tally.addFrozen(share(table)) otherwise ignore
+	end 'readers'
+	held.handle.shutdown()
+	held.wait()
+	print("total {try await tally.read() otherwise 0}\n")
+	tally.handle.shutdown()
+	tally.wait()
+	return 0
+end 'main'
+
+//> total 74

@@ -1,0 +1,71 @@
+union Option uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'o'
+			some(v) gives true
+			none gives false
+		end 'o'
+	end 'isSome'
+
+	function unwrap(consumes self) returns T
+		match consumes self 'o'
+			some(value) then return value
+			none then panic("unwrap of an Option that holds no value")
+		end 'o'
+	end 'unwrap'
+end 'Option'
+
+typealias CountOption = Option with Count
+
+typealias NodeHandleOption = Option with (SlotKey with Node)
+
+typealias NodePool = SlotMap with Node
+
+type Node
+	var value as Count
+	var next as Option with (SlotKey with Node)
+
+	static function make(value Count, consumes next Option with (SlotKey with Node)) returns Node
+		return Node{value: value, next: next}
+	end 'make'
+end 'Node'
+
+type Stack
+	var nodes as SlotMap with Node
+	var top as Option with (SlotKey with Node)
+
+	static function make() returns Stack
+		return Stack{nodes: NodePool.create(), top: NodeHandleOption.none}
+	end 'make'
+
+	function push(mutates self, value Count)
+		let node = Node.make(value, next: top.clone())
+		top = Option.some(nodes.insert(node))
+	end 'push'
+
+	function pop(mutates self) returns Option with Count
+		if not top.isSome() then return CountOption.none
+		let handle = top.clone().unwrap()
+		let node = try nodes.remove(handle) otherwise panic("the slot key names no element")
+		top = node.next.clone()
+		return Option.some(node.value)
+	end 'pop'
+
+	function peek() returns Option with Count
+		if not top.isSome() then return CountOption.none
+		return Option.some((try nodes.get(top.clone().unwrap()) otherwise panic("the slot key names no element")).value)
+	end 'peek'
+end 'Stack'
+
+function main() returns ExitCode
+	var s = Stack.make()
+	s.push(1)
+	s.push(2)
+	match s.pop() 'm'
+		some(v) then print("{v}")
+		none then print("empty")
+	end 'm'
+	return 0
+end 'main'

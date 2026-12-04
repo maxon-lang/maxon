@@ -1,0 +1,447 @@
+// The raw rows of a watch of interrupts (__Builtins.interruptWatch, interruptNext, interruptTake, interruptRearm and interruptCancel;
+// rt.os.interrupt*) take a signal from the system as a pending signal of each watch of it, which next takes the lowest of and take
+// takes all of, and post the record a watch is armed with when one comes. This program signals itself and children of itself
+// (debugProcessSignal, a kill of one process): a signal it sends itself is the next of its watch; two watches of a signal each get it,
+// and a watch of another signal nothing; signals that come while nothing takes them are one pending signal, and a next with a
+// deadline then gives 0; a child that watches a signal, cancels the watch and is sent it dies by it, the action it found given back;
+// a child that watches SIGINT is sent it and lives; a child started while its parent watches SIGINT has the default action
+// (defaultActions in the child of a clone); a watch armed with a message posts it when its signal comes, a rearm posts at once
+// where a signal is pending and again when one comes, a cancel takes back a message that its busy service has not started, and the
+// end of the service drops an armed one; a program whose only wait is a next is no deadlock (exit 92), the signal coming from a
+// child after a while; and one that returns from main with watches ends at once. A signal whose default ignores it (SIGWINCH) is
+// watched and cancelled again and again while a service sends it to the process as fast as it can, which the process lives through
+// (macOS ended it where the last cancel gave the signal SIG_DFL back as it came), and a watch after it still takes it.
+// native-only
+// unsupported-targets: x64-windows
+//> a signal the process sends itself is the next of its watch: true
+//> two watches of a signal each get it, and a watch of another signal nothing: true
+//> signals that come while nothing takes them are one pending signal: true
+//> a signal whose default ignores it, watched and cancelled while it comes, is taken by a watch after: true
+//> a child that cancels its watch and is sent the signal dies by it: true
+//> a child that watches SIGINT is sent it and lives: true
+//> a child started while its parent watches SIGINT dies by it: true
+//> a watch armed with a message posts it when the signal comes: true
+//> a rearm posts at once where a signal is pending, and again when one comes: true
+//> a cancel takes back a message that its busy service has not started: true
+//> the end of the service drops an armed message, and the watch goes on: true
+//> a program that waits for nothing but a signal is no deadlock: true
+//> a program that returns from main with watches ends at once: true
+
+typealias Blob = Array with Byte
+
+typealias Words = Array with String
+
+export typealias Amount = int(0 to 1000000)
+
+let terminator = 0 as Byte
+
+let parentEnvironment = 1
+
+let noFlags = 0
+
+let noRecord = 0 as Count
+
+let noDeadline = 0 as Count
+
+// The signals by the host's numbers.
+#if os(macOS)
+	let user1 = 30 as FullRangeInt
+
+	let user2 = 31 as FullRangeInt
+#else
+	let user1 = 10 as FullRangeInt
+
+	let user2 = 12 as FullRangeInt
+#endif
+
+let interrupt = 2 as FullRangeInt
+
+let terminate = 15 as FullRangeInt
+
+// SIGWINCH, the same number on both hosts, whose default ignores it; how many times a storm sends it, and how many watches and
+// cancels of it the program makes meanwhile.
+let windowChange = 28 as FullRangeInt
+
+let stormSignals = 2000 as Count
+
+let stormRounds = 200 as Count
+
+// What a next gives where its deadline passed first, the deadline a test of it takes, in milliseconds, and how many signals a test
+// of coalescing sends.
+let expired = 0 as FullRangeInt
+
+let shortDeadline = 20 as Count
+
+let rounds = 3 as Count
+
+// How long a sender waits before it signals its parent, and the most that a keeper may take to end, in milliseconds.
+let senderMillis = 150 as Milliseconds
+
+let aliveLimitMillis = 1500 as Count
+
+// What a child exits with when it was not ended as it should have been, and the digits of a pid.
+let unexpectedExit = 3 as ExitCode
+
+let zeroDigit = 48 as Byte
+
+let decimalBase = 10 as Count
+
+// What a POSIX child that a signal ended exits with, less the signal.
+let signalledBase = 128 as FullRangeInt
+
+service Catcher
+	var caught as Amount
+
+	static function create() returns Self
+		return Self{caught: 0}
+	end 'create'
+
+	// seen counts a signal that a watch posted.
+	export function seen(mutates self)
+		self.caught = try self.caught + 1 otherwise self.caught
+	end 'seen'
+
+	// seenStop counts it and ends the service, which the program waits for.
+	export function seenStop(mutates self)
+		self.caught = try self.caught + 1 otherwise self.caught
+		self.stop()
+	end 'seenStop'
+
+	export function count() returns Amount
+		return self.caught
+	end 'count'
+
+	// holdUntil keeps the service busy until a signal of a watch comes: what is queued behind it waits.
+	export function holdUntil(mutates self, watch FullRangeInt)
+		_ = __Builtins.interruptNext(watch, noDeadline)
+	end 'holdUntil'
+
+	// storm sends the process SIGWINCH a number of times, and says whether the system took each.
+	export function storm(count Count) returns bool
+		var sent = true
+		for _ in 0 upto count 'sends'
+			if not signalSelf(windowChange) then sent = false
+		end 'sends'
+		return sent
+	end 'storm'
+end 'Catcher'
+
+// told is how many posts the catcher has handled, asked after everything queued before the question.
+function told(c Catcher.handle) returns Amount
+	let pending = try c.count() otherwise panic("a send to a service that runs")
+	return await pending
+end 'told'
+
+// diedBy is the exit code of a child that a signal ended.
+function diedBy(signal FullRangeInt) returns FullRangeInt
+	return try signal + signalledBase otherwise panic("a signal's number past a word")
+end 'diedBy'
+
+// bit is the bit of a signal in a set.
+function bit(signal FullRangeInt) returns Count
+	let number = try signal as Count otherwise panic("a signal's number below 0")
+	return try (1 as Count) shl number otherwise panic("a signal's number past a word")
+end 'bit'
+
+// taken is what a take gives for a watch that had one signal pending.
+function taken(signal FullRangeInt) returns FullRangeInt
+	return try bit(signal) as FullRangeInt otherwise panic("a signal's bit past a word")
+end 'taken'
+
+function watch(signals Count) returns FullRangeInt
+	return __Builtins.interruptWatch(signals, noRecord)
+end 'watch'
+
+function armed(signals Count, consumes message PostedMessage) returns FullRangeInt
+	return __Builtins.interruptWatch(signals, message.registered())
+end 'armed'
+
+function rearmed(w FullRangeInt, consumes message PostedMessage)
+	__Builtins.interruptRearm(w, message.registered())
+end 'rearmed'
+
+function next(w FullRangeInt) returns FullRangeInt
+	return __Builtins.interruptNext(w, noDeadline)
+end 'next'
+
+// signalProcess sends a signal to the process of a pid, and says whether the system took it.
+function signalProcess(pid Count, signal FullRangeInt) returns bool
+	return __Builtins.debugProcessSignal(try pid as RegisterWord otherwise panic("a pid past a word"), signal as RegisterWord) == 1
+end 'signalProcess'
+
+function signalSelf(signal FullRangeInt) returns bool
+	return signalProcess(__Builtins.currentProcessId(), signal: signal)
+end 'signalSelf'
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// spawnWith starts this program as a streaming child with the words after its own, and gives its handle, or -1.
+function spawnWith(words Words) returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	for word in words 'words'
+		appendToken(argv, token: word)
+	end 'words'
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawnStreaming(argv.managed, (words.count() + 1) as ElementIndex, empty.cstr(), noFlags, env.managed, parentEnvironment)
+end 'spawnWith'
+
+// runChild starts this program as a child of a mode, waits for its end and gives its exit code (128 plus the signal that ended it,
+// where one did), or a negative number where it could not be started or did not end in time.
+function runChild(mode String) returns FullRangeInt
+	var words = Words.create(0)
+	words.push("child")
+	words.push(mode.clone())
+	let handle = spawnWith(words)
+	if handle == -1 then return -1
+	__Builtins.subprocessCloseStdin(handle)
+	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	__Builtins.subprocessReleaseHandle(handle)
+	return code
+end 'runChild'
+
+// selfDelivered watches a signal and sends it to the process, and its watch's next gives it.
+function selfDelivered() returns bool
+	let w = watch(bit(user1))
+	if w < 0 then return false
+	let sent = signalSelf(user1)
+	let got = next(w)
+	__Builtins.interruptCancel(w)
+	return sent and got == user1
+end 'selfDelivered'
+
+// twoWatches has a watch of one signal and a watch of it and another: the other reaches the second alone, and the first both, both in
+// the one hand-over that the next of the second waits for.
+function twoWatches() returns bool
+	let one = watch(bit(user1))
+	let both = watch(bit(user1) or bit(user2))
+	_ = signalSelf(user2)
+	let first = next(both)
+	let oneHadNothing = __Builtins.interruptTake(one) == 0
+	_ = signalSelf(user1)
+	let second = next(both)
+	let oneHadIt = __Builtins.interruptTake(one) == taken(user1)
+	__Builtins.interruptCancel(one)
+	__Builtins.interruptCancel(both)
+	return one > 0 and both > 0 and first == user2 and oneHadNothing and second == user1 and oneHadIt
+end 'twoWatches'
+
+// coalesced sends a signal several times, each given to a second watch that the program takes it from, while nothing takes it from
+// the first: the first has it once, and a next with a deadline then gives 0.
+function coalesced() returns bool
+	let idle = watch(bit(user1))
+	let paced = watch(bit(user1))
+	var clean = true
+	for _ in 0 upto rounds 'rounds'
+		_ = signalSelf(user1)
+		if next(paced) != user1 then clean = false
+	end 'rounds'
+	let once = __Builtins.interruptTake(idle) == taken(user1)
+	let none = __Builtins.interruptNext(idle, shortDeadline) == expired
+	__Builtins.interruptCancel(idle)
+	__Builtins.interruptCancel(paced)
+	return clean and once and none
+end 'coalesced'
+
+// ignoredByDefault watches and cancels SIGWINCH while a catcher sends it to the process, on a thread of its own, and then watches it
+// once more and sends it itself, which the watch takes.
+function ignoredByDefault() returns bool
+	let c = spawn Catcher.create()
+	let stormed = try c.storm(stormSignals) otherwise panic("a send to a service that runs")
+	var watched = true
+	for _ in 0 upto stormRounds 'rounds'
+		let w = watch(bit(windowChange))
+		if w < 0 then watched = false
+		__Builtins.interruptCancel(w)
+	end 'rounds'
+	let sent = await stormed
+	let after = watch(bit(windowChange))
+	_ = signalSelf(windowChange)
+	let got = next(after)
+	__Builtins.interruptCancel(after)
+	c.handle.shutdown()
+	c.wait()
+	return watched and sent and after > 0 and got == windowChange
+end 'ignoredByDefault'
+
+// cancelsThenDies is a child that watches SIGTERM, cancels the watch and sends itself SIGTERM, which ends it.
+function cancelsThenDies() returns ExitCode
+	let w = watch(bit(terminate))
+	__Builtins.interruptCancel(w)
+	_ = signalSelf(terminate)
+	return unexpectedExit
+end 'cancelsThenDies'
+
+// survives is a child that watches SIGINT and sends it itself, which it takes from its watch and lives.
+function survives() returns ExitCode
+	let w = watch(bit(interrupt))
+	_ = signalSelf(interrupt)
+	let got = next(w)
+	__Builtins.interruptCancel(w)
+	return 0 if got == interrupt else unexpectedExit
+end 'survives'
+
+// interrupted is a child that sends itself SIGINT, which ends it.
+function interrupted() returns ExitCode
+	_ = signalSelf(interrupt)
+	return unexpectedExit
+end 'interrupted'
+
+// childOfAWatcher starts a child while this process watches SIGINT: the child has the default action, and dies by it.
+function childOfAWatcher() returns bool
+	let w = watch(bit(interrupt))
+	let signal = runChild("interrupted")
+	__Builtins.interruptCancel(w)
+	return signal == diedBy(interrupt)
+end 'childOfAWatcher'
+
+// notifyPosts arms a watch with a message that stops its catcher, which the signal posts.
+function notifyPosts() returns bool
+	let c = spawn Catcher.create()
+	let done = c.stopped()
+	let a = armed(bit(user1), message: c.post(Catcher.Message.seenStop))
+	_ = signalSelf(user1)
+	await done
+	c.wait()
+	__Builtins.interruptCancel(a)
+	return a > 0
+end 'notifyPosts'
+
+// rearmPosts has a watch armed with a message posted by a signal, which a second watch's next follows: the hand-over of the signal
+// to both queues the message before the next can take it. A rearm then posts at once, the signal still pending; after a take, a
+// rearm posts nothing until a signal comes.
+function rearmPosts() returns bool
+	let c = spawn Catcher.create()
+	let paced = watch(bit(user1))
+	let a = armed(bit(user1), message: c.post(Catcher.Message.seen))
+	_ = signalSelf(user1)
+	let first = next(paced) == user1
+	let one = told(c.handle) == 1
+	rearmed(a, message: c.post(Catcher.Message.seen))
+	let two = told(c.handle) == 2
+	let taken = __Builtins.interruptTake(a) == taken(user1)
+	rearmed(a, message: c.post(Catcher.Message.seen))
+	let stillTwo = told(c.handle) == 2
+	_ = signalSelf(user1)
+	let again = next(paced) == user1
+	let three = told(c.handle) == 3
+	__Builtins.interruptCancel(a)
+	__Builtins.interruptCancel(paced)
+	c.handle.shutdown()
+	c.wait()
+	return a > 0 and first and one and two and taken and stillTwo and again and three
+end 'rearmPosts'
+
+// takenBack posts a message to a catcher that is busy until a second signal comes, and cancels the watch before then: the message,
+// queued and not started, is dropped.
+function takenBack() returns bool
+	let c = spawn Catcher.create()
+	let hold = watch(bit(user2))
+	try c.handle.holdUntil(hold) otherwise panic("a send to a service that runs")
+	let paced = watch(bit(user1))
+	let a = armed(bit(user1), message: c.post(Catcher.Message.seen))
+	_ = signalSelf(user1)
+	let queued = next(paced) == user1
+	__Builtins.interruptCancel(a)
+	_ = signalSelf(user2)
+	let count = told(c.handle)
+	__Builtins.interruptCancel(paced)
+	__Builtins.interruptCancel(hold)
+	c.handle.shutdown()
+	c.wait()
+	return a > 0 and queued and count == 0
+end 'takenBack'
+
+// serviceEnds ends the service of an armed watch, which drops its message, and the watch still takes the signal.
+function serviceEnds() returns bool
+	let c = spawn Catcher.create()
+	let a = armed(bit(user1), message: c.post(Catcher.Message.seen))
+	c.handle.shutdown()
+	c.wait()
+	_ = signalSelf(user1)
+	let got = next(a)
+	__Builtins.interruptCancel(a)
+	return a > 0 and got == user1
+end 'serviceEnds'
+
+// quiet parks in a next with nothing else to wait for: a child of it sends the signal after a while of its own. The program is not a
+// deadlock (abort 92), since a signal can come.
+function quiet() returns bool
+	let w = watch(bit(user1))
+	var words = Words.create(0)
+	words.push("child")
+	words.push("sender")
+	words.push("{__Builtins.currentProcessId()}")
+	let handle = spawnWith(words)
+	if handle == -1 then return false
+	let got = next(w)
+	__Builtins.subprocessCloseStdin(handle)
+	let code = __Builtins.subprocessWaitExit(handle, noDeadline)
+	__Builtins.subprocessReleaseHandle(handle)
+	__Builtins.interruptCancel(w)
+	return got == user1 and code == 0
+end 'quiet'
+
+// sender is a child that sends its parent, whose pid is its third word, SIGUSR1 after a while.
+function sender(parent String) returns ExitCode
+	var pid = 0 as Count
+	for b in parent.bytes() 'digits'
+		let digit = b - zeroDigit
+		pid = try pid * decimalBase + (digit as Count) otherwise panic("a pid past a word")
+	end 'digits'
+	sleep(senderMillis)
+	return 0 if signalProcess(pid, signal: user1) else unexpectedExit
+end 'sender'
+
+// keeper is a child that returns from main with a watch and an armed watch, which keep nothing alive.
+function keeper() returns ExitCode
+	let w = watch(bit(user1))
+	let c = spawn Catcher.create()
+	let a = armed(bit(user2), message: c.post(Catcher.Message.seen))
+	c.shutdown()
+	return 0 if w > 0 and a > 0 else unexpectedExit
+end 'keeper'
+
+// notKeptAlive starts a keeper, which ends at once: its exit code is the leak report's where the corpus counts its boxes, since it
+// never cancels its watches, which the library's linear InterruptWatch would.
+function notKeptAlive() returns bool
+	return runChild("keeper") >= 0
+end 'notKeptAlive'
+
+// childMain runs the mode that a child was started with.
+function childMain(words StringArray) returns ExitCode
+	let mode = try words.get(2) otherwise panic("a child is started with its mode")
+	if mode == "cancels" then return cancelsThenDies()
+	if mode == "survives" then return survives()
+	if mode == "interrupted" then return interrupted()
+	if mode == "keeper" then return keeper()
+	if mode == "sender" then return sender(try words.get(3) otherwise panic("a sender is started with its parent's pid"))
+	panic("a child of a mode this program has not")
+end 'childMain'
+
+function main() returns ExitCode
+	let words = CommandLine.args()
+	if words.count() > 2 then return childMain(words)
+	print("a signal the process sends itself is the next of its watch: {selfDelivered()}\n")
+	print("two watches of a signal each get it, and a watch of another signal nothing: {twoWatches()}\n")
+	print("signals that come while nothing takes them are one pending signal: {coalesced()}\n")
+	print("a signal whose default ignores it, watched and cancelled while it comes, is taken by a watch after: {ignoredByDefault()}\n")
+	print("a child that cancels its watch and is sent the signal dies by it: {runChild("cancels") == diedBy(terminate)}\n")
+	print("a child that watches SIGINT is sent it and lives: {runChild("survives") == 0}\n")
+	print("a child started while its parent watches SIGINT dies by it: {childOfAWatcher()}\n")
+	print("a watch armed with a message posts it when the signal comes: {notifyPosts()}\n")
+	print("a rearm posts at once where a signal is pending, and again when one comes: {rearmPosts()}\n")
+	print("a cancel takes back a message that its busy service has not started: {takenBack()}\n")
+	print("the end of the service drops an armed message, and the watch goes on: {serviceEnds()}\n")
+	print("a program that waits for nothing but a signal is no deadlock: {quiet()}\n")
+	print("a program that returns from main with watches ends at once: {notKeptAlive()}\n")
+	return 0
+end 'main'

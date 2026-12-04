@@ -1,0 +1,429 @@
+// The consumer of the debug stream (README, "The debug stream"), maxon's `maxon monitor` (Debug/MonitorCommand.maxon,
+// Debug/DebugStreamDecoder.maxon): it publishes the shared segment and seeds its header (the magic, the schema, the ring's size,
+// the start in the producer's milliseconds, the producer's claim unclaimed) before the program starts with MAXON_DEBUGSTREAM
+// naming it, so that the program finds a whole header or none; it drains the ring's committed entries in order and gives the
+// read cursor back, so the producer reuses the room; and it decodes the log family's entries into maxon's lines, the names of
+// the program's __DebugStream.nameId calls read from the table its executable carries (MXDS_STRS). The wire format is maxon's,
+// frozen (runtime/debugstream.maxon is the producer). Only the log family is decoded: a --debugstream build here writes no other.
+
+// The variable the program finds the segment's name in.
+let debugStreamVariable = "MAXON_DEBUGSTREAM"
+
+let traceMagic = 0x4D58444253545200
+
+let traceSchemaVersion = 2
+
+let traceHeaderBytes = 128 as Count
+
+let traceRingBytes = 2097152 as Count
+
+// The bytes of the segment: the header, the ring and the reserve that nothing writes, which both sides map.
+let traceSegmentBytes = 2162816
+
+let traceOffVersion = 8
+
+let traceOffBufferSize = 16
+
+let traceOffWriteCursor = 24
+
+let traceOffReadCursor = 32
+
+let traceOffFlags = 40
+
+let traceOffProducerClaim = 48
+
+let traceOffStartTimestamp = 56
+
+let traceOffTotalEvents = 64
+
+let traceOffDroppedEvents = 72
+
+let traceOffPeakUsed = 96
+
+let traceOffProducerVersion = 104
+
+let traceEntryHeaderBytes = 8 as Count
+
+let traceCommittedBit = 256
+
+let tracePadding = 255
+
+let traceLogPhaseBegin = 96
+
+let traceLogPhaseEnd = 97
+
+let traceLogEvent = 98
+
+let traceLogText = 99
+
+let traceLogOffGt = 8 as Count
+
+let traceLogOffPid = 16 as Count
+
+let traceLogOffFields = 24 as Count
+
+let traceLogOffArg0 = 32 as Count
+
+let traceLogOffArg1 = 40 as Count
+
+let traceNanosPerMilli = 1000000
+
+let traceMillisPerSecond = 1000
+
+// The prefix of every line the monitor writes of an event, `[+SSSS.mmm] `, and of its closing summary on standard error.
+let traceLinePrefix = "[+"
+
+let traceLineTimestampEnd = "] "
+
+let traceSummaryPrefix = "[debugstream]"
+
+// The token that opens a log line's emitting identity, `gt=0x<hex> P<n>`, which a run decides and the program does not.
+let traceGreenToken = "gt=0x"
+
+let traceLogPrefix = "log_"
+
+let traceNameField = "name"
+
+let traceFilterPrefix = "--filter="
+
+// How long the monitor waits between drains of a ring it found empty while the program runs.
+let tracePollMs = 5
+
+typealias TraceBits = bits(64)
+
+// TraceDrain is what one drain of the ring found: the lines of the events it decoded, and the entries a producer that
+// ended left uncommitted, which the drain stepped over.
+type TraceDrain
+	export var lines as ast.StringList
+	export var abandoned as Count
+
+	static function make() returns TraceDrain
+		return TraceDrain{lines: ast.StringList.create(0), abandoned: 0}
+	end 'make'
+end 'TraceDrain'
+
+// traceSegmentName is a name for the segment of a run, unique among the runs of this process by serial: maxon's
+// `mds.<...>`, short enough for every system's names (macOS keeps 31 bytes).
+function traceSegmentName(serial Count) returns String
+	return "mds.{Process.id()}.{serial}"
+end 'traceSegmentName'
+
+// publishTraceSegment publishes the segment of a run under name and seeds its header, or gives why it could not.
+function publishTraceSegment(name String) returns SharedSegment throws SharedMemoryError
+	var segment = try SharedSegment.publish(name, bytes: traceSegmentBytes)
+	try segment.writeWord(traceOffVersion, value: traceSchemaVersion)
+	try segment.writeWord(traceOffBufferSize, value: traceRingBytes as SegmentWord)
+	try segment.writeWord(traceOffWriteCursor, value: 0)
+	try segment.writeWord(traceOffReadCursor, value: 0)
+	try segment.writeWord(traceOffFlags, value: 0)
+	try segment.writeWord(traceOffProducerClaim, value: 0)
+	try segment.writeWord(traceOffStartTimestamp, value: traceNowMs())
+	// The magic last: a producer that finds it finds the rest of the header.
+	try segment.writeWord(0, value: traceMagic)
+	return segment
+end 'publishTraceSegment'
+
+// traceNowMs is the clock the producer stamps its entries by, in milliseconds.
+function traceNowMs() returns SegmentWord
+	return (Clock.nowNanos() as Count / traceNanosPerMilli) as SegmentWord
+end 'traceNowMs'
+
+// drainTrace reads the committed entries of the ring from the read cursor on, in order, decodes those of the log family into
+// lines and gives the read cursor back. It stops at the first uncommitted entry, which its producer is still writing, unless
+// ended, when no producer will commit it: that one is stepped over and counted as abandoned.
+function drainTrace(mutates segment SharedSegment, names StringArray, ended bool) returns TraceDrain throws SharedMemoryError
+	var drain = TraceDrain.make()
+	let readWord = try segment.readWord(traceOffReadCursor)
+	let writeWord = try segment.readWord(traceOffWriteCursor)
+	var read = try readWord as Count otherwise 0
+	let write = try writeWord as Count otherwise 0
+	while read < write 'entries'
+		let position = read mod traceRingBytes
+		let at = (traceHeaderBytes + position) as SegmentOffset
+		let header = traceWordOf(try segment.copyOut(at, byteCount: traceEntryHeaderBytes as SegmentByteCount), at: 0)
+		let size = ((header shr 16) and 0xFFFF) as Count
+		if size < traceEntryHeaderBytes then break 'entries'
+		if (header and traceCommittedBit) == 0 'uncommitted'
+			if not ended then break 'entries'
+			drain.abandoned = try drain.abandoned + 1 otherwise drain.abandoned
+			read = read + size
+			continue 'entries'
+		end 'uncommitted'
+		let eventType = (header and 0xFF) as Count
+		if eventType != tracePadding 'event'
+			let entry = try segment.copyOut(at, byteCount: size as SegmentByteCount)
+			let line = traceLogLine(eventType, entry: entry, names: names)
+			if line != "" then drain.lines.push("{traceStamp((header shr 32) as Count)}{line}")
+		end 'event'
+		read = read + size
+	end 'entries'
+	let given = try read as SegmentWord otherwise 0
+	try segment.writeWord(traceOffReadCursor, value: given)
+	return drain
+end 'drainTrace'
+
+// traceStamp is the prefix of an event's line, `[+SSSS.mmm] `, of its milliseconds since the monitor's start.
+function traceStamp(ms Count) returns String
+	let seconds = ms / traceMillisPerSecond
+	let millis = ms mod traceMillisPerSecond
+	return "{traceLinePrefix}{paddedDigits(seconds, width: 4)}.{paddedDigits(millis, width: 3)}{traceLineTimestampEnd}"
+end 'traceStamp'
+
+// paddedDigits is the decimal digits of n, with zeros before them to width.
+function paddedDigits(n Count, width Count) returns String
+	var text = "{n}"
+	while text.byteLength() < width 'pad'
+		text = "0{text}"
+	end 'pad'
+	return text
+end 'paddedDigits'
+
+// traceLogLine is the line of a log entry of a type, maxon's decoder's (DebugStreamDecoder.formatLogEvent), or "" for an entry
+// of another family, which this monitor does not decode.
+function traceLogLine(eventType Count, entry ByteArray, names StringArray) returns String
+	if eventType < traceLogPhaseBegin or eventType > traceLogText then return ""
+	let fields = traceWordOf(entry, at: traceLogOffFields)
+	let unit = (fields shr 32) as Count
+	let who = "{traceGreenToken}{hexOf(traceWordOf(entry, at: traceLogOffGt))} P{traceWordOf(entry, at: traceLogOffPid) as Count} unit={unit}"
+	if eventType == traceLogPhaseBegin or eventType == traceLogPhaseEnd 'phase'
+		let phase = traceName((fields and 0xFFFF) as Count, names: names)
+		let kind = "log_phase_begin" if eventType == traceLogPhaseBegin else "log_phase_end"
+		return "{kind} {phase} {who}"
+	end 'phase'
+	let category = (fields and 0xFF) as Count
+	let level = ((fields shr 8) and 0xFF) as Count
+	let field = ((fields shr 16) and 0xFFFF) as Count
+	if eventType == traceLogEvent 'event'
+		return "log_event {traceName(field, names: names)} cat={category} lvl={level} {who} a0={traceWordOf(entry, at: traceLogOffArg0) as Count} a1={traceWordOf(entry, at: traceLogOffArg1) as Count}"
+	end 'event'
+	return "log_text cat={category} lvl={level} {who} {traceText(entry, at: traceLogOffArg0, count: field)}"
+end 'traceLogLine'
+
+// traceText is the UTF-8 text of a log_text entry, without the line ends the call wrote at its end, as maxon's decoder reads it.
+function traceText(entry ByteArray, at Count, count Count) returns String
+	var finish = entry.count()
+	if at < finish and count < finish - at then finish = try at + count otherwise finish
+	while finish > at 'trim'
+		let last = try entry.get(finish - 1) otherwise break 'trim'
+		if last != 10 and last != 13 then break 'trim'
+		finish = finish - 1
+	end 'trim'
+	var bytes = ByteArray.create(0)
+	for i in at upto finish 'bytes'
+		bytes.push(try entry.get(i) otherwise 0)
+	end 'bytes'
+	return String.from(bytes)
+end 'traceText'
+
+// traceName is the name of an id in the table of the program's names, or `name=<id>` for 0 or an id the table lacks.
+function traceName(id Count, names StringArray) returns String
+	if id == 0 or id >= names.count() then return "{traceNameField}={id}"
+	let name = names.get(id)
+	if name.isEmpty() then return "{traceNameField}={id}"
+	return name.clone()
+end 'traceName'
+
+// traceWordOf is the 64-bit little-endian word of bytes at an offset, 0 past their end.
+function traceWordOf(bytes ByteArray, at Count) returns TraceBits
+	var word = 0 as TraceBits
+	for i in 0 upto 8 'bytes'
+		let b = try bytes.get(at + i) otherwise 0
+		word = word or ((b as TraceBits) shl ((i * 8) as TraceBits))
+	end 'bytes'
+	return word
+end 'traceWordOf'
+
+// hexOf is the lowercase hexadecimal digits of a word, without leading zeros.
+function hexOf(word TraceBits) returns String
+	if word == 0 then return "0"
+	let digits = "0123456789abcdef"
+	var text = ""
+	var rest = word
+	while rest != 0 'digits'
+		let d = (rest and 0xF) as Count
+		text = "{digits.sliceBytes(d, endPos: d + 1)}{text}"
+		rest = rest shr 4
+	end 'digits'
+	return text
+end 'hexOf'
+
+// traceNamesOf is the table of the names of the executable at path (MXDS_STRS, ir.debugStreamNameBlob): the names by their ids,
+// the empty name of id 0 first, or none where the executable carries no table, as a build without --debugstream does.
+function traceNamesOf(path String) returns StringArray
+	var names = StringArray.create(0)
+	let file = try FilePath.from(path) otherwise return names
+	let image = try File.readBinary(file) otherwise return names
+	let magic = ir.debugStreamNameMagic.toByteArray()
+	let start = findBytes(image, needle: magic)
+	if not start.isSome() then return names
+	var at = try start.unwrap() + magic.count() + 1 otherwise return names
+	let count = traceFieldAt(image, at: at)
+	at = try at + 2 otherwise return names
+	for _ in 0 upto count 'names'
+		let length = traceFieldAt(image, at: at)
+		at = try at + 2 otherwise return names
+		if at > image.count() or length > image.count() - at then break 'names'
+		let finish = try at + length otherwise image.count()
+		var bytes = ByteArray.create(0)
+		for i in at upto finish 'bytes'
+			bytes.push(try image.get(i) otherwise 0)
+		end 'bytes'
+		names.push(String.from(bytes))
+		at = finish
+	end 'names'
+	return names
+end 'traceNamesOf'
+
+// traceFieldAt is a 16-bit field of a name table, the low byte first, 0 past the end.
+function traceFieldAt(image ByteArray, at Count) returns Count
+	let low = try image.get(at) otherwise 0
+	let high = try image.get(try at + 1 otherwise return 0) otherwise 0
+	return (low as Count) + (high as Count) * 256
+end 'traceFieldAt'
+
+// findBytes is where needle first starts in bytes.
+function findBytes(bytes ByteArray, needle ByteArray) returns Option with Count
+	if needle.count() == 0 or needle.count() > bytes.count() then return Option.none
+	let first = needle.get(0)
+	let last = bytes.count() - needle.count()
+	for i in 0 to last 'starts'
+		if (try bytes.get(i) otherwise 0) != first then continue 'starts'
+		var same = true
+		for j in 1 upto needle.count() 'rest'
+			if (try bytes.get(i + j) otherwise 0) != needle.get(j) 'differs'
+				same = false
+				break 'rest'
+			end 'differs'
+		end 'rest'
+		if same then return Option.some(i)
+	end 'starts'
+	return Option.none
+end 'findBytes'
+
+// traceSummary is the monitor's closing line, maxon's, or "" for a run whose ring saw nothing: a program that never attached.
+function traceSummary(segment SharedSegment, abandoned Count) returns String
+	let total = try segment.readWord(traceOffTotalEvents) otherwise 0
+	let dropped = try segment.readWord(traceOffDroppedEvents) otherwise 0
+	if total == 0 and dropped == 0 and abandoned == 0 then return ""
+	let peak = try segment.readWord(traceOffPeakUsed) otherwise 0
+	let percent = try (peak as Count) * 100 / traceRingBytes otherwise 0
+	var note = ""
+	if abandoned != 0 then note = ", {abandoned} abandoned (producer died mid-entry)"
+	return "{traceSummaryPrefix} {total} events, {dropped} dropped{note}, peak buffer: {peak} bytes / {traceRingBytes} bytes ({percent}%)"
+end 'traceSummary'
+
+// normalizedLogTrace is a trace as a spec test's log-trace block holds it, maxon's runner's normalization of it: the lines of
+// the log family's events alone, each without its `[+SSSS.mmm] ` stamp and its emitting identity, `gt=0x<hex> P<n>`, which are
+// the run's and not the program's. It is idempotent, so a block already normalized is itself.
+function normalizedLogTrace(text String) returns String
+	var out = ""
+	for raw in text.split("\n") 'lines'
+		var line = trimSpace(raw).clone()
+		if line.startsWith(traceLinePrefix) 'stamped'
+			let parts = line.split(traceLineTimestampEnd)
+			var rest = ""
+			for (i, part) in parts.enumerated() 'parts'
+				if i == 0 then continue 'parts'
+				rest = part.clone() if rest.isEmpty() and i == 1 else "{rest}{traceLineTimestampEnd}{part}"
+			end 'parts'
+			line = trimSpace(rest).clone()
+		end 'stamped'
+		if not line.startsWith(traceLogPrefix) then continue 'lines'
+		let reduced = withoutLogIdentity(line)
+		out = reduced if out.isEmpty() else "{out}\n{reduced}"
+	end 'lines'
+	return out
+end 'normalizedLogTrace'
+
+// withoutLogIdentity is a log line without the first `gt=0x<hex>` token and the processor's token after it, maxon's: a text's
+// tail, which may hold the same spelling, comes after them.
+function withoutLogIdentity(line String) returns String
+	var out = ""
+	var dropped = false
+	var dropProcessor = false
+	for token in line.split(" ") 'tokens'
+		if dropProcessor 'processor'
+			dropProcessor = false
+			continue 'tokens'
+		end 'processor'
+		if not dropped and token.startsWith(traceGreenToken) 'green'
+			dropped = true
+			dropProcessor = true
+			continue 'tokens'
+		end 'green'
+		out = token.clone() if out.isEmpty() else "{out} {token}"
+	end 'tokens'
+	return out
+end 'withoutLogIdentity'
+
+// monitorCommand is `maxon monitor [--filter=log] <exe> [args...]`: it publishes a segment, runs the program with
+// MAXON_DEBUGSTREAM naming it and its standard streams the monitor's own, prints each event of the log family as the ring gives
+// it, `[+SSSS.mmm] <line>` on standard output, and the summary on standard error once the program has ended, and exits with the
+// program's code. The filter names the family maxon's does; only log is decoded here, so mm and sched print nothing.
+function monitorCommand(args StringArray) returns ExitCode
+	var at = 1 as Count
+	var decodes = true
+	while at < args.count() and args.get(at).startsWith(traceFilterPrefix) 'filters'
+		let family = args.get(at).sliceBytes(traceFilterPrefix.byteLength(), endPos: args.get(at).byteLength())
+		if family != "log" and family != "mm" and family != "sched" and family != "all" 'unknown'
+			printError("Unknown --filter value '{family}'.\n{usage(commandline.monitorCommandName)}")
+			return usageExitCode
+		end 'unknown'
+		decodes = family == "log" or family == "all"
+		at = at + 1
+	end 'filters'
+	if at >= args.count() 'noExecutable'
+		printError(usage(commandline.monitorCommandName))
+		return usageExitCode
+	end 'noExecutable'
+	let exe = args.get(at).clone()
+	let path = try FilePath.from(exe) otherwise 'unnamed'
+		printError("minimaxon monitor: no such executable: {exe}\n")
+		return usageExitCode
+	end 'unnamed'
+	if not File.exists(path) 'missing'
+		printError("minimaxon monitor: no such executable: {exe}\n")
+		return usageExitCode
+	end 'missing'
+	var arguments = StringArray.create(0)
+	for i in at + 1 upto args.count() 'arguments'
+		arguments.push(args.get(i).clone())
+	end 'arguments'
+	let names = traceNamesOf(exe)
+	let name = traceSegmentName(0)
+	var segment = try publishTraceSegment(name) otherwise (e) 'noRing'
+		printError("minimaxon monitor: the shared segment {name} could not be published ({e})\n")
+		return usageExitCode
+	end 'noRing'
+	var config = Configuration.create(MxExecutable.path(path))
+	config.arguments = arguments
+	var variables = EnvMap.create()
+	variables.upsert(debugStreamVariable, value: name.clone())
+	config.environment = Environment.inheritUpdating(variables)
+	config.standardInput = InputSource.inherit
+	config.standardOutput = OutputDestination.inherit
+	config.standardError = OutputDestination.inherit
+	let child = async MxSubprocess.runConfiguration(config)
+	var abandoned = 0 as Count
+	while not child.isComplete() 'running'
+		let drain = try drainTrace(segment, names: names, ended: false) otherwise TraceDrain.make()
+		if decodes then printTraceLines(drain.lines)
+		if drain.lines.count() == 0 then sleep(tracePollMs)
+	end 'running'
+	let ran = try await child otherwise (e) 'failed'
+		printError("minimaxon monitor: could not run {exe} ({e})\n")
+		return usageExitCode
+	end 'failed'
+	let last = try drainTrace(segment, names: names, ended: true) otherwise TraceDrain.make()
+	if decodes then printTraceLines(last.lines)
+	abandoned = last.abandoned
+	let summary = traceSummary(segment, abandoned: abandoned)
+	if summary != "" then printError("{summary}\n")
+	return (ran.exitCode() as Count and 255) as ExitCode
+end 'monitorCommand'
+
+function printTraceLines(lines ast.StringList)
+	for line in lines 'lines'
+		print("{line}\n")
+	end 'lines'
+end 'printTraceLines'

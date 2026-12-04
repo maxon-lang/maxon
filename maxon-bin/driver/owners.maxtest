@@ -1,0 +1,74 @@
+// The owner analysis's findings, as a compile that asks for them reports them (Options.reportsOwners): an array of owners is
+// ended by a walk of its drain that runs to its end, each pass ending its element.
+
+// ownerFindings are the errors of a check that reports the owner analysis's findings, of the program in the file at path.
+function ownerFindings(path String) returns diag.ErrorList
+	let text = try File.readText(try FilePath.from(path) otherwise panic("{path}: no path")) otherwise panic("{path}: cannot be read")
+	return findingsOfProgram(text)
+end 'ownerFindings'
+
+// ownerFindingsOf are the same for a program whose text is given, after a service Worker and an array of its owners.
+function ownerFindingsOf(text String) returns diag.ErrorList
+	return findingsOfProgram("{workerPrelude}{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
+end 'ownerFindingsOf'
+
+function findingsOfProgram(text String) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	var files = project.SourceFiles.create(0)
+	files.push(fixtureFile(project.joinPath(fixtureProgram, name: "main.maxon"), text: text))
+	var options = Options.new(ast.Home.none())
+	options.reportsOwners = true
+	var p = projectFor(options)
+	project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, errs: errs)
+	project.addLibraryFiles(p, dir: libraryOfTheCheckout, files: project.SourceFiles.create(0), errs: errs)
+	_ = compileDiscovered(p, memory: files, first: 0, ready: noReadyUnits(), output: "", options: options, errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	return errs
+end 'findingsOfProgram'
+
+let workerPrelude = "service Worker implements StopsNow\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Worker'\n\ntypealias Workers = Array with Worker.owner\n\n"
+
+// expectFinding fails unless the one error is code at line:col, the lines counted from the first after workerPrelude's 8.
+function expectFinding(errs diag.ErrorList, code String, line Count, col Count, what String)
+	if errs.count() != 1 'one'
+		var all = ""
+		for e in errs 'each'
+			all = "{all}\n{e.format()}"
+		end 'each'
+		panic("{what}: expected one {code}, got {errs.count()}:{all}")
+	end 'one'
+	let at = try line + preludeLines otherwise panic("owners: a line past memory")
+	if errs.get(0).code != code or errs.get(0).line != at or errs.get(0).col != col 'where'
+		panic("{what}: expected {code} at {at}:{col}, got {errs.get(0).format()}")
+	end 'where'
+end 'expectFinding'
+
+let preludeLines = 8 as Count
+
+function expectNoFindings(errs diag.ErrorList, what String)
+	for e in errs 'each'
+		panic("{what}: unexpected {e.format()}")
+	end 'each'
+end 'expectNoFindings'
+
+test 'arrays of owners walked out by their drains leave no owner unended'
+	expectNoFindings(ownerFindings("tests/run/drain--an-array-of-owners-is-walked-out-and-each-ended.maxon"), what: "the walked-out arrays")
+	expectNoFindings(ownerFindings("tests/run/drain--a-slot-of-an-owner-is-taken-and-filled-by-exchange.maxon"), what: "the exchanged slots")
+end 'arrays of owners walked out by their drains leave no owner unended'
+
+test 'an array of owners that its scope ends holding is an owner left unended'
+	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\nend 'f'\n"), code: "E3919", line: 2, col: 2, what: "an array never drained")
+	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tw.handle.stopNow()\n\t\tw.wait()\n\tend 'each'\n\tworkers.push(spawn Worker.create())\nend 'f'\n"), code: "E3919", line: 2, col: 2, what: "an array pushed to after its drain")
+end 'an array of owners that its scope ends holding is an owner left unended'
+
+test 'a walk of a drain of owners may not end early or leave its element unended'
+	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tw.handle.stopNow()\n\t\tw.wait()\n\t\tbreak 'each'\n\tend 'each'\nend 'f'\n"), code: "E3919", line: 7, col: 3, what: "a break out of the walk")
+	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tprint(\"one\\n\")\n\tend 'each'\nend 'f'\n"), code: "E3919", line: 4, col: 2, what: "a pass that leaves its element")
+end 'a walk of a drain of owners may not end early or leave its element unended'
+
+// The analysis reports the program's own modules, not the library's: what these hold is that a program ends the serving that
+// holds the owner of the server's accept loop, by wait() or stop(), and that a program that forgets it is found.
+test 'a program ends the HttpServing that holds the owner of its accept loop'
+	expectNoFindings(ownerFindings("bench/http/hello.maxon"), what: "a server that waits for its serving")
+	expectNoFindings(ownerFindings("tests/run/a-stop-closes-an-idle-kept-connection-at-once.maxon"), what: "a server that stops its serving")
+end 'a program ends the HttpServing that holds the owner of its accept loop'

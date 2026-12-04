@@ -1,0 +1,49 @@
+// 2000 TcpClient connects to a listener on 127.0.0.1, one at a time, each accepted by a coroutine and closed, and none
+// takes 5 ms. On Windows a connect is ConnectEx's (runtime/windows_socket.maxon): after Winsock's connect on a socket that
+// does not wait, the reads of how it went (getsockopt's SO_ERROR, getpeername) waited 10 ms to 25 ms in about one connect
+// in fifty.
+// Manual: it bounds a connect's latency, which a loaded machine stretches; run it when a connect, the poll of sockets or the
+// event wait changes, on every target.
+// native-only
+// runs: alone
+// runs: manual
+//> 2000 connects: none took 5 ms
+let connects = 2000
+
+let slowNanos = 5000000
+
+function serve(mutates listener TcpListener) returns Count
+	var served = 0 as Count
+	while served < connects 'accepting'
+		var connection = try listener.accept() otherwise return served
+		try connection.close() otherwise ignore
+		served = served + 1
+	end 'accepting'
+	return served
+end 'serve'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let port = listener.port()
+	let server = async serve(listener)
+	var slow = 0 as Count
+	for _ in 0 upto connects 'connecting'
+		let start = Clock.nowNanos()
+		var client = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused'
+			server.cancel()
+			try listener.close() otherwise ignore
+			return 2
+		end 'refused'
+		let took = try Clock.nowNanos() - start otherwise 0
+		if took >= slowNanos then slow = try slow + 1 otherwise slow
+		try client.close() otherwise ignore
+	end 'connecting'
+	_ = await server
+	try listener.close() otherwise return 3
+	if slow == 0 'none'
+		print("{connects} connects: none took 5 ms\n")
+	end 'none' else 'some'
+		print("{connects} connects: {slow} took 5 ms or more\n")
+	end 'some'
+	return 0
+end 'main'

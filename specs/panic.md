@@ -54,10 +54,10 @@ Use `panic` for invariant violations and unreachable code paths — situations t
 <!-- test: panic.basic -->
 ```maxon
 function main() returns ExitCode
-		if true 'check'
-				panic("something went wrong")
-		end 'check'
-		return 0
+	if true 'check'
+		panic("something went wrong")
+	end 'check'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -94,12 +94,12 @@ Stack trace:
 <!-- test: panic.in-function -->
 ```maxon
 function fail()
-		panic("failure in helper")
+	panic("failure in helper")
 end 'fail'
 
 function main() returns ExitCode
-		fail()
-		return 0
+	fail()
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -114,18 +114,19 @@ Stack trace:
 ```
 
 <!-- test: panic.after-condition -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function check(n Integer) returns Integer
-		if n < 0 'negative'
-				panic("negative value")
-		end 'negative'
-		return n
+	if n < 0 'negative'
+		panic("negative value")
+	end 'negative'
+	return n
 end 'check'
 
 function main() returns ExitCode
-		return check(-1)
+	return check(-1)
 end 'main'
 ```
 ```exitcode
@@ -140,6 +141,7 @@ Stack trace:
 ```
 
 <!-- test: panic.two-distinct-messages -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -158,7 +160,7 @@ function runB(n Integer) returns Integer
 end 'runB'
 
 function main() returns ExitCode
-	let a = runA(1)  // does not panic
+	let a = runA(1) // does not panic
 	let b = runB(-1) // should print "message B"
 	return a + b
 end 'main'
@@ -175,6 +177,7 @@ Stack trace:
 ```
 
 <!-- test: panic.specialized-panic-keeps-its-own-message -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A panic's label is decided where its message is written down, and every copy keeps it. The string
 operations put a long run of CONCRETE stdlib panics into the program ahead of the guard that fires —
 the grapheme, hash, Unicode-category, UTF-8 and UTF-16 helpers all panic on invariants they never
@@ -230,6 +233,7 @@ Stack trace:
 ```
 
 <!-- test: panic.specialized-panic-keeps-its-own-message-twin -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The same program again, deliberately. The runner compiles on a pool of worker threads, and a label
 derived from per-thread state answers differently on a thread that parsed the stdlib and one that did
 not — so a single copy could be handed the one thread that happens to agree with itself. Two
@@ -283,13 +287,11 @@ end 'crash'
 function main() returns ExitCode
 	let code = crash()
 	let left = "abc".byteLength()
-
 	if left != 0 'leaked'
 		print("leaked\n")
 	end 'leaked' else 'drained'
 		print("drained {code}\n")
 	end 'drained'
-
 	return 0
 end 'main'
 ```
@@ -322,13 +324,11 @@ end 'crashOuter'
 function main() returns ExitCode
 	let code = crashOuter()
 	let left = "abc".byteLength()
-
 	if left != 0 'leaked'
 		print("leaked\n")
 	end 'leaked' else 'drained'
 		print("drained {code}\n")
 	end 'drained'
-
 	return 0
 end 'main'
 ```

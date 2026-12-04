@@ -1,0 +1,50 @@
+//> 71 70 stopped or zero
+
+typealias Integer = int(i64.min to i64.max)
+
+enum MathError implements Error
+	divideByZero
+end 'MathError'
+
+service Calc
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function divide(n Integer, by Integer) returns Integer throws MathError
+		if by == 0 then throw MathError.divideByZero
+		return try (n / by) otherwise 0
+	end 'divide'
+end 'Calc'
+
+// The handler of one awaited send binds the send's SendError merged with the reply's MathError.
+function ask(h Calc.handle, by Integer) returns Integer
+	return try await h.divide(10, by: by) otherwise (e) 'oops'
+		match e 'why'
+			serviceStopped then return 70
+			divideByZero then return 71
+		end 'why'
+	end 'oops'
+end 'ask'
+
+function main() returns ExitCode
+	let h = spawn Calc.create()
+	let first = ask(h, by: 0)
+	h.handle.shutdown()
+	let second = ask(h, by: 2)
+	let either = try await h.divide(1, by: 1) otherwise (e) 'failed'
+		match e 'why'
+			divideByZero or
+			serviceStopped then print("{first} {second} stopped or zero\n")
+		end 'why'
+		h.handle.shutdown()
+		h.wait()
+		return 0
+	end 'failed'
+	print("{either}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 1
+end 'main'

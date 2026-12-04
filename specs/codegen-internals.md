@@ -41,11 +41,13 @@ String literals are stored in `.rdata` with null termination. The compiler handl
 <!-- test: stack-probing-large-struct -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias BigVec = FixedArray with 2048 Integer
+
 typealias Depth = int(-1 to 50)
 
 function recurse(n Depth) returns Depth
-	let v = BigVec.create()
+	var v = BigVec.create()
 	v.set(2047, value: n as Integer)
 	if n <= 0 'base'
 		return 0
@@ -54,7 +56,7 @@ function recurse(n Depth) returns Depth
 end 'recurse'
 
 function main() returns ExitCode
-	return recurse(50)
+	return try recurse(50) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -64,13 +66,14 @@ end 'main'
 <!-- test: managed-memory-heap-array-generates-free -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -80,14 +83,15 @@ end 'main'
 <!-- test: managed-memory-scope-cleanup-generates-free -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
 	if true 'outer'
-		let outer_arr = IntArray.create(0)
+		var outer_arr = IntArray.create(0)
 		outer_arr.push(100)
 		if true 'inner'
-			let inner_arr = IntArray.create(0)
+			var inner_arr = IntArray.create(0)
 			inner_arr.push(200)
 		end 'inner'
 	end 'outer'
@@ -101,16 +105,17 @@ end 'main'
 <!-- test: managed-memory-loop-growth-generates-realloc -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	var i = 0 as Integer
 	while i < 10 'loop'
 		arr.push(i)
 		i = i + 1
 	end 'loop'
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -159,10 +164,10 @@ function main() returns ExitCode
 	let a = "a"
 	var i = 0 as Count
 	while i < 5 'loop'
-		s.append(a)
+		s = "{s}{a}"
 		i = i + 1
 	end 'loop'
-	return s.byteLength()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -275,9 +280,9 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = 10.0 as F
-	let b = 3.0 as F
-	return trunc(a + b)
+	let a = try 10.0 as F otherwise panic("out of range")
+	let b = try 3.0 as F otherwise panic("out of range")
+	return try trunc(a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -289,8 +294,8 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = 3.0 as F
-	let b = 5.0 as F
+	let a = try 3.0 as F otherwise panic("out of range")
+	let b = try 5.0 as F otherwise panic("out of range")
 	if a < b 'less'
 		return 1
 	end 'less'
@@ -306,8 +311,8 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = 42.9 as F
-	return trunc(a)
+	let a = try 42.9 as F otherwise panic("out of range")
+	return try trunc(a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

@@ -149,7 +149,7 @@ function main() returns ExitCode
 	var count = 0 as ExitCode
 	for cp in "a-b-c".codepoints() 'chars'
 		if cp == '-' 'dash'
-			count = count + 1
+			count = try count + 1 otherwise panic("out of range")
 		end 'dash'
 	end 'chars'
 	return count
@@ -181,6 +181,7 @@ direction — a literal AFTER the closure — so a fix that saved the map withou
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Fn1 = function(Integer) returns Integer
 
 function apply(f Fn1, x Integer) returns Integer
@@ -188,11 +189,11 @@ function apply(f Fn1, x Integer) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	let a = '0' + apply(function(n Integer) gives n + 1, x: 1)
+	let a = try '0' + apply(function(n Integer) gives try n + 1 otherwise panic("out of range"), x: 1) otherwise panic("out of range")
 	let p0 = 0
 	let p1 = 1
-	let b = 'A' + apply(function(n Integer) gives n + '0', x: 1)
-	let c = apply(function(n Integer) gives n + 2, x: 1) + '0'
+	let b = try 'A' + apply(function(n Integer) gives try n + '0' otherwise panic("out of range"), x: 1) otherwise panic("out of range")
+	let c = try apply(function(n Integer) gives try n + 2 otherwise panic("out of range"), x: 1) + '0' otherwise panic("out of range")
 	print("a={a} b={b} c={c} pad={p0}{p1}\n")
 	return 0
 end 'main'
@@ -205,6 +206,7 @@ a=50 b=114 c=51 pad=01
 ```
 
 <!-- test: error.a-codepoint-is-a-codepoint -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
 A character literal used in integer arithmetic produces a `Codepoint`, which a parameter of another alias refuses.
 ```maxon
 typealias Score = int(0 to u64.max)

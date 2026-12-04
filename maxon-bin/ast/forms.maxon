@@ -1,0 +1,67 @@
+// patternForm is whether a pattern is a case, a range or a literal.
+export function patternForm(t Tree, id NodeID) returns PatternKind
+	if patternCaseName(t, id: id) != "" then return PatternKind.patCase
+	if patternHigh(t, id: id) != 0 or patternOpenHighRef(t, id: id) != 0 then return PatternKind.patRange
+	return PatternKind.patLiteral
+end 'patternForm'
+
+// matchArmForm is what a match arm does when it matches: it runs a statement, gives a value or panics.
+export function matchArmForm(t Tree, id NodeID) returns ArmKind
+	if matchArmAction(t, id: id) != 0 then return ArmKind.armThen
+	if matchArmGives(t, id: id) then return ArmKind.armGives
+	return ArmKind.armPanic
+end 'matchArmForm'
+
+// forStmtIsRange is whether a for counts through a range (`for i in a to b`) rather than walking the elements of a
+// collection (`for x in xs`).
+export function forStmtIsRange(t Tree, id NodeID) returns bool
+	return forStmtTo(t, id: id) != 0
+end 'forStmtIsRange'
+
+// forStmtIsCharacterRange is whether a for counts through a range of characters, whose bounds are both character literals
+// (`for c in 'a' to 'z'`); a range with one integer bound is of integers, the literal's code point.
+export function forStmtIsCharacterRange(t Tree, id NodeID) returns bool
+	return forStmtIsRange(t, id: id) and t.kindOf(forStmtFrom(t, id: id)) == NodeKind.charLit and t.kindOf(forStmtTo(t, id: id)) == NodeKind.charLit
+end 'forStmtIsCharacterRange'
+
+// matchArmThrows is whether an arm throws an error instead of giving a value: 'default throws E' is the statement 'throw E'
+// as the whole of an arm.
+export function matchArmThrows(t Tree, id NodeID) returns bool
+	let action = matchArmAction(t, id: id)
+	return action != 0 and t.kindOf(action) == NodeKind.throwStmt
+end 'matchArmThrows'
+
+// callerLineName is the word that, as the whole default of a parameter, stands for the line of the name that the call leaving
+// the argument out calls.
+export let callerLineName = "__line__"
+
+// callerFileName is the word that, as the whole default of a parameter, stands for the path of the file of that call below the
+// project's root.
+export let callerFileName = "__file__"
+
+// CallerLocation is which of the two caller-location words a name is, or none.
+export enum CallerLocation
+	none
+	line
+	file
+end 'CallerLocation'
+
+// callerLocationNamed is the caller-location word that name spells, the one answer every reader of this feature asks.
+export function callerLocationNamed(name String) returns CallerLocation
+	if name == callerLineName then return CallerLocation.line
+	if name == callerFileName then return CallerLocation.file
+	return CallerLocation.none
+end 'callerLocationNamed'
+
+// callerLocationOf is the caller-location word that the expression e is: a plain name of one of the two, which a parameter's
+// default may be and no other expression is. A qualified name that ends in one is not.
+export function callerLocationOf(t Tree, e NodeID) returns CallerLocation
+	if t.kindOf(e) != NodeKind.nameExpr or t.nameExprStart(e) != t.startOf(e) then return CallerLocation.none
+	return callerLocationNamed(nameExprName(t, id: e))
+end 'callerLocationOf'
+
+// callerLocationOfDefault is callerLocationOf for the default of a parameter, which e is 0 for where it has none.
+export function callerLocationOfDefault(t Tree, e NodeID) returns CallerLocation
+	if e == 0 then return CallerLocation.none
+	return callerLocationOf(t, e: e)
+end 'callerLocationOfDefault'

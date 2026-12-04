@@ -1,0 +1,221 @@
+/// The certificate chain and private key a TLS endpoint presents.
+/// @category Network
+let tlsPemCertificateLabel = "CERTIFICATE"
+
+let tlsPemPkcs8KeyLabel = "PRIVATE KEY"
+
+let tlsPemEcKeyLabel = "EC PRIVATE KEY"
+
+let tlsPemRsaKeyLabel = "RSA PRIVATE KEY"
+
+let tlsDerIntegerTag = 2
+
+let tlsDerOctetStringTag = 4
+
+let tlsDerSequenceTag = 16
+
+let tlsDerIntegerIdentifier = 0x02
+
+let tlsDerOctetStringIdentifier = 0x04
+
+let tlsDerSequenceIdentifier = 0x30
+
+let tlsDerObjectIdentifierIdentifier = 0x06
+
+let tlsEcParametersTag = 0
+
+let tlsEcPublicKeyTag = 1
+
+let tlsKeyVersionZero = ByteArray from [0]
+
+let tlsKeyVersionOne = ByteArray from [1]
+
+let tlsEcP256ScalarBytes = 32
+
+let tlsEcP384ScalarBytes = 48
+
+let tlsEd25519SeedBytes = 32
+
+typealias TlsPemLabelArray = Array with String
+
+/// A certificate chain, leaf first, and the private key of its first certificate.
+public type TlsIdentity
+	public var chain as ByteArrays
+	public var key as TlsPrivateKey
+
+	/// DER certificates and a private key as PKCS #8, SEC1 or PKCS #1. Only the first certificate is read; the rest
+	/// are sent as given. A key that does not belong to the first certificate is `invalidPrivateKey`.
+	public static function fromDer(chain ByteArrays, key ByteArray) returns TlsIdentity throws tlserror.TlsError
+		let leafDer = try chain.first() otherwise throw tlserror.TlsError.invalidCertificate
+		let leaf = try x509.X509.parse(leafDer) otherwise throw tlserror.TlsError.invalidCertificate
+		let parsed = try tlsParsePrivateKey(key.clone())
+		if leaf.publicKey().algorithm != parsed.algorithm() or not (try tlsPairsWith(parsed, certificateKey: leaf.publicKey())) 'foreignKey'
+			throw tlserror.TlsError.invalidPrivateKey
+		end 'foreignKey'
+		return Self{chain: chain.clone(), key: parsed}
+	end 'fromDer'
+
+	/// The `CERTIFICATE` blocks of `certificates` and the first private key block of `key`.
+	public static function fromPem(certificates String, key String) returns TlsIdentity throws tlserror.TlsError
+		var chain = ByteArrays.create(0)
+		let certificateBlocks = try pem.Pem.decode(certificates) otherwise throw tlserror.TlsError.invalidPem
+		let keyBlocks = try pem.Pem.decode(key) otherwise throw tlserror.TlsError.invalidPem
+		for block in certificateBlocks 'eachCertificate'
+			if block.label == tlsPemCertificateLabel then chain.push(block.bytes.clone())
+		end 'eachCertificate'
+		for block in keyBlocks 'eachKey'
+			if tlsPemKeyLabels().contains(block.label) then return try fromDer(chain, key: block.bytes.clone())
+		end 'eachKey'
+		throw tlserror.TlsError.invalidPem
+	end 'fromPem'
+end 'TlsIdentity'
+
+function tlsPemKeyLabels() returns TlsPemLabelArray
+	return TlsPemLabelArray from [tlsPemPkcs8KeyLabel, tlsPemEcKeyLabel, tlsPemRsaKeyLabel]
+end 'tlsPemKeyLabels'
+
+union TlsEcCurveName
+	unspecified
+	named(oid ByteArray)
+
+	function agreeing(other TlsEcCurveName) returns TlsEcCurveName throws tlserror.TlsError
+		match self 'self'
+			unspecified then return other.clone()
+			named(oid) then return try other.confirming(oid)
+		end 'self'
+	end 'agreeing'
+
+	function confirming(oid ByteArray) returns TlsEcCurveName throws tlserror.TlsError
+		match self 'self'
+			unspecified then return TlsEcCurveName.named(oid.clone())
+			named(own) then return try tlsRequireSameCurve(own, other: oid)
+		end 'self'
+	end 'confirming'
+end 'TlsEcCurveName'
+
+function tlsRequireSameCurve(first ByteArray, other ByteArray) returns TlsEcCurveName throws tlserror.TlsError
+	if not first.equals(other) then throw tlserror.TlsError.invalidPrivateKey
+	return TlsEcCurveName.named(first.clone())
+end 'tlsRequireSameCurve'
+
+function tlsParsePrivateKey(der ByteArray) returns TlsPrivateKey throws tlserror.TlsError
+	var info = try der.DerReader.wholeSequence(der) otherwise throw tlserror.TlsError.invalidPrivateKey
+	let version = try info.readInteger() otherwise throw tlserror.TlsError.invalidPrivateKey
+	let next = try info.peekHeader() otherwise throw tlserror.TlsError.invalidPrivateKey
+	if next.tagNumber == tlsDerSequenceTag 'pkcs8'
+		try requireKeyVersion(version, expected: tlsKeyVersionZero)
+		return try tlsPkcs8Key(der, info: info)
+	end 'pkcs8' else if next.tagNumber == tlsDerOctetStringTag 'sec1'
+		try requireKeyVersion(version, expected: tlsKeyVersionOne)
+		return try tlsEcKey(info, outer: TlsEcCurveName.unspecified)
+	end 'sec1' else if next.tagNumber == tlsDerIntegerTag 'pkcs1'
+		return try tlsRsaKey(tlsPkcs8OfPkcs1(der))
+	end 'pkcs1'
+	throw tlserror.TlsError.invalidPrivateKey
+end 'tlsParsePrivateKey'
+
+function requireKeyVersion(version ByteArray, expected ByteArray) throws tlserror.TlsError
+	if not version.equals(expected) then throw tlserror.TlsError.invalidPrivateKey
+end 'requireKeyVersion'
+
+function tlsRsaKey(pkcs8 ByteArray) returns TlsPrivateKey throws tlserror.TlsError
+	let key = try rsa.RsaPrivateKey.parse(pkcs8) otherwise throw tlserror.TlsError.invalidPrivateKey
+	return TlsPrivateKey.rsa(key)
+end 'tlsRsaKey'
+
+function tlsPkcs8Key(der ByteArray, mutates info der.DerReader) returns TlsPrivateKey throws tlserror.TlsError
+	var algorithm = try info.enterSequence() otherwise throw tlserror.TlsError.invalidPrivateKey
+	let identifier = try algorithm.readObjectIdentifier() otherwise throw tlserror.TlsError.invalidPrivateKey
+	if identifier.equals(rsa.rsaEncryptionOid) then return try tlsRsaKey(der)
+	if identifier.equals(x509.x509OidEd25519) 'ed25519'
+		try algorithm.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+		let wrapped = try info.readOctetString() otherwise throw tlserror.TlsError.invalidPrivateKey
+		try info.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+		return try tlsEd25519Key(wrapped)
+	end 'ed25519'
+	if identifier.equals(x509.x509OidEcPublicKey) 'ec'
+		let parameters = try algorithm.readElement() otherwise throw tlserror.TlsError.invalidPrivateKey
+		try algorithm.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+		var sec1 = der.DerReader.create(try info.readOctetString() otherwise throw tlserror.TlsError.invalidPrivateKey)
+		try info.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+		var key = try sec1.enterSequence() otherwise throw tlserror.TlsError.invalidPrivateKey
+		try sec1.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+		try requireKeyVersion(try key.readInteger() otherwise throw tlserror.TlsError.invalidPrivateKey, expected: tlsKeyVersionOne)
+		return try tlsEcKey(key, outer: TlsEcCurveName.named(parameters))
+	end 'ec'
+	throw tlserror.TlsError.invalidPrivateKey
+end 'tlsPkcs8Key'
+
+function tlsEd25519Key(wrapped ByteArray) returns TlsPrivateKey throws tlserror.TlsError
+	var wrapper = der.DerReader.create(wrapped)
+	let seed = try wrapper.readOctetString() otherwise throw tlserror.TlsError.invalidPrivateKey
+	try wrapper.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+	if seed.count() != tlsEd25519SeedBytes then throw tlserror.TlsError.invalidPrivateKey
+	return TlsPrivateKey.ed25519(seed)
+end 'tlsEd25519Key'
+
+function tlsEcKey(mutates key der.DerReader, outer TlsEcCurveName) returns TlsPrivateKey throws tlserror.TlsError
+	let scalar = try key.readOctetString() otherwise throw tlserror.TlsError.invalidPrivateKey
+	var inner = TlsEcCurveName.unspecified
+	if not key.isAtEnd() and (try key.peekHeader() otherwise throw tlserror.TlsError.invalidPrivateKey).tagNumber == tlsEcParametersTag 'explicitParameters'
+		var explicit = try key.enterExplicit(tlsEcParametersTag) otherwise throw tlserror.TlsError.invalidPrivateKey
+		inner = TlsEcCurveName.named(try explicit.readElement() otherwise throw tlserror.TlsError.invalidPrivateKey)
+		try explicit.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+	end 'explicitParameters'
+	if not key.isAtEnd() 'publicKey'
+		var explicit = try key.enterExplicit(tlsEcPublicKeyTag) otherwise throw tlserror.TlsError.invalidPrivateKey
+		_ = try explicit.readBitString() otherwise throw tlserror.TlsError.invalidPrivateKey
+		try explicit.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+	end 'publicKey'
+	try key.finish() otherwise throw tlserror.TlsError.invalidPrivateKey
+	let curve = try tlsEcCurve(try outer.agreeing(inner), scalarBytes: scalar.count())
+	if scalar.count() != tlsEcScalarBytes(curve) then throw tlserror.TlsError.invalidPrivateKey
+	return match curve 'curve'
+		p256 gives TlsPrivateKey.ecP256(scalar)
+		p384 gives TlsPrivateKey.ecP384(scalar)
+	end 'curve'
+end 'tlsEcKey'
+
+function tlsEcCurve(name TlsEcCurveName, scalarBytes Count) returns curves.EcdsaCurve throws tlserror.TlsError
+	match name 'name'
+		unspecified then return try tlsEcCurveOfScalar(scalarBytes)
+		named(oid) then return try tlsEcCurveOfParameters(oid)
+	end 'name'
+end 'tlsEcCurve'
+
+function tlsEcCurveOfScalar(scalarBytes Count) returns curves.EcdsaCurve throws tlserror.TlsError
+	if scalarBytes == tlsEcP256ScalarBytes then return curves.EcdsaCurve.p256
+	if scalarBytes == tlsEcP384ScalarBytes then return curves.EcdsaCurve.p384
+	throw tlserror.TlsError.invalidPrivateKey
+end 'tlsEcCurveOfScalar'
+
+function tlsEcCurveOfParameters(parameters ByteArray) returns curves.EcdsaCurve throws tlserror.TlsError
+	if parameters.equals(x509.x509ParametersP256) then return curves.EcdsaCurve.p256
+	if parameters.equals(x509.x509ParametersP384) then return curves.EcdsaCurve.p384
+	throw tlserror.TlsError.invalidPrivateKey
+end 'tlsEcCurveOfParameters'
+
+function tlsEcScalarBytes(curve curves.EcdsaCurve) returns Count
+	return match curve 'curve'
+		p256 gives tlsEcP256ScalarBytes
+		p384 gives tlsEcP384ScalarBytes
+	end 'curve'
+end 'tlsEcScalarBytes'
+
+function tlsPairsWith(key TlsPrivateKey, certificateKey x509.X509PublicKey) returns bool throws tlserror.TlsError
+	return match key 'key'
+		ecP256(scalar) gives (try curves.nistPublicKey(curves.EcdsaCurve.p256, privateKey: scalar) otherwise throw tlserror.TlsError.invalidPrivateKey).equals(certificateKey.keyBytes())
+		ecP384(scalar) gives (try curves.nistPublicKey(curves.EcdsaCurve.p384, privateKey: scalar) otherwise throw tlserror.TlsError.invalidPrivateKey).equals(certificateKey.keyBytes())
+		rsa(rsaKey) gives rsaKey.pairs(certificateKey.der())
+		ed25519(seed) gives (try curves.Ed25519.publicKey(seed) otherwise throw tlserror.TlsError.invalidPrivateKey).equals(certificateKey.keyBytes())
+	end 'key'
+end 'tlsPairsWith'
+
+function tlsPkcs8OfPkcs1(pkcs1 ByteArray) returns ByteArray
+	var algorithm = der.derElement(tlsDerObjectIdentifierIdentifier, contents: rsa.rsaEncryptionOid)
+	algorithm.append(x509.x509ParametersNull)
+	var body = der.derElement(tlsDerIntegerIdentifier, contents: tlsKeyVersionZero)
+	body.append(der.derElement(tlsDerSequenceIdentifier, contents: algorithm))
+	body.append(der.derElement(tlsDerOctetStringIdentifier, contents: pkcs1))
+	return der.derElement(tlsDerSequenceIdentifier, contents: body)
+end 'tlsPkcs8OfPkcs1'

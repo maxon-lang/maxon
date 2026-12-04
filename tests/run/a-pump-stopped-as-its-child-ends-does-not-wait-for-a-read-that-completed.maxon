@@ -1,0 +1,42 @@
+// A pump over a child's output and error is stopped the moment the child ends: its two reads are parked on the pipes, and the end
+// of the child completes both at once, as the child's exit readies the thread that waits for it, so that the stop cancels reads
+// whose completions have come. A read that completed is the read's, cancelled or not: the stop must neither wait for a completion
+// it took already nor lose the read's end. Each round starts a child that ends when its input does, ends its input, waits for its
+// exit and stops the pump at once.
+// native-only
+#if os(Windows)
+	let toolName = "findstr"
+
+	let toolArgument = "x"
+#else
+	let toolName = "cat"
+
+	let toolArgument = "-"
+#endif
+
+let rounds = 6
+
+function oneRound() returns bool
+	let exe = MxExecutable.name(toolName)
+	let argv = StringArray from [toolArgument]
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return false
+	var pump = try ChildPump.of(child) otherwise return false
+	child.closeStdin()
+	let ended = try child.wait() otherwise return false
+	pump.stop()
+	child.release()
+	return ended >= 0
+end 'oneRound'
+
+function main() returns ExitCode
+	var finished = 0 as Count
+	for _ in 0 upto rounds 'rounds'
+		if oneRound() 'finishes'
+			finished = finished + 1
+		end 'finishes'
+	end 'rounds'
+	print("rounds finished: {finished} of {rounds}\n")
+	return 0
+end 'main'
+
+//> rounds finished: 6 of 6

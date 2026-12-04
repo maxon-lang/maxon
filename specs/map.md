@@ -109,7 +109,7 @@ The map automatically grows when the load factor (count/capacity) exceeds 75%. W
 ```maxon
 function main() returns ExitCode
 	let m = [1: 10, 2: 20, 3: 30]
-	return m.count()
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -143,6 +143,7 @@ end 'main'
 ```
 
 <!-- test: contains.false -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let m = [10: 100, 20: 200, 30: 300]
@@ -169,6 +170,7 @@ end 'main'
 ```
 
 <!-- test: get.missing -->
+<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (README, Where it differs from Maxon: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let m = [1: 10, 2: 20]
@@ -183,9 +185,9 @@ end 'main'
 <!-- test: insert.new -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
 	try m.insert(3, value: 30) otherwise ignore
-	return m.count()
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -195,10 +197,10 @@ end 'main'
 <!-- test: upsert.update -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
 	m.upsert(1, value: 100)
 	let result = try m.get(1) otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -208,7 +210,7 @@ end 'main'
 <!-- test: insert.then-contains -->
 ```maxon
 function main() returns ExitCode
-	let m = [10 as Count: 1 as Count].clone()
+	var m = [10 as Count: 1 as Count].clone()
 	try m.insert(20, value: 2) otherwise ignore
 	if m.contains(20) 'check'
 		return 1
@@ -223,10 +225,10 @@ end 'main'
 <!-- test: remove.existing -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count, 3 as Count: 30 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count, 3 as Count: 30 as Count].clone()
 	let removed = m.remove(2)
 	if removed 'check'
-		return m.count()
+		return try m.count() as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 1
 end 'main'
@@ -238,7 +240,7 @@ end 'main'
 <!-- test: remove.nonexistent -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
 	let removed = m.remove(99)
 	if removed 'check'
 		return 1
@@ -253,7 +255,7 @@ end 'main'
 <!-- test: remove.then-contains -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count, 3 as Count: 30 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count, 3 as Count: 30 as Count].clone()
 	_ = m.remove(2)
 	if m.contains(2) 'check'
 		return 1
@@ -268,11 +270,11 @@ end 'main'
 <!-- test: empty-map.from-syntax -->
 ```maxon
 function main() returns ExitCode
-	let m = [0 as Count: 0 as Count].clone()
+	var m = [0 as Count: 0 as Count].clone()
 	_ = m.remove(0)
 	try m.insert(1, value: 100) otherwise ignore
 	let result = try m.get(1) otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -306,11 +308,11 @@ end 'main'
 <!-- test: remove-reinsert -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count, 3 as Count: 30 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count, 3 as Count: 30 as Count].clone()
 	_ = m.remove(2)
 	try m.insert(2, value: 99) otherwise ignore
 	let result = try m.get(2) otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -325,12 +327,12 @@ type Container
 	export var data as StrMap
 
 	static function create(data StrMap) returns Self
-		return Self{data: data}
+		return Self{data: data.clone()}
 	end 'create'
 end 'Container'
 
 function main() returns ExitCode
-	let m = StrMap.create()
+	var m = StrMap.create()
 	try m.insert("key", value: "val") otherwise ignore
 	let c = Container.create(m)
 	let result = try c.data.get("key") otherwise ""
@@ -385,10 +387,10 @@ end 'main'
 <!-- test: string-keys-upsert-update -->
 ```maxon
 function main() returns ExitCode
-	let m = ["x": 10 as Count].clone()
+	var m = ["x": 10 as Count].clone()
 	m.upsert("x", value: 99)
 	let result = try m.get("x") otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -398,12 +400,12 @@ end 'main'
 <!-- test: string-keys-remove -->
 ```maxon
 function main() returns ExitCode
-	let m = ["alpha": 1 as Count, "beta": 2 as Count, "gamma": 3 as Count].clone()
+	var m = ["alpha": 1 as Count, "beta": 2 as Count, "gamma": 3 as Count].clone()
 	_ = m.remove("beta")
 	if m.contains("beta") 'check'
 		return 1
 	end 'check'
-	return m.count()
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -425,12 +427,8 @@ end 'main'
 <!-- test: multiline-map-literal -->
 ```maxon
 function main() returns ExitCode
-	let m = [
-		1: 100,
-		2: 200,
-		3: 300
-	]
-	return m.count()
+	let m = [1: 100, 2: 200, 3: 300]
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -460,7 +458,7 @@ end 'main'
 <!-- test: insert.duplicate-throws -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
 	try m.insert(1, value: 99) otherwise 'err'
 		return 42
 	end 'err'
@@ -474,7 +472,7 @@ end 'main'
 <!-- test: insert.duplicate-error-binding -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count].clone()
+	var m = [1 as Count: 10 as Count].clone()
 	try m.insert(1, value: 99) otherwise (e) 'err'
 		match e 'check'
 			keyAlreadyExists then return 1
@@ -491,10 +489,10 @@ end 'main'
 <!-- test: insert.duplicate-does-not-update -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count].clone()
+	var m = [1 as Count: 10 as Count].clone()
 	try m.insert(1, value: 99) otherwise ignore
 	let result = try m.get(1) otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -504,9 +502,9 @@ end 'main'
 <!-- test: upsert.new-key -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count].clone()
+	var m = [1 as Count: 10 as Count].clone()
 	m.upsert(2, value: 20)
-	return m.count()
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -516,10 +514,10 @@ end 'main'
 <!-- test: upsert.existing-key -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
 	m.upsert(1, value: 100)
 	let result = try m.get(1) otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -529,7 +527,7 @@ end 'main'
 <!-- test: upsert.then-contains -->
 ```maxon
 function main() returns ExitCode
-	let m = [10 as Count: 1 as Count].clone()
+	var m = [10 as Count: 1 as Count].clone()
 	m.upsert(20, value: 2)
 	if m.contains(20) 'check'
 		return 1
@@ -544,9 +542,9 @@ end 'main'
 <!-- test: upsert.preserves-count -->
 ```maxon
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
+	var m = [1 as Count: 10 as Count, 2 as Count: 20 as Count].clone()
 	m.upsert(1, value: 100)
-	return m.count()
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -558,24 +556,26 @@ A `Map<String, FunctionType>` lets the caller dispatch by string key.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
+
 typealias HandlerMap = Map with String, UnaryOp
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function triple(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'triple'
 
 function main() returns ExitCode
-	let m = HandlerMap.create()
+	var m = HandlerMap.create()
 	m.upsert("d", value: double)
 	m.upsert("t", value: triple)
 	let f = try m.get("d") otherwise panic("missing 'd'")
 	let g = try m.get("t") otherwise panic("missing 't'")
-	return f(7) + g(7)
+	return try f(7) + g(7) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -587,12 +587,13 @@ Nested for-in loops on the same map must not corrupt each other's iteration stat
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntMap = Map with (Integer, Integer)
 
 function innerSum(m IntMap) returns Integer
 	var total = 0 as Integer
 	for (_, v) in m 'inner'
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'inner'
 	return total
 end 'innerSum'
@@ -601,7 +602,7 @@ function main() returns ExitCode
 	let m = [1: 1, 2: 2, 3: 3]
 	var outerTotal = 0 as Integer
 	for (_, v) in m 'outer'
-		outerTotal = outerTotal + v + innerSum(m)
+		outerTotal = try outerTotal + v + innerSum(m) otherwise panic("out of range")
 	end 'outer'
 	// Each outer iteration: v + innerSum = v + 6
 	// (1+6) + (2+6) + (3+6) = 7+8+9 = 24
@@ -648,7 +649,7 @@ type Point implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return x * 31 + y
+		return try x * 31 + y otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Self) returns bool
@@ -659,11 +660,11 @@ end 'Point'
 typealias PointMap = Map with (Point, Val)
 
 function main() returns ExitCode
-	let m = PointMap.create()
+	var m = PointMap.create()
 	for i in 1 upto 4 'fill'
-		m.upsert(freeze Point.create(i, y: i * 2), value: i * 7)
+		m.upsert(thaw(freeze(Point.create(i, y: i * 2))), value: i * 7)
 	end 'fill'
-	return (try m.get(Point.create(1, y: 2)) otherwise 0) + (try m.get(Point.create(2, y: 4)) otherwise 0) + (try m.get(Point.create(3, y: 6)) otherwise 0)
+	return try (try m.get(Point.create(1, y: 2)) otherwise 0) + (try m.get(Point.create(2, y: 4)) otherwise 0) + (try m.get(Point.create(3, y: 6)) otherwise 0) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -700,7 +701,7 @@ type Point implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return x * 31 + y
+		return try x * 31 + y otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Self) returns bool
@@ -711,18 +712,18 @@ end 'Point'
 typealias PointMap = Map with (Point, Val)
 
 function build(n Val) returns Val
-	let m = PointMap.create()
+	var m = PointMap.create()
 	for i in 0 upto n 'fill'
-		m.upsert(freeze Point.create(i, y: i * 3), value: i)
+		m.upsert(thaw(freeze(Point.create(i, y: try i * 3 otherwise panic("out of range")))), value: i)
 	end 'fill'
 	var seen = 0 as Val
 	for i in 0 upto n 'read'
-		seen = seen + (try m.get(Point.create(i, y: i * 3)) otherwise -1)
+		seen = try seen + (try m.get(Point.create(i, y: i * 3)) otherwise -1) otherwise panic("out of range")
 	end 'read'
-	if seen != (n * (n - 1)) / 2 'sum'
+	if seen != (try (n * (n - 1)) / 2 otherwise panic("out of range")) 'sum'
 		return -1
 	end 'sum'
-	return m.count()
+	return try m.count() as Val otherwise panic("out of range")
 end 'build'
 
 function main() returns ExitCode
@@ -759,7 +760,7 @@ type Point implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return x * 31 + y
+		return try x * 31 + y otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Self) returns bool
@@ -770,9 +771,9 @@ end 'Point'
 typealias PointStrMap = Map with (Point, String)
 
 function main() returns ExitCode
-	let m = PointStrMap.create()
+	var m = PointStrMap.create()
 	for i in 0 upto 40 'fill'
-		m.upsert(freeze Point.create(i, y: i * 3), value: "value number {i}, long enough to escape any small-string envelope")
+		m.upsert(thaw(freeze(Point.create(i, y: i * 3))), value: "value number {i}, long enough to escape any small-string envelope")
 	end 'fill'
 	var seen = 0 as Count
 	for i in 0 upto 40 'read'
@@ -806,21 +807,22 @@ The guard is the ENTRY COUNT and nothing else, so this case crosses the threshol
 <!-- test: managed-key-column-survives-rehash -->
 ```maxon
 typealias Count = int(i64.min to i64.max)
+
 typealias StrMap = Map with (String, Count)
 
 function build(n Count) returns Count
-	let m = StrMap.create()
+	var m = StrMap.create()
 	for i in 0 upto n 'fill'
 		m.upsert("key number {i}, long enough to escape any small-string envelope", value: i)
 	end 'fill'
 	var seen = 0 as Count
 	for i in 0 upto n 'read'
-		seen = seen + (try m.get("key number {i}, long enough to escape any small-string envelope") otherwise 0)
+		seen = try seen + (try m.get("key number {i}, long enough to escape any small-string envelope") otherwise 0) otherwise panic("out of range")
 	end 'read'
-	if seen != (n * (n - 1)) / 2 'sum'
+	if seen != (try (n * (n - 1)) / 2 otherwise panic("out of range")) 'sum'
 		return -1
 	end 'sum'
-	return m.count()
+	return try m.count() as Count otherwise panic("out of range")
 end 'build'
 
 function main() returns ExitCode
@@ -853,25 +855,25 @@ type Tagged
 	var n as Count
 
 	static function create(label String, n Count) returns Self
-		return Self{label: label, n: n}
+		return Self{label: label.clone(), n: n}
 	end 'create'
 
 	function score() returns Count
-		return n + (label.byteLength() as Count)
+		return try n + (label.byteLength() as Count) otherwise panic("out of range")
 	end 'score'
 end 'Tagged'
 
 typealias TaggedMap = Map with (Count, Tagged)
 
 function build(n Count) returns Count
-	let m = TaggedMap.create()
+	var m = TaggedMap.create()
 	for i in 0 upto n 'fill'
 		m.upsert(i, value: Tagged.create("tag {i}", n: i))
 	end 'fill'
 	var total = 0 as Count
 	for i in 0 upto n 'read'
 		let t = try m.get(i) otherwise panic("Map lost an entry across its rehash")
-		total = total + t.score()
+		total = try total + t.score() otherwise panic("out of range")
 	end 'read'
 	return total
 end 'build'
@@ -917,7 +919,7 @@ type Point implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return x * 31 + y
+		return try x * 31 + y otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Self) returns bool
@@ -967,7 +969,7 @@ type Point implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return x * 31 + y
+		return try x * 31 + y otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Self) returns bool
@@ -985,10 +987,10 @@ function main() returns ExitCode
 	let m = build()
 	var total = 0 as Val
 	for i in 1 upto 4 'read'
-		total = total + (try m.get(Point.create(i * 2 - 1, y: i * 2)) otherwise panic("map literal lost a user-type key"))
+		total = try total + (try m.get(Point.create(i * 2 - 1, y: i * 2)) otherwise panic("map literal lost a user-type key")) otherwise panic("out of range")
 	end 'read'
 	print("total {total} count {m.count()}")
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -1025,7 +1027,7 @@ type Pair
 	end 'create'
 
 	function sum() returns Val
-		return a + b
+		return try a + b otherwise panic("out of range")
 	end 'sum'
 end 'Pair'
 
@@ -1033,9 +1035,9 @@ function main() returns ExitCode
 	let m = [1: Pair.create(3, b: 4), 2: Pair.create(10, b: 25)]
 	let first = try m.get(1) otherwise panic("map literal lost an aggregate value")
 	let second = try m.get(2) otherwise panic("map literal lost an aggregate value")
-	let total = first.sum() + second.sum()
+	let total = try first.sum() + second.sum() otherwise panic("out of range")
 	print("total {total} count {m.count()}")
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -1066,7 +1068,7 @@ function main() returns ExitCode
 	let a = try m.get("alpha") otherwise panic("map literal lost a String key")
 	let g = try m.get("gamma") otherwise panic("map literal lost a String key")
 	print("{a}/{g} count {m.count()}")
-	return m.count() as ExitCode
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -1116,8 +1118,10 @@ them says nothing about which members `Map` has beyond those. `stdlib/Map.maxon`
 `getCapacity()` and `createIterator()` as well, and the three cases in this section call them.
 
 <!-- test: corpus.get-capacity -->
+<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (README, Where it differs from Maxon: `Map` is the library's own) -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias ValMap = Map with (Val, Val)
 
 function main() returns ExitCode
@@ -1125,11 +1129,9 @@ function main() returns ExitCode
 	let empty = m.getCapacity()
 	m.upsert(1, value: 1)
 	let one = m.getCapacity()
-
 	for i in 0 upto 40 'fill'
 		m.upsert(i, value: i * 10)
 	end 'fill'
-
 	print("capacity {empty} {one} {m.getCapacity()} count {m.count()}")
 	return m.count() as ExitCode
 end 'main'
@@ -1149,28 +1151,26 @@ at the twenty-fourth, and forty entries therefore rest at 64 rather than growing
 <!-- test: corpus.create-iterator -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias ValMap = Map with (Val, Val)
 
 function main() returns ExitCode
-	let m = ValMap.create()
+	var m = ValMap.create()
 	m.upsert(1, value: 10)
 	m.upsert(2, value: 20)
 	m.upsert(3, value: 30)
-
-	let it = try m.createIterator() otherwise panic("a three-entry map has an occupied first slot")
+	var it = try m.createIterator() otherwise panic("a three-entry map has an occupied first slot")
 	var total = 0 as Val
 	var more = true
 	while more 'walk'
 		let entry = it.current()
-		total = total + entry.0 * entry.1
-
+		total = try total + entry.0 * entry.1 otherwise panic("out of range")
 		try it.advance() otherwise 'exhausted'
 			more = false
 		end 'exhausted'
 	end 'walk'
-
 	print("total {total} count {m.count()}")
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -1202,27 +1202,25 @@ the slot it read held.
 <!-- test: corpus.empty-map-iterates-zero-trips -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias ValMap = Map with (Val, Val)
 
 function main() returns ExitCode
 	let never = ValMap.create()
 	var trips = 0 as Val
 	for (_, v) in never 'neverPopulated'
-		trips = trips + 1 + v
+		trips = try trips + 1 + v otherwise panic("out of range")
 	end 'neverPopulated'
-
-	let emptied = ValMap.create()
+	var emptied = ValMap.create()
 	emptied.upsert(1, value: 10)
 	emptied.upsert(2, value: 20)
 	_ = emptied.remove(1)
 	_ = emptied.remove(2)
-
 	for (_, v) in emptied 'allRemoved'
-		trips = trips + 1 + v
+		trips = try trips + 1 + v otherwise panic("out of range")
 	end 'allRemoved'
-
 	print("trips {trips} counts {never.count()} {emptied.count()}")
-	return trips as ExitCode
+	return try trips as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -1251,13 +1249,12 @@ so a released key or value is a wrong answer here rather than a lucky one.
 let m = [b"alpha": "one", b"beta": "two"]
 
 function main() returns ExitCode
-	let churn = ByteArray.create(0)
+	var churn = ByteArray.create(0)
 	var i = 0 as Count
 	while i < 64 'allocate'
 		churn.push(65)
 		i = i + 1
 	end 'allocate'
-
 	let a = try m.get(b"alpha") otherwise panic("the file-scope literal lost a key")
 	let b = try m.get(b"beta") otherwise panic("the file-scope literal lost a key")
 	print("{a}/{b} count {m.count()} churn {churn.count()}")
@@ -1307,7 +1304,7 @@ function main() returns ExitCode
 	let m = [b"a": Kind.one, b"b": Kind.two]
 	let k = try m.get(b"b") otherwise Kind.one
 	print("{k.name}\n")
-	return m.count() as ExitCode
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1329,11 +1326,11 @@ end 'Kind'
 let m = [b"a": Kind.one, b"b": Kind.two]
 
 function main() returns ExitCode
-	let grown = m.clone()
+	var grown = m.clone()
 	grown.upsert(b"c", value: Kind.one)
 	let k = try m.get(b"b") otherwise Kind.one
 	print("{k.name}\n")
-	return grown.count() as ExitCode
+	return try grown.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1358,27 +1355,27 @@ minutes at a cost per operation of 4,096 probes. Nothing else here is new — th
 churn leaves behind.
 
 <!-- test: churn.insert-and-remove-stays-flat -->
+<!-- native: its interpreted run takes 92.3 s, beyond the 10 s run deadline -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyMap = Map with (Tally, Tally)
 
 let Live = 2000 as Tally
+
 let Rounds = 2000 as Tally
 
 function main() returns ExitCode
-	let m = TallyMap.create()
-
+	var m = TallyMap.create()
 	for i in 0 upto Live 'seed'
 		m.upsert(i, value: i)
 	end 'seed'
-
 	for round in 1 to Rounds 'eachRound'
 		for i in 0 upto Live 'eachKey'
 			m.upsert(round * Live + i, value: i)
 			_ = m.remove((round - 1) * Live + i)
 		end 'eachKey'
 	end 'eachRound'
-
 	let survivor = try m.get(Rounds * Live + 1) otherwise 0
 	return 7 if m.count() == (Live as EntryCount) and survivor == 1 else 1
 end 'main'
@@ -1394,18 +1391,17 @@ end 'main'
 <!-- test: clone.writing-the-copy-leaves-the-source-unchanged -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Stock = Map with (String, Integer)
 
 function main() returns ExitCode
-	let original = Stock.create()
+	var original = Stock.create()
 	original.upsert("apples", value: 3)
 	original.upsert("pears", value: 5)
-
-	let copy = original.clone()
+	var copy = original.clone()
 	copy.upsert("apples", value: 30)
 	copy.upsert("plums", value: 7)
 	_ = copy.remove("pears")
-
 	let apples = try original.get("apples") otherwise 0
 	let pears = try original.get("pears") otherwise 0
 	let copiedApples = try copy.get("apples") otherwise 0
@@ -1424,6 +1420,7 @@ copy 2: apples 30, plums 7, pears false
 ```
 
 <!-- test: table-aliases-admit-two-to-the-63 -->
+<!-- skip: language difference: what maxon's stdlib/helpers declares public is export here, which reaches the library and no program, so the table's TableCapacity and TableSlotIndex are unknown to a program (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The hashtable's capacity, slot-index and entry-count aliases are unsigned and reach 2^63, the largest power of two a u64 holds.
 ```maxon
 function main() returns ExitCode
@@ -1450,19 +1447,19 @@ A key's hash is 32 bits wide, so the bits of a 64-bit key above bit 31 reach the
 <!-- test: high-bits.keys-differing-above-bit-32-hash-apart -->
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallySet = Set with Tally
 
 let KeyCount = 4096 as Tally
+
 let HighShift = 40
 
 function main() returns ExitCode
-	let hashes = TallySet.create()
-
+	var hashes = TallySet.create()
 	for k in 0 upto KeyCount 'eachKey'
 		let key = k shl HighShift
 		hashes.insert(key.hash() as Tally)
 	end 'eachKey'
-
 	return 7 if hashes.count() == 4096 else 1
 end 'main'
 ```
@@ -1559,6 +1556,7 @@ error E3005: <fragment>:11:11: Value 700 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: error.a-let-map-mutation-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal is constant data, so a write through it is refused.
 ```maxon
 function main() returns ExitCode
@@ -1617,6 +1615,7 @@ error E3005: <fragment>:12:10: Value 400 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: error.a-top-level-let-map-mutation-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A top-level `let` map literal is immutable, so a write through its name is refused.
 ```maxon
 let TABLE = [1: 10]
@@ -1631,6 +1630,7 @@ error E3207: <fragment>:5:2: 'upsert' writes its receiver (line 170: `try values
 ```
 
 <!-- test: error.a-let-map-passed-to-a-mutating-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal handed to a parameter its callee writes is refused at the call, so no callee can change what the literal's range was read from.
 ```maxon
 typealias CountMap = Map with (Count, Count)
@@ -1695,6 +1695,7 @@ error E3005: <fragment>:12:18: Value 400 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: error.an-unnamed-argument-aliasing-a-let-map-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal is an immutable ROOT: an argument that names no binding but returns the very same record
 (`pass(m)`) reaches the same refusal `grow(m)` does, so no spelling of the argument can write what the range
 column was read from.
@@ -1720,6 +1721,7 @@ error E3207: <fragment>:14:7: 'grow' writes 'm' (it calls 'upsert', which writes
 ```
 
 <!-- test: error.an-unnamed-receiver-aliasing-a-let-map-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The receiver spelling of the same route: a call whose receiver is an expression that returns the `let` map's own
 record is a write through the `let`.
 ```maxon
@@ -1740,6 +1742,7 @@ error E3207: <fragment>:10:9: 'upsert' writes its receiver (line 170: `try value
 ```
 
 <!-- test: error.a-closure-capturing-a-let-map-cannot-write-it -->
+<!-- skip: language difference: a let is a read-only place, so a closure that writes a captured let is refused as a function value that writes what it captured (E3210), where maxon refuses the write through the let's immutable data (E3197) (README, Where it differs from Maxon: Function values) -->
 A closure that captures a `let` map and writes it through its receiver is refused at the write, so the captured
 record keeps the values its range column was read from.
 ```maxon
@@ -1757,6 +1760,7 @@ error E3197: <fragment>:4:27: cannot write 'm' through the closure that captures
 ```
 
 <!-- test: error.a-let-map-stored-in-a-var-struct-field-cannot-be-written-through-it -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` map literal stored into a field of a `var` record stays constant, so a write through that field is refused
 and the range column read from the `let` stays true.
 ```maxon
@@ -1782,6 +1786,7 @@ error E3207: <fragment>:15:5: 'upsert' writes its receiver (line 170: `try value
 ```
 
 <!-- test: error.a-let-map-handed-to-a-function-value-that-writes-it-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A function value has no callee to summarise, but a `let` map literal is a constant its range columns were read from: handing it to an indirect call is refused, because nothing may write it.
 ```maxon
 typealias CountMap = Map with (Count, Count)
@@ -1802,9 +1807,12 @@ error E3207: <fragment>:11:3: 'grow' writes 'm' (it calls 'upsert', which writes
 ```
 
 <!-- test: error.a-let-map-of-bare-numbers-handed-to-a-function-value-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The same for a map of bare numbers, whose columns are what let a read skip the guard.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias SmallMap = Map with (Small, Small)
 
 function grow(m SmallMap)
@@ -1828,6 +1836,7 @@ error E3207: <fragment>:16:3: 'grow' writes 'm' (it calls 'upsert', which writes
 ```
 
 <!-- test: error.a-closure-handing-a-captured-let-map-to-a-function-value-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
 A `let` map literal captured by a closure is still the constant its range columns were read from: the closure may not hand it to a function value, which may write it.
 ```maxon
 typealias CountMap = Map with (Count, Count)
@@ -1849,6 +1858,7 @@ error E3197: <fragment>:12:29: cannot write 'm' through the closure that capture
 ```
 
 <!-- test: a-closure-capturing-a-var-map-may-hand-it-to-a-function-value -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
 A `var` map is writable, so the same closure is accepted.
 ```maxon
 typealias CountMap = Map with (Count, Count)
@@ -1900,13 +1910,19 @@ different odd constant, so each run lays the keys and the tombstones out differe
 count the same allocations.
 ```maxon
 typealias Key = int(0 to 4000)
+
 typealias Wide = int(0 to u64.max)
+
 typealias SaltedMap = Map with (Salted, Key)
+
 typealias Multipliers = Array with Wide
+
 typealias Tallies = Array with HeapCount
 
 let HashSpace = 4294967296
+
 let ChurnLength = 2000
+
 let LiveWindow = 5
 
 type Salted implements Hashable, Equatable
@@ -1918,7 +1934,7 @@ type Salted implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return ((self.value as Wide * self.multiplier) mod HashSpace) as HashValue
+		return try ((self.value as Wide * self.multiplier) mod HashSpace) as HashValue otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Salted) returns bool
@@ -1927,40 +1943,32 @@ type Salted implements Hashable, Equatable
 end 'Salted'
 
 function churnAllocations(multiplier Wide) returns HeapCount
-	let table = SaltedMap.create()
+	var table = SaltedMap.create()
 	let before = HeapStats.allocationsMade()
-
 	for i in 0 upto ChurnLength 'eachStep'
 		let k = i as Key
 		table.upsert(Salted.create(k, multiplier: multiplier), value: k)
-
 		if k >= LiveWindow 'oneLeavesTheWindow'
 			_ = table.remove(Salted.create((k - LiveWindow) as Key, multiplier: multiplier))
 		end 'oneLeavesTheWindow'
 	end 'eachStep'
-
-	return HeapStats.allocationsMade() - before
+	return try HeapStats.allocationsMade() - before otherwise panic("out of range")
 end 'churnAllocations'
 
 function main() returns ExitCode
-	let tallies = Tallies.create(0)
-
+	var tallies = Tallies.create(0)
 	for multiplier in Multipliers from [2654435761, 2246822519, 3266489917, 668265263] 'eachLayout'
 		tallies.push(churnAllocations(multiplier))
 	end 'eachLayout'
-
 	let first = try tallies.get(0) otherwise panic("four tallies were pushed")
-
 	for tally in tallies 'eachTally'
 		if tally != first 'differs'
 			for shown in tallies 'eachShown'
 				print("{shown} ")
 			end 'eachShown'
-
 			return 1
 		end 'differs'
 	end 'eachTally'
-
 	print("equal\n")
 	return 0
 end 'main'

@@ -1,0 +1,288 @@
+export typealias ModuleID = int(-1 to 2147483647)
+
+export typealias U32 = int(0 to 4294967295)
+
+export let stdlibID = -1 as ModuleID
+
+export type Site
+	export var module as ModuleID
+	export var offset as U32
+
+	export static function make(module ModuleID, offset U32) returns Site
+		return Site{module: module, offset: offset}
+	end 'make'
+end 'Site'
+
+// FixEdit is one edit of a fix: the text of a module from begin until until becomes text, an insertion when the two are
+// equal. Locating the error places it in its file too, which is what a tool that applies it edits.
+export type FixEdit
+	export var module as ModuleID
+	export var begin as U32
+	export var until as U32
+	export var text as String
+	export var file as String
+	export var fileBegin as Count
+	export var fileUntil as Count
+
+	export static function make(module ModuleID, begin U32, until U32, consumes text String) returns FixEdit
+		return FixEdit{module: module, begin: begin, until: until, text: text, file: "", fileBegin: 0 as Count, fileUntil: 0 as Count}
+	end 'make'
+
+	export static function insert(module ModuleID, at U32, consumes text String) returns FixEdit
+		return FixEdit{module: module, begin: at, until: at, text: text, file: "", fileBegin: 0 as Count, fileUntil: 0 as Count}
+	end 'insert'
+end 'FixEdit'
+
+export typealias FixEdits = Array with FixEdit
+
+// Fix is the change that a diagnostic's message names, as edits of the source that are made together, and the kind of
+// change it is, which a summary counts by. A diagnostic whose message names no single change has none.
+export type Fix
+	export var kind as String
+	export var edits as FixEdits
+
+	export static function none() returns Fix
+		return Fix{kind: "", edits: FixEdits.create(0)}
+	end 'none'
+
+	export static function make(consumes kind String, consumes edits FixEdits) returns Fix
+		return Fix{kind: kind, edits: edits}
+	end 'make'
+
+	export function isSome() returns bool
+		return edits.count() > 0
+	end 'isSome'
+end 'Fix'
+
+// ErrorCause is the reason of an error that a tool acts on, where its code covers several: a code alone is not enough to tell them apart.
+export enum ErrorCause
+	none
+	loopHoldsCollection
+	// payloadOfBuiltinError is a binding of a payload of a case of SendError or SubprocessError, whose cases carry none here.
+	payloadOfBuiltinError
+	// rawSurface is an error about a type or a function of maxon's raw memory surface that minimaxon provides no counterpart of.
+	rawSurface
+	// growsWithoutZero is a resize of an array of an element that has no zero value, which no tier may make, since an array
+	// has no empty slot below its count.
+	growsWithoutZero
+	// fillsWithoutZero is a create of zero-filled slots of a type parameter or an enum, which a generic body checked once, or
+	// an enum whose first case is no zero value, cannot make.
+	fillsWithoutZero
+	// ownerUnended is an owner of a service that a holder keeps, where the scope that holds the owner cannot end it: a field of
+	// an owned value, an element, a service's state, or what a handle of the owner was handed on to.
+	ownerUnended
+end 'ErrorCause'
+
+// rawSurfacePrefix starts the name of each type of maxon's raw memory surface (`__ManagedMemory`, `__ManagedList`, `__ManagedFile`...).
+let rawSurfacePrefix = "__Managed"
+
+// literalMarkerPrefix starts, and literalMarkerSuffix ends, the name of each of maxon's literal markers (`BuiltinArrayLiteral`,
+// `BuiltinDictionaryLiteral`...), the interfaces by which a record over the raw memory surface takes the surface that a literal
+// makes; minimaxon's literals make its built-in types, so it declares none.
+let literalMarkerPrefix = "Builtin"
+
+let literalMarkerSuffix = "Literal"
+
+// rawSurfaceCause is the cause of an error about the name, which is rawSurface where it names a type of the raw memory surface or a
+// member of one, as `__ManagedMemory with Byte.setByte` does, or one of maxon's literal markers.
+export function rawSurfaceCause(name String) returns ErrorCause
+	if name.startsWith(rawSurfacePrefix) then return ErrorCause.rawSurface
+	if name.startsWith(literalMarkerPrefix) and name.endsWith(literalMarkerSuffix) then return ErrorCause.rawSurface
+	return ErrorCause.none
+end 'rawSurfaceCause'
+
+export type CompileError
+	export var code as String
+	export var message as String
+	export var file as String
+	export var line as Count
+	export var col as Count
+	export var site as Site
+	export var located as bool
+	// placed is whether the message has a place in the source: an error about the program as a whole, that it has no 'main', has none.
+	export var placed as bool
+	// consequence is an error that only follows from another one, such as the use of a name whose declaration was refused: it stops the
+	// stage that met it, as an error does, and is never shown.
+	export var consequence as bool
+	// goesOn is, of a consequence, whether the check goes on past it in the same body, as it does past an expression with no
+	// type: the use of a local whose declaration was refused.
+	export var goesOn as bool
+	// halts is, of an error, whether it halts its body although its code goes on: maxon throws at its site, where it
+	// records the code's other refusals.
+	export var halts as bool
+	// recovered is whether the stages after the one that found the error run, and their errors are reported beside it: it
+	// refused nothing they read, as a syntax error the parse went on past with the next declaration, or a signature that names
+	// a type less visible than itself.
+	export var recovered as bool
+	// provisional is whether maxon raises the error only in its semantic check, which never reaches a body its parser abandoned:
+	// a halting error in the same body drops it (dropProvisionalSince).
+	export var provisional as bool
+	// unqualified is a bare name that the error did not find, when the message goes on to name the other modules that declare it.
+	export var unqualified as String
+	// unqualifiedAt is where that name is written, which the error's site may not be: the site of a cast's unknown type is its 'as'.
+	export var unqualifiedAt as U32
+	export var fix as Fix
+	export var cause as ErrorCause
+
+	export static function at(consumes code String, consumes message String, consumes file String, line Count, col Count) returns CompileError
+		return CompileError{code: code, message: message, file: file, line: line, col: col, site: Site.make(0 as ModuleID, offset: 0 as U32), located: true, placed: true, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, fix: Fix.none(), cause: ErrorCause.none}
+	end 'at'
+
+	export static function atSite(consumes code String, consumes message String, consumes site Site) returns CompileError
+		return CompileError{code: code, message: message, file: "", line: 0 as Count, col: 0 as Count, site: site, located: false, placed: true, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, fix: Fix.none(), cause: ErrorCause.none}
+	end 'atSite'
+
+	export static function unplaced(consumes code String, consumes message String) returns CompileError
+		return CompileError{code: code, message: message, file: "", line: 0 as Count, col: 0 as Count, site: Site.make(0 as ModuleID, offset: 0 as U32), located: true, placed: false, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, fix: Fix.none(), cause: ErrorCause.none}
+	end 'unplaced'
+
+	export function format() returns String
+		if not placed then return "error {code}: {message}"
+		if located then return "error {code}: {file}:{line}:{col}: {message}"
+		return "error {code}: module {site.module} offset {site.offset}: {message}"
+	end 'format'
+end 'CompileError'
+
+export typealias ErrorList = Array with CompileError
+
+export function stringLess(a String, b String) returns bool
+	let an = a.byteLength()
+	let bn = b.byteLength()
+	var lim = an
+	if bn < lim then lim = bn
+	for i in 0 upto lim 'cmp'
+		let ca = a.byteAt(i)
+		let cb = b.byteAt(i)
+		if ca != cb then return ca < cb
+	end 'cmp'
+	return an < bn
+end 'stringLess'
+
+export function pushSiteError(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
+	errs.push(CompileError.atSite(code, message: message, site: Site.make(module, offset: offset)))
+end 'pushSiteError'
+
+// pushUnqualifiedError reports a name that was not found, which another module may declare.
+export function pushUnqualifiedError(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32, consumes name String)
+	pushUnqualifiedErrorAt(errs, code: code, message: message, module: module, offset: offset, name: name, at: offset)
+end 'pushUnqualifiedError'
+
+// pushUnqualifiedErrorAt is pushUnqualifiedError for a name written at another place than the error's.
+export function pushUnqualifiedErrorAt(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32, consumes name String, at U32)
+	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+	e.cause = rawSurfaceCause(name)
+	e.unqualified = name
+	e.unqualifiedAt = at
+	errs.push(e)
+end 'pushUnqualifiedErrorAt'
+
+// pushFixedError is pushSiteError for an error whose message names a change that fixes it.
+export function pushFixedError(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32, consumes fix Fix)
+	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+	e.fix = fix
+	errs.push(e)
+end 'pushFixedError'
+
+export function pushConsequence(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
+	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+	e.consequence = true
+	errs.push(e)
+end 'pushConsequence'
+
+// dropProvisionalSince makes each provisional error after mark a consequence, for a body that halted before maxon's semantic
+// check could raise it.
+export function dropProvisionalSince(mutates errs ErrorList, mark Count)
+	for i in mark upto errs.count() 'each'
+		if errs.get(i).provisional then errs.get(i).consequence = true
+	end 'each'
+end 'dropProvisionalSince'
+
+// dropProvisionalBeside makes each provisional error of errs a consequence where errs holds a shown error that halts: maxon's
+// parser threw there, so its semantic check, which raises the provisional ones, never ran.
+export function dropProvisionalBeside(mutates errs ErrorList)
+	for i in 0 upto errs.count() 'each'
+		if not (try errs.get(i) otherwise panic("errs: index out of range")).provisional and not (try errs.get(i) otherwise panic("errs: index out of range")).consequence and ((try errs.get(i) otherwise panic("errs: index out of range")).halts or codeHalts((try errs.get(i) otherwise panic("errs: index out of range")).code)) 'refused'
+			dropProvisionalSince(errs, mark: 0 as Count)
+			return
+		end 'refused'
+	end 'each'
+end 'dropProvisionalBeside'
+
+// haltsSince is whether an error after the first mark of errs ends the check of the body it is in: a consequence of an error
+// already reported that does not go on, or an error of a code that halts (codeHalts).
+export function haltsSince(errs ErrorList, mark Count) returns bool
+	for i in mark upto errs.count() 'each'
+		if errs.get(i).halts or (errs.get(i).consequence and not errs.get(i).goesOn) or (not errs.get(i).consequence and codeHalts(errs.get(i).code)) 'halts'
+			return true
+		end 'halts'
+	end 'each'
+	return false
+end 'haltsSince'
+
+// shownSince is whether an error after the first mark of errs is one the program is told of: not a consequence of an error
+// already reported.
+export function shownSince(errs ErrorList, mark Count) returns bool
+	for i in mark upto errs.count() 'each'
+		if not errs.get(i).consequence then return true
+	end 'each'
+	return false
+end 'shownSince'
+
+// pushQuietConsequence is pushConsequence for a consequence that the check goes on past (CompileError.goesOn).
+export function pushQuietConsequence(mutates errs ErrorList, consumes code String, consumes message String, module ModuleID, offset U32)
+	var e = CompileError.atSite(code, message: message, site: Site.make(module, offset: offset))
+	e.consequence = true
+	e.goesOn = true
+	errs.push(e)
+end 'pushQuietConsequence'
+
+export function pushUnplacedError(mutates errs ErrorList, consumes code String, consumes message String)
+	errs.push(CompileError.unplaced(code, message: message))
+end 'pushUnplacedError'
+
+export function pushLocatedError(mutates errs ErrorList, consumes code String, consumes message String, consumes file String, line Count, col Count)
+	errs.push(CompileError.at(code, message: message, file: file, line: line, col: col))
+end 'pushLocatedError'
+
+// errorBefore is whether a is reported before b: in the order of their places, and an error about the program as a whole after
+// every error that has one, as maxon orders them.
+function errorBefore(a CompileError, b CompileError) returns bool
+	if a.placed != b.placed then return a.placed
+	if a.located and b.located 'bothLoc'
+		if a.file != b.file then return stringLess(a.file, b: b.file)
+		if a.line != b.line then return a.line < b.line
+		if a.col != b.col then return a.col < b.col
+	end 'bothLoc' else if a.located != b.located 'oneLoc'
+		return a.located
+	end 'oneLoc' else 'siteCmp'
+		if a.site.module != b.site.module then return a.site.module < b.site.module
+		if a.site.offset != b.site.offset then return a.site.offset < b.site.offset
+	end 'siteCmp'
+	if a.code != b.code then return stringLess(a.code, b: b.code)
+	return stringLess(a.message, b: b.message)
+end 'errorBefore'
+
+export function sortErrors(mutates errs ErrorList)
+	let n = errs.count()
+	for i in 1 upto n 'ins'
+		var j = i
+		while j > 0 'shift'
+			let prev = j - 1
+			if errorBefore(try errs.get(j) otherwise panic("errs: index out of range"), b: try errs.get(prev) otherwise panic("errs: index out of range")) 'swap'
+				let cur = (try errs.get(j) otherwise panic("errs: index out of range")).clone()
+				try errs.set(j, value: (try errs.get(prev) otherwise panic("errs: index out of range")).clone()) otherwise panic("errs: index out of range")
+				try errs.set(prev, value: cur) otherwise panic("errs: index out of range")
+				j = prev
+			end 'swap' else 'done'
+				break 'shift'
+			end 'done'
+		end 'shift'
+	end 'ins'
+	// Two stages that refuse one name at one place say the same thing once: the order makes them neighbours.
+	var kept = ErrorList.create(0)
+	for i in 0 upto n 'unique'
+		if kept.count() > 0 and not errorBefore(kept.get(kept.count() - 1), b: errs.get(i)) then continue 'unique'
+		kept.push(errs.get(i).clone())
+	end 'unique'
+	if kept.count() != n then errs = kept
+end 'sortErrors'

@@ -1,0 +1,1211 @@
+// OsFailure is why an OS operation failed, as the runtime tells it from the operating system's error; the entry of the
+// operation reports it as the case of the error the operation throws (failureCase).
+export enum OsFailure
+	failureNotFound
+	failureAccessDenied
+	failureBusy
+	failureAlreadyExists
+	failureOther
+end 'OsFailure'
+
+// The Win32 errors the runtime tells apart, the ones maxon's runtime does.
+export let win32FileNotFound = 2 as Count
+
+export let win32PathNotFound = 3 as Count
+
+export let win32AccessDenied = 5 as Count
+
+export let win32SharingViolation = 32 as Count
+
+export let win32FileExists = 80 as Count
+
+// failureOfWin32 is the failure a Win32 error is; any error the runtime does not tell apart is failureOther.
+export function failureOfWin32(code Count) returns OsFailure
+	return match code 'code'
+		2 gives OsFailure.failureNotFound
+		3 gives OsFailure.failureNotFound
+		5 gives OsFailure.failureAccessDenied
+		32 gives OsFailure.failureBusy
+		80 gives OsFailure.failureAlreadyExists
+		default gives OsFailure.failureOther
+	end 'code'
+end 'failureOfWin32'
+
+// OsOperation is an operation whose failures are cases of an error of its own.
+export enum OsOperation
+	opRead
+	opWrite
+	opRename
+	opDelete
+	opList
+	opSpawn
+end 'OsOperation'
+
+// failureCase is the case of an operation's error that each failure is.
+export function failureCase(op OsOperation, failure OsFailure) returns Count
+	if op == OsOperation.opRead 'read'
+		return match failure 'f'
+			failureNotFound gives ast.errorReadNotFound
+			failureAccessDenied gives ast.errorReadAccessDenied
+			failureBusy gives ast.errorReadBusy
+			failureAlreadyExists gives ast.errorReadFailed
+			failureOther gives ast.errorReadFailed
+		end 'f'
+	end 'read'
+	if op == OsOperation.opWrite 'write'
+		return match failure 'f'
+			failureNotFound gives ast.errorWriteNotFound
+			failureAccessDenied gives ast.errorWriteAccessDenied
+			failureBusy gives ast.errorWriteBusy
+			failureAlreadyExists gives ast.errorWriteAlreadyExists
+			failureOther gives ast.errorWriteFailed
+		end 'f'
+	end 'write'
+	if op == OsOperation.opRename 'rename'
+		return match failure 'f'
+			failureNotFound gives ast.errorRenameNotFound
+			failureAccessDenied gives ast.errorRenameAccessDenied
+			failureBusy gives ast.errorRenameBusy
+			failureAlreadyExists gives ast.errorRenameAlreadyExists
+			failureOther gives ast.errorRenameFailed
+		end 'f'
+	end 'rename'
+	if op == OsOperation.opDelete 'delete'
+		return match failure 'f'
+			failureNotFound gives ast.errorDeleteNotFound
+			failureAccessDenied gives ast.errorDeleteAccessDenied
+			failureBusy gives ast.errorDeleteBusy
+			failureAlreadyExists gives ast.errorDeleteFailed
+			failureOther gives ast.errorDeleteFailed
+		end 'f'
+	end 'delete'
+	if op == OsOperation.opList 'list'
+		return match failure 'f'
+			failureNotFound gives ast.errorListNotFound
+			failureAccessDenied gives ast.errorListAccessDenied
+			failureBusy gives ast.errorListFailed
+			failureAlreadyExists gives ast.errorListFailed
+			failureOther gives ast.errorListFailed
+		end 'f'
+	end 'list'
+	return match failure 'f'
+		failureNotFound gives ast.errorExecutableNotFound
+		failureAccessDenied gives ast.errorSpawnFailed
+		failureBusy gives ast.errorSpawnBusy
+		failureAlreadyExists gives ast.errorSpawnFailed
+		failureOther gives ast.errorSpawnFailed
+	end 'f'
+end 'failureCase'
+
+// payloadField is the index, in the payload of a case of Executable, WaitDeadline or FileCreatedTime, of the one field it has.
+export let payloadField = 0 as Count
+
+// Path characters that FilePath.from refuses besides the control characters, as maxon's does on Windows.
+// lastControlByte is the highest byte that is a control character.
+export let lastControlByte = 31 as Count
+
+// invalidPathBytes are the printable bytes Windows refuses in a path.
+export let invalidPathBytes = "<>\"|?*"
+
+// pathSeparator is the native separator, which FilePath.from writes for otherSeparator.
+export let pathSeparator = 92 as Byte
+
+export let otherSeparator = 47 as Byte
+
+// failing calls an OS entry that can fail, giving it the address of its error word last, and goes on only when the entry
+// did not fail; dst is noReg for an entry that returns nothing.
+function failing(mutates l Lowerer, p ast.Project, ms ast.ModuleState, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
+	let errSlot = l.b.f.newSlot(IrKind.kindScalar)
+	var all = args.clone()
+	all.push(slotAddr(l, slot: errSlot))
+	emitEntry(l, p: p, site: site, dst: dst, symbol: symbol, args: all, routine: ast.noFunc)
+	let err = load(l, slot: errSlot)
+	let ok = l.b.newBlock()
+	let clear = isZero(l, v: err)
+	let stub = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: ast.noType)
+	l.b.terminate(l.cur, t: newBranch(clear, ifTrue: ok, ifFalse: stub))
+	l.cur = ok
+	return dst
+end 'failing'
+
+function slotAddr(mutates l Lowerer, slot Count) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newSlotAddr(d, slot: slot))
+	return d
+end 'slotAddr'
+
+// pathText is the String a FilePath holds, lent for as long as the path is.
+function pathText(mutates l Lowerer, path Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindString)
+	emit(l, i: newLoadField(d, obj: path, offset: fieldOffset(ast.filePathPathField, tagged: false)))
+	return d
+end 'pathText'
+
+// builtinRecord is a new value of a record of the table, whose fields are the values by index: a frame area of its own
+// for one held in place, and else a box.
+function builtinRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values RegList) returns Reg
+	let ty = recordOfFields(l, p: p, ms: ms, t: t, values: values)
+	let box = match heldAs(p, ms: ms, t: ty) 'holding'
+		heldAddress(words) gives newArea(l, words: words)
+		heldWord gives recordBox(l, p: p, ms: ms, t: ty)
+		heldString gives recordBox(l, p: p, ms: ms, t: ty)
+		heldBox gives recordBox(l, p: p, ms: ms, t: ty)
+		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+	fillRecord(l, p: p, ms: ms, ty: ty, box: box, values: values)
+	return box
+end 'builtinRecord'
+
+// boxedRecord is a new box of a record of the table, whose fields are the values by index, whatever the record is held as:
+// a record that outlives the frame, as one the runtime keeps, is never in a frame area.
+function boxedRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values RegList) returns Reg
+	let ty = recordOfFields(l, p: p, ms: ms, t: t, values: values)
+	let box = recordBox(l, p: p, ms: ms, t: ty)
+	fillRecord(l, p: p, ms: ms, ty: ty, box: box, values: values)
+	return box
+end 'boxedRecord'
+
+// recordOfFields is the record t as applied, which must have a field for each of the values.
+function recordOfFields(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values RegList) returns ast.TypeID
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: ty).effectiveOrigin()
+	if ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.record or ast.typeEntry(ms.types, reads: p.types, t: origin).fields.count() != values.count() 'shape'
+		panic("lower: {ast.typeName(ms.types, reads: p.types, t: t)} is not a record of {values.count()} fields")
+	end 'shape'
+	return ty
+end 'recordOfFields'
+
+// fillRecord stores the values in the fields of the record ty at box, by index.
+function fillRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, box Reg, values RegList)
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: ty).effectiveOrigin()
+	for i in 0 upto values.count() 'each'
+		let offset = recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i)
+		let field = ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).ty
+		match holding(ms.types, reads: p.types, b: p.builtins, t: field, holder: Holder.inField(ty, index: i)) 'field'
+			heldInline(words) then copyWordsAt(l, dst: box, at: offset, src: values.get(i), words: words)
+			heldWord or
+			heldString or
+			heldBox then emit(l, i: newStoreField(box, offset: offset, src: values.get(i), borrow: false))
+			heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+			heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+		end 'field'
+	end 'each'
+end 'fillRecord'
+
+// recordBox is a new box of the record t.
+function recordBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
+	let box = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newAlloc(box, bytes: recordBoxBytes(ms.types, reads: p.types, owner: t), drop: 0))
+	return box
+end 'recordBox'
+
+function lowerCommandLineArgs(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsArgs, kind: IrKind.kindManaged, args: RegList.create(0))
+end 'lowerCommandLineArgs'
+
+function lowerProcessEnvironmentVariable(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindString)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsEnvironmentVariable, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerProcessEnvironmentVariable'
+
+function lowerProcessExecutablePath(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindString)
+	let text = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsExecutablePath, args: RegList.create(0))
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(text))
+end 'lowerProcessExecutablePath'
+
+function lowerDirectorySystemTemporaryPath(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindString)
+	let text = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsTemporaryPath, args: RegList.create(0))
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(text))
+end 'lowerDirectorySystemTemporaryPath'
+
+function lowerProcessId(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessId, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerProcessId'
+
+function lowerProcessSetPriority(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let level = try args.get(0) otherwise panic("processSetPriority takes one argument, which the checker has seen")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsSetPriority, kind: IrKind.kindScalar, args: argsOf1(level))
+end 'lowerProcessSetPriority'
+
+function lowerProcessPriority(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsPriority, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerProcessPriority'
+
+function lowerProcessIsAlive(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let pid = try args.get(0) otherwise panic("processIsAlive takes one argument, which the checker has seen")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessIsAlive, kind: IrKind.kindScalar, args: argsOf1(pid))
+end 'lowerProcessIsAlive'
+
+// lowerProcessNamespace is a fresh byte array of the name of the process's pid space: the box of an array of bytes, which a
+// __ManagedMemory of bytes is.
+function lowerProcessNamespace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessNamespace, kind: IrKind.kindManaged, args: RegList.create(0))
+end 'lowerProcessNamespace'
+
+// lowerProcessExecutablePathBytes is a fresh byte array of the running executable's path, which __Builtins.executablePath gives.
+function lowerProcessExecutablePathBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsExecutablePathBytes, kind: IrKind.kindManaged, args: RegList.create(0))
+end 'lowerProcessExecutablePathBytes'
+
+// lowerProcessHostname is a fresh byte array of the machine's name, which __Builtins.hostname gives.
+function lowerProcessHostname(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsHostname, kind: IrKind.kindManaged, args: RegList.create(0))
+end 'lowerProcessHostname'
+
+// lowerProcessEndDescendants ends the process's descendants and writes their report into the buffer it is given.
+function lowerProcessEndDescendants(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let buffer = try args.get(0) otherwise panic("processEndDescendants takes two arguments, which the checker has seen")
+	let capacity = try args.get(1) otherwise panic("processEndDescendants takes two arguments, which the checker has seen")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsEndDescendants, kind: IrKind.kindScalar, args: argsOf2(buffer, b: capacity))
+end 'lowerProcessEndDescendants'
+
+// lowerProcessList fills the buffer it is given with the listing of the processes and gives the bytes the listing needs.
+function lowerProcessList(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let buffer = try args.get(0) otherwise panic("processList takes two arguments, which the checker has seen")
+	let capacity = try args.get(1) otherwise panic("processList takes two arguments, which the checker has seen")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessList, kind: IrKind.kindScalar, args: argsOf2(buffer, b: capacity))
+end 'lowerProcessList'
+
+// lowerProcessOpen opens the process of an id, whose start time it checks where it is told to, and gives the word that names it.
+function lowerProcessOpen(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessOpen, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessOpen'
+
+// lowerProcessDetails fills the buffer it is given with what the host says of an open process and gives the bytes that takes.
+function lowerProcessDetails(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessDetails, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessDetails'
+
+// lowerProcessClose closes an open process.
+function lowerProcessClose(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessClose, args: args)
+	return konst(l, value: 0 as Word)
+end 'lowerProcessClose'
+
+// lowerProcessWait parks until an open process has ended, a deadline has passed, its word is closed or the coroutine is cancelled, and
+// gives which.
+function lowerProcessWait(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessWait, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessWait'
+
+// lowerProcessExitStatus gives the exit status of an open process that has ended, where the host gives it.
+function lowerProcessExitStatus(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessExitStatus, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessExitStatus'
+
+// lowerProcessNotify arms an open process with a posted record, which is queued once it has ended, and gives the word of the watch.
+function lowerProcessNotify(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessNotify, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessNotify'
+
+// lowerProcessNotifyCancel ends the watch of a notify, and says whether its message was dropped.
+function lowerProcessNotifyCancel(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessNotifyCancel, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessNotifyCancel'
+
+// lowerProcessSignal sends a signal to an open process and says whether it was delivered.
+function lowerProcessSignal(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessSignalOpen, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessSignal'
+
+// lowerProcessEndTree ends an open process and the tree below it, and says whether it did.
+function lowerProcessEndTree(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessEndTree, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessEndTree'
+
+// lowerInterruptWatch watches the signals of a mask, armed with a posted record or 0, and gives the word of the watch.
+function lowerInterruptWatch(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsInterruptWatch, kind: IrKind.kindScalar, args: args)
+end 'lowerInterruptWatch'
+
+// lowerInterruptNext parks until a signal of a watch is pending and gives its number.
+function lowerInterruptNext(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsInterruptNext, kind: IrKind.kindScalar, args: args)
+end 'lowerInterruptNext'
+
+// lowerInterruptTake takes the pending signals of a watch and gives their set.
+function lowerInterruptTake(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsInterruptTake, kind: IrKind.kindScalar, args: args)
+end 'lowerInterruptTake'
+
+// lowerInterruptRearm arms a watch with a fresh posted record.
+function lowerInterruptRearm(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsInterruptRearm, args: args)
+	return konst(l, value: 0 as Word)
+end 'lowerInterruptRearm'
+
+// lowerInterruptCancel ends a watch.
+function lowerInterruptCancel(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsInterruptCancel, args: args)
+	return konst(l, value: 0 as Word)
+end 'lowerInterruptCancel'
+
+// lowerProcessConsoleBreak sends Ctrl-Break to the process group an open process leads, and says whether the system took it.
+function lowerProcessConsoleBreak(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessConsoleBreak, kind: IrKind.kindScalar, args: args)
+end 'lowerProcessConsoleBreak'
+
+function lowerClockNowNanos(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsClockNanos, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerClockNowNanos'
+
+function lowerClockNowMillis(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsClockMillis, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerClockNowMillis'
+
+function lowerClockTickMillis(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsTickMillis, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerClockTickMillis'
+
+function lowerClockThreadCpuTicks(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsThreadCpuTicks, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerClockThreadCpuTicks'
+
+function lowerClockUnixSeconds(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsUnixSeconds, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerClockUnixSeconds'
+
+// lowerClockHttpDateInto writes the runtime's Date field of a server's answer into a buffer at an index, which
+// __Builtins.httpDateInto asks for.
+function lowerClockHttpDateInto(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsHttpDateInto, args: args)
+	return konst(l, value: 0 as Word)
+end 'lowerClockHttpDateInto'
+
+function lowerClockUnixNanos(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsUnixNanos, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerClockUnixNanos'
+
+function lowerSchedulerProcessorCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsProcessorCount, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerSchedulerProcessorCount'
+
+function lowerSchedulerYield(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtYield, args: RegList.create(0))
+	return konst(l, value: 0 as Word)
+end 'lowerSchedulerYield'
+
+function lowerSleep(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSleep, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	return konst(l, value: 0 as Word)
+end 'lowerSleep'
+
+function lowerProcessSetExitCode(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsSetExitCode, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	return konst(l, value: 0 as Word)
+end 'lowerProcessSetExitCode'
+
+// lowerProcessExitAtOnce is Process.exit: it ends the process with the code at once (rt.os.exitAtOnce), which never
+// returns, so the block ends there, as after a panic.
+function lowerProcessExitAtOnce(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsExitAtOnce, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	seal(l, t: newTrap())
+	return konst(l, value: 0 as Word)
+end 'lowerProcessExitAtOnce'
+
+// lowerReadStdin is a fresh byte array of what one read of standard input gave: the box of an array of bytes, which a
+// __ManagedMemory of bytes is.
+function lowerReadStdin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsReadStdin, kind: IrKind.kindManaged, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerReadStdin'
+
+// lowerOsCommandLineArg is a fresh byte array of the program's argument at an index, empty past the last: maxon's
+// __Builtins.commandLineArg.
+function lowerOsCommandLineArg(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsCommandLineArg, kind: IrKind.kindManaged, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerOsCommandLineArg'
+
+// lowerManagedIsNull is maxon's __Builtins.managedIsNull of a buffer: 0, since a buffer here is always one, where maxon's
+// producer may answer none.
+function lowerManagedIsNull(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return konst(l, value: 0 as Word)
+end 'lowerManagedIsNull'
+
+// lowerForceSegfault is maxon's __Builtins.forceSegfault(): the runtime's store through address 0, which does not return.
+function lowerForceSegfault(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtForceSegfault, args: RegList.create(0))
+	return konst(l, value: 0 as Word)
+end 'lowerForceSegfault'
+
+// lowerOsEnvironmentEntry is a fresh byte array of the environment's entry at an index: the box of an array of bytes, which a
+// __ManagedMemory of bytes is.
+function lowerOsEnvironmentEntry(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsEnvironmentEntry, kind: IrKind.kindManaged, args: argsOf1(try args.get(0) otherwise panic("osEnvironmentEntry takes one argument, which the checker has seen")))
+end 'lowerOsEnvironmentEntry'
+
+function lowerStdoutWantsColor(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsStdoutWantsColor, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerStdoutWantsColor'
+
+function lowerDirectoryCurrentPath(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let text = entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsCurrentPath, kind: IrKind.kindManaged, args: RegList.create(0))
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(text))
+end 'lowerDirectoryCurrentPath'
+
+function lowerFilePathFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindString)
+	let text = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsPathFrom, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(text))
+end 'lowerFilePathFrom'
+
+// invalidPathText is what the program says when a path written as `FilePath from "..."` is one the OS refuses.
+let invalidPathText = "FilePath: invalid path"
+
+// lowerFilePathInit is `FilePath from "text"`: FilePath.from, which stops the program where it would throw.
+function lowerFilePathInit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let errSlot = l.b.f.newSlot(IrKind.kindScalar)
+	let dst = newReg(l, kind: IrKind.kindString)
+	var all = argsOf1(try args.get(0) otherwise panic("args: index out of range"))
+	all.push(slotAddr(l, slot: errSlot))
+	emitEntry(l, p: p, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsPathFrom, args: all, routine: ast.noFunc)
+	let err = load(l, slot: errSlot)
+	let ok = l.b.newBlock()
+	let refused = l.b.newBlock()
+	let clear = isZero(l, v: err)
+	l.b.terminate(l.cur, t: newBranch(clear, ifTrue: ok, ifFalse: refused))
+	l.cur = refused
+	let message = strReg(l, value: invalidPathText.clone())
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanic, args: argsOf1(message), routine: ast.noFunc)
+	l.b.terminate(l.cur, t: newTrap())
+	l.cur = ok
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: argsOf1(dst))
+end 'lowerFilePathInit'
+
+function lowerFilePathToString(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let text = pathText(l, path: recv)
+	let string = p.builtins.stringTy
+	return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), v: text, t: string)
+end 'lowerFilePathToString'
+
+function lowerFileReadText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerFileRead(l, p: p, ms: ms, c: c, args: args, kind: IrKind.kindString, symbol: Rt.rtOsReadText)
+end 'lowerFileReadText'
+
+function lowerFileReadBinary(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerFileRead(l, p: p, ms: ms, c: c, args: args, kind: IrKind.kindManaged, symbol: Rt.rtOsReadBinary)
+end 'lowerFileReadBinary'
+
+// lowerFileRead is a whole read of the file at the path that is the call's one argument, by the runtime's entry, into a value of a kind.
+function lowerFileRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, kind IrKind, symbol Rt) returns Reg
+	let dst = newReg(l, kind: kind)
+	let path = pathText(l, path: try args.get(0) otherwise panic("a read of a file takes one argument, which the checker has seen"))
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: symbol, args: argsOf1(path))
+end 'lowerFileRead'
+
+// isExecutable is whether a FilePermission is the executable case, as the flag the runtime's write takes.
+function isExecutable(mutates l Lowerer, mode Reg) returns Reg
+	let executable = konst(l, value: ast.filePermissionExecutable as Word)
+	return compare(l, op: CmpOp.cmpEq, a: mode, b: executable, unsigned: false)
+end 'isExecutable'
+
+function lowerFileWriteText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	let executable = isExecutable(l, mode: try args.get(2) otherwise panic("args: index out of range"))
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: try args.get(1) otherwise panic("args: index out of range"), c: executable))
+	return konst(l, value: 0 as Word)
+end 'lowerFileWriteText'
+
+function lowerManagedFileOpenRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileOpenRead)
+end 'lowerManagedFileOpenRead'
+
+function lowerManagedFileOpenWrite(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileOpenWrite)
+end 'lowerManagedFileOpenWrite'
+
+function lowerManagedFileOpenWriteExecutable(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileOpenWriteExecutable)
+end 'lowerManagedFileOpenWriteExecutable'
+
+function lowerManagedFileOpenCreateNew(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileOpenCreateNew)
+end 'lowerManagedFileOpenCreateNew'
+
+function lowerManagedFileOpenAppend(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileOpenAppend)
+end 'lowerManagedFileOpenAppend'
+
+function lowerManagedFileOpenLock(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileOpenLock)
+end 'lowerManagedFileOpenLock'
+
+// lowerManagedFileLock is the runtime's lock of the handle whose word is the call's first argument, exclusive or shared by the
+// second and waiting or not by the third, which the library's __ManagedFile.lock gives: whether the lock was taken.
+function lowerManagedFileLock(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let handle = try args.get(0) otherwise panic("a lock of a file takes its handle's word, which the checker has seen")
+	let exclusive = try args.get(1) otherwise panic("a lock of a file takes whether it is exclusive, which the checker has seen")
+	let wait = try args.get(2) otherwise panic("a lock of a file takes whether it waits, which the checker has seen")
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtFileLock, args: argsOf3(handle, b: exclusive, c: wait))
+end 'lowerManagedFileLock'
+
+// lowerManagedFileUnlock is the runtime's unlock of the handle whose word is the call's one argument, the handle left open.
+function lowerManagedFileUnlock(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerManagedFileHandleEntry(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileUnlock)
+end 'lowerManagedFileUnlock'
+
+// lowerWriteStandard writes the bytes of the call's second argument to the standard stream its first names, by the runtime's
+// entry, which gives nothing back.
+function lowerWriteStandard(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsWriteStandard, args: argsOf2(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range")))
+	return konst(l, value: 0 as Word)
+end 'lowerWriteStandard'
+
+// lowerLogStream is the id of the log sink of the standard stream that the call's argument names, by the runtime's entry.
+function lowerLogStream(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let stream = try args.get(0) otherwise panic("a log stream takes the number of a stream, which the checker has seen")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtLogStream, kind: IrKind.kindScalar, args: argsOf1(stream))
+end 'lowerLogStream'
+
+// lowerLogOpenFile and lowerLogOpenRootFile are the id of a log sink of the file that the bytes of the call's argument name, by
+// the runtime's entry, which sets the error word with a __ManagedFileError's case where the open fails.
+function lowerLogOpenFile(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtLogOpenFile)
+end 'lowerLogOpenFile'
+
+function lowerLogOpenRootFile(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return openHandle(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtLogOpenRootFile)
+end 'lowerLogOpenRootFile'
+
+// lowerLogWrite writes the bytes of the call's second argument to the log sink whose id is its first, by the runtime's entry,
+// which gives nothing back.
+function lowerLogWrite(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let id = try args.get(0) otherwise panic("a log write takes a sink's id, which the checker has seen")
+	let bytes = try args.get(1) otherwise panic("a log write takes its bytes, which the checker has seen")
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtLogWrite, args: argsOf2(id, b: bytes))
+	return konst(l, value: 0 as Word)
+end 'lowerLogWrite'
+
+// lowerLogDropped is how many writes the log sink whose id is the call's argument has dropped, by the runtime's entry.
+function lowerLogDropped(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let id = try args.get(0) otherwise panic("a log sink's count takes its id, which the checker has seen")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtLogDropped, kind: IrKind.kindScalar, args: argsOf1(id))
+end 'lowerLogDropped'
+
+// lowerLogEnd ends the log sink whose id is the call's argument and closes its file, by the runtime's entry, which sets the error
+// word with writeFailed where the system's close reports an error.
+function lowerLogEnd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerManagedFileHandleEntry(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtLogEnd)
+end 'lowerLogEnd'
+
+// lowerScratchBytes is the running OS thread's scratch byte array, moved out to the caller, by the runtime's entry.
+function lowerScratchBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtScratchBytes, kind: IrKind.kindManaged, args: RegList.create(0))
+end 'lowerScratchBytes'
+
+// lowerReturnScratchBytes gives the call's consumed byte array back to the runtime's entry, which keeps or frees it.
+function lowerReturnScratchBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let bytes = try args.get(0) otherwise panic("a return of scratch bytes takes the bytes, which the checker has seen")
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtReturnScratchBytes, args: argsOf1(bytes))
+	return konst(l, value: 0 as Word)
+end 'lowerReturnScratchBytes'
+
+// lowerManagedDirectoryResolve is the physical path of the bytes of the call's one argument, by the runtime's entry, as a new
+// byte array, which the library's __ManagedDirectory.resolve gives; the error word is a __ManagedDirectoryError's.
+function lowerManagedDirectoryResolve(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindManaged)
+	let path = try args.get(0) otherwise panic("a resolve of a path takes the path's bytes, which the checker has seen")
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtDirectoryResolve, args: argsOf1(path))
+end 'lowerManagedDirectoryResolve'
+
+// openHandle is an open of the file whose path is the bytes of the call's one argument, by the runtime's entry, which gives the
+// handle's word, which the library's __ManagedFile holds until its close, and whose error word is a __ManagedFileError's.
+function openHandle(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, symbol Rt) returns Reg
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	let path = try args.get(0) otherwise panic("an open of a file takes a path, which the checker has seen")
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: symbol, args: argsOf1(path))
+end 'openHandle'
+
+// lowerManagedFileReadAppending reads into the buffer that the call's second argument changes, after its length, by the runtime's
+// entry, which grows the length and gives the count.
+function lowerManagedFileReadAppending(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let handle = try args.get(0) otherwise panic("a read of a file takes its handle's word, which the checker has seen")
+	let buffer = try args.get(1) otherwise panic("a read of a file takes a buffer, which the checker has seen")
+	let most = try args.get(2) otherwise panic("a read of a file takes a count, which the checker has seen")
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtFileReadAppending, args: argsOf3(handle, b: buffer, c: most))
+end 'lowerManagedFileReadAppending'
+
+// lowerManagedFileWrite writes the whole of the buffer that is the call's second argument by the runtime's entry.
+function lowerManagedFileWrite(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let handle = try args.get(0) otherwise panic("a write of a file takes its handle's word, which the checker has seen")
+	let buffer = try args.get(1) otherwise panic("a write of a file takes a buffer, which the checker has seen")
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtFileWrite, args: argsOf2(handle, b: buffer))
+end 'lowerManagedFileWrite'
+
+// lowerManagedFileHandleEntry is a call of the runtime's entry of the handle whose word is the call's one argument, which gives
+// no result and sets the error word when the system reports an error.
+function lowerManagedFileHandleEntry(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, symbol Rt) returns Reg
+	let handle = try args.get(0) otherwise panic("a call on a file takes its handle's word, which the checker has seen")
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: symbol, args: argsOf1(handle))
+	return konst(l, value: 0 as Word)
+end 'lowerManagedFileHandleEntry'
+
+// lowerManagedFileSync is the runtime's sync of the handle whose word is the call's one argument, which the library's
+// __ManagedFile.sync gives: it forces the file's data to its device and sets the error word with writeFailed when the system
+// reports an error, as Go's Sync does, the handle left open.
+function lowerManagedFileSync(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerManagedFileHandleEntry(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileSync)
+end 'lowerManagedFileSync'
+
+// lowerManagedFileSize is the runtime's size of the open file whose handle's word is the call's one argument, which the
+// library's __ManagedFile.size gives; it sets the error word with readFailed where the system refuses it.
+function lowerManagedFileSize(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerManagedFileCount(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileSize)
+end 'lowerManagedFileSize'
+
+// lowerManagedFilePosition is the runtime's position of the open file whose handle's word is the call's one argument, which
+// the library's __ManagedFile.position gives.
+function lowerManagedFilePosition(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerManagedFileCount(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFilePosition)
+end 'lowerManagedFilePosition'
+
+// lowerManagedFileCount is a call of the runtime's entry of the handle whose word is the call's one argument, which gives a
+// count and sets the error word when the system reports an error.
+function lowerManagedFileCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList, symbol Rt) returns Reg
+	let handle = try args.get(0) otherwise panic("a call on a file takes its handle's word, which the checker has seen")
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: symbol, args: argsOf1(handle))
+end 'lowerManagedFileCount'
+
+// lowerManagedFileClose ends the handle whose word is the call's one argument, which the library's __ManagedFile.close gives up:
+// the runtime's close, which closes it whether or not it fails and sets the error word with writeFailed when the system's
+// close reports an error, as Go's Close does.
+function lowerManagedFileClose(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerManagedFileHandleEntry(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtFileClose)
+end 'lowerManagedFileClose'
+
+function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	let executable = isExecutable(l, mode: try args.get(2) otherwise panic("args: index out of range"))
+	// The content (argument 1) is given to the span entry as a span: a view's array, start and count, or an array's box, 0 and its count.
+	var spanned = spannedArgs(l, p: p, ms: ms, c: c, args: argsOf2(path, b: try args.get(1) otherwise panic("args: index out of range")), reads: spanReads(Rt.rtOsWriteBinaryModeSpan))
+	spanned.push(executable)
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteBinaryModeSpan, args: spanned)
+	return konst(l, value: 0 as Word)
+end 'lowerFileWriteBinary'
+
+function lowerFileRename(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let from = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	let target = pathText(l, path: try args.get(1) otherwise panic("args: index out of range"))
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsRename, args: argsOf2(from, b: target))
+	return konst(l, value: 0 as Word)
+end 'lowerFileRename'
+
+// lowerFileRenameNew is a rename onto a destination that must not be there, by the runtime's entry, which fails alreadyExists
+// where it is there.
+function lowerFileRenameNew(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let from = pathText(l, path: try args.get(0) otherwise panic("a rename takes the path it moves, which the checker has seen"))
+	let target = pathText(l, path: try args.get(1) otherwise panic("a rename takes the path it moves to, which the checker has seen"))
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsRenameNew, args: argsOf2(from, b: target))
+	return konst(l, value: 0 as Word)
+end 'lowerFileRenameNew'
+
+function lowerFileDelete(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsDelete, args: argsOf1(path))
+	return konst(l, value: 0 as Word)
+end 'lowerFileDelete'
+
+// lowerFileModeWord is the word of a file's kind and permission bits by the runtime's entry, of the link itself where the
+// second argument says links are not followed.
+function lowerFileModeWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.first() otherwise panic("a mode is of a path, which the checker has seen"))
+	let follow = try args.last() otherwise panic("a mode says whether it follows links, which the checker has seen")
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsFileMode, args: argsOf2(path, b: follow))
+end 'lowerFileModeWord'
+
+// timestampField is the word of a Timestamp at index among its fields (ast.timestampSecondsField, ast.timestampNanosField), read
+// from the words at the address stamp that a record held in place is.
+function timestampField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stamp Reg, index Count) returns Reg
+	let t = applyType(l, p: p, ms: ms, t: p.builtins.timestampTy)
+	let word = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadField(word, obj: stamp, offset: recordFieldOffset(ms.types, reads: p.types, owner: t, index: index)))
+	return word
+end 'timestampField'
+
+// nanosPerSecond is what a Timestamp's seconds are scaled by to make the count of nanoseconds that unixNanos gives.
+let nanosPerSecond = 1000000000 as Word
+
+// requireUnixNanos fails a call with the failure at fails unless the Timestamp's seconds and nanoseconds make a count of
+// nanoseconds that a signed word holds, the range of Timestamp.unixNanos.
+function requireUnixNanos(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stamp Reg, fails BlockID)
+	let seconds = timestampField(l, p: p, ms: ms, stamp: stamp, index: ast.timestampSecondsField)
+	let nanos = timestampField(l, p: p, ms: ms, stamp: stamp, index: ast.timestampNanosField)
+	let scale = konst(l, value: nanosPerSecond)
+	let scaled = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(scaled, op: BinOp.binMul, left: seconds, right: scale, unsigned: false, fail: fails))
+	let total = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(total, op: BinOp.binAdd, left: scaled, right: nanos, unsigned: false, fail: fails))
+end 'requireUnixNanos'
+
+// lowerFileSetTimes sets the times a file was last read and written by the runtime's entry, each as the seconds and the
+// nanoseconds of its Timestamp. A time that is not a count of nanoseconds in a signed word is refused as failed before the
+// system is asked, so that every system answers alike, whatever it does with a time it is given that it cannot hold.
+function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let accessed = try args.get(1) otherwise panic("times are set with the time of the last read, which the checker has seen")
+	let modified = try args.get(2) otherwise panic("times are set with the time of the last write, which the checker has seen")
+	let refused = failure(l, p: p, ms: ms, errorCase: ast.errorInfoFailed, err: noReg, errDrop: ast.noType)
+	requireUnixNanos(l, p: p, ms: ms, stamp: accessed, fails: refused)
+	requireUnixNanos(l, p: p, ms: ms, stamp: modified, fails: refused)
+	var all = RegList.create(0)
+	all.push(pathText(l, path: try args.get(0) otherwise panic("times are set at a path, which the checker has seen")))
+	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampSecondsField))
+	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampNanosField))
+	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampSecondsField))
+	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampNanosField))
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsSetTimes, args: all)
+	return konst(l, value: 0 as Word)
+end 'lowerFileSetTimes'
+
+// lowerFileReadLink is the text of a symbolic link by the runtime's entry.
+function lowerFileReadLink(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.first() otherwise panic("a link is read at a path, which the checker has seen"))
+	let dst = newReg(l, kind: IrKind.kindString)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsReadLink, args: argsOf1(path))
+end 'lowerFileReadLink'
+
+// fileInfoDirectoryShift, fileInfoReadOnlyShift and fileInfoNotReportedShift are where rt.os.fileStat's attributes word holds
+// its three flags.
+let fileInfoDirectoryShift = 0 as Word
+
+let fileInfoReadOnlyShift = 1 as Word
+
+let fileInfoNotReportedShift = 2 as Word
+
+// attributeFlag is the bit of the attributes word at shift, which is 0 or 1 as a bool is.
+function attributeFlag(mutates l Lowerer, flags Reg, shift Word) returns Reg
+	let shiftBy = konst(l, value: shift)
+	let shifted = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(shifted, op: BinOp.binShr, left: flags, right: shiftBy, unsigned: true, fail: noBlock))
+	let one = konst(l, value: 1 as Word)
+	let bit = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(bit, op: BinOp.binAnd, left: shifted, right: one, unsigned: true, fail: noBlock))
+	return bit
+end 'attributeFlag'
+
+// timestampOf is the Timestamp of the words of a time that rt.os.fileStat gave: the whole Unix seconds and the nanoseconds past
+// them, a record held in place, so its value is the address of its two words.
+function timestampOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, seconds Reg, nanos Reg) returns Reg
+	var fields = RegList.create(0)
+	for i in 0 upto succ(ast.timestampNanosField) 'fields'
+		fields.push(noReg)
+	end 'fields'
+	try fields.set(ast.timestampSecondsField, value: seconds) otherwise panic("fields: index out of range")
+	try fields.set(ast.timestampNanosField, value: nanos) otherwise panic("fields: index out of range")
+	return builtinRecord(l, p: p, ms: ms, t: p.builtins.timestampTy, values: fields)
+end 'timestampOf'
+
+// fileCreatedTime is the FileCreatedTime that the time and the attributes word of rt.os.fileStat give: held in the null form of
+// a union with one case that carries a record (UnionForm), the box of the Timestamp of the case time, or 0 for notReported,
+// which the attributes word flags.
+function fileCreatedTime(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, flags Reg, seconds Reg, nanos Reg) returns Reg
+	let t = applyType(l, p: p, ms: ms, t: p.builtins.fileCreatedTimeTy)
+	if unionForm(ms.types, reads: p.types, t: t) != UnionForm.unionNull then panic("lower: a FileCreatedTime is the box of a Timestamp or 0")
+	let created = l.b.f.newSlot(IrKind.kindManaged)
+	let notReported = attributeFlag(l, flags: flags, shift: fileInfoNotReportedShift)
+	let absent = l.b.newBlock()
+	let present = l.b.newBlock()
+	let join = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(notReported, ifTrue: absent, ifFalse: present))
+	l.cur = absent
+	let none = newReg(l, kind: IrKind.kindManaged)
+	emit(l, i: newConst(none, value: 0 as Word))
+	emit(l, i: newStoreSlot(created, src: none, borrow: false))
+	goTo(l, target: join)
+	l.cur = present
+	let stamp = timestampOf(l, p: p, ms: ms, seconds: seconds, nanos: nanos)
+	let box = boxed(l, p: p, ms: ms, v: stamp, t: p.builtins.timestampTy)
+	emit(l, i: newStoreSlot(created, src: box, borrow: false))
+	goTo(l, target: join)
+	return fetch(l, slot: created)
+end 'fileCreatedTime'
+
+// lowerFileInfo makes the FileInfo of what the entry stored and returned: each time as a Timestamp of its seconds and
+// nanoseconds, the size as it is, and each flag as its bit of the attributes word.
+function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let site = siteOf(l, p: p, node: c.node)
+	let size = l.b.f.newSlot(IrKind.kindScalar)
+	let createdSeconds = l.b.f.newSlot(IrKind.kindScalar)
+	let createdNanos = l.b.f.newSlot(IrKind.kindScalar)
+	let accessedSeconds = l.b.f.newSlot(IrKind.kindScalar)
+	let accessedNanos = l.b.f.newSlot(IrKind.kindScalar)
+	let modifiedNanos = l.b.f.newSlot(IrKind.kindScalar)
+	let attributes = l.b.f.newSlot(IrKind.kindScalar)
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	var all = RegList.create(0)
+	all.push(pathText(l, path: try args.get(0) otherwise panic("args: index out of range")))
+	all.push(slotAddr(l, slot: size))
+	all.push(slotAddr(l, slot: createdSeconds))
+	all.push(slotAddr(l, slot: createdNanos))
+	all.push(slotAddr(l, slot: accessedSeconds))
+	all.push(slotAddr(l, slot: accessedNanos))
+	all.push(slotAddr(l, slot: modifiedNanos))
+	all.push(slotAddr(l, slot: attributes))
+	let modifiedSeconds = failing(l, p: p, ms: ms, site: site, dst: dst, symbol: Rt.rtOsFileStat, args: all)
+	let flags = load(l, slot: attributes)
+	let isDirectory = attributeFlag(l, flags: flags, shift: fileInfoDirectoryShift)
+	let isReadOnly = attributeFlag(l, flags: flags, shift: fileInfoReadOnlyShift)
+	let createdWhole = load(l, slot: createdSeconds)
+	let createdPast = load(l, slot: createdNanos)
+	let modifiedPast = load(l, slot: modifiedNanos)
+	let accessedWhole = load(l, slot: accessedSeconds)
+	let accessedPast = load(l, slot: accessedNanos)
+	let sizeWord = load(l, slot: size)
+	let created = fileCreatedTime(l, p: p, ms: ms, flags: flags, seconds: createdWhole, nanos: createdPast)
+	let modified = timestampOf(l, p: p, ms: ms, seconds: modifiedSeconds, nanos: modifiedPast)
+	let accessed = timestampOf(l, p: p, ms: ms, seconds: accessedWhole, nanos: accessedPast)
+	var fields = RegList.create(0)
+	for i in 0 upto succ(ast.fileInfoIsReadOnlyField) 'fields'
+		fields.push(noReg)
+	end 'fields'
+	try fields.set(ast.fileInfoSizeField, value: sizeWord) otherwise panic("fields: index out of range")
+	try fields.set(ast.fileInfoModifiedTimeField, value: modified) otherwise panic("fields: index out of range")
+	try fields.set(ast.fileInfoCreatedTimeField, value: created) otherwise panic("fields: index out of range")
+	try fields.set(ast.fileInfoAccessedTimeField, value: accessed) otherwise panic("fields: index out of range")
+	try fields.set(ast.fileInfoIsDirectoryField, value: isDirectory) otherwise panic("fields: index out of range")
+	try fields.set(ast.fileInfoIsReadOnlyField, value: isReadOnly) otherwise panic("fields: index out of range")
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
+end 'lowerFileInfo'
+
+function lowerFileExists(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsExists, kind: IrKind.kindScalar, args: argsOf1(path))
+end 'lowerFileExists'
+
+function lowerDirectoryIsDirectory(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsIsDirectory, kind: IrKind.kindScalar, args: argsOf1(path))
+end 'lowerDirectoryIsDirectory'
+
+function lowerDirectoryCreate(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsCreateDirectory, kind: IrKind.kindScalar, args: argsOf1(path))
+end 'lowerDirectoryCreate'
+
+function lowerDirectoryDelete(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsDeleteDirectory, args: argsOf1(path))
+	return konst(l, value: 0 as Word)
+end 'lowerDirectoryDelete'
+
+// lowerDirectoryList makes a FilePath of each String the entry gives, moved out of the array of strings the entry made,
+// which is then dropped empty.
+function lowerDirectoryList(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let site = siteOf(l, p: p, node: c.node)
+	let dst = newReg(l, kind: IrKind.kindManaged)
+	let path = pathText(l, path: try args.get(0) otherwise panic("args: index out of range"))
+	let paths = failing(l, p: p, ms: ms, site: site, dst: dst, symbol: Rt.rtOsList, args: argsOf1(path))
+	let listTy = builtinOf(l, p: p, ms: ms, collection: exprType(p, module: l.module, node: c.node))
+	let pathTy = elementType(p, ms: ms, bt: listTy)
+	let n = entry(l, p: p, site: site, symbol: Rt.rtArrayLen, kind: IrKind.kindScalar, args: argsOf1(paths))
+	let size = konst(l, value: stringValueBytes as Word)
+	let out = entry(l, p: p, site: site, symbol: Rt.rtArrayNewWith, kind: IrKind.kindManaged, args: argsOf2(n, b: size))
+	let loop = countedLoopBegin(l, limit: n)
+	let i = countedLoopIndex(l, loop: loop)
+	let addr = entry(l, p: p, site: site, symbol: Rt.rtStrsElem, kind: IrKind.kindScalar, args: argsOf2(paths, b: i))
+	let text = newReg(l, kind: IrKind.kindString)
+	emit(l, i: newMoveAt(text, addr: addr))
+	let made = builtinRecord(l, p: p, ms: ms, t: pathTy, values: argsOf1(text))
+	entryVoid(l, p: p, site: site, symbol: Rt.rtArrayInsert, args: argsOf3(out, b: i, c: made))
+	countedLoopEnd(l, loop: loop)
+	var stringArgs = ast.TypeIDList.create(0)
+	stringArgs.push(p.builtins.stringTy)
+	let strings = ast.instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayOrigin, args: stringArgs)
+	dropValue(l, p: p, ms: ms, v: paths, t: strings)
+	return out
+end 'lowerDirectoryList'
+
+// noDeadline is the deadline of rt.os.run that never passes.
+export let noDeadline = 0 as Word
+
+function lowerSubprocessRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let never = konst(l, value: noDeadline)
+	return runSubprocess(l, p: p, ms: ms, c: c, executable: try args.get(0) otherwise panic("args: index out of range"), arguments: try args.get(1) otherwise panic("args: index out of range"), directory: noReg, input: noReg, deadlineMs: never)
+end 'lowerSubprocessRun'
+
+function lowerSubprocessRunWithDeadline(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let millis = deadlineMs(l, p: p, ms: ms, deadline: try args.get(2) otherwise panic("args: index out of range"))
+	return runSubprocess(l, p: p, ms: ms, c: c, executable: try args.get(0) otherwise panic("args: index out of range"), arguments: try args.get(1) otherwise panic("args: index out of range"), directory: noReg, input: noReg, deadlineMs: millis)
+end 'lowerSubprocessRunWithDeadline'
+
+function lowerSubprocessRunInDirectory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let millis = deadlineMs(l, p: p, ms: ms, deadline: try args.get(3) otherwise panic("args: index out of range"))
+	let directory = pathText(l, path: try args.get(2) otherwise panic("args: index out of range"))
+	return runSubprocess(l, p: p, ms: ms, c: c, executable: try args.get(0) otherwise panic("args: index out of range"), arguments: try args.get(1) otherwise panic("args: index out of range"), directory: directory, input: noReg, deadlineMs: millis)
+end 'lowerSubprocessRunInDirectory'
+
+function lowerSubprocessRunWithInput(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let millis = deadlineMs(l, p: p, ms: ms, deadline: try args.get(3) otherwise panic("args: index out of range"))
+	return runSubprocess(l, p: p, ms: ms, c: c, executable: try args.get(0) otherwise panic("args: index out of range"), arguments: try args.get(1) otherwise panic("args: index out of range"), directory: noReg, input: try args.get(2) otherwise panic("args: index out of range"), deadlineMs: millis)
+end 'lowerSubprocessRunWithInput'
+
+// lowerBuiltinsRunProcess is __Builtins.runProcess: rt.os.runCommandLine runs the line through the host's shell and gives the
+// child's exit code, failing with a case of RunProcessError.
+function lowerBuiltinsRunProcess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtOsRunCommandLine, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerBuiltinsRunProcess'
+
+// deadlineMs is the milliseconds a WaitDeadline gives, noDeadline for none.
+function deadlineMs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, deadline Reg) returns Reg
+	let millis = l.b.f.newSlot(IrKind.kindScalar)
+	let never = konst(l, value: noDeadline)
+	emit(l, i: newStoreSlot(millis, src: never, borrow: false))
+	let within = l.b.newBlock()
+	let join = l.b.newBlock()
+	let tag = tagReg(l, p: p, ms: ms, t: p.builtins.waitDeadlineTy, v: deadline)
+	let withinCase = konst(l, value: ast.waitDeadlineWithin as Word)
+	let isWithin = compare(l, op: CmpOp.cmpEq, a: tag, b: withinCase, unsigned: false)
+	l.b.terminate(l.cur, t: newBranch(isWithin, ifTrue: within, ifFalse: join))
+	l.cur = within
+	let payload = unionPayload(l, p: p, ms: ms, t: p.builtins.waitDeadlineTy, v: deadline, caseIndex: ast.waitDeadlineWithin, index: payloadField, kind: IrKind.kindScalar)
+	emit(l, i: newStoreSlot(millis, src: payload, borrow: false))
+	goTo(l, target: join)
+	return load(l, slot: millis)
+end 'deadlineMs'
+
+// runSubprocess runs the child and makes the CollectedOutput of what the entry stored and returned. A run in a directory, which
+// is noReg for the caller's working directory, uses rt.os.runIn; a run with input, which is noReg for none, gives the child the
+// input as its standard input by rt.os.runInput. No run has both.
+function runSubprocess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, executable Reg, arguments Reg, directory Reg, input Reg, deadlineMs Reg) returns Reg
+	let site = siteOf(l, p: p, node: c.node)
+	let stdout = l.b.f.newSlot(IrKind.kindString)
+	let stderr = l.b.f.newSlot(IrKind.kindString)
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	let exe = executableText(l, p: p, ms: ms, exe: executable)
+	var all = RegList.create(0)
+	all.push(exe)
+	all.push(arguments)
+	var symbol = Rt.rtOsRun
+	if directory != noReg 'directory'
+		all.push(directory)
+		symbol = Rt.rtOsRunIn
+	end 'directory'
+	if input != noReg 'input'
+		all.push(input)
+		symbol = Rt.rtOsRunInput
+	end 'input'
+	all.push(deadlineMs)
+	all.push(slotAddr(l, slot: stdout))
+	all.push(slotAddr(l, slot: stderr))
+	let code = failing(l, p: p, ms: ms, site: site, dst: dst, symbol: symbol, args: all)
+	var fields = RegList.create(0)
+	for i in 0 upto succ(ast.collectedOutputCodeField) 'fields'
+		fields.push(noReg)
+	end 'fields'
+	try fields.set(ast.collectedOutputStdoutField, value: fetch(l, slot: stdout)) otherwise panic("fields: index out of range")
+	try fields.set(ast.collectedOutputStderrField, value: fetch(l, slot: stderr)) otherwise panic("fields: index out of range")
+	try fields.set(ast.collectedOutputCodeField, value: code) otherwise panic("fields: index out of range")
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
+end 'runSubprocess'
+
+// executableText is the String an Executable names, a name or a path's, lent for as long as the Executable is.
+function executableText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, exe Reg) returns Reg
+	let text = l.b.f.newSlot(IrKind.kindString)
+	let path = l.b.newBlock()
+	let name = l.b.newBlock()
+	let join = l.b.newBlock()
+	let tag = tagReg(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe)
+	let pathCase = konst(l, value: ast.executablePath as Word)
+	let isPath = compare(l, op: CmpOp.cmpEq, a: tag, b: pathCase, unsigned: false)
+	l.b.terminate(l.cur, t: newBranch(isPath, ifTrue: path, ifFalse: name))
+	l.cur = path
+	let filePath = unionPayload(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe, caseIndex: ast.executablePath, index: payloadField, kind: IrKind.kindManaged)
+	let pathString = pathText(l, path: filePath)
+	emit(l, i: newStoreSlot(text, src: pathString, borrow: true))
+	goTo(l, target: join)
+	l.cur = name
+	let nameString = unionPayload(l, p: p, ms: ms, t: p.builtins.executableTy, v: exe, caseIndex: ast.executableName, index: payloadField, kind: IrKind.kindString)
+	emit(l, i: newStoreSlot(text, src: nameString, borrow: true))
+	goTo(l, target: join)
+	l.cur = join
+	return load(l, slot: text)
+end 'executableText'
+
+function lowerCollectedOutputExitCode(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	let offset = fieldAt(l, p: p, ms: ms, owner: exprType(p, module: l.module, node: c.receiver), index: ast.collectedOutputCodeField)
+	emit(l, i: newLoadField(d, obj: recv, offset: offset))
+	return d
+end 'lowerCollectedOutputExitCode'
+
+function lowerCollectedOutputSucceeded(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let code = lowerCollectedOutputExitCode(l, p: p, ms: ms, c: c, recv: recv, args: args)
+	return isZero(l, v: code)
+end 'lowerCollectedOutputSucceeded'
+
+function lowerSchedulerPinToMachine(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedPin, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerSchedulerPinToMachine'
+
+function lowerSchedulerPinToken(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedPinToken, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerSchedulerPinToken'
+
+function lowerSchedulerUnpinFromMachine(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedUnpin, args: RegList.create(0))
+	return konst(l, value: 0 as Word)
+end 'lowerSchedulerUnpinFromMachine'
+
+function lowerSchedulerUnpinToken(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let token = try args.get(0) otherwise panic("ir: unpinFromMachineOf is given no token")
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedUnpinToken, args: argsOf1(token))
+	return konst(l, value: 0 as Word)
+end 'lowerSchedulerUnpinToken'
+
+function lowerSchedulerPinDepth(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedPinDepth, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerSchedulerPinDepth'
+
+function lowerSchedulerCurrentMachine(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedCurrentMachine, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerSchedulerCurrentMachine'
+
+function lowerSchedulerQuiesce(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedQuiesce, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerSchedulerQuiesce'
+
+// lowerSchedulerMaxActiveWorkers is the count of the threads that run green threads, which Scheduler.counters() reads too.
+function lowerSchedulerMaxActiveWorkers(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let which = konst(l, value: schedCounterMaxActiveWorkers as Word)
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedCounter, kind: IrKind.kindScalar, args: argsOf1(which))
+end 'lowerSchedulerMaxActiveWorkers'
+
+// lowerSchedulerIdleProcessorCount is the count of the processors on the idle list, which Scheduler.counters() reads too.
+function lowerSchedulerIdleProcessorCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let which = konst(l, value: schedCounterIdleProcessors as Word)
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedCounter, kind: IrKind.kindScalar, args: argsOf1(which))
+end 'lowerSchedulerIdleProcessorCount'
+
+// lowerSchedulerGtRecordsCarved is the count of the green-thread records the scheduler has carved, which Scheduler.counters()
+// reads too.
+function lowerSchedulerGtRecordsCarved(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let which = konst(l, value: schedCounterThreadRecordsCarved as Word)
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtSchedCounter, kind: IrKind.kindScalar, args: argsOf1(which))
+end 'lowerSchedulerGtRecordsCarved'
+
+function lowerSchedulerMachineCpuCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsMachineCpuCount, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerSchedulerMachineCpuCount'
+
+// lowerSchedulerCounters makes the SchedulerCounters of a read of each count, field by field, as maxon's counters() makes
+// it of its fourteen reads.
+function lowerSchedulerCounters(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let site = siteOf(l, p: p, node: c.node)
+	var fields = RegList.create(0)
+	for field in 0 upto succ(ast.schedulerCountersGlobalPushesField) 'fields'
+		let which = konst(l, value: try schedCounterOf(field) as Word otherwise panic("ir: a scheduler count's code past a word"))
+		fields.push(entry(l, p: p, site: site, symbol: Rt.rtSchedCounter, kind: IrKind.kindScalar, args: argsOf1(which)))
+	end 'fields'
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
+end 'lowerSchedulerCounters'
+
+// schedCounterOf is the code that rt.schedCounter reads a field of SchedulerCounters by.
+function schedCounterOf(field Count) returns Count
+	if field == ast.schedulerCountersStealsField 'steals'
+		return schedCounterSteals
+	end 'steals' else if field == ast.schedulerCountersRetakesField 'retakes'
+		return schedCounterRetakes
+	end 'retakes' else if field == ast.schedulerCountersMaxActiveWorkersField 'workers'
+		return schedCounterMaxActiveWorkers
+	end 'workers' else if field == ast.schedulerCountersRecycledThreadsField 'recycled'
+		return schedCounterRecycledThreads
+	end 'recycled' else if field == ast.schedulerCountersTimerStartsField 'timerStarts'
+		return schedCounterTimerStarts
+	end 'timerStarts' else if field == ast.schedulerCountersSyscallsField 'syscalls'
+		return schedCounterSyscalls
+	end 'syscalls' else if field == ast.schedulerCountersSlicesField 'slices'
+		return schedCounterSlices
+	end 'slices' else if field == ast.schedulerCountersPreemptsField 'preempts'
+		return schedCounterPreempts
+	end 'preempts' else if field == ast.schedulerCountersParkWakesField 'parkWakes'
+		return schedCounterParkWakes
+	end 'parkWakes' else if field == ast.schedulerCountersNetpollBlocksField 'netpoll'
+		return schedCounterNetpollBlocks
+	end 'netpoll' else if field == ast.schedulerCountersIdleProcessorsField 'idle'
+		return schedCounterIdleProcessors
+	end 'idle' else if field == ast.schedulerCountersThreadRecordsCarvedField 'carved'
+		return schedCounterThreadRecordsCarved
+	end 'carved' else if field == ast.schedulerCountersTimerScanStepsField 'scanSteps'
+		return schedCounterTimerScanSteps
+	end 'scanSteps' else if field == ast.schedulerCountersGlobalPushesField 'pushes'
+		return schedCounterGlobalPushes
+	end 'pushes'
+	panic("ir: SchedulerCounters has a field that no scheduler count reads")
+end 'schedCounterOf'
+
+// The debug port's functions call their entries with their words, byte arrays and the executable's text as they are.
+function lowerDebuggeeLaunch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let exe = executableText(l, p: p, ms: ms, exe: try args.get(0) otherwise panic("args: index out of range"))
+	let dst = newReg(l, kind: IrKind.kindScalar)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtDebugLaunch, args: argsOf3(exe, b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeLaunch'
+
+function lowerDebuggeeWaitEvent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugWaitEvent, kind: IrKind.kindManaged, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeWaitEvent'
+
+function lowerDebuggeeContinueEvent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let unhandledCase = konst(l, value: ast.dispositionUnhandled as Word)
+	let unhandled = compare(l, op: CmpOp.cmpEq, a: try args.get(2) otherwise panic("args: index out of range"), b: unhandledCase, unsigned: false)
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugContinueEvent, kind: IrKind.kindScalar, args: argsOf3(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: unhandled))
+end 'lowerDebuggeeContinueEvent'
+
+function lowerDebuggeeReadMemory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindManaged)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtDebugReadMemory, args: argsOf3(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeReadMemory'
+
+function lowerDebuggeeWriteCode(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtDebugWriteCode, args: argsOf3(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range"), c: try args.get(2) otherwise panic("args: index out of range")))
+	return konst(l, value: 0 as Word)
+end 'lowerDebuggeeWriteCode'
+
+function lowerDebuggeeReadContext(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let dst = newReg(l, kind: IrKind.kindManaged)
+	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: Rt.rtDebugReadContext, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeReadContext'
+
+function lowerDebuggeeWriteContext(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	_ = failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtDebugWriteContext, args: argsOf2(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range")))
+	return konst(l, value: 0 as Word)
+end 'lowerDebuggeeWriteContext'
+
+function lowerDebuggeeSuspend(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugSuspend, kind: IrKind.kindScalar, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeSuspend'
+
+function lowerDebuggeeResume(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugResume, kind: IrKind.kindScalar, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeResume'
+
+function lowerDebuggeeBreakIn(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugBreakIn, kind: IrKind.kindScalar, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeBreakIn'
+
+function lowerDebuggeeDetach(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugDetach, kind: IrKind.kindScalar, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeDetach'
+
+function lowerDebuggeeCloseHandle(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugCloseHandle, args: argsOf1(try args.get(0) otherwise panic("args: index out of range")))
+	return konst(l, value: 0 as Word)
+end 'lowerDebuggeeCloseHandle'
+
+function lowerDebuggeeTerminate(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtDebugTerminate, kind: IrKind.kindScalar, args: argsOf2(try args.get(0) otherwise panic("args: index out of range"), b: try args.get(1) otherwise panic("args: index out of range")))
+end 'lowerDebuggeeTerminate'
+
+function lowerProcessEnterBackgroundPriority(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsEnterBackgroundPriority, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerProcessEnterBackgroundPriority'
+
+function lowerEndChildrenWithProcess(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsEndChildrenWithProcess, kind: IrKind.kindScalar, args: RegList.create(0))
+end 'lowerEndChildrenWithProcess'

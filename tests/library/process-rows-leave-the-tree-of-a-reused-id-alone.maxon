@@ -1,0 +1,180 @@
+// The end of the tree of an open process (__Builtins.processEndTree) acts on the process the record pinned and on nothing that merely
+// has its id now: a root that has ended and whose id another process took has no tree to end, and the processes below the new
+// holder of the id are not it. Waiting for an id to be taken would take the system's counter round its whole range, so the test
+// makes the record what it is then (__Builtins.debugProcessRetarget, a door of this test alone: the record keeps the identity its open
+// pinned, that of a process that has ended, and names the id of another process). The root is a child of this program that is opened,
+// killed and waited for; the new holder is another child, which has a grandchild that runs until it is ended and says its id on its
+// standard output, which this program reads from the holder's pipe (StreamingSubprocess), so that a grandchild that was ended is seen
+// as a process that no longer runs. The end of the tree of the record answers -1 and the grandchild goes on, the signal to it answers
+// -1 and the holder runs, and the end of the holder's own tree, by a record of its own, ends it.
+// native-only
+//> the root ended: true
+//> the door answered: 0
+//> the end of the tree of the stale root: -1
+//> the signal to the stale root: -1
+//> the holder still runs: true
+//> the grandchild of the holder still runs: true
+//> the end of the holder's own tree: 0
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let noFlags = 0
+
+let parentEnvironment = 1
+
+let idleMs = 60000 as Milliseconds
+
+let killNumber = 9
+
+// What processWait answers when the process has ended, and when the deadline passed with the process still running.
+let waitEnded = 0 as FullRangeInt
+
+let waitExpired = 1 as FullRangeInt
+
+let noDeadline = 0 as Count
+
+let probeMilliseconds = 1 as Count
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// selfBlob is this program and the arguments that make it a child of a mode.
+function selfBlob(mode String) returns Blob
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return argv
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	appendToken(argv, token: mode)
+	return argv
+end 'selfBlob'
+
+// spawnBlob starts the program that a blob of tokens names, its output discarded, and gives its handle, or -1.
+function spawnBlob(argv Blob, tokens Count) returns FullRangeInt
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, tokens, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, noFlags, 0)
+end 'spawnBlob'
+
+// The holder's script on Linux and macOS: it starts the grandchild (this program, $1, in the mode beat) in the background, says its
+// id and goes on.
+let treeScript = "\"$1\" child beat >/dev/null 2>&1 & printf '%s\\n' \"$!\"; sleep 60"
+
+// spawnTree starts the holder, which has a grandchild in its tree.
+function spawnTree() returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		arguments.push("child")
+		arguments.push("tree")
+		return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+	#else
+		arguments.push("-c")
+		arguments.push(treeScript.clone())
+		arguments.push("sh")
+		arguments.push(own.path.clone())
+		return try StreamingSubprocess.spawn(MxExecutable.name("sh"), arguments: arguments)
+	#endif
+end 'spawnTree'
+
+// beat is the grandchild: it runs until it is ended.
+function beat() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'beat'
+
+// tree is the holder on Windows: it starts the grandchild, says its id and goes on.
+function tree() returns ExitCode
+	let grandchild = spawnBlob(selfBlob("beat"), tokens: 3)
+	if grandchild == -1 then return 3
+	print("{__Builtins.subprocessGetPid(grandchild)}\n")
+	sleep(idleMs)
+	return 0
+end 'tree'
+
+function child(mode String) returns ExitCode
+	if mode == "beat" then return beat()
+	if mode == "tree" then return tree()
+	if mode == "idle" 'idle'
+		sleep(idleMs)
+		return 0
+	end 'idle'
+	return 9
+end 'child'
+
+// grandchildOf is the id that the holder said, the first line of its output.
+function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the holder's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the holder did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the holder said an id that is none")
+end 'grandchildOf'
+
+// endGrandchild ends the grandchild of an id, if it runs, so that one that outlived the run does not outlive the test.
+function endGrandchild(id Pid)
+	if not Process.isAlive(id) then return
+	let word = __Builtins.processOpen(id as Count, 0, 0)
+	_ = __Builtins.processSignal(word, killNumber)
+	__Builtins.processClose(word)
+end 'endGrandchild'
+
+// release waits for a child that has ended, so that nothing of it is left, and gives its handle back.
+function release(handle FullRangeInt)
+	let ended = __Builtins.subprocessWaitCollect(handle, 0)
+	__Builtins.subprocessResultRelease(ended)
+	__Builtins.subprocessReleaseHandle(handle)
+end 'release'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child(try args.get(2) otherwise "")
+	var holder = try spawnTree() otherwise (e) 'unspawned'
+		print("the processes did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let idle = spawnBlob(selfBlob("idle"), tokens: 3)
+	let grandchild = try grandchildOf(holder) otherwise (e) 'unsaid'
+		print("the processes did not start: {e.displayReason()}\n")
+		return 1
+	end 'unsaid'
+	if idle == -1 'unstarted'
+		print("the processes did not start: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
+		return 1
+	end 'unstarted'
+	let holderId = try holder.processId() as Count otherwise 0
+	let idleId = try __Builtins.subprocessGetPid(idle) as Count otherwise 0
+	// The holder is opened first: two records of one id and one start time (the ticks of Linux are ten milliseconds long, and two
+	// children started together share one) are the one process to the waits, and the stale record, once re-aimed, is the holder's id
+	// with the root's start.
+	let own = __Builtins.processOpen(holderId, 0, 0)
+	let stale = __Builtins.processOpen(idleId, 0, 0)
+	_ = __Builtins.processSignal(stale, killNumber)
+	print("the root ended: {__Builtins.processWait(stale, noDeadline) == waitEnded}\n")
+	release(idle)
+	print("the door answered: {__Builtins.debugProcessRetarget(stale, holderId)}\n")
+	print("the end of the tree of the stale root: {__Builtins.processEndTree(stale)}\n")
+	print("the signal to the stale root: {__Builtins.processSignal(stale, killNumber)}\n")
+	print("the holder still runs: {__Builtins.processWait(own, probeMilliseconds) == waitExpired}\n")
+	print("the grandchild of the holder still runs: {Process.isAlive(grandchild)}\n")
+	print("the end of the holder's own tree: {__Builtins.processEndTree(own)}\n")
+	__Builtins.processClose(own)
+	__Builtins.processClose(stale)
+	_ = try holder.wait() otherwise 0
+	holder.release()
+	endGrandchild(grandchild)
+	return 0
+end 'main'

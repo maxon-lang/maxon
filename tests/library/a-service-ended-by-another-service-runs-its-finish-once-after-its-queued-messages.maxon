@@ -1,0 +1,87 @@
+// Each resource is a service with a finish, and main hands the end of it to a message of another service, which shuts it
+// down at once, while the messages queued on the resource still run on other workers. The shutdown lets every queued
+// message run, so finish runs once, after the last of them, on whichever worker runs it; it reports to a log, which prints
+// when every resource has closed.
+typealias Holders = Array with Holder.owner
+
+typealias Resources = Array with Resource.owner
+
+let resourceCount = 16 as Count
+
+let usesPerResource = 10 as Count
+
+service Log
+	var left as Count
+	var useCount as Count
+	var closed as Count
+
+	static function create(left Count) returns Self
+		return Self{left: left, useCount: 0, closed: 0}
+	end 'create'
+
+	export function report(mutates self, n Count)
+		self.useCount = try self.useCount + n otherwise 0
+		self.closed = try self.closed + 1 otherwise 0
+		self.left = try self.left - 1 otherwise 0
+		if self.left == 0 then print("closed {self.closed} resources after {self.useCount} uses\n")
+	end 'report'
+end 'Log'
+
+service Resource implements Ends
+	var useCount as Count
+	var log as Log.handle
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{useCount: 0, log: log}
+	end 'create'
+
+	export function use(mutates self)
+		self.useCount = try self.useCount + 1 otherwise 0
+	end 'use'
+
+	function finish(consumes self)
+		try self.log.report(self.useCount) otherwise ignore
+	end 'finish'
+end 'Resource'
+
+service Holder
+	var held as Count
+
+	static function create() returns Self
+		return Self{held: 0}
+	end 'create'
+
+	export function release(mutates self, resource Resource.handle)
+		self.held = try self.held + 1 otherwise 0
+		resource.shutdown()
+	end 'release'
+end 'Holder'
+
+function main() returns ExitCode
+	let log = spawn Log.create(resourceCount)
+	var holders = Holders.create(0)
+	for i in 0 upto resourceCount 'holders'
+		holders.push(spawn Holder.create())
+	end 'holders'
+	var resources = Resources.create(0)
+	for i in 0 upto resourceCount 'resources'
+		let r = spawn Resource.create(log.handle)
+		for u in 0 upto usesPerResource 'uses'
+			try r.use() otherwise panic("a resource runs until it is shut down")
+		end 'uses'
+		try (try holders.get(i) otherwise panic("holders: index out of range")).release(r.handle) otherwise panic("a holder runs until it is shut down")
+		resources.push(r)
+	end 'resources'
+	for r in resources.drain() 'wait'
+		r.wait()
+	end 'wait'
+	for holder in holders.drain() 'holdersEnd'
+		holder.handle.shutdown()
+		holder.wait()
+	end 'holdersEnd'
+	log.handle.shutdown()
+	log.wait()
+	return 0
+end 'main'
+
+//> closed 16 resources after 160 uses

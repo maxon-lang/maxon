@@ -1,0 +1,98 @@
+// A write to standard output whose reader has gone ends the program by SIGPIPE, which its shell reports as 128 + 13, both when
+// the program inherited SIGPIPE's default action and when it inherited it ignored (`trap '' PIPE`, as GitHub's runner starts
+// programs), as a Go program ends; a write to any other pipe whose reader has gone fails with an error instead. The program runs
+// itself twice under a shell, its standard output a pipe into `true`, which never reads it: each run first writes to a FIFO whose
+// reader has opened and closed it, then writes more to standard output than the pipe holds, so a write finds the reader gone.
+// unsupported-targets: x64-windows
+// native-only
+//> default: the write to the other pipe failed
+//> default: status=141
+//> ignored: the write to the other pipe failed
+//> ignored: status=141
+let chunkBytes = 4096 as Count
+
+// chunkCount chunks are more than a pipe holds, so the last of them waits for the reader, or finds it gone.
+let chunkCount = 100 as Count
+
+// A Reader opens a FIFO, which waits for its writer, and closes it again.
+service Reader
+	var opened as bool
+
+	static function create() returns Self
+		return Self{opened: false}
+	end 'create'
+
+	export function openAndClose(mutates self, path String)
+		var file = try __ManagedFile.openRead(path.addressableBytes()) otherwise return
+		try file.close() otherwise ignore
+		self.opened = true
+	end 'openAndClose'
+
+	export function wasOpened() returns bool
+		return self.opened
+	end 'wasOpened'
+end 'Reader'
+
+function shellArguments(script String, me String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	arguments.push(me.clone())
+	return arguments
+end 'shellArguments'
+
+// otherPipe writes to a FIFO once its only reader has closed it, and says how that went.
+function otherPipe(fifo String) returns String
+	let reader = spawn Reader.create()
+	try reader.openAndClose(fifo.clone()) otherwise 'ended'
+		reader.handle.shutdown()
+		reader.wait()
+		return "no reader"
+	end 'ended'
+	var file = try __ManagedFile.openWrite(fifo.addressableBytes()) otherwise 'unopened'
+		reader.handle.shutdown()
+		reader.wait()
+		return "the FIFO did not open"
+	end 'unopened'
+	let opened = try await reader.wasOpened() otherwise false
+	reader.handle.shutdown()
+	reader.wait()
+	if not opened 'unread'
+		try file.close() otherwise ignore
+		return "the reader did not open the FIFO"
+	end 'unread'
+	_ = try file.write("lost".toByteArray().managed) otherwise 'failed'
+		try file.close() otherwise ignore
+		return "the write to the other pipe failed"
+	end 'failed'
+	try file.close() otherwise ignore
+	return "the write to the other pipe succeeded"
+end 'otherPipe'
+
+function child(name String, sh FilePath) returns ExitCode
+	let fifo = "/tmp/minimaxon_sigpipe_{Process.id()}_fifo"
+	_ = try MxSubprocess.run(MxExecutable.path(sh.clone()), arguments: shellArguments("mkfifo \"$0\"", me: fifo)) otherwise return 6
+	let outcome = otherPipe(fifo)
+	_ = try MxSubprocess.run(MxExecutable.path(sh.clone()), arguments: shellArguments("rm -f \"$0\"", me: fifo)) otherwise return 7
+	printError("{name}: {outcome}\n")
+	var chunk = "x"
+	while chunk.byteLength() < chunkBytes 'double'
+		chunk = "{chunk}{chunk}"
+	end 'double'
+	for _ in 0 upto chunkCount 'flood'
+		print(chunk)
+	end 'flood'
+	printError("{name}: survived a broken standard output\n")
+	return 0
+end 'child'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let sh = try FilePath.from("/bin/sh") otherwise return 2
+	if args.count() > 2 and args.get(1) == "child" then return child(args.get(2), sh: sh)
+	let me = try Process.executablePath() otherwise return 3
+	let script = "exec 3>&1\n( \"$0\" child default 2>&3 3>&-; echo \"default: status=$?\" >&3 ) | true\n( trap '' PIPE; ( \"$0\" child ignored 2>&3 3>&-; echo \"ignored: status=$?\" >&3 ) | true )\n"
+	let result = try MxSubprocess.run(MxExecutable.path(sh.clone()), arguments: shellArguments(script, me: me.toString())) otherwise return 4
+	print(result.stdout)
+	return 0
+end 'main'

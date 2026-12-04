@@ -56,11 +56,12 @@ type Clause
 	export var typeName as String
 
 	static function create(paramName String, traitName String, typeName String) returns Self
-		return Self{paramName: paramName, traitName: traitName, typeName: typeName}
+		return Self{paramName: paramName.clone(), traitName: traitName.clone(), typeName: typeName.clone()}
 	end 'create'
 end 'Clause'
 
 typealias ClauseArray = Array with Clause
+
 typealias ClauseMap = Map with (String, ClauseArray)
 
 function satisfied(traitName String) returns bool
@@ -76,20 +77,20 @@ function firstFailing(m ClauseMap, key String) returns Count
 	var failedType = ""
 	let clauses = try m.get(key) otherwise ClauseArray.create(0)
 	for i in 0 upto clauses.count() 'each'
-		let c = try clauses.get(i) otherwise panic("firstFailing: get OOB")
+		let c = clauses.get(i)
 		if not satisfied(c.traitName) 'fail'
-			failedParam = c.paramName
-			failedTrait = c.traitName
-			failedType = c.typeName
+			failedParam = c.paramName.clone()
+			failedTrait = c.traitName.clone()
+			failedType = c.typeName.clone()
 			break
 		end 'fail'
 	end 'each'
-	return failedParam.count() + failedTrait.count() + failedType.count()
+	return try failedParam.count() + failedTrait.count() + failedType.count() otherwise panic("out of range")
 end 'firstFailing'
 
 function main() returns ExitCode
-	let m = ClauseMap.create()
-	let arr = ClauseArray.create(0)
+	var m = ClauseMap.create()
+	var arr = ClauseArray.create(0)
 	arr.push(Clause.create("Item", traitName: "Comparable", typeName: "NotComparable"))
 	try m.insert("MyHolder.isGreater", value: arr) otherwise return 1
 	// "Item"(4) + "Comparable"(10) + "NotComparable"(13) = 27

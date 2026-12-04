@@ -1,0 +1,70 @@
+// A waiter that has waited on the runtime's mutex for longer than 1 ms turns it to starvation mode, in which an unlock hands
+// the mutex to the first waiter rather than to whoever takes it next. The holder keeps it for 2 ms while a waiter is parked,
+// gives it back and takes it again at once, which in normal mode it wins where the woken waiter has not run yet; it then
+// waits, still holding it, until the waiter, having found it held after its long wait, marks the mutex starving and parks
+// again. Its next unlock and lock must then let the waiter in first, and the mutex goes back to normal and free once both
+// are done.
+//> the waiter held the mutex before the holder took it back, and the mutex ended free
+
+let testMutexOffset = 0 as Count
+
+// testWaiterDoneOffset holds 1 once the waiter has held the mutex.
+let testWaiterDoneOffset = 40 as Count
+
+let testSharedBytes = 48 as Count
+
+// testHoldNanos is how long the holder keeps the mutex while the waiter is parked: past the threshold of 1 ms.
+let testHoldNanos = 2000000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testHolder"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testHolder(g Count) returns Count
+	let shared = alloc(testSharedBytes)
+	for i in 0 upto testSharedBytes / wordBytes 'clear'
+		__Raw.storeWord(shared, offset: i * wordBytes, value: 0)
+	end 'clear'
+	mutexLock(shared, offset: testMutexOffset)
+	let waiter = greenSpawn(__Raw.codeAddress("testWaiter"))
+	greenSetArgument(waiter, index: 0, value: shared)
+	greenReady(waiter)
+	// Hold until the waiter is counted, then past the threshold.
+	while (__Raw.loadAcquire(shared, offset: testMutexOffset) shr mutexWaiterShift) == 0 'queued'
+		greenYield()
+	end 'queued'
+	greenSleep(testHoldNanos)
+	mutexUnlock(shared, offset: testMutexOffset)
+	mutexLock(shared, offset: testMutexOffset)
+	// With more than one processor the woken waiter may have run on another and taken the mutex in the gap; otherwise it
+	// finds the mutex held once it runs, after its long wait.
+	if __Raw.loadAcquire(shared, offset: testWaiterDoneOffset) == 0 'starve'
+		while (__Raw.loadAcquire(shared, offset: testMutexOffset) and mutexStarving) == 0 'starving'
+			greenYield()
+		end 'starving'
+		mutexUnlock(shared, offset: testMutexOffset)
+		mutexLock(shared, offset: testMutexOffset)
+		if __Raw.loadAcquire(shared, offset: testWaiterDoneOffset) == 0 then panic("a starving mutex let the holder take it back before its waiter")
+	end 'starve'
+	mutexUnlock(shared, offset: testMutexOffset)
+	_ = greenAwait(waiter)
+	if __Raw.loadAcquire(shared, offset: testMutexOffset) != 0 then panic("the mutex did not end free and in normal mode")
+	free(shared)
+	testWrite("the waiter held the mutex before the holder took it back, and the mutex ended free\n")
+	return 0
+end 'testHolder'
+
+function testWaiter(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	mutexLock(shared, offset: testMutexOffset)
+	__Raw.storeRelease(shared, offset: testWaiterDoneOffset, value: 1)
+	mutexUnlock(shared, offset: testMutexOffset)
+	return 0
+end 'testWaiter'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

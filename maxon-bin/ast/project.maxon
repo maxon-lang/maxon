@@ -1,0 +1,1567 @@
+// ConstValue is a constant's type, and its value once the range analysis (or the type, for an integer constant, which
+// holds its value) knows it.
+export type ConstValue
+	export var ty as TypeID
+	export var hasValue as bool
+	export var isBool as bool
+	export var boolVal as bool
+	export var isStr as bool
+	export var strVal as String
+	export var intVal as I128
+	// low and high are the span the range analysis gave an integer constant's value, which a name of the constant has
+	// wherever it is used.
+	export var low as I128
+	export var high as I128
+	// instanceOf is the generic type, for a static let of one whose value names its type parameters or Self, so that it is
+	// one for each instance of the type, read through an instance: noType for any other constant.
+	export var instanceOf as TypeID
+	// laidOut is whether the value is a box laid out in the executable's data (ir.datumOf), so that a let bound to the
+	// constant is lent it (check.lendsConstant), and known whether it is a value known before the program runs at all, a
+	// word or such a box, which a constant that names it may lay out in turn (check.datumForm).
+	export var laidOut as bool
+	export var known as bool
+
+	export static function typed(ty TypeID) returns ConstValue
+		return ConstValue{ty: ty, hasValue: false, isBool: false, boolVal: false, isStr: false, strVal: "", intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, laidOut: false, known: false}
+	end 'typed'
+
+	export static function makeInt(ty TypeID, consumes v I128) returns ConstValue
+		return ConstValue{ty: ty, hasValue: true, isBool: false, boolVal: false, isStr: false, strVal: "", intVal: v.clone(), low: v.clone(), high: v, instanceOf: noType, laidOut: false, known: false}
+	end 'makeInt'
+
+	export static function makeBool(ty TypeID, v bool) returns ConstValue
+		return ConstValue{ty: ty, hasValue: true, isBool: true, boolVal: v, isStr: false, strVal: "", intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, laidOut: false, known: false}
+	end 'makeBool'
+
+	export static function makeString(ty TypeID, consumes v String) returns ConstValue
+		return ConstValue{ty: ty, hasValue: true, isBool: false, boolVal: false, isStr: true, strVal: v, intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, laidOut: false, known: false}
+	end 'makeString'
+end 'ConstValue'
+
+export function declKey(ref DeclRef) returns Count
+	let m = (ref.module + 1) as Count
+	return (m shl 32) or (ref.ordinal as Count)
+end 'declKey'
+
+// declOfKey is the declaration whose key is key (declKey).
+export function declOfKey(key Count) returns DeclRef
+	let module = try ((key shr 32) - 1) as diag.ModuleID otherwise panic("ast: the key {key} is of no module")
+	return DeclRef.make(module, ordinal: (key and 4294967295) as DeclOrdinal)
+end 'declOfKey'
+
+// inModule is a name preceded by the path of the module that declares it, as maxon names a declaration of another module in a message.
+export function inModule(p Project, modID diag.ModuleID, name String) returns String
+	if modID == diag.stdlibID then return name.clone()
+	let path = p.moduleAt(modIndex(modID)).path.clone()
+	if path.byteLength() == 0 then return name.clone()
+	return "{path}.{name}"
+end 'inModule'
+
+export function modIndex(m diag.ModuleID) returns Count
+	if m < 0 then panic("negative ModuleID")
+	return m as Count
+end 'modIndex'
+
+export typealias NodeTypeMap = table.IntMap with TypeID
+
+export typealias NodeFuncMap = table.IntMap with FuncID
+
+export typealias OrdinalConstMap = table.IntMap with ConstValue
+
+export typealias OrdinalBrandMap = table.IntMap with Brand
+
+export typealias TypeRawMap = table.IntMap with TypeID
+
+export typealias FuncLocalsMap = table.IntMap with Count
+
+// FuncLocals are the locals that the bodies stage bound to a function's receiver and parameters: noLocal for a receiver it
+// has none of and for a parameter named `_`.
+export type FuncLocals
+	export var receiver as LocalID
+	export var params as LocalIDList
+
+	export static function new() returns Self
+		return Self{receiver: noLocal, params: LocalIDList.create(0)}
+	end 'new'
+
+	function paramAt(at Count) returns borrowed LocalID
+		return try params.get(at) otherwise panic("FuncLocals.params: an index past the end")
+	end 'paramAt'
+end 'FuncLocals'
+
+export typealias FuncLocalsList = Array with FuncLocals
+
+// ModuleTables are what the stages of one module decide about its declarations, by the stage that decided it (Phase): each
+// stage writes only its own part, so that a part is complete, and could be frozen and shared, when its stage ends. Only
+// that module's stages write them, and a stage of another module reads the parts of the stages it waited on. A read finds
+// the latest part that holds the entry, as a stage after another overrides what it decided.
+export type ModuleTables
+	// sealed are the parts of the stages that ended, frozen, which a task that waited on them shares; open are the parts after
+	// them, the one at k being open[k - sealed.count()], which the holder may still write.
+	var sealed as Array with frozen with TablesPart
+	var open as Array with TablesPart
+	// phase is the part that the task holding the tables writes.
+	var phase as Count
+	// lent is whether these are the tables a project holds while a task of the module holds the module's own: no stage reads
+	// them, as the task reads its module's tables in its state.
+	var lent as bool
+
+	export static function new() returns Self
+		return Self{sealed: Array.create(0), open: Array.create(0), phase: Phase.builtins.ordinal, lent: false}
+	end 'new'
+
+	export static function lentOut() returns Self
+		var t = Self.new()
+		t.lent = true
+		return t
+	end 'lentOut'
+
+	// requireHeld panics where the tables are lent to a task: a read of them is one of a module the task holds, which it
+	// reads in its state.
+	export function requireHeld()
+		if lent then panic("a module's tables are read in the project while a task of the module holds them")
+	end 'requireHeld'
+
+	// written is the index in open of the part the holder writes, made with the parts before it where the tables have none yet.
+	function written(mutates self) returns Count
+		while partCount() <= phase 'room'
+			open.push(TablesPart.new())
+		end 'room'
+		return try phase - sealed.count() otherwise panic("part {phase} of a module's tables is written after it was sealed")
+	end 'written'
+
+	// partCount is how many parts the tables have, which is how many a read looks through.
+	export function partCount() returns Count
+		return sealed.count() + open.count()
+	end 'partCount'
+
+	// part is the part at k, sealed or open.
+	function part(k Count) returns borrowed TablesPart
+		let n = sealed.count()
+		if k < n then return sealed.get(k)
+		return try open.get(k - n) otherwise panic("open: index out of range")
+	end 'part'
+
+	// seal freezes the parts before upTo, whose stages ended, making the ones the tables have none of yet.
+	export function seal(mutates self, upTo Count)
+		if upTo <= sealed.count() then return
+		let n = upTo - sealed.count()
+		var rest = TablesParts.create(0)
+		for i in 0 upto open.count() 'open'
+			let part = exchange(open.get(i), value: TablesPart.new())
+			if i < n 'complete'
+				sealed.push(freeze(part))
+			end 'complete' else 'later'
+				rest.push(part)
+			end 'later'
+		end 'open'
+		while sealed.count() < upTo 'empty'
+			sealed.push(freeze(TablesPart.new()))
+		end 'empty'
+		open = rest
+	end 'seal'
+
+	// viewOf is the tables as a task that waited on the stages of the first count parts reads them: those parts, shared. The
+	// tables a task holds are read in its state, so a view of them refuses a read (requireHeld).
+	export function viewOf(count Count) returns ModuleTables
+		if lent then return ModuleTables.lentOut()
+		var view = ModuleTables.new()
+		var n = sealed.count()
+		if count < n then n = count
+		for k in 0 upto n 'parts'
+			view.sealed.push(share(sealed.get(k)))
+		end 'parts'
+		return view
+	end 'viewOf'
+
+	// sealWritten seals the part the holder wrote, whose stage ends.
+	export function sealWritten(mutates self)
+		let upTo = try phase + 1 otherwise panic("a part past memory")
+		seal(upTo)
+	end 'sealWritten'
+
+	// sealAll seals every part, which work outside the tasks wrote, when a compile begins.
+	export function sealAll(mutates self)
+		let n = partCount()
+		seal(n)
+	end 'sealAll'
+
+	export function declType(ord DeclOrdinal) returns Option with TypeID
+		let i = ord as Count
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if i < part(k).declTypes.count() and part(k).declTypeAt(i) != noType 'hit'
+				return Option.some(part(k).declTypeAt(i))
+			end 'hit'
+		end 'parts'
+		return Option.none
+	end 'declType'
+
+	export function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).setDeclType(ord, t: t)
+	end 'setDeclType'
+
+	export function paramType(node NodeID) returns Option with TypeID
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).paramTypes.isEmpty() then continue 'parts'
+			var slot as Count
+			if part(k).paramTypes.find(node as Count, slot: slot) 'hit'
+				return Option.some(part(k).paramTypes.valueAt(slot))
+			end 'hit'
+		end 'parts'
+		return Option.none
+	end 'paramType'
+
+	export function setParamType(mutates self, node NodeID, t TypeID)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).paramTypes.insert(node as Count, value: t)
+	end 'setParamType'
+
+	export function declFunc(ord DeclOrdinal) returns Option with FuncID
+		let i = ord as Count
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if i < part(k).declFuncs.count() and part(k).declFuncAt(i) != noFunc 'hit'
+				return Option.some(part(k).declFuncAt(i))
+			end 'hit'
+		end 'parts'
+		return Option.none
+	end 'declFunc'
+
+	export function setDeclFunc(mutates self, ord DeclOrdinal, f FuncID)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).setDeclFunc(ord, f: f)
+	end 'setDeclFunc'
+
+	export function nodeFunc(node NodeID) returns Option with FuncID
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).nodeFuncs.isEmpty() then continue 'parts'
+			var slot as Count
+			if part(k).nodeFuncs.find(node as Count, slot: slot) 'hit'
+				return Option.some(part(k).nodeFuncs.valueAt(slot))
+			end 'hit'
+		end 'parts'
+		return Option.none
+	end 'nodeFunc'
+
+	export function setNodeFunc(mutates self, node NodeID, f FuncID)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).nodeFuncs.insert(node as Count, value: f)
+	end 'setNodeFunc'
+
+	export function declConst(ord DeclOrdinal) returns Option with ConstValue
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).declConsts.has(ord as Count) then return part(k).declConsts.copied(ord as Count)
+		end 'parts'
+		return Option.none
+	end 'declConst'
+
+	export function setDeclConst(mutates self, ord DeclOrdinal, consumes value ConstValue)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).declConsts.insert(ord as Count, value: value)
+	end 'setDeclConst'
+
+	export function declRefused(ord DeclOrdinal) returns bool
+		for k in 0 upto partCount() 'parts'
+			if part(k).refusedDecls.contains(ord) then return true
+		end 'parts'
+		return false
+	end 'declRefused'
+
+	export function refuseDecl(mutates self, ord DeclOrdinal)
+		let k = written()
+		if not (try open.get(k) otherwise panic("open: index out of range")).refusedDecls.contains(ord) then (try open.get(k) otherwise panic("open: index out of range")).refusedDecls.push(ord)
+	end 'refuseDecl'
+
+	export function rawRefused(t TypeID) returns bool
+		for k in 0 upto partCount() 'parts'
+			if part(k).refusedRaws.contains(t) then return true
+		end 'parts'
+		return false
+	end 'rawRefused'
+
+	export function refuseRaw(mutates self, t TypeID)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).refusedRaws.push(t)
+	end 'refuseRaw'
+
+	export function memberRefused(node NodeID) returns bool
+		for k in 0 upto partCount() 'parts'
+			if part(k).refusedMembers.contains(node) then return true
+		end 'parts'
+		return false
+	end 'memberRefused'
+
+	export function refuseMember(mutates self, node NodeID)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).refusedMembers.push(node)
+	end 'refuseMember'
+
+	// phaseName names the stage whose part the holder writes, which an internal error of the order of the stages names.
+	export function phaseName() returns String
+		return (try Phase.allCaseNames.get(phase) otherwise panic("the tables are written by no stage")).clone()
+	end 'phaseName'
+
+	export function rawType(t TypeID) returns TypeID
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).rawTypes.isEmpty() then continue 'parts'
+			var slot as Count
+			if part(k).rawTypes.find(t as Count, slot: slot) then return part(k).rawTypes.valueAt(slot)
+		end 'parts'
+		return noType
+	end 'rawType'
+
+	export function setRawType(mutates self, t TypeID, raw TypeID)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).rawTypes.insert(t as Count, value: raw)
+	end 'setRawType'
+
+	// localsPart is the part that holds the locals the bodies stage bound to the function f, where it bound any, and sets at
+	// to their place in it.
+	function localsPart(f FuncID, sets at Count) returns Option with Count
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).localsAt.isEmpty() then continue 'parts'
+			var slot as Count
+			if part(k).localsAt.find(f as Count, slot: slot) 'hit'
+				at = part(k).localsAt.valueAt(slot)
+				return Option.some(k)
+			end 'hit'
+		end 'parts'
+		at = 0 as Count
+		return Option.none
+	end 'localsPart'
+
+	export function receiverLocal(f FuncID) returns LocalID
+		var at as Count
+		match localsPart(f, at: at) 'part'
+			some(k) then return part(k).funcLocalAt(at).receiver
+			none then return noLocal
+		end 'part'
+	end 'receiverLocal'
+
+	export function paramLocal(f FuncID, index Count) returns LocalID
+		var at as Count
+		match localsPart(f, at: at) 'part'
+			some(k) then return part(k).funcLocalAt(at).paramAt(index)
+			none then panic("a parameter is read of a function whose body has bound none")
+		end 'part'
+	end 'paramLocal'
+
+	export function setReceiverLocal(mutates self, f FuncID, l LocalID)
+		let k = written()
+		let at = (try open.get(k) otherwise panic("open: index out of range")).localsFor(f)
+		(try open.get(k) otherwise panic("open: index out of range")).funcLocalAt(at).receiver = l
+	end 'setReceiverLocal'
+
+	export function pushParamLocal(mutates self, f FuncID, l LocalID)
+		let k = written()
+		let at = (try open.get(k) otherwise panic("open: index out of range")).localsFor(f)
+		(try open.get(k) otherwise panic("open: index out of range")).funcLocalAt(at).params.push(l)
+	end 'pushParamLocal'
+
+	// memberDecl is the typealias that a check stage bound the type written Owner.member at node to, or the static let that an
+	// extension adds that it bound the value written so to.
+	export function memberDecl(node Count) returns Option with DeclRef
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if not part(k).memberDecls.isEmpty() and part(k).memberDecls.has(node) 'hit'
+				return part(k).memberDecls.copied(node)
+			end 'hit'
+		end 'parts'
+		return Option.none
+	end 'memberDecl'
+
+	export function bindMemberDecl(mutates self, node NodeID, consumes d DeclRef)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).memberDecls.insert(node as Count, value: d)
+	end 'bindMemberDecl'
+
+	export function elemBrand(ord DeclOrdinal) returns Brand
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).elemBrands.isEmpty() then continue 'parts'
+			var slot as Count
+			if part(k).elemBrands.find(ord as Count, slot: slot) then return part(k).elemBrands.valueAt(slot)
+		end 'parts'
+		return noBrand
+	end 'elemBrand'
+
+	export function setElemBrand(mutates self, ord DeclOrdinal, b Brand)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).elemBrands.insert(ord as Count, value: b)
+	end 'setElemBrand'
+
+	export function tupleItemBrand(node NodeID, index Count) returns Brand
+		let key = tupleItemKey(node, index: index)
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).tupleBrands.isEmpty() then continue 'parts'
+			var slot as Count
+			if part(k).tupleBrands.find(key, slot: slot) then return part(k).tupleBrands.valueAt(slot)
+		end 'parts'
+		return noBrand
+	end 'tupleItemBrand'
+
+	export function setTupleItemBrand(mutates self, node NodeID, index Count, b Brand)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).tupleBrands.insert(tupleItemKey(node, index: index), value: b)
+	end 'setTupleItemBrand'
+
+	export function pushExtMethod(mutates self, consumes e ExtMethod)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).extMethods.push(e)
+	end 'pushExtMethod'
+
+	export function pushExtAlias(mutates self, consumes e ExtAlias)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).extAliases.push(e)
+	end 'pushExtAlias'
+
+	export function pushExtConform(mutates self, consumes e ExtConform)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).extConforms.push(e)
+	end 'pushExtConform'
+
+	// extMethodCount and the rest read what the module's extensions add, all parts as one list in the order of the parts, an
+	// index running through them; a part past seen stops the read.
+	export function extMethodCount() returns Count
+		return extCount(ExtList.methods)
+	end 'extMethodCount'
+
+	export function extAliasCount() returns Count
+		return extCount(ExtList.aliases)
+	end 'extAliasCount'
+
+	export function extConformCount() returns Count
+		return extCount(ExtList.conforms)
+	end 'extConformCount'
+
+	export function extMethod(i Count) returns borrowed ExtMethod
+		var at = i
+		let k = extPart(ExtList.methods, at: at)
+		return part(k).extMethodAt(at)
+	end 'extMethod'
+
+	export function extAlias(i Count) returns borrowed ExtAlias
+		var at = i
+		let k = extPart(ExtList.aliases, at: at)
+		return part(k).extAliaseAt(at)
+	end 'extAlias'
+
+	export function extConform(i Count) returns borrowed ExtConform
+		var at = i
+		let k = extPart(ExtList.conforms, at: at)
+		return part(k).extConformAt(at)
+	end 'extConform'
+
+	function extCount(list ExtList) returns Count
+		var n = 0 as Count
+		for k in 0 upto partCount() 'parts'
+			n = try n + part(k).extLength(list) otherwise panic("more extensions than memory")
+		end 'parts'
+		return n
+	end 'extCount'
+
+	// extPart is the part that holds the i-th entry of the list, and makes at its index in that part.
+	function extPart(list ExtList, mutates at Count) returns Count
+		for k in 0 upto partCount() 'parts'
+			let n = part(k).extLength(list)
+			if at < n then return k
+			at = at - n
+		end 'parts'
+		panic("an extension past those the module's tables hold")
+	end 'extPart'
+end 'ModuleTables'
+
+typealias TablesParts = Array with TablesPart
+
+// ExtList names a list of what a module's extensions add.
+enum ExtList
+	methods
+	aliases
+	conforms
+end 'ExtList'
+
+// TablesPart is what one stage of a module decided about its declarations.
+type TablesPart
+	// declTypes is the type of each declaration, by its ordinal; noType is a declaration that has none.
+	var declTypes as TypeIDList
+	// paramTypes is the type of each type parameter the module declares, by its node.
+	var paramTypes as NodeTypeMap
+	// declFuncs is the function of each declaration, by its ordinal; noFunc is a declaration that is none.
+	var declFuncs as FuncIDList
+	// nodeFuncs is the function of each function declaration the declare stage declared, at the top level or as a method, by
+	// its node.
+	var nodeFuncs as NodeFuncMap
+	// declConsts is the value of each constant, by its ordinal.
+	var declConsts as OrdinalConstMap
+	// rawTypes is the type of the raw values of each enum and union the module declares whose cases write values that are no
+	// literals, by the type's handle, once the constants stage has typed them all.
+	var rawTypes as TypeRawMap
+	// localsAt is where in funcLocals the locals of each function the module has checked the body of are, by the function's
+	// handle.
+	var localsAt as FuncLocalsMap
+	var funcLocals as FuncLocalsList
+	// extMethods, extAliases and extConforms are what the module's extensions add to types, whichever module declares them.
+	var extMethods as ExtMethodList
+	var extAliases as ExtAliasList
+	var extConforms as ExtConformList
+	// memberDecls are the typealiases that the types written Owner.member are bound to, and the static lets that the values
+	// written so are, by their node, which a check stage finds after the resolve, as an extension of Owner may add them.
+	var memberDecls as NodeDeclMap
+	// elemBrands are the brands of the elements of the typealiases of instances that write their element through a branded
+	// typealias, `typealias Rows = Array with Row`, by the typealias's ordinal: the brand of a value read out of or stored
+	// into a value of the typealias, which the instance cannot hold, as brands share instances.
+	var elemBrands as OrdinalBrandMap
+	// tupleBrands are the brands of the items of the tuple types written in the module's declarations whose items carry one,
+	// `(Xs, Item)`, by tupleItemKey of the node of the tuple type and the item's index: brands share the tuple type as they
+	// share an instance.
+	var tupleBrands as OrdinalBrandMap
+	// refusedDecls are the declarations, by their ordinal, whose type or value the stage refused, which reported why: a
+	// typealias left without a type, a constant without a value. A read of what such a declaration lacks is a consequence of
+	// that refusal, and a read of what one lacks that is not here is a read before the stage that declares it.
+	var refusedDecls as OrdinalList
+	// refusedRaws are the enums and unions, by their handle, whose raw values the constants stage refused to type, which it
+	// reported, as refusedDecls are for a declaration.
+	var refusedRaws as TypeIDList
+	// refusedMembers are the types written Owner.member, by their node, that the stage found no typealias for, which it
+	// reported.
+	var refusedMembers as NodeIDList
+
+	static function new() returns Self
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0)}
+	end 'new'
+
+	function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
+		if t == noType then panic("a declaration is given no type")
+		let i = ord as Count
+		while declTypes.count() <= i 'room'
+			declTypes.push(noType)
+		end 'room'
+		declTypes.set(i, value: t)
+	end 'setDeclType'
+
+	function setDeclFunc(mutates self, ord DeclOrdinal, f FuncID)
+		if f == noFunc then panic("a declaration is given no function")
+		let i = ord as Count
+		while declFuncs.count() <= i 'room'
+			declFuncs.push(noFunc)
+		end 'room'
+		declFuncs.set(i, value: f)
+	end 'setDeclFunc'
+
+	function localsFor(mutates self, f FuncID) returns Count
+		var atSlot as Count
+		if localsAt.find(f as Count, slot: atSlot) 'foundAt'
+			let at = localsAt.valueAt(atSlot)
+			return at
+		end 'foundAt'
+		let at = funcLocals.count()
+		localsAt.insert(f as Count, value: at)
+		funcLocals.push(FuncLocals.new())
+		return at
+	end 'localsFor'
+
+	function extLength(list ExtList) returns Count
+		return match list 'l'
+			methods gives extMethods.count()
+			aliases gives extAliases.count()
+			conforms gives extConforms.count()
+		end 'l'
+	end 'extLength'
+
+	function declFuncAt(at Count) returns borrowed FuncID
+		return try declFuncs.get(at) otherwise panic("TablesPart.declFuncs: an index past the end")
+	end 'declFuncAt'
+
+	function declTypeAt(at Count) returns borrowed TypeID
+		return try declTypes.get(at) otherwise panic("TablesPart.declTypes: an index past the end")
+	end 'declTypeAt'
+
+	function extAliaseAt(at Count) returns borrowed ExtAlias
+		return try extAliases.get(at) otherwise panic("TablesPart.extAliases: an index past the end")
+	end 'extAliaseAt'
+
+	function extConformAt(at Count) returns borrowed ExtConform
+		return try extConforms.get(at) otherwise panic("TablesPart.extConforms: an index past the end")
+	end 'extConformAt'
+
+	function extMethodAt(at Count) returns borrowed ExtMethod
+		return try extMethods.get(at) otherwise panic("TablesPart.extMethods: an index past the end")
+	end 'extMethodAt'
+
+	function funcLocalAt(at Count) returns borrowed FuncLocals
+		return try funcLocals.get(at) otherwise panic("TablesPart.funcLocals: an index past the end")
+	end 'funcLocalAt'
+end 'TablesPart'
+
+// The accessors of the module tables read the tables of the module that decides the entry: the standard library's in the
+// project, the task's own module's in its state, and another module's in the project once the task waited for it. Only a
+// task of the module writes them, in its state.
+
+// requireOwn panics where a stage writes the tables of a module other than its own.
+function requireOwn(ms ModuleState, module diag.ModuleID)
+	if module != ms.module then panic("a stage of module {ms.module} writes the tables of module {module}")
+end 'requireOwn'
+
+// declType is the type that the module which declares ref gave it.
+export function declType(p Project, ms ModuleState, ref DeclRef) returns Option with TypeID
+	if ref.module == diag.stdlibID then return p.stdlib.tables.declType(ref.ordinal)
+	if ref.module == ms.module then return ms.tables.declType(ref.ordinal)
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	return p.moduleAt(modIndex(ref.module)).tables.declType(ref.ordinal)
+end 'declType'
+
+// elemBrandOf is the brand of the elements of a value of brand b (ModuleTables.elemBrands), noBrand where they carry none.
+export function elemBrandOf(p Project, ms ModuleState, b Brand) returns Brand
+	if b == noBrand or isTupleBrand(b) then return noBrand
+	let ref = brandDecl(b)
+	if ref.module == diag.stdlibID then return p.stdlib.tables.elemBrand(ref.ordinal)
+	if ref.module == ms.module then return ms.tables.elemBrand(ref.ordinal)
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	return p.moduleAt(modIndex(ref.module)).tables.elemBrand(ref.ordinal)
+end 'elemBrandOf'
+
+// tupleItemBrandOf is the brand of the item at index of a value of the tuple brand b (isTupleBrand), as the tuple type its
+// module wrote records it (ModuleTables.tupleBrands), and noBrand where the item carries none.
+export function tupleItemBrandOf(p Project, ms ModuleState, b Brand, index Count) returns Brand
+	if not isTupleBrand(b) then return noBrand
+	return recordedTupleItemBrand(p, ms: ms, module: tupleBrandModule(b), node: tupleBrandNode(b), index: index)
+end 'tupleItemBrandOf'
+
+// recordedTupleItemBrand is the brand that module recorded for the item at index of the tuple at node: a tuple type written
+// in a declaration, or the declaration of a typealias of a tuple (ModuleTables.tupleBrands).
+export function recordedTupleItemBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand
+	if module == diag.stdlibID then return p.stdlib.tables.tupleItemBrand(node, index: index)
+	if module == ms.module then return ms.tables.tupleItemBrand(node, index: index)
+	p.moduleAt(modIndex(module)).tables.requireHeld()
+	return p.moduleAt(modIndex(module)).tables.tupleItemBrand(node, index: index)
+end 'recordedTupleItemBrand'
+
+export function setDeclType(mutates ms ModuleState, ref DeclRef, t TypeID)
+	requireOwn(ms, module: ref.module)
+	ms.tables.setDeclType(ref.ordinal, t: t)
+end 'setDeclType'
+
+// paramType is the type of the type parameter that module declares at node.
+export function paramType(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with TypeID
+	if module == ms.module then return ms.tables.paramType(node)
+	p.moduleAt(modIndex(module)).tables.requireHeld()
+	return p.moduleAt(modIndex(module)).tables.paramType(node)
+end 'paramType'
+
+export function setParamType(mutates ms ModuleState, module diag.ModuleID, node NodeID, t TypeID)
+	requireOwn(ms, module: module)
+	ms.tables.setParamType(node, t: t)
+end 'setParamType'
+
+// declFunc is the function that the declaration ref is.
+export function declFunc(p Project, ms ModuleState, ref DeclRef) returns Option with FuncID
+	if ref.module == diag.stdlibID then return p.stdlib.tables.declFunc(ref.ordinal)
+	if ref.module == ms.module then return ms.tables.declFunc(ref.ordinal)
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	return p.moduleAt(modIndex(ref.module)).tables.declFunc(ref.ordinal)
+end 'declFunc'
+
+export function setDeclFunc(mutates ms ModuleState, ref DeclRef, f FuncID)
+	requireOwn(ms, module: ref.module)
+	ms.tables.setDeclFunc(ref.ordinal, f: f)
+end 'setDeclFunc'
+
+// nodeFunc is the function that the function declaration module declares at node is.
+export function nodeFunc(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with FuncID
+	if module == ms.module then return ms.tables.nodeFunc(node)
+	p.moduleAt(modIndex(module)).tables.requireHeld()
+	return p.moduleAt(modIndex(module)).tables.nodeFunc(node)
+end 'nodeFunc'
+
+export function setNodeFunc(mutates ms ModuleState, module diag.ModuleID, node NodeID, f FuncID)
+	requireOwn(ms, module: module)
+	ms.tables.setNodeFunc(node, f: f)
+end 'setNodeFunc'
+
+// declConst is the value of the constant ref, once the module that declares it has typed it.
+export function declConst(p Project, ms ModuleState, ref DeclRef) returns Option with ConstValue
+	if ref.module == diag.stdlibID then return p.stdlib.tables.declConst(ref.ordinal)
+	if ref.module == ms.module then return ms.tables.declConst(ref.ordinal)
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	return p.moduleAt(modIndex(ref.module)).tables.declConst(ref.ordinal)
+end 'declConst'
+
+export function setDeclConst(mutates ms ModuleState, ref DeclRef, consumes value ConstValue)
+	requireOwn(ms, module: ref.module)
+	ms.tables.setDeclConst(ref.ordinal, value: value)
+end 'setDeclConst'
+
+typealias Reached = Array with bool
+
+// stageReads appends to reads the modules whose stages from the declare on the stages of module m wait on, and to shown those
+// whose public text stands for their summary in m's key and summary. A module that m names by typealiases of instances at its
+// top alone is read only for the types its aliases stage gives them, which m's aliases stage waits on, and for what the
+// declarations their targets name are, which their modules' stages make: m's stages wait on those modules instead, unless a
+// target names another declaration of the module, or the module extends a type or an interface it does not declare, which
+// code in m would see (README, "The modules phase").
+export function stageReads(p Project, m Count, mutates reads ModuleIndexes, mutates shown ModuleIndexes)
+	let res = try p.resolutions.get(m) otherwise panic("a module past the resolutions")
+	for dep in res.deps 'deps'
+		let d = modIndex(dep.module)
+		var slot as Count
+		if res.aliasDeps.find(try dep.module as Count otherwise panic("a module named by none of its handles"), slot: slot) 'aliases'
+			var reached = ModuleIndexes.create(0)
+			if aliasReach(p, module: d, aliases: res.aliasDeps.valueAt(slot), reached: reached) 'reach'
+				for k in reached 'reached'
+					pushModule(reads, m: k)
+				end 'reached'
+				shown.push(d)
+				continue 'deps'
+			end 'reach'
+		end 'aliases'
+		pushModule(reads, m: d)
+	end 'deps'
+end 'stageReads'
+
+// aliasReach appends to reached the modules whose declarations the targets of the typealiases aliases of module name, and of
+// the module's own typealiases of instances that they name, and is whether those targets name no other declaration of the
+// module and the module extends only types and interfaces it declares.
+function aliasReach(p Project, module Count, aliases OrdinalList, mutates reached ModuleIndexes) returns bool
+	let res = try p.resolutions.get(module) otherwise panic("a module past the resolutions")
+	if not res.extendsOwnTypes then return false
+	var pending = aliases.clone()
+	var visited = OrdinalList.create(0)
+	while pending.count() > 0 'aliases'
+		let ord = pending.pop()
+		if visited.contains(ord) then continue 'aliases'
+		visited.push(ord)
+		var slot as Count
+		if not res.aliasReaches.find(ord as Count, slot: slot) 'unrecorded'
+			panic("the typealias at ordinal {ord} of module {module}, which another module names, has no reach recorded by its resolve")
+		end 'unrecorded'
+		if res.aliasReaches.valueAt(slot).local then return false
+		for k in res.aliasReaches.valueAt(slot).modules 'modules'
+			pushModule(reached, m: k)
+		end 'modules'
+		pending.append(res.aliasReaches.valueAt(slot).aliases.clone())
+	end 'aliases'
+	return true
+end 'aliasReach'
+
+function pushModule(mutates modules ModuleIndexes, m Count)
+	if not modules.contains(m) then modules.push(m)
+end 'pushModule'
+
+// moduleReads are the slots whose shapes the stages of module m read, of a compile of the modules from first on: those of
+// the modules it names, directly or through others, whose stages its own wait on, and of the modules an earlier compile
+// compiled, which are done.
+export function moduleReads(p Project, m Count, first Count) returns SlotList
+	var reached = Reached.filled(p.modules.count(), value: false)
+	for e in 0 upto first 'earlier'
+		try reached.set(e, value: true) otherwise panic("reached: index out of range")
+	end 'earlier'
+	var pending = SlotList.create(0)
+	pending.push(m)
+	while pending.count() > 0 'reach'
+		let at = pending.pop()
+		for dep in p.resolutionAt(at).deps 'deps'
+			let d = modIndex(dep.module)
+			if not (try reached.get(d) otherwise panic("reached: index out of range")) 'new'
+				try reached.set(d, value: true) otherwise panic("reached: index out of range")
+				pending.push(d)
+			end 'new'
+		end 'deps'
+	end 'reach'
+	var slots = SlotList.create(0)
+	for d in 0 upto p.modules.count() 'slots'
+		if (try reached.get(d) otherwise panic("reached: index out of range")) and d != m then slots.push(moduleSlot(p.modules.get(d).id))
+	end 'slots'
+	return slots
+end 'moduleReads'
+
+// rawTypeOf is the type of the raw values of the enum or union t, an origin, once the constants stage of the module that
+// declares it has typed them, and noType before then or where its cases write literals.
+export function rawTypeOf(p Project, ms ModuleState, t TypeID) returns TypeID
+	if not typeEntry(ms.types, reads: p.types, t: t).hasDecl then return noType
+	let module = typeEntry(ms.types, reads: p.types, t: t).decl.module
+	if module == diag.stdlibID then return p.stdlib.tables.rawType(t)
+	if module == ms.module then return ms.tables.rawType(t)
+	p.moduleAt(modIndex(module)).tables.requireHeld()
+	return p.moduleAt(modIndex(module)).tables.rawType(t)
+end 'rawTypeOf'
+
+// declRefused is whether the stage of the module that declares ref that gives it its type or its value refused that
+// (TablesPart.refusedDecls).
+export function declRefused(p Project, ms ModuleState, ref DeclRef) returns bool
+	if ref.module == diag.stdlibID then return p.stdlib.tables.declRefused(ref.ordinal)
+	if ref.module == ms.module then return ms.tables.declRefused(ref.ordinal)
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	return p.moduleAt(modIndex(ref.module)).tables.declRefused(ref.ordinal)
+end 'declRefused'
+
+// refuseDecl marks the declaration ref refused by the stage that writes, which reported why.
+export function refuseDecl(mutates ms ModuleState, ref DeclRef)
+	requireOwn(ms, module: ref.module)
+	ms.tables.refuseDecl(ref.ordinal)
+end 'refuseDecl'
+
+// readBeforeDeclared panics for a read of what the declaration named lacks, which no stage refused: the stage that reads
+// it ran before the one that declares it, which is a fault of the order of the stages.
+export function readBeforeDeclared(ms ModuleState, what String, name String, declaring String)
+	panic("the {ms.tables.phaseName()} stage of module {ms.module} reads the {what} that '{name}' names before the {declaring} stage declares it")
+end 'readBeforeDeclared'
+
+// rawRefused is whether the constants stage of the module that declares the enum or union t, an origin, refused to type its
+// raw values (TablesPart.refusedRaws).
+export function rawRefused(p Project, ms ModuleState, t TypeID) returns bool
+	if not typeEntry(ms.types, reads: p.types, t: t).hasDecl then return false
+	let module = typeEntry(ms.types, reads: p.types, t: t).decl.module
+	if module == diag.stdlibID then return p.stdlib.tables.rawRefused(t)
+	if module == ms.module then return ms.tables.rawRefused(t)
+	p.moduleAt(modIndex(module)).tables.requireHeld()
+	return p.moduleAt(modIndex(module)).tables.rawRefused(t)
+end 'rawRefused'
+
+// refuseRaw marks the raw values of the enum or union t refused by the constants stage, which reported why.
+export function refuseRaw(mutates ms ModuleState, t TypeID)
+	requireOwn(ms, module: heldTypeEntry(ms.types, t: t).decl.module)
+	ms.tables.refuseRaw(t)
+end 'refuseRaw'
+
+// setRawType records the type of the raw values of t, which the module that declares it has typed: one of the slot its
+// task holds.
+export function setRawType(mutates ms ModuleState, t TypeID, raw TypeID)
+	if not heldTypeEntry(ms.types, t: t).hasDecl 'undeclared'
+		panic("raw values are typed for '{heldTypeEntry(ms.types, t: t).name}', which no module declares")
+	end 'undeclared'
+	requireOwn(ms, module: heldTypeEntry(ms.types, t: t).decl.module)
+	ms.tables.setRawType(t, raw: raw)
+end 'setRawType'
+
+// receiverLocal is the local the body of f binds its receiver to, or noLocal.
+export function receiverLocal(p Project, ms ModuleState, f FuncID) returns LocalID
+	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
+	if module == diag.stdlibID then return p.stdlib.tables.receiverLocal(f)
+	if module == ms.module then return ms.tables.receiverLocal(f)
+	p.moduleAt(modIndex(module)).tables.requireHeld()
+	return p.moduleAt(modIndex(module)).tables.receiverLocal(f)
+end 'receiverLocal'
+
+// paramLocal is the local the body of f binds its parameter at index to, or noLocal for one named `_`.
+export function paramLocal(p Project, ms ModuleState, f FuncID, index Count) returns LocalID
+	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
+	if module == diag.stdlibID then return p.stdlib.tables.paramLocal(f, index: index)
+	if module == ms.module then return ms.tables.paramLocal(f, index: index)
+	p.moduleAt(modIndex(module)).tables.requireHeld()
+	return p.moduleAt(modIndex(module)).tables.paramLocal(f, index: index)
+end 'paramLocal'
+
+export function setReceiverLocal(mutates ms ModuleState, f FuncID, l LocalID)
+	requireOwn(ms, module: heldFuncEntry(ms.funcs, f: f).module)
+	ms.tables.setReceiverLocal(f, l: l)
+end 'setReceiverLocal'
+
+export function pushParamLocal(mutates ms ModuleState, f FuncID, l LocalID)
+	requireOwn(ms, module: heldFuncEntry(ms.funcs, f: f).module)
+	ms.tables.pushParamLocal(f, l: l)
+end 'pushParamLocal'
+
+export typealias PathModMap = table.StringMap with diag.ModuleID
+
+// ProgramEntry is the function a program starts in: `main`, or the target or task of a project file that a build runs, in which
+// every exported function is a target or task and is held to the shape of one (drivesBuild).
+export type ProgramEntry
+	export var name as String
+	export var drivesBuild as bool
+
+	export static function main() returns ProgramEntry
+		return ProgramEntry{name: "main", drivesBuild: false}
+	end 'main'
+
+	// named is the entry of a program that starts in the function of the name, as an executable of tests starts in
+	// `__maxon_test_main`.
+	export static function named(consumes name String) returns ProgramEntry
+		return ProgramEntry{name: name, drivesBuild: false}
+	end 'named'
+
+	export static function ofProjectFile(consumes name String) returns ProgramEntry
+		return ProgramEntry{name: name, drivesBuild: true}
+	end 'ofProjectFile'
+end 'ProgramEntry'
+
+// Home is where the compiler's own trees are: the runtime's source, the standard library's, the compiler's own (self) and a
+// checkout's spec tests and corpus, each the directory of its name nearest to the compiler's executable, from the executable's
+// directory upward, or none (project.findHome). The driver finds it once, when the compiler starts, and passes it down: every
+// project a compile loads holds it. A program that is no compiler, such as an executable of tests that compiles with parts of
+// the compiler, has none (Home.none) and names what it compiles with, so what it does never depends on where it lives.
+export type Home
+	export var runtime as Option with String
+	export var library as Option with String
+	export var compiler as Option with String
+	export var specs as Option with String
+	export var tests as Option with String
+
+	export static function none() returns Home
+		return Home{runtime: Option.none, library: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none}
+	end 'none'
+
+	export static function make(consumes runtime Option with String, consumes library Option with String, consumes compiler Option with String, consumes specs Option with String, consumes tests Option with String) returns Home
+		return Home{runtime: runtime, library: library, compiler: compiler, specs: specs, tests: tests}
+	end 'make'
+end 'Home'
+
+export type Project
+	export var root as String
+	// home is where the compiler that loads the project found its runtime and library (Home).
+	export var home as Home
+	// minted are the reserved names the compiler wrote into the project's files (driver.Options.minted), which those files
+	// may declare.
+	export var minted as StringList
+	// stagedFrom is the root of the project that the project is a staged copy of (driver.Options.stagedFrom), or empty: the
+	// copy is compiled as its original would be, a copy of the compiler's own source as the compiler's.
+	export var stagedFrom as String
+	export var target as Target
+	export var entry as ProgramEntry
+	// checksStrings makes the drop and the copy of an owned String check that its ASCII bit holds of its bytes, which a
+	// build that counts its allocations does (driver.Options.countAllocations).
+	export var checksStrings as bool
+	// countsBoundsTests makes the lowering count each bounds test the code runs, which a build given --count-bounds-tests
+	// reports at the end of main (driver.Options.countsBoundsTests).
+	export var countsBoundsTests as bool
+	// preemptsFast makes the lowering settle the monitor's slice as the hundredfold shorter one that a build given
+	// --fast-preemption asks for (ir.fastPreemptionSwaps), and every other build is as if the switch did not exist.
+	export var preemptsFast as bool
+	// debugStream makes the lowering write the events of __DebugStream to the debug stream's ring and ask the producer whether a
+	// monitor reads it, as a build given --debugstream does (README, "The debug stream"); every other build writes no code for them.
+	export var debugStream as bool
+	// keepsSpans makes the lowering keep the source position of each instruction, and the backend the lines of the code it
+	// writes, for the debug info that a build with --debug-info writes (ir.IrFunction.spans).
+	export var keepsSpans as bool
+	export var rootModule as diag.ModuleID
+	// library is the root module of the standard library's source when the project holds it (see "Modules" in the README). It
+	// holds no file: the library's declarations are in the modules below it.
+	export var library as Option with diag.ModuleID
+	export var modules as ModuleList
+	export var stdlib as Module
+	export var byPath as frozen with PathModMap
+	export var types as TypeTable
+	export var funcs as FuncTable
+	export var builtins as frozen with Builtins
+	// resolutions and typings are the products of each module's resolve and verify, by module.
+	export var resolutions as Array with frozen with Resolution
+	export var typings as Array with frozen with Typing
+
+	export static function new(consumes root String, consumes home Home) returns Project
+		var tt = TypeTable.new()
+		var ft = FuncTable.new()
+		var built = ParsedModule.new(diag.stdlibID, text: "", files: FileSpanList.create(0))
+		var shared = lendTypeSlot(tt, module: diag.stdlibID, segment: Phase.builtins.ordinal, inputs: Inputs.new())
+		var sharedFuncs = lendFuncSlot(ft, module: diag.stdlibID, segment: Phase.builtins.ordinal)
+		let bs = initBuiltins(shared, reads: tt, ft: sharedFuncs, funcReads: ft, std: built)
+		var std = Module.new(diag.stdlibID, path: "", text: "", files: FileSpanList.create(0))
+		std.takeParsed(built)
+		returnTypeSlot(tt, held: shared)
+		returnFuncSlot(ft, held: sharedFuncs)
+		let bp = PathModMap.new()
+		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: Target.host(), entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, preemptsFast: false, debugStream: false, keepsSpans: false, rootModule: 0 as diag.ModuleID, library: Option.none, modules: ModuleList.create(0), stdlib: std, byPath: freeze(bp), types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0)}
+		for i in 0 upto p.stdlib.decls.count() 'stdReg'
+			let ord = try i as DeclOrdinal otherwise 0 as DeclOrdinal
+			let name = p.stdlib.decls.get(i).name()
+			var tmSlot as Count
+			if p.builtins.stdlibTypeMap.find(name, slot: tmSlot) 'foundTm'
+				let tid = p.builtins.stdlibTypeMap.valueAt(tmSlot)
+				p.stdlib.tables.setDeclType(ord, t: tid)
+			end 'foundTm'
+			var fmSlot as Count
+			if p.builtins.stdlibFuncMap.find(name, slot: fmSlot) 'foundFm'
+				let fid = p.builtins.stdlibFuncMap.valueAt(fmSlot)
+				p.stdlib.tables.setDeclFunc(ord, f: fid)
+			end 'foundFm'
+		end 'stdReg'
+		return p
+	end 'new'
+
+	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, preemptsFast bool, debugStream bool, keepsSpans bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes modules ModuleList, consumes stdlib Module, consumes byPath frozen with PathModMap, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes resolutions Array with frozen with Resolution, consumes typings Array with frozen with Typing) returns Project
+		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, preemptsFast: preemptsFast, debugStream: debugStream, keepsSpans: keepsSpans, rootModule: rootModule, library: library, modules: modules, stdlib: stdlib, byPath: byPath, types: types, funcs: funcs, builtins: builtins, resolutions: resolutions, typings: typings}
+	end 'view'
+
+	export function moduleAt(at Count) returns borrowed Module
+		return try modules.get(at) otherwise panic("Project.modules: an index past the end")
+	end 'moduleAt'
+
+	export function typingAt(at Count) returns borrowed frozen with Typing
+		return try typings.get(at) otherwise panic("Project.typings: an index past the end")
+	end 'typingAt'
+
+	export function resolutionAt(at Count) returns borrowed frozen with Resolution
+		return try resolutions.get(at) otherwise panic("Project.resolutions: an index past the end")
+	end 'resolutionAt'
+end 'Project'
+
+// baseOf is what every task of a compile of the modules from first on reads of the work that ran before it, which nothing
+// writes while the compile runs: the built-ins, the standard library, the index of paths, and the modules before first, with
+// their slots of the tables, sealed when the compile began (sealProject), each shared. A task's view of the project is made
+// of it and of the products of the stages it waited on (viewFrom).
+export function baseOf(p Project, first Count) returns Project
+	let stdlib = p.stdlib.viewOf(share(p.stdlib.tree), parsed: true, viewTables: p.stdlib.tables.viewOf(everySegment))
+	var modules = ModuleList.create(0)
+	var resolutions as Array with frozen with Resolution
+	resolutions = Array.create(0)
+	var typings as Array with frozen with Typing
+	typings = Array.create(0)
+	for a in 0 upto first 'earlier'
+		modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: true, viewTables: p.moduleAt(a).tables.viewOf(everySegment)))
+		resolutions.push(share(p.resolutionAt(a)))
+		typings.push(share(p.typingAt(a)))
+	end 'earlier'
+	let firstSlot = moduleSlot(try first as diag.ModuleID otherwise panic("a module past the handles"))
+	return Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, preemptsFast: p.preemptsFast, debugStream: p.debugStream, keepsSpans: p.keepsSpans, rootModule: p.rootModule, library: p.library.clone(), modules: modules, stdlib: stdlib, byPath: share(p.byPath), types: baseTypes(p.types, firstSlot: firstSlot), funcs: baseFuncs(p.funcs, firstSlot: firstSlot), builtins: share(p.builtins), resolutions: resolutions, typings: typings)
+end 'baseOf'
+
+export function addModule(mutates p Project, consumes m Module) returns diag.ModuleID
+	let id = try p.modules.count() as diag.ModuleID otherwise panic("too many modules")
+	var copyM = m
+	copyM.id = id
+	var tree = thaw(copyM.tree)
+	tree.module = id
+	copyM.tree = freeze(tree)
+	var byPath = thaw(p.byPath)
+	byPath.insert(copyM.path.clone(), value: id)
+	p.byPath = freeze(byPath)
+	p.modules.push(copyM)
+	addSlots(p.types, ft: p.funcs)
+	p.resolutions.push(freeze(Resolution.new(id)))
+	p.typings.push(freeze(Typing.new(id)))
+	return id
+end 'addModule'
+
+// ModuleBody is what a module holds of its source and of its check: the parts that only a compile of the module itself
+// reads, and that a compile of another module never does.
+export type ModuleBody
+	export var files as frozen with FileSpanList
+	export var tree as frozen with Tree
+	export var decls as frozen with DeclList
+	export var names as frozen with DeclIndex
+	export var resolution as frozen with Resolution
+	export var typing as frozen with Typing
+
+	export static function make(consumes files frozen with FileSpanList, consumes tree frozen with Tree, consumes decls frozen with DeclList, consumes names frozen with DeclIndex, consumes resolution frozen with Resolution, consumes typing frozen with Typing) returns ModuleBody
+		return ModuleBody{files: files, tree: tree, decls: decls, names: names, resolution: resolution, typing: typing}
+	end 'make'
+end 'ModuleBody'
+
+// takeBody takes the body of a module out of the project, which keeps the module with an empty one.
+export function takeBody(mutates p Project, module diag.ModuleID) returns ModuleBody
+	let m = modIndex(module)
+	let files = exchange(p.moduleAt(m).files, value: freeze(FileSpanList.create(0)))
+	let tree = exchange(p.moduleAt(m).tree, value: freeze(Tree.new(module, text: "")))
+	let decls = exchange(p.moduleAt(m).decls, value: freeze(DeclList.create(0)))
+	let names = exchange(p.moduleAt(m).names, value: freeze(DeclIndex.new()))
+	let resolution = exchange(try p.resolutions.get(m) otherwise panic("Project.resolutions: an index past the end"), value: freeze(Resolution.new(module)))
+	let typing = exchange(try p.typings.get(m) otherwise panic("Project.typings: an index past the end"), value: freeze(Typing.new(module)))
+	return ModuleBody.make(files, tree: tree, decls: decls, names: names, resolution: resolution, typing: typing)
+end 'takeBody'
+
+// putBody gives a module the body that takeBody took.
+export function putBody(mutates p Project, module diag.ModuleID, consumes body ModuleBody)
+	let m = modIndex(module)
+	var held = body
+	p.moduleAt(m).files = exchange(held.files, value: freeze(FileSpanList.create(0)))
+	p.moduleAt(m).tree = exchange(held.tree, value: freeze(Tree.new(module, text: "")))
+	p.moduleAt(m).decls = exchange(held.decls, value: freeze(DeclList.create(0)))
+	p.moduleAt(m).names = exchange(held.names, value: freeze(DeclIndex.new()))
+	try p.resolutions.set(m, value: exchange(held.resolution, value: freeze(Resolution.new(module)))) otherwise panic("Project.resolutions: an index past the end")
+	try p.typings.set(m, value: exchange(held.typing, value: freeze(Typing.new(module)))) otherwise panic("Project.typings: an index past the end")
+end 'putBody'
+
+// rootQualifier and stdlibQualifier start a qualified name of the root module's and of the standard library's
+// declarations; every other module is qualified by its path.
+export let rootQualifier = "export"
+
+export let stdlibQualifier = "stdlib"
+
+// runtimeQualifier names the runtime module wherever it is compiled, so that its functions have the symbols the compiler
+// calls them by (ir.rtSymbol).
+export let runtimeQualifier = "runtime"
+
+// The modules of the standard library that the compiler names, each a child of the library's root (README, "Modules"): the
+// interfaces, the conformances of the built-in types and the hashing, which every program reaches and every other module of
+// the library may name; the type that a map literal makes; the types that a range value makes; and the helpers that the
+// core names itself, whose own code can therefore name nothing of it.
+export let libraryCoreModule = "core"
+
+export let libraryMapModule = "map"
+
+export let librarySetModule = "set"
+
+export let libraryListModule = "list"
+
+export let libraryRangeModule = "range"
+
+export let libraryHelpersModule = "_helpers"
+
+// libraryTestingModule declares TestFailure, the error a test throws: a module that declares a test depends on it.
+export let libraryTestingModule = "testing"
+
+// testFailureTypeName is the type of the library's testing module that every test implicitly throws, as maxon's tests do.
+export let testFailureTypeName = "TestFailure"
+
+// libraryServiceModule declares the overload policies, which a message's '@policy' names and its send calls.
+export let libraryServiceModule = "services"
+
+// isLibraryModule is whether the module of the id is one of the standard library's.
+export function isLibraryModule(p Project, modID diag.ModuleID) returns bool
+	for candidate in p.modules 'modules'
+		if candidate.id == modID then return candidate.isLibrary
+	end 'modules'
+	panic("project: no module has the id {modID}")
+end 'isLibraryModule'
+
+// isRuntimeModule is whether the module of the id is the runtime's source.
+export function isRuntimeModule(p Project, modID diag.ModuleID) returns bool
+	for candidate in p.modules 'modules'
+		if candidate.id == modID then return candidate.isRuntime
+	end 'modules'
+	panic("project: no module has the id {modID}")
+end 'isRuntimeModule'
+
+// libraryModuleNamed is the module of the standard library whose path ends with the name, wherever its group directory is,
+// or none when the project holds no library, the library has no such module or has more than one.
+export function libraryModuleNamed(p Project, name String) returns Option with diag.ModuleID
+	return match p.library 'library'
+		some(root) gives p.moduleAt(modIndex(root)).leaves.find(name)
+		none gives Option.none
+	end 'library'
+end 'libraryModuleNamed'
+
+// stagedPath is the path that a program staged in the library tier is compiled at: a file of the core module, as maxon's
+// runner stages it in the library's root, so it sees what the library's modules see of one another. A library with no core
+// has only its root to stage in.
+function stagedPath(p Project) returns String
+	return match consumes libraryModuleNamed(p, name: libraryCoreModule) 'core'
+		some(core) gives modulePath(p, modID: core).clone()
+		none gives stdlibQualifier
+	end 'core'
+end 'stagedPath'
+
+// moduleDecl is a declaration, with everything in it, lent where it lies.
+export function moduleDecl(p Project, ref DeclRef) returns borrowed Decl
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count)
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count)
+end 'moduleDecl'
+
+// declKindOf is what kind of declaration ref is.
+export function declKindOf(p Project, ref DeclRef) returns DeclKind
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).kind()
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).kind()
+end 'declKindOf'
+
+// declaresItself is whether the declaration of the type t is its own, whose body holds its members: not a type the compiler
+// makes and names in the module of another's declaration, as a service's request union (check.requestUnionOf) or the error of
+// a message's send is named in the service's.
+export function declaresItself(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeEntry(tt, reads: reads, t: t).hasDecl and declName(p, ref: typeEntry(tt, reads: reads, t: t).decl) == typeEntry(tt, reads: reads, t: t).name
+end 'declaresItself'
+
+export function declName(p Project, ref DeclRef) returns String
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).name()
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).name()
+end 'declName'
+
+// constValueNode is the expression that the constant ref is declared with.
+export function constValueNode(p Project, ref DeclRef) returns NodeID
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).constValue()
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).constValue()
+end 'constValueNode'
+
+// declIsAlias is whether ref declares a typealias.
+export function declIsAlias(p Project, ref DeclRef) returns bool
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).keyword() == aliasKeyword
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).keyword() == aliasKeyword
+end 'declIsAlias'
+
+let aliasKeyword = "typealias"
+
+export function declLevel(p Project, ref DeclRef) returns Visibility
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).level()
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).level()
+end 'declLevel'
+
+export function declNodeID(p Project, ref DeclRef) returns NodeID
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).nodeID()
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).nodeID()
+end 'declNodeID'
+
+// declAbandoned is whether a syntax error abandoned the declaration ref, which stands by its name alone
+// (Tree.abandoned): a use of it is a consequence of that error.
+export function declAbandoned(p Project, ms ModuleState, ref DeclRef) returns bool
+	let node = declNodeID(p, ref: ref)
+	if ref.module == ms.module then return ms.tree().isAbandoned(node)
+	if ref.module == diag.stdlibID then return p.stdlib.tree.isAbandoned(node)
+	return p.moduleAt(modIndex(ref.module)).tree.isAbandoned(node)
+end 'declAbandoned'
+
+export function declIsType(p Project, ref DeclRef) returns bool
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).isType()
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).isType()
+end 'declIsType'
+
+export function declIsConst(p Project, ref DeclRef) returns bool
+	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).isConst()
+	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).isConst()
+end 'declIsConst'
+
+// joinNames is the items with sep between each two.
+export function joinNames(items StringList, sep String) returns String
+	var buf = ByteArray.create(0)
+	for i in 0 upto items.count() 'each'
+		if i > 0 then buf.append(sep.toByteArray())
+		buf.append(items.get(i).toByteArray())
+	end 'each'
+	return String.from(buf)
+end 'joinNames'
+
+// A link name is the text that a code unit names a function or a type by, and the linker resolves symbols by it. It starts
+// with the module that declares what it names, so two modules may each declare a `helper` or a `Counter`, and a generic
+// instance applied to one of them is not the one applied to the other. It is formed so:
+//
+//	function      geometry::area             export::main
+//	method        export::Counter.inc        (export::Box with stdlib::Count).make
+//	instance      export::swap[stdlib::Count, export::Counter]
+//	extension     geometry::extension export::Counter.reset: a method that a module other than the type's adds to it
+//	type          export::Counter            export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))
+export let linkSeparator = "::"
+
+let intLinkAliasMark = "="
+
+// moduleLinkPath is how a link name names the module that declares something.
+export function moduleLinkPath(p Project, modID diag.ModuleID) returns String
+	if modID == diag.stdlibID then return stdlibQualifier
+	if p.moduleAt(modIndex(modID)).isRuntime then return runtimeQualifier
+	let path = p.moduleAt(modIndex(modID)).path.clone()
+	if path == "" then return rootQualifier
+	return path
+end 'moduleLinkPath'
+
+function typeLinkNamesIn(p Project, tt TypeSlot, reads TypeTable, args TypeIDList) returns StringList
+	var names = StringList.create(0)
+	for i in 0 upto args.count() 'each'
+		names.push(typeLinkNameIn(p, tt: tt, reads: reads, t: args.get(i)))
+	end 'each'
+	return names
+end 'typeLinkNamesIn'
+
+// nominalLinkName is the link name of a declared type, and of an instance of a generic one.
+function nominalLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	if typeEntry(tt, reads: reads, t: origin).isTuple 'tuple'
+		return "({joinNames(typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs), sep: ", ")})"
+	end 'tuple'
+	if not typeEntry(tt, reads: reads, t: origin).hasDecl 'undeclared'
+		panic("the type {typeEntry(tt, reads: reads, t: origin).name} has no declaration, so no module can be named for its code")
+	end 'undeclared'
+	let declaring = typeEntry(tt, reads: reads, t: origin).decl.module
+	let base = "{moduleLinkPath(p, modID: declaring)}{linkSeparator}{typeEntry(tt, reads: reads, t: origin).name}"
+	if typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0 then return base
+	if statesCount(tt, reads: reads, t: t) 'counted'
+		return countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: typeLinkNameIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0)))
+	end 'counted'
+	return instanceSpelling(base, args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs))
+end 'nominalLinkName'
+
+// typeLinkName is the link name of a type. Two integer aliases of one name are told apart by their ranges, which is all the
+// code for an integer type depends on.
+export function typeLinkNameIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	return match typeKind(tt, reads: reads, t: t) 'k'
+		invalid gives typeEntry(tt, reads: reads, t: t).name.clone()
+		primBool gives typeEntry(tt, reads: reads, t: t).name.clone()
+		primString gives typeEntry(tt, reads: reads, t: t).name.clone()
+		primCharacter gives typeEntry(tt, reads: reads, t: t).name.clone()
+		primCString gives typeEntry(tt, reads: reads, t: t).name.clone()
+		primVoid gives typeEntry(tt, reads: reads, t: t).name.clone()
+		primNever gives typeEntry(tt, reads: reads, t: t).name.clone()
+		typeParam gives typeEntry(tt, reads: reads, t: t).name.clone()
+		interfaceTy gives typeEntry(tt, reads: reads, t: t).name.clone()
+		intRange gives intLinkName(tt, reads: reads, t: t)
+		constInt gives "integer constant {typeEntry(tt, reads: reads, t: t).minVal.toString()}"
+		floatRange gives floatLinkName(tt, reads: reads, t: t)
+		constFloat gives "float constant {floatLowBits(tt, reads: reads, t: t)}"
+		record gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		enumTy gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		unionTy gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinArray gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinSlotKey gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinLogSink gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinVector128 gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinVector256 gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinFrozen gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinCursor gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinView gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinGroups gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinPromise gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinReply gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinService gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		builtinOwner gives nominalLinkName(p, tt: tt, reads: reads, t: t)
+		funcTy gives funcTypeLinkName(p, tt: tt, reads: reads, t: t)
+	end 'k'
+end 'typeLinkNameIn'
+
+// funcTypeLinkName is the link name of a function type: its conventions, its parameters and its result.
+function funcTypeLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	var b = ByteArray.create(0)
+	b.append("function(".toByteArray())
+	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+		if i > 0 then b.append(", ".toByteArray())
+		b.append("{funcParamConv(tt, reads: reads, t: t, index: i).keyword()} {typeLinkNameIn(p, tt: tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i))}".toByteArray())
+	end 'params'
+	b.append(") {typeLinkNameIn(p, tt: tt, reads: reads, t: funcResult(tt, reads: reads, t: t))}".toByteArray())
+	return String.from(b)
+end 'funcTypeLinkName'
+
+function floatLinkName(tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let spelling = "float({floatLowBits(tt, reads: reads, t: t)} to {floatHighBits(tt, reads: reads, t: t)})"
+	if typeEntry(tt, reads: reads, t: t).name == "" then return spelling
+	return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{spelling}"
+end 'floatLinkName'
+
+function intLinkName(tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let spelling = intSpelling(tt, reads: reads, t: t)
+	if typeEntry(tt, reads: reads, t: t).name == "" then return spelling
+	return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{spelling}"
+end 'intLinkName'
+
+let extensionLinkWord = "extension"
+
+// declaringModule is the module that declares the type t, which is the standard library for one that has no declaration.
+export function declaringModuleIn(tt TypeSlot, reads TypeTable, t TypeID) returns diag.ModuleID
+	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	if typeEntry(tt, reads: reads, t: origin).hasDecl then return typeEntry(tt, reads: reads, t: origin).decl.module
+	return diag.stdlibID
+end 'declaringModuleIn'
+
+// methodOwnArgs is the type arguments of an instance of a method that go to the method's own type parameters, after the
+// ones of its type.
+export function methodOwnArgs(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, fid FuncID) returns TypeIDList
+	let ofType = typeEntry(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: fid).ownerTy).typeArgs.count()
+	var own = TypeIDList.create(0)
+	for i in ofType upto funcEntry(ft, funcReads: funcReads, f: fid).typeArgs.count() 'each'
+		own.push(funcEntry(ft, funcReads: funcReads, f: fid).typeArgAt(i))
+	end 'each'
+	return own
+end 'methodOwnArgs'
+
+// funcLinkName is the link name of a function: the module and the name of a free function, with the type arguments of an
+// instance, and the type and the name of a method, in parentheses where the type is an instance; an instance given a
+// conformance outside its type argument's module ends with the modules of its conformances. A method that an extension of
+// an interface adds is named by its module and the interface, with the type it was made for among its type arguments,
+// so it never takes the name of a method of that type.
+export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, fid FuncID) returns String
+	let name = funcEntry(ft, funcReads: funcReads, f: fid).name.clone()
+	let owner = funcEntry(ft, funcReads: funcReads, f: fid).ownerTy
+	let iface = funcEntry(ft, funcReads: funcReads, f: fid).extendedIface
+	if iface != noType 'ofInterface'
+		let args = joinNames(typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs), sep: ", ")
+		return "{moduleLinkPath(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module)}{linkSeparator}{extensionLinkWord} {typeLinkNameIn(p, tt: tt, reads: reads, t: iface)}.{name}[{args}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+	end 'ofInterface'
+	if owner != noType 'method'
+		let ownerName = typeLinkNameIn(p, tt: tt, reads: reads, t: owner)
+		var text = "{ownerName}.{name}"
+		if typeEntry(tt, reads: reads, t: owner).typeArgs.count() > 0 then text = "({ownerName}).{name}"
+		let own = methodOwnArgs(tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)
+		if own.count() > 0 'own'
+			text = "{text}[{joinNames(typeLinkNamesIn(p, tt: tt, reads: reads, args: own), sep: ", ")}]"
+		end 'own'
+		let declaring = funcEntry(ft, funcReads: funcReads, f: fid).module
+		if declaring != declaringModuleIn(tt, reads: reads, t: owner) 'extension'
+			return "{moduleLinkPath(p, modID: declaring)}{linkSeparator}{extensionLinkWord} {text}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+		end 'extension'
+		return "{text}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+	end 'method'
+	let base = "{moduleLinkPath(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module)}{linkSeparator}{name}"
+	if funcEntry(ft, funcReads: funcReads, f: fid).typeArgs.count() > 0 'instance'
+		return "{base}[{joinNames(typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs), sep: ", ")}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+	end 'instance'
+	return base
+end 'funcLinkNameIn'
+
+// modulePath is the path of a module, which the standard library has none of.
+function modulePath(p Project, modID diag.ModuleID) returns String
+	if modID == diag.stdlibID then return ""
+	return p.moduleAt(modIndex(modID)).path.clone()
+end 'modulePath'
+
+// describeModule names a module in a sentence.
+export function describeModule(p Project, modID diag.ModuleID) returns String
+	if modID == diag.stdlibID then return "module {p.stdlib.display()}"
+	return describeModuleOf(p.moduleAt(modIndex(modID)))
+end 'describeModule'
+
+// describeModuleOf names the module m in a sentence.
+export function describeModuleOf(m Module) returns String
+	if m.path == "" then return "the project root"
+	return "module {m.display()}"
+end 'describeModuleOf'
+
+// isVisibleFrom is whether something that the module owner declares with the visibility v can be named from the module
+// from. A program staged in the library tier is compiled as maxon's runner compiles it, as a file of the library (stagedPath),
+// so it sees what the library's modules see of one another, and one staged in a module of the library (Module.stagedModule)
+// sees that module's unmarked declarations too. An `export` of a library module reaches the whole library and
+// never the program: a group directory only names the modules below it and is no parent for visibility (README, "Modules").
+export function isVisibleFrom(p Project, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns bool
+	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).isLibrary 'library'
+		let inside = from != diag.stdlibID and p.moduleAt(modIndex(from)).isLibrary
+		let staged = from != diag.stdlibID and p.moduleAt(modIndex(from)).stagedInLibrary
+		var fromPath = modulePath(p, modID: from)
+		if staged then fromPath = stagedPath(p)
+		return match v 'v'
+			everyone gives true
+			exported gives (inside or staged) and isWithin(fromPath, under: stdlibQualifier)
+			unexported gives owner == from or staged and stagedModuleOf(p, module: from) == modulePath(p, modID: owner)
+		end 'v'
+	end 'library'
+	return isVisible(v, owner: owner, ownerPath: modulePath(p, modID: owner), from: from, fromPath: modulePath(p, modID: from))
+end 'isVisibleFrom'
+
+// stagedModuleOf is the path of the library module that the module of the program is staged in (Module.stagedModule), "" for
+// none.
+function stagedModuleOf(p Project, module diag.ModuleID) returns String
+	for candidate in p.modules 'modules'
+		if candidate.id == module then return candidate.stagedModule.clone()
+	end 'modules'
+	return ""
+end 'stagedModuleOf'
+
+// qualifierRoot is the module that a qualified name written in module starts from: the library's root for a module of the
+// standard library, the project's root for every other.
+export function qualifierRoot(p Project, module diag.ModuleID) returns diag.ModuleID
+	if module != diag.stdlibID and p.moduleAt(modIndex(module)).isLibrary 'library'
+		return match p.library 'root'
+			some(root) gives root
+			none gives panic("a module of the standard library in a project that holds no library")
+		end 'root'
+	end 'library'
+	return p.rootModule
+end 'qualifierRoot'
+
+// A QualifiedHead is what the first name of a qualified name stands for: no module, one module (a group directory of the
+// library among them), or, in the library, a last name that more than one module has.
+export union QualifiedHead
+	absent
+	module(id diag.ModuleID)
+	ambiguous
+end 'QualifiedHead'
+
+// startsQualifiedName is whether name is the first name of a qualified name written in module: a child of the root that the
+// module's qualified names start from, or, in the library, the last name of the path of a module (`chacha` for
+// crypto.chacha), unique or not.
+export function startsQualifiedName(p Project, module diag.ModuleID, name String) returns bool
+	let root = modIndex(qualifierRoot(p, module: module))
+	return p.moduleAt(root).findChild(name).isSome() or p.moduleAt(root).leaves.find(name).isSome() or p.moduleAt(root).leaves.clashes(name)
+end 'startsQualifiedName'
+
+// qualifiedHead is what head stands for, as the first name of the qualified name that goes on with the names rest, written in
+// module. Written in the library it is a child of the library's root (a module or a group directory) or the last name of a
+// module's path, the module of a path being found by either (README, "Modules"). The last name comes first: `net` names the
+// module net.net and not the group, except where the name after it is no declaration of that module and is a module of the
+// group (`net.http`). A last name that more than one module has is ambiguous, and the whole path names one.
+export function qualifiedHead(p Project, module diag.ModuleID, head String, rest StringList) returns QualifiedHead
+	let root = modIndex(qualifierRoot(p, module: module))
+	let group = p.moduleAt(root).findChild(head)
+	let leaf = p.moduleAt(root).leaves.find(head)
+	let next = firstName(rest)
+	let declared = match leaf.clone() 'leaf'
+		some(id) gives p.moduleAt(modIndex(id)).names.has(next)
+		none gives false
+	end 'leaf'
+	let inGroup = match group.clone() 'group'
+		some(id) gives p.moduleAt(modIndex(id)).findChild(next).isSome()
+		none gives false
+	end 'group'
+	if inGroup and not declared then return groupHead(group)
+	if p.moduleAt(root).leaves.clashes(head) then return QualifiedHead.ambiguous
+	return match leaf 'unique'
+		some(id) gives QualifiedHead.module(id)
+		none gives groupHead(group)
+	end 'unique'
+end 'qualifiedHead'
+
+// groupHead is the head that a group directory stands for, when the last name has no module.
+function groupHead(consumes group Option with diag.ModuleID) returns QualifiedHead
+	return match group 'g'
+		some(id) gives QualifiedHead.module(id)
+		none gives QualifiedHead.absent
+	end 'g'
+end 'groupHead'
+
+// firstName is the first of the names, or "" where there is none.
+function firstName(names StringList) returns String
+	let first = try names.get(0 as Count) otherwise return ""
+	return first.clone()
+end 'firstName'
+
+// notVisible is the message for naming, from the module from, something named name that owner declares with the
+// visibility v, which isVisibleFrom refused.
+export function notVisible(p Project, name String, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns String
+	var tree = parentPath(modulePath(p, modID: owner)).clone()
+	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).isLibrary then tree = stdlibQualifier.clone()
+	return notVisibleText(name, v: v, ownerWord: describeModule(p, modID: owner), tree: tree, fromWord: describeModule(p, modID: from))
+end 'notVisible'
+
+// notVisibleText says that the declaration name, of the visibility v in the module ownerWord, whose export reaches the
+// modules under tree, cannot be named from the module fromWord, and which modifier would reach it.
+export function notVisibleText(name String, v Visibility, ownerWord String, tree String, fromWord String) returns String
+	if v == Visibility.unexported 'priv'
+		return "'{name}' is not exported from {ownerWord}: mark it 'export' to use it from {fromWord}"
+	end 'priv'
+	return "'{name}' is exported only to module {tree} and the modules under it: mark it 'public' to use it from {fromWord}"
+end 'notVisibleText'
+
+// functionNamed is the function that a module declares by name at its top level, or noFunc when the name is not one.
+export function functionNamed(p Project, ms ModuleState, module diag.ModuleID, name String) returns FuncID
+	var declaredSlot as Count
+	if p.moduleAt(modIndex(module)).names.find(name, slot: declaredSlot) then return declaredFunction(p, ms: ms, module: module, ord: p.moduleAt(modIndex(module)).names.valueAt(declaredSlot))
+	return noFunc
+end 'functionNamed'
+
+// declaredFunction is the function that a module's declaration at ord is, or noFunc when it is not a function.
+export function declaredFunction(p Project, ms ModuleState, module diag.ModuleID, ord DeclOrdinal) returns FuncID
+	let isFunction = match p.moduleAt(modIndex(module)).declAt(ord as Count) 'kind'
+		funcDecl(_) gives true
+		typeDecl(_) gives false
+		enumDecl(_) gives false
+		unionDecl(_) gives false
+		interfaceDecl(_) gives false
+		extensionDecl(_) gives false
+		aliasDecl(_) gives false
+		constDecl(_) gives false
+	end 'kind'
+	if not isFunction then return noFunc
+	return match declFunc(p, ms: ms, ref: DeclRef.make(module, ordinal: ord)) 'fid'
+		some(fid) gives fid
+		none gives noFunc
+	end 'fid'
+end 'declaredFunction'
+
+// typeLinkName is the link name of the type t, read in the project's tables by work that holds no slot of them: what
+// runs outside the tasks of a compile.
+export function typeLinkName(p Project, t TypeID) returns String
+	return typeLinkNameIn(p, tt: TypeSlot.none(), reads: p.types, t: t)
+end 'typeLinkName'
+
+// funcLinkName is the link name of the function fid, read in the project's tables by work that holds no slot of them.
+export function funcLinkName(p Project, fid FuncID) returns String
+	return funcLinkNameIn(p, tt: TypeSlot.none(), reads: p.types, ft: FuncSlot.none(), funcReads: p.funcs, fid: fid)
+end 'funcLinkName'

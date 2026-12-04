@@ -32,7 +32,7 @@ shared body of `Holder.run` hands over `x`'s cell and the write reaches `x`.
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -42,16 +42,16 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -84,7 +84,7 @@ caller's storage, and the caller's variable is unchanged by the reader.
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -94,7 +94,7 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
@@ -106,16 +106,16 @@ type Reader implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		print("read {n}\n")
 	end 'bump'
 end 'Reader'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -126,6 +126,7 @@ type Holder uses T where T is Bumper
 end 'Holder'
 
 typealias DoublerHolder = Holder with Doubler
+
 typealias ReaderHolder = Holder with Reader
 
 function main() returns ExitCode
@@ -151,7 +152,7 @@ The same conformers called by name, beside the dispatch through the witness.
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -161,7 +162,7 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
@@ -173,16 +174,16 @@ type Reader implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		print("read {n}\n")
 	end 'bump'
 end 'Reader'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run(x Wide)
@@ -221,10 +222,10 @@ A conformer that hands its `mutable` parameter on to a function that reassigns i
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
-function reset(n mutable Wide)
+function reset(mutates n Wide)
 	n = 7
 end 'reset'
 
@@ -235,16 +236,16 @@ type Forwarder implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		reset(n)
 	end 'bump'
 end 'Forwarder'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -278,7 +279,7 @@ enum BumpError implements Error
 end 'BumpError'
 
 interface Bumper
-	function bump(n mutable Wide) throws BumpError
+	function bump(mutates n Wide) throws BumpError
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -288,20 +289,19 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide) throws BumpError
+	function bump(mutates n Wide) throws BumpError
 		n = 50
-
 		if n > 60 'never'
 			throw BumpError.refused
 		end 'never'
 	end 'bump'
 end 'Doubler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run() throws BumpError
@@ -332,7 +332,7 @@ A value held at the interface dispatches through the witness its fat pointer car
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -342,7 +342,7 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
@@ -371,7 +371,7 @@ A field of the shared body's own receiver is storage with an address, and the di
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -381,20 +381,20 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 	export var level as Wide
 
-	static function create(item T) returns Self
-		return Self{item: item, level: 3}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone(), level: 3}
 	end 'create'
 
-	function run(helper T)
+	function run(mutates self, helper T)
 		helper.bump(self.level)
 		print("{self.level}\n")
 	end 'run'
@@ -403,7 +403,7 @@ end 'Holder'
 typealias DoublerHolder = Holder with Doubler
 
 function main() returns ExitCode
-	let h = DoublerHolder.create(Doubler.create(1))
+	var h = DoublerHolder.create(Doubler.create(1))
 	h.run(Doubler.create(2))
 	return 0
 end 'main'
@@ -416,13 +416,15 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-narrow-var-at-a-wider-requirement-formal-is-refused-at-the-call -->
+<!-- positions: moved -->
 The declared alias of the requirement's position is `Wide`; the variable is `Narrow`, and a conformer may write any `Wide` through the position, so the call is refused.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -432,16 +434,16 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -467,10 +469,11 @@ error E3005: <fragment>:30:18: argument type mismatch for 'n': expected 'Wide', 
 A conformer whose parameter is the variable's own alias writes only values that alias admits.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 interface Bumper
-	function bump(n mutable Narrow)
+	function bump(mutates n Narrow)
 end 'Bumper'
 
 type Settler implements Bumper
@@ -480,16 +483,16 @@ type Settler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Narrow)
+	function bump(mutates n Narrow)
 		n = 7
 	end 'bump'
 end 'Settler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -515,12 +518,13 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-let-at-a-written-position-is-refused -->
+<!-- positions: moved -->
 A `let` handed to a position some conformer writes is refused, as it is at a direct call.
 ```maxon
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -530,16 +534,16 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -562,12 +566,13 @@ error E2013: <fragment>:29:13: 'x' is a let and cannot be passed to a `mutable` 
 ```
 
 <!-- test: witness-by-reference.error.a-let-handed-to-an-existential-at-a-written-position-is-refused -->
+<!-- positions: moved -->
 The same refusal through a value held at the interface.
 ```maxon
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -577,7 +582,7 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
@@ -617,11 +622,11 @@ type Reader implements Bumper
 	end 'bump'
 end 'Reader'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -654,7 +659,7 @@ variable the body's own caller passed.
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -664,19 +669,19 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	function run(n mutable Wide)
+	function run(mutates n Wide)
 		self.item.bump(n)
 	end 'run'
 end 'Holder'
@@ -705,7 +710,7 @@ requirement, not to the interface the constraint names.
 typealias Wide = int(0 to 100)
 
 interface Base
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Base'
 
 interface Derived extends Base
@@ -719,7 +724,7 @@ type Doubler implements Derived
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 
@@ -728,11 +733,11 @@ type Doubler implements Derived
 	end 'label'
 end 'Doubler'
 
-type Holder uses T where T is Derived
+type Holder uses T where T implements Derived
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -758,12 +763,13 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-requirement-two-conformers-write-under-different-names-is-refused-once -->
+<!-- positions: moved -->
 Two conformers write the position under different parameter names, and the call is refused once: the refusal names the `let` and the `mutable` position, not a parameter.
 ```maxon
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -773,7 +779,7 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Doubler'
@@ -785,16 +791,16 @@ type Tripler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(amount mutable Wide)
+	function bump(mutates amount Wide)
 		amount = 75
 	end 'bump'
 end 'Tripler'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -804,6 +810,7 @@ type Holder uses T where T is Bumper
 end 'Holder'
 
 typealias DoublerHolder = Holder with Doubler
+
 typealias TriplerHolder = Holder with Tripler
 
 function main() returns ExitCode
@@ -819,13 +826,16 @@ error E2013: <fragment>:41:13: 'x' is a let and cannot be passed to a `mutable` 
 ```
 
 <!-- test: witness-by-reference.error.a-narrow-var-at-an-associated-type-formal-is-refused-at-the-call -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
+<!-- positions: moved -->
 A requirement formal that names an associated type declares no alias of its own, so each conformer binds it and may write any value of the type it binds, which a variable naming a ranged alias cannot be shown to hold.
 ```maxon
 typealias Wide = int(0 to 10000)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 interface Sink uses Item
-	function put(n mutable Item)
+	function put(mutates n Item)
 end 'Sink'
 
 type WideSink implements Sink with Wide
@@ -835,12 +845,12 @@ type WideSink implements Sink with Wide
 		return Self{last: last}
 	end 'create'
 
-	function put(n mutable Wide)
+	function put(mutates n Wide)
 		n = 5000
 	end 'put'
 end 'WideSink'
 
-type Holder uses T where T is Sink
+type Holder uses T where T implements Sink
 	export var item as T
 
 	static function create(item T) returns Self
@@ -867,13 +877,14 @@ error E3005: <fragment>:30:17: argument type mismatch for 'n': expected 'Item', 
 ```
 
 <!-- test: witness-by-reference.a-var-read-back-through-the-interface-is-written-at-an-associated-type-formal -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
 A variable whose type is the associated type itself, read back through the interface, is the type the conformer binds, so the formal takes it.
 ```maxon
 typealias Wide = int(0 to 10000)
 
 interface Sink uses Item
 	function get() returns Item
-	function put(n mutable Item)
+	function put(mutates n Item)
 end 'Sink'
 
 type WideSink implements Sink with Wide
@@ -887,12 +898,12 @@ type WideSink implements Sink with Wide
 		return self.last
 	end 'get'
 
-	function put(n mutable Wide)
+	function put(mutates n Wide)
 		n = 5000
 	end 'put'
 end 'WideSink'
 
-type Holder uses T where T is Sink
+type Holder uses T where T implements Sink
 	export var item as T
 
 	static function create(item T) returns Self
@@ -922,10 +933,11 @@ done
 ```
 
 <!-- test: witness-by-reference.a-string-var-at-an-associated-type-formal-is-written-in-the-caller -->
+<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (README, Where it differs from Maxon: a bound names its associated types) -->
 A variable that names no ranged alias has no range for a conformer's write to leave, so an associated-type formal takes it.
 ```maxon
 interface Sink uses Item
-	function put(n mutable Item)
+	function put(mutates n Item)
 end 'Sink'
 
 type NameSink implements Sink with String
@@ -935,12 +947,12 @@ type NameSink implements Sink with String
 		return Self{last: last}
 	end 'create'
 
-	function put(n mutable String)
+	function put(mutates n String)
 		n = "put"
 	end 'put'
 end 'NameSink'
 
-type Holder uses T where T is Sink
+type Holder uses T where T implements Sink
 	export var item as T
 
 	static function create(item T) returns Self
@@ -970,13 +982,15 @@ put
 ```
 
 <!-- test: witness-by-reference.error.an-impl-taking-a-wider-alias-than-its-requirement-is-refused -->
+<!-- positions: moved -->
 A conformer's parameter names the requirement's alias exactly, so no conformer can take a wider one than the requirement states.
 ```maxon
 typealias Wide = int(0 to 10000)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 interface Bumper
-	function bump(n mutable Narrow)
+	function bump(mutates n Narrow)
 end 'Bumper'
 
 type Impl implements Bumper
@@ -986,16 +1000,16 @@ type Impl implements Bumper
 		return Self{last: last}
 	end 'create'
 
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 5000
 	end 'bump'
 end 'Impl'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -1024,30 +1038,30 @@ A conformance an `extension` of a generic base declares is read for the cell con
 typealias Wide = int(0 to 100)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Box uses T
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
 extension Box implements Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 50
 	end 'bump'
 end 'Box'
 
 typealias WideBox = Box with Wide
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -1073,13 +1087,16 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-conformance-declared-on-a-generic-instance-alias-is-refused -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so the narrow var that the generic body hands to the requirement's by-reference parameter is refused in the body here, where maxon checks the body only for its one instance, which it refuses (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 An alias of a generic instance cannot declare a conformance, so no conformer is ever filed under an alias name.
 ```maxon
 typealias Wide = int(0 to 10000)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Box uses T
@@ -1093,12 +1110,12 @@ end 'Box'
 typealias WideBox = Box with Wide
 
 extension WideBox implements Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 		n = 5000
 	end 'bump'
 end 'WideBox'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1126,12 +1143,14 @@ error E3017: <fragment>:39:11: Type 'WideBox' does not satisfy constraint 'Bumpe
 ```
 
 <!-- test: witness-by-reference.error.a-float-var-handed-to-an-integer-requirement-formal-is-refused-before-any-cell-is-shared -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias Real = float(0.0 to 100.0)
 
 interface Bumper
-	function bump(k mutable Count)
+	function bump(mutates k Count)
 end 'Bumper'
 
 type Impl implements Bumper
@@ -1141,16 +1160,16 @@ type Impl implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(k mutable Count)
+	function bump(mutates k Count)
 		k = 7
 	end 'bump'
 end 'Impl'
 
-type Holder uses T where T is Bumper
+type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -1173,12 +1192,14 @@ error E3005: <fragment>:30:13: argument type mismatch for 'k': expected 'Count',
 ```
 
 <!-- test: witness-by-reference.error.an-integer-var-handed-to-a-float-requirement-formal-is-refused-before-any-cell-is-shared -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias Real = float(0.0 to 100.0)
 
 interface Scaler
-	function scale(k mutable Real)
+	function scale(mutates k Real)
 end 'Scaler'
 
 type Doubler implements Scaler
@@ -1188,16 +1209,16 @@ type Doubler implements Scaler
 		return Self{seed: seed}
 	end 'create'
 
-	function scale(k mutable Real)
+	function scale(mutates k Real)
 		k = 2.5
 	end 'scale'
 end 'Doubler'
 
-type Holder uses T where T is Scaler
+type Holder uses T where T implements Scaler
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function run()
@@ -1220,12 +1241,13 @@ error E3005: <fragment>:30:13: argument type mismatch for 'k': expected 'Real', 
 ```
 
 <!-- test: witness-by-reference.error.a-static-function-is-not-an-impl-of-an-instance-requirement -->
+<!-- positions: moved -->
 Only an instance method, whose receiver is its first parameter, can satisfy a requirement, so no impl is ever filed without a receiver.
 ```maxon
 typealias Wide = int(0 to 10000)
 
 interface Bumper
-	function bump(n mutable Wide)
+	function bump(mutates n Wide)
 end 'Bumper'
 
 type Impl implements Bumper
@@ -1235,7 +1257,7 @@ type Impl implements Bumper
 		return Self{last: last}
 	end 'create'
 
-	static function bump(n mutable Wide)
+	static function bump(mutates n Wide)
 		n = 5000
 	end 'bump'
 end 'Impl'

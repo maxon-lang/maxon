@@ -1,0 +1,365 @@
+// Lent is what of its module a task holds, beyond the type and function tables: what its stage writes, so that it reads
+// that part of its module in its state and every other module's in the project.
+export enum Lent
+	// none is a module between its tasks, or work of the project as a whole.
+	none
+	// tables are the module's tables, which a task of the lower reads and nothing after the check writes.
+	tables
+	// tree adds the module's tree, which the bodies of the check rewrite, and which the check reads.
+	tree
+	// resolution adds the module's resolution to its tree, which the resolve makes: every later stage reads it in the project,
+	// as the resolve's product.
+	resolution
+	// source is the module the parse makes, whole, with the tables its shells are declared in.
+	source
+end 'Lent'
+
+// ModuleState is what a task of one module's stage writes: its module's slot of the type and of the function table, the
+// only slots it can make or fill an entry in (sharedSlot for a task of the project); the module's tables of what its
+// stages decide about its declarations; its resolution; and what else of the module its stage writes (lent). A stage takes
+// it `mutates` and the project `p` as the read-only outputs of the modules it waited on, the other slots of the tables
+// among them, so that nothing a stage is given lets it write another module's declarations or types. The parts are lent
+// out of the project for the task and given back when it ends (lendModule, giveBack), so that the project holds them
+// between tasks.
+export type ModuleState
+	export var module as diag.ModuleID
+	export var lent as Lent
+	export var types as TypeSlot
+	export var funcs as FuncSlot
+	export var tables as ModuleTables
+	export var resolution as Resolution
+	// ownTree is the module's tree when the task's stage writes it (the parse, the resolve and the bodies), and sharedTree the
+	// tree it reads, frozen, when it does not: the product of the stage that made it, which other modules' tasks share. A
+	// stage reads its tree, whichever it holds, through tree().
+	export var ownTree as Tree
+	var sharedTree as frozen with Tree
+	var sharesTree as bool
+	// source is the module a task of the parse makes, but for its tables, which are the state's, and parsed what the parse
+	// makes of its source, which becomes the module's products when the task ends (Module.takeParsed).
+	export var source as Module
+	export var parsed as ParsedModule
+
+	// idle is the state of a module between its tasks, which holds none of its parts.
+	export static function idle(module diag.ModuleID) returns ModuleState
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: ""), sharedTree: freeze(Tree.new(module, text: "")), sharesTree: false, source: Module.new(module, path: "", text: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, text: "", files: FileSpanList.create(0))}
+	end 'idle'
+
+	// tree is the module's tree as the task's stage reads it.
+	export function tree() returns borrowed Tree
+		if sharesTree then return sharedTree
+		return ownTree
+	end 'tree'
+
+	// readsSharedTree is whether the task's stage reads its module's tree as a product it shares, rather than writing its own.
+	export function readsSharedTree() returns bool
+		return sharesTree
+	end 'readsSharedTree'
+
+	// ofProject is the state of work of the project as a whole, which holds no module's parts: what it reads of a module, it
+	// reads in the project.
+	export static function ofProject() returns ModuleState
+		return ModuleState.idle(diag.stdlibID)
+	end 'ofProject'
+end 'ModuleState'
+
+// ModuleHome is what the tasks of one module write, which a compile holds for the module between its tasks, out of the
+// project (takeHome, putHome), so that a task reads every other module only in the products of the stages it waited on: the
+// module's slots of the type and the function table, its tables, its record (where it is, and the products of the stages
+// that made its source and its tree, frozen), and the products of its resolve and of its check. A task is lent what its
+// stage writes of it (lendHome) and gives it back (returnHome); what the stages that ended made of it is its product
+// (publish).
+export type ModuleHome
+	export var module as diag.ModuleID
+	var types as TypeSlot
+	var funcs as FuncSlot
+	var tables as ModuleTables
+	var record as Module
+	var resolution as frozen with Resolution
+	var typing as frozen with Typing
+
+	static function make(module diag.ModuleID, consumes types TypeSlot, consumes funcs FuncSlot, consumes tables ModuleTables, consumes record Module, consumes resolution frozen with Resolution, consumes typing frozen with Typing) returns ModuleHome
+		return ModuleHome{module: module, types: types, funcs: funcs, tables: tables, record: record, resolution: resolution, typing: typing}
+	end 'make'
+
+	// empty is the home of module whose parts are elsewhere.
+	export static function empty(module diag.ModuleID) returns ModuleHome
+		return ModuleHome.make(module, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), record: Module.new(module, path: "", text: "", files: FileSpanList.create(0)), resolution: freeze(Resolution.new(module)), typing: freeze(Typing.new(module)))
+	end 'empty'
+
+	// path is where the module is, which names it in a message.
+	export function path() returns String
+		return record.path.clone()
+	end 'path'
+
+	// filePaths are the paths of the module's source files.
+	export function filePaths() returns StringList
+		return record.filePaths.clone()
+	end 'filePaths'
+
+	// setShapeReads records the slots of the modules whose shapes the stages of the module read besides its own and sharedSlot.
+	export function setShapeReads(mutates self, consumes slots SlotList)
+		types.reads = slots
+	end 'setShapeReads'
+
+	// setTyping makes typing, which the module's check ended with, its typing: the product of its verify.
+	export function setTyping(mutates self, consumes ended frozen with Typing)
+		typing = ended
+	end 'setTyping'
+
+	// startTyping is the typing the module's check starts from.
+	export function startTyping() returns Typing
+		return thaw(typing)
+	end 'startTyping'
+
+	// storeChecked stores what the module's stages after its constants made of its home, as its lower left it: its slots of
+	// the tables, its tables, its tree and its typing. From them publish gives what each of those stages published, since
+	// the slots keep each segment and each stage's shells apart, so a home that loads them (loadChecked) is read as the
+	// one that made them.
+	export function storeChecked(mutates w table.CacheWriter)
+		storeTypeSlot(w, v: types)
+		storeFuncSlot(w, v: funcs)
+		storeModuleTables(w, v: tables)
+		storeTree(w, v: record.tree)
+		storeTyping(w, v: typing)
+	end 'storeChecked'
+
+	// loadChecked makes what storeChecked stored the home's, in place of what its stages up to its constants made.
+	export function loadChecked(mutates self, mutates r table.CacheReader)
+		types = TypeSlot.cacheLoad(r)
+		indexOwnShapes(types)
+		funcs = FuncSlot.cacheLoad(r)
+		tables = ModuleTables.cacheLoad(r)
+		var tree = Tree.cacheLoad(r)
+		tree.text = record.tree.text.clone()
+		record.tree = freeze(tree)
+		typing = freeze(Typing.cacheLoad(r))
+	end 'loadChecked'
+end 'ModuleHome'
+
+// takeHome takes what the tasks of module write out of the project, which keeps empty parts in its place.
+export function takeHome(mutates p Project, module diag.ModuleID) returns ModuleHome
+	let m = modIndex(module)
+	let slot = moduleSlot(module)
+	var record = exchange(p.moduleAt(m), value: Module.new(module, path: "", text: "", files: FileSpanList.create(0)))
+	let tables = exchange(record.tables, value: ModuleTables.lentOut())
+	let types = exchange(p.types.slotAt(slot), value: TypeSlot.none())
+	let funcs = exchange(p.funcs.slotAt(slot), value: FuncSlot.none())
+	let resolution = exchange(try p.resolutions.get(m) otherwise panic("Project.resolutions: an index past the end"), value: freeze(Resolution.new(module)))
+	let typing = exchange(try p.typings.get(m) otherwise panic("Project.typings: an index past the end"), value: freeze(Typing.new(module)))
+	return ModuleHome.make(module, types: types, funcs: funcs, tables: tables, record: record, resolution: resolution, typing: typing)
+end 'takeHome'
+
+// putHome gives the project back what takeHome took.
+export function putHome(mutates p Project, consumes home ModuleHome)
+	var held = home
+	let m = modIndex(held.module)
+	let slot = moduleSlot(held.module)
+	var record = exchange(held.record, value: Module.new(held.module, path: "", text: "", files: FileSpanList.create(0)))
+	record.tables = exchange(held.tables, value: ModuleTables.lentOut())
+	try p.modules.set(m, value: record) otherwise panic("Project.modules: an index past the end")
+	try p.types.slots.set(slot, value: exchange(held.types, value: TypeSlot.none())) otherwise panic("TypeTable.slots: an index past the end")
+	try p.funcs.slots.set(slot, value: exchange(held.funcs, value: FuncSlot.none())) otherwise panic("FuncTable.slots: an index past the end")
+	try p.resolutions.set(m, value: exchange(held.resolution, value: freeze(Resolution.new(held.module)))) otherwise panic("Project.resolutions: an index past the end")
+	try p.typings.set(m, value: exchange(held.typing, value: freeze(Typing.new(held.module)))) otherwise panic("Project.typings: an index past the end")
+end 'putHome'
+
+// lendHome lends the task of the stage of phase of the module the module's slots of the tables, in which it writes the
+// segment of phase, and what lent says of the module. inputs are what of each slot the task waited on, which its slot's index
+// of shapes takes in from reads, the tables the task reads.
+export function lendHome(mutates home ModuleHome, reads Project, lent Lent, phase Phase, inputs Inputs) returns ModuleState
+	let module = home.module
+	var ms = ModuleState.idle(module)
+	ms.lent = lent
+	ms.types = exchange(home.types, value: TypeSlot.none())
+	beginTypeSegment(ms.types, segment: phase.ordinal, reads: reads.types, inputs: inputs)
+	ms.funcs = exchange(home.funcs, value: FuncSlot.none())
+	beginFuncSegment(ms.funcs, segment: phase.ordinal)
+	match lent 'lent'
+		none then return ms
+		tables then break
+		tree then lendTree(ms, home: home, phase: phase)
+		resolution then lendTree(ms, home: home, phase: phase)
+		source then ms.source = exchange(home.record, value: Module.new(module, path: "", text: "", files: FileSpanList.create(0)))
+	end 'lent'
+	ms.tables = exchange(home.tables, value: ModuleTables.lentOut())
+	ms.tables.phase = phase.ordinal
+	if lent == Lent.resolution then ms.resolution = thaw(home.resolution)
+	return ms
+end 'lendHome'
+
+// returnHome gives the module's home back what lendHome lent, once the task's stage ended, which completes the segment it
+// wrote and the part of the tables it wrote, and makes what it made of the module's source, its tree and its resolution
+// the module's.
+export function returnHome(mutates home ModuleHome, consumes ms ModuleState)
+	var held = ms
+	var types = exchange(held.types, value: TypeSlot.none())
+	endTypeSegment(types)
+	home.types = types
+	var funcs = exchange(held.funcs, value: FuncSlot.none())
+	endFuncSegment(funcs)
+	home.funcs = funcs
+	if held.lent == Lent.none then return
+	if held.lent == Lent.source 'source'
+		held.source.takeParsed(exchange(held.parsed, value: ParsedModule.new(held.module, text: "", files: FileSpanList.create(0))))
+		home.record = exchange(held.source, value: Module.new(held.module, path: "", text: "", files: FileSpanList.create(0)))
+	end 'source'
+	if (held.lent == Lent.tree or held.lent == Lent.resolution) and not held.sharesTree 'tree'
+		home.record.tree = freeze(exchange(held.ownTree, value: Tree.new(held.module, text: "")))
+	end 'tree'
+	held.tables.sealWritten()
+	home.tables = exchange(held.tables, value: ModuleTables.lentOut())
+	if held.lent == Lent.resolution 'resolution'
+		home.resolution = freeze(exchange(held.resolution, value: Resolution.new(held.module)))
+	end 'resolution'
+end 'returnHome'
+
+// lendModule lends a task of the stage of phase of module, which runs on the project itself, what lendHome lends it out of
+// the project, which giveBack ends.
+export function lendModule(mutates p Project, module diag.ModuleID, lent Lent, phase Phase, inputs Inputs) returns ModuleState
+	var home = takeHome(p, module: module)
+	let ms = lendHome(home, reads: p, lent: lent, phase: phase, inputs: inputs)
+	putHome(p, home: home)
+	return ms
+end 'lendModule'
+
+// giveBack gives the project back what lendModule or lendProject lent.
+export function giveBack(mutates p Project, consumes ms ModuleState)
+	if ms.module == diag.stdlibID 'project'
+		var held = ms
+		returnTypeSlot(p.types, held: exchange(held.types, value: TypeSlot.none()))
+		returnFuncSlot(p.funcs, held: exchange(held.funcs, value: FuncSlot.none()))
+		return
+	end 'project'
+	var home = takeHome(p, module: ms.module)
+	returnHome(home, ms: ms)
+	putHome(p, home: home)
+end 'giveBack'
+
+// lendTree gives the task of the stage of phase the tree of its module. Each stage's tree is frozen when the stage ends, its
+// product, which tasks that waited on it share: a stage that reads it shares it, and one that writes it, the resolve, which
+// rewrites qualified names, and the bodies, which desugar, writes a copy of it, which becomes its own product.
+function lendTree(mutates ms ModuleState, home ModuleHome, phase Phase)
+	if phase == Phase.resolve or phase == Phase.bodies 'writes'
+		ms.ownTree = thaw(home.record.tree)
+		return
+	end 'writes'
+	ms.sharedTree = share(home.record.tree)
+	ms.sharesTree = true
+end 'lendTree'
+
+// ModuleProducts are what the stages of a module that ended made, up to the first segments, which a task that waited on
+// those stages shares: the lists of its slots of the tables that such a task reads (typeListsSeen, funcListsSeen), its record
+// with the parts of its tables of those stages, and its resolution and its typing once the stages that make them ended.
+export type ModuleProducts
+	export var segments as Count
+	var types as Array with frozen with TypeEntryList
+	var funcs as Array with frozen with FuncEntryList
+	var record as Module
+	var resolution as frozen with Resolution
+	var typing as frozen with Typing
+
+	static function make(segments Count, consumes types Array with frozen with TypeEntryList, consumes funcs Array with frozen with FuncEntryList, consumes record Module, consumes resolution frozen with Resolution, consumes typing frozen with Typing) returns ModuleProducts
+		return ModuleProducts{segments: segments, types: types, funcs: funcs, record: record, resolution: resolution, typing: typing}
+	end 'make'
+end 'ModuleProducts'
+
+// publish is the products of the module's stages that ended, up to the first segments.
+export function publish(home ModuleHome, segments Count) returns ModuleProducts
+	let module = home.module
+	let record = home.record.viewOf(share(home.record.tree), parsed: segments >= Phase.resolve.ordinal, viewTables: home.tables.viewOf(segments))
+	var resolution = freeze(Resolution.new(module))
+	if segments >= Phase.aliases.ordinal then resolution = share(home.resolution)
+	var typing = freeze(Typing.new(module))
+	if segments >= Phase.lower.ordinal then typing = share(home.typing)
+	return ModuleProducts.make(segments, types: typeListsSeen(home.types, waited: segments), funcs: funcListsSeen(home.funcs, waited: segments), record: record, resolution: resolution, typing: typing)
+end 'publish'
+
+// placeProducts makes the record of the module of products, as its stages made it, the project's: what places a diagnostic
+// in the module's files reads.
+export function placeProducts(mutates p Project, products ModuleProducts)
+	let m = modIndex(products.record.id)
+	try p.modules.set(m, value: products.record.clone()) otherwise panic("Project.modules: an index past the end")
+end 'placeProducts'
+
+// viewFrom is the project as a task reads it that holds the slot held, or none (noneSlot): base (baseOf), which every task
+// of the compile reads, and of each module the compile compiles, from first on, the products of its stages that the task
+// waited on (products), shared, as an executor of behaviours gives a task what it captured. The tables of the held module are read in
+// the task's state, so the view refuses a read of them. visible are the segments of each slot the task waited on, which a
+// view that verifies its reads names the task by.
+export function viewFrom(base Project, first Count, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns Project
+	var modules = ModuleList.create(0)
+	var resolutions as Array with frozen with Resolution
+	resolutions = Array.create(0)
+	var typings as Array with frozen with Typing
+	typings = Array.create(0)
+	for a in 0 upto first 'earlier'
+		modules.push(base.moduleAt(a).clone())
+		resolutions.push(share(base.resolutionAt(a)))
+		typings.push(share(base.typingAt(a)))
+	end 'earlier'
+	for k in 0 upto products.count() 'compiled'
+		var record = products.get(k).record.clone()
+		if moduleSlot(record.id) == held then record.tables = ModuleTables.lentOut()
+		modules.push(record)
+		resolutions.push(share(products.get(k).resolution))
+		typings.push(share(products.get(k).typing))
+	end 'compiled'
+	let firstSlot = moduleSlot(try first as diag.ModuleID otherwise panic("a module past the handles"))
+	let types = viewTypes(base.types, firstSlot: firstSlot, products: products, held: held, visible: visible, verifies: verifies)
+	let funcs = viewFuncs(base.funcs, firstSlot: firstSlot, products: products, held: held, visible: visible, verifies: verifies)
+	return Project.view(base.root.clone(), home: base.home.clone(), minted: base.minted.clone(), stagedFrom: base.stagedFrom.clone(), target: base.target.clone(), entry: base.entry.clone(), checksStrings: base.checksStrings, countsBoundsTests: base.countsBoundsTests, preemptsFast: base.preemptsFast, debugStream: base.debugStream, keepsSpans: base.keepsSpans, rootModule: base.rootModule, library: base.library.clone(), modules: modules, stdlib: base.stdlib.clone(), byPath: share(base.byPath), types: types, funcs: funcs, builtins: share(base.builtins), resolutions: resolutions, typings: typings)
+end 'viewFrom'
+
+// resolutionOf is the resolution of the module of ms, which its resolve made: a product every later stage of the module
+// reads in the project.
+export function resolutionOf(p Project, ms ModuleState) returns borrowed Resolution
+	return p.resolutionAt(modIndex(ms.module))
+end 'resolutionOf'
+
+// nodeDecl is the declaration that the name or the type written at node, in the module of ms, is bound to: by the resolve,
+// or, for a type written Owner.member, which the resolve leaves unbound, by the stage of the check that found the typealias
+// it names.
+export function nodeDecl(p Project, ms ModuleState, node Count) returns Option with DeclRef
+	let bound = p.resolutionAt(modIndex(ms.module)).decls.copied(node)
+	if bound.isSome() then return bound
+	return ms.tables.memberDecl(node)
+end 'nodeDecl'
+
+// lendProject lends sharedSlot of the tables to work of the project as a whole, which reads every other slot and holds no
+// module's parts.
+export function lendProject(mutates p Project) returns ModuleState
+	var ms = ModuleState.ofProject()
+	let segment = laterSegment(p.types, ft: p.funcs, module: diag.stdlibID, from: Phase.project)
+	ms.types = lendTypeSlot(p.types, module: diag.stdlibID, segment: segment, inputs: Inputs.new())
+	ms.funcs = lendFuncSlot(p.funcs, module: diag.stdlibID, segment: segment)
+	return ms
+end 'lendProject'
+
+// makeType makes a nominal type that module declares from work outside the tasks of a compile, which holds no slot of the
+// tables: it lends the module's slot for the one entry.
+export function makeType(mutates p Project, module diag.ModuleID, consumes e TypeEntry) returns TypeID
+	let segment = outsideSegment(p.types, ft: p.funcs, module: module)
+	var held = lendTypeSlot(p.types, module: module, segment: segment, inputs: Inputs.new())
+	let id = allocType(held, module: module, e: e)
+	keepTypeSlot(p.types, held: held)
+	return id
+end 'makeType'
+
+// makeFunc makes a function that module declares from work outside the tasks of a compile, as makeType makes a type.
+export function makeFunc(mutates p Project, module diag.ModuleID, consumes f FuncEntry) returns FuncID
+	let segment = outsideSegment(p.types, ft: p.funcs, module: module)
+	var held = lendFuncSlot(p.funcs, module: module, segment: segment)
+	let id = allocFunc(held, module: module, f: f)
+	keepFuncSlot(p.funcs, held: held)
+	return id
+end 'makeFunc'
+
+// sealProject seals what work outside the tasks made, which a compile of the modules from first on begins with: the tables
+// of the standard library and of the modules before first, and their slots and sharedSlot's (sealTables).
+export function sealProject(mutates p Project, first Count)
+	sealTables(p.types, ft: p.funcs, first: first)
+	p.stdlib.tables.sealAll()
+	for m in 0 upto first 'earlier'
+		p.moduleAt(m).tables.sealAll()
+	end 'earlier'
+end 'sealProject'

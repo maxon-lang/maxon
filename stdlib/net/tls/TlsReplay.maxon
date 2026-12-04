@@ -1,0 +1,92 @@
+// maxon's helpers/tls/TlsReplay.maxon, written here: maxon's TlsReplay.run and TlsLoopback.run and deliver take the client's
+// and the server's handshakes as parameters of the interface TlsEndpoint, which maxon monomorphizes for each argument and
+// whose session() is the handshake's own session, where minimaxon's `mutates` parameter of an interface type takes only an
+// interface value (README, "Where it differs from Maxon"), so here each is generic over the endpoints, bounded by the
+// interface, and changes the session that session() lends. The names and the behaviour are maxon's.
+
+type TlsReplayTrace
+	var connected as bool
+	var negotiation as TlsNegotiation
+	var alpn as TlsAlpnChoice
+	var outbound as ByteArrays
+	var received as ByteArray
+	var peerClosed as bool
+	var peerAuthenticated as bool
+
+	export static function of(mutates session TlsSession, consumes outbound ByteArrays) returns TlsReplayTrace
+		return Self{connected: session.isConnected(), negotiation: session.negotiation.clone(), alpn: session.alpn.clone(), outbound: outbound, received: session.takeReceived(), peerClosed: session.hasPeerClosed(), peerAuthenticated: session.peerVerified}
+	end 'of'
+end 'TlsReplayTrace'
+
+type TlsLoopbackTrace
+	var client as TlsReplayTrace
+	var server as TlsReplayTrace
+
+	export static function create(consumes client TlsReplayTrace, consumes server TlsReplayTrace) returns TlsLoopbackTrace
+		return Self{client: client, server: server}
+	end 'create'
+end 'TlsLoopbackTrace'
+
+type TlsReplay
+	static function run(mutates endpoint Endpoint, inbound ByteArrays, writes ByteArrays, closeNotify bool) uses Endpoint returns TlsReplayTrace throws TlsHandshakeError where Endpoint implements TlsEndpoint
+		var outbound = endpoint.session().takeRecords()
+		var written = false
+		for record in inbound 'eachRecord'
+			try endpoint.receive(record)
+			if endpoint.session().isConnected() and not written 'handshakeFinished'
+				for data in writes 'eachWrite'
+					try endpoint.session().write(data)
+				end 'eachWrite'
+				written = true
+			end 'handshakeFinished'
+			outbound.append(endpoint.session().takeRecords())
+		end 'eachRecord'
+		if endpoint.session().isConnected() and closeNotify 'closing'
+			try endpoint.session().close()
+			outbound.append(endpoint.session().takeRecords())
+		end 'closing'
+		return TlsReplayTrace.of(endpoint.session(), outbound: outbound)
+	end 'run'
+end 'TlsReplay'
+
+type TlsLoopback
+	static function run(mutates client Client, mutates server Server, clientWrites ByteArrays, serverWrites ByteArrays, closeNotify bool) uses Client, Server returns TlsLoopbackTrace throws TlsHandshakeError where Client implements TlsEndpoint, Server implements TlsEndpoint
+		var clientOutbound = ByteArrays.create(0)
+		var serverOutbound = ByteArrays.create(0)
+		try deliver(client, server: server, clientOutbound: clientOutbound, serverOutbound: serverOutbound)
+		if client.session().isConnected() and server.session().isConnected() 'connected'
+			for data in clientWrites 'eachClientWrite'
+				try client.session().write(data)
+			end 'eachClientWrite'
+			for data in serverWrites 'eachServerWrite'
+				try server.session().write(data)
+			end 'eachServerWrite'
+			try deliver(client, server: server, clientOutbound: clientOutbound, serverOutbound: serverOutbound)
+			if closeNotify 'closing'
+				try client.session().close()
+				try server.session().close()
+				try deliver(client, server: server, clientOutbound: clientOutbound, serverOutbound: serverOutbound)
+			end 'closing'
+		end 'connected'
+		let clientTrace = TlsReplayTrace.of(client.session(), outbound: clientOutbound)
+		let serverTrace = TlsReplayTrace.of(server.session(), outbound: serverOutbound)
+		return TlsLoopbackTrace.create(clientTrace, server: serverTrace)
+	end 'run'
+
+	static function deliver(mutates client Client, mutates server Server, mutates clientOutbound ByteArrays, mutates serverOutbound ByteArrays) uses Client, Server throws TlsHandshakeError where Client implements TlsEndpoint, Server implements TlsEndpoint
+		var moving = true
+		while moving 'settling'
+			moving = false
+			for record in client.session().takeRecords() 'eachClientRecord'
+				clientOutbound.push(record.clone())
+				try server.receive(record)
+				moving = true
+			end 'eachClientRecord'
+			for record in server.session().takeRecords() 'eachServerRecord'
+				serverOutbound.push(record.clone())
+				try client.receive(record)
+				moving = true
+			end 'eachServerRecord'
+		end 'settling'
+	end 'deliver'
+end 'TlsLoopback'

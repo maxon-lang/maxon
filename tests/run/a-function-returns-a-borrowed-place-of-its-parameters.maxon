@@ -1,0 +1,80 @@
+typealias Names = Array with String
+
+type Entry
+	export var name as String
+	export var fields as Names
+	export var size as Count
+
+	static function make(consumes name String, consumes fields Names) returns Entry
+		let size = fields.count()
+		return Entry{name: name, fields: fields, size: size}
+	end 'make'
+end 'Entry'
+
+typealias Entries = Array with Entry
+
+typealias Tables = Array with Entries
+
+type View
+	export var own as Count
+	export var mine as Entries
+	export var read as Tables
+
+	static function make(own Count, consumes mine Entries, consumes read Tables) returns View
+		return View{own: own, mine: mine, read: read}
+	end 'make'
+
+	function entry(slot Count, index Count) returns borrowed Entry
+		if slot == own then return try mine.get(index) otherwise panic("mine: index out of range")
+		return try (try read.get(slot) otherwise panic("read: index out of range")).get(index) otherwise panic("read: index out of range")
+	end 'entry'
+end 'View'
+
+function typeEntry(v View, slot Count, index Count) returns borrowed Entry
+	if slot == v.own then return try v.mine.get(index) otherwise panic("mine: index out of range")
+	return try (try v.read.get(slot) otherwise panic("read: index out of range")).get(index) otherwise panic("read: index out of range")
+end 'typeEntry'
+
+function nameOf(v View, slot Count, index Count) returns borrowed String
+	return typeEntry(v, slot: slot, index: index).name
+end 'nameOf'
+
+function first(e Entry) returns borrowed String
+	return try e.fields.get(0) otherwise panic("fields: index out of range")
+end 'first'
+
+function countOf(e Entry) returns borrowed Count
+	return e.size
+end 'countOf'
+
+function pick(a T, b T, left bool) uses T returns borrowed T
+	if left then return a
+	return b
+end 'pick'
+
+function main() returns ExitCode
+	var mine = Entries.create(0)
+	mine.push(Entry.make("Count", fields: ["a", "b"]))
+	var other = Entries.create(0)
+	other.push(Entry.make("Other", fields: ["x"]))
+	var read = Tables.create(0)
+	read.push(Entries.create(0))
+	read.push(other)
+	let v = View.make(0, mine: mine, read: read)
+	let n = typeEntry(v, slot: 0, index: 0).fields.count()
+	print("{n}\n")
+	if typeEntry(v, slot: 1, index: 0).name == "Other" then print("other\n")
+	print("{v.entry(0, index: 0).name} {nameOf(v, slot: 1, index: 0)}\n")
+	print("{first(typeEntry(v, slot: 0, index: 0))} {countOf(try v.mine.get(0) otherwise panic("mine: index out of range"))}\n")
+	let s = pick((try v.mine.get(0) otherwise panic("mine: index out of range")).name, b: (try (try v.read.get(1) otherwise panic("read: index out of range")).get(0) otherwise panic("read: index out of range")).name, left: false).clone()
+	let x = 3 as Count
+	let y = 4 as Count
+	print("{s} {pick(x, b: y, left: true)}\n")
+	return 0
+end 'main'
+
+//> 2
+//> other
+//> Count Other
+//> a 2
+//> Other 3

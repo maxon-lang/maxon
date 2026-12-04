@@ -159,7 +159,7 @@ the most on every lane, because Win32 takes a GLOB where POSIX takes a directory
 <!-- test: list-directory -->
 ```maxon
 function main() returns ExitCode
-	let files = try Directory.list(FilePath from "../stdlib") otherwise 'err'
+	let files = try Directory.list(FilePath from "../stdlib/text/string") otherwise 'err'
 		return 0
 	end 'err'
 	// every checkout's stdlib carries String.maxon
@@ -217,7 +217,6 @@ function main() returns ExitCode
 	_ = Directory.create(oneFile)
 	let onlyFile = FilePath from "test_dots_one/only.txt"
 	try File.writeText(onlyFile, content: "x") otherwise return 1
-
 	let entries = try Directory.list(oneFile) otherwise return 3
 	for e in entries 'each'
 		let name = e.filename()
@@ -229,7 +228,6 @@ function main() returns ExitCode
 		return 5
 	end 'countOne'
 	try File.delete(onlyFile) otherwise return 6
-
 	// An empty directory holds ONLY "." and "..". Filtering them must leave an
 	// empty list — not a spurious entry read from an unwritten name buffer.
 	let emptyDir = FilePath from "test_dots_empty"
@@ -238,10 +236,8 @@ function main() returns ExitCode
 	if none.count() != 0 'countZero'
 		return 8
 	end 'countZero'
-
 	try Directory.delete(emptyDir) otherwise return 9
 	try Directory.delete(oneFile) otherwise return 10
-
 	return 42
 end 'main'
 ```
@@ -268,6 +264,7 @@ Directory not found
 ```
 
 <!-- test: list-an-unreadable-directory-is-access-denied -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: wasm32-wasi -->
 A directory the process may not list is `accessDenied`, never `notFound`: a caller that cannot tell a missing directory from
 one it may not read cannot report the reason. The case denies itself the listing (a deny entry for Everyone on Windows,
@@ -277,131 +274,112 @@ a directory whatever its ACL says, so `Directory.list` must answer what the host
 does not bind must be one the process's own token (the backup or restore privilege on Windows, uid 0 elsewhere) explains.
 ```maxon
 let toolTimeoutMs = 30000
+
 let directoryName = "directory-unreadable-listed"
 
 #if os(Windows)
-let listerRefusedExit = 5
+	let listerRefusedExit = 5
 #else
-let listerRefusedExit = 1
+	let listerRefusedExit = 1
 #endif
 
 function runTool(tool String, arguments StringArray) returns bool
-	let result = try Subprocess.run(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(toolTimeoutMs)) otherwise return false
+	let result = try MxSubprocess.run(MxExecutable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise return false
 	return result.succeeded()
 end 'runTool'
 
 function hostRefusesListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push("-NoProfile")
-	arguments.push("-Command")
-	arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.toString()}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
-	let result = try Subprocess.run(Executable.name("powershell"), arguments: arguments, deadline: WaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
+		arguments.push("-NoProfile")
+		arguments.push("-Command")
+		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
+		let result = try MxSubprocess.run(MxExecutable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#else
-	arguments.push("-r")
-	arguments.push(directory.toString())
-	let result = try Subprocess.run(Executable.name("test"), arguments: arguments, deadline: WaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
+		arguments.push("-r")
+		arguments.push("{directory}")
+		let result = try MxSubprocess.run(MxExecutable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#endif
-
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-
 	if result.exitCode() != listerRefusedExit 'unanswered'
 		panic("the host's lister answered {result.exitCode()}, neither listing nor refusing")
 	end 'unanswered'
-
 	return true
 end 'hostRefusesListing'
 
 function tokenBypassesDenial() returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push("/priv")
-	arguments.push("/fo")
-	arguments.push("csv")
-	arguments.push("/nh")
-	let result = try Subprocess.run(Executable.name("whoami"), arguments: arguments, deadline: WaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's privilege report did not run")
-
-	return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
+		arguments.push("/priv")
+		arguments.push("/fo")
+		arguments.push("csv")
+		arguments.push("/nh")
+		let result = try MxSubprocess.run(MxExecutable.name("whoami"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
-	arguments.push("-u")
-	let result = try Subprocess.run(Executable.name("id"), arguments: arguments, deadline: WaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's privilege report did not run")
-
-	return result.succeeded() and result.stdout.trim() == "0"
+		arguments.push("-u")
+		let result = try MxSubprocess.run(MxExecutable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		return result.succeeded() and result.stdout.trim() == "0"
 	#endif
 end 'tokenBypassesDenial'
 
 function denyListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push(directory.toString())
-	arguments.push("/deny")
-	arguments.push("*S-1-1-0:(RD)")
-	return runTool("icacls", arguments: arguments)
+		arguments.push("{directory}")
+		arguments.push("/deny")
+		arguments.push("*S-1-1-0:(RD)")
+		return runTool("icacls", arguments: arguments)
 	#else
-	arguments.push("000")
-	arguments.push(directory.toString())
-	return runTool("chmod", arguments: arguments)
+		arguments.push("000")
+		arguments.push("{directory}")
+		return runTool("chmod", arguments: arguments)
 	#endif
 end 'denyListing'
 
 function restoreListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push(directory.toString())
-	arguments.push("/remove:d")
-	arguments.push("*S-1-1-0")
-	return runTool("icacls", arguments: arguments)
+		arguments.push("{directory}")
+		arguments.push("/remove:d")
+		arguments.push("*S-1-1-0")
+		return runTool("icacls", arguments: arguments)
 	#else
-	arguments.push("755")
-	arguments.push(directory.toString())
-	return runTool("chmod", arguments: arguments)
+		arguments.push("755")
+		arguments.push("{directory}")
+		return runTool("chmod", arguments: arguments)
 	#endif
 end 'restoreListing'
 
 function main() returns ExitCode
 	let directory = Directory.currentPath().join(directoryName)
-
 	if not Directory.create(directory) 'madeIt'
 		return 2
 	end 'madeIt'
-
 	if not denyListing(directory) 'denied'
 		try Directory.delete(directory) otherwise ignore
 		return 3
 	end 'denied'
-
 	let hostRefuses = hostRefusesListing(directory)
 	var verdict = "listed"
-
 	if let entries = try Directory.list(directory) 'listed'
 		verdict = "listed {entries.count()} entries"
 	end 'listed' else (e) 'refused'
 		verdict = e.name
 	end 'refused'
-
 	if not restoreListing(directory) 'restored'
 		return 4
 	end 'restored'
-
 	try Directory.delete(directory) otherwise return 5
-
 	let expected = "accessDenied" if hostRefuses else "listed 0 entries"
-
 	let denialExplained = hostRefuses or tokenBypassesDenial()
-
 	print("list answered what the host's lister did {verdict == expected}\n")
 	print("a denial that did not bind is a privileged token's {denialExplained}\n")
-
 	if verdict != expected 'disagreed'
 		print("the host refuses listing {hostRefuses}, Directory.list answered {verdict}\n")
 	end 'disagreed'
-
 	return 0
 end 'main'
 ```
@@ -457,7 +435,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let cwd = Directory.currentPath()
-	if cwd.toString().count() > 0 'ok'
+	if "{cwd}".count() > 0 'ok'
 		return 42
 	end 'ok'
 	return 0
@@ -494,13 +472,10 @@ function main() returns ExitCode
 	if not Directory.create(dir) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try Directory.delete(dir) otherwise return 2
-
 	if Directory.exists(dir) 'stillThere'
 		return 3
 	end 'stillThere'
-
 	return 42
 end 'main'
 ```
@@ -515,30 +490,22 @@ function main() returns ExitCode
 	if not Directory.create(dir) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	let occupant = dir.join("occupant.txt")
 	try File.writeText(occupant, content: "x") otherwise return 2
-
 	var refused = false
-
 	try Directory.delete(dir) otherwise 'refusedNonEmpty'
 		refused = true
 	end 'refusedNonEmpty'
-
 	// Read before the cleanup below takes the directory away for real.
 	let survived = Directory.exists(dir)
-
 	try File.delete(occupant) otherwise ignore
 	try Directory.delete(dir) otherwise ignore
-
 	if not refused 'removedADirectoryHoldingAFile'
 		return 3
 	end 'removedADirectoryHoldingAFile'
-
 	if not survived 'removedWhatItRefused'
 		return 4
 	end 'removedWhatItRefused'
-
 	return 42
 end 'main'
 ```
@@ -553,9 +520,7 @@ function main() returns ExitCode
 	if Directory.exists(missing) 'somethingIsThere'
 		return 1
 	end 'somethingIsThere'
-
 	try Directory.delete(missing) otherwise return 42
-
 	return 2
 end 'main'
 ```
@@ -568,27 +533,20 @@ end 'main'
 function main() returns ExitCode
 	let file = FilePath from "test_delete_file_8a4f.txt"
 	try File.writeText(file, content: "x") otherwise return 1
-
 	var answeredAsExpected = false
-
 	try Directory.delete(file) otherwise (refusal) 'refused'
 		if refusal == DirectoryDeleteError.deleteFailed 'asFailed'
 			answeredAsExpected = true
 		end 'asFailed'
 	end 'refused'
-
 	let survived = File.exists(file)
-
 	try File.delete(file) otherwise ignore
-
 	if not survived 'removedAFile'
 		return 2
 	end 'removedAFile'
-
 	if not answeredAsExpected 'wrongAnswer'
 		return 3
 	end 'wrongAnswer'
-
 	return 42
 end 'main'
 ```
@@ -601,21 +559,16 @@ end 'main'
 function main() returns ExitCode
 	let file = FilePath from "test_delete_through_file_c93b.txt"
 	try File.writeText(file, content: "x") otherwise return 1
-
 	var answeredAsExpected = false
-
 	try Directory.delete(file.join("below")) otherwise (refusal) 'refused'
 		if refusal == DirectoryDeleteError.notFound 'asNotFound'
 			answeredAsExpected = true
 		end 'asNotFound'
 	end 'refused'
-
 	try File.delete(file) otherwise ignore
-
 	if not answeredAsExpected 'wrongAnswer'
 		return 2
 	end 'wrongAnswer'
-
 	return 42
 end 'main'
 ```
@@ -631,50 +584,39 @@ and the link stays: nothing resolves through it, and only a lookup that does not
 let linkToolTimeoutMs = 30000
 
 function plantLink(link FilePath, target FilePath) returns bool
-	let arguments = StringArray.create(0)
+	var arguments = StringArray.create(0)
 	arguments.push("-s")
-	arguments.push(target.toString())
-	arguments.push(link.toString())
-
-	let result = try Subprocess.run(Executable.name("ln"), arguments: arguments, deadline: WaitDeadline.within(linkToolTimeoutMs)) otherwise return false
-
+	arguments.push("{target}")
+	arguments.push("{link}")
+	let result = try MxSubprocess.run(MxExecutable.name("ln"), arguments: arguments, deadline: MxWaitDeadline.within(linkToolTimeoutMs)) otherwise return false
 	return result.succeeded()
 end 'plantLink'
 
 function main() returns ExitCode
 	let base = Directory.currentPath().join("test_delete_dangling_link_6d2e")
 	let link = base.join("dangling")
-
 	if not Directory.create(base) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	if not plantLink(link, target: base.join("nothing-here")) 'couldNotLink'
 		return 2
 	end 'couldNotLink'
-
 	var answeredAsExpected = false
-
 	try Directory.delete(link) otherwise (refusal) 'refused'
 		if refusal == DirectoryDeleteError.deleteFailed 'asFailed'
 			answeredAsExpected = true
 		end 'asFailed'
 	end 'refused'
-
 	let entries = try Directory.list(base) otherwise return 7
 	let kept = entries.count()
-
 	try File.delete(link) otherwise return 3
 	try Directory.delete(base) otherwise return 4
-
 	if not answeredAsExpected 'wrongAnswer'
 		return 5
 	end 'wrongAnswer'
-
 	if kept != 1 'removedTheLink'
 		return 6
 	end 'removedTheLink'
-
 	return 42
 end 'main'
 ```
@@ -692,20 +634,16 @@ answer is `notFound`.
 let testToolTimeoutMs = 30000
 
 function hostFindsAnEntryAt(path FilePath) returns bool
-	let arguments = StringArray.create(0)
+	var arguments = StringArray.create(0)
 	arguments.push("-e")
-	arguments.push(path.toString())
-
-	let result = try Subprocess.run(Executable.name("test"), arguments: arguments, deadline: WaitDeadline.within(testToolTimeoutMs)) otherwise panic("the host's existence test could not run")
-
+	arguments.push("{path}")
+	let result = try MxSubprocess.run(MxExecutable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(testToolTimeoutMs)) otherwise panic("the host's existence test could not run")
 	if result.succeeded() 'found'
 		return true
 	end 'found'
-
 	if result.exitCode() != 1 'neither'
 		panic("the host's existence test answered {result.exitCode()}, neither found nor absent")
 	end 'neither'
-
 	return false
 end 'hostFindsAnEntryAt'
 
@@ -713,29 +651,21 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_delete_other_case_3f7a")
 	let file = base.join("entry.txt")
 	let otherCase = base.join("ENTRY.TXT")
-
 	if not Directory.create(base) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(file, content: "x") otherwise return 2
-
 	let foldsCase = hostFindsAnEntryAt(otherCase)
 	let expected = DirectoryDeleteError.deleteFailed if foldsCase else DirectoryDeleteError.notFound
 	var answeredAsExpected = false
-
 	try Directory.delete(otherCase) otherwise (refusal) 'refused'
 		answeredAsExpected = refusal == expected
 	end 'refused'
-
 	let survived = File.exists(file)
-
 	try File.delete(file) otherwise return 3
 	try Directory.delete(base) otherwise return 4
-
 	print("the answer is the file system's {answeredAsExpected}\n")
 	print("the file stays {survived}\n")
-
 	return 0
 end 'main'
 ```
@@ -754,25 +684,19 @@ below makes its own directories and takes them away again on its passing path.
 function main() returns ExitCode
 	let base = FilePath from "test_remove_tree_nested_9c4e"
 	let deep = base.join("a").join("b")
-
 	if not Directory.create(deep) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
 	try File.writeText(base.join("a").join("mid.txt"), content: "x") otherwise return 3
 	try File.writeText(deep.join("leaf.txt"), content: "x") otherwise return 4
-
 	let unremoved = Directory.removeTree(base)
-
 	if not unremoved.isEmpty() 'reportedAFailure'
 		return 5
 	end 'reportedAFailure'
-
 	if Directory.exists(base) 'stillThere'
 		return 6
 	end 'stillThere'
-
 	return 42
 end 'main'
 ```
@@ -785,17 +709,13 @@ end 'main'
 function main() returns ExitCode
 	let file = FilePath from "test_remove_tree_file_1b3d.txt"
 	try File.writeText(file, content: "x") otherwise return 1
-
 	let unremoved = Directory.removeTree(file)
-
 	if not unremoved.isEmpty() 'reportedAFailure'
 		return 2
 	end 'reportedAFailure'
-
 	if File.exists(file) 'stillThere'
 		return 3
 	end 'stillThere'
-
 	return 42
 end 'main'
 ```
@@ -807,15 +727,12 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let missing = FilePath from "test_remove_tree_absent_6d02"
-
 	if Directory.exists(missing) or File.exists(missing) 'somethingIsThere'
 		return 1
 	end 'somethingIsThere'
-
 	if not Directory.removeTree(missing).isEmpty() 'reportedAFailure'
 		return 2
 	end 'reportedAFailure'
-
 	return 42
 end 'main'
 ```
@@ -828,32 +745,23 @@ end 'main'
 function main() returns ExitCode
 	let base = FilePath from "test_remove_contents_c8f1"
 	let nested = base.join("sub")
-
 	if not Directory.create(nested) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
 	try File.writeText(nested.join("leaf.txt"), content: "x") otherwise return 3
-
 	let unremoved = Directory.removeContents(base)
-
 	if not unremoved.isEmpty() 'reportedAFailure'
 		return 4
 	end 'reportedAFailure'
-
 	if not Directory.exists(base) 'directoryWentToo'
 		return 5
 	end 'directoryWentToo'
-
 	let left = try Directory.list(base) otherwise return 6
-
 	if not left.isEmpty() 'somethingStays'
 		return 7
 	end 'somethingStays'
-
 	try Directory.delete(base) otherwise return 8
-
 	return 42
 end 'main'
 ```
@@ -869,25 +777,19 @@ hold nothing open, so the wait has nothing to wait for and each answers what its
 function main() returns ExitCode
 	let base = FilePath from "test_remove_tree_waiting_nested_4b8e"
 	let deep = base.join("a").join("b")
-
 	if not Directory.create(deep) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
 	try File.writeText(base.join("a").join("mid.txt"), content: "x") otherwise return 3
 	try File.writeText(deep.join("leaf.txt"), content: "x") otherwise return 4
-
 	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(60000))
-
 	if not unremoved.isEmpty() 'reportedAFailure'
 		return 5
 	end 'reportedAFailure'
-
 	if Directory.exists(base) 'stillThere'
 		return 6
 	end 'stillThere'
-
 	return 42
 end 'main'
 ```
@@ -899,15 +801,12 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let missing = FilePath from "test_remove_tree_waiting_absent_7e15"
-
 	if Directory.exists(missing) or File.exists(missing) 'somethingIsThere'
 		return 1
 	end 'somethingIsThere'
-
 	if not Directory.removeTree(missing, waitForBusy: WaitDeadline.within(60000)).isEmpty() 'reportedAFailure'
 		return 2
 	end 'reportedAFailure'
-
 	return 42
 end 'main'
 ```
@@ -920,32 +819,23 @@ end 'main'
 function main() returns ExitCode
 	let base = FilePath from "test_remove_contents_waiting_d3a6"
 	let nested = base.join("sub")
-
 	if not Directory.create(nested) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
 	try File.writeText(nested.join("leaf.txt"), content: "x") otherwise return 3
-
 	let unremoved = Directory.removeContents(base, waitForBusy: WaitDeadline.within(60000))
-
 	if not unremoved.isEmpty() 'reportedAFailure'
 		return 4
 	end 'reportedAFailure'
-
 	if not Directory.exists(base) 'directoryWentToo'
 		return 5
 	end 'directoryWentToo'
-
 	let left = try Directory.list(base) otherwise return 6
-
 	if not left.isEmpty() 'somethingStays'
 		return 7
 	end 'somethingStays'
-
 	try Directory.delete(base) otherwise return 8
-
 	return 42
 end 'main'
 ```
@@ -961,24 +851,21 @@ never entered. The link is a junction on Windows and a symbolic link elsewhere.
 let linkToolTimeoutMs = 30000
 
 function plantDirectoryLink(link FilePath, target FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push("/c")
-	arguments.push("mklink")
-	arguments.push("/J")
-	arguments.push(link.toString())
-	arguments.push(target.toString())
-	let tool = "cmd"
+		arguments.push("/c")
+		arguments.push("mklink")
+		arguments.push("/J")
+		arguments.push("{link}")
+		arguments.push("{target}")
+		let tool = "cmd"
 	#else
-	arguments.push("-s")
-	arguments.push(target.toString())
-	arguments.push(link.toString())
-	let tool = "ln"
+		arguments.push("-s")
+		arguments.push("{target}")
+		arguments.push("{link}")
+		let tool = "ln"
 	#endif
-
-	let result = try Subprocess.run(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(linkToolTimeoutMs)) otherwise return false
-
+	let result = try MxSubprocess.run(MxExecutable.name(tool), arguments: arguments, deadline: MxWaitDeadline.within(linkToolTimeoutMs)) otherwise return false
 	return result.succeeded()
 end 'plantDirectoryLink'
 
@@ -986,34 +873,25 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_link_base_2f7a")
 	let target = Directory.currentPath().join("test_remove_tree_link_target_2f7a")
 	let kept = target.join("kept.txt")
-
 	if not Directory.create(base) or not Directory.create(target) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(kept, content: "kept") otherwise return 2
-
 	if not plantDirectoryLink(base.join("link"), target: target) 'couldNotLink'
 		return 3
 	end 'couldNotLink'
-
 	let unremoved = Directory.removeTree(base)
-
 	if not unremoved.isEmpty() 'reportedAFailure'
 		return 4
 	end 'reportedAFailure'
-
 	if Directory.exists(base) 'stillThere'
 		return 5
 	end 'stillThere'
-
 	if not File.exists(kept) 'followedTheLink'
 		return 6
 	end 'followedTheLink'
-
 	try File.delete(kept) otherwise return 7
 	try Directory.delete(target) otherwise return 8
-
 	return 42
 end 'main'
 ```
@@ -1022,6 +900,7 @@ end 'main'
 ```
 
 <!-- test: remove-tree-reports-what-it-cannot-remove -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: wasm32-wasi -->
 A directory the process may not list cannot be emptied. `removeTree` reports it, removes what it can around it,
 and leaves the directories above it standing. The case denies itself the listing (a deny entry for Everyone on
@@ -1034,142 +913,119 @@ elsewhere) explains.
 let accessToolTimeoutMs = 30000
 
 #if os(Windows)
-let listerRefusedExit = 5
+	let listerRefusedExit = 5
 #else
-let listerRefusedExit = 1
+	let listerRefusedExit = 1
 #endif
 
 function runAccessTool(tool String, arguments StringArray) returns bool
-	let result = try Subprocess.run(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise return false
-
+	let result = try MxSubprocess.run(MxExecutable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise return false
 	return result.succeeded()
 end 'runAccessTool'
 
 function hostRefusesListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push("-NoProfile")
-	arguments.push("-Command")
-	arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.toString()}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
-	let result = try Subprocess.run(Executable.name("powershell"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		arguments.push("-NoProfile")
+		arguments.push("-Command")
+		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
+		let result = try MxSubprocess.run(MxExecutable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#else
-	arguments.push("-r")
-	arguments.push(directory.toString())
-	let result = try Subprocess.run(Executable.name("test"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		arguments.push("-r")
+		arguments.push("{directory}")
+		let result = try MxSubprocess.run(MxExecutable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#endif
-
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-
 	if result.exitCode() != listerRefusedExit 'unanswered'
 		panic("the host's lister answered {result.exitCode()}, neither listing nor refusing")
 	end 'unanswered'
-
 	return true
 end 'hostRefusesListing'
 
 function tokenBypassesDenial() returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push("/priv")
-	arguments.push("/fo")
-	arguments.push("csv")
-	arguments.push("/nh")
-	let result = try Subprocess.run(Executable.name("whoami"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
-
-	return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
+		arguments.push("/priv")
+		arguments.push("/fo")
+		arguments.push("csv")
+		arguments.push("/nh")
+		let result = try MxSubprocess.run(MxExecutable.name("whoami"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
-	arguments.push("-u")
-	let result = try Subprocess.run(Executable.name("id"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
-
-	return result.succeeded() and result.stdout.trim() == "0"
+		arguments.push("-u")
+		let result = try MxSubprocess.run(MxExecutable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		return result.succeeded() and result.stdout.trim() == "0"
 	#endif
 end 'tokenBypassesDenial'
 
 function denyListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push(directory.toString())
-	arguments.push("/deny")
-	arguments.push("*S-1-1-0:(RD)")
-	return runAccessTool("icacls", arguments: arguments)
+		arguments.push("{directory}")
+		arguments.push("/deny")
+		arguments.push("*S-1-1-0:(RD)")
+		return runAccessTool("icacls", arguments: arguments)
 	#else
-	arguments.push("000")
-	arguments.push(directory.toString())
-	return runAccessTool("chmod", arguments: arguments)
+		arguments.push("000")
+		arguments.push("{directory}")
+		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'denyListing'
 
 function restoreListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push(directory.toString())
-	arguments.push("/remove:d")
-	arguments.push("*S-1-1-0")
-	return runAccessTool("icacls", arguments: arguments)
+		arguments.push("{directory}")
+		arguments.push("/remove:d")
+		arguments.push("*S-1-1-0")
+		return runAccessTool("icacls", arguments: arguments)
 	#else
-	arguments.push("755")
-	arguments.push(directory.toString())
-	return runAccessTool("chmod", arguments: arguments)
+		arguments.push("755")
+		arguments.push("{directory}")
+		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'restoreListing'
 
 function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_refused_e5a9")
 	let locked = base.join("locked")
-
 	if not Directory.create(locked) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(base.join("loose.txt"), content: "x") otherwise return 2
 	try File.writeText(locked.join("held.txt"), content: "x") otherwise return 3
-
 	if not denyListing(locked) 'denied'
 		return 4
 	end 'denied'
-
 	let hostRefuses = hostRefusesListing(locked)
 	let unremoved = Directory.removeTree(base)
 	var reportedLocked = false
-
 	for stuck in unremoved 'eachStuck'
 		reportedLocked = reportedLocked or stuck.filename() == "locked"
 	end 'eachStuck'
-
 	let looseGone = not File.exists(base.join("loose.txt"))
 	let baseStands = Directory.exists(base)
 	let expectedUnremoved = 1 if hostRefuses else 0
 	let matches = unremoved.count() == expectedUnremoved and reportedLocked == hostRefuses and looseGone and baseStands == hostRefuses
-
 	let denialExplained = hostRefuses or tokenBypassesDenial()
-
 	print("removeTree reported what the host refused {matches}\n")
 	print("a denial that did not bind is a privileged token's {denialExplained}\n")
-
 	if not matches 'disagreed'
 		print("the host refuses listing {hostRefuses}, unremoved {unremoved.count()}, locked reported {reportedLocked}, loose.txt gone {looseGone}, base stands {baseStands}\n")
 	end 'disagreed'
-
 	if Directory.exists(locked) 'stillDenied'
 		if not restoreListing(locked) 'restored'
 			return 5
 		end 'restored'
 	end 'stillDenied'
-
 	if not Directory.removeTree(base).isEmpty() 'stillStuck'
 		return 6
 	end 'stillStuck'
-
 	if Directory.exists(base) 'stillThere'
 		return 7
 	end 'stillThere'
-
 	return 0
 end 'main'
 ```
@@ -1182,6 +1038,7 @@ a denial that did not bind is a privileged token's true
 ```
 
 <!-- test: remove-tree-waiting-for-busy-reports-a-refusal-of-another-class-at-once -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: wasm32-wasi -->
 Only a file refused as busy is waited for. A directory the process may not list stays for another reason, so a call
 given a minute to wait reports it and returns without spending the minute: the case fails if the call takes half of
@@ -1190,153 +1047,130 @@ whether the denial binds this process, then restores access and removes what it 
 must be one the process's own token explains.
 ```maxon
 let accessToolTimeoutMs = 30000
+
 let waitForBusyMs = 60000
 
 #if os(Windows)
-let listerRefusedExit = 5
+	let listerRefusedExit = 5
 #else
-let listerRefusedExit = 1
+	let listerRefusedExit = 1
 #endif
 
 function runAccessTool(tool String, arguments StringArray) returns bool
-	let result = try Subprocess.run(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise return false
-
+	let result = try MxSubprocess.run(MxExecutable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise return false
 	return result.succeeded()
 end 'runAccessTool'
 
 function hostRefusesListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push("-NoProfile")
-	arguments.push("-Command")
-	arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.toString()}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
-	let result = try Subprocess.run(Executable.name("powershell"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		arguments.push("-NoProfile")
+		arguments.push("-Command")
+		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
+		let result = try MxSubprocess.run(MxExecutable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#else
-	arguments.push("-r")
-	arguments.push(directory.toString())
-	let result = try Subprocess.run(Executable.name("test"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		arguments.push("-r")
+		arguments.push("{directory}")
+		let result = try MxSubprocess.run(MxExecutable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
 	#endif
-
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-
 	if result.exitCode() != listerRefusedExit 'unanswered'
 		panic("the host's lister answered {result.exitCode()}, neither listing nor refusing")
 	end 'unanswered'
-
 	return true
 end 'hostRefusesListing'
 
 function tokenBypassesDenial() returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push("/priv")
-	arguments.push("/fo")
-	arguments.push("csv")
-	arguments.push("/nh")
-	let result = try Subprocess.run(Executable.name("whoami"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
-
-	return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
+		arguments.push("/priv")
+		arguments.push("/fo")
+		arguments.push("csv")
+		arguments.push("/nh")
+		let result = try MxSubprocess.run(MxExecutable.name("whoami"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
-	arguments.push("-u")
-	let result = try Subprocess.run(Executable.name("id"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
-
-	return result.succeeded() and result.stdout.trim() == "0"
+		arguments.push("-u")
+		let result = try MxSubprocess.run(MxExecutable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		return result.succeeded() and result.stdout.trim() == "0"
 	#endif
 end 'tokenBypassesDenial'
 
 function denyListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push(directory.toString())
-	arguments.push("/deny")
-	arguments.push("*S-1-1-0:(RD)")
-	return runAccessTool("icacls", arguments: arguments)
+		arguments.push("{directory}")
+		arguments.push("/deny")
+		arguments.push("*S-1-1-0:(RD)")
+		return runAccessTool("icacls", arguments: arguments)
 	#else
-	arguments.push("000")
-	arguments.push(directory.toString())
-	return runAccessTool("chmod", arguments: arguments)
+		arguments.push("000")
+		arguments.push("{directory}")
+		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'denyListing'
 
 function restoreListing(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-
+	var arguments = StringArray.create(0)
 	#if os(Windows)
-	arguments.push(directory.toString())
-	arguments.push("/remove:d")
-	arguments.push("*S-1-1-0")
-	return runAccessTool("icacls", arguments: arguments)
+		arguments.push("{directory}")
+		arguments.push("/remove:d")
+		arguments.push("*S-1-1-0")
+		return runAccessTool("icacls", arguments: arguments)
 	#else
-	arguments.push("755")
-	arguments.push(directory.toString())
-	return runAccessTool("chmod", arguments: arguments)
+		arguments.push("755")
+		arguments.push("{directory}")
+		return runAccessTool("chmod", arguments: arguments)
 	#endif
 end 'restoreListing'
 
 function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_waiting_refused_5c3f")
 	let locked = base.join("locked")
-
 	if not Directory.create(locked) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(base.join("loose.txt"), content: "x") otherwise return 2
 	try File.writeText(locked.join("held.txt"), content: "x") otherwise return 3
-
 	if not denyListing(locked) 'denied'
 		return 4
 	end 'denied'
-
 	let hostRefuses = hostRefusesListing(locked)
 	let started = Clock.nowMs()
 	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
 	let tookMs = Clock.elapsedMs(started)
 	var reportedLocked = false
-
 	for stuck in unremoved 'eachStuck'
 		reportedLocked = reportedLocked or stuck.filename() == "locked"
 	end 'eachStuck'
-
 	let looseGone = not File.exists(base.join("loose.txt"))
 	let baseStands = Directory.exists(base)
 	let expectedUnremoved = 1 if hostRefuses else 0
 	let matches = unremoved.count() == expectedUnremoved and reportedLocked == hostRefuses and looseGone and baseStands == hostRefuses
 	let answeredAtOnce = tookMs < waitForBusyMs / 2
-
 	let denialExplained = hostRefuses or tokenBypassesDenial()
-
 	print("removeTree reported what the host refused {matches}\n")
 	print("it answered without spending the wait {answeredAtOnce}\n")
 	print("a denial that did not bind is a privileged token's {denialExplained}\n")
-
 	if not matches 'disagreed'
 		print("the host refuses listing {hostRefuses}, unremoved {unremoved.count()}, locked reported {reportedLocked}, loose.txt gone {looseGone}, base stands {baseStands}\n")
 	end 'disagreed'
-
 	if not answeredAtOnce 'waited'
 		print("removeTree took {tookMs} ms of a {waitForBusyMs} ms wait\n")
 	end 'waited'
-
 	if Directory.exists(locked) 'stillDenied'
 		if not restoreListing(locked) 'restored'
 			return 5
 		end 'restored'
 	end 'stillDenied'
-
 	if not Directory.removeTree(base).isEmpty() 'stillStuck'
 		return 6
 	end 'stillStuck'
-
 	if Directory.exists(base) 'stillThere'
 		return 7
 	end 'stillThere'
-
 	return 0
 end 'main'
 ```
@@ -1353,6 +1187,7 @@ A file another process holds open without sharing its deletion is waited for unt
 passes; the two cases below hold one with a PowerShell child that opens it sharing reads only.
 
 <!-- test: remove-tree-waiting-for-busy-waits-for-a-file-held-without-delete-sharing -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 The child announces once it holds the file and lets go of it after a fixed hold. A one-pass call made at once
 reports exactly the held file, which shows the file is busy and that the one-pass call does not wait; the waiting
@@ -1361,24 +1196,25 @@ file included. Only Windows refuses to delete a file that is held open: a POSIX 
 is busy there, and wasm32-wasi starts no child process.
 ```maxon
 let holdMs = 1500
+
 let waitForBusyMs = 60000
+
 let holderEndMs = 30000
+
 let holderAnnouncement = "holding"
 
 function holderArguments(file FilePath) returns StringArray
-	let arguments = StringArray.create(0)
+	var arguments = StringArray.create(0)
 	arguments.push("-NoProfile")
 	arguments.push("-NonInteractive")
 	arguments.push("-Command")
-	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file.toString()}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); Start-Sleep -Milliseconds {holdMs} \} finally \{ $held.Dispose() \}")
-
+	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); Start-Sleep -Milliseconds {holdMs} \} finally \{ $held.Dispose() \}")
 	return arguments
 end 'holderArguments'
 
-function heldAnnounced(holder StreamingSubprocess) returns bool
-	let output = try holder.takeStdout() otherwise return false
+function heldAnnounced(mutates holder StreamingSubprocess) returns bool
+	var output = try holder.takeStdout() otherwise return false
 	let announcement = try output.readLine() otherwise return false
-
 	return match announcement 'announcement'
 		line(text) gives text.trim() == holderAnnouncement
 		ended gives false
@@ -1386,18 +1222,15 @@ function heldAnnounced(holder StreamingSubprocess) returns bool
 end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
-	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
-
+	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
 	return status == 0
 end 'endedCleanly'
 
 function answersOnly(unremoved FilePathArray, file FilePath) returns bool
 	var namesFile = false
-
 	for stuck in unremoved 'eachStuck'
-		namesFile = namesFile or stuck.toString() == file.toString()
+		namesFile = namesFile or "{stuck}" == "{file}"
 	end 'eachStuck'
-
 	return unremoved.count() == 1 and namesFile
 end 'answersOnly'
 
@@ -1405,14 +1238,11 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_waiting_held_9d27")
 	let held = base.join("held")
 	let file = held.join("held.txt")
-
 	if not Directory.create(held) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(file, content: "x") otherwise return 2
-
-	let holder = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: holderArguments(file)) otherwise return 3
+	var holder = try StreamingSubprocess.spawn(MxExecutable.name("powershell"), arguments: holderArguments(file)) otherwise return 3
 	let announced = heldAnnounced(holder)
 	let onePass = Directory.removeTree(base)
 	let started = Clock.nowMs()
@@ -1421,31 +1251,25 @@ function main() returns ExitCode
 	holder.closeStdin()
 	let ended = endedCleanly(holder)
 	holder.release()
-
 	let onePassReportedTheHeldFile = answersOnly(onePass, file: file)
 	let treeGone = unremoved.isEmpty() and not Directory.exists(base)
 	let waited = tookMs >= holdMs / 2
 	let answeredInside = tookMs < waitForBusyMs / 2
-
 	print("the holder announced its hold {announced}\n")
 	print("the one-pass call reported only the held file {onePassReportedTheHeldFile}\n")
 	print("the waiting call removed the whole tree {treeGone}\n")
 	print("it waited for the hold {waited}\n")
 	print("it answered far inside its deadline {answeredInside}\n")
 	print("the holder ended cleanly {ended}\n")
-
 	if not (onePassReportedTheHeldFile and treeGone and waited and answeredInside) 'disagreed'
 		print("one pass left {onePass.count()}, the waiting call left {unremoved.count()} after {tookMs} ms of a {holdMs} ms hold, base stands {Directory.exists(base)}\n")
 	end 'disagreed'
-
 	if not Directory.removeTree(base).isEmpty() 'stillStuck'
 		return 4
 	end 'stillStuck'
-
 	if Directory.exists(base) 'stillThere'
 		return 5
 	end 'stillThere'
-
 	return 0
 end 'main'
 ```
@@ -1462,6 +1286,7 @@ the holder ended cleanly true
 ```
 
 <!-- test: remove-tree-waiting-for-busy-answers-a-file-still-held-at-the-deadline -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 The child holds the file until its stdin closes, so the file is still busy when the deadline passes: the call
 answers the held file, having spent at least its deadline and not ten times it. The case then releases the child,
@@ -1469,24 +1294,25 @@ waits for it to end, and removes the tree in one pass. The lanes are Windows's a
 gives.
 ```maxon
 let waitForBusyMs = 300
+
 let longestWaitMs = waitForBusyMs * 10
+
 let holderEndMs = 30000
+
 let holderAnnouncement = "holding"
 
 function holderArguments(file FilePath) returns StringArray
-	let arguments = StringArray.create(0)
+	var arguments = StringArray.create(0)
 	arguments.push("-NoProfile")
 	arguments.push("-NonInteractive")
 	arguments.push("-Command")
-	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file.toString()}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); [void][Console]::In.ReadToEnd() \} finally \{ $held.Dispose() \}")
-
+	arguments.push("$ErrorActionPreference = 'Stop'; $held = [System.IO.File]::Open('{file}', 'Open', 'Read', 'Read'); try \{ [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); [void][Console]::In.ReadToEnd() \} finally \{ $held.Dispose() \}")
 	return arguments
 end 'holderArguments'
 
-function heldAnnounced(holder StreamingSubprocess) returns bool
-	let output = try holder.takeStdout() otherwise return false
+function heldAnnounced(mutates holder StreamingSubprocess) returns bool
+	var output = try holder.takeStdout() otherwise return false
 	let announcement = try output.readLine() otherwise return false
-
 	return match announcement 'announcement'
 		line(text) gives text.trim() == holderAnnouncement
 		ended gives false
@@ -1494,18 +1320,15 @@ function heldAnnounced(holder StreamingSubprocess) returns bool
 end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
-	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
-
+	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
 	return status == 0
 end 'endedCleanly'
 
 function answersOnly(unremoved FilePathArray, file FilePath) returns bool
 	var namesFile = false
-
 	for stuck in unremoved 'eachStuck'
-		namesFile = namesFile or stuck.toString() == file.toString()
+		namesFile = namesFile or "{stuck}" == "{file}"
 	end 'eachStuck'
-
 	return unremoved.count() == 1 and namesFile
 end 'answersOnly'
 
@@ -1513,14 +1336,11 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_waiting_deadline_e61a")
 	let held = base.join("held")
 	let file = held.join("held.txt")
-
 	if not Directory.create(held) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	try File.writeText(file, content: "x") otherwise return 2
-
-	let holder = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: holderArguments(file)) otherwise return 3
+	var holder = try StreamingSubprocess.spawn(MxExecutable.name("powershell"), arguments: holderArguments(file)) otherwise return 3
 	let announced = heldAnnounced(holder)
 	let started = Clock.nowMs()
 	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
@@ -1528,29 +1348,23 @@ function main() returns ExitCode
 	holder.closeStdin()
 	let ended = endedCleanly(holder)
 	holder.release()
-
 	let answeredTheHeldFile = answersOnly(unremoved, file: file)
 	let waitedOut = tookMs >= waitForBusyMs
 	let gaveUpSoon = tookMs < longestWaitMs
-
 	print("the holder announced its hold {announced}\n")
 	print("the waiting call answered only the held file {answeredTheHeldFile}\n")
 	print("it waited out its deadline {waitedOut}\n")
 	print("it gave up soon after the deadline {gaveUpSoon}\n")
 	print("the holder ended once released {ended}\n")
-
 	if not (answeredTheHeldFile and waitedOut and gaveUpSoon) 'disagreed'
 		print("the waiting call left {unremoved.count()} after {tookMs} ms of a {waitForBusyMs} ms deadline\n")
 	end 'disagreed'
-
 	if not Directory.removeTree(base).isEmpty() 'stillStuck'
 		return 4
 	end 'stillStuck'
-
 	if Directory.exists(base) 'stillThere'
 		return 5
 	end 'stillThere'
-
 	return 0
 end 'main'
 ```
@@ -1575,52 +1389,43 @@ denial binds this process, then restores access and removes what it made. A deni
 let accessToolTimeoutMs = 30000
 
 function runAccessTool(tool String, arguments StringArray) returns bool
-	let result = try Subprocess.run(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise return false
-
+	let result = try MxSubprocess.run(MxExecutable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise return false
 	return result.succeeded()
 end 'runAccessTool'
 
 function plantLink(link FilePath, target FilePath) returns bool
-	let arguments = StringArray.create(0)
+	var arguments = StringArray.create(0)
 	arguments.push("-s")
-	arguments.push(target.toString())
-	arguments.push(link.toString())
-
+	arguments.push("{target}")
+	arguments.push("{link}")
 	return runAccessTool("ln", arguments: arguments)
 end 'plantLink'
 
 function setMode(mode String, directory FilePath) returns bool
-	let arguments = StringArray.create(0)
-	arguments.push(mode)
-	arguments.push(directory.toString())
-
+	var arguments = StringArray.create(0)
+	arguments.push(mode.clone())
+	arguments.push("{directory}")
 	return runAccessTool("chmod", arguments: arguments)
 end 'setMode'
 
 function hostRefusesWriting(directory FilePath) returns bool
-	let arguments = StringArray.create(0)
+	var arguments = StringArray.create(0)
 	arguments.push("-w")
-	arguments.push(directory.toString())
-
-	let result = try Subprocess.run(Executable.name("test"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's access test did not run")
-
+	arguments.push("{directory}")
+	let result = try MxSubprocess.run(MxExecutable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's access test did not run")
 	if result.succeeded() 'writable'
 		return false
 	end 'writable'
-
 	if result.exitCode() != 1 'unanswered'
 		panic("the host's access test answered {result.exitCode()}, neither writable nor refusing")
 	end 'unanswered'
-
 	return true
 end 'hostRefusesWriting'
 
 function isRoot() returns bool
-	let arguments = StringArray.create(0)
+	var arguments = StringArray.create(0)
 	arguments.push("-u")
-
-	let result = try Subprocess.run(Executable.name("id"), arguments: arguments, deadline: WaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's identity report did not run")
-
+	let result = try MxSubprocess.run(MxExecutable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's identity report did not run")
 	return result.succeeded() and result.stdout.trim() == "0"
 end 'isRoot'
 
@@ -1628,53 +1433,40 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_dangling_link_b41c")
 	let held = base.join("held")
 	let link = held.join("dangling")
-
 	if not Directory.create(held) 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
-
 	if not plantLink(link, target: base.join("nothing-here")) 'couldNotLink'
 		return 2
 	end 'couldNotLink'
-
 	if not setMode("555", directory: held) 'denied'
 		return 3
 	end 'denied'
-
 	let hostRefuses = hostRefusesWriting(held)
 	let unremoved = Directory.removeTree(base)
 	var reportedTheLink = false
-
 	for stuck in unremoved 'eachStuck'
-		reportedTheLink = reportedTheLink or stuck.toString() == link.toString()
+		reportedTheLink = reportedTheLink or "{stuck}" == "{link}"
 	end 'eachStuck'
-
 	let expectedUnremoved = 1 if hostRefuses else 0
 	let matches = unremoved.count() == expectedUnremoved and reportedTheLink == hostRefuses and Directory.exists(base) == hostRefuses
-
 	let denialExplained = hostRefuses or isRoot()
-
 	print("removeTree reported what the host refused {matches}\n")
 	print("a denial that did not bind is uid 0's {denialExplained}\n")
-
 	if not matches 'disagreed'
 		print("the host refuses writing {hostRefuses}, unremoved {unremoved.count()}, link reported {reportedTheLink}\n")
 	end 'disagreed'
-
 	if Directory.exists(held) 'stillDenied'
 		if not setMode("755", directory: held) 'restored'
 			return 4
 		end 'restored'
 	end 'stillDenied'
-
 	if not Directory.removeTree(base).isEmpty() 'stillStuck'
 		return 5
 	end 'stillStuck'
-
 	if Directory.exists(base) 'stillThere'
 		return 6
 	end 'stillThere'
-
 	return 0
 end 'main'
 ```
@@ -1694,20 +1486,16 @@ function main() returns ExitCode
 	let here = try FilePath.from(".") otherwise return 2
 	let madePrefix = here.join("directory-nul-made")
 	let listedPrefix = here.join("directory-nul-listed")
-
 	print("create {Directory.create(here.join("directory-nul-made\0x"))}\n")
 	print("prefix created {Directory.exists(madePrefix)}\n")
-
 	if not Directory.create(listedPrefix) 'setup'
 		return 3
 	end 'setup'
-
 	if let entries = try Directory.list(here.join("directory-nul-listed\0x")) 'listed'
 		print("list answered {entries.count()} entries\n")
 	end 'listed' else (e) 'listRefused'
 		print("list refused {e.name}\n")
 	end 'listRefused'
-
 	try Directory.delete(madePrefix) otherwise ignore
 	try Directory.delete(listedPrefix) otherwise ignore
 	return 0
@@ -1736,47 +1524,36 @@ function main() returns ExitCode
 	let rootName = "long-path-root"
 	let root = Directory.currentPath().join(rootName)
 	var deep = Directory.currentPath().join(rootName)
-
 	for i in 0 upto 12 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
-
 	print("past the limit {deep.toString().byteLength() > 260}\n")
 	print("create {Directory.create(deep)}\n")
 	print("exists {Directory.exists(deep)}\n")
-
 	let file = deep.join("file.txt")
-
 	try File.writeText(file, content: "hello") otherwise (e) 'noWrite'
 		print("write refused {e.name}\n")
 		return 4
 	end 'noWrite'
-
 	let text = try File.readText(file) otherwise return 5
 	print("read {text}\n")
 	print("file exists {File.exists(file)}\n")
-
 	let detour = deep.join("detour")
 	print("detour {Directory.create(detour)}\n")
-
 	let sep = FilePath.separator()
-	let detoured = try FilePath.from("{deep.toString()}{sep}.{sep}detour{sep}..{sep}{sep}file.txt") otherwise return 6
+	let detoured = try FilePath.from("{deep}{sep}.{sep}detour{sep}..{sep}{sep}file.txt") otherwise return 6
 	let again = try File.readText(detoured) otherwise return 7
 	print("detoured read {again}\n")
-
 	let listed = try Directory.list(deep) otherwise return 8
 	print("listed {listed.count()}\n")
-
 	let renamed = deep.join("renamed.txt")
 	try File.rename(file, to: renamed) otherwise return 9
 	let info = try File.info(renamed) otherwise return 10
 	print("size {info.size}\n")
 	print("old exists {File.exists(file)}\n")
-
 	try File.delete(renamed) otherwise return 11
 	print("unremoved {Directory.removeTree(root).count()}\n")
 	print("root exists {Directory.exists(root)}\n")
-
 	return 0
 end 'main'
 ```
@@ -1805,32 +1582,24 @@ function main() returns ExitCode
 	let rootName = "long-relative-root"
 	let root = try FilePath.from(rootName) otherwise return 2
 	var deep = root.join("a-fairly-long-directory-segment-number-first")
-
 	for i in 0 upto 11 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
-
 	print("past the limit {deep.toString().byteLength() > 260}\n")
 	print("create {Directory.create(deep)}\n")
-
 	let file = deep.join("file.txt")
-
 	try File.writeText(file, content: "hello") otherwise (e) 'noWrite'
 		print("write refused {e.name}\n")
 		return 4
 	end 'noWrite'
-
 	let text = try File.readText(file) otherwise return 5
 	print("read {text}\n")
 	print("file exists {File.exists(file)}\n")
 	print("directory exists {Directory.exists(deep)}\n")
-
 	let info = try File.info(file) otherwise return 6
 	print("size {info.size}\n")
-
 	try File.delete(file) otherwise return 7
 	print("unremoved {Directory.removeTree(root).count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1855,12 +1624,10 @@ legacy limit and once past it. Each spelling names the entry its plain form name
 let rootName = "long-spelling-root"
 
 function layout(root FilePath, segments Count) returns FilePath
-	var deep = root
-
+	var deep = root.clone()
 	for i in 0 upto segments 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
-
 	return deep
 end 'layout'
 
@@ -1874,28 +1641,23 @@ end 'readOrNone'
 
 function listedCount(dir FilePath) returns Count
 	let entries = try Directory.list(dir) otherwise return 0
-
 	return entries.count()
 end 'listedCount'
 
 function probe(label String, dir FilePath) returns bool
 	let sep = FilePath.separator()
-	let text = dir.toString()
+	let text = "{dir}"
 	let forward = text.replace(sep, with: "/")
-
 	print("{label} past the limit {text.byteLength() > 260}\n")
 	print("{label} create {Directory.create(dir)}\n")
 	print("{label} detour {Directory.create(dir.join("detour"))}\n")
-
 	try File.writeText(dir.join("file.txt"), content: "hello") otherwise return false
-
 	let mixed = spell("{text}/file.txt")
 	let everySlash = spell("{forward}/file.txt")
 	let doubled = spell("{text}{sep}{sep}file.txt")
 	let dotted = spell("{text}{sep}.{sep}file.txt")
 	let detoured = spell("{text}{sep}detour{sep}..{sep}file.txt")
 	let closed = spell("{text}{sep}")
-
 	print("{label} mixed {readOrNone(mixed)}\n")
 	print("{label} every slash {readOrNone(everySlash)}\n")
 	print("{label} doubled {readOrNone(doubled)}\n")
@@ -1904,23 +1666,18 @@ function probe(label String, dir FilePath) returns bool
 	print("{label} closed exists {Directory.exists(closed)}\n")
 	print("{label} closed is a directory {Directory.isDirectory(closed)}\n")
 	print("{label} closed lists {listedCount(closed)}\n")
-
 	return true
 end 'probe'
 
 function main() returns ExitCode
 	let root = Directory.currentPath().join(rootName)
-
 	if not probe("short", dir: layout(root, segments: 1)) 'short'
 		return 4
 	end 'short'
-
 	if not probe("long", dir: layout(root, segments: 12)) 'long'
 		return 5
 	end 'long'
-
 	print("unremoved {Directory.removeTree(root).count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1960,15 +1717,14 @@ would without them, and the longer spelling must name it too. The POSIX lanes ke
 carry no such rule, hence the marker.
 ```maxon
 let rootName = "long-dotted-root"
+
 let leafName = "leaf-segment"
 
 function layout(root FilePath, segments Count) returns FilePath
-	var deep = root
-
+	var deep = root.clone()
 	for i in 0 upto segments 'segments'
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
-
 	return deep
 end 'layout'
 
@@ -1983,41 +1739,32 @@ end 'readOrNone'
 function probe(label String, parent FilePath) returns bool
 	let sep = FilePath.separator()
 	let dir = parent.join(leafName)
-	let text = dir.toString()
-
+	let text = "{dir}"
 	print("{label} past the limit {text.byteLength() > 260}\n")
 	print("{label} create {Directory.create(dir)}\n")
-
 	try File.writeText(dir.join("file.txt"), content: "hello") otherwise return false
-
 	let dottedDirectory = spell("{text}.")
 	let spacedDirectory = spell("{text} ")
 	let dottedFile = spell("{text}{sep}file.txt.")
 	let spacedFile = spell("{text}{sep}file.txt ")
-	let dottedSegment = spell("{parent.toString()}{sep}{leafName}.{sep}file.txt")
-
+	let dottedSegment = spell("{parent}{sep}{leafName}.{sep}file.txt")
 	print("{label} directory with a trailing dot {Directory.exists(dottedDirectory)}\n")
 	print("{label} directory with a trailing space {Directory.exists(spacedDirectory)}\n")
 	print("{label} file with a trailing dot {readOrNone(dottedFile)}\n")
 	print("{label} file with a trailing space {readOrNone(spacedFile)}\n")
 	print("{label} segment with a trailing dot {readOrNone(dottedSegment)}\n")
-
 	return true
 end 'probe'
 
 function main() returns ExitCode
 	let root = Directory.currentPath().join(rootName)
-
 	if not probe("short", parent: layout(root, segments: 1)) 'short'
 		return 4
 	end 'short'
-
 	if not probe("long", parent: layout(root, segments: 11)) 'long'
 		return 5
 	end 'long'
-
 	print("unremoved {Directory.removeTree(root).count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -2061,50 +1808,37 @@ end 'readOrNone'
 function probe(label String, drive String, rooted String, segments Count) returns bool
 	let sep = FilePath.separator()
 	var relativeName = rootName
-
 	for i in 0 upto segments 'segments'
 		relativeName = "{relativeName}{sep}a-fairly-long-directory-segment-number-{i}"
 	end 'segments'
-
 	let relativeDirectory = spell(relativeName)
 	let absoluteDirectory = Directory.currentPath().joinPath(relativeDirectory)
-
 	print("{label} past the limit {absoluteDirectory.toString().byteLength() > 260}\n")
 	print("{label} create {Directory.create(relativeDirectory)}\n")
-
 	try File.writeText(relativeDirectory.join("file.txt"), content: "hello") otherwise return false
-
 	let driveRelative = spell("{drive}:{relativeName}{sep}file.txt")
 	let rootedFile = spell("{rooted}{sep}{relativeName}{sep}file.txt")
-
 	print("{label} relative {readOrNone(relativeDirectory.join("file.txt"))}\n")
 	print("{label} drive relative {readOrNone(driveRelative)}\n")
 	print("{label} rooted {readOrNone(rootedFile)}\n")
 	print("{label} absolute {readOrNone(absoluteDirectory.join("file.txt"))}\n")
-
 	return true
 end 'probe'
 
 function main() returns ExitCode
-	let parts = Directory.currentPath().toString().split(":")
-
+	let parts = "{Directory.currentPath()}".split(":")
 	if parts.count() != 2 'notDriveRooted'
 		return 3
 	end 'notDriveRooted'
-
-	let drive = try parts.get(0) otherwise return 3
-	let rooted = try parts.get(1) otherwise return 3
-
+	let drive = parts.get(0)
+	let rooted = parts.get(1)
 	if not probe("short", drive: drive, rooted: rooted, segments: 1) 'short'
 		return 4
 	end 'short'
-
 	if not probe("long", drive: drive, rooted: rooted, segments: 12) 'long'
 		return 5
 	end 'long'
-
 	print("unremoved {Directory.removeTree(spell(rootName)).count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -2136,16 +1870,16 @@ read through its absolute and its relative spelling, whatever the working direct
 typealias Units = int(0 to 100000)
 
 let PaddedUnits = 226
+
 let FirstFinal = 8
+
 let LastFinal = 50
 
 function repeated(piece String, count Units) returns String
 	var text = ""
-
 	for _ in 0 upto count 'each'
 		text = "{text}{piece}"
 	end 'each'
-
 	return text
 end 'repeated'
 
@@ -2155,54 +1889,42 @@ end 'readOrNone'
 
 function main() returns ExitCode
 	let working = Directory.currentPath()
-	let workingUnits = working.toString().byteLength() as Units
-
+	let workingUnits = try "{working}".byteLength() as Units otherwise panic("out of range")
 	if workingUnits > PaddedUnits - 1 'tooDeep'
 		return 3
 	end 'tooDeep'
-
 	let pad = repeated("p", count: PaddedUnits - 1 - workingUnits)
 	let absoluteBase = working.join(pad)
 	let relativeBase = try FilePath.from(pad) otherwise return 4
-
 	var created = 0 as Units
 	var found = 0 as Units
 	var readAbsolute = 0 as Units
 	var readRelative = 0 as Units
 	var tried = 0 as Units
-
 	for finalUnits in FirstFinal to LastFinal 'lengths'
 		let name = repeated("f", count: finalUnits as Units)
 		let absolute = absoluteBase.join(name)
 		let relative = relativeBase.join(name)
-
 		tried = tried + 1
-
 		if Directory.create(absolute) 'made'
 			created = created + 1
 		end 'made'
-
 		if Directory.exists(relative) and Directory.isDirectory(absolute) 'there'
 			found = found + 1
 		end 'there'
-
 		try File.writeText(absolute.join("file.txt"), content: "hello") otherwise continue
-
 		if readOrNone(absolute.join("file.txt")) == "hello" 'absoluteRead'
 			readAbsolute = readAbsolute + 1
 		end 'absoluteRead'
-
 		if readOrNone(relative.join("file.txt")) == "hello" 'relativeRead'
 			readRelative = readRelative + 1
 		end 'relativeRead'
 	end 'lengths'
-
 	print("created {created} of {tried}\n")
 	print("found {found} of {tried}\n")
 	print("read through the absolute spelling {readAbsolute} of {tried}\n")
 	print("read through the relative spelling {readRelative} of {tried}\n")
 	print("unremoved {Directory.removeTree(absoluteBase).count()}\n")
-
 	return 0
 end 'main'
 ```

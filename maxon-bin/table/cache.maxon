@@ -1,0 +1,281 @@
+// CacheWriter and CacheReader lay out and read back the values the build cache stores of a module's checked state, which the
+// functions of each module's cache_gen.maxon store field by field: each integer in the bytes its type's range takes, low byte
+// first, each flag in a byte, each run of bytes after its count, and each string as its place in a table of the entry's
+// strings, which the entry holds before the values, each string once.
+
+// cacheByteMask, cacheWord16Mask and cacheWord32Mask take the low byte, two bytes and four bytes out of a word.
+let cacheByteMask = 255 as Word64
+
+let cacheWord16Mask = 0xFFFF as Word64
+
+let cacheWord32Mask = 0xFFFFFFFF as Word64
+
+export type CacheWriter
+	var bytes as ByteArray
+	var places as StringMap with Count
+	var strings as Array with String
+
+	export static function new() returns CacheWriter
+		return CacheWriter{bytes: ByteArray.create(0), places: StringMap.new(), strings: Array.create(0)}
+	end 'new'
+
+	export function word8(mutates self, n Word64)
+		bytes.push((n and cacheByteMask) as Byte)
+	end 'word8'
+
+	export function word16(mutates self, n Word64)
+		self.wordOf(n, width: 2)
+	end 'word16'
+
+	export function word32(mutates self, n Word64)
+		self.wordOf(n, width: 4)
+	end 'word32'
+
+	export function word64(mutates self, n Word64)
+		self.wordOf(n, width: 8)
+	end 'word64'
+
+	function wordOf(mutates self, n Word64, width Count)
+		if width == 8 'eight'
+			bytes.appendWord64(n)
+		end 'eight' else if width == 4 'four'
+			bytes.appendWord32((n and cacheWord32Mask) as Word32)
+		end 'four' else if width == 2 'two'
+			bytes.appendWord16((n and cacheWord16Mask) as Word16)
+		end 'two' else 'other'
+			panic("table: a stored word of {width} bytes")
+		end 'other'
+	end 'wordOf'
+
+	export function flag(mutates self, value bool)
+		if value 'true'
+			bytes.push(1)
+		end 'true' else 'false'
+			bytes.push(0)
+		end 'false'
+	end 'flag'
+
+	// text stores a string as its place in the entry's table, which it adds the string to the first time.
+	export function text(mutates self, value String)
+		var placeSlot as Count
+		if places.find(value, slot: placeSlot) 'place'
+			let at = places.valueAt(placeSlot)
+			self.word32(at as Word64)
+		end 'place' else 'noPlace'
+			self.addText(value)
+		end 'noPlace'
+	end 'text'
+
+	function addText(mutates self, value String)
+		let at = strings.count()
+		places.insert(value.clone(), value: at)
+		strings.push(value.clone())
+		self.word32(at as Word64)
+	end 'addText'
+
+	export function run(mutates self, value ByteArray)
+		self.word64(value.count() as Word64)
+		bytes.append(value.clone())
+	end 'run'
+
+	// finish is the entry's bytes: the table of strings, each its length and its bytes, then the values.
+	export function finish(consumes self) returns ByteArray
+		var out = ByteWriter.new()
+		out.count(strings.count())
+		for i in 0 upto strings.count() 'strings'
+			out.text(strings.get(i))
+		end 'strings'
+		var held = self
+		out.bytes.append(held.bytes)
+		return out.bytes
+	end 'finish'
+end 'CacheWriter'
+
+// CacheReader reads back what a CacheWriter laid out, from an entry read as a text. A read past the end makes the reader
+// broken and gives nothing, which a reader of a cut entry checks at its end.
+export type CacheReader
+	var source as String
+	var at as Count
+	var strings as Array with String
+	export var broken as bool
+
+	export static function of(consumes source String) returns CacheReader
+		return CacheReader.from(source, start: 0)
+	end 'of'
+
+	// from reads what a CacheWriter laid out from the byte start of source on to its end, as of reads it from its first.
+	export static function from(consumes source String, start Count) returns CacheReader
+		var r = ByteReader.of(source)
+		r.skip(start)
+		let n = r.items()
+		var strings as Array with String
+		strings = Array.create(0)
+		for _ in 0 upto n 'strings'
+			strings.push(r.text())
+		end 'strings'
+		let at = r.at
+		let broken = r.broken
+		return CacheReader{source: r.takeSource(), at: at, strings: strings, broken: broken}
+	end 'from'
+
+	// block is the place of the first of count values of size bytes each, stored one after another, which it moves the
+	// reader past: a load reads each of them at its place (word8At to flagAt). Fewer bytes left than they take make the
+	// reader broken, and every read at a place still stays inside the entry.
+	export function block(mutates self, size Count, count Count) returns Count
+		let first = at
+		let bytes = try size * count otherwise 0
+		if broken or self.left() < bytes or (count > 0 and bytes == 0) 'short'
+			broken = true
+			return first
+		end 'short'
+		at = try at + bytes otherwise panic("table: a read past memory")
+		return first
+	end 'block'
+
+	// bytes reads count bytes, as one copy.
+	export function bytes(mutates self, count Count) returns ByteArray
+		if broken or self.left() < count 'short'
+			broken = true
+			return ByteArray.create(0)
+		end 'short'
+		let finish = try at + count otherwise panic("table: a read past memory")
+		let value = source.sliceBytes(at, endPos: finish)
+		at = finish
+		return value.toByteArray()
+	end 'bytes'
+
+	// word8At to word64At read the word of their width offset bytes after the place of a block, the first byte the lowest;
+	// int8At to int64At give it as the integer that has its bits, and flagAt as a flag. A place outside the entry, which
+	// only a damaged entry has, stops the compile.
+	export function word8At(place Count, offset Count) returns Word64
+		return source.byteAt(try place + offset otherwise panic("table: a read past memory")) as Word64
+	end 'word8At'
+
+	export function word16At(place Count, offset Count) returns Word64
+		return (try source.readWord16(try place + offset otherwise panic("table: a read past memory")) otherwise panic("table: a read past memory")) as Word64
+	end 'word16At'
+
+	export function word32At(place Count, offset Count) returns Word64
+		return (try source.readWord32(try place + offset otherwise panic("table: a read past memory")) otherwise panic("table: a read past memory")) as Word64
+	end 'word32At'
+
+	export function word64At(place Count, offset Count) returns Word64
+		return try source.readWord64(try place + offset otherwise panic("table: a read past memory")) otherwise panic("table: a read past memory")
+	end 'word64At'
+
+	export function int8At(place Count, offset Count) returns FullRangeInt
+		return self.word8At(place, offset: offset) as FullRangeInt
+	end 'int8At'
+
+	export function int16At(place Count, offset Count) returns FullRangeInt
+		return self.word16At(place, offset: offset) as FullRangeInt
+	end 'int16At'
+
+	export function int32At(place Count, offset Count) returns FullRangeInt
+		return self.word32At(place, offset: offset) as FullRangeInt
+	end 'int32At'
+
+	export function int64At(place Count, offset Count) returns FullRangeInt
+		return self.word64At(place, offset: offset) as FullRangeInt
+	end 'int64At'
+
+	export function flagAt(place Count, offset Count) returns bool
+		return self.word8At(place, offset: offset) != 0
+	end 'flagAt'
+
+	export function atEnd() returns bool
+		return at == source.byteLength()
+	end 'atEnd'
+
+	function left() returns Count
+		return try source.byteLength() - at otherwise 0
+	end 'left'
+
+	export function word8(mutates self) returns Word64
+		return self.wordOf(1)
+	end 'word8'
+
+	export function word16(mutates self) returns Word64
+		return self.wordOf(2)
+	end 'word16'
+
+	export function word32(mutates self) returns Word64
+		return self.wordOf(4)
+	end 'word32'
+
+	export function word64(mutates self) returns Word64
+		return self.wordOf(8)
+	end 'word64'
+
+	// int8 to int64 read a word as the integer that has its bits, which a stored signed value is.
+	export function int8(mutates self) returns FullRangeInt
+		return self.word8() as FullRangeInt
+	end 'int8'
+
+	export function int16(mutates self) returns FullRangeInt
+		return self.word16() as FullRangeInt
+	end 'int16'
+
+	export function int32(mutates self) returns FullRangeInt
+		return self.word32() as FullRangeInt
+	end 'int32'
+
+	export function int64(mutates self) returns FullRangeInt
+		return self.word64() as FullRangeInt
+	end 'int64'
+
+	function wordOf(mutates self, width Count) returns Word64
+		if broken or self.left() < width 'short'
+			broken = true
+			return 0
+		end 'short'
+		let value = self.wordAt(width)
+		at = try at + width otherwise panic("table: a read past memory")
+		return value
+	end 'wordOf'
+
+	// wordAt is the word of width bytes at the reader's place, the first the lowest, which wordOf found room for.
+	function wordAt(width Count) returns Word64
+		if width == 8 then return try source.readWord64(at) otherwise panic("table: a read past memory")
+		if width == 4 then return (try source.readWord32(at) otherwise panic("table: a read past memory")) as Word64
+		if width == 2 then return (try source.readWord16(at) otherwise panic("table: a read past memory")) as Word64
+		if width == 1 then return source.byteAt(at) as Word64
+		panic("table: a stored word of {width} bytes")
+	end 'wordAt'
+
+	// items reads the count of a list, each of whose items takes a byte at least, so that a count larger than what is left
+	// is damage: it makes the reader broken and gives none.
+	export function items(mutates self) returns Count
+		let n = self.word64() as Count
+		if n > self.left() 'damaged'
+			broken = true
+			return 0
+		end 'damaged'
+		return n
+	end 'items'
+
+	export function flag(mutates self) returns bool
+		return self.word8() != 0
+	end 'flag'
+
+	export function text(mutates self) returns String
+		let place = self.word32() as Count
+		if place >= strings.count() 'damaged'
+			broken = true
+			return ""
+		end 'damaged'
+		return strings.get(place).clone()
+	end 'text'
+
+	export function run(mutates self) returns ByteArray
+		let n = self.word64() as Count
+		if broken or self.left() < n 'short'
+			broken = true
+			return ByteArray.create(0)
+		end 'short'
+		let finish = try at + n otherwise panic("table: a read past memory")
+		let value = source.sliceBytes(at, endPos: finish)
+		at = finish
+		return value.toByteArray()
+	end 'run'
+end 'CacheReader'

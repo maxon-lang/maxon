@@ -50,6 +50,7 @@ end 'CharacterSet'
 ## Tests
 
 <!-- test: error.a-static-initialized-by-a-function-call-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ### A static initialized by a function call is refused
 
 ```maxon
@@ -88,12 +89,12 @@ type Cache
 	export var n as Count
 
 	static function sum() returns Count
-		return Cache.a.n + Cache.b.n
+		return try Cache.a.n + Cache.b.n otherwise panic("out of range")
 	end 'sum'
 end 'Cache'
 
 function main() returns ExitCode
-	return Cache.sum()
+	return try Cache.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -105,6 +106,7 @@ end 'main'
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Lookup
@@ -186,6 +188,7 @@ true false true
 ```
 
 <!-- test: error.a-static-initialized-by-a-free-function-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ### A static initialized by a free function is refused
 
 A bare call inside a type body names the free function, and a free function is a call like any other.
@@ -235,7 +238,7 @@ type Vocab
 
 	static function describe(a String, b String) returns String
 		var s = "{Vocab.indent}{a}\n"
-		s.append("{Vocab.indent}{b}\n")
+		s = "{s}{Vocab.indent}{b}\n"
 		return s
 	end 'describe'
 end 'Vocab'
@@ -267,12 +270,10 @@ type Vocab
 
 	static function mix(flag bool) returns String
 		var s = "{Vocab.first}1"
-
 		if flag 'withSecond'
-			s.append("{Vocab.second}2")
+			s = "{s}{Vocab.second}2"
 		end 'withSecond'
-
-		s.append("{Vocab.first}3")
+		s = "{s}{Vocab.first}3"
 		return s
 	end 'mix'
 end 'Vocab'
@@ -312,11 +313,10 @@ typealias Count = int(0 to u64.max)
 type Pair
 	export var a as Count
 	export var b as Count
-
 	static let origin = Pair{a: 1, b: 2}
 
-	static function get() returns immutable Pair
-		return Pair.origin
+	static function get() returns frozen with Pair
+		return freeze(Pair.origin)
 	end 'get'
 end 'Pair'
 
@@ -342,11 +342,10 @@ the box after `main` — this case is leak-gated (a missed drop, or a doubled on
 ```maxon
 type Holder
 	export var name as String
-
 	static let greeting = Holder{name: "hi"}
 
-	static function get() returns immutable Holder
-		return Holder.greeting
+	static function get() returns frozen with Holder
+		return freeze(Holder.greeting)
 	end 'get'
 end 'Holder'
 
@@ -374,11 +373,10 @@ let SEED = 5
 type Pair
 	export var a as Count
 	export var b as Count
-
 	static let origin = Pair{a: SEED, b: 2}
 
-	static function get() returns immutable Pair
-		return Pair.origin
+	static function get() returns frozen with Pair
+		return freeze(Pair.origin)
 	end 'get'
 end 'Pair'
 
@@ -400,15 +398,15 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias CountArray = Array with Count
 
 type Holder
 	export var xs as CountArray
-
 	static let seeded = Holder{xs: [1, 2, 3]}
 
-	static function get() returns immutable Holder
-		return Holder.seeded
+	static function get() returns frozen with Holder
+		return freeze(Holder.seeded)
 	end 'get'
 end 'Holder'
 
@@ -426,6 +424,8 @@ end 'main'
 ```
 
 <!-- test: error.struct-literal-field-is-a-call -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 ### A struct literal whose field is a static factory call is refused
 
 A field is an ARGUMENT, and a call among the arguments is a call in the initializer.
@@ -443,7 +443,6 @@ end 'Inner'
 
 type Outer
 	export var inner as Inner
-
 	static let base = Outer{inner: Inner.create(7)}
 
 	static function get() returns Count
@@ -469,11 +468,10 @@ typealias Count = int(0 to u64.max)
 type Pair
 	export var a as Count
 	export var b = 7 as Count
-
 	static let origin = Pair{a: 1}
 
-	static function get() returns immutable Pair
-		return Pair.origin
+	static function get() returns frozen with Pair
+		return freeze(Pair.origin)
 	end 'get'
 end 'Pair'
 
@@ -498,21 +496,19 @@ typealias Count = int(0 to u64.max)
 
 type A
 	export var n as Count
-
 	static let one = A{n: 1}
 
-	static function get() returns immutable A
-		return A.one
+	static function get() returns frozen with A
+		return freeze(A.one)
 	end 'get'
 end 'A'
 
 type B
 	export var n as Count
-
 	static let two = B{n: 2}
 
-	static function get() returns immutable B
-		return B.two
+	static function get() returns frozen with B
+		return freeze(B.two)
 	end 'get'
 end 'B'
 
@@ -539,7 +535,6 @@ public typealias Count = int(0 to u64.max)
 public type Pair
 	export var a as Count
 	export var b as Count
-
 	static let origin = Pair{a: 1, b: 2}
 end 'Pair'
 
@@ -561,6 +556,7 @@ E3076 is the ordinary constructor restriction, reached from a static field's ini
 from a method body — the type name is what decides, not the position.
 
 <!-- test: error.struct-literal-initializer-nested-other-type -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -570,7 +566,6 @@ end 'Inner'
 
 type Outer
 	export var inner as Inner
-
 	static let base = Outer{inner: Inner{n: 7}}
 
 	static function get() returns Outer
@@ -620,13 +615,13 @@ the opposite of a call's rule. The refusal is the grammar's own, in the same wor
 method body gets.
 
 <!-- test: error.struct-literal-initializer-positional-fields -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to u64.max)
 
 type Pair
 	export var a as Count
 	export var b as Count
-
 	static let origin = Pair{1, 2}
 
 	static function get() returns Pair
@@ -650,6 +645,7 @@ An initializer is its whole token range, so a token left over after the expressi
 rather than ignored, in the words a body's binding gets (`specs/top-level-let.md`).
 
 <!-- test: error.static-field-init-trailing-tokens -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

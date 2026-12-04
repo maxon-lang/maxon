@@ -21,6 +21,7 @@ reference (`witness-by-reference.md`).
 ## Tests
 
 <!-- test: operator-by-reference.error.a-write-through-a-helper-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(i64.min to i64.max)
 
@@ -38,7 +39,7 @@ type Tagged implements Equatable
 	end 'equals'
 end 'Tagged'
 
-function clear(target Tagged)
+function clear(mutates target Tagged)
 	target.tag = 0
 end 'clear'
 
@@ -78,13 +79,14 @@ error E2013: <fragment>:8:3: 'other' is a parameter and cannot be reassigned; ma
 ```
 
 <!-- test: operator-by-reference.error.an-enum-conformer-marking-its-operand-mutable-does-not-conform -->
+<!-- positions: moved -->
 A `mutable` marker is part of the requirement's signature, and `equals(other Self)` is unmarked, so a conformer that marks its operand does not implement it.
 ```maxon
 enum Shade implements Equatable
 	light
 	dark
 
-	function equals(other mutable Self) returns bool
+	function equals(mutates other Self) returns bool
 		let same = self == other
 		other = Shade.light
 		return same
@@ -219,7 +221,7 @@ type Slot
 	export var held as Tagged
 
 	static function create(held Tagged) returns Self
-		return Self{held: held}
+		return Self{held: held.clone()}
 	end 'create'
 end 'Slot'
 
@@ -257,11 +259,9 @@ type Ranked implements Comparable
 		if self.rank < other.rank 'lower'
 			return Ordering.lessThan
 		end 'lower'
-
 		if self.rank > other.rank 'higher'
 			return Ordering.greaterThan
 		end 'higher'
-
 		return Ordering.equalTo
 	end 'compare'
 end 'Ranked'
@@ -299,24 +299,25 @@ type Tagged implements Equatable
 	end 'equals'
 end 'Tagged'
 
-type Probe uses T where T is Equatable
+type Probe uses T where T implements Equatable
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	function pick() returns T
-		return self.item
+	function pick() returns T where T implements Copyable
+		return self.item.clone()
 	end 'pick'
 
-	function matches(candidate T) returns bool
-		let copy = self.item
+	function matches(candidate T) returns bool where T implements Copyable
+		let copy = self.item.clone()
 		return self.item == candidate and self.item == copy and self.item == self.pick()
 	end 'matches'
 end 'Probe'
 
 typealias TaggedProbe = Probe with Tagged
+
 typealias CountProbe = Probe with Count
 
 function main() returns ExitCode
@@ -346,8 +347,8 @@ type Tagged
 		return Self{tag: tag}
 	end 'create'
 
-	function equals(other Self, tolerance mutable Count) returns bool
-		tolerance = tolerance + 1
+	function equals(other Self, mutates tolerance Count) returns bool
+		tolerance = try tolerance + 1 otherwise panic("out of range")
 		return self.tag == other.tag
 	end 'equals'
 end 'Tagged'
@@ -396,8 +397,10 @@ error E3187: <fragment>:11:11: 'Tagged.equals' writes its parameter 'other', but
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-grow-a-container-its-operand-holds -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Bag
@@ -424,6 +427,7 @@ error E3187: <fragment>:12:11: 'Bag.equals' writes its parameter 'other', but a 
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-hand-its-operand-to-a-writer -->
+<!-- positions: moved -->
 The write is found through the call graph: `equals` hands its operand to a method that writes a field of it.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -435,7 +439,7 @@ type Tagged
 		return Self{tag: tag}
 	end 'create'
 
-	function clear(other Self)
+	function clear(mutates other Self)
 		other.tag = 0
 	end 'clear'
 
@@ -483,8 +487,10 @@ error E3187: <fragment>:11:11: 'Tagged.equals' writes its receiver, but a method
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-grow-a-container-its-receiver-holds -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Bag
@@ -511,6 +517,7 @@ error E3187: <fragment>:12:11: 'Bag.equals' writes its receiver, but a method be
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-call-a-helper-that-writes-its-receiver -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -521,7 +528,7 @@ type Tagged
 		return Self{tag: tag}
 	end 'create'
 
-	function clear()
+	function clear(mutates self)
 		tag = 0
 	end 'clear'
 
@@ -542,6 +549,8 @@ error E3187: <fragment>:15:11: 'Tagged.equals' writes its receiver, but a method
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-reach-a-writing-requirement-through-its-receiver -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so a write that only an instance reaches is not seen in the body and the method is no write by reference (E3187), where maxon follows the conformer's own write in each instance (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 `self.item.reset()` is a witness call whose conformer writes its own receiver, and that receiver lies within `self`.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -562,7 +571,7 @@ type Cell implements Resetter
 	end 'reset'
 end 'Cell'
 
-type Holder uses T where T is Resetter
+type Holder uses T where T implements Resetter
 	export var item as T
 
 	static function create(item T) returns Self
@@ -589,6 +598,8 @@ error E3187: <fragment>:27:11: 'Holder.equals' writes its receiver, but a method
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-reach-a-writing-requirement-through-its-operand -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so a write that only an instance reaches is not seen in the body and the method is no write by reference (E3187), where maxon follows the conformer's own write in each instance (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 `other.item.reset()` is a witness call whose conformer writes its own receiver, and that receiver lies within `other`.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -609,7 +620,7 @@ type Cell implements Resetter
 	end 'reset'
 end 'Cell'
 
-type Holder uses T where T is Resetter
+type Holder uses T where T implements Resetter
 	export var item as T
 
 	static function create(item T) returns Self
@@ -636,6 +647,7 @@ error E3187: <fragment>:27:11: 'Holder.equals' writes its parameter 'other', but
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-operand-through-a-closure -->
+<!-- positions: moved -->
 The closure captures `other` and the call inside it writes `other`'s record.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -647,7 +659,7 @@ type Tagged
 		return Self{tag: tag}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
 		tag = 0
 		return 0
 	end 'clear'
@@ -670,6 +682,7 @@ error E3187: <fragment>:16:11: 'Tagged.equals' writes its parameter 'other', but
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-receiver-through-a-closure -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -680,7 +693,7 @@ type Tagged
 		return Self{tag: tag}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
 		tag = 0
 		return 0
 	end 'clear'
@@ -703,6 +716,7 @@ error E3187: <fragment>:16:11: 'Tagged.equals' writes its receiver, but a method
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-operand-through-a-holder -->
+<!-- skip: language difference: a value has one owner, so storing a borrowed parameter stores a copy of it, and what writes the copy leaves the parameter as it was, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The operand is stored into a record whose method writes it.
 
 ```maxon
@@ -750,6 +764,7 @@ error E3187: <fragment>:16:11: 'Tagged.equals' writes its parameter 'other', but
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-receiver-through-a-holder -->
+<!-- skip: language difference: a value has one owner, so storing a borrowed parameter stores a copy of it, and what writes the copy leaves the parameter as it was, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The receiver is stored into a record whose method writes it.
 
 ```maxon

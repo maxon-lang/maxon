@@ -1,0 +1,423 @@
+// checkBodies types the type declarations and the functions of the module, whose signatures declareModule gave. A
+// declaration or a function that has an error is refused at its first, and the others are typed all the same. Type
+// declarations come first: the calls that a field's default makes are reused by every record literal that leaves the
+// field to it.
+export function checkBodies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, mutates errs diag.ErrorList)
+	var isDeclared = BoolIntMap.new()
+	for i in 0 upto declared.count() 'mark'
+		isDeclared.insert(declared.get(i) as Count, value: true)
+	end 'mark'
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'types'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		checkDeclBody(c, p: p, ms: ms, ord: ord, errs: errs)
+	end 'types'
+	checkExtensionConformances(c, p: p, ms: ms, errs: errs)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'functions'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		checkFunctionsOf(c, p: p, ms: ms, ord: ord, isDeclared: isDeclared, errs: errs)
+	end 'functions'
+	reportPendingDefaults(c, errs: errs)
+end 'checkBodies'
+
+// checkDeclBody checks what a type, a union or an enum declares beyond its signatures.
+function checkDeclBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
+	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
+		typeDecl(td) then checkRecordBody(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+		unionDecl(ud) then checkNominalBody(c, p: p, ms: ms, id: ud.id, tid: declTypeOf(p, ms: ms, ref: ref), fields: ast.FieldDeclList.create(0), errs: errs)
+		enumDecl(ed) then checkEnumBody(c, p: p, ms: ms, ed: ed, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+		funcDecl(_) then break
+		constDecl(_) then break
+		aliasDecl(_) then break
+		interfaceDecl(_) then break
+		extensionDecl(_) then break
+	end 'k'
+end 'checkDeclBody'
+
+// checkRecordBody checks a type: its fields' defaults and the whole of it (checkNominalBody), then, where it is a `service`
+// that the whole of it left no error on, the rules of a service, once, here (checkServiceDecl).
+function checkRecordBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	checkFieldDefaults(c, p: p, ms: ms, tid: tid, errs: errs)
+	checkNominalBody(c, p: p, ms: ms, id: td.id, tid: tid, fields: td.fields, errs: errs)
+	if td.isService and not failedSince(errs, mark: mark) 'service'
+		checkServiceDecl(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
+	end 'service'
+end 'checkRecordBody'
+
+// checkNominalBody checks a type or a union as a whole: that it does not contain itself, and that it implements what it
+// says.
+function checkNominalBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, id ast.NodeID, tid ast.TypeID, fields ast.FieldDeclList, mutates errs diag.ErrorList)
+	checkCycle(c, p: p, ms: ms, site: id, t: tid, fields: fields, errs: errs)
+	checkConformance(c, p: p, ms: ms, site: id, nt: tid, granted: ast.TypeIDList.create(0), errs: errs)
+end 'checkNominalBody'
+
+// checkEnumBody checks an enum against the interfaces it says it implements and the members it declares of those it was
+// given.
+function checkEnumBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	let granted = grantedKeys(c, p: p, ms: ms, ed: ed, tid: tid)
+	let mark = errs.count()
+	checkGrantedKeys(c, p: p, ms: ms, ed: ed, tid: tid, granted: granted, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	checkConformance(c, p: p, ms: ms, site: ed.id, nt: tid, granted: granted, errs: errs)
+end 'checkEnumBody'
+
+// checkFunctionsOf types the functions that the declaration at ord has: itself, or its methods.
+function checkFunctionsOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, isDeclared BoolIntMap, mutates errs diag.ErrorList)
+	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
+		funcDecl(f) then checkIfDeclared(c, p: p, ms: ms, f: f, isDeclared: isDeclared, errs: errs)
+		typeDecl(td) then checkMethodBodies(c, p: p, ms: ms, methods: td.methods, isDeclared: isDeclared, errs: errs)
+		unionDecl(ud) then checkMethodBodies(c, p: p, ms: ms, methods: ud.methods, isDeclared: isDeclared, errs: errs)
+		enumDecl(ed) then checkMethodBodies(c, p: p, ms: ms, methods: ed.methods, isDeclared: isDeclared, errs: errs)
+		constDecl(_) then break
+		aliasDecl(_) then break
+		interfaceDecl(_) then break
+		extensionDecl(xd) then checkMethodBodies(c, p: p, ms: ms, methods: xd.methods, isDeclared: isDeclared, errs: errs)
+	end 'k'
+end 'checkFunctionsOf'
+
+function checkMethodBodies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, methods ast.FuncDeclList, isDeclared BoolIntMap, mutates errs diag.ErrorList)
+	for i in 0 upto methods.count() 'each'
+		checkIfDeclared(c, p: p, ms: ms, f: methods.get(i), isDeclared: isDeclared, errs: errs)
+	end 'each'
+end 'checkMethodBodies'
+
+function checkIfDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, isDeclared BoolIntMap, mutates errs diag.ErrorList)
+	match consumes ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
+		some(fid) then checkWhenDeclared(c, p: p, ms: ms, f: f, fid: fid, isDeclared: isDeclared, errs: errs)
+		none then refusedBefore(c, what: "the function '{f.name}' of module {c.modID} has no entry")
+	end 'entry'
+end 'checkIfDeclared'
+
+// refusedBefore stops at what an earlier stage of the check refused, which it reported, and panics with what where nothing
+// was refused.
+function refusedBefore(c Checker, what String)
+	if not c.failedBefore then panic("{what}")
+end 'refusedBefore'
+
+function checkWhenDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, isDeclared BoolIntMap, mutates errs diag.ErrorList)
+	if isDeclared.has(fid as Count) and not ms.tree().refusesBody(f.id) 'declared'
+		let mark = errs.count()
+		checkParamDefaults(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
+		checkFunction(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
+		if failedSince(errs, mark: mark) then c.unsoundBodies.insert(fid as Count, value: true)
+	end 'declared'
+end 'checkWhenDeclared'
+
+// checkFieldDefaults types the default of each field of a record as a value of the field's type.
+function checkFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, mutates errs diag.ErrorList)
+	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'each'
+		if not ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault then continue 'each'
+		let defaultExpr = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
+		let fieldTy = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).ty
+		if fieldTy == ast.noType then continue 'each'
+		enterContext(c, p: p, ms: ms, f: ast.noFunc, owner: selfTy, calls: true)
+		startUses(c, node: defaultExpr, inField: true)
+		c.defaultNode = defaultExpr
+		c.defaultAt = fieldNameOffset(c, p: p, ms: ms, defaultExpr: defaultExpr, name: ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name)
+		c.defaultOwner = tid
+		c.defaultField = i
+		let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: fieldTy, errs: errs)
+		c.defaultNode = 0 as ast.NodeID
+		if t != ast.noType 'typed'
+			_ = coerce(c, p: p, ms: ms, node: defaultExpr, at: exprOffset(c, p: p, ms: ms, node: defaultExpr), src: t, target: fieldTy, wrong: Mismatch.expectedGot, errs: errs)
+		end 'typed'
+		finishUses(c)
+	end 'each'
+end 'checkFieldDefaults'
+
+// takePendingDefault reports the refusal of the default of field of owner at the record literal that leaves the field to it, the
+// first such literal alone.
+function takePendingDefault(mutates c Checker, owner ast.TypeID, field Count, at diag.U32, mutates errs diag.ErrorList)
+	var rest = PendingDefaultList.create(0)
+	for d in c.pendingDefaults 'each'
+		if d.owner == owner and d.field == field 'taken'
+			checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: d.msg.clone(), errs: errs)
+		end 'taken' else 'kept'
+			rest.push(d.clone())
+		end 'kept'
+	end 'each'
+	c.pendingDefaults = rest
+end 'takePendingDefault'
+
+// reportPendingDefaults reports the refusals of defaults that no record literal took, each at its cast.
+function reportPendingDefaults(mutates c Checker, mutates errs diag.ErrorList)
+	for d in c.pendingDefaults 'each'
+		checkFail(c.modID, off: d.off, code: diag.errTypeMismatch, msg: d.msg.clone(), errs: errs)
+	end 'each'
+	c.pendingDefaults = PendingDefaultList.create(0)
+end 'reportPendingDefaults'
+
+// checkParamDefaults types the default of each parameter of a function as a value of the parameter's type. A call that leaves
+// the argument out evaluates the default in this module, in the scope of the declaration alone.
+function checkParamDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
+	for i in 0 upto f.params.count() 'each'
+		let defaultExpr = f.params.get(i).defaultRef
+		if defaultExpr == 0 then continue 'each'
+		let paramTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i)
+		let location = ast.callerLocationOf(ms.tree(), e: defaultExpr)
+		if location != ast.CallerLocation.none 'callerLocation'
+			checkCallerLocationDefault(c, p: p, ms: ms, e: defaultExpr, location: location, paramTy: paramTy, errs: errs)
+			continue 'each'
+		end 'callerLocation'
+		enterContext(c, p: p, ms: ms, f: ast.noFunc, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
+		startUses(c, node: defaultExpr, inField: true)
+		let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: paramTy, errs: errs)
+		if t != ast.noType 'typed'
+			_ = coerce(c, p: p, ms: ms, node: defaultExpr, at: exprOffset(c, p: p, ms: ms, node: defaultExpr), src: t, target: paramTy, wrong: Mismatch.expectedGot, errs: errs)
+		end 'typed'
+		finishUses(c)
+	end 'each'
+end 'checkParamDefaults'
+
+// checkCallerLocationDefault types a default that is `__line__` or `__file__`, which each call that leaves the argument out
+// gives its own position: an integer or a String, whichever the parameter's type takes. The line is only known at the call, so
+// here it stands for the first line, which no declared range of line numbers leaves out (a call out of a range is refused at
+// the call).
+function checkCallerLocationDefault(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, location ast.CallerLocation, paramTy ast.TypeID, mutates errs diag.ErrorList)
+	var t = p.builtins.stringTy
+	if location == ast.CallerLocation.line then t = ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(firstLine))
+	recordType(c, e: e, t: t)
+	_ = coerce(c, p: p, ms: ms, node: e, at: exprOffset(c, p: p, ms: ms, node: e), src: t, target: paramTy, wrong: Mismatch.expectedGot, errs: errs)
+end 'checkCallerLocationDefault'
+
+// firstLine is the number of the first line of a file, and lastLine the largest that the 32 bits which count them hold.
+let firstLine = 1 as Count
+
+let lastLine = 2147483647 as Count
+
+// startUses makes the calls that need an instance of a generic be recorded on the function, or the field default, at node.
+function startUses(mutates c Checker, node ast.NodeID, inField bool)
+	c.usesNode = node
+	c.usesField = inField
+	c.hasUses = true
+	c.recorded = ast.NodeIDList.create(0)
+end 'startUses'
+
+// finishUses keeps the calls recorded since startUses with the function or the field default they were made in.
+function finishUses(mutates c Checker)
+	c.hasUses = false
+	if c.recorded.count() == 0 then return
+	if c.usesField 'field'
+		c.typing.fieldUses.insert(c.usesNode as Count, value: c.recorded.clone())
+		return
+	end 'field'
+	c.typing.funcUses.insert(c.usesNode as Count, value: c.recorded.clone())
+end 'finishUses'
+
+// recordUse notes a call that needs an instance of a generic, on the function or the field default being checked. Code
+// after the live statements of its block is never lowered, so its calls make no instance.
+function recordUse(mutates c Checker, call ast.NodeID)
+	if not c.hasUses then panic("a call is checked outside a function or a field default")
+	if c.dead then return
+	noteCaller(c)
+	c.recorded.push(call)
+end 'recordUse'
+
+// recordFieldUses records the calls that the default of a field made, for a record literal that leaves the field to it.
+function recordFieldUses(mutates c Checker, defaultExpr ast.NodeID)
+	if not c.hasUses and c.constName != "" 'constant'
+		// A constant is built where it is read, so the default runs there, as the rest of the constant's literal does.
+		return
+	end 'constant'
+	if not c.hasUses then panic("a call is checked outside a function or a field default")
+	if c.dead then return
+	var defaultUsesSlot as Count
+	if c.typing.fieldUses.find(defaultExpr as Count, slot: defaultUsesSlot) 'foundDefaultUses'
+		let calls = c.typing.fieldUses.valueAt(defaultUsesSlot).clone()
+		recordAll(c, calls: calls)
+	end 'foundDefaultUses'
+end 'recordFieldUses'
+
+function recordAll(mutates c Checker, calls ast.NodeIDList)
+	noteCaller(c)
+	c.recorded.append(calls.clone())
+end 'recordAll'
+
+// noteCaller lists the function being checked among those whose bodies need an instance of a generic, the first time one
+// of its calls does.
+function noteCaller(mutates c Checker)
+	if c.rootFn != ast.noFunc and c.recorded.count() == 0 and not c.callersSeen.has(c.rootFn as Count) 'first'
+		c.callersSeen.insert(c.rootFn as Count, value: true)
+		c.callers.push(c.rootFn)
+	end 'first'
+end 'noteCaller'
+
+// checkFunction types the body of a function or a method, whose parameters and receiver are locals of it.
+function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
+	enterContext(c, p: p, ms: ms, f: fid, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
+	startUses(c, node: f.id, inField: false)
+	startWaits(c)
+	let mark = errs.count()
+	declareReceiverAndParams(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
+	declareDeferredFields(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
+	if failedSince(errs, mark: mark) 'badParams'
+		finishFunction(c, node: f.id)
+		return
+	end 'badParams'
+	c.functionBody = f.body
+	markPending(c)
+	c.wideLets.truncate(0)
+	checkBlock(c, p: p, ms: ms, body: f.body, errs: errs)
+	refuseUnadmittedLets(c, p: p, ms: ms, errs: errs)
+	resolveBrandLinks(c, p: p, ms: ms, errs: errs)
+	if failedSince(errs, mark: mark) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused or holdsErrorSite(c, tree: ms.tree(), f: f) 'failed'
+		// The verify checks a body that the check found sound, of a declaration no error of an earlier stage stands in: what it
+		// left for the verify of another would be judged against what the error refused.
+		dropPendingSince(c)
+		// Nor is what it may wait for known: it is taken to wait for nothing, as a function whose body the check never saw.
+		startWaits(c)
+	end 'failed'
+	if c.halted 'halted'
+		diag.dropProvisionalSince(errs, mark: mark)
+		finishFunction(c, node: f.id)
+		return
+	end 'halted'
+	if not failedSince(errs, mark: mark) and lendsInSelf(c, p: p, ms: ms, f: f, fid: fid) 'lendsPlace'
+		c.typing.lendsPlace.insert(f.id as Count, value: true)
+	end 'lendsPlace'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy != p.builtins.voidTy and not ast.terminatesBody(ms.tree(), ref: f.body) and not endsInEndlessLoop(c, tree: ms.tree(), body: f.body) 'missingReturn'
+		failAt(c, p: p, ms: ms, node: f.id, code: diag.errMissingReturn, msg: diag.missingReturn(f.name), errs: errs)
+	end 'missingReturn'
+	finishFunction(c, node: f.id)
+end 'checkFunction'
+
+// holdsErrorSite is whether an error of an earlier stage of the module's check stands in the text of the function f
+// (Checker.errorSites).
+function holdsErrorSite(c Checker, tree ast.Tree, f ast.FuncDecl) returns bool
+	for at in c.errorSites 'sites'
+		if holdsOffset(tree, from: f.id, until: f.endRef, at: at) then return true
+	end 'sites'
+	return false
+end 'holdsErrorSite'
+
+// lendsInSelf is whether f, a method with a let receiver that returns a borrowed place, lends at every return a place that
+// lies in self: a field of self at any depth, or what a call that lends by address (ast.lendsByAddress) gives of such a
+// place. Such a method lends with the access its caller has to the receiver, at the place's address. It is decided once
+// here, from the body's typing, which the verify of every module that calls it waits on. A receiver passed in registers (a
+// scalar, a String), a String or a tuple lent (a view of bytes, a box of borrows), an element of a collection (a byte of a
+// byte array and a record held in place have no word of their own), the contents of a frozen value, and a method that meets
+// an interface's requirement (whose table calls it as the requirement lends) keep lending the value.
+function lendsInSelf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if entry.result != ast.ResultConv.resultBorrowed or not entry.hasReceiver or entry.selfConv != ast.Convention.convLet 'notLetLender'
+		return false
+	end 'notLetLender'
+	if ast.typeKind(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)) != ast.TypeKind.record 'notRecord'
+		return false
+	end 'notRecord'
+	if ast.isStringType(ms.types, reads: p.types, t: entry.retTy) or ast.isTupleType(ms.types, reads: p.types, t: entry.retTy) or ast.typeKind(ms.types, reads: p.types, t: entry.retTy) == ast.TypeKind.builtinFrozen 'view'
+		return false
+	end 'view'
+	if meetsRequirement(p, ms: ms, owner: entry.ownerTy, name: entry.name) then return false
+	if f.endRef == 0 then return false
+	var lent = 0 as Count
+	for n in (f.id as Count) upto (f.endRef as Count) 'nodes'
+		let id = n as ast.NodeID
+		if ms.tree().kindOf(id) != ast.NodeKind.returnStmt then continue 'nodes'
+		let value = ast.returnStmtValue(ms.tree(), id: id)
+		if value == 0 or not placeInSelf(c, p: p, ms: ms, e: value) then return false
+		lent = try lent + 1 otherwise lent
+	end 'nodes'
+	return lent > 0
+end 'lendsInSelf'
+
+// placeInSelf is whether e is a place inside self that has a word of its own: a field of self or of such a place, or what a
+// call that lends by address gives of one. Self itself is the caller's, passed as a value.
+function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	var at = ast.through(ms.tree(), e: e)
+	var steps = 0 as Count
+	while true 'walk'
+		if ast.typeKind(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: at)) == ast.TypeKind.builtinFrozen 'frozen'
+			return false
+		end 'frozen'
+		let k = ms.tree().kindOf(at)
+		if k == ast.NodeKind.nameExpr 'name'
+			return c.typing.names.has(at as Count) and nameInfoOf(c.typing, node: at).kind == ast.NameKind.nameSelfField
+		end 'name'
+		if k == ast.NodeKind.memberExpr 'member'
+			if not c.typing.members.has(at as Count) or (try c.typing.members.get(at as Count) otherwise panic("table: no value was recorded for the key")).kind != ast.MemberKind.memberField 'notField'
+				return false
+			end 'notField'
+			at = ast.through(ms.tree(), e: ast.memberExprObj(ms.tree(), id: at))
+			steps = try steps + 1 otherwise steps
+		end 'member' else if k == ast.NodeKind.selfExpr 'self'
+			return steps > 0
+		end 'self' else if k == ast.NodeKind.callExpr and c.typing.calls.has(at as Count) 'call'
+			let info = (try c.typing.calls.get(at as Count) otherwise panic("table: no value was recorded for the key"))
+			if info.kind == ast.CallKind.callBound or not ast.lendsByAddress(p, typing: c.typing, module: c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn) 'value'
+				return false
+			end 'value'
+			let receiver = ast.callReceiver(ms.tree(), e: at, kind: info.kind)
+			if receiver == 0 then return false
+			at = ast.through(ms.tree(), e: receiver)
+			steps = try steps + 1 otherwise steps
+		end 'call' else 'other'
+			return false
+		end 'other'
+	end 'walk'
+	return false
+end 'placeInSelf'
+
+// meetsRequirement is whether a method called name of the type owner meets a requirement of an interface the type
+// implements, whose table calls it as the requirement lends.
+function meetsRequirement(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
+	let conforms = ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.clone()
+	for i in 0 upto conforms.count() 'interfaces'
+		let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: conforms.get(i))
+		for r in 0 upto reqs.count() 'requirements'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(r).sig).name == name then return true
+		end 'requirements'
+	end 'interfaces'
+	return false
+end 'meetsRequirement'
+
+// finishFunction keeps what the check of a function recorded with the function.
+function finishFunction(mutates c Checker, node ast.NodeID)
+	finishUses(c)
+	finishWaits(c)
+	if c.fnLocals.count() > 0 then c.typing.funcLocals.insert(node as Count, value: c.fnLocals.clone())
+end 'finishFunction'
+
+function declareReceiverAndParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
+	var index = 0 as Count
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver 'receiver'
+		var receiver = ast.LocalEntry.make("self", ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, isVar: false, isParam: true, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).selfConv, definedAt: f.id)
+		receiver.isSelf = true
+		// A destructor owns its receiver and ends it, so it may change it first: no one else holds it.
+		receiver.isVar = receiver.conv == ast.Convention.convDestructs
+		receiver.paramIndex = index
+		let id = c.typing.allocLocal(receiver)
+		c.fnLocals.push(id)
+		ast.setReceiverLocal(ms, f: fid, l: id)
+		let top = try c.scopes.count() - 1 otherwise panic("a receiver is declared outside every scope")
+		c.scopeAt(top).insert(ast.receiverName, value: id)
+		index = 1
+	end 'receiver'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).takesCount 'count'
+		// The count of the instance the call names, which countof(Self), a literal of Self and a call that forwards it read.
+		var count = ast.LocalEntry.make(ast.countParamName, ty: p.builtins.countTy, isVar: false, isParam: true, conv: ast.Convention.convLet, definedAt: f.id)
+		count.paramIndex = index
+		let id = c.typing.allocLocal(count)
+		c.fnLocals.push(id)
+		let top = try c.scopes.count() - 1 otherwise panic("a count parameter is declared outside every scope")
+		c.scopeAt(top).insert(ast.countParamName, value: id)
+		index = 1
+	end 'count'
+	for i in 0 upto f.params.count() 'params'
+		if f.params.get(i).name != "_" 'named'
+			var entry = ast.LocalEntry.make(f.params.get(i).name.clone(), ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i), isVar: false, isParam: true, conv: ast.parseConvention(f.params.get(i).convention), definedAt: f.params.get(i).id)
+			entry.paramIndex = index
+			entry.isLazy = f.params.get(i).lazy != ""
+			entry.brand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).brand
+			let id = bindLocal(c, p: p, ms: ms, entry: entry, off: offsetOf(c, p: p, ms: ms, node: f.params.get(i).id), errs: errs)
+			if id == ast.noLocal then return
+			ast.pushParamLocal(ms, f: fid, l: id)
+		end 'named' else 'anonymous'
+			ast.pushParamLocal(ms, f: fid, l: ast.noLocal)
+		end 'anonymous'
+		index = try index + 1 otherwise index
+	end 'params'
+end 'declareReceiverAndParams'

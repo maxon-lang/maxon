@@ -1,0 +1,1374 @@
+// The test runner: minimaxon's `test` command, which compiles and runs the corpus in this process.
+
+// TestMode is which of the runners' commands a run is.
+enum TestMode
+	corpus
+	specs
+	projectTests
+end 'TestMode'
+
+let modulesDir = "modules"
+
+// The programs of this directory are benchmarks: bench.ps1 builds and times them, and the runner leaves them out, since
+// they run for long enough to measure and the interpreter would run them far slower.
+let benchDir = "bench"
+
+// The programs of this directory of the corpus are only compiled: one that expects no error must compile clean, and none is run.
+let checkOnlyDir = "check"
+
+// The programs of this directory are tests of the runtime: each is compiled as a file of the runtime's module, so that it
+// may call what no program can, and is run natively only, since the interpreter does not run the runtime's source. One may
+// carry expect-ir directives too, which hold of the host's IR of its functions and the runtime's, before it runs.
+let runtimeTierDir = "runtime"
+
+// The programs of this directory are staged in the library tier, as maxon's spec runner stages a case marked `tier: stdlib`, so
+// that they may go through the doors of maxon's raw surface (README, "Modules"), the buffer cursor among them.
+let libraryTierDir = "library"
+
+// The programs of this directory are held to claims about the optimized IR of their functions (maxon-bin/driver/irexpect.maxon): each
+// must compile clean and carry expect-ir directives, and none is run. The IR is the host's, so a run for another target leaves them out.
+let irTierDir = "ir"
+
+let sourceExtension = ".maxon"
+
+let expectErrorPrefix = "// expect-error:"
+
+let expectFreePrefix = "// expect-free:"
+
+let expectExitPrefix = "// expect-exit:"
+
+let expectStdoutPrefix = "//>"
+
+let expectMemoryPrefix = "// memory-limit:"
+
+// The time a program's executable may run before the runner ends its process tree and fails the test, which a program that must
+// end sooner than the run's deadline (testRunDeadlineMs) says: a test of the deadline itself, whose program never ends.
+let deadlineMsPrefix = "// deadline-ms:"
+
+let nativeOnlyDirective = "// native-only"
+
+// A program that holds every processor while it runs, as a test of preemption does, runs with the machine to itself: once every
+// other test has ended, with no executable and no compile of another test beside it, and each such program after the one before it,
+// so that the run drains once for all of them. As a spec test of maxon's that says `runs: alone` does: beside it, a program
+// whose run is a chain of short waits on the system, such as one that starts a hundred children one after another, waits a slice
+// for each and outlives its deadline, or one that measures a wake within a few milliseconds.
+let runsAloneDirective = "// runs: alone"
+
+// A program that runs for long, which a run of the corpus leaves out unless it is given the --manual flag, or the program's own
+// path: the runner names it in the summary, as one it left out. The gate runs none of them (README, "Tests").
+let runsManualDirective = "// runs: manual"
+
+// Each line of this directive is a line of the program's standard input, as maxon's spec tests feed one; a program without one
+// reads the end of its input at once.
+let stdinPrefix = "// stdin:"
+
+// A program that says the targets it does not run on, as a spec test of maxon's does, is not run for them: it reads what is
+// another system's only, as a path of Windows or a program that Windows has.
+let unsupportedTargetsPrefix = "// unsupported-targets:"
+
+let schedulesPrefix = "// schedules:"
+
+// A program may say whether its link gives it the scheduler (maxon-bin/backend/start.maxon), which nothing it does can show: a
+// program without it runs on the main thread alone.
+let expectSchedulerPrefix = "// expect-scheduler:"
+
+let schedulerUsed = "used"
+
+let schedulerUnused = "none"
+
+// The words of which every program that runs the scheduler has one in one of its files: a coroutine's async, a sleep,
+// the Scheduler's yield, a parallel loop, and a service's spawn, post, notifyAfter or Timer. A run of the behaviours
+// alone compiles only the programs that have one, and the link then says which of them run the scheduler.
+
+let spawnWord = "spawn"
+
+let postWord = "post"
+
+let notifyAfterWord = "notifyAfter"
+
+let timerWord = "Timer"
+
+let asyncWord = "async"
+
+let sleepWord = "sleep"
+
+let schedulerWord = "Scheduler"
+
+let parallelWord = "parallel"
+
+// A file of this extension is a case of the fix command: a program that, fixed, must check clean and be the text of the
+// file beside it with the other extension.
+let fixCaseExtension = ".fix"
+
+let fixedExtension = ".fixed"
+
+// A fix case of this extension is a spec file, whose tests are fixed as `fix specs` fixes them.
+let specFixCaseExtension = ".md.fix"
+
+// libraryCaseLine, the first line of a project fix case, makes its files the standard library's: each is at the path its
+// section names below the library's directory, so that its top directories are modules of the library, which the fix treats
+// as it does the library itself (check.libraryNamingFix).
+let libraryCaseLine = "// tier: library\n"
+
+// specCasePrefix starts the first line of a project fix case that is the program of a spec test, which expects the compile error
+// whose code the line ends with: the program is fixed as the fix of a spec test fixes it (fixSpecTest), which halts at that
+// error and writes the module before the names of another directory's declarations (FixProgram.qualifies), and the case is
+// what fix leaves, which is a program with that error first.
+let specCasePrefix = "// spec test expects: "
+
+// fixCaseRounds is the most rounds of fixes a fix case may take: a round makes every fix that the diagnostics name and that
+// can be made together, and the check names every missing try of a function at once, so only a fix that another one's
+// makes needed takes a second round. A case that takes more fixes one thing a round, as a check that stops at the first
+// failure of a function made fix do once.
+let fixCaseRounds = 2 as Count
+
+let errorLocationSplit = " at "
+
+// The UTF-8 byte order mark: EF BB BF.
+let byteOrderMarkBytes = 3 as Count
+
+let carriageReturnByte = 13 as Byte
+
+let newlineByte = 10 as Byte
+
+let spaceByte = 32 as Byte
+
+let zeroByte = 48 as Byte
+
+let nineByte = 57 as Byte
+
+let tabByte = 9 as Byte
+
+// The width of the text after "//>" that is the program's stdout: one space after the marker belongs to the marker.
+let stdoutMarkerBytes = 3 as Count
+
+// An exit code at or above this is a negative number to the system, and is printed as one.
+let signBit = 2147483648
+
+let exitCodeRange = 4294967296
+
+// Expectation is what the directives of a test program say.
+type Expectation
+	var errors as ast.StringList
+	var exit as ExitCode
+	var stdout as String
+	// stdin is what the program reads as its standard input.
+	var stdin as String
+	var memoryLimitMB as Count
+	// deadlineMs is how long the program's executable, and its run under the interpreter, may run (deadlineMsPrefix).
+	var deadlineMs as Count
+	var nativeOnly as bool
+	// runsAlone is whether the program's executable runs with no other test's running (runsAloneDirective).
+	var runsAlone as bool
+	// manual is whether the program says it is run by hand (runsManualDirective).
+	var manual as bool
+	// frees is the order in which the interpreter must free the values of the program, when the program says it.
+	var frees as ast.StringList
+	var checkOnly as bool
+	var runtimeTier as bool
+	var libraryTier as bool
+	// irClaims are the texts of the program's expect-ir directives, and irTier is whether the program is one that those hold.
+	var irClaims as ast.StringList
+	var irTier as bool
+	// schedules is how many schedules of its behaviours the interpreter runs the program under, which a program that
+	// schedules so many that every seed would cost seconds lowers.
+	var schedules as Count
+	// mentionsConcurrency is whether a file of the program has a word that every program that runs the scheduler has,
+	// without which it does not run the scheduler.
+	var mentionsConcurrency as bool
+	// unsupportedTargets are the names of the targets the program does not run on, separated by commas.
+	var unsupportedTargets as String
+	// saysScheduler is whether the program says whether its link gives it the scheduler, and scheduled what it says.
+	var saysScheduler as bool
+	var scheduled as bool
+	// buildCase is whether the case is a build of its project file, and build what its directives say of it (buildcase.maxon).
+	var buildCase as bool
+	var build as BuildCase
+
+	static function new() returns Expectation
+		return Expectation{buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", saysScheduler: false, scheduled: false}
+	end 'new'
+end 'Expectation'
+
+// TestOutcome is how a test of the corpus ended. A test that the compiler cannot attempt yet is unsupported, which is
+// neither a pass nor a failure, one that a run of the behaviours alone finds schedules none is left out of it, and one that is
+// run by hand (runsManualDirective) is left out of a run that does not ask for it, and is named in its summary.
+enum TestOutcome
+	testPassed
+	testFailed
+	testUnsupported
+	testLeftOut
+	testManual
+end 'TestOutcome'
+
+// TestResult is the outcome of a test with what to say of it: what failed, or why an unsupported test is.
+type TestResult
+	var outcome as TestOutcome
+	var detail as String
+	// runNanos is how long all the runs of the executable of a test that passed took, and runs how many they were, and
+	// interpretedNanos how long the interpreter took: the report of the slowest tests (Slowest) divides the first by the second.
+	var runNanos as Count
+	var runs as Count
+	var interpretedNanos as Count
+
+	static function passed() returns TestResult
+		return TestResult{outcome: TestOutcome.testPassed, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
+	end 'passed'
+
+	static function failed(consumes detail String) returns TestResult
+		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0}
+	end 'failed'
+
+	static function unsupported(consumes reason String) returns TestResult
+		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0}
+	end 'unsupported'
+
+	static function leftOut() returns TestResult
+		return TestResult{outcome: TestOutcome.testLeftOut, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
+	end 'leftOut'
+
+	static function manual() returns TestResult
+		return TestResult{outcome: TestOutcome.testManual, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
+	end 'manual'
+end 'TestResult'
+
+function hasPrefix(text String, prefix String) returns bool
+	let n = prefix.byteLength()
+	if text.byteLength() < n then return false
+	return text.sliceBytes(0, endPos: n) == prefix
+end 'hasPrefix'
+
+function isSpaceByte(c Byte) returns bool
+	return c == spaceByte or (c >= tabByte and c <= carriageReturnByte)
+end 'isSpaceByte'
+
+function trimLeft(text String) returns borrowed String
+	var start = 0 as Count
+	let n = text.byteLength()
+	while start < n and isSpaceByte(text.byteAt(start)) 'skip'
+		start = start + 1
+	end 'skip'
+	return text.sliceBytes(start, endPos: n)
+end 'trimLeft'
+
+function trimSpace(text String) returns borrowed String
+	var start = 0 as Count
+	var finish = text.byteLength()
+	while start < finish and isSpaceByte(text.byteAt(start)) 'skipLeft'
+		start = start + 1
+	end 'skipLeft'
+	while finish > start and isSpaceByte(text.byteAt(finish - 1)) 'skipRight'
+		finish = finish - 1
+	end 'skipRight'
+	return text.sliceBytes(start, endPos: finish)
+end 'trimSpace'
+
+// matchesAt is whether needle stands in text at the byte at.
+function matchesAt(text String, at Count, needle String) returns bool
+	let room = try text.byteLength() - at otherwise return false
+	if needle.byteLength() > room then return false
+	for i in 0 upto needle.byteLength() 'bytes'
+		let position = try at + i otherwise return false
+		if text.byteAt(position) != needle.byteAt(i) then return false
+	end 'bytes'
+	return true
+end 'matchesAt'
+
+// findText is where needle first stands in text.
+function findText(text String, needle String) returns Option with Count
+	for at in 0 upto text.byteLength() 'scan'
+		if matchesAt(text, at: at, needle: needle) then return Option.some(at)
+	end 'scan'
+	return Option.none
+end 'findText'
+
+// parseCount is the number that text writes in decimal digits, or none.
+function parseCount(text String) returns Option with Count
+	return Option.some(try Count.fromString(text) otherwise return Option.none)
+end 'parseCount'
+
+// withoutCarriageReturns is text with each CRLF made LF, and each lone CR too when loneToo is set.
+function withoutCarriageReturns(text String, loneToo bool) returns String
+	var out = ByteArray.create(0)
+	let n = text.byteLength()
+	for i in 0 upto n 'bytes'
+		let c = text.byteAt(i)
+		if c != carriageReturnByte 'plain'
+			out.push(c)
+		end 'plain' else if not (i + 1 < n and text.byteAt(i + 1) == newlineByte) 'lone'
+			// The CR of a CRLF goes; a lone one is an LF where loneToo is set.
+			out.push(newlineByte if loneToo else c)
+		end 'lone'
+	end 'bytes'
+	return String.from(out)
+end 'withoutCarriageReturns'
+
+function hasByteOrderMark(text String) returns bool
+	return text.byteLength() >= byteOrderMarkBytes and text.byteAt(0) == 0xEF and text.byteAt(1) == 0xBB and text.byteAt(2) == 0xBF
+end 'hasByteOrderMark'
+
+// readLines is the lines of a file, whatever its line endings, without a byte order mark.
+function readLines(path String) returns ast.StringList
+	let filePath = try FilePath.from(path) otherwise panic("test: {path} is not a path")
+	let content = try File.readText(filePath) otherwise panic("test: cannot read {path}")
+	var text = content.clone()
+	if hasByteOrderMark(text) then text = text.sliceBytes(byteOrderMarkBytes, endPos: text.byteLength()).clone()
+	return splitLines(withoutCarriageReturns(text, loneToo: true))
+end 'readLines'
+
+// splitLines is the lines of a text, which end at each newline; a text that ends in one has an empty last line.
+function splitLines(text String) returns ast.StringList
+	return project.splitAtByte(text, separator: newlineByte)
+end 'splitLines'
+
+// directiveNumber is the number a directive's text holds, for the directive that file has on one of its lines.
+function directiveNumber(text String, file String, directive String) returns Count
+	return match consumes parseCount(trimSpace(text)) 'number'
+		some(n) gives n
+		none panic("test: {file}: malformed {directive}")
+	end 'number'
+end 'directiveNumber'
+
+function afterPrefix(line String, prefix String) returns borrowed String
+	return line.sliceBytes(prefix.byteLength(), endPos: line.byteLength())
+end 'afterPrefix'
+
+// afterMarkerSpace is the text of a directive after the one space that follows its marker, so that what the directive holds may
+// start or end with spaces of its own.
+function afterMarkerSpace(text String) returns String
+	if text.byteLength() > 0 and text.byteAt(0) == spaceByte 'space'
+		return text.sliceBytes(1, endPos: text.byteLength()).clone()
+	end 'space'
+	return text.clone()
+end 'afterMarkerSpace'
+
+// applyDirective adds what one line of a test program says, when it is a directive, to the expectation.
+function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, line String, file String)
+	if applyBuildDirective(expect, line: line) then return
+	if hasPrefix(line, prefix: expectErrorPrefix) 'error'
+		expect.errors.push(trimSpace(afterPrefix(line, prefix: expectErrorPrefix)).clone())
+	end 'error' else if hasPrefix(line, prefix: expectIrPrefix) 'ir'
+		expect.irClaims.push(trimSpace(afterPrefix(line, prefix: expectIrPrefix)).clone())
+	end 'ir' else if hasPrefix(line, prefix: expectFreePrefix) 'free'
+		expect.frees.push(afterMarkerSpace(afterPrefix(line, prefix: expectFreePrefix)))
+	end 'free' else if hasPrefix(line, prefix: expectExitPrefix) 'exit'
+		let n = directiveNumber(afterPrefix(line, prefix: expectExitPrefix), file: file, directive: "expect-exit")
+		expect.exit = try n as ExitCode otherwise panic("test: {file}: malformed expect-exit")
+	end 'exit' else if hasPrefix(line, prefix: expectMemoryPrefix) 'memory'
+		let n = directiveNumber(afterPrefix(line, prefix: expectMemoryPrefix), file: file, directive: "memory-limit")
+		if n < 1 then panic("test: {file}: malformed memory-limit: write a number of megabytes")
+		expect.memoryLimitMB = n
+	end 'memory' else if hasPrefix(line, prefix: deadlineMsPrefix) 'deadline'
+		let n = directiveNumber(afterPrefix(line, prefix: deadlineMsPrefix), file: file, directive: "deadline-ms")
+		if n < 1 then panic("test: {file}: malformed deadline-ms: write a number of milliseconds")
+		expect.deadlineMs = n
+	end 'deadline' else if hasPrefix(line, prefix: schedulesPrefix) 'schedules'
+		let n = directiveNumber(afterPrefix(line, prefix: schedulesPrefix), file: file, directive: "schedules")
+		if n < 1 then panic("test: {file}: malformed schedules: write a number of schedules from 1")
+		expect.schedules = n
+	end 'schedules' else if line == nativeOnlyDirective 'native'
+		expect.nativeOnly = true
+	end 'native' else if line == runsAloneDirective 'alone'
+		expect.runsAlone = true
+	end 'alone' else if line == runsManualDirective 'manual'
+		expect.manual = true
+	end 'manual' else if hasPrefix(line, prefix: unsupportedTargetsPrefix) 'targets'
+		expect.unsupportedTargets = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix)).clone()
+	end 'targets' else if hasPrefix(line, prefix: expectSchedulerPrefix) 'scheduler'
+		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
+		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
+			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
+		end 'malformed'
+		expect.saysScheduler = true
+		expect.scheduled = answer == schedulerUsed
+	end 'scheduler' else if hasPrefix(line, prefix: stdinPrefix) 'stdin'
+		stdin.append(afterMarkerSpace(afterPrefix(line, prefix: stdinPrefix)).toByteArray())
+		stdin.push(newlineByte)
+	end 'stdin' else if hasPrefix(line, prefix: expectStdoutPrefix) 'stdout'
+		var skip = stdoutMarkerBytes
+		if line.byteLength() > stdoutMarkerBytes and line.byteAt(stdoutMarkerBytes) == spaceByte 'space'
+			skip = stdoutMarkerBytes + 1
+		end 'space'
+		stdout.append(line.sliceBytes(skip, endPos: line.byteLength()).toByteArray())
+		stdout.push(newlineByte)
+	end 'stdout'
+end 'applyDirective'
+
+// mentionsConcurrency is whether a line has a word that every program that runs the scheduler has.
+function mentionsConcurrency(line String) returns bool
+	return findText(line, needle: asyncWord).isSome() or findText(line, needle: sleepWord).isSome() or findText(line, needle: schedulerWord).isSome() or findText(line, needle: parallelWord).isSome() or findText(line, needle: spawnWord).isSome() or findText(line, needle: postWord).isSome() or findText(line, needle: notifyAfterWord).isSome() or findText(line, needle: timerWord).isSome()
+end 'mentionsConcurrency'
+
+// readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order.
+function readExpectation(program String) returns Expectation
+	var expect = Expectation.new()
+	var stdout = ByteArray.create(0)
+	var stdin = ByteArray.create(0)
+	var files = ast.StringList.create(0)
+	if project.isDirectoryPath(program) 'project'
+		files = project.sourceFiles(program)
+		files.append(project.projectFilesIn(program))
+		files.append(project.filesEndingIn(program, suffix: projectfile.taskFileExtension))
+	end 'project' else 'single'
+		files.push(program.clone())
+	end 'single'
+	for f in 0 upto files.count() 'files'
+		let lines = readLines(files.get(f))
+		for l in 0 upto lines.count() 'lines'
+			applyDirective(expect, stdout: stdout, stdin: stdin, line: trimLeft(lines.get(l)), file: files.get(f))
+			if not expect.mentionsConcurrency and mentionsConcurrency(lines.get(l)) then expect.mentionsConcurrency = true
+		end 'lines'
+	end 'files'
+	expect.stdout = String.from(stdout)
+	expect.stdin = String.from(stdin)
+	return expect
+end 'readExpectation'
+
+// collectPrograms adds the source files and the cases of fix under dir, except those under modulesRoot, which holds projects,
+// and under benchRoot, which holds benchmarks.
+function collectPrograms(dir String, modulesRoot String, benchRoot String, mutates files ast.StringList)
+	let dirPath = try FilePath.from(dir) otherwise panic("test: {dir} is not a path")
+	let listed = try Directory.list(dirPath) otherwise panic("test: cannot read {dir}")
+	for i in 0 upto listed.count() 'entries'
+		let full = project.joinPath(dir, name: project.lastComponent(listed.get(i).toString()))
+		if project.isDirectoryPath(full) 'directory'
+			if full != modulesRoot and full != benchRoot 'program'
+				collectPrograms(full, modulesRoot: modulesRoot, benchRoot: benchRoot, files: files)
+			end 'program'
+		end 'directory' else if project.endsWithMaxon(full) or full.endsWith(fixCaseExtension) 'source'
+			files.push(full)
+		end 'source'
+	end 'entries'
+end 'collectPrograms'
+
+// collectProjects adds the directories of modulesRoot, each a project.
+function collectProjects(modulesRoot String, mutates files ast.StringList)
+	if not project.isDirectoryPath(modulesRoot) then return
+	let dirPath = try FilePath.from(modulesRoot) otherwise panic("test: {modulesRoot} is not a path")
+	let listed = try Directory.list(dirPath) otherwise panic("test: cannot read {modulesRoot}")
+	for i in 0 upto listed.count() 'entries'
+		let full = project.joinPath(modulesRoot, name: project.lastComponent(listed.get(i).toString()))
+		if project.isDirectoryPath(full) then files.push(full)
+	end 'entries'
+end 'collectProjects'
+
+// behaviourRuns is how many times the corpus runs the executable of a program that schedules behaviours, within its job, unless
+// --repeat is given, which makes each program that many jobs of one run each (CorpusOptions.copies): each run is another
+// schedule, and the gate runs the corpus under three worker counts, so a few runs each are enough there, while a soak asks for
+// hundreds.
+let behaviourRuns = 2 as Count
+
+// The environment variable the runtime reads its worker count from, which a failure of a program that schedules
+// behaviours names.
+let workerCountVariable = "MAXON_MAX_PROCS"
+
+// CorpusOptions are how a run of the corpus goes. A run with behavioursOnly runs only the programs that schedule
+// behaviours, and only natively: it is the run under another worker count, which the environment of the runner sets for
+// every executable it starts, after a full run has held the programs to the interpreter, which the count does not reach.
+type CorpusOptions
+	var verbose as bool
+	var updatePositions as bool
+	var behavioursOnly as bool
+	// includesManual has the run include the programs that are run by hand (commandline.manualFlag).
+	var includesManual as bool
+	// slowest is how many of the slowest tests the run reports at its end, or 0 for none (commandline.slowestFlag).
+	var slowest as Count
+	// repeats is how many times a program that schedules behaviours runs its executable within its job, which --repeat sets to 1: it
+	// makes copies of each program instead.
+	var repeats as Count
+	// copies is how many jobs each program of the run is (commandline.repeatFlag): each is named `name#k` and runs the one compile of the first.
+	var copies as Count
+	// target is the target the programs are compiled for, whose executables runner starts.
+	var target as ast.Target
+	var runner as TargetRunner
+	// verifiesIr compiles every program with --verify-ir.
+	var verifiesIr as bool
+	// preemptsFast builds every program with --fast-preemption.
+	var preemptsFast as bool
+	// compilesOnly makes every program one that is only compiled.
+	var compilesOnly as bool
+	// interprets has each spec test that passes run under the interpreter too, as the corpus's programs always are.
+	var interprets as bool
+	// workerCounts are the worker counts each executable runs under, and envRunner the program that sets one for it alone: none
+	// of them leaves the executables the environment of the runner.
+	var workerCounts as project.CountList
+	var envRunner as String
+	// workingDirectory is where the spec tests' programs run (specRunDirectory); the corpus's run in the runner's own
+	// (inheritedDirectory).
+	var workingDirectory as String
+	// includesNetwork runs the spec tests that reach a real external host (commandline.networkFlag), which a run leaves out by default.
+	var includesNetwork as bool
+	// home is where the compiler's runtime and library are, which every program of the run is compiled with (ast.Home).
+	var home as ast.Home
+
+	static function new(consumes home ast.Home) returns CorpusOptions
+		return CorpusOptions{home: home, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, preemptsFast: false, compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), envRunner: "", workingDirectory: inheritedDirectory, includesNetwork: false}
+	end 'new'
+end 'CorpusOptions'
+
+// testCommand is `test [dir|file.md] [--verbose] [--update-positions] [--behaviours] [--repeat=N] [--executables=N]
+// [--compile-only] [--manual] [--slowest=N] [--interpret] [--skip-passed] [--require-passed] [--record-passed] [--record-only=file.md] [--only-scoped-elsewhere] [--no-shared-library] [--only-errors] [--save-results=file] [--replay-results=file]`: the corpus is the given directory of programs, or the spec files at the given path, or
+// else the nearest tests directory from the executable's upward. With --update-positions a test whose expect-error got its
+// code at another place has the directive rewritten to that place, as after a change that only moves code, such as renaming
+// a keyword. --behaviours runs only the programs that schedule behaviours, natively, and --repeat makes N jobs of each program, which
+// share its one compile and run its executable side by side. --executables lets at most N test executables run at once. The last three flags are for the spec
+// files: one leaves out the tests that the list of the tests that pass has, one fails the run when one of them does not
+// pass, and one writes the list, which `--only-scoped-elsewhere` narrows to a run of the tests of the rows that a scope leaves the run's target out of (a target that the host runs through a runner, `--target=x64-linux` on Windows, then records itself in the scope of each that passes). The last two keep the result of every test in a file, and take the tests that passed from such a
+// file instead of running them, while every other test runs (maxon-bin/driver/specresults.maxon): both may name the same file. --interpret, also for the spec files, runs each test that passes under the interpreter
+// as well, and fails it for an access left unchecked whose check fails: a proven access out of range, which the checker
+// proved in range and is not, or a read of an empty slot of an array, which has none.
+function testCommand(rest StringArray, given Options, mode TestMode) returns ExitCode
+	if mode == TestMode.projectTests then return projectTestCommand(rest, given: given)
+	var options = SpecOptions.new()
+	var corpus = CorpusOptions.new(given.home.clone())
+	var corpusFlags = false
+	var resultsFlagged = false
+	var resultsPathless = false
+	var executables = 0 as Count
+	var path = ""
+	var hasPath = false
+	for i in 1 upto rest.count() 'arguments'
+		if hasPrefix(rest.get(i), prefix: commandline.executablesFlag) 'executables'
+			executables = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.executablesFlag)) 'cap'
+				some(n) gives n
+				none gives 0
+			end 'cap'
+			if executables < 1 'malformed'
+				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
+				return usageExitCode
+			end 'malformed'
+		end 'executables' else if hasPrefix(rest.get(i), prefix: commandline.workerCountsFlag) 'workerCounts'
+			let words = commaWords(afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag))
+			for w in 0 upto words.count() 'counts'
+				let count = match consumes parseCount(words.get(w)) 'count'
+					some(n) gives n
+					none gives 0
+				end 'count'
+				if count < 1 'malformed'
+					printError("test: {commandline.workerCountsFlag} takes worker counts from 1, apart by commas\n")
+					return usageExitCode
+				end 'malformed'
+				corpus.workerCounts.push(count)
+			end 'counts'
+			corpusFlags = true
+		end 'workerCounts' else if hasPrefix(rest.get(i), prefix: commandline.envRunnerFlag) 'envRunner'
+			corpus.envRunner = afterPrefix(rest.get(i), prefix: commandline.envRunnerFlag).clone()
+		end 'envRunner' else if rest.get(i) == commandline.verboseFlag 'verbose'
+			options.verbose = true
+		end 'verbose' else if rest.get(i) == commandline.updatePositionsFlag 'positions'
+			corpus.updatePositions = true
+		end 'positions' else if rest.get(i) == commandline.behavioursFlag 'behaviours'
+			corpus.behavioursOnly = true
+			corpusFlags = true
+		end 'behaviours' else if rest.get(i) == commandline.manualFlag 'manual'
+			corpus.includesManual = true
+		end 'manual' else if hasPrefix(rest.get(i), prefix: commandline.slowestFlag) 'slowest'
+			corpus.slowest = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.slowestFlag)) 'count'
+				some(n) gives n
+				none gives 0
+			end 'count'
+			if corpus.slowest < 1 'malformed'
+				printError("test: {commandline.slowestFlag} takes a number of tests from 1\n")
+				return usageExitCode
+			end 'malformed'
+		end 'slowest' else if rest.get(i) == commandline.compileOnlyFlag 'compileOnly'
+			corpus.compilesOnly = true
+		end 'compileOnly' else if rest.get(i) == commandline.interpretFlag 'interpret'
+			corpus.interprets = true
+		end 'interpret' else if rest.get(i) == commandline.networkFlag 'network'
+			corpus.includesNetwork = true
+		end 'network' else if hasPrefix(rest.get(i), prefix: commandline.repeatFlag) 'repeat'
+			let runs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.repeatFlag)) 'runs'
+				some(n) gives n
+				none gives 0
+			end 'runs'
+			if runs < 1 'malformed'
+				printError("test: {commandline.repeatFlag} takes a number of runs from 1\n")
+				return usageExitCode
+			end 'malformed'
+			corpus.repeats = 1
+			corpus.copies = runs
+			corpusFlags = true
+		end 'repeat' else if rest.get(i) == commandline.recordPassedFlag 'record'
+			options.record = true
+		end 'record' else if hasPrefix(rest.get(i), prefix: commandline.recordOnlyFlag) 'recordOnly'
+			options.recordOnly.push(afterPrefix(rest.get(i), prefix: commandline.recordOnlyFlag).clone())
+		end 'recordOnly' else if rest.get(i) == commandline.onlyScopedElsewhereFlag 'scopedElsewhere'
+			options.onlyScopedElsewhere = true
+		end 'scopedElsewhere' else if rest.get(i) == commandline.noSharedLibraryFlag 'unshared'
+			options.unshared = true
+		end 'unshared' else if rest.get(i) == commandline.onlyErrorsFlag 'onlyErrors'
+			options.onlyErrors = true
+		end 'onlyErrors' else if rest.get(i) == commandline.skipPassedFlag 'skip'
+			options.skipPassed = true
+		end 'skip' else if rest.get(i) == commandline.requirePassedFlag 'require'
+			options.requirePassed = true
+		end 'require' else if hasPrefix(rest.get(i), prefix: commandline.saveResultsFlag) 'save'
+			options.savePath = afterPrefix(rest.get(i), prefix: commandline.saveResultsFlag).clone()
+			resultsFlagged = true
+			resultsPathless = resultsPathless or options.savePath == ""
+		end 'save' else if hasPrefix(rest.get(i), prefix: commandline.replayResultsFlag) 'replay'
+			options.replayPath = afterPrefix(rest.get(i), prefix: commandline.replayResultsFlag).clone()
+			resultsFlagged = true
+			resultsPathless = resultsPathless or options.replayPath == ""
+		end 'replay' else if hasPrefix(rest.get(i), prefix: commandline.filterFlag) 'filter'
+			let pattern = afterPrefix(rest.get(i), prefix: commandline.filterFlag)
+			if pattern == "" 'empty'
+				printError("{commandline.specTestCommandName}: {commandline.filterFlag} takes a pattern that a test's <spec>/<test> label holds\n")
+				return usageExitCode
+			end 'empty'
+			options.filters.push(pattern.clone())
+		end 'filter' else if hasPrefix(rest.get(i), prefix: commandline.shardFlag) 'shard'
+			match consumes parseShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag)) 'part'
+				some(value) then options.shard = value
+				none then return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag))
+			end 'part'
+		end 'shard' else 'positional'
+			if hasPath then return refusedExtraArgument(rest.get(i), usage: corpusUsageLine if mode == TestMode.corpus else specTestUsageLine)
+			path = rest.get(i).clone()
+			hasPath = true
+		end 'positional'
+	end 'arguments'
+	if mode == TestMode.specs and not hasPath 'nearest'
+		let nearest = given.home.specs.clone()
+		if not nearest.isSome() 'none'
+			printError("{commandline.specTestCommandName}: no directory of spec tests: name one, or run the compiler from a checkout that has specs\n")
+			return usageExitCode
+		end 'none'
+		path = nearest.unwrap()
+		hasPath = true
+	end 'nearest'
+	if hasPath and testPathMissing(path) 'missing'
+		let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
+		printError("{command}: no such file or directory: {path}\n")
+		return usageExitCode
+	end 'missing'
+	if mode == TestMode.specs and not isSpecPath(path) 'notSpecs'
+		printError("{commandline.specTestCommandName}: {path} is neither a spec file (.md) nor a directory of them\n")
+		return usageExitCode
+	end 'notSpecs'
+	if mode == TestMode.corpus and hasPath and isSpecPath(path) 'specs'
+		printError("{commandline.corpusCommandName}: {path} holds spec tests, which {commandline.specTestCommandName} runs\n")
+		return usageExitCode
+	end 'specs'
+	if (options.needsList() or options.changesCompiles() or resultsFlagged) and not (hasPath and isSpecPath(path)) 'listFlags'
+		printError("test: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag} and {commandline.onlyErrorsFlag} are for the spec files: name the specs directory\n")
+		return usageExitCode
+	end 'listFlags'
+	if options.recordOnly.count() > 0 and not options.record 'recordOnly'
+		printError("test: {commandline.recordOnlyFlag} narrows what {commandline.recordPassedFlag} adds: give {commandline.recordPassedFlag} too\n")
+		return usageExitCode
+	end 'recordOnly'
+	if resultsFlagged and (options.skipPassed or options.onlyErrors or resultsPathless) 'results'
+		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take the file of the results of every test: give it a path, and not {commandline.skipPassedFlag} or {commandline.onlyErrorsFlag}\n")
+		return usageExitCode
+	end 'results'
+	let width = RunWidth.of(runWorkers(), executables: executables)
+	// The executables of a target run through its runner, which the host has for its own target and, on Windows, for x64 Linux's.
+	let runner = runnerFor(given.target)
+	if hasPath and isSpecPath(path) 'specs'
+		if corpusFlags 'corpusFlags'
+			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
+			return usageExitCode
+		end 'corpusFlags'
+		if corpus.compilesOnly and (options.needsList() or resultsFlagged) 'compileOnlyList'
+			printError("test: {commandline.compileOnlyFlag} holds each spec test to the host's compile of it, not to {passedListName} or kept results\n")
+			return usageExitCode
+		end 'compileOnlyList'
+		// The spec tests' executables run only on the host, so a run for another target only compiles them.
+		if corpus.interprets and corpus.compilesOnly 'compileOnlyInterpret'
+			printError("test: {commandline.interpretFlag} runs what {commandline.compileOnlyFlag} does not run: give one\n")
+			return usageExitCode
+		end 'compileOnlyInterpret'
+		if not runner.isSome() and not corpus.compilesOnly 'noRunner'
+			printError("test: no runner on {hostTarget().name()} starts the executables of {given.target.name()}, so its spec tests run on another host: {commandline.compileOnlyFlag} compiles them for {given.target.name()}\n")
+			return usageExitCode
+		end 'noRunner'
+		if runner.isSome() then corpus.runner = runner.unwrap()
+		corpus.target = given.target.clone()
+		corpus.verifiesIr = given.verifyIr
+		corpus.preemptsFast = given.preemptsFast
+		return runSpecs(path, options: options, compiling: corpus, width: width)
+	end 'specs'
+	if corpus.interprets 'interpretCorpus'
+		printError("test: {commandline.interpretFlag} is for the spec files, and the corpus always runs under the interpreter: name the specs directory\n")
+		return usageExitCode
+	end 'interpretCorpus'
+	if corpus.workerCounts.count() > 0 and corpus.envRunner == "" 'envRunnerMissing'
+		printError("test: {commandline.workerCountsFlag} needs {commandline.envRunnerFlag}, the program that sets the worker count of one executable\n")
+		return usageExitCode
+	end 'envRunnerMissing'
+	corpus.verbose = options.verbose
+	corpus.target = given.target.clone()
+	corpus.verifiesIr = given.verifyIr
+	corpus.preemptsFast = given.preemptsFast
+	if not runner.isSome() and not corpus.compilesOnly 'noRunner'
+		printError("test: no runner on {hostTarget().name()} starts the executables of {given.target.name()}\n")
+		return usageExitCode
+	end 'noRunner'
+	// A compile-only run starts no executable, so a target that nothing here runs may be compiled for.
+	if runner.isSome() then corpus.runner = runner.unwrap()
+	if hasPath then return runTests(path, options: corpus, width: width)
+	return match consumes given.home.tests.clone() 'nearest'
+		some(dir) gives runTests(dir, options: corpus, width: width)
+		none gives usageError()
+	end 'nearest'
+end 'testCommand'
+
+function usageError() returns ExitCode
+	printError("test: no directory of tests: name one, or run the compiler from a checkout that has tests\n")
+	return usageExitCode
+end 'usageError'
+
+// The usage lines of the commands of tests, which a refusal of their words ends with.
+let corpusUsageLine = "maxon corpus [<directory> | <file.maxon>] [options]"
+
+let specTestUsageLine = "maxon spec-test [<directory> | <file.md>] [options]"
+
+// refusedExtraArgument refuses a word past the one place of tests that test, corpus and spec-test each run, with the command's usage.
+function refusedExtraArgument(extra String, usage String) returns ExitCode
+	printError("error: unexpected extra argument: {extra}\nUsage: {usage}\n")
+	return usageExitCode
+end 'refusedExtraArgument'
+
+// testPathMissing is whether a path of tests given to a command names no file or directory: the command refuses it before it runs
+// anything, as it refuses any other word it cannot take.
+function testPathMissing(path String) returns bool
+	if project.isDirectoryPath(path) then return false
+	let at = try FilePath.from(path) otherwise return true
+	return not File.exists(at)
+end 'testPathMissing'
+
+// corpusRootOf is the directory of tests that holds the program at file, the nearest one up from it.
+function corpusRootOf(file String) returns Option with String
+	return corpusRootAtOrAbove(project.parentDir(file))
+end 'corpusRootOf'
+
+// corpusRootOfDirectory is the root of the corpus that a run of the directory dir is a part of: the directory of tests at or above
+// it, so that the jobs of dir are the ones the whole corpus has there (the projects of tests/modules among them), under the same
+// names and tiers. A directory under no directory of tests is a root itself, and so is one under the benchmarks, which the corpus
+// leaves out, so that they can be named.
+function corpusRootOfDirectory(dir String) returns String
+	let holder = corpusRootAtOrAbove(dir)
+	if not holder.isSome() then return dir.clone()
+	let root = holder.unwrap()
+	if isWithin(dir, parent: project.joinPath(root, name: benchDir)) then return dir.clone()
+	return root
+end 'corpusRootOfDirectory'
+
+// isWithin is whether path is the directory parent or lies under it.
+function isWithin(path String, parent String) returns bool
+	return path == parent or hasPrefix(path, prefix: project.joinPath(parent, name: ""))
+end 'isWithin'
+
+// filesWithin is the files of a corpus that are within the directory dir, in their order.
+function filesWithin(files ast.StringList, dir String) returns ast.StringList
+	var kept = ast.StringList.create(0)
+	for i in 0 upto files.count() 'each'
+		if isWithin(files.get(i), parent: dir) then kept.push(files.get(i).clone())
+	end 'each'
+	return kept
+end 'filesWithin'
+
+// corpusRootAtOrAbove is the directory of tests that is dir or the nearest one up from it.
+function corpusRootAtOrAbove(start String) returns Option with String
+	var dir = start.clone()
+	while true 'up'
+		if project.lastComponent(dir) == project.testsDirName then return Option.some(dir)
+		let parent = project.parentDir(dir)
+		if parent == dir or parent == "." then return Option.none
+		dir = parent
+	end 'up'
+	return Option.none
+end 'corpusRootAtOrAbove'
+
+// runTests runs every program and project of the corpus in dir, on the lanes of a run (runJobs), which print a line for each in
+// the order of the files and the failures and the counts at the end, and give the code the process exits with. A path of one
+// program runs it alone, in the corpus that holds it, a program that is run by hand (runsManualDirective) included; a
+// directory leaves such programs out, unless it is given commandline.manualFlag, and the summary names them.
+function runTests(dir String, options CorpusOptions, width RunWidth) returns ExitCode
+	let given = project.absolutePath(dir)
+	var root = given.clone()
+	var files = ast.StringList.create(0)
+	let single = not project.isDirectoryPath(given) and project.endsWithMaxon(given)
+	if single 'single'
+		let holder = corpusRootOf(given)
+		if not holder.isSome() 'none'
+			printError("test: {given} is under no directory called {project.testsDirName}\n")
+			return usageExitCode
+		end 'none'
+		root = holder.unwrap()
+		files.push(given.clone())
+	end 'single' else 'directory'
+		if not project.isDirectoryPath(given) then panic("test: cannot read {given}")
+		root = corpusRootOfDirectory(given)
+	end 'directory'
+	let modulesRoot = project.joinPath(root, name: modulesDir)
+	if not single 'collect'
+		collectPrograms(root, modulesRoot: modulesRoot, benchRoot: project.joinPath(root, name: benchDir), files: files)
+		collectProjects(modulesRoot, files: files)
+		files.sort()
+		files = filesWithin(files, dir: given)
+	end 'collect'
+	let checkOnlyPrefix = project.joinPath(project.joinPath(root, name: checkOnlyDir), name: "")
+	let runtimeTierPrefix = project.joinPath(project.joinPath(root, name: runtimeTierDir), name: "")
+	let libraryTierPrefix = project.joinPath(project.joinPath(root, name: libraryTierDir), name: "")
+	let irTierPrefix = project.joinPath(project.joinPath(root, name: irTierDir), name: "")
+	var jobs = Jobs.create(0)
+	for i in 0 upto files.count() 'tests'
+		let file = files.get(i).clone()
+		let nameStart = root.byteLength() + 1
+		let name = file.sliceBytes(nameStart, endPos: file.byteLength()).clone()
+		var expect = readExpectation(file)
+		expect.checkOnly = options.compilesOnly or hasPrefix(file, prefix: checkOnlyPrefix)
+		if hasPrefix(file, prefix: runtimeTierPrefix) 'runtimeTier'
+			expect.runtimeTier = true
+			expect.nativeOnly = true
+		end 'runtimeTier'
+		expect.libraryTier = hasPrefix(file, prefix: libraryTierPrefix)
+		expect.irTier = hasPrefix(file, prefix: irTierPrefix)
+		let leftOut = options.behavioursOnly and not mayScheduleBehaviours(expect, file: file)
+		// A program that is run by hand is still compiled by a run that runs none (compileOnly), since that holds no time.
+		let byHand = expect.manual and not (single or options.includesManual or options.compilesOnly)
+		// With --repeat=N a program is N jobs, `name#1` to `name#N`, of which the first compiles and the others run its executable
+		// (Copies). A program that the run leaves out is left out once.
+		var copies = 1 as Count
+		if not (leftOut or byHand) then copies = options.copies
+		let first = jobs.count()
+		for copy in 1 upto offsetBy(copies, by: 1) 'copies'
+			let copyName = "{name}#{copy}" if copies > 1 else name.clone()
+			jobs.push(Job.corpus(CorpusJob.make(file.clone(), name: copyName, expect: expect.clone(), leftOut: leftOut, byHand: byHand, copying: Copies.of(copy, copies: copies, first: first))))
+		end 'copies'
+	end 'tests'
+	let tests = jobs.count()
+	return runJobs(prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, home: options.home), host: SharedRuntime.none(), jobs: jobs, files: SpecFiles.create(0), corpus: options.clone(), verbose: options.verbose, scratch: Scratch.make("test", suffix: executableExtension(options.target)), width: width, tally: Tally.corpus(CorpusTally.make(tests, slowest: options.slowest, copies: options.copies)))
+end 'runTests'
+
+// prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
+// once. It panics when the runtime does not compile, since no test could then say anything about the program it compiles.
+function prepareSharedRuntime(target ast.Target, home ast.Home) returns SharedRuntime
+	return prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: false, home: home)
+end 'prepareSharedRuntime'
+
+// prepareCachedRuntime is prepareSharedRuntime for programs compiled with the build cache at cacheDir, or with none when it is
+// empty: the compiler's digest, which every key holds, is read once for the run. With sharesLibrary the standard library is
+// compiled once too, for the programs whose options ask for it, with its IR as the interpreter runs it where keepsLowered.
+// With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir).
+function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, keepsLowered bool, verifies bool, home ast.Home) returns SharedRuntime
+	var errs = diag.ErrorList.create(0)
+	var options = testOptions(home)
+	options.target = target.clone()
+	if cacheDir != "" 'cached'
+		options.cacheDir = cacheDir.clone()
+		options.compiler = compilerIdentity()
+		options.speculates = true
+	end 'cached'
+	options.sharesLibrary = sharesLibrary
+	options.keepsLowered = keepsLowered
+	options.verifyIr = verifies
+	let shared = SharedRuntime.prepare(options, errs: errs)
+	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")
+	return shared
+end 'prepareCachedRuntime'
+
+// testOptions are the options every test is compiled with: the executables count their live heap boxes, so that a test
+// that leaks fails, and honour MAXON_HASH_SEED and MAXON_HASH_TIER, as every program a runner builds does.
+function testOptions(home ast.Home) returns Options
+	var options = Options.new(home.clone())
+	options.countAllocations = true
+	options.honoursHashEnvironment = true
+	return options
+end 'testOptions'
+
+// interpretedTestOptions are testOptions for a test that the interpreter runs too, on the IR as lowered.
+function interpretedTestOptions(home ast.Home) returns Options
+	var options = testOptions(home)
+	options.keepsLowered = true
+	return options
+end 'interpretedTestOptions'
+
+// compileForTest makes the executable of file at output, as the driver does for every test, so that a test that expects
+// an error the generate stage raises gets it. What it lowered is kept for the interpreter, which runs it as the executable
+// is made from it.
+function compileForTest(shared SharedRuntime, file String, output String, inLibrary bool, verifies bool, preemptsFast bool, keepsIr bool, mutates errs diag.ErrorList) returns CompiledProgram
+	var options = interpretedTestOptions(shared.p.home)
+	options.verifyIr = verifies
+	options.preemptsFast = preemptsFast
+	options.keepsIrText = keepsIr
+	options.stagesInLibrary = inLibrary
+	let compiled = compileProjectWith(shared, path: file, output: output, options: options, errs: errs)
+	diag.sortErrors(errs)
+	return compiled
+end 'compileForTest'
+
+function joinErrors(errs diag.ErrorList) returns String
+	var out = ByteArray.create(0)
+	for i in 0 upto errs.count() 'each'
+		if i > 0 then out.append("; ".toByteArray())
+		out.append(errs.get(i).format().toByteArray())
+	end 'each'
+	return String.from(out)
+end 'joinErrors'
+
+function positionText(e diag.CompileError) returns String
+	return "{e.line}:{e.col}"
+end 'positionText'
+
+// mayScheduleBehaviours is whether a program is one a run of the behaviours alone compiles to see whether it runs the
+// scheduler: one that is run, and has a word that every program that runs the scheduler has, or is a test of the
+// runtime, which may run it without one.
+function mayScheduleBehaviours(expect Expectation, file String) returns bool
+	if expect.errors.count() > 0 or expect.checkOnly or file.endsWith(fixCaseExtension) then return false
+	return expect.runtimeTier or expect.mentionsConcurrency
+end 'mayScheduleBehaviours'
+
+// stageProgram compiles the test program of job, which is test index of the run, to the executable at exe, and checks what
+// it can against what its directives say before the executable runs. The executable lives only as long as the test.
+function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
+	if listsTarget(job.expect.unsupportedTargets, target: options.target.name()) 'unsupported'
+		return Staged.done(Finished.make(TestResult.unsupported("unsupported on {options.target.name()}")))
+	end 'unsupported'
+	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
+		return Staged.done(Finished.make(TestResult.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")))
+	end 'foreign'
+	if job.file.endsWith(fixCaseExtension) 'fix'
+		let stem = job.file.sliceBytes(0, endPos: try job.file.byteLength() - fixCaseExtension.byteLength() otherwise 0 as Count)
+		if job.file.endsWith(specFixCaseExtension) 'spec'
+			if options.target.name() != hostTarget().name() then return Staged.done(Finished.make(TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {options.target.name()}")))
+			return Staged.done(Finished.make(runSpecFixTest(job.file, expected: "{stem}{fixedExtension}", exe: exe, home: shared.p.home)))
+		end 'spec'
+		return Staged.done(Finished.make(runFixTest(job.file, expected: "{stem}{fixedExtension}", home: shared.p.home)))
+	end 'fix'
+	if job.expect.buildCase 'build'
+		if options.target.name() != hostTarget().name() then return Staged.done(Finished.make(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}")))
+		return Staged.done(Finished.make(runBuildCase(job.file, expect: job.expect, index: index)))
+	end 'build'
+	var errs = diag.ErrorList.create(0)
+	var compiled as CompiledProgram
+	if job.expect.runtimeTier 'runtimeTier'
+		var runtimeOptions = interpretedTestOptions(shared.p.home)
+		runtimeOptions.target = options.target.clone()
+		runtimeOptions.verifyIr = options.verifiesIr
+		runtimeOptions.keepsIrText = holdsIrClaims(job.expect, target: options.target)
+		compiled = compileRuntimeTest(job.file, output: exe, options: runtimeOptions, errs: errs)
+		diag.sortErrors(errs)
+	end 'runtimeTier' else 'program'
+		compiled = compileForTest(shared, file: job.file, output: exe, inLibrary: job.expect.libraryTier, verifies: options.verifiesIr, preemptsFast: options.preemptsFast, keepsIr: job.expect.irTier, errs: errs)
+	end 'program'
+	return checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, exe: exe, options: options)
+end 'stageProgram'
+
+// holdsIrClaims is whether the compile of a test of the runtime for target is held to the expect-ir directives it carries:
+// those are of the host's IR, which a compile for another target does not make.
+function holdsIrClaims(expect Expectation, target ast.Target) returns bool
+	return expect.runtimeTier and expect.irClaims.count() > 0 and target.name() == hostTarget().name()
+end 'holdsIrClaims'
+
+// checkTest is whether a compile that gave errs is what expect says, or, when it made the executable at exe, the run of the
+// executable that is to say it. A program is run natively and then under the interpreter too, unless it says it is too
+// heavy for that. A program that schedules behaviours runs natively several
+// times, each under another schedule.
+function checkTest(expect Expectation, file String, consumes compiled CompiledProgram, errs diag.ErrorList, index Count, exe String, options CorpusOptions) returns Staged
+	let built = errs.count() == 0
+	if expect.irTier 'ir'
+		if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built)
+		return doneBuilt(checkIrClaims(expect, irText: compiled.generated.irText), exe: exe, built: built)
+	end 'ir'
+	if expect.irClaims.count() > 0 and not expect.runtimeTier 'misplaced'
+		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{runtimeTierDir}"), exe: exe, built: built)
+	end 'misplaced'
+	if built and holdsIrClaims(expect, target: options.target) 'claims'
+		let verdict = checkIrClaims(expect, irText: compiled.generated.irText)
+		if verdict.outcome != TestOutcome.testPassed then return doneBuilt(verdict, exe: exe, built: built)
+	end 'claims'
+	if expect.errors.count() > 0 'expected'
+		return doneBuilt(checkExpectedErrors(expect, file: file, errs: errs, updatePositions: options.updatePositions), exe: exe, built: built)
+	end 'expected'
+	if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built)
+	if expect.checkOnly then return doneBuilt(TestResult.passed(), exe: exe, built: built)
+	// The link says whether the program runs the scheduler, whatever it reached it by: a when, an async call, a sleep, or a
+	// test of the runtime's own.
+	let scheduling = compiled.generated.scheduled
+	if expect.saysScheduler and scheduling != expect.scheduled 'scheduler'
+		return doneBuilt(TestResult.failed("the link gave the program the scheduler: {scheduling}, and the program expects {expect.scheduled}"), exe: exe, built: built)
+	end 'scheduler'
+	if options.behavioursOnly and not scheduling then return doneBuilt(TestResult.leftOut(), exe: exe, built: built)
+	var runs = 1 as Count
+	if scheduling then runs = options.repeats
+	let interprets = not (expect.nativeOnly or options.behavioursOnly)
+	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expect.clone(), compiled: compiled, runs: runs, interprets: interprets, shared: options.copies > 1)))
+end 'checkTest'
+
+// runNativeRuns runs the executable runs times, and each run must give what the program expects; a failure says which run
+// it was and under what worker count, since a program that schedules behaviours runs under another schedule each time. A
+// pass says how long the runs took and how many they were. The first run that fails ends the runs.
+function runNativeRuns(exe String, expect Expectation, runs Count, options CorpusOptions) returns TestResult
+	var counts = options.workerCounts.clone()
+	if counts.count() == 0 then counts.push(0)
+	let started = Clock.nowNanos() as Count
+	for at in 0 upto counts.count() 'counts'
+		let workers = counts.get(at)
+		for run in 0 upto runs 'runs'
+			let result = runNative(exe, expect: expect, runner: options.runner, workers: workers, envRunner: options.envRunner)
+			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: run + 1, runs: runs, workers: workers)
+		end 'runs'
+	end 'counts'
+	var passed = TestResult.passed()
+	passed.runNanos = elapsedSince(started)
+	passed.runs = try counts.count() * runs otherwise panic("test: more runs than memory")
+	return passed
+end 'runNativeRuns'
+
+// failedRun is the failure of a test whose run number number (from 1) of runs, under workers (0 for the runner's own count), gave
+// result: the result itself for the one run of a program under no count, and else what names the run and the count.
+function failedRun(consumes result TestResult, number Count, runs Count, workers Count) returns TestResult
+	if runs == 1 and workers == 0 then return result
+	let count = "{workerCountVariable}={workers}" if workers > 0 else workerCountText()
+	return TestResult.failed("run {number} of {runs}, {count}: {result.detail}")
+end 'failedRun'
+
+// elapsedSince is the time since started, a reading of the clock.
+function elapsedSince(started Count) returns Count
+	return try (Clock.nowNanos() as Count) - started otherwise panic("test: the clock went backwards")
+end 'elapsedSince'
+
+// workerCountText says what worker count the executables the runner starts run with.
+function workerCountText() returns String
+	let count = try Process.environmentVariable(workerCountVariable) otherwise return "{workerCountVariable} unset"
+	return "{workerCountVariable}={count}"
+end 'workerCountText'
+
+// runInterpreted runs a program under the tracking interpreter, which must give what the program expects and break no rule of
+// the memory model. A program that schedules behaviours runs under several schedules, and each must give the same output.
+function runInterpreted(compiled CompiledProgram, expect Expectation) returns TestResult
+	for schedule in 0 upto expect.schedules 'schedules'
+		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: expect.frees.count() > 0, races: true, stdin: expect.stdin, honoursHashEnvironment: true)
+		var atSeed = ""
+		if out.behaviours > 0 then atSeed = " under the schedule of seed {schedule}"
+		let code = interp.exitStatus(out.exitCode)
+		if out.violations.count() > 0 'violated'
+			return TestResult.failed("the interpreter found a violation of the memory model{atSeed}:\n{joinLines(out.violations)}")
+		end 'violated'
+		if out.timedOut 'timedOut'
+			return TestResult.failed("timed out (interpreted): the interpreter ran past the run deadline of {testRunDeadlineMs} ms or its step limit{atSeed}")
+		end 'timedOut'
+		if out.unmodelled 'unmodelled'
+			return TestResult.failed("the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}")
+		end 'unmodelled'
+		if code != expect.exit 'exit'
+			return TestResult.failed("the interpreter exited {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{atSeed}; stderr: {trimSpace(out.stderr)}{stdoutNote(out.stdout)}")
+		end 'exit'
+		if out.stdout != expect.stdout 'stdout'
+			return TestResult.failed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}")
+		end 'stdout'
+		if expect.frees.count() > 0 and not sameLines(out.frees, expected: expect.frees) 'frees'
+			return TestResult.failed("the interpreter freed in another order{atSeed}\n--- expected\n{joinLines(expect.frees)}\n--- actual\n{joinLines(out.frees)}")
+		end 'frees'
+		if out.behaviours == 0 then break 'schedules'
+	end 'schedules'
+	return TestResult.passed()
+end 'runInterpreted'
+
+// interpretedViolations runs a program under the interpreter once, for the accesses left unchecked alone: a read the checker
+// proved in range that is not, or a read of an array's element with no test for an empty slot that finds one, fails the test. The output and the exit code are the executable's to give, which the run of it has checked
+// already; a run that ends in a trap of the program or at what the interpreter does not model found no wrong proof, and the
+// rules of the memory model are the corpus's to hold the programs to, which the spec tests, written for maxon, are not. A run
+// that outlasts the run deadline (testRunDeadlineMs, of the clock on the wall, as the executable's is) or the step limit fails
+// as timed out: the test is too slow for the interpreter, and its row of skips.tsv says `native`.
+function interpretedViolations(compiled CompiledProgram, directory String) returns TestResult
+	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: directory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", honoursHashEnvironment: true)
+	if out.uncheckedAccess 'wrong'
+		return TestResult.failed("the interpreter found an access left unchecked whose check fails:\n{joinLines(out.violations)}")
+	end 'wrong'
+	if out.timedOut 'timedOut'
+		return TestResult.failed("timed out (interpreted): the interpreter ran past the run deadline of {testRunDeadlineMs} ms or its step limit")
+	end 'timedOut'
+	return TestResult.passed()
+end 'interpretedViolations'
+
+// sameLines is whether two lists hold the same lines in the same order.
+function sameLines(actual ast.StringList, expected ast.StringList) returns bool
+	if actual.count() != expected.count() then return false
+	for i in 0 upto actual.count() 'each'
+		if actual.get(i) != expected.get(i) then return false
+	end 'each'
+	return true
+end 'sameLines'
+
+// checkExpectedErrors is whether errs holds the error of every expect-error directive of the program.
+function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorList, updatePositions bool) returns TestResult
+	for i in 0 upto expect.errors.count() 'directives'
+		let result = checkExpectedError(expect.errors.get(i), file: file, errs: errs, updatePositions: updatePositions)
+		if result.outcome != TestOutcome.testPassed then return result
+	end 'directives'
+	return TestResult.passed()
+end 'checkExpectedErrors'
+
+// checkExpectedError is whether errs holds the error of one expect-error directive, which says expected: its code, and its
+// position when the directive gives one.
+function checkExpectedError(expected String, file String, errs diag.ErrorList, updatePositions bool) returns TestResult
+	var code = expected.clone()
+	var at = ""
+	let split = findText(expected, needle: errorLocationSplit)
+	let hasAt = split.isSome()
+	if hasAt 'positioned'
+		let found = split.unwrap()
+		code = expected.sliceBytes(0, endPos: found).clone()
+		let atStart = try found + errorLocationSplit.byteLength() otherwise panic("test: {expected} is too long")
+		at = expected.sliceBytes(atStart, endPos: expected.byteLength()).clone()
+	end 'positioned'
+	for i in 0 upto errs.count() 'each'
+		if errs.get(i).code == code and (not hasAt or at == positionText(errs.get(i))) then return TestResult.passed()
+	end 'each'
+	if updatePositions and hasAt 'moving'
+		for i in 0 upto errs.count() 'moved'
+			if errs.get(i).code == code 'sameCode'
+				moveExpectedError(file, old: expected, replacement: "{code}{errorLocationSplit}{positionText(errs.get(i))}")
+				return TestResult.passed()
+			end 'sameCode'
+		end 'moved'
+	end 'moving'
+	if errs.count() == 0 then return TestResult.failed("expected {expected}, but it compiled")
+	return TestResult.failed("expected {expected}, got: {joinErrors(errs)}")
+end 'checkExpectedError'
+
+// exitCodeText is an exit code as a signed number, as the system reports a crash.
+function exitCodeText(code ExitCode) returns String
+	if code >= signBit then return "-{exitCodeRange - code}"
+	return "{code}"
+end 'exitCodeText'
+
+// How long the executable of a test may run before it is ended, in milliseconds, and the interpreter's run of any program. A spec
+// test that starts a slow tool has the longer slowToolDeadlineMs on Windows (specRunDeadlineMs).
+let testRunDeadlineMs = 10000 as Count
+
+// How many schedules of its behaviours a program that schedules any is run under: the seeds from 0 up to this.
+let scheduleSeeds = 20 as Count
+
+// ExecutableRun is how running an executable ended: with its output and exit code, by not starting, with the case of the error
+// that the start failed with, or by outliving the deadline, which ended its process tree: the report says how long it had, how many
+// processors the machine has and the worker count it ran under.
+union ExecutableRun
+	ran(out CollectedOutput)
+	cannotStart(reason String)
+	timedOut(report String)
+end 'ExecutableRun'
+
+// timedOutReport is what a failure says of a program that outlived deadlineMs and was ended with its process tree, so that a hang
+// costs one test's deadline and is named by its test with the counts it hung under: the machine's processors, the runner's own
+// (what the process may use, or MAXON_MAX_PROCS: runWorkers), and the worker count (MAXON_MAX_PROCS) of its environment, or the
+// runner's own where the environment sets none.
+function timedOutReport(deadlineMs Count, environment StringArray) returns String
+	var workers = workerCountText()
+	for assignment in environment 'each'
+		if hasPrefix(assignment, prefix: "{workerCountVariable}=") then workers = assignment.clone()
+	end 'each'
+	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}"
+end 'timedOutReport'
+
+// inheritedDirectory is the directory of runExecutable that starts the executable in the runner's working directory.
+let inheritedDirectory = ""
+
+// StandardInput is what an executable reads: the bytes of text, which then end, or, for a spec test's stdin line, a pipe that
+// stays empty until the executable's standard output shows the line anchor and then gets fedLine (maxon's `stdin: after`),
+// which envrun/ does.
+union StandardInput
+	text(bytes String)
+	fedAfter(anchor String, fedLine String)
+end 'StandardInput'
+
+// runExecutable runs the executable at exe with the arguments and the standard input, through the runner of its target, in
+// directory, or in the runner's working directory for inheritedDirectory, for no longer than deadlineMs. An environment of
+// assignments (NAME=VALUE), and a fed standard input, are given to the executable alone by envRunner, envrun/; with
+// neither it inherits the runner's environment.
+function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, envRunner String, arguments StringArray, input StandardInput, deadlineMs Count) returns ExecutableRun
+	let exePath = try FilePath.from(exe) otherwise return ExecutableRun.cannotStart("{exe} is not a path")
+	let deadline = WaitDeadline.within(deadlineMs)
+	var started = runnerExecutable(runner, exe: exePath)
+	var startArguments = runnerArguments(runner, exe: exe)
+	for argument in arguments 'arguments'
+		startArguments.push(argument.clone())
+	end 'arguments'
+	var text = ""
+	var feed = StringArray.create(0)
+	match input 'input'
+		text(bytes) then text = bytes.clone()
+		fedAfter(anchor, fedLine) then feed = envRunnerFeed(anchor, fedLine: fedLine)
+	end 'input'
+	if environment.count() > 0 or feed.count() > 0 'envRunner'
+		let endsAtMs = try deadlineMs - envRunnerGraceMs otherwise return ExecutableRun.cannotStart("the deadline of {deadlineMs} ms is no longer than the {envRunnerGraceMs} ms by which envrun/ ends the executable sooner")
+		startArguments = envRunnerArguments(environment, feed: feed, started: started, arguments: startArguments, endsAtMs: endsAtMs)
+		started = Executable.name(envRunner.clone())
+	end 'envRunner'
+	try 'run'
+		let out = startExecutable(started, arguments: startArguments, directory: directory, input: text, deadline: deadline)
+		return ExecutableRun.ran(out)
+	end 'run' otherwise (e) 'failed'
+		match e 'kind'
+			timeout then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment))
+			executableNotFound then return ExecutableRun.cannotStart("SubprocessError.executableNotFound: the system found no such program")
+			spawnFailed then return ExecutableRun.cannotStart("SubprocessError.spawnFailed: the system refused to start the program")
+			busy then return ExecutableRun.cannotStart("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
+			ioFailed then return ExecutableRun.cannotStart("SubprocessError.ioFailed: the pipes to the program could not be made or read")
+			treeNotEnded then return ExecutableRun.cannotStart("SubprocessError.treeNotEnded")
+			detachRefused then return ExecutableRun.cannotStart("SubprocessError.detachRefused")
+			inputTooLarge then return ExecutableRun.cannotStart("SubprocessError.inputTooLarge")
+			statusLost then return ExecutableRun.cannotStart("SubprocessError.statusLost: the program's exit status was lost")
+		end 'kind'
+	end 'failed'
+	panic("test: the run of {exe} ended in no case of its error")
+end 'runExecutable'
+
+// startExecutable runs the executable with the arguments and the input as its standard input in directory, or in the runner's
+// working directory for inheritedDirectory, until the deadline. A child that starts in a directory is given no input.
+function startExecutable(executable Executable, arguments StringArray, directory String, input String, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
+	if directory == inheritedDirectory 'inherited'
+		return try __Builtins.runWithInput(executable, arguments: arguments, input: input, deadline: deadline)
+	end 'inherited'
+	if input != "" then panic("test: a program that starts in the directory {directory} cannot be given standard input")
+	let at = try FilePath.from(directory) otherwise panic("test: the working directory {directory} is not a path")
+	return try Subprocess.runInDirectory(executable, arguments: arguments, directory: at, deadline: deadline)
+end 'startExecutable'
+
+// runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
+// of the directive is not enforced.
+function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, envRunner String) returns TestResult
+	var environment = StringArray.create(0)
+	if workers > 0 then environment.push("{workerCountVariable}={workers}")
+	match consumes runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, envRunner: envRunner, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs) 'run'
+		ran(out) then return checkProgramOutput(out, exe: exe, expect: expect)
+		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
+		timedOut(report) then return TestResult.failed(report)
+	end 'run'
+end 'runNative'
+
+// checkProgramOutput is whether a program's native run exited as the test expects, wrote its standard output, and wrote
+// the text of each expect-stderr line to its standard error, which the interpreter's run is not held to.
+function checkProgramOutput(out CollectedOutput, exe String, expect Expectation) returns TestResult
+	let verdict = checkNativeOutput(out, exe: exe, expect: expect)
+	if verdict.outcome != TestOutcome.testPassed then return verdict
+	return checkStderrHolds(out, expect: expect)
+end 'checkProgramOutput'
+
+// stdoutTailLines and stdoutTailBytes bound how much of a failed program's standard output its report shows.
+let stdoutTailLines = 20 as Count
+
+let stdoutTailBytes = 2000 as Count
+
+// stdoutTail is the end of a failed program's standard output for its report: its last stdoutTailLines lines and at most
+// stdoutTailBytes bytes, cut at a character's first byte, with "..." before it where more came first, or "" for none.
+function stdoutTail(text String) returns String
+	let stop = text.byteLength()
+	var at = stop
+	var lines = 0 as Count
+	while at > 0 'back'
+		let c = text.byteAt(at - 1)
+		if c == newlineByte and at < stop 'line'
+			lines = try lines + 1 otherwise lines
+			if lines == stdoutTailLines then break 'back'
+		end 'line'
+		if (try stop - at otherwise 0) >= stdoutTailBytes and not isContinuationByte(text.byteAt(at)) then break 'back'
+		at = at - 1
+	end 'back'
+	let tail = trimSpace(text.sliceBytes(at, endPos: stop))
+	if tail.byteLength() == 0 then return ""
+	return "{"..." if at > 0 else ""}{tail}"
+end 'stdoutTail'
+
+// stdoutNote is what an exit's report adds of the program's standard output: its tail, or nothing where it wrote none.
+function stdoutNote(text String) returns String
+	let tail = stdoutTail(text)
+	return "" if tail.byteLength() == 0 else "; stdout, its end:\n{tail}"
+end 'stdoutNote'
+
+function checkNativeOutput(out CollectedOutput, exe String, expect Expectation) returns TestResult
+	let verdict = checkNativeExit(out, expect: expect)
+	if verdict.outcome != TestOutcome.testPassed then return verdict
+	let actual = withoutCarriageReturns(out.stdout, loneToo: false)
+	if actual != expect.stdout 'stdout'
+		return TestResult.failed("stdout differs\n--- expected\n{expect.stdout}--- actual\n{actual}")
+	end 'stdout'
+	return TestResult.passed()
+end 'checkNativeOutput'
+
+// checkNativeExit is whether a program exited with the code the test expects.
+function checkNativeExit(out CollectedOutput, expect Expectation) returns TestResult
+	let code = out.exitCode()
+	if code != expect.exit 'exit'
+		var limit = ""
+		if expect.memoryLimitMB > 0 'limited'
+			limit = " (the program may have used more than its {expect.memoryLimitMB} MB, which fails an allocation and crashes it)"
+		end 'limited'
+		return TestResult.failed("exit {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{limit}; stderr: {trimSpace(out.stderr)}{stdoutNote(out.stdout)}")
+	end 'exit'
+	return TestResult.passed()
+end 'checkNativeExit'
+
+// runSpecFixTest is whether a run of fix over the spec file at file makes the text of the file at expected, and a second run
+// over that changes nothing: one run reaches the fixpoint. exe is where a compile of a test may make its executable.
+function runSpecFixTest(file String, expected String, exe String, home ast.Home) returns TestResult
+	let text = withoutCarriageReturns(readText(file), loneToo: false)
+	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
+	let display = project.lastComponent(expected.sliceBytes(0, endPos: try expected.byteLength() - fixedExtension.byteLength() otherwise 0 as Count)).clone()
+	let first = fixSpecText(display, text: text, exe: exe, home: home)
+	print(first.out)
+	let once = syntax.applyEdits(text, edits: first.edits)
+	if once != wanted then return TestResult.failed("fixed, it is not {expected}: {firstDifference(wanted, actual: once)}")
+	let second = fixSpecText(display, text: once, exe: exe, home: home)
+	_ = discarded(exe)
+	let twice = syntax.applyEdits(once, edits: second.edits)
+	if twice != once then return TestResult.failed("fixed again, it changes: {firstDifference(once, actual: twice)}")
+	return TestResult.passed()
+end 'runSpecFixTest'
+
+// runFixTest is whether the fix command makes of the program at file a program that checks clean and is the text of the file
+// at expected. A file of `// --- file:` sections is a project, which both files hold as a spec test's block does.
+function runFixTest(file String, expected String, home ast.Home) returns TestResult
+	let text = withoutCarriageReturns(readText(file), loneToo: false)
+	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
+	let sections = splitSections(text)
+	if sections.count() > 0 'project'
+		var root = projectRoot.clone()
+		if hasPrefix(text, prefix: libraryCaseLine) 'library'
+			match consumes home.library.clone() 'found'
+				some(dir) then root = dir
+				none then return TestResult.failed("a fix case of the library needs the library's directory beside the compiler")
+			end 'found'
+		end 'library'
+		var prog = FixProgram.make(root.clone(), name: file.clone(), single: false, files: sectionFilesIn(root, sections: sections), candidates: ast.knownTargets(), home: home.clone())
+		let code = specCaseCode(text)
+		prog.qualifies = code.isSome() and spansDirectories(prog.files)
+		let leaving = match code 'leaving'
+			some(wanted) gives wanted.clone()
+			none gives ""
+		end 'leaving'
+		let built = fixProgram(prog, libraries: noFixLibraries(), expected: code, watches: ast.StringList.create(0), only: Option.none)
+		print(built.said)
+		return fixedResult(built, expected: expected, leaves: leaving, wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built)))
+	end 'project'
+	let outcome = fixSource(file, text: text, home: home)
+	print(outcome.said)
+	return fixedResult(outcome, expected: expected, leaves: "", wanted: wanted, actual: outcome.fileAt(0).text)
+end 'runFixTest'
+
+// specCaseCode is the code that a fix case of a spec test's program expects, or nothing for any other case.
+function specCaseCode(text String) returns Option with String
+	if not hasPrefix(text, prefix: specCasePrefix) then return Option.none
+	for line in splitLines(text) 'first'
+		return Option.some(line.sliceBytes(specCasePrefix.byteLength(), endPos: line.byteLength()).clone())
+	end 'first'
+	return Option.none
+end 'specCaseCode'
+
+// fixedResult is whether the fixed program checks clean, or has the error that leaves names first, in at most fixCaseRounds
+// rounds, and its text is the wanted text of the file named expected.
+function fixedResult(outcome FixOutcome, expected String, leaves String, wanted String, actual String) returns TestResult
+	if outcome.left != leaves then return TestResult.failed("fixed, it still has an error {outcome.left}")
+	if outcome.rounds > fixCaseRounds 'slow'
+		return TestResult.failed("fixed in {outcome.rounds} rounds, more than {fixCaseRounds}")
+	end 'slow'
+	if actual != wanted 'differs'
+		return TestResult.failed("fixed, it is not {expected}: {firstDifference(wanted, actual: actual)}")
+	end 'differs'
+	return TestResult.passed()
+end 'fixedResult'

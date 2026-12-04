@@ -62,7 +62,6 @@ function main() returns ExitCode
 	if value.isEmpty() 'empty'
 		return 3
 	end 'empty'
-
 	return 7
 end 'main'
 ```
@@ -79,7 +78,6 @@ function main() returns ExitCode
 	let value = try Process.environmentVariable("MAXON_SPEC_NO_SUCH_VARIABLE_9F3A") otherwise 'unset'
 		return 7
 	end 'unset'
-
 	print("answered '{value}' for a name nothing sets\n")
 	return 1
 end 'main'
@@ -99,7 +97,6 @@ function child() returns ExitCode
 		print("unset\n")
 		return 3
 	end 'unset'
-
 	print("{value}\n")
 	return 0
 end 'child'
@@ -108,16 +105,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_SPEC_ENV_EQ": "a=b"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child said {run.stdout.trim()}\n")
 	return 7
 end 'main'

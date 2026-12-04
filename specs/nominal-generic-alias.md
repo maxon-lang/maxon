@@ -45,15 +45,18 @@ leaf, so a row read out of the first is an `Xs` and a row read out of the second
 ### The doors — one refusal each, and the literal that fits them all
 
 <!-- test: error.xs-into-ys-parameter -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function sumYs(ys Ys) returns Integer
 	var t = 0 as Integer
 	for y in ys 'each'
-		t = t + y
+		t = try t + y otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumYs'
@@ -74,11 +77,13 @@ error E3005: <fragment>:17:10: argument type mismatch for 'ys': expected 'Ys', g
 `return xs` from a `returns Ys` function is `return xs as Ys`: the same record under the declared brand.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function makeYs() returns Ys
-	let xs = Xs.create(0)
+	var xs = Xs.create(0)
 	xs.push(1)
 	return xs
 end 'makeYs'
@@ -97,12 +102,16 @@ end 'main'
 ```
 
 <!-- test: error.a-different-instance-returned-is-still-refused -->
+<!-- positions: moved -->
 The line that does not move: `WideCol` and `NarrowCol` are two INSTANCES (eight-byte and one-byte
 elements), not two brands of one, so the `return` refuses exactly as an argument would.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 63)
+
 typealias WideCol = Array with Wide
+
 typealias NarrowCol = Array with Narrow
 
 function makeNarrow() returns NarrowCol
@@ -121,9 +130,12 @@ error E3005: <fragment>:10:2: Cannot return 'WideCol' from function declared to 
 ```
 
 <!-- test: error.rebind-across-brands -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function main() returns ExitCode
@@ -141,10 +153,13 @@ error E3005: <fragment>:11:2: cannot assign a value of type 'Xs' to variable 'ys
 ```
 
 <!-- test: error.an-unbranded-var-adopts-the-brand-of-its-first-branded-store -->
+<!-- positions: moved -->
 A `var` initialized from a literal carries no brand until the first branded value is stored into it; from that store it is a variable of that brand for its whole life, and a store of another brand is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function main() returns ExitCode
@@ -166,20 +181,19 @@ error E3005: <fragment>:13:2: cannot assign a value of type 'Ys' to variable 'a'
 <!-- test: an-unbranded-var-that-adopted-a-brand-reaches-that-brands-parameter -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
 
 function sumXs(xs Xs) returns Integer
 	var t = 0 as Integer
-
 	for x in xs 'each'
-		t = t + x
+		t = try t + x otherwise panic("out of range")
 	end 'each'
-
 	return t
 end 'sumXs'
 
 function main() returns ExitCode
-	let xs = Xs.create(0)
+	var xs = Xs.create(0)
 	xs.push(4)
 	var a = [3 as Integer]
 	a = xs
@@ -195,18 +209,19 @@ end 'main'
 ```
 
 <!-- test: error.an-adopted-brand-is-the-brand-every-later-read-has -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function sumYs(ys Ys) returns Integer
 	var t = 0 as Integer
-
 	for y in ys 'each'
-		t = t + y
+		t = try t + y otherwise panic("out of range")
 	end 'each'
-
 	return t
 end 'sumYs'
 
@@ -224,10 +239,13 @@ error E3005: <fragment>:21:10: argument type mismatch for 'ys': expected 'Ys', g
 ```
 
 <!-- test: error.branches-storing-different-brands-are-refused-at-the-second -->
+<!-- positions: moved -->
 The first branded store in source order fixes the brand, whichever branch it sits in.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function main() returns ExitCode
@@ -237,13 +255,11 @@ function main() returns ExitCode
 	var ys = Ys.create(0)
 	ys.push(2)
 	var a = [3 as Integer]
-
 	if k > 2 'first'
 		a = xs
 	end 'first' else 'second'
 		a = ys
 	end 'second'
-
 	print("{a.count()}")
 	return 0
 end 'main'
@@ -253,19 +269,19 @@ error E3005: <fragment>:17:3: cannot assign a value of type 'Ys' to variable 'a'
 ```
 
 <!-- test: error.comparing-two-brands-of-one-instance-is-refused -->
+<!-- positions: moved -->
 An equality passes its right operand to a `Self`-typed parameter, and that parameter takes the receiver's brand.
 ```maxon
 typealias Xs = Array with String
+
 typealias Ys = Array with String
 
 function main() returns ExitCode
 	let xs = Xs.create(0)
 	let ys = Ys.create(0)
-
 	if xs == ys 'same'
 		print("same\n")
 	end 'same'
-
 	return 0
 end 'main'
 ```
@@ -274,8 +290,10 @@ error E3005: <fragment>:9:8: argument type mismatch for 'other': expected 'Xs', 
 ```
 
 <!-- test: error.equals-with-another-brand-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Xs = Array with String
+
 typealias Ys = Array with String
 
 function main() returns ExitCode
@@ -290,22 +308,24 @@ error E3005: <fragment>:8:13: argument type mismatch for 'other': expected 'Xs',
 ```
 
 <!-- test: error.a-self-parameter-of-a-declared-generic-takes-the-receivers-brand -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
 type Box uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	function itemOf(other Self) returns T
-		return other.item
+	function itemOf(other Self) returns T where T implements Copyable
+		return other.item.clone()
 	end 'itemOf'
 end 'Box'
 
 typealias CountsA = Box with Count
+
 typealias CountsB = Box with Count
 
 function main() returns ExitCode
@@ -364,9 +384,12 @@ error E3005: <fragment>:15:4: cannot assign a value of type 'Xs' to field 'items
 ```
 
 <!-- test: error.otherwise-across-brands -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 enum Fault implements Error
@@ -390,9 +413,12 @@ error E3059: <fragment>:17:11: type mismatch: 'otherwise type 'Xs' does not matc
 ```
 
 <!-- test: error.match-arms-across-brands -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function pick(k Integer, xs Xs, ys Ys) returns Ys
@@ -414,9 +440,12 @@ error E3005: <fragment>:7:10: match arms give incompatible types: 'Xs' vs 'Ys'
 ```
 
 <!-- test: error.struct-literal-field-store-across-brands -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 type Holder
@@ -438,10 +467,13 @@ error E3005: <fragment>:10:15: cannot assign a value of type 'Ys' to field 'xs' 
 ```
 
 <!-- test: error.a-trailing-doc-comment-keeps-a-fields-brand -->
+<!-- positions: moved -->
 A trailing doc comment on a field's line does not change the field's declared type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 type Holder
@@ -463,9 +495,12 @@ error E3005: <fragment>:10:15: cannot assign a value of type 'Ys' to field 'xs' 
 ```
 
 <!-- test: error.union-payload-across-brands -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 union Slot
@@ -488,6 +523,7 @@ error E3005: <fragment>:14:22: type mismatch: 'expected Ys, got Xs'
 ```
 
 <!-- test: error.a-bare-generic-alias-parameter-refuses-another-alias-of-its-instance -->
+<!-- positions: moved -->
 `alpha/` names `Array with String` as `Rows`; `main.maxon` names the same instance `Mine`. Two aliases are two
 types wherever they are declared, so a `Mine` does not reach a parameter declared `Rows`.
 ```maxon
@@ -497,8 +533,8 @@ export typealias Rows = Array with String
 // --- file: main.maxon
 typealias Mine = Array with String
 
-function total(rows Rows) returns ExitCode
-	return rows.count() as ExitCode
+function total(rows alpha.Rows) returns ExitCode
+	return try rows.count() as ExitCode otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
@@ -512,6 +548,7 @@ error E3005: <fragment>:15:9: argument type mismatch for 'rows': expected 'Rows'
 ```
 
 <!-- test: error.a-qualified-generic-alias-parameter-refuses-another-alias-of-its-instance -->
+<!-- positions: moved -->
 The same parameter spelled through its directory, `alpha.Rows`. A qualified spelling names the same alias as the
 bare one, so it is refused the same way.
 ```maxon
@@ -522,7 +559,7 @@ export typealias Rows = Array with String
 typealias Mine = Array with String
 
 function total(rows alpha.Rows) returns ExitCode
-	return rows.count() as ExitCode
+	return try rows.count() as ExitCode otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
@@ -536,6 +573,7 @@ error E3005: <fragment>:15:9: argument type mismatch for 'rows': expected 'Rows'
 ```
 
 <!-- test: error.a-two-segment-qualified-generic-alias-parameter-refuses-another-alias -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The same parameter spelled through two directories, `lib.inner.Xs`. It names the same alias as the bare
 spelling, so a `Ys` is refused the same way.
 ```maxon
@@ -560,6 +598,7 @@ error E3005: <fragment>:15:9: argument type mismatch for 'xs': expected 'Xs', go
 ```
 
 <!-- test: error.a-qualified-generic-alias-parameter-is-a-rows-inside-its-body -->
+<!-- positions: moved -->
 The other direction: inside `relay`, the parameter declared `alpha.Rows` is a `Rows`, so it does not reach a
 parameter declared `Mine`.
 ```maxon
@@ -576,7 +615,7 @@ end 'makeRows'
 typealias Mine = Array with String
 
 function first(m Mine) returns ExitCode
-	return m.count() as ExitCode
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'first'
 
 function relay(rows alpha.Rows) returns ExitCode
@@ -584,7 +623,7 @@ function relay(rows alpha.Rows) returns ExitCode
 end 'relay'
 
 function main() returns ExitCode
-	return relay(makeRows())
+	return relay(alpha.makeRows())
 end 'main'
 ```
 ```maxoncstderr
@@ -597,10 +636,11 @@ spellings name one declaration, so `Rows` and `Mine` are two aliases of one inst
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
+
 export typealias Rows = Array with Integer
 
 export function makeRows() returns Rows
-	let rows = Rows.create(0)
+	var rows = Rows.create(0)
 	rows.push(7)
 	return rows
 end 'makeRows'
@@ -609,7 +649,7 @@ end 'makeRows'
 typealias Mine = Array with alpha.Integer
 
 function main() returns ExitCode
-	let m = makeRows() as Mine
+	let m = alpha.makeRows() as Mine
 	print("{m.count()}")
 	return (try m.get(0) otherwise 0) as ExitCode
 end 'main'
@@ -641,17 +681,17 @@ type Holder
 	var seeds as Wide
 
 	static function create() returns Self
-		let xs = Wide.create(0)
+		var xs = Wide.create(0)
 		xs.push(7)
 		return Self{xs: xs, seeds: [8]}
 	end 'create'
 
 	function first() returns alpha.Integer
-		return (try xs.get(0) otherwise 0) + (try seeds.get(0) otherwise 0)
+		return try (try xs.get(0) otherwise 0) + (try seeds.get(0) otherwise 0) otherwise panic("out of range")
 	end 'first'
 
 	function count() returns ExitCode
-		return xs.count() as ExitCode
+		return try xs.count() as ExitCode otherwise panic("out of range")
 	end 'count'
 end 'Holder'
 
@@ -680,15 +720,17 @@ declarations of one name, of two forms, so `api/` and `app/` both write the elem
 ```maxon
 // --- file: api/score.maxon
 export typealias Integer = int(i64.min to i64.max)
-export typealias Score = function(n Integer) returns Integer
+
+export typealias Score = function(Integer) returns Integer
+
 export typealias Scores = Array with api.Score
 
 function addOne(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'addOne'
 
 export function makeScores() returns Scores
-	let scores = Scores.create(0)
+	var scores = Scores.create(0)
 	scores.push(addOne)
 	return scores
 end 'makeScores'
@@ -700,11 +742,11 @@ export typealias Score = int(0 to 100)
 typealias Mine = Array with api.Score
 
 function main() returns ExitCode
-	let m = makeScores() as Mine
+	let m = api.makeScores() as Mine
 	let h = try m.get(0) otherwise panic("makeScores pushed one score")
 	let rank = 7 as legacy.Score
 	print("{m.count()} {rank}")
-	return h(6) as ExitCode
+	return try h(6) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -717,18 +759,22 @@ end 'main'
 ### Where a brand comes from
 
 <!-- test: error.a-loop-over-rows-carries-the-element-brand -->
+<!-- positions: moved -->
 `Rows = Array with Row` is spelled through the alias `Row`, so `for row in rows` binds a `Row` — and a
 `Row` is not a `Col`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Row = Array with Integer
+
 typealias Rows = Array with Row
+
 typealias Col = Array with Integer
 
 function sumCol(c Col) returns Integer
 	var t = 0 as Integer
 	for v in c 'each'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumCol'
@@ -753,8 +799,11 @@ The shallow half: `Array with (Array with Integer)` names its element INLINE, so
 unbranded and fits both `Xs` and `Ys`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
+
 typealias Inline = Array with (Array with Integer)
 
 function first(xs Xs) returns Integer
@@ -764,18 +813,18 @@ end 'first'
 function total(ys Ys) returns Integer
 	var t = 0 as Integer
 	for y in ys 'each'
-		t = t + y
+		t = try t + y otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let rows = Inline.create(0)
+	var rows = Inline.create(0)
 	rows.push([1, 2])
 	rows.push([3])
 	var acc = 0 as Integer
 	for row in rows 'each'
-		acc = acc + first(row) + total(row)
+		acc = try acc + first(row) + total(row) otherwise panic("out of range")
 	end 'each'
 	print("{acc}")
 	return 0
@@ -789,6 +838,7 @@ end 'main'
 ```
 
 <!-- test: error.a-self-result-keeps-the-receivers-brand -->
+<!-- positions: moved -->
 `bump()` is declared `returns Self`; called on an `A`, its result is an `A`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -796,16 +846,17 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function create(v T) returns Self
-		return Self{item: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 
-	function bump() returns Self
-		return Self{item: self.item}
+	function bump() returns Self where T implements Copyable
+		return Self{item: self.item.clone()}
 	end 'bump'
 end 'Box'
 
 typealias A = Box with Integer
+
 typealias B = Box with Integer
 
 function takesB(b B) returns Integer
@@ -824,9 +875,12 @@ error E3005: <fragment>:25:10: argument type mismatch for 'b': expected 'B', got
 ```
 
 <!-- test: error.a-field-read-carries-the-fields-brand -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 type Holder
@@ -840,7 +894,7 @@ end 'Holder'
 function sumYs(ys Ys) returns Integer
 	var t = 0 as Integer
 	for y in ys 'each'
-		t = t + y
+		t = try t + y otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumYs'
@@ -860,13 +914,15 @@ error E3005: <fragment>:24:10: argument type mismatch for 'ys': expected 'Ys', g
 A conditional over two literals merges two unbranded arms; the result is unbranded and fits either slot.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function sumXs(xs Xs) returns Integer
 	var t = 0 as Integer
 	for x in xs 'each'
-		t = t + x
+		t = try t + x otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumXs'
@@ -874,7 +930,7 @@ end 'sumXs'
 function sumYs(ys Ys) returns Integer
 	var t = 0 as Integer
 	for y in ys 'each'
-		t = t + y
+		t = try t + y otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumYs'
@@ -894,11 +950,14 @@ end 'main'
 ```
 
 <!-- test: error.interface-impl-brand-must-match -->
+<!-- positions: moved -->
 A conformance compares the brand each side declares — `take(xs Ys)` does not implement `take(xs Xs)` — and the
 diagnostic prints the spellings, not the instance mint.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 interface Bag
@@ -937,13 +996,15 @@ error E3016: <fragment>:10:6: Partial interface implementation: type 'Sack' has 
 The cast changes the brand and nothing else — the emitted code shows no operation surviving for either `as`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 function sumXs(xs Xs) returns Integer
 	var t = 0 as Integer
 	for x in xs 'each'
-		t = t + x
+		t = try t + x otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumXs'
@@ -951,17 +1012,17 @@ end 'sumXs'
 function sumYs(ys Ys) returns Integer
 	var t = 0 as Integer
 	for y in ys 'each'
-		t = t + y
+		t = try t + y otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumYs'
 
 function main() returns ExitCode
-	let xs = Xs.create(0)
+	var xs = Xs.create(0)
 	xs.push(20)
 	xs.push(22)
 	let ys = xs as Ys
-	let back = ys as Xs
+	let back = ys.clone() as Xs
 	print("{sumYs(ys)} {sumXs(back)}")
 	return 0
 end 'main'
@@ -980,10 +1041,11 @@ two aliases of one instance and the `as` is a re-brand.
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
+
 export typealias Grid = Array with (Array with Integer)
 
 export function makeGrid() returns Grid
-	let grid = Grid.create(0)
+	var grid = Grid.create(0)
 	grid.push([7])
 	return grid
 end 'makeGrid'
@@ -992,7 +1054,7 @@ end 'makeGrid'
 typealias Mine = Array with (Array with alpha.Integer)
 
 function main() returns ExitCode
-	let m = makeGrid() as Mine
+	let m = alpha.makeGrid() as Mine
 	let row = try m.get(0) otherwise panic("makeGrid pushed one row")
 	print("{m.count()}")
 	return (try row.get(0) otherwise 0) as ExitCode
@@ -1006,16 +1068,20 @@ end 'main'
 ```
 
 <!-- test: error.as-to-a-different-instance-is-still-refused -->
+<!-- positions: moved -->
 The boundary of the re-brand: `WideCol` and `NarrowCol` are two INSTANCES (eight-byte and one-byte
 elements), not two brands of one, and `type-casting.md`'s refusal stands unchanged.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 63)
+
 typealias WideCol = Array with Wide
+
 typealias NarrowCol = Array with Narrow
 
 function widthOf(c NarrowCol) returns ExitCode
-	return c.count() as ExitCode
+	return try c.count() as ExitCode otherwise panic("out of range")
 end 'widthOf'
 
 function main() returns ExitCode
@@ -1030,12 +1096,14 @@ error E3131: <fragment>:14:12: Cannot cast to 'NarrowCol': a container's element
 ```
 
 <!-- test: error.a-cast-between-fixed-arrays-of-two-sizes-is-not-a-rebrand -->
+<!-- positions: moved -->
 Two files of one directory each declare an unmarked `Limit` over one range. `Wide` is a `FixedArray with 8`
 of `pkg/lib.maxon`'s and `Quad` a `FixedArray with 4` of `app/main.maxon`'s: the elements share a layout but the containers do not, and the cast is
 refused. The exported field that carries the value names an unmarked alias, which E3167 refuses too.
 ```maxon
 // --- file: pkg/lib.maxon
 typealias Limit = int(0 to 9)
+
 typealias Wide = FixedArray with 8 Limit
 
 export type Holder
@@ -1048,10 +1116,11 @@ end 'Holder'
 
 // --- file: app/main.maxon
 typealias Limit = int(0 to 9)
+
 typealias Quad = FixedArray with 4 Limit
 
 function main() returns ExitCode
-	let q = Holder.make().slots as Quad
+	let q = pkg.Holder.make().slots as Quad
 	return q.count() as ExitCode
 end 'main'
 ```
@@ -1067,7 +1136,9 @@ type, one range, one domain, so one storage layout. The explicit `as` re-brands 
 result is a `Counts` that reaches a `Counts` parameter and reads back the elements pushed as `stdlib.Count`.
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Counts = Array with Count
+
 typealias LibCounts = Array with stdlib.Count
 
 function firstOf(xs Counts) returns Count
@@ -1075,12 +1146,12 @@ function firstOf(xs Counts) returns Count
 end 'firstOf'
 
 function main() returns ExitCode
-	let theirs = LibCounts.create(0)
+	var theirs = LibCounts.create(0)
 	theirs.push(3)
 	theirs.push(4)
 	let mine = theirs as Counts
 	print("{mine.count()} {firstOf(mine)}")
-	return mine.count() as ExitCode
+	return try mine.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1091,6 +1162,7 @@ end 'main'
 ```
 
 <!-- test: error.a-cast-between-elements-of-two-ranges-is-refused -->
+<!-- positions: moved -->
 Two files of one directory each declare an unmarked `Limit`, over two ranges of one byte width. `Lows`
 is an `Array` of `pkg/lib.maxon`'s `Limit` and `Highs` an `Array` of `app/main.maxon`'s: the elements share
 a name but not a range, so their layouts differ and the cast is refused. The exported field that carries the
@@ -1098,6 +1170,7 @@ value names an unmarked alias, which E3167 refuses too.
 ```maxon
 // --- file: pkg/lib.maxon
 typealias Limit = int(0 to 9)
+
 typealias Lows = Array with Limit
 
 export type Holder
@@ -1110,10 +1183,11 @@ end 'Holder'
 
 // --- file: app/main.maxon
 typealias Limit = int(0 to 99)
+
 typealias Highs = Array with Limit
 
 function main() returns ExitCode
-	let h = Holder.make().slots as Highs
+	let h = pkg.Holder.make().slots as Highs
 	return h.count() as ExitCode
 end 'main'
 ```
@@ -1123,11 +1197,13 @@ error E3167: pkg/<fragment>:7:22: exported field 'pkg.Holder.slots' names unexpo
 ```
 
 <!-- test: error.a-managed-buffer-of-one-brand-does-not-reach-another-brands-parameter -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `Xs` and `Ys` are two brands of one instance. `ys.managed` is `ys`'s own record, so handing it to a
 parameter declared `Xs` crosses from `Ys` to `Xs` without the `as` that door requires.
 ```maxon
 typealias Xs = Array with Byte
+
 typealias Ys = Array with Byte
 
 function first(x Xs) returns ExitCode
@@ -1145,6 +1221,7 @@ error E3005: <fragment>:12:9: argument type mismatch for 'x': expected 'Xs', got
 ```
 
 <!-- test: a-managed-view-reaches-a-parameter-of-its-own-arrays-alias -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The control for the refusal above: `a.managed` keeps `a`'s brand, so it reaches a parameter declared with the
 alias `a` was built from, without a cast.
@@ -1166,12 +1243,14 @@ end 'main'
 ```
 
 <!-- test: error.a-view-binding-does-not-take-another-aliass-view -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 A view keeps its array's brand wherever it is held, not only at a parameter. `m` is bound from
 `bytes.managed`, so it holds a view under `Bytes`; `other.managed` is under `Other`, and the rebind crosses
 from one brand to the other.
 ```maxon
 typealias Bytes = Array with Byte
+
 typealias Other = Array with Byte
 
 function main() returns ExitCode
@@ -1189,11 +1268,14 @@ error E3005: <fragment>:11:2: cannot assign a value of type '__ManagedMemory wit
 ```
 
 <!-- test: error.a-view-join-does-not-merge-two-aliases-views -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 The same crossing at a join: the two arms of the `match` give views under two brands.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Bytes = Array with Byte
+
 typealias Other = Array with Byte
 
 function pick(k Integer, bytes Bytes, other Other) returns ExitCode
@@ -1213,11 +1295,13 @@ error E3005: <fragment>:7:10: match arms give incompatible types: '__ManagedMemo
 ```
 
 <!-- test: an-unbranded-view-reaches-a-branded-parameter-of-its-instance -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A row read out of `Rows` is unbranded, because `Rows` spells its element inline, so its view carries no
 brand either and decays into `Bytes`, a brand of the same instance.
 ```maxon
 typealias Bytes = Array with Byte
+
 typealias Rows = Array with (Array with Byte)
 
 function first(b Bytes) returns ExitCode
@@ -1264,13 +1348,15 @@ unchanged: a BUILT `Xs` at a `Ys` parameter is still `E3005`
 (`error.xs-into-ys-parameter`), because a value that carries a brand keeps it.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Xs = Array with Count
+
 typealias Ys = Array with Count
 
 function totalXs(xs Xs) returns Count
 	var t = 0 as Count
 	for x in xs 'each'
-		t = t + x
+		t = try t + x otherwise panic("out of range")
 	end 'each'
 	return t
 end 'totalXs'
@@ -1278,7 +1364,7 @@ end 'totalXs'
 function totalYs(ys Ys) returns Count
 	var t = 0 as Count
 	for y in ys 'each'
-		t = t + y
+		t = try t + y otherwise panic("out of range")
 	end 'each'
 	return t
 end 'totalYs'
@@ -1291,12 +1377,10 @@ function main() returns ExitCode
 	let viaLiteral = totalXs([1, 2, 3])
 	let viaOtherBrand = totalYs([1, 2, 3])
 	let viaScalar = one(3)
-
-	let built = Xs.create(0)
+	var built = Xs.create(0)
 	built.push(1)
 	built.push(2)
 	let viaPush = totalXs(built)
-
 	return (viaLiteral + viaOtherBrand + viaScalar + viaPush) as ExitCode
 end 'main'
 ```
@@ -1316,14 +1400,17 @@ reason a narrow one is: the element is a different TYPE, whatever number of byte
 never accepted this class either.
 ```maxon
 typealias NonNeg = int(0 to i64.max)
+
 typealias NonNegArray = Array with NonNeg
+
 typealias Unsigned = int(0 to u64.max)
+
 typealias UnsignedArray = Array with Unsigned
 
 function total(xs NonNegArray) returns NonNeg
 	var t = 0 as NonNeg
 	for x in xs 'each'
-		t = t + x
+		t = try t + x otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
@@ -1333,10 +1420,9 @@ function size(ys UnsignedArray) returns Unsigned
 end 'size'
 
 function main() returns ExitCode
-	let viaArgument = total([1, 2, 3]) as ExitCode
-	let viaHead = size(UnsignedArray from [1, 2, 3]) as ExitCode
-
-	return viaArgument + viaHead
+	let viaArgument = try total([1, 2, 3]) as ExitCode otherwise panic("out of range")
+	let viaHead = try size(UnsignedArray from [1, 2, 3]) as ExitCode otherwise panic("out of range")
+	return try viaArgument + viaHead otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1344,6 +1430,7 @@ end 'main'
 ```
 
 <!-- test: error.an-adopted-element-is-still-range-checked -->
+<!-- positions: moved -->
 ### Adoption CHECKS the elements; it does not assume them
 ⚠ **THE SAME-STRIDE CLASS IS WHERE THIS COULD HAVE BEEN LOST SILENTLY.** An element is sent through the
 conversion door — the one that carries the range guard — and a slot whose element merely occupies the same
@@ -1351,12 +1438,13 @@ number of bytes must not skip it. `-1` is a machine word exactly as `1` is, and 
 neither sign bit nor any negative value.
 ```maxon
 typealias Unsigned = int(0 to u64.max)
+
 typealias UnsignedArray = Array with Unsigned
 
 function total(xs UnsignedArray) returns Unsigned
 	var t = 0 as Unsigned
 	for x in xs 'each'
-		t = t + x
+		t = try t + x otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
@@ -1377,12 +1465,13 @@ time the false arm is read — and the two arms then merge as *"true branch is '
 'Array_int'"*, a refusal stating that two textually identical literals are different types.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Xs = Array with Count
 
 function total(xs Xs) returns Count
 	var t = 0 as Count
 	for x in xs 'each'
-		t = t + x
+		t = try t + x otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
@@ -1390,7 +1479,6 @@ end 'total'
 function main() returns ExitCode
 	let taken = total([1, 2] if true else [30, 40])
 	let skipped = total([1, 2] if false else [30, 40])
-
 	return (taken + skipped) as ExitCode
 end 'main'
 ```
@@ -1405,11 +1493,13 @@ built as an `Items`; and an `otherwise` literal is built as the `Items` the look
 back.
 ```maxon
 typealias Key = int(0 to 1000)
+
 typealias Items = Array with Key
+
 typealias ItemIndex = Map with (Key, Items)
 
 function main() returns ExitCode
-	let index = ItemIndex.create()
+	var index = ItemIndex.create()
 	index.upsert(500, value: [1, 2])
 	let found = try index.get(500) otherwise [0]
 	print("{index.count()} {found.count()}\n")
@@ -1431,8 +1521,8 @@ the source's unchanged.
 type Box uses T
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -1440,7 +1530,7 @@ typealias Label = Box with String
 
 function main() returns ExitCode
 	let original = Label.create("first")
-	let copy = original.clone()
+	var copy = original.clone()
 	copy.item = "second"
 	print("{original.item} {copy.item}\n")
 	return 0
@@ -1461,16 +1551,17 @@ typealias Count = int(0 to 100)
 type Box uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	function itemOf(other Box) returns T
-		return other.item
+	function itemOf(other Box) returns T where T implements Copyable
+		return other.item.clone()
 	end 'itemOf'
 end 'Box'
 
 typealias CountsA = Box with Count
+
 typealias CountsB = Box with Count
 
 function main() returns ExitCode
@@ -1488,9 +1579,11 @@ end 'main'
 ```
 
 <!-- test: error.two-vars-each-first-storing-the-other-resolve-from-the-first-store-and-the-later-direct-store-is-refused -->
+<!-- positions: moved -->
 `b = a` and `a = b` each store a value whose brand is settled later. Resolution starts at the first store, `b = a`, which needs `a`'s brand. `a`'s first store, `a = b`, needs `b`'s brand, which is the one being resolved, so it carries nothing and `a` adopts the `Xs` of its direct store. `b = a` then carries `Xs`, `b` is an `Xs`, and the direct `Ys` store into it is the one refused.
 ```maxon
 typealias Xs = Array with String
+
 typealias Ys = Array with String
 
 function main() returns ExitCode
@@ -1509,9 +1602,11 @@ error E3005: <fragment>:11:2: cannot assign a value of type 'Ys' to variable 'b'
 ```
 
 <!-- test: error.an-indirect-call-argument-of-another-brand-is-refused -->
+<!-- positions: moved -->
 The function value is `takeYs`, whose parameter is a `Ys`.
 ```maxon
 typealias Xs = Array with String
+
 typealias Ys = Array with String
 
 function main() returns ExitCode
@@ -1533,20 +1628,20 @@ error E3005: <fragment>:8:3: argument type mismatch for 1: expected 'Ys', got 'X
 The tuple type is named where the alias is declared, and a literal of the same elements is that type, whichever of the declarations the file reads first.
 ```maxon
 function make(x Xs) returns Pair
-	return (x, 1)
+	return (x.clone(), 1)
 end 'make'
 
 function total(p Pair) returns Count
-	return p.0.count() as Count
+	return try p.0.count() as Count otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
-	let x = Xs.create(0)
+	var x = Xs.create(0)
 	x.push("a")
 	x.push("b")
 	let p = make(x)
 	print("{total(p)}\n")
-	let y = Xs.create(0)
+	var y = Xs.create(0)
 	y.push("c")
 	let q = (y, 2 as Count)
 	print("{total(q)}\n")
@@ -1554,7 +1649,9 @@ function main() returns ExitCode
 end 'main'
 
 typealias Pair = (Xs, Count)
+
 typealias Count = int(0 to 100)
+
 typealias Xs = Array with String
 ```
 ```stdout
@@ -1566,21 +1663,24 @@ typealias Xs = Array with String
 ```
 
 <!-- test: error.a-service-message-argument-of-another-brand-is-refused -->
+<!-- positions: moved -->
 The message parameter is a `Ys`; the argument is an `Xs`.
 ```maxon
 typealias Xs = Array with String
+
 typealias Ys = Array with String
+
 typealias Count = int(0 to 100)
 
-type Sink
+service Sink
 	var seen as Count
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(ys isolated Ys)
-		self.seen = self.seen + 1
+	export function take(mutates self, consumes ys Ys)
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		print("{ys.count()}\n")
 	end 'take'
 end 'Sink'
@@ -1596,10 +1696,12 @@ error E3005: <fragment>:21:13: argument type mismatch for 'ys': expected 'Ys', g
 ```
 
 <!-- test: error.a-call-result-of-a-qualified-return-wears-the-brand-it-names -->
+<!-- positions: moved -->
 `alpha/` and `beta/` each export a `Numbers` over one instance, so each file that writes one qualifies it. `makeA` returns `alpha.Numbers` and `takeB` takes `beta.Numbers`: the result wears `alpha/`'s brand and does not reach `beta/`'s parameter.
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Numbers = Array with Integer
 
 export function makeA() returns alpha.Numbers
@@ -1612,12 +1714,12 @@ end 'makeA'
 export typealias Numbers = Array with alpha.Integer
 
 export function takeB(xs beta.Numbers) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'takeB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return takeB(makeA())
+	return beta.takeB(alpha.makeA())
 end 'main'
 ```
 ```maxoncstderr
@@ -1625,10 +1727,12 @@ error E3005: <fragment>:21:9: argument type mismatch for 'xs': expected 'beta.Nu
 ```
 
 <!-- test: error.a-call-result-wears-the-brand-of-the-file-that-declared-the-callee -->
+<!-- positions: moved -->
 `a/` exports a `Numbers` and `makeA` returns it, written bare. `p/` declares a `Numbers` of its own over the same instance, visible to `p/` alone, and takes it as `p.Numbers`. `makeA` is declared in `a/a.maxon`, so its result is `a/`'s `Numbers` and not the `Numbers` the calling file declares.
 ```maxon
 // --- file: a/a.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Numbers = Array with Integer
 
 export function makeA() returns Numbers
@@ -1641,11 +1745,11 @@ end 'makeA'
 typealias Numbers = Array with a.Integer
 
 function takeC(xs p.Numbers) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'takeC'
 
 function main() returns ExitCode
-	return takeC(makeA())
+	return takeC(a.makeA())
 end 'main'
 ```
 ```maxoncstderr
@@ -1660,7 +1764,7 @@ export typealias Integer = int(i64.min to i64.max)
 
 export interface Seq uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 export typealias IntegerSeq = Seq with Integer
@@ -1677,11 +1781,10 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
-
 		self.pos = self.pos + 1
 	end 'advance'
 end 'Upto'
@@ -1692,13 +1795,11 @@ end 'makeSeq'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	var sum = 0 as Integer
-
-	for item in makeSeq(4) 'walk'
-		sum = sum + item
+	var sum = 0 as alpha.Integer
+	for item in alpha.makeSeq(4) 'walk'
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
-
-	return sum as ExitCode
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1706,10 +1807,12 @@ end 'main'
 ```
 
 <!-- test: error.a-field-read-wears-the-brand-of-the-file-that-declared-the-field -->
+<!-- positions: moved -->
 `a/` exports a `Numbers` and a type whose exported field `xs` holds one, written bare. `p/` declares a `Numbers` of its own over the same instance, visible to `p/` alone, and takes it as `p.Numbers`. The field is declared in `a/a.maxon`, so reading it from `p/` yields `a/`'s `Numbers` and not the `Numbers` the reading file declares.
 ```maxon
 // --- file: a/a.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Numbers = Array with Integer
 
 export type Box
@@ -1726,11 +1829,11 @@ end 'Box'
 typealias Numbers = Array with a.Integer
 
 function takeC(xs p.Numbers) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'takeC'
 
 function main() returns ExitCode
-	let b = Box.create()
+	let b = a.Box.create()
 	return takeC(b.xs)
 end 'main'
 ```
@@ -1739,10 +1842,12 @@ error E3005: p/<fragment>:25:9: argument type mismatch for 'xs': expected 'p.Num
 ```
 
 <!-- test: error.a-union-payload-read-wears-the-brand-of-the-file-that-declared-the-union -->
+<!-- positions: moved -->
 `a/` exports a `Numbers` and a union whose payload holds one. `p/` declares a `Numbers` of its own over the same instance and takes it as `p.Numbers`. The payload is declared in `a/a.maxon`, so the binding a `match` in `p/` makes wears `a/`'s `Numbers`.
 ```maxon
 // --- file: a/a.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Numbers = Array with Integer
 
 export union Slot
@@ -1760,12 +1865,11 @@ end 'makeSlot'
 typealias Numbers = Array with a.Integer
 
 function takeC(xs p.Numbers) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'takeC'
 
 function main() returns ExitCode
-	let s = makeSlot()
-
+	let s = a.makeSlot()
 	match s 'go'
 		held(xs) then return takeC(xs)
 		empty then return 1
@@ -1777,10 +1881,12 @@ error E3005: p/<fragment>:28:24: argument type mismatch for 'xs': expected 'p.Nu
 ```
 
 <!-- test: error.a-field-store-judges-the-value-against-the-brand-of-the-file-that-declared-the-field -->
+<!-- positions: moved -->
 `a/`'s `Box` holds its field `xs` as `a/`'s `Numbers`. `p/` declares a `Numbers` of its own over the same instance and stores one into the field, so the store meets a `p.Numbers` against `a.Numbers`.
 ```maxon
 // --- file: a/a.maxon
 export typealias Integer = int(i64.min to i64.max)
+
 export typealias Numbers = Array with Integer
 
 export type Box
@@ -1797,7 +1903,7 @@ end 'Box'
 typealias Numbers = Array with a.Integer
 
 function main() returns ExitCode
-	var b = Box.create()
+	var b = a.Box.create()
 	var mine = p.Numbers.create(0)
 	mine.push(4)
 	b.xs = mine
@@ -1809,6 +1915,7 @@ error E3005: p/<fragment>:23:4: cannot assign a value of type 'p.Numbers' to fie
 ```
 
 <!-- test: error.a-field-declared-with-a-qualified-alias-wears-the-brand-it-names -->
+<!-- positions: moved -->
 `alpha/` and `beta/` each export a `Numbers` over one instance, so each file that writes one qualifies it. `Box` declares its field `xs` as `alpha.Numbers`; reading it yields `alpha/`'s brand, which does not reach `beta/`'s parameter.
 ```maxon
 // --- file: base/s.maxon
@@ -1821,7 +1928,7 @@ export typealias Numbers = Array with base.Integer
 export typealias Numbers = Array with base.Integer
 
 export function takeB(xs beta.Numbers) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'takeB'
 
 // --- file: holder/h.maxon
@@ -1837,8 +1944,8 @@ end 'Box'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let b = Box.create()
-	return takeB(b.xs)
+	let b = holder.Box.create()
+	return beta.takeB(b.xs)
 end 'main'
 ```
 ```maxoncstderr
@@ -1846,6 +1953,7 @@ error E3005: <fragment>:29:9: argument type mismatch for 'xs': expected 'beta.Nu
 ```
 
 <!-- test: error.a-field-declared-with-a-qualified-alias-is-read-in-the-declaring-file -->
+<!-- positions: moved -->
 `holder/` and the reading directory `q/` each see a different `alpha`: the root `alpha/` and `q/alpha/` both export a `Numbers` over one instance. `Box`'s field is declared `alpha.Numbers` in `holder/`, where `alpha` is the root directory, so the read in `q/` wears the root brand and does not reach `q/alpha`'s parameter.
 ```maxon
 // --- file: base/s.maxon
@@ -1869,13 +1977,13 @@ end 'Box'
 export typealias Numbers = Array with base.Integer
 
 export function takeQ(xs q.alpha.Numbers) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'takeQ'
 
 // --- file: q/main.maxon
 function main() returns ExitCode
-	let b = Box.create()
-	return takeQ(b.xs)
+	let b = holder.Box.create()
+	return q.alpha.takeQ(b.xs)
 end 'main'
 ```
 ```maxoncstderr
@@ -1883,9 +1991,12 @@ error E3005: q/<fragment>:29:9: argument type mismatch for 'xs': expected 'q.alp
 ```
 
 <!-- test: error.a-union-payload-read-carries-the-payloads-brand -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Xs = Array with Integer
+
 typealias Ys = Array with Integer
 
 union Slot

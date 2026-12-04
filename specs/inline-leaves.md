@@ -138,6 +138,7 @@ iterations count.
 
 ```maxon
 typealias RegNum = int(0 to 63)
+
 typealias RegMask = int(0 to u64.max)
 
 function maskContains(mask RegMask, regNum RegNum) returns bool
@@ -150,11 +151,11 @@ function main() returns ExitCode
 	var i = 0 as Count
 	while i < 8 'each'
 		if maskContains(mask, regNum: i as RegNum) 'set'
-			count = count + 1
+			count = try count + 1 otherwise panic("out of range")
 		end 'set'
 		i = i + 1
 	end 'each'
-	return count as ExitCode
+	return try count as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -162,6 +163,7 @@ end 'main'
 ```
 
 <!-- test: the-inlined-guard-still-panics-with-the-callees-frame -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE PANIC RULE'S GATE.** `clampPct` is a leaf whose entry guard panics, and the argument is the sum of
 two `Percent`s — a value the compile-time half cannot fold, which wears `Percent` without proving it and
 so reaches the parameter with no cast, crossing no door on the way: the guard that refuses it is the
@@ -194,6 +196,7 @@ Stack trace:
 ```
 
 <!-- test: a-leaf-relying-on-declined-cascades-keeps-them-at-an-unproven-site -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A leaf that fits its op budget only because its entry cascades are not counted is spliced where the caller
 proves every argument and stays a call anywhere else, so the cascade it keeps is still the one that refuses.
 `blend` is called twice, so the called-once rule does not admit it. The first call passes literals the `Stride`
@@ -203,28 +206,25 @@ argument from `blend`'s frame.
 
 ```maxon
 typealias Word = bits(64)
+
 typealias Stride = int(1 to 4)
 
 function blend(a Word, b Word, p Stride, q Stride, r Stride) returns Word
 	let x = (a shl p) xor (b shr q)
 	let y = (b shl q) xor (a shr r)
 	let z = (x and y) or (x xor y)
-
 	return (z shl r) xor ((x shr p) and (y shr q))
 end 'blend'
 
 function main() returns ExitCode
 	let s = (CommandLine.args().count() + 1) as Stride
 	let wide = s + s + s + s + s
-
 	if blend(0xF0, b: 0x0F, p: 1, q: 2, r: 3) != 3864 'proven'
 		return 2
 	end 'proven'
-
 	if blend(0xF0, b: 0x0F, p: wide, q: 2, r: 3) == 0 'zero'
 		return 3
 	end 'zero'
-
 	return 0
 end 'main'
 ```
@@ -254,19 +254,19 @@ type Minter
 		return Self{next: 0}
 	end 'create'
 
-	function mint() returns Integer
+	function mint(mutates self) returns Integer
 		let id = self.next
-		self.next = self.next + 1
+		self.next = try self.next + 1 otherwise panic("out of range")
 		return id
 	end 'mint'
 end 'Minter'
 
 function main() returns ExitCode
-	let m = Minter.create()
+	var m = Minter.create()
 	let a = m.mint()
 	let b = m.mint()
 	let c = m.mint()
-	return (a + b + c + 39) as ExitCode
+	return try (a + b + c + 39) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -280,6 +280,7 @@ at both sites like any other.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Percent = int(0 to 100)
 
 type Meter
@@ -289,17 +290,17 @@ type Meter
 		return Self{level: 0}
 	end 'create'
 
-	function record(p Percent) returns Integer
-		self.level = self.level + (p as Integer)
+	function record(mutates self, p Percent) returns Integer
+		self.level = try self.level + (p as Integer) otherwise panic("out of range")
 		return self.level
 	end 'record'
 end 'Meter'
 
 function main() returns ExitCode
-	let m = Meter.create()
+	var m = Meter.create()
 	let first = m.record(40)
 	let second = m.record(2)
-	return (second - first + 40) as ExitCode
+	return try (second - first + 40) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -318,7 +319,7 @@ function identity(a Integer) returns Integer
 end 'identity'
 
 function main() returns ExitCode
-	return identity(42) as ExitCode
+	return try identity(42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -332,15 +333,15 @@ carry — and its `retVoid` becomes a bare branch.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function bump(n Integer, total mutable Integer)
-	total = total + n
+function bump(n Integer, mutates total Integer)
+	total = try total + n otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
 	var total = 0 as Integer
 	bump(40, total: total)
 	bump(2, total: total)
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -362,7 +363,7 @@ function pick(a Integer) returns Integer
 end 'pick'
 
 function main() returns ExitCode
-	return (pick(50) * 10 + pick(1)) as ExitCode
+	return try (pick(50) * 10 + pick(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -380,11 +381,11 @@ function countDown(n Integer) returns Integer
 	if n <= 0 'done'
 		return 0
 	end 'done'
-	return countDown(n - 1) + 1
+	return try countDown(n - 1) + 1 otherwise panic("out of range")
 end 'countDown'
 
 function main() returns ExitCode
-	return countDown(42) as ExitCode
+	return try countDown(42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -408,11 +409,9 @@ function halve(n Integer) returns Integer throws HalveError
 	if n < 0 'negative'
 		throw HalveError.negative
 	end 'negative'
-
 	if n > 1000 'large'
 		throw HalveError.tooLarge
 	end 'large'
-
 	return n / 2
 end 'halve'
 
@@ -423,29 +422,23 @@ function classify(n Integer) returns Integer
 			tooLarge then return 2000
 		end 'which'
 	end 'refused'
-
 	return half
 end 'classify'
 
 function main() returns ExitCode
 	let direct = try halve(84) otherwise 0
-
 	if direct != 42 'directWrong'
 		return 1
 	end 'directWrong'
-
 	if classify(10) != 5 'successWrong'
 		return 2
 	end 'successWrong'
-
 	if classify(-3) != 1000 'negativeWrong'
 		return 3
 	end 'negativeWrong'
-
 	if classify(5000) != 2000 'largeWrong'
 		return 4
 	end 'largeWrong'
-
 	return direct as ExitCode
 end 'main'
 ```
@@ -467,14 +460,15 @@ is concrete, however generic the record holding it is; on the self-compile, `Map
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
 
 type Box uses T
 	export var value as T
 	export var weight as Integer
 
-	static function create(v T, weight Integer) returns Self
-		return Self{value: v, weight: weight}
+	static function create(v T, weight Integer) returns Self where T implements Copyable
+		return Self{value: v.clone(), weight: weight}
 	end 'create'
 
 	function weightOf() returns Integer
@@ -483,12 +477,13 @@ type Box uses T
 end 'Box'
 
 typealias IntBox = Box with Integer
+
 typealias ByteBox = Box with Byte
 
 function main() returns ExitCode
 	let a = IntBox.create(7, weight: 40)
 	let b = ByteBox.create(2 as Byte, weight: 2)
-	return (a.weightOf() + b.weightOf()) as ExitCode
+	return try (a.weightOf() + b.weightOf()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -501,6 +496,7 @@ two-bound entry guard and its panic block, and it is pure.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
 
 function doubled(b Byte) returns Integer
@@ -508,7 +504,7 @@ function doubled(b Byte) returns Integer
 end 'doubled'
 
 function main() returns ExitCode
-	return doubled(21) as ExitCode
+	return try doubled(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -525,8 +521,9 @@ function scale(x Real) returns Real
 end 'scale'
 
 function main() returns ExitCode
-	return trunc(scale(21.0))
+	return try trunc(scale(21.0)) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -542,15 +539,15 @@ holds none once `inner` is spliced into it, so a follow-up round takes it for a 
 typealias Integer = int(i64.min to i64.max)
 
 function inner(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'inner'
 
 function outer(a Integer) returns Integer
-	return inner(a) * 2
+	return try inner(a) * 2 otherwise panic("out of range")
 end 'outer'
 
 function main() returns ExitCode
-	return outer(20) as ExitCode
+	return try outer(20) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -566,10 +563,11 @@ holds no `callDirect Array.isEmpty`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	if not a.isEmpty() 'startsEmpty'
 		return 1
 	end 'startsEmpty'
@@ -591,21 +589,22 @@ calls were the loop's own element access is a leaf too. `total` is spliced into 
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function total(a IntArray) returns Integer
 	var t = 0 as Integer
 	for v in a 'each'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(20)
 	a.push(22)
-	return total(a) as ExitCode
+	return try total(a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -613,6 +612,7 @@ end 'main'
 ```
 
 <!-- test: the-panic-rule-holds-when-the-argument-is-an-inlined-element -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE PANIC RULE, UNDER THAT ORDER.** The value the inlined guard tests is an ELEMENT, produced
 by the access `inlineManagedPrimitives` has already expanded into this loop — so the splice reads a
 value that pass wrote, in a block it shaped. The guard still refuses it, the copied panic block still
@@ -649,6 +649,7 @@ Stack trace:
 ```
 
 <!-- test: a-panic-inside-a-body-spliced-twice-names-every-frame -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `clampPct` is a leaf spliced into `doubled`; `doubled` then holds no call, is taken for a leaf in the next round and is spliced into `main`'s two sites. The `Percent` guard of `clampPct` fires in the twice-spliced copy, and the trace still names `clampPct`, `doubled` and `main`, exactly as the calls did.
 
 ```maxon
@@ -665,13 +666,10 @@ end 'doubled'
 function main() returns ExitCode
 	let values = [20 as Percent, 30 as Percent, 60 as Percent]
 	var last = 0 as Percent
-
 	for v in values 'each'
 		last = doubled(v)
 	end 'each'
-
 	let again = doubled(last)
-
 	return again as ExitCode
 end 'main'
 ```
@@ -692,29 +690,26 @@ Stack trace:
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerPair = (Integer, Integer)
 
 function pick(flag Integer, a Integer, b Integer) returns IntegerPair
 	if flag > 0 'first'
-		return (a + 1, b)
+		return (try a + 1 otherwise panic("out of range"), b)
 	end 'first'
-
-	return (b, a + 2)
+	return (b, try a + 2 otherwise panic("out of range"))
 end 'pick'
 
 function main() returns ExitCode
 	var lo = 1 as Integer
 	var hi = 2 as Integer
-
 	for step in 0 upto 100 'rounds'
 		let (x, y) = pick(step - 50, a: lo, b: hi)
 		lo = y
 		hi = x
 	end 'rounds'
-
 	let (p, q) = pick(lo, a: hi, b: lo)
-
-	return ((p + q) and 127) as ExitCode
+	return ((try p + q otherwise panic("out of range")) and 127) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -752,21 +747,22 @@ bodies stop holding a call, not what a leaf is.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Bytes = Array with Byte
 
 function totalBytes(b Bytes) returns Integer
 	var t = 0 as Integer
 	for v in b 'each'
-		t = t + (v as Integer)
+		t = try t + (v as Integer) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'totalBytes'
 
 function main() returns ExitCode
-	let b = Bytes.create(0)
+	var b = Bytes.create(0)
 	b.push(20 as Byte)
 	b.push(22 as Byte)
-	return totalBytes(b) as ExitCode
+	return try totalBytes(b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -774,6 +770,8 @@ end 'main'
 ```
 
 <!-- test: error.a-body-that-asks-to-be-spliced-where-it-may-not-be-is-refused -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 ⛔⛔ **THE ROW OVERRIDES WHAT INLINING IS WORTH AND NEVER WHAT IT WOULD BREAK, AND THIS IS THE CASE THAT
 HOLDS THE SECOND HALF.** `__probe_unowned` is compiler-owned scaffolding and `probeUnowned` is not, so
 `InlineLeaves.splicingWouldWidenTheSafePoint` refuses the splice: `__symtable` carries ONE safe-point flag
@@ -800,10 +798,9 @@ the detector away with it.
 // --- runtime-file: Probe.maxon
 function __probe_unowned(seed ExitCode) returns ExitCode
 	__Raw.splicedAtEverySite()
-
 	return seed + 1
 end '__probe_unowned'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeUnowned(seed ExitCode) returns ExitCode
 	return __probe_unowned(seed)
 end 'probeUnowned'
@@ -817,6 +814,8 @@ error E3158: <fragment>:3:10: '__probe_unowned' declares '__Raw.splicedAtEverySi
 ```
 
 <!-- test: error.a-cycle-of-bodies-that-ask-to-be-spliced-is-refused -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 ⛔⛔ **THE ROW BUYS ONE CASCADE — A BODY DECLARING IT MAY CALL ANOTHER — AND A CYCLE IS WHERE THAT
 CASCADE HAS NO END.** Splicing any member of one would nest a body inside itself, so no member can be
 spliced away and every one of them keeps a call its author was promised would not exist.
@@ -832,20 +831,18 @@ and the cycle the report names is the one the source wrote.
 // --- runtime-file: Probe.maxon
 function __probe_cycle_a(seed MachineWord) returns MachineWord
 	__Raw.splicedAtEverySite()
-
 	return __probe_cycle_b(seed) + __probe_cycle_b(seed + 1)
 end '__probe_cycle_a'
 
 function __probe_cycle_b(seed MachineWord) returns MachineWord
 	__Raw.splicedAtEverySite()
-
 	return __probe_cycle_a(seed) + 2
 end '__probe_cycle_b'
 
 function __probe_cycle_entry(seed ExitCode) returns ExitCode
 	return __probe_cycle_a(seed as MachineWord) as ExitCode
 end '__probe_cycle_entry'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeCycle(seed ExitCode) returns ExitCode
 	return __probe_cycle_entry(seed)
 end 'probeCycle'
@@ -859,6 +856,8 @@ error E3158: <fragment>:9:10: '__probe_cycle_b' declares '__Raw.splicedAtEverySi
 ```
 
 <!-- test: error.a-body-holding-an-op-the-splice-cannot-copy-is-refused -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 ⛔ **THE THIRD CORRECTNESS RULE THE ROW DOES NOT LIFT: the dialect's own `isUnsupportedInInlineBody`.**
 `__Raw.scratch` lowers to a `stackRecordAddr`, which names a slot of the function that OWNS it — copied
 into a caller it would address the caller's frame instead. That is a wrong answer rather than a cost, so
@@ -870,14 +869,13 @@ op that puts it outside the rule is what the sentence names.
 // --- runtime-file: Probe.maxon
 function __probe_unhonourable(seed MachineWord) returns MachineWord
 	__Raw.splicedAtEverySite()
-
 	return __Raw.loadWord(__Raw.scratch(8), offset: 0) + seed
 end '__probe_unhonourable'
 
 function __probe_unhonourable_entry(seed ExitCode) returns ExitCode
 	return __probe_unhonourable(seed as MachineWord) as ExitCode
 end '__probe_unhonourable_entry'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeUnhonourable(seed ExitCode) returns ExitCode
 	return __probe_unhonourable_entry(seed)
 end 'probeUnhonourable'
@@ -891,6 +889,7 @@ error E3158: <fragment>:3:10: '__probe_unhonourable' declares '__Raw.splicedAtEv
 ```
 
 <!-- test: a-body-that-asks-to-be-spliced-may-try-another-that-does -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A `tryCall` is a site the splice rewrites, so a throwing body declaring the row may `try` another: the
 edge is spliced away callees-first like a plain call's, and the thrown case still reaches the caller.
 Each body has two sites, so the called-once rule does not collapse the pair ahead of the leaf rule.
@@ -902,17 +901,14 @@ end 'ProbeError'
 
 function __probe_checked(seed MachineWord) returns MachineWord throws ProbeError
 	__Raw.splicedAtEverySite()
-
 	if seed > 1000 'tooLarge'
 		throw ProbeError.tooLarge
 	end 'tooLarge'
-
 	return seed + 1
 end '__probe_checked'
 
 function __probe_checked_twice(seed MachineWord) returns MachineWord throws ProbeError
 	__Raw.splicedAtEverySite()
-
 	let low = try __probe_checked(seed)
 	let high = try __probe_checked(seed + 1)
 	return low + high - seed - 1
@@ -921,14 +917,12 @@ end '__probe_checked_twice'
 function __probe_checked_entry(seed Count) returns ExitCode
 	let first = try __probe_checked_twice(seed as MachineWord) otherwise 99
 	let second = try __probe_checked_twice(seed as MachineWord) otherwise 99
-
 	if first != second 'disagree'
 		return 0
 	end 'disagree'
-
 	return first as ExitCode
 end '__probe_checked_entry'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeChecked(seed Count) returns ExitCode
 	return __probe_checked_entry(seed)
 end 'probeChecked'
@@ -937,7 +931,6 @@ function main() returns ExitCode
 	if probeChecked(2000) != 99 'thrownCaseLost'
 		return 1
 	end 'thrownCaseLost'
-
 	return probeChecked(40)
 end 'main'
 ```

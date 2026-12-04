@@ -1,136 +1,168 @@
-## The compiler
+# The compiler — instructions for agents
 
-One compiler builds this tree and it is written in Maxon: source `maxon-bin/`, binary
-`maxon-bin/.maxon/maxon` (`maxon.exe` on Windows; commands below show the Windows form), suite `specs/`.
-Every compile reads two source tiers at the checkout root: `stdlib/`, the standard library, and `runtime/`,
-the language runtime. The compiler finds `stdlib/` by walking UP from its own executable and reaches
-`runtime/` as its sibling, so a tree holding one without the other compiles nothing. `scriptlib/` beside
-them holds the USER's own packages (gitignored, nothing shipped), read only by a program whose root is one
-file; harnesses and gates pass `ScriptlibLoad.omitted`, so a developer's `scriptlib/` never reaches them.
+The Maxon compiler is `maxon-bin/`, written in Maxon and compiling itself. It replaced the old compiler outright (which is
+in git history, at the parent of the commit that brought this one in from `maxon-lang/maxon-rewrite-bootstrap`, the
+archived repository that holds its history, where it was called minimaxon), and it grows into every surface the old one
+had. Treat every design choice as the foundation of that compiler, not as experiment code. `maxon-bin/README.md`
+describes the language, the pipeline, the packages and the IR; read it before changing the compiler. These rules bind
+`maxon-bin/`, `runtime/`, `stdlib/`, `specs/`, `tests/`, `gen/`, `convert/`, `gate/` and the root scripts; where the
+root `AGENTS.md` says otherwise, this file wins for them.
 
-- **Build it:** `./maxon-bin/.maxon/maxon run build` at the repo root. The root `maxon.maxtasks`'s `build`
-  task delegates to `maxon-bin/maxon.maxproj`, whose `build` target stamps the git-derived version;
-  `cd maxon-bin && maxon build` is the same build. ⛔ **`maxon build maxon-bin` from the root is a PATH
-  build**: the root holds no `.maxproj`, so it compiles the same sources and stamps NO version. Keep it away
-  from the slot.
-- **Lint it:** `./maxon-bin/.maxon/maxon lint maxon-bin`. A build compiles past the lint rules (E3064 and
-  E3065, a dropped result; E3092, an unused `export`; E3219, an unused unexported declaration), so only
-  `lint` reports them. `--target=<lane>` lints another lane, which matters where `#if` branches differ.
-- **Run the suite:** `./maxon-bin/.maxon/maxon.exe spec-test`. Exit code **101** means a memory leak.
+## Direction
 
-## The seed
+- **Finish fast.** Reaching a self-hosted compiler and then full Maxon quickly is the priority. This is a
+  re-implementation of a language that already has a compiler and 17,649 spec tests, so do not spend time on extra
+  tests, reviews or re-checking beyond what is required below; do what moves the plan forward.
+- **Compatible with current Maxon, except for minimaxon's language changes.** Where minimaxon has not deliberately
+  changed the language (README, "Where it differs from Maxon"), do what the current compiler does: its syntax, rules,
+  error codes, and runtime behaviour such as Win32 calls and command-line splitting. A new difference is a language
+  change made on purpose and recorded in that README section, never an accident of implementation. A language change
+  gets no shim and no deprecation period.
+- **Reuse the old compiler's code and tests.** Pull code from the old compiler (git history, the cutover's parent) with the
+  converter (`convert/`) wherever it fits rather than writing it again, and regenerate converted files instead of hand-editing them. Conversion is part of implementing a
+  file, not an ongoing process: once a converted file is complete in minimaxon it graduates (the word `graduated` ends
+  its line of `stdlib/files.txt`), leaves the conversion and is hand-edited from then on, and the regeneration neither
+  writes nor compares it (README, "The standard library"). Graduation goes one group directory of `stdlib/` at a time,
+  with the conversion's rules that only that group used. Where maxon's code is not converted, read it first and follow
+  its behaviour, edge cases and names.
+- **Assume the source being compiled is correct.** Modules' stages keep running in parallel, each waiting only for
+  what it reads. A check that needs another module's results is deferred to the latest point where the answer is
+  actually needed, and done there quickly: a call to a function the module does not declare is assumed to exist
+  elsewhere until the call is resolved, and only then is a missing or mismatched function an error. Correct programs
+  pay nothing. A failed declaration is marked, not fatal: the check goes on past it, and a use of it is a consequence.
+- **Keep the architecture.** Per-module stages scheduled by what they read, unions over closed sets of types, explicit
+  passes, and data the program owns. A reference that is not an owner's hold on its part (a declaration, a caller, an
+  instance, an IR block) is a handle or an index, never a shared pointer. No dependency outside the repository, and no
+  runtime-specific trick that the design depends on. The generators (`gen/`) and the tools (`gate/`, `convert/`) are Maxon
+  programs; the only Go is the Go side of the benchmarks' comparisons (`bench/`, `tests/bench/go/`), idiomatic Go with no
+  dependency outside the standard library.
+- **Generated code is allowed when its input is the source of truth** (for example the parser's dispatch generated
+  from the grammar). The generator is a module of the Maxon program `gen/` (`gen/README.md`), its output is checked in
+  and deterministic, and the gate regenerates it and fails if the checked-in file differs.
+- **Speed is a requirement.** Both the compiler's own build and its compile speed must stay fast. The landing measures it: `gate land`
+  times the build of `maxon-bin/` after each push that changes `maxon-bin/` or `runtime/` (`gate selftime`, one row of
+  `docs/self-compile-times.md`) and its `Landed:` line says `WATCH` when either figure is more than 3% slower than the median of
+  this machine's last five rows (a machine is its name and target): C2's uncached build of `maxon-bin/`, or C2's cached rebuild after a
+  touch in one module (the Cached column); the line says which. Do not run `.\selftime.ps1` after a task; run it by hand only when asked.
+- **The design is CPU-cache optimized.** A worker keeps a module on its core from one stage to the next while its data
+  is hot, rather than sweeping every module through one phase. Data is flat and indexed by handles: small fixed-size
+  records in slices (the 8-byte token is the model), frequently used fields apart from rarely used ones, and no
+  pointer graphs or maps on hot paths. Allocation is memory traffic, so keep it down.
 
-**Maxon compiles Maxon: a previous build of this compiler is the only thing that can build it.**
-`scripts/fetch-seed.sh` places the pinned seed at `.bootstrap/maxon.exe`; run it directly when the slot
-is empty. The seed is the `seed-*` pre-release `scripts/seed-tag` names, a frozen compiler that changes
-only when a commit moves the pin, so re-run the script after pulling one that does.
+## Building and testing
 
-⛔ **NAME THE OUTPUT WHEN YOU BUILD WITH THE SEED, ALWAYS:**
-`./.bootstrap/maxon.exe build maxon-bin --output=maxon-bin/.maxon/maxon`. A seed older than named
-manifest targets reads `maxon-bin` as a path: a path build names its own output, leaves the slot empty
-and exits 0, so the next command fails with a bare `127`. `scripts/build-from-seed.sh` passes `--output=`
-for this reason, and `CONTRIBUTING.md` spells it too.
+The compiler is `maxon-bin/`, written in Maxon, and nothing else in the repository compiles Maxon. Every build starts from
+the seed, `.bootstrap\maxon.exe` (`.bootstrap/maxon` on Linux and macOS): a compiler built from `maxon-bin/` and published
+as the `seed-*` pre-release that `scripts/seed-tag` pins, which `gate.ps1` and `gate.sh` fetch (`scripts/fetch-seed.sh`,
+with an authenticated `gh`) when it is not there. No binary is committed. The gate itself
+(`gate/`) is a Maxon program that `.\gate.ps1` (`./gate.sh` on Linux and macOS) builds with the seed and runs: every command
+of the repository is `.\gate.ps1 <command>`. Nothing in the gate needs Go; Go 1.27 (at `C:\Program Files\Go\bin`, which may
+not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' comparisons.
 
-- A seed build failing on **E6002** (a slot it could not replace: read-only, or held open in a way that
-  forbids a rename) is a lock, not a refusal; the message names which. A slot binary that is only running,
-  such as an editor's language server, is renamed aside and replaced.
-- **A slot binary's version stamp names the last commit, never the working tree**, so a compiler built
-  over uncommitted or stashed edits carries a clean-looking stamp that does not vouch for its source. When
-  a build fails on a name or constant the tree plainly declares, rebuild with `scripts/build-from-seed.sh`
-  before believing the diagnostic.
+```powershell
+.\build.ps1
+```
 
-⛔ **THE SEED REFUSES A TREE THAT NEEDS WHAT IT DOES NOT KNOW, AND NO RE-FETCH CURES IT:** E2015 on a
-`__Managed*` entry the tree adds, E3004 on a `__Builtins` intrinsic the stdlib calls, a language form newer
-than the seed, or a tier the seed cannot credit (under a seed whose `build` runs the lint rules, an `export`
-that only a rule in this tree makes used is E3092, on every lane). A seed-built first stage applies the
-seed's rules, never this tree's. The cure is a new seed frozen from the refused commit, which lands with it
-through `land.yml` instead of `git push`, from a bootstrap chain of commits the pinned seed can build
-through; `docs/RELEASING.md` owns the procedure and the `compiler-workflow` skill runs it. Land it without
-asking: publishing the seed and pushing its pin are standing-authorized (user ruling). **`scripts/land.sh
-verdict [<commit>]` finds a refusal**: the seed the commit pins builds it for every native lane, and the first
-lane that fails is named. A lane can refuse what another accepts. It builds in a worktree of its own, so a
-lock on this checkout's slot does not stop it.
+builds the day-to-day compiler, `maxon-bin\.maxon\maxon.exe`, where maxon's scripts run it from: the seed builds C1 into `bin\`, and C1 builds `maxon-bin/`, so it
+carries today's code generator. It is the one compiler of the gate and its regenerations, which build it first when it is
+not built from the sources as they are.
 
-⛔ **A COMPILER THAT STARTS DEPENDING ON A RUNTIME BEHAVIOUR THE SAME CHANGE ADDS NEEDS THE SEED CHAIN.**
-When the compiler's own code relies on a transfer, scheduler, allocator or walk semantic the change
-introduces, every local self-compile stays green, because the slot compiler is always a post-change
-builder; CI builds from the pinned seed, whose runtime lacks it, so seed → C1 → C2 can die (exit 96). Run
-`scripts/land.sh verdict` on the commit before pushing. Stage the dependency behind a
-builder-set `static let` capability that defaults to the old-safe path, as `FrontEndPool.RuntimeSharesAnyGraph`
-does (a seed-built `C1` runs its front end in process), and remove it once a release carries the runtime.
+```powershell
+.\check.ps1
+```
 
-## One self-compile, two for emitted runtime
+is the gate (`.\gate.ps1 check`): it builds one compiler from the seed (`maxon-bin\.maxon\maxon.exe`), runs the generators
+(`gen/`, built by the seed) and fails if a generated file changed, and then has that compiler run `selftest`, `check runtime`, `check maxon-bin`,
+`fmt --check`, the corpus, the corpus again for `--target=x64-linux` (compiled for Linux and run under WSL, so WSL and
+a distribution must be installed: the step fails without them and never skips), every spec test (failing when one that
+`specs/passed.txt` lists does not pass) and `fuzz`. Where maxon is checked out, `MAXON_STDLIB` naming its `stdlib`
+directory adds a step that fails when regenerating `stdlib/` (`.\stdlib.ps1 <that directory>`, `.\gate.ps1 stdlib`)
+gives anything but what is committed (the files that have not graduated, and the curves' generated `CombTables.maxon`).
+`.\seed.ps1` freezes and publishes a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
+itself), `gate build`, `scripts/freeze-seed.sh` (that compiler builds `maxon-bin/` for each native target, packaged as a
+release archive) and `scripts/publish-seed.sh` (the tag `seed-<date>-<12 characters of HEAD>` pushed, the pre-release
+created, `scripts/seed-tag` written); the pin is then committed. Every gate whose parts include `main` holds the host's
+seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identical to it).
 
-> ⛔ **A CHANGE TO EMITTED RUNTIME — `Compiler/Runtime/` OR `Compiler/Targets/*/*Runtime*.maxon` — NEEDS
-> *TWO* SELF-COMPILES BEFORE THE COMPILER ITSELF BEHAVES THAT WAY.** The compiler WRITES that runtime into
-> every program it builds, itself included. With `C0` the old compiler and `S` the fixed sources, `C0`
-> builds `S` → `C1`: programs `C1` builds get the new runtime, but `C1`'s OWN runtime was emitted by `C0`.
-> `C1` builds `S` → `C2`, whose own runtime is new too. It bites hardest where the compiler is the program
-> under test: `spec-test`'s worker IS the compiler, so a runtime fix to subprocess, the scheduler or memory
-> management does not change what the harness does until the second build. ⚠ `fixpoint.sh` does not catch
-> this: its two stages under `temp/fixpoint/` are both past convergence and agree while the slot holds `C1`.
->
-> **`maxon run build` does the second build itself.** `maxon-bin/maxon.maxproj` asks on every `run build`
-> whether any emitted-runtime file changed since the running compiler's stamped commit (a `git diff`, which
-> counts uncommitted changes). On yes, or unknown, it prints the reason to stderr and describes the build
-> with `rebuildWithOutput: true`; the driver runs the compiler it just wrote with the same command line and
-> `MAXON_SECOND_STAGE=1`, which ends the repetition. So while a runtime edit is uncommitted, every
-> `run build` compiles twice. ⇒ **To iterate on runtime with ONE build, set `MAXON_SECOND_STAGE=1`** for
-> that `run build`: only the compiler's own process (the spec harness, the self-compile timing) needs `C2`.
-> The MCP `build` tool with path `maxon-bin` is a path build: it runs no manifest, so it builds once.
->
-> ⛔ **A `MAXON_SECOND_STAGE=1` BUILD IS NOT A SELF-COMPILE.** The previous compiler does the compiling, so
-> a rule the change adds is never applied to the compiler's own source; only a build run BY the new compiler
-> answers "does it compile itself".
->
-> ⛔ **EVERY OTHER CHANGE NEEDS ONE BUILD**, and a needless self-compile is a minute off every task. A
-> `runtime/` file is input the compiler READS, not compiler source: it needs one. Before changing
-> `runtime/` or the compiler's handling of it, read `runtime/README.md`; the `maxon-coder` skill carries the
-> rules that bind every tier edit.
+- **On Linux** (x64) and **on macOS** (arm64) the seed is `.bootstrap/maxon`, fetched the same way, and the gate is `./check.sh`
+  (arm64 Linux has no gate seed: CI runs its lanes with a compiler another job cross-built): every script runs `gate check` (`./gate.sh check`, `.\gate.ps1 check`), which
+  holds the one list of steps (README, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
+  in a script.
+- **CI** (`.github/workflows/ci.yml`, README, "Continuous integration") runs the Linux gate (as three jobs at once, `--part=main`,
+  `--part=fuzz` and `--part=cross` of `./check.sh`) and the macOS gate (two jobs, `--part=main,fuzz` and `--part=cross`) and, natively on GitHub's
+  arm64 Linux runner, the `arm64-linux` lanes (`./gate.sh suites <compiler>`) on every push; on GitHub's Windows runner, which has no
+  WSL distribution or Mac, it runs the lanes of x64 Windows alone (`.\check.ps1 --host-only`, as two jobs at once, `--part=main,fuzz` and `--part=cross`).
+- **A landing on `main` is `.\gate.ps1 land`** (`./gate.sh land`) (README, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
+  a rebase and as much of the gate again as what main gained calls for, without the landing lock, then the lock on origin (the branch
+  `land-lock`, so that agents on several machines push one at a time) and a fast-forward push, the last round holding the lock through
+  its checks. Never push to `main` around it.
+- **Before a commit, `.\check.ps1` (or `./check.sh`) passes.** Nothing else is required: no test written first, no test per change, no
+  timing.
+- **A new seed is published only when `maxon-bin/`, `runtime/` or `gate/` is to use a language feature, a built-in or a
+  macOS libSystem import the pinned seed does not have.** Land the feature written without using it, run `.\seed.ps1` on
+  the pushed commit, and commit the new pin (`scripts/seed-tag`) on its own; then use the feature.
+- **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part
+  of the compiler is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by
+  `maxon test maxon-bin/<module>` (all of them by `selftest`); a test of a generator or of the gate is a `.maxtest` file of its module in `gen/` or `gate/`.
+- **Corpus tests** under `tests/` run whole programs (`tests/run/`), diagnostics (`tests/errors/`, with
+  `// expect-error: CODE [at L:C]`), programs that must only compile clean (`tests/check/`), claims about the optimized IR
+  of a program's functions (`tests/ir/`, with `// expect-ir: <function> has no|has some|has N <op>` and `calls|does not call
+  <symbol>`, names only, README "Tests") and multi-module projects (`tests/modules/<case>/`). Maxon's spec tests (`specs/`) are the corpus that measures progress: the count that passes
+  may only go up. The gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that
+  `specs/passed.txt` lists does not pass, so a regression in one stops the commit that makes it; a test that passes and
+  is not listed is counted as new. `specs.ps1` writes the list again (`--record-passed`): it adds the new passes, each scoped
+  to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; README, "Tests"),
+  drops a listed test only where the conversion now skips it, and keeps one that fails. A host is held only to the rows that
+  are unscoped or name it, and scopes are written by the runner, never by hand. A language change that makes a listed
+  test wrong changes its status through the conversion's skips (`maxon-bin/driver/skips.tsv`, `convert/`), never by an
+  edit of the list.
+- **Determinism.** Never let the iteration order of a map, in the compiler or a generator, reach output, diagnostics,
+  or the order in which registers, slots, blocks, strings or symbols are allocated: iterate lists or sorted keys, and
+  merge parallel results in source order.
 
-## The compiler that builds this tree must live inside it
+## Structure
 
-> ⛔ **RUN `.bootstrap/maxon` OR THE SLOT BINARY, NEVER A `maxon` ON PATH.** `stdlib/` and `runtime/` are
-> found by walking up from the EXECUTABLE, so an installed `maxon` compiles this repository against the
-> RELEASE's sources — measured: it succeeds and exits 0, having built a compiler from a library that is not
-> this tree's.
->
-> ⛔ **`.bootstrap/` HOLDS THE BINARY AND NOTHING ELSE.** A release archive ships its own `stdlib/` and
-> `runtime/`; unpacked whole, it leaves a released library one directory above the compiler, the tree's own
-> is never reached, and the build silently compiles the wrong sources.
->
-> ⛔ **`maxon-bin/.maxon/` IS A CLOSED DIRECTORY.** Only the names `scripts/allowed-ignored-paths.txt` lists
-> under `closed-directory: maxon-bin/.maxon` may be there; `/land`'s "No leftovers" gate and CI's "No file
-> left behind" step (both `scripts/check-ignored-files.py`) fail any other. A compiler image you want to
-> keep goes in `temp/<task>/` (`--output=temp/<task>/maxon.exe`); never rename the slot's own image to keep
-> it. How a rebuild swaps the slot is in the `maxon-tools` skill.
+- **The modules of `maxon-bin/` are layers** (`README.md`, "Packages"). A module names only the modules below it in the
+  list; a change that needs a cycle is a design problem, not a reason to merge modules. Put new code in the module
+  whose phase it belongs to, and export only what another module uses.
+- **A module's stage waits only on the modules it names.** Each stage of a module (parse, resolve, aliases, declare,
+  constants, check, generate) is a task that waits for the module's stage before it and for the stages of the modules
+  it names whose results it reads (README, "The modules phase"); there is no barrier across all modules. A stage reads
+  only results of stages it waited on, and never writes another module's declarations or types.
+- **Data the driver owns stays out of the model.** `ast.Module` holds what describes a module; per-phase products
+  such as IR and code units belong to the driver.
 
-## A compiler built by a wrong compiler stays wrong
+## Code quality
 
-⛔ **REVERTING THE SOURCE DOES NOT CURE IT.** A probe or defect in a pass or in emitted runtime acted on the
-compiler's own code, so the binary it builds carries the damage: filtered specs stay green, because they
-exercise the compiler's logic and not its own codegen, while a real program panics; a runtime probe fires
-in every later build. Keep probe builds at `--output=temp/<task>/…`. When one reached the slot, rebuild with
-`scripts/build-from-seed.sh`, then compile a real program (`examples/fannkuch-redux.maxon`) before trusting
-a filtered green.
+- **Fix the class, not the instance.** Before fixing a defect, find where else the same decision is made, and make it
+  in one place that every caller goes through.
+- **No workarounds.** Fix the cause. A symptom without a mechanism is the next thing to debug, never a known issue to
+  describe as unexplained.
+- **Never hand-write what a generator writes.** Syntax, AST nodes, tokens and keywords are edited in
+  `maxon-bin/syntax/Maxon.g4`, the diagnostics in `maxon-bin/diag/codes.tsv` and `messages.tsv`, the targets' register files and
+  conventions in `maxon-bin/backend/targets.tsv`, the IR's operations in `maxon-bin/ir/ops.tsv`, the x64 and arm64 forms in
+  `maxon-bin/backend/x64.tsv` and `arm64.tsv`, the layouts and the system's numbers and imports in `maxon-bin/backend/abi.tsv`, and
+  the built-in types in `maxon-bin/ast/builtins_types.tsv`, the runtime's entries in `maxon-bin/ir/runtime_entries.tsv` and the built-in functions in `maxon-bin/ast/builtins_functions.tsv`, `builtins_library.tsv` and `builtins_raw.tsv`; then `.\gate.ps1 generate`. Never edit a `*_gen.*` file. Code that handles every member of a closed set (a node
+  kind, an IR operation) matches on every one, with no default arm, so a new member fails the build where it is not
+  handled yet.
+- **No silent unhandled cases.** A type switch or `if` chain that does not cover every case ends in a panic with a
+  message naming what was not handled, never a default value. No sentinel return values.
+- **Diagnostics are deterministic and name the fix.** A compile error is a property of the program, says what is
+  wrong and how to fix it, and is a `diag.CompileError` in the stage's error list. Any panic is an internal compiler
+  error. A syntax error gets the parser's generic error, not a dedicated diagnostic.
+- **No duplicated logic.** Factor shared code into one helper, including duplication that already exists.
+- **Comments explain why, never how, and never history.** Most code needs none. Git holds the history.
+- **No magic values.** Name constants that carry meaning.
 
-## Targets
+## Working in this repository
 
-- `x64-windows`, `x64-linux`, `arm64-macos`, `arm64-linux` — the native lanes; CI hosts each on its own
-  architecture, and `--target=` cross-compiles programs without hosting the compiler there.
-- `wasm32-wasi` — a WASI Preview2 component, run under the vendored wasmtime.
-
-`maxon-bin/targets.tsv` is the one place a target is listed.
-
-## Where the rest lives
-
-- **The `maxon-tools` skill** — the `maxon` MCP tools (`repoRoot` in a worktree, the tool table, what
-  they refuse), `spec-test` filters and flags, running a suite by hand and reading a red or empty result,
-  the slot's rename, `maxon fmt`, cross and wasm lanes by hand. Load it before running any of them.
-- **The `maxon-coder` skill** — writing Maxon; its `compiler.md` holds the rules for compiler source
-  (tier edits, memory safety, ranged aliases, error codes, `targets.tsv`, cross-target register pressure,
-  the query spine) and its `specs.md` the traps in writing and re-pinning spec cases.
-- **The `compiler-workflow` skill** — `run_scale_test`, `fixpoint.sh` (a difference is a miscompile a
-  green suite cannot see), hosting a lane locally, the Mac, `vendor/`, landing with a new seed.
-- **`docs/SPECS.md`** — the spec format: markers, batching, tiers, `ir-specs/` and its `TargetIr` pins.
-- **`tests/README.md`** — the driver-command corpora under `tests/`. Read it before touching anything there.
+- **Automate repetitive work with tools.** A change that repeats across many files (renaming built-ins, renumbering
+  error codes, rewriting `tests/` and `maxon-bin/`, importing maxon code or specs) is done by a tool, not by hand. A tool
+  that will be run again is a command of the compiler (`maxon-bin/driver`, as `rewrite`, `qualify` and `rename` are) or
+  is a command of the gate (`gate/`), or is a Maxon program of its own, as `convert/` is; a one-off goes in the scratch
+  directory.
+- **Scratch files stay out of the repository**: logs, generated test projects, diffs and notes go in the system temp
+  directory or your session's scratch directory.
+- **Commit only when the user asks.** Commit messages describe what changed and why; the first line is a summary.
+- **Keep `README.md` true per stage.** When a stage of the plan lands, update the README for what it changed (the
+  language subset, commands and flags, packages, pipeline, IR, and "Where it differs from Maxon").

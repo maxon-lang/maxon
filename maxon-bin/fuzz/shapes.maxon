@@ -1,0 +1,363 @@
+// The small records, enums and functions the generator's statements and expressions are made of.
+
+typealias CountLists = Array with project.CountList
+
+// carelessPrograms is the share of programs that break the rules of ownership on purpose.
+let carelessPrograms = 40 as Count
+
+// arraysOnlyPrograms is the share of programs with no slot map, which can also run as executables.
+let arraysOnlyPrograms = 30 as Count
+
+// nativeSharingPrograms is the share of those that freeze and share values.
+let nativeSharingPrograms = 50 as Count
+
+// targetedPrograms is the share of the programs that are not careless which break one rule of sharing, once.
+let targetedPrograms = 40 as Count
+
+// targetedChance is how often a statement of a targeted program tries to be its one sin.
+let targetedChance = 12 as Count
+
+// heldBrokenPercent is how often a careless program writes the call that changes the place.
+let heldBrokenPercent = 85 as Count
+
+// heldFamilyPercent is the share of targeted programs whose one sin is a borrowed place held across a call.
+let heldFamilyPercent = 35 as Count
+
+// lower is the depth of what is inside an expression of the depth.
+function lower(depth Depth) returns Depth
+	return try depth - 1 otherwise panic("fuzz: a depth below the smallest")
+end 'lower'
+
+function literal(n Count) returns String
+	return "{n}"
+end 'literal'
+
+// typed is a value of type t that names its type, so a call that infers its type arguments from it gets t: an integer expression
+// names no alias of its own.
+function typed(kind Kind, value String) returns String
+	if kind == Kind.kCount then return "({value}) {kwAs} Count"
+	return value.clone()
+end 'typed'
+
+// convention is the convention that the number picks for a parameter: weighted towards none.
+function convention(n Count) returns String
+	return match n 'n'
+		2 gives kwMutates.clone()
+		3 gives kwConsumes.clone()
+		4 gives kwSets.clone()
+		default gives ""
+	end 'n'
+end 'convention'
+
+function introducer(isVar bool) returns String
+	if isVar then return kwVar.clone()
+	return kwLet.clone()
+end 'introducer'
+
+function arithmeticOp(n Count) returns String
+	return match n 'n'
+		0 gives "+"
+		1 gives "-"
+		2 gives "*"
+		3 gives "/"
+		4 gives "mod"
+		default gives panic("fuzz: {n} is no arithmetic operator")
+	end 'n'
+end 'arithmeticOp'
+
+function comparisonOp(n Count) returns String
+	return match n 'n'
+		0 gives "<"
+		1 gives "<="
+		2 gives "=="
+		3 gives "!="
+		4 gives ">"
+		default gives panic("fuzz: {n} is no comparison")
+	end 'n'
+end 'comparisonOp'
+
+// dedupe is the strings with each kept only where it first stands.
+function dedupe(items StringList) returns StringList
+	var out = StringList.create(0)
+	for i in 0 upto items.count() 'each'
+		var seen = false
+		for k in 0 upto out.count() 'known'
+			if out.get(k) == items.get(i) then seen = true
+		end 'known'
+		if not seen then out.push(items.get(i).clone())
+	end 'each'
+	return out
+end 'dedupe'
+
+// trimTrailingNewlines is the text without the newlines at its end.
+function trimTrailingNewlines(text String) returns borrowed String
+	var finish = text.byteLength()
+	while finish > 0 and text.byteAt(finish - 1) == 10 'trim'
+		finish = finish - 1
+	end 'trim'
+	return text.sliceBytes(0, endPos: finish)
+end 'trimTrailingNewlines'
+
+typealias KindList = Array with Kind
+
+function kindsOf(kind Kind) returns KindList
+	var kinds = KindList.create(0)
+	kinds.push(kind)
+	return kinds
+end 'kindsOf'
+
+function allCollections() returns KindList
+	var kinds = KindList.create(0)
+	kinds.push(Kind.kArray)
+	kinds.push(Kind.kSlotMap)
+	kinds.push(Kind.kList)
+	return kinds
+end 'allCollections'
+
+// Accept is which type a walk of the places takes.
+type Accept
+	var want as Count
+
+	static function of(want Count) returns Accept
+		return Accept{want: want}
+	end 'of'
+end 'Accept'
+
+// GuardMark is what a guarded statement remembers while it is written: the guards of the statement around it, and where its
+// own lines begin.
+type GuardMark
+	var saved as StringList
+	var start as Count
+
+	static function make(consumes saved StringList, start Count) returns GuardMark
+		return GuardMark{saved: saved, start: start}
+	end 'make'
+end 'GuardMark'
+
+// Subject is what a match is over: a place or a variable, and the union or option it holds.
+type Subject
+	var src as String
+	var t as Count
+
+	static function make(consumes src String, t Count) returns Subject
+		return Subject{src: src, t: t}
+	end 'make'
+end 'Subject'
+
+typealias SubjectList = Array with Subject
+
+// Arm is one case of a union or an option that a match covers.
+type Arm
+	var name as String
+	var payload as FieldList
+
+	static function make(consumes name String, consumes payload FieldList) returns Arm
+		return Arm{name: name, payload: payload}
+	end 'make'
+end 'Arm'
+
+typealias ArmList = Array with Arm
+
+// Pattern is the text of a case pattern with a name for each payload field that it binds.
+type Pattern
+	var text as String
+	var bound as ParamList
+
+	static function make(consumes text String, consumes bound ParamList) returns Pattern
+		return Pattern{text: text, bound: bound}
+	end 'make'
+end 'Pattern'
+
+// The calls that are written after a borrowed place in one expression.
+enum SiblingKind
+	rebuild
+	erase
+	mutatingMethod
+	swallow
+	consumingMethod
+	look
+end 'SiblingKind'
+
+type Sibling
+	var kind as SiblingKind
+	var src as String
+	var name as String
+	var v as Count
+
+	static function make(kind SiblingKind, consumes src String, consumes name String, v Count) returns Sibling
+		return Sibling{kind: kind, src: src, name: name, v: v}
+	end 'make'
+end 'Sibling'
+
+typealias SiblingList = Array with Sibling
+
+// The ways a function with a lazy parameter reads it: on no path, on one of two, on both of two, on its one path, and, in a
+// careless program, twice on one path.
+let readsNone = 0 as Count
+
+let readsOneOfTwo = 1 as Count
+
+let readsBoth = 2 as Count
+
+let readsStraight = 3 as Count
+
+let readsTwice = 4 as Count
+
+let lazyShapes = 4 as Count
+
+// LazyFn is a function with a lazy parameter of type t, `function name(cond bool, lazy message T, mutates changed Count)`: the
+// bool picks the path that reads, a default makes the argument optional, and the Count, when it has one, is changed before any
+// read, so an argument that reads the place passed for it reads what the change left.
+type LazyFn
+	var name as String
+	var t as Count
+	var hasDefault as bool
+	var changes as bool
+	var hasRet as bool
+
+	static function make(consumes name String, t Count, hasDefault bool, changes bool, hasRet bool) returns LazyFn
+		return LazyFn{name: name, t: t, hasDefault: hasDefault, changes: changes, hasRet: hasRet}
+	end 'make'
+end 'LazyFn'
+
+typealias LazyFnList = Array with LazyFn
+
+// Action is a kind of statement the generator writes.
+enum Action
+	actDeclare
+	actAssign
+	actCall
+	actPrint
+	actMove
+	actIf
+	actTry
+	actWhile
+	actFor
+	actMatch
+	actArray
+	actSlotMap
+	actList
+	actReturn
+	actLoopJump
+	actElement
+	actBox
+	actDiscard
+	actMatchLet
+	actBoth
+	actTargetHold
+	actSet
+	actUninit
+	actMethod
+	actGeneric
+	actFunctionValue
+	actFieldAssign
+	actFreeze
+	actShare
+	actThaw
+	actFrozenMethod
+	actFrozenAbuse
+	actHeldCompare
+	actHeldInterpolation
+	actLazy
+	actConstCopy
+end 'Action'
+
+typealias ActionList = Array with Action
+
+type Weighted
+	var weight as Count
+	var action as Action
+
+	static function make(weight Count, action Action) returns Weighted
+		return Weighted{weight: weight, action: action}
+	end 'make'
+end 'Weighted'
+
+typealias WeightedList = Array with Weighted
+
+// actionTable is every statement the generator writes, with the weight at which it is picked. Some are listed twice, as they
+// have been added to the table twice.
+function actionTable() returns WeightedList
+	var t = WeightedList.create(0)
+	t.push(Weighted.make(10, action: Action.actDeclare))
+	t.push(Weighted.make(8, action: Action.actAssign))
+	t.push(Weighted.make(7, action: Action.actCall))
+	t.push(Weighted.make(5, action: Action.actPrint))
+	t.push(Weighted.make(6, action: Action.actMove))
+	t.push(Weighted.make(4, action: Action.actIf))
+	t.push(Weighted.make(3, action: Action.actTry))
+	t.push(Weighted.make(3, action: Action.actWhile))
+	t.push(Weighted.make(3, action: Action.actFor))
+	t.push(Weighted.make(5, action: Action.actMatch))
+	t.push(Weighted.make(8, action: Action.actArray))
+	t.push(Weighted.make(5, action: Action.actSlotMap))
+	t.push(Weighted.make(5, action: Action.actList))
+	t.push(Weighted.make(3, action: Action.actReturn))
+	t.push(Weighted.make(3, action: Action.actLoopJump))
+	t.push(Weighted.make(3, action: Action.actElement))
+	t.push(Weighted.make(3, action: Action.actBox))
+	t.push(Weighted.make(2, action: Action.actDiscard))
+	t.push(Weighted.make(3, action: Action.actMatchLet))
+	t.push(Weighted.make(4, action: Action.actBoth))
+	t.push(Weighted.make(3, action: Action.actTargetHold))
+	t.push(Weighted.make(2, action: Action.actSet))
+	t.push(Weighted.make(4, action: Action.actBoth))
+	t.push(Weighted.make(3, action: Action.actTargetHold))
+	t.push(Weighted.make(2, action: Action.actSet))
+	t.push(Weighted.make(2, action: Action.actUninit))
+	t.push(Weighted.make(3, action: Action.actMethod))
+	t.push(Weighted.make(3, action: Action.actGeneric))
+	t.push(Weighted.make(2, action: Action.actFunctionValue))
+	t.push(Weighted.make(2, action: Action.actFieldAssign))
+	t.push(Weighted.make(3, action: Action.actFreeze))
+	t.push(Weighted.make(3, action: Action.actShare))
+	t.push(Weighted.make(2, action: Action.actThaw))
+	t.push(Weighted.make(2, action: Action.actFrozenMethod))
+	t.push(Weighted.make(2, action: Action.actFrozenAbuse))
+	t.push(Weighted.make(3, action: Action.actHeldCompare))
+	t.push(Weighted.make(3, action: Action.actHeldInterpolation))
+	t.push(Weighted.make(4, action: Action.actLazy))
+	t.push(Weighted.make(3, action: Action.actConstCopy))
+	return t
+end 'actionTable'
+
+// GeneratedProgram is the source of a program, whose output and exit code are the same under every schedule, so that its
+// executable and the interpreter, which schedule differently, can be compared. With it comes the
+// same program with a shape planted at the start of main that the checker must refuse with an ownership error on one of the
+// lines from plantFirst to plantLast, counted from 1; a proof program has none (unplanted).
+export type GeneratedProgram
+	export var source as String
+	export var planted as String
+	export var plantName as String
+	export var plantFirst as Count
+	export var plantLast as Count
+
+	static function make(consumes source String, consumes planted String, shape PlantedShape, plantFirst Count) returns GeneratedProgram
+		let last = try plantFirst + shape.lines.count() - 1 otherwise panic("fuzz: a shape of no lines")
+		return GeneratedProgram{source: source, planted: planted, plantName: shape.name.clone(), plantFirst: plantFirst, plantLast: last}
+	end 'make'
+
+	// unplanted is a program with no shape planted, as the proof generator writes: its library has none of the calls that a
+	// shape makes, so planted is empty and there is nothing for the checker to refuse.
+	static function unplanted(consumes source String) returns GeneratedProgram
+		return GeneratedProgram{source: source, planted: "", plantName: "", plantFirst: 0, plantLast: 0}
+	end 'unplanted'
+
+	// isPlanted is whether the program comes with a planted shape.
+	export function isPlanted() returns bool
+		return planted != ""
+	end 'isPlanted'
+end 'GeneratedProgram'
+
+// generate writes one random program for the seed, whose library text is what every program starts with.
+export function generate(seed Count, library String) returns GeneratedProgram
+	var g = Generator.new(seed)
+	g.start()
+	let shape = plantedShape(seed)
+	return GeneratedProgram.make(g.finish(library), planted: g.finishPlanted(library, plant: shape.lines), shape: shape, plantFirst: g.plantedLine(library))
+end 'generate'
+
+// program is the source of the program generate writes for the seed.
+export function program(seed Count, library String) returns String
+	return generate(seed, library: library).source.clone()
+end 'program'

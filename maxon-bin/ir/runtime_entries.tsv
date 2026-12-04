@@ -1,0 +1,1015 @@
+# The runtime's entries: the symbols the runtime defines, which the IR's Rt names, the units they live in, and the functions of
+# the runtime's source that define some of them. gen/builtin checks them and writes maxon-bin/ir's Rt and its queries from them.
+# Columns are apart by tabs, and a row's first column says what it is:
+#
+# unit	key	doc
+#   a code unit of the backend's runtime, or a place an entry lives that has no code of its own: its key (ir.RtUnit's
+#   rtUnit+key) and what it is.
+# entry	name	symbol	unit	role	arrays	doc
+#   a symbol the runtime defines (README, "The IR"): its name (ir.Rt's rt+name), the symbol the IR text and a report give it,
+#   the key of the unit it lives in, and its role: call, an entry the IR calls with a CallRuntimeInstr, which the interpreter
+#   runs in entry+name; internal, code that only the backend's own code calls; or global, a global the code reads, which no
+#   unit defines through the table. arrays is what a call of the entry does to an array or a byte array it is given: read,
+#   only reads it; write, writes its elements where they lie; change, may grow, free, keep or replace it. The frame areas take
+#   an array that only entries of the first two kinds are given (ir.onlyReads, ir.writesInPlace, opt.leavesAlone). doc says
+#   what it takes and gives.
+# function	entry	signature
+#   the function of the runtime's source (runtime/) that defines an entry, so that self links a call of the entry to it: its
+#   signature as the runtime declares it, `name(param Type, ...) Result`, with a parameter's convention before its name when
+#   it is not let. Code calls it as it calls any function of the program, so the entry is called the same way whichever
+#   compiler emits the call; `maxon check runtime` holds the runtime to these signatures. It takes and gives only words,
+#   of a prim of maxon-bin/ast/builtins_types.tsv, and never a place (mutates); an entry has at most one, and a global none.
+#
+# The entries of the primitives own their elements: an entry that takes one moves it in, an entry that returns one moves it
+# out, and an entry that returns an address lends it, valid until the next call that changes the primitive. An entry given an
+# index, a key or a slot key that names nothing traps. A slot key is a word and never 0, so an entry that returns one returns 0
+# for none. A frozen value and a cown have a count of owners: an entry that makes another owner raises it, dropping an owner
+# lowers it, and the box is freed when it reaches 0.
+
+unit	Runtime	the runtime unit every executable links
+unit	Arrays	the array unit, linked into a program that calls an array entry
+unit	Bytes	the byte array unit, linked into a program that calls a byte array entry
+unit	Os	the OS unit, linked into a program that calls an OS entry
+unit	Linker	the linker, which defines the symbol itself
+unit	Shared	the frozen values, in the runtime's source (runtime/frozen.maxon)
+unit	Source	the runtime's Maxon source (runtime/), which the compiler compiles with every program
+
+entry	Entry	rt.entry	Runtime	internal	change	the executable's entry point, which calls main
+entry	Alloc	rt.alloc	Runtime	internal	change	(ByteArray) -> a zeroed box
+entry	Free	rt.free	Runtime	internal	change	(box): 0 is skipped
+entry	AllocUncounted	rt.allocUncounted	Runtime	internal	change	(bytes) -> a zeroed box that the counters of HeapStats leave out: a behaviour's record, the runtime's scaffolding
+entry	FreeUncounted	rt.freeUncounted	Runtime	internal	change	(box): the free of a box that allocUncounted gave, which the counters leave out
+entry	Write	rt.write	Runtime	call	change	(handle, text String)
+entry	Panic	rt.panic	Runtime	call	change	(message String): exits
+entry	PanicAt	rt.panicAt	Runtime	call	change	(location String, message String): exits, saying where the program's panic is
+entry	CheckSimpleBytes	rt.checkSimpleBytes	Runtime	internal	change	(bytes, length): panics unless every byte is below 0x80 and none is a carriage return, the check of an owned String's ASCII bit that a build counting its allocations makes
+entry	PanicEmptySlot	rt.panicEmptySlot	Runtime	call	change	(location String, index): exits as panicAt does, with maxon's message of a lent read of an empty slot at the index
+entry	Concat	rt.concat	Runtime	call	read	(String, String) -> String
+entry	Itoa	rt.itoa	Runtime	call	read	(n, unsigned) -> String
+# An interpolation is measured, given one buffer and has each part put into it (README, "Strings"); one that is assigned
+# back to the String it starts with appends the rest to that String's own buffer where it has room.
+entry	DecimalLength	rt.decimalLength	Runtime	call	read	(n, unsigned) -> how many bytes the decimal text of n takes, its '-' among them, read as signed unless unsigned says otherwise
+entry	StrJoinRoom	rt.str.joinRoom	Runtime	call	read	(length) -> String: an empty String that owns room for length bytes, which an interpolation puts its parts into
+entry	StrJoinPut	rt.str.joinPut	Runtime	call	change	(String, part String) -> String: the String with the part's bytes after its own, in the room it has for them, its ASCII bit kept where both have it
+entry	StrJoinDigits	rt.str.joinDigits	Runtime	call	change	(String, n, unsigned, length) -> String: the String with the length bytes of the decimal text of n after its own, in the room it has for them
+entry	StrOwned	rt.str.owned	Runtime	call	read	(String) -> whether it owns its bytes, its owned bit, which the backend reads in place
+entry	StrAscii	rt.str.ascii	Runtime	call	read	(String) -> whether each of its grapheme clusters is one byte, its ASCII bit, which the backend reads in place
+entry	StrExtend	rt.str.extend	Runtime	call	change	(String, owned, extra) -> String: the String's bytes with room for extra more after them, in its own buffer where it owns one with the room and else in one the growth policy sizes, the old buffer kept for rt.str.release
+entry	StrRelease	rt.str.release	Runtime	call	change	(old String, owned, grown String): frees the old String's buffer where it owned one and grown's bytes are elsewhere
+entry	StrAppend	rt.str.append	Runtime	call	change	(String, owned, part String) -> String: rt.str.extend, rt.str.joinPut and rt.str.release of one part
+entry	Ftoa	rt.ftoa	Runtime	call	read	(bits) -> String: the text of the double of the bits
+entry	FtoaExact	rt.ftoaExact	Runtime	call	read	(bits) -> String: the exact decimal of the magnitude of the double of the bits, or inf or nan
+entry	FmtInt	rt.fmt.int	Runtime	call	read	(n, radix, flags, width) -> String: the word in the base, in a field
+entry	FmtPad	rt.fmt.pad	Runtime	call	read	(text String, width, zeroFill) -> String: the text of a number in a field
+entry	FmtQuoted	rt.fmt.quoted	Runtime	call	read	(text String, single, width) -> String: the text as a literal, in a field
+entry	FmtFixed	rt.fmt.fixed	Runtime	call	read	(magnitude String, negative, precision) -> String: the exact decimal rounded to the places
+entry	Streq	rt.streq	Runtime	call	read	(String, String) -> bool
+entry	StrLen	rt.str.len	Runtime	call	read	(String) -> count of bytes
+# A Character is two words laid out as a String is (runtime/characters.maxon); these are the entries that read its bytes.
+entry	CharEquals	rt.char.equals	Runtime	call	change	(Character, Character) -> whether they have the same bytes
+entry	CharCompare	rt.char.compare	Runtime	call	change	(Character, Character) -> 0, 1 or 2 where the first's bytes are before, the same as or after the second's
+entry	CharLength	rt.char.length	Runtime	call	change	(Character) -> count of its bytes
+entry	CharToString	rt.char.toString	Runtime	call	change	(Character) -> a new String of its bytes
+entry	CharCodepoint	rt.char.codepoint	Runtime	call	change	(Character) -> its first code point
+entry	CharHash	rt.char.hash	Runtime	call	change	(Character, seed) -> the fold of its bytes under the seed: of its two words where it holds them, which a cluster of so few bytes always does
+entry	CharFromCodepoint	rt.char.fromCodepoint	Runtime	call	change	(code point) -> the Character of its UTF-8 bytes; a surrogate panics
+entry	CharAdvanceBy	rt.char.advanceBy	Runtime	call	change	(Character, signed step) -> the Character of the scalar value that many after its first code point's; a surrogate or a step past the scalar values panics
+entry	CharNextScalar	rt.char.nextScalar	Runtime	call	change	(code point) -> the scalar value after a scalar value, past the surrogates, which a character range steps through
+entry	CharOfBytes	rt.char.ofBytes	Runtime	call	change	(String, from, length) -> a Character of the length bytes from from, held in its two words when they are few enough
+entry	StrByteAt	rt.str.byteAt	Runtime	call	read	(String, index) -> byte
+entry	StrView	rt.str.view	Runtime	call	read	(String, from, length) -> String: a view of the length bytes from from, which owns none and has the String's ASCII bit, the bounds checked before; the backend writes it in place where the String holds no bytes in its words and the view is too long to
+entry	StrCount	rt.str.count	Runtime	call	read	(String) -> count of its grapheme clusters
+entry	StrIsAscii	rt.str.isAscii	Runtime	call	read	(String) -> whether every byte is below 0x80
+entry	StrSingleByteGraphemes	rt.str.singleByteGraphemes	Runtime	call	read	(String) -> whether every grapheme cluster is one byte: its ASCII bit, or a scan where that is clear
+entry	StrGraphemeIndex	rt.str.graphemeIndex	Runtime	call	read	(String, byte position) -> count of the clusters that start before it
+entry	StrGraphemeBytePos	rt.str.graphemeBytePos	Runtime	call	read	(String, from, count) -> the byte position that count clusters after from end at, or the end
+entry	StrCStr	rt.str.cstr	Runtime	call	change	(String) -> cstring: the String's own two words, which own nothing as a cstring (the drop and the copy of the type are the routines of a view), so the String must outlive it; the interpreter, which tracks each object's owner, gives a copy of the text
+entry	StrFromCString	rt.str.fromCString	Runtime	call	change	(cs String) -> String: a new String of the bytes of a cstring before its first NUL, which its length bounds, the cstring's two words taken as a String's
+entry	StrFind	rt.str.find	Runtime	call	read	(String, needle String, from) -> the position of the first match at or after from, plus 1, or 0
+entry	StrFindLast	rt.str.findLast	Runtime	call	read	(String, needle String) -> the position of the last match, plus 1, or 0
+entry	StrHasAffix	rt.str.hasAffix	Runtime	call	read	(String, affix String, atEnd) -> whether it starts with the affix, or ends with it where atEnd
+entry	StrReplace	rt.str.replace	Runtime	call	read	(String, old String, replacement String, all) -> String with the first match, or each, replaced
+entry	StrMapCase	rt.str.mapCase	Runtime	call	read	(String, upper) -> String with its ASCII letters in that case
+entry	StrCodePointAt	rt.str.codePointAt	Runtime	call	read	(String, byte position) -> the code point that starts there
+entry	StrCodePointNext	rt.str.codePointNext	Runtime	call	read	(String, byte position) -> the byte position of the next code point, plus 1, or 0 at the last
+entry	StrCodePointCount	rt.str.codePointCount	Runtime	call	read	(String) -> count of its code points
+entry	StrUtf16Unit	rt.str.utf16Unit	Runtime	call	read	(String, state) -> the UTF-16 code unit at a state: twice the byte position of a code point, plus 1 at the second unit of a pair
+entry	StrUtf16Next	rt.str.utf16Next	Runtime	call	read	(String, state) -> the state of the next code unit, plus 1, or 0 at the last
+entry	StrUtf16Count	rt.str.utf16Count	Runtime	call	read	(String) -> count of its UTF-16 code units
+entry	PanicIndex	rt.panicIndex	Arrays	internal	change	panics with an index out of range
+entry	Heap	g.heap	Runtime	global	change	the process heap
+entry	Stdout	g.stdout	Runtime	global	change	the handle of standard output
+entry	Stderr	g.stderr	Runtime	global	change	the handle of standard error
+entry	ReportBoundsTests	rt.reportBoundsTests	Source	internal	change	(exit code, count) -> exit code: what main's green thread of a build given --count-bounds-tests calls after main with the word of g.boundsTests, which writes the count to standard error
+entry	BoundsTestsAtExit	rt.boundsTestsAtExit	Source	internal	change	(exit code) -> exit code: what Process.exit calls before it ends the process, which does nothing; a build given --count-bounds-tests settles it as the stub's rt.reportBoundsAtExit, which writes the count of g.boundsTests as rt.reportBoundsTests does
+entry	CheckLeaks	rt.checkLeaks	Source	internal	change	(exit code) -> exit code: what the entry of an executable built to count its allocations calls after main, which exits with a leak report when a box is still live
+entry	TlsSlot	g.tlsSlot	Runtime	global	change	the thread-local slot that each thread keeps its context in, which on Windows the entry takes with TlsAlloc and a thread sets with TlsSetValue, and on Linux is the main thread's word that fs points at
+entry	TlsOffset	g.tlsOffset	Runtime	global	change	where the thread-local slot is in a thread's TEB, which a read of the thread's context loads at
+entry	MainContext	g.mainContext	Runtime	global	change	the context of the main thread, which the entry stores in the thread-local slot
+entry	ProcessStart	g.processStart	Runtime	global	change	the stack pointer a Linux process starts with, at the argument count, then the arguments and the environment, which the entry keeps
+entry	BoundsTests	g.boundsTests	Runtime	global	change	the word a build given --count-bounds-tests adds one to at each bounds test it runs, which the stub defines only in such a build and passes to rt.reportBoundsTests
+entry	CpuFeatures	g.cpuFeatures	Runtime	global	change	the word the runtime keeps what it found of the processor's features in, which the entry's rt.cpuAtStart stores before main runs (__Raw.cpuFeaturesAddress)
+entry	ThreadStart	rt.threadStart	Runtime	internal	change	(context) by Win64: the start of a thread the runtime makes, which keeps stack for the fault handler, stores the context in the thread-local slot and calls workerMain
+entry	StackSwitch	rt.stackSwitch	Runtime	internal	change	(pair) -> the record it left: saves the registers of the running stack into the switch record at the pair's first word and goes on the stack of the record at its second, by the internal convention (README, "Green threads")
+entry	CopyBytes	rt.copyBytes	Runtime	internal	change	(source, target, count) by the internal convention: copies count bytes, count above 0, between places that do not overlap, with the copy routines' copy (__Raw.copyBytes)
+entry	StackWipe	rt.stackWipe	Runtime	internal	change	(bytes, floor): zeroes the vector registers the internal convention lets a call change, then the bytes below the caller's stack pointer down to the higher of floor and that pointer less bytes, from the top down
+entry	VectorRegistersStore	rt.vectorRegistersStore	Runtime	internal	change	(at) -> count: stores the vector registers the internal convention lets a call change at the address, sixteen bytes each in the order of their numbers
+entry	GreenStart	rt.greenStart	Runtime	internal	change	the code a green thread's stack starts at, which a switch onto a stack that has not run returns to: it calls the code in r12 with the word in rbx
+entry	AsyncPreempt	rt.asyncPreempt	Runtime	internal	change	the code the monitor makes a green thread it stops return into, at the address it stopped at: it saves every register and the flags, calls the code at contextPreemptCodeOffset of the thread's context with the context, and gives them back
+entry	PreemptHandler	rt.preemptHandler	Runtime	internal	change	(signal, siginfo, context) by System V: the handler of the Linux preemption signal, which calls the code at contextSignalCodeOffset of the thread's context with the signal's context
+entry	InterruptHandler	rt.interruptHandler	Runtime	internal	change	(signal, siginfo, context) by System V or AAPCS64, or (control type) by Win64 -> BOOL: the handler of a watched interrupt, on any thread, the system's own among them: it stores 1 in the hub's word of the signal and wakes the hub, reaching the hub through rt.mainContext; on Windows it answers FALSE for an event whose number no watch has, and after the post of a close, a logoff or a shutdown parks for good
+entry	Sigreturn	rt.sigreturn	Runtime	internal	change	the restorer that a Linux signal's handler returns through, which calls rt_sigreturn
+entry	PreemptibleCode	g.preemptibleCode	Linker	global	change	the table of the code that the monitor may stop a green thread in: how many ranges, then each range's start and end as how far below the table they are, in the order of the code (README, "Green threads")
+entry	SchedDrain	rt.schedDrain	Source	internal	change	(exit code) -> exit code: what the entry calls after main, which runs behaviours until none is left
+entry	WorkerMain	rt.workerMain	Source	internal	change	(context): what a thread the runtime makes runs
+entry	EnterBlocking	rt.enterBlocking	Source	internal	change	(): the start of a blocking call's bracket, which the monitor may take the processor from meanwhile; the link puts a routine that does nothing in its place in a program without the scheduler
+entry	ExitBlocking	rt.exitBlocking	Source	internal	change	(): the end of a blocking call's bracket, which may wait for a processor; the link puts a routine that does nothing in its place in a program without the scheduler
+entry	ExitClaim	rt.exitClaim	Source	internal	change	(context): what a thread that ends the process takes first, so that the monitor stops no thread again; the link puts a routine that does nothing in its place in a program without the scheduler
+entry	ServiceAcquire	rt.service.acquire	Source	internal	change	(behaviour record): what a message's when calls with the record it made, which queues the behaviour on its service and makes it runnable once it holds it
+entry	BehaviourRelease	rt.behaviour.release	Source	internal	change	(behaviour record, finish) -> kept: what a behaviour's thunk calls after its body, which hands each cown to the behaviour queued after it, or gives 1 and keeps them while the behaviour is muted, the thunk's finish to run once it is unmuted
+entry	ServicePostedTake	rt.service.postedTake	Source	internal	change	(handle, bytes) -> record: the zeroed room of a posted message's record to the service, the record of the service's last delivery that has finished where it kept one of the size, and else a new box
+entry	ServiceRecord	rt.service.record	Source	call	change	(handle) -> record: the service table's record of a handle, found by its index whatever its generation: what a when on a service names as its cown, and what a handle's copy and drop step the count of
+entry	ServicePostedPark	rt.service.postedPark	Source	internal	change	(record, bytes): what the thunk of a posted message's behaviour calls in place of the free of its record, before it drops the record's hold on the service: the service keeps the record for its next post, or the record is freed where it keeps one already
+entry	BehaviourResumed	rt.behaviour.resumed	Source	internal	change	(behaviour record): what the finish of a behaviour's thunk calls once the behaviour is unmuted, which hands each cown it kept to the behaviour queued after it
+entry	PinUnheld	rt.pinUnheld	Source	internal	change	(): the fatal error of an unpin by a thread that holds no pin, which the single-thread form of rt.unpin jumps to
+entry	MainRun	rt.mainRun	Source	internal	change	(code) -> exit code: what the entry calls in place of main, with the address of rt.mainGreen: main runs as a green thread, and the process ends when it returns
+entry	MainRunCounted	rt.mainRunCounted	Source	internal	change	(code) -> exit code: rt.mainRun in an executable that counts its allocations, which comes back once main has returned and nothing new starts, for the entry to count the boxes left
+entry	MainGreen	rt.mainGreen	Runtime	internal	change	(green thread) -> exit code: the stub's code that main's green thread runs, which calls main, or each test of an executable of tests
+entry	AsyncNew	rt.async.new	Source	internal	change	(thunk) -> coroutine: what an async call makes, a green thread of the caller's strand that runs the thunk of the function it starts, before its arguments are written
+entry	AsyncStart	rt.async.start	Source	internal	change	(coroutine): what an async call calls once it has written the coroutine's arguments, which queues it to run in its strand
+entry	AsyncAwait	rt.async.await	Source	call	change	(promise) -> value: await of a promise whose function throws nothing, which waits for the coroutine, gives what its function returned and frees it
+entry	AsyncWait	rt.async.wait	Source	call	change	(promise): the wait of an await of a promise whose function throws
+entry	AsyncError	rt.async.error	Source	call	change	(promise) -> error: what the function of a coroutine that rt.async.wait waited for failed with, 0 when it returned
+entry	AsyncTake	rt.async.take	Source	call	change	(promise) -> value: what the function of a coroutine that rt.async.wait waited for returned, which frees the coroutine
+entry	AsyncCancel	rt.async.cancel	Source	call	change	(promise): marks the coroutine of a promise cancelled, which ends the sleep it is in at once, before the cancel awaits it
+entry	AsyncAwaitAny	rt.async.awaitAny	Source	call	change	(array) -> index: waits until a promise of an array of them has finished, a slot that holds none skipped, and gives the index of the first that has
+entry	AsyncComplete	rt.async.complete	Source	call	change	(promise) -> bool: whether the coroutine or the reply of a promise has finished
+entry	AsyncHandle	rt.async.handle	Source	call	read	(promise) -> Count: the promise's green thread, its own word, never 0, which a library-tier read of `.inner` gives
+entry	ForceSegfault	rt.forceSegfault	Source	call	read	(): a store through address 0, maxon's deliberate fault, which the fault handler reports and ends the process with
+entry	Sleep	rt.sleep	Source	call	change	(milliseconds): parks the running green thread for at least that long
+entry	Yield	rt.yield	Source	call	change	(): lets the members of the strand that wait, else the runnable green threads, run first
+entry	ParallelRun	rt.parallelRun	Source	call	change	(chunk code, environment, count, drop code, part area) -> 0 or the error's word of the lowest index that failed: a parallel loop's fork-join, which runs the chunk code over the indices below the count, in the caller's part area alone where one chunk is all there is
+entry	ParallelRunCapped	rt.parallelRunCapped	Source	call	change	(chunk code, environment, count, drop code, part area, cap) -> rt.parallelRun with at most cap of the loop's parts running at once, the caller's among them
+entry	SchedPin	rt.pin	Source	call	change	() -> bool: pins the running green thread to its thread, Go's LockOSThread, one level deeper
+entry	SchedPinToken	rt.pinToken	Source	call	change	() -> token: rt.pin giving the token of the green thread that took the pin, 0 where there is no machine to pin to
+entry	SchedUnpin	rt.unpin	Source	call	change	(): undoes one pin of the running green thread, Go's UnlockOSThread
+entry	SchedUnpinToken	rt.unpinToken	Source	call	change	(token): undoes one pin of the green thread that a token of rt.pin names, which must be the running one
+entry	SchedPinDepth	rt.pinDepth	Source	call	change	() -> Count: how many pins the running green thread holds
+entry	SchedCurrentMachine	rt.currentMachine	Source	call	change	() -> Count: the number of the thread running the green thread, from 1
+entry	SchedCounter	rt.schedCounter	Source	call	change	(which) -> Count: the scheduler's count that a schedCounter code names (Scheduler.counters()), which a program that asks runs the scheduler for
+entry	SchedQuiesce	rt.quiesce	Source	call	change	() -> Count: parks the running green thread until every other processor is idle with nothing pending, and gives how many green threads and behaviours are left live (Scheduler.quiesce())
+entry	HashSeed	rt.hash.seed	Source	call	change	() -> the fold of no bytes under the process's secret, which the first hash of the process draws or reads from MAXON_HASH_SEED
+entry	HashSeedDraw	rt.hash.draw	Source	call	change	() -> a fresh secret from the system, or the next of the sequence a pinned process draws
+entry	HeapThreadAllocs	rt.heap.threadAllocs	Source	call	change	() -> how many boxes the running thread allocated
+entry	HeapThreadFrees	rt.heap.threadFrees	Source	call	change	() -> how many boxes the running thread freed
+entry	HeapThreadBytes	rt.heap.threadBytes	Source	call	change	() -> how many bytes the boxes the running thread allocated asked for
+entry	HeapProcessAllocs	rt.heap.processAllocs	Source	call	change	() -> how many boxes every thread allocated
+entry	HeapProcessFrees	rt.heap.processFrees	Source	call	change	() -> how many boxes every thread freed
+entry	HeapProcessLive	rt.heap.processLive	Source	call	change	() -> how many boxes every thread allocated less those freed
+entry	HeapProcessBytes	rt.heap.processBytes	Source	call	change	() -> how many bytes the boxes every thread allocated asked for
+entry	HeapScavenge	rt.heap.scavenge	Source	call	change	() -> the bytes a release pass of the page heap gave back to the system
+entry	RandomFill	rt.random.fill	Source	call	change	(ByteArray) -> 0: overwrites every byte of the array with the system's entropy
+entry	HashWord	rt.hash.word	Source	call	read	(word, seed) -> the fold of the word's 8 bytes under the seed
+entry	HashBytes	rt.hash.bytes	Source	call	read	(ByteArray, at, count, seed) -> the fold of the count bytes from at under the seed; a span past the end panics
+entry	HashWords	rt.hash.words	Source	call	read	(Array of words, seed) -> the fold of the bytes of all the array's words, each least significant first, under the seed
+entry	HashWidenedBytes	rt.hash.widenedBytes	Source	call	read	(ByteArray, seed) -> the fold of the array's bytes each widened to a word, least significant byte first, under the seed: the hash of the array of words that holds the same values
+entry	HashStringBytes	rt.hash.string	Source	call	read	(String, at, count, seed) -> the fold of the count bytes of the string from at under the seed; a span past the end panics
+entry	CpuHasAes	rt.aes.cpuHas	Source	call	change	() -> bool: whether the processor has the AES instructions and the carry-less product, which the process's start probed
+entry	AesExpandKey	rt.aes.expandKey	Source	call	change	(schedule ByteArray, key ByteArray): the encryption and then the decryption round keys of a 16-, 24- or 32-byte key
+entry	AesEncryptBlock	rt.aes.encryptBlock	Source	call	change	(output ByteArray, at, schedule, input ByteArray, at): one block encrypted
+entry	AesDecryptBlock	rt.aes.decryptBlock	Source	call	change	(output ByteArray, at, schedule, input ByteArray, at): one block decrypted
+entry	AesCtrXor	rt.aes.ctrXor	Source	call	change	(buffer ByteArray, at, schedule, counter block, counter offset, blocks): a group of counter-mode blocks XORed in place
+entry	AesGcmInitSpans	rt.aes.gcmInitSpans	Source	call	write	(key block ByteArray, schedule span): the powers of the hash subkey and the round keys
+entry	AesGcmSealSpans	rt.aes.gcmSealSpans	Source	call	change	(output ByteArray, at, key block, nonce span, additional data span, plain text span): the cipher text and its tag
+entry	AesGcmOpenSpans	rt.aes.gcmOpenSpans	Source	call	change	(output ByteArray, at, key block, nonce span, additional data span, sealed span) -> bool: the plain text, and whether the tag is right
+entry	AesGcmSealRangeSpans	rt.aes.gcmSealRangeSpans	Source	call	write	(buffer ByteArray, from, until, key block, nonce span, additional data span): the bytes from from to until sealed in place, the tag written from until
+entry	AesGcmOpenRangeSpans	rt.aes.gcmOpenRangeSpans	Source	call	write	(buffer ByteArray, from, until, key block, nonce span, additional data span) -> bool: whether the tag is right, and only then the cipher text opened in place
+entry	CpuHasSha	rt.sha.cpuHas	Source	call	change	() -> bool: whether the processor has the SHA-256 instructions, which the process's start probed
+entry	CpuHasSha256	rt.sha.cpuHas256	Source	call	change	() -> bool: whether the processor has the SHA-256 instructions, which the process's start probed
+entry	Sha256Blocks	rt.sha.blocks256	Source	call	write	(state ByteArray, data ByteArray, at, blocks): the blocks of the data from at compressed into the state
+entry	CpuHasSha512	rt.sha.cpuHas512	Source	call	change	() -> bool: whether the processor has the SHA-512 instructions, which the process's start probed
+entry	Sha512Blocks	rt.sha.blocks512	Source	call	write	(state ByteArray, data ByteArray, at, blocks): the 128-byte blocks of the data from at compressed into the 64-byte state
+entry	CpuHasSha1	rt.sha.cpuHas1	Source	call	change	() -> bool: whether the processor has the SHA-1 instructions, which the process's start probed
+entry	Sha1Blocks	rt.sha.blocks1	Source	call	write	(state ByteArray, data ByteArray, at, blocks): the 64-byte blocks of the data from at compressed into the 20-byte state
+entry	CpuHasChaCha	rt.chacha.cpuHas	Source	call	change	() -> bool: whether the processor has the vector instructions of the ChaCha20 routine, which the process's start probed
+entry	CpuHasAvx2	rt.aes.cpuHasAvx2	Source	call	change	() -> bool: whether the processor and the operating system run AVX2, BMI1 and BMI2, which the process's start probed; false on arm64
+entry	ChaCha20XorSpans	rt.chacha.xorSpans	Source	call	write	(output ByteArray, at, key span, nonce span, counter, data span): the data XORed with the key stream, written from at
+entry	SystemRootsStatus	rt.trust.rootsStatus	Source	call	change	() -> status: the system roots' load's status, rootsUnloaded until a load
+entry	SystemRootsLoad	rt.trust.rootsLoad	Source	call	change	(der ByteArray, failure) -> status: the roots of the chain of DER, each an 8-byte length and its DER, indexed and kept once for the process, or the failure where none is; the status of whichever load was kept
+entry	SystemRootsFind	rt.trust.rootsFind	Source	call	change	(output ByteArray, subject ByteArray) -> count: the DER of every root whose raw subject is the bytes, each an 8-byte length and its DER, appended to the output
+entry	PlatformVerifyChain	rt.trust.verifyChain	Source	call	change	(output ByteArray, chain ByteArray, host ByteArray, at) -> status: the platform's verification of the chain, each certificate an 8-byte length and its DER, the leaf first, for the host (none when empty) at the Unix time at (the clock when 0), the chain it built written to the output the same way; 0 trusted, the platform's code negated otherwise, trustCannotAsk where it cannot be asked
+entry	ChaCha20XorRangeSpans	rt.chacha.xorRangeSpans	Source	call	write	(buffer ByteArray, from, until, key span, nonce span, counter): the bytes from from to until XORed in place with the key stream
+entry	BytesReadWord	rt.bytes.readWord	Source	call	read	(ByteArray, at, width, bigEndian, error) -> the width bytes from at as a word, the first the most significant where bigEndian; past the end sets the error to indexOutOfBounds
+entry	BytesAppendWord	rt.bytes.appendWord	Source	call	change	(ByteArray, word, width, bigEndian): appends the word's low width bytes, the most significant first where bigEndian
+entry	BytesWriteWord	rt.bytes.writeWord	Source	call	write	(ByteArray, at, word, width): writes the word's low width bytes over those from at on, the least significant first, which the caller checked are inside the array
+entry	ServiceNew	rt.service.new	Source	call	change	(state) -> handle: a service, a cown that holds its state and its mailbox's gate, whose state the factory's behaviour stores when it is 0
+entry	ServiceReserve	rt.service.reserve	Source	call	change	(handle) -> the service's record, or the SendError case plus 1, below the least record (sendRecordFloor): takes a place in the service's mailbox for a message, unless the service is shut down, and slows the sender when the service is behind
+entry	ServiceStart	rt.service.start	Source	call	change	(state address): what the behaviour of a message calls as it starts, which gives its place in the mailbox back and makes the service the one its green thread runs a message of
+entry	ServiceShutdown	rt.service.shutdown	Source	call	change	(handle) -> bool: closes the service's mailbox, so every later send fails with serviceStopped; the messages queued still run. True where this call closed it, with a place in the gate for the behaviour that ends the state, which the compiled code then queues
+entry	ServiceStopNow	rt.service.stopNow	Source	call	change	(handle) -> bool: closes the service's mailbox and ends it at once: the messages queued are not handled, the awaits of their replies fail with serviceStopped, and the senders it slows are let go; true where this call closed it, as rt.service.shutdown
+entry	ServiceStopSelf	rt.service.stopSelf	Source	call	change	() -> bool: rt.service.shutdown of the service whose message runs, which self.stop() calls; false off a message
+entry	ServiceStopNowSelf	rt.service.stopNowSelf	Source	call	change	() -> bool: rt.service.stopNow of the service whose message runs, which self.stopNow() calls; false off a message
+entry	ServiceSelfHandle	rt.service.selfHandle	Source	call	change	() -> handle: the handle of the service whose message runs, which self.handle gives; off a message it panics, which the checker refuses (E3953)
+entry	ServicePostedCancel	rt.service.postedCancel	Source	call	change	(record): queues the record of a posted message that no registration took as cancelled, so its thunk drops what it holds
+entry	TimerNew	rt.timer.new	Source	call	change	(ms, period, record) -> timer: a timer armed to queue a posted message's record on its service in ms milliseconds, at most about 146 years; period is 0 for one fire, or a Ticker's period in milliseconds
+entry	TimerRearm	rt.timer.rearm	Source	call	change	(timer, ms, period, record): arms the timer anew with a posted message's record, in any state; the record it was armed with, and one whose fire is queued and has not started, are dropped
+entry	TimerNext	rt.timer.next	Source	call	change	(timer, record): arms a periodic timer with a posted message's record for its next tick on its grid, the first of its last tick plus a whole number of periods that is past now, unless it holds a record, armed or fired and queued, which it keeps, and this record is dropped
+entry	TimerReset	rt.timer.reset	Source	call	change	(timer, ms) -> whether the armed timer's fire moved to ms milliseconds from now: false where it is spent, and a fire queued and not started is then dropped
+entry	TimerCancel	rt.timer.cancel	Source	call	change	(timer): the end of the timer's handle: its armed record and a fire queued and not started are dropped, and the timer is freed once no record names it
+entry	ServiceNotifyStopped	rt.service.notifyStopped	Source	call	change	(handle, record): registers a posted message's record, which the service's end queues on the service it names, as rt.service.stopped registers a watch
+entry	ServicePostedHold	rt.service.postedHold	Source	call	change	(record, handle) -> record: gives the record of a posted message, which the compiled code made with no acquire, its hold on the handle's service, or on the table's ended record where that service has ended
+entry	ServicePostedStart	rt.service.postedStart	Source	call	change	(state address, horizon) -> 0 to run the message, 1 to drop what it holds: what the behaviour of a posted message calls as it starts, in place of rt.service.start, which takes no place in the gate; horizon is the shedding horizon's word plus 1, or 0
+entry	ServiceStopped	rt.service.stopped	Source	call	change	(handle) -> promise: a watch of the service's end, which its completion gives: its last behaviour has run and every service it ended as their owner has completed; at once for a stale handle
+entry	ServiceFreed	rt.service.freed	Source	call	change	(record): what the drop routine of a service's handle type, which a behaviour's thunk calls with the record's last hold, calls before it ends the state: it frees the record's words and gives the record back to the table once the service has completed
+entry	ServiceAdopt	rt.service.adopt	Source	call	change	(handle): what an owner's shutdown and stopNow and a one-shot call first: the service whose message, factory or finish runs, if any, waits for the owner's service to complete before it completes itself
+entry	ServiceStopStart	rt.service.stopStart	Source	call	change	(state address) -> 0 to run the message, 1 where its service was stopped at once: rt.service.start of a message of a type that implements StopsNow
+entry	ServiceMostQueued	rt.service.mostQueued	Source	call	change	(handle) -> count: the most messages a slowed send to the service found queued with its own
+entry	ServiceNewPending	rt.service.newPending	Source	call	change	(state, words) -> handle: rt.service.new of a service whose type has message kinds of a CoalescingPolicy, with a pending word for each after the service's own
+entry	ServiceTryReserve	rt.service.tryReserve	Source	call	change	(handle) -> 0, the SendError case plus 1, or 3 for behind: the send of a kind with a policy, which takes a place as rt.service.reserve does only while the service is not behind, and else takes none, so the policy is asked
+entry	ServiceQueued	rt.service.queued	Source	call	change	(handle) -> count: the messages the service holds, which a policy's Arrival is given
+entry	ServiceTurn	rt.service.turn	Source	call	change	() -> count: the runtime's turn, a policy's turnSize
+entry	ServicePutPending	rt.service.putPending	Source	call	change	(handle, slot, box) -> the box the sender drops: the one the pending word of the slot held, which the box replaced, or the box itself where the service is shut down; 0 where the word was empty and now holds the box, with a place taken for the behaviour the sender queues, which never slows it
+entry	ServicePendingHeld	rt.service.pendingHeld	Source	call	change	(handle, slot) -> bool: whether the pending word of the slot holds a message, which a message of its kind then replaces, behind or not
+entry	ServiceTakePending	rt.service.takePending	Source	call	change	(state address, slot) -> the box the pending word of the slot held, leaving 0: what the behaviour of a pending message runs
+entry	ServiceUnderLoad	rt.service.underLoad	Source	call	change	() -> bool: whether the service whose message runs is behind; false off a message
+entry	ServiceShedStart	rt.service.shedStart	Source	call	change	(state address, horizon slot) -> 0 to run the message, 1 where it is shed, 2 where the policies' shed is due first, 3 where its service was stopped at once: rt.service.start of a message of a type with shedding kinds
+entry	ServiceShedMarked	rt.service.shedMarked	Source	call	change	(state address) -> bool: whether the message that starts is shed, once the policies' shed has run
+entry	ServiceViewOpen	rt.service.viewOpen	Source	call	change	(state address, horizon slot, policy) -> view: the queued messages of the kinds of a shedding policy, from the one that starts up to the newest its first view saw
+entry	ServiceViewCount	rt.service.viewCount	Source	call	change	(view) -> count: the messages of a view
+entry	ServiceViewClose	rt.service.viewClose	Source	call	change	(view): gives up the messages a view lent once its policy's shed has run, before the view's array is dropped
+entry	ServiceViewMessages	rt.service.viewMessages	Source	call	change	(view) -> array: the messages of a view, each a value of its service's message union lent where it waits in the queue
+entry	ServiceViewMark	rt.service.viewMark	Source	call	change	(view, index, shed bool): marks a message of a view shed, or kept
+entry	ServiceViewMarked	rt.service.viewMarked	Source	call	change	(view, index) -> bool: whether a message of a view is marked shed
+entry	ReplyNew	rt.reply.new	Source	call	change	() -> promise: the cell a message's reply comes back in, which an await of a promise waits for as it waits for a coroutine
+entry	ReplyGive	rt.reply.give	Source	call	change	(promise, value, error): what the behaviour of a message calls with what its handler returned and failed with, which readies the green thread that awaits the reply
+entry	ServiceStateHeld	rt.service.stateHeld	Source	call	change	(state address) -> bool: whether a service still holds its state, which the behaviour a stop queues drops where it can hold a Reply
+entry	ServiceCurrent	rt.service.current	Source	call	change	() -> handle: the service whose message runs, on which its stop queues the behaviour that drops its state
+entry	ServiceBehaviourStart	rt.service.behaviourStart	Source	call	change	(state address): what a behaviour of the service that is no message calls as it starts, its factory's and the one a stop queues to drop the state, which makes the service the one its green thread runs a message of, as rt.service.start does, with no place in the mailbox to give back, so that its release is the service's as a message's is
+entry	ServiceStateEnds	rt.service.stateEnds	Source	call	change	(state address) -> bool: whether the behaviour that runs is the last of a service whose state can hold a Reply, which drops the state then: the service is closed, no message its gate counts is still to start, and it holds its state
+entry	ReplyDefer	rt.reply.defer	Source	call	change	(promise) -> reply: the Reply of a message whose handler deferred its reply, of its cell, or 0 where the sender dropped the reply
+entry	ReplyHeld	rt.reply.held	Source	call	change	(reply) -> bool: whether a Reply holds the cell of a reply its sender awaits, which it does unless the sender dropped the reply
+entry	ReplyAnswer	rt.reply.answer	Source	call	change	(reply, value): gives a deferred reply that a sender awaits its value, which readies the green thread that awaits it
+entry	ReplyDrop	rt.reply.drop	Source	call	change	(reply): the drop of a deferred reply that no answer took, which fails its sender's await with ReplyStopped.serviceStopped
+entry	ReplyDropString	rt.reply.dropString	Source	call	change	(reply): rt.reply.drop of a Reply with String, whose failed value is a box of the empty String, which the await of a String takes its words out of as it does a value's
+entry	ServiceEnding	rt.service.ending	Source	call	change	(handle): gives a service whose state type implements Ends the code of its finish, the instruction's Routine, whose address the backend passes as a second word, which ends the state in place of its drop where the last owner of the service lets go of it with the state still in it
+
+entry	ArrayNew	rt.array.new	Arrays	call	read	() -> Array
+entry	ArrayNewWith	rt.array.newWith	Arrays	call	read	(count, elementBytes) -> Array: an empty array with room for count elements of elementBytes each, its box and its buffer one allocation where the elements take at most arrayInlineBytes
+entry	ArrayLen	rt.array.len	Arrays	call	read	(array) -> count
+entry	ArrayElem	rt.array.elem	Arrays	call	read	(array, index) -> address of the element
+entry	ArrayInsert	rt.array.insert	Arrays	call	change	(array, index, element): moves it in at index, which may be the length
+entry	ArrayRemove	rt.array.remove	Arrays	call	change	(array, index) -> element: moves it out
+entry	ArrayPop	rt.array.pop	Arrays	call	change	(array of at least one element) -> element: moves the last out, with nothing after it to move
+entry	ArrayFill	rt.array.fill	Arrays	call	change	(array, count, word): appends count copies of a word that needs no copy of its own, a scalar or the 0 of an empty slot, as as many inserts at the end would
+entry	ArrayCapacity	rt.array.capacity	Arrays	call	read	(array or byte array) -> count: how many elements its buffer holds
+entry	BytesReserve	rt.bytes.reserve	Bytes	call	change	(ByteArray, count): makes the buffer hold count bytes, so as many inserts after it never grow it; the length and the bytes stay
+entry	ArrayReserve	rt.array.reserve	Arrays	call	change	(array, count): makes the buffer hold count elements, so as many inserts after it never grow it; the length and the elements stay
+# An array of strings holds two words to an element, a String's, which the code moves in and out with stores and loads of
+# the addresses these give: the runtime moves only bytes.
+entry	StrsElem	rt.strs.elem	Arrays	call	read	(array of strings, index) -> address of the element
+entry	StrsOpen	rt.strs.open	Arrays	call	change	(array of strings, index) -> address of a new empty element at index, which may be the length, after what follows moves up by one
+entry	StrsClose	rt.strs.close	Arrays	call	change	(array of strings, index): takes the element at index, which the code moved out, out of the buffer
+entry	StrsFill	rt.strs.fill	Arrays	call	change	(array of strings, count): appends count empty elements
+entry	StrsReserve	rt.strs.reserve	Arrays	call	change	(array of strings, count): makes the buffer hold count elements
+entry	RecsElem	rt.recs.elem	Arrays	call	read	(array of records held in place, index, bytes) -> address of the element, of bytes bytes
+entry	RecsOpen	rt.recs.open	Arrays	call	change	(array of records held in place, index, bytes) -> address of a new zeroed element at index, which may be the length, after what follows moves up by one
+entry	RecsClose	rt.recs.close	Arrays	call	change	(array of records held in place, index, bytes): takes the element at index, whose words the code copied out, out of the buffer
+entry	RecsReserve	rt.recs.reserve	Arrays	call	change	(array of records held in place, count, bytes): makes the buffer hold count elements
+entry	RecsFill	rt.recs.fill	Arrays	call	change	(array of records held in place, count, bytes): appends count zeroed elements of bytes bytes, making the room once and zeroing it in one pass, as as many rt.recs.open at the end would
+entry	RecsShrink	rt.recs.shrink	Arrays	call	change	(array of records held in place, length, bytes): sets the length to one that is not above it, keeping the buffer
+entry	ArrayShrink	rt.array.shrink	Arrays	call	change	(array or byte array, length): sets the length to one that is not above it, keeping the buffer; what was above it was moved out or needs no drop
+entry	ArrayAppendMoved	rt.array.appendMoved	Arrays	call	change	(array or byte array, other of the same type, bytes): moves every element of other in after the last by one copy of their bytes, bytes an element, and makes other's length 0, so that its drop frees its buffer and drops no element; other is never the array
+entry	ArrayAppendSpan	rt.array.appendSpan	Arrays	call	change	(array or byte array, other of the same type, start, count, bytes): appends the count elements of other from start, which the code checked lie in it, by copying their bytes, bytes an element: for an element whose copy is its bytes (ir.plainElementBytes); other may be the array
+
+entry	FrozenFreeze	rt.frozen.freeze	Shared	call	change	(value) -> frozen: moves the value into a new box with a count of 1; the backend stores a String's word after it
+entry	FrozenGet	rt.frozen.get	Shared	call	change	(frozen) -> what it holds, lent: an immutable borrow, valid while the frozen value is; the backend writes it in place, a load that leaves the count alone
+entry	Share	rt.share	Shared	call	change	(frozen or cown) -> the same box: another owner, with the count raised by 1 in one locked step
+
+entry	BytesNew	rt.bytes.new	Bytes	call	read	() -> ByteArray
+entry	BytesNewWith	rt.bytes.newWith	Bytes	call	read	(count) -> ByteArray: an empty byte array with room for count bytes, as rt.array.newWith with an element of a byte
+entry	BytesLen	rt.bytes.len	Bytes	call	read	(ByteArray) -> count
+entry	BytesGet	rt.bytes.get	Bytes	call	read	(ByteArray, index) -> byte
+entry	BytesElem	rt.bytes.elem	Bytes	call	change	(ByteArray, index) -> address of the byte, which a place of a byte-sized type lent by address is (ir.lentWidth)
+entry	BytesSet	rt.bytes.set	Bytes	call	write	(ByteArray, index, byte)
+entry	BytesInsert	rt.bytes.insert	Bytes	call	change	(ByteArray, index, byte): at index, which may be the length
+entry	BytesRemove	rt.bytes.remove	Bytes	call	change	(ByteArray, index) -> byte
+entry	BytesAppend	rt.bytes.append	Bytes	call	change	(ByteArray, other ByteArray)
+entry	BytesAppendStr	rt.bytes.appendStr	Bytes	call	change	(ByteArray, text String)
+entry	BytesToStringSpan	rt.bytes.toStringSpan	Bytes	call	change	(span of a ByteArray: array, at, count) -> String
+entry	BytesFill	rt.bytes.fill	Bytes	call	change	(ByteArray, count, byte): appends count copies of a byte, making the room once and writing them in one pass, as as many inserts at the end would: what create(n), resize and filled of a byte array are
+
+# An OS entry that can fail takes last the address of a word, its error, which it sets to the case plus 1 of the
+# error its operation throws when it fails and to 0 when it does not; what it returns on a failure is nothing to read.
+# A path is a String, which lowering takes out of a FilePath and makes one of, so no entry knows a record's layout.
+entry	OsArgs	rt.os.args	Os	call	change	() -> Array with String
+entry	OsEnvironmentVariable	rt.os.environmentVariable	Os	call	change	(name String, error) -> String
+entry	OsExecutablePath	rt.os.executablePath	Os	call	change	(error) -> String: the full path of the running executable
+entry	OsCurrentPath	rt.os.currentPath	Os	call	change	() -> String: the working directory, panicking when Windows cannot give it
+entry	OsTemporaryPath	rt.os.temporaryPath	Os	call	change	(error) -> String: the directory of temporary files as Go's os.TempDir names it, which only Windows may fail to give
+entry	OsProcessId	rt.os.processId	Os	call	change	() -> Count: the id of the running process
+entry	OsSetExitCode	rt.os.setExitCode	Os	call	change	(code): the code the process ends with when main returns, in place of main's
+entry	OsExitAtOnce	rt.os.exitAtOnce	Os	call	change	(code): ends the process with the code at once, freeing nothing
+entry	OsCommandLineArg	rt.os.commandLineArg	Os	call	change	(index) -> ByteArray: the program's argument at the index, its own name first; empty past the last
+entry	OsEnvironmentEntry	rt.os.environmentEntry	Os	call	change	(index) -> ByteArray: the NAME=VALUE entry of the process's environment at the index, in the order the system reports them; empty past the last entry, and one NUL byte where the system handed over no environment
+entry	OsEnterBackgroundPriority	rt.os.enterBackgroundPriority	Os	call	change	() -> Count: puts the process at background priority (Windows' below-normal class, a POSIX nice of 10) and answers the priority the system reports afterwards
+entry	OsEndChildrenWithProcess	rt.os.endChildrenWithProcess	Os	call	change	() -> bool: puts the process in a job that ends every process in it when the process ends, on Windows, and says whether it took; false elsewhere
+entry	OsSetPriority	rt.os.setPriority	Os	call	change	(level) -> Count: sets the process's scheduling priority to a raw level of the host, a Windows priority class or a nice value (on Linux on every thread), and gives 0, 1 for a refusal for want of privilege, 2 for another refusal, or 3 where threads kept starting
+entry	OsPriority	rt.os.priority	Os	call	change	() -> Count: the process's scheduling priority as the host reports it, a Windows priority class or a nice value
+entry	OsProcessIsAlive	rt.os.processIsAlive	Os	call	change	(pid) -> bool: whether a process of the id is running, false once it has ended, reaped or not, and for an id no host hands out
+entry	OsProcessNamespace	rt.os.processNamespace	Os	call	change	() -> ByteArray: the name of the pid space the process belongs to (Linux's /proc/self/ns/pid link, macOS's kern.bootsessionuuid, Windows' MachineGuid), empty where the host cannot say
+entry	OsEndDescendants	rt.os.endDescendants	Os	call	change	(buffer ByteArray, capacity) -> Count: ends every live descendant of the process and writes `<pid> <name>` lines of them into the buffer, giving the bytes the whole report needs, or the word of -1 where the host could not list every descendant or one did not end
+entry	OsExecutablePathBytes	rt.os.executablePathBytes	Os	call	change	() -> ByteArray: the full path of the running executable, empty where the host cannot give it
+entry	OsProcessList	rt.os.processList	Os	call	change	(buffer ByteArray, capacity) -> Count: fills the buffer with a record of every process the host lists, the figures of each that the same source gives, as many bytes as fit of the capacity and of the buffer's length, and gives the bytes the whole listing needs, or the word of -1 where the host could not list the processes
+entry	OsProcessOpen	rt.os.processOpen	Os	call	change	(pid, start, check) -> a word that names the opened process (Windows' process handle, Linux's pidfd where there is one, macOS's unique id), or the word of -1 where no process has the id (or, where check is not 0, none of that id started at the raw start time), -2 where the user may not open it and -3 where the open failed
+entry	OsProcessDetails	rt.os.processDetails	Os	call	change	(handle, buffer ByteArray, capacity) -> Count: fills the buffer with one record of what the host says of the open process now, as many bytes as fit of the capacity and of the buffer's length, and gives the bytes the whole record needs, or the word of -1 for a word that names no open process
+entry	OsProcessClose	rt.os.processClose	Os	call	change	(handle): ends the open process's record and closes what the host gave for it, which does nothing for a word that names no open process, and ends the waits that are parked on it first (they answer 2) and waits for them to have returned
+entry	OsProcessWait	rt.os.processWait	Os	call	change	(handle, ms) -> Count: parks the calling green thread until the open process has ended (0), until ms milliseconds (0 for none) have passed (1), until the word is closed (2) or the coroutine is cancelled (3), or answers at once where the process has ended already, 4 where the host has no way to be told of the end without polling (a Linux with no pidfd_open, a Windows with no wait completion packets, a refusal of the event queue), and the word of -1 for a word that names no open process; any number of green threads may wait on one open process
+entry	OsProcessExitStatus	rt.os.processExitStatus	Os	call	change	(handle) -> Count: the exit status of the ended open process where the host gives it for any process (Windows' exit code), and the word of -1 where it does not (the process runs, the host gives only a child's, or the word names no open process)
+entry	OsProcessNotify	rt.os.processNotify	Os	call	change	(handle, record) -> Count: arms the open process that the word names with the record of a posted message, which is queued on its service once the process has ended (at once where it has ended already), and gives the word of the watch, which the cancel ends; or the word of -1 where the word names no open process (or was closed as it was armed) and -2 where the host has no way to be told of the end without polling, with the record dropped; any number may be armed on one process, each with an exit's entry of its own, and the close of the word, the end of the service and the cancel drop an armed one
+entry	OsProcessNotifyCancel	rt.os.processNotifyCancel	Os	call	change	(watch) -> Count: ends a watch that processNotify gave: an arm still armed is dropped, never posted, the helper that waited for the end is awaited, and the watch is given back; 1 where the message was dropped (by this cancel, which takes back a message that is queued and has not started as a timer's does, the close of the word or the end of the service), 0 where it had started, which is handled
+entry	OsProcessSignalOpen	rt.os.processSignalOpen	Os	call	change	(handle, number) -> Count: sends the host's signal number to the open process that the word names, which is that process and no other that took its id since it was opened (Linux's pidfd_send_signal on the pidfd, or kill by id after the start time the open kept; macOS's kill by id after the unique id and zombie check; Windows' TerminateProcess after the creation time check, for the kill alone): 0 for a delivery, which is a request, -1 for a word that names no open process, a process that has been seen to have ended and one whose id another process has taken, -2 where the host refuses the user the signal, -3 where it failed (the error is the last failure's) and -4 for a number that the host has no signal for
+entry	OsProcessEndTree	rt.os.processEndTree	Os	call	change	(handle) -> Count: ends the open process that the word names and the tree below it, whether or not a child of this process: POSIX's by parent (the process stopped first, each process below it that leads no session of its own found and stopped round after round, then killed newest first and the group the root leads) and Windows' by parent and creation time (every process opened first, so that no id is another's, then ended); 0 once none is left running, -1 for a word that names no open process, a root that has ended (POSIX) and a root whose id another process has taken, -2 where the end of the root was refused (nothing ended) and -3 where part of the tree still ran after 5 seconds (the last failure's error)
+entry	OsDebugProcessRetarget	rt.os.debugProcessRetarget	Os	call	change	(handle, pid) -> Count: the test's door, which re-aims the record that the word names at the process of another id and keeps the identity its open pinned (what a record is once its process has ended and another process has taken its id): 0, or the word of -1 for a word that names no open process
+entry	OsDebugDescendantAdopt	rt.os.debugDescendantAdopt	Os	call	change	(pid) -> Count: the test's door, which runs the adoption that the end of this process's descendants makes of a listed process, for an id that a listing named as a child of this process: 1 where the end takes it (on Linux and macOS it is opened, linked to this process's own record by its identity and stopped; on Windows it is in the job and runs), 0 where it does not (an id that another process took), or the word of -1 where the program does not track its descendants
+entry	OsInterruptWatch	rt.os.interruptWatch	Os	call	change	(mask, record) -> Count: a watch of the signals of the mask (bit n for the host's signal n; on Windows 2 for Ctrl-C and Ctrl-Break and 15 for the close of the console, a logoff and a shutdown), whose first watch of a signal makes the runtime's handler its action and keeps the action it found, and the record of a posted message to arm it with, or 0; it gives the word of the watch, or -1 where the host refused an action, with nothing armed and the record dropped; a signal of the runtime's own panics
+entry	OsInterruptNext	rt.os.interruptNext	Os	call	change	(watch, ms) -> Count: parks the calling green thread until a signal of the watch is pending, takes the lowest and gives its number, or 0 where the milliseconds (0 for none) passed first, or -1 where the coroutine was cancelled, nothing taken
+entry	OsInterruptTake	rt.os.interruptTake	Os	call	change	(watch) -> Count: takes every pending signal of the watch, without waiting, and gives their set, 0 for none
+entry	OsInterruptRearm	rt.os.interruptRearm	Os	call	change	(watch, record): arms the watch with the record of a posted message, posted at once where a signal of the watch is pending; a message it was armed with, or posted and not started, is dropped
+entry	OsInterruptCancel	rt.os.interruptCancel	Os	call	change	(watch): ends a watch: its pending signals and a message armed, or posted and not started, are dropped, nothing is posted after it returns, the last watch of a signal gives the signal back the action found at its first (but keeps the handler where that was the default and the default ignores the signal), and the watch is freed
+entry	OsProcessConsoleBreak	rt.os.processConsoleBreak	Os	call	change	(handle) -> Count: sends Ctrl-Break to the process group that the open process of the word leads, which shares this process's console (Windows' GenerateConsoleCtrlEvent): 0 where the system took it, 1 where it refused or the word names no open process; Linux and macOS panic, which never call it
+entry	OsHostname	rt.os.hostname	Os	call	change	() -> ByteArray: the machine's name as Go's os.Hostname gives it (Linux's uname nodename, or /proc/sys/kernel/hostname where that is empty or 64 bytes or more; macOS's kern.hostname; Windows' physical DNS host name), empty where the host cannot say
+entry	PagesReserve	rt.pages.reserve	Os	call	change	(bytes) -> base: pages of their own, committed, or 0 where the system refuses
+entry	PagesRelease	rt.pages.release	Os	call	change	(base, bytes): gives the pages back to the system
+entry	PagesDrop	rt.pages.drop	Os	internal	change	(box): the drop of a __ManagedPages, which gives back the pages its box still holds (its first word, of the size its second holds); the drop routine frees the box after
+entry	HandleClose	rt.handle.close	Os	call	change	(handle): closes a handle of the sampler, nothing for 0
+entry	HandleDrop	rt.handle.drop	Os	internal	change	(box): the drop of a __ManagedHandle, which closes the handle its box still holds (its first word); the drop routine frees the box after
+entry	ProfileTimerCreate	rt.profile.timerCreate	Os	call	change	() -> handle: a high-resolution waitable timer of its own on Windows (CreateWaitableTimerExW), 0 where the system refuses one
+entry	ProfileReadWord	rt.profile.readWord	Os	call	change	(base, offset) -> word: the word at the address
+entry	ProfileWriteWord	rt.profile.writeWord	Os	call	change	(base, offset, value): writes the word at the address
+entry	OsProcessSignal	rt.os.processSignal	Os	call	change	(pid, signal) -> 1 where the system took the signal, else 0
+entry	ProfileMachSelfTask	rt.profile.machSelfTask	Os	call	change	maxon's __Builtins.profileMachSelfTask, over words (runtime/profile.maxon)
+entry	ProfileMachTaskForPid	rt.profile.machTaskForPid	Os	call	change	maxon's __Builtins.profileMachTaskForPid, over words (runtime/profile.maxon)
+entry	ProfileMachTaskThreads	rt.profile.machTaskThreads	Os	call	change	maxon's __Builtins.profileMachTaskThreads, over words (runtime/profile.maxon)
+entry	ProfileMachThreadInfo	rt.profile.machThreadInfo	Os	call	change	maxon's __Builtins.profileMachThreadInfo, over words (runtime/profile.maxon)
+entry	ProfileMachReadMemory	rt.profile.machReadMemory	Os	call	change	maxon's __Builtins.profileMachReadMemory, over words (runtime/profile.maxon)
+entry	ProfileMachTaskInfo	rt.profile.machTaskInfo	Os	call	change	maxon's __Builtins.profileMachTaskInfo, over words (runtime/profile.maxon)
+entry	ProfileMachReleasePort	rt.profile.machReleasePort	Os	call	change	maxon's __Builtins.profileMachReleasePort, over words (runtime/profile.maxon)
+entry	ProfileMachReleaseMemory	rt.profile.machReleaseMemory	Os	call	change	maxon's __Builtins.profileMachReleaseMemory, over words (runtime/profile.maxon)
+entry	ProfileMachSample	rt.profile.machSample	Os	call	change	maxon's __Builtins.profileMachSample, over words (runtime/profile.maxon)
+entry	ProfileSleepMicros	rt.profile.sleepMicros	Os	call	change	maxon's __Builtins.profileSleepMicros, over words (runtime/profile.maxon)
+entry	ProfileOpenTarget	rt.profile.openTarget	Os	call	change	maxon's __Builtins.profileOpenTarget, over words (runtime/profile.maxon)
+entry	ProfileNextThread	rt.profile.nextThread	Os	call	change	maxon's __Builtins.profileNextThread, over words (runtime/profile.maxon)
+entry	ProfileThreadId	rt.profile.threadId	Os	call	change	maxon's __Builtins.profileThreadId, over words (runtime/profile.maxon)
+entry	ProfileThreadCycles	rt.profile.threadCycles	Os	call	change	maxon's __Builtins.profileThreadCycles, over words (runtime/profile.maxon)
+entry	ProfileSample	rt.profile.sample	Os	call	change	maxon's __Builtins.profileSample, over words (runtime/profile.maxon)
+entry	ProfileTimerWait	rt.profile.timerWait	Os	call	change	maxon's __Builtins.profileTimerWait, over words (runtime/profile.maxon)
+entry	ProfileNowFileTime	rt.profile.nowFileTime	Os	call	change	maxon's __Builtins.profileNowFileTime, over words (runtime/profile.maxon)
+entry	ProfileModuleSnapshot	rt.profile.moduleSnapshot	Os	call	change	maxon's __Builtins.profileModuleSnapshot, over words (runtime/profile.maxon)
+entry	ProfileModuleFirst	rt.profile.moduleFirst	Os	call	change	maxon's __Builtins.profileModuleFirst, over words (runtime/profile.maxon)
+entry	ProfileModuleNext	rt.profile.moduleNext	Os	call	change	maxon's __Builtins.profileModuleNext, over words (runtime/profile.maxon)
+entry	ProfileQueryProcess	rt.profile.queryProcess	Os	call	change	maxon's __Builtins.profileQueryProcess, over words (runtime/profile.maxon)
+entry	ProfileReadRemote	rt.profile.readRemote	Os	call	change	maxon's __Builtins.profileReadRemote, over words (runtime/profile.maxon)
+entry	ProfileClose	rt.profile.close	Os	call	change	maxon's __Builtins.profileClose, over words (runtime/profile.maxon)
+entry	ProfileSeizedOpen	rt.profile.seizedOpen	Os	call	change	maxon's __Builtins.profileSeizedOpen, over words (runtime/profile.maxon)
+entry	ProfileSeizedKill	rt.profile.seizedKill	Os	call	change	maxon's __Builtins.profileSeizedKill, over words (runtime/profile.maxon)
+entry	PortReadMemory	rt.port.readMemory	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugReadMemory, over words
+entry	PortWriteMemory	rt.port.writeMemory	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugWriteMemory, over words
+entry	PortReadContext	rt.port.readContext	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugReadContext, over words
+entry	PortWriteContext	rt.port.writeContext	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugWriteContext, over words
+entry	PortWaitEvent	rt.port.waitEvent	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugWaitEvent, over words
+entry	PortContinueEvent	rt.port.continueEvent	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugContinueEvent, over words
+entry	PortBreakProcess	rt.port.breakProcess	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugBreakProcess, over words
+entry	PortDetachProcess	rt.port.detachProcess	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugDetachProcess, over words
+entry	PortProtectRegion	rt.port.protectRegion	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugProtectRegion, over words
+entry	PortFlushCode	rt.port.flushCode	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugFlushCode, over words
+entry	PortCloseHandle	rt.port.closeHandle	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugCloseHandle, over words
+entry	PortSuspendThread	rt.port.suspendThread	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugSuspendThread, over words
+entry	PortResumeThread	rt.port.resumeThread	Os	call	change	the Win32 debug API's call of maxon's __Builtins.debugResumeThread, over words
+entry	TraceRequest	rt.trace.request	Os	call	change	Linux's call of maxon's __Builtins.debugTraceRequest, over words
+entry	TraceeRead	rt.trace.read	Os	call	change	Linux's call of maxon's __Builtins.debugTraceeRead, over words
+entry	TraceAwait	rt.trace.await	Os	call	change	Linux's call of maxon's __Builtins.debugAwaitTracee, over words
+entry	TraceThreadSignal	rt.trace.threadSignal	Os	call	change	Linux's call of maxon's __Builtins.debugThreadSignal, over words
+entry	ShmCreate	rt.shm.create	Os	call	change	(name cstring, bytes) -> handle: a section of the bytes published under the name (CreateFileMappingW; shm_open with O_CREAT|O_EXCL and ftruncate, or the file of /dev/shm on Linux), -1 where the name is published already, 0 where the system refuses
+entry	ShmAdopt	rt.shm.adopt	Os	call	change	(name cstring, bytes) -> handle: the section published under the name, opened where it holds the bytes (OpenFileMappingW and a trial view; shm_open and fstat), -2 where nothing is published there yet or a publisher has not sized it, 0 where it is smaller or the system refuses
+entry	ShmMap	rt.shm.map	Os	call	change	(handle, bytes) -> base: the bytes of the section mapped shared into the process, read and write (MapViewOfFile; mmap with MAP_SHARED), 0 for the handle 0 or where the system refuses
+entry	ShmReadWord	rt.shm.readWord	Os	call	change	(base, offset) -> word: the word at the base and the byte offset, unscaled, an acquire load
+entry	ShmWriteWord	rt.shm.writeWord	Os	call	change	(base, offset, value): writes the word at the base and the byte offset, unscaled, a release store
+entry	ShmCopyOut	rt.shm.copyOut	Os	call	change	(base, offset, count) -> ByteArray: a fresh byte array of the count bytes at the base and the byte offset
+entry	ShmClose	rt.shm.close	Os	call	change	(handle, base, bytes, name cstring): the publisher's teardown: the view unmapped (nothing for the base 0), the handle closed and the name withdrawn (shm_unlink, or the unlink of the file of /dev/shm; nothing on Windows, whose section goes with its last handle)
+entry	ShmRelease	rt.shm.release	Os	call	change	(handle, base, bytes): an adopter's teardown: the view unmapped (nothing for the base 0) and the handle closed, the name left to its publisher
+entry	ShmHoldName	rt.shm.holdName	Os	call	change	(name cstring) -> path: a new zero-terminated copy of what withdraws the name (shm_unlink's path, or the file of /dev/shm), 0 on Windows, which the drop of the segment that published it withdraws and frees
+entry	ShmDrop	rt.shm.drop	Os	internal	change	(box): the drop of a __ManagedSegment: the view unmapped (nothing for the base 0), the handle closed, and the name withdrawn where its fourth word holds a path (rt.shm.holdName); the drop routine frees the box after
+entry	DescendantsTrackedAlways	rt.descendantsTrackedAlways	Source	internal	change	() -> bool: true, whether the program tracks its descendants whatever its environment says, which the link puts rt.descendantsTrackedOnToken in place of where nothing reaches rt.os.endDescendants (maxon-bin/backend/start.maxon)
+entry	DescendantsTrackedOnToken	rt.descendantsTrackedOnToken	Source	internal	change	() -> bool: false, the form of rt.descendantsTrackedAlways of a program that does not end its descendants, which tracks them only where a token of its environment asks
+entry	DescendantsAtStart	rt.descendantsAtStart	Source	internal	change	(): decides the tracking of the process's descendants before main runs, which the link puts rt.unbracketed in place of where nothing reaches rt.descendantTracking (maxon-bin/backend/start.maxon)
+entry	DescendantTracking	rt.descendantTracking	Source	internal	change	(scheduler Count) -> Count: the tracking's record, or 0 where the process does not track its descendants: what a child's start and an end of the descendants read, whose reach links the decision at start
+entry	HashEnvironmentHonoured	rt.hashEnvironmentHonoured	Source	internal	change	() -> bool: true, whether the process reads MAXON_HASH_SEED and MAXON_HASH_TIER, which the link puts rt.hashEnvironmentIgnored in place of where the build was not given --hash-env (maxon-bin/backend/start.maxon)
+entry	HashEnvironmentIgnored	rt.hashEnvironmentIgnored	Source	internal	change	() -> bool: false, the form of rt.hashEnvironmentHonoured of a program built without --hash-env, which reads neither variable
+entry	PreemptSlice	rt.preemptSlice	Source	internal	change	() -> nanoseconds: how long a green thread runs before the monitor stops it, which the lowering of a build given --fast-preemption calls rt.preemptSliceFast in place of
+entry	PreemptSliceFast	rt.preemptSliceFast	Source	internal	change	() -> nanoseconds: the form of rt.preemptSlice of a program built with --fast-preemption, a debugging aid that stops green threads a hundred times as often
+entry	HashAtStart	rt.hashAtStart	Source	internal	change	(): makes the process's hash state before main runs, so that a malformed MAXON_HASH_SEED or an unknown MAXON_HASH_TIER is refused at bring-up as maxon refuses it; the link makes it nothing (rt.unbracketed) where the build was not given --hash-env, or where the live code reaches no hash (rt.processHashState)
+entry	CpuAtStart	rt.cpuAtStart	Source	internal	change	(): probes the processor's features and stores them in the word every cpuHas reads (g.cpuFeatures), as the process starts, before main, the scheduler, a hash or a thread can read it; the entry's rt.runMain and rt.mainAlone call it first, on every target
+entry	ProcessHashState	rt.processHashState	Source	internal	change	() -> the address of the process's hash state, which its first call makes; the witness that a program hashes, which takes rt.hashAtStart in a build given --hash-env
+entry	OsClockNanos	rt.os.clockNanos	Os	call	change	() -> Count: the monotonic clock in nanoseconds, from QueryPerformanceCounter
+entry	OsClockMillis	rt.os.clockMillis	Os	call	change	() -> Count: the monotonic clock in whole milliseconds, which is OsClockNanos divided by a million
+entry	OsTickMillis	rt.os.tickMillis	Os	call	change	() -> Count: the milliseconds since the machine booted, from GetTickCount64 and the POSIX boot clock
+entry	OsThreadCpuTicks	rt.os.threadCpuTicks	Os	call	change	() -> Count: the CPU time the calling green thread has used, on whichever threads it ran, in the cycles QueryThreadCycleTime counts on Windows and in nanoseconds under POSIX
+entry	OsHttpDateInto	rt.os.httpDateInto	Os	call	change	(buffer ByteArray, at): writes the wall clock's second as an IMF-fixdate, Sun, 06 Nov 1994 08:49:37 GMT (RFC 9110 §5.6.7), over the 29 bytes of the buffer from the index, which must lie in its length, copied out of the running processor's Date field, which is formatted again only when the second has changed since its last; with no processor, formatted there
+entry	OsUnixNanos	rt.os.unixNanos	Os	call	change	() -> Count: the nanoseconds since 1970-01-01 UTC, in steps of the host calendar's own tick, the word of a signed 64-bit count
+entry	OsUnixSeconds	rt.os.unixSeconds	Os	call	change	() -> Count: the whole seconds since 1970-01-01 UTC, which is OsUnixNanos divided by a billion, the word of a signed 64-bit count
+entry	OsMachineCpuCount	rt.os.machineCpuCount	Os	call	change	() -> Count: the machine's logical processors, at least 1, whatever MAXON_MAX_PROCS asks
+entry	OsProcessorCount	rt.os.processorCount	Os	call	change	() -> Count: how many workers the runtime runs behaviours on, as the scheduler counts them: the processors the process may use, or what MAXON_MAX_PROCS asks
+entry	OsPathFrom	rt.os.pathFrom	Os	call	change	(path String, error) -> String: the path with the native separator for the other one
+entry	OsReadText	rt.os.readText	Os	call	change	(path String, error) -> String
+entry	OsReadBinary	rt.os.readBinary	Os	call	change	(path String, error) -> ByteArray: the whole content of a file, which osReadText reads as a String
+entry	OsWriteTextMode	rt.os.writeTextMode	Os	call	change	(path String, content String, executable, error): executable is whether a file that the write creates gets the executable mode
+entry	OsWriteBinaryModeSpan	rt.os.writeBinaryModeSpan	Os	call	change	(path String, content span, executable, error): the bytes of the span written as osWriteBinaryMode writes
+entry	OsRename	rt.os.rename	Os	call	change	(from String, to String, error): replaces what is at to
+entry	OsRenameNew	rt.os.renameNew	Os	call	change	(from String, to String, error): fails alreadyExists where something is at to, the check and the move one step
+entry	OsDelete	rt.os.delete	Os	call	change	(path String, error)
+entry	OsFileMode	rt.os.fileMode	Os	call	change	(path String, followLinks bool, error) -> word: bits 0 to 11 the permission bits, bits 12 to 15 the kind (0 regular, 1 directory, 2 symbolic link, 3 named pipe, 4 socket, 5 device, 6 character device, 7 irregular) and bit 16 whether the system has no permission bits, which leaves bits 0 to 11 0
+entry	OsReadLink	rt.os.readLink	Os	call	change	(path String, error) -> String: the text a symbolic link holds, which the error's notALink case is where the path is no link
+entry	OsFileStat	rt.os.fileStat	Os	call	change	(path String, size, created, createdNanos, accessed, accessedNanos, modifiedNanos, attributes, error) -> modified: each time as the Unix seconds of the word, a signed count, and the nanoseconds past them, which are as fine as the file system gives (Windows' multiples of 100); the attributes as a word whose bit 0 is whether the path is a directory, bit 1 whether it is read-only and bit 2 whether the system does not report when the file was made, which leaves `created` and `createdNanos` 0
+entry	OsSetTimes	rt.os.setTimes	Os	call	change	(path String, accessed, accessedNanos, modified, modifiedNanos, error): sets the times a file was last read and written, each the Unix seconds of a signed word and the nanoseconds past them, to the file system's own resolution, of what a symbolic link names, and fails failed for a time past what the file system holds
+entry	OsIsDirectory	rt.os.isDirectory	Os	call	change	(path String) -> bool
+entry	OsExists	rt.os.exists	Os	call	change	(path String) -> bool: whether a file or a directory is at the path
+entry	OsCreateDirectory	rt.os.createDirectory	Os	call	change	(path String) -> bool: makes the missing parents too, and is whether the directory is there after it
+entry	OsDeleteDirectory	rt.os.deleteDirectory	Os	call	change	(path String, error): removes an empty directory
+entry	OsList	rt.os.list	Os	call	change	(path String, error) -> Array with String: the path joined to the name of each entry
+# The entries of an owned file handle (runtime/file.maxon): an open gives the handle, a box of the runtime's that is never 0, or
+# sets the error word with a __ManagedFileError's case; the close is the one call that ends a handle.
+entry	FileOpenRead	rt.file.openRead	Os	call	change	(path ByteArray, error) -> handle: the file the bytes of the path name, opened to read
+entry	FileOpenWrite	rt.file.openWrite	Os	call	change	(path ByteArray, error) -> handle: the file opened to write, made where it is not there and emptied where it is
+entry	FileOpenWriteExecutable	rt.file.openWriteExecutable	Os	call	change	(path ByteArray, error) -> handle: rt.file.openWrite, a file it makes getting the executable mode where the system has modes
+entry	FileOpenCreateNew	rt.file.openCreateNew	Os	call	change	(path ByteArray, error) -> handle: a file that must not be there (alreadyExists), made and opened to write in one step
+entry	FileOpenAppend	rt.file.openAppend	Os	call	change	(path ByteArray, error) -> handle: the file opened to append, made where it is not there, each write at its end (Go's O_WRONLY|O_CREATE|O_APPEND)
+entry	FileOpenLock	rt.file.openLock	Os	call	change	(path ByteArray, error) -> handle: the file opened to lock, read and written, made where it is not there and never emptied (Go's O_RDWR|O_CREATE), shared for reading and writing on Windows
+entry	DirectoryResolve	rt.directory.resolve	Os	call	change	(path ByteArray, error) -> ByteArray: the physical path of the file the bytes of the path name, every link followed and taken against the working directory, opened for naming alone and asked of its handle (macOS F_GETPATH, Linux /proc/self/fd, Windows GetFinalPathNameByHandleW, in its extended spelling); the error word a __ManagedDirectoryError's case
+entry	FileReadAppending	rt.file.readAppending	Os	call	change	(handle, buffer ByteArray, most, error) -> count: reads up to most bytes after the buffer's length, which grows by them, within its capacity; 0 at the end of the file
+entry	FileWrite	rt.file.write	Os	call	change	(handle, buffer ByteArray, error) -> count: writes the whole buffer
+entry	FileSync	rt.file.sync	Os	call	change	(handle, error): forces the handle's data to its device in one bracketed call into the kernel, as Go's File.Sync does (macOS F_FULLFSYNC, fsync where the file system has none; Linux fsync; Windows FlushFileBuffers); what the system reports sets the error word with writeFailed, the handle open all the same
+entry	FileSize	rt.file.size	Os	call	change	(handle, error) -> size: the open file's size in bytes, in one bracketed call into the kernel (Linux and macOS fstat, Windows GetFileSizeEx); what the system reports sets the error word with readFailed
+entry	FilePosition	rt.file.position	Os	call	change	(handle, error) -> position: the open file's position, where its next read or send starts, in one bracketed call into the kernel (Linux and macOS lseek, Windows SetFilePointerEx); what the system reports sets the error word with readFailed
+entry	FileLock	rt.file.lock	Os	call	change	(handle, exclusive, wait, error) -> taken: the advisory lock of the whole file, the handle's, as Go's filelock takes it (Windows LockFileEx of every byte, Linux and macOS flock), exclusive or shared; a wait for a lock another holds is in the blocking bracket, and without wait such a lock gives 0 at once; what else the system reports sets the error word with writeFailed
+entry	FileUnlock	rt.file.unlock	Os	call	change	(handle, error): gives the handle's lock up (Windows UnlockFileEx, Linux and macOS flock LOCK_UN), the handle open all the same; what the system reports sets the error word with writeFailed
+entry	FileClose	rt.file.close	Os	call	change	(handle, error): closes the handle and frees its box, in one bracketed call into the kernel, which never parks the green thread or yields; what the system's close reports sets the error word with writeFailed, the handle closed all the same
+# The socket's entries (runtime/socket.maxon); one that fails sets the error word with a __ManagedSocketError's case, or a
+# __ManagedListenerError's of a listener's entry.
+entry	SocketListen	rt.socket.listen	Os	call	change	(address ByteArray, port, error) -> socket: a TCP socket of the address's family (4 bytes IPv4, 16 IPv6) bound to the address and the port (0 for one the system picks) and listening, a backlog of 128 and no SO_REUSEADDR, as maxon's; bindFailed when the system refuses the socket, the bind or the listen
+entry	SocketBoundPort	rt.socket.boundPort	Os	call	change	(socket, error) -> the port the socket is bound to; addressFailed when the system cannot say
+entry	SocketAccept	rt.socket.accept	Os	call	change	(socket, error) -> socket: the next connection to the listening socket, parking while there is none, until the socket's read deadline (acceptFailed, timedOut set); a connection that ended before it was taken is passed over, acceptFailed when the listener cannot accept (ENOTSOCK, EBADF, EINVAL, EFAULT) and acceptRetriable for any other refusal, after which it can take the next
+entry	SocketConnect	rt.socket.connect	Os	call	change	(address ByteArray, port, ms, error) -> socket: a TCP socket connected to the address and the port, parking while the connection is made, until ms milliseconds (0 for none) have passed (timedOut); connectFailed for a refusal or any other failure
+entry	SocketReadAppending	rt.socket.readAppending	Os	call	change	(socket, buffer ByteArray, most, error) -> count: reads up to most bytes after the buffer's length, which grows by them, within its capacity (bufferOutOfBounds past it), 0 once the peer has ended its sending, parking only while none have come, until the read deadline (timedOut); recvFailed for a read the system refused
+entry	SocketSendFrom	rt.socket.sendFrom	Os	call	change	(socket, buffer ByteArray, at, count, error) -> count: sends up to count bytes of the buffer from the index, which must lie in its length (bufferOutOfBounds), in one call that may take fewer, parking only while the socket takes none, until the write deadline (timedOut); sendFailed for a send the system refused, a peer that has gone among them, which raises no signal
+entry	SocketSendPair	rt.socket.sendPair	Os	call	change	(socket, first ByteArray, at, second ByteArray, error) -> count: sends the first buffer from the index, which must lie in its length (bufferOutOfBounds), and then the second, in one vectored call that may take fewer, parking only while the socket takes none, until the write deadline (timedOut); sendFailed as sendFrom's
+entry	SocketSendFile	rt.socket.sendFile	Os	call	change	(socket, file, count, error) -> count: sends up to count bytes of the open file from its position, which it moves on, by the system's sendfile, in one call that may take fewer, 0 at the end of the file, parking only while the socket takes none, until the write deadline (timedOut); sendFailed as sendFrom's, and for a file the system cannot send from
+entry	SocketSetReadDeadline	rt.socket.setReadDeadline	Os	call	change	(socket, ms): the deadline of the socket's reads and accepts, ms milliseconds from now, or none for 0
+entry	SocketSetWriteDeadline	rt.socket.setWriteDeadline	Os	call	change	(socket, ms): the deadline of the socket's sends, ms milliseconds from now, or none for 0
+entry	SocketSetKeepAlive	rt.socket.setKeepAlive	Os	call	change	(socket, ms, error): the socket probes its peer once it has been idle for ms milliseconds, rounded up to a second, or never for 0; sendFailed when the system refuses it
+entry	SocketTimedOut	rt.socket.timedOut	Os	call	change	(socket) -> bool: whether the socket's last read, send or accept was ended by its deadline
+entry	SocketShutdownWrite	rt.socket.shutdownWrite	Os	call	change	(socket, error): ends the socket's sending, which the peer reads as the end, while it can still read; sendFailed when the system refuses it
+entry	SocketClose	rt.socket.close	Os	call	change	(socket, error): takes the socket off the event queue, closes it and frees its record, in one bracketed call into the kernel; what the system's close reports sets the error word with sendFailed, the socket closed all the same
+entry	SocketNotify	rt.socket.notify	Os	call	change	(socket, mode, record): arms the socket's mode, 0 reading or accepting and 1 sending, with a posted message's record, which the mode's next event queues on its service; an event that came before the arm queues it at once, and a record armed there before is cancelled
+entry	SocketTryRead	rt.socket.tryRead	Os	call	change	(socket, buffer ByteArray, most, error) -> count: reads up to most bytes after the buffer's length in one call that never waits: 0 once the peer has ended its sending, 2^62 where none have come
+entry	SocketTrySend	rt.socket.trySend	Os	call	change	(socket, buffer ByteArray, at, count, error) -> count: sends up to count bytes of the buffer from the index in one call that never waits, 0 where the socket takes none
+entry	SocketTryAccept	rt.socket.tryAccept	Os	call	change	(socket, error) -> socket: the next connection to the listening socket, registered with the event queue, in one call that never waits: 0 where none is waiting
+entry	SocketResolve	rt.socket.resolve	Os	call	change	(host ByteArray, error) -> the IPv4 address the host's name resolves to, its first byte the most significant of the low 32 bits; resolveFailed when it resolves to none. macOS's getaddrinfo, in the blocking bracket; the library resolves names on Linux itself
+# The debug port's entries, on Windows; a read or a write that fails sets its error word as an OS entry's does.
+entry	DebugLaunch	rt.debug.launch	Os	call	change	(executable String, arguments Array with String, outputToError, error) -> process id: starts the executable as the calling thread's debuggee
+entry	DebugWaitEvent	rt.debug.waitEvent	Os	call	change	(budgetMs) -> ByteArray: the debug event that came within the milliseconds, empty for none
+entry	DebugContinueEvent	rt.debug.continueEvent	Os	call	change	(processId, thread, unhandled) -> bool: unhandled hands the exception of the event on to the program
+entry	DebugReadMemory	rt.debug.readMemory	Os	call	change	(process, address, count, error) -> ByteArray
+entry	DebugWriteCode	rt.debug.writeCode	Os	call	change	(process, address, content ByteArray, error)
+entry	DebugReadContext	rt.debug.readContext	Os	call	change	(thread, error) -> ByteArray: the thread's CONTEXT
+entry	DebugWriteContext	rt.debug.writeContext	Os	call	change	(thread, context ByteArray, error)
+entry	DebugSuspend	rt.debug.suspend	Os	call	change	(thread) -> bool
+entry	DebugResume	rt.debug.resume	Os	call	change	(thread) -> bool
+entry	DebugBreakIn	rt.debug.breakIn	Os	call	change	(process) -> bool
+entry	DebugDetach	rt.debug.detach	Os	call	change	(processId) -> bool
+entry	DebugCloseHandle	rt.debug.closeHandle	Os	call	change	(handle)
+entry	DebugTerminate	rt.debug.terminate	Os	call	change	(process, exitCode) -> bool
+entry	OsRun	rt.os.run	Os	call	change	(executable String, arguments Array with String, deadlineMs, stdout, stderr, error) -> exit code: runs the executable with the arguments quoted as the C runtime splits them, and stores what the child wrote to each stream as a String at the address given for it; a child still running deadlineMs milliseconds after it started, when that is not 0, is terminated and the run fails with the timeout case
+entry	OsRunIn	rt.os.runIn	Os	call	change	(executable String, arguments Array with String, directory String, deadlineMs, stdout, stderr, error) -> exit code: rt.os.run with the child started in directory, relative to the caller's working directory
+entry	OsRunCommandLine	rt.os.runCommandLine	Os	call	change	(line String, error) -> exit code: runs a command line (Windows's own, the others' through /bin/sh -c) with this process's standard streams, and fails with RunProcessError's cases
+entry	OsRunInput	rt.os.runInput	Os	call	change	(executable String, arguments Array with String, input String, deadlineMs, stdout, stderr, error) -> exit code: rt.os.run with the child's standard input a pipe that holds the input and then ends
+entry	SubprocessSpawn	rt.subprocess.spawn	Os	call	change	(argv ByteArray, argc, cwd cstring, env ByteArray, envInherit, stdinKind, stdinData cstring, stdoutKind, stdoutData cstring, stdoutLimit, stderrKind, stderrData cstring, stderrLimit, flags, stdinLength) -> handle or -1: starts the child that argc NUL-ended tokens of the argv blob name, the first the program, in the directory cwd names ('' for the caller's own) with the caller's environment or an env block that is all of it (envInherit 0), its standard input none, inherited, held open, the stdinLength bytes of stdinData or a file, and its standard output and error discarded, inherited, collected up to a limit (0 for none) or a file; a kind, a flag or a block that this step does not serve is refused, as a spawn that fails; the handle names a slot of the runtime's table and its generation; with the flag detach (subprocessDetach is the same entry) the child's streams are none, discarded, inherited or files, it leads a session of its own and, on Windows, leaves the jobs this process is in, and the answer is its process id, -1 for a spawn that failed, or -2 where the job this process is in does not allow the breakaway
+entry	SubprocessGetPid	rt.subprocess.getPid	Os	call	change	(handle) -> the process id the spawn recorded, or -1 for a word that names no live child
+entry	SubprocessWaitCollect	rt.subprocess.waitCollect	Os	call	change	(handle, ms) -> result or -1: parks until the child has exited and its output has ended, or until ms milliseconds (0 for none) have passed, which ends the child and keeps the output it had written; the result names what became of it, a word of the same kind as a handle, or is -1 for a word that names no child that no wait has taken
+entry	SubprocessResultStatusKind	rt.subprocess.resultStatusKind	Os	call	change	(result) -> how the child ended: exited 0, signalled 1, timedOut 2, treeNotEnded 3, reapedElsewhere 4; 0 for a word that names no result
+entry	SubprocessResultStatusCode	rt.subprocess.resultStatusCode	Os	call	change	(result) -> the exit code (a POSIX wait status gives 128 plus its signal), or the signal's number for a signalled child; 0 for a word that names no result
+entry	SubprocessResultStdout	rt.subprocess.resultStdout	Os	call	change	(result) -> ByteArray: a fresh copy of what the child wrote to its standard output, empty for a stream that was not collected or a word that names no result
+entry	SubprocessResultStderr	rt.subprocess.resultStderr	Os	call	change	(result) -> ByteArray: a fresh copy of what the child wrote to its standard error, empty for a stream that was not collected or a word that names no result
+entry	SubprocessResultDurationMs	rt.subprocess.resultDurationMs	Os	call	change	(result) -> milliseconds from the spawn to the end of the wait; 0 for a word that names no result
+entry	SubprocessResultUsage	rt.subprocess.resultUsage	Os	call	change	(result, figure) -> a figure of what the reap of the child measured: figure 0 is which of the others the system gave (bit 0 the peak memory, bit 1 the CPU times, bit 2 the most committed memory), 1 the peak memory in bytes, 2 the user CPU time and 3 the system CPU time in nanoseconds, 4 the most memory it had committed in bytes (Windows only); 0 for another figure and for a word that names no result
+entry	SubprocessResultRelease	rt.subprocess.resultRelease	Os	call	change	(result): gives back the result and the output it holds; a word that names no result is skipped
+entry	SubprocessReleaseHandle	rt.subprocess.releaseHandle	Os	call	change	(handle): gives back the child's slot and what it still holds; a word that names no live child is skipped
+entry	SubprocessEndTree	rt.subprocess.endTree	Os	call	change	(handle) -> 0 when the child and every process it started are gone, -3 when part of the tree is still running after the kill, -1 for a word that names no child that no wait has taken or a kill the system refused
+entry	SubprocessSpawnStreaming	rt.subprocess.spawnStreaming	Os	call	change	(argv ByteArray, argc, cwd cstring, flags, env ByteArray, envInherit) -> handle or -1: starts the child as the attached spawn does, its standard input a pipe that the caller writes and holds open and its standard output and error pipes that the caller reads on demand, with no cap; a detached child is refused, and so is a traced one off Windows, as a spawn that fails; the handle names a slot of the runtime's table and its generation, as the attached spawn's does
+entry	SubprocessReadAvailable	rt.subprocess.readAvailable	Os	call	change	(handle, stream, most) -> ByteArray: at most most bytes of the child's output (stream 0) or error (1) that were read from its pipe and not given yet, a fresh copy, and where there are none parks until there are some or the stream ends; empty at the end, for a stream that is neither, for most of 0 or less, for a failed read and for a word that names no live streaming child
+entry	SubprocessStdoutState	rt.subprocess.stdoutState	Os	call	change	(handle) -> __SubprocessStreamState: what a read of the child's output answers next: open, atEof once a read found the end, readFailed once a read failed, noSuchChild for a word that names no live streaming child
+entry	SubprocessStderrState	rt.subprocess.stderrState	Os	call	change	(handle) -> __SubprocessStreamState: stdoutState of the child's error
+entry	SubprocessWriteStdinAll	rt.subprocess.writeStdinAll	Os	call	change	(handle, data cstring) -> 0 when every byte of the text up to its NUL was written to the child's input, parking while the pipe is full, 1 when the input is closed or the child no longer reads it, 2 while a payload queued for it is not written out, -1 for a word that names no live streaming child
+entry	SubprocessWriteStdinBytes	rt.subprocess.writeStdinBytes	Os	call	change	(handle, data cstring, length) -> writeStdinAll of the length bytes of data, the NUL bytes among them
+entry	SubprocessQueueStdin	rt.subprocess.queueStdin	Os	call	change	(handle, data cstring, length) -> 0 when a copy of the length bytes is queued, which the pushes write to the child's input and the last of them closes (nothing is written before a push), 2 while a payload is queued already, -1 for an input that is closed or a word that names no live streaming child
+entry	SubprocessPushStdin	rt.subprocess.pushStdin	Os	call	change	(handle) -> how many bytes of the queued payload are not written yet (0 for none or once it is written out and the input closed), after one write that never waits; -1 for a word that names no live streaming child
+entry	SubprocessAwaitStdinWritable	rt.subprocess.awaitStdinWritable	Os	call	change	(handle, passes) -> 0 once the input may take more (the event queue reported it writable, or the write in flight completed) or is closed, at once where the last push was not blocked; -1 for a word that names no live streaming child
+entry	SubprocessCloseStdin	rt.subprocess.closeStdin	Os	call	change	(handle): closes the caller's end of the child's input, which ends a payload that is queued, and does nothing for an input that is closed or a word that names no live streaming child
+entry	SubprocessWaitExit	rt.subprocess.waitExit	Os	call	change	(handle, ms) -> the child's exit code (a POSIX child that a signal ended gives 128 plus the signal), parking until it has exited or until ms milliseconds (0 for none) have passed, which ends the child's tree: -2 for a deadline that ended it, -3 for one after which part of the tree still ran, -1 for a word that names no live streaming child or a wait that another is parked in
+entry	SubprocessPollExit	rt.subprocess.pollExit	Os	call	change	(handle) -> the child's exit code once it has exited, -1 while it runs, -5 for a word that names no live streaming child; never waits and never ends the child
+entry	SubprocessExitSignal	rt.subprocess.exitSignal	Os	call	change	(handle) -> the number of the signal that ended the child (0 for one that exited, always on Windows) once it has exited, -1 while it runs, -5 for a word that names no live streaming child
+entry	SubprocessChildUsage	rt.subprocess.childUsage	Os	call	change	(handle, figure) -> a figure of what the reap of the streaming child measured, as rt.subprocess.resultUsage gives them: none is known until something has taken the child's exit; 0 for a word that names no live streaming child
+entry	SubprocessLastErrorCode	rt.subprocess.lastErrorCode	Os	call	change	() -> the failed step of the last spawn above 32 bits and the Win32 code of its failure in them (a POSIX errno mapped to 2, 3, 5 or 31), 0 when nothing has failed
+entry	SubprocessLastErrorMessage	rt.subprocess.lastErrorMessage	Os	call	change	() -> ByteArray: 'os error N' for the code of the last failure, empty when nothing has failed
+entry	SubprocessResolveOnPath	rt.subprocess.resolveOnPath	Os	call	change	(name cstring) -> ByteArray: the path of the program that the name asks for, searched for as the system's own lookup does (PATH and PATHEXT on Windows, PATH on POSIX), or the name itself where none is found
+entry	OsReadStdin	rt.os.readStdin	Os	call	change	(most) -> ByteArray: up to most bytes of standard input, parking until one arrives; empty only at its end or a failure
+entry	OsWriteStandard	rt.os.writeStandard	Os	call	change	(stream, bytes ByteArray): the bytes written whole to standard output (0) or standard error (1), in the blocking bracket; a failure is dropped
+entry	LogStream	rt.log.stream	Os	call	change	(stream) -> id: the log sink of standard output (0) or standard error (1), whose lock print and writeStandard take from then on
+entry	LogOpenFile	rt.log.openFile	Os	call	change	(path ByteArray, error) -> id: the log sink of the file opened to append, shared by every open of the same file (device and inode, or volume and file index), never ended
+entry	LogOpenRootFile	rt.log.openRootFile	Os	call	change	(path ByteArray, error) -> id: the log sink of the file opened to append, a record of its own, which rt.log.end closes
+entry	LogWrite	rt.log.write	Os	call	read	(id, bytes ByteArray): the bytes written whole under the sink's lock; dropped and counted where the sink has ended, its holder writes again, or the system refuses
+entry	DebugStreamEnabled	rt.ds.enabled	Os	call	read	() -> word: 1 where a monitor reads the debug stream (the producer attached to the segment MAXON_DEBUGSTREAM names, the first call attaching), else 0; enabled() of a build given --debugstream
+entry	DebugStreamPhase	rt.ds.phase	Os	call	read	(code, nameId, unitId): a log phase's begin (0x60) or end (0x61) written to the debug stream's ring, nothing for a dark producer or a full ring
+entry	DebugStreamEvent	rt.ds.event	Os	call	read	(nameId, category, level, unitId, a0, a1): a log event written to the debug stream's ring, nothing for a dark producer or a full ring
+entry	DebugStreamText	rt.ds.text	Os	call	read	(category, level, unitId, message String): a log text written to the debug stream's ring, the message's bytes copied and cut to the longest entry, nothing for a dark producer or a full ring
+entry	LogDropped	rt.log.dropped	Os	call	change	(id) -> how many writes the sink has dropped
+entry	LogEnd	rt.log.end	Os	call	change	(id, error): ends a sink that rt.log.openRootFile opened, its generation stepped under its lock, and closes its file; an ended sink is left as it is
+entry	LogOpen	rt.log.open	Os	call	change	(writer) -> id: a new log sink of a custom writer, which keeps the writer's box
+entry	LogTake	rt.log.take	Os	call	change	(id) -> writer: ends the sink of a custom writer under its lock and gives the writer's box back
+entry	LogEnter	rt.log.enter	Os	call	change	(id) -> writer: the sink's lock taken and the box of its custom writer lent, or 0 where the write is dropped and counted (the sink has ended, or its holder writes again); called only by the lowering of __LogSink.write, before its direct call of the writer's write
+entry	LogLeave	rt.log.leave	Os	call	change	(id): the lock that rt.log.enter took given back, after the writer's write
+entry	LogStandardWrite	rt.log.standardWrite	Source	internal	change	(stream, data, length): a write to a standard stream under its log sink's lock, which print and writeStandard call once a logger has joined them to it; the link puts rt.unbracketed in its place in a program without the scheduler, which has no log sink
+entry	ScratchBytes	rt.bytes.scratch	Bytes	call	read	() -> ByteArray: the running OS thread's kept scratch bytes, empty, or a new byte array with room for scratchRoomBytes where it keeps none
+entry	ReturnScratchBytes	rt.bytes.returnScratch	Bytes	call	change	(ByteArray): the scratch bytes given back, kept by the running OS thread where it keeps none and their room is at most scratchRoomBytes, freed otherwise
+entry	OsStdoutWantsColor	rt.os.stdoutWantsColor	Os	call	change	() -> bool: whether standard output is a character device, NO_COLOR is unset and TERM is not dumb
+entry	UcdByteAt	rt.ucd.byteAt	Runtime	call	read	(offset) -> the General_Category byte of the BMP code point at offset
+entry	UcdI64At	rt.ucd.i64At	Runtime	call	read	(index) -> the packed supplementary General_Category range at index
+
+function	Alloc	alloc(bytes Count) Count
+function	Free	free(box Count)
+function	AllocUncounted	allocUncounted(bytes Count) Count
+function	FreeUncounted	freeUncounted(box Count)
+function	Write	write(handle Count, text String)
+function	Panic	panicWith(message String)
+function	PanicAt	panicAt(location String, message String)
+function	PanicEmptySlot	panicEmptySlot(location String, index Count)
+function	CheckSimpleBytes	checkSimpleBytes(bytes Count, length Count)
+function	Concat	concat(left String, right String) String
+function	Itoa	itoa(n Count, unsigned Bool) String
+function	DecimalLength	decimalLength(n Count, unsigned Bool) Count
+function	StrJoinRoom	stringJoinRoom(length Count) String
+function	StrJoinPut	stringJoinPut(text String, part String) String
+function	StrJoinDigits	stringJoinDigits(text String, n Count, unsigned Bool, length Count) String
+function	StrExtend	stringExtend(text String, owned Bool, extra Count) String
+function	StrRelease	stringRelease(text String, owned Bool, grown String)
+function	StrAppend	stringAppend(text String, owned Bool, part String) String
+function	Ftoa	ftoa(bits Count) String
+function	FtoaExact	ftoaExact(bits Count) String
+function	FmtInt	formatInteger(n Count, radix Count, flags Count, width Count) String
+function	FmtPad	formatPadded(text String, width Count, zeroFill Bool) String
+function	FmtQuoted	formatQuoted(text String, single Bool, width Count) String
+function	FmtFixed	formatFixed(magnitude String, negative Bool, precision Count) String
+function	Streq	streq(left String, right String) Bool
+function	StrLen	stringLength(text String) Count
+# The runtime's source names no Character, so its entries take one as the String of its two words.
+function	CharEquals	charEquals(left String, right String) Bool
+function	CharCompare	charCompare(left String, right String) Count
+function	CharLength	charLength(c String) Count
+function	CharToString	charToString(c String) String
+function	CharCodepoint	charCodepoint(c String) Count
+function	CharHash	charHash(c String, seed Count) Count
+function	CharFromCodepoint	charFromCodepoint(cp Count) String
+function	CharAdvanceBy	charAdvanceBy(c String, step Count) String
+function	CharNextScalar	charNextScalar(cp Count) Count
+function	CharOfBytes	charOfBytes(text String, from Count, length Count) String
+function	StrByteAt	stringByteAt(text String, index Count) Byte
+function	StrView	stringView(text String, from Count, length Count) String
+function	UcdByteAt	ucdBmpCategory(offset Count) Byte
+function	UcdI64At	ucdSuppEntry(index Count) Count
+function	StrCount	stringCount(text String) Count
+function	StrIsAscii	stringIsAscii(text String) Bool
+function	StrSingleByteGraphemes	stringSingleByteGraphemes(text String) Bool
+function	StrGraphemeIndex	stringGraphemeIndex(text String, bytePos Count) Count
+function	StrGraphemeBytePos	stringGraphemeBytePos(text String, from Count, count Count) Count
+function	StrCStr	stringCStr(text String) String
+function	StrFromCString	stringFromCString(cs String) String
+function	StrFind	stringFind(text String, needle String, from Count) Count
+function	StrFindLast	stringFindLast(text String, needle String) Count
+function	StrHasAffix	stringHasAffix(text String, affix String, atEnd Bool) Bool
+function	StrReplace	stringReplace(text String, old String, replacement String, all Bool) String
+function	StrMapCase	stringMapCase(text String, upper Bool) String
+function	StrCodePointAt	stringCodePointAt(text String, bytePos Count) Count
+function	StrCodePointNext	stringCodePointNext(text String, bytePos Count) Count
+function	StrCodePointCount	stringCodePointCount(text String) Count
+function	StrUtf16Unit	stringUtf16Unit(text String, state Count) Count
+function	StrUtf16Next	stringUtf16Next(text String, state Count) Count
+function	StrUtf16Count	stringUtf16Count(text String) Count
+function	PanicIndex	panicIndex()
+function	ReportBoundsTests	reportBoundsTests(code Count, count Count) Count
+function	BoundsTestsAtExit	boundsTestsAtExit(code Count) Count
+function	CheckLeaks	checkLeaks(code Count) Count
+function	SchedDrain	schedDrain(code Count) Count
+function	WorkerMain	workerMain(context Count)
+function	EnterBlocking	enterBlocking()
+function	ExitBlocking	exitBlocking()
+function	ExitClaim	takeExitClaim(context Count)
+function	ServiceAcquire	serviceAcquire(record Count)
+function	BehaviourRelease	behaviourRelease(record Count, finish Count) Count
+function	BehaviourResumed	behaviourResumed(record Count)
+function	ServicePostedTake	servicePostedTake(handle Count, bytes Count) Count
+function	ServiceRecord	serviceRecord(handle Count) Count
+function	ServicePostedPark	servicePostedPark(record Count, bytes Count)
+function	PinUnheld	pinUnheld()
+function	MainRun	mainRun(code Count) Count
+function	MainRunCounted	mainRunCounted(code Count) Count
+function	AsyncNew	asyncNew(code Count) Count
+function	AsyncStart	asyncStart(g Count)
+function	AsyncAwait	asyncAwait(promise Count) Count
+function	AsyncWait	asyncWait(promise Count)
+function	AsyncError	asyncError(promise Count) Count
+function	AsyncTake	asyncTake(promise Count) Count
+function	AsyncCancel	asyncCancel(promise Count)
+function	AsyncAwaitAny	asyncAwaitAny(array Count) Count
+function	AsyncComplete	asyncComplete(promise Count) Bool
+function	AsyncHandle	asyncHandle(promise Count) Count
+function	ForceSegfault	forceSegfault()
+function	Sleep	sleepMs(milliseconds Count)
+function	Yield	schedYield()
+function	ParallelRun	parallelRun(chunk Count, env Count, count Count, drop Count, part Count) Count
+function	ParallelRunCapped	parallelRunCapped(chunk Count, env Count, count Count, drop Count, part Count, cap Count) Count
+function	SchedPin	schedPin() Bool
+function	SchedPinToken	schedPinToken() Count
+function	SchedUnpin	schedUnpin()
+function	SchedUnpinToken	schedUnpinToken(token Count)
+function	SchedPinDepth	schedPinDepth() Count
+function	SchedCurrentMachine	schedCurrentMachine() Count
+function	SchedCounter	schedCounter(which Count) Count
+function	SchedQuiesce	schedQuiesce() Count
+function	HashSeed	hashSeed() Count
+function	HashSeedDraw	drawHashSeed() Count
+function	HeapThreadAllocs	heapThreadAllocs() Count
+function	HeapThreadFrees	heapThreadFrees() Count
+function	HeapThreadBytes	heapThreadBytes() Count
+function	HeapProcessAllocs	heapProcessAllocs() Count
+function	HeapProcessFrees	heapProcessFrees() Count
+function	HeapProcessLive	heapProcessLive() Count
+function	HeapProcessBytes	heapProcessBytes() Count
+function	HeapScavenge	heapScavenge() Count
+function	RandomFill	randomFill(array Count) Count
+function	HashWord	hashWord(word Count, seed Count) Count
+function	HashBytes	hashBytes(array Count, at Count, count Count, seed Count) Count
+function	HashWords	hashWords(array Count, seed Count) Count
+function	HashWidenedBytes	hashWidenedBytes(array Count, seed Count) Count
+function	HashStringBytes	hashStringBytes(text String, at Count, count Count, seed Count) Count
+function	CpuHasAes	cpuHasAes() Bool
+function	AesExpandKey	aesExpandKey(schedule Count, key Count)
+function	AesEncryptBlock	aesEncryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)
+function	AesDecryptBlock	aesDecryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)
+function	AesCtrXor	aesCtrXor(buffer Count, bufferAt Count, schedule Count, counterBlock Count, counterOffset Count, blocks Count)
+function	AesGcmInitSpans	aesGcmInitSpans(keyBlock Count, schedule Count, scheduleAt Count, scheduleCount Count)
+function	AesGcmSealSpans	aesGcmSealSpans(output Count, outputAt Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count, plaintext Count, plaintextAt Count, plaintextCount Count)
+function	AesGcmOpenSpans	aesGcmOpenSpans(output Count, outputAt Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count, sealed Count, sealedAt Count, sealedCount Count) Bool
+function	AesGcmSealRangeSpans	aesGcmSealRangeSpans(buffer Count, from Count, until Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count)
+function	AesGcmOpenRangeSpans	aesGcmOpenRangeSpans(buffer Count, from Count, until Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count) Bool
+function	CpuHasSha	cpuHasSha() Bool
+function	CpuHasSha256	cpuHasSha256() Bool
+function	Sha256Blocks	sha256Blocks(state Count, data Count, dataAt Count, blocks Count)
+function	CpuHasSha512	cpuHasSha512() Bool
+function	Sha512Blocks	sha512Blocks(state Count, data Count, dataAt Count, blocks Count)
+function	CpuHasSha1	cpuHasSha1() Bool
+function	Sha1Blocks	sha1Blocks(state Count, data Count, dataAt Count, blocks Count)
+function	CpuHasChaCha	cpuHasChaCha() Bool
+function	CpuHasAvx2	cpuHasAvx2() Bool
+function	ChaCha20XorSpans	chacha20XorSpans(output Count, outputAt Count, key Count, keyAt Count, keyCount Count, nonce Count, nonceAt Count, nonceCount Count, counter Count, data Count, dataAt Count, dataCount Count)
+function	SystemRootsStatus	systemRootsStatus() Count
+function	SystemRootsLoad	systemRootsLoad(der Count, failure Count) Count
+function	SystemRootsFind	systemRootsFind(output Count, subject Count) Count
+function	PlatformVerifyChain	platformVerifyChain(output Count, chain Count, host Count, at Count) Count
+function	ChaCha20XorRangeSpans	chacha20XorRangeSpans(buffer Count, from Count, until Count, key Count, keyAt Count, keyCount Count, nonce Count, nonceAt Count, nonceCount Count, counter Count)
+function	BytesReadWord	bytesReadWord(array Count, at Count, width Count, bigEndian Bool, errorAddress Count) Count
+function	BytesAppendWord	bytesAppendWord(array Count, word Count, width Count, bigEndian Bool)
+function	BytesWriteWord	bytesWriteWord(array Count, at Count, word Count, width Count)
+function	ServiceNew	serviceCreate(state Count) Count
+function	ServiceReserve	serviceReserve(handle Count) Count
+function	ServiceStart	serviceStart(state Count)
+function	ServiceShutdown	shutdownCloses(handle Count) Bool
+function	ServiceStopNow	stopNowCloses(handle Count) Bool
+function	ServiceStopSelf	stopSelfCloses() Bool
+function	ServiceStopNowSelf	stopNowSelfCloses() Bool
+function	ServiceSelfHandle	serviceSelfHandle() Count
+function	ServiceStopStart	serviceStopStart(state Count) Count
+function	ServiceStopped	serviceStopped(handle Count) Count
+function	ServiceNotifyStopped	serviceNotifyStopped(handle Count, record Count)
+function	ServicePostedCancel	servicePostedCancel(record Count)
+function	TimerNew	timerNew(ms Count, period Count, record Count) Count
+function	TimerRearm	timerRearm(timer Count, ms Count, period Count, record Count)
+function	TimerNext	timerNext(timer Count, record Count)
+function	TimerReset	timerReset(timer Count, ms Count) Bool
+function	TimerCancel	timerCancel(timer Count)
+function	ServicePostedHold	servicePostedHold(record Count, handle Count) Count
+function	ServicePostedStart	servicePostedStart(state Count, horizon Count) Count
+function	ServiceFreed	serviceFreed(record Count)
+function	ServiceAdopt	serviceAdopt(handle Count)
+function	ServiceMostQueued	serviceMostQueued(handle Count) Count
+function	ServiceNewPending	serviceCreatePending(state Count, words Count) Count
+function	ServiceTryReserve	serviceTryReserve(handle Count) Count
+function	ServiceQueued	serviceQueuedCount(handle Count) Count
+function	ServiceTurn	serviceTurn() Count
+function	ServicePutPending	servicePutPending(handle Count, slot Count, box Count) Count
+function	ServicePendingHeld	servicePendingHeld(handle Count, slot Count) Bool
+function	ServiceTakePending	serviceTakePending(state Count, slot Count) Count
+function	ServiceUnderLoad	serviceUnderLoad() Bool
+function	ServiceShedStart	serviceShedStart(state Count, slot Count) Count
+function	ServiceShedMarked	serviceShedMarked(state Count) Bool
+function	ServiceViewOpen	serviceViewOpen(state Count, slot Count, policy Count) Count
+function	ServiceViewCount	serviceViewCount(view Count) Count
+function	ServiceViewClose	serviceViewClose(view Count)
+function	ServiceViewMessages	serviceViewMessages(view Count) Count
+function	ServiceViewMark	serviceViewMark(view Count, index Count, shed Bool)
+function	ServiceViewMarked	serviceViewMarked(view Count, index Count) Bool
+function	ReplyNew	replyNew() Count
+function	ReplyGive	replyGive(promise Count, value Count, error Count)
+function	ServiceStateHeld	serviceStateHeld(state Count) Bool
+function	ServiceCurrent	serviceCurrent() Count
+function	ServiceBehaviourStart	serviceBehaviourStart(state Count)
+function	ServiceStateEnds	serviceStateEnds(state Count) Bool
+function	ReplyDefer	replyDefer(promise Count) Count
+function	ReplyHeld	replyHeld(reply Count) Bool
+function	ReplyAnswer	replyAnswer(reply Count, value Count)
+function	ReplyDrop	replyDrop(reply Count)
+function	ReplyDropString	replyDropString(reply Count)
+function	ServiceEnding	serviceEnding(handle Count, ending Count)
+function	FrozenFreeze	frozenFreeze(value Count) Count
+function	FrozenGet	frozenGet(frozen Count) Count
+function	Share	share(box Count) Count
+function	ArrayNew	arrayNew() Count
+function	ArrayNewWith	arrayNewWith(count Count, elementBytes Count) Count
+function	ArrayLen	arrayLength(array Count) Count
+function	ArrayElem	arrayElem(array Count, index Count) Count
+function	ArrayInsert	arrayInsert(array Count, index Count, element Count)
+function	ArrayRemove	arrayRemove(array Count, index Count) Count
+function	ArrayPop	arrayPop(array Count) Count
+function	ArrayFill	arrayFill(array Count, count Count, word Count)
+function	ArrayCapacity	arrayCapacity(array Count) Count
+function	BytesReserve	bytesReserve(array Count, count Count)
+function	ArrayReserve	arrayReserve(array Count, count Count)
+function	StrsElem	stringsElem(array Count, index Count) Count
+function	StrsOpen	stringsOpen(array Count, index Count) Count
+function	StrsClose	stringsClose(array Count, index Count)
+function	StrsFill	stringsFill(array Count, count Count)
+function	StrsReserve	stringsReserve(array Count, count Count)
+function	RecsElem	recordsElem(array Count, index Count, bytes Count) Count
+function	RecsOpen	recordsOpen(array Count, index Count, bytes Count) Count
+function	RecsClose	recordsClose(array Count, index Count, bytes Count)
+function	RecsReserve	recordsReserve(array Count, count Count, bytes Count)
+function	RecsFill	recordsFill(array Count, count Count, bytes Count)
+function	RecsShrink	recordsShrink(array Count, length Count, bytes Count)
+function	ArrayShrink	arrayShrink(array Count, length Count)
+function	ArrayAppendMoved	arrayAppendMoved(array Count, other Count, elementBytes Count)
+function	ArrayAppendSpan	arrayAppendSpan(array Count, other Count, start Count, count Count, elementBytes Count)
+function	BytesNew	bytesNew() Count
+function	BytesNewWith	bytesNewWith(count Count) Count
+function	BytesLen	bytesLength(array Count) Count
+function	BytesGet	bytesGet(array Count, index Count) Byte
+function	BytesElem	bytesElem(array Count, index Count) Count
+function	BytesSet	bytesSet(array Count, index Count, value Byte)
+function	BytesInsert	bytesInsert(array Count, index Count, value Byte)
+function	BytesRemove	bytesRemove(array Count, index Count) Byte
+function	BytesAppend	bytesAppend(array Count, other Count)
+function	BytesAppendStr	bytesAppendStr(array Count, text String)
+function	BytesToStringSpan	bytesToStringSpan(array Count, at Count, count Count) String
+function	BytesFill	bytesFill(array Count, count Count, value Byte)
+function	OsArgs	osArgs() Count
+function	OsEnvironmentVariable	osEnvironmentVariable(name String, errorAddress Count) String
+function	OsExecutablePath	osExecutablePath(errorAddress Count) String
+function	OsCurrentPath	osCurrentPath() String
+function	OsTemporaryPath	osTemporaryPath(errorAddress Count) String
+function	OsProcessId	osProcessId() Count
+function	OsSetExitCode	osSetExitCode(code Count)
+function	OsExitAtOnce	osExitAtOnce(code Count)
+function	OsCommandLineArg	osCommandLineArg(index Count) Count
+function	OsEnvironmentEntry	osEnvironmentEntry(index Count) Count
+function	OsEnterBackgroundPriority	osEnterBackgroundPriority() Count
+function	OsEndChildrenWithProcess	osEndChildrenWithProcess() Bool
+function	OsSetPriority	osSetPriority(level Count) Count
+function	OsPriority	osPriority() Count
+function	OsProcessIsAlive	osProcessIsAlive(pid Count) Bool
+function	OsProcessNamespace	osProcessNamespace() Count
+function	OsEndDescendants	osEndDescendants(buffer Count, capacity Count) Count
+function	OsExecutablePathBytes	osExecutablePathBytes() Count
+function	OsProcessList	osProcessList(buffer Count, capacity Count) Count
+function	OsProcessOpen	osProcessOpen(pid Count, start Count, check Count) Count
+function	OsProcessDetails	osProcessDetails(handle Count, buffer Count, capacity Count) Count
+function	OsProcessClose	osProcessClose(handle Count)
+function	OsProcessWait	osProcessWait(handle Count, ms Count) Count
+function	OsProcessExitStatus	osProcessExitStatus(handle Count) Count
+function	OsProcessNotify	osProcessNotify(handle Count, record Count) Count
+function	OsProcessNotifyCancel	osProcessNotifyCancel(watch Count) Count
+function	OsProcessSignalOpen	osProcessSignalOpen(handle Count, number Count) Count
+function	OsProcessEndTree	osProcessEndTree(handle Count) Count
+function	OsDebugProcessRetarget	osDebugProcessRetarget(handle Count, pid Count) Count
+function	OsDebugDescendantAdopt	osDebugDescendantAdopt(pid Count) Count
+function	OsInterruptWatch	osInterruptWatch(mask Count, record Count) Count
+function	OsInterruptNext	osInterruptNext(watch Count, ms Count) Count
+function	OsInterruptTake	osInterruptTake(watch Count) Count
+function	OsInterruptRearm	osInterruptRearm(watch Count, record Count)
+function	OsInterruptCancel	osInterruptCancel(watch Count)
+function	OsProcessConsoleBreak	osProcessConsoleBreak(handle Count) Count
+function	OsHostname	osHostname() Count
+function	PagesReserve	pagesReserve(bytes Count) Count
+function	PagesRelease	pagesRelease(base Count, bytes Count)
+function	PagesDrop	pagesDrop(box Count)
+function	HandleClose	handleClose(handle Count)
+function	HandleDrop	handleDrop(box Count)
+function	ProfileTimerCreate	profileTimerCreate() Count
+function	ProfileReadWord	profileReadWord(base Count, offset Count) Count
+function	ProfileWriteWord	profileWriteWord(base Count, offset Count, value Count)
+function	OsProcessSignal	osProcessSignal(pid Count, signal Count) Count
+function	ProfileMachSelfTask	profileMachSelfTask() Count
+function	ProfileMachTaskForPid	profileMachTaskForPid(a0 Count, a1 Count, a2 Count) Count
+function	ProfileMachTaskThreads	profileMachTaskThreads(a0 Count, a1 Count, a2 Count) Count
+function	ProfileMachThreadInfo	profileMachThreadInfo(a0 Count, a1 Count, a2 Count, a3 Count) Count
+function	ProfileMachReadMemory	profileMachReadMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) Count
+function	ProfileMachTaskInfo	profileMachTaskInfo(a0 Count, a1 Count, a2 Count, a3 Count) Count
+function	ProfileMachReleasePort	profileMachReleasePort(a0 Count, a1 Count) Count
+function	ProfileMachReleaseMemory	profileMachReleaseMemory(a0 Count, a1 Count, a2 Count) Count
+function	ProfileMachSample	profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Count) Count
+function	ProfileSleepMicros	profileSleepMicros(a0 Count)
+function	ProfileOpenTarget	profileOpenTarget(a0 Count) Count
+function	ProfileNextThread	profileNextThread(a0 Count, a1 Count) Count
+function	ProfileThreadId	profileThreadId(a0 Count) Count
+function	ProfileThreadCycles	profileThreadCycles(a0 Count) Count
+function	ProfileSample	profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Count) Count
+function	ProfileTimerWait	profileTimerWait(a0 Count, a1 Count)
+function	ProfileNowFileTime	profileNowFileTime() Count
+function	ProfileModuleSnapshot	profileModuleSnapshot(a0 Count) Count
+function	ProfileModuleFirst	profileModuleFirst(a0 Count, a1 Count) Count
+function	ProfileModuleNext	profileModuleNext(a0 Count, a1 Count) Count
+function	ProfileQueryProcess	profileQueryProcess(a0 Count, a1 Count, a2 Count, a3 Count) Count
+function	ProfileReadRemote	profileReadRemote(a0 Count, a1 Count, a2 Count, a3 Count) Count
+function	ProfileClose	profileClose(a0 Count)
+function	ProfileSeizedOpen	profileSeizedOpen(a0 Count, a1 Count) Count
+function	ProfileSeizedKill	profileSeizedKill(a0 Count, a1 Count)
+function	PortReadMemory	portReadMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) Count
+function	PortWriteMemory	portWriteMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) Count
+function	PortReadContext	portReadContext(a0 Count, a1 Count) Count
+function	PortWriteContext	portWriteContext(a0 Count, a1 Count) Count
+function	PortWaitEvent	portWaitEvent(a0 Count, a1 Count) Count
+function	PortContinueEvent	portContinueEvent(a0 Count, a1 Count, a2 Count) Count
+function	PortBreakProcess	portBreakProcess(a0 Count) Count
+function	PortDetachProcess	portDetachProcess(a0 Count) Count
+function	PortProtectRegion	portProtectRegion(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) Count
+function	PortFlushCode	portFlushCode(a0 Count, a1 Count, a2 Count) Count
+function	PortCloseHandle	portCloseHandle(a0 Count) Count
+function	PortSuspendThread	portSuspendThread(a0 Count) Count
+function	PortResumeThread	portResumeThread(a0 Count) Count
+function	TraceRequest	traceRequest(a0 Count, a1 Count, a2 Count, a3 Count) Count
+function	TraceeRead	traceeRead(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) Count
+function	TraceAwait	traceAwait(a0 Count, a1 Count, a2 Count) Count
+function	TraceThreadSignal	traceThreadSignal(a0 Count, a1 Count, a2 Count) Count
+function	ShmCreate	shmCreate(name String, bytes Count) Count
+function	ShmAdopt	shmAdopt(name String, bytes Count) Count
+function	ShmMap	shmMap(handle Count, bytes Count) Count
+function	ShmReadWord	shmReadWord(base Count, offset Count) Count
+function	ShmWriteWord	shmWriteWord(base Count, offset Count, value Count)
+function	ShmCopyOut	shmCopyOut(base Count, offset Count, count Count) Count
+function	ShmClose	shmClose(handle Count, base Count, bytes Count, name String)
+function	ShmRelease	shmRelease(handle Count, base Count, bytes Count)
+function	ShmHoldName	shmHoldName(name String) Count
+function	ShmDrop	shmDrop(box Count)
+function	DescendantsTrackedAlways	descendantsTrackedAlways() Bool
+function	DescendantsTrackedOnToken	descendantsTrackedOnToken() Bool
+function	DescendantsAtStart	descendantsAtStart()
+function	DescendantTracking	descendantTracking(scheduler Count) Count
+function	HashEnvironmentHonoured	hashEnvironmentHonoured() Bool
+function	HashEnvironmentIgnored	hashEnvironmentIgnored() Bool
+function	PreemptSlice	preemptSlice() Count
+function	PreemptSliceFast	preemptSliceFast() Count
+function	HashAtStart	hashAtStart()
+function	CpuAtStart	cpuAtStart()
+function	ProcessHashState	processHashState() Count
+function	OsClockNanos	osClockNanos() Count
+function	OsClockMillis	osClockMillis() Count
+function	OsTickMillis	osTickMillis() Count
+function	OsThreadCpuTicks	osThreadCpuTicks() Count
+function	OsUnixNanos	osUnixNanos() Count
+function	OsHttpDateInto	osHttpDateInto(buffer Count, at Count)
+function	OsUnixSeconds	osUnixSeconds() Count
+function	OsMachineCpuCount	machineCpuCount() Count
+function	OsProcessorCount	osProcessorCount() Count
+function	OsPathFrom	osPathFrom(path String, errorAddress Count) String
+function	OsReadText	osReadText(path String, errorAddress Count) String
+function	OsReadBinary	osReadBinary(path String, errorAddress Count) Count
+function	OsWriteTextMode	osWriteTextMode(path String, content String, executable Bool, errorAddress Count)
+function	OsWriteBinaryModeSpan	osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable Bool, errorAddress Count)
+function	OsRename	osRename(source String, destination String, errorAddress Count)
+function	OsRenameNew	osRenameNew(source String, destination String, errorAddress Count)
+function	OsDelete	osDelete(path String, errorAddress Count)
+function	OsFileMode	osFileMode(path String, followLinks Bool, errorAddress Count) Count
+function	OsReadLink	osReadLink(path String, errorAddress Count) String
+function	OsFileStat	osFileStat(path String, size Count, created Count, createdNanos Count, accessed Count, accessedNanos Count, modifiedNanos Count, attributes Count, errorAddress Count) Count
+function	OsSetTimes	osSetTimes(path String, accessed Count, accessedNanos Count, modified Count, modifiedNanos Count, errorAddress Count)
+function	OsIsDirectory	osIsDirectory(path String) Bool
+function	OsExists	osExists(path String) Bool
+function	OsCreateDirectory	osCreateDirectory(path String) Bool
+function	OsDeleteDirectory	osDeleteDirectory(path String, errorAddress Count)
+function	OsList	osList(path String, errorAddress Count) Count
+function	FileOpenRead	fileOpenRead(path Count, errorAddress Count) Count
+function	FileOpenWrite	fileOpenWrite(path Count, errorAddress Count) Count
+function	FileOpenWriteExecutable	fileOpenWriteExecutable(path Count, errorAddress Count) Count
+function	FileOpenCreateNew	fileOpenCreateNew(path Count, errorAddress Count) Count
+function	FileOpenAppend	fileOpenAppend(path Count, errorAddress Count) Count
+function	FileOpenLock	fileOpenLock(path Count, errorAddress Count) Count
+function	DirectoryResolve	directoryResolve(path Count, errorAddress Count) Count
+function	FileReadAppending	fileReadAppending(handle Count, buffer Count, most Count, errorAddress Count) Count
+function	FileWrite	fileWrite(handle Count, buffer Count, errorAddress Count) Count
+function	FileSync	fileSync(handle Count, errorAddress Count)
+function	FileSize	fileSize(handle Count, errorAddress Count) Count
+function	FilePosition	filePosition(handle Count, errorAddress Count) Count
+function	FileLock	fileLock(handle Count, exclusive Count, wait Count, errorAddress Count) Count
+function	FileUnlock	fileUnlock(handle Count, errorAddress Count)
+function	FileClose	fileClose(handle Count, errorAddress Count)
+function	SocketListen	socketListen(address Count, port Count, errorAddress Count) Count
+function	SocketBoundPort	socketBoundPort(socket Count, errorAddress Count) Count
+function	SocketAccept	socketAccept(socket Count, errorAddress Count) Count
+function	SocketConnect	socketConnect(address Count, port Count, ms Count, errorAddress Count) Count
+function	SocketReadAppending	socketReadAppending(socket Count, buffer Count, most Count, errorAddress Count) Count
+function	SocketSendFrom	socketSendFrom(socket Count, buffer Count, at Count, count Count, errorAddress Count) Count
+function	SocketSendPair	socketSendPair(socket Count, first Count, at Count, second Count, errorAddress Count) Count
+function	SocketSendFile	socketSendFile(socket Count, file Count, count Count, errorAddress Count) Count
+function	SocketSetReadDeadline	socketSetReadDeadline(socket Count, ms Count)
+function	SocketSetWriteDeadline	socketSetWriteDeadline(socket Count, ms Count)
+function	SocketSetKeepAlive	socketSetKeepAlive(socket Count, ms Count, errorAddress Count)
+function	SocketTimedOut	socketTimedOut(socket Count) Bool
+function	SocketShutdownWrite	socketShutdownWrite(socket Count, errorAddress Count)
+function	SocketClose	socketClose(socket Count, errorAddress Count)
+function	SocketResolve	socketResolve(host Count, errorAddress Count) Count
+function	SocketNotify	socketNotify(socket Count, mode Count, record Count)
+function	SocketTryRead	socketTryRead(socket Count, buffer Count, most Count, errorAddress Count) Count
+function	SocketTrySend	socketTrySend(socket Count, buffer Count, at Count, count Count, errorAddress Count) Count
+function	SocketTryAccept	socketTryAccept(socket Count, errorAddress Count) Count
+function	OsRun	osRun(executable String, arguments Count, deadlineMs Count, stdout Count, stderr Count, errorAddress Count) Count
+function	OsRunIn	osRunIn(executable String, arguments Count, directory String, deadlineMs Count, stdout Count, stderr Count, errorAddress Count) Count
+function	OsRunCommandLine	osRunCommandLine(line String, errorAddress Count) Count
+function	OsRunInput	osRunInput(executable String, arguments Count, input String, deadlineMs Count, stdout Count, stderr Count, errorAddress Count) Count
+function	SubprocessSpawn	subprocessSpawn(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, stdinLength Count) Count
+function	SubprocessGetPid	subprocessGetPid(handle Count) Count
+function	SubprocessWaitCollect	subprocessWaitCollect(handle Count, ms Count) Count
+function	SubprocessResultStatusKind	subprocessResultStatusKind(result Count) Count
+function	SubprocessResultStatusCode	subprocessResultStatusCode(result Count) Count
+function	SubprocessResultStdout	subprocessResultStdout(result Count) Count
+function	SubprocessResultStderr	subprocessResultStderr(result Count) Count
+function	SubprocessResultDurationMs	subprocessResultDurationMs(result Count) Count
+function	SubprocessResultUsage	subprocessResultUsage(result Count, figure Count) Count
+function	SubprocessResultRelease	subprocessResultRelease(result Count)
+function	SubprocessReleaseHandle	subprocessReleaseHandle(handle Count)
+function	SubprocessEndTree	subprocessEndTree(handle Count) Count
+function	SubprocessSpawnStreaming	subprocessSpawnStreaming(argv Count, argc Count, cwd String, flags Count, env Count, envInherit Count) Count
+function	SubprocessReadAvailable	subprocessReadAvailable(handle Count, stream Count, most Count) Count
+function	SubprocessStdoutState	subprocessStdoutState(handle Count) Count
+function	SubprocessStderrState	subprocessStderrState(handle Count) Count
+function	SubprocessWriteStdinAll	subprocessWriteStdinAll(handle Count, data String) Count
+function	SubprocessWriteStdinBytes	subprocessWriteStdinBytes(handle Count, data String, length Count) Count
+function	SubprocessQueueStdin	subprocessQueueStdin(handle Count, data String, length Count) Count
+function	SubprocessPushStdin	subprocessPushStdin(handle Count) Count
+function	SubprocessAwaitStdinWritable	subprocessAwaitStdinWritable(handle Count, passes Count) Count
+function	SubprocessCloseStdin	subprocessCloseStdin(handle Count)
+function	SubprocessWaitExit	subprocessWaitExit(handle Count, ms Count) Count
+function	SubprocessPollExit	subprocessPollExit(handle Count) Count
+function	SubprocessExitSignal	subprocessExitSignal(handle Count) Count
+function	SubprocessChildUsage	subprocessChildUsage(handle Count, figure Count) Count
+function	SubprocessLastErrorCode	subprocessLastErrorCode() Count
+function	SubprocessLastErrorMessage	subprocessLastErrorMessage() Count
+function	SubprocessResolveOnPath	subprocessResolveOnPath(name String) Count
+function	OsReadStdin	osReadStdin(most Count) Count
+function	OsWriteStandard	osWriteStandard(stream Count, bytes Count)
+function	LogStream	logStream(stream Count) Count
+function	LogOpenFile	logOpenFile(path Count, errorAddress Count) Count
+function	LogOpenRootFile	logOpenRootFile(path Count, errorAddress Count) Count
+function	LogWrite	logWrite(id Count, bytes Count)
+function	DebugStreamEnabled	debugStreamEnabled() Count
+function	DebugStreamPhase	debugStreamPhase(code Count, nameId Count, unitId Count)
+function	DebugStreamEvent	debugStreamEvent(nameId Count, category Count, level Count, unitId Count, first Count, second Count)
+function	DebugStreamText	debugStreamText(category Count, level Count, unitId Count, message String)
+function	LogDropped	logDropped(id Count) Count
+function	LogEnd	logEnd(id Count, errorAddress Count)
+function	LogOpen	logOpen(writer Count) Count
+function	LogTake	logTake(id Count) Count
+function	LogEnter	logEnter(id Count) Count
+function	LogLeave	logLeave(id Count)
+function	LogStandardWrite	logStandardWrite(stream Count, data Count, length Count)
+function	ScratchBytes	scratchBytes() Count
+function	ReturnScratchBytes	returnScratchBytes(bytes Count)
+function	OsStdoutWantsColor	osStdoutWantsColor() Bool
+function	DebugLaunch	debugLaunch(executable String, arguments Count, outputToError Bool, errorAddress Count) Count
+function	DebugWaitEvent	debugWaitEvent(budgetMs Count) Count
+function	DebugContinueEvent	debugContinueEvent(processId Count, thread Count, unhandled Bool) Bool
+function	DebugReadMemory	debugReadMemory(process Count, address Count, count Count, errorAddress Count) Count
+function	DebugWriteCode	debugWriteCode(process Count, address Count, content Count, errorAddress Count)
+function	DebugReadContext	debugReadContext(thread Count, errorAddress Count) Count
+function	DebugWriteContext	debugWriteContext(thread Count, context Count, errorAddress Count)
+function	DebugSuspend	debugSuspend(thread Count) Bool
+function	DebugResume	debugResume(thread Count) Bool
+function	DebugBreakIn	debugBreakIn(process Count) Bool
+function	DebugDetach	debugDetach(processId Count) Bool
+function	DebugCloseHandle	debugCloseHandle(handle Count)
+function	DebugTerminate	debugTerminate(process Count, exitCode Count) Bool

@@ -1,0 +1,595 @@
+// Spec files keep maxon's format (docs/SPECS.md in the maxon repository): a test is a `<!-- test: name -->` line and the
+// fenced blocks after it, up to the next test or `## ` heading, and only a ```maxon block is source. Everything else in the
+// file is copied as it is.
+
+let specTestMarker = "<!-- test:"
+
+let specCommentClose = "-->"
+
+let specTestsHeading = "## Tests"
+
+let specHeadingPrefix = "## "
+
+let specFenceWidth = 3 as Count
+
+let backtickByte = 96 as Byte
+
+let specSourceInfo = "maxon"
+
+// A test that converted with warnings carries one `<!-- skip: kind -->` line after its test marker for each distinct warning
+// message in the test, sorted. The runner skips and counts such a test. A line each, because a message holds any punctuation
+// a separator could be.
+let specSkipMarker = "<!-- skip: "
+
+// A test that expects a compiler error (its expectation names positions of the source as maxon laid it out) and whose
+// converted block is laid out differently carries this line after its test marker, so that the runner compares the codes and
+// messages of the errors and not their positions.
+let specPositionsMarker = "<!-- positions: moved -->"
+
+// The kind of a test whose converted source minimaxon does not parse with no construct to blame (a warning explains the
+// rest): a syntax maxon accepts and minimaxon lacks, or a layout the tool does not fix yet. It is followed by the parser's
+// message.
+let rejectedKindPrefix = "minimaxon does not parse the converted source: "
+
+// A test that expects an error of maxon's lexer or parser (an E1xxx or E2xxx code) is about the source not parsing, so the
+// source stays as converted and the runner compares the error.
+let lexerErrorPrefix = "error E1"
+
+let syntaxErrorPrefix = "error E2"
+
+let errorExpectation = "maxoncstderr"
+
+// maxon's one `acquire` block takes the states of several services at once (its reference, "Atomic Updates"), which
+// minimaxon drops (README, Where it differs from Maxon: "There is no `acquire`"). A test of one that expects a code of maxon's
+// region rules on the states the block holds pins a rule that minimaxon's owned values, borrows and frozen values replace, so
+// it is skipped for that; both are permanent differences.
+let regionAcquireWarning = "language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (README, Where it differs from Maxon: maxon's codes for the rules of its regions are not raised)"
+
+// isRegionCode is whether a code is one of maxon's codes for the rules of its regions, which minimaxon does not raise: the
+// codes of the region `expect` row of maxon-bin/driver/skips.tsv.
+function isRegionCode(code String) returns bool
+	for region in "E3196 E3198 E3199 E3200 E3201 E3202 E3203 E3205 E3206 E3207 E3208 E3209 E3211 E3214 E3226".split(" ") 'codes'
+		if region == code then return true
+	end 'codes'
+	return false
+end 'isRegionCode'
+
+// SpecTest is one test of a spec file: its name and the kinds of warning that skip it.
+type SpecTest
+	export var name as String
+	export var skips as StringArray
+
+	static function make(consumes name String, consumes skips StringArray) returns SpecTest
+		return SpecTest{name: name, skips: skips}
+	end 'make'
+end 'SpecTest'
+
+typealias SpecTests = Array with SpecTest
+
+// SpecResult is a converted spec file. Tests is empty for a file that is not a spec.
+type SpecResult
+	export var text as String
+	export var warnings as Warnings
+	// changed is whether text differs from the file's text with line endings normalized.
+	export var changed as bool
+	export var tests as SpecTests
+
+	static function make(consumes text String, consumes warnings Warnings, changed bool, consumes tests SpecTests) returns SpecResult
+		return SpecResult{text: text, warnings: warnings, changed: changed, tests: tests}
+	end 'make'
+end 'SpecResult'
+
+// convertSpec converts the ```maxon blocks of every test in a spec file and marks each test that warned. Line endings become
+// LF; a block's layout follows the conversion of a program.
+function convertSpec(mutates run Run, file String, src String) returns SpecResult
+	var text = src.clone()
+	if text.startsWith(utf8BOM) then text = bytesFrom(text, start: utf8BOM.byteLength())
+	text = text.replace("\r\n", with: "\n")
+	let rewritten = rewriteInteropSpec(file, text: text)
+	let lines = splitOnNewlines(rewritten.text)
+	var c = SpecConverter.of(file.clone(), warnings: rewritten.warnings.clone())
+	var inTests = false
+	var i = 0 as Count
+	while i < lines.count() 'lines'
+		let line = lines.get(i).clone()
+		let fence = openingFence(line)
+		if fence != "" 'fence'
+			let close = closingFence(lines, open: i, fence: fence)
+			let first = i + 1
+			let body = slicedTexts(lines, start: first, stop: close)
+			if inTests and c.open and trimSpace(bytesFrom(line, start: fence.byteLength())) == specSourceInfo 'source'
+				c.convertBlock(run, body: body, firstLine: i + 2)
+				c.out.push(line.clone())
+				c.out.append(c.block.clone())
+				if close < lines.count() then c.out.push(lines.get(close).clone())
+			end 'source' else 'other'
+				if c.open and isErrorExpectation(line) 'expectation'
+					if not c.expectsError then c.firstExpected = firstErrorCode(body)
+					c.expectsError = true
+					c.expectsSyntaxError = c.expectsSyntaxError or hasSyntaxError(body)
+					c.expected.append(body.clone())
+				end 'expectation'
+				if c.open and inTests and expectationNamesMailbox(body) then c.kinds.push(mailboxWarning)
+				c.out.append(slicedTexts(lines, start: i, stop: try close + 1 otherwise panic("out of range")))
+			end 'other'
+			i = try close + 1 otherwise panic("out of range")
+			continue 'lines'
+		end 'fence'
+		if c.open and line.startsWith(specSkipMarker) 'skip'
+			// Regenerated from this conversion's own warnings.
+			i = i + 1
+			continue 'lines'
+		end 'skip'
+		if c.open and line == specPositionsMarker 'positions'
+			// The original's layout is gone from converted text, so the mark it carries stays.
+			c.moved = true
+		end 'positions' else if line.startsWith(specTestMarker) 'test'
+			c.closeTest()
+			c.startTest(line)
+			let from = i + 1
+			var names = programNamesOf(testSource(lines, from: from))
+			names.expectsError = caseExpectsError(lines, from: from)
+			names.errorLines = caseErrorLines(lines, from: from)
+			names.parseErrorLines = caseParseErrorLines(lines, from: from)
+			names.keepsLines = caseOutputNamesLines(lines, from: from)
+			c.names = names
+		end 'test' else if line.startsWith(specHeadingPrefix) 'heading'
+			c.closeTest()
+			if trimRightBlanks(line) == specTestsHeading then inTests = true
+			c.out.push(line.clone())
+		end 'heading' else 'plain'
+			c.out.push(line.clone())
+		end 'plain'
+		i = i + 1
+	end 'lines'
+	c.closeTest()
+	if c.tests.count() == 0 then return SpecResult.make(text.clone(), warnings: Warnings.create(0), changed: false, tests: SpecTests.create(0))
+	let out = c.out.joined(separator: "\n")
+	let changed = out != text
+	return SpecResult.make(out, warnings: c.warnings.clone(), changed: changed, tests: c.tests.clone())
+end 'convertSpec'
+
+// slicedTexts are the texts from start up to stop, which is cut to their count.
+function slicedTexts(texts StringArray, start Count, stop Count) returns StringArray
+	var last = stop
+	if last > texts.count() then last = texts.count()
+	if start >= last then return StringArray.create(0)
+	return texts.slice(start, endIndex: last).toArray()
+end 'slicedTexts'
+
+// SpecConverter holds the state of one spec file's conversion.
+type SpecConverter
+	export var file as String
+	export var out as StringArray
+	export var tests as SpecTests
+	export var warnings as Warnings
+	// open is set between a test marker and the end of its case; markerAt is where the marker is in out, so the skip line can
+	// follow it once the whole case has been seen.
+	export var open as bool
+	export var markerAt as Count
+	export var kinds as StringArray
+	// warningsAt is how many warnings the file had when the open test began, so a test that is left out takes its own
+	// warnings with it.
+	export var warningsAt as Count
+	// moved is whether a block of the case is laid out differently from the original, so that a position in the expectation
+	// no longer names the same text; expectsError is whether the case has a compiler-error expectation.
+	export var moved as bool
+	export var expectsError as bool
+	// firstExpected is the code of the first error the case's first compiler-error expectation names, or empty.
+	export var firstExpected as String
+	// rejected holds the kinds of the case's blocks that minimaxon does not parse; expectsSyntaxError is whether the case
+	// expects such an error, which makes them the point of the case and no reason to skip it.
+	export var rejected as StringArray
+	export var expectsSyntaxError as bool
+	// expected is the lines of the case's compiler-error expectations, so that a refusal of minimaxon's parser that one of
+	// them names, word for word, is the point of the case too, whatever its code (an empty block is maxon's E3082).
+	export var expected as StringArray
+	// block is the converted lines of the block convertBlock handled last, and blockFirst the line of the file its first line
+	// is on.
+	export var block as StringArray
+	export var blockFirst as Count
+	// names is what the open test's program, all its files together, says about the names it writes.
+	export var names as ProgramNames
+
+	static function of(consumes file String, consumes warnings Warnings) returns SpecConverter
+		return SpecConverter{file: file, out: StringArray.create(0), tests: SpecTests.create(0), warnings: warnings, open: false, markerAt: 0, kinds: StringArray.create(0), warningsAt: 0, moved: false, expectsError: false, firstExpected: "", rejected: StringArray.create(0), expectsSyntaxError: false, expected: StringArray.create(0), block: StringArray.create(0), blockFirst: 0, names: ProgramNames.withSpawned(StringArray.create(0))}
+	end 'of'
+
+	function startTest(mutates self, marker String)
+		let name = trimSpace(withoutSuffix(trimSpace(bytesFrom(marker, start: specTestMarker.byteLength())), suffix: specCommentClose))
+		tests.push(SpecTest.make(name, skips: StringArray.create(0)))
+		open = true
+		markerAt = out.count()
+		warningsAt = warnings.count()
+		kinds = StringArray.create(0)
+		rejected = StringArray.create(0)
+		expected = StringArray.create(0)
+		moved = false
+		expectsError = false
+		firstExpected = ""
+		expectsSyntaxError = false
+		out.push(marker.clone())
+	end 'startTest'
+
+	function closeTest(mutates self)
+		if not open then return
+		open = false
+		if not expectsSyntaxError 'rejected'
+			for kind in rejected 'kinds'
+				if not expectsRefusal(expected, message: bytesFrom(kind, start: rejectedKindPrefix.byteLength())) then kinds.push(kind.clone())
+			end 'kinds'
+		end 'rejected'
+		if isRegionCode(firstExpected) 'region'
+			for k in 0 upto kinds.count() 'kinds'
+				if kinds.get(k) == serviceAcquireWarning then kinds.set(k, value: regionAcquireWarning)
+			end 'kinds'
+		end 'region'
+		if kinds.contains(traceCaptureWarning) 'trace'
+			// A test of TraceCapture's, which is not brought over, is left out of the converted file whole: its marker, its
+			// prose and its blocks.
+			out.truncate(markerAt)
+			tests.truncate(try tests.count() - 1 otherwise panic("out of range"))
+			warnings.truncate(warningsAt)
+			return
+		end 'trace'
+		if kinds.contains(logWarning) 'log'
+			var kept = StringArray.create(0)
+			for kind in kinds 'kinds'
+				if kind != sharedValueWarning then kept.push(kind.clone())
+			end 'kinds'
+			kinds = kept
+		end 'log'
+		kinds.sort()
+		var unique = StringArray.create(0)
+		for kind in kinds 'unique'
+			if unique.count() == 0 or unique.last() != kind then unique.push(kind.clone())
+		end 'unique'
+		kinds = unique
+		var test = try tests.pop() otherwise panic("convert: the open test went missing")
+		test.skips = kinds.clone()
+		tests.push(test)
+		var at = try markerAt + 1 otherwise panic("out of range")
+		for kind in kinds 'marks'
+			out.insert(at, value: "{specSkipMarker}{kind} {specCommentClose}")
+			at = try at + 1 otherwise panic("out of range")
+		end 'marks'
+		if moved and expectsError then out.insert(at, value: specPositionsMarker)
+	end 'closeTest'
+
+	// convertBlock converts the lines of one ```maxon block into block. firstLine is the 1-based line of the file that the
+	// block's first line is on.
+	function convertBlock(mutates self, mutates run Run, body StringArray, firstLine Count)
+		block = StringArray.create(0)
+		blockFirst = firstLine
+		var start = 0 as Count
+		var source = true
+		for (i, line) in body.enumerated() 'lines'
+			if not isSectionMarker(line) then continue 'lines'
+			let section = sectionOf(run, body: slicedTexts(body, start: start, stop: i as Count), firstLine: try firstLine + start otherwise panic("out of range"), source: source)
+			block.append(section)
+			let marker = markerHere(line)
+			block.push(marker)
+			source = namesSource(line)
+			start = try i + 1 otherwise panic("out of range")
+		end 'lines'
+		let last = sectionOf(run, body: slicedTexts(body, start: start, stop: body.count()), firstLine: try firstLine + start otherwise panic("out of range"), source: source)
+		block.append(last)
+		if not sameLayout(body, converted: block) then moved = true
+	end 'convertBlock'
+
+	// markerHere is a section's marker line with the file it names as this library lays it out: a `// --- stdlib-overlay:`
+	// names a file of maxon's library (overlayTargets), and one with no file here skips the test.
+	function markerHere(mutates self, line String) returns String
+		if not line.startsWith(overlayMarker) then return line.clone()
+		let named = trimSpace(bytesFrom(line, start: overlayMarker.byteLength()))
+		for row in overlayTargets() 'targets'
+			let pair = row.split(" ")
+			let here = try pair.get(1) otherwise panic("convert: an overlay target names no file here")
+			if (try pair.get(0) otherwise panic("convert: an overlay target names no file of maxon's")) == named then return "{overlayMarker} {here}"
+		end 'targets'
+		kinds.push(unmappedOverlayWarning)
+		return line.clone()
+	end 'markerHere'
+
+	// sectionOf is one section of a block converted, or as it is when the file it is is not Maxon source.
+	function sectionOf(mutates self, mutates run Run, body StringArray, firstLine Count, source bool) returns StringArray
+		if not source then return body.clone()
+		return convertSection(run, body: body, firstLine: firstLine)
+	end 'sectionOf'
+
+	// convertSection converts one source file's lines, keeping the blank lines around it: maxon trims a section, so they carry
+	// no meaning, but they keep the sections apart as the author laid them out.
+	function convertSection(mutates self, mutates run Run, body StringArray, firstLine Count) returns StringArray
+		var first = 0 as Count
+		var last = body.count()
+		while first < last and trimSpace(body.get(first)) == "" 'leading'
+			first = first + 1
+		end 'leading'
+		while last > first and trimSpace(try body.get(last - 1) otherwise panic("out of range")) == "" 'trailing'
+			last = last - 1
+		end 'trailing'
+		if first == last then return body.clone()
+		var sectionNames = names.clone()
+		sectionNames.lineOffset = try firstLine - blockFirst + first otherwise panic("out of range")
+		let res = convertProgram(run, file: file, src: slicedTexts(body, start: first, stop: last).joined(separator: "\n"), kind: InputKind.specProgram, names: sectionNames)
+		let converted = moveLibraryListing(res.text)
+		for w in res.warnings 'warnings'
+			var shifted = w.clone()
+			shifted.line = try shifted.line + firstLine + first - 1 otherwise panic("out of range")
+			warnings.push(shifted)
+			kinds.push(w.message.clone())
+		end 'warnings'
+		if not res.formatted and res.warnings.count() == 0 then rejected.push("{rejectedKindPrefix}{res.rejected}")
+		var section = slicedTexts(body, start: 0, stop: first)
+		section.append(splitOnNewlines(withoutSuffix(converted, suffix: "\n")))
+		section.append(slicedTexts(body, start: last, stop: body.count()))
+		return section
+	end 'convertSection'
+end 'SpecConverter'
+
+// withoutSuffix is text without suffix at its end, if it ends with it.
+function withoutSuffix(text String, suffix String) returns String
+	if not text.endsWith(suffix) then return text.clone()
+	return bytesBefore(text, stop: try text.byteLength() - suffix.byteLength() otherwise panic("out of range"))
+end 'withoutSuffix'
+
+// sameLayout is whether the converted lines are the original's, line for line, so that a position of the original names the
+// same text in the converted block. Trailing white space carries no position.
+function sameLayout(original StringArray, converted StringArray) returns bool
+	if original.count() != converted.count() then return false
+	for (i, line) in original.enumerated() 'lines'
+		if trimRightBlanks(line) != trimRightBlanks(try converted.get(i) otherwise panic("out of range")) then return false
+	end 'lines'
+	return true
+end 'sameLayout'
+
+// maxonLibraryListing is how a spec lists maxon's stdlib directory, which holds maxon's files, and libraryFileSought the file
+// of it that such a spec looks for.
+let maxonLibraryListing = "Directory.list(FilePath from \"../stdlib\")"
+
+let libraryFileSought = "\"String.maxon\""
+
+// minimaxonLibraryListing is the directory that holds that file here: the library's root and its group directories hold no
+// file, only modules (README, "Modules"), and `String.maxon` is in the module of strings, in the group of text.
+let minimaxonLibraryListing = "Directory.list(FilePath from \"../stdlib/text/string\")"
+
+// moveLibraryListing makes a spec that lists maxon's stdlib directory for `String.maxon` list the directory that holds the
+// file in minimaxon's library.
+function moveLibraryListing(text String) returns String
+	if not text.contains(libraryFileSought) then return text.clone()
+	return text.replace(maxonLibraryListing, with: minimaxonLibraryListing)
+end 'moveLibraryListing'
+
+// endsCase is whether a line ends the lines of a test's case: the next test, or a heading.
+function endsCase(line String) returns bool
+	return line.startsWith(specTestMarker) or line.startsWith(specHeadingPrefix)
+end 'endsCase'
+
+// testSource is the source of every ```maxon block of the test whose lines start at from, up to the next test or heading.
+function testSource(lines StringArray, from Count) returns String
+	var src = StringArray.create(0)
+	var i = from
+	while i < lines.count() 'lines'
+		let line = lines.get(i)
+		if endsCase(line) then break 'lines'
+		let fence = openingFence(line)
+		if fence != "" 'fence'
+			let close = closingFence(lines, open: i, fence: fence)
+			if trimSpace(bytesFrom(line, start: fence.byteLength())) == specSourceInfo then src.append(slicedTexts(lines, start: i + 1, stop: close))
+			i = close
+		end 'fence'
+		i = try i + 1 otherwise panic("out of range")
+	end 'lines'
+	return src.joined(separator: "\n")
+end 'testSource'
+
+// caseExpectsError is whether the case that starts at from has a compiler-error expectation.
+function caseExpectsError(lines StringArray, from Count) returns bool
+	var i = from
+	while i < lines.count() 'lines'
+		let line = lines.get(i)
+		if endsCase(line) then return false
+		let fence = openingFence(line)
+		if fence != "" 'fence'
+			if isErrorExpectation(line) then return true
+			i = closingFence(lines, open: i, fence: fence)
+		end 'fence'
+		i = try i + 1 otherwise panic("out of range")
+	end 'lines'
+	return false
+end 'caseExpectsError'
+
+// caseErrorLines is the lines of the block of the test whose lines start at from that its compile-error expectations name:
+// each `<fragment>:L:` of them.
+function caseErrorLines(lines StringArray, from Count) returns Counts
+	var out = Counts.create(0)
+	var i = from
+	while i < lines.count() 'lines'
+		let line = lines.get(i)
+		if endsCase(line) then return out
+		let fence = openingFence(line)
+		if fence == "" 'plain'
+			i = i + 1
+			continue 'lines'
+		end 'plain'
+		let close = closingFence(lines, open: i, fence: fence)
+		if isErrorExpectation(line) 'expectation'
+			for l in slicedTexts(lines, start: i + 1, stop: close) 'expected'
+				fragmentLines(l, into: out)
+			end 'expected'
+		end 'expectation'
+		i = try close + 1 otherwise panic("out of range")
+	end 'lines'
+	return out
+end 'caseErrorLines'
+
+// fragmentLines adds the line of each `<fragment>:L:` of text to into.
+// caseOutputNamesLines is whether a stdout or stderr block of the case names a line of a program, `name.maxon:` and a digit,
+// as an assertion's failure prints where it stands.
+function caseOutputNamesLines(lines StringArray, from Count) returns bool
+	var i = from
+	while i < lines.count() 'lines'
+		let line = lines.get(i)
+		if endsCase(line) then return false
+		let fence = openingFence(line)
+		if fence == "" 'plain'
+			i = i + 1
+			continue 'lines'
+		end 'plain'
+		let close = closingFence(lines, open: i, fence: fence)
+		let kind = bytesFrom(line, start: fence.byteLength()).toLower()
+		if kind.startsWith("stdout") or kind.startsWith("stderr") 'output'
+			for l in slicedTexts(lines, start: i + 1, stop: close) 'text'
+				if namesSourceLine(l) then return true
+			end 'text'
+		end 'output'
+		i = try close + 1 otherwise panic("out of range")
+	end 'lines'
+	return false
+end 'caseOutputNamesLines'
+
+// namesSourceLine is whether text holds `.maxon:` followed by a digit.
+function namesSourceLine(text String) returns bool
+	let marker = ".maxon:"
+	var from = 0 as Count
+	while true 'scan'
+		let found = indexOf(text, needle: marker, from: from)
+		if not found.found then return false
+		let after = try found.at + marker.byteLength() otherwise panic("out of range")
+		let next = byteOf(text, i: after)
+		if next >= 0x30 and next <= 0x39 then return true
+		from = after
+	end 'scan'
+	return false
+end 'namesSourceLine'
+
+// caseParseErrorLines is caseErrorLines of the expected errors that are maxon's parser's, E2010.
+function caseParseErrorLines(lines StringArray, from Count) returns Counts
+	var out = Counts.create(0)
+	var i = from
+	while i < lines.count() 'lines'
+		let line = lines.get(i)
+		if endsCase(line) then return out
+		let fence = openingFence(line)
+		if fence == "" 'plain'
+			i = i + 1
+			continue 'lines'
+		end 'plain'
+		let close = closingFence(lines, open: i, fence: fence)
+		if isErrorExpectation(line) 'expectation'
+			for l in slicedTexts(lines, start: i + 1, stop: close) 'expected'
+				if l.contains("error E2010:") then fragmentLines(l, into: out)
+			end 'expected'
+		end 'expectation'
+		i = try close + 1 otherwise panic("out of range")
+	end 'lines'
+	return out
+end 'caseParseErrorLines'
+
+function fragmentLines(text String, mutates into Counts)
+	let marker = "<fragment>:"
+	var from = 0 as Count
+	while true 'positions'
+		let found = indexOf(text, needle: marker, from: from)
+		if not found.found then return
+		let start = try found.at + marker.byteLength() otherwise panic("out of range")
+		let stop = digitsEnd(text, from: start)
+		if stop > start and byteOf(text, i: stop) == colonByte 'line'
+			into.push(digitsValue(text, from: start, to: stop))
+			from = try stop + 1 otherwise panic("out of range")
+		end 'line' else 'other'
+			from = start
+		end 'other'
+	end 'positions'
+end 'fragmentLines'
+
+function isSectionMarker(line String) returns bool
+	return line.startsWith("// --- file:") or line.startsWith(overlayMarker) or line.startsWith("// --- runtime-file:")
+end 'isSectionMarker'
+
+// overlayMarker starts the line of a section that maxon's runner writes at the top of a file of its library for the length of
+// the test, as minimaxon's does (maxon-bin/driver/spectiers.maxon).
+let overlayMarker = "// --- stdlib-overlay:"
+
+// overlayTargets are the files of maxon's library that a spec test overlays, each followed by the file of this library that holds what
+// it holds (stdlib/files.txt; the console and the stream are this library's own). maxon's Builtins.maxon is the file of its
+// library's root, whose public names every program sees: here that is the core, which the root's files would be in (README,
+// Where it differs from Maxon: The standard library's modules sit in group directories), and a section written above one of
+// its files is a declaration of the core as one above another would be.
+function overlayTargets() returns StringArray
+	var rows = StringArray.create(0)
+	rows.push("Builtins.maxon core/Interfaces.maxon")
+	rows.push("Console.maxon system/console/Console.maxon")
+	rows.push("Math.maxon math/Math.maxon")
+	rows.push("Stream.maxon system/stream/Stream.maxon")
+	rows.push("helpers/hashtable/slotScan.maxon _helpers/slotScan.maxon")
+	rows.push("helpers/string/hash.maxon core/StringHash.maxon")
+	return rows
+end 'overlayTargets'
+
+let unmappedOverlayWarning = "language difference: the test writes a section into a file of maxon's library that this library does not have (README, Where it differs from Maxon: The standard library's modules sit in group directories)"
+
+// namesSource is whether the file a section marker names holds Maxon source, a `.maxon` or `.maxtest` file. Any other file
+// of a test (a `.maxonignore`) is data that no compile reads as source, so it is copied as it is.
+function namesSource(marker String) returns bool
+	let name = trimSpace(marker)
+	return name.endsWith(".maxon") or name.endsWith(".maxtest")
+end 'namesSource'
+
+// openingFence is the run of backticks that opens a fenced block on the line, or empty for a line that opens none.
+function openingFence(line String) returns String
+	var n = 0 as Count
+	while n < line.byteLength() and line.byteAt(n) == backtickByte 'ticks'
+		n = n + 1
+	end 'ticks'
+	if n < specFenceWidth then return ""
+	return bytesBefore(line, stop: n)
+end 'openingFence'
+
+// closingFence is the index of the line that closes the block opened at open, or the count of the lines when the file ends
+// inside it. A block closes on a line of nothing but backticks, at least as many as opened it.
+function closingFence(lines StringArray, open Count, fence String) returns Count
+	for i in try open + 1 otherwise panic("out of range") upto lines.count() 'lines'
+		let line = trimRightBlanks(lines.get(i))
+		var ticks = true
+		for k in 0 upto line.byteLength() 'bytes'
+			if line.byteAt(k) != backtickByte then ticks = false
+		end 'bytes'
+		if ticks and line.byteLength() >= fence.byteLength() then return i
+	end 'lines'
+	return lines.count()
+end 'closingFence'
+
+// isErrorExpectation is whether the fence line opens a compiler-error block, with or without a target qualifier.
+function isErrorExpectation(fenceLine String) returns bool
+	var at = 0 as Count
+	while at < fenceLine.byteLength() and fenceLine.byteAt(at) == backtickByte 'ticks'
+		at = at + 1
+	end 'ticks'
+	return bytesFrom(fenceLine, start: at).toLower().startsWith(errorExpectation)
+end 'isErrorExpectation'
+
+// firstErrorCode is the code of the first error line of an expectation block, or empty.
+function firstErrorCode(block StringArray) returns String
+	for line in block 'lines'
+		if line.startsWith("error E") and line.byteLength() >= 11 then return line.sliceBytes(6, endPos: 11).clone()
+	end 'lines'
+	return ""
+end 'firstErrorCode'
+
+// expectsRefusal is whether an error line of the expectation ends with the message minimaxon's parser refused the source
+// with, after the place it names: the case expects that refusal.
+function expectsRefusal(expected StringArray, message String) returns bool
+	if message == "" then return false
+	for line in expected 'lines'
+		if line.startsWith("error E") and line.endsWith(": {message}") then return true
+	end 'lines'
+	return false
+end 'expectsRefusal'
+
+function hasSyntaxError(block StringArray) returns bool
+	for line in block 'lines'
+		if line.startsWith(lexerErrorPrefix) or line.startsWith(syntaxErrorPrefix) then return true
+	end 'lines'
+	return false
+end 'hasSyntaxError'

@@ -66,7 +66,7 @@ done
 maxon="$(maxon_compiler_path .)"
 [ -x "$maxon" ] || { echo "release.sh: no compiler at $maxon — build one first (see CONTRIBUTING.md)" >&2; exit 1; }
 
-# ⛔ THE VERSION IS READ OFF THE BINARY, NOT OFF THE REF. `maxon.maxproj` derives it from git at build
+# ⛔ THE VERSION IS READ OFF THE BINARY, NOT OFF THE REF. The gate's builds (`gate selfargs`) derive it from git at build
 # time — a `vX.Y.Z` tag or a `release/X.Y.Z` branch gives the number, anything else is `dev` — so what
 # ships is whatever the BINARY says, and a binary built before the branch was cut still says `dev`.
 # Asking the artifact removes the one disagreement this whole scheme exists to prevent.
@@ -91,7 +91,10 @@ package_one() {
 	if [ "$native" -eq 1 ]; then
 		cp "$maxon" "$stage/maxon$exe_ext"
 	else
-		"$maxon" run build --target="$tgt" --output="$stage/maxon$exe_ext" >/dev/null \
+		local build_args=()
+		mapfile -t build_args < <(sh ./gate.sh selfargs "$maxon" "$stage/maxon$exe_ext" --target="$tgt" | tr -d '\r')
+		[ "${#build_args[@]}" -gt 0 ] || { echo "release.sh: gate selfargs gave no arguments" >&2; return 1; }
+		"$maxon" "${build_args[@]}" >/dev/null \
 			|| { echo "release.sh: cross-build failed for $tgt" >&2; return 1; }
 	fi
 	chmod +x "$stage/maxon$exe_ext"
@@ -255,21 +258,11 @@ if [ "$mode" = "package" ]; then
 			# ⭐ THE SUITE RUNS BEFORE THE ARCHIVE EXISTS, on the architecture the archive is FOR. A
 			# packaged compiler nobody ran is a claim, and this is the one step that can make it a fact.
 			echo "release.sh: running the suite on $host before packaging"
-			"$maxon" spec-test > "$DIST/spec-test-$host.log" 2>&1 \
-				|| { echo "release.sh: the suite FAILED on $host — see $DIST/spec-test-$host.log; nothing packaged" >&2; exit 1; }
-			grep -E "passed, .* failed" "$DIST/spec-test-$host.log" | tail -1
-
-			"$maxon" spec-test ir-specs > "$DIST/spec-test-ir-$host.log" 2>&1 \
-				|| { echo "release.sh: the IR suite FAILED on $host — see $DIST/spec-test-ir-$host.log; nothing packaged" >&2; exit 1; }
-			grep -E "passed, .* failed" "$DIST/spec-test-ir-$host.log" | tail -1
-
-			# The tree-level gates `spec-test` does not run.
-			for corpus in fmt specHarness ladders; do
-				log="$DIST/test-$corpus-$host.log"
-				"$maxon" test "tests/$corpus" > "$log" 2>&1 \
-					|| { echo "release.sh: tests/$corpus FAILED on $host — see $log; nothing packaged" >&2; exit 1; }
-				grep -E "^ *[0-9]+ fail" "$log" | tail -1
-			done
+			# The gate's lanes (`gate suites`: the corpus, the spec tests and the compiler's own tests), as CI's
+			# arm64-linux job runs them; the log keeps the name the workflow uploads.
+			sh ./gate.sh suites "$maxon" > "$DIST/spec-test-$host.log" 2>&1 \
+				|| { echo "release.sh: the suites FAILED on $host — see $DIST/spec-test-$host.log; nothing packaged" >&2; exit 1; }
+			tail -1 "$DIST/spec-test-$host.log"
 		fi
 		package_one "$host" 1
 	else

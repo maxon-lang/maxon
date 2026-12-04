@@ -1,0 +1,332 @@
+// The floors of maxon's named shared section, which the library's stdlib/system/sharedmemory is written over (maxon's
+// stdlib/SharedMemory.maxon, over its Compiler/Runtime/SharedMemoryRuntime.maxon and each target's shm chunks): a section of
+// bytes that one process publishes under a name and another adopts by it, both mapping the same bytes. Words in and a word
+// out, as maxon's machine-word intrinsics are; the name is a cstring.
+//
+// - A Win32 section object on Windows (CreateFileMappingW, OpenFileMappingW, MapViewOfFile), which dies with its last
+//   handle and view; a POSIX shared object on macOS (shm_open, ftruncate, mmap) and the file of /dev/shm that glibc's
+//   shm_open would open on Linux, which outlives every descriptor and mapping until its name is withdrawn.
+// - The publish (rt.shm.create) and the adopt (rt.shm.adopt) answer a handle, or one of the stdlib's answers: 0 where the
+//   system refuses, -1 where the name is published already, -2 where it is not published yet, which the stdlib retries.
+// - The words and the bytes of a view (rt.shm.readWord, writeWord, copyOut) are at a base and a byte offset the caller has
+//   bounded; a word is read with an acquire load and written with a release store, since a word of the section is how one
+//   process announces bytes to another.
+
+// What the publish and the adopt answer in place of a handle, which the stdlib's NoSection, NameAlreadyPublished and
+// NotYetPublished decode: a POSIX lane answers no descriptor 0, which is standard input.
+let shmRefused = 0 as Count
+
+let shmNameTakenMagnitude = 1 as Count
+
+let shmNotYetPublishedMagnitude = 2 as Count
+
+// shmAnswer is the negative answer of a magnitude.
+function shmAnswer(magnitude Count) returns Count
+	return __Raw.wrappingSub(0, right: magnitude)
+end 'shmAnswer'
+
+#if os(Windows)
+	// FILE_MAP_ALL_ACCESS: a view or an open of a section that reads and writes it.
+	let fileMapAllAccess = 0xF001F as Count
+
+	// The high DWORD of a section's size, which a SegmentByteCount never reaches.
+	let sectionSizeHigh = 0 as Count
+
+	let noViewOffset = 0 as Count
+
+	// shmCreate publishes a section of the bytes under the name. CreateFileMappingW answers an existing section's handle with
+	// ERROR_ALREADY_EXISTS rather than failing; that section is the adopt's to open, so the handle is closed.
+	function shmCreate(name String, bytes Count) returns Count
+		let wide = wideOf(name)
+		let handle = __Raw.callImport6("CreateFileMappingW", arg1: invalidHandle, arg2: noSecurity, arg3: pageReadWrite, arg4: sectionSizeHigh, arg5: bytes, arg6: wide)
+		let lastError = dword(__Raw.callImport0("GetLastError"))
+		free(wide)
+		if handle == 0 then return shmRefused
+		if lastError == win32AlreadyExists 'existed'
+			_ = __Raw.callImport1("CloseHandle", arg1: handle)
+			return shmAnswer(shmNameTakenMagnitude)
+		end 'existed'
+		return handle
+	end 'shmCreate'
+
+	// shmAdopt opens the section published under the name. Win32 reports no section's size through its handle, but
+	// MapViewOfFile refuses a view larger than the section, so a trial view of the bytes is the size check, unmapped at once.
+	function shmAdopt(name String, bytes Count) returns Count
+		let wide = wideOf(name)
+		let handle = __Raw.callImport3("OpenFileMappingW", arg1: fileMapAllAccess, arg2: 0, arg3: wide)
+		let lastError = dword(__Raw.callImport0("GetLastError"))
+		free(wide)
+		if handle == 0 'unopened'
+			if lastError == win32FileNotFound then return shmAnswer(shmNotYetPublishedMagnitude)
+			return shmRefused
+		end 'unopened'
+		let view = shmMap(handle, bytes: bytes)
+		if view == 0 'tooSmall'
+			_ = __Raw.callImport1("CloseHandle", arg1: handle)
+			return shmRefused
+		end 'tooSmall'
+		shmUnmap(view, bytes: bytes)
+		return handle
+	end 'shmAdopt'
+
+	function shmMap(handle Count, bytes Count) returns Count
+		if handle == 0 then return 0
+		return __Raw.callImport5("MapViewOfFile", arg1: handle, arg2: fileMapAllAccess, arg3: noViewOffset, arg4: noViewOffset, arg5: bytes)
+	end 'shmMap'
+
+	function shmUnmap(base Count, bytes Count)
+		if base == 0 then return
+		_ = __Raw.callImport1("UnmapViewOfFile", arg1: base)
+	end 'shmUnmap'
+
+	function shmCloseHandle(handle Count)
+		if handle == 0 then return
+		_ = __Raw.callImport1("CloseHandle", arg1: handle)
+	end 'shmCloseHandle'
+
+	// shmUnpublish has nothing to do: a section object takes its name with it when its last handle and view go.
+	function shmUnpublish(name String)
+	end 'shmUnpublish'
+
+	// shmHoldName holds nothing: there is no name to withdraw.
+	function shmHoldName(name String) returns Count
+		return 0
+	end 'shmHoldName'
+
+	function shmWithdraw(path Count)
+	end 'shmWithdraw'
+#endif
+
+#if os(Linux)
+	// shm_open is a function of libc on Linux, not a system call: it opens the file of the name under /dev/shm, which a
+	// program of no libc opens itself, as maxon's Linux lanes do.
+	let devShmPrefix = "/dev/shm/"
+
+	// shmPathOf is a new zero-terminated path of the file of /dev/shm that holds the section of a name, which the caller frees.
+	function shmPathOf(name String) returns Count
+		let prefixLength = __Raw.stringLength(devShmPrefix)
+		let nameLength = __Raw.stringLength(name)
+		let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(prefixLength, right: nameLength), right: 1))
+		copyBytes(__Raw.stringBytes(devShmPrefix), target: path, count: prefixLength)
+		if nameLength != 0 then copyBytes(__Raw.stringBytes(name), target: __Raw.wrappingAdd(path, right: prefixLength), count: nameLength)
+		return path
+	end 'shmPathOf'
+
+	function shmOpenPath(path Count, flags Count, mode Count) returns Count
+		return __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: flags, arg4: mode)
+	end 'shmOpenPath'
+
+	function shmUnlinkPath(path Count)
+		_ = unlinkPath(path)
+	end 'shmUnlinkPath'
+
+	function shmSize(fd Count, bytes Count) returns Count
+		return __Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: bytes)
+	end 'shmSize'
+
+	function shmStat(fd Count, stat Count) returns Count
+		return __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
+	end 'shmStat'
+
+	function shmMapFd(fd Count, bytes Count) returns Count
+		return __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapShared, arg5: fd, arg6: noMappingOffset)
+	end 'shmMapFd'
+
+	function shmUnmapView(base Count, bytes Count)
+		_ = __Raw.syscall2(linuxSysMunmap, arg1: base, arg2: bytes)
+	end 'shmUnmapView'
+
+	let shmCreateFlags = linuxOpenSharedSegment
+
+	let shmCreateMode = linuxSharedSegmentMode
+
+	let shmAdoptFlags = linuxOpenReadWrite
+
+	let shmStatBytes = linuxStatBytes
+
+	let shmStatSizeOffset = linuxStatSizeOffset
+
+	let shmNameTakenErrno = linuxEexist
+
+	let shmNotPublishedErrno = linuxEnoent
+#endif
+
+#if os(macOS)
+	// shmPathOf is a new zero-terminated copy of the name, which shm_open takes as it is, and which the caller frees.
+	function shmPathOf(name String) returns Count
+		return cStringOf(name)
+	end 'shmPathOf'
+
+	function shmOpenPath(path Count, flags Count, mode Count) returns Count
+		return checkedInt(__Raw.callImport3("shm_open", arg1: path, arg2: flags, arg3: mode))
+	end 'shmOpenPath'
+
+	function shmUnlinkPath(path Count)
+		_ = __Raw.callImport1("shm_unlink", arg1: path)
+	end 'shmUnlinkPath'
+
+	function shmSize(fd Count, bytes Count) returns Count
+		return checkedInt(__Raw.callImport2("ftruncate", arg1: fd, arg2: bytes))
+	end 'shmSize'
+
+	function shmStat(fd Count, stat Count) returns Count
+		return checkedInt(__Raw.callImport2("fstat", arg1: fd, arg2: stat))
+	end 'shmStat'
+
+	function shmMapFd(fd Count, bytes Count) returns Count
+		return checked(__Raw.callImport6("mmap", arg1: nullPointer, arg2: bytes, arg3: macosProtReadWrite, arg4: macosMapShared, arg5: fd, arg6: noMappingOffset))
+	end 'shmMapFd'
+
+	function shmUnmapView(base Count, bytes Count)
+		_ = __Raw.callImport2("munmap", arg1: base, arg2: bytes)
+	end 'shmUnmapView'
+
+	let shmCreateFlags = macosOpenSharedSegment
+
+	let shmCreateMode = macosSharedSegmentMode
+
+	let shmAdoptFlags = macosOpenReadWrite
+
+	let shmStatBytes = macosStatBytes
+
+	let shmStatSizeOffset = macosStatSizeOffset
+
+	let shmNameTakenErrno = macosEexist
+
+	let shmNotPublishedErrno = macosEnoent
+#endif
+
+#if os(Linux) or os(macOS)
+	// shmCreate publishes a section of the bytes under the name. POSIX names and sizes in two calls where Win32 takes one, so
+	// a section that could not be sized loses its name again. Only EEXIST is the name taken, the one refusal the stdlib
+	// answers by adopting.
+	function shmCreate(name String, bytes Count) returns Count
+		let path = shmPathOf(name)
+		let fd = shmOpenPath(path, flags: shmCreateFlags, mode: shmCreateMode)
+		if failed(fd) 'unopened'
+			freeUncounted(path)
+			if errnoOf(fd) == shmNameTakenErrno then return shmAnswer(shmNameTakenMagnitude)
+			return shmRefused
+		end 'unopened'
+		if failed(shmSize(fd, bytes: bytes)) 'unsized'
+			closeFd(fd)
+			shmUnlinkPath(path)
+			freeUncounted(path)
+			return shmRefused
+		end 'unsized'
+		freeUncounted(path)
+		return fd
+	end 'shmCreate'
+
+	// shmAdopt opens the section published under the name without making it. A size of 0 is a publisher between its open
+	// and its ftruncate, and a missing name one that has not published yet or has just withdrawn: both are not published
+	// yet, which the stdlib retries. A section smaller than the bytes is refused, since a view past its end faults.
+	function shmAdopt(name String, bytes Count) returns Count
+		let path = shmPathOf(name)
+		let fd = shmOpenPath(path, flags: shmAdoptFlags, mode: 0)
+		freeUncounted(path)
+		if failed(fd) 'unopened'
+			if errnoOf(fd) == shmNotPublishedErrno then return shmAnswer(shmNotYetPublishedMagnitude)
+			return shmRefused
+		end 'unopened'
+		let stat = alloc(shmStatBytes)
+		let statted = shmStat(fd, stat: stat)
+		let size = __Raw.loadWord(stat, offset: shmStatSizeOffset)
+		free(stat)
+		if failed(statted) or (size != 0 and size < bytes) 'unusable'
+			closeFd(fd)
+			return shmRefused
+		end 'unusable'
+		if size == 0 'unsized'
+			closeFd(fd)
+			return shmAnswer(shmNotYetPublishedMagnitude)
+		end 'unsized'
+		return fd
+	end 'shmAdopt'
+
+	// shmMap maps the bytes of the section shared, so that each process sees the other's writes: a private mapping of the
+	// same descriptor would take every write copy-on-write.
+	function shmMap(handle Count, bytes Count) returns Count
+		if handle == 0 then return 0
+		let base = shmMapFd(handle, bytes: bytes)
+		if failed(base) then return 0
+		return base
+	end 'shmMap'
+
+	function shmUnmap(base Count, bytes Count)
+		if base == 0 then return
+		shmUnmapView(base, bytes: bytes)
+	end 'shmUnmap'
+
+	function shmCloseHandle(handle Count)
+		if handle == 0 then return
+		closeFd(handle)
+	end 'shmCloseHandle'
+
+	// shmUnpublish withdraws the name, the step that Win32 has no need of: a POSIX shared object outlives every descriptor and
+	// every mapping until its name is removed.
+	function shmUnpublish(name String)
+		shmWithdraw(shmPathOf(name))
+	end 'shmUnpublish'
+
+	// shmHoldName is a new zero-terminated copy of the path that withdraws a name, which the drop of the segment that published
+	// it withdraws and frees (shmDrop).
+	function shmHoldName(name String) returns Count
+		return shmPathOf(name)
+	end 'shmHoldName'
+
+	// shmWithdraw removes the name at a path that shmPathOf made, and frees the path.
+	function shmWithdraw(path Count)
+		shmUnlinkPath(path)
+		freeUncounted(path)
+	end 'shmWithdraw'
+#endif
+
+// shmReadWord is the word at a base and a byte offset, unscaled: the section's records are laid out in bytes by a format
+// neither process owns.
+function shmReadWord(base Count, offset Count) returns Count
+	return __Raw.loadAcquire(__Raw.wrappingAdd(base, right: offset), offset: 0)
+end 'shmReadWord'
+
+function shmWriteWord(base Count, offset Count, value Count)
+	__Raw.storeRelease(__Raw.wrappingAdd(base, right: offset), offset: 0, value: value)
+end 'shmWriteWord'
+
+// shmCopyOut is a fresh byte array of the count bytes at a base and a byte offset: a copy, since a view of a section another
+// process writes would answer differently on each read and would outlive the close.
+function shmCopyOut(base Count, offset Count, count Count) returns Count
+	let bytes = bytesNew()
+	appendBytesOf(bytes, address: __Raw.wrappingAdd(base, right: offset), length: count)
+	return bytes
+end 'shmCopyOut'
+
+// shmClose is the publisher's teardown, and shmRelease an adopter's, which leaves the name to its publisher. The view goes
+// first: a section stays alive while any view of it is mapped, so closing the handle alone would keep it.
+function shmClose(handle Count, base Count, bytes Count, name String)
+	shmRelease(handle, base: base, bytes: bytes)
+	shmUnpublish(name)
+end 'shmClose'
+
+function shmRelease(handle Count, base Count, bytes Count)
+	shmUnmap(base, bytes: bytes)
+	shmCloseHandle(handle)
+end 'shmRelease'
+
+// The words of the box of a __ManagedSegment (stdlib/system/sharedmemory/managedSegment.maxon), as its fields are declared: the
+// section's handle, the base of the view, its bytes, and the path that withdraws the name (shmHoldName), 0 for a segment that
+// adopted it.
+let segmentHandleOffset = 0 as Count
+
+let segmentBaseOffset = 8 as Count
+
+let segmentBytesOffset = 16 as Count
+
+let segmentWithdrawalOffset = 24 as Count
+
+// shmDrop is the drop of a __ManagedSegment, a segment's only release: the view is unmapped and the handle closed, and the name
+// is withdrawn where the segment published it; the drop routine frees the box after.
+function shmDrop(box Count)
+	shmRelease(__Raw.loadWord(box, offset: segmentHandleOffset), base: __Raw.loadWord(box, offset: segmentBaseOffset), bytes: __Raw.loadWord(box, offset: segmentBytesOffset))
+	let withdrawal = __Raw.loadWord(box, offset: segmentWithdrawalOffset)
+	if withdrawal != 0 then shmWithdraw(withdrawal)
+end 'shmDrop'

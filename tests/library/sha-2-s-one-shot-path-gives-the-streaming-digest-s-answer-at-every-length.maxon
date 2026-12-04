@@ -1,0 +1,66 @@
+// SHA-2's one-shot path (sha2From, a message laid out once with its padding and compressed by one call, on the processor's
+// rounds where it has them) gives the digest of the software rounds fed through a Digest, for SHA-256, SHA-384 and SHA-512 and
+// every message from 0 bytes to 12 past the longest the path takes (247 and 495), across each block's boundary; and an HMAC,
+// whose two hashes take the path from the key's states for a message as long, gives the HMAC made of the software Digest for
+// every message from 0 to 200 bytes, under a key of 32 bytes and one of 150, which is longer than every block and hashed first.
+// Native only: the software rounds of these thousands of digests take the interpreter past its deadline.
+// native-only
+//> sha256: digests 260, macs 402, differences 0
+//> sha384: digests 508, macs 402, differences 0
+//> sha512: digests 508, macs 402, differences 0
+
+let pastTheOneShot = 12
+
+function message(length Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto length 'each'
+		bytes.push(((try i * 7 + 3 otherwise 0) and 0xFF) as Byte)
+	end 'each'
+	return bytes
+end 'message'
+
+function softwareDigest(algorithm HashAlgorithm, prefix ByteArray, data ByteArray) returns ByteArray
+	var digest = Digest.build(algorithm, software: true)
+	digest.update(prefix)
+	digest.update(data)
+	return digest.finalize()
+end 'softwareDigest'
+
+function softwareMac(algorithm HashAlgorithm, key ByteArray, data ByteArray) returns ByteArray
+	let blockBytes = algorithm.blockBytes() as Count
+	var blockKey = key.clone()
+	if key.count() > blockBytes then blockKey = softwareDigest(algorithm, prefix: ByteArray.create(0), data: key)
+	var inner = ByteArray.create(0)
+	var outer = ByteArray.create(0)
+	for i in 0 upto blockBytes 'pads'
+		let byte = try blockKey.get(i) otherwise 0
+		inner.push(byte xor 0x36)
+		outer.push(byte xor 0x5c)
+	end 'pads'
+	return softwareDigest(algorithm, prefix: outer, data: softwareDigest(algorithm, prefix: inner, data: data))
+end 'softwareMac'
+
+function compared(algorithm HashAlgorithm, name String)
+	var digests = 0 as Count
+	var differences = 0 as Count
+	for length in 0 to algorithm.oneShotBytes() + pastTheOneShot 'lengths'
+		let whole = message(length)
+		digests = try digests + 1 otherwise 0
+		if not sha2Once(algorithm, data: whole).equals(softwareDigest(algorithm, prefix: ByteArray.create(0), data: whole)) then differences = try differences + 1 otherwise 0
+	end 'lengths'
+	var macs = 0 as Count
+	for length in 0 to 200 'macLengths'
+		for key in [message(32), message(150)] 'keys'
+			macs = try macs + 1 otherwise 0
+			if not hmac(algorithm, key: key, message: message(length)).equals(softwareMac(algorithm, key: key, data: message(length))) then differences = try differences + 1 otherwise 0
+		end 'keys'
+	end 'macLengths'
+	print("{name}: digests {digests}, macs {macs}, differences {differences}\n")
+end 'compared'
+
+function main() returns ExitCode
+	compared(HashAlgorithm.sha256, name: "sha256")
+	compared(HashAlgorithm.sha384, name: "sha384")
+	compared(HashAlgorithm.sha512, name: "sha512")
+	return 0
+end 'main'

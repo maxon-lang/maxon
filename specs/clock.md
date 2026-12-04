@@ -87,18 +87,18 @@ a particular magnitude.
 
 ```maxon
 function main() returns ExitCode
-		let a = Clock.nowMs()
-		let b = Clock.nowMs()
-		let c = Clock.nowMs()
-		var score = 0 as Count
-		if b >= a 'nondecreasing1'
-				score = score + 1
-		end 'nondecreasing1'
-		if c >= b 'nondecreasing2'
-				score = score + 1
-		end 'nondecreasing2'
-		print("score={score}\n")
-		return 0
+	let a = Clock.nowMs()
+	let b = Clock.nowMs()
+	let c = Clock.nowMs()
+	var score = 0 as Count
+	if b >= a 'nondecreasing1'
+		score = score + 1
+	end 'nondecreasing1'
+	if c >= b 'nondecreasing2'
+		score = score + 1
+	end 'nondecreasing2'
+	print("score={score}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -112,18 +112,18 @@ constant.
 
 ```maxon
 function main() returns ExitCode
-		let start = Clock.nowMs()
-		sleep(30)
-		let elapsed = Clock.elapsedMs(start)
-		var score = 0 as Count
-		if elapsed > 0 'advanced'
-				score = score + 1
-		end 'advanced'
-		if elapsed < 10000 'bounded'
-				score = score + 1
-		end 'bounded'
-		print("score={score}\n")
-		return 0
+	let start = Clock.nowMs()
+	sleep(30)
+	let elapsed = Clock.elapsedMs(start)
+	var score = 0 as Count
+	if elapsed > 0 'advanced'
+		score = score + 1
+	end 'advanced'
+	if elapsed < 10000 'bounded'
+		score = score + 1
+	end 'bounded'
+	print("score={score}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -136,14 +136,14 @@ positive amount); `elapsedMs` never returns a negative value.
 
 ```maxon
 function main() returns ExitCode
-		let start = Clock.nowMs()
-		let elapsed = Clock.elapsedMs(start)
-		var ok = 0 as Count
-		if elapsed < 10000 'bounded'
-				ok = 1
-		end 'bounded'
-		print("ok={ok}\n")
-		return 0
+	let start = Clock.nowMs()
+	let elapsed = Clock.elapsedMs(start)
+	var ok = 0 as Count
+	if elapsed < 10000 'bounded'
+		ok = 1
+	end 'bounded'
+	print("ok={ok}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -157,18 +157,18 @@ asserted — never a particular magnitude.
 
 ```maxon
 function main() returns ExitCode
-		let a = Clock.nowNanos()
-		let b = Clock.nowNanos()
-		let c = Clock.nowNanos()
-		var score = 0 as Count
-		if b >= a 'nondecreasing1'
-				score = score + 1
-		end 'nondecreasing1'
-		if c >= b 'nondecreasing2'
-				score = score + 1
-		end 'nondecreasing2'
-		print("score={score}\n")
-		return 0
+	let a = Clock.nowNanos()
+	let b = Clock.nowNanos()
+	let c = Clock.nowNanos()
+	var score = 0 as Count
+	if b >= a 'nondecreasing1'
+		score = score + 1
+	end 'nondecreasing1'
+	if c >= b 'nondecreasing2'
+		score = score + 1
+	end 'nondecreasing2'
+	print("score={score}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -188,26 +188,26 @@ counter and not from a coarse tick source.
 
 ```maxon
 function main() returns ExitCode
-		var smallest = 0 as InstantNanos
-		var prev = Clock.nowNanos()
-		var i = 0 as Count
-		while i < 200000 'sample'
-				let now = Clock.nowNanos()
-				let delta = now - prev
-				if delta > 0 'advanced'
-						if smallest == 0 or delta < smallest 'newMin'
-								smallest = delta
-						end 'newMin'
-						prev = now
-				end 'advanced'
-				i = i + 1
-		end 'sample'
-		var ok = 0 as Count
-		if smallest > 0 and smallest < 1000000 'subMillisecond'
-				ok = 1
-		end 'subMillisecond'
-		print("subMs={ok}\n")
-		return 0
+	var smallest = 0 as InstantNanos
+	var prev = Clock.nowNanos()
+	var i = 0 as Count
+	while i < 200000 'sample'
+		let now = Clock.nowNanos()
+		let delta = try now - prev otherwise panic("out of range")
+		if delta > 0 'advanced'
+			if smallest == 0 or delta < smallest 'newMin'
+				smallest = delta
+			end 'newMin'
+			prev = now
+		end 'advanced'
+		i = i + 1
+	end 'sample'
+	var ok = 0 as Count
+	if smallest > 0 and smallest < 1000000 'subMillisecond'
+		ok = 1
+	end 'subMillisecond'
+	print("subMs={ok}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -249,44 +249,38 @@ tick-derived deadline returns early on most of the iterations.
 
 ```maxon
 function main() returns ExitCode
-		let requestedNanos = 30000000
-		let reps = 16
-		var early = 0 as Count
-		var slowest = 0 as DurationNanos
-		var spins = 0 as Count
-
-		for i in 0 upto reps 'sweep'
-				let spinStart = Clock.nowNanos()
-
-				while Clock.elapsedNanos(spinStart) < i * 1000000 'burn'
-						spins = spins + 1
-				end 'burn'
-
-				let start = Clock.nowNanos()
-				sleep(30)
-				let elapsed = Clock.elapsedNanos(start)
-
-				if elapsed < requestedNanos 'tooSoon'
-						early = early + 1
-				end 'tooSoon'
-
-				if elapsed > slowest 'newSlowest'
-						slowest = elapsed
-				end 'newSlowest'
-		end 'sweep'
-
-		var score = 0 as Count
-		if early == 0 'neverEarly'
-				score = score + 1
-		end 'neverEarly'
-		if slowest < 10000000000 'bounded'
-				score = score + 1
-		end 'bounded'
-		if spins > 0 'sweptTheTick'
-				score = score + 1
-		end 'sweptTheTick'
-		print("score={score}\n")
-		return 0
+	let requestedNanos = 30000000
+	let reps = 16
+	var early = 0 as Count
+	var slowest = 0 as DurationNanos
+	var spins = 0 as Count
+	for i in 0 upto reps 'sweep'
+		let spinStart = Clock.nowNanos()
+		while Clock.elapsedNanos(spinStart) < i * 1000000 'burn'
+			spins = try spins + 1 otherwise panic("out of range")
+		end 'burn'
+		let start = Clock.nowNanos()
+		sleep(30)
+		let elapsed = Clock.elapsedNanos(start)
+		if elapsed < requestedNanos 'tooSoon'
+			early = early + 1
+		end 'tooSoon'
+		if elapsed > slowest 'newSlowest'
+			slowest = elapsed
+		end 'newSlowest'
+	end 'sweep'
+	var score = 0 as Count
+	if early == 0 'neverEarly'
+		score = score + 1
+	end 'neverEarly'
+	if slowest < 10000000000 'bounded'
+		score = score + 1
+	end 'bounded'
+	if spins > 0 'sweptTheTick'
+		score = score + 1
+	end 'sweptTheTick'
+	print("score={score}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -309,16 +303,16 @@ would sail past 2100 and fail.
 
 ```maxon
 function main() returns ExitCode
-		let now = WallClock.nowUnixSeconds()
-		var score = 0 as Count
-		if now > 1735689600 'afterKnownPast'
-				score = score + 1
-		end 'afterKnownPast'
-		if now < 4102444800 'beforeFarFuture'
-				score = score + 1
-		end 'beforeFarFuture'
-		print("score={score}\n")
-		return 0
+	let now = WallClock.nowUnixSeconds()
+	var score = 0 as Count
+	if now > 1735689600 'afterKnownPast'
+		score = score + 1
+	end 'afterKnownPast'
+	if now < 4102444800 'beforeFarFuture'
+		score = score + 1
+	end 'beforeFarFuture'
+	print("score={score}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -332,15 +326,15 @@ first reading landed.
 
 ```maxon
 function main() returns ExitCode
-		let before = WallClock.nowUnixSeconds()
-		sleep(1100)
-		let after = WallClock.nowUnixSeconds()
-		var ok = 0 as Count
-		if after >= before + 1 'advanced'
-				ok = 1
-		end 'advanced'
-		print("ok={ok}\n")
-		return 0
+	let before = WallClock.nowUnixSeconds()
+	sleep(1100)
+	let after = WallClock.nowUnixSeconds()
+	var ok = 0 as Count
+	if after >= (try before + 1 otherwise panic("out of range")) 'advanced'
+		ok = 1
+	end 'advanced'
+	print("ok={ok}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -356,12 +350,10 @@ function main() returns ExitCode
 	let seconds = WallClock.nowUnixSeconds()
 	let nanos = WallClock.nowUnixNanos()
 	let wholeSeconds = (nanos / 1_000_000_000) as UnixSeconds
-
 	if wholeSeconds >= seconds and wholeSeconds <= seconds + 1 'agree'
 		print("ok\n")
 		return 0
 	end 'agree'
-
 	print("seconds={seconds} nanos={nanos}\n")
 	return 1
 end 'main'
@@ -381,12 +373,10 @@ the seconds, falls in the same second or the next one.
 function main() returns ExitCode
 	let s = WallClock.nowUnixSeconds()
 	let n = WallClock.nowUnixNanos()
-	let drift = (n / 1_000_000_000) as UnixSeconds - s
-
+	let drift = try (n / 1_000_000_000) as UnixSeconds - s otherwise panic("out of range")
 	if drift == 0 or drift == 1 'sameOrNextSecond'
 		return 4
 	end 'sameOrNextSecond'
-
 	return 1
 end 'main'
 ```
@@ -403,13 +393,11 @@ non-zero sub-millisecond part is enough; a clock ticking every 100 ns fails to g
 function main() returns ExitCode
 	for _ in 0 upto 1000 'eachReading'
 		let nanos = WallClock.nowUnixNanos()
-
 		if nanos mod 1_000_000 != 0 'subMillisecond'
 			print("ok\n")
 			return 0
 		end 'subMillisecond'
 	end 'eachReading'
-
 	print("every reading was a whole millisecond\n")
 	return 1
 end 'main'
@@ -494,10 +482,8 @@ function show(year CivilYear, month CivilMonth, day CivilDay)
 		match e 'why'
 			impossibleDay then print("{year}-{month}-{day}: refused\n")
 		end 'why'
-
 		return
 	end 'refused'
-
 	print("{date.year}-{date.month}-{date.day}: accepted\n")
 end 'show'
 

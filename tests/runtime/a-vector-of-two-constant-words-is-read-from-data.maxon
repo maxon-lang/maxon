@@ -1,0 +1,47 @@
+// A vector of two constant words is 16 bytes of the executable's read-only data, read by one aligned load, and two equal
+// constants share those bytes: each lane reads back as written, a constant beside one of the same words and one of
+// others, in a loop and out of it, and the zero vector, which needs no data.
+// expect-ir: main has some vecconst
+// expect-ir: main has no vecwords
+//> lanes ok
+//> shared ok
+//> other ok
+//> loop ok
+//> zero ok
+
+let testKeyLow = 0x0123456789ABCDEF as Count
+
+let testKeyHigh = 0x7EDCBA9876543210 as Count
+
+function main() returns ExitCode
+	let key = __Raw.vectorOfWords(testKeyLow, high: testKeyHigh)
+	let low = __Raw.vectorWord(key, lane: 0)
+	let high = __Raw.vectorWord(key, lane: 1)
+	let same = __Raw.vectorXor(__Raw.vectorOfWords(testKeyLow, high: testKeyHigh), right: key)
+	let sameLanes = __Raw.vectorWord(same, lane: 0) or __Raw.vectorWord(same, lane: 1)
+	let other = __Raw.vectorXor(__Raw.vectorOfWords(0x00FF00FF00FF00FF, high: 0x0F0F0F0F0F0F0F0F), right: key)
+	let otherLow = __Raw.vectorWord(other, lane: 0)
+	let otherHigh = __Raw.vectorWord(other, lane: 1)
+	var acc = __Raw.vectorZero()
+	for _ in 0 upto 3 'adds'
+		acc = __Raw.vectorAddLanes32(acc, right: __Raw.vectorOfWords(0x0000000200000001, high: 0x0000000400000003))
+	end 'adds'
+	let accLow = __Raw.vectorWord(acc, lane: 0)
+	let accHigh = __Raw.vectorWord(acc, lane: 1)
+	let zero = __Raw.vectorOfWords(0, high: 0)
+	let zeroLanes = __Raw.vectorWord(zero, lane: 0) or __Raw.vectorWord(zero, lane: 1)
+	report("lanes", ok: low == testKeyLow and high == testKeyHigh)
+	report("shared", ok: sameLanes == 0)
+	report("other", ok: otherLow == (testKeyLow xor 0x00FF00FF00FF00FF) and otherHigh == (testKeyHigh xor 0x0F0F0F0F0F0F0F0F))
+	report("loop", ok: accLow == 0x0000000600000003 and accHigh == 0x0000000C00000009)
+	report("zero", ok: zeroLanes == 0)
+	return 0
+end 'main'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} ok\n")
+	end 'ok' else 'wrong'
+		print("{name} wrong\n")
+	end 'wrong'
+end 'report'

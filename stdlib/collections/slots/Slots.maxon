@@ -1,0 +1,108 @@
+/// A fixed number of slots, each holding one `T` or none, at indexes that never move: `put` fills an empty slot, `take`
+/// moves a value out and leaves its slot empty, and `get` lends the value in place. An element leaves only by a door that
+/// removes it (`take`, `drain`), and each misuse is a `SlotError` the caller handles.
+/// @category Collections
+// The values lie in a slot array, whose slot is empty while no value is in it, so a value is only ever moved in and out
+// and lent in place, and the slots hold values of any type. Whether a slot is filled is a flag of its own in `filled`,
+// never read off the value, which may be 0.
+
+/// Why a door of a Slots refused.
+public enum SlotError implements Error
+	full
+	empty
+	outOfRange
+end 'SlotError'
+
+public type Slots uses T
+	typealias Places = __SlotArray with T
+	typealias Fills = Array with bool
+	public typealias Values = Array with T
+	var places as Places
+	var filled as Fills
+
+	/// `count` empty slots.
+	public static function create(count ElementIndex) returns Self
+		return Self{places: Places.create(count), filled: Fills.filled(count, value: false)}
+	end 'create'
+
+	/// A slot for each of `values`, in their order, every one filled: how slots of values that cannot be dropped, which
+	/// `put` does not take, are filled.
+	public static function from(consumes values Values) returns Self
+		let count = values.count()
+		return Self{places: Places.adopt(values), filled: Fills.filled(count, value: true)}
+	end 'from'
+
+	/// How many slots there are, filled or empty.
+	public function count() returns Count
+		return self.places.count()
+	end 'count'
+
+	/// Whether the slot at `at` holds nothing; a slot past the last holds nothing, so it answers true there rather than
+	/// failing.
+	public function isEmpty(at ElementIndex) returns bool
+		if at >= self.places.count() then return true
+		return not self.isFilled(at)
+	end 'isEmpty'
+
+	/// Puts `value` in the empty slot at `at`; fails with `full` where the slot holds a value, and `outOfRange` past the
+	/// last slot, dropping `value` either way, so it takes only values that can be dropped.
+	public function put(mutates self, at ElementIndex, consumes value T) throws SlotError where T implements Droppable
+		if at >= self.places.count() then throw SlotError.outOfRange
+		if self.isFilled(at) then throw SlotError.full
+		self.places.fillSlot(at, value: value)
+		self.setFilled(at, value: true)
+	end 'put'
+
+	/// Puts `value` in the slot at `at`, dropping what it held; fails with `outOfRange` past the last slot, dropping `value`.
+	public function replace(mutates self, at ElementIndex, consumes value T) throws SlotError where T implements Droppable
+		if at >= self.places.count() then throw SlotError.outOfRange
+		if self.isFilled(at) then try self.places.clearSlot(at) otherwise panic("Slots: the slot it holds")
+		self.places.fillSlot(at, value: value)
+		self.setFilled(at, value: true)
+	end 'replace'
+
+	/// Moves the value at `at` out, leaving its slot empty; fails with `empty` where the slot holds none, and `outOfRange`
+	/// past the last slot.
+	public function take(mutates self, at ElementIndex) returns T throws SlotError
+		if at >= self.places.count() then throw SlotError.outOfRange
+		if not self.isFilled(at) then throw SlotError.empty
+		self.setFilled(at, value: false)
+		return try self.places.takeSlot(at) otherwise panic("Slots: the slot it holds")
+	end 'take'
+
+	/// Lends the value at `at`, which stays in its slot; fails with `empty` where the slot holds none, and `outOfRange` past
+	/// the last slot.
+	public function get(at ElementIndex) returns borrowed T throws SlotError
+		if at >= self.places.count() then throw SlotError.outOfRange
+		if not self.isFilled(at) then throw SlotError.empty
+		return self.places.lendSlot(at)
+	end 'get'
+
+	/// Waits until the promise of a slot has finished and gives that slot's index, consuming none, as an array's awaitAny
+	/// does: each is still awaited after, the winner too. A slot that holds no promise is skipped.
+	public function awaitAny() returns ElementIndex where T implements Awaitable
+		return self.places.awaitAny()
+	end 'awaitAny'
+
+	/// Moves every value out, in the order of their slots, and leaves every slot empty.
+	public function drain(mutates self) returns Values
+		var out = Values.create(0)
+		for at in 0 upto self.places.count() 'each'
+			if self.isFilled(at) 'filled'
+				self.setFilled(at, value: false)
+				out.push(try self.places.takeSlot(at) otherwise panic("Slots: the slot it holds"))
+			end 'filled'
+		end 'each'
+		return out
+	end 'drain'
+
+	// isFilled is whether the slot at `at`, which is below the count, holds a value.
+	function isFilled(at ElementIndex) returns bool
+		return try self.filled.get(at) otherwise panic("Slots: the flag of a slot")
+	end 'isFilled'
+
+	// setFilled records whether the slot at `at`, which is below the count, holds a value.
+	function setFilled(mutates self, at ElementIndex, value bool)
+		try self.filled.set(at, value: value) otherwise panic("Slots: the flag of a slot")
+	end 'setFilled'
+end 'Slots'

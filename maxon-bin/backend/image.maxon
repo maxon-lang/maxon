@@ -1,0 +1,212 @@
+// The executable's file in memory, whatever its format: the writer of the target's format (pe.maxon, elf.maxon, macho.maxon) lays it
+// out with its headers and leaves the code, the read-only data and the data zeroed at the places they have in the file, and
+// the link writes them there and patches the addresses they refer to by where the image puts each part. The read-only data
+// (the bytes of literals, counted texts and float constants) is mapped where nothing may write it, so a write through a
+// literal's address faults.
+
+// Image is an executable's file, its format, and where its parts are: the address the image is loaded at, and the code,
+// the read-only data, the data and the import slots by their offset from it (their RVA), how many import slots there are,
+// and the code, the read-only data and the data by their offset in the file.
+export type Image
+	export var file as ByteArray
+	export var format as ast.ImageFormat
+	export var base as Count
+	export var textRva as Count
+	export var constRva as Count
+	export var dataRva as Count
+	export var iatRva as Count
+	export var importSlots as Count
+	export var codeOffset as Count
+	export var constOffset as Count
+	export var dataOffset as Count
+
+	static function make(consumes file ByteArray, format ast.ImageFormat, base Count, textRva Count, constRva Count, dataRva Count, iatRva Count, importSlots Count, codeOffset Count, constOffset Count, dataOffset Count) returns Image
+		return Image{file: file, format: format, base: base, textRva: textRva, constRva: constRva, dataRva: dataRva, iatRva: iatRva, importSlots: importSlots, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset}
+	end 'make'
+end 'Image'
+
+// ImageLayout is what a writer lays an image out for: the sizes of the code, the read-only data and the data, the offset
+// of the entry point in the code, and the words of the data, in increasing order of their offsets, that hold addresses of
+// the data, which the format says how the loader moves.
+export type ImageLayout
+	export var codeSize as Count
+	export var constSize as Count
+	export var dataSize as Count
+	export var entryOffset as Count
+	export var pointers as DataPointerList
+
+	static function make(codeSize Count, constSize Count, dataSize Count, entryOffset Count, consumes pointers DataPointerList) returns ImageLayout
+		return ImageLayout{codeSize: codeSize, constSize: constSize, dataSize: dataSize, entryOffset: entryOffset, pointers: pointers}
+	end 'make'
+
+	// relocated are the offsets of the words of the data that hold addresses.
+	function relocated() returns project.CountList
+		return positionsOf(pointers)
+	end 'relocated'
+end 'ImageLayout'
+
+function positionsOf(pointers DataPointerList) returns project.CountList
+	var out = project.CountList.create(0)
+	for i in 0 upto pointers.count() 'pointers'
+		out.push(pointers.get(i).pos)
+	end 'pointers'
+	return out
+end 'positionsOf'
+
+// ImageStamp is what an executable says of itself where its format has a place for it, maxon's PeVersionInfo: the components
+// of the version a described build states (none, which read 0, for one that states none), and the name of the program, the
+// stem of the executable's file, which is left empty where it is not ASCII rather than written wrong. Every field but
+// comments describes the program; comments names the compiler.
+export type ImageStamp
+	var product as String
+	var originalFilename as String
+	var comments as String
+	var version as project.CountList
+
+	static function make(consumes product String, consumes originalFilename String, consumes version project.CountList) returns ImageStamp
+		return ImageStamp{product: product, originalFilename: originalFilename, comments: "Built with {compilerStamp}", version: version}
+	end 'make'
+
+	// unnamed is the stamp of an image that is written under no name the compile chose, as a test of the backend writes one.
+	static function unnamed() returns ImageStamp
+		return Self.make("", originalFilename: "", version: project.CountList.create(0))
+	end 'unnamed'
+
+	// of is the stamp of the executable at path, stamped with version.
+	static function of(path String, version project.CountList) returns ImageStamp
+		let name = project.lastComponent(path)
+		var dot = name.byteLength()
+		var at = name.byteLength()
+		while at > 0 'extension'
+			at = at - 1
+			if name.byteAt(at) == extensionDot 'dot'
+				dot = at
+				break 'extension'
+			end 'dot'
+		end 'extension'
+		let stem = asciiOrEmpty(name.sliceBytes(0, endPos: dot))
+		return Self.make(stem.clone(), originalFilename: "{stem}{name.sliceBytes(dot, endPos: name.byteLength())}", version: version.clone())
+	end 'of'
+
+	// component is the version's component at index, 0 where the version has fewer.
+	function component(index Count) returns Count
+		if index >= version.count() then return 0
+		return version.get(index)
+	end 'component'
+end 'ImageStamp'
+
+let extensionDot = 46 as Byte
+
+function asciiOrEmpty(text String) returns String
+	for b in text.toByteArray() 'bytes'
+		if b >= asciiLimit then return ""
+	end 'bytes'
+	return text.clone()
+end 'asciiOrEmpty'
+
+// buildImage lays out the executable of the system's format, as the target table names it, with a slot for each of
+// imports (LinkImports): a PE of the DLL functions the code calls for Windows, a static ELF of the target's machine, which imports
+// nothing, for Linux, and a Mach-O that binds the libSystem functions the code calls for macOS, each stamped where its format has\n// a place for it.
+export function buildImage(target ast.Target, layout ImageLayout, imports NameList, stamp ImageStamp) returns Image
+	return match ast.imageFormatOf(target.system) 'format'
+		pe gives buildPeImage(layout, dll: rtDll, imports: imports, stamp: stamp)
+		elf gives buildElfImage(target.arch, layout: layout)
+		machO gives buildMachOImage(layout, imports: imports, stamp: stamp)
+	end 'format'
+end 'buildImage'
+
+// writePointers fills in the words of the data that hold addresses of the data, as the system's format has them: the
+// address in the image at its base for PE, whose base relocations move it, and for a static ELF, which is never moved,
+// and for Mach-O a chained rebase, which dyld turns into the address.
+export function writePointers(system ast.TargetSystem, image Image, mutates data ByteArray, pointers DataPointerList)
+	match ast.imageFormatOf(system) 'format'
+		pe or
+		elf then writeAbsolutePointers(image, data: data, pointers: pointers)
+		machO then writeChainedRebases(image, data: data, pointers: pointers)
+	end 'format'
+end 'writePointers'
+
+function writeAbsolutePointers(image Image, mutates data ByteArray, pointers DataPointerList)
+	for i in 0 upto pointers.count() 'pointers'
+		let address = try image.base + image.dataRva + pointers.get(i).target otherwise panic("link: an address past the image")
+		patch64(data, at: pointers.get(i).pos, value: address)
+	end 'pointers'
+end 'writeAbsolutePointers'
+
+export function placeCode(mutates image Image, at Count, bytes ByteArray)
+	copyInto(image.file, at: sum(image.codeOffset, b: at), src: bytes)
+end 'placeCode'
+
+export function placeConstants(mutates image Image, bytes ByteArray)
+	copyInto(image.file, at: image.constOffset, src: bytes)
+end 'placeConstants'
+
+export function placeData(mutates image Image, at Count, bytes ByteArray)
+	copyInto(image.file, at: sum(image.dataOffset, b: at), src: bytes)
+end 'placeData'
+
+// The build ID, Go's: an image that holds the build ID's field, the text buildIdPrefix followed by buildIdDigits zeros, which
+// the compiler's own source declares (driver.buildIdField), gets in place of the zeros the hexadecimal digest of the image as
+// it is with them, before Mach-O signs it. So the ID is the same for the same image on every machine (c2 == c3 holds), and the
+// compiler reads its own identity from its constant instead of hashing its executable. An image without the field, any
+// program's, is written as it is. The search reads the image once, and the digest is taken only of an image with the field.
+export let buildIdPrefix = "minimaxon build id "
+
+export let buildIdDigits = 32 as Count
+
+let zeroDigit = 48 as Byte
+
+// stampBuildId writes the build ID into the field of the image's file, when it has one.
+export function stampBuildId(mutates file ByteArray)
+	let at = buildIdField(file)
+	if at == noBuildIdField then return
+	var h = table.Hasher.new()
+	h.addBytes(file)
+	let digits = h.digest().hex()
+	for i in 0 upto buildIdDigits 'digits'
+		try file.set(sum(at, b: i), value: digits.byteAt(i)) otherwise panic("file: index out of range")
+	end 'digits'
+end 'stampBuildId'
+
+let noBuildIdField = 0xFFFFFFFFFFFFFFFF as Count
+
+// buildIdField is the offset of the zeros of the build ID's field in file: the first place where buildIdPrefix is followed
+// by buildIdDigits zeros, or noBuildIdField.
+function buildIdField(file ByteArray) returns Count
+	let prefix = buildIdPrefix
+	let width = prefix.byteLength()
+	let first = prefix.byteAt(0)
+	let n = file.count()
+	if n < sum(width, b: buildIdDigits) then return noBuildIdField
+	let last = try n - width - buildIdDigits otherwise return noBuildIdField
+	for i in 0 upto sum(last, b: 1) 'scan'
+		if (try file.get(i) otherwise panic("file: index out of range")) != first then continue 'scan'
+		var matches = true
+		for k in 1 upto width 'prefix'
+			if (try file.get(sum(i, b: k)) otherwise panic("file: index out of range")) != prefix.byteAt(k) 'differs'
+				matches = false
+				break 'prefix'
+			end 'differs'
+		end 'prefix'
+		if not matches then continue 'scan'
+		let digits = sum(i, b: width)
+		var zeros = true
+		for k in 0 upto buildIdDigits 'zeros'
+			if (try file.get(sum(digits, b: k)) otherwise panic("file: index out of range")) != zeroDigit 'digit'
+				zeros = false
+				break 'zeros'
+			end 'digit'
+		end 'zeros'
+		if zeros then return digits
+	end 'scan'
+	return noBuildIdField
+end 'buildIdField'
+
+// writeImage replaces the file at path with the image, which for Mach-O is signed under the file's name first.
+export function writeImage(image Image, path FilePath) throws FileWriteError
+	match image.format 'format'
+		pe or
+		elf then try File.writeBinary(path, content: image.file, mode: FilePermission.executable)
+		machO then try File.writeBinary(path, content: signedMachO(image, identifier: machoIdentifierOf(path)), mode: FilePermission.executable)
+	end 'format'
+end 'writeImage'

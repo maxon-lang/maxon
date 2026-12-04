@@ -1,0 +1,47 @@
+// A handle of a service that has ended is stale: the service's end stepped its generation in the service table
+// (runtime/servicetable.maxon), so a send through it fails as one to a stopped service, and a watch of its stop made after
+// its end completes at once, here and under the interpreter (stale in maxon-bin/interp/strands.maxon). A copy of the handle made
+// before the end is as stale, and the service's own messages sent before its stop all ran.
+//> counted 3
+//> a send after the end: serviceStopped
+//> a send through a copy: serviceStopped
+//> a watch after the end completed
+
+service Counter
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function add(mutates self)
+		self.n = try self.n + 1 otherwise 0
+	end 'add'
+
+	export function count() returns Count
+		return self.n
+	end 'count'
+end 'Counter'
+
+function main() returns ExitCode
+	let counter = spawn Counter.create()
+	let copy = counter.handle
+	for i in 0 upto 3 'adds'
+		try counter.add() otherwise panic("the service runs")
+	end 'adds'
+	let counted = try await counter.count() otherwise panic("the service runs")
+	print("counted {counted}\n")
+	counter.handle.shutdown()
+	await counter.stopped()
+	try counter.add() otherwise (e) 'stale'
+		print("a send after the end: {e}\n")
+	end 'stale'
+	try copy.add() otherwise (e) 'stale'
+		print("a send through a copy: {e}\n")
+	end 'stale'
+	await copy.stopped()
+	print("a watch after the end completed\n")
+	counter.handle.shutdown()
+	counter.wait()
+	return 0
+end 'main'

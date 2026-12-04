@@ -1,0 +1,129 @@
+// P-256's complete addition in little (bench/inline-cases, p256-complete-add): a function with no loop, called from a loop
+// of its module, calls field wrappers with slots that are constants. A wrapper (p256FieldAdd, p256FieldTriple) is a body
+// that passes its words on, p256AddModulo below it loads two slots into tuples, adds them through helpers that return a
+// pair and that update the variables they are given, and subtracts the modulus the same way. The addition is copied with
+// every call below it, wrapper by wrapper, so no call is left in it. The same addition called from no loop of its module
+// loses its wrapper (a thin body, copied at any call) and keeps the call of the helper behind it.
+// expect-ir: p256AddPoints does not call p256FieldAdd
+// expect-ir: p256AddPoints does not call p256FieldTriple
+// expect-ir: p256AddPoints does not call p256AddModulo
+// expect-ir: p256AddPoints does not call p256Load
+// expect-ir: p256AddPoints has no call
+// expect-ir: p256AddPointsOnce does not call p256FieldAdd
+// expect-ir: p256AddPointsOnce calls p256AddModulo
+
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+let wordCount = 4
+
+let slotCount = 16
+
+let pointSlot = 1
+
+let scratchSlot = 6
+
+let modulus0 = 0xFFFFFFFFFFFFFFFF as Word
+
+let modulus1 = 0x00000000FFFFFFFF as Word
+
+let modulus3 = 0xFFFFFFFF00000001 as Word
+
+function wordAt(words Words, index Count) returns Word
+	return try words.get(index) otherwise panic("an index of the workspace")
+end 'wordAt'
+
+function wordPut(mutates words Words, index Count, value Word)
+	try words.set(index, value: value) otherwise panic("an index of the workspace")
+end 'wordPut'
+
+function offsetOf(slot Count) returns Count
+	return try slot * wordCount otherwise panic("out of range")
+end 'offsetOf'
+
+function p256Load(ws Words, slot Count) returns (Word, Word, Word, Word)
+	let base = offsetOf(slot)
+	return (wordAt(ws, index: base), wordAt(ws, index: try base + 1 otherwise panic("out of range")), wordAt(ws, index: try base + 2 otherwise panic("out of range")), wordAt(ws, index: try base + 3 otherwise panic("out of range")))
+end 'p256Load'
+
+function p256Store(mutates ws Words, slot Count, w0 Word, w1 Word, w2 Word, w3 Word)
+	let base = offsetOf(slot)
+	wordPut(ws, index: base, value: w0)
+	wordPut(ws, index: try base + 1 otherwise panic("out of range"), value: w1)
+	wordPut(ws, index: try base + 2 otherwise panic("out of range"), value: w2)
+	wordPut(ws, index: try base + 3 otherwise panic("out of range"), value: w3)
+end 'p256Store'
+
+// p256Adc is the sum of a, b and a carry of 0 or 1, and the carry out of it.
+function p256Adc(a Word, b Word, carry Word) returns (Word, Word)
+	let partial = a + b
+	let sum = partial + carry
+	let carryOut = 1 if partial < a or sum < partial else 0
+	return (sum, carryOut as Word)
+end 'p256Adc'
+
+// p256Borrow takes b and a borrow of 0 or 1 from the word a, which it updates, and updates the borrow.
+function p256Borrow(mutates a Word, mutates borrow Word, b Word)
+	let difference = a - b - borrow
+	borrow = (1 if a < b or (a == b and borrow == 1) else 0) as Word
+	a = difference
+end 'p256Borrow'
+
+function p256AddModulo(mutates ws Words, out Count, a Count, b Count)
+	let (a0, a1, a2, a3) = p256Load(ws, slot: a)
+	let (b0, b1, b2, b3) = p256Load(ws, slot: b)
+	let (s0, c0) = p256Adc(a0, b: b0, carry: 0)
+	let (s1, c1) = p256Adc(a1, b: b1, carry: c0)
+	let (s2, c2) = p256Adc(a2, b: b2, carry: c1)
+	let (s3, c3) = p256Adc(a3, b: b3, carry: c2)
+	var t0 = s0
+	var t1 = s1
+	var t2 = s2
+	var t3 = s3
+	var borrow = 0 as Word
+	p256Borrow(t0, borrow: borrow, b: modulus0)
+	p256Borrow(t1, borrow: borrow, b: modulus1)
+	p256Borrow(t2, borrow: borrow, b: 0)
+	p256Borrow(t3, borrow: borrow, b: modulus3)
+	let keep = (borrow == 1 and c3 == 0)
+	p256Store(ws, slot: out, w0: s0 if keep else t0, w1: s1 if keep else t1, w2: s2 if keep else t2, w3: s3 if keep else t3)
+end 'p256AddModulo'
+
+function p256FieldAdd(mutates ws Words, out Count, a Count, b Count)
+	p256AddModulo(ws, out: out, a: a, b: b)
+end 'p256FieldAdd'
+
+function p256FieldTriple(mutates ws Words, out Count, a Count)
+	p256FieldAdd(ws, out: out, a: a, b: a)
+	p256FieldAdd(ws, out: out, a: out, b: a)
+end 'p256FieldTriple'
+
+function p256AddPoints(mutates ws Words)
+	p256FieldAdd(ws, out: scratchSlot, a: pointSlot, b: pointSlot + 1)
+	p256FieldAdd(ws, out: scratchSlot + 1, a: pointSlot + 1, b: pointSlot + 2)
+	p256FieldTriple(ws, out: scratchSlot + 2, a: scratchSlot)
+	p256FieldAdd(ws, out: pointSlot, a: scratchSlot + 2, b: scratchSlot + 1)
+	p256FieldTriple(ws, out: pointSlot + 1, a: pointSlot)
+	p256FieldAdd(ws, out: pointSlot + 2, a: pointSlot + 1, b: scratchSlot)
+end 'p256AddPoints'
+
+function p256AddPointsOnce(mutates ws Words)
+	p256FieldAdd(ws, out: scratchSlot, a: pointSlot, b: pointSlot + 1)
+	p256FieldAdd(ws, out: pointSlot, a: scratchSlot, b: pointSlot + 2)
+end 'p256AddPointsOnce'
+
+function sumAll(mutates ws Words, count Count)
+	for _ in 0 upto count 'each'
+		p256AddPoints(ws)
+	end 'each'
+end 'sumAll'
+
+function main() returns ExitCode
+	var ws = Words.create(0)
+	ws.growFilled(slotCount * wordCount, value: 5)
+	sumAll(ws, count: 3)
+	p256AddPointsOnce(ws)
+	print("{wordAt(ws, index: offsetOf(pointSlot))}\n")
+	return 0
+end 'main'

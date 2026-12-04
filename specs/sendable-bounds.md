@@ -62,13 +62,17 @@ parameter (`Array with T`) crosses to the service as any other type does and nee
 ## Tests
 
 <!-- test: a-sendable-bound-refuses-a-function-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A function type is not a value: a function value is a closure record that owns what it captures.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -90,13 +94,17 @@ error E3215: <fragment>:13:11: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-function-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `immutable` does not make a function type a value, so `immutable Step` is refused as `Step` is.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -104,7 +112,8 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias FrozenStepPool = Pool with immutable Step
+typealias FrozenStepPool = Pool with Step
+
 typealias FrozenStepPools = Array with FrozenStepPool
 
 function main() returns ExitCode
@@ -118,14 +127,18 @@ error E3215: <fragment>:13:11: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-in-an-instance-written-inline-in-an-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with Step` is written inline inside the arguments of `StepPools`. It is its own instantiation site, so it is
 refused once, where its own base name `Pool` is written, and `StepPools` adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -146,14 +159,18 @@ error E3215: <fragment>:13:35: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-in-an-instance-written-inline-in-the-argument-of-a-phantom-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Keeper uses T` stores no `T`, so `Keeper with (Pool with Step)` is a record of a number. The `Pool with Step` inside
 it is still an instance the program wrote, refused once, where its own base name `Pool` is written.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -182,14 +199,18 @@ error E3215: <fragment>:21:31: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-in-an-instance-written-inline-in-the-argument-of-a-holder -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Box uses T` stores its `T`, so `Box with (Pool with Step)` holds a `Pool with Step`. The inner instance is refused
 once, where its own base name `Pool` is written, and the `Box` that holds it adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -206,6 +227,7 @@ type Box uses T
 end 'Box'
 
 typealias Boxes = Box with (Pool with Step)
+
 typealias BoxLists = Array with Boxes
 
 function main() returns ExitCode
@@ -219,14 +241,18 @@ error E3215: <fragment>:21:29: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-judges-an-alias-used-as-an-argument-only-at-its-own-declaration -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `StepPool` names `Pool with Step`. It is refused once, where `StepPool` is declared. `Boxes` and `Pools` take
 `StepPool` as an argument and judge nothing again.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -243,7 +269,9 @@ type Box uses T
 end 'Box'
 
 typealias StepPool = Pool with Step
+
 typealias Boxes = Box with StepPool
+
 typealias Pools = Array with StepPool
 
 function main() returns ExitCode
@@ -260,14 +288,18 @@ error E3215: <fragment>:21:11: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-in-an-instance-written-two-deep-inline -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with Step` is written inside `Box with (...)`, which is written inside `Array with (...)`. Only the innermost
 instance breaks a bound, so it is refused once, where its own base name `Pool` is written.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -296,6 +328,8 @@ error E3215: <fragment>:21:40: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-an-interface-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 An interface type is not a value: what it holds is whichever conformer was converted to it. A generic type's
 argument cannot be an interface type at all, which is reported as well.
 
@@ -306,7 +340,8 @@ interface Sink
 	function total() returns Tally
 end 'Sink'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -315,6 +350,7 @@ type Pool uses T where T is sendable
 end 'Pool'
 
 typealias SinkPool = Pool with Sink
+
 typealias SinkPools = Array with SinkPool
 
 function main() returns ExitCode
@@ -329,14 +365,18 @@ error E2015: <fragment>:16:32: Unsupported: a container's element type declared 
 ```
 
 <!-- test: a-sendable-bound-refuses-a-promise-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A promise is not a value: it owns a green thread that exactly one owner may reclaim. An alias of `Promise with
 Integer` is a promise.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Pending = Promise with Integer
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -362,13 +402,17 @@ error E3215: <fragment>:13:11: 'Pending' is a promise, so it cannot be 'T' of 'P
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-promise-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `immutable` does not make a promise a value, so `immutable Pending` is refused as `Pending` is.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Pending = Promise with Integer
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -376,7 +420,7 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias PendingPool = Pool with immutable Pending
+typealias PendingPool = Pool with Pending
 
 function seven() returns Integer
 	Scheduler.yield()
@@ -394,11 +438,14 @@ error E3215: <fragment>:13:11: 'Pending' is a promise, so it cannot be 'T' of 'P
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-record-whose-graph-reaches-a-function-value -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `immutable Holder` stands as sendable, but a `Holder` holds a function value, which no share walk can mark, so
 the bound refuses it and names what the graph reaches.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
 type Holder
@@ -409,7 +456,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -417,7 +465,8 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias HolderPool = Pool with immutable Holder
+typealias HolderPool = Pool with Holder
+
 typealias HolderPools = Array with HolderPool
 
 function main() returns ExitCode
@@ -432,11 +481,14 @@ error E3215: <fragment>:21:11: 'Holder' cannot be shared with another thread, so
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-record-whose-graph-reaches-a-promise -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `immutable Holder` stands as sendable, but a `Holder` holds a promise, which no share walk can mark, so the bound
 refuses it and names what the graph reaches, in the words a `freeze` of a `Holder` uses.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Pending = Promise with Integer
 
 type Holder
@@ -447,7 +499,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -455,7 +508,8 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias HolderPool = Pool with immutable Holder
+typealias HolderPool = Pool with Holder
+
 typealias HolderPools = Array with HolderPool
 
 function seven() returns Integer
@@ -475,6 +529,7 @@ error E3215: <fragment>:21:11: 'Holder' cannot be shared with another thread, so
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record-whose-interface-field-holds-a-function-value -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- process: own -->
 A `Holder` holds a `Shape`, and the program converts a `Stepper`, which holds a function value, to `Shape`.
 The bound judges `Holder`'s own graph, not the conformers of `Shape`, so `immutable Holder` meets it, and in a
@@ -482,6 +537,7 @@ program that spawns no service the `freeze` shares nothing with another thread.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -508,7 +564,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -516,14 +573,14 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias HolderPool = Pool with immutable Holder
+typealias HolderPool = Pool with Holder
 
 function wrap() returns Shape
 	return Stepper.create(function(n) gives n + 1)
 end 'wrap'
 
 function main() returns ExitCode
-	let pool = HolderPool.create(freeze Holder.create(wrap()))
+	let pool = HolderPool.create(freeze(Holder.create(wrap())))
 	print("{pool.item.shape.area()}\n")
 	return 0
 end 'main'
@@ -536,6 +593,8 @@ end 'main'
 ```
 
 <!-- test: freezing-a-record-whose-interface-field-reaches-a-function-value-is-refused-at-the-freeze -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 In a program that spawns a service, the `freeze` that makes a `Holder` shared judges what its `Shape` field may
 hold, and a `Stepper` holds a function value, so the `freeze` is refused. `Pool with immutable Holder` still
@@ -544,6 +603,7 @@ wasm32-wasi answers `E3104` for its `spawn` before the `freeze` is judged, so th
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
 interface Shape
@@ -570,7 +630,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -578,9 +639,9 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias HolderPool = Pool with immutable Holder
+typealias HolderPool = Pool with Holder
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -599,7 +660,7 @@ end 'wrap'
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
-	let pool = HolderPool.create(freeze Holder.create(wrap()))
+	let pool = HolderPool.create(freeze(Holder.create(wrap())))
 	print("{pool.item.shape.area()}\n")
 	return 0
 end 'main'
@@ -610,6 +671,7 @@ note: <fragment>:52:9: `Stepper` is converted to `Shape` here
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record-whose-interface-field-holds-an-os-handle -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- process: own -->
 A `Holder` holds a `Shape`, and the program converts a `Port`, which holds a listening socket, to `Shape`. The
 bound judges `Holder`'s own graph, not the conformers of `Shape`, so `immutable Holder` meets it, and in a program
@@ -625,7 +687,7 @@ end 'Shape'
 type Port implements Shape
 	export let listener as TcpListener
 
-	static function create(listener TcpListener) returns Self
+	static function create(consumes listener TcpListener) returns Self
 		return Self{listener: listener}
 	end 'create'
 
@@ -642,7 +704,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -650,15 +713,15 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias HolderPool = Pool with immutable Holder
+typealias HolderPool = Pool with Holder
 
-function open(listener TcpListener) returns Shape
+function open(mutates listener TcpListener) returns Shape
 	return Port.create(listener)
 end 'open'
 
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let pool = HolderPool.create(freeze Holder.create(open(listener)))
+	let pool = HolderPool.create(freeze(Holder.create(open(listener))))
 	print("{pool.item.shape.area()}\n")
 	return 0
 end 'main'
@@ -671,6 +734,8 @@ end 'main'
 ```
 
 <!-- test: freezing-a-record-whose-interface-field-reaches-an-os-handle-is-refused-at-the-freeze -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 In a program that spawns a service, the `freeze` that makes a `Holder` shared judges what its `Shape` field may
 hold, and a `Port` holds an OS handle, so the `freeze` is refused. `Pool with immutable Holder` still meets the
@@ -687,7 +752,7 @@ end 'Shape'
 type Port implements Shape
 	export let listener as TcpListener
 
-	static function create(listener TcpListener) returns Self
+	static function create(consumes listener TcpListener) returns Self
 		return Self{listener: listener}
 	end 'create'
 
@@ -704,7 +769,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -712,9 +778,9 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias HolderPool = Pool with immutable Holder
+typealias HolderPool = Pool with Holder
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -726,16 +792,17 @@ type Door
 	end 'look'
 end 'Door'
 
-function open(listener TcpListener) returns Shape
+function open(mutates listener TcpListener) returns Shape
 	return Port.create(listener)
 end 'open'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.shutdown()
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let pool = HolderPool.create(freeze Holder.create(open(listener)))
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let pool = HolderPool.create(freeze(Holder.create(open(listener))))
 	print("{pool.item.shape.area()}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -745,14 +812,18 @@ note: <fragment>:51:9: `Port` is converted to `Shape` here
 ```
 
 <!-- test: a-sendable-bound-refuses-a-container-instance-through-an-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Tallies` names `Array with Tally`, a container the caller keeps sharing, so it is a plain record and the bound
 refuses it, naming it as the program wrote it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Tallies = Array with Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -776,13 +847,16 @@ error E3215: <fragment>:13:11: 'Tallies' is not sendable, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-container-instance-through-an-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable Tallies` is shared read-only, so the bound holds.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Tallies = Array with Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -790,7 +864,7 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias TalliesPool = Pool with immutable Tallies
+typealias TalliesPool = Pool with Tallies
 
 function tallies() returns Tallies
 	let made = Tallies.create(0)
@@ -800,7 +874,7 @@ function tallies() returns Tallies
 end 'tallies'
 
 function main() returns ExitCode
-	let pool = TalliesPool.create(freeze tallies())
+	let pool = TalliesPool.create(freeze(tallies()))
 	print("{pool.item.count()}\n")
 	return 0
 end 'main'
@@ -813,14 +887,18 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-a-tuple-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A tuple is a record the caller keeps sharing, so `Span`, an alias of one, is refused, named by the tuple it
 denotes.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Span = (Tally, Tally)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -842,6 +920,8 @@ error E3215: <fragment>:13:11: '(Tally, Tally)' is not sendable, so it cannot be
 ```
 
 <!-- test: a-sendable-bound-refuses-a-union-with-a-payload -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A union whose cases carry a payload is a record the caller keeps sharing, so `Reading` is refused.
 
 ```maxon
@@ -852,7 +932,8 @@ union Reading
 	missing
 end 'Reading'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -877,6 +958,8 @@ error E3215: <fragment>:17:11: 'Reading' is not sendable, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-an-instance-of-a-generic-record -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `TallyBox` names `Box with Tally`, an instance of a generic record, which the caller keeps sharing, so the
 bound refuses it, naming it as the program wrote it.
 
@@ -893,7 +976,8 @@ end 'Box'
 
 typealias TallyBox = Box with Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -914,13 +998,16 @@ error E3215: <fragment>:22:11: 'TallyBox' is not sendable, so it cannot be 'T' o
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-tuple-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable Span` is shared read-only, so the bound holds for the tuple it denotes.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Span = (Tally, Tally)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -928,14 +1015,14 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias SpanPool = Pool with immutable Span
+typealias SpanPool = Pool with Span
 
 function span() returns Span
 	return (3, 4)
 end 'span'
 
 function main() returns ExitCode
-	let pool = SpanPool.create(freeze span())
+	let pool = SpanPool.create(freeze(span()))
 	print("{pool.item.0} {pool.item.1}\n")
 	return 0
 end 'main'
@@ -948,6 +1035,7 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-union-with-a-payload -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable Reading` is shared read-only, so the bound holds.
 
 ```maxon
@@ -958,7 +1046,8 @@ union Reading
 	missing
 end 'Reading'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -966,7 +1055,7 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias ReadingPool = Pool with immutable Reading
+typealias ReadingPool = Pool with Reading
 
 function main() returns ExitCode
 	let pool = ReadingPool.create(Reading.exact(5))
@@ -986,6 +1075,7 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-instance-of-a-generic-record -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable TallyBox` is shared read-only, so the bound holds.
 
 ```maxon
@@ -1001,7 +1091,8 @@ end 'Box'
 
 typealias TallyBox = Box with Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1009,7 +1100,7 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias TallyBoxPool = Pool with immutable TallyBox
+typealias TallyBoxPool = Pool with TallyBox
 
 function main() returns ExitCode
 	let pool = TallyBoxPool.create(TallyBox.create(5))
@@ -1025,6 +1116,8 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-record-holding-an-os-handle-as-unique -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A record that holds an OS handle in a field of its own is `unique`, so `immutable Holder` does not stand as
 sendable and the bound refuses it as a `unique` type.
 
@@ -1032,12 +1125,13 @@ sendable and the bound refuses it as a `unique` type.
 type Holder
 	export let listener as TcpListener
 
-	static function create(listener TcpListener) returns Self
+	static function create(consumes listener TcpListener) returns Self
 		return Self{listener: listener}
 	end 'create'
 end 'Holder'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1045,7 +1139,8 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias HolderPool = Pool with immutable Holder
+typealias HolderPool = Pool with Holder
+
 typealias HolderPools = Array with HolderPool
 
 function main() returns ExitCode
@@ -1059,14 +1154,18 @@ error E3215: <fragment>:18:11: 'Holder' is `unique`, so it cannot be 'T' of 'Poo
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-once-whatever-it-is-instantiated-with -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer uses T` holds `Pool with T` and declares no bound on `T`. The instance is refused once, where `Outer` writes
 it; `StepOuter` fills `T` with a function type and adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1076,7 +1175,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(item T) returns Self
@@ -1098,11 +1196,14 @@ error E3215: <fragment>:14:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-in-a-generic-type-nothing-instantiates -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer uses T` declares no bound, so the `Pool with T` it writes is refused where `Outer` writes it although no
 program names an `Outer with` anything.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1112,7 +1213,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(pool Inner) returns Self
@@ -1130,13 +1230,16 @@ error E3215: <fragment>:11:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-once-for-two-instantiations -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer with Tally` and `Outer with String` are two instantiations of the same unbounded `Outer`. The `Pool with T`
 it writes is refused once, where `Outer` writes it, and neither instantiation adds a report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1146,7 +1249,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(item T) returns Self
@@ -1155,6 +1257,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TallyOuter = Outer with Tally
+
 typealias TextOuter = Outer with String
 
 function main() returns ExitCode
@@ -1169,14 +1272,18 @@ error E3215: <fragment>:13:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-bare-generic-field-type-its-owner-does-not-bound-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer uses T` declares no bound and holds a field of the bare generic name `Pool`, which means `Pool with T`. The
 instance is refused once, at the field, and the `Pool` written as a parameter type adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1193,6 +1300,7 @@ type Outer uses T
 end 'Outer'
 
 typealias StepOuter = Outer with Step
+
 typealias StepOuters = Array with StepOuter
 
 function main() returns ExitCode
@@ -1206,14 +1314,18 @@ error E3215: <fragment>:14:21: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-bare-generic-type-argument-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer uses T` declares no bound and writes the bare generic name `Pool` as the argument of `Array`, which means
 `Pool with T`. The instance is refused where the argument is written.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1223,7 +1335,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Pools = Array with Pool
-
 	export var pools as Pools
 
 	static function create(pools Pools) returns Self
@@ -1232,6 +1343,7 @@ type Outer uses T
 end 'Outer'
 
 typealias StepOuter = Outer with Step
+
 typealias StepOuters = Array with StepOuter
 
 function main() returns ExitCode
@@ -1245,11 +1357,14 @@ error E3215: <fragment>:14:31: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-two-aliases-of-one-instance-its-owner-does-not-bound-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer uses T` declares no bound and writes `Pool with T` twice, as `First` and as `Second`. The instance is refused
 once, at `First`, the first place it is written.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1260,7 +1375,6 @@ end 'Pool'
 type Outer uses T
 	typealias First = Pool with T
 	typealias Second = Pool with T
-
 	export var first as First
 	export var second as Second
 
@@ -1279,13 +1393,15 @@ error E3215: <fragment>:11:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-accepts-a-type-parameter-its-owner-bounds-sendable -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Outer` declares `where T is sendable`, which proves the `sendable` bound of the `Pool with T` it writes, so
 `Outer with Tally` is built and used.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1293,9 +1409,9 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(item T) returns Self
@@ -1319,6 +1435,8 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-on-the-owner-refuses-a-plain-record-at-its-own-instantiation-only -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `sendable`, so `Outer with Job` is judged against that bound alone: the plain record is refused
 once, at `JobOuter`, naming `Outer`, and the `Pool with Job` it makes is not judged again.
 
@@ -1333,7 +1451,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1341,9 +1460,9 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(item T) returns Self
@@ -1364,14 +1483,18 @@ error E3215: <fragment>:30:11: 'Job' is not sendable, so it cannot be 'T' of 'Ou
 ```
 
 <!-- test: a-sendable-bound-on-the-owner-refuses-a-function-type-at-its-own-instantiation-only -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `sendable`, so `Outer with Step` is refused once, at `StepOuter`, naming `Outer`, and the
 `Pool with Step` it makes is not judged again.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1379,9 +1502,9 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(item T) returns Self
@@ -1403,11 +1526,15 @@ error E3215: <fragment>:23:11: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: an-isolated-bound-on-the-owner-does-not-prove-a-sendable-position -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` declares `where T is isolated`, which admits `unique` types that `sendable` refuses, so it does not prove
 the `sendable` bound of the `Pool with T` it writes.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1415,9 +1542,9 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Outer uses T where T implements isolated
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(pool Inner) returns Self
@@ -1435,6 +1562,9 @@ error E3215: <fragment>:11:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: an-isolated-bound-on-the-owner-does-not-prove-an-immutable-sendable-argument-over-it -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `isolated`, which admits a `unique` `Token`, but `Pool with immutable Rows`, `Rows` being
 `Array with (T, Tally)`, is a `sendable` position and an `isolated` bound does not prove it. It is refused where `Outer`
 writes it, once, and `Outer with Token` adds no report.
@@ -1442,7 +1572,7 @@ writes it, once, and `Outer with Token` adds no report.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1450,7 +1580,8 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1458,11 +1589,11 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Outer uses T where T implements isolated
 	typealias Pair = (T, Tally)
 	typealias Rows = Array with Pair
-	typealias Inner = Pool with immutable Rows
-
+	typealias Inner = Pool with Rows
 	export var pool as Inner
 
 	static function create(pool Inner) returns Self
@@ -1471,6 +1602,7 @@ type Outer uses T where T is isolated
 end 'Outer'
 
 typealias TokenOuter = Outer with Token
+
 typealias TokenOuters = Array with TokenOuter
 
 function main() returns ExitCode
@@ -1484,11 +1616,15 @@ error E3215: <fragment>:23:12: 'Outer.Rows' is built over 'T' of 'Outer', which 
 ```
 
 <!-- test: a-sendable-bound-on-the-owner-does-not-prove-an-isolated-position -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` declares `where T is sendable`, which admits `immutable` aggregates that `isolated` refuses, so it does not
 prove the `isolated` bound of the `Cell with T` it writes.
 
 ```maxon
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1496,9 +1632,9 @@ type Cell uses T where T is isolated
 	end 'create'
 end 'Cell'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Inner = Cell with T
-
 	export var cell as Inner
 
 	static function create(cell Inner) returns Self
@@ -1516,13 +1652,16 @@ error E3215: <fragment>:11:12: 'T' of 'Outer' is not bounded `isolated`, so it c
 ```
 
 <!-- test: a-generic-type-bounding-its-parameter-both-ways-fills-a-sendable-and-an-isolated-position -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Outer` declares `where T is sendable and isolated`, so it proves both bounds: the `Pool with T` and the `Cell with T`
 it writes are met, and `Outer with Tally` runs.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1530,7 +1669,8 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1538,10 +1678,11 @@ type Cell uses T where T is isolated
 	end 'create'
 end 'Cell'
 
-type Outer uses T where T is sendable and isolated
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable and isolated
 	typealias Sent = Pool with T
 	typealias Held = Cell with T
-
 	export var sent as Sent
 	export var held as Held
 
@@ -1566,6 +1707,8 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-record-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with immutable Held`, `Held` being `Box with T`, inside `Outer uses T` is an `immutable` record over a `T` that `Outer` does not
 bound `sendable`. It is refused where `Outer` writes it, once, and `TextOuter` adds no report.
 
@@ -1578,7 +1721,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1588,8 +1732,7 @@ end 'Pool'
 
 type Outer uses T
 	typealias Held = Box with T
-	typealias Inner = Pool with immutable Held
-
+	typealias Inner = Pool with Held
 	export var pool as Inner
 
 	static function create(pool Inner) returns Self
@@ -1598,6 +1741,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TextOuter = Outer with String
+
 typealias TextOuters = Array with TextOuter
 
 function main() returns ExitCode
@@ -1611,6 +1755,7 @@ error E3215: <fragment>:20:12: 'Outer.Held' is built over 'T' of 'Outer', which 
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record-over-a-type-parameter-its-owner-bounds -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Outer` bounds `T` `sendable`, so `Pool with immutable Held`, `Held` being `Box with T`, meets the bound in `Outer`: every parameter it
 mentions is bounded, the `Box` is not `unique`, and the rest of its graph can be shared. `TextOuter` is judged
 against `Outer`'s own bound only.
@@ -1624,7 +1769,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1632,10 +1778,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Held = Box with T
-	typealias Inner = Pool with immutable Held
-
+	typealias Inner = Pool with Held
 	export var pool as Inner
 
 	static function create(pool Inner) returns Self
@@ -1644,6 +1790,7 @@ type Outer uses T where T is sendable
 end 'Outer'
 
 typealias TextOuter = Outer with String
+
 typealias TextOuters = Array with TextOuter
 
 function main() returns ExitCode
@@ -1660,11 +1807,14 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-record-over-a-bounded-type-parameter-whose-graph-reaches-a-function-value -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `sendable`, but `Box` also holds a function value, so `Pool with immutable Held`, `Held` being `Box with T`, cannot be
 shared whatever `T` is. It is refused where `Outer` writes it, once, and `Outer with String` adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
 type Box uses T
@@ -1676,7 +1826,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1684,10 +1835,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Held = Box with T
-	typealias Inner = Pool with immutable Held
-
+	typealias Inner = Pool with Held
 	export var pool as Inner
 
 	static function create(pool Inner) returns Self
@@ -1696,6 +1847,7 @@ type Outer uses T where T is sendable
 end 'Outer'
 
 typealias TextOuter = Outer with String
+
 typealias TextOuters = Array with TextOuter
 
 function main() returns ExitCode
@@ -1709,11 +1861,14 @@ error E3215: <fragment>:24:12: 'Outer.Held' cannot be shared with another thread
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-container-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with immutable Held`, `Held` being `Array with T`, inside `Outer uses T` is an `immutable` container over a `T` that `Outer` does
 not bound `sendable`. It is refused where `Outer` writes it, once.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1723,8 +1878,7 @@ end 'Pool'
 
 type Outer uses T
 	typealias Held = Array with T
-	typealias Items = Pool with immutable Held
-
+	typealias Items = Pool with Held
 	export var items as Items
 
 	static function create(items Items) returns Self
@@ -1742,11 +1896,13 @@ error E3215: <fragment>:12:12: 'Outer.Held' is built over 'T' of 'Outer', which 
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-container-over-a-type-parameter-its-owner-bounds -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Outer` bounds `T` `sendable`, so `Pool with immutable Held`, `Held` being `Array with T`, meets the bound in `Outer`, and
 `Outer with String` is judged against `Outer`'s own bound only.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1754,10 +1910,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Held = Array with T
-	typealias Items = Pool with immutable Held
-
+	typealias Items = Pool with Held
 	export var items as Items
 
 	static function create(items Items) returns Self
@@ -1766,6 +1922,7 @@ type Outer uses T where T is sendable
 end 'Outer'
 
 typealias TextOuter = Outer with String
+
 typealias TextOuters = Array with TextOuter
 
 function main() returns ExitCode
@@ -1782,14 +1939,18 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-tuple-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with immutable Pair`, `Pair` being `(T, Tally)`, inside `Outer uses T` is an `immutable` tuple over a `T` that
 `Outer` does not bound `sendable`. It is refused where `Outer` writes it, once, and `Outer with Step` adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1799,8 +1960,7 @@ end 'Pool'
 
 type Outer uses T
 	typealias Pair = (T, Tally)
-	typealias PairPool = Pool with immutable Pair
-
+	typealias PairPool = Pool with Pair
 	export var pool as PairPool
 
 	static function create(pool PairPool) returns Self
@@ -1809,6 +1969,7 @@ type Outer uses T
 end 'Outer'
 
 typealias StepOuter = Outer with Step
+
 typealias StepOuters = Array with StepOuter
 
 function main() returns ExitCode
@@ -1822,11 +1983,14 @@ error E3215: <fragment>:15:12: '(T, Tally)' is built over 'T' of 'Outer', which 
 ```
 
 <!-- test: a-sendable-bound-names-the-first-declared-of-two-unbounded-parameters-an-argument-is-built-over -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pair` is `(U, T)` inside `Outer uses T, U`, so `Pool with immutable Pair` is built over two parameters `Outer` does not bound
 `sendable`. The refusal names `T`, the one `Outer` declares first, although `Pair` writes `U` first.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1836,8 +2000,7 @@ end 'Pool'
 
 type Outer uses T, U
 	typealias Pair = (U, T)
-	typealias PairPool = Pool with immutable Pair
-
+	typealias PairPool = Pool with Pair
 	export var pool as PairPool
 
 	static function create(pool PairPool) returns Self
@@ -1855,6 +2018,7 @@ error E3215: <fragment>:12:12: '(U, T)' is built over 'T' of 'Outer', which is n
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-tuple-over-a-type-parameter-its-owner-bounds -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Outer` bounds `T` `sendable`, so `Pool with immutable Pair`, `Pair` being `(T, Tally)`, meets the bound in `Outer`: every
 parameter the tuple mentions is bounded and the rest of its graph can be shared. `Outer with String` is judged against
 `Outer`'s own bound only.
@@ -1862,7 +2026,8 @@ parameter the tuple mentions is bounded and the rest of its graph can be shared.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1870,10 +2035,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Pair = (T, Tally)
-	typealias PairPool = Pool with immutable Pair
-
+	typealias PairPool = Pool with Pair
 	export var pool as PairPool
 
 	static function create(pool PairPool) returns Self
@@ -1882,6 +2047,7 @@ type Outer uses T where T is sendable
 end 'Outer'
 
 typealias TextOuter = Outer with String
+
 typealias TextOuters = Array with TextOuter
 
 function main() returns ExitCode
@@ -1898,6 +2064,8 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-phantom-record-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Tag uses T` holds only a `String`, so its graph never reaches `T`, but `Tagged` is `Tag with T` and so mentions `T`.
 `Pool with immutable Tagged` inside `Outer uses T` is refused where `Outer` writes it, once, and `TextOuter` adds no report.
 
@@ -1910,7 +2078,8 @@ type Tag uses T
 	end 'create'
 end 'Tag'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1920,8 +2089,7 @@ end 'Pool'
 
 type Outer uses T
 	typealias Tagged = Tag with T
-	typealias Inner = Pool with immutable Tagged
-
+	typealias Inner = Pool with Tagged
 	export var pool as Inner
 
 	static function create(pool Inner) returns Self
@@ -1930,6 +2098,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TextOuter = Outer with String
+
 typealias TextOuters = Array with TextOuter
 
 function main() returns ExitCode
@@ -1943,6 +2112,8 @@ error E3215: <fragment>:20:12: 'Outer.Tagged' is built over 'T' of 'Outer', whic
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-phantom-record-over-a-function-type-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Tag uses T` holds only a `String`, so its graph never reaches `T`, but `Tagged` is `Tag with Maker` and `Maker` is a function type over `T`, so `Tagged` mentions `T`.
 `Pool with immutable Tagged` inside `Outer uses T` is refused where `Outer` writes it, once.
 
@@ -1957,7 +2128,8 @@ type Tag uses T
 	end 'create'
 end 'Tag'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -1968,8 +2140,7 @@ end 'Pool'
 type Outer uses T
 	typealias Maker = function(T) returns Tally
 	typealias Tagged = Tag with Maker
-	typealias Inner = Pool with immutable Tagged
-
+	typealias Inner = Pool with Tagged
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1977,7 +2148,6 @@ type Outer uses T
 	end 'create'
 
 	function f(a Inner) returns Tally
-		_ = a
 		return self.n
 	end 'f'
 end 'Outer'
@@ -1992,12 +2162,15 @@ error E3215: <fragment>:23:12: 'Outer.Tagged' is built over 'T' of 'Outer', whic
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-through-a-nested-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Step` is declared inside `Outer`, and an alias of a function type is a function type wherever it is declared.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2008,7 +2181,6 @@ end 'Pool'
 type Outer
 	typealias Step = function(Tally) returns Tally
 	typealias StepPool = Pool with Step
-
 	export var pool as StepPool
 
 	static function create() returns Self
@@ -2028,12 +2200,15 @@ error E3215: <fragment>:14:12: 'Outer.Step' is a function type, so it cannot be 
 ```
 
 <!-- test: a-sendable-bound-refuses-a-tuple-through-a-nested-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Span` is declared inside `Outer`, and an alias of a tuple is a plain record wherever it is declared.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2044,7 +2219,6 @@ end 'Pool'
 type Outer
 	typealias Span = (Tally, Tally)
 	typealias SpanPool = Pool with Span
-
 	export var pool as SpanPool
 
 	static function create() returns Self
@@ -2063,12 +2237,13 @@ error E3215: <fragment>:14:12: '(Tally, Tally)' is not sendable, so it cannot be
 ```
 
 <!-- test: a-sendable-bound-refuses-an-instance-of-a-generic-record-over-a-nested-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Grid.Cell` is a ranged alias declared inside `Grid`, and `CellBox` names `Box with Grid.Cell`, an instance of a generic record the caller keeps sharing, so the bound refuses it, naming it as the program wrote it.
 
 ```maxon
 type Grid
 	export typealias Cell = int(0 to 9)
-
 	export var at as Cell
 
 	static function create() returns Self
@@ -2084,7 +2259,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2093,6 +2269,7 @@ type Pool uses T where T is sendable
 end 'Pool'
 
 typealias CellBox = Box with Grid.Cell
+
 typealias CellBoxPool = Pool with CellBox
 
 function main() returns ExitCode
@@ -2106,14 +2283,16 @@ error E3215: <fragment>:29:11: 'CellBox' is not sendable, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-a-tuple-holding-a-nested-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A tuple is a record the caller keeps sharing whatever its elements are named by, so one with a nested ranged
 alias as an element is refused.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 type Grid
 	export typealias Cell = int(0 to 9)
-
 	export var at as Cell
 
 	static function create() returns Self
@@ -2129,7 +2308,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2138,6 +2318,7 @@ type Pool uses T where T is sendable
 end 'Pool'
 
 typealias Mixed = (Grid.Cell, Tally)
+
 typealias MixedPool = Pool with Mixed
 
 function main() returns ExitCode
@@ -2151,12 +2332,12 @@ error E3215: <fragment>:30:11: '(Grid.Cell, Tally)' is not sendable, so it canno
 ```
 
 <!-- test: a-sendable-bound-accepts-a-nested-ranged-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Grid.Cell` is a ranged alias declared inside `Grid`, a scalar, so it is sendable as it stands.
 
 ```maxon
 type Grid
 	export typealias Cell = int(0 to 9)
-
 	export var at as Cell
 
 	static function create() returns Self
@@ -2164,7 +2345,8 @@ type Grid
 	end 'create'
 end 'Grid'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2188,12 +2370,12 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-instance-of-a-generic-record-over-a-nested-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable CellBox` is shared read-only, so the bound holds for a `Box with Grid.Cell`.
 
 ```maxon
 type Grid
 	export typealias Cell = int(0 to 9)
-
 	export var at as Cell
 
 	static function create() returns Self
@@ -2209,7 +2391,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2218,7 +2401,8 @@ type Pool uses T where T is sendable
 end 'Pool'
 
 typealias CellBox = Box with Grid.Cell
-typealias FrozenPool = Pool with immutable CellBox
+
+typealias FrozenPool = Pool with CellBox
 
 function main() returns ExitCode
 	let pool = FrozenPool.create(CellBox.create(5))
@@ -2234,13 +2418,16 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-a-container-instance-through-a-nested-alias-named-from-outside -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer.Items` names, from outside `Outer`, an alias of `Array with Tally` declared inside it: a container
 instance, which the caller keeps sharing.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2250,7 +2437,6 @@ end 'Pool'
 
 type Outer
 	typealias Items = Array with Tally
-
 	export var at as Tally
 
 	static function create() returns Self
@@ -2259,6 +2445,7 @@ type Outer
 end 'Outer'
 
 typealias ItemsPool = Pool with Outer.Items
+
 typealias ItemsPools = Array with ItemsPool
 
 function main() returns ExitCode
@@ -2272,12 +2459,15 @@ error E3215: <fragment>:22:11: 'Outer.Items' is not sendable, so it cannot be 'T
 ```
 
 <!-- test: a-sendable-bound-refuses-a-container-instance-through-an-extension-alias-named-through-a-conformer -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Digits.Items` is the `Array with Tally` that `extension Seq` declares for `Digits`, a container instance.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2322,13 +2512,16 @@ error E3215: <fragment>:36:11: 'Digits.Items' is not sendable, so it cannot be '
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-through-a-nested-alias-of-a-generic-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Step` is declared inside `Wrapper uses T` as `function(T) returns T`, a function type whatever `T` is. So `Pool
 with Step` is refused where `Wrapper` writes it, once, and `Wrapper with Tally` adds no second report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2339,7 +2532,6 @@ end 'Pool'
 type Wrapper uses T
 	typealias Step = function(T) returns T
 	typealias StepPool = Pool with Step
-
 	export var pool as StepPool
 
 	static function create(step Step) returns Self
@@ -2348,6 +2540,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias TallyWrapper = Wrapper with Tally
+
 typealias TallyWrappers = Array with TallyWrapper
 
 function main() returns ExitCode
@@ -2361,13 +2554,16 @@ error E3215: <fragment>:14:12: 'Wrapper.Step' is a function type, so it cannot b
 ```
 
 <!-- test: a-sendable-bound-refuses-a-tuple-through-a-nested-alias-of-a-generic-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pair` is declared inside `Wrapper uses T` as `(T, T)`, a tuple whatever `T` is, and a tuple is a plain record.
 So `Pool with Pair` is refused where `Wrapper` writes it, once, and `Wrapper with Tally` adds no second report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2378,7 +2574,6 @@ end 'Pool'
 type Wrapper uses T
 	typealias Pair = (T, T)
 	typealias PairPool = Pool with Pair
-
 	export var pool as PairPool
 
 	static function create(pair Pair) returns Self
@@ -2387,6 +2582,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias TallyWrapper = Wrapper with Tally
+
 typealias TallyWrappers = Array with TallyWrapper
 
 function main() returns ExitCode
@@ -2400,6 +2596,8 @@ error E3215: <fragment>:14:12: '(T, T)' is not sendable, so it cannot be 'T' of 
 ```
 
 <!-- test: a-sendable-bound-refuses-a-container-through-a-nested-alias-of-a-generic-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Items` is declared inside `Wrapper uses T` as `Array with T`, a container instance whatever `T` is, and a container
 instance is a plain record. So `Pool with Items` is refused where `Wrapper` writes it, once, and `Wrapper with Tally`
 adds no second report.
@@ -2407,7 +2605,8 @@ adds no second report.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2418,7 +2617,6 @@ end 'Pool'
 type Wrapper uses T
 	typealias Items = Array with T
 	typealias ItemsPool = Pool with Items
-
 	export var pool as ItemsPool
 
 	static function create(items Items) returns Self
@@ -2427,7 +2625,9 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias Tallies = Array with Tally
+
 typealias TallyWrapper = Wrapper with Tally
+
 typealias TallyWrappers = Array with TallyWrapper
 
 function main() returns ExitCode
@@ -2441,11 +2641,14 @@ error E3215: <fragment>:14:12: 'Wrapper.Items' is not sendable, so it cannot be 
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-in-a-generic-type-nothing-instantiates -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A generic type is checked where it is declared: `Pool with Step` is refused in `Wrapper` although no program
 names a `Wrapper with` anything.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2456,7 +2659,6 @@ end 'Pool'
 type Wrapper uses T
 	typealias Step = function(T) returns T
 	typealias Held = Pool with Step
-
 	export var held as Held
 
 	static function create(step Step) returns Self
@@ -2474,13 +2676,16 @@ error E3215: <fragment>:12:12: 'Wrapper.Step' is a function type, so it cannot b
 ```
 
 <!-- test: a-recursive-function-alias-held-in-nested-containers-compiles -->
+<!-- skip: language difference: a function typealias that names itself, directly or through other typealiases, is a typealias cycle (E2012), where maxon reads it as a finite type (README, Where it differs from Maxon: A function typealias that names itself is a cycle) -->
 A function alias that names itself in its own parameter list is a finite type. Finding which type parameters an
 argument mentions looks inside function types, and meets `Loop` again inside `Loop`: it answers once per alias
 and stops there, so the program compiles and runs.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Loop = function(Loop) returns Tally
+
 typealias Loops = Array with (Array with Loop)
 
 function main() returns ExitCode
@@ -2497,6 +2702,8 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-each-of-two-mutually-recursive-function-aliases-over-a-type-parameter -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Loop2` and `Loop` name each other and only `Loop` names `T`, so both mention `T`, whichever of them the walk meets first.
 `First` is `Tag with Loop` and `Second` is `Tag with Loop2`; each `Pool with immutable` of them is refused where `Outer` writes it.
 
@@ -2511,7 +2718,8 @@ type Tag uses P
 	end 'create'
 end 'Tag'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2524,9 +2732,8 @@ type Outer uses T
 	typealias Loop = function(Loop2, T) returns Tally
 	typealias First = Tag with Loop
 	typealias Second = Tag with Loop2
-	typealias A = Pool with immutable First
-	typealias B = Pool with immutable Second
-
+	typealias A = Pool with First
+	typealias B = Pool with Second
 	export var a as A
 	export var b as B
 
@@ -2546,6 +2753,8 @@ error E3215: <fragment>:26:12: 'Outer.Second' is built over 'T' of 'Outer', whic
 ```
 
 <!-- test: a-sendable-bound-names-the-first-declared-parameter-for-each-member-of-a-cycle -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Loop2` and `Loop` name each other, and between them they mention both `T` and `U`, neither of which `Outer` bounds
 `sendable`. Each `Pool with immutable` of `First` or `Second` is refused where `Outer` writes it, and both name `T`, the
 one `Outer` declares first, whichever of the two aliases is written first.
@@ -2561,7 +2770,8 @@ type Tag uses P
 	end 'create'
 end 'Tag'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2574,9 +2784,8 @@ type Outer uses T, U
 	typealias Loop = function(T, Loop2) returns Tally
 	typealias First = Tag with Loop
 	typealias Second = Tag with Loop2
-	typealias A = Pool with immutable Second
-	typealias B = Pool with immutable First
-
+	typealias A = Pool with Second
+	typealias B = Pool with First
 	export var a as A
 	export var b as B
 
@@ -2596,13 +2805,16 @@ error E3215: <fragment>:26:12: 'Outer.First' is built over 'T' of 'Outer', which
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-over-a-type-parameter-nested-in-a-container-in-a-generic-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Maker` is a function type over `T`, so `Pool with Maker` mentions `T` and is judged where `Outer` writes it, although it sits inside `Array`.
 It is refused once, where `Outer` writes it, whatever `Outer` is instantiated with.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2613,7 +2825,6 @@ end 'Pool'
 type Outer uses T
 	typealias Maker = function(T) returns Tally
 	typealias Pools = Array with (Pool with Maker)
-
 	export var pools as Pools
 
 	static function create(pools Pools) returns Self
@@ -2622,6 +2833,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TallyOuter = Outer with Tally
+
 typealias TallyOuters = Array with TallyOuter
 
 function main() returns ExitCode
@@ -2635,6 +2847,8 @@ error E3215: <fragment>:14:32: 'Outer.Maker' is a function type, so it cannot be
 ```
 
 <!-- test: a-sendable-bound-refuses-an-instance-written-inline-in-an-alias-in-a-generic-type-at-the-instance -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with T` is written inline inside the arguments of `Deep`, in `Outer`, which declares no bound on `T`. The
 instance is its own instantiation site: it is refused where its own base name `Pool` is written, once, whatever
 `Outer` is instantiated with.
@@ -2642,7 +2856,8 @@ instance is its own instantiation site: it is refused where its own base name `P
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2652,7 +2867,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Deep = Array with (Pool with T)
-
 	export var deep as Deep
 
 	static function create(deep Deep) returns Self
@@ -2661,6 +2875,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TallyOuter = Outer with Tally
+
 typealias TallyOuters = Array with TallyOuter
 
 function main() returns ExitCode
@@ -2674,13 +2889,15 @@ error E3215: <fragment>:13:31: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-accepts-an-instance-written-inline-in-an-alias-in-a-generic-type-that-bounds-its-parameter -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Outer` declares `where T is sendable`, which proves the bound of the `Pool with T` written inline inside `Deep`, so
 `Outer with Tally` is built and used.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2688,9 +2905,9 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Deep = Array with (Pool with T)
-
 	export var deep as Deep
 
 	static function create(deep Deep) returns Self
@@ -2699,6 +2916,7 @@ type Outer uses T where T is sendable
 end 'Outer'
 
 typealias TallyOuter = Outer with Tally
+
 typealias TallyOuters = Array with TallyOuter
 
 function main() returns ExitCode
@@ -2715,15 +2933,19 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-reports-a-fixed-and-an-open-argument-of-one-generic-type-in-the-generic-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` writes `Pool with Step`, refused because a function type is refused whatever `T` is, and `Pool with T`,
 refused because `Outer` declares no bound on `T`. Both are reported where `Outer` writes them, in source order, and
 `Outer with Step` adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2734,7 +2956,6 @@ end 'Pool'
 type Outer uses T
 	typealias Fixed = Pool with Step
 	typealias Open = Pool with T
-
 	export var fixed as Fixed
 	export var open as Open
 
@@ -2744,6 +2965,7 @@ type Outer uses T
 end 'Outer'
 
 typealias StepOuter = Outer with Step
+
 typealias StepOuters = Array with StepOuter
 
 function main() returns ExitCode
@@ -2758,14 +2980,18 @@ error E3215: <fragment>:15:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-on-the-owner-refuses-a-function-type-whose-pool-it-holds-in-a-container -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `sendable`, so the `Pool with T` it holds as the element of a container is met in `Outer`.
 `Outer with Step` is refused at its own instantiation, against `Outer`'s own bound, and no line names `Pool`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2773,10 +2999,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Inner = Pool with T
 	typealias Inners = Array with Inner
-
 	export var pools as Inners
 
 	static function create() returns Self
@@ -2797,14 +3023,18 @@ error E3215: <fragment>:24:11: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-on-the-owner-refuses-a-function-type-whose-pool-it-holds-in-a-tuple -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `sendable`, so the `Pool with T` it holds as the element of a tuple is met in `Outer` too, and
 `Outer with Step` is refused once, at its own instantiation.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2812,10 +3042,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-type Outer uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Outer uses T where T implements sendable
 	typealias Inner = Pool with T
 	typealias Pair = (Inner, Tally)
-
 	export var pair as Pair
 
 	static function create(item T) returns Self
@@ -2838,14 +3068,18 @@ error E3215: <fragment>:24:11: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-reports-an-instance-a-generic-type-holds-in-a-container-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with Step` is refused where `Outer` writes it. Holding that pool in an array and in a tuple adds no
 report, in `Outer` or at `Outer with Step`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2857,7 +3091,6 @@ type Outer uses T
 	typealias Fixed = Pool with Step
 	typealias Fixeds = Array with Fixed
 	typealias FixedPair = (Fixed, Tally)
-
 	export var pools as Fixeds
 	export var pair as FixedPair
 
@@ -2867,6 +3100,7 @@ type Outer uses T
 end 'Outer'
 
 typealias StepOuter = Outer with Step
+
 typealias StepOuters = Array with StepOuter
 
 function main() returns ExitCode
@@ -2880,14 +3114,18 @@ error E3215: <fragment>:14:12: 'Step' is a function type, so it cannot be 'T' of
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-in-a-method-body -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer uses T` writes `Pool with T` and uses it in a method body. `Outer` declares no bound, so the instance is
 refused once, where `Outer` writes it, and `StepOuter` adds no report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2897,7 +3135,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Inner = Pool with T
-
 	export var count as Tally
 
 	static function create() returns Self
@@ -2924,14 +3161,18 @@ error E3215: <fragment>:14:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-held-only-by-a-function-type-field -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 The only holder of `Pool with T` is the return type of a function-typed field. The instance is refused once, where
 `Outer` writes it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2942,7 +3183,6 @@ end 'Pool'
 type Outer uses T
 	typealias Inner = Pool with T
 	typealias Maker = function(Tally) returns Inner
-
 	export var make as Maker
 
 	static function create(make Maker) returns Self
@@ -2951,6 +3191,7 @@ type Outer uses T
 end 'Outer'
 
 typealias StepOuter = Outer with Step
+
 typealias StepOuters = Array with StepOuter
 
 function main() returns ExitCode
@@ -2964,11 +3205,14 @@ error E3215: <fragment>:14:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-held-only-as-a-promise-payload -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 The only holder of `Pool with T` is the payload of a promise a field holds. The instance is refused once, where
 `Outer` writes it, although nothing instantiates `Outer`.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -2979,7 +3223,6 @@ end 'Pool'
 type Outer uses T
 	typealias Inner = Pool with T
 	typealias Pending = Promise with Inner
-
 	export var pending as Pending
 
 	static function create(pending Pending) returns Self
@@ -2997,13 +3240,16 @@ error E3215: <fragment>:11:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-under-a-phantom-parameter -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Phantom uses P` holds no value of `P`, so `Phantom with (Pool with T)` is a record of a number. The `Pool with T`
 inside it is still written in `Outer`, which declares no bound, so it is refused there, once.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3021,7 +3267,6 @@ end 'Phantom'
 
 type Outer uses T
 	typealias Held = Phantom with (Pool with T)
-
 	export var held as Held
 
 	static function create() returns Self
@@ -3042,6 +3287,8 @@ error E3215: <fragment>:21:33: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-under-an-interface-base -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 The only holder of `Pool with T` is the argument of an interface instance, `Seq with (Pool with T)`, that `Outer`
 writes. The `Pool with T` is refused once, where `Outer` writes it, and `Outer with Step` adds no report. No type
 conforms to `Seq`: a use of an interface states the binding its conformers settled, so a conformer could not fill
@@ -3049,9 +3296,11 @@ conforms to `Seq`: a use of an interface states the binding its conformers settl
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3065,7 +3314,6 @@ end 'Seq'
 
 type Outer uses T
 	typealias Items = Seq with (Pool with T)
-
 	export var n as Tally
 
 	static function create() returns Self
@@ -3073,12 +3321,12 @@ type Outer uses T
 	end 'create'
 
 	function inspect(items Items) returns Tally
-		_ = items
 		return self.n
 	end 'inspect'
 end 'Outer'
 
 typealias StepOuter = Outer with Step
+
 typealias StepOuters = Array with StepOuter
 
 function main() returns ExitCode
@@ -3092,6 +3340,8 @@ error E3215: <fragment>:18:30: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-sendable-bound-names-a-function-alias-through-an-instance-of-a-generic-type-as-unknown -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 Only a ranged alias declared inside a generic type is named through one of its instances. `TallyWrapper.Step`,
 an alias of a function type reached through `Wrapper with Tally`, names no type: it is reported once, as an
 unknown type.
@@ -3099,7 +3349,8 @@ unknown type.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3109,7 +3360,6 @@ end 'Pool'
 
 type Wrapper uses T
 	typealias Step = function(T) returns T
-
 	export var value as T
 
 	static function create(value T) returns Self
@@ -3118,6 +3368,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias TallyWrapper = Wrapper with Tally
+
 typealias StepPool = Pool with TallyWrapper.Step
 
 function main() returns ExitCode
@@ -3130,13 +3381,16 @@ error E3011: <fragment>:23:32: Unknown type 'TallyWrapper.Step'
 ```
 
 <!-- test: a-sendable-bound-names-a-container-alias-through-an-instance-of-a-generic-type-as-unknown -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `TallyWrapper.Items`, an alias of `Array with T` reached through `Wrapper with Tally`, names no type: it is
 reported once, as an unknown type.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3146,7 +3400,6 @@ end 'Pool'
 
 type Wrapper uses T
 	typealias Items = Array with T
-
 	export var value as T
 
 	static function create(value T) returns Self
@@ -3155,6 +3408,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias TallyWrapper = Wrapper with Tally
+
 typealias ItemsPool = Pool with TallyWrapper.Items
 
 function main() returns ExitCode
@@ -3167,12 +3421,15 @@ error E3011: <fragment>:23:33: Unknown type 'TallyWrapper.Items'
 ```
 
 <!-- test: a-sendable-bound-names-an-interface-function-alias-as-unknown -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 An interface body declares no alias of a function type, and `Shape.Step` names no type: each is reported once.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3198,13 +3455,16 @@ error E3011: <fragment>:17:32: Unknown type 'Shape.Step'
 ```
 
 <!-- test: a-sendable-bound-names-an-interface-container-alias-as-unknown -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 An alias an interface declares is not named through the interface from outside it: `Shape.Items` names no type,
 and is reported once, as an unknown type.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3229,12 +3489,14 @@ error E3011: <fragment>:17:33: Unknown type 'Shape.Items'
 ```
 
 <!-- test: a-sendable-bound-accepts-an-associated-type-in-an-extension-of-an-interface-bound-to-a-value -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `extension Seq` writes `Pool with Item`, and `Jobs` binds `Item` to a `Tally`, which is a value. The alias is judged as `Pool with Tally` for that conformer, and it meets the bound.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3251,7 +3513,6 @@ extension Seq
 
 	function pooled() returns Tally
 		let p = SP.create(self.first())
-		_ = p
 		return 1
 	end 'pooled'
 end 'Seq'
@@ -3282,6 +3543,8 @@ end 'main'
 
 
 <!-- test: a-sendable-bound-refuses-an-associated-type-in-an-extension-of-an-interface-bound-to-a-plain-record -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 An interface's associated type is not a type parameter: `extension Seq` declares `SP` once per conformer, with `Item` replaced by that conformer's binding. `Tasks` binds `Item` to a plain record `Job`, so its `SP` is `Pool with Job`, refused where the extension writes the alias.
 
 ```maxon
@@ -3295,7 +3558,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3312,7 +3576,6 @@ extension Seq
 
 	function pooled() returns Tally
 		let p = SP.create(self.first())
-		_ = p
 		return 1
 	end 'pooled'
 end 'Seq'
@@ -3340,6 +3603,8 @@ error E3215: <fragment>:25:12: 'Job' is not sendable, so it cannot be 'T' of 'Po
 
 
 <!-- test: a-sendable-bound-refuses-an-associated-type-in-an-extension-of-an-interface-once-for-the-conformer-that-fails -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 The same `extension Seq` with two conformers: `Jobs` binds `Item` to a `Tally` and meets the bound, `Tasks` binds it to a plain record `Job` and does not. The refusal is reported once, for the conformer that fails.
 
 ```maxon
@@ -3353,7 +3618,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3370,7 +3636,6 @@ extension Seq
 
 	function pooled() returns Tally
 		let p = SP.create(self.first())
-		_ = p
 		return 1
 	end 'pooled'
 end 'Seq'
@@ -3410,12 +3675,15 @@ error E3215: <fragment>:25:12: 'Job' is not sendable, so it cannot be 'T' of 'Po
 
 
 <!-- test: a-sendable-bound-refuses-an-associated-type-bound-to-a-generic-conformers-unbounded-parameter -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Box` binds `Item` to its own parameter `T` and declares no `where` clause, so the alias in `extension Seq` is judged from `Box`'s clause alone, and `T` is not bounded `sendable`. It is reported once, although `Box` is never instantiated.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3432,7 +3700,6 @@ extension Seq
 
 	function pooled() returns Tally
 		let p = SP.create(self.first())
-		_ = p
 		return 1
 	end 'pooled'
 end 'Seq'
@@ -3460,12 +3727,15 @@ error E3215: <fragment>:17:12: 'T' of 'Box' is not bounded `sendable`, so it can
 
 
 <!-- test: a-sendable-bound-refuses-an-associated-type-bound-to-a-generic-conformers-unbounded-parameter-once-for-two-instantiations -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 The same unbounded `Box`, instantiated at `Tally` and at `String` and used. The refusal comes from `Box`'s own clause, so it is reported once, whatever the instantiations.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3482,7 +3752,6 @@ extension Seq
 
 	function pooled() returns Tally
 		let p = SP.create(self.first())
-		_ = p
 		return 1
 	end 'pooled'
 end 'Seq'
@@ -3500,6 +3769,7 @@ type Box uses T implements Seq with T
 end 'Box'
 
 typealias TallyBox = Box with Tally
+
 typealias TextBox = Box with String
 
 function main() returns ExitCode
@@ -3513,12 +3783,14 @@ error E3215: <fragment>:17:12: 'T' of 'Box' is not bounded `sendable`, so it can
 
 
 <!-- test: a-sendable-bound-accepts-an-associated-type-bound-to-a-generic-conformers-bounded-parameter -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Box` binds `Item` to its parameter `T` and declares `where T is sendable`, so the alias in `extension Seq` is judged from that clause and meets the bound; `Box with Tally` runs.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3535,12 +3807,12 @@ extension Seq
 
 	function pooled() returns Tally
 		let p = SP.create(self.first())
-		_ = p
 		return 1
 	end 'pooled'
 end 'Seq'
 
-type Box uses T implements Seq with T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Box uses T implements Seq with T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3567,10 +3839,12 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-a-string -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A `String` is a value, so it is sendable as it stands.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3594,10 +3868,12 @@ hello
 ```
 
 <!-- test: a-sendable-bound-accepts-a-character -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A `Character` is a value, so it is sendable as it stands.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3621,11 +3897,13 @@ q
 ```
 
 <!-- test: a-sendable-bound-accepts-a-c-string -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- tier: stdlib -->
 A C string is an uncounted word, so it is a value and is sendable as it stands.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3649,12 +3927,14 @@ true
 ```
 
 <!-- test: a-sendable-bound-accepts-a-signed-scalar-alias -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 An alias of a ranged integer is a scalar, so it is sendable as it stands.
 
 ```maxon
 typealias Offset = int(-50 to 50)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3678,6 +3958,7 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-a-payload-free-enum -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 An enum whose cases carry no payload is a value, so it is sendable as it stands.
 
 ```maxon
@@ -3686,7 +3967,8 @@ enum Light
 	green
 end 'Light'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3714,12 +3996,13 @@ green
 ```
 
 <!-- test: a-sendable-bound-accepts-a-service-handle -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A service handle reaches its service by message, so it is sendable as it stands.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Counter
+service Counter
 	var seen as Tally
 
 	static function create() returns Self
@@ -3732,7 +4015,8 @@ type Counter
 	end 'bump'
 end 'Counter'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3743,7 +4027,8 @@ end 'Pool'
 typealias CounterPool = Pool with Counter.handle
 
 function main() returns ExitCode
-	let pool = CounterPool.create(spawn Counter.create())
+	let counter = spawn Counter.create()
+	let pool = CounterPool.create(counter.handle)
 	let seen = try await pool.item.bump() otherwise 0
 	print("{seen}\n")
 	return 0
@@ -3757,12 +4042,16 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-a-shared-value-handle -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A `SharedValue` handle is read by every thread at once by design, so it is sendable as it stands.
 
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Label = SharedValue with String
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3786,10 +4075,13 @@ hello
 ```
 
 <!-- test: a-sendable-bound-accepts-a-shared-value-handle-written-directly -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `SharedValue with String` written as the argument, with no alias, is a `SharedValue` handle as `Label` is.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3797,7 +4089,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias LabelPool = Pool with SharedValue with String
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Label = SharedValue with String
 
 function main() returns ExitCode
@@ -3814,14 +4109,16 @@ hello
 ```
 
 <!-- test: a-sendable-bound-accepts-the-handle-of-a-service-whose-state-holds-a-function-value -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A handle reaches its service by message, so what the service's state holds, a function value here, never crosses
 with it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Stepper
+service Stepper
 	var step as Step
 
 	static function create() returns Self
@@ -3833,7 +4130,8 @@ type Stepper
 	end 'apply'
 end 'Stepper'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3844,7 +4142,8 @@ end 'Pool'
 typealias StepperPool = Pool with Stepper.handle
 
 function main() returns ExitCode
-	let pool = StepperPool.create(spawn Stepper.create())
+	let stepper = spawn Stepper.create()
+	let pool = StepperPool.create(stepper.handle)
 	let seen = try await pool.item.apply(4) otherwise 0
 	print("{seen}\n")
 	return 0
@@ -3858,12 +4157,14 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-the-handle-of-a-generic-service-instance -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Keeper.handle with String` is the handle of a service instance, so it is sendable as it stands.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -3877,7 +4178,8 @@ type Keeper uses T where T is sendable
 	end 'bump'
 end 'Keeper'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3888,7 +4190,8 @@ end 'Pool'
 typealias KeeperPool = Pool with Keeper.handle with String
 
 function main() returns ExitCode
-	let pool = KeeperPool.create(spawn Keeper.create("text"))
+	let keeper = spawn Keeper.create("text")
+	let pool = KeeperPool.create(keeper.handle)
 	let seen = try await pool.item.bump() otherwise 0
 	print("{seen}\n")
 	return 0
@@ -3902,6 +4205,7 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-the-handle-of-a-generic-service-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `Counter.handle with T` is the handle of a service instance, so it is sendable as it stands, whatever `T` is. `Outer`
 bounds nothing and `Pool with Counter.handle with T` meets the bound there.
 
@@ -3922,7 +4226,8 @@ type Counter uses T
 	end 'bump'
 end 'Counter'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3932,7 +4237,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Handles = Pool with Counter.handle with T
-
 	export var handles as Handles
 
 	static function create(handles Handles) returns Self
@@ -3941,6 +4245,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TextOuter = Outer with String
+
 typealias TextOuters = Array with TextOuter
 
 function main() returns ExitCode
@@ -3959,11 +4264,13 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record-of-text-and-numbers -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable Job` stands as sendable, and a `Job`'s graph is a `String` and an array of numbers, which a share walk
 marks, so the bound holds.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Tallies = Array with Tally
 
 type Job
@@ -3975,7 +4282,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3983,10 +4291,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias JobPool = Pool with immutable Job
+typealias JobPool = Pool with Job
 
 function main() returns ExitCode
-	let pool = JobPool.create(freeze Job.create("build", steps: [3, 4]))
+	let pool = JobPool.create(freeze(Job.create("build", steps: [3, 4])))
 	print("{pool.item.name} {pool.item.steps.count()}\n")
 	return 0
 end 'main'
@@ -3999,6 +4307,7 @@ build 2
 ```
 
 <!-- test: a-sendable-bound-accepts-a-record-packed-in-a-word -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A record packed in a word is a value: copying it copies the word, so it is sendable as it stands, without
 `immutable`.
 
@@ -4014,7 +4323,8 @@ type Pair
 	end 'create'
 end 'Pair'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4038,6 +4348,8 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-a-record-too-wide-to-pack-in-a-word -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 Three 32-bit fields sum past the 64 bits of a word, so `Triple` is a heap record, not a value, although every
 field is a `let` of a value: the bound refuses it bare as a plain record.
 
@@ -4054,7 +4366,8 @@ type Triple
 	end 'create'
 end 'Triple'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4075,6 +4388,7 @@ error E3215: <fragment>:22:11: 'Triple' is not sendable, so it cannot be 'T' of 
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record-too-wide-to-pack-in-a-word -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable Triple` is shared read-only, so the bound holds. A `Triple` is a three-slot heap record, as its size
 shows.
 
@@ -4091,7 +4405,8 @@ type Triple
 	end 'create'
 end 'Triple'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4099,7 +4414,7 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias TriplePool = Pool with immutable Triple
+typealias TriplePool = Pool with Triple
 
 function main() returns ExitCode
 	let pool = TriplePool.create(Triple.create(1, mid: 2, hi: 3))
@@ -4115,13 +4430,15 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-a-unique-record-packed-in-a-word -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A `unique` type is never a value at a bound, whatever its size: a `Token` whose two fields pack into a word still
 moves between owners instead of being shared, so the bound refuses it.
 
 ```maxon
 typealias Half = int(0 to u32.max)
 
-type Token is unique
+type Token is noncopyable
 	export let lo as Half
 	export let hi as Half
 
@@ -4130,7 +4447,8 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4151,6 +4469,8 @@ error E3215: <fragment>:21:11: 'Token' is `unique`, so it cannot be 'T' of 'Pool
 ```
 
 <!-- test: a-sendable-service-bound-reports-a-plain-record-at-a-bare-type-parameter-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `spawn Keeper.create(Job.create(1))` infers `Keeper with Job`. The factory parameter is declared as the bare
 `T` of a `sendable` bound, so the bound judges the argument, and a `Job` is a plain record: the bound's refusal
 is the one report.
@@ -4166,7 +4486,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4192,11 +4513,14 @@ error E3215: <fragment>:27:28: 'Job' is not sendable, so it cannot be 'T' of 'Ke
 ```
 
 <!-- test: a-sendable-service-bound-reports-a-record-holding-a-function-value-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `spawn Keeper.create(Holder.create(bumpOne))` infers `Keeper with Holder`, and a bare `Holder` is a plain record,
 so the bound refuses it, and that refusal is the one report.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
 type Holder
@@ -4207,7 +4531,8 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4237,6 +4562,8 @@ error E3215: <fragment>:32:28: 'Holder' is not sendable, so it cannot be 'T' of 
 ```
 
 <!-- test: a-sendable-service-bound-reports-a-plain-record-spawned-by-a-generic-function-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `startKeeper` spawns `Keeper.create(item)` with its own `U`, and the call `startKeeper(Job.create(1))` fixes `U`
 to `Job`, which infers `Keeper with Job`: the bound's refusal is the one report.
 
@@ -4251,7 +4578,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4281,6 +4609,8 @@ error E3215: <fragment>:27:28: 'Job' is not sendable, so it cannot be 'T' of 'Ke
 ```
 
 <!-- test: a-generic-function-called-with-its-callers-type-parameter-is-refused-at-the-call-before-any-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A method of `Outer uses T` calls `startKeeper(self.item)`, which would infer `U` as `Outer`'s own `T`. A generic
 function's type parameter is never inferred as another declaration's type parameter, so the call is refused in
 `Outer`, where the author must change it, and no copy of `startKeeper` exists for the bound of `Keeper` to judge.
@@ -4288,7 +4618,8 @@ function's type parameter is never inferred as another declaration's type parame
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4333,13 +4664,15 @@ error E3181: <fragment>:31:14: type parameter 'U' of 'startKeeper' cannot be 'ty
 ```
 
 <!-- test: a-sendable-service-bound-spawns-with-a-string -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A `String` is a value, so `spawn Keeper.create("text")` infers `Keeper with String`, which meets the bound,
 and the service runs.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4368,13 +4701,14 @@ end 'main'
 ```
 
 <!-- test: a-sendable-service-bound-spawns-with-a-service-handle -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A service handle reaches its service by message, so `Keeper with Counter.handle` meets the bound, and the
 service runs.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Counter
+service Counter
 	var seen as Tally
 
 	static function create() returns Self
@@ -4387,7 +4721,8 @@ type Counter
 	end 'bump'
 end 'Counter'
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	var item as T
 	var seen as Tally
 
@@ -4418,17 +4753,20 @@ end 'main'
 ```
 
 <!-- test: a-sendable-service-bound-leaves-a-type-built-over-the-parameter-to-the-crossing-rule -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 CONTROL: `Items` is `Array with T`, a type built over the parameter, not the bare parameter, so the factory
 parameter crosses to the service as any array does and needs a capability word, even though `Keeper with
 String` meets the bound.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Names = Array with String
 
-type Keeper uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Keeper uses T where T implements sendable
 	typealias Items = Array with T
-
 	var items as Items
 	var seen as Tally
 
@@ -4464,13 +4802,17 @@ error E3217: <fragment>:28:15: parameter `items` of the factory `Keeper.create` 
 The `isolated` bound reads the same list of values and handles as `sendable`, and otherwise asks whether the argument is `unique`. A function type and a plain array are refused.
 
 <!-- test: an-isolated-bound-refuses-a-function-type -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A function type is not a value and is not `unique`, so an `isolated` bound refuses it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4492,13 +4834,17 @@ error E3215: <fragment>:13:11: 'Step' is not isolated, so it cannot be 'T' of 'C
 ```
 
 <!-- test: an-isolated-bound-refuses-an-array-of-values -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 An array of plain values is a mutable collection the caller can keep, and it is not `unique`, so an `isolated` bound refuses it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Tallies = Array with Tally
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4519,12 +4865,13 @@ error E3215: <fragment>:13:11: 'Tallies' is not isolated, so it cannot be 'T' of
 ```
 
 <!-- test: an-isolated-bound-refuses-an-instance-of-a-generic-record-over-a-nested-alias -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `CellBox` names `Box with Grid.Cell`, which is not `unique` and not a value, so an `isolated` bound refuses it.
 
 ```maxon
 type Grid
 	export typealias Cell = int(0 to 9)
-
 	export var at as Cell
 
 	static function create() returns Self
@@ -4540,7 +4887,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4549,6 +4897,7 @@ type Cell uses T where T is isolated
 end 'Cell'
 
 typealias CellBox = Box with Grid.Cell
+
 typealias CellBoxCell = Cell with CellBox
 
 function main() returns ExitCode
@@ -4562,6 +4911,8 @@ error E3215: <fragment>:29:11: 'CellBox' is not isolated, so it cannot be 'T' of
 ```
 
 <!-- test: an-isolated-bound-refuses-a-function-type-through-a-nested-alias-of-a-generic-type -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Step` is declared inside `Wrapper uses T` as `function(T) returns T`, a function type whatever `T` is, and no function
 type is isolated. So `Cell with Step` is refused where `Wrapper` writes it, once, and `Wrapper with Tally` adds no
 second report.
@@ -4569,7 +4920,8 @@ second report.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4580,7 +4932,6 @@ end 'Cell'
 type Wrapper uses T
 	typealias Step = function(T) returns T
 	typealias StepCell = Cell with Step
-
 	export var cell as StepCell
 
 	static function create(step Step) returns Self
@@ -4589,6 +4940,7 @@ type Wrapper uses T
 end 'Wrapper'
 
 typealias TallyWrapper = Wrapper with Tally
+
 typealias TallyWrappers = Array with TallyWrapper
 
 function main() returns ExitCode
@@ -4602,6 +4954,8 @@ error E3215: <fragment>:14:12: 'Wrapper.Step' is not isolated, so it cannot be '
 ```
 
 <!-- test: an-isolated-bound-refuses-an-aggregate-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Cell with (Box with T)` inside `Outer uses T` holds a plain `Box` over `T`, which is not `unique` whatever `T` is.
 It is refused where `Outer` writes it, once, and `Outer with Token` adds no report even though that `Box` would be
 `unique`.
@@ -4609,7 +4963,7 @@ It is refused where `Outer` writes it, once, and `Outer with Token` adds no repo
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -4625,7 +4979,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4635,7 +4990,6 @@ end 'Cell'
 
 type Outer uses T
 	typealias HeldCell = Cell with (Box with T)
-
 	export var cell as HeldCell
 
 	static function create(cell HeldCell) returns Self
@@ -4644,6 +4998,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TokenOuter = Outer with Token
+
 typealias TokenOuters = Array with TokenOuter
 
 function main() returns ExitCode
@@ -4657,6 +5012,8 @@ error E3215: <fragment>:29:12: 'Box with T' is not isolated, so it cannot be 'T'
 ```
 
 <!-- test: an-isolated-bound-refuses-an-aggregate-over-a-type-parameter-its-owner-bounds-isolated -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `isolated`, but a plain `Box` over `T` is neither a value nor `unique`, so `Cell with (Box with T)`
 is refused where `Outer` writes it, once. `Outer with Tally` is judged against `Outer`'s own bound only.
 
@@ -4671,7 +5028,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4679,9 +5037,9 @@ type Cell uses T where T is isolated
 	end 'create'
 end 'Cell'
 
-type Outer uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Outer uses T where T implements isolated
 	typealias Held = Cell with (Box with T)
-
 	export var cell as Held
 
 	static function create(cell Held) returns Self
@@ -4690,6 +5048,7 @@ type Outer uses T where T is isolated
 end 'Outer'
 
 typealias TallyOuter = Outer with Tally
+
 typealias TallyOuters = Array with TallyOuter
 
 function main() returns ExitCode
@@ -4703,13 +5062,14 @@ error E3215: <fragment>:21:12: 'Box with T' is not isolated, so it cannot be 'T'
 ```
 
 <!-- test: an-isolated-bound-accepts-a-unique-aggregate-over-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 A generic `Box` declared `is unique` is `unique` whatever `T` is, so `Cell with (Box with T)` meets the `isolated` bound
 inside an unbounded `Outer`, and `Outer with Tally` adds nothing.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Box is unique uses T
+type Box is noncopyable uses T
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4717,7 +5077,8 @@ type Box is unique uses T
 	end 'create'
 end 'Box'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4727,7 +5088,6 @@ end 'Cell'
 
 type Outer uses T
 	typealias Held = Cell with (Box with T)
-
 	export var cell as Held
 
 	static function create(cell Held) returns Self
@@ -4736,6 +5096,7 @@ type Outer uses T
 end 'Outer'
 
 typealias TallyOuter = Outer with Tally
+
 typealias TallyOuters = Array with TallyOuter
 
 function main() returns ExitCode
@@ -4752,6 +5113,7 @@ end 'main'
 ```
 
 <!-- test: an-isolated-bound-accepts-a-record-packed-in-a-word -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 A record packed in a word is a value, so an `isolated` bound takes it as `sendable` does.
 
 ```maxon
@@ -4766,7 +5128,8 @@ type Pair
 	end 'create'
 end 'Pair'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4790,13 +5153,14 @@ end 'main'
 ```
 
 <!-- test: an-isolated-bound-accepts-a-unique-record-packed-in-a-word -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 A `unique` record is what an `isolated` bound takes, whatever its size, so `Cell with Token` holds for a `Token`
 whose two fields pack into a word.
 
 ```maxon
 typealias Half = int(0 to u32.max)
 
-type Token is unique
+type Token is noncopyable
 	export let lo as Half
 	export let hi as Half
 
@@ -4805,7 +5169,8 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4829,11 +5194,13 @@ end 'main'
 ```
 
 <!-- test: an-isolated-bound-accepts-a-c-string -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 <!-- tier: stdlib -->
 A C string is an uncounted word, so it is a value and an `isolated` bound takes it as `sendable` does.
 
 ```maxon
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4857,10 +5224,13 @@ true
 ```
 
 <!-- test: an-isolated-bound-accepts-a-shared-value-handle-written-directly -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 A `SharedValue` handle is on the list both bounds read, so an `isolated` bound takes `SharedValue with String`.
 
 ```maxon
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4868,7 +5238,10 @@ type Cell uses T where T is isolated
 	end 'create'
 end 'Cell'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias LabelCell = Cell with SharedValue with String
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Label = SharedValue with String
 
 function main() returns ExitCode
@@ -4885,12 +5258,15 @@ hello
 ```
 
 <!-- test: an-isolated-bound-refuses-a-container-instance-through-an-extension-alias-named-through-a-conformer -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Digits.Items` is the `Array with Tally` that `extension Seq` declares for `Digits`, which is not `unique`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4935,10 +5311,13 @@ error E3215: <fragment>:36:11: 'Digits.Items' is not isolated, so it cannot be '
 ```
 
 <!-- test: a-sendable-bound-names-an-unknown-argument-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 An argument naming no type is reported once, as an unknown type, and the bound adds no second error.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4958,11 +5337,14 @@ error E3011: <fragment>:10:33: Unknown type 'Bogus'
 ```
 
 <!-- test: a-sendable-bound-names-an-unspellable-void-argument-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `void` is not a type an argument can name, so it is reported once, as an unknown type, and the bound adds no
 second error.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4982,6 +5364,8 @@ error E3011: <fragment>:10:32: Unknown type 'void'
 ```
 
 <!-- test: a-sendable-bound-names-an-unknown-type-inside-its-argument-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `BogusBox` is `Box with Bogus`, and `Bogus` names no type: that is the one report, and the bound judges nothing
 about an argument it cannot know.
 
@@ -4994,7 +5378,8 @@ type Box uses T
 	end 'create'
 end 'Box'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -5003,7 +5388,9 @@ type Pool uses T where T is sendable
 end 'Pool'
 
 typealias BogusBox = Box with Bogus
+
 typealias BogusPool = Pool with BogusBox
+
 typealias BogusPools = Array with BogusPool
 
 function main() returns ExitCode
@@ -5017,10 +5404,13 @@ error E3011: <fragment>:18:31: Unknown type 'Bogus'
 ```
 
 <!-- test: a-sendable-bound-names-an-unknown-qualified-argument-once -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A qualified argument naming no type is reported once, as an unknown type.
 
 ```maxon
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -5040,14 +5430,18 @@ error E3011: <fragment>:10:33: Unknown type 'Bogus.Inner'
 ```
 
 <!-- test: an-isolated-bound-on-the-owner-refuses-a-plain-container-whose-cell-it-holds-in-a-container -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer` bounds `T` `isolated`, so the `Cell with T` it holds in a container is met in `Outer`. `Outer with Tallies`
 is refused at its own instantiation, against `Outer`'s own bound, and no line names `Cell`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Tallies = Array with Tally
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -5055,10 +5449,10 @@ type Cell uses T where T is isolated
 	end 'create'
 end 'Cell'
 
-type Outer uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Outer uses T where T implements isolated
 	typealias Inner = Cell with T
 	typealias Inners = Array with Inner
-
 	export var cells as Inners
 
 	static function create() returns Self

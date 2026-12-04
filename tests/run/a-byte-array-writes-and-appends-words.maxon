@@ -1,0 +1,106 @@
+// writeWord64, writeWord32 and writeWord16 of a ByteArray write a word over the bytes from the offset on, its least
+// significant byte at the offset, on every target, and appendWord64, appendWord32 and appendWord16 add its bytes in that
+// order after the last; a big-endian word is the word byteSwapped. Each is held, at every offset of a small array, to a
+// loop that writes the bytes one at a time, and a write past the end fails, handled.
+//> writes 25 right 0 wrong
+//> appends 33 right 0 wrong
+//> big-endian 0102030405060708 01020304 0102
+//> past the end: 3 failed, the array kept 12 bytes
+
+// byteLoop writes the width low bytes of word over those of bytes from at on, the least significant first.
+function byteLoop(mutates bytes ByteArray, at Count, word Word64, width Count)
+	var w = word
+	for k in 0 upto width 'bytes'
+		try bytes.set(try at + k otherwise 0, value: (w and 255) as Byte) otherwise panic("a byte past the end")
+		w = w shr 8
+	end 'bytes'
+end 'byteLoop'
+
+function filled(count Count) returns ByteArray
+	var bytes = ByteArray.create(count)
+	for i in 0 upto count 'fill'
+		try bytes.set(i, value: ((i * 37 + 11) and 255) as Byte) otherwise panic("fill")
+	end 'fill'
+	return bytes
+end 'filled'
+
+function same(a ByteArray, b ByteArray) returns bool
+	if a.count() != b.count() then return false
+	for i in 0 upto a.count() 'each'
+		if a.get(i) != b.get(i) then return false
+	end 'each'
+	return true
+end 'same'
+
+function hex(bytes ByteArray) returns String
+	var out = ""
+	let digits = "0123456789abcdef"
+	for b in bytes 'each'
+		out = "{out}{digits.sliceBytes((b shr 4) as Count, endPos: ((b shr 4) as Count) + 1)}{digits.sliceBytes((b and 15) as Count, endPos: ((b and 15) as Count) + 1)}"
+	end 'each'
+	return out
+end 'hex'
+
+function main() returns ExitCode
+	let word = 0x8877665544332211 as Word64
+	let word32 = 0x44332211 as Word32
+	let word16 = 0x2211 as Word16
+	var right = 0 as Count
+	var wrong = 0 as Count
+	for width in [8, 4, 2] 'widths'
+		for at in 0 to 12 - width 'offsets'
+			var written = filled(12)
+			var expected = filled(12)
+			if width == 8 then try written.writeWord64(at, value: word) otherwise panic("inside")
+			if width == 4 then try written.writeWord32(at, value: word32) otherwise panic("inside")
+			if width == 2 then try written.writeWord16(at, value: word16) otherwise panic("inside")
+			byteLoop(expected, at: at, word: word, width: width)
+			if same(written, b: expected) 'same'
+				right = try right + 1 otherwise 0
+			end 'same' else 'differs'
+				wrong = try wrong + 1 otherwise 0
+			end 'differs'
+		end 'offsets'
+	end 'widths'
+	print("writes {right} right {wrong} wrong\n")
+	var appends = 0 as Count
+	var appendWrong = 0 as Count
+	for start in 0 upto 11 'starts'
+		var appended = filled(start)
+		var expected = filled(start)
+		appended.appendWord64(word)
+		appended.appendWord32(word32)
+		appended.appendWord16(word16)
+		var tail = ByteArray.create(14)
+		byteLoop(tail, at: 0, word: word, width: 8)
+		byteLoop(tail, at: 8, word: word, width: 4)
+		byteLoop(tail, at: 12, word: word, width: 2)
+		expected.append(tail)
+		if same(appended, b: expected) 'same'
+			appends = try appends + 3 otherwise 0
+		end 'same' else 'differs'
+			appendWrong = try appendWrong + 1 otherwise 0
+		end 'differs'
+	end 'starts'
+	print("appends {appends} right {appendWrong} wrong\n")
+	var big = ByteArray.create(0)
+	big.appendWord64((0x0102030405060708 as Word64).byteSwapped())
+	var big32 = ByteArray.create(4)
+	try big32.writeWord32(0, value: (0x01020304 as Word32).byteSwapped()) otherwise panic("inside")
+	var big16 = ByteArray.create(0)
+	big16.appendWord16((0x0102 as Word16).byteSwapped())
+	print("big-endian {hex(big)} {hex(big32)} {hex(big16)}\n")
+	var short = filled(12)
+	var failed = 0 as Count
+	try short.writeWord64(5, value: word) otherwise 'w64'
+		failed = failed + 1
+	end 'w64'
+	try short.writeWord32(9, value: word32) otherwise 'w32'
+		failed = failed + 1
+	end 'w32'
+	try short.writeWord16(11, value: word16) otherwise 'w16'
+		failed = failed + 1
+	end 'w16'
+	print("past the end: {failed} failed, the array kept {short.count()} bytes\n")
+	return 0
+end 'main'

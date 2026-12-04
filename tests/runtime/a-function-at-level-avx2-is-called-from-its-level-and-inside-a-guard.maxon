@@ -1,0 +1,69 @@
+// The calls of a function at level avx2 that are accepted: from a function at level avx2, and anywhere in the then-branch
+// of an `if` on __Builtins.cpuHasAvx2() written as the condition itself, a nested block and a loop of it among them; and the
+// baseline's functions are called from it as from anywhere. Both ways give the same turn, so the output is the same on a
+// processor with AVX2 and one without.
+//> ok
+
+typealias Word = bits(64)
+
+function wide(x Word) returns Word
+	__Raw.avx2Level()
+	return (x shl 7) or (x shr 57)
+end 'wide'
+
+// widest is at the level itself, so it calls wide, and the baseline's function below it.
+function widest(x Word) returns Word
+	__Raw.avx2Level()
+	return wide(plain(x))
+end 'widest'
+
+function plain(x Word) returns Word
+	return x + (1 as Word)
+end 'plain'
+
+function plainTurn(x Word) returns Word
+	return (x shl 7) or (x shr 57)
+end 'plainTurn'
+
+function turnOnce(x Word) returns Word
+	if __Builtins.cpuHasAvx2() 'avx2'
+		return wide(x)
+	end 'avx2'
+	return plainTurn(x)
+end 'turnOnce'
+
+function turnNested(x Word) returns Word
+	var turned = x
+	if __Builtins.cpuHasAvx2() 'avx2'
+		for _ in 0 upto 3 'turns'
+			if turned != 0 'some'
+				turned = wide(turned)
+			end 'some'
+		end 'turns'
+		return turned
+	end 'avx2'
+	for _ in 0 upto 3 'plainTurns'
+		if turned != 0 'someTurn'
+			turned = plainTurn(turned)
+		end 'someTurn'
+	end 'plainTurns'
+	return turned
+end 'turnNested'
+
+function turnWidest(x Word) returns Word
+	if __Builtins.cpuHasAvx2() 'avx2'
+		return widest(x)
+	end 'avx2'
+	return plainTurn(plain(x))
+end 'turnWidest'
+
+function main() returns ExitCode
+	let x = 0x123456789ABCDEF0 as Word
+	let same = turnOnce(x) == plainTurn(x) and turnNested(x) == plainTurn(plainTurn(plainTurn(x))) and turnWidest(x) == plainTurn(plain(x))
+	if same 'same'
+		print("ok\n")
+	end 'same' else 'differs'
+		print("wrong\n")
+	end 'differs'
+	return 0
+end 'main'

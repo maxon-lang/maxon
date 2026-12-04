@@ -1,0 +1,145 @@
+// The in-place forms of both AEADs, sealInPlace and openInPlace, on a range of a buffer: RFC 8439's vector of
+// ChaCha20-Poly1305 (section 2.8.2) and the GCM specification's test case 4 of AES-128-GCM, sealed where they lie at the
+// buffer's start, at its end and in its middle, give the vector's bytes there and leave every other byte alone, and open
+// back to the plaintext; an empty range seals to the tag of an empty message; a tag changed in its last byte throws
+// authenticationFailed and leaves the range it decrypted zero and the bytes around it as they were; and the refusals found
+// before a byte is written, a range shorter than a tag and a nonce of 11 bytes, throw their errors and leave the buffer byte
+// for byte as it was (a range outside the buffer is the caller's obligation, which ends the program). Interpreted too: there AES-GCM
+// is the bitsliced cipher and ChaCha20 the portable rounds, natively the processor's instructions where it has them.
+//> chacha20-poly1305: 0 wrong
+//> aes-128-gcm: 0 wrong
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		var digit = try (symbol - 0x30) as Byte otherwise panic("out of range")
+		if symbol >= 0x61 then digit = symbol - 0x57
+		if isHigh 'first'
+			high = digit
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function filler(seed Byte, count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for index in 0 upto count 'eachByte'
+		bytes.push((try ((index * 37) mod 256) as Byte otherwise panic("out of range")) xor seed)
+	end 'eachByte'
+	return bytes
+end 'filler'
+
+function part(bytes ByteArray, start Count, endIndex Count) returns ByteArray
+	return try bytes.slice(start, endIndex: endIndex).toArray() otherwise panic("the slice lies inside the array")
+end 'part'
+
+// Case is one vector: a cipher's key, nonce, additional data, plaintext and the sealed bytes, ciphertext then tag.
+type Case
+	let key as ByteArray
+	let nonce as ByteArray
+	let additional as ByteArray
+	let plain as ByteArray
+	let sealed as ByteArray
+
+	static function of(key ByteArray, nonce ByteArray, additional ByteArray, plain ByteArray, sealed ByteArray) returns Case
+		return Self{key: key.clone(), nonce: nonce.clone(), additional: additional.clone(), plain: plain.clone(), sealed: sealed.clone()}
+	end 'of'
+end 'Case'
+
+// placed is the buffer with the bytes after a prefix of before bytes, room for a tag after them, and after more bytes.
+function placed(bytes ByteArray, before Count, after Count) returns ByteArray
+	var buffer = filler(0x5A, count: before)
+	buffer.append(bytes.clone())
+	buffer.append(ByteArray.create(16))
+	buffer.append(filler(0xA5, count: after))
+	return buffer
+end 'placed'
+
+// wrongOf counts what an AEAD's in-place forms get wrong on the case, the vector at the start, the end and the middle of a
+// buffer, the empty range, and the refusals.
+function wrongOf(cipher Aead, c Case) returns Count
+	var wrong = 0 as Count
+	let length = c.plain.count()
+	wrong = try wrong + placedWrong(cipher, c: c, before: 0, after: 0) + placedWrong(cipher, c: c, before: 5, after: 0) + placedWrong(cipher, c: c, before: 3, after: 7) otherwise panic("out of range")
+	var empty = filler(0x11, count: 22)
+	try cipher.sealInPlace(empty, from: 4, until: 4, nonce: c.nonce, additionalData: c.additional) otherwise panic("sealed")
+	let emptyTag = try cipher.seal(c.nonce, plaintext: ByteArray.create(0), additionalData: c.additional) otherwise panic("sealed")
+	if not part(empty, start: 4, endIndex: 20).equals(emptyTag) or not part(empty, start: 20, endIndex: 22).equals(part(filler(0x11, count: 22), start: 20, endIndex: 22)) then wrong = try wrong + 1 otherwise panic("out of range")
+	try cipher.openInPlace(empty, from: 4, until: 20, nonce: c.nonce, additionalData: c.additional) otherwise panic("opened")
+	var forged = placed(c.sealed, before: 2, after: 3)
+	let last = 2 + c.sealed.count() - 1
+	try forged.set(last, value: (try forged.get(last) otherwise panic("in range")) xor 1) otherwise panic("in range")
+	wrong = try wrong + forgedZeroed(cipher, buffer: forged, from: 2, until: 2 + c.sealed.count(), nonce: c.nonce, additional: c.additional) otherwise panic("out of range")
+	wrong = try wrong + refusedUnchanged(cipher, buffer: filler(3, count: 40), from: 10, until: 25, opening: true, nonce: c.nonce, additional: c.additional, expected: AeadError.authenticationFailed) otherwise panic("out of range")
+	wrong = try wrong + refusedUnchanged(cipher, buffer: placed(c.plain, before: 0, after: 0), from: 0, until: length, opening: false, nonce: part(c.nonce, start: 0, endIndex: 11), additional: c.additional, expected: AeadError.invalidNonceLength) otherwise panic("out of range")
+	return wrong
+end 'wrongOf'
+
+// placedWrong counts what the in-place forms get wrong on the case's vector placed after before bytes, with after bytes past
+// the tag's room: the sealed bytes, the bytes around them, and the plaintext opened back.
+function placedWrong(cipher Aead, c Case, before Count, after Count) returns Count
+	var wrong = 0 as Count
+	var buffer = placed(c.plain, before: before, after: after)
+	let given = buffer.clone()
+	let until = try before + c.plain.count() otherwise panic("out of range")
+	try cipher.sealInPlace(buffer, from: before, until: until, nonce: c.nonce, additionalData: c.additional) otherwise panic("sealed")
+	if buffer.count() != given.count() or not part(buffer, start: before, endIndex: try until + 16 otherwise panic("out of range")).equals(c.sealed) then wrong = wrong + 1
+	if not part(buffer, start: 0, endIndex: before).equals(part(given, start: 0, endIndex: before)) then wrong = wrong + 1
+	if not part(buffer, start: try until + 16 otherwise panic("out of range"), endIndex: buffer.count()).equals(part(given, start: try until + 16 otherwise panic("out of range"), endIndex: given.count())) then wrong = wrong + 1
+	try cipher.openInPlace(buffer, from: before, until: until + 16, nonce: c.nonce, additionalData: c.additional) otherwise panic("opened")
+	if not part(buffer, start: before, endIndex: until).equals(c.plain) or buffer.count() != given.count() then wrong = wrong + 1
+	if not part(buffer, start: 0, endIndex: before).equals(part(given, start: 0, endIndex: before)) then wrong = wrong + 1
+	if not part(buffer, start: try until + 16 otherwise panic("out of range"), endIndex: buffer.count()).equals(part(given, start: try until + 16 otherwise panic("out of range"), endIndex: given.count())) then wrong = wrong + 1
+	return wrong
+end 'placedWrong'
+
+// forgedZeroed is 0 when an open of a range whose tag was changed throws authenticationFailed, leaves the bytes it decrypted
+// zero and every byte before the range and after it as it was, and 1 otherwise.
+function forgedZeroed(cipher Aead, buffer ByteArray, from Count, until Count, nonce ByteArray, additional ByteArray) returns Count
+	var held = buffer.clone()
+	var right = false
+	try cipher.openInPlace(held, from: from, until: until, nonce: nonce, additionalData: additional) otherwise (failure) 'refused'
+		right = failure == AeadError.authenticationFailed
+	end 'refused'
+	if not right then return 1
+	let textEnd = try until - 16 otherwise panic("out of range")
+	if not part(held, start: from, endIndex: textEnd).equals(ByteArray.create(try textEnd - from otherwise panic("out of range"))) then return 1
+	if not part(held, start: 0, endIndex: from).equals(part(buffer, start: 0, endIndex: from)) then return 1
+	if not part(held, start: until, endIndex: held.count()).equals(part(buffer, start: until, endIndex: buffer.count())) then return 1
+	return 0
+end 'forgedZeroed'
+
+// refusedUnchanged is 0 when the in-place form throws the expected error and leaves the buffer as it was, and 1 otherwise.
+function refusedUnchanged(cipher Aead, buffer ByteArray, from Count, until Count, opening bool, nonce ByteArray, additional ByteArray, expected AeadError) returns Count
+	var held = buffer.clone()
+	var thrown = false
+	var right = false
+	if opening 'open'
+		try cipher.openInPlace(held, from: from, until: until, nonce: nonce, additionalData: additional) otherwise (failure) 'refused'
+			thrown = true
+			right = failure == expected
+		end 'refused'
+	end 'open' else 'seal'
+		try cipher.sealInPlace(held, from: from, until: until, nonce: nonce, additionalData: additional) otherwise (failure) 'refused'
+			thrown = true
+			right = failure == expected
+		end 'refused'
+	end 'seal'
+	if thrown and right and held.equals(buffer) then return 0
+	return 1
+end 'refusedUnchanged'
+
+function main() returns ExitCode
+	let chacha = Case.of(fromHex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"), nonce: fromHex("070000004041424344454647"), additional: fromHex("50515253c0c1c2c3c4c5c6c7"), plain: fromHex("4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e"), sealed: fromHex("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"))
+	let gcm = Case.of(fromHex("feffe9928665731c6d6a8f9467308308"), nonce: fromHex("cafebabefacedbaddecaf888"), additional: fromHex("feedfacedeadbeeffeedfacedeadbeefabaddad2"), plain: fromHex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"), sealed: fromHex("42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47"))
+	let chachaCipher = try ChaCha20Poly1305.create(chacha.key) otherwise panic("the key is valid")
+	print("chacha20-poly1305: {wrongOf(chachaCipher, c: chacha)} wrong\n")
+	let gcmCipher = try AesGcm.create(gcm.key) otherwise panic("the key is valid")
+	print("aes-128-gcm: {wrongOf(gcmCipher, c: gcm)} wrong\n")
+	return 0
+end 'main'

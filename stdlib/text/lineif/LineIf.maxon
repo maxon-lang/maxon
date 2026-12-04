@@ -1,0 +1,180 @@
+// Block ifs that the single-line form says the same are written in that form (README, "The subset"), by the rule that
+// `maxon rewrite --single-line-if` follows (maxon-bin/syntax/lineif.maxon), over text in fmt's layout, where an if is three
+// lines of a known shape. The programs that write Maxon as text, the converter (convert/) and the generators (gen/), put
+// what they write through it.
+
+// lineIfWidth and tabColumns are lineif.maxon's: the widest a single-line if is written, with a tab of its indent taking
+// tabColumns columns.
+let lineIfWidth = 120 as Count
+
+let tabColumns = 4 as Count
+
+let newlineByte = 10 as Byte
+
+let tabByte = 9 as Byte
+
+let quoteByte = 34 as Byte
+
+let apostropheByte = 39 as Byte
+
+let slashByte = 47 as Byte
+
+let starByte = 42 as Byte
+
+let backslashByte = 92 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
+let firstContinuationByte = 128 as Byte
+
+let firstLeadByte = 192 as Byte
+
+/// Maxon text in fmt's layout with every block if that the single-line form says the same written in that form: an if with
+/// no else whose block is one statement that the form takes, laid out as its header, the statement on one line and its end,
+/// with no comment on those lines, no break or continue in it that names its label, and a single-line form at most 120
+/// columns wide, a tab of its indent taking four.
+/// @category Text
+public function writeLineIfs(text String) returns String
+	let lines = linesWithEnds(text)
+	var out = ""
+	var i = 0 as Count
+	while i < lines.count() 'lines'
+		if i + 2 < lines.count() 'three'
+			let made = lineIf(lines.get(i), body: lines.get(i + 1), closing: lines.get(i + 2))
+			if made != "" 'made'
+				out = "{out}{made}"
+				i = i + 3
+				continue 'lines'
+			end 'made'
+		end 'three'
+		out = "{out}{lines.get(i)}"
+		i = i + 1
+	end 'lines'
+	return out
+end 'writeLineIfs'
+
+// linesWithEnds is text cut after each newline, as Go's strings.SplitAfter cuts it: the last piece is what follows the last
+// newline, empty when text ends in one.
+function linesWithEnds(text String) returns StringArray
+	var pieces = StringArray.create(0)
+	var start = 0 as Count
+	for i in 0 upto text.byteLength() 'each'
+		if text.byteAt(i) == newlineByte 'cut'
+			pieces.push(text.sliceBytes(start, endPos: i + 1).clone())
+			start = i + 1
+		end 'cut'
+	end 'each'
+	pieces.push(text.sliceBytes(start, endPos: text.byteLength()).clone())
+	return pieces
+end 'linesWithEnds'
+
+function withoutNewline(text String) returns String
+	if text.endsWith("\n") then return text.sliceBytes(0, endPos: text.byteLength() - 1).clone()
+	return text.clone()
+end 'withoutNewline'
+
+// leadingTabs is how many tabs text starts with.
+function leadingTabs(text String) returns Count
+	var i = 0 as Count
+	while i < text.byteLength() and text.byteAt(i) == tabByte 'scan'
+		i = i + 1
+	end 'scan'
+	return i
+end 'leadingTabs'
+
+// lineIf is the single-line if that the three lines say, when they are a block if that the form says the same, and empty
+// otherwise.
+function lineIf(headerLine String, body String, closing String) returns String
+	let header = withoutNewline(headerLine)
+	let stmtLine = withoutNewline(body)
+	let endLine = withoutNewline(closing)
+	let tabs = leadingTabs(header)
+	let indent = header.sliceBytes(0, endPos: tabs).clone()
+	let code = header.sliceBytes(tabs, endPos: header.byteLength()).clone()
+	if not code.startsWith("if ") or not code.endsWith("'") or code.startsWith("if try ") or code.startsWith("if let ") or code.startsWith("if var ") then return ""
+	let beforeQuote = code.sliceBytes(0, endPos: code.byteLength() - 1)
+	let open = (try beforeQuote.findLast(" '") otherwise return "").bytePos()
+	let label = code.sliceBytes(try open + 2 otherwise panic("lineif: a label lies inside its line"), endPos: code.byteLength() - 1).clone()
+	let cond = code.sliceBytes(3, endPos: open).clone()
+	if not stmtLine.startsWith("{indent}\t") or stmtLine.startsWith("{indent}\t\t") then return ""
+	let stmt = stmtLine.sliceBytes(try tabs + 1 otherwise panic("lineif: a statement lies inside its line"), endPos: stmtLine.byteLength()).clone()
+	if endLine != "{indent}end" and endLine != "{indent}end '{label}'" then return ""
+	if hasComment(code) or hasComment(stmt) or hasComment(endLine) or not takesLine(stmt, label: label) then return ""
+	let line = "if {cond} then {stmt}"
+	if (try tabs * tabColumns + runeCount(line) otherwise panic("lineif: a line wider than a Count")) > lineIfWidth then return ""
+	return "{indent}{line}\n"
+end 'lineIf'
+
+// runeCount is how many characters of UTF-8 text holds: its bytes that start one.
+function runeCount(text String) returns Count
+	var count = 0 as Count
+	for i in 0 upto text.byteLength() 'each'
+		let c = text.byteAt(i)
+		if c < firstContinuationByte or c >= firstLeadByte then count = count + 1
+	end 'each'
+	return count
+end 'runeCount'
+
+// lineIfRefused are the words that start a statement the single-line form does not take: a declaration or a block. A block
+// try is `try` and its label, which an expression's `try` never has after it.
+function lineIfRefused() returns StringArray
+	var words = StringArray.create(0)
+	words.push("let ")
+	words.push("var ")
+	words.push("@")
+	words.push("if ")
+	words.push("while ")
+	words.push("for ")
+	words.push("parallel ")
+	words.push("match ")
+	words.push("when ")
+	words.push("try '")
+	return words
+end 'lineIfRefused'
+
+// takesLine is whether stmt is a statement that the single-line form takes, in the block of an if labelled label: not a
+// declaration, a block or a tuple assignment, and no break or continue that names the if's own label, which leaves the if.
+function takesLine(stmt String, label String) returns bool
+	for word in lineIfRefused() 'words'
+		if stmt.startsWith(word) then return false
+	end 'words'
+	if stmt.startsWith("(") and stmt.contains(" = ") then return false
+	return stmt != "break '{label}'" and stmt != "continue '{label}'"
+end 'takesLine'
+
+// hasComment is whether a line of code holds a comment: a // or /* outside its strings and quoted labels and characters.
+function hasComment(code String) returns bool
+	var closers = ByteArray.create(0)
+	var i = 0 as Count
+	let n = code.byteLength()
+	while i < n 'scan'
+		let c = code.byteAt(i)
+		if closers.count() > 0 'open'
+			let last = closers.last()
+			if last != closeBraceByte 'quoted'
+				if c == backslashByte 'escape'
+					i = i + 1
+				end 'escape' else if c == openBraceByte and last == quoteByte 'interp'
+					closers.push(closeBraceByte)
+				end 'interp' else if c == last 'close'
+					_ = closers.pop()
+				end 'close'
+				i = i + 1
+				continue 'scan'
+			end 'quoted'
+		end 'open'
+		if c == quoteByte or c == apostropheByte 'quote'
+			closers.push(c)
+		end 'quote' else if c == openBraceByte 'brace'
+			closers.push(closeBraceByte)
+		end 'brace' else if c == closeBraceByte and closers.count() > 0 'closeBrace'
+			_ = closers.pop()
+		end 'closeBrace' else if c == slashByte and i + 1 < n and (code.byteAt(i + 1) == slashByte or code.byteAt(i + 1) == starByte) 'comment'
+			return true
+		end 'comment'
+		i = i + 1
+	end 'scan'
+	return false
+end 'hasComment'

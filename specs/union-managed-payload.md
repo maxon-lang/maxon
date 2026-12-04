@@ -175,7 +175,7 @@ function main() returns ExitCode
 	let s = Shape.solid(Body.create(5))
 	match s 'check'
 		empty then return 0
-		solid(b) then return b.mass
+		solid(b) then return try b.mass as ExitCode otherwise panic("out of range")
 	end 'check'
 end 'main'
 ```
@@ -322,7 +322,7 @@ end 'massOf'
 
 function main() returns ExitCode
 	let s = Shape.solid(Body.create(3))
-	return massOf(s) as ExitCode
+	return try massOf(s) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -368,7 +368,7 @@ function main() returns ExitCode
 		empty gives 1
 		solid(b) gives b.mass
 	end 'own'
-	return (borrowed + owned) as ExitCode
+	return try (borrowed + owned) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -398,7 +398,7 @@ end 'show'
 
 function main() returns ExitCode
 	let m = M.text("a returned-arm payload string, long enough to be a real heap allocation")
-	return show(m) as ExitCode
+	return try show(m) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -415,6 +415,7 @@ binding — the arm reads it and falls through to the arm that breaks, which is 
 exit edge. Nothing but the leak gate can tell the drop happened.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Round = int(0 to 100)
 
 union M
@@ -437,7 +438,7 @@ end 'show'
 
 function main() returns ExitCode
 	let m = M.text("a broken-arm payload string, long enough to be a real heap allocation")
-	return show(m) as ExitCode
+	return try show(m) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -463,7 +464,7 @@ end 'Held'
 function rewrap(m M) returns Held
 	return match m 'k'
 		silent gives Held.nothing
-		text(s) gives Held.holds(s)
+		text(s) gives Held.holds(s.clone())
 	end 'k'
 end 'rewrap'
 
@@ -496,8 +497,8 @@ end 'R'
 
 function first(r R) returns String
 	return match r 's'
-		one(a) gives a
-		three(a, b, c) gives a if b.byteLength() > 0 and c.byteLength() > 0 else ""
+		one(a) gives a.clone()
+		three(a, b, c) gives a.clone() if b.byteLength() > 0 and c.byteLength() > 0 else ""
 	end 's'
 end 'first'
 
@@ -528,14 +529,14 @@ end 'M'
 function grab(m M) returns String
 	return match m 'k'
 		silent gives "a fallback literal long enough to be a real heap string"
-		text(s) gives s
+		text(s) gives s.clone()
 	end 'k'
 end 'grab'
 
 function main() returns ExitCode
 	let m = M.text("original payload, long enough to be a real heap allocation")
 	var escaped = grab(m)
-	escaped.append(" MUTATED")
+	escaped = "{escaped} MUTATED"
 	print("{grab(m)}|{escaped}\n")
 	return 0
 end 'main'
@@ -548,6 +549,7 @@ original payload, long enough to be a real heap allocation|original payload, lon
 ```
 
 <!-- test: returned-alias-of-a-let-struct-union-payload-is-written-through -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same escape with a STRUCT payload: the returned `Body` is the very box `slot` holds, and a `let` forbids only
 reassigning `slot`, so the `var` bound to it names that box and the write is seen through the payload.
 
@@ -598,14 +600,14 @@ end 'M'
 function grab(m M) returns String
 	return match m 'k'
 		silent gives "a fallback literal long enough to be a real heap string"
-		text(s) gives s
+		text(s) gives s.clone()
 	end 'k'
 end 'grab'
 
 function main() returns ExitCode
 	let m = M.text("original payload, long enough to be a real heap allocation")
 	var own = grab(m).clone()
-	own.append(" MUTATED")
+	own = "{own} MUTATED"
 	print("{grab(m)}\n{own}\n")
 	return 0
 end 'main'
@@ -640,13 +642,13 @@ end 'Slot'
 function grab(slot Slot) returns Body
 	return match slot 'k'
 		empty gives Body.create(0)
-		filled(b) gives b
+		filled(b) gives b.clone()
 	end 'k'
 end 'grab'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Body.create(5))
-	let own = grab(slot).clone()
+	var own = grab(slot).clone()
 	own.mass = 99
 	print("{grab(slot).mass} {own.mass}\n")
 	return 0
@@ -666,6 +668,7 @@ the union's cascade releases it, so it is never freed and the run exits 101; an
 unbalanced `decref` frees it under the union that still points at it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Round = int(0 to 1000)
 
 type Body
@@ -693,7 +696,7 @@ function main() returns ExitCode
 	var i = 0 as Round
 	var total = 0 as Integer
 	while i < 300 'spin'
-		total = total + massOf(s)
+		total = try total + massOf(s) otherwise panic("out of range")
 		i = i + 1
 	end 'spin'
 	if total != 900 'wrong'
@@ -730,7 +733,7 @@ function main() returns ExitCode
 		silent gives 0
 		text(_, tag) gives tag
 	end 'check'
-	return code
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -752,7 +755,7 @@ end 'M'
 function grab(m M) returns String
 	return match m 'k'
 		silent gives "a fallback literal long enough to be a real heap string"
-		text(s) gives s
+		text(s) gives s.clone()
 	end 'k'
 end 'grab'
 
@@ -797,7 +800,7 @@ end 'Shape'
 function bodyOf(s Shape) returns Body
 	return match s 'k'
 		empty gives Body.create(0)
-		solid(b) gives b
+		solid(b) gives b.clone()
 	end 'k'
 end 'bodyOf'
 
@@ -808,7 +811,7 @@ end 'makeAndExtract'
 
 function main() returns ExitCode
 	let b = makeAndExtract(37)
-	return b.mass as ExitCode
+	return try b.mass as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -829,7 +832,7 @@ end 'M'
 function grab(m M) returns String
 	return match m 'k'
 		silent gives "a fallback literal long enough to be a real heap string"
-		text(s) gives s
+		text(s) gives s.clone()
 	end 'k'
 end 'grab'
 
@@ -877,7 +880,7 @@ end 'mixed'
 
 function main() returns ExitCode
 	let m = M.text("the caller's payload string, long enough to be a real heap allocation")
-	return mixed(m) as ExitCode
+	return try mixed(m) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -908,7 +911,7 @@ function main() returns ExitCode
 	let m = Message.text("a discarded payload string long enough to be a heap one", code: 4)
 	let a = codeOf(m)
 	let b = codeOf(m)
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -921,6 +924,7 @@ inside the loop body. Each iteration's retain must be released on the iteration'
 rather than accumulating to the function's end.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Round = int(0 to 100)
 
 union M
@@ -939,7 +943,7 @@ function scan(m M) returns Integer
 		if n == 0 'stop'
 			return 0
 		end 'stop'
-		seen = seen + n
+		seen = try seen + n otherwise panic("out of range")
 		i = i + 1
 	end 'spin'
 	return seen
@@ -949,7 +953,7 @@ function main() returns ExitCode
 	let m = M.text("a repeatedly scanned payload string, long enough for the heap")
 	let a = scan(m)
 	print("{a}")
-	return a as ExitCode
+	return try a as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -983,7 +987,7 @@ function outer(m M) returns Integer
 		silent gives 0
 		text(s) gives 4 if s.byteLength() > 0 else 0
 	end 'k'
-	return first + inner(m)
+	return try first + inner(m) otherwise panic("out of range")
 end 'outer'
 
 function main() returns ExitCode
@@ -993,7 +997,7 @@ function main() returns ExitCode
 		silent then return 0
 		text(s) then print(s)
 	end 'own'
-	return a as ExitCode
+	return try a as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1016,7 +1020,7 @@ end 'M'
 
 function pick(m M) returns String
 	return match m 'k'
-		one(a) gives a
+		one(a) gives a.clone()
 		two gives "a rebuilt literal give long enough to be a heap string"
 		none gives "a third literal give also long enough to be a heap string"
 	end 'k'
@@ -1069,7 +1073,7 @@ function main() returns ExitCode
 	let i = Inner.loud("the inner word string, long enough to be a heap allocation")
 	let a = both(o, i: i)
 	let b = both(o, i: i)
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1100,7 +1104,7 @@ end 'depth'
 
 function main() returns ExitCode
 	let m = M.text("a re-entrantly matched payload string, long enough for the heap")
-	return depth(m) as ExitCode
+	return try depth(m) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1128,7 +1132,7 @@ function peek(m M) returns Integer
 end 'peek'
 
 function main() returns ExitCode
-	return peek(M.text("a temporary container's payload, long enough for the heap")) as ExitCode
+	return try peek(M.text("a temporary container's payload, long enough for the heap")) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1153,10 +1157,9 @@ function grab(m M, strict bool) returns String throws Fail
 	if strict 'strict'
 		throw Fail.because("strict")
 	end 'strict'
-
 	return match m 'k'
 		silent gives "a fallback literal long enough to be a real heap string"
-		text(s) gives s
+		text(s) gives s.clone()
 	end 'k'
 end 'grab'
 
@@ -1189,7 +1192,7 @@ type Holder
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Holder'
 
@@ -1253,7 +1256,7 @@ function both(a A, b B) returns Integer
 		none gives 0
 		two(body) gives body.mass
 	end 'y'
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'both'
 
 function main() returns ExitCode
@@ -1261,7 +1264,7 @@ function main() returns ExitCode
 	let b = B.two(Body.create(9))
 	let r1 = both(a, b: b)
 	let r2 = both(a, b: b)
-	return (r1 + r2) as ExitCode
+	return try (r1 + r2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1783,7 +1786,7 @@ function main() returns ExitCode
 	var n = 0 as Integer
 	match m 'k'
 		text(s) then n = (s.byteLength() as Integer) and fallthrough
-		silent then n = n + grab(m)
+		silent then n = try n + grab(m) otherwise panic("out of range")
 	end 'k'
 	print("n={n}")
 	return 0
@@ -1814,7 +1817,7 @@ function main() returns ExitCode
 	var t = 0 as Code
 	match u 'k'
 		a(n) then t = n and fallthrough
-		b then t = t + 1
+		b then t = try t + 1 otherwise panic("out of range")
 	end 'k'
 	return t as ExitCode
 end 'main'
@@ -1843,7 +1846,7 @@ function main() returns ExitCode
 	match u 'k'
 		a(n) then t = n and fallthrough
 		b or
-			c then t = t + 1
+		c then t = try t + 1 otherwise panic("out of range")
 	end 'k'
 	return t as ExitCode
 end 'main'
@@ -1930,7 +1933,7 @@ end 'Message'
 
 function main() returns ExitCode
 	let msg = build(1)
-	let m = Message.text(msg)
+	let m = Message.text(msg.clone())
 	print("{m}")
 	print(msg)
 	return 0
@@ -1966,9 +1969,9 @@ end 'Shape'
 
 function main() returns ExitCode
 	let b = Body.create(5)
-	let s = Shape.solid(b)
+	let s = Shape.solid(b.clone())
 	print("{s}")
-	return b.mass
+	return try b.mass as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2007,7 +2010,7 @@ function main() returns ExitCode
 		empty gives 0
 		solid(b) gives b.mass
 	end 'again'
-	return first + second
+	return try first + second otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2035,7 +2038,7 @@ function main() returns ExitCode
 	let m = M.text("an owned payload string, long enough to be a real heap allocation")
 	let r = match m 'k'
 		silent gives 0 as Integer
-		text(s) gives grab(m) + (s.byteLength() as Integer)
+		text(s) gives try grab(m) + (s.byteLength() as Integer) otherwise panic("out of range")
 	end 'k'
 	print("r={r}")
 	return 0
@@ -2160,6 +2163,7 @@ The fourth arm exit, beside the fall-through, the `return` and the `break` alrea
 exit 101 rather than a coin flip.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Round = int(0 to 1000)
 
 union M
@@ -2201,6 +2205,7 @@ retained reference is released on the propagate path rather than through any of 
 200 rounds through a `try … otherwise`, so a reference leaked on the throw edge is exit 101.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Round = int(0 to 1000)
 
 enum Boom implements Error
@@ -2229,7 +2234,7 @@ function main() returns ExitCode
 		n = try show(m) otherwise 4
 		i = i + 1
 	end 'spin'
-	return n as ExitCode
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2242,6 +2247,7 @@ marks are trimmed to the match's owned floor (`moveMarkPrefix`) — the one capt
 already at its join's height. The retained binding must be dropped on that edge too. 200 rounds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Round = int(0 to 1000)
 
 union M
@@ -2258,7 +2264,7 @@ function show(m M) returns Integer
 			text(s) then seen = (s.byteLength() as Integer) and fallthrough
 			silent then break
 		end 'k'
-		n = n + 7
+		n = try n + 7 otherwise panic("out of range")
 		i = i + 1
 	end 'spin'
 	return n if seen > 0 else 0
@@ -2284,6 +2290,7 @@ reference. 200 rounds over the same field: an unbalanced retain leaves the paylo
 when the struct's cascade releases it (exit 101), and a missing retain frees it under the struct.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Round = int(0 to 1000)
 
 union M
@@ -2295,7 +2302,7 @@ type Holder
 	export var m as M
 
 	static function create(m M) returns Self
-		return Self{m: m}
+		return Self{m: m.clone()}
 	end 'create'
 end 'Holder'
 
@@ -2305,8 +2312,8 @@ function main() returns ExitCode
 	var n = 0 as Integer
 	while i < 200 'spin'
 		match h.m 'k'
-			silent then n = n + 1
-			text(s) then n = n + (s.byteLength() as Integer)
+			silent then n = try n + 1 otherwise panic("out of range")
+			text(s) then n = try n + (s.byteLength() as Integer) otherwise panic("out of range")
 		end 'k'
 		i = i + 1
 	end 'spin'
@@ -2585,6 +2592,7 @@ error E3005: <fragment>:20:30: type mismatch: 'expected Inner, got Other'
 ```
 
 <!-- test: co-owned-container-field-bind-then-the-field-is-read-again -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ⭐⭐ **CO-OWNERSHIP IS THE THIRD STATE, AND A MOVE-OUT OF A CO-OWNED BOX IS A THEFT.** `let borrowed = h.ty`
 reads a union out of a MUTABLE struct field, and a value read out of a rebindable slot is promoted by
 `__mm_retain` — so `borrowed` carries the owned-heap bit while `h.ty` still points at the SAME box.
@@ -2671,7 +2679,7 @@ function main() returns ExitCode
 	let stolen = steal(e)
 	let again = match e 'k'
 		direct(ty) gives match ty 'u'
-			concrete(name) gives name.byteLength() as ExitCode
+			concrete(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 			stringy gives 0
 		end 'u'
 		unresolved gives 99
@@ -2725,7 +2733,7 @@ function main() returns ExitCode
 	let e = Expr.direct(Ty.concrete("a nested payload string, long enough to be a real heap allocation"))
 	let stolen = steal(e)
 	let again = match e 'k'
-		direct(ty) gives tyLen(ty) as ExitCode
+		direct(ty) gives try tyLen(ty) as ExitCode otherwise panic("out of range")
 		unresolved gives 99
 	end 'k'
 	print("stolen={stolen} again={again}")
@@ -2749,6 +2757,7 @@ only one of the two could fault, which is what makes the rule a fact about the A
 containers.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias TyArray = Array with Ty
 
 union Ty
@@ -2764,14 +2773,14 @@ function tyLen(ty Ty) returns Integer
 end 'tyLen'
 
 function main() returns ExitCode
-	let arr = TyArray.create(0)
+	var arr = TyArray.create(0)
 	arr.push(Ty.concrete("an array element payload, long enough to be a real heap allocation"))
-	let borrowed = try arr.get(0) otherwise panic("get failed")
+	let borrowed = arr.get(0)
 	let first = match borrowed 'b'
-		concrete(name) gives name.byteLength() as ExitCode
+		concrete(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 		stringy gives 0
 	end 'b'
-	let second = tyLen(try arr.get(0) otherwise panic("get failed"))
+	let second = tyLen(arr.get(0))
 	print("first={first} second={second}")
 	return 0
 end 'main'
@@ -2802,7 +2811,7 @@ type Inner
 	export var e as Err
 
 	static function create(e Err) returns Self
-		return Self{e: e}
+		return Self{e: e.clone()}
 	end 'create'
 end 'Inner'
 
@@ -2810,12 +2819,12 @@ type Outer
 	export var inner as Inner
 
 	static function create(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Outer'
 
 function boom(g Outer) returns Integer throws Err
-	let c = g.inner
+	let c = g.inner.clone()
 	throw c.e
 end 'boom'
 
@@ -2859,12 +2868,12 @@ type Holder
 	export var ty as Ty
 
 	static function create(ty Ty) returns Self
-		return Self{ty: ty}
+		return Self{ty: ty.clone()}
 	end 'create'
 end 'Holder'
 
 function getTy(h Holder) returns Ty
-	return h.ty
+	return h.ty.clone()
 end 'getTy'
 
 function tyLen(ty Ty) returns Integer
@@ -2878,7 +2887,7 @@ function main() returns ExitCode
 	let h = Holder.create(Ty.concrete("a returned co-owned payload, long enough for the heap"))
 	let t = getTy(h)
 	let first = match t 'b'
-		concrete(name) gives name.byteLength() as ExitCode
+		concrete(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 		stringy gives 0
 	end 'b'
 	let second = tyLen(h.ty)
@@ -2910,12 +2919,12 @@ type Holder
 	export var e as Err
 
 	static function create(e Err) returns Self
-		return Self{e: e}
+		return Self{e: e.clone()}
 	end 'create'
 end 'Holder'
 
 function boom(h Holder) returns Integer throws Err
-	throw h.e
+	throw h.e.clone()
 end 'boom'
 
 function whyLen(e Err) returns Integer
@@ -2965,7 +2974,7 @@ union Wrap
 end 'Wrap'
 
 function probe(inner Inner) returns Integer
-	let w = Wrap.held(inner)
+	let w = Wrap.held(inner.clone())
 	return match w 'o'
 		held(i) gives match i 'n'
 			text(body) gives body.byteLength() as Integer
@@ -2977,7 +2986,7 @@ function main() returns ExitCode
 	let inner = Inner.text("a co-owned payload inside a sole box, long enough for the heap")
 	let n = probe(inner)
 	let again = match inner 'k'
-		text(body) gives body.byteLength() as ExitCode
+		text(body) gives try body.byteLength() as ExitCode otherwise panic("out of range")
 	end 'k'
 	print("n={n} again={again}")
 	return 0
@@ -3013,7 +3022,7 @@ function innerLen(i Inner) returns Integer
 end 'innerLen'
 
 function probe(inner Inner) returns Integer
-	let w = Wrap.held(inner)
+	let w = Wrap.held(inner.clone())
 	return match w 'o'
 		held(i) gives innerLen(i)
 	end 'o'
@@ -3023,7 +3032,7 @@ function main() returns ExitCode
 	let inner = Inner.text("a co-owned payload inside a sole box, long enough for the heap")
 	let n = probe(inner)
 	let again = match inner 'k'
-		text(body) gives body.byteLength() as ExitCode
+		text(body) gives try body.byteLength() as ExitCode otherwise panic("out of range")
 	end 'k'
 	print("n={n} again={again}")
 	return 0
@@ -3091,6 +3100,7 @@ stamped that result SOLE would have the match null the caller's `Ty` slot. The r
 the move-out asks.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias TyList = List with Ty
 
 union Ty
@@ -3098,8 +3108,8 @@ union Ty
 end 'Ty'
 
 function steal(ty Ty) returns Integer
-	let list = TyList.create()
-	list.append(ty)
+	var list = TyList.create()
+	list.append(ty.clone())
 	let got = try list.removeFirst() otherwise panic("removeFirst failed")
 	return match got 'm'
 		concrete(name) gives name.byteLength() as Integer
@@ -3110,7 +3120,7 @@ function main() returns ExitCode
 	let ty = Ty.concrete("a list element payload co-owned by its caller, heap-long")
 	let n = steal(ty)
 	let again = match ty 'k'
-		concrete(name) gives name.byteLength() as ExitCode
+		concrete(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 	end 'k'
 	print("n={n} again={again}")
 	return 0
@@ -3131,6 +3141,7 @@ must not claim sole either. Two spellings of one operation are what locate the h
 removal; both answer the same way.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias TyArray = Array with Ty
 
 union Ty
@@ -3138,9 +3149,9 @@ union Ty
 end 'Ty'
 
 function steal(ty Ty) returns Integer
-	let arr = TyArray.create(0)
-	arr.push(ty)
-	let got = try arr.remove(0) otherwise panic("remove failed")
+	var arr = TyArray.create(0)
+	arr.push(ty.clone())
+	let got = arr.remove(0)
 	return match got 'm'
 		concrete(name) gives name.byteLength() as Integer
 	end 'm'
@@ -3150,7 +3161,7 @@ function main() returns ExitCode
 	let ty = Ty.concrete("a list element payload co-owned by its caller, heap-long")
 	let n = steal(ty)
 	let again = match ty 'k'
-		concrete(name) gives name.byteLength() as ExitCode
+		concrete(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 	end 'k'
 	print("n={n} again={again}")
 	return 0
@@ -3164,6 +3175,7 @@ n=56 again=56
 ```
 
 <!-- test: a-borrowed-payload-outlives-a-callee-that-frees-its-box -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ⭐⭐ **THE RETAIN IS LOAD-BEARING, AND THIS IS THE PROGRAM THAT SAYS SO.** `retainBorrowedPayload`'s
 `__mm_incref` is unconditional for the writable binding this `var` scrutinee gives the arm, and the
 question is whether an arm that consumes its payload ONCE —
@@ -3236,12 +3248,12 @@ type Cell
 	export var slot as Slot
 
 	static function create(slot Slot) returns Self
-		return Self{slot: slot}
+		return Self{slot: slot.clone()}
 	end 'create'
 
 	function measureOnly(borrowed String) returns Integer
 		let refill = "a fresh allocation of its own, reusing the freed record"
-		return (borrowed.byteLength() * 1000 + refill.byteLength()) as Integer
+		return try (borrowed.byteLength() * 1000 + refill.byteLength()) as Integer otherwise panic("out of range")
 	end 'measureOnly'
 end 'Cell'
 
@@ -3301,16 +3313,15 @@ union Reading
 	missing
 end 'Reading'
 
-type Thermometer
+service Thermometer
 	var shown as Integer
 
 	static function create() returns Self
 		return Self{shown: 0}
 	end 'create'
 
-	export function show(r isolated Reading)
-		self.shown = self.shown + 1
-
+	export function show(mutates self, consumes r Reading)
+		self.shown = try self.shown + 1 otherwise panic("out of range")
 		match r 'which'
 			celsius(value) then print("{self.shown}: celsius {value}\n")
 			missing then print("{self.shown}: missing\n")
@@ -3323,8 +3334,11 @@ function main() returns ExitCode
 	try t.show(Reading.celsius(21.5)) otherwise panic("send show")
 	try t.show(Reading.missing) otherwise panic("send show")
 	try t.show(Reading.celsius(-3.25)) otherwise panic("send show")
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -3356,6 +3370,7 @@ function main() returns ExitCode
 	print("{describe(Sample.count(4))}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -3407,13 +3422,11 @@ union Reading
 end 'Reading'
 
 function main() returns ExitCode
-	let r = try Reading.fromName("celsius", 21.5) otherwise Reading.missing
-
+	let r = Reading.fromName("celsius", 21.5)
 	match r 'which'
 		celsius(value) then print("celsius {value}\n")
 		missing then print("missing\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -3425,6 +3438,7 @@ celsius 21.5
 ```
 
 <!-- test: a-read-only-payload-outlives-the-replacement-of-its-owner -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 A payload bound out of a union that no name can write, here a `let` field, is still borrowed from the box that holds
 it, and the box from the record that holds that. `measure` binds `s` and makes one call with it; the call
 replaces the `Holder` a `Shelf` holds, which frees the box and drives the payload's count to zero, and the
@@ -3447,7 +3461,6 @@ type Holder
 	static function create(slot Slot) returns Self
 		return Self{slot: slot}
 	end 'create'
-
 end 'Holder'
 
 type Shelf
@@ -3495,6 +3508,7 @@ measured=68063
 ```
 
 <!-- test: a-read-only-payload-outlives-the-overwrite-of-the-union-field-that-holds-it -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A `match` on a `var` union field binds a payload nothing can write through, so the binding is borrowed from the box
 the field holds. `measure` binds `s` and makes one call; the call assigns the field, which frees the old box and
 drives the payload's count to zero. `reuse` then reads the payload's length and allocates, so the answer is `68063`
@@ -3552,6 +3566,7 @@ d=68063
 ```
 
 <!-- test: a-read-only-payload-outlives-a-reassignment-through-a-by-reference-parameter -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A `mutable` parameter is handed the caller's storage, not a value, so the callee's store replaces whatever slot the
 argument names. `wipeThenLen` passes `h.slot` to `wipe`, which assigns it, while the arm of the `match` on
 that same field still holds `s`. The binding is counted across the call, so `reuse` reads the payload it bound and the
@@ -3589,7 +3604,7 @@ function reuse(borrowed String) returns Integer
 	return (borrowed.byteLength() * 1000 + again.byteLength()) as Integer
 end 'reuse'
 
-function wipe(u mutable LSlot)
+function wipe(mutates u LSlot)
 	u = LSlot.lempty(1)
 end 'wipe'
 

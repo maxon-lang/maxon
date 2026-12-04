@@ -1,0 +1,60 @@
+// An array made for a count whose elements take at most 232 bytes, and a copy of one, is one allocation, its buffer in its
+// box's (runtime/arrays.maxon, arrayNewWith), and its drop one free; one past the bound is two. The frees counted are the
+// array's and the list's that held it, itself one allocation. Grown past that buffer, its elements move to a buffer of
+// their own, which the drop frees with the box, and an empty array stays a box alone. The interpreter's objects stand for
+// boxes whatever their buffers, so the counts are the native heap's.
+// native-only
+
+typealias Words = Array with Count
+
+typealias Lists = Array with Words
+
+function made(count Count) returns Words
+	var words = Words.create(count)
+	try words.set(0, value: count) otherwise panic("set")
+	return words
+end 'made'
+
+// churn makes an array of a count and keeps it in a list of one, which the list's drop drops with it: what the list holds
+// stays on the heap, where an array that only its function names may be an area of the frame.
+function churn(count Count) returns HeapCount
+	var held = Lists.create(1, zeroed: false)
+	let allocsBefore = HeapStats.threadAllocations()
+	let words = made(count)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("out of range")
+	if (try words.get(0) otherwise 0) != count then panic("read")
+	held.push(words)
+	return allocs
+end 'churn'
+
+function allocationsOf(count Count) returns (HeapCount, HeapCount)
+	let freesBefore = HeapStats.threadFrees()
+	let allocs = churn(count)
+	return (allocs, try HeapStats.threadFrees() - freesBefore otherwise panic("out of range"))
+end 'allocationsOf'
+
+function grown() returns Count
+	var words = made(4)
+	for i in 0 upto 100 'push'
+		words.push(i)
+	end 'push'
+	let copy = words.clone()
+	return try (try copy.get(0) otherwise 0) + (try copy.get(103) otherwise 0) + copy.count() otherwise 0
+end 'grown'
+
+function main() returns ExitCode
+	let (smallAllocs, smallFrees) = allocationsOf(29)
+	let (largeAllocs, largeFrees) = allocationsOf(30)
+	let source = made(8)
+	let copyBefore = HeapStats.threadAllocations()
+	let copy = source.clone()
+	let copyAllocs = try HeapStats.threadAllocations() - copyBefore otherwise panic("out of range")
+	let emptyBefore = HeapStats.threadAllocations()
+	var empty = Words.create(0)
+	let emptyAllocs = try HeapStats.threadAllocations() - emptyBefore otherwise panic("out of range")
+	empty.push(copy.count())
+	print("{smallAllocs} {smallFrees} {largeAllocs} {largeFrees} {copyAllocs} {emptyAllocs} {grown()} {empty.get(0)}\n")
+	return 0
+end 'main'
+
+//> 1 2 2 3 1 1 207 8

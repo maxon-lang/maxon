@@ -40,6 +40,7 @@ error E2004: specs/expected-expression-error/docs-example-1.maxon:3:9: Expected 
 ## Tests
 
 <!-- test: return-operator-without-operand -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2004 for an expression that is missing is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return * 1

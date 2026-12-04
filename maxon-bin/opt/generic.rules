@@ -1,0 +1,120 @@
+// The target-independent rewrite rules of the IR, which the fold pass of maxon-bin/opt applies to each instruction. None makes
+// an instruction hold more values at once than the one it replaces, so they apply before a function's fallback is taken;
+// the rules that may are in pressure.rules. README "The rewrite rules" describes how a rule is written; gen/rule makes
+// maxon-bin/opt/rewrite_gen.maxon of them.
+//
+// The invariant every rule keeps: a program that is rewritten fails exactly where and as it failed before.
+//
+// - A rule replaces the one instruction it matches. The instructions that its pattern matches the operands of stay,
+//   with their checks, until dead code removal, which keeps every instruction that can fail, takes away those nothing
+//   reads.
+// - The instruction a rule replaces may be checked (a `bin` or a `neg` with .checked goes to its failure block when the
+//   result does not fit). A rule may then drop the check only where it can never fail on the operands it matched, as
+//   x + 0 cannot. Otherwise the replacement keeps a check that fails on the same operands and goes to the same block,
+//   as -x does for x / -1, so a `try` sees the same error. A rule that cannot keep it matches .!checked only.
+// - A guard (a divisor that may be 0, a shift count that may be negative, a range) is an instruction of its own, and a
+//   rule never removes one: x / 1 removes the division, never the guard of its divisor.
+// - Signed and unsigned operations differ wherever the flag changes the result, and a rule says which it is for.
+// - Floats are left alone: x + 0.0 is not x for x = -0.0, and x * 1.0 changes the bits of a NaN.
+//
+// An operation with add, mul, and, or or xor, and a comparison with eq or ne, is commutative: gen/rule tries each of
+// their rules with the two operands swapped, so (bin.add x (const [0])) matches 0 + x as well.
+
+// Identities: the operation gives its left operand, and a check cannot fail.
+(bin.add x (const [0])) => x
+(bin.sub x (const [0])) => x
+(bin.mul x (const [1])) => x
+(bin.div x (const [1])) => x
+(bin.or x (const [0])) => x
+(bin.xor x (const [0])) => x
+(bin.and x (const [-1])) => x
+(bin.shl x (const [0])) => x
+(bin.shr x (const [0])) => x
+(bin.and x x) => x
+(bin.or x x) => x
+
+// Absorbing values: the result is the constant whatever x is, and a check cannot fail.
+(bin.mul x z:(const [0])) => z
+(bin.and x z:(const [0])) => z
+(bin.or x m:(const [-1])) => m
+(bin.sub x x) => (const [0])
+(bin.xor x x) => (const [0])
+(bin.mod x (const [1])) => (const [0])
+(bin.mod.!unsigned x (const [-1])) => (const [0])
+// A division of x by itself runs only where x is not 0, which a guard before it or the range analysis made sure of,
+// and x / x cannot overflow, since -1 / -1 is 1.
+(bin.div x x) => (const [1])
+(bin.mod x x) => (const [0])
+
+// Negation. A checked x * -1, x / -1 or 0 - x fails for i64.min alone, as a checked -x does, and to the same block.
+(bin.mul.!checked x (const [-1])) => (neg x)
+(bin.mul.!unsigned.checked x (const [-1]) [fail]) => (neg x [fail])
+(bin.div.!unsigned.!checked x (const [-1])) => (neg x)
+(bin.div.!unsigned.checked x (const [-1]) [fail]) => (neg x [fail])
+(bin.sub.!checked (const [0]) x) => (neg x)
+(bin.sub.!unsigned.checked (const [0]) x [fail]) => (neg x [fail])
+(not (not x)) => x
+// An unchecked -x of i64.min is i64.min, so only a checked inner -x lets a checked outer one go.
+(neg.!checked (neg x)) => x
+(neg.checked (neg.checked x)) => x
+
+// Powers of two. Only an unchecked multiplication becomes a shift, which has no check of its own here; an unsigned
+// division or remainder by one cannot fail at all.
+(bin.mul.!checked x (const [c])) && isPowerOfTwo(c) => (bin.shl x (const [log2(c)]))
+(bin.div.unsigned x (const [c])) && isPowerOfTwo(c) => (bin.shr.unsigned x (const [log2(c)]))
+(bin.mod.unsigned x (const [c])) && isPowerOfTwo(c) => (bin.and x (const [lowBits(c)]))
+
+// Rotations, maxon's FuseRotates: (x shl k) or (x shr (64 - k)) is x turned left by k, and so is the xor of the two,
+// whose bits do not meet. Masked to 32 bits, (x shl k) or (x shr (32 - k)) is the low 32 bits of x turned left by k
+// only where the bits of x above them are 0 (fitsLowWord), since x shr (32 - k) brings those down.
+(bin.or (bin.shl.!checked x (const [k])) (bin.shr.unsigned x (const [j]))) && turnsWord(k, j: j) => (rotateLeft x [k])
+(bin.xor (bin.shl.!checked x (const [k])) (bin.shr.unsigned x (const [j]))) && turnsWord(k, j: j) => (rotateLeft x [k])
+(bin.and (bin.or (bin.shl.!checked x (const [k])) (bin.shr.unsigned x (const [j]))) (const [m]))
+	&& turnsLowWord(k, j: j, mask: m) and fitsLowWord(fn, defs: defs, r: x) => (rotateLeft32 x [k])
+(bin.and (bin.xor (bin.shl.!checked x (const [k])) (bin.shr.unsigned x (const [j]))) (const [m]))
+	&& turnsLowWord(k, j: j, mask: m) and fitsLowWord(fn, defs: defs, r: x) => (rotateLeft32 x [k])
+
+// A turn of a word of 32 bits written through its doubled word, x or (x shl 32), as SHA-256's sigmas are: the doubled
+// word shifted right by n of 1 to 31 and masked to 32 bits is x turned right by n, again only where the bits of x above 32
+// are 0 (fitsLowWord), since the doubled word's bits above 32 are those of x or'ed with its low bits. The mask goes into
+// the operands of an xor that holds such a shift, so that each is masked alone, and a mask of a word that fits 32 bits
+// is the word.
+(bin.and (bin.shr.unsigned (bin.or x (bin.shl.!checked x (const [s]))) (const [n])) (const [m]))
+	&& doublesLowWord(s, n: n, mask: m) and fitsLowWord(fn, defs: defs, r: x) => (rotateLeft32 x [turnedLeftBy(n)])
+(bin.and (bin.xor a b) (const [m])) && isLowWordMask(m) and (turnsDoubledWord(fn, defs: defs, r: a) or turnsDoubledWord(fn, defs: defs, r: b))
+	=> (bin.xor (bin.and a (const [m])) (bin.and b (const [m])))
+(bin.and x (const [m])) && isLowWordMask(m) and fitsLowWord(fn, defs: defs, r: x) => x
+
+// Comparisons of a register with itself, and unsigned ones with 0 and with the largest word, -1.
+(cmp.eq x x) => (const [1])
+(cmp.ne x x) => (const [0])
+(cmp.lt x x) => (const [0])
+(cmp.le x x) => (const [1])
+(cmp.gt x x) => (const [0])
+(cmp.ge x x) => (const [1])
+(cmp.lt.unsigned x (const [0])) => (const [0])
+(cmp.ge.unsigned x (const [0])) => (const [1])
+(cmp.le.unsigned (const [0]) x) => (const [1])
+(cmp.gt.unsigned (const [0]) x) => (const [0])
+(cmp.le.unsigned x (const [-1])) => (const [1])
+(cmp.gt.unsigned x (const [-1])) => (const [0])
+
+// An element access at an index that is a register plus or less a constant is the access at the register, with the constant
+// added to its displacement, which every target selects as its mode allows (x64 has the displacement beside the index, and
+// arm64 adds it to the index). The address is the same modulo the word, whatever the register holds, so no range has to be
+// known; the sum stays for the check of the index if one reads it, and only an unchecked one is taken, since a checked one's
+// failure is its own. A displacement that the x64 field would not hold is left in the sum (displaces). A sum whose register
+// is itself such a sum is left as it is, so that a rule rewrites an access once: the fold applies its rules before it removes
+// the code nothing reaches, where a counter can be added to itself (the loop's parameter, with no way in, is the sum), and
+// a rule that took one sum after another would never end there.
+(elemAt d (bin.add.!checked x (const [c])) [s] [k]) && displaces(k, by: c, below: false, shift: s) and not isIndexSum(fn, defs: defs, r: x) => (elemAt d x [s] [displaced(k, by: c, below: false)])
+(elemAt d (bin.sub.!checked x (const [c])) [s] [k]) && displaces(k, by: c, below: true, shift: s) and not isIndexSum(fn, defs: defs, r: x) => (elemAt d x [s] [displaced(k, by: c, below: true)])
+(elemAddrAt d (bin.add.!checked x (const [c])) [s] [k]) && displaces(k, by: c, below: false, shift: s) and not isIndexSum(fn, defs: defs, r: x) => (elemAddrAt d x [s] [displaced(k, by: c, below: false)])
+(elemAddrAt d (bin.sub.!checked x (const [c])) [s] [k]) && displaces(k, by: c, below: true, shift: s) and not isIndexSum(fn, defs: defs, r: x) => (elemAddrAt d x [s] [displaced(k, by: c, below: true)])
+(byteAt d (bin.add.!checked x (const [c])) [k]) && displacesByte(k, by: c, below: false) and not isIndexSum(fn, defs: defs, r: x) => (byteAt d x [displaced(k, by: c, below: false)])
+(byteAt d (bin.sub.!checked x (const [c])) [k]) && displacesByte(k, by: c, below: true) and not isIndexSum(fn, defs: defs, r: x) => (byteAt d x [displaced(k, by: c, below: true)])
+
+// An address in the frame is never 0, so the test of a lent area that a copy of a function returning one in place makes
+// is decided where the caller lends its frame's.
+(cmp.ne (frameArea) (const [0])) => (const [1])
+(cmp.eq (frameArea) (const [0])) => (const [0])

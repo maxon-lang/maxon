@@ -1,0 +1,215 @@
+// Output and the ways a program ends early: writing to a standard handle, a panic, and the leak report of an executable
+// built to count its allocations. A panic and a leak write a few strings and exit, allocating nothing but the count's
+// digits, so they work when the heap is the thing that failed.
+
+// panicExitCode is what a panic exits with.
+let panicExitCode = 1 as Count
+
+let panicPrefix = "panic: "
+
+// panicAtPrefix and panicAtSeparator frame the location of a panic the program calls, as maxon's runtime writes it.
+let panicAtPrefix = "panic at "
+
+let panicAtSeparator = ": "
+
+let panicEnd = "\n"
+
+// indexOutOfRange is the panic of an array index past the end.
+let indexOutOfRange = "index out of range"
+
+// emptySlotPrefix and emptySlotSuffix are maxon's message of a lent read of an empty slot, around the slot's index.
+let emptySlotPrefix = "empty slot: element "
+
+let emptySlotSuffix = " of the array was never filled"
+
+let leakMessage = "leaked allocations: "
+
+let boundsTestsMessage = "bounds tests: "
+
+let lineEnd = "\n"
+
+#if os(Windows)
+	// noOverlapped is WriteFile's lpOverlapped for a handle that is written in order.
+	let noOverlapped = 0 as Count
+
+	// writeHandle writes a string to a handle, all of it in one WriteFile, which a console or a pipe takes whole.
+	function writeHandle(handle Count, text String)
+		var written = 0 as Count
+		let length = __Raw.stringLength(text)
+		let bytes = __Raw.stringBytes(text)
+		_ = __Raw.callImport5("WriteFile", arg1: handle, arg2: bytes, arg3: length, arg4: __Raw.addressOf(written), arg5: noOverlapped)
+	end 'writeHandle'
+#endif
+
+#if os(Linux) or os(macOS)
+	// brokenPipeExitCode is what a shell reports for a process that SIGPIPE ended, which dieOfBrokenPipe exits with should
+	// the signal not end it.
+	let brokenPipeExitCode = 141 as Count
+
+	// endOnBrokenStandardStream is the errno of a write of the program's to an fd, or 0, which ends the process by SIGPIPE when
+	// the fd is standard output or standard error and its reader has gone, as Go's os package does (epipecheck). The runtime
+	// ignores SIGPIPE from the start (ignoreBrokenPipes), so a write to any other fd fails with EPIPE, and a program writing into
+	// a pipeline still ends when what reads its output does, whatever action of SIGPIPE it inherited. A panic's write does not
+	// end so, as the Go runtime's own writes do not.
+	function endOnBrokenStandardStream(fd Count, errno Count) returns Count
+		if errno == epipe and (fd == stdoutFd or fd == stderrFd) then dieOfBrokenPipe()
+		return errno
+	end 'endOnBrokenStandardStream'
+#endif
+
+// write is the program's write to a handle, which a pipe or a console may block: a blocking call, whose thread's processor
+// the monitor may hand to another thread meanwhile. A panic writes with writeHandle alone, since it may come from code that
+// holds the scheduler's lock. Once a log sink has joined a standard stream to its lock (logsinks.maxon), a write to that stream
+// takes the lock, so it never splits a log record; until then the check is one load and a branch.
+function write(handle Count, text String)
+	if loggedStreams() != 0 'logged'
+		logStandardWrite(standardOutputStream if handle == __Raw.loadWord(__Raw.stdoutAddress(), offset: 0) else standardErrorStream, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+		return
+	end 'logged'
+	enterBlocking()
+	#if os(Windows)
+		writeHandle(handle, text: text)
+	#else
+		_ = endOnBrokenStandardStream(handle, errno: writeAll(handle, data: __Raw.stringBytes(text), length: __Raw.stringLength(text)))
+	#endif
+	exitBlocking()
+end 'write'
+
+// The standard streams that osWriteStandard writes, by their number.
+let standardOutputStream = 0 as Count
+
+let standardErrorStream = 1 as Count
+
+// osWriteStandard writes the bytes of a byte array whole to standard output or standard error, as write writes a String, in the
+// blocking bracket, under the stream's log sink's lock as write takes it; a failure is dropped, as print's is.
+function osWriteStandard(stream Count, bytes Count)
+	if loggedStreams() != 0 'logged'
+		logStandardWrite(stream, data: collectionData(bytes), length: collectionLength(bytes))
+		return
+	end 'logged'
+	_ = writeFileHandle(standardHandle(stream), buffer: collectionData(bytes), length: collectionLength(bytes))
+end 'osWriteStandard'
+
+// panicWith is what a panic runs: it writes the message to standard error and exits.
+function panicWith(message String)
+	let handle = standardError()
+	writeHandle(handle, text: panicPrefix)
+	writeHandle(handle, text: message)
+	writeHandle(handle, text: panicEnd)
+	exitProcess(panicExitCode)
+end 'panicWith'
+
+// panicAt is what the program's own panic runs: the message after the file and line of the call.
+function panicAt(location String, message String)
+	let handle = standardError()
+	writeHandle(handle, text: panicAtPrefix)
+	writeHandle(handle, text: location)
+	writeHandle(handle, text: panicAtSeparator)
+	writeHandle(handle, text: message)
+	writeHandle(handle, text: panicEnd)
+	exitProcess(panicExitCode)
+end 'panicAt'
+
+// panicEmptySlot is the panic of a lent read of an empty slot of an array: the code of each such read calls it, rather
+// than format the message itself, since the read is common and its panic cold.
+function panicEmptySlot(location String, index Count)
+	let handle = standardError()
+	writeHandle(handle, text: panicAtPrefix)
+	writeHandle(handle, text: location)
+	writeHandle(handle, text: panicAtSeparator)
+	writeHandle(handle, text: emptySlotPrefix)
+	writeHandle(handle, text: itoa(index, unsigned: true))
+	writeHandle(handle, text: emptySlotSuffix)
+	writeHandle(handle, text: panicEnd)
+	exitProcess(panicExitCode)
+end 'panicEmptySlot'
+
+// The runtime's aborts, maxon's (its RuntimeAbort): each writes `fatal error: runtime abort N (name)` to standard error and
+// exits with N.
+let abortPrefix = "fatal error: runtime abort "
+
+let abortNameStart = " ("
+
+let abortNameEnd = ")\n"
+
+// A fatal error, maxon's RuntimeFatal: a program's misuse of the runtime that no handler can catch, which writes `fatal error:
+// <reason>` to standard error and exits with fatalExitCode.
+let fatalPrefix = "fatal error: "
+
+let fatalEnd = "\n"
+
+let fatalExitCode = 70 as Count
+
+// runtimeFatal writes the fatal error of a reason and exits with fatalExitCode.
+function runtimeFatal(reason String)
+	let handle = standardError()
+	writeHandle(handle, text: fatalPrefix)
+	writeHandle(handle, text: reason)
+	writeHandle(handle, text: fatalEnd)
+	exitProcess(fatalExitCode)
+end 'runtimeFatal'
+
+// runtimeAbort writes the abort of a code and its name and exits with the code.
+function runtimeAbort(code Count, name String)
+	let handle = standardError()
+	writeHandle(handle, text: abortPrefix)
+	writeHandle(handle, text: itoa(code, unsigned: true))
+	writeHandle(handle, text: abortNameStart)
+	writeHandle(handle, text: name)
+	writeHandle(handle, text: abortNameEnd)
+	exitProcess(code)
+end 'runtimeAbort'
+
+// panicIndex is the panic of the array entries when an index is past the end.
+function panicIndex()
+	panicWith(indexOutOfRange)
+end 'panicIndex'
+
+// checkLeaks is the end of an executable that counts its allocations, after main, when nothing it started is live: a box still live is a drop that the
+// program lacks, so it says how many on standard error and exits with leakExitCode. Otherwise it gives back main's exit
+// code. A panic and a trap exit without it, since they end the program with values still held. It counts once every other
+// thread that runs green threads has parked for good (quiesceForCount).
+function checkLeaks(code Count) returns Count
+	quiesceForCount(__Raw.threadContext())
+	sweepServiceTable(__Raw.threadContext())
+	sweepScratch(__Raw.threadContext())
+	let live = liveBoxes()
+	if live == 0 then return code
+	let handle = standardError()
+	writeHandle(handle, text: leakMessage)
+	writeHandle(handle, text: itoa(live, unsigned: true))
+	writeHandle(handle, text: lineEnd)
+	exitProcess(leakExitCode)
+	return code
+end 'checkLeaks'
+
+// reportBoundsTests is the end of main's green thread in a build given --count-bounds-tests: it writes count, how many bounds
+// tests the program ran, which the stub read from the word they were counted in, on standard error, and gives back main's
+// exit code.
+function reportBoundsTests(code Count, count Count) returns Count
+	let handle = standardError()
+	writeHandle(handle, text: boundsTestsMessage)
+	writeHandle(handle, text: itoa(count, unsigned: true))
+	writeHandle(handle, text: lineEnd)
+	return code
+end 'reportBoundsTests'
+
+// boundsTestsAtExit is what Process.exit calls before it ends the process: it does nothing, and a build given
+// --count-bounds-tests settles it as the stub's routine that writes the count as reportBoundsTests does, since a program
+// that exits at once never reaches the end of main's green thread (ir.boundsTestsSwaps).
+function boundsTestsAtExit(code Count) returns Count
+	return code
+end 'boundsTestsAtExit'
+
+function standardError() returns Count
+	return __Raw.loadWord(__Raw.stderrAddress(), offset: 0)
+end 'standardError'
+
+#if os(Windows)
+	// exitProcess ends the process with a code; it does not return. It takes the exit claim first, so that ExitProcess
+	// never meets a thread the monitor has suspended.
+	function exitProcess(code Count)
+		takeExitClaim(__Raw.threadContext())
+		_ = __Raw.callImport1("ExitProcess", arg1: code)
+	end 'exitProcess'
+#endif

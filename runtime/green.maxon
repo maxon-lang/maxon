@@ -1,0 +1,977 @@
+// Green threads (Go's g): a record (greenBytes) with the code it runs, its arguments, its status and the registers of its
+// stack while it does not run, and a stack from a pool, taken when it first runs and given back when it finishes, so a
+// green thread that is made and queued holds no stack. A thread runs one by switching from its scheduler's stack onto the
+// green thread's (execute), and the green thread comes back by switching to its thread's scheduler with what it asks of
+// it (the context's intent): to park it, to requeue it (a yield, or a preemption), to take it off a processor it lost in a
+// blocking call, or to finish it. The scheduler does that on its own stack, once the green thread's registers are saved,
+// so a green thread is never queued or readied while it still runs on its stack, as Go's mcall has it.
+//
+// Stacks never move, since a borrow is an address in a frame: each is a reserve of stackReserveBytes, the main thread's,
+// that the system commits a page at a time, its lowest page a guard, so a stack overflow faults as a thread's does.
+//
+// Park and ready are Go's gopark and goready with a permit, so a ready that comes before its green thread has parked is
+// not lost: ready makes a running green thread greenNotified, as it does one that a yield or a preemption queued, and its
+// next park returns at once, consuming it.
+//
+// The API, which a test of the runtime calls and the language's async and await lower to (strand.maxon): greenSpawn(code)
+// makes a green thread that runs code with itself as its one argument, greenSetArgument and greenArgument write and read
+// its arguments, greenReady makes it runnable (after its arguments are written, as maxon's __gt_ready publishes last),
+// greenAwait waits for it to finish and gives the word its code gave back, greenPark, greenYield, greenCurrent and
+// greenSleep (timers.maxon).
+
+// A green thread's status (greenStatusOffset).
+let greenIdle = 0 as Count
+
+let greenRunnable = 1 as Count
+
+let greenRunning = 2 as Count
+
+let greenWaiting = 3 as Count
+
+let greenNotified = 4 as Count
+
+let greenDead = 5 as Count
+
+// A green thread's kind (greenKindOffset).
+let greenBehaviour = 0 as Count
+
+let greenAwaited = 1 as Count
+
+// greenFinished is a green thread's waiter once it has finished: no record's address.
+let greenFinished = 1 as Count
+
+// noBehaviour is a green thread's handed behaviour when it has none (greenHandedOffset).
+let noBehaviour = 0 as Count
+
+// turnBehaviours is how many behaviours a green thread runs in one turn at most (runTurn), maxon's CownBatchMessages.
+let turnBehaviours = 64 as Count
+
+// What a green thread asks of its scheduler when it switches to it (contextIntentOffset).
+let intentPark = 1 as Count
+
+let intentYield = 2 as Count
+
+let intentPreempted = 3 as Count
+
+let intentFinish = 4 as Count
+
+let intentNoProc = 5 as Count
+
+// A processor keeps up to freeGreensKept free green threads' records and freeStacksKept free stacks, and sends half of
+// them to the scheduler's lists when it has more, as Go's gfput does. A green thread's record is kept for good, as Go keeps
+// its gs; a stack is not: the scheduler's list holds at most schedStacksKept, and a stack spilled past that goes back to
+// the system, as Go's collector frees the stacks of the gs on its global free list, so a burst of green threads that
+// parked leaves no stacks behind. Only a green thread that runs holds a record and a stack (a behaviour takes them when
+// it starts, execute), so the pools hold what the peak of running and parked green threads used.
+let freeGreensKept = 64 as Count
+
+let freeStacksKept = 16 as Count
+
+let schedStacksKept = 64 as Count
+
+// stackKeptBytes is how much of a stack its last green thread may have committed for the stack to be pooled: one that grew
+// past it goes back to the system when it is freed, as Go's gfput frees a stack that is not of the starting size, so the
+// pages of one deep recursion do not stay committed in the pool. It is maxon's largest adaptive stack seed.
+let stackKeptBytes = 65536 as Count
+
+// newGreen is a green thread of a kind that runs code, not yet runnable: from the processor's free records, the
+// scheduler's, or a new one. It counts among the live ones until it finishes.
+function newGreen(context Count, code Count, kind Count) returns Count
+	let scheduler = schedulerOf(context)
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	let g = takeFreeGreen(scheduler, proc: proc)
+	__Raw.storeWord(g, offset: greenStatusOffset, value: greenIdle)
+	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
+	__Raw.storeWord(g, offset: greenStackOffset, value: noStack)
+	__Raw.storeWord(g, offset: greenCodeOffset, value: code)
+	__Raw.storeWord(g, offset: greenArgOffset, value: g)
+	__Raw.storeWord(g, offset: greenResultOffset, value: 0)
+	__Raw.storeWord(g, offset: greenWaiterOffset, value: noGreen)
+	__Raw.storeWord(g, offset: greenKindOffset, value: kind)
+	__Raw.storeWord(g, offset: greenPreemptOffset, value: unset)
+	__Raw.storeWord(g, offset: greenStrandOffset, value: noGreen)
+	__Raw.storeWord(g, offset: greenStrandHolderOffset, value: noGreen)
+	__Raw.storeWord(g, offset: greenStrandHeadOffset, value: noGreen)
+	__Raw.storeWord(g, offset: greenStrandTailOffset, value: noGreen)
+	__Raw.storeWord(g, offset: greenStrandLockOffset, value: unset)
+	__Raw.storeWord(g, offset: greenErrorOffset, value: 0)
+	__Raw.storeWord(g, offset: greenCancelOffset, value: unset)
+	__Raw.storeWord(g, offset: greenHandedOffset, value: noBehaviour)
+	__Raw.storeWord(g, offset: greenCpuKeptOffset, value: unset)
+	__Raw.storeWord(g, offset: greenServiceOffset, value: noService)
+	__Raw.storeWord(g, offset: greenMuteOffset, value: 0)
+	return g
+end 'newGreen'
+
+// greenSpawn makes a green thread that runs code, a function of one word, with the green thread itself, once it is
+// readied, and counts it among the live ones until it finishes.
+function greenSpawn(code Count) returns Count
+	let context = __Raw.threadContext()
+	startMonitor(schedulerOf(context))
+	stepLive(context, change: 1)
+	return newGreen(context, code: code, kind: greenAwaited)
+end 'greenSpawn'
+
+// greenSetArgument writes a green thread's argument of an index, before it is readied.
+function greenSetArgument(g Count, index Count, value Count)
+	__Raw.storeWord(g, offset: greenArgumentOffset(index), value: value)
+end 'greenSetArgument'
+
+// greenArgument is a green thread's argument of an index.
+function greenArgument(g Count, index Count) returns Count
+	return __Raw.loadWord(g, offset: greenArgumentOffset(index))
+end 'greenArgument'
+
+function greenArgumentOffset(index Count) returns Count
+	if index >= greenArgWords then panic("a green thread has no argument of that index")
+	return __Raw.wrappingAdd(greenArgsOffset, right: index * wordBytes)
+end 'greenArgumentOffset'
+
+// greenCurrent is the green thread the running thread runs.
+function greenCurrent() returns Count
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g == noGreen then panic("a green thread's operation is called off a green thread")
+	return g
+end 'greenCurrent'
+
+// greenReady makes a green thread runnable, or, when it runs and has not parked yet, has its next park return at once.
+function greenReady(g Count)
+	ready(__Raw.threadContext(), g: g)
+end 'greenReady'
+
+// greenPark parks the running green thread until a ready, which may have come already.
+function greenPark()
+	park(__Raw.threadContext())
+end 'greenPark'
+
+// greenYield is Go's Gosched: the running green thread goes to the global run queue, and its thread runs another. A member
+// of a strand that others wait to run in gives them the strand first and runs again after them.
+function greenYield()
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	let root = __Raw.loadWord(g, offset: greenStrandOffset)
+	if root != noGreen and strandYield(context, root: root, g: g) then return
+	switchToScheduler(context, intent: intentYield)
+end 'greenYield'
+
+// greenAwait waits for a green thread that greenSpawn made to finish, gives back the word its code gave back, and frees
+// its record. The finish exchanges greenFinished into the waiter after it stored the result, so either the waiter is
+// recorded before and readied by the finish, or it sees greenFinished.
+function greenAwait(g Count) returns Count
+	greenWait(g)
+	return greenTake(g)
+end 'greenAwait'
+
+// greenWait waits for a green thread that greenSpawn made to finish, and leaves its record for greenTake.
+function greenWait(g Count)
+	let context = __Raw.threadContext()
+	let waiter = greenCurrent()
+	if __Raw.loadWord(g, offset: greenKindOffset) != greenAwaited 'kind'
+		panic("a green thread that is not awaited is awaited")
+	end 'kind'
+	if __Raw.compareExchange(g, offset: greenWaiterOffset, expected: noGreen, desired: waiter) == noGreen 'wait'
+		park(context)
+		if __Raw.loadWord(g, offset: greenWaiterOffset) != greenFinished 'early'
+			panic("a green thread that awaits another was readied before it finished")
+		end 'early'
+	end 'wait'
+end 'greenWait'
+
+// A waiter word may name a selector, the record of an awaitAny that waits on several promises at once (Go's select, whose
+// one sudog every case shares), tagged with selectorTag: a box's address is a multiple of a word, and greenFinished and
+// noGreen are no tagged address.
+let selectorTag = 1 as Count
+
+// noneFinished is what completedIn gives when no promise of the array has finished: no index, since an array's length
+// is below it.
+let noneFinished = 0xFFFFFFFFFFFFFFFF as Count
+
+function isSelector(waiter Count) returns bool
+	return waiter != greenFinished and (waiter and selectorTag) != 0
+end 'isSelector'
+
+// wakeWaiter is what a finish does for the waiter it exchanged greenFinished for: a green thread is readied, and a
+// selector's green thread is, by the finish that claims it first; the finish then lets the selector go.
+function wakeWaiter(context Count, waiter Count)
+	if waiter == noGreen then return
+	if isSelector(waiter) 'selector'
+		let selector = __Raw.wrappingSub(waiter, right: selectorTag)
+		if __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) == unset 'first'
+			ready(context, g: __Raw.loadWord(selector, offset: selectorGreenOffset))
+		end 'first'
+		releaseSelector(selector)
+		return
+	end 'selector'
+	ready(context, g: waiter)
+end 'wakeWaiter'
+
+// releaseSelector lets a selector go, and frees it when nothing else holds it.
+function releaseSelector(selector Count)
+	if __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: stepDown) == 1 then freeUncounted(selector)
+end 'releaseSelector'
+
+// asyncAwaitAny is maxon's awaitAny of an array of promises: it gives the index of the first that has finished, a slot
+// that a take left empty holding none, and when none has it waits, registered as the waiter of each (Go's selectgo): the
+// first finish readies it, and it takes itself off every promise before it looks again, so a later await of any finds no
+// waiter. It consumes no promise. A promise that another waits for is a broken invariant, since only its owner awaits it.
+function asyncAwaitAny(array Count) returns Count
+	let found = completedIn(array)
+	if found != noneFinished then return found
+	let context = __Raw.threadContext()
+	let selector = allocUncounted(selectorBytes)
+	__Raw.storeWord(selector, offset: selectorGreenOffset, value: greenCurrent())
+	__Raw.storeWord(selector, offset: selectorDoneOffset, value: unset)
+	__Raw.storeWord(selector, offset: selectorRefsOffset, value: 1)
+	let tagged = __Raw.wrappingAdd(selector, right: selectorTag)
+	let n = __Raw.loadWord(array, offset: arrayLengthOffset)
+	var finishedEarly = false
+	for i in 0 upto n 'register'
+		let promise = promiseAt(array, index: i)
+		if promise == noGreen then continue 'register'
+		_ = __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: 1)
+		let was = __Raw.compareExchange(promise, offset: greenWaiterOffset, expected: noGreen, desired: tagged)
+		if was == noGreen then continue 'register'
+		_ = __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: stepDown)
+		if was != greenFinished then panic("a promise that awaitAny waits on has another waiter")
+		finishedEarly = true
+		break 'register'
+	end 'register'
+	// A finish that claimed the wake readies this green thread, which the park takes; one found finished while registering
+	// claims it here, unless a finish claimed it first.
+	if not finishedEarly or __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
+		park(context)
+	end 'wait'
+	for i in 0 upto n 'deregister'
+		let promise = promiseAt(array, index: i)
+		if promise != noGreen and __Raw.compareExchange(promise, offset: greenWaiterOffset, expected: tagged, desired: noGreen) == tagged 'mine'
+			releaseSelector(selector)
+		end 'mine'
+	end 'deregister'
+	releaseSelector(selector)
+	let after = completedIn(array)
+	if after == noneFinished then panic("awaitAny was woken with no promise finished")
+	return after
+end 'asyncAwaitAny'
+
+// completedIn is the index of the first promise of an array that has finished, or noneFinished.
+function completedIn(array Count) returns Count
+	let n = __Raw.loadWord(array, offset: arrayLengthOffset)
+	for i in 0 upto n 'scan'
+		let promise = promiseAt(array, index: i)
+		if promise != noGreen and __Raw.atomicAdd(promise, offset: greenWaiterOffset, value: 0) == greenFinished 'finished'
+			return i
+		end 'finished'
+	end 'scan'
+	return noneFinished
+end 'completedIn'
+
+// promiseAt is the promise an array of them holds at an index, noGreen where a take left the slot empty.
+function promiseAt(array Count, index Count) returns Count
+	return __Raw.loadWord(__Raw.loadWord(array, offset: arrayDataOffset), offset: try index * wordBytes otherwise panic("an array past memory"))
+end 'promiseAt'
+
+// greenTake gives the word a green thread that greenWait waited for gave back, and frees its record.
+function greenTake(g Count) returns Count
+	let result = __Raw.loadWord(g, offset: greenResultOffset)
+	let context = __Raw.threadContext()
+	putFreeGreen(__Raw.loadWord(context, offset: contextSchedulerOffset), proc: __Raw.loadWord(context, offset: contextProcOffset), g: g)
+	return result
+end 'greenTake'
+
+// ready is Go's goready: a parked or new green thread goes to runnext of the running thread's processor, and a thread is
+// woken for an idle processor; a running one is notified instead.
+function ready(context Count, g Count)
+	if queueReady(context, g: g) then wakeProc(__Raw.loadWord(context, offset: contextSchedulerOffset))
+end 'ready'
+
+// queueReady is ready but for the wake: it queues a parked or new green thread on runnext of the running thread's
+// processor, and says whether it did. mainRun readies main's green thread with it alone, as Go's newproc wakes no thread
+// before main has started: the main thread runs it next, and there is nothing else to run yet.
+function queueReady(context Count, g Count) returns bool
+	if markReady(g) 'queue'
+		runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: g, next: true)
+		return true
+	end 'queue'
+	return false
+end 'queueReady'
+
+// markReady moves a green thread's status for a ready and says whether the caller is to queue it: from parked or new to
+// runnable, it is; from running or runnable to notified, or when a ready already came, it is not. A runnable green thread
+// is notified as a running one is: one that a yield, a preemption or a lost processor put on a run queue goes on from
+// where it stopped, which may be after it read its condition and before it parks on it, so only the permit ends that
+// park; one that a ready queued has not run since, and a park takes one ready, so no second ready of it comes. The status
+// is read by a locked add of 0, a full fence: what the readier stored before the ready (the condition the green thread
+// waits on) must be seen by the green thread whenever the readier finds a permit already there and leaves it so. A plain
+// load could pass those stores on x64, and the green thread could take the permit, read the old condition and park, and
+// the ready would be lost.
+function markReady(g Count) returns bool
+	while true 'status'
+		let status = __Raw.atomicAdd(g, offset: greenStatusOffset, value: 0)
+		if status == greenWaiting or status == greenIdle 'parked'
+			if __Raw.compareExchange(g, offset: greenStatusOffset, expected: status, desired: greenRunnable) == status 'made'
+				return true
+			end 'made'
+		end 'parked' else if status == greenRunning or status == greenRunnable 'unparked'
+			if __Raw.compareExchange(g, offset: greenStatusOffset, expected: status, desired: greenNotified) == status 'notified'
+				return false
+			end 'notified'
+		end 'unparked' else if status == greenNotified 'already'
+			return false
+		end 'already' else 'dead'
+			panic("a green thread that finished is readied")
+		end 'dead'
+	end 'status'
+	return false
+end 'markReady'
+
+// park is Go's gopark: the running green thread waits until a ready, unless one came already. A member of a strand gives
+// the strand to the next member that waits to run while it waits, and runs again only once it holds the strand.
+function park(context Count)
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then panic("a park off a green thread")
+	let root = __Raw.loadWord(g, offset: greenStrandOffset)
+	if root == noGreen 'alone'
+		parkGreen(context, g: g)
+		return
+	end 'alone'
+	strandRelease(context, root: root, g: g)
+	parkGreen(context, g: g)
+	strandAcquire(root, g: g)
+end 'park'
+
+// parkGreen parks the running green thread g of a thread's context until a ready, unless one came already. A behaviour
+// handed on to g (handOn) is made runnable first: the code after a release, a drop that ends a service's state, may wait,
+// and what it waits for may be that behaviour's to do.
+function parkGreen(context Count, g Count)
+	if __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenNotified, desired: greenRunning) == greenNotified 'permit'
+		return
+	end 'permit'
+	let handed = __Raw.loadWord(g, offset: greenHandedOffset)
+	if handed != noBehaviour 'handed'
+		__Raw.storeWord(g, offset: greenHandedOffset, value: noBehaviour)
+		schedPush(handed)
+	end 'handed'
+	switchToScheduler(context, intent: intentPark)
+end 'parkGreen'
+
+// switchToScheduler is Go's mcall: the running green thread saves its registers and goes to its thread's scheduler,
+// which does what intent asks on its own stack. It returns when the green thread runs again, on whatever thread. A green
+// thread that has read its CPU clock reads its thread's on both sides of the gap and takes the difference out of the
+// clock (greenCpuClockOffset), so the clock stands still while it does not run and goes on from there on the thread it
+// comes back on, as maxon's park does; one that never read it pays one load.
+function switchToScheduler(context Count, intent Count)
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
+	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+		switchStacks(context, from: from, onto: threadBlockSwitch(context))
+		return
+	end 'unkept'
+	let left = threadCpuTime(context)
+	switchStacks(context, from: from, onto: threadBlockSwitch(context))
+	let gap = __Raw.wrappingSub(left, right: threadCpuTime(__Raw.threadContext()))
+	__Raw.storeWord(g, offset: greenCpuClockOffset, value: __Raw.wrappingAdd(__Raw.loadWord(g, offset: greenCpuClockOffset), right: gap))
+end 'switchToScheduler'
+
+// setGreenClockAside and takeGreenClockBack keep the scheduler's own work that runs on a green thread's stack out of its
+// CPU clock, as Go keeps it off the goroutine by running it on the system stack (startm, the slow path of exitsyscall): the
+// clock does not move between them, the reading before added to greenCpuClockOffset and the reading after taken out. Both
+// run on the same thread with no switch between them, and read the clock only for a green thread that keeps it.
+function setGreenClockAside(context Count)
+	shiftGreenClock(context, ending: false)
+end 'setGreenClockAside'
+
+function takeGreenClockBack(context Count)
+	shiftGreenClock(context, ending: true)
+end 'takeGreenClockBack'
+
+function shiftGreenClock(context Count, ending bool)
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then return
+	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset then return
+	let now = threadCpuTime(context)
+	let clock = __Raw.loadWord(g, offset: greenCpuClockOffset)
+	__Raw.storeWord(g, offset: greenCpuClockOffset, value: __Raw.wrappingSub(clock, right: now) if ending else __Raw.wrappingAdd(clock, right: now))
+end 'shiftGreenClock'
+
+// osThreadCpuTicks is maxon's thread CPU clock, the CPU time the running green thread has used: its thread's, plus what
+// the threads it ran on before gave it (greenCpuClockOffset, which only its own switches change), so a green thread that
+// moved to another thread reads on from where it was and never back. The first read starts the keeping, so the time
+// before it is the thread's own. Off a green thread, in a program without the scheduler, it is the thread's. The read
+// is bracketed, as each clock a program reads is (runtime README), and the sum taken inside, where the green thread
+// cannot move.
+function osThreadCpuTicks() returns Count
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then return threadCpuTime(context)
+	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'first'
+		__Raw.storeWord(g, offset: greenCpuClockOffset, value: 0)
+		__Raw.storeWord(g, offset: greenCpuKeptOffset, value: set)
+	end 'first'
+	enterBlocking()
+	let ticks = __Raw.wrappingAdd(threadCpuTime(context), right: __Raw.loadWord(g, offset: greenCpuClockOffset))
+	exitBlocking()
+	return ticks
+end 'osThreadCpuTicks'
+
+// switchStacks saves the running stack's registers into from and goes on the stack of onto (rt.stackSwitch).
+function switchStacks(context Count, from Count, onto Count)
+	__Raw.storeWord(context, offset: contextSwitchFromOffset, value: from)
+	__Raw.storeWord(context, offset: contextSwitchToOffset, value: onto)
+	_ = __Raw.callCode1(__Raw.stackSwitchAddress(), arg1: __Raw.wrappingAdd(context, right: contextSwitchFromOffset))
+end 'switchStacks'
+
+// execute is Go's execute: the thread runs a run queue's entry, a green thread or a behaviour that starts on one, on its
+// stack, giving it one when it first runs, until it switches back, then does what it asked. One that inherits the slice
+// (runqGet) starts no schedtick of its own, and takes the monitor's ask of the slice that the green thread before it
+// switched back with unanswered, so a chain of green threads that each live shorter than an ask still honours it.
+function execute(context Count, entry Count, inherit bool)
+	let g = greenOf(context, entry: entry)
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	stepProgress(proc)
+	var asked = unset
+	if inherit 'inherit'
+		asked = __Raw.loadWord(proc, offset: procSliceAskedOffset)
+	end 'inherit' else 'own'
+		__Raw.storeWord(proc, offset: procSchedTickOffset, value: __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSchedTickOffset), right: 1))
+	end 'own'
+	__Raw.storeWord(proc, offset: procSliceAskedOffset, value: unset)
+	if __Raw.atomicExchange(g, offset: greenStatusOffset, value: greenRunning) == greenNotified 'permit'
+		// A ready that came while the green thread ran or waited on a queue is still its permit (markReady, requeue).
+		_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenNotified)
+	end 'permit'
+	__Raw.storeWord(g, offset: greenPreemptOffset, value: asked)
+	if __Raw.loadWord(g, offset: greenStackOffset) == noStack then giveStack(context, g: g)
+	__Raw.storeWord(context, offset: contextGreenOffset, value: g)
+	switchStacks(context, from: threadBlockSwitch(context), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
+	__Raw.storeWord(context, offset: contextGreenOffset, value: noGreen)
+	let held = __Raw.loadWord(context, offset: contextProcOffset)
+	if held != noProc 'held'
+		__Raw.storeWord(held, offset: procSliceAskedOffset, value: __Raw.loadAcquire(g, offset: greenPreemptOffset))
+	end 'held'
+	let intent = __Raw.loadWord(context, offset: contextIntentOffset)
+	if intent == intentPark 'park'
+		parked(context, g: g)
+	end 'park' else if intent == intentYield or intent == intentPreempted 'requeue'
+		requeue(context, g: g)
+	end 'requeue' else if intent == intentNoProc 'noProc'
+		requeue(context, g: g)
+		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
+	end 'noProc' else if intent == intentFinish 'finish'
+		finished(context, g: g)
+	end 'finish' else 'unknown'
+		panic("a green thread asks its scheduler for what it does not do")
+	end 'unknown'
+end 'execute'
+
+// greenOf is the green thread that runs a run queue's entry: the entry itself, or for a behaviour that starts, a green
+// thread made now that runs the record's run with the record, so a behaviour holds a green thread only once it runs.
+function greenOf(context Count, entry Count) returns Count
+	if not isBehaviourEntry(entry) then return entry
+	let record = __Raw.wrappingSub(entry, right: behaviourEntryTag)
+	let g = newGreen(context, code: __Raw.loadWord(record, offset: behaviourRunOffset), kind: greenBehaviour)
+	__Raw.storeWord(g, offset: greenArgOffset, value: record)
+	return g
+end 'greenOf'
+
+// parked is Go's park_m, the scheduler's half of a park: the green thread waits, unless a ready came while it switched, and
+// then it runs next.
+function parked(context Count, g Count)
+	if __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenWaiting) == greenRunning 'waits'
+		return
+	end 'waits'
+	__Raw.storeWord(g, offset: greenStatusOffset, value: greenRunnable)
+	runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: g, next: true)
+end 'parked'
+
+// requeue is Go's goschedImpl, for a yield, a preemption, and a green thread whose thread lost its processor in a blocking
+// call: the green thread goes to the global run queue, and a thread is woken for an idle processor, unless the thread
+// keeps its processor and has nothing else to run, its own queue and the global one empty: it takes the green thread
+// back itself at once, and a woken thread would only spin, or steal the green thread onto a cold core, for nothing (a
+// stop taken by a TLS transfer's writer cost it about 1 ms so, Go's wakep in goschedImpl). One that a ready made
+// notified while it ran stays so on the queue and when it runs again, as one that a ready finds on the queue is made so
+// (markReady): it may have read its condition before the ready and be about to park on it, which only the permit then ends.
+function requeue(context Count, g Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenRunnable)
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	lockScheduler(scheduler)
+	let alone = proc != noProc and runqEmpty(proc) and not globalQueued(scheduler)
+	globalPut(scheduler, g: g)
+	unlockScheduler(scheduler)
+	if not alone then wakeProc(scheduler)
+end 'requeue'
+
+// finished is Go's goexit0: the green thread's stack goes back to the pool, a behaviour's record is freed and an awaited
+// one's waiter readied, and the processor's count of live ones drops (stepLive): the main thread's drain ends once the
+// last processor goes idle with nothing left (nothingLeft). A coroutine gives up its strand here, after its finish is
+// published, never before: the member the strand goes to may run on another thread at once, and one that ran before the
+// publication could finish and wake an awaitAny that then finds it finished and this one not, though this one finished
+// first in the strand's order. Its waiter, a member of the strand, cannot take the record before the strand is handed on.
+// A root gives the strand up in greenMain, since its waiter may be of another strand and free its record at once; it is
+// the last of its strand to finish, so no member sees the order.
+function finished(context Count, g Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	let stack = __Raw.loadWord(g, offset: greenStackOffset)
+	__Raw.storeWord(stack, offset: pooledStackLimitOffset, value: __Raw.loadWord(g, offset: __Raw.wrappingAdd(greenSwitchOffset, right: switchStackLimitOffset)))
+	__Raw.storeWord(g, offset: greenStackOffset, value: noStack)
+	putFreeStack(scheduler, proc: proc, stack: stack)
+	__Raw.storeWord(g, offset: greenStatusOffset, value: greenDead)
+	if __Raw.loadWord(g, offset: greenLockedOffset) != noThread then unpinGreen(g)
+	let root = __Raw.loadWord(g, offset: greenStrandOffset)
+	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour 'behaviour'
+		putFreeGreen(scheduler, proc: proc, g: g)
+	end 'behaviour' else 'awaited'
+		wakeWaiter(context, waiter: __Raw.atomicExchange(g, offset: greenWaiterOffset, value: greenFinished))
+	end 'awaited'
+	if root != noGreen and root != g then strandRelease(context, root: root, g: g)
+	stepLive(context, change: stepDown)
+end 'finished'
+
+// schedPin is Scheduler.pinToMachine, Go's LockOSThread: the running green thread is pinned to the thread that runs it, one
+// pin deeper, so it runs on that thread alone and the thread runs no other until the last unpin (scheduleLoop). A program
+// without the scheduler has the link's single-thread form in its place (maxon-bin/backend/start.maxon), which counts the pins of
+// its one thread; off a green thread here the code runs on its thread anyway, and there is nothing to note.
+function schedPin() returns bool
+	_ = schedPinToken()
+	return true
+end 'schedPin'
+
+// schedPinToken is schedPin giving the green thread's own word as the token that schedUnpinToken holds the release to, as
+// maxon's pin gives its owner, and noGreen off a green thread, which has no machine to pin to. The single-thread form's token
+// is 1. The runtime's code is never preempted, so the green thread is on this thread throughout.
+function schedPinToken() returns Count
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then return noGreen
+	let pins = __Raw.loadWord(g, offset: greenPinsOffset)
+	if pins == 0 'first'
+		__Raw.storeWord(g, offset: greenLockedOffset, value: context)
+		__Raw.storeWord(threadBlockSwitch(context), offset: threadBlockLockedOffset, value: g)
+		_ = __Raw.atomicAdd(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedPinnedOffset, value: 1)
+	end 'first'
+	__Raw.storeWord(g, offset: greenPinsOffset, value: __Raw.wrappingAdd(pins, right: 1))
+	return g
+end 'schedPinToken'
+
+// schedUnpin is Scheduler.unpinFromMachine, Go's UnlockOSThread: one pin of the running green thread less, and with the
+// last the green thread and its thread are free of each other. An unpin by a green thread that holds no pin is a fatal error,
+// as maxon's is, since it would release a pin another owner of the thread took (pinUnheld). In a program without the
+// scheduler the link puts its single-thread form in its place (maxon-bin/backend/start.maxon), which keeps the depth itself.
+function schedUnpin()
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g == noGreen then pinUnheld()
+	let pins = __Raw.loadWord(g, offset: greenPinsOffset)
+	if pins == 0 then pinUnheld()
+	__Raw.storeWord(g, offset: greenPinsOffset, value: __Raw.wrappingSub(pins, right: 1))
+	if pins == 1 then unpinGreen(g)
+end 'schedUnpin'
+
+// schedUnpinToken is the release of a MachinePin: one pin less of the green thread that took it, which must be the one running,
+// as maxon's release of a pin checks before it unpins. A release off a green thread, or by another green thread than the token
+// names, is a fatal error with maxon's words, since it would release a pin that another owner of a thread took.
+function schedUnpinToken(token Count)
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g == noGreen then runtimeFatal(pinNoMachine)
+	if g != token then runtimeFatal(pinOtherThread)
+	schedUnpin()
+end 'schedUnpinToken'
+
+// pinNotHeld is maxon's message for an unpin by a green thread that holds no pin.
+let pinNotHeld = "a machine pin was released by a green thread that holds none"
+
+// pinNoMachine and pinOtherThread are maxon's messages for a release of a pin by code that runs on no green thread, and by a
+// green thread other than the one that took the pin.
+let pinNoMachine = "a machine pin was released by code that is not running on a green-thread machine"
+
+let pinOtherThread = "a machine pin was released by a green thread other than the one that took it"
+
+// pinUnheld is the fatal error of an unpin by a green thread that holds no pin.
+function pinUnheld()
+	runtimeFatal(pinNotHeld)
+end 'pinUnheld'
+
+// schedPinDepth is how many pins the running green thread holds; off a green thread, none. A program without the scheduler
+// has the link's single-thread form in its place.
+function schedPinDepth() returns Count
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g == noGreen then return 0
+	return __Raw.loadWord(g, offset: greenPinsOffset)
+end 'schedPinDepth'
+
+// mainMachine is the number of the main thread, the one machine of a program without the scheduler.
+let mainMachine = 1 as Count
+
+// schedCurrentMachine is Scheduler.currentMachine: the number of the thread running the green thread, which a pin keeps the
+// same across a park.
+function schedCurrentMachine() returns Count
+	let context = __Raw.threadContext()
+	if __Raw.loadWord(context, offset: contextSchedulerOffset) == noScheduler then return mainMachine
+	return __Raw.loadWord(threadBlockSwitch(context), offset: threadBlockMachineOffset)
+end 'schedCurrentMachine'
+
+// unpinGreen frees a green thread and the thread it is pinned to of each other: at its last unpin, or when it finishes
+// pinned, which leaves the thread to run the scheduler as before. A record is carved zeroed and one that finishes is
+// unpinned, so a green thread that newGreen makes holds no pin.
+function unpinGreen(g Count)
+	let pinnedTo = __Raw.loadWord(g, offset: greenLockedOffset)
+	__Raw.storeWord(g, offset: greenPinsOffset, value: 0)
+	__Raw.storeWord(threadBlockSwitch(pinnedTo), offset: threadBlockLockedOffset, value: noGreen)
+	__Raw.storeWord(g, offset: greenLockedOffset, value: noThread)
+	_ = __Raw.atomicAdd(__Raw.loadWord(pinnedTo, offset: contextSchedulerOffset), offset: schedPinnedOffset, value: stepDown)
+end 'unpinGreen'
+
+// greenMain is the code a green thread's stack starts in (rt.greenStart, with the green thread): it runs the green
+// thread's code, keeps the word that gave back, and finishes it, never to return. A strand's root gives the strand up
+// here, a coroutine in finished.
+function greenMain(g Count)
+	let result = __Raw.callCode1(__Raw.loadWord(g, offset: greenCodeOffset), arg1: __Raw.loadWord(g, offset: greenArgOffset))
+	__Raw.storeWord(g, offset: greenResultOffset, value: result)
+	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour then runTurn(g)
+	if __Raw.loadWord(g, offset: greenStrandOffset) == g then strandRelease(__Raw.threadContext(), root: g, g: g)
+	switchToScheduler(__Raw.threadContext(), intent: intentFinish)
+	panic("a finished green thread ran again")
+end 'greenMain'
+
+// runTurn runs on a behaviour's green thread, after the behaviour, the behaviours that the releases hand on to it (handOn),
+// one after another, so the messages queued on a busy service run on one green thread with no switch between them. A
+// turn is turnBehaviours behaviours at most, as maxon's runner takes 64 messages a turn, and ends sooner when the monitor
+// has asked the green thread to stop, which it could not do in the runtime's code between two behaviours, or when a
+// behaviour made a coroutine, whose strand the green thread now roots and which the next behaviour is no member of: the
+// behaviour handed on then goes to the tail of the processor's run queue, behind what waited meanwhile, as maxon's
+// runner yields after its 64, and the green thread finishes. A turn that ends at turnBehaviours with the service's next
+// message handed on leaves the service behind (markBehind). A behaviour of the turn may be preempted, or park, as the
+// first may; the green thread holds only the service of the behaviour it runs, and the thread it runs on is read again after
+// each.
+function runTurn(g Count)
+	var ran = 1 as Count
+	while true 'turn'
+		let record = __Raw.loadWord(g, offset: greenHandedOffset)
+		if record == noBehaviour then return
+		__Raw.storeWord(g, offset: greenHandedOffset, value: noBehaviour)
+		let preempted = __Raw.loadAcquire(g, offset: greenPreemptOffset) == set
+		if ran >= turnBehaviours or preempted or __Raw.loadWord(g, offset: greenStrandOffset) != noGreen 'ended'
+			if ran >= turnBehaviours then markBehind(g, record: record)
+			if preempted then countPreempt(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), offset: preemptCountTakenOffset, value: 1)
+			behaviourYields(record, preempted: preempted)
+			return
+		end 'ended'
+		ran = __Raw.wrappingAdd(ran, right: 1)
+		__Raw.storeWord(g, offset: greenArgOffset, value: record)
+		_ = __Raw.callCode1(__Raw.loadWord(record, offset: behaviourRunOffset), arg1: record)
+	end 'turn'
+end 'runTurn'
+
+// giveStack gives a green thread that has not run a stack, and seeds the stack's switch record so that the first switch
+// onto it returns into rt.greenStart, which calls greenMain with the green thread.
+function giveStack(context Count, g Count)
+	let stack = takeFreeStack(__Raw.loadWord(context, offset: contextSchedulerOffset), proc: __Raw.loadWord(context, offset: contextProcOffset))
+	__Raw.storeWord(g, offset: greenStackOffset, value: stack)
+	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
+	let sp = __Raw.wrappingSub(high, right: __Raw.wrappingAdd(wordBytes, right: wordBytes))
+	__Raw.storeWord(sp, offset: 0, value: __Raw.greenStartAddress())
+	__Raw.storeWord(record, offset: switchSpOffset, value: sp)
+	__Raw.storeWord(record, offset: switchRbxOffset, value: g)
+	__Raw.storeWord(record, offset: switchRbpOffset, value: 0)
+	__Raw.storeWord(record, offset: switchR12Offset, value: __Raw.codeAddress("greenMain"))
+	__Raw.storeWord(record, offset: switchStackBaseOffset, value: high)
+	__Raw.storeWord(record, offset: switchStackLimitOffset, value: __Raw.loadWord(stack, offset: pooledStackLimitOffset))
+	__Raw.storeWord(record, offset: switchStackLowOffset, value: __Raw.loadWord(stack, offset: pooledStackLowOffset))
+end 'giveStack'
+
+// noStack is a green thread's stack before it first runs and after it finished.
+let noStack = 0 as Count
+
+// takeFreeGreen is a free green thread's record: the processor's, a batch of the scheduler's, or a new one. A thread
+// with no processor (none before the scheduler) takes the scheduler's.
+function takeFreeGreen(scheduler Count, proc Count) returns Count
+	if proc != noProc 'own'
+		let g = __Raw.loadWord(proc, offset: procFreeGreensOffset)
+		if g != noGreen 'kept'
+			__Raw.storeWord(proc, offset: procFreeGreensOffset, value: __Raw.loadWord(g, offset: greenLinkOffset))
+			__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: __Raw.wrappingSub(__Raw.loadWord(proc, offset: procFreeGreenCountOffset), right: 1))
+			stepCount(proc, offset: procRecycledOffset)
+			return g
+		end 'kept'
+	end 'own'
+	lockScheduler(scheduler)
+	let g = __Raw.loadWord(scheduler, offset: schedFreeGreensOffset)
+	if g != noGreen 'shared'
+		__Raw.storeWord(scheduler, offset: schedFreeGreensOffset, value: __Raw.loadWord(g, offset: greenLinkOffset))
+		stepCount(scheduler, offset: schedRecycledOffset)
+	end 'shared'
+	unlockScheduler(scheduler)
+	if g != noGreen then return g
+	_ = __Raw.atomicAdd(scheduler, offset: schedRecordsCarvedOffset, value: 1)
+	return carve(scheduler, bytes: greenBytes)
+end 'takeFreeGreen'
+
+// putFreeGreen keeps a green thread's record for reuse on the processor, and sends half of what it keeps to the
+// scheduler's list when it keeps too many.
+function putFreeGreen(scheduler Count, proc Count, g Count)
+	if proc == noProc 'shared'
+		lockScheduler(scheduler)
+		__Raw.storeWord(g, offset: greenLinkOffset, value: __Raw.loadWord(scheduler, offset: schedFreeGreensOffset))
+		__Raw.storeWord(scheduler, offset: schedFreeGreensOffset, value: g)
+		unlockScheduler(scheduler)
+		return
+	end 'shared'
+	__Raw.storeWord(g, offset: greenLinkOffset, value: __Raw.loadWord(proc, offset: procFreeGreensOffset))
+	__Raw.storeWord(proc, offset: procFreeGreensOffset, value: g)
+	let kept = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procFreeGreenCountOffset), right: 1)
+	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: kept)
+	if kept <= freeGreensKept then return
+	lockScheduler(scheduler)
+	for i in 0 upto freeGreensKept / 2 'spill'
+		let spilled = __Raw.loadWord(proc, offset: procFreeGreensOffset)
+		__Raw.storeWord(proc, offset: procFreeGreensOffset, value: __Raw.loadWord(spilled, offset: greenLinkOffset))
+		__Raw.storeWord(spilled, offset: greenLinkOffset, value: __Raw.loadWord(scheduler, offset: schedFreeGreensOffset))
+		__Raw.storeWord(scheduler, offset: schedFreeGreensOffset, value: spilled)
+	end 'spill'
+	unlockScheduler(scheduler)
+	__Raw.storeWord(proc, offset: procFreeGreenCountOffset, value: __Raw.wrappingSub(kept, right: freeGreensKept / 2))
+end 'putFreeGreen'
+
+// takeFreeStack is a free stack: the processor's, the scheduler's, or a new one.
+function takeFreeStack(scheduler Count, proc Count) returns Count
+	let kept = __Raw.loadWord(proc, offset: procFreeStacksOffset)
+	if kept != noStack 'kept'
+		__Raw.storeWord(proc, offset: procFreeStacksOffset, value: __Raw.loadWord(kept, offset: pooledStackNextOffset))
+		__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: __Raw.wrappingSub(__Raw.loadWord(proc, offset: procFreeStackCountOffset), right: 1))
+		return kept
+	end 'kept'
+	lockScheduler(scheduler)
+	let shared = __Raw.loadWord(scheduler, offset: schedFreeStacksOffset)
+	if shared != noStack 'shared'
+		__Raw.storeWord(scheduler, offset: schedFreeStacksOffset, value: __Raw.loadWord(shared, offset: pooledStackNextOffset))
+		__Raw.storeWord(scheduler, offset: schedFreeStackCountOffset, value: __Raw.wrappingSub(__Raw.loadWord(scheduler, offset: schedFreeStackCountOffset), right: 1))
+	end 'shared'
+	unlockScheduler(scheduler)
+	if shared != noStack then return shared
+	return newStack()
+end 'takeFreeStack'
+
+// putFreeStack keeps a stack for reuse on the processor, and sends half of what it keeps to the scheduler's list when it
+// keeps too many, which gives back to the system what it has no room for; a stack that grew past stackKeptBytes goes back
+// at once. A pooled stack keeps the pages its last green thread committed. The system calls are made after the lock.
+function putFreeStack(scheduler Count, proc Count, stack Count)
+	if stackGrew(stack) 'grew'
+		releaseStack(stack)
+		return
+	end 'grew'
+	__Raw.storeWord(stack, offset: pooledStackNextOffset, value: __Raw.loadWord(proc, offset: procFreeStacksOffset))
+	__Raw.storeWord(proc, offset: procFreeStacksOffset, value: stack)
+	let kept = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procFreeStackCountOffset), right: 1)
+	__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: kept)
+	if kept <= freeStacksKept then return
+	var released = noStack
+	lockScheduler(scheduler)
+	for i in 0 upto freeStacksKept / 2 'spill'
+		let spilled = __Raw.loadWord(proc, offset: procFreeStacksOffset)
+		__Raw.storeWord(proc, offset: procFreeStacksOffset, value: __Raw.loadWord(spilled, offset: pooledStackNextOffset))
+		let shared = __Raw.loadWord(scheduler, offset: schedFreeStackCountOffset)
+		if shared < schedStacksKept 'room'
+			__Raw.storeWord(spilled, offset: pooledStackNextOffset, value: __Raw.loadWord(scheduler, offset: schedFreeStacksOffset))
+			__Raw.storeWord(scheduler, offset: schedFreeStacksOffset, value: spilled)
+			__Raw.storeWord(scheduler, offset: schedFreeStackCountOffset, value: __Raw.wrappingAdd(shared, right: 1))
+		end 'room' else 'full'
+			__Raw.storeWord(spilled, offset: pooledStackNextOffset, value: released)
+			released = spilled
+		end 'full'
+	end 'spill'
+	unlockScheduler(scheduler)
+	__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: __Raw.wrappingSub(kept, right: freeStacksKept / 2))
+	while released != noStack 'release'
+		let next = __Raw.loadWord(released, offset: pooledStackNextOffset)
+		releaseStack(released)
+		released = next
+	end 'release'
+end 'putFreeStack'
+
+// The blocking-call hand-off, Go's entersyscall and exitsyscall. A runtime function that makes a system call that may
+// block brackets it, so that the monitor can take the processor from the thread meanwhile and hand it to another thread
+// (retake, handOffProc). The bracket's exit may switch the green thread to another thread, so a function that brackets a
+// call holds nothing of the running thread across it. Off a green thread (a thread's own scheduler) it does nothing: the
+// thread then keeps its processor. A program without the scheduler links a routine that does nothing in place of each
+// end (maxon-bin/backend/start.maxon), since exitBlocking may switch to the scheduler.
+
+// enterBlocking is Go's entersyscall: the processor is marked as in a blocking call, which the monitor may take it from.
+function enterBlocking()
+	let context = __Raw.threadContext()
+	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	__Raw.storeWord(context, offset: contextSyscallOffset, value: set)
+	stepCount(proc, offset: procSyscallsOffset)
+	__Raw.storeWord(proc, offset: procSyscallTickOffset, value: __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSyscallTickOffset), right: 1))
+	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
+	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
+end 'enterBlocking'
+
+// exitBlocking is Go's exitsyscall: the thread takes its processor back when the monitor did not take it, or else an idle
+// one, or else the green thread goes to the global run queue and the thread stops until it is handed a processor.
+function exitBlocking()
+	let context = __Raw.threadContext()
+	if __Raw.loadWord(context, offset: contextSyscallOffset) == unset then return
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procRunning) == procSyscall 'kept'
+		__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
+		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
+		return
+	end 'kept'
+	__Raw.storeWord(context, offset: contextProcOffset, value: noProc)
+	setGreenClockAside(context)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	lockScheduler(scheduler)
+	let idle = idleProcGet(scheduler)
+	unlockScheduler(scheduler)
+	if idle != noProc 'idle'
+		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
+		acquireProc(context, proc: idle)
+		takeGreenClockBack(context)
+		return
+	end 'idle'
+	takeGreenClockBack(context)
+	switchToScheduler(context, intent: intentNoProc)
+end 'exitBlocking'
+
+// asyncPreempted is the code rt.asyncPreempt calls (contextPreemptCodeOffset), on the stack of the green thread the
+// monitor stopped, once every register is saved: it writes the address the green thread was stopped at as the return of
+// rt.asyncPreempt (resumeAt), then Go's asyncPreempt2 and gopreempt_m, the green thread goes to the global run queue, and
+// returns into rt.asyncPreempt when it runs again, perhaps on another thread. The write is the stopped thread's own, after
+// rt.asyncPreempt's pushes below the slot, so the slot's page is committed by then.
+function asyncPreempted(context Count)
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	__Raw.storeWord(__Raw.loadWord(g, offset: greenResumeSlotOffset), offset: 0, value: __Raw.loadWord(g, offset: greenResumeOffset))
+	stopAsked(context, g: g)
+end 'asyncPreempted'
+
+// stopAsked is Go's gopreempt_m: the running green thread g, which the monitor asked to stop, goes to the global run queue.
+function stopAsked(context Count, g Count)
+	__Raw.storeWord(g, offset: greenPreemptOffset, value: unset)
+	stepCount(__Raw.loadWord(context, offset: contextProcOffset), offset: procPreemptsOffset)
+	countPreempt(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: preemptCountTakenOffset, value: 1)
+	switchToScheduler(context, intent: intentPreempted)
+end 'stopAsked'
+
+// honourAsk is the check of a message's start (serviceStart), as Go's function prologue checks g.preempt: a green thread
+// the monitor asked to stop stops there. Messages that ready one another run almost wholly in the runtime's code, where no
+// asynchronous stop lands, and each on a green thread of its own, so without the check their slice would never end.
+function honourAsk(context Count, g Count)
+	if __Raw.loadAcquire(g, offset: greenPreemptOffset) == set then stopAsked(context, g: g)
+end 'honourAsk'
+
+// stopFinding is what a thread the monitor has stopped (suspended on Windows, in the preemption signal's handler on Linux
+// and macOS), at an instruction and a stack pointer, was found doing, as the count of preemption it is counted in:
+// preemptCountStoppedOffset when it may be made to return into rt.asyncPreempt, which it may when it runs a green thread
+// that the monitor asked to stop, it is not in a call into the system, the instruction is of the code that the link marks
+// preemptible (the program's, never the runtime's, a routine, the stub or a DLL's), and the stack pointer is within the
+// green thread's stack, above its guard page.
+function stopFinding(context Count, g Count, instruction Count, stackPointer Count) returns Count
+	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
+	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return preemptCountUnaskedOffset
+	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return preemptCountCallOffset
+	let stack = __Raw.loadWord(g, offset: greenStackOffset)
+	if stack == noStack then return preemptCountUnsafeOffset
+	let lowest = __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
+	if stackPointer <= lowest or stackPointer > __Raw.loadWord(stack, offset: pooledStackHighOffset) then return preemptCountUnsafeOffset
+	if not preemptibleAt(instruction) then return preemptCountUnsafeOffset
+	return preemptCountStoppedOffset
+end 'stopFinding'
+
+// countStop counts what a stop of a thread found and how long it took, from start on the clock of the stopping thread,
+// while the counts of preemption are on.
+function countStop(scheduler Count, finding Count, start Count, now Count)
+	countPreempt(scheduler, offset: finding, value: 1)
+	countPreempt(scheduler, offset: preemptCountStopNanosOffset, value: __Raw.wrappingSub(now, right: start))
+end 'countStop'
+
+// stackFloor is the lowest address of the running stack that code may write: a green thread's pooled stack above its
+// guard page, or 0 on a thread's own stack, which its system grows.
+function stackFloor() returns Count
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g == noGreen then return 0
+	let stack = __Raw.loadWord(g, offset: greenStackOffset)
+	if stack == noStack then return 0
+	return __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
+end 'stackFloor'
+
+// preemptibleAt is whether an address is in a range of the link's table of preemptible code, whose words say how far
+// below the table each range starts and ends.
+function preemptibleAt(address Count) returns bool
+	let table = __Raw.preemptibleCodeAddress()
+	let below = __Raw.wrappingSub(table, right: address)
+	let ranges = __Raw.loadWord(table, offset: 0)
+	var slot = __Raw.wrappingAdd(table, right: wordBytes)
+	for i in 0 upto ranges 'ranges'
+		if below <= __Raw.loadWord(slot, offset: 0) and below > __Raw.loadWord(slot, offset: wordBytes) then return true
+		slot = __Raw.wrappingAdd(slot, right: wordBytes + wordBytes)
+	end 'ranges'
+	return false
+end 'preemptibleAt'
+
+// resumeAt has a green thread that was stopped at an instruction and a stack pointer return there from rt.asyncPreempt,
+// and gives the stack pointer rt.asyncPreempt starts at: the word below the stopped one, which no code's data is in, is
+// the return address's slot. The stopper only keeps the two in the green thread's record and leaves its stack untouched,
+// and asyncPreempted writes the slot on the stopped thread: the slot may be in the stack's guard page, and the system
+// grows a stack through its guard page only for the thread whose stack it is (the TEB's bounds), so the monitor's write
+// there on Windows would raise a guard page violation on the monitor's thread and end the process.
+function resumeAt(g Count, instruction Count, stackPointer Count) returns Count
+	let slot = __Raw.wrappingSub(stackPointer, right: wordBytes)
+	__Raw.storeWord(g, offset: greenResumeOffset, value: instruction)
+	__Raw.storeWord(g, offset: greenResumeSlotOffset, value: slot)
+	return slot
+end 'resumeAt'
+
+#if os(Windows)
+	// stackFirstCommitBytes is what a new stack commits at its top, a page, as the executable's header has the system commit
+	// for a thread; the guard page below it grows the stack on its first touch, as the system grows a thread's.
+	let stackFirstCommitBytes = 4096 as Count
+
+	// stackGuardBytes is the guard page at the bottom of a stack's reserve.
+	let stackGuardBytes = 4096 as Count
+
+	// releaseWholeReserve is VirtualFree's size of a release, which frees the whole reserve.
+	let releaseWholeReserve = 0 as Count
+
+	// newStack reserves a stack and commits its top, with a guard page below the committed part, so that the kernel
+	// commits a page more each time the stack reaches the guard, by the TEB's bounds that rt.stackSwitch moves with it.
+	function newStack() returns Count
+		let low = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: stackReserveBytes, arg3: memReserve, arg4: pageReadWrite)
+		if low == 0 then panic("out of memory: no address space for a green thread's stack")
+		let high = __Raw.wrappingAdd(low, right: stackReserveBytes)
+		let committed = __Raw.wrappingSub(high, right: stackFirstCommitBytes)
+		if __Raw.callImport4("VirtualAlloc", arg1: committed, arg2: stackFirstCommitBytes, arg3: memCommit, arg4: pageReadWrite) == 0 'commit'
+			panic("out of memory: cannot commit a green thread's stack")
+		end 'commit'
+		if __Raw.callImport4("VirtualAlloc", arg1: __Raw.wrappingSub(committed, right: stackGuardBytes), arg2: stackGuardBytes, arg3: memCommit, arg4: pageReadWrite or pageGuard) == 0 'guard'
+			panic("out of memory: cannot guard a green thread's stack")
+		end 'guard'
+		return stackRecord(low, high: high, limit: committed)
+	end 'newStack'
+
+	// releaseStack gives a stack's reserve, its record with it, back to the system.
+	function releaseStack(stack Count)
+		if dword(__Raw.callImport3("VirtualFree", arg1: __Raw.loadWord(stack, offset: pooledStackLowOffset), arg2: releaseWholeReserve, arg3: memRelease)) == 0 'failed'
+			panic("a green thread's stack cannot be given back to the system")
+		end 'failed'
+	end 'releaseStack'
+
+	// stackGrew is whether a stack's last green thread committed more of it than a pooled stack keeps, by the TEB's
+	// StackLimit it left.
+	function stackGrew(stack Count) returns bool
+		let top = __Raw.wrappingAdd(stack, right: pooledStackBytes)
+		return __Raw.wrappingSub(top, right: __Raw.loadWord(stack, offset: pooledStackLimitOffset)) > stackKeptBytes
+	end 'stackGrew'
+#endif
+
+// stackRecord is the record of a new stack, at the top of its reserve, below high, which the stack starts under.
+function stackRecord(low Count, high Count, limit Count) returns Count
+	let stack = __Raw.wrappingSub(high, right: pooledStackBytes)
+	__Raw.storeWord(stack, offset: pooledStackLowOffset, value: low)
+	__Raw.storeWord(stack, offset: pooledStackHighOffset, value: stack)
+	__Raw.storeWord(stack, offset: pooledStackLimitOffset, value: limit)
+	__Raw.storeWord(stack, offset: pooledStackNextOffset, value: noStack)
+	return stack
+end 'stackRecord'

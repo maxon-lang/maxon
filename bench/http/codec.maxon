@@ -1,0 +1,118 @@
+// The HTTP codec benchmark (bench/README.md, "http"): what the library's server parser (stdlib/net/http, requestHead) costs to
+// read a request, and what the converted codec of maxon's library (httpHelpers) costs to write a response, in nanoseconds a
+// request, against maxon's compiler on its own codec (bench/http/maxon/codec.maxon) and Go's net/http (bench/http/gobench).
+//
+//	codec <rounds>
+//
+// Four lanes, each run rounds times and timed as a whole:
+// - parse get: a GET with a dozen headers, parsed in place from the bytes that have come by parseRequestHead (its method,
+//   version, framing and field ranges) and its target made a String, as a connection hands it to a handler;
+// - parse post 64 KiB: a POST of a 64 KiB body, its head parsed so and its body, the length its Content-Length framed, copied
+//   out once as the bytes the connection gives;
+// - write small: a 200 with four headers and a 12-byte body, its head built by httpBuildResponseHead and joined to the body;
+// - write 64 KiB: the same with a 64 KiB body.
+// Each prints one `result <lane> <ns a request>` line, and a checksum the work feeds, so no lane is optimized away.
+typealias Rounds = int(1 to 100000000)
+
+let bodyBytes = 65536 as BytePos
+
+function getRequest() returns String
+	return "GET /api/v1/items?id=42&sort=desc HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.9\r\nAccept-Encoding: gzip, deflate, br\r\nConnection: keep-alive\r\nCache-Control: no-cache\r\nPragma: no-cache\r\nCookie: session=7f3c9a1e5b2d4c8f; theme=dark; lang=en\r\nReferer: https://example.com/catalog/items\r\nX-Request-Id: 2f1e0d3c-4b5a-6978-8796-a5b4c3d2e1f0\r\nUpgrade-Insecure-Requests: 1\r\n\r\n"
+end 'getRequest'
+
+function filler(bytes BytePos) returns String
+	var body = ""
+	while body.byteLength() < bytes 'fill'
+		body = "{body}0123456789abcdef"
+	end 'fill'
+	return body
+end 'filler'
+
+function postRequest(body String) returns String
+	return "POST /api/v1/upload HTTP/1.1\r\nHost: example.com\r\nUser-Agent: bench/1.0\r\nContent-Type: application/octet-stream\r\nContent-Length: {body.byteLength()}\r\n\r\n{body}"
+end 'postRequest'
+
+// parsed parses a request's head out of raw, as the bytes that have come, and gives a count of what it found.
+function parsed(raw ByteArray, withBody bool) returns Count
+	let head = match consumes parseRequestHead(raw, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100) 'head'
+		parsed(head, through) gives (head, through)
+		needsMore or
+		refused panic("bench: the request parses")
+	end 'head'
+	let (request, through) = head
+	var found = (try request.fieldCount() + request.target().byteLength() otherwise 0) as Count
+	if withBody 'body'
+		let length = match request.framing 'framing'
+			length(bytes) gives bytes
+			none gives 0 as Count
+			chunked panic("bench: the request has a length")
+		end 'framing'
+		let bodyEnd = try through + length otherwise panic("bench: the body lies in the request")
+		// The body is copied once, as a connection gives it: bytes, as Go's io.ReadAll gives them.
+		let body = try raw.slice(through as ElementIndex, endIndex: bodyEnd as ElementIndex) otherwise panic("bench: the body lies in the request")
+		found = try found + body.count() otherwise found
+	end 'body'
+	return found
+end 'parsed'
+
+function written(body String) returns Count
+	var headers = HttpHeaders.create()
+	headers.set("content-type", value: "text/plain")
+	headers.set("cache-control", value: "no-store")
+	headers.set("server", value: "bench")
+	headers.set("x-request-id", value: "2f1e0d3c-4b5a-6978-8796-a5b4c3d2e1f0")
+	let response = HttpResponse.create(StatusCode.ok, reasonPhrase: reasonPhraseOf(StatusCode.ok), responseHeaders: headers, responseBody: body.clone())
+	let head = try httpBuildResponseHead(response) otherwise panic("bench: the response is sendable")
+	let wire = "{head}{response.body()}"
+	return wire.byteLength()
+end 'written'
+
+function lane(name String, rounds Rounds, started InstantNanos, sum Count)
+	let took = try Clock.nowNanos() - started otherwise 0
+	print("result {name} {took / (rounds as Count)} ns  (sum {sum})\n")
+end 'lane'
+
+function digits(text String) returns Count
+	var value = 0 as Count
+	for i in 0 upto text.byteLength() 'each'
+		let digit = try (text.byteAt(i) as Count) - 48 otherwise return 0
+		if digit > 9 'other'
+			return 0
+		end 'other'
+		value = try value * 10 + digit otherwise return 0
+	end 'each'
+	return value
+end 'digits'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let rounds = try digits(args.get(1).clone() if args.count() > 1 else "0") as Rounds otherwise 100000
+	let get = getRequest().toByteArray()
+	let large = filler(bodyBytes)
+	let post = postRequest(large).toByteArray()
+	var sum = 0 as Count
+	var started = Clock.nowNanos()
+	for i in 0 upto rounds as Count 'get'
+		sum = try sum + parsed(get, withBody: false) otherwise 0
+	end 'get'
+	lane("parse-get", rounds: rounds, started: started, sum: sum)
+	sum = 0
+	started = Clock.nowNanos()
+	for i in 0 upto rounds as Count 'post'
+		sum = try sum + parsed(post, withBody: true) otherwise 0
+	end 'post'
+	lane("parse-post-64k", rounds: rounds, started: started, sum: sum)
+	sum = 0
+	started = Clock.nowNanos()
+	for i in 0 upto rounds as Count 'small'
+		sum = try sum + written("hello world\n") otherwise 0
+	end 'small'
+	lane("write-small", rounds: rounds, started: started, sum: sum)
+	sum = 0
+	started = Clock.nowNanos()
+	for i in 0 upto rounds as Count 'large'
+		sum = try sum + written(large) otherwise 0
+	end 'large'
+	lane("write-64k", rounds: rounds, started: started, sum: sum)
+	return 0
+end 'main'

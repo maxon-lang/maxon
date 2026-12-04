@@ -87,7 +87,7 @@ end 'main'
 function main() returns ExitCode
 	// Without extra args, count should be 1 (just argv[0])
 	let args = CommandLine.args()
-	return args.count()
+	return try args.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -99,7 +99,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let args = CommandLine.args()
-	return args.count()
+	return try args.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -111,7 +111,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let args = CommandLine.args()
-	return args.count()
+	return try args.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -169,7 +169,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	var i = 1 as Count
 	while i < args.count() 'loop'
-		let arg = try args.get(i) otherwise ""
+		let arg = args.get(i)
 		print(arg)
 		print("\n")
 		i = i + 1
@@ -193,7 +193,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	// Args include argv[0], so count == 2 with one user arg
 	if args.count() == 2 'check'
-		let arg = try args.get(1) otherwise ""
+		let arg = args.get(1)
 		print(arg)
 		return 0
 	end 'check'
@@ -260,6 +260,7 @@ two words|é|2
 ```
 
 <!-- test: reading-the-arguments-leaves-no-raw-allocation-live -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- Args: a b c -->
 Whatever a lane holds the arguments in, reading them leaves the public raw-allocation counter at 0 on every
 lane, so `HeapStats` answers alike everywhere.
@@ -300,27 +301,22 @@ function main() returns ExitCode
 	if args.count() < 4 'count-check'
 		return 1
 	end 'count-check'
-
-	let a1 = try args.get(1) otherwise ""
+	let a1 = args.get(1)
 	if a1 != "alpha" 'a1-check'
 		return 2
 	end 'a1-check'
-
-	let a2 = try args.get(2) otherwise ""
+	let a2 = args.get(2)
 	if a2 != "beta" 'a2-check'
 		return 3
 	end 'a2-check'
-
-	let a3 = try args.get(3) otherwise ""
+	let a3 = args.get(3)
 	if a3 != "gamma" 'a3-check'
 		return 4
 	end 'a3-check'
-
 	let exe = try Process.executablePath() otherwise return 5
 	if exe.path.byteLength() == 0 'exe-empty'
 		return 6
 	end 'exe-empty'
-
 	return 0
 end 'main'
 ```
@@ -376,6 +372,7 @@ end 'main'
 ```
 
 <!-- test: optional-int-argument-negative-throws -->
+<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (README, Where it differs from Maxon: ParseError has the case outOfRange) -->
 <!-- Args: -5 -->
 ```maxon
 function main() returns ExitCode
@@ -396,6 +393,7 @@ invalidFormat
 ```
 
 <!-- test: optional-int-argument-non-numeric-throws -->
+<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (README, Where it differs from Maxon: ParseError has the case outOfRange) -->
 <!-- Args: twelve -->
 ```maxon
 function main() returns ExitCode

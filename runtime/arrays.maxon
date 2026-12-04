@@ -1,0 +1,371 @@
+// The array entries, and the routines that arrays and byte arrays share. A byte array's box is an array's box
+// (layout_gen.maxon): the length, the capacity and the address of a buffer, whose elements are a number of bytes each, so
+// one set of routines takes the size of an element and the entries of each kind are thin functions over them. The
+// elements of an array are words that the caller owns once they are moved out; the routines only ever move bytes, and
+// never free an element.
+//
+// A box made for a count it is told (arrayNewWith), or by a copy, whose elements take at most arrayInlineBytes, holds them
+// itself: one allocation, its buffer the address right after its words (heldInBox), as maxon's managed memory co-allocates
+// a small buffer. Such a buffer is never freed, nor grown or handed to the heap as a block: when the array outgrows it,
+// its elements move to a buffer of the heap's and the bytes stay in the box unused. The box of an array made empty is
+// alone, and its first push gives it a buffer of the heap's.
+
+// arrayNew is a new empty array: no buffer yet.
+function arrayNew() returns Count
+	return alloc(arrayHeaderBytes)
+end 'arrayNew'
+
+// arrayNewWith is a new empty array with room for count elements of elementBytes bytes each: one allocation of the box and
+// the room where the room is at most arrayInlineBytes, and else a box and a buffer of the heap's, as a reserve gives.
+function arrayNewWith(count Count, elementBytes Count) returns Count
+	let bytes = collectionBytes(count, elementBytes: elementBytes)
+	if bytes == 0 then return alloc(arrayHeaderBytes)
+	if bytes > arrayInlineBytes 'apart'
+		let box = alloc(arrayHeaderBytes)
+		collectionMove(box, capacity: count, elementBytes: elementBytes)
+		return box
+	end 'apart'
+	// The room past the length is written before it is read (grownBox), so only the box's words are written here.
+	let box = allocUnzeroed(__Raw.wrappingAdd(arrayHeaderBytes, right: bytes))
+	__Raw.storeWord(box, offset: arrayLengthOffset, value: 0)
+	__Raw.storeWord(box, offset: arrayCapacityOffset, value: count)
+	__Raw.storeWord(box, offset: arrayDataOffset, value: __Raw.wrappingAdd(box, right: arrayHeaderBytes))
+	return box
+end 'arrayNewWith'
+
+// heldInBox is whether buffer is the room of the box itself, which arrayNewWith or a copy made with it.
+function heldInBox(box Count, buffer Count) returns bool
+	return buffer == __Raw.wrappingAdd(box, right: arrayHeaderBytes)
+end 'heldInBox'
+
+function arrayLength(array Count) returns Count
+	return collectionLength(array)
+end 'arrayLength'
+
+// arrayElem is the address of the element at an index, which panics past the end. It is a borrow, valid until the next
+// call that changes the array.
+function arrayElem(array Count, index Count) returns Count
+	return collectionElementAddress(array, index: index, elementBytes: wordBytes)
+end 'arrayElem'
+
+// arrayPop moves the last element out, which there is (the caller checked): nothing follows it, so only the length changes.
+function arrayPop(array Count) returns Count
+	return __Raw.loadWord(collectionPop(array, elementBytes: wordBytes), offset: 0)
+end 'arrayPop'
+
+// arrayInsert moves an element in at an index, which may be the length, after what follows moves up by one.
+function arrayInsert(array Count, index Count, element Count)
+	let at = collectionOpenGap(array, index: index, elementBytes: wordBytes)
+	__Raw.storeWord(at, offset: 0, value: element)
+end 'arrayInsert'
+
+// arrayRemove moves the element at an index out, after what follows moves down by one: the caller owns it.
+function arrayRemove(array Count, index Count) returns Count
+	let at = collectionElementAddress(array, index: index, elementBytes: wordBytes)
+	let element = __Raw.loadWord(at, offset: 0)
+	collectionCloseGap(array, index: index, elementBytes: wordBytes)
+	return element
+end 'arrayRemove'
+
+// arrayFill appends count copies of a word that needs no copy of its own, a scalar or the 0 of an empty slot, as as many
+// inserts at the end would, in one pass over the room (fillWords): create(n), resize and filled of an array of a scalar are
+// this one call.
+function arrayFill(array Count, count Count, word Count)
+	if count == 0 then return
+	let at = collectionExtend(array, count: count, elementBytes: wordBytes)
+	fillWords(at, bytes: collectionBytes(count, elementBytes: wordBytes), word: word)
+end 'arrayFill'
+
+// arrayCapacity is how many elements the buffer of an array or a byte array holds.
+function arrayCapacity(array Count) returns Count
+	return __Raw.loadWord(array, offset: arrayCapacityOffset)
+end 'arrayCapacity'
+
+// arrayReserve makes the buffer of an array hold a count of elements, exactly, where it holds fewer: a caller that knows how
+// many it will insert pays for one buffer rather than for each doubling up to it.
+function arrayReserve(array Count, count Count)
+	if count > __Raw.loadWord(array, offset: arrayCapacityOffset) 'more'
+		collectionMove(array, capacity: count, elementBytes: wordBytes)
+	end 'more'
+end 'arrayReserve'
+
+// The entries of an array of strings, whose elements are a String each, __Raw.stringSize() bytes: the code that calls them
+// moves the Strings in and out of the addresses they give.
+
+// stringsElem is the address of the element at an index, which panics past the end.
+function stringsElem(array Count, index Count) returns Count
+	return collectionElementAddress(array, index: index, elementBytes: __Raw.stringSize())
+end 'stringsElem'
+
+// stringsOpen makes room for an element at an index, which may be the length, and gives its address: an empty String,
+// its words 0, which the code may fill or leave empty.
+function stringsOpen(array Count, index Count) returns Count
+	let at = collectionOpenGap(array, index: index, elementBytes: __Raw.stringSize())
+	__Raw.storeWord(at, offset: 0, value: 0)
+	__Raw.storeWord(at, offset: wordBytes, value: 0)
+	return at
+end 'stringsOpen'
+
+// stringsClose takes the element at an index, which the code moved out, out of the buffer.
+function stringsClose(array Count, index Count)
+	_ = collectionElementAddress(array, index: index, elementBytes: __Raw.stringSize())
+	collectionCloseGap(array, index: index, elementBytes: __Raw.stringSize())
+end 'stringsClose'
+
+// stringsFill appends count empty elements, whose words are 0.
+function stringsFill(array Count, count Count)
+	if count == 0 then return
+	let at = collectionExtend(array, count: count, elementBytes: __Raw.stringSize())
+	fillWords(at, bytes: collectionBytes(count, elementBytes: __Raw.stringSize()), word: 0)
+end 'stringsFill'
+
+// stringsReserve makes the buffer hold a count of elements, exactly, where it holds fewer.
+function stringsReserve(array Count, count Count)
+	if count > __Raw.loadWord(array, offset: arrayCapacityOffset) 'more'
+		collectionMove(array, capacity: count, elementBytes: __Raw.stringSize())
+	end 'more'
+end 'stringsReserve'
+
+// The entries of an array of records held in place, whose elements are the words of a record each, a number of bytes the
+// code that calls them knows: it copies the words in and out of the addresses they give.
+
+// recordsElem is the address of the element at an index, which panics past the end.
+function recordsElem(array Count, index Count, bytes Count) returns Count
+	return collectionElementAddress(array, index: index, elementBytes: bytes)
+end 'recordsElem'
+
+// recordsOpen makes room for an element at an index, which may be the length, and gives its address: its words 0, which
+// the code fills.
+function recordsOpen(array Count, index Count, bytes Count) returns Count
+	let at = collectionOpenGap(array, index: index, elementBytes: bytes)
+	var offset = 0 as Count
+	while offset < bytes 'words'
+		__Raw.storeWord(at, offset: offset, value: 0)
+		offset = __Raw.wrappingAdd(offset, right: wordBytes)
+	end 'words'
+	return at
+end 'recordsOpen'
+
+// recordsClose takes the element at an index, whose words the code copied out, out of the buffer.
+function recordsClose(array Count, index Count, bytes Count)
+	_ = collectionElementAddress(array, index: index, elementBytes: bytes)
+	collectionCloseGap(array, index: index, elementBytes: bytes)
+end 'recordsClose'
+
+// recordsReserve makes the buffer hold a count of elements, exactly, where it holds fewer.
+function recordsReserve(array Count, count Count, bytes Count)
+	if count > __Raw.loadWord(array, offset: arrayCapacityOffset) 'more'
+		collectionMove(array, capacity: count, elementBytes: bytes)
+	end 'more'
+end 'recordsReserve'
+
+// recordsFill appends count zeroed elements, as as many recordsOpen at the end would: the room is made once and zeroed in
+// one pass.
+function recordsFill(array Count, count Count, bytes Count)
+	if count == 0 then return
+	let at = collectionExtend(array, count: count, elementBytes: bytes)
+	fillWords(at, bytes: collectionBytes(count, elementBytes: bytes), word: 0)
+end 'recordsFill'
+
+// recordsShrink makes an array of records held in place a length that is not above its own, and keeps the buffer: a
+// record held in place needs no drop.
+function recordsShrink(array Count, length Count, bytes Count)
+	arrayShrink(array, length: length)
+end 'recordsShrink'
+
+// arrayShrink makes an array or a byte array a length that is not above its own, and keeps the buffer. The elements
+// above the length are the caller's to have moved out or dropped already, or need no drop.
+function arrayShrink(array Count, length Count)
+	if length > collectionLength(array) then panicIndex()
+	__Raw.storeWord(array, offset: arrayLengthOffset, value: length)
+end 'arrayShrink'
+
+// arrayAppendMoved moves every element of other in after the last element of array, in one copy of their bytes, and makes
+// other's length 0: an element owns what it points to, so the copy, the only one left, is the move, and other's drop then
+// frees its buffer and its box and drops nothing. Other is never the array, which the checker refuses to mutate and consume
+// at once.
+function arrayAppendMoved(array Count, other Count, elementBytes Count)
+	arrayAppendSpan(array, other: other, start: 0, count: collectionLength(other), elementBytes: elementBytes)
+	arrayShrink(other, length: 0)
+end 'arrayAppendMoved'
+
+// arrayAppendSpan appends the count elements of other from start, elementBytes bytes each, in one copy of their bytes: the
+// code calls it only for elements whose copy is their bytes, and checked that the span lies in other. Other may be the
+// array itself: its buffer is read after the room is made, since making it can move that buffer, and the span lies below
+// the old length, so it never overlaps the room.
+function arrayAppendSpan(array Count, other Count, start Count, count Count, elementBytes Count)
+	if count == 0 then return
+	let tail = collectionExtend(array, count: count, elementBytes: elementBytes)
+	copyBytes(collectionPlace(other, index: start, elementBytes: elementBytes), target: tail, count: collectionBytes(count, elementBytes: elementBytes))
+end 'arrayAppendSpan'
+
+function collectionLength(box Count) returns Count
+	return __Raw.loadWord(box, offset: arrayLengthOffset)
+end 'collectionLength'
+
+function collectionData(box Count) returns Count
+	return __Raw.loadWord(box, offset: arrayDataOffset)
+end 'collectionData'
+
+// collectionElementAddress is where the element at an index is, which panics past the end.
+function collectionElementAddress(box Count, index Count, elementBytes Count) returns Count
+	if index >= collectionLength(box) then panicIndex()
+	return collectionPlace(box, index: index, elementBytes: elementBytes)
+end 'collectionElementAddress'
+
+// collectionPlace is where the element at an index is, or would be: the index may be the length.
+function collectionPlace(box Count, index Count, elementBytes Count) returns Count
+	return __Raw.wrappingAdd(collectionData(box), right: collectionBytes(index, elementBytes: elementBytes))
+end 'collectionPlace'
+
+// collectionBytes is the size of a number of elements, which panics when no word holds it.
+function collectionBytes(count Count, elementBytes Count) returns Count
+	return try count * elementBytes otherwise panic("array size overflows")
+end 'collectionBytes'
+
+// The growth policy, maxon's (ManagedMemoryRuntime's __managed_grown_cap) and Go's nextslicecap, and the only one: every
+// buffer that grows to hold more, an array's, a byte array's and a String's (strings.maxon), takes the capacity it gives.
+// Below growthThreshold a buffer doubles, which copies a small one least; above it the step is
+// (capacity + easeNumeratorScale * growthThreshold) / easeDivisor, a ratio of 1.25 + 0.75 * growthThreshold / capacity
+// that eases toward 1.25, since a doubled big buffer holds up to a whole buffer of slack. An ask that outruns doubling is
+// taken as it is, and no capacity is below minimumCapacity, so a small ask does not climb 1, 2, 3. A reserve is exact and
+// takes none of it.
+let growthThreshold = 256 as Count
+
+let minimumCapacity = 4 as Count
+
+let easeNumeratorScale = 3 as Count
+
+let easeDivisor = 4 as Count
+
+// grownCapacity is the capacity a buffer of a capacity grows to so that it holds a number of elements.
+function grownCapacity(current Count, required Count) returns Count
+	let doubled = try current + current otherwise panic("array size overflows")
+	if required > doubled then return atLeastMinimum(required)
+	if current < growthThreshold then return atLeastMinimum(doubled)
+	var capacity = current
+	while capacity < required 'ease'
+		capacity = try capacity + (capacity + easeNumeratorScale * growthThreshold) / easeDivisor otherwise panic("array size overflows")
+	end 'ease'
+	return capacity
+end 'grownCapacity'
+
+function atLeastMinimum(capacity Count) returns Count
+	if capacity < minimumCapacity then return minimumCapacity
+	return capacity
+end 'atLeastMinimum'
+
+// collectionReserve makes the buffer hold a number of elements, growing it by the growth policy.
+function collectionReserve(box Count, needed Count, elementBytes Count)
+	let capacity = __Raw.loadWord(box, offset: arrayCapacityOffset)
+	if needed <= capacity then return
+	collectionMove(box, capacity: grownCapacity(capacity, required: needed), elementBytes: elementBytes)
+end 'collectionReserve'
+
+// collectionMove makes the buffer hold a larger capacity, its slots past the length not zeroed, since what grows the length
+// writes each slot it adds: in place where the heap can grow it, and else by moving the elements into a new buffer
+// (grownBox) and freeing the one it leaves: the elements moved to the new one, so only the buffer goes. A buffer the box
+// holds itself (heldInBox) is left where it is, unused, for a new one of the heap's.
+function collectionMove(box Count, capacity Count, elementBytes Count)
+	let old = collectionData(box)
+	if heldInBox(box, buffer: old) 'outgrown'
+		// The elements leave the box's own room for a buffer of the heap's; the room is the box's, so it is not freed.
+		let buffer = allocUnzeroed(collectionBytes(capacity, elementBytes: elementBytes))
+		copyBytes(old, target: buffer, count: collectionBytes(collectionLength(box), elementBytes: elementBytes))
+		__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
+		__Raw.storeWord(box, offset: arrayCapacityOffset, value: capacity)
+		return
+	end 'outgrown'
+	let held = collectionBytes(__Raw.loadWord(box, offset: arrayCapacityOffset), elementBytes: elementBytes)
+	let length = collectionBytes(collectionLength(box), elementBytes: elementBytes)
+	let buffer = grownBox(old, held: held, kept: length, bytes: collectionBytes(capacity, elementBytes: elementBytes))
+	if buffer != old 'moved'
+		__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
+		free(old)
+	end 'moved'
+	__Raw.storeWord(box, offset: arrayCapacityOffset, value: capacity)
+end 'collectionMove'
+
+// collectionExtend adds room for a number of elements after the last and gives the address of the room, which the
+// caller fills.
+function collectionExtend(box Count, count Count, elementBytes Count) returns Count
+	let length = collectionLength(box)
+	let total = try length + count otherwise panic("array size overflows")
+	collectionReserve(box, needed: total, elementBytes: elementBytes)
+	__Raw.storeWord(box, offset: arrayLengthOffset, value: total)
+	return collectionPlace(box, index: length, elementBytes: elementBytes)
+end 'collectionExtend'
+
+// collectionOpenGap makes room for one element at an index, which may be the length and panics past it, by moving what
+// follows up by one, and gives the address of the room. The index is
+// not past the length, so its subtraction does not wrap.
+function collectionOpenGap(box Count, index Count, elementBytes Count) returns Count
+	let length = collectionLength(box)
+	if index > length then panicIndex()
+	_ = collectionExtend(box, count: 1, elementBytes: elementBytes)
+	let at = collectionPlace(box, index: index, elementBytes: elementBytes)
+	let moving = collectionBytes(__Raw.wrappingSub(length, right: index), elementBytes: elementBytes)
+	if moving != 0 then copyBackward(at, target: __Raw.wrappingAdd(at, right: elementBytes), count: moving)
+	return at
+end 'collectionOpenGap'
+
+// collectionPop leaves the last element, which there is, out of the length, and gives its address: its bytes stay where they
+// are until the buffer is next written.
+function collectionPop(box Count, elementBytes Count) returns Count
+	let last = __Raw.wrappingSub(collectionLength(box), right: 1)
+	__Raw.storeWord(box, offset: arrayLengthOffset, value: last)
+	return collectionPlace(box, index: last, elementBytes: elementBytes)
+end 'collectionPop'
+
+// collectionCloseGap takes the element at an index out of the buffer by moving what follows down by one. The index is
+// in range, which collectionElementAddress has checked, so its subtractions do not wrap.
+function collectionCloseGap(box Count, index Count, elementBytes Count)
+	let length = collectionLength(box)
+	let at = collectionPlace(box, index: index, elementBytes: elementBytes)
+	let following = __Raw.wrappingSub(__Raw.wrappingSub(length, right: index), right: 1)
+	let moving = collectionBytes(following, elementBytes: elementBytes)
+	if moving != 0 then copyForward(__Raw.wrappingAdd(at, right: elementBytes), target: at, count: moving)
+	__Raw.storeWord(box, offset: arrayLengthOffset, value: __Raw.wrappingSub(length, right: 1))
+end 'collectionCloseGap'
+
+// fillBytes writes count copies of a byte from target on, count above 0: the whole words with fillWords, then the bytes
+// left. The byte is spread over a word by a product with a 1 in each byte (lowBits), which the checker sees cannot overflow.
+function fillBytes(target Count, count Count, value Byte)
+	let word = (value as Count) * lowBits
+	let words = __Raw.wrappingSub(count, right: count mod wordBytes)
+	fillWords(target, bytes: words, word: word)
+	var at = words
+	while at < count 'bytes'
+		__Raw.storeByte(target, offset: at, value: value)
+		at = __Raw.wrappingAdd(at, right: 1)
+	end 'bytes'
+end 'fillBytes'
+
+// fillWords writes copies of a word over bytes bytes from target on, a whole number of words: two words at a time with a
+// vector store, then the word left.
+function fillWords(target Count, bytes Count, word Count)
+	let block = __Raw.vectorOfWords(word, high: word)
+	var at = 0 as Count
+	while __Raw.wrappingAdd(at, right: fillStoreBytes) <= bytes 'blocks'
+		__Raw.vectorStore(target, offset: at, value: block)
+		at = __Raw.wrappingAdd(at, right: fillStoreBytes)
+	end 'blocks'
+	if at < bytes then __Raw.storeWord(target, offset: at, value: word)
+end 'fillWords'
+
+// fillStoreBytes is the size of a vector store of fillWords.
+let fillStoreBytes = 16 as Count
+
+// copyBackward copies a word at a time from the end and then the bytes left at the start, so that a target above the
+// source may overlap it: each word is read before the target that overlaps it is written.
+function copyBackward(source Count, target Count, count Count)
+	var left = count
+	while left >= wordBytes 'words'
+		left = __Raw.wrappingSub(left, right: wordBytes)
+		__Raw.storeWord(target, offset: left, value: __Raw.loadWord(source, offset: left))
+	end 'words'
+	while left != 0 'bytes'
+		left = __Raw.wrappingSub(left, right: 1)
+		__Raw.storeByte(target, offset: left, value: __Raw.loadByte(source, offset: left))
+	end 'bytes'
+end 'copyBackward'

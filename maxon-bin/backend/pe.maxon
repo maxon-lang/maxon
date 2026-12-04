@@ -1,0 +1,385 @@
+// The Windows PE32+ writer: the layout and the headers of a console executable whose code and data the linker fills in
+// afterwards, and the table of imports from one DLL.
+
+export typealias NameList = Array with String
+
+typealias SectionList = Array with Section
+
+let peFileAlignment = 512 as Count
+
+let peSectionAlignment = 4096 as Count
+
+// peImageBase is where the image asks to be loaded. The loader may put it elsewhere, and then moves every address of the
+// base relocations by the difference.
+export let peImageBase = 5368709120 as Count
+
+export let peTextRva = 4096 as Count
+
+let peDosMagic = 23117 as Count
+
+let peSignature = 17744 as Count
+
+let peMachineX64 = 34404 as Count
+
+let peDosHeaderSize = 64 as Count
+
+let peDosHeaderPad = 58 as Count
+
+let peSignatureSize = 4 as Count
+
+let peCoffHeaderSize = 20 as Count
+
+let peOptionalSize = 240 as Count
+
+let peCharacteristics = 34 as Count
+
+let peOptionalMagic = 523 as Count
+
+let peLinkerMajor = 14 as Count
+
+let peOsVersionMajor = 6 as Count
+
+let peSubsystemConsole = 3 as Count
+
+let peDllCharacteristics = 33120 as Count
+
+// peStackCommit is the stack Windows commits for a thread when it starts, one page as maxon's: the rest is committed a page
+// at a time as the stack reaches its guard page, so a thread holds only the stack it has used.
+let peStackCommit = 4096 as Count
+
+let peHeapReserve = 1048576 as Count
+
+let peHeapCommit = 4096 as Count
+
+let peDirectoryCount = 16 as Count
+
+let peImportDirectory = 1 as Count
+
+let peIatDirectory = 12 as Count
+
+let peRelocDirectory = 5 as Count
+
+let peResourceDirectory = 2 as Count
+
+// peRelocFlags are a section of initialized data that is read and then discarded.
+let peRelocFlags = 1107296320 as Count
+
+// peRelocPage is the span of addresses that one block of base relocations covers.
+let peRelocPage = 4096 as Count
+
+// peRelocBlockHeader is a block's page address and size, 32 bits each, before its entries of 16 bits.
+let peRelocBlockHeader = 8 as Count
+
+let peRelocEntrySize = 2 as Count
+
+// peRelocDir64 is IMAGE_REL_BASED_DIR64, in the top four bits of an entry: the loader adds the difference to all 64 bits
+// at the entry's place.
+let peRelocDir64 = 40960 as Count
+
+let peSectionHeaderSize = 40 as Count
+
+let peSectionNameSize = 8 as Count
+
+let peTextFlags = 1610612768 as Count
+
+let peDataFlags = 3221225536 as Count
+
+// peConstFlags are a section of initialized data that is only read: IMAGE_SCN_CNT_INITIALIZED_DATA and IMAGE_SCN_MEM_READ.
+let peConstFlags = 0x40000040 as Count
+
+// The places of the sections among the image's, in the order buildPeImage lays them out.
+let peTextSection = 0 as Count
+
+let peConstSection = 1 as Count
+
+let peDataSection = 2 as Count
+
+let peIdataSection = 3 as Count
+
+let peRelocSection = 4 as Count
+
+let peImportDescriptorSize = 40 as Count
+
+let peImportDescriptorPad = 20 as Count
+
+let peThunkSize = 8 as Count
+
+let peHintSize = 2 as Count
+
+let peEmptyDataSize = 8 as Count
+
+let byteMask = 255 as Count
+
+let bitsPerByte = 8 as Count
+
+type Section
+	var name as String
+	var size as Count
+	var rva as Count
+	var flags as Count
+
+	static function make(consumes name String, size Count, rva Count, flags Count) returns Section
+		return Section{name: name, size: size, rva: rva, flags: flags}
+	end 'make'
+end 'Section'
+
+type ImportTable
+	var bytes as ByteArray
+	var iatOffset as Count
+	var iatSize as Count
+
+	static function make(consumes bytes ByteArray, iatOffset Count, iatSize Count) returns ImportTable
+		return ImportTable{bytes: bytes, iatOffset: iatOffset, iatSize: iatSize}
+	end 'make'
+end 'ImportTable'
+
+function byteOf(v Count) returns Byte
+	return try v as Byte otherwise panic("a value that is not a byte")
+end 'byteOf'
+
+function pushU8(mutates w ByteArray, v Count)
+	w.push(byteOf(v and byteMask))
+end 'pushU8'
+
+function pushU16(mutates w ByteArray, v Count)
+	pushU8(w, v: v)
+	pushU8(w, v: v shr bitsPerByte)
+end 'pushU16'
+
+function pushU32(mutates w ByteArray, v Count)
+	pushU16(w, v: v)
+	pushU16(w, v: v shr 16)
+end 'pushU32'
+
+function pushU64(mutates w ByteArray, v Count)
+	pushU32(w, v: v)
+	pushU32(w, v: v shr 32)
+end 'pushU64'
+
+// pushZeros appends n zero bytes, which a resize writes in one fill.
+function pushZeros(mutates w ByteArray, n Count)
+	w.resize(try w.count() + n otherwise panic("a file past the range of a count"))
+end 'pushZeros'
+
+function sum(a Count, b Count) returns Count
+	return try a + b otherwise panic("an address past the range of the image")
+end 'sum'
+
+function product(a Count, b Count) returns Count
+	return try a * b otherwise panic("a size past the range of the image")
+end 'product'
+
+function alignUp(v Count, alignment Count) returns Count
+	let padded = try sum(v, b: alignment) - 1 otherwise panic("an alignment of 0")
+	return try padded - padded mod alignment otherwise panic("an alignment of 0")
+end 'alignUp'
+
+function copyInto(mutates dest ByteArray, at Count, src ByteArray)
+	for i in 0 upto src.count() 'each'
+		try dest.set(sum(at, b: i), value: src.get(i)) otherwise panic("dest: index out of range")
+	end 'each'
+end 'copyInto'
+
+// buildImports lays out the import table of one DLL for a section at rva: the one import descriptor and its null
+// terminator, then the lookup table and the address table (the same names twice, so the loader's fill of the second
+// leaves the first as it was), then the hint and name entries and the DLL's name.
+function buildImports(rva Count, dll String, imports NameList) returns ImportTable
+	let thunks = product(sum(imports.count(), b: 1), b: peThunkSize)
+	let iltOffset = peImportDescriptorSize
+	let iatOffset = sum(iltOffset, b: thunks)
+	let namesOffset = sum(iatOffset, b: thunks)
+	var names = ByteArray.create(0)
+	var nameRvas = project.CountList.create(0)
+	for i in 0 upto imports.count() 'entries'
+		nameRvas.push(sum(sum(rva, b: namesOffset), b: names.count()))
+		pushZeros(names, n: peHintSize)
+		names.append(imports.get(i).toByteArray())
+		names.push(0)
+		if (names.count() and 1) != 0 then names.push(0)
+	end 'entries'
+	let dllRva = sum(sum(rva, b: namesOffset), b: names.count())
+	names.append(dll.toByteArray())
+	names.push(0)
+	var w = ByteArray.create(0)
+	pushU32(w, v: sum(rva, b: iltOffset))
+	pushU32(w, v: 0)
+	pushU32(w, v: 0)
+	pushU32(w, v: dllRva)
+	pushU32(w, v: sum(rva, b: iatOffset))
+	pushZeros(w, n: peImportDescriptorPad)
+	for _ in 0 upto 2 'tables'
+		for i in 0 upto nameRvas.count() 'thunk'
+			pushU64(w, v: nameRvas.get(i))
+		end 'thunk'
+		pushU64(w, v: 0)
+	end 'tables'
+	w.append(names)
+	return ImportTable.make(w, iatOffset: iatOffset, iatSize: thunks)
+end 'buildImports'
+
+function pushSectionHeader(mutates w ByteArray, s Section, fileOffset Count)
+	var nameBytes = s.name.toByteArray()
+	while nameBytes.count() < peSectionNameSize 'pad'
+		nameBytes.push(0)
+	end 'pad'
+	w.append(nameBytes)
+	pushU32(w, v: s.size)
+	pushU32(w, v: s.rva)
+	pushU32(w, v: alignUp(s.size, alignment: peFileAlignment))
+	pushU32(w, v: fileOffset)
+	pushU32(w, v: 0)
+	pushU32(w, v: 0)
+	pushU16(w, v: 0)
+	pushU16(w, v: 0)
+	pushU32(w, v: s.flags)
+end 'pushSectionHeader'
+
+// buildRelocations lays out the base relocations of the words at the offsets relocated of the data, at dataRva, which are
+// in increasing order: a block for each page that holds one, its entries in the order of their places, padded to 32 bits.
+function buildRelocations(dataRva Count, relocated project.CountList) returns ByteArray
+	var w = ByteArray.create(0)
+	var i = 0 as Count
+	while i < relocated.count() 'blocks'
+		let first = sum(dataRva, b: relocated.get(i))
+		let page = try first - first mod peRelocPage otherwise panic("a page before the image")
+		var stop = i
+		while stop < relocated.count() and sum(dataRva, b: relocated.get(stop)) < sum(page, b: peRelocPage) 'page'
+			stop = sum(stop, b: 1)
+		end 'page'
+		let count = try stop - i otherwise panic("a block that ends before it starts")
+		let padded = sum(count, b: count mod 2)
+		pushU32(w, v: page)
+		pushU32(w, v: sum(peRelocBlockHeader, b: product(padded, b: peRelocEntrySize)))
+		for j in i upto stop 'entries'
+			let rva = sum(dataRva, b: try relocated.get(j) otherwise panic("relocated: index out of range"))
+			pushU16(w, v: sum(peRelocDir64, b: try rva - page otherwise panic("an entry before its page")))
+		end 'entries'
+		if count < padded 'pad'
+			// An entry of type 0 is padding, which the loader skips.
+			pushU16(w, v: 0)
+		end 'pad'
+		i = stop
+	end 'blocks'
+	return w
+end 'buildRelocations'
+
+// buildPeImage lays out the file for the sections of the layout, .text, .rdata, .data, .idata, .reloc and .rsrc (peresources.maxon,
+// what stamp says of the executable), with its headers and imports written and the entry point at its offset in the code. The import slot of the i-th name is at
+// importSlotRva(image, index: i). The layout's pointers are the words of the data that hold addresses of the image, which a
+// base relocation table lets the loader move with it.
+export function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp ImageStamp) returns Image
+	let codeSize = layout.codeSize
+	let dataSize = layout.dataSize
+	let entryOffset = layout.entryOffset
+	let relocated = layout.relocated()
+	let codeSpan = codeSize if codeSize > 0 else 1
+	let dataSpan = dataSize if dataSize > 0 else 1
+	// A section with no data still has bytes in the file.
+	let constLength = layout.constSize if layout.constSize > 0 else peEmptyDataSize
+	let constRva = sum(peTextRva, b: alignUp(codeSpan, alignment: peSectionAlignment))
+	let dataRva = sum(constRva, b: alignUp(constLength, alignment: peSectionAlignment))
+	let idataRva = sum(dataRva, b: alignUp(dataSpan, alignment: peSectionAlignment))
+	let table = buildImports(idataRva, dll: dll, imports: imports)
+	let idataSize = table.bytes.count()
+	let relocRva = sum(idataRva, b: alignUp(idataSize, alignment: peSectionAlignment))
+	let relocations = buildRelocations(dataRva, relocated: relocated)
+	let relocSize = relocations.count()
+	// A section with no data still has bytes in the file.
+	let dataLength = dataSize if dataSize > 0 else peEmptyDataSize
+	var sections = SectionList.create(0)
+	sections.push(Section.make(".text", size: codeSize, rva: peTextRva, flags: peTextFlags))
+	sections.push(Section.make(".rdata", size: constLength, rva: constRva, flags: peConstFlags))
+	sections.push(Section.make(".data", size: dataLength, rva: dataRva, flags: peDataFlags))
+	sections.push(Section.make(".idata", size: idataSize, rva: idataRva, flags: peDataFlags))
+	if relocSize > 0 then sections.push(Section.make(".reloc", size: relocSize, rva: relocRva, flags: peRelocFlags))
+	var rsrcRva = relocRva
+	if relocSize > 0 then rsrcRva = sum(relocRva, b: alignUp(relocSize, alignment: peSectionAlignment))
+	let resources = buildRsrcSection(rsrcRva, stamp: stamp)
+	let rsrcSize = resources.count()
+	let rsrcSection = sections.count()
+	sections.push(Section.make(".rsrc", size: rsrcSize, rva: rsrcRva, flags: peConstFlags))
+	let headerBytes = sum(sum(peDosHeaderSize, b: peSignatureSize), b: sum(peCoffHeaderSize, b: peOptionalSize))
+	let headersSize = alignUp(sum(headerBytes, b: product(peSectionHeaderSize, b: sections.count())), alignment: peFileAlignment)
+	let imageSize = sum(rsrcRva, b: alignUp(rsrcSize, alignment: peSectionAlignment))
+	var fileSize = headersSize
+	var fileOffsets = project.CountList.create(0)
+	for i in 0 upto sections.count() 'offsets'
+		fileOffsets.push(fileSize)
+		fileSize = sum(fileSize, b: alignUp(sections.get(i).size, alignment: peFileAlignment))
+	end 'offsets'
+	var w = ByteArray.create(0)
+	pushU16(w, v: peDosMagic)
+	pushZeros(w, n: peDosHeaderPad)
+	pushU32(w, v: peDosHeaderSize)
+	pushU32(w, v: peSignature)
+	pushU16(w, v: peMachineX64)
+	pushU16(w, v: sections.count())
+	pushU32(w, v: 0)
+	pushU32(w, v: 0)
+	pushU32(w, v: 0)
+	pushU16(w, v: peOptionalSize)
+	pushU16(w, v: peCharacteristics)
+	pushU16(w, v: peOptionalMagic)
+	pushU8(w, v: peLinkerMajor)
+	pushU8(w, v: 0)
+	pushU32(w, v: alignUp(codeSize, alignment: peFileAlignment))
+	let constFileSize = alignUp(constLength, alignment: peFileAlignment)
+	pushU32(w, v: sum(constFileSize, b: sum(sum(alignUp(dataSize, alignment: peFileAlignment), b: alignUp(idataSize, alignment: peFileAlignment)), b: sum(alignUp(relocSize, alignment: peFileAlignment), b: alignUp(rsrcSize, alignment: peFileAlignment)))))
+	pushU32(w, v: 0)
+	pushU32(w, v: sum(peTextRva, b: entryOffset))
+	pushU32(w, v: peTextRva)
+	pushU64(w, v: peImageBase)
+	pushU32(w, v: peSectionAlignment)
+	pushU32(w, v: peFileAlignment)
+	pushU16(w, v: peOsVersionMajor)
+	pushU16(w, v: 0)
+	pushU16(w, v: 0)
+	pushU16(w, v: 0)
+	pushU16(w, v: peOsVersionMajor)
+	pushU16(w, v: 0)
+	pushU32(w, v: 0)
+	pushU32(w, v: imageSize)
+	pushU32(w, v: headersSize)
+	pushU32(w, v: 0)
+	pushU16(w, v: peSubsystemConsole)
+	pushU16(w, v: peDllCharacteristics)
+	pushU64(w, v: stackReserveBytes)
+	pushU64(w, v: peStackCommit)
+	pushU64(w, v: peHeapReserve)
+	pushU64(w, v: peHeapCommit)
+	pushU32(w, v: 0)
+	pushU32(w, v: peDirectoryCount)
+	for i in 0 upto peDirectoryCount 'directories'
+		if i == peImportDirectory 'imports'
+			pushU32(w, v: idataRva)
+			pushU32(w, v: peImportDescriptorSize)
+		end 'imports' else if i == peIatDirectory 'iat'
+			pushU32(w, v: sum(idataRva, b: table.iatOffset))
+			pushU32(w, v: table.iatSize)
+		end 'iat' else if i == peRelocDirectory and relocSize > 0 'reloc'
+			pushU32(w, v: relocRva)
+			pushU32(w, v: relocSize)
+		end 'reloc' else if i == peResourceDirectory 'resources'
+			pushU32(w, v: rsrcRva)
+			pushU32(w, v: rsrcSize)
+		end 'resources' else 'none'
+			pushU32(w, v: 0)
+			pushU32(w, v: 0)
+		end 'none'
+	end 'directories'
+	for i in 0 upto sections.count() 'headers'
+		pushSectionHeader(w, s: sections.get(i), fileOffset: try fileOffsets.get(i) otherwise panic("fileOffsets: index out of range"))
+	end 'headers'
+	var file = ByteArray.create(fileSize)
+	copyInto(file, at: 0, src: w)
+	copyInto(file, at: try fileOffsets.get(peIdataSection) otherwise panic("fileOffsets: index out of range"), src: table.bytes)
+	if relocSize > 0 then copyInto(file, at: try fileOffsets.get(peRelocSection) otherwise panic("fileOffsets: index out of range"), src: relocations)
+	copyInto(file, at: try fileOffsets.get(rsrcSection) otherwise panic("pe: the resources have no section"), src: resources)
+	return Image.make(file, format: ast.ImageFormat.pe, base: peImageBase, textRva: peTextRva, constRva: constRva, dataRva: dataRva, iatRva: sum(idataRva, b: table.iatOffset), importSlots: imports.count(), codeOffset: try fileOffsets.get(peTextSection) otherwise panic("fileOffsets: index out of range"), constOffset: try fileOffsets.get(peConstSection) otherwise panic("fileOffsets: index out of range"), dataOffset: try fileOffsets.get(peDataSection) otherwise panic("fileOffsets: index out of range"))
+end 'buildPeImage'
+
+// importSlotRva is the address of the slot the loader fills with the index-th imported function, which code calls
+// through.
+export function importSlotRva(image Image, index Count) returns Count
+	return sum(image.iatRva, b: product(index, b: peThunkSize))
+end 'importSlotRva'

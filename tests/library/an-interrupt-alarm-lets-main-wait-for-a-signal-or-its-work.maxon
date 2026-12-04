@@ -1,0 +1,80 @@
+// The README's sample of `InterruptAlarm` (README, "Where it differs from Maxon", the `InterruptWatch` bullet), run along both of
+// its paths: once with no signal, where the work finishes first, the alarm's end fails the request that `interrupted` waits on and
+// the program gives the work's code; and once with a SIGINT that the process sends itself while the work runs, where `interrupted`
+// finishes first, the work is cancelled and the program gives 130. Everything from the sample's first comment to the end of this
+// file is the README's code block byte for byte, but for the name of its main, `sampleMain` here (gate/suites/readme.maxtest
+// holds the two to that). A watch of interrupt that the test holds across both runs keeps a SIGINT that came before a run's alarm
+// watched from ending the test, which only the alarm's answer may end.
+// native-only
+// unsupported-targets: x64-windows
+//> the work finishes first, and the program gives the work's code: true
+//> a Ctrl-C comes first, and the program gives 130 and cancels its work: true
+
+// How long the test waits before it sends the process SIGINT, well inside the sample's work.
+let signalAfterMs = 30 as Milliseconds
+
+// interruptAfter sends the process SIGINT after a pause, and says whether the system took it.
+function interruptAfter() returns bool
+	sleep(signalAfterMs)
+	let own = try Process.open(Process.id()) otherwise return false
+	let sent = interrupt(own)
+	own.close()
+	return sent
+end 'interruptAfter'
+
+function interrupt(handle ProcessHandle) returns bool
+	try handle.signal(Signal.interrupt) otherwise return false
+	return true
+end 'interrupt'
+
+function main() returns ExitCode
+	var backstop = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on Linux and macOS")
+	print("the work finishes first, and the program gives the work's code: {sampleMain() == 0}\n")
+	let sender = async interruptAfter()
+	let code = sampleMain()
+	let sent = await sender
+	print("a Ctrl-C comes first, and the program gives 130 and cancels its work: {sent and code == InterruptedCode}\n")
+	backstop.cancel()
+	return 0
+end 'main'
+
+// A program that does its work but stops early at Ctrl-C. `InterruptAlarm` answers `whenSignalled()` when Ctrl-C comes, and
+// `interrupted` turns the answer into the program's exit code, so that main waits for both in one `awaitAny`.
+typealias Outcomes = Array with Promise with ExitCode
+
+// The exit code of a program that Ctrl-C stopped, as a shell gives it: 128 and the number of SIGINT.
+let InterruptedCode = 130 as ExitCode
+
+// work is the program's own work, which ends of itself: here, a pause of three tenths of a second.
+function work() returns ExitCode
+	sleep(300)
+	return 0
+end 'work'
+
+// interrupted is InterruptedCode once a signal of the alarm comes, or 0 where the alarm ends first.
+function interrupted(consumes alarm InterruptAlarm.handle) returns ExitCode
+	let signalled = try alarm.whenSignalled() otherwise return 0
+	_ = try await signalled otherwise return 0
+	return InterruptedCode
+end 'interrupted'
+
+function sampleMain() returns ExitCode
+	let alarm = try InterruptAlarm.start([Signal.interrupt]) otherwise panic("interrupt is watched on every host")
+	var outcomes = Outcomes.create(0)
+	outcomes.push(async work())
+	outcomes.push(async interrupted(alarm.handle))
+	let first = outcomes.awaitAny() as Count
+	let code = await (try outcomes.remove(first) otherwise panic("awaitAny gives an index of the array"))
+	// The end of the alarm cancels its watch, so that a second Ctrl-C ends the program, and fails the request it holds.
+	alarm.handle.shutdown()
+	alarm.wait()
+	let other = try outcomes.remove(0) otherwise panic("one promise is left")
+	if first != 0 'signalFirst'
+		// The work lost: it is cancelled where it waits. A graceful stop would await it instead.
+		other.cancel()
+		return code
+	end 'signalFirst'
+	// interrupted lost: its request failed at the alarm's end, so it gives 0 at once.
+	_ = await other
+	return code
+end 'sampleMain'

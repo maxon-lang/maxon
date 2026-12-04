@@ -1,0 +1,448 @@
+// The table of IR operations, maxon-bin/ir/ops.tsv (its header says what each kind of row holds): the effects, the enums and
+// what their cases compute, the flags, and each operation with its operands.
+
+export let tablePath = "maxon-bin/ir/ops.tsv"
+
+// noneCell is a cell that holds nothing.
+let noneCell = "-"
+
+// docBreak is how a doc cell writes a line break of the comment.
+let docBreak = "\\n"
+
+let commentBreak = "\n// "
+
+let quoteMark = "\""
+
+let effectKind = "effect"
+
+let enumKind = "enum"
+
+let caseKind = "case"
+
+let flagKind = "flag"
+
+let termFlagKind = "termflag"
+
+let instrKind = "instr"
+
+let termKind = "term"
+
+let operandKind = "operand"
+
+// Kind is what an operand is, which says how it is read, written, printed and encoded.
+export enum Kind
+	reg
+	regs
+	moreRegs
+	slot
+	int
+	word
+	symbol
+	enumValue
+	flag
+	block
+	fail
+	text
+	type
+	callee
+	routine
+	errorReg
+	body
+	datum
+	frameBox
+	cases
+	table
+	floats
+	failure
+	edgeArgs
+	moreEdgeArgs
+end 'Kind'
+
+// kindWords are the kinds as the table names them, in the order of Kind.
+let kindWords = ["reg", "regs", "moreRegs", "slot", "int", "word", "symbol", "enum", "flag", "block", "fail", "text", "type", "callee", "routine", "errorReg", "body", "datum", "frameBox", "cases", "table", "floats", "failure", "edgeArgs", "moreEdgeArgs"]
+
+// kindAt is the kind of the word of kindWords at i.
+function kindAt(i Count) returns Kind
+	let kinds = [Kind.reg, Kind.regs, Kind.moreRegs, Kind.slot, Kind.int, Kind.word, Kind.symbol, Kind.enumValue, Kind.flag, Kind.block, Kind.fail, Kind.text, Kind.type, Kind.callee, Kind.routine, Kind.errorReg, Kind.body, Kind.datum, Kind.frameBox, Kind.cases, Kind.table, Kind.floats, Kind.failure, Kind.edgeArgs, Kind.moreEdgeArgs]
+	return try kinds.get(i) otherwise panic("ir: no kind {i}")
+end 'kindAt'
+
+// Result is what an operation gives.
+export enum Result
+	none
+	value
+	optional
+end 'Result'
+
+// EvalForm is how an operation is computed.
+enum EvalForm
+	unset
+	none
+	byCase
+	call
+end 'EvalForm'
+
+// Domain is what the operands of an operation that its cases compute are.
+enum Domain
+	words
+	doubles
+end 'Domain'
+
+// CaseForm is what one case of an enum computes.
+enum CaseForm
+	none
+	wrap
+	divide
+	bitwise
+	shift
+	order
+	double
+	range
+	high
+end 'CaseForm'
+
+// Order is how two numbers compare; a double can also be unordered, when one is a NaN.
+enum Order
+	less
+	equal
+	greater
+	unordered
+end 'Order'
+
+typealias Orders = Array with Order
+
+// BitOp is a bit by bit operation.
+enum BitOp
+	and
+	or
+	xor
+end 'BitOp'
+
+// Eval says what an operation computes: the enum operand whose case says it (of) and over what, or the hand-written
+// function and the one that says whether its value fits.
+type Eval
+	var form as EvalForm
+	var of as String
+	var over as Domain
+	var func as String
+	var fits as String
+
+	static function make(form EvalForm, consumes of String, over Domain, consumes func String, consumes fits String) returns Eval
+		return Eval{form: form, of: of, over: over, func: func, fits: fits}
+	end 'make'
+end 'Eval'
+
+// CaseEval is what one case of an enum computes (the header's case row).
+type CaseEval
+	var form as CaseForm
+	var wrap as String
+	var fitsUnsigned as String
+	var fitsSigned as String
+	var remainder as bool
+	var bits as BitOp
+	var left as bool
+	var holds as Orders
+	var func as String
+	var zero as bool
+	var unsigned as bool
+
+	static function make(form CaseForm) returns CaseEval
+		return CaseEval{form: form, wrap: "", fitsUnsigned: "", fitsSigned: "", remainder: false, bits: BitOp.and, left: false, holds: Orders.create(0), func: "", zero: false, unsigned: false}
+	end 'make'
+end 'CaseEval'
+
+// Operand is one operand of an operation, of the table's line line.
+export type Operand
+	export var name as String
+	export var kind as Kind
+	export var field as String
+	var count as String
+	export var enumName as String
+	export var flag as String
+	var text as String
+	var line as Count
+
+	static function make(consumes name String, kind Kind, consumes field String, consumes count String, consumes enumName String, consumes flag String, consumes text String, line Count) returns Operand
+		return Operand{name: name, kind: kind, field: field, count: count, enumName: enumName, flag: flag, text: text, line: line}
+	end 'make'
+end 'Operand'
+
+export typealias Operands = Array with Operand
+
+// Op is an operation, an instruction or a terminator when term is set, of the table's line line.
+export type Op
+	export var name as String
+	export var term as bool
+	var doc as String
+	export var result as Result
+	export var operands as Operands
+	var effects as StringArray
+	var text as String
+	var eval as Eval
+	var line as Count
+
+	static function make(consumes name String, term bool, result Result, consumes effects StringArray, consumes eval Eval, consumes text String, consumes doc String, line Count) returns Op
+		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, text: text, eval: eval, line: line}
+	end 'make'
+end 'Op'
+
+export typealias Ops = Array with Op
+
+// EnumCase is a value of an enum: its name after the prefix, how the printer writes it, and what it computes.
+export type EnumCase
+	export var name as String
+	export var text as String
+	var eval as CaseEval
+	var line as Count
+
+	static function make(consumes name String, consumes text String, consumes eval CaseEval, line Count) returns EnumCase
+		return EnumCase{name: name, text: text, eval: eval, line: line}
+	end 'make'
+end 'EnumCase'
+
+export typealias EnumCases = Array with EnumCase
+
+// Enum is a small closed set an operand names, held in sub.
+export type Enum
+	export var name as String
+	export var prefix as String
+	var doc as String
+	export var cases as EnumCases
+	var line as Count
+
+	static function make(consumes name String, consumes prefix String, consumes doc String, line Count) returns Enum
+		return Enum{name: name, prefix: prefix, doc: doc, cases: EnumCases.create(0), line: line}
+	end 'make'
+end 'Enum'
+
+export typealias Enums = Array with Enum
+
+// Flag is a bit of a record's flags.
+type Flag
+	var name as String
+	var doc as String
+
+	static function make(consumes name String, consumes doc String) returns Flag
+		return Flag{name: name, doc: doc}
+	end 'make'
+end 'Flag'
+
+typealias Flags = Array with Flag
+
+// Table is every row of the table.
+export type Table
+	export var ops as Ops
+	export var enums as Enums
+	var flags as Flags
+	var termFlags as Flags
+	var effects as StringArray
+
+	static function make() returns Table
+		return Table{ops: Ops.create(0), enums: Enums.create(0), flags: Flags.create(0), termFlags: Flags.create(0), effects: StringArray.create(0)}
+	end 'make'
+end 'Table'
+
+// columnsOf is how many columns a row of a kind has, and 0 for a word that is no kind of row.
+function columnsOf(kind String) returns Count
+	if kind == effectKind then return 2
+	if kind == enumKind then return 4
+	if kind == caseKind then return 5
+	if kind == flagKind or kind == termFlagKind then return 3
+	if kind == instrKind or kind == termKind then return 7
+	if kind == operandKind then return 9
+	return 0
+end 'columnsOf'
+
+// parseTable reads the table's text.
+export function parseTable(src String) returns Table throws Problem
+	var t = Table.make()
+	for row in tsv.rows(src) 'rows'
+		try readRow(t, row: row)
+	end 'rows'
+	return t
+end 'parseTable'
+
+function readRow(mutates t Table, row tsv.Row) throws Problem
+	let kind = row.column(0)
+	let need = columnsOf(kind)
+	if need == 0 then throw Problem.rowKind(row.line, kind: kind)
+	if row.count() != need then throw Problem.columns(row.line, kind: kind, want: need, found: row.count())
+	if kind == effectKind 'effect'
+		t.effects.push(row.column(1))
+		return
+	end 'effect'
+	if kind == enumKind 'enum'
+		t.enums.push(Enum.make(row.column(1), prefix: row.column(2), doc: doc(row.column(3)), line: row.line))
+		return
+	end 'enum'
+	if kind == caseKind 'case'
+		let enumName = row.column(1)
+		if t.enums.count() == 0 or t.enums.last().name != enumName then throw Problem.strayCase(row.line, enumName: enumName)
+		var ev as CaseEval
+		if not caseEval(row.column(4), ev: ev) then throw Problem.computes(row.line, cell: row.column(4))
+		t.enums.get(t.enums.count() - 1).cases.push(EnumCase.make(row.column(2), text: row.column(3), eval: ev, line: row.line))
+		return
+	end 'case'
+	if kind == flagKind 'flag'
+		t.flags.push(Flag.make(row.column(1), doc: doc(row.column(2))))
+		return
+	end 'flag'
+	if kind == termFlagKind 'termflag'
+		t.termFlags.push(Flag.make(row.column(1), doc: doc(row.column(2))))
+		return
+	end 'termflag'
+	if kind == instrKind or kind == termKind 'op'
+		let resultWord = row.column(2)
+		var result = Result.none
+		if resultWord == "value" 'value'
+			result = Result.value
+		end 'value' else if resultWord == "optional" 'optional'
+			result = Result.optional
+		end 'optional' else if resultWord != noneCell 'unknown'
+			throw Problem.result(row.line, word: resultWord)
+		end 'unknown'
+		var ev as Eval
+		if not opEval(row.column(4), ev: ev) then throw Problem.computes(row.line, cell: row.column(4))
+		t.ops.push(Op.make(row.column(1), term: kind == termKind, result: result, effects: tsv.fields(cell(row.column(3))), eval: ev, text: cell(row.column(5)), doc: doc(row.column(6)), line: row.line))
+		return
+	end 'op'
+	let opName = row.column(1)
+	if t.ops.count() == 0 or t.ops.last().name != opName then throw Problem.strayOperand(row.line, op: opName)
+	let kindWord = row.column(3)
+	var at = kindWords.count()
+	for (i, w) in kindWords.enumerated() 'kinds'
+		if w == kindWord then at = i as Count
+	end 'kinds'
+	if at == kindWords.count() then throw Problem.operandKind(row.line, word: kindWord)
+	let textCell = row.column(8)
+	var text = ""
+	if textCell != noneCell 'text'
+		if textCell.byteLength() < 2 or not textCell.startsWith(quoteMark) or not textCell.endsWith(quoteMark) then throw Problem.unquoted(row.line, cell: textCell)
+		text = textCell.sliceBytes(1, endPos: textCell.byteLength() - 1).clone()
+	end 'text'
+	let x = Operand.make(row.column(2), kind: kindAt(at), field: cell(row.column(4)), count: cell(row.column(5)), enumName: cell(row.column(6)), flag: cell(row.column(7)), text: text, line: row.line)
+	t.ops.get(t.ops.count() - 1).operands.push(x)
+end 'readRow'
+
+// cell is a cell of the table, empty where it is -.
+function cell(text String) returns String
+	if text == noneCell then return ""
+	return text.clone()
+end 'cell'
+
+// doc is a doc cell as the comment of the generated code has it, whose line breaks start with //.
+function doc(text String) returns String
+	return cell(text).replace(docBreak, with: commentBreak)
+end 'doc'
+
+// opEval reads what an operation computes, and is false for a cell that says nothing the table knows.
+function opEval(text String, sets ev Eval) returns bool
+	let w = tsv.fields(text)
+	ev = Eval.make(EvalForm.unset, of: "", over: Domain.words, func: "", fits: "")
+	let n = w.count()
+	if n == 0 then return false
+	let head = word(w, at: 0)
+	if n == 1 and head == noneCell then return true
+	if n == 1 and head == "none" 'none'
+		ev = Eval.make(EvalForm.none, of: "", over: Domain.words, func: "", fits: "")
+		return true
+	end 'none'
+	if (n == 2 or n == 3) and head == "call" 'call'
+		ev = Eval.make(EvalForm.call, of: "", over: Domain.words, func: word(w, at: 1), fits: word(w, at: 2))
+		return true
+	end 'call'
+	if (n == 3 or n == 4) and head == "cases" 'cases'
+		let over = word(w, at: 2)
+		if over != "words" and over != "doubles" then return false
+		ev = Eval.make(EvalForm.byCase, of: word(w, at: 1), over: Domain.doubles if over == "doubles" else Domain.words, func: word(w, at: 3), fits: "")
+		return true
+	end 'cases'
+	return false
+end 'opEval'
+
+// word is the word at i of a cell's words, empty past them.
+function word(w StringArray, at Count) returns String
+	if at >= w.count() then return ""
+	return w.get(at).clone()
+end 'word'
+
+// caseEval reads what a case computes, and is false for a cell that says nothing the table knows.
+function caseEval(text String, sets ev CaseEval) returns bool
+	let w = tsv.fields(text)
+	ev = CaseEval.make(CaseForm.none)
+	let n = w.count()
+	if n == 0 then return false
+	let head = word(w, at: 0)
+	if n == 1 and head == noneCell then return true
+	if n == 4 and head == "wrap" 'wrap'
+		ev = CaseEval.make(CaseForm.wrap)
+		ev.wrap = word(w, at: 1)
+		ev.fitsUnsigned = word(w, at: 2)
+		ev.fitsSigned = word(w, at: 3)
+		return true
+	end 'wrap'
+	if n == 1 and (head == "quotient" or head == "remainder") 'divide'
+		ev = CaseEval.make(CaseForm.divide)
+		ev.remainder = head == "remainder"
+		return true
+	end 'divide'
+	if n == 2 and head == "bitwise" 'bitwise'
+		ev = CaseEval.make(CaseForm.bitwise)
+		let op = word(w, at: 1)
+		if op == "and" 'and'
+			ev.bits = BitOp.and
+		end 'and' else if op == "or" 'or'
+			ev.bits = BitOp.or
+		end 'or' else if op == "xor" 'xor'
+			ev.bits = BitOp.xor
+		end 'xor' else 'unknown'
+			return false
+		end 'unknown'
+		return true
+	end 'bitwise'
+	if n == 2 and head == "shift" 'shift'
+		let way = word(w, at: 1)
+		if way != "left" and way != "right" then return false
+		ev = CaseEval.make(CaseForm.shift)
+		ev.left = way == "left"
+		return true
+	end 'shift'
+	if head == "holds" 'holds'
+		ev = CaseEval.make(CaseForm.order)
+		return orders(w, from: 1, holds: ev.holds)
+	end 'holds'
+	if n == 2 and (head == "double" or head == "high") 'function'
+		ev = CaseEval.make(CaseForm.double if head == "double" else CaseForm.high)
+		ev.func = word(w, at: 1)
+		return true
+	end 'function'
+	if n >= 3 and head == "range" 'range'
+		let bound = word(w, at: 1)
+		let sign = word(w, at: 2)
+		if (bound != "zero" and bound != "bound") or (sign != "signed" and sign != "unsigned") then return false
+		ev = CaseEval.make(CaseForm.range)
+		ev.zero = bound == "zero"
+		ev.unsigned = sign == "unsigned"
+		return orders(w, from: 3, holds: ev.holds)
+	end 'range'
+	return false
+end 'caseEval'
+
+// orders reads the orders of a cell's words from from on, and is false for a word that is no order.
+function orders(w StringArray, from Count, mutates holds Orders) returns bool
+	for (i, x) in w.enumerated() 'words'
+		if i < from then continue 'words'
+		if x == "less" 'less'
+			holds.push(Order.less)
+		end 'less' else if x == "equal" 'equal'
+			holds.push(Order.equal)
+		end 'equal' else if x == "greater" 'greater'
+			holds.push(Order.greater)
+		end 'greater' else if x == "unordered" 'unordered'
+			holds.push(Order.unordered)
+		end 'unordered' else 'unknown'
+			return false
+		end 'unknown'
+	end 'words'
+	return true
+end 'orders'

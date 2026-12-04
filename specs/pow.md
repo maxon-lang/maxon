@@ -61,7 +61,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let result = Math.pow(2.0, exponent: 3.0)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -73,7 +73,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let result = Math.pow(5.0, exponent: 2.0)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -85,7 +85,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let result = Math.pow(123.0, exponent: 0.0)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -104,7 +104,7 @@ multiplies it by an exponent of up to ~1000, so an ln 2 a few ulp low moves this
 `1.9999999999999991`, four ulp under 2. This is the only committed expectation that pins that constant.
 ```maxon
 function main() returns ExitCode
-	let result = Math.pow(4.0, exponent: 0.5)  // Square root
+	let result = Math.pow(4.0, exponent: 0.5) // Square root
 	print("{result}\n")
 	return 0
 end 'main'
@@ -120,8 +120,8 @@ end 'main'
 <!-- test: int-promotion -->
 ```maxon
 function main() returns ExitCode
-	let result = Math.pow(3, exponent: 2)  // Ints promoted to float
-	return trunc(result)
+	let result = Math.pow(3, exponent: 2) // Ints promoted to float
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -133,7 +133,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let result = Math.pow(2.0, exponent: 3.0)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

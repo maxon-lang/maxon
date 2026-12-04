@@ -1,0 +1,1091 @@
+// writtenInPlace is whether the backend writes the common case of a call of the runtime entry symbol in place, so that the
+// call costs no more than the instructions around it: reading the length of an array, a byte array or a string, or what a
+// frozen value holds, is a load, and reading, writing or pushing one element calls the entry only for an index out of range
+// or a buffer that has to grow; a word of a constant width written over a byte array's bytes, whose room the lowering
+// checked, is a store, and one appended in the little-endian order calls the entry only for a buffer that has to grow.
+export function writtenInPlace(symbol Rt) returns bool
+	return symbol == Rt.rtBytesWriteWord or symbol == Rt.rtBytesAppendWord or symbol == Rt.rtArrayLen or symbol == Rt.rtBytesLen or symbol == Rt.rtStrLen or symbol == Rt.rtFrozenGet or symbol == Rt.rtArrayElem or symbol == Rt.rtStrsElem or symbol == Rt.rtBytesGet or symbol == Rt.rtStrByteAt or symbol == Rt.rtBytesSet or symbol == Rt.rtArrayInsert or symbol == Rt.rtStrsOpen or symbol == Rt.rtBytesInsert or symbol == Rt.rtRecsElem or symbol == Rt.rtRecsOpen
+end 'writtenInPlace'
+
+// arrayOf is the runtime of the array type t, read through the binding and through a frozen value.
+function arrayOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID) returns ArrayBox
+	let bt = builtinOf(l, p: p, ms: ms, collection: t)
+	if ast.typeKind(ms.types, reads: p.types, t: bt) != ast.TypeKind.builtinArray 'notArray'
+		panic("lower: {ast.typeName(ms.types, reads: p.types, t: t)} is not an array")
+	end 'notArray'
+	return ArrayBox.make(site.clone(), ty: bt)
+end 'arrayOf'
+
+// elementWay is how the buffer of the array, or of the memory or cursor over it, keeps an element (holding): a byte
+// (ast.packsBytes), the words of a record held in place, which the rt.recs entries address with the element's size, a
+// String's two words, which the rt.strs entries address, or a word.
+function elementWay(p ast.Project, ms ast.ModuleState, box ArrayBox) returns Holding
+	return holding(ms.types, reads: p.types, b: p.builtins, t: arrayElem(p, ms: ms, box: box), holder: Holder.inElement)
+end 'elementWay'
+
+// elementBytes is the size of an element of words words, as the rt.recs entries take it.
+function elementBytes(mutates l Lowerer, words Count) returns Reg
+	return konst(l, value: try wordOffset(words) as Word otherwise panic("lower: an element past a word"))
+end 'elementBytes'
+
+// zeroWords writes 0 to words words at the address at.
+function zeroWords(mutates l Lowerer, at Reg, words Count)
+	let zero = konst(l, value: 0 as Word)
+	for i in 0 upto words 'words'
+		emit(l, i: newStoreField(at, offset: wordOffset(i), src: zero, borrow: false))
+	end 'words'
+end 'zeroWords'
+
+function arrayElem(p ast.Project, ms ast.ModuleState, box ArrayBox) returns ast.TypeID
+	return ast.typeArgAt(ms.types, reads: p.types, t: box.ty, index: 0)
+end 'arrayElem'
+
+function arrayNew(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox) returns Reg
+	let symbol = match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives Rt.rtBytesNew
+		heldInline(_) gives Rt.rtArrayNew
+		heldString gives Rt.rtArrayNew
+		heldWord gives Rt.rtArrayNew
+		heldBox gives Rt.rtArrayNew
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+	return entry(l, p: p, site: box.site, symbol: symbol, kind: IrKind.kindManaged, args: RegList.create(0))
+end 'arrayNew'
+
+// arrayNewWith is a new empty array with room for count elements, which a lowering that knows how many it is about to put
+// in makes in place of a new array and its reserve: the runtime makes the box and the room one allocation where the room
+// is small (rt.array.newWith).
+function arrayNewWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, count Reg) returns Reg
+	let bytes = match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives 0 as Count
+		heldInline(words) gives wordOffset(words)
+		heldString gives stringValueBytes
+		heldWord gives wordBytes
+		heldBox gives wordBytes
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+	if bytes == 0 then return entry(l, p: p, site: box.site, symbol: Rt.rtBytesNewWith, kind: IrKind.kindManaged, args: argsOf1(count))
+	let size = konst(l, value: try bytes as Word otherwise panic("lower: an element past a word"))
+	return entry(l, p: p, site: box.site, symbol: Rt.rtArrayNewWith, kind: IrKind.kindManaged, args: argsOf2(count, b: size))
+end 'arrayNewWith'
+
+// arrayReserve makes the buffer of an array hold count elements, where a lowering knows how many it is about to push: an
+// array of words reserves them, and an array of bytes grows as it is pushed to.
+function arrayReserve(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, count Reg)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsReserve, arr: arr, n: count, words: words)
+		heldString then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsReserve, args: argsOf2(arr, b: count))
+		heldWord or
+		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayReserve, args: argsOf2(arr, b: count))
+		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesReserve, args: argsOf2(arr, b: count))
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayReserve'
+
+// arrayFill appends count copies of v, a byte or a word that needs no copy of its own, in one call that makes the room once
+// and writes them in a pass, where as many inserts would each check the buffer: rt.bytes.fill for an array of bytes (a
+// memset), rt.array.fill for one of words. Any other element is no scalar (fillsInOneCall).
+function arrayFill(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, count Reg, v Reg)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesFill, args: argsOf3(arr, b: count, c: v))
+		heldInline(_) panic("lower: a fill of an array of records held in place with a value, whose element is no word")
+		heldString panic("lower: a fill of an array of strings with a value, whose element is no word")
+		heldWord or
+		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: v))
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayFill'
+
+// arrayFillZero appends count zero elements, in one call that makes the room once and zeroes it in a pass: every element
+// that has a zero, and every empty slot, is all zero bytes in the buffer, whichever way it is held (a byte, a word, a
+// String's two words, the words of a record held in place), so no element is visited one at a time.
+function arrayFillZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, count Reg)
+	let zero = konst(l, value: 0 as Word)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesFill, args: argsOf3(arr, b: count, c: zero))
+		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsFill, arr: arr, n: count, words: words)
+		heldString then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsFill, args: argsOf2(arr, b: count))
+		heldWord or
+		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: zero))
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayFillZero'
+
+// fillsInOneCall is whether copies of a value of the array's element are one fill (arrayFill): a scalar held as a byte or a
+// word, whose copy is the value itself. A String, a record held in place and anything managed is copied one at a time.
+function fillsInOneCall(p ast.Project, ms ast.ModuleState, box ArrayBox) returns bool
+	if holdsManaged(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: box)) then return false
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives true
+		heldWord gives true
+		heldBox gives false
+		heldString gives false
+		heldInline(_) gives false
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'fillsInOneCall'
+
+function arrayLength(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg) returns Reg
+	let symbol = match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives Rt.rtBytesLen
+		heldInline(_) gives Rt.rtArrayLen
+		heldString gives Rt.rtArrayLen
+		heldWord gives Rt.rtArrayLen
+		heldBox gives Rt.rtArrayLen
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+	return entry(l, p: p, site: box.site, symbol: symbol, kind: IrKind.kindScalar, args: argsOf1(arr))
+end 'arrayLength'
+
+// arrayInsert moves v in at index, which may be the length: for an array held in place, v is the address of the words it
+// copies in.
+function arrayInsert(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesInsert, args: argsOf3(arr, b: index, c: v))
+		heldInline(words) then insertWords(l, p: p, box: box, arr: arr, index: index, v: v, words: words)
+		heldString then insertString(l, p: p, box: box, arr: arr, index: index, v: v)
+		heldWord or
+		heldBox then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayInsert, args: argsOf3(arr, b: index, c: v))
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayInsert'
+
+// openRoom is the address of a new, zeroed element of words words at index of an array held in place.
+function openRoom(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, words Count) returns Reg
+	let bytes = elementBytes(l, words: words)
+	return entry(l, p: p, site: box.site, symbol: Rt.rtRecsOpen, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes))
+end 'openRoom'
+
+function arrayPush(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, v Reg)
+	let n = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	arrayInsert(l, p: p, ms: ms, box: box, arr: arr, index: n, v: v)
+end 'arrayPush'
+
+// arrayRemove moves the element at index out, which the caller checked is inside the array or the checker proved is (not
+// checked): then the entries it calls are proven, which the interpreter reports where the index is outside.
+function arrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives accessEntry(l, p: p, site: box.site, symbol: Rt.rtBytesRemove, kind: IrKind.kindScalar, args: argsOf2(arr, b: index), checked: checked)
+		heldInline(words) gives removeWords(l, p: p, box: box, arr: arr, index: index, words: words, checked: checked)
+		heldString gives removeString(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldWord gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldBox gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayRemove'
+
+// arrayPop moves the last element out, which the caller has checked there is, or the checker proved (not checked): nothing
+// follows it, so nothing moves. An array of strings or of records held in place takes the element's address and then closes
+// its room, which moves nothing for the last.
+function arrayPop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, last Reg, checked bool) returns Reg
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldInline(_) gives arrayRemove(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
+		heldString gives arrayRemove(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
+		heldWord gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
+		heldBox gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
+		heldPacked gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayPop'
+
+// popWord moves the last word of an array out.
+function popWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, checked bool) returns Reg
+	let kind = kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
+	return accessEntry(l, p: p, site: box.site, symbol: Rt.rtArrayPop, kind: kind, args: argsOf1(arr), checked: checked)
+end 'popWord'
+
+// removeWords moves the element of words words at index of an array held in place out, to a frame area of its own.
+function removeWords(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, words Count, checked bool) returns Reg
+	let bytes = elementBytes(l, words: words)
+	let at = accessEntry(l, p: p, site: box.site, symbol: Rt.rtRecsElem, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes), checked: checked)
+	let d = placedCopy(l, words: words, v: at)
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtRecsClose, args: argsOf3(arr, b: index, c: bytes))
+	return d
+end 'removeWords'
+
+// removeString moves the String at index of an array of Strings out.
+function removeString(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	let at = elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
+	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box)))
+	emit(l, i: newMoveAt(d, addr: at))
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsClose, args: argsOf2(arr, b: index))
+	return d
+end 'removeString'
+
+// removeWord moves the word at index of an array of words out.
+function removeWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	let kind = kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
+	return accessEntry(l, p: p, site: box.site, symbol: Rt.rtArrayRemove, kind: kind, args: argsOf2(arr, b: index), checked: checked)
+end 'removeWord'
+
+// arrayLoad reads the element at index: a byte, a scalar, or a managed element lent for as long as the array is not
+// changed.
+function arrayLoad(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
+	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: true, read: SlotRead.slotLent)
+end 'arrayLoad'
+
+// arrayLoadProven is arrayLoad at an index that the lowering itself keeps below the length, as a loop over the array's
+// indexes does, so it is read with no check.
+function arrayLoadProven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
+	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotLent)
+end 'arrayLoadProven'
+
+// SlotRead is what a read of an element does at a slot that holds none: an empty slot, which only the library tiers make
+// (resize of an array of a type parameter, clearSlot), and which is 0 for a managed element, as maxon's is. A read that
+// cannot fail (a proven get, a cursor's current) panics there, with maxon's message, rather than lend a box
+// that is not there; a read that may fail (get, peek) fails with emptySlot, the case of ArrayError and of
+// __ManagedMemoryError that maxon's get throws.
+export enum SlotRead
+	slotLent
+	slotFailing
+end 'SlotRead'
+
+// emptySlotMessage is maxon's message of a lent read of an empty slot at an index, which the runtime's panicEmptySlot
+// writes too.
+export function emptySlotMessage(index Count) returns String
+	return "empty slot: element {index} of the array was never filled"
+end 'emptySlotMessage'
+
+// requireFilled goes on only when the element read from a slot is there: an empty slot is zeroed, which tells where the
+// zero value is no value of the element's type (zeroIsEmpty), and is a value otherwise.
+function requireFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, elem ast.TypeID, element Reg, index Reg, read SlotRead)
+	if not zeroIsEmpty(ms.types, reads: p.types, t: elem) then return
+	let filled = notZero(l, p: p, ms: ms, elem: elem, element: element)
+	match read 'read'
+		slotFailing then failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot)
+		slotLent then panicUnlessFilled(l, p: p, site: site, filled: filled, index: index)
+	end 'read'
+end 'requireFilled'
+
+// notZero is whether an element loaded from a slot of a word or a String is not the slot's zero, the empty slot.
+function notZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast.TypeID, element Reg) returns Reg
+	let word = slotWord(l, p: p, ms: ms, elem: elem, element: element)
+	let empty = konst(l, value: 0 as Word)
+	return compare(l, op: CmpOp.cmpNe, a: word, b: empty, unsigned: true)
+end 'notZero'
+
+// slotWord is a word that is 0 exactly where an element loaded from a slot of a word or a String is the empty slot.
+function slotWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast.TypeID, element Reg) returns Reg
+	var word = element
+	if valueForm(ms.types, reads: p.types, t: elem) == ValueForm.formString 'string'
+		// A String that holds its bytes in its words may have a first word of 0, but never a word of 0 then.
+		let first = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newStrPtr(first, src: element))
+		let second = stringWord(l, text: element)
+		word = wrappingBin(l, op: BinOp.binOr, a: first, b: second, kind: IrKind.kindScalar)
+	end 'string'
+	return word
+end 'slotWord'
+
+// panicUnlessFilled goes on when the slot is filled, and panics with maxon's message of the slot otherwise.
+function panicUnlessFilled(mutates l Lowerer, p ast.Project, site diag.Site, filled Reg, index Reg)
+	let ok = l.b.newBlock()
+	let bad = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(filled, ifTrue: ok, ifFalse: bad))
+	l.cur = bad
+	let location = strReg(l, value: ast.panicLocation(p.moduleAt(ast.modIndex(site.module)), offset: site.offset))
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicEmptySlot, args: argsOf2(location, b: index), routine: ast.noFunc)
+	seal(l, t: newTrap())
+	l.cur = ok
+end 'panicUnlessFilled'
+
+// arrayRead reads the element at index as arrayLoad does; where the checker or a check before it has proved the index
+// inside the array (not checked), the entry's call is proven, which the expansion of the primitives makes the read alone.
+// It stays a call until then: a function's source form is its IR from before the expansion (opt.sourceOf), whose loops
+// decide E5001, as the program wrote them with the call. An element held in place is its words' address; one that nothing
+// filled reads as its words 0.
+function arrayRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool, read SlotRead) returns Reg
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: index), checked: checked)
+		heldInline(_) gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldString gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
+		heldWord gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
+		heldBox gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayRead'
+
+// readForm reads the element at index of an array of words or Strings, as arrayRead says. A read of an array whose slots
+// are never empty has no test; its load says so (filled) where an empty slot could be told apart, so that the interpreter
+// reports one that is.
+function readForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool, read SlotRead) returns Reg
+	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+	let elem = arrayElem(p, ms: ms, box: box)
+	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
+	let tested = slotsMayBeEmpty(p, ms: ms, box: box)
+	emit(l, i: newLoadAt(d, addr: addr, filled: not tested and zeroIsEmpty(ms.types, reads: p.types, t: elem)))
+	if tested then requireFilled(l, p: p, ms: ms, site: box.site, elem: elem, element: d, index: index, read: read)
+	return d
+end 'readForm'
+
+// slotsMayBeEmpty is whether a slot below the count of the array may hold no element, which a read of it then tests for: a
+// slot array's, whose operations empty and fill slots. No other array has one: an array's and a fixed array's operations
+// fill every slot below the count or move the count below it, a buffer is only ever an array's, and an element is moved out
+// of an array by no expression (E3901), only by a door that removes it, so the README's account of an array's
+// representation holds of every slot.
+function slotsMayBeEmpty(p ast.Project, ms ast.ModuleState, box ArrayBox) returns bool
+	return ast.originOf(ms.types, reads: p.types, t: box.ty) == p.builtins.slotArrayOrigin
+end 'slotsMayBeEmpty'
+
+// arrayClearSlot drops the element at an index and leaves its slot empty, 0, which fails with indexOutOfBounds past the
+// end.
+function arrayClearSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldInline(words) then zeroElement(l, p: p, ms: ms, box: box, arr: arr, index: index, words: words)
+		heldPacked then clearByte(l, p: p, ms: ms, box: box, arr: arr, index: index)
+		heldString or
+		heldWord or
+		heldBox then clearFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index)
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayClearSlot'
+
+// clearFormSlot drops the word or String at an index and leaves its slot 0.
+function clearFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
+	let elem = arrayElem(p, ms: ms, box: box)
+	if owning(kindOf(l, p: p, ms: ms, t: elem)) 'owning'
+		let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		dropAt(l, p: p, ms: ms, addr: addr, t: elem)
+		return
+	end 'owning'
+	let empty = konst(l, value: 0 as Word)
+	arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: empty, checked: false)
+end 'clearFormSlot'
+
+// arrayLend is the place of the element at index that lendSlot lends, trapping past the end and at an empty slot: the
+// address of its word, for a record held in place the address of its words, and for a packed element the address of its
+// byte, through rt.bytes.elem as a word's is through rt.array.elem: one entry, checked the same way, which the expansion
+// makes the same bounds check and address (opt/expand.maxon), or the address alone where the index is proved inside the
+// array (not checked).
+function arrayLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesElem, args: argsOf2(arr, b: index), checked: checked)
+		heldInline(_) gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldString or
+		heldWord or
+		heldBox gives lendFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayLend'
+
+// lendFormSlot is the address of the word or String at index, trapping at an empty slot as a lent read does.
+function lendFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+	let elem = arrayElem(p, ms: ms, box: box)
+	if zeroIsEmpty(ms.types, reads: p.types, t: elem) and slotsMayBeEmpty(p, ms: ms, box: box) 'mayBeEmpty'
+		let held = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
+		emit(l, i: newLoadAt(held, addr: addr, filled: false))
+		requireFilled(l, p: p, ms: ms, site: box.site, elem: elem, element: held, index: index, read: SlotRead.slotLent)
+	end 'mayBeEmpty'
+	return addr
+end 'lendFormSlot'
+
+// fillSlotMessage is the trap of a fillSlot of a slot that holds an element, which it would have to drop.
+let fillSlotMessage = "fillSlot of a slot that holds an element"
+
+// arrayFillSlot moves v into the empty slot at index and drops nothing, so it fills a slot of an element without Droppable:
+// it traps past the end, and where the slot holds an element. Where the zero is a value of the
+// element, a scalar or a record held in place, no slot holds anything to drop, and it writes over what is there.
+function arrayFillSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: v))
+		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: true)
+		heldString or
+		heldWord or
+		heldBox then fillFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayFillSlot'
+
+// fillFormSlot moves the word or String v into the empty slot at index, as arrayFillSlot says.
+function fillFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
+	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: true)
+	let elem = arrayElem(p, ms: ms, box: box)
+	if zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayHold'
+		let held = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
+		emit(l, i: newLoadAt(held, addr: addr, filled: false))
+		let word = slotWord(l, p: p, ms: ms, elem: elem, element: held)
+		let none = konst(l, value: 0 as Word)
+		let empty = compare(l, op: CmpOp.cmpEq, a: word, b: none, unsigned: true)
+		requireOrTrap(l, cond: empty, message: fillSlotMessage)
+	end 'mayHold'
+	emit(l, i: newStoreAt(addr, src: v))
+end 'fillFormSlot'
+
+// arrayTakeSlot moves the element at index out and leaves its slot empty, all 0, so a type without Droppable can be taken
+// out of a slot table. It fails with indexOutOfBounds past the end and with emptySlot at an empty slot.
+function arrayTakeSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index)
+	return arrayMoveOut(l, p: p, ms: ms, box: box, arr: arr, index: index, fillsEvery: false)
+end 'arrayTakeSlot'
+
+// arrayMoveOut moves the element at index, which is inside the array, out and leaves its slot empty. An array whose every
+// slot is filled (fillsEvery), as a plain array's below its count is, needs no test that the slot holds an element; a slot
+// array's fails with emptySlot where it does not.
+function arrayMoveOut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, fillsEvery bool) returns Reg
+	let zero = konst(l, value: 0 as Word)
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives takeByte(l, p: p, box: box, arr: arr, index: index, zero: zero)
+		heldInline(words) gives takeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, words: words)
+		heldString gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
+		heldWord gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
+		heldBox gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayMoveOut'
+
+// takeByte reads the byte at index of an array of bytes and leaves it 0.
+function takeByte(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, zero Reg) returns Reg
+	let byte = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: index), checked: false)
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: zero))
+	return byte
+end 'takeByte'
+
+// takeWords copies the words words of the element at index of an array held in place to a frame area of their own and
+// leaves them 0.
+function takeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, words Count) returns Reg
+	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+	let taken = placedCopy(l, words: words, v: at)
+	zeroWords(l, at: at, words: words)
+	return taken
+end 'takeWords'
+
+// takeForm moves the word or String at index out, as arrayTakeSlot says.
+function takeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, zero Reg, fillsEvery bool) returns Reg
+	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+	let elem = arrayElem(p, ms: ms, box: box)
+	let kind = kindOf(l, p: p, ms: ms, t: elem)
+	if not fillsEvery and zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayBeEmpty'
+		let held = newReg(l, kind: kind)
+		emit(l, i: newLoadAt(held, addr: addr, filled: false))
+		let filled = notZero(l, p: p, ms: ms, elem: elem, element: held)
+		failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot)
+	end 'mayBeEmpty'
+	if owning(kind) 'owned'
+		let moved = newReg(l, kind: kind)
+		emit(l, i: newMoveAt(moved, addr: addr))
+		return moved
+	end 'owned'
+	let value = newReg(l, kind: kind)
+	emit(l, i: newLoadAt(value, addr: addr, filled: false))
+	emit(l, i: newStoreAt(addr, src: zero))
+	return value
+end 'takeForm'
+
+// arraySwap exchanges the elements at two indexes where they are: each is loaded and stored into the other's slot, so neither
+// is copied or dropped, and a slot that is empty stays empty. An index past the end fails with indexOutOfBounds, as a read's does.
+function arraySwap(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: i)
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: j)
+	swapElements(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
+end 'arraySwap'
+
+// swapElements exchanges the elements at two indexes that are inside the array, with no test.
+function swapElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked then swapBytes(l, p: p, box: box, arr: arr, i: i, j: j)
+		heldInline(words) then swapWords(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j, words: words)
+		heldString or
+		heldWord or
+		heldBox then swapForms(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'swapElements'
+
+// swapBytes exchanges the bytes at two indexes of an array of bytes.
+function swapBytes(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, i Reg, j Reg)
+	let first = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: i), checked: false)
+	let second = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: j), checked: false)
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: i, c: second))
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: j, c: first))
+end 'swapBytes'
+
+// swapWords exchanges the words words of the elements at two indexes of an array held in place, word by word.
+function swapWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg, words Count)
+	let addrI = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: i, checked: false)
+	let addrJ = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: j, checked: false)
+	for w in 0 upto words 'words'
+		let first = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newLoadField(first, obj: addrI, offset: wordOffset(w)))
+		let second = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newLoadField(second, obj: addrJ, offset: wordOffset(w)))
+		emit(l, i: newStoreField(addrI, offset: wordOffset(w), src: second, borrow: false))
+		emit(l, i: newStoreField(addrJ, offset: wordOffset(w), src: first, borrow: false))
+	end 'words'
+end 'swapWords'
+
+// swapForms exchanges the words or Strings at two indexes.
+function swapForms(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
+	let addrI = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: i, checked: false)
+	let addrJ = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: j, checked: false)
+	let kind = kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
+	let first = newReg(l, kind: kind)
+	emit(l, i: newLoadAt(first, addr: addrI, filled: false))
+	let second = newReg(l, kind: kind)
+	emit(l, i: newLoadAt(second, addr: addrJ, filled: false))
+	emit(l, i: newStoreAt(addrI, src: second))
+	emit(l, i: newStoreAt(addrJ, src: first))
+end 'swapForms'
+
+// arrayWrite writes v to the element at index as arrayStore does, through a proven address where the index is proved
+// inside the array (not checked). A byte is written by its entry either way.
+function arrayWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
+	match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v)
+		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: checked)
+		heldString or
+		heldWord or
+		heldBox then writeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayWrite'
+
+// byteWrite writes the byte v to the element at index of an array of bytes, by its entry, which checks the index and
+// carries a try's panic where one waits (takeFailure).
+function byteWrite(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg)
+	noteEntry(l, site: box.site, symbol: Rt.rtBytesSet)
+	let instr = l.b.callRuntime(noReg, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: v), routine: ast.noFunc, proven: false)
+	takeFailure(l, call: instr)
+	emit(l, i: instr)
+end 'byteWrite'
+
+// writeForm writes the word or String v to the element at index, dropping the one it replaces.
+function writeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
+	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+	dropAt(l, p: p, ms: ms, addr: addr, t: arrayElem(p, ms: ms, box: box))
+	emit(l, i: newStoreAt(addr, src: v))
+end 'writeForm'
+
+// arrayStore writes v to the element at index, dropping the element it replaces.
+function arrayStore(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
+	arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: true)
+end 'arrayStore'
+
+// arrayAddress is where the element at index of an array of words is, a proven call where the index is proved inside the
+// array (not checked). A byte has no address a word can be read through: its place is a slot instead.
+function arrayAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives panic("lower: an element of {ast.typeName(ms.types, reads: p.types, t: box.ty)} has no word address")
+		heldInline(words) gives recordAddress(l, p: p, box: box, arr: arr, index: index, words: words, checked: checked)
+		heldString gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
+		heldWord gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
+		heldBox gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayAddress'
+
+// arrayPlace is the address a call that takes the element at index by address is given: the element's own for an array of
+// words, and for an array of bytes a slot that holds the element until writeBack stores it back. The index is proved inside
+// the array, so the address is taken with no check.
+function arrayPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldInline(_) gives recordPlace(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		heldString gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		heldWord gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		heldBox gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		heldPacked gives bytePlace(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayPlace'
+
+// bytePlace is a slot that holds the byte at index of an array of bytes until writeBack stores it back, which writes a byte
+// by its entry either way.
+function bytePlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	let element = arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: SlotRead.slotLent)
+	emit(l, i: newStoreSlot(slot, src: element, borrow: false))
+	l.writeBacks.push(WriteBack.make(box.clone(), arr: arr, index: index, slot: slot))
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newSlotAddr(d, slot: slot))
+	return d
+end 'bytePlace'
+
+// lentBytePlace is a slot that holds the byte at at, a place of a byte-sized type that a call lent (lentInByte), until
+// writeBack stores it back, so that a callee that takes the place by address writes a word of its own.
+function lentBytePlace(mutates l Lowerer, site diag.Site, t ast.TypeID, at Reg) returns Reg
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	let element = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadByteAt(element, addr: at))
+	emit(l, i: newStoreSlot(slot, src: element, borrow: false))
+	l.writeBacks.push(WriteBack.makeAt(ArrayBox.make(site.clone(), ty: t), at: at, slot: slot))
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newSlotAddr(d, slot: slot))
+	return d
+end 'lentBytePlace'
+
+// writeBack stores the slots of the places taken since mark back into their elements, and gives the variable of a parallel
+// for whose element a call took by address the element again.
+function writeBack(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mark Count)
+	for i in mark upto l.writeBacks.count() 'each'
+		let w = l.writeBackAt(i).clone()
+		if w.reloads 'reload'
+			let elem = arrayLoadProven(l, p: p, ms: ms, box: w.box, arr: w.arr, index: w.index)
+			emit(l, i: newStoreSlot(w.slot, src: elem, borrow: owning(regKind(l, v: elem))))
+			continue 'each'
+		end 'reload'
+		let v = load(l, slot: w.slot)
+		if w.at != noReg 'lent'
+			emit(l, i: newStoreByteAt(w.at, src: v))
+		end 'lent' else 'element'
+			arrayStore(l, p: p, ms: ms, box: w.box, arr: w.arr, index: w.index, v: v)
+		end 'element'
+	end 'each'
+	l.writeBacks.truncate(mark)
+end 'writeBack'
+
+// arrayAppendMove moves every element of other, which it consumes, in after the last element of arr: one copy of their
+// bytes (rt.array.appendMoved), which moves an element whichever way the array holds it, a byte, a word, a String's words or
+// the words of a record held in place, since an element owns what it points to and the copy is the only one left. The entry
+// makes other's length 0, so that its drop frees its buffer and its box and drops no element. The checker refuses an append
+// of an array to itself, which it mutates and consumes at once.
+function arrayAppendMove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg)
+	let size = konst(l, value: try elementSpanBytes(p, ms: ms, box: box) as Word otherwise panic("lower: an element past a word"))
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayAppendMoved, args: argsOf3(arr, b: other, c: size))
+	dropValue(l, p: p, ms: ms, v: other, t: box.ty)
+end 'arrayAppendMove'
+
+// elementSpanBytes is the bytes an element of the array takes in its buffer: one for a byte, a word for a word or a box, a
+// String's words and a record's held in place.
+function elementSpanBytes(p ast.Project, ms ast.ModuleState, box ArrayBox) returns Count
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives 1 as Count
+		heldInline(words) gives wordOffset(words)
+		heldString gives stringValueBytes
+		heldWord gives wordBytes
+		heldBox gives wordBytes
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'elementSpanBytes'
+
+// appendSpan pushes a copy of each of the span elements of other from start, which lie in it, to arr, which may be other.
+// An element whose copy is its bytes (plainElementBytes) is copied with the rest of the span in one entry that makes the
+// room once; any other is copied one at a time, into room reserved for the span first. Every copy of a span of an array
+// goes through here, which is the one place that chooses.
+function appendSpan(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg, start Reg, span Reg)
+	let bytes = plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: arrayElem(p, ms: ms, box: box))
+	if bytes > 0 and not slotsMayBeEmpty(p, ms: ms, box: box) 'plain'
+		let size = konst(l, value: try bytes as Word otherwise panic("lower: an element past a word"))
+		entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayAppendSpan, args: spanArgs(arr, other: other, start: start, span: span, size: size))
+		return
+	end 'plain'
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let total = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(total, op: BinOp.binAdd, left: length, right: span, unsigned: true, fail: noBlock))
+	arrayReserve(l, p: p, ms: ms, box: box, arr: arr, count: total)
+	let loop = countedLoopBegin(l, limit: span)
+	let offset = countedLoopIndex(l, loop: loop)
+	let index = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(index, op: BinOp.binAdd, left: start, right: offset, unsigned: true, fail: noBlock))
+	let element = arrayLoadProven(l, p: p, ms: ms, box: box, arr: other, index: index)
+	let copy = elementCopy(l, p: p, ms: ms, site: box.site, v: element, t: arrayElem(p, ms: ms, box: box))
+	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: copy)
+	countedLoopEnd(l, loop: loop)
+end 'appendSpan'
+
+// spanArgs are the arguments of rt.array.appendSpan.
+function spanArgs(arr Reg, other Reg, start Reg, span Reg, size Reg) returns RegList
+	var xs = argsOf3(arr, b: other, c: start)
+	xs.push(span)
+	xs.push(size)
+	return xs
+end 'spanArgs'
+
+// arrayPacked is whether the buffer of the array keeps each element in one byte.
+function arrayPacked(p ast.Project, ms ast.ModuleState, box ArrayBox) returns bool
+	return match elementWay(p, ms: ms, box: box) 'way'
+		heldPacked gives true
+		heldInline(_) gives false
+		heldString gives false
+		heldWord gives false
+		heldBox gives false
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'arrayPacked'
+
+function requirePacked(p ast.Project, ms ast.ModuleState, box ArrayBox)
+	if not arrayPacked(p, ms: ms, box: box) 'words'
+		panic("lower: {ast.typeName(ms.types, reads: p.types, t: box.ty)} holds no bytes")
+	end 'words'
+end 'requirePacked'
+
+// arrayAppendText pushes the UTF-8 bytes of a String, which only an array of bytes holds as they are.
+function arrayAppendText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, text Reg)
+	requirePacked(p, ms: ms, box: box)
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesAppendStr, args: argsOf2(arr, b: text))
+end 'arrayAppendText'
+
+// arrayBoundsBegin fails with indexOutOfBounds unless index is below the length; the block it gives is where the operation
+// goes on, and the one being lowered is where it fails, which failUnlessEnd ends after the code between them has dropped
+// what the operation was given.
+function arrayBoundsBegin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns BlockID
+	countBoundsTest(l, p: p)
+	let n = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let below = compare(l, op: CmpOp.cmpLt, a: index, b: n, unsigned: true)
+	return failUnlessBegin(l, cond: below)
+end 'arrayBoundsBegin'
+
+// arrayInBounds fails with indexOutOfBounds unless index is below the length.
+function arrayInBounds(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
+	let ok = arrayBoundsBegin(l, p: p, ms: ms, box: box, arr: arr, index: index)
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok)
+end 'arrayInBounds'
+
+// saturatingSub is a - b, or 0 when b is above a.
+function saturatingSub(mutates l Lowerer, a Reg, b Reg) returns Reg
+	let result = l.b.f.newSlot(IrKind.kindScalar)
+	let zero = konst(l, value: 0 as Word)
+	emit(l, i: newStoreSlot(result, src: zero, borrow: false))
+	let above = l.b.newBlock()
+	let join = l.b.newBlock()
+	let higher = compare(l, op: CmpOp.cmpGt, a: a, b: b, unsigned: true)
+	l.b.terminate(l.cur, t: newBranch(higher, ifTrue: above, ifFalse: join))
+	l.cur = above
+	let difference = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(difference, op: BinOp.binSub, left: a, right: b, unsigned: true, fail: noBlock))
+	emit(l, i: newStoreSlot(result, src: difference, borrow: false))
+	goTo(l, target: join)
+	return load(l, slot: result)
+end 'saturatingSub'
+
+// arrayShrinkTo makes the array keep elements long, which is at most its length, and drops the elements above that, last
+// first. An element that needs no drop is not visited: the length is all that changes, so clearing an array of numbers is
+// one entry whatever its length. An element that owns something is dropped in place, one loop with one lookup of its address
+// each, before the length is set.
+function arrayShrinkTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg)
+	let drop = elementDrop(l, p: p, ms: ms, box: box)
+	shrinkWith(l, p: p, ms: ms, box: box, arr: arr, keep: keep, drop: drop)
+end 'arrayShrinkTo'
+
+// ElementDrop is how an element of an array is dropped where it lies: how the array holds it, whether its kind owns and
+// whether its place holds what a drop ends, and the type of the drop. It is worked out once, so that code emitted where the
+// types of the body can no longer be applied, the unwinding of a walk of a drain, drops the elements as a shrink does.
+export type ElementDrop
+	export var way as Holding
+	export var walks as bool
+	export var drops as bool
+	export var ty as ast.TypeID
+
+	export static function make(consumes way Holding, walks bool, drops bool, ty ast.TypeID) returns ElementDrop
+		return ElementDrop{way: way, walks: walks, drops: drops, ty: ty}
+	end 'make'
+end 'ElementDrop'
+
+function elementDrop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox) returns ElementDrop
+	let elem = arrayElem(p, ms: ms, box: box)
+	let walks = owning(kindOf(l, p: p, ms: ms, t: elem))
+	let drops = holderOwns(l, p: p, ms: ms, t: elem)
+	return ElementDrop.make(elementWay(p, ms: ms, box: box), walks: walks, drops: drops, ty: dropType(l, p: p, ms: ms, t: elem))
+end 'elementDrop'
+
+// shrinkWith is arrayShrinkTo with the drop of an element worked out.
+function shrinkWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
+	match drop.way 'way'
+		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsShrink, arr: arr, n: keep, words: words)
+		heldPacked or
+		heldString or
+		heldWord or
+		heldBox then shrinkForms(l, p: p, ms: ms, box: box, arr: arr, keep: keep, drop: drop)
+		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'shrinkWith'
+
+// shrinkForms makes an array of bytes, words or Strings keep elements long, as arrayShrinkTo says.
+function shrinkForms(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
+	if drop.walks 'owning'
+		let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+		let extra = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newBin(extra, op: BinOp.binSub, left: length, right: keep, unsigned: true, fail: noBlock))
+		let one = konst(l, value: 1 as Word)
+		let last = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newBin(last, op: BinOp.binSub, left: length, right: one, unsigned: true, fail: noBlock))
+		let loop = countedLoopBegin(l, limit: extra)
+		let offset = countedLoopIndex(l, loop: loop)
+		let index = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newBin(index, op: BinOp.binSub, left: last, right: offset, unsigned: true, fail: noBlock))
+		let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: true)
+		if drop.drops then emitDropAt(l, addr: addr, ty: drop.ty)
+		countedLoopEnd(l, loop: loop)
+	end 'owning'
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayShrink, args: argsOf2(arr, b: keep))
+end 'shrinkForms'
+
+// arrayClear drops every element and keeps the buffer.
+function arrayClear(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg)
+	let none = konst(l, value: 0 as Word)
+	arrayShrinkTo(l, p: p, ms: ms, box: box, arr: arr, keep: none)
+end 'arrayClear'
+
+// arrayTruncate drops the elements at and above newLength, and does nothing for a newLength that is not below the length.
+function arrayTruncate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, newLength Reg)
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let extra = saturatingSub(l, a: length, b: newLength)
+	let keep = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(keep, op: BinOp.binSub, left: length, right: extra, unsigned: true, fail: noBlock))
+	arrayShrinkTo(l, p: p, ms: ms, box: box, arr: arr, keep: keep)
+end 'arrayTruncate'
+
+// arrayGrowZero appends zero elements until the array has newLength of them, in one fill (arrayFillZero), which the checker
+// has held to an element that has a zero, or a slot array's empty slots.
+function arrayGrowZero(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, newLength Reg)
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let missing = saturatingSub(l, a: newLength, b: length)
+	arrayFillZero(l, p: p, ms: ms, box: box, arr: arr, count: missing)
+end 'arrayGrowZero'
+
+// fusableSlice is the call of slice that the argument of an append is, made for the append alone: the argument is a try that
+// gives the slice's value or leaves the statement (ast.isTransparent), so nothing else takes the slice's value; 0 for any
+// other argument. Such an append is lowered as the slice's checks and one span appended from its array (appendSliceOf).
+function fusableSlice(l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite) returns ast.NodeID
+	if c.receiver == 0 or c.ordered.count() != 1 then return 0 as ast.NodeID
+	let argument = c.ordered.get(0)
+	if argument == 0 or p.moduleAt(l.mi).tree.kindOf(argument) != ast.NodeKind.tryExpr or not ast.isTransparent(p.moduleAt(l.mi).tree, e: argument) then return 0 as ast.NodeID
+	let covered = ast.tryExprE(p.moduleAt(l.mi).tree, id: argument)
+	if p.moduleAt(l.mi).tree.kindOf(covered) != ast.NodeKind.callExpr then return 0 as ast.NodeID
+	let info = callInfoAt(p, module: l.module, node: covered)
+	if info.kind == ast.CallKind.callBound or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrArraySlice then return 0 as ast.NodeID
+	if ast.callReceiver(p.moduleAt(l.mi).tree, e: covered, kind: info.kind) == 0 then return 0 as ast.NodeID
+	return covered
+end 'fusableSlice'
+
+// appendSliceOf appends to arr the elements of the slice call's array from its start to below its end, failing with the
+// slice's indexOutOfBounds, before anything is appended, where the slice would: the checks arraySlice makes, then one span
+// (appendSpan), with no array made for the slice.
+function appendSliceOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slice CallSite, box ArrayBox, arr Reg)
+	let mark = l.pending.count()
+	let source = lowerRead(l, p: p, ms: ms, e: slice.receiver)
+	let start = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(0), target: slice.info.paramSpecAt(0).ty)
+	let endIndex = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(1), target: slice.info.paramSpecAt(1).ty)
+	popPending(l, n: mark)
+	countBoundsTest(l, p: p)
+	let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: source)
+	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
+	let span = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(span, op: BinOp.binSub, left: endIndex, right: start, unsigned: true, fail: noBlock))
+	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: source, start: start, span: span)
+end 'appendSliceOf'
+
+// arraySlice is a new array of copies of the elements from start to below endIndex, which fails with indexOutOfBounds unless
+// start is not above endIndex and endIndex is not above the length, as maxon's slice does.
+function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg) returns Reg
+	countBoundsTest(l, p: p)
+	let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
+	let span = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(span, op: BinOp.binSub, left: endIndex, right: start, unsigned: true, fail: noBlock))
+	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: span)
+	appendSpan(l, p: p, ms: ms, box: box, arr: out, other: arr, start: start, span: span)
+	return out
+end 'arraySlice'
+
+// arrayLendAt lends the element at index, which fails with indexOutOfBounds past the end, and with emptySlot at an empty
+// slot, as maxon's get does.
+function arrayLendAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index)
+	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing)
+end 'arrayLendAt'
+
+// arrayPushCopies pushes n copies of value, which the call only reads: a scalar's in one fill (fillsInOneCall).
+function arrayPushCopies(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, n Reg, value Reg)
+	if fillsInOneCall(p, ms: ms, box: box) 'scalar'
+		arrayFill(l, p: p, ms: ms, box: box, arr: arr, count: n, v: value)
+		return
+	end 'scalar'
+	let loop = countedLoopBegin(l, limit: n)
+	let copy = elementCopy(l, p: p, ms: ms, site: box.site, v: value, t: arrayElem(p, ms: ms, box: box))
+	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: copy)
+	countedLoopEnd(l, loop: loop)
+end 'arrayPushCopies'
+
+// arrayGrowFilled pushes copies of value until the array has newLength elements, and does nothing for a newLength that is
+// not above the length.
+function arrayGrowFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, newLength Reg, value Reg)
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let missing = saturatingSub(l, a: newLength, b: length)
+	arrayPushMoving(l, p: p, ms: ms, box: box, arr: arr, n: missing, value: value)
+end 'arrayGrowFilled'
+
+// arrayRefill makes the array newLength copies of value: every element it held is dropped.
+function arrayRefill(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, newLength Reg, value Reg)
+	arrayClear(l, p: p, ms: ms, box: box, arr: arr)
+	arrayPushMoving(l, p: p, ms: ms, box: box, arr: arr, n: newLength, value: value)
+end 'arrayRefill'
+
+// arrayPushMoving pushes n elements of value, which the call consumes: copies of it and then the value itself, moved in last,
+// or for n of 0 the value's drop. A scalar is one fill, which leaves nothing to drop.
+function arrayPushMoving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, n Reg, value Reg)
+	if fillsInOneCall(p, ms: ms, box: box) 'scalar'
+		arrayFill(l, p: p, ms: ms, box: box, arr: arr, count: n, v: value)
+		return
+	end 'scalar'
+	let filling = l.b.newBlock()
+	let none = l.b.newBlock()
+	let done = l.b.newBlock()
+	let empty = isZero(l, v: n)
+	l.b.terminate(l.cur, t: newBranch(empty, ifTrue: none, ifFalse: filling))
+	l.cur = filling
+	let one = konst(l, value: 1 as Word)
+	let copies = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(copies, op: BinOp.binSub, left: n, right: one, unsigned: true, fail: noBlock))
+	arrayPushCopies(l, p: p, ms: ms, box: box, arr: arr, n: copies, value: value)
+	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: value)
+	goTo(l, target: done)
+	l.cur = none
+	dropValue(l, p: p, ms: ms, v: value, t: arrayElem(p, ms: ms, box: box))
+	goTo(l, target: done)
+	l.cur = done
+end 'arrayPushMoving'
+
+// elementsEqual is whether two values of the element type are equal: strings by their bytes, anything else that the checker
+// lets through (checkElementsComparable) by its word.
+function elementsEqual(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, a Reg, b Reg) returns Reg
+	if arrayElem(p, ms: ms, box: box) == p.builtins.stringTy 'string'
+		return runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(a, b: b))
+	end 'string'
+	return compare(l, op: CmpOp.cmpEq, a: a, b: b, unsigned: false)
+end 'elementsEqual'
+
+// leaveLoopWhen stores value in a slot and ends the counted loop where cond holds: a search over the elements stops at the
+// first one that decides its answer, and goes on in the loop's next index otherwise.
+function leaveLoopWhen(mutates l Lowerer, loop CountedLoop, slot Count, cond Reg, value Word)
+	let decided = l.b.newBlock()
+	let onward = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: decided, ifFalse: onward))
+	l.cur = decided
+	let v = konst(l, value: value)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+	goTo(l, target: loop.exit)
+	l.cur = onward
+end 'leaveLoopWhen'
+
+// arrayContains is whether some element equals value.
+function arrayContains(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, value Reg) returns Reg
+	let result = l.b.f.newSlot(IrKind.kindScalar)
+	let none = konst(l, value: 0 as Word)
+	emit(l, i: newStoreSlot(result, src: none, borrow: false))
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let loop = countedLoopBegin(l, limit: length)
+	let i = countedLoopIndex(l, loop: loop)
+	let element = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: i)
+	let same = elementsEqual(l, p: p, ms: ms, box: box, a: element, b: value)
+	leaveLoopWhen(l, loop: loop, slot: result, cond: same, value: 1 as Word)
+	countedLoopEnd(l, loop: loop)
+	return load(l, slot: result)
+end 'arrayContains'
+
+// arrayRunMatches is whether the elements of the sequence are the ones of the array from index on, which the array has room
+// for.
+function arrayRunMatches(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, sequence Reg, index Reg, length Reg) returns Reg
+	let matched = l.b.f.newSlot(IrKind.kindScalar)
+	let yes = konst(l, value: 1 as Word)
+	emit(l, i: newStoreSlot(matched, src: yes, borrow: false))
+	let loop = countedLoopBegin(l, limit: length)
+	let j = countedLoopIndex(l, loop: loop)
+	let at = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(at, op: BinOp.binAdd, left: index, right: j, unsigned: true, fail: noBlock))
+	let ours = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: at)
+	let theirs = arrayLoadProven(l, p: p, ms: ms, box: box, arr: sequence, index: j)
+	let same = elementsEqual(l, p: p, ms: ms, box: box, a: ours, b: theirs)
+	let differ = isZero(l, v: same)
+	leaveLoopWhen(l, loop: loop, slot: matched, cond: differ, value: 0 as Word)
+	countedLoopEnd(l, loop: loop)
+	return load(l, slot: matched)
+end 'arrayRunMatches'
+
+// arrayContainsSequence is whether the elements of the sequence follow one another somewhere in the array; the empty sequence
+// always does.
+function arrayContainsSequence(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, sequence Reg) returns Reg
+	let result = l.b.f.newSlot(IrKind.kindScalar)
+	let none = konst(l, value: 0 as Word)
+	emit(l, i: newStoreSlot(result, src: none, borrow: false))
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let wanted = arrayLength(l, p: p, ms: ms, box: box, arr: sequence)
+	let one = konst(l, value: 1 as Word)
+	let room = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(room, op: BinOp.binAdd, left: length, right: one, unsigned: true, fail: noBlock))
+	let starts = saturatingSub(l, a: room, b: wanted)
+	let loop = countedLoopBegin(l, limit: starts)
+	let i = countedLoopIndex(l, loop: loop)
+	let found = arrayRunMatches(l, p: p, ms: ms, box: box, arr: arr, sequence: sequence, index: i, length: wanted)
+	leaveLoopWhen(l, loop: loop, slot: result, cond: found, value: 1 as Word)
+	countedLoopEnd(l, loop: loop)
+	return load(l, slot: result)
+end 'arrayContainsSequence'
+
+// arrayEquals is whether the arrays have the same length and equal elements in order.
+function arrayEquals(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg) returns Reg
+	let result = l.b.f.newSlot(IrKind.kindScalar)
+	let none = konst(l, value: 0 as Word)
+	emit(l, i: newStoreSlot(result, src: none, borrow: false))
+	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let otherLength = arrayLength(l, p: p, ms: ms, box: box, arr: other)
+	let sameLength = compare(l, op: CmpOp.cmpEq, a: length, b: otherLength, unsigned: true)
+	let compared = l.b.newBlock()
+	let done = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(sameLength, ifTrue: compared, ifFalse: done))
+	l.cur = compared
+	let zero = konst(l, value: 0 as Word)
+	let equal = arrayRunMatches(l, p: p, ms: ms, box: box, arr: arr, sequence: other, index: zero, length: length)
+	emit(l, i: newStoreSlot(result, src: equal, borrow: false))
+	goTo(l, target: done)
+	return load(l, slot: result)
+end 'arrayEquals'
+
+// recordsCall calls the rt.recs entry symbol that takes the array, a count n and the size of an element of words words.
+function recordsCall(mutates l Lowerer, p ast.Project, box ArrayBox, symbol Rt, arr Reg, n Reg, words Count)
+	let bytes = elementBytes(l, words: words)
+	entryVoid(l, p: p, site: box.site, symbol: symbol, args: argsOf3(arr, b: n, c: bytes))
+end 'recordsCall'
+
+// insertWords copies the words words at v into a new element at index of an array held in place.
+function insertWords(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg, words Count)
+	let at = openRoom(l, p: p, box: box, arr: arr, index: index, words: words)
+	copyWords(l, dst: at, src: v, words: words)
+end 'insertWords'
+
+// insertString moves the String v into a new element at index of an array of Strings.
+function insertString(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg)
+	let at = entry(l, p: p, site: box.site, symbol: Rt.rtStrsOpen, kind: IrKind.kindScalar, args: argsOf2(arr, b: index))
+	emit(l, i: newStoreAt(at, src: v))
+end 'insertString'
+
+// zeroElement writes 0 to the words words of the element at index of an array held in place.
+function zeroElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, words Count)
+	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+	zeroWords(l, at: at, words: words)
+end 'zeroElement'
+
+// clearByte writes 0 to the byte at index of an array of bytes.
+function clearByte(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
+	let empty = konst(l, value: 0 as Word)
+	arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: empty, checked: false)
+end 'clearByte'
+
+// writeWords copies the words words at v over the element at index of an array held in place, through a proven address
+// where the index is proved inside the array (not checked).
+function writeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, words Count, checked bool)
+	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+	copyWords(l, dst: at, src: v, words: words)
+end 'writeWords'
+
+// recordAddress is where the element of words words at index of an array held in place is.
+function recordAddress(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, words Count, checked bool) returns Reg
+	let bytes = elementBytes(l, words: words)
+	return elementEntry(l, p: p, site: box.site, symbol: Rt.rtRecsElem, args: argsOf3(arr, b: index, c: bytes), checked: checked)
+end 'recordAddress'
+
+// recordPlace is the place of the element at index of an array held in place, which holds the address of its words.
+function recordPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+	return heldPlace(l, words: at)
+end 'recordPlace'
+
+// noDisplacement is the displacement of an element access (ElemAt, ElemAddrAt, ByteAt) at the index it names, with no
+// constant added to it.
+export let noDisplacement = 0 as Word

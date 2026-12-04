@@ -1,0 +1,638 @@
+// SSA construction: every slot that nothing takes the address of becomes registers, so the IR that the backend gets is in
+// SSA form. A slot is promoted when every instruction that names it is a load, a store, a move or a dropslot of the whole
+// slot, of the slot's own kind; one that `addr` names stays in the frame. Construction is Cytron's: a parameter at each
+// join in the iterated dominance frontier of the segments that write the slot, kept only where the slot is live (pruned, so
+// no parameter is dead), then renaming along the dominator tree in preorder, which carries the value each slot holds.
+//
+// Ownership stays exactly as lowering wrote it. A slot holds nothing until it is first stored, and after a move or a
+// dropslot, which is a value that renaming knows to be empty: a read of it is a register that holds 0 (the frame's
+// zeroing, made explicit), a dropslot of it does nothing and goes, and a dropslot of any other value is a drop of that
+// value. A value that is empty only on some paths reaches a join as a 0 through the parameter, whose drop stays.
+//
+// The cost is linear in the function plus, for each promoted slot, the segments where it is live and its frontiers: one
+// analysis, a sweep that finds where each slot is read and written, the placement, one walk of the dominator tree and one
+// copy of the instructions. Every array is kept from one function to the next.
+
+// knownEmpty is what renaming holds for a slot that holds nothing on every path to the point it is at.
+let knownEmpty = ir.noReg
+
+// entryZeroConsts is the most constants compact writes at the entry: a zero scalar, a zero managed value and an empty
+// String.
+let entryZeroConsts = 3 as Count
+
+export type Ssa
+	export var analysis as Analysis
+	// What construction did, over every function it was given: the slots promoted and those that stay in the frame, the
+	// parameters placed, and the drops removed because the slot held nothing there.
+	export var promoted as Count
+	export var kept as Count
+	export var params as Count
+	export var dropsRemoved as Count
+	// By slot: whether it is promoted, the number a slot that stays has from here on, and the segment, plus 1, that last
+	// recorded a read or a write of it.
+	var promotable as Array with bool
+	var newSlot as Array with Count
+	var defMark as Array with Count
+	var useMark as Array with Count
+	// The segments where each slot is read before it is written, and those where it is written, as pairs and then grouped
+	// by slot: useSeg[useStart[v]] up to useSeg[useStart[v + 1]].
+	var useFrom as Array with Count
+	var useTo as Array with Count
+	var defFrom as Array with Count
+	var defTo as Array with Count
+	var useStart as Array with Count
+	var useSeg as Array with Count
+	var defStart as Array with Count
+	var defSeg as Array with Count
+	// By segment, stamped with the slot plus 1 that the placement is at: live on entry, written in it, given a parameter,
+	// and on the worklist.
+	var liveMark as Array with Count
+	var defHere as Array with Count
+	var placed as Array with Count
+	var queued as Array with Count
+	var work as Array with Count
+	// The parameters placed, paramBlock[k], paramSlot[k] and paramReg[k] for each, and grouped by block in the order placed:
+	// paramAt[paramStart[b]] up to paramAt[paramStart[b + 1]] index them.
+	var paramBlock as Array with Count
+	var paramSlot as Array with Count
+	var paramReg as ir.RegList
+	var paramOrder as Array with Count
+	var paramStart as Array with Count
+	var paramAt as Array with Count
+	// Renaming: the value each slot holds, the changes to undo when the walk leaves a segment, the register that each
+	// register is read as, and whether each instruction stays.
+	var cur as ir.RegList
+	var undoSlot as Array with Count
+	var undoValue as ir.RegList
+	var repl as ir.RegList
+	var keep as Array with bool
+	var stack as Array with Count
+	var cursor as Array with Count
+	var heights as Array with Count
+	// The registers that hold 0 for a read of an empty slot of each kind, ir.noReg until one is needed.
+	var zeroScalar as ir.Reg
+	var zeroManaged as ir.Reg
+	var zeroString as ir.Reg
+	// rebuildTerm sends an edge to retargetFrom to retargetTo instead, and, when extending, gives it an argument for each
+	// parameter placed at its target; edgeStart and edgeCount are the arguments of the edge it last made.
+	var retargetFrom as ir.BlockID
+	var retargetTo as ir.BlockID
+	var extending as bool
+	var edgeStart as ir.Index
+	var edgeCount as ir.Index
+	var successors as ir.SuccessorVisitor
+	var order as Array with Count
+	var listed as Array with bool
+	var spans as ir.SpanList
+	var blockParams as ir.RegList
+	// names is, when the function keeps spans, the binding of the source that each slot holds (ir.slotNames), which renaming
+	// gives each register a promoted slot becomes and compaction each slot that stays.
+	var names as ir.SlotNames
+
+	export static function new() returns Ssa
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useStart: Array.create(0), useSeg: Array.create(0), defStart: Array.create(0), defSeg: Array.create(0), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramOrder: Array.create(0), paramStart: Array.create(0), paramAt: Array.create(0), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0)}
+	end 'new'
+
+	// construct puts the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures in
+	// SSA form. A function with a refusal is never compiled, so it is left as it is.
+	export function construct(mutates self, mutates f ir.IrFunction)
+		if f.refusals.count() > 0 then return
+		for i in 0 upto f.bodies.count() 'bodies'
+			self.construct(f.bodies.get(i))
+		end 'bodies'
+		if f.keepsSpans then ir.slotNames(f, names: names)
+		if f.blocks.count() == 0 or not self.classify(f) then return
+		analysis.dominance(f)
+		if analysis.flow.predStartAt(1) > 0 'entryEntered'
+			self.splitEntry(f)
+			analysis.dominance(f)
+		end 'entryEntered'
+		for b in 0 upto f.blocks.count() 'reached'
+			if not analysis.flow.reachedAt(analysis.blockSeg(b)) 'unreached'
+				panic("opt: block b{b} of {f.name} is not reached, which lowering never leaves")
+			end 'unreached'
+		end 'reached'
+		self.collect(f)
+		self.place(f)
+		self.rename(f)
+		if f.keepsSpans then self.nameValues(f)
+		self.compact(f)
+	end 'construct'
+
+	// nameValues gives each binding of the source its values, once renaming has read every store through the values it
+	// stores: the value each store to its promoted slot stores (the stores renaming removed, which keep the slot's first
+	// number) and each parameter placed for the slot, or the slot it stays in.
+	function nameValues(mutates self, mutates f ir.IrFunction)
+		for k in 0 upto f.instrs.count() 'stores'
+			if f.instrAt(k).op == ir.Opcode.opStoreSlot and not (try keep.get(k) otherwise panic("keep: index out of range")) 'promoted'
+				ir.holdIn(f, binding: try names.get(ir.storeSlotSlot(f.instrAt(k))) otherwise panic("names: index out of range"), r: ir.storeSlotSrc(f.instrAt(k)))
+			end 'promoted'
+		end 'stores'
+		for k in 0 upto paramReg.count() 'params'
+			ir.holdIn(f, binding: try names.get(try paramSlot.get(k) otherwise panic("paramSlot: index out of range")) otherwise panic("names: index out of range"), r: paramReg.get(k))
+		end 'params'
+		ir.reslot(f, promoted: promotable, kept: newSlot)
+	end 'nameValues'
+
+	// classify finds the slots that are promoted, numbers the others from 0, and says whether any is promoted.
+	function classify(mutates self, f ir.IrFunction) returns bool
+		let n = f.slots.count()
+		ir.resetFlags(promotable, n: n)
+		for v in 0 upto n 'all'
+			try promotable.set(v, value: true) otherwise panic("promotable: index out of range")
+		end 'all'
+		for k in 0 upto f.instrs.count() 'instrs'
+			let op = f.instrs.get(k).op
+			if op == ir.Opcode.opSlotAddr 'addr'
+				try promotable.set(ir.slotAddrSlot(f.instrs.get(k)), value: false) otherwise panic("promotable: index out of range")
+			end 'addr' else if op == ir.Opcode.opLoadSlot 'load'
+				let v = ir.loadSlotSlot(f.instrs.get(k))
+				self.requireKind(f, v: v, r: f.instrs.get(k).dst)
+			end 'load' else if op == ir.Opcode.opMoveSlot 'move'
+				let v = ir.moveSlotSlot(f.instrs.get(k))
+				self.requireKind(f, v: v, r: f.instrs.get(k).dst)
+			end 'move' else if op == ir.Opcode.opStoreSlot 'store'
+				let v = ir.storeSlotSlot(f.instrs.get(k))
+				self.requireKind(f, v: v, r: ir.storeSlotSrc(f.instrs.get(k)))
+			end 'store'
+		end 'instrs'
+		ir.resetCounts(newSlot, n: n)
+		var stays = 0 as Count
+		for v in 0 upto n 'number'
+			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
+				try newSlot.set(v, value: stays) otherwise panic("newSlot: index out of range")
+				stays = plusOne(stays)
+			end 'stays'
+		end 'number'
+		let moved = try n - stays otherwise panic("opt: more slots stay than there are")
+		promoted = try promoted + moved otherwise panic("opt: a count past memory")
+		kept = try kept + stays otherwise panic("opt: a count past memory")
+		return moved > 0
+	end 'classify'
+
+	// requireKind keeps the slot v in the frame when the register r that it is read into or stored from is of another kind,
+	// since a register in its place would then change kind.
+	function requireKind(mutates self, f ir.IrFunction, v Count, r ir.Reg)
+		if f.regAt(regIndex(r)) != f.slotAt(v) then try promotable.set(v, value: false) otherwise panic("promotable: index out of range")
+	end 'requireKind'
+
+	// splitEntry gives a function whose entry is the target of an edge, a loop at its start, a new entry that only jumps to
+	// the old one, which becomes the last block: the entry takes no parameters, and a join may need some.
+	function splitEntry(mutates self, mutates f ir.IrFunction)
+		for k in 0 upto f.instrs.count() 'fails'
+			if ir.failTarget(f.instrs.get(k)) == 0 'intoEntry'
+				panic("opt: a failure edge into the entry of {f.name}, which the builder never makes")
+			end 'intoEntry'
+		end 'fails'
+		let moved = ir.blockOf(f.blocks.count())
+		let first = f.blockAt(0).first
+		let old = exchange(f.blockAt(0), value: ir.Block.make(first, endAt: first, params: 0, paramCount: 0, term: ir.newJump(moved)))
+		f.blocks.push(old)
+		retargetFrom = 0 as ir.BlockID
+		retargetTo = moved
+		extending = false
+		for b in 1 upto f.blocks.count() 'blocks'
+			self.rebuildTerm(f, b: b)
+		end 'blocks'
+	end 'splitEntry'
+
+	// collect records, for each promoted slot, the segments that read it before they write it and those that write it.
+	function collect(mutates self, f ir.IrFunction)
+		let n = f.slots.count()
+		ir.resetCounts(defMark, n: n)
+		ir.resetCounts(useMark, n: n)
+		useFrom.clear()
+		useTo.clear()
+		defFrom.clear()
+		defTo.clear()
+		for s in 0 upto analysis.flow.segCount() 'segs'
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				let op = f.instrAt(k).op
+				if op == ir.Opcode.opLoadSlot 'load'
+					self.noteUse(ir.loadSlotSlot(f.instrAt(k)), s: s)
+				end 'load' else if op == ir.Opcode.opStoreSlot 'store'
+					self.noteDef(ir.storeSlotSlot(f.instrAt(k)), s: s)
+				end 'store' else if op == ir.Opcode.opMoveSlot 'move'
+					let v = ir.moveSlotSlot(f.instrAt(k))
+					self.noteUse(v, s: s)
+					self.noteDef(v, s: s)
+				end 'move' else if op == ir.Opcode.opDropSlot 'drop'
+					let v = ir.dropSlotSlot(f.instrAt(k))
+					self.noteUse(v, s: s)
+					self.noteDef(v, s: s)
+				end 'drop'
+			end 'instrs'
+		end 'segs'
+		ir.buildCsr(useFrom, targets: useTo, nodes: n, starts: useStart, list: useSeg)
+		ir.buildCsr(defFrom, targets: defTo, nodes: n, starts: defStart, list: defSeg)
+	end 'collect'
+
+	function noteUse(mutates self, v Count, s Count)
+		let mark = plusOne(s)
+		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) or (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark or (try useMark.get(v) otherwise panic("useMark: index out of range")) == mark then return
+		try useMark.set(v, value: mark) otherwise panic("useMark: index out of range")
+		useFrom.push(v)
+		useTo.push(s)
+	end 'noteUse'
+
+	function noteDef(mutates self, v Count, s Count)
+		let mark = plusOne(s)
+		if not (try promotable.get(v) otherwise panic("promotable: index out of range")) or (try defMark.get(v) otherwise panic("defMark: index out of range")) == mark then return
+		try defMark.set(v, value: mark) otherwise panic("defMark: index out of range")
+		defFrom.push(v)
+		defTo.push(s)
+	end 'noteDef'
+
+	// place gives each join where a promoted slot is live, in the iterated dominance frontier of the segments that write it,
+	// a parameter for it.
+	function place(mutates self, mutates f ir.IrFunction)
+		let segs = analysis.flow.segCount()
+		ir.resetCounts(liveMark, n: segs)
+		ir.resetCounts(defHere, n: segs)
+		ir.resetCounts(placed, n: segs)
+		ir.resetCounts(queued, n: segs)
+		paramBlock.clear()
+		paramSlot.clear()
+		paramReg.clear()
+		paramOrder.clear()
+		repl.clear()
+		for r in 0 upto f.regs.count() 'identity'
+			repl.push(ir.regOf(r))
+		end 'identity'
+		for v in 0 upto f.slots.count() 'slots'
+			if (try promotable.get(v) otherwise panic("promotable: index out of range")) 'promoted'
+				self.liveness(v)
+				self.frontiers(f, v: v)
+			end 'promoted'
+		end 'slots'
+		params = try params + paramReg.count() otherwise panic("opt: a count past memory")
+		ir.buildCsr(paramBlock, targets: paramOrder, nodes: f.blocks.count(), starts: paramStart, list: paramAt)
+	end 'place'
+
+	// liveness marks the segments that the slot v is live on entry to: those that read it before writing it, and every
+	// segment that reaches one of them without writing it on the way.
+	function liveness(mutates self, v Count)
+		let stamp = plusOne(v)
+		work.clear()
+		for e in (try defStart.get(v) otherwise panic("defStart: index out of range")) upto (try defStart.get(plusOne(v)) otherwise panic("defStart: index out of range")) 'defs'
+			try defHere.set(try defSeg.get(e) otherwise panic("defSeg: index out of range"), value: stamp) otherwise panic("defHere: index out of range")
+		end 'defs'
+		for e in (try useStart.get(v) otherwise panic("useStart: index out of range")) upto (try useStart.get(plusOne(v)) otherwise panic("useStart: index out of range")) 'uses'
+			let s = try useSeg.get(e) otherwise panic("useSeg: index out of range")
+			try liveMark.set(s, value: stamp) otherwise panic("liveMark: index out of range")
+			work.push(s)
+		end 'uses'
+		while work.count() > 0 'walk'
+			let s = work.pop()
+			for e in analysis.flow.predStartAt(s) upto analysis.flow.predStartAt(plusOne(s)) 'preds'
+				let q = analysis.flow.predAt(e)
+				if analysis.flow.reachedAt(q) and (try liveMark.get(q) otherwise panic("liveMark: index out of range")) != stamp and (try defHere.get(q) otherwise panic("defHere: index out of range")) != stamp 'through'
+					try liveMark.set(q, value: stamp) otherwise panic("liveMark: index out of range")
+					work.push(q)
+				end 'through'
+			end 'preds'
+		end 'walk'
+	end 'liveness'
+
+	// frontiers places the parameters of the slot v: a join in the dominance frontier of a segment that writes it, or of a
+	// join that got one, takes one where the slot is live.
+	function frontiers(mutates self, mutates f ir.IrFunction, v Count)
+		let stamp = plusOne(v)
+		work.clear()
+		for e in (try defStart.get(v) otherwise panic("defStart: index out of range")) upto (try defStart.get(plusOne(v)) otherwise panic("defStart: index out of range")) 'defs'
+			let d = try defSeg.get(e) otherwise panic("defSeg: index out of range")
+			try queued.set(d, value: stamp) otherwise panic("queued: index out of range")
+			work.push(d)
+		end 'defs'
+		while work.count() > 0 'walk'
+			let d = work.pop()
+			for e in analysis.frontStartAt(d) upto analysis.frontStartAt(plusOne(d)) 'front'
+				let join = analysis.frontAt(e)
+				if (try placed.get(join) otherwise panic("placed: index out of range")) == stamp or (try liveMark.get(join) otherwise panic("liveMark: index out of range")) != stamp then continue 'front'
+				try placed.set(join, value: stamp) otherwise panic("placed: index out of range")
+				let kind = f.slotAt(v)
+				let r = self.newReg(f, kind: kind)
+				paramOrder.push(paramReg.count())
+				paramBlock.push(analysis.flow.segBlockAt(join))
+				paramSlot.push(v)
+				paramReg.push(r)
+				if (try queued.get(join) otherwise panic("queued: index out of range")) != stamp 'more'
+					try queued.set(join, value: stamp) otherwise panic("queued: index out of range")
+					work.push(join)
+				end 'more'
+			end 'front'
+		end 'walk'
+	end 'frontiers'
+
+	function newReg(mutates self, mutates f ir.IrFunction, kind ir.IrKind) returns ir.Reg
+		let r = f.newReg(kind)
+		repl.push(r)
+		return r
+	end 'newReg'
+
+	// rename walks the dominator tree in preorder from the entry, with the value of each promoted slot, and rewrites what
+	// reads and writes the slots.
+	function rename(mutates self, mutates f ir.IrFunction)
+		let n = f.slots.count()
+		cur.clear()
+		for _ in 0 upto n 'empty'
+			cur.push(knownEmpty)
+		end 'empty'
+		ir.resetFlags(keep, n: f.instrs.count())
+		for k in 0 upto f.instrs.count() 'keep'
+			try keep.set(k, value: true) otherwise panic("keep: index out of range")
+		end 'keep'
+		undoSlot.clear()
+		undoValue.clear()
+		stack.clear()
+		cursor.clear()
+		heights.clear()
+		zeroScalar = ir.noReg
+		zeroManaged = ir.noReg
+		zeroString = ir.noReg
+		retargetFrom = ir.noBlock
+		retargetTo = ir.noBlock
+		extending = true
+		self.enter(f, s: 0)
+		while stack.count() > 0 'walk'
+			let top = stack.count() - 1
+			let s = stack.get(top)
+			let at = try cursor.get(top) otherwise panic("cursor: index out of range")
+			if at < analysis.domStartAt(plusOne(s)) 'child'
+				try cursor.set(top, value: plusOne(at)) otherwise panic("cursor: index out of range")
+				let child = analysis.domChildAt(at)
+				self.enter(f, s: child)
+			end 'child' else 'done'
+				let height = try heights.get(top) otherwise panic("heights: index out of range")
+				while undoSlot.count() > height 'undo'
+					let v = undoSlot.pop()
+					try cur.set(v, value: try undoValue.pop() otherwise panic("opt: an empty undo")) otherwise panic("cur: index out of range")
+				end 'undo'
+				_ = stack.pop()
+				_ = try cursor.pop() otherwise panic("opt: an empty walk")
+				_ = try heights.pop() otherwise panic("opt: an empty walk")
+			end 'done'
+		end 'walk'
+	end 'rename'
+
+	// enter renames the segment s: the parameters placed at its block, if it is the block's first, then its instructions,
+	// then the terminator, if the segment ends in it.
+	function enter(mutates self, mutates f ir.IrFunction, s Count)
+		stack.push(s)
+		cursor.push(analysis.domStartAt(s))
+		heights.push(undoSlot.count())
+		let b = analysis.flow.segBlockAt(s)
+		if analysis.blockSeg(b) == s 'first'
+			for e in (try paramStart.get(b) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(plusOne(b)) otherwise panic("paramStart: index out of range")) 'params'
+				let k = try paramAt.get(e) otherwise panic("paramAt: index out of range")
+				let v = try paramSlot.get(k) otherwise panic("paramSlot: index out of range")
+				let r = try paramReg.get(k) otherwise panic("paramReg: index out of range")
+				self.set(v, r: r)
+			end 'params'
+		end 'first'
+		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+			self.instr(f, k: k)
+		end 'instrs'
+		if not analysis.flow.endsInFailure(s) 'term'
+			ir.renameTermReads((try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term, args: f.args, cases: f.cases, names: repl)
+			if self.passesToParams(f, b: b) then self.rebuildTerm(f, b: b)
+		end 'term'
+	end 'enter'
+
+	function set(mutates self, v Count, r ir.Reg)
+		undoSlot.push(v)
+		undoValue.push(try cur.get(v) otherwise panic("cur: index out of range"))
+		try cur.set(v, value: r) otherwise panic("cur: index out of range")
+	end 'set'
+
+	// instr renames the instruction instrs[k]: what it reads, and, for a promoted slot, the slot.
+	function instr(mutates self, mutates f ir.IrFunction, k Count)
+		f.renameReadsAt(k, names: repl)
+		let op = f.instrAt(k).op
+		if op == ir.Opcode.opLoadSlot 'load'
+			let v = ir.loadSlotSlot(f.instrAt(k))
+			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
+				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
+				return
+			end 'stays'
+			let value = self.valueOf(f, v: v)
+			try repl.set(regIndex(f.instrAt(k).dst), value: value) otherwise panic("repl: index out of range")
+			try keep.set(k, value: false) otherwise panic("keep: index out of range")
+		end 'load' else if op == ir.Opcode.opStoreSlot 'store'
+			let v = ir.storeSlotSlot(f.instrAt(k))
+			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
+				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
+				return
+			end 'stays'
+			self.set(v, r: ir.storeSlotSrc(f.instrAt(k)))
+			try keep.set(k, value: false) otherwise panic("keep: index out of range")
+		end 'store' else if op == ir.Opcode.opMoveSlot 'move'
+			let v = ir.moveSlotSlot(f.instrAt(k))
+			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
+				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
+				return
+			end 'stays'
+			let value = self.valueOf(f, v: v)
+			try repl.set(regIndex(f.instrAt(k).dst), value: value) otherwise panic("repl: index out of range")
+			self.set(v, r: knownEmpty)
+			try keep.set(k, value: false) otherwise panic("keep: index out of range")
+		end 'move' else if op == ir.Opcode.opDropSlot 'drop'
+			let v = ir.dropSlotSlot(f.instrAt(k))
+			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
+				ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(v) otherwise panic("newSlot: index out of range"))
+				return
+			end 'stays'
+			let value = try cur.get(v) otherwise panic("cur: index out of range")
+			if value == knownEmpty 'empty'
+				try keep.set(k, value: false) otherwise panic("keep: index out of range")
+				dropsRemoved = try dropsRemoved + 1 otherwise panic("opt: a count past memory")
+				return
+			end 'empty'
+			// A dropslot's type is the index that a drop takes, in the same field.
+			let ty = f.instrAt(k).c
+			_ = exchange(f.instrAt(k), value: ir.newDrop(value, ty: ty))
+			self.set(v, r: knownEmpty)
+		end 'drop' else if op == ir.Opcode.opSlotAddr 'addr'
+			ir.setInstrSlot(f.instrAt(k), slot: try newSlot.get(ir.slotAddrSlot(f.instrAt(k))) otherwise panic("newSlot: index out of range"))
+		end 'addr'
+	end 'instr'
+
+	// valueOf is the register that holds the value of the promoted slot v here.
+	function valueOf(mutates self, mutates f ir.IrFunction, v Count) returns ir.Reg
+		let r = try cur.get(v) otherwise panic("cur: index out of range")
+		if r != knownEmpty then return r
+		if f.slotAt(v) == ir.IrKind.kindString 'string'
+			if zeroString == ir.noReg 'make'
+				let r = self.newReg(f, kind: ir.IrKind.kindString)
+				zeroString = r
+			end 'make'
+			return zeroString
+		end 'string'
+		if ir.owning(f.slotAt(v)) 'managed'
+			if zeroManaged == ir.noReg 'make'
+				let r = self.newReg(f, kind: ir.IrKind.kindManaged)
+				zeroManaged = r
+			end 'make'
+			return zeroManaged
+		end 'managed'
+		if zeroScalar == ir.noReg 'make'
+			let r = self.newReg(f, kind: ir.IrKind.kindScalar)
+			zeroScalar = r
+		end 'make'
+		return zeroScalar
+	end 'valueOf'
+
+	// passesToParams is whether an edge of the terminator of block b goes to a block that was given parameters.
+	function passesToParams(mutates self, f ir.IrFunction, b Count) returns bool
+		successors.clear()
+		ir.visitTerm(successors, f: f, t: f.blockAt(b).term)
+		for e in 0 upto successors.out.count() 'edges'
+			if self.placedAt(ir.blockIndex(successors.out.get(e))) > 0 then return true
+		end 'edges'
+		return false
+	end 'passesToParams'
+
+	function placedAt(b Count) returns Count
+		return try (try paramStart.get(plusOne(b)) otherwise panic("paramStart: index out of range")) - (try paramStart.get(b) otherwise panic("paramStart: index out of range")) otherwise panic("opt: parameters out of order")
+	end 'placedAt'
+
+	// rebuildTerm makes the terminator of block b again with the targets and the arguments that retargetFrom, retargetTo
+	// and extending say.
+	function rebuildTerm(mutates self, mutates f ir.IrFunction, b Count)
+		let kind = f.blockAt(b).term.kind
+		if kind == ir.TermKind.termJump 'jump'
+			let target = self.targetOf(ir.jumpTarget(f.blockAt(b).term))
+			self.edge(f, start: ir.jumpArgsStart(f.blockAt(b).term), count: ir.jumpArgsCount(f.blockAt(b).term), target: target)
+			f.blockAt(b).term = ir.newJumpWith(target, argsStart: edgeStart, argsCount: edgeCount)
+		end 'jump' else if kind == ir.TermKind.termBranch 'branch'
+			let cond = ir.branchCond(f.blockAt(b).term)
+			let yes = self.targetOf(ir.branchIfTrue(f.blockAt(b).term))
+			let no = self.targetOf(ir.branchIfFalse(f.blockAt(b).term))
+			let falseStart = ir.branchFalseArgsStart(f.blockAt(b).term)
+			let falseCount = ir.branchFalseArgsCount(f.blockAt(b).term)
+			// The false edge's arguments come right after the true edge's, so both are copied when either changes.
+			self.edgeAlways(f, start: ir.branchTrueArgsStart(f.blockAt(b).term), count: ir.branchTrueArgsCount(f.blockAt(b).term), target: yes)
+			let trueStart = edgeStart
+			let trueCount = edgeCount
+			self.edgeAlways(f, start: falseStart, count: falseCount, target: no)
+			f.blockAt(b).term = ir.newBranchWith(cond, ifTrue: yes, trueArgsStart: trueStart, trueArgsCount: trueCount, ifFalse: no, falseArgsCount: edgeCount)
+		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
+			let value = ir.switchValue(f.blockAt(b).term)
+			let first = ir.switchCasesStart(f.blockAt(b).term)
+			let count = ir.switchCasesCount(f.blockAt(b).term)
+			let fallback = self.targetOf(ir.switchFallback(f.blockAt(b).term))
+			let fallbackStart = ir.switchFallbackArgsStart(f.blockAt(b).term)
+			let fallbackCount = ir.switchFallbackArgsCount(f.blockAt(b).term)
+			let cases = f.cases.count()
+			for i in 0 upto count 'cases'
+				let at = try first + i otherwise panic("opt: a case list is out of range")
+				let caseValue = f.caseAt(at).value
+				let target = self.targetOf(f.caseAt(at).target)
+				self.edge(f, start: f.caseAt(at).argsStart(), count: f.caseAt(at).argsCount(), target: target)
+				f.cases.push(ir.SwitchCase.make(caseValue, target: target, args: edgeStart, argCount: edgeCount))
+			end 'cases'
+			self.edge(f, start: fallbackStart, count: fallbackCount, target: fallback)
+			f.blockAt(b).term = ir.newSwitchWith(ir.switchIndexed(f.blockAt(b).term), value: value, casesFirst: ir.indexOf(cases), casesCount: ir.indexOf(count), fallback: fallback, fallbackArgsStart: edgeStart, fallbackArgsCount: edgeCount)
+		end 'switch' else if kind == ir.TermKind.termRet or kind == ir.TermKind.termTrap or kind == ir.TermKind.termThrow 'exits'
+			return
+		end 'exits' else 'none'
+			panic("opt: block b{b} of {f.name} has no terminator")
+		end 'none'
+	end 'rebuildTerm'
+
+	function targetOf(target ir.BlockID) returns ir.BlockID
+		if target == retargetFrom then return retargetTo
+		return target
+	end 'targetOf'
+
+	// edge gives an edge to target that passed args[start] on, count of them, its arguments: the same ones, or, when
+	// extending and the target was given parameters, a copy of them followed by the value of each parameter's slot.
+	function edge(mutates self, mutates f ir.IrFunction, start Count, count Count, target ir.BlockID)
+		if extending and self.placedAt(ir.blockIndex(target)) > 0 'extend'
+			self.edgeAlways(f, start: start, count: count, target: target)
+			return
+		end 'extend'
+		edgeStart = ir.indexOf(start)
+		edgeCount = ir.indexOf(count)
+	end 'edge'
+
+	// edgeAlways is edge with the arguments copied to the end of args whether or not any is added.
+	function edgeAlways(mutates self, mutates f ir.IrFunction, start Count, count Count, target ir.BlockID)
+		let at = f.args.count()
+		for i in 0 upto count 'old'
+			let r = f.argAt(try start + i otherwise panic("opt: an edge's arguments are out of range"))
+			f.args.push(r)
+		end 'old'
+		if extending 'params'
+			let tb = ir.blockIndex(target)
+			for e in (try paramStart.get(tb) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(plusOne(tb)) otherwise panic("paramStart: index out of range")) 'each'
+				let v = try paramSlot.get(try paramAt.get(e) otherwise panic("paramAt: index out of range")) otherwise panic("paramSlot: index out of range")
+				let value = self.valueOf(f, v: v)
+				f.args.push(value)
+			end 'each'
+		end 'params'
+		edgeStart = ir.indexOf(at)
+		edgeCount = ir.indexOf(try f.args.count() - at otherwise panic("opt: arguments out of order"))
+	end 'edgeAlways'
+
+	// compact lays the instructions that stay out block after block, the registers that hold 0 first, gives each block its
+	// parameters, and keeps only the slots that stay in the frame. order lists them, and the others are dropped.
+	function compact(mutates self, mutates f ir.IrFunction)
+		let count = f.instrs.count() + entryZeroConsts
+		f.instrs.reserve(count)
+		order.clear()
+		order.reserve(count)
+		spans.clear()
+		blockParams.clear()
+		for b in 0 upto f.blocks.count() 'blocks'
+			let first = order.count()
+			if b == 0 'entry'
+				if zeroScalar != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroScalar)
+				if zeroManaged != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroManaged)
+				if zeroString != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroString)
+			end 'entry'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				if (try keep.get(k) otherwise panic("keep: index out of range")) 'kept'
+					order.push(k)
+					ir.keepSpan(spans, f: f, k: k)
+				end 'kept'
+			end 'instrs'
+			let firstParam = blockParams.count()
+			for i in 0 upto f.blockAt(b).paramCount 'old'
+				blockParams.push(f.blockParam(b, i: i))
+			end 'old'
+			for e in (try paramStart.get(b) otherwise panic("paramStart: index out of range")) upto (try paramStart.get(plusOne(b)) otherwise panic("paramStart: index out of range")) 'placed'
+				blockParams.push(try paramReg.get(try paramAt.get(e) otherwise panic("paramAt: index out of range")) otherwise panic("paramReg: index out of range"))
+			end 'placed'
+			f.blockAt(b).first = first
+			f.blockAt(b).endAt = order.count()
+			f.blockAt(b).params = firstParam
+			f.blockAt(b).paramCount = blockParams.count() - firstParam
+		end 'blocks'
+		table.arrange(f.instrs, source: order, taken: listed)
+		if f.keepsSpans 'spans'
+			let oldSpans = exchange(f.spans, value: exchange(spans, value: ir.SpanList.create(0)))
+			spans = oldSpans
+		end 'spans'
+		let oldParams = exchange(f.blockParams, value: exchange(blockParams, value: ir.RegList.create(0)))
+		blockParams = oldParams
+		var stays = 0 as Count
+		for v in 0 upto f.slots.count() 'slots'
+			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) 'stays'
+				let kind = f.slots.get(v)
+				try f.slots.set(stays, value: kind) otherwise panic("IrFunction.slots: an index past the end")
+				stays = plusOne(stays)
+			end 'stays'
+		end 'slots'
+		while f.slots.count() > stays 'trim'
+			_ = f.slots.pop()
+		end 'trim'
+	end 'compact'
+end 'Ssa'
+
+// placeZero adds the instruction that puts 0 in r after f's instructions, and lists it next in order among those that stay.
+function placeZero(mutates order Array with Count, mutates spans ir.SpanList, mutates f ir.IrFunction, r ir.Reg)
+	order.push(f.instrs.count())
+	f.instrs.push(ir.newConst(r, value: 0))
+	ir.addSpan(spans, f: f, span: ir.noSpan)
+end 'placeZero'

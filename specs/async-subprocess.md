@@ -105,8 +105,9 @@ end 'runChild'
 function main() returns ExitCode
 	let p = async runChild()
 	let code = await p
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -135,8 +136,9 @@ end 'runChild'
 function main() returns ExitCode
 	let p = async runChild()
 	let code = await p
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -162,8 +164,9 @@ function main() returns ExitCode
 	let a = await pa
 	let pb = async childB()
 	let b = await pb
-	return (a * 10 + b) as ExitCode
+	return try (a * 10 + b) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -198,8 +201,9 @@ function main() returns ExitCode
 	let r1 = await p1
 	let r2 = await p2
 	let r3 = await p3
-	return (r1 * 100 + r2 * 10 + r3) as ExitCode
+	return try (r1 * 100 + r2 * 10 + r3) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -231,15 +235,14 @@ end 'once'
 
 function main() returns ExitCode
 	var done = 0 as Integer
-
 	for _ in 0 upto 50 'spawns'
 		if once() == 7 'reaped'
 			done = done + 1
 		end 'reaped'
 	end 'spawns'
-
 	return done as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -280,8 +283,9 @@ function main() returns ExitCode
 	let r1 = await p1
 	let r2 = await p2
 	let r3 = await p3
-	return (r1 * 100 + r2 * 10 + r3) as ExitCode
+	return try (r1 * 100 + r2 * 10 + r3) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -289,6 +293,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-subprocess.posix-children-exiting-in-reverse-order-each-resume-with-their-own-status -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 ⭐ **THREE CHILDREN WHOSE EXITS ARRIVE IN THE OPPOSITE ORDER FROM THEIR SPAWNS.** The first child outlives the
@@ -302,7 +307,6 @@ that exited gives a different number too.
 function record(order OrderCell, digit Integer)
 	while true 'retry'
 		let seen = order.current()
-
 		if order.publish(seen * 4 + digit, replacing: seen) 'landed'
 			break
 		end 'landed'
@@ -335,14 +339,15 @@ function main() returns ExitCode
 	let r1 = await p1
 	let r2 = await p2
 	let r3 = await p3
-
 	if r1 != 1 or r2 != 2 or r3 != 3 'statuses'
 		return 99
 	end 'statuses'
-
 	return order.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias OrderCell = SharedValue with Integer
 ```
 ```exitcode
@@ -369,11 +374,9 @@ end 'child'
 
 function lap(code Integer) returns Integer
 	var total = 0 as Integer
-
 	for _ in 0 upto 8 'laps'
-		total = total + child(code)
+		total = try total + child(code) otherwise panic("out of range")
 	end 'laps'
-
 	return total
 end 'lap'
 
@@ -390,8 +393,9 @@ function main() returns ExitCode
 	let r3 = await p3
 	let r2 = await p2
 	let r1 = await p1
-	return (r1 + r2 + r3 + r4 + r5 + r6) as ExitCode
+	return try (r1 + r2 + r3 + r4 + r5 + r6) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -399,6 +403,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-subprocess.interleave-with-sleep -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A slow child and a short (50 ms) sleeper run concurrently. The child exits only once the sleeper has created a
@@ -424,7 +429,6 @@ end 'clearFlag'
 function record(order OrderCell, digit Integer)
 	while true 'retry'
 		let seen = order.current()
-
 		if order.publish(seen * 10 + digit, replacing: seen) 'landed'
 			break
 		end 'landed'
@@ -446,17 +450,18 @@ end 'fast'
 
 function main() returns ExitCode
 	clearFlag()
-
 	let order = OrderCell.create(0 as Integer)
 	let p1 = async slow(order.clone())
 	let p2 = async fast(order.clone())
 	_ = await p1
 	_ = await p2
-
 	clearFlag()
 	return order.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias OrderCell = SharedValue with Integer
 ```
 ```exitcode
@@ -464,6 +469,7 @@ typealias OrderCell = SharedValue with Integer
 ```
 
 <!-- test: async-subprocess.posix-interleave-with-sleep -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 ⭐ **THE CASE THAT PROVES THE PROCESS WAIT YIELDS ON THIS LANE.** A slow child and a short 50 ms sleeper run
@@ -495,7 +501,6 @@ end 'clearFlag'
 function record(order OrderCell, digit Integer)
 	while true 'retry'
 		let seen = order.current()
-
 		if order.publish(seen * 10 + digit, replacing: seen) 'landed'
 			break
 		end 'landed'
@@ -517,17 +522,18 @@ end 'fast'
 
 function main() returns ExitCode
 	clearFlag()
-
 	let order = OrderCell.create(0 as Integer)
 	let p1 = async slow(order.clone())
 	let p2 = async fast(order.clone())
 	_ = await p1
 	_ = await p2
-
 	clearFlag()
 	return order.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias OrderCell = SharedValue with Integer
 ```
 ```exitcode
@@ -594,7 +600,6 @@ function release(parkedFrom SchedulerEventCount) returns SchedulerEventCount
 	while Scheduler.counters().netpollBlocks < parkedFrom 'untilChildParked'
 		Scheduler.yield()
 	end 'untilChildParked'
-
 	sleep(childRunsMs)
 	let wakesAtRelease = Scheduler.counters().parkWakes
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
@@ -606,18 +611,18 @@ function main() returns ExitCode
 	sleep(1)
 	let beforeWakes = Scheduler.counters().parkWakes
 	let beforeParks = Scheduler.counters().netpollBlocks
-	let parkedFrom = beforeParks + 1
+	let parkedFrom = try beforeParks + 1 otherwise panic("out of range")
 	let p = async slow()
 	let r = async release(parkedFrom)
 	_ = await p
 	let wakesAtRelease = await r
-	let wakes = wakesAtRelease - beforeWakes
-	let parks = Scheduler.counters().netpollBlocks - beforeParks
-
+	let wakes = try wakesAtRelease - beforeWakes otherwise panic("out of range")
+	let parks = try Scheduler.counters().netpollBlocks - beforeParks otherwise panic("out of range")
 	clearFlag()
 	print("quiet={wakes <= quietWakes} onpoller={parks >= pollerParks}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -671,7 +676,6 @@ function release(parkedFrom SchedulerEventCount) returns SchedulerEventCount
 	while Scheduler.counters().netpollBlocks < parkedFrom 'untilChildParked'
 		Scheduler.yield()
 	end 'untilChildParked'
-
 	sleep(childRunsMs)
 	let wakesAtRelease = Scheduler.counters().parkWakes
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
@@ -683,18 +687,18 @@ function main() returns ExitCode
 	sleep(1)
 	let beforeWakes = Scheduler.counters().parkWakes
 	let beforeParks = Scheduler.counters().netpollBlocks
-	let parkedFrom = beforeParks + 1
+	let parkedFrom = try beforeParks + 1 otherwise panic("out of range")
 	let p = async slow()
 	let r = async release(parkedFrom)
 	_ = await p
 	let wakesAtRelease = await r
-	let wakes = wakesAtRelease - beforeWakes
-	let parks = Scheduler.counters().netpollBlocks - beforeParks
-
+	let wakes = try wakesAtRelease - beforeWakes otherwise panic("out of range")
+	let parks = try Scheduler.counters().netpollBlocks - beforeParks otherwise panic("out of range")
 	clearFlag()
 	print("quiet={wakes <= quietWakes} onpoller={parks >= pollerParks}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -721,11 +725,12 @@ function main() returns ExitCode
 	while i < 25 'l'
 		let p = async child()
 		let r = await p
-		sum = sum + r
+		sum = try sum + r otherwise panic("out of range")
 		i = i + 1
 	end 'l'
-	return sum as ExitCode
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -753,11 +758,12 @@ function main() returns ExitCode
 	while i < 50 'l'
 		let p = async child()
 		let r = await p
-		sum = sum + r
+		sum = try sum + r otherwise panic("out of range")
 		i = i + 1
 	end 'l'
-	return sum as ExitCode
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -774,7 +780,7 @@ runs to a normal return, proving the spawn failure is recoverable, not fatal.
 ```maxon
 function main() returns ExitCode
 	let code = try __Builtins.runProcess("nonexistentprogram_xyz_12345") otherwise 42
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -811,7 +817,7 @@ store, the netpoller or the current GT in a broken state.
 function main() returns ExitCode
 	let bad = try __Builtins.runProcess("nonexistentprogram_xyz_67890") otherwise 0
 	let good = try __Builtins.runProcess("cmd /c exit 9") otherwise 0
-	return (bad + good) as ExitCode
+	return try (bad + good) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -819,6 +825,7 @@ end 'main'
 ```
 
 <!-- test: async-subprocess.sixty-five-concurrent-children-all-complete -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **SIXTY-FIVE CHILDREN PARKED AT ONCE, AND NOTHING IS FULL.** How many children a program may wait on
@@ -840,7 +847,6 @@ child is still running when the last spawn returns, however the spawns interleav
 function tally(done DoneCell)
 	while true 'retry'
 		let seen = done.current()
-
 		if done.publish(seen + 1, replacing: seen) 'landed'
 			break
 		end 'landed'
@@ -849,11 +855,9 @@ end 'tally'
 
 function child(done DoneCell) returns Integer
 	let code = try __Builtins.runProcess("cmd /c ping -n 3 127.0.0.1 >nul") otherwise 99
-
 	if code == 0 'completed'
 		tally(done)
 	end 'completed'
-
 	return code
 end 'child'
 
@@ -991,7 +995,10 @@ function main() returns ExitCode
 	_ = await p64
 	return done.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias DoneCell = SharedValue with Integer
 ```
 ```exitcode
@@ -999,6 +1006,7 @@ typealias DoneCell = SharedValue with Integer
 ```
 
 <!-- test: async-subprocess.posix-sixty-five-concurrent-children-all-complete -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `sixty-five-concurrent-children-all-complete`'s subject on the POSIX lanes: sixty-five children parked
@@ -1010,7 +1018,6 @@ parked, and the program would never hold sixty-five waits open at the same time.
 function tally(done DoneCell)
 	while true 'retry'
 		let seen = done.current()
-
 		if done.publish(seen + 1, replacing: seen) 'landed'
 			break
 		end 'landed'
@@ -1019,11 +1026,9 @@ end 'tally'
 
 function child(done DoneCell) returns Integer
 	let code = try __Builtins.runProcess("sleep 2") otherwise 99
-
 	if code == 0 'completed'
 		tally(done)
 	end 'completed'
-
 	return code
 end 'child'
 
@@ -1161,7 +1166,10 @@ function main() returns ExitCode
 	_ = await p64
 	return done.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias DoneCell = SharedValue with Integer
 ```
 ```exitcode
@@ -1189,7 +1197,7 @@ and silently drop the spawn-failure flag (R10), so the compiler forces a `try`.
 ```maxon
 function main() returns ExitCode
 	let code = __Builtins.runProcess("cmd /c exit 1")
-	return code as ExitCode
+	return try code as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1213,6 +1221,7 @@ error E3104: <fragment>:3:28: this construct lowers to the runtime entry '__gt_p
 ```
 
 <!-- test: async-subprocess.rejected-on-wasm-when-unreached -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 **An unreached call is refused too, and that is the half worth pinning.** `spawner` is never called,
@@ -1230,6 +1239,7 @@ end 'spawner'
 function main() returns ExitCode
 	return 4
 end 'main'
+
 public typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -1247,13 +1257,14 @@ The three arguments carry 1, 2 and 4 so their SUM names exactly which of them ar
 transposed label changes the total to a different, distinguishable number rather than to another 7.
 ```maxon
 function runProcess(exe Integer, argv Integer, workingDirectory Integer) returns Integer
-	return exe + argv + workingDirectory
+	return try exe + argv + workingDirectory otherwise panic("out of range")
 end 'runProcess'
 
 function main() returns ExitCode
 	let n = runProcess(1, argv: 2, workingDirectory: 4)
-	return n as ExitCode
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

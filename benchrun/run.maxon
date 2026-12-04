@@ -1,0 +1,129 @@
+// `run`: the batch of a target built into a temporary directory and run on this machine.
+
+// RunOptions say what `run` builds, how many rounds it runs and where it leaves the results.
+type RunOptions
+	var build as BuildOptions
+	var rounds as Count
+	var results as String
+
+	static function make(build BuildOptions, rounds Count, results String) returns Self
+		return Self{build: build.clone(), rounds: rounds, results: results.clone()}
+	end 'make'
+end 'RunOptions'
+
+// runLocal builds the batch of a target into a temporary directory, runs it on this machine and writes the results file. A
+// target that is not this machine's is refused: timings under an emulator say nothing about the hardware, and none is used.
+function runLocal(o RunOptions) throws Failure
+	let t = o.build.target.name.clone()
+	if o.build.target.foreignHere then throw fail("{t} does not run on this machine, and no emulator is used, whose timings mean nothing: build the batch with `benchrun build --target={t} --out=<dir>`, run its run.sh on {t} hardware and give the results file to `benchrun report`")
+	let dir = try temporaryDirectory("minimaxon-bench-")
+	var build = o.build.clone()
+	build.out = dir.clone()
+	try ranInBatch(build, rounds: o.rounds, results: o.results) otherwise (e) 'failed'
+		removeTree(dir)
+		throw e
+	end 'failed'
+	removeTree(dir)
+end 'runLocal'
+
+function ranInBatch(build BuildOptions, rounds Count, results String) throws Failure
+	try buildBatch(build)
+	let file = try absolute(results)
+	let goos = build.target.goos.clone()
+	#if os(Windows)
+		if goos == "windows" 'windows'
+			try runWindows(build.out, results: file, rounds: rounds)
+			return
+		end 'windows'
+		if goos == "linux" 'wsl'
+			try runInWSL(build.out, results: file, rounds: rounds)
+			return
+		end 'wsl'
+	#endif
+	#if os(Linux)
+		#if arch(x64)
+			if goos == "linux" and build.target.goarch == "amd64" 'native'
+				try runShellScript(build.out, results: file, rounds: rounds)
+				return
+			end 'native'
+		#endif
+		#if arch(arm64)
+			if goos == "linux" and build.target.goarch == "arm64" 'native'
+				try runShellScript(build.out, results: file, rounds: rounds)
+				return
+			end 'native'
+		#endif
+	#endif
+	throw fail("{build.target.name} cannot run on {hostName()}")
+end 'ranInBatch'
+
+// hostName is this system as Go names it, GOOS/GOARCH.
+function hostName() returns String
+	#if os(Windows)
+		return "windows/amd64"
+	#endif
+	#if os(Linux)
+		#if arch(x64)
+			return "linux/amd64"
+		#endif
+		#if arch(arm64)
+			return "linux/arm64"
+		#endif
+	#endif
+	#if os(macOS)
+		return "darwin/arm64"
+	#endif
+end 'hostName'
+
+function runWindows(dir String, results String, rounds Count) throws Failure
+	var shell = "pwsh"
+	if not onPath(shell) then shell = "powershell"
+	var args = StringArray.create(0)
+	for arg in ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", joined(dir, rel: runPowerShellName), "-Rounds", "{rounds}", "-Results", results.clone()] 'args'
+		args.push(arg.clone())
+	end 'args'
+	try streamCommand(EnvMap.create(), name: shell, args: args)
+end 'runWindows'
+
+function runShellScript(dir String, results String, rounds Count) throws Failure
+	var env = EnvMap.create()
+	env.upsert("BENCH_ROUNDS", value: "{rounds}")
+	env.upsert("BENCH_RESULTS", value: results.clone())
+	var args = StringArray.create(0)
+	args.push(joined(dir, rel: runShellName))
+	try streamCommand(env, name: "sh", args: args)
+end 'runShellScript'
+
+// wslOutput runs a command in WSL's default distribution and gives what it printed.
+function wslOutput(args StringArray) returns String throws Failure
+	var all = StringArray.create(0)
+	all.push("--exec")
+	all.append(args.clone())
+	return try outputOf("wsl.exe", args: all)
+end 'wslOutput'
+
+// copyScript copies the batch at $1 to a new directory of the distribution's /tmp and prints its name.
+let copyScript = "d=$(mktemp -d /tmp/minimaxon-bench.XXXXXX) && cp -r \"$1/.\" \"$d\" && chmod -R u+x \"$d/minimaxon\" \"$d/go\" && echo \"$d\""
+
+// runInWSL runs the batch from a copy in the distribution's own /tmp, so that neither the start of WSL nor its view of the
+// Windows drives is timed, and brings the results file back.
+function runInWSL(dir String, results String, rounds Count) throws Failure
+	let from = try wslOutput(["wslpath", "-a", dir.replace("\\", with: "/")])
+	let copied = try wslOutput(["sh", "-c", copyScript, "sh", from.clone()])
+	try ranInWSL(copied, results: results, rounds: rounds) otherwise (e) 'failed'
+		_ = try wslOutput(["rm", "-rf", copied.clone()]) otherwise ""
+		throw e
+	end 'failed'
+	_ = try wslOutput(["rm", "-rf", copied.clone()]) otherwise ""
+end 'runInWSL'
+
+function ranInWSL(copied String, results String, rounds Count) throws Failure
+	let remoteResults = "{copied}/results.txt"
+	var args = StringArray.create(0)
+	for arg in ["--exec", "env", "BENCH_ROUNDS={rounds}", "BENCH_RESULTS={remoteResults}", "sh", "{copied}/{runShellName}"] 'args'
+		args.push(arg.clone())
+	end 'args'
+	try streamCommand(EnvMap.create(), name: "wsl.exe", args: args)
+	let text = try wslOutput(["cat", remoteResults.clone()])
+	try writeText(results, text: "{text}\n")
+end 'ranInWSL'

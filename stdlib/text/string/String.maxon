@@ -1,0 +1,68 @@
+public typealias GraphemeIndex = int(0 to u64.max) implements ElementIndex
+
+// maxon's String.split, written over the built-in String's members, since maxon's slices its own buffer: a String here owns
+// its bytes, so each piece is a copy of a slice, and an array never holds a view of another String.
+extension String
+	/// The pieces of the String between each occurrence of the delimiter, from the first byte on: an empty piece where
+	/// two delimiters meet or one starts or ends the String, and the String alone for an empty delimiter or one longer
+	/// than it.
+	public function split(delimiter String) returns StringArray
+		var pieces = StringArray.create(0)
+		let delimiterLength = delimiter.byteLength()
+		let length = byteLength()
+		if delimiterLength == 0 or delimiterLength > length 'whole'
+			pieces.push(self.clone())
+			return pieces
+		end 'whole'
+		var at = 0 as Count
+		while true 'pieces'
+			let found = try sliceBytes(at, endPos: length).findFirst(delimiter) otherwise break
+			let stop = try at + found.bytePos() otherwise panic("String.split: a match lies inside the String")
+			pieces.push(sliceBytes(at, endPos: stop).clone())
+			at = try stop + delimiterLength otherwise panic("String.split: a match lies inside the String")
+		end 'pieces'
+		pieces.push(sliceBytes(at, endPos: length).clone())
+		return pieces
+	end 'split'
+
+	/// The String written count times one after another: empty for a count of 0.
+	public function repeated(count Count) returns String
+		var out = ""
+		for _ in 0 upto count 'each'
+			out = "{out}{self}"
+		end 'each'
+		return out
+	end 'repeated'
+
+	/// How many times the needle occurs in the String, counting from the first byte on and each occurrence after the end
+	/// of the one before, so occurrences do not overlap. An empty needle occurs before each grapheme cluster and at the
+	/// end: count() + 1 times.
+	public function countOccurrences(needle String) returns Count
+		let needleLength = needle.byteLength()
+		if needleLength == 0 then return count() + 1
+		let length = byteLength()
+		var found = 0 as Count
+		var at = 0 as Count
+		while at < length 'occurrences'
+			let occurrence = try sliceBytes(at, endPos: length).findFirst(needle) otherwise break
+			found = try found + 1 otherwise panic("String.countOccurrences: a String holds fewer occurrences than a Count")
+			at = try at + occurrence.bytePos() + needleLength otherwise panic("String.countOccurrences: a match lies inside the String")
+		end 'occurrences'
+		return found
+	end 'countOccurrences'
+
+	/// The index of the grapheme cluster before the one at idx, for a walk backward. It throws invalidIndex at the start,
+	/// which has none before it.
+	public function indexBefore(idx StringIndex) returns StringIndex throws StringError
+		if idx.bytePos() == 0 then throw StringError.invalidIndex
+		// The walk is forward from the start: the backward scan, findGraphemeStart, is the unicode module's, which names
+		// this one.
+		var at = startIndex()
+		while true 'walk'
+			let next = try indexAfter(at)
+			if next.bytePos() >= idx.bytePos() then return at
+			at = next
+		end 'walk'
+		panic("String.indexBefore: the walk returns at the index or throws at the end")
+	end 'indexBefore'
+end 'String'

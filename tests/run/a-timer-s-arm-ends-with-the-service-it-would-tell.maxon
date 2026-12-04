@@ -1,0 +1,85 @@
+// The end of a service takes back the arm of each timer that would post to it, by a shutdown or by stopNow, and a finish that
+// cancels an armed timer drops its message too. Whether a timer fires before the end or the end takes its arm back is a race
+// that a slow host may lose either way, and both orders are correct, so each case asserts only what holds once the end is
+// done: the timer is spent, whether it fired or was taken back, so its reset says false (for a timer kept in another
+// service's state, asked of that service), and once a finish has cancelled a timer no message of it is handled after. The
+// program ends with no timer armed and nothing left.
+//> shut down while armed: spent, its reset says false
+//> stopped at once while armed: spent, its reset says false
+//> cancelled by a finish while armed: nothing told after the finish
+export typealias Amount = int(0 to 1000000)
+
+service Ticker implements StopsNow
+	var tickCount as Amount
+
+	static function create() returns Self
+		return Self{tickCount: 0}
+	end 'create'
+
+	export function tick(mutates self)
+		self.tickCount = try self.tickCount + 1 otherwise 0
+	end 'tick'
+
+	export function ticks() returns Amount
+		return self.tickCount
+	end 'ticks'
+end 'Ticker'
+
+// A Holder keeps a timer in its state, which its finish cancels.
+service Holder implements Ends
+	var timer as Timer
+
+	static function create(consumes timer Timer) returns Self
+		return Self{timer: timer}
+	end 'create'
+
+	export function resetSays(mutates self) returns bool
+		return self.timer.reset(10)
+	end 'resetSays'
+
+	function finish(consumes self)
+		let t = self.timer
+		t.cancel()
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let first = spawn Ticker.create()
+	let firstDone = first.stopped()
+	let firstHolder = spawn Holder.create(Timer.notifyAfter(30, message: first.post(Ticker.Message.tick)))
+	let firstHolderDone = firstHolder.stopped()
+	first.handle.shutdown()
+	first.wait()
+	await firstDone
+	let said = try firstHolder.resetSays() otherwise panic("a send to a service that runs")
+	print("shut down while armed: spent, its reset says {await said}\n")
+	firstHolder.handle.shutdown()
+	firstHolder.wait()
+	await firstHolderDone
+	let second = spawn Ticker.create()
+	let secondDone = second.stopped()
+	var mine = Timer.notifyAfter(30, message: second.post(Ticker.Message.tick))
+	second.handle.stopNow()
+	second.wait()
+	await secondDone
+	print("stopped at once while armed: spent, its reset says {mine.reset(10)}\n")
+	mine.cancel()
+	let third = spawn Ticker.create()
+	let thirdDone = third.stopped()
+	let thirdHolder = spawn Holder.create(Timer.notifyAfter(30, message: third.post(Ticker.Message.tick)))
+	let thirdHolderDone = thirdHolder.stopped()
+	thirdHolder.handle.shutdown()
+	thirdHolder.wait()
+	await thirdHolderDone
+	let before = try third.ticks() otherwise panic("a send to a service that runs")
+	let atTheFinish = try await before otherwise 2
+	sleep(60)
+	let after = try third.ticks() otherwise panic("a send to a service that runs")
+	if (try await after otherwise 3) == atTheFinish 'same'
+		print("cancelled by a finish while armed: nothing told after the finish\n")
+	end 'same'
+	third.handle.shutdown()
+	third.wait()
+	await thirdDone
+	return 0
+end 'main'

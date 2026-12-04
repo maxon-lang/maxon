@@ -32,7 +32,9 @@ The plan's first sample: `columns` is a `let` field and `report` a `let` local, 
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Column = function(Counts) returns Tally
+
 typealias ColumnArray = Array with Column
 
 type Counts
@@ -45,29 +47,27 @@ type Counts
 end 'Counts'
 
 type Report
-	let columns as ColumnArray
+	var columns as ColumnArray
 
 	static function create() returns Self
 		return Self{columns: ColumnArray.create(0)}
 	end 'create'
 
-	function addColumn(column Column)
+	function addColumn(mutates self, consumes column Column)
 		self.columns.push(column)
 	end 'addColumn'
 
 	function render(counts Counts) returns String
-		let row = StringBuilder.create()
-
+		var row = ""
 		for column in self.columns 'eachColumn'
-			row.append("[{column(counts)}]")
+			row = "{row}[{column(counts)}]"
 		end 'eachColumn'
-
-		return row.build()
+		return row
 	end 'render'
 end 'Report'
 
 function main() returns ExitCode
-	let report = Report.create()
+	var report = Report.create()
 	report.addColumn(function(counts Counts) gives counts.lines)
 	report.addColumn(function(counts Counts) gives counts.words)
 	print("{report.render(Counts.create(3, words: 12))}\n")
@@ -94,7 +94,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let p = Box.create(1)
+	var p = Box.create(1)
 	p.n = 2
 	print("{p.n}\n")
 	return 0
@@ -112,22 +112,19 @@ The `for` that reads `xs` holds an iterator over it; the writes before it are un
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 function main() returns ExitCode
-	let xs = Counts.create(0)
-
+	var xs = Counts.create(0)
 	for i in 0 upto 3 'fill'
 		xs.push(i)
 	end 'fill'
-
 	try xs.set(1, value: 5) otherwise return 1
 	var total = 0 as Count
-
 	for x in xs 'sum'
-		total = total + x
+		total = try total + x otherwise panic("out of range")
 	end 'sum'
-
 	print("{xs.count()} {total}\n")
 	return 0
 end 'main'
@@ -142,6 +139,7 @@ end 'main'
 <!-- test: a-for-variable-over-a-let-array-is-written-through -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -153,20 +151,16 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let boxes = Boxes.create(0)
+	var boxes = Boxes.create(0)
 	boxes.push(Box.create(1))
 	boxes.push(Box.create(2))
-
-	for b in boxes 'bump'
-		b.n = b.n + 10
+	for mutates b in boxes 'bump'
+		b.n = try b.n + 10 otherwise panic("out of range")
 	end 'bump'
-
 	var total = 0 as Count
-
 	for b in boxes 'sum'
-		total = total + b.n
+		total = try total + b.n otherwise panic("out of range")
 	end 'sum'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -179,6 +173,7 @@ end 'main'
 ```
 
 <!-- test: a-match-binding-of-a-let-payload-is-written-through -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 ```maxon
 union Holder
 	held(items ByteArray)
@@ -190,7 +185,6 @@ function grow(holder Holder) returns ExitCode
 		held(items) then items.push(1)
 		empty then return 1
 	end 'write'
-
 	return 0
 end 'grow'
 
@@ -216,6 +210,7 @@ end 'main'
 ```
 
 <!-- test: a-var-bound-from-a-field-of-a-let-aliases-it -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `c` names the record the `let` holder's field names, so the write through `c` is seen through `h`.
 
 ```maxon
@@ -253,6 +248,7 @@ end 'main'
 ```
 
 <!-- test: a-let-bound-from-a-field-of-a-var-sees-a-later-write -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -288,6 +284,7 @@ end 'main'
 ```
 
 <!-- test: a-let-alias-of-a-parameter-writes-the-callers-record -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `a` names the record `p` names, so `retarget` writes its parameter through the alias.
 
 ```maxon
@@ -321,6 +318,8 @@ end 'main'
 ```
 
 <!-- test: error.a-frozen-argument-is-refused-where-the-parameter-is-written-through-a-let-alias -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The write through the alias counts as a write of `p`, so a frozen record cannot be passed.
 
 ```maxon
@@ -340,7 +339,7 @@ function retarget(p Box)
 end 'retarget'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(1)
+	let frozen = freeze(Box.create(1))
 	retarget(frozen)
 	return 0
 end 'main'
@@ -352,15 +351,16 @@ error E3207: <fragment>:19:11: 'retarget' writes 'p' (line 14: `a.n = 3`); 'froz
 <!-- test: a-let-is-passed-to-a-parameter-the-callee-writes -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
-function fill(xs Counts)
+function fill(mutates xs Counts)
 	xs.push(1)
 	xs.push(2)
 end 'fill'
 
 function main() returns ExitCode
-	let xs = Counts.create(0)
+	var xs = Counts.create(0)
 	fill(xs)
 	print("{xs.count()}\n")
 	return 0
@@ -374,10 +374,12 @@ end 'main'
 ```
 
 <!-- test: a-let-is-stored-into-let-and-var-fields-and-an-array-and-written-after -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `a`, `b` and `c` are stored into a `let` field, a `var` field and an array, and each is read and written again after the store.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -426,6 +428,7 @@ end 'main'
 <!-- test: a-let-is-stored-into-an-array-literal -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -440,8 +443,8 @@ function main() returns ExitCode
 	let a = Box.create(1)
 	let b = Box.create(2)
 	let pair = Boxes from [a, b]
-	let first = try pair.get(0) otherwise return 1
-	first.n = first.n + 1
+	var first = (try pair.get(0) otherwise return 1).clone()
+	first.n = try first.n + 1 otherwise panic("out of range")
 	print("{first.n} {pair.count()}\n")
 	return 0
 end 'main'
@@ -479,14 +482,13 @@ error E2013: <fragment>:14:2: 'report' is a let and cannot be reassigned
 ```
 
 <!-- test: error.reassigning-a-for-variable -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30]
-
 	for item in arr 'loop'
 		item = 99
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -563,19 +565,20 @@ error E2013: <fragment>:15:2: 'version' is a let field and cannot be reassigned
 ```
 
 <!-- test: error.a-let-is-passed-to-a-mutable-parameter -->
+<!-- positions: moved -->
 `setTo99` reassigns the caller's variable, and a `let` has none to give.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function setTo99(x mutable Integer)
+function setTo99(mutates x Integer)
 	x = 99
 end 'setTo99'
 
 function main() returns ExitCode
 	let n = 1 as Integer
 	setTo99(n)
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -583,6 +586,7 @@ error E2013: <fragment>:10:2: 'n' is a let and cannot be passed to the `mutable`
 ```
 
 <!-- test: error.a-module-let-array-is-still-read-only -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 let fixed = [4, 5, 6]
 
@@ -596,18 +600,19 @@ error E3207: <fragment>:5:8: 'push' needs a writable receiver; 'fixed' is immuta
 ```
 
 <!-- test: error.a-stored-map-key-is-still-read-only -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counted = Map with (String, Count)
 
 function main() returns ExitCode
 	let m = Counted.create()
 	m.upsert("a", value: 1)
-
 	for (k, _) in m 'each'
 		k.append("x")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -616,6 +621,7 @@ error E2013: <fragment>:10:5: 'k' is a let and cannot be passed to the `mutable`
 ```
 
 <!-- test: a-let-bound-to-a-field-is-written-through-like-a-let -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -687,25 +693,26 @@ type Cfg
 	end 'create'
 end 'Cfg'
 
-type Sink
+service Sink
 	var total as Count
 
 	static function create() returns Self
 		return Self{total: 0}
 	end 'create'
 
-	export function take(cfg immutable Cfg) returns Count
-		self.total = self.total + cfg.n
+	export function take(mutates self, cfg frozen with Cfg) returns Count
+		self.total = try self.total + cfg.n otherwise panic("out of range")
 		return self.total
 	end 'take'
 end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	let cfg = freeze Cfg.create(3)
-	let first = try await sink.take(cfg) otherwise 0
-	let second = try await sink.take(cfg) otherwise 0
-	sink.shutdown()
+	let cfg = freeze(Cfg.create(3))
+	let first = try await sink.take(cfg.clone()) otherwise 0
+	let second = try await sink.take(cfg.clone()) otherwise 0
+	sink.handle.shutdown()
+	sink.wait()
 	print("{first} {second} {cfg.n}\n")
 	return 0
 end 'main'
@@ -753,10 +760,13 @@ end 'main'
 ```
 
 <!-- test: error.an-all-let-record-holding-an-array-is-not-immutable -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Every field of `Bag` is a `let`, but `items` is an array: the record is not frozen data, so it is not sent as `immutable` without `freeze`.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Bag
@@ -767,12 +777,12 @@ type Bag
 	end 'create'
 end 'Bag'
 
-type Sink
+service Sink
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function take(bag immutable Bag) returns Count
+	export function take(bag frozen with Bag) returns Count
 		return 0
 	end 'take'
 end 'Sink'
@@ -802,21 +812,22 @@ type Point
 	end 'create'
 end 'Point'
 
-type Sink
+service Sink
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function take(point immutable Point) returns Count
-		return point.x + point.y
+	export function take(point frozen with Point) returns Count
+		return try point.x + point.y otherwise panic("out of range")
 	end 'take'
 end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
 	let point = Point.create(1, y: 2)
-	let n = try await sink.take(point) otherwise 0
-	sink.shutdown()
+	let n = try await sink.take(freeze(point)) otherwise 0
+	sink.handle.shutdown()
+	sink.wait()
 	print("{n}\n")
 	return 0
 end 'main'
@@ -829,6 +840,7 @@ end 'main'
 ```
 
 <!-- test: error.a-var-never-reassigned-that-a-let-could-not-bind-before -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 `node` names state `h` still writes. Nothing is written through `node` itself, so it is a `let`.
 
 ```maxon

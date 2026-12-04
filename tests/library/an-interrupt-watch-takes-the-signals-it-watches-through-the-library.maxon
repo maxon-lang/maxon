@@ -1,0 +1,173 @@
+// `InterruptWatch` (stdlib/system/process/InterruptWatch.maxon) over the interrupts rows: a signal of a watch's set that the
+// process sends itself (`ProcessHandle.signal`) is the watch's `next`; a `next` whose deadline passes first gives `ended`; signals
+// that come while nothing takes them are taken once each by `take`, the lowest number first, and then none; two watches of a
+// signal each get it while a watch of another gets nothing; a signal named twice is watched once. A second watch of the same
+// signals paces each test: its `next` returns once the hub has handed the signal to every watch of it. A signal whose default
+// ignores it (`windowChange`), watched and cancelled again and again while a service sends it to the process, is lived through,
+// and a watch after it takes it.
+// native-only
+// unsupported-targets: x64-windows
+//> a signal the process sends itself is the next of its watch: true
+//> a next whose deadline passes first gives ended: true
+//> signals that come while nothing takes them are taken once each, the lowest first: true
+//> two watches of a signal each get it, and a watch of another signal nothing: true
+//> a signal named twice is watched once: true
+//> a window change, watched and cancelled again and again while it comes, is lived through and taken by a watch after: true
+
+// The deadline of a next that nothing answers, how many times a signal is sent while nothing takes it, and the storm: how many
+// window changes the service sends and how many watches and cancels the program makes meanwhile.
+let shortDeadlineMs = 20
+
+let rounds = 3 as Count
+
+let stormSignals = 200 as Count
+
+let stormRounds = 50 as Count
+
+service Stormer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// storm sends the process a window change a number of times, and says whether the system took each.
+	export function storm(count Count) returns bool
+		var sent = true
+		for _ in 0 upto count 'sends'
+			if not signalSelf(Signal.windowChange) then sent = false
+		end 'sends'
+		return sent
+	end 'storm'
+end 'Stormer'
+
+// signalSelf sends the process a signal, and says whether the system took it.
+function signalSelf(signal Signal) returns bool
+	let own = try Process.open(Process.id()) otherwise return false
+	let sent = sendTo(own, signal: signal)
+	own.close()
+	return sent
+end 'signalSelf'
+
+function sendTo(handle ProcessHandle, signal Signal) returns bool
+	try handle.signal(signal) otherwise return false
+	return true
+end 'sendTo'
+
+function nameOf(signal Signal) returns String
+	return match signal 'name'
+		interrupt gives "interrupt"
+		hangup gives "hangup"
+		terminate gives "terminate"
+		quit gives "quit"
+		kill gives "kill"
+		stop gives "stop"
+		resume gives "resume"
+		user1 gives "user1"
+		user2 gives "user2"
+		windowChange gives "windowChange"
+	end 'name'
+end 'nameOf'
+
+// readingOf is what a next gave, as the test spells it.
+function readingOf(reading Reading with Signal) returns String
+	return match reading 'reading'
+		value(signal) gives nameOf(signal)
+		unsupported gives "unsupported"
+		denied gives "denied"
+		ended gives "ended"
+	end 'reading'
+end 'readingOf'
+
+// spelled is the signals that a take gave, as the test spells them.
+function spelled(signals Signals) returns String
+	var out = ""
+	for signal in signals 'each'
+		out = "{out}{nameOf(signal)};"
+	end 'each'
+	return out
+end 'spelled'
+
+function watching(signals Signals) returns InterruptWatch
+	return try InterruptWatch.watch(signals) otherwise panic("the signals of the test are watched on Linux and macOS")
+end 'watching'
+
+function selfDelivered() returns bool
+	var w = watching([Signal.user1, Signal.user2])
+	let sent = signalSelf(Signal.user1)
+	let got = readingOf(w.next())
+	w.cancel()
+	return sent and got == "user1"
+end 'selfDelivered'
+
+function expires() returns bool
+	var w = watching([Signal.user1])
+	let got = readingOf(w.next(WaitDeadline.within(shortDeadlineMs)))
+	w.cancel()
+	return got == "ended"
+end 'expires'
+
+// coalesced sends user2 once and user1 several times, each paced by a second watch, while nothing takes them from the first.
+function coalesced() returns bool
+	var idle = watching([Signal.user1, Signal.user2])
+	var paced = watching([Signal.user1, Signal.user2])
+	var clean = signalSelf(Signal.user2) and readingOf(paced.next()) == "user2"
+	for _ in 0 upto rounds 'rounds'
+		if not signalSelf(Signal.user1) or readingOf(paced.next()) != "user1" then clean = false
+	end 'rounds'
+	let first = spelled(idle.take())
+	let second = spelled(idle.take())
+	let after = readingOf(idle.next(WaitDeadline.within(shortDeadlineMs)))
+	idle.cancel()
+	paced.cancel()
+	return clean and first == "user1;user2;" and second == "" and after == "ended"
+end 'coalesced'
+
+function twoWatches() returns bool
+	var one = watching([Signal.user1])
+	var two = watching([Signal.user1])
+	var other = watching([Signal.user2])
+	let sent = signalSelf(Signal.user1)
+	let first = readingOf(one.next())
+	let second = readingOf(two.next())
+	let none = spelled(other.take())
+	one.cancel()
+	two.cancel()
+	other.cancel()
+	return sent and first == "user1" and second == "user1" and none == ""
+end 'twoWatches'
+
+function namedTwice() returns bool
+	var twice = watching([Signal.user1, Signal.user1])
+	var paced = watching([Signal.user1])
+	let sent = signalSelf(Signal.user1) and readingOf(paced.next()) == "user1"
+	let got = spelled(twice.take())
+	twice.cancel()
+	paced.cancel()
+	return sent and got == "user1;"
+end 'namedTwice'
+
+function stormed() returns bool
+	let stormer = spawn Stormer.create()
+	let storm = try stormer.storm(stormSignals) otherwise panic("a send to a service that runs")
+	for _ in 0 upto stormRounds 'rounds'
+		var w = watching([Signal.windowChange])
+		w.cancel()
+	end 'rounds'
+	let sent = await storm
+	var after = watching([Signal.windowChange])
+	let again = signalSelf(Signal.windowChange)
+	let got = readingOf(after.next())
+	after.cancel()
+	stormer.handle.shutdown()
+	stormer.wait()
+	return sent and again and got == "windowChange"
+end 'stormed'
+
+function main() returns ExitCode
+	print("a signal the process sends itself is the next of its watch: {selfDelivered()}\n")
+	print("a next whose deadline passes first gives ended: {expires()}\n")
+	print("signals that come while nothing takes them are taken once each, the lowest first: {coalesced()}\n")
+	print("two watches of a signal each get it, and a watch of another signal nothing: {twoWatches()}\n")
+	print("a signal named twice is watched once: {namedTwice()}\n")
+	print("a window change, watched and cancelled again and again while it comes, is lived through and taken by a watch after: {stormed()}\n")
+	return 0
+end 'main'

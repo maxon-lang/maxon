@@ -1,0 +1,42 @@
+// A __ManagedPages is maxon's: its last owner's drop gives its pages back, which the compiler emits (libraryNativeDrops), and a
+// release before it gives them back early, leaves the base 0 and makes the drop that follows give back nothing. A record that
+// holds one is dropped with it. The pages are written and read through their base, and under the interpreter a reservation
+// still held at the end of the run is a leak, so the run shows that every drop gave its pages back once.
+//> written 42
+//> released 0 4096
+//> held true
+typealias Byte = int(0 to 255)
+
+type Holder
+	var pages as __ManagedPages
+
+	static function make() returns Holder
+		return Holder{pages: __ManagedPages.reserve(4096)}
+	end 'make'
+end 'Holder'
+
+function written() returns FullRangeInt
+	let pages = __ManagedPages.reserve(8192)
+	let base = try pages.base() as Count otherwise panic("a base is no negative word")
+	__Builtins.profileWriteWord(base, 8, 42)
+	return __Builtins.profileReadWord(base, 8)
+end 'written'
+
+function main() returns ExitCode
+	print("written {written()}\n")
+	var released = __ManagedPages.reserve(4096)
+	released.release()
+	released.release()
+	print("released {released.base()} {released.bytes()}\n")
+	let held = Holder.make()
+	print("held {held.pages.base() != 0}\n")
+	return 0
+end 'main'
+
+// expect-free: record
+// expect-free: string "written 42\n"
+// expect-free: string "released 0 4096\n"
+// expect-free: string "held true\n"
+// expect-free: record
+// expect-free: record
+// expect-free: record

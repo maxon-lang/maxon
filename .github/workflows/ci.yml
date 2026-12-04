@@ -1,663 +1,220 @@
-# Every push and pull request: build the compiler and run the whole suite, on every native target.
-#
-# ⭐⭐ EACH TARGET IS BUILT AND TESTED ON ITS OWN ARCHITECTURE, for the release workflow's reason: a
-# green matrix that cross-compiled three of its lanes reports coverage it never had.
-#
-# ⚠ A REPOSITORY THAT HAS NOT PUBLISHED THE PINNED SEED IS INERT, AND SAYS SO RATHER THAN FAILING. Maxon
-# compiles Maxon, so a runner needs a compiler before it can build one and takes the seed that
-# `scripts/seed-tag` pins. A fork without that release would fail every job on a condition no contributor
-# can fix — so the seed step SKIPS the run and writes a notice instead.
-
-# ⭐ A COMMIT THAT TOUCHES NOTHING THIS WORKFLOW READS DOES NOT RUN IT. The build reads `maxon-bin/`,
-# `stdlib/`, `runtime/`, `vendor/`, `project.maxon` and the scripts re-included below; the jobs read
-# `specs/` and every `tests/` corpus, because `scripts/run-test-corpora.sh` runs each one and a
-# corpus that stops compiling must fail the run that changed it. Everything excluded below is read by
-# none of them — prose, editor and agent config, and projects with workflows of their own. `scripts/`
-# is excluded because no job here runs the rest of it, so a run on its change reports on code it never
-# touched; the scripts a job does run are re-included, and so are the website pages whose snippets
-# `tests/examples` compiles and the workflows and installers `tests/targets` reads. A step that starts
-# running another script needs that script, and any file it reads, re-included here. The one exception
-# is `docs/optimization-log.md`, which the "Scale-ladder rows" step reads and which stays excluded: a push
-# that changes only the log costs no build matrix, and `scale-rows.yml` checks its history on every push.
-#
-# ⛔ THE LIST IS EXCLUSIONS, AND A RE-INCLUSION IS WRITTEN ONLY FOR A PATH A JOB READS. A new
-# directory therefore runs CI until someone decides it need not, rather than being skipped silently
-# until someone notices it should not be. ⚠ The last pattern matching a path wins, so a re-inclusion
-# has to sit AFTER the exclusion it reopens — moved above it, it stops applying and nothing says so.
-# `*.md` matches the ROOT only — `*` stops at a `/`, and `specs/*.md` is the suite itself.
-#
-# ⛔ IF THIS EVER BECOMES A REQUIRED STATUS CHECK, a path filter STOPS IT REPORTING AT ALL on a
-# pull request it skips, which blocks the merge rather than passing it. This repository develops on
-# `main` and has no branch protection today; a future one needs a different shape, not a wider filter.
-
+# The gate on the hosts GitHub runs: x64 Linux runs `./check.sh` in three parts at once and arm64 macOS in two, arm64 Linux, which
+# has no seed, runs natively the lanes of a compiler that another job cross-built, and x64 Windows runs the lanes of its own target
+# in two parts (`gate check --host-only --part=...`: the runner has no WSL distribution or Mac, and the run names each step it leaves out)
+# (maxon-bin/README.md, "Continuous integration"). Every job's gate.ps1 or gate.sh fetches the seed that scripts/seed-tag pins
+# (scripts/fetch-seed.sh, with the workflow's token) into .bootstrap/ before it builds anything.
 name: ci
 
 on:
   push:
-    branches: [main]
-    paths: &ci-inputs
-      - '**'
-      - '!website/**'
-      - '!docs/**'
-      - '!*.md'
-      - '!**/AGENTS.md'
-      - '!LICENSE-*'
-      - '!todo.md'
-      - '!.claude/**'
-      - '!.agents/**'
-      - '!.vscode/**'
-      - '!.mcp.json'
-      - '!.editorconfig'
-      - '!.gitignore'
-      - '!installer/**'
-      - '!bench/**'
-      - '!tests/README.md'
-      - '!scripts/**'
-      - 'scripts/run-test-corpora.sh'
-      - 'scripts/build-script-programs.sh'
-      - 'scripts/lint-tree.sh'
-      - 'scripts/fetch-seed.sh'
-      - 'scripts/seed-tag'
-      - 'scripts/build-from-seed.sh'
-      - 'scripts/fetch-vendor.sh'
-      - 'scripts/lib/**'
-      - 'scripts/multicore-stress/**'
-      - 'scripts/debugstream-stress/**'
-      - 'scripts/library-cache/**'
-      - 'scripts/targets/**'
-      - 'scripts/unicode/**'
-      - 'scripts/bench_common.py'
-      - 'scripts/test-bench-common.py'
-      - 'scripts/check-ignored-files.py'
-      - 'scripts/allowed-ignored-paths.txt'
-      - 'scripts/check-scale-rows.sh'
-      - 'installer/docker/Dockerfile'
-      - 'installer/homebrew/generate.sh'
-      - '!.github/**'
-      - '.github/workflows/*.yml'
-      - 'README.md'
-      - 'website/public/install.sh'
-      - 'website/public/install.ps1'
-      - 'website/src/pages/index.astro'
-      - 'website/src/content/docs/docs/getting-started/first-program.md'
-      - 'website/src/content/docs/docs/getting-started/introduction.md'
+    branches: [main, "cloud/**"]
+    # The commit that a landing adds its self compile time with changes this one file, which no job reads (gate selftime).
+    paths-ignore: [docs/self-compile-times.md]
   pull_request:
-    paths: *ci-inputs
   workflow_dispatch:
 
-# A pull request cancels its own older runs. `main` batches: a running run always finishes, and a push
-# replaces only the pending one, so each run covers every commit since the last and names them in its
-# summary. Overlapping runs would split GitHub Free's five macOS slots and all finish later.
+# `main` batches, as the maxon repository's CI does: a run that has started always finishes, and a push replaces only the run
+# that is waiting, so each run covers every commit since the last one and names them in its summary. A run for each commit
+# would split the few macOS runners GitHub gives and all would finish later. On any other branch a newer push replaces the
+# run of an older one, running or not.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
+# fetch-seed.sh downloads the pinned seed-* pre-release with gh.
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  targets:
+  # The x64 Linux gate is three jobs that run at once, each a part of it (gate/suites, partFlag; a test holds that each part has a job
+  # here): the whole of it took 26 to 30 minutes in one job. The generators and the suites of the host's own target are `main`.
+  linux-x64:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      native: ${{ steps.matrix.outputs.native }}
-      shards: ${{ steps.matrix.outputs.shards }}
-      cross-shards: ${{ steps.matrix.outputs.cross-shards }}
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
+      - name: Gate, the part main
+        run: ./check.sh --part=main
+
+  # The fuzz steps.
+  linux-x64-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gate, the part fuzz
+        run: ./check.sh --part=fuzz
+
+  # The compiles of the corpus and of the compiler's own tests for the targets that x64 Linux does not run.
+  linux-x64-cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gate, the part cross
+        run: ./check.sh --part=cross
+
+  # The compiler for the arm64 job, which has no seed: the seed builds the compiler of this commit (what `gate check` does first),
+  # and that compiler builds itself for arm64 Linux. The arm64 job runs it, and finds runtime/ and stdlib/ in its own checkout, as
+  # the compiler finds them by walking up from its executable. It does not wait for the gate: the workflow fails if the gate does.
+  arm64-compiler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the compiler from the seed
+        run: ./gate.sh compiler
+      - name: Cross-build the compiler for arm64 Linux
+        env:
+          MAXON_RUN_CACHE_ROOT: "off"
+        run: ./maxon-bin/.maxon/maxon build --hash-env maxon-bin --target=arm64-linux --output=bin/maxon-arm64-linux
+      - uses: actions/upload-artifact@v4
         with:
-          sparse-checkout: |
-            maxon-bin/targets.tsv
-            scripts/lib/host-binaries.sh
-            scripts/targets/matrix.sh
-          sparse-checkout-cone-mode: false
+          name: maxon-arm64-linux
+          path: bin/maxon-arm64-linux
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Read the native targets from the table
-        id: matrix
+  linux-arm64:
+    needs: arm64-compiler
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: maxon-arm64-linux
+          path: bin
+      # An artifact keeps no file mode.
+      - name: Make the compiler executable
+        run: chmod +x bin/maxon-arm64-linux
+      # Whether the runner's processor has the SHA-512 instructions (HWCAP_SHA512), which decides whether the library's SHA-384 and
+      # SHA-512 take the hardware path (runtime/sha512.maxon) or the software one here.
+      - name: SHA-512 instructions
+        run: grep -o -m1 -w sha512 /proc/cpuinfo || echo "no sha512"
+      # The compiler's own suites, the debug info (with the fault line of an arm64-linux program), the spec tests, and the corpus and the behaviours reruns for arm64-linux run natively (gate/suites, armLinuxLanes); no gate lane uses an emulator. The compiler of the suites builds gate/, as this host has no seed.
+      - name: Lanes
+        run: ./gate.sh suites bin/maxon-arm64-linux
+
+  # The arm64 macOS gate is two jobs that run at once (it took 28 to 29 minutes in one, against its timeout of 30): the part main
+  # with the fuzz steps, and the part cross.
+  macos-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # macOS gives a process the task of another (task_for_pid, which a spec test that samples its child asks for) only where
+      # developer mode lets the developer tools debug: the runner re-signs such a program with get-task-allow, and the machine
+      # must allow it, as maxon's lane does.
+      - name: Authorize the developer tools
         run: |
-          echo "native=$(./scripts/targets/matrix.sh json native)" >> "$GITHUB_OUTPUT"
-          echo "shards=$(./scripts/targets/matrix.sh json --count shard=suite-shards native)" >> "$GITHUB_OUTPUT"
-          echo "cross-shards=$(./scripts/targets/matrix.sh json --count shard=suite-shards native roles=cross-suite)" >> "$GITHUB_OUTPUT"
+          sudo /usr/sbin/DevToolsSecurity -enable
+          /usr/sbin/DevToolsSecurity -status
+      - name: Gate, the parts main and fuzz
+        run: ./check.sh --part=main,fuzz
 
-      - name: Name the commits this run covers
-        if: github.event_name == 'push'
+  macos-arm64-cross:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # macOS gives a process the task of another (task_for_pid, which a spec test that samples its child asks for) only where
+      # developer mode lets the developer tools debug: the runner re-signs such a program with get-task-allow, and the machine
+      # must allow it, as maxon's lane does.
+      - name: Authorize the developer tools
+        run: |
+          sudo /usr/sbin/DevToolsSecurity -enable
+          /usr/sbin/DevToolsSecurity -status
+      - name: Gate, the part cross
+        run: ./check.sh --part=cross
+
+  # The x64 Windows gate is two jobs that run at once (it took 33 to 35 minutes in one): the part main with the fuzz steps, which
+  # also holds the proof that the compiler reproduces itself, and the part cross. Each has the runner's settings below.
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      # The runner's git converts line endings (its system config has core.autocrlf=true), and the repository's files are as committed:
+      # a layout check rejects a carriage return. Its long paths are already on (LongPathsEnabled), and git is asked for them too.
+      - name: Git settings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      # The runner has no WSL or Mac, so the gate runs only the lanes of x64 Windows, names each step it leaves out and
+      # still compiles for the other targets (gate/suites, ownLanes).
+      - name: Gate, the parts main and fuzz
+        run: .\check.ps1 --host-only --part=main,fuzz
+
+  windows-x64-cross:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Git settings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      # The compiles for x64-linux, arm64-linux and arm64-macos.
+      - name: Gate, the part cross
+        run: .\check.ps1 --host-only --part=cross
+
+  # One issue stands for a red main, so that a run of failures notifies once when main breaks and once when it is green again: a
+  # red run opens the issue when none is open and a green one closes it. Runs of main go one after another (the concurrency
+  # group above) and a run covers every commit since the last, which its summary and the issue it opens name. A run that
+  # was replaced while it waited ran no job, this one included, and one whose job GitHub cancelled says nothing about main.
+  main-status:
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [linux-x64, linux-x64-fuzz, linux-x64-cross, arm64-compiler, linux-arm64, macos-arm64, macos-arm64-cross, windows-x64, windows-x64-cross]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open or close the issue of a red main
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RED: ${{ contains(needs.*.result, 'failure') }}
+          CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$GITHUB_REF_NAME&event=push&status=completed&per_page=50" \
-            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.conclusion == \"success\" or .conclusion == \"failure\"))][0].head_sha // empty")
-
+          title="CI is red on main"
+          base=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=50" \
+            --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }} and (.conclusion == \"success\" or .conclusion == \"failure\"))][0].head_sha // empty")
+          covered="- \`${{ github.sha }}\`"
+          if [ -n "$base" ] && [ "$base" != "${{ github.sha }}" ]; then
+            covered=$(gh api "repos/$GH_REPO/compare/$base...${{ github.sha }}" \
+              --jq '.commits | reverse | .[] | "- `\(.sha[0:10])` \(.commit.message | split("\n")[0])"')
+          fi
           {
             echo "## Commits this run covers"
             echo
-
-            if [ -z "$base" ]; then
-              echo "No earlier completed run on \`$GITHUB_REF_NAME\` to measure from; this run tests \`$GITHUB_SHA\`."
-              exit 0
-            fi
-
-            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" --jq .status)
-
-            case "$status" in
-              ahead|diverged)
-                echo "Since the last completed run (\`${base:0:10}\`):"
-                echo
-                gh api "repos/$GITHUB_REPOSITORY/compare/$base...$GITHUB_SHA" \
-                  --jq '.commits | reverse | .[] | "- `\(.sha[0:10])` \(.commit.message | split("\n")[0])"'
-                ;;
-              identical|behind)
-                echo "A re-run: \`${GITHUB_SHA:0:10}\` is not ahead of the last completed run (\`${base:0:10}\`), so it covers that commit alone."
-                ;;
-              *)
-                echo "::error::the compare API answered an unknown status '$status'"
-                exit 1
-                ;;
-            esac
+            echo "$covered"
           } >> "$GITHUB_STEP_SUMMARY"
-
-  build:
-    needs: targets
-    strategy: &lanes
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.native) }}
-    runs-on: ${{ matrix.runner }}
-    defaults: &bash-steps
-      run:
-        shell: bash
-    outputs:
-      seeded: ${{ steps.seed.outputs.seeded }}
-    steps:
-      - &long-paths
-        name: Let git check out paths past 260 characters
-        if: runner.os == 'Windows'
-        run: git config --system core.longpaths true
-      - &checkout
-        uses: actions/checkout@v5
-
-      # The seed is the binary alone; `scripts/fetch-seed.sh` says why and is the one place that fetches it.
-      - name: Seed from the pinned seed release
-        id: seed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          allow_none=""; [ "${{ github.repository }}" = "maxon-lang/maxon" ] || allow_none="--allow-none"
-          ./scripts/fetch-seed.sh ${{ matrix.target }} $allow_none
-          . scripts/lib/host-binaries.sh
-          if [ -x "$(maxon_downloaded_path)" ]; then
-            echo "seeded=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::the pinned seed release is not published in this repository — CI is inert"
-            echo "seeded=no" >> "$GITHUB_OUTPUT"
+          if [ "$RED" != true ] && [ "$CANCELLED" = true ]; then
+            echo "A job was cancelled: the run says nothing about main."
+            exit 0
           fi
+          newer=$(gh run list --workflow ci.yml --branch main --event push --status completed --limit 50 \
+            --json number --jq "[.[] | select(.number > ${{ github.run_number }})] | length")
+          if [ "$newer" != 0 ]; then
+            echo "A newer run of main has finished: it decides the issue."
+            exit 0
+          fi
+          # The search behind --author finds no issue of the Actions bot, so the author is matched here.
+          issue=$(gh issue list --state open --limit 100 --json number,title,author \
+            --jq "[.[] | select(.title == \"$title\" and .author.is_bot)] | sort_by(.number)[0].number // empty")
+          if [ "$RED" = true ] && [ -z "$issue" ]; then
+            gh issue create --title "$title" --body "The run at ${{ github.sha }} failed: $RUN_URL
 
-      # The seed builds `C1` and `C1` builds `C2`: one build would run the suite on the seed's runtime.
-      - name: Build
-        if: steps.seed.outputs.seeded == 'yes'
-        run: ./scripts/build-from-seed.sh
+          It covers these commits, newest first:
 
-      # A tar keeps the executable bit the artifact store drops. It goes through a pipe because GNU tar
-      # reads the `D:` of a Windows path given to `-f` as a remote host.
-      - name: Pack the compiler
-        if: steps.seed.outputs.seeded == 'yes'
-        run: tar -cf - maxon-bin/.maxon > "$RUNNER_TEMP/compiler.tar"
-
-      - name: Upload the compiler
-        if: steps.seed.outputs.seeded == 'yes'
-        uses: actions/upload-artifact@v6
-        with:
-          name: compiler-${{ matrix.target }}
-          path: ${{ runner.temp }}/compiler.tar
-          retention-days: 1
-          if-no-files-found: error
-
-  # Without the `if`, one lane's failed build would skip every lane's tests, and a skipped job is not
-  # a red one. A lane whose build failed fails at its own download instead.
-  corpora:
-    needs: [targets, build]
-    if: ${{ !cancelled() && needs.targets.result == 'success' }}
-    strategy: *lanes
-    runs-on: ${{ matrix.runner }}
-    defaults: *bash-steps
-    steps:
-      - *long-paths
-      - *checkout
-
-      # A role is matched with a comma on each side, so a role named inside another cannot select a lane.
-      - name: Runner CPU
-        if: contains(format(',{0},', matrix.roles), ',cpu-probe,')
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          try {
-            (Get-CimInstance Win32_Processor | Select-Object -First 1 Name, NumberOfLogicalProcessors, Description | Format-List | Out-String).Trim()
-            $signature = @(
-              '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint feature);',
-              '[DllImport("kernel32.dll")] public static extern ulong GetEnabledXStateFeatures();',
-              '[DllImport("kernel32.dll", SetLastError = true)] public static extern bool InitializeContext(IntPtr buffer, uint flags, out IntPtr context, ref uint length);',
-              '[DllImport("kernel32.dll")] public static extern bool IsUserCetAvailableInEnvironment(uint environment);'
-            ) -join [Environment]::NewLine
-            $native = Add-Type -MemberDefinition $signature -Name CpuProbe -Namespace Runner -PassThru
-            $features = $native::GetEnabledXStateFeatures()
-            "enabled xstate features: 0x{0:x}" -f $features
-            "AVX2={0} AVX512F={1} XSAVE={2}" -f $native::IsProcessorFeaturePresent(40), $native::IsProcessorFeaturePresent(41), $native::IsProcessorFeaturePresent(17)
-            "AVX512 state (opmask/ZMM_Hi256/Hi16_ZMM)={0} AMX tile state (bits 17/18)={1} CET user/supervisor state (bits 11/12)={2}" -f
-              ((($features -shr 5) -band 7) -eq 7), ((($features -shr 17) -band 3) -eq 3), ((($features -shr 11) -band 3) -ne 0)
-            try { "user shadow stack available={0}" -f $native::IsUserCetAvailableInEnvironment(0) } catch { "user shadow stack probe unavailable: $_" }
-            $length = [uint32]0
-            $context = [IntPtr]::Zero
-            [void]$native::InitializeContext([IntPtr]::Zero, 0x10004B, [ref]$context, [ref]$length)
-            "CONTEXT with XSTATE size={0} bytes" -f $length
-          } catch {
-            "CPU probe failed: $_"
-          }
-          exit 0
-
-      - name: Library cache codecs
-        if: contains(format(',{0},', matrix.roles), ',codecs,')
-        run: python3 scripts/library-cache/generate-codecs.py --check
-
-      - name: Unicode category tables
-        if: contains(format(',{0},', matrix.roles), ',codecs,')
-        run: python3 scripts/unicode/generate_unicode_category.py --check
-
-      - name: Bench harness ref-compiler cache
-        if: contains(format(',{0},', matrix.roles), ',codecs,')
-        run: python3 scripts/test-bench-common.py
-
-      - &download-compiler
-        name: Download the compiler
-        if: needs.build.outputs.seeded == 'yes'
-        uses: actions/download-artifact@v7
-        with:
-          name: compiler-${{ matrix.target }}
-          path: ${{ runner.temp }}/compiler
-
-      - &unpack-compiler
-        name: Unpack the compiler
-        id: seed
-        if: needs.build.outputs.seeded == 'yes'
-        run: |
-          set -euo pipefail
-          tar -xmf - < "$RUNNER_TEMP/compiler/compiler.tar"
-          ./maxon-bin/.maxon/maxon version
-          echo "seeded=yes" >> "$GITHUB_OUTPUT"
-
-      # Samples memory and the largest processes for the rest of the job into the log "Resource evidence"
-      # prints: a step killed by its timeout or by the OOM killer leaves no such record in its own log.
-      - &sampler
-        name: Start the resource sampler
-        if: steps.seed.outputs.seeded == 'yes' && runner.os != 'Windows'
-        run: |
-          ranked_processes() {
-            ps -eo pid,ppid,pgid,stat,rss,etime,args | cut -c1-240 | { IFS= read -r header; echo "$header"; sort -k5,5nr | head -n 25; }
-          }
-
-          sample() {
-            echo "@ $(date -u +%FT%TZ)"
-
-            case "$RUNNER_OS" in
-              Linux)
-                free -m
-                ranked_processes
-                ;;
-              macOS)
-                vm_stat
-                sysctl vm.swapusage
-                ranked_processes
-                ;;
-              *)
-                echo "no sampler for $RUNNER_OS"
-                ;;
-            esac
-          }
-
-          log="$RUNNER_TEMP/resource-samples.log"
-          (
-            set +e +o pipefail
-            while true; do
-              sample
-              sleep 5
-            done
-          ) > "$log" 2>&1 < /dev/null &
-          disown
-          echo "sampling every 5 s into $log"
-
-      # Detached through `Start-Process`: a Git Bash background job holds the step's stdout pipe open, and
-      # the runner waits for that pipe's EOF, so the step would never end.
-      - &sampler-windows
-        name: Start the resource sampler (Windows)
-        if: steps.seed.outputs.seeded == 'yes' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $script = Join-Path $env:RUNNER_TEMP 'resource-sampler.ps1'
-          $log = Join-Path $env:RUNNER_TEMP 'resource-samples.log'
-
-          Set-Content -Path $script -Encoding utf8 -Value '
-          param([string]$Log)
-          $ErrorActionPreference = "SilentlyContinue"
-          $sample = 0
-          while ($true) {
-            try {
-              $os = Get-CimInstance Win32_OperatingSystem
-              $lines = @("@ " + (Get-Date).ToUniversalTime().ToString("o"))
-              $lines += "free={0}MB total={1}MB" -f [int]($os.FreePhysicalMemory / 1024), [int]($os.TotalVisibleMemorySize / 1024)
-              $lines += Get-Process | Sort-Object WS -Descending | Select-Object -First 25 Id, @{n="RssMB";e={[int]($_.WS / 1MB)}}, StartTime, ProcessName | Format-Table -AutoSize | Out-String -Width 400
-              if ($sample % 4 -eq 0) {
-                $lines += Get-CimInstance Win32_Process | Sort-Object WorkingSetSize -Descending | Select-Object -First 25 ProcessId, ParentProcessId, CommandLine | Format-Table -AutoSize | Out-String -Width 400
-              }
-              $lines | Out-File -FilePath $Log -Append -Encoding utf8
-            } catch {
-              "sample failed: $_" | Out-File -FilePath $Log -Append -Encoding utf8
-            }
-            $sample++
-            Start-Sleep -Seconds 15
-          }
-          '
-
-          $sampler = Start-Process -FilePath pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-File', "`"$script`"", "`"$log`""
-          "sampling every 15 s into $log (pid $($sampler.Id))"
-
-      # `specs/tls-interop.md` handshakes with a live `openssl`; the script names the one this lane uses
-      # (macOS ships LibreSSL, so it installs Homebrew's) and fails the lane when it is too old.
-      - &openssl
-        name: OpenSSL for the TLS interop cases
-        if: steps.seed.outputs.seeded == 'yes'
-        run: |
-          set -euo pipefail
-          openssl="$(./scripts/openssl-for-interop.sh)"
-          echo "MAXON_OPENSSL=$openssl" >> "$GITHUB_ENV"
-
-      # Steps run cheapest first, and a failed step skips every later one: a slow step added ahead of a
-      # job's checks makes each red behind it wait for that step.
-
-      # `tests/specHarness` runs a spec batch under the wasm target, and `tests/cli` builds it from this
-      # checkout: wrapping the core module into a component needs `vendor/wasm-tools` (E6005 without it),
-      # and the cross-target suite runs its programs under `vendor/wasmtime`. `vendor/` is gitignored,
-      # so nothing else stages it. The cache key is the script, which pins every version and SHA-256, so
-      # a hit restores exactly what the script would fetch and its stamps make the fetch a no-op.
-      - &vendorcache
-        name: Restore vendor
-        if: steps.seed.outputs.seeded == 'yes'
-        uses: actions/cache@v4
-        with:
-          path: |
-            vendor/wasmtime
-            vendor/wasm-tools
-          key: vendor-${{ matrix.target }}-${{ hashFiles('scripts/fetch-vendor.sh') }}
-
-      - &vendor
-        name: Stage vendor
-        if: steps.seed.outputs.seeded == 'yes'
-        run: ./scripts/fetch-vendor.sh ${{ matrix.target }}
-
-      - name: Targets table is generated and agrees with the compiler
-        if: steps.seed.outputs.seeded == 'yes' && contains(format(',{0},', matrix.roles), ',targets-gate,')
-        run: ./scripts/targets/generate.sh --check
-
-      # Every row a commit of the push or pull request adds to `docs/optimization-log.md` is the last row of
-      # its table and carries that commit's tree digest. The checkout is one commit deep, so the step fetches
-      # the history back to the range's base itself; with no base (a new branch, a manual run, a base the
-      # remote no longer has) it checks the head commit alone, or nothing when that commit has no parent.
-      # The log is not among this workflow's inputs, so a push that changes only it runs `scale-rows.yml`
-      # alone, which checks the history half of every push to `main`.
-      - name: Scale-ladder rows
-        if: steps.seed.outputs.seeded == 'yes' && runner.os == 'Linux' && contains(format(',{0},', matrix.roles), ',codecs,')
-        env:
-          RANGE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          RANGE_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          . scripts/lib/fetch-range.sh
-          fetch_range "$RANGE_BASE" "$RANGE_HEAD"
-          bash scripts/check-scale-rows.sh --range "$RangeBase..$RANGE_HEAD" --compiler ./maxon-bin/.maxon/maxon
-
-      # A step with a timeout: a compile that hangs would otherwise run to the job's six-hour
-      # default and end cancelled, not failed.
-      - name: Multicore stress programs compile
-        if: steps.seed.outputs.seeded == 'yes'
-        timeout-minutes: 10
-        run: bash scripts/multicore-stress/compile-all.sh
-
-      - name: Every script program builds
-        if: steps.seed.outputs.seeded == 'yes'
-        run: bash scripts/build-script-programs.sh
-
-      - name: Every first-party program lints clean
-        if: steps.seed.outputs.seeded == 'yes'
-        timeout-minutes: 20
-        run: bash scripts/lint-tree.sh
-
-      - name: Every stdlib function compiles for every target
-        if: steps.seed.outputs.seeded == 'yes'
-        run: ./maxon-bin/.maxon/maxon check-stdlib
-
-      # The emitted-code cases, in their own directory: every case pins the Target IR its program compiles
-      # to on this lane, and a pin the compiler no longer renders fails its case.
-      - name: IR suite
-        if: steps.seed.outputs.seeded == 'yes'
-        run: ./maxon-bin/.maxon/maxon spec-test ir-specs
-
-      # Tags exist only in a `--debugstream` compiler. This builds one and fails when an allocation
-      # report names no real tag.
-      - name: Allocation reports name tags on a traced compiler
-        if: steps.seed.outputs.seeded == 'yes'
-        timeout-minutes: 20
-        run: bash scripts/debugstream-stress/tag-reports.sh
-
-      # A lane's `TargetIr` pins are minted on that lane's own host and compared against a COMPILE,
-      # so a lane this runner cannot run is still compiled and compared (reported NOTRUN, which is
-      # not a pass). Running every lane from a second and third host checks that a cross-compile's
-      # output does not depend on the host that compiled it, and catches a pin another lane's change
-      # left stale. Linux only: the harness runs a Linux target under WSL or OrbStack and refuses
-      # without them, while a Linux host runs no foreign lane and only compiles and compares.
-      - name: IR suite, the other native lanes
-        if: steps.seed.outputs.seeded == 'yes' && runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          targets="$(./scripts/targets/matrix.sh list target native)"
-          failed=0
-
-          for target in $targets; do
-            if [ "$target" = "${{ matrix.target }}" ]; then
-              continue
-            fi
-
-            ./maxon-bin/.maxon/maxon spec-test ir-specs --target="$target" || failed=1
-          done
-
-          exit "$failed"
-
-      - name: Test corpora
-        if: steps.seed.outputs.seeded == 'yes'
-        timeout-minutes: 240
-        run: bash scripts/run-test-corpora.sh corpora
-
-      # `runTest.ts` serves the suite from `maxon-bin/.maxon/`, the compiler unpacked above. Both steps
-      # run after a corpora failure, so one red step cannot hide the other's result.
-      - name: Node for the VS Code extension suite
-        if: ${{ !cancelled() && steps.seed.outputs.seeded == 'yes' && contains(format(',{0},', matrix.roles), ',vscode-suite,') }}
-        uses: actions/setup-node@v5
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: vscode-extension/package-lock.json
-
-      - name: VS Code extension suite
-        if: ${{ !cancelled() && steps.seed.outputs.seeded == 'yes' && contains(format(',{0},', matrix.roles), ',vscode-suite,') }}
-        working-directory: vscode-extension
-        run: |
-          set -euo pipefail
-          npm ci
-
-          case "$RUNNER_OS" in
-            Linux)
-              xvfb-run -a npm test
-              ;;
-            Windows)
-              npm test
-              ;;
-            *)
-              echo "::error::no VS Code extension suite launcher for $RUNNER_OS"
-              exit 1
-              ;;
-          esac
-
-      - &leftovers
-        name: No file left behind
-        if: steps.seed.outputs.seeded == 'yes'
-        run: |
-          set -euo pipefail
-          python=python3
-          [ "$RUNNER_OS" != "Windows" ] || python=python
-          "$python" scripts/check-ignored-files.py
-
-      - &evidence
-        name: Resource evidence
-        if: failure() && steps.seed.outputs.seeded == 'yes'
-        run: |
-          tail -n 400 "$RUNNER_TEMP/resource-samples.log" || true
-
-          case "$RUNNER_OS" in
-            Linux)
-              # `-n`: sudo fails at once rather than waiting for a password.
-              { sudo -n dmesg -T || dmesg -T; } 2>&1 | grep -i -E 'out of memory|oom|killed process' | tail -n 40 || true
-              ps -eo pid,ppid,pgid,stat,rss,etime,args --forest | cut -c1-240 || true
-              ;;
-            macOS)
-              ps -axo pid,ppid,pgid,stat,rss,etime,args | cut -c1-240 | sort -k2,2n || true
-              ;;
-            Windows)
-              echo "the process table is the last sample above"
-              ;;
-            *)
-              echo "no process listing for $RUNNER_OS"
-              ;;
-          esac
-
-      - &upload-samples
-        name: Upload the resource samples
-        if: failure() && steps.seed.outputs.seeded == 'yes'
-        uses: actions/upload-artifact@v6
-        with:
-          name: resource-samples-${{ github.job }}-${{ matrix.target }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
-          path: ${{ runner.temp }}/resource-samples.log
-          if-no-files-found: ignore
-
-  tools:
-    needs: [targets, build]
-    if: ${{ !cancelled() && needs.targets.result == 'success' }}
-    strategy: *lanes
-    runs-on: ${{ matrix.runner }}
-    defaults: *bash-steps
-    steps:
-      - *long-paths
-      - *checkout
-      - *download-compiler
-      - *unpack-compiler
-      - *sampler
-      - *sampler-windows
-      - *openssl
-      - *vendorcache
-      - *vendor
-
-      # ⛔ **THE macOS LANE DEBUGS THROUGH APPLE'S `debugserver`, WHICH IS AUTHORIZED PER MACHINE AND NOT PER
-      # PROCESS.** Without developer mode enabled every debug case on that lane is refused for want of
-      # authorization, and the Xcode command line tools are where the stub itself comes from.
-      - name: Authorize the debug stub
-        if: steps.seed.outputs.seeded == 'yes' && matrix.debugger == 'yes' && runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          xcode-select --print-path
-          sudo /usr/sbin/DevToolsSecurity -enable
-          /usr/sbin/DevToolsSecurity -status
-
-      - name: Test corpora
-        if: steps.seed.outputs.seeded == 'yes'
-        timeout-minutes: 240
-        run: bash scripts/run-test-corpora.sh tools
-
-      - *leftovers
-
-      - name: Processes the test corpora left running
-        if: always() && steps.seed.outputs.seeded == 'yes' && matrix.debugger == 'yes'
-        run: |
-          case "$RUNNER_OS" in
-            Windows)
-              powershell -NoProfile -Command 'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*maxon*" -or $_.CommandLine -like "*$env:GITHUB_WORKSPACE*" -or $_.Name -match "debugserver|gdbserver|lldb" } | Select-Object ProcessId, ParentProcessId, CreationDate, CommandLine | Format-Table -AutoSize | Out-String -Width 400' || true
-              ;;
-            Linux | macOS)
-              ps -axo pid,ppid,pgid,stat,rss,etime,args | cut -c1-240 | grep -E "maxon|$GITHUB_WORKSPACE|debugserver|gdbserver|lldb" | grep -v grep || true
-              ;;
-            *)
-              echo "no process listing for $RUNNER_OS"
-              ;;
-          esac
-
-      - *evidence
-      - *upload-samples
-
-  suite:
-    needs: [targets, build]
-    if: ${{ !cancelled() && needs.targets.result == 'success' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.shards) }}
-    runs-on: ${{ matrix.runner }}
-    defaults: *bash-steps
-    steps:
-      - *long-paths
-      - *checkout
-      - *download-compiler
-      - *unpack-compiler
-      - *sampler
-      - *sampler-windows
-      - *openssl
-      - *vendorcache
-      - *vendor
-
-      - name: Suite
-        if: steps.seed.outputs.seeded == 'yes'
-        run: ./maxon-bin/.maxon/maxon spec-test --shard="${{ matrix.shard }}/${{ matrix.suite-shards }}"
-
-      - *leftovers
-
-      - *evidence
-      - *upload-samples
-
-  # One lane: its programs run under `vendor/wasmtime`, which `Stage vendor` stages, rather than on
-  # the runner's OS, so no lane's host changes what they run on.
-  cross-suite:
-    needs: [targets, build]
-    if: ${{ !cancelled() && needs.targets.result == 'success' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.cross-shards) }}
-    runs-on: ${{ matrix.runner }}
-    defaults: *bash-steps
-    steps:
-      - *long-paths
-      - *checkout
-      - *download-compiler
-      - *unpack-compiler
-      - *sampler
-      - *sampler-windows
-      - *openssl
-      - *vendorcache
-      - *vendor
-
-      - name: Cross-target suites
-        if: steps.seed.outputs.seeded == 'yes'
-        run: |
-          set -euo pipefail
-          targets="$(./scripts/targets/matrix.sh list target cross)"
-          for target in $targets; do
-            ./maxon-bin/.maxon/maxon spec-test --target="$target" --shard="${{ matrix.shard }}/${{ matrix.suite-shards }}"
-          done
-
-      - *leftovers
-
-      - *evidence
-      - *upload-samples
+          $covered"
+          elif [ "$RED" != true ] && [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "Green again at ${{ github.sha }}: $RUN_URL"
+          fi

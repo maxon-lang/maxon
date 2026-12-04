@@ -16,12 +16,13 @@ declaration, and gets no generated `clone()`. The standard library's `Promise` i
 ## Tests
 
 <!-- test: unique-let-moves -->
+<!-- positions: moved -->
 `let second = first` moves the unique ticket, so the read of `first` that follows is a use of a moved value.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var serial as Serial
 
 	static function create(serial Serial) returns Self
@@ -43,12 +44,14 @@ error E3102: <fragment>:16:14: use of moved value 'first': its ownership moved t
 ```
 
 <!-- test: unique-clone-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A copy of a unique value would be a second owner, so `clone()` is refused.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var serial as Serial
 
 	static function create(serial Serial) returns Self
@@ -68,12 +71,14 @@ error E3214: <fragment>:14:13: 'Ticket' is unique and cannot be cloned
 ```
 
 <!-- test: holder-of-unique-is-unique -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Wallet` declares nothing, but its field holds a unique `Ticket`, so `Wallet` is unique and has no `clone()`.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var serial as Serial
 
 	static function create(serial Serial) returns Self
@@ -106,12 +111,14 @@ error E3214: <fragment>:26:13: 'Wallet' is unique (its field 'ticket' holds a un
 
 
 <!-- test: a-unique-union-kept-by-a-call-while-its-match-binding-is-read-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The `filled` arm lends `slot` to its `token` binding, so handing `slot` to `keep`, which keeps it, is refused whatever the call reads of `token`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -129,18 +136,15 @@ typealias SlotArray = Array with Slot
 function keep(slot Slot, k Tally) returns Tally
 	let kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return k
 end 'keep'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1), n: 2)
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token, n) then print("{keep(slot, k: token.n)} {n}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -149,12 +153,14 @@ error E3214: <fragment>:31:33: cannot pass 'slot' to parameter 'slot' of 'keep':
 ```
 
 <!-- test: a-match-binding-read-after-its-subject-is-moved-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The `filled` arm lends `slot` to its `token` binding, so handing `slot` to `keep`, which keeps it, is refused whatever the call reads of the payload binding `n`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -172,18 +178,15 @@ typealias SlotArray = Array with Slot
 function keep(slot Slot) returns Tally
 	let kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1), n: 2)
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token, n) then print("{keep(slot)} {n} {token.n}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -192,12 +195,13 @@ error E3214: <fragment>:31:33: cannot pass 'slot' to parameter 'slot' of 'keep':
 ```
 
 <!-- test: a-unique-local-kept-by-a-call-is-refused-when-read-afterwards -->
+<!-- positions: moved -->
 `keep` stores its argument, which moves `ticket`, so reading it afterwards is a use of a moved value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -207,10 +211,9 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
@@ -218,7 +221,6 @@ function main() returns ExitCode
 	let ticket = Token.create(1)
 	let moved = keep(ticket)
 	print("{moved} {ticket.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -227,12 +229,13 @@ error E3102: <fragment>:24:18: use of moved value 'ticket': its ownership moved 
 ```
 
 <!-- test: a-unique-parameter-kept-by-a-call-is-refused-when-read-afterwards -->
+<!-- positions: moved -->
 A parameter is moved by a keeping call like any other name.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -242,23 +245,20 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
-function forward(token Token) returns Tally
+function forward(consumes token Token) returns Tally
 	let moved = keep(token)
-
-	return moved + token.n
+	return try moved + token.n otherwise panic("out of range")
 end 'forward'
 
 function main() returns ExitCode
 	let ticket = Token.create(1)
 	print("{forward(ticket)}\n")
-
 	return 0
 end 'main'
 ```
@@ -267,12 +267,14 @@ error E3102: <fragment>:24:17: use of moved value 'token': its ownership moved t
 ```
 
 <!-- test: a-unique-parameter-pushed-twice-is-refused -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- positions: moved -->
 A parameter the function itself keeps is moved by the first `push`, so the second reads a moved value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -290,7 +292,6 @@ end 'keepTwice'
 function main() returns ExitCode
 	let shelf = TokenArray.create(0)
 	keepTwice(Token.create(1), shelf: shelf)
-
 	return 0
 end 'main'
 ```
@@ -299,12 +300,13 @@ error E3102: <fragment>:16:13: use of moved value 'token': its ownership moved t
 ```
 
 <!-- test: a-unique-parameter-bound-to-a-second-name-twice-is-refused -->
+<!-- positions: moved -->
 `let first = token` moves a unique parameter exactly as it moves a local, so `let second = token` reads a moved value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -312,17 +314,15 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-function rebind(token Token) returns Tally
+function rebind(consumes token Token) returns Tally
 	let first = token
 	let second = token
-
 	return 1
 end 'rebind'
 
 function main() returns ExitCode
 	let total = rebind(Token.create(1))
 	print("{total}\n")
-
 	return 0
 end 'main'
 ```
@@ -336,7 +336,7 @@ error E3102: <fragment>:14:15: use of moved value 'token': its ownership moved t
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -344,14 +344,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function rebind(a Tk)
+function rebind(consumes a Tk)
 	let b = a
 	print("{b.n}\n")
 end 'rebind'
 
 function main() returns ExitCode
 	rebind(Tk.create(7))
-
 	return 0
 end 'main'
 ```
@@ -368,7 +367,7 @@ The new name of a rebound unique parameter can be handed on, which moves it once
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -378,16 +377,15 @@ end 'Tk'
 
 typealias TkArray = Array with Tk
 
-function rebind(a Tk, shelf TkArray)
+function rebind(consumes a Tk, mutates shelf TkArray)
 	let b = a
 	shelf.push(b)
 end 'rebind'
 
 function main() returns ExitCode
-	let shelf = TkArray.create(0)
+	var shelf = TkArray.create(0)
 	rebind(Tk.create(7), shelf: shelf)
 	print("{shelf.count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -399,12 +397,13 @@ end 'main'
 ```
 
 <!-- test: a-lent-unique-parameter-read-after-its-rebind-is-refused -->
+<!-- positions: moved -->
 The new name is live, and the parameter it was taken from is not.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -412,14 +411,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function rebind(a Tk)
+function rebind(consumes a Tk)
 	let b = a
 	print("{b.n} {a.n}\n")
 end 'rebind'
 
 function main() returns ExitCode
 	rebind(Tk.create(7))
-
 	return 0
 end 'main'
 ```
@@ -433,7 +431,7 @@ Each rebind hands the value on, so the last name is the live one.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -441,7 +439,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function rebind(a Tk)
+function rebind(consumes a Tk)
 	let b = a
 	let c = b
 	print("{c.n}\n")
@@ -449,7 +447,6 @@ end 'rebind'
 
 function main() returns ExitCode
 	rebind(Tk.create(7))
-
 	return 0
 end 'main'
 ```
@@ -466,7 +463,7 @@ Handing a unique parameter to a `mutable` parameter lends it for the call, so th
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -483,7 +480,7 @@ enum Fault implements Error
 end 'Fault'
 
 interface Handler
-	function handle(token mutable Token) throws Fault
+	function handle(mutates token Token) throws Fault
 end 'Handler'
 
 type Quiet implements Handler
@@ -491,30 +488,28 @@ type Quiet implements Handler
 		return Self{}
 	end 'create'
 
-	function handle(token mutable Token) throws Fault
+	function handle(mutates token Token) throws Fault
 		print("{token.peek()}\n")
 	end 'handle'
 end 'Quiet'
 
 function report(token Token, fault Fault) returns Tally
 	print("{fault.name}\n")
-
 	return token.peek()
 end 'report'
 
-function dispatch(token Token, handler Handler) returns Tally
+function dispatch(mutates token Token, handler Handler) returns Tally
 	try handler.handle(token) otherwise (fault) 'threw'
 		return report(token, fault: fault)
 	end 'threw'
-
 	return token.peek()
 end 'dispatch'
 
 function main() returns ExitCode
 	let quiet = Quiet.create()
-	let total = dispatch(Token.create(3), handler: quiet)
+	var token = Token.create(3)
+	let total = dispatch(token, handler: quiet)
 	print("{total}\n")
-
 	return 0
 end 'main'
 ```
@@ -524,12 +519,13 @@ end 'main'
 ```
 
 <!-- test: a-unique-local-kept-by-a-call-in-a-loop-is-refused-on-the-next-lap -->
+<!-- positions: moved -->
 The second lap hands `ticket` over again after the first lap moved it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -539,23 +535,20 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
 	let ticket = Token.create(1)
 	var lap = 0 as Tally
-
 	while lap < 2 'laps'
 		let moved = keep(ticket)
 		print("{moved}\n")
 		lap = lap + 1
 	end 'laps'
-
 	return 0
 end 'main'
 ```
@@ -569,7 +562,7 @@ A `let` unique handed to a keeping parameter moves into the call, and nothing re
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -579,10 +572,9 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
@@ -590,7 +582,6 @@ function main() returns ExitCode
 	let ticket = Token.create(1)
 	let moved = keep(ticket)
 	print("{moved}\n")
-
 	return 0
 end 'main'
 ```
@@ -607,7 +598,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -623,7 +614,6 @@ function main() returns ExitCode
 	let ticket = Token.create(1)
 	let seen = peek(ticket)
 	print("{seen} {ticket.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -640,7 +630,7 @@ The write gives `ticket` a new value, so the read after it is not of the moved o
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -650,10 +640,9 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
@@ -662,7 +651,6 @@ function main() returns ExitCode
 	let moved = keep(ticket)
 	ticket = Token.create(2)
 	print("{moved} {ticket.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -679,7 +667,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -695,18 +683,16 @@ end 'Slot'
 function peek(slot Slot, k Tally) returns Tally
 	match slot 'which'
 		empty then return k
-		filled(token, n) then return token.n + n + k
+		filled(token, n) then return try token.n + n + k otherwise panic("out of range")
 	end 'which'
 end 'peek'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1), n: 2)
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token, n) then print("{peek(slot, k: token.n)} {n} {token.n}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -718,12 +704,13 @@ end 'main'
 ```
 
 <!-- test: a-unique-union-kept-by-a-call-is-refused-when-matched-afterwards -->
+<!-- positions: moved -->
 `keep` stores the union, which moves `slot`, so matching it afterwards is a use of a moved value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -738,22 +725,19 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1), n: 2)
 	let moved = keep(slot)
-
 	match slot 'which'
 		empty then print("empty {moved}\n")
 		filled(token, n) then print("{moved} {n} {token.n}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -762,12 +746,14 @@ error E3102: <fragment>:30:8: use of moved value 'slot': its ownership moved to 
 ```
 
 <!-- test: a-unique-field-read-handed-to-a-keeping-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `keep` stores its argument, which would move the unique `token` out of `holder`'s field, and a field cannot be moved out.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -788,7 +774,6 @@ typealias TokenArray = Array with Token
 function keep(token Token) returns Tally
 	let kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
@@ -797,7 +782,6 @@ function main() returns ExitCode
 	holder.token.n = 2
 	let moved = keep(holder.token)
 	print("{moved}\n")
-
 	return 0
 end 'main'
 ```
@@ -806,12 +790,14 @@ error E3214: <fragment>:32:14: cannot pass 'holder.token' to parameter 'token' o
 ```
 
 <!-- test: a-unique-element-read-handed-to-a-keeping-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An element read from an array names a slot the array goes on owning, so a keeping parameter cannot take it; `pop` moves one out.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -824,7 +810,6 @@ typealias TokenArray = Array with Token
 function keep(token Token) returns Tally
 	let kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
@@ -833,7 +818,6 @@ function main() returns ExitCode
 	tokens.push(Token.create(1))
 	let moved = keep(try tokens.get(0) otherwise panic("one element"))
 	print("{moved}\n")
-
 	return 0
 end 'main'
 ```
@@ -847,7 +831,7 @@ error E3214: <fragment>:24:14: cannot pass 'try tokens.get(0) otherwise panic("o
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -857,19 +841,17 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
-	let tokens = TokenArray.create(0)
+	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
-	let moved = keep(try tokens.pop() otherwise panic("one element"))
+	let moved = keep(tokens.pop())
 	print("{moved} {tokens.count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -886,7 +868,7 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -909,7 +891,6 @@ end 'peek'
 function main() returns ExitCode
 	let holder = Holder.create(3)
 	print("{peek(holder.token)} {holder.token.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -921,12 +902,13 @@ end 'main'
 ```
 
 <!-- test: an-array-of-uniques-kept-by-a-call-is-refused-when-read-afterwards -->
+<!-- positions: moved -->
 An array holding a unique is unique-holding, so `keep` storing it moves `tokens`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -935,21 +917,20 @@ type Token is unique
 end 'Token'
 
 typealias TokenArray = Array with Token
+
 typealias TokenArrays = Array with TokenArray
 
-function keep(tokens TokenArray) returns Tally
-	let kept = TokenArrays.create(0)
+function keep(consumes tokens TokenArray) returns Tally
+	var kept = TokenArrays.create(0)
 	kept.push(tokens)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
-	let tokens = TokenArray.create(0)
+	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
 	let moved = keep(tokens)
 	print("{moved} {tokens.count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -963,7 +944,7 @@ error E3102: <fragment>:26:18: use of moved value 'tokens': its ownership moved 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -978,10 +959,9 @@ function empty(tokens TokenArray) returns bool
 end 'empty'
 
 function main() returns ExitCode
-	let tokens = TokenArray.create(0)
+	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
 	print("{empty(tokens)} {tokens.count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -993,12 +973,13 @@ false 1
 ```
 
 <!-- test: a-tuple-holding-a-unique-kept-by-a-call-is-refused-when-read-afterwards -->
+<!-- positions: moved -->
 A tuple holding a unique is unique-holding, so `keep` storing it moves `pair`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1007,12 +988,12 @@ type Token is unique
 end 'Token'
 
 typealias Pair = (Token, Tally)
+
 typealias Pairs = Array with Pair
 
-function keep(pair Pair) returns Tally
-	let kept = Pairs.create(0)
+function keep(consumes pair Pair) returns Tally
+	var kept = Pairs.create(0)
 	kept.push(pair)
-
 	return 1
 end 'keep'
 
@@ -1020,7 +1001,6 @@ function main() returns ExitCode
 	let pair = (Token.create(1), 2 as Tally)
 	let moved = keep(pair)
 	print("{moved} {pair.1}\n")
-
 	return 0
 end 'main'
 ```
@@ -1029,12 +1009,13 @@ error E3102: <fragment>:25:18: use of moved value 'pair': its ownership moved to
 ```
 
 <!-- test: error.a-unique-payload-of-a-var-union-kept-by-a-call -->
+<!-- positions: moved -->
 The `filled` arm moves the payload of `slot` into `token`, so handing `slot` to `tally` after `keep(token)` in the same arm is a use of a moved value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1049,28 +1030,25 @@ end 'Slot'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
 function tally(slot Slot) returns Tally
 	match slot 'which'
 		empty then return 0
-		filled(token, n) then return n + token.n
+		filled(token, n) then return try n + token.n otherwise panic("out of range")
 	end 'which'
 end 'tally'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1), n: 2)
-
-	match slot 'which'
+	match consumes slot 'which'
 		empty then print("empty\n")
 		filled(token, n) then print("{keep(token)} {n} {tally(slot)}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -1079,12 +1057,14 @@ error E3102: <fragment>:38:57: use of moved value 'token': its ownership moved t
 ```
 
 <!-- test: a-payload-binding-read-after-its-subject-is-handed-to-a-consuming-call-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The `filled` arm moves the payload of `slot` into `token`, so handing the whole union to `Box.wrap` makes the later read of `token` in the same statement a use of a moved value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1111,12 +1091,10 @@ end 'Box'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1), n: 2)
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token, n) then print("{n} {Box.wrap(slot).size()} {token.n}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -1125,12 +1103,14 @@ error E3102: <fragment>:34:61: use of moved value 'token': its ownership moved t
 ```
 
 <!-- test: a-var-bound-to-a-unique-field-read-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `alias` would name the unique `token` while `holder` still holds it, and a unique value has one name.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1151,7 +1131,6 @@ function main() returns ExitCode
 	var alias = holder.token
 	alias.n = 5
 	print("{holder.token.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -1160,12 +1139,14 @@ error E3214: <fragment>:22:6: cannot bind 'alias' to a unique value read out of 
 ```
 
 <!-- test: a-let-bound-to-a-unique-element-read-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An element read from an array names a slot the array goes on owning, so a name cannot alias it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1180,7 +1161,6 @@ function main() returns ExitCode
 	tokens.push(Token.create(1))
 	let alias = try tokens.get(0) otherwise panic("one element")
 	print("{alias.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -1189,12 +1169,14 @@ error E3214: <fragment>:17:6: cannot bind 'alias' to a unique value read out of 
 ```
 
 <!-- test: a-conditional-with-a-unique-field-read-arm-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The conditional hands back the field's unique, which would then have two names.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1212,7 +1194,6 @@ end 'Holder'
 
 function pick(holder Holder, other Token, flag bool) returns Tally
 	let chosen = holder.token if flag else other
-
 	return chosen.n
 end 'pick'
 
@@ -1221,7 +1202,6 @@ function main() returns ExitCode
 	var other = Token.create(2)
 	holder.token.n = 3
 	print("{pick(holder, other: other, flag: true)}\n")
-
 	return 0
 end 'main'
 ```
@@ -1230,12 +1210,14 @@ error E3214: <fragment>:21:28: cannot join a unique value read out of a field or
 ```
 
 <!-- test: a-let-bound-to-a-unique-tuple-element-read-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A tuple element read is a read out of a slot the tuple goes on owning.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1247,7 +1229,6 @@ function main() returns ExitCode
 	var pair = (Token.create(1), 2 as Tally)
 	let alias = pair.0
 	print("{alias.n} {pair.1}\n")
-
 	return 0
 end 'main'
 ```
@@ -1261,7 +1242,7 @@ error E3214: <fragment>:14:6: cannot bind 'alias' to a unique value read out of 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1278,11 +1259,10 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create(4)
+	var holder = Holder.create(4)
 	holder.token.n = 6
 	let seen = holder.token.n
 	print("{seen} {holder.token.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -1294,12 +1274,14 @@ end 'main'
 ```
 
 <!-- test: error.a-unique-field-bound-to-a-view-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `view` is another spelling of `let`, and a `let` names the unique it is bound to, so the field is no longer the only name for it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1319,7 +1301,6 @@ function main() returns ExitCode
 	var holder = Holder.create(4)
 	let lent = holder.token
 	print("{lent.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -1328,12 +1309,14 @@ error E3214: <fragment>:22:6: cannot bind 'lent' to a unique value read out of a
 ```
 
 <!-- test: a-for-binding-over-uniques-handed-to-a-keeping-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The loop lends each element of `tokens`, so `keep` cannot take it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1346,18 +1329,15 @@ typealias TokenArray = Array with Token
 function keep(token Token) returns Tally
 	let kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
 	let tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
-
 	for token in tokens 'each'
 		print("{keep(token)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1371,7 +1351,7 @@ error E3214: <fragment>:26:11: cannot pass 'token' to parameter 'token' of 'keep
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1386,13 +1366,11 @@ function peek(token Token) returns Tally
 end 'peek'
 
 function main() returns ExitCode
-	let tokens = TokenArray.create(0)
+	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(3))
-
 	for token in tokens 'each'
 		print("{peek(token)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1404,12 +1382,14 @@ end 'main'
 ```
 
 <!-- test: a-tuple-element-binding-handed-to-a-keeping-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Destructuring lends the tuple's element, so `keep` cannot take it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1422,7 +1402,6 @@ typealias TokenArray = Array with Token
 function keep(token Token) returns Tally
 	let kept = TokenArray.create(0)
 	kept.push(token)
-
 	return 1
 end 'keep'
 
@@ -1430,7 +1409,6 @@ function main() returns ExitCode
 	let pair = (Token.create(1), 2 as Tally)
 	let (token, n) = pair
 	print("{keep(token)} {n}\n")
-
 	return 0
 end 'main'
 ```
@@ -1439,13 +1417,16 @@ error E3214: <fragment>:24:10: cannot pass 'token' to parameter 'token' of 'keep
 ```
 
 <!-- test: a-record-holding-an-array-of-uniques-is-unique-and-cannot-be-cloned -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Wallet`'s only field is an `Array with Ticket`, an instance rather than a named record, and the one walk that decides uniqueness reaches the `Ticket` inside it, so `clone()` is refused.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
+
 typealias Tickets = Array with Ticket
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var serial as Serial
 
 	static function create(serial Serial) returns Self
@@ -1479,13 +1460,16 @@ error E3214: <fragment>:29:13: 'Wallet' is unique (its field 'tickets' holds a u
 ```
 
 <!-- test: a-record-holding-an-array-of-uniques-is-unique-and-cannot-be-frozen -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The same `Wallet` is unique, so `freeze` is refused for the reason `clone()` is.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
+
 typealias Tickets = Array with Ticket
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var serial as Serial
 
 	static function create(serial Serial) returns Self
@@ -1508,7 +1492,7 @@ type Wallet
 end 'Wallet'
 
 function main() returns ExitCode
-	let wallet = freeze Wallet.create(7)
+	let wallet = freeze(Wallet.create(7))
 	print("{wallet.count()}\n")
 	return 0
 end 'main'
@@ -1518,12 +1502,14 @@ error E3214: <fragment>:28:22: 'Wallet' is unique (its field 'tickets' holds a u
 ```
 
 <!-- test: a-for-binding-over-uniques-assigned-to-a-field-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The loop only lends each element of `tokens`, so storing it in `holder.token` would give a unique value two owners.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1545,11 +1531,9 @@ function main() returns ExitCode
 	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
 	var holder = Holder.create()
-
 	for token in tokens 'each'
 		holder.token = token
 	end 'each'
-
 	print("{holder.token.n}\n")
 	return 0
 end 'main'
@@ -1559,12 +1543,14 @@ error E3214: <fragment>:28:18: cannot store into 'token' a unique value read out
 ```
 
 <!-- test: a-for-binding-over-uniques-returned-from-the-function-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Returning the lent element would hand a unique value the array still owns to the caller.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1578,7 +1564,6 @@ function firstOf(tokens TokenArray) returns Token
 	for token in tokens 'each'
 		return token
 	end 'each'
-
 	return Token.create(0)
 end 'firstOf'
 
@@ -1595,12 +1580,14 @@ error E3214: <fragment>:16:10: cannot return a unique value read out of a field 
 ```
 
 <!-- test: a-for-binding-over-uniques-pushed-into-another-array-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Pushing the lent element into `kept` would give a unique value to a second array.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1614,11 +1601,9 @@ function main() returns ExitCode
 	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
 	var kept = TokenArray.create(0)
-
 	for token in tokens 'each'
 		kept.push(token)
 	end 'each'
-
 	print("{kept.count()}\n")
 	return 0
 end 'main'
@@ -1628,12 +1613,14 @@ error E3214: <fragment>:20:13: cannot store into 'an element of the container pu
 ```
 
 <!-- test: a-for-binding-over-uniques-bound-to-a-var-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Binding the lent element to a `var` would make a second name for a unique value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1646,12 +1633,10 @@ typealias TokenArray = Array with Token
 function main() returns ExitCode
 	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
-
 	for token in tokens 'each'
 		var second = token
 		print("{second.n}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1660,12 +1645,14 @@ error E3214: <fragment>:19:7: cannot bind 'second' to a unique value read out of
 ```
 
 <!-- test: a-for-over-an-array-of-unique-payload-unions-may-not-write-the-array -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 Each element is a union holding a unique `Ticket`, so the loop drains `slots` and the body may not write it, as it may not write an array of uniques it drains.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1683,16 +1670,13 @@ typealias SlotArray = Array with Slot
 function main() returns ExitCode
 	var slots = SlotArray.create(0)
 	slots.push(Slot.held(Ticket.create(1)))
-
 	for slot in slots 'each'
 		match slot 'which'
 			held(ticket) then print("{ticket.n}\n")
 			empty then print("empty\n")
 		end 'which'
-
 		slots.push(Slot.empty)
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1701,12 +1685,14 @@ error E3197: <fragment>:29:9: cannot write through a read-only value while 'each
 ```
 
 <!-- test: freezing-an-array-of-uniques-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An array holding `Ticket`s is itself unique, so it cannot be frozen, as a record holding the same array cannot.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1723,7 +1709,7 @@ function make() returns TicketArray
 end 'make'
 
 function main() returns ExitCode
-	let sealed = freeze make()
+	let sealed = freeze(make())
 	print("{sealed.count()}\n")
 	return 0
 end 'main'
@@ -1738,7 +1724,7 @@ error E3214: <fragment>:21:22: 'TicketArray' is unique (its field 'element' hold
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1749,7 +1735,7 @@ end 'Ticket'
 typealias TicketArray = Array with Ticket
 
 function main() returns ExitCode
-	let tickets = TicketArray.create(0)
+	var tickets = TicketArray.create(0)
 	tickets.push(Ticket.create(1))
 	let first = tickets.count()
 	let second = tickets.count()
@@ -1767,11 +1753,12 @@ end 'main'
 
 
 <!-- test: a-let-rebind-of-a-let-unique-value-moves-it -->
+<!-- positions: moved -->
 `first` is a `let` holding a unique value, and `let second = first` moves it, exactly as it does from a `var`: the read of `first` that follows is a use of a moved value.
 ```maxon
 typealias Number = int(0 to 999)
 
-type Ticket is unique
+type Ticket is noncopyable
 	var n as Number
 
 	static function create(n Number) returns Self
@@ -1795,11 +1782,12 @@ error E3102: <fragment>:19:10: use of moved value 'first': its ownership moved t
 ```
 
 <!-- test: a-let-rebind-of-a-reply-moves-it -->
+<!-- positions: moved -->
 A `Reply` is unique, so `let moved = pending` moves it out of `pending` and the later `pending.answer(4)` is a use of a moved value.
 ```maxon
 typealias Number = int(0 to 999)
 
-type Desk
+service Desk
 	var n as Number
 
 	static function create() returns Self
@@ -1820,6 +1808,8 @@ function main() returns ExitCode
 	let asked = try desk.ask() otherwise panic("sent")
 	let answer = try await asked otherwise panic("answered")
 	print("{answer}\n")
+	desk.handle.shutdown()
+	desk.wait()
 	return 0
 end 'main'
 ```
@@ -1828,11 +1818,13 @@ error E3102: <fragment>:15:3: use of moved value 'pending': its ownership moved 
 ```
 
 <!-- test: a-unique-union-copied-in-the-arm-that-lends-it-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `match slot` lends the unique union to its arm, whose `token` binding views it, so `let copy = slot` in that arm gives the union a second name while it is lent.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1847,12 +1839,10 @@ end 'Slot'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then let copy = slot
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -1861,11 +1851,13 @@ error E3214: <fragment>:22:33: cannot move or copy the unique value matched by '
 ```
 
 <!-- test: a-unique-union-kept-by-a-call-in-the-arm-that-lends-it-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `keep` stores its argument, which moves `slot` out from under the `token` binding the arm reads, so the call is refused even though `token` is read before it.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1883,18 +1875,15 @@ typealias SlotArray = Array with Slot
 function keep(slot Slot) returns Tally
 	let kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then print("{token.n} {keep(slot)}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -1903,11 +1892,13 @@ error E3214: <fragment>:31:40: cannot pass 'slot' to parameter 'slot' of 'keep':
 ```
 
 <!-- test: a-unique-union-stored-in-a-field-in-the-arm-that-lends-it-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Storing `slot` into a field in its own arm moves it, which the arm refuses.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1920,7 +1911,7 @@ union Slot
 	filled(token Token)
 end 'Slot'
 
-type Holder is unique
+type Holder is noncopyable
 	export var slot as Slot
 
 	static function create(slot Slot) returns Self
@@ -1931,12 +1922,10 @@ end 'Holder'
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
 	let holder = Holder.create(Slot.empty)
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then holder.slot = slot
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -1945,11 +1934,13 @@ error E3214: <fragment>:31:36: cannot move or copy the unique value matched by '
 ```
 
 <!-- test: a-closure-capturing-the-matched-unique-union-in-its-arm-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A closure made in the arm captures `slot`, which moves it into the closure.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -1977,12 +1968,10 @@ end 'run'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then print("{run(function() gives peek(slot))}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -1991,11 +1980,13 @@ error E3214: <fragment>:35:60: cannot move or copy the unique value matched by '
 ```
 
 <!-- test: a-record-holding-the-matched-unique-union-kept-in-the-arm-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The arm of `match holder.slot` lends the record `holder` that owns the union, so a call that keeps `holder` is refused.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2008,7 +1999,7 @@ union Slot
 	filled(token Token)
 end 'Slot'
 
-type Holder is unique
+type Holder is noncopyable
 	export var slot as Slot
 
 	static function create(slot Slot) returns Self
@@ -2021,18 +2012,15 @@ typealias HolderArray = Array with Holder
 function keepHolder(holder Holder) returns Tally
 	let kept = HolderArray.create(0)
 	kept.push(holder)
-
 	return 1
 end 'keepHolder'
 
 function main() returns ExitCode
 	let holder = Holder.create(Slot.filled(Token.create(1)))
-
 	match holder.slot 'which'
 		empty then print("empty\n")
 		filled(token) then print("{token.n} {keepHolder(holder)}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -2042,11 +2030,13 @@ error E3207: <fragment>:39:51: 'keepHolder' needs a writable parameter 'holder' 
 ```
 
 <!-- test: an-operand-of-a-cond-scrutinee-kept-in-the-arm-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Either operand of a `cond` scrutinee may be the union the arm views, so keeping `other` in the arm is refused as keeping `slot` is.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2064,7 +2054,6 @@ typealias SlotArray = Array with Slot
 function keep(slot Slot) returns Tally
 	let kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return 1
 end 'keep'
 
@@ -2072,12 +2061,10 @@ function main() returns ExitCode
 	let flag = true
 	let slot = Slot.filled(Token.create(1))
 	let other = Slot.empty
-
 	match slot if flag else other 'which'
 		empty then print("empty\n")
 		filled(token) then print("{token.n} {keep(other)}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -2087,11 +2074,13 @@ error E3207: <fragment>:33:45: 'keep' needs a writable parameter 'slot' at line 
 ```
 
 <!-- test: a-by-reference-unique-union-kept-in-its-own-arm-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `mutable` parameter that is matched is lent to its arms the same way a local is.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2109,11 +2098,10 @@ typealias SlotArray = Array with Slot
 function keep(slot Slot) returns Tally
 	let kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return 1
 end 'keep'
 
-function consume(slot mutable Slot)
+function consume(mutates slot Slot)
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then print("{token.n} {keep(slot)}\n")
@@ -2135,7 +2123,7 @@ A call that only reads the union lends it again: the arm may read `slot` through
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2157,12 +2145,10 @@ end 'peek'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then print("{token.n} {peek(slot)}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -2178,7 +2164,7 @@ The refusal covers the arm only: after the `match` the union is moved as any uni
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2193,21 +2179,18 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then print("{token.n}\n")
 	end 'which'
-
 	print("{keep(slot)}\n")
 	return 0
 end 'main'
@@ -2225,7 +2208,7 @@ Only the union the `match` lends is refused: a second unique variable is kept in
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2240,22 +2223,19 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
-
 	return 1
 end 'keep'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
 	let other = Slot.filled(Token.create(2))
-
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then print("{token.n} {keep(other)}\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -2271,7 +2251,7 @@ A function that discards a unique parameter with `let _ = a` takes nothing from 
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2280,13 +2260,11 @@ type Tk is unique
 end 'Tk'
 
 function keepX(a Tk)
-	let _ = a
 end 'keepX'
 
 function main() returns ExitCode
 	let a = Tk.create(7)
 	keepX(a)
-
 	return 0
 end 'main'
 ```
@@ -2299,7 +2277,7 @@ The discard moves nothing out of the caller, so the caller still reads the value
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2308,14 +2286,12 @@ type Tk is unique
 end 'Tk'
 
 function keepX(a Tk)
-	let _ = a
 end 'keepX'
 
 function main() returns ExitCode
 	let a = Tk.create(7)
 	keepX(a)
 	print("{a.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -2327,11 +2303,12 @@ end 'main'
 ```
 
 <!-- test: a-unique-parameter-discarded-in-a-branch-runs -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A discard that ends a branch is judged like one that ends the function.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2341,7 +2318,7 @@ end 'Tk'
 
 function discardWhen(a Tk, flag bool)
 	if flag 'whether'
-		let _ = a
+		let ignored1 = a
 	end 'whether'
 end 'discardWhen'
 
@@ -2349,7 +2326,6 @@ function main() returns ExitCode
 	let a = Tk.create(7)
 	discardWhen(a, flag: true)
 	print("{a.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -2365,7 +2341,7 @@ end 'main'
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2374,14 +2350,12 @@ type Tk is unique
 end 'Tk'
 
 function dropIt(a Tk)
-	_ = a
 end 'dropIt'
 
 function main() returns ExitCode
 	let a = Tk.create(7)
 	dropIt(a)
 	print("{a.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -2393,11 +2367,13 @@ end 'main'
 ```
 
 <!-- test: a-unique-parameter-read-after-its-discard-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The discard ends the function's use of the parameter.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2406,8 +2382,6 @@ type Tk is unique
 end 'Tk'
 
 function keepX(a Tk) returns Num
-	let _ = a
-
 	return a.n
 end 'keepX'
 
@@ -2415,7 +2389,6 @@ function main() returns ExitCode
 	let a = Tk.create(7)
 	let n = keepX(a)
 	print("{n}\n")
-
 	return 0
 end 'main'
 ```
@@ -2424,11 +2397,12 @@ error E3102: <fragment>:15:9: use of moved value 'a': its ownership moved to ano
 ```
 
 <!-- test: a-unique-parameter-discarded-in-a-loop-is-refused -->
+<!-- positions: moved -->
 The second lap discards a parameter the first lap already discarded.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2436,19 +2410,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function discardTwice(a Tk)
+function discardTwice(consumes a Tk)
 	var i = 2 as Num
-
 	while i != 0 'laps'
-		let _ = a
-		i = i - 1
+		let ignored1 = a
+		i = try i - 1 otherwise panic("out of range")
 	end 'laps'
 end 'discardTwice'
 
 function main() returns ExitCode
 	let a = Tk.create(7)
 	discardTwice(a)
-
 	return 0
 end 'main'
 ```
@@ -2461,7 +2433,7 @@ error E3102: <fragment>:16:11: use of moved value 'a': it was moved in an earlie
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2470,10 +2442,9 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let r = Tk.create(5) as isolated Tk
-	let a = r as isolated Tk
+	let r = Tk.create(5) as Tk
+	let a = r as Tk
 	print("{a.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -2485,11 +2456,12 @@ end 'main'
 ```
 
 <!-- test: a-unique-value-read-through-its-source-after-an-isolated-rebind-is-refused -->
+<!-- positions: moved -->
 The source of an `as isolated` rebind no longer holds the value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2498,10 +2470,9 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let r = Tk.create(5) as isolated Tk
-	let a = r as isolated Tk
+	let r = Tk.create(5) as Tk
+	let a = r as Tk
 	print("{a.n} {r.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -2510,11 +2481,13 @@ error E3102: <fragment>:15:16: use of moved value 'r': its ownership moved to an
 ```
 
 <!-- test: a-union-holding-a-unique-cannot-be-cloned -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A union whose payload is unique holds a unique, so its `clone()` would give the payload a second owner.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2530,12 +2503,10 @@ end 'Slot'
 function main() returns ExitCode
 	let slot = Slot.have(Token.create(1))
 	let copy = slot.clone()
-
 	match copy 'x'
 		none then break
 		have(t) then print("{t.n}\n")
 	end 'x'
-
 	return 0
 end 'main'
 ```
@@ -2544,11 +2515,13 @@ error E3214: <fragment>:19:13: 'Slot' is unique (its field 't' holds a unique 'T
 ```
 
 <!-- test: a-unique-read-from-a-field-is-not-handed-to-a-service -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 A send hands its argument to the service's green thread, so a unique value only read out of a record's field, which the record keeps, cannot be sent.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2564,10 +2537,11 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Shelf
+service Shelf
 	var token as Token
 
-	static function create(token isolated Token) returns Self
+	static function create(consumes token Token) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{token: merge token}
 	end 'create'
 
@@ -2588,11 +2562,13 @@ error E3214: <fragment>:35:16: cannot hand 'holder.token' to argument `held` of 
 ```
 
 <!-- test: a-unique-payload-lent-by-a-match-is-not-handed-to-a-service -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The arm's binding views the unique union it matched, so sending the payload would give the service a second owner while the union still holds it.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2605,10 +2581,11 @@ union Slot
 	have(t Token)
 end 'Slot'
 
-type Shelf
+service Shelf
 	var token as Token
 
-	static function create(token isolated Token) returns Self
+	static function create(consumes token Token) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{token: merge token}
 	end 'create'
 
@@ -2620,12 +2597,10 @@ end 'Shelf'
 function main() returns ExitCode
 	let shelf = spawn Shelf.create(Token.create(0))
 	let slot = Slot.have(Token.create(1))
-
 	match slot 'x'
 		none then break
 		have(t) then try shelf.put(t) otherwise ignore
 	end 'x'
-
 	return 0
 end 'main'
 ```
@@ -2634,11 +2609,13 @@ error E3214: <fragment>:35:30: cannot hand 't' to argument `held` of the message
 ```
 
 <!-- test: a-unique-element-of-an-array-field-is-not-handed-to-a-service -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Sending the array a record's field holds is a read of storage too: the record keeps the array and every unique in it.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2656,7 +2633,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Sink
+service Sink
 	var count as Tally
 
 	static function create() returns Self
@@ -2681,11 +2658,12 @@ error E3214: <fragment>:38:16: cannot hand 'holder.tokens' to argument `tokens` 
 ```
 
 <!-- test: an-owned-unique-is-handed-to-a-service -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A local the sender owns is moved into the message, and the service's own slot takes it.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -2693,10 +2671,11 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Shelf
+service Shelf
 	var token as Token
 
-	static function create(token isolated Token) returns Self
+	static function create(consumes token Token) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{token: merge token}
 	end 'create'
 
@@ -2718,11 +2697,13 @@ end 'main'
 ```
 
 <!-- test: a-write-through-the-holder-of-an-array-of-uniques-in-a-for-over-it-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `for t in h.xs` lends elements that `h` holds, so `h` is read-only in the body.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2745,11 +2726,9 @@ end 'H'
 
 function main() returns ExitCode
 	let h = H.create()
-
 	for t in h.xs 'each'
 		h.n = t.n
 	end 'each'
-
 	print("{h.n}\n")
 	return 0
 end 'main'
@@ -2759,11 +2738,13 @@ error E3197: <fragment>:29:3: cannot write 'n' through 'h', which is read-only w
 ```
 
 <!-- test: the-holder-of-an-array-of-uniques-passed-to-a-writing-parameter-in-a-for-over-it-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `bump` writes `h`, which is read-only in the body of a `for` over `h.xs`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2790,12 +2771,10 @@ end 'bump'
 
 function main() returns ExitCode
 	let h = H.create()
-
 	for t in h.xs 'each'
 		print("{t.n}\n")
 		bump(h)
 	end 'each'
-
 	print("{h.n}\n")
 	return 0
 end 'main'
@@ -2805,11 +2784,12 @@ error E3207: <fragment>:34:8: 'bump' needs a writable parameter 'h' at line 26; 
 ```
 
 <!-- test: a-cond-of-lent-parameters-stored-keeps-the-then-arm -->
+<!-- positions: moved -->
 `stash` stores a `cond` of its two unique parameters, so it keeps both, and the caller's `t` moves into the call.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2820,7 +2800,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -2829,13 +2809,13 @@ function chosen(n Num) returns bool
 	return n != 0
 end 'chosen'
 
-function stash(t Tk, t2 Tk, h Kp)
+function stash(consumes t Tk, consumes t2 Tk, mutates h Kp)
 	let u = (t if chosen(1) else t2)
 	h.k = u
 end 'stash'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	stash(t, t2: Tk.create(2), h: h)
 	h.k.n = 5
@@ -2847,11 +2827,12 @@ error E3102: <fragment>:34:14: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: a-cond-of-lent-parameters-stored-keeps-the-else-arm -->
+<!-- positions: moved -->
 The `else` arm of the stored `cond` is kept as the `then` arm is, so the caller's `t` passed at `t2` moves into the call.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2862,7 +2843,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -2871,12 +2852,12 @@ function chosen(n Num) returns bool
 	return n != 0
 end 'chosen'
 
-function stash(t Tk, t2 Tk, h Kp)
+function stash(consumes t Tk, consumes t2 Tk, mutates h Kp)
 	h.k = t if chosen(0) else t2
 end 'stash'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	stash(Tk.create(2), t2: t, h: h)
 	h.k.n = 5
@@ -2888,11 +2869,12 @@ error E3102: <fragment>:33:14: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: a-cond-of-unique-locals-passed-to-a-call-lends-them -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A `cond` handed straight to a call lends its operands for the call, so both stay usable afterwards.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2927,11 +2909,12 @@ end 'main'
 ```
 
 <!-- test: a-cond-of-one-unique-local-passed-to-a-call-lends-it -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 Both arms may name the same local: the call borrows it once.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2960,11 +2943,12 @@ end 'main'
 ```
 
 <!-- test: a-cond-of-unique-locals-as-a-receiver-lends-them -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A `cond` that is the receiver of a call lends its operands for the call.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2994,11 +2978,12 @@ end 'main'
 ```
 
 <!-- test: a-cond-of-unique-unions-as-a-match-subject-lends-them -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A `cond` that is a `match` subject lends its operands to the `match`, so both unions are matched again afterwards.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3025,12 +3010,10 @@ end 'show'
 function main() returns ExitCode
 	let u = Slot.filled(Tk.create(1))
 	let w = Slot.filled(Tk.create(2))
-
 	match (u if chosen(1) else w) 'picked'
 		empty then print("none\n")
 		filled(token) then print("picked {token.n}\n")
 	end 'picked'
-
 	show(u)
 	show(w)
 	return 0
@@ -3043,11 +3026,12 @@ picked 1
 ```
 
 <!-- test: a-cond-of-unique-locals-bound-moves-both -->
+<!-- positions: moved -->
 Binding a `cond` moves every unique local it names, whichever arm ran, so `q2` is moved.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3072,11 +3056,12 @@ error E3102: <fragment>:20:16: use of moved value 'q2': its ownership moved to a
 ```
 
 <!-- test: a-cond-of-one-unique-local-bound-moves-it -->
+<!-- positions: moved -->
 A `cond` that names one unique local in both arms moves it when bound: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3090,7 +3075,7 @@ end 'chosen'
 
 function main() returns ExitCode
 	let q = Tk.create(1)
-	let r = q if chosen(1) else q
+	var r = q if chosen(1) else q
 	r.n = 5
 	print("{q.n}\n")
 	return 0
@@ -3105,7 +3090,7 @@ The bound `cond` owns the chosen value and the other local is released, on eithe
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3116,7 +3101,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -3129,7 +3114,7 @@ function bound(flag bool) returns Num
 end 'bound'
 
 function stored(flag bool) returns Num
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let q = Tk.create(3)
 	let q2 = Tk.create(4)
 	h.k = q if flag else q2
@@ -3146,11 +3131,12 @@ end 'main'
 ```
 
 <!-- test: a-cond-of-unique-locals-stored-moves-them -->
+<!-- positions: moved -->
 Storing a `cond` into a field moves the unique locals it names.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3161,7 +3147,7 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
@@ -3171,7 +3157,7 @@ function chosen(n Num) returns bool
 end 'chosen'
 
 function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
+	var h = Kp.create(Tk.create(0))
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
 	h.k = q if chosen(1) else q2
@@ -3185,11 +3171,12 @@ error E3102: <fragment>:30:10: use of moved value 'q': its ownership moved to an
 ```
 
 <!-- test: a-cond-of-unique-locals-passed-to-a-keeping-callee-moves-them -->
+<!-- positions: moved -->
 A callee that keeps its parameter takes every unique local of the `cond` passed there.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3203,12 +3190,12 @@ function chosen(n Num) returns bool
 	return n != 0
 end 'chosen'
 
-function keep(t Tk, into TkArray)
+function keep(consumes t Tk, mutates into TkArray)
 	into.push(t)
 end 'keep'
 
 function main() returns ExitCode
-	let kept = TkArray.create(0)
+	var kept = TkArray.create(0)
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
 	keep(q if chosen(1) else q2, into: kept)
@@ -3221,11 +3208,12 @@ error E3102: <fragment>:27:10: use of moved value 'q2': its ownership moved to t
 ```
 
 <!-- test: a-unique-local-passed-beside-a-cond-of-it-is-refused -->
+<!-- positions: moved -->
 The `cond` may be `q` itself, so passing `q` beside it would hand the callee two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3237,13 +3225,13 @@ function chosen(n Num) returns bool
 	return n != 0
 end 'chosen'
 
-function total(a Tk, b Tk) returns Num
-	b.n = b.n + 1
-	return a.n + b.n
+function total(a Tk, mutates b Tk) returns Num
+	b.n = try b.n + 1 otherwise panic("out of range")
+	return try a.n + b.n otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
-	let q = Tk.create(1)
+	var q = Tk.create(1)
 	let q2 = Tk.create(2)
 	print("{total(q if chosen(1) else q2, b: q)}\n")
 	return 0
@@ -3254,11 +3242,12 @@ error E3102: <fragment>:24:43: 'q' is passed at two arguments of this call, and 
 ```
 
 <!-- test: a-nested-cond-of-unique-locals-passed-to-a-call-lends-them -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A `cond` in an arm of another is looked through: the call borrows all three locals.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3295,7 +3284,7 @@ Binding a `cond` whose arm is another `cond` moves every local either one names.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3321,11 +3310,12 @@ end 'main'
 ```
 
 <!-- test: a-nested-cond-bound-leaves-no-local-usable -->
+<!-- positions: moved -->
 `q3` is named only by the inner `cond`, and binding the outer one moves it too.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3351,6 +3341,7 @@ error E3102: <fragment>:21:16: use of moved value 'q3': its ownership moved to a
 ```
 
 <!-- test: a-try-fallback-of-a-unique-local-bound-moves-it -->
+<!-- positions: moved -->
 Binding a value `try` whose fallback is a unique local moves the local, whichever edge ran: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3359,7 +3350,7 @@ enum MkError implements Error
 	none
 end 'MkError'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3371,13 +3362,12 @@ function mk(n Num) returns Tk throws MkError
 	if n == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Tk.create(n)
 end 'mk'
 
 function main() returns ExitCode
 	let q = Tk.create(1)
-	let r = try mk(0) otherwise q
+	var r = try mk(0) otherwise q
 	r.n = 5
 	print("{q.n}\n")
 	return 0
@@ -3388,6 +3378,7 @@ error E3102: <fragment>:28:10: use of moved value 'q': its ownership moved to an
 ```
 
 <!-- test: a-try-fallback-of-a-unique-local-passed-to-a-call-lends-it -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A value `try` handed straight to a call lends its fallback for the call, so the local stays usable afterwards.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3396,7 +3387,7 @@ enum MkError implements Error
 	none
 end 'MkError'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3408,7 +3399,6 @@ function mk(n Num) returns Tk throws MkError
 	if n == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Tk.create(n)
 end 'mk'
 
@@ -3430,6 +3420,7 @@ end 'main'
 ```
 
 <!-- test: a-match-expression-naming-one-unique-local-in-every-arm-moves-it -->
+<!-- positions: moved -->
 A `match` expression whose every arm names `q` moves it once when bound, nested or not: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3439,7 +3430,7 @@ enum Pick
 	second
 end 'Pick'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3449,7 +3440,7 @@ end 'Tk'
 
 function viaMatch(p Pick) returns Num
 	let q = Tk.create(1)
-	let r = match p 'k'
+	var r = match p 'k'
 		first gives q
 		second gives q
 	end 'k'
@@ -3459,7 +3450,7 @@ end 'viaMatch'
 
 function viaNestedMatch(p Pick, inner bool) returns Num
 	let q = Tk.create(2)
-	let r = match p 'k'
+	var r = match p 'k'
 		first gives q
 		second gives q if inner else q
 	end 'k'
@@ -3478,6 +3469,7 @@ error E3102: <fragment>:34:9: use of moved value 'q': its ownership moved to ano
 ```
 
 <!-- test: a-try-fallback-in-a-cond-of-a-unique-local-bound-moves-it -->
+<!-- positions: moved -->
 A conditional whose arms are a value `try` falling back to `q` and `q` itself moves `q` when bound, whichever edge ran.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3486,7 +3478,7 @@ enum MkError implements Error
 	none
 end 'MkError'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3498,7 +3490,6 @@ function mk(n Num) returns Tk throws MkError
 	if n == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Tk.create(n)
 end 'mk'
 
@@ -3508,7 +3499,7 @@ end 'chosen'
 
 function main() returns ExitCode
 	let q = Tk.create(1)
-	let r = (try mk(0) otherwise q) if chosen(1) else q
+	var r = (try mk(0) otherwise q) if chosen(1) else q
 	r.n = 5
 	print("{q.n}\n")
 	return 0
@@ -3532,7 +3523,7 @@ enum MkError implements Error
 	none
 end 'MkError'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3544,7 +3535,6 @@ function mk(n Num) returns Tk throws MkError
 	if n == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Tk.create(n)
 end 'mk'
 
@@ -3553,7 +3543,7 @@ function viaCond(flag bool, inner bool) returns Num
 	let q2 = Tk.create(2)
 	let r = q if flag else q
 	let s = (q2 if inner else q2) if flag else q2
-	return r.n * 10 + s.n
+	return try r.n * 10 + s.n otherwise panic("out of range")
 end 'viaCond'
 
 function viaMatch(p Pick, inner bool) returns Num
@@ -3567,7 +3557,7 @@ function viaMatch(p Pick, inner bool) returns Num
 		first gives q2
 		second gives q2 if inner else q2
 	end 'k'
-	return r.n * 10 + s.n
+	return try r.n * 10 + s.n otherwise panic("out of range")
 end 'viaMatch'
 
 function viaTry(code Num, flag bool) returns Num
@@ -3575,7 +3565,7 @@ function viaTry(code Num, flag bool) returns Num
 	let q2 = Tk.create(6)
 	let r = try mk(code) otherwise q
 	let s = (try mk(code) otherwise q2) if flag else q2
-	return r.n * 10 + s.n
+	return try r.n * 10 + s.n otherwise panic("out of range")
 end 'viaTry'
 
 function main() returns ExitCode
@@ -3603,7 +3593,7 @@ enum MkError implements Error
 	none
 end 'MkError'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3615,7 +3605,6 @@ function mk(n Num) returns Tk throws MkError
 	if n == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Tk.create(n)
 end 'mk'
 
@@ -3635,11 +3624,13 @@ end 'main'
 ```
 
 <!-- test: a-unique-parameter-passed-beside-a-cond-of-it-is-refused -->
+<!-- skip: language difference: a temporary is not changed by a mutates argument (E2013), so a conditional expression passed to a mutates parameter is refused beside maxon's error (README, Where it differs from Maxon: A temporary is not changed) -->
+<!-- positions: moved -->
 A `cond` of two unique parameters may be `t` itself, so passing `t` beside it hands the callee two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3666,11 +3657,13 @@ error E3102: <fragment>:18:21: 't' is passed at two arguments of this call, and 
 ```
 
 <!-- test: a-bound-cond-of-unique-parameters-moves-them -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Binding a `cond` of unique parameters moves them as `let u = t` moves `t`, so `t` is not read afterwards.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3694,11 +3687,12 @@ error E3102: <fragment>:14:2: use of moved value 't': its ownership moved to ano
 ```
 
 <!-- test: a-literal-naming-a-unique-local-after-a-cond-of-it-is-refused -->
+<!-- positions: moved -->
 A tuple, a struct literal and a union case that name `q` after a `cond` that may be `q` would hold two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3710,7 +3704,7 @@ type Two
 	var a as Tk
 	var b as Tk
 
-	static function of(q Tk, q2 Tk, c bool) returns Self
+	static function of(consumes q Tk, consumes q2 Tk, c bool) returns Self
 		return Self{a: q if c else q2, b: q}
 	end 'of'
 end 'Two'
@@ -3728,16 +3722,15 @@ function tuple() returns Num
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
 	let t = (q if chosen(1) else q2, q)
-	return t.0.n + t.1.n
+	return try t.0.n + t.1.n otherwise panic("out of range")
 end 'tuple'
 
 function payloads() returns Num
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
-
 	match Both.both(q if chosen(1) else q2, b: q) 'made'
 		none then return 0
-		both(a, b) then return a.n + b.n
+		both(a, b) then return try a.n + b.n otherwise panic("out of range")
 	end 'made'
 end 'payloads'
 
@@ -3754,11 +3747,12 @@ error E3102: <fragment>:41:45: 'q' is named at two payloads of this case, and a 
 ```
 
 <!-- test: a-literal-naming-a-unique-local-before-a-cond-of-it-is-refused -->
+<!-- positions: moved -->
 The order does not matter: naming `q` first and the `cond` second is refused as well.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3770,7 +3764,7 @@ type Two
 	var a as Tk
 	var b as Tk
 
-	static function of(q Tk, q2 Tk, c bool) returns Self
+	static function of(consumes q Tk, consumes q2 Tk, c bool) returns Self
 		return Self{a: q, b: q if c else q2}
 	end 'of'
 end 'Two'
@@ -3788,16 +3782,15 @@ function tuple() returns Num
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
 	let t = (q, q if chosen(1) else q2)
-	return t.0.n + t.1.n
+	return try t.0.n + t.1.n otherwise panic("out of range")
 end 'tuple'
 
 function payloads() returns Num
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
-
 	match Both.both(q, b: q if chosen(1) else q2) 'made'
 		none then return 0
-		both(a, b) then return a.n + b.n
+		both(a, b) then return try a.n + b.n otherwise panic("out of range")
 	end 'made'
 end 'payloads'
 
@@ -3814,11 +3807,12 @@ error E3102: <fragment>:41:24: 'q' is named at two payloads of this case, and a 
 ```
 
 <!-- test: an-interpolated-cond-of-unique-locals-leaves-them-usable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 Interpolating a `cond` of unique locals reads them; it does not move them.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique implements Stringable
+type Tk is noncopyable implements Stringable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3850,11 +3844,12 @@ tk3 tk4
 ```
 
 <!-- test: a-fresh-result-holding-a-unique-crosses-whole -->
+<!-- skip: language difference: what crosses into a service is moved or frozen, never lent (README, Where it differs from Maxon: Services) -->
 `fresh` builds the `Conn` it returns, so its result is the whole of its region and crosses to the service.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -3879,7 +3874,7 @@ type Conn
 	end 'create'
 end 'Conn'
 
-type Sink
+service Sink
 	var total as Integer
 
 	static function create() returns Self
@@ -3913,11 +3908,13 @@ end 'main'
 ```
 
 <!-- test: a-result-sharing-a-part-with-the-sender-does-not-cross -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `sharing` returns a `Conn` holding the caller's `d`, so the local bound from it is not the whole of its region and does not cross.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -3942,7 +3939,7 @@ type Conn
 	end 'create'
 end 'Conn'
 
-type Sink
+service Sink
 	var total as Integer
 
 	static function create() returns Self
@@ -3977,6 +3974,8 @@ error E3200: <fragment>:53:31: 'c' crosses to the service it is sent to only as 
 ```
 
 <!-- test: a-try-fallback-of-a-loop-element-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A loop element stays owned by its array, so a value `try` whose fallback is one would give a second name to a unique value the array goes on owning, as `let r = t` would.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3985,7 +3984,7 @@ enum MkError implements Error
 	none
 end 'MkError'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3999,23 +3998,19 @@ function mk(n Num) returns Tk throws MkError
 	if n == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Tk.create(n)
 end 'mk'
 
 function main() returns ExitCode
 	let tokens = TkArray.create(0)
 	tokens.push(Tk.create(1))
-
 	for t in tokens 'each'
 		let r = try mk(0) otherwise t
 		r.n = 9
 	end 'each'
-
 	for t in tokens 'again'
 		print("{t.n}\n")
 	end 'again'
-
 	return 0
 end 'main'
 ```
@@ -4024,11 +4019,13 @@ error E3214: <fragment>:31:11: cannot join a unique value read out of a field or
 ```
 
 <!-- test: a-cond-of-a-loop-element-and-a-fresh-value-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The fresh arm makes the `cond` own its result, and the loop element's arm is still a second name for a value the array owns.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4041,16 +4038,13 @@ typealias TkArray = Array with Tk
 function main() returns ExitCode
 	let tokens = TkArray.create(0)
 	tokens.push(Tk.create(1))
-
 	for t in tokens 'each'
 		let r = t if t.n == 1 else Tk.create(5)
 		r.n = 9
 	end 'each'
-
 	for t in tokens 'again'
 		print("{t.n}\n")
 	end 'again'
-
 	return 0
 end 'main'
 ```
@@ -4059,12 +4053,14 @@ error E3214: <fragment>:19:13: cannot join a unique value read out of a field or
 ```
 
 <!-- test: a-unique-operand-a-later-operand-moves-is-refused -->
+<!-- positions: moved -->
 A later argument that moves a unique value an earlier one already passed — through a nested tuple, a call that keeps it, a closure that captures it, or a `cond` — would hand the callee two names for one unique value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias Reader = function() returns Num
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4072,14 +4068,14 @@ type Tk is unique
 	end 'create'
 
 	function plus(o One) returns Num
-		return self.n + o.x.n
+		return try self.n + o.x.n otherwise panic("out of range")
 	end 'plus'
 end 'Tk'
 
 type One
 	var x as Tk
 
-	static function of(x Tk) returns Self
+	static function of(consumes x Tk) returns Self
 		return Self{x: x}
 	end 'of'
 end 'One'
@@ -4089,15 +4085,15 @@ function chosen(n Num) returns bool
 end 'chosen'
 
 function total(a Tk, b (Tk, Num)) returns Num
-	return a.n + b.0.n + b.1
+	return try a.n + b.0.n + b.1 otherwise panic("out of range")
 end 'total'
 
 function sum(a Tk, b One) returns Num
-	return a.n + b.x.n
+	return try a.n + b.x.n otherwise panic("out of range")
 end 'sum'
 
 function run(t Tk, f Reader) returns Num
-	return t.n + f()
+	return try t.n + f() otherwise panic("out of range")
 end 'run'
 
 function tupleArgument() returns Num
@@ -4133,16 +4129,16 @@ function receiver() returns Num
 	return q.plus(One.of(q))
 end 'receiver'
 
-function parameterTuple(p Tk, p2 Tk) returns Num
+function parameterTuple(consumes p Tk, consumes p2 Tk) returns Num
 	return total(p, b: (p if chosen(1) else p2, 1))
 end 'parameterTuple'
 
-function parameterKept(p Tk) returns Num
+function parameterKept(consumes p Tk) returns Num
 	return sum(p, b: One.of(p))
 end 'parameterKept'
 
 function main() returns ExitCode
-	let z = tupleArgument() + keptArgument() + keptCond() + condBesideKept() + captured() + receiver() + parameterTuple(Tk.create(1), p2: Tk.create(2)) + parameterKept(Tk.create(1))
+	let z = try tupleArgument() + keptArgument() + keptCond() + condBesideKept() + captured() + receiver() + parameterTuple(Tk.create(1), p2: Tk.create(2)) + parameterKept(Tk.create(1)) otherwise panic("out of range")
 	print("{z}\n")
 	return 0
 end 'main'
@@ -4159,11 +4155,12 @@ error E3102: <fragment>:79:26: 'p' is passed at two arguments of this call, and 
 ```
 
 <!-- test: a-literal-whose-nested-operand-moves-a-unique-operand-is-refused -->
+<!-- positions: moved -->
 A field, an element or a payload naming `q` beside a nested literal or call that moves `q` is refused where the nested one names it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4174,7 +4171,7 @@ end 'Tk'
 type One
 	var x as Tk
 
-	static function of(x Tk) returns Self
+	static function of(consumes x Tk) returns Self
 		return Self{x: x}
 	end 'of'
 end 'One'
@@ -4183,7 +4180,7 @@ type Two
 	var a as Tk
 	var b as One
 
-	static function of(q Tk, q2 Tk, c bool) returns Self
+	static function of(consumes q Tk, consumes q2 Tk, c bool) returns Self
 		return Self{a: q, b: One.of(q if c else q2)}
 	end 'of'
 end 'Two'
@@ -4201,22 +4198,21 @@ function nestedCond() returns Num
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
 	let t = (q, (q if chosen(1) else q2, 1))
-	return t.0.n + t.1.0.n
+	return try t.0.n + t.1.0.n otherwise panic("out of range")
 end 'nestedCond'
 
 function nestedTuple() returns Num
 	let q = Tk.create(1)
 	let t = (q, (q, 1))
-	return t.0.n + t.1.0.n
+	return try t.0.n + t.1.0.n otherwise panic("out of range")
 end 'nestedTuple'
 
 function payloads() returns Num
 	let q = Tk.create(1)
 	let q2 = Tk.create(2)
-
 	match Both.both(q, b: (q if chosen(1) else q2, 1)) 'made'
 		none then return 0
-		both(a, b) then return a.n + b.0.n
+		both(a, b) then return try a.n + b.0.n otherwise panic("out of range")
 	end 'made'
 end 'payloads'
 
@@ -4234,11 +4230,13 @@ error E3102: <fragment>:55:25: 'q' is named at two payloads of this case, and a 
 ```
 
 <!-- test: a-cond-of-unique-unions-as-a-match-subject-lends-each-to-the-arms -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `match` over a `cond` lends every union the `cond` names to its arms, as a `match` over one of them does, so an arm cannot hand `u` to a callee that keeps it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4271,12 +4269,10 @@ function main() returns ExitCode
 	let k = Keeper.create()
 	let u = Slot.filled(Tk.create(1))
 	let w = Slot.filled(Tk.create(2))
-
 	match (u if chosen(1) else w) 'picked'
 		empty then print("empty\n")
 		filled(token) then k.keep(u)
 	end 'picked'
-
 	return 0
 end 'main'
 ```
@@ -4286,11 +4282,13 @@ error E3207: <fragment>:40:29: 'keep' needs a writable parameter 's' at line 25;
 ```
 
 <!-- test: a-cond-of-unique-arrays-as-a-loop-source-keeps-each-read-only -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A loop over a `cond` holds every array the `cond` names, as a loop over one of them does, so the body cannot clear `xs`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4313,12 +4311,10 @@ end 'filled'
 function main() returns ExitCode
 	let xs = filled(1)
 	let ys = filled(2)
-
 	for e in (xs if chosen(1) else ys) 'each'
 		print("{e.n}\n")
 		xs.clear()
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -4327,11 +4323,13 @@ error E3207: <fragment>:30:3: 'clear' needs a writable receiver at line 306; 'xs
 ```
 
 <!-- test: a-try-fallback-beside-a-unique-element-read-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `try` whose result is an element read out of an array of unique values and whose fallback is fresh would give the merge a second name for the element the array still owns.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Token is unique
+type Token is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4355,11 +4353,12 @@ error E3214: <fragment>:17:10: cannot join a unique value read out of a field or
 ```
 
 <!-- test: a-try-fallback-of-a-matched-payload-handed-to-a-keeping-call-moves-it -->
+<!-- positions: moved -->
 A `try` whose fallback is a payload the arm binds, handed to a call that keeps it, moves the payload out of the union as handing over the payload itself does, so the union is not read again.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Token is unique
+type Token is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4383,7 +4382,7 @@ type Keeper
 		return Self{held: Token.create(0)}
 	end 'create'
 
-	function keep(t Token)
+	function keep(mutates self, consumes t Token)
 		self.held = t
 	end 'keep'
 end 'Keeper'
@@ -4392,7 +4391,6 @@ function mk(n Num) returns Token throws MakeError
 	if n == 0 'absent'
 		throw MakeError.none
 	end 'absent'
-
 	return Token.create(n)
 end 'mk'
 
@@ -4404,14 +4402,12 @@ function show(s Slot)
 end 'show'
 
 function main() returns ExitCode
-	let k = Keeper.create()
+	var k = Keeper.create()
 	let s = Slot.filled(Token.create(3))
-
-	match s 'which'
+	match consumes s 'which'
 		empty then print("empty\n")
 		filled(t) then k.keep(try mk(0) otherwise t)
 	end 'which'
-
 	show(s)
 	print("{k.held.n}\n")
 	return 0
@@ -4422,11 +4418,13 @@ error E3102: <fragment>:57:7: use of moved value 't': its ownership moved to the
 ```
 
 <!-- test: a-field-path-over-a-cond-lends-every-holder-the-cond-names -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A loop over a field read through a `cond`, and a `match` on one, hold every holder the `cond` names read-only, whichever arm ran, as reading the field through one holder does.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4463,48 +4461,40 @@ end 'reset'
 function loopThen() returns Num
 	let h = Holder.create(1)
 	let g = Holder.create(2)
-
 	for e in (h if chosen(1) else g).xs 'each'
 		let o = try h.xs.pop() otherwise Tk.create(0)
 		e.n = o.n + 2
 	end 'each'
-
 	return 0
 end 'loopThen'
 
 function loopElse() returns Num
 	let h = Holder.create(1)
 	let g = Holder.create(2)
-
 	for e in (h if chosen(0) else g).xs 'each'
 		let o = try g.xs.pop() otherwise Tk.create(0)
 		e.n = o.n + 2
 	end 'each'
-
 	return 0
 end 'loopElse'
 
 function matchThen() returns Num
 	let h = Holder.create(1)
 	let g = Holder.create(2)
-
 	match (h if chosen(1) else g).u 'which'
 		empty then return 0
 		filled(token) then reset(h)
 	end 'which'
-
 	return 1
 end 'matchThen'
 
 function matchElse() returns Num
 	let h = Holder.create(1)
 	let g = Holder.create(2)
-
 	match (h if chosen(0) else g).u 'which'
 		empty then return 0
 		filled(token) then g.u = Slot.empty
 	end 'which'
-
 	return 1
 end 'matchElse'
 
@@ -4521,11 +4511,13 @@ error E3197: <fragment>:80:22: cannot write 'u' through 'g', which is read-only 
 ```
 
 <!-- test: error.a-unique-slot-path-beside-its-root-in-one-call-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `h.t` and `h` reach one unique value, and a callee is checked alone (ruling 18).
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Token is unique
+type Token is noncopyable
 	var n as Count
 
 	static function create(n Count) returns Self
@@ -4533,7 +4525,7 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Holder is unique
+type Holder is noncopyable
 	var t as Token
 
 	static function create(t Token) returns Self
@@ -4557,12 +4549,15 @@ error E3102: <fragment>:27:15: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: error.a-container-reassigned-inside-a-for-that-lends-from-it-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The loop lends `tokens`' unique elements, so the variable holding the container stays put in the body.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Tokens = Array with Token
 
-type Token is unique
+type Token is noncopyable
 	var n as Count
 
 	static function create(n Count) returns Self
@@ -4573,12 +4568,10 @@ end 'Token'
 function main() returns ExitCode
 	var tokens = Tokens.create(0)
 	tokens.push(Token.create(1))
-
 	for t in tokens 'each'
 		tokens = Tokens.create(0)
 		t.n = 6
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -4599,27 +4592,27 @@ type Box
 	end 'create'
 end 'Box'
 
-type Holder is unique
+type Holder is noncopyable
 	var data as Box
 	var n as Count
 
 	static function create(data Box, n Count) returns Self
-		return Self{data: data, n: n}
+		return Self{data: data.clone(), n: n}
 	end 'create'
 end 'Holder'
 
-function partFirst(d Box, h Holder)
-	h.n = h.n + d.n
+function partFirst(d Box, mutates h Holder)
+	h.n = try h.n + d.n otherwise panic("out of range")
 end 'partFirst'
 
-function rootFirst(h Holder, d Box)
-	h.n = h.n + d.n
+function rootFirst(mutates h Holder, d Box)
+	h.n = try h.n + d.n otherwise panic("out of range")
 end 'rootFirst'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(2), n: 0)
-	partFirst(h.data, h: h)
-	rootFirst(h, d: h.data)
+	var h = Holder.create(Box.create(2), n: 0)
+	partFirst(h.data.clone(), h: h)
+	rootFirst(h, d: h.data.clone())
 	print("{h.n}\n")
 	return 0
 end 'main'
@@ -4632,11 +4625,13 @@ end 'main'
 ```
 
 <!-- test: error.a-unique-slot-path-beside-its-root-is-refused-in-either-order -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `h.t` and `h` reach one unique value whichever argument comes first (ruling 18).
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Token is unique
+type Token is noncopyable
 	var n as Count
 
 	static function create(n Count) returns Self
@@ -4644,7 +4639,7 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Holder is unique
+type Holder is noncopyable
 	var t as Token
 
 	static function create(t Token) returns Self
@@ -4668,11 +4663,13 @@ error E3102: <fragment>:27:13: 'h' is passed at two arguments of this call, and 
 ```
 
 <!-- test: error.a-unique-slot-path-beside-its-receiver-names-self -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `self.t` and `self` reach one unique value, and the refusal names the receiver as it is written.
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Token is unique
+type Token is noncopyable
 	var n as Count
 
 	static function create(n Count) returns Self
@@ -4680,7 +4677,7 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Holder is unique
+type Holder is noncopyable
 	var t as Token
 
 	static function create(t Token) returns Self

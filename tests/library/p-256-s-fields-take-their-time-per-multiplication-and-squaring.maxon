@@ -1,0 +1,32 @@
+// runs: manual
+// native-only
+// The bench of P-256's fields of p and of n (p256FieldTimes): the nanoseconds a multiplication and a squaring take, each
+// on the result of the one before, the best of 3 runs of 1,000,000 each, written to the file that P256_FIELD_TIMES names
+// (the test's output is compared, and a time is not the same twice). It runs by hand:
+//	env P256_FIELD_TIMES=<file> maxon-bin/.maxon/maxon test --manual tests/library/p-256-s-fields-take-their-time-per-multiplication-and-squaring.maxon
+let times = 1000000
+
+function tenths(nanos Count) returns String
+	let tenthsOf = try nanos * 10 / times otherwise 0
+	return "{tenthsOf / 10}.{tenthsOf - (tenthsOf / 10) * 10}"
+end 'tenths'
+
+function best(order bool) returns String
+	var bestMul = 0 as Count
+	var bestSquare = 0 as Count
+	for run in 0 upto 3 'runs'
+		let (mul, square) = p256FieldTimes(order, times: times)
+		if run == 0 or mul < bestMul then bestMul = mul
+		if run == 0 or square < bestSquare then bestSquare = square
+	end 'runs'
+	return "mul {tenths(bestMul)} ns, square {tenths(bestSquare)} ns"
+end 'best'
+
+function main() returns ExitCode
+	let field = best(false)
+	let order = best(true)
+	let target = try Process.environmentVariable("P256_FIELD_TIMES") otherwise return 0
+	let path = try FilePath.from(target) otherwise return 1
+	try File.createText(path, content: "p-256 field of p: {field}; of n: {order}\n") otherwise return 0
+	return 0
+end 'main'

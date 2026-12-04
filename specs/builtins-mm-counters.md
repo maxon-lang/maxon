@@ -165,11 +165,12 @@ The cumulative counter never decreases, and a real allocation moves it. The seco
 lowering that summed the wrong column — or answered a constant — fails first.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
 	let before = __Builtins.mmAllocTotal()
-	let buf = ByteArray.create(0)
+	var buf = ByteArray.create(0)
 	buf.push(1)
 	let after = __Builtins.mmAllocTotal()
 	var score = 0 as Count
@@ -195,10 +196,11 @@ a live counter the free path never decrements, a cumulative counter the free pat
 and either intrinsic wired to the other's slot.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function fill()
-	let buf = ByteArray.create(0)
+	var buf = ByteArray.create(0)
 	for _ in 0 upto 64 'push'
 		buf.push(3)
 	end 'push'
@@ -225,6 +227,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.bytes-scale-with-the-request -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 **THE CASE THAT SAYS A BYTE COLUMN IS BYTES AND NOT A COUNT**, and it is written on the SUM of the
 two layers because that is the contract — see *The two LAYERS* above. Filling 1024 elements moves
@@ -233,7 +236,9 @@ more than filling 16 does, and by at least the payload asked for; a counter that
 allocation would move by roughly the same small number both times.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias PushCount = int(0 to 65536)
 
 function volume() returns BytePos
@@ -270,12 +275,14 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.total-is-never-below-live -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 The invariant that must hold at every observation point in both layers: an allocation must be
 counted before it can be live. It is what a cumulative counter that had been wired to the free path
 — or a live counter that double-counted — breaks.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -300,6 +307,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.the-two-layers-are-disjoint -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 **THE CASE THAT PROVES THE TWO LAYERS' SUM DOES NOT DOUBLE-COUNT.** the compiler's `__mm_alloc` obtains its
 box through the tracked doors, which credit ONLY the tracked columns, so the raw column does not move: a
@@ -314,6 +322,7 @@ GREEN. A suite without this case would report a compiler whose layer sum reads e
 fully passing.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -338,6 +347,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.a-known-box-pattern-moves-each-column-by-its-exact-figure -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 **THE EXACT FIGURES FOR A KNOWN ALLOCATION PATTERN, AND THE ONLY CASE HERE THAT PINS A COLUMN TO A NUMBER.**
 One hundred empty arrays are created and dropped inside a window. An empty array is one box, a 48-byte
@@ -350,22 +360,20 @@ figures are an UNTRACED build's: a `--debugstream` box carries a 16-byte packed-
 assertion fails the case in a traced build rather than letting it pin the wrong numbers.
 ```maxon
 typealias Byte = int(0 to u8.max)
-typealias ByteArray = Array with Byte
 
-#if debugstream(true)
+typealias ByteArray = Array with Byte
+	#if debugstream(true)
 	let UntracedBuild = false
-#else
+	#else
 	let UntracedBuild = true
-#endif
+	#endif
 
 function churn(rounds Count) returns Count
 	var seen = 0 as Count
-
 	for _ in 0 upto rounds 'each'
 		let empty = ByteArray.create(0)
 		seen = seen + empty.count() + 1
 	end 'each'
-
 	return seen
 end 'churn'
 
@@ -379,9 +387,7 @@ function main() returns ExitCode
 	let threadAllocsBefore = __Builtins.threadAllocTotal()
 	let threadFreesBefore = __Builtins.threadFreeTotal()
 	let threadBytesBefore = __Builtins.threadAllocBytes()
-
 	let seen = churn(100)
-
 	var score = 0 as Count
 	if __Builtins.mmAllocTotal() - totalBefore == 100 'trackedTotal'
 		score = score + 1
@@ -415,6 +421,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.an-oversize-box-moves-each-column-by-its-exact-figure -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 **THE SAME EXACT FIGURES FOR A BOX THE SLAB DOES NOT CUT FROM A SPAN.** An empty array's element buffer of
 300000 bytes is past the 32 KiB small-object limit, so it takes the OS-direct road and the oversize doors,
@@ -426,18 +433,17 @@ the tracked total by 1, and one that kept the header moves the byte column by 16
 are an UNTRACED build's, and the last assertion fails the case in a traced one.
 ```maxon
 typealias Byte = int(0 to u8.max)
-typealias ByteArray = Array with Byte
 
-#if debugstream(true)
+typealias ByteArray = Array with Byte
+	#if debugstream(true)
 	let UntracedBuild = false
-#else
+	#else
 	let UntracedBuild = true
-#endif
+	#endif
 
 function reserveAndDrop(bytes Count) returns Count
 	let big = ByteArray.create(0)
 	big.reserve(bytes)
-
 	return big.count() + 1
 end 'reserveAndDrop'
 
@@ -451,9 +457,7 @@ function main() returns ExitCode
 	let threadAllocsBefore = __Builtins.threadAllocTotal()
 	let threadFreesBefore = __Builtins.threadFreeTotal()
 	let threadBytesBefore = __Builtins.threadAllocBytes()
-
 	let seen = reserveAndDrop(300000)
-
 	var score = 0 as Count
 	if __Builtins.mmAllocTotal() - totalBefore == 2 'trackedTotal'
 		score = score + 1
@@ -496,16 +500,15 @@ count by 0 and its byte column by 384 (80 less the 32-byte prefix, the same payl
 raw column.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function churn(rounds Count) returns Count
 	var seen = 0 as Count
-
 	for _ in 0 upto rounds 'each'
 		let empty = ByteArray.create(0)
-		seen = seen + empty.count() + 1
+		seen = try seen + empty.count() + 1 otherwise panic("out of range")
 	end 'each'
-
 	return seen
 end 'churn'
 
@@ -519,9 +522,7 @@ function main() returns ExitCode
 	let threadAllocsBefore = HeapStats.threadAllocations()
 	let threadFreesBefore = HeapStats.threadFrees()
 	let threadBytesBefore = HeapStats.threadBytes()
-
 	let seen = churn(8)
-
 	var score = 0 as Count
 	if HeapStats.allocationsMade() - totalBefore == 8 'trackedTotal'
 		score = score + 1
@@ -581,6 +582,7 @@ mm_free ArrayRecord #8
 ```
 
 <!-- test: builtins-mm-counters.raw-columns-count-the-scheduler-scaffolding -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
@@ -625,7 +627,7 @@ third.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Counter
+service Counter
 	var calls as Integer
 
 	static function create() returns Self
@@ -634,7 +636,6 @@ type Counter
 
 	export function next(n Integer) returns Integer
 		self.calls = self.calls + 1
-
 		return n + 1
 	end 'next'
 end 'Counter'
@@ -677,6 +678,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.raw-live-falls-below-raw-total -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
@@ -710,7 +712,7 @@ alone.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Counter
+service Counter
 	var calls as Integer
 
 	static function create() returns Self
@@ -719,7 +721,6 @@ type Counter
 
 	export function next(n Integer) returns Integer
 		self.calls = self.calls + 1
-
 		return n + 1
 	end 'next'
 end 'Counter'
@@ -728,7 +729,6 @@ let yieldBudget = 10000
 
 function serveOnce() returns Integer
 	let c = spawn Counter.create()
-
 	return try await c.next(1) otherwise 0
 end 'serveOnce'
 
@@ -761,6 +761,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.a-message-moves-no-tracked-allocation -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
@@ -779,7 +780,7 @@ move it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Adder
+service Adder
 	var total as Integer
 
 	static function create() returns Self
@@ -796,6 +797,7 @@ type Adder
 end 'Adder'
 
 let queuedMessages = 8
+
 let sumOfQueued = 28
 
 function main() returns ExitCode
@@ -838,6 +840,7 @@ is exercised outside the scheduler cases. The three raw readers must answer exac
 this program makes is a box, and a box credits no raw column.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -870,6 +873,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.a-thread-is-billed-only-its-own-allocations -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 ⭐⭐⭐ **THE CASE THE POOL NEEDS, AND THE ONE THE SIX ABOVE STRUCTURALLY CANNOT BE.** Every column above is
 summed over every row, so each answers for the whole PROCESS — exact while ONE thread allocates and
@@ -892,10 +896,12 @@ before the serial window, because the factory runs on the service's own green th
 would otherwise land inside that window.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
-type Churn
+service Churn
 	var rounds as Integer
 
 	static function create() returns Self
@@ -923,7 +929,6 @@ end 'processWide'
 function main() returns ExitCode
 	let h = spawn Churn.create()
 	_ = try await h.ready() otherwise panic("an open mailbox with room takes the send")
-
 	let serialThreadBefore = __Builtins.threadAllocTotal()
 	let serialProcessBefore = processWide()
 	let warm = Bytes.create(0)
@@ -932,14 +937,12 @@ function main() returns ExitCode
 	end 'warm'
 	let serialThread = __Builtins.threadAllocTotal() - serialThreadBefore
 	let serialProcess = processWide() - serialProcessBefore
-
 	let busyThreadBefore = __Builtins.threadAllocTotal()
 	let busyProcessBefore = processWide()
 	let reply = try h.churn(60000) otherwise panic("an open mailbox with room takes the send")
 	_ = await reply
 	let busyThread = __Builtins.threadAllocTotal() - busyThreadBefore
 	let busyProcess = processWide() - busyProcessBefore
-
 	var score = 0 as Count
 	if serialThread > 0 and serialThread == serialProcess 'serialSourcesAgree'
 		score = score + 1
@@ -958,6 +961,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.process-totals-are-the-six-summed-while-one-thread-runs -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE CASE THAT SAYS WHAT EACH PROCESS-WIDE TOTAL IS.** With one thread running, the six per-layer
 figures are exact, so each total must equal the figure they sum to — to the digit. The allocation total is
@@ -970,7 +974,9 @@ It spawns nothing, so it runs on every lane — including wasm32-wasi, which mak
 the target pair for these three as `all-six-run-on-wasm` is for the six.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias BoxCount = int(1 to i64.max)
 
 function fillAndDrop()
@@ -1019,25 +1025,26 @@ service's own green thread, so `main` awaits one reply before the window opens: 
 itself and is idle throughout.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
-type Idle
+service Idle
 	var calls as Integer
 
 	static function create() returns Self
 		return Self{calls: 0}
 	end 'create'
 
-	export function ping(n Integer) returns Integer
-		self.calls = self.calls + 1
-
-		return n + 1
+	export function ping(mutates self, n Integer) returns Integer
+		self.calls = try self.calls + 1 otherwise panic("out of range")
+		return try n + 1 otherwise panic("out of range")
 	end 'ping'
 end 'Idle'
 
 function fillAndDrop()
-	let buf = Bytes.create(0)
+	var buf = Bytes.create(0)
 	for _ in 0 upto 4096 'push'
 		buf.push(1)
 	end 'push'
@@ -1046,7 +1053,6 @@ end 'fillAndDrop'
 function main() returns ExitCode
 	let h = spawn Idle.create()
 	var score = try await h.ping(0) otherwise 0
-
 	let threadAllocsBefore = __Builtins.threadAllocTotal()
 	let threadFreesBefore = __Builtins.threadFreeTotal()
 	let threadBytesBefore = __Builtins.threadAllocBytes()
@@ -1054,23 +1060,25 @@ function main() returns ExitCode
 	let freesBefore = __Builtins.processFreeTotal()
 	let bytesBefore = __Builtins.processAllocBytes()
 	fillAndDrop()
-	let allocs = __Builtins.processAllocTotal() - allocsBefore
-	let frees = __Builtins.processFreeTotal() - freesBefore
-	let bytes = __Builtins.processAllocBytes() - bytesBefore
-	let threadAllocs = __Builtins.threadAllocTotal() - threadAllocsBefore
-	let threadFrees = __Builtins.threadFreeTotal() - threadFreesBefore
-	let threadBytes = __Builtins.threadAllocBytes() - threadBytesBefore
-
+	let allocs = try __Builtins.processAllocTotal() - allocsBefore otherwise panic("out of range")
+	let frees = try __Builtins.processFreeTotal() - freesBefore otherwise panic("out of range")
+	let bytes = try __Builtins.processAllocBytes() - bytesBefore otherwise panic("out of range")
+	let threadAllocs = try __Builtins.threadAllocTotal() - threadAllocsBefore otherwise panic("out of range")
+	let threadFrees = try __Builtins.threadFreeTotal() - threadFreesBefore otherwise panic("out of range")
+	let threadBytes = try __Builtins.threadAllocBytes() - threadBytesBefore otherwise panic("out of range")
 	if allocs > 0 and allocs == threadAllocs 'allocsAgree'
-		score = score + 2
+		score = try score + 2 otherwise panic("out of range")
 	end 'allocsAgree'
 	if frees > 0 and frees == threadFrees 'freesAgree'
-		score = score + 4
+		score = try score + 4 otherwise panic("out of range")
 	end 'freesAgree'
 	if bytes > allocs and bytes == threadBytes 'bytesAgree'
-		score = score + 8
+		score = try score + 8 otherwise panic("out of range")
 	end 'bytesAgree'
-	return score as ExitCode
+	let result = try score as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -1078,6 +1086,7 @@ end 'main'
 ```
 
 <!-- test: builtins-mm-counters.process-totals-only-rise-while-another-thread-allocates -->
+<!-- native: its interpreted run takes 2.4 s, beyond the 2 s the gate may spend on one test -->
 <!-- tier: stdlib -->
 ⭐⭐⭐ **THE PROPERTY A BRACKET RESTS ON: NO READING STANDS BELOW AN EARLIER ONE, WHATEVER ELSE IS RUNNING.**
 `main` reads all three totals over and over while a service allocates and frees a hundred thousand arrays
@@ -1090,23 +1099,24 @@ only when an allocation lands between its walks, which is timing. This case can 
 can never pass it by design; the deterministic definitions are pinned by the two cases above.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
-type Churn
+service Churn
 	var rounds as Integer
 
 	static function create() returns Self
 		return Self{rounds: 0}
 	end 'create'
 
-	export function churn(n Integer) returns Integer
+	export function churn(mutates self, n Integer) returns Integer
 		for _ in 0 upto n 'round'
-			let buf = Bytes.create(0)
+			var buf = Bytes.create(0)
 			buf.push(3)
 		end 'round'
-		self.rounds = self.rounds + 1
-
+		self.rounds = try self.rounds + 1 otherwise panic("out of range")
 		return n
 	end 'churn'
 end 'Churn'
@@ -1115,35 +1125,33 @@ function main() returns ExitCode
 	let h = spawn Churn.create()
 	let freesBefore = __Builtins.processFreeTotal()
 	let reply = try h.churn(100000) otherwise panic("an open mailbox with room takes the send")
-
 	var lastAllocs = __Builtins.processAllocTotal()
 	var lastFrees = __Builtins.processFreeTotal()
 	var lastBytes = __Builtins.processAllocBytes()
 	var backwards = 0 as Count
-
 	for _ in 0 upto 20000 'watch'
 		let allocs = __Builtins.processAllocTotal()
 		let frees = __Builtins.processFreeTotal()
 		let bytes = __Builtins.processAllocBytes()
-
 		if allocs < lastAllocs or frees < lastFrees or bytes < lastBytes 'wentBackwards'
 			backwards = backwards + 1
 		end 'wentBackwards'
-
 		lastAllocs = allocs
 		lastFrees = frees
 		lastBytes = bytes
 	end 'watch'
-
 	let rounds = await reply
 	var score = 0 as Count
 	if backwards == 0 'onlyRose'
 		score = score + 1
 	end 'onlyRose'
-	if rounds == 100000 and __Builtins.processFreeTotal() - freesBefore >= (rounds as Count) 'theServiceWasCounted'
+	if rounds == 100000 and (try __Builtins.processFreeTotal() - freesBefore otherwise panic("out of range")) >= (rounds as Count) 'theServiceWasCounted'
 		score = score + 2
 	end 'theServiceWasCounted'
-	return score as ExitCode
+	let result = score as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -1190,6 +1198,7 @@ error E3036: <fragment>:3:20: '__Builtins.mmAllocBytes' takes exactly 0 argument
 ```
 
 <!-- test: builtins-mm-counters.raw-alloc-total-arity-checked -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 The cumulative raw counter, refused the same way and naming itself.
 ```maxon
@@ -1202,6 +1211,7 @@ error E3036: <fragment>:3:20: '__Builtins.mmRawAllocTotal' takes exactly 0 argum
 ```
 
 <!-- test: builtins-mm-counters.raw-alloc-live-arity-checked -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 The live raw counter, refused the same way and naming itself.
 ```maxon
@@ -1214,6 +1224,7 @@ error E3036: <fragment>:3:20: '__Builtins.mmRawAllocLive' takes exactly 0 argume
 ```
 
 <!-- test: builtins-mm-counters.raw-alloc-bytes-arity-checked -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 The raw byte volume, refused the same way and naming itself.
 ```maxon

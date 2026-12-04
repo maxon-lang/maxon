@@ -1,0 +1,240 @@
+// A node is either a struct, which is how a declaration is kept (later phases fill in its semantic fields and other modules
+// read them), or a record in its module's tree: 16 bytes of kind, flags, a small auxiliary field, the offset of its text and
+// two words, with what does not fit in the words in a block of the tree's list array.
+
+// classifyNodes decides which nodes are records, checks that a record holds only what a record can, and keeps where each
+// record's fields are.
+function classifyNodes(mutates m Model) throws Problem
+	for name in m.g.structs 'structs'
+		if not m.nodeByName.contains(name) then throw Problem.structNamesNothing(0, name: name.clone())
+	end 'structs'
+	for s in m.ruleSets 'sets'
+		var records = 0 as Count
+		for n in s.members 'members'
+			if m.node(n).record then records = try records + 1 otherwise panic("grammargen: more members than a Count")
+		end 'members'
+		if records != 0 and records != s.members.count() then throw Problem.setMixesKinds(m.g.rule(s.rule).line, set: s.name.clone())
+	end 'sets'
+	var plans = Plans.create(0)
+	for n in 0 upto m.nodes.count() 'nodes'
+		if m.node(n).record 'record'
+			plans.push(try planOf(m, node: n))
+		end 'record' else 'struct'
+			plans.push(Plan.empty())
+		end 'struct'
+	end 'nodes'
+	m.plans = plans
+end 'classifyNodes'
+
+// recordSet is whether the set of the name has records as members.
+function isRecordSet(m Model, name String) returns bool
+	for s in m.ruleSets 'sets'
+		if s.name == name and s.members.count() > 0 and m.node(s.members.get(0)).record then return true
+	end 'sets'
+	return false
+end 'isRecordSet'
+
+function isRecordNode(m Model, name String) returns bool
+	return m.nodeByName.contains(name) and m.node(m.nodeNamed(name)).record
+end 'isRecordNode'
+
+// refersToRecord is whether a field type "*Node", "Set", or the element of "[]*Node" and "[]Set", is a record or a set of
+// records; name is its name and isList whether the type is a list of them.
+function refersToRecord(m Model, typ String, sets name String, sets isList bool) returns bool
+	isList = typ.startsWith(listPrefix)
+	var elem = typ.sliceBytes(listPrefix.byteLength() if isList else 0, endPos: typ.byteLength())
+	if elem.startsWith(pointerPrefix) then elem = elem.sliceBytes(pointerPrefix.byteLength(), endPos: elem.byteLength())
+	name = ""
+	if isRecordNode(m, name: elem) or isRecordSet(m, name: elem) 'record'
+		name = elem.clone()
+		return true
+	end 'record'
+	isList = false
+	return false
+end 'refersToRecord'
+
+function isRecordType(m Model, typ String) returns bool
+	var name as String
+	var isList as bool
+	return refersToRecord(m, typ: typ, name: name, isList: isList)
+end 'isRecordType'
+
+let listPrefix = "[]"
+
+let pointerPrefix = "*"
+
+enum Storage
+	flag
+	choice
+	text
+	label
+	node
+	list
+	texts
+	i128
+	word
+end 'Storage'
+
+// FieldPlan is where a field of a record is kept.
+type FieldPlan
+	var f as Count
+	var st as Storage
+	// bit is the flag of a bool, lane the byte of Aux a choice is in, and word the first of the words a field holds.
+	var bit as Count
+	var lane as Count
+	var word as Count
+	// lits are the texts a choice can be; its value is the index plus one, and 0 is none.
+	var lits as StringArray
+	// elem is the record type a node or a list of nodes holds.
+	var elem as String
+
+	static function make(f Count) returns FieldPlan
+		return FieldPlan{f: f, st: Storage.flag, bit: 0, lane: 0, word: 0, lits: StringArray.create(0), elem: ""}
+	end 'make'
+end 'FieldPlan'
+
+typealias FieldPlans = Array with FieldPlan
+
+// Plan is where a record's fields are: its words, flags and enum lanes.
+type Plan
+	var fields as FieldPlans
+	var words as Count
+
+	static function empty() returns Plan
+		return Plan{fields: FieldPlans.create(0), words: 0}
+	end 'empty'
+
+	// blockWords is how many words of the list array a record with this plan reserves.
+	function blockWords() returns Count
+		if words <= 2 then return 0
+		return words - 1
+	end 'blockWords'
+end 'Plan'
+
+typealias Plans = Array with Plan
+
+let maxFlags = 8 as Count
+
+let maxLanes = 2 as Count
+
+// maxBlock is the most words a record keeps in a block of the list array.
+let maxBlock = 16 as Count
+
+// allFields are the fields of a node: those of its sets' bases, outermost first, then its own.
+function allFields(m Model, node Count) returns Ids
+	var chain = Ids.create(0)
+	var s = m.node(node).set
+	while s != noID 'sets'
+		chain.insert(0, value: s)
+		s = m.set(s).parent
+	end 'sets'
+	var fields = Ids.create(0)
+	for c in chain 'chain'
+		fields.append(m.set(c).base.clone())
+	end 'chain'
+	fields.append(m.node(node).fields.clone())
+	return fields
+end 'allFields'
+
+// textKinds are what the labelled elements of a string field are made of: its tokens, and in literals its literals.
+function textKinds(m Model, field Count, mutates literals StringArray) returns StringArray
+	var tokens = StringArray.create(0)
+	for e in m.field(field).elems 'elems'
+		addTextKinds(m.g, elem: e, tokens: tokens, literals: literals)
+	end 'elems'
+	return tokens
+end 'textKinds'
+
+function addTextKinds(g Grammar, elem Count, mutates tokens StringArray, mutates literals StringArray)
+	let e = g.elem(elem)
+	if e.kind == ElemKind.token 'token'
+		if not tokens.contains(e.text) then tokens.push(e.text.clone())
+	end 'token' else if e.kind == ElemKind.literal 'literal'
+		if not literals.contains(e.text) then literals.push(e.text.clone())
+	end 'literal' else if e.kind == ElemKind.group 'group'
+		for a in e.group 'alts'
+			for inner in g.alt(a).elems 'elems'
+				addTextKinds(g, elem: inner, tokens: tokens, literals: literals)
+			end 'elems'
+		end 'alts'
+	end 'group'
+end 'addTextKinds'
+
+// planOf is where the fields of the record node are.
+function planOf(m Model, node Count) returns Plan throws Problem
+	var p = Plan.empty()
+	var flags = 0 as Count
+	var lanes = 0 as Count
+	let nodeLine = m.node(node).line
+	var slots = 0 as Count
+	for f in allFields(m, node: node) 'fields'
+		let field = m.field(f)
+		let at = field.line if field.line > nodeLine else nodeLine
+		if field.slot != "" 'slot'
+			slots = try slots + 1 otherwise panic("grammargen: more slots than a Count")
+			if slots > 1 then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.secondSlot)
+			continue 'fields'
+		end 'slot'
+		if field.init != "" then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.initialValue)
+		var fp = FieldPlan.make(f)
+		var words = 1 as Count
+		if field.typ == "bool" 'bool'
+			fp.st = Storage.flag
+			fp.bit = flags
+			flags = try flags + 1 otherwise panic("grammargen: more flags than a Count")
+			words = 0
+		end 'bool' else if field.typ == "string" 'string'
+			var literals = StringArray.create(0)
+			let tokens = textKinds(m, field: f, literals: literals)
+			if tokens.count() == 0 and literals.count() > 0 'choice'
+				fp.st = Storage.choice
+				fp.lane = lanes
+				fp.lits = literals
+				lanes = try lanes + 1 otherwise panic("grammargen: more lanes than a Count")
+				words = 0
+			end 'choice' else if tokens.count() > 0 and allLabels(tokens) and literals.count() == 0 'label'
+				fp.st = Storage.label
+			end 'label' else 'text'
+				for t in tokens 'tokens'
+					if t != "Name" and t != "Integer" then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.textToken(t.clone()))
+				end 'tokens'
+				for l in literals 'literals'
+					if not isWord(l) then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.textLiteral(l.clone()))
+				end 'literals'
+				fp.st = Storage.text
+			end 'text'
+		end 'string' else if field.typ == "[]string" 'texts'
+			fp.st = Storage.texts
+		end 'texts' else if field.typ == "I128" 'i128'
+			fp.st = Storage.i128
+			words = 2
+		end 'i128' else if field.typ == "Word" 'word'
+			fp.st = Storage.word
+		end 'word' else 'other'
+			var name as String
+			var isList as bool
+			if not refersToRecord(m, typ: field.typ, name: name, isList: isList) then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.unheld(field.typ.clone()))
+			fp.elem = name
+			fp.st = Storage.list if isList else Storage.node
+		end 'other'
+		if flags > maxFlags then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.flags(flags))
+		if lanes > maxLanes then throw fieldProblem(m, node: node, field: f, line: at, problem: FieldProblem.lanes(lanes))
+		fp.word = p.words
+		p.words = try p.words + words otherwise panic("grammargen: more words than a Count")
+		p.fields.push(fp)
+	end 'fields'
+	if p.words > maxBlock + 1 then throw Problem.recordTooLarge(m.node(node).line, node: m.node(node).name.clone(), words: p.words)
+	return p
+end 'planOf'
+
+function fieldProblem(m Model, node Count, field Count, line Count, consumes problem FieldProblem) returns Problem
+	return Problem.recordField(line, node: m.node(node).name.clone(), field: m.field(field).name.clone(), problem: problem)
+end 'fieldProblem'
+
+// allLabels is whether every token is one that spells a quoted label: a label, or the prose name of a test.
+function allLabels(tokens StringArray) returns bool
+	for t in tokens 'tokens'
+		if t != "Label" and t != "TestName" then return false
+	end 'tokens'
+	return true
+end 'allLabels'

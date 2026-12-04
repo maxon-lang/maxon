@@ -1,0 +1,391 @@
+// The CPU quota of the control group the process runs in, as a count of processors: what a container's limit says, which the
+// affinity mask of its process does not. Go reads it for its default GOMAXPROCS the same way (runtime/cgroup_linux.go and
+// internal/runtime/cgroup): the CPU controller's group is found in the text of /proc/self/cgroup, its directory by the mount in
+// /proc/self/mountinfo, and the limit is a quota over a period, in microseconds, which a first-version group keeps in two files
+// and a second-version group in one. The parsers read text at an address and know no file, so the rules are the same on every
+// system; only the reading of the files is Linux's.
+
+// The versions of a control group: the first has a hierarchy of its own for the CPU controller, the second one hierarchy for all.
+let cgroupVersionOne = 1 as Count
+
+let cgroupVersionTwo = 2 as Count
+
+let noCgroup = 0 as Count
+
+// noProcessorLimit is the limit of a process that no quota holds: no machine has more processors.
+let noProcessorLimit = 0x7FFFFFFFFFFFFFFF as Count
+
+// fewestLimitedProcessors is the least a quota gives, as Go rounds a quota below 2 up to 2.
+let fewestLimitedProcessors = 2 as Count
+
+// cgroupPathBytes is PATH_MAX, the longest path the kernel gives.
+let cgroupPathBytes = 4096 as Count
+
+// cgroupFileNameRoom is the room after a directory's path for the name of a file in it.
+let cgroupFileNameRoom = 32 as Count
+
+// noPath is the length of a path that is not there, or whose text is not whole: a path of the files read here has a byte.
+let noPath = 0 as Count
+
+// noRoom is the room of a file that could not be read.
+let noRoom = 0 as Count
+
+let cgroupLineFeed = 0x0A as Byte
+
+let cgroupColon = 0x3A as Byte
+
+let cgroupSpace = 0x20 as Byte
+
+let cgroupComma = 0x2C as Byte
+
+let cgroupSlash = 0x2F as Byte
+
+let cgroupBackslash = 0x5C as Byte
+
+let cgroupHyphen = 0x2D as Byte
+
+let cgroupDigitSeven = 0x37 as Byte
+
+// An escape in a path of the mount list is a backslash and three octal digits.
+let escapeDigits = 3 as Count
+
+let escapeBytes = 4 as Count
+
+let octalBase = 8 as Count
+
+// The fields of a line of the mount list that come before the root and the mount point.
+let mountSkippedFields = 3 as Count
+
+let cgroupHierarchyTwo = "0"
+
+let cgroupCpuController = "cpu"
+
+let cgroupFileSystemOne = "cgroup"
+
+let cgroupFileSystemTwo = "cgroup2"
+
+let cgroupNoQuota = "max"
+
+let cgroupParentPrefix = "/.."
+
+// mountSeparator ends the optional fields of a line of the mount list.
+let mountSeparator = " - "
+
+let cgroupListFile = "/proc/self/cgroup"
+
+let mountListFile = "/proc/self/mountinfo"
+
+let versionTwoLimitFile = "/cpu.max"
+
+let versionOneQuotaFile = "/cpu.cfs_quota_us"
+
+let versionOnePeriodFile = "/cpu.cfs_period_us"
+
+// byteIndex is where a byte is first found in the text from from, or until when none of the bytes before until is it.
+function byteIndex(text Count, from Count, until Count, byte Byte) returns Count
+	var at = from
+	while at < until 'scan'
+		if __Raw.loadByte(text, offset: at) == byte then return at
+		at = __Raw.wrappingAdd(at, right: 1)
+	end 'scan'
+	return until
+end 'byteIndex'
+
+// spanIs is whether the bytes of the text from from to until are a word's.
+function spanIs(text Count, from Count, until Count, word String) returns bool
+	let length = __Raw.stringLength(word)
+	if __Raw.wrappingSub(until, right: from) != length then return false
+	return bytesMatch(__Raw.wrappingAdd(text, right: from), other: __Raw.stringBytes(word), count: length)
+end 'spanIs'
+
+// bytesMatch is whether count bytes at an address are those at another.
+function bytesMatch(text Count, other Count, count Count) returns bool
+	for i in 0 upto count 'bytes'
+		if __Raw.loadByte(text, offset: i) != __Raw.loadByte(other, offset: i) then return false
+	end 'bytes'
+	return true
+end 'bytesMatch'
+
+// namesCpuController is whether the comma-separated names of the text from from to until have cpu among them.
+function namesCpuController(text Count, from Count, until Count) returns bool
+	var start = from
+	var more = true
+	var found = false
+	while more and not found 'names'
+		let nameEnd = byteIndex(text, from: start, until: until, byte: cgroupComma)
+		found = spanIs(text, from: start, until: nameEnd, word: cgroupCpuController)
+		more = nameEnd != until
+		start = __Raw.wrappingAdd(nameEnd, right: 1)
+	end 'names'
+	return found
+end 'namesCpuController'
+
+// findCpuCgroup finds the path of the group of the CPU controller in the text of /proc/self/cgroup, whose lines are
+// hierarchy:controllers:path. A first-version hierarchy that has cpu is that controller's and the last word; else the
+// second-version hierarchy, 0, is. It stores where the path starts and ends at the two addresses and gives its version, or
+// noCgroup for a text with no group or a line that is not whole.
+function findCpuCgroup(text Count, length Count, startAddress Count, endAddress Count) returns Count
+	var version = noCgroup
+	var rowStart = 0 as Count
+	while rowStart < length 'rows'
+		let rowEnd = byteIndex(text, from: rowStart, until: length, byte: cgroupLineFeed)
+		let hierarchyEnd = byteIndex(text, from: rowStart, until: rowEnd, byte: cgroupColon)
+		if hierarchyEnd == rowEnd then return noCgroup
+		let controllersStart = __Raw.wrappingAdd(hierarchyEnd, right: 1)
+		let controllersEnd = byteIndex(text, from: controllersStart, until: rowEnd, byte: cgroupColon)
+		if controllersEnd == rowEnd then return noCgroup
+		let pathStart = __Raw.wrappingAdd(controllersEnd, right: 1)
+		let pathLength = __Raw.wrappingSub(rowEnd, right: pathStart)
+		if pathLength == 0 or pathLength > cgroupPathBytes then return noCgroup
+		if __Raw.loadByte(text, offset: pathStart) != cgroupSlash then return noCgroup
+		if spanIs(text, from: rowStart, until: hierarchyEnd, word: cgroupHierarchyTwo) 'second'
+			__Raw.storeWord(startAddress, offset: 0, value: pathStart)
+			__Raw.storeWord(endAddress, offset: 0, value: rowEnd)
+			version = cgroupVersionTwo
+		end 'second' else if namesCpuController(text, from: controllersStart, until: controllersEnd) 'first'
+			__Raw.storeWord(startAddress, offset: 0, value: pathStart)
+			__Raw.storeWord(endAddress, offset: 0, value: rowEnd)
+			return cgroupVersionOne
+		end 'first'
+		rowStart = __Raw.wrappingAdd(rowEnd, right: 1)
+	end 'rows'
+	return version
+end 'findCpuCgroup'
+
+// hasPathPrefix is whether a path is the prefix or lies under it: the prefix ends where a name of the path does.
+function hasPathPrefix(path Count, pathLength Count, prefix Count, prefixLength Count) returns bool
+	if prefixLength == 1 then return true
+	if pathLength < prefixLength or not bytesMatch(path, other: prefix, count: prefixLength) then return false
+	return pathLength == prefixLength or __Raw.loadByte(path, offset: prefixLength) == cgroupSlash
+end 'hasPathPrefix'
+
+// unescapePath writes to out the length bytes of a path of the mount list at an address, with each escape (a backslash and three
+// octal digits, which the kernel writes for a space, a tab, a line feed and a backslash) as the byte it stands for, and gives how
+// many bytes it wrote, or noPath for an escape that is not whole. out has room for length bytes.
+function unescapePath(path Count, length Count, out Count) returns Count
+	var read = 0 as Count
+	var written = 0 as Count
+	while read < length 'bytes'
+		let byte = __Raw.loadByte(path, offset: read)
+		if byte != cgroupBackslash 'plain'
+			__Raw.storeByte(out, offset: written, value: byte)
+			written = __Raw.wrappingAdd(written, right: 1)
+			read = __Raw.wrappingAdd(read, right: 1)
+			continue 'bytes'
+		end 'plain'
+		if __Raw.wrappingAdd(read, right: escapeDigits) >= length then return noPath
+		var value = 0 as Count
+		for digit in 0 upto escapeDigits 'digits'
+			let octal = __Raw.loadByte(path, offset: __Raw.wrappingAdd(read, right: __Raw.wrappingAdd(digit, right: 1)))
+			if octal < digitZero or octal > cgroupDigitSeven then return noPath
+			value = try value * octalBase + ((octal - digitZero) as Count) otherwise return noPath
+		end 'digits'
+		let escaped = try value as Byte otherwise return noPath
+		__Raw.storeByte(out, offset: written, value: escaped)
+		written = __Raw.wrappingAdd(written, right: 1)
+		read = __Raw.wrappingAdd(read, right: escapeBytes)
+	end 'bytes'
+	return written
+end 'unescapePath'
+
+// cgroupDirectory composes in out the path of the directory of a group from the text of /proc/self/mountinfo, whose lines are
+//   id parent device root mountpoint options [optional fields] - type source superoptions
+// the first mount of the group's version (second: type cgroup2; first: type cgroup with cpu among its super options) whose root
+// holds the group's path, as the mount point and what of the path is below the root. It gives the length of the path, or noPath
+// where no mount reaches the group, a group outside the mount's namespace (a path that goes up) included, or a line is not whole.
+// out has room for two paths, and scratch for one.
+function cgroupDirectory(mounts Count, mountsLength Count, version Count, cgroup Count, cgroupLength Count, out Count, scratch Count) returns Count
+	var nextRow = 0 as Count
+	while nextRow < mountsLength 'rows'
+		let rowStart = nextRow
+		let rowEnd = byteIndex(mounts, from: rowStart, until: mountsLength, byte: cgroupLineFeed)
+		nextRow = __Raw.wrappingAdd(rowEnd, right: 1)
+		var at = rowStart
+		for _ in 0 upto mountSkippedFields 'skipped'
+			let fieldEnd = byteIndex(mounts, from: at, until: rowEnd, byte: cgroupSpace)
+			if fieldEnd == rowEnd then return noPath
+			at = __Raw.wrappingAdd(fieldEnd, right: 1)
+		end 'skipped'
+		let rootStart = at
+		let rootEnd = byteIndex(mounts, from: rootStart, until: rowEnd, byte: cgroupSpace)
+		if rootEnd == rowEnd or rootEnd == rootStart then return noPath
+		if __Raw.loadByte(mounts, offset: rootStart) != cgroupSlash then return noPath
+		let mountStart = __Raw.wrappingAdd(rootEnd, right: 1)
+		let mountEnd = byteIndex(mounts, from: mountStart, until: rowEnd, byte: cgroupSpace)
+		if mountEnd == rowEnd then return noPath
+		at = __Raw.wrappingAdd(mountEnd, right: 1)
+		var separated = false
+		while not separated 'optional'
+			let spaceAt = byteIndex(mounts, from: at, until: rowEnd, byte: cgroupSpace)
+			let separatorEnd = __Raw.wrappingAdd(spaceAt, right: __Raw.stringLength(mountSeparator))
+			if spaceAt == rowEnd or separatorEnd >= rowEnd then return noPath
+			if spanIs(mounts, from: spaceAt, until: separatorEnd, word: mountSeparator) 'found'
+				at = separatorEnd
+				separated = true
+			end 'found' else 'next'
+				at = __Raw.wrappingAdd(spaceAt, right: 1)
+			end 'next'
+		end 'optional'
+		let typeEnd = byteIndex(mounts, from: at, until: rowEnd, byte: cgroupSpace)
+		if typeEnd == rowEnd then return noPath
+		if version == cgroupVersionOne 'one'
+			if not spanIs(mounts, from: at, until: typeEnd, word: cgroupFileSystemOne) then continue 'rows'
+			let sourceEnd = byteIndex(mounts, from: __Raw.wrappingAdd(typeEnd, right: 1), until: rowEnd, byte: cgroupSpace)
+			if sourceEnd == rowEnd then return noPath
+			if not namesCpuController(mounts, from: __Raw.wrappingAdd(sourceEnd, right: 1), until: rowEnd) then continue 'rows'
+		end 'one' else if version == cgroupVersionTwo 'two'
+			if not spanIs(mounts, from: at, until: typeEnd, word: cgroupFileSystemTwo) then continue 'rows'
+		end 'two' else 'other'
+			panic("a control group of a version that is none")
+		end 'other'
+		let rootBytes = __Raw.wrappingSub(rootEnd, right: rootStart)
+		if rootBytes > cgroupPathBytes then return noPath
+		let rootLength = unescapePath(__Raw.wrappingAdd(mounts, right: rootStart), length: rootBytes, out: scratch)
+		if rootLength == noPath then return noPath
+		if not hasPathPrefix(cgroup, pathLength: cgroupLength, prefix: scratch, prefixLength: rootLength) then continue 'rows'
+		var below = rootLength
+		if rootLength == 1 and cgroupLength > 1 then below = 0
+		let belowLength = __Raw.wrappingSub(cgroupLength, right: below)
+		let belowPath = __Raw.wrappingAdd(cgroup, right: below)
+		if hasPathPrefix(belowPath, pathLength: belowLength, prefix: __Raw.stringBytes(cgroupParentPrefix), prefixLength: __Raw.stringLength(cgroupParentPrefix)) then continue 'rows'
+		let mountBytes = __Raw.wrappingSub(mountEnd, right: mountStart)
+		if mountBytes > cgroupPathBytes then return noPath
+		let mountLength = unescapePath(__Raw.wrappingAdd(mounts, right: mountStart), length: mountBytes, out: out)
+		if mountLength == noPath then return noPath
+		if belowLength != 0 then copyBytes(belowPath, target: __Raw.wrappingAdd(out, right: mountLength), count: belowLength)
+		return __Raw.wrappingAdd(mountLength, right: belowLength)
+	end 'rows'
+	return noPath
+end 'cgroupDirectory'
+
+// cgroupNumber stores at an address the number of the decimal digits of the text from from to until, and says whether they were
+// digits only, and some, and a number of a word.
+function cgroupNumber(text Count, from Count, until Count, valueAddress Count) returns bool
+	if from == until then return false
+	var value = 0 as Count
+	var at = from
+	while at < until 'digits'
+		let digit = __Raw.loadByte(text, offset: at)
+		if digit < digitZero or digit > digitNine then return false
+		value = try value * decimalBase + ((digit - digitZero) as Count) otherwise return false
+		at = __Raw.wrappingAdd(at, right: 1)
+	end 'digits'
+	__Raw.storeWord(valueAddress, offset: 0, value: value)
+	return true
+end 'cgroupNumber'
+
+// quotaProcessors is a quota over its period as a count of processors: rounded up, as Go rounds it, and at least
+// fewestLimitedProcessors. A period of 0 gives no limit.
+function quotaProcessors(quota Count, period Count) returns Count
+	if period == 0 then return noProcessorLimit
+	var processors = quota / period
+	if quota mod period != 0 then processors = __Raw.wrappingAdd(processors, right: 1)
+	if processors < fewestLimitedProcessors then return fewestLimitedProcessors
+	return processors
+end 'quotaProcessors'
+
+// versionTwoLimit is the limit of the text of a second-version group's cpu.max, "quota period" with the word max for a quota
+// that is none, as a count of processors, or noProcessorLimit.
+function versionTwoLimit(text Count, length Count) returns Count
+	let quotaEnd = byteIndex(text, from: 0, until: length, byte: cgroupSpace)
+	if quotaEnd == length then return noProcessorLimit
+	if spanIs(text, from: 0, until: quotaEnd, word: cgroupNoQuota) then return noProcessorLimit
+	let periodStart = __Raw.wrappingAdd(quotaEnd, right: 1)
+	let periodEnd = byteIndex(text, from: periodStart, until: length, byte: cgroupLineFeed)
+	if periodEnd == length then return noProcessorLimit
+	var quota = 0 as Count
+	var period = 0 as Count
+	if not cgroupNumber(text, from: 0, until: quotaEnd, valueAddress: __Raw.addressOf(quota)) then return noProcessorLimit
+	if not cgroupNumber(text, from: periodStart, until: periodEnd, valueAddress: __Raw.addressOf(period)) then return noProcessorLimit
+	return quotaProcessors(quota, period: period)
+end 'versionTwoLimit'
+
+// versionOneLimit is the limit of the texts of a first-version group's cpu.cfs_quota_us, a number of microseconds, or -1 for
+// none, and cpu.cfs_period_us, as a count of processors, or noProcessorLimit.
+function versionOneLimit(quotaText Count, quotaLength Count, periodText Count, periodLength Count) returns Count
+	if quotaLength != 0 and __Raw.loadByte(quotaText, offset: 0) == cgroupHyphen then return noProcessorLimit
+	let quotaEnd = byteIndex(quotaText, from: 0, until: quotaLength, byte: cgroupLineFeed)
+	let periodEnd = byteIndex(periodText, from: 0, until: periodLength, byte: cgroupLineFeed)
+	if quotaEnd == quotaLength or periodEnd == periodLength then return noProcessorLimit
+	var quota = 0 as Count
+	var period = 0 as Count
+	if not cgroupNumber(quotaText, from: 0, until: quotaEnd, valueAddress: __Raw.addressOf(quota)) then return noProcessorLimit
+	if not cgroupNumber(periodText, from: 0, until: periodEnd, valueAddress: __Raw.addressOf(period)) then return noProcessorLimit
+	return quotaProcessors(quota, period: period)
+end 'versionOneLimit'
+
+#if os(Linux)
+	// cgroupFileRoom is the whole content of the file at a path, in a room the caller frees, with its length stored at an address,
+	// or noRoom when it cannot be read.
+	function cgroupFileRoom(path Count, pathLength Count, lengthAddress Count) returns Count
+		let fd = openPathBytes(path, length: pathLength, flags: linuxOpenReadOnly, mode: 0)
+		if failed(fd) then return noRoom
+		var failure = 0 as Count
+		let room = readRoomToEnd(fd, size: 0, lengthAddress: lengthAddress, errorAddress: __Raw.addressOf(failure))
+		closeFd(fd)
+		if failure != 0 then return noRoom
+		return room
+	end 'cgroupFileRoom'
+
+	// cgroupLimitFile is the content of the file called name in the directory whose path is at an address, which has room for the
+	// name after it, as cgroupFileRoom gives it.
+	function cgroupLimitFile(directory Count, directoryLength Count, name String, lengthAddress Count) returns Count
+		let nameLength = __Raw.stringLength(name)
+		copyBytes(__Raw.stringBytes(name), target: __Raw.wrappingAdd(directory, right: directoryLength), count: nameLength)
+		return cgroupFileRoom(directory, pathLength: __Raw.wrappingAdd(directoryLength, right: nameLength), lengthAddress: lengthAddress)
+	end 'cgroupLimitFile'
+
+	// directoryLimit is the limit of the group whose directory is at an address, from the files of its version, or
+	// noProcessorLimit where they cannot be read.
+	function directoryLimit(directory Count, directoryLength Count, version Count) returns Count
+		var limit = noProcessorLimit
+		var quotaLength = 0 as Count
+		if version == cgroupVersionTwo 'two'
+			let room = cgroupLimitFile(directory, directoryLength: directoryLength, name: versionTwoLimitFile, lengthAddress: __Raw.addressOf(quotaLength))
+			if room != noRoom 'read'
+				limit = versionTwoLimit(room, length: quotaLength)
+				free(room)
+			end 'read'
+		end 'two' else if version == cgroupVersionOne 'one'
+			var periodLength = 0 as Count
+			let quota = cgroupLimitFile(directory, directoryLength: directoryLength, name: versionOneQuotaFile, lengthAddress: __Raw.addressOf(quotaLength))
+			let period = cgroupLimitFile(directory, directoryLength: directoryLength, name: versionOnePeriodFile, lengthAddress: __Raw.addressOf(periodLength))
+			if quota != noRoom and period != noRoom then limit = versionOneLimit(quota, quotaLength: quotaLength, periodText: period, periodLength: periodLength)
+			if quota != noRoom then free(quota)
+			if period != noRoom then free(period)
+		end 'one' else 'other'
+			panic("a control group of a version that is none")
+		end 'other'
+		return limit
+	end 'directoryLimit'
+
+	// groupLimit is the limit of the group of the CPU controller, which is at an address with its length, by the mount list.
+	function groupLimit(cgroup Count, cgroupLength Count, version Count) returns Count
+		var mountsLength = 0 as Count
+		let mounts = cgroupFileRoom(__Raw.stringBytes(mountListFile), pathLength: __Raw.stringLength(mountListFile), lengthAddress: __Raw.addressOf(mountsLength))
+		if mounts == noRoom then return noProcessorLimit
+		let directoryBytes = 2 * cgroupPathBytes + cgroupFileNameRoom
+		let buffer = alloc(directoryBytes + cgroupPathBytes)
+		let directoryLength = cgroupDirectory(mounts, mountsLength: mountsLength, version: version, cgroup: cgroup, cgroupLength: cgroupLength, out: buffer, scratch: __Raw.wrappingAdd(buffer, right: directoryBytes))
+		free(mounts)
+		var limit = noProcessorLimit
+		if directoryLength != noPath then limit = directoryLimit(buffer, directoryLength: directoryLength, version: version)
+		free(buffer)
+		return limit
+	end 'groupLimit'
+
+	// cgroupProcessorLimit is the count of processors the quota of the process's control group allows, or noProcessorLimit when
+	// the process is in none or the group has no quota (or any file is not as it is read).
+	function cgroupProcessorLimit() returns Count
+		var length = 0 as Count
+		let groups = cgroupFileRoom(__Raw.stringBytes(cgroupListFile), pathLength: __Raw.stringLength(cgroupListFile), lengthAddress: __Raw.addressOf(length))
+		if groups == noRoom then return noProcessorLimit
+		var pathStart = 0 as Count
+		var pathEnd = 0 as Count
+		let version = findCpuCgroup(groups, length: length, startAddress: __Raw.addressOf(pathStart), endAddress: __Raw.addressOf(pathEnd))
+		var limit = noProcessorLimit
+		if version != noCgroup then limit = groupLimit(__Raw.wrappingAdd(groups, right: pathStart), cgroupLength: __Raw.wrappingSub(pathEnd, right: pathStart), version: version)
+		free(groups)
+		return limit
+	end 'cgroupProcessorLimit'
+#endif

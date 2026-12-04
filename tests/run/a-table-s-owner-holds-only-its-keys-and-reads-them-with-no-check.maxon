@@ -1,0 +1,102 @@
+// The record that holds a table owns it: every key, Option of a key and run of keys it holds is below the count of its table
+// of that key, which each store into it proves and each read out of it knows, so a key read out of an owner indexes its table
+// with no test. An owner holds a table of each of two keys, an element of one stores keys of both, and a side table beside one.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias EdgeKey = int(0 to i64.max) implements TableKey
+
+type Node
+	var parent as Option with NodeKey
+	var edges as KeyRange with EdgeKey
+	var weight as Count
+
+	static function make(consumes parent Option with NodeKey, consumes edges KeyRange with EdgeKey, weight Count) returns Node
+		return Node{parent: parent, edges: edges, weight: weight}
+	end 'make'
+end 'Node'
+
+type Edge
+	var from as NodeKey
+	var to as NodeKey
+
+	static function make(from NodeKey, to NodeKey) returns Edge
+		return Edge{from: from, to: to}
+	end 'make'
+end 'Edge'
+
+typealias Nodes = Table with (NodeKey, Node)
+
+type Graph
+	var nodes as Nodes
+	var edges as Table with (EdgeKey, Edge)
+	var root as Option with NodeKey
+	var marks as SideTable with (NodeKey, Count)
+
+	static function make() returns Graph
+		let nodes = Nodes.create()
+		let marks = nodes.side(0 as Count)
+		return Graph{nodes: nodes, edges: Table.create(), root: Option.none, marks: marks}
+	end 'make'
+
+	// addRoot pushes a node with no parent, which names itself the graph's root.
+	function addRoot(mutates self, weight Count) returns NodeKey
+		let k = nodes.push(Node.make(Option.none, edges: edges.keys(), weight: weight))
+		root = Option.some(k)
+		return k
+	end 'addRoot'
+
+	// addChild pushes a node under parent, and an edge from the parent to it, which the parent's run of edges then holds.
+	function addChild(mutates self, parent NodeKey, weight Count) returns NodeKey
+		let k = nodes.push(Node.make(Option.some(parent), edges: edges.keys(), weight: weight))
+		let e = edges.push(Edge.make(parent, to: k))
+		nodes.get(k).edges = edges.keys(from: e, to: e)
+		nodes.get(parent).edges = edges.keys()
+		return k
+	end 'addChild'
+
+	// parentWeight reads the parent a node stores, a key read out of the owner, and indexes the nodes by it.
+	function parentWeight(k NodeKey) returns Count
+		return match nodes.get(k).parent.clone() 'parent'
+			some(up) gives nodes.get(up).weight
+			none gives 0
+		end 'parent'
+	end 'parentWeight'
+
+	// edgeWeights walks the run of edges a node stores, each a key of the edges, and the node each edge goes to.
+	function edgeWeights(k NodeKey) returns Count
+		var sum = 0 as Count
+		for e in nodes.get(k).edges 'each'
+			sum = try sum + nodes.get(edges.get(e).to).weight otherwise 0
+		end 'each'
+		return sum
+	end 'edgeWeights'
+
+	// mark counts a visit of a node in the side table, which its caller grew to the nodes.
+	function mark(mutates self, k NodeKey)
+		if marks.count() < nodes.count() then return
+		marks.set(k, value: try marks.get(k) + 1 otherwise 0)
+	end 'mark'
+end 'Graph'
+
+function rootWeight(g Graph) returns Count
+	let root = g.root.clone().unwrap()
+	return g.nodes.get(root).weight
+end 'rootWeight'
+
+function main() returns ExitCode
+	var g = Graph.make()
+	let first = g.addRoot(1)
+	let a = try g.nodes.check(first) otherwise return 1
+	let second = g.addChild(a, weight: 2)
+	let b = try g.nodes.check(second) otherwise return 1
+	let root = try g.nodes.check(g.root.clone().unwrap()) otherwise return 1
+	let third = g.addChild(root, weight: 4)
+	let c = try g.nodes.check(third) otherwise return 1
+	g.marks.extend(to: g.nodes)
+	g.mark(c)
+	g.mark(c)
+	print("{rootWeight(g)} {g.parentWeight(b)} {g.parentWeight(a)} {g.edgeWeights(a)} {g.marks.count()}\n")
+	return 0
+end 'main'
+
+//> 1 1 0 6 3

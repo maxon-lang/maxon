@@ -1,0 +1,1743 @@
+// The expressions of the ownership pass: where a value moves, where a place is changed, the calls whose arguments must
+// not overlap, and the borrows an expression holds while the rest of it runs.
+
+// copiesAtMove is whether a move into dest records the moved expression, where a later use's fix copies it
+// (movedCloneFix).
+function copiesAtMove(dest OwnDestKind) returns bool
+	return dest == OwnDestKind.destParameter or dest == OwnDestKind.destField or dest == OwnDestKind.destBinding
+end 'copiesAtMove'
+
+// readRoot is a use of a local's value, which needs one to exist.
+function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
+	if s.dead or not s.has(l) then return s
+	let fact = s.factOf(l)
+	if fact.said then return s
+	if fact.kind == OwnFactKind.factLentChanged 'stale'
+		staleRead(o, p: p, ms: ms, l: l, site: site, fact: fact)
+		return saidOf(s, l: l)
+	end 'stale'
+	let name = o.c.typing.localAt(l as Count).name.clone()
+	if fact.kind == OwnFactKind.factMoved and promiseUsedAgain(o, p: p, site: site, fact: fact) 'awaited'
+		return without(s, l: l)
+	end 'awaited'
+	if fact.kind == OwnFactKind.factMoved 'moved'
+		// Either way the fix copies the value where it moved, which then stays where it was for the use.
+		let fix = movedCloneFix(ms.tree(), fact: fact)
+		if o.c.reportsAll or not o.movesSaid.has(fact.site as Count) 'unsaid'
+			o.movesSaid.insert(fact.site as Count, value: true)
+			if site <= fact.site and fact.aroundLoop 'loop'
+				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.movedInEarlierIteration(name), fix: fix)
+			end 'loop' else 'later'
+				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.useOfMovedValue(name), fix: fix)
+			end 'later'
+		end 'unsaid'
+		// A value that must be ended stays moved: given back, its scope's end would refuse to drop what the program moved.
+		if isObliged(o, l: l) then return saidOf(s, l: l)
+	end 'moved' else if fact.kind == OwnFactKind.factUninitialised 'uninitialised'
+		fail(o, p: p, site: site, code: diag.errUseBeforeInit, msg: "'{name}' has no value here; assign it on every path before reading it")
+	end 'uninitialised' else 'partly'
+		let moved = moveText(o, p: p, ms: ms, m: fact.moveAt(0), root: l)
+		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: "'{name}' lost '{moved}', which was moved into {fact.moveAt(0).dest.text()} at line {lineOf(o, p: p, ms: ms, site: fact.moveAt(0).site)}, so it cannot be used as a whole; use its other fields, or assign '{moved}' again first")
+		return s
+	end 'partly'
+	return without(s, l: l)
+end 'readRoot'
+
+// staleRead refuses, at the change, the change of a place that the let l bound to a borrowed result holds, which fact
+// records, now that l is read at site, after the change on some path: in a later iteration of a loop where the read comes
+// first in the source.
+function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact)
+	let holder = o.c.typing.localAt(l as Count).name.clone()
+	let line = "{lineOf(o, p: p, ms: ms, site: site)}"
+	let advice = lentAdvice(o, p: p, ms: ms, holder: holder, bound: fact.moved)
+	let fix = lentFix(o, p: p, ms: ms, bound: fact.moved)
+	if site <= fact.site and fact.aroundLoop 'loop'
+		failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder.clone(), line: line, advice: advice), fix: fix)
+		return
+	end 'loop'
+	failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice), fix: fix)
+end 'staleRead'
+
+// lentAdvice is how a change of what the let holder, bound to the borrowed result bound, holds is made right: a copy of
+// what it is bound to, where that can be copied, or the change made after the let's last use.
+function lentAdvice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID) returns String
+	let after = "change it after the last use of '{holder}'"
+	if bound == 0 then return after
+	if not canCopy(o, p: p, ms: ms, t: ownType(o, node: bound)) then return after
+	return "copy what '{holder}' is bound to with '.clone()', or {after}"
+end 'lentAdvice'
+
+// lentFix is the copy of what a let is bound to, the borrowed result bound, where it can be copied.
+function lentFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, bound ast.NodeID) returns diag.Fix
+	if bound == 0 then return diag.Fix.none()
+	return cloneFixIf(o, p: p, ms: ms, e: bound, t: ownType(o, node: bound))
+end 'lentFix'
+
+// saidOf is s with the use of the moved value in l reported.
+function saidOf(consumes s OwnState, l ast.LocalID) returns OwnState
+	var out = s
+	match out.find(l) 'fact'
+		some(j) then out.factAt(j).said = true
+		none then panic("ownership: a moved local has no fact")
+	end 'fact'
+	return out
+end 'saidOf'
+
+// isObliged is whether the local holds a value that must be ended rather than dropped, which its scope's end requires.
+function isObliged(o Ownership, l ast.LocalID) returns bool
+	for ob in o.obliged 'each'
+		if ob.local == l then return true
+	end 'each'
+	return false
+end 'isObliged'
+
+// movedCloneFix is the fix of a use of a local after it moved into a consumes parameter, a field of a record literal or a
+// binding: a copy moved there instead, written where it moved, so the local keeps its value. The use after the move is
+// what the program says it wants, as maxon's shared value gives it: the source already paid for the share, and the copy is
+// what it becomes where a value has one owner. A move of a type that cannot be copied has none (the fact then records no
+// expression), and neither has a move into anything else, such as a collection or a return, which hands the value on.
+function movedCloneFix(t ast.Tree, fact OwnFact) returns diag.Fix
+	if fact.moved == 0 then return diag.Fix.none()
+	return cloneFix(t, e: fact.moved)
+end 'movedCloneFix'
+
+// consume is an expression whose value is stored, passed to a consumes parameter or returned. Code that can run marks
+// the expression consumed, which is how lowering learns where a value changes owner. A scalar is copied, and a fresh
+// value needs nothing. A place holding a managed value is moved out of, which only a whole local that owns its value
+// allows; everything else is refused and says to copy.
+function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes dest OwnDest, consumes s OwnState) returns OwnState
+	if ms.tree().kindOf(e) == ast.NodeKind.tryExpr and ast.isTransparent(ms.tree(), e: e) 'transparent'
+		refuseInLazyArgument(o, p: p, ms: ms, e: e, k: ast.NodeKind.tryExpr)
+		let mark = o.inFlight.count()
+		let added = enterTry(o, handles: not ast.propagates(ms.tree(), e: e))
+		let after = consume(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), dest: dest, s: s)
+		let entry = leaveTryEntry(o, added: added)
+		// What leaves on a failure runs where the expression failed, without what the expression would have given.
+		let computed = takeInFlight(o, mark: mark)
+		handled(o, p: p, ms: ms, e: e, entry: entry)
+		giveInFlight(o, taken: computed)
+		return after
+	end 'transparent'
+	if isView(o, ms: ms, e: e) 'view'
+		return consume(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), dest: dest, s: s)
+	end 'view'
+	if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'rebrand'
+		return consume(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), dest: dest, s: s)
+	end 'rebrand'
+	var out = eval(o, p: p, ms: ms, e: e, s: s)
+	if out.dead then return out
+	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr then out = takePending(o, p: p, ms: ms, e: e, dest: dest, s: out)
+	o.c.typing.consumed.insert(e as Count, value: true)
+	let t = ownType(o, node: e)
+	if ast.isFunctionType(ms.types, reads: p.types, t: t) and dest.kind != OwnDestKind.destClosure and dest.kind != OwnDestKind.destBinding and dest.kind != OwnDestKind.destCast and dest.kind != OwnDestKind.destBranch 'escapes'
+		requireNoBorrows(o, p: p, ms: ms, e: e, what: "moved into {dest.text()}")
+	end 'escapes'
+	if holdsBorrowOf(o, p: p, ms: ms, t: t) then requireBorrowsStay(o, p: p, ms: ms, e: e, dest: dest)
+	if dest.kind == OwnDestKind.destField or dest.kind == OwnDestKind.destReturn or dest.kind == OwnDestKind.destLiteral 'kept'
+		noteHandedOn(o, p: p, ms: ms, e: e)
+	end 'kept'
+	if copiedAt(o, p: p, ms: ms, e: e) then return out
+	let projection = projectionOf(o, ms: ms, e: e)
+	if projection != 0 'projection'
+		moveOfProjection(o, p: p, ms: ms, e: e, call: projection, t: t, dest: dest)
+		return out
+	end 'projection'
+	if lacksDroppable(o, p: p, ms: ms, t: t) then o.inFlight.push(e)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() 'fresh'
+		if ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'part'
+			let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: "")
+			let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+			failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "a part of a temporary value cannot be moved out of it into {dest.text()}, because the temporary is dropped when the statement ends; {advice}", fix: fix)
+		end 'part'
+		return out
+	end 'fresh'
+	let text = pathText(o, p: p, ms: ms, path: path)
+	if o.lazyArgs > 0 'lazy'
+		fail(o, p: p, site: site, code: diag.errLazyArgumentChanges, msg: lazyArgumentChange("moves '{text}' into {dest.text()}"))
+		return out
+	end 'lazy'
+	if not parallelAllows(o, place: path) 'parallel'
+		fail(o, p: p, site: site, code: diag.errParallelWrite, msg: parallelWriteText(text))
+		return out
+	end 'parallel'
+	if path.crossesFrozen() 'frozen'
+		let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: "")
+		let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+		failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}; {advice}", fix: fix)
+		return out
+	end 'frozen'
+	var visiting = ast.TypeIDList.create(0)
+	if isBorrowed(o.c.typing.localAt(path.root as Count)) and holdsPromise(p, ms: ms, t: t, visiting: visiting) 'borrowedPromise'
+		let root = o.c.typing.localAt(path.root as Count).clone()
+		var fix = diag.Fix.none()
+		if root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0 'whole'
+			fix = conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindConsumes)
+		end 'whole'
+		failFixed(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "'{text}' is or holds a promise this function only borrows, so it cannot be moved into {dest.text()}: a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise", fix: fix)
+		return out
+	end 'borrowedPromise'
+	if isBorrowed(o.c.typing.localAt(path.root as Count)) 'borrowed'
+		let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()' to give it its own copy", fallback: "")
+		let fix = borrowedMoveFix(o, p: p, ms: ms, e: e, t: t, path: path)
+		failFixed(o, p: p, site: site, code: diag.errMoveOutOfBorrow, msg: "'{text}' is borrowed, not owned, so it cannot be moved into {dest.text()}; {advice}", fix: fix)
+		return out
+	end 'borrowed'
+	if path.crossesElement() 'element'
+		let advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection())
+		let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+		failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}; {advice}", fix: fix)
+		return out
+	end 'element'
+	if path.steps.count() > 0 then return movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
+	if o.c.typing.localAt(path.root as Count).isSelf and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isDestructor and dest.kind != OwnDestKind.destDestructor and dest.kind != OwnDestKind.destMatch 'destructor'
+		fail(o, p: p, site: site, code: diag.errDestructorMisuse, msg: "'self' is moved into {dest.text()}, but inside a destructor it may only be passed whole to another destructor of its type, which ends it there; move its fields out instead, or call a destructor")
+		return out
+	end 'destructor'
+	if dest.kind == OwnDestKind.destClosure and refuseCaptureOfHeldArgument(o, p: p, ms: ms, path: path, text: text, dest: dest) 'heldArgument'
+		return out
+	end 'heldArgument'
+	requireNotProjected(o, p: p, ms: ms, path: path, site: site)
+	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: out)
+	let released = releaseHolder(o, p: p, root: path.root, site: site, dest: dest, s: out)
+	var copied = 0 as ast.NodeID
+	if copiesAtMove(dest.kind) and canCopy(o, p: p, ms: ms, t: t) then copied = e
+	let moved = withFact(released, fact: OwnFact.movedAt(path.root, site: site, e: copied, dest: dest))
+	// A move outside every call's arguments leaves the lets that held the value stale at once: what reads one later in the
+	// statement, a payload of a match on the value among it, reads what moved.
+	if o.arguing == 0 then return applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: moved)
+	return moved
+end 'consume'
+
+// copiedOnConsume is whether consuming a value of type t copies it, leaving the place it was read from as it was: a
+// scalar, or a frozen value or a service, whose copy is another owner.
+function copiedOnConsume(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return not isManagedOwn(p, ms: ms, t: t) or ast.sharesOnCopy(ms.types, reads: p.types, t: t)
+end 'copiedOnConsume'
+
+// copiedAt is whether consuming the value of e copies it, leaving the place it was read from as it was: a value of a type
+// that is copied on consume, or an owner of a service where a handle is expected, which lends a new handle there.
+function copiedAt(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	return copiedOnConsume(p, ms: ms, t: ownType(o, node: e)) or o.c.typing.ownerHandles.has(e as Count)
+end 'copiedAt'
+
+// moveOfProjection refuses to move a part of a borrowed result, which its function lends from its arguments: E3900 where
+// what it lends from is itself borrowed, and E3901 where it is a part of a value that stays where it is, as for an element.
+function moveOfProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, t ast.TypeID, dest OwnDest)
+	let name = projectionName(o, p: p, ms: ms, call: call)
+	let lent = lentPaths(o, p: p, ms: ms, e: e)
+	var code = diag.errMoveOutOfField
+	if lent.count() > 0 and isBorrowed(o.c.typing.localAt(lent.get(0).root as Count)) then code = diag.errMoveOutOfBorrow
+	let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+	var what = "a place it borrows from its arguments"
+	var advice = ""
+	if t == p.builtins.stringTy and viewsBytes(o, p: p, ms: ms, call: call) 'view'
+		what = "a view of the bytes of a String it borrows"
+		advice = "copy it with '.clone()' to keep it"
+	end 'view' else if lendsBuiltIn(o, p: p, ms: ms, call: call) 'element'
+		// A built-in read of a collection lends its element, which leaves the collection only by a door that removes it.
+		advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: diag.takeOutOfCollection())
+	end 'element' else 'place'
+		advice = copyAdvice(o, p: p, ms: ms, t: t, ifCopyable: "copy it with '.clone()'", fallback: "declare '{name}' 'returns T' to give a value")
+	end 'place'
+	failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: code, msg: "'{name}' returns {what}, not a value of its own, so it cannot be moved into {dest.text()}; {advice}", fix: fix)
+end 'moveOfProjection'
+
+// lendsBuiltIn is whether the call that lends is of a built-in, a collection's read of an element (get, first, last), rather
+// than of a function of the program.
+function lendsBuiltIn(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	let info = ownCall(o, node: call)
+	if info.fn == ast.noFunc then return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone
+end 'lendsBuiltIn'
+
+// viewsBytes is whether the call lends a view of the bytes of a String it reads, a String's or a String cursor's, rather
+// than a String that a collection holds.
+function viewsBytes(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	let receiver = ast.callReceiver(ms.tree(), e: call, kind: ownCall(o, node: call).kind)
+	if receiver == 0 then return false
+	let t = ownType(o, node: receiver)
+	return ast.isStringType(ms.types, reads: p.types, t: t) or t == p.builtins.stringCursorTy
+end 'viewsBytes'
+
+// changesProjection says whether e is a part of a borrowed result, which the change does not reach through a path of the
+// caller's, and refuses the change where the function lends the place only to be read. Its refusals carry no fix: a copy
+// would take the change, which the program meant for the place, and lose it silently. One that lends it to be changed
+// (lendsToChange) took its receiver mutates at the call, which the call's own checks hold to a writable, unlent place, and
+// whatever the change overlaps meets the holds of its lenders (lentPaths). what is how the change is said.
+function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, what String) returns bool
+	let call = projectionOf(o, ms: ms, e: e)
+	if call == 0 then return false
+	if readsLentTry(o, ms: ms, e: e) 'fallback'
+		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "a try that gives a value on a failure lends the place, or its fallback, only to be read, so what it gives cannot be {what}; change the place inside a try that leaves on a failure, as a try block does, or change a copy")
+		return true
+	end 'fallback'
+	if lendsWritably(o, p: p, ms: ms, call: call) then return true
+	let name = projectionName(o, p: p, ms: ms, call: call)
+	let receiver = ast.callReceiver(ms.tree(), e: call, kind: ownCall(o, node: call).kind)
+	if receiver != 0 and (ast.isStringType(ms.types, reads: p.types, t: ownType(o, node: receiver)) or not isManagedOwn(p, ms: ms, t: ownType(o, node: receiver))) 'registers'
+		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' lends from a receiver passed in registers, a copy of the caller's value, so what it gives is no place to change and cannot be {what}; change the value itself")
+		return true
+	end 'registers'
+	let info = ownCall(o, node: call).clone()
+	if receiver != 0 and info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn) 'readOnly'
+		let text = placeText(ms.tree(), e: receiver)
+		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' lends with the access its caller has to '{text}', which may only be read here, so what it gives cannot be {what}; call it on a 'var' or a 'mutates' parameter to change what it lends")
+		return true
+	end 'readOnly'
+	fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' returns a borrowed place to be read, so what it gives cannot be {what}; change the place it borrows from instead, or change a copy: 'var x = {name}(...).clone()'")
+	return true
+end 'changesProjection'
+
+// lentBase is the expression whose borrowed result e is, or selects a field of.
+function lentBase(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let n = placeThrough(o, ms: ms, e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.memberExpr and isPlaceMember(ownMember(o, node: n).kind) then return lentBase(o, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+	return n
+end 'lentBase'
+
+// lendsWritably is whether the call, which returns a borrowed place, lends it to be changed: a method that changes self
+// before it lends (ast.lendsToChange), whose receiver must be one the caller may change, or one whose place lies in self
+// (FuncEntry.lendsPlace) called on a receiver the caller may change. A lending method lends with the access its caller
+// has to the receiver; any other lend is read-only.
+function lendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
+	let info = ownCall(o, node: call).clone()
+	if ast.lendsToChange(info.result, selfConv: info.selfConv) then return true
+	if info.kind == ast.CallKind.callBound or not ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn) 'value'
+		return false
+	end 'value'
+	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
+	return receiver != 0 and mayChangeReceiver(o, p: p, ms: ms, receiver: receiver)
+end 'lendsWritably'
+
+// mayChangeReceiver is whether the receiver of a call is a place the caller may change: a var, a mutates parameter, a
+// writable part of either, or a place lent to be changed.
+function mayChangeReceiver(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, receiver ast.NodeID) returns bool
+	let call = projectionOf(o, ms: ms, e: receiver)
+	if call != 0 then return not readsLentTry(o, ms: ms, e: receiver) and lendsWritably(o, p: p, ms: ms, call: call)
+	let path = pathOf(o, p: p, ms: ms, e: receiver)
+	if not path.isPlace() or not isManagedOwn(p, ms: ms, t: ownType(o, node: receiver)) then return false
+	let was = o.probing
+	o.probing = true
+	let ok = requireMutable(o, p: p, ms: ms, site: 0 as diag.U32, path: path, call: ast.noType)
+	o.probing = was
+	return ok
+end 'mayChangeReceiver'
+
+// borrowedMoveFix is the change that lets a borrowed value be stored: a copy when its type can be copied, the bound that
+// lets it be copied when only a type parameter's lack of one stops it, which keeps maxon's copy and the caller's value, for
+// a binding of a match that borrows its subject, the match consuming it, which gives each arm the payloads it binds, and
+// otherwise, for a parameter given whole, taking it with consumes, which is the move of the whole value the
+// message asks for.
+// In a method of an extension of an interface consumes comes first: a bound there withholds the method from every conformer
+// that binds the associated type to an interface value, which cannot be copied.
+function borrowedMoveFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, path AccessPath) returns diag.Fix
+	let lacking = lacksCap(o.c, p: p, ms: ms, wantCopy: true, t: t)
+	if not lacking.missing then return cloneFix(ms.tree(), e: e)
+	let root = o.c.typing.localAt(path.root as Count).clone()
+	let whole = root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0
+	if whole and o.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).extendedIface != ast.noType 'ofInterface'
+		return conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindConsumes)
+	end 'ofInterface'
+	let bound = lackBoundFix(p, ms: ms, fn: o.fn, info: lacking, capName: "Copyable")
+	if bound.isSome() then return bound
+	let consuming = consumingMatchFix(o, p: p, ms: ms, binding: path.root)
+	if consuming.isSome() then return consuming
+	if whole then return conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindConsumes)
+	return diag.Fix.none()
+end 'borrowedMoveFix'
+
+// requireWritable refuses a change to a place that is not mutable, and one that a match binding still borrows.
+function requireWritable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath)
+	requireWritableFor(o, p: p, ms: ms, site: site, path: path, call: ast.noType)
+end 'requireWritable'
+
+// requireWritableFor is requireWritable for a change that is a call of the value at path, of the function type call that
+// mutates its captures, or for a plain change when call is none.
+function requireWritableFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID)
+	if refusesGuardedWrite(o, p: p, ms: ms, path: path) then return
+	requireRebindable(o, p: p, ms: ms, site: site, path: path, call: call)
+end 'requireWritableFor'
+
+// requireRebindable is requireWritableFor for an assignment of the whole of a variable, which a guarded method may make
+// of a parameter as any function may: it is refused as a let parameter's reassignment, and changes no
+// caller's value.
+function requireRebindable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID)
+	if requireMutable(o, p: p, ms: ms, site: site, path: path, call: call) 'mutable'
+		requireNotProjectedBy(o, p: p, ms: ms, path: path, site: site, byChange: true)
+	end 'mutable'
+end 'requireRebindable'
+
+// refusesGuardedWrite refuses a change of a read-only receiver or parameter of the guarded method, made in its body or in a
+// closure there that captures them, and says whether it did. It is the method that may not change them, wherever it writes
+// them: a field, an element or a call that writes. The comparison operators pass both sides of an equals or a compare by
+// value (E3187), and a call through an interface reaches a conformer as its requirement declares it, so a write that the
+// requirement does not declare is the conformer's (E3210). Both are reported at the method.
+function refusesGuardedWrite(mutates o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath) returns bool
+	if o.guarded == ast.noFunc then return false
+	let root = o.c.typing.localAt(path.root as Count).clone()
+	if isMutableLocal(root) then return false
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.guarded)
+	let comparison = isComparisonMethod(f)
+	let inMethod = o.fn == o.guarded
+	let receiver = (inMethod and root.isSelf) or (root.isCapture and root.name == "self")
+	let operand = root.isParam and not root.isSelf and (inMethod or root.isCapture) and isGuardedParam(f, name: root.name, comparison: comparison)
+	if not receiver and not operand then return false
+	let owner = ast.originOf(ms.types, reads: p.types, t: f.ownerTy)
+	let method = "{ast.typeName(ms.types, reads: p.types, t: owner)}.{f.name}"
+	let site = offsetOfOwn(o, p: p, ms: ms, node: f.nodeID)
+	let required = requirementNamed(p, ms: ms, from: o.c.modID, nt: owner, name: f.name)
+	if receiver 'receiver'
+		if comparison 'comparison'
+			fail(o, p: p, site: site, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesReceiver(method))
+		end 'comparison'
+		match consumes required 'required'
+			some(requirement) then fail(o, p: p, site: site, code: diag.errCapabilityConversion, msg: diag.requirementWritesReceiver(method, requirement: requirement))
+			none then break
+		end 'required'
+		return true
+	end 'receiver'
+	if comparison 'comparison'
+		fail(o, p: p, site: site, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesParameter(method, param: root.name))
+	end 'comparison'
+	match consumes required 'required'
+		some(requirement) then fail(o, p: p, site: site, code: diag.errCapabilityConversion, msg: diag.requirementWritesParameter(method, param: root.name, requirement: requirement))
+		none then break
+	end 'required'
+	return true
+end 'refusesGuardedWrite'
+
+// isGuardedParam is whether the parameter of the name is one that the guarded method f may not change: the operand of a
+// comparison method, or any parameter of a conformer.
+function isGuardedParam(f ast.FuncEntry, name String, comparison bool) returns bool
+	if comparison then return name == f.paramAt(0).name
+	for i in 0 upto f.params.count() 'params'
+		if f.params.get(i).name == name then return true
+	end 'params'
+	return false
+end 'isGuardedParam'
+
+// isGuardedMethod is whether f may not change its read-only receiver or parameters wherever it writes them
+// (refusesGuardedWrite): a comparison method, or an instance's method that a conformance of its type, as the module from
+// sees them, requires.
+function isGuardedMethod(p ast.Project, ms ast.ModuleState, from diag.ModuleID, f ast.FuncEntry) returns bool
+	if isComparisonMethod(f) then return true
+	if f.isStatic or f.isClosure or f.ownerTy == ast.noType then return false
+	return conformanceRequires(p, ms: ms, from: from, nt: f.ownerTy, name: f.name)
+end 'isGuardedMethod'
+
+// isComparisonMethod is whether f is a method that the comparison operators call: an instance's equals or compare of one
+// operand.
+function isComparisonMethod(f ast.FuncEntry) returns bool
+	return not f.isStatic and not f.isClosure and f.ownerTy != ast.noType and f.params.count() == 1 and (f.name == equalsMethod or f.name == compareMethod)
+end 'isComparisonMethod'
+
+// requireMutable refuses a change to a place that is not mutable, and says whether it is. A part of the variable of a for
+// is a part of the element it borrows, so it is as mutable as that part of the collection. A call of a value whose type
+// call mutates its captures changes the value, so it is refused where a change is, saying so.
+function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID) returns bool
+	let root = o.c.typing.localAt(path.root as Count).clone()
+	let text = pathText(o, p: p, ms: ms, path: path)
+	if not parallelAllows(o, place: path) 'parallel'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errParallelWrite, msg: parallelWriteText(text))
+		return false
+	end 'parallel'
+	if path.crossesFrozen() 'frozen'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errFrozenChange, msg: "'{text}' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'")
+		return false
+	end 'frozen'
+	if root.isView() and path.steps.count() == 0 'view'
+		let fix = cloneFixIf(o, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: root.definedAt), t: root.ty)
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{root.name}' is bound to a borrowed result and owns nothing, so it changes only by an assignment of another result lent from what it holds; bind it to a copy with '.clone()' to change it in place")
+		return false
+	end 'view'
+	let forVariable = isForVariable(ms.tree(), l: root)
+	let writable = forVariable and lendsElementWritably(ms.tree(), st: root.definedAt)
+	if writable 'element'
+		match consumes lenderOf(o, local: path.root) 'lender'
+			some(collection) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(collection, path: path), call: call)
+			none then break
+		end 'lender'
+	end 'element'
+	if (forVariable or root.projected) and path.steps.count() == 0 'forVariable'
+		var fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
+		if forVariable and not fix.isSome() then fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: diag.letReassigned(root.name))
+		return false
+	end 'forVariable'
+	// A plain for lends its elements read-only, their fields included: a change of a part of the variable is refused as a change
+	// of the whole is, and `for mutates` lends them to change.
+	if forVariable and not writable 'forField'
+		let fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
+		if not fix.isSome() 'noMarker'
+			// The marker needs an array the function may write: where the array is not one, that is refused first, with its own
+			// fix (a let declared var), after which the marker is offered.
+			let lender = lenderOf(o, local: path.root)
+			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.unwrap(), path: path), call: call) then return false
+		end 'noMarker'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{text}' is a part of '{root.name}', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements")
+		return false
+	end 'forField'
+	if root.projected and path.steps.count() > 0 'part'
+		match consumes lenderOf(o, local: path.root) 'lender'
+			some(collection) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(collection, path: path), call: call)
+			none then break
+		end 'lender'
+	end 'part'
+	if root.projected 'projected'
+		let advice = copyAdvice(o, p: p, ms: ms, t: root.ty, ifCopyable: "copy it into a var first: 'var x = {root.name}.clone()'", fallback: "change the subject itself instead of a binding of it")
+		let fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: "'{root.name}' borrows part of {lenderName(o, p: p, ms: ms, root: root)} and cannot be changed; {advice}")
+		return false
+	end 'projected'
+	for i in 0 upto path.steps.count() 'steps'
+		if not path.steps.get(i).isElement() and not fieldIsVar(p, ms: ms, step: path.steps.get(i)) 'letField'
+			mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: letFieldFix(p, ms: ms, owner: path.steps.get(i).owner, field: fieldName(p, ms: ms, step: path.steps.get(i))), code: diag.errAssignToImmutable, msg: diag.letFieldReassigned(fieldName(p, ms: ms, step: path.steps.get(i))))
+			return false
+		end 'letField'
+	end 'steps'
+	if root.isCapture and not isMutableLocal(root) 'capture'
+		if ast.funcMutatesCaptures(ms.types, reads: p.types, t: o.closureTy) 'immutable'
+			mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errAssignToImmutable, msg: "'{root.name}' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'")
+			return false
+		end 'immutable'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errCapabilityConversion, msg: diag.writesCaptures(nameOfType(p, ms: ms, t: o.closureTy)))
+		return false
+	end 'capture'
+	if root.isSelf and not isMutableLocal(root) 'self'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: mutatesSelfFix(ms.tree(), method: root.definedAt), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'")
+		return false
+	end 'self'
+	if root.isParam and root.conv == ast.Convention.convLet 'let'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: conventionFix(ms.tree(), param: root.definedAt, keyword: fixKindMutates), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because '{root.name}' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var")
+		return false
+	end 'let'
+	// A destructor's receiver is a var (check.declareReceiverAndParams); a consumes parameter is not.
+	if root.isParam and ast.ownsValue(root.conv) and not root.isVar 'owns'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because '{root.name}' is a '{root.conv.keyword()}' parameter; move it into a var first")
+		return false
+	end 'owns'
+	if not isMutableLocal(root) 'immutable'
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: varFix(ms.tree(), stmt: root.definedAt), code: diag.errAssignToImmutable, msg: diag.letReassigned(root.name))
+		return false
+	end 'immutable'
+	return true
+end 'requireMutable'
+
+// mutableFail reports why the place text cannot be changed: for a call of a value whose type mutates its captures, as why
+// that call needs it mutable.
+function mutableFail(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, consumes fix diag.Fix, code String, consumes msg String)
+	if o.probing then return
+	if call == ast.noType 'change'
+		failFixed(o, p: p, site: site, code: code, msg: msg, fix: fix)
+		return
+	end 'change'
+	var advice = ""
+	if fix.kind == fixKindVar then advice = "; declare it with 'var'"
+	failFixed(o, p: p, site: site, code: code, msg: "calling '{text}' changes the state its closure holds, since '{nameOfType(p, ms: ms, t: call)}' mutates captures, so it needs a place that may be changed: {msg}{advice}", fix: fix)
+end 'mutableFail'
+
+// parallelWriteText is the refusal of a change or a move of text, a place from around a parallel loop, in its body.
+function parallelWriteText(text String) returns String
+	return "the body of a parallel loop changes or moves '{text}', which it did not declare, while its other iterations run at once on other processors; an iteration changes only its own element (parallel loop x in xs) and what it declares, so write each iteration's result into its element and combine them after the loop"
+end 'parallelWriteText'
+
+// lenderOf is the collection that the variable of an enclosing for borrows its elements from: none for any other local,
+// and for one over a temporary.
+function lenderOf(o Ownership, local ast.LocalID) returns Option with AccessPath
+	for i in 0 upto o.lenders.count() 'each'
+		if o.lenders.get(i).local == local then return Option.some(o.lenders.get(i).collection.clone())
+	end 'each'
+	return Option.none
+end 'lenderOf'
+
+// throughElement is a part of the variable of a for as the same part of the element it borrows from the collection.
+function throughElement(collection AccessPath, path AccessPath) returns AccessPath
+	var out = collection.clone()
+	out.steps.push(PathStep.element())
+	for i in 0 upto path.steps.count() 'each'
+		out.steps.push(path.steps.get(i).clone())
+	end 'each'
+	return out
+end 'throughElement'
+
+// lenderName says what a local that borrows lends from: the variable of a for borrows an element of its collection, a let
+// what the call it is bound to lends, and any other is a binding of a match.
+function lenderName(o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalEntry) returns String
+	if isForVariable(ms.tree(), l: root) then return "the collection the loop walks"
+	if isLentConstant(ms.tree(), l: root) then return "the constant it is bound to"
+	if isLentLet(ms.tree(), l: root) then return "what the call it is bound to lends from"
+	return "the match subject"
+end 'lenderName'
+
+// lentLetCloneFix binds a let or var that a change would write through to a copy of what it is lent, where it names the
+// whole borrowed result: a change of the copy is the program's own.
+function lentLetCloneFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, root ast.LocalEntry) returns diag.Fix
+	if not isLentLet(ms.tree(), l: root) then return diag.Fix.none()
+	let init = ast.letStmtInit(ms.tree(), id: root.definedAt)
+	if init == 0 or ownType(o, node: init) != root.ty then return diag.Fix.none()
+	return cloneFixIf(o, p: p, ms: ms, e: init, t: root.ty)
+end 'lentLetCloneFix'
+
+// isLentLet is whether a local that borrows is a let or a var bound to a borrowed result: a view of a String's bytes, a place that a
+// function returns borrowed, an element of a tuple one lends, or a constant laid out in the data.
+function isLentLet(tree ast.Tree, l ast.LocalEntry) returns bool
+	return l.projected and l.definedAt != 0 and tree.kindOf(l.definedAt) == ast.NodeKind.letStmt
+end 'isLentLet'
+
+// isLentConstant is whether a local that borrows is a let bound to a constant laid out in the data (check.lendsConstant).
+function isLentConstant(tree ast.Tree, l ast.LocalEntry) returns bool
+	if not isLentLet(tree, l: l) then return false
+	let init = ast.letStmtInit(tree, id: l.definedAt)
+	return init != 0 and tree.kindOf(ast.through(tree, e: init)) == ast.NodeKind.nameExpr
+end 'isLentConstant'
+
+// mutatesLoopHolder names, as the holder of a loop's hold, a `for mutates`, whose array a copy would not stand in for.
+let mutatesLoopHolder = "for mutates"
+
+// lendsElementWritably is whether the for st lends each element to its variable to change: a parallel loop, whose iteration
+// owns its element, and `for mutates`.
+function lendsElementWritably(t ast.Tree, st ast.NodeID) returns bool
+	return ast.forStmtIsParallel(t, id: st) or ast.forStmtIsMutates(t, id: st)
+end 'lendsElementWritably'
+
+// forMutatesFix writes 'mutates' after the 'for' of st, whose variable a change is refused, where the loop walks a place of an
+// array that the function may change, so that the loop lends it its elements to change; and is none otherwise.
+function forMutatesFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID) returns diag.Fix
+	if ast.forStmtIsRange(ms.tree(), id: st) or ast.forStmtIsMutates(ms.tree(), id: st) or ast.forStmtIsParallel(ms.tree(), id: st) then return diag.Fix.none()
+	if o.c.typing.drains.has(st as Count) or o.c.typing.iterations.has(st as Count) then return diag.Fix.none()
+	let source = ast.forStmtFrom(ms.tree(), id: st)
+	if ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ownType(o, node: source))) != ast.TypeKind.builtinArray then return diag.Fix.none()
+	let path = pathOf(o, p: p, ms: ms, e: source)
+	if not path.isPlace() or not placeIsMutable(o, p: p, ms: ms, path: path) then return diag.Fix.none()
+	return forMutatesInsert(ms.tree(), st: st)
+end 'forMutatesFix'
+
+// placeIsMutable is whether the function may change the place at path: its root is a var or a parameter it may change, and
+// each field on the way is a var.
+function placeIsMutable(o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath) returns bool
+	if not isMutableLocal(o.c.typing.localAt(path.root as Count)) then return false
+	for step in path.steps 'steps'
+		if step.kind == StepKind.stepField and not fieldIsVar(p, ms: ms, step: step) then return false
+		if step.kind == StepKind.stepFrozen then return false
+	end 'steps'
+	return true
+end 'placeIsMutable'
+
+// isForVariable is whether a local is the variable of a for: a count, or each element of a collection in turn, which a
+// local that borrows is unless it is a binding of a match.
+function isForVariable(tree ast.Tree, l ast.LocalEntry) returns bool
+	return l.definedAt != 0 and tree.kindOf(l.definedAt) == ast.NodeKind.forStmt
+end 'isForVariable'
+
+// requireNotProjected refuses a change or a move of a place while a binding of an enclosing match, or a place that an
+// enclosing expression holds, still borrows part of it. A let bound to a borrowed result holds what it is lent from only
+// until its last use: the change makes it stale (lentChanged), unless something still holds the let itself.
+function requireNotProjected(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32)
+	requireNotProjectedBy(o, p: p, ms: ms, path: path, site: site, byChange: false)
+end 'requireNotProjected'
+
+// requireNotProjectedBy is requireNotProjected for a change of the place where byChange, which what keepsItsPlace holds may
+// see, and for a move otherwise.
+function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool)
+	for i in 0 upto o.projections.count() 'each'
+		if not projectionOverlaps(o, p: p, ms: ms, index: i, path: path) then continue 'each'
+		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and path.steps.count() > 0 then continue 'each'
+		let pr = o.projectionAt(i).clone()
+		if pr.lender != ast.noLocal 'lent'
+			if lentChanged(o, p: p, ms: ms, pr: pr, site: site) then return
+			continue 'each'
+		end 'lent'
+		if byChange and keepsItsPlace(o, pr: pr) then continue 'each'
+		projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
+		return
+	end 'each'
+end 'requireNotProjectedBy'
+
+// keepsItsPlace is whether what the projection pr holds stays where it is through a change of what it overlaps, which a call
+// nested in the rest makes before the holder uses it: the receiver 'self', whole, held as an argument, or a field of it held
+// as the target of an assignment. No call replaces self (it is assigned nowhere and passed to no 'mutates' parameter:
+// requireNotReceiver), so its box, and the slot of its field in the box, stay put, and a change only writes what they hold,
+// which the call that holds self reads, and the store that holds the field overwrites, after it: maxon's order, where a read
+// that runs after the write sees the new value. A move is no change: what a move takes out is gone, so it is refused still.
+function keepsItsPlace(o Ownership, pr OwnProjection) returns bool
+	if not pr.subject.isPlace() or not o.c.typing.localAt(pr.subject.root as Count).isSelf then return false
+	if pr.kind == OwnProjectionKind.projectArgument then return pr.subject.steps.count() == 0
+	if pr.kind != OwnProjectionKind.projectTarget or pr.subject.steps.count() != 1 then return false
+	return pr.subject.steps.get(0).kind == StepKind.stepField
+end 'keepsItsPlace'
+
+// lentChanged is a change at site of the place that the let pr.lender, bound to a borrowed result, holds. Where something
+// holds the let itself, the change is refused at once, and lentChanged says so; otherwise the let, and each let that it
+// lends to in turn, is queued to be stale once the call that makes the change has all its arguments (applyStale).
+function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, site diag.U32) returns bool
+	let lender = pathText(o, p: p, ms: ms, path: pr.subject)
+	var stale = ast.LocalIDList.create(0)
+	stale.push(pr.lender)
+	var next = 0 as Count
+	while next < stale.count() 'lets'
+		let local = stale.get(next)
+		let why = heldWhy(o, p: p, ms: ms, local: local)
+		if why != "" 'held'
+			let holder = o.c.typing.localAt(local as Count).name.clone()
+			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: pr.bound)
+			let fix = lentFix(o, p: p, ms: ms, bound: pr.bound)
+			failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(lender.clone(), holder: holder, why: why, advice: advice), fix: fix)
+			return true
+		end 'held'
+		o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: pr.bound if local == pr.lender else 0 as ast.NodeID))
+		lendsOn(o, p: p, ms: ms, local: local, into: stale)
+		next = next + 1
+	end 'lets'
+	return false
+end 'lentChanged'
+
+// lendsOn adds to into each let bound to a borrowed result that holds a place of the let local, which a change that makes
+// local stale makes stale as well, as a let lent from a lent tuple's element holds the element.
+function lendsOn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, mutates into ast.LocalIDList)
+	let at = AccessPath.at(local)
+	for j in 0 upto o.projections.count() 'each'
+		let other = o.projectionAt(j).lender
+		if other == ast.noLocal or into.contains(other) then continue 'each'
+		if projectionOverlaps(o, p: p, ms: ms, index: j, path: at) then into.push(other)
+	end 'each'
+end 'lendsOn'
+
+// heldWhy says what holds the let local, bound to a borrowed result, while code runs that would leave it stale, or is
+// empty where nothing does: a hold of the code around it (an argument of an enclosing call, the subject of a match, the
+// collection of a loop, an operand, a part of a string, a capture, a value that holds a borrow), a closure passed to an
+// enclosing call that captured it, or a function value or a value holding a borrow bound to a local whose roots hold it.
+function heldWhy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns String
+	let name = o.c.typing.localAt(local as Count).name.clone()
+	let at = AccessPath.at(local)
+	for j in 0 upto o.projections.count() 'each'
+		if o.projectionAt(j).lender != ast.noLocal then continue 'each'
+		if projectionOverlaps(o, p: p, ms: ms, index: j, path: at) then return heldText(o.projectionAt(j).kind, name: name, holder: o.projectionAt(j).holder)
+		let node = o.projectionAt(j).at
+		if node != 0 and capturedBy(o, p: p, ms: ms, e: node, local: local) then return "'{name}' is captured by the closure passed to this call"
+	end 'each'
+	for h in 0 upto o.holders.count() 'holders'
+		if o.holders.get(h).borrows.roots.contains(local) 'holder'
+			return "'{name}' is borrowed by '{o.c.typing.localAt(o.holders.get(h).local as Count).name}', which lives until its scope ends"
+		end 'holder'
+	end 'holders'
+	return ""
+end 'heldWhy'
+
+// heldText is what a hold of kind, by holder where it names one, does with the let name while the change runs.
+function heldText(kind OwnProjectionKind, name String, holder String) returns String
+	return match kind 'k'
+		projectMatch gives "'{name}' is the subject of an enclosing match"
+		projectArgument gives "'{name}' is passed to this call as well"
+		projectTarget gives "'{name}' is the target of an enclosing assignment"
+		projectOperand gives "'{name}' is an operand of an enclosing comparison"
+		projectPart gives "'{name}' is a part of an enclosing string"
+		projectLoop gives "an enclosing loop walks '{name}'"
+		projectCapture gives "'{name}' is borrowed by {holder}, which lives until its scope ends"
+		projectMutableCapture gives "'{name}' is borrowed to be changed by {holder}, which lives until its scope ends"
+		projectBorrow gives "'{name}' is borrowed by {holder}, which lives until its scope ends"
+		projectLent gives "'{name}' is lent on here"
+		projectDrain gives "'{name}' is drained by an enclosing loop"
+	end 'k'
+end 'heldText'
+
+// capturedBy is whether the expression e is a function value, a closure or a cast of one, that borrows the let local.
+function capturedBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, local ast.LocalID) returns bool
+	let k = ms.tree().kindOf(e)
+	if k != ast.NodeKind.closureExpr and k != ast.NodeKind.castExpr then return false
+	return borrowsOf(o, p: p, ms: ms, e: e).roots.contains(local)
+end 'capturedBy'
+
+// passesLent is whether a call takes a borrow of the let local among the arguments args: an argument that is a place of
+// it, a result lent from it, or a function value that borrows it.
+function passesLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, args ast.NodeIDList, local ast.LocalID) returns bool
+	for arg in args 'each'
+		if arg == 0 then continue 'each'
+		let path = pathOf(o, p: p, ms: ms, e: arg)
+		if path.isPlace() and path.root == local then return true
+		if projectionOf(o, ms: ms, e: arg) != 0 'lent'
+			let lent = lentPaths(o, p: p, ms: ms, e: arg)
+			for i in 0 upto lent.count() 'paths'
+				if lent.get(i).root == local then return true
+			end 'paths'
+		end 'lent'
+		if capturedBy(o, p: p, ms: ms, e: arg, local: local) then return true
+	end 'each'
+	return false
+end 'passesLent'
+
+// applyStale makes stale each let queued since mark (lentChanged): from here on a read of it is refused at the change.
+// The change is refused at once where the call that makes it, whose receiver and arguments args are, takes the let as
+// well, or a coroutine reads it until its promise is awaited.
+function applyStale(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, args ast.NodeIDList, consumes s OwnState) returns OwnState
+	if o.stale.count() <= mark then return s
+	var out = s
+	for i in mark upto o.stale.count() 'each'
+		let st = o.staleAt(i).clone()
+		let holder = o.c.typing.localAt(st.local as Count).name.clone()
+		var why = ""
+		if passesLent(o, p: p, ms: ms, args: args, local: st.local) 'passed'
+			why = "'{holder}' is passed to this call as well"
+		end 'passed' else if lentToCoroutine(out, local: st.local) 'coroutine'
+			why = "'{holder}' is lent to the coroutine of an `async` call until its promise is awaited"
+		end 'coroutine'
+		if why != "" 'held'
+			let advice = lentAdvice(o, p: p, ms: ms, holder: holder.clone(), bound: st.bound)
+			let fix = lentFix(o, p: p, ms: ms, bound: st.bound)
+			failFixed(o, p: p, site: st.site, code: diag.errExclusivity, msg: diag.lentHeldHere(st.place.clone(), holder: holder, why: why, advice: advice), fix: fix)
+			continue 'each'
+		end 'held'
+		if out.dead then continue 'each'
+		if out.has(st.local) and out.factOf(st.local).kind == OwnFactKind.factLentChanged then continue 'each'
+		var fact = OwnFact.make(st.local, site: st.site, kind: OwnFactKind.factLentChanged, dest: OwnDest.make(OwnDestKind.destVariable, name: st.place.clone()))
+		fact.moved = st.bound
+		out = withFact(out, fact: fact)
+	end 'each'
+	truncate(o.stale, mark: mark)
+	return out
+end 'applyStale'
+
+// lentToCoroutine is whether the coroutine of an async call reads the let local until its promise is awaited.
+function lentToCoroutine(s OwnState, local ast.LocalID) returns bool
+	for i in 0 upto s.lends.count() 'each'
+		if s.lends.get(i).root == local then return true
+	end 'each'
+	return false
+end 'lentToCoroutine'
+
+// projectionOverlaps is whether the projection at index holds a place that overlaps path, finding the path of the place it
+// holds first.
+function projectionOverlaps(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, index Count, path AccessPath) returns bool
+	let place = o.projectionAt(index).place
+	if place != 0 'find'
+		let found = pathOf(o, p: p, ms: ms, e: place)
+		(try o.projections.get(index) otherwise panic("ownership: no element {index} in projections")).subject = found
+		(try o.projections.get(index) otherwise panic("ownership: no element {index} in projections")).place = 0 as ast.NodeID
+	end 'find'
+	return o.projectionAt(index).subject.isPlace() and o.projectionAt(index).subject.overlaps(path)
+end 'projectionOverlaps'
+
+// refuseCaptureOfHeldArgument refuses, as maxon does, a closure that moves in a place an argument of the enclosing call
+// already holds, such as the receiver: the call uses the argument after the closure took it, so the use is of a moved
+// value. It is whether it refused.
+function refuseCaptureOfHeldArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, text String, dest OwnDest) returns bool
+	for i in 0 upto o.projections.count() 'each'
+		if o.projectionAt(i).kind != OwnProjectionKind.projectArgument or o.projectionAt(i).at == 0 then continue 'each'
+		if projectionOverlaps(o, p: p, ms: ms, index: i, path: path) 'held'
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: o.projectionAt(i).at), code: diag.errUseAfterMove, msg: diag.useOfValueMovedInto(text.clone(), into: dest.text()))
+			return true
+		end 'held'
+	end 'each'
+	return false
+end 'refuseCaptureOfHeldArgument'
+
+function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, path AccessPath, site diag.U32)
+	let text = pathText(o, p: p, ms: ms, path: path)
+	let held = pathText(o, p: p, ms: ms, path: pr.subject)
+	let k = pr.kind
+	if k == OwnProjectionKind.projectMatch 'match'
+		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "copy the payload out with '.clone()' before changing it", fallback: "change it after the match")
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by a binding of an enclosing match on '{held}'; {advice}")
+		return
+	end 'match'
+	if k == OwnProjectionKind.projectArgument and text == held and lacksCap(o.c, p: p, ms: ms, wantCopy: true, t: pr.ty).missing 'unique'
+		// A value no copy can be made of has one name, and the call would hold it at two of its arguments.
+		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.uniquePassedTwice(text))
+		return
+	end 'unique'
+	if k == OwnProjectionKind.projectArgument 'argument'
+		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "pass a copy: '{held}.clone()'", fallback: "compute this first into a variable")
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the argument '{held}', which the enclosing call holds while this runs; {advice}")
+		return
+	end 'argument'
+	if k == OwnProjectionKind.projectTarget 'target'
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is the target of an assignment whose value is still being computed, and this changes it; compute the value into a variable first")
+		return
+	end 'target'
+	if k == OwnProjectionKind.projectOperand 'operand'
+		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "compare a copy: '{held}.clone()'", fallback: "compute this first into a variable")
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the operand '{held}', which the enclosing comparison holds while its other operand is evaluated; {advice}")
+		return
+	end 'operand'
+	if k == OwnProjectionKind.projectPart 'part'
+		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "interpolate a copy: '{held}.clone()'", fallback: "compute this first into a variable")
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the part '{held}' of an enclosing string, which holds it until the string is joined after its last part; {advice}")
+		return
+	end 'part'
+	if k == OwnProjectionKind.projectLoop and pr.holder == mutatesLoopHolder 'mutatesLoop'
+		failCaused(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is held by the enclosing 'for mutates' over '{held}', which lends its elements to change while the body runs; change it after the loop", cause: diag.ErrorCause.loopHoldsCollection)
+		return
+	end 'mutatesLoop'
+	if k == OwnProjectionKind.projectLoop 'loop'
+		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "loop over a copy: 'for x in {held}.clone()'", fallback: "change it after the loop")
+		failCaused(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is borrowed by the enclosing loop over '{held}', which lends its elements while the body runs; {advice}", cause: diag.ErrorCause.loopHoldsCollection)
+		return
+	end 'loop'
+	if k == OwnProjectionKind.projectCapture 'capture'
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends")
+		return
+	end 'capture'
+	if k == OwnProjectionKind.projectBorrow 'borrow'
+		var fix = diag.Fix.none()
+		if pr.bound != 0 and copiesView(p, ms: ms, t: ownType(o, node: pr.bound)) then fix = toArrayFix(ms.tree(), e: pr.bound)
+		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed by {pr.holder}, which holds a borrow of it until its scope ends, so '{text}' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own", fix: fix)
+		return
+	end 'borrow'
+	if k == OwnProjectionKind.projectLent 'lent'
+		let advice = copyAdvice(o, p: p, ms: ms, t: pr.ty, ifCopyable: "copy what {pr.holder} is bound to with '.clone()' to keep it apart", fallback: "change it after that scope")
+		let fix = cloneFixIf(o, p: p, ms: ms, e: pr.bound, t: pr.ty)
+		failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is lent to {pr.holder}, which is bound to what a call lends from it and borrows it until its scope ends, so '{text}' cannot be changed or moved here; {advice}", fix: fix)
+		return
+	end 'lent'
+	if k == OwnProjectionKind.projectMutableCapture 'mutableCapture'
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is borrowed to be changed by {pr.holder}, a mutating closure that lives until its scope ends, so it cannot be changed here; change it after that, or through the closure")
+		return
+	end 'mutableCapture'
+	if k == OwnProjectionKind.projectDrain 'drain'
+		drainConflict(o, p: p, ms: ms, text: text, held: held, site: site)
+		return
+	end 'drain'
+	panic("ownership: unknown projection kind {k.name}")
+end 'projectionConflict'
+
+// requireUndrained refuses a use of a place that overlaps an array a drain walks, whose slots up to the walk's variable are
+// empty: a read as well as a change or a move. The object of a member is a part of that place, which is the
+// use, so only the place as a whole is looked at.
+function requireUndrained(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	let whole = o.drainPart == e
+	o.drainPart = placeObject(ms.tree(), e: e)
+	if whole then return
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() then return
+	for i in 0 upto o.projections.count() 'each'
+		if o.projectionAt(i).kind == OwnProjectionKind.projectDrain and o.projectionAt(i).subject.overlaps(path) 'drained'
+			let text = pathText(o, p: p, ms: ms, path: path)
+			let held = pathText(o, p: p, ms: ms, path: o.projectionAt(i).subject)
+			drainConflict(o, p: p, ms: ms, text: text, held: held, site: offsetOfOwn(o, p: p, ms: ms, node: e))
+			return
+		end 'drained'
+	end 'each'
+end 'requireUndrained'
+
+// placeObject is the place a member names a part of, or 0 for any other expression.
+function placeObject(tree ast.Tree, e ast.NodeID) returns ast.NodeID
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.memberExpr then return ast.memberExprObj(tree, id: e)
+	return 0 as ast.NodeID
+end 'placeObject'
+
+function drainConflict(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, text String, held String, site diag.U32)
+	fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is drained by the enclosing loop over '{held}.drain()', which moves its elements out while the body runs, so '{text}' cannot be used here; use it after the loop")
+end 'drainConflict'
+
+// expr is an expression whose value is only read: a fresh value is a temporary that is dropped when the statement ends.
+function expr(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let out = eval(o, p: p, ms: ms, e: e, s: s)
+	requireTemporaryDroppable(o, p: p, ms: ms, e: e, site: offsetOfOwn(o, p: p, ms: ms, node: e), s: out, kind: OwnDropKind.dropTemporary)
+	return out
+end 'expr'
+
+// eval checks an expression and leaves what happens to its value to the caller.
+function eval(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let mark = o.inFlight.count()
+	let out = visitExprOwn(o, p: p, ms: ms, e: e, s: s)
+	land(o, mark: mark)
+	return out
+end 'eval'
+
+function visitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let k = ms.tree().kindOf(e)
+	let isPlace = k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr or k == ast.NodeKind.memberExpr
+	if o.draining > 0 and isPlace then requireUndrained(o, p: p, ms: ms, e: e)
+	if s.emptied.count() > 0 and isPlace 'used'
+		let path = pathOf(o, p: p, ms: ms, e: e)
+		return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: unemptied(s, path: path))
+	end 'used'
+	return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
+end 'visitExprOwn'
+
+function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, k ast.NodeKind, consumes s OwnState) returns OwnState
+	if o.lazyArgs > 0 then refuseInLazyArgument(o, p: p, ms: ms, e: e, k: k)
+	if k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit or k == ast.NodeKind.typeQueryExpr 'literal'
+		return s
+	end 'literal'
+	if k == ast.NodeKind.selfExpr 'self'
+		if o.lazyArgs > 0 then o.lazyReads.push(selfLocalOf(o, p: p, ms: ms))
+		return readRoot(o, p: p, ms: ms, l: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: s)
+	end 'self'
+	if k == ast.NodeKind.strLit then return strLitOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.nameExpr then return nameExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.binaryExpr then return binaryExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.unaryExpr 'unary'
+		let out = expr(o, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: e), s: s)
+		return failed(o, p: p, ms: ms, e: e, s: out)
+	end 'unary'
+	if k == ast.NodeKind.asyncExpr then return asyncExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.awaitExpr then return awaitExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.spawnExpr 'spawn'
+		// What the factory makes moves into the service.
+		return consume(o, p: p, ms: ms, e: ast.spawnExprCall(ms.tree(), id: e), dest: OwnDest.make(OwnDestKind.destParameter, name: "the state of the service"), s: s)
+	end 'spawn'
+	if k == ast.NodeKind.castExpr 'cast'
+		let operand = ast.castExprE(ms.tree(), id: e)
+		if ast.recoveredLocal(ms.types, reads: p.types, tree: ms.tree(), typing: o.c.typing, e: e) != ast.noLocal 'recovered'
+			// The value leaves the local only where the cast succeeds: where it fails, the local still holds it.
+			let kept = failed(o, p: p, ms: ms, e: e, s: s)
+			return consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: kept)
+		end 'recovered'
+		if typeHasKind(p, ms: ms, t: ownType(o, node: e), kind: ast.TypeKind.interfaceTy) or typeHasKind(p, ms: ms, t: ownType(o, node: operand), kind: ast.TypeKind.interfaceTy) 'interface'
+			// A cast to an interface puts the value in a new box, and a cast of an interface value to a type takes it out of
+			// its box, so the operand moves either way.
+			let moved = consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: s)
+			return failed(o, p: p, ms: ms, e: e, s: moved)
+		end 'interface'
+		if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'place'
+			// The operand's place under another brand, read as the operand is; a consumer takes the operand (consume).
+			return expr(o, p: p, ms: ms, e: operand, s: s)
+		end 'place'
+		if ast.castRebrands(ms.types, reads: p.types, src: ownType(o, node: operand), target: ownType(o, node: e)) 'rebrand'
+			// The cast gives the same value, which the value it makes shares or takes over.
+			return consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destCast), s: s)
+		end 'rebrand'
+		let out = expr(o, p: p, ms: ms, e: operand, s: s)
+		return failed(o, p: p, ms: ms, e: e, s: out)
+	end 'cast'
+	if k == ast.NodeKind.condExpr then return condExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.callExpr then return callExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.memberExpr then return memberExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'structLit'
+		return structLitOwn(o, p: p, ms: ms, e: e, s: s)
+	end 'structLit'
+	if k == ast.NodeKind.collectionLitExpr then return collectionLitOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.fromExpr 'from'
+		if ast.isLiteralCollection(ms.types, reads: p.types, t: ownType(o, node: e)) 'literal'
+			return expr(o, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e), s: s)
+		end 'literal'
+		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: ownCall(o, node: e).clone(), receiver: 0 as ast.NodeID, s: s)
+	end 'from'
+	if k == ast.NodeKind.rangeExpr 'range'
+		// The bounds are integers, which the range's create takes as values.
+		let low = expr(o, p: p, ms: ms, e: ast.rangeExprLow(ms.tree(), id: e), s: s)
+		return expr(o, p: p, ms: ms, e: ast.rangeExprHigh(ms.tree(), id: e), s: low)
+	end 'range'
+	if k == ast.NodeKind.matchExpr 'match'
+		return matchOwn(o, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), s: s)
+	end 'match'
+	if k == ast.NodeKind.panicExpr then return expr(o, p: p, ms: ms, e: ast.panicExprMessage(ms.tree(), id: e), s: s)
+	if k == ast.NodeKind.tryExpr then return tryExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.closureExpr then return closureOwn(o, p: p, ms: ms, e: e, s: s)
+	panic("ownership: the node {e} of kind {k.name} is no expression")
+end 'visitKindOwn'
+
+// strLitOwn holds the place each part reads while the rest are evaluated, when lowering joins the literal from the String the
+// part reads: the join comes once, after the last part, so a later part that changed or moved the place would leave the join
+// reading what was freed.
+function strLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let held = o.projections.count()
+	let out = textPartsOwn(o, p: p, ms: ms, parts: ast.strLitPartsRef(ms.tree(), id: e), s: s)
+	release(o, mark: held)
+	return out
+end 'strLitOwn'
+
+// textPartsOwn evaluates the parts of a literal in order, as lowering does: a nested literal with no format of its own adds
+// its parts in its place, so they are held until the outer literal's join.
+function textPartsOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts diag.U32, consumes s OwnState) returns OwnState
+	var out = s
+	let n = ms.tree().strPartCount(parts)
+	for i in 0 upto n 'parts'
+		if not ms.tree().strPartIsExpr(parts, index: i) then continue 'parts'
+		match consumes ast.nestedTextParts(ms.tree(), partsRef: parts, index: i) 'nested'
+			some(inner) then out = textPartsOwn(o, p: p, ms: ms, parts: inner, s: out)
+			none then out = textPartOwn(o, p: p, ms: ms, parts: parts, index: i, s: out)
+		end 'nested'
+	end 'parts'
+	return out
+end 'textPartsOwn'
+
+// textPartOwn evaluates the expression of a part and holds what it reads when the join reads it.
+function textPartOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts diag.U32, index Count, consumes s OwnState) returns OwnState
+	let part = ms.tree().strPartExpr(parts, index: index)
+	let out = expr(o, p: p, ms: ms, e: part, s: s)
+	let t = ast.contentType(ms.types, reads: p.types, t: ownType(o, node: part))
+	if ast.textPartBorrows(p.builtins, tt: ms.types, reads: p.types, t: t, spec: ast.partFormatSpec(ms.tree(), partsRef: parts, index: index)) 'borrowed'
+		hold(o, p: p, ms: ms, place: part, kind: OwnProjectionKind.projectPart, byAddress: false)
+	end 'borrowed'
+	return out
+end 'textPartOwn'
+
+function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let kind = ownName(o, node: e).kind
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	if ownName(o, node: e).refit != 0 'refit'
+		// The literal of a constant built again as the type its use needs, a value of its own (check/refits.maxon).
+		return s
+	end 'refit'
+	if kind == ast.NameKind.nameLocal 'local'
+		let local = ownName(o, node: e).local
+		if o.lazyArgs > 0 then o.lazyReads.push(local)
+		requireNotMutablyHeld(o, p: p, local: local, site: site)
+		requireUnlentRead(o, p: p, ms: ms, root: local, site: site, s: s)
+		if o.c.typing.localAt(local as Count).isLazy then return lazyRead(o, p: p, ms: ms, l: local, site: site, s: s)
+		return readRoot(o, p: p, ms: ms, l: local, site: site, s: s)
+	end 'local'
+	if kind == ast.NameKind.nameSelfField 'selfField'
+		let holder = fieldHolderOf(o, p: p, ms: ms, name: ownName(o, node: e))
+		if o.lazyArgs > 0 then o.lazyReads.push(holder)
+		requireNotMutablyHeld(o, p: p, local: holder, site: site)
+		if o.partials > 0 and readPart(o, p: p, ms: ms, e: e, s: s) then return s
+		return readRoot(o, p: p, ms: ms, l: holder, site: site, s: s)
+	end 'selfField'
+	if kind == ast.NameKind.nameConst or kind == ast.NameKind.nameFunc then return s
+	panic("ownership: unresolved name '{ast.nameExprName(ms.tree(), id: e)}'")
+end 'nameExprOwn'
+
+// binaryExprOwn walks an operator and the operators nested in its left operand, innermost first, so that a long chain
+// takes no stack. Each operator that is the left operand of the next ends as expr ends it: the values it left in flight
+// are taken, and a temporary it made must be one that can be dropped. All of them began at the same count of values in
+// flight, because nothing runs between one operator and its left operand.
+function binaryExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let mark = o.inFlight.count()
+	var chain = ast.leftChain(ms.tree(), e: e)
+	var node = ast.nextOperator(chain, e: e)
+	var state = expr(o, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node), s: s)
+	while node != e 'inner'
+		state = operatorOwn(o, p: p, ms: ms, e: node, s: state)
+		land(o, mark: mark)
+		requireTemporaryDroppable(o, p: p, ms: ms, e: node, site: offsetOfOwn(o, p: p, ms: ms, node: node), s: state, kind: OwnDropKind.dropTemporary)
+		node = ast.nextOperator(chain, e: e)
+	end 'inner'
+	return operatorOwn(o, p: p, ms: ms, e: e, s: state)
+end 'binaryExprOwn'
+
+// operatorOwn holds a managed left operand, which only a string comparison has, while the right is evaluated: lowering
+// compares the two strings once both are computed. The state s is the one after the left operand.
+function operatorOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let op = ast.binaryExprOp(ms.tree(), id: e)
+	let l = ast.binaryExprL(ms.tree(), id: e)
+	let r = ast.binaryExprR(ms.tree(), id: e)
+	if (op == "and" or op == "or") and ownType(o, node: e) == p.builtins.boolTy 'logical'
+		// The right operand runs only when the left one does not decide.
+		let right = expr(o, p: p, ms: ms, e: r, s: s.clone())
+		return join(o, p: p, ms: ms, a: s, b: right)
+	end 'logical'
+	let held = o.projections.count()
+	holdAcross(o, p: p, ms: ms, place: l, kind: OwnProjectionKind.projectOperand, next: r)
+	let right = expr(o, p: p, ms: ms, e: r, s: s)
+	release(o, mark: held)
+	return failed(o, p: p, ms: ms, e: e, s: right)
+end 'operatorOwn'
+
+// failed is the failure of an operator or a cast that the range analysis could not rule out. An operator that the
+// checker gave no arithmetic, a comparison of two strings among them, cannot fail.
+function failed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	var fails = ast.failNone
+	var slot as Count
+	if o.c.typing.arith.find(e as Count, slot: slot) then fails = o.c.typing.arith.valueAt(slot).fails
+	if fails != ast.failNone or recovers(o, p: p, ms: ms, e: e) then failure(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), s: s)
+	return s
+end 'failed'
+
+// recovers is whether e is a cast that takes a value out of an interface value, which fails where the value is of another
+// type whatever the ranges are: the range analysis records no failure of its own for it.
+function recovers(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.castExpr then return false
+	return ast.castRecovers(ms.types, reads: p.types, src: ownType(o, node: ast.castExprE(ms.tree(), id: e)), target: ownType(o, node: e))
+end 'recovers'
+
+// condExprOwn moves from each branch alone: the value it gives is a fresh one, so a place in a branch is moved.
+function condExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let cond = expr(o, p: p, ms: ms, e: ast.condExprCond(ms.tree(), id: e), s: s)
+	let mark = o.inFlight.count()
+	let yes = consume(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), s: cond.clone())
+	land(o, mark: mark)
+	let no = consume(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), s: cond)
+	return join(o, p: p, ms: ms, a: yes, b: no)
+end 'condExprOwn'
+
+function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let call = ownCall(o, node: e).clone()
+	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
+	let k = call.kind
+	if k == ast.CallKind.callCopy 'copy'
+		if ast.isFunctionType(ms.types, reads: p.types, t: ownType(o, node: receiver)) 'function'
+			requireNoBorrows(o, p: p, ms: ms, e: receiver, what: "copied with 'clone()'")
+		end 'function'
+		return expr(o, p: p, ms: ms, e: receiver, s: s)
+	end 'copy'
+	if k == ast.CallKind.callPrint or k == ast.CallKind.callPrintError 'print'
+		return expr(o, p: p, ms: ms, e: call.orderedAt(0), s: s)
+	end 'print'
+	if k == ast.CallKind.callUnionCtor 'unionCtor'
+		let orig = ast.originOf(ms.types, reads: p.types, t: call.unionTy)
+		var out = s
+		for i in 0 upto call.ordered.count() 'args'
+			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(call.unionCase).payloadAt(i).name.clone()
+			out = consume(o, p: p, ms: ms, e: call.ordered.get(i), dest: OwnDest.make(OwnDestKind.destField, name: name), s: out)
+		end 'args'
+		return out
+	end 'unionCtor'
+	if k == ast.CallKind.callFunction or k == ast.CallKind.callStatic or k == ast.CallKind.callMethod or k == ast.CallKind.callBound 'user'
+		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: call, receiver: receiver, s: s)
+	end 'user'
+	if k == ast.CallKind.callSend 'send'
+		// The handle is read, every argument moves into the service, and the send can fail: the arguments are gone either
+		// way.
+		return passArguments(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: call, receiver: receiver, fails: true, s: s)
+	end 'send'
+	if k == ast.CallKind.callValue 'value'
+		let callee = ast.callExprCallee(ms.tree(), id: e)
+		let held = o.projections.count()
+		let out = expr(o, p: p, ms: ms, e: callee, s: s)
+		requireCallable(o, p: p, ms: ms, callee: callee)
+		hold(o, p: p, ms: ms, place: callee, kind: OwnProjectionKind.projectArgument, byAddress: false)
+		let after = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: call, receiver: 0 as ast.NodeID, s: out)
+		release(o, mark: held)
+		return after
+	end 'value'
+	panic("ownership: unresolved call")
+end 'callExprOwn'
+
+// callError is the error that the function a call runs throws, or noType for a call that cannot fail.
+function callError(p ast.Project, ms ast.ModuleState, call ast.CallInfo) returns ast.TypeID
+	if call.kind == ast.CallKind.callBound then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.method).errTy
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.fn).errTy
+end 'callError'
+
+function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, receiver ast.NodeID, consumes s OwnState) returns OwnState
+	if call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: ownerShutdownMember)
+	if call.intrinsic == ast.Intrinsic.intrServiceOwnerStopNow then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: stopNowMethod)
+	return passArguments(o, p: p, ms: ms, site: site, call: call, receiver: receiver, fails: callError(p, ms: ms, call: call) != ast.noType, s: s)
+end 'userCall'
+
+// passArguments passes a call its receiver and arguments, each as its parameter takes it, and fails at site where fails
+// says the callee can fail there.
+function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, receiver ast.NodeID, fails bool, consumes s OwnState) returns OwnState
+	var exclusive = receiver != 0 and call.selfConv != ast.Convention.convLet
+	for i in 0 upto call.paramSpecs.count() 'specs'
+		exclusive = exclusive or call.paramSpecs.get(i).conv != ast.Convention.convLet or ms.tree().kindOf(call.orderedAt(i)) == ast.NodeKind.closureExpr
+	end 'specs'
+	if exclusive and not ast.intrinsicMayOverlap(call.intrinsic) 'exclusive'
+		requireExclusive(o, p: p, ms: ms, call: call, receiver: receiver)
+	end 'exclusive'
+	let held = o.projections.count()
+	let arguments = o.inFlight.count()
+	let staleMark = o.stale.count()
+	let lazyMark = o.lazyReads.count()
+	o.arguing = try o.arguing + 1 otherwise panic("ownership: calls nested past a word")
+	let outer = exchange(o.initialising, value: ast.LocalIDList.create(0))
+	var out = s
+	let n = call.ordered.count()
+	if receiver != 0 'receiver'
+		var dest = OwnDest.make(OwnDestKind.destParameter, name: "self")
+		if call.intrinsic == ast.Intrinsic.intrPromiseCancel 'cancel'
+			// A cancel waits for the coroutine, so it ends what the promise borrows, as an await does.
+			dest = OwnDest.make(OwnDestKind.destAwait, name: cancelDoor)
+		end 'cancel'
+		out = argument(o, p: p, ms: ms, e: receiver, conv: call.selfConv, dest: dest, s: out)
+		if n > 0 'more'
+			hold(o, p: p, ms: ms, place: receiver, kind: OwnProjectionKind.projectArgument, byAddress: ast.isByAddress(call.selfConv))
+		end 'more'
+	end 'receiver'
+	for i in 0 upto n 'args'
+		let arg = call.ordered.get(i)
+		if arg == 0 then continue 'args'
+		let conv = call.paramSpecAt(i).conv
+		let name = call.paramSpecAt(i).name.clone()
+		if conv == ast.Convention.convMutates then requireNotReceiver(o, p: p, ms: ms, arg: arg, param: name)
+		requireStandsAt(o, p: p, ms: ms, call: call, i: i, arg: arg)
+		if conv == ast.Convention.convConsumes and call.intrinsic != ast.Intrinsic.intrNone 'handedOn'
+			noteHandedOn(o, p: p, ms: ms, e: arg)
+		end 'handedOn'
+		if call.paramSpecAt(i).has(ast.ParamFlag.lazy) 'lazy'
+			o.lazyArgs = try o.lazyArgs + 1 otherwise panic("ownership: lazy arguments nested past a word")
+			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: OwnDest.make(OwnDestKind.destParameter, name: name), s: out)
+			o.lazyArgs = try o.lazyArgs - 1 otherwise panic("ownership: a lazy argument ended twice")
+		end 'lazy' else 'eager'
+			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: OwnDest.make(OwnDestKind.destParameter, name: name), s: out)
+		end 'eager'
+		let next = i + 1
+		if next < n 'more'
+			hold(o, p: p, ms: ms, place: arg, kind: OwnProjectionKind.projectArgument, byAddress: ast.isByAddress(conv))
+			holdArgument(o, p: p, ms: ms, e: arg)
+		end 'more'
+	end 'args'
+	release(o, mark: held)
+	if o.lazyReads.count() > lazyMark 'lazyReads'
+		refuseChangeOfLazyReads(o, p: p, ms: ms, call: call, receiver: receiver, mark: lazyMark)
+		if o.lazyArgs == 0 then truncate(o.lazyReads, mark: lazyMark)
+	end 'lazyReads'
+	o.arguing = try o.arguing - 1 otherwise panic("ownership: a call ended its arguments twice")
+	if o.stale.count() > staleMark 'stale'
+		var passed = call.ordered.clone()
+		if receiver != 0 then passed.push(receiver)
+		out = applyStale(o, p: p, ms: ms, mark: staleMark, args: passed, s: out)
+	end 'stale'
+	requireAbsorbedBorrows(o, p: p, ms: ms, site: site, call: call, receiver: receiver)
+	if fails 'fails'
+		// The callee has its arguments by now, and ends them itself when it fails.
+		land(o, mark: arguments)
+		failure(o, p: p, ms: ms, site: site, s: out)
+	end 'fails'
+	for i in 0 upto o.initialising.count() 'initialised'
+		out = without(out, l: o.initialising.get(i))
+	end 'initialised'
+	o.initialising = outer
+	return out
+end 'passArguments'
+
+// lazyArgumentChange is the message of an argument of a lazy parameter that changes a place of the caller in the way what
+// says.
+function lazyArgumentChange(consumes what String) returns String
+	return "the argument of a lazy parameter runs only where the callee reads the parameter, so it may only read the caller's places, and this one {what}; bind the value with 'let' before the call and pass the name"
+end 'lazyArgumentChange'
+
+// refusedLazyChange refuses an argument of a lazy parameter that passes the place e to a parameter that changes it, and says
+// whether it did. A value made for the call is no place of the caller, so the rule of the parameter it is passed to judges it.
+function refusedLazyChange(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, site diag.U32, to String) returns bool
+	if o.lazyArgs == 0 then return false
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() then return false
+	fail(o, p: p, site: site, code: diag.errLazyArgumentChanges, msg: lazyArgumentChange("passes '{pathText(o, p: p, ms: ms, path: path)}' to {to}"))
+	return true
+end 'refusedLazyChange'
+
+// refuseInLazyArgument refuses a try, an await or a closure in an argument of a lazy parameter, the node e of kind k: the
+// argument runs inside the callee, which neither hands the caller's failure on nor waits, and a closure there would outlive
+// what it borrows.
+function refuseInLazyArgument(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, k ast.NodeKind)
+	var what = ""
+	if k == ast.NodeKind.tryExpr then what = "a 'try'"
+	if k == ast.NodeKind.awaitExpr then what = "an 'await'"
+	if k == ast.NodeKind.closureExpr then what = "a closure"
+	if what == "" or o.lazyArgs == 0 then return
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errLazyArgumentForm, msg: "the argument of a lazy parameter holds {what}, which runs only where the callee reads the parameter; compute the value with 'let' before the call and pass the name")
+end 'refuseInLazyArgument'
+
+// lazyRead is the read at site of the lazy parameter l, which runs the caller's argument: once on a path, so a read after
+// another is refused, and the read leaves the parameter spent.
+function lazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
+	if s.dead then return s
+	if s.has(l) and s.factOf(l).kind == OwnFactKind.factMoved 'again'
+		if s.factOf(l).said then return s
+		let name = o.c.typing.localAt(l as Count).name.clone()
+		fail(o, p: p, site: site, code: diag.errLazyReadTwice, msg: "the lazy parameter '{name}' is read again here, which would run the caller's argument a second time; read it once, as 'let m = {name}.clone()', and use 'm'")
+		return saidOf(s, l: l)
+	end 'again'
+	return withFact(s, fact: OwnFact.movedAt(l, site: site, e: 0 as ast.NodeID, dest: OwnDest.make(OwnDestKind.destParameter, name: lazyReadDest)))
+end 'lazyRead'
+
+// lazyReadDest names what a lazy parameter's read spends it into.
+let lazyReadDest = "its one read"
+
+// refuseChangeOfLazyReads refuses an argument of call, or its receiver, that the call changes or takes while an argument of
+// a lazy parameter of the same call reads it, the locals of lazyReads from mark on: the callee may read the lazy one after
+// it changed the other.
+function refuseChangeOfLazyReads(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, receiver ast.NodeID, mark Count)
+	if receiver != 0 and call.selfConv != ast.Convention.convLet then refuseChangeOfLazyRead(o, p: p, ms: ms, e: receiver, mark: mark)
+	for i in 0 upto call.ordered.count() 'args'
+		if call.ordered.get(i) != 0 and call.paramSpecAt(i).conv != ast.Convention.convLet then refuseChangeOfLazyRead(o, p: p, ms: ms, e: call.ordered.get(i), mark: mark)
+	end 'args'
+end 'refuseChangeOfLazyReads'
+
+// refuseChangeOfLazyRead refuses e, an argument its call changes or takes, where its root is one of the locals of lazyReads
+// from mark on.
+function refuseChangeOfLazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mark Count)
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() then return
+	for i in mark upto o.lazyReads.count() 'reads'
+		if o.lazyReadAt(i) == path.root 'read'
+			let text = pathText(o, p: p, ms: ms, path: path)
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errLazyArgumentChanges, msg: "'{text}' is changed or taken by this call while the argument of one of its lazy parameters reads it, which the callee may run after the change; bind the lazy argument's value with 'let' before the call and pass the name")
+			return
+		end 'read'
+	end 'reads'
+end 'refuseChangeOfLazyRead'
+
+// requireNotReceiver refuses 'self' as a mutates argument. A mutates parameter may be assigned as a whole, which replaces
+// the caller's value, and 'self' is the receiver of the call that is running, not a place that can be replaced.
+function requireNotReceiver(mutates o Ownership, p ast.Project, ms ast.ModuleState, arg ast.NodeID, param String)
+	let k = ms.tree().kindOf(arg)
+	var receiver = ast.noLocal
+	if k == ast.NodeKind.selfExpr 'self'
+		receiver = selfLocalOf(o, p: p, ms: ms)
+	end 'self' else if k == ast.NodeKind.nameExpr and isCapturedReceiver(o, e: arg) 'captured'
+		receiver = ownName(o, node: arg).local
+	end 'captured'
+	if receiver == ast.noLocal then return
+	if isMutableLocal(o.c.typing.localAt(receiver as Count)) 'mutable'
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: arg), code: diag.errAssignToImmutable, msg: "'self' cannot be passed to the 'mutates' parameter '{param}', which could replace the whole value; pass a field of it, or call a method on it")
+	end 'mutable'
+end 'requireNotReceiver'
+
+// isCapturedReceiver is whether a name is the receiver that a mutating closure captured to change.
+function isCapturedReceiver(o Ownership, e ast.NodeID) returns bool
+	let name = ownName(o, node: e)
+	return name.kind == ast.NameKind.nameLocal and o.c.typing.localAt(name.local as Count).isSelf
+end 'isCapturedReceiver'
+
+// hold keeps the place that an expression has evaluated to a borrow borrowed until release, for an expression that uses
+// the borrow again after evaluating more: a call nested in the rest that changes an overlapping place would otherwise
+// leave the borrow pointing at what moved. What lowering keeps across that evaluation is a handle for a managed value,
+// which points into the place, and the place's address when it is passed by address. A scalar that is only read is a
+// value by then and needs no hold, so a correct program pays a push for each borrow, and no look at its path: that is
+// found only when something in the rest changes or moves a place.
+function hold(mutates o Ownership, p ast.Project, ms ast.ModuleState, place ast.NodeID, kind OwnProjectionKind, byAddress bool)
+	let t = ownType(o, node: place)
+	if not byAddress and not isManagedOwn(p, ms: ms, t: t) then return
+	if projectionOf(o, ms: ms, e: place) != 0 'lent'
+		let lent = lentPaths(o, p: p, ms: ms, e: place)
+		for i in 0 upto lent.count() 'each'
+			var held = OwnProjection.make(lent.get(i).clone(), place: 0 as ast.NodeID, kind: kind, ty: t)
+			held.at = place
+			o.projections.push(held)
+		end 'each'
+		return
+	end 'lent'
+	o.projections.push(OwnProjection.make(AccessPath.none(), place: place, kind: kind, ty: t))
+end 'hold'
+
+// holdAcross is hold for a borrow that an expression uses again after evaluating next. Most operands are a name or a
+// literal, which run no code, so a correct program rarely pays for more than the kind of next.
+function holdAcross(mutates o Ownership, p ast.Project, ms ast.ModuleState, place ast.NodeID, kind OwnProjectionKind, next ast.NodeID)
+	if not runsNoCode(ms.tree(), e: next) then hold(o, p: p, ms: ms, place: place, kind: kind, byAddress: false)
+end 'holdAcross'
+
+// runsNoCode is whether evaluating e is the read of a name or a literal, which cannot change a place. It does not look
+// into anything larger: holding is always right, and the walk costs more than the hold it would save.
+function runsNoCode(tree ast.Tree, e ast.NodeID) returns bool
+	let k = tree.kindOf(e)
+	return k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit or k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr or k == ast.NodeKind.typeQueryExpr
+end 'runsNoCode'
+
+// release ends the holds taken since projections had mark entries.
+function release(mutates o Ownership, mark Count)
+	truncate(o.projections, mark: mark)
+end 'release'
+
+// argument passes an expression as the convention says: a let borrows it, mutates borrows it to change, consumes takes
+// it, and sets initialises it.
+function argument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, consumes dest OwnDest, consumes s OwnState) returns OwnState
+	return match conv 'conv'
+		convLet gives expr(o, p: p, ms: ms, e: e, s: s)
+		convMutates gives mutatesArgument(o, p: p, ms: ms, e: e, dest: dest, s: s)
+		convConsumes gives consume(o, p: p, ms: ms, e: e, dest: dest, s: s)
+		convDestructs gives consume(o, p: p, ms: ms, e: e, dest: OwnDest.make(OwnDestKind.destDestructor, name: dest.name.clone()), s: s)
+		convSets gives initialise(o, p: p, ms: ms, e: e, dest: dest, s: s)
+	end 'conv'
+end 'argument'
+
+// closureOwn makes a closure. What it owns moves into it, and what the code around it borrows it borrows too, or, for a
+// mutating closure, borrows to change: either is held while the closure lives, which is where it is bound or passed. Its
+// body is checked as a function of its own.
+function closureOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	var closureSlot as Count
+	if o.c.typing.closures.find(e as Count, slot: closureSlot) then return closureCaptures(o, p: p, ms: ms, e: e, info: o.c.typing.closures.valueAt(closureSlot).clone(), s: s)
+	return s
+end 'closureOwn'
+
+function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.ClosureInfo, consumes s OwnState) returns OwnState
+	var out = s
+	for i in 0 upto info.captures.count() 'captures'
+		let ref = info.captures.get(i).refNode
+		let conv = info.captures.get(i).conv
+		let bound = refusesThreadBoundCapture(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name)
+		if conv == ast.Convention.convConsumes 'moved'
+			// A promise the closure may not capture is refused once: it is taken as an await takes it, which ends what it
+			// borrows, so neither its tie (E3212) nor its drop (E3213) is refused again.
+			var dest = OwnDest.of(OwnDestKind.destClosure)
+			if not requireNoPromiseCaptured(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name) 'refused'
+				dest = OwnDest.of(OwnDestKind.destAwait)
+			end 'refused'
+			out = consume(o, p: p, ms: ms, e: ref, dest: dest, s: out)
+			let t = ownType(o, node: ref)
+			if not bound and isManagedOwn(p, ms: ms, t: t) and lacksDroppable(o, p: p, ms: ms, t: t) and not ast.isPromiseType(ms.types, reads: p.types, t: t) 'obliged'
+				fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: ref), code: diag.errNotDroppable, msg: "'{info.captures.get(i).name}' has a destructor, so it must be ended by one, and a closure drops what it owns; end it before the closure, or pass it to the closure's call as an argument")
+			end 'obliged'
+		end 'moved' else if conv == ast.Convention.convMutates 'changed'
+			out = mutatesArgument(o, p: p, ms: ms, e: ref, dest: OwnDest.of(OwnDestKind.destClosure), s: out)
+		end 'changed' else 'borrowed'
+			out = expr(o, p: p, ms: ms, e: ref, s: out)
+		end 'borrowed'
+	end 'captures'
+	runNested(o, p: p, ms: ms, fid: info.fn, body: ast.closureExprBodyRef(ms.tree(), id: e), site: e, closureTy: info.ty)
+	return out
+end 'closureCaptures'
+
+// refusesThreadBoundCapture refuses a capture of a value bound to the green thread that made it (ast.threadBound): a closure
+// may be called by a coroutine or by the iterations of a parallel loop, each on a green thread or a processor of its own, and
+// its type says nothing of what it captured. It is true when it refused one.
+function refusesThreadBoundCapture(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ref ast.NodeID, name String) returns bool
+	let t = ownType(o, node: ref)
+	let why = ast.threadBound(ms.types, reads: p.types, t: t)
+	if why == "" then return false
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: ref), code: diag.errNotSendable, msg: "the closure captures '{name}', a '{ast.typeName(ms.types, reads: p.types, t: t)}', which is bound to the green thread that made it: {why}; a closure may run on another green thread, so keep the value out of it and capture what it needs from it")
+	return true
+end 'refusesThreadBoundCapture'
+
+function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState) returns OwnState
+	let out = eval(o, p: p, ms: ms, e: e, s: s)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	if refusedLazyChange(o, p: p, ms: ms, e: e, site: site, to: "the 'mutates' parameter '{dest.name}'") then return out
+	if changesProjection(o, p: p, ms: ms, e: e, site: site, what: "passed to the 'mutates' parameter '{dest.name}'") 'projection'
+		return out
+	end 'projection'
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() and ast.isMutatingFunction(ms.types, reads: p.types, t: ownType(o, node: e)) 'temporary'
+		// A new function value is changed only by the call it is passed to, as one called where it is made is.
+		return out
+	end 'temporary'
+	if not path.isPlace() 'fresh'
+		let skip = bindingsOffered(o)
+		// A borrowed result is the place the call lends, so a variable bound to its value would take the change and lose it;
+		// only a value made for the call is bound.
+		let lends = projectionOf(o, ms: ms, e: lentBase(o, ms: ms, e: e)) != 0
+		let fix = diag.Fix.none() if lends else bindFix(ms.tree(), e: e, base: bindingName(ast.typeName(ms.types, reads: p.types, t: ownType(o, node: e))), locals: o.c.typing.locals, ids: functionLocalIDs(o, p: p, ms: ms), factory: isFactoryOfPlaces(o, p: p, ms: ms, e: e), skip: skip)
+		if fix.isSome() then bindingOffered(o)
+		failFixed(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "the 'mutates' parameter '{dest.name}' changes its argument, so pass a variable, or a field or an element of one", fix: fix)
+		return out
+	end 'fresh'
+	requireWritable(o, p: p, ms: ms, site: site, path: path)
+	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: out)
+	return out
+end 'mutatesArgument'
+
+// isFactoryOfPlaces is whether the temporary e is a call of a static function that makes a value of its own type and throws
+// nothing, from arguments that are places (`X509Reader.over(bytes)`): a factory, which only builds the value, so that
+// binding it before a condition that guards it computes nothing the program depends on.
+function isFactoryOfPlaces(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.callExpr or not o.c.typing.calls.has(e as Count) then return false
+	let info = ownCall(o, node: e)
+	if info.kind != ast.CallKind.callStatic or info.fn == ast.noFunc then return false
+	let made = ast.originOf(ms.types, reads: p.types, t: ownType(o, node: e))
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).errTy != ast.noType or ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).ownerTy) != made 'notFactory'
+		return false
+	end 'notFactory'
+	for i in 0 upto info.ordered.count() 'arguments'
+		if not pathOf(o, p: p, ms: ms, e: info.ordered.get(i)).isPlace() then return false
+	end 'arguments'
+	return true
+end 'isFactoryOfPlaces'
+
+// functionLocalIDs are the locals that the function being checked declares.
+function functionLocalIDs(o Ownership, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
+	if o.fn == ast.noFunc then return ast.LocalIDList.create(0)
+	var localsSlot as Count
+	if o.c.typing.funcLocals.find(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).nodeID as Count, slot: localsSlot) then return o.c.typing.funcLocals.valueAt(localsSlot).clone()
+	return ast.LocalIDList.create(0)
+end 'functionLocalIDs'
+
+// initialise is an argument for a sets parameter: a variable that has no value yet, which has one afterwards.
+function initialise(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState) returns OwnState
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	if refusedLazyChange(o, p: p, ms: ms, e: e, site: site, to: "the 'sets' parameter '{dest.name}'") then return s
+	var local = ast.noLocal
+	if ms.tree().kindOf(e) == ast.NodeKind.nameExpr 'name'
+		let name = ownName(o, node: e)
+		if name.kind == ast.NameKind.nameLocal then local = name.local
+	end 'name'
+	if local == ast.noLocal or not isMutableLocal(o.c.typing.localAt(local as Count)) 'notVariable'
+		fail(o, p: p, site: site, code: diag.errSetArgument, msg: "the 'sets' parameter '{dest.name}' initialises its argument, so pass a variable declared without a value: 'var x as T'")
+		return s
+	end 'notVariable'
+	if s.dead then return s
+	if not s.has(local) or s.factOf(local).kind != OwnFactKind.factUninitialised 'hasValue'
+		let name = ast.nameExprName(ms.tree(), id: e)
+		fail(o, p: p, site: site, code: diag.errSetArgument, msg: "'{name}' already has a value, but the 'sets' parameter '{dest.name}' initialises its argument; declare a variable without a value: 'var x as T'")
+		return s
+	end 'hasValue'
+	o.initialising.push(local)
+	return s
+end 'initialise'
+
+// requireExclusive is the law of exclusivity for one call: an argument passed mutates, consumes or sets must not overlap
+// any other argument, receiver included, because the callee would then reach one place through two names.
+function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, receiver ast.NodeID)
+	o.accesses = CallAccesses.create(0)
+	let views = takesViews(p, ms: ms, call: call)
+	if receiver != 0 then addAccess(o, p: p, ms: ms, e: receiver, conv: call.selfConv, views: views)
+	for i in 0 upto call.ordered.count() 'args'
+		if call.ordered.get(i) != 0 'given'
+			requireApartFromClosure(o, p: p, ms: ms, e: call.ordered.get(i))
+			var conv = call.paramSpecAt(i).conv
+			if conv == ast.Convention.convConsumes and copiedAt(o, p: p, ms: ms, e: call.ordered.get(i)) 'copied'
+				// The callee gets a copy and reaches the place through no name: the argument only reads it, as a let does.
+				conv = ast.Convention.convLet
+			end 'copied'
+			addAccess(o, p: p, ms: ms, e: call.ordered.get(i), conv: conv, views: views)
+		end 'given'
+	end 'args'
+	for j in 1 upto o.accesses.count() 'later'
+		for i in 0 upto j 'earlier'
+			let a = o.accessAt(i).clone()
+			let b = o.accessAt(j).clone()
+			if (a.conv == ast.Convention.convLet and b.conv == ast.Convention.convLet) or not a.path.overlaps(b.path) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
+				continue 'earlier'
+			end 'apart'
+			let msg = overlapMessage(o, p: p, ms: ms, a: a, b: b)
+			let site = offsetOfOwn(o, p: p, ms: ms, node: b.expr)
+			let borrowed = a.clone() if a.conv == ast.Convention.convLet else b.clone()
+			let changing = b.clone() if a.conv == ast.Convention.convLet else a.clone()
+			if changing.conv != ast.Convention.convLet and borrowed.conv == ast.Convention.convLet 'copyable'
+				let fix = cloneFixIf(o, p: p, ms: ms, e: borrowed.expr, t: ownType(o, node: borrowed.expr))
+				failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: msg, fix: fix)
+				continue 'earlier'
+			end 'copyable'
+			fail(o, p: p, site: site, code: diag.errExclusivity, msg: msg)
+		end 'earlier'
+	end 'later'
+end 'requireExclusive'
+
+// readsScalar is whether e is a value that owns nothing and is no view: passed let, it is copied into the call before the
+// call runs, whether it is read from a variable, a field, an element or what a lending call lends. A scalar copied out of a
+// lend ends the lend.
+function readsScalar(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let t = ownType(o, node: e)
+	return t != ast.noType and not isManagedOwn(p, ms: ms, t: t) and not isArrayView(p, ms: ms, t: t)
+end 'readsScalar'
+
+// requireApartFromClosure refuses a closure written as an argument that borrows a place an earlier argument passes
+// mutates, consumes or sets, or that changes a place an earlier argument names: the callee would reach it through both.
+// A later argument meets the closure's hold instead.
+function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
+	if ms.tree().kindOf(e) != ast.NodeKind.closureExpr then return
+	let b = borrowsOf(o, p: p, ms: ms, e: e)
+	for r in 0 upto b.roots.count() 'roots'
+		let path = AccessPath.at(b.roots.get(r))
+		for i in 0 upto o.accesses.count() 'earlier'
+			let a = o.accessAt(i).clone()
+			if (a.conv == ast.Convention.convLet and not b.mutableAt(r)) or not a.path.overlaps(path) 'apart'
+				continue 'earlier'
+			end 'apart'
+			let text = pathText(o, p: p, ms: ms, path: a.path)
+			let name = o.c.typing.localAt(b.roots.get(r) as Count).name.clone()
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errExclusivity, msg: "'{text}' is passed {a.conv.keyword()} to this call, and the closure passed after it borrows '{name}', which overlaps it, so the callee would reach one place through two names; pass separate values")
+		end 'earlier'
+	end 'roots'
+end 'requireApartFromClosure'
+
+// takesViews is whether any argument of the call may be a view: a view goes only to a parameter of a view's type, or a
+// built-in's that takes one (ParamSpec.takesView), or is the receiver of a view's method. Asked once a call, so that the
+// test of each argument's type that addAccess makes is skipped by every call that passes none.
+function takesViews(p ast.Project, ms ast.ModuleState, call ast.CallInfo) returns bool
+	if isArrayView(p, ms: ms, t: call.receiverTy) then return true
+	for spec in call.paramSpecs 'specs'
+		if spec.has(ast.ParamFlag.takesView) or isArrayView(p, ms: ms, t: spec.ty) then return true
+	end 'specs'
+	return false
+end 'takesViews'
+
+// isArrayView is whether a value of the type t may be a view: a view's type, or a type parameter, which a view may stand for.
+function isArrayView(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType then return false
+	return ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.arrayViewOrigin or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam
+end 'isArrayView'
+
+function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, views bool)
+	let lent = lentPaths(o, p: p, ms: ms, e: e)
+	let scalar = lent.count() > 0 and readsScalar(o, p: p, ms: ms, e: e)
+	for i in 0 upto lent.count() 'each'
+		var access = CallAccess.make(e, path: lent.get(i).clone(), conv: conv)
+		access.scalar = scalar
+		o.accesses.push(access)
+	end 'each'
+	// A view that the argument makes (a slice, which borrows its array) reaches the places it borrows through the call too, so
+	// a view of what another argument passes mutates is refused as the place itself would be.
+	if views and lent.count() == 0 and ast.originOf(ms.types, reads: p.types, t: ownType(o, node: e)) == p.builtins.arrayViewOrigin 'view'
+		let b = valueBorrows(o, p: p, ms: ms, e: e)
+		for r in 0 upto b.roots.count() 'roots'
+			o.accesses.push(CallAccess.make(e, path: AccessPath.at(b.roots.get(r)), conv: conv))
+		end 'roots'
+	end 'view'
+end 'addAccess'
+
+function overlapMessage(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, a CallAccess, b CallAccess) returns String
+	var changing = a.clone()
+	var other = b.clone()
+	if a.conv == ast.Convention.convLet 'swap'
+		changing = b.clone()
+		other = a.clone()
+	end 'swap'
+	let aText = pathText(o, p: p, ms: ms, path: a.path)
+	let bText = pathText(o, p: p, ms: ms, path: b.path)
+	let changingText = pathText(o, p: p, ms: ms, path: changing.path)
+	let message = "'{aText}' and '{bText}' overlap, and '{changingText}' is passed {changing.conv.keyword()}, so the callee would reach one place through two names"
+	if other.conv == ast.Convention.convLet 'borrowed'
+		let otherText = pathText(o, p: p, ms: ms, path: other.path)
+		let advice = copyAdvice(o, p: p, ms: ms, t: ownType(o, node: other.expr), ifCopyable: "pass a copy of the borrowed one: '{otherText}.clone()'", fallback: "pass separate values")
+		return "{message}; {advice}"
+	end 'borrowed'
+	return "{message}; pass separate values"
+end 'overlapMessage'
+
+function memberExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let kind = ownMember(o, node: e).kind
+	if ast.memberOfType(kind) then return s
+	if o.partials > 0 and kind == ast.MemberKind.memberField and readPart(o, p: p, ms: ms, e: e, s: s) then return s
+	return expr(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), s: s)
+end 'memberExprOwn'
+
+function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let lit = (try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the struct literal at node {e} was not recorded by the bodies check")).clone()
+	let orig = ast.originOf(ms.types, reads: p.types, t: lit.ty)
+	let factory = o.fn != ast.noFunc and isDeferringFactory(p, ms: ms, fid: o.fn)
+	var out = s
+	var unassigned = Unassigned.none()
+	for i in 0 upto lit.ordered.count() 'fields'
+		if lit.ordered.get(i) != 0 'given'
+			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(i).name.clone()
+			if factory 'deferrable'
+				let hidden = deferredLocalAt(o, node: lit.ordered.get(i))
+				if hidden != ast.noLocal and out.has(hidden) 'unassigned'
+					unassigned = unassigned.with(name.clone())
+					out = without(out, l: hidden)
+				end 'unassigned'
+			end 'deferrable'
+			out = consume(o, p: p, ms: ms, e: lit.ordered.get(i), dest: OwnDest.make(OwnDestKind.destField, name: name), s: out)
+		end 'given'
+	end 'fields'
+	if unassigned.count > 0 'refused'
+		fail(o, p: p, site: braceOffset(o.c, p: p, ms: ms, literal: e), code: diag.errFieldNotInitialized, msg: diag.fieldsNotDefinitelyAssigned("s" if unassigned.count > 1 else "", fields: unassigned.names, typeName: declaredNameOfType(p, ms: ms, t: lit.ty), verb: "are" if unassigned.count > 1 else "is", firstField: unassigned.first, literal: "Self\{...\}"))
+	end 'refused'
+	return out
+end 'structLitOwn'
+
+// Unassigned are the fields of a literal that a factory gives with `self.field = value`, and that an assignment does not
+// reach on every path to the literal: their names as a message lists them, and the first.
+type Unassigned
+	var count as Count
+	var names as String
+	var first as String
+
+	static function none() returns Unassigned
+		return Unassigned{count: 0 as Count, names: "", first: ""}
+	end 'none'
+
+	function with(consumes name String) returns Unassigned
+		if count == 0 then return Unassigned{count: 1 as Count, names: "'{name}'", first: name}
+		return Unassigned{count: try count + 1 otherwise count, names: "{names}, '{name}'", first: first.clone()}
+	end 'with'
+end 'Unassigned'
+
+// deferredLocalAt is the variable of a deferred field that the node reads, or none where it reads anything else.
+function deferredLocalAt(o Ownership, node ast.NodeID) returns ast.LocalID
+	if not o.c.typing.names.has(node as Count) then return ast.noLocal
+	let info = nameInfoOf(o.c.typing, node: node)
+	if info.kind == ast.NameKind.nameLocal and isDeferredLocal(o.c, local: info.local) then return info.local
+	return ast.noLocal
+end 'deferredLocalAt'
+
+// collectionLitOwn moves each element, or each key and its value, into the collection in the order they are written.
+function collectionLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
+	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
+	var out = s
+	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
+		out = consume(o, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, dest: OwnDest.of(OwnDestKind.destLiteral), s: out)
+		if ms.tree().listLen(valuesRef) > 0 'pair'
+			out = consume(o, p: p, ms: ms, e: ms.tree().listAt(valuesRef, index: i) as ast.NodeID, dest: OwnDest.of(OwnDestKind.destLiteral), s: out)
+		end 'pair'
+	end 'each'
+	return out
+end 'collectionLitOwn'

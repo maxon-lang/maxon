@@ -1,0 +1,825 @@
+// enterContext makes the checker ready for code outside any function, or inside f whose owner is the type owner.
+function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, owner ast.TypeID, calls bool)
+	c.fn = f
+	c.rootFn = f
+	c.boundedFn = ast.noFunc
+	if f != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).bounds.count() > 0 then c.boundedFn = f
+	c.bodiesMade = 0 as Count
+	c.halted = false
+	c.inClosure = false
+	c.outers = Array.create(0)
+	c.owner = owner
+	c.constName = ""
+	c.inRawValue = false
+	c.allowCalls = calls
+	c.scopes = ScopeList.create(0)
+	c.scopes.push(LocalScope.new())
+	c.blocks = BlockFrameList.create(0)
+	c.nextSlot = 0 as Count
+	c.dead = false
+	c.tries = Array.create(0)
+	c.bindings = Array.create(0)
+	c.statement = 0 as ast.NodeID
+	c.usesNode = 0 as ast.NodeID
+	c.usesField = false
+	c.hasUses = false
+	c.recorded = ast.NodeIDList.create(0)
+	c.fnLocals = ast.LocalIDList.create(0)
+	c.deferred = DeferredFieldList.create(0)
+end 'enterContext'
+
+// newFuncEntry makes the entry of a function or a method and registers it under its node, and a function of the
+// module's top level under its declaration too. A method belongs to the type nt; a function to none.
+function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, ownerTy ast.TypeID, ref ast.DeclRef) returns ast.FuncID
+	var fn = ast.FuncEntry.make(f.name.clone(), visibility: f.visibility.clone(), module: c.modID, nodeID: f.id)
+	fn.isStatic = f.isStatic
+	fn.isDestructor = f.receiver == ast.Convention.convDestructs.keyword()
+	fn.hasReceiver = ownerTy != ast.noType and not f.isStatic
+	fn.bodyRef = f.body
+	fn.endNode = f.endRef
+	fn.isTest = f.testName != ""
+	// A kind that names a policy, Keep included, even one refused later, meets the fed-from-outside rule (policies.maxon).
+	fn.policyWritten = f.isAnnotated and f.annotation == policyAnnotationWord
+	if ownerTy == ast.noType 'free'
+		fn.hasDecl = true
+		fn.decl = ref.clone()
+	end 'free'
+	fn.diverges = ast.bodyDiverges(ms.tree(), f: f)
+	fn.alwaysThrows = ast.bodyAlwaysThrows(ms.tree(), f: f)
+	fn.level = levelOfBody(ms, body: f.body)
+	if fn.level != ast.CpuLevel.baseline then c.hasLevels = true
+	let shown = fn.diverges
+	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: fn)
+	if not shown then noteDivergeCandidate(c, ms: ms, f: f, fid: fid, owner: ownerTy)
+	ast.setNodeFunc(ms, module: c.modID, node: f.id, f: fid)
+	if ownerTy == ast.noType then ast.setDeclFunc(ms, ref: ref, f: fid)
+	return fid
+end 'newFuncEntry'
+
+// declareGenerics gives a function its type parameters: its own, or for a method the ones of its type, which its
+// 'where' may bound further. A method that an extension of an interface adds belongs to the extension's parameter 'Self',
+// and takes it and the associated types of the interface that bounds it; a static function of an extension of a primitive
+// family takes its parameter 'Self' alone.
+function declareGenerics(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
+	let isMethod = nt != ast.noType
+	if f.typeParams.count() > 0 and isMethod and not f.isStatic and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).typeParams.count() > 0 'ofGeneric'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errUnsupportedFeature, msg: diag.genericMethodOwnParams(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).name), errs: errs)
+		return
+	end 'ofGeneric'
+	let ofInterface = isMethod and ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.typeParam
+	if isMethod and (ofInterface or ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0) 'ofType'
+		var generics = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams)
+		if ofInterface 'self'
+			generics.push(nt)
+			if ast.familyOfSelf(ms.types, reads: p.types, t: nt) == ast.noType 'interface'
+				generics.append(ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: nt).boundAt(0).ifaceTy).typeArgs.clone())
+			end 'interface'
+		end 'self'
+		var own = ast.TypeIDList.create(0)
+		if not allocFunctionTypeParams(c, p: p, ms: ms, params: f.typeParams, generics: own, errs: errs) then return
+		var bounds = ast.ParamBoundList.create(0)
+		let mark = errs.count()
+		for i in 0 upto f.whereList.count() 'cons'
+			let cs = f.whereList.get(i).clone()
+			let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
+			for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
+				let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID, isBound: true, selfTy: ast.noType, errs: errs)
+				if failedSince(errs, mark: mark) then return
+				if own.contains(constrained) 'own'
+					declareParamBound(p, ms: ms, param: constrained, iface: iface)
+				end 'own' else 'type'
+					bounds.push(ast.ParamBound.make(constrained, ifaceTy: iface))
+				end 'type'
+			end 'bounds'
+		end 'cons'
+		generics.append(own)
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).generics = generics
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).bounds = bounds
+		return
+	end 'ofType'
+	if f.typeParams.count() > 0 'own'
+		var generics = ast.TypeIDList.create(0)
+		declareFunctionTypeParams(c, p: p, ms: ms, params: f.typeParams, constraints: f.whereList, generics: generics, errs: errs)
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).generics = generics
+	end 'own'
+end 'declareGenerics'
+
+// addFunction declares the signature of a function or of a method of the type nt, which is none for a function.
+// addFunction declares the signature of f, whose entry is fid, and marks the entry refused where an error ended the signature
+// before it was declared.
+function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	if ms.tree().isAbandoned(f.id) 'abandoned'
+		// A syntax error refused the declaration, which stands by its name alone.
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).refused = true
+		return
+	end 'abandoned'
+	let mark = errs.count()
+	let before = declared.count()
+	declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
+	if errs.count() != mark and declared.count() == before 'refused'
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).refused = true
+	end 'refused'
+end 'addFunction'
+
+function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: f.id)
+	if nt == ast.noType and f.isStatic 'staticFree'
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "a static function belongs in a 'type'", errs: errs)
+		return
+	end 'staticFree'
+	if f.receiver != "" and (nt == ast.noType or f.isStatic) 'receiver'
+		checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "only an instance method takes a receiver parameter", errs: errs)
+		return
+	end 'receiver'
+	if nt != ast.noType and not f.isStatic and (f.name == equalsMethod or f.name == compareMethod) and f.params.count() == 1 and not conformanceRequires(p, ms: ms, from: c.modID, nt: nt, name: f.name) 'comparison'
+		// The operators pass both sides by value, so the method they call only reads them: a convention that lets it change
+		// the receiver or the operand is refused, as maxon refuses a write of either. A method that a conformance requires
+		// is held to the requirement's signature there instead.
+		let method = "{ast.typeName(ms.types, reads: p.types, t: nt)}.{f.name}"
+		if f.receiver != "" 'receiverWritten'
+			checkFail(c.modID, off: off, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesReceiver(method), errs: errs)
+			return
+		end 'receiverWritten'
+		if f.params.get(0).convention != "" 'operandWritten'
+			checkFail(c.modID, off: off, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesParameter(method, param: f.params.get(0).name), errs: errs)
+			return
+		end 'operandWritten'
+	end 'comparison'
+	var selfTy = ast.noType
+	if nt != ast.noType 'owned'
+		selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).ownerTy = selfTy
+	end 'owned'
+	let mark = errs.count()
+	declareGenerics(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	if nt != ast.noType and ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor 'enumDestructor'
+		let tName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
+		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{tName}' is an enum, whose values are plain numbers with nothing to end; remove 'destructs', or make '{tName}' a type or a union", errs: errs)
+		return
+	end 'enumDestructor'
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).selfConv = ast.parseConvention(f.receiver)
+	var specs = ast.ParamSpecList.create(0)
+	paramSpecs(c, p: p, ms: ms, params: f.params, selfTy: selfTy, specs: specs, errs: errs)
+	if not failedSince(errs, mark: mark) and nt == ast.noType and refusesUnnamedTypeParam(c, p: p, ms: ms, f: f, fid: fid, specs: specs, errs: errs) then return
+	var types = ast.TypeIDList.create(0)
+	for i in 0 upto specs.count() 'types'
+		types.push(specs.get(i).ty)
+	end 'types'
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).paramTypes = types
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).paramsKnown = true
+	if failedSince(errs, mark: mark) 'badParams'
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).params = specs
+		reportHiddenReturn(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
+		return
+	end 'badParams'
+	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
+	var err = ast.noType if failedSince(errs, mark: mark) else errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, specs: specs, requirement: false, errs: errs)
+	if f.testName != "" and f.throwsRef == 0 then err = testFailureType(p, ms: ms)
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).params = specs
+	if failedSince(errs, mark: mark) then return
+	let result = ast.parseResultConv(f.resultMode)
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).result = result
+	if defersReply(c, p: p, ms: ms, f: f, nt: nt, ret: ret) 'deferred'
+		// Its senders await what the header declares; the function itself answers through its Reply.
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).deferredTy = ret
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).deferredErrTy = err
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).retTy = p.builtins.voidTy
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).errTy = ast.noType
+	end 'deferred' else 'plain'
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).retTy = ret
+		let retBrand = brandOfTypeRef(p, ms: ms, tr: f.returnsRef, t: ret)
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).retBrand = retBrand
+		(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).errTy = err
+	end 'plain'
+	requireResultHoldsNoReply(c, p: p, ms: ms, f: f, nt: nt, ret: ret, errs: errs)
+	if f.isAnnotated then placePolicy(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
+	declared.push(fid)
+end 'declareFunctionSignature'
+
+// testFailureType is the library's TestFailure, which a test implicitly throws, as maxon's tests do (its module depends on the
+// library's testing module, resolve.noteTestingDependency), or none in a compile that has no library.
+function testFailureType(p ast.Project, ms ast.ModuleState) returns ast.TypeID
+	let testing = ast.libraryModuleNamed(p, name: ast.libraryTestingModule)
+	if not testing.isSome() then return ast.noType
+	let module = testing.unwrap()
+	var slot as Count
+	if not p.moduleAt(ast.modIndex(module)).names.find(ast.testFailureTypeName, slot: slot) then return ast.noType
+	let ordinal = p.moduleAt(ast.modIndex(module)).names.valueAt(slot)
+	return match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(module, ordinal: ordinal)) 'declared'
+		some(t) gives t
+		none gives ast.noType
+	end 'declared'
+end 'testFailureType'
+
+// refusesUnnamedTypeParam refuses, at its declaration, a type parameter of the function f that its signature does not name
+// at all, since no call can infer it: from an argument of a parameter that names it, or, as the library's functions that
+// build an instance do, from where the result goes when the return type names it. It gives whether it did.
+function refusesUnnamedTypeParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).generics)
+	for gi in 0 upto f.typeParams.count() 'params'
+		let param = try generics.get(gi) otherwise panic("a function's type parameter has no type")
+		var named = false
+		for si in 0 upto specs.count() 'specs'
+			let held = specs.get(si).ty
+			if ast.mentionsType(ms.types, reads: p.types, t: held, target: param) then named = true
+		end 'specs'
+		if not named then named = returnNames(c, p: p, ms: ms, f: f, param: param)
+		if not named 'unnamed'
+			let declared = f.typeParams.get(gi)
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: declared.id), code: diag.errCannotInfer, msg: diag.typeParameterNamedByNoParameter(declared.name, callee: f.name), errs: errs)
+			return true
+		end 'unnamed'
+	end 'params'
+	return false
+end 'refusesUnnamedTypeParam'
+
+// returnNames is whether the return type that f writes names the type parameter param. The type is read again where the
+// declaration goes on to read it, and its errors are that read's to report.
+function returnNames(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, param ast.TypeID) returns bool
+	if f.returnsRef == 0 then return false
+	var probe = diag.ErrorList.create(0)
+	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: ast.noType, errs: probe)
+	if ret == ast.noType then return true
+	return ast.mentionsType(ms.types, reads: p.types, t: ret, target: param)
+end 'returnNames'
+
+// conformanceRequires is whether an interface that the type nt implements, where the module from sees it, requires a
+// method of the name.
+function conformanceRequires(p ast.Project, ms ast.ModuleState, from diag.ModuleID, nt ast.TypeID, name String) returns bool
+	return requirementNamed(p, ms: ms, from: from, nt: nt, name: name).isSome()
+end 'conformanceRequires'
+
+// requirementNamed is the method of the name that an interface the type nt implements requires, written with the interface
+// that declares it ('Equatable.equals'), or none. Its own declaration and the extensions the module from sees say which
+// interfaces it implements.
+function requirementNamed(p ast.Project, ms ast.ModuleState, from diag.ModuleID, nt ast.TypeID, name String) returns Option with String
+	let conforms = ast.seenInterfaces(p, ms: ms, from: from, t: nt)
+	for i in 0 upto conforms.count() 'interfaces'
+		let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: conforms.get(i))
+		for j in 0 upto reqs.count() 'requirements'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(j).sig).name == name 'required'
+				let iface = ast.originOf(ms.types, reads: p.types, t: reqs.get(j).iface)
+				return Option.some("{ast.typeName(ms.types, reads: p.types, t: iface)}.{name}")
+			end 'required'
+		end 'requirements'
+	end 'interfaces'
+	return Option.none
+end 'requirementNamed'
+
+// addMethods declares the methods of a type, a union or an enum.
+function addMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, methods ast.FuncDeclList, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	for i in 0 upto methods.count() 'each'
+		addMethod(c, p: p, ms: ms, m: methods.get(i).clone(), nt: nt, declared: declared, errs: errs)
+	end 'each'
+end 'addMethods'
+
+function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: m.id)
+	if m.name == cloneMethod 'clone'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{cloneMethod}' is built in for every type; name the method something else", errs: errs)
+		return
+	end 'clone'
+	if ast.typeEntry(ms.types, reads: p.types, t: nt).findField(m.name).isSome() 'field'
+		// The method is still declared, as maxon's is, so a call of it reports nothing more, and the type is refused, as a
+		// refused field refuses it: a use of a member it lacks is a consequence.
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.fieldAndMethod(m.name, typeName: ast.typeEntry(ms.types, reads: p.types, t: nt).name), errs: errs)
+		(try (try ms.types.lists.get(ast.typeList(ms.types, t: nt)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("check: a type is not in its list")).refused = true
+	end 'field'
+	if ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(m.name).isSome() 'dup'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: ast.typeEntry(ms.types, reads: p.types, t: nt).name), errs: errs)
+		return
+	end 'dup'
+	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
+	(try ms.types.listAt(ast.typeList(ms.types, t: nt)).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("listAt: index out of range")).methods.push(ast.MethodRef.make(m.name.clone(), func: fid))
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor 'destructor'
+		(try (try ms.types.lists.get(ast.typeList(ms.types, t: nt)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("check: a type is not in its list")).dropFunc = fid
+	end 'destructor'
+	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
+end 'addMethod'
+
+// mainDecl is the declaration of the entry function that the module declares, or none where it declares no function of
+// that name.
+function mainDecl(p ast.Project, modIdx Count) returns Option with ast.FuncDecl
+	match consumes entryOrdinal(p, modIdx: modIdx) 'named'
+		some(ord) then return functionOf(p.moduleAt(modIdx).declAt(ord as Count).clone())
+		none then return Option.none
+	end 'named'
+end 'mainDecl'
+
+// entryOrdinal is where the module declares its entry function, or none where it declares no function of that name.
+function entryOrdinal(p ast.Project, modIdx Count) returns Option with ast.DeclOrdinal
+	let ord = try p.moduleAt(modIdx).names.get(p.entry.name) otherwise return Option.none
+	return onlyIfFunction(p, modIdx: modIdx, ord: ord)
+end 'entryOrdinal'
+
+function onlyIfFunction(p ast.Project, modIdx Count, ord ast.DeclOrdinal) returns Option with ast.DeclOrdinal
+	if functionOf(p.moduleAt(modIdx).declAt(ord as Count).clone()).isSome() then return Option.some(ord)
+	return Option.none
+end 'onlyIfFunction'
+
+// declaresEntry is whether the module declares the entry function.
+export function declaresEntry(p ast.Project, modIdx Count) returns bool
+	return entryOrdinal(p, modIdx: modIdx).isSome()
+end 'declaresEntry'
+
+function functionOf(consumes d ast.Decl) returns Option with ast.FuncDecl
+	return match consumes d 'k'
+		funcDecl(f) gives Option.some(f)
+		constDecl(_) gives Option.none
+		typeDecl(_) gives Option.none
+		enumDecl(_) gives Option.none
+		unionDecl(_) gives Option.none
+		aliasDecl(_) gives Option.none
+		interfaceDecl(_) gives Option.none
+		extensionDecl(_) gives Option.none
+	end 'k'
+end 'functionOf'
+
+// returnsExitCode is whether the function returns a typealias named ExitCode whose range lies within the built-in one's,
+// which every target's exit status holds, as in maxon.
+function returnsExitCode(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl) returns bool
+	if f.returnsRef == 0 then return false
+	match consumes ast.nodeDecl(p, ms: ms, node: f.returnsRef as Count) 'bound'
+		some(ref) then return isExitCodeAlias(p, ms: ms, ref: ref)
+		none then return false
+	end 'bound'
+end 'returnsExitCode'
+
+function isExitCodeAlias(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns bool
+	if not namesExitCode(ast.moduleDecl(p, ref: ref).clone()) then return false
+	let t = declaredTypeOrNone(p, ms: ms, ref: ref)
+	let builtin = p.builtins.exitCodeTy
+	return t == ast.noType or t == builtin or (ast.typeEntry(ms.types, reads: p.types, t: t).minVal.cmp(ast.typeEntry(ms.types, reads: p.types, t: builtin).minVal) >= 0 and ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.cmp(ast.typeEntry(ms.types, reads: p.types, t: builtin).maxVal) <= 0)
+end 'isExitCodeAlias'
+
+function namesExitCode(consumes d ast.Decl) returns bool
+	return match consumes d 'k'
+		aliasDecl(a) gives a.name == "ExitCode"
+		funcDecl(_) gives false
+		constDecl(_) gives false
+		typeDecl(_) gives false
+		enumDecl(_) gives false
+		unionDecl(_) gives false
+		interfaceDecl(_) gives false
+		extensionDecl(_) gives false
+	end 'k'
+end 'namesExitCode'
+
+// checkMain checks the entry function that the module declares, which takes no parameters, returns an ExitCode and throws
+// nothing, and gives its function. It gives none after it reported each way the function is not one.
+export function checkMain(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.FuncID
+	var f as ast.FuncDecl
+	match consumes mainDecl(p, modIdx: c.modIdx) 'found'
+		some(fd) then f = fd
+		none then panic("checkMain: module {c.modID} declares no {p.entry.name}")
+	end 'found'
+	if ms.tree().isAbandoned(f.id) 'abandoned'
+		// A syntax error refused the declaration, which its own error reported.
+		return ast.noFunc
+	end 'abandoned'
+	let mark = errs.count()
+	checkEntryShape(c, p: p, ms: ms, f: f, errs: errs)
+	if errs.count() != mark then return ast.noFunc
+	return mainFuncOf(c, p: p, ms: ms, f: f)
+end 'checkMain'
+
+// checkEntryShape reports each way the function f is not one a program may start in. In a project file, which a build runs
+// one exported function of, every exported function is held to it, and the message names the fix of a helper too.
+function checkEntryShape(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: f.id)
+	let drives = p.entry.drivesBuild and f.visibility != ""
+	if not returnsExitCode(c, p: p, ms: ms, f: f) 'result'
+		let msg = diag.targetWrongReturnType(f.name, word: f.visibility) if drives else diag.entryWrongReturnType(f.name)
+		checkFail(c.modID, off: off, code: diag.errMainWrongReturnType, msg: msg, errs: errs)
+	end 'result'
+	if f.params.count() > 0 'params'
+		let msg = diag.targetTakesParameters(f.name, word: f.visibility) if drives else diag.entryTakesParameters(f.name)
+		checkFail(c.modID, off: off, code: diag.errEntryTakesParameters, msg: msg, errs: errs)
+	end 'params'
+	if f.throwsRef != 0 'throws'
+		let msg = diag.targetCannotThrow(f.name, word: f.visibility) if drives else diag.entryCannotThrow(f.name)
+		checkFail(c.modID, off: off, code: diag.errMainCannotThrow, msg: msg, errs: errs)
+	end 'throws'
+end 'checkEntryShape'
+
+// checkProjectFileExports holds each exported function of the module of a project file but its entry to the shape of an entry,
+// since a build may run any of them: a target or task. A name that starts with reservedEntryPrefix is no target, and is not
+// held to it.
+export function checkProjectFileExports(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	for decl in p.moduleAt(c.modIdx).decls 'decls'
+		match consumes functionOf(decl.clone()) 'function'
+			some(f) then checkOfferedShape(c, p: p, ms: ms, f: f, errs: errs)
+			none then continue 'decls'
+		end 'function'
+	end 'decls'
+end 'checkProjectFileExports'
+
+function checkOfferedShape(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, mutates errs diag.ErrorList)
+	if f.visibility == "" or f.name == p.entry.name or f.name.startsWith(reservedEntryPrefix) or ms.tree().isAbandoned(f.id) then return
+	checkEntryShape(c, p: p, ms: ms, f: f, errs: errs)
+end 'checkOfferedShape'
+
+// A function of a project file whose name starts so is never offered as a target, as maxon's roster leaves it out.
+let reservedEntryPrefix = "__"
+
+// entryOrder is where the module's entry function stands in the order of the program's files, which is the byte order of their
+// paths with a slash for each separator: the later of two entry functions is the duplicate.
+export function entryOrder(p ast.Project, modIdx Count) returns String
+	let ord = match consumes entryOrdinal(p, modIdx: modIdx) 'found'
+		some(o) gives o
+		none panic("entryOrder: module {modIdx} declares no {p.entry.name}")
+	end 'found'
+	let at = p.moduleAt(modIdx).declAt(ord as Count).offset(p.moduleAt(modIdx).tree)
+	let path = p.moduleAt(modIdx).fileAt(ast.findFileIndex(p.moduleAt(modIdx).files, offset: at)).path.clone()
+	var key = ByteArray.create(0)
+	for i in 0 upto path.byteLength() 'bytes'
+		var c = path.byteAt(i)
+		if c == backslashByte then c = slashByte
+		key.push(c)
+	end 'bytes'
+	return String.from(key)
+end 'entryOrder'
+
+let backslashByte = 92 as Byte
+
+let slashByte = 47 as Byte
+
+// reportSecondEntry reports the entry function of a module when an earlier module of the program declares one: the program has
+// one entry, whatever directory declares it.
+export function reportSecondEntry(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	let ord = match consumes entryOrdinal(p, modIdx: c.modIdx) 'found'
+		some(o) gives o
+		none panic("reportSecondEntry: module {c.modID} declares no {p.entry.name}")
+	end 'found'
+	let off = p.moduleAt(c.modIdx).declAt(ord as Count).offset(ms.tree())
+	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateDefinition(p.entry.name, keyword: "function"), errs: errs)
+end 'reportSecondEntry'
+
+// reportNoEntry reports a program in which no module declares the entry function.
+export function reportNoEntry(name String, mutates errs diag.ErrorList)
+	diag.pushUnplacedError(errs, code: diag.errNoMainFunction, message: diag.noEntryFunction(name))
+end 'reportNoEntry'
+
+function mainFuncOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl) returns ast.FuncID
+	match ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'fn'
+		some(fid) then return fid
+		none then break
+	end 'fn'
+	panic("the entry function of module {c.modID} was not declared")
+end 'mainFuncOf'
+
+// declarePolicy records the policy of the message fid of the type nt, or refuses it: the type the annotation names, or the
+// type of the field of nt it names.
+function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: f.id)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+	var policy = ast.noType
+	var field = ast.noPolicyField
+	var at = off
+	let serviceName = ast.typeName(ms.types, reads: p.types, t: nt)
+	let messages = ast.messageUnionOf(p, ms: ms, nt: nt)
+	if messages == ast.noType or not ast.hasMessageCase(ms.types, reads: p.types, u: messages, kind: name) 'outsideBody'
+		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'@policy' names the policy of a message kind of '{serviceName}', a case of '{serviceName}.Message', which the body of '{serviceName}' declares: put '{name}' and its '@policy' in the body of '{serviceName}'", errs: errs)
+		return
+	end 'outsideBody'
+	if f.policyOfSelf 'field'
+		let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(f.policyField)
+		if not found.isSome() 'missing'
+			let typeName = ast.typeName(ms.types, reads: p.types, t: nt)
+			checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "'{typeName}' has no field '{f.policyField}' to hold the policy of '{name}': declare one whose type implements 'OverloadPolicy', and set it in the factory", errs: errs)
+			return
+		end 'missing'
+		let i = found.unwrap()
+		policy = ast.typeEntry(ms.types, reads: p.types, t: nt).fieldAt(i).ty
+		field = try i + 1 otherwise panic("check: more fields than a word")
+	end 'field' else 'type'
+		at = offsetOf(c, p: p, ms: ms, node: f.policy)
+		policy = policyTypeOf(c, p: p, ms: ms, tr: f.policy, messages: messages, errs: errs)
+	end 'type'
+	if policy == ast.noType then return
+	let policyName = ast.typeName(ms.types, reads: p.types, t: policy)
+	if not ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, name: ast.overloadPolicyName) 'notPolicy'
+		checkFail(c.modID, off: at, code: diag.errPolicyNotAPolicy, msg: "'{policyName}' is no overload policy: name one of Keep, Refuse, DropNewest, DropOldest, Latest and PerClientFair, or a type that implements 'OverloadPolicy with {serviceName}.Message'", errs: errs)
+		return
+	end 'notPolicy'
+	let read = ast.policyMessage(p, tt: ms.types, reads: p.types, t: policy)
+	if read != messages 'otherMessages'
+		let readName = ast.typeName(ms.types, reads: p.types, t: read)
+		checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{policyName}' reads the messages '{readName}', and '{name}' is a message of '{serviceName}', whose policy is lent its own: implement the policy 'with {serviceName}.Message', or name a library policy bare, as '@policy DropOldest', which reads the messages of the type that names it", errs: errs)
+		return
+	end 'otherMessages'
+	if ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.keepPolicyName) then return
+	let linear = linearParam(c, p: p, ms: ms, f: fid)
+	if linear.isSome() 'linear'
+		checkFail(c.modID, off: at, code: diag.errLinearKindPolicy, msg: "'{policyName}' may throw away a message of '{name}' while '{serviceName}' is behind, and its parameter {linearText(p, ms: ms, param: linear.unwrap())} cannot be dropped, so a message thrown away would never end it: name '@policy Keep', the one policy that hands every message to its handler, or none", errs: errs)
+		return
+	end 'linear'
+	let coalescing = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, name: ast.coalescingPolicyName)
+	let shedding = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, name: ast.sheddingPolicyName)
+	if ast.hasReply(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid), voidTy: p.builtins.voidTy) 'reply'
+		if coalescing or ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.dropNewestPolicyName) 'unanswered'
+			checkFail(c.modID, off: at, code: diag.errPolicyWithReply, msg: "'{name}' has a reply, which its sender waits for, and '{policyName}' would throw the message away or replace it unanswered: name 'Refuse', whose sender is answered 'busy' at once, a shedding policy such as 'DropOldest', whose sender's await is answered 'busy', or 'Keep', or remove the reply", errs: errs)
+			return
+		end 'unanswered'
+	end 'reply'
+	if coalescing and shedding 'both'
+		checkFail(c.modID, off: at, code: diag.errPolicyCoalescesAndSheds, msg: "'{policyName}' is both a CoalescingPolicy and a SheddingPolicy: a message of a coalescing kind waits in its kind's pending word, which the next send of the kind replaces, so a view could not lend it to shed; implement one of the two", errs: errs)
+		return
+	end 'both'
+	if shedding and field == ast.noPolicyField and ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: policy).effectiveOrigin()).fields.count() > 0 'state'
+		checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{policyName}' has state, which its shed changes, so a field of the service holds it: declare 'var name as {policyName}', set it in the factory, and write '@policy self.name'", errs: errs)
+		return
+	end 'state'
+	var slot = ast.noPendingSlot
+	if coalescing 'pending'
+		slot = try ast.pendingWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: nt) + 1 otherwise panic("check: more pending words than a word")
+	end 'pending'
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).policy = policy
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).pendingSlot = slot
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).policyField = field
+	if shedding then numberShedPolicy(p, ms: ms, fid: fid, nt: nt, policy: policy, field: field)
+end 'declarePolicy'
+
+// policyTypeOf is the policy type that '@policy T' names: a generic policy written bare, as the library's are, is the
+// instance at the message union of the type whose message names it, which it reads.
+function policyTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, messages ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let bare = ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) == 0 and not ast.typeRefIsTuple(ms.tree(), id: tr)
+	let origin = namedOrigin(p, ms: ms, tr: tr)
+	if bare and origin != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() == 1 'generic'
+		var args = ast.TypeIDList.create(0)
+		args.push(messages)
+		return ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
+	end 'generic'
+	return resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, errs: errs)
+end 'policyTypeOf'
+
+// namedOrigin is the type of the declaration that the type reference tr names, or noType where it names none.
+function namedOrigin(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns ast.TypeID
+	return match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'named'
+		some(ref) gives match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
+			some(t) gives t
+			none gives ast.noType
+		end 'declared'
+		none gives ast.noType
+	end 'named'
+end 'namedOrigin'
+
+// numberShedPolicy gives the message fid its shedding policy's number among its type's, from 1 in source order, which a
+// kind before it that names the same policy (the same field, or the same type) already has.
+function numberShedPolicy(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, nt ast.TypeID, policy ast.TypeID, field Count)
+	var number = ast.noShedPolicy
+	var most = ast.noShedPolicy
+	for m in ast.typeEntry(ms.types, reads: p.types, t: nt).methods 'methods'
+		let other = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).clone()
+		if other.shedPolicy == ast.noShedPolicy then continue 'methods'
+		if other.shedPolicy > most then most = other.shedPolicy
+		if other.policyField == field and (field != ast.noPolicyField or other.policy == policy) 'same'
+			number = other.shedPolicy
+		end 'same'
+	end 'methods'
+	if number == ast.noShedPolicy 'first'
+		number = try most + 1 otherwise panic("check: more shedding policies than a word")
+	end 'first'
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).shedPolicy = number
+end 'numberShedPolicy'
+
+// PendingSendError is the error of the send of a message that a type reference named, `Sink.take.sendError`, before the module's
+// headers were all declared, when no one knows yet whether the message's kind takes a value that cannot be dropped: its type is
+// made empty where it is named, so that the header resolves, and declareSendErrors gives it its case, or refuses the name.
+export type PendingSendError
+	var ty as ast.TypeID
+	var nt as ast.TypeID
+	var message as String
+	var off as diag.U32
+
+	static function make(ty ast.TypeID, nt ast.TypeID, consumes message String, off diag.U32) returns Self
+		return Self{ty: ty, nt: nt, message: message, off: off}
+	end 'make'
+end 'PendingSendError'
+
+export typealias PendingSendErrorList = Array with PendingSendError
+
+// serviceTypeOfDecl is the type of the declaration at index of the module when it is a service that takes no type parameters,
+// whose messages are the kinds the compiler makes errors for, and noType for any other declaration.
+function serviceTypeOfDecl(c Checker, p ast.Project, ms ast.ModuleState, index Count) returns ast.TypeID
+	let ref = ast.DeclRef.make(c.modID, ordinal: try index as ast.DeclOrdinal otherwise panic("too many declarations"))
+	let nt = match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
+		some(t) gives t
+		none gives ast.noType
+	end 'declared'
+	if nt == ast.noType or ast.typeKind(ms.types, reads: p.types, t: nt) != ast.TypeKind.record or ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 'notService'
+		return ast.noType
+	end 'notService'
+	return nt
+end 'serviceTypeOfDecl'
+
+// declareSendErrors makes the errors of the sends of the module's messages whose kind takes a value that cannot be dropped, which
+// give the arguments back (README, "Services"), once every header of the module is declared, since the kind of a message is
+// known to take such a value only then. A header names such an error as `Sink.take.sendError`, a type that exists from where it
+// is named (sendErrorNamed); the one that no message of the module makes is refused here. It is made with the module's other
+// declarations, so that a sender in another module reads it with the message.
+function declareSendErrors(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	var made = true
+	while made 'passes'
+		made = false
+		for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+			let nt = serviceTypeOfDecl(c, p: p, ms: ms, index: i)
+			if nt == ast.noType then continue 'decls'
+			for m in ast.typeEntry(ms.types, reads: p.types, t: nt).methods.clone() 'methods'
+				if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).sendErrTy == ast.noType and isMessage(p, ms: ms, method: m.func) and linearParam(c, p: p, ms: ms, f: m.func).isSome() 'gives'
+					declareSendError(c, p: p, ms: ms, nt: nt, fid: m.func)
+					made = true
+				end 'gives'
+			end 'methods'
+		end 'decls'
+		// A kind may take the error of another kind that the module names, which an earlier kind of the pass did not yet hold.
+		made = made and c.pendingSendErrors.count() > 0
+	end 'passes'
+	c.sendErrorsMade = true
+	for pending in exchange(c.pendingSendErrors, value: PendingSendErrorList.create(0)) 'pending'
+		if ast.typeEntry(ms.types, reads: p.types, t: pending.ty).cases.count() == 0 'unmade'
+			checkFail(c.modID, off: pending.off, code: diag.errUnknownType, msg: unknownSendError(p, ms: ms, nt: pending.nt, message: pending.message), errs: errs)
+		end 'unmade'
+	end 'pending'
+end 'declareSendErrors'
+
+// declareMessageErrors makes, once the module's policies are declared, the errors of the awaits of the messages of its types
+// whose reply may fail at its sender's await with more than its handler throws (README, "Stops"): the handler's cases, then busy
+// where the message's policy sheds it, then serviceStopped where its type implements StopsNow, so the cases a sender matched
+// before keep their words. A case of the handler's of either name is the one the stop or the shed gives. A sender in another
+// module reads them with the message, and a message with neither failure keeps the handler's error.
+function declareMessageErrors(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let nt = serviceTypeOfDecl(c, p: p, ms: ms, index: i)
+		if nt == ast.noType then continue 'decls'
+		let stops = ast.stopsNow(p, tt: ms.types, reads: p.types, nt: nt)
+		for m in ast.typeEntry(ms.types, reads: p.types, t: nt).methods.clone() 'methods'
+			let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).clone()
+			let busy = f.shedPolicy != ast.noShedPolicy
+			if f.isStatic or ast.visibilityOf(f.visibility) == ast.Visibility.unexported or not ast.hasReply(f, voidTy: p.builtins.voidTy) or not (busy or stops) 'plain'
+				continue 'methods'
+			end 'plain'
+			declareAwaitError(c, p: p, ms: ms, nt: nt, fid: m.func, busy: busy, stops: stops, errs: errs)
+		end 'methods'
+	end 'decls'
+end 'declareMessageErrors'
+
+// sendErrorNamed is the error of the send of the message that the type `Owner.message.sendError` names, which the module's
+// headers, signatures and bodies may name where the message's kind gives its arguments back (README, "Services"): the one the
+// service's module made, or, for a service of this module whose messages are not all declared yet, a type made empty here for
+// declareSendErrors to give its case. A name that no error answers to is refused, with the reason.
+function sendErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, off diag.U32, mutates errs diag.ErrorList) returns ast.TypeID
+	var nt = ast.noType
+	if ast.declKindOf(p, ref: ref.owner) == ast.DeclKind.typeDecl 'type'
+		match consumes ast.declType(p, ms: ms, ref: ref.owner) 'declared'
+			some(t) then nt = t
+			none then break
+		end 'declared'
+	end 'type'
+	let owner = ast.declName(p, ref: ref.owner)
+	if nt == ast.noType or not ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'notService'
+		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "Unknown type '{owner}.{ref.member}.{ast.sendErrorSuffix}': '{owner}' is no service, so it has no messages", errs: errs)
+		return ast.noType
+	end 'notService'
+	if ref.owner.module != c.modID and not c.typing.declared 'unmade'
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: a typealias names '{owner}.{ref.member}.{ast.sendErrorSuffix}', which the module that declares '{owner}' makes after the module's typealiases: name it where it is used, in a signature or a body", errs: errs)
+		return ast.noType
+	end 'unmade'
+	let made = madeSendError(p, ms: ms, nt: nt, message: ref.member)
+	if made != ast.noType then return made
+	if ref.owner.module == c.modID and not c.sendErrorsMade 'early'
+		return pendingSendError(c, p: p, ms: ms, nt: nt, message: ref.member, off: off)
+	end 'early'
+	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: unknownSendError(p, ms: ms, nt: nt, message: ref.member), errs: errs)
+	return ast.noType
+end 'sendErrorNamed'
+
+// namesSendError is whether the type reference tr is written `Owner.message.sendError`.
+function namesSendError(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns bool
+	for ref in ast.resolutionOf(p, ms: ms).sendErrorRefs 'refs'
+		if ref.node == tr then return true
+	end 'refs'
+	return false
+end 'namesSendError'
+
+// sendErrorTypeOf is the error of a send that the type reference tr names, `Owner.message.sendError`, when it is one.
+function sendErrorTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	for ref in ast.resolutionOf(p, ms: ms).sendErrorRefs.clone() 'refs'
+		if ref.node == tr 'named'
+			return Option.some(sendErrorNamed(c, p: p, ms: ms, ref: ref, off: ms.tree().startOf(tr), errs: errs))
+		end 'named'
+	end 'refs'
+	return Option.none
+end 'sendErrorTypeOf'
+
+// madeSendError is the error that the message of the service nt has made for its send, or noType where it has made none.
+function madeSendError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns ast.TypeID
+	let fid = methodNamed(p, ms: ms, t: nt, name: message)
+	if fid == ast.noFunc then return ast.noType
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).sendErrTy
+end 'madeSendError'
+
+// unknownSendError says why the message of the service nt has no error of its send to name: it is no message, or its kind takes
+// nothing that cannot be dropped, so its send fails with the built-in SendError.
+function unknownSendError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns String
+	let owner = ast.typeName(ms.types, reads: p.types, t: nt)
+	let named = "{owner}.{message}.{ast.sendErrorSuffix}"
+	let fid = methodNamed(p, ms: ms, t: nt, name: message)
+	if fid == ast.noFunc then return "Unknown type '{named}': '{owner}' declares no message '{message}'"
+	if not isMessage(p, ms: ms, method: fid) 'notMessage'
+		return "Unknown type '{named}': '{owner}.{message}' is no message, which is an 'export' instance function of a service"
+	end 'notMessage'
+	return "Unknown type '{named}': the kind '{owner}.{message}' takes no value that cannot be dropped, so its send fails with 'SendError', which gives its arguments no way back; the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'): write 'throws SendError'"
+end 'unknownSendError'
+
+// pendingSendError is the type of the error of the send of the message of the service nt, made empty at the first reference
+// to it, which declareSendErrors completes.
+function pendingSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String, off diag.U32) returns ast.TypeID
+	match consumes findPendingSendError(c, nt: nt, message: message) 'named'
+		some(t) then return t
+		none then break
+	end 'named'
+	let made = allocSendError(c, p: p, ms: ms, nt: nt, message: message)
+	c.pendingSendErrors.push(PendingSendError.make(made, nt: nt, message: message.clone(), off: off))
+	return made
+end 'pendingSendError'
+
+function findPendingSendError(c Checker, nt ast.TypeID, message String) returns Option with ast.TypeID
+	for pending in c.pendingSendErrors 'pending'
+		if pending.nt == nt and pending.message == message then return Option.some(pending.ty)
+	end 'pending'
+	return Option.none
+end 'findPendingSendError'
+
+// allocSendError makes the type of the error of the send of the message of the service nt, a union named as maxon names a
+// message's, `Sink.take.sendError`, which conforms to Error and has no case yet. It is of the declare stage's segment wherever
+// it is made, as the declarations' types are, since the declare stage completes it.
+function allocSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String) returns ast.TypeID
+	var e = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "{ast.typeName(ms.types, reads: p.types, t: nt)}.{message}.{ast.sendErrorSuffix}")
+	e.conforms.push(p.builtins.errorTy)
+	// Its code is named in the module of its service, as the error of the message the service declares.
+	e.hasDecl = true
+	e.decl = ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()
+	return ast.allocShell(ms.types, module: c.modID, e: e, completer: ast.Phase.declare)
+end 'allocSendError'
+
+// declareSendError makes the error of the send of the message fid, a kind that takes a value that cannot be dropped: a union
+// whose case serviceStopped holds the arguments the send was given, moved there where the send fails, so that its sender, which
+// owns the error, ends them. A name that a header gave it before is the type that gets the case, and what the module learnt of
+// which types can be dropped, which may have taken that type for one that can, is forgotten.
+function declareSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, fid ast.FuncID)
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).clone()
+	var made = ast.noType
+	match consumes findPendingSendError(c, nt: nt, message: f.name) 'named'
+		some(t) then made = t
+		none then made = allocSendError(c, p: p, ms: ms, nt: nt, message: f.name)
+	end 'named'
+	var payload = ast.CaseFieldList.create(0)
+	for param in f.params 'params'
+		payload.push(ast.CaseFieldInfo.make(param.name.clone(), ty: param.ty))
+	end 'params'
+	(try ms.types.listAt(ast.typeList(ms.types, t: made)).get(ast.typeIndex(ms.types, t: made)) otherwise panic("listAt: index out of range")).cases.push(ast.CaseInfo.make(ast.serviceStoppedCaseName.clone(), payload: payload, hasRaw: false, rawValue: ast.I128.zero()))
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).sendErrTy = made
+	c.capKnown = LackMap.new()
+end 'declareSendError'
+
+// declareAwaitError makes the error of the await of the message fid's reply, which its handler's error, an enum, begins.
+function declareAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, fid ast.FuncID, busy bool, stops bool, mutates errs diag.ErrorList)
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).clone()
+	let serviceName = ast.typeName(ms.types, reads: p.types, t: nt)
+	var e = ast.TypeEntry.make(ast.TypeKind.enumTy, name: "{serviceName}.{f.name}.Error")
+	let thrown = ast.replyErrorOf(f)
+	if thrown != ast.noType 'throws'
+		if ast.typeKind(ms.types, reads: p.types, t: thrown) != ast.TypeKind.enumTy 'union'
+			let why = "its policy sheds it" if busy else "'{serviceName}' implements StopsNow"
+			checkFail(c.modID, off: ms.tree().startOf(f.nodeID), code: diag.errUnsupportedFeature, msg: "the reply of '{f.name}' may fail at its sender's await with more than it throws, since {why}, and the await's error is the handler's enum with those cases added, which a union cannot take: make the error the handler throws an enum", errs: errs)
+			return
+		end 'union'
+		let own = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: thrown)).cases.clone()
+		for i in 0 upto own.count() 'cases'
+			e.cases.push(ast.CaseInfo.make(own.get(i).name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
+		end 'cases'
+	end 'throws'
+	if busy and not e.findCase(ast.busyCaseName).isSome() 'busy'
+		e.cases.push(ast.CaseInfo.make(ast.busyCaseName.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
+	end 'busy'
+	if stops and not e.findCase(ast.serviceStoppedCaseName).isSome() 'stopped'
+		e.cases.push(ast.CaseInfo.make(ast.serviceStoppedCaseName.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.zero()))
+	end 'stopped'
+	e.conforms.push(p.builtins.errorTy)
+	// Its code is named in the module of its service, as the error of the message the service declares.
+	e.hasDecl = true
+	e.decl = ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()
+	let made = ast.allocType(ms.types, module: c.modID, e: e)
+	(try (try ms.funcs.lists.get(ast.funcList(ms.funcs, f: fid)) otherwise panic("check: a function's list is not in its slot")).get(ast.funcIndex(ms.funcs, f: fid)) otherwise panic("check: a function is not in its list")).awaitErrTy = made
+end 'declareAwaitError'
+
+// reportHiddenReturn reports, after a parameter of a signature was refused, the return type where it names a declaration
+// that is hidden from this module (keepHidden).
+function reportHiddenReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList)
+	if returnsRef == 0 then return
+	var rest = diag.ErrorList.create(0)
+	_ = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, errs: rest)
+	keepHidden(p, rest: rest, errs: errs)
+end 'reportHiddenReturn'

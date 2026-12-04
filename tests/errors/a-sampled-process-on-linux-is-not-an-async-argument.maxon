@@ -1,0 +1,19 @@
+// unsupported-targets: x64-windows, arm64-macos
+// On Linux a sampled process holds the sampler's table of seized threads, which ptrace answers only on the OS thread that
+// seized them and whose close unpins the green thread that opened the process, so it is bound to that green thread and an
+// async call, whose coroutine is a green thread of its own, does not take it (E3217). Off Linux it may
+// (tests/check/a-sampled-process-off-linux-is-an-async-argument.maxon). maxon ends in a fatal error at the unpin.
+function count(mutates sampled SampledProcess) returns Count
+	return sampled.threads().count()
+end 'count'
+
+function main() returns ExitCode
+	var sampled = try SampledProcess.open(Process.id()) otherwise return 1
+	let work = async count(sampled)
+	let threads = await work
+	sampled.close()
+	print("{threads > 0}\n")
+	return 0
+end 'main'
+
+// expect-error: E3217 at 12:13

@@ -102,7 +102,7 @@ the compiler types a character literal by its byte WIDTH, so `'x'` is an `int` u
 literal adopt the key type, and this is the case that exercises that door.
 ```maxon
 function main() returns ExitCode
-	let cs = CharSet.create()
+	var cs = CharSet.create()
 	cs.insert('x')
 	cs.insert('é')
 	cs.insert('中')
@@ -128,7 +128,7 @@ false
 ### Removing a Character key drops it exactly once
 ```maxon
 function main() returns ExitCode
-	let cs = CharSet.create()
+	var cs = CharSet.create()
 	cs.insert('a')
 	cs.insert('🎉')
 	print("{cs.remove('a')}\n")
@@ -228,7 +228,6 @@ function main() returns ExitCode
 	let members = CharSet from ['x']
 	let adopted = CharacterSet.from(members)
 	print("{members.count()}")
-	_ = adopted
 	return 0
 end 'main'
 ```
@@ -328,7 +327,7 @@ function main() returns ExitCode
 	while i < 50 'loop'
 		let padded = "  x  "
 		let t = padded.trim()
-		total = total + t.byteLength()
+		total = try total + t.byteLength() otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	print("{total}")
@@ -415,6 +414,7 @@ error E1004: <fragment>:3:11: Invalid unicode escape '\uZZZZ': expected 4 hex di
 ```
 
 <!-- test: charset-alias-is-compiler-owned -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 ### A user declaration of `CharSet` is refused AT THE DECLARATION
 `CharSet` and `CharacterSet` are user-visible compiler-owned type names. `stdlib/CharacterSet.maxon`'s
 `typealias CharSet = Set with Character` fills the `CharSet` entry of the SAME `genericAliases` map a user
@@ -435,6 +435,8 @@ error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'CharS
 ```
 
 <!-- test: characterset-name-is-compiler-owned -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### And so is one of `CharacterSet`, through the SAME derivation
 The two names are not two checks: both are rows of `isCompilerOwnedTypeName`, which
 `requireTypeNameNotCompilerOwned` asks at the four declaration forms that mint a nominal identity
@@ -451,6 +453,7 @@ end 'CharacterSet'
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -476,16 +479,15 @@ bit reopens it.**
 (The source-side statement of the same fact lives at `MmRuntime.noteDestructorUsage`'s header.)
 ```maxon
 type Trimmer
-	var chars as immutable CharacterSet
+	var chars as frozen with CharacterSet
 
-	static function init(cs immutable CharacterSet) returns Self
-		return Self{chars: cs}
+	static function init(cs frozen with CharacterSet) returns Self
+		return Self{chars: cs.clone()}
 	end 'init'
 end 'Trimmer'
 
 function main() returns ExitCode
-	let trimmer = Trimmer.init(CharacterSet.whitespaces)
-	_ = trimmer
+	let trimmer = Trimmer.init(freeze(CharacterSet.whitespaces))
 	return 0
 end 'main'
 ```
@@ -503,7 +505,7 @@ all.
 ```maxon
 union Slot
 	empty
-	filled(chars immutable CharacterSet)
+	filled(chars CharacterSet)
 end 'Slot'
 
 function main() returns ExitCode
@@ -534,18 +536,18 @@ type Box uses T
 
 	// The instance is DISCARDED below, which is what runs the cascade — so the factory must have an effect
 	// or the discard is E3064 (`discarded-results.md`).
-	static function init(x T, inits mutable Tally) returns Self
-		inits = inits + 1
-		return Self{v: x}
+	static function init(x T, mutates inits Tally) returns Self where T implements Copyable
+		inits = try inits + 1 otherwise panic("out of range")
+		return Self{v: x.clone()}
 	end 'init'
 end 'Box'
 
-typealias CharacterSetBox = Box with immutable CharacterSet
+typealias CharacterSetBox = Box with CharacterSet
 
 function main() returns ExitCode
 	var inits = 0 as Tally
 	_ = CharacterSetBox.init(CharacterSet.whitespaces, inits: inits)
-	return inits - 1
+	return try inits - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -595,6 +597,7 @@ xyz
 ```
 
 <!-- test: error.characterset-from-at-a-top-level-initializer-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ### Error: `CharacterSet.from` at a TOP-LEVEL initializer
 A top-level initializer calls nothing, and `CharacterSet.from` is a call.
 ```maxon

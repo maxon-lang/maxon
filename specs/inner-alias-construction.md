@@ -31,13 +31,14 @@ about genericity.
 <!-- test: nongeneric-inner-array-alias -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Plain
 	typealias Nums = Array with ExitCode
 
 	static function make() returns Count
-		let n = Nums{}
+		var n = Nums{}
 		n.resize(4)
 		return n.count()
 	end 'make'
@@ -62,19 +63,20 @@ with Element` inside `type Holder uses Element`, constructed by `Holder`'s own `
 OPAQUE-element array `ElementArray.create(0)` builds, so it resizes and counts exactly as that one does.
 
 <!-- test: generic-inner-array-alias -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Holder uses Element
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	static function create() returns Self
 		let n = ElementArray{}
 		n.resize(5)
-		return Self{ items: n }
+		return Self{items: n}
 	end 'create'
 
 	function count() returns Count
@@ -106,15 +108,15 @@ UNOWNED record would leak the String (exit 101); one that produced two owners wo
 <!-- test: managed-element-inner-array-alias -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Bag
 	typealias Names = Array with String
-
 	export var names as Names
 
 	static function create() returns Self
-		let n = Names{}
+		var n = Names{}
 		n.push("a string long enough to force a heap allocation")
 		return Self{names: n}
 	end 'create'
@@ -150,8 +152,10 @@ names a cure owes a case that takes it"*. So the surface is one spelling over, t
 the author to write.
 
 <!-- test: error.inner-set-alias-literal-keeps-e3076 -->
+<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Plain
@@ -186,13 +190,14 @@ type `unknown` instead of a set.
 <!-- test: inner-set-alias-create -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Plain
 	typealias Nums = Set with ExitCode
 
 	static function make() returns Count
-		let s = Nums.create()
+		var s = Nums.create()
 		s.insert(3)
 		s.insert(3)
 		return s.count()
@@ -219,11 +224,11 @@ constructs itself with `Self{}`, whose every field is defaulted.
 <!-- test: self-literal-beside-an-inner-alias -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Holder
 	typealias Nums = Array with ExitCode
-
 	export var seed = 0 as Seed
 
 	static function create() returns Self
@@ -231,7 +236,7 @@ type Holder
 	end 'create'
 
 	function count() returns Count
-		let n = Nums{}
+		var n = Nums{}
 		n.resize(self.seed)
 		return n.count()
 	end 'count'
@@ -245,6 +250,7 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Seed = int(0 to u64.max) implements ElementIndex
 ```
 ```exitcode
@@ -263,7 +269,6 @@ typealias ExitCode = int(0 to 125)
 
 type Holder
 	typealias Holder = Array with ExitCode
-
 	export var seed as ExitCode
 
 	static function create() returns Holder
@@ -289,8 +294,10 @@ end 'main'
 A top-level `typealias` is declared in no body, so no body is its own — E3076 stands.
 
 <!-- test: top-level-alias-is-still-restricted -->
+<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Nums = Array with ExitCode
 
 function main() returns ExitCode
@@ -313,8 +320,10 @@ The widening is about the body that DECLARES the alias. `Other` did not declare 
 construct it.
 
 <!-- test: another-types-inner-alias-is-restricted -->
+<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Owner
@@ -351,8 +360,10 @@ error E3076: <fragment>:16:16: type 'Nums' can only be constructed from within i
 The same rule from outside every type body.
 
 <!-- test: free-function-inner-alias-is-restricted -->
+<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Owner
@@ -386,14 +397,15 @@ here `IntPair.create(…)` — is real. The widening does not reach it: only the
 outside the declaring type may mint.
 
 <!-- test: user-generic-inner-alias-keeps-e3076 -->
+<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
 type Pair uses T
 	export var a as T
 
-	static function create(a T) returns Self
-		return Self{a: a}
+	static function create(a T) returns Self where T implements Copyable
+		return Self{a: a.clone()}
 	end 'create'
 end 'Pair'
 
@@ -430,8 +442,8 @@ typealias ExitCode = int(0 to 125)
 type Pair uses T
 	export var a as T
 
-	static function create(a T) returns Self
-		return Self{a: a}
+	static function create(a T) returns Self where T implements Copyable
+		return Self{a: a.clone()}
 	end 'create'
 end 'Pair'
 
@@ -465,25 +477,24 @@ typealias ExitCode = int(0 to 125)
 type Holder uses Held
 	let value as Held
 
-	static function create(value Held) returns Self
-		return Self{value: value}
+	static function create(value Held) returns Self where Held implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 
-	function get() returns Held
-		return value
+	function get() returns Held where Held implements Copyable
+		return value.clone()
 	end 'get'
 end 'Holder'
 
 type Wrap uses Item
 	export typealias ItemHolder = Holder with Item
-
 	var seed as Item
 
-	static function create(seed Item) returns Self
-		return Self{seed: seed}
+	static function create(seed Item) returns Self where Item implements Copyable
+		return Self{seed: seed.clone()}
 	end 'create'
 
-	function boxed() returns ItemHolder
+	function boxed() returns ItemHolder where Item implements Copyable
 		return ItemHolder.create(seed)
 	end 'boxed'
 end 'Wrap'
@@ -518,12 +529,12 @@ typealias ExitCode = int(0 to 125)
 type Wrapped uses T
 	let value as T
 
-	static function create(value T) returns Self
-		return Self{value: value}
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 
-	function get() returns T
-		return value
+	function get() returns T where T implements Copyable
+		return value.clone()
 	end 'get'
 end 'Wrapped'
 
@@ -534,7 +545,7 @@ end 'Tagged'
 export extension Tagged
 	export typealias WrappedTag = Wrapped with Tag
 
-	function wrapped() returns WrappedTag
+	function wrapped() returns WrappedTag where Tag implements Copyable
 		return WrappedTag.create(self.tag())
 	end 'wrapped'
 end 'Tagged'
@@ -569,12 +580,13 @@ splits to the prefix `Plain.IntPair` — a real `genericAliases` key — whose b
 alias `Pair.Idx` is found. The program answers **4**.
 
 <!-- test: user-generic-inner-alias-create-carries-per-instance-identity -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
 type Pair uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 100)
-
 	export var a as T
 
 	static function create(a T) returns Self
@@ -613,25 +625,33 @@ end 'main'
 <!-- test: a-static-factory-result-is-checked-as-its-own-type -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var t as T
-	static function create(t T) returns Self
-		return Self{t: t}
+
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
-	function wrapAgain(u T) returns Self
-		return Self{t: u}
+
+	function wrapAgain(u T) returns Self where T implements Copyable
+		return Self{t: u.clone()}
 	end 'wrapAgain'
 end 'Box'
+
 type Pair uses A, B
 	export typealias BoxB = Box with B
 	var a as A
 	var b as B
+
 	static function boxOf(n Integer) returns IntBox
 		return IntBox.create(n)
 	end 'boxOf'
 end 'Pair'
+
 typealias IntBox = Box with Integer
+
 typealias P = Pair with (String, String)
+
 function main() returns ExitCode
 	let box = P.boxOf(4)
 	print("{box.wrapAgain(5).t}\n")
@@ -666,8 +686,8 @@ typealias ExitCode = int(0 to 125)
 type Pair uses T
 	export var a as T
 
-	static function create(a T) returns Self
-		return Self{a: a}
+	static function create(a T) returns Self where T implements Copyable
+		return Self{a: a.clone()}
 	end 'create'
 end 'Pair'
 
@@ -710,14 +730,13 @@ typealias ExitCode = int(0 to 125)
 type Pair uses T
 	export var a as T
 
-	static function create(a T) returns Self
-		return Self{a: a}
+	static function create(a T) returns Self where T implements Copyable
+		return Self{a: a.clone()}
 	end 'create'
 end 'Pair'
 
 type Holder
 	typealias Holder = Pair with ExitCode
-
 	export var seed as ExitCode
 
 	static function create() returns Holder
@@ -752,14 +771,13 @@ typealias ExitCode = int(0 to 125)
 type Pair uses T
 	export var a as T
 
-	static function create(a T) returns Self
-		return Self{a: a}
+	static function create(a T) returns Self where T implements Copyable
+		return Self{a: a.clone()}
 	end 'create'
 end 'Pair'
 
 type Holder
 	typealias Holder = Pair with ExitCode
-
 	export var seed as ExitCode
 
 	static function create() returns Holder
@@ -817,8 +835,10 @@ error E2015: <fragment>:8:11: Unsupported: a struct literal naming `Idx`, a rang
 between the braces is refused where it stands rather than checked against a layout that does not exist.
 
 <!-- test: written-field-on-a-container-alias-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Plain
@@ -850,17 +870,18 @@ descriptor, so the array it builds is an ordinary empty array of the instance's 
 its `create()` twin share one producer, and each is pinned.
 
 <!-- test: opaque-inner-alias-in-a-closure-is-constructed -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Holder uses Element
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	static function create() returns Self
-		return Self{ items: ElementArray.create(0) }
+		return Self{items: ElementArray.create(0)}
 	end 'create'
 
 	function sized() returns Count
@@ -887,17 +908,18 @@ end 'main'
 ### The `create()` spelling in a closure is constructed identically
 
 <!-- test: opaque-inner-alias-create-in-a-closure-is-constructed -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 type Holder uses Element
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	static function create() returns Self
-		return Self{ items: ElementArray.create(0) }
+		return Self{items: ElementArray.create(0)}
 	end 'create'
 
 	function sized() returns Count
@@ -934,6 +956,7 @@ literal has an interned instance to build. The program answers **6**.
 <!-- test: extension-body-inner-alias-builds-the-container -->
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Count = int(0 to u64.max)
 
 interface Tagged
@@ -944,7 +967,7 @@ export extension Tagged
 	typealias TagArray = Array with ExitCode
 
 	function tags() returns Count
-		let result = TagArray{}
+		var result = TagArray{}
 		result.push(self.tag())
 		return result.count()
 	end 'tags'
@@ -982,13 +1005,14 @@ static call and in `<Alias> from [...]`. Each refusal below is the one the same 
 file-scope alias beside it.
 
 <!-- test: error.an-inner-alias-shadows-a-file-scope-alias-at-the-static-door -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 99)
+
 typealias Items = Array with Wide
 
 type Plain
 	typealias Items = int(0 to 9)
-
 	export var n as Items
 
 	static function create() returns Self
@@ -997,7 +1021,6 @@ type Plain
 
 	function made() returns ExitCode
 		let made = Items.create(0)
-
 		return made.count() as ExitCode
 	end 'made'
 end 'Plain'
@@ -1014,10 +1037,10 @@ error E3004: <fragment>:15:20: call to undefined function 'Plain.Items.create'
 ```
 
 <!-- test: error.an-inner-ranged-alias-has-no-static-create -->
+<!-- positions: moved -->
 ```maxon
 type Plain
 	typealias Items = int(0 to 9)
-
 	export var n as Items
 
 	static function create() returns Self
@@ -1026,7 +1049,6 @@ type Plain
 
 	function made() returns ExitCode
 		let made = Items.create(0)
-
 		return made.count() as ExitCode
 	end 'made'
 end 'Plain'
@@ -1041,13 +1063,14 @@ error E3004: <fragment>:12:20: call to undefined function 'Plain.Items.create'
 ```
 
 <!-- test: error.an-inner-alias-shadows-a-file-scope-alias-at-the-from-door -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 99)
+
 typealias Items = Array with Wide
 
 type Plain
 	typealias Items = int(0 to 9)
-
 	export var n as Items
 
 	static function create() returns Self
@@ -1056,7 +1079,6 @@ type Plain
 
 	function made() returns ExitCode
 		let made = Items from [1, 2]
-
 		return made.count() as ExitCode
 	end 'made'
 end 'Plain'
@@ -1073,10 +1095,10 @@ error E2004: <fragment>:15:14: Undefined variable 'Items'
 ```
 
 <!-- test: error.an-inner-ranged-alias-takes-no-from -->
+<!-- positions: moved -->
 ```maxon
 type Plain
 	typealias Items = int(0 to 9)
-
 	export var n as Items
 
 	static function create() returns Self
@@ -1085,7 +1107,6 @@ type Plain
 
 	function made() returns ExitCode
 		let made = Items from [1, 2]
-
 		return made.count() as ExitCode
 	end 'made'
 end 'Plain'

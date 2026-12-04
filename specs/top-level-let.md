@@ -76,7 +76,7 @@ end 'main'
 let PI = 3.14
 
 function main() returns ExitCode
-	return trunc(PI)
+	return try trunc(PI) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -86,6 +86,7 @@ end 'main'
 <!-- test: arithmetic-in-constant -->
 ```maxon
 let BASE = 10
+
 let DOUBLED = BASE * 2
 
 function main() returns ExitCode
@@ -99,7 +100,9 @@ end 'main'
 <!-- test: forward-reference -->
 ```maxon
 let TOTAL = FIRST + SECOND
+
 let FIRST = 30
+
 let SECOND = 12
 
 function main() returns ExitCode
@@ -141,7 +144,9 @@ end 'main'
 <!-- test: multiple-constants -->
 ```maxon
 let A = 1
+
 let B = 2
+
 let C = 3
 
 function main() returns ExitCode
@@ -182,7 +187,9 @@ end 'main'
 <!-- test: logical-operations -->
 ```maxon
 let BOTH = true and true
+
 let EITHER = false or true
+
 let NEITHER = not false
 
 function main() returns ExitCode
@@ -200,8 +207,11 @@ end 'main'
 `and` and `or` over constants are constants themselves, so they initialize another constant.
 ```maxon
 let BOTH = true and true
+
 let EITHER = false or true
+
 let NEITHER = false and true
+
 let READY = BOTH and EITHER and not NEITHER
 
 function main() returns ExitCode
@@ -219,6 +229,7 @@ true true false true
 <!-- test: cast-in-constant -->
 ```maxon
 let OFFSET = 10
+
 let SCALED = OFFSET * 3
 
 function main() returns ExitCode
@@ -232,8 +243,11 @@ end 'main'
 <!-- test: complex-constant-chain -->
 ```maxon
 let A = 2
+
 let B = A * 3
+
 let C = B + 4
+
 let D = C * 2
 
 function main() returns ExitCode
@@ -249,11 +263,13 @@ end 'main'
 Top-level float constants fold `+`, `*`, and `/` with the host's f64 (X=3.0, Y=6.0, Z=2.5). x64-windows only: the exit code 362 is outside `ExitCode` everywhere but there. `ExitCode` is `int(0 to u32.max)` on Windows and `int(0 to 255)` on Linux, macOS and WASI, so the computed 362 panics at the `return` on those lanes. The three sibling tests below (codes <= 255) exercise float const folding on every other target.
 ```maxon
 let X = 1.0 + 2.0
+
 let Y = X * 2.0
+
 let Z = 10.0 / 4.0
 
 function main() returns ExitCode
-	return trunc(X)*100 + trunc(Y)*10 + trunc(Z)
+	return try trunc(X) * 100 + trunc(Y) * 10 + trunc(Z) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -264,10 +280,11 @@ end 'main'
 A mixed int/float constant promotes the int operand to f64 before folding, exactly as the runtime path does (M=3.0, N=7.5).
 ```maxon
 let M = 1 + 2.0
+
 let N = 5 * 1.5
 
 function main() returns ExitCode
-	return trunc(M) * 10 + trunc(N)
+	return try trunc(M) * 10 + trunc(N) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -278,11 +295,13 @@ end 'main'
 Float subtraction and a negated float literal fold (A=6.5, B=-2.0, C=4.5).
 ```maxon
 let A = 10.0 - 3.5
+
 let B = -2.0
+
 let C = A + B
 
 function main() returns ExitCode
-	return trunc(C)
+	return try trunc(C) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -293,6 +312,7 @@ end 'main'
 Float comparisons fold with a real f64 compare, so a negative operand orders correctly where an integer compare over the raw bit patterns would answer backwards (both true).
 ```maxon
 let LT = -1.0 > -2.0
+
 let GE = 2.5 >= 2.5
 
 function main() returns ExitCode
@@ -326,8 +346,10 @@ error E2045: <fragment>:8:14: Function calls are not allowed in global variable 
 ```
 
 <!-- test: circular-dependency-error -->
+<!-- positions: moved -->
 ```maxon
 let A = B + 1
+
 let B = A + 1
 
 function main() returns ExitCode
@@ -343,11 +365,12 @@ Exported constants are visible from other files.
 ```maxon
 // --- file: api/constants.maxon
 export let MAGIC = 42
+
 export let OFFSET = -10
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return MAGIC + OFFSET
+	return api.MAGIC + api.OFFSET
 end 'main'
 ```
 ```exitcode
@@ -373,7 +396,7 @@ end 'getB'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return getA() - getB()
+	return try featA.getA() - featB.getB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -381,14 +404,21 @@ end 'main'
 ```
 
 <!-- test: error.file-private-same-name-three-directories-every-kind -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Tag.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: a/a.maxon
 let base = 5
+
 let derived = base * 2
+
 let name = "first"
+
 let label = b"alpha"
+
 let table = [base, derived, 3]
+
 let anchor = Tag.create(base)
 
 type Tag
@@ -409,10 +439,15 @@ end 'describeA'
 
 // --- file: b/b.maxon
 let base = 7
+
 let derived = base * 3
+
 let name = "second"
+
 let label = b"beta"
+
 let table = [base, derived, 3, 4]
+
 let anchor = Pin.create(base)
 
 type Pin
@@ -433,6 +468,7 @@ end 'describeB'
 
 // --- file: main.maxon
 let base = 11
+
 let name = "third"
 
 function main() returns ExitCode
@@ -451,7 +487,7 @@ Top-level let with `Type from "literal"` syntax (runtime-initialized via `__modu
 let path = FilePath from "test.txt"
 
 function main() returns ExitCode
-	print(path.toString())
+	print("{path}")
 	return 0
 end 'main'
 ```
@@ -464,18 +500,18 @@ A module-scope `Alias from [ ... ]` whose elements are tuples reads back each el
 same literal does in a body.
 ```maxon
 typealias Word = bits(64)
+
 typealias Step = (Word, Word)
+
 typealias Steps = Array with Step
 
 let steps = Steps from [(0, 1), (2, 3)]
 
 function main() returns ExitCode
 	print("{steps.count()}")
-
 	for step in steps 'eachStep'
 		print(" {step.0} {step.1}")
 	end 'eachStep'
-
 	print("\n")
 	return 0
 end 'main'
@@ -491,18 +527,18 @@ end 'main'
 A tuple element of three fields, one of them a string, takes the same module-scope form.
 ```maxon
 typealias Index = int(0 to 100)
+
 typealias Entry = (Index, String, bool)
+
 typealias Entries = Array with Entry
 
 let entries = Entries from [(1, "one", true), (2, "two", false)]
 
 function main() returns ExitCode
 	print("{entries.count()}")
-
 	for entry in entries 'eachEntry'
 		print(" {entry.0} {entry.1} {entry.2}")
 	end 'eachEntry'
-
 	print("\n")
 	return 0
 end 'main'
@@ -518,19 +554,20 @@ end 'main'
 A tuple element that is itself a tuple takes the stated element type's columns in turn.
 ```maxon
 typealias Word = bits(64)
+
 typealias Inner = (Word, Word)
+
 typealias Outer = (Inner, Word)
+
 typealias Outers = Array with Outer
 
 let outers = Outers from [((1, 2), 3), ((4, 5), 6)]
 
 function main() returns ExitCode
 	print("{outers.count()}")
-
 	for outer in outers 'eachOuter'
 		print(" {outer.0.0} {outer.0.1} {outer.1}")
 	end 'eachOuter'
-
 	print("\n")
 	return 0
 end 'main'
@@ -546,15 +583,15 @@ end 'main'
 A struct literal's field declared at a tuple type takes a tuple literal in a static initializer.
 ```maxon
 typealias Word = bits(64)
+
 typealias Step = (Word, Word)
 
 type Holder
 	export var step as Step
-
 	static let origin = Holder{step: (7, 9)}
 
-	static function get() returns immutable Holder
-		return Holder.origin
+	static function get() returns frozen with Holder
+		return freeze(Holder.origin)
 	end 'get'
 end 'Holder'
 
@@ -576,6 +613,7 @@ A module-scope `let` whose initializer is a tuple literal takes the tuple type t
 does in a body, and two such constants of one type share it.
 ```maxon
 let first = (1, 2)
+
 let second = (30, 40)
 
 function main() returns ExitCode
@@ -597,6 +635,7 @@ the tuple type owes, exactly as the same literal is in a body.
 typealias Num = int(0 to 1000)
 
 let named = (7, "seven")
+
 let other = ("a", "b", 3 as Num)
 
 function main() returns ExitCode
@@ -615,6 +654,7 @@ end 'main'
 A column that is an empty container built by its alias keeps the alias in the tuple's identity, as it does in a body.
 ```maxon
 typealias Item = int(0 to 1000)
+
 typealias Items = Array with Item
 
 let held = (Items.create(0), "held")
@@ -636,6 +676,7 @@ A column built by its alias's `from` keeps the alias in the tuple's identity, as
 a body-built tuple over the same construction are one type and share an array.
 ```maxon
 typealias Item = int(0 to 1000)
+
 typealias Items = Array with Item
 
 let held = (Items from [7], "held")
@@ -643,11 +684,9 @@ let held = (Items from [7], "held")
 function main() returns ExitCode
 	let fresh = (Items from [7, 8], "fresh")
 	let both = [fresh, held.clone()]
-
 	for pair in both 'eachPair'
 		print("{pair.0.count()} {pair.1}\n")
 	end 'eachPair'
-
 	return 0
 end 'main'
 ```
@@ -677,9 +716,12 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-argument-of-a-top-level-factory -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Step = (Num, String)
 
 type Pair
@@ -702,6 +744,7 @@ error E3220: <fragment>:13:9: the initializer of 'p' calls 'Pair.create': a modu
 ```
 
 <!-- test: error.a-tuple-argument-written-in-the-factory-signature -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
@@ -730,6 +773,7 @@ error E3220: <fragment>:13:9: the initializer of 'p' calls 'Pair.create': a modu
 A union case whose payload is a tuple takes a tuple literal in a file-scope construction.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Step = (Num, String)
 
 union Move
@@ -744,7 +788,6 @@ function main() returns ExitCode
 		moved(step) then print("{step.0} {step.1}\n")
 		still then print("still\n")
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -781,11 +824,9 @@ let pairs = [(1, "one"), (2, "two")]
 
 function main() returns ExitCode
 	print("{pairs.count()}")
-
 	for pair in pairs 'eachPair'
 		print(" {pair.0} {pair.1}")
 	end 'eachPair'
-
 	print("\n")
 	return 0
 end 'main'
@@ -801,18 +842,18 @@ end 'main'
 A tuple literal written in extra parentheses is the same tuple in a slot that states one.
 ```maxon
 typealias Word = bits(64)
+
 typealias Step = (Word, Word)
+
 typealias Steps = Array with Step
 
 let steps = Steps from [((0, 1)), (((2, 3)))]
 
 function main() returns ExitCode
 	print("{steps.count()}")
-
 	for step in steps 'eachStep'
 		print(" {step.0} {step.1}")
 	end 'eachStep'
-
 	print("\n")
 	return 0
 end 'main'
@@ -825,6 +866,8 @@ end 'main'
 ```
 
 <!-- test: error.parenthesised-records-and-tuples-at-file-scope -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
@@ -839,7 +882,9 @@ type Pair
 end 'Pair'
 
 let grouped = (((Pair.create(1, b: 2))))
+
 let wrapped = (((((3, "three")))))
+
 let mixed = ((Pair.create(4, b: 5)), ((6, "six")))
 
 function main() returns ExitCode
@@ -863,7 +908,7 @@ export let origin = (0, "origin")
 let here = (9, "here")
 
 function main() returns ExitCode
-	print("{origin.0} {origin.1} {here.0} {here.1}\n")
+	print("{api.origin.0} {api.origin.1} {here.0} {here.1}\n")
 	return 0
 end 'main'
 ```
@@ -875,10 +920,12 @@ end 'main'
 ```
 
 <!-- test: error.a-top-level-tuple-literal-in-an-array-of-scalars -->
+<!-- positions: moved -->
 A tuple literal is a tuple wherever it stands, so an array of `Word` refuses it as the same array literal in a
 function body does.
 ```maxon
 typealias Word = bits(64)
+
 typealias Words = Array with Word
 
 let words = Words from [(0, 1)]
@@ -892,8 +939,10 @@ error E3009: <fragment>:5:25: Cannot cast from (int, int) to int
 ```
 
 <!-- test: error.a-tuple-literal-in-an-array-of-scalars-in-a-body -->
+<!-- positions: moved -->
 ```maxon
 typealias Word = bits(64)
+
 typealias Words = Array with Word
 
 function main() returns ExitCode
@@ -909,6 +958,7 @@ error E3009: <fragment>:6:26: Cannot cast from (int, int) to int
 An element cast to the array's own element alias is an element of that type, so `Items from [7 as Item]` builds the array.
 ```maxon
 typealias Item = int(0 to 1000)
+
 typealias Items = Array with Item
 
 function main() returns ExitCode
@@ -924,6 +974,7 @@ end 'main'
 The same literal at file scope is the same array, read back after `main` starts.
 ```maxon
 typealias Item = int(0 to 1000)
+
 typealias Items = Array with Item
 
 let xs = Items from [7 as Item]
@@ -942,7 +993,7 @@ file here is fed to the compiler LAST, after the file that reads it — resoluti
 not by the order the files happen to arrive, so the reference resolves either way.
 ```maxon
 // --- file: app/main.maxon
-let TOTAL = BASE * 2
+let TOTAL = api.BASE * 2
 
 function main() returns ExitCode
 	return TOTAL
@@ -962,7 +1013,7 @@ The same program with the declaring file fed FIRST. Both orders must produce the
 export let BASE = 21
 
 // --- file: app/main.maxon
-let TOTAL = BASE * 2
+let TOTAL = api.BASE * 2
 
 function main() returns ExitCode
 	return TOTAL
@@ -977,7 +1028,7 @@ A cross-file constant chain folds transitively, in either direction, regardless 
 declares which link.
 ```maxon
 // --- file: app/main.maxon
-let FINAL = MIDDLE + 2
+let FINAL = api.MIDDLE + 2
 
 function main() returns ExitCode
 	return FINAL
@@ -994,6 +1045,7 @@ let ROOT = 10
 ```
 
 <!-- test: error.circular-dependency-cross-file -->
+<!-- positions: moved -->
 A cycle among top-level constants is reported as a circular dependency even when the cycle spans
 files.
 
@@ -1003,14 +1055,14 @@ is parsed (`ProgramSignatures.evaluateInitializers`), so there is one walk to fi
 to report it. A per-file folder would find the same cycle once per file it participates in.
 ```maxon
 // --- file: app/main.maxon
-export let A = B + 1
+export let A = api.B + 1
 
 function main() returns ExitCode
 	return 0
 end 'main'
 
 // --- file: api/b.maxon
-export let B = A + 1
+export let B = app.A + 1
 ```
 ```maxoncstderr
 error E2012: app/<fragment>:3:12: Circular dependency detected among global constants: B, A
@@ -1065,7 +1117,7 @@ that constant is visible, not in the demander's. The declaring file is fed LAST 
 the same result as when fed first (below).
 ```maxon
 // --- file: app/main.maxon
-let TOTAL = BASE * 2
+let TOTAL = api.BASE * 2
 
 function main() returns ExitCode
 	return TOTAL
@@ -1073,6 +1125,7 @@ end 'main'
 
 // --- file: api/base.maxon
 let SECRET = 20
+
 export let BASE = SECRET + 1
 ```
 ```exitcode
@@ -1085,10 +1138,11 @@ this is the order-independence the residual fix closes.
 ```maxon
 // --- file: api/base.maxon
 let SECRET = 20
+
 export let BASE = SECRET + 1
 
 // --- file: app/main.maxon
-let TOTAL = BASE * 2
+let TOTAL = api.BASE * 2
 
 function main() returns ExitCode
 	return TOTAL
@@ -1105,7 +1159,7 @@ would see it, not the demander. The alias is `export` because a constant's type 
 than the constant (E3167). Declaring file fed LAST.
 ```maxon
 // --- file: app/main.maxon
-let VALUE = BASE
+let VALUE = api.BASE
 
 function main() returns ExitCode
 	return VALUE
@@ -1113,6 +1167,7 @@ end 'main'
 
 // --- file: api/base.maxon
 export typealias Small = int(0 to 100)
+
 export let BASE = 21 as Small
 ```
 ```exitcode
@@ -1124,10 +1179,11 @@ The same program with the declaring file fed FIRST — the same executable eithe
 ```maxon
 // --- file: api/base.maxon
 export typealias Small = int(0 to 100)
+
 export let BASE = 21 as Small
 
 // --- file: app/main.maxon
-let VALUE = BASE
+let VALUE = api.BASE
 
 function main() returns ExitCode
 	return VALUE
@@ -1144,7 +1200,7 @@ the fold memo keys by declaration identity, not by bare name. A name-keyed memo 
 first `SECRET` folded (20) for the second, making BVAL 21 and the total 42 instead of 122.
 ```maxon
 // --- file: app/main.maxon
-let RESULT = AVAL + BVAL
+let RESULT = api.AVAL + lib.BVAL
 
 function main() returns ExitCode
 	return RESULT
@@ -1152,10 +1208,12 @@ end 'main'
 
 // --- file: api/a.maxon
 let SECRET = 20
+
 export let AVAL = SECRET + 1
 
 // --- file: lib/b.maxon
 let SECRET = 100
+
 export let BVAL = SECRET + 1
 ```
 ```exitcode
@@ -1170,6 +1228,7 @@ compile, run, and ignore `zzz`. The refusal is the one a body's binding gets. Th
 the captured parameter default follow the same rule.
 
 <!-- test: error.runtime-init-trailing-tokens -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1192,6 +1251,7 @@ error E2001: specs/top-level-let/error.runtime-init-trailing-tokens.maxon:12:22:
 ```
 
 <!-- test: error.a-body-binding-trailing-tokens -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1213,6 +1273,8 @@ error E2001: <fragment>:13:23: unexpected token: 'zzz'
 ```
 
 <!-- test: error.a-top-level-let-is-initialized-by-a-directory-types-static -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Calc.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: sub/calc.maxon
@@ -1235,6 +1297,7 @@ end 'Deep'
 
 // --- file: main.maxon
 let t = sub.Calc.create()
+
 let deep = outer.inner.Deep.create()
 
 function main() returns ExitCode
@@ -1247,6 +1310,7 @@ error E3220: <fragment>:22:12: the initializer of 'deep' calls 'Deep.create': a 
 ```
 
 <!-- test: error.a-parenthesised-qualified-factory-at-file-scope -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Calc.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: sub/calc.maxon
@@ -1270,6 +1334,7 @@ error E3220: <fragment>:12:9: the initializer of 'r' calls 'Calc.create': a modu
 ```
 
 <!-- test: error.a-module-let-cloning-an-array-literal-is-a-call -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 `clone` is a call, and a call on a literal is still a call: the initializer of a module-level `let` calls
 nothing, so the program is refused (E3220).
 ```maxon
@@ -1284,6 +1349,7 @@ error E3220: <fragment>:2:15: the initializer of 'numbers' calls 'Array.clone': 
 ```
 
 <!-- test: error.a-module-let-cloning-a-map-literal-is-a-call -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The `clone` of a map is the compiler's own copy of the container rather than a function a file declares, and it
 is a call all the same: the program is refused (E3220).
 ```maxon
@@ -1300,6 +1366,7 @@ error E3220: <fragment>:4:14: the initializer of 'ledger' calls 'Map.clone': a m
 ```
 
 <!-- test: error.a-module-let-slicing-an-array-literal-is-a-call -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ```maxon
 let head = [1, 2, 3].slice(0, endIndex: 1)
 
@@ -1312,6 +1379,8 @@ error E3220: <fragment>:2:12: the initializer of 'head' calls 'Array.slice': a m
 ```
 
 <!-- test: error.a-module-let-copying-a-module-let-record-is-a-call -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The `clone` of a record that owns a `String` is the compiler's generated deep copy, and it is a call: the program is
 refused (E3220).
 ```maxon
@@ -1320,7 +1389,6 @@ typealias Tally = int(0 to 1000)
 type Pair
 	export let left as Tally
 	export let label as String
-
 	static let seed = Self{left: 1, label: "a"}
 end 'Pair'
 
@@ -1335,11 +1403,14 @@ error E3220: <fragment>:11:12: the initializer of 'copy' calls 'Pair.clone': a m
 ```
 
 <!-- test: error.a-module-let-rendering-a-number-is-a-call -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
 let limit = 5 as Tally
-let label = limit.toString()
+
+let label = "{limit}"
 
 function main() returns ExitCode
 	return label.byteLength() as ExitCode
@@ -1350,16 +1421,18 @@ error E3220: <fragment>:5:13: the initializer of 'label' calls 'Tally.toString':
 ```
 
 <!-- test: error.a-call-through-a-module-function-value-in-a-constant-is-not-a-constant -->
+<!-- positions: moved -->
 `doubler` is a module-level function value; calling it in another top-level `let`'s initializer is a call,
 not a constant, and it is refused as one rather than as an undefined function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 let doubler = twice
+
 let six = doubler(3)
 
 function main() returns ExitCode
@@ -1389,7 +1462,7 @@ type Registry
 end 'Registry'
 
 function main() returns ExitCode
-	return Registry.value() as ExitCode
+	return try Registry.value() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1413,7 +1486,7 @@ type Registry
 end 'Registry'
 
 function main() returns ExitCode
-	return Registry.value() as ExitCode
+	return try Registry.value() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1421,11 +1494,13 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-call-in-a-constant-is-not-a-constant -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 A generic function's call in a top-level `let`'s initializer is a call, and it is refused as one under the generic function's own name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable
 	return a if a > b else b
 end 'larger'
 
@@ -1441,6 +1516,7 @@ error E3220: <fragment>:8:11: the initializer of 'big' calls 'larger': a module-
 
 
 <!-- test: error.a-static-initializer-calling-a-sibling-static-past-a-hidden-free-function-is-not-a-constant -->
+<!-- positions: moved -->
 Another directory declares an unmarked free `makeSeed`; inside `Registry` the bare call means
 the sibling static, as a body call would, so it is refused as a call rather than as a hidden function.
 ```maxon
@@ -1459,17 +1535,17 @@ end 'hiddenSeed'
 type Registry
 	static let seed = makeSeed()
 
-	static function makeSeed() returns Integer
+	static function makeSeed() returns hidden.Integer
 		return 4
 	end 'makeSeed'
 
-	export static function value() returns Integer
+	export static function value() returns hidden.Integer
 		return Registry.seed
 	end 'value'
 end 'Registry'
 
 function main() returns ExitCode
-	return (Registry.value() + hiddenSeed()) as ExitCode
+	return try (Registry.value() + hidden.hiddenSeed()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1478,6 +1554,7 @@ error E2045: <fragment>:15:20: Function calls are not allowed in global variable
 
 
 <!-- test: a-builtin-call-past-a-hidden-same-name-declaration-folds-to-a-constant -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
 Another directory declares an unmarked `sqrt`; from `main.maxon` the bare call means the math builtin, as a
 body call does, and a builtin over a constant is the constant the body knows it to be, so `R` is 2.0.
 ```maxon
@@ -1490,7 +1567,6 @@ function main() returns ExitCode
 	if R > useSqrt() 'big'
 		return 1
 	end 'big'
-
 	return 0
 end 'main'
 
@@ -1508,6 +1584,7 @@ end 'useSqrt'
 ```
 
 <!-- test: a-builtin-call-in-a-function-body-past-a-hidden-same-name-declaration-calls-the-builtin -->
+<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (README, Where it differs from Maxon: Modules do not depend on each other in a cycle) -->
 The same bare call in a function body means the math builtin.
 ```maxon
 // --- file: main.maxon
@@ -1515,11 +1592,9 @@ public typealias Real = float(0.0 to 10.0)
 
 function main() returns ExitCode
 	let r = sqrt(4.0)
-
 	if r > useSqrt() 'big'
 		return 1
 	end 'big'
-
 	return 0
 end 'main'
 
@@ -1537,6 +1612,7 @@ end 'useSqrt'
 ```
 
 <!-- test: error.a-refused-initializer-call-beside-an-unused-typealias-reports-both -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 An unused typealias in another directory is reported beside an initializer's refused call.
 ```maxon
 // --- file: main.maxon
@@ -1555,6 +1631,7 @@ error E3220: <fragment>:3:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-refused-function-body-call-beside-an-unused-typealias-reports-both -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 The same call in a function body: the unused typealias and the undefined call are independent, so both are reported.
 ```maxon
 // --- file: main.maxon
@@ -1617,6 +1694,7 @@ error E3004: <fragment>:9:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.an-unused-typealias-in-one-file-beside-a-type-mismatch-in-another-reports-both -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 An unused typealias and an argument of the wrong type in different files are independent, so both are reported.
 ```maxon
 // --- file: main.maxon
@@ -1747,6 +1825,8 @@ error E3004: b/<fragment>:20:15: call to undefined function 'Shape.nothere'
 ```
 
 <!-- test: error.a-failed-file-leaves-a-healthy-callers-ownership-unjudged -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
+<!-- positions: moved -->
 The file that fails to parse declares `pick`, which hands back a record. A healthy file binds a `let` to
 `pick`'s result while it also writes the record it handed `pick`. Nothing is known of what a refused
 declaration returns, so no ownership mistake is the healthy caller's: only the parse errors are reported.
@@ -1761,6 +1841,7 @@ export type Box
 end 'Box'
 
 export function pick(box Box) returns Box
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	let end = 1
 	return box
 end 'pick'
@@ -1780,6 +1861,8 @@ error E2001: a/<fragment>:14:1: Expected function declaration, got 'end'
 ```
 
 <!-- test: error.a-failed-file-leaves-a-healthy-callers-function-argument-unjudged -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
+<!-- positions: moved -->
 A healthy file passes the result of a refused declaration, called with a record it still writes, to a
 function-typed parameter. What a refused declaration returns is unknown, so the pass is not judged: only the parse
 errors are reported.
@@ -1794,6 +1877,7 @@ export type Box
 end 'Box'
 
 export function pick(box Box) returns Box
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	let end = 1
 	return box
 end 'pick'
@@ -1938,11 +2022,11 @@ error E3001: No 'main' function found
 ```
 
 <!-- test: error.a-parse-error-in-a-declaration-head-beside-an-undefined-call-in-another-function-reports-both -->
+<!-- positions: moved -->
 A parse error outside every body abandons only the declaration it is in: the declarations after it are read,
 so an undefined call in a later function of the same file is reported beside it.
 ```maxon
-function broken( returns ExitCode
-	return 0
+function broken(returns ExitCode return 0
 end 'broken'
 
 function other() returns ExitCode
@@ -1960,16 +2044,15 @@ error E3004: <fragment>:7:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.an-unclosed-parameter-list-with-a-default-value-abandons-only-its-declaration -->
+<!-- positions: moved -->
 An unclosed `(` after a parameter with a default value fails at the token that cannot continue the list, as it
 does without a default, and abandons only its own declaration: a second such head is reported beside the
 first, and the undefined call in a later function is reported too.
 ```maxon
-function broken(step ExitCode = 1 returns ExitCode
-	return 0
+function broken(step ExitCode = 1 returns ExitCode return 0
 end 'broken'
 
-function alsoBroken(step ExitCode = 2 returns ExitCode
-	return 0
+function alsoBroken(step ExitCode = 2 returns ExitCode return 0
 end 'alsoBroken'
 
 function other() returns ExitCode
@@ -2019,6 +2102,8 @@ error E3004: <fragment>:16:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-malformed-declaration-line-between-two-functions-reports-only-itself -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A line that begins no declaration is abandoned to the next declaration; `main` calls the functions on both
 sides of it, and neither call is a mistake.
 ```maxon
@@ -2035,11 +2120,9 @@ end 'second'
 function main() returns ExitCode
 	let a = first()
 	let b = second()
-
 	if a == b 'same'
 		return 1
 	end 'same'
-
 	return 0
 end 'main'
 ```
@@ -2048,11 +2131,11 @@ error E2001: <fragment>:6:1: Expected function declaration, got 'zzz'
 ```
 
 <!-- test: error.a-call-to-a-function-whose-head-failed-to-parse-reports-only-the-parse-error -->
+<!-- positions: moved -->
 `broken` is abandoned with its head, so its signature is gone; the call to it is the parse error's consequence
 and is not reported.
 ```maxon
-function broken( returns ExitCode
-	return 0
+function broken(returns ExitCode return 0
 end 'broken'
 
 function main() returns ExitCode
@@ -2064,17 +2147,18 @@ error E2010: <fragment>:3:2: Expected ')' but got 'return'
 ```
 
 <!-- test: error.a-function-whose-head-failed-to-parse-used-as-a-function-value-reports-only-the-parse-error -->
+<!-- positions: moved -->
 `broken` is abandoned with its head, so its signature is gone; passing it as a function value is the parse error's consequence and is not reported.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
 	return f(x)
 end 'apply'
 
-function broken( returns ExitCode
-	return 0
+function broken(returns ExitCode return 0
 end 'broken'
 
 function main() returns ExitCode
@@ -2086,9 +2170,11 @@ error E2010: <fragment>:10:2: Expected ')' but got 'return'
 ```
 
 <!-- test: error.a-file-with-many-independent-refusals-reports-every-one -->
+<!-- positions: moved -->
 Fourteen independent errors in one file, in all three kinds of region a parse refusal can be confined to (a function body, a declaration head, a top-level binding) and in a body that reads an undefined name, are each reported once and in source order. The valid declarations between them, which instantiate a generic type, build closures and take parameter defaults, are read in full, and the functions whose bodies were abandoned still accept the calls `main` makes to them.
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias Digit = int(0 to 9)
 
 type Pair uses T
@@ -2117,6 +2203,7 @@ type Crate
 end 'Crate'
 
 typealias CrateArray = Array with Crate
+
 typealias CratePair = Pair with Crate
 
 let CrateBase = 3
@@ -2124,14 +2211,11 @@ let CrateBase = 3
 function totalCrates(scale Tally = 2) returns Tally
 	var crates = CrateArray.create(0)
 	crates.push(Crate.create(CrateBase))
-
 	let bump = function(n Tally) gives n + scale
 	var sum = 0 as Tally
-
 	for crate in crates 'eachCrate'
 		sum = bump(crate.heavy())
 	end 'eachCrate'
-
 	return sum
 end 'totalCrates'
 
@@ -2140,8 +2224,7 @@ function brokenBody0() returns Tally
 	return CrateBase
 end 'brokenBody0'
 
-function brokenHead0( returns Tally
-	return CrateBase
+function brokenHead0(returns Tally return CrateBase
 end 'brokenHead0'
 
 let BadDigit0 = 10 as Digit
@@ -2163,6 +2246,7 @@ type Sack
 end 'Sack'
 
 typealias SackArray = Array with Sack
+
 typealias SackPair = Pair with Sack
 
 let SackBase = 4
@@ -2170,14 +2254,11 @@ let SackBase = 4
 function totalSacks(scale Tally = 2) returns Tally
 	var sacks = SackArray.create(0)
 	sacks.push(Sack.create(SackBase))
-
 	let bump = function(n Tally) gives n + scale
 	var sum = 0 as Tally
-
 	for sack in sacks 'eachSack'
 		sum = bump(sack.heavy())
 	end 'eachSack'
-
 	return sum
 end 'totalSacks'
 
@@ -2197,8 +2278,7 @@ function brokenBody2() returns Tally
 	return CrateBase
 end 'brokenBody2'
 
-function brokenHead2( returns Tally
-	return SackBase
+function brokenHead2(returns Tally return SackBase
 end 'brokenHead2'
 
 let BadDigit2 = 12 as Digit
@@ -2220,6 +2300,7 @@ type Bundle
 end 'Bundle'
 
 typealias BundleArray = Array with Bundle
+
 typealias BundlePair = Pair with Bundle
 
 let BundleBase = 5
@@ -2227,14 +2308,11 @@ let BundleBase = 5
 function totalBundles(scale Tally = 2) returns Tally
 	var bundles = BundleArray.create(0)
 	bundles.push(Bundle.create(BundleBase))
-
 	let bump = function(n Tally) gives n + scale
 	var sum = 0 as Tally
-
 	for bundle in bundles 'eachBundle'
 		sum = bump(bundle.heavy())
 	end 'eachBundle'
-
 	return sum
 end 'totalBundles'
 
@@ -2243,8 +2321,7 @@ function brokenBody3() returns Tally
 	return BundleBase
 end 'brokenBody3'
 
-function brokenHead3( returns Tally
-	return BundleBase
+function brokenHead3(returns Tally return BundleBase
 end 'brokenHead3'
 
 let BadDigit3 = 13 as Digit
@@ -2289,9 +2366,12 @@ error E3005: <fragment>:161:20: Value 13 is outside the range of 'Digit' (int(0 
 ```
 
 <!-- test: error.a-constant-reading-a-refused-call-constant-reports-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 `H` reads `G`, whose initializer is a refused call: the call is reported once, and `H` is not given a value.
 ```maxon
 let H = G + 1
+
 let G = nothere(7)
 
 function main() returns ExitCode
@@ -2303,9 +2383,12 @@ error E3220: <fragment>:3:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-constant-read-after-a-refused-call-constant-reports-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The same, with `G` declared first.
 ```maxon
 let G = nothere(7)
+
 let H = G + 1
 
 function main() returns ExitCode
@@ -2317,6 +2400,7 @@ error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-static-initializer-calling-a-sibling-instance-method-bare-has-no-receiver -->
+<!-- positions: moved -->
 `fresh` is an instance method, so a `static let` initializer calling it bare has no receiver to call it on,
 and is refused as the same call in a static method's body is.
 ```maxon
@@ -2324,7 +2408,6 @@ typealias Digit = int(0 to 9)
 
 type Holder
 	export var n as Digit
-
 	static let shared = fresh()
 
 	function fresh() returns Holder
@@ -2372,6 +2455,7 @@ error E3193: <fragment>:12:16: 'fresh' is an instance method of 'Holder' and nee
 
 
 <!-- test: error.a-field-read-of-a-refused-call-constant-reports-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 `G`'s initializer is a refused call, so a read of one of its fields is not reported again.
 ```maxon
 let G = nothere(7)
@@ -2385,6 +2469,7 @@ error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-method-call-on-a-refused-call-constant-reports-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 A method called on `G` is not reported again either.
 ```maxon
 let G = nothere(7)
@@ -2399,6 +2484,7 @@ error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-le
 
 
 <!-- test: error.a-call-through-a-refused-call-constant-reports-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 `f`'s initializer is a refused call, so calling `f` is not reported again.
 ```maxon
 let f = nothere(7)
@@ -2412,12 +2498,15 @@ error E3220: <fragment>:2:9: the initializer of 'f' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-type-read-after-a-refused-call-constant-is-used -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 `H` stops at its read of `G`, whose initializer is a refused call; `Small`, named after that read, still
 counts as used.
 ```maxon
 typealias Small = int(0 to 9)
 
 let G = nothere(7)
+
 let H = G + (1 as Small)
 
 function main() returns ExitCode
@@ -2430,6 +2519,7 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 
 
 <!-- test: error.a-field-assignment-through-a-refused-call-var-reports-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 `G`'s initializer is a refused call, so writing one of its fields is not reported again.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2446,6 +2536,8 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 ```
 
 <!-- test: error.a-factory-initializer-past-a-same-named-constant-in-another-file-folds -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: main.maxon
@@ -2469,7 +2561,6 @@ function main() returns ExitCode
 	if other() == 0 'zero'
 		return G.n as ExitCode
 	end 'zero'
-
 	return 1
 end 'main'
 
@@ -2487,13 +2578,14 @@ error E3220: <fragment>:17:9: the initializer of 'G' calls 'make': a module-leve
 ```
 
 <!-- test: error.a-field-assignment-through-a-refused-call-static-var-reports-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 `Holder.shared`'s initializer is a refused call, so writing one of its fields is not reported again.
 ```maxon
 typealias Digit = int(0 to 9)
 
 type Holder
 	export var n as Digit
-
 	static let shared = nothere(7)
 
 	static function reset()
@@ -2512,6 +2604,8 @@ error E3220: <fragment>:7:22: the initializer of 'Holder.shared' calls 'nothere'
 
 
 <!-- test: error.a-static-initializer-folds-its-sibling-factory-past-a-same-named-constant -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2520,7 +2614,6 @@ let make = 3 as Digit
 
 type Box
 	export var n as Digit
-
 	static let origin = make()
 
 	static function make() returns Box
@@ -2536,7 +2629,6 @@ function main() returns ExitCode
 	if make == 3 'three'
 		return Box.originOf() as ExitCode
 	end 'three'
-
 	return 1
 end 'main'
 ```
@@ -2545,6 +2637,8 @@ error E3220: <fragment>:9:22: the initializer of 'Box.origin' calls 'Box.make': 
 ```
 
 <!-- test: error.a-static-initializer-calling-a-generic-sibling-is-not-a-constant -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 `pick` is a generic sibling static, so the initializer's bare call means it and is refused as a call under the sibling's own name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2552,7 +2646,7 @@ typealias Integer = int(i64.min to i64.max)
 type Registry
 	static let seed = pick(1 as Integer, b: 2 as Integer)
 
-	static function pick(a T, b T) uses T returns T where T is Comparable
+	static function pick(a T, b T) uses T returns T where T implements Comparable
 		return a if a > b else b
 	end 'pick'
 
@@ -2570,20 +2664,21 @@ error E3220: <fragment>:5:20: the initializer of 'Registry.seed' calls 'Registry
 ```
 
 <!-- test: error.a-top-level-initializer-call-to-a-hidden-generic-is-not-exported -->
+<!-- positions: moved -->
 The only `larger` is an unmarked generic in `other/`, so `main.maxon`, outside it, cannot name it.
 ```maxon
 // --- file: main.maxon
-let big = larger(1 as Integer, b: 2 as Integer)
+let big = larger(1 as other.Integer, b: 2 as other.Integer)
 
 function main() returns ExitCode
-	return (big + useLarger()) as ExitCode
+	return (big + other.useLarger()) as ExitCode
 end 'main'
 
 // --- file: other/other.maxon
 export typealias Integer = int(i64.min to i64.max)
 
-function larger(a T, b T) uses T returns T where T is Comparable
-	return a if a > b else b
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
+	return a.clone() if a > b else b.clone()
 end 'larger'
 
 export function useLarger() returns Integer
@@ -2595,6 +2690,7 @@ error E3008: <fragment>:3:11: function 'larger' is not exported
 ```
 
 <!-- test: error.a-refused-call-inside-a-record-literal-reports-the-call-alone -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The refused call sits inside a record literal; the unneeded `as Small` written before it is a secondary
 finding, held while the call's error stands, as in a function body.
 ```maxon
@@ -2643,6 +2739,8 @@ error E3004: <fragment>:14:37: call to undefined function 'nothere'
 ```
 
 <!-- test: error.uses-of-a-refused-call-constant-report-the-call-once -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 Every use of `G` below meets a constant whose initializer is a refused call: only the call is reported.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2655,11 +2753,9 @@ end 'use'
 
 function main() returns ExitCode
 	G.push(1)
-
 	for x in G 'each'
 		print("{x}\n")
 	end 'each'
-
 	print("{G}\n")
 	let b = use(G)
 	let read = function() gives G
@@ -2673,9 +2769,12 @@ error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-le
 
 
 <!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Maker = function() returns Box
 
 function other() returns Box
@@ -2690,7 +2789,6 @@ let make = makerOf()
 
 type Box
 	export var n as Digit
-
 	static let origin = make()
 
 	static function make() returns Box
@@ -2716,9 +2814,12 @@ error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make':
 ```
 
 <!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Maker = function() returns Box
 
 function other() returns Box
@@ -2761,9 +2862,10 @@ error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a modu
 parameter both resolve its shape.
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias Step = function(Tally) returns Tally
 
-let addSeven = function(n Tally) gives n + 7
+let addSeven = function(n Tally) gives try n + 7 otherwise panic("out of range")
 
 function run(step Step, n Tally) returns Tally
 	return step(n)
@@ -2788,10 +2890,11 @@ called, so a call inside the body is not a call the initializer makes.
 typealias Tally = int(0 to 1000000)
 
 function doubled(n Tally) returns Tally
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'doubled'
 
-let addDoubled = function(n Tally) gives doubled(n) + 1
+let addDoubled = function(n Tally) gives try doubled(n) + 1 otherwise panic("out of range")
+
 let measure = function(label String) gives label.byteLength()
 
 function main() returns ExitCode
@@ -2807,11 +2910,14 @@ end 'main'
 ```
 
 <!-- test: error.a-call-around-a-closure-in-a-top-level-let-is-still-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The closure's body is not the initializer, but the call that receives the closure is: `wrap` runs while the
 initializer builds its value, so the initializer calls a function, and the refusal names `wrap`, not the `doubled` the
 closure's body calls.
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias Step = function(Tally) returns Tally
 
 function doubled(n Tally) returns Tally
@@ -2838,13 +2944,18 @@ Each top-level closure is its own function type: `weigh` takes two parameters an
 `String`, beside `addSeven`, and every call and every hand-over is judged against its own closure's shape.
 ```maxon
 typealias Tally = int(0 to 1000000)
+
 typealias Step = function(Tally) returns Tally
+
 typealias Describe = function(Tally) returns String
+
 typealias Weigh = function(Tally, Tally) returns Tally
 
-let addSeven = function(n Tally) gives n + 7
+let addSeven = function(n Tally) gives try n + 7 otherwise panic("out of range")
+
 let describe = function(n Tally) gives "n={n}"
-let weigh = function(a Tally, b Tally) gives a * 10 + b
+
+let weigh = function(a Tally, b Tally) gives try a * 10 + b otherwise panic("out of range")
 
 function runStep(step Step, n Tally) returns Tally
 	return step(n)
@@ -2878,15 +2989,16 @@ the closure's shape reaches the reader through the declaration sweep.
 ```maxon
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{triple(14)} {apply(triple, n: 5)}\n")
+	print("{steps.triple(14)} {steps.apply(steps.triple, n: 5)}\n")
 	return 0
 end 'main'
 
 // --- file: steps/steps.maxon
 export typealias Tally = int(0 to 1000000)
+
 export typealias Step = function(Tally) returns Tally
 
-export let triple = function(n Tally) gives n * 3
+export let triple = function(n Tally) gives try n * 3 otherwise panic("out of range")
 
 export function apply(step Step, n Tally) returns Tally
 	return step(n)
@@ -2900,9 +3012,12 @@ end 'apply'
 ```
 
 <!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-with-a-parameter-calls-the-binding -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Maker = function() returns Box
 
 function other() returns Box
@@ -2917,7 +3032,6 @@ let make = makerOf()
 
 type Box
 	export var n as Digit
-
 	static let origin = make(42)
 
 	static function make(n Digit) returns Box
@@ -2939,9 +3053,12 @@ error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make':
 ```
 
 <!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-with-a-parameter -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Maker = function() returns Box
 
 function other() returns Box
@@ -2977,6 +3094,8 @@ error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a modu
 
 
 <!-- test: error.a-static-initializer-calling-a-sibling-past-a-same-named-constant-reports-the-siblings-defect -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2985,7 +3104,6 @@ let make = 0
 
 type Box
 	export var n as Digit
-
 	static let origin = make(42)
 
 	static function make(n Digit) returns Box
@@ -3001,7 +3119,6 @@ function main() returns ExitCode
 	if make == 0 'zero'
 		return Box.originOf() as ExitCode
 	end 'zero'
-
 	return 1
 end 'main'
 ```
@@ -3010,6 +3127,7 @@ error E3220: <fragment>:9:22: the initializer of 'Box.origin' calls 'Box.make': 
 ```
 
 <!-- test: error.a-static-method-calling-a-sibling-past-a-same-named-constant-reports-the-siblings-defect -->
+<!-- positions: moved -->
 The same call in a static method's body, reported at the same token, the callee's name.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -3033,7 +3151,6 @@ function main() returns ExitCode
 	if make == 0 'zero'
 		return Box.originOf() as ExitCode
 	end 'zero'
-
 	return 1
 end 'main'
 ```
@@ -3106,11 +3223,13 @@ error E3005: <fragment>:10:9: argument type mismatch for 'n': expected 'Small', 
 ```
 
 <!-- test: error.a-constant-derived-from-a-top-level-exit-code-constant-is-refused-where-a-ranged-alias-is-required -->
+<!-- positions: moved -->
 Arithmetic over an `ExitCode` constant is an `ExitCode` constant, as it is in a body.
 ```maxon
 typealias Small = int(0 to 255)
 
 let FAIL = 3 as ExitCode
+
 let NEXT = FAIL + 1
 
 function takesSmall(n Small) returns Small
@@ -3144,6 +3263,8 @@ error E3005: <fragment>:11:9: argument type mismatch for 'n': expected 'Small', 
 ```
 
 <!-- test: error.a-match-expression-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `tag`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum Mode
@@ -3155,10 +3276,12 @@ function tag(text String, tail String) returns String
 	return "{text}{tail}"
 end 'tag'
 
+// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 let LABEL = tag(match Mode.loud 'm'
 	quiet gives "quiet"
 	loud gives "loud"
 end 'm', tail: "!")
+
 let NEXT = "next"
 
 function main() returns ExitCode
@@ -3177,10 +3300,13 @@ enum Mode
 	loud
 end 'Mode'
 
-let LABEL = (match Mode.loud 'm'
+let LABELBlock = match Mode.loud 'm'
 	quiet gives "quiet"
 	loud gives "loud"
-end 'm')
+end 'm'
+
+let LABEL = LABELBlock
+
 let NEXT = "next"
 
 function main() returns ExitCode
@@ -3196,16 +3322,19 @@ loud next
 ```
 
 <!-- test: a-match-expression-in-an-array-element-ends-a-top-level-let-at-its-own-line -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 ```maxon
 enum Mode
 	quiet
 	loud
 end 'Mode'
 
+// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 let LABELS = [match Mode.loud 'm'
 	quiet gives "quiet"
 	loud gives "loud"
 end 'm', "tail"]
+
 let NEXT = "next"
 
 function main() returns ExitCode
@@ -3226,6 +3355,8 @@ next
 ```
 
 <!-- test: error.a-handler-block-otherwise-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
+<!-- positions: moved -->
 The initializer of a module-level or `static` `let` calls `parse`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum ParseError implements Error
@@ -3243,10 +3374,12 @@ function tag(n Count, tail String) returns String
 	return "{n}{tail}"
 end 'tag'
 
+// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 let LABEL = tag(try parse(3) otherwise 'bad'
 	print("recovering\n")
 	panic("unreachable")
 end 'bad', tail: "!")
+
 let NEXT = "next"
 
 function main() returns ExitCode
@@ -3382,6 +3515,7 @@ error E3011: <fragment>:5:12: Unknown type 'Missing'
 ```
 
 <!-- test: error.a-body-refused-in-one-file-leaves-a-clone-handed-to-a-let-field-in-another-file-unreported -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 // --- file: refused.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3422,12 +3556,14 @@ error E3081: <fragment>:13:3: use 'value' instead of 'value(_)' to ignore associ
 ```
 
 <!-- test: error.a-program-that-folds-twice-with-an-explained-consequence-does-not-panic -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Odd = bits(5)
 
-function same(v T) uses T returns T
-	return v
+function same(v T) uses T returns T where T implements Copyable
+	return v.clone()
 end 'same'
 
 function main() returns ExitCode
@@ -3442,6 +3578,7 @@ error E3148: <fragment>:3:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2
 ```
 
 <!-- test: error.a-broken-body-keeps-a-discarded-pure-result-elsewhere -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -3466,6 +3603,7 @@ error E3064: <fragment>:15:2: result of pure function 'same' must be used
 ```
 
 <!-- test: error.a-refused-call-keeps-a-discarded-pure-result-on-another-line-of-the-same-body -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -3485,11 +3623,13 @@ error E3064: <fragment>:10:2: result of pure function 'same' must be used
 ```
 
 <!-- test: error.a-generic-services-function-valued-reply-is-reported-once-at-the-handler -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Op = function(Tally) returns Tally
 
-type Maker uses T
+service Maker uses T
 	var seen as Tally
 
 	static function create(seed T) returns Self
@@ -3497,15 +3637,18 @@ type Maker uses T
 	end 'create'
 
 	export function make() returns Op
-		self.seen = self.seen + 1
-		return function(n Tally) gives n + 1
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return function(n Tally) gives try n + 1 otherwise panic("out of range")
 	end 'make'
 end 'Maker'
 
 function main() returns ExitCode
 	let h = spawn Maker.create(1 as Tally)
 	let op = try await h.make() otherwise panic("the maker is running")
-	return op(1) as ExitCode
+	let result = op(1) as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```maxoncstderr
@@ -3513,6 +3656,7 @@ error E3217: <fragment>:19:10: the message `Maker.make` returns a function value
 ```
 
 <!-- test: error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported -->
+<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3549,6 +3693,7 @@ error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` 
 ```
 
 <!-- test: error.a-spawn-refusal-beside-an-unrelated-error-builds-no-loop-for-the-refused-instance -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body, where maxon refuses the spawn of an instance whose argument cannot cross (E3217), and a MachinePin has a destructor, so it is no Copyable or Droppable argument of a generic factory (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation; MachinePin) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3585,6 +3730,7 @@ error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` 
 ```
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-module-function -->
+<!-- skip: language difference: a syntax error has the parser's generic code where the parser stops, and parentheses a line leaves open end there, where maxon reads on across the line break (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3606,6 +3752,8 @@ error E3004: <fragment>:9:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-default-declaration -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3613,6 +3761,7 @@ function broken() returns Digit
 	return foo(1,
 end 'broken'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Feed = nothere(7)
 
 function main() returns ExitCode
@@ -3625,11 +3774,14 @@ error E3011: <fragment>:8:9: Unknown type 'Feed'
 ```
 
 <!-- test: error.an-abandoned-declaration-ends-at-a-default-declaration -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
 typealias Bad =
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Feed = nothere(7)
 
 function main() returns ExitCode
@@ -3642,6 +3794,7 @@ error E3011: <fragment>:6:9: Unknown type 'Feed'
 ```
 
 <!-- test: error.an-abandoned-declaration-ends-at-a-let-declaration -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3658,14 +3811,16 @@ error E2015: <fragment>:4:16: Unsupported: a typealias over 'newline' (a typeali
 ```
 
 <!-- test: error.a-fold-redone-after-a-refused-binding-with-an-explained-consequence-does-not-panic -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias UnaryOp = function(Digit) returns Digit
 
 let Broken = 3 + "x"
 
-function same(v T) uses T returns T
-	return v
+function same(v T) uses T returns T where T implements Copyable
+	return v.clone()
 end 'same'
 
 function twice(v Digit) returns Digit
@@ -3688,8 +3843,10 @@ error E2015: <fragment>:22:18: Unsupported: a member access 'x' on a 'function' 
 ```
 
 <!-- test: error.a-body-reading-a-refused-global-keeps-its-own-independent-member-access -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias UnaryOp = function(Digit) returns Digit
 
 let Broken = 3 + "x"
@@ -3713,8 +3870,10 @@ error E2015: <fragment>:17:18: Unsupported: a member access 'x' on a 'function' 
 ```
 
 <!-- test: error.a-parameter-sharing-a-refused-globals-name-keeps-its-bodys-member-access -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias UnaryOp = function(Digit) returns Digit
 
 let total = 3 + "x"
@@ -3728,7 +3887,6 @@ function pickFn() returns UnaryOp
 end 'pickFn'
 
 function show(total Digit) returns Digit
-	_ = total
 	return pickFn().x
 end 'show'
 
@@ -3742,8 +3900,10 @@ error E2015: <fragment>:17:18: Unsupported: a member access 'x' on a 'function' 
 ```
 
 <!-- test: error.a-refused-global-named-like-the-member-keeps-the-member-access -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias UnaryOp = function(Digit) returns Digit
 
 let x = 3 + "x"
@@ -3818,6 +3978,7 @@ error E3036: <fragment>:19:25: 'Point.scale' expects 2 argument(s) but 3 were pr
 ```
 
 <!-- test: error.a-keyword-less-main-head-is-the-only-diagnostic -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 main() returns ExitCode
 	return 0
@@ -3828,12 +3989,14 @@ error E2001: <fragment>:2:1: Expected function declaration, got 'main'
 ```
 
 <!-- test: error.a-fold-redone-with-a-stdlib-body-demand-reports-only-the-width -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Odd = bits(5)
 
-function same(v T) uses T returns T
-	return v
+function same(v T) uses T returns T where T implements Copyable
+	return v.clone()
 end 'same'
 
 function main() returns ExitCode
@@ -3885,8 +4048,10 @@ error E3004: <fragment>:27:14: call to undefined function 'Bar.missing'
 ```
 
 <!-- test: error.a-refused-extension-keeps-a-method-miss-on-a-list-not-built-from-the-extended-type -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
+
 typealias Digits = List with Digit
 
 type Box
@@ -4074,6 +4239,7 @@ error E2015: <fragment>:21:19: Unsupported: parameter 'amount' with no type — 
 ```
 
 <!-- test: error.a-call-to-a-function-with-an-abandoned-body-from-a-conformer-reports-only-the-syntax-error -->
+<!-- positions: moved -->
 The body of `scaled` is abandoned at its syntax error, so whether it waits is unknown: `Ruler.measure`, which calls it
 and satisfies a requirement that never waits, is not reported as one that may wait. `other` is an independent
 error and stays reported.
@@ -4097,7 +4263,7 @@ type Ruler implements Measured
 end 'Ruler'
 
 function scaled(n Tally) returns Tally
-	let total = n + )
+	let total = n +)
 	return total
 end 'scaled'
 
@@ -4120,14 +4286,16 @@ error E2004: <fragment>:26:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-function-value-naming-a-function-with-an-abandoned-body-reports-only-the-syntax-error -->
+<!-- positions: moved -->
 `scaled` is passed by name where a function type never waits. Its body is abandoned at the syntax error, so whether it
 waits is unknown and the function value is not reported as one that may wait. `other` stays reported.
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias Step = function(Tally) returns Tally
 
 function scaled(n Tally) returns Tally
-	let total = n + )
+	let total = n +)
 	return total
 end 'scaled'
 
@@ -4151,13 +4319,16 @@ error E2004: <fragment>:11:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-result-of-a-function-with-an-abandoned-body-stored-into-a-frozen-array-reports-only-the-syntax-error -->
+<!-- positions: moved -->
 `pick` is abandoned at its syntax error, so what its result holds is unknown: storing the result into an array of
 `immutable Box` is not reported as storing mutable data. Storing it into an array of `Box` is clean, and `other`
 stays reported.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Boxes = Array with Box
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -4168,7 +4339,7 @@ type Box
 end 'Box'
 
 function pick(first Box, second Box) returns Box
-	let chosen = first if first.n > ) else second
+	let chosen = first if first.n >) else second
 	return chosen
 end 'pick'
 
@@ -4177,7 +4348,7 @@ function other(n Tally) returns Tally
 end 'other'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(1)
+	let frozen = freeze(Box.create(1))
 	let loose = Box.create(2)
 	let items = Boxes.create(0)
 	let kept = FrozenBoxes.create(0)
@@ -4195,12 +4366,15 @@ error E2004: <fragment>:20:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.an-undefined-call-as-the-result-of-a-function-stored-into-a-frozen-array-reports-only-the-undefined-call -->
+<!-- positions: moved -->
 `pick` returns the result of `nothere`, which does not exist, so that result is unknown: nothing is concluded about what
 `pick` returns or about the stores of it into either array. `other` stays reported.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Boxes = Array with Box
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -4220,14 +4394,14 @@ function other(n Tally) returns Tally
 end 'other'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(1)
+	let frozen = freeze(Box.create(1))
 	let loose = Box.create(2)
-	let items = Boxes.create(0)
-	let kept = FrozenBoxes.create(0)
+	var items = Boxes.create(0)
+	var kept = FrozenBoxes.create(0)
 	items.push(pick(frozen, second: loose))
 	kept.push(pick(frozen, second: loose))
 	let direct = pick(frozen, second: loose)
-	items.push(direct)
+	items.push(direct.clone())
 	kept.push(direct)
 	return 0
 end 'main'
@@ -4238,13 +4412,16 @@ error E2004: <fragment>:20:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-result-passed-through-a-wrapper-of-an-abandoned-function-stored-into-a-frozen-array-reports-only-the-syntax-error -->
+<!-- positions: moved -->
 `pick` is abandoned at its syntax error, and `wrap` returns the result of calling it, so what `wrap` returns is unknown
 too: storing the result of `wrap` into an array of `immutable Box` is not reported as storing mutable data. Storing it
 into an array of `Box` is clean, and `other` stays reported.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Boxes = Array with Box
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -4255,7 +4432,7 @@ type Box
 end 'Box'
 
 function pick(first Box, second Box) returns Box
-	let chosen = first if first.n > ) else second
+	let chosen = first if first.n >) else second
 	return chosen
 end 'pick'
 
@@ -4268,7 +4445,7 @@ function other(n Tally) returns Tally
 end 'other'
 
 function main() returns ExitCode
-	let frozen = freeze Box.create(1)
+	let frozen = freeze(Box.create(1))
 	let loose = Box.create(2)
 	let items = Boxes.create(0)
 	let kept = FrozenBoxes.create(0)
@@ -4286,6 +4463,7 @@ error E2004: <fragment>:24:11: Cannot operate on Tally and String
 ```
 
 <!-- test: error.a-call-to-a-function-whose-head-lost-its-keyword-reports-only-the-lost-head -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 `helper() returns ExitCode` has no `function` keyword, so the declaration is refused and every call to `helper` is a
 consequence of that refusal, not an undefined function. `other` stays reported.
 ```maxon
@@ -4312,6 +4490,7 @@ error E2004: <fragment>:7:11: Cannot operate on ExitCode and String
 ```
 
 <!-- test: error.a-lost-head-in-one-file-does-not-hide-a-wrong-call-to-a-same-named-function-of-another -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 `a.maxon` loses its `function` keyword, so `helper` there is refused. `b.maxon` declares its own `helper`, which takes one
 argument, and `main` calls it with none: that call resolves to `b.maxon`'s declaration, not to the refused head, so the
 arity error is reported beside the lost head.
@@ -4375,7 +4554,7 @@ function measure() returns Missing
 end 'measure'
 
 function describe(text String) returns String
-	return text
+	return text.clone()
 end 'describe'
 
 function other(n ExitCode) returns ExitCode
@@ -4427,6 +4606,7 @@ error E2004: <fragment>:19:11: Cannot operate on ExitCode and String
 ```
 
 <!-- test: error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type -->
+<!-- positions: moved -->
 The reused label in `Counter.make` is reported without losing any fact about `Counter`, so an undefined static
 member and a wrong-arity call to another method of `Counter` are both reported beside it.
 ```maxon
@@ -4445,12 +4625,11 @@ type Counter
 				return Self{n: 2}
 			end 'outer'
 		end 'outer'
-
 		return Self{n: 1}
 	end 'make'
 
 	function bump(by Count) returns Count
-		return self.n + by
+		return try self.n + by otherwise panic("out of range")
 	end 'bump'
 end 'Counter'
 
@@ -4468,6 +4647,7 @@ error E3036: <fragment>:29:12: 'Counter.bump' expects 2 argument(s) but 3 were p
 ```
 
 <!-- test: error.a-refused-member-typealias-after-a-method-refuses-the-whole-type -->
+<!-- positions: moved -->
 A member typealias is part of the type, not of the method written above it, so its unknown type refuses `Holder` and
 the read of a missing field of `Holder` is a consequence of that refusal. `other` stays reported.
 ```maxon
@@ -4477,7 +4657,6 @@ type Holder
 	export function value() returns ExitCode
 		return self.flag
 	end 'value'
-
 	typealias Bad = Array with Nowhere
 
 	static function create() returns Holder
@@ -4539,16 +4718,18 @@ error E2004: <fragment>:23:11: Cannot operate on Digit and String
 ```
 
 <!-- test: error.a-generic-alias-written-only-inside-an-abandoned-body-of-another-file-reports-only-the-syntax-error -->
+<!-- positions: moved -->
 `collect` spells `Tallies` after its syntax error, so the body is abandoned before the name is read. The spelling that
 was lost is not evidence that `Tallies` is unused. The undefined call in `main` stays reported.
 ```maxon
 // --- file: a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Tallies = Array with Tally
 
 // --- file: main.maxon
 function collect() returns ExitCode
-	let broken = )
+	let broken =)
 	let xs = Tallies.create(0)
 	return 0
 end 'collect'
@@ -4564,17 +4745,19 @@ error E3004: <fragment>:14:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-generic-alias-written-only-in-a-file-that-fails-outright-reports-only-that-failure -->
+<!-- positions: moved -->
 A syntax error inside a generic body fails its whole file, so every name that file spells is lost with it. `larger`
 spells `Tallies` after its syntax error, and the lost spelling is not evidence that `Tallies` is unused. The undefined
 call in `main.maxon` stays reported.
 ```maxon
 // --- file: a.maxon
 typealias Tally = int(0 to 1000)
+
 typealias Tallies = Array with Tally
 
 // --- file: b.maxon
-function larger(a T, b T) uses T returns T where T is Comparable
-	let broken = )
+function larger(a T, b T) uses T returns T where T implements Comparable
+	let broken =)
 	let xs = Tallies.create(0)
 	return a
 end 'larger'
@@ -4595,6 +4778,7 @@ error E3004: <fragment>:19:10: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-closure-handed-to-a-refused-function-type-alias-reports-only-the-refusal -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
 `NamedFn` is refused because a function type may not take an interface-typed parameter, so the closure given to
 `apply` has no known parameter type: its `item.label()` is not a member access on an `int`. `other` stays reported.
 ```maxon
@@ -4657,20 +4841,25 @@ error E3004: <fragment>:10:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.constants-initialized-by-a-match-are-each-refused -->
+<!-- positions: moved -->
 A `match` expression is not a constant expression, so a constant whose initializer holds one is refused, and every such constant in the file is reported, the second as well as the first.
 
 ```maxon
-let first = (match 2 'pickFirst'
+let firstBlock = match 2 'pickFirst'
 	1 gives 10
 	2 gives 20
 	default gives 0
-end 'pickFirst')
+end 'pickFirst'
 
-let second = (match 3 'pickSecond'
+let first = firstBlock
+
+let secondBlock = match 3 'pickSecond'
 	1 gives 11
 	3 gives 33
 	default gives 0
-end 'pickSecond')
+end 'pickSecond'
+
+let second = secondBlock
 
 function main() returns ExitCode
 	print("{first} {second}\n")

@@ -34,6 +34,7 @@ Dispatch a USER interface method through the witness of a constrained type param
 unknown in `Box.itemDigest`'s shared body, so `self.item.digest()` goes through the `(Point, Digest)` witness.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -43,19 +44,23 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -81,6 +86,7 @@ The same witness dispatch driven in a loop — the fused witness call and its el
 across iterations.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -90,19 +96,23 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -134,6 +144,7 @@ Two constraints on one parameter (`where T is Digest and Tagged`) reserve two wi
 each interface's method reads its own slot.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -147,24 +158,29 @@ end 'Tagged'
 type Point implements Digest, Tagged
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x + self.y
 	end 'digest'
+
 	function tag() returns Code
 		return self.x * self.y
 	end 'tag'
 end 'Point'
 
-type Box uses T where T is Digest and Tagged
+type Box uses T where T implements Digest and Tagged
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function combined() returns Code
-		return self.item.digest() + self.item.tag()
+		return try self.item.digest() + self.item.tag() otherwise panic("out of range")
 	end 'combined'
 end 'Box'
 
@@ -188,6 +204,7 @@ A generic method that dispatches on `T` reached through a sibling self-call — 
 witness slot to the sibling (no reload), so both drive the same witness.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -197,22 +214,27 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function inner() returns Code
 		return self.item.digest()
 	end 'inner'
+
 	function outer() returns Code
 		return self.inner()
 	end 'outer'
@@ -241,6 +263,7 @@ a live element, and the element is freed exactly once: the box's destructor decr
 then the temporary's own drop releases the last one.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -250,19 +273,23 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -299,22 +326,27 @@ end 'Scaled'
 
 type Point implements Scaled
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function scale(k Real) returns Real
 		return k * 2.0
 	end 'scale'
 end 'Point'
 
-type Box uses T where T is Scaled
+type Box uses T where T implements Scaled
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function fromInt() returns Real
 		return self.item.scale(2)
 	end 'fromInt'
+
 	function fromFloat() returns Real
 		return self.item.scale(1.5)
 	end 'fromFloat'
@@ -329,6 +361,7 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -351,19 +384,23 @@ end 'Mixed'
 
 type Point implements Mixed
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function combine(a Integer, k Real, b Integer) returns Real
-		return k + (a + b) as Real
+		return try k + (a + b) as Real otherwise panic("out of range")
 	end 'combine'
 end 'Point'
 
-type Box uses T where T is Mixed
+type Box uses T where T implements Mixed
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Real
 		return self.item.combine(1, k: 3, b: 5)
 	end 'go'
@@ -378,7 +415,9 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -399,19 +438,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Code, b Code) returns Code
-		return self.x + a + b
+		return try self.x + a + b otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.add(1, b: 2)
 	end 'go'
@@ -444,19 +487,23 @@ end 'Mixer'
 
 type Point implements Mixer
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function combine(a Code, k Code, b Code) returns Code
-		return self.x + a * 100 + k * 10 + b
+		return try self.x + a * 100 + k * 10 + b otherwise panic("out of range")
 	end 'combine'
 end 'Point'
 
-type Box uses T where T is Mixer
+type Box uses T where T implements Mixer
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.combine(1, b: 5, k: 3)
 	end 'go'
@@ -491,19 +538,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Code, b Code) returns Code
-		return self.x + a + b
+		return try self.x + a + b otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.add(a: 1, b: 2)
 	end 'go'
@@ -537,19 +588,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Small
+
 	static function create(x Small) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Small, b Small) returns Small
-		return self.x + a + b
+		return try self.x + a + b otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Small
 		return self.item.add(1, b: 2)
 	end 'go'
@@ -599,19 +654,23 @@ end 'Coded'
 
 type Widget implements Coded
 	export var n as Num
+
 	static function create(n Num) returns Self
-		return Self{ n: n }
+		return Self{n: n}
 	end 'create'
+
 	function code() returns ExitCode
 		return 4000000000
 	end 'code'
 end 'Widget'
 
-type Box uses T where T is Coded
+type Box uses T where T implements Coded
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function show() returns ExitCode
 		let v = self.item.code()
 		print("witness={v}\n")
@@ -634,6 +693,7 @@ witness=4000000000
 ```
 
 <!-- test: where-clauses.error.instantiate-nonconforming -->
+<!-- positions: moved -->
 A concrete argument that does not implement the constrained interface is rejected at the instantiation (E3017).
 ```maxon
 typealias Code = int(0 to u32.max)
@@ -644,15 +704,17 @@ end 'Digest'
 
 type Plain
 	export var v as Code
+
 	static function create(v Code) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
 end 'Plain'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -667,6 +729,7 @@ error E3017: <fragment>:22:11: Type 'Plain' does not satisfy constraint 'Digest'
 ```
 
 <!-- test: error.a-where-constraint-is-checked-at-an-INFERRED-instantiation -->
+<!-- positions: moved -->
 ⭐⭐ **AN INSTANTIATION NEED NOT BE SPELLED, AND THE ONE THAT IS NOT IS CHECKED TOO.**
 `checkWhereConstraints` walks the instantiation SITES a program records, and a `typealias` is only one of
 the provenances that mints one — a bare generic factory binding `T` from its own argument mints another.
@@ -682,11 +745,11 @@ interface Sized
 	function size() returns Whole
 end 'Sized'
 
-type Box uses T where T is Sized
+type Box uses T where T implements Sized
 	export var item as T
 
-	static function create(v T) returns Self
-		return Self{item: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 
 	function measure() returns Whole
@@ -704,6 +767,7 @@ error E3017: <fragment>:21:14: Type 'Whole' does not satisfy constraint 'Sized' 
 ```
 
 <!-- test: where-clauses.error.witness-arg-missing-label -->
+<!-- positions: moved -->
 The label grammar is the SAME rule at a witness dispatch as anywhere else: arguments 2 and later must carry
 a `name:` label. `parseWitnessMethodOnValue` parses its arguments through the label rule rather than a bare
 comma loop that would silently accept this call. E2053 is raised by `consumeArgLabel` — the one copy
@@ -717,19 +781,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Code, b Code) returns Code
-		return self.x + a + b
+		return try self.x + a + b otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.add(1, 2)
 	end 'go'
@@ -750,6 +818,7 @@ error E2053: <fragment>:24:27: the second and later arguments must be named ('na
 ```
 
 <!-- test: where-clauses.error.witness-too-few-args -->
+<!-- positions: moved -->
 An UNDER-SUPPLIED witness dispatch is E3036, from the same `slotCallArgs` a direct call is checked by.
 Without an arity check the missing actual would leave an uninitialised register in the argument slot and
 the call would return it, so the program would compile clean and exit on garbage.
@@ -763,19 +832,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Code, b Code) returns Code
-		return self.x + a + b
+		return try self.x + a + b otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.add(1)
 	end 'go'
@@ -796,6 +869,7 @@ error E3036: <fragment>:24:20: 'Adder.add' expects 2 argument(s) but 1 were prov
 ```
 
 <!-- test: where-clauses.error.witness-too-many-args -->
+<!-- positions: moved -->
 The other direction of the same check: one declared formal, two actuals. Arity is tested BEFORE any label is
 resolved (`slotCallArgs`'s first act), so the surplus argument is reported as an arity error and not as an
 unknown label — the same order a direct call is checked in.
@@ -808,19 +882,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Code) returns Code
-		return self.x + a
+		return try self.x + a otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.add(1, b: 2)
 	end 'go'
@@ -841,6 +919,7 @@ error E3036: <fragment>:24:20: 'Adder.add' expects 1 argument(s) but 2 were prov
 ```
 
 <!-- test: where-clauses.error.witness-unknown-label -->
+<!-- positions: moved -->
 A label naming no parameter of the INTERFACE method is E3037. The vocabulary is the interface's, not the
 conformer's — under dictionary-passing the shared body has no concrete callee to ask, and conformance
 compares arity and types only, so several conformers may spell their parameters differently.
@@ -853,19 +932,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Code, b Code) returns Code
-		return self.x + a + b
+		return try self.x + a + b otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.add(1, zzz: 2)
 	end 'go'
@@ -886,6 +969,7 @@ error E3037: <fragment>:24:27: 'Adder.add' has no parameter named 'zzz'
 ```
 
 <!-- test: where-clauses.error.witness-duplicate-label -->
+<!-- positions: moved -->
 Two actuals targeting ONE formal is E3038: the positional first argument fills parameter `a`, and the label
 `a:` names the position it already holds. Arity matches, so only the slotting can see it.
 ```maxon
@@ -897,19 +981,23 @@ end 'Adder'
 
 type Point implements Adder
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function add(a Code, b Code) returns Code
-		return self.x + a + b
+		return try self.x + a + b otherwise panic("out of range")
 	end 'add'
 end 'Point'
 
-type Box uses T where T is Adder
+type Box uses T where T implements Adder
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function go() returns Code
 		return self.item.add(1, a: 2)
 	end 'go'
@@ -930,6 +1018,7 @@ error E3038: <fragment>:24:27: duplicate argument for parameter 'a' of 'Adder.ad
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-arity -->
+<!-- positions: moved -->
 A constraint whose method has the protocol's NAME and the protocol's RESULT but the wrong ARITY is not the
 protocol, and `==` may not dispatch it. An operator has exactly one operand to give, so the formal count is
 as much a part of "is this `Equatable`?" as the result type and the (absent) `throws` clause are —
@@ -948,20 +1037,24 @@ end 'Weird'
 
 type Thing implements Weird
 	export var v as Integer
+
 	static function create(v Integer) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
+
 	function equals(a Thing, b Thing) returns bool
 		return a.v == b.v
 	end 'equals'
 end 'Thing'
 
-type Pair uses T where T is Weird
+type Pair uses T where T implements Weird
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function eq() returns bool
 		return self.a == self.b
 	end 'eq'
@@ -978,6 +1071,7 @@ error E3005: <fragment>:25:17: Operator '==' requires type parameter 'T' to be c
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-formal-type -->
+<!-- positions: moved -->
 A constraint whose method has the protocol's NAME, the protocol's RESULT and the protocol's ARITY but
 declares its formal as something other than `Self` is not the protocol either — the FOURTH hole in the same
 wall, and the twin of `operator-witness-wrong-arity` above. An operator's one operand is a value of `T`, so
@@ -998,20 +1092,24 @@ end 'WeirdEq'
 
 type Thing implements WeirdEq
 	export var v as Integer
+
 	static function create(v Integer) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
+
 	function equals(other Integer) returns bool
 		return other == 7
 	end 'equals'
 end 'Thing'
 
-type Pair uses T where T is WeirdEq
+type Pair uses T where T implements WeirdEq
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function eq() returns bool
 		return self.a == self.b
 	end 'eq'
@@ -1028,6 +1126,7 @@ error E3005: <fragment>:25:17: Operator '==' requires type parameter 'T' to be c
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-formal-type-comparable -->
+<!-- positions: moved -->
 The `Comparable` half of `operator-witness-wrong-formal-type`, so the check is pinned for BOTH protocols
 rather than only one — `<`/`>`/`<=`/`>=` read the same formals off the same
 synthesized interface, and a `compare` taking anything but `Self` is no more `Comparable` than a
@@ -1041,20 +1140,24 @@ end 'WeirdOrd'
 
 type Thing implements WeirdOrd
 	export var v as Integer
+
 	static function create(v Integer) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
+
 	function compare(other Integer) returns Ordering
 		return Ordering.lessThan
 	end 'compare'
 end 'Thing'
 
-type Pair uses T where T is WeirdOrd
+type Pair uses T where T implements WeirdOrd
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function lt() returns bool
 		return self.a < self.b
 	end 'lt'
@@ -1082,28 +1185,33 @@ against the opaque `T` and the jump goes through a witness table. What it DOES n
 a free `grow(a)` and an interface-method `p.grow(a)` write the same array. This case is the third route to it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 end 'Grower'
 
 type Pusher implements Grower
 	export var n as Integer
+
 	static function create(n Integer) returns Self
-		return Self{ n: n }
+		return Self{n: n}
 	end 'create'
-	function grow(dest mutable IntArray)
+
+	function grow(mutates dest IntArray)
 		dest.push(9)
 	end 'grow'
 end 'Pusher'
 
-type Box uses T where T is Grower
+type Box uses T where T implements Grower
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
-	function run(dest IntArray)
+
+	function run(mutates dest IntArray)
 		self.item.grow(dest)
 	end 'run'
 end 'Box'
@@ -1111,10 +1219,10 @@ end 'Box'
 typealias PusherBox = Box with Pusher
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	let b = PusherBox.create(Pusher.create(1))
 	b.run(a)
-	return try a.get(0) otherwise 55
+	return try (try a.get(0) otherwise 55) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1128,28 +1236,33 @@ subject would take this program with it, and nothing else in this file would not
 happened, through the witness table, into an array the program declared mutable.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 end 'Grower'
 
 type Pusher implements Grower
 	export var n as Integer
+
 	static function create(n Integer) returns Self
-		return Self{ n: n }
+		return Self{n: n}
 	end 'create'
-	function grow(dest mutable IntArray)
+
+	function grow(mutates dest IntArray)
 		dest.push(9)
 	end 'grow'
 end 'Pusher'
 
-type Box uses T where T is Grower
+type Box uses T where T implements Grower
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
-	function run(dest IntArray)
+
+	function run(mutates dest IntArray)
 		self.item.grow(dest)
 	end 'run'
 end 'Box'
@@ -1157,10 +1270,10 @@ end 'Box'
 typealias PusherBox = Box with Pusher
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	let b = PusherBox.create(Pusher.create(1))
 	b.run(a)
-	return try a.get(0) otherwise 55
+	return try (try a.get(0) otherwise 55) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1174,6 +1287,7 @@ actually do rather than over the fact that a dispatch happened at all. `Summer.t
 `Box.run` writes nothing, so the `let` is fine. Answers 0 — an empty array's count.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Reader
@@ -1182,19 +1296,23 @@ end 'Reader'
 
 type Summer implements Reader
 	export var n as Integer
+
 	static function create(n Integer) returns Self
-		return Self{ n: n }
+		return Self{n: n}
 	end 'create'
+
 	function total(src IntArray) returns Integer
 		return src.count() as Integer
 	end 'total'
 end 'Summer'
 
-type Box uses T where T is Reader
+type Box uses T where T implements Reader
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function run(src IntArray) returns Integer
 		return self.item.total(src)
 	end 'run'
@@ -1205,7 +1323,7 @@ typealias SummerBox = Box with Summer
 function main() returns ExitCode
 	let a = IntArray.create(0)
 	let b = SummerBox.create(Summer.create(1))
-	return b.run(a) as ExitCode
+	return try b.run(a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1219,24 +1337,29 @@ and returns the identical answer. A resolution that walked only THIS FILE's inte
 had recorded them so far would refuse it with `E2015 … not declared before its constrained use`.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -1269,24 +1392,29 @@ before ANY file is parsed.
 ```maxon
 // --- file: a.maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 type Point implements Digest
 	var x as Coord
 	var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -1319,6 +1447,7 @@ through a `where T is Maker` type parameter. The requirement's return is the ins
 <!-- test: where-clauses.witness-return-generic-instance -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Maker
@@ -1327,21 +1456,25 @@ end 'Maker'
 
 type Builder implements Maker
 	export var seed as Integer
+
 	static function create(seed Integer) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
+
 	function make() returns IntArray
-		let xs = IntArray.create(0)
+		var xs = IntArray.create(0)
 		xs.push(self.seed)
 		return xs
 	end 'make'
 end 'Builder'
 
-type Box uses T where T is Maker
+type Box uses T where T implements Maker
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function first() returns Integer
 		let xs = self.item.make()
 		return try xs.get(0) otherwise 0
@@ -1351,7 +1484,7 @@ end 'Box'
 typealias BuilderBox = Box with Builder
 
 function main() returns ExitCode
-	return BuilderBox.create(Builder.create(42)).first()
+	return try BuilderBox.create(Builder.create(42)).first() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1359,12 +1492,15 @@ end 'main'
 ```
 
 <!-- test: where-clauses.error.witness-return-keeps-the-requirements-alias -->
+<!-- positions: moved -->
 A requirement's declared return alias is the type of the call's result, through a `where T is Maker`
 type parameter exactly as through a direct call: `Other` is a second alias of the same instance, so the
 result of `self.item.make()` does not fit an `Other` parameter.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Other = Array with Integer
 
 interface Maker
@@ -1389,11 +1525,11 @@ function head(xs Other) returns Integer
 	return try xs.get(0) otherwise 0
 end 'head'
 
-type Box uses T where T is Maker
+type Box uses T where T implements Maker
 	let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function first() returns Integer
@@ -1404,7 +1540,7 @@ end 'Box'
 typealias BuilderBox = Box with Builder
 
 function main() returns ExitCode
-	return BuilderBox.create(Builder.create(42)).first() as ExitCode
+	return try BuilderBox.create(Builder.create(42)).first() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1435,14 +1571,11 @@ type Doubler implements Transform
 		if data.count() > self.limit 'big'
 			throw ProbeError.refused
 		end 'big'
-
-		let out = ByteArray.create(0)
-
+		var out = ByteArray.create(0)
 		for b in data 'each'
 			out.push(b)
 			out.push(b)
 		end 'each'
-
 		return out
 	end 'run'
 end 'Doubler'
@@ -1458,40 +1591,34 @@ type Reverser implements Transform
 		if data.count() > self.limit 'big'
 			throw ProbeError.refused
 		end 'big'
-
-		let out = ByteArray.create(0)
-
+		var out = ByteArray.create(0)
 		for b in data 'each'
 			out.insert(0, value: b)
 		end 'each'
-
 		return out
 	end 'run'
 end 'Reverser'
 
-function apply(item T, data ByteArray) uses T returns ByteArray throws ProbeError where T is Transform
+function apply(item T, data ByteArray) uses T returns ByteArray throws ProbeError where T implements Transform
 	let r = try item.run(data)
 	return r
 end 'apply'
 
-function orEmpty(item T, data ByteArray) uses T returns ByteArray where T is Transform
+function orEmpty(item T, data ByteArray) uses T returns ByteArray where T implements Transform
 	let r = try item.run(data) otherwise ByteArray.create(0)
 	return r
 end 'orEmpty'
 
 function show(bytes ByteArray)
 	print("{bytes.count()}:")
-
 	for b in bytes 'each'
 		print(" {b}")
 	end 'each'
-
 	print("\n")
 end 'show'
 
 function main() returns ExitCode
 	let data = ByteArray from [1, 2, 3]
-
 	show(try apply(Doubler.create(8), data: data) otherwise ByteArray.create(0))
 	show(try apply(Reverser.create(8), data: data) otherwise ByteArray.create(0))
 	show(try apply(Doubler.create(2), data: data) otherwise ByteArray.create(0))
@@ -1517,6 +1644,7 @@ Integer`), met by a conformer spelling the same alias and dispatched through a `
 parameter with an `IntArray` argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Summer
@@ -1525,23 +1653,27 @@ end 'Summer'
 
 type Adder implements Summer
 	export var base as Integer
+
 	static function create(base Integer) returns Self
-		return Self{ base: base }
+		return Self{base: base}
 	end 'create'
+
 	function total(xs IntArray) returns Integer
 		var sum = self.base
 		for x in xs 'each'
-			sum = sum + x
+			sum = try sum + x otherwise panic("out of range")
 		end 'each'
 		return sum
 	end 'total'
 end 'Adder'
 
-type Box uses T where T is Summer
+type Box uses T where T implements Summer
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function run(xs IntArray) returns Integer
 		return self.item.total(xs)
 	end 'run'
@@ -1550,11 +1682,11 @@ end 'Box'
 typealias AdderBox = Box with Adder
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(10)
 	xs.push(30)
 	let b = AdderBox.create(Adder.create(2))
-	return b.run(xs)
+	return try b.run(xs) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1577,24 +1709,30 @@ declaration — because the rejected body is abandoned on its own and the rest o
 shape with the broken `interface` in a LATER FILE reports the same two.
 
 <!-- test: where-clauses.error.constraint-interface-unreadable -->
+<!-- skip: language difference: the use of an interface that a syntax error abandoned is a consequence of that error, which is not reported again, where maxon adds an E2015 at the use (README, Where it differs from Maxon: The use of an interface that a syntax error abandoned is a consequence of that error) -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
 		return self.x
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
+
 	static function create(item T) returns Self
-		return Self{ item: item }
+		return Self{item: item}
 	end 'create'
+
 	function go() returns Code
 		return self.item.digest()
 	end 'go'
@@ -1648,7 +1786,7 @@ type Widget implements Derived
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function label() returns Code
@@ -1660,11 +1798,11 @@ type Widget implements Derived
 	end 'extra'
 end 'Widget'
 
-type Box uses T where T is Derived
+type Box uses T where T implements Derived
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function callInherited() returns Code
@@ -1681,7 +1819,7 @@ typealias WidgetBox = Box with Widget
 function main() returns ExitCode
 	let w = Widget.create(7)
 	let b = WidgetBox.create(w)
-	return (b.callInherited() * 10 + b.callOwn()) as ExitCode
+	return try (b.callInherited() * 10 + b.callOwn()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1710,7 +1848,7 @@ type Widget implements Derived
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function label() returns Code
@@ -1718,15 +1856,15 @@ type Widget implements Derived
 	end 'label'
 
 	function scaled(width Code) returns Code
-		return self.seed * width
+		return try self.seed * width otherwise panic("out of range")
 	end 'scaled'
 end 'Widget'
 
-type Box uses T where T is Derived
+type Box uses T where T implements Derived
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function zeroArg() returns Code
@@ -1742,7 +1880,7 @@ typealias WidgetBox = Box with Widget
 
 function main() returns ExitCode
 	let b = WidgetBox.create(Widget.create(7))
-	return (b.zeroArg() + b.oneArg()) as ExitCode
+	return try (b.zeroArg() + b.oneArg()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1789,7 +1927,7 @@ type Widget implements Both
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function base() returns Code
@@ -1809,15 +1947,15 @@ type Widget implements Both
 	end 'both'
 end 'Widget'
 
-type Box uses T where T is Both
+type Box uses T where T implements Both
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function digits() returns Code
-		return ((self.item.base() * SlotRadix + self.item.left()) * SlotRadix + self.item.right()) * SlotRadix + self.item.both()
+		return try ((self.item.base() * SlotRadix + self.item.left()) * SlotRadix + self.item.right()) * SlotRadix + self.item.both() otherwise panic("out of range")
 	end 'digits'
 end 'Box'
 
@@ -1870,7 +2008,7 @@ type Widget implements Left, Right
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function base() returns Code
@@ -1886,15 +2024,15 @@ type Widget implements Left, Right
 	end 'right'
 end 'Widget'
 
-type Box uses T where T is Left and Right
+type Box uses T where T implements Left and Right
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function go() returns Code
-		return self.item.base() * 100 + self.item.left() * 10 + self.item.right()
+		return try self.item.base() * 100 + self.item.left() * 10 + self.item.right() otherwise panic("out of range")
 	end 'go'
 end 'Box'
 
@@ -1933,7 +2071,7 @@ type Widget implements EqL, EqR
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function l() returns Code
@@ -1949,16 +2087,16 @@ type Widget implements EqL, EqR
 	end 'equals'
 end 'Widget'
 
-type Pair uses T where T is EqL and EqR
+type Pair uses T where T implements EqL and EqR
 	export var a as T
 	export var b as T
 
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
 	function go() returns Code
-		return (1 if self.a == self.b else 0) * 100 + self.a.l() * 10 + self.b.r()
+		return try (1 if self.a == self.b else 0) * 100 + self.a.l() * 10 + self.b.r() otherwise panic("out of range")
 	end 'go'
 end 'Pair'
 
@@ -1980,6 +2118,7 @@ and the sentence is TRUE of every interface in the chain. Without this the two c
 satisfied by a resolver that had simply stopped refusing anything. Target-independent.
 
 <!-- test: where-clauses.error.no-constraint-declares-method -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1995,7 +2134,7 @@ type Widget implements Derived
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function label() returns Code
@@ -2007,11 +2146,11 @@ type Widget implements Derived
 	end 'extra'
 end 'Widget'
 
-type Box uses T where T is Derived
+type Box uses T where T implements Derived
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function go() returns Code
@@ -2039,6 +2178,7 @@ which is the interface the author has to edit, and spells each through `assemble
 `name(p t) returns r` the conformance diagnostics already print a requirement with. Target-independent.
 
 <!-- test: where-clauses.error.ambiguous-inherited-requirement -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2054,7 +2194,7 @@ type Widget implements Derived
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function label() returns Code
@@ -2062,11 +2202,11 @@ type Widget implements Derived
 	end 'label'
 end 'Widget'
 
-type Box uses T where T is Derived
+type Box uses T where T implements Derived
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function go() returns Code
@@ -2102,6 +2242,7 @@ distinct conformers' impls, so "both are `Equatable`" does not make them interch
 would silently take whichever was written first. Same E3114 as the `.method()` form. Target-independent.
 
 <!-- test: where-clauses.error.ambiguous-operator-witness -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2113,7 +2254,7 @@ type Widget implements Equatable, AlsoEquatable
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	function equals(other Self) returns bool
@@ -2121,12 +2262,12 @@ type Widget implements Equatable, AlsoEquatable
 	end 'equals'
 end 'Widget'
 
-type Pair uses T where T is Equatable and AlsoEquatable
+type Pair uses T where T implements Equatable and AlsoEquatable
 	export var a as T
 	export var b as T
 
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
 	function same() returns bool
@@ -2160,6 +2301,7 @@ receiver as an argument), and E2015's `no `where` constraint … declares a meth
 the constraint declares it, as a static. Target-independent.
 
 <!-- test: where-clauses.error.static-requirement-through-type-param -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2172,7 +2314,7 @@ type Widget implements Origin
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	static function origin() returns Code
@@ -2184,11 +2326,11 @@ type Widget implements Origin
 	end 'digest'
 end 'Widget'
 
-type Box uses T where T is Origin
+type Box uses T where T implements Origin
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function go() returns Code
@@ -2226,7 +2368,7 @@ type Widget implements Origin
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	static function origin() returns Code
@@ -2238,15 +2380,15 @@ type Widget implements Origin
 	end 'digest'
 end 'Widget'
 
-type Box uses T where T is Origin
+type Box uses T where T implements Origin
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function go() returns Code
-		return self.item.digest() + Widget.origin()
+		return try self.item.digest() + Widget.origin() otherwise panic("out of range")
 	end 'go'
 end 'Box'
 
@@ -2272,6 +2414,7 @@ wrong-arity one, so it takes the same E3005 those take: the author's cure is the
 same sentence. Target-independent.
 
 <!-- test: where-clauses.error.static-operator-witness -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2283,7 +2426,7 @@ type Widget implements StaticEq
 	export var seed as Code
 
 	static function create(seed Code) returns Self
-		return Self{ seed: seed }
+		return Self{seed: seed}
 	end 'create'
 
 	static function equals(other Self) returns bool
@@ -2291,12 +2434,12 @@ type Widget implements StaticEq
 	end 'equals'
 end 'Widget'
 
-type Pair uses T where T is StaticEq
+type Pair uses T where T implements StaticEq
 	export var a as T
 	export var b as T
 
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
 	function same() returns bool
@@ -2329,6 +2472,7 @@ The count is what tells the two apart from a real arity error: the requirement i
 call supplies, so the receiver kind is reported and the argument count never comes up. Target-independent.
 
 <!-- test: where-clauses.error.static-requirement-wrong-arity-at-call -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2336,7 +2480,7 @@ interface Origin
 	static function origin(seed Code) returns Code
 end 'Origin'
 
-type Box uses T where T is Origin
+type Box uses T where T implements Origin
 	export var item as T
 
 	function go() returns Code
@@ -2358,6 +2502,7 @@ Two constraints supplying one `static` name are not an AMBIGUITY — there is no
 because neither of them was ever reachable. Naming the first is the whole answer. Target-independent.
 
 <!-- test: where-clauses.error.two-static-requirements-through-type-param -->
+<!-- positions: moved -->
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -2369,7 +2514,7 @@ interface OriginB
 	static function origin() returns Code
 end 'OriginB'
 
-type Box uses T where T is OriginA, T is OriginB
+type Box uses T where T implements OriginA, T implements OriginB
 	export var item as T
 
 	function go() returns Code
@@ -2406,7 +2551,7 @@ public interface InstanceOrigin
 	function origin() returns Code
 end 'InstanceOrigin'
 
-public type Box uses T where T is StaticOrigin, T is InstanceOrigin
+public type Box uses T where T implements StaticOrigin, T implements InstanceOrigin
 	export var item as T
 
 	function go() returns Code
@@ -2430,8 +2575,8 @@ Map requires `Key is Hashable`. String implements Hashable, so this should work:
 
 ```maxon
 function main() returns ExitCode
-		let m = ["hello": 42]
-		return try m.get("hello") otherwise 0
+	let m = ["hello": 42]
+	return try m.get("hello") otherwise 0
 end 'main'
 ```
 ```exitcode
@@ -2449,27 +2594,27 @@ A user-defined type that implements Hashable can be used as a Map key:
 typealias Integer = int(i64.min to i64.max)
 
 type MyKey implements Hashable, Equatable
-		var value as Integer
+	var value as Integer
 
-		function hash() returns HashValue
-				return self.value * 31
-		end 'hash'
+	function hash() returns HashValue
+		return try self.value * 31 otherwise panic("out of range")
+	end 'hash'
 
-		function equals(other MyKey) returns bool
-				return self.value == other.value
-		end 'equals'
+	function equals(other MyKey) returns bool
+		return self.value == other.value
+	end 'equals'
 
-		static function create(value Integer) returns Self
-			return Self{value: value}
-		end 'create'
+	static function create(value Integer) returns Self
+		return Self{value: value}
+	end 'create'
 end 'MyKey'
 
 typealias MyKeyMap = Map with (MyKey, Integer)
 
 function main() returns ExitCode
-		let m = MyKeyMap.create()
-		try m.insert(freeze MyKey.create(1), value: 42) otherwise ignore
-		return m.count()
+	var m = MyKeyMap.create()
+	try m.insert(thaw(freeze(MyKey.create(1))), value: 42) otherwise ignore
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2481,6 +2626,7 @@ end 'main'
 Using a type that doesn't implement Hashable as a Map key should produce a compile error:
 
 <!-- test: where-clauses.constraint-violation -->
+<!-- positions: moved -->
 ⚠ **TWO LINES, BECAUSE `Map` DECLARES TWO CONSTRAINTS.** `stdlib/Map.maxon:21` spells
 `where Key is Hashable and Equatable`, and `NotHashable` meets neither — so the compiler reports both.
 Every unmet constraint is a separate thing the author has to supply.
@@ -2490,13 +2636,13 @@ Every unmet constraint is a separate thing the author has to supply.
 typealias Integer = int(i64.min to i64.max)
 
 type NotHashable
-		var x as Integer
+	var x as Integer
 end 'NotHashable'
 
 typealias BadMap = Map with (NotHashable, Integer)
 
 function main() returns ExitCode
-		return 0
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -2542,35 +2688,35 @@ A user-defined generic type can use where clauses:
 typealias Integer = int(i64.min to i64.max)
 
 interface Valuable
-		function value() returns Integer
+	function value() returns Integer
 end 'Valuable'
 
 type Wrapper implements Valuable
-		let n as Integer
+	let n as Integer
 
-		function value() returns Integer
-				return self.n
-		end 'value'
+	function value() returns Integer
+		return self.n
+	end 'value'
 
-		static function create(n Integer) returns Self
-			return Self{n: n}
-		end 'create'
+	static function create(n Integer) returns Self
+		return Self{n: n}
+	end 'create'
 end 'Wrapper'
 
-type Holder uses T where T is Valuable
-		export var item as T
+type Holder uses T where T implements Valuable
+	export var item as T
 
-		static function create(item T) returns Self
-			return Self{item: item}
-		end 'create'
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
+	end 'create'
 end 'Holder'
 
 typealias WrapperHolder = Holder with Wrapper
 
 function main() returns ExitCode
-		let w = Wrapper.create(10)
-		let h = WrapperHolder.create(w)
-		return h.item.value()
+	let w = Wrapper.create(10)
+	let h = WrapperHolder.create(w)
+	return try h.item.value() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2588,43 +2734,43 @@ A type parameter can require multiple interface conformance:
 typealias Integer = int(i64.min to i64.max)
 
 interface HasName
-		function name() returns Integer
+	function name() returns Integer
 end 'HasName'
 
 interface HasAge
-		function age() returns Integer
+	function age() returns Integer
 end 'HasAge'
 
 type Person implements HasName, HasAge
-		let years as Integer
+	let years as Integer
 
-		function name() returns Integer
-				return 1
-		end 'name'
+	function name() returns Integer
+		return 1
+	end 'name'
 
-		function age() returns Integer
-				return self.years
-		end 'age'
+	function age() returns Integer
+		return self.years
+	end 'age'
 
-		static function create(age Integer) returns Self
-			return Self{years: age}
-		end 'create'
+	static function create(age Integer) returns Self
+		return Self{years: age}
+	end 'create'
 end 'Person'
 
-type Registry uses T where T is HasName and HasAge
-		export var item as T
+type Registry uses T where T implements HasName and HasAge
+	export var item as T
 
-		static function create(item T) returns Self
-			return Self{item: item}
-		end 'create'
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
+	end 'create'
 end 'Registry'
 
 typealias PersonRegistry = Registry with Person
 
 function main() returns ExitCode
-		let p = Person.create(30)
-		let r = PersonRegistry.create(p)
-		return r.item.age()
+	let p = Person.create(30)
+	let r = PersonRegistry.create(p)
+	return try r.item.age() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2634,33 +2780,34 @@ end 'main'
 ### Where clause violation with and - missing one interface
 
 <!-- test: where-clauses.and-violation -->
+<!-- positions: moved -->
 
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 interface Foo
-		function foo() returns Integer
+	function foo() returns Integer
 end 'Foo'
 
 interface Bar
-		function bar() returns Integer
+	function bar() returns Integer
 end 'Bar'
 
 type OnlyFoo implements Foo
-		function foo() returns Integer
-				return 1
-		end 'foo'
+	function foo() returns Integer
+		return 1
+	end 'foo'
 end 'OnlyFoo'
 
-type NeedsBoth uses T where T is Foo and Bar
-		var item as T
+type NeedsBoth uses T where T implements Foo and Bar
+	var item as T
 end 'NeedsBoth'
 
 typealias Bad = NeedsBoth with OnlyFoo
 
 function main() returns ExitCode
-		return 0
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -2672,17 +2819,18 @@ error E3017: specs/where-clauses/where-clauses.and-violation.maxon:23:11: Type '
 Using `==` or `!=` on a type parameter that isn't constrained with `where T is Equatable` should produce a compile error:
 
 <!-- test: where-clauses.eq-requires-equatable -->
+<!-- positions: moved -->
 ```maxon
 type Box uses T
-		var item as T
+	var item as T
 
-		function eq(other T) returns bool
-				return item == other
-		end 'eq'
+	function eq(other T) returns bool
+		return item == other
+	end 'eq'
 end 'Box'
 
 function main() returns ExitCode
-		return 0
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -2695,27 +2843,28 @@ When the type parameter is properly constrained, `==` should work:
 
 <!-- test: where-clauses.eq-with-equatable -->
 ```maxon
-type Box uses T where T is Equatable
-		var item as T
+type Box uses T where T implements Equatable
+	var item as T
 
-		static function create(item T) returns Self
-			return Self{item: item}
-		end 'create'
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
+	end 'create'
 
-		function eq(other T) returns bool
-				return item == other
-		end 'eq'
+	function eq(other T) returns bool
+		return item == other
+	end 'eq'
 end 'Box'
 
 typealias Int = int(i64.min to i64.max)
+
 typealias IntBox = Box with Int
 
 function main() returns ExitCode
-		let b = IntBox.create(42)
-		if b.eq(42) 'yes'
-				return 1
-		end 'yes'
-		return 0
+	let b = IntBox.create(42)
+	if b.eq(42) 'yes'
+		return 1
+	end 'yes'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -2733,11 +2882,11 @@ can call a constraint-dispatching method on the `Self{…}` it builds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function of(v T) returns Self
-		let built = Self{v: v}
+	static function of(v T) returns Self where T implements Copyable
+		let built = Self{v: v.clone()}
 		if built.matches(v) 'sameValue'
 			return built
 		end 'sameValue'
@@ -2773,15 +2922,15 @@ static the tables the instance method it reaches dispatches through, as it does 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
 	function digest() returns HashValue
 		return v.hash()
 	end 'digest'
 
-	static function digestOf(v T) returns HashValue
-		let h = Self{v: v}
+	static function digestOf(v T) returns HashValue where T implements Copyable
+		let h = Self{v: v.clone()}
 		return h.digest()
 	end 'digestOf'
 end 'Holder'
@@ -2807,7 +2956,7 @@ true
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
 	static function hashOf(v T) returns HashValue
@@ -2836,9 +2985,8 @@ true
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
-
 	var v as T
 
 	static function digestAll(items Items) returns HashValue
@@ -2847,10 +2995,11 @@ type Holder uses T where T is Hashable and Equatable
 end 'Holder'
 
 typealias H = Holder with Val
+
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
-	let items = ValArray.create(0)
+	var items = ValArray.create(0)
 	items.push(41)
 	print("{H.digestAll(items) == items.hash()}\n")
 	return 0
@@ -2866,11 +3015,13 @@ true
 ### A closure has no witness tables to hand a witness-only static
 
 <!-- test: where-clauses.error.a-closure-calling-a-witness-only-static-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 `hashOf` dispatches through `Holder`'s constraints and so takes the tables from its call site. A closure inherits a witness table only for a direct dispatch, so it has none to hand `Self.hashOf`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
 	static function hashOf(v T) returns HashValue
@@ -2903,12 +3054,12 @@ error E2015: <fragment>:12:36: Unsupported: a closure that calls 'hashOf' (which
 ### Error: an array of an unconstrained type parameter is not `Hashable`
 
 <!-- test: where-clauses.error.an-unconstrained-type-parameter-array-is-not-hashable -->
+<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
 type Box uses T
 	export typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -2935,12 +3086,13 @@ error E4006: specs/where-clauses/where-clauses.error.an-unconstrained-type-param
 ### Error: a closure in an instance method hashing a type-parameter array
 
 <!-- test: where-clauses.error.a-closure-in-an-instance-method-hashing-a-type-parameter-array -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
-
 	var items as Items
 
 	static function create(items Items) returns Self
@@ -2954,6 +3106,7 @@ type Holder uses T where T is Hashable and Equatable
 end 'Holder'
 
 typealias H = Holder with Val
+
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
@@ -2977,8 +3130,8 @@ typealias Val = int(i64.min to i64.max)
 type Box uses Item
 	export var item as Item
 
-	static function create(item Item) returns Self
-		return Self{item: item}
+	static function create(item Item) returns Self where Item implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -2988,15 +3141,14 @@ extension Box
 	end 'plain'
 end 'Box'
 
-extension Box where Item is Hashable
+extension Box where Item implements Hashable
 	function describe(salt HashValue) returns HashValue
-		return item.hash() + salt
+		return try item.hash() + salt otherwise panic("out of range")
 	end 'describe'
 end 'Box'
 
-type Owner uses T where T is Hashable and Equatable
+type Owner uses T where T implements Hashable and Equatable
 	export typealias Boxed = Box with T
-
 	var v as T
 
 	static function measure(b Boxed) returns HashValue
@@ -3005,6 +3157,7 @@ type Owner uses T where T is Hashable and Equatable
 end 'Owner'
 
 typealias O = Owner with Val
+
 typealias ValBox = Box with Val
 
 function main() returns ExitCode
@@ -3025,27 +3178,35 @@ true
 <!-- test: where-clauses.static-calls-an-instance-method-that-hashes-a-concrete-field -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 type Labelled uses T
 	var item as T
 	var label as String
-	static function create(item T, label String) returns Self
-		return Self{item: item, label: label}
+
+	static function create(item T, label String) returns Self where T implements Copyable
+		return Self{item: item.clone(), label: label.clone()}
 	end 'create'
+
 	function hasLabel(text String) returns bool
-		let wanted = label
+		let wanted = label.clone()
 		return wanted.equals(text)
 	end 'hasLabel'
+
 	function labelHash() returns HashValue
 		return label.hash()
 	end 'labelHash'
+
 	static function labelled(held Self, text String) returns bool
 		return held.hasLabel(text)
 	end 'labelled'
+
 	static function hashOfLabel(held Self) returns HashValue
 		return held.labelHash()
 	end 'hashOfLabel'
 end 'Labelled'
+
 typealias IntLabelled = Labelled with Val
+
 function main() returns ExitCode
 	let l = IntLabelled.create(7, label: "seven")
 	print("{IntLabelled.labelled(l, text: "seven")}\n")
@@ -3066,23 +3227,30 @@ true
 <!-- test: where-clauses.static-calls-an-instance-method-that-forwards-to-a-hashing-sibling -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 type Labelled uses T
 	var item as T
 	var label as String
-	static function create(item T, label String) returns Self
-		return Self{item: item, label: label}
+
+	static function create(item T, label String) returns Self where T implements Copyable
+		return Self{item: item.clone(), label: label.clone()}
 	end 'create'
+
 	function labelHash() returns HashValue
 		return label.hash()
 	end 'labelHash'
+
 	function doubledLabelHash() returns HashValue
 		return self.labelHash()
 	end 'doubledLabelHash'
+
 	static function hashOfLabel(held Self) returns HashValue
 		return held.doubledLabelHash()
 	end 'hashOfLabel'
 end 'Labelled'
+
 typealias IntLabelled = Labelled with Val
+
 function main() returns ExitCode
 	let l = IntLabelled.create(7, label: "seven")
 	print("{IntLabelled.hashOfLabel(l) == "seven".hash()}\n")
@@ -3102,36 +3270,35 @@ true
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Outer uses E where E is Hashable and Equatable
+type Outer uses E where E implements Hashable and Equatable
 	export typealias Items = Array with E
-
 	var e as E
 
-	static function create(e E) returns Self
-		return Self{e: e}
+	static function create(e E) returns Self where E implements Copyable
+		return Self{e: e.clone()}
 	end 'create'
 
-	function tally() returns HashValue
-		let items = Items.create(0)
-		items.push(e)
+	function tally() returns HashValue where E implements Copyable
+		var items = Items.create(0)
+		items.push(e.clone())
 		if items.count() == 1 'one'
-			return e.hash() + 1
+			return try e.hash() + 1 otherwise panic("out of range")
 		end 'one'
 		return 0
 	end 'tally'
 end 'Outer'
 
-type Runner uses D where D is Hashable and Equatable
+type Runner uses D where D implements Hashable and Equatable
 	export typealias OuterD = Outer with D
-
 	var d as D
 
-	static function run(o OuterD) returns HashValue
+	static function run(o OuterD) returns HashValue where D implements Copyable
 		return o.tally()
 	end 'run'
 end 'Runner'
 
 typealias R = Runner with Val
+
 typealias ValOuter = Outer with Val
 
 function main() returns ExitCode
@@ -3151,36 +3318,35 @@ true
 
 <!-- test: where-clauses.a-static-calls-a-descriptor-method-on-a-run-instance-of-strings -->
 ```maxon
-type Outer uses E where E is Hashable and Equatable
+type Outer uses E where E implements Hashable and Equatable
 	export typealias Items = Array with E
-
 	var e as E
 
-	static function create(e E) returns Self
-		return Self{e: e}
+	static function create(e E) returns Self where E implements Copyable
+		return Self{e: e.clone()}
 	end 'create'
 
-	function tally() returns HashValue
-		let items = Items.create(0)
-		items.push(e)
+	function tally() returns HashValue where E implements Copyable
+		var items = Items.create(0)
+		items.push(e.clone())
 		if items.count() == 1 'one'
-			return e.hash() + 1
+			return try e.hash() + 1 otherwise panic("out of range")
 		end 'one'
 		return 0
 	end 'tally'
 end 'Outer'
 
-type Runner uses D where D is Hashable and Equatable
+type Runner uses D where D implements Hashable and Equatable
 	export typealias OuterD = Outer with D
-
 	var d as D
 
-	static function run(o OuterD) returns HashValue
+	static function run(o OuterD) returns HashValue where D implements Copyable
 		return o.tally()
 	end 'run'
 end 'Runner'
 
 typealias R = Runner with String
+
 typealias StrOuter = Outer with String
 
 function main() returns ExitCode
@@ -3212,40 +3378,39 @@ type Key implements Hashable, Equatable
 	end 'equals'
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Key'
 
-type Outer uses E where E is Hashable and Equatable
+type Outer uses E where E implements Hashable and Equatable
 	export typealias Items = Array with E
-
 	var e as E
 
-	static function create(e E) returns Self
-		return Self{e: e}
+	static function create(e E) returns Self where E implements Copyable
+		return Self{e: e.clone()}
 	end 'create'
 
-	function tally() returns HashValue
-		let items = Items.create(0)
-		items.push(e)
+	function tally() returns HashValue where E implements Copyable
+		var items = Items.create(0)
+		items.push(e.clone())
 		if items.count() == 1 'one'
-			return e.hash() + 1
+			return try e.hash() + 1 otherwise panic("out of range")
 		end 'one'
 		return 0
 	end 'tally'
 end 'Outer'
 
-type Runner uses D where D is Hashable and Equatable
+type Runner uses D where D implements Hashable and Equatable
 	export typealias OuterD = Outer with D
-
 	var d as D
 
-	static function run(o OuterD) returns HashValue
+	static function run(o OuterD) returns HashValue where D implements Copyable
 		return o.tally()
 	end 'run'
 end 'Runner'
 
 typealias KeyRunner = Runner with Key
+
 typealias KeyOuter = Outer with Key
 
 function main() returns ExitCode
@@ -3264,11 +3429,12 @@ true true
 ### A closure has no witness tables to hand a static that carries them
 
 <!-- test: where-clauses.error.a-closure-calling-a-witness-carrying-static-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 `run` reaches a method that dispatches through `Outer`'s constraints, so it takes `Runner`'s witness tables from its call site. A closure inherits a witness table only for a direct dispatch, so it has none to hand `Self.run`.
 ```maxon
-type Outer uses E where E is Hashable and Equatable
+type Outer uses E where E implements Hashable and Equatable
 	export typealias Items = Array with E
-
 	var e as E
 
 	static function create(e E) returns Self
@@ -3281,14 +3447,12 @@ type Outer uses E where E is Hashable and Equatable
 		if items.count() == 1 'one'
 			return e.hash() + 1
 		end 'one'
-
 		return 0
 	end 'tally'
 end 'Outer'
 
-type Runner uses D where D is Hashable and Equatable
+type Runner uses D where D implements Hashable and Equatable
 	export typealias OuterD = Outer with D
-
 	var d as D
 
 	static function run(o OuterD) returns HashValue
@@ -3306,6 +3470,7 @@ type Runner uses D where D is Hashable and Equatable
 end 'Runner'
 
 typealias R = Runner with String
+
 typealias StrOuter = Outer with String
 
 function main() returns ExitCode
@@ -3326,7 +3491,7 @@ error E2015: <fragment>:32:41: Unsupported: a closure that calls 'run' (which di
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
 	static function same(a T, b T) returns bool
@@ -3339,6 +3504,7 @@ type Holder uses T where T is Equatable
 end 'Holder'
 
 typealias StrHolder = Holder with String
+
 typealias IntHolder = Holder with Integer
 
 function main() returns ExitCode
@@ -3371,11 +3537,9 @@ type Rev implements Comparable, Equatable
 		if self.n > other.n 'gt'
 			return Ordering.lessThan
 		end 'gt'
-
 		if self.n < other.n 'lt'
 			return Ordering.greaterThan
 		end 'lt'
-
 		return Ordering.equalTo
 	end 'compare'
 
@@ -3384,7 +3548,7 @@ type Rev implements Comparable, Equatable
 	end 'equals'
 end 'Rev'
 
-type Pair uses T where T is Comparable
+type Pair uses T where T implements Comparable
 	var v as T
 
 	static function smaller(a T, b T) returns bool
@@ -3404,12 +3568,12 @@ type Pair uses T where T is Comparable
 	end 'crossInt'
 end 'Pair'
 
-type Runner uses D where D is Comparable
+type Runner uses D where D implements Comparable
 	export typealias PD = Pair with D
 	var d as D
 
-	static function make(d D) returns Self
-		return Self{d: d}
+	static function make(d D) returns Self where D implements Copyable
+		return Self{d: d.clone()}
 	end 'make'
 
 	static function run(a D, b D) returns bool
@@ -3422,8 +3586,11 @@ type Runner uses D where D is Comparable
 end 'Runner'
 
 typealias IntPair = Pair with Integer
+
 typealias RevPair = Pair with Rev
+
 typealias RevRunner = Runner with Rev
+
 typealias IntRunner = Runner with Integer
 
 function main() returns ExitCode
@@ -3454,9 +3621,11 @@ false true
 ```
 
 <!-- test: where-clauses.error.a-closure-calling-a-comparing-static-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 `same` compares `T` values and so takes its tables from its call site. The closure inherits a table only for a direct dispatch, so it has none to hand `Self.same`.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
 	static function create(v T) returns Self
@@ -3488,11 +3657,11 @@ error E2015: <fragment>:14:41: Unsupported: a closure that calls 'same' (which d
 <!-- test: where-clauses.a-static-comparing-integers-in-a-constrained-type-carries-no-tables -->
 Control: the comparison is between two `Count` values, not type-parameter values, so `below` takes no witness tables and a closure may call it without a qualifier.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function below(i Count, n Count) returns bool
@@ -3525,11 +3694,11 @@ true
 <!-- test: where-clauses.a-static-comparing-field-reads-takes-the-call-sites-tables -->
 `a.v == b.v` compares two reads of a field typed at `T`, through the `Self` parameters that hold them.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function sameField(a Self, b Self) returns bool
@@ -3557,18 +3726,18 @@ true false
 <!-- test: where-clauses.a-static-comparing-call-results-takes-the-call-sites-tables -->
 `keep(a) == keep(b)` compares two call results typed at `T`.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function keep(x T) returns T
-		return x
+	static function keep(x T) returns T where T implements Copyable
+		return x.clone()
 	end 'keep'
 
-	static function sameKept(a T, b T) returns bool
+	static function sameKept(a T, b T) returns bool where T implements Copyable
 		return keep(a) == keep(b)
 	end 'sameKept'
 end 'Holder'
@@ -3603,11 +3772,9 @@ type Rev implements Comparable, Equatable
 		if self.n > other.n 'gt'
 			return Ordering.lessThan
 		end 'gt'
-
 		if self.n < other.n 'lt'
 			return Ordering.greaterThan
 		end 'lt'
-
 		return Ordering.equalTo
 	end 'compare'
 
@@ -3616,9 +3783,8 @@ type Rev implements Comparable, Equatable
 	end 'equals'
 end 'Rev'
 
-type Holder uses T where T is Comparable
+type Holder uses T where T implements Comparable
 	export typealias Items = Array with T
-
 	var v as T
 
 	static function firstBelowSecond(items Items) returns bool
@@ -3629,15 +3795,18 @@ type Holder uses T where T is Comparable
 end 'Holder'
 
 typealias IntHolder = Holder with Integer
+
 typealias RevHolder = Holder with Rev
+
 typealias IntArray = Array with Integer
+
 typealias RevArray = Array with Rev
 
 function main() returns ExitCode
-	let rising = IntArray.create(0)
+	var rising = IntArray.create(0)
 	rising.push(1)
 	rising.push(2)
-	let reversed = RevArray.create(0)
+	var reversed = RevArray.create(0)
 	reversed.push(Rev.create(1))
 	reversed.push(Rev.create(2))
 	print("{IntHolder.firstBelowSecond(rising)} {RevHolder.firstBelowSecond(reversed)}\n")
@@ -3658,7 +3827,7 @@ true false
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Pair uses T where T is Comparable
+type Pair uses T where T implements Comparable
 	var v as T
 
 	static function pick(a T, b T) returns bool
@@ -3666,11 +3835,12 @@ type Pair uses T where T is Comparable
 	end 'pick'
 
 	static function bump(n Integer) returns Integer
-		return n + 1
+		return try n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Pair'
 
 typealias IntPair = Pair with Integer
+
 typealias StrPair = Pair with String
 
 function main() returns ExitCode
@@ -3690,7 +3860,7 @@ true false 5 6
 <!-- test: where-clauses.a-static-dispatching-in-a-generic-nothing-instantiates-compiles -->
 No instantiation of `Holder` exists, so nothing calls `below` or `hashBoth`; both reserve the tables a call would hand them and the program compiles.
 ```maxon
-public type Holder uses T where T is Comparable
+public type Holder uses T where T implements Comparable
 	var v as T
 
 	static function below(a T, b T) returns bool
@@ -3722,29 +3892,29 @@ typealias Val = int(i64.min to i64.max)
 
 type Box uses T
 	export typealias Items = Array with T
-
 	var items as Items
 
-	static function create(items Items) returns Self
-		return Self{items: items}
+	static function create(items Items) returns Self where T implements Copyable
+		return Self{items: items.clone()}
 	end 'create'
 
-	function copyCount() returns Val
-		let local = items
-		let c = try local.slice(0, endIndex: local.count()) otherwise return 0
+	function copyCount() returns Val where T implements Copyable
+		let local = items.clone()
+		let c = local.slice(0, endIndex: local.count())
 		return c.count()
 	end 'copyCount'
 
-	static function countOf(held Self) returns Val
+	static function countOf(held Self) returns Val where T implements Copyable
 		return held.copyCount()
 	end 'countOf'
 end 'Box'
 
 typealias ValBox = Box with Val
+
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
-	let items = ValArray.create(0)
+	var items = ValArray.create(0)
 	items.push(4)
 	print("{ValBox.countOf(ValBox.create(items))}\n")
 	return 0
@@ -3765,33 +3935,33 @@ typealias Val = int(i64.min to i64.max)
 
 type Box uses T
 	export typealias Items = Array with T
-
 	var items as Items
 
-	static function create(items Items) returns Self
-		return Self{items: items}
+	static function create(items Items) returns Self where T implements Copyable
+		return Self{items: items.clone()}
 	end 'create'
 
-	function copyCount() returns Val
-		let local = items
-		let c = try local.slice(0, endIndex: local.count()) otherwise return 0
+	function copyCount() returns Val where T implements Copyable
+		let local = items.clone()
+		let c = local.slice(0, endIndex: local.count())
 		return c.count()
 	end 'copyCount'
 
-	function viaSibling() returns Val
+	function viaSibling() returns Val where T implements Copyable
 		return self.copyCount()
 	end 'viaSibling'
 
-	static function countOf(held Self) returns Val
+	static function countOf(held Self) returns Val where T implements Copyable
 		return held.viaSibling()
 	end 'countOf'
 end 'Box'
 
 typealias ValBox = Box with Val
+
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
-	let items = ValArray.create(0)
+	var items = ValArray.create(0)
 	items.push(4)
 	print("{ValBox.countOf(ValBox.create(items))}\n")
 	return 0
@@ -3810,12 +3980,14 @@ end 'main'
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
 	var items as Items
-	static function create(items Items) returns Self
-		return Self{items: items}
+
+	static function create(items Items) returns Self where T implements Copyable
+		return Self{items: items.clone()}
 	end 'create'
+
 	static function same(a Val, b Val) returns bool
 		let items = a
 		let other = b
@@ -3848,26 +4020,27 @@ A body that reserved none would read two argument registers it never declared. `
 <!-- test: where-clauses.interface-extension-over-a-constrained-conformer -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Step = int(0 to u64.max)
 
-type Ticks uses T where T is Hashable and Equatable
+type Ticks uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
 	var items as Items
 	var at = 0 as Count
 
-	static function create(items Items) returns Self throws IterationError
+	static function create(items Items) returns Self throws IterationError where T implements Copyable
 		if items.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 
-	function current() returns T
-		return try items.get(at) otherwise panic("Ticks.current: the positioning invariant holds")
+	function current() returns T where T implements Copyable
+		return try items.get(at).clone() otherwise panic("Ticks.current: the positioning invariant holds")
 	end 'current'
 
-	function advance() throws IterationError
-		at = at + 1
+	function advance(mutates self) throws IterationError
+		at = try at + 1 otherwise panic("out of range")
 		if at >= items.count() 'done'
 			throw IterationError.exhausted
 		end 'done'
@@ -3875,7 +4048,7 @@ type Ticks uses T where T is Hashable and Equatable
 end 'Ticks'
 
 extension Ticks
-	function skip(n Step) throws IterationError
+	function skip(mutates self, n Step) throws IterationError
 		var i = 0 as Step
 		while i < n 'loop'
 			try self.advance()
@@ -3885,16 +4058,17 @@ extension Ticks
 end 'Ticks'
 
 typealias IntArray = Array with Integer
+
 typealias IntTicks = Ticks with Integer
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(5)
 	a.push(6)
 	a.push(7)
-	let t = try IntTicks.create(a) otherwise panic("non-empty")
+	var t = try IntTicks.create(a) otherwise panic("non-empty")
 	try t.skip(2) otherwise panic("three elements")
-	return t.current()
+	return try t.current() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3921,15 +4095,15 @@ type Point implements sub.Digest
 	end 'create'
 
 	function digest() returns ExitCode
-		return self.x * 2
+		return try self.x * 2 otherwise panic("out of range")
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is sub.Digest
+type Box uses T where T implements sub.Digest
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function itemDigest() returns ExitCode
@@ -3954,17 +4128,18 @@ end 'main'
 `Box.probe` calls `contains` on an `Array with Integer`, whose `Equatable` table is the one for `Integer`. None of `Box`'s own tables is handed on, so `probe` carries no descriptor and no witnesses, and a call through the bare name from `main` has nothing to supply.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Integers = Array with Integer
 
-type Box uses T where T is Hashable and Equatable
+type Box uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function probe() returns bool
-		let xs = Integers.create(0)
+		var xs = Integers.create(0)
 		xs.push(1)
 		xs.push(2)
 		return xs.contains(2)
@@ -3985,15 +4160,15 @@ true
 
 <!-- test: where-clauses.a-static-creating-a-closure-that-reads-nothing-is-not-a-carrier -->
 ```maxon
-type Box uses T where T is Hashable and Equatable
+type Box uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function bump(n Count) returns Count
-		let f = function(x Count) gives x + 1
+		let f = function(x Count) gives try x + 1 otherwise panic("out of range")
 		return f(n)
 	end 'bump'
 end 'Box'
@@ -4013,16 +4188,16 @@ end 'main'
 <!-- test: where-clauses.a-static-with-conditional-witnesses-that-carries-nothing-is-spawned -->
 <!-- unsupported-targets: wasm32-wasi -->
 ```maxon
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function plain(n Count) returns Count
 		sleep(1)
-		return n + 1
+		return try n + 1 otherwise panic("out of range")
 	end 'plain'
 end 'Holder'
 
@@ -4041,9 +4216,11 @@ end 'main'
 ```
 
 <!-- test: where-clauses.error.a-static-reading-its-types-parameter-is-not-spawned -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 ```maxon
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
 	static function create(v T) returns Self
@@ -4082,26 +4259,25 @@ enum Signal
 end 'Signal'
 
 typealias WordMap = Map with (Integer, Count)
+
 typealias SignalMap = Map with (Signal, Count)
 
 function wordLookup(n Count) returns Count
 	sleep(1)
-	let map = WordMap.create()
+	var map = WordMap.create()
 	map.upsert(7, value: 3)
 	map.upsert(9, value: 4)
 	let found = try map.get(9) otherwise return 0
-
-	return n + found
+	return try n + found otherwise panic("out of range")
 end 'wordLookup'
 
 function signalLookup(n Count) returns Count
 	sleep(1)
-	let map = SignalMap.create()
+	var map = SignalMap.create()
 	map.upsert(Signal.minus, value: 3)
 	map.upsert(Signal.plus, value: 4)
 	let found = try map.get(Signal.minus) otherwise return 0
-
-	return n + found
+	return try n + found otherwise panic("out of range")
 end 'signalLookup'
 
 function main() returns ExitCode
@@ -4119,6 +4295,8 @@ end 'main'
 ```
 
 <!-- test: where-clauses.error.a-spawned-method-reading-an-opaque-arrays-elements-has-no-receiver -->
+<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (README, Where it differs from Maxon: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A method of a generic type that reads an element of an `Array with T` takes the instance as its receiver, and a spawn
 carries no receiver: the refusal is the one every method spawn gets, and reading an opaque element makes no method
@@ -4147,7 +4325,6 @@ type Holder uses T
 		let first = try items.get(0) otherwise panic("Holder.head: empty")
 		var copy = Items.create(0)
 		copy.push(first)
-
 		return copy.count()
 	end 'head'
 end 'Holder'
@@ -4157,7 +4334,6 @@ typealias SignalHolder = Holder with Signal
 function main() returns ExitCode
 	var holder = SignalHolder.create()
 	holder.add(Signal.minus)
-
 	let promise = async holder.head()
 	print("{await promise}\n")
 	return 0
@@ -4169,24 +4345,25 @@ error E2015: <fragment>:36:22: Unsupported: `async holder.…` spawns a method o
 
 <!-- test: where-clauses.a-static-with-conditional-witnesses-called-in-a-closure-passed-to-map -->
 ```maxon
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function width(n Count) returns Count
-		return n + sizeof(T)
+		return try n + sizeof(T) otherwise panic("out of range")
 	end 'width'
 end 'Holder'
 
 typealias Small = int(0 to 100)
+
 typealias SmallHolder = Holder with Small
 
 function main() returns ExitCode
 	let xs = [1, 2]
-	let ys = xs.map(function(n) gives SmallHolder.width(n))
+	let ys = xs.map(function(n) gives try SmallHolder.width(try n as Count otherwise panic("out of range")) as FullRangeInt otherwise panic("out of range"))
 	print("{try ys.get(0) otherwise 0} {try ys.get(1) otherwise 0}\n")
 	return 0
 end 'main'
@@ -4202,11 +4379,11 @@ end 'main'
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function agree(a T, b T) returns Integer
@@ -4235,15 +4412,16 @@ end 'main'
 <!-- test: where-clauses.a-static-at-the-argument-ceiling-with-conditional-witnesses-is-not-a-carrier -->
 Sixty-two parameters plus two conditional witnesses plus the layout slot would be sixty-five, one past the ceiling. The static reads nothing of `T`, so it is no carrier and takes sixty-two.
 ```maxon
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
 	static function sum(p0 Count, p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count) returns Count
-		return p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 + p16 + p17 + p18 + p19 + p20 + p21 + p22 + p23 + p24 + p25 + p26 + p27 + p28 + p29 + p30 + p31 + p32 + p33 + p34 + p35 + p36 + p37 + p38 + p39 + p40 + p41 + p42 + p43 + p44 + p45 + p46 + p47 + p48 + p49 + p50 + p51 + p52 + p53 + p54 + p55 + p56 + p57 + p58 + p59 + p60 + p61
+		return try p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 + p16 + p17 + p18 + p19 + p20 + p21 + p22 + p23 + p24 + p25 + p26 + p27 + p28 + p29 + p30 + p31 + p32 + p33 + p34 + p35 + p36 + p37 + p38 + p39 + p40 + p41 + p42 + p43 + p44 + p45 + p46 + p47 + p48 + p49 + p50 + p51 + p52 + p53 + p54 + p55 + p56 + p57 + p58 + p59 + p60 + p61 otherwise panic("out of range")
 	end 'sum'
 end 'Holder'
 
 typealias Small = int(0 to 100)
+
 typealias IntHolder = Holder with Small
 
 function main() returns ExitCode
@@ -4262,11 +4440,11 @@ end 'main'
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
 	static function hashOf(v T) returns HashValue
@@ -4295,17 +4473,18 @@ true
 ```
 
 <!-- test: where-clauses.a-call-missing-its-descriptor-and-its-tables-is-refused-once -->
+<!-- positions: moved -->
 `main` names the bare `Holder`, so the call has no instance to take the layout descriptor from or the `where` tables from. It is one refusal, at the call.
 ```maxon
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
 	static function width(n Count) returns Count
-		return n + sizeof(T)
+		return try n + sizeof(T) otherwise panic("out of range")
 	end 'width'
 end 'Holder'
 
@@ -4319,9 +4498,11 @@ error E3162: <fragment>:15:17: 'Holder' is named without type arguments and noth
 ```
 
 <!-- test: where-clauses.a-static-at-the-argument-ceiling-that-reads-its-types-parameter-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 The same sixty-two parameters, but the static reads `sizeof(T)`, so it is a carrier and its layout slot makes the sixty-fifth. The refusal is at the declaration.
 ```maxon
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
 	static function sum(p0 Count, p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count) returns Count
@@ -4330,6 +4511,7 @@ type Holder uses T where T is Hashable and Equatable
 end 'Holder'
 
 typealias Small = int(0 to 100)
+
 typealias IntHolder = Holder with Small
 
 function main() returns ExitCode
@@ -4344,11 +4526,11 @@ error E2015: <fragment>:5:18: Unsupported: a function with 65 argument slots —
 <!-- test: where-clauses.a-closure-written-for-a-descriptor-it-never-reads-leaves-its-static-a-non-carrier -->
 The closure calls a sibling static of the generic type, so it holds a word for the layout descriptor; the sibling reads nothing, so neither the closure nor the static that builds it carries a descriptor and a call through the bare name has nothing to supply.
 ```maxon
-type Box uses T where T is Hashable and Equatable
+type Box uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
 	static function plain() returns Count

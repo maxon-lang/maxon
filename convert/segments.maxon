@@ -1,0 +1,190 @@
+// A shared segment has no close(): its drop releases it, the view unmapped, the handle closed and, for the segment that
+// published the name, the name withdrawn (README, "Where it differs from Maxon": A shared segment is released by its drop).
+// maxon's programs end a segment with `segment.close()`. The statement goes where nothing after it can tell the release at the
+// close from the release when the segment's owner ends: the segment is a local or a parameter of the function, the close is a
+// statement of its own, and from the close to the end of the segment's scope (or to the return that ends the function there)
+// no line names the segment, names SharedSegment, or calls a function of the file, which could publish, adopt or read a
+// section; nor does a loop lie between the segment's declaration and the close, whose next lap would find it closed. Any other
+// close stays, with this warning, which skips its test. maxon's SharedMemoryError.closed, which only an accessor after a
+// close threw, goes too, so its arm goes from a match.
+let segmentCloseWarning = "language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (README, Where it differs from Maxon: A shared segment is released by its drop)"
+
+let segmentTypeName = "SharedSegment"
+
+// dropSegmentCloses removes each `close()` of a shared segment that the segment's drop makes the same, and warns at each other
+// one; then the arms of the closed case.
+function dropSegmentCloses(mutates lines SourceLines, mutates w Warner)
+	if not namesWord(lines, word: segmentTypeName) then return
+	let functions = fileFunctionNames(lines)
+	for i in 0 upto lines.count() 'lines'
+		let line = lineAt(lines, at: i)
+		if not line.isCode() or not isCloseStatement(line.code) then continue 'lines'
+		let owner = textAt(line.code, at: 0)
+		let start = functionStart(lines, before: i)
+		let declared = segmentDeclaration(lines, owner: owner, start: start, before: i)
+		if declared.found and closeIsTheDrop(lines, owner: owner, declared: declared.at, at: i, functions: functions) 'dropped'
+			markRemoved(lines, at: i)
+		end 'dropped' else 'kept'
+			warnLine(w, lines: lines, at: i, message: segmentCloseWarning)
+		end 'kept'
+	end 'lines'
+	dropClosedArms(lines)
+end 'dropSegmentCloses'
+
+// namesWord is whether a kept line names the word.
+function namesWord(lines SourceLines, word String) returns bool
+	for l in lines 'lines'
+		if l.removed then continue 'lines'
+		for t in l.code 'tokens'
+			if t.kind == TokKind.ident and t.text == word then return true
+		end 'tokens'
+	end 'lines'
+	return false
+end 'namesWord'
+
+// isCloseStatement is whether the code is `name.close()` and nothing else.
+function isCloseStatement(code Tokens) returns bool
+	return code.count() == 5 and kindAt(code, at: 0) == TokKind.ident and textAt(code, at: 1) == "." and isWordAt(code, at: 2, word: "close") and textAt(code, at: 3) == "(" and textAt(code, at: 4) == ")"
+end 'isCloseStatement'
+
+// fileFunctionNames are the names of the functions the file declares.
+function fileFunctionNames(lines SourceLines) returns Names
+	var names = Names.create()
+	for l in lines 'lines'
+		if not l.isCode() then continue 'lines'
+		let at = skipModifiers(l.code)
+		if isWordAt(l.code, at: at, word: "function") and kindAt(l.code, at: nextToken(at)) == TokKind.ident then names.insert(textAt(l.code, at: nextToken(at)))
+	end 'lines'
+	return names
+end 'fileFunctionNames'
+
+// isFunctionHeader is whether the code declares a function.
+function isFunctionHeader(code Tokens) returns bool
+	let at = skipModifiers(code)
+	return isWordAt(code, at: at, word: "function") and kindAt(code, at: nextToken(at)) == TokKind.ident
+end 'isFunctionHeader'
+
+// functionStart is the header of the function that holds the line before, or the first line where none does.
+function functionStart(lines SourceLines, before Count) returns Count
+	var i = before
+	while i > 0 'back'
+		i = i - 1
+		let line = lineAt(lines, at: i)
+		if line.isCode() and isFunctionHeader(line.code) then return i
+	end 'back'
+	return 0
+end 'functionStart'
+
+// segmentDeclaration is the line from start up to before that makes owner a shared segment: a parameter of the header at
+// start, or a let or a var whose value names SharedSegment.
+function segmentDeclaration(lines SourceLines, owner String, start Count, before Count) returns Found
+	for i in start upto before 'lines'
+		let line = lineAt(lines, at: i)
+		if not line.isCode() then continue 'lines'
+		if i == start and isFunctionHeader(line.code) 'header'
+			for k in 0 upto line.code.count() 'params'
+				if isWordAt(line.code, at: k, word: owner) and isWordAt(line.code, at: nextToken(k), word: segmentTypeName) then return Found.of(i)
+			end 'params'
+			continue 'lines'
+		end 'header'
+		let binds = (line.first() == "let" or line.first() == "var") and isWordAt(line.code, at: 1, word: owner)
+		if binds and namesToken(line.code, word: segmentTypeName) then return Found.of(i)
+	end 'lines'
+	return Found.nowhere()
+end 'segmentDeclaration'
+
+function namesToken(code Tokens, word String) returns bool
+	for t in code 'tokens'
+		if t.kind == TokKind.ident and t.text == word then return true
+	end 'tokens'
+	return false
+end 'namesToken'
+
+// closeIsTheDrop is whether nothing between the close at at and the end of the owner's scope could tell the close from the
+// owner's drop there.
+function closeIsTheDrop(lines SourceLines, owner String, declared Count, at Count, functions Names) returns bool
+	let closeIndent = lineAt(lines, at: at).indent.byteLength()
+	let declaredLine = lineAt(lines, at: declared)
+	// A parameter's scope is the function's body, one tab in from its header.
+	var scopeIndent = declaredLine.indent.byteLength()
+	if isFunctionHeader(declaredLine.code) then scopeIndent = nextToken(scopeIndent)
+	for i in nextToken(declared) upto at 'between'
+		let line = lineAt(lines, at: i)
+		if not line.isCode() or line.indent.byteLength() >= closeIndent or line.indent.byteLength() < scopeIndent then continue 'between'
+		if line.first() == "for" or line.first() == "while" then return false
+	end 'between'
+	var returned = false
+	for i in nextToken(at) upto lines.count() 'after'
+		let line = lineAt(lines, at: i)
+		if not line.isCode() then continue 'after'
+		let indent = line.indent.byteLength()
+		if indent < scopeIndent then return true
+		if returned and indent <= closeIndent then return true
+		if not observesNothing(line.code, owner: owner, functions: functions) then return false
+		if indent == closeIndent and line.first() == "return" then returned = true
+	end 'after'
+	return true
+end 'closeIsTheDrop'
+
+// observesNothing is whether code names neither the owner nor SharedSegment and calls no function of the file, in an
+// interpolation of a string too.
+function observesNothing(code Tokens, owner String, functions Names) returns bool
+	for k in 0 upto code.count() 'tokens'
+		if kindAt(code, at: k) == TokKind.string and not interpolatesNothing(textAt(code, at: k), owner: owner, functions: functions) then return false
+		if kindAt(code, at: k) != TokKind.ident then continue 'tokens'
+		let word = textAt(code, at: k)
+		if word == owner or word == segmentTypeName then return false
+		if textAt(code, at: nextToken(k)) == "(" and functions.contains(word) and not (k > 0 and textAt(code, at: k - 1) == ".") then return false
+	end 'tokens'
+	return true
+end 'observesNothing'
+
+// interpolatesNothing is whether a string's interpolations, if it has any, name neither the owner nor SharedSegment and call no
+// function of the file: a text that holds a brace and one of the names is taken to.
+function interpolatesNothing(text String, owner String, functions Names) returns bool
+	if not text.contains("\{") then return true
+	if text.contains(owner) or text.contains(segmentTypeName) then return false
+	for name in functions 'functions'
+		if text.contains("{name}(") then return false
+	end 'functions'
+	return true
+end 'interpolatesNothing'
+
+// dropClosedArms removes the closed case from the arms of a match on a SharedMemoryError: an arm `closed gives v` after a line
+// `x or` becomes `x gives v`, a lone one goes, and so does a line `closed or`.
+function dropClosedArms(mutates lines SourceLines)
+	for i in 0 upto lines.count() 'lines'
+		let line = lineAt(lines, at: i)
+		if not line.isCode() or not isWordAt(line.code, at: 0, word: "closed") then continue 'lines'
+		let next = textAt(line.code, at: 1)
+		if next == "or" and line.code.count() == 2 'chained'
+			markRemoved(lines, at: i)
+			continue 'lines'
+		end 'chained'
+		if next != "gives" then continue 'lines'
+		let before = previousCodeLine(lines, before: i)
+		var code = Tokens.create(0)
+		if before.found then code = lineAt(lines, at: before.at).code.clone()
+		if code.count() > 0 and textAt(code, at: code.count() - 1) == "or" 'joined'
+			_ = code.pop()
+			code.append(tokensFrom(line.code, start: 1))
+			setCode(lines, at: before.at, code: code)
+		end 'joined'
+		markRemoved(lines, at: i)
+	end 'lines'
+end 'dropClosedArms'
+
+// previousCodeLine is the last kept line of code before before.
+function previousCodeLine(lines SourceLines, before Count) returns Found
+	var i = before
+	while i > 0 'back'
+		i = i - 1
+		if lineAt(lines, at: i).isCode() then return Found.of(i)
+	end 'back'
+	return Found.nowhere()
+end 'previousCodeLine'
+
+// nextToken is the index after at.
+function nextToken(at Count) returns Count
+	return try at + 1 otherwise panic("convert: an index past a count")
+end 'nextToken'

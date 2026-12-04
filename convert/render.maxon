@@ -1,0 +1,195 @@
+// The layout the conversion writes before the compiler's fmt puts it in minimaxon's: spacing, blank lines and the indent of
+// comments, so that both clean files and files with unsupported constructs come out alike.
+
+let serviceKeyword = "service"
+
+enum Container
+	topLevel
+	inTypeLike
+	inInterface
+	inFunc
+end 'Container'
+
+type Frame
+	export var indent as String
+	export var kind as Container
+	export var seen as bool
+
+	static function make(consumes indent String, kind Container) returns Frame
+		return Frame{indent: indent, kind: kind, seen: false}
+	end 'make'
+end 'Frame'
+
+typealias Frames = Array with Frame
+
+function isExprPrefixKeyword(word String) returns bool
+	return word == "return" or word == "let" or word == "var" or word == "if" or word == "else" or word == "while" or word == "for" or word == "in" or word == "to" or word == "upto" or word == "and" or word == "or" or word == "xor" or word == "not" or word == "mod" or word == "shl" or word == "shr" or word == "gives" or word == "then" or word == "try" or word == "otherwise" or word == "throw" or word == "throws" or word == "match" or word == "as" or word == "from"
+end 'isExprPrefixKeyword'
+
+function spaceBeforeParenKeyword(word String) returns bool
+	return word == "if" or word == "else" or word == "while" or word == "for" or word == "in" or word == "to" or word == "upto" or word == "return" or word == "try" or word == "otherwise" or word == "with" or word == "and" or word == "or" or word == "xor" or word == "not" or word == "mod" or word == "shl" or word == "shr" or word == "gives" or word == "then" or word == "throw" or word == "throws" or word == "match" or word == "as" or word == "let" or word == "var" or word == "mutates" or word == "consumes" or word == "sets" or word == "returns" or word == "where" or word == "implements" or word == "uses" or word == "from" or word == "await" or word == "async"
+end 'spaceBeforeParenKeyword'
+
+function isUnaryMinus(toks Tokens, idx Count) returns bool
+	if idx == 0 then return true
+	let prevKind = kindAt(toks, at: idx - 1)
+	let p = textAt(toks, at: idx - 1)
+	if prevKind == TokKind.punct and (p == "(" or p == "[" or p == "\{" or p == "," or p == ":" or p == "=" or p == "+" or p == "-" or p == "*" or p == "/" or p == "==" or p == "!=" or p == "<" or p == "<=" or p == ">" or p == ">=") then return true
+	return prevKind == TokKind.ident and isExprPrefixKeyword(p)
+end 'isUnaryMinus'
+
+function needsSpace(toks Tokens, prevIdx Count, curIdx Count) returns bool
+	let prev = textAt(toks, at: prevIdx)
+	let cur = textAt(toks, at: curIdx)
+	// Never a space after these.
+	if prev == "(" or prev == "\{" or prev == "." or prev == "[" then return false
+	if prev == "-" and isUnaryMinus(toks, idx: prevIdx) then return false
+	// Never a space before these.
+	if cur == ")" or cur == "\}" or cur == "," or cur == ":" or cur == "." or cur == "]" or cur == "\{" then return false
+	if cur == "[" then return true
+	if cur == "(" 'paren'
+		// Join '(' to a callee or a declaration's name, `int`, `panic`, `sizeof`, `countof`, `Self`, or `)` / `]`.
+		if prev == ")" or prev == "]" then return false
+		if kindAt(toks, at: prevIdx) == TokKind.ident 'word'
+			if not spaceBeforeParenKeyword(prev) then return false
+			if prevIdx > 0 and (textAt(toks, at: prevIdx - 1) == "." or textAt(toks, at: prevIdx - 1) == "function") then return false
+		end 'word'
+		return true
+	end 'paren'
+	return true
+end 'needsSpace'
+
+// renderCodeTokens writes a line's code tokens by minimaxon's spacing rules.
+function renderCodeTokens(toks Tokens) returns String
+	var out = ""
+	for (i, t) in toks.enumerated() 'each'
+		if i > 0 and needsSpace(toks, prevIdx: i - 1, curIdx: i as Count) then out = "{out} "
+		out = "{out}{t.text}"
+	end 'each'
+	return out
+end 'renderCodeTokens'
+
+function isMethodLine(l SourceLine) returns bool
+	let idx = skipModifiers(l.code)
+	return isWordAt(l.code, at: idx, word: "function") and not declaresNoFunction(l.code, fnIdx: idx)
+end 'isMethodLine'
+
+function isCommentOnlyLine(l SourceLine) returns bool
+	return l.comment != "" and l.code.count() == 0
+end 'isCommentOnlyLine'
+
+// renderFallbackLayout formats lines in minimaxon's layout (spacing, blank lines, comment indentation).
+function renderFallbackLayout(lines SourceLines) returns String
+	// Expand inline TODOs into comment-only lines right before their code line.
+	var expanded = SourceLines.create(0)
+	for l in lines 'expand'
+		if l.removed then continue 'expand'
+		for todo in l.todos 'todos'
+			expanded.push(SourceLine.commentOnly(l.indent.clone(), comment: "{todoPrefix}{todo}"))
+		end 'todos'
+		var kept = l.clone()
+		kept.todos = StringArray.create(0)
+		expanded.push(kept)
+	end 'expand'
+	// Align comment-only lines to the indentation of the next code line.
+	var back = expanded.count()
+	while back > 0 'align'
+		back = back - 1
+		if isCommentOnlyLine(lineAt(expanded, at: back)) 'comment'
+			let next = nextCodeLine(expanded, from: back + 1)
+			let indent = lineAt(expanded, at: next.at).indent.clone() if next.found else ""
+			try expanded.set(back, value: withIndent(lineAt(expanded, at: back), indent: indent)) otherwise panic("convert: a line past the last")
+		end 'comment'
+	end 'align'
+	// Track the enclosing declaration's kind to keep the rules of blank lines.
+	var stack = Frames.create(0)
+	var out = ""
+	var hasWritten = false
+	var pendingBlank = false
+	for i in 0 upto expanded.count() 'lines'
+		let l = lineAt(expanded, at: i)
+		if l.blank 'blank'
+			pendingBlank = true
+			continue 'lines'
+		end 'blank'
+		let prevCommentOnly = i > 0 and isCommentOnlyLine(lineAt(expanded, at: i - 1))
+		if isCommentOnlyLine(l) 'comment'
+			let nextCode = nextCodeLine(expanded, from: i + 1)
+			let prevWasComment = prevCommentOnly and not pendingBlank
+			if not prevWasComment 'group'
+				if not nextCode.found 'eof'
+					// Trailing comments at the end get one blank line after the last declaration.
+					out = writeBlank(out, hasWritten: hasWritten)
+				end 'eof' else if lineAt(expanded, at: nextCode.at).indent == "" and stack.count() == 0 'topLevel'
+					// Comments before a top-level declaration get one blank line, but at the start.
+					if hasWritten then out = writeBlank(out, hasWritten: hasWritten)
+				end 'topLevel' else if seenTypeLike(stack) and isMethodLine(lineAt(expanded, at: nextCode.at)) 'method'
+					// Comments before a method inside a type, an enum or a union go after the blank line.
+					out = writeBlank(out, hasWritten: hasWritten)
+				end 'method' else if pendingBlank and i > 0 and (lineAt(expanded, at: i - 1)).comment != "" 'paragraph'
+					// Keep a paragraph break between comment blocks where blank lines are allowed.
+					if stack.count() == 0 then out = writeBlank(out, hasWritten: hasWritten)
+				end 'paragraph'
+			end 'group'
+			pendingBlank = false
+			out = "{out}{l.indent}{l.comment}\n"
+			hasWritten = true
+			continue 'lines'
+		end 'comment'
+		// A code line.
+		if l.first() == "end" 'end'
+			while stack.count() > 0 and (stack.last().indent.byteLength()) >= l.indent.byteLength() 'pop'
+				_ = stack.pop()
+			end 'pop'
+		end 'end'
+		if not prevCommentOnly 'blankBefore'
+			if l.indent == "" and stack.count() == 0 and l.first() != "end" 'topLevel'
+				if hasWritten then out = writeBlank(out, hasWritten: hasWritten)
+			end 'topLevel' else if seenTypeLike(stack) and isMethodLine(l) 'method'
+				out = writeBlank(out, hasWritten: hasWritten)
+			end 'method'
+		end 'blankBefore'
+		pendingBlank = false
+		if stack.count() > 0 'seen'
+			let top = stack.count() - 1
+			if l.indent.byteLength() > stack.get(top).indent.byteLength() then stack.get(top).seen = true
+		end 'seen'
+		out = "{out}{l.indent}{renderCodeTokens(l.code)}"
+		if l.trailing != "" then out = "{out} {l.trailing}"
+		out = "{out}\n"
+		hasWritten = true
+		// Push a new container if this line opens one.
+		let declIdx = skipModifiers(l.code)
+		if kindAt(l.code, at: declIdx) == TokKind.ident 'opens'
+			let word = textAt(l.code, at: declIdx)
+			if word == "type" or word == serviceKeyword or word == "enum" or word == "union" 'typeLike'
+				stack.push(Frame.make(l.indent.clone(), kind: Container.inTypeLike))
+			end 'typeLike' else if word == "interface" 'interface'
+				stack.push(Frame.make(l.indent.clone(), kind: Container.inInterface))
+			end 'interface' else if word == "function" and not declaresNoFunction(l.code, fnIdx: declIdx) 'function'
+				let inInterface = stack.count() > 0 and (stack.last().kind) == Container.inInterface
+				if not inInterface then stack.push(Frame.make(l.indent.clone(), kind: Container.inFunc))
+			end 'function'
+		end 'opens'
+	end 'lines'
+	return out
+end 'renderFallbackLayout'
+
+// seenTypeLike is whether the innermost container is a type, an enum or a union whose body has begun.
+function seenTypeLike(stack Frames) returns bool
+	if stack.count() == 0 then return false
+	let top = stack.last()
+	return top.kind == Container.inTypeLike and top.seen
+end 'seenTypeLike'
+
+function withIndent(line SourceLine, indent String) returns SourceLine
+	var out = line.clone()
+	out.indent = indent.clone()
+	return out
+end 'withIndent'
+
+// writeBlank ends what is written with a blank line, unless nothing is written yet or it already ends with one.
+function writeBlank(out String, hasWritten bool) returns String
+	if hasWritten and not out.endsWith("\n\n") then return "{out}\n"
+	return out.clone()
+end 'writeBlank'

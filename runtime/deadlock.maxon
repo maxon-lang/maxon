@@ -1,0 +1,77 @@
+// The scheduler's deadlock and the answer of Scheduler.quiesce, maxon's: Go's checkdead, asked as a thread joins the idle ones.
+//
+// THE MECHANISM. Three counts of threads, each changed only under the scheduler's lock and read there:
+//   - schedMachinesOffset, the threads that run green threads (Go's mcount), made by initThread; none ends;
+//   - schedIdleThreadCountOffset, the threads on the list of idle threads (Go's nmidle), stepped by the list's doors alone
+//     (putIdleThread, getIdleThread, takeIdleThread), so it is the list's length;
+//   - schedLockedThreadCountOffset, the threads counted as waiting for what only another thread can give them (Go's
+//     nmidlelocked): one that waits for its pinned green thread (stopPinned until startPinned), and the hold of a party
+//     outside every thread, which is counted as a thread that runs for as long as it holds what a thread would run (the
+//     monitor's retake and its take of events, as Go's sysmon brackets them).
+// A thread runs unless it is on the idle list or counted in the third. So a thread in a blocking call, the thread that waits
+// in the event queue, one that a waker took off the list, one being made, one that waits for a processor after a blocking call
+// and one that has taken events and not queued them all run, with no flag of their own: each looks again before it can idle,
+// and its own idling asks the question below.
+//
+// THE DECISION. checkDead runs in the hold of the lock that counts a thread idle (stopThread, incidleLocked). It acts only
+// when no thread runs, and then nothing runs that could change what it reads. Of what can still wake a green thread of itself
+// a timer and a green thread's wait on an event entry are all there is, and the thread that finds either pending as it idles
+// last waits in the event queue instead of stopping (findRunnable, waitInEventQueue), where it runs: so a scheduler found with
+// no thread running has none pending, and a count that says otherwise keeps the program alive, as maxon's does. With none pending, a waiter in quiesce is answered
+// (claimed, the live count stored, put on the global queue, which the thread that stops runs) and otherwise main can never
+// return, which is maxon's runtime abort 92 (schedulerDeadlock). Once main has returned the drain ends on its own (drainEnded).
+//
+// WHO LOOKS AGAIN. What makes the scheduler quiet is done by a thread that then idles and asks, by the thread in the event
+// queue, which leaves it and idles, or by a party outside every thread, whose bracket asks as it ends (incidleLocked). The last
+// waiter or timer to go while a thread waits in the event queue for them breaks its wait (breakIdlePoller).
+
+// deadlockCode is maxon's runtime abort of a program whose green threads can never run again before main returns, and
+// deadlockName its name.
+let deadlockCode = 92 as Count
+
+let deadlockName = "schedulerDeadlock"
+
+// threadsRunning is Go's run in checkdead, under the lock. The count of the locked threads steps below 0 while a party holds
+// what a thread would run, so the counts are words that wrap, and a sum below 0 is the signed word's.
+function threadsRunning(scheduler Count) returns Count
+	let idle = __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedIdleThreadCountOffset), right: __Raw.loadWord(scheduler, offset: schedLockedThreadCountOffset))
+	return __Raw.wrappingSub(__Raw.loadWord(scheduler, offset: schedMachinesOffset), right: idle)
+end 'threadsRunning'
+
+// stepThreadCount steps one of the two counts of idle threads, under the lock.
+function stepThreadCount(scheduler Count, offset Count, change Count)
+	__Raw.storeWord(scheduler, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: offset), right: change))
+end 'stepThreadCount'
+
+// checkDead is Go's checkdead, under the lock by the thread that has just been counted idle. It says whether it readied the
+// quiesce waiter, whose answer is on the global queue for a thread to run, and ends the program when main can never return.
+function checkDead(scheduler Count) returns bool
+	let running = threadsRunning(scheduler)
+	if (running shr liveSignShift) != 0 then panic("the scheduler's counts of threads disagree")
+	if running != 0 then return false
+	if timersNext(scheduler) != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 then return false
+	// Once the drain's end is decided nothing runs again (idleProcGet gives no processor), so no waiter is answered.
+	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset)
+	if ended == drainDecided then return false
+	if claimQuiescer(scheduler) then return true
+	if ended == unset then runtimeAbort(deadlockCode, name: deadlockName)
+	return false
+end 'checkDead'
+
+// incidleLocked is Go's incidlelocked: a thread counts as waiting for what only another thread can give it, for as long as the
+// scheduler may find nothing running while it holds what that other thread would run, and when it counts, the scheduler is
+// asked again (checkDead): a thread is woken for the waiter that this readied, where one was.
+function incidleLocked(scheduler Count)
+	lockScheduler(scheduler)
+	stepThreadCount(scheduler, offset: schedLockedThreadCountOffset, change: 1)
+	let readied = checkDead(scheduler)
+	unlockScheduler(scheduler)
+	if readied then _ = takeThreadFor(scheduler, proc: noProc, spinning: false)
+end 'incidleLocked'
+
+// decidleLocked is the other half: the thread, or the party's hold, counts as running again before what it waits for is given.
+function decidleLocked(scheduler Count)
+	lockScheduler(scheduler)
+	stepThreadCount(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
+	unlockScheduler(scheduler)
+end 'decidleLocked'

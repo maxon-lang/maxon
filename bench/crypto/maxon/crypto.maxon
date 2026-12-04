@@ -1,0 +1,177 @@
+// The other graduated crypto: SHA-256 and SHA-512 of 16 KiB messages, SHA-256 and HMAC-SHA-256 of 32 bytes,
+// ChaCha20-Poly1305 seal of 16 KiB, HKDF-SHA-256 of 32 bytes, X25519 and P-256 ECDH shared secrets, P-256 ECDSA signatures
+// and their verification, and RSA-2048 PKCS #1 v1.5 SHA-256 verification.
+let rsaPublicHex = "30820122300d06092a864886f70d01010105000382010f003082010a0282010100ea3387cfe5c76ebb896a3cae340249f7991309530c16bf6c4a8f339706edbeac54891fa9737c954ebefb6fbfa9f24f50fb220d47d670c4c95fe17f3f363cd0a85a0b63972d5be451f2fc52441d8e9f4e802e5bf8053c2d81d0a080c842248eda6b4ec6d45bef07210a0656638672c4319f99ec8f3786edd9d14492722d05ebba94985c4f36f7b4446819f17f6ca34fb4682875f60a967d3afd4587589b43f63f4658ed7fe77d5bf185da8872e6c1111c5c2d6e1e09e1e36140c59973b9db57310adbc0c4689059349aa9232c2ad93d7dda26c7b802719a269f35e8e52e4aa21b3ea5e7497934092f467c14c5779d5f283eb072f9b0105a31eeef9ae08d90d1030203010001"
+let rsaSignatureHex = "11521928f78539a5542b037fa31f87cd2f5018179e3e6cb411db1b09d3a29649f552b370729cfba18b17be4cdeb2435575e92e154548682b5fef70e834eed17cd60483dce7c9c81d9ad2cf5e2e10e57d0db76690185b326bb4cf49c1f98991b8ae36d00414feecd22242ca3a56745844e6cfea281ffb6e015d25e5332f1d400d9cab7db24c556c66e90487d2baabfdb11b0c227807cddc3b4fc26e738290c339b4b1c3632e416c9f37b698276ab6222fc40e877561f34ca71857006cd3d176cd0819149376a33810a5ec66a8c08ccc37c6b7167de7f6c697b629e33a0d399cdc0b4941351cec7e7719023bff1e061d4b360f1392ab0c292b1c19617ed94e9125"
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 'letter'
+		return symbol - 0x57
+	end 'letter'
+	return symbol - 0x30
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	let bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(high * 16 + digit(symbol))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function filled(count Count, value Byte) returns ByteArray
+	let bytes = ByteArray.create(0)
+	for _ in 0 upto count 'fill'
+		bytes.push(value)
+	end 'fill'
+	return bytes
+end 'filled'
+
+function report(label String, bytes Count, operations Count, elapsed Count)
+	let shown = 1 if elapsed == 0 else elapsed
+	print("{label} {try ((bytes / 1048576) * 1000 / shown) otherwise 0} MB/s {try (operations * 1000 / shown) otherwise 0} ops/s ({elapsed} ms)\n")
+end 'report'
+
+function hashes(count Count) returns Count
+	let data = filled(16384, value: 42)
+	var check = 0 as Count
+	let start256 = Clock.nowMs()
+	for i in 0 upto count 'sha256'
+		try data.set(0, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try sha256(data).get(0) otherwise 0) as Count
+	end 'sha256'
+	report("sha256-16384B", bytes: 16384 * count, operations: count, elapsed: (Clock.nowMs() - start256) as Count)
+	let start512 = Clock.nowMs()
+	for i in 0 upto count 'sha512'
+		try data.set(0, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try sha512(data).get(0) otherwise 0) as Count
+	end 'sha512'
+	report("sha512-16384B", bytes: 16384 * count, operations: count, elapsed: (Clock.nowMs() - start512) as Count)
+	// The short digests and MACs of a handshake's transcript and key schedule.
+	let short = filled(32, value: 5)
+	let shortCount = count * 32
+	let startShort = Clock.nowMs()
+	for i in 0 upto shortCount 'sha256Short'
+		try short.set(0, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try sha256(short).get(0) otherwise 0) as Count
+	end 'sha256Short'
+	report("sha256-32B", bytes: 0, operations: shortCount, elapsed: (Clock.nowMs() - startShort) as Count)
+	let key = filled(32, value: 6)
+	let startMac = Clock.nowMs()
+	for i in 0 upto shortCount 'hmacShort'
+		try short.set(0, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try hmac(HashAlgorithm.sha256, key: key, message: short).get(0) otherwise 0) as Count
+	end 'hmacShort'
+	report("hmac-sha256-32B", bytes: 0, operations: shortCount, elapsed: (Clock.nowMs() - startMac) as Count)
+	return check
+end 'hashes'
+
+function chacha(count Count) returns Count throws AeadError
+	let cipher = try ChaCha20Poly1305.create(filled(32, value: 7))
+	let nonce = filled(12, value: 9)
+	let additional = ByteArray.create(0)
+	let plaintext = filled(16384, value: 42)
+	var check = 0 as Count
+	let start = Clock.nowMs()
+	for i in 0 upto count 'seal'
+		try plaintext.set(0, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try cipher.seal(nonce, plaintext: plaintext, additionalData: additional)).count()
+	end 'seal'
+	report("chacha20poly1305-seal-16384B", bytes: 16384 * count, operations: count, elapsed: (Clock.nowMs() - start) as Count)
+	return check
+end 'chacha'
+
+function derive(count Count) returns Count throws HkdfError
+	let salt = filled(32, value: 1)
+	let ikm = filled(32, value: 2)
+	let info = filled(16, value: 3)
+	var check = 0 as Count
+	let start = Clock.nowMs()
+	for i in 0 upto count 'hkdf'
+		try ikm.set(0, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try hkdf(HashAlgorithm.sha256, salt: salt, inputKeyMaterial: ikm, info: info, length: 32)).count()
+	end 'hkdf'
+	report("hkdf-sha256-32B", bytes: 0, operations: count, elapsed: (Clock.nowMs() - start) as Count)
+	return check
+end 'derive'
+
+function exchanges(count Count) returns Count
+	let own = filled(32, value: 5)
+	let peerX = try X25519.publicKey(filled(32, value: 6)) otherwise return 0
+	var check = 0 as Count
+	let startX = Clock.nowMs()
+	for i in 0 upto count 'x25519'
+		try own.set(0, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try X25519.sharedSecret(own, peerPublicKey: peerX) otherwise return 0).count()
+	end 'x25519'
+	report("x25519-ecdh", bytes: 0, operations: count, elapsed: (Clock.nowMs() - startX) as Count)
+	let peerP = try EcdhP256.publicKey(filled(32, value: 6)) otherwise return 0
+	let startP = Clock.nowMs()
+	for i in 0 upto count 'p256'
+		try own.set(1, value: (i mod 256) as Byte) otherwise return 0
+		check = check + (try EcdhP256.sharedSecret(own, peerPublicKey: peerP) otherwise return 0).count()
+	end 'p256'
+	report("p256-ecdh", bytes: 0, operations: count, elapsed: (Clock.nowMs() - startP) as Count)
+	return check
+end 'exchanges'
+
+function signatures(count Count) returns Count
+	let key = filled(32, value: 7)
+	let publicKey = try EcdhP256.publicKey(key) otherwise return 0
+	var message = filled(64, value: 3)
+	var check = 0 as Count
+	var signature = ByteArray.create(0)
+	let startSign = Clock.nowMs()
+	for i in 0 upto count 'sign'
+		try message.set(0, value: (i mod 256) as Byte) otherwise return 0
+		signature = try EcdsaP256.sign(key, message: message) otherwise return 0
+		check = check + signature.count()
+	end 'sign'
+	report("p256-sign", bytes: 0, operations: count, elapsed: (Clock.nowMs() - startSign) as Count)
+	let startVerify = Clock.nowMs()
+	for _ in 0 upto count 'verify'
+		let good = try Ecdsa.verify(EcdsaCurve.p256, publicKey: publicKey, message: message, signature: signature) otherwise false
+		if good 'good'
+			check = check + 1
+		end 'good'
+	end 'verify'
+	report("p256-verify", bytes: 0, operations: count, elapsed: (Clock.nowMs() - startVerify) as Count)
+	return check
+end 'signatures'
+
+function verifies(count Count) returns Count
+	let key = fromHex(rsaPublicHex)
+	let signature = fromHex(rsaSignatureHex)
+	let message = ByteArray.create(0)
+	for symbol in "benchmark message".bytes() 'eachByte'
+		message.push(symbol)
+	end 'eachByte'
+	var check = 0 as Count
+	let start = Clock.nowMs()
+	for _ in 0 upto count 'verify'
+		let good = try Rsa.verifyPkcs1v15(key, hash: HashAlgorithm.sha256, message: message, signature: signature) otherwise false
+		if good 'good'
+			check = check + 1
+		end 'good'
+	end 'verify'
+	report("rsa2048-verify", bytes: 0, operations: count, elapsed: (Clock.nowMs() - start) as Count)
+	return check
+end 'verifies'
+
+function main() returns ExitCode
+	var check = hashes(32768)
+	check = check + (try chacha(8192) otherwise return 1)
+	check = check + (try derive(200000) otherwise return 2)
+	check = check + exchanges(2000)
+	check = check + signatures(1000)
+	check = check + verifies(1000)
+	print("check {check}\n")
+	return 0
+end 'main'

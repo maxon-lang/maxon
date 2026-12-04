@@ -1,0 +1,56 @@
+// File.setTimes refuses a Timestamp that Timestamp.unixNanos would refuse, as failed and before the system is asked, so that every
+// system answers alike (an APFS or a Linux file system would take a time that far out and keep another): the seconds of the
+// smallest and the largest word, and the moment one nanosecond past each end of a count of nanoseconds in a signed word, the
+// accessed time and the modified time. A refusal leaves the times of the file as they were.
+//> before: 1000000000.000000100 1100000000.000000200
+//> past the end, accessed: failed
+//> past the end, modified: failed
+//> past the start, accessed: failed
+//> past the start, modified: failed
+//> smallest seconds: failed
+//> largest seconds: failed
+//> after: 1000000000.000000100 1100000000.000000200
+
+let accessedAtFirst = Timestamp.create(1000000000, nanos: 100)
+
+let modifiedAtFirst = Timestamp.create(1100000000, nanos: 200)
+
+// pastTheEnd is one nanosecond past the largest count of nanoseconds in a signed word, 9223372036854775807.
+let pastTheEnd = Timestamp.create(9223372036, nanos: 854775808)
+
+// pastTheStart is one nanosecond before the smallest, -9223372036854775808: the second before -9223372036 is -9223372037.
+let pastTheStart = Timestamp.create(0 - 9223372037, nanos: 145224191)
+
+function outcome(path FilePath, accessed Timestamp, modified Timestamp) returns String
+	try File.setTimes(path, accessedTime: accessed, modifiedTime: modified) otherwise (e) 'refused'
+		return match e 'why'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			busy gives "busy"
+			failed gives "failed"
+		end 'why'
+	end 'refused'
+	return "set"
+end 'outcome'
+
+function timesText(path FilePath) returns String
+	let info = try File.info(path) otherwise panic("no info of the path")
+	return "{info.accessedTime} {info.modifiedTime}"
+end 'timesText'
+
+function main() returns ExitCode
+	let directory = try Directory.temporary() otherwise panic("no directory of temporary files")
+	let file = directory.join("minimaxon-set-times-range-{Process.id()}.txt")
+	try File.writeText(file, content: "text") otherwise panic("cannot write the file")
+	try File.setTimes(file, accessedTime: accessedAtFirst, modifiedTime: modifiedAtFirst) otherwise panic("cannot set the times of the file")
+	print("before: {timesText(file)}\n")
+	print("past the end, accessed: {outcome(file, accessed: pastTheEnd, modified: modifiedAtFirst)}\n")
+	print("past the end, modified: {outcome(file, accessed: accessedAtFirst, modified: pastTheEnd)}\n")
+	print("past the start, accessed: {outcome(file, accessed: pastTheStart, modified: modifiedAtFirst)}\n")
+	print("past the start, modified: {outcome(file, accessed: accessedAtFirst, modified: pastTheStart)}\n")
+	print("smallest seconds: {outcome(file, accessed: Timestamp.fromUnixSeconds(i64.min), modified: modifiedAtFirst)}\n")
+	print("largest seconds: {outcome(file, accessed: accessedAtFirst, modified: Timestamp.fromUnixSeconds(i64.max))}\n")
+	print("after: {timesText(file)}\n")
+	try File.delete(file) otherwise panic("cannot delete the file")
+	return 0
+end 'main'

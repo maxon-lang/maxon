@@ -1,0 +1,57 @@
+// runs: manual
+// native-only
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// Default options, which trust the system's, connect to example.com:443 and verify its chain by the platform on macOS
+// (Security.framework's trust evaluation, runtime/macos_trust.maxon), then by Go's checks of the chain it built; at a fixed
+// time past its notAfter (2100), which the platform is given as a CFDate, the chain is refused as expired
+// (errSecCertificateExpired); and wrong.host.badssl.com, which serves a certificate for *.badssl.com, is refused as another
+// host (errSecHostNameMismatch). It reaches the network, so it runs by hand:
+//	maxon-bin/.maxon/maxon test --manual tests/library/default-options-connect-to-example-com-and-verify-by-the-macos-platform.maxon
+//> example.com: verified
+//> example.com in 2100: certificateRejected expired
+//> wrong.host.badssl.com: certificateRejected hostnameMismatch
+
+function nameOf(error TlsError) returns String
+	return match error 'error'
+		certificateRejected(reason) gives "certificateRejected {reason.name}"
+		trustStoreUnavailable gives "trustStoreUnavailable"
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		timedOut or
+		handshakeTimedOut or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		closed or
+		handshakePending or
+		entropyUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem or
+		protocolError or
+		peerAlert or
+		peerAlertUnrecognised gives "another failure"
+	end 'error'
+end 'nameOf'
+
+function outcome(host String, options TlsClientOptions) returns String
+	var stream = try TlsClient.connect(host, port: 443, options: options) otherwise (error) 'refused'
+		return nameOf(error)
+	end 'refused'
+	stream.close()
+	return "verified"
+end 'outcome'
+
+function main() returns ExitCode
+	print("example.com: {outcome("example.com", options: TlsClientOptions.create())}\n")
+	var late = TlsClientOptions.create()
+	late.setVerificationTime(4102444800)
+	print("example.com in 2100: {outcome("example.com", options: late)}\n")
+	print("wrong.host.badssl.com: {outcome("wrong.host.badssl.com", options: TlsClientOptions.create())}\n")
+	return 0
+end 'main'

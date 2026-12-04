@@ -51,7 +51,7 @@ function main() returns ExitCode
 	let c = Color.green
 	// `.ordinal` may only be observed as data, not compared (E3097) — surface
 	// it as the exit code; green is the second case, so ordinal 1.
-	return c.ordinal as ExitCode
+	return try c.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -99,7 +99,7 @@ end 'HttpStatus'
 function main() returns ExitCode
 	let s = HttpStatus.serverError
 	// ordinal is 2 (third case), not 500 (the raw value)
-	return s.ordinal as ExitCode
+	return try s.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -118,7 +118,7 @@ end 'Threshold'
 
 function main() returns ExitCode
 	let t = Threshold.high
-	return t.ordinal as ExitCode
+	return try t.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -137,7 +137,7 @@ end 'ContentType'
 
 function main() returns ExitCode
 	let ct = ContentType.html
-	return ct.ordinal as ExitCode
+	return try ct.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -156,7 +156,7 @@ end 'Grade'
 
 function main() returns ExitCode
 	let g = Grade.c
-	return g.ordinal as ExitCode
+	return try g.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -175,7 +175,7 @@ end 'Color'
 
 function main() returns ExitCode
 	let c = Color.blue
-	let result = c.ordinal + 10
+	let result = try c.ordinal + 10 otherwise panic("out of range")
 	if result == 12 'check'
 		return 1
 	end 'check'
@@ -198,6 +198,7 @@ would reject it.
 <!-- test: enum-ordinal.bare-case-arithmetic-index -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias IdxArray = Array with Idx
 
 enum Col
@@ -218,7 +219,7 @@ function lookup(table IdxArray, index Idx) returns Idx
 end 'lookup'
 
 function main() returns ExitCode
-	let table = IdxArray.create(0)
+	var table = IdxArray.create(0)
 	var i = 0 as Idx
 	while i < 100 'fill'
 		table.push(i)
@@ -226,7 +227,7 @@ function main() returns ExitCode
 	end 'fill'
 	let col = Col.b
 	let idx = Row.y * Col.COUNT + col
-	return lookup(table, index: idx)
+	return try lookup(table, index: idx) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -246,7 +247,7 @@ end 'Priority'
 typealias OrdinalValue = int(0 to 100)
 
 function getOrdinal(p Priority) returns OrdinalValue
-	return p.ordinal
+	return try p.ordinal as OrdinalValue otherwise panic("out of range")
 end 'getOrdinal'
 
 function main() returns ExitCode
@@ -274,7 +275,7 @@ end 'Shape'
 
 function main() returns ExitCode
 	let s = Shape.square
-	return s.ordinal
+	return try s.ordinal as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -352,7 +353,7 @@ type Outer
 	export let inner as Inner
 
 	static function create(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Outer'
 
@@ -395,7 +396,7 @@ type Holder
 	export let n as Named
 
 	static function create(s Status, n Named) returns Self
-		return Self{s: s, n: n}
+		return Self{s: s, n: n.clone()}
 	end 'create'
 end 'Holder'
 
@@ -425,7 +426,6 @@ function colorFor(n Count) returns Color
 	if n > 1 'second'
 		return Color.blue
 	end 'second'
-
 	return Color.green
 end 'colorFor'
 
@@ -433,7 +433,7 @@ function main() returns ExitCode
 	let table = [10 as Count, 20 as Count, 30 as Count]
 	let c = colorFor(CommandLine.args().count())
 	let at = try table.get(c.ordinal) otherwise 0
-	return at as ExitCode
+	return try at as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -441,6 +441,7 @@ end 'main'
 ```
 
 <!-- test: enum-ordinal.error.an-ordinal-is-not-a-narrower-alias -->
+<!-- positions: moved -->
 An `ElementIndex` is its own type: handing it to a narrower alias is the mismatch every two aliases are, and `as` is the door.
 ```maxon
 typealias Small = int(0 to 100)
@@ -458,7 +459,6 @@ function colorFor(n Count) returns Color
 	if n > 1 'second'
 		return Color.green
 	end 'second'
-
 	return Color.red
 end 'colorFor'
 
@@ -485,12 +485,11 @@ function stepFor(n Count) returns Step
 	if n > 1 'second'
 		return Step.large
 	end 'second'
-
 	return Step.small
 end 'stepFor'
 
 function total(v FullRangeInt) returns FullRangeInt
-	return v + v
+	return try v + v otherwise panic("out of range")
 end 'total'
 
 function take(v Small) returns Small
@@ -499,8 +498,8 @@ end 'take'
 
 function main() returns ExitCode
 	let s = stepFor(CommandLine.args().count())
-	let doubled = total(s.rawValue)
-	return (take(s.rawValue as Small) as ExitCode) + (doubled as ExitCode)
+	let doubled = total(try s.rawValue as FullRangeInt otherwise panic("out of range"))
+	return try (take(try s.rawValue as Small otherwise panic("out of range")) as ExitCode) + (doubled as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -508,6 +507,7 @@ end 'main'
 ```
 
 <!-- test: enum-ordinal.error.a-rawvalue-is-not-a-narrower-alias -->
+<!-- positions: moved -->
 The backing type is `FullRangeInt` and no narrower alias: the mismatch names it.
 ```maxon
 typealias Small = int(0 to 100)
@@ -525,7 +525,6 @@ function stepFor(n Count) returns Step
 	if n > 1 'second'
 		return Step.large
 	end 'second'
-
 	return Step.small
 end 'stepFor'
 

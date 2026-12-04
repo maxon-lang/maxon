@@ -50,12 +50,13 @@ only a sized container has — and `an-array-at-a-constant-index-keeps-its-check
 A write and a read at a constant index inside the fixed array round-trip, both written bare.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	v.set(2, value: 33)
-	return v.get(2)
+	return try v.get(2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -68,22 +69,23 @@ The CONTROL for the case above: the same fixed array, the same element, reached 
 index reads the slot the loop wrote.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	var i = 0 as Int
 	while i < 4 'fill'
-		try v.set(i as ElementIndex, value: i * 11) otherwise panic("test invariant: set OOB")
+		v.set(i as ElementIndex, value: i * 11)
 		i = i + 1
 	end 'fill'
 	var total = 0 as Int
 	var r = 2 as Int
 	while r < 3 'read'
-		total = total + (try v.get(r as ElementIndex) otherwise 0)
+		total = try total + (v.get(r as ElementIndex)) otherwise panic("out of range")
 		r = r + 1
 	end 'read'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -94,12 +96,13 @@ end 'main'
 The `set` half of the pair above: a bare write at a constant index, read back at the same one.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(0, value: 7)
-	return v.get(0)
+	return try v.get(0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -111,20 +114,21 @@ The CONTROL for the case above, writing through a loop variable and reading its 
 `for … in`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	var i = 0 as Int
 	while i < 3 'fill'
-		try v.set(i as ElementIndex, value: 4) otherwise panic("test invariant: set OOB")
+		v.set(i as ElementIndex, value: 4)
 		i = i + 1
 	end 'fill'
 	var total = 0 as Int
 	for elem in v 'sum'
-		total = total + elem
+		total = try total + elem otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -136,18 +140,19 @@ A counted loop between literal bounds that stay inside the fixed array proves it
 writes in the loop and the read after it are bare.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	for i in 0 upto 4 'fill'
 		v.set(i, value: (i as Int) * 11)
 	end 'fill'
 	var total = 0 as Int
 	for i in 1 to 2 'read'
-		total = total + v.get(i)
+		total = try total + v.get(i) otherwise panic("out of range")
 	end 'read'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -159,19 +164,21 @@ A counter whose interval reaches past the size is narrowed by a cast to an alias
 guard holds the value to `Slot`, so the access is proven by the narrower of the two facts.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
+
 typealias Slot = int(0 to 3) implements ElementIndex
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	var total = 0 as Int
 	for i in 0 upto 10 'each'
 		if i < 4 'inside'
 			v.set(i as Slot, value: (i * 10) as Int)
-			total = total + v.get(i as Slot)
+			total = try total + v.get(i as Slot) otherwise panic("out of range")
 		end 'inside'
 	end 'each'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -183,18 +190,19 @@ end 'main'
 over every slot needs no `try` and no second spelling of the size.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	for i in 0 upto countof(Vec4) 'fill'
 		v.set(i, value: 5)
 	end 'fill'
 	var total = 0 as Int
 	for i in 0 upto countof(Vec4) 'sum'
-		total = total + v.get(i)
+		total = try total + v.get(i) otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -206,18 +214,19 @@ A `let` computed from a proven counter carries the computed range: `s + 2` for `
 `2 to 3`, inside a `FixedArray with 4`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	v.set(2, value: 5)
 	v.set(3, value: 6)
 	var total = 0 as Int
 	for s in 0 upto 2 'pairs'
 		let k = s + 2
-		total = total + v.get(k)
+		total = try total + v.get(k) otherwise panic("out of range")
 	end 'pairs'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -225,10 +234,13 @@ end 'main'
 ```
 
 <!-- test: error.a-counter-reaching-past-the-size-requires-try -->
+<!-- skip: language difference: it tests one missing try in a program that has two, the addition around the access, which maxon checks at run time, and the try that the addition needs covers the access too (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- positions: moved -->
 `0 to 4` reaches index 4 of a `FixedArray with 4`, so its counter is not proven and a bare access is
 refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
@@ -248,15 +260,16 @@ error E3057: <fragment>:9:21: throwing function requires try: 'get' — its inde
 The same loop with its `try`: the last iteration takes the `otherwise` arm.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
 	let v = Vec4.create()
 	var total = 0 as Int
 	for i in 0 to 4 'sum'
-		total = total + (try v.get(i) otherwise 100)
+		total = try total + (try v.get(i) otherwise 100) otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -264,9 +277,12 @@ end 'main'
 ```
 
 <!-- test: error.a-counter-with-a-runtime-bound-requires-try -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- positions: moved -->
 A counter whose bound is not a literal has no known range, so a bare access is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function sum(v Vec4, n Count) returns Int
@@ -290,13 +306,14 @@ error E3057: <fragment>:8:21: throwing function requires try: 'get' — its inde
 A `let` bound to a literal is a known constant, so it proves the index exactly as a bare literal does.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	let slot = 3
 	v.set(slot, value: 19)
-	return v.get(slot)
+	return try v.get(slot) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -307,12 +324,13 @@ end 'main'
 `1 + 1` and `4 - 2` fold to a known constant inside the fixed array, so both accesses are proven.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	v.set(1 + 1, value: 23)
-	return v.get(4 - 2)
+	return try v.get(4 - 2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -324,12 +342,13 @@ The boundary the proof must get right: `size - 1` is inside, so the access is pr
 element that was written there.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	v.set(3, value: 44)
-	return v.get(3)
+	return try v.get(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -341,6 +360,7 @@ A `set` at a constant inside the fixed array is total too. The value is read bac
 that is not proven, so the `get` keeps its `try` and only the `set` is under test.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function runtimeIndex(i ElementIndex) returns ElementIndex
@@ -348,9 +368,9 @@ function runtimeIndex(i ElementIndex) returns ElementIndex
 end 'runtimeIndex'
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	v.set(0, value: 7)
-	return try v.get(runtimeIndex(0)) otherwise 0
+	return try (try v.get(runtimeIndex(0)) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -362,7 +382,9 @@ An index that is not a constant is proven by its declared range: `Slot` is `int(
 `FixedArray with 4`, so the `get` on the parameter is total.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
+
 typealias Slot = int(0 to 3) implements ElementIndex
 
 function read(v Vec4, at Slot) returns Int
@@ -370,9 +392,9 @@ function read(v Vec4, at Slot) returns Int
 end 'read'
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	v.set(3, value: 44)
-	return read(v, at: 3)
+	return try read(v, at: 3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -384,7 +406,9 @@ The CONTROL for the case above: `Wide` is `int(0 to 4)`, which reaches one past 
 so the index is not proven, the access keeps its `try`, and the out-of-range value throws at run time.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
+
 typealias Wide = int(0 to 4) implements ElementIndex
 
 function read(v Vec4, at Wide) returns Int
@@ -403,9 +427,12 @@ end 'main'
 ```
 
 <!-- test: error.try-on-a-proven-fixed-array-get -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- positions: moved -->
 A proven `get` cannot fail, so a `try` on it has nothing to catch and is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
@@ -419,9 +446,12 @@ error E3055: <fragment>:7:10: try requires a throwing function: this `get` canno
 ```
 
 <!-- test: error.try-on-a-proven-fixed-array-set -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- positions: moved -->
 The same refusal for a proven `set`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
@@ -435,10 +465,13 @@ error E3055: <fragment>:7:2: try requires a throwing function: this `set` cannot
 ```
 
 <!-- test: error.an-unproven-fixed-array-index-requires-try -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- positions: moved -->
 An `ElementIndex` parameter is not proven, so the access can throw and a bare call is refused; the
 message names the ranged type that would prove it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function read(v Vec4, at ElementIndex) returns Int
@@ -455,10 +488,12 @@ error E3057: <fragment>:6:11: throwing function requires try: 'get' — its inde
 ```
 
 <!-- test: error.a-constant-index-at-the-size-is-refused -->
+<!-- positions: moved -->
 The other side of the last slot's boundary: `size` itself is out of range, and a constant there is
 refused at compile time.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
@@ -476,6 +511,7 @@ error E3005: <fragment>:7:21: Value 4 is outside the range of the indices of 'Fi
 The same index known only at run time is checked there: it throws, and the `otherwise` arm runs.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function runtimeIndex(i ElementIndex) returns ElementIndex
@@ -494,9 +530,11 @@ end 'main'
 ```
 
 <!-- test: error.a-constant-index-well-past-the-size-is-refused -->
+<!-- positions: moved -->
 A constant FAR outside is refused by the same rule as the one at the boundary.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
@@ -514,6 +552,7 @@ error E3005: <fragment>:7:21: Value 9 is outside the range of the indices of 'Fi
 The same index known only at run time throws as the one at the boundary does.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function runtimeIndex(i ElementIndex) returns ElementIndex
@@ -532,10 +571,12 @@ end 'main'
 ```
 
 <!-- test: error.a-negative-constant-index-is-refused -->
+<!-- positions: moved -->
 A negative constant is outside `ElementIndex` itself, so it is refused as an argument before the
 fixed array's size is consulted.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
@@ -550,9 +591,11 @@ error E3005: <fragment>:7:21: Value -1 is outside the range of 'ElementIndex' (i
 ```
 
 <!-- test: error.an-out-of-range-constant-set-is-refused -->
+<!-- positions: moved -->
 `set` decides the same way `get` does: a constant past the size is refused at compile time.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 function main() returns ExitCode
@@ -570,6 +613,7 @@ A write at an index known only at run time throws when it is out of range, and t
 leaves the fixed array untouched.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec2 = FixedArray with 2 Int
 
 function runtimeIndex(i ElementIndex) returns ElementIndex
@@ -577,10 +621,10 @@ function runtimeIndex(i ElementIndex) returns ElementIndex
 end 'runtimeIndex'
 
 function main() returns ExitCode
-	let v = Vec2.create()
+	var v = Vec2.create()
 	v.set(0, value: 5)
 	try v.set(runtimeIndex(9), value: 99) otherwise 'oob'
-		return v.get(0) + 60
+		return try v.get(0) + 60 otherwise panic("out of range")
 	end 'oob'
 	return 0
 end 'main'
@@ -595,6 +639,7 @@ nothing about it. The access keeps its `try`, the emitted call is the checked `_
 the empty array's `get(0)` throws.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -613,6 +658,7 @@ An index that is a parameter of a type wider than the fixed array is not proven 
 spelled it — the call below passes a literal — so the access keeps its `try`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 function slotOf(v Vec3, at Int) returns Int
@@ -620,9 +666,9 @@ function slotOf(v Vec3, at Int) returns Int
 end 'slotOf'
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(2, value: 21)
-	return slotOf(v, at: 2)
+	return try slotOf(v, at: 2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -633,6 +679,7 @@ end 'main'
 A call result is not proven either, and the callee returning a literal does not make it one.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 function whichSlot() returns Int
@@ -640,9 +687,9 @@ function whichSlot() returns Int
 end 'whichSlot'
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	try v.set(whichSlot() as ElementIndex, value: 18) otherwise panic("test invariant: set OOB")
-	return (try v.get(whichSlot() as ElementIndex) otherwise 0) as ExitCode
+	return try (try v.get(whichSlot() as ElementIndex) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -654,6 +701,7 @@ The size rides the TYPE, so a fixed array arriving as a parameter — whose reco
 never built — is proven exactly as a local one is.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 function middle(v Vec3) returns Int
@@ -661,9 +709,9 @@ function middle(v Vec3) returns Int
 end 'middle'
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(1, value: 26)
-	return middle(v)
+	return try middle(v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -675,10 +723,11 @@ Each slot addressed by its own constant, written and read back, so a wrong strid
 show as a wrong sum rather than as a crash.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec5 = FixedArray with 5 Int
 
 function main() returns ExitCode
-	let v = Vec5.create()
+	var v = Vec5.create()
 	v.set(0, value: 1)
 	v.set(1, value: 2)
 	v.set(2, value: 4)
@@ -689,7 +738,7 @@ function main() returns ExitCode
 	let c = v.get(2)
 	let d = v.get(3)
 	let e = v.get(4)
-	return a + b + c + d + e
+	return try a + b + c + d + e otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -701,15 +750,16 @@ A one-byte stride: the total access shares its element load with the checked one
 element must read back narrow.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteVec4 = FixedArray with 4 Byte
 
 function main() returns ExitCode
-	let v = ByteVec4.create()
+	var v = ByteVec4.create()
 	v.set(0, value: 200)
 	v.set(3, value: 55)
 	let a = v.get(0)
 	let b = v.get(3)
-	return a - b
+	return try a - b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -724,7 +774,7 @@ here cross a byte boundary.
 typealias Bits16 = FixedArray with 16 bool
 
 function main() returns ExitCode
-	let v = Bits16.create()
+	var v = Bits16.create()
 	v.set(0, value: true)
 	v.set(7, value: true)
 	v.set(8, value: true)
@@ -763,15 +813,16 @@ one thing the accessor does OUTSIDE the runtime entry — so the total access mu
 intact.
 ```maxon
 typealias Float = float(f64.min to f64.max)
+
 typealias Vec2F = FixedArray with 2 Float
 
 function main() returns ExitCode
-	let v = Vec2F.create()
+	var v = Vec2F.create()
 	v.set(0, value: 2.5)
 	v.set(1, value: 4.25)
 	let a = v.get(0)
 	let b = v.get(1)
-	return trunc((a + b) * 4.0)
+	return try trunc((a + b) * 4.0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

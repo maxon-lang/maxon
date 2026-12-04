@@ -1,0 +1,370 @@
+// Conditional compilation: the lines `#if condition`, `#else` and `#endif` include or leave out the code between them,
+// by the target the program is compiled for. A branch is indented one tab deeper than its directives, so that the lexer's
+// indent and dedent tokens stay balanced inside it; resolveDirectives takes the directive lines and the indentation of
+// their branches out of the tokens, and a branch that is left out with them. What the parser reads is the tokens of the
+// program as if the directives had never been written.
+
+// The names a condition may call, which the message of E2064 lists.
+let predicateOs = "os"
+
+let predicateArch = "arch"
+
+let predicateTesting = "testing"
+
+let predicateRcSanitize = "rcSanitize"
+
+let predicateLeakReport = "leakReport"
+
+let predicateDebugstream = "debugstream"
+
+// The flags this compiler does not have are off, and a condition holds for a flag only when it asks for it to be off.
+let flagOff = "false"
+
+let flagOn = "true"
+
+// caseDistance is how far a lower case letter is above its upper case letter.
+let caseDistance = 32 as Count
+
+let hashElseText = "#else"
+
+let hashEndifText = "#endif"
+
+// Resolved is the tokens of a module once its directives are resolved, and the text of each directive line in the order of
+// the source, which a formatting parser writes back.
+export type Resolved
+	export var toks as Tokens
+	export var lines as ast.StringList
+
+	export static function make(consumes toks Tokens, consumes lines ast.StringList) returns Resolved
+		return Resolved{toks: toks, lines: lines}
+	end 'make'
+end 'Resolved'
+
+// DirectiveFrame is a `#if` that is open: whether the branch being read is part of the program, which includes every `#if`
+// around it, and whether a branch of it has been taken.
+type DirectiveFrame
+	var live as bool
+	var taken as bool
+	var parentLive as bool
+	var at as Count
+
+	static function make(live bool, taken bool, parentLive bool, at Count) returns DirectiveFrame
+		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, at: at}
+	end 'make'
+end 'DirectiveFrame'
+
+typealias DirectiveFrames = Array with DirectiveFrame
+
+// isDirective is whether a token of kind is a directive.
+function isDirective(kind TokenKind) returns bool
+	return kind == TokenKind.hashIf or kind == TokenKind.hashElse or kind == TokenKind.hashEndif
+end 'isDirective'
+
+function holdsDirective(toks Tokens) returns bool
+	for i in 0 upto toks.count() 'each'
+		if isDirective(toks.get(i).kind) then return true
+	end 'each'
+	return false
+end 'holdsDirective'
+
+// asciiLower is a letter in lower case, and any other byte as it is.
+function asciiLower(c Byte) returns Byte
+	if c >= byteUpperA and c <= byteUpperZ then return ((c as Count) + caseDistance) as Byte
+	return c
+end 'asciiLower'
+
+// equalsIgnoringCase is whether two words read alike apart from the case of their letters.
+function equalsIgnoringCase(a String, b String) returns bool
+	if a.byteLength() != b.byteLength() then return false
+	for i in 0 upto a.byteLength() 'each'
+		if asciiLower(a.byteAt(i)) != asciiLower(b.byteAt(i)) then return false
+	end 'each'
+	return true
+end 'equalsIgnoringCase'
+
+type DirectiveWalker
+	var src as Source
+	var raw as Tokens
+	var out as Tokens
+	var lines as ast.StringList
+	var frames as DirectiveFrames
+	var pos as Count
+	var file as Count
+	var target as ast.Target
+	var formatting as bool
+	// debugStream is whether the build is given --debugstream, which debugstream(true) holds for.
+	var debugStream as bool
+	var errors as diag.ErrorList
+
+	static function make(src Source, consumes raw Tokens, target ast.Target, formatting bool) returns DirectiveWalker
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, target: target.clone(), formatting: formatting, debugStream: false, errors: diag.ErrorList.create(0)}
+	end 'make'
+
+	function kindAt(at Count) returns TokenKind
+		return (try raw.get(at) otherwise panic("raw: index out of range")).kind
+	end 'kindAt'
+
+	function textOf(at Count) returns String
+		return (try raw.get(at) otherwise panic("raw: index out of range")).text(src.text)
+	end 'textOf'
+
+	// refuse records the error at the token and abandons the module.
+	function refuse(mutates self, code String, message String, at Count) returns SyntaxError
+		errors.push(src.errorAt(code.clone(), message: message.clone(), file: file, offset: (try raw.get(at) otherwise panic("raw: index out of range")).start as Count))
+		return SyntaxError.refused
+	end 'refuse'
+
+	// live is whether the token being read is part of the program. A formatting walk keeps every branch, since it only
+	// lays the code out.
+	function live() returns bool
+		if formatting or frames.count() == 0 then return true
+		return (try frames.get(before(frames.count())) otherwise panic("frames: index out of range")).live
+	end 'live'
+
+	// keep passes the token on, unless it ends the indentation that the tokens before it began and nothing was left in: a
+	// body whose every line was in a branch that is left out has no body.
+	function keep(mutates self, at Count)
+		let kind = self.kindAt(at)
+		if kind == TokenKind.dedent and out.count() > 0 and (try out.get(before(out.count())) otherwise panic("out: index out of range")).kind == TokenKind.indent 'empty'
+			_ = out.pop()
+			return
+		end 'empty'
+		out.push((try raw.get(at) otherwise panic("raw: index out of range")).clone())
+	end 'keep'
+
+	// atLineStart is whether the directive at a starts its line.
+	function atLineStart(a Count) returns bool
+		if a == 0 then return true
+		return startsLine(self.kindAt(before(a)))
+	end 'atLineStart'
+
+	// endLine leaves the directive line that starts at the token first and ends at the newline at pos, and records its
+	// text for the formatter. After a line that opens a branch, its code is one tab deeper, which the indent token says; a
+	// formatting walk takes code that is not, as the formatter puts the tab there.
+	function endLine(mutates self, first Count, opens bool) throws SyntaxError
+		let newline = pos
+		if self.kindAt(newline) != TokenKind.newline 'text'
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("the end of the line", got: self.describeAt(newline)), at: newline)
+		end 'text'
+		if formatting then lines.push(self.lineText(first, until: newline))
+		pos = after(newline)
+		if not opens then return
+		if self.kindAt(pos) == TokenKind.indent 'branch'
+			pos = after(pos)
+			return
+		end 'branch'
+		let here = pos
+		if not formatting and not self.endsBranch(here) 'flat'
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("an indented line, one tab deeper than the directive", got: self.describeAt(here)), at: here)
+		end 'flat'
+	end 'endLine'
+
+	// endsBranch is whether the token at at ends a branch that holds no code, which an opening directive line is followed by.
+	function endsBranch(at Count) returns bool
+		let kind = self.kindAt(at)
+		return kind == TokenKind.hashElse or kind == TokenKind.hashEndif or kind == TokenKind.dedent or kind == TokenKind.fileEnd or kind == TokenKind.eof
+	end 'endsBranch'
+
+	function describeAt(at Count) returns String
+		let kind = self.kindAt(at)
+		if kind == TokenKind.newline then return newlineText
+		if kind == TokenKind.fileEnd then return fileEndText
+		if kind == TokenKind.eof then return eofText
+		return self.textOf(at)
+	end 'describeAt'
+
+	// lineText is the directive line from the token at first until the one at until, with one space between its tokens
+	// where the layout puts one, and the comment after it.
+	function lineText(first Count, until Count) returns String
+		var text = ByteArray.create(0)
+		var prev = TokenKind.newline
+		for i in first upto until 'each'
+			let kind = self.kindAt(i)
+			if i > first and not (inTokenSet(tokenNoSpaceAfter, kind: prev) or inTokenSet(tokenNoSpaceBefore, kind: kind) or (kind == TokenKind.lParen and prev == TokenKind.name)) 'space'
+				text.push(byteSpace)
+			end 'space'
+			text.append(self.textOf(i).toByteArray())
+			prev = kind
+		end 'each'
+		var f = Formatter.new()
+		f.trailingComment(src.text, begin: (try raw.get(before(until)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(until) otherwise panic("raw: index out of range")).start as Count)
+		text.append(f.out)
+		return String.from(text)
+	end 'lineText'
+
+	function walk(mutates self) throws SyntaxError
+		while pos < raw.count() 'tokens'
+			let kind = self.kindAt(pos)
+			if kind == TokenKind.hashIf 'open'
+				try self.open()
+			end 'open' else if kind == TokenKind.hashElse 'alternate'
+				try self.alternate()
+			end 'alternate' else if kind == TokenKind.hashEndif 'close'
+				try self.close()
+			end 'close' else if kind == TokenKind.dedent and after(pos) < raw.count() and (self.kindAt(after(pos)) == TokenKind.hashElse or self.kindAt(after(pos)) == TokenKind.hashEndif) 'branchEnd'
+				pos = after(pos)
+			end 'branchEnd' else 'token'
+				if self.live() 'kept'
+					let here = pos
+					self.keep(here)
+				end 'kept'
+				if kind == TokenKind.fileEnd 'file'
+					if frames.count() > 0 'unterminated'
+						let openAt = (try frames.get(before(frames.count())) otherwise panic("frames: index out of range")).at
+						throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnterminated(), at: openAt)
+					end 'unterminated'
+					file = after(file)
+				end 'file'
+				pos = after(pos)
+			end 'token'
+		end 'tokens'
+	end 'walk'
+
+	function open(mutates self) throws SyntaxError
+		let at = pos
+		if not self.atLineStart(at) 'inLine'
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: "#if"), at: at)
+		end 'inLine'
+		let parentLive = self.live()
+		pos = after(pos)
+		var holds = false
+		if parentLive and not formatting 'evaluate'
+			holds = try self.condition()
+			if self.kindAt(pos) != TokenKind.newline 'trailing'
+				let here = pos
+				throw self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveTrailingText(), at: here)
+			end 'trailing'
+		end 'evaluate' else 'skip'
+			while self.kindAt(pos) != TokenKind.newline and self.kindAt(pos) != TokenKind.fileEnd and self.kindAt(pos) != TokenKind.eof 'line'
+				pos = after(pos)
+			end 'line'
+		end 'skip'
+		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, at: at))
+		try self.endLine(at, opens: true)
+	end 'open'
+
+	function alternate(mutates self) throws SyntaxError
+		let at = pos
+		if frames.count() == 0 'orphan'
+			throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnmatched(hashElseText), at: at)
+		end 'orphan'
+		if not self.atLineStart(at) 'inLine'
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: hashElseText), at: at)
+		end 'inLine'
+		let top = before(frames.count())
+		let branchLive = (try frames.get(top) otherwise panic("frames: index out of range")).parentLive and not (try frames.get(top) otherwise panic("frames: index out of range")).taken
+		(try frames.get(top) otherwise panic("frames: index out of range")).live = branchLive
+		(try frames.get(top) otherwise panic("frames: index out of range")).taken = (try frames.get(top) otherwise panic("frames: index out of range")).taken or branchLive
+		pos = after(pos)
+		try self.endLine(at, opens: true)
+	end 'alternate'
+
+	function close(mutates self) throws SyntaxError
+		let at = pos
+		if frames.count() == 0 'orphan'
+			throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnmatched(hashEndifText), at: at)
+		end 'orphan'
+		if not self.atLineStart(at) 'inLine'
+			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("a directive at the start of a line", got: hashEndifText), at: at)
+		end 'inLine'
+		_ = frames.pop()
+		pos = after(pos)
+		try self.endLine(at, opens: false)
+	end 'close'
+
+	// condition is the value of a condition, which reads from the token at pos on: or binds looser than and, and and looser
+	// than not. Both sides of and and or are read, so the end of the condition is the same whatever it holds.
+	function condition(mutates self) returns bool throws SyntaxError
+		var result = try self.conjunction()
+		while self.kindAt(pos) == TokenKind.kw_or 'or'
+			pos = after(pos)
+			let right = try self.conjunction()
+			result = result or right
+		end 'or'
+		return result
+	end 'condition'
+
+	function conjunction(mutates self) returns bool throws SyntaxError
+		var result = try self.negation()
+		while self.kindAt(pos) == TokenKind.kw_and 'and'
+			pos = after(pos)
+			let right = try self.negation()
+			result = result and right
+		end 'and'
+		return result
+	end 'conjunction'
+
+	function negation(mutates self) returns bool throws SyntaxError
+		if self.kindAt(pos) == TokenKind.kw_not 'not'
+			pos = after(pos)
+			let inner = try self.negation()
+			return not inner
+		end 'not'
+		return try self.predicate()
+	end 'negation'
+
+	function malformed(mutates self) returns SyntaxError
+		let here = pos
+		return self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveMalformedCondition(), at: here)
+	end 'malformed'
+
+	function predicate(mutates self) returns bool throws SyntaxError
+		if self.kindAt(pos) == TokenKind.lParen 'group'
+			pos = after(pos)
+			let inner = try self.condition()
+			if self.kindAt(pos) != TokenKind.rParen then throw self.malformed()
+			pos = after(pos)
+			return inner
+		end 'group'
+		if self.kindAt(pos) != TokenKind.name then throw self.malformed()
+		let nameAt = pos
+		pos = after(pos)
+		if self.kindAt(pos) != TokenKind.lParen then throw self.malformed()
+		pos = after(pos)
+		let argKind = self.kindAt(pos)
+		if argKind != TokenKind.name and argKind != TokenKind.kw_true and argKind != TokenKind.kw_false 'badArgument'
+			throw self.malformed()
+		end 'badArgument'
+		let argument = self.textOf(pos)
+		pos = after(pos)
+		if self.kindAt(pos) != TokenKind.rParen then throw self.malformed()
+		pos = after(pos)
+		let name = self.textOf(nameAt)
+		if name == predicateOs 'os'
+			return equalsIgnoringCase(argument, b: target.os())
+		end 'os' else if name == predicateArch 'arch'
+			return equalsIgnoringCase(argument, b: target.archText())
+		end 'arch' else if name == predicateDebugstream 'debugstream'
+			// A flag this compiler has: debugstream(true) holds in a build given --debugstream, and debugstream(false) in any other.
+			return equalsIgnoringCase(argument, b: flagOn if self.debugStream else flagOff)
+		end 'debugstream' else if name == predicateTesting or name == predicateRcSanitize or name == predicateLeakReport 'flag'
+			return equalsIgnoringCase(argument, b: flagOff)
+		end 'flag'
+		throw self.refuse(diag.errDirectiveUnknownPredicate, message: diag.directiveUnknownPredicate(name), at: nameAt)
+	end 'predicate'
+end 'DirectiveWalker'
+
+// resolveDirectives is the tokens of a module with its directives taken out and the branches that the target leaves out
+// with them. A formatting walk leaves every branch in, as the formatter lays the code of all of them out, and gives the text
+// of each directive line.
+export function resolveDirectives(src Source, consumes toks Tokens, target ast.Target, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
+	return try resolveBuildDirectives(src, toks: toks, target: target, debugStream: false, formatting: formatting, errs: errs)
+end 'resolveDirectives'
+
+// resolveBuildDirectives is resolveDirectives of a build that is given --debugstream or not, which debugstream(...) reads.
+export function resolveBuildDirectives(src Source, consumes toks Tokens, target ast.Target, debugStream bool, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
+	if not holdsDirective(toks) then return Resolved.make(toks, lines: ast.StringList.create(0))
+	var w = DirectiveWalker.make(src, raw: toks, target: target, formatting: formatting)
+	w.debugStream = debugStream
+	var failed = false
+	try 'walk'
+		w.walk()
+	end 'walk' otherwise 'refused'
+		failed = true
+	end 'refused'
+	while w.errors.count() > 0 'errors'
+		errs.push(w.errors.pop())
+	end 'errors'
+	if failed then throw SyntaxError.refused
+	return Resolved.make(exchange(w.out, value: Tokens.create(0)), lines: exchange(w.lines, value: ast.StringList.create(0)))
+end 'resolveBuildDirectives'

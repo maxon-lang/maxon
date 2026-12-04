@@ -43,7 +43,7 @@ end 'Named'
 
 function describe(n Named) returns String
 	return match n 'show'
-		named(name) gives name
+		named(name) gives name.clone()
 		anonymous gives "none"
 	end 'show'
 end 'describe'
@@ -91,7 +91,7 @@ end 'mass'
 
 function main() returns ExitCode
 	let a = Holder.holding(Body.create(7))
-	let b = a
+	let b = a.clone()
 	return (mass(a) + mass(b)) as ExitCode
 end 'main'
 ```
@@ -149,6 +149,7 @@ union Holder
 end 'Holder'
 
 typealias HolderArray = Array with Holder
+
 typealias HolderMap = Map with (String, Holder)
 
 function mass(h Holder) returns Mass
@@ -159,20 +160,16 @@ function mass(h Holder) returns Mass
 end 'mass'
 
 function main() returns ExitCode
-	let all = HolderArray.create(0)
+	var all = HolderArray.create(0)
 	all.push(Holder.holding(Body.create(4)))
 	all.push(Holder.empty)
 	all.push(Holder.holding(Body.create(6)))
-
-	let byName = HolderMap.create()
+	var byName = HolderMap.create()
 	byName.upsert("a", value: Holder.holding(Body.create(10)))
-
 	var total = 0 as Mass
-
 	for h in all 'eachHolder'
-		total = total + mass(h)
+		total = try total + mass(h) otherwise panic("out of range")
 	end 'eachHolder'
-
 	let found = try byName.get("a") otherwise return 99
 	return (total + mass(found)) as ExitCode
 end 'main'
@@ -191,8 +188,8 @@ end 'Named'
 type Box uses T
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -200,9 +197,8 @@ typealias NamedBox = Box with Named
 
 function main() returns ExitCode
 	let boxed = NamedBox.create(Named.named("generic"))
-
 	return match boxed.item 'kind'
-		named(name) gives name.byteLength() as ExitCode
+		named(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 		anonymous gives 0
 	end 'kind'
 end 'main'
@@ -227,9 +223,8 @@ end 'Wide'
 
 function main() returns ExitCode
 	let w = Wide.p7("boxed")
-
 	return match w 'kind'
-		p7(value) gives value.byteLength() as ExitCode
+		p7(value) gives try value.byteLength() as ExitCode otherwise panic("out of range")
 		p0 or
 		p1 or
 		p2 or
@@ -258,9 +253,8 @@ end 'Narrow'
 
 function main() returns ExitCode
 	let w = Narrow.text("word")
-
 	return match w 'kind'
-		text(value) gives value.byteLength() as ExitCode
+		text(value) gives try value.byteLength() as ExitCode otherwise panic("out of range")
 		c0 or
 		c1 or
 		c2 or
@@ -305,9 +299,8 @@ end 'Named'
 function main() returns ExitCode
 	let a = Named.named("clone me")
 	let b = a.clone()
-
 	return match b 'kind'
-		named(name) gives name.byteLength() as ExitCode
+		named(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 		anonymous gives 0
 	end 'kind'
 end 'main'
@@ -325,7 +318,6 @@ end 'Named'
 
 function main() returns ExitCode
 	let made = try Named.fromName("anonymous") otherwise return 9
-
 	return match made 'kind'
 		anonymous gives 0
 		named gives 1
@@ -351,11 +343,10 @@ end 'risky'
 function main() returns ExitCode
 	try risky() otherwise (e) 'caught'
 		return match e 'kind'
-			because(reason) gives reason.byteLength() as ExitCode
+			because(reason) gives try reason.byteLength() as ExitCode otherwise panic("out of range")
 			none gives 0
 		end 'kind'
 	end 'caught'
-
 	return 1
 end 'main'
 ```
@@ -392,10 +383,9 @@ type Scanner
 		return peek(self.comments)
 	end 'note'
 
-	function takeComments() returns Log
-		let taken = self.comments
+	function takeComments(mutates self) returns Log
+		let taken = self.comments.clone()
 		self.comments = Log.discarded
-
 		return taken
 	end 'takeComments'
 end 'Scanner'
@@ -404,17 +394,16 @@ type Lexed
 	export let comments as Log
 
 	static function create(comments Log) returns Self
-		return Self{comments: comments}
+		return Self{comments: comments.clone()}
 	end 'create'
 end 'Lexed'
 
 function main() returns ExitCode
-	let scanner = Scanner.create(true)
+	var scanner = Scanner.create(true)
 	let n = scanner.note()
 	print("{n}")
 	let log = scanner.takeComments()
 	let lexed = Lexed.create(log)
-
 	return match lexed.comments 'kind'
 		recorded gives 1
 		discarded gives 0
@@ -437,9 +426,8 @@ type Counts
 	export var lines = 0 as Tally
 
 	static function of(content ByteArray) returns Self
-		let counts = Self{}
-		counts.lines = content.count() as Tally
-
+		var counts = Self{}
+		counts.lines = try content.count() as Tally otherwise panic("out of range")
 		return counts
 	end 'of'
 end 'Counts'
@@ -449,16 +437,15 @@ union FileCount
 	unreadable
 end 'FileCount'
 
-type Counter
+service Counter
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function count(empty bool) returns isolated FileCount
+	export function count(empty bool) returns FileCount
 		if empty 'nothingToCount'
 			return FileCount.unreadable
 		end 'nothingToCount'
-
 		return FileCount.counted(Counts.of(ByteArray.create(3)))
 	end 'count'
 end 'Counter'
@@ -467,19 +454,17 @@ function main() returns ExitCode
 	let h = spawn Counter.create()
 	let gone = try await h.count(true) otherwise FileCount.unreadable
 	let there = try await h.count(false) otherwise FileCount.unreadable
-
 	let first = match gone 'kind'
 		counted(c) gives c.lines as ExitCode
 		unreadable gives 7
 	end 'kind'
-
 	let second = match there 'kind'
 		counted(c) gives c.lines as ExitCode
 		unreadable gives 7
 	end 'kind'
-
 	print("{first} {second}\n")
-
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -501,7 +486,7 @@ type Point
 	export let label as String
 
 	static function create(x Coord, y Coord, label String) returns Self
-		return Self{x: x, y: y, label: label}
+		return Self{x: x, y: y, label: label.clone()}
 	end 'create'
 end 'Point'
 
@@ -510,18 +495,17 @@ union Shape
 	nothing
 end 'Shape'
 
-type Store
+service Store
 	var seen = 0 as Coord
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function keep(s immutable Shape) returns Coord
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, s frozen with Shape) returns Coord
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return match s 'shape'
-			dot(at) gives at.x + at.y + at.label.byteLength() as Coord
+			dot(at) gives try at.x + at.y + at.label.byteLength() as Coord otherwise panic("out of range")
 			nothing gives 0
 		end 'shape'
 	end 'keep'
@@ -529,7 +513,7 @@ end 'Store'
 
 function weigh(s Shape) returns Coord
 	return match s 'shape'
-		dot(at) gives at.x + at.y + at.label.byteLength() as Coord
+		dot(at) gives try at.x + at.y + at.label.byteLength() as Coord otherwise panic("out of range")
 		nothing gives 0
 	end 'shape'
 end 'weigh'
@@ -538,10 +522,10 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let s = Shape.dot(Point.create(10, y: 20, label: "cde{2}"))
 	let mine = weigh(s)
-	let r = try await h.keep(s) otherwise 0
-
+	let r = try await h.keep(freeze(s)) otherwise 0
 	print("{r} {mine}\n")
-
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -562,7 +546,7 @@ type Cell
 	export let label as String
 
 	static function create(n Coord, label String) returns Self
-		return Self{n: n, label: label}
+		return Self{n: n, label: label.clone()}
 	end 'create'
 end 'Cell'
 
@@ -571,18 +555,17 @@ union Shape
 	nothing
 end 'Shape'
 
-type Store
+service Store
 	var seen = 0 as Coord
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function keep(s immutable Shape) returns Coord
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, s frozen with Shape) returns Coord
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return match s 'shape'
-			cell(c) gives c.n + c.label.byteLength() as Coord
+			cell(c) gives try c.n + c.label.byteLength() as Coord otherwise panic("out of range")
 			nothing gives 0
 		end 'shape'
 	end 'keep'
@@ -590,17 +573,16 @@ end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	let s = freeze Shape.cell(Cell.create(7, label: "cde{2}"))
-	let w = s
+	let s = freeze(Shape.cell(Cell.create(7, label: "cde{2}")))
+	let w = s.clone()
 	let r = try await h.keep(s) otherwise 0
-
 	let mine = match w 'shape'
-		cell(c) gives c.n + c.label.byteLength() as Coord
+		cell(c) gives try c.n + c.label.byteLength() as Coord otherwise panic("out of range")
 		nothing gives 0
 	end 'shape'
-
 	print("{r} {mine}\n")
-
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -621,7 +603,7 @@ type Cell
 	export let label as String
 
 	static function create(n Coord, label String) returns Self
-		return Self{n: n, label: label}
+		return Self{n: n, label: label.clone()}
 	end 'create'
 end 'Cell'
 
@@ -630,18 +612,17 @@ union Shape
 	nothing
 end 'Shape'
 
-type Store
+service Store
 	var seen = 0 as Coord
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function keep(s immutable Shape) returns Coord
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, s frozen with Shape) returns Coord
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return match s 'shape'
-			cell(c) gives c.n + c.label.byteLength() as Coord
+			cell(c) gives try c.n + c.label.byteLength() as Coord otherwise panic("out of range")
 			nothing gives 0
 		end 'shape'
 	end 'keep'
@@ -649,20 +630,20 @@ end 'Store'
 
 function weigh(s Shape) returns Coord
 	return match s 'shape'
-		cell(c) gives c.n + c.label.byteLength() as Coord
+		cell(c) gives try c.n + c.label.byteLength() as Coord otherwise panic("out of range")
 		nothing gives 0
 	end 'shape'
 end 'weigh'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	let s = freeze Shape.cell(Cell.create(5, label: "ab{1}"))
-	let a = s
-	let b = s
-	let r = try await h.keep(s) otherwise 0
-
+	let s = freeze(Shape.cell(Cell.create(5, label: "ab{1}")))
+	let a = s.clone()
+	let b = s.clone()
+	let r = try await h.keep(s.clone()) otherwise 0
 	print("{r} {weigh(a)} {weigh(b)} {weigh(s)}\n")
-
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -682,18 +663,17 @@ union Note
 	blank
 end 'Note'
 
-type Store
+service Store
 	var seen = 0 as Count
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function keep(n immutable Note) returns Count
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, n frozen with Note) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return match n 'note'
-			text(body) gives body.byteLength() as Count
+			text(body) gives try body.byteLength() as Count otherwise panic("out of range")
 			blank gives 0
 		end 'note'
 	end 'keep'
@@ -701,7 +681,7 @@ end 'Store'
 
 function weigh(n Note) returns Count
 	return match n 'note'
-		text(body) gives body.byteLength() as Count
+		text(body) gives try body.byteLength() as Count otherwise panic("out of range")
 		blank gives 0
 	end 'note'
 end 'weigh'
@@ -709,15 +689,15 @@ end 'weigh'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let n = Note.text("abc{1}")
-	let a = n
-	let b = n
+	let a = n.clone()
+	let b = n.clone()
 	let wa = weigh(a)
 	let wb = weigh(b)
 	let wn = weigh(n)
-	let r = try await h.keep(n) otherwise 0
-
+	let r = try await h.keep(freeze(n)) otherwise 0
 	print("{r} {wa} {wb} {wn}\n")
-
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -732,6 +712,7 @@ end 'main'
 The payloads are a `ByteArray` and an `Array` of `String`, each sent to a service.
 ```maxon
 typealias Count = int(0 to 10000)
+
 typealias WordArray = Array with String
 
 union Blob
@@ -740,19 +721,18 @@ union Blob
 	nothing
 end 'Blob'
 
-type Store
+service Store
 	var seen = 0 as Count
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function keep(b immutable Blob) returns Count
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, b frozen with Blob) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return match b 'blob'
-			bytes(data) gives data.count() as Count
-			words(list) gives list.count() as Count
+			bytes(data) gives try data.count() as Count otherwise panic("out of range")
+			words(list) gives try list.count() as Count otherwise panic("out of range")
 			nothing gives 0
 		end 'blob'
 	end 'keep'
@@ -760,39 +740,37 @@ end 'Store'
 
 function weigh(b Blob) returns Count
 	return match b 'blob'
-		bytes(data) gives data.count() as Count
-		words(list) gives list.count() as Count
+		bytes(data) gives try data.count() as Count otherwise panic("out of range")
+		words(list) gives try list.count() as Count otherwise panic("out of range")
 		nothing gives 0
 	end 'blob'
 end 'weigh'
 
 function nineBytes() returns ByteArray
-	let data = ByteArray.create(0)
+	var data = ByteArray.create(0)
 	data.resize(9)
-
 	return data
 end 'nineBytes'
 
 function twoWords() returns WordArray
-	let list = WordArray.create(0)
+	var list = WordArray.create(0)
 	list.push("one{1}")
 	list.push("two{2}")
-
 	return list
 end 'twoWords'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	var blob = freeze Blob.nothing
-	blob = freeze Blob.bytes(nineBytes())
-	var other = freeze Blob.nothing
-	other = freeze Blob.words(twoWords())
+	var blob = freeze(Blob.nothing)
+	blob = freeze(Blob.bytes(nineBytes()))
+	var other = freeze(Blob.nothing)
+	other = freeze(Blob.words(twoWords()))
 	let before = weigh(blob)
 	let r = try await h.keep(blob) otherwise 0
 	let q = try await h.keep(other) otherwise 0
-
 	print("{before} {r} {q}\n")
-
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -823,8 +801,7 @@ function main() returns ExitCode
 		named(name) gives name.byteLength()
 		anonymous gives 0
 	end 'read'
-
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -862,9 +839,8 @@ union Trio
 end 'Trio'
 
 function bytesOf(count Integer) returns ByteArray
-	let data = ByteArray.create(0)
-	data.resize(count as ElementIndex)
-
+	var data = ByteArray.create(0)
+	data.resize(try count as ElementIndex otherwise panic("out of range"))
 	return data
 end 'bytesOf'
 
@@ -872,10 +848,10 @@ function weighWide(w Wide) returns Integer
 	return match w 'wide'
 		empty gives 0
 		text(value) gives value.byteLength() as Integer
-		point(at) gives at.x + at.y
+		point(at) gives try at.x + at.y otherwise panic("out of range")
 		bytes(data) gives data.count() as Integer
 		label(value) gives value.byteLength() as Integer + 100
-		spot(at) gives at.x * at.y
+		spot(at) gives try at.x * at.y otherwise panic("out of range")
 		blob(data) gives data.count() as Integer + 200
 	end 'wide'
 end 'weighWide'
@@ -883,7 +859,7 @@ end 'weighWide'
 function weighTrio(t Trio) returns Integer
 	return match t 'trio'
 		first(value) gives value.byteLength() as Integer
-		second(at) gives at.x * 10 + at.y
+		second(at) gives try at.x * 10 + at.y otherwise panic("out of range")
 		third(data) gives data.count() as Integer
 	end 'trio'
 end 'weighTrio'
@@ -896,15 +872,11 @@ function main() returns ExitCode
 	let label = Wide.label("hello{2}")
 	let point = Wide.point(Point.create(4, y: 5))
 	let bytes = Wide.bytes(bytesOf(6))
-
 	print("{weighWide(spot)} {weighWide(blob)} {weighWide(text)} {weighWide(empty)} {weighWide(label)} {weighWide(point)} {weighWide(bytes)}\n")
-
 	let third = Trio.third(bytesOf(4))
 	let first = Trio.first("xy{3}")
 	let second = Trio.second(Point.create(2, y: 3))
-
 	print("{weighTrio(third)} {weighTrio(first)} {weighTrio(second)}\n")
-
 	return 0
 end 'main'
 ```
@@ -943,7 +915,7 @@ end 'Unmatched'
 function weigh(t Trio) returns Integer throws Unmatched
 	return match t 'trio'
 		first(value) gives value.byteLength() as Integer
-		second(at) gives at.x * 10 + at.y
+		second(at) gives try at.x * 10 + at.y otherwise panic("out of range")
 		default throws Unmatched.unhandled
 	end 'trio'
 end 'weigh'
@@ -952,9 +924,7 @@ function main() returns ExitCode
 	let a = try weigh(Trio.first("xy{3}")) otherwise -1
 	let b = try weigh(Trio.second(Point.create(2, y: 3))) otherwise -1
 	let c = try weigh(Trio.third(ByteArray.create(0))) otherwise -1
-
 	print("{a} {b} {c}\n")
-
 	return 0
 end 'main'
 ```
@@ -984,7 +954,6 @@ end 'rank'
 
 function main() returns ExitCode
 	print("{rank(Level.high)} {rank(Level.low)} {rank(Level.mid)}\n")
-
 	return 0
 end 'main'
 ```
@@ -1006,7 +975,7 @@ type Point
 	export let label as String
 
 	static function create(x Weight, label String) returns Self
-		return Self{x: x, label: label}
+		return Self{x: x, label: label.clone()}
 	end 'create'
 end 'Point'
 
@@ -1039,13 +1008,13 @@ function weigh(w Wide) returns Weight
 		done gives 20
 		failed gives 30
 		skipped gives 40
-		text(value) gives value.byteLength() as Weight + 100
+		text(value) gives try value.byteLength() as Weight + 100 otherwise panic("out of range")
 		point(at) gives at.x
-		bytes(data) gives data.count() as Weight + 200
-		label(value) gives value.byteLength() as Weight + 300
-		spot(at) gives at.x * 2
-		blob(data) gives data.count() as Weight + 400
-		other(at) gives at.x + 500
+		bytes(data) gives try data.count() as Weight + 200 otherwise panic("out of range")
+		label(value) gives try value.byteLength() as Weight + 300 otherwise panic("out of range")
+		spot(at) gives try at.x * 2 otherwise panic("out of range")
+		blob(data) gives try data.count() as Weight + 400 otherwise panic("out of range")
+		other(at) gives try at.x + 500 otherwise panic("out of range")
 	end 'wide'
 end 'weigh'
 
@@ -1071,7 +1040,7 @@ type Point
 	export let label as String
 
 	static function create(x Weight, label String) returns Self
-		return Self{x: x, label: label}
+		return Self{x: x, label: label.clone()}
 	end 'create'
 end 'Point'
 
@@ -1095,18 +1064,18 @@ function weigh(w Wide) returns Weight
 		done gives 20
 		failed gives 30
 		skipped gives 40
-		text(value) gives value.byteLength() as Weight + 100
+		text(value) gives try value.byteLength() as Weight + 100 otherwise panic("out of range")
 		point(at) gives at.x
-		bytes(data) gives data.count() as Weight + 200
-		label(value) gives value.byteLength() as Weight + 300
-		spot(at) gives at.x * 2
-		blob(data) gives data.count() as Weight + 400
-		other(at) gives at.x + 500
+		bytes(data) gives try data.count() as Weight + 200 otherwise panic("out of range")
+		label(value) gives try value.byteLength() as Weight + 300 otherwise panic("out of range")
+		spot(at) gives try at.x * 2 otherwise panic("out of range")
+		blob(data) gives try data.count() as Weight + 400 otherwise panic("out of range")
+		other(at) gives try at.x + 500 otherwise panic("out of range")
 	end 'wide'
 end 'weigh'
 
 function expect(actual Weight, wanted Weight, failures ExitCode) returns ExitCode
-	return failures if actual == wanted else failures + 1
+	return failures if actual == wanted else (try failures + 1 otherwise panic("out of range"))
 end 'expect'
 
 function main() returns ExitCode
@@ -1121,7 +1090,6 @@ function main() returns ExitCode
 	let bytes = Wide.bytes(ByteArray.create(6))
 	let done = Wide.done
 	let other = Wide.other(Point.create(2, label: "p"))
-
 	var failures = 0 as ExitCode
 	failures = expect(weigh(spot), wanted: 14, failures: failures)
 	failures = expect(weigh(blob), wanted: 411, failures: failures)
@@ -1134,7 +1102,6 @@ function main() returns ExitCode
 	failures = expect(weigh(bytes), wanted: 206, failures: failures)
 	failures = expect(weigh(done), wanted: 20, failures: failures)
 	failures = expect(weigh(other), wanted: 502, failures: failures)
-
 	return failures
 end 'main'
 ```
@@ -1200,7 +1167,7 @@ type Point
 	export let label as String
 
 	static function create(x Weight, label String) returns Self
-		return Self{x: x, label: label}
+		return Self{x: x, label: label.clone()}
 	end 'create'
 end 'Point'
 
@@ -1232,7 +1199,6 @@ function main() returns ExitCode
 	show(Mixed.second)
 	show(Mixed.fifth)
 	show(Mixed.fourth)
-
 	return 0
 end 'main'
 ```
@@ -1339,7 +1305,7 @@ type Point
 	export let label as String
 
 	static function create(x Weight, label String) returns Self
-		return Self{x: x, label: label}
+		return Self{x: x, label: label.clone()}
 	end 'create'
 end 'Point'
 
@@ -1363,13 +1329,13 @@ function weigh(w Wide) returns Weight
 		done or
 		failed or
 		skipped gives 1
-		text(value) gives value.byteLength() as Weight
-		label(value) gives value.byteLength() as Weight
+		text(value) gives try value.byteLength() as Weight otherwise panic("out of range")
+		label(value) gives try value.byteLength() as Weight otherwise panic("out of range")
 		point(at) gives at.x
 		spot(at) gives at.x
 		other(at) gives at.x
-		bytes(data) gives data.count() as Weight
-		blob(data) gives data.count() as Weight
+		bytes(data) gives try data.count() as Weight otherwise panic("out of range")
+		blob(data) gives try data.count() as Weight otherwise panic("out of range")
 	end 'wide'
 end 'weigh'
 
@@ -1382,10 +1348,8 @@ function main() returns ExitCode
 	w = Wide.failed
 	w = Wide.bytes(ByteArray.create(5))
 	w = Wide.bytes(ByteArray.create(9))
-
 	let grown = weigh(w)
 	w = Wide.done
-
 	return (grown + weigh(w)) as ExitCode
 end 'main'
 ```
@@ -1468,16 +1432,12 @@ end 'partial'
 
 function main() returns ExitCode
 	let a = bucket(Wide.eleven) * 1000 + bucket(Wide.idle) * 100 + bucket(Wide.label("x")) * 10 + bucket(Wide.nine)
-
 	print("{a}\n")
-
 	let b = try partial(Wide.done) otherwise -1
 	let c = try partial(Wide.failed) otherwise -1
 	let d = try partial(Wide.skipped) otherwise -1
 	let e = try partial(Wide.text("t")) otherwise -1
-
 	print("{b} {c} {d} {e}\n")
-
 	return 0
 end 'main'
 ```
@@ -1552,14 +1512,12 @@ end 'code'
 
 function lookup(name String) returns ExitCode
 	let made = try Wide.fromName(name) otherwise return 0
-
 	return code(made)
 end 'lookup'
 
 function main() returns ExitCode
 	let sum = lookup("idle") + lookup("done") + lookup("failed") + lookup("skipped") + lookup("eight") + lookup("nine") + lookup("ten") + lookup("text") + lookup("nothing")
-
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1580,7 +1538,7 @@ type Point
 	export let label as String
 
 	static function create(x Weight, label String) returns Self
-		return Self{x: x, label: label}
+		return Self{x: x, label: label.clone()}
 	end 'create'
 end 'Point'
 
@@ -1607,33 +1565,29 @@ function weigh(w Wide) returns Weight
 		skipped or
 		eight or
 		nine gives 1
-		text(value) gives value.byteLength() as Weight
-		label(value) gives value.byteLength() as Weight
+		text(value) gives try value.byteLength() as Weight otherwise panic("out of range")
+		label(value) gives try value.byteLength() as Weight otherwise panic("out of range")
 		point(at) gives at.x
 		other(at) gives at.x
 	end 'wide'
 end 'weigh'
 
 function main() returns ExitCode
-	let all = WideArray.create(0)
+	var all = WideArray.create(0)
 	all.push(Wide.nine)
 	all.push(Wide.point(Point.create(7, label: "p")))
 	all.push(Wide.idle)
 	all.push(Wide.label("four"))
 	all.push(Wide.skipped)
 	all.push(Wide.other(Point.create(30, label: "p")))
-
 	var total = 0 as Weight
-
 	for w in all 'eachWide'
-		total = total + weigh(w)
+		total = try total + weigh(w) otherwise panic("out of range")
 	end 'eachWide'
-
 	let payload = Wide.point(Point.create(11, label: "p"))
 	let copy = payload.clone()
 	let bare = Wide.eight
 	let again = bare.clone()
-
 	return (total + weigh(copy) + weigh(again)) as ExitCode
 end 'main'
 ```
@@ -1705,7 +1659,7 @@ type Point
 	export let label as String
 
 	static function create(x Weight, label String) returns Self
-		return Self{x: x, label: label}
+		return Self{x: x, label: label.clone()}
 	end 'create'
 end 'Point'
 
@@ -1721,19 +1675,18 @@ union Wide
 	ten
 end 'Wide'
 
-type Store
+service Store
 	var seen = 0 as Weight
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function keep(w immutable Wide) returns Weight
-		self.seen = self.seen + 1
-
+	export function keep(mutates self, w frozen with Wide) returns Weight
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return match w 'wide'
-			spot(at) gives at.x + at.label.byteLength() as Weight
-			text(value) gives value.byteLength() as Weight
+			spot(at) gives try at.x + at.label.byteLength() as Weight otherwise panic("out of range")
+			text(value) gives try value.byteLength() as Weight otherwise panic("out of range")
 			idle or
 			done or
 			failed or
@@ -1755,14 +1708,14 @@ function main() returns ExitCode
 	first = Wide.idle
 	var broken = Wide.nine
 	broken = Wide.failed
-	let a = try await h.keep(last) otherwise 0
-	let b = try await h.keep(spotted) otherwise 0
-	let c = try await h.keep(first) otherwise 0
-	let d = try await h.keep(texted) otherwise 0
-	let e = try await h.keep(broken) otherwise 0
-
+	let a = try await h.keep(freeze(last)) otherwise 0
+	let b = try await h.keep(freeze(spotted)) otherwise 0
+	let c = try await h.keep(freeze(first)) otherwise 0
+	let d = try await h.keep(freeze(texted)) otherwise 0
+	let e = try await h.keep(freeze(broken)) otherwise 0
 	print("{a} {b} {c} {d} {e}\n")
-
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```

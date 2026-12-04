@@ -1,0 +1,59 @@
+// The proof of indexes below lengths in the common subexpression elimination (cse.maxon): a branch on a fit test, that the
+// length is at least n and the index at most the length less n, proves the index below the length by n, which decides both
+// of a read's tests of its first and last byte, `index < length` and `index + n - 1 < length`.
+
+function fitsCmp(mutates b ir.Builder, block ir.BlockID, op ir.CmpOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let r = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newCmp(r, op: op, left: left, right: right, unsigned: true))
+	return r
+end 'fitsCmp'
+
+function fitsBin(mutates b ir.Builder, block ir.BlockID, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let r = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newBin(r, op: op, left: left, right: right, unsigned: true, fail: ir.noBlock))
+	return r
+end 'fitsBin'
+
+function fitsKonst(mutates b ir.Builder, block ir.BlockID, value ir.Word) returns ir.Reg
+	let r = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newConst(r, value: value))
+	return r
+end 'fitsKonst'
+
+function fitsParam(mutates b ir.Builder, block ir.BlockID, param Count) returns ir.Reg
+	let r = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newLoadParam(r, param: param))
+	return r
+end 'fitsParam'
+
+test 'a fit test decides both tests of a read of a word'
+	var b = ir.Builder.new()
+	b.start(0 as ast.FuncID, name: "readWord", paramCount: 2)
+	let entry = b.newBlock()
+	let fits = b.newBlock()
+	let read = b.newBlock()
+	let missing = b.newBlock()
+	let length = fitsParam(b, block: entry, param: 0)
+	let index = fitsParam(b, block: entry, param: 1)
+	let width = fitsKonst(b, block: entry, value: 4)
+	let long = fitsCmp(b, block: entry, op: ir.CmpOp.cmpGe, left: length, right: width)
+	b.terminate(entry, t: ir.newBranch(long, ifTrue: fits, ifFalse: missing))
+	let limit = fitsBin(b, block: fits, op: ir.BinOp.binSub, left: length, right: width)
+	let inside = fitsCmp(b, block: fits, op: ir.CmpOp.cmpLe, left: index, right: limit)
+	b.terminate(fits, t: ir.newBranch(inside, ifTrue: read, ifFalse: missing))
+	let first = fitsCmp(b, block: read, op: ir.CmpOp.cmpLt, left: index, right: length)
+	let three = fitsKonst(b, block: read, value: 3)
+	let lastAt = fitsBin(b, block: read, op: ir.BinOp.binAdd, left: index, right: three)
+	let last = fitsCmp(b, block: read, op: ir.CmpOp.cmpLt, left: lastAt, right: length)
+	let both = fitsBin(b, block: read, op: ir.BinOp.binAnd, left: first, right: last)
+	b.terminate(read, t: ir.newRet(both))
+	b.terminate(missing, t: ir.newRet(width))
+	var f = b.finish()
+	var analysis = Analysis.new()
+	analysis.analyze(f)
+	var facts = LoopFacts.new()
+	facts.find(f, flow: analysis.flow)
+	var cse = Cse.new()
+	cse.eliminate(f, analysis: analysis, facts: facts)
+	if cse.decided != 2 then panic("the pass decided {cse.decided} of the read's two tests")
+end 'a fit test decides both tests of a read of a word'

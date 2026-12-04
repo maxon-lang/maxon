@@ -1,0 +1,506 @@
+// ChaCha20 on the processor's 128-bit vectors (RFC 8439), the routine of the library's __Builtins.chacha20Xor: the key
+// stream of a group of blocks at once, four on arm64 and two on x64, whose sixteen xmm registers hold no more, each block
+// four vectors of its rows (the constants, the key's two halves, the counter and the nonce), XORed into the data in the same
+// pass, so a record of 16 KiB makes no call per block. A quarter round's rotations by 16 and 8 are byte shuffles of each
+// 32-bit lane (tbl, pshufb), and those by 12 and 7 a shift of each 32-bit lane each way and an or (shl and ushr .4s,
+// pslld and psrld); the rounds' diagonals are lane shuffles of the rows (pshufd's
+// orders 0x39, 0x4E and 0x93). The blocks' chains are independent, so their steps overlap. A vector is no parameter and is
+// held across no call (E5900), so the stream is one function, and the bytes of a last chunk shorter than a vector are XORed
+// by the words of its key stream after the vectors are done with. The portable rounds of
+// stdlib/crypto/chacha/ChaCha20.maxon are the library's path where the processor answers no (cpuHasChaCha) and the
+// interpreter's.
+
+let chachaKeyBytes = 32 as Count
+
+let chachaNonceBytes = 12 as Count
+
+let chachaBlockShift = 6 as Count
+
+let chachaDoubleRounds = 10 as Count
+
+let chachaCounterLimit = 4294967296 as Count
+
+let chachaWordMask = 0xFFFFFFFF as Count
+
+let chachaWrongSize = "the ChaCha20 routine was handed a key, a nonce or a buffer of the wrong size, or a counter that would wrap"
+
+// cpuHasChaCha is __Builtins.cpuHasChaCha: whether the processor has the vector instructions the routine takes, SSSE3 and
+// SSE4.1 on x64 (the byte shuffle), and on arm64 always (NEON).
+function cpuHasChaCha() returns bool
+	return (cpuFeatures() and featureVectors) != 0
+end 'cpuHasChaCha'
+
+// chacha20XorSpans is __Builtins.chacha20Xor: the data's span XORed with the key stream of the key's and the nonce's spans
+// (each an array, the index of its first byte and its count) from block counter, written into output from outputAt, which
+// may be the data itself; a key, a nonce or an output of the wrong size, output that overlaps the data elsewhere, or a
+// counter that the data would wrap ends the program.
+function chacha20XorSpans(output Count, outputAt Count, key Count, keyAt Count, keyCount Count, nonce Count, nonceAt Count, nonceCount Count, counter Count, data Count, dataAt Count, dataCount Count)
+	if keyCount != chachaKeyBytes or nonceCount != chachaNonceBytes 'sizes'
+		runtimeFatal(chachaWrongSize)
+		return
+	end 'sizes'
+	let bytes = dataCount
+	aesRequireSpan(output, at: outputAt, bytes: bytes)
+	if bytes == 0 then return
+	let blocks = __Raw.wrappingAdd(bytes, right: 63) shr chachaBlockShift
+	if counter > chachaWordMask or blocks > chachaCounterLimit - counter 'wraps'
+		runtimeFatal(chachaWrongSize)
+		return
+	end 'wraps'
+	let target = collectionPlace(output, index: outputAt, elementBytes: byteBytes)
+	let source = aesSpanData(data, at: dataAt, bytes: dataCount)
+	if not aesRegionsApart(target, regionBytes: bytes, source: source, sourceBytes: bytes) 'overlap'
+		runtimeFatal(chachaWrongSize)
+		return
+	end 'overlap'
+	chachaStream(target, source: source, bytes: bytes, key: aesSpanData(key, at: keyAt, bytes: keyCount), nonce: aesSpanData(nonce, at: nonceAt, bytes: nonceCount), counter: counter)
+end 'chacha20XorSpans'
+
+// chacha20XorRangeSpans is __Builtins.chacha20XorRange: the bytes of the buffer from from to until XORed where they are with
+// the key stream of the key's and the nonce's spans from block counter; a key or a nonce of the wrong size, a range outside
+// the buffer, or a counter that the bytes would wrap ends the program.
+function chacha20XorRangeSpans(buffer Count, from Count, until Count, key Count, keyAt Count, keyCount Count, nonce Count, nonceAt Count, nonceCount Count, counter Count)
+	if keyCount != chachaKeyBytes or nonceCount != chachaNonceBytes or from > until or until > collectionLength(buffer) 'sizes'
+		runtimeFatal(chachaWrongSize)
+		return
+	end 'sizes'
+	let bytes = __Raw.wrappingSub(until, right: from)
+	if bytes == 0 then return
+	let blocks = __Raw.wrappingAdd(bytes, right: 63) shr chachaBlockShift
+	if counter > chachaWordMask or blocks > chachaCounterLimit - counter 'wraps'
+		runtimeFatal(chachaWrongSize)
+		return
+	end 'wraps'
+	let region = collectionPlace(buffer, index: from, elementBytes: byteBytes)
+	chachaStream(region, source: region, bytes: bytes, key: aesSpanData(key, at: keyAt, bytes: keyCount), nonce: aesSpanData(nonce, at: nonceAt, bytes: nonceCount), counter: counter)
+end 'chacha20XorRangeSpans'
+
+#if arch(x64)
+	// chachaStream XORs the key stream into the bytes of the data, 2 blocks a group; the last chunk shorter than 16 bytes,
+	// if any, is XORed by the words of its key stream once the groups are done.
+	function chachaStream(target Count, source Count, bytes Count, key Count, nonce Count, counter Count)
+		let rotate16 = __Raw.vectorOfWords(0x0504070601000302, high: 0x0D0C0F0E09080B0A)
+		let rotate8 = __Raw.vectorOfWords(0x0605040702010003, high: 0x0E0D0C0F0A09080B)
+		let row0 = __Raw.vectorOfWords(0x3320646E61707865, high: 0x6B20657479622D32)
+		let nonceFirst = ((__Raw.loadWord32(nonce, offset: 0) as AesBits) shl 32) as Count
+		let nonceRest = __Raw.loadWord(__Raw.wrappingAdd(nonce, right: 4), offset: 0)
+		var block = counter
+		var done = 0 as Count
+		var partAt = bytes
+		var partLow = 0 as Count
+		var partHigh = 0 as Count
+		while done < bytes 'groups'
+			var a0 = row0
+			var b0 = __Raw.vectorLoad(key, offset: 0)
+			var c0 = __Raw.vectorLoad(key, offset: 16)
+			var d0 = __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 0) and chachaWordMask) or nonceFirst, high: nonceRest)
+			var a1 = row0
+			var b1 = __Raw.vectorLoad(key, offset: 0)
+			var c1 = __Raw.vectorLoad(key, offset: 16)
+			var d1 = __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 1) and chachaWordMask) or nonceFirst, high: nonceRest)
+			for _ in 0 upto chachaDoubleRounds 'rounds'
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate16)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate16)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 20))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 20))
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate8)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate8)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 25))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 25))
+				b0 = __Raw.vectorShuffleDwords(b0, order: 0x39)
+				c0 = __Raw.vectorShuffleDwords(c0, order: 0x4E)
+				d0 = __Raw.vectorShuffleDwords(d0, order: 0x93)
+				b1 = __Raw.vectorShuffleDwords(b1, order: 0x39)
+				c1 = __Raw.vectorShuffleDwords(c1, order: 0x4E)
+				d1 = __Raw.vectorShuffleDwords(d1, order: 0x93)
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate16)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate16)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 20))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 20))
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate8)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate8)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 25))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 25))
+				b0 = __Raw.vectorShuffleDwords(b0, order: 0x93)
+				c0 = __Raw.vectorShuffleDwords(c0, order: 0x4E)
+				d0 = __Raw.vectorShuffleDwords(d0, order: 0x39)
+				b1 = __Raw.vectorShuffleDwords(b1, order: 0x93)
+				c1 = __Raw.vectorShuffleDwords(c1, order: 0x4E)
+				d1 = __Raw.vectorShuffleDwords(d1, order: 0x39)
+			end 'rounds'
+			let stream0 = __Raw.vectorAddLanes32(a0, right: row0)
+			let stream1 = __Raw.vectorAddLanes32(b0, right: __Raw.vectorLoad(key, offset: 0))
+			let stream2 = __Raw.vectorAddLanes32(c0, right: __Raw.vectorLoad(key, offset: 16))
+			let stream3 = __Raw.vectorAddLanes32(d0, right: __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 0) and chachaWordMask) or nonceFirst, high: nonceRest))
+			let stream4 = __Raw.vectorAddLanes32(a1, right: row0)
+			let stream5 = __Raw.vectorAddLanes32(b1, right: __Raw.vectorLoad(key, offset: 0))
+			let stream6 = __Raw.vectorAddLanes32(c1, right: __Raw.vectorLoad(key, offset: 16))
+			let stream7 = __Raw.vectorAddLanes32(d1, right: __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 1) and chachaWordMask) or nonceFirst, high: nonceRest))
+			let at0 = __Raw.wrappingAdd(done, right: 0)
+			if __Raw.wrappingAdd(at0, right: 16) <= bytes 'whole0'
+				__Raw.vectorStore(target, offset: at0, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at0), right: stream0))
+			end 'whole0' else if at0 < bytes 'part0'
+				partAt = at0
+				partLow = __Raw.vectorWord(stream0, lane: 0)
+				partHigh = __Raw.vectorWord(stream0, lane: 1)
+			end 'part0'
+			let at1 = __Raw.wrappingAdd(done, right: 16)
+			if __Raw.wrappingAdd(at1, right: 16) <= bytes 'whole1'
+				__Raw.vectorStore(target, offset: at1, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at1), right: stream1))
+			end 'whole1' else if at1 < bytes 'part1'
+				partAt = at1
+				partLow = __Raw.vectorWord(stream1, lane: 0)
+				partHigh = __Raw.vectorWord(stream1, lane: 1)
+			end 'part1'
+			let at2 = __Raw.wrappingAdd(done, right: 32)
+			if __Raw.wrappingAdd(at2, right: 16) <= bytes 'whole2'
+				__Raw.vectorStore(target, offset: at2, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at2), right: stream2))
+			end 'whole2' else if at2 < bytes 'part2'
+				partAt = at2
+				partLow = __Raw.vectorWord(stream2, lane: 0)
+				partHigh = __Raw.vectorWord(stream2, lane: 1)
+			end 'part2'
+			let at3 = __Raw.wrappingAdd(done, right: 48)
+			if __Raw.wrappingAdd(at3, right: 16) <= bytes 'whole3'
+				__Raw.vectorStore(target, offset: at3, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at3), right: stream3))
+			end 'whole3' else if at3 < bytes 'part3'
+				partAt = at3
+				partLow = __Raw.vectorWord(stream3, lane: 0)
+				partHigh = __Raw.vectorWord(stream3, lane: 1)
+			end 'part3'
+			let at4 = __Raw.wrappingAdd(done, right: 64)
+			if __Raw.wrappingAdd(at4, right: 16) <= bytes 'whole4'
+				__Raw.vectorStore(target, offset: at4, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at4), right: stream4))
+			end 'whole4' else if at4 < bytes 'part4'
+				partAt = at4
+				partLow = __Raw.vectorWord(stream4, lane: 0)
+				partHigh = __Raw.vectorWord(stream4, lane: 1)
+			end 'part4'
+			let at5 = __Raw.wrappingAdd(done, right: 80)
+			if __Raw.wrappingAdd(at5, right: 16) <= bytes 'whole5'
+				__Raw.vectorStore(target, offset: at5, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at5), right: stream5))
+			end 'whole5' else if at5 < bytes 'part5'
+				partAt = at5
+				partLow = __Raw.vectorWord(stream5, lane: 0)
+				partHigh = __Raw.vectorWord(stream5, lane: 1)
+			end 'part5'
+			let at6 = __Raw.wrappingAdd(done, right: 96)
+			if __Raw.wrappingAdd(at6, right: 16) <= bytes 'whole6'
+				__Raw.vectorStore(target, offset: at6, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at6), right: stream6))
+			end 'whole6' else if at6 < bytes 'part6'
+				partAt = at6
+				partLow = __Raw.vectorWord(stream6, lane: 0)
+				partHigh = __Raw.vectorWord(stream6, lane: 1)
+			end 'part6'
+			let at7 = __Raw.wrappingAdd(done, right: 112)
+			if __Raw.wrappingAdd(at7, right: 16) <= bytes 'whole7'
+				__Raw.vectorStore(target, offset: at7, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at7), right: stream7))
+			end 'whole7' else if at7 < bytes 'part7'
+				partAt = at7
+				partLow = __Raw.vectorWord(stream7, lane: 0)
+				partHigh = __Raw.vectorWord(stream7, lane: 1)
+			end 'part7'
+			done = __Raw.wrappingAdd(done, right: 128)
+			block = __Raw.wrappingAdd(block, right: 2)
+		end 'groups'
+		if partAt < bytes 'part'
+			let partBytes = bytes - partAt
+			var low = 0 as Count
+			var high = 0 as Count
+			aesLoadTail(__Raw.wrappingAdd(source, right: partAt), bytes: partBytes, low: low, high: high)
+			aesStoreTail(__Raw.wrappingAdd(target, right: partAt), bytes: partBytes, low: low xor partLow, high: high xor partHigh)
+		end 'part'
+	end 'chachaStream'
+#else
+	// chachaStream XORs the key stream into the bytes of the data, 4 blocks a group; the last chunk shorter than 16 bytes,
+	// if any, is XORed by the words of its key stream once the groups are done.
+	function chachaStream(target Count, source Count, bytes Count, key Count, nonce Count, counter Count)
+		let rotate16 = __Raw.vectorOfWords(0x0504070601000302, high: 0x0D0C0F0E09080B0A)
+		let rotate8 = __Raw.vectorOfWords(0x0605040702010003, high: 0x0E0D0C0F0A09080B)
+		let row0 = __Raw.vectorOfWords(0x3320646E61707865, high: 0x6B20657479622D32)
+		let nonceFirst = ((__Raw.loadWord32(nonce, offset: 0) as AesBits) shl 32) as Count
+		let nonceRest = __Raw.loadWord(__Raw.wrappingAdd(nonce, right: 4), offset: 0)
+		var block = counter
+		var done = 0 as Count
+		var partAt = bytes
+		var partLow = 0 as Count
+		var partHigh = 0 as Count
+		while done < bytes 'groups'
+			var a0 = row0
+			var b0 = __Raw.vectorLoad(key, offset: 0)
+			var c0 = __Raw.vectorLoad(key, offset: 16)
+			var d0 = __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 0) and chachaWordMask) or nonceFirst, high: nonceRest)
+			var a1 = row0
+			var b1 = __Raw.vectorLoad(key, offset: 0)
+			var c1 = __Raw.vectorLoad(key, offset: 16)
+			var d1 = __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 1) and chachaWordMask) or nonceFirst, high: nonceRest)
+			var a2 = row0
+			var b2 = __Raw.vectorLoad(key, offset: 0)
+			var c2 = __Raw.vectorLoad(key, offset: 16)
+			var d2 = __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 2) and chachaWordMask) or nonceFirst, high: nonceRest)
+			var a3 = row0
+			var b3 = __Raw.vectorLoad(key, offset: 0)
+			var c3 = __Raw.vectorLoad(key, offset: 16)
+			var d3 = __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 3) and chachaWordMask) or nonceFirst, high: nonceRest)
+			for _ in 0 upto chachaDoubleRounds 'rounds'
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				a2 = __Raw.vectorAddLanes32(a2, right: b2)
+				a3 = __Raw.vectorAddLanes32(a3, right: b3)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate16)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate16)
+				d2 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d2, right: a2), picks: rotate16)
+				d3 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d3, right: a3), picks: rotate16)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				c2 = __Raw.vectorAddLanes32(c2, right: d2)
+				c3 = __Raw.vectorAddLanes32(c3, right: d3)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 20))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 20))
+				b2 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b2, right: c2), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b2, right: c2), bits: 20))
+				b3 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b3, right: c3), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b3, right: c3), bits: 20))
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				a2 = __Raw.vectorAddLanes32(a2, right: b2)
+				a3 = __Raw.vectorAddLanes32(a3, right: b3)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate8)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate8)
+				d2 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d2, right: a2), picks: rotate8)
+				d3 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d3, right: a3), picks: rotate8)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				c2 = __Raw.vectorAddLanes32(c2, right: d2)
+				c3 = __Raw.vectorAddLanes32(c3, right: d3)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 25))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 25))
+				b2 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b2, right: c2), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b2, right: c2), bits: 25))
+				b3 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b3, right: c3), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b3, right: c3), bits: 25))
+				b0 = __Raw.vectorShuffleDwords(b0, order: 0x39)
+				c0 = __Raw.vectorShuffleDwords(c0, order: 0x4E)
+				d0 = __Raw.vectorShuffleDwords(d0, order: 0x93)
+				b1 = __Raw.vectorShuffleDwords(b1, order: 0x39)
+				c1 = __Raw.vectorShuffleDwords(c1, order: 0x4E)
+				d1 = __Raw.vectorShuffleDwords(d1, order: 0x93)
+				b2 = __Raw.vectorShuffleDwords(b2, order: 0x39)
+				c2 = __Raw.vectorShuffleDwords(c2, order: 0x4E)
+				d2 = __Raw.vectorShuffleDwords(d2, order: 0x93)
+				b3 = __Raw.vectorShuffleDwords(b3, order: 0x39)
+				c3 = __Raw.vectorShuffleDwords(c3, order: 0x4E)
+				d3 = __Raw.vectorShuffleDwords(d3, order: 0x93)
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				a2 = __Raw.vectorAddLanes32(a2, right: b2)
+				a3 = __Raw.vectorAddLanes32(a3, right: b3)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate16)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate16)
+				d2 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d2, right: a2), picks: rotate16)
+				d3 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d3, right: a3), picks: rotate16)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				c2 = __Raw.vectorAddLanes32(c2, right: d2)
+				c3 = __Raw.vectorAddLanes32(c3, right: d3)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 20))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 20))
+				b2 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b2, right: c2), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b2, right: c2), bits: 20))
+				b3 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b3, right: c3), bits: 12), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b3, right: c3), bits: 20))
+				a0 = __Raw.vectorAddLanes32(a0, right: b0)
+				a1 = __Raw.vectorAddLanes32(a1, right: b1)
+				a2 = __Raw.vectorAddLanes32(a2, right: b2)
+				a3 = __Raw.vectorAddLanes32(a3, right: b3)
+				d0 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d0, right: a0), picks: rotate8)
+				d1 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d1, right: a1), picks: rotate8)
+				d2 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d2, right: a2), picks: rotate8)
+				d3 = __Raw.vectorShuffleBytes(__Raw.vectorXor(d3, right: a3), picks: rotate8)
+				c0 = __Raw.vectorAddLanes32(c0, right: d0)
+				c1 = __Raw.vectorAddLanes32(c1, right: d1)
+				c2 = __Raw.vectorAddLanes32(c2, right: d2)
+				c3 = __Raw.vectorAddLanes32(c3, right: d3)
+				b0 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b0, right: c0), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b0, right: c0), bits: 25))
+				b1 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b1, right: c1), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b1, right: c1), bits: 25))
+				b2 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b2, right: c2), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b2, right: c2), bits: 25))
+				b3 = __Raw.vectorOr(__Raw.vectorShiftLanes32Left(__Raw.vectorXor(b3, right: c3), bits: 7), right: __Raw.vectorShiftLanes32Right(__Raw.vectorXor(b3, right: c3), bits: 25))
+				b0 = __Raw.vectorShuffleDwords(b0, order: 0x93)
+				c0 = __Raw.vectorShuffleDwords(c0, order: 0x4E)
+				d0 = __Raw.vectorShuffleDwords(d0, order: 0x39)
+				b1 = __Raw.vectorShuffleDwords(b1, order: 0x93)
+				c1 = __Raw.vectorShuffleDwords(c1, order: 0x4E)
+				d1 = __Raw.vectorShuffleDwords(d1, order: 0x39)
+				b2 = __Raw.vectorShuffleDwords(b2, order: 0x93)
+				c2 = __Raw.vectorShuffleDwords(c2, order: 0x4E)
+				d2 = __Raw.vectorShuffleDwords(d2, order: 0x39)
+				b3 = __Raw.vectorShuffleDwords(b3, order: 0x93)
+				c3 = __Raw.vectorShuffleDwords(c3, order: 0x4E)
+				d3 = __Raw.vectorShuffleDwords(d3, order: 0x39)
+			end 'rounds'
+			let stream0 = __Raw.vectorAddLanes32(a0, right: row0)
+			let stream1 = __Raw.vectorAddLanes32(b0, right: __Raw.vectorLoad(key, offset: 0))
+			let stream2 = __Raw.vectorAddLanes32(c0, right: __Raw.vectorLoad(key, offset: 16))
+			let stream3 = __Raw.vectorAddLanes32(d0, right: __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 0) and chachaWordMask) or nonceFirst, high: nonceRest))
+			let stream4 = __Raw.vectorAddLanes32(a1, right: row0)
+			let stream5 = __Raw.vectorAddLanes32(b1, right: __Raw.vectorLoad(key, offset: 0))
+			let stream6 = __Raw.vectorAddLanes32(c1, right: __Raw.vectorLoad(key, offset: 16))
+			let stream7 = __Raw.vectorAddLanes32(d1, right: __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 1) and chachaWordMask) or nonceFirst, high: nonceRest))
+			let stream8 = __Raw.vectorAddLanes32(a2, right: row0)
+			let stream9 = __Raw.vectorAddLanes32(b2, right: __Raw.vectorLoad(key, offset: 0))
+			let stream10 = __Raw.vectorAddLanes32(c2, right: __Raw.vectorLoad(key, offset: 16))
+			let stream11 = __Raw.vectorAddLanes32(d2, right: __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 2) and chachaWordMask) or nonceFirst, high: nonceRest))
+			let stream12 = __Raw.vectorAddLanes32(a3, right: row0)
+			let stream13 = __Raw.vectorAddLanes32(b3, right: __Raw.vectorLoad(key, offset: 0))
+			let stream14 = __Raw.vectorAddLanes32(c3, right: __Raw.vectorLoad(key, offset: 16))
+			let stream15 = __Raw.vectorAddLanes32(d3, right: __Raw.vectorOfWords((__Raw.wrappingAdd(block, right: 3) and chachaWordMask) or nonceFirst, high: nonceRest))
+			let at0 = __Raw.wrappingAdd(done, right: 0)
+			if __Raw.wrappingAdd(at0, right: 16) <= bytes 'whole0'
+				__Raw.vectorStore(target, offset: at0, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at0), right: stream0))
+			end 'whole0' else if at0 < bytes 'part0'
+				partAt = at0
+				partLow = __Raw.vectorWord(stream0, lane: 0)
+				partHigh = __Raw.vectorWord(stream0, lane: 1)
+			end 'part0'
+			let at1 = __Raw.wrappingAdd(done, right: 16)
+			if __Raw.wrappingAdd(at1, right: 16) <= bytes 'whole1'
+				__Raw.vectorStore(target, offset: at1, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at1), right: stream1))
+			end 'whole1' else if at1 < bytes 'part1'
+				partAt = at1
+				partLow = __Raw.vectorWord(stream1, lane: 0)
+				partHigh = __Raw.vectorWord(stream1, lane: 1)
+			end 'part1'
+			let at2 = __Raw.wrappingAdd(done, right: 32)
+			if __Raw.wrappingAdd(at2, right: 16) <= bytes 'whole2'
+				__Raw.vectorStore(target, offset: at2, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at2), right: stream2))
+			end 'whole2' else if at2 < bytes 'part2'
+				partAt = at2
+				partLow = __Raw.vectorWord(stream2, lane: 0)
+				partHigh = __Raw.vectorWord(stream2, lane: 1)
+			end 'part2'
+			let at3 = __Raw.wrappingAdd(done, right: 48)
+			if __Raw.wrappingAdd(at3, right: 16) <= bytes 'whole3'
+				__Raw.vectorStore(target, offset: at3, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at3), right: stream3))
+			end 'whole3' else if at3 < bytes 'part3'
+				partAt = at3
+				partLow = __Raw.vectorWord(stream3, lane: 0)
+				partHigh = __Raw.vectorWord(stream3, lane: 1)
+			end 'part3'
+			let at4 = __Raw.wrappingAdd(done, right: 64)
+			if __Raw.wrappingAdd(at4, right: 16) <= bytes 'whole4'
+				__Raw.vectorStore(target, offset: at4, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at4), right: stream4))
+			end 'whole4' else if at4 < bytes 'part4'
+				partAt = at4
+				partLow = __Raw.vectorWord(stream4, lane: 0)
+				partHigh = __Raw.vectorWord(stream4, lane: 1)
+			end 'part4'
+			let at5 = __Raw.wrappingAdd(done, right: 80)
+			if __Raw.wrappingAdd(at5, right: 16) <= bytes 'whole5'
+				__Raw.vectorStore(target, offset: at5, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at5), right: stream5))
+			end 'whole5' else if at5 < bytes 'part5'
+				partAt = at5
+				partLow = __Raw.vectorWord(stream5, lane: 0)
+				partHigh = __Raw.vectorWord(stream5, lane: 1)
+			end 'part5'
+			let at6 = __Raw.wrappingAdd(done, right: 96)
+			if __Raw.wrappingAdd(at6, right: 16) <= bytes 'whole6'
+				__Raw.vectorStore(target, offset: at6, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at6), right: stream6))
+			end 'whole6' else if at6 < bytes 'part6'
+				partAt = at6
+				partLow = __Raw.vectorWord(stream6, lane: 0)
+				partHigh = __Raw.vectorWord(stream6, lane: 1)
+			end 'part6'
+			let at7 = __Raw.wrappingAdd(done, right: 112)
+			if __Raw.wrappingAdd(at7, right: 16) <= bytes 'whole7'
+				__Raw.vectorStore(target, offset: at7, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at7), right: stream7))
+			end 'whole7' else if at7 < bytes 'part7'
+				partAt = at7
+				partLow = __Raw.vectorWord(stream7, lane: 0)
+				partHigh = __Raw.vectorWord(stream7, lane: 1)
+			end 'part7'
+			let at8 = __Raw.wrappingAdd(done, right: 128)
+			if __Raw.wrappingAdd(at8, right: 16) <= bytes 'whole8'
+				__Raw.vectorStore(target, offset: at8, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at8), right: stream8))
+			end 'whole8' else if at8 < bytes 'part8'
+				partAt = at8
+				partLow = __Raw.vectorWord(stream8, lane: 0)
+				partHigh = __Raw.vectorWord(stream8, lane: 1)
+			end 'part8'
+			let at9 = __Raw.wrappingAdd(done, right: 144)
+			if __Raw.wrappingAdd(at9, right: 16) <= bytes 'whole9'
+				__Raw.vectorStore(target, offset: at9, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at9), right: stream9))
+			end 'whole9' else if at9 < bytes 'part9'
+				partAt = at9
+				partLow = __Raw.vectorWord(stream9, lane: 0)
+				partHigh = __Raw.vectorWord(stream9, lane: 1)
+			end 'part9'
+			let at10 = __Raw.wrappingAdd(done, right: 160)
+			if __Raw.wrappingAdd(at10, right: 16) <= bytes 'whole10'
+				__Raw.vectorStore(target, offset: at10, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at10), right: stream10))
+			end 'whole10' else if at10 < bytes 'part10'
+				partAt = at10
+				partLow = __Raw.vectorWord(stream10, lane: 0)
+				partHigh = __Raw.vectorWord(stream10, lane: 1)
+			end 'part10'
+			let at11 = __Raw.wrappingAdd(done, right: 176)
+			if __Raw.wrappingAdd(at11, right: 16) <= bytes 'whole11'
+				__Raw.vectorStore(target, offset: at11, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at11), right: stream11))
+			end 'whole11' else if at11 < bytes 'part11'
+				partAt = at11
+				partLow = __Raw.vectorWord(stream11, lane: 0)
+				partHigh = __Raw.vectorWord(stream11, lane: 1)
+			end 'part11'
+			let at12 = __Raw.wrappingAdd(done, right: 192)
+			if __Raw.wrappingAdd(at12, right: 16) <= bytes 'whole12'
+				__Raw.vectorStore(target, offset: at12, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at12), right: stream12))
+			end 'whole12' else if at12 < bytes 'part12'
+				partAt = at12
+				partLow = __Raw.vectorWord(stream12, lane: 0)
+				partHigh = __Raw.vectorWord(stream12, lane: 1)
+			end 'part12'
+			let at13 = __Raw.wrappingAdd(done, right: 208)
+			if __Raw.wrappingAdd(at13, right: 16) <= bytes 'whole13'
+				__Raw.vectorStore(target, offset: at13, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at13), right: stream13))
+			end 'whole13' else if at13 < bytes 'part13'
+				partAt = at13
+				partLow = __Raw.vectorWord(stream13, lane: 0)
+				partHigh = __Raw.vectorWord(stream13, lane: 1)
+			end 'part13'
+			let at14 = __Raw.wrappingAdd(done, right: 224)
+			if __Raw.wrappingAdd(at14, right: 16) <= bytes 'whole14'
+				__Raw.vectorStore(target, offset: at14, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at14), right: stream14))
+			end 'whole14' else if at14 < bytes 'part14'
+				partAt = at14
+				partLow = __Raw.vectorWord(stream14, lane: 0)
+				partHigh = __Raw.vectorWord(stream14, lane: 1)
+			end 'part14'
+			let at15 = __Raw.wrappingAdd(done, right: 240)
+			if __Raw.wrappingAdd(at15, right: 16) <= bytes 'whole15'
+				__Raw.vectorStore(target, offset: at15, value: __Raw.vectorXor(__Raw.vectorLoad(source, offset: at15), right: stream15))
+			end 'whole15' else if at15 < bytes 'part15'
+				partAt = at15
+				partLow = __Raw.vectorWord(stream15, lane: 0)
+				partHigh = __Raw.vectorWord(stream15, lane: 1)
+			end 'part15'
+			done = __Raw.wrappingAdd(done, right: 256)
+			block = __Raw.wrappingAdd(block, right: 4)
+		end 'groups'
+		if partAt < bytes 'part'
+			let partBytes = bytes - partAt
+			var low = 0 as Count
+			var high = 0 as Count
+			aesLoadTail(__Raw.wrappingAdd(source, right: partAt), bytes: partBytes, low: low, high: high)
+			aesStoreTail(__Raw.wrappingAdd(target, right: partAt), bytes: partBytes, low: low xor partLow, high: high xor partHigh)
+		end 'part'
+	end 'chachaStream'
+#endif

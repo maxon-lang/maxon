@@ -1,0 +1,206 @@
+// The wall time of a compile by stage and by module, which --timings reports. The executor runs one task at a time, so the
+// stages' times add up to the compile's and each task's time is its own.
+
+export typealias TimeTotals = Array with Count
+
+export typealias TimingNames = Array with String
+
+// timingsTopModules is how many of the slowest modules the report lists.
+let timingsTopModules = 5 as Count
+
+let nanosPerTenthMillisecond = 100000 as Count
+
+let tenthsPerMillisecond = 10 as Count
+
+let permilleOfWhole = 1000 as Count
+
+let permillePerPercent = 10 as Count
+
+let nameColumnWidth = 26 as Count
+
+let timeColumnWidth = 11 as Count
+
+let shareColumnWidth = 8 as Count
+
+let nameIndent = "  "
+
+// Timings holds the time of every stage and of every module, in nanoseconds. A compile that is not timed holds none.
+export type Timings
+	// enabled is whether the tasks are timed.
+	export var enabled as bool
+	var stageNames as TimingNames
+	// stageNanos is by stage, and moduleNanos by module, of the tasks of a stage of one module.
+	var stageNanos as TimeTotals
+	var moduleNanos as TimeTotals
+	// lower and emit are charged the time of each phase of the lower and the emit stage, which the stages' own times hold.
+	export var lower as table.PhaseClock
+	export var emit as backend.EmitClock
+	// inlinedCalls is how many calls leaf inlining replaced.
+	export var inlinedCalls as Count
+	// ranges is the time of the verify stage that the range analysis took, which the stage's own time holds.
+	export var ranges as table.PhaseClock
+
+	export static function off() returns Timings
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off()}
+	end 'off'
+
+	// start is a table for the stages named, in order, and for modules modules.
+	export static function start(consumes stageNames TimingNames, modules Count) returns Timings
+		var stageNanos = TimeTotals.create(0)
+		for _ in 0 upto stageNames.count() 'stages'
+			stageNanos.push(0)
+		end 'stages'
+		var moduleNanos = TimeTotals.create(0)
+		for _ in 0 upto modules 'modules'
+			moduleNanos.push(0)
+		end 'modules'
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases)}
+	end 'start'
+
+	// addProject charges a task of a stage of the project as a whole.
+	export function addProject(mutates self, stage Count, nanos Count)
+		let before = try stageNanos.get(stage) otherwise panic("stageNanos: index out of range")
+		try stageNanos.set(stage, value: try before + nanos otherwise panic("driver: the time of a stage passes a word of nanoseconds")) otherwise panic("stageNanos: index out of range")
+	end 'addProject'
+
+	// addModule charges a task of a stage of one module, to the stage and to the module.
+	export function addModule(mutates self, stage Count, module Count, nanos Count)
+		addProject(stage, nanos: nanos)
+		let before = try moduleNanos.get(module) otherwise panic("moduleNanos: index out of range")
+		try moduleNanos.set(module, value: try before + nanos otherwise panic("driver: the time of a module passes a word of nanoseconds")) otherwise panic("moduleNanos: index out of range")
+	end 'addModule'
+
+	// addTask charges what one task timed besides its wall time: the phases of a lower and of an emit, the calls an inline
+	// replaced, and the range analysis of a verify.
+	export function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock)
+		lower.add(lowered)
+		ranges.add(ranged)
+		emit.phases.add(emitted.phases)
+		emit.spilledLoops = try emit.spilledLoops + emitted.spilledLoops otherwise panic("driver: more functions spilled than memory")
+		inlinedCalls = try inlinedCalls + inlined otherwise panic("driver: more calls inlined than memory")
+	end 'addTask'
+
+	// total is the time of every task.
+	export function total() returns Count
+		var sum = 0 as Count
+		for i in 0 upto stageNanos.count() 'stages'
+			sum = try sum + stageNanos.get(i) otherwise panic("driver: the time of the stages passes a word of nanoseconds")
+		end 'stages'
+		return sum
+	end 'total'
+
+	// report is the table of the stages and of the slowest modules among those from first on, which names holds by module.
+	export function report(title String, names TimingNames, first Count) returns String
+		let whole = total()
+		var text = "{title}: total {millisText(whole)} ms\n"
+		text = "{text}{row("stage", time: "ms", share: "%")}{rule()}"
+		for i in 0 upto stageNanos.count() 'stages'
+			text = "{text}{row(try stageNames.get(i) otherwise panic("stageNames: index out of range"), time: millisText(stageNanos.get(i)), share: shareText(stageNanos.get(i), whole: whole))}"
+		end 'stages'
+		text = "{text}{rule()}{row("total", time: millisText(whole), share: shareText(whole, whole: whole))}"
+		text = "{text}{rangesReport(ranges.total(), whole: whole)}"
+		text = "{text}{phasesReport("lower phases", clock: lower, names: opt.OptPhase.allCaseNames)}"
+		text = "{text}{phasesReport("emit phases", clock: emit.phases, names: backend.EmitPhase.allCaseNames)}"
+		if inlinedCalls > 0 or emit.spilledLoops > 0 'inlined'
+			text = "{text}\ncalls inlined: {inlinedCalls}\nfunctions with hot loops spilled: {emit.spilledLoops}\n"
+		end 'inlined'
+		text = "{text}\nslowest modules\n{row("module", time: "ms", share: "%")}{rule()}"
+		var listed = TimeTotals.create(0)
+		for _ in 0 upto timingsTopModules 'ranks'
+			var found = false
+			var slowest = 0 as Count
+			for m in first upto moduleNanos.count() 'scan'
+				if moduleNanos.get(m) > 0 and not isListed(listed, module: m) 'candidate'
+					if not found or moduleNanos.get(m) > (try moduleNanos.get(slowest) otherwise panic("moduleNanos: index out of range")) 'slower'
+						found = true
+						slowest = m
+					end 'slower'
+				end 'candidate'
+			end 'scan'
+			if found 'some'
+				listed.push(slowest)
+				text = "{text}{row(try names.get(slowest) otherwise panic("names: index out of range"), time: millisText(try moduleNanos.get(slowest) otherwise panic("moduleNanos: index out of range")), share: shareText(try moduleNanos.get(slowest) otherwise panic("moduleNanos: index out of range"), whole: whole))}"
+			end 'some'
+		end 'ranks'
+		return text
+	end 'report'
+end 'Timings'
+
+// phasesReport is the table of the phases of a stage, which names names by place, by their share of it, or nothing for a
+// compile that ran none.
+function phasesReport(title String, clock table.PhaseClock, names TimingNames) returns String
+	let whole = clock.total()
+	if whole == 0 then return ""
+	var text = "\n{title}\n{row("phase", time: "ms", share: "%")}{rule()}"
+	for i in 0 upto clock.nanos.count() 'phases'
+		text = "{text}{row(try names.get(i) otherwise panic("names: index out of range"), time: millisText(clock.nanos.get(i)), share: shareText(clock.nanos.get(i), whole: whole))}"
+	end 'phases'
+	return text
+end 'phasesReport'
+
+// rangesReport is the line for the time of the range analysis, which the verify stage's holds, or nothing for a compile
+// that ran none.
+function rangesReport(nanos Count, whole Count) returns String
+	if nanos == 0 then return ""
+	return "\n{row("ranges (within verify)", time: millisText(nanos), share: shareText(nanos, whole: whole))}"
+end 'rangesReport'
+
+// timingNames are the modules' paths, by module, which the timings and the trace name the modules by.
+function timingNames(p ast.Project) returns TimingNames
+	var names = TimingNames.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		names.push(p.modules.get(m).path.clone())
+	end 'modules'
+	return names
+end 'timingNames'
+
+function isListed(listed TimeTotals, module Count) returns bool
+	for i in 0 upto listed.count() 'each'
+		if listed.get(i) == module then return true
+	end 'each'
+	return false
+end 'isListed'
+
+// millisText is a time in milliseconds to a tenth.
+function millisText(nanos Count) returns String
+	let tenths = nanos / nanosPerTenthMillisecond
+	return "{tenths / tenthsPerMillisecond}.{tenths mod tenthsPerMillisecond}"
+end 'millisText'
+
+// shareText is the part of whole that nanos is, as a percentage to a tenth.
+function shareText(nanos Count, whole Count) returns String
+	if whole == 0 then return "0.0%"
+	let scaled = try nanos * permilleOfWhole otherwise panic("driver: a time passes a word when its share is taken")
+	let permille = scaled / whole
+	return "{permille / permillePerPercent}.{permille mod permillePerPercent}%"
+end 'shareText'
+
+// row is a line of the table: the name left, the time and the share right.
+function row(name String, time String, share String) returns String
+	return "{padRight("{nameIndent}{name}", width: nameColumnWidth)}{padLeft(time, width: timeColumnWidth)}{padLeft(share, width: shareColumnWidth)}\n"
+end 'row'
+
+function rule() returns String
+	let width = nameColumnWidth + timeColumnWidth + shareColumnWidth
+	return "{repeated(width, unit: "-")}\n"
+end 'rule'
+
+function padRight(text String, width Count) returns String
+	if text.byteLength() >= width then return text.clone()
+	let missing = width - text.byteLength()
+	return "{text}{repeated(missing, unit: " ")}"
+end 'padRight'
+
+function padLeft(text String, width Count) returns String
+	if text.byteLength() >= width then return text.clone()
+	let missing = width - text.byteLength()
+	return "{repeated(missing, unit: " ")}{text}"
+end 'padLeft'
+
+function repeated(count Count, unit String) returns String
+	var text = ""
+	for _ in 0 upto count 'each'
+		text = "{text}{unit}"
+	end 'each'
+	return text
+end 'repeated'

@@ -64,10 +64,10 @@ reconstruction is garbage and the equality check fails.
 function main() returns ExitCode
 	let src = "Environment.inherit"
 	let bytes = src.toByteArray()
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	var i = 12 as Count
 	while i < bytes.count() 'copy'
-		let b = try bytes.get(i) otherwise 0
+		let b = bytes.get(i)
 		out.push(b)
 		i = i + 1
 	end 'copy'
@@ -88,7 +88,7 @@ wrong stride would still push `count` bytes but pack them 8 apart, leaving a
 function main() returns ExitCode
 	let src = "hello world"
 	let bytes = src.toByteArray()
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	for b in bytes 'copy'
 		out.push(b)
 	end 'copy'
@@ -136,7 +136,7 @@ function main() returns ExitCode
 		none gives 0
 		bytes(d) gives d.byteLength()
 	end 'i'
-	return e + i
+	return try e + i otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -151,7 +151,7 @@ one byte. An 8-byte erase wipes the just-shifted `e` and `y` and the array reads
 back `h X \0 \0` with `count() == 4` — corrupt data behind a successful exit.
 ```maxon
 function main() returns ExitCode
-	let bytes = b"hey".clone()
+	var bytes = b"hey".clone()
 	bytes.insert(1, value: 88)
 	if bytes.count() != 4 'cnt'
 		return 1
@@ -170,7 +170,7 @@ heap-owned from birth and no copy-on-write ever runs. It must give the identical
 answer: the erase width follows `element_size`, not where the buffer came from.
 ```maxon
 function main() returns ExitCode
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	bytes.push(104)
 	bytes.push(101)
 	bytes.push(121)
@@ -192,7 +192,7 @@ the maximum number of live neighbours — five here, so an over-wide erase loses
 all five rather than the two `insert(1, ...)` loses.
 ```maxon
 function main() returns ExitCode
-	let bytes = b"axbxc".clone()
+	var bytes = b"axbxc".clone()
 	bytes.insert(0, value: 90)
 	if bytes.count() != 6 'cnt'
 		return 1
@@ -231,7 +231,7 @@ each has its own way of going wrong:
 * the remainder must exist at all — without it the array keeps its old last five bytes.
 ```maxon
 function main() returns ExitCode
-	let bytes = b"abcdefghijklmnopqrstu".clone()
+	var bytes = b"abcdefghijklmnopqrstu".clone()
 	bytes.insert(0, value: 90)
 	if bytes.count() != 22 'cnt'
 		return 1
@@ -252,7 +252,7 @@ the high word has not read yet; and the words must ASCEND, because the high word
 on `buffer[8]`, which the low word still has to read.
 ```maxon
 function main() returns ExitCode
-	let bytes = b"abcdefghijklmnopqrstu".clone()
+	var bytes = b"abcdefghijklmnopqrstu".clone()
 	let gone = try bytes.remove(0) otherwise panic("test invariant: index 0 is in bounds")
 	if gone != 97 'first'
 		return 1
@@ -286,9 +286,12 @@ and the same one a widening `__managed_append` across differing strides would ne
 does not have, so the literal is refused at its own position.
 
 <!-- test: byte-string-literal-refused-when-byte-is-wider-than-one-byte -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### A `b"…"` literal is refused when this program's `Byte` does not fit one byte
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -303,12 +306,15 @@ error E2015: specs/bytearray-element-size/byte-string-literal-refused-when-byte-
 ```
 
 <!-- test: byte-string-global-refused-when-byte-is-wider-than-one-byte -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### The refusal reaches a top-level byte-string global, which no function body ever parses
 A `let`/`var` at file scope is folded to bytes by the initializer sweep and its record is built by
 `__module_init`, so it never reaches the expression-position emitter — it needs the sweep's own throw
 site or it slips the gate entirely.
 ```maxon
 typealias Byte = int(0 to u64.max)
+
 typealias Bytes = Array with Byte
 
 let BUFFER = b"hi"
@@ -324,6 +330,8 @@ error E2015: specs/bytearray-element-size/byte-string-global-refused-when-byte-i
 ```
 
 <!-- test: byte-string-key-of-a-top-level-map-is-refused-when-byte-is-wider-than-one-byte -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ### The refusal reaches a byte-string KEY of a top-level map literal, which is a THIRD doorway
 A top-level `[b"…": v]` is neither a function body's expression nor a bare `let G = b"…"`: the map
 literal is a NODE the initializer sweep hands `__module_init`, so its key folds through
@@ -332,6 +340,7 @@ without asking the blob-fits-its-element rule would build a record striding 1 un
 8 — the same incoherence the two cases above refuse, reached through the door this program opens.
 ```maxon
 typealias Byte = int(0 to u64.max)
+
 typealias Bytes = Array with Byte
 
 let KEYWORDS = [b"hi": 1]
@@ -351,13 +360,14 @@ error E2015: <fragment>:5:17: Unsupported: a `b"…"` byte-string literal in a p
 point of the unification, and the thing that aborted before it.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
-	let made = Bytes.create(0)
+	var made = Bytes.create(0)
 	made.push(65)
 	made.append(b"CD")
-	return 0 if made.count() == 3 and (try made.get(1) otherwise 0) == 67 and (try made.get(2) otherwise 0) == 68 else 1
+	return 0 if made.count() == 3 and (made.get(1)) == 67 and (made.get(2)) == 68 else 1
 end 'main'
 ```
 ```exitcode
@@ -393,9 +403,11 @@ the expression emitter — the initializer sweep folds it to bytes and `ModuleIn
 rule wired to the emitter alone would let a stored byte-string global slip it.
 
 <!-- test: byte-string-literal-refused-when-a-byte-is-outside-the-elements-range -->
+<!-- positions: moved -->
 ### A `b"…"` literal is refused when a byte does not fit this program's `Byte`
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -411,11 +423,13 @@ error E3005: specs/bytearray-element-size/byte-string-literal-refused-when-a-byt
 ```
 
 <!-- test: byte-string-literal-checks-every-byte-not-only-the-first -->
+<!-- positions: moved -->
 ### Every byte is checked, not just the first
 The first byte fits and the second does not. A rule that looked at the blob's head — or at its WIDTH, which
 `0xdf` passes since it is eight bits — reads this program as legal.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -435,6 +449,7 @@ error E3005: specs/bytearray-element-size/byte-string-literal-checks-every-byte-
 The boundary is inclusive, and this is the case that separates `<=` from `<`.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -450,9 +465,11 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal-refused-one-past-the-elements-maximum -->
+<!-- positions: moved -->
 ### …and one past it is not
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -474,6 +491,7 @@ rather than from the literal's VALUES would reject this program, which is a wron
 other way.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -493,10 +511,11 @@ end 'main'
 The degenerate end of a per-value rule: nothing to check, so nothing to refuse.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'takes'
 
 function main() returns ExitCode
@@ -508,12 +527,15 @@ end 'main'
 ```
 
 <!-- test: byte-string-global-refused-when-a-byte-is-outside-the-elements-range -->
+<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
+<!-- positions: moved -->
 ### The refusal reaches a top-level byte-string global, which no function body ever parses
 The narrow twin of `byte-string-global-refused-when-byte-is-wider-than-one-byte`, and it is here for the
 same reason: a file-scope `let`/`var` is folded to bytes by the initializer sweep and its record
 is built by `__module_init`, so it never reaches the expression-position emitter.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 let BUFFER = b"\xdf"
@@ -529,6 +551,7 @@ error E3005: specs/bytearray-element-size/byte-string-global-refused-when-a-byte
 ```
 
 <!-- test: readers-own-byte-decides-which-literal-bytes-fit -->
+<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
 ### A byte legal under ONE file's `Byte` stays legal there while a sibling file's is narrower
 The RANGE half of the rule that the reading file's `Byte` decides: `wide.maxon`'s literal is checked against `wide.maxon`'s `int(0 to u8.max)`, and `main.maxon`'s
 against its own `int(0 to 100)`. Both declarations are unmarked, so each file sees exactly one `Byte`.
@@ -561,6 +584,7 @@ end 'main'
 ```
 
 <!-- test: the-narrow-files-own-byte-literal-is-still-refused -->
+<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
 ### …and the identical literal moved into the NARROW file meets its own declaration's wall
 The half that proves the case above is not simply a lost refusal. One program, two files, two answers.
 ```maxon
@@ -631,15 +655,19 @@ compiler-synthesized byte buffer, and three of its producers are library-tier st
 two sections of this file are those cases.
 
 <!-- test: byte-packed-alias-is-not-interchangeable-with-byte -->
+<!-- positions: moved -->
 ### Two byte-packed aliases are still two types
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Small = int(0 to 200)
+
 typealias Bytes = Array with Byte
+
 typealias Smalls = Array with Small
 
 function takesBytes(b Bytes) returns ExitCode
-	return b.count()
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'takesBytes'
 
 function main() returns ExitCode
@@ -689,13 +717,14 @@ the program holds ONE element type or TWO.
 ### A wide `Byte` does not break a program that never touches the stdlib's byte buffers
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
-	let made = Bytes.create(0)
+	var made = Bytes.create(0)
 	made.push(300)
 	made.push(700)
-	return 0 if made.count() == 2 and (try made.get(1) otherwise 0) == 700 else 1
+	return 0 if made.count() == 2 and (made.get(1)) == 700 else 1
 end 'main'
 ```
 ```exitcode
@@ -711,12 +740,12 @@ wasm32-wasi implementation — see `file-io.md`'s Targets section for the whole 
 gate and for what unblocks it.
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
-	let made = Bytes.create(0)
+	var made = Bytes.create(0)
 	made.push(300)
-
 	let path = FilePath from "test_widebyte_roundtrip.txt"
 	try File.writeText(path, content: "Hello") otherwise 'writeErr'
 		return 1
@@ -727,7 +756,6 @@ function main() returns ExitCode
 	try File.delete(path) otherwise 'delErr'
 		return 3
 	end 'delErr'
-
 	print("{content} {made.count()}")
 	return 0 if content.count() == 5 else 4
 end 'main'
@@ -740,6 +768,7 @@ Hello 1
 ```
 
 <!-- test: a-wide-byte-still-reads-a-compiler-synthesized-buffer -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A buffer the COMPILER minted answers to no file's `Byte` — not even the file that asked for it
 The case above proves a STDLIB MODULE's buffer survives a wide `Byte`. This one proves the
@@ -763,12 +792,12 @@ for `__md_current_path` — which the harness REPORTS as a counted SKIP, so a ma
 run already names.
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
 	let made = Bytes.create(0)
 	made.push(300)
-
 	let cwd = try __ManagedDirectory.currentPath() otherwise return 1
 	let cwdStr = String.init(cwd)
 	return 0 if cwdStr.count() > 0 and made.count() == 1 else 2
@@ -779,6 +808,7 @@ end 'main'
 ```
 
 <!-- test: a-byte-two-files-disagree-about-is-two-types -->
+<!-- positions: moved -->
 ### Two ranges for one name are two element types, and they are not interchangeable
 `ByteArray` is `stdlib/File.maxon`'s own `public typealias ByteArray = Array with Byte`, resolved
 against the file that DECLARED it, so its element is the library's `Byte`, `int(0 to u8.max)`; `Bytes` is this file's
@@ -792,10 +822,11 @@ long before lowering and identical on every target, so the case carries no `unsu
 (`file-io.md`'s Targets section states that rule).
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function takesMine(b Bytes) returns ExitCode
-	return b.count()
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'takesMine'
 
 function main() returns ExitCode
@@ -809,13 +840,15 @@ error E3005: specs/bytearray-element-size/a-byte-two-files-disagree-about-is-two
 ```
 
 <!-- test: an-agreeing-byte-keeps-the-bare-element-name -->
+<!-- positions: moved -->
 ### One range for one name is one element type, under the bare name
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function takesMine(b Bytes) returns ExitCode
-	return b.count()
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'takesMine'
 
 function main() returns ExitCode
@@ -841,6 +874,7 @@ qualifies each by its directory, `dir.Name`, and without that qualifier the case
 CONTENTLESS — both sides spelling the same word.
 
 <!-- test: error.a-contested-alias-is-qualified-by-its-namespace -->
+<!-- positions: moved -->
 ### Claimants in different directories: the NAMESPACE is the qualifier
 `api/lib.maxon` and `app/main.maxon` each declare an unmarked `Bytes` over their own `Byte`, and those
 are two element types. Neither file sees the other's declaration, so a value of one could reach the other
@@ -850,6 +884,7 @@ still meets `app/main.maxon`'s own `Bytes` in an argument check, which E3005 ref
 ```maxon
 // --- file: api/lib.maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 export type Holder
@@ -864,14 +899,15 @@ end 'Holder'
 
 // --- file: app/main.maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function takesNarrow(b Bytes) returns ExitCode
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'takesNarrow'
 
 function main() returns ExitCode
-	return takesNarrow(Holder.make().items)
+	return takesNarrow(api.Holder.make().items)
 end 'main'
 ```
 ```maxoncstderr
@@ -880,6 +916,7 @@ error E3005: app/<fragment>:25:9: argument type mismatch for 'b': expected 'app.
 ```
 
 <!-- test: error.a-returned-bytes-answers-to-the-declaring-file-not-the-caller -->
+<!-- positions: moved -->
 ### A RETURNED `ByteArray` is the callee's, not the caller's
 ⛔ **WITHOUT THIS REFUSAL THE PROGRAM COMPILES AND RUNS, AND ITS ANSWER IS WRONG.** `toByteArray()` builds
 the library's byte-PACKED `ByteArray` (one-byte stride) holding `A`; read through a parameter declared over
@@ -904,6 +941,7 @@ The caller sits in a module of its own so the refusal spells both sides apart.
 ```maxon
 // --- file: app/main.maxon
 typealias Byte = int(0 to 1000)
+
 typealias ByteArray = Array with Byte
 
 function takesWide(b ByteArray) returns ExitCode
@@ -931,6 +969,7 @@ that would go quiet if `Parser.requireByteStringBlobFitsItsElement` ever stopped
 exposure and its own pair — `readers-own-byte-decides-which-literal-bytes-fit` and its twin, above.
 
 <!-- test: error.a-byte-string-literal-takes-the-sibling-files-wide-byte-it-names-bare -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ### A `b"…"` in a file with no `Byte` of its own takes the `Byte` its bare name reaches
 `main.maxon` declares no `Byte`, and the one author declaration it sees is `wide.maxon`'s exported
 `int(0 to 1000)`. That is what its bare `Byte` means, so it is its literal's element too, and a 2-byte
@@ -956,6 +995,7 @@ error E2015: <fragment>:12:10: Unsupported: a `b"…"` byte-string literal in a 
 ```
 
 <!-- test: the-wide-files-own-byte-literal-is-still-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ### …and the WIDE file's own `b"…"` is still refused, in the same program
 The other half, and the half that proves the case above is not simply a lost refusal: the identical
 literal moved into `wide.maxon` meets the wall its own declaration builds. One program, two files,
@@ -981,6 +1021,7 @@ error E2015: <fragment>:6:10: Unsupported: a `b"…"` byte-string literal in a p
 ```
 
 <!-- test: a-buffer-field-strides-its-declaring-directorys-byte -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 ### A `__ManagedMemory` FIELD strides its DECLARING directory's `Byte`, not its reader's
 `ProgramSignatures.declaredSlotType` resolves a slot's compiler-minted alias against the file that
@@ -991,7 +1032,7 @@ with no diagnostic anywhere; `first()` returning `a` is what says it did not.
 ```maxon
 // --- file: holder.maxon
 type Holder
-	var buf as __ManagedMemory
+	var buf as __ManagedMemory with Byte
 
 	static function ofText(t String) returns Holder
 		return Holder{buf: t.toByteArray()}
@@ -1020,6 +1061,8 @@ end 'main'
 ```
 
 <!-- test: a-buffer-field-refuses-another-directorys-byte-at-the-construction -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### …and the disagreement lands LOUDLY, at the construction
 The same two files with the buffer handed IN rather than built inside `holder.maxon`. `app/main.maxon`'s
@@ -1036,9 +1079,9 @@ buffer inside `holder.maxon` where the corpus's `Byte` and that directory's `Byt
 ```maxon
 // --- file: holder.maxon
 type Holder
-	var buf as __ManagedMemory
+	var buf as __ManagedMemory with Byte
 
-	static function of(b __ManagedMemory) returns Holder
+	static function of(b __ManagedMemory with Byte) returns Holder
 		return Holder{buf: b}
 	end 'of'
 
@@ -1085,12 +1128,14 @@ qualified: the very same alias guarding a plain PARAMETER prints the bare `Byte`
 spellings, decided by which slot the value happened to flow into.
 
 <!-- test: a-contested-alias-is-quoted-as-source-spells-it -->
+<!-- positions: moved -->
 ### The compile-time narrowing quotes the name the file declares
 The program declares `Byte` and so does `stdlib/String.maxon`, over a different range — so the element
 of `Bytes` is a mint. The diagnostic is about the RANGE, and the range belongs to the declaration on
 line 1.
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -1104,11 +1149,13 @@ error E3005: <fragment>:7:7: Value 2000 is outside the range of 'Byte' (int(0 to
 ```
 
 <!-- test: a-contested-alias-panics-under-the-name-source-spells -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ### …and so does the runtime guard, through the same speller
 `InsertRangeChecks.rangeCheckMessage` and the compile-time twin apply the one strip, so a program
 cannot be refused under one spelling and panic under another.
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function feed(v Integer) returns Integer
@@ -1120,6 +1167,7 @@ end 'feed'
 function main() returns ExitCode
 	return feed(2000) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1157,6 +1205,7 @@ The door is asked ONCE — `aggregatesConflict` takes the (tag, nameId) pair bes
 ask the identity question without asking the boundary one.
 
 <!-- test: a-synthesized-buffer-crosses-every-declared-byte-buffer-door -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### One synthesized buffer, through six declared byte-buffer doors
 The cwd differs per machine, so every assertion is on a LENGTH — the failure this case guards is a
@@ -1164,10 +1213,11 @@ refusal to compile. It carries no lane restriction, for
 `a-wide-byte-still-reads-a-compiler-synthesized-buffer`'s reason.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 type Holder
-	export var mem as __ManagedMemory
+	export var mem as __ManagedMemory with Byte
 
 	static function create() returns Holder
 		return Holder{mem: try __ManagedDirectory.currentPath() otherwise panic("Holder.create: currentPath")}
@@ -1184,46 +1234,40 @@ end 'Box'
 
 typealias MemBox = Box with Bytes
 
-function cwd() returns __ManagedMemory
+function cwd() returns __ManagedMemory with Byte
 	return try __ManagedDirectory.currentPath() otherwise panic("cwd: currentPath")
 end 'cwd'
 
-function owned() returns __ManagedMemory
-	return try __ManagedMemory.create(4, 1) otherwise panic("owned: create")
+function owned() returns __ManagedMemory with Byte
+	return try ByteMemory.create(4, 1) otherwise panic("owned: create")
 end 'owned'
 
-function alwaysFails() returns __ManagedMemory throws FileReadError
+function alwaysFails() returns __ManagedMemory with Byte throws FileReadError
 	throw FileReadError.notFound
 end 'alwaysFails'
 
-function sizeOf(m __ManagedMemory) returns Integer
+function sizeOf(m __ManagedMemory with Byte) returns Integer
 	return m.length()
 end 'sizeOf'
 
 function main() returns ExitCode
 	let viaReturn = cwd()
-
-	var viaReassign = try __ManagedMemory.create(4, 1) otherwise return 1
+	var viaReassign = try ByteMemory.create(4, 1) otherwise return 1
 	viaReassign = try __ManagedDirectory.currentPath() otherwise return 1
-
 	let rawForOtherwise = try __ManagedDirectory.currentPath() otherwise return 1
 	let viaOtherwise = try alwaysFails() otherwise rawForOtherwise
-
 	let rawForMatch = try __ManagedDirectory.currentPath() otherwise return 1
 	let pick = 1
 	let viaMatchArm = match pick 'arm'
 		0 gives owned()
 		default gives rawForMatch
 	end 'arm'
-
 	let viaFieldStore = Holder.create()
-
 	let rawForBox = try __ManagedDirectory.currentPath() otherwise return 1
 	let viaTypeArgument = MemBox.create(rawForBox)
-	_ = viaTypeArgument
-
 	return 0 if sizeOf(viaReturn) > 0 and sizeOf(viaReassign) > 0 and sizeOf(viaOtherwise) > 0 and sizeOf(viaMatchArm) > 0 and sizeOf(viaFieldStore.mem) > 0 else 2
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1248,10 +1292,13 @@ more natural name of the two. ⇒ the declared element's DECLARED BOUNDS are the
 what receives one must admit every value a byte has.
 
 <!-- test: a-narrow-byte-does-not-admit-a-compiler-synthesized-buffer -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### A one-byte slot that cannot hold 255 is refused at the boundary
 ```maxon
 typealias Byte = int(0 to 200)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1317,12 +1364,15 @@ back is honest whatever `Byte` was declared to be. Only the WRITE puts a value i
 surface reads through the element's declared range. `raw-byte-reads-survive-a-narrow-byte` pins it.
 
 <!-- test: a-byte-view-is-refused-when-byte-cannot-hold-every-byte -->
+<!-- skip: language difference: a character's bytes() is a ByteView of the built-in bytes, where maxon types it as an array of the reading file's own Byte alias and refuses it (E3117) where that Byte cannot hold every byte (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
+<!-- positions: moved -->
 ### `bytes()` is refused when this program's `Byte` cannot hold every byte
 The receiver is a `Character` because that is the one receiver served by `Parser.parseByteView`,
 and therefore the one whose byte view is typed at the READING file's `Byte`. `'ß'` is two bytes and its
 continuation byte is 159, well past `int(0 to 100)`.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1339,6 +1389,7 @@ error E3117: <fragment>:11:17: 'bytes' stores RAW bytes into an element declared
 ```
 
 <!-- test: error.the-two-string-spellings-name-their-own-corpus-types -->
+<!-- positions: moved -->
 ### The two `String` spellings are refused too — at the TYPE, and each names its own corpus return
 ⚠ **THE TWO `String` SPELLINGS ARE TWO THINGS.** `toByteArray()` copies into a `ByteArray` and
 `bytes()` hands back a LAZY `ByteView` holding the String (both declared in `stdlib/String.maxon`). So the
@@ -1349,6 +1400,7 @@ message names which one you wrote.
 opens with cannot be reached through either spelling, and it needs no rule of its own to say so.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takesArray(b Bytes) returns ExitCode
@@ -1373,6 +1425,7 @@ still this file's own declaration, so `Bytes` and `stdlib/String.maxon`'s `ByteA
 `as Bytes` cast makes the conversion, and without it the argument is refused (the case below).
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1388,12 +1441,14 @@ end 'main'
 ```
 
 <!-- test: error.a-library-byte-array-is-not-an-authors-byte-array -->
+<!-- positions: moved -->
 ### Equal ranges do not make the library's `ByteArray` the author's `Bytes`
 The author's `Byte` has exactly the library's range, but it is the author's declaration, so `Array with
 Byte` here is an instance over a different element type from the library's `ByteArray`. Without the cast
 the case above writes, the argument is refused.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1409,9 +1464,11 @@ error E3005: <fragment>:10:9: argument type mismatch for 'b': expected 'Bytes', 
 ```
 
 <!-- test: error.an-authors-byte-array-is-not-a-library-byte-array-parameter -->
+<!-- positions: moved -->
 The other direction: the author's `Bytes` handed to a library parameter declared `ByteArray`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -1466,9 +1523,11 @@ error E3005: <fragment>:11:9: argument type mismatch for 'b': expected 'Byte', g
 ```
 
 <!-- test: error.a-library-byte-array-is-not-an-authors-byte-array-field -->
+<!-- positions: moved -->
 A struct field declared with the author's `Bytes` refuses the library's `ByteArray`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 type Holder
@@ -1481,7 +1540,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create()
-	return h.items.count() as ExitCode
+	return try h.items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1489,9 +1548,11 @@ error E3005: <fragment>:9:15: cannot assign a value of type 'ByteArray' to field
 ```
 
 <!-- test: error.a-library-byte-array-is-not-assignable-to-an-authors-byte-array-variable -->
+<!-- positions: moved -->
 A variable that holds the author's `Bytes` refuses the library's `ByteArray`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -1506,6 +1567,7 @@ error E3005: <fragment>:8:2: cannot assign a value of type 'ByteArray' to variab
 ```
 
 <!-- test: a-wide-byte-still-materializes-a-byte-view -->
+<!-- skip: language difference: a character's bytes() is a ByteView of the built-in bytes, where maxon types it as an array of the reading file's own Byte alias and refuses it (E3117) where that Byte cannot hold every byte (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
 ### A WIDE `Byte` strides two and the view fills it correctly — this is what rules out `__ManagedByte`
 `int(0 to 1000)` HOLDS every byte, so the rule says nothing about it; the record strides two and
 `__str_to_bytes` writes at that stride. The reads below pin it, and they are the reason the byte view
@@ -1519,6 +1581,7 @@ emitter rather than about the receiver: retyping the view `Array with __ManagedB
 both past 127, so a stride-1 record could not hold them apart.
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1552,12 +1615,15 @@ hi
 ```
 
 <!-- test: a-narrow-byte-refuses-a-raw-byte-write-through-the-buffer-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `setByte` is a raw-byte write, so a narrow `Byte` refuses it too
 No String anywhere: `__ManagedMemory` IS `Array with Byte`, so a buffer built in this file carries this
 file's element and `setByte` writes past its declared range.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1576,12 +1642,15 @@ error E3118: <fragment>:12:10: 'setByte' writes a RAW BYTE at a byte OFFSET, so 
 ```
 
 <!-- test: a-narrow-byte-refuses-a-raw-byte-write-into-a-literals-buffer -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The buffer surface of a `b"…"` literal is the same write, and the literal's range rule cannot reach it
 The literal's range rule checks the blob's own bytes, and they all fit. `.managed` then hands the very same record a raw-byte
 writer, which puts 223 into an element declared `int(0 to 100)` after the literal has been approved.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1599,6 +1668,7 @@ error E3118: <fragment>:11:16: 'setByte' writes a RAW BYTE at a byte OFFSET, so 
 ```
 
 <!-- test: a-wide-byte-still-writes-raw-bytes-through-the-buffer-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A `Byte` WIDER than a byte keeps its raw writer, as long as it fills its slot
 ⚠ **THE SAME WRITE UNDER `int(0 to 1000)` IS REFUSED, TWICE OVER, AND DELIBERATELY** —
@@ -1630,6 +1700,7 @@ would accept this program exactly as E3118 does; the case that separates the two
 every-byte question and passes the slot question.
 ```maxon
 typealias Byte = int(0 to u16.max)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1648,10 +1719,12 @@ end 'main'
 ```
 
 <!-- test: raw-byte-reads-survive-a-narrow-byte -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### `byteAt` yields a plain `int`, never the element, so a narrow `Byte` does not touch it
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1670,6 +1743,8 @@ end 'main'
 ```
 
 <!-- test: a-narrow-byte-refuses-a-file-read-into-its-buffer -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `__ManagedFile.read` blits a file's contents, so it answers to the element too
 The third raw-byte fill, and the one with no String and no literal in it: `__mf_read` writes whatever is
@@ -1684,6 +1759,7 @@ stderr is byte-identical on every target. The path literal is UPPERCASE for the 
 `b"data.bin"` holds `t` (116), which this file's `Byte` does not.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1692,7 +1768,7 @@ end 'takes'
 
 function main() returns ExitCode
 	let f = try __ManagedFile.openRead(b"DATA.BIN".managed) otherwise return 3
-	var buf = try __ManagedMemory.create(8, 1) otherwise return 1
+	var buf = try ByteMemory.create(8, 1) otherwise return 1
 	_ = try f.read(buf, 4) otherwise return 4
 	f.close()
 	return takes(buf)
@@ -1703,6 +1779,8 @@ error E3117: <fragment>:12:12: 'read' stores RAW bytes into an element declared 
 ```
 
 <!-- test: a-raw-byte-write-answers-to-the-element-not-to-the-name-byte -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The rule reads the element's RANGE, never the name `Byte`
 `isByteElementName`'s roster is a question about the NAME, and this rule is not: `Small` is byte-PACKED
@@ -1713,6 +1791,7 @@ The `Byte` spelling of this same write is
 the element's name, which the rule never reads.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Smalls = Array with Small
 
 function takes(b Smalls) returns ExitCode
@@ -1746,6 +1825,8 @@ adopts nothing and merely copies values. Asking it would make the receiver-side 
 element has a value set of its own (`ProgramSignatures.elementIntegerValueRange`): a byte's.
 
 <!-- test: a-narrow-byte-refuses-a-synthesized-buffer-appended-to-it -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### A narrow `Byte` refuses a synthesized buffer appended into its array
 ⚠ **NO `unsupported-targets:` MARKER**, for `a-narrow-byte-refuses-a-file-read-into-its-buffer`'s
@@ -1754,6 +1835,7 @@ reason: `__ManagedDirectory.currentPath` has no wasm32-wasi implementation, but 
 target.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1773,6 +1855,7 @@ error E3005: <fragment>:13:4: argument type mismatch for 'other': expected 'Byte
 ```
 
 <!-- test: a-byte-that-holds-every-byte-still-appends-a-synthesized-buffer -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A `Byte` that holds every byte still takes one
 The other half of the boundary, and the case that keeps the door LIVE: refusing this would convert a
@@ -1781,6 +1864,7 @@ case carries no lane restriction, for
 `a-synthesized-buffer-crosses-every-declared-byte-buffer-door`'s reason.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -1805,10 +1889,12 @@ compiler-owned element its value set (`ProgramSignatures.elementIntegerValueRang
 answers in both directions on its own.
 
 <!-- test: a-synthesized-buffer-takes-a-byte-array-appended-to-it -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A synthesized buffer takes a declared byte array appended to it
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -1816,7 +1902,7 @@ function main() returns ExitCode
 	b.push(65)
 	let cwd = try __ManagedDirectory.currentPath() otherwise return 1
 	let before = cwd.length()
-	cwd.append(b as __ManagedMemory)
+	cwd.append(b)
 	return 0 if cwd.length() == before + 1 else 2
 end 'main'
 ```
@@ -1825,6 +1911,7 @@ end 'main'
 ```
 
 <!-- test: a-synthesized-buffer-takes-a-NARROWER-byte-array-appended-to-it -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### …and a NARROWER one too, because every one of its values is a byte
 The asymmetry that makes `error.append-narrower-element-array` a refusal runs the other way here: an
@@ -1832,6 +1919,7 @@ The asymmetry that makes `error.append-narrower-element-array` a refusal runs th
 buffer's element admits every byte. Refusing this direction as well would be over-refusal.
 ```maxon
 typealias Byte = int(0 to 100)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -1839,7 +1927,7 @@ function main() returns ExitCode
 	b.push(65)
 	let cwd = try __ManagedDirectory.currentPath() otherwise return 1
 	let before = cwd.length()
-	cwd.append(b as __ManagedMemory)
+	cwd.append(b)
 	return 0 if cwd.length() == before + 1 else 2
 end 'main'
 ```
@@ -1866,10 +1954,13 @@ module writes `__ManagedMemory.create(size + extraBytes, 1)` and is parsed by ev
 `wide-byte-program-still-round-trips-a-file` below is what holds that shut.
 
 <!-- test: error.a-byte-packed-buffer-is-refused-when-byte-is-wider-than-one-byte -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `__ManagedMemory.create(n, 1)` is refused where the `b"…"` literal is
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1888,11 +1979,13 @@ error E2015: <fragment>:10:38: Unsupported: `__ManagedMemory.create(count, eleme
 ```
 
 <!-- test: a-byte-packed-buffer-is-accepted-at-the-canonical-byte -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### The canonical `Byte` keeps the two producers agreeing, so the buffer is built and read normally
 The acceptance half: the refusal is about the DISAGREEMENT and not about `elementSize: 1`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -1911,6 +2004,7 @@ end 'main'
 ```
 
 <!-- test: a-word-buffer-is-untouched-by-a-wide-byte -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A MACHINE-WORD buffer in the same wide-`Byte` program is untouched
 Only the byte arm can disagree: `create(n, 8)` takes the bare-`int` instance, whose stride is the machine
@@ -1918,6 +2012,7 @@ word by construction whatever `Byte` was declared to be. A rule that read the `e
 than the instance it picks would refuse this program too.
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -1964,12 +2059,15 @@ elsewhere — each admitting every pattern of its slot. `an-exit-code-element-fi
 below pins it.
 
 <!-- test: error.a-raw-byte-write-is-refused-at-a-slot-the-element-does-not-fill -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### A ranged element WIDER than a byte that does not fill its slot
 `rangedAliasStorageBytes` gives `int(0 to 1000)` a TWO-byte slot, so a raw byte at offset 1 is the slot's
 HIGH byte and the element would read back 57089 — outside its own declared range.
 ```maxon
 typealias Wide = int(0 to 1000)
+
 typealias Wides = Array with Wide
 
 function takes(b Wides) returns ExitCode
@@ -1988,12 +2086,15 @@ error E3118: <fragment>:12:16: 'setByte' writes a RAW BYTE at a byte OFFSET, so 
 ```
 
 <!-- test: error.a-raw-byte-write-is-refused-on-a-negative-lower-bound-element -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### An element with a NEGATIVE lower bound keeps the machine word and does not fill it
 `rangedAliasStorageBytes` is the UNSIGNED ladder, so `int(-5 to 5)` takes the whole word — and one raw byte
 would put **223** into an element declared `int(-5 to 5)`.
 ```maxon
 typealias Small = int(-5 to 5)
+
 typealias Smalls = Array with Small
 
 function takes(b Smalls) returns ExitCode
@@ -2012,6 +2113,7 @@ error E3118: <fragment>:12:16: 'setByte' writes a RAW BYTE at a byte OFFSET, so 
 ```
 
 <!-- test: error.a-raw-byte-write-is-refused-on-a-bool-element -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A `bool` element is a ONE-byte slot holding exactly two values
 The slot is one byte and the element admits `0` and `1`, so this is the case that separates *"admits every
@@ -2032,6 +2134,7 @@ error E3118: <fragment>:7:16: 'setByte' writes a RAW BYTE at a byte OFFSET, and 
 ```
 
 <!-- test: error.a-raw-byte-write-is-refused-on-an-enum-element -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### An ENUM element stores an ORDINAL, and a raw byte is not one
 An enum's value set is the ordinals its declaration lists, which is never every pattern of the slot holding
@@ -2064,6 +2167,7 @@ error E3118: <fragment>:12:16: 'setByte' writes a RAW BYTE at a byte OFFSET, so 
 ```
 
 <!-- test: an-exit-code-element-fills-its-own-slot-and-takes-a-raw-byte-write -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 ### An `ExitCode` element FILLS its slot, so a raw byte write is legal
@@ -2100,6 +2204,7 @@ end 'main'
 ```
 
 <!-- test: a-raw-byte-write-is-accepted-when-the-element-fills-its-two-byte-slot -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### An element that DOES fill its two-byte slot keeps its raw writer
 `int(0 to u16.max)` admits every value of the two-byte slot it was given, so a raw byte at either offset is
@@ -2112,6 +2217,7 @@ pins is the OFFSET-1 half: a raw byte written at the slot's HIGH byte is honest 
 `error.a-raw-byte-write-is-refused-at-a-slot-the-element-does-not-fill` refuses one range narrower.
 ```maxon
 typealias Byte = int(0 to u16.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -2126,11 +2232,13 @@ end 'main'
 ```
 
 <!-- test: a-raw-byte-write-still-stages-a-machine-word-element -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A machine-word `int` element admits every bit pattern of its slot, so staging still works
 The reason the rule may not be *"does the element hold every BYTE"*: `int(i64.min to i64.max)` does not, and it holds every value of its slot.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -2145,6 +2253,7 @@ end 'main'
 ```
 
 <!-- test: a-raw-byte-write-into-a-byte-no-file-declares-is-still-accepted -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### A program that declares no `Byte` at all keeps its raw writer
 The literal mints its own `Array with Byte` (`undeclaredNamedElementSlot`'s byte arm), which strides
@@ -2162,6 +2271,7 @@ end 'main'
 ```
 
 <!-- test: a-byte-packed-buffer-under-the-canonical-byte-still-takes-a-raw-byte-write -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### The two rules COMPOSED: a byte-packed `create` buffer under the canonical `Byte`, written raw
 ⭐ **THE ONE CASE THAT CROSSES BOTH RULES.** `a-wide-byte-still-writes-raw-bytes-through-the-buffer-surface`
@@ -2171,6 +2281,7 @@ one-byte slot whose element admits every byte), which is the whole of what a byt
 breaking either rule alone reddens it.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns ExitCode
@@ -2189,6 +2300,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-byte-means-the-sibling-export-and-so-does-the-literal -->
+<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
 The library's `Byte` never takes part in an ambiguity, so the bare `Byte` means `sibling.maxon`'s export,
 and so does the `b"hi"` literal's element. The export fits one byte, so the literal is legal, and `-` meets
 one declaration on both sides: `104 - 56`.
@@ -2213,6 +2325,7 @@ end 'main'
 ```
 
 <!-- test: a-byte-string-literal-adopts-the-sibling-files-byte-the-file-names-bare -->
+<!-- skip: language difference: a byte string is always the built-in ByteArray, where maxon gives it the program's own Byte alias and checks each byte against its range (README, Where it differs from Maxon: ByteArray is a built-in typealias) -->
 `main.maxon` declares no `Byte`; its bare `Byte` is `types.maxon`'s unmarked one, and so is the element of
 its `b"hi"`. The literal therefore reaches a parameter `main.maxon` declares as an `Array with Byte`.
 ```maxon
@@ -2277,7 +2390,7 @@ end 'Byte'
 function main() returns ExitCode
 	let bytes = b"hi"
 	let h = try bytes.get(0) otherwise 0
-	return (h as ExitCode) - 100 + a.Byte.make().v
+	return try (h as ExitCode) - 100 + a.Byte.make().v otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2285,6 +2398,7 @@ end 'main'
 ```
 
 <!-- test: error.a-byte-string-literal-under-an-ambiguous-bare-byte-is-ambiguous -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 `main.maxon` declares no `Byte` and sees two exported author declarations of it, so its bare `Byte` is
 ambiguous, and the `b"hi"` literal, whose element is what that bare name means, is ambiguous with it.
 ```maxon

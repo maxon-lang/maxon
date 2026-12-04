@@ -43,8 +43,8 @@ typealias Count = int(i64.min to i64.max)
 type Counter
 	export var n as Count
 
-	function bump() returns (Count, Count)
-		n = n + 1
+	function bump(mutates self) returns (Count, Count)
+		n = try n + 1 otherwise panic("out of range")
 		return (n, n)
 	end 'bump'
 
@@ -54,10 +54,10 @@ type Counter
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	(_, _) = c.bump()
 	(_, _) = c.bump()
-	return c.n
+	return try c.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -73,8 +73,8 @@ typealias Count = int(i64.min to i64.max)
 type Counter
 	export var n as Count
 
-	function bump() returns (Count, Count)
-		self.n = self.n + 1
+	function bump(mutates self) returns (Count, Count)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return (self.n, self.n)
 	end 'bump'
 
@@ -84,11 +84,11 @@ type Counter
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	(_, _) = c.bump()
 	(_, _) = c.bump()
 	(_, _) = c.bump()
-	return c.n
+	return try c.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -109,15 +109,15 @@ type Counter
 	end 'create'
 end 'Counter'
 
-function poke(c Counter) returns (Count, Count)
+function poke(mutates c Counter) returns (Count, Count)
 	c.n = 7
 	return (1, 2)
 end 'poke'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	(_, _) = poke(c)
-	return c.n
+	return try c.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -133,8 +133,8 @@ typealias Count = int(i64.min to i64.max)
 type Counter
 	export var n as Count
 
-	function bump() returns (Count, Count)
-		n = n + 1
+	function bump(mutates self) returns (Count, Count)
+		n = try n + 1 otherwise panic("out of range")
 		return (n, n)
 	end 'bump'
 
@@ -143,18 +143,18 @@ type Counter
 	end 'create'
 end 'Counter'
 
-function oneHop(c Counter) returns (Count, Count)
+function oneHop(mutates c Counter) returns (Count, Count)
 	return c.bump()
 end 'oneHop'
 
-function twoHops(c Counter) returns (Count, Count)
+function twoHops(mutates c Counter) returns (Count, Count)
 	return oneHop(c)
 end 'twoHops'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	(_, _) = twoHops(c)
-	return c.n
+	return try c.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -162,6 +162,7 @@ end 'main'
 ```
 
 <!-- test: refuses-a-callee-with-no-effect -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ⭐ **THE CONTROL, AND IT MUST STAY RED.** The four cases above prove the rule does not refuse things it
 should not; this one proves it still refuses what it should. A callee that only builds and returns a
 value has no reason to run when nothing takes the result.

@@ -1,0 +1,216 @@
+// The optimizer's passes in the order a native build runs them, in two parts on either side of the source form of a
+// function (sourceOf), the IR it has between them, which holds no more values at once than the program as written: a pass
+// before it never makes an instruction hold more values at once than the code it replaces, and a pass after it may. The
+// backend tests the source form's loops where a hot loop of the optimized IR does not fit, since E5001 is whether the
+// program's own loop fits, and compiles the optimized IR either way (README, "E5001 and the optimizations").
+//
+// Before the source form, on each function (optimizeFunction): SSA construction, jump threading (thread.maxon), then the
+// fold pass with the rules of generic.rules.
+// After it, on the module (inline.maxon): the expansion of the primitives (expand.maxon), whose operations hold no call
+// that values were in memory across; the fold again with the rules of pressure.rules, on each function that holds an
+// instruction they rewrite (a division by a constant, whose multiply holds x beside the high word); leaf inlining, which
+// folds again each function that got a copy; the boxes a function makes only to read and drop made slots (boxes.maxon),
+// and the arrays it makes only to read and write the elements of, frame areas (arrayframes.maxon);
+// then on each function the if-conversion of conditional updates
+// (select.maxon), the split of its element accesses into the read of the array's buffer and the access at the index
+// (buffers.maxon), loop rotation (rotate.maxon), the unrolling of loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader on the
+// guard that rotation leaves, common subexpression elimination
+// (cse.maxon), which merges what moved out of a loop with what was computed before it, the elements of arrays kept in slots
+// across loops (elements.maxon), which needs the one buffer and the addresses that the two before leave, switch lowering
+// (switches.maxon), which needs the loads that the tests of a chain make merged into one register, and copy elision
+// (copies.maxon), which needs the reads of one place merged to see that a copy of it is a move. Code motion and elimination record each
+// value they make live where the program did not hold it (ir.IrFunction.lengthened), which register allocation reloads
+// in a loop that has no room for it.
+
+// OptPhase is a part of the lower stage that --timings times on its own.
+export enum OptPhase
+	// lowering is the IR made from the checked module, and its checks under --verify-ir.
+	lowering
+	ssa
+	// threading is jump threading (thread.maxon).
+	threading
+	fold
+	// expansion is the primitives expanded (expand.maxon).
+	expansion
+	// inlining is the leaves found, the order of the callees and the calls of leaves replaced.
+	inlining
+	// switches is the chains of tests of one register and the switches lowered (switches.maxon).
+	switches
+	// conversion is the if-conversion of conditional updates (select.maxon).
+	conversion
+	// buffers is the split of the element accesses (buffers.maxon).
+	buffers
+	// analyses is the flow, the dominators and the loops' facts that the passes after inlining share.
+	analyses
+	rotation
+	// unrolling is the loops that run a constant number of times copied (unroll.maxon), with the SSA construction and the
+	// fold it calls for.
+	unrolling
+	licm
+	cse
+	// elements is the elements of arrays kept in slots across loops (elements.maxon), with the SSA construction and the fold
+	// it calls for.
+	elements
+	copies
+	// carries is the pass that puts carry pairs and their chains in the backend's order (carries.maxon).
+	carries
+	// summary is the module's summary for the build cache.
+	summary
+end 'OptPhase'
+
+// Optimizer is the state of the passes, kept from one function to the next.
+export type Optimizer
+	export var ssa as Ssa
+	export var fold as Fold
+	export var expander as Expander
+	export var inliner as Inliner
+	// plan is what the inliner copies at each call of the function it is given (inline.maxon).
+	var plan as InlinePlan
+	// areas makes slots of the frame areas that the copies leave to the function alone (frameareas.maxon).
+	var areas as FrameAreas
+	// addrs makes loads and stores of the slots that only the copies of helpers that mutate them take the address of (slotaddrs.maxon).
+	var addrs as SlotAddrs
+	// boxes makes slots of the boxes that a function makes only to read and drop (boxes.maxon).
+	var boxes as BoxSlots
+	// frames makes frame areas of the arrays that a function makes only to read and write the elements of and drop (arrayframes.maxon).
+	var frames as ArrayFrames
+	var params as ParamFrames
+	export var rotator as Rotator
+	export var unroller as Unroller
+	export var licm as Licm
+	export var cse as Cse
+	export var elements as ElementSlots
+	export var copies as Copies
+	export var carries as CarryPairs
+	export var threader as Threader
+	export var converter as Converter
+	export var switches as Switches
+	export var buffers as BufferSplit
+	// The analyses the passes after inlining share: each pass that changes a function has them found again.
+	var analysis as Analysis
+	var facts as LoopFacts
+	// clock times the passes for --timings.
+	export var clock as table.PhaseClock
+
+	// new is the passes of a build.
+	export static function new() returns Optimizer
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), analysis: Analysis.new(), facts: LoopFacts.new(), clock: table.PhaseClock.off()}
+	end 'new'
+
+	// lap charges the time since the clock's last lap to phase.
+	export function lap(mutates self, phase OptPhase)
+		clock.lap(phase.ordinal)
+	end 'lap'
+end 'Optimizer'
+
+// optimizeModule runs the optimizer on the functions of a module that the backend compiles.
+export function optimizeModule(mutates o Optimizer, mutates fns ir.IrFunctionList)
+	for i in 0 upto fns.count() 'each'
+		optimizeFunction(o, f: fns.get(i))
+	end 'each'
+end 'optimizeModule'
+
+// optimizeFunction runs the passes before the source form on f.
+function optimizeFunction(mutates o Optimizer, mutates f ir.IrFunction)
+	o.ssa.construct(f)
+	o.lap(OptPhase.ssa)
+	threadAndFold(o, f: f, raises: false)
+end 'optimizeFunction'
+
+// threadAndFold threads the edges of f that pass a constant to a branch on it, and folds f, which removes the blocks and
+// the constants the threaded edges left.
+function threadAndFold(mutates o Optimizer, mutates f ir.IrFunction, raises bool)
+	_ = o.threader.thread(f)
+	o.lap(OptPhase.threading)
+	o.fold.foldFunction(f, raises: raises)
+	o.lap(OptPhase.fold)
+end 'threadAndFold'
+
+// sourceOf is the source form of the function at place at of fns, a module's functions as lowerModule lowered them and
+// the optimizer then changed: the function lowered again from its declaration and taken through the passes before the
+// source form, which give the same IR each time, so no function keeps a copy that its emit may never ask for; its calls of
+// functions with a lazy parameter are expanded with lazy, the copies its module's lower expanded. A function that may hold
+// no loop has none, and has no hot loop to refuse.
+export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, lazy ir.IrFunctionList, inRuntime bool) returns Option with ir.IrFunction
+	var instances = ir.instancesOf(p, ms: ms, fns: fns)
+	var f = ir.lowerFunction(p, ms: ms, fn: (try fns.get(at) otherwise panic("fns: index out of range")).decl, instances: instances, inRuntime: inRuntime)
+	expandFunctionWith(f, copies: lazy)
+	var o = Optimizer.new()
+	optimizeFunction(o, f: f)
+	if not mayLoop(f) then return Option.none
+	return Option.some(f)
+end 'sourceOf'
+
+// refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function
+// with a refusal is never compiled, so it is left as it is.
+function refine(mutates o Optimizer, mutates f ir.IrFunction)
+	if f.refusals.count() > 0 then return
+	for i in 0 upto f.bodies.count() 'bodies'
+		refine(o, f: f.bodies.get(i))
+	end 'bodies'
+	if f.blocks.count() == 0 then return
+	_ = o.converter.convert(f)
+	o.lap(OptPhase.conversion)
+	_ = o.buffers.split(f)
+	o.lap(OptPhase.buffers)
+	o.analysis.dominators(f)
+	if o.buffers.displace(f, defs: o.analysis.flow.defs) 'displaced'
+		threadAndFold(o, f: f, raises: true)
+		o.analysis.dominators(f)
+	end 'displaced'
+	o.facts.find(f, flow: o.analysis.flow)
+	o.lap(OptPhase.analyses)
+	if o.analysis.flow.retreatFrom.count() > 0 'loops'
+		let rotated = o.rotator.rotate(f, analysis: o.analysis, facts: o.facts)
+		o.lap(OptPhase.rotation)
+		if rotated 'rotated'
+			o.analysis.dominators(f)
+			o.facts.find(f, flow: o.analysis.flow)
+			o.lap(OptPhase.analyses)
+		end 'rotated'
+		o.unroller.beginFunction()
+		while o.unroller.unroll(f, analysis: o.analysis, facts: o.facts) 'unrolled'
+			o.ssa.construct(f)
+			threadAndFold(o, f: f, raises: true)
+			o.lap(OptPhase.unrolling)
+			o.analysis.dominators(f)
+			o.facts.find(f, flow: o.analysis.flow)
+			o.lap(OptPhase.analyses)
+		end 'unrolled'
+		o.lap(OptPhase.unrolling)
+		let hoisted = o.licm.hoist(f, analysis: o.analysis, facts: o.facts)
+		o.lap(OptPhase.licm)
+		if hoisted 'hoisted'
+			o.analysis.dominators(f)
+			o.facts.find(f, flow: o.analysis.flow)
+			o.lap(OptPhase.analyses)
+		end 'hoisted'
+	end 'loops'
+	let decidedBefore = o.cse.decided
+	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts)
+	o.lap(OptPhase.cse)
+	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
+	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true)
+	if o.analysis.flow.retreatFrom.count() > 0 'elements'
+		o.analysis.dominators(f)
+		o.facts.find(f, flow: o.analysis.flow)
+		o.lap(OptPhase.analyses)
+		if o.elements.promote(f, analysis: o.analysis, facts: o.facts) 'kept'
+			o.ssa.construct(f)
+			threadAndFold(o, f: f, raises: true)
+			o.analysis.dominators(f)
+			o.facts.find(f, flow: o.analysis.flow)
+			if o.unroller.peel(f, analysis: o.analysis, facts: o.facts) 'peeled'
+				o.ssa.construct(f)
+				threadAndFold(o, f: f, raises: true)
+			end 'peeled'
+		end 'kept'
+		o.lap(OptPhase.elements)
+	end 'elements'
+	o.switches.lower(f)
+	o.lap(OptPhase.switches)
+	_ = o.copies.elide(f)
+	o.lap(OptPhase.copies)
+	_ = o.carries.arrange(f)
+	o.lap(OptPhase.carries)
+end 'refine'

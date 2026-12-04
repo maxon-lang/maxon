@@ -1,0 +1,184 @@
+// A field's name is a union: a case for each common name, and `custom` with the text of any other, which only `of`, which
+// checks run-time text, and `from`, the door of a literal, make. Either gives the common case for text that spells a common
+// name in any case, so a name has one representation: `HttpFieldName from "Content-Type"` is `.contentType`, and a custom
+// name equals and hashes as another of the same text in any case. A value is a union too, a common one where the text is
+// one exactly. A module-level `let` holds a common case, or a name from a literal, as maxon's `from` allows. A request's
+// head gives each name it came with as a case, read in place, so a handler matches on it, and says whether it has a field
+// with no allocation; and `HttpFields.add` refuses, by its case, each field the connection states: Content-Length,
+// Connection, Transfer-Encoding and Date.
+//> common: Content-Type true
+//> from a literal, in any case: true true
+//> custom: X-Made-By equals x-made-by: true, same hash: true, equals a common one: false
+//> of a bad token: invalidName
+//> of run-time text: Accept true
+//> values: true false text/plain, same hash: true true
+//> every common name is its case from its spelling and from its lowercase: true
+//> 0 host example.com
+//> 1 content type text/plain
+//> 2 custom X-Trace first
+//> 3 accept text/plain
+//> looked up: text/plain, first, absent
+//> has: true true false, allocated nothing: true
+//> Date: statedByTheConnection
+//> Content-Length: statedByTheConnection
+//> X-Made-By: added
+let Kind = HttpFieldName.contentType
+
+let Json = HttpFieldValue.json
+
+let Trace = HttpFieldName from "x-trace"
+
+function nameOf(e HttpFieldError) returns String
+	return match e 'e'
+		invalidName gives "invalidName"
+		invalidValue gives "invalidValue"
+		statedByTheConnection gives "statedByTheConnection"
+	end 'e'
+end 'nameOf'
+
+function refusalOfAdding(name HttpFieldName) returns String
+	var fields = HttpFields.create()
+	try fields.add(name, value: HttpFieldValue.plainText) otherwise (e) 'refused'
+		return nameOf(e)
+	end 'refused'
+	return "added"
+end 'refusalOfAdding'
+
+function refusalOfName(text String) returns String
+	_ = try HttpFieldName.of(text) otherwise (e) 'refused'
+		return nameOf(e)
+	end 'refused'
+	return "made"
+end 'refusalOfName'
+
+typealias Names = Array with HttpFieldName
+
+// commonNames is every common name, in the order the union declares them.
+function commonNames() returns Names
+	var names = Names.create(0)
+	names.push(HttpFieldName.accept)
+	names.push(HttpFieldName.acceptEncoding)
+	names.push(HttpFieldName.acceptLanguage)
+	names.push(HttpFieldName.authorization)
+	names.push(HttpFieldName.cacheControl)
+	names.push(HttpFieldName.connection)
+	names.push(HttpFieldName.contentDisposition)
+	names.push(HttpFieldName.contentEncoding)
+	names.push(HttpFieldName.contentLength)
+	names.push(HttpFieldName.contentType)
+	names.push(HttpFieldName.cookie)
+	names.push(HttpFieldName.date)
+	names.push(HttpFieldName.etag)
+	names.push(HttpFieldName.expires)
+	names.push(HttpFieldName.host)
+	names.push(HttpFieldName.ifModifiedSince)
+	names.push(HttpFieldName.ifNoneMatch)
+	names.push(HttpFieldName.lastModified)
+	names.push(HttpFieldName.location)
+	names.push(HttpFieldName.origin)
+	names.push(HttpFieldName.range)
+	names.push(HttpFieldName.referer)
+	names.push(HttpFieldName.server)
+	names.push(HttpFieldName.setCookie)
+	names.push(HttpFieldName.transferEncoding)
+	names.push(HttpFieldName.userAgent)
+	names.push(HttpFieldName.vary)
+	names.push(HttpFieldName.xForwardedFor)
+	return names
+end 'commonNames'
+
+// roundTrips is whether each common name is its own case from its spelling and from its spelling lowercased.
+function roundTrips() returns bool
+	for name in commonNames() 'each'
+		let spelled = try HttpFieldName.of(name.name()) otherwise return false
+		let lowered = try HttpFieldName.of(name.name().toLower()) otherwise return false
+		if not spelled.equals(name) or not lowered.equals(name) 'differs'
+			print("{name.name()} does not round-trip\n")
+			return false
+		end 'differs'
+	end 'each'
+	return true
+end 'roundTrips'
+
+function described(name HttpFieldName) returns String
+	return match name 'n'
+		host gives "host"
+		contentType gives "content type"
+		accept gives "accept"
+		custom(_) gives "custom {name.name()}"
+		acceptEncoding or
+		acceptLanguage or
+		authorization or
+		cacheControl or
+		connection or
+		contentDisposition or
+		contentEncoding or
+		contentLength or
+		cookie or
+		date or
+		etag or
+		expires or
+		ifModifiedSince or
+		ifNoneMatch or
+		lastModified or
+		location or
+		origin or
+		range or
+		referer or
+		server or
+		setCookie or
+		transferEncoding or
+		userAgent or
+		vary or
+		xForwardedFor gives "another common one"
+	end 'n'
+end 'described'
+
+function lookedUp(found FieldLookup) returns String
+	return match found 'f'
+		found(value) gives value.clone()
+		absent gives "absent"
+	end 'f'
+end 'lookedUp'
+
+function main() returns ExitCode
+	print("common: {Kind.name()} {Kind.equals(HttpFieldName.contentType)}\n")
+	let spelled = HttpFieldName from "Content-Type"
+	let lowered = HttpFieldName from "content-type"
+	print("from a literal, in any case: {spelled.equals(HttpFieldName.contentType)} {lowered.equals(Kind)}\n")
+	let madeBy = HttpFieldName from "X-Made-By"
+	let lower = HttpFieldName from "x-made-by"
+	print("custom: {madeBy.name()} equals {lower.name()}: {madeBy.equals(lower)}, same hash: {madeBy.hash() == lower.hash()}, equals a common one: {madeBy.equals(Kind)}\n")
+	print("of a bad token: {refusalOfName("X Made")}\n")
+	let typed = "ACCEPT"
+	let accept = try HttpFieldName.of(typed) otherwise panic("ACCEPT is a token")
+	print("of run-time text: {accept.name()} {accept.equals(HttpFieldName.accept)}\n")
+	let json = HttpFieldValue from "application/json"
+	let plain = HttpFieldValue from "text/plain"
+	let plainAgain = HttpFieldValue from "text/plain"
+	print("values: {json.equals(Json)} {plain.equals(HttpFieldValue.plainText)} {plain.value()}, same hash: {plain.hash() == plainAgain.hash()} {json.hash() == Json.hash()}\n")
+	print("every common name is its case from its spelling and from its lowercase: {roundTrips()}\n")
+	let raw = "GET / HTTP/1.1\r\nhost: example.com\r\ncontent-TYPE: text/plain\r\nX-Trace: first\r\nAccept: text/plain\r\n\r\n".toByteArray()
+	let head = match consumes parseRequestHead(raw, from: 0, maxHead: 32768, maxLine: 8192, maxFields: 100) 'head'
+		parsed(head, through) gives head
+		needsMore or
+		refused panic("the request parses")
+	end 'head'
+	for i in 0 upto head.fieldCount() 'each'
+		print("{i} {described(head.fieldName(i))} {head.fieldValue(i).value()}\n")
+	end 'each'
+	print("looked up: {lookedUp(head.field(Kind))}, {lookedUp(head.field(Trace))}, {lookedUp(head.field(HttpFieldName.cookie))}\n")
+	let host = HttpFieldName.host
+	let cookie = HttpFieldName.cookie
+	let trace = Trace
+	let before = HeapStats.threadAllocations()
+	let hasHost = head.hasField(host)
+	let hasTrace = head.hasField(trace)
+	let hasCookie = head.hasField(cookie)
+	let after = HeapStats.threadAllocations()
+	print("has: {hasHost} {hasTrace} {hasCookie}, allocated nothing: {after == before}\n")
+	print("Date: {refusalOfAdding(HttpFieldName from "Date")}\n")
+	print("Content-Length: {refusalOfAdding(HttpFieldName.contentLength)}\n")
+	print("X-Made-By: {refusalOfAdding(madeBy)}\n")
+	return 0
+end 'main'

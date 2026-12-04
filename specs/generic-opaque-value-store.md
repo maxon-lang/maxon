@@ -33,8 +33,10 @@ a wrong answer and not merely a slower one.
 ### A managed aggregate argument is SHARED by the record the shared body builds
 
 <!-- test: aggregate-argument-is-shared-not-copied -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Index = int(0 to u64.max) implements ElementIndex
 
 type Cell
@@ -52,7 +54,6 @@ end 'Cell'
 type Holder uses Element
 	typealias EArray = Array with Element
 	export typealias Entry = (Element, Integer)
-
 	var items = EArray.create(0)
 
 	static function create() returns Self
@@ -74,10 +75,8 @@ typealias CellHolder = Holder with Cell
 function main() returns ExitCode
 	let h = CellHolder.create()
 	h.add(Cell.create(40))
-
 	let e = h.entryAt(0)
 	e.0.bump(2)
-
 	let again = h.entryAt(0)
 	return again.0.n
 end 'main'
@@ -89,9 +88,11 @@ end 'main'
 ### A `String` argument outlives the container the shared body read it from
 
 <!-- test: a-parameter-held-in-a-map-field-is-shared -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A record stored under the type parameter in a `Map with (String, Value)` field is shared: writes through the record read back out show in the map.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -147,9 +148,11 @@ end 'main'
 ```
 
 <!-- test: a-parameter-held-in-a-map-field-behind-a-sibling-call-is-shared -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same store beside a sibling method that reads the same map.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -212,9 +215,11 @@ end 'main'
 ```
 
 <!-- test: a-parameter-replaced-in-a-map-field-releases-the-old-record -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 Replacing the stored record releases the old one exactly once, and the new one is the record read back out.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -270,9 +275,11 @@ end 'main'
 ```
 
 <!-- test: a-parameter-read-out-of-a-map-field-by-a-generic-accessor-is-shared -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same sharing through a second generic layer that holds the first and forwards to it.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -348,7 +355,9 @@ end 'main'
 A snapshot cloned inside a generic body copies its records exactly as the same snapshot of a concrete instance does.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Index = int(0 to u64.max) implements ElementIndex
+
 typealias NameArray = Array with String
 
 type Box
@@ -359,8 +368,8 @@ type Box
 		return Self{n: n, names: NameArray.create(0)}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		self.names.push("x{self.n}")
 	end 'bump'
 end 'Box'
@@ -375,17 +384,17 @@ type Columns uses X, Y
 		return Self{xs: XArray.create(0), ys: YArray.create(0)}
 	end 'create'
 
-	function add(x X, y Y)
-		self.xs.push(x)
-		self.ys.push(y)
+	function add(mutates self, x X, y Y) where X implements Copyable, Y implements Copyable
+		self.xs.push(x.clone())
+		self.ys.push(y.clone())
 	end 'add'
 
-	function snapshot() returns Self
+	function snapshot() returns Self where X implements Copyable, Y implements Copyable
 		return Self{xs: self.xs.clone(), ys: self.ys.clone()}
 	end 'snapshot'
 
-	function yAt(i Index) returns Y
-		return try self.ys.get(i) otherwise panic("yAt")
+	function yAt(i Index) returns Y where Y implements Copyable
+		return try self.ys.get(i).clone() otherwise panic("yAt")
 	end 'yAt'
 end 'Columns'
 
@@ -397,32 +406,32 @@ type Holder uses T
 		return Self{mixed: Mixed.create()}
 	end 'create'
 
-	function put(t T)
+	function put(mutates self, t T) where T implements Copyable
 		self.mixed.add("k", y: t)
 	end 'put'
 
-	function original() returns T
+	function original() returns T where T implements Copyable
 		return self.mixed.yAt(0)
 	end 'original'
 
-	function copied() returns T
+	function copied() returns T where T implements Copyable
 		return self.mixed.snapshot().yAt(0)
 	end 'copied'
 end 'Holder'
 
 typealias BoxHolder = Holder with Box
+
 typealias BoxColumns = Columns with (String, Box)
 
 function main() returns ExitCode
-	let concrete = BoxColumns.create()
+	var concrete = BoxColumns.create()
 	concrete.add("k", y: Box.create(1))
-	let concreteCopy = concrete.snapshot().yAt(0)
+	var concreteCopy = concrete.snapshot().yAt(0)
 	concreteCopy.bump()
 	print("concrete {concrete.yAt(0).n}\n")
-
-	let h = BoxHolder.create()
+	var h = BoxHolder.create()
 	h.put(Box.create(1))
-	let c = h.copied()
+	var c = h.copied()
 	c.bump()
 	print("generic {h.original().n}\n")
 	return 0
@@ -437,10 +446,14 @@ generic 1
 ```
 
 <!-- test: error.an-aliased-array-argument-of-a-mixed-instance-snapshot-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 An array type argument spelled through an alias is refused at a snapshot exactly as the inline spelling is.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Index = int(0 to u64.max) implements ElementIndex
+
 typealias NameArray = Array with String
 
 type Box
@@ -506,6 +519,7 @@ type Holder uses T
 end 'Holder'
 
 typealias BoxHolder = Holder with Box
+
 typealias BoxColumns = Columns with (String, Box)
 
 function main() returns ExitCode
@@ -514,7 +528,6 @@ function main() returns ExitCode
 	var concreteCopy = concrete.snapshot().yAt(0)
 	concreteCopy.bump()
 	print("concrete {concrete.yAt(0).n}\n")
-
 	var h = BoxHolder.create()
 	h.put(Box.create(1))
 	var c = h.copied()
@@ -529,9 +542,11 @@ note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the cons
 ```
 
 <!-- test: a-closure-in-a-generic-method-stores-the-parameter-through-its-descriptor -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 A closure inside a generic method stores a type-parameter value through the enclosing method's descriptor, so the stored record is the shared one.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -620,9 +635,11 @@ end 'main'
 ```
 
 <!-- test: a-closure-reading-a-parameter-out-of-a-generic-cell-keeps-it-alive -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 A closure inside a generic method that reads a type-parameter field hands back the shared record, which stays alive and balanced across every call.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -681,6 +698,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-type-reaching-itself-through-a-growing-argument-is-refused -->
+<!-- positions: moved -->
 A generic type whose methods reach an instance of itself with a strictly growing type argument has no finite set of instances, and is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -696,9 +714,9 @@ type Pair uses A, B
 		return Self{firsts: AArray.create(0), seconds: BArray.create(0)}
 	end 'create'
 
-	function depth() returns Integer
+	function depth() returns Integer where A implements Droppable, B implements Droppable
 		let d = Deeper.create()
-		return d.depth() + 1
+		return try d.depth() + 1 otherwise panic("out of range")
 	end 'depth'
 end 'Pair'
 
@@ -706,7 +724,7 @@ typealias IntStrPair = Pair with (Integer, String)
 
 function main() returns ExitCode
 	let p = IntStrPair.create()
-	return p.depth() as ExitCode
+	return try p.depth() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -717,6 +735,7 @@ error E2015: <fragment>:15:11: Unsupported: 'Pair.create' is called on 'Pair.Dee
 Each `map` over a `Map with (String, Box)` builds entry tuples that share the records, keeps them alive after the map replaces its values, and releases them when the mapped array goes.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -731,16 +750,16 @@ end 'Box'
 typealias BoxMap = Map with (String, Box)
 
 function main() returns ExitCode
-	let m = BoxMap.create()
+	var m = BoxMap.create()
 	m.upsert("a", value: Box.create(1))
 	m.upsert("bb", value: Box.create(2))
 	var total = 0 as Count
 	for _ in 0 upto 3 'eachRound'
-		let mapped = m.map(function(p) gives p)
+		let mapped = m.map(function(p) gives p.clone())
 		m.upsert("a", value: Box.create(50))
 		m.upsert("bb", value: Box.create(60))
 		for pair in mapped 'sum'
-			total = total + pair.1.n + (pair.1.names.count() as Count)
+			total = try total + pair.1.n + (pair.1.names.count() as Count) otherwise panic("out of range")
 		end 'sum'
 	end 'eachRound'
 	let a = try m.get("a") otherwise panic("absent")
@@ -765,26 +784,25 @@ type Box uses T
 	export var v as T
 	export var tag as Integer
 
-	static function create(x T, tag Integer) returns Self
-		return Self{v: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{v: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
 type Bag uses Element
 	export typealias EBox = Box with Element
 	export typealias EBoxArray = Array with EBox
-
 	var items as EBoxArray
 
 	static function create() returns Self
 		return Self{items: EBoxArray.create(0)}
 	end 'create'
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		self.items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function copy() returns EBoxArray
+	function copy() returns EBoxArray where Element implements Copyable
 		return self.items.clone()
 	end 'copy'
 end 'Bag'
@@ -792,13 +810,13 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function heap(n Integer) returns String
-	let sb = StringBuilder.create()
-	sb.append("a heap string long enough to allocate {n}")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}a heap string long enough to allocate {n}"
+	return sb
 end 'heap'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.add(heap(1), tag: 4)
 	let c = b.copy()
 	b.add(heap(2), tag: 5)
@@ -823,12 +841,12 @@ type Box uses T
 	export let x as T
 	export let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -837,11 +855,11 @@ type Bag uses Element
 	typealias Store = List with EBox
 	var items as Store
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		items.append(EBox.create(x, tag: tag))
 	end 'add'
 
-	function first() returns Element
+	function first() returns Element where Element implements Copyable
 		let slot = try items.first() otherwise panic("empty")
 		return slot.value()
 	end 'first'
@@ -854,13 +872,13 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function heap(n Integer) returns String
-	let sb = StringBuilder.create()
-	sb.append("a heap string long enough to allocate {n}")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}a heap string long enough to allocate {n}"
+	return sb
 end 'heap'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.add(heap(1), tag: 7)
 	b.add(heap(2), tag: 8)
 	let f = b.first()
@@ -884,44 +902,43 @@ type Box uses T
 	export var v as T
 	export var tag as Integer
 
-	static function create(x T, tag Integer) returns Self
-		return Self{v: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{v: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
 type Bag uses Element
 	export typealias EBox = Box with Element
 	export typealias EBoxArray = Array with EBox
-
 	var items as EBoxArray
 
 	static function create() returns Self
 		return Self{items: EBoxArray.create(0)}
 	end 'create'
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		self.items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function copy() returns EBoxArray
+	function copy() returns EBoxArray where Element implements Copyable
 		return self.items.clone()
 	end 'copy'
 
-	function addBox(b EBox)
-		self.items.push(b)
+	function addBox(mutates self, b EBox) where Element implements Copyable
+		self.items.push(b.clone())
 	end 'addBox'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function heap(n Integer) returns String
-	let sb = StringBuilder.create()
-	sb.append("a heap string long enough to allocate {n}")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}a heap string long enough to allocate {n}"
+	return sb
 end 'heap'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.add(heap(1), tag: 4)
 	let c = b.copy()
 	let one = try c.get(0) otherwise return 90
@@ -948,36 +965,35 @@ type Box uses T
 	export var v as T
 	export var tag as Integer
 
-	static function create(x T, tag Integer) returns Self
-		return Self{v: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{v: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
 type Bag uses Element
 	export typealias EBox = Box with Element
 	export typealias EBoxArray = Array with EBox
-
 	var items as EBoxArray
 
 	static function create() returns Self
 		return Self{items: EBoxArray.create(0)}
 	end 'create'
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		self.items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function copy() returns EBoxArray
+	function copy() returns EBoxArray where Element implements Copyable
 		return self.items.clone()
 	end 'copy'
 
-	function viaStash(b EBox) returns Integer
+	function viaStash(b EBox) returns Integer where Element implements Copyable
 		return Self.stash(b, into: self.items)
 	end 'viaStash'
 
-	static function stash(b EBox, into EBoxArray) returns Integer
-		let target = into
-		target.push(b)
+	static function stash(b EBox, into EBoxArray) returns Integer where Element implements Copyable
+		var target = into.clone()
+		target.push(b.clone())
 		return target.count()
 	end 'stash'
 end 'Bag'
@@ -985,13 +1001,13 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function heap(n Integer) returns String
-	let sb = StringBuilder.create()
-	sb.append("a heap string long enough to allocate {n}")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}a heap string long enough to allocate {n}"
+	return sb
 end 'heap'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.add(heap(1), tag: 4)
 	let c = b.copy()
 	let one = try c.get(0) otherwise return 90
@@ -1020,32 +1036,31 @@ type Box uses T
 	export var v as T
 	export var tag as Integer
 
-	static function create(x T, tag Integer) returns Self
-		return Self{v: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{v: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
 type Bag uses Element
 	export typealias EBox = Box with Element
 	export typealias EBoxArray = Array with EBox
-
 	var items as EBoxArray
 
 	static function create() returns Self
 		return Self{items: EBoxArray.create(0)}
 	end 'create'
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		self.items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function copy() returns EBoxArray
+	function copy() returns EBoxArray where Element implements Copyable
 		return self.items.clone()
 	end 'copy'
 
-	function wrap(b EBox) returns EBoxArray
-		let xs = EBoxArray.create(0)
-		xs.push(b)
+	function wrap(b EBox) returns EBoxArray where Element implements Copyable
+		var xs = EBoxArray.create(0)
+		xs.push(b.clone())
 		return xs
 	end 'wrap'
 end 'Bag'
@@ -1053,13 +1068,13 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function heap(n Integer) returns String
-	let sb = StringBuilder.create()
-	sb.append("a heap string long enough to allocate {n}")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}a heap string long enough to allocate {n}"
+	return sb
 end 'heap'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.add(heap(1), tag: 4)
 	let c = b.copy()
 	let one = try c.get(0) otherwise return 90
@@ -1084,6 +1099,7 @@ a heap string long enough to allocate 1 1
 A clone of an array of `(String, Value)` tuples is its own array: an entry added after the clone is not in it, and every record it holds is released.
 ```maxon
 typealias Count = int(0 to 100000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -1105,11 +1121,11 @@ type Holder uses Value
 		return Self{pairs: Pairs.create(0)}
 	end 'create'
 
-	function put(key String, value Value)
-		self.pairs.push((key, value))
+	function put(mutates self, key String, value Value) where Value implements Copyable
+		self.pairs.push((key.clone(), value.clone()))
 	end 'put'
 
-	function snapshot() returns Pairs
+	function snapshot() returns Pairs where Value implements Copyable
 		return self.pairs.clone()
 	end 'snapshot'
 
@@ -1121,17 +1137,15 @@ end 'Holder'
 typealias BoxHolder = Holder with Box
 
 function main() returns ExitCode
-	let h = BoxHolder.create()
+	var h = BoxHolder.create()
 	h.put("x", value: Box.create(5))
 	h.put("y", value: Box.create(6))
 	let snap = h.snapshot()
 	h.put("z", value: Box.create(7))
 	var total = 0 as Count
-
 	for pair in snap 'eachPair'
-		total = total + pair.1.n
+		total = try total + pair.1.n otherwise panic("out of range")
 	end 'eachPair'
-
 	print("{total} {snap.count()}\n")
 	return 0
 end 'main'
@@ -1147,6 +1161,7 @@ end 'main'
 The same clone written inside a closure in the method.
 ```maxon
 typealias Count = int(0 to 100000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -1168,11 +1183,11 @@ type Holder uses Value
 		return Self{pairs: Pairs.create(0)}
 	end 'create'
 
-	function put(key String, value Value)
-		self.pairs.push((key, value))
+	function put(mutates self, key String, value Value) where Value implements Copyable
+		self.pairs.push((key.clone(), value.clone()))
 	end 'put'
 
-	function snapshot() returns Pairs
+	function snapshot() returns Pairs where Value implements Copyable
 		return self.apply(function() gives self.pairs.clone())
 	end 'snapshot'
 
@@ -1184,17 +1199,15 @@ end 'Holder'
 typealias BoxHolder = Holder with Box
 
 function main() returns ExitCode
-	let h = BoxHolder.create()
+	var h = BoxHolder.create()
 	h.put("x", value: Box.create(5))
 	h.put("y", value: Box.create(6))
 	let snap = h.snapshot()
 	h.put("z", value: Box.create(7))
 	var total = 0 as Count
-
 	for pair in snap 'eachPair'
-		total = total + pair.1.n
+		total = try total + pair.1.n otherwise panic("out of range")
 	end 'eachPair'
-
 	print("{total} {snap.count()}\n")
 	return 0
 end 'main'
@@ -1207,9 +1220,11 @@ end 'main'
 ```
 
 <!-- test: a-container-of-tuples-over-the-parameter-returned-releases-its-records -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 Returning the array field hands back the array itself, so an entry added afterwards is in it, and every record it holds is released.
 ```maxon
 typealias Count = int(0 to 100000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -1253,11 +1268,9 @@ function main() returns ExitCode
 	let snap = h.snapshot()
 	h.put("z", value: Box.create(7))
 	var total = 0 as Count
-
 	for pair in snap 'eachPair'
 		total = total + pair.1.n
 	end 'eachPair'
-
 	print("{total} {snap.count()}\n")
 	return 0
 end 'main'
@@ -1278,44 +1291,43 @@ type Box uses T
 	export var v as T
 	export var tag as Integer
 
-	static function create(x T, tag Integer) returns Self
-		return Self{v: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{v: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
 type Bag uses Element
 	export typealias EBox = Box with Element
 	export typealias EBoxArray = Array with EBox
-
 	var items as EBoxArray
 
 	static function create() returns Self
 		return Self{items: EBoxArray.create(0)}
 	end 'create'
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		self.items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function copy() returns EBoxArray
+	function copy() returns EBoxArray where Element implements Copyable
 		return self.items.clone()
 	end 'copy'
 
-	function wrap(b EBox) returns EBoxArray
-		return [b]
+	function wrap(b EBox) returns EBoxArray where Element implements Copyable
+		return [b.clone()]
 	end 'wrap'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function heap(n Integer) returns String
-	let sb = StringBuilder.create()
-	sb.append("a heap string long enough to allocate {n}")
-	return sb.build()
+	var sb = ""
+	sb = "{sb}a heap string long enough to allocate {n}"
+	return sb
 end 'heap'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.add(heap(1), tag: 4)
 	let c = b.copy()
 	let one = try c.get(0) otherwise return 90
@@ -1334,6 +1346,7 @@ a heap string long enough to allocate 1 1 1
 ```
 
 <!-- test: a-closure-in-a-static-storing-a-borrowed-parameter-takes-the-call-sites-descriptor -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 A closure written in a static stores a borrowed type-parameter value. The closure carries the descriptor of the body it is written in, which `StrCell.keep` receives from its call, so the record the closure builds holds a reference of its own.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -1362,6 +1375,7 @@ type Cell uses T
 end 'Cell'
 
 typealias StrCell = Cell with String
+
 typealias CellArray = Array with StrCell
 
 function main() returns ExitCode
@@ -1383,13 +1397,13 @@ A static that does not return `Self` copies its type-parameter parameter into a 
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	static function adopt(v T, other Self) returns T
-		var held = v
-		held = other.v
+	static function adopt(v T, other Self) returns T where T implements Copyable
+		var held = v.clone()
+		held = other.v.clone()
 		return held
 	end 'adopt'
 end 'Cell'
@@ -1416,16 +1430,16 @@ A static that does not return `Self` rebinds a local holding a type-parameter va
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	function fetch() returns T
-		return self.v
+	function fetch() returns T where T implements Copyable
+		return self.v.clone()
 	end 'fetch'
 
-	static function viaLocal(other Self) returns T
-		var x = other.v
+	static function viaLocal(other Self) returns T where T implements Copyable
+		var x = other.v.clone()
 		x = other.fetch()
 		return x
 	end 'viaLocal'
@@ -1452,15 +1466,15 @@ A static that does not return `Self` stores what an instance method of one insta
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	function fetch() returns T
-		return self.v
+	function fetch() returns T where T implements Copyable
+		return self.v.clone()
 	end 'fetch'
 
-	static function poke(into mutable Self, donor Self)
+	static function poke(mutates into Self, mutates donor Self) where T implements Copyable
 		donor.v = into.fetch()
 	end 'poke'
 end 'Cell'
@@ -1468,8 +1482,8 @@ end 'Cell'
 typealias StrCell = Cell with String
 
 function main() returns ExitCode
-	let src = StrCell.make("source {40 + 2} value long enough for a heap record")
-	let dst = StrCell.make("target {40 + 2} value long enough for a heap record")
+	var src = StrCell.make("source {40 + 2} value long enough for a heap record")
+	var dst = StrCell.make("target {40 + 2} value long enough for a heap record")
 	StrCell.poke(dst, donor: src)
 	print("{src.v} {dst.v}\n")
 	return 0
@@ -1492,23 +1506,23 @@ type Entry
 	export var n as Small
 
 	static function create(name String, n Small) returns Self
-		return Self{name: name, n: n}
+		return Self{name: name.clone(), n: n}
 	end 'create'
 end 'Entry'
 
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	function fetch() returns T
-		return self.v
+	function fetch() returns T where T implements Copyable
+		return self.v.clone()
 	end 'fetch'
 
-	static function viaLocal(other Self) returns T
-		var x = other.v
+	static function viaLocal(other Self) returns T where T implements Copyable
+		var x = other.v.clone()
 		x = other.fetch()
 		return x
 	end 'viaLocal'
@@ -1535,21 +1549,21 @@ A static that does not return `Self` reads `sizeof` of the type parameter and al
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
 	static function width(seed Count) returns Count
 		var k = seed
 		bump(k)
-		return (sizeof(T) as Count) + k
+		return try (sizeof(T) as Count) + k otherwise panic("out of range")
 	end 'width'
 end 'Cell'
 
@@ -1572,12 +1586,12 @@ A concrete function that reassigns its parameter and a generic function that doe
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(dest mutable Count)
-	dest = dest + 1
+function bump(mutates dest Count)
+	dest = try dest + 1 otherwise panic("out of range")
 end 'bump'
 
-function bumpAny(dest T) uses T returns T
-	return dest
+function bumpAny(dest T) uses T returns T where T implements Copyable
+	return dest.clone()
 end 'bumpAny'
 
 function main() returns ExitCode
@@ -1604,12 +1618,12 @@ typealias Int = int(i64.min to i64.max)
 type Cell uses T
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	function get() returns T
-		return v
+	function get() returns T where T implements Copyable
+		return v.clone()
 	end 'get'
 end 'Cell'
 
@@ -1618,11 +1632,11 @@ type Holder uses T
 	typealias Pair = (Inner, Int)
 	var one as Inner
 
-	static function create(v T) returns Self
+	static function create(v T) returns Self where T implements Copyable
 		return Self{one: Inner.create(v)}
 	end 'create'
 
-	static function peek(h Self) returns Int
+	static function peek(h Self) returns Int where T implements Copyable
 		let f = function() gives h.one.get()
 		_ = f()
 		return 1
@@ -1648,6 +1662,7 @@ end 'main'
 A container of tuples over the parameter cloned in a closure written in a static copies its records through the descriptor the static receives from its call.
 ```maxon
 typealias Count = int(0 to 100000)
+
 typealias NameArray = Array with String
 
 type Box
@@ -1669,11 +1684,11 @@ type Holder uses Value
 		return Self{pairs: Pairs.create(0)}
 	end 'create'
 
-	function put(key String, value Value)
-		self.pairs.push((key, value))
+	function put(mutates self, key String, value Value) where Value implements Copyable
+		self.pairs.push((key.clone(), value.clone()))
 	end 'put'
 
-	function snapshot() returns Pairs
+	function snapshot() returns Pairs where Value implements Copyable
 		return self.apply(function() gives self.pairs.clone())
 	end 'snapshot'
 
@@ -1681,27 +1696,25 @@ type Holder uses Value
 		return copier()
 	end 'apply'
 
-	static function countOf(ps Pairs) returns Count
+	static function countOf(ps Pairs) returns Count where Value implements Copyable
 		let f = function() gives ps.clone().count()
-		return f()
+		return try f() as Count otherwise panic("out of range")
 	end 'countOf'
 end 'Holder'
 
 typealias BoxHolder = Holder with Box
 
 function main() returns ExitCode
-	let h = BoxHolder.create()
+	var h = BoxHolder.create()
 	h.put("x", value: Box.create(5))
 	h.put("y", value: Box.create(6))
 	let snap = h.snapshot()
 	let k = BoxHolder.countOf(snap)
 	h.put("z", value: Box.create(7))
 	var total = 0 as Count
-
 	for pair in snap 'eachPair'
-		total = total + pair.1.n
+		total = try total + pair.1.n otherwise panic("out of range")
 	end 'eachPair'
-
 	print("{total} {snap.count()} {k}\n")
 	return 0
 end 'main'
@@ -1724,22 +1737,22 @@ type Bag uses T
 		return Bag{}
 	end 'make'
 
-	function add(x T)
-		self.items.push(x)
+	function add(mutates self, x T) where T implements Copyable
+		self.items.push(x.clone())
 	end 'add'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let b = StrBag.make()
+	var b = StrBag.make()
 	b.add(heapString("first payload ", b: "long enough to allocate"))
 	print("{b.items.count()}\n")
 	return 0
@@ -1758,22 +1771,22 @@ A `Self`-returning static that copies a type-parameter field out of a borrowed `
 type Cell uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function copyOf(other Self) returns Self
-		return Self{v: other.v}
+	static function copyOf(other Self) returns Self where T implements Copyable
+		return Self{v: other.v.clone()}
 	end 'copyOf'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -1802,8 +1815,8 @@ type Bag uses T
 		return Self{items: TArray.create(0)}
 	end 'make'
 
-	function add(x T)
-		self.items.push(x)
+	function add(mutates self, x T) where T implements Copyable
+		self.items.push(x.clone())
 	end 'add'
 
 	function fresh() returns Self
@@ -1814,16 +1827,16 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let b = StrBag.make()
+	var b = StrBag.make()
 	b.add(heapString("first payload ", b: "long enough to allocate"))
-	let c = b.fresh()
+	var c = b.fresh()
 	c.add(heapString("second payload ", b: "long enough to allocate"))
 	c.add(heapString("third payload ", b: "long enough to allocate"))
 	print("{b.items.count()} {c.items.count()}\n")
@@ -1848,13 +1861,13 @@ type Bag uses T
 		return Self{items: TArray.create(0)}
 	end 'make'
 
-	function add(x T)
-		self.items.push(x)
+	function add(mutates self, x T) where T implements Copyable
+		self.items.push(x.clone())
 	end 'add'
 
-	function withOne(y T) returns Self
-		let x = Bag{items: TArray.create(0)}
-		x.items.push(y)
+	function withOne(y T) returns Self where T implements Copyable
+		var x = Bag{items: TArray.create(0)}
+		x.items.push(y.clone())
 		return x
 	end 'withOne'
 end 'Bag'
@@ -1862,10 +1875,10 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -1893,13 +1906,13 @@ type Bag uses T
 		return Self{items: TArray.create(0)}
 	end 'make'
 
-	function add(x T)
-		self.items.push(x)
+	function add(mutates self, x T) where T implements Copyable
+		self.items.push(x.clone())
 	end 'add'
 
-	function merge(other Bag)
+	function merge(mutates self, other Bag) where T implements Copyable
 		for x in other.items 'each'
-			self.items.push(x)
+			self.items.push(x.clone())
 		end 'each'
 	end 'merge'
 end 'Bag'
@@ -1907,16 +1920,16 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let a = StrBag.make()
+	var a = StrBag.make()
 	a.add(heapString("first payload ", b: "long enough to allocate"))
-	let b = StrBag.make()
+	var b = StrBag.make()
 	b.add(heapString("second payload ", b: "long enough to allocate"))
 	a.merge(b)
 	print("{a.items.count()} {b.items.count()}\n")
@@ -1936,26 +1949,26 @@ A type-parameter field assigned from another instance's field holds that instanc
 type Cell uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	function takeFrom(other Self)
-		self.v = other.v
+	function takeFrom(mutates self, other Self) where T implements Copyable
+		self.v = other.v.clone()
 	end 'takeFrom'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
+	var a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
 	let b = StrCell.create(heapString("second payload ", b: "long enough to allocate"))
 	a.takeFrom(b)
 	print("{a.v}\n")
@@ -1976,23 +1989,24 @@ type Cell uses T
 	typealias TArray = Array with T
 	export var v as T
 
-	static function firstOf(xs TArray) returns Self
-		return Self{v: try xs.get(0) otherwise panic("empty")}
+	static function firstOf(xs TArray) returns Self where T implements Copyable
+		return Self{v: try xs.get(0).clone() otherwise panic("empty")}
 	end 'firstOf'
 end 'Cell'
 
 typealias StrCell = Cell with String
+
 typealias Strings = Array with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let xs = Strings.create(0)
+	var xs = Strings.create(0)
 	xs.push(heapString("first payload ", b: "long enough to allocate"))
 	xs.push(heapString("second payload ", b: "long enough to allocate"))
 	let c = StrCell.firstOf(xs)
@@ -2014,26 +2028,27 @@ type Cell uses T
 	typealias TArray = Array with T
 	export var v as T
 
-	static function firstOf(xs TArray) returns Self
+	static function firstOf(xs TArray) returns Self where T implements Copyable
 		for e in xs 'each'
-			return Self{v: e}
+			return Self{v: e.clone()}
 		end 'each'
 		panic("empty")
 	end 'firstOf'
 end 'Cell'
 
 typealias StrCell = Cell with String
+
 typealias Strings = Array with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let xs = Strings.create(0)
+	var xs = Strings.create(0)
 	xs.push(heapString("first payload ", b: "long enough to allocate"))
 	xs.push(heapString("second payload ", b: "long enough to allocate"))
 	let c = StrCell.firstOf(xs)
@@ -2055,24 +2070,25 @@ type Cell uses T
 	typealias TArray = Array with T
 	export var v as T
 
-	static function firstOf(xs TArray) returns Self
+	static function firstOf(xs TArray) returns Self where T implements Copyable
 		let e = try xs.get(0) otherwise panic("empty")
-		return Self{v: e}
+		return Self{v: e.clone()}
 	end 'firstOf'
 end 'Cell'
 
 typealias StrCell = Cell with String
+
 typealias Strings = Array with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let xs = Strings.create(0)
+	var xs = Strings.create(0)
 	xs.push(heapString("first payload ", b: "long enough to allocate"))
 	xs.push(heapString("second payload ", b: "long enough to allocate"))
 	let c = StrCell.firstOf(xs)
@@ -2093,22 +2109,22 @@ The same record built from a field of another `Self`-returning static's result.
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	static function copyVia(v T) returns Self
-		return Self{v: Self.make(v).v}
+	static function copyVia(v T) returns Self where T implements Copyable
+		return Self{v: Self.make(v).v.clone()}
 	end 'copyVia'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -2130,8 +2146,8 @@ The same record built from a local that holds the parameter.
 type Cell uses T
 	export var v as T
 
-	static function wrap(v T) returns Self
-		let x = v
+	static function wrap(v T) returns Self where T implements Copyable
+		let x = v.clone()
 		return Self{v: x}
 	end 'wrap'
 end 'Cell'
@@ -2139,10 +2155,10 @@ end 'Cell'
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -2164,13 +2180,13 @@ The same record built from a copy of the parameter that the body reassigns from 
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	static function adopt(v T, other Self) returns Self
-		var held = v
-		held = other.v
+	static function adopt(v T, other Self) returns Self where T implements Copyable
+		var held = v.clone()
+		held = other.v.clone()
 		return Self{v: held}
 	end 'adopt'
 end 'Cell'
@@ -2178,10 +2194,10 @@ end 'Cell'
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function build() returns StrCell
@@ -2217,31 +2233,30 @@ type Cell uses T
 	export var label as String
 	export var labelled as bool
 
-	static function make(v T, label String, labelled bool) returns Self
-		return Self{v: v, label: label, labelled: labelled}
+	static function make(v T, label String, labelled bool) returns Self where T implements Copyable
+		return Self{v: v.clone(), label: label.clone(), labelled: labelled}
 	end 'make'
 
 	function pickLabel() returns String throws PickError
 		if not labelled 'unlabelled'
 			throw PickError.empty
 		end 'unlabelled'
-
-		return label
+		return label.clone()
 	end 'pickLabel'
 
-	static function relabel(v T, other Self, fallback String) returns Self
+	static function relabel(v T, other Self, fallback String) returns Self where T implements Copyable
 		let d = fallback.clone()
-		return Self{v: v, label: try other.pickLabel() otherwise d, labelled: true}
+		return Self{v: v.clone(), label: try other.pickLabel() otherwise d, labelled: true}
 	end 'relabel'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -2399,8 +2414,8 @@ error E3006: <fragment>:14:10: duplicate definition of 'twice' — already decla
 Two directories each declare an unmarked generic function `twice`; each directory is its own scope, so each call reaches its own directory's function.
 ```maxon
 // --- file: left/left.maxon
-function twice(a T) uses T returns T
-	return a
+function twice(a T) uses T returns T where T implements Copyable
+	return a.clone()
 end 'twice'
 
 export function fromLeft() returns String
@@ -2408,8 +2423,8 @@ export function fromLeft() returns String
 end 'fromLeft'
 
 // --- file: right/right.maxon
-function twice(b T) uses T returns T
-	return b
+function twice(b T) uses T returns T where T implements Copyable
+	return b.clone()
 end 'twice'
 
 export function fromRight() returns String
@@ -2418,7 +2433,7 @@ end 'fromRight'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{fromLeft()} {fromRight()}\n")
+	print("{left.fromLeft()} {right.fromRight()}\n")
 	return 0
 end 'main'
 ```
@@ -2435,18 +2450,16 @@ A static that reassigns a copy of its parameter from a field of another instance
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	static function adopt(v T, other Self, flag bool) returns Self
-		var held = v
-		held = other.v
-
+	static function adopt(v T, other Self, flag bool) returns Self where T implements Copyable
+		var held = v.clone()
+		held = other.v.clone()
 		if flag 'direct'
-			return Self{v: other.v}
+			return Self{v: other.v.clone()}
 		end 'direct'
-
 		return Self{v: held}
 	end 'adopt'
 end 'Cell'
@@ -2454,10 +2467,10 @@ end 'Cell'
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function build() returns StrCell
@@ -2482,6 +2495,7 @@ overwrite payload long enough to allocate xxxxxxxx
 ```
 
 <!-- test: a-closure-parameter-named-like-the-methods-parameter-is-its-own-value -->
+<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (README, Where it differs from Maxon: A discard takes a value something made) -->
 A closure inside a static that names its own parameter like the method's parameter builds the record from the closure's argument.
 ```maxon
 type Cell uses T
@@ -2501,10 +2515,10 @@ end 'Cell'
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function build() returns StrCell
@@ -2534,18 +2548,16 @@ A closure parameter named like a local of the static is the closure's argument, 
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	static function rewrap(v T, other Self, keepLocal bool) returns Self
-		let chosen = v
-		let f = function(chosen T) gives Self{v: chosen}
-
+	static function rewrap(v T, other Self, keepLocal bool) returns Self where T implements Copyable
+		let chosen = v.clone()
+		let f = function(chosen T) gives Self{v: chosen.clone()}
 		if keepLocal 'local'
 			return Self{v: chosen}
 		end 'local'
-
 		return f(other.v)
 	end 'rewrap'
 end 'Cell'
@@ -2553,10 +2565,10 @@ end 'Cell'
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function build(keepLocal bool) returns StrCell
@@ -2589,148 +2601,148 @@ Deciding what a record literal's field holds costs one visit per local, however 
 type Cell uses T
 	export var v as T
 
-	static function chain(v T, flag bool) returns Self
-		var a0 = v
-		a0 = v
-		var a1 = v
+	static function chain(v T, flag bool) returns Self where T implements Copyable
+		var a0 = v.clone()
+		a0 = v.clone()
+		var a1 = v.clone()
 		if flag 'x1'
 			a1 = a0
 		end 'x1' else 'y1'
 			a1 = a0
 		end 'y1'
-		var a2 = v
+		var a2 = v.clone()
 		if flag 'x2'
 			a2 = a1
 		end 'x2' else 'y2'
 			a2 = a1
 		end 'y2'
-		var a3 = v
+		var a3 = v.clone()
 		if flag 'x3'
 			a3 = a2
 		end 'x3' else 'y3'
 			a3 = a2
 		end 'y3'
-		var a4 = v
+		var a4 = v.clone()
 		if flag 'x4'
 			a4 = a3
 		end 'x4' else 'y4'
 			a4 = a3
 		end 'y4'
-		var a5 = v
+		var a5 = v.clone()
 		if flag 'x5'
 			a5 = a4
 		end 'x5' else 'y5'
 			a5 = a4
 		end 'y5'
-		var a6 = v
+		var a6 = v.clone()
 		if flag 'x6'
 			a6 = a5
 		end 'x6' else 'y6'
 			a6 = a5
 		end 'y6'
-		var a7 = v
+		var a7 = v.clone()
 		if flag 'x7'
 			a7 = a6
 		end 'x7' else 'y7'
 			a7 = a6
 		end 'y7'
-		var a8 = v
+		var a8 = v.clone()
 		if flag 'x8'
 			a8 = a7
 		end 'x8' else 'y8'
 			a8 = a7
 		end 'y8'
-		var a9 = v
+		var a9 = v.clone()
 		if flag 'x9'
 			a9 = a8
 		end 'x9' else 'y9'
 			a9 = a8
 		end 'y9'
-		var a10 = v
+		var a10 = v.clone()
 		if flag 'x10'
 			a10 = a9
 		end 'x10' else 'y10'
 			a10 = a9
 		end 'y10'
-		var a11 = v
+		var a11 = v.clone()
 		if flag 'x11'
 			a11 = a10
 		end 'x11' else 'y11'
 			a11 = a10
 		end 'y11'
-		var a12 = v
+		var a12 = v.clone()
 		if flag 'x12'
 			a12 = a11
 		end 'x12' else 'y12'
 			a12 = a11
 		end 'y12'
-		var a13 = v
+		var a13 = v.clone()
 		if flag 'x13'
 			a13 = a12
 		end 'x13' else 'y13'
 			a13 = a12
 		end 'y13'
-		var a14 = v
+		var a14 = v.clone()
 		if flag 'x14'
 			a14 = a13
 		end 'x14' else 'y14'
 			a14 = a13
 		end 'y14'
-		var a15 = v
+		var a15 = v.clone()
 		if flag 'x15'
 			a15 = a14
 		end 'x15' else 'y15'
 			a15 = a14
 		end 'y15'
-		var a16 = v
+		var a16 = v.clone()
 		if flag 'x16'
 			a16 = a15
 		end 'x16' else 'y16'
 			a16 = a15
 		end 'y16'
-		var a17 = v
+		var a17 = v.clone()
 		if flag 'x17'
 			a17 = a16
 		end 'x17' else 'y17'
 			a17 = a16
 		end 'y17'
-		var a18 = v
+		var a18 = v.clone()
 		if flag 'x18'
 			a18 = a17
 		end 'x18' else 'y18'
 			a18 = a17
 		end 'y18'
-		var a19 = v
+		var a19 = v.clone()
 		if flag 'x19'
 			a19 = a18
 		end 'x19' else 'y19'
 			a19 = a18
 		end 'y19'
-		var a20 = v
+		var a20 = v.clone()
 		if flag 'x20'
 			a20 = a19
 		end 'x20' else 'y20'
 			a20 = a19
 		end 'y20'
-		var a21 = v
+		var a21 = v.clone()
 		if flag 'x21'
 			a21 = a20
 		end 'x21' else 'y21'
 			a21 = a20
 		end 'y21'
-		var a22 = v
+		var a22 = v.clone()
 		if flag 'x22'
 			a22 = a21
 		end 'x22' else 'y22'
 			a22 = a21
 		end 'y22'
-		var a23 = v
+		var a23 = v.clone()
 		if flag 'x23'
 			a23 = a22
 		end 'x23' else 'y23'
 			a23 = a22
 		end 'y23'
-		var a24 = v
+		var a24 = v.clone()
 		if flag 'x24'
 			a24 = a23
 		end 'x24' else 'y24'
@@ -2804,32 +2816,32 @@ end 'main'
 <!-- test: string-argument-outlives-its-source -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Index = int(0 to u64.max) implements ElementIndex
 
 type Holder uses Element
 	typealias EArray = Array with Element
 	export typealias Entry = (Element, Integer)
-
 	var items = EArray.create(0)
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	function add(item Element)
-		items.push(item)
+	function add(mutates self, item Element) where Element implements Copyable
+		items.push(item.clone())
 	end 'add'
 
-	function entryAt(i Index) returns Entry
+	function entryAt(i Index) returns Entry where Element implements Copyable
 		let v = try items.get(i) otherwise panic("Holder.entryAt: out of range")
-		return (v, 1)
+		return (v.clone(), 1)
 	end 'entryAt'
 end 'Holder'
 
 typealias StringHolder = Holder with String
 
 function pluck() returns (String, Integer)
-	let h = StringHolder.create()
+	var h = StringHolder.create()
 	h.add("the source is gone")
 	return h.entryAt(0)
 end 'pluck'
@@ -2851,36 +2863,36 @@ end 'main'
 <!-- test: trivial-argument-takes-no-reference -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Index = int(0 to u64.max) implements ElementIndex
+
 typealias SmallInt = int(0 to 100)
 
 type Holder uses Element
 	typealias EArray = Array with Element
 	export typealias Entry = (Element, Integer)
-
 	var items = EArray.create(0)
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	function add(item Element)
-		items.push(item)
+	function add(mutates self, item Element) where Element implements Copyable
+		items.push(item.clone())
 	end 'add'
 
-	function entryAt(i Index) returns Entry
+	function entryAt(i Index) returns Entry where Element implements Copyable
 		let v = try items.get(i) otherwise panic("Holder.entryAt: out of range")
-		return (v, 1)
+		return (v.clone(), 1)
 	end 'entryAt'
 end 'Holder'
 
 typealias SmallHolder = Holder with SmallInt
 
 function main() returns ExitCode
-	let h = SmallHolder.create()
+	var h = SmallHolder.create()
 	h.add(40)
 	h.add(2)
-
 	let a = h.entryAt(0)
 	let b = h.entryAt(1)
 	return a.0 + b.0
@@ -2909,8 +2921,8 @@ type Pack uses T
 		return Self{n: 40}
 	end 'create'
 
-	function tag(t T) returns Integer
-		let pair = (t, n)
+	function tag(t T) returns Integer where T implements Copyable
+		let pair = (t.clone(), n)
 		return pair.1
 	end 'tag'
 end 'Pack'
@@ -2920,7 +2932,7 @@ typealias StrPack = Pack with String
 function main() returns ExitCode
 	let p = StrPack.create()
 	let s = "hello"
-	return p.tag(s) + p.tag("literal")
+	return try p.tag(s) + p.tag("literal") otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2936,6 +2948,7 @@ contribute NOTHING for such an argument rather than route it into a one-argument
 replaced the diagnostic with a compiler stack trace.
 
 <!-- test: error.an-interface-type-argument-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2985,6 +2998,7 @@ The refusal is the same container-element rule as `Box with Named`, and it holds
 NOTHING for an interface argument the parser already refused.
 
 <!-- test: error.an-interface-array-element-is-refused -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 ```maxon
 interface Named
 	function label() returns String
@@ -3002,6 +3016,8 @@ error E2015: <fragment>:6:35: Unsupported: a container's element type declared a
 ```
 
 <!-- test: error.an-interface-array-alias-pushed-read-and-iterated-in-a-function-is-reported-once -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 A function that takes the refused alias, pushes to it, reads it and iterates it adds no error of its own: the one E2015 stays at the alias's type argument.
 ```maxon
 interface Named
@@ -3020,14 +3036,12 @@ end 'Thing'
 
 typealias NamedArray = Array with Named
 
-function labelBytes(xs mutable NamedArray, extra Thing) returns Count
+function labelBytes(mutates xs NamedArray, extra Thing) returns Count
 	xs.push(extra)
 	var total = 0 as Count
-
 	for x in xs 'each'
 		total = total + x.label().byteLength()
 	end 'each'
-
 	let first = try xs.get(0) otherwise return 0
 	return total + first.label().byteLength()
 end 'labelBytes'
@@ -3035,11 +3049,9 @@ end 'labelBytes'
 function main() returns ExitCode
 	var xs = NamedArray.create(0)
 	let bytes = labelBytes(xs, extra: Thing.create())
-
 	if bytes > 1000 'tooMany'
 		return 1
 	end 'tooMany'
-
 	return 0
 end 'main'
 ```
@@ -3048,6 +3060,8 @@ error E2015: <fragment>:16:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-array-alias-cloned-is-reported-once -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 Cloning a value of the refused alias adds no error of its own.
 ```maxon
 interface Named
@@ -3073,11 +3087,9 @@ end 'copyOf'
 function main() returns ExitCode
 	let xs = NamedArray.create(0)
 	let copy = copyOf(xs)
-
 	if copy.count() > 1000 'tooMany'
 		return 1
 	end 'tooMany'
-
 	return 0
 end 'main'
 ```
@@ -3086,6 +3098,8 @@ error E2015: <fragment>:16:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-fixed-array-alias-is-reported-once -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 The refusal holds for `FixedArray` too, where the length precedes the interface argument.
 ```maxon
 interface Named
@@ -3106,11 +3120,9 @@ typealias Trio = FixedArray with 3 Named
 
 function main() returns ExitCode
 	let trio = Trio.create()
-
 	if trio.count() > 3 'tooMany'
 		return 1
 	end 'tooMany'
-
 	return 0
 end 'main'
 ```
@@ -3119,6 +3131,8 @@ error E2015: <fragment>:16:36: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-list-alias-is-reported-once -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 The refusal holds for `List`.
 ```maxon
 interface Named
@@ -3139,11 +3153,9 @@ typealias NamedList = List with Named
 
 function main() returns ExitCode
 	let items = NamedList.create()
-
 	if items.count() > 0 'notEmpty'
 		return 1
 	end 'notEmpty'
-
 	return 0
 end 'main'
 ```
@@ -3152,6 +3164,8 @@ error E2015: <fragment>:16:33: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-set-alias-reports-the-refusal-once-beside-its-constraint-errors -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 The refusal holds for `Set`. An interface does not satisfy `Hashable` or `Equatable`, so the alias also fails
 its two constraints; those are the alias's own errors, and the element refusal is reported once beside them.
 ```maxon
@@ -3173,11 +3187,9 @@ typealias NamedSet = Set with Named
 
 function main() returns ExitCode
 	let items = NamedSet.create()
-
 	if items.count() > 0 'notEmpty'
 		return 1
 	end 'notEmpty'
-
 	return 0
 end 'main'
 ```
@@ -3188,6 +3200,8 @@ error E2015: <fragment>:16:31: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-map-value-alias-is-reported-once -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 The refusal holds for the value argument of a `Map`.
 ```maxon
 interface Named
@@ -3208,11 +3222,9 @@ typealias NamedMap = Map with (String, Named)
 
 function main() returns ExitCode
 	let items = NamedMap.create()
-
 	if items.count() > 0 'notEmpty'
 		return 1
 	end 'notEmpty'
-
 	return 0
 end 'main'
 ```
@@ -3221,6 +3233,8 @@ error E2015: <fragment>:16:40: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-array-literal-typed-as-the-refused-alias-is-reported-once -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 A literal typed as the refused alias adds no error of its own.
 ```maxon
 interface Named
@@ -3241,11 +3255,9 @@ typealias NamedArray = Array with Named
 
 function main() returns ExitCode
 	let items = NamedArray from [Thing.create(), Thing.create()]
-
 	if items.count() != 2 'wrongCount'
 		return 1
 	end 'wrongCount'
-
 	return 0
 end 'main'
 ```
@@ -3254,6 +3266,8 @@ error E2015: <fragment>:16:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.an-interface-array-alias-declared-in-another-file-is-reported-once -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 The refused alias is declared in `a.maxon` and used in `main.maxon`: the one E2015 is at the alias's type argument in `a.maxon`, and the uses in the other file add none.
 ```maxon
 // --- file: a.maxon
@@ -3274,7 +3288,7 @@ type Thing implements Named
 	end 'label'
 end 'Thing'
 
-function labelBytes(xs mutable NamedArray, extra Thing) returns Count
+function labelBytes(mutates xs NamedArray, extra Thing) returns Count
 	xs.push(extra)
 	let first = try xs.get(0) otherwise return 0
 	return first.label().byteLength()
@@ -3283,11 +3297,9 @@ end 'labelBytes'
 function main() returns ExitCode
 	var xs = NamedArray.create(0)
 	let bytes = labelBytes(xs, extra: Thing.create())
-
 	if bytes != 5 'wrongLabel'
 		return 1
 	end 'wrongLabel'
-
 	return 0
 end 'main'
 ```
@@ -3297,6 +3309,8 @@ error E2015: <fragment>:7:42: Unsupported: a container's element type declared a
 
 
 <!-- test: error.a-generic-type-building-an-array-of-its-parameter-is-refused-at-an-interface-argument -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 A generic type that builds `Array with T` and is aliased over an interface is refused once, at the alias's type argument; the call that hands the alias's member a conformer adds no error.
 ```maxon
 interface Named
@@ -3315,7 +3329,6 @@ end 'Thing'
 
 type Holder uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -3336,11 +3349,9 @@ typealias NamedHolder = Holder with Named
 function main() returns ExitCode
 	var holder = NamedHolder.create()
 	holder.add(Thing.create())
-
 	if holder.size() != 1 'wrongCount'
 		return 1
 	end 'wrongCount'
-
 	return 0
 end 'main'
 ```
@@ -3349,6 +3360,8 @@ error E2015: <fragment>:34:37: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.a-generic-type-building-an-array-of-its-parameter-is-refused-at-an-interface-factory-argument -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 The same generic type reached through a factory call whose argument is held at an interface type: the type argument it would infer is the interface, and the call is refused once.
 ```maxon
 interface Named
@@ -3367,7 +3380,6 @@ end 'Thing'
 
 type Holder uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create(first T) returns Self
@@ -3388,11 +3400,9 @@ end 'describe'
 
 function main() returns ExitCode
 	let n = describe(Thing.create())
-
 	if n != 1 'wrongCount'
 		return 1
 	end 'wrongCount'
-
 	return 0
 end 'main'
 ```
@@ -3401,6 +3411,8 @@ error E2015: <fragment>:33:22: Unsupported: a type argument inferred from a fact
 ```
 
 <!-- test: error.a-generic-function-building-an-array-of-its-parameter-is-refused-at-an-interface-argument -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 A generic function that builds an array of its parameter's type refuses a call whose argument is held at an interface type, so no array of interfaces is built.
 ```maxon
 interface Named
@@ -3429,11 +3441,9 @@ end 'describe'
 
 function main() returns ExitCode
 	let n = describe(Thing.create())
-
 	if n != 2 'wrongCount'
 		return 1
 	end 'wrongCount'
-
 	return 0
 end 'main'
 ```
@@ -3442,13 +3452,14 @@ error E3181: <fragment>:23:9: type parameter 'T' of 'wrapped' cannot be 'Named':
 ```
 
 <!-- test: error.a-generic-alias-over-itself-is-reported-as-a-cycle-and-its-parameter-defers-nothing -->
+<!-- positions: moved -->
 An alias that is its own type argument is reported as a cycle once, and a parameter declared with it adds no error and does not walk the instance without end.
 ```maxon
 type Box uses T
 	var value as T
 
-	static function create(value T) returns Self
-		return Self{value: value}
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 end 'Box'
 
@@ -3467,6 +3478,8 @@ error E2012: <fragment>:10:24: Circular typealias dependency: A
 ```
 
 <!-- test: error.a-struct-literal-over-an-inner-alias-the-conformer-binds-to-an-interface-reports-only-the-refusal -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 A conformer that binds an associated type to an interface makes the extension's inner alias `Array with Named`, the same instance the alias written at the bottom is refused for. The literal in the extension body is read whole, fields and all, so the only errors are the conformer's binding and the alias written at the bottom.
 ```maxon
 interface Named
@@ -3510,11 +3523,9 @@ typealias NamedArray = Array with Named
 
 function main() returns ExitCode
 	let impl = Impl.create()
-
 	if impl.collected() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3528,6 +3539,8 @@ error E2015: <fragment>:39:35: Unsupported: a container's element type declared 
 No written site spells the refused instance here: the extension writes `Array with Item`, which is legal for every conformer that binds `Item` to a concrete type, and the conformer writes `Named`, which is legal where nothing stores it in a container. The refusal is the pair, and it is reported once at the conformer's binding, whatever the number of uses.
 
 <!-- test: error.a-conformer-binding-an-interface-that-an-extension-stores-as-an-element-is-refused -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 ```maxon
 interface Named
 	function label() returns String
@@ -3568,11 +3581,9 @@ end 'Impl'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-
 	if impl.collected() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3581,6 +3592,8 @@ error E2015: <fragment>:29:34: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.a-conformer-binding-an-interface-is-reported-once-however-many-aliases-and-uses-store-it -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 Two aliases in the extension store `Item`, both are used, and the one conformer binding is still reported once.
 ```maxon
 interface Named
@@ -3629,11 +3642,9 @@ end 'Impl'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-
 	if impl.collected() + impl.again() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3642,6 +3653,8 @@ error E2015: <fragment>:36:34: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.each-conformer-binding-an-interface-that-an-extension-stores-is-reported-at-its-own-binding -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 Two conformers bind `Item` to `Named`: each binding is reported, at its own token.
 ```maxon
 interface Named
@@ -3694,11 +3707,9 @@ end 'Other'
 function main() returns ExitCode
 	let impl = Impl.create()
 	let other = Other.create()
-
 	if impl.collected() + other.collected() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3708,6 +3719,8 @@ error E2015: <fragment>:39:35: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.the-reported-binding-is-the-position-the-extension-stores -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 The extension stores `Second`, so the binding of `Second` is the one reported; `First` is bound to a concrete type and is not.
 ```maxon
 interface Named
@@ -3738,7 +3751,7 @@ extension Pair
 	end 'seconds'
 end 'Pair'
 
-type Both implements Pair with Count, Named
+type Both implements Pair with (Count, Named)
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -3754,11 +3767,9 @@ end 'Both'
 
 function main() returns ExitCode
 	let both = Both.create()
-
 	if both.seconds() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3791,13 +3802,13 @@ end 'Pair'
 extension Pair
 	typealias FirstArray = Array with First
 
-	function firsts() returns Count
+	function firsts() returns Count where First implements Droppable
 		let xs = FirstArray{}
 		return xs.count()
 	end 'firsts'
 end 'Pair'
 
-type Both implements Pair with Count, Named
+type Both implements Pair with (Count, Named)
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -3813,12 +3824,10 @@ end 'Both'
 
 function main() returns ExitCode
 	let both = Both.create()
-
 	if both.firsts() != 0 'wrong'
 		return 1
 	end 'wrong'
-
-	return both.second().label().byteLength() - 5
+	return try both.second().label().byteLength() - 5 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3849,7 +3858,7 @@ end 'Source'
 extension Source
 	typealias ItemArray = Array with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		let xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -3867,7 +3876,7 @@ end 'Impl'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-	return impl.collected()
+	return try impl.collected() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3895,10 +3904,10 @@ interface Source uses Item
 	function first() returns Item
 end 'Source'
 
-extension Source where Item is Equatable
+extension Source where Item implements Equatable
 	typealias ItemArray = Array with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -3916,7 +3925,7 @@ end 'Impl'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-	return impl.first().label().byteLength() - 5
+	return try impl.first().label().byteLength() - 5 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3924,6 +3933,8 @@ end 'main'
 ```
 
 <!-- test: error.a-conformer-binding-an-interface-that-an-extension-in-another-file-stores-is-refused -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 The extension is declared in `a.maxon` and the conformer in `main.maxon`: the one E2015 is at the conformer's binding.
 ```maxon
 // --- file: a.maxon
@@ -3967,11 +3978,9 @@ end 'Impl'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-
 	if impl.collected() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -3980,6 +3989,8 @@ error E2015: <fragment>:31:34: Unsupported: a container's element type declared 
 ```
 
 <!-- test: error.a-conformer-binding-an-interface-that-an-extension-stores-is-refused-though-no-body-uses-the-alias -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 The refusal is the pair of the binding and the extension's declaration, so it stands when nothing reads the alias.
 ```maxon
 interface Named
@@ -4021,11 +4032,9 @@ end 'Impl'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-
 	if impl.collected() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -4038,6 +4047,7 @@ error E2015: <fragment>:29:34: Unsupported: a container's element type declared 
 The member's signature reads the conformer's binding, so for a conformer that binds `Item` to `Named` a parameter `other Item` is a parameter held at `Named` and a result `Item` is a result held at `Named`. An interface parameter carries its witness beside the value, and an interface result is the fat pointer, exactly as for a plain function declared with `Named`.
 
 <!-- test: an-extension-member-taking-an-associated-type-bound-to-an-interface-runs -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 interface Named
 	function label() returns String
@@ -4178,11 +4188,10 @@ interface Source uses Item
 end 'Source'
 
 extension Source
-	function pick(other Item, preferOther bool) returns Item
+	function pick(consumes other Item, preferOther bool) returns Item where Item implements Droppable
 		if preferOther 'theArgument'
 			return other
 		end 'theArgument'
-
 		return self.first()
 	end 'pick'
 end 'Source'
@@ -4234,7 +4243,7 @@ interface Source uses Item
 end 'Source'
 
 extension Source
-	function same(other Item) returns Item
+	function same(consumes other Item) returns Item
 		return other
 	end 'same'
 end 'Source'
@@ -4291,12 +4300,12 @@ type Box uses T
 	let x as T
 	let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4305,11 +4314,11 @@ type Bag uses Element
 	typealias BoxArray = Array with EBox
 	var items as BoxArray
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function first() returns Element throws ArrayError
+	function first() returns Element throws ArrayError where Element implements Copyable
 		let slot = try self.items.first() otherwise 'e'
 			throw ArrayError.indexOutOfBounds
 		end 'e'
@@ -4323,16 +4332,16 @@ end 'Bag'
 
 typealias StrBag = Bag with String
 
-function fill(b StrBag)
-	let sb = StringBuilder.create()
-	sb.append("hello ")
-	sb.append("heap world")
-	let s = sb.build()
+function fill(mutates b StrBag)
+	var sb = ""
+	sb = "{sb}hello "
+	sb = "{sb}heap world"
+	let s = sb
 	b.add(s, tag: 7)
 end 'fill'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	fill(b)
 	let got = try b.first() otherwise 'e'
 		return 9
@@ -4363,12 +4372,12 @@ type Box uses T
 	let x as T
 	let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4382,7 +4391,7 @@ type Bag
 		return Self{}
 	end 'create'
 
-	function add(x String, tag Integer)
+	function add(mutates self, x String, tag Integer)
 		items.push(StrBox.create(x, tag: tag))
 	end 'add'
 
@@ -4394,16 +4403,16 @@ type Bag
 	end 'first'
 end 'Bag'
 
-function fill(b Bag)
-	let sb = StringBuilder.create()
-	sb.append("hello ")
-	sb.append("heap world")
-	let s = sb.build()
+function fill(mutates b Bag)
+	var sb = ""
+	sb = "{sb}hello "
+	sb = "{sb}heap world"
+	let s = sb
 	b.add(s, tag: 7)
 end 'fill'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	fill(b)
 	let got = try b.first() otherwise 'e'
 		return 9
@@ -4432,12 +4441,12 @@ typealias Integer = int(i64.min to i64.max)
 type Inner uses U
 	let x as U
 
-	function value() returns U
-		return x
+	function value() returns U where U implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x U) returns Self
-		return Self{x: x}
+	static function create(x U) returns Self where U implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 end 'Inner'
 
@@ -4446,11 +4455,11 @@ type Box uses T
 	let inner as TInner
 	let tag as Integer
 
-	function value() returns T
+	function value() returns T where T implements Copyable
 		return inner.value()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
+	static function create(x T, tag Integer) returns Self where T implements Copyable
 		return Self{inner: TInner.create(x), tag: tag}
 	end 'create'
 end 'Box'
@@ -4460,11 +4469,11 @@ type Bag uses Element
 	typealias BoxArray = Array with EBox
 	var items as BoxArray
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function first() returns Element throws ArrayError
+	function first() returns Element throws ArrayError where Element implements Copyable
 		let slot = try self.items.first() otherwise 'e'
 			throw ArrayError.indexOutOfBounds
 		end 'e'
@@ -4478,16 +4487,16 @@ end 'Bag'
 
 typealias StrBag = Bag with String
 
-function fill(b StrBag)
-	let sb = StringBuilder.create()
-	sb.append("hello ")
-	sb.append("heap world")
-	let s = sb.build()
+function fill(mutates b StrBag)
+	var sb = ""
+	sb = "{sb}hello "
+	sb = "{sb}heap world"
+	let s = sb
 	b.add(s, tag: 7)
 end 'fill'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	fill(b)
 	let got = try b.first() otherwise 'e'
 		return 9
@@ -4511,17 +4520,18 @@ the program writes, so the column's `__mm_decref` IS the correct element destruc
 <!-- test: a-trivial-instantiation-of-the-two-level-shape-still-runs -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
 
 type Inner uses U
 	let x as U
 
-	function value() returns U
-		return x
+	function value() returns U where U implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x U) returns Self
-		return Self{x: x}
+	static function create(x U) returns Self where U implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 end 'Inner'
 
@@ -4530,11 +4540,11 @@ type Box uses T
 	let inner as TInner
 	let tag as Integer
 
-	function value() returns T
+	function value() returns T where T implements Copyable
 		return inner.value()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
+	static function create(x T, tag Integer) returns Self where T implements Copyable
 		return Self{inner: TInner.create(x), tag: tag}
 	end 'create'
 end 'Box'
@@ -4544,11 +4554,11 @@ type Bag uses Element
 	typealias BoxArray = Array with EBox
 	var items as BoxArray
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function first() returns Element throws ArrayError
+	function first() returns Element throws ArrayError where Element implements Copyable
 		let slot = try self.items.first() otherwise 'e'
 			throw ArrayError.indexOutOfBounds
 		end 'e'
@@ -4562,12 +4572,12 @@ end 'Bag'
 
 typealias SmallBag = Bag with Small
 
-function fill(b SmallBag)
+function fill(mutates b SmallBag)
 	b.add(41, tag: 7)
 end 'fill'
 
 function main() returns ExitCode
-	let b = SmallBag.create()
+	var b = SmallBag.create()
 	fill(b)
 	let got = try b.first() otherwise 'e'
 		return 9
@@ -4600,16 +4610,16 @@ type Bag uses Element
 	typealias Items = Array with Element
 	var items as Items
 
-	function fill(x Element, times Idx)
+	function fill(mutates self, x Element, times Idx) where Element implements Copyable
 		var n = 0 as Idx
 		while n < times 'innerFill'
-			items.push(x)
+			items.push(x.clone())
 			n = n + 1
 		end 'innerFill'
 	end 'fill'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try self.items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try self.items.get(i).clone()
 	end 'at'
 
 	static function create() returns Self
@@ -4619,15 +4629,15 @@ end 'Bag'
 
 typealias StrBag = Bag with String
 
-function load(b StrBag)
-	let sb = StringBuilder.create()
-	sb.append("a repeated borrowed string long enough to force a heap allocation")
-	let s = sb.build()
+function load(mutates b StrBag)
+	var sb = ""
+	sb = "{sb}a repeated borrowed string long enough to force a heap allocation"
+	let s = sb
 	b.fill(s, times: 100)
 end 'load'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	load(b)
 	let middle = try b.at(50) otherwise return 1
 	print("{middle}\n")
@@ -4658,12 +4668,12 @@ type Box uses T
 	let x as T
 	let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4672,11 +4682,11 @@ type Bag uses Element
 	typealias BoxArray = Array with EBox
 	var items as BoxArray
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		items.push(EBox.create(x, tag: tag))
 	end 'add'
 
-	function first() returns Element throws ArrayError
+	function first() returns Element throws ArrayError where Element implements Copyable
 		let slot = try self.items.first() otherwise 'e'
 			throw ArrayError.indexOutOfBounds
 		end 'e'
@@ -4690,17 +4700,17 @@ end 'Bag'
 
 typealias IntBag = Bag with Integer
 
-function fill(b IntBag)
+function fill(mutates b IntBag)
 	b.add(42, tag: 7)
 end 'fill'
 
 function main() returns ExitCode
-	let b = IntBag.create()
+	var b = IntBag.create()
 	fill(b)
 	let got = try b.first() otherwise 'e'
 		return 9
 	end 'e'
-	return got as ExitCode
+	return try got as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4721,12 +4731,12 @@ type Box uses T
 	export let x as T
 	export let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4735,11 +4745,11 @@ type Bag uses Element
 	typealias Store = List with EBox
 	var items as Store
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		items.append(EBox.create(x, tag: tag))
 	end 'add'
 
-	function first() returns Element
+	function first() returns Element where Element implements Copyable
 		let slot = try items.first() otherwise panic("empty")
 		return slot.value()
 	end 'first'
@@ -4751,15 +4761,15 @@ end 'Bag'
 
 typealias StrBag = Bag with String
 
-function fill(b StrBag)
-	let sb = StringBuilder.create()
-	sb.append("hello ")
-	sb.append("heap world")
-	b.add(sb.build(), tag: 7)
+function fill(mutates b StrBag)
+	var sb = ""
+	sb = "{sb}hello "
+	sb = "{sb}heap world"
+	b.add(sb, tag: 7)
 end 'fill'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	fill(b)
 	print("{b.first()}\n")
 	return 0
@@ -4781,18 +4791,19 @@ program is whole.
 <!-- test: a-trivial-instantiation-of-the-list-shape-still-runs -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
 
 type Box uses T
 	export let x as T
 	export let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4801,11 +4812,11 @@ type Bag uses Element
 	typealias Store = List with EBox
 	var items as Store
 
-	function add(x Element, tag Integer)
+	function add(mutates self, x Element, tag Integer) where Element implements Copyable
 		items.append(EBox.create(x, tag: tag))
 	end 'add'
 
-	function first() returns Element
+	function first() returns Element where Element implements Copyable
 		let slot = try items.first() otherwise panic("empty")
 		return slot.value()
 	end 'first'
@@ -4818,7 +4829,7 @@ end 'Bag'
 typealias SmallBag = Bag with Small
 
 function main() returns ExitCode
-	let b = SmallBag.create()
+	var b = SmallBag.create()
 	b.add(41, tag: 7)
 	return b.first()
 end 'main'
@@ -4851,12 +4862,12 @@ type Box uses T
 	export let x as T
 	export let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4864,11 +4875,11 @@ type Bag uses Element
 	typealias EBox = Box with Element
 	let one as EBox
 
-	function first() returns Element
+	function first() returns Element where Element implements Copyable
 		return one.value()
 	end 'first'
 
-	static function create(x Element, tag Integer) returns Self
+	static function create(x Element, tag Integer) returns Self where Element implements Copyable
 		return Self{one: EBox.create(x, tag: tag)}
 	end 'create'
 end 'Bag'
@@ -4876,10 +4887,10 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function fill() returns StrBag
-	let sb = StringBuilder.create()
-	sb.append("hello ")
-	sb.append("heap world")
-	let s = sb.build()
+	var sb = ""
+	sb = "{sb}hello "
+	sb = "{sb}heap world"
+	let s = sb
 	return StrBag.create(s, tag: 7)
 end 'fill'
 
@@ -4906,18 +4917,19 @@ afterwards, and the program exits 0. A refusal that fired here would be refusing
 <!-- test: a-record-built-from-a-borrow-may-die-in-the-frame -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Idx = int(0 to u64.max) implements ElementIndex
 
 type Box uses T
 	export let x as T
 	export let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4926,11 +4938,11 @@ type Bag uses Element
 	typealias Items = Array with Element
 	var items as Items
 
-	function add(x Element)
-		items.push(x)
+	function add(mutates self, x Element) where Element implements Copyable
+		items.push(x.clone())
 	end 'add'
 
-	function tagOfFirst() returns Integer
+	function tagOfFirst() returns Integer where Element implements Copyable
 		let w = EBox.create(try items.get(0 as Idx) otherwise panic("oob"), tag: 7)
 		return w.tag
 	end 'tagOfFirst'
@@ -4943,11 +4955,11 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
-	let sb = StringBuilder.create()
-	sb.append("a heap payload the record only borrows")
-	b.add(sb.build())
-	return b.tagOfFirst() as ExitCode
+	var b = StrBag.create()
+	var sb = ""
+	sb = "{sb}a heap payload the record only borrows"
+	b.add(sb)
+	return try b.tagOfFirst() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4976,11 +4988,11 @@ type Box uses T
 	export let tag as Integer
 
 	function value() returns String
-		return x
+		return x.clone()
 	end 'value'
 
 	static function create(x String, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -4989,7 +5001,7 @@ type Bag uses Element
 	typealias Store = Array with EBox
 	var items as Store
 
-	function add(x String, tag Integer)
+	function add(mutates self, x String, tag Integer)
 		items.push(EBox.create(x, tag: tag))
 	end 'add'
 
@@ -5005,15 +5017,15 @@ end 'Bag'
 
 typealias StrBag = Bag with String
 
-function fill(b StrBag)
-	let sb = StringBuilder.create()
-	sb.append("hello ")
-	sb.append("heap world")
-	b.add(sb.build(), tag: 7)
+function fill(mutates b StrBag)
+	var sb = ""
+	sb = "{sb}hello "
+	sb = "{sb}heap world"
+	b.add(sb, tag: 7)
 end 'fill'
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	fill(b)
 	let got = try b.first() otherwise return 9
 	print("{got}\n")
@@ -5053,12 +5065,12 @@ type Box uses T
 	let x as T
 	let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -5066,7 +5078,7 @@ type Bag uses Element
 	export typealias EBox = Box with Element
 	var seed as Integer
 
-	function wrap(x Element) returns EBox
+	function wrap(x Element) returns EBox where Element implements Copyable
 		return EBox.create(x, tag: seed)
 	end 'wrap'
 
@@ -5076,13 +5088,14 @@ type Bag uses Element
 end 'Bag'
 
 typealias StrBag = Bag with String
+
 typealias StrBox = Box with String
 
 function makeOne(b StrBag) returns StrBox
-	let sb = StringBuilder.create()
-	sb.append("a heap payload ")
-	sb.append("long enough to allocate")
-	let s = sb.build()
+	var sb = ""
+	sb = "{sb}a heap payload "
+	sb = "{sb}long enough to allocate"
+	let s = sb
 	return b.wrap(s)
 end 'makeOne'
 
@@ -5114,18 +5127,19 @@ symbol `__destruct_Box_String`, stamped directly as the element destructor.
 <!-- test: a-hundred-returned-records-balance -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Count = int(0 to u32.max)
 
 type Box uses T
 	let x as T
 	let tag as Integer
 
-	function value() returns T
-		return x
+	function value() returns T where T implements Copyable
+		return x.clone()
 	end 'value'
 
-	static function create(x T, tag Integer) returns Self
-		return Self{x: x, tag: tag}
+	static function create(x T, tag Integer) returns Self where T implements Copyable
+		return Self{x: x.clone(), tag: tag}
 	end 'create'
 end 'Box'
 
@@ -5133,7 +5147,7 @@ type Bag uses Element
 	export typealias EBox = Box with Element
 	var seed as Integer
 
-	function wrap(x Element) returns EBox
+	function wrap(x Element) returns EBox where Element implements Copyable
 		return EBox.create(x, tag: seed)
 	end 'wrap'
 
@@ -5143,18 +5157,20 @@ type Bag uses Element
 end 'Bag'
 
 typealias StrBag = Bag with String
+
 typealias StrBox = Box with String
+
 typealias BoxArray = Array with StrBox
 
 function main() returns ExitCode
 	let b = StrBag.create()
-	let kept = BoxArray.create(0)
+	var kept = BoxArray.create(0)
 	var i = 0 as Count
 	while i < 100 'fill'
-		let sb = StringBuilder.create()
-		sb.append("payload number ")
-		sb.append("{i} long enough to be a heap record")
-		kept.push(b.wrap(sb.build()))
+		var sb = ""
+		sb = "{sb}payload number "
+		sb = "{sb}{i} long enough to be a heap record"
+		kept.push(b.wrap(sb))
 		i = i + 1
 	end 'fill'
 	print("{kept.count()}\n")
@@ -5184,8 +5200,8 @@ type Inner2 uses P, Q
 	let p as P
 	let q as Q
 
-	static function create(p P, q Q) returns Self
-		return Self{p: p, q: q}
+	static function create(p P, q Q) returns Self where P implements Copyable, Q implements Copyable
+		return Self{p: p.clone(), q: q.clone()}
 	end 'create'
 end 'Inner2'
 
@@ -5194,7 +5210,7 @@ type Mid uses Y, Z
 	let i as In
 	export let tag as Integer
 
-	static function create(y Y, z Z) returns Self
+	static function create(y Y, z Z) returns Self where Y implements Copyable, Z implements Copyable
 		return Self{i: In.create(y, q: z), tag: 2}
 	end 'create'
 end 'Mid'
@@ -5203,9 +5219,9 @@ type Outer uses T, U
 	typealias M = Mid with (T, U)
 	var n as Integer
 
-	function build(t T, u U) returns Integer
+	function build(t T, u U) returns Integer where T implements Copyable, U implements Copyable
 		let m = M.create(t, z: u)
-		return n + m.tag
+		return try n + m.tag otherwise panic("out of range")
 	end 'build'
 
 	static function create() returns Self
@@ -5216,10 +5232,10 @@ end 'Outer'
 typealias O = Outer with (String, String)
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -5260,8 +5276,8 @@ type Inner2 uses P, Q
 	let p as P
 	let q as Q
 
-	static function create(p P, q Q) returns Self
-		return Self{p: p, q: q}
+	static function create(p P, q Q) returns Self where P implements Copyable, Q implements Copyable
+		return Self{p: p.clone(), q: q.clone()}
 	end 'create'
 end 'Inner2'
 
@@ -5270,7 +5286,7 @@ type Mid uses Y, Z
 	let i as In
 	export let tag as Integer
 
-	static function create(y Y, z Z) returns Self
+	static function create(y Y, z Z) returns Self where Y implements Copyable, Z implements Copyable
 		return Self{i: In.create(y, q: z), tag: 2}
 	end 'create'
 end 'Mid'
@@ -5279,9 +5295,9 @@ type Outer uses T, U
 	typealias M = Mid with (T, U)
 	var n as Integer
 
-	function build(t T, u U) returns Integer
+	function build(t T, u U) returns Integer where T implements Copyable, U implements Copyable
 		let m = M.create(t, z: u)
-		return n + m.tag
+		return try n + m.tag otherwise panic("out of range")
 	end 'build'
 
 	static function create() returns Self
@@ -5290,13 +5306,14 @@ type Outer uses T, U
 end 'Outer'
 
 typealias O = Outer with (String, String)
+
 typealias MS = Mid with (String, String)
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -5328,8 +5345,8 @@ type Inner2 uses P, Q
 	let p as P
 	let q as Q
 
-	static function create(p P, q Q) returns Self
-		return Self{p: p, q: q}
+	static function create(p P, q Q) returns Self where P implements Copyable, Q implements Copyable
+		return Self{p: p.clone(), q: q.clone()}
 	end 'create'
 end 'Inner2'
 
@@ -5338,9 +5355,9 @@ type Mid uses Y, Z
 	let i as In
 	export let tag as Integer
 
-	static function create(y Y, z Z) returns Self
+	static function create(y Y, z Z) returns Self where Y implements Copyable, Z implements Copyable
 		let inner = In.create(y, q: z)
-		let bump = function(n Integer) gives n + 1
+		let bump = function(n Integer) gives try n + 1 otherwise panic("out of range")
 		return Self{i: inner, tag: bump(1)}
 	end 'create'
 end 'Mid'
@@ -5349,9 +5366,9 @@ type Outer uses T, U
 	typealias M = Mid with (T, U)
 	var n as Integer
 
-	function build(t T, u U) returns Integer
+	function build(t T, u U) returns Integer where T implements Copyable, U implements Copyable
 		let m = M.create(t, z: u)
-		return n + m.tag
+		return try n + m.tag otherwise panic("out of range")
 	end 'build'
 
 	static function create() returns Self
@@ -5360,13 +5377,14 @@ type Outer uses T, U
 end 'Outer'
 
 typealias O = Outer with (String, String)
+
 typealias MS = Mid with (String, String)
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -5397,26 +5415,31 @@ typealias Int = int(0 to 1000)
 
 type Cell uses T
 	export var value as T
-	static function create(value T) returns Self
-		return Self{value: value}
+
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 end 'Cell'
 
 type Holder uses T
 	var cell as Cell
-	static function create(value T) returns Self
+
+	static function create(value T) returns Self where T implements Copyable
 		return Self{cell: Cell.create(value)}
 	end 'create'
-	function replace(next Cell)
-		self.cell = next
+
+	function replace(mutates self, next Cell) where T implements Copyable
+		self.cell = next.clone()
 	end 'replace'
 end 'Holder'
 
 type Outer uses T
 	var holder as Holder
-	static function create(value T) returns Self
+
+	static function create(value T) returns Self where T implements Copyable
 		return Self{holder: Holder.create(value)}
 	end 'create'
+
 	function tag() returns Int
 		return 3
 	end 'tag'
@@ -5451,26 +5474,31 @@ typealias Int = int(0 to 1000)
 
 type Cell uses T
 	export var value as T
-	static function create(value T) returns Self
-		return Self{value: value}
+
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 end 'Cell'
 
 type Holder uses T
 	var cell as Cell
-	static function create(value T) returns Self
+
+	static function create(value T) returns Self where T implements Copyable
 		return Self{cell: Cell.create(value)}
 	end 'create'
-	function replace(next Cell)
-		self.cell = next
+
+	function replace(mutates self, next Cell) where T implements Copyable
+		self.cell = next.clone()
 	end 'replace'
 end 'Holder'
 
 type Outer uses T
 	var holder as Holder
-	static function create(value T) returns Self
+
+	static function create(value T) returns Self where T implements Copyable
 		return Self{holder: Holder.create(value)}
 	end 'create'
+
 	function tag() returns Int
 		return 3
 	end 'tag'
@@ -5488,8 +5516,8 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export let x as T
 
-	static function create(x T) returns Self
-		return Self{x: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 end 'Box'
 
@@ -5498,7 +5526,7 @@ type Bag uses E
 	typealias EPair = (EBox, Integer)
 	export let pair as EPair
 
-	static function create(x E) returns Self
+	static function create(x E) returns Self where E implements Copyable
 		return Self{pair: (EBox.create(x), 1)}
 	end 'create'
 end 'Bag'
@@ -5507,32 +5535,32 @@ type Outer uses T
 	typealias TBag = Bag with T
 	var bag as TBag
 
-	static function create(x T) returns Self
+	static function create(x T) returns Self where T implements Copyable
 		return Self{bag: TBag.create(x)}
 	end 'create'
 
-	function reset(x T)
+	function reset(mutates self, x T) where T implements Copyable
 		self.bag = TBag.create(x)
 	end 'reset'
 
-	function first() returns T
-		return self.bag.pair.0.x
+	function first() returns T where T implements Copyable
+		return self.bag.pair.0.x.clone()
 	end 'first'
 end 'Outer'
 
 typealias StrOuter = Outer with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
 	let s1 = heapString("first payload ", b: "long enough to allocate")
 	let s2 = heapString("second payload ", b: "long enough to allocate")
-	let o = StrOuter.create(s1)
+	var o = StrOuter.create(s1)
 	o.reset(s2)
 	print("{o.first()}\n")
 	return 0
@@ -5553,8 +5581,8 @@ typealias Integer = int(i64.min to i64.max)
 type Bag uses E
 	export let pair as (E, Integer)
 
-	static function create(x E) returns Self
-		return Self{pair: (x, 1)}
+	static function create(x E) returns Self where E implements Copyable
+		return Self{pair: (x.clone(), 1)}
 	end 'create'
 end 'Bag'
 
@@ -5562,32 +5590,32 @@ type Outer uses T
 	typealias TBag = Bag with T
 	var bag as TBag
 
-	static function create(x T) returns Self
+	static function create(x T) returns Self where T implements Copyable
 		return Self{bag: TBag.create(x)}
 	end 'create'
 
-	function reset(x T)
+	function reset(mutates self, x T) where T implements Copyable
 		self.bag = TBag.create(x)
 	end 'reset'
 
-	function first() returns T
-		return self.bag.pair.0
+	function first() returns T where T implements Copyable
+		return self.bag.pair.0.clone()
 	end 'first'
 end 'Outer'
 
 typealias StrOuter = Outer with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
 	let s1 = heapString("first payload ", b: "long enough to allocate")
 	let s2 = heapString("second payload ", b: "long enough to allocate")
-	let o = StrOuter.create(s1)
+	var o = StrOuter.create(s1)
 	o.reset(s2)
 	print("{o.first()}\n")
 	return 0
@@ -5608,8 +5636,8 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export let x as T
 
-	static function create(x T) returns Self
-		return Self{x: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 end 'Box'
 
@@ -5618,33 +5646,34 @@ type Bag uses E
 	typealias EPair = (EBox, Integer)
 	export var pair as EPair
 
-	static function create(x E) returns Self
+	static function create(x E) returns Self where E implements Copyable
 		return Self{pair: (EBox.create(x), 1)}
 	end 'create'
 
-	function swap(p EPair)
-		self.pair = p
+	function swap(mutates self, p EPair) where E implements Copyable
+		self.pair = p.clone()
 	end 'swap'
 
-	function first() returns E
-		return self.pair.0.x
+	function first() returns E where E implements Copyable
+		return self.pair.0.x.clone()
 	end 'first'
 end 'Bag'
 
 typealias StrBag = Bag with String
+
 typealias StrBox = Box with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
 	let s1 = heapString("first payload ", b: "long enough to allocate")
 	let s2 = heapString("second payload ", b: "long enough to allocate")
-	let b = StrBag.create(s1)
+	var b = StrBag.create(s1)
 	b.swap((StrBox.create(s2), 2))
 	print("{b.first()} {b.pair.1}\n")
 	return 0
@@ -5683,17 +5712,17 @@ type Holder uses K, V
 	let k as K
 	let v as V
 
-	static function create(k K, v V) returns Self
-		return Self{k: k, v: v}
+	static function create(k K, v V) returns Self where K implements Copyable, V implements Copyable
+		return Self{k: k.clone(), v: v.clone()}
 	end 'create'
 
-	function pair() returns Pair
-		return (k, v)
+	function pair() returns Pair where K implements Copyable, V implements Copyable
+		return (k.clone(), v.clone())
 	end 'pair'
 
 	// The drop under test: this body is shared, so the tuple it takes back is typed
 	// at the parameters and the reference its first slot holds is a descriptor read.
-	function second() returns V
+	function second() returns V where K implements Copyable, V implements Copyable
 		let p = pair()
 		return p.1
 	end 'second'
@@ -5702,10 +5731,10 @@ end 'Holder'
 typealias StrHolder = Holder with String, Small
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -5737,28 +5766,29 @@ type Holder uses K, V
 	let k as K
 	let v as V
 
-	static function create(k K, v V) returns Self
-		return Self{k: k, v: v}
+	static function create(k K, v V) returns Self where K implements Copyable, V implements Copyable
+		return Self{k: k.clone(), v: v.clone()}
 	end 'create'
 
-	function pair() returns Pair
-		return (k, v)
+	function pair() returns Pair where K implements Copyable, V implements Copyable
+		return (k.clone(), v.clone())
 	end 'pair'
 
-	function second() returns V
+	function second() returns V where K implements Copyable, V implements Copyable
 		let p = pair()
 		return p.1
 	end 'second'
 end 'Holder'
 
 typealias StrHolder = Holder with String, Small
+
 typealias SmallHolder = Holder with Small, Small
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -5791,22 +5821,22 @@ type Holder uses K, V
 	let k as K
 	let v as V
 
-	static function create(k K, v V) returns Self
-		return Self{k: k, v: v}
+	static function create(k K, v V) returns Self where K implements Copyable, V implements Copyable
+		return Self{k: k.clone(), v: v.clone()}
 	end 'create'
 
-	function pair() returns Pair
-		return (k, v)
+	function pair() returns Pair where K implements Copyable, V implements Copyable
+		return (k.clone(), v.clone())
 	end 'pair'
 end 'Holder'
 
 typealias StrHolder = Holder with String, Small
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -5837,19 +5867,20 @@ its `ElementArray{}` is composed over `Map`'s parameters, and forwards it into t
 <!-- test: mapping-a-map-releases-the-entry-tuples-it-built -->
 ```maxon
 typealias EnvMap = Map with String, String
+
 typealias Cnt = int(0 to 1000)
 
 function envSize(e EnvMap) returns Cnt
-	return e.count()
+	return try e.count() as Cnt otherwise panic("out of range")
 end 'envSize'
 
 function main() returns ExitCode
 	let m = ["a": 1, "b": 2, "c": 3]
-	let mapped = m.map(function(p) gives p)
-	let e = EnvMap.create()
+	let mapped = m.map(function(p) gives p.clone())
+	var e = EnvMap.create()
 	try e.insert("k", value: "v") otherwise return 9
 	print("mapped {mapped.count()}\n")
-	return ((mapped.count() as Cnt) + envSize(e)) as ExitCode
+	return try ((mapped.count() as Cnt) + envSize(e)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -5860,6 +5891,7 @@ mapped 3
 ```
 
 <!-- test: a-closure-in-a-generic-method-handing-back-its-parameter-reserves-the-descriptor -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 type Cell uses T
 	export var v as T
@@ -5879,11 +5911,9 @@ typealias StrCell = Cell with String
 
 function main() returns ExitCode
 	var seed = 0 as Count
-
 	while seed < 3 'grow'
 		seed = seed + 1
 	end 'grow'
-
 	let c = StrCell.make("kept through a closure number {seed} long enough to live on the heap")
 	return c.touch()
 end 'main'
@@ -5899,11 +5929,11 @@ type DPair uses T
 	export var a as T
 	export var b as T
 
-	static function create(a T, b T) returns Self
-		return Self{a: a, b: b}
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
-	static function twice(v T) returns Self
+	static function twice(v T) returns Self where T implements Copyable
 		return create(v, b: v)
 	end 'twice'
 end 'DPair'
@@ -5933,7 +5963,7 @@ type Entry
 	export var n as Small
 
 	static function create(name String, n Small) returns Self
-		return Self{name: name, n: n}
+		return Self{name: name.clone(), n: n}
 	end 'create'
 end 'Entry'
 
@@ -5941,11 +5971,11 @@ type DPair uses T
 	export var a as T
 	export var b as T
 
-	static function create(a T, b T) returns Self
-		return Self{a: a, b: b}
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
-	static function twice(v T) returns Self
+	static function twice(v T) returns Self where T implements Copyable
 		return create(v, b: v)
 	end 'twice'
 end 'DPair'
@@ -5972,11 +6002,11 @@ type DPair uses T
 	export var a as T
 	export var b as T
 
-	static function create(a T, b T) returns Self
-		return Self{a: a, b: b}
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
-	static function viaClosure(v T) returns Self
+	static function viaClosure(v T) returns Self where T implements Copyable
 		let build = function(x T) gives create(x, b: x)
 		return build(v)
 	end 'viaClosure'
@@ -6004,15 +6034,14 @@ typealias Count = int(0 to u64.max)
 
 type Registry uses Value
 	typealias ValueMap = Map with (String, Value)
-
 	var entries as ValueMap
 
 	static function create() returns Self
 		return Self{entries: ValueMap.create()}
 	end 'create'
 
-	function put(key String, item Value)
-		self.entries.upsert(key, value: item)
+	function put(mutates self, key String, item Value) where Value implements Copyable
+		self.entries.upsert(key.clone(), value: item.clone())
 	end 'put'
 
 	function count() returns Count
@@ -6023,15 +6052,13 @@ end 'Registry'
 typealias StringRegistry = Registry with String
 
 function main() returns ExitCode
-	let registry = StringRegistry.create()
+	var registry = StringRegistry.create()
 	registry.put("a", item: "hello {1 + 1}")
 	registry.put("b", item: "world {2 + 2}")
 	registry.put("a", item: "again {3 + 3}")
-
 	if registry.count() == 2 'check'
 		return 0
 	end 'check'
-
 	return 1
 end 'main'
 ```
@@ -6045,8 +6072,8 @@ A field typed as an instance over the type parameter (`Cell`), written through `
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 end 'Cell'
 
@@ -6054,8 +6081,8 @@ type Slot uses T
 	export typealias C = Cell with T
 	export var c as C
 
-	static function create(c C) returns Self
-		return Self{c: c}
+	static function create(c C) returns Self where T implements Copyable
+		return Self{c: c.clone()}
 	end 'create'
 end 'Slot'
 
@@ -6064,20 +6091,21 @@ type Wrapper uses T
 	export typealias WrapperCell = Cell with T
 	var inner as Inner
 
-	static function create(c WrapperCell) returns Self
+	static function create(c WrapperCell) returns Self where T implements Copyable
 		return Self{inner: Inner.create(c)}
 	end 'create'
 
-	function put(next WrapperCell)
-		self.inner.c = next
+	function put(mutates self, next WrapperCell) where T implements Copyable
+		self.inner.c = next.clone()
 	end 'put'
 end 'Wrapper'
 
 typealias StrCell = Cell with String
+
 typealias StrWrapper = Wrapper with String
 
 function main() returns ExitCode
-	let w = StrWrapper.create(StrCell.make("first string long enough to force a heap allocation"))
+	var w = StrWrapper.create(StrCell.make("first string long enough to force a heap allocation"))
 	w.put(StrCell.make("second string, longer still, and also heap allocated"))
 	return 0
 end 'main'
@@ -6092,26 +6120,26 @@ The same assignment spelled by the bare field name: it reserves the layout descr
 type Cell uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	function takeFrom(item T)
-		v = item
+	function takeFrom(mutates self, item T) where T implements Copyable
+		v = item.clone()
 	end 'takeFrom'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
+	var a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
 	let s = heapString("second payload ", b: "long enough to allocate")
 	a.takeFrom(s)
 	print("{a.v} {s}\n")
@@ -6131,26 +6159,26 @@ The same assignment spelled by the bare field name: the reassignment reserves th
 type Cell uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	function takeFrom(other Self)
-		v = other.v
+	function takeFrom(mutates self, other Self) where T implements Copyable
+		v = other.v.clone()
 	end 'takeFrom'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
+	var a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
 	let b = StrCell.create(heapString("second payload ", b: "long enough to allocate"))
 	a.takeFrom(b)
 	print("{a.v}\n")
@@ -6170,8 +6198,8 @@ A type-parameter field of an instance held over the enclosing type's own paramet
 type Slot uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Slot'
 
@@ -6179,30 +6207,30 @@ type Wrapper uses T
 	export typealias Inner = Slot with T
 	var inner as Inner
 
-	static function create(v T) returns Self
+	static function create(v T) returns Self where T implements Copyable
 		return Self{inner: Inner.create(v)}
 	end 'create'
 
-	function put(item T)
-		self.inner.v = item
+	function put(mutates self, item T) where T implements Copyable
+		self.inner.v = item.clone()
 	end 'put'
 
-	function show() returns T
-		return self.inner.v
+	function show() returns T where T implements Copyable
+		return self.inner.v.clone()
 	end 'show'
 end 'Wrapper'
 
 typealias StrWrapper = Wrapper with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let w = StrWrapper.create(heapString("first payload ", b: "long enough to allocate"))
+	var w = StrWrapper.create(heapString("first payload ", b: "long enough to allocate"))
 	let s = heapString("second payload ", b: "long enough to allocate")
 	w.put(s)
 	print("{w.show()} {s}\n")
@@ -6222,27 +6250,27 @@ A type-parameter field written through a `Self`-typed parameter drops the displa
 type Cell uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	function overwrite(other Self, item T)
-		other.v = item
+	function overwrite(mutates other Self, item T) where T implements Copyable
+		other.v = item.clone()
 	end 'overwrite'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
 	let a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
-	let b = StrCell.create(heapString("second payload ", b: "long enough to allocate"))
+	var b = StrCell.create(heapString("second payload ", b: "long enough to allocate"))
 	let s = heapString("third payload ", b: "long enough to allocate")
 	a.overwrite(b, item: s)
 	print("{b.v} {s}\n")
@@ -6262,8 +6290,8 @@ The same write through the nested field of a `Self`-typed parameter.
 type Slot uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Slot'
 
@@ -6271,31 +6299,31 @@ type Wrapper uses T
 	export typealias Inner = Slot with T
 	var inner as Inner
 
-	static function create(v T) returns Self
+	static function create(v T) returns Self where T implements Copyable
 		return Self{inner: Inner.create(v)}
 	end 'create'
 
-	function putInto(other Self, item T)
-		other.inner.v = item
+	function putInto(mutates other Self, item T) where T implements Copyable
+		other.inner.v = item.clone()
 	end 'putInto'
 
-	function show() returns T
-		return self.inner.v
+	function show() returns T where T implements Copyable
+		return self.inner.v.clone()
 	end 'show'
 end 'Wrapper'
 
 typealias StrWrapper = Wrapper with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
 	let w = StrWrapper.create(heapString("first payload ", b: "long enough to allocate"))
-	let o = StrWrapper.create(heapString("second payload ", b: "long enough to allocate"))
+	var o = StrWrapper.create(heapString("second payload ", b: "long enough to allocate"))
 	let s = heapString("third payload ", b: "long enough to allocate")
 	w.putInto(o, item: s)
 	print("{o.show()} {s}\n")
@@ -6317,8 +6345,8 @@ typealias Small = int(0 to 255)
 type Slot uses V
 	export var v as V
 
-	static function create(first V) returns Self
-		return Self{v: first}
+	static function create(first V) returns Self where V implements Copyable
+		return Self{v: first.clone()}
 	end 'create'
 end 'Slot'
 
@@ -6327,35 +6355,35 @@ type Wrapper uses T, U
 	var tag as T
 	var inner as Inner
 
-	static function create(t T, u U) returns Self
-		return Self{tag: t, inner: Inner.create(u)}
+	static function create(t T, u U) returns Self where T implements Copyable, U implements Copyable
+		return Self{tag: t.clone(), inner: Inner.create(u)}
 	end 'create'
 
-	function peekValue() returns U
-		return self.inner.v
+	function peekValue() returns U where U implements Copyable
+		return self.inner.v.clone()
 	end 'peekValue'
 
-	function put(item U)
-		self.inner.v = item
+	function put(mutates self, item U) where U implements Copyable
+		self.inner.v = item.clone()
 	end 'put'
 
-	function putInto(other Self, item U)
-		other.inner.v = item
+	function putInto(mutates other Self, item U) where U implements Copyable
+		other.inner.v = item.clone()
 	end 'putInto'
 end 'Wrapper'
 
 typealias SmallStrWrapper = Wrapper with (Small, String)
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let w = SmallStrWrapper.create(3, u: heapString("first payload ", b: "long enough to allocate"))
-	let o = SmallStrWrapper.create(4, u: heapString("other payload ", b: "long enough to allocate"))
+	var w = SmallStrWrapper.create(3, u: heapString("first payload ", b: "long enough to allocate"))
+	var o = SmallStrWrapper.create(4, u: heapString("other payload ", b: "long enough to allocate"))
 	let s = heapString("second payload ", b: "long enough to allocate")
 	let t = heapString("third payload ", b: "long enough to allocate")
 	w.put(s)
@@ -6377,8 +6405,8 @@ The same write through a field of a field, both holding an instance over the enc
 type Slot uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Slot'
 
@@ -6386,7 +6414,7 @@ type Middle uses T
 	export typealias Inner = Slot with T
 	export var b as Inner
 
-	static function create(v T) returns Self
+	static function create(v T) returns Self where T implements Copyable
 		return Self{b: Inner.create(v)}
 	end 'create'
 end 'Middle'
@@ -6395,30 +6423,30 @@ type Outer uses T
 	export typealias Mid = Middle with T
 	var a as Mid
 
-	static function create(v T) returns Self
+	static function create(v T) returns Self where T implements Copyable
 		return Self{a: Mid.create(v)}
 	end 'create'
 
-	function put(item T)
-		self.a.b.v = item
+	function put(mutates self, item T) where T implements Copyable
+		self.a.b.v = item.clone()
 	end 'put'
 
-	function show() returns T
-		return self.a.b.v
+	function show() returns T where T implements Copyable
+		return self.a.b.v.clone()
 	end 'show'
 end 'Outer'
 
 typealias StrOuter = Outer with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let o = StrOuter.create(heapString("first payload ", b: "long enough to allocate"))
+	var o = StrOuter.create(heapString("first payload ", b: "long enough to allocate"))
 	let s = heapString("second payload ", b: "long enough to allocate")
 	o.put(s)
 	print("{o.show()} {s}\n")
@@ -6438,16 +6466,16 @@ The same write inside a `static function`, which releases the displaced cell thr
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 end 'Cell'
 
 type Slot uses T
 	export var cell as Cell
 
-	static function create(cell Cell) returns Self
-		return Self{cell: cell}
+	static function create(cell Cell) returns Self where T implements Copyable
+		return Self{cell: cell.clone()}
 	end 'create'
 end 'Slot'
 
@@ -6455,20 +6483,21 @@ type Wrapper uses T
 	export typealias Inner = Slot with T
 	export var inner as Inner
 
-	static function create(cell Cell) returns Self
+	static function create(cell Cell) returns Self where T implements Copyable
 		return Self{inner: Inner.create(cell)}
 	end 'create'
 
-	static function put(target Self, next Cell)
-		target.inner.cell = next
+	static function put(mutates target Self, next Cell) where T implements Copyable
+		target.inner.cell = next.clone()
 	end 'put'
 end 'Wrapper'
 
 typealias StrCell = Cell with String
+
 typealias StrWrapper = Wrapper with String
 
 function main() returns ExitCode
-	let w = StrWrapper.create(StrCell.make("first string long enough to force a heap allocation"))
+	var w = StrWrapper.create(StrCell.make("first string long enough to force a heap allocation"))
 	StrWrapper.put(w, next: StrCell.make("second string, longer still, and also heap allocated"))
 	return 0
 end 'main'
@@ -6483,26 +6512,26 @@ The same assignment through a `Self`-typed parameter of a `static function`, whi
 type Cell uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function overwrite(target Self, item T)
-		target.v = item
+	static function overwrite(mutates target Self, item T) where T implements Copyable
+		target.v = item.clone()
 	end 'overwrite'
 end 'Cell'
 
 typealias StrCell = Cell with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
+	var a = StrCell.create(heapString("first payload ", b: "long enough to allocate"))
 	let s = heapString("second payload ", b: "long enough to allocate")
 	StrCell.overwrite(a, item: s)
 	print("{a.v} {s}\n")
@@ -6523,13 +6552,13 @@ type Inner uses T
 	export typealias Items = Array with T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
-	function stash() returns Count
-		let items = Items.create(0)
-		items.push(self.v)
+	function stash() returns Count where T implements Copyable
+		var items = Items.create(0)
+		items.push(self.v.clone())
 		return items.count()
 	end 'stash'
 end 'Inner'
@@ -6538,15 +6567,15 @@ type Outer uses T
 	typealias Held = Inner with T
 	var held as Held
 
-	static function create(x T) returns Self
+	static function create(x T) returns Self where T implements Copyable
 		return Self{held: Held.create(x)}
 	end 'create'
 
-	function make() returns Held
-		return held
+	function make() returns Held where T implements Copyable
+		return held.clone()
 	end 'make'
 
-	function probe() returns Count
+	function probe() returns Count where T implements Copyable
 		return self.make().stash()
 	end 'probe'
 end 'Outer'
@@ -6554,10 +6583,10 @@ end 'Outer'
 typealias StrOuter = Outer with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -6584,23 +6613,24 @@ type Pile uses T
 		return Self{n: 0}
 	end 'create'
 
-	static function stash(items Items, item T)
-		items.push(item)
+	static function stash(mutates items Items, item T) where T implements Copyable
+		items.push(item.clone())
 	end 'stash'
 end 'Pile'
 
 typealias StrPile = Pile with String
+
 typealias StrItems = Array with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
-	let items = StrItems.create(0)
+	var items = StrItems.create(0)
 	let s = heapString("pushed payload ", b: "long enough to allocate")
 	StrPile.stash(items, item: s)
 	StrPile.stash(items, item: s)
@@ -6623,14 +6653,14 @@ type Pile uses T
 	export typealias Items = Array with T
 	export var top as T
 
-	static function create(top T) returns Self
-		return Self{top: top}
+	static function create(top T) returns Self where T implements Copyable
+		return Self{top: top.clone()}
 	end 'create'
 
-	static function tally(owner Self) returns Count
-		let items = Items.create(0)
-		items.push(owner.top)
-		items.push(owner.top)
+	static function tally(owner Self) returns Count where T implements Copyable
+		var items = Items.create(0)
+		items.push(owner.top.clone())
+		items.push(owner.top.clone())
 		return items.count()
 	end 'tally'
 end 'Pile'
@@ -6638,10 +6668,10 @@ end 'Pile'
 typealias StrPile = Pile with String
 
 function heapString(a String, b String) returns String
-	let sb = StringBuilder.create()
-	sb.append(a)
-	sb.append(b)
-	return sb.build()
+	var sb = ""
+	sb = "{sb}{a}"
+	sb = "{sb}{b}"
+	return sb
 end 'heapString'
 
 function main() returns ExitCode
@@ -6660,23 +6690,23 @@ end 'main'
 <!-- test: a-closure-in-main-returns-the-parameter-a-generic-static-picks-over-a-scalar-instance -->
 A closure written in a plain function calls an equality-guarded static of a generic type through its instance alias, and the static hands back one of its parameters.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntHolder = Holder with Integer
 
 function main() returns ExitCode
@@ -6696,19 +6726,18 @@ end 'main'
 <!-- test: a-closure-in-main-returns-the-parameter-a-generic-static-picks-over-a-string-instance -->
 The same closure over a managed type argument hands back a heap string, and every string is released exactly once.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
@@ -6731,23 +6760,23 @@ first 42 value long enough for a heap record|second 43 value long enough for a h
 <!-- test: a-plain-function-returns-the-parameter-a-generic-static-picks-over-a-scalar-instance -->
 A function with scalar parameters and a scalar result returns what an equality-guarded static of a generic type picks.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntHolder = Holder with Integer
 
 function viaFree(n Integer) returns Integer
@@ -6769,19 +6798,18 @@ end 'main'
 <!-- test: a-static-returning-the-type-parameter-through-an-instance-alias-is-a-value-of-the-argument -->
 The result of such a call outside any closure is a `String` where the alias fixes `T` to one: it interpolates, and its heap string is released once.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
@@ -6803,23 +6831,23 @@ pick 42 value long enough for a heap record
 <!-- test: a-scalar-result-of-a-static-through-an-instance-alias-is-read-bound-interpolated-and-dropped -->
 A scalar result of a static through an instance alias owns nothing, so a bound one, one interpolated into a string and one that is only a temporary of the statement all release nothing.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntHolder = Holder with Integer
 
 function main() returns ExitCode
@@ -6840,19 +6868,18 @@ end 'main'
 <!-- test: a-heap-result-of-a-static-through-an-instance-alias-is-read-bound-interpolated-and-dropped -->
 A heap result of the same static is released once however it is used.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
@@ -6878,23 +6905,22 @@ first 42 value long enough for a heap record
 <!-- test: a-bare-static-infers-its-instance-from-its-declaration -->
 The instance is inferred from the declaration of the static the call names, so the result is an `Integer` in a closure and outside it.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 
-	static function pickOne(a T) returns T
-		return a
+	static function pickOne(a T) returns T where T implements Copyable
+		return a.clone()
 	end 'pickOne'
 end 'Holder'
 
@@ -6920,17 +6946,17 @@ A static returning `Inner` inside `type Holder uses T` returns `Inner with Holde
 type Inner uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	function get() returns T
-		return self.v
+	function get() returns T where T implements Copyable
+		return self.v.clone()
 	end 'get'
 end 'Inner'
 
 type Holder uses T
-	static function wrap(v T) returns Inner
+	static function wrap(v T) returns Inner where T implements Copyable
 		return Inner.make(v)
 	end 'wrap'
 end 'Holder'
@@ -6953,19 +6979,18 @@ x 42 value long enough for a heap record
 <!-- test: a-bare-generic-static-call-in-a-closure-infers-its-instance-from-the-arguments -->
 `Holder.pick(n, b: 1)` names the generic type outright, so the arguments fix `T` and the closure's result is an `Integer`.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
@@ -6984,6 +7009,7 @@ end 'main'
 ```
 
 <!-- test: error.a-bare-generic-static-whose-arguments-fix-no-type-parameter-of-its-result-is-refused -->
+<!-- positions: moved -->
 `Holder.make()` returns `T`, and neither the arguments nor an alias fix it, so the call has no type and is refused where it is written.
 ```maxon
 enum HolderError implements Error
@@ -6993,8 +7019,8 @@ end 'HolderError'
 type Holder uses T
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function make() returns T throws HolderError
@@ -7013,13 +7039,14 @@ error E3162: <fragment>:19:21: 'Holder' is named without type arguments and noth
 ```
 
 <!-- test: error.a-bare-generic-static-whose-arguments-fix-no-type-parameter-of-its-result-is-refused-without-an-otherwise -->
+<!-- positions: moved -->
 The same call bound with no `otherwise` has no type either, and is refused at the call rather than at a later use of the binding.
 ```maxon
 type Holder uses T
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function make() returns T
@@ -7043,24 +7070,24 @@ Inside `Holder`'s own body the base names the enclosing instance, so `Holder.mak
 type Holder uses T
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function make() returns T
 		panic("nothing to make")
 	end 'make'
 
-	static function orMake(flag bool, v T) returns T
+	static function orMake(flag bool, v T) returns T where T implements Copyable
 		if flag 'wantsOne'
 			return Holder.make()
 		end 'wantsOne'
-
-		return v
+		return v.clone()
 	end 'orMake'
 end 'Holder'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntHolder = Holder with Integer
 
 function main() returns ExitCode
@@ -7077,25 +7104,26 @@ end 'main'
 ```
 
 <!-- test: error.a-static-of-a-generic-type-is-not-a-function-value -->
+<!-- positions: moved -->
 A static method in value position, through an instance alias, is refused.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntHolder = Holder with Integer
 
 function main() returns ExitCode
@@ -7114,23 +7142,25 @@ An argument that is an instance of the static's own base fixes nothing about the
 type Holder uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function keep(other StrHolder, fallback T) returns T
+	static function keep(other StrHolder, fallback T) returns T where T implements Copyable
 		print("{other.v}\n")
-		return fallback
+		return fallback.clone()
 	end 'keep'
 end 'Holder'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntHolder = Holder with Integer
+
 typealias StrHolder = Holder with String
 
 function main() returns ExitCode
 	let n = IntHolder.keep(StrHolder.create("seen"), fallback: 7)
-	print("{n + 1}\n")
+	print("{try n + 1 otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```
@@ -7145,23 +7175,23 @@ seen
 <!-- test: a-narrow-signed-result-of-a-static-through-an-instance-alias-keeps-its-sign -->
 A `returns T` the alias fixes to a narrow signed range keeps its sign when the call site reads it.
 ```maxon
-type Holder uses T where T is Equatable
+type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	static function pick(a T, b T) returns T
+	static function pick(a T, b T) returns T where T implements Copyable
 		if a == b 'same'
-			return b
+			return b.clone()
 		end 'same'
-
-		return a
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
 typealias Small = int(-100 to 100)
+
 typealias SmallHolder = Holder with Small
 
 function main() returns ExitCode
@@ -7183,8 +7213,8 @@ A static with no result, called through an instance alias, types nothing and lea
 type Holder uses T
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	static function note(n Count)
@@ -7207,6 +7237,7 @@ noted 5
 ```
 
 <!-- test: error.an-instance-method-named-statically-without-its-receiver-is-refused -->
+<!-- positions: moved -->
 An instance method called as `Adder.bump()` carries no receiver argument, and the call is refused as an instance method without a receiver.
 ```maxon
 type Adder
@@ -7216,8 +7247,8 @@ type Adder
 		return Self{total: 0}
 	end 'create'
 
-	function bump(by Count)
-		self.total = self.total + by
+	function bump(mutates self, by Count)
+		self.total = try self.total + by otherwise panic("out of range")
 	end 'bump'
 end 'Adder'
 
@@ -7231,17 +7262,18 @@ error E3193: <fragment>:15:8: 'bump' is an instance method of 'Adder' and needs 
 ```
 
 <!-- test: error.an-instance-method-named-through-an-instance-alias-without-its-receiver-is-refused -->
+<!-- positions: moved -->
 The same call through an instance alias, where the call already names an instance, is refused as an instance method without a receiver and not typed through it.
 ```maxon
 type Box uses T
 	export var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	function widen(by Count) returns Count
-		return by + 1
+		return try by + 1 otherwise panic("out of range")
 	end 'widen'
 end 'Box'
 
@@ -7263,32 +7295,32 @@ error E3193: <fragment>:17:19: 'widen' is an instance method of 'Box' and needs 
 type Inner uses T
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	function get() returns T
-		return self.v
+	function get() returns T where T implements Copyable
+		return self.v.clone()
 	end 'get'
 end 'Inner'
 
 type Outer uses T
 	export var seed as T
 
-	static function create(seed T) returns Self
-		return Self{seed: seed}
+	static function create(seed T) returns Self where T implements Copyable
+		return Self{seed: seed.clone()}
 	end 'create'
 
-	function helper() returns Inner
+	function helper() returns Inner where T implements Copyable
 		return Inner.make(self.seed)
 	end 'helper'
 
-	function viaImplicit() returns T
+	function viaImplicit() returns T where T implements Copyable
 		let w = helper()
 		return w.get()
 	end 'viaImplicit'
 
-	function viaSelf() returns T
+	function viaSelf() returns T where T implements Copyable
 		let w = self.helper()
 		return w.get()
 	end 'viaSelf'
@@ -7320,9 +7352,9 @@ type Box uses T
 		return 1
 	end 'touch'
 
-	static function keep(x T) returns Count
-		var copy = x
-		copy = x
+	static function keep(x T) returns Count where T implements Copyable
+		var copy = x.clone()
+		copy = x.clone()
 		let pair = Self{v: copy}
 		return pair.touch()
 	end 'keep'
@@ -7352,8 +7384,8 @@ type Box uses T
 		return 1
 	end 'touch'
 
-	static function keep(x T) returns Count
-		let pair = Self{v: x}
+	static function keep(x T) returns Count where T implements Copyable
+		let pair = Self{v: x.clone()}
 		return pair.touch()
 	end 'keep'
 end 'Box'
@@ -7382,9 +7414,9 @@ type Box uses T
 		return 1
 	end 'touch'
 
-	static function keep(x T) returns Count
-		var copy = x
-		copy = x
+	static function keep(x T) returns Count where T implements Copyable
+		var copy = x.clone()
+		copy = x.clone()
 		let pair = Self{v: copy}
 		return pair.touch()
 	end 'keep'
@@ -7411,6 +7443,7 @@ end 'main'
 The pair of a conformer's interface binding and an extension's alias is refused wherever the alias holds the associated type in a slot that is one machine word: a container element is reported at the conformer's binding, and a function type's parameter or result and a tuple element are reported at the extension's alias, once however many conformers bind an interface.
 
 <!-- test: error.an-extension-function-alias-over-a-bound-interface-is-refused-once -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 A function alias over the associated type, with a member taking it, is refused at the alias; the program never calls through it.
 ```maxon
 interface Named
@@ -7470,6 +7503,7 @@ error E2015: <fragment>:21:30: Unsupported: a function type's parameter declared
 ```
 
 <!-- test: error.an-extension-tuple-alias-over-a-bound-interface-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
 A tuple alias holding the associated type is refused at the alias, whatever member uses it.
 ```maxon
 interface Named
@@ -7524,6 +7558,8 @@ error E2015: <fragment>:21:24: Unsupported: a tuple element declared at the inte
 ```
 
 <!-- test: error.an-iterable-conformer-binding-its-element-to-an-interface-is-refused-at-the-binding -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 `extension Iterable` in the library stores `Element` as a container element, so every `Iterable` conformer that binds it to an interface is refused at that binding.
 ```maxon
 interface Named
@@ -7555,7 +7591,6 @@ type ThingCursor implements Iterator with Named
 		if self.done 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
-
 		self.done = true
 	end 'advance'
 end 'ThingCursor'
@@ -7584,6 +7619,7 @@ error E2015: stdlib/Interfaces.maxon:204:47: Unsupported: a function type's para
 ```
 
 <!-- test: error.a-generic-conformer-binding-an-interface-is-reported-once-however-many-instances -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
 A generic conformer binds `Item` to an interface and is instantiated over two element types: the one binding is reported once.
 ```maxon
 interface Named
@@ -7684,6 +7720,8 @@ error E4006: <fragment>:40:14: Type 'Mode' has no method named 'collected'
 ```
 
 <!-- test: error.a-conformer-in-the-earlier-file-binding-an-interface-that-an-extension-in-a-later-file-stores-is-refused -->
+<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 The conformer is declared in `a.maxon` and the extension in `main.maxon`: the one E2015 is at the conformer's binding.
 ```maxon
 // --- file: a.maxon
@@ -7727,11 +7765,9 @@ end 'Source'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-
 	if impl.collected() != 0 'wrong'
 		return 1
 	end 'wrong'
-
 	return 0
 end 'main'
 ```
@@ -7749,7 +7785,6 @@ type Pair uses A, B
 	typealias AArray = Array with A
 	typealias BArray = Array with B
 	typealias Flipped = Pair with (B, A)
-
 	var firsts as AArray
 	var seconds as BArray
 
@@ -7757,13 +7792,12 @@ type Pair uses A, B
 		return Self{firsts: AArray.create(0), seconds: BArray.create(0)}
 	end 'create'
 
-	function depth(n Integer) returns Integer
+	function depth(n Integer) returns Integer where B implements Droppable, A implements Droppable
 		if n == 0 'done'
 			return 0
 		end 'done'
-
 		let d = Flipped.create()
-		return d.depth(n - 1) + 1
+		return try d.depth(try n - 1 otherwise panic("out of range")) + 1 otherwise panic("out of range")
 	end 'depth'
 end 'Pair'
 
@@ -7809,13 +7843,12 @@ type Fix uses X, Y
 		return Self{xs: XArray.create(0), ys: YArray.create(0)}
 	end 'create'
 
-	function depth(n Integer) returns Integer
+	function depth(n Integer) returns Integer where X implements Droppable
 		if n == 0 'done'
 			return 0
 		end 'done'
-
 		let d = Settled.create()
-		return d.depth(n - 1) + 1
+		return try d.depth(try n - 1 otherwise panic("out of range")) + 1 otherwise panic("out of range")
 	end 'depth'
 end 'Fix'
 

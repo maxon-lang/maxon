@@ -1,0 +1,323 @@
+// The control flow of a function, which the verifier holds the IR to and the optimizer's analyses stand on.
+//
+// The graph is over segments, not blocks: a block is cut after each instruction that can fail, since its failure edge
+// leaves from there and its result is defined only where it did not fail. A segment that ends in such an instruction
+// has two edges out, first to the block its failure goes to and then to the next segment of its block, and that
+// instruction's result is defined at the start of the next segment; the last segment of a block ends with the block's
+// terminator and has its edges, in their order. Segment 0 is the entry's first. A block is entered at its first
+// segment, segBase[b], and the failure edges into a block are its only edges in (the verifier's last rule), so every
+// segment but a block's first has one edge in.
+
+// noDef is the instruction of a register that no instruction defines: a block parameter, or a register defined nowhere.
+export let noDef = -1 as Index
+
+// Defs is where each register of a function is defined. defined is whether it has a definition, seg the segment of its
+// first, and instr the index in instrs of that instruction, or noDef for a block parameter. againReg and againSeg are each
+// definition after a register's first, which IR that keeps the verifier's rules has none of. lowWord is, of a block
+// parameter, whether every value it is given is below 2^32, where a pass found it so (opt.findLowWordParams); it is false
+// where none did.
+export type Defs
+	export var defined as Array with bool
+	export var seg as Array with Count
+	export var instr as Array with Index
+	export var againReg as RegList
+	export var againSeg as Array with Count
+	export var lowWord as Array with bool
+
+	export static function new() returns Defs
+		return Defs{defined: Array.create(0), seg: Array.create(0), instr: Array.create(0), againReg: RegList.create(0), againSeg: Array.create(0), lowWord: Array.create(0)}
+	end 'new'
+
+	function reset(mutates self, regs Count)
+		resetFlags(defined, n: regs)
+		resetCounts(seg, n: regs)
+		resetIndexes(instr, n: regs)
+		resetFlags(lowWord, n: regs)
+		againReg.clear()
+		againSeg.clear()
+	end 'reset'
+
+	function define(mutates self, r Reg, home Count, at Index)
+		let i = regIndex(r)
+		if (try defined.get(i) otherwise panic("defined: index out of range")) 'again'
+			againReg.push(r)
+			againSeg.push(home)
+			return
+		end 'again'
+		try defined.set(i, value: true) otherwise panic("defined: index out of range")
+		try seg.set(i, value: home) otherwise panic("seg: index out of range")
+		try instr.set(i, value: at) otherwise panic("instr: index out of range")
+	end 'define'
+
+	// place is where in its segment a register is defined: 0 for a block parameter, k + 1 for the instruction instrs[k].
+	export function place(r Reg) returns Count
+		let at = try instr.get(regIndex(r)) otherwise panic("instr: index out of range")
+		if at == noDef then return 0
+		return plusOne(at as Count)
+	end 'place'
+
+	function againRegAt(at Count) returns borrowed Reg
+		return try againReg.get(at) otherwise panic("Defs.againReg: an index past the end")
+	end 'againRegAt'
+
+	function againSegAt(at Count) returns borrowed Count
+		return try againSeg.get(at) otherwise panic("Defs.againSeg: an index past the end")
+	end 'againSegAt'
+
+	export function definedAt(at Count) returns borrowed bool
+		return try defined.get(at) otherwise panic("Defs.defined: an index past the end")
+	end 'definedAt'
+
+	export function instrAt(at Count) returns borrowed Index
+		return try instr.get(at) otherwise panic("Defs.instr: an index past the end")
+	end 'instrAt'
+
+	export function segAt(at Count) returns borrowed Count
+		return try seg.get(at) otherwise panic("Defs.seg: an index past the end")
+	end 'segAt'
+end 'Defs'
+
+// Flow is the segments of a function, where each register is defined, the edges between the segments, the reverse
+// postorder and the immediate dominators. It is built for one function at a time and reused for the next, so its arrays
+// keep their capacity; build assumes the IR's shape is whole (every block, register and argument it names is there),
+// which the verifier checks first.
+export type Flow
+	// The segments of block b are segBase[b] up to segBase[b + 1], with the total at the end; segBlock is the block of
+	// each segment, and segment s holds instrs[segFirst[s]] up to instrs[segEnd[s]].
+	export var segBase as Array with Count
+	export var segBlock as Array with Count
+	export var segFirst as Array with Count
+	export var segEnd as Array with Count
+	export var defs as Defs
+	// The edges, by source and by target: succ[succStart[s]] up to succ[succStart[s + 1]] are where segment s goes, and
+	// pred[predStart[s]] up to pred[predStart[s + 1]] where it is entered from.
+	export var succStart as Array with Count
+	export var succ as Array with Count
+	export var predStart as Array with Count
+	export var pred as Array with Count
+	// order is the segments the entry reaches in reverse postorder, rpo the number of each in it, reached whether the
+	// entry reaches it, and idom the immediate dominator of each reached segment (the entry's is itself).
+	export var order as Array with Count
+	export var rpo as Array with Count
+	export var reached as Array with bool
+	export var idom as Array with Count
+	// The retreating edges of the walk that numbers the segments, retreatFrom[k] to retreatTo[k], in the order it finds
+	// them: in a reducible graph, the back edges of its loops.
+	export var retreatFrom as Array with Count
+	export var retreatTo as Array with Count
+	var edgeFrom as Array with Count
+	var edgeTo as Array with Count
+	var walk as GraphWalk
+	var regs as RegList
+	var successors as SuccessorVisitor
+
+	export static function new() returns Flow
+		return Flow{segBase: Array.create(0), segBlock: Array.create(0), segFirst: Array.create(0), segEnd: Array.create(0), defs: Defs.new(), succStart: Array.create(0), succ: Array.create(0), predStart: Array.create(0), pred: Array.create(0), order: Array.create(0), rpo: Array.create(0), reached: Array.create(0), idom: Array.create(0), retreatFrom: Array.create(0), retreatTo: Array.create(0), edgeFrom: Array.create(0), edgeTo: Array.create(0), walk: GraphWalk.new(), regs: RegList.create(0), successors: SuccessorVisitor.new()}
+	end 'new'
+
+	// build finds the flow of the function f, which has a block.
+	export function build(mutates self, f IrFunction)
+		self.segments(f)
+		self.definitions(f)
+		self.edges(f)
+		self.reversePostorder()
+		self.solveImmediateDominators()
+	end 'build'
+
+	export function segCount() returns Count
+		return segBlock.count()
+	end 'segCount'
+
+	// endsInFailure is whether the segment s ends in an instruction that can fail rather than in its block's terminator.
+	export function endsInFailure(s Count) returns bool
+		return plusOne(s) < (try segBase.get(plusOne(try segBlock.get(s) otherwise panic("segBlock: index out of range"))) otherwise panic("segBase: index out of range"))
+	end 'endsInFailure'
+
+	function segment(mutates self, block Count, first Count, stop Count)
+		segBlock.push(block)
+		segFirst.push(first)
+		segEnd.push(stop)
+	end 'segment'
+
+	function segments(mutates self, f IrFunction)
+		segBase.clear()
+		segBlock.clear()
+		segFirst.clear()
+		segEnd.clear()
+		for b in 0 upto f.blocks.count() 'blocks'
+			segBase.push(segBlock.count())
+			var start = f.blocks.get(b).first
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				if failTarget(f.instrAt(k)) != noBlock 'fails'
+					self.segment(b, first: start, stop: plusOne(k))
+					start = plusOne(k)
+				end 'fails'
+			end 'instrs'
+			self.segment(b, first: start, stop: f.blocks.get(b).endAt)
+		end 'blocks'
+		segBase.push(segBlock.count())
+	end 'segments'
+
+	function definitions(mutates self, f IrFunction)
+		defs.reset(f.regs.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			let entry = try segBase.get(b) otherwise panic("segBase: index out of range")
+			for i in 0 upto f.blocks.get(b).paramCount 'params'
+				defs.define(f.blockParam(b, i: i), home: entry, at: noDef)
+			end 'params'
+		end 'blocks'
+		for s in 0 upto self.segCount() 'segs'
+			for k in (try segFirst.get(s) otherwise panic("segFirst: index out of range")) upto (try segEnd.get(s) otherwise panic("segEnd: index out of range")) 'instrs'
+				var home = s
+				if failTarget(f.instrAt(k)) != noBlock then home = plusOne(s)
+				regs.clear()
+				instrWrites(f.instrAt(k), out: regs)
+				for w in 0 upto regs.count() 'writes'
+					let r = regs.get(w)
+					defs.define(r, home: home, at: indexOf(k))
+				end 'writes'
+			end 'instrs'
+		end 'segs'
+	end 'definitions'
+
+	function edge(mutates self, source Count, dest Count)
+		edgeFrom.push(source)
+		edgeTo.push(dest)
+	end 'edge'
+
+	function edges(mutates self, f IrFunction)
+		edgeFrom.clear()
+		edgeTo.clear()
+		for s in 0 upto self.segCount() 'segs'
+			let b = try segBlock.get(s) otherwise panic("segBlock: index out of range")
+			if self.endsInFailure(s) 'fails'
+				let last = try (try segEnd.get(s) otherwise panic("segEnd: index out of range")) - 1 otherwise panic("ir: a segment that fails holds no instruction")
+				let target = try segBase.get(blockIndex(failTarget(f.instrAt(last)))) otherwise panic("segBase: index out of range")
+				self.edge(s, dest: target)
+				self.edge(s, dest: plusOne(s))
+				continue 'segs'
+			end 'fails'
+			successors.clear()
+			visitTerm(successors, f: f, t: f.blockAt(b).term)
+			for e in 0 upto successors.out.count() 'successor'
+				let target = try segBase.get(blockIndex(successors.outAt(e))) otherwise panic("segBase: index out of range")
+				self.edge(s, dest: target)
+			end 'successor'
+		end 'segs'
+		let segs = self.segCount()
+		buildCsr(edgeFrom, targets: edgeTo, nodes: segs, starts: succStart, list: succ)
+		buildCsr(edgeTo, targets: edgeFrom, nodes: segs, starts: predStart, list: pred)
+	end 'edges'
+
+	// reversePostorder numbers the segments that the entry reaches and lists the retreating edges (graphReversePostorder).
+	function reversePostorder(mutates self)
+		graphReversePostorder(succStart, succ: succ, nodes: self.segCount(), order: order, rpo: rpo, reached: reached, retreatFrom: retreatFrom, retreatTo: retreatTo, walk: walk)
+	end 'reversePostorder'
+
+	function solveImmediateDominators(mutates self)
+		graphDominators(predStart, pred: pred, order: order, rpo: rpo, nodes: self.segCount(), idom: idom, walk: walk)
+	end 'solveImmediateDominators'
+
+	// commonDominatorOf is the nearest segment that dominates both a and other, both reached and with their dominators
+	// known so far.
+	export function commonDominatorOf(a Count, other Count) returns Count
+		return graphCommonDominator(rpo, idom: idom, a: a, other: other)
+	end 'commonDominatorOf'
+
+	// dominates is whether every path from the entry to the segment b passes through the segment a, both reached.
+	export function dominates(a Count, b Count) returns bool
+		return graphDominates(rpo, idom: idom, a: a, b: b)
+	end 'dominates'
+
+	export function idomAt(at Count) returns borrowed Count
+		return try idom.get(at) otherwise panic("Flow.idom: an index past the end")
+	end 'idomAt'
+
+	export function predAt(at Count) returns borrowed Count
+		return try pred.get(at) otherwise panic("Flow.pred: an index past the end")
+	end 'predAt'
+
+	export function predStartAt(at Count) returns borrowed Count
+		return try predStart.get(at) otherwise panic("Flow.predStart: an index past the end")
+	end 'predStartAt'
+
+	export function reachedAt(at Count) returns borrowed bool
+		return try reached.get(at) otherwise panic("Flow.reached: an index past the end")
+	end 'reachedAt'
+
+	export function retreatFromAt(at Count) returns borrowed Count
+		return try retreatFrom.get(at) otherwise panic("Flow.retreatFrom: an index past the end")
+	end 'retreatFromAt'
+
+	export function retreatToAt(at Count) returns borrowed Count
+		return try retreatTo.get(at) otherwise panic("Flow.retreatTo: an index past the end")
+	end 'retreatToAt'
+
+	export function segBaseAt(at Count) returns borrowed Count
+		return try segBase.get(at) otherwise panic("Flow.segBase: an index past the end")
+	end 'segBaseAt'
+
+	export function segBlockAt(at Count) returns borrowed Count
+		return try segBlock.get(at) otherwise panic("Flow.segBlock: an index past the end")
+	end 'segBlockAt'
+
+	export function segEndAt(at Count) returns borrowed Count
+		return try segEnd.get(at) otherwise panic("Flow.segEnd: an index past the end")
+	end 'segEndAt'
+
+	export function segFirstAt(at Count) returns borrowed Count
+		return try segFirst.get(at) otherwise panic("Flow.segFirst: an index past the end")
+	end 'segFirstAt'
+
+	export function succAt(at Count) returns borrowed Count
+		return try succ.get(at) otherwise panic("Flow.succ: an index past the end")
+	end 'succAt'
+
+	export function succStartAt(at Count) returns borrowed Count
+		return try succStart.get(at) otherwise panic("Flow.succStart: an index past the end")
+	end 'succStartAt'
+end 'Flow'
+
+// buildCsr groups the edges sources[i] to targets[i] by their source, over nodes numbered from 0 up to nodes: list[starts[n]] up
+// to list[starts[n + 1]] are the targets of the edges from n, in the order they come.
+export function buildCsr(sources Array with Count, targets Array with Count, nodes Count, mutates starts Array with Count, mutates list Array with Count)
+	resetCounts(starts, n: plusOne(nodes))
+	for i in 0 upto sources.count() 'count'
+		let at = plusOne(sources.get(i))
+		try starts.set(at, value: plusOne(try starts.get(at) otherwise panic("starts: index out of range"))) otherwise panic("starts: index out of range")
+	end 'count'
+	for n in 0 upto nodes 'sum'
+		let next = plusOne(n)
+		try starts.set(next, value: try (try starts.get(next) otherwise panic("starts: index out of range")) + (try starts.get(n) otherwise panic("starts: index out of range")) otherwise panic("ir: more edges than memory")) otherwise panic("starts: index out of range")
+	end 'sum'
+	resetCounts(list, n: sources.count())
+	// Filling moves each start to the next node's, so they are moved back one after.
+	for i in 0 upto sources.count() 'fill'
+		let k = sources.get(i)
+		try list.set(try starts.get(k) otherwise panic("starts: index out of range"), value: try targets.get(i) otherwise panic("targets: index out of range")) otherwise panic("list: index out of range")
+		try starts.set(k, value: plusOne(try starts.get(k) otherwise panic("starts: index out of range"))) otherwise panic("starts: index out of range")
+	end 'fill'
+	var n = nodes
+	while n > 0 'shift'
+		let prev = n - 1
+		try starts.set(n, value: try starts.get(prev) otherwise panic("starts: index out of range")) otherwise panic("starts: index out of range")
+		n = prev
+	end 'shift'
+	try starts.set(0, value: 0) otherwise panic("starts: index out of range")
+end 'buildCsr'
+
+// resetCounts makes a n zeros long, in the room it has.
+export function resetCounts(mutates a Array with Count, n Count)
+	a.clear()
+	a.resize(n)
+end 'resetCounts'
+
+export function resetFlags(mutates a Array with bool, n Count)
+	a.clear()
+	a.resize(n)
+end 'resetFlags'
+
+export function resetIndexes(mutates a Array with Index, n Count)
+	a.clear()
+	a.resize(n)
+end 'resetIndexes'

@@ -1,0 +1,34 @@
+// Messages that one thread sends to one service run in that order, however many workers there are; each checks that it
+// comes right after the one before it.
+let messages = 2000 as Count
+
+service Sequence
+	var next as Count
+	var outOfOrder as Count
+
+	static function create() returns Self
+		return Self{next: 0, outOfOrder: 0}
+	end 'create'
+
+	export function step(mutates self, i Count)
+		if self.next != i then self.outOfOrder = try self.outOfOrder + 1 otherwise return
+		self.next = try i + 1 otherwise return
+	end 'step'
+
+	export function report()
+		print("{self.next} in order, {self.outOfOrder} out of order\n")
+	end 'report'
+end 'Sequence'
+
+function main() returns ExitCode
+	let sequence = spawn Sequence.create()
+	for i in 0 upto messages 'send'
+		try sequence.step(i) otherwise panic("a running service takes the send")
+	end 'send'
+	try sequence.report() otherwise panic("a running service takes the send")
+	sequence.handle.shutdown()
+	sequence.wait()
+	return 0
+end 'main'
+
+//> 2000 in order, 0 out of order

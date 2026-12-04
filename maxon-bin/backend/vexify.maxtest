@@ -1,0 +1,183 @@
+function mirXmm(mutates fn MirFunction) returns MReg
+	return fn.newVReg(RegClass.xmm)
+end 'mirXmm'
+
+// mirXmmDef is a new xmm register that a form defines from the uses b and c.
+function mirXmmDef(mutates fn MirFunction, form X64Form, b MReg, c MReg) returns MReg
+	let d = mirXmm(fn)
+	mirOp(fn, form: form, a: d, b: b, c: c, imm: 0)
+	return d
+end 'mirXmmDef'
+
+// mirVectors is written with the legacy SSE forms, as selection writes it, at a level: a vector xor whose operand lives on
+// (a two-address form that needs a copy of it at the baseline) and a sum of lanes, floats added and multiplied one of which
+// lives on, a call that the vectors and floats live across (so they are in the registers that the convention keeps, which the
+// function saves), the vectors used again, and the sums of it all returned: 9 + 18 + 21 + 2.
+function mirVectors(symbol String, level ast.CpuLevel) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	fn.level = level
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let seven = mirConst(fn, value: 7)
+	let five = mirConst(fn, value: 5)
+	let x = mirXmmDef(fn, form: X64Form.movqXmmReg, b: seven, c: noMReg)
+	let y = mirXmmDef(fn, form: X64Form.movqXmmReg, b: five, c: noMReg)
+	let z = mirXmmDef(fn, form: X64Form.pxorRegReg, b: x, c: y)
+	let w = mirXmmDef(fn, form: X64Form.padddRegReg, b: x, c: z)
+	let lanes = mirDef(fn, form: X64Form.movqRegXmm, b: w, c: noMReg, imm: 0)
+	let three = mirConst(fn, value: 3)
+	let four = mirConst(fn, value: 4)
+	let f = mirXmmDef(fn, form: X64Form.cvtsi2sdRegReg, b: three, c: noMReg)
+	let g = mirXmmDef(fn, form: X64Form.cvtsi2sdRegReg, b: four, c: noMReg)
+	let h = mirXmmDef(fn, form: X64Form.addsdRegReg, b: f, c: g)
+	let doubled = mirCallDouble(fn, value: lanes)
+	let i = mirXmmDef(fn, form: X64Form.mulsdRegReg, b: h, c: f)
+	let q = mirXmmDef(fn, form: X64Form.pxorRegReg, b: x, c: y)
+	let again = mirDef(fn, form: X64Form.movqRegXmm, b: q, c: noMReg, imm: 0)
+	let product = mirDef(fn, form: X64Form.cvttsd2siRegReg, b: i, c: noMReg, imm: 0)
+	var total = mirAdd(fn, left: lanes, right: doubled)
+	total = mirAdd(fn, left: total, right: product)
+	total = mirAdd(fn, left: total, right: again)
+	mirReturn(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirVectors'
+
+// legacyForms is how many instructions of an allocated function are an xmm form that has a VEX twin, and xmmCopies how many
+// copies are of one xmm register to another.
+function legacyForms(fn MirFunction) returns Count
+	var found = 0 as Count
+	for k in 0 upto fn.instrs.count() 'instrs'
+		let x = fn.instrAt(k)
+		if x.kind == MKind.target and hasVexTwin(x.form) then found = nextCount(found)
+	end 'instrs'
+	return found
+end 'legacyForms'
+
+function xmmCopies(fn MirFunction) returns Count
+	var found = 0 as Count
+	for k in 0 upto fn.instrs.count() 'instrs'
+		let x = fn.instrAt(k)
+		if x.kind == MKind.copy and classOfNumber(x64Arch, number: physicalNumber(x.a)) == RegClass.xmm then found = nextCount(found)
+	end 'instrs'
+	return found
+end 'xmmCopies'
+
+// countThree is how many times three bytes stand in a row in code.
+function countThree(code ByteArray, first Count, second Count, third Count) returns Count
+	var found = 0 as Count
+	if code.count() < 3 then return found
+	let last = code.count() - 2
+	for at in 0 upto last 'scan'
+		let nextAt = at + 1
+		let thirdAt = at + 2
+		if codeByte(code, at: at) == first and codeByte(code, at: nextAt) == second and codeByte(code, at: thirdAt) == third then found = nextCount(found)
+	end 'scan'
+	return found
+end 'countThree'
+
+// codeOfMir is the code that an allocated function is encoded to.
+function codeOfMir(fn MirFunction) returns ByteArray
+	var u = CodeUnit.new()
+	var lay = BlockLayout.new()
+	encodeX64Function(u, fn: fn, instance: false, start: functionAlignment, lay: lay)
+	return u.asm.code.clone()
+end 'codeOfMir'
+
+// vzeroupperCount is how many times the code holds vzeroupper, C5 F8 77.
+function vzeroupperCount(code ByteArray) returns Count
+	return countThree(code, first: 0xC5, second: 0xF8, third: 0x77)
+end 'vzeroupperCount'
+
+// A function at level avx2 is given the twins of its xmm forms before allocation, so none of its instructions is a legacy SSE
+// form and the allocator makes no copy of the operand a two-address form overwrote, where the function at the baseline has
+// copies of it and the legacy forms; the encoder writes no vzeroupper for either, since neither holds a 256-bit vector
+// (vector256.maxtest holds the one that does); and both give the same answer when they run.
+test 'a function at level avx2 is given the VEX twins of its xmm forms'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	let high = addFunction(p, name: "main", errTy: ast.noType)
+	let low = addFunction(p, name: "main", errTy: ast.noType)
+	var elevated = mirVectors(ast.funcLinkName(p, fid: high), level: ast.CpuLevel.avx2)
+	var baseline = mirVectors(ast.funcLinkName(p, fid: low), level: ast.CpuLevel.baseline)
+	let legacyBefore = legacyForms(elevated)
+	vexify(elevated)
+	if legacyForms(elevated) != 0 or legacyBefore < 8 then panic("vexify leaves {legacyForms(elevated)} legacy forms of {legacyBefore}")
+	if legacyForms(baseline) != legacyBefore then panic("the function at the baseline holds {legacyForms(baseline)} legacy forms, not {legacyBefore}")
+	allocateColoured(elevated, spilled: false)
+	allocateColoured(baseline, spilled: false)
+	var double = mirDouble()
+	allocateColoured(double, spilled: false)
+	if legacyForms(elevated) != 0 then panic("a function at level avx2 has {legacyForms(elevated)} legacy xmm forms after allocation")
+	if xmmCopies(elevated) != 0 then panic("a function at level avx2 has {xmmCopies(elevated)} copies of an xmm register")
+	if xmmCopies(baseline) == 0 then panic("the function at the baseline has no copy of an xmm register to compare with")
+	if legacyForms(baseline) != legacyBefore then panic("allocation changed the legacy forms of the function at the baseline")
+	let elevatedCode = codeOfMir(elevated)
+	let baselineCode = codeOfMir(baseline)
+	if vzeroupperCount(elevatedCode) != 0 then panic("a function at level avx2 that holds no 256-bit vector has {vzeroupperCount(elevatedCode)} vzeroupper")
+	if vzeroupperCount(baselineCode) != 0 then panic("a function at the baseline has a vzeroupper")
+	var calls = oneMir(elevated)
+	calls.push(double.clone())
+	linkAndRun(p, fns: calls, entry: high, name: "minimaxon_vexify_avx2.exe", expectedCode: 50)
+	var others = oneMir(baseline)
+	others.push(double)
+	linkAndRun(p, fns: others, entry: low, name: "minimaxon_vexify_baseline.exe", expectedCode: 50)
+end 'a function at level avx2 is given the VEX twins of its xmm forms'
+
+// The copy, the spill and the reload of an xmm register and the save and restore of the prologue and the epilogue are the
+// encoder's own code, written as the function's level says; and the exchange of two xmm registers that allocation makes is the
+// twin of the exclusive or, where the exchange of two general registers is the exclusive or.
+test 'the code of a function at level avx2 that no machine instruction stands for is VEX'
+	var avx2 = CodeUnit.new()
+	var baseline = CodeUnit.new()
+	encodeVectorCopy(avx2.asm.code, level: ast.CpuLevel.avx2, wide: false, dest: X64Register.rcx, src: X64Register.rdx)
+	encodeVectorCopy(baseline.asm.code, level: ast.CpuLevel.baseline, wide: false, dest: X64Register.rcx, src: X64Register.rdx)
+	expectEncoded(avx2.asm.code, expected: "c5f828ca", label: "a copy at level avx2")
+	expectEncoded(baseline.asm.code, expected: "0f28ca", label: "a copy at the baseline")
+	avx2 = CodeUnit.new()
+	baseline = CodeUnit.new()
+	encodeVectorStore(avx2.asm.code, level: ast.CpuLevel.avx2, wide: false, base: X64Register.rbp, disp: -32, src: X64Register.rsi)
+	encodeVectorStore(baseline.asm.code, level: ast.CpuLevel.baseline, wide: false, base: X64Register.rbp, disp: -32, src: X64Register.rsi)
+	expectEncoded(avx2.asm.code, expected: "c5f81175e0", label: "a spill at level avx2")
+	expectEncoded(baseline.asm.code, expected: "0f1175e0", label: "a spill at the baseline")
+	avx2 = CodeUnit.new()
+	baseline = CodeUnit.new()
+	encodeVectorLoad(avx2.asm.code, level: ast.CpuLevel.avx2, wide: false, dest: X64Register.rsi, base: X64Register.rbp, disp: -32)
+	encodeVectorLoad(baseline.asm.code, level: ast.CpuLevel.baseline, wide: false, dest: X64Register.rsi, base: X64Register.rbp, disp: -32)
+	expectEncoded(avx2.asm.code, expected: "c5f81075e0", label: "a reload at level avx2")
+	expectEncoded(baseline.asm.code, expected: "0f1075e0", label: "a reload at the baseline")
+	let xorVector = exclusiveOrForm(x64Arch, class: RegClass.xmm)
+	let xorGeneral = exclusiveOrForm(x64Arch, class: RegClass.gpr)
+	if exchangeForm(x64Arch, class: RegClass.xmm, level: ast.CpuLevel.baseline, wide: false) != xorVector then panic("the exchange of vectors at the baseline is not the exclusive or")
+	if exchangeForm(x64Arch, class: RegClass.gpr, level: ast.CpuLevel.avx2, wide: true) != xorGeneral then panic("the exchange of words at level avx2 is not the exclusive or")
+	let twin = exchangeForm(x64Arch, class: RegClass.xmm, level: ast.CpuLevel.avx2, wide: false)
+	let wideTwinForm = exchangeForm(x64Arch, class: RegClass.xmm, level: ast.CpuLevel.avx2, wide: true)
+	if wideTwinForm != wideTwin(twin) or wideTwinForm == twin then panic("the exchange of vectors in a function that holds a 256-bit one is not the twin's counterpart on a ymm register")
+	if twin != vexTwin(xorVector) or twin == xorVector or not isExclusiveOr(twin) then panic("the exchange of vectors at level avx2 is not the twin of the exclusive or")
+	if hasVexTwin(xorGeneral) or hasVexTwin(vexTwin(xorVector)) then panic("a form of general registers or a twin has a twin")
+end 'the code of a function at level avx2 that no machine instruction stands for is VEX'
+
+// The prologue and the epilogue of a function at level avx2 save and restore the xmm registers it keeps with vmovups: the two
+// functions differ in nothing else.
+test 'the prologue of a function at level avx2 saves its xmm registers in VEX'
+	var avx2Fn = MirFunction.new("saves", canThrow: false, arch: ast.TargetArch.x64)
+	var baselineFn = MirFunction.new("saves", canThrow: false, arch: ast.TargetArch.x64)
+	avx2Fn.level = ast.CpuLevel.avx2
+	let saved = regBit((x64FirstVector + 6) as RegNum)
+	avx2Fn.savedRegs = saved
+	baselineFn.savedRegs = saved
+	var elevated = CodeUnit.new()
+	var base = CodeUnit.new()
+	encodeFrameSetup(elevated, fn: avx2Fn, framed: true)
+	encodeFrameSetup(base, fn: baselineFn, framed: true)
+	let elevatedSetup = hexOf(elevated.asm.code)
+	let baseSetup = hexOf(base.asm.code)
+	if not elevatedSetup.endsWith("c5f81175f0") then panic("the prologue at level avx2 is {elevatedSetup}, which does not end in vmovups [rbp-16], xmm6")
+	if not baseSetup.endsWith("0f1175f0") then panic("the prologue at the baseline is {baseSetup}, which does not end in movups [rbp-16], xmm6")
+	elevated = CodeUnit.new()
+	base = CodeUnit.new()
+	encodeFrameTeardown(elevated, fn: avx2Fn, framed: true)
+	encodeFrameTeardown(base, fn: baselineFn, framed: true)
+	if hexOf(elevated.asm.code) != "c5f81075f0c9" then panic("the epilogue at level avx2 is {hexOf(elevated.asm.code)}, not vmovups xmm6, [rbp-16] and leave")
+	if hexOf(base.asm.code) != "0f1075f0c9" then panic("the epilogue at the baseline is {hexOf(base.asm.code)}, not movups xmm6, [rbp-16] and leave")
+end 'the prologue of a function at level avx2 saves its xmm registers in VEX'

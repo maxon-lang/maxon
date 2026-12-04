@@ -17,10 +17,12 @@ replaced in the callee but never moved out or aliased. The array a `for` drains 
 ## Tests
 
 <!-- test: a-tied-promise-returned-is-refused -->
+<!-- positions: moved -->
 `bump` takes the mutable `row`, so the promise `async bump(row)` is tied to this call and cannot be returned.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 type Row
@@ -31,13 +33,13 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function start(row Row) returns TallyPromise
+function start(mutates row Row) returns TallyPromise
 	return async bump(row)
 end 'start'
 
@@ -54,6 +56,7 @@ error E3212: <fragment>:20:2: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: a-tied-promise-never-awaited-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The promise is tied to `row`, so the function must await it before it returns.
 
@@ -68,17 +71,16 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	let later = async bump(row)
 	print("started\n")
-	_ = later
 	return 0
 end 'main'
 ```
@@ -87,10 +89,12 @@ error E3212: <fragment>:23:2: this exit leaves 'later' neither awaited nor cance
 ```
 
 <!-- test: a-tied-promise-held-in-a-field-is-refused -->
+<!-- positions: moved -->
 A tied promise lives only in a local, so storing it in a field is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 type Row
@@ -104,21 +108,20 @@ end 'Row'
 type Pending
 	var later as TallyPromise
 
-	static function of(later TallyPromise) returns Self
+	static function of(consumes later TallyPromise) returns Self
 		return Self{later: later}
 	end 'of'
 end 'Pending'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
 function main() returns ExitCode
 	var row = Row.create(1)
 	let held = Pending.of(async bump(row))
-	_ = held
 	return 0
 end 'main'
 ```
@@ -127,6 +130,8 @@ error E3212: <fragment>:29:21: the promise of this `async` call is tied to the m
 ```
 
 <!-- test: a-mutable-isolated-parameter-moved-out-of-the-callee-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `mutable isolated` parameter is by reference, so the callee may not move it out: the caller's variable would name a region another owner holds.
 
 ```maxon
@@ -140,14 +145,13 @@ type Box
 	end 'create'
 end 'Box'
 
-function takeOut(box mutable isolated Box) returns isolated Box
+function takeOut(mutates box Box) returns Box
 	return box
 end 'takeOut'
 
 function main() returns ExitCode
-	var box = Box.create(1) as isolated Box
+	var box = Box.create(1) as Box
 	let taken = takeOut(box)
-	_ = taken
 	return 0
 end 'main'
 ```
@@ -156,6 +160,7 @@ error E3202: <fragment>:13:2: a `mutable isolated` parameter is by reference: th
 ```
 
 <!-- test: a-for-loop-over-a-plain-array-may-push-to-it -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 A `for` over a plain array that the loop pushes to is accepted; the iterator holds its buffer and re-checks the count.
 
 ```maxon
@@ -164,13 +169,11 @@ typealias LineArray = Array with String
 function main() returns ExitCode
 	let items = LineArray.create(0)
 	items.push("a")
-
 	for item in items 'each'
 		if items.count() < 3 'grow'
 			items.push(item)
 		end 'grow'
 	end 'each'
-
 	print("{items.count()}\n")
 	return 0
 end 'main'
@@ -183,11 +186,15 @@ end 'main'
 ```
 
 <!-- test: the-array-a-for-loop-drains-is-read-only-in-the-body -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 `for` drains `pending`, moving each promise out, so a push to `pending` inside the body writes the array the loop is draining.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
+
 typealias PromiseArray = Array with TallyPromise
 
 function tick() returns Tally
@@ -198,13 +205,11 @@ end 'tick'
 function main() returns ExitCode
 	var pending = PromiseArray.create(0)
 	pending.push(async tick())
-
 	for p in pending 'drain'
 		pending.push(async tick())
 		let n = await p
 		print("{n}\n")
 	end 'drain'
-
 	return 0
 end 'main'
 ```
@@ -226,14 +231,14 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	let later = async bump(row)
 	let n = await later
 	print("{n}\n")
@@ -248,10 +253,12 @@ end 'main'
 ```
 
 <!-- test: a-tied-promise-passed-to-a-function-is-refused -->
+<!-- positions: moved -->
 A promise argument always moves, so a tied promise passed to any parameter is kept by the callee and refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 type Row
@@ -262,13 +269,13 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function finish(later TallyPromise) returns Tally
+function finish(consumes later TallyPromise) returns Tally
 	return await later
 end 'finish'
 
@@ -285,6 +292,7 @@ error E3212: <fragment>:26:10: the promise of this `async` call is tied to the m
 ```
 
 <!-- test: a-tied-promise-captured-by-a-closure-is-refused -->
+<!-- positions: moved -->
 A closure that captures a tied promise would carry the coroutine out of the function, so the capture is refused.
 
 ```maxon
@@ -298,9 +306,9 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
@@ -317,11 +325,14 @@ error E3141: <fragment>:21:30: a promise cannot be borrowed through 'await': it 
 ```
 
 <!-- test: a-tied-promise-pushed-into-an-array-is-refused -->
+<!-- positions: moved -->
 A container holds its promises past the statement, so a tied promise cannot be pushed into one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
+
 typealias PromiseArray = Array with TallyPromise
 
 type Row
@@ -332,9 +343,9 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
@@ -350,6 +361,8 @@ error E3212: <fragment>:23:10: the promise of this `async` call is tied to the m
 ```
 
 <!-- test: a-conditional-await-does-not-drain-a-tied-promise -->
+<!-- skip: language difference: a let parameter is a read-only place, so the converted callee takes the row as mutates, and the caller's read of it while the coroutine holds it is E3102 before the exit that maxon refuses (README, Where it differs from Maxon: a let is read-only) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The `await` runs in one `cond` arm only, so on the other path the function returns with the coroutine still holding `row`.
 
@@ -373,12 +386,10 @@ end 'bump'
 function main() returns ExitCode
 	let row = Row.create(1)
 	let later = async bump(row)
-
 	if row.n > 5 'sometimes'
 		let n = await later
 		print("{n}\n")
 	end 'sometimes'
-
 	return 0
 end 'main'
 ```
@@ -387,11 +398,15 @@ error E3212: <fragment>:22:2: this exit leaves the tied promise of the `async` c
 ```
 
 <!-- test: a-function-that-writes-the-drained-array-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `grow` pushes to the array `drain` is draining, so the call inside the body is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
+
 typealias PromiseArray = Array with TallyPromise
 
 function tick() returns Tally
@@ -406,13 +421,11 @@ end 'grow'
 function main() returns ExitCode
 	var pending = PromiseArray.create(0)
 	pending.push(async tick())
-
 	for p in pending 'drain'
 		grow(pending)
 		let n = await p
 		print("{n}\n")
 	end 'drain'
-
 	return 0
 end 'main'
 ```
@@ -421,11 +434,15 @@ error E3207: <fragment>:20:8: 'grow' needs a writable parameter 'items' at line 
 ```
 
 <!-- test: clearing-the-drained-array-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The body clears the array it drains, which is a write the loop does not allow.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
+
 typealias PromiseArray = Array with TallyPromise
 
 function tick() returns Tally
@@ -436,13 +453,11 @@ end 'tick'
 function main() returns ExitCode
 	var pending = PromiseArray.create(0)
 	pending.push(async tick())
-
 	for p in pending 'drain'
 		pending.clear()
 		let n = await p
 		print("{n}\n")
 	end 'drain'
-
 	return 0
 end 'main'
 ```
@@ -451,6 +466,8 @@ error E3207: <fragment>:16:3: 'clear' needs a writable receiver at line 306; 'pe
 ```
 
 <!-- test: a-mutable-isolated-parameter-aliased-by-a-let-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `mutable isolated` parameter is by reference, so binding it to a second name aliases a region the caller still owns.
 
 ```maxon
@@ -464,13 +481,13 @@ type Box
 	end 'create'
 end 'Box'
 
-function alias(box mutable isolated Box) returns Tally
+function alias(mutates box Box) returns Tally
 	let other = box
 	return other.n
 end 'alias'
 
 function main() returns ExitCode
-	var box = Box.create(1) as isolated Box
+	var box = Box.create(1) as Box
 	print("{alias(box)}\n")
 	return 0
 end 'main'
@@ -480,6 +497,8 @@ error E3202: <fragment>:13:14: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-mutable-isolated-parameter-pushed-into-an-array-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Pushing the `mutable isolated` parameter into an array moves it out of the caller's variable.
 
 ```maxon
@@ -495,12 +514,12 @@ end 'Box'
 
 typealias BoxArray = Array with Box
 
-function stash(box mutable isolated Box, all BoxArray)
+function stash(mutates box Box, all BoxArray)
 	all.push(box)
 end 'stash'
 
 function main() returns ExitCode
-	var box = Box.create(1) as isolated Box
+	var box = Box.create(1) as Box
 	var all = BoxArray.create(0)
 	stash(box, all: all)
 	return 0
@@ -511,6 +530,8 @@ error E3202: <fragment>:15:11: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-mutable-isolated-parameter-passed-to-a-keeping-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `adopt` takes its `isolated` parameter by move, so handing it the caller's by-reference region would give two owners.
 
 ```maxon
@@ -524,16 +545,16 @@ type Box
 	end 'create'
 end 'Box'
 
-function adopt(box isolated Box) returns Tally
+function adopt(consumes box Box) returns Tally
 	return box.n
 end 'adopt'
 
-function relay(box mutable isolated Box) returns Tally
+function relay(mutates box Box) returns Tally
 	return adopt(box)
 end 'relay'
 
 function main() returns ExitCode
-	var box = Box.create(1) as isolated Box
+	var box = Box.create(1) as Box
 	print("{relay(box)}\n")
 	return 0
 end 'main'
@@ -543,6 +564,8 @@ error E3202: <fragment>:17:15: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-mutable-isolated-parameter-stored-in-a-field-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Storing the `mutable isolated` parameter in a field leaves the caller's variable naming a region the field now owns.
 
 ```maxon
@@ -557,20 +580,20 @@ type Box
 end 'Box'
 
 type Shelf
-	export var held as isolated Box
+	export var held as Box
 
 	static function create() returns Self
 		return Self{held: Box.create(0)}
 	end 'create'
 
-	function keep(box mutable isolated Box)
+	function keep(mutates box Box)
 		self.held = box
 	end 'keep'
 end 'Shelf'
 
 function main() returns ExitCode
 	var shelf = Shelf.create()
-	var box = Box.create(1) as isolated Box
+	var box = Box.create(1) as Box
 	shelf.keep(box)
 	return 0
 end 'main'
@@ -580,12 +603,14 @@ error E3202: <fragment>:20:15: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: the-array-a-for-loop-drains-is-read-only-for-unique-elements -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 `for` moves each `Ticket` out of `tickets`, so a push to `tickets` inside the body writes the array being drained.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
 
-type Ticket is unique
+type Ticket is noncopyable
 	export var serial as Serial
 
 	static function create(serial Serial) returns Self
@@ -598,12 +623,10 @@ typealias TicketArray = Array with Ticket
 function main() returns ExitCode
 	var tickets = TicketArray.create(0)
 	tickets.push(Ticket.create(1))
-
 	for ticket in tickets 'drain'
 		tickets.push(Ticket.create(2))
 		print("{ticket.serial}\n")
 	end 'drain'
-
 	return 0
 end 'main'
 ```
@@ -625,16 +648,16 @@ type Box
 	end 'create'
 end 'Box'
 
-function peek(box mutable isolated Box) returns Tally
+function peek(mutates box Box) returns Tally
 	return box.n
 end 'peek'
 
-function relay(box mutable isolated Box) returns Tally
+function relay(mutates box Box) returns Tally
 	return peek(box)
 end 'relay'
 
 function main() returns ExitCode
-	var box = Box.create(1) as isolated Box
+	var box = Box.create(1) as Box
 	print("{relay(box)}\n")
 	return 0
 end 'main'
@@ -651,6 +674,7 @@ A method's `mutable isolated` parameter lends the caller's region again to the n
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Ledger
@@ -660,9 +684,8 @@ type Ledger
 		return Self{floor: floor}
 	end 'create'
 
-	function record(rows mutable isolated TallyArray, depth Tally)
-		rows.push(self.floor + depth)
-
+	function record(mutates rows TallyArray, depth Tally)
+		rows.push(try self.floor + depth otherwise panic("out of range"))
 		if depth > 0 'deeper'
 			self.record(rows, depth: depth - 1)
 		end 'deeper'
@@ -671,9 +694,9 @@ end 'Ledger'
 
 function main() returns ExitCode
 	let ledger = Ledger.create(10)
-	var rows = TallyArray.create(0) as isolated TallyArray
+	var rows = TallyArray.create(0) as TallyArray
 	ledger.record(rows, depth: 2)
-	let frozen = freeze rows
+	let frozen = freeze(rows)
 	print("{frozen.count()}\n")
 	return 0
 end 'main'
@@ -686,6 +709,8 @@ end 'main'
 ```
 
 <!-- test: a-mutable-isolated-method-parameter-passed-to-an-isolated-method-parameter-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A method parameter that is not by reference takes the region, so the caller's variable would then name a region another owner holds.
 
 ```maxon
@@ -706,18 +731,18 @@ type Desk
 		return Self{floor: floor}
 	end 'create'
 
-	function adopt(box isolated Box) returns Tally
+	function adopt(consumes box Box) returns Tally
 		return box.n + self.floor
 	end 'adopt'
 
-	function relay(box mutable isolated Box) returns Tally
+	function relay(mutates box Box) returns Tally
 		return self.adopt(box)
 	end 'relay'
 end 'Desk'
 
 function main() returns ExitCode
 	let desk = Desk.create(1)
-	var box = Box.create(1) as isolated Box
+	var box = Box.create(1) as Box
 	print("{desk.relay(box)}\n")
 	return 0
 end 'main'
@@ -727,6 +752,7 @@ error E3202: <fragment>:24:21: a `mutable isolated` parameter is by reference: t
 ```
 
 <!-- test: a-tied-promise-may-live-in-a-local-while-the-caller-keeps-using-the-shared-data -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 Sharing is legal in locals: the caller keeps using `row`, cancels the promise before it returns early on one path, and awaits it on the other.
 
 ```maxon
@@ -750,12 +776,10 @@ function main() returns ExitCode
 	let row = Row.create(1)
 	let later = async bump(row)
 	let before = row.n
-
 	if before > 100 'tooBig'
 		later.cancel()
 		return 3
 	end 'tooBig'
-
 	let n = await later
 	print("{n}\n")
 	return 0
@@ -769,10 +793,12 @@ end 'main'
 ```
 
 <!-- test: a-local-whose-last-use-is-the-async-argument-is-still-tied -->
+<!-- positions: moved -->
 A plain record local has no move: `row` stays readable and other names may alias it, so handing it to `async` as its last use does not untie the promise, and returning that promise is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 type Row
@@ -783,9 +809,9 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
@@ -805,6 +831,7 @@ error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: an-await-in-one-match-arm-does-not-drain-a-tied-promise -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The `await` is the whole body of the `loud` arm, which opens no scope of its own, so only the control flow shows that the `quiet` path leaves the function with the coroutine still holding `row`.
 
@@ -824,22 +851,20 @@ union Mode
 	loud
 end 'Mode'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	let later = async bump(row)
 	let mode = Mode.loud
-
 	match mode 'which'
 		quiet then print("quiet\n")
 		loud then _ = await later
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -848,6 +873,7 @@ error E3212: <fragment>:28:2: this exit leaves the tied promise of the `async` c
 ```
 
 <!-- test: an-early-return-without-an-await-or-cancel-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The `return 0` leaves `leave` while the coroutine still holds `row`, so it must `await` or `.cancel()` the promise first.
 
@@ -862,24 +888,22 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
-function leave(row Row, early bool) returns Tally
+function leave(mutates row Row, early bool) returns Tally
 	let later = async bump(row)
-
 	if early 'leavingEarly'
 		return 0
 	end 'leavingEarly'
-
 	return await later
 end 'leave'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	_ = leave(row, early: true)
 	print("{row.n}\n")
 	return 0
@@ -890,6 +914,7 @@ error E3212: <fragment>:22:3: this exit leaves 'later' neither awaited nor cance
 ```
 
 <!-- test: a-propagating-try-between-the-async-and-the-await-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The failed `try` leaves `leave` with the coroutine still holding `row`, so the exit must `await` or `.cancel()` the promise first.
 
@@ -908,9 +933,9 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
@@ -918,18 +943,17 @@ function check(fail bool) returns Tally throws Refusal
 	if fail 'failing'
 		throw Refusal.refused
 	end 'failing'
-
 	return 1
 end 'check'
 
-function leave(row Row, fail bool) returns Tally throws Refusal
+function leave(mutates row Row, fail bool) returns Tally throws Refusal
 	let later = async bump(row)
 	let extra = try check(fail)
-	return extra + await later
+	return try extra + await later otherwise panic("out of range")
 end 'leave'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	let total = try leave(row, fail: true) otherwise 0
 	print("{total} {row.n}\n")
 	return 0
@@ -940,6 +964,7 @@ error E3212: <fragment>:32:14: this exit leaves 'later' neither awaited nor canc
 ```
 
 <!-- test: an-early-return-cancels-the-tied-coroutine-and-waits-for-it -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 `leave` starts `bump`, lets it begin, then `.cancel()`s it before returning early. The cancel ends `bump`'s sleep and waits for it to finish, so `main`, the caller's caller, reads the completed write.
 
 ```maxon
@@ -962,12 +987,10 @@ end 'bump'
 function leave(row Row, early bool) returns Tally
 	let later = async bump(row)
 	Scheduler.yield()
-
 	if early 'leavingEarly'
 		later.cancel()
 		return 0
 	end 'leavingEarly'
-
 	return await later
 end 'leave'
 
@@ -986,6 +1009,7 @@ end 'main'
 ```
 
 <!-- test: a-throw-exit-cancels-the-tied-coroutine-and-waits-for-it -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 `leave` cancels the started coroutine before it throws, so the error reaches `main` only after `bump` finished its write.
 
 ```maxon
@@ -1012,12 +1036,10 @@ end 'bump'
 function leave(row Row, fail bool) returns Tally throws Refusal
 	let later = async bump(row)
 	Scheduler.yield()
-
 	if fail 'failing'
 		later.cancel()
 		throw Refusal.refused
 	end 'failing'
-
 	return await later
 end 'leave'
 
@@ -1036,6 +1058,7 @@ end 'main'
 ```
 
 <!-- test: cancelling-a-tied-coroutine-that-never-started-leaves-the-data-unwritten -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine is queued and `later.cancel()` runs before it was ever switched in, so it never runs: the write is not made then, and not after the cancel returned either, however long the caller waits.
 
 ```maxon
@@ -1079,6 +1102,7 @@ end 'main'
 ```
 
 <!-- test: cancelling-a-tied-coroutine-that-yielded-waits-for-it-to-finish -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine ran up to its own `Scheduler.yield()` and is ready again when `later.cancel()` runs. The cancel waits for it to run out, so the write is complete when the cancel returns and nothing is written afterwards.
 
 ```maxon
@@ -1123,6 +1147,7 @@ end 'main'
 ```
 
 <!-- test: many-tied-coroutines-cancelled-before-and-after-they-start-never-write-late -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 Alternate laps cancel the coroutine before it starts and after it ran once and yielded. After every cancel returns the counter holds exactly the writes of the laps that let it start, and a final wait adds nothing.
 
 ```maxon
@@ -1144,11 +1169,9 @@ end 'bump'
 
 function lap(row Row, started bool)
 	let later = async bump(row)
-
 	if started 'letItStart'
 		Scheduler.yield()
 	end 'letItStart'
-
 	later.cancel()
 end 'lap'
 
@@ -1156,21 +1179,17 @@ function main() returns ExitCode
 	let row = Row.create(0)
 	var expected = 0 as Tally
 	var started = false
-
 	for i in 0 upto 200 'laps'
 		started = not started
 		lap(row, started: started)
-
 		if started 'wrote'
 			expected = expected + 1
 		end 'wrote'
-
 		if row.n != expected 'late'
 			print("late write at lap {i}: {row.n} != {expected}\n")
 			return 1
 		end 'late'
 	end 'laps'
-
 	sleep(20)
 	Scheduler.yield()
 	print("{row.n} {expected}\n")
@@ -1185,11 +1204,14 @@ end 'main'
 ```
 
 <!-- test: an-async-over-a-construction-that-embeds-the-callers-mutable-local-is-tied -->
+<!-- positions: moved -->
 `Handler.create` stores the caller's `server`, and `main` reads `server` again after the coroutine ran, so the coroutine holds data the caller still uses: the promise is tied and may not be stored in `wakes`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromises = Array with TallyPromise
 
 type Server
@@ -1205,12 +1227,12 @@ type Handler
 	let port as Tally
 
 	static function create(port Tally, server Server) returns Handler
-		return Self{server: server, port: port}
+		return Self{server: server.clone(), port: port}
 	end 'create'
 
-	static function serve(handler Handler) returns Tally
+	static function serve(mutates handler Handler) returns Tally
 		sleep(1)
-		handler.server.n = handler.server.n + 1
+		handler.server.n = try handler.server.n + 1 otherwise panic("out of range")
 		return handler.server.n
 	end 'serve'
 end 'Handler'
@@ -1218,7 +1240,8 @@ end 'Handler'
 function main() returns ExitCode
 	var server = Server.create(1)
 	var wakes = TallyPromises.create(0)
-	wakes.push(async Handler.serve(Handler.create(3, server: server)))
+	var handler = Handler.create(3, server: server)
+	wakes.push(async Handler.serve(handler))
 	let ready = wakes.awaitAny()
 	let woken = try wakes.remove(ready) otherwise panic("main: awaitAny answered a slot of this array")
 	let n = await woken
@@ -1231,13 +1254,19 @@ error E3212: <fragment>:32:8: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: an-async-over-a-shared-value-clone-is-untied -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A `SharedValue` is the designed way to hand a coroutine a cell both sides read, so a second holder passed to `async` does not tie the promise and the promise may be stored.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromises = Array with TallyPromise
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Tally
+
 typealias Cells = Array with Cell
 
 function drain(spoke Cell) returns Tally
@@ -1265,11 +1294,15 @@ end 'main'
 ```
 
 <!-- test: an-async-over-a-reader-taken-from-a-field-is-tied -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- positions: moved -->
 `take` is a method of `slot.child`, which the caller can still reach and write, so the `Reader` it builds is not a clean input: the promise is tied and may not be stored in `wakes`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromises = Array with TallyPromise
 
 type Reader
@@ -1324,6 +1357,8 @@ error E3212: <fragment>:46:8: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: cancelling-a-joined-tied-promise-reports-the-borrow-alone -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 `settle` cancels the join of two tied promises, which is refused as a borrow of a promise no frame owns. The refused body is unknown, so no wait is reported about the call to `settle` inside the window.
 
@@ -1339,7 +1374,7 @@ type Row
 end 'Row'
 
 type Holder
-	export var row as isolated Row
+	export var row as Row
 
 	static function create() returns Self
 		return Self{row: Row.create(0)}
@@ -1349,7 +1384,6 @@ end 'Holder'
 function bump(row Row) returns Tally
 	sleep(1)
 	row.n = row.n + 1
-
 	return row.n
 end 'bump'
 
@@ -1362,11 +1396,10 @@ end 'settle'
 
 function main() returns ExitCode
 	var holder = Holder.create()
-
+	// TODO: modify blocks are not supported in minimaxon
 	modify holder.row 'window'
 		settle(holder.row, flag: true)
 	end 'window'
-
 	return 0
 end 'main'
 ```
@@ -1375,15 +1408,18 @@ error E3141: <fragment>:31:9: a promise cannot be borrowed through 'cancel': it 
 ```
 
 <!-- test: a-function-with-an-abandoned-body-called-inside-a-modify-window-reports-only-the-syntax-error -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `settle` is abandoned at its syntax error, so whether it waits is unknown: the call to it inside the window is not
 reported as one that may wait. `other` is an independent error and stays reported.
 
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias LineArray = Array with String
 
 function settle(n Tally) returns Tally
-	let total = n + )
+	let total = n +)
 	return total
 end 'settle'
 
@@ -1392,13 +1428,12 @@ function other(n Tally) returns Tally
 end 'other'
 
 function main() returns ExitCode
-	let batch = LineArray.create(0) as isolated LineArray
-
+	let batch = LineArray.create(0) as LineArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify batch 'window'
 		let n = settle(3)
 		batch.push("{n}")
 	end 'window'
-
 	return 0
 end 'main'
 ```
@@ -1408,11 +1443,13 @@ error E2004: <fragment>:11:11: Cannot operate on Tally and String
 ```
 
 <!-- test: a-generic-callee-given-to-async-ties-its-promise -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 `work` is generic, so the call is to an instance of it, and the promise of `async work(1, row: row)` is tied to `row` as the promise of a plain callee is.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 type Row
@@ -1425,7 +1462,6 @@ end 'Row'
 
 function work(_ T, row Row) uses T returns Tally
 	sleep(1)
-
 	return row.n
 end 'work'
 
@@ -1451,39 +1487,37 @@ error E3212: <fragment>:20:2: the promise of this `async` call is tied to the mu
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 type Reader
 	export let handle as Tally
 	export let tag as Tally
 
-	static function create(handle Tally, tag Tally) returns isolated Reader
+	static function create(handle Tally, tag Tally) returns Reader
 		return Self{handle: handle, tag: tag}
 	end 'create'
 end 'Reader'
 
 typealias PromiseArray = Array with TallyPromise
 
-function drain(reader isolated Reader) returns Tally
+function drain(consumes reader Reader) returns Tally
 	sleep(1)
-
-	return reader.handle + reader.tag
+	return try reader.handle + reader.tag otherwise panic("out of range")
 end 'drain'
 
-function dispatch(drains mutable PromiseArray)
+function dispatch(mutates drains PromiseArray)
 	let reader = Reader.create(1, tag: 2)
 	let drained = async drain(reader)
 	drains.push(drained)
 end 'dispatch'
 
 function main() returns ExitCode
-	let drains = PromiseArray.create(0)
+	var drains = PromiseArray.create(0)
 	dispatch(drains)
-
-	for drained in drains 'each'
+	for drained in drains.drain() 'each'
 		print("{await drained}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1495,30 +1529,28 @@ end 'main'
 ```
 
 <!-- test: overwriting-a-tied-promise-in-a-loop-without-an-await-is-refused -->
+<!-- skip: language difference: a tied promise is bound by the declaration of a local that ends inside the scope of what it borrows, so the assignment of one to a variable declared before it is E3212 beside the overwrite that maxon refuses (README, Where it differs from Maxon: A tied promise is bound by the declaration of a local) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The assignment drops the promise the loop header carries, so every overwrite of an unawaited tied promise is refused as an exit is.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(5)
 	n = n + 1
-
 	return k
 end 'bump'
 
-function run(a mutable Tally, b mutable Tally) returns Tally
+function run(mutates a Tally, mutates b Tally) returns Tally
 	var promise = async bump(a, k: 1)
 	var lap = 0 as Tally
-
 	while lap < 2 'laps'
 		promise = async bump(b, k: 2)
 		lap = lap + 1
 	end 'laps'
-
 	let k = await promise
-
 	return k
 end 'run'
 
@@ -1535,29 +1567,26 @@ error E3212: <fragment>:16:3: this exit leaves the tied promise of the `async` c
 ```
 
 <!-- test: a-tied-promise-reassigned-through-a-branch-is-awaited-after-the-join -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- unsupported-targets: wasm32-wasi -->
 The promise `await` reads is the join of the two the branch chose, and it is the one the scope's drop reaches too.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(5)
 	n = n + 1
-
 	return k
 end 'bump'
 
-function run(flag bool, a mutable Tally, b mutable Tally) returns Tally
+function run(flag bool, mutates a Tally, mutates b Tally) returns Tally
 	var promise = async bump(a, k: 1)
-
 	if flag 'second'
 		promise.cancel()
 		promise = async bump(b, k: 2)
 	end 'second'
-
 	let k = await promise
-
 	return k
 end 'run'
 

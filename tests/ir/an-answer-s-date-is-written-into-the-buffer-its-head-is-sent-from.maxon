@@ -1,0 +1,27 @@
+// An answer's Date field is written over the placeholder of its head in the buffer the head is sent from, by the runtime
+// from the processor's field (rt.os.httpDateInto), so the head's status line is written of literals, the code's digits and
+// the reason alone, and no String is made for the Date: a server's common path allocates nothing for it (bench/README.md).
+// The head is written into the buffer the connection's Wire keeps, so writing it allocates nothing either.
+// expect-ir: Wire.send calls rt.os.httpDateInto
+// expect-ir: writeStatusLine does not call rt.os.httpDateInto
+// expect-ir: writeStatusLine has no alloc
+// expect-ir: writeAnswerHead has no alloc
+// expect-ir: Answering.sendBody has no alloc
+let Greeting = "Hello, world!"
+
+type Hello implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: Greeting, contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'Hello'
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
+	let serving = server.serve(freeze(Hello.create()))
+	serving.wait()
+	return 0
+end 'main'

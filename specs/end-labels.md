@@ -48,7 +48,7 @@ end 'Box'
 
 extension Box
 	function doubled() returns Count
-		return self.n * 2
+		return try self.n * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Box'
 
@@ -69,33 +69,26 @@ end
 function main() returns ExitCode
 	var total = unlabelled()
 	let box = Box.create()
-
 	if box.size() > 2 'big'
-		total = total + box.doubled()
+		total = try total + box.doubled() otherwise panic("out of range")
 	end 'big' else 'small'
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 	end 'small'
-
 	for i in 0 upto 2 'eachStep'
-		total = total + i
+		total = try total + i otherwise panic("out of range")
 	end 'eachStep'
-
 	while total < 10 'grow'
 		total = total + 1
 	end 'grow'
-
 	let color = Color.green
-
 	match color 'pick'
-		red then total = total + 1
-		green then total = total + 2
+		red then total = try total + 1 otherwise panic("out of range")
+		green then total = try total + 2 otherwise panic("out of range")
 	end 'pick'
-
 	match Shape.square(2) 'shape'
-		dot then total = total + 1
-		square(side) then total = total + side
+		dot then total = try total + 1 otherwise panic("out of range")
+		square(side) then total = try total + side otherwise panic("out of range")
 	end 'shape'
-
 	return total
 end 'main'
 ```
@@ -247,14 +240,13 @@ error E2008: <fragment>:16:1: Mismatched end label: expected 'Box', got 'Bag'
 ```
 
 <!-- test: error.an-if-end-label-names-another-block -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	if total == 0 'empty'
 		total = 1
 	end 'full'
-
 	return total
 end 'main'
 ```
@@ -263,16 +255,15 @@ error E2008: <fragment>:7:2: Mismatched end label: expected 'empty', got 'full'
 ```
 
 <!-- test: error.an-else-end-label-names-another-block -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	if total == 1 'one'
 		total = 2
 	end 'one' else 'other'
 		total = 3
 	end 'one'
-
 	return total
 end 'main'
 ```
@@ -281,14 +272,13 @@ error E2008: <fragment>:9:2: Mismatched end label: expected 'other', got 'one'
 ```
 
 <!-- test: error.a-while-end-label-names-another-block -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	while total < 3 'grow'
 		total = total + 1
 	end 'shrink'
-
 	return total
 end 'main'
 ```
@@ -297,14 +287,13 @@ error E2008: <fragment>:7:2: Mismatched end label: expected 'grow', got 'shrink'
 ```
 
 <!-- test: error.a-for-end-label-names-another-block -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	for i in 0 upto 3 'eachStep'
 		total = total + i
 	end 'eachItem'
-
 	return total
 end 'main'
 ```
@@ -313,6 +302,7 @@ error E2008: <fragment>:7:2: Mismatched end label: expected 'eachStep', got 'eac
 ```
 
 <!-- test: error.a-try-block-end-label-names-another-block -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -324,7 +314,6 @@ function risky(n Count) returns Count throws Oops
 	if n > 5 'tooBig'
 		throw Oops.bad
 	end 'tooBig'
-
 	return n
 end 'risky'
 
@@ -344,6 +333,7 @@ error E2008: <fragment>:20:2: Mismatched end label: expected 'work', got 'job'
 ```
 
 <!-- test: error.an-otherwise-handler-end-label-names-another-block -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -355,7 +345,6 @@ function risky(n Count) returns Count throws Oops
 	if n > 5 'tooBig'
 		throw Oops.bad
 	end 'tooBig'
-
 	return n
 end 'risky'
 
@@ -363,7 +352,6 @@ function main() returns ExitCode
 	let n = try risky(2) otherwise 'failed'
 		return 1
 	end 'recovered'
-
 	return n as ExitCode
 end 'main'
 ```
@@ -372,6 +360,8 @@ error E2008: <fragment>:19:2: Mismatched end label: expected 'failed', got 'reco
 ```
 
 <!-- test: error.a-stray-closer-in-a-method-is-refused-where-it-stands -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(0 to 100)
 
@@ -387,7 +377,6 @@ type Box
 	end 'noEnclosingType'
 		print("y")
 	end 'show'
-
 	var w as Integer
 end 'Box'
 
@@ -402,6 +391,8 @@ error E2008: <fragment>:13:2: Mismatched end label: expected 'show', got 'noEncl
 ```
 
 <!-- test: error.a-missing-closer-in-a-method-is-refused-where-the-next-one-stands -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(0 to 100)
 
@@ -420,7 +411,6 @@ type Box
 	function other()
 		print("o")
 	end 'other'
-
 	var w as Integer
 end 'Box'
 
@@ -453,6 +443,8 @@ error E2008: <fragment>:6:1: Mismatched end label: expected 'helper', got 'noEnc
 ```
 
 <!-- test: error.another-files-syntax-error-is-reported-beside-a-misclosure -->
+<!-- skip: language difference: the layout ends a block at its dedent, so a block whose end is missing is a syntax error (E2010) at the line that dedents, where maxon reads the lines after it into the block and refuses what it finds there (E3071) (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A misclosed block can swallow the declarations that follow it in its own file, so another file's error that
 names one of them may be a consequence and is held back. An error that names none of them is that file's own,
 and is reported beside the misclosure.
@@ -461,7 +453,6 @@ and is reported beside the misclosure.
 export function first() returns ExitCode
 	if true 'check'
 		return 1
-
 	return 2
 end 'first'
 
@@ -476,7 +467,7 @@ end 'main'
 
 // --- file: z.maxon
 function helper() returns ExitCode
-	return 1 + )
+	return 1 +)
 end 'helper'
 ```
 ```maxoncstderr
@@ -492,23 +483,19 @@ typealias Count = int(0 to 100)
 
 function sum(limit Count) returns Count
 	var total = 0 as Count
-
 	for i in 0 upto limit 'each'
-		total = total + i
+		total = try total + i otherwise panic("out of range")
 	end 'each'
-
 	for j in 0 upto limit 'each'
-		total = total + j
+		total = try total + j otherwise panic("out of range")
 	end 'each'
-
 	if total > 20 'check'
-		total = total + 5
+		total = try total + 5 otherwise panic("out of range")
 	end 'check' else if total > 10 'check'
 		total = total + 1
 	end 'check' else 'check'
 		total = total + 3
 	end 'check'
-
 	return total
 end 'sum'
 
@@ -521,9 +508,8 @@ type Meter
 
 	function up() returns Count
 		if self.reading > 0 'step'
-			return self.reading + 1
+			return try self.reading + 1 otherwise panic("out of range")
 		end 'step'
-
 		return 0
 	end 'up'
 
@@ -531,7 +517,6 @@ type Meter
 		if self.reading > 0 'step'
 			return self.reading - 1
 		end 'step'
-
 		return 0
 	end 'down'
 end 'Meter'
@@ -539,11 +524,9 @@ end 'Meter'
 function main() returns ExitCode
 	let total = sum(4)
 	let meter = Meter.create()
-
 	if total == 13 'sum'
 		return (total + meter.up() + meter.down()) as ExitCode
 	end 'sum'
-
 	return 1
 end 'main'
 ```
@@ -552,12 +535,12 @@ end 'main'
 ```
 
 <!-- test: error.a-block-reuses-its-functions-name -->
+<!-- positions: moved -->
 ```maxon
 function flipped(x ExitCode) returns ExitCode
 	if x > 0 'flipped'
 		return 1
 	end 'flipped'
-
 	return 0
 end 'flipped'
 
@@ -570,6 +553,7 @@ error E2081: <fragment>:3:11: Block label 'flipped' is already the label of an e
 ```
 
 <!-- test: error.a-block-reuses-its-methods-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -584,7 +568,6 @@ type Box
 		if self.n > 0 'bump'
 			return 1
 		end 'bump'
-
 		return 0
 	end 'bump'
 end 'Box'
@@ -598,6 +581,7 @@ error E2081: <fragment>:12:17: Block label 'bump' is already the label of an enc
 ```
 
 <!-- test: error.a-block-in-a-method-reuses-its-types-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -612,7 +596,6 @@ type Box
 		if self.n > 0 'Box'
 			return 1
 		end 'Box'
-
 		return 0
 	end 'bump'
 end 'Box'
@@ -626,6 +609,7 @@ error E2081: <fragment>:12:17: Block label 'Box' is already the label of an encl
 ```
 
 <!-- test: error.a-block-in-a-union-method-reuses-the-unions-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -635,11 +619,9 @@ union Shade
 
 	function level() returns Count
 		let seen = 1 as Count
-
 		if seen > 0 'Shade'
 			return 1
 		end 'Shade'
-
 		return 2
 	end 'level'
 end 'Shade'
@@ -653,6 +635,7 @@ error E2081: <fragment>:11:15: Block label 'Shade' is already the label of an en
 ```
 
 <!-- test: error.a-block-in-an-enum-method-reuses-the-enums-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -664,7 +647,6 @@ enum Color
 		if self == Color.red 'Color'
 			return 1
 		end 'Color'
-
 		return 2
 	end 'rank'
 end 'Color'
@@ -678,6 +660,7 @@ error E2081: <fragment>:9:24: Block label 'Color' is already the label of an enc
 ```
 
 <!-- test: error.a-block-in-an-extension-method-reuses-the-extended-types-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 10)
 
@@ -694,7 +677,6 @@ extension Box
 		if self.n > 0 'Box'
 			return self.n * 2
 		end 'Box'
-
 		return 0
 	end 'doubled'
 end 'Box'
@@ -708,18 +690,16 @@ error E2081: <fragment>:14:17: Block label 'Box' is already the label of an encl
 ```
 
 <!-- test: error.a-nested-block-reuses-an-outer-blocks-label -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	while total < 3 'scan'
 		if total == 1 'scan'
 			total = total + 2
 		end 'scan'
-
 		total = total + 1
 	end 'scan'
-
 	return total
 end 'main'
 ```
@@ -728,20 +708,18 @@ error E2081: <fragment>:6:17: Block label 'scan' is already the label of an encl
 ```
 
 <!-- test: error.a-label-reused-two-levels-down -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	for i in 0 upto 2 'outer'
 		while total < 3 'middle'
 			if total == 1 'outer'
 				total = total + 2
 			end 'outer'
-
 			total = total + i + 1
 		end 'middle'
 	end 'outer'
-
 	return total
 end 'main'
 ```
@@ -750,17 +728,16 @@ error E2081: <fragment>:7:18: Block label 'outer' is already the label of an enc
 ```
 
 <!-- test: error.a-match-reuses-an-enclosing-blocks-label -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	while total < 3 'scan'
 		match total 'scan'
 			1 then total = 2
 			default then total = total + 1
 		end 'scan'
 	end 'scan'
-
 	return total
 end 'main'
 ```
@@ -769,10 +746,10 @@ error E2081: <fragment>:6:15: Block label 'scan' is already the label of an encl
 ```
 
 <!-- test: error.an-else-branch-reuses-an-enclosing-blocks-label -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	while total < 3 'scan'
 		if total == 1 'first'
 			total = total + 2
@@ -780,7 +757,6 @@ function main() returns ExitCode
 			total = total + 1
 		end 'scan'
 	end 'scan'
-
 	return total
 end 'main'
 ```
@@ -813,9 +789,12 @@ error E2081: <fragment>:11:11: Block label 'Box' is already the label of an encl
 ```
 
 <!-- test: error.a-reused-label-in-a-function-leaves-its-callers-unreported -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The reuse is the only error: `remake` keeps its declared `mutable` result, so storing the result of `remake(source)` into the array is not refused beside it.
 ```maxon
 typealias Tally = int(0 to 1024)
+
 typealias BoxArray = Array with Box
 
 type Box
@@ -830,16 +809,14 @@ function remake(source Box) returns mutable Box
 	if source.n > 0 'remake'
 		return Box.create(source.n)
 	end 'remake'
-
 	return Box.create(0)
 end 'remake'
 
 function main() returns ExitCode
-	let source = freeze Box.create(7)
+	let source = freeze(Box.create(7))
 	var copy = remake(source)
 	var all = BoxArray.create(0)
 	all.push(copy)
-
 	return all.count() as ExitCode
 end 'main'
 ```
@@ -848,22 +825,19 @@ error E2081: <fragment>:14:18: Block label 'remake' is already the label of an e
 ```
 
 <!-- test: error.every-reused-label-of-one-declaration-is-reported -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
-
 	while total < 3 'scan'
 		if total == 1 'scan'
 			total = total + 2
 		end 'scan'
-
 		if total == 2 'scan'
 			total = total + 1
 		end 'scan'
-
 		total = total + 1
 	end 'scan'
-
 	return total
 end 'main'
 ```

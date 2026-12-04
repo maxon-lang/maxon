@@ -1,0 +1,70 @@
+// recordIn's loop is an if/else-if chain where each arm assigns a variable the loop carries (a record field, a Count
+// from a try, a String, two bools), ending in a throw. On x64 two of its arms end in a jump that passes three constants
+// to the join while 13 values live across it, and spilling's sweep of constants made them again before the jump in a
+// rotation that never ended (maxon-bin/backend/spill.maxon, leavesPlain): the build hung in emitModule with no diagnostic.
+// arm64, with more registers, never reached it; the corpus's compile of this file for x64 guards it.
+typealias Strings = Array with String
+
+enum RecordError
+	malformed
+end 'RecordError'
+
+type Record
+	var output as String
+	var compiler as String
+
+	static function make() returns Record
+		return Record{output: "", compiler: ""}
+	end 'make'
+end 'Record'
+
+function fieldAt(fields Strings, at Count) returns String throws RecordError
+	let field = try fields.get(at) otherwise throw RecordError.malformed
+	return field.clone()
+end 'fieldAt'
+
+function countAt(fields Strings, at Count) returns Count throws RecordError
+	let text = try fieldAt(fields, at: at)
+	return try Count.fromString(text) otherwise throw RecordError.malformed
+end 'countAt'
+
+function lines(text String) returns Strings
+	var found = Strings.create(0)
+	found.push(text.clone())
+	return found
+end 'lines'
+
+function recordIn(text String) returns Record throws RecordError
+	var build = Record.make()
+	var started = 0 as Count
+	var outputStamp = ""
+	var sawFormat = false
+	var sawFile = false
+	for line in lines(text) 'lines'
+		let fields = lines(line)
+		let label = try fieldAt(fields, at: 0)
+		if label == "format" 'format'
+			sawFormat = true
+		end 'format' else if label == "output" 'output'
+			build.output = try fieldAt(fields, at: 1)
+		end 'output' else if label == "started" 'started'
+			started = try countAt(fields, at: 1)
+		end 'started' else if label == "compiler" 'compiler'
+			build.compiler = try fieldAt(fields, at: 1)
+		end 'compiler' else if label == "file" 'file'
+			outputStamp = try fieldAt(fields, at: 1)
+			sawFile = true
+		end 'file' else 'unknown'
+			throw RecordError.malformed
+		end 'unknown'
+	end 'lines'
+	if not (sawFormat and sawFile) or started == 0 then throw RecordError.malformed
+	build.compiler = outputStamp
+	return build
+end 'recordIn'
+
+function main() returns ExitCode
+	let r = try recordIn("x") otherwise return 1
+	print(r.output)
+	return 0
+end 'main'

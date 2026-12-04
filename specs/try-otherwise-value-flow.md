@@ -36,7 +36,6 @@ function double(x ExitCode) returns ExitCode throws E
 	if x > 100 'big'
 		throw E.bad
 	end 'big'
-
 	return x * 2
 end 'double'
 
@@ -85,7 +84,6 @@ function ident(x ExitCode) returns ExitCode throws E
 	if x > 100 'big'
 		throw E.bad
 	end 'big'
-
 	return x
 end 'ident'
 
@@ -113,7 +111,6 @@ function double(x ExitCode) returns ExitCode throws E
 	if x > 100 'big'
 		throw E.bad
 	end 'big'
-
 	return x * 2
 end 'double'
 
@@ -173,21 +170,21 @@ receiver's try-merge block unterminated (assertAllBlocksTerminated panic).
 Two such statements in one block expose it — the second try would overwrite the
 entry block's terminator, orphaning the first try's merge.
 ```maxon
-function swapFirstTwo(rows StringArray, doSwap bool)
+function swapFirstTwo(mutates rows StringArray, doSwap bool)
 	if doSwap 'swap'
 		let tmp = (try rows.get(0) otherwise panic("oob")).clone()
-		try rows.set(0, value: try rows.get(1) otherwise panic("oob")) otherwise panic("oob")
+		try rows.set(0, value: try rows.get(1).clone() otherwise panic("oob")) otherwise panic("oob")
 		try rows.set(1, value: tmp) otherwise panic("oob")
 	end 'swap'
 end 'swapFirstTwo'
 
 function main() returns ExitCode
-	let rows = StringArray.create(0)
+	var rows = StringArray.create(0)
 	rows.push("a")
 	rows.push("b")
 	swapFirstTwo(rows, doSwap: true)
 	let first = try rows.get(0) otherwise panic("oob")
-	return first.byteLength() as ExitCode
+	return try first.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -205,20 +202,21 @@ that must consume its own `otherwise` — so this must parse without an
 "otherwise requires try" (E3058) error.
 ```maxon
 typealias Tally = int(0 to 125)
+
 typealias BoolArray = Array with bool
 
 function countSet(bits BoolArray) returns Tally
 	var n = 0 as Tally
 	for i in 0 upto bits.count() 'each'
-		if (try bits.get(i) otherwise false) 'set'
-			n = n + 1
+		if (bits.get(i)) 'set'
+			n = try n + 1 otherwise panic("out of range")
 		end 'set'
 	end 'each'
 	return n
 end 'countSet'
 
 function main() returns ExitCode
-	let b = BoolArray.create(0)
+	var b = BoolArray.create(0)
 	b.push(true)
 	b.push(false)
 	b.push(true)
@@ -241,6 +239,7 @@ without an "otherwise requires try" (E3058) error. Mirrors the compiler's own
 `validateEscapes` (`if ... not isHexDigitByte(try bytes.get(i + 2) otherwise 0)`).
 ```maxon
 typealias Octet = int(0 to 255)
+
 typealias OctetArray = Array with Octet
 
 function isBig(b Octet) returns bool
@@ -255,7 +254,7 @@ function check(bytes OctetArray, i Octet) returns ExitCode
 end 'check'
 
 function main() returns ExitCode
-	let a = OctetArray.create(0)
+	var a = OctetArray.create(0)
 	a.push(200)
 	return check(a, i: 0)
 end 'main'
@@ -281,7 +280,7 @@ type Row
 	export var label as String
 
 	static function create(label String) returns Row
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Row'
 
@@ -291,17 +290,17 @@ function longestLen(rows RowArray) returns ExitCode
 	var best = 0 as GraphemeIndex
 	var i = 0 as Count
 	while i < rows.count() 'scan'
-		let len = (try rows.get(i) otherwise break).label.count()
+		let len = (rows.get(i)).label.count()
 		if len > best 'bigger'
-			best = len
+			best = len as GraphemeIndex
 		end 'bigger'
 		i = i + 1
 	end 'scan'
-	return best as ExitCode
+	return try best as ExitCode otherwise panic("out of range")
 end 'longestLen'
 
 function main() returns ExitCode
-	let rows = RowArray.create(0)
+	var rows = RowArray.create(0)
 	rows.push(Row.create("ab"))
 	rows.push(Row.create("abcd"))
 	rows.push(Row.create("a"))
@@ -342,13 +341,13 @@ function risky(ok bool) returns Item throws Fail
 end 'risky'
 
 function choose(fallback Item, ok bool) returns Integer
-	let got = try risky(ok) otherwise fallback
+	let got = try risky(ok) otherwise fallback.clone()
 	return got.n
 end 'choose'
 
 function main() returns ExitCode
 	let f = Item.create(5)
-	return (choose(f, ok: false) + choose(f, ok: true)) as ExitCode
+	return try (choose(f, ok: false) + choose(f, ok: true)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -375,8 +374,8 @@ function risky(ok bool) returns String throws Fail
 end 'risky'
 
 function choose(base String, ok bool) returns Len
-	let got = try risky(ok) otherwise base
-	return got.count()
+	let got = try risky(ok) otherwise base.clone()
+	return try got.count() as Len otherwise panic("out of range")
 end 'choose'
 
 function main() returns ExitCode
@@ -394,7 +393,9 @@ The cast emits no op and records a range site, so the division is the value the 
 zero count takes the `otherwise`, and the answer is 5.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Wide = int(-1000000000000 to 1000000000000)
 
 function pick() returns Wide
@@ -403,7 +404,7 @@ function pick() returns Wide
 end 'pick'
 
 function main() returns ExitCode
-	return pick() as ExitCode
+	return try pick() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

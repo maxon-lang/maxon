@@ -66,11 +66,12 @@ error E1004: <fragment>:4:14: Malformed UTF-8 in string interpolation: a surroga
 ```
 
 <!-- test: the-scalar-values-beside-the-surrogate-block-are-literals -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### U+D7FF and U+E000 are the last and first scalar values beside the block
 
 ```maxon
 function show(label String, c Character)
-	let wellFormed = utf8IsWellFormed(c.toString().toByteArray())
+	let wellFormed = utf8IsWellFormed("{c}".toByteArray())
 	print("{label}: {c.codepoint()} {c.byteLength()} {wellFormed}\n")
 end 'show'
 
@@ -91,11 +92,12 @@ last: 128512 4 true
 ```
 
 <!-- test: advance-by-steps-over-the-surrogate-block -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### `advanceBy` counts scalar values, in either direction
 
 ```maxon
 function show(label String, c Character)
-	let wellFormed = utf8IsWellFormed(c.toString().toByteArray())
+	let wellFormed = utf8IsWellFormed("{c}".toByteArray())
 	print("{label}: {c.codepoint()} {c.byteLength()} {wellFormed}\n")
 end 'show'
 
@@ -105,7 +107,6 @@ function main() returns ExitCode
 	let afterBlock = '\uE000'
 	let twoAfter = '\uE001'
 	let first = '\0'
-
 	show("D7FF +1", c: beforeBlock.advanceBy(1))
 	show("D7FF +2", c: beforeBlock.advanceBy(2))
 	show("D7FE +2", c: twoBefore.advanceBy(2))
@@ -134,6 +135,7 @@ a +1: 98 1 true
 ```
 
 <!-- test: a-character-range-skips-the-surrogate-block -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### A character range over the block visits scalar values only
 
 ```maxon
@@ -141,26 +143,19 @@ function main() returns ExitCode
 	for c in '\uD7FE' to '\uE001' 'closed'
 		print("{c.codepoint()} ")
 	end 'closed'
-
 	print("\n")
-
 	for c in '\uD7FF' upto '\uE001' 'halfOpen'
 		print("{c.codepoint()} ")
 	end 'halfOpen'
-
 	print("\n")
-
 	var trips = 0 as Count
 	var wellFormed = true
-
 	for c in '\u0000' to '\uFFFF' 'basicPlane'
 		trips = trips + 1
-
-		if not utf8IsWellFormed(c.toString().toByteArray()) 'malformed'
+		if not utf8IsWellFormed("{c}".toByteArray()) 'malformed'
 			wellFormed = false
 		end 'malformed'
 	end 'basicPlane'
-
 	print("{trips} {wellFormed}\n")
 	return 0
 end 'main'
@@ -175,6 +170,7 @@ end 'main'
 ```
 
 <!-- test: json-refuses-a-lone-surrogate-escape -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### A JSON `\u` escape is a scalar value or half of a surrogate pair
 
 ```maxon
@@ -183,7 +179,6 @@ function show(label String, text String)
 		print("{label}: refused\n")
 		return
 	end 'refused'
-
 	let value = doc.get(doc.root).stringValue
 	print("{label}: {value.byteLength()} {utf8IsWellFormed(value.toByteArray())}\n")
 end 'show'
@@ -213,6 +208,7 @@ first after block: 3 true
 ```
 
 <!-- test: utf8-append-codepoint-refuses-a-surrogate -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ### Encoding a surrogate codepoint panics
 
 ```maxon

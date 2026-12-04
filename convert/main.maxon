@@ -1,0 +1,419 @@
+let sourceExt = ".maxon"
+
+let specExt = ".md"
+
+let exitOK = 0 as ExitCode
+
+let exitCheckFailed = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+let advanceFlag = "--advance-source"
+
+function usageText() returns String
+	var lines = StringArray.create(0)
+	lines.push("usage:")
+	lines.push("  convert [--specs [--advance-source]] [--write] [--check] [--out=DIR] [--listing=FILE] [--layout-cache=FILE --layout-key=KEY] [--layout-dir=DIR] [<path>...]")
+	lines.push("")
+	lines.push("Converts existing Maxon (.maxon) source files to minimaxon syntax and layout.")
+	lines.push("Unsupported constructs are preserved with inline // TODO comments and warnings on stderr.")
+	lines.push("")
+	lines.push("Flags:")
+	lines.push("  -w, --write      rewrite .maxon files in place")
+	lines.push("  -o, --out=DIR    write converted .maxon files under DIR")
+	lines.push("  --listing=FILE   the library's listing (stdlib/files.txt): a declaration of a file of maxon's library that no")
+	lines.push("                   public or export marks becomes export when a file of another module of the listing, or one it does")
+	lines.push("                   not list, names it (visibility.maxon); without it the rule is off")
+	lines.push("  --layout-cache=FILE")
+	lines.push("                   with --layout-key=KEY: keep the layout of each snippet in FILE, and take it from there when KEY is the")
+	lines.push("                   one the file was written for. KEY must name the formatter (the compiler's fmt): it is the one thing")
+	lines.push("                   that says a layout may have changed")
+	lines.push("  --layout-dir=DIR write the snippets that the compiler formats under DIR, not in the directory of temporary files")
+	lines.push("  --check          do not write; print each kind of warning with its count and the number of files it")
+	lines.push("                   appears in, most frequent first; exit 1 if any file would change or has warnings")
+	lines.push("  --specs          the inputs are maxon spec files (.md): each test's maxon block is converted and a test that")
+	lines.push("                   warned gets a '<!-- skip: kind; kind -->' line after its test marker; files with no test are")
+	lines.push("                   left out; the warnings are not printed one by one (each is a // TODO in its test) and the summary")
+	lines.push("                   counts tests, not warnings. With --out, the one path is maxon's specs directory, and DIR/SOURCE")
+	lines.push("                   pins its content (specsource.maxon): a directory of other content than the pinned one is refused,")
+	lines.push("                   and else DIR's .md files but its README are deleted before the converted ones are written")
+	lines.push("  --advance-source with --specs --out: convert from a directory of other content on purpose, and pin it")
+	lines.push("")
+	lines.push("With no paths (or '-'), reads from stdin and writes to stdout.")
+	lines.push("With a single file and neither --write nor --out, writes to stdout.")
+	var out = ""
+	for (i, line) in lines.enumerated() 'each'
+		out = line.clone() if i == 0 else "{out}\n{line}"
+	end 'each'
+	return out
+end 'usageText'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	var rest = StringArray.create(0)
+	for (i, arg) in args.enumerated() 'each'
+		if i > 0 then rest.push(arg.clone())
+	end 'each'
+	return runMain(rest)
+end 'main'
+
+// Job is a file to convert: where it is, and its path under the directory it was found in.
+type Job
+	export var srcPath as String
+	export var relPath as String
+
+	static function make(consumes srcPath String, consumes relPath String) returns Job
+		return Job{srcPath: srcPath, relPath: relPath}
+	end 'make'
+end 'Job'
+
+typealias Jobs = Array with Job
+
+typealias WarningKinds = Array with WarningKind
+
+// quoted is text as Go's %q writes it, for the flags this command does not know.
+function quoted(text String) returns String
+	var out = "\""
+	for c in text 'each'
+		if c == "\"" or c == "\\" 'escape'
+			out = "{out}\\{c}"
+		end 'escape' else 'plain'
+			out = "{out}{c}"
+		end 'plain'
+	end 'each'
+	return "{out}\""
+end 'quoted'
+
+function runMain(args StringArray) returns ExitCode
+	var writeInPlace = false
+	var checkOnly = false
+	var specs = false
+	var advance = false
+	var outDir = ""
+	var listingPath = ""
+	var cachePath = ""
+	var cacheKey = ""
+	var run = Run.create()
+	var paths = StringArray.create(0)
+	var takesOut = false
+	for arg in args 'flags'
+		if takesOut 'outArgument'
+			outDir = arg.clone()
+			takesOut = false
+		end 'outArgument' else if arg == "-h" or arg == "--help" 'help'
+			print("{usageText()}\n")
+			return exitOK
+		end 'help' else if arg == "--specs" 'specs'
+			specs = true
+		end 'specs' else if arg == advanceFlag 'advance'
+			advance = true
+		end 'advance' else if arg == "-w" or arg == "--write" 'write'
+			writeInPlace = true
+		end 'write' else if arg == "--check" 'check'
+			checkOnly = true
+		end 'check' else if arg == "-o" 'out'
+			takesOut = true
+		end 'out' else if arg.startsWith("--out=") 'outFlag'
+			outDir = afterPrefix(arg, prefix: "--out=")
+		end 'outFlag' else if arg.startsWith("--layout-cache=") 'cache'
+			cachePath = afterPrefix(arg, prefix: "--layout-cache=")
+		end 'cache' else if arg.startsWith("--layout-key=") 'key'
+			cacheKey = afterPrefix(arg, prefix: "--layout-key=")
+		end 'key' else if arg.startsWith("--layout-dir=") 'dir'
+			run.layout.dir = afterPrefix(arg, prefix: "--layout-dir=")
+		end 'dir' else if arg.startsWith("--listing=") 'listing'
+			listingPath = afterPrefix(arg, prefix: "--listing=")
+		end 'listing' else if arg.startsWith("-") and arg != "-" 'unknown'
+			printError("convert: unknown flag {quoted(arg)}\n{usageText()}\n")
+			return exitUsage
+		end 'unknown' else 'path'
+			paths.push(arg.clone())
+		end 'path'
+	end 'flags'
+	if takesOut 'missingOut'
+		printError("convert: missing argument for -o\n")
+		return exitUsage
+	end 'missingOut'
+	let inputExt = specExt if specs else sourceExt
+	if writeInPlace and outDir != "" 'writeAndOut'
+		printError("convert: --write and --out cannot be used together\n")
+		return exitUsage
+	end 'writeAndOut'
+	if listingPath != "" 'listing'
+		match readLibraryListing(listingPath) 'read'
+			ok(modules) then run.listing = modules.clone()
+			failed(message) then return usageFailure(message)
+		end 'read'
+		run.listed = true
+	end 'listing'
+	if (cachePath == "") != (cacheKey == "") 'cachePair'
+		printError("convert: --layout-cache and --layout-key go together\n")
+		return exitUsage
+	end 'cachePair'
+	if cachePath != "" 'cache'
+		run.layout.cache = LayoutCache.open(cachePath.clone(), key: cacheKey.clone())
+		run.layout.cached = true
+	end 'cache'
+	if run.layout.dir != "" 'layoutDir'
+		if not makeDirectories(run.layout.dir) 'refused'
+			printError("convert: cannot create {run.layout.dir}\n")
+			return exitUsage
+		end 'refused'
+	end 'layoutDir'
+	if checkOnly and (writeInPlace or outDir != "") 'checkAndWrite'
+		printError("convert: --check cannot be combined with --write or --out\n")
+		return exitUsage
+	end 'checkAndWrite'
+	// A conversion of spec files into a directory converts maxon's specs directory, and pins its content there.
+	let pinned = specs and outDir != ""
+	if advance and not pinned 'advanceAlone'
+		printError("convert: {advanceFlag} needs --specs and --out=DIR\n")
+		return exitUsage
+	end 'advanceAlone'
+	var pin = Pin.none()
+	if pinned 'pin'
+		if paths.count() != 1 'onePath'
+			printError("convert: --specs with --out converts one directory, maxon's specs directory\n")
+			return exitUsage
+		end 'onePath'
+		match checkPin(paths.get(0), outDir: outDir, advance: advance) 'checked'
+			ok(found) then pin = found.clone()
+			failed(message) then return usageFailure(message)
+		end 'checked'
+		match removeConverted(outDir) 'removed'
+			removed then break
+			failed(message) then return usageFailure(message)
+		end 'removed'
+	end 'pin'
+	// Read from stdin when no paths or '-' is given.
+	if paths.count() == 0 or (paths.count() == 1 and (paths.get(0)) == "-") 'stdin'
+		var reader = Console.stdin()
+		let data = try reader.readToEnd() otherwise ByteArray.create(0)
+		let res = convertFile(run, specs: specs, name: "<stdin>", text: String.from(data), spawned: StringArray.create(0))
+		for w in res.warnings 'each'
+			printError("{w.toString()}\n")
+		end 'each'
+		if checkOnly 'check'
+			if res.changed or res.warnings.count() > 0 then return exitCheckFailed
+			return exitOK
+		end 'check'
+		print(res.text)
+		return exitOK
+	end 'stdin'
+	var jobs = Jobs.create(0)
+	for p in paths 'paths'
+		let path = try FilePath.from(p) otherwise return usageFailure("{p}: not a path")
+		if not Directory.isDirectory(path) 'file'
+			if not File.exists(path) then return usageFailure("stat {p}: no such file or directory")
+			jobs.push(Job.make(p.clone(), relPath: path.filename()))
+			continue 'paths'
+		end 'file'
+		var found = StringArray.create(0)
+		walkFiles(p, isRoot: true, ext: inputExt, files: found)
+		found.sort()
+		for file in found 'each'
+			jobs.push(Job.make(file.clone(), relPath: relativePath(file, base: p)))
+		end 'each'
+	end 'paths'
+	if jobs.count() == 0 then return usageFailure("no {inputExt} files found")
+	if jobs.count() > 1 and not writeInPlace and outDir == "" and not checkOnly then return usageFailure("multiple files require --write, --out=DIR, or --check")
+	// A type may be spawned in another file of the run than the one that declares it. A spec test's program is one test's
+	// code, which its own conversion reads.
+	var spawned = StringArray.create(0)
+	if not specs 'spawned'
+		for job in jobs 'each'
+			let text = readFileText(job.srcPath)
+			for name in spawnedTypesOf(text) 'names'
+				if not spawned.contains(name) then spawned.push(name.clone())
+			end 'names'
+		end 'each'
+	end 'spawned'
+	run.layout.startCollecting()
+	for job in jobs 'collect'
+		_ = convertFile(run, specs: specs, name: job.srcPath, text: readFileText(job.srcPath), spawned: spawned)
+	end 'collect'
+	run.layout.formatCollected()
+	var changed = false
+	var hasWarnings = false
+	var changedFiles = 0 as Count
+	var files = 0 as Count
+	var tally = WarningTally.create()
+	var counts = TestCounts.create()
+	for job in jobs 'jobs'
+		let source = try FilePath.from(job.srcPath) otherwise return usageFailure("{job.srcPath}: not a path")
+		let text = try File.readText(source) otherwise return usageFailure("open {job.srcPath}: cannot read it")
+		let res = convertFile(run, specs: specs, name: job.srcPath, text: text, spawned: spawned)
+		if specs and res.tests.count() == 0 then continue 'jobs'
+		files = try files + 1 otherwise panic("out of range")
+		for w in res.warnings 'each'
+			hasWarnings = true
+			if not specs 'print'
+				printError("{w.toString()}\n")
+				tally.add(w)
+			end 'print'
+		end 'each'
+		counts.add(job.srcPath, tests: res.tests, tally: tally)
+		if res.changed 'changed'
+			changed = true
+			changedFiles = try changedFiles + 1 otherwise panic("out of range")
+		end 'changed'
+		if checkOnly 'check'
+			continue 'jobs'
+		end 'check' else if writeInPlace 'write'
+			if res.changed then try File.writeText(source, content: res.text) otherwise return usageFailure("open {job.srcPath}: cannot write it")
+		end 'write' else if outDir != "" 'out'
+			let dst = joinPath(outDir, rel: job.relPath)
+			let target = try FilePath.from(dst) otherwise return usageFailure("{dst}: not a path")
+			let parent = try target.parent() otherwise return usageFailure("{dst}: no directory")
+			if not makeDirectories(parent.toString()) then return usageFailure("mkdir {parent.toString()}: cannot create it")
+			try File.writeText(target, content: res.text) otherwise return usageFailure("open {dst}: cannot write it")
+		end 'out' else 'stdout'
+			print(res.text)
+		end 'stdout'
+	end 'jobs'
+	if pinned 'pin'
+		match writePin(outDir, pin: pin) 'written'
+			ok(_) then pin = pin
+			failed(message) then return usageFailure(message)
+		end 'written'
+	end 'pin'
+	let summaryToStdout = checkOnly or writeInPlace or outDir != ""
+	var summary = ""
+	if checkOnly or specs then summary = tally.text()
+	if specs then summary = "{summary}{counts.text()}"
+	if summaryToStdout 'stdout'
+		print(summary)
+	end 'stdout' else 'stderr'
+		printError(summary)
+	end 'stderr'
+	if checkOnly then print("{changedFiles} of {files} files would change\n")
+	if checkOnly and (changed or hasWarnings) then return exitCheckFailed
+	return exitOK
+end 'runMain'
+
+function usageFailure(message String) returns ExitCode
+	printError("convert: {message}\n")
+	return exitUsage
+end 'usageFailure'
+
+function afterPrefix(text String, prefix String) returns String
+	return text.sliceBytes(prefix.byteLength(), endPos: text.byteLength()).clone()
+end 'afterPrefix'
+
+// readFileText is the text of a file, empty when it cannot be read, as a file that a first pass cannot read is a failure the
+// second pass reports.
+function readFileText(path String) returns String
+	let file = try FilePath.from(path) otherwise return ""
+	return try File.readText(file) otherwise ""
+end 'readFileText'
+
+// FileResult is one converted file, whether a source file or a spec file.
+type FileResult
+	export var text as String
+	export var warnings as Warnings
+	export var changed as bool
+	export var tests as SpecTests
+
+	static function make(consumes text String, consumes warnings Warnings, changed bool, consumes tests SpecTests) returns FileResult
+		return FileResult{text: text, warnings: warnings, changed: changed, tests: tests}
+	end 'make'
+end 'FileResult'
+
+function convertFile(mutates run Run, specs bool, name String, text String, spawned StringArray) returns FileResult
+	if specs 'spec'
+		let res = convertSpec(run, file: name, src: text)
+		return FileResult.make(res.text.clone(), warnings: res.warnings.clone(), changed: res.changed, tests: res.tests.clone())
+	end 'spec'
+	let res = convertProgram(run, file: name, src: text, kind: InputKind.sourceFile, names: ProgramNames.withSpawned(spawned.clone()))
+	let changed = res.text != text
+	return FileResult.make(res.text.clone(), warnings: res.warnings.clone(), changed: changed, tests: SpecTests.create(0))
+end 'convertFile'
+
+// TestCounts is what a run over spec files converted: the tests, and how many of them warned.
+type TestCounts
+	export var total as Count
+	export var skipped as Count
+
+	static function create() returns TestCounts
+		return TestCounts{total: 0, skipped: 0}
+	end 'create'
+
+	// add counts a file's tests and files each blocked test under every kind that blocks it, once per test, in tally.
+	function add(mutates self, file String, tests SpecTests, mutates tally WarningTally)
+		total = try total + tests.count() otherwise panic("out of range")
+		for t in tests 'each'
+			if t.skips.count() > 0 then skipped = try skipped + 1 otherwise panic("out of range")
+			for kind in t.skips 'kinds'
+				tally.add(Warning.make(file.clone(), line: 0, message: kind.clone()))
+			end 'kinds'
+		end 'each'
+	end 'add'
+
+	function text() returns String
+		return "{total} tests: {try total - skipped otherwise panic("out of range")} converted cleanly, {skipped} skipped\n"
+	end 'text'
+end 'TestCounts'
+
+// WarningKind is one kind of warning, its message, with how often it came and the files it came in.
+type WarningKind
+	export var message as String
+	export var count as Count
+	export var files as StringArray
+
+	static function make(consumes message String) returns WarningKind
+		return WarningKind{message: message, count: 0, files: StringArray.create(0)}
+	end 'make'
+
+	// tally counts one more warning of the kind, in the file file.
+	function tally(mutates self, file String)
+		count = try count + 1 otherwise panic("out of range")
+		if not files.contains(file) then files.push(file.clone())
+	end 'tally'
+end 'WarningKind'
+
+// WarningTally counts each kind of warning, a kind being its message, and the files it appears in, so a run over a tree
+// shows which unsupported construct blocks the most files.
+type WarningTally
+	export var kinds as WarningKinds
+
+	static function create() returns WarningTally
+		return WarningTally{kinds: WarningKinds.create(0)}
+	end 'create'
+
+	function add(mutates self, w Warning)
+		var at = kinds.count() as ElementIndex
+		for (i, k) in kinds.enumerated() 'find'
+			if k.message == w.message 'found'
+				at = i
+				break 'find'
+			end 'found'
+		end 'find'
+		if at == kinds.count() then kinds.push(WarningKind.make(w.message.clone()))
+		(try kinds.get(at) otherwise panic("convert: a kind of warning went missing")).tally(w.file)
+	end 'add'
+
+	// text is one line per kind, most frequent first and by message among equals: the count, the number of files, and the
+	// message.
+	function text(mutates self) returns String
+		kinds.sortBy(function(a, b) gives compareKinds(a, b: b))
+		var out = ""
+		for k in kinds 'each'
+			out = "{out}{padLeft("{k.count}", width: 6)} {padLeft("{k.files.count()}", width: 4)} files  {k.message}\n"
+		end 'each'
+		return out
+	end 'text'
+end 'WarningTally'
+
+function compareKinds(a WarningKind, b WarningKind) returns Ordering
+	if a.count != b.count then return Ordering.lessThan if a.count > b.count else Ordering.greaterThan
+	return a.message.compare(b.message)
+end 'compareKinds'
+
+// padLeft is text after the spaces that make it width bytes wide, as Go's %6d writes a number.
+function padLeft(text String, width Count) returns String
+	var out = text.clone()
+	while out.byteLength() < width 'pad'
+		out = " {out}"
+	end 'pad'
+	return out
+end 'padLeft'

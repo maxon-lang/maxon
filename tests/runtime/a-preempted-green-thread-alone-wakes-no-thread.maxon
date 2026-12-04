@@ -1,0 +1,50 @@
+// A green thread that the monitor stops goes to the global run queue, and a thread is woken for an idle processor only
+// when the stopped one's thread has something else to run: one spinner alone, stopped testStops times, is taken back by its
+// own thread each time, so no idle thread's wait returns for it. Its thread used to wake one at each stop, which spun, or
+// stole the spinner onto another core, for nothing.
+// runs: alone
+//> a spinner stopped alone woke no thread
+
+// testStops is how many stops of the spinner the test waits for.
+let testStops = 5 as Count
+
+// testDeadlineNanos is how long the spinner waits for them before the test fails, within the runner's 10 seconds.
+let testDeadlineNanos = 4000000000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
+	greenReady(spinner)
+	let wakes = greenAwait(spinner)
+	// One processor has no idle one to wake.
+	if osProcessorCount() > 1 and wakes > testStops / 2 'woke'
+		panic("{wakes} waits of idle threads returned while a spinner alone was stopped {testStops} times")
+	end 'woke'
+	testWrite("a spinner stopped alone woke no thread\n")
+	return 0
+end 'testCoordinator'
+
+// testSpinner spins in its own code until the monitor has stopped it testStops times, and gives how many times a thread's
+// wait returned meanwhile.
+function testSpinner(g Count) returns Count
+	let stops = schedCounter(schedCounterPreempts)
+	let wakes = schedCounter(schedCounterParkWakes)
+	let giveUp = __Raw.wrappingAdd(osClockNanos(), right: testDeadlineNanos)
+	while __Raw.wrappingSub(schedCounter(schedCounterPreempts), right: stops) < testStops 'spin'
+		for i in 0 upto 100000 'burn'
+			__Raw.spinPause()
+		end 'burn'
+		if osClockNanos() > giveUp then panic("the monitor stopped the spinner fewer than {testStops} times")
+	end 'spin'
+	return __Raw.wrappingSub(schedCounter(schedCounterParkWakes), right: wakes)
+end 'testSpinner'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

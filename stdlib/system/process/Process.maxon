@@ -1,0 +1,278 @@
+// What separates a name from its value inside one entry: `=` (0x3D). ⭐ ONE home, because both halves of
+// the split and the block ASSEMBLER must divide an entry at the same byte.
+//
+// ⚠ At file scope because a `let` inside a type body declares a FIELD: a constant cannot be a static
+// member here. It is the only top-level name this facility adds, and the three functions
+// that read it are members of `Process`.
+public let EnvNameValueSeparator = 61 as Byte
+
+// The byte `__Builtins.osEnvironmentEntry`'s one-byte "host could not answer" record holds — a NUL, which no
+// real entry consists of. `EnvironmentRuntime.EnvironmentUnreadableByte` is the producer's half.
+let EnvironmentUnreadableByte = 0
+
+public typealias BackgroundPriority = int(i64.min to i64.max)
+
+/// A scheduling priority a process may take, meaning the same on every host: below everything else (`idle`), below the
+/// programs a user runs (`background`), theirs (`normal`), and above them (`high`). On Windows each is a priority class
+/// (IDLE, BELOW_NORMAL, NORMAL, ABOVE_NORMAL); on Linux and macOS a nice value (19, 10, 0, -10).
+/// @category System
+public enum ProcessPriority
+	idle
+	background
+	normal
+	high
+end 'ProcessPriority'
+
+/// Why `Process.setPriority` did not set the priority: the host refused it for want of privilege (`notPermitted`: on Linux and
+/// macOS a priority above the process's own needs it, so a process that lowered itself cannot rise again without it), or
+/// refused it otherwise (`refused`), or, on Linux, threads kept starting while every thread of the process was set
+/// (`unsettled`). The priority is then as the host left it.
+/// @category System
+public enum ProcessPriorityError implements Error
+	notPermitted
+	refused
+	unsettled
+end 'ProcessPriorityError'
+
+/// Why `Process.hostname` gave no name: the host did not say what the machine is called (`unavailable`), where Go's `os.Hostname`
+/// gives an error.
+/// @category System
+public enum HostnameError implements Error
+	unavailable
+end 'HostnameError'
+
+/// The scheduling priority of the process as the host reports it: one of the levels, or another raw value of the host (a
+/// Windows priority class, or a nice value on Linux and macOS) that no level is.
+/// @category System
+public union PriorityReading
+	level(priority ProcessPriority)
+	other(raw FullRangeInt)
+end 'PriorityReading'
+
+// rawPriorityOf is the host's value for a level: a Windows priority class, or a nice value on Linux and macOS.
+function rawPriorityOf(level ProcessPriority) returns FullRangeInt
+	#if os(windows)
+		return match level 'class'
+			idle gives 0x40
+			background gives 0x4000
+			normal gives 0x20
+			high gives 0x8000
+		end 'class'
+	#else
+		return match level 'nice'
+			idle gives 19
+			background gives 10
+			normal gives 0
+			high gives -10
+		end 'nice'
+	#endif
+end 'rawPriorityOf'
+
+let priorityLevels = [ProcessPriority.idle, ProcessPriority.background, ProcessPriority.normal, ProcessPriority.high]
+
+let DescendantReportBytes = 65536
+
+let DescendantSpace = 32
+
+let DescendantNewline = 10
+
+let DescendantDigitZero = 48
+
+let DescendantDecimalBase = 10
+
+/// One process `Process.endDescendants` found running and ended: its id and the name the host gives
+/// its executable, with every byte outside printable ASCII shown as `?`.
+public type DescendantProcess
+	public let pid as Pid
+	public let name as String
+
+	public static function create(pid Pid, name String) returns DescendantProcess
+		return DescendantProcess{pid: pid, name: name.clone()}
+	end 'create'
+end 'DescendantProcess'
+
+public typealias DescendantProcessArray = Array with DescendantProcess
+
+/// Information about the currently-running process.
+extension Process
+	/// Sets the process's scheduling priority, for every thread it has and the threads and processes it starts after. A level
+	/// above the process's own needs privilege on Linux and macOS (`notPermitted`); nothing is substituted for a level the host
+	/// refuses.
+	public static function setPriority(level ProcessPriority) throws ProcessPriorityError
+		let answer = __Builtins.processSetPriority(rawPriorityOf(level))
+		if answer == 1 then throw ProcessPriorityError.notPermitted
+		if answer == 2 then throw ProcessPriorityError.refused
+		if answer == 3 then throw ProcessPriorityError.unsettled
+	end 'setPriority'
+
+	/// The process's scheduling priority: its level, or the host's raw value where it is at none of them.
+	public static function priority() returns PriorityReading
+		let raw = __Builtins.processPriority()
+		for level in priorityLevels 'levels'
+			if rawPriorityOf(level) == raw then return PriorityReading.level(level)
+		end 'levels'
+		return PriorityReading.other(raw)
+	end 'priority'
+
+	/// The name of the pid space this process belongs to, empty when the host cannot say.
+	public static function namespace() returns String
+		return String.init(__Builtins.processNamespace())
+	end 'namespace'
+
+	/// The name of the machine, as Go's `os.Hostname` gives it, in UTF-8: `uname`'s nodename on Linux, or the first read of
+	/// `/proc/sys/kernel/hostname` where that is empty or 64 bytes or more, `kern.hostname` on macOS, and the physical DNS host
+	/// name on Windows. It is an addition beyond maxon's `Process`, which has no such function. Throws `unavailable` where the host
+	/// gives none.
+	public static function hostname() returns String throws HostnameError
+		let raw = __Builtins.hostname()
+		if raw.length() == 0 then throw HostnameError.unavailable
+		return String.init(raw)
+	end 'hostname'
+
+	/// True while the process with id `pid` is running, false once it has ended, whether or not its parent
+	/// has reaped it, and false for an id no host hands out.
+	public static function isAlive(pid Pid) returns bool
+		return __Builtins.processIsAlive(pid)
+	end 'isAlive'
+
+	/// End every process descended from this one that is still running, detached ones included, wait
+	/// until each has ended, and answer them. A descendant that has exited, reaped or not, is not
+	/// answered. Panics when the host cannot list every descendant or one does not end within five
+	/// seconds of its kill, and when the answer does not fit 64 KiB, which it reports after ending them
+	/// all.
+	public static function endDescendants() returns DescendantProcessArray
+		var report = ByteArray.create(DescendantReportBytes)
+		let needed = __Builtins.processEndDescendants(report.managed, DescendantReportBytes)
+		if needed < 0 'unlisted'
+			panic("Process.endDescendants: the host could not list every descendant of this process, or one of them did not end after being killed")
+		end 'unlisted'
+		if needed > DescendantReportBytes 'truncated'
+			panic("Process.endDescendants: the report needs {needed} bytes and holds {DescendantReportBytes}; every descendant has been ended")
+		end 'truncated'
+		return descendantsIn(report, byteCount: needed as ElementIndex)
+	end 'endDescendants'
+
+	static function descendantsIn(report ByteArray, byteCount ElementIndex) returns DescendantProcessArray
+		var found = DescendantProcessArray.create(0)
+		var lineStart = 0 as ElementIndex
+		for index in 0 upto byteCount 'eachByte'
+			let byte = try report.get(index) otherwise panic("Process.endDescendants: byte {index} of a {byteCount}-byte report is inside the buffer")
+			if byte == DescendantNewline 'endOfLine'
+				found.push(descendantOf(report, from: lineStart, to: index))
+				lineStart = index + 1
+			end 'endOfLine'
+		end 'eachByte'
+		return found
+	end 'descendantsIn'
+
+	static function descendantOf(report ByteArray, from ElementIndex, to ElementIndex) returns DescendantProcess
+		var pid = 0 as Pid
+		var at = from
+		while at < to 'digits'
+			let byte = try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer")
+			at = at + 1
+			if byte == DescendantSpace then break
+			pid = try pid * DescendantDecimalBase + (byte as Pid) - DescendantDigitZero otherwise panic("out of range")
+		end 'digits'
+		var name = ByteArray.create(0)
+		while at < to 'name'
+			name.push(try report.get(at) otherwise panic("Process.endDescendants: byte {at} of a report line is inside the buffer"))
+			at = at + 1
+		end 'name'
+		return DescendantProcess.create(pid, name: String.from(name))
+	end 'descendantOf'
+
+	/// This process's environment, one `NAME=VALUE` entry per element, in the order the OS reports them.
+	/// Throws `environmentUnreadable` when the host hands over no environment.
+	///
+	/// The walk reads `__Builtins.osEnvironmentEntry` from index 0 and tells its three answers apart by
+	/// what no real entry can be: an EMPTY answer is past the last entry (every entry carries a name),
+	/// and a lone NUL is the host's failure (no entry is one: a host cstring holds no NUL, and a WASI
+	/// entry carries its `=`).
+	public static function currentEnvironmentEntries() returns StringArray throws ProcessIntrospectionError
+		var entries = StringArray.create(0)
+		var index = 0 as ElementIndex
+		while true 'eachEntry'
+			let raw = __Builtins.osEnvironmentEntry(index)
+			if raw.length() == 0 then break
+			if raw.length() == 1 'oneByte'
+				let only = try raw.byteAt(0) otherwise panic("Process.currentEnvironmentEntries: byteAt(0) of a one-byte answer")
+				if only == EnvironmentUnreadableByte then throw ProcessIntrospectionError.environmentUnreadable
+			end 'oneByte'
+			entries.push(String.init(raw))
+			index = try index + 1 otherwise panic("out of range")
+		end 'eachEntry'
+		return entries
+	end 'currentEnvironmentEntries'
+
+	/// The NAME half of one `NAME=VALUE` entry — everything before its first `=`, or the whole entry when
+	/// it holds none.
+	public static function envEntryName(entry String) returns String
+		let bytes = entry.toByteArray()
+		return envEntryBytes(bytes, from: 0, to: envEntrySeparatorAt(bytes))
+	end 'envEntryName'
+
+	/// The key an environment variable name is compared by: lowercased on Windows, `name` as given
+	/// under POSIX. Two names with equal keys are one variable. That is what each platform means by a
+	/// variable name: Windows spells its search path `Path` and answers to `PATH`, while under POSIX
+	/// two names differing in case are two variables.
+	public static function envNameKey(name String) returns String
+		#if os(Windows)
+			return name.toLower()
+		#else
+			return name.clone()
+		#endif
+	end 'envNameKey'
+
+	/// The VALUE half of one `NAME=VALUE` entry — everything past its first `=`, or the empty String when
+	/// it holds none.
+	///
+	/// An entry carrying no separator at all is a name set to nothing, and the empty String is its value
+	/// rather than a sentinel — `Process.environmentVariable` reports an ABSENT name by throwing.
+	public static function envEntryValue(entry String) returns String
+		let bytes = entry.toByteArray()
+		let at = envEntrySeparatorAt(bytes)
+		// An entry holding no separator answers `at == count`, so its value is the zero-width slice at the
+		// end — the same shape a `NAME=` with nothing after it produces.
+		let firstValueByte = bytes.count() if at == bytes.count() else (try at + 1 otherwise panic("out of range"))
+		return envEntryBytes(bytes, from: firstValueByte, to: bytes.count())
+	end 'envEntryValue'
+
+	/// Where one entry divides: the position of its first `=`, or its byte length when it holds none.
+	///
+	/// ⭐ **ONE ANSWER FOR BOTH HALVES.** A name taken from one rule and a value from another disagree
+	/// the moment either is edited, and the entry they disagree over is `=C:=C:\dir` — a name split at
+	/// the wrong byte reads as a value, silently.
+	///
+	/// ⚠ THE SEARCH STARTS AT BYTE 1, NOT BYTE 0, and that is a platform fact rather than a defensive
+	/// flourish: a Windows process's environment begins with entries like `=C:=C:\dir` recording the
+	/// current directory of each drive, whose NAME is `=C:`. Splitting at byte 0 would give every one of
+	/// them the empty name, and they would then collide with each other in the override lookup.
+	static function envEntrySeparatorAt(bytes ByteArray) returns ElementIndex
+		let n = bytes.count()
+		for i in 1 upto n 'eachByte'
+			let b = bytes.get(i)
+			if b == EnvNameValueSeparator then return i
+		end 'eachByte'
+		return n
+	end 'envEntrySeparatorAt'
+
+	static function envEntryBytes(bytes ByteArray, from ElementIndex, to ElementIndex) returns String
+		var taken = ByteArray.create(0)
+		for i in from upto to 'eachByte'
+			taken.push(try bytes.get(i) otherwise panic("envEntryBytes: i < to <= bytes.count() but get({i}) failed"))
+		end 'eachByte'
+		return String.from(taken)
+	end 'envEntryBytes'
+end 'Process'
+
+// ============================================================================================
+// THIS PROCESS'S ENVIRONMENT — the entry walk, and the rule that divides an entry
+// ============================================================================================
+//
+// ⭐ Here rather than in `Subprocess` because reading THIS process's environment is introspection of
+// this process, which is what this file is. `Subprocess` is a CONSUMER: it builds a child's block from
+// these same entries, and a second walk there would be free to disagree with this one about what this
+// process's environment contains.
+
+// What separates a name from its value inside one entry: `=` (0x3D). ⭐ ONE home, because both halves of

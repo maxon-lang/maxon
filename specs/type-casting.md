@@ -147,6 +147,7 @@ end 'main'
 ```maxon
 
 typealias Float = float(f64.min to f64.max)
+
 typealias Byte = int(0 to u8.max)
 
 function toFloat(b Byte) returns Float
@@ -160,7 +161,7 @@ end 'seed'
 function main() returns ExitCode
 	let b = seed()
 	let f = toFloat(b)
-	return trunc(f)
+	return try trunc(f) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -175,7 +176,7 @@ typealias Float = float(f64.min to f64.max)
 function main() returns ExitCode
 	let x = 42
 	let f = x as Float
-	return trunc(f)
+	return try trunc(f) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -189,7 +190,7 @@ typealias Float = float(f64.min to f64.max)
 
 function main() returns ExitCode
 	let f = 99 as Float
-	return trunc(f)
+	return try trunc(f) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -215,6 +216,7 @@ end 'main'
 ```maxon
 
 typealias Float = float(f64.min to f64.max)
+
 typealias Byte = int(0 to u8.max)
 
 function toFloat(b Byte) returns Float
@@ -228,7 +230,7 @@ end 'seed'
 function main() returns ExitCode
 	let b = seed()
 	let f = toFloat(b)
-	return trunc(f)
+	return try trunc(f) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -376,6 +378,7 @@ A cast naming a DIFFERENT alias is real work whichever way the two ranges run �
 re-declares the value's type and carries the target's range check — so it compiles.
 
 <!-- test: error.unneeded.same-type-int -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -395,6 +398,7 @@ error E3010: specs/type-casting/error.unneeded.same-type-int.maxon:11:12: unneed
 ```
 
 <!-- test: error.unneeded.same-type-float -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Float = float(f64.min to f64.max)
@@ -414,6 +418,7 @@ error E3010: specs/type-casting/error.unneeded.same-type-float.maxon:11:12: unne
 ```
 
 <!-- test: error.unneeded.same-type-byte -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Byte = int(0 to u8.max)
@@ -429,9 +434,12 @@ error E3010: specs/type-casting/error.unneeded.same-type-byte.maxon:7:12: unneed
 ```
 
 <!-- test: error.unneeded.literal-named-argument -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 A literal cast to the type its parameter already declares converts nothing: the argument is range-checked against that type anyway.
 ```maxon
 typealias ByteCount = int(1 to 8)
+
 typealias Address = int(0 to 4096)
 
 function readMemory(address Address, bytes ByteCount) returns ByteCount
@@ -450,9 +458,12 @@ error E3010: <fragment>:13:32: unneeded cast: the literal 1 already fits in 'Byt
 ```
 
 <!-- test: error.unneeded.literal-argument-through-interface -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 The same argument reached through an interface-typed receiver: the interface's declared parameter is the destination.
 ```maxon
 typealias ByteCount = int(1 to 8)
+
 typealias Address = int(0 to 4096)
 
 interface Backend
@@ -496,6 +507,7 @@ error E3010: <fragment>:32:52: unneeded cast: the literal 1 already fits in 'Byt
 ```
 
 <!-- test: error.unneeded.literal-positional-argument -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A positional argument, and a negative literal: the minus is part of the literal.
 ```maxon
 typealias Delta = int(-10 to 10)
@@ -516,6 +528,7 @@ error E3010: <fragment>:9:14: unneeded cast: the literal -3 already fits in 'Del
 ```
 
 <!-- test: error.unneeded.literal-return -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -532,6 +545,7 @@ error E3010: <fragment>:5:12: unneeded cast: the literal 50 already fits in 'Sco
 ```
 
 <!-- test: error.unneeded.literal-struct-field -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -557,6 +571,7 @@ error E3010: <fragment>:8:24: unneeded cast: the literal 7 already fits in 'Scor
 ```
 
 <!-- test: error.unneeded.literal-field-store -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -587,6 +602,7 @@ error E3010: <fragment>:12:18: unneeded cast: the literal 9 already fits in 'Sco
 ```
 
 <!-- test: error.unneeded.literal-float-argument -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Real = float(0.0 to 100.0)
 
@@ -606,6 +622,7 @@ error E3010: <fragment>:9:14: unneeded cast: the literal 2.5 already fits in 'Re
 ```
 
 <!-- test: error.unneeded.integer-literal-to-float-argument -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 An integer literal meets a float parameter without a cast, so the cast converts nothing here either.
 ```maxon
 typealias Real = float(0.0 to 100.0)
@@ -626,12 +643,16 @@ error E3010: <fragment>:9:12: unneeded cast: the literal 5 already fits in 'Real
 ```
 
 <!-- test: error.unneeded.literal-cast-to-nested-alias -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 The destination's type may be an alias declared inside an extension body.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 extension Array
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Level = int(0 to 64)
 
 	function topLevel() returns Level
@@ -649,6 +670,7 @@ error E3010: <fragment>:9:13: unneeded cast: the literal 64 already fits in 'Lev
 ```
 
 <!-- test: error.unneeded.literal-float-field-store -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Real = float(0.0 to 100.0)
 
@@ -682,6 +704,7 @@ error E3010: <fragment>:12:20: unneeded cast: the literal 2.5 already fits in 'R
 ```
 
 <!-- test: error.unneeded.literal-arguments-all-reported -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 Every redundant literal cast in one call is reported, not only the first.
 ```maxon
 typealias Nib = int(0 to 15)
@@ -703,6 +726,7 @@ error E3010: <fragment>:12:29: unneeded cast: the literal 2 already fits in 'Nib
 ```
 
 <!-- test: error.unneeded.literal-let-every-use-takes-the-constant -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A literal cast in an untyped `let` converts nothing when the constant the `let` would otherwise be serves every use the same way.
 ```maxon
 typealias Real = float(0.0 to 100.0)
@@ -731,7 +755,7 @@ typealias Score = int(0 to 100)
 let passMark = 50 as Score
 
 function bonus(score Score) returns Score
-	return score + 1
+	return try score + 1 otherwise panic("out of range")
 end 'bonus'
 
 function main() returns ExitCode
@@ -762,6 +786,7 @@ end 'main'
 ```
 
 <!-- test: error.unneeded.literal-let-cast-again-to-another-alias -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A cast of the `let` to another alias converts the constant just as well.
 ```maxon
 typealias Small = int(0 to 9)
@@ -776,6 +801,7 @@ error E3010: <fragment>:5:12: unneeded cast: the literal 3 already fits every us
 ```
 
 <!-- test: error.unneeded.literal-let-beside-a-partner-of-its-alias -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 An operand beside a value of the same alias takes the constant as that alias.
 ```maxon
 typealias Count = int(0 to 100)
@@ -806,7 +832,7 @@ end 'show'
 function main() returns ExitCode
 	let half = 60 as Score
 	if CommandLine.args().count() > 5 'many'
-		if show(half * 2) > 0 'shown'
+		if show(try half * 2 otherwise panic("out of range")) > 0 'shown'
 			return 1
 		end 'shown'
 	end 'many'
@@ -818,9 +844,11 @@ end 'main'
 ```
 
 <!-- test: distinct-nested-aliases-with-one-member-name-are-not-unneeded -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 Two inner aliases that share a member name are still two aliases, so a cast from one to the other is real work.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 type Meter
@@ -844,6 +872,7 @@ extension Meter
 end 'Meter'
 
 extension Array
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Level = int(0 to 64)
 
 	function levelOf(meter Meter) returns Level
@@ -864,6 +893,7 @@ end 'main'
 An alias declared inside an extension body is a different alias from a file-scope one that shares its member name.
 ```maxon
 typealias Level = int(0 to 64)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Meter
@@ -882,13 +912,13 @@ extension Meter
 	typealias Level = int(0 to 10)
 
 	function level() returns Level
-		return self.raw() as Level
+		return try self.raw() as Level otherwise panic("out of range")
 	end 'level'
 end 'Meter'
 
 function main() returns ExitCode
 	let meter = Meter.create()
-	let narrow = meter.raw() as Meter.Level
+	let narrow = try meter.raw() as Meter.Level otherwise panic("out of range")
 	let wide = narrow as Level
 	return wide
 end 'main'
@@ -898,10 +928,13 @@ end 'main'
 ```
 
 <!-- test: error.unneeded.same-alias-name-with-a-contested-range -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 Two files declaring one alias name with different ranges still leave each file's alias its own, so a cast to it repeats it.
 ```maxon
 // --- file: a.maxon
 typealias Byte = int(0 to 255)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -910,7 +943,6 @@ function main() returns ExitCode
 	if atLimit() 'limit'
 		return 1
 	end 'limit'
-
 	for b in values 'each'
 		let c = b as Byte
 		return c
@@ -931,6 +963,7 @@ error E3010: <fragment>:14:13: unneeded cast: 'Byte' already fits in 'Byte'
 ```
 
 <!-- test: error.unneeded.same-nested-alias -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A cast to an alias declared inside an extension body is unneeded when the value already has that alias.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -977,8 +1010,7 @@ function seed() returns ExitCode
 end 'seed'
 
 function main() returns ExitCode
-	let space = seed() as Codepoint
-
+	let space = try seed() as Codepoint otherwise panic("out of range")
 	if Unicode.isWhitespace(space as stdlib.Codepoint) 'space'
 		return 5
 	end 'space'
@@ -990,6 +1022,7 @@ end 'main'
 ```
 
 <!-- test: error.unneeded.same-alias-byte -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Byte = int(0 to u8.max)
@@ -1005,6 +1038,7 @@ error E3010: specs/type-casting/error.unneeded.same-alias-byte.maxon:7:12: unnee
 ```
 
 <!-- test: error.unneeded.same-alias-int -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1024,6 +1058,7 @@ error E3010: specs/type-casting/error.unneeded.same-alias-int.maxon:11:12: unnee
 ```
 
 <!-- test: error.unneeded.same-alias-float -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Float = float(f64.min to f64.max)
@@ -1048,6 +1083,7 @@ Integer` is the cast that lets a `Byte` reach an `Integer` parameter at all.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
 
 function asInteger(x Integer) returns Integer
@@ -1061,7 +1097,7 @@ end 'seed'
 function main() returns ExitCode
 	let b = seed()
 	let i = b as Integer
-	return asInteger(i)
+	return try asInteger(i) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1077,9 +1113,12 @@ through `sourceSpelledAliasName` — "quoted as source spells it" is a property 
 VOCABULARY and not of one E-code. E3010 prints both sides of the cast through it.
 
 <!-- test: error.unneeded.contested-alias-quoted-as-source-spells-it -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Byte = int(0 to 200)
+
 typealias Bytes = Array with Byte
 
 function takes(b Bytes) returns Byte
@@ -1101,7 +1140,9 @@ The legal twin: the contested `Byte` reaches a `Wide` through the one door there
 ```maxon
 
 typealias Byte = int(0 to 200)
+
 typealias Bytes = Array with Byte
+
 typealias Wide = int(0 to 1000)
 
 function takes(b Bytes) returns Wide
@@ -1109,7 +1150,7 @@ function takes(b Bytes) returns Wide
 end 'takes'
 
 function main() returns ExitCode
-	let a = Bytes.create(0)
+	var a = Bytes.create(0)
 	a.push(7)
 	return takes(a)
 end 'main'
@@ -1123,6 +1164,7 @@ An `Integer` into a float alias is a conversion AND a change of type, and `as` i
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias JsonFloat = float(f64.min to f64.max)
 
 function identity(x Integer) returns Integer
@@ -1132,7 +1174,7 @@ end 'identity'
 function main() returns ExitCode
 	let i = identity(42)
 	let f = i as JsonFloat
-	return trunc(f)
+	return try trunc(f) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1140,6 +1182,7 @@ end 'main'
 ```
 
 <!-- test: error.unneeded.call-result-same-alias -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Score = int(0 to 100)
@@ -1158,6 +1201,7 @@ error E3010: specs/type-casting/error.unneeded.call-result-same-alias.maxon:10:2
 ```
 
 <!-- test: error.a-redundant-cast-in-an-argument-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A rebound `var` keeps its alias, so casting it to that alias in an argument is unneeded, as it is
 everywhere else.
 ```maxon
@@ -1181,6 +1225,7 @@ E3010 is a recoverable diagnostic: the parser keeps walking the function so ever
 unneeded cast in the file is reported in a single compile, not just the first.
 
 <!-- test: error.unneeded.multiple-in-one-function -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Byte = int(0 to u8.max)
@@ -1200,6 +1245,7 @@ error E3010: specs/type-casting/error.unneeded.multiple-in-one-function.maxon:9:
 ```
 
 <!-- test: error.unneeded.multiple-across-functions -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Byte = int(0 to u8.max)
@@ -1269,6 +1315,7 @@ value the two entry guards already proved, and this E3010 would not be reported 
 below pin that it IS reported, at that line and column.
 
 <!-- test: error.unneeded.if-merged-binding-same-alias -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -1289,6 +1336,7 @@ error E3010: <fragment>:9:11: unneeded cast: 'Num' already fits in 'Num'
 ```
 
 <!-- test: error.unneeded.match-carried-binding-same-alias -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -1323,6 +1371,7 @@ pinned twice: the same-alias cast E3010 refuses, and the cross-alias cast throug
 the one legal way across.
 
 <!-- test: error.unneeded.through-a-struct-field-read -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Narrow = int(0 to u32.max)
 
@@ -1347,6 +1396,7 @@ error E3010: specs/type-casting/error.unneeded.through-a-struct-field-read.maxon
 <!-- test: a-struct-field-read-cast-to-another-alias-is-a-real-cast -->
 ```maxon
 typealias Narrow = int(0 to u32.max)
+
 typealias Wide = int(i64.min to i64.max)
 
 type Segment
@@ -1368,6 +1418,7 @@ end 'main'
 ```
 
 <!-- test: error.unneeded.through-a-try-otherwise-result -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 `ByteArray.get` returns the stdlib's `Byte`, and the `try … otherwise` result states it.
 ```maxon
 function main() returns ExitCode
@@ -1389,7 +1440,7 @@ function main() returns ExitCode
 	let bytes = b"A"
 	let ch = try bytes.get(0) otherwise panic("get")
 	let w = ch as Wide
-	return (w - 23) as ExitCode
+	return try (w - 23) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1399,10 +1450,12 @@ end 'main'
 ### An int alias and a float alias are two types, and the promotion does not cross them
 
 <!-- test: error.an-int-alias-does-not-reach-a-float-alias-parameter -->
+<!-- positions: moved -->
 An `Integer` is not a `Ratio`. The int→float promotion is a conversion of the VALUE; it does not change
 which type the argument carries, so the argument door refuses it as it refuses any other alias mismatch.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Ratio = float(f64.min to f64.max)
 
 function identity(n Integer) returns Integer
@@ -1428,7 +1481,9 @@ The legal twin, both kinds of crossing: an `Integer` into a `Ratio` parameter, a
 only, and neither is E3010.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Ratio = float(f64.min to f64.max)
+
 typealias Narrow = int(0 to u32.max)
 
 function identity(n Integer) returns Integer
@@ -1472,14 +1527,18 @@ silence.
 
 
 <!-- test: error.a-generic-instance-is-not-a-cast-target -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 63)
+
 typealias WideCol = Array with Wide
+
 typealias NarrowCol = Array with Narrow
 
 function widthOf(c NarrowCol) returns ExitCode
-	return c.count() as ExitCode
+	return try c.count() as ExitCode otherwise panic("out of range")
 end 'widthOf'
 
 function main() returns ExitCode
@@ -1500,6 +1559,7 @@ narrowing leg (`w as Narrow`) keeps its guard, and the widening leg (`n as Wide`
 two types and not E3010. Lose this and every `as` in the corpus would be refused with it.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 63)
 
 function seed() returns Wide
@@ -1508,7 +1568,7 @@ end 'seed'
 
 function main() returns ExitCode
 	let w = seed()
-	let n = w as Narrow
+	let n = try w as Narrow otherwise panic("out of range")
 	let back = n as Wide
 	print("n={n} back={back}")
 	return 0
@@ -1528,24 +1588,21 @@ returns, so an `ElementIndex` stores into it.
 typealias Values = Array with FullRangeInt
 
 function middle(lo ElementIndex, hi ElementIndex) returns ElementIndex
-	return (lo + hi) shr 1
+	return try (lo + hi) shr 1 otherwise panic("out of range")
 end 'middle'
 
 function firstAtLeast(xs Values, target FullRangeInt) returns ElementIndex
 	var lo = 0 as ElementIndex
 	var hi = xs.count() as ElementIndex
-
 	while lo < hi 'halve'
 		let mid = middle(lo, hi: hi)
 		let v = try xs.get(mid) otherwise panic("test invariant: mid in bounds")
-
 		if v < target 'right'
-			lo = mid + 1
+			lo = try mid + 1 otherwise panic("out of range")
 		end 'right' else 'left'
 			hi = mid
 		end 'left'
 	end 'halve'
-
 	return lo
 end 'firstAtLeast'
 
@@ -1563,9 +1620,11 @@ end 'main'
 ```
 
 <!-- test: error.a-full-range-cast-names-its-value -->
+<!-- positions: moved -->
 A cast gives its value the alias even when the alias spans the full range.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Other = int(i64.min to i64.max)
 
 function show(o Other)
@@ -1583,6 +1642,7 @@ error E3005: specs/type-casting/error.a-full-range-cast-names-its-value.maxon:11
 ```
 
 <!-- test: error.a-struct-cast-to-its-own-type-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 type Gauge
 	export var level = 0 as Count
@@ -1602,6 +1662,7 @@ error E3010: specs/type-casting/error.a-struct-cast-to-its-own-type-is-unneeded.
 ```
 
 <!-- test: error.an-enum-cast-to-its-own-type-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 enum Shade
 	light
@@ -1619,6 +1680,7 @@ error E3010: specs/type-casting/error.an-enum-cast-to-its-own-type-is-unneeded.m
 ```
 
 <!-- test: error.a-bool-cast-to-bool-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let b = true as bool
@@ -1631,6 +1693,7 @@ error E3010: specs/type-casting/error.a-bool-cast-to-bool-is-unneeded.maxon:3:15
 ```
 
 <!-- test: error.a-string-cast-to-string-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let t = "x" as String
@@ -1643,6 +1706,7 @@ error E3010: specs/type-casting/error.a-string-cast-to-string-is-unneeded.maxon:
 ```
 
 <!-- test: error.a-union-cast-to-its-own-type-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 union Signal
 	idle
@@ -1660,10 +1724,13 @@ error E3010: specs/type-casting/error.a-union-cast-to-its-own-type-is-unneeded.m
 ```
 
 <!-- test: error.a-top-level-cast-to-the-type-a-global-already-has-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
 let base = 5 as Tally
+
 let again = base as Tally
 
 function main() returns ExitCode
@@ -1676,10 +1743,13 @@ error E3010: specs/type-casting/error.a-top-level-cast-to-the-type-a-global-alre
 ```
 
 <!-- test: error.a-cast-of-a-cast-is-refused -->
+<!-- positions: moved -->
 A cast takes a value, never the result of another cast: cast directly to the type you want.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
+
 typealias Tiny = int(0 to 10)
 
 function shrink(x Integer) returns Tiny
@@ -1695,10 +1765,13 @@ error E2079: <fragment>:7:20: a cast cannot take another cast as its operand —
 ```
 
 <!-- test: error.a-parenthesized-cast-of-a-cast-is-refused -->
+<!-- positions: moved -->
 Parentheses do not change it: the operand is still a cast.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
+
 typealias Tiny = int(0 to 10)
 
 function shrink(x Integer) returns Tiny
@@ -1714,9 +1787,11 @@ error E2079: <fragment>:7:22: a cast cannot take another cast as its operand —
 ```
 
 <!-- test: error.a-top-level-cast-of-a-cast-is-refused -->
+<!-- positions: moved -->
 A file-scope initialiser is held to the same rule.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Tiny = int(0 to 10)
 
 let Limit = 5 as Small as Tiny
@@ -1730,8 +1805,10 @@ error E2079: <fragment>:5:24: a cast cannot take another cast as its operand —
 ```
 
 <!-- test: error.a-top-level-parenthesized-cast-of-a-cast-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Tiny = int(0 to 10)
 
 let Limit = (5 as Small) as Tiny
@@ -1748,6 +1825,7 @@ error E2079: <fragment>:5:26: a cast cannot take another cast as its operand —
 The operand of the outer cast is a negation, not a cast, so this is no chain: at file scope as in a body, `-(x as A) as B` casts the negated value.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Signed = int(-100 to 100)
 
 let Back = -(7 as Small) as Signed
@@ -1761,11 +1839,13 @@ end 'main'
 ```
 
 <!-- test: error.a-top-level-negated-constant-is-range-checked-after-the-negation -->
+<!-- positions: moved -->
 A cast applies to the whole negation, so `-K as Small` checks `-5`, at file scope as in a body.
 ```maxon
 typealias Small = int(0 to 100)
 
 let K = 5 as Small
+
 let M = -K as Small
 
 function main() returns ExitCode
@@ -1777,9 +1857,12 @@ error E3005: <fragment>:5:12: Value -5 is outside the range of 'Small' (int(0 to
 ```
 
 <!-- test: error.unneeded.let-cast-argument-of-a-method -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 A method call's arguments are matched against the method's own parameters, receiver aside: each `let` cast names the alias of the parameter it is passed to, so both casts are unneeded.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Big = int(0 to 1000)
 
 type Holder
@@ -1793,7 +1876,6 @@ type Holder
 		if first > 5 'large'
 			return second
 		end 'large'
-
 		return self.total
 	end 'take'
 end 'Holder'

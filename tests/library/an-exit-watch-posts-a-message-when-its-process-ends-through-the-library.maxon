@@ -1,0 +1,200 @@
+// `ProcessHandle.notifyExit(message)` and `StreamingSubprocess.notifyExit(message)` arm the process with a message that the runtime posts
+// to a service once the process has ended (at once where it had), and give an `ExitWatch` that `cancel()` ends, as `Timer.notifyAfter`
+// and its `cancel()` do for a time. This program starts children of itself that wait for the end of their input: a watch of a streaming
+// child posts when the child ends, and its cancel after the post answers that the message was posted (false: it was not dropped); a
+// watch armed on a child that has ended is posted at once; a watch cancelled before the end answers that it dropped the message, and
+// nothing arrives although the child ends after; three watches on one process (one through the child, two through a handle opened by
+// its id, one of them cancelled) are each posted, and the cancelled one is not; and a program whose only remaining wait is a watch of
+// a child that ends after a while of its own is no deadlock (exit 92). Every watch is cancelled, so no green thread of the runtime
+// or heap is left.
+// native-only
+//> a watch is posted when the child ends, and its cancel says posted: true
+//> a watch armed on an ended child is posted at once: true
+//> a watch cancelled before the end says dropped and nothing arrives: true
+//> three watches on one process are each posted, and a cancelled one is not: true
+//> a program that waits for nothing but a watch is no deadlock: true
+
+export typealias Amount = int(0 to 1000000)
+
+// The milliseconds that a child that ends by itself sleeps.
+let sleeperMillis = 250 as Milliseconds
+
+// How many words of the command line, the program's own among them, a reader child has and a sleeper.
+let readerWords = 2 as Count
+
+let sleeperWords = 3 as Count
+
+service Watcher
+	var told as Amount
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	// ended counts the end that the runtime posted and goes on.
+	export function ended(mutates self)
+		self.told = try self.told + 1 otherwise self.told
+	end 'ended'
+
+	// endedStop counts it and ends the service, which the program waits for.
+	export function endedStop(mutates self)
+		self.told = try self.told + 1 otherwise self.told
+		self.stop()
+	end 'endedStop'
+
+	export function count() returns Amount
+		return self.told
+	end 'count'
+end 'Watcher'
+
+// told is how many posts the watcher has handled, asked after everything queued before the question.
+function told(w Watcher.handle) returns Amount
+	let pending = try w.count() otherwise panic("a send to a service that runs")
+	return await pending
+end 'told'
+
+// child reads its standard input to the end, which is the end of the run that the parent ends.
+function child() returns ExitCode
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 2
+	return 0
+end 'child'
+
+// sleeper ends after a while of its own, which is what a process that nothing here ends is.
+function sleeper() returns ExitCode
+	sleep(sleeperMillis)
+	return 0
+end 'sleeper'
+
+function childArguments(sleeps bool) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	if sleeps then arguments.push("sleeper")
+	return arguments
+end 'childArguments'
+
+function spawnChild(sleeps bool) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: childArguments(sleeps))
+end 'spawnChild'
+
+// hasEnded says whether a wait found the process ended.
+function hasEnded(found ProcessWait) returns bool
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'hasEnded'
+
+// watching arms the child with a message. A child that cannot be armed is a fault of the test, which no program recovers from, and the
+// services that the test has made would end with it.
+function watching(streaming StreamingSubprocess, consumes message PostedMessage) returns ExitWatch
+	return try streaming.notifyExit(message) otherwise panic("a child that runs could not be armed")
+end 'watching'
+
+// postedWhenItEnds arms a streaming child with a message that stops its watcher, and ends the child, and says whether the watcher was
+// told and the cancel after it found the message posted.
+function postedWhenItEnds() returns bool
+	var streaming = try spawnChild(false) otherwise return false
+	let w = spawn Watcher.create()
+	let done = w.stopped()
+	let watch = watching(streaming, message: w.post(Watcher.Message.endedStop))
+	streaming.closeStdin()
+	await done
+	w.wait()
+	let dropped = watch.cancel()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return not dropped
+end 'postedWhenItEnds'
+
+// postedAtOnce arms a child that has ended already, which a watch posts at once.
+function postedAtOnce() returns bool
+	var streaming = try spawnChild(false) otherwise return false
+	streaming.closeStdin()
+	let found = try streaming.waitExit() otherwise return false
+	let w = spawn Watcher.create()
+	let done = w.stopped()
+	let watch = watching(streaming, message: w.post(Watcher.Message.endedStop))
+	await done
+	w.wait()
+	let dropped = watch.cancel()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return hasEnded(found) and not dropped
+end 'postedAtOnce'
+
+// neverPosted cancels a watch before its child ends, which drops the message; the child then ends and nothing is posted.
+function neverPosted() returns bool
+	var streaming = try spawnChild(false) otherwise return false
+	let w = spawn Watcher.create()
+	let watch = watching(streaming, message: w.post(Watcher.Message.ended))
+	let dropped = watch.cancel()
+	streaming.closeStdin()
+	let found = try streaming.waitExit() otherwise panic("a child that ended could not be waited for")
+	let count = told(w.handle)
+	w.handle.shutdown()
+	w.wait()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return dropped and hasEnded(found) and count == 0
+end 'neverPosted'
+
+// several arms three watches on one process, one through the child and two through a handle opened by the child's id, and cancels the
+// third before the end: the first two are posted, once each, and the third is not.
+function several() returns bool
+	var streaming = try spawnChild(false) otherwise return false
+	let pid = try streaming.processId() otherwise return false
+	let handle = try Process.open(pid) otherwise return false
+	let first = spawn Watcher.create()
+	let second = spawn Watcher.create()
+	let third = spawn Watcher.create()
+	let firstDone = first.stopped()
+	let secondDone = second.stopped()
+	let a = watching(streaming, message: first.post(Watcher.Message.endedStop))
+	let b = try handle.notifyExit(second.post(Watcher.Message.endedStop)) otherwise panic("a process that runs could not be armed")
+	let c = try handle.notifyExit(third.post(Watcher.Message.ended)) otherwise panic("a process that runs could not be armed")
+	let droppedThird = c.cancel()
+	streaming.closeStdin()
+	await firstDone
+	await secondDone
+	first.wait()
+	second.wait()
+	let postedFirst = not a.cancel()
+	let postedSecond = not b.cancel()
+	let count = told(third.handle)
+	third.handle.shutdown()
+	third.wait()
+	handle.close()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return postedFirst and postedSecond and droppedThird and count == 0
+end 'several'
+
+// quiet waits for a message of a watch that is the only thing that the program has left to wait for: nothing runs, no timer is set,
+// and the child ends only after a while of its own. The program is not a deadlock, since a process that runs can end, and the message
+// is posted when it does.
+function quiet() returns bool
+	var streaming = try spawnChild(true) otherwise return false
+	let w = spawn Watcher.create()
+	let done = w.stopped()
+	let watch = watching(streaming, message: w.post(Watcher.Message.endedStop))
+	await done
+	w.wait()
+	let dropped = watch.cancel()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return not dropped
+end 'quiet'
+
+function main() returns ExitCode
+	let words = CommandLine.args().count()
+	if words >= sleeperWords then return sleeper()
+	if words >= readerWords then return child()
+	print("a watch is posted when the child ends, and its cancel says posted: {postedWhenItEnds()}\n")
+	print("a watch armed on an ended child is posted at once: {postedAtOnce()}\n")
+	print("a watch cancelled before the end says dropped and nothing arrives: {neverPosted()}\n")
+	print("three watches on one process are each posted, and a cancelled one is not: {several()}\n")
+	print("a program that waits for nothing but a watch is no deadlock: {quiet()}\n")
+	return 0
+end 'main'

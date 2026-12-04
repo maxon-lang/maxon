@@ -1,0 +1,408 @@
+// The rules of a file and their terms, as the rule language writes them (README, "The rewrite rules").
+
+typealias Counts = Array with Count
+
+typealias Bools = Array with bool
+
+// TermKind is what a node of a pattern or a result is.
+enum TermKind
+	// wild is _: anything.
+	wild
+	// variable is anything, and what the rest of the rule names it by; again, only that value.
+	variable
+	// op is (op.suffix... operand...): an operation.
+	op
+	// aux is [text]: an operand that is no register: in a pattern _, a variable or a number, in a result an expression.
+	aux
+end 'TermKind'
+
+// Term is a node of a pattern or a result: the operation of an op and the variable of a variable (name), the variable that
+// the register an op defines is bound to, written name:(op ...) (bind), an op's enum case and flags (.add, .unsigned,
+// .!checked), its operands, and what an aux holds (text). The check of an op of the IR sets the operation (op, an index of
+// the table's operations), the case of its enum operand by its name in the table (cas, empty for none), and the flags it
+// names by the table's name, each with whether it is set.
+type Term
+	var kind as TermKind
+	var name as String
+	var bind as String
+	var suffixes as StringArray
+	var args as Terms
+	var text as String
+	var op as Count
+	var cas as String
+	var flagNames as StringArray
+	var flagSets as Bools
+
+	static function of(kind TermKind, consumes name String, consumes text String) returns Term
+		return Term{kind: kind, name: name, bind: "", suffixes: StringArray.create(0), args: Terms.create(0), text: text, op: 0, cas: "", flagNames: StringArray.create(0), flagSets: Bools.create(0)}
+	end 'of'
+
+	static function wildcard() returns Term
+		return Term.of(TermKind.wild, name: "", text: "")
+	end 'wildcard'
+
+	// operation is an op of a name, bound to bind, with its suffixes and no operands yet.
+	static function operation(consumes name String, consumes bind String, consumes suffixes StringArray) returns Term
+		var t = Term.of(TermKind.op, name: name, text: "")
+		t.bind = bind
+		t.suffixes = suffixes
+		return t
+	end 'operation'
+
+	// hasFlag is whether the term names a flag, and flag whether it names it set.
+	function hasFlag(flagName String) returns bool
+		return flagNames.contains(flagName)
+	end 'hasFlag'
+
+	function flag(flagName String) returns bool
+		for (i, f) in flagNames.enumerated() 'flags'
+			if f == flagName then return try flagSets.get(i) otherwise panic("rule: a flag with no value")
+		end 'flags'
+		return false
+	end 'flag'
+
+	// setFlag names a flag set or clear, in place of what the term named it before.
+	function setFlag(mutates self, flagName String, set bool)
+		for (i, f) in flagNames.enumerated() 'flags'
+			if f == flagName 'found'
+				try flagSets.set(i, value: set) otherwise panic("rule: a flag with no value")
+				return
+			end 'found'
+		end 'flags'
+		flagNames.push(flagName.clone())
+		flagSets.push(set)
+	end 'setFlag'
+
+	// text is the term as a rule writes it.
+	function written() returns String
+		return match kind 'kind'
+			wild gives "_"
+			variable gives name.clone()
+			aux gives "[{text}]"
+			op gives opWritten(self)
+		end 'kind'
+	end 'written'
+end 'Term'
+
+typealias Terms = Array with Term
+
+function opWritten(t Term) returns String
+	var b = ""
+	if t.bind != "" then b = "{t.bind}:"
+	b = "{b}({t.name}"
+	for s in t.suffixes 'suffixes'
+		b = "{b}.{s}"
+	end 'suffixes'
+	for a in t.args 'args'
+		b = "{b} {a.written()}"
+	end 'args'
+	return "{b})"
+end 'opWritten'
+
+// Rule is one rewrite rule: a pattern over an operation and the instructions that define its registers, a condition, and
+// what the operation is rewritten to; its file and line, and its text as written, on one line, for the errors and the
+// comment of its code. cond is a Maxon expression over the rule's variables, or empty for none.
+type Rule
+	var file as String
+	var line as Count
+	var text as String
+	var pattern as Term
+	var cond as String
+	var results as Terms
+
+	static function make(consumes file String, line Count, consumes text String) returns Rule
+		return Rule{file: file, line: line, text: text, pattern: Term.wildcard(), cond: "", results: Terms.create(0)}
+	end 'make'
+
+	// fail is the problem of the rule.
+	function fail(what String) returns Problem
+		return Problem.at(file.clone(), line: line, rule: text.clone(), what: what.clone())
+	end 'fail'
+end 'Rule'
+
+typealias Rules = Array with Rule
+
+let arrow = "=>"
+
+let andMark = "&&"
+
+let commentMark = "//"
+
+let underscoreByte = 95 as Byte
+
+let dotByte = 46 as Byte
+
+let bangByte = 33 as Byte
+
+let zeroByte = 48 as Byte
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+let openByte = 40 as Byte
+
+let closeByte = 41 as Byte
+
+let colonByte = 58 as Byte
+
+let openBracket = 91 as Byte
+
+let closeBracket = 93 as Byte
+
+let quoteByte = 34 as Byte
+
+let minusByte = 45 as Byte
+
+function isLetter(c Byte) returns bool
+	return ascii.isLower(c) or ascii.isUpper(c)
+end 'isLetter'
+
+// indexOf is where the first sep is in text, or -1.
+function indexOf(text String, sep String) returns FullRangeInt
+	let at = try text.findFirst(sep) otherwise return -1
+	return try at.bytePos() as FullRangeInt otherwise panic("rule: a text past a word")
+end 'indexOf'
+
+// splitBytes are the pieces of text that sep, one byte, separates, as Go's strings.Split gives them.
+function splitBytes(text String, sep Byte) returns StringArray
+	var out = StringArray.create(0)
+	var start = 0 as Count
+	for i in 0 upto text.byteLength() 'bytes'
+		if text.byteAt(i) == sep 'sep'
+			out.push(text.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'sep'
+	end 'bytes'
+	out.push(text.sliceBytes(start, endPos: text.byteLength()).clone())
+	return out
+end 'splitBytes'
+
+// isNumber is whether text is a decimal integer: an optional minus and digits.
+function isNumber(text String) returns bool
+	let n = text.byteLength()
+	var start = 0 as Count
+	if n > 0 and text.byteAt(0) == minusByte then start = 1
+	if start >= n then return false
+	for i in start upto n 'digits'
+		if not ascii.isDigit(text.byteAt(i)) then return false
+	end 'digits'
+	return true
+end 'isNumber'
+
+// parseRules reads the rules of a file: a rule is a pattern, && and a condition if it has one, => and what it is rewritten
+// to, and a line that starts with && or => goes on with the rule before it. // starts a comment.
+function parseRules(file String, src String) returns Rules throws Problem
+	var rules = Rules.create(0)
+	var text = ""
+	var line = 0 as Count
+	for (i, raw) in splitBytes(src.replace("\r\n", with: "\n"), sep: 10 as Byte).enumerated() 'lines'
+		var l = raw.clone()
+		let c = indexOf(l, sep: commentMark)
+		if c >= 0 then l = l.sliceBytes(0, endPos: c as Count).clone()
+		l = tsv.trimmed(l)
+		if l == "" then continue 'lines'
+		if l.startsWith(andMark) or l.startsWith(arrow) 'goesOn'
+			if text == "" then throw Problem.at(file.clone(), line: plusOne(i as Count), rule: l.clone(), what: "a line that starts with {l.sliceBytes(0, endPos: 2)} goes on with a rule, and there is none before it")
+			text = "{text} {l}"
+			continue 'lines'
+		end 'goesOn'
+		if text != "" then rules.push(try parseRule(file, line: line, text: text))
+		text = l.clone()
+		line = plusOne(i as Count)
+	end 'lines'
+	if text != "" then rules.push(try parseRule(file, line: line, text: text))
+	return rules
+end 'parseRules'
+
+function parseRule(file String, line Count, text String) returns Rule throws Problem
+	var r = Rule.make(file.clone(), line: line, text: text.clone())
+	let at = indexOf(text, sep: arrow)
+	if at < 0 then throw r.fail("a rule is a pattern, {arrow} and what it is rewritten to")
+	let lhs = text.sliceBytes(0, endPos: at as Count).clone()
+	let rhs = text.sliceBytes(at as Count + arrow.byteLength(), endPos: text.byteLength()).clone()
+	var pattern = lhs.clone()
+	let andAt = indexOf(lhs, sep: andMark)
+	if andAt >= 0 'cond'
+		pattern = lhs.sliceBytes(0, endPos: andAt as Count).clone()
+		r.cond = tsv.trimmed(lhs.sliceBytes(andAt as Count + andMark.byteLength(), endPos: lhs.byteLength()))
+		if r.cond == "" then throw r.fail("{andMark} is followed by no condition")
+	end 'cond'
+	var matches = try parseTerms(r, s: pattern)
+	if matches.count() != 1 then throw r.fail("a rule matches one operation, and this pattern is {matches.count()} terms")
+	r.pattern = matches.pop()
+	r.results = try parseTerms(r, s: rhs)
+	if r.results.count() == 0 then throw r.fail("{arrow} is followed by nothing to rewrite to")
+	return r
+end 'parseRule'
+
+// TokenKind is what a piece of a pattern is: one of ( ) : as itself, a word, or a bracket and what it holds.
+enum TokenKind
+	open
+	close
+	colon
+	word
+	bracket
+end 'TokenKind'
+
+type Token
+	var kind as TokenKind
+	var text as String
+
+	static function make(kind TokenKind, consumes text String) returns Token
+		return Token{kind: kind, text: text}
+	end 'make'
+end 'Token'
+
+typealias Tokens = Array with Token
+
+function isWordByte(c Byte) returns bool
+	return c == underscoreByte or c == dotByte or c == bangByte or ascii.isDigit(c) or isLetter(c)
+end 'isWordByte'
+
+function tokenize(r Rule, s String) returns Tokens throws Problem
+	var out = Tokens.create(0)
+	let n = s.byteLength()
+	var i = 0 as Count
+	while i < n 'bytes'
+		let c = s.byteAt(i)
+		if c == spaceByte or c == tabByte 'space'
+			i = i + 1
+		end 'space' else if c == openByte or c == closeByte or c == colonByte 'punct'
+			let kind = TokenKind.open if c == openByte else TokenKind.close if c == closeByte else TokenKind.colon
+			out.push(Token.make(kind, text: s.sliceBytes(i, endPos: i + 1).clone()))
+			i = i + 1
+		end 'punct' else if c == openBracket 'bracket'
+			var depth = 0 as FullRangeInt
+			var j = i
+			while j < n 'scan'
+				let d = s.byteAt(j)
+				if d == openBracket 'opens'
+					depth = try depth + 1 otherwise panic("rule: brackets past a word")
+				end 'opens' else if d == closeBracket 'closes'
+					depth = try depth - 1 otherwise panic("rule: brackets past a word")
+					if depth == 0 then break 'scan'
+				end 'closes'
+				j = j + 1
+			end 'scan'
+			if j == n then throw r.fail("a [ is not closed")
+			out.push(Token.make(TokenKind.bracket, text: tsv.trimmed(s.sliceBytes(i + 1, endPos: j))))
+			i = j + 1
+		end 'bracket' else if isWordByte(c) 'word'
+			var j = i
+			while j < n and isWordByte(s.byteAt(j)) 'scan'
+				j = j + 1
+			end 'scan'
+			out.push(Token.make(TokenKind.word, text: s.sliceBytes(i, endPos: j).clone()))
+			i = j
+		end 'word' else 'other'
+			throw r.fail("{quotedByte(c)} is not part of a pattern")
+		end 'other'
+	end 'bytes'
+	return out
+end 'tokenize'
+
+// quotedByte is a byte as Go's %q writes it: a character literal of the code point of its value.
+function quotedByte(c Byte) returns String
+	if c == 39 then return "'\\''"
+	if c == 92 then return "'\\\\'"
+	if c == 7 then return "'\\a'"
+	if c == 8 then return "'\\b'"
+	if c == 12 then return "'\\f'"
+	if c == 10 then return "'\\n'"
+	if c == 13 then return "'\\r'"
+	if c == 9 then return "'\\t'"
+	if c == 11 then return "'\\v'"
+	if c < 32 or c == 127 then return "'\\x{c:02x}'"
+	var bytes = ByteArray.create(0)
+	if c < 127 'ascii'
+		bytes.push(c)
+		return "'{String.from(bytes)}'"
+	end 'ascii'
+	if c < 160 or c == 173 then return "'\\u{c:04x}'"
+	bytes.push((192 as Byte) or (c shr 6))
+	bytes.push((128 as Byte) or (c and 63))
+	return "'{String.from(bytes)}'"
+end 'quotedByte'
+
+function parseTerms(r Rule, s String) returns Terms throws Problem
+	var p = TermParser.make(try tokenize(r, s: s))
+	var out = Terms.create(0)
+	while p.at < p.toks.count() 'terms'
+		out.push(try parseTerm(r, p: p))
+	end 'terms'
+	return out
+end 'parseTerms'
+
+type TermParser
+	var toks as Tokens
+	var at as Count
+
+	static function make(consumes toks Tokens) returns TermParser
+		return TermParser{toks: toks, at: 0}
+	end 'make'
+
+	function peek(kind TokenKind) returns bool
+		if at >= toks.count() then return false
+		return (toks.get(at)).kind == kind
+	end 'peek'
+end 'TermParser'
+
+function nextToken(r Rule, mutates p TermParser) returns Token throws Problem
+	if p.at >= p.toks.count() then throw r.fail("the rule ends inside a term")
+	let t = (p.toks.get(p.at)).clone()
+	p.at = p.at + 1
+	return t
+end 'nextToken'
+
+function parseTerm(r Rule, mutates p TermParser) returns Term throws Problem
+	let t = try nextToken(r, p: p)
+	if t.kind == TokenKind.open then return try parseOp(r, p: p, bind: "")
+	if t.kind == TokenKind.bracket then return Term.of(TermKind.aux, name: "", text: t.text.clone())
+	if t.kind == TokenKind.word 'word'
+		if t.text == "_" then return Term.wildcard()
+		try checkVariable(r, name: t.text)
+		if p.peek(TokenKind.colon) 'binds'
+			p.at = plusOne(p.at)
+			if (try nextToken(r, p: p)).kind != TokenKind.open then throw r.fail("{t.text}: binds an operation, and an operation is in parentheses")
+			return try parseOp(r, p: p, bind: t.text)
+		end 'binds'
+		return Term.of(TermKind.variable, name: t.text.clone(), text: "")
+	end 'word'
+	throw r.fail("{output.quoted(t.text)} cannot start a term")
+end 'parseTerm'
+
+// checkVariable refuses a name that is not a variable's: a lowercase letter and then letters and digits.
+function checkVariable(r Rule, name String) throws Problem
+	var bad = name == "" or not ascii.isLower(name.byteAt(0))
+	for i in 0 upto name.byteLength() 'bytes'
+		let c = name.byteAt(i)
+		if c == dotByte or c == underscoreByte or c == bangByte then bad = true
+	end 'bytes'
+	if bad then throw r.fail("{name} is no variable: a variable is a lowercase letter and then letters and digits")
+end 'checkVariable'
+
+function parseOp(r Rule, mutates p TermParser, bind String) returns Term throws Problem
+	let head = try nextToken(r, p: p)
+	if head.kind != TokenKind.word then throw r.fail("an operation starts with its name")
+	var parts = splitBytes(head.text, sep: dotByte)
+	var suffixes = StringArray.create(0)
+	for (i, s) in parts.enumerated() 'parts'
+		if i > 0 then suffixes.push(s.clone())
+	end 'parts'
+	var t = Term.operation((try parts.get(0) otherwise panic("rule: a split with no pieces")).clone(), bind: bind.clone(), suffixes: suffixes)
+	while not p.peek(TokenKind.close) 'args'
+		t.args.push(try parseTerm(r, p: p))
+	end 'args'
+	p.at = plusOne(p.at)
+	return t
+end 'parseOp'
+
+// plusOne is i + 1, and plusN i + n, for counts of a text or a table that a word holds.
+function plusOne(i Count) returns Count
+	return try i + 1 otherwise panic("rule: a count past a word")
+end 'plusOne'
+
+function plusN(i Count, n Count) returns Count
+	return try i + n otherwise panic("rule: a count past a word")
+end 'plusN'

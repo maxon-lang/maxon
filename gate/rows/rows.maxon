@@ -1,0 +1,66 @@
+// Tables of rows that people and landings append to (the skip table, the self compile times): the union of two sides of one that
+// both changed, which a landing's rebase resolves a conflict in such a table by.
+
+typealias Seen = Map with String, Count
+
+// split is the rows of a text, without the line end of the last one.
+export function split(text String) returns StringArray
+	if text == "" then return StringArray.create(0)
+	var body = text.clone()
+	if body.endsWith("\n") then body = body.sliceBytes(0, endPos: body.byteLength() - 1).clone()
+	return body.split("\n")
+end 'split'
+
+// joined is the rows as a text, each ended by a line end.
+export function joined(rows StringArray) returns String
+	if rows.count() == 0 then return ""
+	return "{rows.joined(separator: "\n")}\n"
+end 'joined'
+
+function setOf(rows StringArray) returns Seen
+	var set = Seen.create()
+	for row in rows 'rows'
+		set.upsert(row.clone(), value: 0)
+	end 'rows'
+	return set
+end 'setOf'
+
+// union merges the two sides of a table of rows that both changed from base: every row that either side added, and no row that a
+// side deleted, so that a row that one side removed does not come back for the other's not knowing of it. Ours keeps its rows where
+// they are and a row that theirs added goes after the row it followed, and after the rows that ours added there, so that two sides
+// that appended to the end have main's rows first.
+export function union(base String, ours String, theirs String) returns String
+	let baseRows = split(base)
+	let ourRows = split(ours)
+	let theirRows = split(theirs)
+	let inBase = setOf(baseRows)
+	var inOurs = setOf(ourRows)
+	let inTheirs = setOf(theirRows)
+	var rows = StringArray.create(0)
+	for r in ourRows 'ours'
+		if not inBase.contains(r) or inTheirs.contains(r) then rows.push(r.clone())
+	end 'ours'
+	// next is where the row after the row of theirs that came before is in rows, 0 before the first.
+	var next = 0 as Count
+	for r in theirRows 'theirs'
+		if inOurs.contains(r) 'known'
+			var i = next
+			while i < rows.count() 'find'
+				if rows.get(i) == r 'found'
+					next = i + 1
+					break 'find'
+				end 'found'
+				i = i + 1
+			end 'find'
+		end 'known' else if not inBase.contains(r) 'added'
+			var at = next
+			while at < rows.count() and not inBase.contains(rows.get(at)) and not inTheirs.contains(rows.get(at)) 'past'
+				at = at + 1
+			end 'past'
+			rows.insert(at, value: r.clone())
+			next = try at + 1 otherwise panic("rows: a row past the count")
+			inOurs.upsert(r.clone(), value: 0)
+		end 'added'
+	end 'theirs'
+	return joined(rows)
+end 'union'

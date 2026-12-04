@@ -73,11 +73,11 @@ enum Step implements Greeter
 end 'Step'
 
 function callGreet(g Greeter) returns Integer
-	return g.greet() + 1
+	return try g.greet() + 1 otherwise panic("out of range")
 end 'callGreet'
 
 function main() returns ExitCode
-	return callGreet(Step.one)
+	return try callGreet(Step.one) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -111,12 +111,12 @@ function make() returns Greeter
 end 'make'
 
 function callGreet(g Greeter) returns Integer
-	return g.greet() + 1
+	return try g.greet() + 1 otherwise panic("out of range")
 end 'callGreet'
 
 function main() returns ExitCode
 	let g = make()
-	return callGreet(g)
+	return try callGreet(g) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -159,7 +159,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create(Step.one)
-	return h.greetThrough()
+	return try h.greetThrough() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -228,11 +228,11 @@ union Signal implements Greeter
 end 'Signal'
 
 function callGreet(g Greeter) returns Integer
-	return g.greet() + 1
+	return try g.greet() + 1 otherwise panic("out of range")
 end 'callGreet'
 
 function main() returns ExitCode
-	return callGreet(Signal.high(9))
+	return try callGreet(Signal.high(9)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -292,15 +292,16 @@ enum Color implements Hashable
 end 'Color'
 
 typealias Tally = int(i64.min to i64.max)
+
 typealias ColorMap = Map with (Color, Tally)
 
 function main() returns ExitCode
-	let m = ColorMap.create()
+	var m = ColorMap.create()
 	try m.insert(Color.red, value: 10) otherwise ignore
 	try m.insert(Color.blue, value: 32) otherwise ignore
 	let a = try m.get(Color.red) otherwise 0
 	let b = try m.get(Color.blue) otherwise 0
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -308,12 +309,13 @@ end 'main'
 ```
 
 <!-- test: a-library-enum-conformer-is-credited-at-the-widening -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The conformance is filed when the enum's OWN file is parsed, and the widening happens in another — so the
 two files have no ordering and the credit cannot come from having just read the clause. The overlay puts
 the interface and the conforming enum in `stdlib/Builtins.maxon`; the program names a case of it and
 widens the tag, calling no function of the enum on the way in.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export typealias OverlayRank = int(i64.min to i64.max)
 
 export interface OverlayRanker
@@ -353,29 +355,30 @@ push lands in it. The same program with a `type` conformer is `where-clauses.md`
 `witness-mutation-of-let-argument-is-written`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 end 'Grower'
 
 enum Step implements Grower
 	one
 	two
 
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 		dest.push(9)
 	end 'grow'
 end 'Step'
 
-function through(g Grower, dest IntArray)
+function through(g Grower, mutates dest IntArray)
 	g.grow(dest)
 end 'through'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	through(Step.one, dest: a)
-	return try a.get(0) otherwise 55
+	return try (try a.get(0) otherwise 55) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -389,29 +392,30 @@ take this program with it and nothing else here would notice. Answers 9 — the 
 the enum's witness table, into an array the program declared mutable.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 end 'Grower'
 
 enum Step implements Grower
 	one
 	two
 
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 		dest.push(9)
 	end 'grow'
 end 'Step'
 
-function through(g Grower, dest IntArray)
+function through(g Grower, mutates dest IntArray)
 	g.grow(dest)
 end 'through'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	through(Step.one, dest: a)
-	return try a.get(0) otherwise 55
+	return try (try a.get(0) otherwise 55) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

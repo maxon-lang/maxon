@@ -51,7 +51,7 @@ the absent argument, and there is no separate named-parameter sentence for it.
 <!-- test: basic-autodiscovery -->
 ```maxon
 function main() returns ExitCode
-	return trunc(sqrt(16.0))
+	return try trunc(sqrt(16.0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -79,7 +79,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let result = sqrt(16.0)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -90,7 +90,7 @@ end 'main'
 <!-- test: qualified-call -->
 ```maxon
 function main() returns ExitCode
-	return trunc(Math.pow(2.0, exponent: 4.0))
+	return try trunc(Math.pow(2.0, exponent: 4.0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

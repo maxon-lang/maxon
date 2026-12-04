@@ -36,8 +36,8 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function create(_ Integer = 1, item T) returns Self
-		return Self{item: item}
+	static function create(_ Integer = 1, item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -73,8 +73,8 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function create(_ Integer, item T) returns Self
-		return Self{item: item}
+	static function create(_ Integer, item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -110,8 +110,8 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function create(_ Integer = 1, _ String = "n", item T) returns Self
-		return Self{item: item}
+	static function create(_ Integer = 1, _ String = "n", item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -221,6 +221,7 @@ end 'main'
 `_` outside a parameter list still discards: a closure parameter, a `for` variable, a tuple element, a union payload beside a named one, and the `_ =` statement.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Probe = function(Num) returns bool
 
 union Shape
@@ -238,12 +239,10 @@ end 'pair'
 
 function sides(shape Shape) returns Num
 	var found = 0 as Num
-
 	match shape 'pick'
 		circle(radius) then found = radius
 		rect(_, height) then found = height
 	end 'pick'
-
 	return found
 end 'sides'
 
@@ -254,21 +253,17 @@ end 'bump'
 
 function main() returns ExitCode
 	var total = 0 as Num
-
 	if ask(function(_) gives true, v: 1) 'yes'
 		total = total + 1
 	end 'yes'
-
 	for _ in 0 upto 3 'rep'
 		total = total + 1
 	end 'rep'
-
 	let (first, _) = pair()
-	total = total + first
-	total = total + sides(Shape.rect(2, height: 7))
-	total = total + sides(Shape.circle(9))
+	total = try total + first otherwise panic("out of range")
+	total = try total + sides(Shape.rect(2, height: 7)) otherwise panic("out of range")
+	total = try total + sides(Shape.circle(9)) otherwise panic("out of range")
 	_ = bump()
-
 	return total as ExitCode
 end 'main'
 ```
@@ -284,6 +279,7 @@ bump
 Two `_` parameters, the second defaulted to the caller's line. Both defaults are supplied under the one name `_`, so a reader that finds a slot by that name would put the line number into the first `_` and refuse it against `Small`. The line lands in the `SourceLineNumber` slot.
 ```maxon
 typealias Small = int(0 to 5)
+
 typealias Num = int(0 to 1000)
 
 function f(_ Small = 3, _ SourceLineNumber = __line__, tag Num) returns Num
@@ -302,7 +298,9 @@ end 'main'
 The same two slots with the wider default produced by a call rather than a caller-location constant.
 ```maxon
 typealias Small = int(0 to 5)
+
 typealias Big = int(0 to 1000)
+
 typealias Num = int(0 to 1000)
 
 function wide() returns Big
@@ -325,17 +323,18 @@ end 'main'
 A service message declaring two `_` parameters: the request's payload slots are filled by position, not by the shared name `_`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 5)
 
-type Meter
+service Meter
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function bump(_ Small = 3, _ SourceLineNumber = __line__, by Integer)
-		self.n = self.n + by
+	export function bump(mutates self, _ Small = 3, _ SourceLineNumber = __line__, by Integer)
+		self.n = try self.n + by otherwise panic("out of range")
 	end 'bump'
 
 	export function total() returns Integer
@@ -348,7 +347,8 @@ function main() returns ExitCode
 	try h.bump(by: 4) otherwise panic("an open mailbox with room takes the send")
 	let total = try await h.total() otherwise panic("the service is running")
 	print("total={total}\n")
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -363,6 +363,7 @@ total=4
 `async f(tag: 5)` supplies both defaulted `_` arguments to the spawn.
 ```maxon
 typealias Small = int(0 to 5)
+
 typealias Num = int(0 to 1000)
 
 function f(_ Small = 3, _ SourceLineNumber = __line__, tag Num) returns Num
@@ -384,6 +385,7 @@ end 'main'
 Two functions declaring the same two defaulted `_` parameters and differing in the type of the named one.
 ```maxon
 typealias Small = int(0 to 5)
+
 typealias Num = int(0 to 1000)
 
 function f(_ Small = 3, _ SourceLineNumber = __line__, tag Num) returns Num
@@ -391,7 +393,7 @@ function f(_ Small = 3, _ SourceLineNumber = __line__, tag Num) returns Num
 end 'f'
 
 function fText(_ Small = 3, _ SourceLineNumber = __line__, tag String) returns Num
-	return tag.count() as Num
+	return try tag.count() as Num otherwise panic("out of range")
 end 'fText'
 
 function main() returns ExitCode
@@ -406,17 +408,18 @@ end 'main'
 An instance method of a generic type with two defaulted `_` parameters before the one that carries the type parameter.
 ```maxon
 typealias Small = int(0 to 5)
+
 typealias Num = int(0 to 1000)
 
 type Box uses T
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	function put(_ Small = 3, _ SourceLineNumber = __line__, value T) returns T
-		return value
+	function put(_ Small = 3, _ SourceLineNumber = __line__, value T) returns T where T implements Copyable
+		return value.clone()
 	end 'put'
 end 'Box'
 
@@ -463,18 +466,20 @@ kept
 ```
 
 <!-- test: error.a-message-whose-handler-writes-its-parameter-after-a-discard-refuses-a-shared-value -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The message's first parameter is a defaulted `_`, so `p` is the second parameter and the second payload slot. A handler that writes `p` may not be sent a read-only value both threads reach.
 ```maxon
 typealias Cells = Array with Integer
 
-type Store
+service Store
 	var seen as Integer
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function bump(_ Integer = 1, p isolated Cells) returns Integer
+	export function bump(_ Integer = 1, consumes p Cells) returns Integer
 		p.push(1)
 		self.seen = self.seen + 1
 		return p.count() as Integer
@@ -487,6 +492,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	return (try await h.bump(p: Shared) otherwise 0) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -498,15 +504,15 @@ The same message with a handler that only reads `p`.
 ```maxon
 typealias Cells = Array with Integer
 
-type Store
+service Store
 	var seen as Integer
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(_ Integer = 1, p immutable Cells) returns Integer
-		self.seen = self.seen + 1
+	export function keep(mutates self, _ Integer = 1, p frozen with Cells) returns Integer
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return try p.get(0) otherwise 0
 	end 'keep'
 end 'Store'
@@ -515,10 +521,13 @@ let Shared = [7 as Integer]
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	let got = try await h.keep(p: freeze Shared.clone()) otherwise 0
+	let got = try await h.keep(p: freeze(Shared.clone())) otherwise 0
 	print("{got}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -529,6 +538,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-message-with-an-interface-parameter-before-a-discard-refuses-a-shared-value -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An interface-typed first parameter takes a witness half in the payload slot after its own, so `p` is the fourth payload slot but the third parameter.
 ```maxon
 interface Describable
@@ -549,14 +560,14 @@ end 'Tag'
 
 typealias Cells = Array with Integer
 
-type Store
+service Store
 	var seen as Integer
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function bump(d isolated Describable, _ Integer = 1, p isolated Cells) returns Integer
+	export function bump(consumes d Describable, _ Integer = 1, consumes p Cells) returns Integer
 		p.push(d.describe())
 		self.seen = self.seen + 1
 		return p.count() as Integer
@@ -569,6 +580,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	return (try await h.bump(Tag.create(), p: Shared) otherwise 0) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -576,10 +588,13 @@ error E3200: <fragment>:38:44: 'Shared' is not isolated: only a clean call, a `s
 ```
 
 <!-- test: a-promise-forwarded-by-a-method-with-discards-through-a-later-function-parameter-is-handed-on -->
+<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (README, Where it differs from Maxon) -->
 An instance method with a receiver and two `_` parameters hands its promise to a function-typed parameter that comes after them. The function-typed parameter's position is read in the method's own numbering, receiver included, and the promise is taken by the function it reaches.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function work() returns Integer
@@ -587,9 +602,9 @@ function work() returns Integer
 	return 7
 end 'work'
 
-typealias Sink = function(pending mutable IntPromiseArray, p IntPromise)
+typealias Sink = function(mutates IntPromiseArray, IntPromise)
 
-function keep(pending mutable IntPromiseArray, p IntPromise)
+function keep(mutates pending IntPromiseArray, p IntPromise)
 	pending.push(p)
 end 'keep'
 
@@ -608,15 +623,12 @@ end 'Hub'
 
 function main() returns ExitCode
 	let hub = Hub.create()
-	let pending = IntPromiseArray.create(0)
+	var pending = IntPromiseArray.create(0)
 	hub.relay(sink: keep, pending: pending, p: async work())
-
 	var sum = 0 as Integer
-
-	for q in pending 'drain'
+	for q in pending.drain() 'drain'
 		sum = sum + await q
 	end 'drain'
-
 	print("{sum}\n")
 	return 0
 end 'main'
@@ -629,6 +641,7 @@ end 'main'
 ```
 
 <!-- test: a-conformer-that-discards-a-parameter-another-conformer-stores-leaks-nothing -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 One requirement, two conformers: `Keeper` stores the record it is handed, `Dropper` declares the same parameter `_`. Called through dispatch, the record the caller built is owned by `Keeper` and released by the caller for `Dropper`, so the program ends clean.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -642,7 +655,7 @@ type Record
 end 'Record'
 
 interface Taker
-	function take(mutable self, item isolated Record)
+	function take(mutates self, consumes item Record)
 end 'Taker'
 
 type Keeper implements Taker
@@ -652,7 +665,8 @@ type Keeper implements Taker
 		return Self{held: Record.create(0)}
 	end 'create'
 
-	function take(item isolated Record)
+	function take(consumes item Record)
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		self.held = merge item
 	end 'take'
 end 'Keeper'
@@ -664,7 +678,7 @@ type Dropper implements Taker
 		return Self{count: 0}
 	end 'create'
 
-	function take(_ isolated Record)
+	function take(consumes _ Record)
 		self.count = self.count + 1
 	end 'take'
 end 'Dropper'
@@ -706,6 +720,7 @@ error E3038: <fragment>:9:25: duplicate argument for parameter '_' of 'f'
 Two instance methods with a defaulted `_` each. The receiver sits at position 0 of both signatures, and the default each call runs is its own method's.
 ```maxon
 typealias Small = int(0 to 5)
+
 typealias Num = int(0 to 1000)
 
 function note(n Num) returns Small
@@ -721,11 +736,11 @@ type Gadget
 	end 'create'
 
 	function m(_ Small = note(1), tag Num) returns Num
-		return self.n + tag
+		return try self.n + tag otherwise panic("out of range")
 	end 'm'
 
 	function mText(_ Small = note(2), tag String) returns Num
-		return self.n + tag.count() as Num
+		return try self.n + tag.count() as Num otherwise panic("out of range")
 	end 'mText'
 end 'Gadget'
 
@@ -781,12 +796,10 @@ end 'Shape'
 
 function g(_ Num, shape Shape) returns Num
 	var found = 0 as Num
-
 	match shape 'pick'
 		circle(radius) then found = radius
 		rect(_, height) then found = height
 	end 'pick'
-
 	return found
 end 'g'
 
@@ -853,13 +866,13 @@ end 'Point'
 
 function pick(base Integer, origin Point = Point.create(1, y: 2), flag bool = true) returns Integer
 	if flag 'yes'
-		return base + origin.x + origin.y
+		return try base + origin.x + origin.y otherwise panic("out of range")
 	end 'yes'
 	return base
 end 'pick'
 
 function main() returns ExitCode
-	return pick(39)
+	return try pick(39) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -883,7 +896,7 @@ type First
 	end 'create'
 
 	function run(extra Count = helper()) returns Count
-		return self.seed + extra
+		return try self.seed + extra otherwise panic("out of range")
 	end 'run'
 end 'First'
 

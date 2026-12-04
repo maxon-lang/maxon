@@ -40,15 +40,15 @@ line that follows the wait.
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Greeter
+service Greeter
 	var greeted as Count
 
 	static function create() returns Self
 		return Self{greeted: 0}
 	end 'create'
 
-	export function greet(times Count)
-		self.greeted = self.greeted + times
+	export function greet(mutates self, times Count)
+		self.greeted = try self.greeted + times otherwise panic("out of range")
 		sleep(20)
 		print("greeted {self.greeted}\n")
 	end 'greet'
@@ -57,8 +57,8 @@ end 'Greeter'
 function main() returns ExitCode
 	let greeter = spawn Greeter.create()
 	try greeter.greet(2) otherwise panic("an open mailbox with room takes the send")
-	greeter.shutdown()
-
+	greeter.handle.shutdown()
+	greeter.wait()
 	let outstanding = __Builtins.gtQuiesce()
 	print("quiesced {outstanding}\n")
 	return 0
@@ -96,15 +96,15 @@ shutdown finds none.
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Greeter
+service Greeter
 	var greeted as Count
 
 	static function create() returns Self
 		return Self{greeted: 0}
 	end 'create'
 
-	export function greet(times Count)
-		self.greeted = self.greeted + times
+	export function greet(mutates self, times Count)
+		self.greeted = try self.greeted + times otherwise panic("out of range")
 		print("greeted {self.greeted}\n")
 	end 'greet'
 end 'Greeter'
@@ -112,11 +112,10 @@ end 'Greeter'
 function main() returns ExitCode
 	let greeter = spawn Greeter.create()
 	try greeter.greet(1) otherwise panic("an open mailbox with room takes the send")
-
 	let stranded = __Builtins.gtQuiesce()
 	print("stranded {stranded}\n")
-
-	greeter.shutdown()
+	greeter.handle.shutdown()
+	greeter.wait()
 	let outstanding = __Builtins.gtQuiesce()
 	print("outstanding {outstanding}\n")
 	return 0
@@ -144,7 +143,6 @@ end 'wait'
 
 function main() returns ExitCode
 	let waiter = async wait()
-
 	let outstanding = __Builtins.gtQuiesce()
 	print("main saw {outstanding}\n")
 	await waiter
@@ -181,10 +179,13 @@ decides between the two.
 last exit never overlap.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 let rounds = 100
+
 let workersPerRound = 3
 
 function yieldingPart(v Integer) returns Integer
@@ -201,23 +202,23 @@ function coroutineSum(v Integer) returns Integer
 	let a = async yieldingPart(v)
 	let b = async sleepingPart(v)
 	let c = async yieldingPart(1)
-	return (await a) + (await b) + (await c)
+	return try (await a) + (await b) + (await c) otherwise panic("out of range")
 end 'coroutineSum'
 
-type Worker
+service Worker
 	var answered as Integer
 
 	static function create() returns Self
 		return Self{answered: 0}
 	end 'create'
 
-	export function work(v Integer) returns Integer
-		self.answered = self.answered + 1
+	export function work(mutates self, v Integer) returns Integer
+		self.answered = try self.answered + 1 otherwise panic("out of range")
 		return coroutineSum(v)
 	end 'work'
 
 	export function linger(v Integer)
-		if coroutineSum(v) != 2 * v + 1 'lostACoroutine'
+		if coroutineSum(v) != (try 2 * v + 1 otherwise panic("out of range")) 'lostACoroutine'
 			print("round {v} lost a coroutine\n")
 		end 'lostACoroutine'
 	end 'linger'
@@ -226,24 +227,20 @@ end 'Worker'
 function main() returns ExitCode
 	var outstanding = 0 as Integer
 	var sum = 0 as Integer
-
 	for r in 0 upto rounds 'eachRound'
-		let replies = ReplyPromiseArray.create(0)
-
+		var replies = ReplyPromiseArray.create(0)
 		for _ in 0 upto workersPerRound 'spawnEach'
 			let worker = spawn Worker.create()
 			replies.push(try worker.work(r) otherwise panic("an open mailbox with room takes the send"))
 			try worker.linger(r) otherwise panic("an open mailbox with room takes the send")
-			worker.shutdown()
+			worker.handle.shutdown()
+			worker.wait()
 		end 'spawnEach'
-
-		for p in replies 'collect'
-			sum = sum + (await p)
+		for p in replies.drain() 'collect'
+			sum = try sum + (await p) otherwise panic("out of range")
 		end 'collect'
-
-		outstanding = outstanding + (__Builtins.gtQuiesce() as Integer)
+		outstanding = try outstanding + (__Builtins.gtQuiesce() as Integer) otherwise panic("out of range")
 	end 'eachRound'
-
 	print("outstanding={outstanding} sum={sum}\n")
 	return 0
 end 'main'
@@ -263,10 +260,13 @@ runs beside `main`, so the wait's registration and the last worker's exit never 
 and is readied when the one machine goes idle. That order must give the same answers as the racing ones. Like its twin, it is a control.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 let rounds = 100
+
 let workersPerRound = 3
 
 function yieldingPart(v Integer) returns Integer
@@ -283,23 +283,23 @@ function coroutineSum(v Integer) returns Integer
 	let a = async yieldingPart(v)
 	let b = async sleepingPart(v)
 	let c = async yieldingPart(1)
-	return (await a) + (await b) + (await c)
+	return try (await a) + (await b) + (await c) otherwise panic("out of range")
 end 'coroutineSum'
 
-type Worker
+service Worker
 	var answered as Integer
 
 	static function create() returns Self
 		return Self{answered: 0}
 	end 'create'
 
-	export function work(v Integer) returns Integer
-		self.answered = self.answered + 1
+	export function work(mutates self, v Integer) returns Integer
+		self.answered = try self.answered + 1 otherwise panic("out of range")
 		return coroutineSum(v)
 	end 'work'
 
 	export function linger(v Integer)
-		if coroutineSum(v) != 2 * v + 1 'lostACoroutine'
+		if coroutineSum(v) != (try 2 * v + 1 otherwise panic("out of range")) 'lostACoroutine'
 			print("round {v} lost a coroutine\n")
 		end 'lostACoroutine'
 	end 'linger'
@@ -308,24 +308,20 @@ end 'Worker'
 function main() returns ExitCode
 	var outstanding = 0 as Integer
 	var sum = 0 as Integer
-
 	for r in 0 upto rounds 'eachRound'
-		let replies = ReplyPromiseArray.create(0)
-
+		var replies = ReplyPromiseArray.create(0)
 		for _ in 0 upto workersPerRound 'spawnEach'
 			let worker = spawn Worker.create()
 			replies.push(try worker.work(r) otherwise panic("an open mailbox with room takes the send"))
 			try worker.linger(r) otherwise panic("an open mailbox with room takes the send")
-			worker.shutdown()
+			worker.handle.shutdown()
+			worker.wait()
 		end 'spawnEach'
-
-		for p in replies 'collect'
-			sum = sum + (await p)
+		for p in replies.drain() 'collect'
+			sum = try sum + (await p) otherwise panic("out of range")
 		end 'collect'
-
-		outstanding = outstanding + (__Builtins.gtQuiesce() as Integer)
+		outstanding = try outstanding + (__Builtins.gtQuiesce() as Integer) otherwise panic("out of range")
 	end 'eachRound'
-
 	print("outstanding={outstanding} sum={sum}\n")
 	return 0
 end 'main'
@@ -347,7 +343,7 @@ parked.
 typealias Integer = int(i64.min to i64.max)
 
 function quiescer() returns Integer
-	return Scheduler.quiesce() as Integer
+	return try Scheduler.quiesce() as Integer otherwise panic("out of range")
 end 'quiescer'
 
 function fast() returns Integer
@@ -361,7 +357,7 @@ function main() returns ExitCode
 	let answer = await sibling
 	let finished = 1 if waiter.isComplete() else 0
 	waiter.cancel()
-	return (answer + finished) as ExitCode
+	return try (answer + finished) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -369,6 +365,7 @@ end 'main'
 ```
 
 <!-- test: builtins-gt-quiesce.waits-for-a-renounced-coroutine-to-finish-unwinding -->
+<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 The wait answers at the moment every machine is idle, so a coroutine whose promise was dropped holds it open until
 it has run out. `sleeper` is parked on a timer without end (`ForeverMs`) when `startAndDrop` returns and scope exit drops its promise, so only the drop can end its sleep. The
@@ -401,7 +398,6 @@ end 'startAndDrop'
 function main() returns ExitCode
 	let answer = startAndDrop()
 	print("answered {answer}\n")
-
 	let outstanding = Scheduler.quiesce()
 	print("quiesced {outstanding}\n")
 	print("after the wait\n")
@@ -426,15 +422,15 @@ and a second wait after the shutdown finds none either.
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Greeter
+service Greeter
 	var greeted as Count
 
 	static function create() returns Self
 		return Self{greeted: 0}
 	end 'create'
 
-	export function greet(times Count)
-		self.greeted = self.greeted + times
+	export function greet(mutates self, times Count)
+		self.greeted = try self.greeted + times otherwise panic("out of range")
 		print("greeted {self.greeted}\n")
 	end 'greet'
 end 'Greeter'
@@ -444,17 +440,14 @@ function main() returns ExitCode
 		print("refused\n")
 		return 1
 	end 'refused'
-
 	let greeter = spawn Greeter.create()
 	try greeter.greet(1) otherwise panic("an open mailbox with room takes the send")
-
 	let stranded = Scheduler.quiesce()
 	print("stranded {stranded}\n")
-
-	greeter.shutdown()
+	greeter.handle.shutdown()
+	greeter.wait()
 	let outstanding = Scheduler.quiesce()
 	print("outstanding {outstanding}\n")
-
 	Scheduler.unpinFromMachine()
 	return 0
 end 'main'

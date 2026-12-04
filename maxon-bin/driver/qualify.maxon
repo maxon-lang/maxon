@@ -1,0 +1,171 @@
+// The qualify command writes, in each project, the module path before every name that is written without one and that names
+// a declaration of another module, which a program must qualify. A name is taken to mean what Maxon's bare lookup finds: the
+// root module's declaration, else the one exported declaration of that name in the project. It reports the names it cannot
+// place and leaves them alone, and leaves a project that does not parse alone.
+
+// Qualification is a bare name of another module's declaration in a file, and the module path to write before it.
+type Qualification
+	var offset as Count
+	var qualifier as String
+
+	static function make(offset Count, consumes qualifier String) returns Qualification
+		return Qualification{offset: offset, qualifier: qualifier}
+	end 'make'
+end 'Qualification'
+
+typealias Qualifications = Array with Qualification
+
+typealias QualificationLists = Array with Qualifications
+
+// ProjectQualifications are the qualifications of a project's files, by file, and the places of the names it could not place.
+type ProjectQualifications
+	var files as ast.StringList
+	var found as QualificationLists
+	var index as table.StringMap with Count
+	var unplaced as ast.StringList
+
+	static function new() returns ProjectQualifications
+		return ProjectQualifications{files: ast.StringList.create(0), found: QualificationLists.create(0), index: table.StringMap.new(), unplaced: ast.StringList.create(0)}
+	end 'new'
+
+	function add(mutates self, file String, offset Count, qualifier String)
+		var at = files.count()
+		if index.has(file) 'known'
+			at = try index.get(file) otherwise panic("qualify: a file that is known and has no slot")
+		end 'known' else 'fresh'
+			files.push(file.clone())
+			found.push(Qualifications.create(0))
+			index.insert(file.clone(), value: at)
+		end 'fresh'
+		(try found.get(at) otherwise panic("found: index out of range")).push(Qualification.make(offset, qualifier: qualifier.clone()))
+	end 'add'
+
+	// ofFile is the qualifications of the file, none when it has none.
+	function ofFile(file String) returns Qualifications
+		var slotSlot as Count
+		if index.find(file, slot: slotSlot) then return try found.get(index.valueAt(slotSlot)).clone() otherwise panic("qualify: a index.valueAt(slotSlot) past the files")
+		return Qualifications.create(0)
+	end 'ofFile'
+
+	function foundAt(at Count) returns borrowed Qualifications
+		return try found.get(at) otherwise panic("ProjectQualifications.found: an index past the end")
+	end 'foundAt'
+end 'ProjectQualifications'
+
+// projectQualifications finds the qualifications of the project's files, by file. It leaves the errors that kept it from
+// finding them in errs.
+function projectQualifications(dir String, home ast.Home, mutates errs diag.ErrorList) returns ProjectQualifications
+	var p = ast.Project.new("", home: home.clone())
+	if not project.loadProjectInto(p, rootPath: dir, errs: errs) 'loaded'
+		ast.locateAllErrors(p.modules, errs: errs)
+		return ProjectQualifications.new()
+	end 'loaded'
+	if not allRecovered(errs) 'broken'
+		ast.locateAllErrors(p.modules, errs: errs)
+		return ProjectQualifications.new()
+	end 'broken'
+	errs = diag.ErrorList.create(0)
+	return loadedQualifications(p, first: 0)
+end 'projectQualifications'
+
+// loadedQualifications finds the qualifications of the files of the modules of p from the one at index first on, which are
+// loaded and parsed. A name it cannot place is in unplaced, with its place, and is left alone.
+function loadedQualifications(mutates p ast.Project, first Count) returns ProjectQualifications
+	var result = ProjectQualifications.new()
+	var ignored = diag.ErrorList.create(0)
+	resolve.resolveFrom(p, first: first, errs: ignored)
+	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).isLibrary
+	for m in first upto p.modules.count() 'modules'
+		if p.modules.get(m).isLibrary and not ofLibrary then continue 'modules'
+		for nameItem in p.resolutionAt(m).unbound 'names'
+			let name = nameItem.name.clone()
+			let offset = nameItem.offset
+			let owner = ast.owningModule(p.modules, m: p.modules.get(m).id, name: name)
+			if not owner.declared then continue 'names'
+			if owner.qualifier == "" 'ambiguous'
+				let place = ast.locateModuleOffset(p.modules.get(m), offset: offset)
+				result.unplaced.push("{place.file}:{place.line}:{place.col}: '{name}' is declared by more than one module")
+				continue 'names'
+			end 'ambiguous'
+			let file = ast.findFileIndex(p.modules.get(m).files, offset: offset)
+			let start = p.modules.get(m).fileAt(file).start as Count
+			result.add(p.modules.get(m).fileAt(file).path, offset: try (offset as Count) - start otherwise panic("qualify: a name before its file"), qualifier: owner.qualifier)
+		end 'names'
+	end 'modules'
+	return result
+end 'loadedQualifications'
+
+// orderedByOffset is the qualifications in the order of their offsets, which keeps the order of those at one offset.
+function orderedByOffset(items Qualifications) returns Qualifications
+	var sorted = Qualifications.create(0)
+	for i in 0 upto items.count() 'each'
+		sorted.push(items.get(i).clone())
+		var j = i
+		while j > 0 'shift'
+			let prev = j - 1
+			if (try sorted.get(j) otherwise panic("sorted: index out of range")).offset < (try sorted.get(prev) otherwise panic("sorted: index out of range")).offset 'swap'
+				let current = (try sorted.get(j) otherwise panic("sorted: index out of range")).clone()
+				try sorted.set(j, value: (try sorted.get(prev) otherwise panic("sorted: index out of range")).clone()) otherwise panic("sorted: index out of range")
+				try sorted.set(prev, value: current) otherwise panic("sorted: index out of range")
+				j = prev
+			end 'swap' else 'done'
+				break 'shift'
+			end 'done'
+		end 'shift'
+	end 'each'
+	return sorted
+end 'orderedByOffset'
+
+// applyQualifications writes each qualifier and a dot before the name at its offset, once for each offset.
+function applyQualifications(file String, items Qualifications) returns bool
+	let path = try FilePath.from(file) otherwise return false
+	let text = try File.readText(path) otherwise return false
+	let sorted = orderedByOffset(items)
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	for i in 0 upto sorted.count() 'each'
+		if i > 0 and sorted.get(i - 1).offset == sorted.get(i).offset then continue 'each'
+		out.append(text.sliceBytes(at, endPos: sorted.get(i).offset).toByteArray())
+		out.append("{sorted.get(i).qualifier}.".toByteArray())
+		at = sorted.get(i).offset
+	end 'each'
+	out.append(text.sliceBytes(at, endPos: text.byteLength()).toByteArray())
+	try File.writeText(path, content: String.from(out)) otherwise return false
+	return true
+end 'applyQualifications'
+
+// qualifyCommand is the qualify command: rest holds its name and the projects.
+function qualifyCommand(rest StringArray, home ast.Home) returns ExitCode
+	if rest.count() < 2 'usage'
+		printError(usage(commandline.qualifyCommandName))
+		return usageExitCode
+	end 'usage'
+	var qualified = 0 as Count
+	var files = 0 as Count
+	var unplaced = 0 as Count
+	for d in 1 upto rest.count() 'projects'
+		var errs = diag.ErrorList.create(0)
+		let found = projectQualifications(rest.get(d), home: home, errs: errs)
+		if errs.count() > 0 'skipped'
+			print("skipped  {rest.get(d)}: {errs.get(0).format()}\n")
+			continue 'projects'
+		end 'skipped'
+		for place in found.unplaced 'places'
+			print("unplaced {place}\n")
+		end 'places'
+		unplaced = try unplaced + found.unplaced.count() otherwise panic("qualify: more names than memory")
+		var names = found.files.clone()
+		names.sort()
+		for f in 0 upto names.count() 'files'
+			let at = try found.index.get(names.get(f)) otherwise panic("qualify: a file without qualifications")
+			if not applyQualifications(names.get(f), items: found.foundAt(at)) 'failed'
+				printError("cannot write {names.get(f)}\n")
+				return diagnosticsExitCode
+			end 'failed'
+			qualified = try qualified + found.foundAt(at).count() otherwise panic("qualify: more names than memory")
+			files = increment(files)
+		end 'files'
+	end 'projects'
+	print("qualified {qualified} names in {files} files; {unplaced} names could not be placed\n")
+	return 0
+end 'qualifyCommand'

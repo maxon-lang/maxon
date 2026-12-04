@@ -47,7 +47,7 @@ type Point
 end 'Point'
 
 function testLocal()
-	@heap let p = Point.create(1, y: 2)
+	let p = Point.create(1, y: 2)
 	print("{p.x}\n")
 end 'testLocal'
 
@@ -79,7 +79,7 @@ end 'Point'
 
 function testAlias()
 	let p = Point.create(3, y: 4)
-	let q = p
+	let q = p.clone()
 	print("{q.x}\n")
 	print("{p.y}\n")
 end 'testAlias'
@@ -144,7 +144,7 @@ end 'Widget'
 function testNestedBlock(cond bool)
 	var result = 0 as Integer
 	if cond 'check'
-		@heap let w = Widget.create(42)
+		let w = Widget.create(42)
 		result = w.id
 	end 'check'
 	print("{result}\n")
@@ -213,11 +213,11 @@ typealias ItemArray = Array with Item
 
 function getFirst(arr ItemArray) returns Item
 	let elem = try arr.get(0) otherwise Item.create(-1)
-	return elem
+	return elem.clone()
 end 'getFirst'
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(99))
 	let result = getFirst(arr)
 	print("{result.value}\n")
@@ -246,12 +246,12 @@ end 'Item'
 
 typealias ItemArray = Array with Item
 
-function popFirst(arr ItemArray) returns Item throws ArrayError
+function popFirst(mutates arr ItemArray) returns Item throws ArrayError
 	return try arr.remove(0)
 end 'popFirst'
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(77))
 	arr.push(Item.create(88))
 	let first = try popFirst(arr) otherwise 'err'
@@ -287,7 +287,7 @@ type Outer
 	export var inner as Inner
 
 	static function create(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Outer'
 
@@ -327,12 +327,12 @@ type Wrapper
 	export var data as Data
 
 	static function create(data Data) returns Self
-		return Self{data: data}
+		return Self{data: data.clone()}
 	end 'create'
 end 'Wrapper'
 
 function extractData(w Wrapper) returns Data
-	return w.data
+	return w.data.clone()
 end 'extractData'
 
 function main() returns ExitCode
@@ -366,7 +366,7 @@ end 'Node'
 typealias NodeArray = Array with Node
 
 function main() returns ExitCode
-	let arr = NodeArray.create(0)
+	var arr = NodeArray.create(0)
 	var count = 0 as Count
 	if true 'scope'
 		let n = Node.create(10)
@@ -403,13 +403,11 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(1))
 	arr.push(Item.create(2))
 	arr.push(Item.create(3))
-	let removed = try arr.remove(1) otherwise 'err'
-		return 99
-	end 'err'
+	let removed = arr.remove(1)
 	print("{removed.value}\n")
 	print("{arr.count()}\n")
 	return 0
@@ -439,7 +437,7 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	var i = 0 as Integer
 	while i < 10 'push'
 		arr.push(Item.create(i))
@@ -447,10 +445,8 @@ function main() returns ExitCode
 	end 'push'
 	var total = 0 as Integer
 	while arr.count() > 0 'remove'
-		let elem = try arr.remove(0) otherwise 'err'
-			return 99
-		end 'err'
-		total = total + elem.value
+		let elem = arr.remove(0)
+		total = try total + elem.value otherwise panic("out of range")
 	end 'remove'
 	print("{total}\n")
 	return 0
@@ -479,10 +475,10 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(100))
-	try arr.set(0, value: Item.create(200)) otherwise panic("test invariant: set OOB")
-	let elem = try arr.get(0) otherwise Item.create(-1)
+	arr.set(0, value: Item.create(200))
+	let elem = arr.get(0)
 	print("{elem.value}\n")
 	return 0
 end 'main'
@@ -510,7 +506,7 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function fillArray() returns Integer
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	arr.push(Item.create(1))
 	arr.push(Item.create(2))
 	arr.push(Item.create(3))
@@ -547,7 +543,7 @@ type Outer
 	export var inner as Inner
 
 	static function create(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Outer'
 
@@ -581,18 +577,18 @@ end 'Data'
 type Container
 	export var data as Data
 
-	function setData(newData Data)
-		data = newData
+	function setData(mutates self, newData Data)
+		data = newData.clone()
 	end 'setData'
 
 	static function create(data Data) returns Self
-		return Self{data: data}
+		return Self{data: data.clone()}
 	end 'create'
 end 'Container'
 
 function main() returns ExitCode
 	let old = Data.create(10)
-	let c = Container.create(old)
+	var c = Container.create(old)
 	c.setData(Data.create(20))
 	print("{c.data.value}\n")
 	return 0
@@ -606,6 +602,7 @@ end 'main'
 ```
 
 <!-- test: managed-list-insert-incref -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Inserting a struct into a managed list increfs the value; the node holds the reference.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -638,6 +635,7 @@ end 'main'
 ```
 
 <!-- test: managed-list-remove-decref -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Removing a node and discarding the result frees the value at scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -668,6 +666,7 @@ end 'main'
 ```
 
 <!-- test: managed-list-clear-decrefs-all -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Clearing a managed list decrefs all node values.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -714,13 +713,13 @@ end 'Item'
 
 typealias ItemArray = Array with Item
 
-function pushLocal(kept mutable ItemArray)
+function pushLocal(mutates kept ItemArray)
 	let item = Item.create(123)
 	kept.push(item)
 end 'pushLocal'
 
 function main() returns ExitCode
-	let globalArr = ItemArray.create(0)
+	var globalArr = ItemArray.create(0)
 	pushLocal(globalArr)
 	let elem = try globalArr.get(0) otherwise Item.create(-1)
 	print("{elem.value}\n")
@@ -750,12 +749,10 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let globalArr = ItemArray.create(0)
+	var globalArr = ItemArray.create(0)
 	globalArr.push(Item.create(10))
 	globalArr.push(Item.create(20))
-	let removed = try globalArr.remove(0) otherwise 'err'
-		return 99
-	end 'err'
+	let removed = globalArr.remove(0)
 	print("{removed.value}\n")
 	print("{globalArr.count()}\n")
 	return 0
@@ -785,7 +782,7 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let globalArr = ItemArray.create(0)
+	var globalArr = ItemArray.create(0)
 	var i = 0 as Integer
 	while i < 20 'push'
 		globalArr.push(Item.create(i))
@@ -793,10 +790,8 @@ function main() returns ExitCode
 	end 'push'
 	var total = 0 as Integer
 	while globalArr.count() > 0 'remove'
-		let elem = try globalArr.remove(0) otherwise 'err'
-			return 99
-		end 'err'
-		total = total + elem.value
+		let elem = globalArr.remove(0)
+		total = try total + elem.value otherwise panic("out of range")
 	end 'remove'
 	print("{total}\n")
 	return 0
@@ -825,7 +820,7 @@ end 'Widget'
 function main() returns ExitCode
 	var result = 0 as Integer
 	if true 'check'
-		@heap let w = Widget.create(5)
+		let w = Widget.create(5)
 		result = w.id
 	end 'check'
 	print("{result}\n")
@@ -894,8 +889,8 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	var i = 0 as Integer
 	while i < 5 'loop'
-		@heap let c = Counter.create(i)
-		total = total + c.val
+		let c = Counter.create(i)
+		total = try total + c.val otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	print("{total}\n")
@@ -925,13 +920,13 @@ end 'Score'
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let scores = ScoreArray.create(0)
+	var scores = ScoreArray.create(0)
 	scores.push(Score.create(10))
 	scores.push(Score.create(20))
 	scores.push(Score.create(30))
 	var total = 0 as Integer
 	for s in scores 'loop'
-		total = total + s.points
+		total = try total + s.points otherwise panic("out of range")
 	end 'loop'
 	print("{total}\n")
 	return 0
@@ -1001,10 +996,10 @@ function main() returns ExitCode
 	while i < 5 'loop'
 		let c = Counter.create(i)
 		if i == 3 'brk'
-			total = total + c.val
+			total = try total + c.val otherwise panic("out of range")
 			break
 		end 'brk'
-		total = total + c.val
+		total = try total + c.val otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	print("{total}\n")
@@ -1040,7 +1035,7 @@ function main() returns ExitCode
 		if item.value == 2 'skip'
 			continue
 		end 'skip'
-		total = total + item.value
+		total = try total + item.value otherwise panic("out of range")
 	end 'loop'
 	// 0+1+3+4 = 8
 	print("{total}\n")
@@ -1060,13 +1055,14 @@ The closure environment block is freed at block exit like any other struct.
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
 	let offset = 5
-	let result = apply(function(n Integer) gives n + offset, x: 10)
+	let result = apply(function(n Integer) gives try n + offset otherwise panic("out of range"), x: 10)
 	print("{result}\n")
 	return 0
 end 'main'
@@ -1083,10 +1079,11 @@ A closure captures a struct variable by address; the original var owns the struc
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+typealias FnTypeAlias1 = function(Integer) returns Integer
+
 type Config
 	export var level as Integer
 
-typealias FnTypeAlias1 = function(Integer) returns Integer
 	static function create(level Integer) returns Self
 		return Self{level: level}
 	end 'create'
@@ -1127,7 +1124,7 @@ type Outer
 	export var child as Inner
 
 	static function create(child Inner) returns Self
-		return Self{child: child}
+		return Self{child: child.clone()}
 	end 'create'
 end 'Outer'
 
@@ -1163,19 +1160,19 @@ type Table
 	export var rows as RowArray
 
 	static function create(rows RowArray) returns Self
-		return Self{rows: rows}
+		return Self{rows: rows.clone()}
 	end 'create'
 end 'Table'
 
 typealias TableArray = Array with Table
 
 function main() returns ExitCode
-	let tables = TableArray.create(0)
-	let rows1 = RowArray.create(0)
+	var tables = TableArray.create(0)
+	var rows1 = RowArray.create(0)
 	rows1.push(Row.create(1))
 	rows1.push(Row.create(2))
 	tables.push(Table.create(rows1))
-	let rows2 = RowArray.create(0)
+	var rows2 = RowArray.create(0)
 	rows2.push(Row.create(3))
 	tables.push(Table.create(rows2))
 	print("{tables.count()}\n")
@@ -1190,6 +1187,7 @@ end 'main'
 ```
 
 <!-- test: no-leak-returned-managed-list -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Build a managed list in a function, return it to the caller, caller frees it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1262,6 +1260,7 @@ error E4014: specs/ownership/cycle-enum-self-ref.maxon:4:7: type 'Link' contains
 ```
 
 <!-- test: cycle-indirect-via-container -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
 A struct with a container of itself is a compile error.
 ```maxon
 typealias FolderArray = Array with Folder
@@ -1299,6 +1298,7 @@ error E4014: specs/ownership/cycle-mutual-recursion.maxon:2:6: type 'A' contains
 ```
 
 <!-- test: cycle-through-an-interface -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
 ⭐⭐ **AN INTERFACE-TYPED FIELD IS A HOLE IN THE CYCLE CHECK, AND THE RULE ABOVE PROMISES IT IS NOT.**
 Line 31 of this file says a type *"may not reference itself directly or indirectly through struct
 fields"*, and `docs/MEMORY_MANAGEMENT.md` says reference cycles *"are impossible — they are compile-time
@@ -1334,6 +1334,8 @@ error E4014: <fragment>:8:6: type 'Cell' contains a reference cycle (via Cell �
 ```
 
 <!-- test: cycle-through-a-generic-instance-conformer -->
+<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ⭐⭐ **THE CONFORMER IS THE INSTANCE, NOT THE BASE, AND CREDITING THE BASE LOSES THE CYCLE.** A generic
 base's fields are opaque type parameters, so its node holds nothing and is a SINK; the argument that closes
 the loop lives in the instance. `valueWidensToInterface` reduces `Box with Holder` to `Box` when it asks
@@ -1342,6 +1344,7 @@ HOLDS — two different nodes otherwise, and the reach through the instance goes
 ⚠ The path names `HolderBox`, the author's own `typealias`, rather than the mangled instance symbol.
 ```maxon
 typealias Small = int(0 to 255)
+
 typealias HolderBox = Box with Holder
 
 interface Tagged
@@ -1426,7 +1429,7 @@ end 'Plain'
 type Cell
 	var back as Backref
 
-	static function create(b Backref) returns Self
+	static function create(consumes b Backref) returns Self
 		return Self{back: b}
 	end 'create'
 
@@ -1462,7 +1465,7 @@ end 'Wrap'
 
 function main() returns ExitCode
 	let w = Wrap.make("the argument")
-	return w.v.count() as ExitCode
+	return try w.v.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1486,14 +1489,13 @@ type Wrap
 		for p in 0 upto 2 'digits'
 			mark = mark + p
 		end 'digits'
-
-		return Wrap{v: p, mark: mark}
+		return Wrap{v: p.clone(), mark: mark}
 	end 'make'
 end 'Wrap'
 
 function main() returns ExitCode
 	let w = Wrap.make("outer")
-	return ((w.v.count() as Tally) + w.mark) as ExitCode
+	return try ((w.v.count() as Tally) + w.mark) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1519,13 +1521,13 @@ type Wrap
 
 	static function make(p String) returns Wrap
 		let (p, q) = pairOf()
-		return Wrap{v: p, n: q.count() as Tally}
+		return Wrap{v: p, n: try q.count() as Tally otherwise panic("out of range")}
 	end 'make'
 end 'Wrap'
 
 function main() returns ExitCode
 	let w = Wrap.make("the argument")
-	return ((w.v.count() as Tally) + w.n) as ExitCode
+	return try ((w.v.count() as Tally) + w.n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1553,14 +1555,13 @@ type Wrap
 		try boom() otherwise (p) 'caught'
 			return Wrap{v: "handled", why: p}
 		end 'caught'
-
 		return Wrap{v: "unreached", why: Fail.nope}
 	end 'make'
 end 'Wrap'
 
 function main() returns ExitCode
 	let w = Wrap.make("the argument")
-	return w.v.count() as ExitCode
+	return try w.v.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1582,13 +1583,12 @@ end 'Slot'
 type Wrap
 	export var v as String
 
-	static function make(p mutable String, s Slot) returns Wrap
+	static function make(mutates p String, s Slot) returns Wrap
 		match s 'choose'
-			filled(p) then return Wrap{v: p}
+			filled(p) then return Wrap{v: p.clone()}
 			empty then p = "replaced"
 		end 'choose'
-
-		return Wrap{v: p}
+		return Wrap{v: p.clone()}
 	end 'make'
 end 'Wrap'
 
@@ -1596,7 +1596,7 @@ function main() returns ExitCode
 	var s = "outer"
 	let a = Wrap.make(s, s: Slot.filled("inner"))
 	let b = Wrap.make(s, s: Slot.empty)
-	return (a.v.count() + b.v.count() + s.count()) as ExitCode
+	return try (a.v.count() + b.v.count() + s.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1614,16 +1614,16 @@ callee's field store takes its OWN reference off a borrow, the caller transfers 
 type Wrap
 	export var v as String
 
-	static function make(p mutable String) returns Wrap
+	static function make(mutates p String) returns Wrap
 		p = "replaced"
-		return Wrap{v: p}
+		return Wrap{v: p.clone()}
 	end 'make'
 end 'Wrap'
 
 function main() returns ExitCode
 	var s = "outer"
 	let w = Wrap.make(s)
-	return (w.v.count() + s.count()) as ExitCode
+	return try (w.v.count() + s.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1637,9 +1637,9 @@ caller's `t` — and each owes exactly one release. `"second"` is 6 bytes and al
 type Wrap
 	export var v as String
 
-	static function make(p mutable String, q String) returns Wrap
-		p = q
-		return Wrap{v: p}
+	static function make(mutates p String, q String) returns Wrap
+		p = q.clone()
+		return Wrap{v: p.clone()}
 	end 'make'
 end 'Wrap'
 
@@ -1647,7 +1647,7 @@ function main() returns ExitCode
 	var s = "outer"
 	let t = "second"
 	let w = Wrap.make(s, q: t)
-	return (w.v.count() + s.count() + t.count()) as ExitCode
+	return try (w.v.count() + s.count() + t.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1662,19 +1662,18 @@ caller sees too.
 type Wrap
 	export var v as String
 
-	static function make(p mutable String) returns Wrap
+	static function make(mutates p String) returns Wrap
 		for i in 0 upto 3 'grow'
 			p = "{p}{i}"
 		end 'grow'
-
-		return Wrap{v: p}
+		return Wrap{v: p.clone()}
 	end 'make'
 end 'Wrap'
 
 function main() returns ExitCode
 	var s = "x"
 	let w = Wrap.make(s)
-	return (w.v.count() + s.count()) as ExitCode
+	return try (w.v.count() + s.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1689,9 +1688,9 @@ end 'main'
 type Wrap
 	export var v as String
 
-	static function make(p mutable String) returns Wrap
+	static function make(mutates p String) returns Wrap
 		p = "replaced"
-		return Wrap{v: p}
+		return Wrap{v: p.clone()}
 	end 'make'
 end 'Wrap'
 
@@ -1699,7 +1698,7 @@ function main() returns ExitCode
 	var s = "outer"
 	let w = Wrap.make(s)
 	s = "{s}-again"
-	return (w.v.count() + s.count()) as ExitCode
+	return try (w.v.count() + s.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1722,7 +1721,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let h = Box.create(1) as isolated Box
+	let h = Box.create(1) as Box
 	let r = Box.create(2)
 	let a = r
 	let z = h
@@ -1783,10 +1782,9 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let h = Box.create(1) as isolated Box
+	let h = Box.create(1) as Box
 	let r = Box.create(2)
 	let a = r
-	let _ = h
 	print("{a.value}\n")
 	return 0
 end 'main'

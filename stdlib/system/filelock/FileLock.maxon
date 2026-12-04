@@ -1,0 +1,70 @@
+// The advisory lock of a whole file that a process holds against every other process and every other open of the file, which
+// maxon's library has not: Go's cmd/go/internal/lockedfile and filelock in Maxon's terms, over __ManagedFileLock
+// (managedFileLock.maxon). A lock is a value with one destructor, release, so every path that takes one releases it or moves it on
+// (E3919), and the system gives it up besides when the process ends however it ends, so a lock is never left behind by a
+// process that was killed. It is a lock of an open file and not a named mutex, so any green thread may release it.
+
+/// Whether a lock keeps every other lock of the file out, or only an exclusive one.
+public enum FileLockKind
+	exclusive
+	shared
+end 'FileLockKind'
+
+/// What `FileLock.tryAcquire` found: the lock, or that another holds a lock that keeps it out.
+public union FileLockAttempt
+	acquired(lock FileLock)
+	heldByAnother
+end 'FileLockAttempt'
+
+/// An advisory lock of the whole file at a path, held until `release()` or the end of the process. The file is made where it is
+/// not there and never emptied or deleted. A lock keeps out the locks of other processes and of other `FileLock`s of the same
+/// file in this process; a program that does not lock the file can still read and write it. Taken as Go's filelock takes one:
+/// `LockFileEx` of every byte of the file on Windows, opened with read and write sharing, and `flock` on Linux and macOS, the
+/// lock of the open file description, which no close of another descriptor of the file gives up.
+public type FileLock
+	var handle as __ManagedFileLock
+
+	/// Take the lock of the file at `path`, waiting while another holds one that keeps it out; the other green threads run
+	/// meanwhile.
+	public static function acquire(path FilePath, kind FileLockKind) returns FileLock throws FileWriteError
+		let attempt = try FileLock.locked(path, kind: kind, wait: true)
+		return match consumes attempt 'attempt'
+			acquired(lock) gives lock
+			heldByAnother gives panic("FileLock.acquire: a lock that waits is never held by another")
+		end 'attempt'
+	end 'acquire'
+
+	/// Take the lock of the file at `path` if no other holds one that keeps it out, without waiting.
+	public static function tryAcquire(path FilePath, kind FileLockKind) returns FileLockAttempt throws FileWriteError
+		return try FileLock.locked(path, kind: kind, wait: false)
+	end 'tryAcquire'
+
+	static function locked(path FilePath, kind FileLockKind, wait bool) returns FileLockAttempt throws FileWriteError
+		var opened = try __ManagedFileLock.open(path.path.addressableBytes()) otherwise (e) 'openFailed'
+			throw file.writeFailureOf(e)
+		end 'openFailed'
+		let taken = try opened.lock(kind == FileLockKind.exclusive, wait: wait) otherwise (e) 'lockFailed'
+			try opened.close() otherwise ignore
+			throw file.writeFailureOf(e)
+		end 'lockFailed'
+		if not taken 'held'
+			try opened.close() otherwise (e) 'unclosed'
+				throw file.writeFailureOf(e)
+			end 'unclosed'
+			return FileLockAttempt.heldByAnother
+		end 'held'
+		return FileLockAttempt.acquired(FileLock{handle: opened})
+	end 'locked'
+
+	/// Give the lock up and close the file. The lock is given up whether or not this throws: the close gives it up where the
+	/// unlock failed.
+	public function release(destructs self) throws FileWriteError
+		try handle.unlock() otherwise (e) 'unlockFailed'
+			try handle.close() otherwise ignore
+			throw file.writeFailureOf(e)
+		end 'unlockFailed'
+		try handle.close() otherwise (e) 'unclosed'
+			throw file.writeFailureOf(e)
+		end 'unclosed'
+	end 'release'
+end 'FileLock'

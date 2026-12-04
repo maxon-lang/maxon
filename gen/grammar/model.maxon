@@ -1,0 +1,757 @@
+// The model is the grammar resolved into what the generator emits: tokens, keywords, sets and nodes.
+
+enum RuleKind
+	node
+	set
+	helper
+end 'RuleKind'
+
+// noID is the handle of nothing: a rule's set or node where it has none, a set's parent where it is outermost.
+let noID = 4294967295 as Count
+
+// RuleSet is a set: a rule whose alternatives are each one node or set, or a labelled node.
+type RuleSet
+	var name as String
+	var rule as Count
+	var parent as Count
+	var base as Ids
+	// members are every node in the set, nested sets included, in grammar order.
+	var members as Ids
+
+	static function make(consumes name String, rule Count) returns RuleSet
+		return RuleSet{name: name, rule: rule, parent: noID, base: Ids.create(0), members: Ids.create(0)}
+	end 'make'
+end 'RuleSet'
+
+typealias RuleSets = Array with RuleSet
+
+type Node
+	var name as String
+	var rule as Count
+	var alts as Ids
+	var set as Count
+	var fields as Ids
+	var line as Count
+	// record is whether the node is a record in the module's tree, as opposed to a struct (see @ast::Structs).
+	var record as bool
+
+	static function make(consumes name String, line Count, record bool) returns Node
+		return Node{name: name, rule: noID, alts: Ids.create(0), set: noID, fields: Ids.create(0), line: line, record: record}
+	end 'make'
+end 'Node'
+
+typealias Nodes = Array with Node
+
+type Field
+	var name as String
+	var typ as String
+	var init as String
+	var gap as bool
+	// slot names the counter of a field declared `Slot[Name]`: the arena gives each node that has the field the next
+	// number of that counter, so a table a phase fills in for those nodes is a slice the counter sizes. The field is a
+	// uint32.
+	var slot as String
+	var line as Count
+	// elems are the labelled elements that assign the field, which say what it is made of: a name, a label or a
+	// choice of literals.
+	var elems as Ids
+
+	static function make(consumes name String, consumes typ String, consumes init String, gap bool, line Count) returns Field
+		return Field{name: name, typ: typ, init: init, gap: gap, slot: "", line: line, elems: Ids.create(0)}
+	end 'make'
+end 'Field'
+
+typealias Fields = Array with Field
+
+typealias RuleKinds = Array with RuleKind
+
+typealias Flags = Array with bool
+
+type Model
+	var g as Grammar
+	var ruleByName as IdsByName
+	var kind as RuleKinds
+	var tokenByName as IdsByName
+	var punctuation as IdsByName
+	var keywords as StringArray
+	var ruleSets as RuleSets
+	var setOfRule as Ids
+	var nodes as Nodes
+	var nodeOfRule as Ids
+	var nodeByName as IdsByName
+	var astByName as IdsByName
+	var leftRec as Flags
+	// slots are the counters of the slot fields, in the order the nodes first have them.
+	var slots as StringArray
+	// fields holds the fields of every node and set base, which name them by their index.
+	var fields as Fields
+	// plans are where each record's fields are, by its node.
+	var plans as Plans
+
+	static function make(consumes g Grammar) returns Model
+		let rules = g.rules.count()
+		return Model{g: g, ruleByName: IdsByName.create(), kind: RuleKinds.create(rules), tokenByName: IdsByName.create(), punctuation: IdsByName.create(), keywords: StringArray.create(0), ruleSets: RuleSets.create(0), setOfRule: Ids.filled(rules, value: noID), nodes: Nodes.create(0), nodeOfRule: Ids.filled(rules, value: noID), nodeByName: IdsByName.create(), astByName: IdsByName.create(), leftRec: Flags.create(rules), slots: StringArray.create(0), fields: Fields.create(0), plans: Plans.create(0)}
+	end 'make'
+
+	function ruleKind(r Count) returns RuleKind
+		return try kind.get(r) otherwise panic("grammargen: no rule {r}")
+	end 'ruleKind'
+
+	function isLeftRec(r Count) returns bool
+		return try leftRec.get(r) otherwise panic("grammargen: no rule {r}")
+	end 'isLeftRec'
+
+	function setOf(r Count) returns Count
+		return try setOfRule.get(r) otherwise panic("grammargen: no rule {r}")
+	end 'setOf'
+
+	function nodeOf(r Count) returns Count
+		return try nodeOfRule.get(r) otherwise panic("grammargen: no rule {r}")
+	end 'nodeOf'
+
+	function set(s Count) returns borrowed RuleSet
+		return try ruleSets.get(s) otherwise panic("grammargen: no set {s}")
+	end 'set'
+
+	function node(n Count) returns borrowed Node
+		return try nodes.get(n) otherwise panic("grammargen: no node {n}")
+	end 'node'
+
+	function field(f Count) returns borrowed Field
+		return try fields.get(f) otherwise panic("grammargen: no field {f}")
+	end 'field'
+
+	function ruleNamed(name String) returns Count
+		return try ruleByName.get(name) otherwise panic("grammargen: no rule {name}")
+	end 'ruleNamed'
+
+	function nodeNamed(name String) returns Count
+		return try nodeByName.get(name) otherwise panic("grammargen: no node {name}")
+	end 'nodeNamed'
+
+	function addField(mutates self, consumes f Field) returns Count
+		fields.push(f)
+		return fields.count() - 1
+	end 'addField'
+end 'Model'
+
+function lowerFirst(s String) returns String
+	return "{s.sliceBytes(0, endPos: 1).toLower()}{s.sliceBytes(1, endPos: s.byteLength())}"
+end 'lowerFirst'
+
+function buildModel(consumes g Grammar) returns Model throws Problem
+	var m = Model.make(g)
+	for i in 0 upto m.g.tokens.count() 'tokens'
+		let t = m.g.token(i)
+		if m.tokenByName.contains(t.name) then throw Problem.tokenTwice(t.line, name: t.name.clone())
+		let name = t.name.clone()
+		let literal = t.literal.clone()
+		m.tokenByName.upsert(name, value: i)
+		if literal != "" then m.punctuation.upsert(literal, value: i)
+	end 'tokens'
+	for i in 0 upto m.g.rules.count() 'rules'
+		let r = m.g.rule(i)
+		if m.ruleByName.contains(r.name) then throw Problem.ruleTwice(r.line, name: r.name.clone())
+		let name = r.name.clone()
+		m.ruleByName.upsert(name, value: i)
+	end 'rules'
+	for i in 0 upto m.g.astBlocks.count() 'blocks'
+		let b = m.g.astBlocks.get(i)
+		if m.astByName.contains(b.name) then throw Problem.astTwice(b.line, name: b.name.clone())
+		let name = b.name.clone()
+		m.astByName.upsert(name, value: i)
+	end 'blocks'
+	try checkReferences(m)
+	try classify(m)
+	try checkPredicates(m)
+	collectKeywords(m)
+	try expandKeywordSets(m)
+	try buildSets(m)
+	try buildNodes(m)
+	try checkAstBlocks(m)
+	try collectSlots(m)
+	try classifyNodes(m)
+	return m
+end 'buildModel'
+
+// A field says it holds a slot in its type: Slot[Counter].
+let slotTypePrefix = "Slot["
+
+let slotTypeSuffix = "]"
+
+let slotType = "uint32"
+
+// collectSlots turns each field declared `Slot[Counter]` into a uint32 that the arena numbers from that counter.
+function collectSlots(mutates m Model) throws Problem
+	var taken = Ids.create(0)
+	for s in m.ruleSets 'sets'
+		taken.append(s.base.clone())
+	end 'sets'
+	for n in m.nodes 'nodes'
+		taken.append(n.fields.clone())
+	end 'nodes'
+	for f in taken 'fields'
+		let field = m.field(f)
+		if not field.typ.startsWith(slotTypePrefix) then continue 'fields'
+		let counter = field.typ.sliceBytes(slotTypePrefix.byteLength(), endPos: field.typ.byteLength())
+		if not counter.endsWith(slotTypeSuffix) or counter == slotTypeSuffix then throw Problem.slotShape(field.line, field: field.name.clone(), typ: field.typ.clone())
+		let name = counter.sliceBytes(0, endPos: try counter.byteLength() - slotTypeSuffix.byteLength() otherwise panic("grammargen: a slot shorter than its suffix")).clone()
+		if not m.slots.contains(name) then m.slots.push(name.clone())
+		(try m.fields.get(f) otherwise panic("grammargen: no field {f}")).slot = name
+		(try m.fields.get(f) otherwise panic("grammargen: no field {f}")).typ = slotType
+	end 'fields'
+end 'collectSlots'
+
+// elemsUnder are the elements of the alternatives and of the groups inside them, each before those of its group.
+function elemsUnder(g Grammar, alts Ids) returns Ids
+	var out = Ids.create(0)
+	addElemsUnder(g, alts: alts, out: out)
+	return out
+end 'elemsUnder'
+
+function addElemsUnder(g Grammar, alts Ids, mutates out Ids)
+	for a in alts 'alts'
+		for e in g.alt(a).elems 'elems'
+			out.push(e)
+			let el = g.elem(e)
+			if el.kind == ElemKind.group then addElemsUnder(g, alts: el.group, out: out)
+		end 'elems'
+	end 'alts'
+end 'addElemsUnder'
+
+function checkReferences(m Model) throws Problem
+	for r in m.g.rules 'rules'
+		for id in elemsUnder(m.g, alts: r.alts) 'elems'
+			let e = m.g.elem(id)
+			if e.kind == ElemKind.rule 'rule'
+				if not m.ruleByName.contains(e.text) then throw Problem.ruleUndeclared(e.line, name: e.text.clone())
+			end 'rule' else if e.kind == ElemKind.token and e.text != keywordSet 'token'
+				if e.text != "EOF" and not m.tokenByName.contains(e.text) then throw Problem.tokenUndeclared(e.line, name: e.text.clone())
+				if m.tokenByName.contains(e.text) 'declared'
+					let t = m.g.token(try m.tokenByName.get(e.text) otherwise panic("grammargen: no token {e.text}"))
+					if t.skip then throw Problem.tokenSkipped(e.line, name: e.text.clone())
+				end 'declared'
+			end 'token' else if e.kind == ElemKind.literal 'literal'
+				if not m.punctuation.contains(e.text) and not isWord(e.text) then throw Problem.notKeywordOrToken(e.line, text: e.text.clone())
+			end 'literal'
+		end 'elems'
+	end 'rules'
+end 'checkReferences'
+
+// checkPredicates refuses a predicate anywhere but at the start of the only alternative of an optional group, or at the
+// start of an alternative of a set rule or of a rule or group of several alternatives, or after the operator of an alternative of an
+// operator rule (a guard), the places the parser tests it.
+function checkPredicates(m Model) throws Problem
+	for (r, rule) in m.g.rules.enumerated() 'rules'
+		try checkPredicatesIn(m, rule: r as Count, alts: rule.alts, allowed: m.ruleKind(r as Count) == RuleKind.set or rule.alts.count() > 1)
+	end 'rules'
+end 'checkPredicates'
+
+// checkPredicatesIn checks the alternatives of the rule, or of a group where rule is noID.
+function checkPredicatesIn(m Model, rule Count, alts Ids, allowed bool) throws Problem
+	for a in alts 'alts'
+		let guarded = rule != noID and m.ruleKind(rule) == RuleKind.set and isLeftRecursive(m.g, rule: rule, alt: a)
+		for (i, id) in m.g.alt(a).elems.enumerated() 'elems'
+			let e = m.g.elem(id)
+			if e.kind == ElemKind.predicate and not (allowed and i == 0) and not (guarded and i == 2) then throw Problem.predicatePlace(e.line, name: e.text.clone())
+			if e.kind == ElemKind.group 'group'
+				let n = e.group.count()
+				try checkPredicatesIn(m, rule: noID, alts: e.group, allowed: (e.suffix == '?' and n == 1) or n > 1)
+			end 'group'
+		end 'elems'
+	end 'alts'
+end 'checkPredicatesIn'
+
+function isWord(s String) returns bool
+	if s == "" or not isIdentStart(s.byteAt(0)) then return false
+	for i in 1 upto s.byteLength() 'each'
+		if not isIdentPart(s.byteAt(i)) then return false
+	end 'each'
+	return true
+end 'isWord'
+
+// passThrough is whether an alternative only wraps one rule's value: no labels, one rule reference, and otherwise
+// single literals or tokens; ref is that rule.
+function passThrough(m Model, alt Count, sets ref Count) returns bool
+	ref = noID
+	for id in m.g.alt(alt).elems 'elems'
+		let e = m.g.elem(id)
+		if e.label != "" or e.suffix != noSuffix then return false
+		if e.kind == ElemKind.rule 'rule'
+			let r = m.ruleNamed(e.text)
+			if ref != noID or m.g.rule(r).hasReturns then return false
+			ref = r
+		end 'rule'
+		if e.kind == ElemKind.group then return false
+	end 'elems'
+	return ref != noID
+end 'passThrough'
+
+// passThroughRule is the rule an alternative that passes a rule's value through wraps.
+function passThroughRule(m Model, alt Count) returns Count
+	var ref as Count
+	_ = passThrough(m, alt: alt, ref: ref)
+	return ref
+end 'passThroughRule'
+
+function classify(mutates m Model) throws Problem
+	for r in 0 upto m.g.rules.count() 'kinds'
+		var k = RuleKind.node
+		if m.g.rule(r).hasReturns 'helper'
+			k = RuleKind.helper
+		end 'helper' else if isSetRule(m, rule: r) 'set'
+			k = RuleKind.set
+		end 'set'
+		try m.kind.set(r, value: k) otherwise panic("grammargen: no rule {r}")
+	end 'kinds'
+	for r in 0 upto m.g.rules.count() 'rules'
+		let isSet = m.ruleKind(r) == RuleKind.set
+		for a in m.g.rule(r).alts.clone() 'alts'
+			let alt = m.g.alt(a)
+			if isLeftRecursive(m.g, rule: r, alt: a) 'left'
+				if not isSet then throw Problem.leftRecursion(alt.line, rule: m.g.rule(r).name.clone())
+				try m.leftRec.set(r, value: true) otherwise panic("grammargen: no rule {r}")
+			end 'left'
+			if alt.assocRight and not isSet then throw Problem.assocPlace(alt.line)
+		end 'alts'
+	end 'rules'
+end 'classify'
+
+function isSetRule(m Model, rule Count) returns bool
+	for a in m.g.rule(rule).alts 'alts'
+		if m.g.alt(a).label != "" then continue 'alts'
+		var ref as Count
+		if not passThrough(m, alt: a, ref: ref) then return false
+	end 'alts'
+	return true
+end 'isSetRule'
+
+function isLeftRecursive(g Grammar, rule Count, alt Count) returns bool
+	let a = g.alt(alt)
+	if a.elems.count() == 0 then return false
+	let e = g.elem(a.elems.get(0))
+	return e.kind == ElemKind.rule and e.text == g.rule(rule).name and e.suffix == noSuffix
+end 'isLeftRecursive'
+
+function collectKeywords(mutates m Model)
+	var seen = Names.create()
+	var words = StringArray.create(0)
+	for r in m.g.rules 'rules'
+		for id in elemsUnder(m.g, alts: r.alts) 'elems'
+			let e = m.g.elem(id)
+			if e.kind == ElemKind.literal and not e.excluded and not m.punctuation.contains(e.text) and not seen.contains(e.text) 'new'
+				seen.insert(e.text.clone())
+				words.push(e.text.clone())
+			end 'new'
+		end 'elems'
+	end 'rules'
+	m.keywords = words
+end 'collectKeywords'
+
+function buildSets(mutates m Model) throws Problem
+	for r in 0 upto m.g.rules.count() 'rules'
+		if m.ruleKind(r) != RuleKind.set then continue 'rules'
+		m.ruleSets.push(RuleSet.make(output.upperFirst(m.g.rule(r).name), rule: r))
+		try m.setOfRule.set(r, value: m.ruleSets.count() - 1) otherwise panic("grammargen: no rule {r}")
+	end 'rules'
+	for s in 0 upto m.ruleSets.count() 'sets'
+		let rule = m.set(s).rule
+		for a in m.g.rule(rule).alts.clone() 'alts'
+			if m.g.alt(a).label != "" then continue 'alts'
+			let ref = passThroughRule(m, alt: a)
+			if ref == rule then continue 'alts'
+			let inner = m.setOf(ref)
+			if inner == noID then continue 'alts'
+			let parent = m.set(inner).parent
+			if parent != noID then throw Problem.setInSet(m.g.alt(a).line, inner: m.set(inner).name.clone(), outer: m.set(parent).name.clone())
+			(try m.ruleSets.get(inner) otherwise panic("grammargen: no set {inner}")).parent = s
+		end 'alts'
+	end 'sets'
+	for s in 0 upto m.ruleSets.count() 'bases'
+		let baseName = "{m.set(s).name}Base"
+		if not m.astByName.contains(baseName) then continue 'bases'
+		let b = try m.g.astBlocks.get(try m.astByName.get(baseName) otherwise panic("grammargen: no block {baseName}")) otherwise panic("grammargen: no block {baseName}")
+		var base = Ids.create(0)
+		for f in b.fields.clone() 'fields'
+			base.push(m.addField(Field.make(f.name.clone(), typ: f.typ.clone(), init: f.init.clone(), gap: f.gap, line: f.line)))
+		end 'fields'
+		(try m.ruleSets.get(s) otherwise panic("grammargen: no set {s}")).base = base
+	end 'bases'
+end 'buildSets'
+
+// nodeFor is the node of the name, made the first time it is asked for.
+function nodeFor(mutates m Model, name String, line Count) returns Count
+	if m.nodeByName.contains(name) then return try m.nodeByName.get(name) otherwise panic("grammargen: no node {name}")
+	m.nodes.push(Node.make(name.clone(), line: line, record: not m.g.structs.contains(name)))
+	let n = m.nodes.count() - 1
+	m.nodeByName.upsert(name.clone(), value: n)
+	return n
+end 'nodeFor'
+
+function buildNodes(mutates m Model) throws Problem
+	for r in 0 upto m.g.rules.count() 'rules'
+		let k = m.ruleKind(r)
+		if k == RuleKind.node 'node'
+			if m.g.rule(r).builds != "" then continue 'rules'
+			let name = output.upperFirst(m.g.rule(r).name)
+			let line = m.g.rule(r).line
+			let n = nodeFor(m, name: name, line: line)
+			let alts = m.g.rule(r).alts.clone()
+			(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).rule = r
+			(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).alts = alts
+			try m.nodeOfRule.set(r, value: n) otherwise panic("grammargen: no rule {r}")
+		end 'node' else if k == RuleKind.set 'set'
+			let s = m.setOf(r)
+			for a in m.g.rule(r).alts.clone() 'alts'
+				let label = m.g.alt(a).label.clone()
+				if label == "" then continue 'alts'
+				let line = m.g.alt(a).line
+				let n = nodeFor(m, name: label, line: line)
+				if m.node(n).rule != noID or (m.node(n).set != noID and m.node(n).set != s) then throw Problem.nodeTwice(line, name: label)
+				(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).set = s
+				(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).alts.push(a)
+			end 'alts'
+		end 'set'
+	end 'rules'
+	try attachBuilders(m)
+	for s in 0 upto m.ruleSets.count() 'sets'
+		let rule = m.set(s).rule
+		for a in m.g.rule(rule).alts.clone() 'alts'
+			if m.g.alt(a).label != "" then continue 'alts'
+			let ref = passThroughRule(m, alt: a)
+			let n = m.nodeOf(ref)
+			if n == noID then continue 'alts'
+			let held = m.node(n).set
+			if held != noID and held != s then throw Problem.nodeInSet(m.g.alt(a).line, node: m.node(n).name.clone(), set: m.set(held).name.clone())
+			(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).set = s
+		end 'alts'
+	end 'sets'
+	for s in 0 upto m.ruleSets.count() 'members'
+		let members = membersOf(m, set: s)
+		m.ruleSets.get(s).members = members
+	end 'members'
+	for n in 0 upto m.nodes.count() 'fields'
+		try buildFields(m, node: n)
+	end 'fields'
+end 'buildNodes'
+
+function membersOf(m Model, set Count) returns Ids
+	var members = Ids.create(0)
+	var seen = IdSet.create()
+	for a in m.g.rule(m.set(set).rule).alts 'alts'
+		let label = m.g.alt(a).label.clone()
+		if label != "" 'labelled'
+			addMember(m.nodeNamed(label), members: members, seen: seen)
+			continue 'alts'
+		end 'labelled'
+		let ref = passThroughRule(m, alt: a)
+		let n = m.nodeOf(ref)
+		if n != noID 'node'
+			addMember(n, members: members, seen: seen)
+		end 'node' else if m.setOf(ref) != noID and m.setOf(ref) != set 'inner'
+			for inner in membersOf(m, set: m.setOf(ref)) 'innerMembers'
+				addMember(inner, members: members, seen: seen)
+			end 'innerMembers'
+		end 'inner'
+	end 'alts'
+	return members
+end 'membersOf'
+
+function addMember(n Count, mutates members Ids, mutates seen IdSet)
+	if seen.contains(n) then return
+	seen.insert(n)
+	members.push(n)
+end 'addMember'
+
+// baseField is whether the node inherits a field of the name from its set's base, or a base the set inherits; found is it.
+function baseField(m Model, node Count, name String, sets found Count) returns bool
+	found = noID
+	var s = m.node(node).set
+	while s != noID 'sets'
+		for f in m.set(s).base 'base'
+			if m.field(f).name == name 'match'
+				found = f
+				return true
+			end 'match'
+		end 'base'
+		s = m.set(s).parent
+	end 'sets'
+	return false
+end 'baseField'
+
+function hasBaseField(m Model, node Count, name String) returns bool
+	var found as Count
+	return baseField(m, node: node, name: name, found: found)
+end 'hasBaseField'
+
+// valueType is the type, in the AST's terms, of what parsing a rule produces.
+function valueType(m Model, rule Count) returns String
+	let k = m.ruleKind(rule)
+	if k == RuleKind.node 'node'
+		let n = m.node(m.nodeOf(rule))
+		if n.record then return n.name.clone()
+		return "*{n.name}"
+	end 'node'
+	if k == RuleKind.set then return m.set(m.setOf(rule)).name.clone()
+	return m.g.rule(rule).returnsType.clone()
+end 'valueType'
+
+// labelType infers a label's field type from the element it labels.
+function labelType(m Model, elem Count) returns String throws Problem
+	let e = m.g.elem(elem)
+	var t as String
+	if e.kind == ElemKind.literal 'literal'
+		t = "bool"
+	end 'literal' else if e.kind == ElemKind.token 'token'
+		t = "string"
+	end 'token' else if e.kind == ElemKind.rule 'rule'
+		t = valueType(m, rule: m.ruleNamed(e.text))
+	end 'rule' else if e.kind == ElemKind.group 'group'
+		t = try groupType(m, elem: elem)
+	end 'group' else 'other'
+		panic("grammargen: unhandled element kind {e.kind}")
+	end 'other'
+	if e.appendTo then return "[]{t}"
+	return t
+end 'labelType'
+
+function groupType(m Model, elem Count) returns String throws Problem
+	let e = m.g.elem(elem)
+	var terminals = 0 as Count
+	var ruleTypes = StringArray.create(0)
+	for a in e.group 'alts'
+		let alt = m.g.alt(a)
+		if alt.elems.count() != 1 then throw Problem.groupShape(e.line)
+		let inner = m.g.elem(alt.elems.get(0))
+		if inner.label != "" or inner.suffix != noSuffix or inner.kind == ElemKind.group then throw Problem.groupShape(e.line)
+		if inner.kind == ElemKind.rule 'rule'
+			let t = valueType(m, rule: m.ruleNamed(inner.text))
+			if not ruleTypes.contains(t) then ruleTypes.push(t)
+		end 'rule' else 'terminal'
+			terminals = try terminals + 1 otherwise panic("grammargen: more terminals than a Count")
+		end 'terminal'
+	end 'alts'
+	if ruleTypes.count() == 0 then return "string"
+	if terminals == 0 and ruleTypes.count() == 1 then return ruleTypes.get(0).clone()
+	throw Problem.mixedLabel(e.line, label: e.label.clone())
+end 'groupType'
+
+function buildFields(mutates m Model, node Count) throws Problem
+	let nodeName = m.node(node).name.clone()
+	var declared = AstFields.create(0)
+	let hasBlock = m.astByName.contains(nodeName)
+	if hasBlock then declared = (try m.g.astBlocks.get(try m.astByName.get(nodeName) otherwise panic("grammargen: no block {nodeName}")) otherwise panic("grammargen: no block {nodeName}")).fields.clone()
+	var byName = IdsByName.create()
+	for id in elemsUnder(m.g, alts: m.node(node).alts) 'elems'
+		let label = m.g.elem(id).label.clone()
+		if label == "" then continue 'elems'
+		let name = output.upperFirst(label)
+		if hasBaseField(m, node: node, name: name) then continue 'elems'
+		var t = try labelType(m, elem: id)
+		var init = ""
+		for d in declared 'declared'
+			if d.name != name then continue 'declared'
+			// The last field of the name is the one declared, as a later one replaces an earlier.
+			t = d.typ.clone()
+			init = d.init.clone()
+		end 'declared'
+		if byName.contains(name) 'known'
+			let f = try byName.get(name) otherwise panic("grammargen: no field {name}")
+			if m.field(f).typ != t then throw Problem.labelTypes(m.g.elem(id).line, label: label, node: nodeName.clone(), here: t, elsewhere: m.field(f).typ.clone())
+			(try m.fields.get(f) otherwise panic("grammargen: no field {f}")).elems.push(id)
+			continue 'elems'
+		end 'known'
+		var field = Field.make(name.clone(), typ: t, init: init, gap: false, line: 0)
+		field.elems.push(id)
+		let f = m.addField(field)
+		byName.upsert(name, value: f)
+		(try m.nodes.get(node) otherwise panic("grammargen: no node {node}")).fields.push(f)
+	end 'elems'
+	if not hasBlock then return
+	var first = true
+	for d in declared 'declared'
+		if byName.contains(d.name) then continue 'declared'
+		if hasBaseField(m, node: node, name: d.name) then throw Problem.fieldInBase(d.line, node: nodeName.clone(), field: d.name.clone())
+		let gap = d.gap or (first and m.node(node).fields.count() > 0)
+		let f = m.addField(Field.make(d.name.clone(), typ: d.typ.clone(), init: d.init.clone(), gap: gap, line: d.line))
+		first = false
+		byName.upsert(d.name.clone(), value: f)
+		(try m.nodes.get(node) otherwise panic("grammargen: no node {node}")).fields.push(f)
+	end 'declared'
+end 'buildFields'
+
+// fieldOf is the field a label assigns, on the node or inherited from its set's base.
+function fieldOf(m Model, node Count, label String, line Count) returns Count throws Problem
+	let name = output.upperFirst(label)
+	for f in m.node(node).fields 'fields'
+		if m.field(f).name == name then return f
+	end 'fields'
+	var found as Count
+	if baseField(m, node: node, name: name, found: found) then return found
+	throw Problem.noField(line, node: m.node(node).name.clone(), field: name)
+end 'fieldOf'
+
+function checkAstBlocks(m Model) throws Problem
+	for b in m.g.astBlocks 'blocks'
+		if m.nodeByName.contains(b.name) then continue 'blocks'
+		var found = false
+		for s in m.ruleSets 'sets'
+			found = found or "{s.name}Base" == b.name
+		end 'sets'
+		if not found then throw Problem.astNamesNothing(b.line, name: b.name.clone())
+	end 'blocks'
+end 'checkAstBlocks'
+
+let eofConst = "TEof"
+
+let keywordPrefix = "TKw_"
+
+function keywordConst(word String) returns String
+	return "{keywordPrefix}{word}"
+end 'keywordConst'
+
+// terminal is the name of a token kind, as the generated parser and lexer use it.
+function terminal(m Model, elem Count) returns String
+	let e = m.g.elem(elem)
+	if e.kind == ElemKind.literal 'literal'
+		if m.punctuation.contains(e.text) then return "T{m.g.token(try m.punctuation.get(e.text) otherwise panic("grammargen: no token {e.text}")).name}"
+		return keywordConst(e.text)
+	end 'literal'
+	if e.kind == ElemKind.token 'token'
+		if e.text == "EOF" then return eofConst
+		return "T{e.text}"
+	end 'token'
+	panic("grammargen: element kind {e.kind} is not a terminal")
+end 'terminal'
+
+// describeTerminal names a token kind in a syntax error.
+function describeTerminal(m Model, id String) returns String
+	if id == eofConst then return "the end of the file"
+	if id.startsWith(keywordPrefix) then return "'{id.sliceBytes(keywordPrefix.byteLength(), endPos: id.byteLength())}'"
+	let t = m.g.token(try m.tokenByName.get(id.sliceBytes(1, endPos: id.byteLength())) otherwise panic("grammargen: no token {id}"))
+	if t.desc != "" then return t.desc.clone()
+	if t.literal != "" then return "'{t.literal}'"
+	return t.name.clone()
+end 'describeTerminal'
+
+// nameKeywords are the keywords that are names wherever a name is required, so a syntax error that asks for a name does
+// not list them.
+function isNameKeyword(id String) returns bool
+	return id == keywordConst("from") or id == keywordConst("to")
+end 'isNameKeyword'
+
+// nameTerminal is the terminal of the token Name.
+let nameTerminal = "TName"
+
+function isKeywordConst(m Model, id String) returns bool
+	if not id.startsWith(keywordPrefix) then return false
+	return m.keywords.contains(id.sliceBytes(keywordPrefix.byteLength(), endPos: id.byteLength()).clone())
+end 'isKeywordConst'
+
+// describeTerminals names the token kinds that a syntax error expects, leaving out the keyword that a name already
+// stands for. Where a group that holds Keyword is among the choices, a name is any word there, so no keyword is listed:
+// most of the grammar's keywords beside a name are such a group's.
+function describeTerminals(m Model, ids StringArray) returns StringArray
+	let namesAllowed = ids.contains(nameTerminal)
+	var keywords = 0 as Count
+	for id in ids 'count'
+		if isKeywordConst(m, id: id) then keywords = try keywords + 1 otherwise panic("grammargen: more keywords than a Count")
+	end 'count'
+	let anyWord = namesAllowed and (try 2 * keywords otherwise panic("grammargen: more keywords than a Count")) > m.keywords.count()
+	var parts = StringArray.create(0)
+	for id in ids 'describe'
+		let isKeyword = isKeywordConst(m, id: id)
+		if namesAllowed and ((anyWord and isKeyword) or isNameKeyword(id)) then continue 'describe'
+		parts.push(describeTerminal(m, id: id))
+	end 'describe'
+	return parts
+end 'describeTerminals'
+
+function joinOr(parts StringArray) returns String
+	if parts.count() == 0 then return "nothing"
+	if parts.count() == 1 then return parts.get(0).clone()
+	var b = ""
+	let last = parts.count() - 1
+	for (i, p) in parts.enumerated() 'parts'
+		if i == last then break 'parts'
+		if i > 0 then b = "{b}, "
+		b = "{b}{p}"
+	end 'parts'
+	return "{b} or {parts.get(last)}"
+end 'joinOr'
+
+// attachBuilders makes each rule that builds another rule's node parse into it, so the node's fields come from the
+// alternatives of every rule that writes it.
+function attachBuilders(mutates m Model) throws Problem
+	for r in 0 upto m.g.rules.count() 'rules'
+		let builds = m.g.rule(r).builds.clone()
+		if builds == "" then continue 'rules'
+		if not m.nodeByName.contains(builds) or m.node(m.nodeNamed(builds)).rule == noID then throw Problem.buildsNothing(m.g.rule(r).line, rule: m.g.rule(r).name.clone(), builds: builds)
+		let n = m.nodeNamed(builds)
+		let alts = m.g.rule(r).alts.clone()
+		(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).alts.append(alts)
+		try m.nodeOfRule.set(r, value: n) otherwise panic("grammargen: no rule {r}")
+	end 'rules'
+end 'attachBuilders'
+
+// keywordSet is the placeholder `Keyword`, which stands in a group for every keyword of the grammar, so that a position
+// that takes any word (an argument label) is not a list of keywords that goes stale when the grammar gains one.
+let keywordSet = "Keyword"
+
+// expandKeywordSets replaces the placeholder in each group by one alternative per keyword the group does not name.
+function expandKeywordSets(mutates m Model) throws Problem
+	var groups = Ids.create(0)
+	for r in m.g.rules 'rules'
+		for id in elemsUnder(m.g, alts: r.alts) 'elems'
+			if m.g.elem(id).kind == ElemKind.group then groups.push(id)
+		end 'elems'
+	end 'rules'
+	for id in groups 'groups'
+		var named = Names.create()
+		var hasSet = false
+		for a in m.g.elem(id).group 'scan'
+			let alt = m.g.alt(a)
+			if alt.elems.count() != 1 then continue 'scan'
+			let only = m.g.elem(alt.elems.get(0))
+			if only.kind == ElemKind.literal then named.insert(only.text.clone())
+			hasSet = hasSet or (only.kind == ElemKind.token and only.text == keywordSet)
+		end 'scan'
+		var alts = Ids.create(0)
+		var anyKeyword = false
+		for a in m.g.elem(id).group.clone() 'alts'
+			let count = m.g.alt(a).elems.count()
+			let line = m.g.alt(a).line
+			if count != 1 'many'
+				alts.push(a)
+				continue 'alts'
+			end 'many'
+			let only = m.g.elem(try m.g.alt(a).elems.get(0) otherwise panic("grammargen: an alternative of nothing"))
+			if only.excluded 'excluded'
+				if not hasSet or not m.keywords.contains(only.text) then throw Problem.exclusionPlace(line, word: only.text.clone())
+				continue 'alts'
+			end 'excluded'
+			if only.kind != ElemKind.token or only.text != keywordSet 'other'
+				alts.push(a)
+				continue 'alts'
+			end 'other'
+			anyKeyword = true
+			for k in m.keywords.clone() 'keywords'
+				if named.contains(k) then continue 'keywords'
+				var e = Elem.make(ElemKind.literal, line: line)
+				e.text = k.clone()
+				e.fromKeywordSet = true
+				var elems = Ids.create(0)
+				elems.push(m.g.addElem(e))
+				alts.push(m.g.addAlt(Alt.make(elems, line: line)))
+			end 'keywords'
+		end 'alts'
+		(try m.g.elems.get(id) otherwise panic("grammargen: no element {id}")).group = alts
+		if anyKeyword then (try m.g.elems.get(id) otherwise panic("grammargen: no element {id}")).anyKeyword = true
+	end 'groups'
+	for r in m.g.rules 'rules'
+		for id in elemsUnder(m.g, alts: r.alts) 'elems'
+			let e = m.g.elem(id)
+			if e.kind == ElemKind.token and e.text == keywordSet then throw Problem.keywordPlace(e.line)
+		end 'elems'
+	end 'rules'
+end 'expandKeywordSets'

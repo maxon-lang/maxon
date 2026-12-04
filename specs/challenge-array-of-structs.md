@@ -34,7 +34,7 @@ function main() returns ExitCode
 	let points = [p1, p2]
 	let pt0 = try points.get(0) otherwise Point.create(0, y: 0)
 	let pt1 = try points.get(1) otherwise Point.create(0, y: 0)
-	return pt0.x + pt1.y
+	return try pt0.x + pt1.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -59,7 +59,7 @@ function main() returns ExitCode
 	let p = Pair.create(10, second: 20)
 	let arr = [p]
 	let elem = try arr.get(0) otherwise Pair.create(0, second: 0)
-	return elem.first + elem.second
+	return try elem.first + elem.second otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -87,18 +87,16 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let items = ItemArray.create(0)
+	var items = ItemArray.create(0)
 	items.push(Item.create(Color.red))
 	items.push(Item.create(Color.green))
 	items.push(Item.create(Color.blue))
-
 	// Verify enum values are stored correctly (not pointers)
-	let item0 = try items.get(0) otherwise Item.create(Color.blue)
-	let item1 = try items.get(1) otherwise Item.create(Color.blue)
-	let item2 = try items.get(2) otherwise Item.create(Color.red)
-
+	let item0 = items.get(0)
+	let item1 = items.get(1)
+	let item2 = items.get(2)
 	// red=0, green=1, blue=2 — base-5 packing keeps the result inside ExitCode (0..125)
-	return item0.color.rawValue + item1.color.rawValue * 5 + item2.color.rawValue * 25
+	return try item0.color.rawValue + item1.color.rawValue * 5 + item2.color.rawValue * 25 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -125,20 +123,18 @@ end 'Task'
 typealias TaskArray = Array with Task
 
 function main() returns ExitCode
-	let tasks = TaskArray.create(0)
+	var tasks = TaskArray.create(0)
 	tasks.push(Task.create(Status.pending))
 	tasks.push(Task.create(Status.active))
 	tasks.push(Task.create(Status.done))
-
 	var activeCount = 0 as ExitCode
 	for task in tasks 'loop'
 		match task.status 'check'
-			active then activeCount = activeCount + 1
+			active then activeCount = try activeCount + 1 otherwise panic("out of range")
 			pending then break
 			done then break
 		end 'check'
 	end 'loop'
-
 	return activeCount
 end 'main'
 ```

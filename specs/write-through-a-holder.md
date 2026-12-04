@@ -21,6 +21,7 @@ neither write nor keep its operand or receiver (`E3187`).
 ## Tests
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-struct-is-written-by-the-holders-method -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `bump` stores its parameter into a `var` field of a struct, so it keeps the parameter, and a `let` handed to it and read afterwards names the record the holder writes.
 
 ```maxon
@@ -76,6 +77,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-struct-is-written-through-its-field-by-a-callee -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The holder reaches a callee whole; `bump` keeps its parameter in the holder all the same.
 
 ```maxon
@@ -140,6 +142,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-tuple-is-written-by-a-callee -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A tuple holds what it was built from, so `bump` keeps its parameter in the tuple.
 
 ```maxon
@@ -187,6 +190,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-held-by-a-record-another-function-returned-is-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The holder comes back from a factory function that keeps its parameter, so `bump` keeps its own.
 
 ```maxon
@@ -251,6 +255,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-attached-to-a-holder-by-a-method-is-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A method that stores its argument into the holder's field keeps it as a constructor does, so `bump` keeps its parameter.
 
 ```maxon
@@ -306,6 +311,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-held-two-frames-down-is-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The holder passes through an intermediate function; `bump` keeps its parameter in the holder all the same.
 
 ```maxon
@@ -365,6 +371,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-local-let-stored-in-a-struct-is-written-by-the-holders-method -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `Env.create` keeps its parameter in a `var` field, and `a` is read afterwards: the holder and `a` name one record.
 
 ```maxon
@@ -400,7 +407,6 @@ type Env
 	end 'bumpHits'
 end 'Env'
 
-
 function main() returns ExitCode
 	let a = Box.create(2)
 	let e = Env.create(a)
@@ -417,6 +423,7 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-local-let-stored-in-a-var-field-is-written-by-a-method-of-the-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The holder is a `var`, so it may be written, and `Env.create` keeps the `let`'s record in a `var` field while `a` is read afterwards.
 
 ```maxon
@@ -476,17 +483,17 @@ type Env
 	export var c as Box
 
 	static function create(b Box) returns Self
-		return Self{b: b, c: Box.create(9)}
+		return Self{b: b.clone(), c: Box.create(9)}
 	end 'create'
 
-	function bump()
+	function bump(mutates self)
 		self.c.n = 5
 	end 'bump'
 end 'Env'
 
 function main() returns ExitCode
 	let a = Box.create(2)
-	let e = Env.create(a)
+	var e = Env.create(a)
 	e.bump()
 	print("{a.n}\n")
 	return 0
@@ -512,7 +519,7 @@ type Box
 		return Self{n: n}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
 		n = 0
 		return 0
 	end 'clear'
@@ -523,20 +530,20 @@ type Env
 	export var hits as Count
 
 	static function create(b Box) returns Self
-		return Self{b: b, hits: 0}
+		return Self{b: b.clone(), hits: 0}
 	end 'create'
 
-	function run() returns Count
+	function run(mutates self) returns Count
 		return self.b.clear()
 	end 'run'
 
-	function bumpHits()
-		hits = hits + 1
+	function bumpHits(mutates self)
+		hits = try hits + 1 otherwise panic("out of range")
 	end 'bumpHits'
 end 'Env'
 
 function bump(b Box) returns Count
-	let e = Env.create(b)
+	var e = Env.create(b)
 	e.bumpHits()
 	return e.hits
 end 'bump'
@@ -568,7 +575,7 @@ type Box
 		return Self{n: n}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
 		n = 0
 		return 0
 	end 'clear'
@@ -579,17 +586,17 @@ type Pair
 	export var second as Box
 
 	static function create(first Box, second Box) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
-	function clearSecond() returns Count
+	function clearSecond(mutates self) returns Count
 		return self.second.clear()
 	end 'clearSecond'
 end 'Pair'
 
 function bump(b Box) returns Count
 	let other = Box.create(5)
-	let p = Pair.create(b, second: other)
+	var p = Pair.create(b, second: other)
 	return p.clearSecond()
 end 'bump'
 
@@ -620,18 +627,18 @@ type Box
 		return Self{n: n}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
 		n = 0
 		return 0
 	end 'clear'
 end 'Box'
 
-function bump(b Box) returns Count
+function bump(mutates b Box) returns Count
 	return b.clear()
 end 'bump'
 
 function main() returns ExitCode
-	let a = Box.create(2)
+	var a = Box.create(2)
 	let r = bump(a)
 	print("{a.n}{r}\n")
 	return 0
@@ -657,7 +664,7 @@ type Box
 		return Self{n: n}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
 		n = 0
 		return 0
 	end 'clear'
@@ -668,15 +675,15 @@ type Env
 	export var hits as Count
 
 	static function create(b Box) returns Self
-		return Self{b: b, hits: 0}
+		return Self{b: b.clone(), hits: 0}
 	end 'create'
 
 	function run() returns Count
 		return self.b.n
 	end 'run'
 
-	function bumpHits()
-		hits = hits + 1
+	function bumpHits(mutates self)
+		hits = try hits + 1 otherwise panic("out of range")
 	end 'bumpHits'
 end 'Env'
 
@@ -704,6 +711,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -723,17 +731,17 @@ type Reg
 end 'Reg'
 
 function zeroFirst(reg Reg)
-	let w = try reg.items.get(0) otherwise return
+	var w = (try reg.items.get(0) otherwise return).clone()
 	w.n = 0
 end 'zeroFirst'
 
-function stashAfterZero(reg Reg, b Box)
+function stashAfterZero(mutates reg Reg, b Box)
 	zeroFirst(reg)
-	reg.items.push(b)
+	reg.items.push(b.clone())
 end 'stashAfterZero'
 
 function main() returns ExitCode
-	let reg = Reg.create()
+	var reg = Reg.create()
 	let a = Box.create(2)
 	stashAfterZero(reg, b: a)
 	print("{a.n}\n")
@@ -752,6 +760,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -771,21 +780,20 @@ type Reg
 end 'Reg'
 
 function zeroFirst(reg Reg)
-	let w = try reg.items.get(0) otherwise return
+	var w = (try reg.items.get(0) otherwise return).clone()
 	w.n = 0
 end 'zeroFirst'
 
-
-function stashArms(reg Reg, b Box, first bool)
+function stashArms(mutates reg Reg, b Box, first bool)
 	if first 'zeroes'
 		zeroFirst(reg)
 	end 'zeroes' else 'stores'
-		reg.items.push(b)
+		reg.items.push(b.clone())
 	end 'stores'
 end 'stashArms'
 
 function main() returns ExitCode
-	let reg = Reg.create()
+	var reg = Reg.create()
 	let a = Box.create(2)
 	stashArms(reg, b: a, first: true)
 	print("{a.n}\n")
@@ -804,6 +812,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -819,33 +828,33 @@ type Reg
 	export var last as Box
 
 	static function create(seed Box) returns Self
-		return Self{items: Boxes.create(0), last: seed}
+		return Self{items: Boxes.create(0), last: seed.clone()}
 	end 'create'
 
-	function add(n Count) returns Box
+	function add(mutates self, n Count) returns Box
 		let made = Box.create(n)
-		items.push(made)
+		items.push(made.clone())
 		return made
 	end 'add'
 end 'Reg'
 
-function growAndKeep(reg Reg)
+function growAndKeep(mutates reg Reg)
 	let kept = reg.add(7)
 	reg.last = kept
 end 'growAndKeep'
 
-function growAndBump(reg Reg)
-	let fresh = reg.add(1)
+function growAndBump(mutates reg Reg)
+	var fresh = reg.add(1)
 	fresh.n = 2
 end 'growAndBump'
 
-function parkAndGrow(reg Reg, b Box)
-	reg.last = b
+function parkAndGrow(mutates reg Reg, b Box)
+	reg.last = b.clone()
 	growAndBump(reg)
 end 'parkAndGrow'
 
 function main() returns ExitCode
-	let reg = Reg.create(Box.create(0))
+	var reg = Reg.create(Box.create(0))
 	growAndKeep(reg)
 	let a = Box.create(5)
 	parkAndGrow(reg, b: a)
@@ -861,10 +870,12 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-parameter-stored-in-a-holders-container-and-then-written-by-the-same-function-is-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stashAndZero` stores `b` into the container its holder parameter holds, so it keeps `b`, and a `let` handed to it and read afterwards names the kept record.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -909,10 +920,12 @@ end 'main'
 ```
 
 <!-- test: write-through-a-holder.a-write-earlier-in-a-loop-body-follows-the-store-of-the-next-trip -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stashLoop` pushes `b` into the holder's container on every trip, so it keeps `b`, and a `let` handed to it and read afterwards names the kept record.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -936,10 +949,8 @@ function zeroFirst(reg Reg)
 	w.n = 0
 end 'zeroFirst'
 
-
 function stashLoop(reg Reg, b Box, times Count)
 	var left = times
-
 	while left > 0 'each'
 		zeroFirst(reg)
 		reg.items.push(b)

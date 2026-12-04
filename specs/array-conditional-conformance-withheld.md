@@ -144,6 +144,7 @@ NOTHING can clone (an OS handle).
 runtime copy of its own, an existential, or a type owning one of those — and nothing else.
 ```maxon
 typealias StrArr = Array with String
+
 typealias Nested = Array with StrArr
 
 function copyIt(c Cloneable) returns Cloneable
@@ -151,8 +152,8 @@ function copyIt(c Cloneable) returns Cloneable
 end 'copyIt'
 
 function main() returns ExitCode
-	let src = Nested.create(0)
-	let inner = StrArr.create(0)
+	var src = Nested.create(0)
+	var inner = StrArr.create(0)
 	inner.push("ab")
 	src.push(inner)
 	_ = copyIt(src)
@@ -168,6 +169,8 @@ cloned
 ```
 
 <!-- test: error.the-suppression-may-not-read-a-weaker-index-than-the-report -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### A `where` clause satisfied by an EXTENSION still refuses the copy gate
 
@@ -209,6 +212,7 @@ WITH** (`stdlib/Array.maxon`'s `extension Array implements Hashable, Equatable`)
 hide the divergence behind an answer both indexes agree on.
 ```maxon
 typealias ExitCode = int(0 to 125)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Handle
@@ -229,13 +233,12 @@ extension Handle implements Sizer
 	end 'size'
 end 'Handle'
 
-type Container uses Element where Element is Sizer
+type Container uses Element where Element implements Sizer
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	static function create() returns Self
-		return Self{ items: ElementArray.create(0) }
+		return Self{items: ElementArray.create(0)}
 	end 'create'
 
 	function push(item Element)
@@ -243,7 +246,7 @@ type Container uses Element where Element is Sizer
 	end 'push'
 
 	function duplicate() returns Self
-		return Self{ items: self.items.clone() }
+		return Self{items: self.items.clone()}
 	end 'duplicate'
 end 'Container'
 
@@ -262,6 +265,7 @@ note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the cons
 ```
 
 <!-- test: error.a-map-key-array-is-refused-for-its-element -->
+<!-- positions: moved -->
 ### A `Map` key array is refused for its ELEMENT, not as an unserved key type
 
 ⭐⭐ **WHAT DECIDES THIS CASE IS *WHICH REGISTRY ROWS A REFUSAL MAY READ* — NOT THE COPY GATE'S
@@ -303,6 +307,7 @@ type Opaque
 end 'Opaque'
 
 typealias OpaqueArr = Array with Opaque
+
 typealias OpaqueArrMap = Map with (OpaqueArr, Val)
 
 function main() returns ExitCode
@@ -391,6 +396,7 @@ error E3017: <fragment>:12:11: Type 'Opaque' does not satisfy constraint 'Equata
 ```
 
 <!-- test: error.an-array-of-non-conforming-arrays-names-the-inner-array -->
+<!-- positions: moved -->
 ### A nested array whose INNER array is withheld reports the inner spelling
 ```maxon
 typealias Val = int(i64.min to i64.max)
@@ -404,6 +410,7 @@ type Opaque
 end 'Opaque'
 
 typealias OpaqueArr = Array with Opaque
+
 typealias OpaqueArrArr = Array with OpaqueArr
 
 function main() returns ExitCode
@@ -420,16 +427,18 @@ error E4006: <fragment>:17:16: Type 'Array' has no field named 'hash' ('hash' is
 ### A nested array's conformance is decided element-first
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias IntArr = Array with Val
+
 typealias IntArrArr = Array with IntArr
 
 function main() returns ExitCode
-	let outer = IntArrArr.create(0)
-	let inner = IntArr.create(0)
+	var outer = IntArrArr.create(0)
+	var inner = IntArr.create(0)
 	inner.push(3)
 	outer.push(inner)
-	let other = IntArrArr.create(0)
-	let innerOther = IntArr.create(0)
+	var other = IntArrArr.create(0)
+	var innerOther = IntArr.create(0)
 	innerOther.push(3)
 	other.push(innerOther)
 	let h = outer.hash()

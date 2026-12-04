@@ -46,16 +46,17 @@ category: dev
 <!-- test: array-via-methods -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
 	arr.push(50)
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -65,18 +66,17 @@ end 'main'
 <!-- test: array-get-set -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-	try arr.set(1, value: 99) otherwise panic("test invariant: set OOB")
-	let v = try arr.get(1) otherwise 'err'
-		return 0
-	end 'err'
-	return v
+	arr.set(1, value: 99)
+	let v = arr.get(1)
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -86,17 +86,18 @@ end 'main'
 <!-- test: array-slice -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
 	arr.push(50)
-	let sliced = try arr.slice(1, endIndex: 4) otherwise return 99
-	return sliced.count()
+	let sliced = arr.slice(1, endIndex: 4)
+	return try sliced.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -106,17 +107,16 @@ end 'main'
 <!-- test: array-insert-remove -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(30)
 	arr.insert(1, value: 20)
-	let removed = try arr.remove(0) otherwise 'err'
-		return 99
-	end 'err'
-	return removed + (arr.count() as Int)
+	let removed = arr.remove(0)
+	return try removed + (arr.count() as Int) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -127,7 +127,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let s = "hello world"
-	return s.byteLength()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -138,8 +138,8 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	var s = "hello"
-	s.append(" world")
-	return s.byteLength()
+	s = "{s} world"
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -147,6 +147,7 @@ end 'main'
 ```
 
 <!-- test: cstring-round-trip -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 Out and back through a raw pointer. `specs/string-from-cstring.md` owns the conversion's own cases —
 the copy, the empty source, the embedded NUL; this one is here because it is the `__ManagedMemory` surface's
@@ -167,10 +168,10 @@ end 'main'
 An empty byte string is immutable image data, so the pushes go to its `.clone()`.
 ```maxon
 function main() returns ExitCode
-	let v = b"".clone()
+	var v = b"".clone()
 	v.push(7)
 	v.push(8)
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -181,9 +182,9 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let s = ""
-	let v = s.toByteArray()
+	var v = s.toByteArray()
 	v.push(65)
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -207,16 +208,17 @@ end 'main'
 <!-- test: array-growth -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	var i = 0 as Int
 	while i < 100 'fill'
 		arr.push(i)
 		i = i + 1
 	end 'fill'
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -229,16 +231,17 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
 	arr.push(4)
 	let v = try arr.managed.get(10) otherwise 42
-	return v
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -249,10 +252,11 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
@@ -268,9 +272,11 @@ end 'main'
 ```
 
 <!-- test: bounds-setlength-exceeds-capacity -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -287,9 +293,11 @@ end 'main'
 ```
 
 <!-- test: bounds-byte-oob -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -308,10 +316,11 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
@@ -319,7 +328,7 @@ function main() returns ExitCode
 	let sliced = try arr.managed.slice(0, 10) otherwise 'oob'
 		return 7
 	end 'oob'
-	return sliced.length() as ExitCode
+	return try sliced.length() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -330,12 +339,13 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
-	try arr.managed.grow(8) otherwise panic("grow OOB")
-	try arr.managed.setLength(4) otherwise panic("setLength OOB")
+	var arr = IntArray.create(0)
+	arr.managed.grow(8)
+	arr.managed.setLength(4)
 	try arr.managed.set(0, 10) otherwise panic("set OOB")
 	try arr.managed.set(1, 20) otherwise panic("set OOB")
 	try arr.managed.set(2, 30) otherwise panic("set OOB")
@@ -344,8 +354,8 @@ function main() returns ExitCode
 	let v1 = try arr.managed.get(1) otherwise panic("get OOB")
 	let v2 = try arr.managed.get(2) otherwise panic("get OOB")
 	let v3 = try arr.managed.get(3) otherwise panic("get OOB")
-	let sum = v0 + v1 + v2 + v3
-	return sum
+	let sum = try v0 + v1 + v2 + v3 otherwise panic("out of range")
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -353,9 +363,11 @@ end 'main'
 ```
 
 <!-- test: bounds-negative-index -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
 <!-- tier: stdlib -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -385,12 +397,12 @@ Push three heap strings, then `resize(1)`. The two dropped strings must be freed
 typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("first heap string long enough to require an allocation")
 	xs.push("second heap string long enough to require an allocation")
 	xs.push("third heap string long enough to require an allocation")
 	xs.truncate(1)
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -398,6 +410,7 @@ end 'main'
 ```
 
 <!-- test: shrink-setlength-direct-no-leak -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 Shrink directly through the `__ManagedMemory.setLength` builtin (the path
 `Array.resize` lowers to). Dropping the tail must free those elements.
@@ -425,20 +438,20 @@ type Box
 	var payload as String
 
 	static function create(payload String) returns Self
-		return Self{payload: payload}
+		return Self{payload: payload.clone()}
 	end 'create'
 end 'Box'
 
 typealias BoxArray = Array with Box
 
 function main() returns ExitCode
-	let boxes = BoxArray.create(0)
+	var boxes = BoxArray.create(0)
 	boxes.push(Box.create("box one with a heap string payload long enough"))
 	boxes.push(Box.create("box two with a heap string payload long enough"))
 	boxes.push(Box.create("box three with a heap string payload long enough"))
 	boxes.push(Box.create("box four with a heap string payload long enough"))
 	boxes.truncate(2)
-	return boxes.count() as ExitCode
+	return try boxes.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -451,11 +464,11 @@ Shrinking all the way to zero frees every element (equivalent to `clear`).
 typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("only string payload long enough to need a heap allocation")
 	xs.push("other string payload long enough to need a heap allocation")
 	xs.truncate(0)
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -470,14 +483,14 @@ the regrow must not double-free or leak.
 typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("first string payload long enough to need a heap allocation")
 	xs.push("second string payload long enough to need a heap allocation")
 	xs.push("third string payload long enough to need a heap allocation")
 	xs.truncate(1)
 	xs.push("replacement payload long enough to need a heap allocation here")
 	let v = try xs.get(1) otherwise ""
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -507,10 +520,11 @@ fails just as loudly as one released without being erased.
 value it held before the clear.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	var i = 0 as Count
 	while i < 8 'fill'
 		a.push(77)
@@ -518,18 +532,17 @@ function main() returns ExitCode
 	end 'fill'
 	a.clear()
 	a.resize(8)
-
 	var stale = 0 as Count
 	var j = 0 as Count
 	while j < 8 'read'
 		let v = try a.get(j) otherwise -1
 		print("{v}\n")
 		if v != 0 'garbage'
-			stale = stale + 1
+			stale = try stale + 1 otherwise panic("out of range")
 		end 'garbage'
 		j = j + 1
 	end 'read'
-	return stale as ExitCode
+	return try stale as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -547,6 +560,7 @@ end 'main'
 ```
 
 <!-- test: clear-then-regrow-managed-no-double-free -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 `clear()` RELEASES the elements; restoring the length back over those slots must not restore
 it over the dead pointers, or the array's destructor decrefs each of them a second time.
@@ -566,7 +580,6 @@ function main() returns ExitCode
 	end 'fill'
 	a.clear()
 	try a.managed.setLength(4) otherwise panic("setLength: clear() keeps the capacity the four pushes bought")
-
 	var empties = 0 as Count
 	for j in 0 upto 4 'read'
 		let v = try a.get(j) otherwise ""
@@ -582,6 +595,7 @@ end 'main'
 ```
 
 <!-- test: shrink-then-regrow-managed-no-double-free -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 The same shape through the SHRINK path rather than `clear`: `truncate(1)` releases the
 two dropped strings, and the length then grows back over their slots. The dropped pointers
@@ -596,7 +610,6 @@ function main() returns ExitCode
 	a.push("gamma payload long enough to need a heap allocation here")
 	a.truncate(1)
 	try a.managed.setLength(3) otherwise panic("setLength: truncate keeps the capacity the three pushes bought")
-
 	var empties = 0 as Count
 	for j in 1 upto 3 'read'
 		let v = try a.get(j) otherwise ""
@@ -617,6 +630,7 @@ kept=56 empties=2
 ```
 
 <!-- test: pop-then-regrow-managed-no-double-free -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 `pop()` hands its element to the caller — the caller owns it, not the array — but the slot
 still holds the pointer. Growing back over that slot must not re-adopt an element the
@@ -630,7 +644,6 @@ function main() returns ExitCode
 	a.push("two payload long enough to need a heap allocation here")
 	let popped = try a.pop() otherwise ""
 	try a.managed.setLength(2) otherwise panic("setLength: pop leaves the capacity the two pushes bought")
-
 	let regrown = try a.get(1) otherwise ""
 	print("popped={popped.count()} regrown={regrown.count()}\n")
 	return regrown.count() as ExitCode
@@ -648,23 +661,23 @@ popped=54 regrown=0
 duplicate of the element now one position lower. Growing back over it must read 0.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(11)
 	a.push(22)
 	a.push(33)
-	let removed = try a.remove(0) otherwise -1
+	let removed = a.remove(0)
 	a.resize(3)
-
 	var i = 0 as Count
 	while i < 3 'read'
 		let v = try a.get(i) otherwise -1
 		print("{v}\n")
 		i = i + 1
 	end 'read'
-	return removed as ExitCode
+	return try removed as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -683,24 +696,23 @@ cleared, so regrown slots read `false`.
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let b = BoolArray.create(0)
+	var b = BoolArray.create(0)
 	b.push(true)
 	b.push(true)
 	b.push(true)
 	b.clear()
 	b.resize(3)
-
 	var stale = 0 as Count
 	var i = 0 as Count
 	while i < 3 'read'
 		let v = try b.get(i) otherwise true
 		print("{v}\n")
 		if v 'set'
-			stale = stale + 1
+			stale = try stale + 1 otherwise panic("out of range")
 		end 'set'
 		i = i + 1
 	end 'read'
-	return stale as ExitCode
+	return try stale as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -728,6 +740,7 @@ landing on the case the operation is documented to report. A shifted ordinal rer
 the `default panic` says which.
 
 <!-- test: managed-memory-error-variants -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -744,7 +757,6 @@ function main() returns ExitCode
 			default panic("create(-1, 1) must report invalidAllocation")
 		end 'k'
 	end 'negativeCount'
-
 	let m = try __ManagedMemory.create(4, 1) otherwise 'createFail'
 		return 1
 	end 'createFail'
@@ -772,7 +784,6 @@ function main() returns ExitCode
 			default panic("setByte(-1) must report invalidByteRange")
 		end 'k'
 	end 'negativeOffset'
-
 	if seen == 6 'allSix'
 		return 42
 	end 'allSix'
@@ -807,6 +818,7 @@ error E2015: <fragment>:4:8: Unsupported: `Array` member 'setLength' — the com
 ```
 
 <!-- test: buffer-of-a-slice-is-a-buffer-and-detaches-before-it-writes -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 A `slice` taken THROUGH the buffer surface is itself a buffer — the surface rides the VALUE, so `sub.managed`
@@ -816,6 +828,7 @@ before they read a bound or write a byte, or the first refuses every length and 
 parent's bytes. The parent is read back afterwards to prove it did not move.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -835,6 +848,7 @@ end 'main'
 ```
 
 <!-- test: byte-at-reads-the-word-buffer-a-byte-at-a-time -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `byteAt` addresses BYTES where `get` addresses ELEMENTS, and at element size 8 the two differ — which is the
@@ -856,6 +870,7 @@ end 'main'
 ```
 
 <!-- test: byte-at-stops-at-the-live-length -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `byteAt`'s bound is `length · element_size` — the LIVE length, not the capacity that `setByte` is bounded by.
@@ -875,6 +890,7 @@ end 'main'
 ```
 
 <!-- test: grow-to-the-same-capacity-then-below-it -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `grow` raises the capacity to EXACTLY what it is asked for. Asked for what it already has it is a no-op;
@@ -903,6 +919,7 @@ end 'main'
 ### The `__ManagedMemory` mutators are not `Array` methods, and a `let` receiver says so
 
 <!-- test: error.managed-memory-mutator-is-not-an-array-method -->
+<!-- positions: moved -->
 
 `__ManagedMemory` IS an `Array with Byte`, so a `__ManagedMemory` member necessarily arrives on
 an array receiver and can only be gated on that INSTANCE. `setLength`/`setByte` are therefore dispatched only
@@ -913,6 +930,7 @@ report `E3159` for a write through the read-only `a`, while the identical progra
 refused for the REASON that is true of it, and the true reason is that `Array with Int` has no `setLength`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -928,6 +946,7 @@ error E2015: <fragment>:7:8: Unsupported: `Array` member 'setLength' — the com
 ### An element size the compiler has no element TYPE for is refused, not silently truncated
 
 <!-- test: error.create-element-size-with-no-element-type -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `create`'s `elementSize` is read TWICE: the runtime stores it into `element_size@24` — the stride every
@@ -952,6 +971,7 @@ error E2015: <fragment>:3:37: Unsupported: `__ManagedMemory.create`'s `elementSi
 ### A buffer mark minted in one function does not reach another function's value
 
 <!-- test: error.buffer-mark-does-not-leak-across-functions -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The buffer surface rides the VALUE (`Parser.bufferSurfaceValues`), and `ValueId`s restart at 0 in every
@@ -993,6 +1013,7 @@ length** — `set` against `capacity`, `setByte` against `capacity · elementSiz
 what a capacity bound permits and a length bound forbids. The first case below is that round trip.
 
 <!-- test: set-stages-into-capacity-then-set-length-publishes -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The round trip `setLength`'s contract names: four elements written while `length()` is still 0, then ONE
@@ -1021,6 +1042,7 @@ end 'main'
 ```
 
 <!-- test: set-past-the-live-length-lands-and-reads-back-published -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The same rule with a NON-zero length, so the staged slot is genuinely past a live range rather than past an
@@ -1042,6 +1064,7 @@ end 'main'
 ```
 
 <!-- test: set-at-the-capacity-and-below-zero-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The bound is the capacity, so the LAST slot inside it takes a write and the first slot outside it does not.
@@ -1084,6 +1107,7 @@ end 'main'
 ```
 
 <!-- test: get-stops-at-the-live-length-where-set-does-not -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The ASYMMETRY, pinned in one program so the two bounds cannot silently converge: index 1 accepts a write while
@@ -1108,6 +1132,7 @@ end 'main'
 ```
 
 <!-- test: error.staging-a-managed-element-into-unpublished-capacity -->
+<!-- skip: language difference: an array's .managed set is bounded by the length, where maxon's is bounded by the capacity, so no element is staged where nothing owns it and the refusal has nothing to refuse (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⚖ **USER RULING (the SECOND one on this member): staging a MANAGED element is REFUSED — E3109.**
@@ -1140,6 +1165,7 @@ error E3109: <fragment>:8:17: 'managed.set' cannot store an element of 'String':
 ```
 
 <!-- test: error.staging-a-managed-struct-element-is-refused-the-same-way -->
+<!-- skip: language difference: an array's .managed set is bounded by the length, where maxon's is bounded by the capacity, so no element is staged where nothing owns it and the refusal has nothing to refuse (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE RULE IS "MANAGED", NOT "`String`" — and this is the case that says so.** A struct element is boxed on
@@ -1173,6 +1199,7 @@ error E3109: <fragment>:18:17: 'managed.set' cannot store an element of 'Slot': 
 ```
 
 <!-- test: error.reserve-then-stage-without-publishing-is-refused -->
+<!-- skip: language difference: an array's .managed set is bounded by the length, where maxon's is bounded by the capacity, so no element is staged where nothing owns it and the refusal has nothing to refuse (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **FIVE LINES.** Nothing here looks like a contract violation — `reserve` then `set(0, …)` then return —
@@ -1193,6 +1220,7 @@ error E3109: <fragment>:7:16: 'managed.set' cannot store an element of 'String':
 ```
 
 <!-- test: staging-a-trivial-element-twice-releases-nothing-and-still-publishes -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE RULING'S MAIN LINE, KEPT ALIVE FOR THE ELEMENT KIND THAT STILL HAS IT.** The refusal above takes the
@@ -1223,6 +1251,7 @@ end 'main'
 ```
 
 <!-- test: set-byte-past-the-live-length-is-allowed-within-capacity -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⚖ The capacity USER RULING itself, pinned as behaviour rather than as prose: `setByte` at an offset past
@@ -1249,10 +1278,11 @@ end 'main'
 Without this case a change that made BOTH surfaces capacity-bounded would satisfy every other case here.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	if arr.capacity() < 4 'needsASlotPastTheLength'
@@ -1277,18 +1307,19 @@ the live length, so on a detached view the two bounds coincide: index 1 lands, i
 read back to prove the write went to the view's own private buffer.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(11)
 	arr.push(22)
 	arr.push(33)
-	let sub = try arr.slice(0, endIndex: 2) otherwise panic("slice: 0..2 of a length-3 array")
+	var sub = arr.slice(0, endIndex: 2).toArray()
 	try sub.managed.set(1, value: 99) otherwise return 1
 	try sub.managed.set(2, value: 99) otherwise 'pastTheDetachedCapacity'
-		let parent = try arr.get(1) otherwise panic("get: index 1 of a length-3 array")
-		return ((sub.managed.length() as Int) + parent) as ExitCode
+		let parent = arr.get(1)
+		return try ((sub.managed.length() as Int) + parent) as ExitCode otherwise panic("out of range")
 	end 'pastTheDetachedCapacity'
 	return 5
 end 'main'
@@ -1325,7 +1356,7 @@ typealias StrArray = Array with String
 
 function main() returns ExitCode
 	var refused = 0 as Count
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("a published string, long enough to require an allocation")
 	try xs.set(99, value: "a string the array setter refuses, long enough to allocate") otherwise 'arraySurface'
 		refused = refused + 1
@@ -1359,11 +1390,13 @@ error E3005: <fragment>:7:9: Value -1 is outside the range of 'ElementIndex' (in
 ```
 
 <!-- test: a-laundered-negative-index-into-a-managed-array-panics -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
 The laundered half, and the one that keeps the managed-element flavour: the argument string IS built and
 retained before the call, and the door then refuses the call. The program panics rather than returning, so
 what this asserts is the leak gate — the process must not exit 101 on the way out.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Signed = int(i64.min to i64.max)
 
 function launder(n Signed) returns Signed
@@ -1390,6 +1423,7 @@ Stack trace:
 ```
 
 <!-- test: set-byte-through-a-viewed-owner-detaches-first -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE WRITE GUARD CALLS THE DETACH UNCONDITIONALLY.** `__managed_cow_detach` has TWO arms — a buffer that is
@@ -1400,6 +1434,7 @@ OWNER of a viewed buffer write straight through the sharing: this program would 
 it answer both arms, which is the gating rule `buildManagedCowDetach`'s own header states.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -1429,18 +1464,19 @@ identical wrong **198**. One guard with two callers needs one case per caller, b
 sprouts a third parameter is the day the two callers stop taking the same path through it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(11)
 	arr.push(22)
 	arr.push(33)
-	let sub = try arr.slice(0, endIndex: 2) otherwise panic("slice: 0..2 of a length-3 array")
+	let sub = arr.slice(0, endIndex: 2).toArray()
 	try arr.managed.set(0, value: 99) otherwise panic("set: index 0 of a length-3 buffer")
 	let viewed = try sub.get(0) otherwise panic("get: index 0 of a length-2 view")
-	let owner = try arr.get(0) otherwise panic("get: index 0 of a length-3 array")
-	return (viewed + owner) as ExitCode
+	let owner = arr.get(0)
+	return try (viewed + owner) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1457,6 +1493,7 @@ this one is about the element's REPRESENTATION, holds at EVERY offset, and has n
 access to a pointer is not something a correct program wants. One predicate, two reasons, two messages.
 
 <!-- test: error.set-byte-on-a-managed-element-buffer-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 Without the refusal this program exits **101**. The write goes into a live `String`'s pointer, after
@@ -1498,6 +1535,7 @@ error E3110: <fragment>:7:25: 'managed.byteAt' cannot address the bytes of an el
 ```
 
 <!-- test: raw-byte-access-still-works-for-every-trivial-element-kind -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE FALSE-REJECT GUARD, and the case that makes the two refusals above safe to keep.** Byte access is the
@@ -1509,6 +1547,7 @@ the length boundary), an 8-byte WORD buffer, an `Array with Int` reached through
 is the path the corpus actually walks and none of it may move.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -1538,6 +1577,8 @@ end 'main'
 ### A throwing buffer read written without `try` names the buffer method
 
 <!-- test: error.byte-at-without-try -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 ⭐ **THE SAME E3057 RULE, THE `__ManagedMemory` FAMILY'S NOUN.** `byteAt` throws
@@ -1546,6 +1587,7 @@ answer. The family reaches the diagnostic THROUGH `isThrowingManagedMemoryRuntim
 the buffer's own method rather than a "throwing array accessor", because the receiver is a buffer.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -1602,6 +1644,7 @@ BUFFER" below close that: each of the three spellings has a case in both directi
 `__ManagedDirectory.filename`/`currentPath`, and the `.managed` field.
 
 <!-- test: buffer-surface-serves-every-member-its-roster-names -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE FALSE-REJECT GUARD — eleven of the roster's twenty members, in one program, returning a
@@ -1646,6 +1689,7 @@ end 'main'
 ```
 
 <!-- test: error.try-on-the-buffers-append -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- tier: stdlib -->
 
 ⚖ **`append` IS THE ONE BUFFER MUTATOR THAT CANNOT FAIL, SO A `try` ON IT IS E3055 — USER RULING.**
@@ -1686,15 +1730,15 @@ here and `a`'s second element must survive it.
 typealias Strings = Array with String
 
 function main() returns ExitCode
-	let a = Strings.create(0)
+	var a = Strings.create(0)
 	a.push("alpha is long enough to be heap allocated")
-	let b = Strings.create(0)
+	var b = Strings.create(0)
 	b.push("beta is also long enough to be heap allocated")
 	a.managed.append(b.managed)
 	if a.count() != 2 'badCount'
 		return 90
 	end 'badCount'
-	let second = try a.get(1) otherwise return 91
+	let second = a.get(1)
 	print("{second}\n")
 	return 0
 end 'main'
@@ -1707,6 +1751,7 @@ beta is also long enough to be heap allocated
 ```
 
 <!-- test: error.buffer-has-no-push -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **`push` IS NOT A BUFFER MEMBER.** `push` is an `Array` method and
@@ -1726,6 +1771,7 @@ error E2015: <fragment>:4:5: Unsupported: `__ManagedMemory` member 'push' — th
 ```
 
 <!-- test: error.buffer-has-no-push-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE VALUE POSITION IS THE SAME SHAPE ONE SURFACE OVER, AND IT IS WHY THIS GATE MUST PRECEDE THE
@@ -1745,6 +1791,7 @@ error E2015: <fragment>:4:13: Unsupported: `__ManagedMemory` member 'push' — t
 ```
 
 <!-- test: the-buffer-does-have-remove -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE BUFFER HAS `remove`, AND BOTH HALVES SAY SO.** The roster names `remove`, and the arm emits the
@@ -1767,6 +1814,7 @@ end 'main'
 ```
 
 <!-- test: error.buffer-has-no-count -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE FOLDED NAME IS THE SHARPEST CASE IN THIS BLOCK: `length` IS the buffer's spelling and `count` is
@@ -1785,6 +1833,7 @@ error E2015: <fragment>:4:13: Unsupported: `__ManagedMemory` member 'count' — 
 ```
 
 <!-- test: error.buffer-has-no-appendMemory -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **`count`'s ARGUMENT, ONE MEMBER OVER — AND THE DIRECTION THAT NEEDED ITS OWN CASE.** `appendMemory` is
@@ -1807,6 +1856,7 @@ error E2015: <fragment>:5:9: Unsupported: `__ManagedMemory` member 'appendMemory
 ```
 
 <!-- test: error.buffer-has-no-managed-field -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **`.managed` IS THE `Array`'s FIELD, SO A BUFFER DOES NOT HAVE IT — AND THE CHAIN IS WHAT MAKES THAT
@@ -1825,6 +1875,7 @@ error E2015: <fragment>:4:9: Unsupported: `__ManagedMemory` member 'managed' —
 ```
 
 <!-- test: buffer-reports-its-element-size -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⚠ **THE BUFFER REPORTS ITS ELEMENT SIZE.** The packed stride is read through exactly this door. The roster
@@ -1844,6 +1895,7 @@ end 'main'
 ```
 
 <!-- test: error.buffer-has-no-pop -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `pop`, `first` and `last` are the `Array`'s alone; of the move-out accessors the buffer serves only `remove`
@@ -1861,6 +1913,7 @@ error E2015: <fragment>:4:17: Unsupported: `__ManagedMemory` member 'pop' — th
 ```
 
 <!-- test: error.buffer-has-no-first -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -1874,6 +1927,7 @@ error E2015: <fragment>:4:17: Unsupported: `__ManagedMemory` member 'first' — 
 ```
 
 <!-- test: error.buffer-has-no-last -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -1887,6 +1941,7 @@ error E2015: <fragment>:4:17: Unsupported: `__ManagedMemory` member 'last' — t
 ```
 
 <!-- test: error.buffer-has-no-insert -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **A SECOND DIAGNOSTIC THAT WOULD ASSERT A BUFFER MEMBER INTO EXISTENCE, and it is why the `try` here is
@@ -1907,6 +1962,7 @@ error E2015: <fragment>:4:9: Unsupported: `__ManagedMemory` member 'insert' — 
 ```
 
 <!-- test: error.buffer-has-no-reserve -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⚠ `reserve` and `grow` are the pair most easily mistaken for one another, and refusing `reserve` is what
@@ -1925,6 +1981,7 @@ error E2015: <fragment>:4:5: Unsupported: `__ManagedMemory` member 'reserve' —
 ```
 
 <!-- test: error.buffer-has-no-resize -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⚠ And `resize`/`setLength` are the other such pair, already stated one block up: `resize` GROWS the
@@ -1943,6 +2000,7 @@ error E2015: <fragment>:4:5: Unsupported: `__ManagedMemory` member 'resize' — 
 ```
 
 <!-- test: error.buffer-has-no-is-empty -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -1956,6 +2014,7 @@ error E2015: <fragment>:4:13: Unsupported: `__ManagedMemory` member 'isEmpty' �
 ```
 
 <!-- test: error.buffer-has-no-clone -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⚠ `slice` is the buffer's copy, and it is on the roster — so refusing `clone` takes nothing away. What it
@@ -1973,6 +2032,7 @@ error E2015: <fragment>:4:13: Unsupported: `__ManagedMemory` member 'clone' — 
 ```
 
 <!-- test: error.buffer-of-a-slice-has-no-array-members-either -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **ONE NESTING LEVEL DOWN — a buffer the SOURCE never named, reached as the result of a `slice` through
@@ -2001,17 +2061,18 @@ buffer surface for the ONE hop the source wrote it on, so the `Array` around it 
 mark ever outlived its hop, this program's `push`/`count`/`pop` would be refused with the buffer's roster.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	try arr.managed.set(0, value: 12) otherwise return 1
 	arr.push(30)
-	let popped = try arr.pop() otherwise return 2
-	let head = try arr.first() otherwise return 3
-	return ((arr.count() as Int) + popped + head) as ExitCode
+	let popped = arr.pop()
+	let head = arr.first()
+	return try ((arr.count() as Int) + popped + head) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2034,6 +2095,8 @@ COMPUTES a value through a roster member and asserts the number. The receiver in
 buffer, and the declaration is doing all the work.
 
 <!-- test: error.declared-parameter-has-the-buffer-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 `count` is an `Array` member and not a buffer one, so a parameter declared `__ManagedMemory` is refused it —
@@ -2050,6 +2113,7 @@ function main() returns ExitCode
 	let bytes = "hello".toByteArray()
 	return abuse(bytes) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2057,6 +2121,7 @@ error E2015: <fragment>:3:12: Unsupported: `__ManagedMemory` member 'count' — 
 ```
 
 <!-- test: declared-parameter-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE FALSE-REJECT HALF, and without the declared mark it is WRONG rather than merely permissive**:
@@ -2071,6 +2136,7 @@ function main() returns ExitCode
 	let bytes = "hello".toByteArray()
 	return shown(bytes) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2078,6 +2144,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.declared-return-type-has-the-buffer-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The RETURN spelling, refused the same member for the same reason. It is the one of the three that cannot be
@@ -2099,6 +2166,7 @@ error E2015: <fragment>:8:11: Unsupported: `__ManagedMemory` member 'count' — 
 ```
 
 <!-- test: declared-return-type-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The return spelling's false-reject half. `slice` is on BOTH rosters, so it is deliberately taken through the
@@ -2120,6 +2188,8 @@ end 'main'
 ```
 
 <!-- test: error.declared-field-has-the-buffer-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The FIELD spelling. The bit rides `StructLayout` beside the field's declared type, in the column the SWEEP
@@ -2127,9 +2197,9 @@ records — the whole-program layout every read door consults — and is read at
 its value, so `h.buf`, `self.buf` and a bare `buf` inside a method all answer alike.
 ```maxon
 type Holder
-	export var buf as __ManagedMemory
+	export var buf as __ManagedMemory with Byte
 
-	static function create(buf __ManagedMemory) returns Self
+	static function create(buf __ManagedMemory with Byte) returns Self
 		return Self{buf: buf}
 	end 'create'
 end 'Holder'
@@ -2144,6 +2214,7 @@ error E2015: <fragment>:12:15: Unsupported: `__ManagedMemory` member 'count' —
 ```
 
 <!-- test: declared-field-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The field spelling's false-reject half, and it reaches the buffer surface through TWO different doors on one
@@ -2151,9 +2222,9 @@ layout: `h.buf` from outside the type, and a bare `self.buf` from inside a metho
 the same place, which is why one column answers for both.
 ```maxon
 type Holder
-	export var buf as __ManagedMemory
+	export var buf as __ManagedMemory with Byte
 
-	static function create(buf __ManagedMemory) returns Self
+	static function create(buf __ManagedMemory with Byte) returns Self
 		return Self{buf: buf}
 	end 'create'
 
@@ -2166,6 +2237,7 @@ function main() returns ExitCode
 	let h = Holder.create("hello".toByteArray())
 	return ((h.buf.length() as Integer) + h.size()) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2175,6 +2247,7 @@ typealias Integer = int(i64.min to i64.max)
 ### The `Array` roster is DERIVED from the arms it describes
 
 <!-- test: error.array-roster-names-managed-and-not-create -->
+<!-- positions: moved -->
 
 ⭐⭐ **THE CASE WHOSE PURPOSE IS THE LIST ITSELF**, so an edit to `arraySurfaceMemberNames` has a
 test that speaks for it rather than only `maxoncstderr` blocks that happen to quote it. A HAND-WRITTEN refusal literal can
@@ -2195,6 +2268,7 @@ no declaration claims it, so a case built on it is one listing away from silentl
 static-through-instance claim are two facts and have one case each.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -2208,6 +2282,7 @@ error E2015: <fragment>:8:13: Unsupported: `Array` member 'frobnicate' — the c
 ```
 
 <!-- test: error.a-static-through-an-instance-answers-the-same-for-array-and-for-a-user-type -->
+<!-- positions: moved -->
 
 ⭐⭐ **`Array` AND A USER `type` GIVE THE IDENTICAL ANSWER TO A STATIC REACHED THROUGH AN INSTANCE.**
 `arr.create()` is an ordinary call to a corpus `static` and takes the ordinary door: the receiver is prepended
@@ -2233,6 +2308,7 @@ receiver gets. This case pins the AGREEMENT, not the wording — so a change tha
 expectation here and is told immediately if it moves only one of the two.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 type P
@@ -2276,6 +2352,7 @@ well — a wrong ACCEPTANCE no diagnostic reports, decided by whichever spelling
 quietly written onto the shared layout column.
 
 <!-- test: tuple-element-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The tuple RETURN spelling's false-reject half. `p.0` is rewritten to a positional field token and reaches the
@@ -2298,6 +2375,7 @@ end 'main'
 ```
 
 <!-- test: tuple-destructuring-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `let (m, n) = pair()` binds each name to a field load off the hidden temp, so a destructured name inherits
@@ -2320,6 +2398,7 @@ end 'main'
 ```
 
 <!-- test: tuple-parameter-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The tuple PARAMETER spelling. The mask is read off the annotation's TOKENS at the same moment the
@@ -2340,6 +2419,7 @@ end 'main'
 ```
 
 <!-- test: tuple-through-a-struct-field-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 A struct FIELD whose declared type is a tuple — the composed shape, which falls out of the two mechanisms
@@ -2366,6 +2446,7 @@ end 'main'
 ```
 
 <!-- test: array-element-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The generic ARRAY ELEMENT spelling. `Array with T` is writable only as a `typealias` RHS, so the element's
@@ -2387,6 +2468,7 @@ end 'main'
 ```
 
 <!-- test: array-element-through-a-struct-field-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The same element mark reached through a struct FIELD declared with the alias. The field column is written by
@@ -2416,6 +2498,7 @@ end 'main'
 ```
 
 <!-- test: error.tuple-element-has-the-buffer-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The refusal half of the tuple slot. `count` is an `Array` member and not a buffer one, and without the slot
@@ -2437,6 +2520,7 @@ error E2015: <fragment>:10:13: Unsupported: `__ManagedMemory` member 'count' —
 ```
 
 <!-- test: error.array-element-has-the-buffer-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The refusal half of the array element, which without its carrier likewise runs (exit 5).
@@ -2490,7 +2574,7 @@ end 'pair'
 
 function main() returns ExitCode
 	let p = pair()
-	return p.0.count() as ExitCode
+	return try p.0.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2523,10 +2607,10 @@ The array control's positive half, for the reason its tuple twin has one.
 typealias BufArray = Array with ByteArray
 
 function main() returns ExitCode
-	let a = BufArray.create(0)
+	var a = BufArray.create(0)
 	a.push("hello".toByteArray())
-	let m = try a.get(0) otherwise return 1
-	return m.count() as ExitCode
+	let m = a.get(0)
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2534,6 +2618,7 @@ end 'main'
 ```
 
 <!-- test: error.tuple-slot-mark-does-not-leak-across-functions -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The slot mask's copy-on-write twin of `error.buffer-mark-does-not-leak-across-functions`, and it is needed
@@ -2583,13 +2668,14 @@ rather than minting a value, so it reaches the buffer's roster with no allocatio
 bare VALUE form, `let m = arr.managed`, is a different door and mints a value — see the cases below it.)
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(1 as Byte)
 	arr.push(2 as Byte)
-	return arr.managed.length() as ExitCode
+	return try arr.managed.length() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2597,12 +2683,14 @@ end 'main'
 ```
 
 <!-- test: error.managed-field-chain-does-not-mark-the-array -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 And the surface does NOT flow back onto the receiver: after `arr.managed.length()`, `arr` is still an
 `Array` and still refused `length`. The identity read passes the surface to ONE dispatch, not to the value.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -2618,6 +2706,7 @@ error E2015: <fragment>:10:18: Unsupported: `Array` member 'length' — the comp
 ```
 
 <!-- test: managed-field-as-a-value-binds-serves-the-roster-and-drops-once -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 **`arr.managed` IN VALUE POSITION.** Four doors in one program, all on the SAME record: a
@@ -2628,6 +2717,7 @@ a binding and an array both enrolled to drop one box, this program double-frees.
 gate: a missed retain corrupts the allocator, a missed drop exits 101.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function bufLength(m __ManagedMemory) returns Integer
@@ -2652,6 +2742,7 @@ function main() returns ExitCode
 	print("{total}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2662,6 +2753,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.managed-field-as-a-value-does-not-mark-the-array -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The VALUE form's surface mark rides the value `.managed` MINTS, never the receiver — the same property the
@@ -2670,6 +2762,7 @@ once (the array would answer the buffer's roster, and the two would be one owner
 arr.managed`, `arr` is still an `Array` and still refused `length`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -2694,7 +2787,7 @@ not the `Array`'s.
 ```maxon
 function main() returns ExitCode
 	let m = "abcd".toByteArray().managed
-	return m.length() as ExitCode
+	return try m.length() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2702,6 +2795,7 @@ end 'main'
 ```
 
 <!-- test: error.managed-field-alone-is-not-a-statement -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The value form is claimed in EXPRESSION position only. A statement of it would build a buffer reference and
@@ -2709,6 +2803,7 @@ discard it on the same line, so the statement dispatcher keeps asking for the ch
 (`Parser.arrayManagedMemberCallAt`) and a bare one falls through refused.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -2723,6 +2818,7 @@ error E2015: <fragment>:8:2: Unsupported: identifier statement
 ```
 
 <!-- test: managed-field-as-a-value-releases-in-every-forking-region -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE VALUE FORM TAKES A STATEMENT-SCOPED DROP, SO IT IS SUBJECT TO THE REGION DISCIPLINE**
@@ -2744,25 +2840,21 @@ function main() returns ExitCode
 	a.push(1 as Byte)
 	a.push(2 as Byte)
 	var total = 0 as Integer
-
 	if bufLength(a.managed) > 1 'big'
 		total = total + 1
 	end 'big'
-
 	while bufLength(a.managed) > total 'spin'
 		total = total + 1
 	end 'spin'
-
 	for b in a.managed 'each'
 		total = total + (b as Integer)
 	end 'each'
-
 	a = "xyz".toByteArray()
 	total = total + bufLength(a.managed) + (a.count() as Integer)
-
 	print("{total}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2773,6 +2865,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: buffer-surface-survives-a-var-reassignment -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 A `var` reassigned from another buffer keeps the buffer surface. The mark rides the VALUE, and a reassignment
@@ -2793,6 +2886,7 @@ end 'main'
 ```
 
 <!-- test: buffer-surface-survives-a-var-reassigned-from-a-slice -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The same rebinding, from a `slice` of the buffer's OWN value — the one producer whose result is marked by
@@ -2816,6 +2910,7 @@ SIX spellings and a whole-array copy has TWO, and a mark that reached some of th
 inverted roster at the spellings it missed.
 
 <!-- test: every-element-reading-member-serves-the-buffer-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `get`, `first` and `last` all read an element, and all three funnel through the ONE accessor mint — so the
@@ -2838,6 +2933,7 @@ end 'main'
 ```
 
 <!-- test: a-popped-element-serves-the-buffer-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `pop` MOVES the element out instead of reading it, so it gets its own case: the OWNED buffer must reach the
@@ -2857,6 +2953,7 @@ end 'main'
 ```
 
 <!-- test: a-for-loop-element-serves-the-buffer-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The fifth spelling: `for m in bufs` reads its element through the same accessor, with the loop's own
@@ -2881,6 +2978,7 @@ end 'main'
 ```
 
 <!-- test: a-clone-of-an-array-of-buffers-still-holds-buffers -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **`clone` CARRIES THE ELEMENT MARK ACROSS THE COPY.** `clone` hands back a whole array of the receiver's
@@ -2903,6 +3001,7 @@ end 'main'
 ```
 
 <!-- test: a-slice-of-an-array-of-buffers-still-holds-buffers -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The `Array`-surface `slice` is the other whole-array producer, and it carries the element surface for the
@@ -2941,6 +3040,7 @@ left to derive it from later: a tuple's element types are CANONICAL by the time 
 alias name is gone. It is blocked on the alias-visibility work, not on this mechanism.
 
 <!-- test: a-nested-tuple-slot-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 A tuple inside a tuple. `p.0` binds a value carrying ITS slots, and `p.0.0` reads one off it — the same line
@@ -2995,7 +3095,7 @@ end 'nested'
 
 function main() returns ExitCode
 	let p = nested()
-	return p.0.0.count() as ExitCode
+	return try p.0.0.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3003,6 +3103,7 @@ end 'main'
 ```
 
 <!-- test: a-tuple-slot-of-buffers-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 A slot whose declared type is an array-of-buffers ALIAS — the surface a slot could not express at all while
@@ -3011,6 +3112,7 @@ read in the real parse, where every file is folded. See this section's ⚠ for w
 cannot yet answer it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias BufArray = Array with __ManagedMemory
 
 function slotted(t (BufArray, Int)) returns Int
@@ -3029,6 +3131,7 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-slot-of-byte-arrays-keeps-the-array-surface -->
+<!-- positions: moved -->
 
 ⭐⭐ **THE OVER-ACCEPTANCE CONTROL FOR THE ALIAS SLOT.** `Array with ByteArray` and
 `Array with __ManagedMemory` share one `GenericInstanceId`, so the slot's element surface may not be keyed on
@@ -3036,6 +3139,7 @@ the tuple, the layout or the instance — only on the ALIAS NAME the declaration
 write the buffer's.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias BufList = Array with ByteArray
 
 function slotted(t (BufList, Int)) returns Int
@@ -3046,7 +3150,7 @@ end 'slotted'
 function main() returns ExitCode
 	var a = BufList.create(0)
 	a.push("hello".toByteArray())
-	return slotted((a, 7)) as ExitCode
+	return try slotted((a, 7)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3058,6 +3162,7 @@ error E2015: <fragment>:7:11: Unsupported: `Array` member 'length' — the compi
 The alias-slot control's positive half, for the reason its two siblings have one.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias BufList = Array with ByteArray
 
 function slotted(t (BufList, Int)) returns Int
@@ -3066,9 +3171,9 @@ function slotted(t (BufList, Int)) returns Int
 end 'slotted'
 
 function main() returns ExitCode
-	let a = BufList.create(0)
+	var a = BufList.create(0)
 	a.push("hello".toByteArray())
-	return slotted((a, 7)) as ExitCode
+	return try slotted((a, 7)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3076,6 +3181,7 @@ end 'main'
 ```
 
 <!-- test: a-nested-tuple-parameter-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The nested shape through the PARAMETER door, where the mask is read off the annotation's own tokens rather
@@ -3129,6 +3235,7 @@ half — a tuple's element types are canonical by the time anything could ask �
 registry at a sweep-fed door at all, and is refused in both orders instead of accepted in one.
 
 <!-- test: a-sibling-files-array-of-buffers-alias-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE ROOT, ALIAS FILE FIRST.** `Holder.bufs` is declared with an alias the OTHER file writes, so by the
@@ -3138,6 +3245,7 @@ it.
 ```maxon
 // --- file: alias.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias BufArray = Array with __ManagedMemory
 
 function seed(x BufArray) returns Int
@@ -3166,6 +3274,7 @@ end 'main'
 ```
 
 <!-- test: a-sibling-files-array-of-buffers-alias-serves-the-roster-either-order -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE ROOT, ALIAS FILE LAST — the identical program, its two files declared the other way round.** Here the alias is NOT yet
@@ -3192,6 +3301,7 @@ end 'main'
 
 // --- file: alias.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias BufArray = Array with __ManagedMemory
 
 function seed(x BufArray) returns Int
@@ -3203,6 +3313,8 @@ end 'seed'
 ```
 
 <!-- test: error.a-sibling-files-alias-in-a-tuple-slot-is-refused-alias-file-first -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE HEADLINE CASE. Without the refusal this program COMPILES AND RUNS** — `make().0` is served the
@@ -3215,6 +3327,7 @@ works at the PARAMETER door only) rather than a coin toss between the gap and th
 ```maxon
 // --- file: alias.maxon
 export typealias Int = int(i64.min to i64.max)
+
 export typealias BufArray = Array with __ManagedMemory
 
 export function seed(x BufArray) returns Int
@@ -3239,6 +3352,8 @@ error E2015: <fragment>:20:12: Unsupported: `Array` member 'length' — the comp
 ```
 
 <!-- test: error.a-sibling-files-alias-in-a-tuple-slot-is-refused-alias-file-last -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 ⚠ **THE OTHER ORDER — the identical program, its two files declared the other way round.** This order is refused even without the refusal
@@ -3260,6 +3375,7 @@ end 'main'
 
 // --- file: alias.maxon
 export typealias Int = int(i64.min to i64.max)
+
 export typealias BufArray = Array with __ManagedMemory
 
 export function seed(x BufArray) returns Int
@@ -3278,6 +3394,7 @@ siblings are absent. These four were written to break that walk, and are kept be
 over a LATER sibling of a NESTED slot is a walk nobody has read.
 
 <!-- test: a-buffer-three-tuples-deep-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 Slot 1 of slot 1 of slot 0 — three levels, and every step past a sibling the walk has to skip.
@@ -3298,6 +3415,7 @@ end 'main'
 ```
 
 <!-- test: two-nested-slots-of-one-tuple-take-their-own-surfaces -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE STRONGEST FORM OF THE OVER-ACCEPTANCE CONTROL: both spellings in ONE tuple, one statement.** Slot 1's
@@ -3321,6 +3439,7 @@ end 'main'
 ```
 
 <!-- test: error.a-byte-array-slot-beside-a-buffer-slot-keeps-the-array-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 And the refusal half of that same tuple: the `ByteArray`-spelled nested slot is still refused `length`, in a
@@ -3343,6 +3462,7 @@ error E2015: <fragment>:10:15: Unsupported: `Array` member 'length' — the comp
 ```
 
 <!-- test: a-seventy-element-tuple-carries-its-last-slots-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THERE IS NO ARITY CEILING, AND THIS IS WHAT SAYS SO.** A flat 62-slot mask would have to REFUSE a
@@ -3383,6 +3503,7 @@ the declaration SWEEP that captures *"this position spelled `__ManagedMemory`"* 
 a payload's answer, or the mark alone reads nothing. The column holds the fact; the mark is what reads it.
 
 <!-- test: union-payload-declared-managed-memory-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The false-reject half, and without the mark it is WRONG rather than merely permissive: `length()` is the buffer
@@ -3413,6 +3534,7 @@ end 'main'
 ```
 
 <!-- test: error.union-payload-declared-managed-memory-refuses-an-array-member -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The refusal half. `count` is an `Array` member and not a buffer one, so the binding is refused it — and
@@ -3444,6 +3566,7 @@ error E2015: <fragment>:11:18: Unsupported: `__ManagedMemory` member 'count' —
 ```
 
 <!-- test: union-payload-declared-managed-memory-serves-a-shared-member -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The POSITIVE CONTROL — a member BOTH rosters name, so it answers on either side of the flip and pins that
@@ -3498,7 +3621,7 @@ end 'size'
 
 function main() returns ExitCode
 	let h = Held.mem("hello".toByteArray())
-	return size(h) as ExitCode
+	return try size(h) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3526,7 +3649,7 @@ end 'size'
 
 function main() returns ExitCode
 	let h = Held.mem("hello".toByteArray())
-	return size(h) as ExitCode
+	return try size(h) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3534,6 +3657,7 @@ end 'main'
 ```
 
 <!-- test: union-payload-declared-an-array-of-buffers-serves-the-roster -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE SLOT MECHANISM'S DEPTH AT THE NEW DOOR, and it comes free rather than needing a second mechanism**: a payload
@@ -3568,6 +3692,7 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-slot-mark-does-not-leak-into-a-parameter-default-helper -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **THE SIXTH VALUE SPACE — a PARAMETER DEFAULT's synthesized helper — must reset all three surface
@@ -3610,6 +3735,7 @@ error E2015: <fragment>:8:44: Unsupported: `Array` member 'length' — the compi
 ```
 
 <!-- test: a-sibling-files-buffer-array-payload-serves-the-roster-alias-file-first -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE FILE-ORDER PAIR AT THE NEW DOOR.** `union-payload-declared-an-array-of-buffers-serves-the-roster`
@@ -3622,6 +3748,7 @@ read-door derivation cannot fire, and the declaration's own token bit is what ca
 ```maxon
 // --- file: alias.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias BufArray = Array with __ManagedMemory
 
 function seed(x BufArray) returns Int
@@ -3649,6 +3776,7 @@ end 'main'
 ```
 
 <!-- test: a-sibling-files-buffer-array-payload-serves-the-roster-alias-file-last -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **The other half — the identical program, its two files declared the other way round.** Here the alias is
@@ -3674,6 +3802,7 @@ end 'main'
 
 // --- file: alias.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias BufArray = Array with __ManagedMemory
 
 function seed(x BufArray) returns Int
@@ -3711,6 +3840,7 @@ file orders between them: a swept type is still `named` EXACTLY when the alias w
 is EXACTLY when the token test found nothing, because both conditions are `recordGenericAlias`'s ONE write.
 
 <!-- test: a-buffer-alias-serves-the-roster-at-a-struct-field -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The ten-line repro, through TWO doors on one layout — `h.buf` from outside the type and a bare `self.buf`
@@ -3718,7 +3848,9 @@ from inside a method — for the reason `declared-field-serves-the-roster` state
 both mint their value at the same place, so one column answers for both.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Int = int(i64.min to i64.max)
+
 typealias ByteBuffer = __ManagedMemory with Byte
 
 type Holder
@@ -3743,6 +3875,8 @@ end 'main'
 ```
 
 <!-- test: error.a-buffer-alias-at-a-struct-field-refuses-an-array-member -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 
 The refusal half. `count` is an `Array` member and not a buffer one, so the field is refused it — and refused
@@ -3750,6 +3884,7 @@ it with the BUFFER's roster, which is what says the message answers for the type
 exact program COMPILED before this fix**, which is the wrong answer no diagnostic reported.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteBuffer = __ManagedMemory with Byte
 
 type Holder
@@ -3770,6 +3905,7 @@ error E2015: <fragment>:15:15: Unsupported: `__ManagedMemory` member 'count' —
 ```
 
 <!-- test: error.an-array-alias-at-a-struct-field-keeps-the-array-surface -->
+<!-- positions: moved -->
 
 ⭐⭐ **THE OVER-ACCEPTANCE CONTROL, and it is the load-bearing one.** `__ManagedMemory with Byte` and
 `Array with Byte` intern to the IDENTICAL instance, so this field's `MaxonType` is the very one the case
@@ -3781,7 +3917,7 @@ type Holder
 	export var buf as ByteArray
 
 	static function create(buf ByteArray) returns Self
-		return Self{buf: buf}
+		return Self{buf: buf.clone()}
 	end 'create'
 end 'Holder'
 
@@ -3803,13 +3939,13 @@ type Holder
 	export var buf as ByteArray
 
 	static function create(buf ByteArray) returns Self
-		return Self{buf: buf}
+		return Self{buf: buf.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create("hello".toByteArray())
-	return h.buf.count() as ExitCode
+	return try h.buf.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3817,6 +3953,7 @@ end 'main'
 ```
 
 <!-- test: a-buffer-alias-serves-the-roster-at-a-declared-return -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The RETURN clause is the second swept position, and it is read through the same one fold
@@ -3824,6 +3961,7 @@ The RETURN clause is the second swept position, and it is read through the same 
 `"hello".toByteArray()` — so the return spelling is doing all the work.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteBuffer = __ManagedMemory with Byte
 
 function makeBuf() returns ByteBuffer
@@ -3856,13 +3994,16 @@ error E2015: <fragment>:7:19: Unsupported: `Array` member 'length' — the compi
 ```
 
 <!-- test: a-buffer-alias-serves-the-roster-at-a-union-payload -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The union PAYLOAD is the third swept position, and it reaches the same derivation through
 `payloadSurfaceOf`. Three positions, one fold — which is what says this is ONE defect and not three.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Int = int(i64.min to i64.max)
+
 typealias ByteBuffer = __ManagedMemory with Byte
 
 union Held
@@ -3887,6 +4028,7 @@ end 'main'
 ```
 
 <!-- test: an-inner-buffer-alias-serves-the-roster-at-a-struct-field -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **AN ALIAS DECLARED INSIDE THE TYPE, which is the spelling `stdlib/Character.maxon` and
@@ -3900,7 +4042,6 @@ typealias Int = int(i64.min to i64.max)
 
 type Holder
 	export typealias Mem = __ManagedMemory with Byte
-
 	export var buf as Mem
 
 	static function create(buf Mem) returns Self
@@ -3922,6 +4063,7 @@ end 'main'
 ```
 
 <!-- test: a-cast-to-a-qualified-inner-alias-converts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The inner alias reached from OUTSIDE its type, by its qualified name, as the target of an `as`: the
@@ -3931,7 +4073,6 @@ typealias Int = int(i64.min to i64.max)
 
 type Holder
 	export typealias Mem = __ManagedMemory with Byte
-
 	export var buf as Mem
 
 	static function create(buf Mem) returns Self
@@ -3953,6 +4094,7 @@ end 'main'
 ```
 
 <!-- test: a-sibling-files-buffer-alias-serves-the-roster-alias-file-first -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE FILE-ORDER PAIR, which is what proves the cure is a COMPLEMENTARY half and not a replacement.**
@@ -3963,7 +4105,9 @@ half wrong.
 ```maxon
 // --- file: alias.maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Int = int(i64.min to i64.max)
+
 typealias ByteBuffer = __ManagedMemory with Byte
 
 function seed(x ByteBuffer) returns Int
@@ -3989,6 +4133,7 @@ end 'main'
 ```
 
 <!-- test: a-sibling-files-buffer-alias-serves-the-roster-alias-file-last -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **The other half — the identical program, its two files declared the other way round.** Here the alias is
@@ -4013,7 +4158,9 @@ end 'main'
 
 // --- file: alias.maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Int = int(i64.min to i64.max)
+
 typealias ByteBuffer = __ManagedMemory with Byte
 
 function seed(x ByteBuffer) returns Int
@@ -4046,6 +4193,7 @@ SPELLING is resolved to the reader's own declaration before either set is asked
 empty map and allocates nothing.
 
 <!-- test: a-contested-alias-takes-each-files-own-buffer-spelling -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 Both halves in one program, so neither can be satisfied by handing everything one surface: `bufferWidth`'s
@@ -4054,6 +4202,7 @@ did not), under one alias name. Both `B`s are unmarked, so each file sees one.
 ```maxon
 // --- file: buffer/buffer.maxon
 export typealias Int = int(i64.min to i64.max)
+
 typealias B = __ManagedMemory with Byte
 
 function bufferWidth(m B) returns Int
@@ -4066,6 +4215,7 @@ end 'textWidth'
 
 // --- file: main.maxon
 typealias Int2 = int(i64.min to i64.max)
+
 typealias B = Array with Int2
 
 function arrayWidth(xs B) returns Int2
@@ -4083,6 +4233,7 @@ end 'main'
 ```
 
 <!-- test: a-contested-alias-takes-each-files-own-buffer-spelling-at-a-struct-field -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE FIELD DOOR'S HALF, WHICH TAKES A DIFFERENT ROUTE TO THE SAME ANSWER AND SO NEEDS ITS OWN CASE.** A
@@ -4095,6 +4246,7 @@ roster.
 ```maxon
 // --- file: buffer/buffer.maxon
 export typealias Int = int(i64.min to i64.max)
+
 typealias B = __ManagedMemory with Byte
 
 type Holder
@@ -4112,7 +4264,9 @@ end 'seed'
 
 // --- file: main.maxon
 typealias Int2 = int(i64.min to i64.max)
+
 typealias B = Array with Int2
+
 typealias Nums = Array with Int2
 
 type Bag
@@ -4135,6 +4289,7 @@ end 'main'
 ```
 
 <!-- test: a-family-buffer-alias-keeps-its-buffer-surface -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 
 An alias whose name a nominal type in another directory also holds is a declaration of its own, and it keeps
@@ -4152,6 +4307,7 @@ end 'B'
 
 // --- file: buf.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias B = __ManagedMemory with Byte
 
 function width(k B) returns Int
@@ -4193,6 +4349,7 @@ in the two spellings, because a rule about a roster is only pinned by BOTH direc
 must reach `length`, and the `ByteArray` spelling must still be refused it and still answer `count`.
 
 <!-- test: a-generic-arguments-buffer-spelling-reaches-a-substituted-return -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The base case, and it needs two things at once: the FACTORY has to stamp the spelling the call site wrote
@@ -4223,6 +4380,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-arguments-array-spelling-keeps-the-array-surface -->
+<!-- positions: moved -->
 
 ⭐⭐ **THE OVER-ACCEPTANCE CONTROL, and the whole reason the fact may not live on the instance.** This is
 the identical program at the identical `GenericInstanceId`; only the ARGUMENT's spelling differs, and it
@@ -4231,12 +4389,12 @@ alone decides the roster.
 type Cell uses U
 	export var slot as U
 
-	static function make(slot U) returns Self
-		return Self{slot: slot}
+	static function make(slot U) returns Self where U implements Copyable
+		return Self{slot: slot.clone()}
 	end 'make'
 
-	function get() returns U
-		return slot
+	function get() returns U where U implements Copyable
+		return slot.clone()
 	end 'get'
 end 'Cell'
 
@@ -4259,12 +4417,12 @@ served to this one.
 type Cell uses U
 	export var slot as U
 
-	static function make(slot U) returns Self
-		return Self{slot: slot}
+	static function make(slot U) returns Self where U implements Copyable
+		return Self{slot: slot.clone()}
 	end 'make'
 
-	function get() returns U
-		return slot
+	function get() returns U where U implements Copyable
+		return slot.clone()
 	end 'get'
 end 'Cell'
 
@@ -4272,7 +4430,7 @@ typealias BytesCell = Cell with ByteArray
 
 function main() returns ExitCode
 	let c = BytesCell.make("hello".toByteArray())
-	return c.get().count() as ExitCode
+	return try c.get().count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4280,6 +4438,7 @@ end 'main'
 ```
 
 <!-- test: a-declared-parameter-carries-the-argument-spelling-into-a-substituted-return -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The receiver's mark reaching the call from a DECLARED position rather than from the factory — a parameter
@@ -4313,6 +4472,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-field-read-carries-the-argument-spelling -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The FIELD door, which is the same crossing one op earlier: `var slot as U` names the buffer nowhere, so a
@@ -4342,6 +4502,7 @@ end 'main'
 ```
 
 <!-- test: an-inner-alias-return-carries-the-argument-spelling-one-hop-further -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐⭐ **TWO HOPS, WHICH IS THE SHAPE A `for m in bufs` OVER A CORPUS `Array` IS.** `inner()` returns the
@@ -4375,6 +4536,7 @@ type Holder uses T
 end 'Holder'
 
 typealias BufCell = Cell with __ManagedMemory
+
 typealias BufHolder = Holder with __ManagedMemory
 
 function main() returns ExitCode
@@ -4387,6 +4549,7 @@ end 'main'
 ```
 
 <!-- test: error.an-inner-alias-return-over-a-byte-array-keeps-the-array-surface -->
+<!-- positions: moved -->
 
 The two-hop over-acceptance control. Both hops are the same one `GenericInstanceId` pair as the one-hop
 case, so a rule that leaked at either of them would serve the buffer's roster here.
@@ -4394,12 +4557,12 @@ case, so a rule that leaked at either of them would serve the buffer's roster he
 type Cell uses U
 	export var slot as U
 
-	static function make(slot U) returns Self
-		return Self{slot: slot}
+	static function make(slot U) returns Self where U implements Copyable
+		return Self{slot: slot.clone()}
 	end 'make'
 
-	function get() returns U
-		return slot
+	function get() returns U where U implements Copyable
+		return slot.clone()
 	end 'get'
 end 'Cell'
 
@@ -4407,16 +4570,17 @@ type Holder uses T
 	export typealias TCell = Cell with T
 	export var cell as TCell
 
-	static function make(cell TCell) returns Self
-		return Self{cell: cell}
+	static function make(cell TCell) returns Self where T implements Copyable
+		return Self{cell: cell.clone()}
 	end 'make'
 
-	function inner() returns TCell
-		return cell
+	function inner() returns TCell where T implements Copyable
+		return cell.clone()
 	end 'inner'
 end 'Holder'
 
 typealias BufCell = Cell with ByteArray
+
 typealias BufHolder = Holder with ByteArray
 
 function main() returns ExitCode
@@ -4435,12 +4599,12 @@ And its positive half, so the two-hop refusal is a roster boundary rather than a
 type Cell uses U
 	export var slot as U
 
-	static function make(slot U) returns Self
-		return Self{slot: slot}
+	static function make(slot U) returns Self where U implements Copyable
+		return Self{slot: slot.clone()}
 	end 'make'
 
-	function get() returns U
-		return slot
+	function get() returns U where U implements Copyable
+		return slot.clone()
 	end 'get'
 end 'Cell'
 
@@ -4448,21 +4612,22 @@ type Holder uses T
 	export typealias TCell = Cell with T
 	export var cell as TCell
 
-	static function make(cell TCell) returns Self
-		return Self{cell: cell}
+	static function make(cell TCell) returns Self where T implements Copyable
+		return Self{cell: cell.clone()}
 	end 'make'
 
-	function inner() returns TCell
-		return cell
+	function inner() returns TCell where T implements Copyable
+		return cell.clone()
 	end 'inner'
 end 'Holder'
 
 typealias BufCell = Cell with ByteArray
+
 typealias BufHolder = Holder with ByteArray
 
 function main() returns ExitCode
 	let h = BufHolder.make(BufCell.make("hello".toByteArray()))
-	return h.inner().get().count() as ExitCode
+	return try h.inner().get().count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4472,6 +4637,7 @@ end 'main'
 ## The two buffer members the corpus keeps to itself
 
 <!-- test: error.buffer-toCString-is-library-tier -->
+<!-- positions: moved -->
 ### `toCString()` is LIBRARY-TIER
 
 A user file never reaches this member: the `.managed` read that would hand it a buffer is refused first, with
@@ -4489,8 +4655,8 @@ gives `cstring` a producer and a consumer; while nothing does, no user program c
 ```maxon
 function main() returns ExitCode
 	let bytes = "abcd".toByteArray()
-	let sub = try bytes.slice(0, endIndex: 2) otherwise panic("slice: 0..2 of a length-4 array")
-	let p = sub.managed.toCString()
+	let sub = try bytes.slice(0, endIndex: 2).toArray() otherwise panic("slice: 0..2 of a length-4 array")
+	let p = sub.managed
 	return 0
 end 'main'
 ```
@@ -4523,6 +4689,7 @@ error E3185: <fragment>:3:15: '__ManagedMemory' named outside the library tiers:
 ```
 
 <!-- test: error.buffer-makeCharFromBytes-needs-a-byte-record-receiver -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ### Library code calling `makeCharFromBytes` on a bare buffer is refused, not a compiler panic
 
@@ -4628,11 +4795,13 @@ ELEMENT the door on the other side is asked about, never what it asks** — so n
 covering that.
 
 <!-- test: the-fused-append-path-agrees-with-the-value-path -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 **THE SUBJECT.** The bare, fused spelling must answer what the value spelling answers. Two elements
 appended to themselves is four.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Ints = Array with Int
 
 extension Array
@@ -4654,6 +4823,7 @@ end 'main'
 ```
 
 <!-- test: the-bare-fused-append-answers-the-same -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE CASE THIS SECTION EXISTS FOR — the receiver written BARE, which is the spelling that takes the fused
 record path.** Handed the byte instance, this program does not produce a wrong answer, it **kills the
@@ -4661,6 +4831,7 @@ compiler**; the control above compiles and runs to 4 either way, which is what s
 expressible and only this route can fail to carry it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Ints = Array with Int
 
 extension Array
@@ -4682,6 +4853,7 @@ end 'main'
 ```
 
 <!-- test: the-other-fused-readers-already-agreed-and-must-go-on-agreeing -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE NEUTRALITY CONTROL, AND IT IS WHAT BOUNDS THE BLAST RADIUS.** `length` and `byteAt` answer
 identically through both routes even under the byte instance
@@ -4696,6 +4868,7 @@ x64-linux and wasm32-wasi with a correct compiler. **A case that must carry more
 carries it on stdout.**
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Ints = Array with Int
 
 extension Array

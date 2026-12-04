@@ -1,0 +1,26 @@
+// The VEX pass of a function at level avx2 (README, "CPU levels"): every xmm instruction of its machine IR becomes its twin,
+// the same instruction in the VEX encoding, between selection and allocation. A twin takes the registers of its legacy form in
+// the same order and reuses none of them, so the pass changes the form of an instruction and nothing else, and the allocator,
+// which sees three-operand forms from then on, makes no copy of the operand that a two-address form overwrote. A function at the
+// baseline never enters the pass: its caller tests the level once.
+
+// vexify gives each instruction of fn that has a twin (hasVexTwin) its twin. The function's copies, spills and reloads, which
+// allocation adds, are written by the encoder at the function's level (encodeVectorCopy), and the exchange of two vectors that
+// allocation may make is the twin of the exclusive or (exchangeForm).
+function vexify(mutates fn MirFunction)
+	match fn.arch 'arch'
+		x64 then vexifyX64(fn)
+		arm64 then return
+	end 'arch'
+end 'vexify'
+
+// vexifyX64 is the pass over the instructions of an x64 function: the SSE forms are the ones with twins.
+function vexifyX64(mutates fn MirFunction)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		var x = fn.instrAt(k).clone()
+		if x.kind == MKind.target and hasVexTwin(x.form) 'twin'
+			x.form = vexTwin(x.form)
+			fn.instrs.set(k, value: x.clone())
+		end 'twin'
+	end 'instrs'
+end 'vexifyX64'

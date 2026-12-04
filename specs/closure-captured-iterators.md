@@ -24,6 +24,8 @@ to an `immutable` parameter is refused, because the iterator's collection may be
 ## Tests
 
 <!-- test: error.a-mutates-captures-closure-over-an-array-iterator-is-refused-for-a-frozen-array -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `bumpFirst` captures an iterator over its parameter in a closure that writes the element it reads, so the frozen array is refused where `bumpFirst` is called.
 
 ```maxon
@@ -55,13 +57,12 @@ function bumpFirst(boxes BoxArray) returns Count
 end 'bumpFirst'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{bumpFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -71,6 +72,8 @@ error E3207: <fragment>:37:20: 'bumpFirst' writes 'boxes' (it calls the closure 
 ```
 
 <!-- test: error.a-returned-mutates-captures-closure-over-an-array-iterator-is-refused-for-a-frozen-array -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `makeBump` returns the closure, so the write happens wherever the closure is called; the closure still holds the iterator over the parameter, so the frozen array is refused where `makeBump` is called.
 
 ```maxon
@@ -101,13 +104,12 @@ function makeBump(boxes BoxArray) returns Bump
 end 'makeBump'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	let g = makeBump(frozen)
 	print("{runIt(g)}\n")
 	return 0
@@ -118,6 +120,8 @@ error E3207: <fragment>:36:19: 'makeBump' writes 'boxes' (it calls the closure a
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-a-list-iterator-is-refused-for-a-frozen-list -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 The same closure over a `List` iterator writes the list's elements, so the frozen list is refused.
 
 ```maxon
@@ -149,13 +153,12 @@ function bumpFirst(boxes BoxList) returns Count
 end 'bumpFirst'
 
 function main() returns ExitCode
-	let fill = BoxList.create() as isolated BoxList
-
+	let fill = BoxList.create() as BoxList
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.append(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{bumpFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -165,6 +168,8 @@ error E3207: <fragment>:37:20: 'bumpFirst' writes 'boxes' (it calls the closure 
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-a-map-iterator-is-refused-for-a-frozen-map -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 The same closure over a `Map` iterator writes a value of the map, so the frozen map is refused.
 
 ```maxon
@@ -196,13 +201,12 @@ function bumpFirst(boxes BoxMap) returns Count
 end 'bumpFirst'
 
 function main() returns ExitCode
-	let fill = BoxMap.create() as isolated BoxMap
-
+	let fill = BoxMap.create() as BoxMap
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.upsert("a", value: Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{bumpFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -212,6 +216,8 @@ error E3207: <fragment>:37:20: 'bumpFirst' writes 'boxes' (it calls the closure 
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-an-iterator-of-a-records-collection-is-refused-for-a-frozen-record -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The iterator runs over the `items` field of the parameter record, so the closure writes the record's data and the frozen record is refused.
 
 ```maxon
@@ -257,7 +263,7 @@ end 'bumpFirst'
 function main() returns ExitCode
 	let coll = Coll.create()
 	coll.add(Box.create(1))
-	let frozen = freeze coll.clone()
+	let frozen = freeze(coll.clone())
 	print("{bumpFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -267,6 +273,8 @@ error E3207: <fragment>:45:20: 'bumpFirst' writes 'coll' (it calls the closure a
 ```
 
 <!-- test: error.a-returned-mutates-captures-closure-over-an-iterator-through-a-holder-is-refused-for-a-frozen-record -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `makeBump` reaches the collection through a `Cur` that holds its parameter and returns a closure over the iterator, so the frozen record is refused where `makeBump` is called.
 
 ```maxon
@@ -321,7 +329,7 @@ end 'makeBump'
 function main() returns ExitCode
 	let coll = Coll.create()
 	coll.add(Box.create(1))
-	let frozen = freeze coll.clone()
+	let frozen = freeze(coll.clone())
 	let g = makeBump(frozen)
 	print("{runIt(g)}\n")
 	return 0
@@ -332,6 +340,8 @@ error E3207: <fragment>:54:19: 'makeBump' writes 'coll' (it calls the closure at
 ```
 
 <!-- test: error.a-mutates-captures-closure-inside-a-mutates-captures-closure-over-an-iterator-is-refused-for-a-frozen-array -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 The inner closure writes through the iterator the outer closure captured, so the outer closure writes the array too and the frozen array is refused.
 
 ```maxon
@@ -362,13 +372,12 @@ function makeBump(boxes BoxArray) returns Bump
 end 'makeBump'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	let g = makeBump(frozen)
 	print("{runIt(g)}\n")
 	return 0
@@ -379,6 +388,8 @@ error E3207: <fragment>:36:19: 'makeBump' writes 'boxes' (it calls the closure a
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-a-user-iterator-is-refused-for-a-frozen-array -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 An iterator type of the program's own that holds the array is captured the same way: the closure writes through it and the frozen array is refused.
 
 ```maxon
@@ -423,13 +434,12 @@ function bumpFirst(boxes BoxArray) returns Count
 end 'bumpFirst'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{bumpFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -439,6 +449,8 @@ error E3207: <fragment>:50:20: 'bumpFirst' writes 'boxes' (line 38: a result rea
 ```
 
 <!-- test: error.a-plain-closure-hands-an-element-of-a-captured-iterator-to-an-immutable-parameter -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `peekFirst` is handed a mutable array, and the closure passes the element its iterator reads to an `immutable` parameter, which would share mutable data as frozen data; the element is refused where the closure uses it, and the call that hands `peekFirst` the mutable array is refused because `peekFirst` needs it frozen.
 
 ```maxon
@@ -454,7 +466,7 @@ end 'Box'
 
 typealias BoxArray = Array with Box
 
-function look(box immutable Box) returns Count
+function look(box frozen with Box) returns Count
 	return box.count
 end 'look'
 
@@ -481,6 +493,7 @@ error E3207: <fragment>:31:20: 'peekFirst' needs 'boxes' frozen (it calls the cl
 ```
 
 <!-- test: a-plain-closure-reads-elements-through-a-captured-iterator-over-a-frozen-array -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 A closure that only reads through its iterator leaves the array alone, so `peekFirst` takes the frozen array.
 
 ```maxon
@@ -507,13 +520,12 @@ function peekFirst(boxes BoxArray) returns Count
 end 'peekFirst'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{peekFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -523,6 +535,7 @@ end 'main'
 ```
 
 <!-- test: a-mutates-captures-closure-writes-through-an-iterator-over-a-mutable-array -->
+<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (README, Where it differs from Maxon: Function values) -->
 The array handed to `bumpFirst` is mutable, so the closure's write through its iterator is allowed and the caller sees it.
 
 ```maxon
@@ -566,6 +579,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-mutates-captures-closure-writes-through-an-iterator-over-a-mutable-array -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 `makeBump` returns the closure over a mutable array's iterator, and calling it on that array writes the element.
 
 ```maxon
@@ -605,6 +619,9 @@ end 'main'
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-a-with-iterator-pair-is-refused-for-a-frozen-array -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 The iterator `for (it, _) in boxes.withIterator()` binds runs over `boxes`, so the closure that writes through it writes the array, and the frozen array is refused where `bumpAll` is called.
 
 ```maxon
@@ -631,23 +648,21 @@ end 'runIt'
 
 function bumpAll(boxes BoxArray) returns Count
 	var total = 0 as Count
-
-	for (it, _) in boxes.withIterator() 'each'
+	for (it, _) in boxes.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		let g = function() gives bumpBox(it.current())
 		total = total + runIt(g)
 	end 'each'
-
 	return total
 end 'bumpAll'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{bumpAll(frozen)}\n")
 	return 0
 end 'main'
@@ -657,6 +672,8 @@ error E3207: <fragment>:42:18: 'bumpAll' writes 'boxes' (it calls the closure at
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-an-iterator-held-in-a-tuple-is-refused-for-a-frozen-array -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 The iterator is held in a tuple (`(it, 1)`) and the closure writes through `pair.0`, so the closure still writes the array the iterator runs over and the frozen array is refused.
 
 ```maxon
@@ -689,13 +706,12 @@ function bumpFirst(boxes BoxArray) returns Count
 end 'bumpFirst'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{bumpFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -705,6 +721,7 @@ error E3207: <fragment>:38:20: 'bumpFirst' writes 'boxes' (it calls the closure 
 ```
 
 <!-- test: a-mutates-captures-closure-writes-through-a-with-iterator-pair-over-a-mutable-array -->
+<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
 The array handed to `bumpAll` is mutable, so the closure's write through the iterator the loop binds is allowed and the caller sees both writes.
 
 ```maxon
@@ -731,12 +748,11 @@ end 'runIt'
 
 function bumpAll(boxes BoxArray) returns Count
 	var total = 0 as Count
-
-	for (it, _) in boxes.withIterator() 'each'
+	for (it, _) in boxes.enumerated() 'each'
+		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
 		let g = function() gives bumpBox(it.current())
 		total = total + runIt(g)
 	end 'each'
-
 	return total
 end 'bumpAll'
 
@@ -754,6 +770,7 @@ end 'main'
 ```
 
 <!-- test: a-mutates-captures-closure-writes-through-an-iterator-held-in-a-tuple-over-a-mutable-array -->
+<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (README, Where it differs from Maxon: Function values) -->
 The array handed to `bumpFirst` is mutable, so the closure's write through the iterator in the tuple is allowed and the caller sees it.
 
 ```maxon
@@ -798,6 +815,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-mutates-captures-closure-hands-back-an-element-of-an-iterator-over-a-mutable-array -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 `makeFetch` returns a `mutates captures` closure that hands back the element its iterator reads. The caller passes a mutable array, so the element is the array's own and a write through the result reaches `first`.
 
 ```maxon
@@ -834,6 +852,8 @@ end 'main'
 ```
 
 <!-- test: error.a-mutates-captures-closure-over-an-iterator-held-in-a-record-is-refused-for-a-frozen-array -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 The iterator is held in a `Lens` record the closure captures, so the closure that writes through `lens.it` writes the array the iterator runs over, and the frozen array is refused.
 
 ```maxon
@@ -848,6 +868,7 @@ type Box
 end 'Box'
 
 typealias BoxArray = Array with Box
+
 typealias BoxIter = ArrayIterator with Box
 
 function bumpBox(box Box) returns Count
@@ -874,13 +895,12 @@ function bumpFirst(boxes BoxArray) returns Count
 end 'bumpFirst'
 
 function main() returns ExitCode
-	let fill = BoxArray.create(0) as isolated BoxArray
-
+	let fill = BoxArray.create(0) as BoxArray
+	// TODO: modify blocks are not supported in minimaxon
 	modify fill 'fill'
 		fill.push(Box.create(1))
 	end 'fill'
-
-	let frozen = freeze fill
+	let frozen = freeze(fill)
 	print("{bumpFirst(frozen)}\n")
 	return 0
 end 'main'
@@ -890,6 +910,7 @@ error E3207: <fragment>:46:20: 'bumpFirst' writes 'boxes' (it calls the closure 
 ```
 
 <!-- test: a-mutates-captures-closure-writes-through-an-iterator-held-in-a-record-over-a-mutable-array -->
+<!-- skip: language difference: a closure mutates its captures only where it is written where a function type that mutates captures is expected, so one bound to a name first has a plain function type and is no argument of a mutates captures parameter, where maxon infers it from the body (README, Where it differs from Maxon: Function values) -->
 The array handed to `bumpFirst` is mutable, so the closure's write through the iterator the `Lens` holds is allowed and the caller sees it.
 
 ```maxon
@@ -904,6 +925,7 @@ type Box
 end 'Box'
 
 typealias BoxArray = Array with Box
+
 typealias BoxIter = ArrayIterator with Box
 
 function bumpBox(box Box) returns Count

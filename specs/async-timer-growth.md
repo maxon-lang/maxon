@@ -36,7 +36,9 @@ strands that thread and the program hangs, and one that duplicated an entry doub
 wrong. Only a store that carried all 5000 across every doubling produces `12497500`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function sleeper(n Integer) returns Integer
@@ -45,15 +47,15 @@ function sleeper(n Integer) returns Integer
 end 'sleeper'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	var i = 0 as Integer
 	while i < 5000 'spawn'
 		arr.push(async sleeper(i))
 		i = i + 1
 	end 'spawn'
 	var sum = 0 as Integer
-	for p in arr 'each'
-		sum = sum + await p
+	for p in arr.drain() 'each'
+		sum = try sum + await p otherwise panic("out of range")
 	end 'each'
 	print("sum={sum}")
 	return 0

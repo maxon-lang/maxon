@@ -1,0 +1,178 @@
+// codeSize is the size in bytes of the code of an executable that the compiler wrote, which the rows of the self compile times
+// record. Of a Windows executable it is the virtual size of its .text section, so it is the code and not the padding that the file
+// aligns it to; of a macOS one the size of its __text section. A Linux executable of the compiler has no section headers: its code
+// is its first executable segment after the file's headers, read from the program headers, with the few bytes that align the
+// code's start. Another linker's executable puts other entries before it, a PT_PHDR for one.
+
+let elfMagic = "\u007fELF"
+
+let peMagic = "MZ"
+
+// The places in the header of an ELF file of 64 bits, little endian, that the program headers are read from.
+let elfProgramHeadersAt = 32
+
+let elfProgramHeaderSizeAt = 54
+
+let elfProgramHeaderCountAt = 56
+
+let elfHeaderBytes = 64
+
+let elfLoadSegment = 1
+
+let elfExecutableFlag = 1
+
+// The places in a program header: its type, its flags, its offset in the file and its size there.
+let segmentTypeAt = 0
+
+let segmentFlagsAt = 4
+
+let segmentOffsetAt = 8
+
+let segmentFileSizeAt = 32
+
+// The places of a Windows executable: the offset of its PE header, and in the COFF header after the signature the count of the
+// sections and the size of the optional header; a section's header and in it the virtual size.
+let peHeaderOffsetAt = 60
+
+let peSignatureBytes = 4
+
+let coffSectionCountAt = 2
+
+let coffOptionalSizeAt = 16
+
+let coffHeaderBytes = 20
+
+let sectionHeaderBytes = 40
+
+let sectionNameBytes = 8
+
+let sectionVirtualSizeAt = 8
+
+// The places of a Mach-O file of 64 bits: its magic, the count of its load commands, where they start, and in a segment's
+// command its sections; a section's header and in it the size.
+let machoMagic64 = 4277009103
+
+let machoCommandCountAt = 16
+
+let machoHeaderBytes = 32
+
+let machoSegment64 = 25
+
+let machoCommandSizeAt = 4
+
+let segmentSectionCountAt = 64
+
+let segmentSectionsAt = 72
+
+let machoSectionBytes = 80
+
+let machoSectionNameBytes = 16
+
+let machoSectionSizeAt = 40
+
+// Image is the bytes of an executable, read with the failure of a read past its end.
+type Image
+	var data as ByteArray
+
+	function word16(at Count) returns Count throws sys.Failure
+		return (try data.readWord16(at) otherwise throw sys.fail("an executable shorter than its headers say")) as Count
+	end 'word16'
+
+	function word32(at Count) returns Count throws sys.Failure
+		return (try data.readWord32(at) otherwise throw sys.fail("an executable shorter than its headers say")) as Count
+	end 'word32'
+
+	function word64(at Count) returns Count throws sys.Failure
+		let word = try data.readWord64(at) otherwise throw sys.fail("an executable shorter than its headers say")
+		return word as Count
+	end 'word64'
+
+	// name is the text of a name field of count bytes, up to its first NUL.
+	function name(at Count, count Count) returns String throws sys.Failure
+		var out = ByteArray.create(0)
+		for i in at upto try at + count otherwise throw sys.fail("an executable shorter than its headers say") 'bytes'
+			let b = try data.get(i) otherwise throw sys.fail("an executable shorter than its headers say")
+			if b == 0 then break 'bytes'
+			out.push(b)
+		end 'bytes'
+		return String.from(out)
+	end 'name'
+
+	function startsWith(magic String) returns bool
+		let bytes = magic.toByteArray()
+		if data.count() < bytes.count() then return false
+		for (i, b) in bytes.enumerated() 'bytes'
+			if (try data.get(i) otherwise return false) != b then return false
+		end 'bytes'
+		return true
+	end 'startsWith'
+
+	static function of(consumes data ByteArray) returns Image
+		return Image{data: data}
+	end 'of'
+end 'Image'
+
+export function codeSize(path String) returns Count throws sys.Failure
+	let image = Image.of(try sys.readBytes(path))
+	if image.startsWith(elfMagic) then return try elfCodeSize(image)
+	if image.startsWith(peMagic) then return try peCodeSize(image)
+	return try machoCodeSize(image)
+end 'codeSize'
+
+// place is the byte at offset in the index'th of the entries of size bytes that start at base.
+function place(base Count, index Count, size Count, offset Count) returns Count throws sys.Failure
+	let entry = try index * size otherwise throw sys.fail("an executable whose headers name a place past its end")
+	let start = try base + entry otherwise throw sys.fail("an executable whose headers name a place past its end")
+	return try start + offset otherwise throw sys.fail("an executable whose headers name a place past its end")
+end 'place'
+
+function elfCodeSize(image Image) returns Count throws sys.Failure
+	if image.data.count() < elfHeaderBytes then throw sys.fail("an ELF file shorter than its header")
+	let headers = try image.word64(elfProgramHeadersAt)
+	let entryBytes = try image.word16(elfProgramHeaderSizeAt)
+	let entries = try image.word16(elfProgramHeaderCountAt)
+	let headersEnd = try place(headers, index: entries, size: entryBytes, offset: 0)
+	for i in 0 upto entries 'segments'
+		if (try image.word32(try place(headers, index: i, size: entryBytes, offset: segmentTypeAt))) != elfLoadSegment then continue 'segments'
+		// The executable flag is the flags' lowest bit.
+		if (try image.word32(try place(headers, index: i, size: entryBytes, offset: segmentFlagsAt))) mod 2 != elfExecutableFlag then continue 'segments'
+		let size = try image.word64(try place(headers, index: i, size: entryBytes, offset: segmentFileSizeAt))
+		// The code's segment starts at the file's first byte, so the headers are in it.
+		if (try image.word64(try place(headers, index: i, size: entryBytes, offset: segmentOffsetAt))) != 0 then return size
+		if size < headersEnd then throw sys.fail("an ELF file whose executable segment ({size} bytes) ends inside its headers ({headersEnd})")
+		return size - headersEnd
+	end 'segments'
+	throw sys.fail("an ELF file with no executable segment")
+end 'elfCodeSize'
+
+function peCodeSize(image Image) returns Count throws sys.Failure
+	let coff = try place(try image.word32(peHeaderOffsetAt), index: 0, size: 0, offset: peSignatureBytes)
+	let sections = try image.word16(try place(coff, index: 0, size: 0, offset: coffSectionCountAt))
+	let optional = try image.word16(try place(coff, index: 0, size: 0, offset: coffOptionalSizeAt))
+	let first = try place(coff, index: 1, size: optional, offset: coffHeaderBytes)
+	for i in 0 upto sections 'sections'
+		let at = try place(first, index: i, size: sectionHeaderBytes, offset: 0)
+		if (try image.name(at, count: sectionNameBytes)) == ".text" then return try image.word32(try place(at, index: 0, size: 0, offset: sectionVirtualSizeAt))
+	end 'sections'
+	throw sys.fail("a Windows executable with no .text section")
+end 'peCodeSize'
+
+function machoCodeSize(image Image) returns Count throws sys.Failure
+	if image.data.count() < machoHeaderBytes or (try image.word32(0)) != machoMagic64 then throw sys.fail("an executable that is neither ELF, PE nor Mach-O")
+	let commands = try image.word32(machoCommandCountAt)
+	var at = machoHeaderBytes as Count
+	for _ in 0 upto commands 'commands'
+		let kind = try image.word32(at)
+		let size = try image.word32(try place(at, index: 0, size: 0, offset: machoCommandSizeAt))
+		if kind == machoSegment64 'segment'
+			let sections = try image.word32(try place(at, index: 0, size: 0, offset: segmentSectionCountAt))
+			for s in 0 upto sections 'sections'
+				let section = try place(at, index: s, size: machoSectionBytes, offset: segmentSectionsAt)
+				if (try image.name(section, count: machoSectionNameBytes)) == "__text" then return try image.word64(try place(section, index: 0, size: 0, offset: machoSectionSizeAt))
+			end 'sections'
+		end 'segment'
+		if size == 0 then break 'commands'
+		at = try place(at, index: 0, size: 0, offset: size)
+	end 'commands'
+	throw sys.fail("a Mach-O executable with no __text section")
+end 'machoCodeSize'

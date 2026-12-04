@@ -51,6 +51,7 @@ end 'main'
 <!-- test: short-type.u16-array-max -->
 ```maxon
 typealias U16 = int(0 to 65535)
+
 typealias Result = int(0 to u32.max)
 
 function sumWide(a U16, b U16) returns Result
@@ -125,7 +126,7 @@ end 'main'
 ```maxon
 typealias U16 = int(0 to 65535)
 
-function store(counter mutable U16)
+function store(mutates counter U16)
 	counter = 99 as U16
 end 'store'
 
@@ -146,7 +147,7 @@ end 'main'
 typealias U16 = int(0 to 65535)
 
 function main() returns ExitCode
-	let arr = [0 as U16, 0 as U16, 0 as U16].clone()
+	var arr = [0 as U16, 0 as U16, 0 as U16].clone()
 	try arr.set(1, value: 42) otherwise panic("test invariant: set OOB")
 	let v = try arr.get(1) otherwise 0
 	return v

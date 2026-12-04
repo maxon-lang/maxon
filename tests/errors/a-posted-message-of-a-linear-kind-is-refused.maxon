@@ -1,0 +1,38 @@
+// A posted message that is cancelled, or fires after its service has ended, is dropped unhandled, so the kind it names takes
+// nothing that cannot be dropped: the value is sent to the service as a message of its own, whose send gives it back when the
+// service has stopped.
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+	function close(destructs self)
+	end 'close'
+end 'Token'
+
+service Sink
+	var ended as Amount
+
+	static function create() returns Self
+		return Self{ended: 0}
+	end 'create'
+
+	@policy Keep
+	export function take(mutates self, consumes token Token)
+		token.close()
+		self.ended = try self.ended + 1 otherwise 0
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let timer = Timer.notifyAfter(60000, message: sink.post(Sink.Message.take(Token.make(1))))
+	timer.cancel()
+	sink.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3968 at 32:71

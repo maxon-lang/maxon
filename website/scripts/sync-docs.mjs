@@ -1,6 +1,6 @@
-// Generate the site's reference pages, the MCP server's `instructions` in
-// `maxon-bin/Compiler/Mcp/McpInstructionsGenerated.maxon`, and the compiler's breaking-change data in
-// `maxon-bin/Compiler/BreakingChangesGenerated.maxon`, from the repository's own documentation.
+// Generate the site's reference pages from the repository's own documentation, and the error-code page from the
+// compiler's diagnostic tables (`maxon-bin/diag/codes.tsv` and `messages.tsv`). It writes no compiler source: the MCP
+// instructions and the breaking-change data return as generators of `gen/` with the MCP server and the breaking-change report.
 //
 //     node website/scripts/sync-docs.mjs           # rewrite the outputs
 //     node website/scripts/sync-docs.mjs --check   # report drift, change nothing (exit 1 if any)
@@ -116,10 +116,13 @@ const SOURCES = [
 ];
 
 const ERROR_CODES_PAGE = 'cli/error-codes.md';
-const ERROR_CODE_REGISTRY = 'maxon-bin/Compiler/ErrorCodeRegistry.maxon';
+const ERROR_CODE_REGISTRY = 'maxon-bin/diag/codes.tsv';
 const ERROR_CODE_REGISTRY_LINK = '../' + ERROR_CODE_REGISTRY;
-// The stage names are the ones `lookup_error_code` answers with, so the page cannot disagree with it.
-const STAGE_BANDS_SOURCE = 'maxon-bin/Compiler/Mcp/McpErrorCodes.maxon';
+// The documents written for the old compiler link its registry; such a link resolves as one to codes.tsv until the docs are rewritten.
+const OLD_ERROR_CODE_REGISTRY_LINK = '../maxon-bin/Compiler/ErrorCodeRegistry.maxon';
+const ERROR_MESSAGES_SOURCE = 'maxon-bin/diag/messages.tsv';
+// The stage bands are the ones the header of codes.tsv names ("the stage digit is 1 lexer, 2 parser, ...").
+const STAGE_BANDS_SOURCE = ERROR_CODE_REGISTRY;
 
 // `tests/mcp/reference-documents-the-agent-instructions.maxtest` extracts these parts by its own rule
 // and fails when the compiled text differs, so a change to the parts or to `trimPart` is made there too.
@@ -482,7 +485,7 @@ function resolveLink(target, model, pageRel, site) {
 
   const [file, anchor] = splitAnchor(target);
 
-  if (file === ERROR_CODE_REGISTRY_LINK) return resolveErrorCodeLink(target, anchor, where, site);
+  if (file === ERROR_CODE_REGISTRY_LINK || file === OLD_ERROR_CODE_REGISTRY_LINK) return resolveErrorCodeLink(target, anchor, where, site);
 
   if (file !== '' && !/^[A-Za-z0-9_-]+\.md$/.test(file)) {
     fail(`${where}: the relative link "${target}" has no route on the site`);
@@ -539,81 +542,64 @@ function rewriteLinks(body, model, pageRel, site) {
 }
 
 function readStageBands() {
-  const text = readRepoText(STAGE_BANDS_SOURCE);
-  const start = text.indexOf('function stageForCode(');
-  const end = text.indexOf("end 'stageForCode'", start);
   const bands = new Map();
-
-  if (start === -1 || end === -1) {
-    fail(`${STAGE_BANDS_SOURCE}: no stageForCode function to read the stage bands from`);
+  const header = readRepoText(STAGE_BANDS_SOURCE).split('\n').find((line) => line.startsWith('#') && line.includes('the stage digit is '));
+  if (!header) {
+    fail(`${STAGE_BANDS_SOURCE}: no header line naming the stage digits ("the stage digit is 1 lexer, ...")`);
     return bands;
   }
-
-  for (const line of text.slice(start, end).split('\n')) {
-    const arm = /^\s*(\d) gives "([^"]+)"\s*$/.exec(line);
-    if (!arm) continue;
-    const named = /^(.*?) \((.+)\)$/.exec(arm[2]);
-    bands.set(arm[1], named ? { name: named[1], scope: named[2] } : { name: arm[2], scope: null });
+  for (const band of header.slice(header.indexOf('the stage digit is ') + 'the stage digit is '.length).split(',')) {
+    const named = /^\s*(\d) (.+?)\s*$/.exec(band);
+    if (!named) {
+      fail(`${STAGE_BANDS_SOURCE}: "${band.trim()}" is not a stage band ("<digit> <stage>")`);
+      continue;
+    }
+    bands.set(named[1], { name: named[2][0].toUpperCase() + named[2].slice(1), scope: null });
   }
-
-  if (bands.size === 0) fail(`${STAGE_BANDS_SOURCE}: stageForCode has no \`<digit> gives "<stage>"\` arms to read`);
+  if (bands.size === 0) fail(`${STAGE_BANDS_SOURCE}: the header names no stage band`);
   return bands;
 }
 
-// The registry's `//` run directly above a case is that case's documentation, as `lookup_error_code`
-// reads it.
+const tsvRows = (rel) =>
+  readRepoText(rel)
+    .split('\n')
+    .map((line, index) => ({ fields: line.split('\t'), line: index + 1, text: line }))
+    .filter((row) => row.text !== '' && !row.text.startsWith('#'));
+
+// A code's documentation is its meaning in codes.tsv, then the messages messages.tsv gives it, as the compiler words them.
 function readRegistry() {
-  const lines = readRepoText(ERROR_CODE_REGISTRY).split('\n');
-  const open = lines.findIndex((line) => /^export enum ErrorCode\s*$/.test(line));
-  const close = lines.findIndex((line) => /^end 'ErrorCode'\s*$/.test(line));
+  const messages = new Map();
+  for (const row of tsvRows(ERROR_MESSAGES_SOURCE)) {
+    if (row.fields.length < 3) {
+      fail(`${ERROR_MESSAGES_SOURCE}:${row.line}: not a row of function, constant and template`);
+      continue;
+    }
+    if (!messages.has(row.fields[1])) messages.set(row.fields[1], []);
+    messages.get(row.fields[1]).push(row.fields[2]);
+  }
+
   const cases = [];
-
-  if (open === -1 || close < open) {
-    fail(`${ERROR_CODE_REGISTRY}: no "export enum ErrorCode" … "end 'ErrorCode'" block`);
-    return cases;
-  }
-
-  let comment = [];
-  let commentStart = -1;
-
-  for (let index = open + 1; index < close; index += 1) {
-    const line = lines[index].trim();
-    const where = `${ERROR_CODE_REGISTRY}:${index + 1}`;
-
-    if (line === '') {
-      if (comment.length > 0) fail(`${where}: the comment starting on line ${commentStart + 1} documents no case — a blank line separates it from the next one`);
-      comment = [];
+  for (const row of tsvRows(ERROR_CODE_REGISTRY)) {
+    const [constant, code, maxonCase, , meaning] = row.fields;
+    if (row.fields.length < 5 || !/^E\d{4}$/.test(code ?? '')) {
+      fail(`${ERROR_CODE_REGISTRY}:${row.line}: not a row of constant, code, maxon, halts and meaning`);
       continue;
     }
-
-    if (line.startsWith('//')) {
-      if (comment.length === 0) commentStart = index;
-      comment.push(lines[index].replace(/^\s*\/\/ ?/, ''));
-      continue;
+    const name = maxonCase !== '-' ? maxonCase : constant.replace(/^Err/, '').replace(/^./, (c) => c.toLowerCase());
+    const doc = [meaning];
+    const worded = messages.get(constant) ?? [];
+    if (worded.length > 0) {
+      doc.push('', 'The compiler reports it as:', '');
+      for (const text of worded) doc.push('- `' + text.replace(/`/g, "'") + '`');
     }
-
-    const member = /^([a-z][A-Za-z0-9]*) = "(E\d{4})"$/.exec(line);
-    if (!member) {
-      fail(`${where}: not a blank line, a // comment or a \`name = "EXXXX"\` case: ${line}`);
-      comment = [];
-      continue;
-    }
-
-    if (comment.length === 0) fail(`${where}: ${member[2]} (${member[1]}) has no doc comment`);
-    cases.push({ name: member[1], code: member[2], doc: comment, line: index + 1 });
-    comment = [];
+    cases.push({ name, code, doc, line: row.line });
   }
 
-  if (comment.length > 0) fail(`${ERROR_CODE_REGISTRY}:${commentStart + 1}: the comment documents no case`);
-
-  for (const field of ['code', 'name']) {
-    const seen = new Map();
-    for (const entry of cases) {
-      if (seen.has(entry[field])) fail(`${ERROR_CODE_REGISTRY}: ${entry[field]} is declared on lines ${seen.get(entry[field])} and ${entry.line}`);
-      else seen.set(entry[field], entry.line);
-    }
+  const seen = new Map();
+  for (const entry of cases) {
+    if (seen.has(entry.code)) fail(`${ERROR_CODE_REGISTRY}: ${entry.code} is declared on lines ${seen.get(entry.code)} and ${entry.line}`);
+    else seen.set(entry.code, entry.line);
   }
-
   return cases;
 }
 
@@ -684,8 +670,7 @@ function errorCodesBody() {
   const sections = [
     'Every diagnostic the compiler reports carries a code, as in `error E3014: path:line:column: message`. ' +
       'The leading digit names the compilation stage that raised it. This page lists every code the compiler ' +
-      'defines, grouped by stage, with the explanation its error-code registry records. The MCP server\'s ' +
-      '`lookup_error_code` tool looks up one code, or its case name, the same way.',
+      'defines, grouped by stage, with what it refuses and the messages it reports it with (maxon-bin/diag/codes.tsv and messages.tsv).',
   ];
 
   for (const [digit, band] of [...bands].sort(([a], [b]) => a.localeCompare(b))) {
@@ -950,21 +935,6 @@ async function main() {
         next: page.frontMatter + '\n' + output.body.trimEnd() + '\n',
       });
     }
-  }
-
-  const agentRules = site.modelsByFile.get(basename(AGENT_RULES_SOURCE));
-  const instructions = agentRules ? agentInstructionsFile(agentRules) : null;
-  if (instructions !== null) {
-    const path = join(repoRoot, AGENT_INSTRUCTIONS_OUTPUT);
-    const current = existsSync(path) ? readText(path) : null;
-    writes.push({ label: AGENT_INSTRUCTIONS_OUTPUT, from: AGENT_RULES_SOURCE, path, current, next: instructions });
-  }
-
-  const breakingChanges = breakingChangesFile();
-  if (breakingChanges !== null) {
-    const path = join(repoRoot, BREAKING_CHANGES_OUTPUT);
-    const current = existsSync(path) ? readText(path) : null;
-    writes.push({ label: BREAKING_CHANGES_OUTPUT, from: RELEASE_NOTES_SOURCE, path, current, next: breakingChanges });
   }
 
   if (problems.length > 0) {

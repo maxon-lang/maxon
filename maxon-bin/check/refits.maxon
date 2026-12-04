@@ -1,0 +1,401 @@
+// A let bound to a literal of bare numbers is a constant (README, "Array and map literals"): it acts like the literal it
+// holds, and so is a let bound to a conditional of such literals, whose use builds again the arm its condition took. A use
+// that needs an array, a map or a tuple of other integer types builds the literal again as that type, each column of
+// numbers checked against the type there, and a use that nothing constrains reads the let, of the range its numbers span.
+// Two such lets that meet where nothing else names the type, the two sides of a comparison, a method of one given the
+// other, or the elements of an array literal, fit their joined range. A let is a place that is never written, so every use sees the literal it holds.
+
+// constantLiteral is the literal that the name node reads where it names a let, of the function or of the module, bound to
+// a literal array, map or tuple of bare numbers, a constant, and 0 for any other node.
+function constantLiteral(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.NodeID
+	let e = ast.through(ms.tree(), e: node)
+	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr or not c.typing.names.has(e as Count) then return 0 as ast.NodeID
+	if not bareColumns(p, ms: ms, t: ast.nodeType(c.typing, node: e)) then return 0 as ast.NodeID
+	let kind = nameInfoOf(c.typing, node: e).kind
+	if kind == ast.NameKind.nameLocal 'local'
+		return letLiteral(c, p: p, ms: ms, local: nameInfoOf(c.typing, node: e).local)
+	end 'local'
+	if kind != ast.NameKind.nameConst or nameInfoOf(c.typing, node: e).decl.module != c.modID 'other'
+		return 0 as ast.NodeID
+	end 'other'
+	return bareLiteral(p, ms: ms, value: ast.constValueNode(p, ref: nameInfoOf(c.typing, node: e).decl), t: ast.nodeType(c.typing, node: e))
+end 'constantLiteral'
+
+// constantLetNamed is the let of the function's own scopes that the name node, which is not typed yet, would read, where it
+// is bound to a literal of bare numbers, and noLocal otherwise.
+function constantLetNamed(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.LocalID
+	let e = ast.through(ms.tree(), e: node)
+	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return ast.noLocal
+	let local = lookupScopes(c.scopes, name: ast.nameExprName(ms.tree(), id: e))
+	if local == ast.noLocal or letLiteral(c, p: p, ms: ms, local: local) == 0 then return ast.noLocal
+	return local
+end 'constantLetNamed'
+
+// letLiteral is the literal of bare numbers that the local is a let of, and 0 where it is no such let. A closure's capture
+// of such a let carries the constant: a use in the closure is a use of the let.
+function letLiteral(c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
+	let entry = try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")
+	if entry.isCapture 'captured'
+		let outer = capturedFrom(c, inner: local)
+		if outer == ast.noLocal then return 0 as ast.NodeID
+		// A merge is built again from the condition its let took, which the closure does not hold.
+		let held = letLiteral(c, p: p, ms: ms, local: outer)
+		return 0 as ast.NodeID if held != 0 and ms.tree().kindOf(held) == ast.NodeKind.condExpr else held
+	end 'captured'
+	if entry.isVar or entry.isParam or entry.definedAt == 0 or ms.tree().kindOf(entry.definedAt) != ast.NodeKind.letStmt 'notLet'
+		return 0 as ast.NodeID
+	end 'notLet'
+	let init = ast.letStmtInit(ms.tree(), id: entry.definedAt)
+	if init == 0 or not bareColumns(p, ms: ms, t: entry.ty) then return 0 as ast.NodeID
+	let literal = ast.through(ms.tree(), e: init)
+	return literal if mergesLiterals(ms, e: literal) else bareLiteral(p, ms: ms, value: init, t: entry.ty)
+end 'letLiteral'
+
+// mergesLiterals is whether e is a conditional whose every arm is a literal array, map or tuple, or such a conditional in
+// turn: a let of it whose numbers are bare is a constant too, a use building again the arm that the condition took where the
+// let ran (ir.refitLiteral).
+function mergesLiterals(ms ast.ModuleState, e ast.NodeID) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.condExpr then return false
+	return mergeArm(ms, e: ast.through(ms.tree(), e: ast.condExprThen(ms.tree(), id: e))) and mergeArm(ms, e: ast.through(ms.tree(), e: ast.condExprElse(ms.tree(), id: e)))
+end 'mergesLiterals'
+
+// mergeArm is whether the arm e of a conditional is a literal array, map or tuple, or a conditional that mergesLiterals.
+function mergeArm(ms ast.ModuleState, e ast.NodeID) returns bool
+	let k = ms.tree().kindOf(e)
+	return k == ast.NodeKind.collectionLitExpr or k == ast.NodeKind.tupleExpr or mergesLiterals(ms, e: e)
+end 'mergeArm'
+
+// carryConstant makes the capture ref of the variable outer by a closure carry the constant where outer is a let bound
+// to a literal of bare numbers: the closure gets the literal built again, a value of its own, and the let stays where it
+// is, as a use of a literal would leave it.
+function carryConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.NodeID, outer ast.LocalID)
+	let literal = letLiteral(c, p: p, ms: ms, local: outer)
+	if literal != 0 'constant'
+		var name = ast.NameInfo.localName(outer)
+		name.refit = literal
+		c.typing.names.insert(ref as Count, value: name)
+	end 'constant'
+end 'carryConstant'
+
+// capturedFrom is the variable of an enclosing function that the closure's capture inner holds, or noLocal.
+function capturedFrom(c Checker, inner ast.LocalID) returns ast.LocalID
+	for frame in c.closureFrames 'frames'
+		for capture in frame.captures 'captures'
+			if capture.innerLocal == inner then return capture.outerLocal
+		end 'captures'
+	end 'frames'
+	return ast.noLocal
+end 'capturedFrom'
+
+// bareLiteral is the literal array, map or tuple that value is, where its type t holds bare numbers, and 0 otherwise.
+function bareLiteral(p ast.Project, ms ast.ModuleState, value ast.NodeID, t ast.TypeID) returns ast.NodeID
+	if value == 0 then return 0 as ast.NodeID
+	let literal = ast.through(ms.tree(), e: value)
+	let k = ms.tree().kindOf(literal)
+	if (k != ast.NodeKind.collectionLitExpr and k != ast.NodeKind.tupleExpr) or not bareColumns(p, ms: ms, t: t) 'notBare'
+		return 0 as ast.NodeID
+	end 'notBare'
+	return literal
+end 'bareLiteral'
+
+// bareColumns is whether t is an array, a library map or a tuple whose every column holds bare numbers, the range they
+// span, or such a collection or tuple in turn.
+export function bareColumns(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.builtinArray and not isLibraryMap(p, ms: ms, t: t) and not ast.isTupleType(ms.types, reads: p.types, t: t) 'other'
+		return false
+	end 'other'
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
+	for i in 0 upto args.count() 'columns'
+		let column = ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)
+		if not typeIsAnonInt(ms.types, reads: p.types, t: column) and not bareColumns(p, ms: ms, t: column) 'notBare'
+			return false
+		end 'notBare'
+	end 'columns'
+	return args.count() > 0
+end 'bareColumns'
+
+// sameCollection is whether a and b are instances of one collection, an array or the library's map, or tuples of one
+// arity.
+function sameCollection(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
+	let ak = ast.typeKind(ms.types, reads: p.types, t: a)
+	if ak != ast.typeKind(ms.types, reads: p.types, t: b) then return false
+	if ak == ast.TypeKind.builtinArray then return true
+	if ast.isTupleType(ms.types, reads: p.types, t: a) and ast.isTupleType(ms.types, reads: p.types, t: b) 'tuples'
+		return ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() == ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count()
+	end 'tuples'
+	return isLibraryMap(p, ms: ms, t: a) and isLibraryMap(p, ms: ms, t: b)
+end 'sameCollection'
+
+// refitConstant fits the use node of a constant let, of type src, to the type target that the use needs: an array, a map
+// or a tuple whose every column is an integer type that admits the numbers of the let's column. It gives true where the use is
+// the literal built again as target, false where a number does not fit, which it refuses at at in maxon's words, naming
+// the bound of the column that the type does not hold, and none where node is no such use.
+function refitConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns Option with bool
+	if not sameCollection(p, ms: ms, a: src, b: target) then return Option.none
+	let literal = constantLiteral(c, p: p, ms: ms, node: node)
+	if literal == 0 then return Option.none
+	if not fitsShape(c, p: p, ms: ms, node: literal, want: target, nested: false) then return Option.none
+	if refusedNumber(c, p: p, ms: ms, node: literal, want: target, at: at, errs: errs) then return Option.some(false)
+	if isLibraryMap(p, ms: ms, t: target) and not recordMapInit(c, p: p, ms: ms, node: node, at: at, t: target) 'noInit'
+		return Option.none
+	end 'noInit'
+	let e = ast.through(ms.tree(), e: node)
+	recordType(c, e: node, t: target)
+	recordType(c, e: e, t: target)
+	var name = nameInfoOf(c.typing, node: e).clone()
+	name.refit = literal
+	c.typing.names.insert(e as Count, value: name)
+	return Option.some(true)
+end 'refitConstant'
+
+// fitsShape is whether the literal at node can be built again as want: a number as an integer type, and a tuple, an
+// array or a map literal as one of its kind whose elements each can, a literal nested in another recursively. A nested
+// literal is built as it is written, its numbers each a word, so it cannot be an array that packs its elements in bytes,
+// nor a map, which is built by a call of its own.
+function fitsShape(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, want ast.TypeID, nested bool) returns bool
+	if isConstInt(p, ms: ms, t: ast.nodeType(c.typing, node: node)) 'number'
+		return ast.typeKind(ms.types, reads: p.types, t: want) == ast.TypeKind.intRange
+	end 'number'
+	let e = ast.through(ms.tree(), e: node)
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.condExpr 'merge'
+		// Each arm is built as the whole literal is; a literal nested in another holds no merge.
+		if nested then return false
+		return fitsShape(c, p: p, ms: ms, node: ast.condExprThen(ms.tree(), id: e), want: want, nested: false) and fitsShape(c, p: p, ms: ms, node: ast.condExprElse(ms.tree(), id: e), want: want, nested: false)
+	end 'merge'
+	if k == ast.NodeKind.tupleExpr 'tuple'
+		let ref = ast.tupleExprElemsRef(ms.tree(), id: e)
+		if not ast.isTupleType(ms.types, reads: p.types, t: want) or ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() != ms.tree().listLen(ref) 'shape'
+			return false
+		end 'shape'
+		for i in 0 upto ms.tree().listLen(ref) 'each'
+			if not fitsShape(c, p: p, ms: ms, node: ms.tree().listAt(ref, index: i) as ast.NodeID, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: i), nested: true) 'element'
+				return false
+			end 'element'
+		end 'each'
+		return true
+	end 'tuple'
+	if k != ast.NodeKind.collectionLitExpr then return false
+	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: e)
+	let values = ast.collectionLitExprValuesRef(ms.tree(), id: e)
+	if ms.tree().listLen(values) > 0 'map'
+		if nested or not isLibraryMap(p, ms: ms, t: want) then return false
+		return columnFits(c, p: p, ms: ms, ref: elems, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0)) and columnFits(c, p: p, ms: ms, ref: values, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 1))
+	end 'map'
+	if ast.typeKind(ms.types, reads: p.types, t: want) != ast.TypeKind.builtinArray then return false
+	let element = ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0)
+	if nested and ast.packsByte(ms.types, reads: p.types, b: p.builtins, elem: element) then return false
+	return columnFits(c, p: p, ms: ms, ref: elems, want: element)
+end 'fitsShape'
+
+// columnFits is fitsShape for each element of a column of a literal, the list ref, as an element nested in it.
+function columnFits(c Checker, p ast.Project, ms ast.ModuleState, ref diag.U32, want ast.TypeID) returns bool
+	for i in 0 upto ms.tree().listLen(ref) 'each'
+		if not fitsShape(c, p: p, ms: ms, node: ms.tree().listAt(ref, index: i) as ast.NodeID, want: want, nested: true) 'element'
+			return false
+		end 'element'
+	end 'each'
+	return true
+end 'columnFits'
+
+// refusedNumber refuses at at the first number of the literal at node, in the order written, that the integer type want
+// has for it does not hold, in maxon's words, and gives whether it did. The literal fits want's shape (fitsShape).
+function refusedNumber(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, want ast.TypeID, at diag.U32, mutates errs diag.ErrorList) returns bool
+	let t = ast.nodeType(c.typing, node: node)
+	if isConstInt(p, ms: ms, t: t) 'number'
+		if intRangeHolds(ms.types, reads: p.types, dst: want, v: rangeLo(ms.types, reads: p.types, t: t)) 'fits'
+			return false
+		end 'fits'
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: valueOutOfRange(p, ms: ms, value: rangeLo(ms.types, reads: p.types, t: t).toString(), target: want), errs: errs)
+		return true
+	end 'number'
+	let e = ast.through(ms.tree(), e: node)
+	if ms.tree().kindOf(e) == ast.NodeKind.condExpr 'merge'
+		if refusedNumber(c, p: p, ms: ms, node: ast.condExprThen(ms.tree(), id: e), want: want, at: at, errs: errs) then return true
+		return refusedNumber(c, p: p, ms: ms, node: ast.condExprElse(ms.tree(), id: e), want: want, at: at, errs: errs)
+	end 'merge'
+	if ms.tree().kindOf(e) == ast.NodeKind.tupleExpr 'tuple'
+		let ref = ast.tupleExprElemsRef(ms.tree(), id: e)
+		for i in 0 upto ms.tree().listLen(ref) 'each'
+			if refusedNumber(c, p: p, ms: ms, node: ms.tree().listAt(ref, index: i) as ast.NodeID, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: i), at: at, errs: errs) 'refused'
+				return true
+			end 'refused'
+		end 'each'
+		return false
+	end 'tuple'
+	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: e)
+	let values = ast.collectionLitExprValuesRef(ms.tree(), id: e)
+	if refusedInColumn(c, p: p, ms: ms, ref: elems, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0), at: at, errs: errs) 'keys'
+		return true
+	end 'keys'
+	return ms.tree().listLen(values) > 0 and refusedInColumn(c, p: p, ms: ms, ref: values, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 1), at: at, errs: errs)
+end 'refusedNumber'
+
+// refusedInColumn is refusedNumber for each element of a column of a literal, the list ref.
+function refusedInColumn(c Checker, p ast.Project, ms ast.ModuleState, ref diag.U32, want ast.TypeID, at diag.U32, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto ms.tree().listLen(ref) 'each'
+		if refusedNumber(c, p: p, ms: ms, node: ms.tree().listAt(ref, index: i) as ast.NodeID, want: want, at: at, errs: errs) 'refused'
+			return true
+		end 'refused'
+	end 'each'
+	return false
+end 'refusedInColumn'
+
+// recordMapInit records at the use node the call of the static init of the library's map t that builds the constant's map
+// literal again as t, as checkMapLit records it at a literal.
+function recordMapInit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, t ast.TypeID) returns bool
+	let init = methodNamed(p, ms: ms, t: t, name: mapInitName)
+	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic then return false
+	let e = ast.through(ms.tree(), e: node)
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
+	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: init, receiverTy: ast.noType)
+	info.typeArgs = args.clone()
+	info.paramSpecs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone(), params: generics, args: args)
+	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result
+	c.typing.calls.insert(e as Count, value: info)
+	queueMethodBounds(c, p: p, ms: ms, off: at, method: init, args: args)
+	recordUse(c, call: e)
+	return true
+end 'recordMapInit'
+
+// joinedConstants is the collection or the tuple that two constant lets, of types ta and tb, fit together where they meet
+// and nothing else names the type, of the range that each column of numbers spans in either, or noType where they are not of one
+// collection, or of one type already.
+function joinedConstants(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, ta ast.TypeID, tb ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if ta == tb or not sameCollection(p, ms: ms, a: ta, b: tb) then return ast.noType
+	let columns = ast.typeEntry(ms.types, reads: p.types, t: ta).typeArgs.count()
+	if ast.typeEntry(ms.types, reads: p.types, t: tb).typeArgs.count() != columns then return ast.noType
+	var args = ast.TypeIDList.create(0)
+	for i in 0 upto columns 'columns'
+		let x = ast.typeArgAt(ms.types, reads: p.types, t: ta, index: i)
+		let y = ast.typeArgAt(ms.types, reads: p.types, t: tb, index: i)
+		if not typeIsAnonInt(ms.types, reads: p.types, t: x) or not typeIsAnonInt(ms.types, reads: p.types, t: y) 'nested'
+			// Only flat columns of numbers join; nested ones keep their types.
+			return ast.noType
+		end 'nested'
+		if not requireCommonWord(c, p: p, ms: ms, off: off, a: x, b: y, errs: errs) then return ast.noType
+		let lo = ast.minI128(rangeLo(ms.types, reads: p.types, t: x), b: rangeLo(ms.types, reads: p.types, t: y))
+		let hi = ast.maxI128(rangeHi(ms.types, reads: p.types, t: x), b: rangeHi(ms.types, reads: p.types, t: y))
+		args.push(ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: lo, maxVal: hi, inferred: true))
+	end 'columns'
+	if ast.isTupleType(ms.types, reads: p.types, t: ta) then return ast.tupleType(ms.types, reads: p.types, elems: args)
+	return instantiateGeneric(c, p: p, ms: ms, off: off, orig: ast.originOf(ms.types, reads: p.types, t: ta), args: args, errs: errs)
+end 'joinedConstants'
+
+// fitJoined fits both constants a, of type ta, and b, of type tb, to joined, the type joinedConstants gave them, and gives
+// whether both fit.
+function fitJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, a ast.NodeID, ta ast.TypeID, b ast.NodeID, tb ast.TypeID, joined ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let fitsA = coerce(c, p: p, ms: ms, node: a, at: off, src: ta, target: joined, wrong: Mismatch.expectedGot, errs: errs)
+	let fitsB = coerce(c, p: p, ms: ms, node: b, at: off, src: tb, target: joined, wrong: Mismatch.expectedGot, errs: errs)
+	return fitsA and fitsB
+end 'fitJoined'
+
+// joinedReceiver is the type that the receiver obj of the call of the method name, of type receiver, is fitted to where it
+// is a constant and the call's first argument is another, which the method only reads: their joined range
+// (joinedConstants). It is receiver itself otherwise.
+function joinedReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, obj ast.NodeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
+	if ms.tree().listLen(argsRef) == 0 or not bareColumns(p, ms: ms, t: receiver) or constantLiteral(c, p: p, ms: ms, node: obj) == 0 'noPair'
+		return receiver
+	end 'noPair'
+	let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: 0) as ast.NodeID)
+	let local = constantLetNamed(c, p: p, ms: ms, node: arg)
+	if local == ast.noLocal then return receiver
+	var method = ast.noFunc
+	match consumes methodLookup(c, p: p, ms: ms, t: receiver, name: name) 'lookup'
+		found(fid) then method = fid
+		absent then return receiver
+		ambiguous(_, _) then return receiver
+	end 'lookup'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv != ast.Convention.convLet 'writes'
+		return receiver
+	end 'writes'
+	// The argument is not typed yet: the let it names is.
+	let declared = (try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")).ty
+	let off = offsetOf(c, p: p, ms: ms, node: call)
+	let joined = joinedConstants(c, p: p, ms: ms, off: off, ta: receiver, tb: declared, errs: errs)
+	if joined == ast.noType then return receiver
+	if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: joined, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
+		return ast.noType
+	end 'unfit'
+	return joined
+end 'joinedReceiver'
+
+// writtenReceiver is the type that the constant receiver obj of the call of the method name, of type receiver, fits where
+// an argument is a function whose first parameter's written type is an integer alias: a written parameter type is a use
+// (`arr.map(function(x Integer) gives x)` fits `arr` as an `Array with Integer`, checked at compile time). It is receiver
+// itself where no argument writes one, or the method writes its receiver, and noType where a number does not fit. A closure
+// that leaves its parameter's type out over an array of bare numbers is a use of the full-range integer, as maxon's
+// unnamed range is no door: what it gives back is not held to the range the numbers span. A literal receiver is built so too.
+function writtenReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, obj ast.NodeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	if ast.typeKind(ms.types, reads: p.types, t: receiver) != ast.TypeKind.builtinArray or not bareColumns(p, ms: ms, t: receiver) 'notBare'
+		return receiver
+	end 'notBare'
+	let literal = bareLiteral(p, ms: ms, value: obj, t: receiver)
+	if literal == 0 and constantLiteral(c, p: p, ms: ms, node: obj) == 0 then return receiver
+	let flat = typeIsAnonInt(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: receiver, index: 0))
+	var method = ast.noFunc
+	match consumes methodLookup(c, p: p, ms: ms, t: receiver, name: name) 'lookup'
+		found(fid) then method = fid
+		absent then return receiver
+		ambiguous(_, _) then return receiver
+	end 'lookup'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv != ast.Convention.convLet 'writes'
+		return receiver
+	end 'writes'
+	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
+	for i in 0 upto ms.tree().listLen(argsRef) 'args'
+		let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID)
+		var written = writtenParamType(c, p: p, ms: ms, e: arg)
+		if written == ast.noType and flat and untypedClosure(ms, e: arg) 'untyped'
+			written = p.builtins.anon64Ty
+		end 'untyped' else if written == ast.noType or ast.typeKind(ms.types, reads: p.types, t: written) != ast.TypeKind.intRange or typeIsAnonInt(ms.types, reads: p.types, t: written) 'unwritten'
+			continue 'args'
+		end 'unwritten'
+		var elements = ast.TypeIDList.create(0)
+		elements.push(written)
+		let off = offsetOf(c, p: p, ms: ms, node: call)
+		let target = instantiateGeneric(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, args: elements, errs: errs)
+		if target == ast.noType then return ast.noType
+		if literal != 0 then return checkExpecting(c, p: p, ms: ms, e: obj, want: target, errs: errs)
+		if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: target, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
+			return ast.noType
+		end 'unfit'
+		return target
+	end 'args'
+	return receiver
+end 'writtenReceiver'
+
+// untypedClosure is whether the argument e is a closure whose first parameter's type is left out.
+function untypedClosure(ms ast.ModuleState, e ast.NodeID) returns bool
+	let node = ast.through(ms.tree(), e: e)
+	if ms.tree().kindOf(node) != ast.NodeKind.closureExpr then return false
+	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: node)
+	return ms.tree().listLen(paramsRef) > 0 and ast.closureParamType(ms.tree(), id: ms.tree().listAt(paramsRef, index: 0) as ast.NodeID) == 0
+end 'untypedClosure'
+
+// writtenParamType is the type written for the first parameter of the function that the argument e is, a closure or the
+// name of a function, or noType. It asks without reporting: the argument is typed, and its mistakes reported, where the
+// call takes it.
+function writtenParamType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	let node = ast.through(ms.tree(), e: e)
+	let k = ms.tree().kindOf(node)
+	var quiet = diag.ErrorList.create(0)
+	if k == ast.NodeKind.closureExpr 'closure'
+		let paramsRef = ast.closureExprParamsRef(ms.tree(), id: node)
+		if ms.tree().listLen(paramsRef) == 0 then return ast.noType
+		let tr = ast.closureParamType(ms.tree(), id: ms.tree().listAt(paramsRef, index: 0) as ast.NodeID)
+		if tr == 0 then return ast.noType
+		let owner = c.owner
+		return resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, errs: quiet)
+	end 'closure'
+	if k != ast.NodeKind.nameExpr or lookupLocal(c, name: ast.nameExprName(ms.tree(), id: node)) != ast.noLocal 'notFunctionName'
+		return ast.noType
+	end 'notFunctionName'
+	let t = checkExpr(c, p: p, ms: ms, e: node, errs: quiet)
+	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) or ast.funcParamCount(ms.types, reads: p.types, t: t) == 0 'notFunction'
+		return ast.noType
+	end 'notFunction'
+	return ast.funcParamType(ms.types, reads: p.types, t: t, index: 0)
+end 'writtenParamType'

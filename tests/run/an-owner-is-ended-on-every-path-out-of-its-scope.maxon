@@ -1,0 +1,66 @@
+// An owner of a service is ended on every way out of the scope that holds it: the block's end, an early return, a lap of a
+// loop, and a failure's handler. The program is accepted and each service ends.
+//> early: 1
+//> late: 0
+//> laps: 3
+//> refused: 2
+service Worker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+	export function nothing()
+	end 'nothing'
+end 'Worker'
+
+enum Refusal
+	refused
+end 'Refusal'
+
+function check(ok bool) throws Refusal
+	if not ok then throw Refusal.refused
+end 'check'
+
+function run(early bool) returns ExitCode
+	let w = spawn Worker.create()
+	try w.nothing() otherwise panic("a running service takes the send")
+	if early 'early'
+		w.handle.shutdown()
+		w.wait()
+		return 1
+	end 'early'
+	w.handle.shutdown()
+	w.wait()
+	return 0
+end 'run'
+
+function laps() returns ExitCode
+	var n = 0 as ExitCode
+	for i in 0 upto 3 'lap'
+		let w = spawn Worker.create()
+		try w.nothing() otherwise panic("a running service takes the send")
+		w.handle.shutdown()
+		w.wait()
+		n = try n + 1 otherwise panic("three laps")
+	end 'lap'
+	return n
+end 'laps'
+
+function guarded(ok bool) returns ExitCode
+	let w = spawn Worker.create()
+	try check(ok) otherwise 'refused'
+		w.handle.shutdown()
+		w.wait()
+		return 2
+	end 'refused'
+	w.handle.shutdown()
+	w.wait()
+	return 0
+end 'guarded'
+
+function main() returns ExitCode
+	print("early: {run(true)}\n")
+	print("late: {run(false)}\n")
+	print("laps: {laps()}\n")
+	print("refused: {guarded(false)}\n")
+	return 0
+end 'main'

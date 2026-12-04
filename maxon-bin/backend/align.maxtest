@@ -1,0 +1,120 @@
+// The placement of the head of a loop (placeLoop, align.maxon): a head whose first loopHeadBytes would run into a second 32-byte
+// window of code is padded to the next window, and one that keeps them in one is not. The rule is read on numbers, and on
+// x64's encoder, which pads a loop of x64's forms whatever the host is.
+
+// expectPlaced holds a loop of a length at an offset into a line to be padded by the bytes that were expected.
+function expectPlaced(label String, offset Count, bytes Count, padding Count)
+	let got = placeLoop(offset, bytes: bytes)
+	if got != padding then panic("{label}: a loop of {bytes} bytes at {offset} is padded by {got}, and {padding} was expected")
+end 'expectPlaced'
+
+test 'a head that keeps its first bytes in one window is not padded'
+	expectPlaced("on a line", offset: 0, bytes: 20, padding: 0)
+	expectPlaced("on a window", offset: 32, bytes: 30, padding: 0)
+	expectPlaced("24 bytes end on the window", offset: 8, bytes: 100, padding: 0)
+	expectPlaced("a short loop ends on the window", offset: 12, bytes: 20, padding: 0)
+end 'a head that keeps its first bytes in one window is not padded'
+
+test 'a head that would run into a second window is padded to the next'
+	expectPlaced("a short loop", offset: 13, bytes: 20, padding: 19)
+	expectPlaced("the head of a longer loop", offset: 9, bytes: 24, padding: 23)
+	expectPlaced("in the second window of the line", offset: 42, bytes: 150, padding: 22)
+	expectPlaced("a loop of three lines", offset: 10, bytes: 150, padding: 22)
+end 'a head that would run into a second window is padded to the next'
+
+// A padding that keeps a loop's first bytes in a window is not worth a line more for the whole loop: the next line is
+// where it goes then, and fitLine's own padding comes first.
+test 'a head is padded to the next line where the next window costs the loop a line'
+	expectPlaced("a scan of 174 bytes", offset: 10, bytes: 174, padding: 54)
+	expectPlaced("a loop of 100 bytes", offset: 9, bytes: 100, padding: 55)
+	expectPlaced("a line fewer", offset: 40, bytes: 100, padding: 24)
+end 'a head is padded to the next line where the next window costs the loop a line'
+
+// mirSpin is a function whose block 0 holds as many one-byte nops as fillers says before it enters a loop of blocks 1 and 2, so
+// that the head of the loop is as far into the function as the fillers put it. The loop is two compares and two branches, one
+// of which leaves it to a return, no longer than loopHeadBytes.
+function mirSpin(fillers Count) returns MirFunction
+	var fn = MirFunction.new("align.spin", canThrow: false, arch: ast.TargetArch.x64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = mirConst(fn, value: 3)
+	for _ in 0 upto fillers 'fillers'
+		mirOp(fn, form: X64Form.nop1, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	end 'fillers'
+	mirJump(fn, target: 1, args: none)
+	_ = fn.startBlock()
+	mirOp(fn, form: chooseCmpRegImm(0), a: n, b: noMReg, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.equal, target: 3, args: none)
+	mirJump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	mirOp(fn, form: chooseCmpRegImm(9), a: n, b: noMReg, c: noMReg, imm: 9)
+	mirBranch(fn, cond: MCond.less, target: 1, args: none)
+	mirJump(fn, target: 4, args: none)
+	_ = fn.startBlock()
+	let five = mirConst(fn, value: 5)
+	mirReturn(fn, value: five)
+	_ = fn.startBlock()
+	let six = mirConst(fn, value: 6)
+	mirReturn(fn, value: six)
+	fn.endBlock()
+	return fn
+end 'mirSpin'
+
+// LoopPlace is how far into its section the head of a loop is without padding, how long the loop is, and how many bytes the
+// encoder padded it by.
+type LoopPlace
+	var head as Count
+	var bytes as Count
+	var padding as Count
+
+	static function make(head Count, bytes Count, padding Count) returns LoopPlace
+		return LoopPlace{head: head, bytes: bytes, padding: padding}
+	end 'make'
+end 'LoopPlace'
+
+// placedLoop encodes fn, which has one loop, and gives where the loop was placed.
+function placedLoop(consumes fn MirFunction) returns LoopPlace
+	var x = fn
+	allocateColoured(x, spilled: false)
+	var u = CodeUnit.new()
+	var lay = BlockLayout.new()
+	encodeX64Function(u, fn: x, instance: false, start: functionAlignment, lay: lay)
+	let ends = lay.order.count()
+	var found = false
+	var head = 0 as Count
+	var bytes = 0 as Count
+	for pos in 0 upto ends 'blocks'
+		if lay.isLoopHead(pos) 'head'
+			found = true
+			head = try lay.starts.get(pos) otherwise panic("a block past the layout")
+			bytes = lay.loopBytes(pos)
+		end 'head'
+	end 'blocks'
+	if not found then panic("align.spin has no loop")
+	let unpadded = try lay.starts.get(ends) otherwise panic("a layout without an end")
+	let padding = try u.sectionOffset() - unpadded otherwise panic("a function shorter for its padding")
+	return LoopPlace.make(head, bytes: bytes, padding: padding)
+end 'placedLoop'
+
+// A loop of x64's forms is padded as the rule says wherever its head falls: not at all where its bytes sit in one window, and
+// to the start of a window where they would run into the next, by fewer than loopHeadBytes. Fillers walk the head through
+// two lines, and both kinds of head are met.
+test 'the encoder pads the head of a loop that straddles a window and not one that does not'
+	var padded = 0 as Count
+	var left = 0 as Count
+	for fillers in 0 upto 64 'fillers'
+		let seen = placedLoop(mirSpin(fillers))
+		let into = seen.head mod fetchWindowBytes
+		if seen.bytes > loopHeadBytes then panic("the spin loop is {seen.bytes} bytes, past the {loopHeadBytes} that its head is held to")
+		if into + seen.bytes > fetchWindowBytes 'straddles'
+			if seen.padding == 0 or seen.padding >= loopHeadBytes then panic("a loop of {seen.bytes} bytes at {seen.head} is padded by {seen.padding}")
+			if (seen.head + seen.padding) mod fetchWindowBytes != 0 then panic("a loop at {seen.head} padded by {seen.padding} does not start a window")
+			padded = padded + 1
+		end 'straddles' else 'within'
+			if seen.padding != 0 then panic("a loop of {seen.bytes} bytes at {seen.head}, in one window, is padded by {seen.padding}")
+			left = left + 1
+		end 'within'
+	end 'fillers'
+	if padded == 0 or left == 0 then panic("{padded} heads straddled a window and {left} did not: both were expected")
+end 'the encoder pads the head of a loop that straddles a window and not one that does not'

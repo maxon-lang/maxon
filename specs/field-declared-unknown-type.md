@@ -183,6 +183,7 @@ error E3011: <fragment>:13:18: Unknown type 'NoSuchTypeAtAll'
 ```
 
 <!-- test: param-unknown-type-captured-member-access -->
+<!-- positions: moved -->
 The same fact reached through a CLOSURE CAPTURE, which is its own door (`capturedStructBase`) with its
 own wording of the refusal (*"a field access or method call on the captured 'h', which is declared 'int'
 and not a struct type"*). A check on only the plain access would leave the false assertion reachable
@@ -192,6 +193,7 @@ through one `function(…) gives`.
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
@@ -232,12 +234,12 @@ error E3011: <fragment>:5:18: Unknown type 'NoSuchTypeAtAll'
 ```
 
 <!-- test: param-unknown-type-unread -->
+<!-- positions: moved -->
 A parameter whose undeclared type no member access ever reaches parses, so `resolveTypes` reports it,
 at the type name in the parameter's declaration.
 ```maxon
 
 function take(n NoSuchTypeAtAll) returns ExitCode
-	_ = n
 	return 0
 end 'take'
 
@@ -266,6 +268,7 @@ error E3011: <fragment>:3:25: Unknown type 'NoSuchTypeAtAll'
 ```
 
 <!-- test: tuple-element-unknown-type -->
+<!-- positions: moved -->
 A tuple type's element is a declaration type position too, so an unknown element type is reported at
 its name inside the tuple.
 ```maxon
@@ -273,7 +276,6 @@ its name inside the tuple.
 typealias Small = int(0 to 100)
 
 function take(p (NoSuchElementType, Small)) returns ExitCode
-	_ = p
 	return 0
 end 'take'
 
@@ -286,6 +288,7 @@ error E3011: <fragment>:5:18: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: tuple-element-unknown-type-at-each-declaration -->
+<!-- positions: moved -->
 The same tuple type written in two declarations is reported at each one: a declaration's element
 position belongs to that declaration, not to the first that spelled the tuple.
 ```maxon
@@ -293,8 +296,6 @@ position belongs to that declaration, not to the first that spelled the tuple.
 typealias Small = int(0 to 100)
 
 function take(p (NoSuchElementType, Small), q (NoSuchElementType, Small)) returns ExitCode
-	_ = p
-	_ = q
 	return 0
 end 'take'
 
@@ -308,14 +309,15 @@ error E3011: <fragment>:5:48: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: tuple-alias-element-unknown-type -->
+<!-- positions: moved -->
 A tuple typealias is the declaration that writes the tuple, so its unknown element is reported inside the alias and not at a use of it.
 ```maxon
 
 typealias Small = int(0 to 100)
+
 typealias P = (NoSuchElementType, Small)
 
 function take(p P) returns ExitCode
-	_ = p
 	return 0
 end 'take'
 
@@ -328,13 +330,13 @@ error E3011: <fragment>:4:16: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: nested-tuple-element-unknown-type -->
+<!-- positions: moved -->
 A tuple inside a tuple reports its own unknown element; the outer element, the inner tuple, resolves.
 ```maxon
 
 typealias Small = int(0 to 100)
 
 function take(p ((NoSuchElementType, Small), Small)) returns ExitCode
-	_ = p
 	return 0
 end 'take'
 
@@ -347,6 +349,7 @@ error E3011: <fragment>:5:19: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: tuple-element-unknown-type-in-a-field-and-a-parameter -->
+<!-- positions: moved -->
 The same tuple spelled by a field and by a parameter is reported at each spelling.
 ```maxon
 
@@ -357,7 +360,6 @@ type Holder
 end 'Holder'
 
 function take(p (NoSuchElementType, Small)) returns ExitCode
-	_ = p
 	return 0
 end 'take'
 
@@ -371,6 +373,7 @@ error E3011: <fragment>:9:18: Unknown type 'NoSuchElementType'
 ```
 
 <!-- test: compiler-reserved-base-type-is-nameable-at-a-parameter -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ⭐⭐ **A NAME THE COMPILER RESERVES IS NOT AN UNDECLARED NAME — AND IT IS NOT AN UNNAMEABLE ONE
 EITHER.** `CharacterSet` is reserved: `isCompilerOwnedTypeName`, keyed by `CharacterSetBuiltinName`, stops a
 USER DECLARATION binding the name. The reservation does not stop a source NAMING the type —

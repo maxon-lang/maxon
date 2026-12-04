@@ -1,0 +1,168 @@
+// The Windows half of a watch of interrupts (__Builtins.interruptWatch and its rows; the console's control handler, rt.interruptHandler)
+// and of processConsoleBreak, which sends Ctrl-Break to the process group that an open process leads and that shares this console.
+// The program never sends an event to a group the runner may share (0 names every process of the console): it starts a child of its
+// own whose window is hidden, which gives it a console of its own, and that child starts grandchildren that lead groups of their own
+// on that console. A grandchild that watches the interrupt (2: Ctrl-C and Ctrl-Break) takes the break from its watch and lives; one
+// that watches nothing dies by it, the system's default (STATUS_CONTROL_C_EXIT); a watch of the interrupt that is cancelled leaves
+// the next one to the default again. A watch's rows that need no event work as on any system: a next with a deadline gives 0, a take
+// gives nothing, and a watch of a signal Windows has no event for is the runtime's to refuse.
+// native-only
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> a next with a deadline and nothing pending gives 0, and a take nothing: true
+//> a grandchild that watches the interrupt takes the break and lives: true
+//> a grandchild that watches nothing dies by the break: true
+//> a grandchild whose watch was cancelled dies by the break: true
+
+typealias Blob = Array with Byte
+
+typealias Words = Array with String
+
+let terminator = 0 as Byte
+
+let parentEnvironment = 1
+
+let noRecord = 0 as Count
+
+let noDeadline = 0 as Count
+
+let interrupt = 2 as FullRangeInt
+
+let terminate = 15 as FullRangeInt
+
+let expired = 0 as FullRangeInt
+
+let shortDeadline = 20 as Count
+
+// The flags of a spawn: a hidden window, which gives a console of its own, and a process group of its own.
+let hideWindow = 1
+
+let newProcessGroup = 2
+
+// The exit code of a process that a console's control event ended (STATUS_CONTROL_C_EXIT), what the grandchild that lives exits
+// with, what a child exits with where a step failed, how long a child may take, and the most of a line a child reads.
+let controlCExit = 3221225786 as FullRangeInt
+
+let lived = 7 as FullRangeInt
+
+let failedStep = 3 as ExitCode
+
+let livedCode = 7 as ExitCode
+
+let aliveLimitMillis = 5000 as Count
+
+let readMost = 64 as Count
+
+let outputMost = 64 as FullRangeInt
+
+let streamOutput = 0 as FullRangeInt
+
+// bit is the bit of a signal in a set.
+function bit(signal FullRangeInt) returns Count
+	let number = try signal as Count otherwise panic("a signal's number below 0")
+	return try (1 as Count) shl number otherwise panic("a signal's number past a word")
+end 'bit'
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// spawnWith starts this program as a streaming child with the words after its own and the flags of a spawn, and gives its handle,
+// or -1.
+function spawnWith(words Words, flags Count) returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	for word in words 'words'
+		appendToken(argv, token: word)
+	end 'words'
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawnStreaming(argv.managed, (words.count() + 1) as ElementIndex, empty.cstr(), flags, env.managed, parentEnvironment)
+end 'spawnWith'
+
+function wordsOf(first String, second String) returns Words
+	var words = Words.create(0)
+	words.push(first.clone())
+	words.push(second.clone())
+	return words
+end 'wordsOf'
+
+// idle has a watch of the interrupt: a next with a deadline gives 0 and a take nothing, with no event sent.
+function idle() returns bool
+	let w = __Builtins.interruptWatch(bit(interrupt) or bit(terminate), noRecord)
+	let none = __Builtins.interruptNext(w, shortDeadline) == expired
+	let nothing = __Builtins.interruptTake(w) == 0
+	__Builtins.interruptCancel(w)
+	return w > 0 and none and nothing
+end 'idle'
+
+// grandchild is the process that the break is sent to: it watches the interrupt where it is to, tells its parent it is ready by a
+// line, and waits for the break, which it takes from its watch and lives, or which ends it.
+function grandchild(mode String) returns ExitCode
+	var w = 0 as FullRangeInt
+	if mode == "watching" or mode == "cancelled" then w = __Builtins.interruptWatch(bit(interrupt), noRecord)
+	if mode == "cancelled" 'cancel'
+		__Builtins.interruptCancel(w)
+		w = 0
+	end 'cancel'
+	print("ready\n")
+	if w <= 0 'unwatched'
+		// The break ends the process, the system's default, long before the input ends.
+		var reading = true
+		while reading 'reads'
+			if __Builtins.readStdin(readMost).length() == 0 then reading = false
+		end 'reads'
+		return failedStep
+	end 'unwatched'
+	let got = __Builtins.interruptNext(w, noDeadline)
+	__Builtins.interruptCancel(w)
+	return livedCode if got == interrupt else failedStep
+end 'grandchild'
+
+// middle is the child with a console of its own: it starts a grandchild of a mode that leads a group of its own, waits for its line,
+// opens it by its id, sends its group the break and exits with the grandchild's exit code, or failedStep where a step failed.
+function middle(mode String) returns ExitCode
+	let handle = spawnWith(wordsOf("grandchild", second: mode), flags: newProcessGroup)
+	if handle == -1 then return failedStep
+	if __Builtins.subprocessReadAvailable(handle, streamOutput, outputMost).length() == 0 then return failedStep
+	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return failedStep
+	let word = __Builtins.processOpen(id, 0, 0)
+	if word < 0 then return failedStep
+	let sent = __Builtins.processConsoleBreak(word)
+	__Builtins.processClose(word)
+	if sent != 0 then return failedStep
+	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	__Builtins.subprocessReleaseHandle(handle)
+	if code == lived then return livedCode
+	if code == controlCExit then return 0
+	return failedStep
+end 'middle'
+
+// broken runs a middle child of a mode with a hidden window, and gives its exit code.
+function broken(mode String) returns FullRangeInt
+	let handle = spawnWith(wordsOf("middle", second: mode), flags: hideWindow)
+	if handle == -1 then return -1
+	__Builtins.subprocessCloseStdin(handle)
+	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	__Builtins.subprocessReleaseHandle(handle)
+	return code
+end 'broken'
+
+function main() returns ExitCode
+	let words = CommandLine.args()
+	if words.count() > 2 'child'
+		let role = words.get(1)
+		let mode = words.get(2)
+		if role == "middle" then return middle(mode)
+		return grandchild(mode)
+	end 'child'
+	print("a next with a deadline and nothing pending gives 0, and a take nothing: {idle()}\n")
+	print("a grandchild that watches the interrupt takes the break and lives: {broken("watching") == lived}\n")
+	print("a grandchild that watches nothing dies by the break: {broken("plain") == 0}\n")
+	print("a grandchild whose watch was cancelled dies by the break: {broken("cancelled") == 0}\n")
+	return 0
+end 'main'

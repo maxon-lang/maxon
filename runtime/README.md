@@ -1,411 +1,324 @@
-# The runtime source tier
+# The runtime
 
-`runtime/` holds the language runtime written as Maxon source: the code a program needs that the compiler
-supplies rather than the author. Every compile reads it, beside `stdlib/`. The compiler locates `stdlib/` by
-walking up from its own executable and derives `runtime/` as that directory's sibling
-(`StdlibSource.runtimeDirBeside`) rather than walking for it separately, so the two tiers a compile reads
-always come from one tree. A release archive, an install tree or an image that carries one without the
-other compiles nothing (`CompileError.runtimeNotFound`). A `runtime/` file is not a program of its own, and
-building one as a project root is refused (`CompileError.runtimeTierIsNotAProgram`).
+The runtime as Maxon source: one module, compiled with every program that `maxon-bin/` builds. The design (how a compile
+finds this directory, the `__Raw` intrinsics, how an entry the compiler calls maps to a function here, the globals) is
+the root README's section "The runtime". `maxon check runtime` checks it, and `.\check.ps1` runs that.
 
-A tier file is input the compiler reads, so an edit to one needs one self-compile: the first build already
-compiles against the edited file. `maxon run build` builds a second time only when `Compiler/Runtime/` or a
-per-target `Compiler/Targets/*/*Runtime*.maxon` file changed (`maxon-bin/maxon.maxproj`,
-`emittedRuntimePathspecs`); a `runtime/` edit is outside that check. The rest of the runtime is still
-compiler code under `Compiler/Runtime/` that builds Std IR (a "builder"), and changing that needs the two
-self-compiles `maxon-bin/AGENTS.md` describes.
-
-`specs/runtime-source-tier.md` is the specification of what the tier admits and refuses.
-
-## The files
-
-| File | Entry points | Reached through |
+| File | Entries the compiler calls | Holds |
 |---|---|---|
-| `Clock.maxon` | `__clock_now_unix_s`, `__clock_now_unix_ns`, `__clock_now_filetime`, `__uptime_ms` | `__Builtins.currentUnixTimeSeconds`, `currentUnixTimeNanos`, `profileNowFileTime`, `tickCountMs` |
-| `CpuParallel.maxon` | `__cpu_count`, `__sched_max_active_workers`, `__sched_processor_count` | `__Builtins.cpuCount`, `schedMaxActiveWorkers`, `schedProcessorCount` |
-| `CpuFeatures.maxon` | `__cpufeat_aes_usable`, `__cpufeat_sha_usable` | `__Builtins.cpuHasAes`, `cpuHasSha` |
-| `FaultProbe.maxon` | `maxon_force_segfault` | `__Builtins.forceSegfault` |
-| `ParallelBoundary.maxon` | `__parallel_boundary` | `__Builtins.parallelBoundary` |
-| `Process.maxon` | `__proc_pid`, `__proc_bg_priority`, `__proc_alive`, `__proc_end_descendants_text` | `__Builtins.currentProcessId`, `enterBackgroundPriority`, `processIsAlive`, `processEndDescendants` (the scheduler bring-up arms tracking through the `osDescendants` op itself) |
-| `ManagedGeometry.maxon` | `__mg_element_bits`, `__mg_bits_to_bytes`, `__mg_element_byte_len` | calls the managed-memory, file and buffer builders mint (`ManagedMemoryRuntime.emitElementBits`, `emitBitsToBytes`, `emitElementByteLen`) — compiler-called roster |
-| `SlabArena.maxon` | `__slab_assert_os_alloc`, `__slab_arena_new`, `__slab_arena_alloc_chunks`, `__slab_arena_free_chunks`, `__slab_arena_of`, `__slab_arena_scavenge`, `__slab_arena_committed_bytes`, `__slab_arena_map_ensure`, `__slab_arena_map_set` | calls `installSlabRuntime`'s builders mint, and calls from the two slab tier files — compiler-called roster |
-| `SlabRuntime.maxon` | `__slab_os_direct_alloc`, `__slab_os_direct_free`, `__slab_state_base`, `__slab_state_committed`, `__slab_meta_alloc`, `__slab_meta_free`, `__slab_census`, `__slab_census_tally_walk`, `__slab_census_bucket_count`, `__slab_census_bucket_bytes` | calls `installSlabRuntime`'s builders mint (the census entries from the locked `__slab_live_bytes`-family wrappers) — compiler-called roster |
-| `WideText.maxon` | `__wt_widen`, `__wt_narrow`, `__wt_narrow_ascii`, `__wt_text_length`, `__wt_block_extent`, `__wt_path_needs_resolution`, `__wt_path_extension_fits`, `__wt_extend_resolved` (Windows only) | calls `HostTextRuntime`'s builders mint at every UTF-8⇄UTF-16 boundary of x64-windows — compiler-called roster |
-| `Word.maxon` | none: the shared unmarked typealiases `MachineWord`, `BufferCoordinate`, `ElementStride`, `RefCountDelta` | — |
-
-A `__Builtins` row is lowered by the parser to a call naming the entry, from whatever file wrote the
-construct (`stdlib/Clock.maxon`'s `nowUnixSeconds` is one such caller). That call is an ordinary edge in an
-ordinary body, so the reachability walk finds it. A compiler-called entry is reached only by a
-`StdOp.call` a builder mints into the appended band after the walk has run, so its reach is declared
-instead; see [Reach](#built-and-reached).
-
-A tier file's other functions (`clockTicksSince1970`, the `slabArena*` and `slabCensus*` helpers) are
-reached only through its entry points.
-
-## Rules a tier file obeys
-
-- **No managed value (E3153).** The reference-counting pass emits calls into the runtime this tier
-  defines, so a managed value here would be bookkeeping that calls the function being lowered. The rule is
-  asked at three places. `Parser.parseTypeReference` refuses any managed type a tier file spells (a field,
-  a return, a parameter, a cast target). `Parser.noteManagedValueInRuntimeSource` is asked at `mintValue`
-  and `retypeValue`, the only two writers of the parser's value type columns, so every value passes it
-  whatever bound it — a `for` element, a `match` payload, a caught error, an unnamed temporary. Neither
-  writer may throw, so the first offence is recorded and refused at the end of `parseModule`
-  (`requireNoManagedValueWasBuiltInRuntimeSource`), positioned at the defining op's span. A capturing
-  closure owns heap that no type column shows; `noteClosureRecordInRuntimeSource`, asked where
-  `buildClosureEnv` builds the record, refuses it. `declareInitializedBinding` and `bindParameters` ask
-  first only for a sharper sentence that names the binding. A new way for a value to acquire heap that is
-  not a type-column write owes its own recording door.
-- **Nothing marked `export` or `public` (E3154).** The tier is loaded into every program, the compiler among
-  them, so an `export` or `public` declaration would contest names with the program it is linked into.
-- **`__Raw.*` is callable only from a tier file (E3152).** `__Raw` is the closed table of machine and OS
-  operations in `Compiler/RawIntrinsics.maxon`; an unlisted `__Raw.` member is E3004. See
-  [`__Raw` rows](#__raw-rows-and-host-facilities).
-- **A tier file may declare `__` names.** The E2051 reservation is lifted for `runtime/`
-  (`Queries.declaresCompilerInternalNames`).
-- **Do not discard a declared callee's result.** `_ = f(…)` on a function the program declares makes a
-  compile that runs the lint rules (`maxon lint`, `spec-test`, the MCP `check` tool, the language server)
-  build the whole-program effect-free summary (`SemanticCheck.effectFreeSummaryIfConsulted`) to judge the
-  discard, and tier bodies are built in every program. Consume the value instead. A discarded
-  `__Raw` result does not ask that question.
-- **No `panic`.** A panic builds a message and walks a stack, both of which allocate, and the allocator
-  cannot do that while reporting its own failure. A tier body that cannot continue calls
-  `__Raw.osExit(code)` and writes a `return` under it for the block's terminator, the shape
-  `RuntimeAbort.emitRuntimeAbort` emits.
-- **Target forks are `#if os(…)` / `#if arch(…)`** (`Process.maxon`, `SlabArena.maxon`). Tier source
-  reads no `RuntimeUsage`.
-- **No name crosses the tier boundary**, so a constant the compiler also uses is restated in the tier
-  file and pinned; see [Restated geometry](#restated-geometry-and-its-pins).
-
-## Reserved names and their two doors
-
-A tier entry can be reached by name through two doors, and each is refused outside the files that may use
-reserved names:
-
-- **Call.** `Parser.requireCalleeIsNotReservedName` refuses a reserved callee with E3004.
-- **Value.** `Parser.requireFunctionValueNameIsNotReserved` refuses a reserved name in value position
-  (`let f = __parallel_boundary`) with E3155. It is asked from `requireNameIsUsableAsFunctionValue`, which
-  every producer of an author-named function value goes through — a bare or directory-qualified name read
-  (`emitNamedFunctionRef`) and a function-backed enum case (`caseFunctionName`) — so no list of syntactic
-  positions is needed.
-
-Both doors admit a reserved name only where `Parser.fileMayUseReservedNames` holds and
-`ProgramSignatures.declaresCalleeInAnyFile` says some file declares it. `fileMayUseReservedNames` is true for a
-`runtime/` file, for `stdlib/Builtins.maxon` and `stdlib/Testing.maxon`, and for a file this compile wrote
-part of — which includes the author's staged `*.maxtest` file under `maxon test`, so on both doors that
-file is the standing exception to "no file outside the tier calls or names a runtime entry".
-
-Reserved means `MmRuntime.reservedCalleeReasonOf` answers other than `notReserved`: the `__` prefix, a
-synthesized builtin-conformance impl, or `maxon_force_segfault`.
-
-### `maxon_force_segfault`, the unprefixed entry
-
-Its name is the frame a backtrace prints (`specs/safety.md`'s `force-segfault`, `force-segfault-macos` and
-`force-segfault-on-a-green-thread` assert it), so it cannot take the `__` prefix. It carries its own
-reservation on both sides:
-
-- **Declaration.** `Parser.requireFreeFunctionNameIsNotTheFaultProbe` refuses a free function of that name
-  outside the files that declare compiler-internal names (E2051). A local, parameter, field, case or method
-  may use the word; none enters the free-function name space. The cases are `specs/safety.md`'s
-  `error.force-segfault-name-is-reserved` and `force-segfault-name-is-free-outside-the-function-space`.
-- **Call and value.** `ReservedCalleeReason.faultProbeEntry` makes it reserved at both doors above.
-
-⚠ The declaration refusal is what prevents a silent wrong answer: a second free function of that name
-makes it contested across directories, `Parser.declaredMethodName` then files the tier's declaration as
-`runtime.maxon_force_segfault`, and the bare call the compiler emits binds to the program's function, which
-does not fault. `FunctionNameIndex.refuseDuplicateFunctionName` cannot report it, because both sides are
-parsed source. A new unprefixed tier entry owes the same declaration refusal and a `ReservedCalleeReason`
-arm.
-
-### Directory visibility
-
-A compiler-emitted call into the tier comes from whatever file wrote the construct, so
-`SemanticCheck.calleeVisibleFrom` admits, after the ordinary rule refuses, a callee that is reserved
-(`MmRuntime.isCompilerInternalCallee`) and declared under `runtime/`. This admit-list is sound only because
-no author can write a reserved name; for `maxon_force_segfault` that rests on the declaration refusal
-above. A tier file's unreserved declarations stay directory-scoped
-(`specs/runtime-source-tier.md`'s `runtime-file-unreserved-declaration-is-still-directory-scoped`).
-
-## Provenance: `LibraryFacts.runtimeTier`
-
-`LibraryFacts.runtimeTier` (filed by `StdlibSource.collectOneLibraryFile`) is the set of function names
-declared in `runtime/`. Where a family's body is written is not observable by a program, so every
-predicate asking "is this callee the runtime's?" reads this set rather than a proxy such as "declared in no
-source" or "not parsed from source":
-
-- `SemanticCheck.calleeYields` answers "yields" for a tier callee and records no edge. Recording the edge
-  would hand the caller the tier body's own non-yielding answer and refuse a legal `async` spawn (E3073).
-- `SemanticCheck.calleeShowsAnEffect` answers "an effect" for a tier callee not on the effect-free roster.
-  Otherwise a pure tier helper would make a user caller pure and earn E3064 on a legal discard.
-- `TargetPrinter.isRuntimeFunction` treats tier membership as a disjunct of its own, beside the
-  `__`/`mrt_` band of compiler-built bodies. It decides the green-thread stack guard
-  (`skipsGreenThreadStackGuard`, read by both native backends' function emitters),
-  `FunctionCodeChunk.asyncPreemptible`, `compilerScaffolding`, the tail-call permit
-  (`permitsTailCalls`) and `InlineLeaves.splicingWouldWidenTheSafePoint`. Keyed on the band alone,
-  `maxon_force_segfault` would carry a stack guard and be marked preemptible.
-- `InlineLeaves.roundAdmitsCallee` admits only tier bodies into the band round that splices them into
-  builder-emitted callers.
-- `StdlibSource.classifyLibraryReach`, below.
-
-A new predicate of that kind reads `runtimeTier`.
-
-⚠ Every declaration in a tier file skips the green-thread stack guard, unreserved unmarked
-helpers included, and tier source has no way to ask for one (`IrFunction.needsGreenThreadStackGuard` is set
-only by builders). They run inside the margin `GtRuntime.gtStackGuardMargin` is sized for, so a tier body
-must not recurse on program-sized data.
-
-The `asyncPreemptible` consequence is not observable by any spec case: the guard is emitted at byte level
-rather than as a `TargetOp`, the bit reaches only the symbol table's preemptible flag
-(`BacktraceFormat.symbolFlagsByte`), and `schedPreemptCount()` counts preemptions honoured. A pin
-cannot catch a regression in `isRuntimeFunction`; read the predicate.
-
-## Built and reached
-
-Every tier body is built in every program (`Queries.buildsBodiesFor`), because no source call edge can
-earn one its body. So a tier name is never filed `LibraryFacts.unreachable`; the exemption is by
-provenance. Whether the program reaches a tier body is a separate question, answered by the same
-from-`main` walk: `classifyLibraryReach` files an unreached tier name under
-`LibraryFacts.unreachedRuntimeTier`. Every pre-elimination pass reads the two sets as one predicate,
-`LibraryFacts.bodyIsSwept`: a swept body is not lowered, guarded, scanned by `scanRuntimeUsage` or
-call-checked, and dead-function elimination removes it. Elimination prunes functions and never `.rdata`,
-so lowering a body it later sweeps would leave that body's strings in the image ahead of the program's
-own (`specs/stdlib-loading.md`'s `a-stdlib-modules-literals-cannot-reach-the-rdata-image`).
-`specs/runtime-source-tier.md`'s `an-unreached-runtime-body-costs-the-program-nothing`,
-`a-reached-runtime-entry-still-earns-its-word` and `reaching-one-family-does-not-credit-another-tier-body`
-are the gate.
-
-The answer is closed over tier-to-tier calls, because tier bodies are in the merged Maxon module and
-`markMaxonCalleeEdge` filters no callee by provenance.
-
-⚠ The two errors are not alike. A tier name credited reached that is then swept costs bytes: its calls set
-`RuntimeUsage` bits for code the program does not contain, and no diagnostic results because
-`SemanticCheck.blameTargetErrorsIn` is false inside library code. A name filed unreached whose body ships
-calls into a floor, a host chunk or an import nothing installed — a link failure. So a name is filed
-unreached only on the walk's positive evidence, every unmodelled edge resolves to reached, and
-`DeadFunctionElimination.requireUnreachableLibraryStayedDead` panics by name if elimination keeps a body
-filed unreached.
-
-### The compiler-called roster
-
-`StdlibSource.runtimeTierFileIsCompilerCalled` names the tier files the compiler calls into through minted
-`StdOp.call`s: `SlabArena.maxon`, `SlabRuntime.maxon`, `ManagedGeometry.maxon` and `WideText.maxon`. No walk over source sees
-those calls, so every name in those files is declared reached (`LibraryFunctionRoster.compilerReached`).
-
-- **By file, not by name**, because a minted call lands on an entry point whose body reaches the file's
-  helpers, and the short-circuit path hands `classifyLibraryReach` an empty reached set with no walk to
-  close a name roster. A new entry point in a listed file needs no new line.
-- **Unconditional at the walk**, because `usesHeap` is not final until after `scanRuntimeUsage`.
-- **Settled once the gate is final.** `prepareLowering` calls
-  `LibraryFacts.withCompilerCalledTierUnreached(not usage.usesHeap)` after every producer of `usesHeap` has
-  run, which files every name of the listed files unreached in a program with no allocator. Every minter
-  rides `usesHeap`: `installSlabRuntime` returns without it, and the `__mg_*` callers are installed only
-  under `usesManagedMemory`, `usesManagedFile` or `usesManagedSocket`, each of which implies it.
-
-A new tier family the compiler reaches by minting a call owes a line in that roster, and its minter must
-ride `usesHeap`: a minter that can run in a program without `usesHeap` calls bodies filed unreached, which
-is a link failure. `requireUnreachableLibraryStayedDead` names the body either way.
-
-⚠ A listed file is credited reached, and therefore walked by `scanRuntimeUsage`, in every program until the
-gate is settled. The band its entries wear is a usage decision: a `recordCallUsage` arm that claims the
-band sets its bit in every program. That is why the geometry family is `__mg_` and not `__mm_` —
-`MmRuntime.isRuntimeCallee` reads `__mm_` as `usesHeap`. A listed family must wear a band no
-`recordCallUsage` arm claims unless it needs what that arm installs.
-
-No tier body is reached by every program.
-
-### What a `RuntimeUsage` bit still gates
-
-Dead-function elimination decides whether a tier body survives, so a family's usage bit installs no tier
-body. The bits a tier call sets still gate what the body depends on outside the tier: `usesWallClock` the
-per-target wall-clock chunks; `usesUptimeClock` the POSIX monotonic clock (`posixReadsMonotonicClock`) and
-the Windows optional import band; `usesCpuCount` the Windows optional imports and the two Linux
-`mrt_host_cpu_count` chunks; `usesBackgroundPriority` and `usesProcessLiveness` the Windows optional
-imports, and `usesProcessLiveness` the two arm64 POSIX lanes' liveness chunks. A bit is removed when its
-last consumer is, not when a body becomes tier source. `__sched_max_active_workers` sets no bit; `__sched_processor_count`
-installs the scheduler (`SchedRuntime.isSchedSubstrateQueryCallee`).
-
-## `.data` words
-
-A runtime `.data` word a tier body reads follows the body. `GlobalDataTable.layOut` runs in
-`BackendDispatch.buildBackend` after dead-function elimination, and a word pushed with `DataReach.walked`
-is laid out only if a surviving function names it in a `globalAddr` (the label set elimination collects in
-the walk that decides survival). `__sched_num_procs` and `__sched_max_active_workers` are laid out exactly
-where `CpuParallel.maxon`'s queries survive, and a query only a dead function asks lays out nothing
-(`specs/runtime-source-tier.md`'s `a-word-only-a-dead-user-function-reads-is-not-laid-out`). The arena's
-`__slab_arena_list`/`__slab_arena_map_l1` and the allocator's state word are `walked` the same way. A word
-a hand-assembled chunk or the entry stub reads is `DataReach.declared` on that reader's gate, because no Std
-walk sees the reader; a word read by both is `declared`. `GlobalDataTable.requireLaidOutCoversReferences`
-panics by label on a surviving `globalAddr` the layout does not hold.
-
-A tier body names a word through a `__Raw` address row, one row per word; it cannot form an arbitrary
-label.
-
-Layout order: reserved `.data` runs first in registration order, then the user's globals, then the
-runtime's in `BackendDispatch.dataSectionRoster` order. Each of the two scalar segments is sorted largest
-slot first, stably, so the roster order is not the `.data` order. Dropping an unreached `walked` word keeps
-the survivors' relative order, and the segment split keeps a runtime word added anywhere from moving a user
-global.
-
-⚠ Every slot is naturally aligned (`naturallyAlignedSlotOffset`), so a user segment ending on a 1-, 2- or
-4-byte slot is followed by zero padding before the first runtime word. arm64's exclusive and acquire/release
-loads and stores fault on a misaligned address and x64 does not, so a layout that drops the alignment
-crashes only the arm64 lanes.
-
-## What may be tier source
-
-A family's bodies can be tier source when the builder that emits them is a constant function of
-`RuntimeUsage`. Tier source is compiled once and reads no usage record, so a body whose emitted code varies
-with the record has no tier spelling. Two consequences:
-
-- `__mm_alloc` stays a builder: its arity changes with `--debugstream`. `ManagedMemoryRuntime` stays a
-  builder: its function list is a function of the program's types.
-- A literal a builder's caller passes is not such an argument. `installSlabRuntime` passes `zeroed: true`
-  to `__slab_alloc` and `false` to `__slab_alloc_raw`; tier source would spell that as a `bool` parameter.
-
-A second gate is asked after that one: a walk two bodies share must have one spelling. A body that shares
-a walk with a builder stays a builder:
-
-- `__slab_rounded_size` shares `SlabRuntime.emitSlabClassIndex` with `__slab_alloc`.
-- `__slab_span_destroy` shares the span's chunk-run computation with `__slab_refill`
-  (`SlabRuntime.emitSpanChunkCount`). ⚠ The cut and the destruction must agree to the chunk, or a span is
-  released one chunk short and a chunk stays claimed forever.
-- The reverse map's read (`__slab_arena_map_get`) is spliced inline into `__slab_free` by
-  `SlabArena.emitSlabArenaMapGet`, so it is not an entry point and has no tier spelling.
-
-The slab object layer's remaining entries are builders in `installSlabRuntime`: `__slab_collect_remote`,
-`__slab_rounded_size`, `__slab_refill`, `__slab_alloc`, `__slab_alloc_tracked`, `__slab_alloc_raw`, `__slab_span_destroy`,
-`__slab_free_to_full`, `__slab_free_to_raw`, `__slab_scavenge`, `__slab_free_to_span`, `__slab_free`,
-`__slab_free_tracked`, the class allocators `__slab_alloc_class` and `__slab_alloc_class_unzeroed` that
-hold the pop, and the eight census wrappers that take slab locks around a tier census walk. Each
-allocation and free door is a leaf that serves a hit and tail-jumps to its full body, the door's name with a
-`_slow` suffix (`__slab_alloc_slow`, `__slab_free_tracked_slow`, and so on for the raw, scaffold and
-`--poison-freed` box doors). In a build without `--debugstream`, `__mm_alloc` and `__mm_free` carry the tracked
-pair's leaves and bail to `__mm_alloc_slow` and `__mm_free_slow`. `__slab_past_end` and
-`__slab_evict_unowned` are the aborts the pop reaches by tail jump. The refill, the
-allocation doors, the scavenger, the free and the census wrappers take `TargetFacilities.machineModel(target)`: on
-wasm32-wasi (`singleMachine`) the "which processor am I" walk is a constant, elsewhere a TLS read. The
-allocator reads no usage bit; whether a second thread exists is a run-time word in the state head
-(`SlabStateSchedulerOffset`).
-
-`__proc_exe_path` stays a builder (`ProcessRuntime`): its body allocates and returns a managed buffer
-(E3153), and the allocator entries it would call (`__mm_alloc`, `__mm_free`, `__managed_create`,
-`__managed_reserve`) are builder-built and declared in no source, so a tier call to one fails
-`declaresCalleeInAnyFile` and earns E3004. `__thread_cpu_ticks` stays a builder (`ClockRuntime`): its green-thread
-arm reads the current green thread's clock offset, which no `__Raw` row names.
-
-A tier body spliced into code the compiler does not own is refused by `splicingWouldWidenTheSafePoint`, so
-a primitive `InlineManagedPrimitives` expands into user functions — `emitSlotAddr` — has no tier spelling.
-The `__mg_*` bodies are called only from builder-emitted `__` bodies.
-
-Bulk copy has no `__Raw` row and no Std op; tier source writes it as a loop over the word and byte
-accessors.
-
-**The families still written as builders stay builders.** Emitted-runtime edits concentrate in the allocator,
-the x64 green-thread assembly and the POSIX host layers, so porting the families that need no new machinery
-would move few of them out of the two-self-compile rule, and `maxon run build` pays that second build itself.
-The scheduler core is reached only by lowering-minted calls, which the fold-time demand walk cannot see, and its
-builders use Std ops with no `__Raw` row. Reopening the port takes a new reason. The allocator's one shape per
-target costs about 12% on allocation-bound programs and nothing on the compiler or allocation-free code; that
-cost is accepted.
-
-## Restated geometry and its pins
-
-No name crosses the tier boundary, so a tier file restates the constants it shares with an emitter, and
-each restatement is pinned:
-
-- `SlabRuntime.checkSlabRuntimeGeometry` and `SlabArena.checkSlabArenaGeometry` read each restated
-  constant back out of the tier file by name (`TierGeometryPins.requireTierGeometryAgrees`, through
-  `ProgramSignatures.integerConstantIn`, folded by the compile reading it) and panic if it differs from the
-  emitter's. Reading the tier's own value is what makes the check compare the two files; an expected value
-  declared on the emitter's side would be a pin against itself. The arena check runs on every compile; the
-  object-layer check on every compile of a program that allocates. Without them a regenerated class ladder
-  becomes a request one chunk too small — an mcache running off the end of its run, silently.
-- `ManagedMemoryRuntime.checkManagedGeometry` compares the owners (`LayoutDescriptor.BitsPerByte`,
-  `MachineWordBytes`, `BitPosToByteShift`) against literal copies of what `ManagedGeometry.maxon` derives,
-  on every compile. It does not read the tier file, so it catches the owner moving and not the tier file
-  changing; an edit to the tier's constants is caught by the suite as wrong array answers.
-
-A restated derivation owes a pin.
-
-⚠ Changing a figure the read-back pins cover takes a staged build. The pin compares the building
-compiler's emitter constant with the tier file on disk, so a tree where both have moved is refused by the
-compiler you would build it with. Set the tier file back to the current emitter's values, build C1, restore
-the tier file, then build C2 with C1. Growing the allocator's state region is this every time.
-
-## Frame directives: `ownFrame` and `splicedAtEverySite`
-
-Two `__Raw` rows are directives rather than operations. Neither emits a Std op; each sets a fact on the
-function that spells it, and `Parser.recordFrameDirective` is the one writer of both. Spelling both in one
-body is E3157.
-
-- **`__Raw.ownFrame()`** sets `IrFunction.keepsItsOwnFrame`, which `InlineLeaves.functionShape` refuses to
-  splice. Without it a tier body small enough to inline is spliced into its callers and swept, and an entry
-  whose product is its frame disappears. `permitsTailCalls` also refuses it, so none of its calls becomes
-  a tail jump that removes the frame. `__parallel_boundary` and `maxon_force_segfault` declare it.
-  `ir-specs/builtins-parallel-boundary.md`'s `checkpoint-body-is-runtime-source` renders the checkpoint body;
-  a ```` ```RequiredFunctions ```` block keeps a body un-inlined for its own compile, so what guards the rule
-  is the `call __parallel_boundary` in every other `TargetIr` pin that reaches it.
-- **`__Raw.splicedAtEverySite()`** sets `IrFunction.mustBeSplicedAtEverySite`: the inliner splices the body
-  into every call site whatever its size, so a family a builder emitted inline can be tier source and still
-  be emitted inline. `ManagedGeometry.maxon`'s three entries declare it. It overrides the inliner's cost
-  rules only: `MaxInlinedLeafOps`, the called-once pressure budget, the inline-frame-record rule, and the
-  leaf rule's "no call" for a call into another body declaring the row (spliced callees-first). The
-  correctness refusals still apply: `splicingWouldWidenTheSafePoint`, a by-reference parameter
-  (`reassignedParamMask`), `needsGreenThreadStackGuard`, `keepsItsOwnFrame`, the
-  `isUnsupportedInInlineBody` ops, and a `RequiredFunctions` request for the body.
-
-  A refusal is never silent. `InlineLeaves.requireAlwaysSplicedBodiesAreGone` reads the surviving module in
-  `BackendDispatch.buildBackend`, after the last splice round and elimination and beside
-  `assertCallsMatchCalleeArity`, and reports E3158 at the body's declaration, naming the reference that
-  survived (a call, a function value, an `.rdata` slot) and the rule that refused. A cycle of bodies
-  declaring the row is detected and reported the same way. Before relying on the row for a family, check
-  who calls it: a body spliced into code the compiler does not own is the safe-point refusal.
-
-## `__Raw` rows and host facilities
-
-`Compiler/RawIntrinsics.maxon` is the table. Each row has an argument shape, a result kind and a host
-facility (`rawHostFacilityOf`); `RawHostFacility.none` means no host facility, not every target.
-
-A row naming a facility is carried out to user code by the substrate fixpoint:
-`StdlibSource.noteSubstrateRawIntrinsic` seeds it with the row's spelling, and
-`SemanticCheck.requireTargetSupportsCallee` reports E3104 at the first user call into the library body that
-reaches the op. Where a callee band also answers (`TargetFacilities.calleeHostFacility`: the `__clock_`,
-`__uptime_`, `__cpu_`, `__cpufeat_` and `__proc_` bands, and `__proc_bg_priority`/`__proc_alive` by name), that refusal
-ranks first (`SemanticCheck.substrateEntryRank`).
-
-⚠ A tier body whose only callers are installer-minted `StdOp.call`s has no user-code crossing to report at.
-The slab files are in that position; what keeps a lane from meeting an op it cannot lower there is the
-installer's own fork on `machineModel`. A row spelled from such a body owes that fork.
-
-Notes on particular rows:
-
-- **`osExit`** names no facility: every lane lowers `StdOp.osExit`, the floor under every panic and range
-  check.
-- **`osLockInit`/`osLockEnter`/`osLockLeave`** need `HostFacility.hostMutex`, true on all five lanes. On
-  wasm32-wasi each lowers to nothing, because a component has one thread; a threaded wasm lane would need
-  real bodies. On the three POSIX lanes the lock chunks ride `RuntimeUsage.usesRawOsLock`, which every
-  `__Raw.osLock*` call sets; the runtime's own locks are the words `Compiler/Runtime/RuntimeLock.maxon`
-  builds. ⚠ A chunk gate narrower than the producers of its op is a link failure, not a
-  diagnostic.
-- **The page rows** need `HostFacility.pageMemory`, true on all five lanes. On wasm32-wasi `memory.grow`
-  is the whole API: a reserve is an allocation and a decommit or free emits nothing.
-  `targetProvidesFacility` states wasm32-wasi as its own block. `osCommitPages` destroys the range's
-  contents on the POSIX lanes (a `MAP_FIXED` mapping), so commit only a range holding no data.
-- **`scratch`** reserves frame slots (`Parser.reserveRawScratchSlot`; the size must be a positive multiple
-  of 8 bytes) and lowers to `StdOp.stackRecordAddr`, a frame address in a register. In a green-thread
-  program a frame can be relocated (`__gt_stack_relocate`), which is why `PromoteStackRecords` promotes
-  nothing there; `scratch` reaches `TargetOp.leaRegSlot` by its own route with no such gate, so a tier body
-  must not hold a `scratch` address across a call that can relocate the stack. On wasm32-wasi a frame is
-  one fixed linear-memory region per function (`StdToWasm.WasmScratchFrames`), so a tier body spelling
-  `scratch` there must call no module code; the backend panics on one that does (`requireLeafFrame`).
-- **The atomics** take no offset; `atomicAddWord` answers the prior value and `atomicCas` answers 1/0.
-
-## Open gaps
-
-- No spec case and no tier file spells `osThreadCpuTicks`, `osThreadCreate`, `schedTlsTebOffsetAddr`,
-  `schedAllMachinesAddr`, `schedPreemptExtLockAddr` or `schedLockAddr`, so nothing exercises their parsing,
-  lowering or facility route.
-- No spec case covers `reserveRawScratchSlot`'s refusals.
-- `osLockInit`, `osLockEnter`, `osLockLeave` and `atomicCas` are spelled by no reached tier body; spec probe bodies that
-  spell them are unreached, so dead-function elimination drops them before instruction selection and no
-  lane's isel is exercised from the tier. A probe case proves only the parser and the Maxon-to-Std lowering.
+| `layout_gen.maxon` | — | generated by `gen/abi` from the ABI table, `maxon-bin/backend/abi.tsv`: the word, the string, array and byte array boxes, the empty box, a frozen value's box, a service's record, a behaviour's record and its request slot, a thread's context |
+| `heap.maxon` | `alloc`, `free` | a heap per thread: boxes in size classes carved from chunks of the page heap, a large box a run of its own (freed ones kept by the freeing thread for reuse, and given back when it stops; a growing one extended in place, `growInPlace`), the list of a heap's boxes that other threads freed, which a freeing thread pushes 64 of one owner at a time, the count of live boxes summed over the heaps, and the blocks the runtime keeps for the life of the process |
+| `pages.maxon` | — | the page heap, Go's mheap without its spans: arenas of reserved address space with a bitmap per arena of the 8 KB pages given out, dirty, released and recently freed; runs for the heaps' chunks, large boxes, stacks and kept blocks, the lowest free run first, zeroed only where written; extension in place; the release pass (Go's scavenger, simplified) that gives back pages free for a whole period down to a tenth of those in use; and the Windows part of the system's reserve, commit and release (the Linux and macOS ones are in their files) |
+| `output.maxon` | `write`, `osWriteStandard`, `panicWith`, `panicIndex`, `checkLeaks`, `reportBoundsTests`, `boundsTestsAtExit` | writing to a handle (a String, or with `osWriteStandard` the bytes of a byte array to standard output or error, unbuffered, a failure dropped as print's is), panics, maxon's runtime aborts (`runtimeAbort`), the end by SIGPIPE of a write to standard output or error whose reader has gone (`endOnBrokenStandardStream`, as Go's and maxon's; the runtime ignores SIGPIPE from the start, `ignoreBrokenPipes`, so any other write fails with EPIPE), the leak report, the count of bounds tests (`--count-bounds-tests`) |
+| `strings.maxon` | `concat`, `itoa`, `streq`, `stringLength`, `stringByteAt` | the string entries, and the zero-terminated copy of a text (`cStringOf`) and of a path (`cPathOf`, `cPathOfBytes`, and `pathExtentOf` that Windows' `widePathOfBytes` shares: a path that holds a NUL is the empty name, which names no file or directory, as maxon's runtime reads it) |
+| `arrays.maxon` | `arrayNew`, `arrayLength`, `arrayElem`, `arrayInsert`, `arrayRemove`, `arrayReserve`, `arrayShrink`, `arrayFill`, `recordsFill` | the array entries, and the routines that arrays and byte arrays share, which take an element's size: among them the fill of a span with a byte or a word, sixteen bytes to a vector store (`fillBytes`, `fillWords`) |
+| `bytes.maxon` | `bytesNew`, `bytesLength`, `bytesGet`, `bytesSet`, `bytesInsert`, `bytesRemove`, `bytesReserve`, `bytesAppend`, `bytesAppendStr`, `bytesFill`, `bytesToStringSpan` | the byte array entries |
+| `textops.maxon` | `stringCount`, `stringGraphemeIndex`, `stringGraphemeBytePos`, `stringFind`, `stringFindLast`, `stringHasAffix`, `stringReplace`, `stringTrimFirst`, `stringTrimLast`, `stringMapCase`, `stringCodePointAt`, `stringCodePointNext`, `stringCodePointCount`, `stringUtf16Unit`, `stringUtf16Next`, `stringUtf16Count` | the String methods that read more than a byte: grapheme clusters, search, replace, trim, case. The interpreter runs the same text, which `gen/builtin` copies to `maxon-bin/interp/textops_gen.maxon`, so it uses only what both modules have (a String's byte methods and word reads, interpolation, integers, `__Builtins.trailingZeros`) and no `__Raw`; what only the runtime can do it asks of a function each module defines (`strKnownSimple`, `strFindByte`) |
+| `bytesearch.maxon` | — | `strFindByte`, the search of a String for one byte, which `stringFind` of `textops.maxon` calls where 16 bytes or more remain: the vector of 16 bytes at the start first, a hit there returned with nothing else set up, then on the 128-bit vectors of the target, two at a time (`__Raw.vectorLoad`, `vectorCompareBytesEqual`, `vectorOr`, `vectorMatchMask`, `vectorMatchStride`), and on x64 where 176 bytes or more remain after the first vector and the processor has AVX2 `strFindByte256`, a function at level avx2 on the 256-bit vectors, two at a time (`vector256Load`, `vector256CompareBytesEqual`, `vector256Or`, `vector256MatchMask`), under `#if arch(x64)` since arm64 refuses a 256-bit vector; the interpreter and the parser define `strFindByte` as the word search || `hashfold.maxon` | — | maxon's seeded hash, its software fold of a word and of a span of bytes, and the bytes of an ordered word: pure functions over a `bits(64)` word that read a span through the `hashLoad` functions of a `HashInput` and multiply through `hashMulHigh`, which each module that runs them declares (the runtime with `__Raw.mulHigh`). The interpreter runs the same text, which `gen/builtin` copies to `maxon-bin/interp/hashfold_gen.maxon` |
+| `hash.maxon` | `hashWord`, `hashBytes`, `hashWords`, `hashWidenedBytes`, `bytesReadWord`, `bytesAppendWord` | the hash entries over the fold of the process's tier, which the first hash chooses (`MAXON_HASH_TIER`, or AES where the processor has it), the secret it draws or `MAXON_HASH_SEED` pins, both variables read only where `hashEnvironmentHonoured` holds (`return true`, which the link replaces with `hashEnvironmentIgnored` in a build not given `--hash-env`), a `HashInput` that is an address, and maxon's ordered words of a byte array |
+| `trust.maxon` | `platformVerifyChain` | `__Builtins.platformVerifyChain`, the platform's verification of a certificate chain for the library's peer of the system's trust: Windows' routine (`windows_trust.maxon`), macOS's (`macos_trust.maxon`), and `trustCannotAsk` elsewhere; its output is the best chain's code and each chain the platform passed, its count of certificates and then each one |
+| `macos_trust.maxon` | — | the macOS part of the above, in `#if os(macOS)`: Security and CoreFoundation opened with `dlopen` and their functions found once with `dlsym` (`schedTrustOffset`), the chain's certificates made and the SSL policy for the host, `SecTrustCreateWithCertificates`, the time a CFDate read from a binary property list (a float argument a host call does not pass), `SecTrustEvaluateWithError` in the blocking bracket, its error's code negated, and the chain it built written back; every object released on every path |
+| `windows_trust.maxon` | — | the Windows part of the above, in `#if os(Windows)`: crypt32 loaded and its functions found once (`schedTrustOffset`), the leaf and the intermediates put in a store in memory, the chain built for server authentication at the time given with the lower-quality chains, each judged by its trust status and the SSL policy for the host, the first that passes written back; an answer's high bits say whether it is a trust status or the policy's HRESULT |
+| `trust_roots.maxon` | `systemRootsStatus`, `systemRootsLoad`, `systemRootsFind` | the system's roots on disk, as Go's lazy CertPool keeps them: the DER the library read, indexed once by a hash of each certificate's raw subject (a walk of its DER to the subject, no X.509 parse) and kept for the process, set once in the scheduler's record (`schedSystemRootsOffset`) by a compare-and-swap, a loser giving its block back; a lookup by a raw Name gives the DER of every root of that subject. Kept memory (`keep`), which the leak check does not count |
+| `hashaes.maxon` | — | the AES tier of the seeded hash, maxon's `aesHash` routine: a span folded by AES rounds in lanes by the class of its length |
+| `aes.maxon` | `cpuAtStart`, `cpuHasAes`, `cpuHasAvx2`, `aesExpandKey`, `aesEncryptBlock`, `aesCtrXor`, ... | the processor's AES and carry-less product instructions and the word of its features, which `cpuAtStart` probes once as the process starts (cpuid and XGETBV on x64, the auxiliary vector's HWCAP on arm64 Linux, a `sysctlbyname` for FEAT_SHA512 on arm64 macOS), as Go's runtime does in its init: the entry's `rt.runMain` and `rt.mainAlone` call it first, before the scheduler, a hash or `main`, so every `cpuHas` reader (here and in `sha.maxon`, `sha1.maxon`, `sha512.maxon`, `chacha.maxon`) is a load and a test of the word, which the optimizer copies |
+| `floats.maxon` | `ftoa` | the text of a double, from its bits, with big integers in a scratch box |
+| `unicode_gen.maxon` | — | generated by `gen/unicode` from the Unicode data (`ucd/`, `unicode.tsv`): the grapheme cluster classes and the table of them that `textops.maxon` searches |
+| `text.maxon` | — | UTF-8 and UTF-16 conversion, over addresses and lengths, for the `W` calls |
+| `commandline.maxon` | — | the C runtime's command-line splitter and the quoting that is its inverse, an argument quoted when it is empty or has a space, a tab or a quote, as maxon's runtime decides it |
+| `os.maxon` | `osArgs`, `osEnvironmentVariable`, `osPathFrom`, `osReadText`, `osReadBinary`, `osWriteTextMode`, `osWriteBinaryModeSpan`, `osCreateText`, `osRename`, `osDelete`, `osDeleteDirectory`, `osIsDirectory`, `osCreateDirectory`, `osList` | files, directories, paths and the environment, over the `W` Win32 calls, each path handed over in the extended form that begins `\\?\` once its full path is 248 units or more, as maxon's runtime does (`widePathOfBytes`), except the working directory of a spawn, which stays as given because CreateProcess refuses an extended one |
+| `file.maxon` | `fileOpenRead`, `fileOpenWrite`, `fileOpenWriteExecutable`, `fileOpenCreateNew`, `fileOpenAppend`, `fileOpenLock`, `fileReadAppending`, `fileWrite`, `fileSync`, `fileSize`, `filePosition`, `fileLock`, `fileUnlock`, `fileClose` | an open file, under the library's `__ManagedFile`: a box of the system's fd or `HANDLE` and its event entry, whose address is the handle's word. Each system's `openFileBytes` opens it, `fileEntryOf` decides once, at the open, whether its reads and writes wait on the event queue (a FIFO, a socket or a character device on Linux, a socket or a character device on macOS, by `fstat`; a named pipe on Windows, by its path, opened overlapped; a FIFO that only reads is made non-blocking on macOS, whose `readFileHandle` waits for it in a bounded `poll`), `readFileHandle` and `writeFileHandle` are the plain calls of any other, and `closeFileHandle` closes it, in `linux.maxon`, `macos.maxon` and `os.maxon`. `fileClose` is the entry that `__ManagedFile.close`, the one way a handle ends, calls; `fileOpenLock`, `fileLock` and `fileUnlock` are the library's `FileLock`'s, under `__ManagedFileLock`, over each system's `lockFileHandle` (`LockFileEx` of every byte, `flock`) and `unlockFileHandle`, and a lock that another holds is `lockHeldByAnother`'s error |
+| `socket.maxon` | `socketListen`, `socketBoundPort`, `socketAccept`, `socketConnect`, `socketReadAppending`, `socketSendFrom`, `socketSetReadDeadline`, `socketSetWriteDeadline`, `socketSetKeepAlive`, `socketTimedOut`, `socketShutdownWrite`, `socketClose`, `socketResolve` | a TCP socket, under the library's `__ManagedSocket`: a box of its fd, which does not wait and which an exec closes, its event entry, registered for good, its read and write deadlines and whether its last call was ended by one, whose address is the socket's word. Each call is made first and parks the green thread on the entry only while it would wait (EAGAIN), as Go's `internal/poll` does; a connect in progress waits to be writable, then reads `SO_ERROR` and asks for the peer, as Go's `netFD.connect` does; on Windows the connect is `ConnectEx`'s, on a socket bound to the wildcard, as Go's is, and its `OVERLAPPED` says how it went (Winsock's own connect leaves `getsockopt` and `getpeername` waiting 10 ms to 25 ms in about one loopback connect in fifty). A connected or accepted socket has `TCP_NODELAY` and Go's keepalive (15 s idle, 15 s apart, 9 probes), and a listener of `::` clears `IPV6_V6ONLY`. The system calls are `linux_socket.maxon`'s, `macos_socket.maxon`'s and `windows_socket.maxon`'s; `socketResolve` is `getaddrinfo` in the blocking bracket on macOS and Windows (the library resolves names on Linux itself, `stdlib/net/net/resolver.maxon`) |
+| `environment.maxon` | `osEnvironmentEntry`, `osCommandLineArg` | the program's argument at an index as a fresh byte array, empty past the last (`__Builtins.commandLineArg`, each system's `appendCommandLineArg`: the words the process started with on Linux and macOS, `GetCommandLineW` split as `osArgs` splits it on Windows); the process's environment an entry at a time, as maxon's runtime answers `__Builtins.osEnvironmentEntry`: a fresh byte array of the `NAME=VALUE` entry at an index, empty past the last entry and one NUL byte where the system has no environment; each system's `appendEnvironmentEntry` walks its own structure: Windows' block of UTF-16 from `GetEnvironmentStringsW` (a copy, released on every way out, with only the entry asked for narrowed), and on Linux and macOS the vector of entries the process started with |
+| `process.maxon` | `osProcessIsAlive`, `osProcessNamespace`, `osHostname`, `osProcessList`, `osProcessOpen`, `osProcessDetails`, `osProcessClose`, `osProcessWait`, `osProcessExitStatus`, `osProcessNotify`, `osProcessNotifyCancel`, `osProcessSignalOpen`, `osProcessEndTree`, `osDebugProcessRetarget`, `osExecutablePathBytes`, `osEndDescendants`, `forceSegfault` | maxon's deliberate fault, a store through address 0 (`__Builtins.forceSegfault`); what maxon's `Process` tells of processes beyond this one's id: whether one of an id is running (`kill(pid, 0)` and its state, a zombie having ended, on Linux and macOS; `OpenProcess` and a wait that times out on Windows), the name of the pid space (`/proc/self/ns/pid`, `kern.bootsessionuuid`, the registry's `MachineGuid`), the machine's name as Go's `os.Hostname` finds it (`uname`, `kern.hostname`, `GetComputerNameExW`), the listing of the processes (`osProcessList`: a capacity of 0 enumerates nothing and answers the room to list with, the bytes the last listing needed and a quarter more (`schedProcessListBytesOffset`), or 512 KiB before there was one; otherwise one buffer of a header and a record of each process with its name after it, so that a name costs no allocation of its own, filled from the one source that names the processes with their figures, and no handle of any process: `NtQuerySystemInformation(SystemProcessInformation)` on Windows, resolved from ntdll by name at the first listing and kept in the scheduler's record (`schedQuerySystemOffset`), asked once for each listing with the room the last one needed and a quarter more (`schedProcessKernelBytesOffset`; a megabyte before the first; a mismatch grows the room to what the kernel reports and a quarter more and asks again, since the count can grow between two calls), with a `CreateToolhelp32Snapshot` fallback that has no time, memory or start; one `open`, `read` and `close` of `/proc/<pid>/stat` of each on Linux, parsed after its last `)`, its ticks and pages converted by the auxiliary vector's `AT_CLKTCK` and `AT_PAGESZ`; `kern.proc.all` and one `proc_pidinfo(PROC_PIDTASKINFO)` of each on macOS, whose answer for another user's process is the record's denied bit), the open process (`osProcessOpen`, `osProcessDetails`, `osProcessClose`: a record of the handle table, `processKind`, that keeps the process's identity, a process handle on Windows, a pidfd where the kernel has one and the start time of `/proc/<pid>/stat` on Linux, the unique id of `PROC_PIDUNIQIDENTIFIERINFO` on macOS, with the start time that a check refuses a reused id by; and a fresh read of one record of what the host says of it, compared with that identity each time, from `GetProcessTimes`, `K32GetProcessMemoryInfo`, `QueryFullProcessImageNameW` and the token's `TokenUser` on Windows, `/proc/<pid>/stat`, `status` and `exe` on Linux, `proc_pidinfo` of `PROC_PIDTBSDINFO`, `PROC_PIDTASKINFO` and `PROC_PIDPATHINFO` on macOS: a figure the host does not give is absent with the reason, and the most committed memory is Windows' peak pagefile usage and Linux's `VmPeak`), the wait for the end of an open process (`osProcessWait`: the green thread parks on an event entry of its own for the wait, made by the event queue for the process (`eventExitNew`: a duplicate of the pidfd, a kqueue holding the exit filter, a wait completion packet), listed in the record under its lock so that `osProcessClose` evicts it, and asks the host (`hostEnded`: the handle's signal, a `ppoll` of 0 on the pidfd, the unique id and the zombie state) before each park, since a wake says only that the process may have ended; a call holds the record by its users count, which the close waits to be none; and `osProcessExitStatus`, which is Windows' `GetExitCodeProcess` and none elsewhere), the notify of the end of an open process (`osProcessNotify`, `osProcessNotifyCancel`: a posted record of a service that is queued once the process has ended, by a green thread of the runtime that waits as `osProcessWait` does, on an exit's entry of its own, so that a stale event of a recycled entry is asked of the host and never posts; its watch is settled once as posted or dropped, the close of the word, the cancel and the end of the service dropping it), the signal of an open process (`osProcessSignalOpen`: `pidfd_send_signal` on its pidfd on Linux, or a `kill` once `/proc/<pid>/stat` gives the open's start time where there is no pidfd; a `kill` once the unique id says the process has not ended on macOS; `TerminateProcess` on Windows, in a handle opened again at each signal, after its creation time is compared with the open's), the end of its tree (`osProcessEndTree`: on Linux and macOS the root stopped, what descends from it by parent found round after round and stopped as found, then killed newest first, the root last with the process group it leads, and waited for; on Windows the sweep, `sweepEnd`), the re-aim of a record at another id that the test of the end of a tree whose root's id was taken needs (`osDebugProcessRetarget`, a debug row), and the end of every live descendant: the tracking, decided once before `main` runs (`descendantsAtStart`, which the link leaves out where nothing reads the tracking), in the scheduler's record (`schedDescendantsOffset`), which a program that ends its descendants always has (the link's option, `descendantsTrackedAlways`) and any other where `MAXON_TRACK_DESCENDANTS` holds `A<token>`; a start counts itself on its way and records its child under a lock held for a moment, never across the start, and the reaper of adopted orphans skips a round while a start is on its way; the host's part of it (Linux's subreaper, Windows' two nested jobs); the end (each descendant found by its parent, stopped as it is found until a round finds no new one, killed newest first and waited for; on Windows the outer job's members terminated until none is left); and the gate that `mainRun` runs for a token once everything has finished, which ends what is left and writes a framed line of each to standard error |
+| `interrupts.maxon` | `osInterruptWatch`, `osInterruptNext`, `osInterruptTake`, `osInterruptRearm`, `osInterruptCancel`, `osProcessConsoleBreak` | Go's `os/signal`: a watch of a set of signals, each a pending signal of the watch that next and take take, and a posted record armed on it; the hub, made by the first watch and kept for good, whose words the handler (`rt.interruptHandler`, a stub of the back end) stores a signal in before it wakes the hub's entry, and whose green thread, from the first watch to the last cancel, gives each signal to every watch of it; the first watch of a signal makes the handler its action and keeps the one found, which the last cancel gives back, but for a default that ignores the signal, whose handler stays (Windows: the console's control handler, installed once); and Ctrl-Break sent to the group an open process leads (`GenerateConsoleCtrlEvent`) |
+| `subprocess.maxon` | `osRun`, `osRunIn`, `osRunInput`, `osEndChildrenWithProcess` | `CreateProcessW` of a child created suspended (`startChild`), its output and error read through pipes, discarded to the null device or the caller's own, and its standard input a pipe written as the child takes it, the null device or the caller's, and a job object that holds it and the tree it starts (`endTree`), all through the event queue; the lookup of a program as `CreateProcessW` does it (`resolveProgram`); and what the three systems' runs share: the run's wait (the pipes' ends and the child's exit as event entries, a green thread to read each pipe, capped where the stream has a limit, one to write the input and one to wait for the exit, all until the run's deadline, which ends the child and its tree), `awaitChild`, which parks the run's green thread until they have finished, and `runChild`, which osRun and its kin start and wait with in one call over a request; and `win32CodeOf`, a system's error in Win32's words: the identity on Windows, and on Linux and macOS the one mapping of an errno (each system's constants for the file or directory that is missing, access refused, a full table of files and a busy file) to the Windows code that says so, and the job of a runner (`osEndChildrenWithProcess`, which Linux and macOS answer false): the process joins a job that kills what is in it when its one handle closes, which happens as the process dies however it dies, so that the children it started, one created suspended and not yet resumed among them, do not outlive it (`jobLimitsSet` of `eventqueue.maxon` gives it and a watch job their limits) |
+| `spawn.maxon` | `subprocessSpawn`, `subprocessSpawnStreaming`, `subprocessGetPid`, `subprocessWaitCollect`, `subprocessResultStatusKind`, `subprocessResultStatusCode`, `subprocessResultStdout`, `subprocessResultStderr`, `subprocessResultDurationMs`, `subprocessResultUsage`, `subprocessResultRelease`, `subprocessReleaseHandle`, `subprocessEndTree`, `subprocessLastErrorCode`, `subprocessLastErrorMessage`, `subprocessResolveOnPath` | maxon's `__Builtins.subprocess*` as far as the attached run goes: the request that a spawn and `runChild` both make for each system's `startChild`, the failure word that a start answers (the code, the step and what the code is), the handle table (one per process, hung on the scheduler's record and kept for good, a slot and its generation as a `SlotKey` has them, a word that names nothing live answered as a failure), the child's and the result's records, and the rows over them; a spawn that is not served (a traced child, off Windows) is refused before anything is allocated, and a detached one (the flag detach, which `subprocessDetach` is the same entry for) answers its process id, a Windows child that leaves every job (-2 where the job forbids it), a POSIX child that leads a session of its own and is waited for by the event queue (`eventProcessOrphan`) when it takes the child's exit; `subprocessEndTree` and the end of a tree at a deadline are each system's `endTree` and `treeEnded` |
+| `streaming.maxon` | `subprocessReadAvailable`, `subprocessStdoutState`, `subprocessStderrState`, `subprocessWriteStdinAll`, `subprocessWriteStdinBytes`, `subprocessQueueStdin`, `subprocessPushStdin`, `subprocessAwaitStdinWritable`, `subprocessCloseStdin`, `subprocessWaitExit`, `subprocessPollExit`, `subprocessExitSignal`, `subprocessChildUsage` (and `subprocessSpawnStreaming`, in `spawn.maxon`) | maxon's streaming child over the same start, handle table and tree as the attached run: its input a pipe the caller writes (a write parks while the pipe is full; a payload queued for it, one at a time, is written by the caller's pushes, each one write that never waits, and the input is closed once it is out; a wait for the input waits for the entry's write readiness) and its output and error pipes read on demand, each read giving at most the count asked of what was read and not given yet and parking only while there is none, the end of a stream latched by the read that found it; the wait for the exit (with a deadline that ends the tree) and the polls of it; every call is a counted user of the child's record, and a release evicts what a call is parked on, waits for the calls to return, closes the pipes, leaves a child that still runs to the event queue to reap (`eventProcessOrphan`) and frees what it held |
+| `input.maxon` | `osReadStdin`, `osStdoutWantsColor` | standard input as maxon's runtime reads it: one read of up to the count asked (1 MB at most) into a fresh byte array, empty at the end of the stream or a failure, through each system's `readStandardInput` (`ReadFile` of the standard input handle, `read` of fd 0, each bracketed as a blocking call); and maxon's colour question, through each system's `stdoutIsCharacterDevice` (`GetFileType`, `fstat`'s `S_IFCHR`) and `NO_COLOR` and `TERM` |
+| `profile.maxon` | `pagesReserve`, `pagesRelease`, `pagesDrop`, `handleClose`, `handleDrop`, `profileReadWord`, `profileWriteWord`, `profileTimerCreate`, `osProcessSignal`, the `port*` and `trace*` entries | the floors of maxon's debugger and sampler surface (`stdlib/system/debuggee`), words in and a word out: pages of their own reserved and committed outside the page heap and given back (`VirtualAlloc`/`VirtualFree`, `mmap`/`munmap`), the drops of `__ManagedPages` and `__ManagedHandle` that the compiler's drop routines call with the record's box, a handle's close (`CloseHandle`; on macOS `mach_port_deallocate`, an import of libSystem as every Mach call of the sampler is), a word read and written at an address, a POSIX signal (`kill`), the Win32 debug port's calls (`ReadProcessMemory`, `GetThreadContext`, `WaitForDebugEvent` in the blocking bracket, ...) and Linux's `ptrace`, `process_vm_readv`, a polled `wait4` and `tgkill`; each panics on a system that has no such call |
+| `debugstream.maxon` | `debugStreamEnabled`, `debugStreamPhase`, `debugStreamEvent`, `debugStreamText` | the producer of maxon's debug stream in a build given `--debugstream` (README, "The debug stream"): attached on the first call to the segment `MAXON_DEBUGSTREAM` names, claimed once, and the log family's entries reserved under the ring's lock and committed after their payload |
+| `sharedmemory.maxon` | `shmCreate`, `shmAdopt`, `shmMap`, `shmReadWord`, `shmWriteWord`, `shmCopyOut`, `shmClose`, `shmRelease` | maxon's named shared section under the library's `SharedSegment`: published (`CreateFileMappingW`; `shm_open` with `O_CREAT \| O_EXCL` and `ftruncate` on macOS; the file of `/dev/shm` opened the same way on Linux, where `shm_open` is libc's and no system call) and adopted (`OpenFileMappingW` and a trial view of the size asked; `shm_open` or `openat` and `fstat`), answering a handle, 0 where the system refuses, -1 where the name is published already and -2 where it is not yet (or a publisher has not sized it), which the library retries; mapped shared (`MapViewOfFile`; `mmap` with `MAP_SHARED`); a word read with an acquire load and written with a release store at a byte offset, and bytes copied out into a fresh byte array; torn down by unmapping the view and closing the handle, and by the publisher's withdrawal of the name on Linux and macOS (`shm_unlink`, the unlink of the file), which a Win32 section needs none of |
+| `debuggee.maxon` | `debugLaunch`, `debugWaitEvent`, `debugContinueEvent`, `debugReadMemory`, `debugWriteCode`, `debugReadContext`, `debugWriteContext`, `debugSuspend`, `debugResume`, `debugBreakIn`, `debugDetach`, `debugCloseHandle`, `debugTerminate` | the debug port, maxon's `DebugPort` over the Win32 debug API, which the compiler's debugger drives a program through from outside it: a child started as the caller's debuggee, its events, memory and threads' contexts as byte arrays; on another system each entry panics, as maxon's does |
+| `linux.maxon` | `osArgs`, `osEnvironmentVariable`, `osPathFrom`, `readFileRoom`, `osRename`, `osDelete`, `osDeleteDirectory`, `osIsDirectory`, `osCreateDirectory`, `osList`, `write`, ... on Linux | the OS layer on Linux, all of it in `#if os(Linux)`: output and exit, the pages the heap is carved from, the arguments and the environment from the stack the process started with, the clock, files and directories, a worker's thread and the futex it parks on, by system calls; and the fork lock (Go's `syscall.ForkLock`), which a write of a whole file holds shared from its open to its close and a clone holds alone, so that no child is made holding a copy of a file open for writing, which would make a run of that file fail with `ETXTBSY` until the child's `execve`. An open file holds nothing between its calls, as Go's `os.File` does (its fd is close on exec from its open), but one open for writing is on the writers' list from its open to its close: a flat array of `schedWriterSlots` (256) fds and their count in the scheduler's record (`schedWritersOffset`, `schedWriterCountOffset`), which the open and the close change in the one shared hold of the fork lock that they make the system's call in, under the scheduler's lock, which orders the shared holders. The child of a clone, which holds the lock alone, closes its copy of each fd on the list with a raw `close` before any other step (`closeWriters`), allocating nothing. Close on exec alone would not do: the child's copy would go only at the end of its `execve`, after a clone as `vfork` makes one has returned (at `exec_mmap`), whatever order the fds are closed in, since the kernel releases a file whose last fd an `execve` closes once the `execve` ends (Go's issue 22315). The kernel releases the file of a `close` as that call returns, so the child holds none of the files before its `execve`; the clone holds the lock till then, and a writer's close waits for the lock, so it ends the file's last fd, and the file can be run once the close has returned (`tests/library/a-file-written-through-an-open-file-runs-at-once-while-children-start.maxon`). The list is bounded and never grows: an open for writing past its 256 fds is refused (`openFailed`, with `EMFILE`, as the kernel refuses an open past the process's fds) before the file is made or emptied, a slot being taken first, since a file left off the list would be a child's to hold. Every spawn waits while a shared hold lasts, so an open under it must not wait for another process: it is made with `O_NONBLOCK` (cleared with `F_SETFL` before anything sees the fd, so what waits on the event queue is decided as before), and a FIFO that no reader has open, which refuses that with `ENXIO`, is opened again after the lock is given back, waiting for the reader, which may be a child this process is about to start, and is left off the list, since a FIFO is never run (`tests/library/a-fifo-opened-for-writing-waits-for-a-reader-that-a-spawn-starts.maxon`). The bound that stays: an open that its file system holds (a hung NFS server, a FUSE daemon that does not answer) holds every spawn of the process back until it returns, as a writer's close on such a file system does. An open for writing makes the scheduler, so that a clone after it reads its list. Two cases stay uncovered: an exec of the file by a process that this one did not start; and a run of the file while a writer still has it open, which is `busy` by the contract, as in maxon |
+| `linux_subprocess.maxon` | `osRun`, `osRunIn`, `osRunInput`, `subprocessResolveOnPath` on Linux | a clone as `vfork` makes one (`CLONE_VM | CLONE_VFORK`: the child runs in the run's memory until its `execve`, so a start costs the same however large the process is), under the fork lock, and an `execve` with each standard stream of the child an end of a pipe of the event queue, the null device (opened close on exec, which the child `dup3`s) or its own, a file or its own, a process group of its own for the child (`setpgid`, which `kill(-pid)` ends), its `envp` the run's or the caller's block, and a pipe closed on exec that says whether the `execve` or a step before it failed; the child's exit is its pidfd (`pidfd_open`, Linux 5.3), and a child that has exited is waited for with `wait4`; the `argv` vector points into the request's blob |
+| `linux_socket.maxon` | the system calls of `socket.maxon` on Linux | `socket` and `accept4` with `SOCK_NONBLOCK \| SOCK_CLOEXEC`, `recvfrom`, and `sendto`, by raw system calls |
+| `frozen.maxon` | `frozenFreeze`, `frozenGet`, `share` | making a frozen value and another owner of one, a locked add on the count; the backend writes `frozenGet` in place, and a drop is the routine of the type, which `maxon-bin/backend` makes (README, "Frozen values and the engine under services in the IR"). |
+| `sched.maxon` | `schedDrain`, `workerMain`, `osSetExitCode`, `osProcessorCount`, `schedCounter` | the scheduler, Go's GMP: processors (P) with Go's local run queue and runnext (a green thread taken from runnext inherits the running slice, Go's inheritTime, so threads that ready each other are preempted as one), the global run queue, work stealing, the idle processors and threads, starting and stopping threads (`startThreadFor`, `stopThread`, `wakeProc`, `handOffProc`: Go's startm, stopm, wakep, handoffp), the scheduler's lock, the count of live behaviours and green threads that each processor keeps (`stepLive`; the drain ends when the last processor goes idle with nothing left, `nothingLeft`, Go's checkdead), and the exit code. A thread the runtime starts runs the code its context names (`contextStartCodeOffset`), with the context, in place of the scheduler when that is set. `serviceAcquire` (mailbox.maxon) calls `schedPush` with a behaviour's record when it is runnable, which queues the record itself, tagged (`behaviourEntry`), so a runnable behaviour holds no green thread until a processor starts it; `releaseService` hands the behaviour it makes runnable to the green thread that ran the released one (`handOn`), which runs a turn of up to 64 of them (`runTurn`, green.maxon); and `Scheduler.counters()`'s counts (`schedCounter`), maxon's: those a processor's own thread steps are words of the processor, stepped plainly and summed over the processors (steals, records its own free list served, preempts honoured, parks on an event entry, blocking calls entered, and its schedtick for the slices), and the rest words of the scheduler's record (retakes and the monitor's timer starts, which only the monitor writes, pushes on the global run queue and records the scheduler's list served, under the lock, records carved and waits returned, atomically) |
+| `cgroup.maxon` | — | the CPU quota of the control group the process runs in, as a count of processors, which a Linux process's default processor count (`availableProcessors`, sched.maxon) is capped by as Go's default GOMAXPROCS is: parsers over the text of `/proc/self/cgroup`, `/proc/self/mountinfo` and the limit files (the group of the CPU controller, the mount whose root holds it with its escapes, `ceil(quota / period)` and at least 2), which any system runs, and the reads of the files, Linux's, made only for an affinity mask of more than one processor |
+| `green.maxon` | `asyncAwaitAny`, `schedPin`, `schedUnpin` | maxon's awaitAny, which waits on every promise of an array through one selector that each names as its waiter, tagged, as Go's select shares one sudog among its cases, the first finish to claim it waking its green thread (`wakeWaiter`); green threads (Go's g): their records and the pool of stacks, `execute` and the switch to a thread's scheduler (Go's mcall), park and ready with a permit, yield, finish and await, the blocking-call bracket (`enterBlocking`, `exitBlocking`: Go's entersyscall, exitsyscall), the pin of a green thread to its thread (`schedPin`, `schedUnpin`: Go's LockOSThread, UnlockOSThread, which `scheduleLoop` keeps with `stopPinned` and `startPinned`, Go's stoplockedm and startlockedm), and what a preemption runs and may stop (`asyncPreempted`, `stopFinding`); the thread CPU clock a program reads (`osThreadCpuTicks`), which is the green thread's, as maxon's is: the CPU time of the thread it runs on plus what the threads it ran on before gave it, which each switch of a green thread that has read the clock keeps (`switchToScheduler`), so a green thread that moves never reads it going back, and one that never reads it pays a load per switch; the scheduler's own work on a green thread's stack, a thread's start and the slow path of `exitBlocking`, is set aside from it (`setGreenClockAside`, `takeGreenClockBack`; root README, "Where it differs from Maxon"). The API a test of the runtime calls, and the language's `async`, `await` and services are to lower to: `greenSpawn`, `greenSetArgument`, `greenArgument`, `greenReady`, `greenPark`, `greenYield`, `greenAwait`, `greenCurrent` |
+| `mutex.maxon` | — | the runtime's mutex of green threads, Go's `sync.Mutex` over its runtime semaphore: a compare-exchange where nothing contends and an unlock by an atomic add; a green thread that finds it held spins a few rounds only while other processors run work and its own run queue is empty (Go's `canSpin`), then parks on the semaphore, a count and a queue of parked green threads (linked through `greenMutexNextOffset`) under a spin lock of its own, which a release hands its unit to the first of; a woken waiter that loses to an arrival queues at the front, and one that has waited past 1 ms turns the mutex to starvation mode, in which an unlock hands it to the first waiter and an arrival queues without trying, until a waiter that did not wait long or is the last takes it. It never blocks a thread, so a holder in a system call keeps none from running other green threads. A record of the runtime holds it in `mutexWords` words; no program names it (`tests/runtime/green-mutex-*.maxon`) |
+| `logsinks.maxon` | `logStream`, `logOpenFile`, `logOpenRootFile`, `logWrite`, `logDropped`, `logEnd`, `logOpen`, `logTake`, `logEnter`, `logLeave` | the log sinks (README, "Log sinks"): a table made with the first sink, of records never freed, each with a mutex, the holder that makes a write by it again a drop, the count of drops, and a standard stream's or a file's handle or a custom writer's box (`logOpen` keeps it, `logTake` gives it back, `logEnter` lends it to the compiled call of its write and `logLeave` follows); an id is the record's index and its generation, which an end steps; Logger.file's records are shared by the file's identity (each system's `logFileIdentity`, and `openLogFile`, which keeps a log's fd off the Linux writers' list); `logStandardWrite` is the write of `print` and `writeStandard` under a joined stream's lock, which the link replaces in a program without the scheduler |
+| `scratch.maxon` | `scratchBytes`, `returnScratchBytes` | the scratch bytes of an OS thread that the log formats a record into: a byte array kept in a word of the thread's heap record (`heapScratchOffset`), moved out by a take and kept again by a give where the word is empty and its room is at most `scratchRoomBytes` (1024), freed otherwise, so a record allocates nothing, a take while the array is out (a writer that logs again) makes a fresh one, and a green thread that parks between the two holds it wherever it goes on; the word sits in the heap record, not the thread context, since the context's size is laid out by the entry of the compiler that builds the program; a program that counts its allocations frees each kept array before it counts (`sweepScratch`) |
+| `monitor.maxon` | — | the monitor (Go's sysmon): its thread, the take of the events no thread took, retaking processors from blocking calls and preempting green threads that ran 10 ms (100 µs in a build given `--fast-preemption`, `preemptSlice`), asking again while one does not stop (`retake`, `askAgain`, `preemptOne`), the Windows stop by `SuspendThread` and `SetThreadContext`, and the exit claim (Go's suspendLock) |
+| `parallel.maxon` | `parallelRun` | the parallel loop's fork-join: a job with a part for the caller and one for each other processor that may help, the helpers' parts queued on the caller's processor as behaviours that idle processors steal, every part taking chunks of consecutive indices by an atomic add and running each with the chunk code the compiler makes, the caller on its own stack; the caller parks only once no chunk is left, until the last helper readies it; the lowest index's error is the loop's, the others dropped, and a chunk past it is not run. One allocation a loop, none an iteration |
+| `strand.maxon` | `asyncNew`, `asyncStart`, `asyncAwait`, `asyncWait`, `asyncError`, `asyncTake`, `asyncCancel`, `asyncComplete`, `asyncHandle`, `sleepMs`, `schedYield`, `mainRun` | strands, maxon's: the coroutines of async calls, which run one at a time with the green thread that started them, the strand handed over where one parks, yields or finishes; what `async`, `await`, a promise's `cancel` and `isComplete`, `sleep` and `Scheduler.yield()` lower to; and `mainRun`, which runs `main` as a green thread |
+| `svc.maxon` | `serviceCreate`, `serviceReserve`, `serviceStart`, `serviceMostQueued`, `behaviourRelease`, `behaviourResumed`, `replyNew`, `replyGive`, `replyDefer`, `replyHeld`, `replyAnswer`, `replyDrop`, `replyDropString`, `serviceStateHeld`, `serviceCurrent`, `serviceEnding` | services, maxon's: a record of the service table that holds the state, with the mailbox's gate (the messages queued and not started, and the closed, behind and muted flags) after the record's words, and its list of slowed senders; each message is a behaviour on the record, and the release of one hands the next to the green thread that ran it, which runs up to 64 a turn, so an idle service holds no green thread and no stack, a busy one one, and a turn's green thread and stack go back to the pools when it ends; backpressure, Pony's: a service is behind when a send finds 64 of its messages queued or a turn ends at 64 with messages queued, another service that sends to it is listed on it and muted at the end of a handler (its message's release kept until the service catches up), and a task parks at the send; mostQueued, the most messages a slowed send found queued; a reply is a green thread's record that never runs, which the message's behaviour finishes, or, deferred by `reply.later()`, a Reply that is that record's address, which an answer or the Reply's drop finishes; the state of a type that implements Ends is ended by its finish, whose address `serviceEnding` stores in the record's ending word |
+| `timers.maxon` | `timerNew`, `timerRearm`, `timerNext`, `timerReset`, `timerCancel` | `greenSleep`, which a cancelled coroutine's sleep returns from at once, and the timers' heaps, one for each processor (Go's `p.timers`), 4-ary of 16-byte {when, entry} slots under the processor's timers' lock (`procTimersLockOffset`, after a service's armedLock, never two at once, and before a timer's own lock and the page heap's), each green thread or timer on one keeping its index and the processor it is on (Go's `t.ts`), and changed from any processor under its own lock alone while it is on one, as Go's lazy delete and modify do: a cancel or a deadline's clear leaves it dead there (Go's zombie) and a move to earlier lowers its heap's modified when, for the heap's owner to put right (`timersAdjust`, Go's `adjust`), with `stealTimers`, which runs the other processors' timers that are due, and `timersNext`, the earliest of all, which the event queue's wait and the monitor read, with `expireSleep`, which a cancel moves a sleep's timer to now with, and `greenTimerClear`, which leaves dead the timer of an event wait's deadline whose event came first; and the timers that post a message (`services.Timer`), a 56-byte record each, which `runTimers` fires by queuing its posted record, a reset to later moving only its own when, and a cancel, reset or arm anew dropping a fire that is queued and not started; and the periodic ones (`services.Ticker`), a timer with a period that fires once for each arm, its handler arming the next tick with `timerNext` on its grid, the last tick plus a whole number of periods, worked out at the arm (`timerGrid`), so the ticks do not drift and a late handler's missed ticks are skipped and none fires at once for it, unlike Go's Ticker, whose channel holds one late tick; a ticker holds one armed record at most, so a `timerNext` on one that a `timerRearm` (its reset) armed while its tick's handler ran, armed still or fired and queued, drops its own record |
+| `httpdate.maxon` | `osHttpDateInto` | the Date field of a server's answer (RFC 9110 §6.6.1): the wall clock's second as an IMF-fixdate, which each processor keeps in its own words (`procDateSecondOffset`, `procDateOffset`) and formats again only on the first answer of a new second there, so an answer reads the clock (`wallNanos`, the calendar outside any bracket, as `monotonicNanos` is) and copies the field over 29 bytes of the buffer its head is sent from, with no String and no allocation, and no timer refreshes it; only the thread that holds the processor touches the words, in runtime code the monitor never stops, so a copy is never torn and needs no sequence word (the file's comment has the argument) |
+| `ulimit.maxon` | — | the open-file limit (RLIMIT_NOFILE): `raiseFileLimit`, which the scheduler calls as it is made, raises the soft limit to the hard one, on macOS no higher than `kern.maxfilesperproc`, as Go's start-up does, and keeps the starting one in the scheduler's record, which the child of a Linux clone is given back before its execve (`restoreFileLimit`). Its code runs once, so its file comes after the runtime's hot code in the link |
+| `eventqueue.maxon` | — | the event queue (Go's netpoll): on Windows a completion port waited on with `GetQueuedCompletionStatusEx`, ended at the earliest timer by a high-resolution waitable timer tied to the port ("The wait for the earliest timer on Windows" below), and broken by `PostQueuedCompletionStatus`; the event entries a green thread waits on, a user event's (`eventUserNew`, `eventSignal`, `eventUserFree`), a handle's registered for good (`eventRegister`, `eventEvict`, `eventForget`, which waits for the waits that the eviction ended, `eventRelease`, which an entry's one owner calls and which never yields, and on Windows `eventOverlapped`) or a started child process's, ready once it has exited (`eventProcessNew`, `eventProcessFree`; on Windows a job object that holds the child alone and posts its "no process left" notification), and the wait on any for a mode until a deadline (`eventWait`), which an eviction and a cancel end too a process whose wait was given up (`eventProcessOrphan`) is an orphan entry whose exit the take of events reaps and gives back (`takeOrphan`), with no green thread waiting; on Windows the entry is simply given back; and on Windows a socket's entry (`entryKindSocket`, `eventRegisterSocket`), whose wait and arm start a poll of AFD in place of an operation (`windows_poll.maxon`) |
+| `eventio.maxon` | — | reads and writes through the event queue (`eventTransfer`), and a pipe whose ends it takes (`eventPipe`, `eventPipeClose`): nonblocking on Linux and macOS, a named pipe of two overlapped ends on Windows; and a pipe to a child it starts (`eventChildPipe`), whose end the child uses waits as a file's does (on Windows the child inherits it, and it is not overlapped); a write to a pipe with no reader fails with EPIPE (standard output and error excepted, `endOnBrokenStandardStream`) |
+| `linux_green.maxon` | — | the Linux part of the above, in `#if os(Linux)`: stacks by `mmap`, the clock and the monitor's sleep through the thread's block, the thread id, SIGURG's action and the clock its handler reads (`signalNanos`), and the event queue, epoll with an eventfd that breaks its wait, an eventfd for each user event, a handle's fd edge-triggered and a child's pidfd as a handle (`processWatch`) |
+| `macos.maxon` | `osArgs`, `osEnvironmentVariable`, `osPathFrom`, `readFileRoom`, `osRename`, `osDelete`, `osDeleteDirectory`, `osIsDirectory`, `osCreateDirectory`, `osList`, `write`, ... on macOS | the OS layer on macOS, all of it in `#if os(macOS)`, through libSystem's functions (`__Raw.callImport`, the names of `macosImports`, the import rows of `maxon-bin/backend/abi.tsv`), whose -1 and errno `checked` turns into -errno: output and exit, the heap's pages, the arguments and the environment, the clock, files and directories, a worker's pthread and the mutex and condition it parks on |
+| `macos_subprocess.maxon` | `osRun`, `osRunIn`, `osRunInput`, `subprocessResolveOnPath` on macOS | `posix_spawn` with each standard stream of the child an end of a pipe of the event queue, the null device (opened close on exec, which the file actions `dup2`) a file (`dup2`) or the caller's own (`addinherit_np`), the child's group its own (`POSIX_SPAWN_SETPGROUP`, which `kill(-pid)` ends), the default action of every signal but SIGHUP and SIGINT in the child (`POSIX_SPAWN_SETSIGDEF`), its environment the run's or the caller's block, and a file action or attribute that is refused failing the spawn; the child's exit is the kqueue's `EVFILT_PROC` with `NOTE_EXIT`, and a child that has exited is waited for with `waitpid` |
+| `macos_socket.maxon` | the calls of `socket.maxon` on macOS | libSystem's `socket` and `accept`, then `O_NONBLOCK` and `FD_CLOEXEC` set after them, and `read` and `write` |
+| `windows_socket.maxon` | the calls of `socket.maxon` on Windows | ws2_32's `WSASocketW` (`WSA_FLAG_OVERLAPPED \| WSA_FLAG_NO_HANDLE_INHERIT`), `accept`, `connect`, `recv`, `send` and the rest, then `FIONBIO` set after a socket is made or accepted (and `HANDLE_FLAG_INHERIT` cleared on an accepted one), each giving its result or -error (`WSAGetLastError`). A PE imports from kernel32 alone, so the runtime loads `ws2_32.dll` at the first socket, starts it (`WSAStartup`), and finds the functions of it and of ntdll that the sockets call by name (`GetProcAddress`), as it finds `ProcessPrng`; their addresses are the table (`winsockTable`) that the scheduler's record points at, and the calls go by `__Raw.callHostN`. A vectored send is one `WSASend` of the pair's `WSABUF`s, built before the io vector on each call (an iovec's address and length are a `WSABUF`'s length and address, reversed); a send, of one buffer or of the pair, asks for at most 512 KB (`sendMostBytes`), since Windows takes a send that does not wait whole however large it is, so that a peer that stops reading would never park the sender and its write deadline would never apply; and a file is sent by `mswsock.dll`'s `TransmitFile` of at most 256 KB, found by name too (with `WSASend`, `WSAGetOverlappedResult`, kernel32's `SetFilePointerEx` and ntdll's wait completion packet calls): it is made with an `OVERLAPPED` at the file's position, which it does not move, and the green thread parks on a user event's entry that a wait completion packet ties the call's event to |
+| `windows_poll.maxon` | `eventRegisterSocket`, and the poll of a socket's entry on Windows | the readiness of a socket by AFD poll ("The readiness of a socket on Windows" below) |
+| `macos_green.maxon` | — | the macOS part of green threads, in `#if os(macOS)`: stacks by `mmap`, the clock and the monitor's sleep, the pthread the monitor signals and SIGURG let through to it (`pthread_sigmask`), SIGURG's action and the clock its handler reads (`signalNanos`), and the event queue, a kqueue with user events, a handle's read and write filters and a child's exit filter (`processWatch`) |
+| `mailbox.maxon` | `serviceAcquire` | a service's messages as behaviours on its record: the acquire that a compiled message calls with the behaviour's record (its request slot exchanged into the service's chain of request slots, Verona's queue of one cown), and the release that a behaviour's thunk calls after its body (through `behaviourRelease`), which hands the service to the behaviour queued after it; the thunk then drops its hold on the service |
+
+## The readiness of a socket on Windows
+
+Windows has no epoll: its completion port reports an operation that has completed, not a handle that may be ready. A socket
+that nothing waits for must hold no operation of ours, or each idle connection costs a request the kernel keeps, and the event
+queue's contract (a mode's state word, an arm that is a compare-exchange, a record posted with no green thread) is the other
+systems'. So the readiness of a socket is a poll of AFD, the driver under Winsock that libuv, mio and wepoll poll sockets by
+(`windows_poll.maxon`): an `IOCTL_AFD_POLL` on a handle of `\Device\Afd` (`NtCreateFile`), with the socket's base handle
+(`SIO_BASE_HANDLE`) and the events asked for, whose completion is a packet on the runtime's completion port
+(`NtDeviceIoControlFile`; `NtCancelIoFileEx` cancels one).
+
+- **It is an undocumented interface, but a long-stable one**: Windows Vista and 7 and every system since have it, and libuv, mio
+  and wepoll depend on it, so a change of it would break them first. Nothing here depends on more than they do. The runtime
+  loads ws2_32 and finds the calls by name at the first socket, so a program that opens none loads neither.
+- **An armed idle socket costs about 1.1 KB of nonpaged pool charged to the process** (the poll's IRP, its AFD request and its
+  status block: 507, 464 and 112 bytes by pool tag, measured on Windows 11), against about 0.5 KB for the request of a zero-byte
+  `WSARecv`, which an overlapped read of no bytes on each idle socket would hold instead; the pool of the system as a whole grows
+  by about 0.8 KB for the poll and 1.3 KB for the read, each measured on 10000 idle sockets alone. A socket that nothing waits for, and no armed
+  record is, holds no request. 16000 loopback connections, each a service armed with a posted message (`bench/idle`), cost the
+  server about 1.1 KB of private memory each, where Go's goroutine for each costs about 10.7 KB; the system's nonpaged pool grows by
+  about the same for either server, the sockets themselves being most of it.
+- **A poll reports the state the socket is in, once.** epoll and kqueue report an edge, and keep one that comes while nobody
+  waits; a poll that is not made yet misses nothing, since it finds the state, so the entry polls only for what is wanted. A
+  wait (`eventWait`) and an arm (`eventArm`) want a mode, a poll for the modes wanted is started, its completion tells each
+  mode that is wanted and ready (`eventQueuedInto`) and the want is spent, and a poll is started again, in the place of the one
+  that completed, where a mode is still wanted. A want that the poll in the making does not ask for cancels it, and its
+  completion asks again. A wait that ends by its deadline or its cancel takes its want back and cancels the poll where nothing
+  else is wanted, so a socket that nothing waits for has none, as a file that nothing waits for has no operation.
+- **The events are the ones epoll reports for the same states**: RECEIVE, ACCEPT and DISCONNECT (the peer's end, EPOLLRDHUP) make
+  a mode readable, SEND writable (a connect that ended is SEND), and ABORT (a reset), CONNECT_FAIL and LOCAL_CLOSE (the socket's own
+  close) both, as EPOLLHUP and EPOLLERR do. A poll that was cancelled (STATUS_CANCELLED) or found nothing tells no mode, and one
+  that the system refused tells both, so that the call that waited makes its call and gives the error.
+- **At most 32 sockets share an AFD handle**, since a cancel costs as many steps as its handle has requests pending: a new socket
+  joins the first group with room, a group that was full is the first again once a socket closes out of it, so the groups fill
+  from those that were fullest, and a group left empty is closed unless it is the only one with room.
+- **A close cancels the poll, and the completion gives the entry back**: the kernel writes the poll's status and events into the
+  entry, so an entry whose poll is pending is not given to another socket until its completion has been taken. The bits of the
+  entry's state word (a mode wanted, a poll pending, closing) say who gives it back, and a close with no poll pending does.
+
+## The wait for the earliest timer on Windows
+
+`GetQueuedCompletionStatusEx` counts its timeout in the system's timer ticks, 15.6 ms unless a program has asked for finer, so a
+thread that waited in the event queue for a timer 10 ms away woke up to 15.6 ms late, and a ticker's period of 10 ms came every
+two ticks (a sleep, a `Timer` and a `Ticker` all wait there for the earliest of the scheduler's timers). The wait does what Go's
+`netpoll` does on Windows (`netpoll_windows.go`, `os_windows.go`):
+
+- **A high-resolution waitable timer and a wait completion packet** (`initWaitTimer`, as Go's `minit` makes `waitIocpTimer` and
+  `waitIocpHandle`): `CreateWaitableTimerExW` with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` (Windows 10 1803), and ntdll's
+  `NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`, found by name
+  (`libraryFunction`) since the executable imports from kernel32 alone. Both are made with the scheduler's record, and their
+  handles and the two functions' addresses are in it (`schedWaitTimerOffset` and the words after it). Go has a pair for each
+  thread; one is enough here, since at most one thread waits in the event queue at a time.
+- **Each wait that has an end sets the timer to the delay, in units of 100 ns, and ties it to the port** (`eventTimerQueue`, Go's
+  `netpollQueueTimer`): the packet of the last wait is cancelled first (a packet ties one timer only, and one that is signaled and
+  not taken is removed), then the timer is set and associated with the port under `eventTimerKey`. Its expiry is a completion
+  that wakes the wait at the timer's time, which `takeEvents` takes and ignores, the thread then running the timers that are due.
+  A timer that expired between the set and the association is told by the association, and the wait is not made. The wait
+  still has its timeout, `eventWaitArgument`'s milliseconds rounded up, as Go's `netpoll` keeps one: the completion may reach
+  another thread, and where a packet cannot be cancelled yet (a break came with the timer's expiry) or the system has no packets
+  (Wine) the timeout alone ends the wait, 15.6 ms late at worst. A wait with no end, and a take that does not wait, make none.
+- **Without the high-resolution timer** (before Windows 10 1803) the runtime does Go's fallback, `timeBeginPeriod(1)`, found by name
+  in winmm.dll, for as long as the process runs (Go's `osRelax` takes it back while every processor is idle; this runtime does
+  not). No program changes the system's timer tick otherwise.
+- **A wait that ends early is harmless**: `runTimers` fires the timers whose time has come and a take that finds none due waits
+  again, so a stale packet of an earlier wait (its timer expired while no thread waited) is a wake with nothing to do.
+
+Linux and macOS wait by epoll's and kevent's own timeouts, which are not tied to a timer tick.
+
+## Rules a runtime file follows
+
+- **Only the runtime calls `__Raw`.** Anywhere else a call of one is `E3152`.
+- **An entry the compiler calls has the table's signature** (a `function` row of `maxon-bin/ir/runtime_entries.tsv`):
+  words only (`Count`, `Byte`, `bool`, `String` as its box address), no `mutates`, no type parameter, no `throws`.
+  `check runtime` refuses a missing one (`E3004`) and a different one (`E3005`). A new entry is an `entry` row of that
+  table and a `function` row, then `.\gate.ps1 generate`, then its function here.
+- **The same code for every build.** The runtime reads no build option: what an option changes is the entry stub's
+  (`maxon-bin/backend/entry.maxon`), as `--count-allocations` makes the stub call `checkLeaks`.
+- **No primitives and no throwing.** The runtime implements `Array`, `Map` and the rest, so it uses none of them; a
+  failure it cannot pass on is a `panic`, whose message is a literal, or `exitProcess`.
+- **A layout is a named constant of `layout_gen.maxon`** (the table is `maxon-bin/backend/abi.tsv`), never a number in the code that reads the box.
+- **Behaviour is maxon's runtime's**: the same messages, exit codes and Win32 calls, until a change is recorded in the
+  root README's "Where it differs from Maxon".
+- **A test of the runtime** is a program of `tests/runtime/`, which the test runner compiles as one more file of this
+  module, so that it may call what no program can (root README, "Tests"). Its names start with `test` or `tally`, so
+  as not to clash with the runtime's own.
+- **One source, a branch per system.** An entry whose work is the system's is written once for each, in `#if os(Windows)` and
+  `#if os(Linux)` (the Linux ones in the `linux` files), and an entry whose work is shared calls the system only in a branch of a
+  statement; the target the compile is for picks the branch (root README, "Targets"). An entry that a system's branch lacks
+  is refused by `check runtime --target=<arch>-<os>` (`E3004`), never a stub.
+- **A system call is made by its number**, a named constant of `layout_gen.maxon` (the Linux rows of `maxon-bin/backend/abi.tsv`), with
+  `__Raw.syscallN`; it gives `-errno` on a failure (`failed`, `errnoOf` of `linux.maxon`).
+- **A DLL function is called by its name**, a string literal of a kernel32 function: an executable imports the functions its
+  live code calls (the link's `LinkImports`), so a new one needs no list. A libSystem function must be in `macosImports`
+  (the import rows of `maxon-bin/backend/abi.tsv`, which `gen/abi` writes to `maxon-bin/backend/imports_gen.maxon`), which says how a variadic one is called;
+  `maxon-bin/backend` panics on one that is not.
+- **A system call that may block is bracketed** by `enterBlocking` and `exitBlocking` (Go's entersyscall and exitsyscall),
+  so that the monitor can hand the thread's processor to another thread meanwhile, as Go brackets every call of its syscall
+  package: file reads and writes, `write`, a read of standard input, the wait for a child, and every call that walks a path or
+  reads a directory (open, stat, readlink, getcwd, rename, unlink, mkdir, getdents and their libSystem and `W` twins). The
+  bracket's exit may move the green thread to another thread, so a function that brackets a call holds nothing of the running
+  thread (its context, its heap's record, its errno or last error, read inside the bracket) across it, and allocates nothing
+  inside it. A panic writes with `writeHandle`, which brackets nothing, since it may come from code that holds the scheduler's
+  lock; `close` and a child's calls between fork and exec are not bracketed either, the one on paths that run inside another
+  bracket or in the event queue, the other in a child that shares the parent's memory, except the close and the sync of an open
+  file (`closeFileHandle`, `syncFileHandle`), each a call of its own that a file system may hold (below). A thread in an unbracketed call holds its
+  processor and is asked to stop once a slice, which the call does not take, and asked again with a growing gap up to
+  1 ms. The clocks a program reads (`osClockNanos`, `osTickMillis`, `osThreadCpuTicks`, `osUnixNanos`) are bracketed
+  too, though they never block: a signal that comes during a system call is handled as the call returns, in the runtime's
+  code, and the monitor never stops a thread in a DLL's or libSystem's code, so a loop that reads the clock would almost
+  never take an ask; in the bracket the monitor takes its processor once its slice is over. The runtime's own reads,
+  which may hold the thread or sit in a bracket of their own, are `monotonicNanos` and the thread block's clock.
+- **Runtime code is never stopped by the monitor** (the link's table of preemptible code leaves it out), so an allocation,
+  a queue operation or a lock's hold always ends on the thread it began on. The monitor allocates nothing and holds no
+  processor.
+
+## The close of an open file
+
+An open file (the library's `__ManagedFile`) has no drop: it is ended by its `close()`, its one destructor, which calls
+`fileClose` (`rt.file.close`); that closes the system's handle and frees the box, and sets the error word with `writeFailed`
+when the system's close reports an error, the handle closed all the same, as Go's `Close` does. **A close makes one bracketed
+kernel call, never parks the strand and never yields.** It need not wait for anything: the handle has one owner, and a read
+or a write takes it `mutates`, so no call is on it when it is closed. The close is the system's close in the blocking
+bracket, never made again after a signal broke it off (the fd is freed all the same; Linux's `EINTR` is reported, as Go
+reports it):
+
+- **Linux**: `close(fd)`. On a local disk it returns at once. On NFS it writes the file's dirty pages and waits for the server,
+  which on a hard mount has no bound but the server's; on FUSE it waits for the daemon's answer to its flush; a serial terminal's waits for its output to drain, 30 s at
+  most by default (`closing_wait`). A writer's close holds the fork lock shared for the close and for taking its fd off the
+  writers' list, so it first waits for a clone in flight, at most that one clone, and a clone waits for a close in progress,
+  whose waits on NFS or FUSE it then shares (see `linux.maxon` above, with the cases it does not cover).
+- **macOS**: libSystem's `close(fd)`, with the same waits on NFS, SMB and a macFUSE file system.
+- **Windows**: `CloseHandle`. On a local disk it returns at once; on an SMB share it waits for the server's answer, within the
+  redirector's timeouts. It does not wait for a read of the handle, since no thread is in one.
+
+The bracket is what keeps such a wait from holding a processor: the monitor hands the processor to another thread meanwhile,
+and its exit may move the green thread to another thread or queue it for a processor, but runs no other coroutine of its
+strand. A close on a file system that waits is the same wait as a read or a write of that file, which Go, Rust's `OwnedFd`
+and C make in the call too: the runtime does not hand it to another thread, which would end the guarantee that the file is
+closed when the call returns (and that, on Windows, it opens again at once, since a writer shares nothing).
+
+## The sync of an open file
+
+`__ManagedFile.sync()` calls `fileSync` (`rt.file.sync`), which forces the file's data to its device as Go's `File.Sync` does
+on each system and sets the error word with `writeFailed` when the system reports an error, the table of a write's and a
+close's, so that what was written may not be on the device. The handle stays open and its box is not touched, whether the
+sync fails or not. **A sync makes one bracketed kernel call, never parks the strand and never yields**, since a file system
+may hold it as it holds a close (`syncFileHandle`, in `linux.maxon`, `macos.maxon` and `os.maxon`):
+
+- **Linux**: `fsync(fd)`, made again after `EINTR` (74 on x64, 82 on arm64). A pipe, a FIFO and a socket have none, and the
+  kernel's `EINVAL` is the error, as Go gives it; it is not made to succeed.
+- **macOS**: `fcntl(fd, F_FULLFSYNC)`, which has the device write its own cache, and `fsync(fd)` instead when it fails with
+  `ENOTSUP`, a file system with no `F_FULLFSYNC`, as Go's darwin `fsync` does; the whole attempt is made again after
+  `EINTR`. Any other error is the sync's.
+- **Windows**: `FlushFileBuffers`, whose Win32 error is the sync's (a handle that was not opened to write and a console are
+  refused).
+
+## The size and the position of an open file
+
+`__ManagedFile.size()` and `position()` call `fileSize` and `filePosition` (`rt.file.size`, `rt.file.position`), each one bracketed
+kernel call that never parks the strand (`sizeOfFileHandle`, `positionOfFileHandle`, in `linux.maxon`, `macos.maxon` and
+`os.maxon`), and set the error word with `readFailed` where the system refuses it: `fstat`'s `st_size` and an `lseek` of 0 from
+`SEEK_CUR` on Linux (8 and 62 on x64 and arm64) and macOS, `GetFileSizeEx` and a `SetFilePointerEx` of 0 from `FILE_CURRENT` on
+Windows. A server reads them to state the length of the rest of a file it sends (`HttpExchange.respondFile`).
+
+## The scheduler and Go's
+
+The scheduler is Go's (`runtime/proc.go`, Go 1.14 on for preemption), starting from maxon's runtime, which implements the
+same design in its compiler (`maxon-bin/Compiler/Runtime/SchedRuntime.maxon`, `GtRuntime.maxon`, `NetpollRuntime.maxon`);
+maxon's is code that emits IR, so it is the reference rather than a source the converter takes. The names follow Go's:
+`findRunnable`, `execute`, `runqPut`, `runqGet`, `runqSteal`, `globalGet`, `startThreadFor` (startm), `stopThread` (stopm),
+`wakeProc` (wakep), `handOffProc` (handoffp), `retake`, `preemptOne`, `enterBlocking` and `exitBlocking`. A behaviour is a
+green thread like any other: it is preempted after 10 ms and its processor is handed off in a blocking call, as a
+goroutine's is. Where it differs from Go, and why:
+
+- **Stacks never move.** A borrow is an address in a frame, so a stack cannot be copied to grow it as Go's is: each green
+  thread's stack is a reserve of the main thread's size, `stackReserveBytes`, that the system commits a page at a time, its
+  lowest page a guard, taken from a pool when the green thread first runs and given back when it finishes.
+- **No stack maps, no garbage collector.** There is nothing to scan, so a stop needs no safe point beyond the code being
+  the program's.
+- **Preemption is asynchronous only.** maxon's guard-word checks in prologues are not ported, nor Go's cooperative
+  stackguard requests: a green thread is stopped from outside (`SuspendThread` and `SetThreadContext` on Windows, SIGURG on
+  Linux) in the program's code, never in the runtime's, a drop or copy routine, the stub or a DLL. Go asks once a round
+  and leaves a missed ask to the next call's prologue; here nothing takes a missed ask later, so the monitor asks again
+  (`askAgain`) 100 µs after an ask that the tick shows was not taken, then after twice as long each time up to 1 ms
+  (`reaskFirstNanos`, `reaskLongestNanos`), until the tick moves: a green thread that spends nearly all its time in the
+  runtime's code gives way within a few slices, one that takes its first ask costs one signal a slice
+  (`schedPreemptAsksOffset` counts the asks, `schedPreemptStopsOffset` every signal or suspension), and one in a call that
+  no signal ends gets at most about 1,000 signals a second. A thread is not asked again before it has answered: on Linux
+  and macOS while its signal is pending (Go's `m.signalPending`), on Windows while its cycle count has not moved since the
+  monitor last suspended it (`preemptThread`), since a suspension waits until the system runs the thread and spends that
+  turn, so that asking again a thread that a loaded machine runs seldom would keep it from running at all. On Windows the
+  monitor sleeps on a high-resolution waitable timer (Go's usleep2HighRes), without which its sleeps and asks again would
+  come no faster than 15.6 ms apart.
+- **Park and ready carry a permit.** A ready that comes before its green thread has parked makes the next park return at
+  once, where Go's gopark relies on the waker finding the waiter under a lock its unlockf releases: the runtime's waits
+  (await, sleep, an event entry) and a test's own then need no lock of their own.
+- **A pin is Go's LockOSThread** (`Scheduler.pinToMachine()`): a green thread pinned to its thread runs on it alone, and the
+  thread runs no other. When it parks, yields or loses the processor in a blocking call, its thread hands its processor on
+  and waits (Go's stoplockedm), and the thread that takes it from a queue hands that thread its processor (startlockedm), as
+  Go's schedule does; nothing else of the scheduler changes. What the pin adds to a thread is in its block, since the main
+  thread's context is the entry's, of the size the seed gave it.
+- **Timers are one heap under the scheduler's lock**, as maxon keeps its timer store under `__sched_lock`, where Go 1.14
+  keeps a heap per processor; the design's decision (`phase4/concurrency-design.md`, section 5).
+- **`main` is a green thread, as Go's is a goroutine, in a program that uses the scheduler.** The stub calls `mainRun` with
+  the code that calls `main`, which runs it on a green thread and the scheduler on the main thread; the thread that runs `main`'s
+  green thread ends the process when it returns, as Go's does (`mainRunCounted`, in an executable that counts its allocations,
+  comes back to the entry instead once nothing new starts, to report what is still live or count the boxes).
+  As Go's newproc wakes no thread before main has started, `main`'s green thread is queued on the main thread's processor
+  with no thread woken for it (`queueReady`), so a program starts one thread of its own, the monitor's, until it makes work
+  for more. A program whose code reaches no green thread is linked without any of this (root README, "Main with or without
+  the scheduler"): `main` runs on the main thread, and the link puts routines that do nothing in place of `enterBlocking`,
+  `exitBlocking` and `takeExitClaim`, and the stub's own in place of `osSetExitCode`, so the runtime's shared code never
+  tests which kind of program it is in. Go has no such program; maxon's runtime starts its scheduler only for a program
+  that uses it, as this does. `schedDrain` is called by no stub; it stays while the seed's table names it.
+- **Records are made as they are needed**, as Go makes a P's caches lazily: a processor when a thread first takes it, a
+  heap's chunks from 16 KB doubling to 1 MB, the blocks green threads' records are carved from from a page doubling to
+  64 KB, and a green thread's stack committed a page at a time from one, so a program holds what it uses.
+- **A behaviour takes its green thread when it starts.** A run queue's entry is a green thread or a runnable behaviour's
+  record (tagged, linked through the word of its pending count in the global queue), and `execute` gives the behaviour
+  a green thread from the processor's pool: Go makes a goroutine's g with it, but a behaviour is made by a message's `when`, and a
+  message waiting in maxon's cown queue holds no runner either, so a burst of runnable messages costs their records. The
+  pools are bounded as Go's are: a processor keeps 64 records and 16 stacks and spills half to the scheduler's lists,
+  which keep every record (Go never frees a g) and at most 64 stacks, a stack past that going back to the system as Go's
+  collector frees the stacks of the global free list; a stack that committed more than 64 KB goes back when it is freed,
+  as Go's gfput frees a stack not of the starting size (Windows only: Linux does not say how much was touched). A stack's
+  record is at the top of its own reserve, so it goes back with it.
+- **Strands are maxon's, which Go has not**: the coroutines of an async call run one at a time with the green thread that
+  started them (`strand.maxon`), handing the strand over only where one waits, yields or finishes, as maxon's strand of a
+  green thread does; a member that parks gives the strand up inside `park`, so every wait of the runtime is one of the
+  strand's.
+- **The heap stays the thread's (the M's), not the processor's.** A green thread allocates from the heap of the thread it
+  runs on and may free on another, through the heap's list of boxes other threads freed. That is sound because runtime
+  code is never stopped, so an allocation ends on the thread it began on. The page heap behind the heaps (`pages.maxon`) is
+  one for the process under a lock, as Go's mheap is, and the heaps' kept large runs play the part of Go's per-processor
+  page cache, so the threads meet at the lock only on a chunk, a large box that no kept run serves, or a stack of a class. A
+  heap per processor, as Go's mcache is, would have to answer what a heap per thread does not: a processor has one thread
+  at a time (a thread takes one only from the idle list or by a hand-off, under the lock, or back from a blocking call by a
+  compare-exchange the monitor's retake races), but a thread in a blocking call, one stopped with no processor, and the
+  monitor hold none, and allocate (the monitor never does); the threads can outnumber the processors (a hand-off starts
+  one); a thread's remote frees wait until it allocates again; and the leak check sums every thread's heap (`liveBoxes`
+  walks `schedAllThreadsOffset`), which a per-processor heap must replace with a sum over the processors and the threads
+  that hold none.
+- **The monitor sleeps on a high-resolution waitable timer on Windows** (`sleepMicros`, Go's `usleep2HighRes`), where the
+  system makes one (Windows 10 1803 on), and otherwise by `Sleep`, whose resolution is the system timer's (often 15.6 ms): there
+  a green thread runs 10 ms to about 30 ms before it is stopped.
+- **A child of macOS inherits the raised open-file limit.** The scheduler raises the soft RLIMIT_NOFILE to the hard one as it
+  is made (`ulimit.maxon`), on macOS no higher than `kern.maxfilesperproc`, as Go's syscall package does at start-up; a
+  program whose code reaches no scheduler keeps the limit it was given. Go gives a child the limit the process started with
+  before its exec, and so does this runtime on Linux, in the child of the clone (`execChild`, one prlimit64). On macOS a
+  child is made by posix_spawn, which has no attribute for a limit, so it inherits the raised one: lowering the limit around
+  each spawn would make an open on another thread meanwhile fail with EMFILE unless every open took a lock, and a helper
+  that lowers it and execs the program would cost an exec a spawn. It matters only to a child that uses `select()` with an
+  fd of 1024 or more. Go's soft limit is the hard one less 1, so that its child can tell whether another process changed
+  the limit since (prlimit); here it is the hard one, and a Linux child is given the starting one back whenever the raise
+  succeeded.

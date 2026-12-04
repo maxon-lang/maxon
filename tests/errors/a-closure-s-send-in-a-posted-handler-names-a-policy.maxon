@@ -1,0 +1,54 @@
+// A closure passed to a call in a posted kind's handler is the handler's own code, so a send its body makes through a
+// function of the module is a first hop that must name a policy.
+export typealias Amount = int(0 to 1000000)
+
+service Child
+	var id as Amount
+
+	static function create(id Amount) returns Self
+		return Self{id: id}
+	end 'create'
+end 'Child'
+
+service Log
+	var last as Amount
+
+	static function create() returns Self
+		return Self{last: 0}
+	end 'create'
+
+	export function record(mutates self, id Amount)
+		self.last = id
+	end 'record'
+end 'Log'
+
+service Sup
+	var log as Log.handle
+	var ids as Array with Amount
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{log: log, ids: [2, 1]}
+	end 'create'
+
+	export function watch(mutates self, child Child.handle)
+		child.notifyStopped(self.handle.post(Sup.Message.childStopped(1)))
+	end 'watch'
+
+	export function childStopped(mutates self, id Amount)
+		let sink = self.log.clone()
+		self.ids.sortBy(function(x Amount, y Amount) gives logged(sink, x: x).compare(y))
+	end 'childStopped'
+end 'Sup'
+
+function logged(log Log.handle, x Amount) returns Amount
+	try log.record(x) otherwise ignore
+	return x
+end 'logged'
+
+function main() returns ExitCode
+	let sup = spawn Sup.create(spawn Log.create())
+	try sup.watch(spawn Child.create(1)) otherwise ignore
+	return 0
+end 'main'
+
+// expect-error: E3957 at 44:10

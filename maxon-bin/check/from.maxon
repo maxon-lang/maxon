@@ -1,0 +1,284 @@
+// The conversion `Type from value`. An array is written from an array literal, which takes the element type its
+// head states (`Ages from [1, 2]`) or, over the bare name, the one its elements give. Any other type is written from a
+// literal by its static `init`, as `Type.init("text")` or `Type.init([a, b])`, and says so with `implements
+// InitableFromStringLiteral` or `implements InitableFromArrayLiteral with Element`.
+
+let initName = "init"
+
+let stringLiteralInterface = "InitableFromStringLiteral"
+
+let arrayLiteralInterface = "InitableFromArrayLiteral"
+
+// checkFromExpr types `Type from value`. The head is the name of the type, and the value a literal of the shape that type
+// is written from.
+function checkFromExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let head = ast.fromExprHead(ms.tree(), id: e)
+	let value = ast.fromExprValue(ms.tree(), id: e)
+	var ty = ast.noType
+	if ms.tree().kindOf(head) == ast.NodeKind.nameExpr 'name'
+		let mark = errs.count()
+		ty = typeNamed(c, p: p, ms: ms, name: head, errs: errs)
+		if failedSince(errs, mark: mark) then return ast.noType
+	end 'name'
+	if ty == ast.noType 'unnamed'
+		let mark = errs.count()
+		_ = checkExpr(c, p: p, ms: ms, e: head, errs: errs)
+		if failedSince(errs, mark: mark) then return ast.noType
+		failAt(c, p: p, ms: ms, node: head, code: diag.errUnknownType, msg: "'{placeText(ms.tree(), e: head)}' names no type: 'from' follows the name of the type that is written from the value", errs: errs)
+		return ast.noType
+	end 'unnamed'
+	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) 'collection'
+		return checkFromCollection(c, p: p, ms: ms, e: e, ty: ty, value: value, errs: errs)
+	end 'collection'
+	if ms.tree().kindOf(value) == ast.NodeKind.collectionLitExpr 'arrayLiteral'
+		return checkFromArrayLiteral(c, p: p, ms: ms, head: head, e: e, ty: ty, value: value, errs: errs)
+	end 'arrayLiteral'
+	return checkFromString(c, p: p, ms: ms, head: head, e: e, ty: ty, value: value, errs: errs)
+end 'checkFromExpr'
+
+// checkFromCollection types an array written from an array literal. A head that is an instance states the
+// element type, which each element must fit; the bare name takes the one the elements give.
+function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let name = nameOfType(p, ms: ms, t: ty)
+	if ms.tree().kindOf(value) != ast.NodeKind.collectionLitExpr 'notLiteral'
+		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal: '{name} from [a, b]'", errs: errs)
+		return ast.noType
+	end 'notLiteral'
+	if ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: value)) > 0 'map'
+		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal, and this one gives keys: '{name} from [a, b]'", errs: errs)
+		return ast.noType
+	end 'map'
+	if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.fixedArrayOrigin 'fixed'
+		return checkFromFixedArray(c, p: p, ms: ms, e: e, ty: ty, value: value, errs: errs)
+	end 'fixed'
+	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
+	var want = ast.noType
+	if not bare then want = ty
+	let literal = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs)
+	if literal == ast.noType then return ast.noType
+	if not bare 'stated'
+		_ = refusesBrand(c, p: p, ms: ms, e: value, expected: typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e)), wrong: Mismatch.expectedGot, at: offsetOf(c, p: p, ms: ms, node: value), errs: errs)
+		return ty
+	end 'stated'
+	var args = ast.TypeIDList.create(0)
+	let element = ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0)
+	args.push(element if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin else growableElement(p, ms: ms, element: element))
+	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, args: args, errs: errs)
+end 'checkFromCollection'
+
+// growableElement is the element of a collection that can grow, written from a literal that names no element: bare numbers
+// take the full-range integer, as maxon's do, since the collection may later hold any number ("full range if growable").
+// Any other element is its own. A fixed array, and an Array written from a literal, keep the range their numbers span.
+function growableElement(p ast.Project, mutates ms ast.ModuleState, element ast.TypeID) returns ast.TypeID
+	if not typeIsAnonInt(ms.types, reads: p.types, t: element) or rangeHi(ms.types, reads: p.types, t: element).gt(ast.I128.i64Max()) 'kept'
+		return element
+	end 'kept'
+	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: ast.I128.i64Min(), maxVal: ast.I128.i64Max(), inferred: true)
+end 'growableElement'
+
+// walkedElement is the type that a for binds each element of source to, where the collection's elements are of type
+// elem. A let bound to the library's Set or List written from a literal of bare numbers, whose element growableElement
+// widened to the full range, gives the range the literal's numbers span: a let is never written, and a Set or a List can
+// change only through a `mutates` or `consumes` use, which a let refuses (README, "Primitives"). The collection keeps its
+// full-range type, so every other use reads it as before. Any other source gives elem.
+function walkedElement(c Checker, p ast.Project, mutates ms ast.ModuleState, source ast.NodeID, elem ast.TypeID) returns ast.TypeID
+	let e = ast.through(ms.tree(), e: source)
+	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr or not c.typing.names.has(e as Count) then return elem
+	if nameInfoOf(c.typing, node: e).kind != ast.NameKind.nameLocal then return elem
+	let literal = grownLiteral(c, p: p, ms: ms, local: nameInfoOf(c.typing, node: e).local)
+	if literal == 0 then return elem
+	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: literal)
+	var lo = ast.I128.zero()
+	var hi = ast.I128.zero()
+	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
+		let number = ms.tree().listAt(elemsRef, index: i) as ast.NodeID
+		if ms.tree().kindOf(number) != ast.NodeKind.intLit then return elem
+		var value = ast.intLitMagnitude(ms.tree(), id: number)
+		if ast.intLitNegative(ms.tree(), id: number) then value = value.neg()
+		if i == 0 or value.lt(lo) then lo = value.clone()
+		if i == 0 or value.gt(hi) then hi = value.clone()
+	end 'each'
+	let spanned = ast.internIntRange(ms.types, reads: p.types, aliasName: "", minVal: lo, maxVal: hi, inferred: true)
+	if growableElement(p, ms: ms, element: spanned) != elem then return elem
+	return spanned
+end 'walkedElement'
+
+// grownLiteral is the array literal that the local is a let of the library's Set or List written from, `let s = Set from
+// [1, 2]`, and 0 where it is no such let. A closure's capture of the let reads the let.
+function grownLiteral(c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
+	let entry = try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")
+	if entry.isCapture 'captured'
+		let outer = capturedFrom(c, inner: local)
+		return grownLiteral(c, p: p, ms: ms, local: outer) if outer != ast.noLocal else 0 as ast.NodeID
+	end 'captured'
+	if entry.isVar or entry.isParam or entry.definedAt == 0 or ms.tree().kindOf(entry.definedAt) != ast.NodeKind.letStmt then return 0 as ast.NodeID
+	if not isLibraryType(p, ms: ms, t: entry.ty, module: ast.librarySetModule, name: ast.librarySetName) and not isLibraryType(p, ms: ms, t: entry.ty, module: ast.libraryListModule, name: ast.libraryListName) 'other'
+		return 0 as ast.NodeID
+	end 'other'
+	let init = ast.through(ms.tree(), e: ast.letStmtInit(ms.tree(), id: entry.definedAt))
+	if init == 0 or ms.tree().kindOf(init) != ast.NodeKind.fromExpr then return 0 as ast.NodeID
+	let value = ast.fromExprValue(ms.tree(), id: init)
+	if ms.tree().kindOf(value) != ast.NodeKind.collectionLitExpr or ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: value)) > 0 then return 0 as ast.NodeID
+	return value
+end 'grownLiteral'
+
+// checkFromFixedArray types a fixed array written from an array literal: an array of the element its head states, or of
+// the one the elements give, whose count is the literal's. A head that states a count takes a literal of as many elements.
+function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
+	var want = ast.noType
+	if not bare 'stated'
+		var args = ast.TypeIDList.create(0)
+		args.push(ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0))
+		let arrayOrigin = p.builtins.arrayOrigin
+		want = instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: arrayOrigin, args: args, errs: errs)
+	end 'stated'
+	let literal = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs)
+	if literal == ast.noType then return ast.noType
+	let written = ms.tree().listLen(ast.collectionLitExprElemsRef(ms.tree(), id: value)) as Count
+	if ast.statesCount(ms.types, reads: p.types, t: ty) 'counted'
+		let count = ast.statedCount(ms.types, reads: p.types, t: ty)
+		if written != count 'otherCount'
+			failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{nameOfType(p, ms: ms, t: ty)}' holds {count} elements, and the literal writes {written}: write exactly {count}", errs: errs)
+			return ast.noType
+		end 'otherCount'
+		return ty
+	end 'counted'
+	var unsized = ty
+	if bare 'bare'
+		var args = ast.TypeIDList.create(0)
+		args.push(ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0))
+		unsized = instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, args: args, errs: errs)
+		if unsized == ast.noType then return ast.noType
+	end 'bare'
+	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: written)
+end 'checkFromFixedArray'
+
+// conformedNamed is the interface of that name that the declaration of t says it implements, as it is written there,
+// whichever declaration of the name that is: Maxon finds a type's conformance to the literal interfaces by their names.
+function conformedNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
+	let conforms = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).conforms)
+	for i in 0 upto conforms.count() 'each'
+		if ast.typeEntry(ms.types, reads: p.types, t: conforms.get(i)).name == name then return conforms.get(i)
+	end 'each'
+	return ast.noType
+end 'conformedNamed'
+
+// implementsNamed is whether the declaration of t says it implements an interface of that name.
+function implementsNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	return conformedNamed(p, ms: ms, t: t, name: name) != ast.noType
+end 'implementsNamed'
+
+// checkFromArrayLiteral types a type written from an array literal, which is a call of its `init` with the literal as the
+// array it takes. The type says `implements InitableFromArrayLiteral with Element` and its `init` takes `Array with
+// Element`. A head that is an instance states the element, which each of the literal's elements must fit; the bare name
+// of a generic type takes its type arguments from the literal's elements through `init`'s parameter.
+function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let name = nameOfType(p, ms: ms, t: ty)
+	let declared = conformedNamed(p, ms: ms, t: ty, name: arrayLiteralInterface)
+	if declared == ast.noType 'doesNotConform'
+		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: arrayLiteralInterface), errs: errs)
+		return ast.noType
+	end 'doesNotConform'
+	if ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: value)) > 0 'map'
+		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes an array literal, and this one gives keys: '{name} from [a, b]'", errs: errs)
+		return ast.noType
+	end 'map'
+	let init = methodNamed(p, ms: ms, t: ty, name: initName)
+	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 'missing'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{initName}"), errs: errs)
+		return ast.noType
+	end 'missing'
+	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) 'borrowed'
+		return ast.noType
+	end 'borrowed'
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
+	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
+	let off = offsetOf(c, p: p, ms: ms, node: e)
+	var made = ty
+	var args = ast.cloneTypeArgs(ast.typeArgsOf(ms.types, reads: p.types, t: ty))
+	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 'bare'
+		if checkExpecting(c, p: p, ms: ms, e: value, want: ast.noType, errs: errs) == ast.noType then return ast.noType
+		args = openArgs(generics.count())
+		let element = growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value), index: 0))
+		match consumes indexOfType(generics, t: ast.typeArgAt(ms.types, reads: p.types, t: declared, index: 0)) 'elementParam'
+			some(i) then try args.set(i, value: element) otherwise panic("args: index out of range")
+			none then break
+		end 'elementParam'
+		let mark = errs.count()
+		args = inferRest(c, p: p, ms: ms, node: e, callee: "{name}.{initName}", params: generics, args: args, spans: openArgs(generics.count()), result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy, erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, cause: diag.ErrorCause.none, errs: errs)
+		if failedSince(errs, mark: mark) then return ast.noType
+		made = instantiateGeneric(c, p: p, ms: ms, off: off, orig: ty, args: args, errs: errs)
+		if made == ast.noType then return ast.noType
+	end 'bare'
+	let given = applySpecs(p, ms: ms, specs: specs, params: generics, args: args)
+	let conformance = conformanceTo(p, ms: ms, from: c.modID, t: made, iface: ast.originOf(ms.types, reads: p.types, t: declared))
+	var elementArgs = ast.TypeIDList.create(0)
+	elementArgs.push(ast.typeArgAt(ms.types, reads: p.types, t: conformance, index: 0))
+	let want = instantiateGeneric(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, args: elementArgs, errs: errs)
+	if (try given.get(0) otherwise panic("given: index out of range")).ty != want 'otherElement'
+		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: "'{name}.{initName}' takes '{nameOfType(p, ms: ms, t: (try given.get(0) otherwise panic("given: index out of range")).ty)}', where 'implements {arrayLiteralInterface}' states '{nameOfType(p, ms: ms, t: want)}'", errs: errs)
+		return ast.noType
+	end 'otherElement'
+	if checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) == ast.noType then return ast.noType
+	recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value)
+	return made
+end 'checkFromArrayLiteral'
+
+// recordInitCall records `Type from value` as the static call of the type's init that it is, with the literal as its
+// argument. An init of a generic type is an instance that the function being checked needs.
+function recordInitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, init ast.FuncID, args ast.TypeIDList, specs ast.ParamSpecList, value ast.NodeID)
+	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: init, receiverTy: ast.noType)
+	var ordered = ast.NodeIDList.create(0)
+	ordered.push(value)
+	info.typeArgs = args.clone()
+	info.paramSpecs = specs.clone()
+	info.ordered = ordered.clone()
+	info.selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).selfConv
+	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).intrinsic
+	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result
+	c.typing.calls.insert(e as Count, value: info)
+	if args.count() > 0 'generic'
+		queueMethodBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), method: init, args: args)
+		recordUse(c, call: e)
+	end 'generic'
+end 'recordInitCall'
+
+// checkFromString types a type written from a string literal, which is a call of its `init` with the literal. The `init`
+// need not be visible where the literal is written, as an array literal's need not: the conformance is the door, and the
+// author named no function (maxon's `mintSpellsTheWholeCallee` for `fromConstructionInit`). So a type whose `init` is its
+// own keeps every other caller out of it, `HttpFieldName.init(text)` among them.
+function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let name = nameOfType(p, ms: ms, t: ty)
+	if ms.tree().kindOf(value) != ast.NodeKind.strLit 'notLiteral'
+		var expected = "a string literal: '{name} from \"text\"'"
+		if implementsNamed(p, ms: ms, t: ty, name: arrayLiteralInterface) and not implementsNamed(p, ms: ms, t: ty, name: stringLiteralInterface) 'array'
+			expected = "an array literal: '{name} from [a, b]'"
+		end 'array'
+		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes {expected}", errs: errs)
+		return ast.noType
+	end 'notLiteral'
+	if not ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: value)) 'interpolated'
+		// The literal door takes text the source states, which `init` assumes valid; text made at run time is the type's
+		// checked constructor's (README, "Where it differs from Maxon").
+		failAt(c, p: p, ms: ms, node: value, code: diag.errFromInterpolated, msg: "'{name} from' takes a string literal with no interpolation: the text a type is written from is the source's, which its 'init' takes as valid; build text made at run time with the type's own constructor", errs: errs)
+		return ast.noType
+	end 'interpolated'
+	if not implementsNamed(p, ms: ms, t: ty, name: stringLiteralInterface) 'doesNotConform'
+		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: stringLiteralInterface), errs: errs)
+		return ast.noType
+	end 'doesNotConform'
+	let init = methodNamed(p, ms: ms, t: ty, name: initName)
+	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic 'missing'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{initName}"), errs: errs)
+		return ast.noType
+	end 'missing'
+	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) 'borrowed'
+		return ast.noType
+	end 'borrowed'
+	let stringTy = p.builtins.stringTy
+	if checkExpecting(c, p: p, ms: ms, e: value, want: stringTy, errs: errs) == ast.noType then return ast.noType
+	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
+	recordInitCall(c, p: p, ms: ms, e: e, init: init, args: ast.TypeIDList.create(0), specs: specs, value: value)
+	return ty
+end 'checkFromString'

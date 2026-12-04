@@ -1,0 +1,126 @@
+// The reap of a child measures it: the most memory it held and the CPU time it used, as the system gives them at the wait that takes
+// the child (wait4 on Linux and macOS, GetProcessTimes and GetProcessMemoryInfo on Windows), in bytes and nanoseconds whatever unit the
+// system counts in. A child that touches 100 MiB and ends has a peak of at least half that (Linux's ru_maxrss is the kernel's
+// approximate resident high-water, which can be slightly below the pages a process touched: a child that held 50.2 MiB read 49.9 MiB
+// in 1 of 600 runs), and both CPU times are known, for the result of a
+// run that is collected and for a streaming child that is waited for. The most memory the child had committed is known where the
+// system keeps it of a process that has ended, which Windows does (PeakPagefileUsage): at least what the child touched there, and
+// absent, never 0, on Linux and macOS. A word that names no result or no child has no figures.
+// native-only
+//> a collected child: known=3 peak=true cpu=true commit=true
+//> a streaming child: known=3 peak=true cpu=true commit=true
+//> a word that names none: result=0 child=0
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let stdinNone = 0
+
+let outputCollect = 2
+
+let unlimited = 0
+
+let noFlags = 0
+
+let parentEnvironment = 1
+
+// The figures of a usage, by number: which are known, then the peak memory in bytes and the user and system CPU times in nanoseconds.
+let figureKnown = 0 as FullRangeInt
+
+let figurePeakMemory = 1 as FullRangeInt
+
+let figureUserNanos = 2 as FullRangeInt
+
+let figureSystemNanos = 3 as FullRangeInt
+
+let figurePeakCommit = 4 as FullRangeInt
+
+// The bits of the known figures: the peak memory and the CPU times, which every system gives, and the most committed memory.
+let knownCommon = 3 as FullRangeInt
+
+let knownCommit = 4 as FullRangeInt
+
+// What the child touches: 100 MiB.
+let touchedBytes = 104857600
+
+// What the peak memory of the child is at least: half of what it touched. Linux's ru_maxrss is approximate and was measured slightly
+// below the pages touched (128 KiB in the worst run seen), so the bound leaves it far more room than that.
+let peakFloorBytes = 52428800
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// child writes every byte of a block of touchedBytes, which a system that gives a page when it is written has to find room for.
+function child() returns ExitCode
+	let block = ByteArray.create(touchedBytes)
+	print("{block.count() == touchedBytes}\n")
+	return 0
+end 'child'
+
+// spawnCollected starts this program as a child that touches memory, with its output collected, and gives its handle, or -1.
+function spawnCollected() returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawn(argv.managed, 2, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputCollect, empty.cstr(), unlimited, outputCollect, empty.cstr(), unlimited, noFlags, 0)
+end 'spawnCollected'
+
+// spawnStreaming starts this program as a streaming child that touches memory, and gives its handle, or -1.
+function spawnStreaming() returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawnStreaming(argv.managed, 2, empty.cstr(), 0, env.managed, parentEnvironment)
+end 'spawnStreaming'
+
+// keepsCommit is whether the system gives the most memory a child that has ended had committed: Windows does.
+function keepsCommit() returns bool
+	#if os(Windows)
+		return true
+	#else
+		return false
+	#endif
+end 'keepsCommit'
+
+// describe is the line of what was measured: which of the figures every system gives are known, whether the peak is at least
+// peakFloorBytes, whether both CPU times are known (a time is no less than 0, so that is all a run can hold it to), and whether the most
+// committed memory is known exactly where the system keeps it, and then no less than what the child touched.
+function describe(known FullRangeInt, peak FullRangeInt, user FullRangeInt, system FullRangeInt, commit FullRangeInt) returns String
+	let commitKnown = (known and knownCommit) != 0
+	let commitRight = commitKnown == keepsCommit() and (not commitKnown or commit >= touchedBytes)
+	return "known={known and knownCommon} peak={peak >= peakFloorBytes} cpu={user >= 0 and system >= 0} commit={commitRight}"
+end 'describe'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child()
+	let collected = spawnCollected()
+	if collected == -1 'unstarted'
+		print("{String.init(__Builtins.subprocessLastErrorMessage())}\n")
+		return 3
+	end 'unstarted'
+	let result = __Builtins.subprocessWaitCollect(collected, 0)
+	print("a collected child: {describe(__Builtins.subprocessResultUsage(result, figureKnown), peak: __Builtins.subprocessResultUsage(result, figurePeakMemory), user: __Builtins.subprocessResultUsage(result, figureUserNanos), system: __Builtins.subprocessResultUsage(result, figureSystemNanos), commit: __Builtins.subprocessResultUsage(result, figurePeakCommit))}\n")
+	__Builtins.subprocessResultRelease(result)
+	__Builtins.subprocessReleaseHandle(collected)
+	let streaming = spawnStreaming()
+	if streaming == -1 then return 4
+	_ = __Builtins.subprocessWaitExit(streaming, 0)
+	print("a streaming child: {describe(__Builtins.subprocessChildUsage(streaming, figureKnown), peak: __Builtins.subprocessChildUsage(streaming, figurePeakMemory), user: __Builtins.subprocessChildUsage(streaming, figureUserNanos), system: __Builtins.subprocessChildUsage(streaming, figureSystemNanos), commit: __Builtins.subprocessChildUsage(streaming, figurePeakCommit))}\n")
+	__Builtins.subprocessReleaseHandle(streaming)
+	print("a word that names none: result={__Builtins.subprocessResultUsage(-1, figurePeakMemory)} child={__Builtins.subprocessChildUsage(-1, figurePeakMemory)}\n")
+	return 0
+end 'main'

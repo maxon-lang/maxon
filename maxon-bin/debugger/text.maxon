@@ -1,0 +1,96 @@
+// The lines a conversational session prints for each answer, maxon's DebugText: the same answers as the batch's JSON,
+// rendered for a reader.
+
+let frameIndent = "  "
+
+let inFunctionLead = " in "
+
+let valueIndent = "    "
+
+let candidateSeparator = ", "
+
+let unknownPositionText = "at an unknown position"
+
+// textLines are the lines of a reply.
+export function textLines(reply DebugReply) returns StringArray
+	var lines = StringArray.create(0)
+	match reply 'which'
+		quit then lines.push("quit")
+		spoken(spokenLines) then lines.append(spokenLines.clone())
+		breakpoint(answer) then lines.push(breakpointText(answer))
+		stopped(stop) then appendStop(lines, stop: stop)
+		walked(frames) then appendFrames(lines, frames: frames)
+		locals(functionName, values) then appendLocals(lines, functionName: functionName, values: values)
+		value(tree) then appendRoots(lines, tree: tree, indent: "")
+		exited(code) then lines.push("the program exited with code {code}")
+		crashed(status) then lines.push("the program crashed with status {hexWord(status)}")
+		timedOut(waitingFor) then lines.push("timed out waiting for {waitingFor}")
+		failed(message) then lines.push("error: {message}")
+	end 'which'
+	return lines
+end 'textLines'
+
+// namePhrase is a function's name after a lead, or nothing for none.
+function namePhrase(functionName String, lead String) returns String
+	return "" if functionName == "" else "{lead}{functionName}"
+end 'namePhrase'
+
+function breakpointText(answer BreakAnswer) returns String
+	if answer.action == "ambiguous" then return "'{answer.target}' is ambiguous: it names {joined(answer.candidates)}"
+	if answer.action == "no-match" then return "'{answer.target}' names no function"
+	if answer.action == "refused" then return "breakpoint at {answer.file}:{answer.line} refused ({answer.reason})"
+	if answer.action == "no-code" then return "no code at {answer.file}:{answer.line}"
+	return "breakpoint {answer.action} at {answer.file}:{answer.line}{namePhrase(answer.functionName, lead: inFunctionLead)} ({answer.offsets.count()} site(s))"
+end 'breakpointText'
+
+function joined(names StringArray) returns String
+	var out = ""
+	for i in 0 upto names.count() 'names'
+		out = "{out}{candidateSeparator}{names.get(i)}" if i > 0 else names.get(i).clone()
+	end 'names'
+	return out
+end 'joined'
+
+function appendStop(mutates lines StringArray, stop StopReport)
+	lines.push(stopHeadline(stop))
+	for i in 0 upto stop.source.count() 'source'
+		let marker = "->" if stop.source.get(i).current else "  "
+		lines.push("{marker} {stop.source.get(i).line}\t{stop.source.get(i).text}")
+	end 'source'
+end 'appendStop'
+
+function stopHeadline(stop StopReport) returns String
+	if stop.reason == trapReason then return "trap at {stop.file}:{stop.line} ({hexWord(stop.offset)})"
+	if stop.reason == faultReason 'fault'
+		return "fault at {stop.file}:{stop.line}{namePhrase(stop.functionName, lead: inFunctionLead)}: {stop.fault} ({hexWord(stop.offset)}); continuing ends the program"
+	end 'fault'
+	return "stopped ({stop.reason}) at {stop.file}:{stop.line}{namePhrase(stop.functionName, lead: inFunctionLead)}"
+end 'stopHeadline'
+
+function appendFrames(mutates lines StringArray, frames FrameList)
+	for i in 0 upto frames.count() 'frames'
+		let inlined = " [inlined]" if frames.get(i).inlined else ""
+		let position = unknownPositionText if frames.get(i).file == "" else "at {frames.get(i).file}:{frames.get(i).line}"
+		lines.push("{frameIndent}#{frames.get(i).number} {frames.get(i).functionName}{inlined} {position}")
+	end 'frames'
+end 'appendFrames'
+
+function appendLocals(mutates lines StringArray, functionName String, values ValueTree)
+	lines.push("locals{namePhrase(functionName, lead: " of ")}:")
+	appendRoots(lines, tree: values, indent: valueIndent)
+end 'appendLocals'
+
+function appendRoots(mutates lines StringArray, tree ValueTree, indent String)
+	for i in 0 upto tree.roots.count() 'roots'
+		appendValue(lines, tree: tree, index: tree.roots.get(i), indent: indent)
+	end 'roots'
+end 'appendRoots'
+
+function appendValue(mutates lines StringArray, tree ValueTree, index Count, indent String)
+	let node = tree.nodeAt(index).clone()
+	let shown = node.display.clone() if node.unavailable == "" else "<{node.unavailable}>"
+	lines.push("{indent}{node.name} : {node.typeName} = {shown}")
+	for i in 0 upto node.children.count() 'children'
+		appendValue(lines, tree: tree, index: node.children.get(i), indent: "{indent}{valueIndent}")
+	end 'children'
+end 'appendValue'

@@ -1,0 +1,43 @@
+// A leaf that its root signed with SHA-1 parses, and its chain is refused with unsupportedAlgorithm where the leaf's
+// signature is checked: nothing verifies by SHA-1, as Go's CheckSignature refuses it. Interpreted too: the refusal comes
+// before any arithmetic of a signature.
+// Generated once with openssl 3.5 in a scratch directory (the DER below as hex), valid from 2026-11-30 for a year
+// (verified at 2027-01-01): an RSA-2048 root, `req -x509 -sha1`, and an EC P-256 leaf for example.test that it signed
+// with `-sha1`.
+//> leaf: sha1WithRsaEncryption true
+//> refused: true
+
+let rootHex = "30820308308201f0a003020102020101300d06092a864886f70d010105050030153113301106035504030c0a5348412d3120526f6f74301e170d3236313133303131353335365a170d3336313132373131353335365a30153113301106035504030c0a5348412d3120526f6f7430820122300d06092a864886f70d01010105000382010f003082010a0282010100b7f01304dc8f71447745edaf81f95623093bf1d251114c0824c6cd72be65b1521d7f9de70bdabc37f090e7df9b854188c5c5909a81cc83d087eada4b4bfb0daab59f3e901b87130bc0cff34cad583813a78c62512b03e1fbef51b291f5520853c597c985c033232bdda2d92d5d91b540c9ca818b23ad55e55d4d60ccae64480c6d1f48121a084f27c42b1bd7fbf69f2987b6b7861f73f98bb4647a6b896ce473554aa52df21cdb6c6fe30ca64211bcaa38f1820140a146f2380cfca25e7566ee421329fa05b8f1fe07b6cbc74722ae8cb908559697ef4db3272dd1f086011bfafa7fb55f4b42633227ab90bb0b56f549b1b5b74a11e72e62a68d3172c30771710203010001a3633061301d0603551d0e04160414da17ba17cf8b7fb6bc46a3c5a8c7cbd89fadc352301f0603551d23041830168014da17ba17cf8b7fb6bc46a3c5a8c7cbd89fadc352300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300d06092a864886f70d010105050003820101007d70eb09e6a1fdc17ac391c6d52a6fc6bde01251e400b238d3bbc5eef3471ac056dbf881a4c64db60682f715e310592cfac4a122476e49530f1fa187dcd8b9c01923384bd0ad0e279a8621c7f2f993582424885f55d731af5ed27dfe2c790897f98cefd7b61ac81f4e0a1492c464d1d12c533fa9525c72c4120895b8fe796186896ff526066a1d683a5c2cc4aa2c132e13146ae6afeb2ac28b028905ec3bbc5d411057105b5a71ff679a63e9826772e22972d6fb34522e1e91c3e0b3ae9e94bb068c8de351e3bbf2b06a4d8c589fbbb86e24e93e40bc4987e3438294c62d12c9430375946f434a27f2356643e43631ecba1ef3d36f8ad2bb07bca68c5a88d010"
+
+let leafHex = "3082026c30820154a003020102020103300d06092a864886f70d010105050030153113301106035504030c0a5348412d3120526f6f74301e170d3236313133303131353335365a170d3237313133303131353335365a30173115301306035504030c0c6578616d706c652e746573743059301306072a8648ce3d020106082a8648ce3d03010703420004668ee7f1e6a4244f2218c96531332f06d9dc10836b3560cbb09826aae9f5d52bf513759ec801b1441dcc8946f4432b9197639eb30e9b0ef49bd4f5e6b687a625a3818f30818c300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b0601050507030130170603551d110410300e820c6578616d706c652e74657374301d0603551d0e041604141162de2604ffe0c4a9f3f0291ce40a09addb1991301f0603551d23041830168014da17ba17cf8b7fb6bc46a3c5a8c7cbd89fadc352300d06092a864886f70d01010505000382010100727226a755b92c50f540191fbe4a830d0a6da4fd303b4fe3e8300280b6a2c69e0f0a7c5ee7f7241002b8f413d3416514fcaa27dc5de2e41c6fc55ecac7a3472e307774ec03180e9f331b378f49988fecc06a20e032a662b72a39510809e1736eee4a5331342fe38beaf963351841b5d7ece6218623eb5414a217679c4bdbdbf335a3a472ed9f76cc162237458629af975c5aaaf1c3c7752e34480b441319878127ece34454b28368ba0d0265d74186d1f1d8e5f47a8d22fba7a0496eaa06ae652b52b3f5e1fb50f57851cb22a6d1c599543ef9344cad2a44bdc0ac9c147184521a2a6c6336038146c17532ba7445f6c6436c5a7ee6ecb2752d6f844744ec38b0"
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		var digit = try (symbol - 0x30) as Byte otherwise panic("out of range")
+		if symbol >= 0x61 then digit = symbol - 0x57
+		if isHigh 'first'
+			high = digit
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function outcome(leaf ByteArray, intermediates ByteArrays, roots ByteArrays) returns String
+	let chain = try X509.verify(leaf, intermediates: intermediates, roots: roots, host: X509VerifyHost.named("example.test"), now: 1798761600) otherwise (error) 'refused'
+		return "refused: {error == X509VerifyError.unsupportedAlgorithm}"
+	end 'refused'
+	return "verified, {chain.count()} certificates"
+end 'outcome'
+
+function main() returns ExitCode
+	let leaf = try X509.parse(fromHex(leafHex)) otherwise return 1
+	print("leaf: sha1WithRsaEncryption {leaf.signatureAlgorithm == X509SignatureAlgorithm.sha1WithRsaEncryption}\n")
+	print("{outcome(fromHex(leafHex), intermediates: ByteArrays.create(0), roots: ByteArrays from [fromHex(rootHex)])}\n")
+	return 0
+end 'main'

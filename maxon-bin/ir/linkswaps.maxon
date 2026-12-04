@@ -1,0 +1,146 @@
+// The runtime's functions that a link may replace (maxon-bin/backend/start.maxon, SchedulerChoice, its options and the swaps a build
+// settles), each with the symbol of the form the link puts in its place, and the witnesses of the options. This list is the
+// one source of both the link's substitutes and the inliner's refusal (Leaves.classify, maxon-bin/opt/inline.maxon): such a
+// function is never copied into its callers, since a copy, folded at its call, would keep the replaced form whatever the link
+// chooses, as descendantsTrackedAlways's `return true` once was in the tracking's decision, and a witness copied into every
+// caller would never be reached.
+
+// LinkSwap is a runtime function that a link may replace, and the symbol of what replaces it.
+export type LinkSwap
+	export var replaced as Rt
+	export var alone as String
+
+	export static function make(replaced Rt, consumes alone String) returns LinkSwap
+		return LinkSwap{replaced: replaced, alone: alone}
+	end 'make'
+end 'LinkSwap'
+
+export typealias LinkSwapList = Array with LinkSwap
+
+// unbracketedSymbol does nothing: the single-thread form of the blocking bracket's two ends and of the exit claim.
+export let unbracketedSymbol = "rt.unbracketed"
+
+// setExitCodeAloneSymbol is Process.setExitCode without the scheduler, which keeps the code in the start's data.
+export let setExitCodeAloneSymbol = "rt.setExitCodeAlone"
+
+// pinAloneSymbol, unpinAloneSymbol and pinDepthAloneSymbol are Scheduler.pinToMachine, unpinFromMachine and pinDepth without
+// the scheduler, which count the pins of the one thread in the start's data: a pin always holds, and its token, the one
+// thread's, is 1; an unpin with none is the fatal error that rt.unpin's is. The release of a pin by its token is that same
+// unpin, since every token there is the one thread's.
+export let pinAloneSymbol = "rt.pinAlone"
+
+export let unpinAloneSymbol = "rt.unpinAlone"
+
+export let pinDepthAloneSymbol = "rt.pinDepthAlone"
+
+// schedulerSwaps are the scheduler's routines that code outside it names, each with its form for a program of one thread,
+// which the link puts in their place where the program runs no scheduler.
+export function schedulerSwaps() returns LinkSwapList
+	var swaps = LinkSwapList.create(0)
+	swaps.push(LinkSwap.make(Rt.rtEnterBlocking, alone: unbracketedSymbol))
+	swaps.push(LinkSwap.make(Rt.rtExitBlocking, alone: unbracketedSymbol))
+	swaps.push(LinkSwap.make(Rt.rtExitClaim, alone: unbracketedSymbol))
+	swaps.push(LinkSwap.make(Rt.rtOsSetExitCode, alone: setExitCodeAloneSymbol))
+	swaps.push(LinkSwap.make(Rt.rtSchedPin, alone: pinAloneSymbol))
+	swaps.push(LinkSwap.make(Rt.rtSchedPinToken, alone: pinAloneSymbol))
+	swaps.push(LinkSwap.make(Rt.rtSchedUnpin, alone: unpinAloneSymbol))
+	swaps.push(LinkSwap.make(Rt.rtSchedUnpinToken, alone: unpinAloneSymbol))
+	swaps.push(LinkSwap.make(Rt.rtSchedPinDepth, alone: pinDepthAloneSymbol))
+	// A program without the scheduler has no log sink, so its prints never take a sink's lock, which would park.
+	swaps.push(LinkSwap.make(Rt.rtLogStandardWrite, alone: unbracketedSymbol))
+	return swaps
+end 'schedulerSwaps'
+
+// hashEnvironmentSwaps are the runtime's functions that a build not given --hash-env replaces, whatever the live code reaches:
+// the answer that the process reads MAXON_HASH_SEED and MAXON_HASH_TIER, which is then the answer that it reads neither,
+// and the making of the hash state before main, which is then nothing (runtime/hash.maxon).
+export function hashEnvironmentSwaps() returns LinkSwapList
+	var swaps = LinkSwapList.create(0)
+	swaps.push(LinkSwap.make(Rt.rtHashEnvironmentHonoured, alone: rtSymbol(Rt.rtHashEnvironmentIgnored)))
+	swaps.push(LinkSwap.make(Rt.rtHashAtStart, alone: unbracketedSymbol))
+	return swaps
+end 'hashEnvironmentSwaps'
+
+// fastPreemptionSwaps are the runtime's functions that the lowering of a build given --fast-preemption replaces at each call
+// (settledTarget): the monitor's slice is then a hundredth of Go's, a debugging aid that shows in minutes what a stop of a
+// green thread between two instructions breaks. The lowering settles them, not the link, so that every other build copies
+// the slice into the monitor as the constant it is and has no trace of the switch.
+export function fastPreemptionSwaps() returns LinkSwapList
+	var swaps = LinkSwapList.create(0)
+	swaps.push(LinkSwap.make(Rt.rtPreemptSlice, alone: rtSymbol(Rt.rtPreemptSliceFast)))
+	return swaps
+end 'fastPreemptionSwaps'
+
+// reportBoundsAtExitSymbol writes the count of the bounds tests run, as rt.reportBoundsTests does, and gives back the exit
+// code: the stub defines it only in a build given --count-bounds-tests.
+export let reportBoundsAtExitSymbol = "rt.reportBoundsAtExit"
+
+// boundsTestsSwaps are the runtime's functions that a build given --count-bounds-tests replaces: Process.exit then writes the
+// count before it ends the process, as the end of main's green thread does.
+export function boundsTestsSwaps() returns LinkSwapList
+	var swaps = LinkSwapList.create(0)
+	swaps.push(LinkSwap.make(Rt.rtBoundsTestsAtExit, alone: reportBoundsAtExitSymbol))
+	return swaps
+end 'boundsTestsSwaps'
+
+// hashStartOption is the making of the hash state before main in a build given --hash-env, which the link takes only where
+// the live code reaches the hash state otherwise (rt.processHashState): a program that never hashes reads neither variable,
+// as maxon's that contains no hash runtime does not. A build not given --hash-env settles it as nothing
+// (hashEnvironmentSwaps).
+export function hashStartOption() returns LinkSwapOption
+	var swaps = LinkSwapList.create(0)
+	swaps.push(LinkSwap.make(Rt.rtHashAtStart, alone: unbracketedSymbol))
+	return LinkSwapOption.make(Rt.rtProcessHashState, swaps: swaps)
+end 'hashStartOption'
+
+// LinkSwapOption is a part of the runtime that a link takes only where its live code reaches witness: until then each of
+// swaps stands in place of its runtime function (maxon-bin/backend/linker.maxon, LinkOption).
+export type LinkSwapOption
+	export var witness as Rt
+	export var swaps as LinkSwapList
+
+	export static function make(witness Rt, consumes swaps LinkSwapList) returns LinkSwapOption
+		return LinkSwapOption{witness: witness, swaps: swaps}
+	end 'make'
+end 'LinkSwapOption'
+
+export typealias LinkSwapOptionList = Array with LinkSwapOption
+
+// linkOptions are the runtime's parts that a link takes only where the live code reaches them (runtime/process.maxon):
+// - the answer that the program tracks its descendants from its start, which is the answer that it tracks them only where a
+//   token asks, until the live code ends its descendants (rt.os.endDescendants);
+// - the decision of the tracking before main runs, which does nothing until the live code reads the tracking, by starting a
+//   child or ending its descendants (rt.descendantTracking).
+export function linkOptions() returns LinkSwapOptionList
+	var options = LinkSwapOptionList.create(0)
+	var always = LinkSwapList.create(0)
+	always.push(LinkSwap.make(Rt.rtDescendantsTrackedAlways, alone: rtSymbol(Rt.rtDescendantsTrackedOnToken)))
+	options.push(LinkSwapOption.make(Rt.rtOsEndDescendants, swaps: always))
+	var start = LinkSwapList.create(0)
+	start.push(LinkSwap.make(Rt.rtDescendantsAtStart, alone: unbracketedSymbol))
+	options.push(LinkSwapOption.make(Rt.rtDescendantTracking, swaps: start))
+	return options
+end 'linkOptions'
+
+// isLinkReplaced is whether the runtime function of a link symbol is one whose code the link must find as it is: one it may
+// replace, or the witness of an option, whose reach decides the option, and which a copy into its callers would hide.
+export function isLinkReplaced(symbol String) returns bool
+	for swap in schedulerSwaps() 'scheduler'
+		if rtSymbol(swap.replaced) == symbol then return true
+	end 'scheduler'
+	for swap in hashEnvironmentSwaps() 'hashEnvironment'
+		if rtSymbol(swap.replaced) == symbol then return true
+	end 'hashEnvironment'
+	for swap in boundsTestsSwaps() 'boundsTests'
+		if rtSymbol(swap.replaced) == symbol then return true
+	end 'boundsTests'
+	var options = linkOptions()
+	options.push(hashStartOption())
+	for option in options 'options'
+		if rtSymbol(option.witness) == symbol then return true
+		for swap in option.swaps 'swaps'
+			if rtSymbol(swap.replaced) == symbol then return true
+		end 'swaps'
+	end 'options'
+	return false
+end 'isLinkReplaced'

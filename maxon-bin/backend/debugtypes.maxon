@@ -1,0 +1,353 @@
+// The type table of the debug info (README, "Debug info"), maxon's (maxon-bin/Compiler/Debug/MxdbgTypeTable.maxon): every
+// type a local of the program has, and every type a field, a case or an element of one of them has, closed by a worklist,
+// each by its kind, size, alignment, signedness, fields and element type as minimaxon lays it out, numbered in the order of
+// their names, which is the type id a field or a local names. How a holder keeps a value comes from the layout table alone
+// (ir.holding), matched on every case: a word or two in place; a record, a union and an array the address of a box (ir.recordBoxBytes,
+// a union's first word its case index); a record held in place its fields' words themselves where a field or an element
+// holds it (kind inPlaceStruct, its own entry beside the struct's, which a variable's address of the words is); an enum its
+// case index, which its fields' offsets are. A field of an enum or a union is a case, typed by its payload: void for none,
+// the one value's type, and noType, described as a managed record, for several. An array's size is its elements' stride in
+// its buffer.
+
+// Sizes and alignments of what the table describes.
+let wordSize = 8 as Count
+
+let vectorSize = 16 as Count
+
+let vector256Size = 32 as Count
+
+let boolSize = 1 as Count
+
+// severalValuesName is how the table names noType, the payload of a case that holds more than one value, or a type it
+// cannot name.
+let severalValuesName = "<values>"
+
+// An entry is told by its reference: the type shifted up one bit, and the bit that says the entry is of the type held in place.
+let inPlaceBit = 1 as Count
+
+// refOf is the reference of the entry of t, in place or as a variable holds it.
+function refOf(t ast.TypeID, inPlace bool) returns Count
+	let word = (t as Count) shl 1
+	return word or inPlaceBit if inPlace else word
+end 'refOf'
+
+function typeOfRef(ref Count) returns ast.TypeID
+	return try (ref shr 1) as ast.TypeID otherwise panic("backend: a type reference past a type")
+end 'typeOfRef'
+
+function isInPlaceRef(ref Count) returns bool
+	return (ref and inPlaceBit) != 0
+end 'isInPlaceRef'
+
+// entryOf is the reference of the entry that describes a value of t held as h: the words themselves where h is held in place
+// among the holder's, and the type's own entry where the holder's word is, or holds, the value or its address. Every way
+// of holding is named, so a new one is decided here before the table builds.
+function entryOf(h ir.Holding, t ast.TypeID) returns Count
+	return match h 'holding'
+		heldWord gives refOf(t, inPlace: false)
+		heldString gives refOf(t, inPlace: false)
+		heldBox gives refOf(t, inPlace: false)
+		heldAddress(_) gives refOf(t, inPlace: false)
+		heldInline(_) gives refOf(t, inPlace: true)
+		heldPacked gives refOf(t, inPlace: false)
+	end 'holding'
+end 'entryOf'
+
+// isAddress is whether a variable's word of the way h holds a value is an address, of its box or of its words.
+function isAddress(h ir.Holding) returns bool
+	return match h 'holding'
+		heldWord gives false
+		heldString gives false
+		heldBox gives true
+		heldAddress(_) gives true
+		heldInline(_) gives panic("backend: a variable that holds its words among its own")
+		heldPacked gives panic("backend: a variable that holds a byte of a buffer")
+	end 'holding'
+end 'isAddress'
+
+type DebugTypes
+	// By the place each was found at: the type, whether the entry is of it held in place, its name, kind, size, alignment,
+	// flags, whether a variable's word of it is an address, its element's reference and whether it has one, and its fields
+	// from fieldFirst up to the next one's.
+	var keys as ast.TypeIDList
+	var inPlace as BoolList
+	var found as table.IntMap with Count
+	var names as ast.StringList
+	var kinds as Array with mxdbg.MxdbgIndex
+	var sizes as project.CountList
+	var aligns as project.CountList
+	var flags as Array with mxdbg.MxdbgIndex
+	var addresses as BoolList
+	var elements as project.CountList
+	var hasElement as BoolList
+	var fieldFirst as project.CountList
+	var fieldNames as ast.StringList
+	var fieldOffsets as project.CountList
+	var fieldRefs as project.CountList
+	// pending are the references still to describe; order is the places in the order of their names, and idOf the type id of
+	// each place, once sealed.
+	var pending as project.CountList
+	var order as project.CountList
+	var idOf as project.CountList
+
+	static function new() returns DebugTypes
+		return DebugTypes{keys: ast.TypeIDList.create(0), inPlace: BoolList.create(0), found: table.IntMap.new(), names: ast.StringList.create(0), kinds: Array.create(0), sizes: project.CountList.create(0), aligns: project.CountList.create(0), flags: Array.create(0), addresses: BoolList.create(0), elements: project.CountList.create(0), hasElement: BoolList.create(0), fieldFirst: project.CountList.create(0), fieldNames: ast.StringList.create(0), fieldOffsets: project.CountList.create(0), fieldRefs: project.CountList.create(0), pending: project.CountList.create(0), order: project.CountList.create(0), idOf: project.CountList.create(0)}
+	end 'new'
+
+	// close describes the type of a variable and every type it refers to.
+	function close(mutates self, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID)
+		self.closeRef(p, ms: ms, ref: refOf(t, inPlace: false))
+	end 'close'
+
+	function closeRef(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count)
+		if found.has(ref) then return
+		pending.push(ref)
+		while pending.count() > 0 'work'
+			let next = pending.pop()
+			if found.has(next) then continue 'work'
+			self.describe(p, ms: ms, ref: next)
+		end 'work'
+	end 'closeRef'
+
+	// begin starts the entry of the reference ref, which describe then completes; a variable's word of the type is an address
+	// where ir.holding says so.
+	function begin(mutates self, p ast.Project, ms ast.ModuleState, ref Count, consumes name String, kind mxdbg.MxdbgIndex, size Count, align Count, flag mxdbg.MxdbgIndex)
+		let t = typeOfRef(ref)
+		var address = false
+		if not isInPlaceRef(ref) and t != ast.noType 'variable'
+			address = isAddress(ir.holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ir.Holder.inVariable))
+		end 'variable'
+		found.insert(ref, value: keys.count())
+		keys.push(t)
+		inPlace.push(isInPlaceRef(ref))
+		names.push(name)
+		kinds.push(kind)
+		sizes.push(size)
+		aligns.push(align)
+		flags.push(flag)
+		addresses.push(address)
+		elements.push(0)
+		hasElement.push(false)
+		fieldFirst.push(fieldNames.count())
+	end 'begin'
+
+	function addField(mutates self, consumes name String, offset Count, ref Count)
+		fieldNames.push(name)
+		fieldOffsets.push(offset)
+		fieldRefs.push(ref)
+		if not found.has(ref) then pending.push(ref)
+	end 'addField'
+
+	function setElement(mutates self, ref Count)
+		let last = try keys.count() - 1 otherwise panic("backend: an element of no type")
+		try elements.set(last, value: ref) otherwise panic("elements: index out of range")
+		try hasElement.set(last, value: true) otherwise panic("hasElement: index out of range")
+		if not found.has(ref) then pending.push(ref)
+	end 'setElement'
+
+	// describe adds the entry of ref, as minimaxon lays a value of it out.
+	function describe(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count)
+		let t = typeOfRef(ref)
+		if t == ast.noType 'none'
+			self.begin(p, ms: ms, ref: ref, name: severalValuesName, kind: mxdbg.MxdbgTypeKindManagedRecord, size: wordSize, align: wordSize, flag: 0)
+			return
+		end 'none'
+		let name = ast.typeName(ms.types, reads: p.types, t: t)
+		if isInPlaceRef(ref) 'place'
+			self.describeRecord(p, ms: ms, ref: ref, name: name)
+			return
+		end 'place'
+		match ast.typeKind(ms.types, reads: p.types, t: t) 'kind'
+			invalid then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindManagedRecord, size: wordSize, align: wordSize, flag: 0)
+			primBool then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: boolSize, align: boolSize, flag: 0)
+			primString then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindString, size: ir.stringValueBytes, align: wordSize, flag: 0)
+			primCharacter then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindString, size: ir.stringValueBytes, align: wordSize, flag: 0)
+			primCString then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindString, size: ir.stringValueBytes, align: wordSize, flag: 0)
+			primVoid or
+			primNever then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, flag: 0)
+			intRange or
+			constInt then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindIntRanged, size: wordSize, align: wordSize, flag: mxdbg.MxdbgTypeFlagSigned if ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isNeg() else 0)
+			floatRange or
+			constFloat then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindFloatRanged, size: wordSize, align: wordSize, flag: mxdbg.MxdbgTypeFlagSigned)
+			record then self.describeRecord(p, ms: ms, ref: ref, name: name)
+			enumTy then self.describeCases(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindEnum)
+			unionTy then self.describeCases(p, ms: ms, ref: ref, name: name, kind: unionKind(p, ms: ms, t: t))
+			builtinArray then self.describeArray(p, ms: ms, ref: ref, name: name)
+			builtinSlotKey then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: wordSize, align: wordSize, flag: 0)
+			builtinLogSink then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: wordSize, align: wordSize, flag: 0)
+			builtinVector128 then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: vectorSize, align: vectorSize, flag: 0)
+			builtinVector256 then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: vector256Size, align: vectorSize, flag: 0)
+			builtinFrozen or
+			builtinCursor or
+			builtinView or
+			builtinGroups or
+			builtinPromise or
+			builtinReply or
+			builtinService or
+			builtinOwner or
+			typeParam or
+			interfaceTy then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindManagedRecord, size: wordSize, align: wordSize, flag: 0)
+			funcTy then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindFunction, size: wordSize, align: wordSize, flag: 0)
+		end 'kind'
+	end 'describe'
+
+	// describeArray is an array: the address of its box, its elements' entry as its buffer holds them, and their stride as its
+	// size.
+	function describeArray(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String)
+		let element = ast.typeEntry(ms.types, reads: p.types, t: typeOfRef(ref)).typeArgAt(0)
+		let held = ir.holding(ms.types, reads: p.types, b: p.builtins, t: element, holder: ir.Holder.inElement)
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: mxdbg.MxdbgTypeKindArray, size: ir.holdingBytes(held), align: wordSize, flag: 0)
+		self.setElement(entryOf(held, t: element))
+	end 'describeArray'
+
+	// describeRecord is a record's box, or its words held in place: its fields in their order, each after the words of the
+	// ones before it; a tuple's are named by their place.
+	function describeRecord(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String)
+		let t = typeOfRef(ref)
+		var types as ast.TypeIDList
+		var fieldNamesOf = ast.StringList.create(0)
+		if ast.isTupleType(ms.types, reads: p.types, t: t) 'tuple'
+			types = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.clone()
+			for i in 0 upto types.count() 'places'
+				fieldNamesOf.push("{i}")
+			end 'places'
+		end 'tuple' else 'record'
+			types = ast.TypeIDList.create(0)
+			let origin = ast.originOf(ms.types, reads: p.types, t: t)
+			for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
+				types.push(ast.fieldType(ms.types, reads: p.types, owner: t, index: i))
+				fieldNamesOf.push(ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).name.clone())
+			end 'fields'
+		end 'record'
+		// The words of a record held in place are those its box would hold.
+		let bytes = ir.recordBoxBytes(ms.types, reads: p.types, owner: t)
+		let kind = mxdbg.MxdbgTypeKindInPlaceStruct if isInPlaceRef(ref) else mxdbg.MxdbgTypeKindStruct
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: bytes, align: wordSize, flag: 0)
+		for i in 0 upto types.count() 'fields'
+			let held = ir.holding(ms.types, reads: p.types, b: p.builtins, t: types.get(i), holder: ir.Holder.inField(t, index: i))
+			self.addField((try fieldNamesOf.get(i) otherwise panic("fieldNamesOf: index out of range")).clone(), offset: ir.recordFieldOffset(ms.types, reads: p.types, owner: t, index: i), ref: entryOf(held, t: types.get(i)))
+		end 'fields'
+	end 'describeRecord'
+
+	// describeCases is an enum, a word, or a union, a box as big as its largest case's: each case a field at its case index,
+	// typed by its payload.
+	function describeCases(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String, kind mxdbg.MxdbgIndex)
+		let t = typeOfRef(ref)
+		let origin = ast.originOf(ms.types, reads: p.types, t: t)
+		let cases = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
+		var size = wordSize
+		var payloads = project.CountList.create(0)
+		for c in 0 upto cases 'cases'
+			let count = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).payload.count()
+			if kind == mxdbg.MxdbgTypeKindUnion 'box'
+				let bytes = ir.caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: c)
+				if bytes > size then size = bytes
+			end 'box'
+			if count == 0 'none'
+				payloads.push(refOf(p.builtins.voidTy, inPlace: false))
+			end 'none' else if count == 1 'one'
+				let payload = ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: c, index: 0)
+				payloads.push(entryOf(ir.holding(ms.types, reads: p.types, b: p.builtins, t: payload, holder: ir.Holder.inPayload), t: payload))
+			end 'one' else 'several'
+				payloads.push(refOf(ast.noType, inPlace: false))
+			end 'several'
+		end 'cases'
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: size, align: wordSize, flag: 0)
+		for c in 0 upto cases 'fields'
+			self.addField(ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).name.clone(), offset: caseWord(p, ms: ms, t: t, kind: kind, caseIndex: c), ref: try payloads.get(c) otherwise panic("payloads: index out of range"))
+		end 'fields'
+	end 'describeCases'
+
+	// seal numbers the types in the order of their names, the order they were found in among types of one name.
+	function seal(mutates self)
+		order.clear()
+		for i in 0 upto keys.count() 'places'
+			order.push(i)
+		end 'places'
+		var scratch = project.CountList.filled(order.count(), value: 0)
+		sortByName(order, scratch: scratch, names: names, from: 0, to: order.count())
+		idOf = project.CountList.filled(keys.count(), value: 0)
+		for id in 0 upto order.count() 'ids'
+			try idOf.set(order.get(id), value: id) otherwise panic("idOf: index out of range")
+		end 'ids'
+	end 'seal'
+
+	// idOfRef is the type id of the entry ref, which closeRef has described.
+	function idOfRef(ref Count) returns mxdbg.MxdbgIndex
+		let place = try found.get(ref) otherwise panic("backend: the debug info names a type it did not describe")
+		return mxdbg.mxdbgWord(try idOf.get(place) otherwise panic("idOf: index out of range"))
+	end 'idOfRef'
+
+	// idOfType is the type id of t as a variable holds it, which close has described.
+	function idOfType(t ast.TypeID) returns mxdbg.MxdbgIndex
+		return self.idOfRef(refOf(t, inPlace: false))
+	end 'idOfType'
+
+	// isAddressOfType is whether the word a variable of the type t holds is an address (ir.holding), which close has described.
+	function isAddressOfType(t ast.TypeID) returns bool
+		let place = try found.get(refOf(t, inPlace: false)) otherwise panic("backend: the debug info names a type it did not describe")
+		return try addresses.get(place) otherwise panic("addresses: index out of range")
+	end 'isAddressOfType'
+
+	// writeInto adds the sealed types and their fields to w, in the order of their ids.
+	function writeInto(mutates w mxdbg.MxdbgWriter)
+		for id in 0 upto order.count() 'types'
+			let at = order.get(id)
+			var element = mxdbg.MxdbgNoElementType
+			if (try hasElement.get(at) otherwise panic("hasElement: index out of range")) then element = self.idOfRef(try elements.get(at) otherwise panic("elements: index out of range"))
+			w.addType(try names.get(at) otherwise panic("names: index out of range"), kind: try kinds.get(at) otherwise panic("kinds: index out of range"), size: mxdbg.mxdbgWord(try sizes.get(at) otherwise panic("sizes: index out of range")), align: mxdbg.mxdbgWord(try aligns.get(at) otherwise panic("aligns: index out of range")), elementTypeId: element, flags: try flags.get(at) otherwise panic("flags: index out of range"))
+			var stop = fieldNames.count()
+			if nextCount(at) < fieldFirst.count() then stop = try fieldFirst.get(nextCount(at)) otherwise panic("fieldFirst: index out of range")
+			for f in (try fieldFirst.get(at) otherwise panic("fieldFirst: index out of range")) upto stop 'fields'
+				w.addField(try fieldNames.get(f) otherwise panic("fieldNames: index out of range"), offset: mxdbg.mxdbgWord(try fieldOffsets.get(f) otherwise panic("fieldOffsets: index out of range")), typeId: self.idOfRef(try fieldRefs.get(f) otherwise panic("fieldRefs: index out of range")))
+			end 'fields'
+		end 'types'
+	end 'writeInto'
+end 'DebugTypes'
+
+// sortByName sorts the places from up to to of order by their names, stably, through scratch: a merge sort.
+function sortByName(mutates order project.CountList, mutates scratch project.CountList, names ast.StringList, from Count, to Count)
+	if from >= to or nextCount(from) >= to then return
+	let mid = from + (to - from) / 2
+	sortByName(order, scratch: scratch, names: names, from: from, to: mid)
+	sortByName(order, scratch: scratch, names: names, from: mid, to: to)
+	var i = from as Count
+	var j = mid as Count
+	var k = from as Count
+	while k < to 'merge'
+		if j >= to or (i < mid and not diag.stringLess(try names.get(try order.get(j) otherwise panic("order: index out of range")) otherwise panic("names: index out of range"), b: try names.get(try order.get(i) otherwise panic("order: index out of range")) otherwise panic("names: index out of range"))) 'left'
+			try scratch.set(k, value: try order.get(i) otherwise panic("order: index out of range")) otherwise panic("scratch: index out of range")
+			i = nextCount(i)
+		end 'left' else 'right'
+			try scratch.set(k, value: try order.get(j) otherwise panic("order: index out of range")) otherwise panic("scratch: index out of range")
+			j = nextCount(j)
+		end 'right'
+		k = nextCount(k)
+	end 'merge'
+	for x in from upto to 'copy'
+		try order.set(x, value: try scratch.get(x) otherwise panic("scratch: index out of range")) otherwise panic("order: index out of range")
+	end 'copy'
+end 'sortByName'
+
+// unionKind is the debug kind of the union t: a box, or a word where the union is held as one (ir.UnionForm).
+function unionKind(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns mxdbg.MxdbgIndex
+	if ir.unionForm(ms.types, reads: p.types, t: t) == ir.UnionForm.unionBoxed then return mxdbg.MxdbgTypeKindUnion
+	return mxdbg.MxdbgTypeKindUnionWord
+end 'unionKind'
+
+// wordOffsetBits is how many bits a field's offset has, which the word that stands for a case is truncated to.
+let wordOffsetModulus = 4294967296 as ir.Word
+
+// caseWord is the offset the debug info gives the case caseIndex of t: its case index, except in a union held in the niche
+// form, whose case with no payload is at its niche, truncated to the 32 bits of an offset (an immediate reaches it).
+function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.MxdbgIndex, caseIndex Count) returns Count
+	if kind != mxdbg.MxdbgTypeKindUnionWord or caseIndex != ir.emptyCase(ms.types, reads: p.types, t: t) 'index'
+		return caseIndex
+	end 'index'
+	let form = ir.unionForm(ms.types, reads: p.types, t: t)
+	if form == ir.UnionForm.unionNull then return 0
+	if form != ir.UnionForm.unionNiche then return caseIndex
+	let niche = ir.unionNicheWord(ms.types, reads: p.types, t: t)
+	if niche < 0 then return try (niche + wordOffsetModulus) as Count otherwise panic("backend: a niche past an offset")
+	return niche as Count
+end 'caseWord'

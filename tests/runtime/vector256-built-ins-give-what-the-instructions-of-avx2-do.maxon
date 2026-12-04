@@ -1,0 +1,384 @@
+// The 256-bit vectors of x64's AVX2 (the runtime's __Raw.vector256 intrinsics, README "CPU levels"), the ones that the SHA-256 and
+// SHA-512 routines of AVX2 are written with: each built-in against a lane-by-lane scalar computation, or against the two 128-bit
+// halves it acts on by itself, with the bytes of buffers that no constant folds, and the way in and out of memory by an unaligned
+// load and store. The processor is probed as the BMI2 test does (cpuid leaf 1's OSXSAVE and AVX, xgetbv's SSE and AVX state, leaf 7's
+// BMI1, AVX2 and BMI2); where it has no AVX2, and on arm64, which has no such register and never parses the routines, the checks are
+// passed over.
+//> load and store ok
+//> words ok
+//> bitwise ok
+//> add lanes ok
+//> shift lanes ok
+//> shuffle bytes ok
+//> shuffle dwords ok
+//> align bytes ok
+//> blend ok
+//> permute 128 ok
+//> broadcast ok
+
+#if arch(x64)
+	typealias Word = bits(64)
+
+	typealias Index = int(0 to 255)
+
+	typealias Half = int(0 to 1)
+
+	let testBufferBytes = 96 as Count
+
+	let testWideBytes = 32
+
+	let testHalfBytes = 16
+
+	let testUnalignedOffset = 3
+
+	function testByte(buf Count, i Index) returns Word
+		return __Raw.loadByte(buf, offset: i as Count) as Word
+	end 'testByte'
+
+	function testSetByte(buf Count, i Index, v Word)
+		__Raw.storeByte(buf, offset: i as Count, value: (v and 0xFF) as Byte)
+	end 'testSetByte'
+
+	function testLane32(buf Count, i Index) returns Word
+		return __Raw.loadWord32(buf, offset: i * 4) as Word
+	end 'testLane32'
+
+	function testSetLane32(buf Count, i Index, v Word)
+		__Raw.storeWord32(buf, offset: i * 4, value: (v and 0xFFFFFFFF) as Count)
+	end 'testSetLane32'
+
+	function testLane64(buf Count, i Index) returns Word
+		return __Raw.loadWord(buf, offset: i * 8) as Word
+	end 'testLane64'
+
+	function testSetLane64(buf Count, i Index, v Word)
+		__Raw.storeWord(buf, offset: i * 8, value: v as Count)
+	end 'testSetLane64'
+
+	// testBit is whether bit i of a mask is set.
+	function testBit(mask Word, i Index) returns bool
+		return ((mask shr i) and 1) == 1
+	end 'testBit'
+
+	// testSame is whether the 32 bytes of two buffers are equal.
+	function testSame(x Count, y Count) returns bool
+		for i in 0 upto testWideBytes 'bytes'
+			if testByte(x, i: i) != testByte(y, i: i) then return false
+		end 'bytes'
+		return true
+	end 'testSame'
+
+	// testFill gives a buffer 64 bytes that depend on a and b: no constant of the program, so nothing folds.
+	function testFill(buf Count, a Word, b Word)
+		for i in 0 upto 64 'bytes'
+			testSetByte(buf, i: i, v: (i as Word) * a + b)
+		end 'bytes'
+	end 'testFill'
+
+	function hasAvx2() returns bool
+		if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
+		let features = __Raw.cpuid(1, subleaf: 0, register: 2)
+		if (features and 0x18000000) != 0x18000000 then return false
+		if (__Raw.xgetbv(0) and 6) != 6 then return false
+		let extended = __Raw.cpuid(7, subleaf: 0, register: 1)
+		return (extended and 0x128) == 0x128
+	end 'hasAvx2'
+
+	function testLoadStore(a Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let v = __Raw.vector256Load(a, offset: testUnalignedOffset)
+		__Raw.vector256Store(out, offset: 0, value: v)
+		for i in 0 upto testWideBytes 'bytes'
+			testSetByte(want, i: i, v: testByte(a, i: i + testUnalignedOffset))
+		end 'bytes'
+		return testSame(out, y: want)
+	end 'testLoadStore'
+
+	// testWords makes a vector of four words and stores it: the words are in lane order, and made of constants of the run's own.
+	function testWords(out Count, k Word) returns bool
+		__Raw.avx2Level()
+		let v = __Raw.vector256OfWords(k as Count, w1: (k + 1) as Count, w2: (k + 2) as Count, w3: (k + 3) as Count)
+		__Raw.vector256Store(out, offset: 0, value: v)
+		let made = testLane64(out, i: 0) == k and testLane64(out, i: 1) == k + 1 and testLane64(out, i: 2) == k + 2 and testLane64(out, i: 3) == k + 3
+		let fixed = __Raw.vector256OfWords(0x0102030405060708, w1: 0x1112131415161718, w2: 0x2122232425262728, w3: 0x3132333435363738)
+		__Raw.vector256Store(out, offset: 0, value: fixed)
+		return made and testLane64(out, i: 0) == 0x0102030405060708 and testLane64(out, i: 1) == 0x1112131415161718 and testLane64(out, i: 2) == 0x2122232425262728 and testLane64(out, i: 3) == 0x3132333435363738
+	end 'testWords'
+
+	let xorOperation = 0
+
+	let andOperation = 1
+
+	let orOperation = 2
+
+	function wantBitwise(want Count, a Count, b Count, operation Index)
+		for i in 0 upto testWideBytes 'bytes'
+			let x = testByte(a, i: i)
+			let y = testByte(b, i: i)
+			if operation == xorOperation then testSetByte(want, i: i, v: x xor y)
+			if operation == andOperation then testSetByte(want, i: i, v: x and y)
+			if operation == orOperation then testSetByte(want, i: i, v: x or y)
+		end 'bytes'
+	end 'wantBitwise'
+
+	function testBitwise(a Count, b Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let x = __Raw.vector256Load(a, offset: 0)
+		let y = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Xor(x, right: y))
+		wantBitwise(want, a: a, b: b, operation: xorOperation)
+		if not testSame(out, y: want) then return false
+		let p = __Raw.vector256Load(a, offset: 0)
+		let q = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256And(p, right: q))
+		wantBitwise(want, a: a, b: b, operation: andOperation)
+		if not testSame(out, y: want) then return false
+		let r = __Raw.vector256Load(a, offset: 0)
+		let s = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Or(r, right: s))
+		wantBitwise(want, a: a, b: b, operation: orOperation)
+		return testSame(out, y: want)
+	end 'testBitwise'
+
+	function testAddLanes(a Count, b Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let x = __Raw.vector256Load(a, offset: 0)
+		let y = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256AddLanes32(x, right: y))
+		for i in 0 upto 8 'lanes32'
+			testSetLane32(want, i: i, v: testLane32(a, i: i) + testLane32(b, i: i))
+		end 'lanes32'
+		if not testSame(out, y: want) then return false
+		let p = __Raw.vector256Load(a, offset: 0)
+		let q = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256AddLanes64(p, right: q))
+		for i in 0 upto 4 'lanes64'
+			testSetLane64(want, i: i, v: testLane64(a, i: i) + testLane64(b, i: i))
+		end 'lanes64'
+		return testSame(out, y: want)
+	end 'testAddLanes'
+
+	function testShiftLanes(a Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let v = __Raw.vector256Load(a, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256ShiftLanes32Left(v, bits: 5))
+		for i in 0 upto 8 'left32'
+			testSetLane32(want, i: i, v: testLane32(a, i: i) shl 5)
+		end 'left32'
+		if not testSame(out, y: want) then return false
+		let w = __Raw.vector256Load(a, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256ShiftLanes32Right(w, bits: 7))
+		for i in 0 upto 8 'right32'
+			testSetLane32(want, i: i, v: testLane32(a, i: i) shr 7)
+		end 'right32'
+		if not testSame(out, y: want) then return false
+		let x = __Raw.vector256Load(a, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256ShiftLanesLeft(x, bits: 13))
+		for i in 0 upto 4 'left64'
+			testSetLane64(want, i: i, v: testLane64(a, i: i) shl 13)
+		end 'left64'
+		if not testSame(out, y: want) then return false
+		let y = __Raw.vector256Load(a, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256ShiftLanesRight(y, bits: 29))
+		for i in 0 upto 4 'right64'
+			testSetLane64(want, i: i, v: testLane64(a, i: i) shr 29)
+		end 'right64'
+		return testSame(out, y: want)
+	end 'testShiftLanes'
+
+	// testShuffleBytes picks bytes by a vector whose bytes are below 16 or have the top bit set, which gives 0: within each half.
+	function testShuffleBytes(a Count, picks Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let v = __Raw.vector256Load(a, offset: 0)
+		let p = __Raw.vector256Load(picks, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256ShuffleBytes(v, picks: p))
+		for h in 0 upto 2 'halves'
+			for i in 0 upto testHalfBytes 'bytes'
+				let pick = testByte(picks, i: h * testHalfBytes + i)
+				let half = __Raw.wrappingAdd(a, right: h * testHalfBytes)
+				var value = 0 as Word
+				if (pick and 0x80) == 0 then value = testByte(half, i: (pick and 15) as Index)
+				testSetByte(want, i: h * testHalfBytes + i, v: value)
+			end 'bytes'
+		end 'halves'
+		return testSame(out, y: want)
+	end 'testShuffleBytes'
+
+	function testShuffleDwords(a Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let v = __Raw.vector256Load(a, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256ShuffleDwords(v, order: 0x1B))
+		for h in 0 upto 2 'halves'
+			for i in 0 upto 4 'lanes'
+				testSetLane32(want, i: h * 4 + i, v: testLane32(a, i: h * 4 + 3 - i))
+			end 'lanes'
+		end 'halves'
+		if not testSame(out, y: want) then return false
+		let w = __Raw.vector256Load(a, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256ShuffleDwords(w, order: 0xFA))
+		for h in 0 upto 2 'duplicated'
+			testSetLane32(want, i: h * 4, v: testLane32(a, i: h * 4 + 2))
+			testSetLane32(want, i: h * 4 + 1, v: testLane32(a, i: h * 4 + 2))
+			testSetLane32(want, i: h * 4 + 2, v: testLane32(a, i: h * 4 + 3))
+			testSetLane32(want, i: h * 4 + 3, v: testLane32(a, i: h * 4 + 3))
+		end 'duplicated'
+		return testSame(out, y: want)
+	end 'testShuffleDwords'
+
+	// testAlignBytes takes 16 bytes from byte five on of each half of low followed by the same half of high.
+	function testAlignBytes(a Count, b Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let high = __Raw.vector256Load(a, offset: 0)
+		let low = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256AlignBytes(high, low: low, bytes: 5))
+		for h in 0 upto 2 'halves'
+			for i in 0 upto 11 'fromLow'
+				testSetByte(want, i: h * testHalfBytes + i, v: testByte(b, i: h * testHalfBytes + i + 5))
+			end 'fromLow'
+			for i in 11 upto testHalfBytes 'fromHigh'
+				testSetByte(want, i: h * testHalfBytes + i, v: testByte(a, i: h * testHalfBytes + i - 11))
+			end 'fromHigh'
+		end 'halves'
+		return testSame(out, y: want)
+	end 'testAlignBytes'
+
+	function testBlend(a Count, b Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let x = __Raw.vector256Load(a, offset: 0)
+		let y = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256BlendDwords(x, right: y, mask: 0xA5))
+		for i in 0 upto 8 'dwords'
+			var value = testLane32(a, i: i)
+			if testBit(0xA5, i: i) then value = testLane32(b, i: i)
+			testSetLane32(want, i: i, v: value)
+		end 'dwords'
+		if not testSame(out, y: want) then return false
+		let p = __Raw.vector256Load(a, offset: 0)
+		let q = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256BlendDwords(p, right: q, mask: 0xF0))
+		for i in 0 upto 8 'halves'
+			var value = testLane32(a, i: i)
+			if testBit(0xF0, i: i) then value = testLane32(b, i: i)
+			testSetLane32(want, i: i, v: value)
+		end 'halves'
+		return testSame(out, y: want)
+	end 'testBlend'
+
+	// testCopyHalf makes half number half of want the 16 bytes that vperm2i128 takes for a nibble of its immediate: a half of a or
+	// of b, or zeros.
+	function testCopyHalf(want Count, half Half, a Count, b Count, nibble Word)
+		for i in 0 upto testHalfBytes 'bytes'
+			var source = a
+			if (nibble and 2) != 0 then source = b
+			var value = testByte(source, i: i)
+			if (nibble and 1) != 0 then value = testByte(source, i: testHalfBytes + i)
+			if (nibble and 8) != 0 then value = 0
+			testSetByte(want, i: half * testHalfBytes + i, v: value)
+		end 'bytes'
+	end 'testCopyHalf'
+
+	function testPermute128(a Count, b Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let x = __Raw.vector256Load(a, offset: 0)
+		let y = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Permute128(x, right: y, select: 0x20))
+		testCopyHalf(want, half: 0, a: a, b: b, nibble: 0)
+		testCopyHalf(want, half: 1, a: a, b: b, nibble: 2)
+		if not testSame(out, y: want) then return false
+		let p = __Raw.vector256Load(a, offset: 0)
+		let q = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Permute128(p, right: q, select: 0x31))
+		testCopyHalf(want, half: 0, a: a, b: b, nibble: 1)
+		testCopyHalf(want, half: 1, a: a, b: b, nibble: 3)
+		if not testSame(out, y: want) then return false
+		let r = __Raw.vector256Load(a, offset: 0)
+		let s = __Raw.vector256Load(b, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Permute128(r, right: s, select: 0x81))
+		testCopyHalf(want, half: 0, a: a, b: b, nibble: 1)
+		testCopyHalf(want, half: 1, a: a, b: b, nibble: 8)
+		if not testSame(out, y: want) then return false
+		let t = __Raw.vector256Load(a, offset: 0)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Permute128(t, right: t, select: 0x01))
+		testCopyHalf(want, half: 0, a: a, b: a, nibble: 1)
+		testCopyHalf(want, half: 1, a: a, b: a, nibble: 0)
+		return testSame(out, y: want)
+	end 'testPermute128'
+
+	function testBroadcast(a Count, out Count, want Count) returns bool
+		__Raw.avx2Level()
+		let half = __Raw.vectorLoad(a, offset: testHalfBytes)
+		__Raw.vector256Store(out, offset: 0, value: __Raw.vector256Broadcast128(half))
+		for h in 0 upto 2 'halves'
+			for i in 0 upto testHalfBytes 'bytes'
+				testSetByte(want, i: h * testHalfBytes + i, v: testByte(a, i: testHalfBytes + i))
+			end 'bytes'
+		end 'halves'
+		if not testSame(out, y: want) then return false
+		let constant = __Raw.vector256Broadcast128(__Raw.vectorOfWords(0x0706050403020100, high: 0x0F0E0D0C0B0A0908))
+		__Raw.vector256Store(out, offset: 0, value: constant)
+		for h in 0 upto 2 'constantHalves'
+			for i in 0 upto testHalfBytes 'constantBytes'
+				testSetByte(want, i: h * testHalfBytes + i, v: i as Word)
+			end 'constantBytes'
+		end 'constantHalves'
+		return testSame(out, y: want)
+	end 'testBroadcast'
+
+	function testAll() returns bool
+		__Raw.avx2Level()
+		let a = alloc(testBufferBytes)
+		let b = alloc(testBufferBytes)
+		let out = alloc(testBufferBytes)
+		let want = alloc(testBufferBytes)
+		let picks = alloc(testBufferBytes)
+		testFill(a, a: 37, b: 11)
+		testFill(b, a: 91, b: 5)
+		for i in 0 upto testWideBytes 'picks'
+			var pick = ((i as Word) * 5 + 3) and 15
+			if i mod 7 == 0 then pick = 0x80 + (i as Word)
+			testSetByte(picks, i: i, v: pick)
+		end 'picks'
+		var ok = true
+		ok = report("load and store", ok: testLoadStore(a, out: out, want: want)) and ok
+		ok = report("words", ok: testWords(out, k: testLane64(b, i: 0))) and ok
+		ok = report("bitwise", ok: testBitwise(a, b: b, out: out, want: want)) and ok
+		ok = report("add lanes", ok: testAddLanes(a, b: b, out: out, want: want)) and ok
+		ok = report("shift lanes", ok: testShiftLanes(a, out: out, want: want)) and ok
+		ok = report("shuffle bytes", ok: testShuffleBytes(a, picks: picks, out: out, want: want)) and ok
+		ok = report("shuffle dwords", ok: testShuffleDwords(a, out: out, want: want)) and ok
+		ok = report("align bytes", ok: testAlignBytes(a, b: b, out: out, want: want)) and ok
+		ok = report("blend", ok: testBlend(a, b: b, out: out, want: want)) and ok
+		ok = report("permute 128", ok: testPermute128(a, b: b, out: out, want: want)) and ok
+		ok = report("broadcast", ok: testBroadcast(a, out: out, want: want)) and ok
+		free(a)
+		free(b)
+		free(out)
+		free(want)
+		free(picks)
+		return ok
+	end 'testAll'
+
+	function report(name String, ok bool) returns bool
+		if ok 'ok'
+			print("{name} ok\n")
+		end 'ok' else 'wrong'
+			print("{name} WRONG\n")
+		end 'wrong'
+		return ok
+	end 'report'
+
+	function main() returns ExitCode
+		__Raw.avx2Level()
+		if hasAvx2() 'run'
+			_ = testAll()
+		end 'run' else 'skip'
+			print("load and store ok\nwords ok\nbitwise ok\nadd lanes ok\nshift lanes ok\nshuffle bytes ok\nshuffle dwords ok\nalign bytes ok\nblend ok\npermute 128 ok\nbroadcast ok\n")
+		end 'skip'
+		return 0
+	end 'main'
+#else
+	function main() returns ExitCode
+		print("load and store ok\nwords ok\nbitwise ok\nadd lanes ok\nshift lanes ok\nshuffle bytes ok\nshuffle dwords ok\nalign bytes ok\nblend ok\npermute 128 ok\nbroadcast ok\n")
+		return 0
+	end 'main'
+#endif

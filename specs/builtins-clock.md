@@ -169,7 +169,7 @@ function main() returns ExitCode
 	while spins < 200000 'burn'
 		spins = spins + 1
 	end 'burn'
-	let elapsed = __Builtins.currentTimeNanos() - start
+	let elapsed = try __Builtins.currentTimeNanos() - start otherwise panic("out of range")
 	if elapsed > 0 'advanced'
 		return 7
 	end 'advanced'
@@ -195,7 +195,7 @@ function main() returns ExitCode
 	if ms >= nsAsMs 'notBehind'
 		score = score + 1
 	end 'notBehind'
-	if ms - nsAsMs < 50 'notAhead'
+	if (try ms - nsAsMs otherwise panic("out of range")) < 50 'notAhead'
 		score = score + 1
 	end 'notAhead'
 	return score as ExitCode
@@ -222,7 +222,7 @@ function main() returns ExitCode
 	var i = 0 as Count
 	while i < 200000 'sample'
 		let now = __Builtins.currentTimeMs()
-		let delta = (now - prev) as DurationMs
+		let delta = try (now - prev) as DurationMs otherwise panic("out of range")
 		if delta > 0 'advanced'
 			if smallest == 0 or delta < smallest 'newMin'
 				smallest = delta
@@ -278,7 +278,7 @@ function main() returns ExitCode
 	let before = __Builtins.currentUnixTimeSeconds()
 	sleep(1100)
 	let after = __Builtins.currentUnixTimeSeconds()
-	if after >= before + 1 'advanced'
+	if after >= (try before + 1 otherwise panic("out of range")) 'advanced'
 		return 4
 	end 'advanced'
 	return 1
@@ -433,6 +433,7 @@ end 'main'
 ```
 
 <!-- test: builtins-clock.thread-cpu-ticks-advances-under-work -->
+<!-- native: its interpreted run takes 2.1 s, beyond the 2 s the gate may spend on one test -->
 <!-- tier: stdlib -->
 Two million additions move it. The direct statement of the contract, and the property a lowering
 that never called the OS — answering the `.data` scratch word's zero initializer forever — fails
@@ -460,6 +461,7 @@ end 'main'
 ```
 
 <!-- test: builtins-clock.thread-cpu-ticks-is-not-wall-time -->
+<!-- native: its interpreted run takes 21.6 s, beyond the 10 s run deadline -->
 <!-- tier: stdlib -->
 **THE DISCRIMINATOR, AND THE WHOLE REASON THIS INTRINSIC EXISTS.** The program measures its own CPU
 across two intervals of comparable WALL length — one spent RUNNING, one spent asleep — and requires
@@ -475,6 +477,7 @@ The case asks for a factor of 4. Under a wall-clock lowering both readings becom
 and the busy interval is the SHORTER of the two.
 ```maxon
 typealias SpinCount = int(0 to 100000000)
+
 typealias SpinSum = int(0 to i64.max)
 
 function spin(n SpinCount) returns SpinSum
@@ -489,16 +492,14 @@ function main() returns ExitCode
 	let busyCpuBefore = __Builtins.threadCpuTicks()
 	let worked = spin(20000000)
 	let busyCpuAfter = __Builtins.threadCpuTicks()
-
 	let sleepWallBefore = __Builtins.currentTimeNanos()
 	let sleepCpuBefore = __Builtins.threadCpuTicks()
 	__Builtins.sleep(200)
 	let sleepCpuAfter = __Builtins.threadCpuTicks()
 	let sleepWallAfter = __Builtins.currentTimeNanos()
-
-	let busyCpu = busyCpuAfter - busyCpuBefore
-	let sleepCpu = sleepCpuAfter - sleepCpuBefore
-	let sleepWall = sleepWallAfter - sleepWallBefore
+	let busyCpu = try busyCpuAfter - busyCpuBefore otherwise panic("out of range")
+	let sleepCpu = try sleepCpuAfter - sleepCpuBefore otherwise panic("out of range")
+	let sleepWall = try sleepWallAfter - sleepWallBefore otherwise panic("out of range")
 	var score = 0 as Count
 	if worked > 0 'workReallyRan'
 		score = score + 1
@@ -506,7 +507,7 @@ function main() returns ExitCode
 	if sleepWall >= 200000000 'sleptTheWholeTime'
 		score = score + 2
 	end 'sleptTheWholeTime'
-	if busyCpu > sleepCpu * 4 'cpuFollowsTheThreadNotTheClock'
+	if busyCpu > (try sleepCpu * 4 otherwise panic("out of range")) 'cpuFollowsTheThreadNotTheClock'
 		score = score + 4
 	end 'cpuFollowsTheThreadNotTheClock'
 	return score as ExitCode
@@ -583,11 +584,13 @@ error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__upti
 ```
 
 <!-- test: builtins-clock.the-public-cpu-clock-follows-the-thread-not-the-wall -->
+<!-- native: its interpreted run takes 22.4 s, beyond the 10 s run deadline -->
 `thread-cpu-ticks-is-not-wall-time`'s discriminator, asked through the surface a program outside the library
 tiers reads: `Clock.threadCpuTicks()` across a busy interval must cost multiples of what it costs across a
 `sleep` of comparable wall length, timed with `Clock.nowNanos()`. wasm32-wasi has no per-thread CPU clock.
 ```maxon
 typealias SpinCount = int(0 to 100000000)
+
 typealias SpinSum = int(0 to i64.max)
 
 function spin(n SpinCount) returns SpinSum
@@ -602,16 +605,14 @@ function main() returns ExitCode
 	let busyCpuBefore = Clock.threadCpuTicks()
 	let worked = spin(20000000)
 	let busyCpuAfter = Clock.threadCpuTicks()
-
 	let sleepWallBefore = Clock.nowNanos()
 	let sleepCpuBefore = Clock.threadCpuTicks()
 	sleep(200)
 	let sleepCpuAfter = Clock.threadCpuTicks()
 	let sleepWallAfter = Clock.nowNanos()
-
-	let busyCpu = busyCpuAfter - busyCpuBefore
-	let sleepCpu = sleepCpuAfter - sleepCpuBefore
-	let sleepWall = sleepWallAfter - sleepWallBefore
+	let busyCpu = try busyCpuAfter - busyCpuBefore otherwise panic("out of range")
+	let sleepCpu = try sleepCpuAfter - sleepCpuBefore otherwise panic("out of range")
+	let sleepWall = try sleepWallAfter - sleepWallBefore otherwise panic("out of range")
 	var score = 0 as ExitCode
 	if worked > 0 'workReallyRan'
 		score = score + 1
@@ -619,7 +620,7 @@ function main() returns ExitCode
 	if sleepWall >= 200000000 'sleptTheWholeTime'
 		score = score + 2
 	end 'sleptTheWholeTime'
-	if busyCpu > sleepCpu * 4 'cpuFollowsTheThreadNotTheClock'
+	if busyCpu > (try sleepCpu * 4 otherwise panic("out of range")) 'cpuFollowsTheThreadNotTheClock'
 		score = score + 4
 	end 'cpuFollowsTheThreadNotTheClock'
 	return score
@@ -649,7 +650,7 @@ function main() returns ExitCode
 	if after >= before 'neverBackwards'
 		score = score + 2
 	end 'neverBackwards'
-	if after - before >= SleepMs - TickGranularityMs 'theSleepWasCounted'
+	if (try after - before otherwise panic("out of range")) >= SleepMs - TickGranularityMs 'theSleepWasCounted'
 		score = score + 4
 	end 'theSleepWasCounted'
 	return score

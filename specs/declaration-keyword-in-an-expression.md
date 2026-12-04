@@ -300,7 +300,7 @@ type Holder
 	end 'create'
 
 	function total() returns Idx
-		return self.base + bonus()
+		return try self.base + bonus() otherwise panic("out of range")
 	end 'total'
 
 	function bonus() returns Idx
@@ -386,6 +386,7 @@ function main() returns ExitCode
 	end 'ok'
 	return 1
 end 'main'
+
 typealias Idx = int(0 to 100)
 ```
 ```exitcode
@@ -411,7 +412,7 @@ function classify(m Marker) returns Idx
 end 'classify'
 
 function gives(x Idx) returns Idx
-	return x * 10
+	return try x * 10 otherwise panic("out of range")
 end 'gives'
 
 union Victim
@@ -427,7 +428,7 @@ function pick(v Victim) returns Idx
 end 'pick'
 
 function main() returns ExitCode
-	return (gives(classify(Marker.function) * 2) + pick(Victim.found(2))) as ExitCode
+	return (gives(try classify(Marker.function) * 2 otherwise panic("out of range")) + pick(Victim.found(2))) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -456,7 +457,7 @@ type Holder
 			function gives (1 + 1)
 			other gives 3
 		end 'm'
-		return self.base + extra
+		return try self.base + extra otherwise panic("out of range")
 	end 'classify'
 end 'Holder'
 
@@ -491,6 +492,7 @@ block keywords a bare read is legal for, because their position tests already an
 (`keyword-as-a-declared-name.md`).
 ```maxon
 typealias Idx = int(0 to 100)
+
 typealias Step = function(Idx) returns Idx
 
 enum Marker
@@ -504,13 +506,12 @@ end 'apply'
 
 function classify(m Marker, seed Idx) returns Idx
 	var total = match m 'm'
-		function gives apply(function(if Idx) gives 33 + if, x: seed)
+		function gives apply(function(if Idx) gives try 33 + if otherwise panic("out of range"), x: seed)
 		other gives 0
 	end 'm'
-
 	var i = 0 as Idx
 	while i < 2 'bump'
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 		i = i + 1
 	end 'bump'
 	return total

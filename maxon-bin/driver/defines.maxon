@@ -1,0 +1,124 @@
+// The defines of a compile (Options.defines), bound as maxon's ProgramSignatures.resolveDefines binds them before any
+// initializer is evaluated, but only to the top-level constants of the program's own modules: the parse of each such module binds
+// the defines to the constants it declares and replaces each bound default, and the project's task `parsed`, which joins the
+// parses, refuses a define that binds none, several, or one whose default is not written out (README, "Where it differs from
+// Maxon"). A library module binds none, so its unit never depends on a define.
+
+// The text between a constant's name and its initializer, as the layout writes it: ` = `.
+let constantNameToValue = 3 as Count
+
+// DefineClaim is a top-level constant of a module of the program that a define names: the define's index among the compile's,
+// how the constant is spelled in full (its module's path, or `export` at the root, and its name), where its name stands, whether
+// it is declared at the root, which a define names by its bare name alone, and whether its initializer is a written-out string,
+// which only then the define replaced.
+type DefineClaim
+	var define as Count
+	var spelled as String
+	var place as String
+	var atRoot as bool
+	var plain as bool
+
+	static function make(define Count, consumes spelled String, consumes place String, atRoot bool, plain bool) returns DefineClaim
+		return DefineClaim{define: define, spelled: spelled, place: place, atRoot: atRoot, plain: plain}
+	end 'make'
+end 'DefineClaim'
+
+typealias DefineClaims = Array with DefineClaim
+
+// bindDefines binds the defines to the top-level constants of parsed, a module of the program at path, and replaces the default
+// of each one it binds with the define's value, a later define of a constant over an earlier one. It gives the claims, in the
+// order of the defines and then of the declarations.
+function bindDefines(defines projectfile.Defines, mutates parsed ast.ParsedModule, path String) returns DefineClaims
+	var claims = DefineClaims.create(0)
+	let atRoot = path == ""
+	var d = 0 as Count
+	for define in defines 'defines'
+		for decl in parsed.decls 'decls'
+			if not decl.isConst() then continue 'decls'
+			let bare = decl.name()
+			if define.name != bare and (atRoot or define.name != "{path}.{bare}") then continue 'decls'
+			let nameStart = parsed.tree.declNameStart(decl.nodeID())
+			let value = decl.constValue()
+			let valueStart = (nameStart as Count) + bare.byteLength() + constantNameToValue
+			let plain = isWrittenOutString(parsed.tree, value: value, valueStart: valueStart)
+			if plain then replaceDefault(parsed.tree, value: value, text: define.value)
+			let located = ast.locateTextOffset(parsed.tree.text, files: parsed.files, offset: nameStart)
+			var qualifier = path.clone()
+			if atRoot then qualifier = ast.rootQualifier.clone()
+			claims.push(DefineClaim.make(d, spelled: "{qualifier}.{bare}", place: "{located.file}:{located.line}:{located.col}", atRoot: atRoot, plain: plain))
+		end 'decls'
+		d = after(d)
+	end 'defines'
+	return claims
+end 'bindDefines'
+
+// isWrittenOutString is whether the initializer value, which the layout puts at valueStart, is one string literal with no
+// interpolation: not inside brackets, and no expression that holds one.
+function isWrittenOutString(t ast.Tree, value ast.NodeID, valueStart Count) returns bool
+	if t.kindOf(value) != ast.NodeKind.strLit or t.startOf(value) as Count != valueStart then return false
+	return t.strIsPlain(ast.strLitPartsRef(t, id: value))
+end 'isWrittenOutString'
+
+// replaceDefault makes the string literal value the text, as one part that is not the module's text.
+function replaceDefault(mutates t ast.Tree, value ast.NodeID, text String)
+	var parts = ast.StrPartsBuilder.new()
+	parts.decoded(t, text: text.clone())
+	let ref = parts.finish(t)
+	ast.setStrLitPartsRef(t, id: value, ref: ref)
+end 'replaceDefault'
+
+// definedDigest is digest with the defines that claims replaced a default with mixed in, so that a module's source and public
+// text, which key its unit and, through its summary, every unit that names it, differ with the values its constants hold.
+function definedDigest(digest table.Digest, claims DefineClaims, defines projectfile.Defines) returns table.Digest
+	if claims.isEmpty() then return digest.clone()
+	var h = table.Hasher.new()
+	h.addDigest(digest)
+	for claim in claims 'claims'
+		if claim.plain 'replaced'
+			h.addText(claim.spelled)
+			h.addText((try defines.get(claim.define) otherwise panic("driver: a claim of a define past the compile's")).value)
+		end 'replaced'
+	end 'claims'
+	return h.digest()
+end 'definedDigest'
+
+// reportDefines refuses each define of the compile that binds no constant (E3149), several (E3150), or one whose default is
+// not written out (E3151), from the claims of the program's modules, which known holds, in the order of the modules. The errors
+// have no place, since a define has none; what they name is where the constants are.
+function reportDefines(c Compile, known Known, mutates errs diag.ErrorList)
+	var d = 0 as Count
+	for define in c.options.defines 'defines'
+		let name = define.name.clone()
+		var count = 0 as Count
+		var list = ""
+		var anyAtRoot = false
+		var unwritten = ""
+		for product in known 'modules'
+			for claim in product.claims 'claims'
+				if claim.define != d then continue 'claims'
+				if count > 0 then list = "{list}, "
+				list = "{list}{claim.spelled} at {claim.place}"
+				count = after(count)
+				if claim.atRoot then anyAtRoot = true
+				if not claim.plain then unwritten = claim.place.clone()
+			end 'claims'
+		end 'modules'
+		if count == 0 'none'
+			diag.pushUnplacedError(errs, code: diag.errDefineNoSuchConstant, message: diag.defineNamesNoConstant(name))
+		end 'none' else if count > 1 'several'
+			var remedy = "Name one of them in full."
+			if anyAtRoot then remedy = "Move it into a subdirectory or rename it — a declaration in a root-level file has no qualified spelling to name it by."
+			diag.pushUnplacedError(errs, code: diag.errDefineAmbiguous, message: diag.defineAmbiguous(name, count: "{count}", list: list, remedy: remedy))
+		end 'several' else if unwritten != "" 'unwritten'
+			diag.pushUnplacedError(errs, code: diag.errDefineNotAStringLiteral, message: diag.defineNotAStringLiteral(name, place: unwritten))
+		end 'unwritten'
+		d = after(d)
+	end 'defines'
+end 'reportDefines'
+
+// parsedTask is the project's task `parsed`, which joins the parses: the library's names index is written where it was
+// missing, and the defines are judged.
+function parsedTask(c Compile, known Known, mutates errs diag.ErrorList)
+	writeIndexWhenMissing(c, known: known)
+	if not c.options.defines.isEmpty() then reportDefines(c, known: known, errs: errs)
+end 'parsedTask'

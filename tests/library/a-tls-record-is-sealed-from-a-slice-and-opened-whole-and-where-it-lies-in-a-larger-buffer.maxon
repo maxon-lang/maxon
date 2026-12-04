@@ -1,0 +1,152 @@
+// TLS record protection from slices and inside a larger buffer: records sealed from runs of one array, each slice given to
+// seal as the view it is, open whole (open, which opens a copy of the body in place) and where they lie one after another
+// in a larger buffer with bytes before and after them (openIn), to the bytes of their runs; for TLS 1.3 and TLS 1.2, on
+// AES-GCM and ChaCha20-Poly1305. A record with a byte of its body changed is refused with badRecordMac by both opens.
+//> tls13 aes-gcm: opened whole true, where it lies true, forged refused true
+//> tls13 chacha20-poly1305: opened whole true, where it lies true, forged refused true
+//> tls12 aes-gcm: opened whole true, where it lies true, forged refused true
+//> tls12 chacha20-poly1305: opened whole true, where it lies true, forged refused true
+
+let runCount = 4
+
+let leadBytes = 3
+
+typealias RecordEnds = Array with Count
+
+function bytesFor(seed Count, count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for index in 0 upto count 'eachByte'
+		let mixed = try ((index + seed * 977 + 1) * 2654435761 + 12345) mod 4294967296 otherwise panic("out of range")
+		bytes.push(((mixed shr 11) and 0xFF) as Byte)
+	end 'eachByte'
+	return bytes
+end 'bytesFor'
+
+// edge is where run index starts: runs of 1, 99, 200 and 0 bytes.
+function edge(index Count) returns Count
+	if index == 0 then return 0
+	if index == 1 then return 1
+	if index == 2 then return 100
+	return 300
+end 'edge'
+
+function part(bytes ByteArray, start Count, endIndex Count) returns ByteArray
+	return try bytes.slice(start, endIndex: endIndex).toArray() otherwise panic("the run lies in the array")
+end 'part'
+
+// forged is record with the first byte of its body changed.
+function forged(record ByteArray) returns ByteArray
+	var changed = record.clone()
+	try changed.set(tlsRecordHeaderBytes, value: (try changed.get(tlsRecordHeaderBytes) otherwise panic("a body")) xor 0x01) otherwise panic("a body")
+	return changed
+end 'forged'
+
+function line(name String, whole bool, inBuffer bool, refused bool)
+	print("{name}: opened whole {whole}, where it lies {inBuffer}, forged refused {refused}\n")
+end 'line'
+
+function check13(name String, suite Tls13CipherSuite, keyBytes Count)
+	let data = bytesFor(1, count: edge(runCount))
+	let key = bytesFor(2, count: keyBytes)
+	let iv = bytesFor(3, count: 12)
+	var writer = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var reader = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var buffer = bytesFor(4, count: leadBytes)
+	var ends = RecordEnds.create(0)
+	var whole = true
+	var first = ByteArray.create(0)
+	for index in 0 upto runCount 'eachRun'
+		let record = try writer.seal(TlsContentType.applicationData, plaintext: try data.slice(edge(index), endIndex: edge(index + 1)) otherwise panic("a run")) otherwise panic("sealed")
+		if index == 0 then first = record.clone()
+		let opened = try reader.open(record) otherwise panic("opened")
+		if not opened.plaintext().equals(part(data, start: edge(index), endIndex: edge(index + 1))) then whole = false
+		buffer.append(record)
+		ends.push(buffer.count())
+	end 'eachRun'
+	buffer.append(bytesFor(5, count: 4))
+	var inPlace = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var inBuffer = true
+	var from = leadBytes as ElementIndex
+	for index in 0 upto runCount 'eachRecord'
+		let until = try ends.get(index) otherwise panic("an end")
+		let opened = try inPlace.openIn(buffer, from: from, until: until) otherwise panic("opened")
+		if not opened.plaintext().equals(part(data, start: edge(index), endIndex: edge(index + 1))) then inBuffer = false
+		from = until
+	end 'eachRecord'
+	let bad = forged(first)
+	var refusingIn = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var badBuffer = bad.clone()
+	let badEnd = badBuffer.count()
+	var refused = false
+	if let opened = try refusingIn.openIn(badBuffer, from: 0, until: badEnd) 'forgedOpenedIn'
+		refused = opened.plaintext().count() < 0
+	end 'forgedOpenedIn' else 'refusedIn'
+		refused = true
+	end 'refusedIn'
+	line(name, whole: whole, inBuffer: inBuffer, refused: refused and refusedBy13(suite, key: key, iv: iv, record: bad))
+end 'check13'
+
+function refusedBy13(suite Tls13CipherSuite, key ByteArray, iv ByteArray, record ByteArray) returns bool
+	var protection = try Tls13RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	let opened = try protection.open(record) otherwise (failure) 'refused'
+		return failure == TlsRecordError.badRecordMac
+	end 'refused'
+	return opened.plaintext().count() < 0
+end 'refusedBy13'
+
+function check12(name String, suite Tls12CipherSuite, keyBytes Count, ivBytes Count)
+	let data = bytesFor(1, count: edge(runCount))
+	let key = bytesFor(2, count: keyBytes)
+	let iv = bytesFor(3, count: ivBytes)
+	var writer = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var reader = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var buffer = bytesFor(4, count: leadBytes)
+	var ends = RecordEnds.create(0)
+	var whole = true
+	var first = ByteArray.create(0)
+	for index in 0 upto runCount 'eachRun'
+		let record = try writer.seal(TlsContentType.applicationData, plaintext: try data.slice(edge(index), endIndex: edge(index + 1)) otherwise panic("a run")) otherwise panic("sealed")
+		if index == 0 then first = record.clone()
+		let opened = try reader.open(record) otherwise panic("opened")
+		if not opened.plaintext().equals(part(data, start: edge(index), endIndex: edge(index + 1))) then whole = false
+		buffer.append(record)
+		ends.push(buffer.count())
+	end 'eachRun'
+	buffer.append(bytesFor(5, count: 4))
+	var inPlace = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var inBuffer = true
+	var from = leadBytes as ElementIndex
+	for index in 0 upto runCount 'eachRecord'
+		let until = try ends.get(index) otherwise panic("an end")
+		let opened = try inPlace.openIn(buffer, from: from, until: until) otherwise panic("opened")
+		if not opened.plaintext().equals(part(data, start: edge(index), endIndex: edge(index + 1))) then inBuffer = false
+		from = until
+	end 'eachRecord'
+	let bad = forged(first)
+	var refusingIn = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	var badBuffer = bad.clone()
+	let badEnd = badBuffer.count()
+	var refused = false
+	if let opened = try refusingIn.openIn(badBuffer, from: 0, until: badEnd) 'forgedOpenedIn'
+		refused = opened.plaintext().count() < 0
+	end 'forgedOpenedIn' else 'refusedIn'
+		refused = true
+	end 'refusedIn'
+	line(name, whole: whole, inBuffer: inBuffer, refused: refused and refusedBy12(suite, key: key, iv: iv, record: bad))
+end 'check12'
+
+function refusedBy12(suite Tls12CipherSuite, key ByteArray, iv ByteArray, record ByteArray) returns bool
+	var protection = try Tls12RecordProtection.create(suite, key: key, iv: iv) otherwise panic("a protection")
+	let opened = try protection.open(record) otherwise (failure) 'refused'
+		return failure == TlsRecordError.badRecordMac
+	end 'refused'
+	return opened.plaintext().count() < 0
+end 'refusedBy12'
+
+function main() returns ExitCode
+	check13("tls13 aes-gcm", suite: Tls13CipherSuite.aes128GcmSha256, keyBytes: 16)
+	check13("tls13 chacha20-poly1305", suite: Tls13CipherSuite.chaCha20Poly1305Sha256, keyBytes: 32)
+	check12("tls12 aes-gcm", suite: Tls12CipherSuite.ecdheEcdsaAes128GcmSha256, keyBytes: 16, ivBytes: 4)
+	check12("tls12 chacha20-poly1305", suite: Tls12CipherSuite.ecdheEcdsaChaCha20Poly1305Sha256, keyBytes: 32, ivBytes: 12)
+	return 0
+end 'main'

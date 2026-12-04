@@ -84,6 +84,7 @@ error E3213: <fragment>:10:2: this drops a promise that was never awaited, cance
 ```
 
 <!-- test: a-promise-awaited-on-one-path-only-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The `await` sits in one branch, so the other path reaches the end of `main` with the promise still held.
 
@@ -101,11 +102,9 @@ end 'choose'
 
 function main() returns ExitCode
 	let later = async slow()
-
 	if choose() 'maybe'
 		_ = await later
 	end 'maybe'
-
 	return 0
 end 'main'
 ```
@@ -114,6 +113,7 @@ error E3213: <fragment>:16:2: this drops a promise that was never awaited, cance
 ```
 
 <!-- test: an-early-return-before-the-await-of-a-promise-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The early `return 1` leaves with the promise held.
 
@@ -127,11 +127,9 @@ end 'slow'
 
 function leave(early bool) returns Tally
 	let later = async slow()
-
 	if early 'leavingEarly'
 		return 1
 	end 'leavingEarly'
-
 	return await later
 end 'leave'
 
@@ -149,12 +147,13 @@ Storing the promise in a record hands it to the record, which cancels it when it
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 type Pending
 	var later as TallyPromise
 
-	static function of(later TallyPromise) returns Self
+	static function of(consumes later TallyPromise) returns Self
 		return Self{later: later}
 	end 'of'
 end 'Pending'
@@ -166,7 +165,6 @@ end 'slow'
 
 function main() returns ExitCode
 	let held = Pending.of(async slow())
-	_ = held
 	print("stored\n")
 	return 0
 end 'main'
@@ -183,6 +181,7 @@ Returning the promise hands it to the caller, which awaits it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 function slow() returns Tally
@@ -249,13 +248,11 @@ end 'choose'
 
 function main() returns ExitCode
 	let later = async slow()
-
 	if choose() 'maybe'
 		_ = await later
 	end 'maybe' else 'otherwise'
 		later.cancel()
 	end 'otherwise'
-
 	print("done\n")
 	return 0
 end 'main'
@@ -271,7 +268,7 @@ done
 Sending a message and discarding its reply with `_ =` is an explicit fire-and-forget.
 
 ```maxon
-type Echo
+service Echo
 	var n as Count
 
 	static function create() returns Self
@@ -287,6 +284,8 @@ function main() returns ExitCode
 	let h = spawn Echo.create()
 	_ = try h.say("a") otherwise panic("a running service with room takes the send")
 	print("sent\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -298,11 +297,12 @@ sent
 ```
 
 <!-- test: a-service-reply-held-in-a-local-and-never-consumed-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 Binding the reply makes it a promise in a local, so the end of `main` drops it.
 
 ```maxon
-type Echo
+service Echo
 	var n as Count
 
 	static function create() returns Self

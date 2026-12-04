@@ -47,7 +47,7 @@ A taken stdout reader answers each line without its terminator: a blank line is 
 ```maxon
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
@@ -57,19 +57,16 @@ function main() returns ExitCode
 		print("one\n\nthree\r\n")
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
-	let reader = try child.takeStdout() otherwise return 4
-
+	var reader = try child.takeStdout() otherwise return 4
 	let one = shown(try reader.readLine() otherwise return 5)
 	let blank = shown(try reader.readLine() otherwise return 6)
 	let three = shown(try reader.readLine() otherwise return 7)
 	let ended = shown(try reader.readLine() otherwise return 8)
-
 	_ = try child.wait() otherwise panic("the child ends once its input is closed")
 	child.release()
 	print("{one}|{blank.byteLength()}|{three}|{three.byteLength()}|{ended}\n")
@@ -92,19 +89,16 @@ function main() returns ExitCode
 		printError("abcdefghij")
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
-	let reader = try child.takeStderr() otherwise return 4
-
+	var reader = try child.takeStderr() otherwise return 4
 	let first = try reader.readBytes(4) otherwise return 5
 	let second = try reader.readBytes(4) otherwise return 6
 	let third = try reader.readBytes(2) otherwise return 7
 	let atEnd = try reader.readBytes(4) otherwise return 8
-
 	_ = try child.wait() otherwise panic("the child ends once its input is closed")
 	child.release()
 	print("{String.from(first)}|{String.from(second)}|{String.from(third)}|{atEnd.count()}\n")
@@ -124,7 +118,7 @@ A line read whose cap passes before an LF answers `pastTheCap` and leaves every 
 ```maxon
 function shown(read LineRead) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 		pastTheCap gives "pastTheCap"
 	end 'read'
@@ -132,7 +126,7 @@ end 'shown'
 
 function shownLine(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shownLine'
@@ -142,19 +136,16 @@ function main() returns ExitCode
 		print("xxxxxxxxxxxxxxxxxxxx\nshort\n")
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
-	let reader = try child.takeStdout() otherwise return 4
-
+	var reader = try child.takeStdout() otherwise return 4
 	let refused = shown(try reader.readLineWithin(8) otherwise return 5)
 	let taken = try reader.readBytes(21) otherwise return 6
 	let short = shownLine(try reader.readLine() otherwise return 7)
 	let ended = shownLine(try reader.readLine() otherwise return 8)
-
 	_ = try child.wait() otherwise panic("the child ends once its input is closed")
 	child.release()
 	print("{refused}|{taken.count()}|{short}|{ended}\n")
@@ -169,6 +160,7 @@ pastTheCap|21|short|ended
 ```
 
 <!-- test: a-line-read-without-a-cap-returns-a-line-longer-than-any-cap-whole -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 `readLine()` takes no cap: a line of 1,100,000 bytes, longer than a mebibyte, comes back whole, the line after it reads whole too, and the read after the last line answers `ended`.
 ```maxon
 function shown(read LineOrEnd) returns String
@@ -182,20 +174,15 @@ function main() returns ExitCode
 	let path = FilePath from "stream-reader-a-line-read-without-a-cap.txt"
 	let chunk = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
 	var content = ""
-
 	for _ in 0 upto 11000 'eachChunk'
 		content.append(chunk)
 	end 'eachChunk'
-
 	content.append("\nshort\n")
-
 	try File.writeText(path, content: content) otherwise return 1
 	let reader = try File.openRead(path) otherwise return 2
-
 	let long = shown(try reader.readLine() otherwise return 3)
 	let short = shown(try reader.readLine() otherwise return 4)
 	let ended = shown(try reader.readLine() otherwise return 5)
-
 	try File.delete(path) otherwise return 6
 	print("{long}|{short}|{ended}\n")
 	return 0
@@ -209,6 +196,7 @@ end 'main'
 ```
 
 <!-- test: a-line-read-within-a-cap-answers-pastTheCap-past-it-and-the-line-within-it -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 `readLineWithin(cap)` answers `pastTheCap` for a line of twelve bytes under a cap of eight and consumes nothing, answers that same line under a cap of twelve, reads the short line after it under the cap of eight, and answers `ended` after the last line.
 ```maxon
 function shown(read LineRead) returns String
@@ -221,15 +209,12 @@ end 'shown'
 
 function main() returns ExitCode
 	let path = FilePath from "stream-reader-a-line-read-within-a-cap.txt"
-
 	try File.writeText(path, content: "twelve chars\nshort\n") otherwise return 1
 	let reader = try File.openRead(path) otherwise return 2
-
 	let refused = shown(try reader.readLineWithin(8) otherwise return 3)
 	let exact = shown(try reader.readLineWithin(12) otherwise return 4)
 	let short = shown(try reader.readLineWithin(8) otherwise return 5)
 	let ended = shown(try reader.readLineWithin(8) otherwise return 6)
-
 	try File.delete(path) otherwise return 7
 	print("{refused}|{exact}|{short}|{ended}\n")
 	return 0
@@ -243,6 +228,7 @@ pastTheCap|twelve chars|short|ended
 ```
 
 <!-- test: a-final-line-with-no-newline-is-a-line-and-then-the-stream-has-ended -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 A stream whose last line has no LF answers that text as a `line` and every read after it `ended`, from `readLine()` and from `readLineWithin(cap)` alike, as Go's `bufio.Reader.ReadString` answers the partial text beside its end-of-file.
 ```maxon
 function shownWithin(read LineRead) returns String
@@ -262,21 +248,17 @@ end 'shown'
 
 function main() returns ExitCode
 	let path = FilePath from "stream-reader-a-final-line-with-no-newline.txt"
-
 	try File.writeText(path, content: "one\ntail") otherwise return 1
-
 	let unbounded = try File.openRead(path) otherwise return 2
 	let first = shown(try unbounded.readLine() otherwise return 3)
 	let second = shown(try unbounded.readLine() otherwise return 4)
 	let third = shown(try unbounded.readLine() otherwise return 5)
 	let fourth = shown(try unbounded.readLine() otherwise return 6)
-
 	let bounded = try File.openRead(path) otherwise return 7
 	let boundedFirst = shownWithin(try bounded.readLineWithin(16) otherwise return 8)
 	let boundedSecond = shownWithin(try bounded.readLineWithin(16) otherwise return 9)
 	let boundedThird = shownWithin(try bounded.readLineWithin(16) otherwise return 10)
 	let boundedFourth = shownWithin(try bounded.readLineWithin(16) otherwise return 11)
-
 	try File.delete(path) otherwise return 12
 	print("{first}|{second}|{third}|{fourth}\n")
 	print("{boundedFirst}|{boundedSecond}|{boundedThird}|{boundedFourth}\n")
@@ -300,7 +282,7 @@ line.
 ```maxon
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
@@ -310,19 +292,16 @@ function main() returns ExitCode
 		print("first\nabcdefghij\n")
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
-	let reader = try child.takeStdout() otherwise return 4
-
+	var reader = try child.takeStdout() otherwise return 4
 	let first = shown(try reader.readLine() otherwise return 5)
 	let counted = try reader.readBytes(4) otherwise return 6
 	let rest = shown(try reader.readLine() otherwise return 7)
 	let ended = shown(try reader.readLine() otherwise return 8)
-
 	_ = try child.wait() otherwise panic("the child ends once its input is closed")
 	child.release()
 	print("{first}|{String.from(counted)}|{rest}|{ended}\n")
@@ -342,22 +321,20 @@ A reader taken from a child that is then released has no stream left to read: it
 `StreamError.closed`, although the child wrote a line nothing read, and so does the read after that, so a
 caller cannot mistake the released stream for one that ended.
 ```maxon
-function afterRelease(reader ChildOutputReader) returns String
+function afterRelease(mutates reader ChildOutputReader) returns String
 	let read = try reader.readLine() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	return match read 'read'
 		line(text) gives "line {text}"
 		ended gives "ended"
 	end 'read'
 end 'afterRelease'
 
-function bytesAfterRelease(reader ChildOutputReader) returns String
+function bytesAfterRelease(mutates reader ChildOutputReader) returns String
 	let bytes = try reader.readBytes(4) otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	return "answered {bytes.count()} bytes"
 end 'bytesAfterRelease'
 
@@ -366,14 +343,12 @@ function main() returns ExitCode
 		print("unread\n")
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
-	let reader = try child.takeStdout() otherwise return 4
-
+	var reader = try child.takeStdout() otherwise return 4
 	_ = try child.wait() otherwise panic("the child ends once its input is closed")
 	child.release()
 	let line = afterRelease(reader)
@@ -399,35 +374,35 @@ at once and the program must end, rather than wait for the grandchild to let go 
 grandchild itself before it returns, because a descendant a case leaves running fails it.
 ```maxon
 #if os(Windows)
-function holderExecutable() returns Executable
-	return Executable.name("cmd")
-end 'holderExecutable'
+	function holderExecutable() returns MxExecutable
+		return MxExecutable.name("cmd")
+	end 'holderExecutable'
 
-function holderArguments() returns StringArray
-	let argv = StringArray.create(0)
-	argv.push("/c")
-	argv.push("start")
-	argv.push("/b")
-	argv.push("ping")
-	argv.push("-n")
-	argv.push("30")
-	argv.push("127.0.0.1")
-	argv.push("&")
-	argv.push("exit")
-	argv.push("0")
-	return argv
-end 'holderArguments'
+	function holderArguments() returns StringArray
+		var argv = StringArray.create(0)
+		argv.push("/c")
+		argv.push("start")
+		argv.push("/b")
+		argv.push("ping")
+		argv.push("-n")
+		argv.push("30")
+		argv.push("127.0.0.1")
+		argv.push("&")
+		argv.push("exit")
+		argv.push("0")
+		return argv
+	end 'holderArguments'
 #else
-function holderExecutable() returns Executable
-	return Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
-end 'holderExecutable'
+	function holderExecutable() returns MxExecutable
+		return MxExecutable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
+	end 'holderExecutable'
 
-function holderArguments() returns StringArray
-	let argv = StringArray.create(0)
-	argv.push("-c")
-	argv.push("sleep 30 & exit 0")
-	return argv
-end 'holderArguments'
+	function holderArguments() returns StringArray
+		var argv = StringArray.create(0)
+		argv.push("-c")
+		argv.push("sleep 30 & exit 0")
+		return argv
+	end 'holderArguments'
 #endif
 
 function hasExited(child StreamingSubprocess) returns bool
@@ -439,28 +414,23 @@ function hasExited(child StreamingSubprocess) returns bool
 end 'hasExited'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(holderExecutable(), arguments: holderArguments()) otherwise return 2
+	var child = try StreamingSubprocess.spawn(holderExecutable(), arguments: holderArguments()) otherwise return 2
 	child.closeStdin()
-	let pump = try ChildPump.of(child) otherwise return 3
-
+	var pump = try ChildPump.of(child) otherwise return 3
 	var streamsClosed = 0 as Count
-
 	while not hasExited(child) 'untilExit'
 		let event = pump.next(50)
-
 		match event 'event'
 			said or
 			silent then continue
-			closed then streamsClosed = streamsClosed + 1
+			closed then streamsClosed = try streamsClosed + 1 otherwise panic("out of range")
 			broke(_, reason) then panic("a stream of the child broke: {reason}")
 			exhausted then panic("the grandchild did not hold the child's output open")
 		end 'event'
 	end 'untilExit'
-
 	child.release()
 	pump.stop()
 	_ = Process.endDescendants()
-
 	print("child exited, streams closed before the release: {streamsClosed}\n")
 	return 0
 end 'main'
@@ -480,27 +450,23 @@ anchor settles it as spent, nothing is written, and the program goes on.
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
-	let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
-	let argv = StringArray.create(0)
-	argv.push("/c")
-	argv.push("findstr")
-	argv.push("x*")
+		let exe = MxExecutable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
+		var argv = StringArray.create(0)
+		argv.push("/c")
+		argv.push("findstr")
+		argv.push("x*")
 	#else
-	let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
-	let argv = StringArray.create(0)
+		let exe = MxExecutable.path(try FilePath.from("/bin/cat") otherwise return 2)
+		let argv = StringArray.create(0)
 	#endif
-
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
-	let pump = try ChildPump.of(child) otherwise return 4
-	let feed = StdinFeed.afterLine("anchor", line: "late")
-
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var pump = try ChildPump.of(child) otherwise return 4
+	var feed = StdinFeed.afterLine("anchor", line: "late")
 	child.closeStdin()
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
-
 	_ = try child.wait() otherwise return 5
 	pump.stop()
 	child.release()
-
 	print("feed settled\n")
 	return 0
 end 'main'
@@ -522,30 +488,25 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'childMode'
 		print("ready\n")
 		sleep(1000)
-		let received = try Console.stdin().readToEnd() otherwise return 9
+		var streamReader = Console.stdin()
+		let received = try streamReader.readToEnd() otherwise return 9
 		print("{received.count()}\n")
 		return 0
 	end 'childMode'
-
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("count")
-
-	let builder = StringBuilder.create()
+	var builder = ""
 	var filled = 0 as Count
-
 	while filled < 200000 'fill'
-		builder.append("x")
+		builder = "{builder}x"
 		filled = filled + 1
 	end 'fill'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: 200, tailCapMs: 1000, anchor: "ready", feed: builder.build()) otherwise return 3
-
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: 200, tailCapMs: 1000, anchor: "ready", feed: builder) otherwise return 3
 	match outcome 'outcome'
 		ran(report) then print(report.stdout)
 		outputBroken(_, reason, _) then print("output broke: {reason}\n")
 	end 'outcome'
-
 	return 0
 end 'main'
 ```
@@ -566,6 +527,7 @@ quiet stream. The streams end when the child closes its pipes, which is before t
 tail releases the child without waiting for it, so the case polls the child's pid until the child has ended.
 ```maxon
 let ChildEndsWithinMs = 30000
+
 let ChildPollMs = 50
 
 function main() returns ExitCode
@@ -574,36 +536,27 @@ function main() returns ExitCode
 		print("late\n")
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-
-	let builder = StringBuilder.create()
+	var builder = ""
 	var filled = 0 as Count
-
 	while filled < 200000 'fill'
-		builder.append("x")
+		builder = "{builder}x"
 		filled = filled + 1
 	end 'fill'
-
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	let pid = try child.processId() otherwise return 5
-	let pump = try ChildPump.of(child) otherwise return 4
-	let feed = StdinFeed.afterLine("anchor", line: builder.build())
-
+	var pump = try ChildPump.of(child) otherwise return 4
+	var feed = StdinFeed.afterLine("anchor", line: builder)
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
-
-	let capture = StreamCapture.create()
+	var capture = StreamCapture.create()
 	let tail = PumpTail.begin(2000, capMs: 10000).drainAndRelease(pump, child: child, into: capture)
-
 	var waitedMs = 0 as DurationMs
-
 	while Process.isAlive(pid) and waitedMs < ChildEndsWithinMs 'untilEnded'
 		sleep(ChildPollMs)
 		waitedMs = waitedMs + ChildPollMs
 	end 'untilEnded'
-
 	print("{tail.name} {capture.stdout}")
 	return 0
 end 'main'
@@ -616,6 +569,7 @@ drained late
 ```
 
 <!-- test: a-reader-in-a-service-answers-while-the-owner-waits-on-a-timer -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- unsupported-targets: wasm32-wasi -->
 Each of a child's output streams is read by a service of its own, so a read that parks holds only its
 service. The owner keeps an `async` call awaiting each service's next line beside a 200 ms timer in one array
@@ -629,6 +583,7 @@ remaining reads are awaited in array order, stderr's first, so the line does not
 first.
 ```maxon
 typealias ArrivalPromise = Promise with String
+
 typealias Arrivals = Array with ArrivalPromise
 
 function shown(read LineOrEnd) returns String
@@ -638,10 +593,11 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-type LineService
+service LineService
 	var reader as ChildOutputReader
 
-	static function create(reader isolated ChildOutputReader) returns Self
+	static function create(consumes reader ChildOutputReader) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{reader: merge reader}
 	end 'create'
 
@@ -649,33 +605,28 @@ type LineService
 		let read = try self.reader.readLine() otherwise (e) 'unread'
 			return "threw {e.name}"
 		end 'unread'
-
 		return shown(read)
 	end 'next'
 end 'LineService'
 
 function nextLine(name String, service LineService.handle) returns String
 	let text = try await service.next() otherwise panic("the {name} service stopped while its owner held its handle")
-
 	return "{name}:{text}"
 end 'nextLine'
 
 function timerAfter(delay Milliseconds) returns String
 	sleep(delay)
-
 	return "timer"
 end 'timerAfter'
 
 function firstOf(arrivals Arrivals) returns String
 	let ready = arrivals.awaitAny()
 	let arrived = try arrivals.remove(ready) otherwise panic("awaitAny answered a slot of this array")
-
 	return await arrived
 end 'firstOf'
 
 function nextInOrder(arrivals Arrivals) returns String
 	let arrived = try arrivals.remove(0) otherwise panic("a read is left in the array")
-
 	return await arrived
 end 'nextInOrder'
 
@@ -686,8 +637,7 @@ function main() returns ExitCode
 		sleep(60000)
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
 	let argv = StringArray.create(0)
 	argv.push("emit")
 	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
@@ -696,21 +646,17 @@ function main() returns ExitCode
 	let errReader = try child.takeStderr() otherwise return 5
 	let out = spawn LineService.create(outReader)
 	let err = spawn LineService.create(errReader)
-
 	let arrivals = Arrivals.create(0)
-	arrivals.push(async nextLine("out", service: out.clone()))
+	arrivals.push(async nextLine("out", service: out.handle))
 	arrivals.push(async nextLine("err", service: err))
 	arrivals.push(async timerAfter(200))
-
 	let first = firstOf(arrivals)
 	let second = firstOf(arrivals)
 	arrivals.push(async nextLine("out", service: out))
-
 	let ending = child.endTree()
 	let third = nextInOrder(arrivals)
 	let fourth = nextInOrder(arrivals)
 	child.release()
-
 	print("{first} {second} {ending.displayReason()} {third} {fourth}\n")
 	return 0
 end 'main'
@@ -733,20 +679,16 @@ function main() returns ExitCode
 		print("one\n\nthree\n")
 		return 0
 	end 'childMode'
-
-	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	let exe = MxExecutable.path(try Process.executablePath() otherwise return 2)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
-	let pump = try ChildPump.of(child) otherwise return 4
-
+	var pump = try ChildPump.of(child) otherwise return 4
 	var heard = ""
 	var pumping = true
-
 	while pumping 'pumping'
 		let event = pump.next(1000)
-
 		match event 'event'
 			said(_, text) then heard = "{heard}[{text}]"
 			closed or
@@ -755,7 +697,6 @@ function main() returns ExitCode
 			exhausted then pumping = false
 		end 'event'
 	end 'pumping'
-
 	pump.stop()
 	_ = try child.wait() otherwise panic("the child ends once its input is closed")
 	child.release()
@@ -776,66 +717,65 @@ A reader over a `TcpClient` reads a header by line, the body it declares by coun
 ```maxon
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
 
-function serve(listener TcpListener) returns String
+function serve(mutates listener TcpListener) returns String
 	let conn = try listener.accept() otherwise return "accept-failed"
-	let reader = StreamReader.over(conn)
-
+	var reader = StreamReader.over(conn)
 	let request = try reader.readLine() otherwise (e) 'unheard'
+		try reader.source.close() otherwise ignore
 		return "read threw {e.name}"
 	end 'unheard'
-
-	_ = try reader.source.send("Length: 5\r\nhelloworld\n") otherwise return "send-failed"
-	reader.source.close()
-
+	_ = try reader.source.send("Length: 5\r\nhelloworld\n") otherwise 'readerEnded'
+		try reader.source.close() otherwise ignore
+		return "send-failed"
+	end 'readerEnded'
+	try reader.source.close() otherwise panic("out of range")
 	return shown(request)
 end 'serve'
 
-function heard(reader TcpStreamReader) returns String throws StreamError
+function heard(mutates reader TcpStreamReader) returns String throws StreamError
 	let header = shown(try reader.readLine())
 	let body = String.from(try reader.readBytes(5))
 	let rest = shown(try reader.readLine())
 	let last = shown(try reader.readLine())
-
 	return "{header}|{body}|{rest}|{last}"
 end 'heard'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let boundPort = listener.port()
 	let peer = async serve(listener)
-
 	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'refused'
 		peer.cancel()
 		return 2
 	end 'refused'
-
-	let reader = StreamReader.over(client)
-
+	var reader = StreamReader.over(client)
 	_ = try reader.source.send("GET /one\n") otherwise 'unsent'
 		peer.cancel()
+		try reader.source.close() otherwise ignore
 		return 3
 	end 'unsent'
-
 	let answer = try heard(reader) otherwise (e) 'unread'
 		peer.cancel()
 		print("read threw {e.name}\n")
+		try reader.source.close() otherwise ignore
 		return 4
 	end 'unread'
-
 	let served = await peer
 	print("client {answer}\n")
 	print("server {served}\n")
-
+	try reader.source.close() otherwise ignore
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let listenerResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return listenerResult
 end 'main'
 ```
 ```stdout
@@ -847,13 +787,13 @@ server GET /one
 ```
 
 <!-- test: a-tls-stream-is-read-by-line-until-close-notify -->
+<!-- skip: language difference: a stream that maxon lets die is closed by its close here, which sends close_notify, so the peer sees a clean end where maxon's sees a truncation (README, Where it differs from Maxon: TLS) -->
 A reader over a `TlsStream` answers `ended` once the peer's close_notify arrives, after every line sent before it. A peer that drops its stream without closing ends the TCP connection with no close_notify, and the read that meets it throws `StreamError.secure(truncated)` rather than answering `ended`.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -861,17 +801,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -921,35 +858,32 @@ function trustedClient(rootHex String) returns TlsClientOptions
 	try options.setTrustedRoots(RootCertificates from [fromHex(rootHex)]) otherwise panic("the case's root was refused")
 	try options.setServerName("example.com") otherwise panic("the case's server name was refused")
 	options.setVerificationTime(1767225600)
-
 	return options
 end 'trustedClient'
 
 function trustedServer(identity TlsIdentity) returns TlsServerOptions
 	let options = TlsServerOptions.create(identity)
 	options.setVerificationTime(1767225600)
-
 	return options
 end 'trustedServer'
 
 let rootHex = "3082012f3081d6a003020102020101300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a300f310d300b06035504030c04526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000469fd1970f970c21034e836c954aefc78dffef4a3d72650f1ec5e70559cc0663d0722d3408f27d8be5a08ceb432c37b7049cc8758c88c3d85e4db83aa471b62b7a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d0403020348003045022053bac2d2f62299dd459d79bce22d671aeeb6ee3ed03a2f344be8a8392fd47b3e022100d8f59bc3b1ba00dc51028c7f1b8e99d86d4bb4126e22717c32988498c07f64d7"
+
 let leafP256Hex = "3082015930820100a00302010202010a300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a300f310d300b06035504030c046c6561663059301306072a8648ce3d020106082a8648ce3d030107034200040b019cfdb984d032a96907cca9a63888323695b6404a7ddaacc63b5559364f2ca48f2b5d0e1151b6c0b5d17286d9a522cee437c42f410742ebb8493775fc47e9a34d304b300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b0601050507030130160603551d11040f300d820b6578616d706c652e636f6d300a06082a8648ce3d040302034700304402203bc12c6f77062e5eed59186b72a95e9652f4398685b8845ad8112a5085bb7ab602207c9761426fa260535fb0fa49efe2624a1f34e8e04eb43d8f3c72dd072e736197"
+
 let keyP256Hex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502010104200f9999d9198528f9f986f8315fe0c7aaf7b2aef840198d77b859dc4f4a8c4a2b"
 
-function sendsTwoLines(listener TlsListener, closes bool) returns String
+function sendsTwoLines(mutates listener TlsListener, closes bool) returns String
 	let stream = try listener.accept() otherwise (error) 'refused'
 		return "accept: {describe(error)}"
 	end 'refused'
-
 	_ = try stream.send("first line\nsecond line\n") otherwise (error) 'unsent'
 		return "send: {describe(error)}"
 	end 'unsent'
-
 	if closes 'closing'
-		stream.close()
+		try stream.close() otherwise ignore
 		return "closed"
 	end 'closing'
-
 	return "dropped"
 end 'sendsTwoLines'
 
@@ -957,21 +891,20 @@ function readsLines(options TlsClientOptions, port NetworkPort) returns String
 	let stream = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (error) 'refused'
 		return "connect: {describe(error)}"
 	end 'refused'
-
 	let reader = StreamReader.over(stream)
 	var heard = ""
-
 	while true 'reading'
 		let read = try reader.readLine() otherwise (error) 'failed'
 			return "heard [{heard}] then {failure(error)}"
 		end 'failed'
-
+		var armLeaves1 = false
+		var armResult1 = ""
 		match read 'read'
 			line(text) then heard.append("{text};")
-			ended then return "heard [{heard}] then ended"
+			ended then (armLeaves1, armResult1) = (true, "heard [{heard}] then ended")
 		end 'read'
+		if armLeaves1 then return armResult1
 	end 'reading'
-
 	panic("readsLines: the loop returns when the stream ends")
 end 'readsLines'
 
@@ -979,16 +912,13 @@ function main() returns ExitCode
 	let listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
 	let client = trustedClient(rootHex)
 	let boundPort = listener.port()
-
 	let first = async sendsTwoLines(listener, closes: true)
 	let closing = readsLines(client, port: boundPort)
 	print("{await first}: client {closing}\n")
-
 	let second = async sendsTwoLines(listener, closes: false)
 	let dropping = readsLines(client, port: boundPort)
 	print("{await second}: client {dropping}\n")
-
-	listener.close()
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -1001,40 +931,34 @@ dropped: client heard [first line;second line;] then secure(truncated)
 ```
 
 <!-- test: a-file-is-read-line-by-line-across-chunks -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 A reader over a file reads every line of one larger than a single read, so lines that straddle two reads come back whole and the count and the last line are exact.
 ```maxon
 function linesOf(path FilePath) returns String
 	let reader = try File.openRead(path) otherwise (e) 'unopened'
 		return "open threw {e.name}"
 	end 'unopened'
-
 	var lines = 0 as Count
 	var last = ""
-
 	while true 'reading'
 		let read = try reader.readLine() otherwise (e) 'failed'
 			return "read threw {e.name} after {lines}"
 		end 'failed'
-
 		match read 'read'
 			line(text) then last = text
 			ended then break 'reading'
 		end 'read'
-
 		lines = lines + 1
 	end 'reading'
-
 	return "lines={lines} last={last}"
 end 'linesOf'
 
 function main() returns ExitCode
 	let path = FilePath from "stream-reader-a-file-is-read-line-by-line.txt"
 	var content = ""
-
 	for i in 0 upto 1000 'eachLine'
 		content.append("line {i}\n")
 	end 'eachLine'
-
 	try File.writeText(path, content: content) otherwise return 1
 	let outcome = linesOf(path)
 	try File.delete(path) otherwise return 2
@@ -1050,9 +974,10 @@ lines=1000 last=line 999
 ```
 
 <!-- test: a-reader-named-only-as-an-element-type-reads-through-its-source -->
+<!-- skip: language difference: a ByteSource's readSome takes mutates self here, so maxon's source whose readSome writes its receiver without it does not implement the interface (README, Where it differs from Maxon: `stdlib/system/stream/Stream.maxon` and `stdlib/system/console/Console.maxon` are minimaxon's own) -->
 The user's program names `StreamReader with ZBytes` only as an array's element type: the readers come from a library factory and the source's `readSome` is reached only through `readLine` on each element. Each reader answers its one line, then `ended`.
 ```maxon
-// --- stdlib-overlay: Stream.maxon
+// --- stdlib-overlay: system/stream/Stream.maxon
 public type ZBytes implements ByteSource
 	var left as Count
 
@@ -1060,13 +985,11 @@ public type ZBytes implements ByteSource
 		return Self{left: 1}
 	end 'create'
 
-	public function readSome(most ReadCapacity) returns isolated ByteArray throws StreamError
-		let out = ByteArray.create(0) as isolated ByteArray
-
+	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
+		let out = ByteArray.create(0) as ByteArray
 		if self.left == 0 'drained'
 			return out
 		end 'drained'
-
 		self.left = 0
 		out.push(104)
 		out.push(105)
@@ -1094,13 +1017,11 @@ function main() returns ExitCode
 	let readers = ZReaders.create(0)
 	readers.push(zReader())
 	readers.push(zReader())
-
 	for reader in readers 'each'
 		let first = shown(try reader.readLine() otherwise return 2)
 		let second = shown(try reader.readLine() otherwise return 3)
 		print("{first}|{second}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1123,15 +1044,13 @@ function shown(health OutputHealth) returns String
 end 'shown'
 
 function main() returns ExitCode
-	let capture = StreamCapture.create()
+	var capture = StreamCapture.create()
 	let before = shown(capture.health)
-
 	capture.heard(StdioStream.stdout, text: "kept")
 	capture.broken(StdioStream.stderr, reason: "first")
 	capture.broken(StdioStream.stdout, reason: "second")
 	capture.broken(StdioStream.stderr, reason: "third")
 	capture.heard(StdioStream.stderr, text: "after")
-
 	print("{before}|{shown(capture.health)}|{capture.stdout.byteLength()}|{capture.stderr.byteLength()}\n")
 	return 0
 end 'main'

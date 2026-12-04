@@ -29,7 +29,7 @@ A `Gen with String` returned as a `Sink` releases the string it holds when the i
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -37,12 +37,12 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 
 	function total() returns Tally
@@ -57,7 +57,7 @@ function widen(label String) returns Sink
 end 'widen'
 
 function main() returns ExitCode
-	let sink = widen("alpha beta gamma delta epsilon zeta")
+	var sink = widen("alpha beta gamma delta epsilon zeta")
 	sink.take(2)
 	print("{sink.total()}\n")
 	return 0
@@ -76,7 +76,7 @@ A `Gen with Pad`, `Pad` a record that owns a string, returned as a `Sink` releas
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -84,7 +84,7 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
@@ -92,12 +92,12 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 
 	function total() returns Tally
@@ -112,7 +112,7 @@ function widen(label String) returns Sink
 end 'widen'
 
 function main() returns ExitCode
-	let sink = widen("alpha beta gamma delta epsilon zeta")
+	var sink = widen("alpha beta gamma delta epsilon zeta")
 	sink.take(2)
 	print("{sink.total()}\n")
 	return 0
@@ -129,10 +129,11 @@ end 'main'
 A `Gen with NameArray` returned as a `Sink` releases the array and the strings in it.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias NameArray = Array with String
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -140,12 +141,12 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 
 	function total() returns Tally
@@ -156,13 +157,13 @@ end 'Gen'
 typealias NamesGen = Gen with NameArray
 
 function widen(label String) returns Sink
-	let names = NameArray.create(0)
-	names.push(label)
+	var names = NameArray.create(0)
+	names.push(label.clone())
 	return NamesGen.create(names)
 end 'widen'
 
 function main() returns ExitCode
-	let sink = widen("alpha beta gamma delta epsilon zeta")
+	var sink = widen("alpha beta gamma delta epsilon zeta")
 	sink.take(2)
 	print("{sink.total()}\n")
 	return 0
@@ -181,7 +182,7 @@ A `Gen with String` passed to an interface-typed parameter that the callee keeps
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -189,12 +190,12 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 
 	function total() returns Tally
@@ -207,18 +208,18 @@ typealias StringGen = Gen with String
 type Shelf
 	var sink as Sink
 
-	static function create(sink Sink) returns Self
+	static function create(consumes sink Sink) returns Self
 		return Self{sink: sink}
 	end 'create'
 
-	function poke() returns Tally
+	function poke(mutates self) returns Tally
 		self.sink.take(2)
 		return self.sink.total()
 	end 'poke'
 end 'Shelf'
 
 function main() returns ExitCode
-	let shelf = Shelf.create(StringGen.create("alpha beta gamma delta epsilon zeta"))
+	var shelf = Shelf.create(StringGen.create("alpha beta gamma delta epsilon zeta"))
 	print("{shelf.poke()}\n")
 	return 0
 end 'main'
@@ -236,7 +237,7 @@ A `Gen with Pad` passed to an interface-typed parameter that the callee keeps re
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -244,7 +245,7 @@ type Pad
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Pad'
 
@@ -252,12 +253,12 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 
 	function total() returns Tally
@@ -270,18 +271,18 @@ typealias PadGen = Gen with Pad
 type Shelf
 	var sink as Sink
 
-	static function create(sink Sink) returns Self
+	static function create(consumes sink Sink) returns Self
 		return Self{sink: sink}
 	end 'create'
 
-	function poke() returns Tally
+	function poke(mutates self) returns Tally
 		self.sink.take(2)
 		return self.sink.total()
 	end 'poke'
 end 'Shelf'
 
 function main() returns ExitCode
-	let shelf = Shelf.create(PadGen.create(Pad.create("alpha beta gamma delta epsilon zeta")))
+	var shelf = Shelf.create(PadGen.create(Pad.create("alpha beta gamma delta epsilon zeta")))
 	print("{shelf.poke()}\n")
 	return 0
 end 'main'
@@ -297,10 +298,11 @@ end 'main'
 A `Gen with NameArray` passed to an interface-typed parameter that the callee keeps releases the array and its strings.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias NameArray = Array with String
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -308,12 +310,12 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 
 	function total() returns Tally
@@ -326,20 +328,20 @@ typealias NamesGen = Gen with NameArray
 type Shelf
 	var sink as Sink
 
-	static function create(sink Sink) returns Self
+	static function create(consumes sink Sink) returns Self
 		return Self{sink: sink}
 	end 'create'
 
-	function poke() returns Tally
+	function poke(mutates self) returns Tally
 		self.sink.take(2)
 		return self.sink.total()
 	end 'poke'
 end 'Shelf'
 
 function main() returns ExitCode
-	let names = NameArray.create(0)
+	var names = NameArray.create(0)
 	names.push("alpha beta gamma delta epsilon zeta")
-	let shelf = Shelf.create(NamesGen.create(names))
+	var shelf = Shelf.create(NamesGen.create(names))
 	print("{shelf.poke()}\n")
 	return 0
 end 'main'
@@ -357,7 +359,7 @@ A `Gen with String` stored into an interface-typed field is released with the re
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -365,12 +367,12 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 
 	function total() returns Tally
@@ -387,14 +389,14 @@ type Shelf
 		return Self{sink: StringGen.create(label)}
 	end 'create'
 
-	function poke() returns Tally
+	function poke(mutates self) returns Tally
 		self.sink.take(2)
 		return self.sink.total()
 	end 'poke'
 end 'Shelf'
 
 function main() returns ExitCode
-	let shelf = Shelf.create("alpha beta gamma delta epsilon zeta")
+	var shelf = Shelf.create("alpha beta gamma delta epsilon zeta")
 	print("{shelf.poke()}\n")
 	return 0
 end 'main'
@@ -407,12 +409,13 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-string-instance-at-a-return -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Wrap with String` builds a `Gen with T` at its own type parameter and returns it as a `Sink`: the table comes out of the descriptor `Wrap with String` carries, and it releases the string.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -424,7 +427,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -463,12 +466,13 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-record-instance-at-a-return -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The same widening over a record type argument releases the record.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -488,7 +492,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -527,13 +531,15 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-an-array-instance-at-a-return -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The same widening over an array type argument releases the array and its strings.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias NameArray = Array with String
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -545,7 +551,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -586,12 +592,13 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-string-instance-at-an-argument -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Wrap with String` hands a `Gen with T` to an interface-typed parameter the callee keeps.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -603,7 +610,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -654,12 +661,13 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-record-instance-at-an-argument -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The same argument widening over a record type argument.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -679,7 +687,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -730,13 +738,15 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-an-array-instance-at-an-argument -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The same argument widening over an array type argument.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias NameArray = Array with String
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -748,7 +758,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -801,12 +811,13 @@ end 'main'
 ```
 
 <!-- test: generic-body-widens-a-string-instance-at-a-field-store -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 `Slot with String` stores a `Gen with T` into an interface-typed field of its own record.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -818,7 +829,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -856,12 +867,13 @@ end 'main'
 ```
 
 <!-- test: generic-body-widening-serves-a-string-and-a-tally-instantiation-of-one-type -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 One `Wrap` instantiated at `String` and at `Tally` widens at a return for both: the `Tally` instance's table is the shared one, the `String` instance's table its own, and each descriptor hands its own to the one compiled `asSink`.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 	function total() returns Tally
 end 'Sink'
 
@@ -873,7 +885,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 
@@ -895,6 +907,7 @@ type Wrap uses T
 end 'Wrap'
 
 typealias StringWrap = Wrap with String
+
 typealias TallyWrap = Wrap with Tally
 
 function main() returns ExitCode

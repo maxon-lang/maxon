@@ -165,7 +165,7 @@ function main() returns ExitCode
 	var sum = 0 as ExitCode
 	let arr = [10, 20, 12]
 	for item in arr 'loop'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'loop'
 	return sum
 end 'main'
@@ -177,18 +177,19 @@ end 'main'
 <!-- test: if-scope-cleanup -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let outer = IntArray.create(0)
+	var outer = IntArray.create(0)
 	outer.resize(3)
 	try outer.set(0, value: 10) otherwise panic("test invariant: set OOB")
 	if true 'block'
-		let inner = IntArray.create(0)
+		var inner = IntArray.create(0)
 		inner.resize(5)
 		try inner.set(0, value: 20) otherwise panic("test invariant: set OOB")
 	end 'block'
-	return try outer.get(0) otherwise 0
+	return try (try outer.get(0) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -220,6 +221,7 @@ data from the outer loop. The shape that reaches it is a local declared in
 a `try` success path and used in a sibling sub-block.
 ```maxon
 typealias Kind = int(0 to 100)
+
 typealias StringArray = Array with String
 
 type Foo
@@ -227,7 +229,7 @@ type Foo
 	export var kind as Kind
 
 	static function create(s String, k Kind) returns Foo
-		return Foo{name: s, kind: k}
+		return Foo{name: s.clone(), kind: k}
 	end 'create'
 end 'Foo'
 
@@ -245,20 +247,19 @@ function repro(foos FooArray, names StringArray)
 	for foo in foos 'fooLoop'
 		useTwo(foo.name, k: foo.kind)
 	end 'fooLoop'
-
 	for i in 0 upto names.count() 'nameLoop'
-		let name = try names.get(i) otherwise panic("get failed at {i}")
-		let s2 = try names.get(i) otherwise panic("get2 failed at {i}")
+		let name = names.get(i)
+		let s2 = names.get(i)
 		useOne(name)
 		useOne(s2)
 	end 'nameLoop'
 end 'repro'
 
 function main() returns ExitCode
-	let foos = FooArray.create(0)
+	var foos = FooArray.create(0)
 	foos.push(Foo.create("outer1", k: 1))
 	foos.push(Foo.create("outer2", k: 2))
-	let names = StringArray.create(0)
+	var names = StringArray.create(0)
 	names.push("inner1")
 	names.push("inner2")
 	repro(foos, names: names)

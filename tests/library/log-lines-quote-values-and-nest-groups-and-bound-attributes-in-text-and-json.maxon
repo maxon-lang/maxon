@@ -1,0 +1,47 @@
+// A text value is quoted where it holds a space, `=`, a quote or a control byte, with JSON's escapes, and a group's attributes
+// have dotted keys; the JSON line nests a group as an object and writes a float JSON cannot hold as a string. withAttrs binds
+// attributes before the record's own, formatted once, and after withGroup every later attribute, bound or passed, is under the
+// group, which JSON opens only where an attribute follows it.
+//> level=INFO msg=request path="/a b" status=200 delta=-3 ratio=0.5 ok=true req.method=GET req.bytes=12 eq="a=b" said="say \"hi\"" tabbed="a\tb" plain=word
+//> {"level":"INFO","msg":"request","path":"/a b","status":200,"delta":-3,"ratio":0.5,"ok":true,"req":{"method":"GET","bytes":12},"eq":"a=b","said":"say \"hi\"","tabbed":"a\tb","plain":"word"}
+//> level=INFO msg=served service=api req.method=GET req.status=200
+//> level=INFO msg=again service=api req.id=7
+//> level=INFO msg=bare service=api
+//> {"level":"INFO","msg":"served","service":"api","req":{"method":"GET","status":200}}
+//> {"level":"INFO","msg":"again","service":"api","req":{"id":7}}
+//> {"level":"INFO","msg":"bare","service":"api"}
+//> {"level":"INFO","msg":"odd","nan":"nan","least":-9223372036854775808}
+function request() returns LogAttrs
+	var attrs = LogAttrs.create(0)
+	attrs.push(LogAttr.string("path", value: "/a b"))
+	attrs.push(LogAttr.int("status", value: 200))
+	attrs.push(LogAttr.int("delta", value: -3))
+	attrs.push(LogAttr.float("ratio", value: 0.5))
+	attrs.push(LogAttr.bool("ok", value: true))
+	attrs.push(LogAttr.group("req", attrs: [LogAttr.string("method", value: "GET"), LogAttr.count("bytes", value: 12)]))
+	attrs.push(LogAttr.string("eq", value: "a=b"))
+	attrs.push(LogAttr.string("said", value: "say \"hi\""))
+	attrs.push(LogAttr.string("tabbed", value: "a\tb"))
+	attrs.push(LogAttr.string("plain", value: "word"))
+	return attrs
+end 'request'
+
+function bound(log Logger)
+	let base = log.withAttrs([LogAttr.string("service", value: "api")]).withGroup("req")
+	base.info("served", attrs: [LogAttr.string("method", value: "GET"), LogAttr.int("status", value: 200)])
+	base.withAttrs([LogAttr.int("id", value: 7)]).info("again")
+	base.info("bare")
+end 'bound'
+
+function main() returns ExitCode
+	let plain = LogOptions.create(addTime: false, addSource: false)
+	let text = Logger.console(options: plain)
+	let json = Logger.console(format: LogLineFormat.json, options: plain)
+	text.info("request", attrs: request())
+	json.info("request", attrs: request())
+	bound(text)
+	bound(json)
+	let zero = 0.0
+	json.info("odd", attrs: [LogAttr.float("nan", value: zero / zero), LogAttr.int("least", value: -9223372036854775807 - 1)])
+	return 0
+end 'main'

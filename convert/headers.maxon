@@ -1,0 +1,290 @@
+// The headers of declarations: types, unions, enums, functions and typealiases.
+
+function transformTypeOrUnionHeader(mutates line SourceLine, kwIdx Count, mutates w Warner)
+	// `type Foo is unique` becomes `type Foo is noncopyable`.
+	if textAt(line.code, at: try kwIdx + 2 otherwise panic("out of range")) == "is" and textAt(line.code, at: try kwIdx + 3 otherwise panic("out of range")) == "unique" then setText(line.code, at: try kwIdx + 3 otherwise panic("out of range"), text: "noncopyable")
+	transformWhereInLine(line, from: try kwIdx + 2 otherwise panic("out of range"), w: w)
+end 'transformTypeOrUnionHeader'
+
+// setText changes the text of the token at at.
+function setText(mutates toks Tokens, at Count, text String)
+	if at >= toks.count() then return
+	toks.get(at).text = text.clone()
+end 'setText'
+
+// hasUsesClause is whether a type declaration's header declares type parameters.
+function hasUsesClause(header Tokens) returns bool
+	for t in header 'each'
+		if t.kind == TokKind.ident and t.text == "uses" then return true
+	end 'each'
+	return false
+end 'hasUsesClause'
+
+// isRangeTypealias is whether the typealias at kwIdx names an integer range, as against an instance of a generic type.
+function isRangeTypealias(toks Tokens, kwIdx Count) returns bool
+	let eq = findToken(toks, from: try kwIdx + 1 otherwise panic("out of range"), text: "=")
+	return eq.found and textAt(toks, at: try eq.at + 1 otherwise panic("out of range")) == "int"
+end 'isRangeTypealias'
+
+function transformEnumHeader(mutates line SourceLine, kwIdx Count, mutates w Warner)
+	transformWhereInLine(line, from: try kwIdx + 2 otherwise panic("out of range"), w: w)
+end 'transformEnumHeader'
+
+// transformWhereInLine rewrites `where T is Bound` into `where T implements Bound`.
+function transformWhereInLine(mutates line SourceLine, from Count, mutates w Warner)
+	var whereIdx = Found.nowhere()
+	var i = from
+	while i < line.code.count() 'find'
+		if isWordAt(line.code, at: i, word: "where") 'found'
+			whereIdx = Found.of(i)
+			break 'find'
+		end 'found'
+		i = i + 1
+	end 'find'
+	if not whereIdx.found then return
+	var depth = 0 as Count
+	for k in try whereIdx.at + 1 otherwise panic("out of range") upto line.code.count() 'clause'
+		let text = textAt(line.code, at: k)
+		if text == "(" 'open'
+			depth = depth + 1
+		end 'open' else if text == ")" 'close'
+			if depth > 0 then depth = depth - 1
+		end 'close' else if text == "is" 'is'
+			if depth == 0 and k > (try whereIdx.at + 1 otherwise panic("out of range")) and kindAt(line.code, at: k - 1) == TokKind.ident then setText(line.code, at: k, text: "implements")
+		end 'is' else if text == "sendable" or text == "isolated" 'region'
+			if depth == 0 then w.warn(line, message: "region bound '{text}' in where clause is not supported in minimaxon")
+		end 'region'
+	end 'clause'
+end 'transformWhereInLine'
+
+function transformFunctionHeader(mutates line SourceLine, fnIdx Count, typeParams StringArray, mutates w Warner)
+	let lp = findToken(line.code, from: try fnIdx + 1 otherwise panic("out of range"), text: "(")
+	if not lp.found then return
+	let rp = findMatchingParen(line.code, openIdx: lp.at)
+	if not rp.found then return
+	// Rewrite the parameter list between lp+1 and rp.
+	let newParams = rewriteParamList(tokensBetween(line.code, start: try lp.at + 1 otherwise panic("out of range"), stop: rp.at), typeParams: typeParams, line: line, w: w)
+	var rebuilt = tokensBetween(line.code, start: 0, stop: try lp.at + 1 otherwise panic("out of range"))
+	rebuilt.append(newParams.clone())
+	rebuilt.append(tokensFrom(line.code, start: rp.at))
+	line.code = rebuilt
+	// Inspect the clauses after ')'.
+	let after = try lp.at + 1 + newParams.count() + 1 otherwise panic("out of range")
+	transformWhereInLine(line, from: after, w: w)
+	var i = after
+	while i < line.code.count() 'clauses'
+		if isWordAt(line.code, at: i, word: "returns") and i + 1 < line.code.count() and isCapabilityWord(textAt(line.code, at: i + 1)) 'capability'
+			var rewritten = tokensBetween(line.code, start: 0, stop: i + 1)
+			rewritten.append(capabilityType(textAt(line.code, at: i + 1), typ: tokensFrom(line.code, start: i + 2), typeParams: typeParams))
+			rewritten.append(tokensFrom(line.code, start: i + 2))
+			line.code = rewritten
+		end 'capability'
+		i = i + 1
+	end 'clauses'
+end 'transformFunctionHeader'
+
+// capabilityType is what maxon's capability word before the type that typ starts becomes here, where what crosses between
+// threads is decided by ownership (README, "Where it differs from Maxon"): `isolated T`, a value no one else reaches, is an
+// owned T, and `immutable T`, frozen data that threads share, is a `frozen with T`. `immutable T` of a bare type parameter in
+// scope is a plain T: maxon means a value the callee will not change and may share, which a parameter here is already, and a
+// generic body cannot give a frozen value of a T it holds, so `frozen with T` would refuse every call from one. A service,
+// which alone takes frozen values across threads, has no type parameters.
+function capabilityType(word String, typ Tokens, typeParams StringArray) returns Tokens
+	var out = Tokens.create(0)
+	if word == "immutable" and not namesBareTypeParam(typ, typeParams: typeParams) 'frozen'
+		out.push(ident("frozen"))
+		out.push(ident("with"))
+	end 'frozen'
+	return out
+end 'capabilityType'
+
+// namesBareTypeParam is whether typ, the tokens from a type on, starts with a type parameter alone: a name of typeParams that
+// no `with` or `.` follows.
+function namesBareTypeParam(typ Tokens, typeParams StringArray) returns bool
+	if typ.count() == 0 or kindAt(typ, at: 0) != TokKind.ident or not typeParams.contains(textAt(typ, at: 0)) then return false
+	return typ.count() == 1 or (textAt(typ, at: 1) != "with" and textAt(typ, at: 1) != ".")
+end 'namesBareTypeParam'
+
+// usesNames are the type parameters that the `uses` clause of a declaration's header names.
+function usesNames(header Tokens) returns StringArray
+	var names = StringArray.create(0)
+	let at = findToken(header, from: 0, text: "uses")
+	if not at.found then return names
+	var i = try at.at + 1 otherwise panic("out of range")
+	while i < header.count() and kindAt(header, at: i) == TokKind.ident and not isDeclClauseWord(textAt(header, at: i)) 'names'
+		names.push(textAt(header, at: i))
+		if textAt(header, at: i + 1) != "," then break 'names'
+		i = i + 2
+	end 'names'
+	return names
+end 'usesNames'
+
+// isDeclClauseWord is whether word starts a clause of a declaration's header.
+function isDeclClauseWord(word String) returns bool
+	return word == "implements" or word == "is" or word == "where" or word == "throws" or word == "returns"
+end 'isDeclClauseWord'
+
+// isParameterMode is whether word, before a parameter's name, says how the function takes it.
+function isParameterMode(word String) returns bool
+	return word == "mutates" or word == "consumes" or word == "sets"
+end 'isParameterMode'
+
+function rewriteParamList(params Tokens, typeParams StringArray, mutates line SourceLine, mutates w Warner) returns Tokens
+	if params.count() == 0 then return params.clone()
+	var out = Tokens.create(0)
+	for (gIdx, group) in splitTopLevel(params).enumerated() 'groups'
+		if gIdx > 0 then out.push(punct(","))
+		if group.count() == 0 then continue 'groups'
+		var g = group.clone()
+		// A line that the test expects maxon's parser to refuse keeps its parameters, the receiver among them, as maxon wrote them:
+		// what it writes is the point of the test, and no reason to skip it.
+		if line.keepsSyntax 'asWritten'
+			out.append(g.clone())
+			continue 'groups'
+		end 'asWritten'
+		// A receiver: `mutable self`, `consuming self`, `isolated self`, `immutable self`.
+		if gIdx == 0 and g.count() == 2 and textAt(g, at: 1) == "self" 'receiver'
+			let word = textAt(g, at: 0)
+			if word == "mutable" 'mutable'
+				setText(g, at: 0, text: "mutates")
+			end 'mutable' else if word == "consuming" 'consuming'
+				setText(g, at: 0, text: "consumes")
+			end 'consuming' else if word == "isolated" or word == "immutable" 'capability'
+				w.warn(line, message: "receiver capability '{word} self' is not supported in minimaxon")
+			end 'capability'
+			out.append(g.clone())
+			continue 'groups'
+		end 'receiver'
+		// `name mutable Type...` becomes `mutates name Type...`.
+		if g.count() >= 3 and kindAt(g, at: 0) == TokKind.ident and isWordAt(g, at: 1, word: "mutable") 'mutable'
+			var rewritten = Tokens.create(0)
+			rewritten.push(ident("mutates"))
+			rewritten.push(g.get(0).clone())
+			rewritten.append(tokensFrom(g, start: 2))
+			g = rewritten
+		end 'mutable'
+		var nameIdx = 0 as Count
+		if g.count() >= 3 and isParameterMode(textAt(g, at: 0)) then nameIdx = 1
+		// `name isolated T` takes a value that moves in, and `name immutable T` shares a frozen one.
+		let typeAt = nameIdx + 1
+		if typeAt + 1 < g.count() and kindAt(g, at: typeAt) == TokKind.ident and isCapabilityWord(textAt(g, at: typeAt)) 'capability'
+			let word = textAt(g, at: typeAt)
+			var rewritten = tokensBetween(g, start: 0, stop: typeAt)
+			rewritten.append(capabilityType(word, typ: tokensFrom(g, start: typeAt + 1), typeParams: typeParams))
+			rewritten.append(tokensFrom(g, start: typeAt + 1))
+			g = rewritten
+			if word == "isolated" and nameIdx == 0 'consumes'
+				var moved = Tokens.create(0)
+				moved.push(ident("consumes"))
+				moved.append(g.clone())
+				g = moved
+				nameIdx = 1
+			end 'consumes'
+		end 'capability'
+		for k in nameIdx + 1 upto g.count() 'capabilities'
+			if kindAt(g, at: k) == TokKind.ident and isCapabilityWord(textAt(g, at: k)) then w.warn(line, message: "parameter capability '{textAt(g, at: k)}' is not supported in minimaxon")
+		end 'capabilities'
+		let name = textAt(g, at: nameIdx)
+		if nameIdx < g.count() and kindAt(g, at: nameIdx) == TokKind.ident and isKeywordName(name) and not isOperandWord(name) and not refusedAsInMaxon(name) then w.warn(line, message: unreadParameterMessage(name))
+		out.append(g.clone())
+	end 'groups'
+	return out
+end 'rewriteParamList'
+
+function transformTypealias(mutates line SourceLine, kwIdx Count, mutates w Warner)
+	let eq = findToken(line.code, from: try kwIdx + 1 otherwise panic("out of range"), text: "=")
+	if not eq.found or (try eq.at + 1 otherwise panic("out of range")) >= line.code.count() then return
+	if textAt(line.code, at: try eq.at + 1 otherwise panic("out of range")) == "function" 'function'
+		var rebuilt = tokensBetween(line.code, start: 0, stop: try eq.at + 1 otherwise panic("out of range"))
+		rebuilt.append(rewriteFunctionType(tokensFrom(line.code, start: try eq.at + 1 otherwise panic("out of range")), line: line, w: w))
+		line.code = rebuilt
+	end 'function'
+end 'transformTypealias'
+
+// stripTypeCapabilities leaves out the capability word before a type wherever one is written in a nested position: a type
+// argument (`Array with immutable Key`, `Map with (immutable K, V)`), a tuple's element (`(immutable Key, Value)`), a
+// field's or a variable's type, the target of a cast or a typealias and a function type's parts. A value here has one
+// owner, so one that nothing else changes is what every owned value already is (README, "Where it differs from Maxon").
+// The word on a function's parameter or result is kept, for capabilityType to map, since what a parameter takes and a
+// result gives decides what crosses between threads. A receiver's `immutable self` and a region bound of a `where` are no
+// type, and are left for their warnings, and a capability word that names a function or a variable (`isolated(x)`, `not
+// immutable`) is a name.
+function stripTypeCapabilities(toks Tokens) returns Tokens
+	let declIdx = skipModifiers(toks)
+	let isTypealias = textAt(toks, at: declIdx) == "typealias"
+	let kept = signatureCapabilities(toks)
+	var out = Tokens.create(0)
+	for (i, t) in toks.enumerated() 'each'
+		if t.kind == TokKind.ident and isCapabilityWord(t.text) and not (try kept.get(i) otherwise false) and (try i + 1 otherwise panic("out of range")) < toks.count() and out.count() > 0 'capability'
+			let prev = out.last().clone()
+			let next = try toks.get(i + 1).clone() otherwise Token.of(TokKind.other, text: "")
+			if beforeType(prev, next: next, isTypealias: isTypealias) then continue 'each'
+		end 'capability'
+		out.push(t.clone())
+	end 'each'
+	return out
+end 'stripTypeCapabilities'
+
+typealias Flags = Array with bool
+
+// signatureCapabilities marks the capability words of a named function's header that qualify a parameter's own type (`name
+// isolated T`) or the type after `returns`: the positions transformFunctionHeader maps.
+function signatureCapabilities(toks Tokens) returns Flags
+	var kept = Flags.filled(toks.count(), value: false)
+	let fnIdx = funcKeywordIndex(toks)
+	if not fnIdx.found or declaresNoFunction(toks, fnIdx: fnIdx.at) then return kept
+	let lp = findToken(toks, from: try fnIdx.at + 1 otherwise panic("out of range"), text: "(")
+	if not lp.found then return kept
+	let rp = findMatchingParen(toks, openIdx: lp.at)
+	if not rp.found then return kept
+	var groupStart = try lp.at + 1 otherwise panic("out of range")
+	var depth = 0 as Count
+	for i in try lp.at + 1 otherwise panic("out of range") to rp.at 'params'
+		let text = textAt(toks, at: i)
+		if text == "(" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if text == ")" and depth > 0 'close'
+			depth = depth - 1
+		end 'close'
+		if i != rp.at and (depth != 0 or text != ",") then continue 'params'
+		var typeAt = try groupStart + 1 otherwise panic("out of range")
+		if (kindAt(toks, at: groupStart) == TokKind.ident and isParameterMode(textAt(toks, at: groupStart))) or ((try i - groupStart otherwise panic("out of range")) >= 3 and textAt(toks, at: try groupStart + 1 otherwise panic("out of range")) == "mutable") then typeAt = try typeAt + 1 otherwise panic("out of range")
+		if typeAt < i then markCapability(toks, at: typeAt, kept: kept)
+		groupStart = try i + 1 otherwise panic("out of range")
+	end 'params'
+	var i = try rp.at + 1 otherwise panic("out of range")
+	while (try i + 1 otherwise panic("out of range")) < toks.count() 'results'
+		if isWordAt(toks, at: i, word: "returns") then markCapability(toks, at: try i + 1 otherwise panic("out of range"), kept: kept)
+		i = try i + 1 otherwise panic("out of range")
+	end 'results'
+	return kept
+end 'signatureCapabilities'
+
+function markCapability(toks Tokens, at Count, mutates kept Flags)
+	if (try at + 1 otherwise panic("out of range")) < toks.count() and kindAt(toks, at: at) == TokKind.ident and isCapabilityWord(textAt(toks, at: at)) then try kept.set(at, value: true) otherwise panic("convert: a capability past the last token")
+end 'markCapability'
+
+// beforeType is whether a capability word between prev and next qualifies a type: after a word that a type follows, or
+// between a parameter's name and its type, or first in a tuple's or a list's element, where a call's argument would be a name
+// rather than a type's.
+function beforeType(prev Token, next Token, isTypealias bool) returns bool
+	if prev.text == "with" or prev.text == "as" or prev.text == "returns" then return startsType(next)
+	if prev.text == "=" then return isTypealias and startsType(next)
+	if prev.text == "(" or prev.text == "," then return next.kind == TokKind.ident and startsType(next)
+	return prev.kind == TokKind.ident and (prev.text == "_" or not isReservedWord(prev.text)) and next.kind == TokKind.ident and startsType(next)
+end 'beforeType'
+
+// startsType is whether a token can begin a type: a tuple's parenthesis, or a name, which a keyword is not unless it names
+// a type.
+function startsType(t Token) returns bool
+	if t.text == "(" then return true
+	return t.kind == TokKind.ident and (t.text == "int" or t.text == "function" or not isReservedWord(t.text))
+end 'startsType'
+
+function checkUnionCase(mutates line SourceLine, mutates w Warner)
+	// Lines that are methods or an end are skipped.
+	if line.first() == "end" or funcKeywordIndex(line.code).found then return
+	for t in line.code.clone() 'each'
+		if t.kind == TokKind.ident and isCapabilityWord(t.text) then w.warn(line, message: "capability qualifier '{t.text}' on union payload is not supported in minimaxon")
+	end 'each'
+end 'checkUnionCase'

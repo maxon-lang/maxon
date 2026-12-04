@@ -46,6 +46,7 @@ The factory is called once and the loop walks what it returns. `IntSeq` declares
 of its own — only `createIterator` — so nothing but the `Iterable` half is available here.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type IntCursor
@@ -56,18 +57,18 @@ type IntCursor
 		if items.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{items: items, pos: 0}
+		return Self{items: items.clone(), pos: 0}
 	end 'create'
 
 	function current() returns Integer
 		return try self.items.get(self.pos as ElementIndex) otherwise panic("oob")
 	end 'current'
 
-	function advance() throws IterationError
-		if self.pos + 1 >= (self.items.count() as Integer) 'atEnd'
+	function advance(mutates self) throws IterationError
+		if (try self.pos + 1 otherwise panic("out of range")) >= (self.items.count() as Integer) 'atEnd'
 			throw IterationError.exhausted
 		end 'atEnd'
-		self.pos = self.pos + 1
+		self.pos = try self.pos + 1 otherwise panic("out of range")
 	end 'advance'
 end 'IntCursor'
 
@@ -75,7 +76,7 @@ type IntSeq
 	var items as IntArray
 
 	static function create(items IntArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 
 	function createIterator() returns IntCursor throws IterationError
@@ -84,16 +85,16 @@ type IntSeq
 end 'IntSeq'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(10)
 	a.push(20)
 	a.push(30)
 	let s = IntSeq.create(a)
 	var sum = 0 as Integer
 	for v in s 'each'
-		sum = sum + v
+		sum = try sum + v otherwise panic("out of range")
 	end 'each'
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -106,6 +107,7 @@ zero trips, and the cursor it did NOT return must not be destructed. Exit 0 with
 assertion; the carried `sum` reading its pre-loop value at the join is the other half.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type IntCursor
@@ -116,18 +118,18 @@ type IntCursor
 		if items.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{items: items, pos: 0}
+		return Self{items: items.clone(), pos: 0}
 	end 'create'
 
 	function current() returns Integer
 		return try self.items.get(self.pos as ElementIndex) otherwise panic("oob")
 	end 'current'
 
-	function advance() throws IterationError
-		if self.pos + 1 >= (self.items.count() as Integer) 'atEnd'
+	function advance(mutates self) throws IterationError
+		if (try self.pos + 1 otherwise panic("out of range")) >= (self.items.count() as Integer) 'atEnd'
 			throw IterationError.exhausted
 		end 'atEnd'
-		self.pos = self.pos + 1
+		self.pos = try self.pos + 1 otherwise panic("out of range")
 	end 'advance'
 end 'IntCursor'
 
@@ -135,7 +137,7 @@ type IntSeq
 	var items as IntArray
 
 	static function create(items IntArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 
 	function createIterator() returns IntCursor throws IterationError
@@ -146,7 +148,7 @@ end 'IntSeq'
 function total(s IntSeq) returns Integer
 	var sum = 7 as Integer
 	for v in s 'each'
-		sum = sum + v
+		sum = try sum + v otherwise panic("out of range")
 	end 'each'
 	return sum
 end 'total'
@@ -154,8 +156,7 @@ end 'total'
 function main() returns ExitCode
 	let empty = IntSeq.create(IntArray.create(0))
 	print("empty={total(empty)}\n")
-
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(1)
 	a.push(2)
 	print("filled={total(IntSeq.create(a))}\n")
@@ -175,6 +176,7 @@ Every exit a cursor loop already had works over an `Iterable` source, on the emp
 join the empty entry edge forces must merge the carried bindings, not bypass them.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type IntCursor
@@ -185,18 +187,18 @@ type IntCursor
 		if items.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{items: items, pos: 0}
+		return Self{items: items.clone(), pos: 0}
 	end 'create'
 
 	function current() returns Integer
 		return try self.items.get(self.pos as ElementIndex) otherwise panic("oob")
 	end 'current'
 
-	function advance() throws IterationError
-		if self.pos + 1 >= (self.items.count() as Integer) 'atEnd'
+	function advance(mutates self) throws IterationError
+		if (try self.pos + 1 otherwise panic("out of range")) >= (self.items.count() as Integer) 'atEnd'
 			throw IterationError.exhausted
 		end 'atEnd'
-		self.pos = self.pos + 1
+		self.pos = try self.pos + 1 otherwise panic("out of range")
 	end 'advance'
 end 'IntCursor'
 
@@ -204,7 +206,7 @@ type IntSeq
 	var items as IntArray
 
 	static function create(items IntArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 
 	function createIterator() returns IntCursor throws IterationError
@@ -231,7 +233,7 @@ function earlyReturn(s IntSeq) returns Integer
 end 'earlyReturn'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(10)
 	a.push(20)
 	a.push(30)
@@ -267,7 +269,7 @@ type Countdown
 		return self.n
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.n <= 1 'done'
 			throw IterationError.exhausted
 		end 'done'
@@ -291,9 +293,9 @@ function main() returns ExitCode
 	let c = Countable.create(4)
 	var sum = 0 as Integer
 	for v in c 'each'
-		sum = sum + v
+		sum = try sum + v otherwise panic("out of range")
 	end 'each'
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -306,6 +308,7 @@ rather than calling its own factory and restarting. `main` advances twice before
 would sum 100 and resuming sums 70.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Resumable
@@ -313,18 +316,18 @@ type Resumable
 	var pos as Integer
 
 	static function create(items IntArray) returns Self
-		return Self{items: items, pos: 0}
+		return Self{items: items.clone(), pos: 0}
 	end 'create'
 
 	function current() returns Integer
 		return try self.items.get(self.pos as ElementIndex) otherwise panic("oob")
 	end 'current'
 
-	function advance() throws IterationError
-		if self.pos + 1 >= (self.items.count() as Integer) 'atEnd'
+	function advance(mutates self) throws IterationError
+		if (try self.pos + 1 otherwise panic("out of range")) >= (self.items.count() as Integer) 'atEnd'
 			throw IterationError.exhausted
 		end 'atEnd'
-		self.pos = self.pos + 1
+		self.pos = try self.pos + 1 otherwise panic("out of range")
 	end 'advance'
 
 	function createIterator() returns Resumable
@@ -333,19 +336,19 @@ type Resumable
 end 'Resumable'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(10)
 	a.push(20)
 	a.push(30)
 	a.push(40)
-	let it = Resumable.create(a)
+	var it = Resumable.create(a)
 	try it.advance() otherwise panic("advance")
 	try it.advance() otherwise panic("advance")
 	var sum = 0 as Integer
 	for v in it 'each'
-		sum = sum + v
+		sum = try sum + v otherwise panic("out of range")
 	end 'each'
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -353,6 +356,7 @@ end 'main'
 ```
 
 <!-- test: error.a-factory-throwing-another-error-is-refused -->
+<!-- positions: moved -->
 The loop absorbs what the traversal protocol throws without binding it, so the error type is pinned to
 the payload-free `IterationError` — `advance()`'s rule, applied to the factory.
 ```maxon
@@ -373,7 +377,7 @@ type Countdown
 		return self.n
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.n <= 1 'done'
 			throw IterationError.exhausted
 		end 'done'

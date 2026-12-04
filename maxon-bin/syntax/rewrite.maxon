@@ -1,0 +1,233 @@
+// Edit replaces the text of a source from begin until until with replacement. Refactorings produce edits rather than
+// rewritten text, so the command line applies them to files and a language server can send them to an editor as they are.
+export type Edit
+	export var begin as Count
+	export var until as Count
+	export var replacement as String
+
+	export static function make(begin Count, until Count, consumes replacement String) returns Edit
+		return Edit{begin: begin, until: until, replacement: replacement}
+	end 'make'
+end 'Edit'
+
+export typealias Edits = Array with Edit
+
+let keywordKindPrefix = "kw_"
+
+// requireKeyword stops the compiler when a word of old, a keyword or keywords one space apart, is not a keyword of the current
+// grammar: once the grammar no longer reserves it, a use of it cannot be told from a name.
+function requireKeyword(old String)
+	for word in keywordWords(old) 'words'
+		if not ast.isReserved(word) 'reserved'
+			panic("'{word}' is not a keyword of the current grammar: rename it before changing Maxon.g4")
+		end 'reserved'
+	end 'words'
+end 'requireKeyword'
+
+// keywordWords are the words of old, which a single space parts where it names a run of keywords (`parallel for`).
+export function keywordWords(old String) returns ast.StringList
+	var words = ast.StringList.create(0)
+	var start = 0 as Count
+	for at in 0 upto old.byteLength() 'bytes'
+		if old.byteAt(at) == 32 'space'
+			words.push(old.sliceBytes(start, endPos: at).clone())
+			start = after(at)
+		end 'space'
+	end 'bytes'
+	words.push(old.sliceBytes(start, endPos: old.byteLength()).clone())
+	return words
+end 'keywordWords'
+
+// keywordRunEnd is the index after the run of keywords that words name from the token at i, or i where the tokens from i are
+// not that run; textEnd is where the run's text ends.
+function keywordRunEnd(toks Tokens, i Count, words ast.StringList, sets textEnd Count) returns Count
+	textEnd = 0
+	var at = i
+	for word in words 'words'
+		if at >= toks.count() then return i
+		let tok = toks.get(at)
+		if tok.kind.name != "{keywordKindPrefix}{word}" then return i
+		textEnd = tok.endOffset()
+		at = after(at)
+	end 'words'
+	return at
+end 'keywordRunEnd'
+
+// nameWordsOf is where each keyword starts that the program of src, lexed into toks, takes as a name, or nothing where the
+// program does not parse, whose keywords are then all renamed.
+function nameWordsOf(src Source, toks Tokens) returns NameWords
+	var errs = diag.ErrorList.create(0)
+	var resolved = Resolved.make(Tokens.create(0), lines: ast.StringList.create(0))
+	try 'directives'
+		resolved = resolveDirectives(src, toks: toks.clone(), target: ast.Target.windowsX64(), formatting: true, errs: errs)
+	end 'directives' otherwise 'unresolved'
+		return NameWords.create(0)
+	end 'unresolved'
+	var p = Parser.new(src.clone(), toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
+	p.layoutOnly = true
+	_ = parseProgram(p)
+	if p.errors.count() > 0 then return NameWords.create(0)
+	return exchange(p.nameWords, value: NameWords.create(0))
+end 'nameWordsOf'
+
+function holdsWord(words NameWords, start diag.U32) returns bool
+	for i in 0 upto words.count() 'each'
+		if words.get(i) == start then return true
+	end 'each'
+	return false
+end 'holdsWord'
+
+// collectKeyword appends an edit for every keyword token in toks, which start in the file of the index, that reads old,
+// looking into interpolations, apart from the keywords that start where names says a name does.
+function collectKeyword(src Source, file Count, toks Tokens, names NameWords, old String, replacement String, mutates edits Edits, mutates errs diag.ErrorList) throws SyntaxError
+	var current = file
+	let words = keywordWords(old)
+	var skipUntil = 0 as Count
+	for i in 0 upto toks.count() 'tokens'
+		if i < skipUntil then continue 'tokens'
+		let kind = toks.get(i).kind
+		var textEnd as Count
+		let runEnd = keywordRunEnd(toks, i: i, words: words, textEnd: textEnd)
+		if kind == TokenKind.fileEnd 'fileEnd'
+			current = after(current)
+		end 'fileEnd' else if runEnd > i and not holdsWord(names, start: toks.get(i).start) 'keyword'
+			edits.push(Edit.make(toks.get(i).start as Count, until: textEnd, replacement: replacement.clone()))
+			skipUntil = runEnd
+		end 'keyword' else if kind == TokenKind.string 'string'
+			var reader = stringReaderAt(src, file: current, open: toks.get(i).start as Count, collect: true)
+			_ = try reader.read(src, errs: errs)
+			for p in 0 upto reader.parts.count() 'parts'
+				match reader.parts.get(p) 'part'
+					text(run, begin, raw) then break
+					expr(begin, until, _, _) then try collectInterpolation(src, file: current, begin: begin, until: until, names: names, old: old, replacement: replacement, edits: edits, errs: errs)
+				end 'part'
+			end 'parts'
+		end 'string'
+	end 'tokens'
+end 'collectKeyword'
+
+// collectInterpolation is collectKeyword for the expression of an interpolation, which stands from begin until until.
+function collectInterpolation(src Source, file Count, begin Count, until Count, names NameWords, old String, replacement String, mutates edits Edits, mutates errs diag.ErrorList) throws SyntaxError
+	let toks = try lexInterpolation(src, errs: errs, file: file, begin: begin, until: until, lenient: false)
+	try collectKeyword(src, file: file, toks: toks, names: names, old: old, replacement: replacement, edits: edits, errs: errs)
+end 'collectInterpolation'
+
+// keywordEdits renames every use of the keyword old in src to replacement, in text order. It works on tokens, so a name, a
+// label, a comment or a string's text that happens to read old is left alone, while a keyword inside an interpolation is
+// renamed. Where the file parses, a keyword that the parser takes as a name, as a function or a parameter may be named, is
+// left alone too. A file the lexer refuses throws, with its error in errs.
+export function keywordEdits(src Source, old String, replacement String, mutates errs diag.ErrorList) returns Edits throws SyntaxError
+	requireKeyword(old)
+	var edits = Edits.create(0)
+	let toks = try lexSource(src, errs: errs, lenient: false)
+	let names = nameWordsOf(src, toks: toks)
+	try collectKeyword(src, file: 0, toks: toks, names: names, old: old, replacement: replacement, edits: edits, errs: errs)
+	return edits
+end 'keywordEdits'
+
+// keywordEditsInLine is keywordEdits for a fragment that is not a file: the text of src from begin until until, part of one
+// line of the file of the index, lexed with no layout of its own, as an interpolation is.
+export function keywordEditsInLine(src Source, file Count, begin Count, until Count, old String, replacement String, mutates errs diag.ErrorList) returns Edits throws SyntaxError
+	requireKeyword(old)
+	var edits = Edits.create(0)
+	try collectInterpolation(src, file: file, begin: begin, until: until, names: NameWords.create(0), old: old, replacement: replacement, edits: edits, errs: errs)
+	return edits
+end 'keywordEditsInLine'
+
+// applyEdits is text with edits, which are in text order and do not overlap, applied.
+export function applyEdits(text String, edits Edits) returns String
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	for i in 0 upto edits.count() 'edits'
+		if edits.get(i).begin < at then panic("edits overlap or are out of order at offset {edits.get(i).begin}")
+		appendRange(out, text: text, begin: at, until: edits.get(i).begin)
+		out.append(edits.get(i).replacement.toByteArray())
+		at = edits.get(i).until
+	end 'edits'
+	appendRange(out, text: text, begin: at, until: text.byteLength())
+	return String.from(out)
+end 'applyEdits'
+
+// MarkdownEdits are the edits of a Markdown document, how many of its code spans and blocks the lexer refused although they
+// hold the keyword, and the first of those refusals, so the caller can point at what it may have to change by hand.
+export type MarkdownEdits
+	export var edits as Edits
+	export var refused as Count
+	// firstRefusal is empty or holds the one first error.
+	export var firstRefusal as diag.ErrorList
+
+	static function new() returns MarkdownEdits
+		return MarkdownEdits{edits: Edits.create(0), refused: 0 as Count, firstRefusal: diag.ErrorList.create(0)}
+	end 'new'
+
+	export function firstRefusalAt(at Count) returns borrowed diag.CompileError
+		return try firstRefusal.get(at) otherwise panic("MarkdownEdits.firstRefusal: an index past the end")
+	end 'firstRefusalAt'
+end 'MarkdownEdits'
+
+// holdsBytes is whether the text from begin until until holds needle.
+function holdsBytes(text String, begin Count, until Count, needle String) returns bool
+	let width = needle.byteLength()
+	let room = try until - begin otherwise panic("a range ends before it starts")
+	if width > room then return false
+	let last = try until - width otherwise panic("a range is shorter than its needle")
+	var at = begin
+	while at <= last 'starts'
+		if text.sliceBytes(at, endPos: try at + width otherwise until) == needle then return true
+		at = after(at)
+	end 'starts'
+	return false
+end 'holdsBytes'
+
+// linesBefore is how many lines end before offset at.
+function linesBefore(text String, at Count) returns Count
+	var lines = 0 as Count
+	for i in 0 upto at 'each'
+		if text.byteAt(i) == byteNewline then lines = after(lines)
+	end 'each'
+	return lines
+end 'linesBefore'
+
+// markdownKeywordEdits renames the keyword old to replacement in the Maxon of a Markdown document: its inline code spans and
+// its fenced blocks tagged maxon or not tagged. Prose is left alone, since a word there may be English. A span or block the
+// lexer refuses, such as IR text or a command, is left alone too.
+export function markdownKeywordEdits(file String, text String, old String, replacement String) returns MarkdownEdits
+	var result = MarkdownEdits.new()
+	let src = sourceOf(text.clone(), path: file)
+	let ranges = scanMarkdown(text, spans: true)
+	for i in 0 upto ranges.count() 'ranges'
+		let begin = ranges.get(i).span.begin
+		let until = ranges.get(i).span.until
+		var errs = diag.ErrorList.create(0)
+		var found = Edits.create(0)
+		var failed = false
+		try 'rename'
+			if ranges.get(i).block 'block'
+				// A block is lexed as a file of its own, so its offsets are moved to where it stands in the document.
+				let blockSource = sourceOf(text.sliceBytes(begin, endPos: until).clone(), path: file)
+				let local = try keywordEdits(blockSource, old: old, replacement: replacement, errs: errs)
+				for e in 0 upto local.count() 'moved'
+					found.push(Edit.make(try local.get(e).begin + begin otherwise panic("a source offset overflows"), until: try local.get(e).until + begin otherwise panic("a source offset overflows"), replacement: local.get(e).replacement.clone()))
+				end 'moved'
+			end 'block' else 'span'
+				found = try keywordEditsInLine(src, file: 0, begin: begin, until: until, old: old, replacement: replacement, errs: errs)
+			end 'span'
+		end 'rename' otherwise 'refused'
+			failed = true
+		end 'refused'
+		if not failed 'renamed'
+			result.edits.append(found)
+		end 'renamed' else if holdsBytes(text, begin: begin, until: until, needle: old) 'refusal'
+			result.refused = after(result.refused)
+			if result.firstRefusal.count() == 0 'first'
+				var refusal = (try errs.get(0) otherwise panic("errs: index out of range")).clone()
+				if ranges.get(i).block 'lines'
+					// A block's lines count from its start.
+					refusal.line = try refusal.line + linesBefore(text, at: begin) otherwise panic("a line number overflows")
+				end 'lines'
+				result.firstRefusal.push(refusal)
+			end 'first'
+		end 'refusal'
+	end 'ranges'
+	return result
+end 'markdownKeywordEdits'

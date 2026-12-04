@@ -1,0 +1,99 @@
+// A service's end waits for the services it ended as their owner, transitively: the root's finish shuts down a branch and a
+// leaf, the branch's finish shuts down a leaf of its own, and each leaf's and the branch's finish sleeps before it logs, so
+// the root's wait returns only once all three have logged. A one-shot made in a message is ended by its service so too: the
+// starter's wait returns only once the leaf it started has logged.
+//> logged before the root's wait returned: 3
+//> logged before the starter's wait returned: 4
+export typealias Amount = int(0 to 1000)
+
+// finishSleepMs is how long each finish sleeps before it logs, long enough that a wait that did not wait for it would see
+// the log short.
+let finishSleepMs = 30 as Milliseconds
+
+service Log
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function done(mutates self)
+		self.n = try self.n + 1 otherwise 0
+	end 'done'
+
+	export function count() returns Amount
+		return self.n
+	end 'count'
+end 'Log'
+
+service Leaf implements Ends
+	var log as Log.handle
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{log: log}
+	end 'create'
+
+	function finish(consumes self)
+		sleep(finishSleepMs)
+		try self.log.done() otherwise panic("the log runs")
+	end 'finish'
+end 'Leaf'
+
+service Branch implements Ends
+	var log as Log.handle
+	var leaf as Leaf.owner
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{log: log.clone(), leaf: spawn Leaf.create(log)}
+	end 'create'
+
+	function finish(consumes self)
+		self.leaf.shutdown()
+		sleep(finishSleepMs)
+		try self.log.done() otherwise panic("the log runs")
+	end 'finish'
+end 'Branch'
+
+service Root implements Ends
+	var branch as Branch.owner
+	var leaf as Leaf.owner
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{branch: spawn Branch.create(log.clone()), leaf: spawn Leaf.create(log)}
+	end 'create'
+
+	function finish(consumes self)
+		self.branch.shutdown()
+		self.leaf.shutdown()
+	end 'finish'
+end 'Root'
+
+service Starter
+	var log as Log.handle
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function start()
+		_ = spawn Leaf.create(self.log.clone())
+	end 'start'
+end 'Starter'
+
+function main() returns ExitCode
+	let log = spawn Log.create()
+	let root = spawn Root.create(log.handle)
+	root.handle.shutdown()
+	root.wait()
+	let afterRoot = try await log.count() otherwise 0
+	print("logged before the root's wait returned: {afterRoot}\n")
+	let starter = spawn Starter.create(log.handle)
+	try starter.start() otherwise panic("a running service takes the send")
+	starter.handle.shutdown()
+	starter.wait()
+	let afterStarter = try await log.count() otherwise 0
+	print("logged before the starter's wait returned: {afterStarter}\n")
+	log.handle.shutdown()
+	log.wait()
+	return 0
+end 'main'

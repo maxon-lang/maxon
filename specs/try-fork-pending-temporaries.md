@@ -59,6 +59,7 @@ The headline case. `argv` is built before the fork and stored after it, and the 
 Answers `1 + 3`.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Integer = int(i64.min to i64.max)
 
 enum Boom implements Error
@@ -82,9 +83,9 @@ type Conf
 end 'Conf'
 
 function main() returns ExitCode
-	let c = Conf.create(3)
+	var c = Conf.create(3)
 	c.argv.push("a")
-	return (c.argv.count() as ExitCode) + c.n as ExitCode
+	return try (c.argv.count() as ExitCode) + c.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -97,6 +98,7 @@ array the ok path would have used. Neither edge may release it at the fork. The 
 `Conf` answers `1 + 3`, the failing one `2 + 7`.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Integer = int(i64.min to i64.max)
 
 enum Boom implements Error
@@ -120,12 +122,12 @@ type Conf
 end 'Conf'
 
 function main() returns ExitCode
-	let ok = Conf.create(3)
+	var ok = Conf.create(3)
 	ok.argv.push("a")
-	let failed = Conf.create(900)
+	var failed = Conf.create(900)
 	failed.argv.push("b")
 	failed.argv.push("c")
-	return ((ok.argv.count() as Integer) + ok.n + (failed.argv.count() as Integer) + failed.n) as ExitCode
+	return try ((ok.argv.count() as Integer) + ok.n + (failed.argv.count() as Integer) + failed.n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -138,6 +140,7 @@ never stored, so the abandoned edge owes it exactly one release — the leak gat
 101) is what makes "none" fail, and a second release faults.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Integer = int(i64.min to i64.max)
 
 enum Boom implements Error
@@ -159,14 +162,13 @@ type Conf
 		if n < 0 'negative'
 			throw Boom.bad
 		end 'negative'
-
 		return Conf{argv: StrArray.create(0), n: try mayFail(n) otherwise return Conf{argv: StrArray.create(0), n: 0}}
 	end 'create'
 end 'Conf'
 
 function main() returns ExitCode
 	let c = try Conf.create(900) otherwise return 9
-	return (c.n + (c.argv.count() as Integer)) as ExitCode
+	return try (c.n + (c.argv.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -179,6 +181,7 @@ follows it forks before the call consumes it. Both edges are exercised — `2 + 
 error path, `1 + 2` on the ok path.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Integer = int(i64.min to i64.max)
 
 enum Boom implements Error
@@ -193,13 +196,13 @@ function mayFail(n Integer) returns Integer throws Boom
 end 'mayFail'
 
 function take(argv StrArray, n Integer) returns Integer
-	return (argv.count() as Integer) + n
+	return try (argv.count() as Integer) + n otherwise panic("out of range")
 end 'take'
 
 function main() returns ExitCode
 	let a = take(["x", "y"], n: try mayFail(900) otherwise 5)
 	let b = take(["z"], n: try mayFail(2) otherwise 5)
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -214,6 +217,7 @@ walks all three paths and the leak gate sees any of them released twice or not a
 Answers `7 + 1 + 1`.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Integer = int(i64.min to i64.max)
 
 enum Boom implements Error
@@ -237,7 +241,7 @@ function run(n Integer) returns Integer
 end 'run'
 
 function main() returns ExitCode
-	return (run(900) + run(200) + run(1)) as ExitCode
+	return try (run(900) + run(200) + run(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -249,6 +253,7 @@ The same shape leaving by `throw` rather than `return`, so the two hand-off exit
 apart. Answers `3 + 1`.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Integer = int(i64.min to i64.max)
 
 enum Boom implements Error
@@ -274,7 +279,7 @@ end 'run'
 function main() returns ExitCode
 	let a = try run(900) otherwise 3
 	let b = try run(200) otherwise 3
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -289,6 +294,7 @@ would be above it and must release nothing — the same floor answers both. Thre
 one clean, one erroring and falling through, one erroring and breaking, so `seen` is `2`.
 ```maxon
 typealias StrArray = Array with String
+
 typealias Integer = int(i64.min to i64.max)
 
 enum Boom implements Error
@@ -311,14 +317,14 @@ function run(limit Integer) returns Integer
 				break
 			end 'deep'
 		end 'h'
-		seen = seen + 1
+		seen = try seen + 1 otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	return seen
 end 'run'
 
 function main() returns ExitCode
-	return run(9) as ExitCode
+	return try run(9) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -331,6 +337,7 @@ result register was never written. The handler's `return` leaves the enclosing e
 what the fork owes, and the promise must not be among those values.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 enum StartError implements Error
@@ -339,14 +346,13 @@ end 'StartError'
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start(fail bool) returns IntPromise throws StartError
 	if fail 'refuse'
 		throw StartError.refused
 	end 'refuse'
-
 	return async work(1)
 end 'start'
 
@@ -372,6 +378,7 @@ The same promise result reached through a catching `if`: the success value belon
 the else branch must not release it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 enum StartError implements Error
@@ -380,14 +387,13 @@ end 'StartError'
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start(fail bool) returns IntPromise throws StartError
 	if fail 'refuse'
 		throw StartError.refused
 	end 'refuse'
-
 	return async work(1)
 end 'start'
 
@@ -417,6 +423,7 @@ whichever promise its edge produced, and releases or consumes it exactly once. T
 fallback; the succeeding call leaves the returned promise to the binding's scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 enum StartError implements Error
@@ -425,14 +432,13 @@ end 'StartError'
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start(fail bool) returns IntPromise throws StartError
 	if fail 'refuse'
 		throw StartError.refused
 	end 'refuse'
-
 	return async work(1)
 end 'start'
 
@@ -443,11 +449,9 @@ end 'fallback'
 
 function run(fail bool) returns Integer
 	let p = try start(fail) otherwise async fallback()
-
 	if fail 'awaitTheFallback'
 		return await p
 	end 'awaitTheFallback'
-
 	p.cancel()
 	return 2
 end 'run'
@@ -455,7 +459,7 @@ end 'run'
 function main() returns ExitCode
 	let failed = run(true)
 	let started = run(false)
-	print("{failed + started}\n")
+	print("{try failed + started otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```
@@ -471,6 +475,7 @@ The error edge of the case above, alone: the fallback promise is moved into the 
 it, so `await p` consumes it and nothing else releases it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 enum StartError implements Error
@@ -479,14 +484,13 @@ end 'StartError'
 
 function work(n Integer) returns Integer
 	Scheduler.yield()
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function start(fail bool) returns IntPromise throws StartError
 	if fail 'refuse'
 		throw StartError.refused
 	end 'refuse'
-
 	return async work(1)
 end 'start'
 
@@ -497,11 +501,9 @@ end 'fallback'
 
 function run(fail bool) returns Integer
 	let p = try start(fail) otherwise async fallback()
-
 	if fail 'awaitTheFallback'
 		return await p
 	end 'awaitTheFallback'
-
 	p.cancel()
 	return 2
 end 'run'

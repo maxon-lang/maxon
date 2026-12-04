@@ -56,11 +56,11 @@ end` is a BARE return for the same reason (`end` terminates a value-less `return
 typealias Integer = int(i64.min to i64.max)
 
 function from(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'from'
 
 function main() returns ExitCode
-	return from(41)
+	return try from(41) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -82,7 +82,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = Box.from(42)
-	return b.v
+	return try b.v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -101,13 +101,13 @@ type Counter
 	end 'create'
 
 	function to() returns Integer
-		return base + 2
+		return try base + 2 otherwise panic("out of range")
 	end 'to'
 end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(40)
-	return c.to()
+	return try c.to() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -132,12 +132,12 @@ type Cell implements Scaled
 	end 'from'
 
 	function to() returns Integer
-		return n * 3
+		return try n * 3 otherwise panic("out of range")
 	end 'to'
 end 'Cell'
 
 function main() returns ExitCode
-	return Cell.from(14).to()
+	return try Cell.from(14).to() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -154,7 +154,7 @@ function identity(type Integer) returns Integer
 end 'identity'
 
 function main() returns ExitCode
-	return identity(42)
+	return try identity(42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -170,11 +170,11 @@ labelled cannot be passed.
 typealias Integer = int(i64.min to i64.max)
 
 function combine(type Integer, enum Integer, union Integer, interface Integer) returns Integer
-	return type + enum + union + interface
+	return try type + enum + union + interface otherwise panic("out of range")
 end 'combine'
 
 function main() returns ExitCode
-	return combine(1, enum: 2, union: 4, interface: 35)
+	return try combine(1, enum: 2, union: 4, interface: 35) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -184,6 +184,7 @@ end 'main'
 ### The block-structure keywords, beside their real role
 
 <!-- test: block-keywords-as-function-names-beside-real-blocks -->
+<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
 `while`, `for`, `end`, `match` and `if` are declared as function NAMES in a program that also runs a
 real `while` loop, a real `for` loop, a real `if`/`else` chain and a real `match` — so a token scan
 that read any of those names as block structure would mis-predict a construct's `end` and take the
@@ -239,22 +240,18 @@ function main() returns ExitCode
 		total = total + Ops.while(i)
 		i = i + 1
 	end 'count'
-
 	for j in 0 upto 3 'walk'
 		total = total + Ops.for(j)
 	end 'walk'
-
 	if total > 0 'positive'
 		total = total + Ops.end(10)
 	end 'positive' else 'negative'
 		total = total - 1
 	end 'negative'
-
 	let bonus = match grade(if(5)) 'pick'
 		low gives 5
 		high gives 15
 	end 'pick'
-
 	return total + bonus
 end 'main'
 ```
@@ -263,6 +260,8 @@ end 'main'
 ```
 
 <!-- test: block-keywords-as-parameter-names-beside-real-blocks -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 The same keywords in the PARAMETER position, which is the shape whose miscount is a spurious closer
 rather than a spurious opener, and LABELLED at the call site, which is the shape whose miscount is a
 spurious opener. The body of the function that declares them runs a real `while` and a real `if`, and
@@ -287,11 +286,9 @@ function weigh(while Integer, for Integer, match Integer, from Integer, to Integ
 		acc = acc + from
 		k = k + 1
 	end 'spin'
-
 	if acc > 2 'over'
 		acc = acc + to
 	end 'over'
-
 	return acc
 end 'weigh'
 
@@ -352,8 +349,8 @@ construction, which is a wrong COST driven by a name's spelling.
 type Box uses T
 	export var value as T
 
-	static function create(from T) returns Self
-		return Self{value: from}
+	static function create(from T) returns Self where T implements Copyable
+		return Self{value: from.clone()}
 	end 'create'
 end 'Box'
 
@@ -363,7 +360,7 @@ function main() returns ExitCode
 	let n = 7
 	let msg = "hello{n}"
 	let b = StrBox.create(msg)
-	return (b.value.byteLength() * 7) as ExitCode
+	return try (b.value.byteLength() * 7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -371,6 +368,7 @@ end 'main'
 ```
 
 <!-- test: a-keyword-case-arm-whose-value-is-a-PARENTHESIZED-match -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 ⚠⚠ **`function gives (…)` SPELLS `function <name> (` CHARACTER FOR CHARACTER**, because `function` is a
 legal case NAME and `gives` is word-shaped. Taken at its word, a match ARM reads as a function declaration
 and the parenthesized expression as its parameter list — and everything inside it, the nested `match` and
@@ -396,7 +394,8 @@ end 'Pick'
 
 function classify(k Kw, p Pick) returns Integer
 	return match k 'outer'
-		function gives (match p 'inner'
+		// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+		function gives(match p 'inner'
 			one gives 40
 			two gives 2
 		end 'inner')
@@ -440,14 +439,12 @@ end 'Ops'
 function main() returns ExitCode
 	var i = 0 as Integer
 	while Ops.otherwise(i) 'loop'
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 	end 'loop'
-
 	if Ops.otherwise(i) 'lbl'
 		i = 99
 	end 'lbl'
-
-	return (i * 14) as ExitCode
+	return try (i * 14) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -485,7 +482,7 @@ type Span implements Bounded
 	end 'from'
 
 	function end(k Integer) returns Integer
-		return lo + k
+		return try lo + k otherwise panic("out of range")
 	end 'end'
 
 	function while(k Integer) returns Integer
@@ -499,7 +496,7 @@ end 'Span'
 
 function main() returns ExitCode
 	let s = Span.from(40)
-	return s.end(2) as ExitCode
+	return try s.end(2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -515,12 +512,12 @@ must not disturb it, and calling that function must not be read as one.
 typealias Integer = int(i64.min to i64.max)
 
 function from(n Integer) returns Integer
-	return n * 7
+	return try n * 7 otherwise panic("out of range")
 end 'from'
 
 function main() returns ExitCode
 	let s = Set from [10, 20, 30, 40, 50, 60]
-	return from(s.count() as Integer)
+	return try from(try s.count() as Integer otherwise panic("out of range")) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -547,7 +544,7 @@ function unwrap(type Holder) returns Integer
 end 'unwrap'
 
 function main() returns ExitCode
-	return unwrap(Holder.create(42))
+	return try unwrap(Holder.create(42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -575,20 +572,18 @@ typealias Integer = int(i64.min to i64.max)
 
 function twosComplementDistance(to Integer, from Integer) returns Integer
 	if to >= from 'forward'
-		return to - from
+		return try to - from otherwise panic("out of range")
 	end 'forward'
-
-	return (from - to) * -1
+	return try (from - to) * -1 otherwise panic("out of range")
 end 'twosComplementDistance'
 
 function span(to Integer, from Integer) returns Integer
 	var acc = 0 as Integer
 	var k = from
 	while to > k 'spin'
-		acc = acc + 1
+		acc = try acc + 1 otherwise panic("out of range")
 		k = k + 1
 	end 'spin'
-
 	return acc
 end 'span'
 
@@ -601,7 +596,7 @@ function weight(to Integer) returns Integer
 end 'weight'
 
 function main() returns ExitCode
-	return (twosComplementDistance(50, from: 8) + span(4, from: 1) + weight(2)) as ExitCode
+	return try (twosComplementDistance(50, from: 8) + span(4, from: 1) + weight(2)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -609,6 +604,7 @@ end 'main'
 ```
 
 <!-- test: a-keyword-named-condition-BESIDE-keyword-named-match-arms -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ⭐⭐ **THE DISCRIMINATING CASE: both readings of the same lookahead, alive in one program.** The scoping
 above is only right if the arm lookahead still FIRES where an arm really stands, and the two shapes are
 spelled with the same two tokens. `end gives 4` inside the match body is a keyword-named case name whose
@@ -621,6 +617,7 @@ typealias Integer = int(i64.min to i64.max)
 
 enum Kw
 	function
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 	other
@@ -629,6 +626,7 @@ end 'Kw'
 function score(k Kw) returns Integer
 	return match k 'classify'
 		function gives 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end gives 4
 		if gives 8
 		other gives 16
@@ -639,7 +637,6 @@ function gap(to Integer, from Integer) returns Integer
 	if to >= from 'forward'
 		return to - from
 	end 'forward'
-
 	return 0
 end 'gap'
 
@@ -674,6 +671,7 @@ receiver, a PRIMITIVE static, and a `Self.`-qualified static — the two that ke
 general arm stands below them.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 enum BoxError implements Error
@@ -687,14 +685,13 @@ type Box
 		if n < 0 'bad'
 			throw BoxError.negative
 		end 'bad'
-		return n + 1
+		return try n + 1 otherwise panic("out of range")
 	end 'viaSelf'
 
 	static function checked(n Integer) returns Integer throws BoxError
 		if n < 0 'bad'
 			throw BoxError.negative
 		end 'bad'
-
 		return try Self.viaSelf(n) otherwise panic("self")
 	end 'checked'
 end 'Box'
@@ -704,7 +701,7 @@ function firstOf(from IntArray) returns Integer
 end 'firstOf'
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(7)
 	let a = firstOf(xs)
 	let b = try int.fromString("5") otherwise panic("parse")
@@ -721,6 +718,7 @@ a=7 b=5 c=2
 ```
 
 <!-- test: error.a-bare-read-of-end-in-a-first-method-is-the-only-diagnostic -->
+<!-- positions: moved -->
 ```maxon
 // --- file: span.maxon
 type Span
@@ -740,7 +738,7 @@ type Span
 	end 'shifted'
 
 	function width(to SpanPos) returns SpanPos
-		return to - start
+		return to -start
 	end 'width'
 end 'Span'
 
@@ -750,11 +748,9 @@ typealias SpanPos = int(0 to 1000)
 // --- file: main.maxon
 function main() returns ExitCode
 	let span = Span.create(1).shifted(2)
-
 	if span.endsBefore(span.width(4), end: 5) 'found'
 		return 0
 	end 'found'
-
 	return 1
 end 'main'
 ```
@@ -764,6 +760,7 @@ error E2015: specs/keyword-as-a-declared-name/error.a-bare-read-of-end-in-a-firs
 
 
 <!-- test: a-keyword-named-function-call-split-over-lines -->
+<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (README, Where it differs from Maxon: The reserved words are exactly the keywords the grammar uses) -->
 A call to a function named by a block keyword takes a split argument list like any other call, at the top level of an expression and nested inside another call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -780,14 +777,8 @@ function pass(n Integer) returns Integer
 end 'pass'
 
 function main() returns ExitCode
-	let a = if(
-		5
-	)
-	let b = pass(
-		if(
-			2
-		)
-	)
+	let a = if(5)
+	let b = pass(if(2))
 	return (a + b) as ExitCode
 end 'main'
 ```

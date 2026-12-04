@@ -16,7 +16,9 @@ Storing and retrieving structs that contain ByteArray (Array with Byte) fields f
 Map.get returns struct with ByteArray field intact.
 ```maxon
 typealias SmallInt = int(0 to u8.max)
+
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 type Entry
@@ -24,15 +26,15 @@ type Entry
 	export var tag as SmallInt
 
 	static function create(data ByteArray, tag SmallInt) returns Self
-		return Self{data: data, tag: tag}
+		return Self{data: data.clone(), tag: tag}
 	end 'create'
 end 'Entry'
 
 typealias EntryMap = Map with (String, Entry)
 
 function main() returns ExitCode
-	let m = EntryMap.create()
-	let arr = ByteArray.create(0)
+	var m = EntryMap.create()
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
@@ -60,7 +62,9 @@ Accessing a struct field inside an untaken if branch must not corrupt function p
 Uses a struct with a Map field handed in as a parameter (same pattern as QueryDatabase).
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Count = int(0 to u64.max)
 
 type Entry
@@ -69,6 +73,7 @@ type Entry
 end 'Entry'
 
 typealias EntryMap = Map with (String, Entry)
+
 typealias StringArray = Array with String
 
 type Database
@@ -76,7 +81,7 @@ type Database
 	export var sourcePaths as StringArray
 
 	static function create(sourceFiles EntryMap, sourcePaths StringArray) returns Self
-		return Self{sourceFiles: sourceFiles, sourcePaths: sourcePaths}
+		return Self{sourceFiles: sourceFiles.clone(), sourcePaths: sourcePaths.clone()}
 	end 'create'
 end 'Database'
 
@@ -91,7 +96,7 @@ function storeAndCheck(db Database, key String, data ByteArray)
 end 'storeAndCheck'
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
@@ -113,6 +118,7 @@ Multi-file version: accessing struct fields inside an untaken if branch must not
 ```maxon
 // --- file: api/0-Types.maxon
 export typealias EntryBytes = Array with Byte
+
 public typealias EntryCount = int(0 to u64.max)
 
 public type Entry
@@ -121,6 +127,7 @@ public type Entry
 end 'Entry'
 
 export typealias EntryMap = Map with (String, Entry)
+
 export typealias EntryPaths = Array with String
 
 export type Database
@@ -128,12 +135,12 @@ export type Database
 	export var sourcePaths as EntryPaths
 
 	export static function create(sourceFiles EntryMap, sourcePaths EntryPaths) returns Self
-		return Self{sourceFiles: sourceFiles, sourcePaths: sourcePaths}
+		return Self{sourceFiles: sourceFiles.clone(), sourcePaths: sourcePaths.clone()}
 	end 'create'
 end 'Database'
 
 // --- file: app/1-Logic.maxon
-export function storeAndCheck(db Database, key String, data EntryBytes)
+export function storeAndCheck(db api.Database, key String, data api.EntryBytes)
 	if db.sourceFiles.contains(key) 'exists'
 		let existingCount = db.sourceFiles.count()
 		print("existing: {existingCount}\n")
@@ -145,12 +152,12 @@ end 'storeAndCheck'
 
 // --- file: bin/main.maxon
 function main() returns ExitCode
-	let arr = EntryBytes.create(0)
+	var arr = api.EntryBytes.create(0)
 	arr.push(1)
 	arr.push(2)
 	arr.push(3)
-	let db = Database.create(EntryMap.create(), sourcePaths: EntryPaths.create(0))
-	storeAndCheck(db, key: "hello", data: arr)
+	let db = api.Database.create(api.EntryMap.create(), sourcePaths: api.EntryPaths.create(0))
+	app.storeAndCheck(db, key: "hello", data: arr)
 	return 0
 end 'main'
 ```

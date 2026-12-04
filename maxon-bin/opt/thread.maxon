@@ -1,0 +1,281 @@
+// Jump threading, maxon's threadConstantBranches: an edge into a block that holds nothing but a branch on one of its own
+// parameters, where the edge passes a constant for it, or the condition of the branch it leaves (decidedBy), goes straight
+// to the side of the branch that value takes. A
+// `match` or a call of a predicate that gives a bool which an `if` then tests is a join of constants and a branch on the
+// join, so this is what makes such a test one compare and one branch. The edge passes the arguments that side passed,
+// with each of the block's parameters replaced by what the edge passed for it, so a parameter may be read only by the
+// block's own branch: what reads it elsewhere would not see the value on the threaded edge. An edge into a block that holds
+// nothing but constants nothing reads and jumps on goes where it jumps, so that the two sides of a test that end up in one
+// place are seen to, and the fold that follows turns the test into a jump and removes the blocks and constants every edge
+// left. A block whose jump goes to a block that holds nothing, takes no parameters and branches takes that branch, so that
+// an edge into it that passes a constant for what the branch tests, as one into the block an inlined predicate returns to
+// does, can be threaded.
+
+// maxThreadRounds bounds the rounds over a function, since a cycle of forwarders that pass one another constants would
+// thread forever.
+let maxThreadRounds = 8 as Count
+
+export type Threader
+	// threaded is how many edges the pass moved, over every function it was given.
+	export var threaded as Count
+	var editor as Editor
+	// By register: how many times it is read, whether a const defines it and its value, and the block plus 1 whose
+	// parameter it is, with its place among the block's parameters.
+	var reads as Array with Count
+	var isConst as Array with bool
+	var value as ir.WordList
+	var paramOf as Array with Count
+	var paramAt as Array with Count
+	// By block: whether it is a branch on a parameter that only its branch reads, and whether it holds nothing but constants
+	// nothing reads and jumps on.
+	var forwards as Array with bool
+	var passes as Array with bool
+	// By block: whether it holds nothing, takes no parameters and ends in a branch.
+	var tests as Array with bool
+	var regs as ir.RegList
+	var moved as ir.RegList
+
+	export static function new() returns Threader
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), regs: ir.RegList.create(0), moved: ir.RegList.create(0)}
+	end 'new'
+
+	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
+	// and gives whether it moved any. f is in SSA form.
+	export function thread(mutates self, mutates f ir.IrFunction) returns bool
+		var changed = false
+		for i in 0 upto f.bodies.count() 'bodies'
+			if self.thread(f.bodies.get(i)) then changed = true
+		end 'bodies'
+		if f.refusals.count() > 0 or not holdsEmptyBlock(f) then return changed
+		var again = true
+		var rounds = 0 as Count
+		while again and rounds < maxThreadRounds 'rounds'
+			again = false
+			rounds = plusOne(rounds)
+			self.facts(f)
+			var any = false
+			for b in 0 upto f.blocks.count() 'blocks'
+				if (try forwards.get(b) otherwise panic("forwards: index out of range")) or (try passes.get(b) otherwise panic("passes: index out of range")) or (try tests.get(b) otherwise panic("tests: index out of range")) 'forwarder'
+					any = true
+					break 'blocks'
+				end 'forwarder'
+			end 'blocks'
+			if not any then return changed
+			for p in 0 upto f.blocks.count() 'blocks'
+				let hoisted = self.hoist(f, p: p)
+				if self.threadEdges(f, p: p) or hoisted 'moved'
+					again = true
+					changed = true
+				end 'moved'
+			end 'blocks'
+		end 'rounds'
+		return changed
+	end 'thread'
+
+	// hoist gives block p, which jumps to a block u that holds nothing, takes no parameters and branches, that branch in
+	// place of its jump, so that p may become a forwarder whose edges in can be threaded. What the branch reads is defined
+	// in a block other than u that dominates u, so it dominates p too: a path to p and p's jump make a path to u.
+	function hoist(mutates self, mutates f ir.IrFunction, p Count) returns bool
+		if f.blockAt(p).term.kind != ir.TermKind.termJump or ir.jumpArgsCount(f.blockAt(p).term) != 0 then return false
+		let u = ir.blockIndex(ir.jumpTarget(f.blockAt(p).term))
+		if u == p or not (try tests.get(u) otherwise panic("tests: index out of range")) then return false
+		f.blockAt(p).term = f.blockAt(u).term.clone()
+		// The facts of p were found for its jump, and an edge threaded through p as a block that passes would take the
+		// branch's first target as its jump's. p is no block to thread through until the next round finds its facts again.
+		try forwards.set(p, value: false) otherwise panic("forwards: index out of range")
+		try passes.set(p, value: false) otherwise panic("passes: index out of range")
+		try tests.set(p, value: false) otherwise panic("tests: index out of range")
+		editor.loadEdges(f, b: p)
+		editor.storeEdges(f, b: p)
+		threaded = plusOne(threaded)
+		return true
+	end 'hoist'
+
+	// facts finds what the pass reads of each register and block.
+	function facts(mutates self, f ir.IrFunction)
+		let nRegs = f.regs.count()
+		ir.resetCounts(reads, n: nRegs)
+		ir.resetFlags(isConst, n: nRegs)
+		ir.resetCounts(paramOf, n: nRegs)
+		ir.resetCounts(paramAt, n: nRegs)
+		while value.count() < nRegs 'grow'
+			value.push(0)
+		end 'grow'
+		for b in 0 upto f.blocks.count() 'blocks'
+			for i in 0 upto f.blocks.get(b).paramCount 'params'
+				let r = regIndex(f.blockParam(b, i: i))
+				try paramOf.set(r, value: plusOne(b)) otherwise panic("paramOf: index out of range")
+				try paramAt.set(r, value: i) otherwise panic("paramAt: index out of range")
+			end 'params'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				if f.instrAt(k).op == ir.Opcode.opConst 'const'
+					let r = regIndex(f.instrAt(k).dst)
+					try isConst.set(r, value: true) otherwise panic("isConst: index out of range")
+					try value.set(r, value: ir.constValue(f.instrAt(k))) otherwise panic("value: index out of range")
+				end 'const'
+				regs.clear()
+				ir.instrReads(f, x: f.instrAt(k), out: regs)
+				self.countAll()
+			end 'instrs'
+			regs.clear()
+			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
+			self.countAll()
+		end 'blocks'
+		ir.resetFlags(forwards, n: f.blocks.count())
+		ir.resetFlags(passes, n: f.blocks.count())
+		ir.resetFlags(tests, n: f.blocks.count())
+		for b in 0 upto f.blocks.count() 'forwarders'
+			let forwarding = self.forwarder(f, b: b)
+			try forwards.set(b, value: forwarding) otherwise panic("forwards: index out of range")
+			try passes.set(b, value: self.holdsNothingRead(f, b: b) and f.blocks.get(b).paramCount == 0 and f.blocks.get(b).term.kind == ir.TermKind.termJump and ir.blockIndex(ir.jumpTarget(f.blocks.get(b).term)) != b) otherwise panic("passes: index out of range")
+			try tests.set(b, value: f.blocks.get(b).first == f.blocks.get(b).endAt and f.blocks.get(b).paramCount == 0 and f.blocks.get(b).term.kind == ir.TermKind.termBranch) otherwise panic("tests: index out of range")
+		end 'forwarders'
+	end 'facts'
+
+	// holdsNothingRead is whether block b holds nothing but constants nothing reads, which an edge that leaves the block out
+	// leaves for the fold to remove: an edge that a threading moved off them left them unread.
+	function holdsNothingRead(f ir.IrFunction, b Count) returns bool
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if f.instrAt(k).op != ir.Opcode.opConst or (try reads.get(regIndex(f.instrAt(k).dst)) otherwise panic("reads: index out of range")) != 0 then return false
+		end 'instrs'
+		return true
+	end 'holdsNothingRead'
+
+	function countAll(mutates self)
+		for i in 0 upto regs.count() 'reads'
+			let r = regIndex(regs.get(i))
+			try reads.set(r, value: plusOne(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
+		end 'reads'
+	end 'countAll'
+
+	// forwarder is whether block b holds nothing but a branch on one of its parameters, and its branch is all that reads
+	// its parameters.
+	function forwarder(mutates self, f ir.IrFunction, b Count) returns bool
+		if f.blockAt(b).first != f.blockAt(b).endAt or f.blockAt(b).term.kind != ir.TermKind.termBranch then return false
+		let cond = regIndex(ir.branchCond(f.blockAt(b).term))
+		if (try paramOf.get(cond) otherwise panic("paramOf: index out of range")) != plusOne(b) then return false
+		regs.clear()
+		ir.termReads(f, t: f.blockAt(b).term, out: regs)
+		for i in 0 upto f.blockAt(b).paramCount 'params'
+			let r = f.blockParam(b, i: i)
+			var here = 0 as Count
+			for j in 0 upto regs.count() 'termReads'
+				if regs.get(j) == r then here = plusOne(here)
+			end 'termReads'
+			if here != (try reads.get(regIndex(r)) otherwise panic("reads: index out of range")) then return false
+		end 'params'
+		return true
+	end 'forwarder'
+
+	// shared is whether an edge of the terminator being threaded other than e enters target with other arguments than
+	// the count from start of f.args that e would pass: two edges of one branch into one block would need their arguments
+	// set apart, and two that pass the same are one jump to the fold.
+	function shared(f ir.IrFunction, e Count, target ir.BlockID, start Count, count Count) returns bool
+		if count == 0 then return false
+		for i in 0 upto editor.edges.out.count() 'edges'
+			if i != e and editor.edges.outAt(i) == target and not sameEdgeArgs(f, a: editor.edges.argsStartAt(i), b: start, count: count) 'other'
+				return true
+			end 'other'
+		end 'edges'
+		return false
+	end 'shared'
+
+	// threadEdges moves each edge of block p that passes a constant to the branch of a forwarder, and says whether it moved
+	// any.
+	function threadEdges(mutates self, mutates f ir.IrFunction, p Count) returns bool
+		editor.loadEdges(f, b: p)
+		var changed = false
+		for e in 0 upto editor.edges.out.count() 'edges'
+			let t = ir.blockIndex(editor.edges.outAt(e))
+			if t != p and (try passes.get(t) otherwise panic("passes: index out of range")) and not self.shared(f, e: e, target: ir.jumpTarget(f.blockAt(t).term), start: ir.jumpArgsStart(f.blockAt(t).term), count: ir.jumpArgsCount(f.blockAt(t).term)) 'passes'
+				try editor.edges.out.set(e, value: ir.jumpTarget(f.blockAt(t).term)) otherwise panic("SuccessorVisitor.out: an index past the end")
+				// The edge gets arguments of its own, since a pass that renames what one edge reads does not rename the other.
+				moved.clear()
+				for i in 0 upto ir.jumpArgsCount(f.blockAt(t).term) 'args'
+					moved.push(f.argAt(sum(ir.jumpArgsStart(f.blockAt(t).term), b: i)))
+				end 'args'
+				try editor.edges.argsStart.set(e, value: f.args.count()) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
+				try editor.edges.argsCount.set(e, value: moved.count()) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
+				f.args.append(moved.clone())
+				threaded = plusOne(threaded)
+				changed = true
+				continue 'edges'
+			end 'passes'
+			if t == p or not (try forwards.get(t) otherwise panic("forwards: index out of range")) then continue 'edges'
+			let term = f.blockAt(t).term.clone()
+			let at = try paramAt.get(regIndex(ir.branchCond(term))) otherwise panic("paramAt: index out of range")
+			let passed = regIndex(f.argAt(sum(editor.edges.argsStartAt(e), b: at)))
+			let decided = self.decidedBy(f, p: p, e: e, passed: passed)
+			if decided == undecided then continue 'edges'
+			var target = ir.branchIfFalse(term)
+			var start = ir.branchFalseArgsStart(term)
+			var count = ir.branchFalseArgsCount(term)
+			if decided == decidedTrue 'taken'
+				target = ir.branchIfTrue(term)
+				start = ir.branchTrueArgsStart(term)
+				count = ir.branchTrueArgsCount(term)
+			end 'taken'
+			if target == editor.edges.outAt(e) then continue 'edges'
+			moved.clear()
+			for i in 0 upto count 'args'
+				let r = f.argAt(sum(start, b: i))
+				if (try paramOf.get(regIndex(r)) otherwise panic("paramOf: index out of range")) == plusOne(t) 'param'
+					moved.push(f.argAt(sum(editor.edges.argsStartAt(e), b: try paramAt.get(regIndex(r)) otherwise panic("paramAt: index out of range"))))
+				end 'param' else 'outer'
+					moved.push(r)
+				end 'outer'
+			end 'args'
+			let first = f.args.count()
+			f.args.append(moved.clone())
+			if self.shared(f, e: e, target: target, start: first, count: moved.count()) 'apart'
+				f.args.truncate(first)
+				continue 'edges'
+			end 'apart'
+			try editor.edges.out.set(e, value: target) otherwise panic("SuccessorVisitor.out: an index past the end")
+			try editor.edges.argsStart.set(e, value: first) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
+			try editor.edges.argsCount.set(e, value: moved.count()) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
+			threaded = plusOne(threaded)
+			changed = true
+		end 'edges'
+		if changed then editor.storeEdges(f, b: p)
+		return changed
+	end 'threadEdges'
+
+	// decidedBy is what edge e of block p passes as the register passed, as a condition: a constant's value, or, on an edge
+	// of a branch on passed itself, the side that edge is on, since the branch went that way because of passed. A short
+	// circuit `a or b` passes its first operand on the edge where it holds, and `a and b` where it fails, to a block that
+	// branches on what it was given, which is how such a test becomes the branches on its operands alone.
+	function decidedBy(f ir.IrFunction, p Count, e Count, passed Count) returns Count
+		if (try isConst.get(passed) otherwise panic("isConst: index out of range")) then return decidedTrue if (try value.get(passed) otherwise panic("value: index out of range")) != 0 else decidedFalse
+		if f.blockAt(p).term.kind != ir.TermKind.termBranch or regIndex(ir.branchCond(f.blockAt(p).term)) != passed 'other'
+			return undecided
+		end 'other'
+		return decidedTrue if e == trueEdge else decidedFalse
+	end 'decidedBy'
+end 'Threader'
+
+// What an edge passes as a condition (decidedBy): nothing known, or that it holds or fails.
+let undecided = 0 as Count
+
+let decidedFalse = 1 as Count
+
+let decidedTrue = 2 as Count
+
+// trueEdge is the place of a branch's true edge among the edges ir.SuccessorVisitor gives, which visits it first.
+let trueEdge = 0 as Count
+
+// holdsEmptyBlock is whether a block of f holds no instruction, which every block the pass threads through is.
+function holdsEmptyBlock(f ir.IrFunction) returns bool
+	for b in 0 upto f.blocks.count() 'blocks'
+		if f.blocks.get(b).first == f.blocks.get(b).endAt then return true
+	end 'blocks'
+	return false
+end 'holdsEmptyBlock'
+
+// sameEdgeArgs is whether the count arguments of f.args from a are those from b.
+function sameEdgeArgs(f ir.IrFunction, a Count, b Count, count Count) returns bool
+	for i in 0 upto count 'each'
+		if f.argAt(sum(a, b: i)) != f.argAt(sum(b, b: i)) then return false
+	end 'each'
+	return true
+end 'sameEdgeArgs'

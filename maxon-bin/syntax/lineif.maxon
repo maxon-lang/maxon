@@ -1,0 +1,169 @@
+// The block if that the single-line form says the same (README, "Where it differs from Maxon"), and the edit that writes it
+// in that form.
+
+let ifWord = "if "
+
+let thenWord = " then "
+
+let endWord = "end"
+
+// lineIfWidth is the longest a single-line if that the rewrite writes may be, in columns, with a tab of its indent taking
+// tabColumns of them. The formatter has no line width, so a longer one written by hand stays as it is.
+let lineIfWidth = 120 as Count
+
+let tabColumns = 4 as Count
+
+// A byte of UTF-8 that continues a character has these bits set of the mask.
+let continuationMask = 192 as Byte
+
+let continuationBits = 128 as Byte
+
+// commentStarts is where each comment of the source starts, in text order. The lexer skips a comment, so a comment is a /
+// that no token covers: what else stands between tokens is white space and the apostrophes of labels.
+function commentStarts(text String, toks Tokens) returns Offsets
+	var starts = Offsets.create(0)
+	var at = 0 as Count
+	for i in 0 upto toks.count() 'tokens'
+		let begin = toks.get(i).start as Count
+		addSlashes(text, begin: at, until: begin, starts: starts)
+		if toks.get(i).endOffset() > at then at = toks.get(i).endOffset()
+	end 'tokens'
+	addSlashes(text, begin: at, until: text.byteLength(), starts: starts)
+	return starts
+end 'commentStarts'
+
+// addSlashes adds to starts where each / of the text from begin until until is.
+function addSlashes(text String, begin Count, until Count, mutates starts Offsets)
+	for i in begin upto until 'bytes'
+		if text.byteAt(i) == byteSlash then starts.push(i)
+	end 'bytes'
+end 'addSlashes'
+
+// holdsOffset is whether an offset of the sorted offsets is from begin until until.
+function holdsOffset(offsets Offsets, begin Count, until Count) returns bool
+	var low = 0 as Count
+	var high = offsets.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if (try offsets.get(middle) otherwise panic("offsets: index out of range")) < begin 'below'
+			low = after(middle)
+		end 'below' else 'atOrAbove'
+			high = middle
+		end 'atOrAbove'
+	end 'search'
+	return low < offsets.count() and offsets.get(low) < until
+end 'holdsOffset'
+
+// takesLine is whether the statement s of the block of an if labelled label is one that the single-line form takes, and
+// says the same there: a break or a continue that names the if's own label leaves the if, which has none in that form.
+function takesLine(t ast.Tree, s ast.NodeID, label String) returns bool
+	let kind = t.kindOf(s)
+	if kind == ast.NodeKind.breakStmt then return ast.breakStmtLabel(t, id: s) != label
+	if kind == ast.NodeKind.continueStmt then return ast.continueStmtLabel(t, id: s) != label
+	return kind == ast.NodeKind.throwStmt or kind == ast.NodeKind.returnStmt or kind == ast.NodeKind.discardStmt or kind == ast.NodeKind.assignStmt or kind == ast.NodeKind.exprStmt
+end 'takesLine'
+
+// lineColumns is how many columns a line of the code after an indent of tabs takes: a column for each character that does
+// not continue another's UTF-8.
+function lineColumns(code String, tabs Count) returns Count
+	var columns = try tabs * tabColumns otherwise panic("an indent wider than memory")
+	for i in 0 upto code.byteLength() 'bytes'
+		if (code.byteAt(i) and continuationMask) != continuationBits then columns = after(columns)
+	end 'bytes'
+	return columns
+end 'lineColumns'
+
+// lineIfEdit is the edit that writes the block if id of t as a single-line if, or nothing where the form does not say the
+// same, the if is not laid out as three lines alone, its header, its one statement and its end, with no comment on them, or
+// the single-line if would be wider than lineIfWidth.
+function lineIfEdit(t ast.Tree, id ast.NodeID, comments Offsets) returns Option with Edit
+	if ast.ifStmtIsLine(t, id: id) or ast.ifStmtHasElse(t, id: id) then return Option.none
+	let thenRef = ast.ifStmtThenRef(t, id: id)
+	if t.listLen(thenRef) != 1 then return Option.none
+	let s = t.listAt(thenRef, index: 0) as ast.NodeID
+	let label = ast.ifStmtLabel(t, id: id)
+	if not takesLine(t, s: s, label: label) then return Option.none
+	let ifAt = t.startOf(id) as Count
+	var lineBegin = ifAt
+	while lineBegin > 0 and t.text.byteAt(before(lineBegin)) != byteNewline 'lineStart'
+		lineBegin = before(lineBegin)
+	end 'lineStart'
+	let indent = t.text.sliceBytes(lineBegin, endPos: ifAt)
+	if indentEnd(t.text, begin: lineBegin, until: ifAt) != ifAt then return Option.none
+	let headerEnd = lineEndAt(t.text, at: ifAt)
+	let labelAt = t.labelStart(ast.ifStmtLabelRef(t, id: id)) as Count
+	if ast.labelEnd(t.text, at: labelAt) != trimSpaceUntil(t.text, begin: labelAt, until: headerEnd) or headerEnd >= t.text.byteLength() 'header'
+		return Option.none
+	end 'header'
+	let stmtLine = after(headerEnd)
+	let stmtAt = t.startOf(s) as Count
+	if stmtAt < stmtLine or t.text.sliceBytes(stmtLine, endPos: stmtAt) != "{indent}\t" then return Option.none
+	let stmtEnd = lineEndAt(t.text, at: stmtAt)
+	if stmtEnd >= t.text.byteLength() then return Option.none
+	let endLine = after(stmtEnd)
+	let endStop = trimSpaceUntil(t.text, begin: endLine, until: lineEndAt(t.text, at: endLine))
+	let closing = t.text.sliceBytes(endLine, endPos: endStop)
+	if closing != "{indent}{endWord}" and closing != "{indent}{endWord} '{label}'" then return Option.none
+	if holdsOffset(comments, begin: lineBegin, until: endStop) then return Option.none
+	let condAt = ifAt + ifWord.byteLength()
+	let cond = t.text.sliceBytes(condAt, endPos: trimSpaceUntil(t.text, begin: condAt, until: labelAt))
+	let statement = t.text.sliceBytes(stmtAt, endPos: trimSpaceUntil(t.text, begin: stmtAt, until: stmtEnd))
+	let line = "{ifWord}{cond}{thenWord}{statement}"
+	if lineColumns(line, tabs: indent.byteLength()) > lineIfWidth then return Option.none
+	return Option.some(Edit.make(lineBegin, until: endStop, replacement: "{indent}{line}"))
+end 'lineIfEdit'
+
+// singleLineIfEdits writes as a single-line if every block if of src that says the same in that form: an if with no else whose
+// block is one statement that the form takes, whose label no break or continue in it names, laid out as its header, the
+// statement on one line and its end, with no comment on those lines. Every other if is left as it is, so the edits of a
+// source they were applied to are none. A source that the lexer or the parser refuses throws, with its errors in errs.
+export function singleLineIfEdits(src Source, mutates errs diag.ErrorList) returns Edits throws SyntaxError
+	let toks = try lexSource(src, errs: errs, lenient: false)
+	let comments = commentStarts(src.text, toks: toks)
+	var resolved = try resolveDirectives(src, toks: toks.clone(), target: ast.Target.windowsX64(), formatting: true, errs: errs)
+	var p = Parser.new(src.clone(), toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
+	p.layoutOnly = true
+	_ = parseProgram(p)
+	if p.errors.count() > 0 'refused'
+		errs.append(p.errors)
+		throw SyntaxError.refused
+	end 'refused'
+	var edits = Edits.create(0)
+	for n in 1 upto p.tree.records.count() 'nodes'
+		let id = try n as ast.NodeID otherwise panic("more nodes than a node id holds")
+		if p.tree.kindOf(id) == ast.NodeKind.ifStmt 'if'
+			match consumes lineIfEdit(p.tree, id: id, comments: comments) 'edit'
+				some(edit) then edits.push(edit)
+				none then continue 'nodes'
+			end 'edit'
+		end 'if'
+	end 'nodes'
+	return edits
+end 'singleLineIfEdits'
+
+// markdownSingleLineIfEdits is singleLineIfEdits for the Maxon blocks of a Markdown document, its fenced blocks tagged maxon
+// or not tagged, each a source of its own, with how many of them the lexer or the parser refused, which it leaves alone.
+export function markdownSingleLineIfEdits(file String, text String) returns MarkdownEdits
+	var result = MarkdownEdits.new()
+	let ranges = scanMarkdown(text, spans: false)
+	for i in 0 upto ranges.count() 'ranges'
+		if not ranges.get(i).block then continue 'ranges'
+		let begin = ranges.get(i).span.begin
+		var errs = diag.ErrorList.create(0)
+		var failed = false
+		var local = Edits.create(0)
+		try 'rewrite'
+			local = try singleLineIfEdits(sourceOf(text.sliceBytes(begin, endPos: ranges.get(i).span.until).clone(), path: file), errs: errs)
+		end 'rewrite' otherwise 'refused'
+			failed = true
+		end 'refused'
+		if failed 'unparsed'
+			result.refused = after(result.refused)
+			continue 'ranges'
+		end 'unparsed'
+		for e in 0 upto local.count() 'moved'
+			result.edits.push(Edit.make(try local.get(e).begin + begin otherwise panic("a source offset overflows"), until: try local.get(e).until + begin otherwise panic("a source offset overflows"), replacement: local.get(e).replacement.clone()))
+		end 'moved'
+	end 'ranges'
+	return result
+end 'markdownSingleLineIfEdits'

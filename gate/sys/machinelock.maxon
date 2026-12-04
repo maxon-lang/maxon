@@ -1,0 +1,66 @@
+// The machine's lock of the heavy commands: one gate or build runs on a machine at a time, in whatever checkout, because each
+// takes every core and a second one makes the timeouts of the tests fail and the machine unusable. It is the lock of a file in
+// the system's directory of temporary files, which every checkout on the machine shares; the system gives it up when its holder ends however it ends. A process started under the holder, which
+// names itself in heavyOwnerVariable, does not take it.
+
+// heavyOwnerVariable names the process that holds the lock, or one that runs under its holder, which the processes it starts
+// inherit.
+let heavyOwnerVariable = "MINIMAXON_HEAVY_OWNER"
+
+// machineLockName is the lock's file in the directory of temporary files.
+let machineLockName = "minimaxon-heavy.lock"
+
+// waitingLine is what a command that has to wait for the lock says.
+let waitingLine = "waiting for another gate/build on this machine"
+
+// heldAbove is whether a process that started this one holds the lock, or runs under its holder.
+function heldAbove() returns bool
+	let named = try Process.environmentVariable(heavyOwnerVariable) otherwise ""
+	let owner = try Count.fromString(named) otherwise 0
+	return owner != 0 and Process.isAlive(owner as Pid)
+end 'heldAbove'
+
+// machineLockPath is the lock's file.
+function machineLockPath() returns FilePath throws Failure
+	let dir = try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")
+	return try pathOf(joined(dir.toString(), rel: machineLockName))
+end 'machineLockPath'
+
+// holdMachineLock takes the machine's lock, saying so and waiting when another process holds it, unless a process that started
+// this one holds it already: then there is nothing to hold, and none is given.
+export function holdMachineLock() returns Option with FileLock throws Failure
+	if heldAbove() then return Option.none
+	let path = try machineLockPath()
+	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise (e) 'unopened'
+		throw fail("gate: cannot take the machine's lock {path.toString()}: {e.name}")
+	end 'unopened'
+	match consumes attempt 'attempt'
+		acquired(lock) then return Option.some(lock)
+		heldByAnother then print("{waitingLine}\n")
+	end 'attempt'
+	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise (e) 'unlocked'
+		throw fail("gate: cannot take the machine's lock {path.toString()}: {e.name}")
+	end 'unlocked'
+	return Option.some(lock)
+end 'holdMachineLock'
+
+// releaseMachineLock gives up the lock that holdMachineLock took, if it took one.
+export function releaseMachineLock(consumes held Option with FileLock)
+	match consumes held 'held'
+		some(lock) then releaseLock(lock)
+		none then return
+	end 'held'
+end 'releaseMachineLock'
+
+// releaseLock gives the lock up; the system gives it up besides when the process ends, so an error is only said.
+function releaseLock(consumes lock FileLock)
+	try lock.release() otherwise (e) 'unreleased'
+		printError("gate: the machine's lock was given up with an error: {e.name}\n")
+	end 'unreleased'
+end 'releaseLock'
+
+// underThisProcess is what the programs the gate starts are given: this process as the lock's holder, since it holds the lock or
+// runs under its holder for as long as they run.
+function underThisProcess(mutates env EnvMap)
+	env.upsert(heavyOwnerVariable.clone(), value: "{Process.id()}")
+end 'underThisProcess'

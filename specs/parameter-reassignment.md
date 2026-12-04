@@ -28,11 +28,12 @@ reassigned either, marked or not: the function returns the new value.
 ## Tests
 
 <!-- test: error.reassigning-a-parameter-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
 function bump(n Count) returns Count
-	n = n + 1
+	n = try n + 1 otherwise panic("out of range")
 	return n
 end 'bump'
 
@@ -86,10 +87,11 @@ error E2013: <fragment>:3:2: 's' is a parameter and cannot be reassigned; mark i
 ```
 
 <!-- test: error.appending-to-a-string-parameter-is-refused -->
+<!-- positions: moved -->
 A mutating method on a `String` parameter replaces the value the parameter holds, so it is a reassignment.
 ```maxon
 function shout(s String)
-	s.append("!")
+	s = "{s}!"
 	print("{s}\n")
 end 'shout'
 
@@ -103,6 +105,7 @@ error E2013: <fragment>:3:2: 's' is a parameter and cannot be reassigned; mark i
 ```
 
 <!-- test: error.a-method-reassigning-its-parameter-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -114,8 +117,8 @@ type Counter
 	end 'create'
 
 	function add(amount Count) returns Count
-		amount = amount + 1
-		return self.total + amount
+		amount = try amount + 1 otherwise panic("out of range")
+		return try self.total + amount otherwise panic("out of range")
 	end 'add'
 end 'Counter'
 
@@ -129,6 +132,7 @@ error E2013: <fragment>:12:3: 'amount' is a parameter and cannot be reassigned; 
 ```
 
 <!-- test: error.a-parameter-reassigned-on-one-branch-is-refused -->
+<!-- positions: moved -->
 Reassigning on one path is a reassignment: the parameter is a `let` on every path.
 ```maxon
 typealias Count = int(0 to 100)
@@ -137,7 +141,6 @@ function clamp(n Count, high Count) returns Count
 	if n > high 'over'
 		n = high
 	end 'over'
-
 	return n
 end 'clamp'
 
@@ -150,6 +153,8 @@ error E2013: <fragment>:6:3: 'n' is a parameter and cannot be reassigned; mark i
 ```
 
 <!-- test: error.mutable-on-a-record-parameter-does-not-allow-reassigning-it -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 A record is never rebound through a parameter, so the marker does not lift the refusal.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -162,7 +167,7 @@ type Row
 	end 'create'
 end 'Row'
 
-function swap(r mutable Row) returns Count
+function swap(mutates r Row) returns Count
 	r = Row.create(9)
 	return r.n
 end 'swap'
@@ -180,6 +185,7 @@ error E2013: <fragment>:13:2: 'r' is a record parameter and cannot be reassigned
 Writing through a record parameter changes the caller's record and does not reassign the parameter.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias CountArray = Array with Count
 
 type Row
@@ -191,13 +197,13 @@ type Row
 	end 'create'
 end 'Row'
 
-function fill(r Row)
+function fill(mutates r Row)
 	r.n = 7
 	r.items.push(3)
 end 'fill'
 
 function main() returns ExitCode
-	let r = Row.create(1)
+	var r = Row.create(1)
 	fill(r)
 	print("{r.n} {r.items.count()}\n")
 	return 0
@@ -217,7 +223,7 @@ typealias Count = int(0 to 100)
 
 function bumped(n Count) returns Count
 	var m = n
-	m = m + 1
+	m = try m + 1 otherwise panic("out of range")
 	return m
 end 'bumped'
 
@@ -238,8 +244,8 @@ end 'main'
 <!-- test: a-string-parameter-copied-into-a-local-var-may-be-appended-to -->
 ```maxon
 function shouted(s String) returns String
-	var t = s
-	t.append("!")
+	var t = s.clone()
+	t = "{t}!"
 	return t
 end 'shouted'
 
@@ -260,8 +266,8 @@ hey hey!
 ```maxon
 typealias Count = int(0 to 100)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -279,11 +285,12 @@ end 'main'
 ```
 
 <!-- test: error.a-let-handed-to-a-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -297,12 +304,13 @@ error E2013: <fragment>:10:2: 'n' is a let and cannot be passed to the `mutable`
 ```
 
 <!-- test: error.a-literal-handed-to-a-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 A literal is not storage, so there is no variable for the write to reach.
 ```maxon
 typealias Count = int(0 to 100)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -315,11 +323,12 @@ error E2013: <fragment>:9:2: cannot pass a literal to a function that writes par
 ```
 
 <!-- test: error.an-expression-handed-to-a-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -333,11 +342,13 @@ error E2013: <fragment>:10:2: cannot pass an expression to a function that write
 ```
 
 <!-- test: error.a-function-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias Step = function(Count)
 
-function bump(n mutable Count)
+function bump(mutates n Count)
 	n = 7
 end 'bump'
 
@@ -355,10 +366,12 @@ error E3005: <fragment>:14:2: argument type mismatch for 'f': expected 'fn(Count
 ```
 
 <!-- test: error.a-closure-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type -->
+<!-- positions: moved -->
 The marker must match exactly in both directions, so a closure that declares `mutable` and only reads does not fit
 `function(Count)` either.
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias Step = function(Count) returns Count
 
 function run(f Step) returns Count
@@ -366,7 +379,7 @@ function run(f Step) returns Count
 end 'run'
 
 function main() returns ExitCode
-	let r = run(function(n mutable Count) gives n)
+	let r = run(function(mutates n Count) gives n)
 	return r as ExitCode
 end 'main'
 ```
@@ -375,9 +388,11 @@ error E3005: <fragment>:10:10: argument type mismatch for 'f': expected 'fn(Coun
 ```
 
 <!-- test: error.a-generic-body-may-not-reassign-a-mutable-parameter-of-its-type-parameter -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 A generic body is checked against the bound of `T` only, and an unbounded `T` may be a record, which is never replaced through a parameter, so the marker does not lift the refusal inside a generic function. The generic function returns the new value instead.
 ```maxon
-function reset(item mutable T, fresh T) uses T
+function reset(mutates item T, fresh T) uses T
 	item = fresh
 end 'reset'
 
@@ -393,11 +408,12 @@ error E2013: <fragment>:3:2: 'item' is a generic parameter and cannot be reassig
 ```
 
 <!-- test: error.a-message-parameter-may-not-be-marked-mutable -->
+<!-- positions: moved -->
 A message hands its arguments to another green thread, which owns them and writes nothing back, so no message parameter is by reference.
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Counter
+service Counter
 	var total as Count
 
 	static function create() returns Self
@@ -421,11 +437,12 @@ error E2010: <fragment>:11:29: Expected 'a type' but got 'mutable'
 ```
 
 <!-- test: error.a-factory-parameter-may-not-be-marked-mutable -->
+<!-- positions: moved -->
 A `spawn` hands the factory's arguments to the service, which owns them and writes nothing back, so no factory parameter is by reference.
 ```maxon
 typealias Count = int(0 to 1000)
 
-type Counter
+service Counter
 	var total as Count
 
 	static function create(start mutable Count) returns Self

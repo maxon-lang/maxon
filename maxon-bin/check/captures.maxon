@@ -1,0 +1,190 @@
+// What nested bodies and frozen values need from the bodies check: the capture of the variables around a closure's body,
+// which is checked as a function of its own, and the checks that 'freeze', 'share' and 'thaw' make of their argument.
+
+// useLocal is the variable that a name stands for, for code that uses it. A variable of the enclosing function is
+// captured: the closure's body gets a local of its own that holds the value. It gives none after reporting why a
+// variable cannot be captured.
+function useLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID
+	let own = lookupScopes(c.scopes, name: name)
+	if own != ast.noLocal 'own'
+		requireParallelRead(c, p: p, ms: ms, use: use, local: own, errs: errs)
+		return own
+	end 'own'
+	if not c.inClosure then return ast.noLocal
+	let level = try c.outers.count() - 1 otherwise panic("a closure is checked with no function around it")
+	let frame = c.activeClosure
+	return captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: use, refs: 0 as ast.NodeID, name: name, errs: errs)
+end 'useLocal'
+
+// useHiddenLocal is the variable that no name writes, the receiver or a count parameter, that the use at node reads: the
+// function's own, or one a closure captures by names made for it (ast.Tree.newCaptureRefs). It gives none where neither
+// the function nor one around the closure has it.
+function useHiddenLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID
+	let own = lookupScopes(c.scopes, name: name)
+	if own != ast.noLocal or not c.inClosure then return own
+	let level = try c.outers.count() - 1 otherwise panic("a closure is checked with no function around it")
+	let refs = ms.ownTree.newCaptureRefs(ms.tree().startOf(use), depth: c.outers.count())
+	let frame = c.activeClosure
+	return captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: use, refs: refs, name: name, errs: errs)
+end 'useHiddenLocal'
+
+// captureFrom finds the name in the function that encloses the closure of frame, which may itself be the body of a closure
+// that captures it from the one around it, and captures it into that closure. refs is the first of the names the capture
+// reads it by, one for each level, or 0 for the use's own (ast.Tree.appendCaptureRefs).
+function captureFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, frame Count, level Count, use ast.NodeID, refs ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID
+	var outer = lookupScopes(c.outerAt(level).scopes, name: name)
+	if outer == ast.noLocal and c.outerAt(level).closure 'enclosing'
+		let enclosingLevel = try level - 1 otherwise panic("the outermost function is the body of a closure")
+		let enclosingFrame = c.outerAt(level).closureIdx
+		outer = captureFrom(c, p: p, ms: ms, frame: enclosingFrame, level: enclosingLevel, use: use, refs: refs, name: name, errs: errs)
+	end 'enclosing'
+	if outer == ast.noLocal then return ast.noLocal
+	for i in 0 upto c.closureFrameAt(frame).capturedOuter.count() 'taken'
+		if c.closureFrameAt(frame).capturedOuterAt(i) == outer then return c.closureFrameAt(frame).capturedInnerAt(i)
+	end 'taken'
+	if ast.holdsReply(ms.types, reads: p.types, t: c.typing.localAt(outer as Count).ty) 'reply'
+		refuseReplyCapture(c, p: p, ms: ms, node: use, name: name, errs: errs)
+		return ast.noLocal
+	end 'reply'
+	var ref = try ((refs as diag.U32) + (level as diag.U32)) as ast.NodeID otherwise panic("capture ref overflow")
+	if refs == 0 then ref = ms.tree().captureRef(use, depth: level)
+	c.typing.names.insert(ref as Count, value: ast.NameInfo.localName(outer))
+	return captureLocal(c, p: p, ms: ms, frame: frame, outer: outer, ref: ref, use: use)
+end 'captureFrom'
+
+// captureLocal gives the closure's body b a local of its own for the variable outer of the function around it, which ref
+// names there. The closure reads it from itself each time it runs, and never
+// copies it on its own: a scalar is a value, one that owns its value moves it into the closure, and one that borrows it
+// is borrowed by the closure, which then cannot outlive the borrow. Each is a let borrow in the body. A mutating closure
+// borrows a mutable variable to change it instead: the closure holds its address, and its 'self' the receiver itself,
+// which a method cannot replace. What a mutating closure owns, it changes in place: the value lives in the closure, so
+// each call sees the writes of the one before.
+function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, frame Count, outer ast.LocalID, ref ast.NodeID, use ast.NodeID) returns ast.LocalID
+	let source = c.typing.localAt(outer as Count).clone()
+	ast.setNodeType(c.typing, node: ref, ty: source.ty)
+	var conv = ast.Convention.convConsumes
+	var inner = ast.LocalEntry.make(source.name.clone(), ty: source.ty, isVar: false, isParam: true, conv: conv, definedAt: use)
+	carryConstant(c, p: p, ms: ms, ref: ref, outer: outer)
+	inner.conv = ast.Convention.convLet
+	inner.isCapture = true
+	inner.paramIndex = c.closureFrameAt(frame).captures.count()
+	if c.closureFrameAt(frame).mutatesCaptures and isMutableLocal(source) 'mutable'
+		conv = ast.Convention.convMutates
+		inner.conv = ast.Convention.convMutates
+		inner.isSelf = source.isSelf
+		if not source.isSelf then inner.captureConv = ast.Convention.convMutates
+	end 'mutable' else if ast.isManagedType(ms.types, reads: p.types, t: source.ty) and borrowsValue(source) 'borrowed'
+		conv = ast.Convention.convLet
+	end 'borrowed' else if c.closureFrameAt(frame).mutatesCaptures 'owned'
+		inner.conv = ast.Convention.convMutates
+		inner.captureConv = ast.Convention.convConsumes
+	end 'owned'
+	let innerLocal = c.typing.allocLocal(inner)
+	c.closureFrameAt(frame).captures.push(ast.Capture.make(source.name.clone(), refNode: ref, outerLocal: outer, innerLocal: innerLocal, conv: conv))
+	c.closureFrameAt(frame).capturedOuter.push(outer)
+	c.closureFrameAt(frame).capturedInner.push(innerLocal)
+	return innerLocal
+end 'captureLocal'
+
+// borrowsValue is whether a local only borrows its value: a match binding, the variable of a loop over a collection, or
+// a parameter that does not own what it is given.
+function borrowsValue(source ast.LocalEntry) returns bool
+	let owns = source.conv == ast.Convention.convConsumes or source.conv == ast.Convention.convDestructs
+	return source.projected or (source.isParam and not owns)
+end 'borrowsValue'
+
+// enterNested starts checking the body fid of a closure as a function of its own, inside the one being
+// checked, and gives the index of its frame.
+function enterNested(mutates c Checker, fid ast.FuncID) returns Count
+	let scopes = exchange(c.scopes, value: ScopeList.create(0))
+	let blocks = exchange(c.blocks, value: BlockFrameList.create(0))
+	let locals = exchange(c.fnLocals, value: ast.LocalIDList.create(0))
+	let tries = exchange(c.tries, value: TryFrameList.create(0))
+	var level = OuterLevel.make(c.fn, scopes: scopes, blocks: blocks, nextSlot: c.nextSlot, bodiesMade: c.bodiesMade, closure: c.inClosure, closureIdx: c.activeClosure, fnLocals: locals, tries: tries)
+	c.outers.push(level)
+	var frame = ClosureFrame.make(fid)
+	c.closureFrames.push(frame)
+	let bi = c.closureFrames.count() - 1
+	c.activeClosure = bi
+	c.inClosure = true
+	c.fn = fid
+	c.scopes.push(LocalScope.new())
+	c.nextSlot = 0 as Count
+	c.bodiesMade = 0 as Count
+	return bi
+end 'enterNested'
+
+// restoreOuter goes back to checking the function around a closure's body.
+function restoreOuter(mutates c Checker, consumes outer OuterLevel)
+	var o = outer
+	c.fn = o.fn
+	c.scopes = exchange(o.scopes, value: ScopeList.create(0))
+	c.blocks = exchange(o.blocks, value: BlockFrameList.create(0))
+	c.fnLocals = exchange(o.fnLocals, value: ast.LocalIDList.create(0))
+	c.tries = exchange(o.tries, value: TryFrameList.create(0))
+	c.nextSlot = o.nextSlot
+	c.bodiesMade = o.bodiesMade
+	c.inClosure = o.closure
+	c.activeClosure = o.closureIdx
+end 'restoreOuter'
+
+function describeType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	if isConstInt(p, ms: ms, t: t) then return "an integer"
+	return "a {nameOfType(p, ms: ms, t: t)}"
+end 'describeType'
+
+// checkFreezeArgs refuses a value to freeze that is no managed value and so cannot be frozen.
+function checkFreezeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let arg = soleArg(ordered)
+	let t = argumentType(c, node: arg)
+	if isConstInt(p, ms: ms, t: t) or (t != p.builtins.neverTy and t != p.builtins.voidTy and not ast.isManagedType(ms.types, reads: p.types, t: t)) 'plain'
+		failAt(c, p: p, ms: ms, node: arg, code: diag.errFreezeScalar, msg: "'{nameOfType(p, ms: ms, t: t)}' is a plain value, which is immutable already and copied freely, so there is nothing to freeze: freeze a record, a union, a String or a collection", errs: errs)
+		return
+	end 'plain'
+	requireShareable(c, p: p, ms: ms, call: call, arg: arg, errs: errs)
+end 'checkFreezeArgs'
+
+// requireShareable refuses the value given to freeze when it cannot cross between threads (ast.unsendable): a frozen
+// value is read by every thread that holds it. A value of a type that mentions a type parameter is judged at each instance of the generic code
+// (ir.requireShareable), which the call is recorded for.
+function requireShareable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, arg ast.NodeID, mutates errs diag.ErrorList)
+	let t = argumentType(c, node: arg)
+	if ast.mentionsTypeParam(ms.types, reads: p.types, t: t) 'generic'
+		recordUse(c, call: call)
+		return
+	end 'generic'
+	let why = ast.unsendable(ms.types, reads: p.types, t: t)
+	if why != "" 'refused'
+		failAt(c, p: p, ms: ms, node: arg, code: diag.errValueNotShareable, msg: ast.sharedCrossingText(nameOfType(p, ms: ms, t: t), why: why), errs: errs)
+	end 'refused'
+end 'requireShareable'
+
+// checkShareArgs refuses a value to share that is neither kind of shared value, which the generic signature allows.
+function checkShareArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let arg = soleArg(ordered)
+	let t = argumentType(c, node: arg)
+	if not ast.isSharedType(ms.types, reads: p.types, t: t) 'owned'
+		let advice = copyAdviceText(c, p: p, ms: ms, t: t, ifCopyable: "move it, or copy it with '.clone()'", otherwiseText: "move it")
+		failAt(c, p: p, ms: ms, node: arg, code: diag.errShareTarget, msg: "share takes a frozen value, found {nameOfType(p, ms: ms, t: t)}; a value that is not shared has one owner, so {advice}", errs: errs)
+	end 'owned'
+end 'checkShareArgs'
+
+// checkThawArgs refuses a value to thaw that is not frozen.
+function checkThawArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let arg = soleArg(ordered)
+	let t = argumentType(c, node: arg)
+	if not isFrozenType(p, ms: ms, t: t) 'owned'
+		let advice = copyAdviceText(c, p: p, ms: ms, t: t, ifCopyable: "use '.clone()' for another one", otherwiseText: "move it")
+		failAt(c, p: p, ms: ms, node: arg, code: diag.errShareTarget, msg: "thaw takes a frozen value, found {nameOfType(p, ms: ms, t: t)}; a value that is not frozen is already owned: {advice}", errs: errs)
+	end 'owned'
+end 'checkThawArgs'
+
+// soleArg is the one argument of a sharing function, which binding the arguments to its signature has made sure of.
+function soleArg(ordered ast.NodeIDList) returns ast.NodeID
+	if ordered.count() != 1 then panic("check: a sharing function given {ordered.count()} arguments")
+	return ordered.get(0)
+end 'soleArg'
+
+function argumentType(c Checker, node ast.NodeID) returns ast.TypeID
+	return c.typing.types.expect(node as Count, what: "argument")
+end 'argumentType'

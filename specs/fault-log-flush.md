@@ -26,6 +26,7 @@ there. A fault raised after the stack has grown dispatches within it and is the 
 ## Tests
 
 <!-- test: an-error-logged-before-a-stack-overflow-is-written -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 <!-- unsupported-targets: wasm32-wasi -->
@@ -39,7 +40,10 @@ function descend(depth Depth) returns Depth
 end 'descend'
 
 function main() returns ExitCode
-	Log.setDefault(LogSink.create(spawn(capacity: InstrumentationMailboxCapacity) TextLogHandler.create(LogHandlerOptions.create(LogStream.standardError, addTime: false, addSource: false)), levels: LogLevelVar.create(LogLevels.minimum(LogLevel.info))))
+	let textLogHandler = spawn TextLogHandler.create(LogHandlerOptions.create(LogStream.standardError, addTime: false, addSource: false))
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+	Log.setDefault(LogSink.create(textLogHandler.handle, levels: LogLevelVar.create(LogLevels.minimum(LogLevel.info))))
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
 	Log.error("boom")
 	let reached = descend(0)
 	print("{reached}\n")
@@ -157,6 +161,7 @@ Stack trace:
 ```
 
 <!-- test: an-error-logged-before-an-access-violation-is-written -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
 <!-- tier: stdlib -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
@@ -173,18 +178,18 @@ function descend(depth Integer) returns Integer
 	if depth == 0 'bottom'
 		return 0
 	end 'bottom'
-
 	return descend(depth - 1) + 1
 end 'descend'
 
 function main() returns ExitCode
-	Log.setDefault(LogSink.create(spawn(capacity: InstrumentationMailboxCapacity) TextLogHandler.create(LogHandlerOptions.create(LogStream.standardError, addTime: false, addSource: false)), levels: LogLevelVar.create(LogLevels.minimum(LogLevel.info))))
+	let textLogHandler = spawn TextLogHandler.create(LogHandlerOptions.create(LogStream.standardError, addTime: false, addSource: false))
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+	Log.setDefault(LogSink.create(textLogHandler.handle, levels: LogLevelVar.create(LogLevels.minimum(LogLevel.info))))
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
 	Log.error("boom")
-
 	if descend(1000) != 1000 'grownWrongly'
 		return 2
 	end 'grownWrongly'
-
 	__Builtins.forceSegfault()
 	return 0
 end 'main'

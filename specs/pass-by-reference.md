@@ -63,7 +63,7 @@ end 'readVal'
 
 function main() returns ExitCode
 	let n = 42
-	return readVal(n)
+	return try readVal(n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -75,7 +75,7 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-function setTo99(x mutable Integer)
+function setTo99(mutates x Integer)
 	x = 99
 end 'setTo99'
 
@@ -101,7 +101,7 @@ by-reference parameter must write the field, not a copy of it.
 
 typealias Integer = int(i64.min to i64.max)
 
-function setTo99(x mutable Integer)
+function setTo99(mutates x Integer)
 	x = 99
 end 'setTo99'
 
@@ -112,7 +112,7 @@ type Counter
 		return Self{n: 0}
 	end 'create'
 
-	function bump()
+	function bump(mutates self)
 		setTo99(self.n)
 	end 'bump'
 
@@ -122,7 +122,7 @@ type Counter
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	c.bump()
 	print("{c.value()}")
 	return 0
@@ -143,7 +143,7 @@ binding is storage with an address, and the write has to reach the field itself.
 
 typealias Integer = int(i64.min to i64.max)
 
-function setTo99(x mutable Integer)
+function setTo99(mutates x Integer)
 	x = 99
 end 'setTo99'
 
@@ -156,7 +156,7 @@ type Point
 end 'Point'
 
 function main() returns ExitCode
-	let p = Point.create()
+	var p = Point.create()
 	p.x = 1
 	setTo99(p.x)
 	print("{p.x}")
@@ -180,7 +180,7 @@ its own fields may be written.
 
 typealias Integer = int(i64.min to i64.max)
 
-function setTo99(x mutable Integer)
+function setTo99(mutates x Integer)
 	x = 99
 end 'setTo99'
 
@@ -199,7 +199,7 @@ type Outer
 		return Self{a: Inner.create()}
 	end 'create'
 
-	function bumpOwn()
+	function bumpOwn(mutates self)
 		setTo99(self.a.b)
 	end 'bumpOwn'
 
@@ -209,14 +209,12 @@ type Outer
 end 'Outer'
 
 function main() returns ExitCode
-	let p = Outer.create()
+	var p = Outer.create()
 	p.a.b = 1
 	setTo99(p.a.b)
-
-	let q = Outer.create()
+	var q = Outer.create()
 	q.a.b = 2
 	q.bumpOwn()
-
 	print("{p.a.b} {q.inner()}")
 	return 0
 end 'main'
@@ -238,7 +236,7 @@ address in either case, so the alias is resolved where the slot is retyped.
 
 typealias Weight = float(0.0 to 1000.0)
 
-function setTo99(w mutable Weight)
+function setTo99(mutates w Weight)
 	w = 99.0
 end 'setTo99'
 
@@ -251,8 +249,8 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var scale = 1.0 as Weight
-	let b = Box.create()
+	var scale = try 1.0 as Weight otherwise panic("out of range")
+	var b = Box.create()
 	setTo99(b.w)
 	setTo99(scale)
 	print("{b.w} {scale}")
@@ -275,14 +273,14 @@ which is what admits the positional spelling.
 
 typealias Integer = int(i64.min to i64.max)
 
-function setTo99(x mutable Integer)
+function setTo99(mutates x Integer)
 	x = 99
 end 'setTo99'
 
 function main() returns ExitCode
 	var pair = (1 as Integer, 2 as Integer)
 	setTo99(pair.0)
-	setTo99(pair._1)
+	setTo99(pair.1)
 	print("{pair.0} {pair.1}")
 	return 0
 end 'main'
@@ -305,7 +303,7 @@ end 'readVal'
 
 function main() returns ExitCode
 	let n = 37
-	return readVal(n)
+	return try readVal(n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -322,7 +320,7 @@ function readVal(x Integer) returns Integer
 end 'readVal'
 
 function main() returns ExitCode
-	return readVal(42)
+	return try readVal(42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -341,7 +339,7 @@ end 'readVal'
 function main() returns ExitCode
 	let a = 20
 	let b = 22
-	return readVal(a + b)
+	return try readVal(a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -362,12 +360,12 @@ type Point
 	end 'create'
 end 'Point'
 
-function setX(p Point)
+function setX(mutates p Point)
 	p.x = 99
 end 'setX'
 
 function main() returns ExitCode
-	let p = Point.create(1, y: 2)
+	var p = Point.create(1, y: 2)
 	setX(p)
 	print("{p.x}")
 	return 0
@@ -381,11 +379,12 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.let-to-mutating-param-error -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
-function setTo99(x mutable Integer)
+function setTo99(mutates x Integer)
 	x = 99
 end 'setTo99'
 
@@ -400,11 +399,12 @@ error E2013: specs/pass-by-reference/pass-by-reference.let-to-mutating-param-err
 ```
 
 <!-- test: pass-by-reference.captured-let-to-mutating-param-error -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
-function setIt(dest mutable Integer) returns Integer
+function setIt(mutates dest Integer) returns Integer
 	dest = 99
 	return dest
 end 'setIt'
@@ -421,11 +421,13 @@ error E2013: specs/pass-by-reference/pass-by-reference.captured-let-to-mutating-
 ```
 
 <!-- test: pass-by-reference.captured-var-to-mutating-param-error -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (README, Where it differs from Maxon: Function values) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
-function setIt(dest mutable Integer) returns Integer
+function setIt(mutates dest Integer) returns Integer
 	dest = 99
 	return dest
 end 'setIt'
@@ -443,11 +445,13 @@ error E2013: <fragment>:13:27: cannot pass 'x' to a function that writes paramet
 ```
 
 <!-- test: pass-by-reference.captured-parameter-to-mutating-param-error -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (README, Where it differs from Maxon: Function values) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
-function setIt(dest mutable Integer) returns Integer
+function setIt(mutates dest Integer) returns Integer
 	dest = 99
 	return dest
 end 'setIt'
@@ -472,11 +476,11 @@ error E2013: <fragment>:11:27: cannot pass 'p' to a function that writes paramet
 
 typealias Integer = int(i64.min to i64.max)
 
-function inner(x mutable Integer)
+function inner(mutates x Integer)
 	x = 77
 end 'inner'
 
-function outer(x mutable Integer)
+function outer(mutates x Integer)
 	inner(x)
 end 'outer'
 
@@ -499,8 +503,8 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-function process(a Integer, b mutable Integer, c Integer)
-	b = a + c + 90
+function process(a Integer, mutates b Integer, c Integer)
+	b = try a + c + 90 otherwise panic("out of range")
 end 'process'
 
 function main() returns ExitCode
@@ -533,14 +537,14 @@ enum Color
 	green
 end 'Color'
 
-function switchColor(c mutable Color)
+function switchColor(mutates c Color)
 	c = Color.green
 end 'switchColor'
 
 function main() returns ExitCode
 	var c = Color.red
 	switchColor(c)
-	return c.rawValue
+	return try c.rawValue as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -553,12 +557,12 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function addOffset(x Integer, offset Integer = 10) returns Integer
-	return x + offset
+	return try x + offset otherwise panic("out of range")
 end 'addOffset'
 
 function main() returns ExitCode
 	let result = addOffset(32)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -571,6 +575,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function() returns Integer
+
 function apply(f FnTypeAlias1) returns Integer
 	return f()
 end 'apply'
@@ -578,7 +583,7 @@ end 'apply'
 function main() returns ExitCode
 	let x = 42
 	let result = apply(function() gives x)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -591,6 +596,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function() returns Integer
+
 function apply(f FnTypeAlias1) returns Integer
 	return f()
 end 'apply'
@@ -600,7 +606,7 @@ function main() returns ExitCode
 	let f = function() gives x
 	x = 99
 	let result = apply(f)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -612,7 +618,7 @@ end 'main'
 
 typealias Float = float(f64.min to f64.max)
 
-function setTo99(x mutable Float)
+function setTo99(mutates x Float)
 	x = 99.0
 end 'setTo99'
 
@@ -638,7 +644,7 @@ enum Ratio
 	quarter = 0.25
 end 'Ratio'
 
-function switchRatio(r mutable Ratio)
+function switchRatio(mutates r Ratio)
 	r = Ratio.quarter
 end 'switchRatio'
 
@@ -660,7 +666,7 @@ end 'main'
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function settle(dest mutable String, src Integer) returns Integer
+function settle(mutates dest String, src Integer) returns Integer
 	Scheduler.yield()
 	dest = "set-{src}"
 	return src
@@ -682,20 +688,23 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.an-async-call-whose-promise-outlives-the-frame-of-a-by-reference-argument-is-refused -->
+<!-- positions: moved -->
 The coroutine holds the caller's `s` by reference, so its promise is tied to the frame: it is awaited or cancelled there and cannot be stored for a later await.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
-function rename(dest mutable String, n Integer) returns Integer
+function rename(mutates dest String, n Integer) returns Integer
 	Scheduler.yield()
 	dest = "renamed-{n}"
 	print("callee wrote {dest}\n")
 	return n
 end 'rename'
 
-function kick(promises IntPromiseArray)
+function kick(mutates promises IntPromiseArray)
 	var s = "orig-{1}"
 	promises.push(async rename(s, n: 7))
 	print("kick spawned\n")
@@ -704,11 +713,9 @@ end 'kick'
 function main() returns ExitCode
 	var promises = IntPromiseArray.create(0)
 	kick(promises)
-
-	for p in promises 'each'
+	for p in promises.drain() 'each'
 		print("awaited {await p}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -722,9 +729,9 @@ The coroutine adds to the caller's own `c`: after the await `c` holds the sum.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function bump(dest mutable Integer, n Integer) returns Integer
+function bump(mutates dest Integer, n Integer) returns Integer
 	Scheduler.yield()
-	dest = dest + n
+	dest = try dest + n otherwise panic("out of range")
 	return dest
 end 'bump'
 
@@ -748,7 +755,7 @@ The caller's `var` holds the coroutine's final value after the await and release
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function rename(dest mutable String, n Integer) returns Integer
+function rename(mutates dest String, n Integer) returns Integer
 	Scheduler.yield()
 	dest = "renamed {n} padded out long enough to heap allocate"
 	print("{dest}\n")
@@ -778,7 +785,7 @@ The coroutine writes the caller's `s`, so the caller reads it after the await an
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function rename(dest mutable String, n Integer) returns Integer
+function rename(mutates dest String, n Integer) returns Integer
 	Scheduler.yield()
 	dest = "renamed-{n}"
 	return n
@@ -804,7 +811,7 @@ A call through a function value is a call like any other: `bump` assigns its par
 ```maxon
 typealias Small = int(1 to 100)
 
-function bump(n mutable Small)
+function bump(mutates n Small)
 	n = 7
 end 'bump'
 
@@ -823,9 +830,10 @@ end 'main'
 A closure literal of a `mutable` function type declares its parameter `mutable` too; one that only reads it leaves the variable alone.
 ```maxon
 typealias Small = int(1 to 100)
-typealias Step = function(mutable Small) returns Small
 
-function bump(n mutable Small) returns Small
+typealias Step = function(mutates Small) returns Small
+
+function bump(mutates n Small) returns Small
 	n = 7
 	return n
 end 'bump'
@@ -839,8 +847,8 @@ end 'run'
 function main() returns ExitCode
 	let moved = run(bump)
 	let offset = 10 as Small
-	let untouched = run(function(n mutable Small) gives n)
-	let capturing = run(function(_ mutable Small) gives offset)
+	let untouched = run(function(mutates n Small) gives n)
+	let capturing = run(function(mutates _ Small) gives offset)
 	print("{moved} {untouched} {capturing}\n")
 	return 0
 end 'main'
@@ -857,7 +865,7 @@ A by-reference `float` position is an address through a function value too, not 
 ```maxon
 typealias Float = float(f64.min to f64.max)
 
-function setTo99(x mutable Float)
+function setTo99(mutates x Float)
 	x = 99.0
 end 'setTo99'
 
@@ -880,13 +888,14 @@ end 'main'
 `apply` marks its own parameter `mutable` to hand it to the function it is given, so that parameter is passed by reference as it is for a direct `bump(n)`, and the caller's variable is updated.
 ```maxon
 typealias Small = int(1 to 100)
-typealias Step = function(mutable Small)
 
-function bump(n mutable Small)
+typealias Step = function(mutates Small)
+
+function bump(mutates n Small)
 	n = 7
 end 'bump'
 
-function apply(n mutable Small, f Step)
+function apply(mutates n Small, f Step)
 	f(n)
 end 'apply'
 
@@ -905,12 +914,12 @@ A function-value call takes an argument as a place only at a position its functi
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function measure(text String) returns ExitCode
-	return text.byteLength() as ExitCode
+	return try text.byteLength() as ExitCode otherwise panic("out of range")
 end 'measure'
 
 function main() returns ExitCode
@@ -932,12 +941,14 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.error.an-unmarked-parameter-handed-to-a-by-reference-function-value-is-refused -->
+<!-- positions: moved -->
 An unmarked parameter is a `let`, so handing it to a position the function value writes is refused as it is at a direct call.
 ```maxon
 typealias Small = int(1 to 100)
-typealias Step = function(mutable Small)
 
-function bump(n mutable Small)
+typealias Step = function(mutates Small)
+
+function bump(mutates n Small)
 	n = 7
 end 'bump'
 
@@ -956,12 +967,14 @@ error E2013: <fragment>:10:3: cannot pass 'n', which is read-only (a parameter),
 ```
 
 <!-- test: pass-by-reference.error.a-function-value-names-no-parameter-so-the-refusal-counts-the-argument -->
+<!-- positions: moved -->
 A function type declares no parameter names, so the refusal for an unmarked parameter handed to a by-reference function value names the argument's position, not a parameter spelled like the caller's variable or like the function the value happens to be.
 ```maxon
 typealias Small = int(1 to 100)
-typealias Step = function(Small, mutable Small)
 
-function bump(first Small, target mutable Small)
+typealias Step = function(Small, mutates Small)
+
+function bump(first Small, mutates target Small)
 	target = first
 end 'bump'
 
@@ -980,11 +993,12 @@ error E2013: <fragment>:10:3: cannot pass 'x', which is read-only (a parameter),
 ```
 
 <!-- test: pass-by-reference.error.a-let-handed-to-a-by-reference-function-value-is-refused -->
+<!-- positions: moved -->
 A `let` handed to a position the function value writes is refused as it is at a direct call.
 ```maxon
 typealias Small = int(1 to 100)
 
-function bump(n mutable Small)
+function bump(mutates n Small)
 	n = 7
 end 'bump'
 
@@ -1000,12 +1014,13 @@ error E2013: <fragment>:11:3: 'v' is a let and cannot be passed to a `mutable` p
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-function-value-is-refused -->
+<!-- positions: moved -->
 A literal is not storage, so a call through a function value has no variable for the write to reach, exactly as at a direct call.
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -1019,12 +1034,13 @@ error E2013: <fragment>:10:3: cannot pass a literal to a function that writes ar
 ```
 
 <!-- test: pass-by-reference.error.an-expression-handed-to-a-by-reference-function-value-is-refused -->
+<!-- positions: moved -->
 An expression is not storage either, so the write through a function value would land in a scratch cell and be lost.
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(n mutable Count)
-	n = n + 1
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -1039,13 +1055,15 @@ error E2013: <fragment>:11:3: cannot pass an expression to a function that write
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-parameter-of-a-function-type-is-refused -->
+<!-- positions: moved -->
 A function-type alias that marks a position `mutable` fixes the convention at every call through a value of that type, whichever function the value holds.
 ```maxon
 typealias Count = int(0 to 1000)
-typealias Step = function(mutable Count)
 
-function bump(n mutable Count)
-	n = n + 1
+typealias Step = function(mutates Count)
+
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function run(step Step)
@@ -1062,12 +1080,13 @@ error E2013: <fragment>:10:6: cannot pass a literal to a function that writes ar
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-interface-requirement-is-refused -->
+<!-- positions: moved -->
 A requirement that marks a parameter `mutable` is called by reference through the interface too.
 ```maxon
 typealias Count = int(0 to 1000)
 
 interface Counter
-	function bumpBy(mutable self, n mutable Count)
+	function bumpBy(mutates self, mutates n Count)
 end 'Counter'
 
 type Tally implements Counter
@@ -1077,8 +1096,8 @@ type Tally implements Counter
 		return Self{total: 0}
 	end 'create'
 
-	function bumpBy(n mutable Count)
-		n = n + 1
+	function bumpBy(mutates self, mutates n Count)
+		n = try n + 1 otherwise panic("out of range")
 		self.total = n
 	end 'bumpBy'
 end 'Tally'
@@ -1103,7 +1122,7 @@ A closure literal and a named function of one function type are called alike: th
 ```maxon
 typealias Small = int(1 to 100)
 
-function bump(n mutable Small) returns Small
+function bump(mutates n Small) returns Small
 	n = 7
 	return n
 end 'bump'
@@ -1112,7 +1131,7 @@ function main() returns ExitCode
 	var a = 3 as Small
 	var b = 3 as Small
 	let named = bump
-	let literal = function(n mutable Small) gives n
+	let literal = function(mutates n Small) gives n
 	_ = named(a)
 	_ = literal(b)
 	print("{a} {b}\n")
@@ -1130,16 +1149,17 @@ end 'main'
 A function value read out of a field passes the variable's storage as a local one does.
 ```maxon
 typealias Small = int(1 to 100)
-typealias Step = function(mutable Small)
 
-function bump(n mutable Small)
+typealias Step = function(mutates Small)
+
+function bump(mutates n Small)
 	n = 7
 end 'bump'
 
 type Holder
 	export let op as Step
 
-	static function create(op Step) returns Holder
+	static function create(consumes op Step) returns Holder
 		return Self{op: op}
 	end 'create'
 end 'Holder'
@@ -1156,12 +1176,14 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.error.a-let-handed-through-a-callback-parameter-is-refused -->
+<!-- positions: moved -->
 A `let` handed through a function-typed parameter to a position the function it may hold writes is refused, as at a direct call.
 ```maxon
 typealias Small = int(1 to 100)
-typealias Step = function(mutable Small)
 
-function bump(n mutable Small)
+typealias Step = function(mutates Small)
+
+function bump(mutates n Small)
 	n = 7
 end 'bump'
 
@@ -1180,16 +1202,18 @@ error E2013: <fragment>:11:3: 'v' is a let and cannot be passed to a `mutable` p
 ```
 
 <!-- test: pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A `var` handed to a function value that takes the position by reference lives in a cell; the guard its sum owes is still run, before the cell is ever handed over.
 ```maxon
 typealias Wide = int(0 to 5000)
+
 typealias Num = int(0 to 1000) implements Wide
 
-function bump(n mutable Wide)
+function bump(mutates n Wide)
 	n = 1
 end 'bump'
 
-function keep(n mutable Num)
+function keep(mutates n Num)
 	print("{n}\n")
 end 'keep'
 
@@ -1219,16 +1243,18 @@ Stack trace:
 ```
 
 <!-- test: pass-by-reference.error.a-let-handed-to-a-callback-is-refused-when-a-body-of-its-shape-writes-it -->
+<!-- positions: moved -->
 A `let` handed through a callback is refused when any body of the callback's shape writes the parameter, although other bodies of that shape only read it.
 ```maxon
 typealias Wide = int(1 to 100)
-typealias Step = function(mutable Wide)
 
-function bump(n mutable Wide)
+typealias Step = function(mutates Wide)
+
+function bump(mutates n Wide)
 	n = 7
 end 'bump'
 
-function show(n mutable Wide)
+function show(mutates n Wide)
 	print("{n}\n")
 end 'show'
 
@@ -1248,12 +1274,14 @@ error E2013: <fragment>:15:3: 'v' is a let and cannot be passed to a `mutable` p
 ```
 
 <!-- test: pass-by-reference.error.a-loop-variable-handed-to-a-parameter-that-reassigns-it-is-refused -->
+<!-- positions: moved -->
 A `for` loop variable cannot be reassigned, so handing it to a parameter its callee reassigns is refused, as `filter` handing its element to such a callback is.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
-function isBig(n mutable Count) returns bool
+function isBig(mutates n Count) returns bool
 	n = n / 2
 	return n > 3
 end 'isBig'
@@ -1263,13 +1291,11 @@ function main() returns ExitCode
 	xs.push(4)
 	xs.push(10)
 	var big = 0 as Count
-
 	for item in xs 'walk'
 		if isBig(item) 'big'
-			big = big + 1
+			big = try big + 1 otherwise panic("out of range")
 		end 'big'
 	end 'walk'
-
 	print("{big}\n")
 	return 0
 end 'main'
@@ -1283,11 +1309,12 @@ A field whose type is a function alias named through its directory is a function
 ```maxon
 // --- file: alpha/ops.maxon
 export typealias Count = int(0 to 1000)
-export typealias Bump = function(mutable Count)
+
+export typealias Bump = function(mutates Count)
 
 // --- file: main.maxon
-function bump(n mutable alpha.Count)
-	n = n + 1
+function bump(mutates n alpha.Count)
+	n = try n + 1 otherwise panic("out of range")
 end 'bump'
 
 type Holder
@@ -1314,12 +1341,14 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-is-refused-at-the-call -->
+<!-- positions: moved -->
 A callee that takes the position at a wider alias may write any wider value through the cell, which the variable naming the narrower alias cannot hold, so the call is refused.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide)
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1335,12 +1364,14 @@ error E3005: <fragment>:11:11: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-of-a-function-value-is-refused-at-the-call -->
+<!-- positions: moved -->
 The same through a function value of the callee's own type: the position is the function type's, and a function value may write any value of it.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide)
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1361,7 +1392,7 @@ A variable of the alias the function value's position names takes every value th
 ```maxon
 typealias Wide = int(0 to 100)
 
-function bumpWide(n mutable Wide)
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1381,13 +1412,16 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-position-of-a-function-typed-parameter-is-refused -->
+<!-- positions: moved -->
 A function-typed parameter declares the position it is called through, so a narrow variable handed to its wider `mutable` position is refused in the function that calls it.
 ```maxon
 typealias Wide = int(0 to 100)
-typealias Narrow = int(0 to 10) implements Wide
-typealias Bump = function(mutable Wide)
 
-function bumpWide(n mutable Wide)
+typealias Narrow = int(0 to 10) implements Wide
+
+typealias Bump = function(mutates Wide)
+
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1410,9 +1444,10 @@ error E3005: <fragment>:12:7: argument type mismatch for 1: expected 'Wide', got
 The function-typed parameter's own position alias is the alias its caller's variable declares.
 ```maxon
 typealias Wide = int(0 to 100)
-typealias Bump = function(mutable Wide)
 
-function bumpWide(n mutable Wide)
+typealias Bump = function(mutates Wide)
+
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1435,14 +1470,16 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-of-a-generic-function-is-refused -->
+<!-- positions: moved -->
 A generic function's `mutable` parameter that names an alias is the alias whatever the type argument is, so a narrow variable handed to it is refused at the call.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide, tag T) uses T returns T
+function bumpWide(mutates n Wide, tag T) uses T returns T where T implements Copyable
 	n = 50
-	return tag
+	return tag.clone()
 end 'bumpWide'
 
 function main() returns ExitCode
@@ -1461,9 +1498,9 @@ A variable of the alias the generic function's parameter names takes every value
 ```maxon
 typealias Wide = int(0 to 100)
 
-function bumpWide(n mutable Wide, tag T) uses T returns T
+function bumpWide(mutates n Wide, tag T) uses T returns T where T implements Copyable
 	n = 50
-	return tag
+	return tag.clone()
 end 'bumpWide'
 
 function main() returns ExitCode
@@ -1481,16 +1518,18 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-parameter-relayed-to-a-wider-callee-is-refused -->
+<!-- positions: moved -->
 A by-reference parameter of a narrow alias handed on to a callee that takes the wider alias is refused in the frame that hands it on.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide)
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
-function relay(n mutable Narrow)
+function relay(mutates n Narrow)
 	bumpWide(n)
 end 'relay'
 
@@ -1506,18 +1545,19 @@ error E3005: <fragment>:10:11: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-parameter-of-a-throwing-callee-is-refused -->
+<!-- positions: moved -->
 The refusal follows a call routed through `try` exactly as it follows a plain one.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 enum StepError implements Error
 	refused
 end 'StepError'
 
-function bumpWide(n mutable Wide) throws StepError
+function bumpWide(mutates n Wide) throws StepError
 	n = 50
-
 	if n > 60 'never'
 		throw StepError.refused
 	end 'never'
@@ -1538,9 +1578,10 @@ error E3005: <fragment>:19:15: argument type mismatch for 'n': expected 'Wide', 
 A callee that takes the variable's own alias writes only values that alias admits, so the variable is read back as written.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpNarrow(n mutable Narrow)
+function bumpNarrow(mutates n Narrow)
 	n = 7
 end 'bumpNarrow'
 
@@ -1559,9 +1600,11 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-field-at-a-wider-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 A field handed by reference to a callee that takes the wider alias is refused: the field cell has the field's declared type.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 type Meter
@@ -1572,7 +1615,7 @@ type Meter
 	end 'create'
 end 'Meter'
 
-function bumpWide(n mutable Wide)
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1588,12 +1631,14 @@ error E3005: <fragment>:19:11: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: pass-by-reference.a-narrow-local-var-at-a-wider-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 A local `var` handed by reference to a callee that takes the wider alias is refused.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide)
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1609,12 +1654,14 @@ error E3005: <fragment>:11:11: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: pass-by-reference.an-async-call-refuses-a-narrow-var-the-coroutine-could-widen -->
+<!-- positions: moved -->
 The coroutine writes the variable itself, so a wider parameter than the variable's own type is refused.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide) returns Wide
+function bumpWide(mutates n Wide) returns Wide
 	Scheduler.yield()
 	n = 50
 	return n
@@ -1637,16 +1684,17 @@ error E3005: <fragment>:13:25: argument type mismatch for 'n': expected 'Wide', 
 A message carries its arguments by value in the request, so a handler that widens its copy of the parameter leaves the sender's narrower variable alone.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-type Meter
+service Meter
 	var level as Wide
 
 	static function create() returns Self
 		return Self{level: 1}
 	end 'create'
 
-	export function set(n Wide)
+	export function set(mutates self, n Wide)
 		var copy = n
 		copy = 50
 		self.level = copy
@@ -1663,6 +1711,8 @@ function main() returns ExitCode
 	try h.set(x) otherwise panic("an open mailbox with room takes the send")
 	let level = try await h.read() otherwise 0
 	print("{x} {level}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -1674,13 +1724,16 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.error.a-callback-typed-at-a-narrower-alias-refuses-a-body-taking-a-wider-one -->
+<!-- positions: moved -->
 A function type over the narrower alias does not admit a body that takes the wider alias, so the wider body can never be reached through it.
 ```maxon
 typealias Wide = int(0 to 100)
-typealias Narrow = int(0 to 10) implements Wide
-typealias Step = function(mutable Narrow)
 
-function bumpWide(n mutable Wide)
+typealias Narrow = int(0 to 10) implements Wide
+
+typealias Step = function(mutates Narrow)
+
+function bumpWide(mutates n Wide)
 	n = 50
 end 'bumpWide'
 
@@ -1700,27 +1753,27 @@ error E3005: <fragment>:17:2: argument type mismatch for 'f': expected 'fn(mutab
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-parameter-of-a-callee-that-then-throws-is-refused -->
+<!-- positions: moved -->
 The refusal is at the call, so no handler is ever reached with a widened variable.
 ```maxon
 typealias Wide = int(0 to 10000)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 enum StepError implements Error
 	refused
 end 'StepError'
 
-function bumpWide(n mutable Wide) throws StepError
+function bumpWide(mutates n Wide) throws StepError
 	n = 5000
 	throw StepError.refused
 end 'bumpWide'
 
 function main() returns ExitCode
 	var x = 3 as Narrow
-
 	try bumpWide(x) otherwise 'handler'
 		print("caught {x}\n")
 	end 'handler'
-
 	return 0
 end 'main'
 ```
@@ -1729,12 +1782,14 @@ error E3005: <fragment>:17:15: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: pass-by-reference.error.a-float-var-handed-to-an-integer-parameter-is-refused-before-any-cell-is-shared -->
+<!-- positions: moved -->
 A variable and a parameter of different register classes never share a cell: the argument is refused where it is written.
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias Real = float(0.0 to 100.0)
 
-function bump(k mutable Count)
+function bump(mutates k Count)
 	k = 7
 end 'bump'
 
@@ -1750,11 +1805,13 @@ error E3005: <fragment>:11:2: argument type mismatch for 'k': expected 'Count', 
 ```
 
 <!-- test: pass-by-reference.error.an-integer-var-handed-to-a-float-parameter-is-refused-before-any-cell-is-shared -->
+<!-- positions: moved -->
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias Real = float(0.0 to 100.0)
 
-function scale(k mutable Real)
+function scale(mutates k Real)
 	k = 2.5
 end 'scale'
 
@@ -1770,6 +1827,7 @@ error E3005: <fragment>:11:2: argument type mismatch for 'k': expected 'Real', g
 ```
 
 <!-- test: pass-by-reference.an-expression-handed-to-a-mutable-record-parameter-reaches-the-shared-record -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 ### `mutable` on a record parameter is the write-through capability, not a reference to the caller's variable
 The record is shared, not copied, so the callee's field store reaches the caller's object and no variable is needed for the write to land: a call's result is accepted where a `var` is required for a value-type `mutable` parameter.
 ```maxon
@@ -1799,7 +1857,7 @@ type Shelf
 	end 'total'
 end 'Shelf'
 
-function fill(row mutable Row)
+function fill(mutates row Row)
 	row.n = 9
 end 'fill'
 
@@ -1818,6 +1876,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.one-record-handed-to-two-mutable-record-parameters-is-not-an-overlap -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 Records alias freely inside a region, so two record parameters naming one object overlap no storage: only the object is shared.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1830,7 +1889,7 @@ type Row
 	end 'create'
 end 'Row'
 
-function both(a mutable Row, b mutable Row)
+function both(mutates a Row, mutates b Row)
 	a.n = a.n + 1
 	b.n = b.n + 10
 end 'both'
@@ -1862,19 +1921,19 @@ type Row
 	end 'create'
 end 'Row'
 
-typealias RowEdit = function(mutable Row)
+typealias RowEdit = function(mutates Row)
 
-function raise(row mutable Row)
-	row.n = row.n + 5
+function raise(mutates row Row)
+	row.n = try row.n + 5 otherwise panic("out of range")
 end 'raise'
 
-function apply(edit RowEdit, row Row)
+function apply(edit RowEdit, mutates row Row)
 	edit(row)
 	edit(row)
 end 'apply'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	apply(raise, row: row)
 	print("{row.n}\n")
 	return 0
@@ -1900,18 +1959,18 @@ type Row
 	end 'create'
 end 'Row'
 
-typealias RowEdit = function(mutable Row)
+typealias RowEdit = function(mutates Row)
 
-function raise(row mutable Row)
-	row.n = row.n + 5
+function raise(mutates row Row)
+	row.n = try row.n + 5 otherwise panic("out of range")
 end 'raise'
 
-function apply(edit RowEdit, row Row)
+function apply(edit RowEdit, mutates row Row)
 	edit(row)
 end 'apply'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	apply(raise, row: row)
 	return row.n as ExitCode
 end 'main'

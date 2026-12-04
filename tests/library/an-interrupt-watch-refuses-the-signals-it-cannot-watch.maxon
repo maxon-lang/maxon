@@ -1,0 +1,91 @@
+// `InterruptWatch.watch` and `notify` refuse a set that holds a signal no program may take, `kill` or `stop` (`notSubscribable`),
+// or one that this host never gives a program (`unsupported`: on Windows every signal but `interrupt` and `terminate`), naming the
+// first signal refused in the order of the set, and watch nothing then. A refused `notify` drops its message, which its service
+// never handles. The refusals come before any row, but a set that is watched reaches the rows, which the interpreter has not.
+// native-only
+//> kill is not subscribable: true
+//> stop is not subscribable: true
+//> the first refused signal of a set is named: true
+//> a refused notify drops its message: true
+//> the host refuses what it does not give a program: true
+
+export typealias Amount = int(0 to 1000000)
+
+// What a set is answered with on this host where it holds `hangup` and a signal whose default ignores it.
+#if os(Windows)
+	let hostAnswer = "unsupported hangup"
+#else
+	let hostAnswer = "watched"
+#endif
+
+service Counter
+	var seen as Amount
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function signalled(mutates self)
+		self.seen = try self.seen + 1 otherwise self.seen
+	end 'signalled'
+
+	export function count() returns Amount
+		return self.seen
+	end 'count'
+end 'Counter'
+
+function nameOf(signal Signal) returns String
+	return match signal 'name'
+		interrupt gives "interrupt"
+		hangup gives "hangup"
+		terminate gives "terminate"
+		quit gives "quit"
+		kill gives "kill"
+		stop gives "stop"
+		resume gives "resume"
+		user1 gives "user1"
+		user2 gives "user2"
+		windowChange gives "windowChange"
+	end 'name'
+end 'nameOf'
+
+function errorOf(error InterruptError) returns String
+	return match error 'error'
+		unsupported(signal) gives "unsupported {nameOf(signal)}"
+		notSubscribable(signal) gives "notSubscribable {nameOf(signal)}"
+	end 'error'
+end 'errorOf'
+
+// answerOf is what a watch of the signals is answered with: the refusal, or `watched` for a watch, which it cancels.
+function answerOf(signals Signals) returns String
+	let w = try InterruptWatch.watch(signals) otherwise (e) 'refused'
+		return errorOf(e)
+	end 'refused'
+	w.cancel()
+	return "watched"
+end 'answerOf'
+
+// refusedNotify is whether a notify of kill is refused, and its service handles no message.
+function refusedNotify() returns bool
+	let counter = spawn Counter.create()
+	var refusal = "watched"
+	let w = try InterruptWatch.notify([Signal.interrupt, Signal.kill], message: counter.post(Counter.Message.signalled)) otherwise (e) 'refused'
+		refusal = errorOf(e)
+		counter.handle.shutdown()
+		counter.wait()
+		return refusal == "notSubscribable kill"
+	end 'refused'
+	w.cancel()
+	counter.handle.shutdown()
+	counter.wait()
+	return false
+end 'refusedNotify'
+
+function main() returns ExitCode
+	print("kill is not subscribable: {answerOf([Signal.kill]) == "notSubscribable kill"}\n")
+	print("stop is not subscribable: {answerOf([Signal.stop]) == "notSubscribable stop"}\n")
+	print("the first refused signal of a set is named: {answerOf([Signal.interrupt, Signal.stop, Signal.kill]) == "notSubscribable stop"}\n")
+	print("a refused notify drops its message: {refusedNotify()}\n")
+	print("the host refuses what it does not give a program: {answerOf([Signal.hangup, Signal.windowChange]) == hostAnswer}\n")
+	return 0
+end 'main'

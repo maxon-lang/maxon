@@ -26,7 +26,9 @@ still runs, which is where the promises' own strand drops them.
 <!-- test: a-local-array-of-promises-reclaims-an-unawaited-element -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function work(n Integer) returns Integer
@@ -35,7 +37,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = IntPromiseArray.create(0)
+	var held = IntPromiseArray.create(0)
 	held.push(async work(1))
 	held.clear()
 	return 0
@@ -48,7 +50,9 @@ end 'main'
 <!-- test: a-local-array-of-throwing-promises-reclaims-an-unawaited-element -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias CheckedPromise = Promise with (Integer, WorkError)
+
 typealias CheckedPromiseArray = Array with CheckedPromise
 
 enum WorkError implements Error
@@ -57,16 +61,14 @@ end 'WorkError'
 
 function work(n Integer) returns Integer throws WorkError
 	Scheduler.yield()
-
 	if n < 0 'negative'
 		throw WorkError.failed
 	end 'negative'
-
 	return n
 end 'work'
 
 function main() returns ExitCode
-	let held = CheckedPromiseArray.create(0)
+	var held = CheckedPromiseArray.create(0)
 	held.push(async work(1))
 	held.clear()
 	return 0
@@ -79,12 +81,13 @@ end 'main'
 <!-- test: a-local-array-of-records-holding-a-promise-reclaims-an-unawaited-element -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Job
 	var running as IntPromise
 
-	static function start(running IntPromise) returns Self
+	static function start(consumes running IntPromise) returns Self
 		return Self{running: running}
 	end 'start'
 end 'Job'
@@ -97,7 +100,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = JobArray.create(0)
+	var held = JobArray.create(0)
 	held.push(Job.start(async work(1)))
 	held.clear()
 	return 0
@@ -108,8 +111,10 @@ end 'main'
 ```
 
 <!-- test: a-local-array-of-generic-instances-over-a-promise-reclaims-an-unawaited-element -->
+<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (README, Where it differs from Maxon: A read of an element lends it) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Box uses Item
@@ -121,6 +126,7 @@ type Box uses Item
 end 'Box'
 
 typealias PromiseBox = Box with IntPromise
+
 typealias PromiseBoxArray = Array with PromiseBox
 
 function work(n Integer) returns Integer
@@ -142,6 +148,7 @@ end 'main'
 <!-- test: a-local-array-of-unions-carrying-a-promise-reclaims-an-unawaited-element -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 union Slot
@@ -157,7 +164,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = SlotArray.create(0)
+	var held = SlotArray.create(0)
 	held.push(Slot.running(async work(1)))
 	held.clear()
 	return 0
@@ -170,8 +177,11 @@ end 'main'
 <!-- test: a-local-array-of-tuples-holding-a-promise-reclaims-an-unawaited-element -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Entry = (Integer, IntPromise)
+
 typealias EntryArray = Array with Entry
 
 function work(n Integer) returns Integer
@@ -180,7 +190,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = EntryArray.create(0)
+	var held = EntryArray.create(0)
 	held.push((1, async work(1)))
 	held.clear()
 	return 0
@@ -196,14 +206,14 @@ type Label
 	var text as String
 
 	static function named(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'named'
 end 'Label'
 
 typealias LabelArray = Array with Label
 
 function main() returns ExitCode
-	let held = LabelArray.create(0)
+	var held = LabelArray.create(0)
 	held.push(Label.named("held {1 + 1}"))
 	return 0
 end 'main'
@@ -225,17 +235,16 @@ type Cell
 	end 'of'
 
 	function total() returns Small
-		return (self.low + self.high) as Small
+		return try (self.low + self.high) as Small otherwise panic("out of range")
 	end 'total'
 end 'Cell'
 
 typealias CellArray = Array with Cell
 
 function main() returns ExitCode
-	let held = CellArray.create(0)
+	var held = CellArray.create(0)
 	held.push(Cell.of(3, high: 4))
-
-	let cell = try held.get(0) otherwise panic("one was pushed")
+	let cell = held.get(0)
 	return cell.total() as ExitCode
 end 'main'
 ```

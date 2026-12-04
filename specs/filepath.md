@@ -89,7 +89,7 @@ relative path that folds away entirely is `.`, and the empty path stays empty.
 ```maxon
 function main() returns ExitCode
 	let p = FilePath from "C:\\test.txt"
-	print("{p.toString()}\n")
+	print("{p}\n")
 	return 0
 end 'main'
 ```
@@ -401,23 +401,19 @@ caught noParent
 function main() returns ExitCode
 	var level = FilePath from "/a/b/c"
 	var steps = 0 as Count
-
 	while steps < 10 'upwards'
 		let above = try level.parent() otherwise 'atTheTop'
 			print("top after {steps}\n")
 			return 0
 		end 'atTheTop'
-
 		if above.isEmpty() 'empty'
 			print("empty parent at {steps}\n")
 			return 1
 		end 'empty'
-
 		print("{above}\n")
 		level = above
 		steps = steps + 1
 	end 'upwards'
-
 	print("did not terminate\n")
 	return 1
 end 'main'
@@ -623,7 +619,6 @@ function main() returns ExitCode
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		print("[{p.normalize()}]\n")
 	end 'eachPath'
-
 	return 0
 end 'main'
 ```
@@ -655,12 +650,10 @@ function main() returns ExitCode
 	#else
 		let spellings = ["/x/../../y", "/..", "//a/./b", "/x/..", "/"]
 	#endif
-
 	for spelled in spellings 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		print("[{p.normalize()}]\n")
 	end 'eachPath'
-
 	return 0
 end 'main'
 ```
@@ -817,12 +810,10 @@ function main() returns ExitCode
 		let base = FilePath from "/work/project"
 		let absolute = FilePath from "/work/./runtime/../stdlib/Clock.maxon"
 	#endif
-
 	for spelled in ["./runtime/Clock.maxon", "runtime/./Clock.maxon", "../../runtime/Clock.maxon", "."] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		print("[{p.resolve(base)}]\n")
 	end 'eachPath'
-
 	print("[{absolute.resolve(base)}]\n")
 	return 0
 end 'main'
@@ -855,13 +846,11 @@ function main() returns ExitCode
 		let sameDrive = FilePath from "/work/project"
 		let otherDrive = FilePath from "/elsewhere"
 	#endif
-
 	for spelled in ["C:src/main.maxon", "c:src/../lib", "C:"] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		let elsewhere = p.resolve(otherDrive)
 		print("[{p.resolve(sameDrive)}] [{elsewhere}] {elsewhere.isAbsolute()}\n")
 	end 'eachPath'
-
 	return 0
 end 'main'
 ```
@@ -889,12 +878,10 @@ function main() returns ExitCode
 		let base = FilePath from "/work/project"
 		let absolute = FilePath from "/work/./runtime/../stdlib//Clock.maxon/"
 	#endif
-
 	for spelled in ["./runtime/Clock.maxon", "runtime/./Clock.maxon", "a//b/", "../../runtime/Clock.maxon", "a/../b", ".", ""] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		print("[{p.anchoredAt(base)}]\n")
 	end 'eachPath'
-
 	print("[{absolute.anchoredAt(base)}]\n")
 	return 0
 end 'main'
@@ -935,18 +922,15 @@ function main() returns ExitCode
 		let otherDrive = FilePath from "/elsewhere"
 		let roots = ["/..", "/", "//a/./b", "/x/./"]
 	#endif
-
 	for spelled in roots 'eachRoot'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		print("[{p.anchoredAt(sameDrive)}]\n")
 	end 'eachRoot'
-
 	for spelled in ["C:src/main.maxon", "c:src/../lib", "C:", "C:./x"] 'eachPath'
 		let p = try FilePath.from(spelled) otherwise panic("unspellable path '{spelled}'")
 		let elsewhere = p.anchoredAt(otherDrive)
 		print("[{p.anchoredAt(sameDrive)}] [{elsewhere}] {elsewhere.isAbsolute()}\n")
 	end 'eachPath'
-
 	return 0
 end 'main'
 ```
@@ -1247,7 +1231,6 @@ function main() returns ExitCode
 		let upperDirectory = FilePath from "/WORK/PROJ"
 		let partialComponent = FilePath from "/wor"
 	#endif
-
 	print("{path.startsWith(sameCase)}\n")
 	print("{path.startsWith(driveOnly)}\n")
 	print("{path.startsWith(lowerRoot)}\n")
@@ -1287,12 +1270,10 @@ function main() returns ExitCode
 		let path = FilePath from "/Work/Proj/Sub/main.maxon"
 		let base = FilePath from "/work/proj/"
 	#endif
-
 	let relative = try path.relativeTo(base) otherwise 'outside'
 		print("outside\n")
 		return 0
 	end 'outside'
-
 	print("[{relative}]\n")
 	return 0
 end 'main'

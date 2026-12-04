@@ -21,13 +21,13 @@ A *constant* bool-array literal (e.g. `[true, false, true]`) is lowered to a bit
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
-	let v0 = try arr.get(0) otherwise false
-	let v1 = try arr.get(1) otherwise true
-	let v2 = try arr.get(2) otherwise false
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
+	let v2 = arr.get(2)
 	var sum = 0 as ExitCode
 	if v0 'c0'
 		sum = sum + 1
@@ -50,12 +50,12 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(false)
 	arr.push(false)
 	arr.push(false)
-	try arr.set(1, value: true) otherwise panic("test invariant: set OOB")
-	let v = try arr.get(1) otherwise false
+	arr.set(1, value: true)
+	let v = arr.get(1)
 	if v 'check'
 		return 1
 	end 'check'
@@ -71,7 +71,7 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	var i = 0 as Count
 	while i < 9 'push'
 		arr.push(false)
@@ -100,7 +100,7 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	var i = 0 as Count
 	while i < 100 'push'
 		arr.push(i < 50)
@@ -111,7 +111,7 @@ function main() returns ExitCode
 	while j < 100 'count'
 		let v = try arr.get(j) otherwise false
 		if v 'inc'
-			count = count + 1
+			count = try count + 1 otherwise panic("out of range")
 		end 'inc'
 		j = j + 1
 	end 'count'
@@ -127,13 +127,13 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(true)
 	arr.insert(1, value: false)
-	let v0 = try arr.get(0) otherwise false
-	let v1 = try arr.get(1) otherwise true
-	let v2 = try arr.get(2) otherwise false
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
+	let v2 = arr.get(2)
 	var sum = 0 as ExitCode
 	if v0 'c0'
 		sum = sum + 1
@@ -156,13 +156,13 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
-	let removed = try arr.remove(1) otherwise true
-	let v0 = try arr.get(0) otherwise false
-	let v1 = try arr.get(1) otherwise false
+	let removed = arr.remove(1)
+	let v0 = arr.get(0)
+	let v1 = arr.get(1)
 	var sum = 0 as ExitCode
 	if removed 'r'
 		sum = sum + 10
@@ -187,7 +187,7 @@ function main() returns ExitCode
 	var count = 0 as ExitCode
 	for v in arr 'loop'
 		if v 'check'
-			count = count + 1
+			count = try count + 1 otherwise panic("out of range")
 		end 'check'
 	end 'loop'
 	return count
@@ -207,7 +207,7 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
@@ -224,8 +224,8 @@ function main() returns ExitCode
 	var maxRun = 0 as ExitCode
 	for v in arr 'scan'
 		if v 'hit'
-			trueCount = trueCount + 1
-			consecutiveTrue = consecutiveTrue + 1
+			trueCount = try trueCount + 1 otherwise panic("out of range")
+			consecutiveTrue = try consecutiveTrue + 1 otherwise panic("out of range")
 			if consecutiveTrue > maxRun 'grow'
 				maxRun = consecutiveTrue
 			end 'grow'
@@ -235,7 +235,7 @@ function main() returns ExitCode
 		end 'miss'
 	end 'scan'
 	// Expect 6 trues, longest run of 2.
-	return trueCount * 10 + maxRun
+	return try trueCount * 10 + maxRun otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -247,14 +247,14 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.clear()
 	let c = arr.count()
 	arr.push(true)
 	let c2 = arr.count()
-	return c * 10 + c2
+	return try c * 10 + c2 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -266,11 +266,11 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -282,16 +282,16 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
-	let popped = try arr.pop() otherwise false
+	let popped = arr.pop()
 	var sum = 0 as Count
 	if popped 'p'
 		sum = sum + 1
 	end 'p'
-	return sum * 10 + arr.count()
+	return try sum * 10 + arr.count() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -303,12 +303,12 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
-	let copy = arr.clone()
+	var copy = arr.clone()
 	try copy.set(0, value: false) otherwise panic("test invariant: set OOB")
-	let orig = try arr.get(0) otherwise false
+	let orig = arr.get(0)
 	let cloned = try copy.get(0) otherwise true
 	var sum = 0 as ExitCode
 	if orig 'o'
@@ -347,7 +347,7 @@ end 'main'
 <!-- test: mutable-literal-cow -->
 ```maxon
 function main() returns ExitCode
-	let arr = [true, false, true].clone()
+	var arr = [true, false, true].clone()
 	try arr.set(1, value: true) otherwise panic("test invariant: set OOB")
 	let v1 = try arr.get(1) otherwise false
 	if v1 'check'
@@ -365,13 +365,13 @@ end 'main'
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let arr = BoolArray.create(0)
+	var arr = BoolArray.create(0)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
 	arr.push(false)
 	arr.push(true)
-	let sliced = try arr.slice(1, endIndex: 4) otherwise return 99
+	let sliced = arr.slice(1, endIndex: 4)
 	var sum = 0 as ExitCode
 	let v0 = try sliced.get(0) otherwise true
 	let v1 = try sliced.get(1) otherwise false
@@ -408,7 +408,7 @@ function printBits(a BoolArray)
 end 'printBits'
 
 function main() returns ExitCode
-	let a = [true, false, true, false, true].clone()
+	var a = [true, false, true, false, true].clone()
 	_ = try a.remove(1) otherwise panic("test invariant: remove OOB")
 	printBits(a)
 	return 0
@@ -438,7 +438,7 @@ end 'printBits'
 
 function main() returns ExitCode
 	let c = [true, false, true, false, true]
-	let s = try c.slice(1, endIndex: 4) otherwise panic("test invariant: slice OOB")
+	let s = try c.slice(1, endIndex: 4).toArray() otherwise panic("test invariant: slice OOB")
 	printBits(s)
 	return 0
 end 'main'
@@ -464,7 +464,7 @@ function printBits(a BoolArray)
 end 'printBits'
 
 function main() returns ExitCode
-	let d = [true, true, true].clone()
+	var d = [true, true, true].clone()
 	d.insert(1, value: false)
 	printBits(d)
 	return 0
@@ -491,7 +491,7 @@ function printBits(a BoolArray)
 end 'printBits'
 
 function main() returns ExitCode
-	let e = [true, false].clone()
+	var e = [true, false].clone()
 	let f = [true, true]
 	e.append(f)
 	printBits(e)
@@ -521,11 +521,10 @@ function printBits(a BoolArray)
 end 'printBits'
 
 function main() returns ExitCode
-	let front = [false, true, true].clone()
+	var front = [false, true, true].clone()
 	_ = try front.remove(0) otherwise panic("test invariant: remove OOB")
 	printBits(front)
-
-	let wide = [true, false, true, false, true, false, true, false, true].clone()
+	var wide = [true, false, true, false, true, false, true, false, true].clone()
 	_ = try wide.remove(4) otherwise panic("test invariant: remove OOB")
 	printBits(wide)
 	return 0

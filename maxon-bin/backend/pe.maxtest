@@ -1,0 +1,315 @@
+function hexDigit(c Byte) returns Count
+	let value = c as Count
+	if value >= 65 then return value - 55
+	return try value - 48 otherwise panic("not a hex digit")
+end 'hexDigit'
+
+// emitHex appends the bytes that a string of hex digit pairs spells, so that machine code reads as its encoding.
+function emitHex(mutates code ByteArray, hex String)
+	var i = 0 as Count
+	while i < hex.byteLength() 'pairs'
+		let c = hex.byteAt(i)
+		if c != 32 'digit'
+			let hi = hexDigit(c)
+			let lo = hexDigit(hex.byteAt(i + 1))
+			code.push(try hi * 16 + lo as Byte otherwise panic("not a byte"))
+			i = i + 2
+		end 'digit' else 'space'
+			i = i + 1
+		end 'space'
+	end 'pairs'
+end 'emitHex'
+
+// emitU32 appends a 32-bit little-endian value, the immediate of an instruction.
+function emitU32(mutates code ByteArray, v Count)
+	var rest = v
+	for _ in 0 upto 4 'bytes'
+		code.push((rest and 255) as Byte)
+		rest = rest shr 8
+	end 'bytes'
+end 'emitU32'
+
+// emitRel32 appends the displacement from the end of the instruction being written to an address.
+function emitRel32(mutates code ByteArray, target Count, textRva Count)
+	let next = try textRva + code.count() + 4 otherwise panic("code past the address space")
+	emitU32(code, v: try target - next otherwise panic("a target before the instruction"))
+end 'emitRel32'
+
+// peExitProgram is ExitProcess(42):
+//   sub rsp, 40; mov ecx, 42; call [ExitProcess]
+function peExitProgram(image Image) returns ByteArray
+	var code = ByteArray.create(0)
+	emitHex(code, hex: "48 83 EC 28 B9 2A 00 00 00 FF 15")
+	emitRel32(code, target: importSlotRva(image, index: 0), textRva: image.textRva)
+	return code
+end 'peExitProgram'
+
+// peHelloProgram writes the string at the start of the data section to standard output, then ExitProcess(7):
+//   sub rsp, 56; mov ecx, -11; call [GetStdHandle]; mov rcx, rax; lea rdx, [rip+msg]; mov r8d, len
+//   lea r9, [rsp+48]; mov qword [rsp+32], 0; call [WriteFile]; mov ecx, 7; call [ExitProcess]
+function peHelloProgram(image Image, messageLength Count) returns ByteArray
+	var code = ByteArray.create(0)
+	emitHex(code, hex: "48 83 EC 38 B9 F5 FF FF FF FF 15")
+	emitRel32(code, target: importSlotRva(image, index: 1), textRva: image.textRva)
+	emitHex(code, hex: "48 89 C1 48 8D 15")
+	emitRel32(code, target: image.dataRva, textRva: image.textRva)
+	emitHex(code, hex: "41 B8")
+	emitU32(code, v: messageLength)
+	emitHex(code, hex: "4C 8D 4C 24 30 48 C7 44 24 20 00 00 00 00 FF 15")
+	emitRel32(code, target: importSlotRva(image, index: 2), textRva: image.textRva)
+	emitHex(code, hex: "B9 07 00 00 00 FF 15")
+	emitRel32(code, target: importSlotRva(image, index: 0), textRva: image.textRva)
+	return code
+end 'peHelloProgram'
+
+// runWherePeLoads runs the image on a system that loads PEs; elsewhere the test only builds it.
+function runWherePeLoads(image Image, name String, expectedCode ExitCode, expectedOutput String)
+	match ast.imageFormatOf(ast.Target.host().system) 'format'
+		pe then runImage(image, name: name, expectedCode: expectedCode, expectedOutput: expectedOutput)
+		elf or
+		machO then return
+	end 'format'
+end 'runWherePeLoads'
+
+test 'pe'
+	let message = "hello from a PE written by self\n"
+	var kernel = NameList.create(0)
+	kernel.push("ExitProcess")
+	kernel.push("GetStdHandle")
+	kernel.push("WriteFile")
+	// The sections' addresses depend on their sizes only by whole pages, and the programs are far smaller than one, so
+	// a layout made for one byte of code is the layout the programs are made for.
+	let probe = buildPeImage(ImageLayout.make(1, constSize: 0, dataSize: message.byteLength(), entryOffset: 0, pointers: DataPointerList.create(0)), dll: "kernel32.dll", imports: kernel, stamp: ImageStamp.unnamed())
+	let exitCode = peExitProgram(probe)
+	var exitImage = buildPeImage(ImageLayout.make(exitCode.count(), constSize: 0, dataSize: 0, entryOffset: 0, pointers: DataPointerList.create(0)), dll: "kernel32.dll", imports: kernel, stamp: ImageStamp.unnamed())
+	placeCode(exitImage, at: 0, bytes: exitCode)
+	runWherePeLoads(exitImage, name: "minimaxon_pe_exit.exe", expectedCode: 42, expectedOutput: "")
+	let helloCode = peHelloProgram(probe, messageLength: message.byteLength())
+	var helloImage = buildPeImage(ImageLayout.make(helloCode.count(), constSize: 0, dataSize: message.byteLength(), entryOffset: 0, pointers: DataPointerList.create(0)), dll: "kernel32.dll", imports: kernel, stamp: ImageStamp.unnamed())
+	placeCode(helloImage, at: 0, bytes: helloCode)
+	placeData(helloImage, at: 0, bytes: message.toByteArray())
+	runWherePeLoads(helloImage, name: "minimaxon_pe_hello.exe", expectedCode: 7, expectedOutput: message)
+end 'pe'
+
+function hexOf(code ByteArray) returns String
+	let digits = "0123456789abcdef"
+	var out = ByteArray.create(0)
+	for i in 0 upto code.count() 'each'
+		let b = code.get(i)
+		out.push(digits.byteAt(b / 16))
+		out.push(digits.byteAt(b mod 16))
+	end 'each'
+	return String.from(out)
+end 'hexOf'
+
+function expectEncoded(code ByteArray, expected String, label String)
+	let got = hexOf(code)
+	if got != expected then panic("{label}: expected {expected}, got {got}")
+end 'expectEncoded'
+
+// The bytes are those the Go compiler's assembler wrote for the same instructions, which testdata/x64.golden keeps and
+// golden.maxtest checks every form against.
+test 'x 64 encoder'
+	let rax = X64Register.rax
+	let rcx = X64Register.rcx
+	let rbx = X64Register.rbx
+	let rsp = X64Register.rsp
+	let rbp = X64Register.rbp
+	let rsi = X64Register.rsi
+	let r8 = X64Register.r8
+	let r9 = X64Register.r9
+	let r10 = X64Register.r10
+	let r11 = X64Register.r11
+	let r12 = X64Register.r12
+	let r13 = X64Register.r13
+	let r14 = X64Register.r14
+	let r15 = X64Register.r15
+	var c = ByteArray.create(0)
+	encodeMovRegReg(c, dest: rax, src: rcx)
+	expectEncoded(c, expected: "4889c8", label: "movRegReg")
+	c = ByteArray.create(0)
+	encodeMovRegReg(c, dest: r9, src: r12)
+	expectEncoded(c, expected: "4d89e1", label: "movRegReg")
+	c = ByteArray.create(0)
+	encodeAddRegReg(c, dest: rbx, src: r15)
+	expectEncoded(c, expected: "4c01fb", label: "addRegReg")
+	c = ByteArray.create(0)
+	encodeLoadRegBaseDisp(c, dest: rax, base: rsp, disp: 8)
+	expectEncoded(c, expected: "488b442408", label: "loadRegBaseDisp")
+	c = ByteArray.create(0)
+	encodeLoadRegBaseDisp(c, dest: rax, base: rbp, disp: 0)
+	expectEncoded(c, expected: "488b4500", label: "loadRegBaseDisp")
+	c = ByteArray.create(0)
+	encodeLoadRegBaseDisp(c, dest: r13, base: r13, disp: -129)
+	expectEncoded(c, expected: "4d8bad7fffffff", label: "loadRegBaseDisp")
+	c = ByteArray.create(0)
+	encodeStoreBaseDispReg(c, base: r12, disp: 256, src: rax)
+	expectEncoded(c, expected: "4989842400010000", label: "storeBaseDispReg")
+	c = ByteArray.create(0)
+	encodeStoreBaseDispReg8(c, base: rax, disp: 0, src: rcx)
+	expectEncoded(c, expected: "8808", label: "storeBaseDispReg8")
+	c = ByteArray.create(0)
+	encodeStoreBaseDispReg8(c, base: rax, disp: 0, src: rsi)
+	expectEncoded(c, expected: "408830", label: "storeBaseDispReg8")
+	c = ByteArray.create(0)
+	encodeStoreBaseDispReg8(c, base: r8, disp: 0, src: r12)
+	expectEncoded(c, expected: "458820", label: "storeBaseDispReg8")
+	c = ByteArray.create(0)
+	encodeMovRegImm(c, dest: rax, imm: 5)
+	expectEncoded(c, expected: "b805000000", label: "movRegImm")
+	c = ByteArray.create(0)
+	encodeMovRegImm(c, dest: rax, imm: -1)
+	expectEncoded(c, expected: "48c7c0ffffffff", label: "movRegImm")
+	c = ByteArray.create(0)
+	encodeMovRegImm(c, dest: r10, imm: 1099511627776)
+	expectEncoded(c, expected: "49ba0000000000010000", label: "movRegImm")
+	c = ByteArray.create(0)
+	encodeMovRegImm(c, dest: rax, imm: -9223372036854775808)
+	expectEncoded(c, expected: "48b80000000000000080", label: "movRegImm")
+	c = ByteArray.create(0)
+	encodeAddRegImm(c, dest: rsp, imm: -16)
+	expectEncoded(c, expected: "4883c4f0", label: "addRegImm")
+	c = ByteArray.create(0)
+	encodeSubRegImm(c, dest: rsp, imm: 4096)
+	expectEncoded(c, expected: "4881ec00100000", label: "subRegImm")
+	c = ByteArray.create(0)
+	encodeCmpRegImm(c, dest: r8, imm: 127)
+	expectEncoded(c, expected: "4983f87f", label: "cmpRegImm")
+	c = ByteArray.create(0)
+	encodePushReg(c, reg: r14)
+	expectEncoded(c, expected: "4156", label: "pushReg")
+	c = ByteArray.create(0)
+	encodePopReg(c, reg: rbx)
+	expectEncoded(c, expected: "5b", label: "popReg")
+	c = ByteArray.create(0)
+	encodeSetccRax(c, cond: MCond.less)
+	expectEncoded(c, expected: "0f9cc0480fb6c0", label: "setccRax")
+	c = ByteArray.create(0)
+	encodeCqo(c)
+	expectEncoded(c, expected: "4899", label: "cqo")
+	c = ByteArray.create(0)
+	encodeRepStosq(c)
+	expectEncoded(c, expected: "f348ab", label: "repStosq")
+	c = ByteArray.create(0)
+	encodeLeaRegRip(c, dest: r11, disp: 0)
+	expectEncoded(c, expected: "4c8d1d00000000", label: "leaRegRip")
+	c = ByteArray.create(0)
+	encodeCallRip(c, disp: 0)
+	expectEncoded(c, expected: "ff1500000000", label: "callRip")
+	c = ByteArray.create(0)
+	encodeJmpRel32(c, rel: 0)
+	patchRel32(c, at: lastField32(c), target: 0)
+	expectEncoded(c, expected: "e9fbffffff", label: "jmpRel32 backward")
+	c = ByteArray.create(0)
+	encodeJmpRel32(c, rel: 0)
+	let forward = lastField32(c)
+	for i in 0 upto 10 'pad'
+		c.push(0)
+	end 'pad'
+	patchRel32(c, at: forward, target: c.count())
+	expectEncoded(c, expected: "e90a00000000000000000000000000", label: "jmpRel32 forward")
+	// The atomic forms and the read of the thread's context came after the assembler, so their bytes are the Intel
+	// manual's, which testdata/x64.literal also holds.
+	c = ByteArray.create(0)
+	encodeLockXaddBaseDispReg(c, base: r12, disp: 8, src: r9)
+	expectEncoded(c, expected: "f04d0fc14c2408", label: "lockXaddBaseDispReg")
+	c = ByteArray.create(0)
+	encodeXchgBaseDispReg(c, base: r13, disp: 0, src: X64Register.rdx)
+	expectEncoded(c, expected: "49875500", label: "xchgBaseDispReg")
+	c = ByteArray.create(0)
+	encodeLockCmpxchgBaseDispReg(c, base: rcx, disp: 0, src: X64Register.rdx)
+	expectEncoded(c, expected: "f0480fb111", label: "lockCmpxchgBaseDispReg")
+	c = ByteArray.create(0)
+	encodePause(c)
+	expectEncoded(c, expected: "f390", label: "pause")
+	c = ByteArray.create(0)
+	encodeLoadRegGsBaseDisp(c, dest: rax, base: rcx, disp: tebTlsSlotsOffset)
+	expectEncoded(c, expected: "65488b8180140000", label: "loadRegGsBaseDisp")
+	c = ByteArray.create(0)
+	encodePcmpeqbRegReg(c, dest: X64Register.rcx, src: r9)
+	expectEncoded(c, expected: "66410f74c9", label: "pcmpeqbRegReg")
+	c = ByteArray.create(0)
+	encodePmovmskbRegXmm(c, dest: r12, src: X64Register.rcx)
+	expectEncoded(c, expected: "66440fd7e1", label: "pmovmskbRegXmm")
+	c = ByteArray.create(0)
+	encodeXgetbv(c)
+	expectEncoded(c, expected: "0f01d0", label: "xgetbv")
+	// The VEX forms came after the assembler too: their bytes are those of LLVM's assembler, which testdata/x64.literal
+	// also holds. The prefix is the three-byte form for the maps 0F38 and 0F3A, and the two-byte form for the map 0F where
+	// no register is r8 or above in the r/m field, the index or the base.
+	c = ByteArray.create(0)
+	encodeRorxRegRegImm8(c, dest: r9, src: r12, imm: 63)
+	expectEncoded(c, expected: "c443fbf0cc3f", label: "rorxRegRegImm8")
+	c = ByteArray.create(0)
+	encodeRorx32RegRegImm8(c, dest: r10, src: rdx, imm: 5)
+	expectEncoded(c, expected: "c4637bf0d205", label: "rorx32RegRegImm8")
+	c = ByteArray.create(0)
+	encodeShlxRegRegReg(c, dest: rax, src: r8, count: rdx)
+	expectEncoded(c, expected: "c4c2e9f7c0", label: "shlxRegRegReg")
+	c = ByteArray.create(0)
+	encodeSarxRegRegReg(c, dest: r9, src: r12, count: r10)
+	expectEncoded(c, expected: "c442aaf7cc", label: "sarxRegRegReg")
+	c = ByteArray.create(0)
+	encodeAndnRegRegReg(c, dest: r15, clear: rbx, src: X64Register.rsi)
+	expectEncoded(c, expected: "c462e0f2fe", label: "andnRegRegReg")
+	c = ByteArray.create(0)
+	encodeVzeroupper(c)
+	expectEncoded(c, expected: "c5f877", label: "vzeroupper")
+	c = ByteArray.create(0)
+	encodeVpxorRegRegReg(c, dest: X64Register.rcx, left: r9, src: X64Register.rdx)
+	expectEncoded(c, expected: "c5b1efca", label: "vpxorRegRegReg two-byte")
+	c = ByteArray.create(0)
+	encodeVpxorRegRegReg(c, dest: r9, left: r10, src: r11)
+	expectEncoded(c, expected: "c44129efcb", label: "vpxorRegRegReg three-byte")
+	c = ByteArray.create(0)
+	encodeVmovupsRegBaseIndex1Disp(c, dest: X64Register.rcx, base: r13, index: r12, disp: 16)
+	expectEncoded(c, expected: "c48178104c2510", label: "vmovupsRegBaseIndex1Disp")
+	c = ByteArray.create(0)
+	encodeVmovupsRegBaseDisp(c, dest: r9, base: rbp, disp: -32)
+	expectEncoded(c, expected: "c578104de0", label: "vmovupsRegBaseDisp")
+	// The twins of the xmm forms, as LLVM's assembler writes them: a form whose result is the register of vvvv, the scalar forms that
+	// name their destination there, the shifts by an immediate whose result is in vvvv, the map 0F3A and the quadword forms.
+	c = ByteArray.create(0)
+	encodeVaddsdRegRegReg(c, dest: r10, left: X64Register.rbx, src: r9)
+	expectEncoded(c, expected: "c4416358d1", label: "vaddsdRegRegReg")
+	c = ByteArray.create(0)
+	encodeVsqrtsdRegReg(c, dest: r9, src: r10)
+	expectEncoded(c, expected: "c4413351ca", label: "vsqrtsdRegReg")
+	c = ByteArray.create(0)
+	encodeVroundsdRegRegImm8(c, dest: r9, src: r10, imm: 9)
+	expectEncoded(c, expected: "c443310bca09", label: "vroundsdRegRegImm8")
+	c = ByteArray.create(0)
+	encodeVcvtsi2sdRegReg(c, dest: r9, src: r12)
+	expectEncoded(c, expected: "c441b32acc", label: "vcvtsi2sdRegReg")
+	c = ByteArray.create(0)
+	encodeVpsrldRegRegImm8(c, dest: X64Register.rax, src: r9, imm: 25)
+	expectEncoded(c, expected: "c4c17972d119", label: "vpsrldRegRegImm8")
+	c = ByteArray.create(0)
+	encodeVpinsrqXmmRegRegImm8(c, dest: X64Register.rcx, left: X64Register.rdx, src: r9, imm: 0)
+	expectEncoded(c, expected: "c4c3e922c900", label: "vpinsrqXmmRegRegImm8")
+	c = ByteArray.create(0)
+	encodeVpalignrRegRegRegImm8(c, dest: X64Register.rcx, left: X64Register.rdx, src: r9, imm: 12)
+	expectEncoded(c, expected: "c4c3690fc90c", label: "vpalignrRegRegRegImm8")
+	c = ByteArray.create(0)
+	encodeVpclmulqdqRegRegRegImm8(c, dest: X64Register.rcx, left: r9, src: X64Register.rdx, imm: 16)
+	expectEncoded(c, expected: "c4e33144ca10", label: "vpclmulqdqRegRegRegImm8")
+	c = ByteArray.create(0)
+	encodeVmovapsRegReg(c, dest: r9, src: X64Register.rax)
+	expectEncoded(c, expected: "c57828c8", label: "vmovapsRegReg")
+	// The 256-bit forms of AVX2 (VEX.L set): the twins' counterparts and the forms that have no xmm form, as LLVM's assembler writes them.
+	c = ByteArray.create(0)
+	encodeVpxorYmmRegRegReg(c, dest: r8, left: r9, src: r10)
+	expectEncoded(c, expected: "c44135efc2", label: "vpxorYmmRegRegReg")
+	c = ByteArray.create(0)
+	encodeVmovupsYmmRegBaseDisp(c, dest: r9, base: rbp, disp: -32)
+	expectEncoded(c, expected: "c57c104de0", label: "vmovupsYmmRegBaseDisp")
+	c = ByteArray.create(0)
+	encodeVperm2i128YmmRegRegRegImm8(c, dest: r9, left: r10, src: r11, imm: 49)
+	expectEncoded(c, expected: "c4432d46cb31", label: "vperm2i128YmmRegRegRegImm8")
+	c = ByteArray.create(0)
+	encodeVpblenddYmmRegRegRegImm8(c, dest: X64Register.rcx, left: r9, src: X64Register.rdx, imm: 15)
+	expectEncoded(c, expected: "c4e33502ca0f", label: "vpblenddYmmRegRegRegImm8")
+	c = ByteArray.create(0)
+	encodeVinserti128YmmRegRegRegImm8(c, dest: X64Register.rcx, left: r9, src: X64Register.rdx, imm: 0)
+	expectEncoded(c, expected: "c4e33538ca00", label: "vinserti128YmmRegRegRegImm8")
+end 'x 64 encoder'

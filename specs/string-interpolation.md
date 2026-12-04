@@ -220,7 +220,7 @@ Negative: -5
 <!-- test: negative-unary -->
 ```maxon
 function main() returns ExitCode
-	print("Value: {0-10}\n")
+	print("Value: {0 - 10}\n")
 	return 0
 end 'main'
 ```
@@ -546,7 +546,7 @@ Count: 2
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
@@ -768,7 +768,6 @@ type Counter implements FormattedStringable
 		if format == "verbose" 'verbose'
 			return "Counter(value={value})"
 		end 'verbose'
-
 		return "two-arg:{value}"
 	end 'toString'
 
@@ -779,9 +778,7 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(42)
-
 	print("{c:verbose}\n")
-
 	return 0
 end 'main'
 ```
@@ -808,7 +805,7 @@ type Name implements Stringable
 	end 'toString'
 
 	static function create(first String, last String) returns Self
-		return Self{first: first, last: last}
+		return Self{first: first.clone(), last: last.clone()}
 	end 'create'
 end 'Name'
 
@@ -1472,12 +1469,13 @@ end 'main'
 <!-- test: int-format-in-a-program-whose-byte-is-wider-than-one-byte -->
 ```maxon
 typealias Byte = int(0 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
-	let made = Bytes.create(0)
+	var made = Bytes.create(0)
 	made.push(300)
-	let first = try made.get(0) otherwise 0
+	let first = made.get(0)
 	let n = 48879
 	let neg = -42
 	let control = "a\u001Fb"
@@ -1540,7 +1538,7 @@ else. This is what pins that there is only one.
 typealias Wide = bits(64)
 
 function show(u Wide)
-	print("[{u.toString()}]\n")
+	print("[{u}]\n")
 end 'show'
 
 function main() returns ExitCode
@@ -1956,7 +1954,7 @@ type Tagged implements FormattedStringable
 	end 'toString'
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Tagged'
 
@@ -1998,6 +1996,7 @@ end 'main'
 `Character` and renders plainly where `T` is an integer.
 
 <!-- test: quote-format-in-a-generic-body-is-resolved-per-instantiation -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 function quoted(value T) uses T returns String
 	return "{value:q}"
@@ -2052,10 +2051,11 @@ diagnostic could be reported.
 <!-- test: multiple-try-fragments -->
 ```maxon
 typealias Idx = int(i64.min to i64.max)
+
 typealias IdxList = List with Idx
 
 function main() returns ExitCode
-	let a = IdxList.create()
+	var a = IdxList.create()
 	a.append(10)
 	a.append(20)
 	print("a={try a.get(0) otherwise -1} b={try a.get(1) otherwise -1}\n")
@@ -2310,14 +2310,14 @@ type Pt
 end 'Pt'
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
 	let a = 3
 	let b = 4
 	let p = Pt.create(1)
-	print("[{a}][{p.px()}][{add(1, b: 2)}][{a + b}][\{lit\}][{ a }][{p}]\n")
+	print("[{a}][{p.px()}][{add(1, b: 2)}][{a + b}][\{lit\}][{a}][{p}]\n")
 	Pt.printNested()
 	return 0
 end 'main'

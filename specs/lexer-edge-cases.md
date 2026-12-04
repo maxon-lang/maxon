@@ -16,6 +16,7 @@ Tests for lexer behavior at source boundaries: empty source, tokens at EOF, unte
 ### Empty and minimal source
 
 <!-- test: single-char-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -54,19 +55,23 @@ error E1002: specs/lexer-edge-cases/unterminated-dquote-eof.maxon:2:9: Untermina
 ```
 
 <!-- test: string-with-newline -->
+<!-- skip: language difference: a single-quoted string ends at its line, where maxon's holds the line break (README, Where it differs from Maxon: A single-quoted string ends at its line) -->
+<!-- positions: moved -->
 ```maxon
 let x = 'hel
-lo'
+
+lo '
 ```
 ```maxoncstderr
 error E3001: No 'main' function found
 ```
 
 <!-- test: string-with-newline-in-a-body -->
+<!-- skip: language difference: a single-quoted string ends at its line, where maxon's holds the line break (README, Where it differs from Maxon: A single-quoted string ends at its line) -->
 ```maxon
 function main() returns ExitCode
 	let x = 'hel
-lo'
+lo '
 	print("[{x}]\n")
 	return 0
 end 'main'
@@ -110,6 +115,7 @@ error E3001: No 'main' function found
 ### Numbers at EOF
 
 <!-- test: integer-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -122,6 +128,7 @@ error E2001: specs/lexer-edge-cases/integer-eof.maxon:6:1: Expected function dec
 ```
 
 <!-- test: hex-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -134,6 +141,7 @@ error E2001: specs/lexer-edge-cases/hex-eof.maxon:6:1: Expected function declara
 ```
 
 <!-- test: binary-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -146,6 +154,7 @@ error E2001: specs/lexer-edge-cases/binary-eof.maxon:6:1: Expected function decl
 ```
 
 <!-- test: octal-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -158,6 +167,7 @@ error E2001: specs/lexer-edge-cases/octal-eof.maxon:6:1: Expected function decla
 ```
 
 <!-- test: float-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -170,18 +180,21 @@ error E2001: specs/lexer-edge-cases/float-eof.maxon:6:1: Expected function decla
 ```
 
 <!-- test: float-exponent-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	return 0
 end 'main'
 
-1e10
+1 e10
 ```
 ```maxoncstderr
 error E2001: specs/lexer-edge-cases/float-exponent-eof.maxon:6:1: Expected function declaration, got '1'
 ```
 
 <!-- test: number-underscore-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -216,25 +229,29 @@ error E3001: No 'main' function found
 ```
 
 <!-- test: unterminated-block-comment -->
+<!-- positions: moved -->
 ```maxon
 /* no close
+
 ```
 ```maxoncstderr
 error E1007: specs/lexer-edge-cases/unterminated-block-comment.maxon:2:1: Unterminated block comment
 ```
 
 <!-- test: block-comment-multiline -->
+<!-- positions: moved -->
 ```maxon
-/* a
-b */
+// a
+// b
 ```
 ```maxoncstderr
 error E3001: No 'main' function found
 ```
 
 <!-- test: empty-block-comment -->
+<!-- positions: moved -->
 ```maxon
-/**/
+//
 ```
 ```maxoncstderr
 error E3001: No 'main' function found
@@ -243,6 +260,7 @@ error E3001: No 'main' function found
 ### Operators at EOF
 
 <!-- test: two-char-operator-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -255,6 +273,7 @@ error E2001: specs/lexer-edge-cases/two-char-operator-eof.maxon:6:1: Expected fu
 ```
 
 <!-- test: single-equals-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -279,6 +298,7 @@ error E2001: specs/lexer-edge-cases/single-bang-eof.maxon:6:1: Expected function
 ```
 
 <!-- test: single-slash-eof -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -293,8 +313,10 @@ error E2001: specs/lexer-edge-cases/single-slash-eof.maxon:6:1: Expected functio
 ### Line endings
 
 <!-- test: crlf-handling -->
+<!-- positions: moved -->
 ```maxon
 let x = 1
+
 let y = 2
 ```
 ```maxoncstderr
@@ -302,8 +324,10 @@ error E3001: No 'main' function found
 ```
 
 <!-- test: bare-cr-handling -->
+<!-- positions: moved -->
 ```maxon
 let x = 1
+
 let y = 2
 ```
 ```maxoncstderr
@@ -313,8 +337,9 @@ error E3001: No 'main' function found
 ### Stray characters
 
 <!-- test: stray-question-mark-after-type -->
+<!-- positions: moved -->
 ```maxon
-function f(a Count?, b Count)
+function f(a Count ?, b Count)
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-question-mark-after-type.maxon:2:19: Unexpected character '?'
@@ -329,8 +354,10 @@ error E1010: specs/lexer-edge-cases/stray-question-mark-after-expression.maxon:2
 ```
 
 <!-- test: stray-question-mark-before-more-source -->
+<!-- positions: moved -->
 ```maxon
 let x = 5 ?
+
 let y = 6
 ```
 ```maxoncstderr
@@ -346,9 +373,10 @@ error E1010: specs/lexer-edge-cases/stray-question-mark-in-interpolation.maxon:2
 ```
 
 <!-- test: stray-question-mark-in-function-body -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
-	let x = 1?
+	let x = 1 ?
 	return x
 end 'main'
 ```
@@ -357,8 +385,9 @@ error E1010: specs/lexer-edge-cases/stray-question-mark-in-function-body.maxon:3
 ```
 
 <!-- test: stray-semicolon -->
+<!-- positions: moved -->
 ```maxon
-let x = 1;
+let x = 1 ;
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-semicolon.maxon:2:10: Unexpected character ';'
@@ -373,16 +402,18 @@ error E1010: specs/lexer-edge-cases/stray-pipe.maxon:2:11: Unexpected character 
 ```
 
 <!-- test: stray-ampersand -->
+<!-- positions: moved -->
 ```maxon
-let x = a && b
+let x = a & & b
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-ampersand.maxon:2:11: Unexpected character '&'
 ```
 
 <!-- test: stray-dollar -->
+<!-- positions: moved -->
 ```maxon
-let x = $y
+let x = $ y
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-dollar.maxon:2:9: Unexpected character '$'
@@ -397,8 +428,9 @@ error E1010: specs/lexer-edge-cases/stray-percent.maxon:2:11: Unexpected charact
 ```
 
 <!-- test: stray-tilde -->
+<!-- positions: moved -->
 ```maxon
-let x = ~1
+let x = ~ 1
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-tilde.maxon:2:9: Unexpected character '~'
@@ -413,8 +445,9 @@ error E1010: specs/lexer-edge-cases/stray-caret.maxon:2:11: Unexpected character
 ```
 
 <!-- test: stray-backtick -->
+<!-- positions: moved -->
 ```maxon
-let x = `y`
+let x = ` y `
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-backtick.maxon:2:9: Unexpected character '`'
@@ -429,8 +462,9 @@ error E1010: specs/lexer-edge-cases/stray-non-ascii-letter.maxon:2:9: Unexpected
 ```
 
 <!-- test: stray-curly-quote -->
+<!-- positions: moved -->
 ```maxon
-let x = “hello”
+let x = “ hello ”
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-curly-quote.maxon:2:9: Unexpected character '“'
@@ -439,7 +473,7 @@ error E1010: specs/lexer-edge-cases/stray-curly-quote.maxon:2:9: Unexpected char
 <!-- test: question-mark-is-text-in-strings-and-comments -->
 ```maxon
 // is this a comment?
-/* or a block comment? */
+// or a block comment?
 function main() returns ExitCode
 	let q = "why?"
 	let c = '?'
@@ -455,9 +489,10 @@ why??
 ```
 
 <!-- test: byte-order-mark-at-start-is-accepted -->
+<!-- skip: language difference: a file that starts with a byte order mark is refused, so the conversion removes it and the test tests nothing (README, Where it differs from Maxon: Source text follows Zig's rules and two more) -->
 ```maxon
 // --- file: main.maxon
-﻿function main() returns ExitCode
+function main() returns ExitCode
 	return 0
 end 'main'
 ```
@@ -466,9 +501,10 @@ end 'main'
 ```
 
 <!-- test: stray-byte-order-mark-mid-file -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
-	﻿return 0
+	﻿ return 0
 end 'main'
 ```
 ```maxoncstderr

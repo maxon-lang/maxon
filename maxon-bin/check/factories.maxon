@@ -1,0 +1,102 @@
+// A static factory of a record may give a field with `self.field = value` instead of in the literal it returns, as maxon's
+// may (maxon's specs/field-initialization.md, rule 3). The factory has no receiver, so such a field is a variable of the
+// factory that no statement declares: every assignment writes it, and each `Self{}` of the factory that leaves the field out
+// reads it. The check turns the target `self.field` into a name of that variable, so that every later pass sees an ordinary
+// assignment; that the assignments reach the literal on every path is the ownership pass's, which holds the variable as one
+// declared with no value (E3086).
+
+// isDeferringFactory is whether the function is a static function of a record that returns the record: the functions whose
+// body may give fields with `self.field = value`.
+function isDeferringFactory(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if entry.hasReceiver or not entry.isStatic or entry.ownerTy == ast.noType or entry.retTy == ast.noType 'plain'
+		return false
+	end 'plain'
+	let origin = ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)
+	return ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.record and ast.originOf(ms.types, reads: p.types, t: entry.retTy) == origin
+end 'isDeferringFactory'
+
+// declareDeferredFields makes the variable of each field that the body of the factory f gives with `self.field = value`,
+// and turns each such target into a name of it.
+function declareDeferredFields(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, mutates errs diag.ErrorList)
+	if f.endRef == 0 or not isDeferringFactory(p, ms: ms, fid: fid) then return
+	for n in (f.id as Count) upto (f.endRef as Count) 'nodes'
+		let id = n as ast.NodeID
+		if ms.tree().kindOf(id) != ast.NodeKind.assignStmt then continue 'nodes'
+		let target = ast.assignStmtTarget(ms.tree(), id: id)
+		if ms.tree().kindOf(target) == ast.NodeKind.memberExpr and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: target)) == ast.NodeKind.selfExpr 'selfField'
+			declareDeferredTarget(c, p: p, ms: ms, target: target, errs: errs)
+		end 'selfField'
+	end 'nodes'
+end 'declareDeferredFields'
+
+// declareDeferredTarget makes the target `self.field` of an assignment in a factory the name of the factory's variable for
+// the field, which it declares at the first. A field that owns heap is refused, as maxon refuses it: nothing would end the
+// value of a path that assigns it and leaves without building the literal.
+function declareDeferredTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, mutates errs diag.ErrorList)
+	let name = ast.memberExprName(ms.tree(), id: target).clone()
+	let owner = c.owner
+	match consumes ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).findField(name) 'field'
+		some(index) then bindDeferredTarget(c, p: p, ms: ms, target: target, name: name, index: index, errs: errs)
+		none then failUnknownMember(c, p: p, ms: ms, node: target, t: owner, msg: diag.unknownField(nameOfType(p, ms: ms, t: owner), fieldName: name), errs: errs)
+	end 'field'
+end 'declareDeferredTarget'
+
+function bindDeferredTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, name String, index Count, mutates errs diag.ErrorList)
+	let owner = c.owner
+	let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: owner, index: index)
+	if ast.isManagedType(ms.types, reads: p.types, t: fieldTy) 'heap'
+		failAt(c, p: p, ms: ms, node: target, code: diag.errUnsupportedFeature, msg: diag.deferredFieldOwnsHeap(name.clone(), typeName: declaredNameOfType(p, ms: ms, t: owner), literal: "Self\{…\}"), errs: errs)
+		return
+	end 'heap'
+	var local = deferredLocalOf(c, field: index)
+	if local == ast.noLocal 'first'
+		local = declareDeferredLocal(c, name: name, t: fieldTy, definedAt: target)
+		c.deferred.push(DeferredField.make(index, local: local, node: target))
+	end 'first'
+	ms.ownTree.becomeName(target, head: ast.memberExprObj(ms.tree(), id: target))
+	c.typing.names.insert(target as Count, value: ast.NameInfo.localName(local))
+	ast.setNodeType(c.typing, node: target, ty: fieldTy)
+end 'bindDeferredTarget'
+
+// declareDeferredLocal makes the variable of a deferred field. No name written in a program is its own, and no scope holds it.
+function declareDeferredLocal(mutates c Checker, name String, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID
+	var entry = ast.LocalEntry.make("self.{name}", ty: t, isVar: true, isParam: false, conv: ast.Convention.convLet, definedAt: definedAt)
+	entry.deferredField = true
+	entry.slot = try c.nextSlot as ast.SlotIndex otherwise panic("too many locals in one function")
+	let id = c.typing.allocLocal(entry)
+	c.fnLocals.push(id)
+	c.nextSlot = try c.nextSlot + 1 otherwise panic("too many locals in one function")
+	return id
+end 'declareDeferredLocal'
+
+// deferredLocalOf is the variable of the field of the factory being checked, or none where it gives the field no value.
+function deferredLocalOf(c Checker, field Count) returns ast.LocalID
+	for d in c.deferred 'each'
+		if d.field == field then return d.local
+	end 'each'
+	return ast.noLocal
+end 'deferredLocalOf'
+
+// deferredValueFor is the node that reads the field of a literal of the type rt from the factory's variable for it, or 0
+// where the factory gives the field no value, or the literal is not one of the factory's own type.
+function deferredValueFor(c Checker, rt ast.TypeID, field Count) returns ast.NodeID
+	if c.deferred.count() == 0 or c.inClosure or rt != c.owner then return 0 as ast.NodeID
+	for d in c.deferred 'each'
+		if d.field == field then return d.node
+	end 'each'
+	return 0 as ast.NodeID
+end 'deferredValueFor'
+
+// isDeferredLocal is whether the local is the variable of a deferred field.
+function isDeferredLocal(c Checker, local ast.LocalID) returns bool
+	let entry = try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")
+	return entry.deferredField
+end 'isDeferredLocal'
+
+// isDeferredTarget is whether the target of an assignment is the name that declareDeferredTarget made of `self.field`.
+function isDeferredTarget(c Checker, node ast.NodeID) returns bool
+	if not c.typing.names.has(node as Count) then return false
+	let info = nameInfoOf(c.typing, node: node)
+	return info.kind == ast.NameKind.nameLocal and isDeferredLocal(c, local: info.local)
+end 'isDeferredTarget'

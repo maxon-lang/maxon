@@ -1,0 +1,123 @@
+---
+name: language-change
+description: Checklist for changing minimaxon's language — a keyword, syntax, layout, a rule or a diagnostic — across the grammar, maxon-bin/, runtime/, the seed and the converter (convert/). Use for any edit to Maxon.g4 or to what programs may say, however small (for example renaming `is` to `implements`).
+---
+
+# Changing the language
+
+A language change reaches the grammar, the checker's messages, every program that uses the construct (corpus,
+`maxon-bin/`, `runtime/`, the program generator), the converter, and the docs. Work through the list; skip a step only when
+it clearly does not apply.
+
+The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). The seed has the old language, so a change that
+`maxon-bin/` or `runtime/` must follow takes two commits: first the compiler accepts the new form while `maxon-bin/` and
+`runtime/` still use the old one, and `.\seed.ps1` publishes a new seed and its pin is committed; then `maxon-bin/` and `runtime/` move to the new form,
+and the old one goes. A change that `maxon-bin/` and `runtime/` do not use needs no new seed. A change of a layout that the seed
+bakes into the code it makes and that the runtime shares with it (a String's two words) needs a seed built from the
+uncommitted change, which `seed.ps1` does not make: bring it to the owner before starting.
+
+## 0. Look at current maxon first
+
+minimaxon is compatible with current maxon (`C:\Users\Eric\Dev\maxon`) except for deliberate language changes. Before
+choosing a spelling, rule or message, see how maxon does it, and follow maxon unless the change is deliberate:
+
+- Syntax: `Grep` the construct in `docs/BNF_SYNTAX.md` and `docs/LANGUAGE_REFERENCE.md` (the reference is ~420 KB:
+  search it, never read it whole). Stdlib and `specs/` show real usage; the parser is `maxon-bin/Compiler/Parser*.maxon`
+  (~600 KB each: grep, then read line ranges).
+- Codes and messages: `maxon-bin/Compiler/ErrorCodeRegistry.maxon` (the code, with a comment saying what it means); grep
+  `ErrorCode.<name>` in `maxon-bin/Compiler/` for the message text where it is raised.
+- A deliberate difference goes in README "Where it differs from Maxon" in the same change. Where maxon code is not
+  converted, it is still the reference for behaviour, edge cases and names.
+
+## 1. Programs first, while the old syntax still lexes
+
+- **A keyword rename:** run the token-aware rewrite before touching the grammar. It covers the corpus, `maxon-bin/`,
+  `runtime/`, and the code spans and untagged or `maxon` blocks of the docs:
+
+  ```powershell
+  .\build.ps1 ; .\maxon-bin\.maxon\maxon.exe rewrite --keyword=old=new tests self runtime docs README.md
+  ```
+
+  It changes only keyword tokens (not names, labels, comments, string text or Markdown prose) and names what it could
+  not lex but that contains the word: fix those by hand. It refuses once `old` is no longer reserved. Rewriting
+  `maxon-bin/` and `runtime/` belongs to the second commit (see above).
+- **A layout change** (spaces, joins, indentation, blank lines, comments): change the rule first (`Maxon.g4`'s
+  `noSpaceBefore`/`^`, or `gapBefore`, `lineFault` and `endFault` in `maxon-bin/syntax/parser.maxon`), then let the
+  formatter rewrite every program in the new layout, and check:
+
+  ```powershell
+  .\build.ps1 ; .\maxon-bin\.maxon\maxon.exe fmt tests self runtime docs README.md ; .\maxon-bin\.maxon\maxon.exe fmt --check tests self runtime docs README.md
+  ```
+
+  `fmt` reads the old layout through the lenient lexer, so a rule the lexer enforces (`E2001`) may need its lenient case
+  too; a rule only the parser enforces (`E2010`) is formatted by the same function that checks it. Over a directory it
+  skips files that contain `// expect-error: E2001` or `E2010`, the tests of the layout rules: update those by hand to
+  break the new rule. A file it cannot parse is listed and left alone.
+- **Other syntax changes:** no tool yet. Edit by hand, or write a throwaway script in the scratchpad (a reusable one
+  is a command of the compiler or of the gate, `gate/`). Match on declaration shapes, never bare words,
+  and read the diff for prose hits in `.md` files.
+
+## 2. The grammar and what it generates
+
+- Edit `maxon-bin/syntax/Maxon.g4`, then `.\gate.ps1 generate`. Never edit a `*_gen.*` file.
+- That regenerates, by `gen/grammar`, `maxon-bin/ast/nodes_gen.maxon` (`nodes.maxon`), `maxon-bin/syntax/tokens_gen.maxon`
+  (`tokens.maxon`), `maxon-bin/syntax/parser_gen.maxon` (`parser.maxon`) and the keywords the converter reserves
+  (`convert/reserved_gen.maxon`, `reserved.maxon`). The gate's step `generators` fails when a checked-in generated file is
+  stale.
+- `maxon-bin/`'s hand-written code that uses the construct is rewritten with step 1's tools (`rewrite`, `fmt`) or a script,
+  so it compiles under the new grammar. A `maxon-bin/` file that the converter produced is regenerated by it, never
+  hand-edited.
+
+## 3. Words the compiler says
+
+- Grep `maxon-bin/check` (and `maxon-bin/resolve`, `maxon-bin/ir`) for messages that spell the old syntax as a fix:
+  `grep -rn "'[^']*old[^']*'" self --include=*.maxon`. Diagnostics name the fix, so they quote syntax often.
+- Identifiers named after a keyword (`convMutates`): rename them too, so the code reads like the language.
+- A new diagnostic takes maxon's code and message text where maxon has one (`ErrorCodeRegistry.maxon`). A code with no
+  maxon equivalent takes a number the registry does not use: check with
+  `grep -n '"E3xxx"' C:\Users\Eric\Dev\maxon\maxon-bin\Compiler\ErrorCodeRegistry.maxon` before adding its row to
+  `maxon-bin/diag/codes.tsv` (and its text to `messages.tsv` where maxon words it), then `.\gate.ps1 generate`. A
+  deliberately different message or code goes in "Where it differs from Maxon".
+
+## 4. Programs built as text
+
+- The program generator (`maxon-bin/fuzz`) spells each keyword it writes through one named constant
+  (`maxon-bin/fuzz/keywords.maxon`), so a rename edits that constant.
+- Anything else that builds Maxon in strings (the self tests, the generators' tests over tiny grammars): grep for
+  the old form; the tests catch what grep misses.
+
+## 5. The converter
+
+The converter (`convert/`, a Maxon program of its own) turns maxon code into minimaxon code (`maxon-bin\.maxon\maxon.exe build convert
+-o bin\convert.exe`, then `bin\convert.exe [--write] [--check] [--out=DIR] [<path>...]`; it lays out its output with
+`maxon.exe fmt`, so build the compiler first). Its rules are in `convert/*.maxon`, tested by `convert/convert.maxtest`:
+
+- Converting maxon code must produce the new form: add or change the rule for the construct (`transformStmtAndExpr`,
+  `transformFunctionHeader`, `transformTypealias`, the header transforms, `isReservedWord`, `renderFallbackLayout`).
+- A change that makes minimaxon match maxon removes the rule that rewrote it, and its test case. Convert must leave
+  what now matches maxon alone.
+- Update the affected case in `convert/convert.maxtest`, then `maxon-bin\.maxon\maxon.exe test convert`.
+
+## 6. Tests
+
+- Minimal testing: add a test only when a bug would otherwise come back or nothing in the corpus covers a feature.
+  A new rule or diagnostic does not need its own test by default; when one is added, an error test carries
+  `// expect-error: CODE at L:C` and a behaviour test goes in `tests/run/`.
+- Test files named after the old syntax (`generic-mutates-argument-is-a-let.maxon`) are renamed with `git mv`.
+
+## 7. Docs
+
+- `README.md`: the subset, layout, "Where it differs from Maxon", examples, reserved words, commands.
+- `docs/regions.md` when the memory model's syntax changes.
+- Reread every edited prose line: articles ("a `mutable`", not "an `mutable`") and English uses of the word are the
+  usual mistakes.
+
+## 8. Finish
+
+```powershell
+.\check.ps1 --update-positions
+```
+
+It runs every check (README "Tests"), stopping at the first failure; the corpus step receives the arguments.
+`--update-positions` moves `expect-error` positions that a change of line length shifted; read what moved. Before a
+commit, `.\check.ps1` passes. Commit only when asked, on `main`.

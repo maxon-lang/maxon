@@ -37,6 +37,7 @@ box, so a later witness dispatch on `b`'s element reads a LIVE element rather th
 the element is freed exactly once at the box's own scope exit.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -46,19 +47,23 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -84,6 +89,7 @@ PointBox.create(pInner)`), which the earlier scope-local materialization never c
 retained, so the inner scope's drop lowers its count without freeing it, and `b`'s later read is live.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -93,19 +99,23 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -132,6 +142,7 @@ new element and the loop-carried reassignment drops the previous container's co-
 once — no leak accumulates across iterations, and the final read is live.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias Coord = int(0 to 1000)
 
 interface Digest
@@ -141,19 +152,23 @@ end 'Digest'
 type Point implements Digest
 	export var x as Coord
 	export var y as Coord
+
 	static function create(x Coord, y Coord) returns Self
-		return Self{ x: x, y: y }
+		return Self{x: x, y: y}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31 + self.y
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		return self.item.digest()
 	end 'itemDigest'
@@ -183,22 +198,29 @@ once under `__mm_free` poisoning — the old container's co-owned element, the i
 final container all drop once. Leak-free (a double-free faults, an under-release exits 101).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Point
 	export var x as Integer
+
 	static function create(x Integer) returns Self
 		return Self{x: x}
 	end 'create'
+
 	function getX() returns Integer
 		return self.x
 	end 'getX'
 end 'Point'
+
 type Box uses T
 	export var item as T
-	static function create(v T) returns Self
-		return Self{item: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	var b = PointBox.create(Point.create(0))
 	if true 'inner'
@@ -218,27 +240,34 @@ live and readable, and both the box's co-owned reference and `p`'s own reference
 exactly once at scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Point
 	export var x as Integer
+
 	static function create(x Integer) returns Self
 		return Self{x: x}
 	end 'create'
+
 	function getX() returns Integer
 		return self.x
 	end 'getX'
 end 'Point'
+
 type Box uses T
 	export var item as T
-	static function create(v T) returns Self
-		return Self{item: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	let p = Point.create(7)
 	let b = PointBox.create(p)
 	print("{b.item.x}")
-	return p.getX() - 7
+	return try p.getX() - 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -255,14 +284,19 @@ outer box co-owns the inner instance box across scopes, drops it once at its own
 inner box's own scope drop frees it once. Leak-free under poisoning.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 type Box uses T
 	export var item as T
-	static function create(v T) returns Self
-		return Self{item: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 end 'Box'
+
 typealias IntBox = Box with Integer
+
 typealias BoxBox = Box with (Box with Integer)
+
 function main() returns ExitCode
 	var outer = BoxBox.create(IntBox.create(0))
 	if true 'inner'
@@ -282,24 +316,31 @@ displaced element through the descriptor and takes its own reference to the new 
 freed exactly once, the new one lives in the box, and the run exits clean.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 type Point
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
-	let b = PointBox.create(Point.create(7))
+	var b = PointBox.create(Point.create(7))
 	b.replace(Point.create(9))
 	print("{b.saved.x}\n")
 	return 0
@@ -318,28 +359,36 @@ readable after the box lets go of the element, and a reassignment from the displ
 retains it before the old reference is released.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 type Point
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
-	function keep()
-		self.replace(self.saved)
+
+	function keep(mutates self) where Element implements Copyable
+		self.replace(self.saved.clone())
 	end 'keep'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	let kept = Point.create(4)
-	let b = PointBox.create(Point.create(1))
+	var b = PointBox.create(Point.create(1))
 	b.replace(kept)
 	b.replace(Point.create(2))
 	b.replace(kept)
@@ -364,31 +413,39 @@ A reassignment written in a `static` function that builds `Self`, and one repeat
 every displaced element: the run exits clean with the last element in place.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 type Point
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	static function rebuilt(first Element, second Element) returns Self
-		let built = Self.create(first)
-		built.saved = second
+
+	static function rebuilt(first Element, second Element) returns Self where Element implements Copyable
+		var built = Self.create(first)
+		built.saved = second.clone()
 		return built
 	end 'rebuilt'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
 	let b = PointBox.rebuilt(Point.create(1), second: Point.create(2))
 	print("{b.saved.x}\n")
-	let c = PointBox.create(Point.create(0))
+	var c = PointBox.create(Point.create(0))
 	for round in 1 to 50 'rounds'
 		c.replace(Point.create((round * 7) as Coord))
 	end 'rounds'
@@ -409,29 +466,39 @@ One shared reassigning body serves a managed `String`, a scalar and a co-owned t
 each instantiation releases exactly what it owns and the run exits clean.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 typealias Small = int(0 to 255)
+
 type Point
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		self.saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 typealias TextBox = Box with String
+
 typealias SmallBox = Box with Small
+
 function main() returns ExitCode
-	let p = PointBox.create(Point.create(1))
-	let t = TextBox.create("one")
-	let s = SmallBox.create(1)
+	var p = PointBox.create(Point.create(1))
+	var t = TextBox.create("one")
+	var s = SmallBox.create(1)
 	p.replace(Point.create(2))
 	t.replace("two")
 	s.replace(2)
@@ -454,27 +521,34 @@ releases the box's reference and leaves the local's element alive: a rotation th
 co-owned trivial struct hands each element to the other box.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 type Point
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function rotate(other Self)
-		let held = other.saved
-		other.saved = self.saved
+
+	function rotate(mutates self, mutates other Self) where Element implements Copyable
+		let held = other.saved.clone()
+		other.saved = self.saved.clone()
 		self.saved = held
 	end 'rotate'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
-	let b = PointBox.create(Point.create(1))
-	let c = PointBox.create(Point.create(2))
+	var b = PointBox.create(Point.create(1))
+	var c = PointBox.create(Point.create(2))
 	b.rotate(c)
 	print("{b.saved.x} {c.saved.x}\n")
 	return 0
@@ -492,19 +566,23 @@ The same rotation over a managed `String` instantiation.
 ```maxon
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function rotate(other Self)
-		let held = other.saved
-		other.saved = self.saved
+
+	function rotate(mutates self, mutates other Self) where Element implements Copyable
+		let held = other.saved.clone()
+		other.saved = self.saved.clone()
 		self.saved = held
 	end 'rotate'
 end 'Box'
+
 typealias TextBox = Box with String
+
 function main() returns ExitCode
-	let b = TextBox.create("one")
-	let c = TextBox.create("two")
+	var b = TextBox.create("one")
+	var c = TextBox.create("two")
 	b.rotate(c)
 	print("{b.saved} {c.saved}\n")
 	return 0
@@ -521,27 +599,34 @@ two one
 A swap that binds the local from the receiver's own field and writes the receiver first.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 type Point
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function swapWith(other Self)
-		let held = self.saved
-		self.saved = other.saved
+
+	function swapWith(mutates self, mutates other Self) where Element implements Copyable
+		let held = self.saved.clone()
+		self.saved = other.saved.clone()
 		other.saved = held
 	end 'swapWith'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 function main() returns ExitCode
-	let b = PointBox.create(Point.create(1))
-	let c = PointBox.create(Point.create(2))
+	var b = PointBox.create(Point.create(1))
+	var c = PointBox.create(Point.create(2))
 	b.swapWith(c)
 	print("{b.saved.x} {c.saved.x}\n")
 	return 0
@@ -563,36 +648,44 @@ parsed before the body.
 // --- file: a_box.maxon
 type Box uses T
 	var saved as T
-	static function create(first T) returns Self
-		return Self{ saved: first }
+
+	static function create(first T) returns Self where T implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next T)
-		self.saved = next
+
+	function replace(mutates self, next T) where T implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 type Outer uses T
 	var inner as Box
-	static function create(first T) returns Self
-		return Self{ inner: Box.create(first) }
+
+	static function create(first T) returns Self where T implements Copyable
+		return Self{inner: Box.create(first)}
 	end 'create'
-	function swapInner(next T)
+
+	function swapInner(mutates self, next T) where T implements Copyable
 		self.inner.replace(next)
 	end 'swapInner'
 end 'Outer'
 // --- file: b_use.maxon
 type Point
 	var x as Count
+
 	static function create(x Count) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	function xValue() returns Count
 		return self.x
 	end 'xValue'
 end 'Point'
+
 typealias PointOuter = Outer with Point
+
 function main() returns ExitCode
-	let o = PointOuter.create(Point.create(7))
+	var o = PointOuter.create(Point.create(7))
 	o.swapInner(Point.create(9))
 	print("{o.inner.saved.xValue()}\n")
 	return 0
@@ -610,17 +703,20 @@ end 'main'
 // --- file: a_use.maxon
 type Point
 	var x as Count
+
 	static function create(x Count) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	function xValue() returns Count
 		return self.x
 	end 'xValue'
 end 'Point'
+
 typealias PointOuter = Outer with Point
+
 function main() returns ExitCode
-	let o = PointOuter.create(Point.create(7))
+	var o = PointOuter.create(Point.create(7))
 	o.swapInner(Point.create(9))
 	print("{o.inner.saved.xValue()}\n")
 	return 0
@@ -628,19 +724,24 @@ end 'main'
 // --- file: b_box.maxon
 type Box uses T
 	var saved as T
-	static function create(first T) returns Self
-		return Self{ saved: first }
+
+	static function create(first T) returns Self where T implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next T)
-		self.saved = next
+
+	function replace(mutates self, next T) where T implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
+
 type Outer uses T
 	var inner as Box
-	static function create(first T) returns Self
-		return Self{ inner: Box.create(first) }
+
+	static function create(first T) returns Self where T implements Copyable
+		return Self{inner: Box.create(first)}
 	end 'create'
-	function swapInner(next T)
+
+	function swapInner(mutates self, next T) where T implements Copyable
 		self.inner.replace(next)
 	end 'swapInner'
 end 'Outer'
@@ -657,26 +758,34 @@ A shared body reassigns the type-parameter field by its bare name from a paramet
 struct of scalars and a `String`, in a loop.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 type Point
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'Point'
+
 type Box uses Element
 	export var saved as Element
-	static function create(first Element) returns Self
-		return Self{ saved: first }
+
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
-	function replace(next Element)
-		saved = next
+
+	function replace(mutates self, next Element) where Element implements Copyable
+		saved = next.clone()
 	end 'replace'
 end 'Box'
+
 typealias PointBox = Box with Point
+
 typealias TextBox = Box with String
+
 function main() returns ExitCode
-	let points = PointBox.create(Point.create(1))
-	let texts = TextBox.create("one")
+	var points = PointBox.create(Point.create(1))
+	var texts = TextBox.create("one")
 	let keptPoint = Point.create(7)
 	let keptText = "seven"
 	for _ in 0 upto 20 'swap'

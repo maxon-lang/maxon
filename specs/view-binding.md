@@ -21,6 +21,7 @@ where the message takes `immutable` data and `E3200` where it takes `isolated` d
 ## Tests
 
 <!-- test: view-binding.a-let-sees-a-write-through-the-var-it-names -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `v` names the record `h.box` holds, so the write through `h` is read back through `v`.
 
 ```maxon
@@ -64,7 +65,7 @@ end 'main'
 typealias Count = int(0 to 1000)
 
 function next(view Count) returns Count
-	return view + 1
+	return try view + 1 otherwise panic("out of range")
 end 'next'
 
 function main() returns ExitCode
@@ -82,6 +83,7 @@ end 'main'
 ```
 
 <!-- test: view-binding.a-let-live-across-an-await-sees-the-coroutines-write -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The coroutine `bump` writes the record `v` names while `main` waits, and the read after the `await` sees it.
 
 ```maxon
@@ -126,6 +128,7 @@ end 'main'
 ```
 
 <!-- test: view-binding.a-write-through-a-let-is-legal -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A `let` may be written through; the write lands in the record `h.box` names.
 
 ```maxon
@@ -168,6 +171,7 @@ A `let` may be stored into a `var` field and pushed onto an array.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -182,17 +186,17 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
-	let other = Holder.create(Box.create(2))
-	let boxes = Boxes.create(0)
+	var h = Holder.create(Box.create(1))
+	var other = Holder.create(Box.create(2))
+	var boxes = Boxes.create(0)
 	h.box.n = 3
 	let v = h.box
-	other.box = v
+	other.box = v.clone()
 	boxes.push(v)
 	print("{other.box.n} {boxes.count()}\n")
 	return 0
@@ -210,6 +214,7 @@ end 'main'
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
 
 type Box
@@ -224,17 +229,17 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
-function stash(b Box, kept mutable Boxes)
-	kept.push(b)
+function stash(b Box, mutates kept Boxes)
+	kept.push(b.clone())
 end 'stash'
 
 function main() returns ExitCode
-	let kept = Boxes.create(0)
-	let h = Holder.create(Box.create(1))
+	var kept = Boxes.create(0)
+	var h = Holder.create(Box.create(1))
 	h.box.n = 3
 	let v = h.box
 	stash(v, kept: kept)
@@ -267,17 +272,17 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
 function first(h Holder) returns Box
-	let v = h.box
+	let v = h.box.clone()
 	return v
 end 'first'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
+	var h = Holder.create(Box.create(1))
 	h.box.n = 3
 	print("{first(h).n}\n")
 	return 0
@@ -308,21 +313,21 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
 function pick(b Box) returns Box
-	return b
+	return b.clone()
 end 'pick'
 
 function first(h Holder) returns Box
-	let v = h.box
+	let v = h.box.clone()
 	return pick(v)
 end 'first'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
+	var h = Holder.create(Box.create(1))
 	h.box.n = 3
 	print("{first(h).n}\n")
 	return 0
@@ -336,6 +341,7 @@ end 'main'
 ```
 
 <!-- test: view-binding.a-let-handed-to-a-function-that-writes-its-parameter-is-legal -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `bump` writes its parameter, and a `let` may be handed to it.
 
 ```maxon
@@ -395,7 +401,7 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
@@ -403,7 +409,7 @@ type Pin
 	let box as Box
 
 	static function over(h Holder) returns Self
-		let v = h.box
+		let v = h.box.clone()
 		return Self{box: v}
 	end 'over'
 
@@ -413,7 +419,7 @@ type Pin
 end 'Pin'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
+	var h = Holder.create(Box.create(1))
 	h.box.n = 3
 	let pin = Pin.over(h)
 	print("{pin.value()}\n")
@@ -445,12 +451,12 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
+	var h = Holder.create(Box.create(1))
 	h.box.n = 3
 	let v = h.box
 	let f = function() gives v.n
@@ -483,15 +489,15 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
+	var h = Holder.create(Box.create(1))
 	h.box.n = 3
 	let n = h.box.n
-	let g = function() gives n + 1
+	let g = function() gives try n + 1 otherwise panic("out of range")
 	print("{g()}\n")
 	return 0
 end 'main'
@@ -504,6 +510,8 @@ end 'main'
 ```
 
 <!-- test: view-binding.error.a-let-sent-to-a-service-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `let` names data its own green thread may write, so it is mutable data of its region: it cannot be frozen for a
 message that takes `immutable` data, and it cannot be given away to one that takes `isolated` data.
 
@@ -524,14 +532,14 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Store
+service Store
 	var seen as Integer
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(p immutable Box) returns Integer
+	export function keep(p frozen with Box) returns Integer
 		self.seen = self.seen + 1
 		return p.n
 	end 'keep'
@@ -545,6 +553,7 @@ function main() returns ExitCode
 	let r = try await h.keep(v) otherwise 0
 	return r as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -552,6 +561,8 @@ error E3207: <fragment>:36:27: 'keep' takes `immutable` 'p'; 'v' is mutable. Fre
 ```
 
 <!-- test: view-binding.error.a-heap-annotated-view-is-refused -->
+<!-- skip: language difference: maxon's @heap, which puts a binding's record on the heap, is not taken, since every record is a box and where a value lies is the compiler's choice, so no attribute stands on a binding and maxon's refusals of @heap are not made (README, Where it differs from Maxon: maxon's @heap is not taken) -->
+<!-- positions: moved -->
 `@heap` places a binding's own record on the heap, and must be followed by `var` or `let`, not `view`.
 
 ```maxon
@@ -566,7 +577,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	@heap view b = Box.create(1)
+	view b = Box.create(1)
 	print("{b.n}\n")
 	return 0
 end 'main'
@@ -600,6 +611,7 @@ error E2010: <fragment>:5:2: Expected 'function' but got 'view'
 ```
 
 <!-- test: view-binding.error.a-module-level-view-is-refused -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 A module-level `view` is not a declaration: `view` is no keyword.
 
 ```maxon
@@ -694,6 +706,7 @@ error E2013: <fragment>:6:2: 'n' is a let and cannot be reassigned
 ```
 
 <!-- test: view-binding.error.a-view-binding-in-a-function-is-refused -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 A local `view` is not a declaration: `view` is no keyword, so the line is refused as any stray word is.
 
 ```maxon

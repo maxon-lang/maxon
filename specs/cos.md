@@ -83,8 +83,8 @@ end 'main'
 <!-- test: cos.with-int-promotion -->
 ```maxon
 function main() returns ExitCode
-	let x = 0  // int
-	let result = Math.cos(x)  // x promoted to 0.0
+	let x = 0 // int
+	let result = Math.cos(x) // x promoted to 0.0
 	if result == 1.0 'check'
 		return 0
 	end 'check'

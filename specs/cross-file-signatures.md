@@ -137,7 +137,7 @@ end 'crossFileInt'
 
 // --- file: b.maxon
 function main() returns ExitCode
-	return crossFileInt() + 1
+	return try crossFileInt() + 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -227,6 +227,7 @@ of both getting whichever one the host's directory walk happened to serve.
 ```maxon
 // --- file: alias.maxon
 public typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 // --- file: main.maxon
@@ -234,20 +235,20 @@ type Holder
 	export var nums as IntArray
 
 	static function create() returns Holder
-		let a = IntArray.create(0)
+		var a = IntArray.create(0)
 		a.push(12)
 		return Self{nums: a}
 	end 'create'
 
 	function more() returns IntArray
-		let a = IntArray.create(0)
+		var a = IntArray.create(0)
 		a.push(14)
 		return a
 	end 'more'
 end 'Holder'
 
 function make() returns IntArray
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(16)
 	return a
 end 'make'
@@ -257,7 +258,7 @@ function main() returns ExitCode
 	let x = try h.nums.get(0) otherwise return 1
 	let y = try h.more().get(0) otherwise return 1
 	let z = try make().get(0) otherwise return 1
-	return (x + y + z) as ExitCode
+	return try (x + y + z) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -278,20 +279,20 @@ type Holder
 	export var nums as IntArray
 
 	static function create() returns Holder
-		let a = IntArray.create(0)
+		var a = IntArray.create(0)
 		a.push(12)
 		return Self{nums: a}
 	end 'create'
 
 	function more() returns IntArray
-		let a = IntArray.create(0)
+		var a = IntArray.create(0)
 		a.push(14)
 		return a
 	end 'more'
 end 'Holder'
 
 function make() returns IntArray
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(16)
 	return a
 end 'make'
@@ -301,11 +302,12 @@ function main() returns ExitCode
 	let x = try h.nums.get(0) otherwise return 1
 	let y = try h.more().get(0) otherwise return 1
 	let z = try make().get(0) otherwise return 1
-	return (x + y + z) as ExitCode
+	return try (x + y + z) as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: alias.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 ```
 ```exitcode
@@ -321,11 +323,12 @@ last; that is the order the compiler compiles, so the pair covers both orders (s
 ```maxon
 // --- file: alias.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Int) returns Int
 
 // --- file: main.maxon
 function twice(n Int) returns Int
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 type Holder
@@ -343,7 +346,7 @@ end 'pick'
 function main() returns ExitCode
 	let h = Holder.create()
 	let f = pick()
-	return (h.op(7) + f(14)) as ExitCode
+	return try (h.op(7) + f(14)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -355,7 +358,7 @@ end 'main'
 ```maxon
 // --- file: main.maxon
 function twice(n Int) returns Int
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 type Holder
@@ -373,11 +376,12 @@ end 'pick'
 function main() returns ExitCode
 	let h = Holder.create()
 	let f = pick()
-	return (h.op(7) + f(14)) as ExitCode
+	return try (h.op(7) + f(14)) as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: alias.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Int) returns Int
 ```
 ```exitcode
@@ -399,12 +403,13 @@ deciding who interns first.
 ```maxon
 // --- file: thief.maxon
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
 
 function smallCount() returns Small
-	let s = SmallArray.create(0)
+	var s = SmallArray.create(0)
 	s.push(3)
-	return s.count()
+	return try s.count() as Small otherwise panic("out of range")
 end 'smallCount'
 
 // --- file: types.maxon
@@ -422,10 +427,11 @@ typealias FieldArray = Array with Field
 
 // --- file: srv.maxon
 typealias Count = int(i64.min to i64.max)
+
 typealias FieldsBuilder = function(Count) returns FieldArray
 
 function buildFields(n Count) returns FieldArray
-	let out = FieldArray.create(0)
+	var out = FieldArray.create(0)
 	out.push(Field.create(n as Integer))
 	return out
 end 'buildFields'
@@ -442,7 +448,7 @@ end 'runBuilder'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return (runBuilder() as ExitCode) + (smallCount() as ExitCode)
+	return try (runBuilder() as ExitCode) + (smallCount() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -472,10 +478,11 @@ typealias FieldArray = Array with Field
 
 // --- file: srv.maxon
 typealias Count = int(i64.min to i64.max)
+
 typealias FieldsBuilder = function(Count) returns FieldArray
 
 function buildFields(n Count) returns FieldArray
-	let out = FieldArray.create(0)
+	var out = FieldArray.create(0)
 	out.push(Field.create(n as Integer))
 	return out
 end 'buildFields'
@@ -492,17 +499,18 @@ end 'runBuilder'
 
 // --- file: thief.maxon
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
 
 function smallCount() returns Small
-	let s = SmallArray.create(0)
+	var s = SmallArray.create(0)
 	s.push(3)
-	return s.count()
+	return try s.count() as Small otherwise panic("out of range")
 end 'smallCount'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return (runBuilder() as ExitCode) + (smallCount() as ExitCode)
+	return try (runBuilder() as ExitCode) + (smallCount() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -606,7 +614,7 @@ type Rec
 	var v as Integer
 
 	static function create(n Integer = 5) returns Self
-		return Self{v: n + 1}
+		return Self{v: try n + 1 otherwise panic("out of range")}
 	end 'create'
 end 'Rec'
 
@@ -629,6 +637,7 @@ end 'main'
 ```maxon
 // --- file: types.maxon
 typealias Integer = int(0 to 100000)
+
 typealias IntArray = Array with Integer
 
 type Bag

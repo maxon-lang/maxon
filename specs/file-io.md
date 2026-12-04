@@ -341,18 +341,15 @@ function main() returns ExitCode
 		print("Write failed")
 		return 1
 	end 'write_err'
-
 	// Read it back with readText
 	let content = try File.readText(path) otherwise 'read_err'
 		print("Read failed")
 		return 2
 	end 'read_err'
-
 	// Clean up
 	try File.delete(path) otherwise 'del_err'
 		print("Delete failed")
 	end 'del_err'
-
 	// Verify content
 	print("{content}")
 	if content.count() != 11 'len_check'
@@ -375,17 +372,13 @@ from every other reason a create can fail.
 ```maxon
 function main() returns ExitCode
 	let path = FilePath from "test_create_text_exists.txt"
-
 	try File.createText(path, content: "first") otherwise 'createFailed'
 		return 1
 	end 'createFailed'
-
 	var answer = 2 as ExitCode
-
 	try File.createText(path, content: "second") otherwise (e) 'refused'
 		answer = 42 if e == FileWriteError.alreadyExists else 3
 	end 'refused'
-
 	try File.delete(path) otherwise return 4
 	return answer
 end 'main'
@@ -416,32 +409,27 @@ let CopyDeleteRetryMs = 50
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'theRunningCopy'
 		print("running\n")
-		let input = Console.stdin()
+		var input = Console.stdin()
 		_ = try input.readLine() otherwise return 0
 		return 0
 	end 'theRunningCopy'
-
 	let executable = try Process.executablePath() otherwise return 1
 	let image = try File.readBinary(executable) otherwise return 2
 	let copy = (FilePath from "test_write_over_a_running_copy.exe").resolve(Directory.currentPath())
-
 	try File.writeBinary(copy, content: image, mode: FilePermission.executable) otherwise 'unwritten'
 		return 3 if deleteTheCopy(copy) else 7
 	end 'unwritten'
-
 	let verdict = verdictOverARunningCopy(copy)
-
 	if not deleteTheCopy(copy) 'copyLeftBehind'
 		return 7
 	end 'copyLeftBehind'
-
 	return verdict
 end 'main'
 
 function verdictOverARunningCopy(copy FilePath) returns ExitCode
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("hold")
-	let running = try StreamingSubprocess.spawn(Executable.path(copy), arguments: argv) otherwise return 4
+	var running = try StreamingSubprocess.spawn(MxExecutable.path(copy.clone()), arguments: argv) otherwise return 4
 	let verdict = verdictWhileItRuns(running, copy: copy)
 	running.closeStdin()
 	let ended = endedCleanly(running)
@@ -449,14 +437,12 @@ function verdictOverARunningCopy(copy FilePath) returns ExitCode
 	return verdict if ended else 6
 end 'verdictOverARunningCopy'
 
-function verdictWhileItRuns(running StreamingSubprocess, copy FilePath) returns ExitCode
-	let output = try running.takeStdout() otherwise return 5
+function verdictWhileItRuns(mutates running StreamingSubprocess, copy FilePath) returns ExitCode
+	var output = try running.takeStdout() otherwise return 5
 	_ = try output.readLine() otherwise return 5
-
 	try File.writeText(copy, content: "") otherwise (e) 'refused'
-		return 42 if e == FileWriteError.busy else (10 + e.ordinal) as ExitCode
+		return 42 if e == FileWriteError.busy else (try (10 + e.ordinal) as ExitCode otherwise panic("out of range"))
 	end 'refused'
-
 	return 2
 end 'verdictWhileItRuns'
 
@@ -471,15 +457,12 @@ function deleteTheCopy(copy FilePath) returns bool
 			if e == FileDeleteError.notFound 'nothingToDelete'
 				return true
 			end 'nothingToDelete'
-
 			if not CopyDeleteWaitsForTheImage 'noWaitingHere'
 				return false
 			end 'noWaitingHere'
-
 			sleep(CopyDeleteRetryMs)
 			continue
 		end 'refused'
-
 		return true
 	end 'eachAttempt'
 end 'deleteTheCopy'
@@ -495,8 +478,7 @@ function main() returns ExitCode
 	let text = try File.readText(FilePath from "test_missing_read_text.txt") otherwise (e) 'unread'
 		return 42 if e == FileReadError.notFound else 1
 	end 'unread'
-
-	return text.count() as ExitCode
+	return try text.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -508,31 +490,23 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let path = FilePath from "test_create_text.txt"
-
 	try File.createText(path, content: "first") otherwise 'createFailed'
 		return 1
 	end 'createFailed'
-
 	var refused = false
-
 	try File.createText(path, content: "second") otherwise 'secondRefused'
 		refused = true
 	end 'secondRefused'
-
 	let content = try File.readText(path) otherwise 'readFailed'
 		return 2
 	end 'readFailed'
-
 	try File.delete(path) otherwise 'deleteFailed'
 		return 3
 	end 'deleteFailed'
-
 	print(content)
-
 	if refused 'refusedTheSecond'
 		return 42
 	end 'refusedTheSecond'
-
 	return 4
 end 'main'
 ```
@@ -557,18 +531,14 @@ function main() returns ExitCode
 	let text = try File.readText(path) otherwise 'readFailed'
 		return 1
 	end 'readFailed'
-
 	if text.byteLength() <= OneReadChunkBytes 'withinOneChunk'
 		return 2
 	end 'withinOneChunk'
-
 	let lines = text.trimEnd().split("\n")
 	let last = try lines.get(lines.count() - 1) otherwise return 3
-
 	if last.startsWith("VmFlags:") 'theWholeFile'
 		return 42
 	end 'theWholeFile'
-
 	return 4
 end 'main'
 ```
@@ -582,44 +552,35 @@ end 'main'
 function main() returns ExitCode
 	let path = FilePath from "test_binary.bin"
 	// Create a byte array with known values
-	let data = ByteArray.create(0)
+	var data = ByteArray.create(0)
 	data.push(65 as Byte)
 	data.push(66 as Byte)
 	data.push(67 as Byte)
-
 	// Write binary file
 	try File.writeBinary(path, content: data) otherwise 'write_err'
 		print("Write failed")
 		return 1
 	end 'write_err'
-
 	// Read it back
 	let readData = try File.readBinary(path) otherwise 'read_err'
 		print("Read failed")
 		return 2
 	end 'read_err'
-
 	// Clean up the temp file
 	try File.delete(path) otherwise 'del_err'
 		print("Delete failed")
 	end 'del_err'
-
 	// Verify count
 	if readData.count() != 3 'count_check'
 		print("Wrong count: {readData.count()}")
 		return 3
 	end 'count_check'
-
 	// Verify first value
-	let b0 = try readData.get(0) otherwise 'e0'
-		return 10
-	end 'e0'
-
+	let b0 = readData.get(0)
 	if b0 != 65 as Byte 'check0'
 		print("Wrong value")
 		return 20
 	end 'check0'
-
 	print("Binary read/write OK")
 	return 42
 end 'main'
@@ -635,52 +596,42 @@ Binary read/write OK
 ```maxon
 function main() returns ExitCode
 	let path = FilePath from "test_file_writer.bin"
-	let first = ByteArray.create(0)
+	var first = ByteArray.create(0)
 	first.push(65 as Byte)
 	first.push(66 as Byte)
-	let second = ByteArray.create(0)
+	var second = ByteArray.create(0)
 	second.push(67 as Byte)
-
-	let writer = try FileWriter.open(path) otherwise 'open_err'
+	var writer = try FileWriter.open(path) otherwise 'open_err'
 		print("Open failed")
 		return 1
 	end 'open_err'
-
 	try writer.write(first) otherwise 'first_err'
 		print("First write failed")
+		try writer.close() otherwise ignore
 		return 2
 	end 'first_err'
-
 	try writer.write(second) otherwise 'second_err'
 		print("Second write failed")
+		try writer.close() otherwise ignore
 		return 3
 	end 'second_err'
-
-	writer.close()
-
+	try writer.close() otherwise panic("out of range")
 	let content = try File.readBinary(path) otherwise 'read_err'
 		print("Read failed")
 		return 4
 	end 'read_err'
-
 	try File.delete(path) otherwise 'del_err'
 		print("Delete failed")
 	end 'del_err'
-
 	if content.count() != 3 'count_check'
 		print("Wrong count: {content.count()}")
 		return 5
 	end 'count_check'
-
-	let last = try content.get(2) otherwise 'e2'
-		return 10
-	end 'e2'
-
+	let last = content.get(2)
 	if last != 67 as Byte 'check_last'
 		print("Wrong value")
 		return 20
 	end 'check_last'
-
 	print("Written bytes survive close")
 	return 42
 end 'main'
@@ -706,53 +657,43 @@ exists. Backed by `MoveFileEx` (Windows), `rename(2)` (POSIX), and
 function main() returns ExitCode
 	let src = FilePath from "test_rename_src.bin"
 	let dst = FilePath from "test_rename_dst.bin"
-
-	let data = ByteArray.create(0)
+	var data = ByteArray.create(0)
 	data.push(70 as Byte)
 	data.push(71 as Byte)
-
 	try File.writeBinary(src, content: data) otherwise 'write_err'
 		print("Write failed")
 		return 1
 	end 'write_err'
-
 	// Rename src -> dst.
 	try File.rename(src, to: dst) otherwise 'rename_err'
 		print("Rename failed")
 		return 2
 	end 'rename_err'
-
 	// Source is gone, destination carries the bytes.
 	if File.exists(src) 'src_remains'
 		print("Source still exists")
 		return 3
 	end 'src_remains'
-
 	let readData = try File.readBinary(dst) otherwise 'read_err'
 		print("Read failed")
 		return 4
 	end 'read_err'
-
 	if readData.count() != 2 'count_check'
 		print("Wrong count: {readData.count()}")
 		return 5
 	end 'count_check'
-
 	// Rename over an existing destination replaces it.
 	try File.writeBinary(src, content: data) otherwise 'rewrite_err'
 		print("Rewrite failed")
 		return 6
 	end 'rewrite_err'
-
 	try File.rename(src, to: dst) otherwise 'replace_err'
 		print("Replace rename failed")
 		return 7
 	end 'replace_err'
-
 	try File.delete(dst) otherwise 'del_err'
 		print("Delete failed")
 	end 'del_err'
-
 	print("Rename OK")
 	return 42
 end 'main'
@@ -770,11 +711,9 @@ A source that is not there is `FileRenameError.notFound`, distinct from a rename
 function main() returns ExitCode
 	let src = FilePath from "test_rename_missing_src.bin"
 	let dst = FilePath from "test_rename_missing_dst.bin"
-
 	try File.rename(src, to: dst) otherwise (e) 'unmoved'
-		return 42 if e == FileRenameError.notFound else (10 + e.ordinal) as ExitCode
+		return 42 if e == FileRenameError.notFound else (try (10 + e.ordinal) as ExitCode otherwise panic("out of range"))
 	end 'unmoved'
-
 	return 1
 end 'main'
 ```
@@ -797,12 +736,10 @@ function main() returns ExitCode
 	let dst = FilePath from "test_rename_new_free_dst.txt"
 	try File.delete(dst) otherwise ignore
 	try File.writeText(src, content: "moved") otherwise return 2
-
 	try File.renameNew(src, to: dst) otherwise 'refused'
 		try File.delete(src) otherwise ignore
 		return 3
 	end 'refused'
-
 	let sourceRemains = File.exists(src)
 	let text = try File.readText(dst) otherwise "(unreadable)"
 	try File.delete(src) otherwise ignore
@@ -827,12 +764,10 @@ function main() returns ExitCode
 	let dst = FilePath from "test_rename_new_taken_dst.txt"
 	try File.writeText(src, content: "source") otherwise return 2
 	try File.writeText(dst, content: "destination") otherwise return 3
-
 	var refused = false
 	try File.renameNew(src, to: dst) otherwise 'taken'
 		refused = true
 	end 'taken'
-
 	let sourceText = try File.readText(src) otherwise "(gone)"
 	let destinationText = try File.readText(dst) otherwise "(gone)"
 	try File.delete(src) otherwise ignore
@@ -859,12 +794,10 @@ function main() returns ExitCode
 	let dst = FilePath from "test_rename_new_missing_dst.txt"
 	try File.delete(src) otherwise ignore
 	try File.delete(dst) otherwise ignore
-
 	var refused = false
 	try File.renameNew(src, to: dst) otherwise 'unmoved'
 		refused = true
 	end 'unmoved'
-
 	let destinationCreated = File.exists(dst)
 	try File.delete(dst) otherwise ignore
 	print("refused {refused}\n")
@@ -891,31 +824,24 @@ function main() returns ExitCode
 	let holding = here.join("file-io-nul-probe\0x")
 	let moved = here.join("file-io-nul-probe-moved")
 	try File.writeText(prefix, content: "x") otherwise return 3
-
 	print("exists {File.exists(holding)}\n")
-
 	if let text = try File.readText(holding) 'read'
 		print("readText answered {text}\n")
 	end 'read' else (e) 'readRefused'
 		print("readText refused {e.name}\n")
 	end 'readRefused'
-
 	try File.writeText(holding, content: "y") otherwise 'writeRefused'
 		print("writeText refused\n")
 	end 'writeRefused'
-
 	try File.rename(holding, to: moved) otherwise (e) 'renameRefused'
 		print("rename refused {e.name}\n")
 	end 'renameRefused'
-
 	try File.delete(holding) otherwise (e) 'deleteRefused'
 		print("delete refused {e.name}\n")
 	end 'deleteRefused'
-
 	print("moved exists {File.exists(moved)}\n")
 	let kept = try File.readText(prefix) otherwise "(gone)"
 	print("prefix holds {kept}\n")
-
 	try File.delete(moved) otherwise ignore
 	try File.delete(prefix) otherwise ignore
 	return 0

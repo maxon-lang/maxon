@@ -1,0 +1,456 @@
+// The table of the built-in types, maxon-bin/ast/builtins_types.tsv (its header says what each kind of row holds): the types every
+// project has before it declares anything, which the function rows (builtins_functions.tsv) name.
+
+let tablePath = "maxon-bin/ast/builtins_types.tsv"
+
+// noneCell is a cell that holds nothing.
+let noneCell = "-"
+
+let primKind = "prim"
+
+let rawPrimKind = "rawPrim"
+
+let libraryKind = "library"
+
+let threadBoundKind = "threadBound"
+
+let nativeDropKind = "nativeDrop"
+
+let absentKind = "absent"
+
+let rangedKind = "ranged"
+
+let extraFieldKind = "extraField"
+
+let builtinKind = "builtin"
+
+let typealiasKind = "typealias"
+
+let recordKind = "record"
+
+let fieldKind = "field"
+
+let viewKind = "view"
+
+let unionKind = "union"
+
+let enumKind = "enum"
+
+let caseKind = "case"
+
+let payloadKind = "payload"
+
+let capabilityKind = "capability"
+
+let markerKind = "marker"
+
+let osHandleWord = "osHandle"
+
+let floatWord = "float"
+
+let rawCallsWord = "rawCalls"
+
+let managedWord = "managed"
+
+let sharedWord = "shared"
+
+// Surface is how a door of maxon's raw surface is refused outside the library tiers (E3185), in maxon's words: what it is or
+// reaches, and what a program uses instead; empty for a door that is open.
+export type Surface
+	export var what as String
+	export var instead as String
+
+	static function fromRow(row tsv.Row, at Count) returns Surface
+		return Surface{what: cell(row, at: at), instead: cell(row, at: try at + 1 otherwise panic("builtin: a column past a Count"))}
+	end 'fromRow'
+
+	static function none() returns Surface
+		return Surface{what: "", instead: ""}
+	end 'none'
+end 'Surface'
+
+// Prim is a type the rows name but other code declares, and the Maxon expression of it inside self's declaration code.
+export type Prim
+	export var key as String
+	export var maxon as String
+
+	static function fromRow(row tsv.Row) returns Prim
+		return Prim{key: row.column(1), maxon: row.column(2)}
+	end 'fromRow'
+end 'Prim'
+
+export typealias Prims = Array with Prim
+
+// RawPrim is a prim of maxon's raw surface, whose name only the library tiers may write.
+export type RawPrim
+	export var key as String
+	export var named as Surface
+
+	static function fromRow(row tsv.Row) returns RawPrim
+		return RawPrim{key: row.column(1), named: Surface.fromRow(row, at: 2)}
+	end 'fromRow'
+end 'RawPrim'
+
+export typealias RawPrims = Array with RawPrim
+
+// LibraryType is a type of maxon's raw surface that the library declares, in the file whose functions are its members.
+export type LibraryType
+	export var line as Count
+	export var name as String
+	export var file as String
+	export var members as StringArray
+	export var osHandle as bool
+	export var named as Surface
+
+	static function fromRow(row tsv.Row) returns LibraryType throws TableError
+		let osHandle = try flag(row, at: 4, word: osHandleWord)
+		return LibraryType{line: row.line, name: row.column(1), file: row.column(2), members: words(row, at: 3), osHandle: osHandle, named: Surface.fromRow(row, at: 5)}
+	end 'fromRow'
+end 'LibraryType'
+
+export typealias LibraryTypes = Array with LibraryType
+
+// ThreadBound is a type the library declares, in its file, whose value is bound to the green thread that made it.
+export type ThreadBound
+	export var line as Count
+	export var name as String
+	export var file as String
+	export var tie as String
+
+	static function fromRow(row tsv.Row) returns ThreadBound
+		return ThreadBound{line: row.line, name: row.column(1), file: row.column(2), tie: row.column(3)}
+	end 'fromRow'
+end 'ThreadBound'
+
+export typealias ThreadBounds = Array with ThreadBound
+
+// NativeDrop is a library type whose drop the compiler emits, and the runtime's entry its drop calls.
+export type NativeDrop
+	export var name as String
+	export var entry as String
+
+	static function fromRow(row tsv.Row) returns NativeDrop
+		return NativeDrop{name: row.column(1), entry: row.column(2)}
+	end 'fromRow'
+end 'NativeDrop'
+
+export typealias NativeDrops = Array with NativeDrop
+
+// AbsentType is a handle type of maxon's raw surface that nothing here declares.
+export type AbsentType
+	export var name as String
+	export var named as Surface
+
+	static function fromRow(row tsv.Row) returns AbsentType
+		return AbsentType{name: row.column(1), named: Surface.fromRow(row, at: 2)}
+	end 'fromRow'
+end 'AbsentType'
+
+export typealias AbsentTypes = Array with AbsentType
+
+// RangedAlias is a built-in ranged alias of maxon's stdlib: its bounds, or its width as a bit pattern where bits is not 0.
+export type RangedAlias
+	export var name as String
+	export var field as String
+	export var lo as String
+	export var hi as String
+	export var float as bool
+	export var bits as Count
+	export var parent as String
+
+	static function fromRow(row tsv.Row) returns RangedAlias throws TableError
+		let float = try flag(row, at: 5, word: floatWord)
+		var bits = 0 as Count
+		let bitsCell = row.column(6)
+		if bitsCell != noneCell 'bits'
+			bits = try Count.fromString(bitsCell) otherwise throw TableError.number(row.line, text: bitsCell)
+			if bits == 0 then throw TableError.number(row.line, text: bitsCell)
+		end 'bits'
+		return RangedAlias{name: row.column(1), field: row.column(2), lo: cell(row, at: 3), hi: cell(row, at: 4), float: float, bits: bits, parent: cell(row, at: 7)}
+	end 'fromRow'
+end 'RangedAlias'
+
+export typealias RangedAliases = Array with RangedAlias
+
+// ExtraField is a field of self's Builtins record that no row gives it, and the value Builtins.empty() holds.
+export type ExtraField
+	export var name as String
+	export var ty as String
+	export var zero as String
+
+	static function fromRow(row tsv.Row) returns ExtraField
+		return ExtraField{name: row.column(1), ty: row.column(2), zero: row.column(3)}
+	end 'fromRow'
+end 'ExtraField'
+
+export typealias ExtraFields = Array with ExtraField
+
+// BuiltinType is a runtime primitive, an ast.BuiltinTy of its own BuiltinKind. raw is whether it is a type of the raw surface,
+// whose name and whose methods are refused as named and methods say.
+export type BuiltinType
+	export var key as String
+	export var name as String
+	export var params as StringArray
+	export var kind as String
+	export var managed as bool
+	export var shared as bool
+	export var keyed as String
+	export var raw as bool
+	export var named as Surface
+	export var methods as Surface
+
+	static function fromRow(row tsv.Row) returns BuiltinType throws TableError
+		var managed = false
+		var shared = false
+		for word in words(row, at: 5) 'flags'
+			if word == managedWord 'managed'
+				managed = true
+			end 'managed' else if word == sharedWord 'shared'
+				shared = true
+			end 'shared' else 'unknown'
+				throw TableError.word(row.line, word: word.clone(), want: "{managedWord} nor {sharedWord}")
+			end 'unknown'
+		end 'flags'
+		return BuiltinType{key: row.column(1), name: row.column(2), params: words(row, at: 3), kind: cell(row, at: 4), managed: managed, shared: shared, keyed: cell(row, at: 6), raw: row.column(7) != noneCell, named: Surface.fromRow(row, at: 7), methods: Surface.fromRow(row, at: 9)}
+	end 'fromRow'
+end 'BuiltinType'
+
+export typealias BuiltinTypes = Array with BuiltinType
+
+// TypeAlias is a built-in typealias of an instance, and the field of Builtins that holds its brand, or empty.
+export type TypeAlias
+	export var name as String
+	export var ty as String
+	export var brand as String
+
+	static function fromRow(row tsv.Row) returns TypeAlias
+		return TypeAlias{name: row.column(1), ty: row.column(2), brand: cell(row, at: 3)}
+	end 'fromRow'
+end 'TypeAlias'
+
+export typealias TypeAliases = Array with TypeAlias
+
+// RecordType is a built-in record, with the declarations of its fields in their order.
+export type RecordType
+	export var key as String
+	export var name as String
+	export var params as StringArray
+	export var fields as StringArray
+	export var conforms as StringArray
+	export var rawCalls as bool
+
+	static function fromRow(row tsv.Row) returns RecordType throws TableError
+		let rawCalls = try flag(row, at: 5, word: rawCallsWord)
+		return RecordType{key: row.column(1), name: row.column(2), params: words(row, at: 3), fields: StringArray.create(0), conforms: words(row, at: 4), rawCalls: rawCalls}
+	end 'fromRow'
+end 'RecordType'
+
+export typealias RecordTypes = Array with RecordType
+
+// View is a member of a built-in generic type that is the same value seen as an instance of another type of the table.
+export type View
+	export var line as Count
+	export var owner as String
+	export var name as String
+	export var ty as String
+	export var raw as Surface
+
+	static function fromRow(row tsv.Row) returns View
+		return View{line: row.line, owner: row.column(1), name: row.column(2), ty: row.column(3), raw: Surface.fromRow(row, at: 4)}
+	end 'fromRow'
+end 'View'
+
+export typealias Views = Array with View
+
+// Case is a case of a built-in union or enum: its name, the Go constant of its index, and the declarations of its payload's
+// fields, none for an enum's.
+export type Case
+	export var name as String
+	export var constant as String
+	export var payload as StringArray
+
+	static function fromRow(row tsv.Row) returns Case
+		return Case{name: row.column(2), constant: row.column(3), payload: StringArray.create(0)}
+	end 'fromRow'
+end 'Case'
+
+export typealias Cases = Array with Case
+
+// UnionType is a built-in union with its cases.
+export type UnionType
+	export var key as String
+	export var name as String
+	export var params as StringArray
+	export var cases as Cases
+
+	static function fromRow(row tsv.Row) returns UnionType
+		return UnionType{key: row.column(1), name: row.column(2), params: words(row, at: 3), cases: Cases.create(0)}
+	end 'fromRow'
+end 'UnionType'
+
+export typealias UnionTypes = Array with UnionType
+
+// EnumType is a built-in enum with its cases.
+export type EnumType
+	export var key as String
+	export var name as String
+	export var cases as Cases
+
+	static function fromRow(row tsv.Row) returns EnumType
+		return EnumType{key: row.column(1), name: row.column(2), cases: Cases.create(0)}
+	end 'fromRow'
+end 'EnumType'
+
+export typealias EnumTypes = Array with EnumType
+
+// CasesOf is the kind of the row that a case row belongs to: the union or enum row read last.
+enum CasesOf
+	none
+	union
+	enum
+end 'CasesOf'
+
+// Types are the rows of the table, each kind in the order of its rows.
+export type Types
+	export var prims as Prims
+	export var rawPrims as RawPrims
+	export var libraries as LibraryTypes
+	export var threadBounds as ThreadBounds
+	export var nativeDrops as NativeDrops
+	export var absents as AbsentTypes
+	export var ranged as RangedAliases
+	export var extraFields as ExtraFields
+	export var builtins as BuiltinTypes
+	export var aliases as TypeAliases
+	export var records as RecordTypes
+	export var views as Views
+	export var unions as UnionTypes
+	export var enums as EnumTypes
+	export var capabilities as StringArray
+	export var markers as StringArray
+
+	static function empty() returns Types
+		return Types{prims: Prims.create(0), rawPrims: RawPrims.create(0), libraries: LibraryTypes.create(0), threadBounds: ThreadBounds.create(0), nativeDrops: NativeDrops.create(0), absents: AbsentTypes.create(0), ranged: RangedAliases.create(0), extraFields: ExtraFields.create(0), builtins: BuiltinTypes.create(0), aliases: TypeAliases.create(0), records: RecordTypes.create(0), views: Views.create(0), unions: UnionTypes.create(0), enums: EnumTypes.create(0), capabilities: StringArray.create(0), markers: StringArray.create(0)}
+	end 'empty'
+end 'Types'
+
+// TableError is a row of the table that it cannot read, at its line.
+export union TableError implements Error
+	unreadable
+	kind(line Count, kind String)
+	columns(line Count, kind String, want Count, found Count)
+	word(line Count, word String, want String)
+	number(line Count, text String)
+	strayField(line Count, record String)
+	strayCase(line Count, owner String)
+	strayPayload(line Count, owner String, name String)
+
+	export function text() returns String
+		return match self 'error'
+			unreadable gives "{tablePath} cannot be read"
+			kind(line, kind) gives "{tablePath}:{line}: {output.quoted(kind)} is no kind of row"
+			columns(line, kind, want, found) gives "{tablePath}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			word(line, word, want) gives "{tablePath}:{line}: {output.quoted(word)} is neither {want}"
+			number(line, text) gives "{tablePath}:{line}: {output.quoted(text)} is not a number"
+			strayField(line, record) gives "{tablePath}:{line}: a field of {record}, which is not the record above it"
+			strayCase(line, owner) gives "{tablePath}:{line}: a case of {owner}, which is not the union or enum above it"
+			strayPayload(line, owner, name) gives "{tablePath}:{line}: a payload of {owner}.{name}, which is not the union case above it"
+		end 'error'
+	end 'text'
+end 'TableError'
+
+// cell is a cell of a row, empty where it is noneCell.
+function cell(row tsv.Row, at Count) returns String
+	let text = row.column(at)
+	if text == noneCell then return ""
+	return text
+end 'cell'
+
+// words are the words of a list cell of a row, none where it is noneCell.
+function words(row tsv.Row, at Count) returns StringArray
+	return tsv.words(row.column(at))
+end 'words'
+
+// flag is whether a cell is its word rather than noneCell.
+function flag(row tsv.Row, at Count, word String) returns bool throws TableError
+	let text = row.column(at)
+	if text == word then return true
+	if text != noneCell then throw TableError.word(row.line, word: text, want: "{word} nor {noneCell}")
+	return false
+end 'flag'
+
+// columnsOf is how many columns a row of a kind has, 0 for a kind the table does not have.
+function columnsOf(kind String) returns Count
+	if kind == capabilityKind or kind == markerKind then return 2
+	if kind == primKind or kind == nativeDropKind or kind == fieldKind or kind == enumKind then return 3
+	if kind == rawPrimKind or kind == threadBoundKind or kind == absentKind or kind == extraFieldKind or kind == typealiasKind then return 4
+	if kind == unionKind or kind == caseKind or kind == payloadKind then return 4
+	if kind == recordKind or kind == viewKind then return 6
+	if kind == libraryKind then return 7
+	if kind == rangedKind then return 8
+	if kind == builtinKind then return 11
+	return 0
+end 'columnsOf'
+
+// parseTypes reads the table's text.
+export function parseTypes(src String) returns Types throws TableError
+	var t = Types.empty()
+	var casesOf = CasesOf.none
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		let want = columnsOf(kind)
+		if want == 0 then throw TableError.kind(row.line, kind: kind)
+		if row.count() != want then throw TableError.columns(row.line, kind: kind, want: want, found: row.count())
+		if kind == unionKind then casesOf = CasesOf.union
+		if kind == enumKind then casesOf = CasesOf.enum
+		try readRow(t, row: row, casesOf: casesOf)
+	end 'rows'
+	return t
+end 'parseTypes'
+
+// readRow adds a row of a kind the table has, of the columns of its kind, to the rows read before it.
+function readRow(mutates t Types, row tsv.Row, casesOf CasesOf) throws TableError
+	let kind = row.column(0)
+	let owner = row.column(1)
+	if kind == fieldKind 'field'
+		if t.records.count() == 0 or t.records.last().key != owner then throw TableError.strayField(row.line, record: owner)
+		t.records.get(t.records.count() - 1).fields.push(row.column(2))
+		return
+	end 'field'
+	if kind == caseKind 'case'
+		if casesOf == CasesOf.union and t.unions.count() > 0 and t.unions.last().key == owner 'union'
+			t.unions.get(t.unions.count() - 1).cases.push(Case.fromRow(row))
+			return
+		end 'union'
+		if casesOf == CasesOf.enum and t.enums.count() > 0 and t.enums.last().key == owner 'enum'
+			t.enums.get(t.enums.count() - 1).cases.push(Case.fromRow(row))
+			return
+		end 'enum'
+		throw TableError.strayCase(row.line, owner: owner)
+	end 'case'
+	if kind == payloadKind 'payload'
+		let name = row.column(2)
+		if casesOf != CasesOf.union or t.unions.count() == 0 or t.unions.last().key != owner then throw TableError.strayPayload(row.line, owner: owner, name: name)
+		var u = t.unions.pop()
+		if u.cases.count() == 0 or u.cases.last().name != name then throw TableError.strayPayload(row.line, owner: owner, name: name)
+		u.cases.get(u.cases.count() - 1).payload.push(row.column(3))
+		t.unions.push(u)
+		return
+	end 'payload'
+	if kind == primKind then t.prims.push(Prim.fromRow(row))
+	if kind == rawPrimKind then t.rawPrims.push(RawPrim.fromRow(row))
+	if kind == libraryKind then t.libraries.push(try LibraryType.fromRow(row))
+	if kind == threadBoundKind then t.threadBounds.push(ThreadBound.fromRow(row))
+	if kind == nativeDropKind then t.nativeDrops.push(NativeDrop.fromRow(row))
+	if kind == absentKind then t.absents.push(AbsentType.fromRow(row))
+	if kind == rangedKind then t.ranged.push(try RangedAlias.fromRow(row))
+	if kind == extraFieldKind then t.extraFields.push(ExtraField.fromRow(row))
+	if kind == builtinKind then t.builtins.push(try BuiltinType.fromRow(row))
+	if kind == typealiasKind then t.aliases.push(TypeAlias.fromRow(row))
+	if kind == recordKind then t.records.push(try RecordType.fromRow(row))
+	if kind == viewKind then t.views.push(View.fromRow(row))
+	if kind == unionKind then t.unions.push(UnionType.fromRow(row))
+	if kind == enumKind then t.enums.push(EnumType.fromRow(row))
+	if kind == capabilityKind then t.capabilities.push(owner.clone())
+	if kind == markerKind then t.markers.push(owner.clone())
+end 'readRow'

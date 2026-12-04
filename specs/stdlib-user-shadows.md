@@ -235,8 +235,9 @@ end 'Clock'
 
 function main() returns ExitCode
 	let c = Clock.make()
-	return c.x as ExitCode
+	return try c.x as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -279,6 +280,7 @@ end 'Clock'
 function main() returns ExitCode
 	return Clock.nowMs()
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -302,8 +304,9 @@ end 'FilePath'
 
 function main() returns ExitCode
 	let child = Directory.currentPath().join("alpha.txt")
-	return (FilePath.make().tag + (child.filename().byteLength() as Integer)) as ExitCode
+	return try (FilePath.make().tag + (child.filename().byteLength() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -331,8 +334,9 @@ end 'FilePath'
 function main() returns ExitCode
 	let mine = FilePath.make()
 	let child = Directory.currentPath().join("alpha.txt")
-	return mine.filename() + (child.filename().byteLength() as ExitCode)
+	return try mine.filename() + (child.filename().byteLength() as ExitCode) otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -357,8 +361,9 @@ function main() returns ExitCode
 	let info = try File.info(Directory.currentPath()) otherwise 'missing'
 		return 90
 	end 'missing'
-	return (FileInfo.make().tag + (1 if info.isDirectory else 0)) as ExitCode
+	return try (FileInfo.make().tag + (1 if info.isDirectory else 0)) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -366,6 +371,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: stdlib-user-shadows.error.the-mint-is-not-reachable-from-user-code -->
+<!-- positions: moved -->
 ⭐ **THE MINTED NAME IS NOT A NAME USER CODE MAY *WRITE* IN A CALL, AND THAT IS THE WHOLE SAFETY ARGUMENT
 FOR MOVING THE STDLIB DECLARATION INTO THE RESERVED SPACE.** `stdlib/Clock.maxon`'s `Clock.nowMs()` becomes
 `__Clock.nowMs()` under this shadow, and the reserved-CALL door has to admit that callee wherever the
@@ -386,6 +392,7 @@ end 'Clock'
 function main() returns ExitCode
 	return __Clock.nowMs() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -393,6 +400,7 @@ error E3004: <fragment>:7:17: call to undefined function '__Clock.nowMs': the '_
 ```
 
 <!-- test: stdlib-user-shadows.error.a-user-reserved-declaration-beside-a-shadow -->
+<!-- positions: moved -->
 ⚠ **A USER `__` DECLARATION IS E2051 WHETHER OR NOT IT COLLIDES WITH A MINT, AND THE DIAGNOSTIC POINTS AT
 THE USER'S OWN LINE.** This case is the TYPE half, and what guards it is that the mint re-probes past every
 name a user declaration already holds — even an ILLEGAL one — so `Clock` moves past this declaration
@@ -415,6 +423,7 @@ end 'Clock'
 function main() returns ExitCode
 	return Clock.make().y as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -422,6 +431,7 @@ error E2051: <fragment>:2:6: identifier '__Clock' is reserved: declarations star
 ```
 
 <!-- test: stdlib-user-shadows.error.a-user-reserved-function-beside-a-shadow -->
+<!-- positions: moved -->
 ⚠⚠ **AND THE OTHER HALF, WHICH THE RE-PROBE STRUCTURALLY CANNOT COVER: `requireUnreservedName` GUARDS EIGHT
 DECLARATION KINDS AND THE CONTEST KNOWS ONLY TYPE NAMES.** A `function`/`let`/`var`/field/parameter/enum-case
 named `__Clock` is invisible to `userDeclaredTypeNames`, so the mint for a shadowed `Clock` IS `__Clock` and
@@ -445,6 +455,7 @@ end '__Clock'
 function main() returns ExitCode
 	return (Clock.make().y + __Clock()) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -452,6 +463,7 @@ error E2051: <fragment>:10:10: identifier '__Clock' is reserved: declarations st
 ```
 
 <!-- test: stdlib-user-shadows.two-user-declarations-still-collide -->
+<!-- positions: moved -->
 ```maxon
 type Clock
 	export var x as Integer
@@ -464,6 +476,7 @@ end 'Clock'
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -533,7 +546,6 @@ end 'PadWidth'
 
 function main() returns ExitCode
 	let p = PadWidth.wide
-
 	match p 'pick'
 		narrow then return 1
 		wide then return 7
@@ -578,7 +590,7 @@ against `stdlib/Builtins.maxon`'s ranged `DecimalDigit`. A same-form test would 
 again blamed on the stdlib line. Both aliases are unmarked, and an unmarked alias is directory-local
 whatever its form, so the two coexist and each answers for its own file.
 ```maxon
-typealias DecimalDigit = function(value ExitCode) returns ExitCode
+typealias DecimalDigit = function(ExitCode) returns ExitCode
 
 function apply(f DecimalDigit, v ExitCode) returns ExitCode
 	return f(v)
@@ -656,18 +668,15 @@ end 'FullRangeInt'
 typealias ValueBoxes = Array with FullRangeInt
 
 function main() returns ExitCode
-	let boxes = ValueBoxes.create(0)
+	var boxes = ValueBoxes.create(0)
 	boxes.push(FullRangeInt.create(3))
 	boxes.push(FullRangeInt.create(4))
-
 	let x = 2.5
 	print("{x}")
-
 	var total = 0 as Value
 	for b in boxes 'each'
-		total = total + b.value
+		total = try total + b.value otherwise panic("out of range")
 	end 'each'
-
 	return total as ExitCode
 end 'main'
 ```
@@ -694,6 +703,7 @@ was never tested. The user's struct is live in the same program and answers for 
 case also fails if the module's meaning wins in the other direction.
 ```maxon
 typealias Value = int(0 to 200)
+
 typealias Bits = int(0 to u64.max)
 
 type FullRangeInt
@@ -707,14 +717,12 @@ end 'FullRangeInt'
 function main() returns ExitCode
 	let p = FullRangeInt.create(11)
 	let n = 48879 as Bits
-
 	print("{n:x}")
 	print("|{n:X}")
 	print("|{n:o}")
 	print("|{n:b}")
 	print("|{n:06x}")
 	print("|{n:d}")
-
 	return p.value
 end 'main'
 ```
@@ -732,6 +740,7 @@ the format specs. Byte for byte the same program with the type renamed to `UserF
 that this one does not share is therefore a fault of the SHADOW and not of `"{n:x}"`.
 ```maxon
 typealias Value = int(0 to 200)
+
 typealias Bits = int(0 to u64.max)
 
 type UserFullRangeInt
@@ -745,14 +754,12 @@ end 'UserFullRangeInt'
 function main() returns ExitCode
 	let p = UserFullRangeInt.create(11)
 	let n = 48879 as Bits
-
 	print("{n:x}")
 	print("|{n:X}")
 	print("|{n:o}")
 	print("|{n:b}")
 	print("|{n:06x}")
 	print("|{n:d}")
-
 	return p.value
 end 'main'
 ```
@@ -771,13 +778,13 @@ compiles and serves `toByteArray`, because a library file never sees an author d
 export typealias Byte = float(0.0 to 1.0)
 
 export function half(b Byte) returns Byte
-	return b / 2.0
+	return try (b / 2.0) as Byte otherwise panic("out of range")
 end 'half'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	let bytes = "hi".toByteArray()
-	let quarter = half(0.5)
+	let quarter = wide.half(0.5)
 	return ((try bytes.get(1) otherwise 0) + (1 if quarter < 0.5 else 0)) as ExitCode
 end 'main'
 ```
@@ -802,7 +809,7 @@ end 'FilePath'
 function main() returns ExitCode
 	let child = Directory.currentPath().join("alpha.txt")
 	let name = child.filename()
-	return lib.FilePath.make().tag + (name.byteLength() as ExitCode)
+	return try lib.FilePath.make().tag + (name.byteLength() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -840,7 +847,6 @@ function main() returns ExitCode
 	if Array.create().ordered(function(a, b) gives a.compare(b)) 'ok'
 		return 0
 	end 'ok'
-
 	return 1
 end 'main'
 ```
@@ -849,6 +855,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.error.an-unthrown-clause-names-the-library-type-as-written -->
+<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (README, Where it differs from Maxon: Errors) -->
 A diagnostic names a moved library type as the author writes it, `stdlib.ParseError`, never by the
 `__ParseError` the shadow moved it to.
 ```maxon
@@ -918,23 +925,20 @@ type Holder
 	function held() returns Small
 		return self.n
 	end 'held'
-
 	typealias Range = int(0 to 9)
 
 	function widened() returns Range
-		return self.n
+		return try self.n as Holder.Range otherwise panic("out of range")
 	end 'widened'
 end 'Holder'
 
 function main() returns ExitCode
 	let span = Range.create(1, finish: 4)
 	var total = 0 as ExitCode
-
 	for v in span 'each'
-		total = total + (v as ExitCode)
+		total = try total + (v as ExitCode) otherwise panic("out of range")
 	end 'each'
-
-	return total + (Holder.make().widened() as ExitCode) + (Holder.make().held() as ExitCode)
+	return try total + (Holder.make().widened() as ExitCode) + (Holder.make().held() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -942,6 +946,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-moved-library-frame-is-named-as-written-in-a-backtrace -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A backtrace through a method of a library type the program shadows names the frame as the author would write
 it, `stdlib.Range.map`, on every lane.
 ```maxon
@@ -978,16 +983,15 @@ Stack trace:
 ```
 
 <!-- test: stdlib-user-shadows.error.a-type-the-library-keeps-private-is-hidden-bare-and-qualified -->
+<!-- positions: moved -->
 `stdlib/FilePath.maxon`'s `ParentComponentRule` carries no `public`, so no author file can name it — bare or
 qualified, one rule for both spellings.
 ```maxon
 function bare(r ParentComponentRule) returns ExitCode
-	_ = r
 	return 1
 end 'bare'
 
 function qualified(r stdlib.ParentComponentRule) returns ExitCode
-	_ = r
 	return 2
 end 'qualified'
 
@@ -1022,8 +1026,8 @@ end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	runB()
+	a.runA()
+	b.runB()
 	return 0
 end 'main'
 ```
@@ -1062,8 +1066,8 @@ end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	runB()
+	a.runA()
+	b.runB()
 	print("main {trunc(round(3.7))}\n")
 	return 0
 end 'main'
@@ -1161,7 +1165,7 @@ end 'Range'
 
 function main() returns ExitCode
 	let bound = await async stdlib.Range.create(1, finish: 4)
-	let doubled = bound.map(function(x) gives x * 2)
+	let doubled = bound.map(function(x) gives try x * 2 otherwise panic("out of range"))
 	return 0 if doubled.count() > 0 else 1
 end 'main'
 ```
@@ -1170,10 +1174,11 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-spawn-reaches-a-shadowed-library-type-by-its-qualified-name -->
+<!-- skip: language difference: a String is built by interpolation, so there is no StringBuilder (README, Where it differs from Maxon: A String is built by interpolation) -->
 A program that declares its own `StringBuilder` spawns the library's `StringBuilder` as a service by writing
 `stdlib.StringBuilder`, the spelling a direct call and an `async` spawn accept.
 ```maxon
-type StringBuilder
+service StringBuilder
 	export var y as Count
 end 'StringBuilder'
 
@@ -1187,17 +1192,23 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-default-spawn-reaches-a-shadowed-library-type-by-its-qualified-name -->
+<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon) -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 A program that declares its own `TextLogHandler` makes the library's `TextLogHandler` the default
 `LogHandler` by writing `stdlib.TextLogHandler`, and the record sent to it is written.
 ```maxon
-type TextLogHandler
+service TextLogHandler
 	export var y as Count
 end 'TextLogHandler'
 
+// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default LogHandler = spawn stdlib.TextLogHandler.create(LogHandlerOptions.create(LogStream.standardOutput, addTime: false, addSource: false))
 
 function main() returns ExitCode
-	let record = freeze LogRecord.create(0, level: LogLevel.info.clone(), message: "up", attrs: LogFieldArray.create(0), file: "main.maxon", line: 1)
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
+	let record = freeze(LogRecord.create(0, level: LogLevel.info.clone(), message: "up", attrs: LogFieldArray.create(0), file: "main.maxon", line: 1))
+	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (README, Where it differs from Maxon)
 	let written = try await LogHandler.current().handle(record) otherwise false
 	return 0 if written else 1
 end 'main'
@@ -1259,10 +1270,11 @@ error E4006: <fragment>:7:35: Type 'stdlib.Range' has no method named 'nosuch'
 ```
 
 <!-- test: stdlib-user-shadows.a-library-file-names-a-library-type-by-its-qualified-name -->
+<!-- skip: language difference: maxon's library root is one module of several files, which here are files of the core and of other modules, and the root holds no file, so a declaration of one is named qualified from another and stdlib.X names the root's own declaration, which it has none of (README, Where it differs from Maxon: The standard library's modules sit in group directories) -->
 A library file reaches another library type through `stdlib.Range`, the spelling an author file writes, and
 the call resolves to the library's `Range` exactly as the bare name would.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public function overlayProbe() returns Count
 	let bound = stdlib.Range.create(1, finish: 4)
 	return bound.map(function(x) gives x * 2).count()
@@ -1282,7 +1294,7 @@ as the bare name would be.
 ```maxon
 function main() returns ExitCode
 	let bound = stdlib.Range.create(1, finish: 4)
-	return bound.map(function(x) gives x * 2).count() as ExitCode
+	return try bound.map(function(x) gives try x * 2 otherwise panic("out of range")).count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1293,7 +1305,7 @@ end 'main'
 A library file names the library's `Count` alias as `stdlib.Count` in a signature, and the program's own `Count`
 type leaves that signature the library's: the program's literal argument reaches it and its answer casts back.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public function overlayCount(n stdlib.Count) returns stdlib.Count
 	return n
 end 'overlayCount'
@@ -1311,7 +1323,7 @@ type Count
 end 'Count'
 
 function main() returns ExitCode
-	return (overlayCount(3) as ExitCode) + Count.make().offset()
+	return try (overlayCount(3) as ExitCode) + Count.make().offset() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1346,8 +1358,8 @@ file's own `Byte` binds that one and keeps a value past the library's range.
 ```maxon
 typealias Byte = int(0 to 60000)
 
-function pick(value T) uses T returns T
-	return value
+function pick(value T) uses T returns T where T implements Copyable
+	return value.clone()
 end 'pick'
 
 function same(left stdlib.Byte, right stdlib.Byte) returns bool
@@ -1370,11 +1382,13 @@ true 50000
 ```
 
 <!-- test: stdlib-user-shadows.a-field-declared-as-the-librarys-byte-keeps-the-librarys-range -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A field declared `stdlib.Byte` in a file whose own `Byte` is wider holds the library's `Byte`: the field of the
 file's own `Byte` takes a value past 255, and a value past 255 stored into the other panics, naming
 `stdlib.Byte`.
 ```maxon
 typealias Byte = int(0 to 60000)
+
 typealias Tally = int(0 to 100000)
 
 type Cell
@@ -1514,14 +1528,17 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-library-extension-reads-the-librarys-alias-past-an-authors-member-alias-of-that-name -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 A program extends `Array` with a member typealias named `ElementIndex`, the name of an alias the library's own `Array`
 extensions spell bare. A library file never sees an author's declaration, so the library's sort keeps indexing with
 the library's `ElementIndex` and sorts an array longer than the program's alias could index.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias TallyArray = Array with Tally
 
 extension Array
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	public typealias ElementIndex = int(0 to 5)
 end 'Array'
 
@@ -1614,7 +1631,7 @@ end 'Color'
 typealias SeenColors = Map with (Color, HashValue)
 
 function main() returns ExitCode
-	let seen = SeenColors.create()
+	var seen = SeenColors.create()
 	seen.upsert(Color.green, value: 7)
 	let found = try seen.get(Color.green) otherwise 0
 	print("{Color.green.hash()} {found}\n")
@@ -1629,6 +1646,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.an-interface-extension-leaves-a-library-conformer-the-members-the-compiler-supplies -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
 An interface extension's member is a default, and a conformer the compiler supplies the member to keeps the compiler's, in
 whatever layer the conformer is declared. The program's `extension Iterable` declares `clone`, which the compiler
 supplies to the library type `ByteView` and to the program's own `Bag`, so the extension is not refused and neither
@@ -1655,7 +1673,7 @@ extension Iterable
 	end 'clone'
 end 'Iterable'
 
-function copyThroughIterable(value T) uses T returns T where T is Iterable
+function copyThroughIterable(value T) uses T returns T where T implements Iterable
 	return value.clone()
 end 'copyThroughIterable'
 
@@ -1665,22 +1683,17 @@ function main() returns ExitCode
 	let viewGeneric = copyThroughIterable(view)
 	var viewLength = 0 as Total
 	var genericLength = 0 as Total
-
 	for _ in viewCopy 'bytes'
 		viewLength = viewLength + 1
 	end 'bytes'
-
 	for _ in viewGeneric 'genericBytes'
 		genericLength = genericLength + 1
 	end 'genericBytes'
-
 	let bagCopy = Bag.create(3).clone()
 	var bagSum = 0 as RangeBound
-
 	for n in bagCopy 'bag'
 		bagSum = bagSum + n
 	end 'bag'
-
 	print("{viewLength} {genericLength} {bagSum}\n")
 	return 0
 end 'main'

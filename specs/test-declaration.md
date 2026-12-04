@@ -167,9 +167,11 @@ end 'main'
 ```
 
 <!-- test: error.rejects-parameters -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 ```maxon
 // --- file: example.maxtest
-test 'takes an argument'(value int)
+test 'takes an argument' (value int)
 	print("ran")
 end 'takes an argument'
 
@@ -183,6 +185,7 @@ error E2001: specs/test-declaration/error.rejects-parameters.maxon:3:25: Expecte
 ```
 
 <!-- test: error.rejects-returns -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 // --- file: example.maxtest
 test 'returns something' returns int
@@ -273,17 +276,13 @@ end 'classify'
 function main() returns ExitCode
 	var total = 0 as Count
 	let tests = [1, 2, 3]
-
 	for test in tests 'loop'
-		total = total + test
+		total = try total + test otherwise panic("out of range")
 	end 'loop'
-
 	let test = Status.ready
-
 	if test == Status.ready 'ready'
-		total = total + classify(test)
+		total = try total + classify(test) otherwise panic("out of range")
 	end 'ready'
-
 	return total
 end 'main'
 ```

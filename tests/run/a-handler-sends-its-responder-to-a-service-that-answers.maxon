@@ -1,0 +1,113 @@
+// A handler that must consult a service defers its answer and sends the responder to the service in a message. A message
+// that carries a value that cannot be dropped takes it `consumes`, names Keep (or no policy), and goes to a service that does
+// not implement StopsNow, so it is never dropped: the service answers through it, and the answer reaches the client from the
+// service, on a connection that is kept. Once the service has stopped, the send fails with the message's own error, whose
+// case serviceStopped gives the responder back to the handler, which answers 503 with it.
+// native-only
+//> HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 9\r\n\r\nwelcome 1HTTP/1.1 403 Forbidden\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+//> checked: 2
+//> HTTP/1.1 503 Service Unavailable\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+function shown(text String) returns String
+	return undated(text).replace("\r\n", with: "\\r\\n")
+end 'shown'
+
+// undated is text with the value of each Date field that is an IMF-fixdate, the second its answer was made in, as <date>.
+function undated(text String) returns String
+	let count = text.byteLength()
+	var kept = ""
+	var done = 0 as Count
+	var at = 0 as Count
+	while (try at + 35 otherwise count) <= count 'scan'
+		if text.sliceBytes(at, endPos: try at + 6 otherwise count) == "Date: " and isFixdate(text.sliceBytes(try at + 6 otherwise count, endPos: try at + 35 otherwise count)) 'date'
+			kept = "{kept}{text.sliceBytes(done, endPos: try at + 6 otherwise count)}<date>"
+			at = try at + 35 otherwise count
+			done = at
+		end 'date' else 'other'
+			at = try at + 1 otherwise count
+		end 'other'
+	end 'scan'
+	return "{kept}{text.sliceBytes(done, endPos: count)}"
+end 'undated'
+
+// isFixdate is whether a value has an IMF-fixdate's shape, `Sun, 06 Nov 1994 08:49:37 GMT`.
+function isFixdate(value String) returns bool
+	return value.byteLength() == 29 and value.byteAt(3) == 44 and value.byteAt(19) == 58 and value.byteAt(22) == 58 and value.sliceBytes(25, endPos: 29) == " GMT"
+end 'isFixdate'
+
+typealias Checks = int(0 to 1000000)
+
+service Auth
+	var checked as Checks
+
+	static function create() returns Self
+		return Self{checked: 0}
+	end 'create'
+
+	@policy Keep
+	export function check(mutates self, token String, consumes responder HttpResponder)
+		self.checked = try self.checked + 1 otherwise 0
+		if token == "good" 'good'
+			responder.respondWith(StatusCode.ok, body: "welcome {self.checked}", contentType: HttpFieldValue.plainText)
+			return
+		end 'good'
+		responder.fail(StatusCode.forbidden)
+	end 'check'
+
+	export function count() returns Checks
+		return self.checked
+	end 'count'
+end 'Auth'
+
+let TokenField = HttpFieldName from "X-Token"
+
+type Gate implements HttpHandler
+	let auth as Auth.handle
+
+	static function create(auth Auth.handle) returns Self
+		return Self{auth: auth.clone()}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let token = match exchange.request.field(TokenField) 'token'
+			found(value) gives value.clone()
+			absent gives ""
+		end 'token'
+		let (responder, answered) = exchange.respondLater()
+		try self.auth.check(token, responder: responder) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(_, responder) then responder.fail(StatusCode.serviceUnavailable)
+			end 'why'
+		end 'refused'
+		return answered
+	end 'handle'
+end 'Gate'
+
+function exchanged(port NetworkPort, request String) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	try client.setReadDeadline(5000) otherwise ignore
+	_ = try client.send(request) otherwise 0
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try client.readSome(4096) otherwise break 'reading'
+		if chunk.isEmpty() then break 'reading'
+		all.append(chunk)
+	end 'reading'
+	try client.close() otherwise ignore
+	return shown(String.from(all))
+end 'exchanged'
+
+function main() returns ExitCode
+	let auth = spawn Auth.create()
+	let stopped = auth.stopped()
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	let serving = server.serve(freeze(Gate.create(auth)))
+	print("{exchanged(port, request: "GET / HTTP/1.1\r\nHost: a\r\nX-Token: good\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\nX-Token: bad\r\nConnection: close\r\n\r\n")}\n")
+	print("checked: {try await auth.count() otherwise 0}\n")
+	auth.handle.shutdown()
+	auth.wait()
+	await stopped
+	print("{exchanged(port, request: "GET / HTTP/1.1\r\nHost: a\r\nX-Token: good\r\nConnection: close\r\n\r\n")}\n")
+	serving.stop(1000)
+	return 0
+end 'main'

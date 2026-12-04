@@ -1,6 +1,6 @@
 You do not care if a defect is pre-existing. Just debug and fix it. One found while a change is in
 progress, and not related to it, is fixed after that change has landed, as its own landing, and named in
-your report (`/land` §10).
+your report (the `land` skill).
 
 **No session is part of the maintainer's agent fleet unless the user starts it as a worker** with the
 `fleet-worker` skill, which holds the whole protocol. Until then send the fleet nothing, whatever
@@ -54,15 +54,15 @@ the grammar accepts.
 This file holds what binds EVERY tree in the repository. The compiler is a project inside it, with its
 own build, gates and traps, and those rules load with it:
 
-- **`maxon-bin/AGENTS.md`** — the compiler: how to build and lint it, the seed, one self-compile (two only
-  for an emitted-runtime change), the compiler that must live in the tree, the targets, and where the rest
-  lives. `stdlib/`, `specs/`, `tests/`, `scripts/` and `examples/` import it, because work there is compiler work.
-- **the `maxon-tools` skill** — the `maxon` MCP tools, `spec-test`'s filters and flags, running a suite by
-  hand and reading its result, `maxon fmt`, the cross and wasm lanes by hand.
-- **the `maxon-coder` skill** — writing Maxon; with it, `compiler.md` (compiler and `runtime/` source,
-  memory safety, ranged aliases, the error-code registry) and `specs.md` (writing and re-pinning spec cases).
-- **the `compiler-workflow` skill** — the long procedures: the `run_scale_test` ladder, `fixpoint.sh`,
-  hosting the x64-linux lane under WSL, staging `vendor/`.
+- **`maxon-bin/AGENTS.md`** — the compiler (`maxon-bin/`, written in Maxon and compiling itself) and every tree it
+  builds and checks: `runtime/`, `stdlib/`, `specs/`, `tests/`, `gen/`, `convert/`, `gate/` and the root scripts.
+  It says how to build it (`.\build.ps1`, `./gate.sh build`: the fetched seed builds C1, C1 builds
+  `maxon-bin/.maxon/maxon`), the gate (`.\check.ps1`, `./check.sh`), landing (`gate land`), the seed (the `seed-*`
+  pre-release `scripts/seed-tag` pins, renewed by `seed.ps1`) and the targets. **Where it and this file differ, it wins
+  for those trees**: its rules on comments, `match` arms, tests and landing replace the ones below there.
+- **the compiler's skills** — `land` (the gate and `gate land`), `write-self` (writing `maxon-bin/` and `runtime/`),
+  `language-change` (a keyword, syntax, rule or diagnostic), `convert-from-maxon` (bringing code and tests of the old
+  compiler, from git history, through `convert/`) and `run-stage`.
 - **the skills** — each named skill is `.claude/skills/<name>/SKILL.md`. An agent that cannot invoke a
   skill reads that file and follows it.
 
@@ -78,12 +78,11 @@ support; LSP, VS Code or MCP behaviour.
 - **The `documenter` skill is the step that does this**, on the finished diff just before the commit,
   in the same pass that writes the change's comments. What follows is what it carries out.
 - **Edit the SOURCE, never the site.** `website/MAINTAINING.md`'s "what changed → which source" map names the
-  `docs/*.md` file (or the error-code registry) that owns each surface.
+  `docs/*.md` file that owns each surface; the error codes' page comes from `maxon-bin/diag/codes.tsv` and `messages.tsv`.
 - **Then regenerate the site:** `node website/scripts/sync-docs.mjs`. The reference pages are generated from
   those sources and `website.yml` fails on drift, so a hand edit to a generated page is overwritten.
-- **The doc-coverage gates catch an undocumented surface:** `maxon test tests/cli --filter=reference-documents`,
-  `tests/mcp --filter=reference-documents`, `tests/docs`. They check names, not truth — a statement the change made
-  false is found by grepping the docs for what changed.
+- **Grep the docs for what changed:** a statement the change made false is found that way. The doc-coverage corpora
+  (`tests/cli`, `tests/mcp`, `tests/docs`) return with the features they cover.
 
 ## Code Quality
 
@@ -96,8 +95,8 @@ Apply these standards when writing or reviewing any code:
 - **Eliminate duplicated code** — refactor shared logic into helper methods. This includes
   pre-existing duplication.
 - **No silent unhandled cases** — `match`/`if` chains that don't cover all cases must throw on the
-  unhandled path, not return a default value. Never use a bare `default` case in `match` — use
-  `default throws` or `default panic("msg")`.
+  unhandled path, not return a default value. A `match` over a closed set names every member with no default
+  arm, so a new member fails the build where it is not handled yet.
 - **No silent `else` fallthrough** — if an `else` branch should never be reached, throw an error.
 - **`try/otherwise` that should never fail** must use `otherwise panic("reason")`.
 - **No skipped work** — look for comments implying something was skipped, deferred, or not fully
@@ -120,8 +119,8 @@ Apply these standards when writing or reviewing any code:
 
 ### Comments — you write none; the `documenter` skill writes them all, just before the commit
 
-**While you are writing code, write NO comments.** Not a `//`, not a `///` doc comment, not the doc
-block above an `ErrorCodeRegistry.maxon` case. **Code changes shape while a change is being written**,
+**While you are writing code, write NO comments.** Not a `//`, not a `///` doc comment, not the meaning
+of a row of `maxon-bin/diag/codes.tsv`. **Code changes shape while a change is being written**,
 so a comment written before the code settles is written and rewritten several times and most of it
 never reaches the commit. Only the final shape is worth commenting, and it does not exist yet.
 

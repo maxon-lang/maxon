@@ -254,12 +254,14 @@ witness to the synthesized `int.equals`.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
-type Pair uses T where T is Equatable
+type Pair uses T where T implements Equatable
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function bothEqual() returns bool
 		return self.a.equals(self.b)
 	end 'bothEqual'
@@ -289,9 +291,8 @@ one that needs its instance's layout descriptor.
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Cell uses T implements Equatable
+type Cell uses T implements Equatable where T implements Droppable
 	export typealias Items = Array with T
-
 	export var n as Val
 
 	static function create(n Val) returns Self
@@ -304,14 +305,13 @@ type Cell uses T implements Equatable
 	end 'equals'
 end 'Cell'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	export typealias C = Cell with T
-
 	var a as C
 	var b as C
 
 	static function create(a C, b C) returns Self
-		return Self{a: a, b: b}
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
 	function same() returns bool
@@ -320,6 +320,7 @@ type Holder uses T
 end 'Holder'
 
 typealias ValCell = Cell with Val
+
 typealias H = Holder with Val
 
 function main() returns ExitCode

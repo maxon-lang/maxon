@@ -37,6 +37,7 @@ about preemption has changed.
 ## Tests
 
 <!-- test: sched-preempt.a-cpu-bound-service-yields-to-a-bystander -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A SERVICE THAT NEVER WAITS DOES NOT HOLD THE ONLY PROCESSOR FOR EVER.** Every iteration of the spinner passes a
 function prologue, so a preemption request reaches it within one sysmon period. The spinner stops only when
@@ -44,6 +45,8 @@ function prologue, so a preemption request reaches it within one sysmon period. 
 spinner's run and no wall-clock budget the host's own load can exhaust decides it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 // Recursive, so it is never inlined and every iteration passes a function prologue.
@@ -54,7 +57,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step((acc * 17 + depth) mod 1000003, depth: depth - 1)
 end 'step'
 
-type Spinner
+service Spinner
 	let released as ReleaseCell
 
 	static function create(released ReleaseCell) returns Self
@@ -74,7 +77,7 @@ type Spinner
 	end 'spin'
 end 'Spinner'
 
-type Bystander
+service Bystander
 	var n as Integer
 
 	static function create() returns Self
@@ -107,6 +110,7 @@ ping=1 spun=true preempted=true
 ```
 
 <!-- test: sched-preempt.preemption-inside-deep-recursion-is-sound -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A PREEMPTION CAN LAND ANYWHERE IN A 20,000-FRAME RECURSION**, including at a prologue whose stack must also
 grow. Every pass recomputes a value that flows through every frame and compares it with the first pass, so
@@ -116,6 +120,8 @@ inside the churn and no wall-clock budget the host's own load can exhaust decide
 the clock, so a busy host does not quietly buy the corruption check fewer of them.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let churnRounds = 3000
@@ -127,7 +133,7 @@ function down(n Integer, acc Integer) returns Integer
 	return down(n - 1, acc: (acc * 31 + n) mod 1000003)
 end 'down'
 
-type Recurser
+service Recurser
 	let released as ReleaseCell
 
 	static function create(released ReleaseCell) returns Self
@@ -148,7 +154,7 @@ type Recurser
 	end 'churn'
 end 'Recurser'
 
-type Bystander
+service Bystander
 	var n as Integer
 
 	static function create() returns Self
@@ -181,6 +187,7 @@ ping=1 wrong=0
 ```
 
 <!-- test: sched-preempt.as-many-spinners-as-processors-cannot-starve-another -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 4 -->
 **EVERY PROCESSOR BUSY WITH A SPINNER, AND `main` AND ONE MORE SERVICE STILL GET A TURN.** No processor is ever
 idle, so only a preemption hands one over. Every spinner stops only when `main` publishes the release, which it
@@ -188,9 +195,14 @@ does after the bystander's reply, so the bystander was answered while every proc
 construction, and a handover that never comes is a TIMEOUT.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias SpinnerHandleArray = Array with Spinner.handle
+
+typealias SpinnerHandleArray = Array with Spinner.owner
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 // Recursive, so it is never inlined and every iteration passes a function prologue.
@@ -201,7 +213,7 @@ function step(acc Integer, depth Integer) returns Integer
 	return step((acc * 17 + depth) mod 1000003, depth: depth - 1)
 end 'step'
 
-type Spinner
+service Spinner
 	let released as ReleaseCell
 
 	static function create(released ReleaseCell) returns Self
@@ -221,7 +233,7 @@ type Spinner
 	end 'spin'
 end 'Spinner'
 
-type Bystander
+service Bystander
 	var n as Integer
 
 	static function create() returns Self
@@ -235,17 +247,18 @@ end 'Bystander'
 
 function main() returns ExitCode
 	let released = ReleaseCell.create(false)
-	let spinners = SpinnerHandleArray.create(0)
+	var spinners = SpinnerHandleArray.create(0)
 	var i = 0 as Count
 	while i < Scheduler.processorCount() 'spawnEach'
-		spinners.push(spawn Spinner.create(released.clone()))
+		let spinner = spawn Spinner.create(released.clone())
+		spinners.push(spinner)
 		i = i + 1
 	end 'spawnEach'
 	let b = spawn Bystander.create()
 	let spun = ReplyPromiseArray.create(0)
 	var k = 0 as Count
 	while k < spinners.count() 'sendEach'
-		let s = try spinners.get(k) otherwise panic("spinners.get out of range at {k}: bounded by the pushes above")
+		let s = (try spinners.get(k as Count) otherwise panic("spinners.get out of range at {k}: bounded by the pushes above")).handle
 		spun.push(try s.spin() otherwise panic("an open mailbox with room takes the send"))
 		k = k + 1
 	end 'sendEach'
@@ -272,6 +285,7 @@ spinners=true ping=1
 ```
 
 <!-- test: sched-preempt.a-preempted-coroutine-resumes-before-its-strand-does-anything-else -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A PREEMPTION TAKES THE PROCESSOR, NEVER THE TURN.** A coroutine gives up its green thread only where it
 waits (`async` is a coroutine, not a thread), so its owner and its siblings may observe what it wrote only
@@ -301,10 +315,15 @@ came before `main` and `nap` were runnable, which exercises nothing.
 typealias Integer = int(i64.min to i64.max)
 
 let attemptCap = 8
+
 let spinFloorMs = 150
+
 let deadlinesDueMs = 35
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias PhaseCell = SharedValue with Integer
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias HonouredCell = SharedValue with bool
 
 // Recursive, so it is never inlined and every iteration passes a function prologue.
@@ -364,11 +383,9 @@ function main() returns ExitCode
 		if seenByOwner == 0 and seenBySibling == 2 'neverStarted'
 			continue
 		end 'neverStarted'
-
 		print("owner={seenByOwner} sibling={seenBySibling} busy={q > 0} preempted={honoured.current()}\n")
 		return 0
 	end 'attempts'
-
 	print("busy had not started in {attemptCap} attempts\n")
 	return 3
 end 'main'
@@ -391,7 +408,9 @@ at least `ms` and until the second preemption has been honoured, so the stop the
 `preempted` reading is not a race against how soon a loaded host's monitor asks.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
+
 typealias Checksums = Array with Integer
 
 let variants = 16
@@ -405,14 +424,14 @@ end 'bit'
 
 function mix(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, p Real, q Real, r Real, s Real, t Real, u Real, v Real, w Real, depth Integer) returns Integer
 	if depth == 0 'leaf'
-		let ints = a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13 + g * 17 + h * 19
-		let floats = bit(p, y: q, weight: 1) + bit(q, y: r, weight: 2) + bit(r, y: s, weight: 4) + bit(s, y: t, weight: 8) + bit(t, y: u, weight: 16) + bit(u, y: v, weight: 32) + bit(v, y: w, weight: 64) + bit(w, y: p, weight: 128)
-		return ints * 256 + floats
+		let ints = try a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13 + g * 17 + h * 19 otherwise panic("out of range")
+		let floats = try bit(p, y: q, weight: 1) + bit(q, y: r, weight: 2) + bit(r, y: s, weight: 4) + bit(s, y: t, weight: 8) + bit(t, y: u, weight: 16) + bit(u, y: v, weight: 32) + bit(v, y: w, weight: 64) + bit(w, y: p, weight: 128) otherwise panic("out of range")
+		return try ints * 256 + floats otherwise panic("out of range")
 	end 'leaf'
-	return mix(h, b: a, c: b, d: c, e: d, f: e, g: f, h: g, p: w, q: p, r: q, s: r, t: s, u: t, v: u, w: v, depth: depth - 1)
+	return mix(h, b: a, c: b, d: c, e: d, f: e, g: f, h: g, p: w, q: p, r: q, s: r, t: s, u: t, v: u, w: v, depth: try depth - 1 otherwise panic("out of range"))
 end 'mix'
 
-type Mixer
+service Mixer
 	var shift as Integer
 	var scale as Real
 
@@ -421,22 +440,22 @@ type Mixer
 	end 'create'
 
 	export function churn(ms Integer) returns Integer
-		let expected = Checksums.create(0)
+		var expected = Checksums.create(0)
 		var k = 0 as Integer
 		while k < variants 'reference'
-			expected.push(mix(k, b: 2 + self.shift, c: 3, d: 4 + self.shift, e: 5, f: 6 + self.shift, g: 7, h: 8 + self.shift, p: 1.5 * self.scale, q: 2.25, r: 3.125 * self.scale, s: 4.0625, t: 5.5 * self.scale, u: 6.75, v: 7.875 * self.scale, w: 8.5, depth: 7))
+			expected.push(mix(k, b: try 2 + self.shift otherwise panic("out of range"), c: 3, d: try 4 + self.shift otherwise panic("out of range"), e: 5, f: try 6 + self.shift otherwise panic("out of range"), g: 7, h: try 8 + self.shift otherwise panic("out of range"), p: 1.5 * self.scale, q: 2.25, r: 3.125 * self.scale, s: 4.0625, t: 5.5 * self.scale, u: 6.75, v: 7.875 * self.scale, w: 8.5, depth: 7))
 			k = k + 1
 		end 'reference'
 		let start = Clock.nowMs()
 		var wrong = 0 as Integer
 		var i = 0 as Integer
-		while (Clock.elapsedMs(start) as Integer) < ms or Scheduler.counters().preempts <= 1 'innerChurn'
+		while (try Clock.elapsedMs(start) as Integer otherwise panic("out of range")) < ms or Scheduler.counters().preempts <= 1 'innerChurn'
 			let k = i mod variants
 			let want = try expected.get(k as ElementIndex) otherwise panic("expected.get out of range at {k}: bounded by variants")
-			if mix(k, b: 2 + self.shift, c: 3, d: 4 + self.shift, e: 5, f: 6 + self.shift, g: 7, h: 8 + self.shift, p: 1.5 * self.scale, q: 2.25, r: 3.125 * self.scale, s: 4.0625, t: 5.5 * self.scale, u: 6.75, v: 7.875 * self.scale, w: 8.5, depth: 7) != want 'differs'
-				wrong = wrong + 1
+			if mix(k, b: try 2 + self.shift otherwise panic("out of range"), c: 3, d: try 4 + self.shift otherwise panic("out of range"), e: 5, f: try 6 + self.shift otherwise panic("out of range"), g: 7, h: try 8 + self.shift otherwise panic("out of range"), p: 1.5 * self.scale, q: 2.25, r: 3.125 * self.scale, s: 4.0625, t: 5.5 * self.scale, u: 6.75, v: 7.875 * self.scale, w: 8.5, depth: 7) != want 'differs'
+				wrong = try wrong + 1 otherwise panic("out of range")
 			end 'differs'
-			i = i + 1
+			i = try i + 1 otherwise panic("out of range")
 		end 'innerChurn'
 		return wrong
 	end 'churn'
@@ -450,7 +469,11 @@ function main() returns ExitCode
 	sleep(20)
 	let wrong1 = await churned1
 	let wrong2 = await churned2
-	print("wrong={wrong1 + wrong2} preempted={Scheduler.counters().preempts > 1}\n")
+	print("wrong={try wrong1 + wrong2 otherwise panic("out of range")} preempted={Scheduler.counters().preempts > 1}\n")
+	m2.handle.shutdown()
+	m2.wait()
+	m1.handle.shutdown()
+	m1.wait()
 	return 0
 end 'main'
 ```
@@ -462,6 +485,7 @@ wrong=0 preempted=true
 ```
 
 <!-- test: sched-preempt.a-call-free-loop-is-preempted-anyway -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A LOOP THAT CALLS NOTHING STILL GIVES UP ITS PROCESSOR.** A request written into the stack guard is read
 only by a function that reserves a frame, so this spinner never reads one; the thread has to be stopped where
@@ -472,11 +496,13 @@ makes is the release read, once per `chunkSteps` steps: it is `__shv_current`, a
 no frame a stack guard is read in, so it is no prologue a request could be taken at.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let chunkSteps = 1000000
 
-type Spinner
+service Spinner
 	let released as ReleaseCell
 
 	static function create(released ReleaseCell) returns Self
@@ -500,7 +526,7 @@ type Spinner
 	end 'spin'
 end 'Spinner'
 
-type Bystander
+service Bystander
 	var n as Integer
 
 	static function create() returns Self
@@ -533,6 +559,7 @@ ping=1 spun=true preempted=true
 ```
 
 <!-- test: sched-preempt.every-processor-in-a-call-free-loop-still-yields -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 4 -->
 **ONE CALL-FREE SPINNER PER PROCESSOR, AND A FIFTH SERVICE STILL GETS A TURN.** No processor is ever idle and
 no spinner ever reaches a prologue, so only stopping a thread where it runs hands one over. Every spinner stops
@@ -541,14 +568,19 @@ while every processor was still busy by construction, and a handover that never 
 a spinner makes is the release read, as in the previous case.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias SpinnerHandleArray = Array with Spinner.handle
+
+typealias SpinnerHandleArray = Array with Spinner.owner
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let chunkSteps = 1000000
 
-type Spinner
+service Spinner
 	let released as ReleaseCell
 
 	static function create(released ReleaseCell) returns Self
@@ -572,7 +604,7 @@ type Spinner
 	end 'spin'
 end 'Spinner'
 
-type Bystander
+service Bystander
 	var n as Integer
 
 	static function create() returns Self
@@ -586,17 +618,18 @@ end 'Bystander'
 
 function main() returns ExitCode
 	let released = ReleaseCell.create(false)
-	let spinners = SpinnerHandleArray.create(0)
+	var spinners = SpinnerHandleArray.create(0)
 	var i = 0 as Count
 	while i < Scheduler.processorCount() 'spawnEach'
-		spinners.push(spawn Spinner.create(released.clone()))
+		let spinner = spawn Spinner.create(released.clone())
+		spinners.push(spinner)
 		i = i + 1
 	end 'spawnEach'
 	let b = spawn Bystander.create()
 	let spun = ReplyPromiseArray.create(0)
 	var k = 0 as Count
 	while k < spinners.count() 'sendEach'
-		let s = try spinners.get(k) otherwise panic("spinners.get out of range at {k}: bounded by the pushes above")
+		let s = (try spinners.get(k as Count) otherwise panic("spinners.get out of range at {k}: bounded by the pushes above")).handle
 		spun.push(try s.spin() otherwise panic("an open mailbox with room takes the send"))
 		k = k + 1
 	end 'sendEach'
@@ -633,9 +666,10 @@ how soon a loaded host's monitor asks.
 typealias Integer = int(i64.min to i64.max)
 
 let rounds = 40
+
 let stepsPerRound = 2000000
 
-type Churner
+service Churner
 	var n as Integer
 
 	static function create() returns Self
@@ -667,14 +701,14 @@ type Churner
 			var z = 8.5 as FullRangeFloat
 			var i = 0 as Integer
 			while i < stepsPerRound 'spin'
-				a = (a * 31 + i) mod 1000003
-				b = (b * 17 + a) mod 1000003
-				c = (c * 13 + b) mod 1000003
-				d = (d * 11 + c) mod 1000003
-				e = (e * 7 + d) mod 1000003
-				f = (f * 5 + e) mod 1000003
-				g = (g * 3 + f) mod 1000003
-				h = (h * 2 + g) mod 1000003
+				a = try (a * 31 + i) mod 1000003 otherwise panic("out of range")
+				b = try (b * 17 + a) mod 1000003 otherwise panic("out of range")
+				c = try (c * 13 + b) mod 1000003 otherwise panic("out of range")
+				d = try (d * 11 + c) mod 1000003 otherwise panic("out of range")
+				e = try (e * 7 + d) mod 1000003 otherwise panic("out of range")
+				f = try (f * 5 + e) mod 1000003 otherwise panic("out of range")
+				g = try (g * 3 + f) mod 1000003 otherwise panic("out of range")
+				h = try (h * 2 + g) mod 1000003 otherwise panic("out of range")
 				p = p * 0.5 + q
 				q = q * 0.5 + u
 				u = u * 0.5 + v
@@ -685,39 +719,39 @@ type Churner
 				z = z * 0.5 + p
 				i = i + 1
 			end 'spin'
-			var mix = a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13 + g * 17 + h * 19
+			var mix = try a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13 + g * 17 + h * 19 otherwise panic("out of range")
 			if p > q 'pq'
-				mix = mix + 1
+				mix = try mix + 1 otherwise panic("out of range")
 			end 'pq'
 			if q > u 'qu'
-				mix = mix + 2
+				mix = try mix + 2 otherwise panic("out of range")
 			end 'qu'
 			if u > v 'uv'
-				mix = mix + 4
+				mix = try mix + 4 otherwise panic("out of range")
 			end 'uv'
 			if v > w 'vw'
-				mix = mix + 8
+				mix = try mix + 8 otherwise panic("out of range")
 			end 'vw'
 			if w > x 'wx'
-				mix = mix + 16
+				mix = try mix + 16 otherwise panic("out of range")
 			end 'wx'
 			if x > y 'xy'
-				mix = mix + 32
+				mix = try mix + 32 otherwise panic("out of range")
 			end 'xy'
 			if y > z 'yz'
-				mix = mix + 64
+				mix = try mix + 64 otherwise panic("out of range")
 			end 'yz'
 			if z > p 'zp'
-				mix = mix + 128
+				mix = try mix + 128 otherwise panic("out of range")
 			end 'zp'
 			if r == 0 'reference'
 				expected = mix
 			end 'reference' else 'compare'
 				if mix != expected 'differs'
-					wrong = wrong + 1
+					wrong = try wrong + 1 otherwise panic("out of range")
 				end 'differs'
 			end 'compare'
-			r = r + 1
+			r = try r + 1 otherwise panic("out of range")
 		end 'rounds'
 		return wrong
 	end 'churn'
@@ -729,6 +763,8 @@ function main() returns ExitCode
 	sleep(20)
 	let wrong = await churned
 	print("wrong={wrong} preempted={Scheduler.counters().preempts > 0}\n")
+	c.handle.shutdown()
+	c.wait()
 	return 0
 end 'main'
 ```
@@ -758,12 +794,12 @@ let holdMs = 30
 // Recursive, so it is never inlined and every iteration passes a function prologue.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
-		return (acc * 31 + 7) mod 1000003
+		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
 	end 'leaf'
-	return step((acc * 17 + depth) mod 1000003, depth: depth - 1)
+	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-type Echo
+service Echo
 	var n as Integer
 
 	static function create() returns Self
@@ -771,7 +807,7 @@ type Echo
 	end 'create'
 
 	export function ping() returns Integer
-		return Scheduler.counters().preempts as Integer
+		return try Scheduler.counters().preempts as Integer otherwise panic("out of range")
 	end 'ping'
 end 'Echo'
 
@@ -780,11 +816,13 @@ function main() returns ExitCode
 	let reply = try e.ping() otherwise panic("an open mailbox with room takes the send")
 	let start = Clock.nowMs()
 	var acc = 0 as Integer
-	while (Clock.elapsedMs(start) as Integer) < holdMs 'hold'
+	while (try Clock.elapsedMs(start) as Integer otherwise panic("out of range")) < holdMs 'hold'
 		acc = step(acc, depth: 4)
 	end 'hold'
 	let p = await reply
 	print("ping={p} held={acc mod 2 + 1 > 0} preempted={Scheduler.counters().preempts} retaken={Scheduler.counters().retakes}\n")
+	e.handle.shutdown()
+	e.wait()
 	return 0
 end 'main'
 ```
@@ -818,10 +856,13 @@ is not a disturbed attempt but its own printed line and exit 3, as is running ou
 distinct failure rather than a timeout.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 let burstCap = 100000
+
 let attemptCap = 20
 
 enum Attempt implements Error
@@ -833,12 +874,12 @@ end 'Attempt'
 // Recursive, so it is never inlined and every iteration passes a function prologue.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
-		return (acc * 31 + 7) mod 1000003
+		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
 	end 'leaf'
-	return step((acc * 17 + depth) mod 1000003, depth: depth - 1)
+	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-type Marker
+service Marker
 	var id as Integer
 
 	static function create(id Integer) returns Self
@@ -857,9 +898,12 @@ function attempt() returns (Integer, Integer) throws Attempt
 	let a = spawn Marker.create(1)
 	let b = spawn Marker.create(2)
 	if Scheduler.counters().preempts != c0 'early'
+		b.handle.shutdown()
+		b.wait()
+		a.handle.shutdown()
+		a.wait()
 		throw Attempt.preemptedBeforeTheWindow
 	end 'early'
-
 	var acc = 0 as Integer
 	var bursts = 0 as Integer
 	while Scheduler.counters().preempts == c0 and bursts < burstCap 'hold'
@@ -871,24 +915,39 @@ function attempt() returns (Integer, Integer) throws Attempt
 		bursts = bursts + 1
 	end 'hold'
 	if Scheduler.counters().preempts == c0 'silent'
+		b.handle.shutdown()
+		b.wait()
+		a.handle.shutdown()
+		a.wait()
 		throw Attempt.neverAsked
 	end 'silent'
-
 	let c = spawn Marker.create(3)
-	let replies = ReplyPromiseArray.create(0)
+	var replies = ReplyPromiseArray.create(0)
 	replies.push(try a.rank() otherwise panic("an open mailbox with room takes the send"))
 	replies.push(try b.rank() otherwise panic("an open mailbox with room takes the send"))
 	replies.push(try c.rank() otherwise panic("an open mailbox with room takes the send"))
 	let first = replies.awaitAny()
 	var sum = 0 as Integer
-	for p in replies 'drainthemall'
-		sum = sum + (await p)
+	for p in replies.drain() 'drainthemall'
+		sum = try sum + (await p) otherwise panic("out of range")
 	end 'drainthemall'
-	if Scheduler.counters().preempts != c0 + 1 'late'
+	if Scheduler.counters().preempts != (try c0 + 1 otherwise panic("out of range")) 'late'
+		c.handle.shutdown()
+		c.wait()
+		b.handle.shutdown()
+		b.wait()
+		a.handle.shutdown()
+		a.wait()
 		throw Attempt.preemptedAfterTheWindow
 	end 'late'
-
-	return (first as Integer, sum)
+	let result = (try first as Integer otherwise panic("out of range"), sum)
+	c.handle.shutdown()
+	c.wait()
+	b.handle.shutdown()
+	b.wait()
+	a.handle.shutdown()
+	a.wait()
+	return result
 end 'attempt'
 
 function monitorNeverAsked() returns ExitCode
@@ -904,7 +963,7 @@ function main() returns ExitCode
 			match e 'why'
 				neverAsked then return monitorNeverAsked()
 				preemptedBeforeTheWindow or
-					preemptedAfterTheWindow then continue
+				preemptedAfterTheWindow then continue
 			end 'why'
 		end 'disturbed'
 		print("first={outcome.0} sum={outcome.1}\n")
@@ -922,6 +981,7 @@ first=1 sum=6
 ```
 
 <!-- test: sched-preempt.a-loop-that-only-spawns-is-preempted-at-a-spawn -->
+<!-- skip: scheduler difference: a spawn is not a preemption point, since runtime code is never stopped, so the loop is preempted only where timing happens to stop it elsewhere and the test passes by chance (README, Where it differs from Maxon: the scheduler's preemption and wake points) -->
 <!-- procs: 1 -->
 **A `main` THAT ONLY SPAWNS AND SENDS IS ASKED TO YIELD AT A `spawn`.** A spawn is a preemption point, as
 Go's `newproc` is: it is not `nosplit`, so a pending request lands at the next `go` statement. The loop below
@@ -933,12 +993,14 @@ answers its one message and exits. Each is a single boolean, never a count, so a
 the same line; `sum` checks every reply was produced.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias ReplyPromise = Promise with Integer
+
 typealias ReplyPromiseArray = Array with ReplyPromise
 
 let spawnCount = 100000
 
-type Doubler
+service Doubler
 	var index as Integer
 
 	static function create(index Integer) returns Self
@@ -951,19 +1013,17 @@ type Doubler
 end 'Doubler'
 
 function main() returns ExitCode
-	let replies = ReplyPromiseArray.create(0)
+	var replies = ReplyPromiseArray.create(0)
 	replies.reserve(spawnCount)
 	for index in 0 upto spawnCount 'spawnDoublers'
 		let doubler = spawn Doubler.create(index as Integer)
 		replies.push(try doubler.doubled() otherwise panic("a fresh doubler takes its only message"))
 	end 'spawnDoublers'
-
 	let afterSpawns = Scheduler.counters()
 	var sum = 0 as Integer
-	for reply in replies 'awaitDoublers'
+	for reply in replies.drain() 'awaitDoublers'
 		sum = sum + (await reply)
 	end 'awaitDoublers'
-
 	print("preempted={afterSpawns.preempts > 0} ran={afterSpawns.recycledThreads > 0} sum={sum}\n")
 	return 0
 end 'main'
@@ -989,7 +1049,7 @@ time (`subprocess-unsupported.md`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Echo
+service Echo
 	var n as Integer
 
 	static function create() returns Self
@@ -1005,9 +1065,12 @@ function child() returns ExitCode
 	let e = spawn Echo.create()
 	let p = try await e.ping() otherwise 0
 	if p != 1 'unanswered'
+		e.handle.shutdown()
+		e.wait()
 		return 3
 	end 'unanswered'
-
+	e.handle.shutdown()
+	e.wait()
 	return 0
 end 'child'
 
@@ -1015,16 +1078,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_PREEMPT": "maybe"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child exit={run.exitCode()}\n")
 	return 0
 end 'main'

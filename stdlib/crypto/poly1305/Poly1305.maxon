@@ -1,0 +1,231 @@
+/// The Poly1305 one-time authenticator (RFC 8439): a 16-byte tag under a 32-byte key used for one message.
+/// @category Crypto
+typealias Poly1305Word = bits(64)
+
+typealias Poly1305Words = Array with Poly1305Word
+
+/// Why `Poly1305.mac` refused a key.
+public enum Poly1305Error implements Error
+	invalidKeyLength
+end 'Poly1305Error'
+
+let poly1305KeyBytes = 32
+
+let poly1305BlockBytes = 16
+
+let poly1305BitsPerByte = 8
+
+let poly1305PadByte = 1
+
+let poly1305AllOnes = u64.max as Poly1305Word
+
+let poly1305ZeroWord = 0 as Poly1305Word
+
+function poly1305Select(kept Poly1305Word, replacement Poly1305Word, mask Poly1305Word) returns Poly1305Word
+	return (kept and (mask xor poly1305AllOnes)) or (replacement and mask)
+end 'poly1305Select'
+
+/// The Poly1305 authenticator.
+public type Poly1305
+	/// The 16-byte tag of `message` under a 32-byte one-time `key`. A key must never tag two messages.
+	public static function mac(key ByteArray, message ByteArray) returns ByteArray throws Poly1305Error
+		if key.count() != poly1305KeyBytes then throw Poly1305Error.invalidKeyLength
+		let r0 = poly1305ReadHalf(key, off: 0, limit: poly1305KeyBytes) and poly1305LowClamp
+		let r1 = poly1305ReadHalf(key, off: poly1305HalfBlockBytes, limit: poly1305KeyBytes) and poly1305HighClamp
+		var h0 = poly1305ZeroWord
+		var h1 = poly1305ZeroWord
+		var h2 = poly1305ZeroWord
+		var blockStart = 0 as ElementIndex
+		let limit = message.count()
+		while blockStart < limit 'eachBlock'
+			// Each block is read with a 1 appended: bit 128 for a full block, the `poly1305PadByte` `poly1305ReadHalf`
+			// puts at `limit` for a short last one.
+			var highBit = poly1305ZeroWord
+			var m0 = poly1305ZeroWord
+			var m1 = poly1305ZeroWord
+			if limit - blockStart >= poly1305BlockBytes 'full'
+				highBit = poly1305OneWord
+				m0 = (try __Builtins.readLittleEndian(message, blockStart, poly1305HalfBlockBytes) otherwise panic("poly1305: a block inside the message is missing")) as Poly1305Word
+				m1 = (try __Builtins.readLittleEndian(message, blockStart + poly1305HalfBlockBytes, poly1305HalfBlockBytes) otherwise panic("poly1305: a block inside the message is missing")) as Poly1305Word
+			end 'full' else 'short'
+				m0 = poly1305ReadHalf(message, off: blockStart, limit: limit)
+				m1 = poly1305ReadHalf(message, off: blockStart + poly1305HalfBlockBytes, limit: limit)
+			end 'short'
+			(h0, h1, h2) = poly1305Block(r0, r1: r1, h0: h0, h1: h1, h2: h2, m0: m0, m1: m1, highBit: highBit)
+			blockStart = blockStart + poly1305BlockBytes
+		end 'eachBlock'
+		// h + 5 carries past 2^130 exactly when h ≥ p = 2^130 − 5, and then its low 128 bits are those of h − p. The
+		// result is selected by mask, never by branch, so the time does not depend on h.
+		let g0 = poly1305Add(h0, right: poly1305ReductionAddend, carry: poly1305ZeroWord)
+		let g0Carry = poly1305Carry(h0, right: poly1305ReductionAddend, carry: poly1305ZeroWord)
+		let g1 = poly1305Add(h1, right: poly1305ZeroWord, carry: g0Carry)
+		let g2 = h2 + poly1305Carry(h1, right: poly1305ZeroWord, carry: g0Carry)
+		let mask = (g2 shr poly1305TopShift) * poly1305AllOnes
+		let low = poly1305Select(h0, replacement: g0, mask: mask)
+		let high = poly1305Select(h1, replacement: g1, mask: mask)
+		let s0 = poly1305ReadHalf(key, off: poly1305BlockBytes, limit: poly1305KeyBytes)
+		let s1 = poly1305ReadHalf(key, off: poly1305BlockBytes + poly1305HalfBlockBytes, limit: poly1305KeyBytes)
+		let tag0 = poly1305Add(low, right: s0, carry: poly1305ZeroWord)
+		let tag1 = high + s1 + poly1305Carry(low, right: s0, carry: poly1305ZeroWord)
+		var tag = ByteArray.create(poly1305BlockBytes, zeroed: false)
+		tag.appendWord64(tag0 as Word64)
+		tag.appendWord64(tag1 as Word64)
+		return tag
+	end 'mac'
+end 'Poly1305'
+
+// poly1305Finish is the tag of the accumulator h0, h1, h2 under the key's s.
+function poly1305Finish(s0 Poly1305Word, s1 Poly1305Word, h0 Poly1305Word, h1 Poly1305Word, h2 Poly1305Word) returns (Poly1305Word, Poly1305Word)
+	// h + 5 carries past 2^130 exactly when h ≥ p = 2^130 − 5, and then its low 128 bits are those of h − p. The
+	// result is selected by mask, never by branch, so the time does not depend on h.
+	let g0 = poly1305Add(h0, right: poly1305ReductionAddend, carry: poly1305ZeroWord)
+	let g0Carry = poly1305Carry(h0, right: poly1305ReductionAddend, carry: poly1305ZeroWord)
+	let g1 = poly1305Add(h1, right: poly1305ZeroWord, carry: g0Carry)
+	let g2 = h2 + poly1305Carry(h1, right: poly1305ZeroWord, carry: g0Carry)
+	let mask = (g2 shr poly1305TopShift) * poly1305AllOnes
+	let low = poly1305Select(h0, replacement: g0, mask: mask)
+	let high = poly1305Select(h1, replacement: g1, mask: mask)
+	let tag0 = poly1305Add(low, right: s0, carry: poly1305ZeroWord)
+	let tag1 = high + s1 + poly1305Carry(low, right: s0, carry: poly1305ZeroWord)
+	return (tag0, tag1)
+end 'poly1305Finish'
+
+// Poly1305Aead is ChaCha20-Poly1305's tag made a part at a time: the additional data padded to a block, the text's ranges
+// in order, each but the last a whole number of blocks, the last padded, and the block of the lengths, so that an open may
+// hash a stretch of the ciphertext and decrypt it while it is at hand.
+type Poly1305Aead
+	let r0 as Poly1305Word
+	let r1 as Poly1305Word
+	let s0 as Poly1305Word
+	let s1 as Poly1305Word
+	var h0 as Poly1305Word
+	var h1 as Poly1305Word
+	var h2 as Poly1305Word
+
+	// start reads the one-time key's four words, the clamped multiplier and the pad, and keeps them, not the key's bytes.
+	export static function start(key ArrayView with Byte, additionalData ArrayView with Byte) returns Poly1305Aead
+		let r0 = poly1305ReadHalf(key, off: 0, limit: poly1305KeyBytes) and poly1305LowClamp
+		let r1 = poly1305ReadHalf(key, off: poly1305HalfBlockBytes, limit: poly1305KeyBytes) and poly1305HighClamp
+		let s0 = poly1305ReadHalf(key, off: poly1305BlockBytes, limit: poly1305KeyBytes)
+		let s1 = poly1305ReadHalf(key, off: poly1305BlockBytes + poly1305HalfBlockBytes, limit: poly1305KeyBytes)
+		let (h0, h1, h2) = poly1305Absorb(r0, r1: r1, start0: poly1305ZeroWord, start1: poly1305ZeroWord, start2: poly1305ZeroWord, data: additionalData, from: 0, until: additionalData.count())
+		return Self{r0: r0, r1: r1, s0: s0, s1: s1, h0: h0, h1: h1, h2: h2}
+	end 'start'
+
+	export function absorb(mutates self, text ByteArray, from ElementIndex, until ElementIndex)
+		(h0, h1, h2) = poly1305Absorb(r0, r1: r1, start0: h0, start1: h1, start2: h2, data: text, from: from, until: until)
+	end 'absorb'
+
+	// tag is the tag's two little-endian words, after the block of the lengths, which is absorbed from its words.
+	export function tag(additionalBytes Count, textBytes Count) returns (Poly1305Word, Poly1305Word)
+		let (f0, f1, f2) = poly1305Block(r0, r1: r1, h0: h0, h1: h1, h2: h2, m0: additionalBytes as Poly1305Word, m1: textBytes as Poly1305Word, highBit: poly1305OneWord)
+		return poly1305Finish(s0, s1: s1, h0: f0, h1: f1, h2: f2)
+	end 'tag'
+end 'Poly1305Aead'
+
+// poly1305Absorb is the accumulator h0, h1, h2 after the data's bytes from from to until, a block at a time, a short last
+// block padded with zeros to a whole one and read as a full one, as ChaCha20-Poly1305 pads each of its parts, each block by
+// poly1305Block.
+function poly1305Absorb(r0 Poly1305Word, r1 Poly1305Word, start0 Poly1305Word, start1 Poly1305Word, start2 Poly1305Word, data ArrayView with Byte, from ElementIndex, until ElementIndex) returns (Poly1305Word, Poly1305Word, Poly1305Word)
+	var h0 = start0
+	var h1 = start1
+	var h2 = start2
+	var blockStart = from
+	while blockStart < until 'eachBlock'
+		// Each block is read with bit 128 set, a short last one padded with zeros first.
+		var highBit = poly1305ZeroWord
+		var m0 = poly1305ZeroWord
+		var m1 = poly1305ZeroWord
+		if until - blockStart >= poly1305BlockBytes 'full'
+			highBit = poly1305OneWord
+			m0 = (try __Builtins.readLittleEndian(data, blockStart, poly1305HalfBlockBytes) otherwise panic("poly1305: a block inside the message is missing")) as Poly1305Word
+			m1 = (try __Builtins.readLittleEndian(data, blockStart + poly1305HalfBlockBytes, poly1305HalfBlockBytes) otherwise panic("poly1305: a block inside the message is missing")) as Poly1305Word
+		end 'full' else 'zeros'
+			highBit = poly1305OneWord
+			m0 = _helpers.readOrderedWord(data, off: blockStart, width: poly1305HalfBlockBytes, limit: until, order: _helpers.ByteOrder.littleEndian) as Poly1305Word
+			m1 = _helpers.readOrderedWord(data, off: try blockStart + poly1305HalfBlockBytes otherwise panic("out of range"), width: poly1305HalfBlockBytes, limit: until, order: _helpers.ByteOrder.littleEndian) as Poly1305Word
+		end 'zeros'
+		(h0, h1, h2) = poly1305Block(r0, r1: r1, h0: h0, h1: h1, h2: h2, m0: m0, m1: m1, highBit: highBit)
+		blockStart = try blockStart + poly1305BlockBytes otherwise panic("out of range")
+	end 'eachBlock'
+	return (h0, h1, h2)
+end 'poly1305Absorb'
+
+// poly1305Block is the accumulator h0, h1, h2 after one block of the words m0, m1, with highBit the bit past its 128: h + m,
+// times r, reduced mod 2^130 − 5 to below 2^131.
+function poly1305Block(r0 Poly1305Word, r1 Poly1305Word, h0 Poly1305Word, h1 Poly1305Word, h2 Poly1305Word, m0 Poly1305Word, m1 Poly1305Word, highBit Poly1305Word) returns (Poly1305Word, Poly1305Word, Poly1305Word)
+	let a0 = poly1305Add(h0, right: m0, carry: poly1305ZeroWord)
+	let c0 = poly1305Carry(h0, right: m0, carry: poly1305ZeroWord)
+	let a1 = poly1305Add(h1, right: m1, carry: c0)
+	let c1 = poly1305Carry(h1, right: m1, carry: c0)
+	let a2 = h2 + c1 + highBit
+	// h·r, r1 a multiple of 4 and both below 2^60, so no sum of two products passes 128 bits.
+	let t0 = a0 * r0
+	let p0 = __Builtins.mulHigh(a0 as Count, r0 as Count) as Poly1305Word
+	let q1 = a1 * r0
+	let q1High = __Builtins.mulHigh(a1 as Count, r0 as Count) as Poly1305Word
+	let q2 = a0 * r1
+	let q2High = __Builtins.mulHigh(a0 as Count, r1 as Count) as Poly1305Word
+	let m1Low = poly1305Add(q1, right: q2, carry: poly1305ZeroWord)
+	let m1High = q1High + q2High + poly1305Carry(q1, right: q2, carry: poly1305ZeroWord)
+	let t1 = poly1305Add(m1Low, right: p0, carry: poly1305ZeroWord)
+	let k1 = poly1305Carry(m1Low, right: p0, carry: poly1305ZeroWord)
+	let q3 = a1 * r1
+	let q3High = __Builtins.mulHigh(a1 as Count, r1 as Count) as Poly1305Word
+	let q4 = a2 * r0
+	let m2Low = poly1305Add(q3, right: q4, carry: poly1305ZeroWord)
+	let m2High = q3High + poly1305Carry(q3, right: q4, carry: poly1305ZeroWord)
+	let t2 = poly1305Add(m2Low, right: m1High, carry: k1)
+	let k2 = poly1305Carry(m2Low, right: m1High, carry: k1)
+	let t3 = a2 * r1 + m2High + k2
+	// 2^130 ≡ 5: what is past bit 130, c = (t2 & ~3, t3), comes back as c + c/4.
+	let c2 = t2 and (poly1305TopMask xor poly1305AllOnes)
+	let b0 = poly1305Add(t0, right: c2, carry: poly1305ZeroWord)
+	let d0 = poly1305Carry(t0, right: c2, carry: poly1305ZeroWord)
+	let b1 = poly1305Add(t1, right: t3, carry: d0)
+	let d1 = poly1305Carry(t1, right: t3, carry: d0)
+	let b2 = (t2 and poly1305TopMask) + d1
+	let e0 = (c2 shr poly1305TopShift) or (t3 shl poly1305CarryInShift)
+	let e1 = t3 shr poly1305TopShift
+	let f0 = poly1305Carry(b0, right: e0, carry: poly1305ZeroWord)
+	return (poly1305Add(b0, right: e0, carry: poly1305ZeroWord), poly1305Add(b1, right: e1, carry: f0), b2 + poly1305Carry(b1, right: e1, carry: f0))
+end 'poly1305Block'
+
+// The accumulator and the multiplier are in limbs of 64 bits, h = h0 + h1·2^64 + h2·2^128 with h2 a few bits, where maxon's
+// are five of 26 bits: the five-limb loop holds 16 words at once, more than x64's registers, and three limbs with a 128-bit
+// product of two words (__Builtins.mulHigh) hold about half as many, as Go's sum_generic.go does. The sums of limbs and their
+// carries are __Builtins.addWithCarry's and addCarryOut's: one add, and of a chain one add and adds with carry.
+let poly1305HalfBlockBytes = 8
+
+let poly1305LowClamp = 0x0FFFFFFC0FFFFFFF as Poly1305Word
+
+let poly1305HighClamp = 0x0FFFFFFC0FFFFFFC as Poly1305Word
+
+let poly1305TopMask = 3 as Poly1305Word
+
+let poly1305TopShift = 2
+
+let poly1305CarryInShift = 62
+
+let poly1305ReductionAddend = 5 as Poly1305Word
+
+let poly1305OneWord = 1 as Poly1305Word
+
+// poly1305Add is the word of `left + right + carry` for a carry of 0 or 1, and poly1305Carry the carry out of it.
+function poly1305Add(left Poly1305Word, right Poly1305Word, carry Poly1305Word) returns Poly1305Word
+	return __Builtins.addWithCarry(left as Count, right as Count, carry as Count) as Poly1305Word
+end 'poly1305Add'
+
+function poly1305Carry(left Poly1305Word, right Poly1305Word, carry Poly1305Word) returns Poly1305Word
+	return __Builtins.addCarryOut(left as Count, right as Count, carry as Count) as Poly1305Word
+end 'poly1305Carry'
+
+// poly1305ReadHalf is the 8 bytes at `off` as a little-endian word, a byte at or past `limit` zero and the
+// `poly1305PadByte` at `limit` when it falls in them: the 1 a short last block is read with.
+function poly1305ReadHalf(source ArrayView with Byte, off ElementIndex, limit ElementIndex) returns Poly1305Word
+	let word = _helpers.readOrderedWord(source, off: off, width: poly1305HalfBlockBytes, limit: limit, order: _helpers.ByteOrder.littleEndian) as Poly1305Word
+	if limit >= off and limit < (try off + poly1305HalfBlockBytes otherwise panic("out of range")) 'marker'
+		return word or (try (poly1305PadByte as Poly1305Word) shl ((limit - off) * poly1305BitsPerByte) otherwise panic("out of range"))
+	end 'marker'
+	return word
+end 'poly1305ReadHalf'

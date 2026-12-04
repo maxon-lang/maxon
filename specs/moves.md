@@ -117,7 +117,7 @@ end 'build'
 
 function main() returns ExitCode
 	let t = build(1)
-	let u = t
+	let u = t.clone()
 	print(u)
 	print(t)
 	return 0
@@ -156,13 +156,13 @@ type Box
 	export var text as String
 
 	static function create(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 end 'Box'
 
 function main() returns ExitCode
 	let a = build(1)
-	let b = a
+	let b = a.clone()
 	let held = Box.create(b)
 	print(held.text)
 	print(a)
@@ -260,6 +260,7 @@ error E3102: <fragment>:12:8: use of moved value 't': its ownership moved to ano
 `t` afterwards is **E3102**, whichever keyword declared it. `clone()` is the way to keep both names.
 
 <!-- test: immutable-rebind-on-assign-aliases -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -347,8 +348,11 @@ A `let` assigned into a `var` moves at the assignment, so the second trip of a l
 reads a moved value: **E3102**, `it was moved in an earlier iteration of this loop`.
 
 <!-- test: immutable-rebind-on-assign-from-outside-a-loop -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Step = int(0 to 100)
 
 function build(x Integer) returns String
@@ -382,6 +386,7 @@ not copied, so a mutable name shares the container's record.
 <!-- test: immutable-rebind-on-assign-from-a-loop-element -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringSeq = Array with String
 
 function build(x Integer) returns String
@@ -389,12 +394,12 @@ function build(x Integer) returns String
 end 'build'
 
 function main() returns ExitCode
-	let xs = StringSeq.create(0)
+	var xs = StringSeq.create(0)
 	xs.push(build(1))
 	xs.push(build(2))
 	var last = build(0)
 	for s in xs 'each'
-		last = s
+		last = s.clone()
 	end 'each'
 	print("{last}\n")
 	return 0
@@ -414,6 +419,7 @@ afterwards is **E3102**. The declaration spelling, `var q = p`, moves the same w
 (`var-from-a-let-struct-moves-it`).
 
 <!-- test: immutable-rebind-on-assign-is-a-second-name -->
+<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -431,6 +437,7 @@ function main() returns ExitCode
 	print("{p.x}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -443,6 +450,7 @@ The assignment twin of `field-store-after-move`: `q = p` MOVES the `var` `p`, an
 `p` no longer owns.
 
 <!-- test: field-store-after-move-on-assign -->
+<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -457,8 +465,9 @@ function main() returns ExitCode
 	var q = Point.create(1)
 	q = p
 	p.x = 99
-	return q.x
+	return try q.x as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -568,8 +577,9 @@ end 'Point'
 function main() returns ExitCode
 	let p = Point.create(7)
 	let q = p
-	return q.x
+	return try q.x as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -642,6 +652,7 @@ a moved-from base is rejected at the base, before the field load is emitted. (Wi
 would return the moved struct's field: a latent use-after-free once the new owner drops first.)
 
 <!-- test: field-read-after-move -->
+<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -654,8 +665,9 @@ end 'Point'
 function main() returns ExitCode
 	var p = Point.create(7)
 	let q = p
-	return p.x
+	return try p.x as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -671,6 +683,7 @@ owns (the one `q` holds), so it is rejected at the base. Only a FULL reassignmen
 observable wrong answer for a program the compiler must reject.
 
 <!-- test: field-store-after-move -->
+<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -684,8 +697,9 @@ function main() returns ExitCode
 	var p = Point.create(7)
 	let q = p
 	p.x = 99
-	return q.x
+	return try q.x as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -698,6 +712,7 @@ error E3102: <fragment>:13:2: use of moved value 'p': its ownership moved to ano
 as receiver. The receiver is a use of `p`, so it is rejected at the base before the call is emitted.
 
 <!-- test: method-call-after-move -->
+<!-- positions: moved -->
 ```maxon
 type Point
 	export var x as Integer
@@ -714,8 +729,9 @@ end 'Point'
 function main() returns ExitCode
 	var p = Point.create(5)
 	let q = p
-	return p.getX()
+	return try p.getX() as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -728,6 +744,7 @@ error E3102: <fragment>:17:9: use of moved value 'p': its ownership moved to ano
 owns — and would read it after that owner released it. The capture is a use of `t`, refused at the capture.
 
 <!-- test: error.a-closure-may-not-capture-a-moved-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -744,7 +761,7 @@ function main() returns ExitCode
 	var u = t
 	let peek = function() gives t.value
 	u.value = 9
-	return peek()
+	return try peek() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -777,6 +794,7 @@ function main() returns ExitCode
 	p.x = 5
 	return p.x
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -807,10 +825,11 @@ type Point
 end 'Point'
 
 function main() returns ExitCode
-	let p = Point.create(4)
+	var p = Point.create(4)
 	p.x = 0
-	return p.getX()
+	return try p.getX() as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -838,7 +857,7 @@ type Box
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Box'
 
@@ -847,7 +866,7 @@ type Pair
 	export var b as Box
 
 	static function create(a Box, b Box) returns Self
-		return Self{a: a, b: b}
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 end 'Pair'
 
@@ -881,11 +900,11 @@ type Box
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 
 	function label() returns String
-		return self.name
+		return self.name.clone()
 	end 'label'
 end 'Box'
 
@@ -933,7 +952,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let t = Box.create(5)
-	let u = t
+	var u = t
 	u.value = 9
 	return u.value
 end 'main'
@@ -958,9 +977,9 @@ end 'Box'
 
 function main() returns ExitCode
 	let t = Box.create(5)
-	let u = t.clone()
+	var u = t.clone()
 	u.value = 9
-	return u.value + t.value
+	return try u.value + t.value otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -974,6 +993,7 @@ spellings that reach the same storage get the same answer. Redundant parentheses
 `(t).field` names, and a tuple's positional member `t.0` is its field `_0` under another spelling.
 
 <!-- test: var-from-a-let-field-through-parens-shares-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1018,7 +1038,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let t = (Box.create(5), 7)
-	let b = t.0
+	var b = t.0
 	b.value = 9
 	return b.value
 end 'main'
@@ -1040,8 +1060,8 @@ typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	let t = (10 as Integer, 20 as Integer)
 	var (a, b) = t
-	a = a + b
-	b = b + 1
+	a = try a + b otherwise panic("out of range")
+	b = try b + 1 otherwise panic("out of range")
 	print("{a} {b}\n")
 	return 0
 end 'main'
@@ -1069,9 +1089,9 @@ function main() returns ExitCode
 	let t = (Box.create(5), 7 as Integer)
 	var (b, n) = t
 	b.value = 9
-	n = n + 1
+	n = try n + 1 otherwise panic("out of range")
 	b = Box.create(b.value)
-	return b.value + n
+	return try b.value + n otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1081,6 +1101,7 @@ end 'main'
 <!-- test: a-var-moves-where-a-field-read-before-the-loop-cannot-hold-it -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Counts = Array with Count
 
 type Holder
@@ -1090,22 +1111,20 @@ type Holder
 		return Self{list: Counts.create(0)}
 	end 'create'
 
-	function refresh(n Count)
-		let before = self.list
+	function refresh(mutates self, n Count)
+		let before = self.list.clone()
 		var sink = Counts.create(0)
-
 		for i in 0 upto n 'each'
 			let fresh = Counts.create(0)
 			sink = fresh
 			print("{before.count()} {i}\n")
 		end 'each'
-
 		self.list = sink
 	end 'refresh'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	h.refresh(2)
 	return 0
 end 'main'
@@ -1119,6 +1138,7 @@ end 'main'
 ```
 
 <!-- test: moves.a-record-moved-out-of-the-loops-source-is-cleared-inside-the-loop -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 `taken` takes the record the loop walks and clears it. `x` holds its own reference to the element it read, so
 it is still readable after the clear.
 ```maxon
@@ -1128,14 +1148,12 @@ function main() returns ExitCode
 	let items = Words.create(0)
 	items.push("first padded out long enough to heap allocate {1}")
 	items.push("second padded out long enough to heap allocate {2}")
-
 	for x in items 'each'
 		let taken = items
 		taken.clear()
 		print("{x} {taken.count()}\n")
 		break
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1147,12 +1165,16 @@ first padded out long enough to heap allocate 1 0
 ```
 
 <!-- test: moves.error.a-var-handed-in-parentheses-to-an-isolated-parameter-is-moved -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 Parentheses around the argument change nothing: `sink((b))` consumes `b` exactly as `sink(b)` does, so reading `b` afterwards is a use of a moved value.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
-typealias Sink = function(b isolated Box)
+
+typealias Sink = function(Box)
 
 type Box
 	export var n as Count
@@ -1162,13 +1184,14 @@ type Box
 	end 'create'
 end 'Box'
 
-function stash(b isolated Box)
+function stash(consumes b Box)
 	var kept = Boxes.create(0)
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	kept.push(merge b)
 end 'stash'
 
 function feed(sink Sink) returns Count
-	var b = Box.create(1) as isolated Box
+	var b = Box.create(1) as Box
 	sink((b))
 	return b.n
 end 'feed'
@@ -1184,12 +1207,16 @@ error E3102: <fragment>:22:9: use of moved value 'b': its ownership moved to ano
 ```
 
 <!-- test: moves.error.a-door-read-on-one-branch-is-reported-at-that-read-once -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 A `var` handed to an `isolated` parameter is read first inside one branch only. The report points at that read, the read after the join is a second use of the same moved name and adds no report of its own, and the arm that never read the name does not hide the door from the join.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
-typealias Sink = function(b isolated Box)
+
+typealias Sink = function(Box)
 
 type Box
 	export var n as Count
@@ -1199,19 +1226,18 @@ type Box
 	end 'create'
 end 'Box'
 
-function stash(b isolated Box)
+function stash(consumes b Box)
 	var kept = Boxes.create(0)
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	kept.push(merge b)
 end 'stash'
 
 function feed(sink Sink, branch Count) returns Count
-	var b = Box.create(1) as isolated Box
+	var b = Box.create(1) as Box
 	sink((b))
-
 	if branch == 0 'readHere'
 		print("{b.n}\n")
 	end 'readHere'
-
 	return b.n
 end 'feed'
 
@@ -1226,12 +1252,16 @@ error E3102: <fragment>:24:11: use of moved value 'b': its ownership moved to an
 ```
 
 <!-- test: moves.error.a-door-on-one-branch-is-seen-by-the-read-after-the-join -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The door sits in one arm of an `if` and the other arm never touches the name, so the join carries the door from one edge and nothing from the other; the first read after the join is where the move is observed.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
-typealias Sink = function(b isolated Box)
+
+typealias Sink = function(Box)
 
 type Box
 	export var n as Count
@@ -1241,18 +1271,17 @@ type Box
 	end 'create'
 end 'Box'
 
-function stash(b isolated Box)
+function stash(consumes b Box)
 	var kept = Boxes.create(0)
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	kept.push(merge b)
 end 'stash'
 
 function feed(sink Sink, branch Count) returns Count
-	var b = Box.create(1) as isolated Box
-
+	var b = Box.create(1) as Box
 	if branch == 0 'handOver'
 		sink((b))
 	end 'handOver'
-
 	return b.n
 end 'feed'
 

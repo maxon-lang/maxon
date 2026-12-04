@@ -1,0 +1,809 @@
+// The check of the rules against the tables: the IR's operations and operands, and an instruction set's forms.
+
+// Target is what the rules of a file rewrite to: the IR, or the forms of an instruction set. An instruction set's rules
+// select its forms for an IR operation (selects), so that every operation needs a rule that matches all of it; generic
+// rules rewrite an IR instruction to a register or to IR instructions, and leave an instruction no rule matches as it is.
+type Target
+	var selects as bool
+	var name as String
+	var registers as StringArray
+	var shapes as isa.Shapes
+
+	static function generic() returns Target
+		return Target{selects: false, name: "", registers: StringArray.create(0), shapes: isa.Shapes.create(0)}
+	end 'generic'
+
+	// of is the target of the instruction selection rules of an instruction set.
+	static function of(m isa.InstructionSet) returns Target
+		return Target{selects: true, name: m.name.clone(), registers: m.registers.clone(), shapes: m.shapes.clone()}
+	end 'of'
+
+	// isRegister is whether a name of a selection rule is one of the instruction set's registers.
+	function isRegister(word String) returns bool
+		return selects and registers.contains(word)
+	end 'isRegister'
+
+	// typeName is the name of a Maxon type of the instruction set's: its name, capitalized, before what it is ("X64" +
+	// "Form").
+	function typeName(what String) returns String
+		return "{output.upperFirst(name)}{what}"
+	end 'typeName'
+end 'Target'
+
+// Checked is a rule that the generator makes code of: the rule, its terms resolved, and its patterns, the rule's own and
+// those that swap the operands of a commutative operation, without one that an earlier one matches everything of.
+type Checked
+	var rule as Rule
+	var variants as Terms
+
+	static function make(consumes rule Rule, consumes variants Terms) returns Checked
+		return Checked{rule: rule, variants: variants}
+	end 'make'
+end 'Checked'
+
+typealias Checkeds = Array with Checked
+
+// Binding is a variable of a rule: whether it is a register, how often the pattern names it, and the kind and name of the
+// operand of the pattern that a variable that is no register is bound to.
+type Binding
+	var name as String
+	var reg as bool
+	var count as Count
+	var kind as ir.Kind
+	var operand as String
+
+	static function make(consumes name String, reg bool) returns Binding
+		return Binding{name: name, reg: reg, count: 1, kind: ir.Kind.reg, operand: ""}
+	end 'make'
+end 'Binding'
+
+// Vars are the variables of a rule, in the order the pattern first names them.
+typealias Bindings = Array with Binding
+
+type Vars
+	var list as Bindings
+
+	static function empty() returns Vars
+		return Vars{list: Bindings.create(0)}
+	end 'empty'
+
+	// at is the index of a variable, or the count where there is none.
+	function at(name String) returns Count
+		for (i, b) in list.enumerated() 'vars'
+			if b.name == name then return i
+		end 'vars'
+		return list.count()
+	end 'at'
+
+	function has(name String) returns bool
+		return at(name) < list.count()
+	end 'has'
+
+	// get is the variable of a name, which the caller has found.
+	function get(name String) returns Binding
+		return (try list.get(at(name)) otherwise panic("rule: no variable {name}")).clone()
+	end 'get'
+end 'Vars'
+
+// checkRules resolves the rules against the tables and refuses the first that names what they do not have, uses a variable
+// it does not bind, or can never fire.
+function checkRules(file String, rules Rules, tg Target, tables Tables) returns Checkeds throws Problem
+	var out = Checkeds.create(0)
+	for given in rules 'rules'
+		var r = given.clone()
+		var vars = Vars.empty()
+		r.pattern = try checkMatch(r, t: r.pattern, vars: vars, root: true, tg: tg, tables: tables)
+		if tg.selects then try checkMachineNames(r, vars: vars, tg: tg)
+		if r.cond != "" then _ = try rewriteExpr(r, expr: r.cond, vars: vars, locals: false, open: tg.selects)
+		if tg.selects 'machine'
+			try checkMachineResults(r, vars: vars, tg: tg, tables: tables)
+		end 'machine' else 'generic'
+			r.results = try checkGenericResult(r, vars: vars, tables: tables)
+		end 'generic'
+		var vs = Terms.create(0)
+		for v in variants(r.pattern, tables: tables) 'variants'
+			var covered = false
+			for u in vs 'earlier'
+				if covers(u, q: v) then covered = true
+			end 'earlier'
+			if not covered then vs.push(v.clone())
+		end 'variants'
+		let c = Checked.make(r.clone(), variants: vs)
+		let prev = neverFires(out, c: c)
+		if prev < out.count() 'never'
+			let p = (out.get(prev)).rule.clone()
+			throw r.fail("can never fire: the rule at line {p.line}, {p.text}, matches everything it matches")
+		end 'never'
+		out.push(c)
+	end 'rules'
+	if tg.selects then try checkTotal(file, rules: out, tables: tables)
+	return out
+end 'checkRules'
+
+// neverFires is the index of the earlier rule with no condition that matches one of the variants of c, the first variant's,
+// if one does for each, or the count where none does.
+function neverFires(earlier Checkeds, c Checked) returns Count
+	var first = earlier.count()
+	for v in c.variants 'variants'
+		var by = earlier.count()
+		for (i, e) in earlier.enumerated() 'earlier'
+			if e.rule.cond != "" then continue 'earlier'
+			var found = false
+			for u in e.variants 'theirs'
+				if covers(u, q: v) then found = true
+			end 'theirs'
+			if found 'found'
+				by = i as Count
+				break 'earlier'
+			end 'found'
+		end 'earlier'
+		if by == earlier.count() then return earlier.count()
+		if first == earlier.count() then first = by
+	end 'variants'
+	return first
+end 'neverFires'
+
+// opNamed is the index of the IR operation of a rule's name, or the count where there is none.
+function opNamed(tables Tables, name String) returns Count
+	for (i, o) in tables.ir.ops.enumerated() 'ops'
+		if output.lowerFirst(o.name) == name then return i
+	end 'ops'
+	return tables.ir.ops.count()
+end 'opNamed'
+
+// opAt is the IR operation at an index that a check found.
+function opAt(tables Tables, i Count) returns ir.Op
+	return (try tables.ir.ops.get(i) otherwise panic("rule: no IR operation {i}")).clone()
+end 'opAt'
+
+// positionals are the operands of an operation that a term gives in order: all but its enum case and flags, which are
+// suffixes of its name, the arguments of its edges, which no pattern can read and a rule for a terminator keeps with the
+// edge, and a call's float signature and an entry's failure, which its function's pools hold.
+function positionals(o ir.Op) returns ir.Operands
+	var out = ir.Operands.create(0)
+	for x in o.operands 'operands'
+		let k = x.kind
+		if k != ir.Kind.enumValue and k != ir.Kind.flag and k != ir.Kind.edgeArgs and k != ir.Kind.moreEdgeArgs and k != ir.Kind.floats and k != ir.Kind.failure then out.push(x.clone())
+	end 'operands'
+	return out
+end 'positionals'
+
+function operandAt(xs ir.Operands, i Count) returns ir.Operand
+	return (try xs.get(i) otherwise panic("rule: no operand {i}")).clone()
+end 'operandAt'
+
+function enumOf(tables Tables, name String) returns ir.Enum
+	for e in tables.ir.enums 'enums'
+		if e.name == name then return e.clone()
+	end 'enums'
+	panic("rule: the IR table has no enum {name}")
+end 'enumOf'
+
+// enumAt is the index of the enum operand of an operation, or the count where it has none.
+function enumAt(o ir.Op) returns Count
+	for (i, x) in o.operands.enumerated() 'operands'
+		if x.kind == ir.Kind.enumValue then return i
+	end 'operands'
+	return o.operands.count()
+end 'enumAt'
+
+// flagAt is the index of the operand of an operation that the flag of a suffix (unsigned, checked) says is there or set, or
+// the count where there is none.
+function flagAt(o ir.Op, suffix String) returns Count
+	for (i, x) in o.operands.enumerated() 'operands'
+		if x.flag != "" and output.lowerFirst(x.flag) == suffix then return i
+	end 'operands'
+	return o.operands.count()
+end 'flagAt'
+
+// optional is whether an operand may be absent, as ir/ says.
+function optional(x ir.Operand) returns bool
+	return x.kind == ir.Kind.routine or x.kind == ir.Kind.errorReg or (x.kind == ir.Kind.fail and x.flag != "")
+end 'optional'
+
+function isList(x ir.Operand) returns bool
+	return x.kind == ir.Kind.regs or x.kind == ir.Kind.moreRegs or x.kind == ir.Kind.cases
+end 'isList'
+
+// negation is a suffix without the ! that negates it, and whether it had one.
+function withoutBang(s String) returns String
+	return tsv.withoutPrefix(s, prefix: "!")
+end 'withoutBang'
+
+// resolveOp is an op of the IR with what it names set, and refuses a suffix or a number of operands the operation does not
+// have.
+function resolveOp(r Rule, given Term, tables Tables) returns Term throws Problem
+	var t = given.clone()
+	let oi = opNamed(tables, name: t.name)
+	if oi == tables.ir.ops.count() then throw r.fail("there is no IR operation {t.name}")
+	let o = opAt(tables, i: oi)
+	t.op = oi
+	t.cas = ""
+	t.flagNames = StringArray.create(0)
+	t.flagSets = Bools.create(0)
+	for s in given.suffixes 'suffixes'
+		let negated = s.startsWith("!")
+		let name = withoutBang(s)
+		let fi = flagAt(o, suffix: name)
+		if fi < o.operands.count() 'flag'
+			let x = operandAt(o.operands, i: fi)
+			if t.hasFlag(x.flag) then throw r.fail("{t.name} names the flag {name} twice")
+			t.setFlag(x.flag, set: not negated)
+			continue 'suffixes'
+		end 'flag'
+		let ei = enumAt(o)
+		if negated or ei == o.operands.count() then throw r.fail("{t.name} has no flag {name}")
+		let x = operandAt(o.operands, i: ei)
+		let e = enumOf(tables, name: x.enumName)
+		var found = ""
+		for c in e.cases 'cases'
+			if c.text == name 'found'
+				found = c.name.clone()
+				break 'cases'
+			end 'found'
+		end 'cases'
+		if found == "" then throw r.fail("{t.name} has no flag {name}, and {x.enumName} has no case {name}")
+		if t.cas != "" then throw r.fail("{t.name} names two cases of {x.enumName}")
+		t.cas = found
+	end 'suffixes'
+	let pos = positionals(o)
+	if t.args.count() > pos.count() then throw r.fail("{t.name} has {pos.count()} operands after its case and flags ({operandNames(pos)}), and the rule gives it {t.args.count()}")
+	for (i, a) in t.args.enumerated() 'args'
+		let x = operandAt(pos, i: i as Count)
+		if (x.kind == ir.Kind.reg) != (a.kind != TermKind.aux) 'form'
+			let form = "a register's term: a variable, _ or an operation" if x.kind == ir.Kind.reg else "[...]"
+			throw r.fail("{t.name}'s operand {x.name} is written {form}")
+		end 'form'
+	end 'args'
+	return t
+end 'resolveOp'
+
+function operandNames(xs ir.Operands) returns String
+	var names = StringArray.create(0)
+	for x in xs 'operands'
+		names.push(output.lowerFirst(x.name))
+	end 'operands'
+	return output.joined(names, separator: " ")
+end 'operandNames'
+
+function declare(r Rule, mutates vars Vars, name String, reg bool) throws Problem
+	let i = vars.at(name)
+	if i == vars.list.count() 'new'
+		vars.list.push(Binding.make(name.clone(), reg: reg))
+		return
+	end 'new'
+	let b = vars.get(name)
+	if b.reg != reg then throw r.fail("{name} names a register in one place and a value that is no register in another")
+	var n = b.clone()
+	n.count = try n.count + 1 otherwise panic("rule: a variable named past a word")
+	try vars.list.set(i, value: n) otherwise panic("rule: no variable {i}")
+end 'declare'
+
+// isNumeric is whether a pattern can compare an operand of a kind with a number, and isBindable whether it can read its
+// value at all.
+function isNumeric(k ir.Kind) returns bool
+	return k == ir.Kind.int or k == ir.Kind.slot or k == ir.Kind.word
+end 'isNumeric'
+
+function isBindable(k ir.Kind) returns bool
+	return isNumeric(k) or k == ir.Kind.symbol or k == ir.Kind.body or k == ir.Kind.datum or k == ir.Kind.frameBox or k == ir.Kind.block or k == ir.Kind.fail or k == ir.Kind.text or k == ir.Kind.type or k == ir.Kind.callee or k == ir.Kind.table
+end 'isBindable'
+
+// checkMatch is a pattern's op with what it names resolved, and declares its variables.
+function checkMatch(r Rule, t Term, mutates vars Vars, root bool, tg Target, tables Tables) returns Term throws Problem
+	var out = try resolveOp(r, given: t, tables: tables)
+	let o = opAt(tables, i: out.op)
+	if root and o.term and not tg.selects then throw r.fail("a generic rule rewrites an instruction, and {out.name} is a terminator")
+	if (not root or out.bind != "") and o.result == ir.Result.none then throw r.fail("{out.name} gives no register for an operand to be")
+	if out.bind != "" then try declare(r, vars: vars, name: out.bind, reg: true)
+	let pos = positionals(o)
+	var args = Terms.create(0)
+	for (i, given) in out.args.enumerated() 'args'
+		let x = operandAt(pos, i: i as Count)
+		var a = given.clone()
+		if a.kind == TermKind.variable 'variable'
+			try declare(r, vars: vars, name: a.name, reg: true)
+		end 'variable' else if a.kind == TermKind.op 'op'
+			a = try checkMatch(r, t: a, vars: vars, root: false, tg: tg, tables: tables)
+		end 'op' else if a.kind == TermKind.aux 'aux'
+			if a.text == "_" 'any'
+				args.push(a)
+				continue 'args'
+			end 'any'
+			if isList(x) or not isBindable(x.kind) 'unread'
+				throw r.fail("{out.name}'s operand {x.name} can only be matched by [_]")
+			end 'unread' else if isNumber(a.text) 'number'
+				if not isNumeric(x.kind) then throw r.fail("{out.name}'s operand {x.name} is no number")
+			end 'number' else 'bound'
+				try checkVariable(r, name: a.text)
+				if x.kind == ir.Kind.fail and x.flag != "" and not out.flag(x.flag) then throw r.fail("only a {out.name} with .{output.lowerFirst(x.flag)} has the block {output.lowerFirst(x.name)}, which the pattern binds")
+				try declare(r, vars: vars, name: a.text, reg: false)
+				let vi = vars.at(a.text)
+				var b = vars.get(a.text)
+				b.kind = x.kind
+				b.operand = x.name.clone()
+				try vars.list.set(vi, value: b) otherwise panic("rule: no variable {vi}")
+			end 'bound'
+		end 'aux'
+		args.push(a)
+	end 'args'
+	out.args = args
+	return out
+end 'checkMatch'
+
+// checkGenericResult is the result of a generic rule resolved, and refuses one the generated code cannot build.
+function checkGenericResult(r Rule, vars Vars, tables Tables) returns Terms throws Problem
+	if r.results.count() != 1 then throw r.fail("a generic rule rewrites to one register or one instruction, and this one gives {r.results.count()}")
+	var res = (r.results.get(0)).clone()
+	let matched = opAt(tables, i: r.pattern.op)
+	if res.kind == TermKind.variable 'variable'
+		if not vars.has(res.name) then throw r.fail("{res.name} is no variable of the pattern")
+		if not vars.get(res.name).reg then throw r.fail("{res.name} is no register")
+		if matched.result == ir.Result.none then throw r.fail("{r.pattern.name} gives no register for {res.name} to replace")
+	end 'variable' else if res.kind == TermKind.op 'op'
+		if res.bind != "" then throw r.fail("{res.bind}: binds the register of the rule's own instruction, which replaces the one it rewrites")
+		var made = Made.empty()
+		res = try checkResult(r, t: res, vars: vars, made: made, root: true, tables: tables)
+		var unread = ""
+		for (i, made1) in made.names.enumerated() 'made'
+			if (try made.reads.get(i) otherwise panic("rule: a made register with no count")) != 0 then continue 'made'
+			if unread == "" or before(made1, b: unread) then unread = made1.clone()
+		end 'made'
+		if unread != "" then throw r.fail("{unread}: binds a register in a result that nothing after it reads")
+		if (matched.result == ir.Result.none) != (opAt(tables, i: res.op).result == ir.Result.none) then throw r.fail("{r.pattern.name} and {res.name} do not both give a register")
+	end 'op' else 'other'
+		throw r.fail("a generic rule rewrites to a register of the pattern or to an instruction")
+	end 'other'
+	var out = Terms.create(0)
+	out.push(res)
+	return out
+end 'checkGenericResult'
+
+// before is whether a sorts before b by their bytes, as Go sorts strings.
+function before(a String, b String) returns bool
+	let n = a.byteLength()
+	let m = b.byteLength()
+	for i in 0 upto n 'bytes'
+		if i >= m then return false
+		let x = a.byteAt(i)
+		let y = b.byteAt(i)
+		if x != y then return x < y
+	end 'bytes'
+	return n < m
+end 'before'
+
+// Made are the registers that the name: of a nested operation of a result binds, with how often what comes after reads each.
+type Made
+	var names as StringArray
+	var reads as Counts
+
+	static function empty() returns Made
+		return Made{names: StringArray.create(0), reads: Counts.create(0)}
+	end 'empty'
+
+	function has(name String) returns bool
+		return names.contains(name)
+	end 'has'
+
+	function read(mutates self, name String)
+		for (i, n) in names.enumerated() 'names'
+			if n == name 'found'
+				let count = try reads.get(i) otherwise panic("rule: a made register with no count")
+				try reads.set(i, value: try count + 1 otherwise panic("rule: reads past a word")) otherwise panic("rule: a made register with no count")
+				return
+			end 'found'
+		end 'names'
+	end 'read'
+
+	function add(mutates self, name String)
+		names.push(name.clone())
+		reads.push(0)
+	end 'add'
+end 'Made'
+
+// checkResult is an IR operation of a result resolved, and refuses one that the generated code cannot build. A nested
+// operation that name: binds defines a register that the operands after it, in the order the instructions are built (operands
+// before the operation, left to right), may read again; made counts the reads of each.
+function checkResult(r Rule, t Term, vars Vars, mutates made Made, root bool, tables Tables) returns Term throws Problem
+	var out = try resolveOp(r, given: t, tables: tables)
+	let o = opAt(tables, i: out.op)
+	if o.term then throw r.fail("a generic rule rewrites to instructions, and {out.name} is a terminator")
+	if not root and o.result != ir.Result.value then throw r.fail("{out.name} gives no register for an operand to be")
+	for s in out.suffixes 'suffixes'
+		if s.startsWith("!") then throw r.fail("a result leaves out the flags that are clear, and names {s}")
+		let fi = flagAt(o, suffix: s)
+		if fi < o.operands.count() 'flag'
+			let x = operandAt(o.operands, i: fi)
+			if x.kind != ir.Kind.flag then throw r.fail("a result gives {out.name} its operand {output.lowerFirst(x.name)}, which says it is .{s}, rather than the flag")
+		end 'flag'
+	end 'suffixes'
+	let ei = enumAt(o)
+	if ei < o.operands.count() and out.cas == "" then throw r.fail("{out.name} names no case of {operandAt(o.operands, i: ei).enumName}")
+	let pos = positionals(o)
+	var args = Terms.create(0)
+	for (i, x) in pos.enumerated() 'operands'
+		if isList(x) then throw r.fail("a result cannot build {out.name}, whose operand {x.name} is a list")
+		if i >= out.args.count() 'absent'
+			if not optional(x) then throw r.fail("{out.name} is given no {output.lowerFirst(x.name)}")
+			continue 'operands'
+		end 'absent'
+		var a = (out.args.get(i)).clone()
+		if a.kind == TermKind.wild 'wild'
+			throw r.fail("a result has no _: it gives {out.name}'s {output.lowerFirst(x.name)}")
+		end 'wild' else if a.kind == TermKind.variable 'variable'
+			if made.has(a.name) 'made'
+				made.read(a.name)
+			end 'made' else 'pattern'
+				if not vars.has(a.name) then throw r.fail("{a.name} is no variable of the pattern, nor a register the result binds before it")
+				if not vars.get(a.name).reg then throw r.fail("{a.name} is no register")
+			end 'pattern'
+		end 'variable' else if a.kind == TermKind.op 'op'
+			a = try checkResult(r, t: a, vars: vars, made: made, root: false, tables: tables)
+			if a.bind != "" 'binds'
+				if vars.has(a.bind) then throw r.fail("{a.bind}: binds a register in a result that the pattern names already")
+				if made.has(a.bind) then throw r.fail("{a.bind}: binds two registers in a result")
+				made.add(a.bind)
+			end 'binds'
+		end 'op' else 'aux'
+			if a.text == "_" then throw r.fail("a result has no _: it gives {out.name}'s {output.lowerFirst(x.name)}")
+			_ = try rewriteExpr(r, expr: a.text, vars: vars, locals: false, open: false)
+		end 'aux'
+		args.push(a)
+	end 'operands'
+	out.args = args
+	return out
+end 'checkResult'
+
+// machineContext are the names that the conditions and expressions of an instruction selection rule may name besides its
+// variables: the selector, the IR function and the instruction being selected.
+let machineContext = ["sel", "fn", "ins"]
+
+// genericContext are the names that the conditions and expressions of a generic rule may name besides its variables: the
+// function and where it defines each register, which a helper reads to know more of an operand than its definition.
+let genericContext = ["fn", "defs"]
+
+// copyForm is the copy of the machine IR, which a rule names as it names a form, (Copy dst src): it is how a value is put in
+// a fixed register and taken out of one.
+let copyForm = "Copy"
+
+// shapeOf is the shape of what a result names: a form, a choice or the copy.
+function shapeOf(tg Target, r Rule, res Term) returns isa.Shape throws Problem
+	if res.name == copyForm 'copy'
+		var ps = isa.ShapeParams.create(0)
+		ps.push(isa.ShapeParam.make("dst", role: isa.Role.def, letter: "a", vector: false, ty: ""))
+		ps.push(isa.ShapeParam.make("src", role: isa.Role.use, letter: "b", vector: false, ty: ""))
+		return isa.Shape.make(copyForm.clone(), form: copyForm.clone(), choice: false, params: ps)
+	end 'copy'
+	for sh in tg.shapes 'shapes'
+		if sh.name == res.name then return sh.clone()
+	end 'shapes'
+	throw r.fail("there is no {tg.name} form or choice {res.name}")
+end 'shapeOf'
+
+function paramAt(sh isa.Shape, i Count) returns isa.ShapeParam
+	return (try sh.params.get(i) otherwise panic("rule: no parameter {i}")).clone()
+end 'paramAt'
+
+// isHelper is whether a result is a call of a hand-written selection helper: a name that starts with a lowercase letter,
+// which no form has.
+function isHelper(res Term) returns bool
+	return res.kind == TermKind.op and res.name != "" and ascii.isLower(res.name.byteAt(0))
+end 'isHelper'
+
+// checkMachineNames refuses a variable of a pattern that is named like a register or a name of the context, which the
+// results and conditions would read as that instead.
+function checkMachineNames(r Rule, vars Vars, tg Target) throws Problem
+	for b in vars.list 'vars'
+		if tg.isRegister(b.name) or machineContext.contains(b.name) then throw r.fail("{b.name} is a register or a name of the selector's, and no variable")
+	end 'vars'
+end 'checkMachineNames'
+
+// checkUse refuses a register a form reads that is no variable or register's name, or that nothing defines before it.
+function checkUse(r Rule, vars Vars, tg Target, defined StringArray, res Term, p isa.ShapeParam, a Term) throws Problem
+	if a.kind != TermKind.variable then throw r.fail("{res.name}'s {p.name} is a register: a variable or a register's name")
+	if tg.isRegister(a.name) or defined.contains(a.name) then return
+	if not vars.has(a.name) then throw r.fail("{res.name}'s {p.name} reads {a.name}, which nothing defines before it")
+	if not vars.get(a.name).reg then throw r.fail("{a.name} is no register")
+	if a.name == r.pattern.bind then throw r.fail("{res.name}'s {p.name} reads {a.name}, the result, before a form defines it")
+end 'checkUse'
+
+// checkMachineResults refuses results that the selection code cannot build: a form that the instruction set does not have,
+// one given the wrong number or kind of operands, a register read before it is defined or defined twice, or a rule that
+// gives the operation no result.
+function checkMachineResults(r Rule, vars Vars, tg Target, tables Tables) throws Problem
+	if r.results.count() == 1 'helper'
+		let h = (r.results.get(0)).clone()
+		if isHelper(h) 'called'
+			if h.bind != "" or h.suffixes.count() > 0 or h.args.count() > 0 then throw r.fail("{h.written()}: a helper is called with the selector, the function and the instruction, and no operands")
+			return
+		end 'called'
+	end 'helper'
+	let root = r.pattern.clone()
+	var defined = StringArray.create(0)
+	var defs = 0 as Count
+	for res in r.results 'results'
+		if res.kind != TermKind.op then throw r.fail("an instruction selection rule rewrites to {tg.name} forms, and {res.written()} is none")
+		if isHelper(res) then throw r.fail("{res.written()}: a helper is the only result of its rule")
+		if res.bind != "" or res.suffixes.count() > 0 then throw r.fail("{res.written()}: an {tg.name} form has no binding and no suffixes")
+		let sh = try shapeOf(tg, r: r, res: res)
+		if res.args.count() != sh.params.count() 'count'
+			var names = StringArray.create(0)
+			for p in sh.params 'params'
+				names.push(p.name.clone())
+			end 'params'
+			throw r.fail("{res.name} takes {sh.params.count()} operands ({output.joined(names, separator: " ")}), and the rule gives it {res.args.count()}")
+		end 'count'
+		for (i, a) in res.args.enumerated() 'args'
+			let p = paramAt(sh, i: i as Count)
+			if p.role == isa.Role.use 'use'
+				try checkUse(r, vars: vars, tg: tg, defined: defined, res: res, p: p, a: a)
+			end 'use' else if p.role == isa.Role.reuse 'reuse'
+				try checkUse(r, vars: vars, tg: tg, defined: defined, res: res, p: p, a: a)
+				if not tg.isRegister(a.name) 'defines'
+					defs = try defs + 1 otherwise panic("rule: definitions past a word")
+					if a.name == root.bind then defined.push(a.name.clone())
+				end 'defines'
+			end 'reuse' else if p.role == isa.Role.def 'def'
+				if a.kind != TermKind.variable then throw r.fail("{res.name}'s {p.name} is a register: a variable or a register's name")
+				if tg.isRegister(a.name) then continue 'args'
+				if machineContext.contains(a.name) then throw r.fail("{a.name} is a name of the selector's, and no variable")
+				if vars.has(a.name) and a.name != root.bind then throw r.fail("{res.name}'s {p.name} defines {a.name}, a register of the pattern")
+				if defined.contains(a.name) then throw r.fail("{res.name}'s {p.name} defines {a.name} again: a two-address form redefines the register it reads")
+				defined.push(a.name.clone())
+				defs = try defs + 1 otherwise panic("rule: definitions past a word")
+			end 'def' else if p.role == isa.Role.rel 'rel'
+				if a.kind != TermKind.aux then throw r.fail("{res.name}'s {p.name} is a [value]")
+				if isEdgeVar(vars, name: a.text) then continue 'args'
+				_ = try rewriteExpr(r, expr: a.text, vars: vars, locals: false, open: true)
+			end 'rel' else 'value'
+				if a.kind != TermKind.aux then throw r.fail("{res.name}'s {p.name} is a [value]")
+				_ = try rewriteExpr(r, expr: a.text, vars: vars, locals: false, open: true)
+			end 'value'
+		end 'args'
+	end 'results'
+	if opAt(tables, i: root.op).result != ir.Result.none and defs == 0 then throw r.fail("{root.name} gives a register, and no form defines one")
+	if root.bind != "" and not defined.contains(root.bind) then throw r.fail("no form defines {root.bind}, the result")
+end 'checkMachineResults'
+
+// isEdgeVar is whether a variable is bound to a block that the instruction branches to, which a rel32 then goes to.
+function isEdgeVar(vars Vars, name String) returns bool
+	if not vars.has(name) then return false
+	let b = vars.get(name)
+	return not b.reg and (b.kind == ir.Kind.block or b.kind == ir.Kind.fail)
+end 'isEdgeVar'
+
+// checkTotal refuses rules that leave an IR operation, of some case of its enum and some value of its flags, with no rule
+// that matches all of it, which instruction selection would have no forms for.
+function checkTotal(file String, rules Checkeds, tables Tables) throws Problem
+	for (oi, o) in tables.ir.ops.enumerated() 'ops'
+		for whole in wholes(oi as Count, tables: tables) 'wholes'
+			var matched = false
+			for c in rules 'rules'
+				if c.rule.cond == "" and covers(c.rule.pattern, q: whole) 'covers'
+					matched = true
+					break 'rules'
+				end 'covers'
+			end 'rules'
+			if not matched then throw Problem.whole(file.clone(), what: "no rule matches every {trimParens(whole.written())}: the last rule of an operation has no condition and matches any operands")
+		end 'wholes'
+	end 'ops'
+end 'checkTotal'
+
+// trimParens is text without the parentheses at its ends, as Go's strings.Trim(text, "()").
+function trimParens(text String) returns String
+	var start = 0 as Count
+	var stop = text.byteLength()
+	while start < stop and (text.byteAt(start) == openByte or text.byteAt(start) == closeByte) 'start'
+		start = start + 1
+	end 'start'
+	while stop > start and (text.byteAt(stop - 1) == openByte or text.byteAt(stop - 1) == closeByte) 'stop'
+		stop = stop - 1
+	end 'stop'
+	return text.sliceBytes(start, endPos: stop).clone()
+end 'trimParens'
+
+// wholes are the patterns of an operation with each case of its enum and each value of its flags, and nothing else.
+function wholes(oi Count, tables Tables) returns Terms
+	let o = opAt(tables, i: oi)
+	var base = Term.operation(output.lowerFirst(o.name), bind: "", suffixes: StringArray.create(0))
+	base.op = oi
+	var out = Terms.create(0)
+	let ei = enumAt(o)
+	if ei < o.operands.count() 'enum'
+		for c in enumOf(tables, name: operandAt(o.operands, i: ei).enumName).cases 'cases'
+			var n = base.clone()
+			n.cas = c.name.clone()
+			n.suffixes = StringArray.create(0)
+			n.suffixes.push(c.text.clone())
+			out.push(n)
+		end 'cases'
+	end 'enum' else 'plain'
+		out.push(base)
+	end 'plain'
+	for x in o.operands 'operands'
+		if x.flag == "" then continue 'operands'
+		var next = Terms.create(0)
+		for t in out 'terms'
+			for set in [false, true] 'values'
+				var n = t.clone()
+				n.setFlag(x.flag, set: set)
+				let suffix = output.lowerFirst(x.flag)
+				n.suffixes.push(suffix if set else "!{suffix}")
+				next.push(n)
+			end 'values'
+		end 'terms'
+		out = next
+	end 'operands'
+	return out
+end 'wholes'
+
+// variants are the patterns that t and every swap of the operands of its commutative operations make.
+function variants(t Term, tables Tables) returns Terms
+	var single = Terms.create(0)
+	single.push(t.clone())
+	if t.kind != TermKind.op then return single
+	var out = Terms.create(0)
+	if t.args.count() == 0 'none'
+		out = single
+	end 'none' else 'some'
+		var prefixes = Terms.create(0)
+		var empty = t.clone()
+		empty.args = Terms.create(0)
+		prefixes.push(empty)
+		for a in t.args 'args'
+			let vs = variants(a, tables: tables)
+			var next = Terms.create(0)
+			for prefix in prefixes 'prefixes'
+				for v in vs 'each'
+					var n = prefix.clone()
+					n.args.push(v.clone())
+					next.push(n)
+				end 'each'
+			end 'prefixes'
+			prefixes = next
+		end 'args'
+		out = prefixes
+	end 'some'
+	if not commutes(tables, op: opAt(tables, i: t.op).name, cas: t.cas) or t.args.count() < 2 then return out
+	var swapped = Terms.create(0)
+	for v in out 'swap'
+		var n = v.clone()
+		var args = Terms.create(0)
+		for (i, a) in v.args.enumerated() 'args'
+			if i == 0 'first'
+				args.push((try v.args.get(1) otherwise panic("rule: a commutative operation of one operand")).clone())
+			end 'first' else if i == 1 'second'
+				args.push((try v.args.get(0) otherwise panic("rule: a commutative operation of no operand")).clone())
+			end 'second' else 'rest'
+				args.push(a.clone())
+			end 'rest'
+		end 'args'
+		n.args = args
+		swapped.push(n)
+	end 'swap'
+	for v in swapped 'append'
+		out.push(v.clone())
+	end 'append'
+	return out
+end 'variants'
+
+// covers is whether every operation that q matches p matches too. A pattern that names a variable twice asks for equal
+// values, which covers counts only where q is the same pattern.
+function covers(p Term, q Term) returns bool
+	if p.written() == q.written() then return true
+	var seen = StringArray.create(0)
+	if repeats(p, seen: seen) then return false
+	return coversTerm(p, q: q)
+end 'covers'
+
+function repeats(t Term, mutates seen StringArray) returns bool
+	var name = ""
+	if t.kind == TermKind.variable 'variable'
+		name = t.name.clone()
+	end 'variable' else if t.kind == TermKind.aux 'aux'
+		if t.text != "_" and not isNumber(t.text) then name = t.text.clone()
+	end 'aux' else if t.kind == TermKind.op 'op'
+		if t.bind != "" and seen.contains(t.bind) then return true
+		seen.push(t.bind.clone())
+		for a in t.args 'args'
+			if repeats(a, seen: seen) then return true
+		end 'args'
+		return false
+	end 'op'
+	if name == "" then return false
+	if seen.contains(name) then return true
+	seen.push(name)
+	return false
+end 'repeats'
+
+function coversTerm(p Term, q Term) returns bool
+	if p.kind == TermKind.wild or p.kind == TermKind.variable then return true
+	if p.kind == TermKind.aux 'aux'
+		if p.text == "_" or not isNumber(p.text) then return true
+		return q.kind == TermKind.aux and q.text == p.text
+	end 'aux'
+	if q.kind != TermKind.op or p.op != q.op or p.cas != "" and p.cas != q.cas then return false
+	for (i, f) in p.flagNames.enumerated() 'flags'
+		let set = try p.flagSets.get(i) otherwise panic("rule: a flag with no value")
+		if not q.hasFlag(f) or q.flag(f) != set then return false
+	end 'flags'
+	for (i, a) in p.args.enumerated() 'args'
+		if i < q.args.count() 'given'
+			if not coversTerm(a, q: q.args.get(i)) then return false
+		end 'given' else 'absent'
+			if not coversTerm(a, q: Term.wildcard()) then return false
+		end 'absent'
+	end 'args'
+	return true
+end 'coversTerm'
+
+let keywords = ["and", "or", "not", "true", "false"]
+
+// local is the Maxon local of a variable, which no name of the generated code has.
+function local(name String) returns String
+	return "v{output.upperFirst(name)}"
+end 'local'
+
+function isNameStart(c Byte) returns bool
+	return c == underscoreByte or isLetter(c)
+end 'isNameStart'
+
+function isHexPart(c Byte) returns bool
+	return ascii.isDigit(c) or c == 120 or c >= 97 and c <= 102 or c >= 65 and c <= 70 or c == underscoreByte
+end 'isHexPart'
+
+// rewriteExpr is a Maxon expression of a rule with each variable written as its local names it where locals, and refuses a
+// name that is none of the rule's variables. A name that a call, a label or a qualified name has is Maxon's, which its
+// compile checks, and so, when open, is every other name: an instruction selection rule names the selector, the function
+// and the instruction (machineContext) and the backend's constants.
+function rewriteExpr(r Rule, expr String, vars Vars, locals bool, open bool) returns String throws Problem
+	var b = ""
+	let n = expr.byteLength()
+	var plain = 0 as Count
+	var i = 0 as Count
+	while i < n 'bytes'
+		let c = expr.byteAt(i)
+		if c == quoteByte 'string'
+			var j = i + 1
+			while j < n and expr.byteAt(j) != quoteByte 'scan'
+				j = j + 1
+			end 'scan'
+			if j >= n then throw r.fail("a string in {output.quoted(expr)} is not closed")
+			i = j + 1
+		end 'string' else if isNameStart(c) 'name'
+			var j = i
+			while j < n and (isNameStart(expr.byteAt(j)) or ascii.isDigit(expr.byteAt(j))) 'scan'
+				j = j + 1
+			end 'scan'
+			let name = expr.sliceBytes(i, endPos: j).clone()
+			var k = j
+			while k < n and expr.byteAt(k) == spaceByte 'spaces'
+				k = k + 1
+			end 'spaces'
+			var qualified = i > 0 and expr.byteAt(i - 1) == dotByte
+			if k < n 'after'
+				let d = expr.byteAt(k)
+				if d == dotByte or d == openByte or d == colonByte then qualified = true
+			end 'after'
+			let maxon = qualified or keywords.contains(name) or genericContext.contains(name)
+			if not maxon and vars.has(name) 'variable'
+				if locals 'local'
+					b = "{b}{expr.sliceBytes(plain, endPos: i)}{local(name)}"
+					plain = j
+				end 'local'
+			end 'variable' else if not maxon and not open 'unknown'
+				throw r.fail("{name} is no variable of the pattern")
+			end 'unknown'
+			i = j
+		end 'name' else if ascii.isDigit(c) 'number'
+			var j = i
+			while j < n and isHexPart(expr.byteAt(j)) 'scan'
+				j = j + 1
+			end 'scan'
+			i = j
+		end 'number' else 'other'
+			i = i + 1
+		end 'other'
+	end 'bytes'
+	return "{b}{expr.sliceBytes(plain, endPos: n)}"
+end 'rewriteExpr'

@@ -14,6 +14,8 @@ A call that passes an `isolated` value in an unmarked position, as receiver or a
 ## Tests
 
 <!-- test: error.a-one-call-open-around-a-method-that-awaits-a-coroutine-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `spin` awaits its helper coroutine, which could not run while `slot` is open.
 
 ```maxon
@@ -30,27 +32,24 @@ type Slot
 		let helper = async delayed()
 		let got = await helper
 		self.count = got
-
 		return got
 	end 'spin'
 end 'Slot'
 
 function delayed() returns Tally
 	sleep(10)
-
 	return 7
 end 'delayed'
 
-function runSlot(slot isolated Slot) returns Tally
+function runSlot(consumes slot Slot) returns Tally
 	return slot.spin()
 end 'runSlot'
 
 function main() returns ExitCode
-	let slot = Slot.create() as isolated Slot
+	let slot = Slot.create() as Slot
 	let work = async runSlot(slot)
 	let laps = await work
 	print("laps={laps}\n")
-
 	return 0
 end 'main'
 ```
@@ -59,6 +58,8 @@ error E3205: <fragment>:27:14: cannot call 'spin' inside 'slot'; it may yield (i
 ```
 
 <!-- test: error.a-one-call-open-reaches-an-await-through-a-helper -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The await is one call down: `spin` calls `relay`, which awaits.
 
 ```maxon
@@ -78,26 +79,23 @@ end 'Slot'
 
 function relay() returns Tally
 	let helper = async delayed()
-
 	return await helper
 end 'relay'
 
 function delayed() returns Tally
 	sleep(10)
-
 	return 7
 end 'delayed'
 
-function runSlot(slot isolated Slot) returns Tally
+function runSlot(consumes slot Slot) returns Tally
 	return slot.spin()
 end 'runSlot'
 
 function main() returns ExitCode
-	let slot = Slot.create() as isolated Slot
+	let slot = Slot.create() as Slot
 	let work = async runSlot(slot)
 	let laps = await work
 	print("laps={laps}\n")
-
 	return 0
 end 'main'
 ```
@@ -106,6 +104,7 @@ error E3205: <fragment>:29:14: cannot call 'spin' inside 'slot'; it may yield (i
 ```
 
 <!-- test: a-one-call-open-around-a-method-that-only-sleeps-runs -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 Sleeping blocks the strand for the call and switches to no sibling, so it is not a yield.
 
 ```maxon
@@ -121,21 +120,19 @@ type Slot
 	function quiet() returns Tally
 		sleep(5)
 		self.count = self.count + 3
-
 		return self.count
 	end 'quiet'
 end 'Slot'
 
-function runSlot(slot isolated Slot) returns Tally
+function runSlot(consumes slot Slot) returns Tally
 	return slot.quiet()
 end 'runSlot'
 
 function main() returns ExitCode
-	let slot = Slot.create() as isolated Slot
+	let slot = Slot.create() as Slot
 	let work = async runSlot(slot)
 	let laps = await work
 	print("laps={laps}\n")
-
 	return 0
 end 'main'
 ```

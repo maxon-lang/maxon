@@ -1,0 +1,172 @@
+// A runner that asks for its children to end with it (osEndChildrenWithProcess) leaves none behind when it dies: on Windows it
+// joins a job that ends every process in it when its handle closes, which the system closes as the process ends however it ends,
+// and the job nests in the job that watches the runner here, as one nests in the job of a CI's runner. The children that a runner
+// starts suspended and has not yet resumed are in it too, which a job of the child's own, assigned after the child was made,
+// does not cover. Linux and macOS have no such job and answer false, where the child of a runner that died runs on.
+// This program is the runner and the runner's child too, run again: it starts the runner, which takes the job, starts a child that
+// would sleep for 20 seconds, says its process id and ends at once; the child is gone within a bound that is far below that.
+//> the runner took a job that ends its children with it, nested in the job that watches it, where the system has one: true
+//> the child of the runner ended with it where the system holds it to that: true
+
+let runnerMode = "runner"
+
+let sleeperMode = "sleeper"
+
+let pidPrefix = "pid:"
+
+// The deadline of the wait for the runner, which ends at once, and how long its child is waited for after it. The child would sleep
+// for sleeperMs.
+let runnerDeadlineMs = 5000 as Count
+
+let goneBoundMs = 1500 as Count
+
+let watchMs = 10 as Count
+
+let sleeperMs = 20000 as Count
+
+let runnerNoHold = 4 as Count
+
+function say(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'say'
+
+// appendToken adds a text and its NUL to a blob of tokens.
+function appendToken(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'appendToken'
+
+// spawnSelf starts this program as a child of a mode, its output collected or discarded, and gives its handle.
+function spawnSelf(mode String, output Count) returns Count
+	var unset = 0 as Count
+	let executable = osExecutablePath(__Raw.addressOf(unset))
+	if unset != 0 then panic("the program's own path is unknown")
+	let blob = bytesNew()
+	appendToken(blob, text: executable)
+	appendToken(blob, text: mode)
+	let handle = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: output, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	free(collectionData(blob))
+	free(blob)
+	return handle
+end 'spawnSelf'
+
+// modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
+function modeOf(args Count) returns String
+	if collectionLength(args) < 2 then return ""
+	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
+	let data = __Raw.loadWord(args, offset: osArrayDataOffset)
+	let length = __Raw.stringLengthAt(data, offset: offset)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'modeOf'
+
+// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
+function dropArguments(args Count)
+	let data = __Raw.loadWord(args, offset: osArrayDataOffset)
+	for index in 0 upto collectionLength(args) 'each'
+		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
+			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		end 'room'
+	end 'each'
+	free(data)
+	free(args)
+end 'dropArguments'
+
+// pidOf is the number after pidPrefix at the start of the bytes of the runner's output, or 0 where there is none.
+function pidOf(bytes Count, length Count) returns Count
+	let prefix = __Raw.stringLength(pidPrefix)
+	if length <= prefix then return 0
+	for i in 0 upto prefix 'prefix'
+		if __Raw.loadByte(bytes, offset: i) != __Raw.loadByte(__Raw.stringBytes(pidPrefix), offset: i) then return 0
+	end 'prefix'
+	var pid = 0 as Count
+	var at = prefix
+	while at < length and __Raw.loadByte(bytes, offset: at) >= 0x30 and __Raw.loadByte(bytes, offset: at) <= 0x39 'digits'
+		let digit = __Raw.wrappingSub(__Raw.loadByte(bytes, offset: at) as Count, right: 0x30)
+		pid = __Raw.wrappingAdd(try pid * 10 otherwise panic("a process id past a word"), right: digit)
+		at = at + 1
+	end 'digits'
+	return pid
+end 'pidOf'
+
+#if os(Windows)
+	// synchronize is SYNCHRONIZE, the access that a wait on a process needs; a process that is gone has no handle to open, and
+	// one that has ended and is held open is signalled.
+	let synchronize = 0x100000 as Count
+
+	let waitSignalled = 0 as Count
+
+	function isAlive(pid Count) returns bool
+		let handle = __Raw.callImport3("OpenProcess", arg1: synchronize, arg2: 0, arg3: pid)
+		if handle == 0 then return false
+		let state = dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: 0))
+		closeHandle(handle)
+		return state != waitSignalled
+	end 'isAlive'
+
+	// goneWithin waits for a process to be gone, as long as goneBoundMs, and says whether it was.
+	function goneWithin(pid Count) returns bool
+		var waited = 0 as Count
+		while isAlive(pid) and waited < goneBoundMs 'wait'
+			sleepMs(watchMs)
+			waited = waited + watchMs
+		end 'wait'
+		return not isAlive(pid)
+	end 'goneWithin'
+
+	// runner takes the job, starts the child that would sleep, says its process id and ends at once, with nothing freed and no
+	// exit that waits for the child.
+	function runner() returns ExitCode
+		if not osEndChildrenWithProcess() then return runnerNoHold
+		let child = spawnSelf(sleeperMode, output: spawnOutputDiscard)
+		if child == noHandle then return 3
+		say("{pidPrefix}{itoa(subprocessGetPid(child), unsigned: true)}\n")
+		osExitAtOnce(0)
+		return 0
+	end 'runner'
+
+	// harness starts the runner and says what became of its child.
+	function harness() returns ExitCode
+		let handle = spawnSelf(runnerMode, output: spawnOutputCollect)
+		if handle == noHandle then panic("the runner did not start")
+		let result = subprocessWaitCollect(handle, ms: runnerDeadlineMs)
+		let out = subprocessResultStdout(result)
+		let pid = pidOf(collectionData(out), length: collectionLength(out))
+		free(collectionData(out))
+		free(out)
+		let code = subprocessResultStatusCode(result)
+		subprocessResultRelease(result)
+		say("the runner took a job that ends its children with it, nested in the job that watches it, where the system has one: {pid >= 1 and code == 0}\n")
+		let gone = pid >= 1 and goneWithin(pid)
+		subprocessReleaseHandle(handle)
+		say("the child of the runner ended with it where the system holds it to that: {gone}\n")
+		return 0
+	end 'harness'
+#else
+	// Where no job holds a process's children to its end, the answer is false and nothing is started.
+	function harness() returns ExitCode
+		let held = osEndChildrenWithProcess()
+		say("the runner took a job that ends its children with it, nested in the job that watches it, where the system has one: {not held}\n")
+		say("the child of the runner ended with it where the system holds it to that: true\n")
+		return 0
+	end 'harness'
+
+	function runner() returns ExitCode
+		return 0
+	end 'runner'
+#endif
+
+function main() returns ExitCode
+	let own = osArgs()
+	let mode = modeOf(own)
+	dropArguments(own)
+	if streq(mode, right: sleeperMode) 'sleeper'
+		sleepMs(sleeperMs)
+		return 0
+	end 'sleeper'
+	if streq(mode, right: runnerMode) then return runner()
+	return harness()
+end 'main'

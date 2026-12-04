@@ -1,0 +1,159 @@
+/// The severities of the log and the levels a sink admits, maxon's: `LogLevel.trace` -8, `debug` -4, `info` 0, `warn` 4 and
+/// `error` 8, and `LogLevels`, a sink's floor with overrides by level group.
+/// @category System
+public typealias LogRank = int(i32.min to i32.max)
+
+union LogLevelLabel
+	named(text String)
+	relative
+end 'LogLevelLabel'
+
+/// A severity, ordered by `rank`. `create` makes a level named relative to the standard one at or below it (`INFO+2`,
+/// `DEBUG-2`); `named` gives a level its own name.
+public type LogLevel
+	public let rank as LogRank
+	let label as LogLevelLabel
+	public static let trace = LogLevel{rank: -8, label: LogLevelLabel.relative}
+	public static let debug = LogLevel{rank: -4, label: LogLevelLabel.relative}
+	public static let info = LogLevel{rank: 0, label: LogLevelLabel.relative}
+	public static let warn = LogLevel{rank: 4, label: LogLevelLabel.relative}
+	public static let error = LogLevel{rank: 8, label: LogLevelLabel.relative}
+
+	public static function create(rank LogRank) returns LogLevel
+		return LogLevel{rank: rank, label: LogLevelLabel.relative}
+	end 'create'
+
+	public static function named(name String, rank LogRank) returns LogLevel
+		return LogLevel{rank: rank, label: LogLevelLabel.named(name.clone())}
+	end 'named'
+
+	public function name() returns String
+		var out = ByteArray.create(0)
+		match self.label 'label'
+			named(text) then appendText(text, into: out)
+			relative then appendRelativeName(self.rank, into: out)
+		end 'label'
+		return String.from(out)
+	end 'name'
+
+	/// The name as a text line writes it after `level=`, quoted where a named level's name needs it, with no String made.
+	function appendTextName(mutates into ByteArray)
+		match self.label 'label'
+			named(text) then appendTextValue(text, into: into)
+			relative then appendRelativeName(self.rank, into: into)
+		end 'label'
+	end 'appendTextName'
+
+	/// The name as a JSON string, with no String made.
+	function appendJsonName(mutates into ByteArray)
+		match self.label 'label'
+			named(text) then json.Json.appendQuoted(text, into: into)
+			relative then appendQuotedRelativeName(self.rank, into: into)
+		end 'label'
+	end 'appendJsonName'
+end 'LogLevel'
+
+function appendQuotedRelativeName(rank LogRank, mutates into ByteArray)
+	into.push(quoteByte)
+	appendRelativeName(rank, into: into)
+	into.push(quoteByte)
+end 'appendQuotedRelativeName'
+
+/// The name of a level relative to the standard level at or below it (the least, TRACE, below every other), maxon's:
+/// `INFO`, `INFO+2`, `DEBUG-2`.
+function appendRelativeName(rank LogRank, mutates into ByteArray)
+	let base = standardRankBelow(rank)
+	appendText(standardName(base), into: into)
+	let offset = (rank as LogOffset) - (base as LogOffset)
+	if offset > 0 'above'
+		into.push(plusByte)
+		appendCount(offset as Count, into: into)
+	end 'above' else if offset < 0 'below'
+		appendInteger(offset as LogInteger, into: into)
+	end 'below'
+end 'appendRelativeName'
+
+function standardRankBelow(rank LogRank) returns LogRank
+	if rank >= LogLevel.error.rank then return LogLevel.error.rank
+	if rank >= LogLevel.warn.rank then return LogLevel.warn.rank
+	if rank >= LogLevel.info.rank then return LogLevel.info.rank
+	if rank > LogLevel.trace.rank then return LogLevel.debug.rank
+	return LogLevel.trace.rank
+end 'standardRankBelow'
+
+function standardName(rank LogRank) returns String
+	if rank == LogLevel.error.rank then return "ERROR"
+	if rank == LogLevel.warn.rank then return "WARN"
+	if rank == LogLevel.info.rank then return "INFO"
+	if rank == LogLevel.debug.rank then return "DEBUG"
+	return "TRACE"
+end 'standardName'
+
+let plusByte = 0x2B as Byte
+
+typealias LogOffset = int(i64.min to i64.max)
+
+typealias LogLevelOverrides = map.Map with (String, LogLevel)
+
+/// A floor and overrides by level group, the levels of one sink. Immutable: each `with…` method returns a changed copy. A
+/// group is a dotted name, and the override of the most specific group a logger's group lies in wins.
+public type LogLevels
+	let floor as LogLevel
+	let overrides as LogLevelOverrides
+
+	public static function minimum(level LogLevel) returns LogLevels
+		return LogLevels{floor: level.clone(), overrides: LogLevelOverrides.create()}
+	end 'minimum'
+
+	public function level() returns LogLevel
+		return self.floor.clone()
+	end 'level'
+
+	public function groupLevel(group String) returns LogLevel
+		if self.overrides.contains(group) then return (try self.overrides.get(group) otherwise panic("LogLevels: an override that is there")).clone()
+		return self.floor.clone()
+	end 'groupLevel'
+
+	public function enables(level LogLevel) returns bool
+		return level.rank >= self.floor.rank
+	end 'enables'
+
+	public function withLevel(level LogLevel) returns LogLevels
+		return LogLevels{floor: level.clone(), overrides: self.overrides.clone()}
+	end 'withLevel'
+
+	public function withGroupLevel(group String, level LogLevel) returns LogLevels
+		var changed = self.overrides.clone()
+		changed.upsert(group.clone(), value: level.clone())
+		return LogLevels{floor: self.floor.clone(), overrides: changed}
+	end 'withGroupLevel'
+
+	public function withoutGroupLevel(group String) returns LogLevels
+		var changed = self.overrides.clone()
+		_ = changed.remove(group)
+		return LogLevels{floor: self.floor.clone(), overrides: changed}
+	end 'withoutGroupLevel'
+
+	/// The rank a record of the group must reach: the override of the group, else of the nearest dotted group it lies in,
+	/// else the floor.
+	export function floorIn(group String) returns LogRank
+		if group.isEmpty() then return self.floor.rank
+		var dots = LogDots.create(0)
+		for (at, b) in group.bytes().enumerated() 'each'
+			if b == dotByte then dots.push(at as Count)
+		end 'each'
+		if self.overrides.contains(group) then return (try self.overrides.get(group) otherwise panic("LogLevels: an override that is there")).rank
+		var i = dots.count()
+		while i > 0 'outward'
+			i = i - 1
+			let cut = try dots.get(i) otherwise panic("floorIn: a dot past the list")
+			let outer = group.sliceBytes(0, endPos: cut)
+			if self.overrides.contains(outer) then return (try self.overrides.get(outer) otherwise panic("LogLevels: an override that is there")).rank
+		end 'outward'
+		return self.floor.rank
+	end 'floorIn'
+end 'LogLevels'
+
+typealias LogDots = Array with Count
+
+let dotByte = 0x2E as Byte

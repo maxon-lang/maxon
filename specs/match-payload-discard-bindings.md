@@ -37,6 +37,7 @@ The message spells the list back as the user wrote it (`two(_, _)`, one `_` per 
 ## Tests
 
 <!-- test: error.all-discard-two-payloads -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -58,6 +59,7 @@ error E3081: specs/match-payload-discard-bindings/error.all-discard-two-payloads
 ```
 
 <!-- test: error.all-discard-in-a-gives-arm -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -80,11 +82,14 @@ error E3081: specs/match-payload-discard-bindings/error.all-discard-in-a-gives-a
 ```
 
 <!-- test: error.all-discard-on-a-keyword-named-case -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 union Kw
 	alpha(n Integer)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(a Integer, b Integer)
 end 'Kw'
 
@@ -92,6 +97,7 @@ function main() returns ExitCode
 	let k = Kw.end(1, b: 2)
 	match k 'check'
 		alpha(n) then return 1
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(_, _) then return 0
 	end 'check'
 end 'main'
@@ -113,7 +119,7 @@ function main() returns ExitCode
 	let c = Container.two(1, b: 2)
 	match c 'check'
 		empty then return 1
-		two(_, b) then return b as ExitCode
+		two(_, b) then return try b as ExitCode otherwise panic("out of range")
 	end 'check'
 end 'main'
 ```

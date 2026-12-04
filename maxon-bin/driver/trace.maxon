@@ -1,0 +1,154 @@
+// The timeline of a compile that runs as behaviours, which --trace=<file> writes in Chrome's trace format (chrome://tracing,
+// Perfetto): a span for what the compile did before its tasks (the runtime's compile and the discovery), one for each task
+// that ran, named by its stage and module, with the tasks it waited on, and the idle time between them. A behaviour cannot
+// tell which worker runs it, so the spans are laid out on lanes: each on the lowest lane free when it starts, so there are as
+// many lanes as tasks ran at once, never more than the workers, and a gap on a lane is a worker idle. The clock is read
+// twice per task and the spans kept only when the flag is on.
+
+// nanosPerMicro is the trace format's unit, the microsecond, in the clock's nanoseconds.
+let nanosPerMicro = 1000 as Count
+
+// microDigits is how many digits of nanoseconds follow a time's point in microseconds.
+let microDigits = 3 as Count
+
+// traceProcess is the one process the trace's spans belong to.
+let traceProcess = 1 as Count
+
+// TraceSpan is a task that ran, from start to finish on the clock.
+type TraceSpan
+	var task as Count
+	var stage as Stage
+	var module as Count
+	var start as Count
+	var finish as Count
+
+	static function make(task Count, stage Stage, module Count, start Count, finish Count) returns TraceSpan
+		return TraceSpan{task: task, stage: stage, module: module, start: start, finish: finish}
+	end 'make'
+end 'TraceSpan'
+
+typealias TraceSpans = Array with TraceSpan
+
+// Trace is the timeline of a compile: the file it is written to, or nothing for a compile that is not traced, the clock when
+// the compile began (origin) and when its tasks could begin (prepared), and the tasks that ran.
+export type Trace
+	var path as String
+	var origin as Count
+	var prepared as Count
+	var spans as TraceSpans
+
+	static function off() returns Trace
+		return Trace{path: "", origin: 0, prepared: 0, spans: TraceSpans.create(0)}
+	end 'off'
+
+	// start is the trace of a compile that begins now, written to path, or off where path is empty.
+	static function start(path String) returns Trace
+		if path == "" then return Trace.off()
+		let now = Clock.nowNanos() as Count
+		return Trace{path: path.clone(), origin: now, prepared: now, spans: TraceSpans.create(0)}
+	end 'start'
+
+	function enabled() returns bool
+		return path != ""
+	end 'enabled'
+
+	// prepare marks the end of what the compile did before its tasks.
+	function prepare(mutates self)
+		if enabled() then prepared = Clock.nowNanos() as Count
+	end 'prepare'
+
+	// add keeps task, of stage of module, which ran from start for nanos.
+	function add(mutates self, task Count, stage Stage, module Count, start Count, nanos Count)
+		let finish = try start + nanos otherwise panic("driver: a task ends past the clock")
+		spans.push(TraceSpan.make(task, stage: stage, module: module, start: start, finish: finish))
+	end 'add'
+
+	// write writes the trace of the compile of graph, whose modules names holds by module, to its file.
+	function write(names TimingNames, graph TaskGraph)
+		let order = byStart(spans)
+		var laneEnds = TimeTotals.create(0)
+		laneEnds.push(prepared)
+		var lanes = TimeTotals.create(0)
+		for _ in 0 upto spans.count() 'spans'
+			lanes.push(0)
+		end 'spans'
+		for i in 0 upto order.count() 'lay'
+			let s = order.get(i)
+			var lane = 0 as Count
+			while lane < laneEnds.count() and laneEnds.get(lane) > (try spans.get(s) otherwise panic("spans: index out of range")).start 'busy'
+				lane = lane + 1
+			end 'busy'
+			if lane == laneEnds.count() 'new'
+				laneEnds.push((try spans.get(s) otherwise panic("spans: index out of range")).finish)
+			end 'new' else 'free'
+				try laneEnds.set(lane, value: (try spans.get(s) otherwise panic("spans: index out of range")).finish) otherwise panic("laneEnds: index out of range")
+			end 'free'
+			try lanes.set(s, value: lane) otherwise panic("lanes: index out of range")
+		end 'lay'
+		var text = ByteArray.create(0)
+		text.append("\{\"displayTimeUnit\":\"ms\",\"traceEvents\":[\n".toByteArray())
+		for lane in 0 upto laneEnds.count() 'names'
+			text.append("\{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":{traceProcess},\"tid\":{lane},\"args\":\{\"name\":\"lane {lane}\"\}\},\n".toByteArray())
+		end 'names'
+		text.append(event("before the tasks", category: "driver", lane: 0, start: origin, finish: prepared, args: "").toByteArray())
+		var idleFrom = TimeTotals.create(0)
+		for _ in 0 upto laneEnds.count() 'idle'
+			idleFrom.push(prepared)
+		end 'idle'
+		for i in 0 upto order.count() 'events'
+			let s = order.get(i)
+			let lane = try lanes.get(s) otherwise panic("lanes: index out of range")
+			if (try spans.get(s) otherwise panic("spans: index out of range")).start > (try idleFrom.get(lane) otherwise panic("idleFrom: index out of range")) 'gap'
+				text.append(",\n".toByteArray())
+				text.append(event("idle", category: "idle", lane: lane, start: try idleFrom.get(lane) otherwise panic("idleFrom: index out of range"), finish: (try spans.get(s) otherwise panic("spans: index out of range")).start, args: "").toByteArray())
+			end 'gap'
+			try idleFrom.set(lane, value: (try spans.get(s) otherwise panic("spans: index out of range")).finish) otherwise panic("idleFrom: index out of range")
+			text.append(",\n".toByteArray())
+			let name = "{(try spans.get(s) otherwise panic("spans: index out of range")).stage} {try names.get((try spans.get(s) otherwise panic("spans: index out of range")).module) otherwise panic("names: index out of range")}"
+			text.append(event(name, category: "{(try spans.get(s) otherwise panic("spans: index out of range")).stage}", lane: lane, start: (try spans.get(s) otherwise panic("spans: index out of range")).start, finish: (try spans.get(s) otherwise panic("spans: index out of range")).finish, args: taskArgs(graph, task: (try spans.get(s) otherwise panic("spans: index out of range")).task)).toByteArray())
+		end 'events'
+		text.append("\n]\}\n".toByteArray())
+		ast.writeOutputText(path, content: String.from(text))
+	end 'write'
+
+	// event is a span of the trace from start to finish on lane.
+	function event(name String, category String, lane Count, start Count, finish Count, args String) returns String
+		let at = microsText(try start - origin otherwise panic("driver: a span starts before the compile"))
+		let lasts = microsText(try finish - start otherwise panic("driver: a span ends before it starts"))
+		return "\{\"name\":\"{name}\",\"cat\":\"{category}\",\"ph\":\"X\",\"pid\":{traceProcess},\"tid\":{lane},\"ts\":{at},\"dur\":{lasts}{args}\}"
+	end 'event'
+end 'Trace'
+
+// taskArgs are the arguments of task's span: its number in the graph and the tasks it waited on.
+function taskArgs(graph TaskGraph, task Count) returns String
+	var inputs = ""
+	for k in 0 upto graph.taskAt(task).inputCount 'inputs'
+		if k > 0 then inputs = "{inputs},"
+		inputs = "{inputs}{graph.inputAt(task, k: k)}"
+	end 'inputs'
+	return ",\"args\":\{\"task\":{task},\"inputs\":[{inputs}]\}"
+end 'taskArgs'
+
+// byStart is the spans' indices in the order they started, earliest first.
+function byStart(spans TraceSpans) returns TimeTotals
+	var order = TimeTotals.create(0)
+	for i in 0 upto spans.count() 'insert'
+		order.push(i)
+		var j = i
+		while j > 0 and (try spans.get(try order.get(j - 1) otherwise panic("order: index out of range")) otherwise panic("spans: index out of range")).start > spans.get(i).start 'shift'
+			try order.set(j, value: try order.get(j - 1) otherwise panic("order: index out of range")) otherwise panic("order: index out of range")
+			j = j - 1
+		end 'shift'
+		try order.set(j, value: i) otherwise panic("order: index out of range")
+	end 'insert'
+	return order
+end 'byStart'
+
+// microsText is a time in microseconds, to the nanosecond.
+function microsText(nanos Count) returns String
+	var fraction = "{nanos mod nanosPerMicro}"
+	while fraction.byteLength() < microDigits 'pad'
+		fraction = "0{fraction}"
+	end 'pad'
+	return "{nanos / nanosPerMicro}.{fraction}"
+end 'microsText'

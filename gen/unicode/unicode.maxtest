@@ -1,0 +1,46 @@
+// The reading of the table and of Unicode's data files, and the digits the tables are written in.
+
+function tableOf(src String) returns Table
+	return try readTable(src) otherwise (problem) 'refused'
+		panic("{output.quoted(src)} is refused: {problem.text()}")
+	end 'refused'
+end 'tableOf'
+
+function tableProblem(src String) returns String
+	_ = try readTable(src) otherwise (problem) 'refused'
+		return problem.text()
+	end 'refused'
+	return ""
+end 'tableProblem'
+
+test 'the table gives each class and category its number and refuses a row of no kind'
+	let t = tableOf("# a comment\nclass\tclassOther\t-\nclass\tclassExtend\tExtend\r\ncategory\tCn\ncategory\tLu\n")
+	if t.classOf("Extend") != 1 or t.categoryOf("Lu") != 1 then panic("a class or a category has the wrong number")
+	if t.classOf("") != 2 or t.classOf("Other") != 2 then panic("Other's empty property names a class")
+	if tableProblem("klass\tx\t-\n") != "runtime/unicode.tsv:1: no kind of row \"klass\"" then panic("a row of no kind is taken")
+	if tableProblem("\nclass\tx\n") != "runtime/unicode.tsv:2: a class row has 2 columns, not 3" then panic("a class row of two columns is taken")
+	if tableProblem("category\tCn\t-\n") != "runtime/unicode.tsv:1: a category row has 3 columns, not 2" then panic("a category row of three columns is taken")
+end 'the table gives each class and category its number and refuses a row of no kind'
+
+test 'a data line is its code points and its value before any comment'
+	let lines = dataLines("# header\n0041..005A    ; Lu # LATIN\r\n00AD ; Cf\n0300;x;y\n\nAC00 ; LV")
+	if lines.count() != 3 then panic("{lines.count()} data lines, not 3")
+	let first = lines.get(0)
+	if first.line != 2 or first.points != "0041..005A" or first.value != "Lu" then panic("the first line is read as {first.line} {first.points} {first.value}")
+	let last = lines.get(2)
+	if last.line != 6 or last.value != "LV" then panic("a last line with no newline is lost")
+end 'a data line is its code points and its value before any comment'
+
+test 'code points are one to six hexadecimal digits up to U+10FFFF'
+	let range = spanOf("0041..005a")
+	if not range.ok or range.first != 0x41 or range.last != 0x5A then panic("a range is not read")
+	if not spanOf("10FFFF").ok then panic("the last code point is refused")
+	let bad = StringArray from ["110000", "+41", "0000041", "", "41..", "..41", "4G", "41.42"]
+	for text in bad 'bad'
+		if spanOf(text).ok then panic("{output.quoted(text)} is taken")
+	end 'bad'
+end 'code points are one to six hexadecimal digits up to U+10FFFF'
+
+test 'a digit skips the backslash'
+	if digit(0) != 48 or digit(43) != 91 or digit(44) != 93 then panic("the digits are not those of the tables")
+end 'a digit skips the backslash'

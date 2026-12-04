@@ -1,0 +1,1307 @@
+typealias BoolStrMap = table.StringMap with bool
+
+typealias DiscDirList = Array with DiscoveredDir
+
+type DiscoveredDir
+	export var modPath as String
+	export var dir as String
+	export var filePaths as ast.StringList
+	// projectFiles are the project files the directory holds, which mark it as the root of a project.
+	export var projectFiles as ast.StringList
+	export var subNames as ast.StringList
+	export var children as CountList
+
+	static function make(consumes modPath String, consumes dir String) returns DiscoveredDir
+		return DiscoveredDir{modPath: modPath, dir: dir, filePaths: ast.StringList.create(0), projectFiles: ast.StringList.create(0), subNames: ast.StringList.create(0), children: CountList.create(0)}
+	end 'make'
+
+	function childrenAt(at Count) returns borrowed Count
+		return try children.get(at) otherwise panic("DiscoveredDir.children: an index past the end")
+	end 'childrenAt'
+
+	function projectFileAt(at Count) returns borrowed String
+		return try projectFiles.get(at) otherwise panic("DiscoveredDir.projectFiles: an index past the end")
+	end 'projectFileAt'
+
+	function subNameAt(at Count) returns borrowed String
+		return try subNames.get(at) otherwise panic("DiscoveredDir.subNames: an index past the end")
+	end 'subNameAt'
+end 'DiscoveredDir'
+
+export function endsWithMaxon(name String) returns bool
+	let sn = 6 as Count
+	let n = name.byteLength()
+	if n <= sn then return false
+	let start = n - sn
+	return name.sliceBytes(start, endPos: n) == ".maxon"
+end 'endsWithMaxon'
+
+// endsWithMaxtest is whether a file name ends in `.maxtest`, the extension of the files that hold tests.
+export function endsWithMaxtest(name String) returns bool
+	return name.endsWith(".maxtest")
+end 'endsWithMaxtest'
+
+// isManualTestFile is whether a file name ends in `.manual.maxtest`: a file of tests that is run by hand, which a run of tests
+// leaves out, and names, unless it is given --manual (README, "Tests").
+export function isManualTestFile(name String) returns bool
+	return name.endsWith(".manual.maxtest")
+end 'isManualTestFile'
+
+// trimTrailingSlash is a path without the separators it ends in, except one that is the root, which a path joined to it
+// keeps so that it does not become relative to the working directory.
+function trimTrailingSlash(p String) returns borrowed String
+	var endPos = p.byteLength()
+	while endPos > 0 'trim'
+		let lastIdx = endPos - 1
+		let ch = p.byteAt(lastIdx)
+		if ch != 47 and ch != 92 then break 'trim'
+		if endPos == 1 or (endPos == 3 and p.byteAt(1 as Count) == 58) then break 'trim'
+		endPos = lastIdx
+	end 'trim'
+	return p.sliceBytes(0 as Count, endPos: endPos)
+end 'trimTrailingSlash'
+
+export function joinPath(dir String, name String) returns String
+	let clean = trimTrailingSlash(dir)
+	if clean == "" or clean == "." 'cur'
+		if clean == "." then return ".{ast.hostSeparator()}{name}"
+		return name.clone()
+	end 'cur'
+	let cn = clean.byteLength()
+	if cn > 0 'chkLast'
+		let last = clean.byteAt(cn - 1)
+		if last == 47 or last == 92 then return "{clean}{name}"
+	end 'chkLast'
+	return "{clean}{ast.hostSeparator()}{name}"
+end 'joinPath'
+
+// parentDir is the directory a path is in: the path up to its last separator, or '.' for a path that has none.
+export function parentDir(path String) returns String
+	var i = path.byteLength()
+	while i > 0 'back'
+		let prev = i - 1
+		let ch = path.byteAt(prev)
+		if ch == 47 or ch == 92 'sep'
+			if prev == 0 then return path.sliceBytes(0 as Count, endPos: 1 as Count).clone()
+			return path.sliceBytes(0 as Count, endPos: prev).clone()
+		end 'sep'
+		i = prev
+	end 'back'
+	return "."
+end 'parentDir'
+
+function isQualifier(name String) returns bool
+	if name == "" or ast.isReserved(name) then return false
+	let n = name.byteLength()
+	for i in 0 upto n 'ch'
+		let c = name.byteAt(i)
+		let isAlpha = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+		let isDigit = c >= 48 and c <= 57
+		if not isAlpha and not (i > 0 and isDigit) then return false
+	end 'ch'
+	return true
+end 'isQualifier'
+
+function isReservedTopLevel(name String) returns bool
+	return name == ast.rootQualifier or name == ast.stdlibQualifier or name == ast.runtimeQualifier or name == "scriptlib"
+end 'isReservedTopLevel'
+
+// projectFileExtension ends the name of the file that marks the root of a project, as maxon's does.
+let projectFileExtension = ".maxproj"
+
+// ignoreMarkerName is the name of the file that keeps a directory, and what is below it, out of the program that discovers it.
+let ignoreMarkerName = ".maxonignore"
+
+// runtimeDirName is the directory of the runtime's source (README, "The runtime").
+let runtimeDirName = "runtime"
+
+// libraryDirName is the directory of the standard library's source (README, "Modules"), whose modules every program is
+// compiled with.
+let libraryDirName = "stdlib"
+
+// compilerDirName is the directory of the compiler's own source, a library tier (isCompilerDirectory).
+export let compilerDirName = "maxon-bin"
+
+let slashByte = 47 as Byte
+
+let backslashByte = 92 as Byte
+
+// nativeSeparatorByte is the separator of the paths of the system the compiler runs on (ast.hostSeparator), which it
+// joins paths with, and Directory.list and absolutePath give, as maxon's FilePath has it.
+function nativeSeparatorByte() returns Byte
+	return ast.hostSeparator().byteAt(0)
+end 'nativeSeparatorByte'
+
+let colonByte = 58 as Byte
+
+let dotByte = 46 as Byte
+
+// specsDirName and testsDirName are the directories of a checkout's spec tests and corpus, which `spec-test` and `test` run
+// when they are named no path, as maxon's do.
+export let specsDirName = "specs"
+
+export let testsDirName = "tests"
+
+// findHome is the home of the compiler that runs (ast.Home): each of its directories the one of its name nearest to the
+// compiler's executable, from the executable's directory upward, as maxon finds its library tiers, so that a compiler built in
+// a checkout finds the checkout's and an installed one those installed beside it. The driver calls it once, when it starts.
+export function findHome() returns ast.Home
+	let exe = try Process.executablePath() otherwise return ast.Home.none()
+	let start = parentDir(exe.toString())
+	return ast.Home.make(nearestDirectory(start, name: runtimeDirName), library: nearestDirectory(start, name: libraryDirName), compiler: nearestDirectory(start, name: compilerDirName), specs: nearestDirectory(start, name: specsDirName), tests: nearestDirectory(start, name: testsDirName))
+end 'findHome'
+
+// nearestDirectory is the directory called name of the nearest directory, from start upward, that has one.
+function nearestDirectory(start String, name String) returns Option with String
+	var dir = start.clone()
+	while true 'up'
+		let candidate = joinPath(dir, name: name)
+		if isDirectoryPath(candidate) then return Option.some(candidate)
+		let parent = parentDir(dir)
+		if parent == dir or parent == "." then return Option.none
+		dir = parent
+	end 'up'
+	return Option.none
+end 'nearestDirectory'
+
+// samePath is whether paths a and b name one place, compared whole and without case.
+export function samePath(a String, b String) returns bool
+	return sameText(absolutePath(a), b: absolutePath(b))
+end 'samePath'
+
+// isHomeDirectory is whether path is the directory found, where one was.
+function isHomeDirectory(path String, found Option with String) returns bool
+	return match found 'found'
+		some(dir) gives samePath(path, b: dir)
+		none gives false
+	end 'found'
+end 'isHomeDirectory'
+
+// isRuntimeDirectory is whether a project's directory is the runtime's source of home, which is then checked as the runtime: it
+// may call the __Raw intrinsics, and it is a library with no main.
+export function isRuntimeDirectory(home ast.Home, path String) returns bool
+	return isHomeDirectory(path, found: home.runtime)
+end 'isRuntimeDirectory'
+
+// isLibraryDirectory is whether a project's directory is the standard library's source of home, which is then the library
+// alone, as every program has it, rather than a program with a second copy of it.
+function isLibraryDirectory(home ast.Home, path String) returns bool
+	return isHomeDirectory(path, found: home.library)
+end 'isLibraryDirectory'
+
+// isCompilerDirectory is whether a project's directory is the compiler's own source of home: a library tier that is compiled
+// with the standard library, as any program is, of which a compile parses only the modules it reaches, so a library module that
+// the compiler names, and what that names, must compile with the seed.
+function isCompilerDirectory(home ast.Home, path String) returns bool
+	return isHomeDirectory(path, found: home.compiler)
+end 'isCompilerDirectory'
+
+// markCompiler marks every module of p but the standard library's as the compiler's own source, a library tier
+// (ast.Module.isCompiler).
+export function markCompiler(mutates p ast.Project)
+	for m in 0 upto p.modules.count() 'modules'
+		if not p.modules.get(m).isLibrary then p.modules.get(m).isCompiler = true
+	end 'modules'
+end 'markCompiler'
+
+// addLibrary adds the modules of the standard library's source to p, after the program's, which name its root's public
+// declarations bare (resolve.bareLookup). The library's root has the path of the stdlib qualifier and each module under it a
+// path below that one, so no program module, which may not be called so (E3182), shares a path with it. A program that is the
+// runtime's source or the library's own gets none, and so does a compiler with no library beside it. A
+// project that holds the library already, checked once for many programs, keeps that one.
+function addLibrary(mutates p ast.Project, rootPath String, mutates errs diag.ErrorList)
+	if p.library.isSome() or not getsLibrary(p.home, rootPath: rootPath) then return
+	match consumes p.home.library.clone() 'found'
+		some(dir) then _ = addLibraryAt(p, dir: dir, memory: SourceFiles.create(0), errs: errs)
+		none then return
+	end 'found'
+end 'addLibrary'
+
+// addLibraryFrom adds and parses the modules of the library's source at dir, for a loaded project that has no library: one
+// loaded by a program that is not a compiler, such as the executable of the compiler's own tests, which runs from the
+// temporary directory and so has no library beside it.
+export function addLibraryFrom(mutates p ast.Project, dir String, mutates errs diag.ErrorList)
+	let first = p.modules.count()
+	addLibraryFiles(p, dir: dir, files: SourceFiles.create(0), errs: errs)
+	parseModules(p, first: first, memory: SourceFiles.create(0), errs: errs)
+end 'addLibraryFrom'
+
+// addLibraryFiles adds the modules of the library's source at dir, whose files are the ones in memory when there are any, to a
+// project that has no library, and parses none of them: a compile that reaches a module parses it.
+export function addLibraryFiles(mutates p ast.Project, dir String, files SourceFiles, mutates errs diag.ErrorList)
+	if p.library.isSome() or not getsLibrary(p.home, rootPath: p.root) then return
+	_ = addLibraryAt(p, dir: dir, memory: files, errs: errs)
+end 'addLibraryFiles'
+
+// getsLibrary is whether the program at rootPath is compiled with the standard library: any but the runtime's source and the
+// library's own.
+export function getsLibrary(home ast.Home, rootPath String) returns bool
+	return not (isRuntimeDirectory(home, path: rootPath) or isLibraryDirectory(home, path: rootPath))
+end 'getsLibrary'
+
+// addLibraryAt adds the modules of the library's source at dir to p and gives its root, or none when dir holds no module. Its
+// files are the ones in memory when there are any, as a project's are.
+function addLibraryAt(mutates p ast.Project, dir String, memory SourceFiles, mutates errs diag.ErrorList) returns Option with diag.ModuleID
+	var nodes = DiscDirList.create(0)
+	let scanned = scanDirectory(nodes, dir: dir.clone(), modPath: ast.stdlibQualifier, isRoot: true, memory: memory, errs: errs)
+	if not scanned.isSome() then return Option.none
+	refuseLibraryGroupFiles(nodes, errs: errs)
+	let first = p.modules.count()
+	let root = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
+	for m in first upto p.modules.count() 'modules'
+		p.modules.get(m).isLibrary = true
+	end 'modules'
+	p.moduleAt(ast.modIndex(root)).leaves = libraryLeavesOf(p, first: first)
+	p.library = Option.some(root)
+	return Option.some(root)
+end 'addLibraryAt'
+
+// refuseLibraryGroupFiles reports each source file in a directory of the library that holds modules below it, the root or a
+// group: such a directory holds modules only, so that what the library has is listed by its directories, and a file there
+// belongs to no module that is named (README, "Modules").
+function refuseLibraryGroupFiles(nodes DiscDirList, mutates errs diag.ErrorList)
+	for node in nodes 'nodes'
+		let isRoot = node.modPath == ast.stdlibQualifier
+		if not isRoot and node.children.count() == 0 then continue 'nodes'
+		for file in node.filePaths 'files'
+			diag.pushLocatedError(errs, code: diag.errLibraryRootFile, message: groupFileMessage(lastComponent(file), group: node.modPath, isRoot: isRoot), file: file.clone(), line: 1 as Count, col: 1 as Count)
+		end 'files'
+	end 'nodes'
+end 'refuseLibraryGroupFiles'
+
+// groupFileMessage is the refusal of the file name in the directory of the library whose module path is group.
+function groupFileMessage(name String, group String, isRoot bool) returns String
+	if isRoot 'root'
+		return "'{name}' is a file of the standard library's root, which holds modules only: move it into the directory of the module that declares it ('{ast.libraryCoreModule}' holds the interfaces, the conformances of the built-in types and the hashing)"
+	end 'root'
+	return "'{name}' is a file of '{group}', a group directory of the standard library, which holds modules only: move it into the directory of the module that declares it"
+end 'groupFileMessage'
+
+// libraryLeavesOf are the library's modules from the module at first on that hold source, by the last name of their path.
+function libraryLeavesOf(p ast.Project, first Count) returns ast.LibraryLeaves
+	var leaves = ast.LibraryLeaves.new()
+	var seen = NameSet.new()
+	var place = 0 as Count
+	for candidate in p.modules 'modules'
+		if place >= first and candidate.filePaths.count() > 0 'source'
+			let leaf = ast.leafOf(candidate.path)
+			if seen.has(leaf) and not leaves.clashes(leaf) then leaves.addClash(leaf.clone())
+			seen.insert(leaf, value: 1)
+		end 'source'
+		place = after(place)
+	end 'modules'
+	place = 0 as Count
+	for candidate in p.modules 'leaves'
+		if place >= first and candidate.filePaths.count() > 0 'source'
+			let leaf = ast.leafOf(candidate.path)
+			if not leaves.clashes(leaf) then leaves.add(ast.LibraryLeaf.make(leaf, id: candidate.id))
+		end 'source'
+		place = after(place)
+	end 'leaves'
+	return leaves
+end 'libraryLeavesOf'
+
+// qualifierHead is the first name of a qualifier: the module's own for a top-level one, its ancestor's below the top.
+function qualifierHead(qualifier String) returns String
+	for i in 0 upto qualifier.byteLength() 'scan'
+		if qualifier.byteAt(i) == dotByte then return qualifier.sliceBytes(0, endPos: i).clone()
+	end 'scan'
+	return qualifier.clone()
+end 'qualifierHead'
+
+export function isSeparator(c Byte) returns bool
+	return c == slashByte or c == backslashByte
+end 'isSeparator'
+
+// isAbsolutePath is whether a path names its drive or starts at a root, so that it does not depend on the working
+// directory.
+export function isAbsolutePath(path String) returns bool
+	let n = path.byteLength()
+	if n >= 2 and path.byteAt(1) == colonByte then return true
+	return n >= 1 and isSeparator(path.byteAt(0))
+end 'isAbsolutePath'
+
+// absolutePath is a path from the working directory's, with the native separator, without '.' and '..' and without a
+// trailing separator, as Go's filepath.Abs gives it.
+export function absolutePath(path String) returns String
+	var full = path.clone()
+	if not isAbsolutePath(path) then full = joinPath(Directory.currentPath().toString(), name: path)
+	var parts = ast.StringList.create(0)
+	var start = 0 as Count
+	let n = full.byteLength()
+	for i in 0 upto n 'scan'
+		if isSeparator(full.byteAt(i)) 'cut'
+			addPathPart(parts, part: full.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'cut'
+	end 'scan'
+	addPathPart(parts, part: full.sliceBytes(start, endPos: n).clone())
+	var out = ByteArray.create(0)
+	for i in 0 upto parts.count() 'join'
+		if i > 0 then out.push(nativeSeparatorByte())
+		out.append(parts.get(i).toByteArray())
+	end 'join'
+	return String.from(out)
+end 'absolutePath'
+
+// addPathPart adds what lies between two separators to the parts of a path: '..' goes back one, below the drive only, and
+// '.' and an empty part go nowhere, except the empty one before the first separator of a path that starts at a root.
+function addPathPart(mutates parts ast.StringList, consumes part String)
+	if part == ".." 'back'
+		if parts.count() > 1 then _ = parts.pop()
+		return
+	end 'back'
+	if part != "." and (part != "" or parts.count() == 0) then parts.push(part)
+end 'addPathPart'
+
+// sameText is whether two paths are the same with ASCII letters compared without their case, as Windows compares them.
+function sameText(a String, b String) returns bool
+	if a.byteLength() != b.byteLength() then return false
+	for i in 0 upto a.byteLength() 'each'
+		if foldCase(a.byteAt(i)) != foldCase(b.byteAt(i)) then return false
+	end 'each'
+	return true
+end 'sameText'
+
+let upperA = 65 as Byte
+
+let upperZ = 90 as Byte
+
+let caseOffset = 32 as Byte
+
+function foldCase(c Byte) returns Byte
+	if c >= upperA and c <= upperZ then return c + caseOffset
+	return c
+end 'foldCase'
+
+// isDirectoryPath is whether text names a directory; a text that is no path names none.
+export function isDirectoryPath(text String) returns bool
+	let path = try FilePath.from(text) otherwise return false
+	return Directory.isDirectory(path)
+end 'isDirectoryPath'
+
+// readTextFile is the text of the file that text names, or none when it names no file that can be read.
+export function readTextFile(text String) returns Option with String
+	let path = try FilePath.from(text) otherwise return Option.none
+	let content = try File.readText(path) otherwise return Option.none
+	return Option.some(content)
+end 'readTextFile'
+
+// deleteFile is whether the file at path is gone after trying to delete it.
+export function deleteFile(path String) returns bool
+	let filePath = try FilePath.from(path) otherwise return false
+	try File.delete(filePath) otherwise return false
+	return true
+end 'deleteFile'
+
+// splitAtByte is the pieces of text between its bytes equal to separator, which are one more than those bytes.
+export function splitAtByte(text String, separator Byte) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	var start = 0 as Count
+	let n = text.byteLength()
+	for i in 0 upto n 'scan'
+		if text.byteAt(i) == separator 'cut'
+			lines.push(text.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'cut'
+	end 'scan'
+	lines.push(text.sliceBytes(start, endPos: n).clone())
+	return lines
+end 'splitAtByte'
+
+// lastComponent is what follows the last separator of a path that Directory.list gave: the entry's name.
+export function lastComponent(path String) returns borrowed String
+	var at = path.byteLength()
+	while at > 0 'back'
+		let before = at - 1
+		if path.byteAt(before) == nativeSeparatorByte() then break 'back'
+		at = before
+	end 'back'
+	return path.sliceBytes(at, endPos: path.byteLength())
+end 'lastComponent'
+
+// holdsIgnoreMarker is whether a directory on disk holds the ignore marker, which keeps it and what is below it out of what
+// discovers a program, and out of what fix and fmt walk below the path they are given.
+export function holdsIgnoreMarker(dir String) returns bool
+	var files = ast.StringList.create(0)
+	var projectFiles = ast.StringList.create(0)
+	var dirs = ast.StringList.create(0)
+	return listDirectory(dir, memory: SourceFiles.create(0), files: files, projectFiles: projectFiles, dirs: dirs)
+end 'holdsIgnoreMarker'
+
+// listDirectory sorts what a directory holds into the paths of its source files, the paths of its project files and the names
+// of the directories that may be modules, each in order. It is whether the directory holds an ignore marker.
+function listDirectory(dir String, memory SourceFiles, mutates files ast.StringList, mutates projectFiles ast.StringList, mutates dirs ast.StringList) returns bool
+	if memory.count() > 0 then return listMemory(dir, memory: memory, files: files, dirs: dirs)
+	var ignored = false
+	let dirPath = try FilePath.from(dir) otherwise return false
+	let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
+	for i in 0 upto listed.count() 'split'
+		let name = lastComponent(listed.get(i).toString()).clone()
+		let full = joinPath(dir, name: name)
+		if isDirectoryPath(full) 'd'
+			let startsDot = name.byteLength() > 0 and name.byteAt(0 as Count) == dotByte
+			if not startsDot and name != "bin" and name != "obj" then dirs.push(name)
+		end 'd' else if endsWithMaxon(name) 'f'
+			files.push(full)
+		end 'f' else if name.endsWith(projectFileExtension) 'p'
+			projectFiles.push(full)
+		end 'p' else if name == ignoreMarkerName 'i'
+			ignored = true
+		end 'i'
+	end 'split'
+	files.sort()
+	projectFiles.sort()
+	dirs.sort()
+	return ignored
+end 'listDirectory'
+
+// SourceFile is a file of a program that is held in memory, named by the path it would have.
+export type SourceFile
+	export var path as String
+	export var text as String
+
+	export static function make(consumes path String, consumes text String) returns SourceFile
+		return SourceFile{path: path, text: text}
+	end 'make'
+end 'SourceFile'
+
+export typealias SourceFiles = Array with SourceFile
+
+// belowDirectory is whether a path begins with a directory's path and a separator, so that it is below the directory.
+function belowDirectory(path String, dir String) returns bool
+	let n = dir.byteLength()
+	if path.byteLength() <= n or path.byteAt(n) != nativeSeparatorByte() then return false
+	return path.sliceBytes(0, endPos: n) == dir
+end 'belowDirectory'
+
+// isWithinPath is whether the file or directory at path is the one at root or lies below it, the paths made absolute and
+// their ASCII letters compared without their case, as Windows compares them.
+export function isWithinPath(path String, root String) returns bool
+	let full = absolutePath(path)
+	let base = absolutePath(root)
+	if sameText(full, b: base) then return true
+	let n = base.byteLength()
+	if full.byteLength() <= n or full.byteAt(n) != nativeSeparatorByte() then return false
+	return sameText(full.sliceBytes(0, endPos: n), b: base)
+end 'isWithinPath'
+
+// listMemory is listDirectory for the files that are held in memory, which a program names itself, and so a file of
+// tests too: the paths of the source files in dir, and the names of
+// the directories below it that hold a file, each in order. It is whether dir holds an ignore marker. A project held in
+// memory is the one project, so it has no project files.
+function listMemory(dir String, memory SourceFiles, mutates files ast.StringList, mutates dirs ast.StringList) returns bool
+	var ignored = false
+	for i in 0 upto memory.count() 'each'
+		let path = memory.get(i).path.clone()
+		if parentDir(path) == dir 'file'
+			if endsWithMaxon(path) or endsWithMaxtest(path) 'source'
+				files.push(path)
+			end 'source' else if lastComponent(path) == ignoreMarkerName 'marker'
+				ignored = true
+			end 'marker'
+		end 'file' else if belowDirectory(path, dir: dir) 'below'
+			let rest = path.sliceBytes(dir.byteLength() + 1, endPos: path.byteLength())
+			var cut = 0 as Count
+			while rest.byteAt(cut) != nativeSeparatorByte() 'name'
+				cut = try cut + 1 otherwise panic("project: a path longer than memory")
+			end 'name'
+			let name = rest.sliceBytes(0, endPos: cut)
+			if not containsString(dirs, text: name) then dirs.push(name.clone())
+		end 'below'
+	end 'each'
+	files.sort()
+	dirs.sort()
+	return ignored
+end 'listMemory'
+
+export function containsString(list ast.StringList, text String) returns bool
+	for i in 0 upto list.count() 'each'
+		if list.get(i) == text then return true
+	end 'each'
+	return false
+end 'containsString'
+
+// memoryText is the text of the file at path when it is held in memory.
+function memoryText(memory SourceFiles, path String) returns Option with String
+	for i in 0 upto memory.count() 'each'
+		if memory.get(i).path == path then return Option.some(memory.get(i).text.clone())
+	end 'each'
+	return Option.none
+end 'memoryText'
+
+function scanDirectory(mutates nodes DiscDirList, consumes dir String, consumes modPath String, isRoot bool, memory SourceFiles, mutates errs diag.ErrorList) returns Option with Count
+	if memory.count() == 0 and not isDirectoryPath(dir) then return Option.none
+	var rawFiles = ast.StringList.create(0)
+	var rawProjects = ast.StringList.create(0)
+	var rawDirs = ast.StringList.create(0)
+	let ignored = listDirectory(dir, memory: memory, files: rawFiles, projectFiles: rawProjects, dirs: rawDirs)
+	if ignored and not isRoot then return Option.none
+	let myIdx = nodes.count()
+	nodes.push(DiscoveredDir.make(modPath.clone(), dir: dir.clone()))
+	nodes.get(myIdx).filePaths = rawFiles
+	nodes.get(myIdx).projectFiles = rawProjects
+	var childNames = ast.StringList.create(0)
+	var childIdxs = CountList.create(0)
+	for i in 0 upto rawDirs.count() 'eachSub'
+		let subName = rawDirs.get(i).clone()
+		var childModPath = subName.clone()
+		if modPath != "" then childModPath = "{modPath}.{subName}"
+		let childDir = joinPath(dir, name: subName)
+		match scanDirectory(nodes, dir: childDir.clone(), modPath: childModPath, isRoot: false, memory: memory, errs: errs) 'res'
+			some(childIdx) then checkChildQualifier(isRoot, subName: subName, childDir: childDir, childIdx: childIdx, childNames: childNames, childIdxs: childIdxs, errs: errs)
+			none then break
+		end 'res'
+	end 'eachSub'
+	let emptyMod = (not isRoot) and (try nodes.get(myIdx) otherwise panic("nodes: index out of range")).filePaths.count() == 0 and childIdxs.count() == 0
+	(try nodes.get(myIdx) otherwise panic("nodes: index out of range")).subNames = childNames
+	(try nodes.get(myIdx) otherwise panic("nodes: index out of range")).children = childIdxs
+	if emptyMod then return Option.none
+	return Option.some(myIdx)
+end 'scanDirectory'
+
+function checkChildQualifier(isRoot bool, consumes subName String, consumes childDir String, childIdx Count, mutates childNames ast.StringList, mutates childIdxs CountList, mutates errs diag.ErrorList)
+	if (not isQualifier(subName)) or (isRoot and isReservedTopLevel(subName)) 'bad'
+		diag.pushLocatedError(errs, code: diag.errBadModuleName, message: "the directory '{subName}' cannot be written as a qualifier; rename it to an identifier that is not reserved", file: childDir, line: 1 as Count, col: 1 as Count)
+		return
+	end 'bad'
+	childNames.push(subName)
+	childIdxs.push(childIdx)
+end 'checkChildQualifier'
+
+// projectFileIn is the project file that the directory holds, the first by name when it holds several, or none.
+function projectFileIn(dir String) returns Option with String
+	let found = projectFilesIn(dir)
+	let first = try found.first() otherwise return Option.none
+	return Option.some(first.clone())
+end 'projectFileIn'
+
+// projectFilesIn is the paths of the project files that the directory holds, in order.
+export function projectFilesIn(dir String) returns ast.StringList
+	return filesEndingIn(dir, suffix: projectFileExtension)
+end 'projectFilesIn'
+
+// filesEndingIn is the paths of the files, not directories, that the directory holds whose names end in suffix, in order.
+export function filesEndingIn(dir String, suffix String) returns ast.StringList
+	var found = ast.StringList.create(0)
+	let dirPath = try FilePath.from(dir) otherwise return found
+	let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
+	for entry in listed 'entries'
+		let name = lastComponent(entry.toString()).clone()
+		let full = joinPath(dir, name: name)
+		if name.endsWith(suffix) and not isDirectoryPath(full) then found.push(full)
+	end 'entries'
+	found.sort()
+	return found
+end 'filesEndingIn'
+
+// enclosingDirectory is the directory that holds the absolute path dir, or none for the root of a drive.
+function enclosingDirectory(dir String) returns Option with String
+	var parent = parentDir(dir)
+	if isDriveName(parent) then parent = "{parent}\\"
+	if parent == "." or parent == dir then return Option.none
+	return Option.some(parent)
+end 'enclosingDirectory'
+
+// isDriveName is whether a path is a drive's name alone, without the separator that makes it the drive's root.
+function isDriveName(path String) returns bool
+	return path.byteLength() == 2 and path.byteAt(1 as Count) == colonByte
+end 'isDriveName'
+
+// nearestProjectFile is the project file of the nearest directory, from the absolute path dir upward, that holds one.
+function nearestProjectFile(dir String) returns Option with String
+	var at = dir.clone()
+	while true 'up'
+		match consumes projectFileIn(at) 'here'
+			some(file) then return Option.some(file)
+			none then break
+		end 'here'
+		match consumes enclosingDirectory(at) 'above'
+			some(parent) then at = parent.clone()
+			none then return Option.none
+		end 'above'
+	end 'up'
+	return Option.none
+end 'nearestProjectFile'
+
+// pushNestedProject reports the project file nested, which lies below the project of the project file outer.
+function pushNestedProject(mutates errs diag.ErrorList, consumes nested String, outer String)
+	diag.pushLocatedError(errs, code: diag.errNestedProjectFile, message: diag.nestedProjectFile(lastComponent(nested), outer: outer), file: nested, line: 1 as Count, col: 1 as Count)
+end 'pushNestedProject'
+
+// reportEnclosed reports the project file nested when the directory above, or one above it, holds another project file.
+function reportEnclosed(nested String, above String, mutates errs diag.ErrorList) returns bool
+	match consumes nearestProjectFile(above) 'outer'
+		some(outer) then pushNestedProject(errs, nested: nested.clone(), outer: outer)
+		none then return false
+	end 'outer'
+	return true
+end 'reportEnclosed'
+
+// reportNestedBelow reports the project file nested when the directory above the one that holds it, or one above that, holds
+// another project file.
+export function reportNestedBelow(nested String, dir String, mutates errs diag.ErrorList) returns bool
+	match consumes enclosingDirectory(absolutePath(dir)) 'above'
+		some(above) then return reportEnclosed(nested, above: above, errs: errs)
+		none then return false
+	end 'above'
+end 'reportNestedBelow'
+
+// reportNestedProject reports the first directory of the walk, in order and the root first, that holds a project file below
+// the project of another project file: projects do not nest, whichever of the two is built.
+function reportNestedProject(nodes DiscDirList, mutates errs diag.ErrorList)
+	for i in 0 upto nodes.count() 'each'
+		if nodes.get(i).projectFiles.count() > 0 and reportNestedBelow(nodes.get(i).projectFileAt(0), dir: nodes.get(i).dir, errs: errs) 'reported'
+			return
+		end 'reported'
+	end 'each'
+end 'reportNestedProject'
+
+function collectModuleTree(nodes DiscDirList, nodeIdx Count, mutates p ast.Project) returns diag.ModuleID
+	var m = ast.Module.new(0 as diag.ModuleID, path: (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).modPath.clone(), text: "", files: ast.FileSpanList.create(0))
+	m.dir = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).dir.clone()
+	for filePath in (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).filePaths 'fp'
+		m.filePaths.push(filePath.clone())
+	end 'fp'
+	let mid = ast.addModule(p, m: m)
+	for i in 0 upto (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).children.count() 'ch'
+		let subIdx = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).childrenAt(i)
+		let subName = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).subNameAt(i).clone()
+		let childMid = collectModuleTree(nodes, nodeIdx: subIdx, p: p)
+		let mIdx = ast.modIndex(mid)
+		p.moduleAt(mIdx).childNames.push(subName)
+		p.moduleAt(mIdx).childIDs.push(childMid)
+	end 'ch'
+	return mid
+end 'collectModuleTree'
+
+function allocShellTypeParams(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, tid ast.TypeID, tps ast.TypeParamList, mutates errs diag.ErrorList)
+	var seen = BoolStrMap.new()
+	for i in 0 upto tps.count() 'each'
+		let tpName = tps.get(i).name.clone()
+		let tpNode = tps.get(i).id
+		if seen.has(tpName) 'dup'
+			let off = ms.parsed.tree.recordAt(tpNode as Count).start
+			diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: "'{tpName}' is already declared as a type parameter", module: modID, offset: off)
+			continue 'each'
+		end 'dup'
+		seen.insert(tpName.clone(), value: true)
+		let tpEntry = ast.TypeEntry.make(ast.TypeKind.typeParam, name: tpName)
+		let tpTid = ast.allocShell(ms.types, module: modID, e: tpEntry, completer: ast.Phase.declare)
+		(try ms.types.listAt(ast.typeList(ms.types, t: tid)).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("listAt: index out of range")).typeParams.push(tpTid)
+	end 'each'
+end 'allocShellTypeParams'
+
+function createShellType(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
+	let ref = ast.DeclRef.make(modID, ordinal: ord)
+	let d = ms.parsed.declAt(ord as Count).clone()
+	match d 'k'
+		typeDecl(td) then allocRecordShell(ms, p: p, ref: ref, td: td, errs: errs)
+		enumDecl(ed) then allocEnumShell(ms, p: p, ref: ref, ed: ed)
+		unionDecl(ud) then allocUnionShell(ms, p: p, ref: ref, ud: ud, errs: errs)
+		interfaceDecl(ifd) then allocIfaceShell(ms, p: p, ref: ref, ifd: ifd, errs: errs)
+		extensionDecl(_) then break
+		aliasDecl(ad) then declareRangeAliasOrRefuse(ms, p: p, ref: ref, ad: ad, errs: errs)
+		funcDecl(_) then break
+		constDecl(_) then break
+	end 'k'
+end 'createShellType'
+
+// declareRangeAliasOrRefuse gives a typealias of a range its type, or marks it refused where its range was refused.
+function declareRangeAliasOrRefuse(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ad ast.AliasDecl, mutates errs diag.ErrorList)
+	ast.declareRangeAlias(ms, p: p, ref: ref, ad: ad, errs: errs)
+	if not ast.aliasNamesInstance(ad) and not ast.declType(p, ms: ms, ref: ref).isSome() then ast.refuseDecl(ms, ref: ref)
+end 'declareRangeAliasOrRefuse'
+
+function allocRecordShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, mutates errs diag.ErrorList)
+	var e = ast.TypeEntry.make(ast.TypeKind.record, name: td.name.clone())
+	e.hasDecl = true
+	e.decl = ref.clone()
+	e.isNoncopyable = td.isNoncopyable
+	e.isService = td.isService
+	e.threadBound = ast.isLibraryModule(p, modID: ref.module) and ast.libraryThreadBound(td.name.clone()).isSome()
+	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
+	allocShellTypeParams(ms, p: p, modID: ref.module, tid: tid, tps: td.typeParams, errs: errs)
+	ast.setDeclType(ms, ref: ref, t: tid)
+end 'allocRecordShell'
+
+function allocEnumShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ed ast.EnumDecl)
+	var e = ast.TypeEntry.make(ast.TypeKind.enumTy, name: ed.name.clone())
+	e.hasDecl = true
+	e.decl = ref.clone()
+	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
+	ast.setDeclType(ms, ref: ref, t: tid)
+end 'allocEnumShell'
+
+function allocUnionShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ud ast.UnionDecl, mutates errs diag.ErrorList)
+	var e = ast.TypeEntry.make(ast.TypeKind.unionTy, name: ud.name.clone())
+	e.hasDecl = true
+	e.decl = ref.clone()
+	e.isNoncopyable = ud.isNoncopyable
+	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
+	allocShellTypeParams(ms, p: p, modID: ref.module, tid: tid, tps: ud.typeParams, errs: errs)
+	ast.setDeclType(ms, ref: ref, t: tid)
+end 'allocUnionShell'
+
+function allocIfaceShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ifd ast.InterfaceDecl, mutates errs diag.ErrorList)
+	var e = ast.TypeEntry.make(ast.TypeKind.interfaceTy, name: ifd.name.clone())
+	e.hasDecl = true
+	e.decl = ref.clone()
+	e.requiresService = ifd.requiresService
+	let tid = ast.allocShell(ms.types, module: ref.module, e: e, completer: ast.Phase.declare)
+	allocShellTypeParams(ms, p: p, modID: ref.module, tid: tid, tps: ifd.typeParams, errs: errs)
+	ast.setDeclType(ms, ref: ref, t: tid)
+end 'allocIfaceShell'
+
+function buildModuleTable(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, mutates errs diag.ErrorList)
+	let count = ms.parsed.decls.count()
+	var owners = ast.StringList.create(0)
+	for i in 0 upto count 'each'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many decls")
+		createShellType(ms, p: p, modID: modID, ord: ord, errs: errs)
+		let dName = ms.parsed.declAt(i).name()
+		let dOff = ms.parsed.declAt(i).offset(ms.parsed.tree)
+		match ms.parsed.indexDecl(ord) 'dup'
+			some(prevOrd) then refuseDuplicate(ms.parsed, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, owners: owners, errs: errs)
+			none then noteNestedAlias(ms.parsed, dName: dName, ord: ord)
+		end 'dup'
+	end 'each'
+	for owner in owners 'owners'
+		refuseOwner(ms, p: p, modID: modID, owner: owner)
+	end 'owners'
+	ast.indexFileScopeMembers(ms.parsed)
+end 'buildModuleTable'
+
+// refuseOwner marks refused the type named owner, which declares a typealias twice in its body or its extensions, as a
+// refused member typealias refuses its type: a use of the type's members is a consequence of the duplicate.
+function refuseOwner(mutates ms ast.ModuleState, p ast.Project, modID diag.ModuleID, owner String)
+	var declSlot as Count
+	if ms.parsed.names.find(owner, slot: declSlot) 'foundDecl'
+		let ord = ms.parsed.names.valueAt(declSlot)
+		refuseDeclType(ms, p: p, ref: ast.DeclRef.make(modID, ordinal: ord))
+	end 'foundDecl'
+end 'refuseOwner'
+
+function refuseDeclType(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef)
+	match ast.declType(p, ms: ms, ref: ref) 'type'
+		some(t) then (try ms.types.listAt(ast.typeList(ms.types, t: t)).get(ast.typeIndex(ms.types, t: t)) otherwise panic("listAt: index out of range")).refused = true
+		none then break
+	end 'type'
+end 'refuseDeclType'
+
+// refuseDuplicate reports the declaration at ord, whose name the one at prevOrd took first, and marks it refused, so that the
+// check goes on past both, each standing by its name alone: the error is recovered from (diag.CompileError.recovered). The
+// type that owns a nested typealias declared twice is noted in owners.
+function refuseDuplicate(mutates m ast.ParsedModule, consumes dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates owners ast.StringList, mutates errs diag.ErrorList)
+	match ast.nestedAliasOwner(dName) 'owner'
+		some(owner) then owners.push(owner.clone())
+		none then break
+	end 'owner'
+	pushDuplicateDecl(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+	(try errs.get(try errs.count() - 1 otherwise panic("the duplicate was reported")) otherwise panic("errs: index out of range")).recovered = true
+	abandonDecl(m, ord: prevOrd)
+	abandonDecl(m, ord: ord)
+end 'refuseDuplicate'
+
+function abandonDecl(mutates m ast.ParsedModule, ord ast.DeclOrdinal)
+	match try m.decls.get(ord as Count) otherwise panic("ParsedModule.decls: an index past the end") 'decl'
+		funcDecl(f) then m.tree.abandoned.push(f.id)
+		constDecl(cd) then m.tree.abandoned.push(cd.id)
+		typeDecl(td) then m.tree.abandoned.push(td.id)
+		enumDecl(_) then break
+		unionDecl(_) then break
+		aliasDecl(a) then m.tree.abandoned.push(a.id)
+		interfaceDecl(_) then break
+		extensionDecl(_) then break
+	end 'decl'
+end 'abandonDecl'
+
+// noteNestedAlias files a typealias that a type's body or an extension declares under its owner.
+function noteNestedAlias(mutates m ast.ParsedModule, dName String, ord ast.DeclOrdinal)
+	if m.declAt(ord as Count).keyword() != "typealias" then return
+	match consumes ast.nestedAliasOwner(dName) 'owner'
+		some(owner) then m.nested.push(ast.NestedAlias.make(owner, member: ast.nestedAliasMember(dName).clone(), ordinal: ord))
+		none then break
+	end 'owner'
+end 'noteNestedAlias'
+
+function pushDuplicateDecl(m ast.ParsedModule, consumes dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
+	let testName = m.declAt(ord as Count).testName()
+	if testName != "" 'tests'
+		// Two tests that compile to one symbol are two names that differ only where a character is no letter, digit or underscore.
+		let at = try ((dOff as Count) + ast.testKeywordLength) as diag.U32 otherwise dOff
+		diag.pushSiteError(errs, code: diag.errDuplicateTestName, message: diag.duplicateTestName(m.declAt(prevOrd as Count).testName(), second: testName, symbol: dName), module: modID, offset: at)
+		return
+	end 'tests'
+	if ast.isNestedAlias(dName) 'nested'
+		pushDuplicateNestedAlias(m, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+		return
+	end 'nested'
+	let aliasKeyword = "typealias"
+	if m.declAt(ord as Count).keyword() == aliasKeyword and m.declAt(prevOrd as Count).keyword() == aliasKeyword 'aliases'
+		diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateAlias(dName), module: modID, offset: dOff)
+		// Each file's typealias is its own type to the file's code (resolve's Resolver.fileAliases), so the check goes on.
+		let prevFile = ast.findFileIndex(m.files, offset: m.declAt(prevOrd as Count).offset(m.tree))
+		if ast.findFileIndex(m.files, offset: dOff) != prevFile then (try errs.get(try errs.count() - 1 otherwise panic("the typealias was reported")) otherwise panic("errs: index out of range")).recovered = true
+		return
+	end 'aliases'
+	diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: diag.duplicateDefinition(dName, keyword: m.declAt(prevOrd as Count).keyword()), module: modID, offset: dOff)
+end 'pushDuplicateDecl'
+
+// pushDuplicateNestedAlias reports a typealias that the body of its type, or an extension of it, declares a second time. A
+// typealias that an extension declares is the one at fault where the other is in the body of the type, as it is the one that
+// adds a name that is taken; otherwise the later of the two is.
+function pushDuplicateNestedAlias(m ast.ParsedModule, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
+	match consumes ast.nestedAliasOwner(dName) 'owner'
+		some(owner) then pushDuplicateMember(m, owner: owner, dName: dName, dOff: dOff, ord: ord, prevOrd: prevOrd, modID: modID, errs: errs)
+		none then panic("'{dName}' is not a nested typealias")
+	end 'owner'
+end 'pushDuplicateNestedAlias'
+
+function pushDuplicateMember(m ast.ParsedModule, owner String, dName String, dOff diag.U32, ord ast.DeclOrdinal, prevOrd ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
+	let inBody = declaredByBody(m, owner: owner, ord: ord)
+	let prevInBody = declaredByBody(m, owner: owner, ord: prevOrd)
+	var at = dOff
+	var declaredBy = "by an `extension` in {fileNameAt(m, offset: m.declAt(prevOrd as Count).offset(m.tree))}"
+	if inBody and prevInBody 'bodies'
+		declaredBy = "earlier in the body of `{owner}`"
+	end 'bodies' else if inBody or prevInBody 'mixed'
+		declaredBy = "in the body of `{owner}`"
+		if inBody then at = m.declAt(prevOrd as Count).offset(m.tree)
+	end 'mixed'
+	diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateTypeAlias(ast.nestedAliasMember(dName), qualified: dName, declaredBy: declaredBy), module: modID, offset: at)
+end 'pushDuplicateMember'
+
+// declaredByBody is whether the typealias at ord is one that the body of the type owner declares, and not one of its
+// extensions.
+function declaredByBody(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns bool
+	var id = 0 as ast.NodeID
+	match m.declAt(ord as Count).clone() 'k'
+		aliasDecl(a) then id = a.id
+		funcDecl(_) then panic("'{owner}' declares a function where a typealias was declared")
+		constDecl(_) then panic("'{owner}' declares a constant where a typealias was declared")
+		typeDecl(_) then panic("'{owner}' declares a type where a typealias was declared")
+		enumDecl(_) then panic("'{owner}' declares an enum where a typealias was declared")
+		unionDecl(_) then panic("'{owner}' declares a union where a typealias was declared")
+		interfaceDecl(_) then panic("'{owner}' declares an interface where a typealias was declared")
+		extensionDecl(_) then panic("'{owner}' declares an extension where a typealias was declared")
+	end 'k'
+	let typeOrd = try m.names.get(owner) otherwise return false
+	return ast.declaresAliasNode(m.declAt(typeOrd as Count), id: id)
+end 'declaredByBody'
+
+// fileNameAt is the name of the file of the module that holds the offset, without its directory.
+function fileNameAt(m ast.ParsedModule, offset diag.U32) returns String
+	for i in 0 upto m.files.count() 'each'
+		if offset >= m.files.get(i).start and offset < m.files.get(i).endOff then return lastPathPart(m.files.get(i).path)
+	end 'each'
+	panic("the offset {offset} is in no file of the module")
+end 'fileNameAt'
+
+function lastPathPart(path String) returns String
+	var start = 0 as Count
+	for i in 0 upto path.byteLength() 'each'
+		let c = path.byteAt(i)
+		if c == slashByte or c == backslashByte then start = i + 1
+	end 'each'
+	return path.sliceBytes(start, endPos: path.byteLength()).clone()
+end 'lastPathPart'
+
+function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList)
+	let mPath = ms.source.path.clone()
+	var fPaths = ast.StringList.create(0)
+	var fTexts = ast.StringList.create(0)
+	for i in 0 upto ms.source.filePaths.count() 'readF'
+		let fp = ms.source.filePaths.get(i).clone()
+		fPaths.push(fp.clone())
+		readFileText(fp, memory: memory, fTexts: fTexts, errs: errs)
+	end 'readF'
+	if fTexts.count() != fPaths.count() then return
+	var digest = table.Digest.none()
+	if digests then digest = sourceDigest(mPath, filePaths: fPaths, fileTexts: fTexts)
+	let modID = ms.source.id
+	let res = syntax.parseModuleFiles(modID, path: mPath, filePaths: fPaths, fileTexts: fTexts, target: p.target, debugStream: p.debugStream, libraryTier: ms.source.inLibraryTier(), recovers: true, minted: p.minted)
+	match consumes res 'pr'
+		ok(parsedMod) then copyParsedIntoModule(ms, p: p, parsedMod: parsedMod, digest: digest)
+		err(found) then appendErrors(errs, found: found)
+		recovered(parsedMod, found) then keepRecovered(ms, p: p, parsedMod: parsedMod, digest: digest, found: found, errs: errs)
+	end 'pr'
+end 'parseSingleModule'
+
+// keepRecovered keeps the module that a parse made which recovered from the syntax errors found, and adds them marked so.
+function keepRecovered(mutates ms ast.ModuleState, p ast.Project, consumes parsedMod ast.ParsedModule, consumes digest table.Digest, found diag.ErrorList, mutates errs diag.ErrorList)
+	copyParsedIntoModule(ms, p: p, parsedMod: parsedMod, digest: digest)
+	for e in found 'each'
+		var kept = e.clone()
+		kept.recovered = true
+		errs.push(kept)
+	end 'each'
+end 'keepRecovered'
+
+function appendErrors(mutates errs diag.ErrorList, found diag.ErrorList)
+	for i in 0 upto found.count() 'each'
+		errs.push(found.get(i).clone())
+	end 'each'
+end 'appendErrors'
+
+function appendCopyStr(mutates fTexts ast.StringList, s String)
+	fTexts.push(s.clone())
+end 'appendCopyStr'
+
+// readFileText adds the text of the file at fp, from memory when the file is held there and from disk otherwise.
+function readFileText(fp String, memory SourceFiles, mutates fTexts ast.StringList, mutates errs diag.ErrorList)
+	match consumes memoryText(memory, path: fp) 'held'
+		some(txt) then fTexts.push(txt)
+		none then readOneFile(fp, fTexts: fTexts, errs: errs)
+	end 'held'
+end 'readFileText'
+
+function readOneFile(fp String, mutates fTexts ast.StringList, mutates errs diag.ErrorList)
+	match consumes readTextFile(fp) 'rf'
+		some(txt) then fTexts.push(txt)
+		none then diag.pushLocatedError(errs, code: diag.errUnexpectedToken, message: "cannot read '{fp}'", file: fp.clone(), line: 1 as Count, col: 1 as Count)
+	end 'rf'
+end 'readOneFile'
+
+function copyParsedIntoModule(mutates ms ast.ModuleState, p ast.Project, consumes parsedMod ast.ParsedModule, consumes digest table.Digest)
+	ms.parsed = parsedMod
+	ms.parsed.sourceDigest = digest
+end 'copyParsedIntoModule'
+
+// diskSourceDigest is the digest of the source that the files of the module m hold on disk, which its parse would make, or none
+// where a file cannot be read.
+export function diskSourceDigest(m ast.Module) returns Option with table.Digest
+	var texts = ast.StringList.create(0)
+	for path in m.filePaths 'files'
+		match consumes readTextFile(path) 'read'
+			some(text) then texts.push(text)
+			none then return Option.none
+		end 'read'
+	end 'files'
+	return Option.some(sourceDigest(m.path, filePaths: m.filePaths, fileTexts: texts))
+end 'diskSourceDigest'
+
+// sourceDigest is the digest of a module's source: its path, and each file's name and bytes, in order. The parse makes it of
+// the files it read, and a compile that finds the module's code in the build cache makes it of the files alone, so that the
+// key of the code is the same whether or not the module is parsed.
+export function sourceDigest(path String, filePaths ast.StringList, fileTexts ast.StringList) returns table.Digest
+	var h = table.Hasher.new()
+	h.addText(path)
+	for i in 0 upto fileTexts.count() 'files'
+		h.addText(lastComponent(try filePaths.get(i) otherwise panic("a file of the module's source has no path")))
+		h.addText(fileTexts.get(i))
+	end 'files'
+	return h.digest()
+end 'sourceDigest'
+
+// sourceFiles are the paths of the source files of the project at dir, directory by directory in the order of the walk, as the
+// project loads them.
+export function sourceFiles(dir String) returns ast.StringList
+	var nodes = DiscDirList.create(0)
+	var errs = diag.ErrorList.create(0)
+	_ = scanDirectory(nodes, dir: dir.clone(), modPath: "", isRoot: true, memory: SourceFiles.create(0), errs: errs)
+	var files = ast.StringList.create(0)
+	for i in 0 upto nodes.count() 'directories'
+		for filePath in nodes.get(i).filePaths 'files'
+			files.push(filePath.clone())
+		end 'files'
+	end 'directories'
+	return files
+end 'sourceFiles'
+
+// loadProject is the project at rootPath, a directory of modules or a single source file, of a compiler whose home is home.
+export function loadProject(rootPath String, home ast.Home, mutates errs diag.ErrorList) returns Option with ast.Project
+	var p = ast.Project.new(rootPath.clone(), home: home.clone())
+	if not loadProjectInto(p, rootPath: rootPath, errs: errs) then return Option.none
+	return Option.some(p)
+end 'loadProject'
+
+// loadProjectInto adds the project at rootPath to p, whose modules stay as they are: the new modules come after them, so
+// that p can start as what many programs share, such as the runtime already checked. The root of the project becomes the
+// root module of p. It is false when the path names no file or directory.
+export function loadProjectInto(mutates p ast.Project, rootPath String, mutates errs diag.ErrorList) returns bool
+	let first = p.modules.count()
+	match consumes discoverProjectInto(p, rootPath: rootPath, errs: errs) 'found'
+		some(memory) then parseModules(p, first: first, memory: memory, errs: errs)
+		none then return false
+	end 'found'
+	return true
+end 'loadProjectInto'
+
+// discoverProjectInto is loadProjectInto short of parsing: it adds the modules of the project at rootPath to p, and gives the
+// files that parseModule reads their source from, which is none but the one file of a single-file project, or none at all
+// when the path names no file or directory.
+export function discoverProjectInto(mutates p ast.Project, rootPath String, mutates errs diag.ErrorList) returns Option with SourceFiles
+	p.root = rootPath.clone()
+	if isDirectoryPath(rootPath) 'dir'
+		discoverDirectory(p, rootPath: rootPath, memory: SourceFiles.create(0), errs: errs)
+		return Option.some(SourceFiles.create(0))
+	end 'dir'
+	match consumes readTextFile(rootPath) 'rf'
+		some(text) then return Option.some(discoverSingleFile(p, path: rootPath, text: text, errs: errs))
+		none then _ = failMissingInput(rootPath, errs: errs)
+	end 'rf'
+	return Option.none
+end 'discoverProjectInto'
+
+// loadFilesInto is loadProjectInto for a project whose files are held in memory, as a directory rootPath that holds them
+// at the paths they name.
+export function loadFilesInto(mutates p ast.Project, rootPath String, files SourceFiles, mutates errs diag.ErrorList)
+	let first = p.modules.count()
+	discoverFilesInto(p, rootPath: rootPath, files: files, errs: errs)
+	parseModules(p, first: first, memory: files, errs: errs)
+end 'loadFilesInto'
+
+// discoverFilesInto is loadFilesInto short of parsing; parseModule reads the modules' source from files.
+export function discoverFilesInto(mutates p ast.Project, rootPath String, files SourceFiles, mutates errs diag.ErrorList)
+	p.root = rootPath.clone()
+	discoverDirectory(p, rootPath: rootPath, memory: files, errs: errs)
+end 'discoverFilesInto'
+
+// discoverDirectory adds the modules of the directory at rootPath, the files of which are the ones in memory when there are
+// any.
+function discoverDirectory(mutates p ast.Project, rootPath String, memory SourceFiles, mutates errs diag.ErrorList)
+	if isLibraryDirectory(p.home, path: rootPath) 'library'
+		match addLibraryAt(p, dir: rootPath, memory: memory, errs: errs) 'root'
+			some(root) then p.rootModule = root
+			none then break
+		end 'root'
+		return
+	end 'library'
+	var nodes = DiscDirList.create(0)
+	_ = scanDirectory(nodes, dir: rootPath.clone(), modPath: "", isRoot: true, memory: memory, errs: errs)
+	if memory.count() == 0 then reportNestedProject(nodes, errs: errs)
+	if nodes.count() > 0 'collect'
+		let rootMid = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
+		p.rootModule = rootMid
+		p.moduleAt(ast.modIndex(rootMid)).isRuntime = isRuntimeDirectory(p.home, path: rootPath)
+		if isCompilerDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isCompilerDirectory(p.home, path: p.stagedFrom)) then markCompiler(p)
+		addLibrary(p, rootPath: rootPath, errs: errs)
+	end 'collect'
+end 'discoverDirectory'
+
+// loadSourceInto adds a program that is the one file text, named path in diagnostics, to p, as loadProjectInto adds a
+// project. It is how a test of the corpus compiles a program it holds in memory.
+export function loadSourceInto(mutates p ast.Project, path String, text String, mutates errs diag.ErrorList)
+	let first = p.modules.count()
+	let memory = discoverSourceInto(p, path: path, text: text, errs: errs)
+	parseModules(p, first: first, memory: memory, errs: errs)
+end 'loadSourceInto'
+
+// discoverSourceInto is loadSourceInto short of parsing, and gives the file that parseModule reads the module from.
+export function discoverSourceInto(mutates p ast.Project, path String, text String, mutates errs diag.ErrorList) returns SourceFiles
+	p.root = path.clone()
+	return discoverSingleFile(p, path: path, text: text, errs: errs)
+end 'discoverSourceInto'
+
+// discoverSingleFile adds a module that is the one file at path, whose text is given, makes it the root, adds the library,
+// and gives the file.
+function discoverSingleFile(mutates p ast.Project, path String, text String, mutates errs diag.ErrorList) returns SourceFiles
+	var m = ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0))
+	m.dir = parentDir(path)
+	m.filePaths.push(path.clone())
+	let rootMid = ast.addModule(p, m: m)
+	p.rootModule = rootMid
+	addLibrary(p, rootPath: path, errs: errs)
+	var memory = SourceFiles.create(0)
+	memory.push(SourceFile.make(path.clone(), text: text.clone()))
+	return memory
+end 'discoverSingleFile'
+
+// parseModules parses the modules of p from the one at index first on.
+export function parseModules(mutates p ast.Project, first Count, memory SourceFiles, mutates errs diag.ErrorList)
+	for i in first upto p.modules.count() 'each'
+		let module = p.moduleAt(i).id
+		var ms = ast.lendModule(p, module: module, lent: ast.Lent.source, phase: ast.Phase.parse, inputs: ast.Inputs.new())
+		parseModule(ms, p: p, memory: memory, digests: false, errs: errs)
+		ast.giveBack(p, ms: ms)
+	end 'each'
+end 'parseModules'
+
+// parseModule reads a module's files, from memory when they are held there and from disk otherwise, parses them into the
+// module's tree and declarations, and gives the declarations their names and each type declaration its shell type. It makes the
+// digest of the module's source when digests is set. A syntax error abandons only what it is in, and the errors it adds are
+// marked recovered (diag.CompileError.recovered), for every compile, `fix`'s too, so that its check reaches what a compile
+// reports beside the error.
+export function parseModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList)
+	parseSingleModule(ms, p: p, memory: memory, digests: digests, errs: errs)
+	let module = ms.module
+	buildModuleTable(ms, p: p, modID: module, errs: errs)
+end 'parseModule'
+
+// addRuntime loads the runtime's source as a module of p, so that it is checked, lowered and linked with the programs
+// compiled after it.
+export function addRuntime(mutates p ast.Project, mutates errs diag.ErrorList)
+	let first = p.modules.count()
+	discoverRuntime(p)
+	parseModules(p, first: first, memory: SourceFiles.create(0), errs: errs)
+end 'addRuntime'
+
+// discoverRuntime is addRuntime short of parsing: the runtime's module, whose files parseModule reads from disk.
+export function discoverRuntime(mutates p ast.Project)
+	let dir = match consumes p.home.runtime.clone() 'found'
+		some(found) gives found
+		none panic("there is no runtime directory in the compiler's directory or above it")
+	end 'found'
+	var m = ast.Module.new(0 as diag.ModuleID, path: ast.runtimeQualifier, text: "", files: ast.FileSpanList.create(0))
+	m.dir = dir.clone()
+	m.isRuntime = true
+	var subdirectories = ast.StringList.create(0)
+	var projectFiles = ast.StringList.create(0)
+	_ = listDirectory(dir, memory: SourceFiles.create(0), files: m.filePaths, projectFiles: projectFiles, dirs: subdirectories)
+	let mid = ast.addModule(p, m: m)
+	p.rootModule = mid
+end 'discoverRuntime'
+
+// holdsSource is whether the directory dir holds a file of source, which makes it a module of a project.
+function holdsSource(dir String) returns bool
+	var files = ast.StringList.create(0)
+	var projectFiles = ast.StringList.create(0)
+	var dirs = ast.StringList.create(0)
+	_ = listDirectory(dir, memory: SourceFiles.create(0), files: files, projectFiles: projectFiles, dirs: dirs)
+	return files.count() > 0
+end 'holdsSource'
+
+// testFilesIn are the files of tests that the directory dir holds, in order, those that are run by hand only when
+// includesManual.
+function testFilesIn(dir String, includesManual bool) returns ast.StringList
+	var found = ast.StringList.create(0)
+	let dirPath = try FilePath.from(dir) otherwise return found
+	let listed = try Directory.list(dirPath) otherwise FilePathArray.create(0)
+	for i in 0 upto listed.count() 'each'
+		let name = lastComponent(listed.get(i).toString()).clone()
+		if endsWithMaxtest(name) and (includesManual or not isManualTestFile(name)) 'test'
+			found.push(joinPath(dir, name: name))
+		end 'test'
+	end 'each'
+	found.sort()
+	return found
+end 'testFilesIn'
+
+// holdsModuleTests is whether the directory at path is a module (it holds source) of which it or a module under it holds a
+// file of tests: what `test` runs the tests of, where a directory of the corpus holds programs and no file of tests.
+export function holdsModuleTests(path String) returns bool
+	return isDirectoryPath(path) and holdsSource(path) and testsBelow(path)
+end 'holdsModuleTests'
+
+function testsBelow(dir String) returns bool
+	if testFilesIn(dir, includesManual: true).count() > 0 then return true
+	var files = ast.StringList.create(0)
+	var projectFiles = ast.StringList.create(0)
+	var dirs = ast.StringList.create(0)
+	_ = listDirectory(dir, memory: SourceFiles.create(0), files: files, projectFiles: projectFiles, dirs: dirs)
+	for i in 0 upto dirs.count() 'below'
+		if testsBelow(joinPath(dir, name: dirs.get(i))) then return true
+	end 'below'
+	return false
+end 'testsBelow'
+
+// sourceFilesUnder are the paths of the source files of the modules at and under dir, in the order discovery walks them: a
+// directory's own files, then each directory below it that may be a module, by name, none under an ignore marker.
+export function sourceFilesUnder(dir String) returns ast.StringList
+	var found = ast.StringList.create(0)
+	addFilesUnder(dir, tests: false, includesManual: false, found: found)
+	return found
+end 'sourceFilesUnder'
+
+// testFilesUnder are the files of tests of the modules at and under dir, in the order discovery walks them, those that are
+// run by hand only when includesManual.
+export function testFilesUnder(dir String, includesManual bool) returns ast.StringList
+	var found = ast.StringList.create(0)
+	addFilesUnder(dir, tests: true, includesManual: includesManual, found: found)
+	return found
+end 'testFilesUnder'
+
+function addFilesUnder(dir String, tests bool, includesManual bool, mutates found ast.StringList)
+	var files = ast.StringList.create(0)
+	var projectFiles = ast.StringList.create(0)
+	var dirs = ast.StringList.create(0)
+	if listDirectory(dir, memory: SourceFiles.create(0), files: files, projectFiles: projectFiles, dirs: dirs) then return
+	if tests 'tests'
+		for file in testFilesIn(dir, includesManual: includesManual) 'each'
+			found.push(file.clone())
+		end 'each'
+	end 'tests' else 'sources'
+		for file in files 'each'
+			found.push(file.clone())
+		end 'each'
+	end 'sources'
+	for name in dirs 'below'
+		addFilesUnder(joinPath(dir, name: name), tests: tests, includesManual: includesManual, found: found)
+	end 'below'
+end 'addFilesUnder'
+
+// projectRootOf is the root of the project that the module at dir is part of: the directory above which no directory holds
+// source, as the modules of a project are the directories under its root that do, or the directory that holds a project
+// file, which marks the root of its project, so that the source beside the project is never part of it.
+export function projectRootOf(dir String) returns String
+	var root = dir.clone()
+	var above = parentDir(root)
+	while above != root and above != "." and projectFilesIn(root).count() == 0 and holdsSource(above) 'up'
+		root = above
+		above = parentDir(root)
+	end 'up'
+	return root
+end 'projectRootOf'
+
+// manualTestFilesUnder are the files of tests that are run by hand in the directory dir and in the directories below it, in order.
+export function manualTestFilesUnder(dir String) returns ast.StringList
+	var found = ast.StringList.create(0)
+	for file in testFilesIn(dir, includesManual: true) 'files'
+		if isManualTestFile(file) then found.push(file.clone())
+	end 'files'
+	var files = ast.StringList.create(0)
+	var projectFiles = ast.StringList.create(0)
+	var dirs = ast.StringList.create(0)
+	_ = listDirectory(dir, memory: SourceFiles.create(0), files: files, projectFiles: projectFiles, dirs: dirs)
+	for below in dirs 'below'
+		found.append(manualTestFilesUnder(joinPath(dir, name: below)))
+	end 'below'
+	return found
+end 'manualTestFilesUnder'
+
+// addTestFiles adds to each module of p from first on whose directory is under (or is under) its files of tests, after its
+// source files, which a compile of tests reads, those that are run by hand only when includesManual; it gives how many it added.
+export function addTestFiles(mutates p ast.Project, first Count, under String, includesManual bool) returns Count
+	if endsWithMaxtest(under) then return addOneTestFile(p, first: first, file: under)
+	var added = 0 as Count
+	for m in first upto p.modules.count() 'modules'
+		let dir = p.moduleAt(m).dir.clone()
+		if sameText(dir, b: under) or belowDirectory(dir, dir: under) 'tested'
+			added = try added + addModuleTestFiles(p, m: m, includesManual: includesManual) otherwise panic("project: more files of tests than memory")
+		end 'tested'
+	end 'modules'
+	return added
+end 'addTestFiles'
+
+// addOneTestFile adds the file of tests to the module of p from first on whose directory holds it, as `test <file.maxtest>`
+// runs one file of tests; a file run by name is run, manual or not.
+function addOneTestFile(mutates p ast.Project, first Count, file String) returns Count
+	let dir = parentDir(file)
+	for m in first upto p.modules.count() 'modules'
+		if sameText(p.modules.get(m).dir, b: dir) 'holder'
+			p.modules.get(m).filePaths.push(file.clone())
+			return 1
+		end 'holder'
+	end 'modules'
+	return 0
+end 'addOneTestFile'
+
+// addEveryTestFile adds to each module of p from first on its files of tests, after its source files, which a check of the
+// project with its tests reads.
+export function addEveryTestFile(mutates p ast.Project, first Count)
+	for m in first upto p.modules.count() 'modules'
+		_ = addModuleTestFiles(p, m: m, includesManual: true)
+	end 'modules'
+end 'addEveryTestFile'
+
+function addModuleTestFiles(mutates p ast.Project, m Count, includesManual bool) returns Count
+	let tests = testFilesIn(p.moduleAt(m).dir, includesManual: includesManual)
+	p.moduleAt(m).filePaths.append(tests.clone())
+	return tests.count()
+end 'addModuleTestFiles'
+
+function failMissingInput(rootPath String, mutates errs diag.ErrorList) returns bool
+	diag.pushLocatedError(errs, code: diag.errUnexpectedToken, message: "no such file or directory", file: rootPath.clone(), line: 1 as Count, col: 1 as Count)
+	return false
+end 'failMissingInput'

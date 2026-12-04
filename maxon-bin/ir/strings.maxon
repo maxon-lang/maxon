@@ -1,0 +1,222 @@
+// The lowering of the String methods that the text operations of the runtime (runtime/textops.maxon) and a few runtime
+// entries serve. A string result is a new string that its caller owns; a StringIndex is a record of the cluster index and
+// the byte position of a place in the string, which a search makes only after the runtime found the place.
+
+// The flags a text entry is given in place of the variants of one operation.
+let flagOff = 0 as Word
+
+let flagOn = 1 as Word
+
+function flag(mutates l Lowerer, on bool) returns Reg
+	if on then return konst(l, value: flagOn)
+	return konst(l, value: flagOff)
+end 'flag'
+
+// lowerStringCStr is the cstring of a String: the same two words, a type of its own that the checker keeps to the library
+// tiers, whose drop and copy own nothing, so the String must outlive it.
+function lowerStringCStr(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return runtime(l, symbol: Rt.rtStrCStr, kind: IrKind.kindString, args: argsOf1(recv))
+end 'lowerStringCStr'
+
+// lowerStringFromCString is a new String of the bytes of a cstring before its first zero byte.
+function lowerStringFromCString(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return runtime(l, symbol: Rt.rtStrFromCString, kind: IrKind.kindString, args: argsOf1(try args.get(0) otherwise panic("fromCString takes one argument, which the checker has seen")))
+end 'lowerStringFromCString'
+
+function lowerStringIsEmpty(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let n = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(recv))
+	return isZero(l, v: n)
+end 'lowerStringIsEmpty'
+
+function lowerStringEquals(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(recv, b: try args.get(0) otherwise panic("args: index out of range")))
+end 'lowerStringEquals'
+
+function lowerStringCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return runtime(l, symbol: Rt.rtStrCount, kind: IrKind.kindScalar, args: argsOf1(recv))
+end 'lowerStringCount'
+
+// lowerStringIsAscii is whether every byte of the string is below 0x80.
+function lowerStringIsAscii(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return runtime(l, symbol: Rt.rtStrIsAscii, kind: IrKind.kindScalar, args: argsOf1(recv))
+end 'lowerStringIsAscii'
+
+// lowerStringHasSingleByteGraphemes is whether every grapheme cluster of the string is one byte.
+function lowerStringHasSingleByteGraphemes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return runtime(l, symbol: Rt.rtStrSingleByteGraphemes, kind: IrKind.kindScalar, args: argsOf1(recv))
+end 'lowerStringHasSingleByteGraphemes'
+
+// found is the position that a search gave plus 1, as a flag of whether it found.
+function found(mutates l Lowerer, result Reg) returns Reg
+	return nonZero(l, v: result)
+end 'found'
+
+function lowerStringContains(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let from = konst(l, value: 0 as Word)
+	let result = runtime(l, symbol: Rt.rtStrFind, kind: IrKind.kindScalar, args: argsOf3(recv, b: try args.get(0) otherwise panic("args: index out of range"), c: from))
+	return found(l, result: result)
+end 'lowerStringContains'
+
+function hasAffix(mutates l Lowerer, text Reg, affix Reg, atEnd bool) returns Reg
+	let atEndFlag = flag(l, on: atEnd)
+	return runtime(l, symbol: Rt.rtStrHasAffix, kind: IrKind.kindScalar, args: argsOf3(text, b: affix, c: atEndFlag))
+end 'hasAffix'
+
+function lowerStringStartsWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return hasAffix(l, text: recv, affix: try args.get(0) otherwise panic("args: index out of range"), atEnd: false)
+end 'lowerStringStartsWith'
+
+function lowerStringEndsWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return hasAffix(l, text: recv, affix: try args.get(0) otherwise panic("args: index out of range"), atEnd: true)
+end 'lowerStringEndsWith'
+
+// stringIndex is the StringIndex of a byte position of a string: the position, and the number of clusters before it.
+function stringIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, text Reg, bytePos Reg) returns Reg
+	let clusters = runtime(l, symbol: Rt.rtStrGraphemeIndex, kind: IrKind.kindScalar, args: argsOf2(text, b: bytePos))
+	return indexRecord(l, p: p, ms: ms, c: c, clusters: clusters, bytePos: bytePos)
+end 'stringIndex'
+
+function indexRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, clusters Reg, bytePos Reg) returns Reg
+	var fields = RegList.create(0)
+	fields.push(clusters)
+	fields.push(bytePos)
+	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
+end 'indexRecord'
+
+// foundIndex is the StringIndex of a match that a search gave plus 1, which fails with notFound where it gave 0.
+function foundIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, text Reg, result Reg) returns Reg
+	let present = found(l, result: result)
+	failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorStringNotFound)
+	let one = konst(l, value: 1 as Word)
+	let at = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(at, op: BinOp.binSub, left: result, right: one, unsigned: true, fail: noBlock))
+	return stringIndex(l, p: p, ms: ms, c: c, text: text, bytePos: at)
+end 'foundIndex'
+
+function lowerStringFindFirst(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let from = konst(l, value: 0 as Word)
+	let result = runtime(l, symbol: Rt.rtStrFind, kind: IrKind.kindScalar, args: argsOf3(recv, b: try args.get(0) otherwise panic("args: index out of range"), c: from))
+	return foundIndex(l, p: p, ms: ms, c: c, text: recv, result: result)
+end 'lowerStringFindFirst'
+
+function lowerStringFindLast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let result = runtime(l, symbol: Rt.rtStrFindLast, kind: IrKind.kindScalar, args: argsOf2(recv, b: try args.get(0) otherwise panic("args: index out of range")))
+	return foundIndex(l, p: p, ms: ms, c: c, text: recv, result: result)
+end 'lowerStringFindLast'
+
+function lowerStringStartIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let zero = konst(l, value: 0 as Word)
+	return indexRecord(l, p: p, ms: ms, c: c, clusters: zero, bytePos: zero)
+end 'lowerStringStartIndex'
+
+function lowerStringEndIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let clusters = runtime(l, symbol: Rt.rtStrCount, kind: IrKind.kindScalar, args: argsOf1(recv))
+	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(recv))
+	return indexRecord(l, p: p, ms: ms, c: c, clusters: clusters, bytePos: size)
+end 'lowerStringEndIndex'
+
+// indexBytePos is the byte position of a StringIndex.
+function indexBytePos(mutates l Lowerer, index Reg) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadField(d, obj: index, offset: fieldOffset(ast.stringIndexBytePositionField, tagged: false)))
+	return d
+end 'indexBytePos'
+
+// stringView is the String that lends the bytes of text from the byte position from up to until: a slicing method gives
+// one, with no allocation and no copy, and the caller copies it to keep it (README, "Text"). Positions the lowering did
+// not compute from text itself are checked first, as a slice of maxon's is.
+function stringView(mutates l Lowerer, text Reg, from Reg, until Reg, checked bool) returns Reg
+	if checked 'bounds'
+		let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(text))
+		let ordered = compare(l, op: CmpOp.cmpLe, a: from, b: until, unsigned: true)
+		let inside = compare(l, op: CmpOp.cmpLe, a: until, b: size, unsigned: true)
+		let both = wrappingBin(l, op: BinOp.binAnd, a: ordered, b: inside, kind: IrKind.kindScalar)
+		requireOrTrap(l, cond: both, message: stringSliceOutside)
+	end 'bounds'
+	let length = wrappingBin(l, op: BinOp.binSub, a: until, b: from, kind: IrKind.kindScalar)
+	let d = newReg(l, kind: IrKind.kindString)
+	emitCallRuntime(l, dst: d, symbol: Rt.rtStrView, args: argsOf3(text, b: from, c: length), routine: ast.noFunc)
+	return d
+end 'stringView'
+
+// stringSliceOutside is maxon's message of a slice whose positions are not inside the string.
+let stringSliceOutside = "string slice out of bounds"
+
+function lowerStringSlice(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let start = indexBytePos(l, index: try args.get(0) otherwise panic("args: index out of range"))
+	let stop = indexBytePos(l, index: try args.get(1) otherwise panic("args: index out of range"))
+	return stringView(l, text: recv, from: start, until: stop, checked: true)
+end 'lowerStringSlice'
+
+function lowerStringSliceLength(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let start = indexBytePos(l, index: try args.get(0) otherwise panic("args: index out of range"))
+	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: try args.get(1) otherwise panic("args: index out of range")))
+	return stringView(l, text: recv, from: start, until: stop, checked: true)
+end 'lowerStringSliceLength'
+
+function replace(mutates l Lowerer, text Reg, old Reg, replacement Reg, all bool) returns Reg
+	var operands = argsOf3(text, b: old, c: replacement)
+	operands.push(flag(l, on: all))
+	return runtime(l, symbol: Rt.rtStrReplace, kind: IrKind.kindManaged, args: operands)
+end 'replace'
+
+function lowerStringReplace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return replace(l, text: recv, old: try args.get(0) otherwise panic("args: index out of range"), replacement: try args.get(1) otherwise panic("args: index out of range"), all: true)
+end 'lowerStringReplace'
+
+function lowerStringReplaceFirst(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return replace(l, text: recv, old: try args.get(0) otherwise panic("args: index out of range"), replacement: try args.get(1) otherwise panic("args: index out of range"), all: false)
+end 'lowerStringReplaceFirst'
+
+function mapCase(mutates l Lowerer, text Reg, upper bool) returns Reg
+	let toUpper = flag(l, on: upper)
+	return runtime(l, symbol: Rt.rtStrMapCase, kind: IrKind.kindManaged, args: argsOf2(text, b: toUpper))
+end 'mapCase'
+
+function lowerStringToLower(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return mapCase(l, text: recv, upper: false)
+end 'lowerStringToLower'
+
+function lowerStringToUpper(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return mapCase(l, text: recv, upper: true)
+end 'lowerStringToUpper'
+
+function lowerStringIndexCharIndex(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadField(d, obj: recv, offset: fieldOffset(ast.stringIndexCharIdxField, tagged: false)))
+	return d
+end 'lowerStringIndexCharIndex'
+
+function lowerStringIndexBytePos(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return indexBytePos(l, index: recv)
+end 'lowerStringIndexBytePos'
+
+// lowerStringIndexAfter is the index of the grapheme cluster after the one at the index, one cluster on and at the byte
+// where the runtime finds the cluster ends; an index at the end or past it fails with invalidIndex.
+function lowerStringIndexAfter(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let start = indexBytePos(l, index: try args.get(0) otherwise panic("args: index out of range"))
+	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(recv))
+	let inside = compare(l, op: CmpOp.cmpLt, a: start, b: size, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorStringInvalidIndex)
+	let one = konst(l, value: 1 as Word)
+	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: one))
+	let clusters = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadField(clusters, obj: try args.get(0) otherwise panic("args: index out of range"), offset: fieldOffset(ast.stringIndexCharIdxField, tagged: false)))
+	let next = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(next, op: BinOp.binAdd, left: clusters, right: one, unsigned: true, fail: noBlock))
+	return indexRecord(l, p: p, ms: ms, c: c, clusters: next, bytePos: stop)
+end 'lowerStringIndexAfter'
+
+// lowerUcdByteAt is __Builtins.ucdByteAt: the runtime's read of the BMP table at the offset. The label, which the checker
+// held to the table's name (check.checkUcdByteAtArgs), is no value of the program, so it is not lowered.
+function lowerUcdByteAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let offset = lowerConverted(l, p: p, ms: ms, e: try c.ordered.get(1) otherwise panic("lower: ucdByteAt without its offset"), target: p.builtins.anonU64Ty)
+	return runtime(l, symbol: Rt.rtUcdByteAt, kind: IrKind.kindScalar, args: argsOf1(offset))
+end 'lowerUcdByteAt'
+
+// lowerUcdI64At is __Builtins.ucdI64At: the runtime's read of the supplementary entry at the index, its label not lowered as
+// ucdByteAt's is not.
+function lowerUcdI64At(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let index = lowerConverted(l, p: p, ms: ms, e: try c.ordered.get(1) otherwise panic("lower: ucdI64At without its index"), target: p.builtins.fullRangeIntTy)
+	return runtime(l, symbol: Rt.rtUcdI64At, kind: IrKind.kindScalar, args: argsOf1(index))
+end 'lowerUcdI64At'

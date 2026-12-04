@@ -1,0 +1,259 @@
+// The focused gate does not regenerate specs/ for a change of convert/builtins_gen.maxon (libraryOnlyTables), because the
+// conversion of the spec tests never consults the table in it. This holds the converter to that, so that the gate's rule cannot go
+// on skipping a regeneration that the converter has begun to need: a function that calls the table is reached from the spec entry
+// point only through an `if kind == InputKind.sourceFile` that the spec conversion does not take. The reach is by name over the
+// source's lines, so it takes every function or method of a name for the one called, and can only over-report.
+
+let reachSpecEntry = "convertSpec"
+
+let reachLibraryEntry = "convertProgram"
+
+let reachGeneratedFile = "builtins_gen.maxon"
+
+let reachLibraryKind = "kind == InputKind.sourceFile"
+
+let reachTable = "isBuiltinName"
+
+let underscoreByte = 95 as Byte
+
+let quoteByte = 39 as Byte
+
+function isLetter(c Byte) returns bool
+	return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == underscoreByte
+end 'isLetter'
+
+function isWordByte(c Byte) returns bool
+	return isLetter(c) or (c >= 48 and c <= 57)
+end 'isWordByte'
+
+// identifiers are the words of the code that are identifiers, each a letter or `_` and the word bytes after it.
+function identifiers(code String) returns StringArray
+	var words = StringArray.create(0)
+	let n = code.byteLength()
+	var i = 0 as Count
+	while i < n 'bytes'
+		if not isWordByte(code.byteAt(i)) 'other'
+			i = i + 1
+			continue 'bytes'
+		end 'other'
+		let start = i
+		while i < n and isWordByte(code.byteAt(i)) 'word'
+			i = i + 1
+		end 'word'
+		if isLetter(code.byteAt(start)) then words.push(code.sliceBytes(start, endPos: i).clone())
+	end 'bytes'
+	return words
+end 'identifiers'
+
+// functionName is the name the line declares a function or method of, or "" for a line that declares none.
+function functionName(code String) returns String
+	let all = sys.fields(code)
+	var words = StringArray.create(0)
+	for w in all 'words'
+		if words.count() == 0 and (w == "static" or w == "export" or w == "public") then continue 'words'
+		words.push(w.clone())
+	end 'words'
+	if words.count() < 2 or words.get(0) != "function" then return ""
+	let ids = identifiers(words.get(1))
+	if ids.count() == 0 or not words.get(1).startsWith(ids.get(0)) then return ""
+	return ids.get(0).clone()
+end 'functionName'
+
+// endLabel is the label of the line `end 'label'`, or "" for any other line.
+function endLabel(code String) returns String
+	let t = code.trim()
+	if not t.startsWith("end '") then return ""
+	return trailingLabel(t)
+end 'endLabel'
+
+// trailingLabel is the label quoted at the end of the line, or "".
+function trailingLabel(code String) returns String
+	let t = code.trim()
+	if not t.endsWith("'") or t.byteLength() < 3 then return ""
+	let inner = t.sliceBytes(0, endPos: t.byteLength() - 1)
+	var at = inner.byteLength()
+	while at > 0 and isWordByte(inner.byteAt(at - 1)) 'word'
+		at = at - 1
+	end 'word'
+	if at == 0 or at == inner.byteLength() or inner.byteAt(at - 1) != quoteByte then return ""
+	return inner.sliceBytes(at, endPos: inner.byteLength()).clone()
+end 'trailingLabel'
+
+// codeOf is a line without a comment that is the whole line.
+function codeOf(line String) returns String
+	if line.trim().startsWith("//") then return ""
+	return line.clone()
+end 'codeOf'
+
+function namesTable(code String) returns bool
+	return identifiers(code).contains(reachTable)
+end 'namesTable'
+
+// ConverterFunction is one function of the converter: its name and the lines of its body.
+type ConverterFunction
+	var name as String
+	var body as StringArray
+
+	static function make(name String, body StringArray) returns ConverterFunction
+		return ConverterFunction{name: name.clone(), body: body.clone()}
+	end 'make'
+end 'ConverterFunction'
+
+typealias ConverterFunctions = Array with ConverterFunction
+
+typealias FunctionPlaces = Map with String, Count
+
+// ConverterCode is the converter's functions, those that name the table, and the files that name it outside a function.
+type ConverterCode
+	var functions as ConverterFunctions
+	var tableUsers as StringArray
+	var outside as StringArray
+	var declaredNames as FunctionPlaces
+
+	static function make() returns ConverterCode
+		return ConverterCode{functions: ConverterFunctions.create(0), tableUsers: StringArray.create(0), outside: StringArray.create(0), declaredNames: FunctionPlaces.create()}
+	end 'make'
+
+	// declared is whether a function of the name is declared.
+	function declared(name String) returns bool
+		return declaredNames.contains(name)
+	end 'declared'
+end 'ConverterCode'
+
+function parseConverter() returns ConverterCode
+	var code = ConverterCode.make()
+	let dir = programs.converterSource
+	let listed = try Directory.list(try sys.pathOf(dir) otherwise panic("no path")) otherwise panic("no source of the converter in {dir}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		let name = entry.filename()
+		if name.endsWith(".maxon") and name != reachGeneratedFile and not name.startsWith(".") then names.push(name.clone())
+	end 'entries'
+	if names.count() == 0 then panic("no source of the converter in {dir}")
+	names.sort()
+	for name in names 'files'
+		let text = try sys.readText(sys.joined(dir, rel: name)) otherwise panic("cannot read {name}")
+		var open = ""
+		var body = StringArray.create(0)
+		for line in text.split("\n") 'lines'
+			let c = codeOf(line)
+			if open == "" 'outside'
+				let declared = functionName(c)
+				if declared != "" 'start'
+					open = declared.clone()
+					body = StringArray.create(0)
+				end 'start' else if namesTable(c) 'table'
+					code.outside.push(name.clone())
+				end 'table'
+				continue 'lines'
+			end 'outside'
+			if endLabel(c) == open 'end'
+				var usesTable = false
+				for b in body 'body'
+					if namesTable(b) then usesTable = true
+				end 'body'
+				if usesTable then code.tableUsers.push(open.clone())
+				code.functions.push(ConverterFunction.make(open, body: body))
+				code.declaredNames.upsert(open.clone(), value: 0)
+				open = ""
+				continue 'lines'
+			end 'end'
+			body.push(c.clone())
+		end 'lines'
+		if open != "" then panic("{name}: function {open} has no end '{open}'")
+	end 'files'
+	return code
+end 'parseConverter'
+
+// writtenNames are the identifiers that a run of the body can name; a run of a spec conversion (spec) does not take the block of an
+// if that requires a library file, nor the statement after `then` of a single-line one, though it takes the condition.
+function writtenNames(body StringArray, spec bool) returns StringArray
+	var all = StringArray.create(0)
+	var skipping = ""
+	for line in body 'lines'
+		if skipping != "" 'skipping'
+			if endLabel(line) == skipping then skipping = ""
+			continue 'lines'
+		end 'skipping'
+		var code = line.clone()
+		if spec and code.contains(reachLibraryKind) 'library'
+			let parts = code.split(" then ")
+			if parts.count() > 1 'single'
+				code = parts.get(0).clone()
+			end 'single' else 'block'
+				let label = trailingLabel(code)
+				if label != "" then skipping = label.clone()
+			end 'block'
+		end 'library'
+		all.append(identifiers(code))
+	end 'lines'
+	return all
+end 'writtenNames'
+
+// Reach is the names of the functions that a run from an entry can call, each with the function it was reached from.
+type Reach
+	var names as StringArray
+	var from as StringArray
+	var places as FunctionPlaces
+
+	static function make() returns Reach
+		return Reach{names: StringArray.create(0), from: StringArray.create(0), places: FunctionPlaces.create()}
+	end 'make'
+
+	function has(name String) returns bool
+		return places.contains(name)
+	end 'has'
+
+	// chain is the calls that lead from the entry to the function.
+	function chain(name String) returns String
+		var path = StringArray.create(0)
+		var at = name.clone()
+		while at != "" 'calls'
+			path.insert(0, value: at.clone())
+			let i = try places.get(at) otherwise panic("{at} was not reached")
+			at = (try from.get(i) otherwise panic("{at} has no caller")).clone()
+		end 'calls'
+		return path.joined(separator: " -> ")
+	end 'chain'
+end 'Reach'
+
+function reach(code ConverterCode, entry String, spec bool) returns Reach
+	var r = Reach.make()
+	r.names.push(entry.clone())
+	r.from.push("")
+	r.places.upsert(entry.clone(), value: 0)
+	var next = 0 as Count
+	while next < r.names.count() 'work'
+		let caller = r.names.get(next).clone()
+		next = next + 1
+		for f in code.functions 'functions'
+			if f.name != caller then continue 'functions'
+			for name in writtenNames(f.body, spec: spec) 'names'
+				if r.places.contains(name) or not code.declared(name) then continue 'names'
+				r.places.upsert(name.clone(), value: r.names.count())
+				r.names.push(name.clone())
+				r.from.push(caller.clone())
+			end 'names'
+		end 'functions'
+	end 'work'
+	return r
+end 'reach'
+
+test 'the conversion of a spec never reads the built-in tables'
+	let code = parseConverter()
+	if code.outside.count() > 0 then panic("{code.outside.joined(separator: ", ")} name a built-in table outside a function: it is read whatever is converted, so a change of {reachGeneratedFile} calls for the regeneration of specs/ (libraryOnlyTables in gate/check/focused.maxon)")
+	// The library conversion reads the tables, so a run that finds none is a test that looks at nothing.
+	let library = reach(code, entry: reachLibraryEntry, spec: false)
+	var found = false
+	for name in library.names 'library'
+		if code.tableUsers.contains(name) then found = true
+	end 'library'
+	if not found then panic("{reachLibraryEntry} reaches no function that names {reachTable}: this test no longer finds the tables' readers")
+	let spec = reach(code, entry: reachSpecEntry, spec: true)
+	if not spec.has(reachLibraryEntry) then panic("{reachSpecEntry} does not reach {reachLibraryEntry}: this test no longer follows the spec conversion")
+	var names = spec.names.clone()
+	names.sort()
+	for name in names 'spec'
+		if code.tableUsers.contains(name) then panic("the conversion of a spec reaches {name}, which names a built-in table ({spec.chain(name)}): a change of {reachGeneratedFile} now calls for the regeneration of specs/, so take libraryOnlyTables out of conversionChange and interpretChange in gate/check/focused.maxon")
+	end 'spec'
+end 'the conversion of a spec never reads the built-in tables'

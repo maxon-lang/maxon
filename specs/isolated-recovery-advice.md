@@ -13,6 +13,8 @@ A value wanted isolated that is not gets advice for its position: a plain local 
 ## Tests
 
 <!-- test: error.a-call-result-returned-as-isolated-names-the-clean-ways -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `source.view()` hands back the source's own cell, so a `returns isolated` return cannot be fixed by declaring anything: the advice names the values that are isolated.
 
 ```maxon
@@ -39,13 +41,14 @@ type Source
 end 'Source'
 
 type Slot
-	export var held as isolated Cell
+	export var held as Cell
 
 	static function create() returns Self
 		return Self{held: Cell.create(0)}
 	end 'create'
 end 'Slot'
-function viaCall(source Source) returns isolated Cell
+
+function viaCall(source Source) returns Cell
 	return source.view()
 end 'viaCall'
 
@@ -53,7 +56,6 @@ function main() returns ExitCode
 	let source = Source.create()
 	let got = viaCall(source)
 	print("{got.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -62,6 +64,8 @@ error E3200: <fragment>:32:9: 'source.view()' is not isolated: only a clean call
 ```
 
 <!-- test: error.a-plain-local-returned-as-isolated-is-asked-to-declare-itself -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `held` is a local that a declaration can make isolated, so the advice names the declaration.
 
 ```maxon
@@ -88,16 +92,16 @@ type Source
 end 'Source'
 
 type Slot
-	export var held as isolated Cell
+	export var held as Cell
 
 	static function create() returns Self
 		return Self{held: Cell.create(0)}
 	end 'create'
 end 'Slot'
-function viaLocal(source Source) returns isolated Cell
+
+function viaLocal(source Source) returns Cell
 	let held = source.view()
 	held.n = 3
-
 	return held
 end 'viaLocal'
 
@@ -105,7 +109,6 @@ function main() returns ExitCode
 	let source = Source.create()
 	let got = viaLocal(source)
 	print("{got.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -114,6 +117,8 @@ error E3200: <fragment>:35:9: 'held' is not isolated: only a clean call, a `swap
 ```
 
 <!-- test: error.an-isolated-binding-initialised-from-a-view-is-asked-for-a-clean-value -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `kept` is already declared isolated, so the advice is about what initializes it.
 
 ```maxon
@@ -140,22 +145,21 @@ type Source
 end 'Source'
 
 type Slot
-	export var held as isolated Cell
+	export var held as Cell
 
 	static function create() returns Self
 		return Self{held: Cell.create(0)}
 	end 'create'
 end 'Slot'
-function viaBinding(source Source) returns Tally
-	let kept = source.view() as isolated Cell
 
+function viaBinding(source Source) returns Tally
+	let kept = source.view() as Cell
 	return kept.n
 end 'viaBinding'
 
 function main() returns ExitCode
 	let source = Source.create()
 	print("{viaBinding(source)}\n")
-
 	return 0
 end 'main'
 ```
@@ -164,6 +168,8 @@ error E3200: <fragment>:32:13: 'source.view() as isolated Cell' is not isolated:
 ```
 
 <!-- test: error.a-swap-of-a-call-result-names-the-clean-ways -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The replacement of a `swap` is wanted isolated: a call result that views another record is not.
 
 ```maxon
@@ -190,14 +196,15 @@ type Source
 end 'Source'
 
 type Slot
-	export var held as isolated Cell
+	export var held as Cell
 
 	static function create() returns Self
 		return Self{held: Cell.create(0)}
 	end 'create'
 end 'Slot'
-function viaSwapOfACall(slot Slot, source Source) returns isolated Cell
-	return swap slot.held with source.view()
+
+function viaSwapOfACall(slot Slot, source Source) returns Cell
+	return exchange(slot.held, value: source.view())
 end 'viaSwapOfACall'
 
 function main() returns ExitCode
@@ -205,7 +212,6 @@ function main() returns ExitCode
 	let source = Source.create()
 	let old = viaSwapOfACall(slot, source: source)
 	print("{old.n}\n")
-
 	return 0
 end 'main'
 ```
@@ -214,6 +220,8 @@ error E3200: <fragment>:32:29: 'source.view()' is not isolated: only a clean cal
 ```
 
 <!-- test: error.a-swap-of-a-plain-local-is-asked-to-declare-it -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `spare` is a local the swap wants isolated, so the advice names the declaration.
 
 ```maxon
@@ -240,17 +248,17 @@ type Source
 end 'Source'
 
 type Slot
-	export var held as isolated Cell
+	export var held as Cell
 
 	static function create() returns Self
 		return Self{held: Cell.create(0)}
 	end 'create'
 end 'Slot'
-function viaSwapOfALocal(slot Slot, source Source) returns isolated Cell
+
+function viaSwapOfALocal(slot Slot, source Source) returns Cell
 	let spare = source.view()
 	spare.n = 9
-
-	return swap slot.held with spare
+	return exchange(slot.held, value: spare)
 end 'viaSwapOfALocal'
 
 function main() returns ExitCode
@@ -258,7 +266,6 @@ function main() returns ExitCode
 	let source = Source.create()
 	let old = viaSwapOfALocal(slot, source: source)
 	print("{old.n}\n")
-
 	return 0
 end 'main'
 ```

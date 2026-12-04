@@ -1,0 +1,134 @@
+// The Date field of a server's answer (RFC 9110 §6.6.1): the wall clock's second as an IMF-fixdate (§5.6.7), kept by each
+// processor in its own words (procDateOffset), so an answer reads the clock and copies the field over the 29 bytes its head
+// holds for it, in the buffer the head is sent from (osHttpDateInto), with no String and no allocation; the field is
+// formatted again only on the first answer of a new second on that processor, and no timer refreshes it.
+//
+// No copy is torn, with no sequence word: a processor's field is written only by the thread that holds the processor, and
+// only here, and the copy is made by that same thread, in runtime code, which the monitor never stops (its preemption
+// signal is taken only in a program's own code or as a bracketed system call returns, and the clock read here is a call
+// outside any bracket: a raw clock_gettime on Linux, clock_gettime_nsec_np on macOS, GetSystemTimePreciseAsFileTime on
+// Windows). So from the read of the processor to the end of the copy the thread keeps the processor, no other thread runs
+// on it, and no writer can be between the bytes of a copy; a field that another processor rewrites is never read here.
+
+// httpDateBytes is the length of an IMF-fixdate, `Sun, 06 Nov 1994 08:49:37 GMT`.
+let httpDateBytes = 29 as Count
+
+let secondsPerDay = 86400 as Count
+
+let secondsPerHour = 3600 as Count
+
+let secondsPerMinute = 60 as Count
+
+// The names an IMF-fixdate gives the days of the week, from Sunday, and the months, from January, three bytes each.
+let httpDayNames = "SunMonTueWedThuFriSat"
+
+let httpMonthNames = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+let httpNameBytes = 3 as Count
+
+// 1970-01-01 was a Thursday, the fourth day of the week from Sunday.
+let unixEpochWeekday = 4 as Count
+
+let daysPerWeek = 7 as Count
+
+// The constants of the civil-from-days conversion (Howard Hinnant's chrono-compatible algorithms): days from 0000-03-01 to
+// 1970-01-01, the days of a 400-year era, and the months counted from March.
+let daysFromCivilEpoch = 719468 as Count
+
+let daysPerEra = 146097 as Count
+
+// A year of an era, and a day of a year from March.
+typealias EraYear = int(0 to 399)
+
+typealias YearDay = int(0 to 365)
+
+let asciiZero = 48 as Byte
+
+let asciiSpace = 32 as Byte
+
+let asciiComma = 44 as Byte
+
+let asciiColon = 58 as Byte
+
+let asciiG = 71 as Byte
+
+let asciiM = 77 as Byte
+
+let asciiT = 84 as Byte
+
+// osHttpDateInto writes the wall clock's second as an IMF-fixdate over the httpDateBytes bytes of a byte array from an index,
+// which must lie in its length: copied out of the running processor's Date field, formatted again first where the second
+// has changed since the field was made; with no processor, formatted there alone.
+function osHttpDateInto(buffer Count, at Count)
+	let length = collectionLength(buffer)
+	if at > length then panic("httpDateInto: the Date field lies past the end of the buffer")
+	if length - at < httpDateBytes then panic("httpDateInto: the Date field's 29 bytes run past the end of the buffer")
+	let target = __Raw.wrappingAdd(collectionData(buffer), right: at)
+	let second = wallNanos() / nanosPerSecond
+	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	if proc == 0 'noProcessor'
+		writeHttpDate(target, second: second)
+		return
+	end 'noProcessor'
+	let field = __Raw.wrappingAdd(proc, right: procDateOffset)
+	let stamp = __Raw.wrappingAdd(second, right: 1)
+	if __Raw.loadWord(proc, offset: procDateSecondOffset) != stamp 'stale'
+		writeHttpDate(field, second: second)
+		__Raw.storeWord(proc, offset: procDateSecondOffset, value: stamp)
+	end 'stale'
+	copyBytes(field, target: target, count: httpDateBytes)
+end 'osHttpDateInto'
+
+// writeHttpDate writes the IMF-fixdate of a second since 1970 at an address, httpDateBytes bytes.
+function writeHttpDate(at Count, second Count)
+	let days = second / secondsPerDay
+	let inDay = second mod secondsPerDay
+	let weekday = (days + unixEpochWeekday) mod daysPerWeek
+	// The civil date of the days, from an era of 400 years that starts on 0000-03-01.
+	let shifted = days + daysFromCivilEpoch
+	let era = shifted / daysPerEra
+	let dayOfEra = shifted mod daysPerEra
+	// The leap days of the era up to a day of it: one each four years but each hundred, and back each four hundred.
+	let yearOfEra = try (__Raw.wrappingSub(__Raw.wrappingAdd(dayOfEra, right: dayOfEra / 36524), right: dayOfEra / 1460 + dayOfEra / (daysPerEra - 1)) / 365) as EraYear otherwise panic("httpDate: a year of an era")
+	let dayOfYear = try __Raw.wrappingSub(dayOfEra, right: 365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100) as YearDay otherwise panic("httpDate: a day of a year")
+	let monthFromMarch = (5 * dayOfYear + 2) / 153
+	let day = __Raw.wrappingAdd(__Raw.wrappingSub(dayOfYear as Count, right: (153 * monthFromMarch + 2) / 5), right: 1)
+	let month = monthFromMarch + 3 if monthFromMarch < 10 else __Raw.wrappingSub(monthFromMarch, right: 9)
+	let year = yearOfEra + era * 400 + (1 if month <= 2 else 0)
+	putName(at, offset: 0, names: httpDayNames, index: weekday)
+	__Raw.storeByte(at, offset: 3, value: asciiComma)
+	__Raw.storeByte(at, offset: 4, value: asciiSpace)
+	putDigits(at, offset: 5, value: day, digits: 2)
+	__Raw.storeByte(at, offset: 7, value: asciiSpace)
+	putName(at, offset: 8, names: httpMonthNames, index: __Raw.wrappingSub(month, right: 1))
+	__Raw.storeByte(at, offset: 11, value: asciiSpace)
+	putDigits(at, offset: 12, value: year, digits: 4)
+	__Raw.storeByte(at, offset: 16, value: asciiSpace)
+	putDigits(at, offset: 17, value: inDay / secondsPerHour, digits: 2)
+	__Raw.storeByte(at, offset: 19, value: asciiColon)
+	putDigits(at, offset: 20, value: inDay mod secondsPerHour / secondsPerMinute, digits: 2)
+	__Raw.storeByte(at, offset: 22, value: asciiColon)
+	putDigits(at, offset: 23, value: inDay mod secondsPerMinute, digits: 2)
+	__Raw.storeByte(at, offset: 25, value: asciiSpace)
+	__Raw.storeByte(at, offset: 26, value: asciiG)
+	__Raw.storeByte(at, offset: 27, value: asciiM)
+	__Raw.storeByte(at, offset: 28, value: asciiT)
+end 'writeHttpDate'
+
+// putName writes the three bytes of the name at an index of names, a String of three-byte names longer than a String holds
+// in its own two words, so its bytes are at an address.
+function putName(at Count, offset Count, names String, index Count)
+	let from = __Raw.wrappingAdd(__Raw.stringBytes(names), right: __Raw.wrappingAdd(index, right: __Raw.wrappingAdd(index, right: index)))
+	copyBytes(from, target: __Raw.wrappingAdd(at, right: offset), count: httpNameBytes)
+end 'putName'
+
+// putDigits writes a value as its last `digits` decimal digits, zeros first.
+function putDigits(at Count, offset Count, value Count, digits Count)
+	var rest = value
+	var i = digits
+	while i > 0 'digit'
+		i = i - 1
+		__Raw.storeByte(at, offset: __Raw.wrappingAdd(offset, right: i), value: asciiZero + (rest mod 10) as Byte)
+		rest = rest / 10
+	end 'digit'
+end 'putDigits'

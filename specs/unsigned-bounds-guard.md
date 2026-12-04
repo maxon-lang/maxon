@@ -131,6 +131,7 @@ as they stand below.
 ## Tests
 
 <!-- test: a-negative-index-is-still-refused -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
 <!-- tier: stdlib -->
 ⭐ **THE CONTROL FOR THE WHOLE ROW.** The unsigned rewrite is only equivalent because a negative
 index wraps ABOVE the length; write the compare signed and `-1` reads as in bounds, the guard admits
@@ -144,6 +145,7 @@ see the ⛔⛔ section above. `a.count()` and `a.get(0)` read the SAME record th
 through, so "nothing was touched" is still checked against the array the program actually holds.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -151,7 +153,6 @@ function main() returns ExitCode
 	a.push(10)
 	a.push(20)
 	a.push(30)
-
 	// ⚠ The `otherwise` value is NOT 0. An admitted out-of-bounds read returns whatever word sits
 	// before the buffer, and 0 is a value it could plausibly hold — a fallback the read can collide
 	// with is a case that would pass under the very rewrite it exists to refuse.
@@ -161,7 +162,6 @@ function main() returns ExitCode
 	if (try a.managed.remove(-1) otherwise -5) != -5 'negativeRemove'
 		return 2
 	end 'negativeRemove'
-
 	try a.managed.swap(-1, 0) otherwise 'negativeSwap'
 		try a.managed.set(-1, value: 99) otherwise 'negativeSet'
 			if (try a.managed.get(-2) otherwise -5) != -5 'negativeGetAgain'
@@ -179,11 +179,9 @@ function main() returns ExitCode
 			end 'lastUnchanged'
 			return 0
 		end 'negativeSet'
-
 		// The `set` was supposed to throw.
 		return 7
 	end 'negativeSwap'
-
 	// The `swap` was supposed to throw.
 	return 8
 end 'main'
@@ -202,18 +200,18 @@ runtime load, so the guard is the two-register form the row is actually about. E
 negative by a different amount, and the array is read back so an admitted one is a wrong answer.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function readAt(a IntArray, i Int) returns Int
-	return try a.managed.get(i) otherwise -7
+	return try a.managed.get(i as ElementIndex) otherwise -7
 end 'readAt'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(11)
 	a.push(22)
 	a.push(33)
-
 	let n = a.count() as Int
 	if readAt(a, i: -n) != -7 'minusCount'
 		return 1
@@ -241,6 +239,7 @@ end 'main'
 ```
 
 <!-- test: the-two-extreme-indices-are-refused -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
 <!-- tier: stdlib -->
 `i64.max` and `i64.min` — the two ends of the index space, and the two the unsigned reading treats
 most differently from the signed one. `i64.max` is enormous under BOTH readings; `i64.min` is the
@@ -249,16 +248,15 @@ must be refused, and both are computed rather than written as literals so nothin
 away.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
 	let a = IntArray.create(0)
 	a.push(1)
 	a.push(2)
-
 	let top = 9223372036854775807
 	let bottom = (-9223372036854775807) - 1
-
 	if (try a.managed.get(top) otherwise -5) != -5 'topGet'
 		return 1
 	end 'topGet'
@@ -279,6 +277,7 @@ end 'main'
 ```
 
 <!-- test: an-empty-container-refuses-every-index -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
 <!-- tier: stdlib -->
 `length == 0` is the edge where the unsigned compare has nothing to admit: `index >=u 0` is TRUE for
 every index there is, including 0 itself. Read through a container that has been filled and then
@@ -291,6 +290,7 @@ index 0 and go red for a reason that has nothing to do with signedness. `managed
 buffer member whose limit is `capacity@16`, which is why it is not used here.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function probe(a IntArray) returns Int
@@ -312,7 +312,6 @@ function main() returns ExitCode
 	if probe(fresh) != 0 'freshAdmittedSomething'
 		return 1
 	end 'freshAdmittedSomething'
-
 	let emptied = IntArray.create(0)
 	emptied.push(7)
 	emptied.push(8)
@@ -341,14 +340,14 @@ reaches the bounds guard exactly as it always did. The surface a case is written
 whether it needs a negative, not by preference.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(i * 10)
 	end 'seed'
-
 	let n = a.count()
 	if (try a.get(n - 1) otherwise -1) != 40 'lastIn'
 		return 1
@@ -359,7 +358,6 @@ function main() returns ExitCode
 	if (try a.get(n + 1) otherwise -1) != -1 'pastLengthOut'
 		return 3
 	end 'pastLengthOut'
-
 	// The same three through the WRITE entry, which shares the guard.
 	try a.set(n - 1, value: 44) otherwise 'lastInWrite'
 		return 4
@@ -373,7 +371,6 @@ function main() returns ExitCode
 		end 'countUnchanged'
 		return 0
 	end 'lengthOutWrite'
-
 	// The out-of-range `set` was supposed to throw.
 	return 7
 end 'main'
@@ -383,6 +380,7 @@ end 'main'
 ```
 
 <!-- test: a-laundered-negative-is-a-panic-at-the-array-door-and-a-throw-at-the-buffers -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE TWO SURFACES, IN ONE PROGRAM, DISAGREEING ON PURPOSE.** The same laundered `-1` is a
 CATCHABLE `indexOutOfBounds` at `a.managed.get` — which is this row's guard doing its job — and an
@@ -400,6 +398,7 @@ array half would be `E3005` at COMPILE time and this case would have no runtime 
 all.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function launder(n Int) returns Int
@@ -411,7 +410,6 @@ function main() returns ExitCode
 	a.push(10)
 	a.push(20)
 	a.push(30)
-
 	// The BUFFER surface: caught, and the program keeps running.
 	if (try a.managed.get(launder(-1)) otherwise -5) != -5 'bufferThrows'
 		return 1
@@ -419,7 +417,6 @@ function main() returns ExitCode
 	if a.count() != 3 'countUnchanged'
 		return 2
 	end 'countUnchanged'
-
 	// The ARRAY surface: the `otherwise` is unreachable — the door panics first.
 	return try a.get(launder(-1) as ElementIndex) otherwise 99
 end 'main'
@@ -435,12 +432,14 @@ Stack trace:
 ```
 
 <!-- test: one-past-the-end-is-a-legal-fill-window-and-one-more-is-not -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The CLOSED-end twin, `emitBoundaryPositionOutOfRange`, reached through `__managed_fill`'s window end
 `start + count`. `stop == length` is legal — a window may reach the length exactly — and `ja` rather
 than `jae` is the whole of what makes it so. `stop == length + 1` is not.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -448,7 +447,6 @@ function main() returns ExitCode
 	for _ in 0 upto 4 'seed'
 		a.push(0)
 	end 'seed'
-
 	// stop == length: the window reaches the end exactly, and applies.
 	let whole = try a.managed.fill(0, count: 4, value: 3) otherwise 'wholeErr'
 		return 1
@@ -456,7 +454,6 @@ function main() returns ExitCode
 	if not whole 'wholeDeclined'
 		return 2
 	end 'wholeDeclined'
-
 	// stop == length + 1: one element past, refused, and nothing written.
 	try a.managed.fill(1, count: 4, value: 9) otherwise 'pastEnd'
 		var sum = 0 as Int
@@ -468,7 +465,6 @@ function main() returns ExitCode
 		end 'fillLanded'
 		return 0
 	end 'pastEnd'
-
 	// The past-the-end fill was supposed to throw.
 	return 4
 end 'main'
@@ -478,6 +474,7 @@ end 'main'
 ```
 
 <!-- test: a-fill-window-that-overflows-is-refused -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE OVERFLOW GUARD, WHICH THE UNSIGNED READING KEEPS RATHER THAN INHERITS.** `start + count` for
 two non-negative operands lands in `[0, 2^64-2]`, so it either fits an `i64` or wraps into
@@ -487,6 +484,7 @@ through a NEGATIVE disjunct; the unsigned one catches it because a wrapped end i
 answers `applied` while writing nothing.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -494,9 +492,7 @@ function main() returns ExitCode
 	a.push(1)
 	a.push(1)
 	a.push(1)
-
 	let huge = 9223372036854775807
-
 	try a.managed.fill(1, count: huge, value: 5) otherwise 'wrapped'
 		var sum = 0 as Int
 		for v in a 'check'
@@ -507,7 +503,6 @@ function main() returns ExitCode
 		end 'somethingWasWritten'
 		return 0
 	end 'wrapped'
-
 	// The overflowing window was supposed to throw, not report that it applied.
 	return 2
 end 'main'
@@ -517,6 +512,7 @@ end 'main'
 ```
 
 <!-- test: a-byte-strided-element-is-guarded-the-same-way -->
+<!-- skip: language difference: a negative constant index (a.get(-1), or a folded one) is refused at compile time (E3005), where maxon converts it and its bounds guard panics at run time (README, Where it differs from Maxon) -->
 <!-- tier: stdlib -->
 The other single-op arm. `InlineManagedPrimitives` emits one fast arm per stride, and both call
 `guardIndexInRange`, so a rewrite that reached only the word arm would leave every `ByteArray` and
@@ -530,6 +526,7 @@ two-register `cmp index, length` / `jae` is in the emitted code of `a-runtime-ne
 mnemonic.**
 ```maxon
 typealias Byte = int(0 to 255)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -537,7 +534,6 @@ function main() returns ExitCode
 	b.push(1)
 	b.push(2)
 	b.push(3)
-
 	if (try b.managed.get(-1) otherwise 200) != 200 'negative'
 		return 1
 	end 'negative'
@@ -547,14 +543,12 @@ function main() returns ExitCode
 	if (try b.managed.get(2) otherwise 200) != 3 'lastIn'
 		return 3
 	end 'lastIn'
-
 	try b.managed.set(-1, value: 9) otherwise 'negativeSet'
 		if (try b.get(0) otherwise 200) != 1 'firstUnchanged'
 			return 4
 		end 'firstUnchanged'
 		return 0
 	end 'negativeSet'
-
 	// The negative `set` was supposed to throw.
 	return 5
 end 'main'

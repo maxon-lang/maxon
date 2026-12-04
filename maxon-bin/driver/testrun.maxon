@@ -1,0 +1,1808 @@
+// The run of `test`, maxon's (maxon-bin/Testing: TestCommand, TestDispatcher, SelectedRun, TestExecutor, TestProtocolReader,
+// TestRunReport and TestRender): the tests of a directory's modules, or of one file of tests, are found, the project's sources
+// are copied into a staged tree under `<directory>/.maxon/test/` (a file's under `.maxon/test/<file name>/`) with a dispatcher
+// appended to the copy of each file of tests and an entry, `__maxon_test_main`, written beside the copy of the directory's
+// own files, and that tree is compiled into one executable. The executable runs the tests that `--select=` names, writing a
+// marker on standard error before each test and after it; the runner starts it once for each file of tests (once for each
+// test under --isolate), attributes a process that died to the test that began and never ended, runs the rest again, and
+// prints the report. The entry sits with the directory, where maxon puts it at the project's root, because a compile of tests
+// compiles only the modules it reaches, and the root's main names every module of a project such as maxon-bin/.
+
+let testBuildDirName = "test"
+
+let productsDirName = ".maxon"
+
+let stagedTreeDirName = "staged"
+
+let ignoreMarkerFileName = ".maxonignore"
+
+let maxonTestEntrySymbol = "__maxon_test_main"
+
+let maxonTestFileRunnerPrefix = "__maxon_test_file_"
+
+let maxonTestEntryFileName = "__maxon_test_entry.maxon"
+
+let everyTestPassedLocal = "maxonTestEverySelectedTestPassed"
+
+// runsAloneLine is the line by which a file of tests says that its processes run with the machine to themselves, as a program
+// of the corpus says it (`// runs: alone`) and a spec test (`runs: alone`).
+let runsAloneLine = "// runs: alone"
+
+let testSelectOption = "select"
+
+let testSelectAll = "*"
+
+let testSelectBracket = "|"
+
+let protocolWrapper = "@@maxon-test@@"
+
+// testExecutableStem is the name, but for the target's extension, of the executable that 	est builds of a project's tests,
+// maxon's.
+let testExecutableStem = "maxon-test"
+
+let protocolSeparator = "\u001f"
+
+let protocolSeparatorInSource = "\\u001f"
+
+let protocolBeganTag = ">"
+
+let protocolEndedTag = "<"
+
+let protocolPass = "pass"
+
+let protocolFail = "fail"
+
+let everySelectedTestPassedExit = 0 as ExitCode
+
+let someSelectedTestFailedExit = 3 as ExitCode
+
+// defaultTestTimeoutMs is how long one process of tests may run when --timeout= says nothing, maxon's DefaultTestTimeoutMs.
+let defaultTestTimeoutMs = 120000 as Count
+
+// stagingBusyWaitMs is how long emptying the staged tree asks a file the system holds busy again, maxon's
+// JustRunFileBusyWaitMs: a file an executable that just ended still holds, on Windows.
+let stagingBusyWaitMs = 2000 as Count
+
+let killedByDeadlineText = "still running when the process hit its deadline, and was killed"
+
+let nothingStartedText = "the process died before this test began, and re-running the remainder made no progress"
+
+let couldNotLaunchPrefix = "the test binary could not be launched: "
+
+let leakedTogetherText = "these tests passed, but the process that ran them reported a memory leak, and no single test leaked when run alone; look for a test whose cleanup depends on what another test in the process did"
+
+let testsInProcessPrefix = "tests in that process: "
+
+let leftAloneText = "the test passed but its scratch directories were not left clean; remove what a test creates there before it ends:"
+
+let leftTogetherText = "these tests passed, but the process that ran them left entries in its scratch directories, and no single test left them when run alone; look for a test whose cleanup depends on what another test in the process did:"
+
+// outsideScratchDirPrefix and projectScratchDirPrefix name a run's scratch directories, in the system's temporary area and in
+// the build directory, each followed by the runner's process id, by which a later run knows one whose runner has ended.
+let outsideScratchDirPrefix = "maxon-test-"
+
+let projectScratchDirPrefix = "scratch-"
+
+#if os(Windows)
+	let hostTempVariable = "TEMP"
+#else
+	let hostTempVariable = "TMPDIR"
+
+	let posixLastResortTempArea = "/tmp"
+#endif
+
+let leftoverEntryPrefix = "left "
+
+// leftoverPathSeparator is the separator of the entry after its variable in the report of an entry left in a scratch directory,
+// the same on every system, maxon's PortablePathSeparator.
+let leftoverPathSeparator = "/"
+
+let runningTogetherText = "these tests passed, but the process that ran them left processes running after its last test ended, and no single test left them when run alone; look for a test whose processes outlive it, and wait for every process a test starts before it ends:"
+
+let leftRunningAdvice = "wait for every process it starts before it ends"
+
+let testReportSubject = "test"
+
+let testBinaryName = "the test binary"
+
+// descendantsFramePrefix starts the line by which the executable of tests names a process it ended, and
+// descendantsFrameTokenSeparator comes before the token of the run that started it: the frame that the runtime's end of the
+// process writes too (runtime/process.maxon, framePrefix and frameTokenSeparator), maxon's.
+let descendantsFramePrefix = "@@maxon-spec@@!"
+
+let descendantsFrameTokenSeparator = "\t"
+
+let descendantsFrameTokenSeparatorInSource = "\\t"
+
+// descendantTokenOption names the option by which the executable of tests is given the token its frames carry.
+let descendantTokenOption = "descendant-token"
+
+// armedDescendantsMark starts the value of trackDescendantsVariable that arms a process's tracking of its descendants; the
+// rest is the token.
+let armedDescendantsMark = "A"
+
+let noDescendantTokenText = "the harness passed no --descendant-token, so a process left running could not be reported in a form the harness trusts"
+
+let hashTierAes = "aes"
+
+let hashTierSoftware = "software"
+
+let passMark = "✓"
+
+let failMark = "✗"
+
+let testNameColumnWidth = 44 as Count
+
+let testStatusColumnWidth = 11 as Count
+
+let reportIndent = "  "
+
+let noAssertionMessageText = "an assertion failed, and the test wrote nothing to stderr saying which"
+
+let bailedNote = "bailed out early — the counts above describe what RAN, not what was selected"
+
+let sgrEscape = "\u001b["
+
+let sgrBold = "1m"
+
+let sgrDim = "2m"
+
+let sgrRed = "31m"
+
+let sgrGreen = "32m"
+
+let sgrYellow = "33m"
+
+let testUsageLine = "maxon test [target] [<directory> | <file.maxtest>] [--filter=PATTERN]... [--list [--build]] [--json] [options]"
+
+// TestFlags are the options of `test`, maxon's MaxonArgs fields for it, and minimaxon's --compile-only and --manual.
+export type TestFlags
+	export var filters as ast.StringList
+	export var listOnly as bool
+	export var build as bool
+	export var json as bool
+	export var isolate as bool
+	// bails is whether --bail is given, and bailAfter the failures after which the run claims no more work.
+	export var bails as bool
+	export var bailAfter as Count
+	export var timeoutMs as Count
+	export var showTiming as bool
+	// color is 0 for auto, 1 for always and 2 for never, maxon's ReportColorMode.
+	export var color as Count
+	export var compilesOnly as bool
+	export var includesManual as bool
+
+	export static function new() returns TestFlags
+		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: defaultTestTimeoutMs, showTiming: true, color: 0, compilesOnly: false, includesManual: false}
+	end 'new'
+end 'TestFlags'
+
+// projectTestCommand is `test [target] [dir|file.maxtest] [options]`: its options are read here, and a bad value of one is
+// refused as maxon refuses it.
+function projectTestCommand(rest StringArray, given Options) returns ExitCode
+	var flags = TestFlags.new()
+	var words = ast.StringList.create(0)
+	for i in 1 upto rest.count() 'arguments'
+		let arg = rest.get(i)
+		if hasPrefix(arg, prefix: commandline.filterFlag) 'filter'
+			flags.filters.push(afterPrefix(arg, prefix: commandline.filterFlag).clone())
+		end 'filter' else if arg == commandline.testListFlag 'list'
+			flags.listOnly = true
+		end 'list' else if arg == commandline.testBuildFlag 'build'
+			flags.build = true
+		end 'build' else if arg == commandline.testJsonFlag 'json'
+			flags.json = true
+		end 'json' else if arg == commandline.testNoTimingFlag 'noTiming'
+			flags.showTiming = false
+		end 'noTiming' else if arg == commandline.testIsolateFlag 'isolate'
+			flags.isolate = true
+		end 'isolate' else if arg == commandline.testBailFlag 'bail'
+			flags.bails = true
+			flags.bailAfter = 1
+		end 'bail' else if hasPrefix(arg, prefix: commandline.testBailFlagPrefix) 'bailCount'
+			let n = positiveFlagValue(afterPrefix(arg, prefix: commandline.testBailFlagPrefix))
+			if n == 0 then return refusedTestOptionValue(arg)
+			flags.bails = true
+			flags.bailAfter = n
+		end 'bailCount' else if hasPrefix(arg, prefix: commandline.testTimeoutFlagPrefix) 'timeout'
+			let n = positiveFlagValue(afterPrefix(arg, prefix: commandline.testTimeoutFlagPrefix))
+			if n == 0 then return refusedTestOptionValue(arg)
+			flags.timeoutMs = n
+		end 'timeout' else if hasPrefix(arg, prefix: commandline.testColorFlagPrefix) 'color'
+			let mode = afterPrefix(arg, prefix: commandline.testColorFlagPrefix)
+			if mode == "auto" 'auto'
+				flags.color = 0
+			end 'auto' else if mode == "always" 'always'
+				flags.color = 1
+			end 'always' else if mode == "never" 'never'
+				flags.color = 2
+			end 'never' else 'bad'
+				return refusedTestOptionValue(arg)
+			end 'bad'
+		end 'color' else if arg == commandline.compileOnlyFlag 'compileOnly'
+			flags.compilesOnly = true
+		end 'compileOnly' else if arg == commandline.manualFlag 'manual'
+			flags.includesManual = true
+		end 'manual' else 'positional'
+			words.push(arg.clone())
+		end 'positional'
+	end 'arguments'
+	return projectTests(words, options: given, flags: flags)
+end 'projectTestCommand'
+
+// refusedTestOptionValue refuses a value of an option of `test`, with exit 2, nothing having run, as maxon's
+// refusedCommandLineExit does for `test`.
+function refusedTestOptionValue(arg String) returns ExitCode
+	printError("error: invalid option value: {arg}\n")
+	return usageExitCode
+end 'refusedTestOptionValue'
+
+// positiveFlagValue is the whole number from 1 that a value of --bail= or --timeout= spells, or 0 for any other value, which
+// is refused (maxon's parsePositiveFlagValue): there is no upper bound.
+function positiveFlagValue(text String) returns Count
+	return match consumes parseCount(text) 'n'
+		some(n) gives n
+		none gives 0
+	end 'n'
+end 'positiveFlagValue'
+
+typealias Selection = Array with bool
+
+typealias Indices = Array with Count
+
+typealias Shards = Array with Indices
+
+// DiscoveredTest is a test as discovery found it: its prose name, the symbol it compiles to, its line, and its index in the
+// whole run, which the dispatcher's guard and --select= name it by.
+type DiscoveredTest
+	var name as String
+	var symbol as String
+	var line as Count
+	var index as Count
+
+	static function make(consumes name String, line Count, index Count) returns DiscoveredTest
+		let symbol = ast.testSymbol(name)
+		return DiscoveredTest{name: name, symbol: symbol, line: line, index: index}
+	end 'make'
+end 'DiscoveredTest'
+
+typealias DiscoveredTests = Array with DiscoveredTest
+
+// TestGroup is a file of tests and the tests it declares, in discovery order, maxon's TestFileGroup: file is the author's
+// path, display how a report names it, and runner the name of its dispatcher, which holds the file's ordinal.
+type TestGroup
+	var file as String
+	var display as String
+	var runner as String
+	var tests as DiscoveredTests
+	// alone is whether the file says `// runs: alone` on a line of its own: its processes run with the machine to themselves,
+	// one at a time, after every other file's.
+	var alone as bool
+
+	static function make(consumes file String, consumes runner String) returns TestGroup
+		let display = reportPathDisplay(file)
+		return TestGroup{file: file, display: display, runner: runner, tests: DiscoveredTests.create(0), alone: false}
+	end 'make'
+end 'TestGroup'
+
+typealias TestGroups = Array with TestGroup
+
+// TestSubject is what a run tests: a directory of modules, whose source directory is dir, or one file of tests.
+type TestSubject
+	var dir as String
+	var file as String
+
+	static function make(consumes dir String, consumes file String) returns TestSubject
+		return TestSubject{dir: dir, file: file}
+	end 'make'
+
+	function isFile() returns bool
+		return file != ""
+	end 'isFile'
+end 'TestSubject'
+
+// discoverTests are the tests of the files, each file that declares one a group, in the order of the files and of the
+// tests in each: a test is a line that starts with `test '`, whose name runs to the line's last quote.
+function discoverTests(files ast.StringList) returns TestGroups
+	var groups = TestGroups.create(0)
+	var index = 0 as Count
+	for file in files 'files'
+		let path = try FilePath.from(file) otherwise continue 'files'
+		let text = try File.readText(path) otherwise continue 'files'
+		var group = TestGroup.make(file.clone(), runner: "{maxonTestFileRunnerPrefix}{groups.count()}")
+		var line = 0 as Count
+		for raw in text.split("\n") 'lines'
+			line = plusOne(line)
+			if raw.trimEnd() == runsAloneLine then group.alone = true
+			if not raw.startsWith("test '") then continue 'lines'
+			let body = raw.trimEnd()
+			let quote = try body.byteLength() - 1 otherwise continue 'lines'
+			if quote <= ast.testKeywordLength or body.byteAt(quote) != 39 as Byte then continue 'lines'
+			group.tests.push(DiscoveredTest.make(body.sliceBytes(ast.testKeywordLength + 1, endPos: quote).clone(), line: line, index: index))
+			index = plusOne(index)
+		end 'lines'
+		if group.tests.count() > 0 then groups.push(group)
+	end 'files'
+	return groups
+end 'discoverTests'
+
+function testCount(groups TestGroups) returns Count
+	var n = 0 as Count
+	for group in groups 'groups'
+		n = try n + group.tests.count() otherwise panic("test: a count past its range")
+	end 'groups'
+	return n
+end 'testCount'
+
+// reportPathDisplay is how a report names a path: relative to the working directory where it is below it, with forward
+// slashes, maxon's reportPathDisplay.
+function reportPathDisplay(path String) returns String
+	let cwd = Directory.currentPath().toString()
+	let full = project.absolutePath(path)
+	if full == cwd then return "."
+	return relativeUnder(full, root: cwd)
+end 'reportPathDisplay'
+
+// runSubject runs the tests of the subject with the flags, as maxon's runTest does once its subject is resolved.
+function runSubject(subject TestSubject, options Options, flags TestFlags) returns ExitCode
+	if flags.build and not flags.listOnly then return refuseTestRun("--build builds the test binary for --list and runs nothing, so it is given with --list")
+	if not flags.compilesOnly and options.target.name() != hostTarget().name() 'foreign'
+		printError("test: the tests of modules run on {hostTarget().name()} only: {commandline.compileOnlyFlag} compiles them for {options.target.name()}\n")
+		return usageExitCode
+	end 'foreign'
+	var patterns = ast.StringList.create(0)
+	for value in flags.filters 'values'
+		var named = false
+		for part in value.split(",") 'parts'
+			let trimmed = part.trim()
+			if trimmed == "" then continue 'parts'
+			patterns.push(trimmed.clone())
+			named = true
+		end 'parts'
+		if not named then return refuseTestRun("`--filter={value}` names no pattern")
+	end 'values'
+	var files = ast.StringList.create(0)
+	if subject.isFile() 'file'
+		files.push(subject.file.clone())
+	end 'file' else 'dir'
+		files = project.testFilesUnder(subject.dir, includesManual: flags.includesManual or flags.compilesOnly)
+	end 'dir'
+	let groups = discoverTests(files)
+	let total = testCount(groups)
+	var selected = Selection.create(0)
+	var matched = Selection.create(0)
+	for _ in 0 upto patterns.count() 'patterns'
+		matched.push(false)
+	end 'patterns'
+	var lowered = ast.StringList.create(0)
+	for pattern in patterns 'lowered'
+		lowered.push(pattern.toLower())
+	end 'lowered'
+	for group in groups 'groups'
+		let path = group.display.toLower()
+		for test in group.tests 'tests'
+			var admitted = lowered.count() == 0
+			let name = test.name.toLower()
+			for k in 0 upto lowered.count() 'patterns'
+				if name.contains(lowered.get(k)) or path.contains(lowered.get(k)) 'matches'
+					admitted = true
+					try matched.set(k, value: true) otherwise panic("test: a pattern past the run's")
+				end 'matches'
+			end 'patterns'
+			selected.push(admitted)
+		end 'tests'
+	end 'groups'
+	let color = colorEnabled(flags.color)
+	if flags.listOnly then return listTests(subject, groups: groups, selected: selected, options: options, flags: flags, color: color)
+	if total == 0 then return reportNothingToRun(noTestsFoundReason(subject), flags: flags, color: color)
+	var unmatched = ast.StringList.create(0)
+	for k in 0 upto patterns.count() 'unmatched'
+		if not (try matched.get(k) otherwise true) then unmatched.push("'{patterns.get(k)}'")
+	end 'unmatched'
+	if unmatched.count() > 0 then return reportNothingToRun("no test matched {joinWith(unmatched, separator: ", ")}", flags: flags, color: color)
+	let compileStarted = Clock.nowMs()
+	let exe = match consumes buildTestBinary(subject, groups: groups, options: options, flags: flags) 'built'
+		some(path) gives path
+		none gives ""
+	end 'built'
+	if exe == "" then return usageExitCode
+	if flags.compilesOnly 'compileOnly'
+		print("ok: {total} tests of {subject.dir}{subject.file} compiled for {options.target.name()}\n")
+		return 0
+	end 'compileOnly'
+	return runBuiltTests(exe, groups: groups, selected: selected, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manualLeftOut(subject, includesManual: flags.includesManual), pins: HashPins.forRun())
+end 'runSubject'
+
+function noTestsFoundReason(subject TestSubject) returns String
+	if subject.isFile() then return "no `test` declarations found in {reportPathDisplay(subject.file)}"
+	return "no `test` declarations found under {reportPathDisplay(subject.dir)}"
+end 'noTestsFoundReason'
+
+// refuseTestRun is a command line that could not run, in `test`'s voice, with exit 2 (maxon's refuseTestRun).
+function refuseTestRun(problem String) returns ExitCode
+	printError("{commandline.testCommandName}: {problem}\nUsage: {testUsageLine}\n")
+	return usageExitCode
+end 'refuseTestRun'
+
+function colorEnabled(mode Count) returns bool
+	if mode == 1 then return true
+	if mode == 2 then return false
+	return Console.stdoutWantsColor()
+end 'colorEnabled'
+
+function painted(text String, code String, color bool) returns String
+	if not color then return text.clone()
+	return "{sgrEscape}{code}{text}{sgrEscape}0m"
+end 'painted'
+
+// reportOrder is the groups' indexes in the order a report names them, by their displayed paths' bytes.
+function reportOrder(groups TestGroups) returns Indices
+	var order = Indices.create(0)
+	for i in 0 upto groups.count() 'each'
+		var at = order.count()
+		while at > 0 and displayAt(groups, index: try order.get(at - 1) otherwise 0) > groups.get(i).display 'back'
+			at = at - 1
+		end 'back'
+		order.insert(at, value: i)
+	end 'each'
+	return order
+end 'reportOrder'
+
+function displayAt(groups TestGroups, index Count) returns String
+	return try groups.get(index).display.clone() otherwise ""
+end 'displayAt'
+
+function plusOne(n Count) returns Count
+	return try n + 1 otherwise panic("test: a count past its range")
+end 'plusOne'
+
+function isSelected(selected Selection, index Count) returns bool
+	return try selected.get(index) otherwise false
+end 'isSelected'
+
+function testCountLine(tests Count, files Count) returns String
+	let testWord = "test" if tests == 1 else "tests"
+	let fileWord = "file." if files == 1 else "files."
+	return " {tests} {testWord} across {files} {fileWord}"
+end 'testCountLine'
+
+// listTests is --list: the selected tests by file, and with --build the executable built for them.
+function listTests(subject TestSubject, groups TestGroups, selected Selection, options Options, flags TestFlags, color bool) returns ExitCode
+	var chosen = 0 as Count
+	for slot in selected 'count'
+		if slot then chosen = plusOne(chosen)
+	end 'count'
+	var binary = ""
+	if flags.build and chosen > 0 'build'
+		binary = match consumes buildTestBinary(subject, groups: groups, options: options, flags: flags) 'built'
+			some(path) gives path
+			none gives ""
+		end 'built'
+		if binary == "" then return usageExitCode
+	end 'build'
+	if flags.json 'json'
+		var doc = JsonDoc.create()
+		var listed = JsonNodeIdArray.create(0)
+		for g in reportOrder(groups) 'files'
+			let group = try groups.get(g).clone() otherwise continue 'files'
+			for test in group.tests 'tests'
+				if not isSelected(selected, index: test.index) then continue 'tests'
+				var keys = StringArray.create(0)
+				var children = JsonNodeIdArray.create(0)
+				pushJsonString(doc, keys: keys, children: children, key: "file", value: group.display)
+				pushJsonString(doc, keys: keys, children: children, key: "name", value: test.name)
+				pushJsonString(doc, keys: keys, children: children, key: "symbol", value: test.symbol)
+				pushJsonNumber(doc, keys: keys, children: children, key: "line", value: test.line)
+				pushJsonString(doc, keys: keys, children: children, key: "select", value: "{testSelectBracket}{test.index}{testSelectBracket}")
+				listed.push(doc.add(JsonNode.objectNode(keys, children: children)))
+			end 'tests'
+		end 'files'
+		var keys = StringArray.create(0)
+		var children = JsonNodeIdArray.create(0)
+		if binary != "" then pushJsonString(doc, keys: keys, children: children, key: "binary", value: binary)
+		keys.push("tests")
+		children.push(doc.add(JsonNode.arrayNode(listed)))
+		let rootNode = doc.add(JsonNode.objectNode(keys, children: children))
+		doc.root = rootNode
+		print("{Json.stringify(doc)}\n")
+	end 'json' else 'text'
+		var listing = ""
+		var tests = 0 as Count
+		var files = 0 as Count
+		for g in reportOrder(groups) 'files'
+			let group = try groups.get(g).clone() otherwise continue 'files'
+			var names = ""
+			var here = 0 as Count
+			for test in group.tests 'tests'
+				if not isSelected(selected, index: test.index) then continue 'tests'
+				names = "{names}{reportIndent}{test.name}\n"
+				here = plusOne(here)
+			end 'tests'
+			if here == 0 then continue 'files'
+			files = plusOne(files)
+			tests = try tests + here otherwise panic("test: a count past its range")
+			listing = "{listing}{painted(group.display, code: sgrBold, color: color)}:\n{names}"
+		end 'files'
+		listing = "{listing}\n{testCountLine(tests, files: files)}\n"
+		if binary != "" then listing = "{listing} binary: {reportPathDisplay(binary)}\n"
+		print(listing)
+	end 'text'
+	if chosen == 0 then return 1
+	return 0
+end 'listTests'
+
+function pushJsonString(mutates doc JsonDoc, mutates keys StringArray, mutates children JsonNodeIdArray, key String, value String)
+	keys.push(key.clone())
+	children.push(doc.add(JsonNode.stringNode(value.clone())))
+end 'pushJsonString'
+
+function pushJsonNumber(mutates doc JsonDoc, mutates keys StringArray, mutates children JsonNodeIdArray, key String, value Count)
+	keys.push(key.clone())
+	children.push(doc.add(JsonNode.numberNode(value as JsonFloat)))
+end 'pushJsonNumber'
+
+function pushJsonBool(mutates doc JsonDoc, mutates keys StringArray, mutates children JsonNodeIdArray, key String, value bool)
+	keys.push(key.clone())
+	children.push(doc.add(JsonNode.boolNode(value)))
+end 'pushJsonBool'
+
+// reportNothingToRun is a run that found nothing to run, which fails and says why in the report's own voice, on stdout.
+function reportNothingToRun(reason String, flags TestFlags, color bool) returns ExitCode
+	if flags.json 'json'
+		print("{runJson(UnitResultFiles.create(0), flags: flags, reason: reason, compileMs: 0, runMs: 0, bailed: false, pins: HashPins.forRun())}\n")
+	end 'json' else 'text'
+		print("{painted(reason, code: sgrYellow, color: color)}\n")
+	end 'text'
+	return 1
+end 'reportNothingToRun'
+
+// buildTestBinary stages the subject and compiles the staged tree into the executable of its tests, maxon's buildTestBinary,
+// and is its path, or none when it could not be built, which it has said why.
+function buildTestBinary(subject TestSubject, groups TestGroups, options Options, flags TestFlags) returns Option with String
+	let base = subject.dir.clone() if not subject.isFile() else project.parentDir(subject.file)
+	let marked = project.joinPath(project.joinPath(base, name: productsDirName), name: testBuildDirName)
+	var buildRoot = marked.clone()
+	if subject.isFile() then buildRoot = project.joinPath(marked, name: project.lastComponent(subject.file))
+	if not makeStagedDirectory(buildRoot) 'noRoot'
+		_ = refuseTestRun("could not create the test build directory {reportPathDisplay(buildRoot)}")
+		return Option.none
+	end 'noRoot'
+	let marker = project.joinPath(marked, name: ignoreMarkerFileName)
+	let markerText = "Generated by `maxon test`. Everything under here is a COPY of the sources under test, a project or one test file, with a test dispatcher appended, plus the binary built from it. Nothing here is yours to edit, and this marker is what keeps it out of your own builds.\n"
+	if not writeStagedFile(marker, text: markerText) 'noMarker'
+		_ = refuseTestRun("could not write {reportPathDisplay(marker)}, which is what keeps this run's generated source out of your own build")
+		return Option.none
+	end 'noMarker'
+	let staged = project.joinPath(buildRoot, name: stagedTreeDirName)
+	let problem = stageTests(subject, groups: groups, staged: staged, flags: flags)
+	if problem.isSome() 'refused'
+		_ = refuseTestRun(problem.unwrap())
+		return Option.none
+	end 'refused'
+	let exe = project.joinPath(buildRoot, name: "{testExecutableStem}{executableExtension(options.target)}")
+	let root = project.absolutePath(project.projectRootOf(base))
+	var under = stagedAt(staged, relative: relativeUnder(project.absolutePath(base), root: root))
+	if subject.isFile() then under = project.joinPath(under, name: project.lastComponent(subject.file))
+	var tests = withCache(options)
+	tests.runsTests = true
+	tests.testsUnder = under.clone()
+	tests.compilesTestsOnly = false
+	tests.includesManual = flags.includesManual or flags.compilesOnly
+	tests.entry = ast.ProgramEntry.named(maxonTestEntrySymbol)
+	tests.minted = mintedNames(groups)
+	tests.stagedFrom = root.clone()
+	tests.countAllocations = true
+	tests.honoursHashEnvironment = true
+	if buildPath(staged, output: exe, options: tests) != 0 'failed'
+		printError("{commandline.testCommandName}: the tests did not compile — the diagnostics above say why\n")
+		return Option.none
+	end 'failed'
+	return Option.some(exe)
+end 'buildTestBinary'
+
+// mintedNames are the reserved names the staged tree's generated source declares, each as the name of the file that
+// declares it, a line break and the name (Options.minted), maxon's compilerWrittenSources.
+function mintedNames(groups TestGroups) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for group in groups 'groups'
+		names.push("{project.lastComponent(group.file)}\n{group.runner}")
+	end 'groups'
+	names.push("{maxonTestEntryFileName}\n{maxonTestEntrySymbol}")
+	return names
+end 'mintedNames'
+
+// stagedAt is the path in the staged tree at staged of what is at relative from the project's root.
+function stagedAt(staged String, relative String) returns String
+	if relative == "" then return staged.clone()
+	return project.joinPath(staged, name: relative)
+end 'stagedAt'
+
+// relativeUnder is the path from root to what is at path below it, its names apart by '/' on every host, as modulePathOf
+// reads them; a path that is not below root is itself.
+function relativeUnder(path String, root String) returns String
+	if path == root then return ""
+	let n = root.byteLength()
+	if path.byteLength() <= n or not path.startsWith(root) or not project.isSeparator(path.byteAt(n)) then return path.clone()
+	var out = ByteArray.create(0)
+	for i in n + 1 upto path.byteLength() 'bytes'
+		let c = path.byteAt(i)
+		out.push(slashByte if project.isSeparator(c) else c)
+	end 'bytes'
+	return String.from(out)
+end 'relativeUnder'
+
+function makeStagedDirectory(path String) returns bool
+	let at = try FilePath.from(path) otherwise return false
+	return Directory.create(at)
+end 'makeStagedDirectory'
+
+function writeStagedFile(path String, text String) returns bool
+	let at = try FilePath.from(path) otherwise return false
+	if not makeStagedDirectory(project.parentDir(path)) then return false
+	try File.writeText(at, content: text) otherwise return false
+	return true
+end 'writeStagedFile'
+
+// stageTests writes the staged tree at staged, emptied first: a copy of every source file of the project around the
+// subject, at its path from the project's root, the subject's files of tests each with its group's dispatcher appended, and
+// the entry beside the copy of the subject's own files. It is the problem that stopped it, or none.
+function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags) returns Option with String
+	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
+	if not Directory.create(stagedPath) then return Option.some("could not create the staging directory {staged}")
+	let stuck = Directory.removeContents(stagedPath, waitForBusy: WaitDeadline.within(stagingBusyWaitMs))
+	if stuck.count() > 0 'stuck'
+		var names = ast.StringList.create(0)
+		for entry in stuck 'each'
+			names.push(entry.toString())
+		end 'each'
+		return Option.some("could not empty the staging directory {staged}: still held: {joinWith(names, separator: ", ")}")
+	end 'stuck'
+	let base = subject.dir.clone() if not subject.isFile() else project.parentDir(subject.file)
+	let root = project.absolutePath(project.projectRootOf(base))
+	for source in project.sourceFilesUnder(root) 'sources'
+		let problem = stageFile(project.absolutePath(source), root: root, staged: staged, appended: "")
+		if problem.isSome() then return problem
+	end 'sources'
+	var testFiles = ast.StringList.create(0)
+	if subject.isFile() 'file'
+		testFiles.push(subject.file.clone())
+	end 'file' else 'dir'
+		testFiles = project.testFilesUnder(subject.dir, includesManual: true)
+	end 'dir'
+	for file in testFiles 'tests'
+		var appended = ""
+		for group in groups 'groups'
+			if group.file == file then appended = fileDispatcherSource(group)
+		end 'groups'
+		let problem = stageFile(project.absolutePath(file), root: root, staged: staged, appended: appended)
+		if problem.isSome() then return problem
+	end 'tests'
+	let entryDir = stagedAt(staged, relative: relativeUnder(project.absolutePath(base), root: root))
+	let entryModule = modulePathOf(relativeUnder(project.absolutePath(base), root: root))
+	let entry = project.joinPath(entryDir, name: maxonTestEntryFileName)
+	if not writeStagedFile(entry, text: entrySource(groups, root: root, entryModule: entryModule)) then return Option.some("could not write {entry}")
+	return Option.none
+end 'stageTests'
+
+function stageFile(source String, root String, staged String, appended String) returns Option with String
+	let at = try FilePath.from(source) otherwise return Option.some("could not read {source}")
+	let text = try File.readText(at) otherwise return Option.some("could not read {source}")
+	let target = stagedAt(staged, relative: relativeUnder(source, root: root))
+	if not writeStagedFile(target, text: "{text}{appended}") then return Option.some("could not write {target}")
+	return Option.none
+end 'stageFile'
+
+// modulePathOf is the qualified name of the module at the directory relative to the project's root, its names apart by dots.
+function modulePathOf(relative String) returns String
+	var out = ""
+	for part in relative.split("/") 'parts'
+		if part == "" then continue 'parts'
+		out = "{out}.{part}" if out != "" else part.clone()
+	end 'parts'
+	return out
+end 'modulePathOf'
+
+// fileDispatcherSource is what is appended to the copy of a file of tests, maxon's: a runner that runs each test of the file
+// that the selection names, between its markers, and is whether every one passed. A test throws exactly TestFailure, so its
+// handler catches all but a panic, which is why the begin marker comes first: a begin with no end is a crash. The protocol's
+// lines are written here rather than by maxon's __MaxonTestRun of the entry, which every module of tests would then name and
+// which names them.
+function fileDispatcherSource(group TestGroup) returns String
+	var source = "\n// Generated by `maxon test` into a staged copy — the file in your tree is untouched. It lives\n"
+	source = "{source}// in this file because a `test` is not exported, so nowhere else can call one. See testrun.maxon.\n"
+	source = "{source}export function {group.runner}(selection String) returns bool\n"
+	source = "{source}\tvar {everyTestPassedLocal} = true\n"
+	for test in group.tests 'tests'
+		let i = test.index
+		source = "{source}\tif selection == \"{testSelectAll}\" or selection.contains(\"{testSelectBracket}{i}{testSelectBracket}\") 'maxonTestGuard{i}'\n"
+		source = "{source}\t\tprintError(\"{protocolWrapper}{protocolBeganTag}{protocolSeparatorInSource}{i}{protocolWrapper}\\n\")\n"
+		source = "{source}\t\tvar outcome{i} = \"{protocolPass}\"\n"
+		source = "{source}\t\tlet started{i} = Clock.nowNanos()\n"
+		source = "{source}\t\ttry {test.symbol}() otherwise 'maxonTestCaught{i}'\n"
+		source = "{source}\t\t\toutcome{i} = \"{protocolFail}\"\n"
+		source = "{source}\t\t\t{everyTestPassedLocal} = false\n"
+		source = "{source}\t\tend 'maxonTestCaught{i}'\n"
+		source = "{source}\t\tlet nanos{i} = Clock.elapsedNanos(started{i})\n"
+		source = "{source}\t\tlet left{i} = Process.endDescendants()\n"
+		source = "{source}\t\tfor entry{i} in left{i} 'maxonTestLeftRunning{i}'\n"
+		source = "{source}\t\t\tlet token{i} = try CommandLine.getOptionValue(\"{descendantTokenOption}\") otherwise panic(\"{noDescendantTokenText}\")\n"
+		source = "{source}\t\t\tprintError(\"{descendantsFramePrefix}\{entry{i}.pid\} \{entry{i}.name\}{descendantsFrameTokenSeparatorInSource}\{token{i}\}\\n\")\n"
+		source = "{source}\t\tend 'maxonTestLeftRunning{i}'\n"
+		source = "{source}\t\tprintError(\"{protocolWrapper}{protocolEndedTag}{protocolSeparatorInSource}{i}{protocolSeparatorInSource}\{outcome{i}\}{protocolSeparatorInSource}\{nanos{i}\}{protocolSeparatorInSource}\{left{i}.count()\}{protocolWrapper}\\n\")\n"
+		source = "{source}\tend 'maxonTestGuard{i}'\n"
+	end 'tests'
+	source = "{source}\treturn {everyTestPassedLocal}\n"
+	return "{source}end '{group.runner}'\n"
+end 'fileDispatcherSource'
+
+// entrySource is the entry the executable of tests starts in, maxon's: it reads the selection once (absent is every test,
+// and an empty one none) and calls each file's runner, and exits 0 when every selected test passed and 3 otherwise.
+function entrySource(groups TestGroups, root String, entryModule String) returns String
+	var source = "// Generated by `maxon test` — this file exists only in the staging tree. See testrun.maxon.\n\n"
+	source = "{source}export function {maxonTestEntrySymbol}() returns ExitCode\n"
+	source = "{source}\tlet selection = try CommandLine.getOptionValue(\"{testSelectOption}\") otherwise \"{testSelectAll}\"\n"
+	source = "{source}\tvar {everyTestPassedLocal} = true\n"
+	for group in groups 'groups'
+		let module = modulePathOf(relativeUnder(project.parentDir(project.absolutePath(group.file)), root: root))
+		let qualifier = "" if module == entryModule else "{module}."
+		source = "{source}\t{everyTestPassedLocal} = {qualifier}{group.runner}(selection) and {everyTestPassedLocal}\n"
+	end 'groups'
+	source = "{source}\tif {everyTestPassedLocal} then return {everySelectedTestPassedExit}\n"
+	source = "{source}\treturn {someSelectedTestFailedExit}\n"
+	return "{source}end '{maxonTestEntrySymbol}'\n"
+end 'entrySource'
+
+// UnitOutcome is what became of a test, maxon's UnitUnitOutcome.
+enum UnitOutcome
+	passed
+	failed
+	crashed
+	didNotRun
+	timedOut
+	leaked
+end 'UnitOutcome'
+
+function outcomeLabel(o UnitOutcome) returns String
+	return match o 'o'
+		passed gives "PASS"
+		failed gives "FAIL"
+		crashed gives "CRASHED"
+		didNotRun gives "DID NOT RUN"
+		timedOut gives "TIMED OUT"
+		leaked gives "LEAKED"
+	end 'o'
+end 'outcomeLabel'
+
+function outcomeState(o UnitOutcome) returns String
+	return match o 'o'
+		passed gives "passed"
+		failed gives "failed"
+		crashed gives "crashed"
+		didNotRun gives "didNotRun"
+		timedOut gives "timedOut"
+		leaked gives "leaked"
+	end 'o'
+end 'outcomeState'
+
+// UnitResult is one test's verdict, maxon's UnitTestResult: threwType is empty when no error was reported thrown.
+type UnitResult
+	var index as Count
+	var name as String
+	var symbol as String
+	var line as Count
+	var outcome as UnitOutcome
+	var nanos as Count
+	var threwType as String
+	var threwCase as String
+	var threwFile as String
+	var threwLine as Count
+	var output as String
+
+	static function make(index Count, test DiscoveredTest, outcome UnitOutcome, nanos Count, consumes output String) returns UnitResult
+		return UnitResult{index: index, name: test.name.clone(), symbol: test.symbol.clone(), line: test.line, outcome: outcome, nanos: nanos, threwType: "", threwCase: "", threwFile: "", threwLine: 0, output: output}
+	end 'make'
+
+	function isFailure() returns bool
+		return outcome != UnitOutcome.passed
+	end 'isFailure'
+end 'UnitResult'
+
+typealias UnitResults = Array with UnitResult
+
+typealias ResultsByFile = Array with UnitResults
+
+type UnitResultFile
+	var display as String
+	var results as UnitResults
+
+	static function make(consumes display String, consumes results UnitResults) returns UnitResultFile
+		return UnitResultFile{display: display, results: results}
+	end 'make'
+end 'UnitResultFile'
+
+typealias UnitResultFiles = Array with UnitResultFile
+
+// Observed is one test as the marker stream reported it, maxon's ObservedTest.
+type Observed
+	var index as Count
+	var ended as bool
+	var passed as bool
+	var nanos as Count
+	var threwType as String
+	var threwCase as String
+	var threwFile as String
+	var threwLine as Count
+	var lines as ast.StringList
+	// left are the processes the test left running, as its frames name them, and countedLeft how many the executable counted.
+	var left as ast.StringList
+	var countedLeft as Count
+
+	static function fresh(index Count) returns Observed
+		return Observed{index: index, ended: false, passed: false, nanos: 0, threwType: "", threwCase: "", threwFile: "", threwLine: 0, lines: ast.StringList.create(0), left: ast.StringList.create(0), countedLeft: 0}
+	end 'fresh'
+end 'Observed'
+
+typealias ObservedList = Array with Observed
+
+// Launch is what one start of the executable of tests gave: its standard error, its exit code and how it ended (0 it ran, 1
+// its deadline ended it, 2 it could not start, with the reason).
+type Launch
+	var how as Count
+	var exitCode as Count
+	var stderr as String
+	var problem as String
+	// leftovers are the entries the process left in its scratch directories, a line each.
+	var leftovers as ast.StringList
+
+	static function make(how Count, consumes stderr String, consumes problem String) returns Launch
+		return Launch{how: how, exitCode: 0, stderr: stderr, problem: problem, leftovers: ast.StringList.create(0)}
+	end 'make'
+
+	// leaked is whether the process ran and reported a memory leak by its exit code, maxon's isLeakDetectedExit.
+	function leaked() returns bool
+		return how == 0 and exitCode == backend.leakExitCode
+	end 'leaked'
+end 'Launch'
+
+// LaunchPlan is what every launch of a run's executable of tests shares, maxon's TestLaunchPlan: the executable, the deadline of
+// one process and the run's hash pins.
+type LaunchPlan
+	var exe as String
+	var timeoutMs as Count
+	var pins as HashPins
+	var board as TestBoard.handle
+	// scratch is the run's scratch directories, in each of which a launch has a directory of its own.
+	var scratch as RunScratch
+
+	static function make(consumes exe String, timeoutMs Count, consumes pins HashPins, consumes board TestBoard.handle, consumes scratch RunScratch) returns LaunchPlan
+		return LaunchPlan{exe: exe, timeoutMs: timeoutMs, pins: pins, board: board, scratch: scratch}
+	end 'make'
+end 'LaunchPlan'
+
+// RunScratch is where a run's launches get their scratch directories, maxon's TestProcessScratch: a directory in the system's
+// temporary area and one in the build directory, each named by the runner's process id, or the problem that left the run none.
+// Since the processes of a run run at once, each launch has a numbered directory of its own in each, which the board hands out.
+type RunScratch
+	var outside as String
+	var inside as String
+	var problem as String
+
+	// prepare makes the run's scratch directories, empty, after removing those that runs which have ended left.
+	static function prepare(buildDirectory String) returns RunScratch
+		let inProject = (try FilePath.from(buildDirectory) otherwise panic("test: the build directory {buildDirectory} is not a path")).anchoredAt(Directory.currentPath())
+		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix)
+		var spelled as String
+		let areaProblem = hostTempArea(spelled)
+		if areaProblem.isSome() then return RunScratch{outside: "", inside: "", problem: areaProblem.unwrap()}
+		let area = FilePath.init(spelled)
+		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix)
+		var outside as String
+		let outsideProblem = freshScratchDirectory(area.join(runnerScratchName(outsideScratchDirPrefix)), made: outside)
+		if outsideProblem.isSome() then return RunScratch{outside: "", inside: "", problem: outsideProblem.unwrap()}
+		var inside as String
+		let insideProblem = freshScratchDirectory(inProject.join(runnerScratchName(projectScratchDirPrefix)), made: inside)
+		if insideProblem.isSome() 'noProjectScratch'
+			var ignored = ast.StringList.create(0)
+			discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
+			return RunScratch{outside: "", inside: "", problem: insideProblem.unwrap()}
+		end 'noProjectScratch'
+		return RunScratch{outside: outside, inside: inside, problem: ""}
+	end 'prepare'
+
+	// end removes the run's scratch directories.
+	function end()
+		if problem != "" then return
+		var ignored = ast.StringList.create(0)
+		discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
+		discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, left: ignored)
+	end 'end'
+end 'RunScratch'
+
+function runnerScratchName(prefix String) returns String
+	return "{prefix}{Process.id()}"
+end 'runnerScratchName'
+
+// hostTempArea sets area to the system's temporary area, maxon's: TEMP on Windows, and TMPDIR or /tmp elsewhere, and is none,
+// or is the problem where the variable names none.
+function hostTempArea(sets area String) returns Option with String
+	area = ""
+	#if os(Windows)
+		let spelled = try Process.environmentVariable(hostTempVariable) otherwise return Option.some("{hostTempVariable} is not set, and it names the system temp area a test's scratch directory is made in")
+	#else
+		let spelled = try Process.environmentVariable(hostTempVariable) otherwise posixLastResortTempArea
+	#endif
+	if spelled == "" then return Option.some("{hostTempVariable} is empty, and it names the system temp area a test's scratch directory is made in")
+	let path = try FilePath.from(spelled) otherwise return Option.some("{hostTempVariable} names '{spelled}', which is not a path")
+	area = path.toString()
+	return Option.none
+end 'hostTempArea'
+
+// freshScratchDirectory makes the directory empty, sets made to its physical path and is none, or is the problem, maxon's.
+function freshScratchDirectory(directory FilePath, sets made String) returns Option with String
+	made = ""
+	let stale = Directory.removeTree(directory, waitForBusy: WaitDeadline.within(stagingBusyWaitMs))
+	if stale.count() > 0 then return Option.some("could not clear the scratch directory {directory.toString()} an earlier process left: {joinWith(spelledOut(stale), separator: ", ")}")
+	if not Directory.create(directory) then return Option.some("could not create the scratch directory {directory.toString()}")
+	let resolved = try directory.resolvedPhysically() otherwise return Option.some(refusalAfterRemoving(directory, reason: "could not resolve the scratch directory {directory.toString()} to its physical path"))
+	made = resolved.toString()
+	return Option.none
+end 'freshScratchDirectory'
+
+function refusalAfterRemoving(directory FilePath, reason String) returns String
+	let stuck = Directory.removeTree(directory, waitForBusy: WaitDeadline.within(stagingBusyWaitMs))
+	if stuck.count() == 0 then return reason.clone()
+	return "{reason}; {directory.toString()} could not be removed either: {joinWith(spelledOut(stuck), separator: ", ")}"
+end 'refusalAfterRemoving'
+
+function spelledOut(paths FilePathArray) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for path in paths 'paths'
+		names.push(path.toString())
+	end 'paths'
+	return names
+end 'spelledOut'
+
+// discardScratchDirectory adds what is left in the directory to left, a line each, and removes it, saying what it could not.
+function discardScratchDirectory(directory FilePath, label String, mutates left ast.StringList)
+	for leftover in leftoversIn(directory, label: label) 'leftovers'
+		left.push(leftover.clone())
+	end 'leftovers'
+	for stuck in Directory.removeTree(directory, waitForBusy: WaitDeadline.within(stagingBusyWaitMs)) 'stuck'
+		printError("{commandline.testCommandName}: could not remove {stuck.toString()}, in a test's scratch directory\n")
+	end 'stuck'
+end 'discardScratchDirectory'
+
+// leftoversIn are the entries of the directory, sorted by name, each `left <label>/<name>`, maxon's; a directory that is not
+// there has none, and one that cannot be listed says so.
+function leftoversIn(directory FilePath, label String) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	let entries = try Directory.list(directory) otherwise (e) 'unlistable'
+		match e 'why'
+			notFound then return lines
+			accessDenied then lines.push("could not list {directory.toString()}: access was denied")
+			listFailed then lines.push("could not list {directory.toString()}: the operating system failed the listing")
+		end 'why'
+		return lines
+	end 'unlistable'
+	var names = ast.StringList.create(0)
+	for entry in entries 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	for name in names 'names'
+		lines.push("{leftoverEntryPrefix}{label}{leftoverPathSeparator}{name}")
+	end 'names'
+	return lines
+end 'leftoversIn'
+
+// removeEndedScratchIn removes the scratch directories in parent that runs which have ended left, by the runner's process id
+// each is named with, maxon's removeEndedScratchIn and endedRunDirectories.
+function removeEndedScratchIn(parent FilePath, prefix String)
+	let own = runnerScratchName(prefix)
+	let entries = try Directory.list(parent) otherwise (e) 'unlistable'
+		match e 'why'
+			notFound then return
+			accessDenied then printError("{commandline.testCommandName}: could not list {parent.toString()} to find the scratch directories that test runs which have ended left there\n")
+			listFailed then printError("{commandline.testCommandName}: could not list {parent.toString()} to find the scratch directories that test runs which have ended left there\n")
+		end 'why'
+		return
+	end 'unlistable'
+	for entry in entries 'entries'
+		let name = entry.filename()
+		if name == own or not name.startsWith(prefix) then continue 'entries'
+		let owner = match consumes parseCount(name.sliceBytes(prefix.byteLength(), endPos: name.byteLength()).clone()) 'owner'
+			some(n) gives n
+			none gives 0
+		end 'owner'
+		if owner == 0 or owner > i32.max as Count then continue 'entries'
+		if Process.isAlive(owner as Pid) then continue 'entries'
+		for stuck in Directory.removeTree(entry, waitForBusy: WaitDeadline.within(stagingBusyWaitMs)) 'stuck'
+			printError("{commandline.testCommandName}: could not remove {stuck.toString()}, which a test run that has ended left in its scratch directory\n")
+		end 'stuck'
+	end 'entries'
+end 'removeEndedScratchIn'
+
+function scratchLeftoverReport(headline String, leftovers ast.StringList) returns String
+	var report = headline.clone()
+	for entry in leftovers 'entries'
+		report = "{report}\n{entry}"
+	end 'entries'
+	return report
+end 'scratchLeftoverReport'
+
+// HashPins are the hash seed and tier of a run, which every process of it is given and each failure names, maxon's: the seed
+// that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs.
+type HashPins
+	var seed as String
+	var tier as String
+
+	static function forRun() returns HashPins
+		var seed = try Process.environmentVariable(interp.hashSeedVariable) otherwise ""
+		if seed == "" 'drawn'
+			for byte in HashSeed.random().toBytes() 'bytes'
+				seed = "{seed}{hexDigit((byte as Count) / 16)}{hexDigit((byte as Count) mod 16)}"
+			end 'bytes'
+		end 'drawn'
+		var tier = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
+		if tier == "" then tier = hashTierAes if aesHardwareAvailable() else hashTierSoftware
+		return HashPins{seed: seed, tier: tier}
+	end 'forRun'
+
+	function reportLine() returns String
+		return "{interp.hashSeedVariable}={seed} {interp.hashTierVariable}={tier}"
+	end 'reportLine'
+end 'HashPins'
+
+function hexDigit(n Count) returns String
+	return "0123456789abcdef".sliceBytes(n, endPos: plusOne(n)).clone()
+end 'hexDigit'
+
+// launchTests starts the executable of tests once for the tests at indices, maxon's launchSelected: with the selection, the
+// token its frames carry, the hash pins, and the variable that arms the tracking of its descendants with that token, so that
+// what it leaves running when it ends is named too.
+function launchTests(plan LaunchPlan, indices Indices) returns Launch
+	var select = ""
+	for index in indices 'each'
+		if select == "" then select = testSelectBracket
+		select = "{select}{index}{testSelectBracket}"
+	end 'each'
+	let serial = await (try plan.board.clone().launchSerial() otherwise panic("test: the board ended before the run"))
+	let token = "{trackingTokenOwner()}{serial}"
+	if plan.scratch.problem != "" then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{plan.scratch.problem}")
+	var outside as String
+	let outsideProblem = freshScratchDirectory(FilePath.init(plan.scratch.outside).join("{serial}"), made: outside)
+	if outsideProblem.isSome() then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{outsideProblem.unwrap()}")
+	var inside as String
+	let insideProblem = freshScratchDirectory(FilePath.init(plan.scratch.inside).join("{serial}"), made: inside)
+	if insideProblem.isSome() 'noProjectScratch'
+		var ignored = ast.StringList.create(0)
+		discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
+		return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{insideProblem.unwrap()}")
+	end 'noProjectScratch'
+	var launch = runLaunch(plan, select: select, token: token, outside: outside, inside: inside)
+	discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: launch.leftovers)
+	discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, left: launch.leftovers)
+	return launch
+end 'launchTests'
+
+// runLaunch runs the executable of tests once with the selection, the token, the hash pins and the scratch directories.
+function runLaunch(plan LaunchPlan, select String, token String, outside String, inside String) returns Launch
+	var arguments = StringArray.create(0)
+	arguments.push("--{testSelectOption}={select}")
+	arguments.push("--{descendantTokenOption}={token}")
+	var overrides = EnvMap.create()
+	overrides.upsert(interp.hashSeedVariable.clone(), value: plan.pins.seed.clone())
+	overrides.upsert(interp.hashTierVariable.clone(), value: plan.pins.tier.clone())
+	overrides.upsert(trackDescendantsVariable.clone(), value: "{armedDescendantsMark}{token}")
+	overrides.upsert(TestScratch.outsideCheckoutVariable.clone(), value: outside.clone())
+	overrides.upsert(TestScratch.insideProjectVariable.clone(), value: inside.clone())
+	let exe = plan.exe.clone()
+	let path = try FilePath.from(exe) otherwise return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{exe} is not a path")
+	var config = Configuration.create(MxExecutable.path(path))
+	config.arguments = arguments
+	config.environment = Environment.inheritUpdating(overrides)
+	config.deadline = MxWaitDeadline.within(try plan.timeoutMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
+	try 'run'
+		let out = config.run()
+		var ran = Launch.make(0, stderr: out.stderr.clone(), problem: "")
+		ran.exitCode = out.exitCode() as Count
+		return ran
+	end 'run' otherwise (e) 'failed'
+		match e 'kind'
+			timeout then return Launch.make(1, stderr: "", problem: "")
+			treeNotEnded then return Launch.make(1, stderr: "", problem: "")
+			executableNotFound then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system found no such program")
+			spawnFailed then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system refused to start the program")
+			busy then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system found the file busy")
+			ioFailed then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the pipes to the program could not be made or read")
+			detachRefused then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the system refused to detach the program")
+			inputTooLarge then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the program's input is too large")
+			statusLost then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}the program's exit status was lost")
+		end 'kind'
+	end 'failed'
+	panic("test: the launch of {exe} ended in no case of its error")
+end 'runLaunch'
+
+function protocolNumber(text String) returns Option with Count
+	if text == "" then return Option.none
+	for i in 0 upto text.byteLength() 'digits'
+		let b = text.byteAt(i)
+		if b < 48 as Byte or b > 57 as Byte then return Option.none
+	end 'digits'
+	return parseCount(text)
+end 'protocolNumber'
+
+// StreamWalk walks one launch's standard error, maxon's TestStreamWalk: a begin closes what was running, an end closes the
+// test that began, a threw report belongs to the running test, and any other line is the running test's output or stray.
+type StreamWalk
+	var observed as ObservedList
+	var stray as ast.StringList
+	var inFlight as bool
+	var current as Observed
+	// leftAtExit are the processes that frames written outside any test name: what the process left running when it ended.
+	var leftAtExit as ast.StringList
+
+	static function new() returns StreamWalk
+		return StreamWalk{observed: ObservedList.create(0), stray: ast.StringList.create(0), inFlight: false, current: Observed.fresh(0), leftAtExit: ast.StringList.create(0)}
+	end 'new'
+
+	function close(mutates self)
+		if not inFlight then return
+		observed.push(current.clone())
+		inFlight = false
+	end 'close'
+
+	function line(mutates self, raw String)
+		var text = raw.clone()
+		if text.endsWith("\r") then text = text.sliceBytes(0, endPos: text.byteLength() - 1).clone()
+		let parts = text.split(protocolWrapper)
+		if parts.count() == 3 and parts.get(0) == "" and parts.get(2) == "" 'wrapped'
+			let fields = parts.get(1).split(protocolSeparator)
+			let tag = try fields.get(0).clone() otherwise ""
+			if tag == protocolBeganTag and fields.count() == 2 'began'
+				let index = protocolNumber(fields.get(1))
+				if index.isSome() 'valid'
+					close()
+					inFlight = true
+					current = Observed.fresh(index.unwrap())
+					return
+				end 'valid'
+			end 'began' else if tag == protocolEndedTag and fields.count() == 5 and (fields.get(2) == protocolPass or fields.get(2) == protocolFail) 'ended'
+				let index = protocolNumber(fields.get(1))
+				let nanos = protocolNumber(fields.get(3))
+				let descendants = protocolNumber(fields.get(4))
+				if index.isSome() and nanos.isSome() and descendants.isSome() 'valid'
+					if not inFlight or current.index != index.unwrap() then return
+					current.ended = true
+					current.passed = fields.get(2) == protocolPass
+					current.nanos = nanos.unwrap()
+					current.countedLeft = descendants.unwrap()
+					close()
+					return
+				end 'valid'
+			end 'ended' else if tag != protocolBeganTag and tag != protocolEndedTag and fields.count() == 4 'threw'
+				let at = protocolNumber(fields.get(3))
+				if at.isSome() 'valid'
+					if not inFlight 'stray'
+						stray.push("{fields.get(0)}.{fields.get(1)} reported at {fields.get(2)}:{at.unwrap()} outside any test")
+						return
+					end 'stray'
+					current.threwType = fields.get(0).clone()
+					current.threwCase = fields.get(1).clone()
+					current.threwFile = fields.get(2).clone()
+					current.threwLine = at.unwrap()
+					return
+				end 'valid'
+			end 'threw'
+		end 'wrapped'
+		var frames = ast.StringList.create(0)
+		let kept = withoutOwnFrames(text, frames: frames)
+		for entry in frames 'frames'
+			if inFlight 'aTestLeftIt'
+				current.left.push(entry.clone())
+			end 'aTestLeftIt' else 'theProcessLeftIt'
+				leftAtExit.push(entry.clone())
+			end 'theProcessLeftIt'
+		end 'frames'
+		if frames.count() > 0 and kept == "" then return
+		if inFlight 'output'
+			current.lines.push(kept)
+		end 'output' else 'stray'
+			stray.push(kept)
+		end 'stray'
+	end 'line'
+end 'StreamWalk'
+
+// withoutOwnFrames is a line of the executable's standard error without the frames of this run that it holds, maxon's
+// StderrAudit: each such frame names a process left running, which is pushed to frames. A frame that carries no token, or another
+// run's, is a child's standard error that a test echoed, and stays output.
+function withoutOwnFrames(text String, mutates frames ast.StringList) returns String
+	let pieces = text.split(descendantsFramePrefix)
+	var kept = ""
+	var first = true
+	for piece in pieces 'pieces'
+		if first 'beforeTheFirstFrame'
+			kept = piece.clone()
+			first = false
+			continue 'pieces'
+		end 'beforeTheFirstFrame'
+		let at = findText(piece, needle: descendantsFrameTokenSeparator)
+		if not at.isSome() 'noToken'
+			kept = "{kept}{descendantsFramePrefix}{piece}"
+			continue 'pieces'
+		end 'noToken'
+		let cut = at.unwrap()
+		let token = piece.sliceBytes(plusOne(cut), endPos: piece.byteLength()).trim()
+		if not token.startsWith(trackingTokenOwner()) 'someoneElses'
+			kept = "{kept}{descendantsFramePrefix}{piece}"
+			continue 'pieces'
+		end 'someoneElses'
+		frames.push(piece.sliceBytes(0, endPos: cut).trim().clone())
+	end 'pieces'
+	return kept
+end 'withoutOwnFrames'
+
+// trackingTokenOwner starts every token of this run's launches: a frame whose token starts with it is this run's.
+function trackingTokenOwner() returns String
+	return "{Process.id()}-"
+end 'trackingTokenOwner'
+
+// leftRunningReport says what processes the subject left running, maxon's.
+function leftRunningReport(subject String, entries ast.StringList) returns String
+	let noun = "process" if entries.count() == 1 else "processes"
+	return "the {subject} left {entries.count()} {noun} running: {joinWith(entries, separator: ", ")}; {leftRunningAdvice}"
+end 'leftRunningReport'
+
+function walkStream(stderr String) returns StreamWalk
+	var walk = StreamWalk.new()
+	let pieces = stderr.split("\n")
+	for i in 0 upto pieces.count() 'lines'
+		if i == pieces.count() - 1 and pieces.get(i) == "" then break 'lines'
+		walk.line(pieces.get(i))
+	end 'lines'
+	walk.close()
+	return walk
+end 'walkStream'
+
+function testOf(group TestGroup, index Count) returns DiscoveredTest
+	for test in group.tests 'tests'
+		if test.index == index then return test.clone()
+	end 'tests'
+	panic("test: run index {index} is not one of {group.file}'s tests")
+end 'testOf'
+
+function unitResultOf(group TestGroup, index Count, outcome UnitOutcome, nanos Count, output String) returns UnitResult
+	return UnitResult.make(index, test: testOf(group, index: index), outcome: outcome, nanos: nanos, output: output.clone())
+end 'unitResultOf'
+
+// executeShard runs the tests of one launch until each has a verdict, maxon's executeShard: a process that died leaves the
+// tests after the one that began and never ended unobserved, and those are run again, until a launch answers for none.
+function executeShard(plan LaunchPlan, group TestGroup, indices Indices) returns UnitResults
+	var results = UnitResults.create(0)
+	var remaining = indices.clone()
+	while remaining.count() > 0 'untilAnswered'
+		let launch = launchTests(plan, indices: remaining)
+		if launch.how == 1 'deadline'
+			if remaining.count() == 1 'alone'
+				results.push(unitResultOf(group, index: remaining.get(0), outcome: UnitOutcome.timedOut, nanos: 0, output: killedByDeadlineText))
+			end 'alone' else 'each'
+				for index in remaining 'eachTest'
+					var one = Indices.create(0)
+					one.push(index)
+					results.append(executeShard(plan, group: group, indices: one))
+				end 'eachTest'
+			end 'each'
+			break 'untilAnswered'
+		end 'deadline'
+		let walk = walkStream(launch.stderr)
+		let stray = launch.problem.clone() if launch.how == 2 else joinWith(walk.stray, separator: "\n")
+		var unobserved = Indices.create(0)
+		var settled = UnitResults.create(0)
+		for index in remaining 'expected'
+			var seen = false
+			for o in walk.observed 'observed'
+				if o.index != index then continue 'observed'
+				seen = true
+				settled.push(resultFor(group, observation: o, stray: stray))
+				break 'observed'
+			end 'observed'
+			if not seen then unobserved.push(index)
+		end 'expected'
+		if launch.leaked() then settled = withProcessFaultAttribution(plan, results: settled, fault: ProcessFault.leaked)
+		if launch.leftovers.count() > 0 and unobserved.count() == 0 and everyResultPassed(settled) 'leftEntries'
+			settled = withProcessFaultAttribution(plan, results: settled, fault: ProcessFault.leftEntries(launch.leftovers.clone()))
+		end 'leftEntries'
+		if walk.leftAtExit.count() > 0 and unobserved.count() == 0 and everyResultPassed(settled) 'leftAtExit'
+			settled = withProcessFaultAttribution(plan, results: settled, fault: ProcessFault.leftProcesses(walk.leftAtExit.clone()))
+		end 'leftAtExit'
+		results.append(settled)
+		if unobserved.count() == remaining.count() 'noProgress'
+			let output = stray.clone() if stray != "" else nothingStartedText
+			for index in unobserved 'each'
+				results.push(unitResultOf(group, index: index, outcome: UnitOutcome.didNotRun, nanos: 0, output: output))
+			end 'each'
+			break 'untilAnswered'
+		end 'noProgress'
+		remaining = unobserved
+	end 'untilAnswered'
+	return results
+end 'executeShard'
+
+// resultFor is one test's verdict from its markers, maxon's: a test that ended reports what it said, unless it left processes
+// running, which fails it, or its frames and the count the executable wrote disagree, which fails it too; a test that began and
+// never ended took the process down with it, and its output is what it wrote, or else what the process wrote outside any test.
+function resultFor(group TestGroup, observation Observed, stray String) returns UnitResult
+	var result = unitResultOf(group, index: observation.index, outcome: UnitOutcome.crashed, nanos: 0, output: "")
+	result.threwType = observation.threwType.clone()
+	result.threwCase = observation.threwCase.clone()
+	result.threwFile = observation.threwFile.clone()
+	result.threwLine = observation.threwLine
+	let output = joinWith(observation.lines, separator: "\n")
+	if not observation.ended 'crashed'
+		result.output = output.clone() if observation.lines.count() > 0 else stray.clone()
+		return result
+	end 'crashed'
+	result.nanos = observation.nanos
+	if observation.countedLeft != observation.left.count() 'disagrees'
+		result.outcome = UnitOutcome.failed
+		result.output = "{testBinaryName} counted {observation.countedLeft} process(es) left running by this {testReportSubject}, and its error output names {observation.left.count()}"
+		return result
+	end 'disagrees'
+	if observation.left.count() > 0 'leftProcesses'
+		let report = leftRunningReport(testReportSubject, entries: observation.left)
+		result.outcome = UnitOutcome.failed
+		result.output = report.clone() if output == "" else "{output}\n{report}"
+		return result
+	end 'leftProcesses'
+	result.outcome = UnitOutcome.passed if observation.passed else UnitOutcome.failed
+	result.output = output.clone()
+	return result
+end 'resultFor'
+
+function everyResultPassed(results UnitResults) returns bool
+	for result in results 'results'
+		if result.isFailure() then return false
+	end 'results'
+	return true
+end 'everyResultPassed'
+
+// ProcessFault is what a process showed at its end that names no test, maxon's: a memory leak, or processes it left running
+// once its last test had ended.
+union ProcessFault
+	leaked
+	leftEntries(leftovers ast.StringList)
+	leftProcesses(running ast.StringList)
+end 'ProcessFault'
+
+// withProcessFaultAttribution traces a fault that the process showed to its test, maxon's: a test that failed keeps its
+// verdict, the only test of the process has the fault, and with more each test that passed is run again alone, the only way to
+// turn a fault of the process into one of a test. When no test shows it alone and every one passed, they fail together: the
+// fault is real, so passing them all would hide it.
+function withProcessFaultAttribution(plan LaunchPlan, results UnitResults, fault ProcessFault) returns UnitResults
+	let onlyCandidate = results.count() == 1
+	var reproducedAlone = false
+	var updated = UnitResults.create(0)
+	for result in results 'results'
+		if result.outcome != UnitOutcome.passed 'keepsItsVerdict'
+			updated.push(result.clone())
+			continue 'results'
+		end 'keepsItsVerdict'
+		if onlyCandidate 'theOnlyTest'
+			updated.push(withFault(result, fault: fault))
+			continue 'results'
+		end 'theOnlyTest'
+		match consumes faultWhenRunAlone(plan, index: result.index, fault: fault) 'alone'
+			some(shown) then reproducedAlone = attributedAlone(updated, result: result, fault: shown)
+			none then updated.push(result.clone())
+		end 'alone'
+	end 'results'
+	if reproducedAlone or results.count() <= 1 or not everyResultPassed(results) then return updated
+	var names = ast.StringList.create(0)
+	for result in results 'names'
+		names.push(result.name.clone())
+	end 'names'
+	let report = togetherReport(fault, tests: "{testsInProcessPrefix}{joinWith(names, separator: ", ")}")
+	var failed = UnitResults.create(0)
+	for result in results 'together'
+		var together = result.clone()
+		together.outcome = togetherOutcome(fault)
+		together.output = report.clone()
+		failed.push(together)
+	end 'together'
+	return failed
+end 'withProcessFaultAttribution'
+
+// attributedAlone records the fault that the test showed alone, and is true: the fault was traced to a test.
+function attributedAlone(mutates updated UnitResults, result UnitResult, fault ProcessFault) returns bool
+	updated.push(withFault(result, fault: fault))
+	return true
+end 'attributedAlone'
+
+function togetherOutcome(fault ProcessFault) returns UnitOutcome
+	return match fault 'which'
+		leaked gives UnitOutcome.leaked
+		leftEntries or
+		leftProcesses gives UnitOutcome.failed
+	end 'which'
+end 'togetherOutcome'
+
+// togetherReport is what every test of a process that showed a fault none of them shows alone reports, maxon's: the headline,
+// the tests of the process, and what was left, a line each.
+function togetherReport(fault ProcessFault, tests String) returns String
+	return match fault 'which'
+		leaked gives "{leakedTogetherText}\n{tests}"
+		leftEntries(leftovers) gives scratchLeftoverReport("{leftTogetherText}\n{tests}", leftovers: leftovers)
+		leftProcesses(running) gives "{runningTogetherText}\n{tests}\n{joinWith(running, separator: "\n")}"
+	end 'which'
+end 'togetherReport'
+
+function withFault(result UnitResult, fault ProcessFault) returns UnitResult
+	var faulted = result.clone()
+	faulted.outcome = togetherOutcome(fault)
+	match fault 'which'
+		leaked then break
+		leftEntries(leftovers) then faulted.output = scratchLeftoverReport(leftAloneText, leftovers: leftovers)
+		leftProcesses(running) then faulted.output = leftRunningReport(testReportSubject, entries: running)
+	end 'which'
+	return faulted
+end 'withFault'
+
+// faultWhenRunAlone is the fault the test at index shows in a process of its own, or none: a test that hangs or cannot start
+// alone showed none, and keeps the verdict its file's process gave it; processes left running count only when the test passed.
+function faultWhenRunAlone(plan LaunchPlan, index Count, fault ProcessFault) returns Option with ProcessFault
+	var one = Indices.create(0)
+	one.push(index)
+	let launch = launchTests(plan, indices: one)
+	if launch.how != 0 then return Option.none
+	return match fault 'which'
+		leaked gives Option.some(ProcessFault.leaked) if launch.leaked() else Option.none
+		leftEntries gives entriesLeftAlone(launch)
+		leftProcesses gives leftWhenRunAlone(launch)
+	end 'which'
+end 'faultWhenRunAlone'
+
+function entriesLeftAlone(launch Launch) returns Option with ProcessFault
+	if launch.exitCode != everySelectedTestPassedExit as Count or launch.leftovers.count() == 0 then return Option.none
+	return Option.some(ProcessFault.leftEntries(launch.leftovers.clone()))
+end 'entriesLeftAlone'
+
+function leftWhenRunAlone(launch Launch) returns Option with ProcessFault
+	if launch.exitCode != everySelectedTestPassedExit as Count then return Option.none
+	var frames = ast.StringList.create(0)
+	for line in launch.stderr.split("\n") 'lines'
+		_ = withoutOwnFrames(line, frames: frames)
+	end 'lines'
+	if frames.count() == 0 then return Option.none
+	return Option.some(ProcessFault.leftProcesses(frames))
+end 'leftWhenRunAlone'
+
+// Shard is the tests of one launch: the index of their file among the groups and their indices in the run.
+type Shard
+	var group as Count
+	var indices as Indices
+
+	static function make(group Count, consumes indices Indices) returns Shard
+		return Shard{group: group, indices: indices}
+	end 'make'
+end 'Shard'
+
+typealias ShardList = Array with Shard
+
+// ShardRun is what every process of a run reads, frozen: the executable, the files of tests, the shards, the deadline of one
+// process and the board.
+type ShardRun
+	var plan as LaunchPlan
+	var groups as TestGroups
+	var shards as ShardList
+	var board as TestBoard.handle
+
+	static function make(consumes plan LaunchPlan, consumes groups TestGroups, consumes shards ShardList, consumes board TestBoard.handle) returns ShardRun
+		return ShardRun{plan: plan, groups: groups, shards: shards, board: board}
+	end 'make'
+end 'ShardRun'
+
+// BoardReport is what a run's board gives once every shard has settled: the results by file, in report order, and whether the
+// run bailed.
+type BoardReport
+	var files as UnitResultFiles
+	var bailed as bool
+
+	static function make(consumes files UnitResultFiles, bailed bool) returns BoardReport
+		return BoardReport{files: files, bailed: bailed}
+	end 'make'
+end 'BoardReport'
+
+// TestBoard takes in the results of the shards, which run at once, and prints each file's block once every file before it
+// in report order has settled, maxon's ordered streaming, so that the report is the same however the processes interleave. It
+// counts the failures, by which a claim after --bail's count is refused.
+service TestBoard
+	var groups as TestGroups
+	var shardGroup as Indices
+	var shardResults as ResultsByFile
+	var shardDone as Selection
+	var order as Indices
+	var emitted as Count
+	var failures as Count
+	var bails as bool
+	var bailAfter as Count
+	var bailed as bool
+	var json as bool
+	var color as bool
+	var showTiming as bool
+	var files as UnitResultFiles
+	var launches as Count
+
+	static function create(consumes groups TestGroups, consumes shardGroup Indices, flags TestFlags, color bool) returns Self
+		var shardResults = ResultsByFile.create(0)
+		var shardDone = Selection.create(0)
+		for _ in shardGroup 'slots'
+			shardResults.push(UnitResults.create(0))
+			shardDone.push(false)
+		end 'slots'
+		let order = reportOrder(groups)
+		return Self{groups: groups, shardGroup: shardGroup, shardResults: shardResults, shardDone: shardDone, order: order, emitted: 0, failures: 0, bails: flags.bails, bailAfter: flags.bailAfter, bailed: false, json: flags.json, color: color, showTiming: flags.showTiming, files: UnitResultFiles.create(0), launches: 0}
+	end 'create'
+
+	// claim is whether the shard may run: not once --bail's count of failures is reached, which settles it with no result.
+	export function claim(mutates self, shard Count) returns bool
+		if bails and failures >= bailAfter 'bail'
+			bailed = true
+			self.done(shard)
+			return false
+		end 'bail'
+		return true
+	end 'claim'
+
+	// launchSerial is a number no other launch of the run has, which names the launch's scratch directories and its token.
+	export function launchSerial(mutates self) returns Count
+		launches = plusOne(launches)
+		return launches
+	end 'launchSerial'
+
+	// settle takes in the results of the shard.
+	export function settle(mutates self, shard Count, consumes results UnitResults)
+		for result in results 'each'
+			if result.isFailure() then failures = plusOne(failures)
+		end 'each'
+		try shardResults.set(shard, value: results) otherwise panic("test: a shard past the run's")
+		self.done(shard)
+	end 'settle'
+
+	// report is the results of the run, once every shard has settled.
+	export function report(mutates self) returns BoardReport
+		return BoardReport.make(exchange(files, value: UnitResultFiles.create(0)), bailed: bailed)
+	end 'report'
+
+	function done(mutates self, shard Count)
+		try shardDone.set(shard, value: true) otherwise panic("test: a shard past the run's")
+		while emitted < order.count() 'ready'
+			let g = order.get(emitted)
+			var results = UnitResults.create(0)
+			for k in 0 upto shardGroup.count() 'shards'
+				if shardGroup.get(k) != g then continue 'shards'
+				if not (try shardDone.get(k) otherwise false) then return
+				results.append(try shardResults.get(k).clone() otherwise UnitResults.create(0))
+			end 'shards'
+			if results.count() > 0 'selectedSomething'
+				let file = UnitResultFile.make(displayAt(groups, index: g), results: results)
+				if not json then print(testFileBlock(file, color: color, showTiming: showTiming))
+				files.push(file)
+			end 'selectedSomething'
+			emitted = plusOne(emitted)
+		end 'ready'
+	end 'done'
+end 'TestBoard'
+
+// runShard runs one shard where the board lets it, and gives the board its results.
+function runShard(run frozen with ShardRun, shard Count)
+	let board = run.board.clone()
+	if not await (try board.claim(shard) otherwise panic("test: the board ended before the run")) then return
+	let at = try run.shards.get(shard) otherwise panic("test: a shard past the run's")
+	let group = try run.groups.get(at.group) otherwise panic("test: a file past the run's")
+	let results = executeShard(run.plan, group: group, indices: at.indices)
+	try board.settle(shard, results: results) otherwise panic("test: the board ended before the run")
+end 'runShard'
+
+// runBuiltTests runs the selected tests of each file, a process for each file (for each test under --isolate), at once on the
+// processors the runtime has (Scheduler.processorCount), where maxon runs them one after another; a file that says it runs
+// alone (runsAloneLine) runs after the others, one process at a time. Each file's block is printed once every file before it
+// in report order has run, and then the summary, maxon's runBuiltTests.
+function runBuiltTests(exe String, groups TestGroups, selected Selection, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins) returns ExitCode
+	let runStarted = Clock.nowMs()
+	var shards = ShardList.create(0)
+	var shardGroup = Indices.create(0)
+	var together = Indices.create(0)
+	var alone = Indices.create(0)
+	var g = 0 as Count
+	for group in groups 'files'
+		var whole = Indices.create(0)
+		var made = Indices.create(0)
+		for test in group.tests 'tests'
+			if not isSelected(selected, index: test.index) then continue 'tests'
+			if flags.isolate 'apart'
+				var one = Indices.create(0)
+				one.push(test.index)
+				made.push(shards.count())
+				shards.push(Shard.make(g, indices: one))
+				shardGroup.push(g)
+			end 'apart' else 'whole'
+				whole.push(test.index)
+			end 'whole'
+		end 'tests'
+		if whole.count() > 0 'file'
+			made.push(shards.count())
+			shards.push(Shard.make(g, indices: whole))
+			shardGroup.push(g)
+		end 'file'
+		if group.alone 'alone'
+			alone.append(made)
+		end 'alone' else 'together'
+			together.append(made)
+		end 'together'
+		g = plusOne(g)
+	end 'files'
+	let board = spawn TestBoard.create(groups.clone(), shardGroup: shardGroup, flags: flags.clone(), color: color)
+	let scratch = RunScratch.prepare(project.parentDir(exe))
+	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), timeoutMs: flags.timeoutMs, pins: pins.clone(), board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
+	parallel k in 0 upto together.count() 'together'
+		runShard(run, shard: together.get(k))
+	end 'together'
+	for shard in alone 'alone'
+		runShard(run, shard: shard)
+	end 'alone'
+	let report = await (try board.report() otherwise panic("test: the board ended before the run"))
+	scratch.end()
+	board.handle.shutdown()
+	board.wait()
+	let runMs = Clock.elapsedMs(runStarted) as Count
+	if flags.json 'json'
+		print("{runJson(report.files, flags: flags, reason: "", compileMs: compileMs, runMs: runMs, bailed: report.bailed, pins: pins)}\n")
+	end 'json' else 'text'
+		print(testRunSummary(report.files, color: color, showTiming: flags.showTiming, compileMs: compileMs, runMs: runMs, bailed: report.bailed, pins: pins))
+		if manual != "" then print("{manual}\n")
+	end 'text'
+	for file in report.files 'files'
+		for result in file.results 'results'
+			if result.isFailure() then return 1
+		end 'results'
+	end 'files'
+	return 0
+end 'runBuiltTests'
+
+// manualLeftOut is minimaxon's own line under the summary of a run of a directory's tests that names the files of tests run by
+// hand (project.isManualTestFile) that it left out, or nothing when it left none: maxon has no such files.
+function manualLeftOut(subject TestSubject, includesManual bool) returns String
+	if includesManual or subject.isFile() then return ""
+	let files = project.manualTestFilesUnder(subject.dir)
+	if files.count() == 0 then return ""
+	var names = ast.StringList.create(0)
+	for file in files 'each'
+		names.push(reportPathDisplay(file))
+	end 'each'
+	return " {files.count()} manual files, left out: {joinWith(names, separator: ", ")}"
+end 'manualLeftOut'
+
+// durationText is a duration in milliseconds with two decimals, maxon's durationText.
+function durationText(nanos Count) returns String
+	let hundredths = (try nanos + 5000 otherwise nanos) / 10000
+	let fraction = hundredths mod 100
+	let tens = "0" if fraction < 10 else ""
+	return "{hundredths / 100}.{tens}{fraction}ms"
+end 'durationText'
+
+function measuredItsOwnDuration(o UnitOutcome) returns bool
+	return o == UnitOutcome.passed or o == UnitOutcome.failed
+end 'measuredItsOwnDuration'
+
+function testFileBlock(file UnitResultFile, color bool, showTiming bool) returns String
+	var block = "{painted(file.display, code: sgrBold, color: color)}:\n"
+	for result in file.results 'results'
+		let mark = painted(passMark, code: sgrGreen, color: color) if result.outcome == UnitOutcome.passed else painted(failMark, code: sgrRed, color: color)
+		var name = "{result.name} " if result.name.byteLength() >= testNameColumnWidth else padRight(result.name, width: testNameColumnWidth)
+		var status = ""
+		if not measuredItsOwnDuration(result.outcome) 'verdict'
+			let code = sgrYellow if result.outcome == UnitOutcome.didNotRun else sgrRed
+			status = painted(padLeft(outcomeLabel(result.outcome), width: testStatusColumnWidth), code: code, color: color)
+		end 'verdict' else if showTiming 'timed'
+			status = painted(padLeft(durationText(result.nanos), width: testStatusColumnWidth), code: sgrDim, color: color)
+		end 'timed'
+		let line = "{reportIndent}{mark} {name}{status}"
+		block = "{block}{line.trimEnd()}\n"
+	end 'results'
+	return block
+end 'testFileBlock'
+
+function testRunSummary(files UnitResultFiles, color bool, showTiming bool, compileMs Count, runMs Count, bailed bool, pins HashPins) returns String
+	var summary = ""
+	var total = 0 as Count
+	var failed = 0 as Count
+	for file in files 'files'
+		for result in file.results 'results'
+			total = plusOne(total)
+			if result.isFailure() 'failure'
+				failed = plusOne(failed)
+				summary = "{summary}{failureDetail(file.display, result: result, color: color, pins: pins)}"
+			end 'failure'
+		end 'results'
+	end 'files'
+	let failText = "{failed} fail" if failed == 0 else painted("{failed} fail", code: sgrRed, color: color)
+	summary = "{summary}\n {try total - failed otherwise 0} pass\n {failText}\n"
+	if bailed then summary = "{summary} {painted(bailedNote, code: sgrYellow, color: color)}\n"
+	summary = "{summary}\n{testCountLine(total, files: files.count())}"
+	if showTiming then summary = "{summary}   compile {compileMs}ms, run {runMs}ms"
+	return "{summary}\n"
+end 'testRunSummary'
+
+function failureDetail(display String, result UnitResult, color bool, pins HashPins) returns String
+	var detail = "\n{painted(outcomeLabel(result.outcome), code: sgrRed, color: color)}  {display} > {result.name}\n"
+	if result.threwType != "" then detail = "{detail}{reportIndent}threw {result.threwType}.{result.threwCase}\n{reportIndent}at {result.threwFile}:{result.threwLine}\n"
+	if result.output != "" 'wrote'
+		for line in result.output.split("\n") 'lines'
+			if line != "" then detail = "{detail}{reportIndent}"
+			detail = "{detail}{line}\n"
+		end 'lines'
+	end 'wrote' else if result.threwType == "" and result.outcome == UnitOutcome.failed 'silent'
+		detail = "{detail}{reportIndent}{noAssertionMessageText}\n"
+	end 'silent'
+	return "{detail}{reportIndent}{pins.reportLine()}\n"
+end 'failureDetail'
+
+// runJson is the report of a run as one JSON document, maxon's testRunJson; reason is why nothing ran, or empty.
+function runJson(files UnitResultFiles, flags TestFlags, reason String, compileMs Count, runMs Count, bailed bool, pins HashPins) returns String
+	var doc = JsonDoc.create()
+	var keys = StringArray.create(0)
+	var children = JsonNodeIdArray.create(0)
+	if reason != "" then pushJsonString(doc, keys: keys, children: children, key: "reason", value: reason)
+	var total = 0 as Count
+	var failed = 0 as Count
+	for file in files 'files'
+		for result in file.results 'results'
+			total = plusOne(total)
+			if result.isFailure() then failed = plusOne(failed)
+		end 'results'
+	end 'files'
+	pushJsonNumber(doc, keys: keys, children: children, key: "total", value: total)
+	pushJsonNumber(doc, keys: keys, children: children, key: "passed", value: try total - failed otherwise 0)
+	pushJsonNumber(doc, keys: keys, children: children, key: "failed", value: failed)
+	pushJsonNumber(doc, keys: keys, children: children, key: "files", value: files.count())
+	if flags.showTiming 'timing'
+		pushJsonBool(doc, keys: keys, children: children, key: "compiled", value: true)
+		pushJsonNumber(doc, keys: keys, children: children, key: "compileMs", value: compileMs)
+		pushJsonNumber(doc, keys: keys, children: children, key: "runMs", value: runMs)
+	end 'timing'
+	if bailed then pushJsonBool(doc, keys: keys, children: children, key: "bailed", value: true)
+	var results = JsonNodeIdArray.create(0)
+	for file in files 'files'
+		for result in file.results 'results'
+			var rk = StringArray.create(0)
+			var rc = JsonNodeIdArray.create(0)
+			pushJsonString(doc, keys: rk, children: rc, key: "file", value: file.display)
+			pushJsonString(doc, keys: rk, children: rc, key: "name", value: result.name)
+			pushJsonString(doc, keys: rk, children: rc, key: "symbol", value: result.symbol)
+			pushJsonNumber(doc, keys: rk, children: rc, key: "line", value: result.line)
+			pushJsonString(doc, keys: rk, children: rc, key: "state", value: outcomeState(result.outcome))
+			if flags.showTiming and measuredItsOwnDuration(result.outcome) then pushJsonNumber(doc, keys: rk, children: rc, key: "nanos", value: result.nanos)
+			if result.threwType != "" 'threw'
+				var tk = StringArray.create(0)
+				var tc = JsonNodeIdArray.create(0)
+				pushJsonString(doc, keys: tk, children: tc, key: "errorType", value: result.threwType)
+				pushJsonString(doc, keys: tk, children: tc, key: "errorCase", value: result.threwCase)
+				pushJsonString(doc, keys: tk, children: tc, key: "file", value: result.threwFile)
+				pushJsonNumber(doc, keys: tk, children: tc, key: "line", value: result.threwLine)
+				rk.push("threw")
+				rc.push(doc.add(JsonNode.objectNode(tk, children: tc)))
+			end 'threw'
+			if result.output != "" then pushJsonString(doc, keys: rk, children: rc, key: "output", value: result.output)
+			if result.isFailure() 'namesThePins'
+				pushJsonString(doc, keys: rk, children: rc, key: "hashSeed", value: pins.seed)
+				pushJsonString(doc, keys: rk, children: rc, key: "hashTier", value: pins.tier)
+			end 'namesThePins'
+			results.push(doc.add(JsonNode.objectNode(rk, children: rc)))
+		end 'results'
+	end 'files'
+	keys.push("results")
+	children.push(doc.add(JsonNode.arrayNode(results)))
+	let rootNode = doc.add(JsonNode.objectNode(keys, children: children))
+	doc.root = rootNode
+	return Json.stringify(doc)
+end 'runJson'

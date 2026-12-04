@@ -1,0 +1,1447 @@
+// The work of each task of a compile, which either executor runs: execute (graph.maxon), one task after another on one
+// thread, and the behaviours of executor.maxon, one behaviour a task. A task of a module runs on its module's work
+// (ModuleWork) and on what it knows of the other modules (Known), the products of the stages it waited on; a task of the
+// project runs on the project and on what it knows.
+
+// Compile is what every task of one compile reads and none writes: how far it goes and how, the modules it compiles (from
+// first on), and what it reads of the work that ran before it (base).
+type Compile
+	var goal as Goal
+	var first as Count
+	// modules is how many modules the compile compiles.
+	var modules as Count
+	// begun is how many segments of each module it compiles are complete when the compile begins: none, or the parse's for a
+	// compile of modules parsed already.
+	var begun as Count
+	var makesProgram as bool
+	var options as Options
+	var output as String
+	var base as frozen with ast.Project
+	var cache as CacheSetup
+	// libraryLater is, by slot, whether the module is the standard library's in a program's compile, whose resolve waits for
+	// the program's (resolvesModule).
+	var libraryLater as Placed
+	// heads are the library's modules, by the first name of their qualifiers, which the scan of each reads the modules a text
+	// names by (project.scanModule); none in a compile that has no library.
+	var heads as project.LibraryHeads
+	// indexSetup is where the library's names index is kept for this compile, and index the index it found there: with one,
+	// the scan of a library module takes its words and names from it, and without, from the module's files (libindex.maxon).
+	var indexSetup as IndexSetup
+	var index as LibraryIndex
+
+	static function make(goal Goal, first Count, modules Count, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.Project, consumes cache CacheSetup, consumes libraryLater Placed, consumes heads project.LibraryHeads, consumes indexSetup IndexSetup, consumes index LibraryIndex) returns Compile
+		return Compile{goal: goal, first: first, modules: modules, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cache: cache, libraryLater: libraryLater, heads: heads, indexSetup: indexSetup, index: index}
+	end 'make'
+
+	// hasLibrary is whether the compile is a program's with the standard library.
+	function hasLibrary() returns bool
+		return heads.modules.count() > 0
+	end 'hasLibrary'
+
+	// isCore is whether module m is the core of the library, which every program reaches.
+	function isCore(m Count) returns bool
+		return match heads.coreModule() 'core'
+			some(core) gives core == m
+			none gives false
+		end 'core'
+	end 'isCore'
+
+	// laterAt is whether the module at slot is the standard library's in a program's compile (libraryLater).
+	function laterAt(slot Count) returns bool
+		return try libraryLater.get(slot) otherwise panic("driver: a slot past the modules of the compile")
+	end 'laterAt'
+
+	// slotOf is the place among the modules the compile compiles of module m.
+	function slotOf(m Count) returns Count
+		return try m - first otherwise panic("driver: module {m} was compiled by an earlier compile")
+	end 'slotOf'
+
+	// moduleOf is the module at slot among the modules the compile compiles.
+	function moduleOf(slot Count) returns Count
+		return try first + slot otherwise panic("driver: a module past memory")
+	end 'moduleOf'
+
+	// idOf is the handle of the module at slot.
+	function idOf(slot Count) returns diag.ModuleID
+		return try moduleOf(slot) as diag.ModuleID otherwise panic("driver: a module past the handles")
+	end 'idOf'
+
+	function libraryLaterAt(at Count) returns borrowed bool
+		return try libraryLater.get(at) otherwise panic("Compile.libraryLater: an index past the end")
+	end 'libraryLaterAt'
+end 'Compile'
+
+// ModuleWork is what the tasks of one module the compile compiles hold between them, which no other module's task reads:
+// what they write of the model (home), the check that its stages carry from one to the next, and what its lower and its emit
+// make. What a task of another module reads of the module is the products of its stages (Product).
+type ModuleWork
+	var home as ast.ModuleHome
+	var checkState as check.ModuleState
+	// checked is what the module's check made when it ended (checkEnded).
+	var checked as check.ModuleChecked
+	var checkEnded as bool
+	// lowered are the module's functions as lowered, for a compile that makes no code, or as the passes of its lower left them
+	// for its inline, and kept those as lowered, before the optimizer changed them, for a compile that keeps them; code are the
+	// functions that the emit compiles and that the inline of a module that names this one reads, frozen when the inline
+	// ended, and leaves those of them that a call may be replaced by.
+	var lowered as ir.IrFunctionList
+	var kept as ir.IrFunctionList
+	// lazy are the functions with a lazy parameter that the module calls, as its lower expanded them, which a function lowered
+	// again from its declaration has copied into it the same way (Relowering).
+	var lazy as ir.IrFunctionList
+	var code as frozen with ir.IrFunctionList
+	var leaves as frozen with opt.Leaves
+	var unit as backend.CodeUnit
+	// reach is how far the module's stages run, which the order decides.
+	var reach as Reach
+	// digests are what the module's key and summary are made from, and key and found its key in the cache and the entry the
+	// order found under it, which its emit links in place of the unit it would make.
+	var digests as ModuleDigests
+	var key as table.Digest
+	var found as Option with CachedEntry
+	// speculated is whether the order took the module's summary to be the one it made the last time (CacheSetup.speculates),
+	// and mispredicted whether its lower then made another.
+	var speculated as bool
+	var mispredicted as bool
+	// checkedState is what the module's stages after its constants made, as its lower left them, which its emit keeps under
+	// checkedKey; checkedFound is the state the order found there for a module it restores, and restored what that state gives
+	// the module's verify and lower once its bodies loaded it.
+	var checkedState as ByteArray
+	var checkedKey as table.Digest
+	var checkedFound as FoundChecked
+	var restored as Restored
+	// named are, for a module of the standard library that the compile parsed, the modules of the library its source may name
+	// (the library's names index, which the scan of its text made), and namesRead whether they were read.
+	var named as project.CountList
+	var namesRead as bool
+	// words are what the module gives the reach of the library (reachedLibrary): for a module of the program the words of the
+	// library that its code writes (programWords), for one of the library the words that reach it, which its scan found. The
+	// resolve lets them go.
+	var words as ast.StringList
+	// qualifiers are, for a module of the library that was scanned, the names other than a module's that its source writes
+	// before a dot, each with the name after it (project.LibraryScan.qualifierNames), which reach the modules that one is a
+	// word of (qualifiedModules), and statics are its words of such a member of its own (project.staticWord), which the
+	// qualifiers of the others are looked up in. A module whose names came from the index has neither: the index holds
+	// the modules its qualifiers reach among those it names.
+	var qualifiers as ast.StringList
+	var statics as ast.StringList
+	// texts are the files of a library module that its scan read, which its parse reads in place of reading them again.
+	var texts as project.SourceFiles
+	// earlySites are where the errors that the module's parse and resolve recovered from stand, which its check takes when it
+	// starts (check.Checker.errorSites).
+	var earlySites as ast.U32List
+	// claims are the top-level constants of a module of the program that the compile's defines name, which its parse bound
+	// (bindDefines) and the task `parsed` judges (reportDefines).
+	var claims as DefineClaims
+	// nameIds are the ids the order gave the names of the module's calls of __DebugStream.nameId, which its key holds.
+	var nameIds as ast.NameIds
+
+	static function make(consumes home ast.ModuleHome) returns ModuleWork
+		let module = home.module
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), lazy: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFiles.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), nameIds: ast.NameIds.none()}
+	end 'make'
+
+	// startCheck starts the module's check as the order decided it (start).
+	function startCheck(mutates self, consumes start CheckStart)
+		var held = start
+		home.setShapeReads(exchange(held.reads, value: ast.SlotList.create(0)))
+		let typing = home.startTyping()
+		checkState = check.startModule(home.module, typing: typing, role: held.role)
+		checkState.checker.errorSites = exchange(earlySites, value: ast.U32List.create(0))
+		reach = held.reach
+		key = held.key
+		found = exchange(held.found, value: FoundEntry.none)
+		if found.isSome() then digests.summary = foundSummary(found)
+		speculated = held.speculated
+		if speculated then digests.summary = held.summary.clone()
+		checkedKey = held.checkedKey
+		checkedFound = exchange(held.checked, value: FoundChecked.none)
+		nameIds = exchange(held.nameIds, value: ast.NameIds.none())
+		checkState.checker.nameIds = nameIds.clone()
+		checkState.checker.tables = held.tables
+	end 'startCheck'
+
+	// endCheck ends the module's check, whose last stage ran with p, and gives its typing; a compile of tests keeps the
+	// module's tests.
+	function endCheck(mutates self, p ast.Project, keepsTests bool) returns ast.Typing
+		var typing as ast.Typing
+		checked = check.endModule(checkState, p: p, keepsTests: keepsTests, typing: typing)
+		checkEnded = true
+		return typing
+	end 'endCheck'
+
+	// product is what the module's stages made, up to the first segments, which a task that waits on the last of them reads.
+	function product(segments Count) returns frozen with Product
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), code: share(code), leaves: share(leaves), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), mispredicted: mispredicted, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
+	end 'product'
+end 'ModuleWork'
+
+// Reach is how far the stages of a module run: every one; none after the constants, for a module whose unit the cache holds
+// that no module the compile checks reaches, whose emit links that unit; the same for one that such a module reaches and
+// whose checked state the cache holds, whose bodies, verify and lower give what that state holds instead (restored); or none
+// after the resolve, for a module that a compile of tests compiles no test of and that none of the modules it tests names.
+enum Reach
+	whole
+	loaded
+	restored
+	resolved
+end 'Reach'
+
+// runs is whether a module whose stages reach as far as reach runs its stage. A module that is loaded ends its check where its
+// constants end (endUnchecked).
+function runs(reach Reach, stage Stage) returns bool
+	return match reach 'r'
+		whole gives true
+		loaded gives stage.ordinal <= Stage.constants.ordinal or stage == Stage.emit
+		restored gives stage.ordinal <= Stage.constants.ordinal or stage == Stage.emit
+		resolved gives stage.ordinal <= Stage.resolve.ordinal
+	end 'r'
+end 'runs'
+
+// CheckStart is what the order decides about the check of one module: the slots whose shapes its stages read besides its own
+// and sharedSlot, what its declare does about the program's entry function, how far its stages run, and its key in the cache
+// and the entry found under it.
+type CheckStart
+	var reads as ast.SlotList
+	var role as check.EntryRole
+	var reach as Reach
+	var key as table.Digest
+	var found as Option with CachedEntry
+	var speculated as bool
+	var summary as table.Digest
+	var checkedKey as table.Digest
+	var checked as FoundChecked
+	var nameIds as ast.NameIds
+	// tables is whether the module may hold a table (tablesReached), which its check skips the rules of tables without.
+	var tables as bool
+
+	static function make(consumes reads ast.SlotList, role check.EntryRole, reach Reach) returns CheckStart
+		return CheckStart{reads: reads, role: role, reach: reach, key: table.Digest.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedKey: table.Digest.none(), checked: FoundChecked.none, nameIds: ast.NameIds.none(), tables: true}
+	end 'make'
+end 'CheckStart'
+
+// foundSummary is the summary that the entry the order found holds.
+function foundSummary(found Option with CachedEntry) returns table.Digest
+	return match found 'f'
+		some(entry) gives entry.summary.clone()
+		none panic("driver: the summary of an entry that was not found")
+	end 'f'
+end 'foundSummary'
+
+// Product is what the stages of one module that ended made, which a task that waited on the last of them shares: the model's
+// (ast.ModuleProducts), the functions its lower made and their leaves, once it ended, and the program's entry function, if
+// its check found it.
+type Product
+	var model as frozen with ast.ModuleProducts
+	var code as frozen with ir.IrFunctionList
+	var leaves as frozen with opt.Leaves
+	var entry as ast.FuncID
+	// tests are the module's tests in a compile of tests, once its check ended.
+	var tests as ast.FuncIDList
+	var digests as ModuleDigests
+	var mispredicted as bool
+	var named as project.CountList
+	var namesRead as bool
+	var words as ast.StringList
+	var qualifiers as ast.StringList
+	var statics as ast.StringList
+	var claims as DefineClaims
+
+	static function make(consumes model frozen with ast.ModuleProducts, consumes code frozen with ir.IrFunctionList, consumes leaves frozen with opt.Leaves, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, mispredicted bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
+		return Product{model: model, code: code, leaves: leaves, entry: entry, tests: tests, digests: digests, mispredicted: mispredicted, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
+	end 'make'
+
+	function segments() returns Count
+		return model.segments
+	end 'segments'
+end 'Product'
+
+// Known is what a task reads of each module the compile compiles, by module from first on: the product of the latest stage of
+// it that the task waited on, directly or through the tasks it waited on, or what the module held when the compile began.
+typealias Known = Array with frozen with Product
+
+// supersedes is whether product a of a module is what a task that knows the product than of it should know instead: it has more of the
+// module's segments, or as many and a has read the names of the library module (its scan, which makes no segment).
+function supersedes(a frozen with Product, than frozen with Product) returns bool
+	return a.segments() > than.segments() or (a.segments() == than.segments() and a.namesRead and not than.namesRead)
+end 'supersedes'
+
+// Outcome is what a task that ended gives the tasks that wait on it: what it knew, and whether it or a task it waited on,
+// directly or not, failed, and in which phase at the earliest (failedPhase), or was skipped.
+type Outcome
+	var known as Known
+	var failed as bool
+	var failedPhase as Count
+	var skipped as bool
+	// recovered is whether a task it waited on, directly or not, went on past an error that refused nothing the check reads
+	// (TaskState.recovered): the check runs, and nothing after it.
+	var recovered as bool
+
+	// start is what the start of a compile gives the tasks that wait on nothing: what the modules held, and the errors found
+	// before, which count as the parse's, failed or recovered as a task of the parse that found them would end (ended).
+	static function start(consumes known Known, earlier diag.ErrorList) returns Outcome
+		let failed = earlier.count() > 0 and not allRecovered(earlier)
+		let recovered = earlier.count() > 0 and not failed
+		return Outcome{known: known, failed: failed, failedPhase: phaseOf(Stage.parse), skipped: false, recovered: recovered}
+	end 'start'
+
+	// none is the outcome of no task, which merges into any as nothing.
+	static function none() returns Outcome
+		return Outcome{known: Known.create(0), failed: false, failedPhase: 0, skipped: false, recovered: false}
+	end 'none'
+
+	function copy() returns Outcome
+		return Outcome{known: known.clone(), failed: failed, failedPhase: failedPhase, skipped: skipped, recovered: recovered}
+	end 'copy'
+
+	// merge takes in what another input of the same task gives: of each module the product of a later stage, a failure in an
+	// earlier phase, and a skip.
+	function merge(mutates self, other Outcome)
+		if known.count() == 0 'first'
+			known = other.known.clone()
+		end 'first' else 'later'
+			for k in 0 upto known.count() 'modules'
+				if supersedes(other.knownAt(k), than: known.get(k)) then known.set(k, value: share(other.knownAt(k)))
+			end 'modules'
+		end 'later'
+		if other.failed then noteFailure(other.failedPhase)
+		skipped = skipped or other.skipped
+		recovered = recovered or other.recovered
+	end 'merge'
+
+	// ended notes what a task of stage that ran found, and gives the task's state: a task whose every error refused nothing the
+	// check reads fails nothing (TaskState.recovered).
+	function ended(mutates self, found diag.ErrorList, stage Stage) returns TaskState
+		if found.count() == 0 then return TaskState.done
+		if allRecovered(found) 'recovered'
+			recovered = true
+			return TaskState.recovered
+		end 'recovered'
+		noteFailure(phaseOf(stage))
+		return TaskState.failed
+	end 'ended'
+
+	// noteFailure records a failure in phase.
+	function noteFailure(mutates self, phase Count)
+		if not failed or phase < failedPhase then failedPhase = phase
+		failed = true
+	end 'noteFailure'
+
+	// mustSkip is whether a task of stage that its inputs gave this does not run: one of them was skipped, or failed, directly
+	// or through the tasks it waited on, in an earlier phase than stage's, so that no task runs whose errors would not be
+	// reported. A stage of the check runs past a failure of the check, of its module or of one it names (checksPastFailure), in a
+	// compile for the fixes (Options.reportsAll) too, which so reaches what the verify's passes that follow values find in sound
+	// bodies beside the earliest error, as the compile reports it. A syntax error the parse recovered from stops what follows the
+	// check.
+	function mustSkip(stage Stage) returns bool
+		return skipped or (recovered and stage.ordinal >= Stage.endCheck.ordinal) or (failedEarlier(stage) and not checksPastFailure(stage, failedPhase: failedPhase))
+	end 'mustSkip'
+
+	// failedEarlier is whether a task of stage follows a failure in an earlier phase than stage's. A failure of the same stage
+	// of a module it waited on refused nothing that stage reads: counting it would hold back the passes that follow values
+	// of every module above one that failed, and a fix would reach them one module a round.
+	function failedEarlier(stage Stage) returns bool
+		return failed and failedPhase < phaseOf(stage)
+	end 'failedEarlier'
+
+	// refusedEarlier is whether what a task of stage reads may lack what an error refused: a failure in an earlier phase, or an
+	// error a task went on past (recovered), after which the passes that follow values are not run, as maxon runs them only on
+	// a program it read whole.
+	function refusedEarlier(stage Stage) returns bool
+		return recovered or failedEarlier(stage)
+	end 'refusedEarlier'
+
+	function knownAt(at Count) returns borrowed frozen with Product
+		return try known.get(at) otherwise panic("Outcome.known: an index past the end")
+	end 'knownAt'
+end 'Outcome'
+
+// TaskTiming is what a task times besides its wall time, which --timings reports: the phases of a lower and of an emit,
+// the calls an inline replaced, and the range analysis of a verify.
+type TaskTiming
+	var lower as table.PhaseClock
+	var emit as backend.EmitClock
+	var inlined as Count
+	var ranges as table.PhaseClock
+
+	static function of(timed bool) returns TaskTiming
+		if timed 'on'
+			return TaskTiming{lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases)}
+		end 'on'
+		return TaskTiming{lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off()}
+	end 'of'
+end 'TaskTiming'
+
+// startedKnown is what each module of works holds when the compile begins, which a task that waits on nothing knows.
+function startedKnown(c Compile, works Array with ModuleWork) returns Known
+	var known = Known.create(0)
+	for slot in 0 upto works.count() 'modules'
+		known.push(works.get(slot).product(c.begun))
+	end 'modules'
+	return known
+end 'startedKnown'
+
+// inputsOf are the segments of each slot of the tables that a task that knows known waited on.
+function inputsOf(c Compile, known Known) returns ast.Inputs
+	var inputs = ast.Inputs.new()
+	for slot in 0 upto known.count() 'modules'
+		inputs.waited(ast.moduleSlot(c.idOf(slot)), count: known.get(slot).segments())
+	end 'modules'
+	return inputs
+end 'inputsOf'
+
+// taskView is the project as a task reads it that knows known and holds the slot held, or none: what every task reads of the
+// work before the compile (base), and of each module the products of its stages that the task waited on (ast.viewFrom).
+function taskView(c Compile, known Known, inputs ast.Inputs, held Count) returns ast.Project
+	var models as Array with frozen with ast.ModuleProducts
+	models = Array.create(0)
+	for k in 0 upto known.count() 'modules'
+		models.push(share(known.get(k).model))
+	end 'modules'
+	return ast.viewFrom(c.base, first: c.first, products: models, held: held, visible: inputs, verifies: c.options.verifiesReads)
+end 'taskView'
+
+// entryOf is the program's entry function as the products known hold it: the one the check of the module that checks it
+// found.
+function entryOf(known Known) returns ast.FuncID
+	for k in 0 upto known.count() 'modules'
+		if known.get(k).entry != ast.noFunc then return known.get(k).entry
+	end 'modules'
+	return ast.noFunc
+end 'entryOf'
+
+// testsOf are the tests of a compile of tests as the products known hold them, in module order.
+function testsOf(known Known) returns ast.FuncIDList
+	var tests = ast.FuncIDList.create(0)
+	for k in 0 upto known.count() 'modules'
+		tests.append(known.get(k).tests.clone())
+	end 'modules'
+	return tests
+end 'testsOf'
+
+// moduleTask runs the task of stage of module m on the module's work, which knows known of the other modules, and gives the
+// product of the module's stages up to it, which the tasks that wait on it read. memory holds the files that the parse reads
+// from memory rather than disk.
+function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, known Known, failedBefore bool, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+	if work.reach == Reach.restored and stage == Stage.bodies and not restoreChecked(work) then work.reach = Reach.whole
+	if not runs(work.reach, stage: stage) 'beyond'
+		if work.reach == Reach.loaded and stage == Stage.bodies then return endLoadedCheck(c, work: work, known: known)
+		if work.reach == Reach.restored then return restoredTask(c, work: work, stage: stage)
+		return share(try known.get(c.slotOf(m)) otherwise panic("known: index out of range"))
+	end 'beyond'
+	var inputs = inputsOf(c, known: known)
+	inputs.reader = "the {stage} of module {m} ({work.home.path()})"
+	match stage 's'
+		scan then return scanTask(c, work: work, m: m, memory: memory)
+		parse then return parseTask(c, work: work, known: known, inputs: inputs, memory: memory, errs: errs)
+		parsed then panic("driver: parsed is a stage of the project")
+		resolve then return resolveTask(c, work: work, known: known, inputs: inputs, errs: errs)
+		order then panic("driver: order is a stage of the project")
+		aliases then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
+		declare then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
+		entry then panic("driver: entry is a stage of the project")
+		constantOrder then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
+		constants then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
+		bodies then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
+		verify then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
+		endCheck then panic("driver: endCheck is a stage of the project")
+		lower then return lowerModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
+		inline then return inlineTask(c, work: work, m: m, known: known, inputs: inputs, timing: timing)
+		program then panic("driver: program is a stage of the project")
+		emit then return emitModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
+		link then panic("driver: link is a stage of the project")
+	end 's'
+end 'moduleTask'
+
+// noteEarlySites keeps where the errors of the module's parse or resolve stand (ModuleWork.earlySites): a recovered one lets
+// the check run, whose verify attributes them to the functions whose text holds them.
+function noteEarlySites(mutates work ModuleWork, errs diag.ErrorList)
+	for e in errs 'errors'
+		if e.site.module == work.home.module then work.earlySites.push(e.site.offset)
+	end 'errors'
+end 'noteEarlySites'
+
+// parseTask parses the module into the module the task is lent, which it gives the module's home when it ends.
+function parseTask(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, memory project.SourceFiles, mutates errs diag.ErrorList) returns frozen with Product
+	var view as ast.Project
+	var ms = lendTask(c, work: work, stage: Stage.parse, lent: ast.Lent.source, known: known, inputs: inputs, view: view)
+	let m = ast.modIndex(work.home.module)
+	let ofLibrary = c.laterAt(c.slotOf(m))
+	if ofLibrary and not c.isCore(m) and not reachedByProgram(c, known: known, m: m) 'unreached'
+		work.texts = project.SourceFiles.create(0)
+		return giveTask(work, ms: ms, stage: Stage.parse)
+	end 'unreached'
+	if ofLibrary then addQualifiedModules(c, known: known, work: work)
+	if ofLibrary and work.texts.count() > 0 'scanned'
+		let read = exchange(work.texts, value: project.SourceFiles.create(0))
+		project.parseModule(ms, p: view, memory: read, digests: c.cache.enabled(), errs: errs)
+	end 'scanned' else 'files'
+		project.parseModule(ms, p: view, memory: memory, digests: c.cache.enabled(), errs: errs)
+	end 'files'
+	noteEarlySites(work, errs: errs)
+	let ofProgram = not view.moduleAt(m).isLibrary and not view.moduleAt(m).isRuntime
+	if ofProgram and not c.options.defines.isEmpty() then work.claims = bindDefines(c.options.defines, parsed: ms.parsed, path: ms.source.path)
+	if not ofLibrary and c.hasLibrary() 'program'
+		work.words = programWords(ms.parsed, library: libraryWords(c, known: known))
+	end 'program'
+	ms.parsed.nameUses = ast.NameUses.create(0)
+	if c.cache.enabled() 'digests'
+		ms.parsed.sourceDigest = definedDigest(ms.parsed.sourceDigest, claims: work.claims, defines: c.options.defines)
+		work.digests.source = ms.parsed.sourceDigest.clone()
+		if not view.moduleAt(m).isRuntime 'shown'
+			work.digests.shown = definedDigest(publicDigest(ms.source.path, text: ms.parsed.tree.text, files: ms.parsed.files), claims: work.claims, defines: c.options.defines)
+		end 'shown'
+	end 'digests'
+	return giveTask(work, ms: ms, stage: Stage.parse)
+end 'parseTask'
+
+// scanTask scans a module of the library: the words that reach it and the library modules its source may name, read from the
+// text of its files, or taken from the library's names index where the cache held one. It parses nothing and lends nothing of
+// the module, so it gives the module's product as the compile began with it, which now holds the scan, and the parse of every
+// library module waits on the scan of every one (reachedByProgram). A module with a file that cannot be read is not scanned
+// (namesRead), which reaches it always, so that its parse reports the file.
+function scanTask(c Compile, mutates work ModuleWork, m Count, memory project.SourceFiles) returns frozen with Product
+	if c.index.present 'indexed'
+		loadIndexed(c, work: work, m: m)
+	end 'indexed' else 'files'
+		var scan = project.scanModule(work.home.filePaths(), heads: c.heads, memory: memory)
+		work.texts = exchange(scan.texts, value: project.SourceFiles.create(0))
+		if scan.readable 'readable'
+			work.words = scan.words()
+			work.named = scan.namedModules(c.heads)
+			work.qualifiers = scan.qualifierNames()
+			work.statics = staticWordsOf(work.words)
+			work.namesRead = true
+		end 'readable'
+	end 'files'
+	return work.product(c.begun)
+end 'scanTask'
+
+// reachedByProgram is whether the program reaches library module m: the words of the program's modules, whose parses the parse
+// of m waited on, with PostedMessage where they post and spawn (postedWritten), reach the library's core, each library module
+// one of whose words they are, and what those may name, as the scans of the modules, which the parse of m waited on too, found
+// them (reachedLibrary).
+function reachedByProgram(c Compile, known Known, m Count) returns bool
+	var written = WordSet.new()
+	var slot = 0 as Count
+	for product in known 'modules'
+		if not c.laterAt(slot) 'program'
+			for word in product.words 'words'
+				if not written.has(word) then written.insert(word.clone(), value: 1)
+			end 'words'
+		end 'program'
+		slot = after(slot)
+	end 'modules'
+	postedWritten(written)
+	let reached = reachedLibrary(c, known: known, written: written)
+	return try reached.get(c.slotOf(m)) otherwise panic("driver: a library module past the compile's")
+end 'reachedByProgram'
+
+// reachedLibrary are, by slot, the library modules that a program whose text writes the words written reaches: the core, which
+// is reached always, as is a module that was not scanned, each module one of whose words the program writes, and what those
+// may name, to the end. This is the one rule of what a program reaches of the library, whether the scans read the files or
+// the cache's index.
+function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
+	var reached = Placed.create(0)
+	for _ in known 'none'
+		reached.push(false)
+	end 'none'
+	match c.heads.coreModule() 'core'
+		some(core) then try reached.set(c.slotOf(core), value: true) otherwise panic("driver: the core is no module of the compile")
+		none then break
+	end 'core'
+	for forced in c.heads.modulesAt(c.options.reachesAlso) 'forced'
+		try reached.set(c.slotOf(forced), value: true) otherwise panic("driver: a module the retry reaches is no module of the compile")
+	end 'forced'
+	var slot = 0 as Count
+	for product in known 'written'
+		if c.laterAt(slot) and (not product.namesRead or writesAny(product.words, written: written, libraryTier: c.options.stagesInLibrary)) 'reached'
+			try reached.set(slot, value: true) otherwise panic("driver: a slot past the compile's modules")
+		end 'reached'
+		slot = after(slot)
+	end 'written'
+	// The qualifiers' edges are looked up only where a scan found qualifiers: a compile that read the index has them among the
+	// names already.
+	let byWord = libraryWordSlots(c, known: known)
+	var grew = true
+	while grew 'closure'
+		grew = false
+		slot = 0
+		for product in known 'modules'
+			let isReached = try reached.get(slot) otherwise panic("driver: a slot past the compile's modules")
+			if isReached and c.laterAt(slot) 'reached'
+				if reachNew(c, reached: reached, modules: product.named) then grew = true
+				if not product.qualifiers.isEmpty() and byWord.count() > 0 and reachNew(c, reached: reached, modules: qualifiedModules(c, byWord: byWord, product: product, own: c.moduleOf(slot))) then grew = true
+			end 'reached'
+			slot = after(slot)
+		end 'modules'
+	end 'closure'
+	return reached
+end 'reachedLibrary'
+
+// reachNew marks reached each of the modules, and says whether any was not reached before.
+function reachNew(c Compile, mutates reached Placed, modules project.CountList) returns bool
+	var grew = false
+	for named in modules 'edges'
+		let at = c.slotOf(named)
+		let seen = try reached.get(at) otherwise panic("driver: a slot past the compile's modules")
+		if not seen 'new'
+			try reached.set(at, value: true) otherwise panic("driver: a slot past the compile's modules")
+			grew = true
+		end 'new'
+	end 'edges'
+	return grew
+end 'reachNew'
+
+// staticWordsOf are the words of static members among a module's words (project.staticWord), the ones that hold a dot.
+function staticWordsOf(words ast.StringList) returns ast.StringList
+	var out = ast.StringList.create(0)
+	for word in words 'words'
+		if holdsDot(word) then out.push(word.clone())
+	end 'words'
+	return out
+end 'staticWordsOf'
+
+function holdsDot(word String) returns bool
+	for i in 0 upto word.byteLength() 'bytes'
+		if word.byteAt(i) == dotByte then return true
+	end 'bytes'
+	return false
+end 'holdsDot'
+
+// WordSlots are, by a word of the library, the modules of the library that it is a word of.
+typealias WordSlots = table.StringMap with project.CountList
+
+// libraryWordSlots are the modules of the library that were scanned, as the project's modules, by each of their words of a
+// static member (statics), the name a word stands for: the words that a qualifier can be.
+function libraryWordSlots(c Compile, known Known) returns WordSlots
+	var byWord = WordSlots.new()
+	var slot = 0 as Count
+	for product in known 'modules'
+		if c.laterAt(slot) 'library'
+			for word in product.statics 'words'
+				let name = project.nameOfWord(word)
+				var modules = project.CountList.create(0)
+				match consumes byWord.remove(name) 'seen'
+					some(earlier) then modules = earlier
+					none then break
+				end 'seen'
+				modules.push(c.moduleOf(slot))
+				byWord.insert(name, value: modules)
+			end 'words'
+		end 'library'
+		slot = after(slot)
+	end 'modules'
+	return byWord
+end 'libraryWordSlots'
+
+// qualifiedModules are the modules of the library that a module of it may name, own, the module itself, aside: those its source names
+// (Product.named), and those whose extensions add a static member to a type they do not declare that it writes after the
+// type's name (Product.qualifiers, project.staticWord), as maxon's library, one program, reaches them.
+function qualifiedModules(c Compile, byWord WordSlots, product Product, own Count) returns project.CountList
+	var modules = product.named.clone()
+	for qualifier in product.qualifiers 'qualifiers'
+		var slot as Count
+		if byWord.find(qualifier, slot: slot) 'word'
+			for m in byWord.valueAt(slot) 'modules'
+				if m != own and not modules.contains(m) then modules.push(m)
+			end 'modules'
+		end 'word'
+	end 'qualifiers'
+	return modules
+end 'qualifiedModules'
+
+// addQualifiedModules adds to the modules that a module of the library names those that it reaches by a static member of
+// theirs that it writes after a type's name (qualifiedModules), once the scans of every module of the library are known, so that the resolve of the
+// library (resolvesModule) and the names index follow them as the reach does.
+function addQualifiedModules(c Compile, known Known, mutates work ModuleWork)
+	if work.qualifiers.isEmpty() then return
+	let byWord = libraryWordSlots(c, known: known)
+	for qualifier in work.qualifiers 'qualifiers'
+		var slot as Count
+		if byWord.find(qualifier, slot: slot) 'word'
+			for m in byWord.valueAt(slot) 'modules'
+				if m != ast.modIndex(work.home.module) and not work.named.contains(m) then work.named.push(m)
+			end 'modules'
+		end 'word'
+	end 'qualifiers'
+end 'addQualifiedModules'
+
+// writesAny is whether one of the words is among the written ones: a word of an export to the library alone only where the
+// program is compiled in the library tier (libscan.maxon).
+function writesAny(words ast.StringList, written WordSet, libraryTier bool) returns bool
+	for word in words 'words'
+		if project.isExportWord(word) 'exported'
+			if libraryTier and written.has(project.nameOfWord(word)) then return true
+		end 'exported' else if written.has(word) 'public'
+			return true
+		end 'public'
+	end 'words'
+	return false
+end 'writesAny'
+
+// libraryOrdinal is what the index names library module m by: its place among the library's modules, in the project's order,
+// which the files the index is keyed by decide.
+function libraryOrdinal(c Compile, m Count) returns Count
+	let slot = c.slotOf(m)
+	var ordinal = 0 as Count
+	var at = 0 as Count
+	for later in c.libraryLater 'slots'
+		if at >= slot then break 'slots'
+		if later then ordinal = after(ordinal)
+		at = after(at)
+	end 'slots'
+	return ordinal
+end 'libraryOrdinal'
+
+// libraryModuleAt is the library module that the index names by ordinal.
+function libraryModuleAt(c Compile, ordinal Count) returns Count
+	var seen = 0 as Count
+	var slot = 0 as Count
+	for later in c.libraryLater 'slots'
+		if later and seen == ordinal then return c.moduleOf(slot)
+		if later then seen = after(seen)
+		slot = after(slot)
+	end 'slots'
+	panic("driver: the index names a library module that the compile has not")
+end 'libraryModuleAt'
+
+// endLoadedCheck ends the check of a module whose unit the cache holds where its constants ended: what the link reads of its
+// check, the entry function and the tests, is what its declare found.
+function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns frozen with Product
+	let module = work.home.module
+	var inputs = inputsOf(c, known: known)
+	var view as ast.Project
+	let unit = lendTask(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
+	work.checkState.unit = unit
+	_ = work.endCheck(view, keepsTests: c.options.runsTests)
+	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
+	return giveTask(work, ms: ended, stage: Stage.bodies)
+end 'endLoadedCheck'
+
+// restoredTask is the bodies, the verify, the lower or the inline of a module whose checked state the cache holds: the bodies
+// loaded it (moduleTask, which runs the module's own stages where it could not), which made the module's home what its
+// inline left the last time, the verify ends the check with what it ended with then, the lower gives its leaves and their
+// code, and the inline nothing more; each gives the product of the stages up to its own, as the stage would.
+function restoredTask(c Compile, mutates work ModuleWork, stage Stage) returns frozen with Product
+	if stage == Stage.verify 'verify'
+		work.checked = exchange(work.restored.checked, value: check.ModuleChecked.none())
+		work.checkEnded = true
+	end 'verify' else if stage == Stage.lower 'lower'
+		work.code = freeze(exchange(work.restored.code, value: ir.IrFunctionList.create(0)))
+		work.leaves = freeze(exchange(work.restored.leaves, value: opt.Leaves.empty()))
+	end 'lower' else if stage != Stage.bodies and stage != Stage.inline 'other'
+		panic("driver: the {stage} of a restored module runs as it always does")
+	end 'other'
+	return work.product(try phaseOfStage(stage).ordinal + 1 otherwise panic("driver: a phase past memory"))
+end 'restoredTask'
+
+// resolveTask resolves the module, whose tree and resolution it is lent. The words that the module gave the reach of the library
+// (programWords, the scan) are read by the parses and the index's write, which ended before it, so its product holds none.
+function resolveTask(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, mutates errs diag.ErrorList) returns frozen with Product
+	var view as ast.Project
+	var ms = lendTask(c, work: work, stage: Stage.resolve, lent: ast.Lent.resolution, known: known, inputs: inputs, view: view)
+	if resolvesModule(c, p: view, known: known, m: ast.modIndex(work.home.module)) 'named'
+		resolve.resolveModule(ms, p: view, errs: errs)
+	end 'named'
+	noteEarlySites(work, errs: errs)
+	work.words = ast.StringList.create(0)
+	work.qualifiers = ast.StringList.create(0)
+	return giveTask(work, ms: ms, stage: Stage.resolve)
+end 'resolveTask'
+
+// resolvesLibraryLater is whether the compile is a program's with the standard library, whose modules resolve after the
+// program's (resolvesModule); the library's own compile resolves every module of it.
+function resolvesLibraryLater(c Compile) returns bool
+	return c.libraryLater.contains(true)
+end 'resolvesLibraryLater'
+
+// libraryLaterOf is Compile.libraryLater for the compile of the modules of p from first on.
+function libraryLaterOf(p ast.Project, first Count) returns Placed
+	var later = Placed.create(0)
+	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).isLibrary
+	for m in first upto p.modules.count() 'modules'
+		later.push(p.modules.get(m).isLibrary and not ofLibrary)
+	end 'modules'
+	return later
+end 'libraryLaterOf'
+
+// resolvesModule is whether the resolve of module m runs. A module of the library resolves, in a program's compile, only when
+// the program reaches it: a module of the program, whose resolves it waited on, names it, or names a module of the library
+// whose source may name it, directly or through others (Product.named, read from the text of each when it was parsed, since
+// what the library's modules name is known only once they resolved). So a program pays for the resolve of no library module
+// it does not reach, and compiles none of them (reachedModules). Where a module of the library was not parsed by this compile,
+// what it names is not known, and every module of the library resolves for a program that names one.
+function resolvesModule(c Compile, p ast.Project, known Known, m Count) returns bool
+	if not c.libraryLaterAt(c.slotOf(m)) then return true
+	var reached = Placed.create(0)
+	for _ in 0 upto c.modules 'none'
+		reached.push(false)
+	end 'none'
+	var pending = TaskIDs.create(0)
+	for slot in 0 upto c.modules 'program'
+		let k = c.moduleOf(slot)
+		if p.moduleAt(k).isLibrary then continue 'program'
+		for dep in p.resolutionAt(k).deps 'deps'
+			let d = ast.modIndex(dep.module)
+			if d >= c.first and c.libraryLaterAt(c.slotOf(d)) and not (try reached.get(c.slotOf(d)) otherwise panic("reached: index out of range")) 'library'
+				try reached.set(c.slotOf(d), value: true) otherwise panic("reached: index out of range")
+				pending.push(d)
+			end 'library'
+		end 'deps'
+	end 'program'
+	while pending.count() > 0 'closure'
+		let d = pending.pop()
+		let slot = c.slotOf(d)
+		if not (try known.get(slot) otherwise panic("known: index out of range")).namesRead then return true
+		for e in (try known.get(slot) otherwise panic("known: index out of range")).named 'named'
+			if e >= c.first and c.libraryLaterAt(c.slotOf(e)) and not (try reached.get(c.slotOf(e)) otherwise panic("reached: index out of range")) 'new'
+				try reached.set(c.slotOf(e), value: true) otherwise panic("reached: index out of range")
+				pending.push(e)
+			end 'new'
+		end 'named'
+	end 'closure'
+	return try reached.get(c.slotOf(m)) otherwise panic("reached: index out of range")
+end 'resolvesModule'
+
+// lendTask lends a task of stage what its stage writes of the module's home, with what lent says of the module, and sets view
+// to its view of the project (taskView). giveTask ends it.
+function lendTask(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent, known Known, inputs ast.Inputs, sets view ast.Project) returns ast.ModuleState
+	view = taskView(c, known: known, inputs: inputs, held: ast.moduleSlot(work.home.module))
+	return ast.lendHome(work.home, reads: view, lent: lent, phase: phaseOfStage(stage), inputs: inputs)
+end 'lendTask'
+
+// giveTask gives the module's home back what lendTask lent, and gives what the module's stages made up to stage, its
+// product.
+function giveTask(mutates work ModuleWork, consumes ms ast.ModuleState, stage Stage) returns frozen with Product
+	ast.returnHome(work.home, ms: ms)
+	return work.product(try phaseOfStage(stage).ordinal + 1 otherwise panic("driver: a phase past memory"))
+end 'giveTask'
+
+// checkTask runs a stage of the check of the module: the module's state, to which the module's home lends what the stage
+// writes, is what the stage writes, and the task's view of the project is what it reads of the modules it waited on. The
+// verify ends the module's check.
+function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known, failedBefore bool, inputs ast.Inputs, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+	let module = work.home.module
+	var view as ast.Project
+	let unit = lendTask(c, work: work, stage: stage, lent: ast.Lent.tree, known: known, inputs: inputs, view: view)
+	work.checkState.unit = unit
+	work.checkState.checker.failedBefore = failedBefore
+	work.checkState.checker.reportsAll = c.options.reportsAll
+	work.checkState.checker.reportsOwners = c.options.reportsOwners
+	match stage 's'
+		scan then panic("driver: the scan is no stage of the check")
+		parse then panic("driver: the parse is no stage of the check")
+		parsed then panic("driver: parsed is no stage of the check")
+		resolve then panic("driver: the resolve is no stage of the check")
+		order then panic("driver: order is no stage of the check")
+		aliases then check.moduleAliases(work.checkState, p: view, errs: errs)
+		declare then check.moduleDeclare(work.checkState, p: view, errs: errs)
+		entry then panic("driver: entry is a stage of the project")
+		constantOrder then check.moduleConstantOrder(work.checkState, p: view, errs: errs)
+		constants then check.moduleConstants(work.checkState, p: view, errs: errs)
+		bodies then check.moduleBodies(work.checkState, p: view, errs: errs)
+		verify then check.moduleVerify(work.checkState, p: view, failedBefore: failedBefore, clock: timing.ranges, errs: errs)
+		endCheck then panic("driver: endCheck is a stage of the project")
+		lower then panic("driver: the lower is no stage of the check")
+		inline then panic("driver: the inline is no stage of the check")
+		program then panic("driver: program is a stage of the project")
+		emit then panic("driver: the emit is no stage of the check")
+		link then panic("driver: the link is a stage of the project")
+	end 's'
+	// The verify keeps the sites of its own errors itself, before the passes that follow values read them.
+	if stage != Stage.verify and errs.count() > 0 then check.noteErrorSites(work.checkState, errs: errs, mark: 0)
+	if stage == Stage.verify 'typed'
+		let typing = work.endCheck(view, keepsTests: c.options.runsTests)
+		work.home.setTyping(freeze(typing))
+	end 'typed'
+	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
+	return giveTask(work, ms: ended, stage: stage)
+end 'checkTask'
+
+// lowerModule finds the instances of generic functions that the module needs and, for a compile that lowers, lowers the
+// module's functions and those instances; for a compile that makes code, the passes of the optimizer that read only the
+// module's own functions then run on them while they are fresh (opt.optimizeModule), and its inline goes on with them. It
+// reads of other modules only the typings of those its calls, constants and instances reach, which its verify waited on. The
+// interpreter runs the IR as lowered (kept), with its primitives expanded as codegen's are (opt.expandModule): it tracks
+// borrows by the loads of slots, which SSA form has none of, and reports a drop of a register that holds nothing, which a
+// parameter that a moved value reaches may be.
+function lowerModule(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+	var found = diag.ErrorList.create(0)
+	var view as ast.Project
+	var ms = lendTask(c, work: work, stage: Stage.lower, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
+	timing.lower.restart()
+	if not lowersBodies(c.goal) 'instances'
+		_ = ir.findInstances(view, ms: ms, callers: work.checked.callers, errs: found)
+		appendErrors(errs, found: found)
+		return giveTask(work, ms: ms, stage: Stage.lower)
+	end 'instances'
+	var lazy = ir.IrFunctionList.create(0)
+	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, lazy: lazy, errs: found)
+	if found.count() == 0 then opt.expandLazy(lowered, copies: lazy)
+	work.lazy = lazy
+	if c.options.keepsLowered 'keep'
+		work.kept = lowered.clone()
+		opt.expandModule(work.kept)
+	end 'keep'
+	if not makesCode(c.goal) 'interpreted'
+		if not c.options.keepsLowered then opt.expandModule(lowered)
+	end 'interpreted' else if found.count() == 0 'optimize'
+		if c.options.verifyIr then verifyFunctions(view, ms: ms, fns: lowered)
+		var optimizer = opt.Optimizer.new()
+		optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
+		optimizer.lap(opt.OptPhase.lowering)
+		opt.optimizeModule(optimizer, fns: lowered)
+		timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
+	end 'optimize'
+	work.lowered = lowered
+	appendErrors(errs, found: found)
+	return giveTask(work, ms: ms, stage: Stage.lower)
+end 'lowerModule'
+
+// inlineTask runs the passes of the optimizer from leaf inlining on (inlineModule) on the functions the module's lower left,
+// which then are the module's code, so --emit-ir and --verify-ir see what codegen gets, and makes the module's summary for
+// the build cache, which reads the summaries of the modules it names.
+function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, inputs ast.Inputs, mutates timing TaskTiming) returns frozen with Product
+	var view as ast.Project
+	var ms = lendTask(c, work: work, stage: Stage.inline, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
+	timing.lower.restart()
+	var fns = exchange(work.lowered, value: ir.IrFunctionList.create(0))
+	var optimizer = opt.Optimizer.new()
+	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
+	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
+	if c.cache.enabled() 'summary'
+		let summary = summaryOf(c, p: view, m: m, own: work.digests, leaves: leafDigest(view, ms: ms, fns: fns, leaves: work.leaves), summaries: summariesOf(known), shown: shownOf(known))
+		if (work.found.isSome() or work.speculated) and not summary.equals(work.digests.summary) 'differs'
+			if not c.cache.speculates 'fault'
+				panic("driver: module {m} ({work.home.path()}) makes another summary than the build cache's entry under its key holds, so its key leaves out something its summary reads")
+			end 'fault'
+			work.mispredicted = true
+		end 'differs'
+		if not work.found.isSome() 'kept'
+			writeSpeculation(c.cache.dir, key: speculationKey(c, p: view, m: m, own: work.digests, summaries: summariesOf(known), shown: shownOf(known)), summary: summary)
+		end 'kept'
+		work.digests.summary = summary
+	end 'summary'
+	optimizer.lap(opt.OptPhase.summary)
+	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
+	work.code = freeze(fns)
+	let product = giveTask(work, ms: ms, stage: Stage.inline)
+	if keepsChecked(c, work: work) then work.checkedState = checkedState(work)
+	return product
+end 'inlineTask'
+
+// keepsChecked is whether the inline of the module of work keeps its checked state: where the module is settled and ran its
+// check, lower and inline only because a module that names it is not (or the compile verifies the cache), which is where a later
+// compile loads that state instead. A module whose source changed is not settled, so no compile pays for the states of the
+// modules it compiles anew, a compile with an empty cache among them, and the first that needs one writes it.
+function keepsChecked(c Compile, work ModuleWork) returns bool
+	return c.cache.enabled() and makesCode(c.goal) and work.found.isSome()
+end 'keepsChecked'
+
+// inlineModule finds the leaves of module m, whose functions fns the optimizer has run on, and replaces the calls of leaves in
+// them: of its own, and of the modules it names (in p, the task's view) that this compile lowers, whose inline its own waited
+// for, and whose code and leaves it knows.
+function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.ModuleState, m Count, known Known, mutates fns ir.IrFunctionList, mutates optimizer opt.Optimizer, mutates timing TaskTiming)
+	let preemptible = preemptibleFunctions(p, ms: ms, m: m, fns: fns)
+	var leaves = opt.findLeaves(fns, slot: ast.moduleSlot(work.home.module), preemptible: preemptible, preemptibleOnly: false)
+	var ownPreemptible = opt.findLeaves(fns, slot: ast.moduleSlot(work.home.module), preemptible: preemptible, preemptibleOnly: true)
+	var reached = Placed.create(0)
+	var pending = TaskIDs.create(0)
+	for _ in 0 upto known.count() 'none'
+		reached.push(false)
+	end 'none'
+	pending.push(m)
+	markNamedClosure(c, p: p, marked: reached, pending: pending)
+	var reads as Array with bool
+	reads = Array.create(0)
+	var lowered as opt.LoweredLists
+	lowered = Array.create(0)
+	var named as opt.LeavesList
+	named = Array.create(0)
+	for (k, isReached) in reached.enumerated() 'reads'
+		reads.push(isReached and c.moduleOf(k as Count) != m)
+	end 'reads'
+	for k in 0 upto known.count() 'modules'
+		lowered.push(share(known.get(k).code))
+		named.push(share(known.get(k).leaves))
+	end 'modules'
+	let before = optimizer.inliner.sites
+	opt.inlineModule(optimizer, fns: fns, own: leaves, ownPreemptible: ownPreemptible, preemptible: preemptible, lowered: lowered, leaves: named, reads: reads, first: c.first, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
+	work.leaves = freeze(leaves)
+	timing.inlined = try timing.inlined + (optimizer.inliner.sites - before) otherwise panic("driver: more calls inlined than memory")
+end 'inlineModule'
+
+// preemptibleFunctions says which of a module's functions are preemptible: all of a program's module's, and of the runtime's
+// only its tests'.
+function preemptibleFunctions(p ast.Project, ms ast.ModuleState, m Count, fns ir.IrFunctionList) returns opt.Preemptible
+	if not p.moduleAt(m).isRuntime then return opt.Preemptible.every()
+	var marks as Array with bool
+	marks = Array.create(0)
+	for i in 0 upto fns.count() 'functions'
+		marks.push(ast.preemptibleFunction(p, ms: ms, fid: fns.get(i).decl))
+	end 'functions'
+	return opt.Preemptible.of(marks)
+end 'preemptibleFunctions'
+
+// emitModule compiles the module's code to its unit, which carries the routines it asks for, or links the unit that the cache
+// holds under the module's key: the one the order found, or, for a module whose key the order could not know, the one found
+// now that every module it names has its summary. A unit made without an error is kept under its key; one made where the
+// compile verifies the cache is held to the entry found.
+function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+	let m = ast.modIndex(work.home.module)
+	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
+		work.unit = unitOf(work.found, dir: c.cache.dir, key: work.key)
+		keepChecked(c, work: work)
+		return share(try known.get(c.slotOf(m)) otherwise panic("known: index out of range"))
+	end 'kept'
+	var view as ast.Project
+	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
+	if c.cache.enabled() and not work.found.isSome() 'probe'
+		work.key = keyOf(c, p: view, m: m, own: work.digests, summaries: summariesOf(known), shown: shownOf(known), nameIds: work.nameIds)
+		work.found = readEntry(c.cache, key: work.key)
+		if work.found.isSome() and not c.cache.verifies 'hit'
+			work.unit = unitOf(work.found, dir: c.cache.dir, key: work.key)
+			return giveTask(work, ms: ms, stage: Stage.emit)
+		end 'hit'
+	end 'probe'
+	var forms = Relowering.new(work.lazy.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module))
+	work.unit = backend.emitModule(view, ms: ms, fns: work.code, forms: forms, verifies: c.options.verifyIr, clock: timing.emit, errs: errs)
+	backend.carryRoutines(view, ms: ms, u: work.unit)
+	if c.cache.enabled() and errs.count() == 0 'keep'
+		if work.found.isSome() 'verify'
+			holdToEntry(work.found, unit: work.unit, path: work.home.path())
+		end 'verify' else 'write'
+			writeEntry(c.cache.dir, key: work.key, summary: work.digests.summary, unit: work.unit)
+		end 'write'
+		keepChecked(c, work: work)
+	end 'keep'
+	return giveTask(work, ms: ms, stage: Stage.emit)
+end 'emitModule'
+
+// Relowering is the source of the source forms of a module's functions that the lower of this compile optimized: each
+// lowered again where its emit asks for it (opt.sourceOf).
+type Relowering implements backend.SourceForms
+	var lazy as ir.IrFunctionList
+	// inRuntime is whether the module is the runtime's, which each function is lowered again knowing (ir.lowerFunction).
+	var inRuntime as bool
+
+	static function new(consumes lazy ir.IrFunctionList, inRuntime bool) returns Relowering
+		return Relowering{lazy: lazy, inRuntime: inRuntime}
+	end 'new'
+
+	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns backend.SourceForm
+		match consumes opt.sourceOf(p, ms: ms, fns: fns, at: at, lazy: lazy, inRuntime: inRuntime) 'source'
+			some(f) then return backend.SourceForm.lowered(f)
+			none then return backend.SourceForm.straight
+		end 'source'
+	end 'sourceOf'
+end 'Relowering'
+
+// Ordered is what the order decides: the order the stages that read the modules a module names visit them in, the modules
+// each names, by module, whose aliases stages its aliases stage waits on, and those whose stages its later stages wait on
+// (ast.stageReads), what the declarations of every module decide about the program's entry function, and how each
+// module's check starts, by its place among the modules the compile compiles.
+type Ordered
+	var order as check.ModuleOrder
+	var deps as ModuleDeps
+	var reads as ModuleDeps
+	var plan as check.EntryPlan
+	var starts as Array with CheckStart
+
+	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart) returns Ordered
+		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts}
+	end 'make'
+
+	function startAt(at Count) returns borrowed CheckStart
+		return try starts.get(at) otherwise panic("Ordered.starts: an index past the end")
+	end 'startAt'
+end 'Ordered'
+
+// orderTask sorts the modules by what they name, each after the modules it names, from what their resolve recorded, which
+// it knows. A cycle stops the compile here, with nothing ordered.
+function orderTask(c Compile, known Known, mutates errs diag.ErrorList) returns Option with Ordered
+	let inputs = inputsOf(c, known: known)
+	let view = taskView(c, known: known, inputs: inputs, held: ast.noneSlot)
+	let graph = project.newGraph(view)
+	match project.checkAcyclic(graph, p: view) 'cycle'
+		some(cycleError) then errs.push(cycleError.clone())
+		none then return Option.some(orderedOf(c, view: view, graph: graph, known: known))
+	end 'cycle'
+	return Option.none
+end 'orderTask'
+
+// orderedOf is what the order decides of the modules of view, whose graph has no cycle.
+function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known) returns Ordered
+	let order = scheduled(c, p: view, order: modulesFrom(project.topoOrder(graph) as check.ModuleOrder, first: c.first))
+	let plan = check.planEntry(view, order: order, makesProgram: c.makesProgram)
+	var starts as Array with CheckStart
+	starts = Array.create(0)
+	var nameIds = nameIdsOf(c, p: view)
+	var plans = planModules(c, p: view, order: order, known: known, reached: reachedModules(c, p: view), nameIds: nameIds)
+	let tables = tablesReached(view)
+	for slot in 0 upto c.modules 'modules'
+		let m = c.moduleOf(slot)
+		var start = CheckStart.make(ast.moduleReads(view, m: m, first: c.first), role: check.entryRoleOf(plan, p: view, modIdx: m), reach: (try plans.get(slot) otherwise panic("plans: index out of range")).reach)
+		start.key = (try plans.get(slot) otherwise panic("plans: index out of range")).key.clone()
+		start.found = exchange((try plans.get(slot) otherwise panic("plans: index out of range")).found, value: FoundEntry.none)
+		start.speculated = (try plans.get(slot) otherwise panic("plans: index out of range")).speculated
+		start.summary = (try plans.get(slot) otherwise panic("plans: index out of range")).summary.clone()
+		start.checkedKey = (try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey.clone()
+		start.checked = exchange((try plans.get(slot) otherwise panic("plans: index out of range")).checked, value: FoundChecked.none)
+		start.nameIds = exchange(try nameIds.get(slot) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none())
+		start.tables = try tables.get(m) otherwise panic("tables: index out of range")
+		starts.push(start)
+	end 'modules'
+	return Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(view), plan: plan, starts: starts)
+end 'orderedOf'
+
+// tablesReached is, by module of p, whether the module may hold a table: whether it or a module it names, directly or through
+// others, writes a type of tables (ast.Resolution.namesTables). A type that holds a table is written by a module that writes
+// Table or one that names such a module, so a module of no table meets no type that holds one, and its check skips the
+// inferences and the judgements of the rules of tables (check.Checker.tables), which find nothing there. Each round marks the
+// modules that name a marked one, until a round marks none.
+function tablesReached(p ast.Project) returns Array with bool
+	var tables as Array with bool
+	tables = Array.create(0)
+	var any = false
+	for m in 0 upto p.modules.count() 'modules'
+		tables.push((try p.resolutions.get(m) otherwise panic("resolutions: index out of range")).namesTables)
+		if (try p.resolutions.get(m) otherwise panic("resolutions: index out of range")).namesTables then any = true
+	end 'modules'
+	var marked = any
+	while marked 'rounds'
+		marked = false
+		for m in 0 upto p.modules.count() 'each'
+			if (try tables.get(m) otherwise panic("tables: index out of range")) then continue 'each'
+			for dep in (try p.resolutions.get(m) otherwise panic("resolutions: index out of range")).deps 'deps'
+				if (try tables.get(ast.modIndex(dep.module)) otherwise panic("tables: index out of range")) 'reached'
+					try tables.set(m, value: true) otherwise panic("tables: index out of range")
+					marked = true
+					break 'deps'
+				end 'reached'
+			end 'deps'
+		end 'each'
+	end 'rounds'
+	return tables
+end 'tablesReached'
+
+// GivenIds are the ids the order gave the names of calls of __DebugStream.nameId, by name.
+typealias GivenIds = table.StringMap with Count
+
+// nameIdsOf is, by place among the modules the compile compiles, the ids of the names each module's calls of __DebugStream.nameId
+// write: the names of every module of p are numbered from 1 in the order of the modules, which no schedule changes, and of each
+// module's names, a name that an earlier one wrote keeping its id.
+function nameIdsOf(c Compile, p ast.Project) returns Array with ast.NameIds
+	var given = GivenIds.new()
+	var nameIds as Array with ast.NameIds
+	nameIds = Array.create(0)
+	for slot in 0 upto c.modules 'modules'
+		nameIds.push(ast.NameIds.none())
+	end 'modules'
+	for m in 0 upto p.modules.count() 'numbered'
+		for name in p.resolutionAt(m).debugStreamNames 'names'
+			if not given.has(name) then given.insert(name.clone(), value: try given.count() + 1 otherwise panic("driver: more debug stream names than a word counts"))
+			if m >= c.first then (try nameIds.get(c.slotOf(m)) otherwise panic("nameIds: index out of range")).add(name, id: given.getOr(name, fallback: 0))
+		end 'names'
+	end 'numbered'
+	return nameIds
+end 'nameIdsOf'
+
+// reachedModules is, by module of p, whether the compile compiles it past its resolve: every module of the program, or, in a
+// compile of tests, the modules that hold tests (a file of tests), and the modules those name, directly or through others,
+// which is how a module of the standard library is reached: a program pays for none that it does not name. A compile of the
+// library's own source is a compile of every module of it.
+function reachedModules(c Compile, p ast.Project) returns Placed
+	var reached = Placed.create(0)
+	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).isLibrary
+	for m in 0 upto p.modules.count() 'modules'
+		reached.push((ofLibrary or not p.modules.get(m).isLibrary) and (not c.options.runsTests or holdsTests(p.modules.get(m), minted: c.options.minted)))
+	end 'modules'
+	var pending = TaskIDs.create(0)
+	for m in 0 upto p.modules.count() 'tested'
+		if (try reached.get(m) otherwise panic("reached: index out of range")) then pending.push(m)
+	end 'tested'
+	while pending.count() > 0 'closure'
+		let m = pending.pop()
+		for dep in p.resolutionAt(m).deps 'deps'
+			let d = ast.modIndex(dep.module)
+			if not (try reached.get(d) otherwise panic("reached: index out of range")) 'new'
+				try reached.set(d, value: true) otherwise panic("reached: index out of range")
+				pending.push(d)
+			end 'new'
+		end 'deps'
+	end 'closure'
+	return reached
+end 'reachedModules'
+
+// holdsTests is whether a module has a file of tests among its files, which only a compile of tests reads.
+function holdsTests(m ast.Module, minted ast.StringList) returns bool
+	for i in 0 upto m.filePaths.count() 'files'
+		if project.endsWithMaxtest(m.filePaths.get(i)) then return true
+		let name = project.lastComponent(m.filePaths.get(i))
+		for entry in minted 'minted'
+			if entry.startsWith("{name}\n") then return true
+		end 'minted'
+	end 'files'
+	return false
+end 'holdsTests'
+
+// moduleDeps are the modules each module of p names, by module.
+function moduleDeps(p ast.Project) returns ModuleDeps
+	var deps = ModuleDeps.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		var named = TaskIDs.create(0)
+		for dep in p.resolutionAt(m).deps 'deps'
+			named.push(ast.modIndex(dep.module))
+		end 'deps'
+		deps.push(named)
+	end 'modules'
+	return deps
+end 'moduleDeps'
+
+// moduleStageReads are the modules whose stages each module's stages from the declare on wait on, by module (ast.stageReads).
+function moduleStageReads(p ast.Project) returns ModuleDeps
+	var reads = ModuleDeps.create(0)
+	for m in 0 upto p.modules.count() 'modules'
+		var stage = ast.ModuleIndexes.create(0)
+		var shown = ast.ModuleIndexes.create(0)
+		ast.stageReads(p, m: m, reads: stage, shown: shown)
+		var waited = TaskIDs.create(0)
+		for d in stage 'reads'
+			waited.push(d)
+		end 'reads'
+		reads.push(waited)
+	end 'modules'
+	return reads
+end 'moduleStageReads'
+
+// addCheckTasks adds the tasks of the check and of what the goal makes after it, in that order, to graph.
+function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
+	let first = c.first
+	graph.addModuleTasks(Stage.aliases, order: ordered.order, deps: ordered.deps, first: first)
+	graph.addModuleTasks(Stage.declare, order: ordered.order, deps: ordered.reads, first: first)
+	let entry = graph.addSideTask(Stage.entry, also: TaskIDs.create(0))
+	graph.addModuleTasks(Stage.constantOrder, order: ordered.order, deps: ordered.reads, first: first)
+	graph.addModuleTasks(Stage.constants, order: ordered.order, deps: ordered.reads, first: first)
+	if c.goal == Goal.declared then return
+	graph.addModuleTasks(Stage.bodies, order: ordered.order, deps: ordered.reads, first: first)
+	graph.addModuleTasks(Stage.verify, order: ordered.order, deps: ordered.reads, first: first)
+	if not lowersOrFinds(c.goal) then return
+	var entries = TaskIDs.create(0)
+	entries.push(entry)
+	var ended = TaskIDs.create(0)
+	ended.push(graph.addSideTask(Stage.endCheck, also: entries))
+	graph.addModuleTasks(Stage.lower, order: ordered.order, deps: ordered.reads, first: first)
+	if c.goal == Goal.lowered then return
+	if makesCode(c.goal) then graph.addModuleTasks(Stage.inline, order: ordered.order, deps: ordered.reads, first: first)
+	graph.addProjectTask(Stage.program, also: ended)
+	if c.goal == Goal.instances then return
+	graph.addModuleTasks(Stage.emit, order: independentOrder(c), deps: ordered.reads, first: first)
+	graph.addProjectTask(Stage.link, also: TaskIDs.create(0))
+end 'addCheckTasks'
+
+// independentOrder is the order of the modules the compile compiles for a stage that reads nothing of the modules they
+// name: by their index, or the other way for a compile that reverses them.
+function independentOrder(c Compile) returns check.ModuleOrder
+	var modules = check.ModuleOrder.create(0)
+	for slot in 0 upto c.modules 'modules'
+		modules.push(c.idOf(slot))
+	end 'modules'
+	if not c.options.reversesModules then return modules
+	var reversed = check.ModuleOrder.create(0)
+	var i = modules.count()
+	while i > 0 'each'
+		i = i - 1
+		reversed.push(try modules.get(i) otherwise panic("modules: index out of range"))
+	end 'each'
+	return reversed
+end 'independentOrder'
+
+typealias Placed = Array with bool
+
+// scheduled is the order the stages that read the modules a module names visit the modules in: order, or, for a compile
+// that reverses them, the order that puts each time the last module of order whose named modules are all placed.
+function scheduled(c Compile, p ast.Project, consumes order check.ModuleOrder) returns check.ModuleOrder
+	if not c.options.reversesModules then return order
+	var placed = Placed.create(0)
+	for _ in 0 upto p.modules.count() 'none'
+		placed.push(false)
+	end 'none'
+	var result = check.ModuleOrder.create(0)
+	while result.count() < order.count() 'pick'
+		var picked = false
+		var i = order.count()
+		while i > 0 and not picked 'latest'
+			i = i - 1
+			let m = ast.modIndex(try order.get(i) otherwise panic("order: index out of range"))
+			if not (try placed.get(m) otherwise panic("placed: index out of range")) and namedPlaced(p, m: m, first: c.first, placed: placed) 'ready'
+				try placed.set(m, value: true) otherwise panic("placed: index out of range")
+				result.push(try order.get(i) otherwise panic("order: index out of range"))
+				picked = true
+			end 'ready'
+		end 'latest'
+		if not picked then panic("driver: the modules of the order name one another")
+	end 'pick'
+	return result
+end 'scheduled'
+
+// namedPlaced is whether every module that module m names and the compile compiles is placed.
+function namedPlaced(p ast.Project, m Count, first Count, placed Placed) returns bool
+	for dep in p.resolutionAt(m).deps 'deps'
+		let d = ast.modIndex(dep.module)
+		if d >= first and not (try placed.get(d) otherwise panic("placed: index out of range")) then return false
+	end 'deps'
+	return true
+end 'namedPlaced'
+
+// modulesFrom is the modules of order that stand at index first or after it, in order.
+function modulesFrom(order check.ModuleOrder, first Count) returns check.ModuleOrder
+	var kept = check.ModuleOrder.create(0)
+	for i in 0 upto order.count() 'each'
+		if ast.modIndex(order.get(i)) >= first then kept.push(order.get(i))
+	end 'each'
+	return kept
+end 'modulesFrom'
+
+// holdProgram holds the runtime's source to the functions the compiler calls in it; then a compile that makes code writes
+// --emit-ir and reports what only the interpreter runs. A compile that makes code verifies the IR that the emits get (--verify-ir)
+// here, before any emit runs and so before any unit is kept in the cache: units as well as an executable, since the units of
+// the runtime and of a shared library are linked into programs that never see their IR. It reads the project whole, which holds the modules' homes while it
+// runs, and the code of each module, which it knows. It gives the text of the IR when the options keep it (keepsIrText), and
+// nothing otherwise.
+function holdProgram(c Compile, p ast.Project, known Known, mutates errs diag.ErrorList) returns String
+	let mark = errs.count()
+	checkRuntimeFunctions(p, first: c.first, errs: errs)
+	if c.goal == Goal.instances or errs.count() > mark then return ""
+	var lowered as opt.LoweredLists
+	lowered = Array.create(0)
+	for k in 0 upto known.count() 'modules'
+		lowered.push(share(known.get(k).code))
+	end 'modules'
+	var irText = ""
+	if c.goal == Goal.executable and c.options.emitIr then writeIr(p, lowered: lowered, path: "{c.output}{irExtension}")
+	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(p, lowered: lowered)
+	if makesCode(c.goal) and c.options.verifyIr 'verifyIr'
+		verifyIr(p, lowered: lowered)
+		if p.keepsSpans then verifySpans(p, lowered: lowered)
+	end 'verifyIr'
+	refusals(p, lowered: lowered, errs: errs)
+	return irText
+end 'holdProgram'
+
+// debugStreamNamesOf is the names of the calls of __DebugStream.nameId of every module of p, by their ids from 1, in the order
+// nameIdsOf numbers them.
+function debugStreamNamesOf(p ast.Project) returns ast.StringList
+	var given = GivenIds.new()
+	var names = ast.StringList.create(0)
+	for m in 0 upto p.modules.count() 'numbered'
+		for name in p.resolutionAt(m).debugStreamNames 'names'
+			if given.has(name) then continue 'names'
+			given.insert(name.clone(), value: names.count())
+			names.push(name.clone())
+		end 'names'
+	end 'numbered'
+	return names
+end 'debugStreamNamesOf'
+
+// linkUnits links the modules' units with the ready ones into the executable at the compile's output, and gives what the
+// link found of it (backend.LinkFacts). It reads the project whole, which holds the modules' homes.
+function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, entry ast.FuncID) returns backend.LinkFacts
+	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
+	let out = try FilePath.from(c.output) otherwise 'unnamed'
+		ast.unwritablePath(c.output)
+		return backend.LinkFacts.none()
+	end 'unnamed'
+	var symbolMap = ""
+	if c.options.emitMap then symbolMap = "{c.output}{mapExtension}"
+	var options = backend.RuntimeOptions.make(c.options.countAllocations)
+	options.countsInstanceCopies = c.options.timings
+	options.countsBoundsTests = c.options.countsBoundsTests
+	options.honoursHashEnvironment = c.options.honoursHashEnvironment
+	if c.options.debugStream then options.debugStreamNames = ir.debugStreamNameBlob(debugStreamNamesOf(p))
+	return backend.compileProgram(p, modules: units, ready: ready, entry: entry, options: options, out: out, version: c.options.productVersion, symbolMap: symbolMap)
+end 'linkUnits'
+
+typealias ErrorLists = Array with diag.ErrorList
+
+typealias TaskStates = Array with TaskState
+
+// keepEarliestErrors keeps the errors that the list held at the start (earlier of them) and, in task order, those of the
+// tasks of the earliest phase that has any, by the state and the errors of each task; of a phase that reports the first
+// module only, those of the first module in module order that has any. A loop that the register allocator refuses in a
+// generic is refused once, however many modules' instances meet it. The syntax errors that a parse recovered from are kept
+// beside them.
+function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorLists, earlier Count, mutates errs diag.ErrorList)
+	var failed = false
+	var recovered = false
+	for (i, e) in errs.enumerated() 'earlierErrors'
+		if i >= earlier then break 'earlierErrors'
+		recovered = recovered or e.recovered
+		failed = failed or not e.recovered
+	end 'earlierErrors'
+	var failedPhase = phaseOf(Stage.parse)
+	for t in 0 upto states.count() 'phases'
+		recovered = recovered or states.get(t) == TaskState.recovered
+		if states.get(t) == TaskState.failed 'failed'
+			let phase = phaseOf(graph.taskAt(t).stage)
+			if not failed or phase < failedPhase 'earliest'
+				failed = true
+				failedPhase = phase
+			end 'earliest'
+		end 'failed'
+	end 'phases'
+	if not failed and not recovered then return
+	var hasReported = false
+	var reported = 0 as Count
+	for t in 0 upto states.count() 'first'
+		if isReported(graph, states: states, task: t, phase: failedPhase) and reportsFirstModule(graph.taskAt(t).stage) 'candidate'
+			if not hasReported or graph.taskAt(t).module < graph.taskAt(reported).module 'earlier'
+				hasReported = true
+				reported = t
+			end 'earlier'
+		end 'candidate'
+	end 'first'
+	var kept = diag.ErrorList.create(0)
+	for i in 0 upto earlier 'earlier'
+		kept.push((try errs.get(i) otherwise panic("errs: index out of range")).clone())
+	end 'earlier'
+	for t in 0 upto states.count() 'tasks'
+		if not isReported(graph, states: states, task: t, phase: failedPhase) and states.get(t) != TaskState.recovered 'other'
+			continue 'tasks'
+		end 'other'
+		if reportsFirstModule(graph.taskAt(t).stage) and t != reported then continue 'tasks'
+		for error in (try errors.get(t) otherwise panic("errors: index out of range")) 'errors'
+			if not refusedAlready(kept, e: error) then kept.push(error.clone())
+		end 'errors'
+	end 'tasks'
+	errs = kept
+end 'keepEarliestErrors'
+
+// allRecovered is whether every error of found refused nothing a later stage reads (diag.CompileError.recovered).
+function allRecovered(found diag.ErrorList) returns bool
+	for e in found 'each'
+		if not e.recovered then return false
+	end 'each'
+	return true
+end 'allRecovered'
+
+// refusedAlready is whether kept holds the register allocator's refusal e already, with its place and message.
+function refusedAlready(kept diag.ErrorList, e diag.CompileError) returns bool
+	if e.code != diag.errRegisterPressure then return false
+	for i in 0 upto kept.count() 'kept'
+		if kept.get(i).code == e.code and kept.get(i).site.module == e.site.module and kept.get(i).site.offset == e.site.offset and kept.get(i).message == e.message 'same'
+			return true
+		end 'same'
+	end 'kept'
+	return false
+end 'refusedAlready'
+
+// isReported is whether a task failed in phase, the earliest that any did, or in a later stage of the check, which runs past a
+// failure in it (checksPastFailure).
+function isReported(graph TaskGraph, states TaskStates, task Count, phase Count) returns bool
+	if (try states.get(task) otherwise panic("states: index out of range")) != TaskState.failed then return false
+	let stage = graph.taskAt(task).stage
+	if phaseOf(stage) == phase then return true
+	return phaseOf(stage) > phase and checksPastFailure(stage, failedPhase: phase)
+end 'isReported'

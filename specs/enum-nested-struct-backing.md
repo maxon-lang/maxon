@@ -52,7 +52,7 @@ type X64OpMeta
 	export let setsFlags as bool
 
 	static function create(meta OpMeta, setsFlags bool) returns Self
-		return Self{meta: meta, setsFlags: setsFlags}
+		return Self{meta: meta.clone(), setsFlags: setsFlags}
 	end 'create'
 end 'X64OpMeta'
 
@@ -89,7 +89,7 @@ type TargetMeta
 	export let setsFlags as bool
 
 	static function create(meta OpMeta, setsFlags bool) returns Self
-		return Self{meta: meta, setsFlags: setsFlags}
+		return Self{meta: meta.clone(), setsFlags: setsFlags}
 	end 'create'
 end 'TargetMeta'
 
@@ -131,7 +131,7 @@ type X64OpMeta
 	export let setsFlags as bool
 
 	static function create(meta OpMeta, setsFlags bool) returns Self
-		return Self{meta: meta, setsFlags: setsFlags}
+		return Self{meta: meta.clone(), setsFlags: setsFlags}
 	end 'create'
 end 'X64OpMeta'
 
@@ -172,7 +172,7 @@ type Outer
 	export let fast as bool
 
 	static function create(inner Inner, fast bool) returns Self
-		return Self{inner: inner, fast: fast}
+		return Self{inner: inner.clone(), fast: fast}
 	end 'create'
 end 'Outer'
 
@@ -250,7 +250,7 @@ type OpMeta
 	export let isCall as bool
 
 	static function create(cost Cost, isCall bool) returns Self
-		return Self{cost: cost, isCall: isCall}
+		return Self{cost: cost.clone(), isCall: isCall}
 	end 'create'
 end 'OpMeta'
 
@@ -258,7 +258,7 @@ type X64OpMeta
 	export let meta as OpMeta
 
 	static function create(meta OpMeta) returns Self
-		return Self{meta: meta}
+		return Self{meta: meta.clone()}
 	end 'create'
 end 'X64OpMeta'
 
@@ -272,7 +272,7 @@ function cyclesOf(op X64Op) returns Latency
 end 'cyclesOf'
 
 function main() returns ExitCode
-	return cyclesOf(X64Op.call) - cyclesOf(X64Op.add)
+	return try cyclesOf(X64Op.call) - cyclesOf(X64Op.add) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -285,6 +285,7 @@ A nested field is descended THROUGH, never selected: handing back the record its
 value inside an expression, which is the refusal bare `.rawValue` on a struct-backed enum already carries.
 
 <!-- test: error.nested-struct-backing-whole-record -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -431,6 +432,7 @@ that declares it, so the read's own walk must report rather than assert. Here th
 declared above the `enum`, which is what puts the read first.
 
 <!-- test: error.nested-struct-backing-record-for-scalar -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -491,6 +493,7 @@ The count in the sentence is the group's, not the position of the first argument
 three-argument call on a one-field struct says three.
 
 <!-- test: error.nested-struct-backing-nested-arity -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -529,8 +532,10 @@ identity check rather than by the domain — the constant written for it can nev
 compiler-minted type.
 
 <!-- test: error.nested-struct-backing-tuple-field -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Pair = (Wide, Wide)
 
 type Meta
@@ -558,6 +563,7 @@ further before refusing — landing on exactly the sentence its `Array` sibling 
 line:column. A type the stdlib declares has no second rule.
 
 <!-- test: error.nested-struct-backing-characterset-field -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -587,6 +593,7 @@ case is refused there. Nothing is ever selected at the nested-record domain, so 
 be had.
 
 <!-- test: error.nested-struct-backing-bare-generic-field -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
 ```maxon
 typealias Wide = int(0 to 100)
 

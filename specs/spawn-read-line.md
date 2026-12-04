@@ -59,6 +59,7 @@ cancel. That the read yields to a sleeper there is pinned by `posix-a-parked-lin
 ## Tests
 
 <!-- test: spawn-read-line.top-level -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `main` reads a child's stdout. The read parks `main` until the poller readies it, then `main`
 resumes and returns the byte count. `cmd /c echo hello` writes `hello\r\n` = 7 bytes.
@@ -73,6 +74,7 @@ end 'main'
 ```
 
 <!-- test: spawn-read-line.posix-top-level -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 `top-level`'s subject on the POSIX lane. `main` reads a child's stdout through the one-shot probe and returns
 the byte count; `echo hello` writes `hello\n` = SIX bytes, an LF where `cmd /c echo` writes CRLF.
@@ -93,6 +95,7 @@ end 'main'
 ```
 
 <!-- test: spawn-read-line.the-child-has-exited-when-the-probe-returns -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The child writes its line and would keep running for two seconds more. The probe returns the byte count
 with that child's tree ended, so the case ends with no process of its own left running, which the harness
@@ -108,6 +111,7 @@ end 'main'
 ```
 
 <!-- test: spawn-read-line.posix-the-child-has-exited-when-the-probe-returns -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 `the-child-has-exited-when-the-probe-returns`'s subject on the POSIX lane: the shell writes `hello\n`, six
 bytes, and the `sleep` it forks would keep the child's tree running for a second more.
@@ -122,6 +126,7 @@ end 'main'
 ```
 
 <!-- test: spawn-read-line.a-child-that-keeps-running-after-its-line-does-not-hold-the-probe -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The child writes its line and then runs for a minute. The probe returns the byte count as soon as the line
 is read, having ended the child's tree (`cmd` and the `ping` it started), so the call takes a fraction of
@@ -131,11 +136,9 @@ child's life, so a probe that waits for the child to exit overshoots it.
 function main() returns ExitCode
 	let started = Clock.nowMs()
 	let n = spawnReadLine("cmd /c echo hello& ping -n 60 127.0.0.1 >nul")
-
 	if Clock.elapsedMs(started) >= 30000 'waitedForTheChild'
 		return 1
 	end 'waitedForTheChild'
-
 	return n as ExitCode
 end 'main'
 ```
@@ -144,6 +147,7 @@ end 'main'
 ```
 
 <!-- test: spawn-read-line.posix-a-child-that-keeps-running-after-its-line-does-not-hold-the-probe -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 `a-child-that-keeps-running-after-its-line-does-not-hold-the-probe`'s subject on the POSIX lane: the shell
 writes `hello\n`, six bytes, and the `sleep` it forks would keep running for a minute. The
@@ -152,11 +156,9 @@ kill reaches the group the child leads, including a `sleep` the shell was still 
 function main() returns ExitCode
 	let started = Clock.nowMs()
 	let n = spawnReadLine("echo hello; sleep 60")
-
 	if Clock.elapsedMs(started) >= 30000 'waitedForTheChild'
 		return 1
 	end 'waitedForTheChild'
-
 	return n as ExitCode
 end 'main'
 ```
@@ -165,6 +167,7 @@ end 'main'
 ```
 
 <!-- test: spawn-read-line.spawned-reader -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The read runs inside an `async` coroutine rather than in `main`, so the poller readies a member
 that is not its strand's owner: `__gt_ready_locked` appends it to the back of `main`'s strand queue under
@@ -181,6 +184,7 @@ function main() returns ExitCode
 	let n = await r
 	return n as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -188,6 +192,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: spawn-read-line.posix-spawned-reader -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-windows -->
 The read runs inside an `async` coroutine rather than in `main`, so its result travels back through the
 promise rather than through a plain return. `main` awaits it and returns the byte count.
@@ -209,6 +214,7 @@ function main() returns ExitCode
 	let n = await r
 	return n as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -216,6 +222,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: spawn-read-line.posix-a-parked-line-read-yields-to-a-sleeper -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- unsupported-targets: x64-windows -->
 <!-- procs: 1 -->
 ⭐ **THE READ YIELDS ON THIS LANE TOO.** A slow child, which writes its line only once the sleeper has created a
@@ -253,7 +260,6 @@ end 'clearFlag'
 function record(order OrderCell, digit Integer)
 	while true 'retry'
 		let seen = order.current()
-
 		if order.publish(seen * 10 + digit, replacing: seen) 'landed'
 			break
 		end 'landed'
@@ -275,17 +281,18 @@ end 'fast'
 
 function main() returns ExitCode
 	clearFlag()
-
 	let order = OrderCell.create(0 as Integer)
 	let p1 = async slow(order.clone())
 	let p2 = async fast(order.clone())
 	_ = await p1
 	_ = await p2
-
 	clearFlag()
 	return order.current() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias OrderCell = SharedValue with Integer
 ```
 ```exitcode
@@ -293,6 +300,7 @@ typealias OrderCell = SharedValue with Integer
 ```
 
 <!-- test: spawn-read-line.interleave-with-sleep -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A concurrent `async sleep(50)` runs while the read is in flight, PROVING the read yields: if the read blocked
 the single M, the sleeper could not run. Both a parked timer and an in-flight overlapped read are pending at
@@ -315,6 +323,7 @@ function main() returns ExitCode
 	let n = await r
 	return (n + a) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -322,6 +331,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: spawn-read-line.drop-in-flight -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 An `async` reader promise is DROPPED (un-awaited) while its overlapped read may still be in flight — the
 KERNEL still holds the reader's OVERLAPPED, which is embedded in its green thread. Dropping it must NOT free
@@ -350,6 +360,7 @@ function main() returns ExitCode
 	let n = spawnReadLine("cmd /c echo hello")
 	return n as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

@@ -1,0 +1,69 @@
+// The listener tests of tls-interop.md (listener-against-openssl-s_client-tls13, -tls12 and -mutual-tls) are converted with
+// the listener speaking first, which maxon's file does not do: the owner keeps maxon's spec as it is and changes only
+// minimaxon (README, "Where it differs from Maxon"). maxon's listener reads a line that s_client sends from its standard input
+// and echoes it; on Windows s_client reads redirected input only after its socket has been idle for a second
+// (apps/s_client.c), so each run took a second (1,018-1,044 ms on GitHub's Windows runner, 16-27 ms the other way). Here the
+// listener sends "hello" first and s_client, given no input (-ign_eof kept), prints it, and the expected lines say so.
+
+// interopSpecFile is the spec file the rewrite is for.
+let interopSpecFile = "tls-interop.md"
+
+// InteropRewrite is one replacement of maxon's text: old, which occurs exactly count times in the file, becomes new.
+type InteropRewrite
+	export var old as String
+	export var new as String
+	export var count as Count
+
+	static function make(consumes old String, consumes new String, count Count) returns InteropRewrite
+		return InteropRewrite{old: old, new: new, count: count}
+	end 'make'
+end 'InteropRewrite'
+
+typealias InteropRewrites = Array with InteropRewrite
+
+// interopRewrites take maxon's tls-interop.md to the listener speaking first: the file's summary of the listener tests, the
+// TLS 1.3 test's description, each listener program's code (the greeting, the line it sends in place of the line it read,
+// s_client's empty input and what it reports) and the three tests' expected lines.
+function interopRewrites() returns InteropRewrites
+	var rewrites = InteropRewrites.create(0)
+	rewrites.push(InteropRewrite.make("  `-verify_hostname`), sends `ping` and prints the answer. The listener ends its stream with `shutdownWrite` and\n  reads the client's close_notify as the end of the stream. Mutual TLS has `s_client` present the client leaf.", new: "  `-verify_hostname`) and prints the line the listener sends first. The listener ends its stream with `shutdownWrite`\n  and reads the client's close_notify as the end of the stream. Mutual TLS has `s_client` present the client leaf.\n  `s_client` is given no input: on Windows it reads redirected input only after its socket has been idle for a second,\n  which would cost each run a second.", count: 1))
+	rewrites.push(InteropRewrite.make("A `TlsListener` accepts a live `openssl s_client` over loopback in TLS 1.3 under each of the three suites, the client restricted to one with `-ciphersuites`. `s_client` verifies the server's chain and name (`-verify_return_error`, `-verify_hostname`, at the case's fixed time), sends `ping` and prints the answer; the listener ends its stream with `shutdownWrite` and reads the client's close_notify as the end of the stream. A line prints what the listener negotiated, how its stream ended, and the client's exit code, verification, negotiated suite and answer.", new: "A `TlsListener` accepts a live `openssl s_client` over loopback in TLS 1.3 under each of the three suites, the client restricted to one with `-ciphersuites`. `s_client` verifies the server's chain and name (`-verify_return_error`, `-verify_hostname`, at the case's fixed time) and prints the line the listener sends first; the listener ends its stream with `shutdownWrite` and reads the client's close_notify as the end of the stream. `s_client` is given no input, and `-ign_eof` keeps the end of that empty input from ending the connection before the listener's line arrives. A line prints what the listener negotiated and sent, how its stream ended, and the client's exit code, verification, negotiated suite and whether it printed the line.", count: 1))
+	rewrites.push(InteropRewrite.make("let abandonedInputMarker = \"SSL_write:bad length\"\n\nfunction opensslExecutable() returns Executable", new: "let abandonedInputMarker = \"SSL_write:bad length\"\n// The listener speaks first: on Windows `s_client` reads redirected input only after its socket has been idle for a\n// second, so a case that gave it input would wait a second a run.\nlet greeting = \"hello\"\n\nfunction opensslExecutable() returns Executable", count: 3))
+	rewrites.push(InteropRewrite.make("function readLine(stream TlsStream) returns String throws StreamError\n\tvar text = \"\"\n\n\twhile not text.endsWith(\"\\n\") 'reading'\n\t\tlet chunk = try stream.readSome(1024)\n\n\t\tif chunk.isEmpty() 'ended'\n\t\t\treturn text\n\t\tend 'ended'\n\n\t\ttext.append(String.from(chunk))\n\tend 'reading'\n\n\treturn text\nend 'readLine'\n\n\nfunction serveOnce(listener TlsListener) returns String", new: "function serveOnce(listener TlsListener) returns String", count: 3))
+	rewrites.push(InteropRewrite.make("\tlet line = try readLine(stream) otherwise (error) 'unheard'\n\t\treturn \"recv: \{readFault(error)\}\"\n\tend 'unheard'\n\n\t_ = try stream.send(\"echo:\{line\}\") otherwise (error) 'unsent'", new: "\t_ = try stream.send(\"\{greeting\}\\n\") otherwise (error) 'unsent'", count: 3))
+	rewrites.push(InteropRewrite.make("\tlet summary = \"heard=\{line.trim()\} protocol=\{protocol.name\} suite=\{suiteName(suite)\} peers=\{chain.count()\}\"", new: "\tlet summary = \"sent=\{greeting\} protocol=\{protocol.name\} suite=\{suiteName(suite)\} peers=\{chain.count()\}\"", count: 3))
+	rewrites.push(InteropRewrite.make("\tconfiguration.standardInput = InputSource.bytes(\"ping\\n\")", new: "\tconfiguration.standardInput = InputSource.none", count: 3))
+	rewrites.push(InteropRewrite.make("\tlet replied = lines.contains(\"echo:ping\")\n\n\tif not replied and result.stderr.contains(abandonedInputMarker) 'abandoned'\n\t\treturn ClientOutcome.abandoned\n\tend 'abandoned'\n\n\treturn ClientOutcome.observed(\"exit=\{result.exitCode()\} reply=\{replied\} verification=\{valueAfter(lines, prefix: \"Verification: \")\} negotiated=\{valueAfter(lines, prefix: \"New, \")\}\")", new: "\tlet heard = lines.contains(greeting)\n\n\tif not heard and result.stderr.contains(abandonedInputMarker) 'abandoned'\n\t\treturn ClientOutcome.abandoned\n\tend 'abandoned'\n\n\treturn ClientOutcome.observed(\"exit=\{result.exitCode()\} heard=\{heard\} verification=\{valueAfter(lines, prefix: \"Verification: \")\} negotiated=\{valueAfter(lines, prefix: \"New, \")\}\")", count: 3))
+	rewrites.push(InteropRewrite.make("TLS_AES_128_GCM_SHA256: server[heard=ping protocol=tls13 suite=tls13/aes128GcmSha256 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256]\nTLS_AES_256_GCM_SHA384: server[heard=ping protocol=tls13 suite=tls13/aes256GcmSha384 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384]\nTLS_CHACHA20_POLY1305_SHA256: server[heard=ping protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256]", new: "TLS_AES_128_GCM_SHA256: server[sent=hello protocol=tls13 suite=tls13/aes128GcmSha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256]\nTLS_AES_256_GCM_SHA384: server[sent=hello protocol=tls13 suite=tls13/aes256GcmSha384 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384]\nTLS_CHACHA20_POLY1305_SHA256: server[sent=hello protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256]", count: 1))
+	rewrites.push(InteropRewrite.make("ECDHE-ECDSA-AES128-GCM-SHA256: server[heard=ping protocol=tls12 suite=tls12/ecdheEcdsaAes128GcmSha256 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-AES128-GCM-SHA256]\nECDHE-ECDSA-AES256-GCM-SHA384: server[heard=ping protocol=tls12 suite=tls12/ecdheEcdsaAes256GcmSha384 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-AES256-GCM-SHA384]\nECDHE-ECDSA-CHACHA20-POLY1305: server[heard=ping protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-CHACHA20-POLY1305]\nECDHE-RSA-AES128-GCM-SHA256: server[heard=ping protocol=tls12 suite=tls12/ecdheRsaAes128GcmSha256 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256]\nECDHE-RSA-AES256-GCM-SHA384: server[heard=ping protocol=tls12 suite=tls12/ecdheRsaAes256GcmSha384 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-RSA-AES256-GCM-SHA384]\nECDHE-RSA-CHACHA20-POLY1305: server[heard=ping protocol=tls12 suite=tls12/ecdheRsaChaCha20Poly1305Sha256 peers=0 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-RSA-CHACHA20-POLY1305]", new: "ECDHE-ECDSA-AES128-GCM-SHA256: server[sent=hello protocol=tls12 suite=tls12/ecdheEcdsaAes128GcmSha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-AES128-GCM-SHA256]\nECDHE-ECDSA-AES256-GCM-SHA384: server[sent=hello protocol=tls12 suite=tls12/ecdheEcdsaAes256GcmSha384 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-AES256-GCM-SHA384]\nECDHE-ECDSA-CHACHA20-POLY1305: server[sent=hello protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-CHACHA20-POLY1305]\nECDHE-RSA-AES128-GCM-SHA256: server[sent=hello protocol=tls12 suite=tls12/ecdheRsaAes128GcmSha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256]\nECDHE-RSA-AES256-GCM-SHA384: server[sent=hello protocol=tls12 suite=tls12/ecdheRsaAes256GcmSha384 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-RSA-AES256-GCM-SHA384]\nECDHE-RSA-CHACHA20-POLY1305: server[sent=hello protocol=tls12 suite=tls12/ecdheRsaChaCha20Poly1305Sha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-RSA-CHACHA20-POLY1305]", count: 1))
+	rewrites.push(InteropRewrite.make("tls13: server[heard=ping protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 peers=1 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256]\ntls12: server[heard=ping protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 peers=1 then ended] s_client[exit=0 reply=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-CHACHA20-POLY1305]", new: "tls13: server[sent=hello protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 peers=1 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256]\ntls12: server[sent=hello protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 peers=1 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-CHACHA20-POLY1305]", count: 1))
+	return rewrites
+end 'interopRewrites'
+
+// RewrittenSpec is the text of a spec file after the rewrite, and the warning that it could not be done.
+type RewrittenSpec
+	export var text as String
+	export var warnings as Warnings
+
+	static function make(consumes text String, consumes warnings Warnings) returns RewrittenSpec
+		return RewrittenSpec{text: text, warnings: warnings}
+	end 'make'
+end 'RewrittenSpec'
+
+// rewriteInteropSpec applies interopRewrites to the text of tls-interop.md and leaves any other file as it is. If maxon's file
+// has changed so that a replacement no longer matches as often as it should, nothing is rewritten and the warning says which:
+// the rewrite is then for whoever brings the new file over to redo.
+function rewriteInteropSpec(file String, text String) returns RewrittenSpec
+	if baseName(file) != interopSpecFile then return RewrittenSpec.make(text.clone(), warnings: Warnings.create(0))
+	var rewritten = text.clone()
+	for (i, r) in interopRewrites().enumerated() 'rewrites'
+		let got = rewritten.countOccurrences(r.old)
+		if got != r.count 'changed'
+			var warnings = Warnings.create(0)
+			warnings.push(Warning.make(file.clone(), line: 1, message: "the listener-speaks-first rewrite {try i + 1 otherwise panic("out of range")} matches {got} times, not {r.count}: maxon's tls-interop.md changed"))
+			return RewrittenSpec.make(text.clone(), warnings: warnings)
+		end 'changed'
+		rewritten = rewritten.replace(r.old, with: r.new)
+	end 'rewrites'
+	return RewrittenSpec.make(rewritten, warnings: Warnings.create(0))
+end 'rewriteInteropSpec'

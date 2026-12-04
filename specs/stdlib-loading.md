@@ -296,7 +296,7 @@ enum Marker
 end 'Marker'
 
 function main() returns ExitCode
-	let scale = 12.5 as Weight
+	let scale = try 12.5 as Weight otherwise panic("out of range")
 	let pick = Marker.gamma
 	let slot = match pick 'which'
 		alpha gives 0
@@ -308,7 +308,7 @@ function main() returns ExitCode
 		eta gives 6
 		theta gives 7
 	end 'which'
-	return trunc(scale) + slot
+	return try trunc(scale) + slot otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -334,6 +334,7 @@ error E3104: <fragment>:3:16: 'Clock.threadCpuTicks' lowers to the runtime entry
 ```
 
 <!-- test: stdlib-loading.target-refusal-blames-the-crossing-call-second-entry -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The attribution is a property of the CROSSING and not of one runtime entry: a second stdlib function
 reaching a second entry is refused at the same user span, naming what the author wrote and the entry that
@@ -353,6 +354,7 @@ grows a new facility is where this case belongs.
 ```maxon
 function main() returns ExitCode
 	let c = try TcpClient.connect("127.0.0.1", port: 9) otherwise return 4
+	try c.close() otherwise ignore
 	return 5
 end 'main'
 ```
@@ -455,6 +457,7 @@ error E3104: <fragment>:3:32: 'HttpClient.get' lowers to the runtime entry '__ms
 ```
 
 <!-- test: stdlib-loading.a-body-reaching-two-refused-entries-blames-the-first-call-in-its-source -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 A library body whose two calls each reach an entry wasm32-wasi lacks is blamed for the entry its earlier call
@@ -462,7 +465,7 @@ reaches, in the order its source writes them. The calls cross a function boundar
 the body itself, and the entry the earlier call reaches (`__thread_cpu_ticks`) sorts after the later one's
 (`__proc_pid`), so the answer is not the least name.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public function ticksArePositive() returns bool
 	return Clock.threadCpuTicks() > 0
 end 'ticksArePositive'
@@ -482,7 +485,6 @@ function main() returns ExitCode
 	if bothArePositive() 'both'
 		return 4
 	end 'both'
-
 	return 5
 end 'main'
 ```
@@ -491,11 +493,12 @@ error E3104: <fragment>:19:5: 'bothArePositive' lowers to the runtime entry '__t
 ```
 
 <!-- test: stdlib-loading.swapping-the-two-calls-swaps-the-blamed-entry -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The same body with its two call lines swapped: the entry the now-earlier call reaches is the one blamed.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public function ticksArePositive() returns bool
 	return Clock.threadCpuTicks() > 0
 end 'ticksArePositive'
@@ -515,7 +518,6 @@ function main() returns ExitCode
 	if bothArePositive() 'both'
 		return 4
 	end 'both'
-
 	return 5
 end 'main'
 ```
@@ -524,6 +526,7 @@ error E3104: <fragment>:19:5: 'bothArePositive' lowers to the runtime entry '__p
 ```
 
 <!-- test: stdlib-loading.a-user-crossing-and-a-library-caller-of-one-credit-name-the-same-entry -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The witness credits of `Source` and `Kind` reach two implementations whose claims are equal and whose
@@ -533,7 +536,7 @@ functions that hold them (`userSide`, `main`) are blamed for the same entry, the
 `__thread_cpu_ticks`. The farther one's `__proc_pid` sorts before it by name, so a choice that fell to the
 name would split the two answers.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public interface Source
 	function nearest() returns bool
 	function farthest() returns bool
@@ -576,7 +579,6 @@ function main() returns ExitCode
 	if userSide(Kind.only) and driveKind() 'both'
 		return 4
 	end 'both'
-
 	return 5
 end 'main'
 ```
@@ -587,6 +589,7 @@ error E3104: <fragment>:42:29: 'driveKind' lowers to the runtime entry '__thread
 ```
 
 <!-- test: stdlib-loading.a-shallow-witness-claim-outranks-a-deep-named-claim-of-equal-rank-at-a-witness-edge -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 `Kind.deepest` names a refused entry three calls down (`Process.id`), a NAMED claim. `Kind.shallowest`,
@@ -596,7 +599,7 @@ than its named one. A caller that reaches `Kind.deepest` through a witness edge 
 strength, and the nearer one decides: `__thread_cpu_ticks`, though `__proc_pid` sorts first by name. The
 library caller (`driveKind`) and the program's own functions (`userSide`, `main`) agree.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public interface Deep
 	function deepest() returns bool
 end 'Deep'
@@ -642,7 +645,6 @@ function main() returns ExitCode
 	if userSide(Kind.only) and driveKind() 'both'
 		return 4
 	end 'both'
-
 	return 5
 end 'main'
 ```
@@ -653,6 +655,7 @@ error E3104: <fragment>:45:29: 'driveKind' lowers to the runtime entry '__thread
 ```
 
 <!-- test: stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The call to `fetch` is refused through its callee and is also blamed for the witness credit of the `Dear`
@@ -661,7 +664,7 @@ value it returns. Both claims have the same strength. Counted from the call, the
 `Dear.probe`) is two, so the credit's decides. The library caller `driveDear`, which holds the same credit
 in its own body, and the program's call agree on `__thread_cpu_ticks`, and the call is reported once.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public interface Probe
 	function probe() returns bool
 end 'Probe'
@@ -694,7 +697,6 @@ public function fetch() returns Dear
 	if cheapSide() 'cheap'
 		return Dear.only
 	end 'cheap'
-
 	return Dear.only
 end 'fetch'
 
@@ -707,7 +709,6 @@ function main() returns ExitCode
 	if fetch() == Dear.only and driveDear() 'both'
 		return 4
 	end 'both'
-
 	return 5
 end 'main'
 ```
@@ -737,13 +738,14 @@ error E3104: <fragment>:3:15: 'Clock.threadCpuTicks' lowers to the runtime entry
 ```
 
 <!-- test: stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The other half, in an ordinary program: `launcher` is never called, yet the `spawn` and the message send it
 writes lower straight to runtime entries wasm32-wasi does not have, and both are refused. The crossing gate
 exempts an unreached STDLIB body; it does not exempt the program's own code, which `SemanticCheck` visits
 whole, as it does to report a type error in a function nothing calls.
 ```maxon
-type Plot
+service Plot
 	var n as Integer
 
 	static function create() returns Self
@@ -763,6 +765,7 @@ end 'launcher'
 function main() returns ExitCode
 	return 4
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -813,7 +816,7 @@ the same property with no stdlib in it at all.
 typealias Ms = int(0 to 1000)
 
 function sleep(milliseconds Ms) returns Ms
-	return milliseconds + 7
+	return try milliseconds + 7 otherwise panic("out of range")
 end 'sleep'
 
 function main() returns ExitCode
@@ -839,7 +842,7 @@ so a user's own `graphemeBreakProperty` would compile and be silently unreachabl
 typealias Cp = int(0 to 1114111)
 
 function graphemeBreakProperty(cp Cp) returns Cp
-	return cp + 99
+	return try cp + 99 otherwise panic("out of range")
 end 'graphemeBreakProperty'
 
 function isExtendedPictographic(cp Cp) returns bool
@@ -871,6 +874,7 @@ A module's real content is its CALL SITES and not its own parse: `maxon build <m
 `E3001: No 'main' function found` says the module is loadable, never that a program can use it.
 
 <!-- test: stdlib-loading.utf8-helpers-from-stdlib -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	let s = "héllo"
@@ -902,6 +906,7 @@ cont
 ```
 
 <!-- test: stdlib-loading.hash-string-from-stdlib -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 `hashString` is the body of `String.hash` — the byte walk `Map with (String, V)` calls on every insert —
 so the stdlib function called by name answers what the method answers on the same text.
 ```maxon
@@ -1251,7 +1256,7 @@ function main() returns ExitCode
 	let r = Range.create(3, finish: 7)
 	var total = 0 as RangeBound
 	for v in r 'loop'
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'loop'
 	print("{total}\n")
 	return 0
@@ -1277,9 +1282,9 @@ function main() returns ExitCode
 	let r = 3 to 7
 	var sum = 0 as RangeBound
 	for x in r 'walk'
-		sum = sum + x
+		sum = try sum + x otherwise panic("out of range")
 	end 'walk'
-	return sum as ExitCode
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1353,7 +1358,7 @@ function main() returns ExitCode
 	print("{name} count={count} tags={n} second={second} ok={ok}\n")
 	let absent = try doc.getInt(doc.root, key: "missing") otherwise 'absent'
 		print("absent key refused\n")
-		return (count + (n as JsonInt) + second as JsonInt) as ExitCode
+		return try (count + (n as JsonInt) + second as JsonInt) as ExitCode otherwise panic("out of range")
 	end 'absent'
 	print("UNREACHED {absent}\n")
 	return 0
@@ -1393,6 +1398,7 @@ true false false
 ```
 
 <!-- test: stdlib-loading.json-stringify-round-trips-through-stdlib -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 The other half of the module, which the parse case cannot reach: the 22 free emitter functions, driven
 by building an arena BY HAND through `JsonNode`'s exported constructors and serializing it. The emitted
 text is checked literally, so it pins `writeJsonString`'s escaping of an embedded quote, `writeNumber`'s

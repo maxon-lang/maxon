@@ -2,7 +2,7 @@
 #
 # Freeze this tree's compiler as a bootstrap seed: build it for the four native targets, package each
 # like a release archive, and write SHA256SUMS and the release notes. It publishes nothing and does not
-# move the pin: `land.yml` runs it (`scripts/land.sh freeze`), then proves, publishes and pins what it wrote.
+# move the pin: `seed.ps1` runs it after `gate chain`, then `scripts/publish-seed.sh` publishes and pins what it wrote.
 #
 # ⭐ A SEED IS A COMPILER THAT ACCEPTS THE TREE IT BUILDS. `scripts/fetch-seed.sh` downloads the tag
 # `scripts/seed-tag` names, and `scripts/build-from-seed.sh` builds the tree with it.
@@ -12,8 +12,8 @@
 # executable, and `fetch-seed.sh` copies only the binary out, so the tree being built is the tree whose
 # sources are read.
 #
-# ⛔ THE COMPILER THAT RUNS THIS MUST BE BUILT FROM THE COMMIT IT FREEZES: the slot at
-# `maxon-bin/.maxon/` after `maxon run build` or `scripts/build-from-seed.sh`. The seed is whatever
+# ⛔ THE COMPILER THAT RUNS THIS MUST BE BUILT FROM THE COMMIT IT FREEZES: the gate's compiler at
+# `maxon-bin/.maxon/` after `./gate.sh compiler` or `.uild.ps1`. The seed is whatever
 # that compiler writes for each target, so a slot older than a source it compiles freezes a compiler
 # the tree no longer describes. This script refuses a slot older than any source under `maxon-bin/`,
 # `stdlib/` or `runtime/` (prose is not source), and refuses an uncommitted change under those
@@ -22,8 +22,8 @@
 #
 # ⚠ THE BINARIES ARE BUILT UNDER THEIR FINAL NAME. `MachOWriter` bakes the output file name into the
 # macOS code-signature identifier, so a post-build rename leaves a signature naming a file that no longer
-# exists. Each target is built with `maxon run build --target=<t> --output=<stage>/maxon`, the way
-# `scripts/release.sh --package --target=` cross-builds, so the version it reports is the git-derived one.
+# exists. Each target is built with the arguments of the gate's own builds of the compiler (`gate selfargs`: the
+# version defines of HEAD and `--hash-env`) and `--target=<t>`, so the version it reports is the git-derived one.
 #
 # Usage:
 #   scripts/freeze-seed.sh                       # tag seed-<today>-<first 12 of HEAD>
@@ -54,21 +54,22 @@ for argument in "$@"; do
 	esac
 done
 
-maxon="$(maxon_compiler_path .)"
+maxon="${MAXON_COMPILER:-maxon-bin/.maxon/maxon$MAXON_EXE_EXT}"
 commit="$(git rev-parse HEAD)"
 tag="$(seed_tag "$date_stamp" "$commit")"
 
-[ -x "$maxon" ] || { echo "freeze-seed.sh: no compiler at $maxon — run: ./maxon-bin/.maxon/maxon run build" >&2; exit 1; }
+[ -x "$maxon" ] || { echo "freeze-seed.sh: no compiler at $maxon — run: ./gate.sh compiler" >&2; exit 1; }
 command -v nice >/dev/null 2>&1 || { echo "freeze-seed.sh: nice is not on PATH" >&2; exit 1; }
 
 dirty="$(git status --porcelain -- $CompilerSourceDirectories ':!*.md')"
 [ -z "$dirty" ] || { echo "freeze-seed.sh: uncommitted changes under $CompilerSourceDirectories — the seed is cut at HEAD:" >&2; echo "$dirty" >&2; exit 1; }
 
 newer="$(find $CompilerSourceDirectories -path '*/.maxon' -prune -o -type f ! -name '*.md' -newer "$maxon" -print | head -n1)"
-[ -z "$newer" ] || { echo "freeze-seed.sh: $newer is newer than $maxon — rebuild it first: ./maxon-bin/.maxon/maxon run build" >&2; exit 1; }
+[ -z "$newer" ] || { echo "freeze-seed.sh: $newer is newer than $maxon — rebuild it first: ./gate.sh compiler" >&2; exit 1; }
 
 rm -rf "$SeedDistDirectory" "$StageDirectory"
 mkdir -p "$SeedDistDirectory" "$StageDirectory"
+printf '%s\n' "$tag" > "$SeedWorkDirectory/tag"
 
 freeze_one() {
 	local target="$1"
@@ -84,7 +85,10 @@ freeze_one() {
 
 	mkdir -p "$stage"
 	echo "freeze-seed.sh: building $target (log: $log)"
-	nice -n "$BuildNice" "$maxon" run build --target="$target" --output="$binary" > "$log" 2>&1 \
+	local build_args=()
+	mapfile -t build_args < <(sh ./gate.sh selfargs "$maxon" "$binary" --target="$target" | tr -d '\r')
+	[ "${#build_args[@]}" -gt 0 ] || { echo "freeze-seed.sh: gate selfargs gave no arguments" >&2; return 1; }
+	nice -n "$BuildNice" "$maxon" "${build_args[@]}" > "$log" 2>&1 \
 		|| { echo "freeze-seed.sh: the $target build failed — see $log" >&2; return 1; }
 	[ -f "$binary" ] || { echo "freeze-seed.sh: the $target build wrote no $binary — see $log" >&2; return 1; }
 

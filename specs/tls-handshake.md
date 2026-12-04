@@ -51,6 +51,7 @@ application keys of RFC 8448, signing under each scheme, and the names a program
 ## Tests
 
 <!-- test: tls-handshake.replay-rfc8448-and-openssl -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 The RFC 8448 section 3 1-RTT trace and three OpenSSL 3.0.13 transcripts replay byte for byte: every record the client sends is the record the vector lists, ClientHello, change_cipher_spec, Finished, application data and close_notify included. The RFC 8448 vector replaces the built ClientHello with the printed one and does not authenticate the peer; the OpenSSL vectors verify the server's certificate chain and CertificateVerify, ignore its NewSessionTickets and, in the last, answer its CertificateRequest with a P-256 client certificate.
 ```maxon
@@ -58,35 +59,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -98,25 +93,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -159,11 +149,10 @@ end 'renderAlpn'
 
 function renderTrace(trace TlsReplayTrace) returns String
 	let state = "connected" if trace.connected else "handshaking"
-
 	return "\{\"state\":\"{state}\",\"version\":{renderVersion(trace.negotiation)},\"cipher_suite\":{renderSuite(trace.negotiation)},\"group\":{renderGroup(trace.negotiation)},\"alpn_protocol_hex\":{renderAlpn(trace.alpn)},\"outbound_records_hex\":{renderRecords(trace.outbound)},\"received_application_data_hex\":\"{toHex(trace.received)}\",\"peer_closed\":{trace.peerClosed},\"peer_authenticated\":{trace.peerAuthenticated}\}"
 end 'renderTrace'
 
-function report(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
+function report(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
 	if let trace = try TlsClientReplay.run(config, entropy: entropy, peer: peer, helloSource: helloSource, inbound: inbound, writes: writes, closeNotify: closeNotify) 'replayed'
 		print("{id} {renderTrace(trace)}\n")
 	end 'replayed' else (failure) 'refused'
@@ -222,6 +211,7 @@ client13-openssl-mtls-ecdsa-p256 {"state":"connected","version":772,"cipher_suit
 ```
 
 <!-- test: tls-handshake.handshakes-by-server-key -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 The reference server's handshakes with each server key type: the default (ECDSA P-256, compatibility mode, ALPN), RSA-PSS with no compatibility mode, ECDSA P-384 and Ed25519.
 ```maxon
@@ -229,35 +219,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -269,25 +253,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -330,11 +309,10 @@ end 'renderAlpn'
 
 function renderTrace(trace TlsReplayTrace) returns String
 	let state = "connected" if trace.connected else "handshaking"
-
 	return "\{\"state\":\"{state}\",\"version\":{renderVersion(trace.negotiation)},\"cipher_suite\":{renderSuite(trace.negotiation)},\"group\":{renderGroup(trace.negotiation)},\"alpn_protocol_hex\":{renderAlpn(trace.alpn)},\"outbound_records_hex\":{renderRecords(trace.outbound)},\"received_application_data_hex\":\"{toHex(trace.received)}\",\"peer_closed\":{trace.peerClosed},\"peer_authenticated\":{trace.peerAuthenticated}\}"
 end 'renderTrace'
 
-function report(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
+function report(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
 	if let trace = try TlsClientReplay.run(config, entropy: entropy, peer: peer, helloSource: helloSource, inbound: inbound, writes: writes, closeNotify: closeNotify) 'replayed'
 		print("{id} {renderTrace(trace)}\n")
 	end 'replayed' else (failure) 'refused'
@@ -393,6 +371,7 @@ client13-ed25519 {"state":"connected","version":772,"cipher_suite":4867,"group":
 ```
 
 <!-- test: tls-handshake.client-authentication -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 A CertificateRequest is answered with a Certificate and CertificateVerify under the first of the client's own schemes the request lists and the key fits (ECDSA P-256, RSA-PSS, Ed25519), with an empty Certificate when the client holds none, and with an empty Certificate again when no scheme is common.
 ```maxon
@@ -400,35 +379,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -440,25 +413,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -501,11 +469,10 @@ end 'renderAlpn'
 
 function renderTrace(trace TlsReplayTrace) returns String
 	let state = "connected" if trace.connected else "handshaking"
-
 	return "\{\"state\":\"{state}\",\"version\":{renderVersion(trace.negotiation)},\"cipher_suite\":{renderSuite(trace.negotiation)},\"group\":{renderGroup(trace.negotiation)},\"alpn_protocol_hex\":{renderAlpn(trace.alpn)},\"outbound_records_hex\":{renderRecords(trace.outbound)},\"received_application_data_hex\":\"{toHex(trace.received)}\",\"peer_closed\":{trace.peerClosed},\"peer_authenticated\":{trace.peerAuthenticated}\}"
 end 'renderTrace'
 
-function report(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
+function report(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
 	if let trace = try TlsClientReplay.run(config, entropy: entropy, peer: peer, helloSource: helloSource, inbound: inbound, writes: writes, closeNotify: closeNotify) 'replayed'
 		print("{id} {renderTrace(trace)}\n")
 	end 'replayed' else (failure) 'refused'
@@ -574,6 +541,7 @@ client13-mtls-no-common-scheme {"state":"connected","version":772,"cipher_suite"
 ```
 
 <!-- test: tls-handshake.certificate-errors -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 A Certificate message the client refuses: an empty list is DecodeError, a root it does not trust UnknownCa, an expired leaf CertificateExpired, a leaf for another host name BadCertificate, and a non-empty certificate_request_context IllegalParameter.
 ```maxon
@@ -581,35 +549,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -621,25 +583,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -682,11 +639,10 @@ end 'renderAlpn'
 
 function renderTrace(trace TlsReplayTrace) returns String
 	let state = "connected" if trace.connected else "handshaking"
-
 	return "\{\"state\":\"{state}\",\"version\":{renderVersion(trace.negotiation)},\"cipher_suite\":{renderSuite(trace.negotiation)},\"group\":{renderGroup(trace.negotiation)},\"alpn_protocol_hex\":{renderAlpn(trace.alpn)},\"outbound_records_hex\":{renderRecords(trace.outbound)},\"received_application_data_hex\":\"{toHex(trace.received)}\",\"peer_closed\":{trace.peerClosed},\"peer_authenticated\":{trace.peerAuthenticated}\}"
 end 'renderTrace'
 
-function report(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
+function report(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
 	if let trace = try TlsClientReplay.run(config, entropy: entropy, peer: peer, helloSource: helloSource, inbound: inbound, writes: writes, closeNotify: closeNotify) 'replayed'
 		print("{id} {renderTrace(trace)}\n")
 	end 'replayed' else (failure) 'refused'
@@ -755,6 +711,7 @@ client13-err-certificate-context illegalParameter
 ```
 
 <!-- test: tls-handshake.certificate-verify-and-finished-errors -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 A CertificateVerify or Finished the client refuses: a bad signature or Finished value is DecryptError, a scheme that does not fit the key, is not offered or is RSA PKCS #1 is IllegalParameter, a Finished of the wrong length is DecodeError, and a message out of order UnexpectedMessage.
 ```maxon
@@ -762,35 +719,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -802,25 +753,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -863,11 +809,10 @@ end 'renderAlpn'
 
 function renderTrace(trace TlsReplayTrace) returns String
 	let state = "connected" if trace.connected else "handshaking"
-
 	return "\{\"state\":\"{state}\",\"version\":{renderVersion(trace.negotiation)},\"cipher_suite\":{renderSuite(trace.negotiation)},\"group\":{renderGroup(trace.negotiation)},\"alpn_protocol_hex\":{renderAlpn(trace.alpn)},\"outbound_records_hex\":{renderRecords(trace.outbound)},\"received_application_data_hex\":\"{toHex(trace.received)}\",\"peer_closed\":{trace.peerClosed},\"peer_authenticated\":{trace.peerAuthenticated}\}"
 end 'renderTrace'
 
-function report(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
+function report(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
 	if let trace = try TlsClientReplay.run(config, entropy: entropy, peer: peer, helloSource: helloSource, inbound: inbound, writes: writes, closeNotify: closeNotify) 'replayed'
 		print("{id} {renderTrace(trace)}\n")
 	end 'replayed' else (failure) 'refused'
@@ -956,6 +901,7 @@ client13-err-message-order unexpectedMessage
 ```
 
 <!-- test: tls-handshake.reference-handshakes-the-canra-vectors-do-not-list -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 Handshakes made with the canra reference server and checked by the canra reference client, for paths the canra vectors do not reach: a HelloRetryRequest with a cookie (the second ClientHello carries the cookie last and the one new share), a HelloRetryRequest that carries only a cookie (the second ClientHello repeats the first and the client waits), a KeyUpdate that asks for no update, an ignored user_canceled alert, two ALPN protocols offered, application data written in fragments of 16384 bytes with an empty write between, and records after close_notify, which are ignored unread.
 ```maxon
@@ -963,35 +909,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1003,25 +943,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -1064,11 +999,10 @@ end 'renderAlpn'
 
 function renderTrace(trace TlsReplayTrace) returns String
 	let state = "connected" if trace.connected else "handshaking"
-
 	return "\{\"state\":\"{state}\",\"version\":{renderVersion(trace.negotiation)},\"cipher_suite\":{renderSuite(trace.negotiation)},\"group\":{renderGroup(trace.negotiation)},\"alpn_protocol_hex\":{renderAlpn(trace.alpn)},\"outbound_records_hex\":{renderRecords(trace.outbound)},\"received_application_data_hex\":\"{toHex(trace.received)}\",\"peer_closed\":{trace.peerClosed},\"peer_authenticated\":{trace.peerAuthenticated}\}"
 end 'renderTrace'
 
-function report(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
+function report(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
 	if let trace = try TlsClientReplay.run(config, entropy: entropy, peer: peer, helloSource: helloSource, inbound: inbound, writes: writes, closeNotify: closeNotify) 'replayed'
 		print("{id} {renderTrace(trace)}\n")
 	end 'replayed' else (failure) 'refused'
@@ -1157,6 +1091,7 @@ reference13-records-after-close-notify-are-ignored {"state":"connected","version
 ```
 
 <!-- test: tls-handshake.reference-refusals-the-canra-vectors-do-not-list -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 Refusals made with the canra reference server and checked by the canra reference client: a Certificate entry extension the client did not offer, a Finished that does not end its record, a fatal alert and a change_cipher_spec after the handshake, a KeyUpdate that does not end its record, and a plaintext handshake record once the keys are installed.
 ```maxon
@@ -1164,35 +1099,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1204,25 +1133,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -1265,11 +1189,10 @@ end 'renderAlpn'
 
 function renderTrace(trace TlsReplayTrace) returns String
 	let state = "connected" if trace.connected else "handshaking"
-
 	return "\{\"state\":\"{state}\",\"version\":{renderVersion(trace.negotiation)},\"cipher_suite\":{renderSuite(trace.negotiation)},\"group\":{renderGroup(trace.negotiation)},\"alpn_protocol_hex\":{renderAlpn(trace.alpn)},\"outbound_records_hex\":{renderRecords(trace.outbound)},\"received_application_data_hex\":\"{toHex(trace.received)}\",\"peer_closed\":{trace.peerClosed},\"peer_authenticated\":{trace.peerAuthenticated}\}"
 end 'renderTrace'
 
-function report(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
+function report(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays, writes ByteArrays, closeNotify bool)
 	if let trace = try TlsClientReplay.run(config, entropy: entropy, peer: peer, helloSource: helloSource, inbound: inbound, writes: writes, closeNotify: closeNotify) 'replayed'
 		print("{id} {renderTrace(trace)}\n")
 	end 'replayed' else (failure) 'refused'
@@ -1348,6 +1271,7 @@ reference13-err-handshake-record-in-plaintext-after-the-keys unexpectedMessage
 ```
 
 <!-- test: tls-handshake.the-client-hello-the-config-builds -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 The ClientHello a `TlsClientConfig` builds: server_name only for a DNS name, with one trailing dot removed, never for an IP address or no name; the TLS 1.2 extensions (extended_master_secret, renegotiation_info, ec_point_formats) only when TLS 1.2 is offered; key_share and supported_versions only when TLS 1.3 is; ALPN only when protocols are given. A line prints the extension types in order, the host name sent and the versions offered.
 ```maxon
@@ -1355,25 +1279,21 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -1381,34 +1301,28 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function typesOf(hello TlsClientHello) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for item in tlsExtensionsOf(hello.extensions()) 'eachExtension'
 		texts.push("{item.extensionType()}")
 	end 'eachExtension'
-
 	return joined(texts)
 end 'typesOf'
 
 function nameOf(hello TlsClientHello) returns String
 	var name = "-"
-
 	for item in tlsExtensionsOf(hello.extensions()) 'eachExtension'
 		match item 'form'
-			serverName(hostName) then name = hostName
+			serverName(hostName) then name = hostName.clone()
 			serverNameAcknowledgement or
 			supportedGroups or
 			ecPointFormats or
@@ -1425,18 +1339,15 @@ function nameOf(hello TlsClientHello) returns String
 			opaque then continue
 		end 'form'
 	end 'eachExtension'
-
 	return name
 end 'nameOf'
 
 function versionsOf(hello TlsClientHello) returns String
 	let scan = TlsExtensionScan.ofBlock(hello.extensions())
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for version in scan.supportedVersions 'eachVersion'
 		texts.push("{version}")
 	end 'eachVersion'
-
 	return joined(texts)
 end 'versionsOf'
 
@@ -1445,7 +1356,6 @@ function describe(label String, config TlsClientConfig)
 	let entropy = TlsClientEntropy.create(fromHex("0000000000000000000000000000000000000000000000000000000000000000"), sessionId: ByteArray.create(0), keySecrets: keys, pssSalt: ByteArray.create(0))
 	let built = try tlsBuildClientHello(config, entropy: entropy) otherwise panic("the ClientHello was refused")
 	let message = try TlsHandshakeCodec.decode(built, protocol: TlsProtocol.tls13) otherwise panic("the ClientHello does not decode")
-
 	match message 'message'
 		clientHello(hello) then print("{label} types={typesOf(hello)} name={nameOf(hello)} versions={versionsOf(hello)}\n")
 		default panic("the built message is not a ClientHello")
@@ -1457,24 +1367,21 @@ function secret(group TlsGroupCode, privateKey ByteArray) returns TlsKeySecret
 end 'secret'
 
 function named(name String) returns TlsClientConfig
-	return TlsClientConfig.defaults(X509VerifyHost.named(name))
+	return TlsClientConfig.defaults(X509VerifyHost.named(name.clone()))
 end 'named'
 
 function onlyTls13() returns TlsClientConfig
 	let defaults = named("example.com")
-
 	return TlsClientConfig.create(defaults.peerName, protocols: TlsProtocolArray from [TlsProtocol.tls13], cipherSuites: defaults.cipherSuites, groups: defaults.groups, keyShareGroups: defaults.keyShareGroups, signatureAlgorithms: defaults.signatureAlgorithms, applicationProtocols: defaults.applicationProtocols, identity: defaults.identity)
 end 'onlyTls13'
 
 function onlyTls12() returns TlsClientConfig
 	let defaults = named("example.com")
-
 	return TlsClientConfig.create(defaults.peerName, protocols: TlsProtocolArray from [TlsProtocol.tls12], cipherSuites: defaults.cipherSuites, groups: defaults.groups, keyShareGroups: defaults.keyShareGroups, signatureAlgorithms: defaults.signatureAlgorithms, applicationProtocols: defaults.applicationProtocols, identity: defaults.identity)
 end 'onlyTls12'
 
 function withProtocol() returns TlsClientConfig
 	let defaults = named("example.com")
-
 	return TlsClientConfig.create(defaults.peerName, protocols: defaults.protocols, cipherSuites: defaults.cipherSuites, groups: defaults.groups, keyShareGroups: defaults.keyShareGroups, signatureAlgorithms: defaults.signatureAlgorithms, applicationProtocols: TlsProtocolNameArray from [fromHex("687474702f312e31")], identity: defaults.identity)
 end 'withProtocol'
 
@@ -1487,7 +1394,6 @@ function main() returns ExitCode
 	describe("no-name", config: TlsClientConfig.defaults(X509VerifyHost.none))
 	describe("tls13-only", config: onlyTls13())
 	describe("tls12-only", config: onlyTls12())
-
 	return 0
 end 'main'
 ```
@@ -1506,21 +1412,20 @@ tls12-only types=[0,23,65281,10,11,13] name=example.com versions=[]
 ```
 
 <!-- test: tls-handshake.production-entropy-is-fresh-and-consistent -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 `TlsClientEntropy.fresh` draws a 32-byte random, a 32-byte session id, a 64-byte PSS salt and one private key per group the config lists, 32 bytes each, with the public key the group derives from it; two draws share nothing; a handshake started from it sends one record, a plaintext handshake record with the legacy record version 0x0301 whose ClientHello carries that random and session id and the nine default suites.
 ```maxon
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function prefixHex(bytes ByteArray, count Count) returns String
-	return toHex(try bytes.slice(0, endIndex: count) otherwise panic("the record is shorter than its prefix"))
+	return toHex(try bytes.slice(0, endIndex: count).toArray() otherwise panic("the record is shorter than its prefix"))
 end 'prefixHex'
 
 function secretOf(entropy TlsClientEntropy, group TlsGroupCode) returns TlsKeySecret
@@ -1531,44 +1436,35 @@ function main() returns ExitCode
 	let config = TlsClientConfig.defaults(X509VerifyHost.named("example.com"))
 	let first = try TlsClientEntropy.fresh(config) otherwise return 1
 	let second = try TlsClientEntropy.fresh(config) otherwise return 1
-
 	print("random={first.random.count()} session={first.sessionId.count()} salt={first.pssSalt.count()} secrets={first.keySecrets.count()}\n")
-
 	for secret in first.keySecrets 'eachSecret'
 		print("secret group={secret.group} private={secret.privateKey.count()} public={secret.publicKey.count()}\n")
 	end 'eachSecret'
-
 	let x25519First = secretOf(first, group: 29)
 	let x25519Second = secretOf(second, group: 29)
 	let p256First = secretOf(first, group: 23)
 	let p256Second = secretOf(second, group: 23)
 	let derivedX25519 = try X25519.publicKey(x25519First.privateKey) otherwise return 2
 	let derivedP256 = try EcdhP256.publicKey(p256First.privateKey) otherwise return 2
-
 	print("random-differs={not first.random.equals(second.random)}\n")
 	print("session-differs={not first.sessionId.equals(second.sessionId)}\n")
 	print("x25519-private-differs={not x25519First.privateKey.equals(x25519Second.privateKey)}\n")
 	print("p256-private-differs={not p256First.privateKey.equals(p256Second.privateKey)}\n")
 	print("x25519-public-matches={derivedX25519.equals(x25519First.publicKey)}\n")
 	print("p256-public-matches={derivedP256.equals(p256First.publicKey)}\n")
-
 	let peer = TlsX509Peer.create(ByteArrays.create(0), now: 0, purpose: X509Purpose.serverAuth)
-	let client = try TlsClientHandshake.create(config, entropy: first, peer: peer, helloSource: TlsBuiltClientHello.create()) otherwise return 3
+	var client = try TlsClientHandshake.create(config, entropy: first, peer: peer, helloSource: TlsBuiltClientHello.create()) otherwise return 3
 	let records = client.session().takeRecords()
 	let record = try records.get(0) otherwise return 4
-	let framed = readOrderedWord(record, off: 3, width: 2, limit: record.count(), order: ByteOrder.bigEndian) == (record.count() - 5) as OrderedWord
-	let body = try record.slice(5, endIndex: record.count()) otherwise return 5
+	let framed = readOrderedWord(record, off: 3, width: 2, limit: record.count(), order: ByteOrder.bigEndian) == (try (record.count() - 5) as OrderedWord otherwise panic("out of range"))
+	let body = try record.slice(5, endIndex: record.count()).toArray() otherwise return 5
 	let message = try TlsHandshakeCodec.decode(body, protocol: TlsProtocol.tls13) otherwise return 6
-
 	print("hello-records={records.count()} prefix={prefixHex(record, count: 3)} framed={framed}\n")
-
 	match message 'message'
 		clientHello(hello) then print("hello-random-matches={hello.random().equals(first.random)} session-matches={hello.legacySessionId().equals(first.sessionId)} suites={hello.cipherSuites().count()}\n")
 		default panic("the first record does not hold a ClientHello")
 	end 'message'
-
 	print("connected={client.session().isConnected()} drained={client.session().takeRecords().count()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1591,6 +1487,7 @@ connected=false drained=0
 ```
 
 <!-- test: tls-handshake.a-failure-sends-its-alert-and-stops-the-client -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 A defect before any key exists sends the contract's fatal alert in a plaintext record (`15 03 03 00 02 02 <description>`) and stops the client: the same record again throws the same error and queues nothing. A fatal alert from the server, or a close_notify before the handshake completes, is `alertReceived` and sends nothing. `write` and `close` before the handshake completes are refused.
 ```maxon
@@ -1598,35 +1495,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1634,25 +1525,20 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push(toHex(record))
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
@@ -1660,18 +1546,15 @@ function started() returns TlsClientHandshake
 	let config = TlsClientConfig.defaults(X509VerifyHost.named("example.com"))
 	let entropy = try TlsClientEntropy.fresh(config) otherwise panic("no entropy")
 	let peer = TlsX509Peer.create(ByteArrays.create(0), now: 0, purpose: X509Purpose.serverAuth)
-	let client = try TlsClientHandshake.create(config, entropy: entropy, peer: peer, helloSource: TlsBuiltClientHello.create()) otherwise panic("no client")
+	var client = try TlsClientHandshake.create(config, entropy: entropy, peer: peer, helloSource: TlsBuiltClientHello.create()) otherwise panic("no client")
 	_ = client.session().takeRecords()
-
 	return client
 end 'started'
 
 function scenario(label String, record ByteArray)
-	let client = started()
-
+	var client = started()
 	try client.receive(record) otherwise (failure) 'refused'
 		print("{label} {failure} alert={renderRecords(client.session().takeRecords())}\n")
-
 		try client.receive(record) otherwise (again) 'repeated'
 			print("{label} again {again} queued={client.session().takeRecords().count()}\n")
 		end 'repeated'
@@ -1679,27 +1562,22 @@ function scenario(label String, record ByteArray)
 end 'scenario'
 
 function oversized() returns ByteArray
-	let record = fromHex("1603034001")
-	let body = ByteArray.create(0)
+	var record = fromHex("1603034001")
+	var body = ByteArray.create(0)
 	body.resize(16385)
 	record.append(body)
-
 	return record
 end 'oversized'
 
 function early() returns ExitCode
-	let client = started()
-
+	var client = started()
 	try client.session().write(fromHex("00")) otherwise (failure) 'writeRefused'
 		print("write-before-connected {failure}\n")
 	end 'writeRefused'
-
 	try client.session().close() otherwise (failure) 'closeRefused'
 		print("close-before-connected {failure}\n")
 	end 'closeRefused'
-
 	print("queued={client.session().takeRecords().count()}\n")
-
 	return 0
 end 'early'
 
@@ -1714,7 +1592,6 @@ function main() returns ExitCode
 	scenario("empty-handshake-fragment", record: fromHex("1603030000"))
 	scenario("change-cipher-spec-before-the-server-hello", record: fromHex("140303000101"))
 	scenario("plaintext-longer-than-16384", record: oversized())
-
 	return early()
 end 'main'
 ```
@@ -1748,6 +1625,7 @@ queued=0
 ```
 
 <!-- test: tls-handshake.a-failure-sends-its-alert-under-the-keys-the-client-has -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 A failure after the ServerHello sends its alert under the client handshake keys, after the compatibility change_cipher_spec: a record of type 23 holding `02 <description>` and its content type, where the failure is in EncryptedExtensions, the Certificate, the CertificateVerify or the Finished. A failure before the ServerHello is accepted sends it in plaintext, and one after a HelloRetryRequest does too, with the change_cipher_spec sent once, before the second ClientHello. A fatal alert from the server sends nothing. A line prints the id, the error and every record the client sent, the alert last: these are the canra `alert-record` vectors.
 ```maxon
@@ -1755,35 +1633,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1795,43 +1667,34 @@ typealias TextArray = Array with String
 
 function joined(items TextArray) returns String
 	var text = ""
-
-	for (iter, item) in items.withIterator() 'eachItem'
-		if iter.index() > 0 'separator'
-			text.append(",")
+	for (iter, item) in items.enumerated() 'eachItem'
+		if iter > 0 'separator'
+			text = "{text},"
 		end 'separator'
-
-		text.append(item)
+		text = "{text}{item}"
 	end 'eachItem'
-
 	return "[{text}]"
 end 'joined'
 
 function renderRecords(records ByteArrays) returns String
-	let texts = TextArray.create(0)
-
+	var texts = TextArray.create(0)
 	for record in records 'eachRecord'
 		texts.push("\"{toHex(record)}\"")
 	end 'eachRecord'
-
 	return joined(texts)
 end 'renderRecords'
 
-function reportRecords(id String, config TlsClientConfig, entropy TlsClientEntropy, peer TlsPeerAuthenticator, helloSource TlsClientHelloSource, inbound ByteArrays)
-	let endpoint = try TlsClientHandshake.create(config, entropy: entropy, peer: peer, helloSource: helloSource) otherwise panic("a canra client was refused")
-	let outbound = endpoint.session().takeRecords()
-
+function reportRecords(id String, config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource, inbound ByteArrays)
+	var endpoint = try TlsClientHandshake.create(config, entropy: entropy, peer: peer, helloSource: helloSource) otherwise panic("a canra client was refused")
+	var outbound = endpoint.session().takeRecords()
 	for record in inbound 'eachRecord'
 		try endpoint.receive(record) otherwise (failure) 'refused'
 			outbound.append(endpoint.session().takeRecords())
 			print("{id} {failure} outbound={renderRecords(outbound)}\n")
-
 			return
 		end 'refused'
-
 		outbound.append(endpoint.session().takeRecords())
 	end 'eachRecord'
-
 	panic("{id}: the case expects the handshake to fail")
 end 'reportRecords'
 
@@ -1936,6 +1799,7 @@ client13-alert-from-the-server-sends-nothing alertReceived outbound=["16030100e6
 ```
 
 <!-- test: tls-handshake.an-alert-after-the-keys-are-installed-is-encrypted -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 A failure after the handshake completes sends its alert under the client's current application write keys. The RFC 8448 section 3 trace is replayed to the connected state, its application data record is forged, and the fatal bad_record_mac alert the client sends opens under `client_application_traffic_secret_0` of the same RFC as an alert record holding `02 14`.
 ```maxon
@@ -1943,35 +1807,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1981,34 +1839,25 @@ function main() returns ExitCode
 	let secret = try TlsKeySecret.create(29, privateKey: fromHex("49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005")) otherwise return 1
 	let entropy = TlsClientEntropy.create(fromHex("0000000000000000000000000000000000000000000000000000000000000000"), sessionId: ByteArray.create(0), keySecrets: TlsKeySecretArray from [secret], pssSalt: ByteArray.create(0))
 	let helloSource = TlsReplacedClientHello.create(fromHex("010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001"), retry: ByteArrays.create(0))
-	let client = try TlsClientHandshake.create(config, entropy: entropy, peer: TlsUnauthenticatedPeer.create(), helloSource: helloSource) otherwise return 2
-
+	var client = try TlsClientHandshake.create(config, entropy: entropy, peer: TlsUnauthenticatedPeer.create(), helloSource: helloSource) otherwise return 2
 	_ = client.session().takeRecords()
-
 	try client.receive(fromHex("160303005a020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304")) otherwise return 3
 	try client.receive(fromHex("17030302a2d1ff334a56f5bff6594a07cc87b580233f500f45e489e7f33af35edf7869fcf40aa40aa2b8ea73f848a7ca07612ef9f945cb960b4068905123ea78b111b429ba9191cd05d2a389280f526134aadc7fc78c4b729df828b5ecf7b13bd9aefb0e57f271585b8ea9bb355c7c79020716cfb9b1183ef3ab20e37d57a6b9d7477609aee6e122a4cf51427325250c7d0e509289444c9b3a648f1d71035d2ed65b0e3cdd0cbae8bf2d0b227812cbb360987255cc744110c453baa4fcd610928d809810e4b7ed1a8fd991f06aa6248204797e36a6a73b70a2559c09ead686945ba246ab66e5edd8044b4c6de3fcf2a89441ac66272fd8fb330ef8190579b3684596c960bd596eea520a56a8d650f563aad27409960dca63d3e688611ea5e22f4415cf9538d51a200c27034272968a264ed6540c84838d89f72c24461aad6d26f59ecaba9acbbb317b66d902f4f292a36ac1b639c637ce343117b659622245317b49eeda0c6258f100d7d961ffb138647e92ea330faeea6dfa31c7a84dc3bd7e1b7a6c7178af36879018e3f252107f243d243dc7339d5684c8b0378bf30244da8c87c843f5e56eb4c5e8280a2b48052cf93b16499a66db7cca71e4599426f7d461e66f99882bd89fc50800becca62d6c74116dbd2972fda1fa80f85df881edbe5a37668936b335583b599186dc5c6918a396fa48a181d6b6fa4f9d62d513afbb992f2b992f67f8afe67f76913fa388cb5630c8ca01e0c65d11c66a1e2ac4c85977b7c7a6999bbf10dc35ae69f5515614636c0b9b68c19ed2e31c0b3b66763038ebba42f3b38edc0399f3a9f23faa63978c317fc9fa66a73f60f0504de93b5b845e275592c12335ee340bbc4fddd502784016e4b3be7ef04dda49f4b440a30cb5d2af939828fd4ae3794e44f94df5a631ede42c1719bfdabf0253fe5175be898e750edc53370d2b")) otherwise return 4
-
 	print("connected={client.session().isConnected()} flight={client.session().takeRecords().count()}\n")
-
 	try client.receive(fromHex("17030300de3a6b8f90414a97d6959c3487680de5134a2b240e6cffac116e95d41d6af8f6b580dcf3d11d63c758db289a015940252f55713e061dc13e078891a38efbcf5753ad8ef170ad3c7353d16d9da773b9ca7f2b9fa1b6c0d4a3d03f75e09c30ba1e62972ac46f75f7b981be63439b2999ce13064615139891d5e4c5b406f16e3fc181a77ca475840025db2f0a77f81b5ab05b94c01346755f69232c86519d86cbeeac87aac347d143f9605d64f650db4d023e70e952ca49fe5137121c74bc2697687e248746d6df353005f3bce18696129c8153556b3b6c6779b37bf15985684f")) otherwise return 5
-
-	let forged = fromHex("17030300432e937e11ef4ac740e538ad36005fc4a46932fc3225d05f82aa1b36e30efaf97d90e6dffc602dcb501a59a8fcc49c4bf2e5f0a21c0047c2abf332540dd032e167c2955d")
-	let last = forged.count() - 1
+	var forged = fromHex("17030300432e937e11ef4ac740e538ad36005fc4a46932fc3225d05f82aa1b36e30efaf97d90e6dffc602dcb501a59a8fcc49c4bf2e5f0a21c0047c2abf332540dd032e167c2955d")
+	let last = try forged.count() - 1 otherwise panic("out of range")
 	let flipped = (try forged.get(last) otherwise return 6) xor 1
 	try forged.set(last, value: flipped) otherwise return 7
-
 	try client.receive(forged) otherwise (failure) 'refused'
 		print("failure {failure}\n")
-
 		let records = client.session().takeRecords()
 		let alertRecord = try records.get(0) otherwise return 8
 		let keys = try Tls13KeySchedule.trafficKeys(suite, trafficSecret: fromHex("9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5")) otherwise return 9
-		let reader = try Tls13RecordProtection.create(suite, key: keys.key, iv: keys.iv) otherwise return 10
+		var reader = try Tls13RecordProtection.create(suite, key: keys.key, iv: keys.iv) otherwise return 10
 		let opened = try reader.open(alertRecord) otherwise return 11
-
-		print("records={records.count()} prefix={toHex(try alertRecord.slice(0, endIndex: 5) otherwise return 12)} type={opened.contentType.rawValue} plaintext={toHex(opened.plaintext())}\n")
+		print("records={records.count()} prefix={toHex(try alertRecord.slice(0, endIndex: 5).toArray() otherwise return 12)} type={opened.contentType.rawValue} plaintext={toHex(opened.plaintext())}\n")
 	end 'refused'
-
 	return 0
 end 'main'
 ```
@@ -2022,6 +1871,7 @@ records=1 prefix=1703030013 type=21 plaintext=0214
 ```
 
 <!-- test: tls-handshake.records-the-server-sends-after-the-handshake -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
 <!-- tier: stdlib/helpers/tls -->
 Records the server sends once the handshake is done, sealed with the server application keys of RFC 8448 section 3. close_notify is recorded and no other alert is: a warning or fatal alert other than user_canceled is `alertReceived`, an alert of three bytes `decodeError`. A KeyUpdate that asks for nothing is accepted, in one record or split over two; a HelloRequest, a message type nobody defines and a NewSessionTicket that is cut short are `unexpectedMessage`, `unexpectedMessage` and `decodeError`; a partial handshake message followed by an alert is `unexpectedMessage`. A line prints the verdict and whether the peer closed.
 ```maxon
@@ -2029,25 +1879,21 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -2058,36 +1904,30 @@ function connected() returns TlsClientHandshake
 	let secret = try TlsKeySecret.create(29, privateKey: fromHex("49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005")) otherwise panic("key")
 	let entropy = TlsClientEntropy.create(fromHex("0000000000000000000000000000000000000000000000000000000000000000"), sessionId: ByteArray.create(0), keySecrets: TlsKeySecretArray from [secret], pssSalt: ByteArray.create(0))
 	let helloSource = TlsReplacedClientHello.create(fromHex("010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001"), retry: ByteArrays.create(0))
-	let client = try TlsClientHandshake.create(config, entropy: entropy, peer: TlsUnauthenticatedPeer.create(), helloSource: helloSource) otherwise panic("client")
-
+	var client = try TlsClientHandshake.create(config, entropy: entropy, peer: TlsUnauthenticatedPeer.create(), helloSource: helloSource) otherwise panic("client")
 	try client.receive(fromHex("160303005a020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304")) otherwise panic("server hello")
 	try client.receive(fromHex("17030302a2d1ff334a56f5bff6594a07cc87b580233f500f45e489e7f33af35edf7869fcf40aa40aa2b8ea73f848a7ca07612ef9f945cb960b4068905123ea78b111b429ba9191cd05d2a389280f526134aadc7fc78c4b729df828b5ecf7b13bd9aefb0e57f271585b8ea9bb355c7c79020716cfb9b1183ef3ab20e37d57a6b9d7477609aee6e122a4cf51427325250c7d0e509289444c9b3a648f1d71035d2ed65b0e3cdd0cbae8bf2d0b227812cbb360987255cc744110c453baa4fcd610928d809810e4b7ed1a8fd991f06aa6248204797e36a6a73b70a2559c09ead686945ba246ab66e5edd8044b4c6de3fcf2a89441ac66272fd8fb330ef8190579b3684596c960bd596eea520a56a8d650f563aad27409960dca63d3e688611ea5e22f4415cf9538d51a200c27034272968a264ed6540c84838d89f72c24461aad6d26f59ecaba9acbbb317b66d902f4f292a36ac1b639c637ce343117b659622245317b49eeda0c6258f100d7d961ffb138647e92ea330faeea6dfa31c7a84dc3bd7e1b7a6c7178af36879018e3f252107f243d243dc7339d5684c8b0378bf30244da8c87c843f5e56eb4c5e8280a2b48052cf93b16499a66db7cca71e4599426f7d461e66f99882bd89fc50800becca62d6c74116dbd2972fda1fa80f85df881edbe5a37668936b335583b599186dc5c6918a396fa48a181d6b6fa4f9d62d513afbb992f2b992f67f8afe67f76913fa388cb5630c8ca01e0c65d11c66a1e2ac4c85977b7c7a6999bbf10dc35ae69f5515614636c0b9b68c19ed2e31c0b3b66763038ebba42f3b38edc0399f3a9f23faa63978c317fc9fa66a73f60f0504de93b5b845e275592c12335ee340bbc4fddd502784016e4b3be7ef04dda49f4b440a30cb5d2af939828fd4ae3794e44f94df5a631ede42c1719bfdabf0253fe5175be898e750edc53370d2b")) otherwise panic("server flight")
-
 	return client
 end 'connected'
 
 function serverWriter() returns Tls13RecordProtection
 	let suite = Tls13CipherSuite.aes128GcmSha256
 	let keys = try Tls13KeySchedule.trafficKeys(suite, trafficSecret: fromHex("a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643")) otherwise panic("keys")
-
 	return try Tls13RecordProtection.create(suite, key: keys.key, iv: keys.iv) otherwise panic("writer")
 end 'serverWriter'
 
 function scenario(label String, types ContentTypeArray, payloads ByteArrays)
-	let client = connected()
-	let writer = serverWriter()
+	var client = connected()
+	var writer = serverWriter()
 	var verdict = "accepted"
-
-	for (iter, payload) in payloads.withIterator() 'eachRecord'
-		let contentType = try types.get(iter.index()) otherwise panic("a payload has a content type")
+	for (iter, payload) in payloads.enumerated() 'eachRecord'
+		let contentType = try types.get(iter) otherwise panic("a payload has a content type")
 		let record = try writer.seal(contentType, plaintext: payload) otherwise panic("seal")
-
 		try client.receive(record) otherwise (failure) 'refused'
 			verdict = "{failure}"
 			break
 		end 'refused'
 	end 'eachRecord'
-
 	print("{label} {verdict} closed={client.session().hasPeerClosed()}\n")
 end 'scenario'
 
@@ -2107,7 +1947,6 @@ function main() returns ExitCode
 	single("key-update-asking-for-nothing", contentType: TlsContentType.handshake, payload: "1800000100")
 	scenario("message-split-over-two-records", types: ContentTypeArray from [TlsContentType.handshake, TlsContentType.handshake], payloads: ByteArrays from [fromHex("18000001"), fromHex("00")])
 	scenario("partial-message-then-alert", types: ContentTypeArray from [TlsContentType.handshake, TlsContentType.alert], payloads: ByteArrays from [fromHex("180000"), fromHex("0100")])
-
 	return 0
 end 'main'
 ```
@@ -2129,6 +1968,8 @@ partial-message-then-alert unexpectedMessage closed=false
 ```
 
 <!-- test: tls-handshake.a-private-key-signs-for-each-scheme-that-fits-it -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
 <!-- tier: stdlib/helpers/tls -->
 `TlsPrivateKey.sign` signs under every scheme that fits the key and refuses the others: the signature verifies under the certificate's key and not for another message (ECDSA P-256, Ed25519, and RSA under the three RSA-PSS and three PKCS #1 v1.5 schemes), a P-384 signature is the canra `ecdsa-sign-p384` vector's, a key and a scheme that do not fit are `internalError`, and an RSA-PSS salt shorter than the digest is `internalError`.
 ```maxon
@@ -2136,7 +1977,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -2144,27 +1984,22 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
 		text.append("{byte:02x}")
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -2175,14 +2010,11 @@ function exercise(label String, certificate ByteArray, key TlsPrivateKey, scheme
 	let publicKey = parsed.publicKey()
 	let message = "content to sign".toByteArray()
 	let other = "content to forge".toByteArray()
-
 	for scheme in schemes 'eachScheme'
 		let signature = try key.sign(scheme, message: message, salt: salt) otherwise panic("the key refused to sign")
-
 		try scheme.requireSignature(publicKey, message: message, signature: signature) otherwise (failure) 'rejected'
 			print("{label} {scheme.name} rejected {failure}\n")
 		end 'rejected'
-
 		try scheme.requireSignature(publicKey, message: other, signature: signature) otherwise (failure) 'forged'
 			print("{label} {scheme.name} {scheme.code()} verifies, other message {failure}\n")
 		end 'forged'
@@ -2191,36 +2023,28 @@ end 'exercise'
 
 function main() returns ExitCode
 	let salt = fromHex("4487405e8e4edd434eb92c463868df0e496800e4ebc4ec903f93bcf2e86dd447301b9af23b8237672495d313086169681e401644d11649ae69a99b655e8d5cbf")
-
 	exercise("p256", certificate: fromHex("3082016b30820111a00302010202016e300a06082a8648ce3d04030230163114301206035504030c0b436c69656e7420526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a3010310e300c06035504030c05616c6963653059301306072a8648ce3d020106082a8648ce3d0301070342000445ed538d789570081e327a105a4f0b3a8c146e68fa5b4fa852c5f006f1294b0ccfb91515422cdd61c2e34f354d7ff50528a1e80aad5b4ea3b0f2c6d4fed662d6a3563054300c0603551d130101ff04023000301f0603551d23041830168014b403e63e7c1c8a1890af5fb031868a5afe1d8376300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070302300a06082a8648ce3d04030203480030450221009a640c79afa46ecd65e2ce7f2f960e2c3963a7a3e1383c34ae3958623f1f1c5002207775c241b743bde620aed311c3c7d90a60587c23e70d1aae306966873f7e7d91"), key: TlsPrivateKey.ecP256(fromHex("fd7e8e00621840dac0226ea921c19c18e46a79d944d6a3308b3f64cf009d82da")), schemes: SchemeArray from [TlsSignatureScheme.ecdsaSecp256r1Sha256], salt: salt)
 	exercise("ed25519", certificate: fromHex("3082013c3081e2a003020102020176300a06082a8648ce3d04030230163114301206035504030c0b436c69656e7420526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a3010310e300c06035504030c056361726f6c302a300506032b6570032100f004952b22a93a2274111343d8b740acb309a18255094b6ab57d90ad545bc0b4a3563054300c0603551d130101ff04023000301f0603551d23041830168014b403e63e7c1c8a1890af5fb031868a5afe1d8376300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070302300a06082a8648ce3d0403020349003046022100af38b2ee559ea1c36ad386fb553c43c108109c6c4ce1ab62dd7e2567987d1644022100a33596c2359214abef9ea098e3ad30ed3bc52d48c3a40d5b4ed558f069298dfd"), key: TlsPrivateKey.ed25519(fromHex("8408cd68c509089a76695eb5c519ff0966fad7246013da6e9619f3032f71e404")), schemes: SchemeArray from [TlsSignatureScheme.ed25519], salt: salt)
 	exercise("rsa", certificate: fromHex("30820234308201daa003020102020175300a06082a8648ce3d04030230163114301206035504030c0b436c69656e7420526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a300e310c300a06035504030c03626f6230820122300d06092a864886f70d01010105000382010f003082010a0282010100b4ce089a881ca602e8f42fe171f946cd7480617120b3013becf99188e60f79e0231cd898bce1150d858988318af87bba9f146f468208fcf2119c2c672b3bce84337b91c630fcd0063e5639dcccd8b3cd491161826171e200c6240a48d7b6abea22d729a00853ced0cee0d799de7644580294af4de0dd96bb6064f28cc17e29a077668f9317dc31f691d41df9b9e1a472b98f6df35eaf208d6873b529efbf861c2da3631268fbeb639d95295767b62bd968a39ae1f8ccba5cf07ab1f6e064f91f25dbd829a92ea4472ad282a1d13acee1e4bdfc12eab1ba3dd2a0b7e96941533b5e1ac7fd625ca4144abde73096e9248e341d58626576e02fa2675e3dbf65265d0203010001a3563054300c0603551d130101ff04023000301f0603551d23041830168014b403e63e7c1c8a1890af5fb031868a5afe1d8376300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070302300a06082a8648ce3d0403020348003045022035a866be9f42da07b71e1df23a9c60a0ea5620dd55388f5ddb71bb848ab6711e022100a1502d0bfb23d04f46a5d2187bdffc938b1aebe54b36b54622c0c58c154cf2ac"), key: TlsPrivateKey.rsa(try RsaPrivateKey.parse(fromHex("308204bd020100300d06092a864886f70d0101010500048204a7308204a30201000282010100b4ce089a881ca602e8f42fe171f946cd7480617120b3013becf99188e60f79e0231cd898bce1150d858988318af87bba9f146f468208fcf2119c2c672b3bce84337b91c630fcd0063e5639dcccd8b3cd491161826171e200c6240a48d7b6abea22d729a00853ced0cee0d799de7644580294af4de0dd96bb6064f28cc17e29a077668f9317dc31f691d41df9b9e1a472b98f6df35eaf208d6873b529efbf861c2da3631268fbeb639d95295767b62bd968a39ae1f8ccba5cf07ab1f6e064f91f25dbd829a92ea4472ad282a1d13acee1e4bdfc12eab1ba3dd2a0b7e96941533b5e1ac7fd625ca4144abde73096e9248e341d58626576e02fa2675e3dbf65265d02030100010282010045df65c5ca9a3fb1da331c19e500efd2d09618922e8fdf0738a28e12b8cdfc4c9965397375730abec9ff878995ea476eacb1a9fb369fa099302309a9e93458b010714db9a90eda99bf17758f15ff1d25557a891368f328e321afa5e5d6af7aaaa6423e8ce10afa5f09c42cae0321f3718bb5c835b19410ff62d640421338dd7ec628dc43300c23e36bb201c57474de8bd382a64ae081a8a81bf0ecce10169ab362fa3b3736633a2045041e393493bd44c7795c88a9e74a348f6b3da074469db759e29bd7054d2ac252f7efbf49b14c40dbd442abf51091580e0e21e2a01322840ac3f8d4634bccd79cfd41fdb615e07bd1cb858d6e76f3b9e94fd032a5ea290502818100e9d14e6b52e82ead2112a1ec53f521fb9f81384fcb6ad79948afab9b434345db1fe0759b6b7cf787091698d23ec129370cb35ff478c359a7582c5e13c23c15ed919b778fb91219b0c09e6e922f62021d26632c33d8206bd78717f606ec43669e37cdaee172360e2b4f08827a6fc43e4cee822784a20e224bd1b5935d0505c35f02818100c5f536aee5b2f848afc370d68fa2ac1503e4f8c3b85631bf9baaadf0c03055612634b819ee8ac36e217be9f35b6d02f3d206bae460e51eba2adef5a7c40ee3ebf8856a94da2f90488c15051e96593087e4d2e331fd490fce4cd8a8f8b20a3d5cfb865ce0d392f85351a2ddb3bc82d878943370e64b4b5dd8d90e72092b0bcbc302818100ddc23afb0555dab72f2fe9cd27cfcd9c45aa9c0aea25fa37923db2a77e42f6a51df597f5811bb3f429c579c9a5e533bed757e5010bec5342a918e35d201236c5ec1ca467f6a259254f7ab3ea07f08f8ab016cd1c9ab61d31fc19d8a8b63a32c08ab29453942bfa824ee20646336ccf9dcd743a20cc465576cd7dc6372a054e47028180008cbbc8248f28ad5aff99f29e977f0ed7e1ece6ee3e1f093f2f6c283d00655c4db4dbc606a98ffd604e6dc9e5391a46ff1051b88ca4563f821af867acddb5b8540a5acf6b03b2cce0c6b62aed93f5d48ac823256264af8c8d1e14ea0be4876318b7b8ce4f081b746fc79a0203c6013fe4797818cba0bbf3fc36540ebe75dbed028180607cc46d66a8c6c0599730342557c5fba4e2c5ce59cb965be8889fc3e1f3b40fda0f8d09a9ba65a55c3df93f1c7540493dfe0345f5060082417442c0f31259fe8923aa19020a143af648d916ac3f11f6449ad7471fc1ccdb6b8cfd95c71fc27a6113efe24a6884f0fb804cd75e94574785436e1593ee4511431b32cf15040e5a")) otherwise panic("the case\'s RSA key was refused")), schemes: SchemeArray from [TlsSignatureScheme.rsaPssRsaeSha256, TlsSignatureScheme.rsaPssRsaeSha384, TlsSignatureScheme.rsaPssRsaeSha512, TlsSignatureScheme.rsaPkcs1Sha256, TlsSignatureScheme.rsaPkcs1Sha384, TlsSignatureScheme.rsaPkcs1Sha512], salt: salt)
-
 	let p384 = TlsPrivateKey.ecP384(fromHex("6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5"))
 	let signed = try p384.sign(TlsSignatureScheme.ecdsaSecp384r1Sha384, message: fromHex("73616d706c65"), salt: salt) otherwise return 1
-
 	print("p384 sample matches {toHex(signed) == "306602310094edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe4602310099ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8"}\n")
-
 	if let _ = try p384.sign(TlsSignatureScheme.ed25519, message: fromHex("00"), salt: salt) 'accepted'
 		print("p384 key with ed25519 scheme signed\n")
 	end 'accepted' else (failure) 'mismatch'
 		print("p384 key with ed25519 scheme {failure}\n")
 	end 'mismatch'
-
 	if let _ = try p384.sign(TlsSignatureScheme.rsaPssRsaeSha256, message: fromHex("00"), salt: salt) 'accepted'
 		print("p384 key with rsa scheme signed\n")
 	end 'accepted' else (failure) 'rsaScheme'
 		print("p384 key with rsa scheme {failure}\n")
 	end 'rsaScheme'
-
 	let rsaKey = TlsPrivateKey.rsa(try RsaPrivateKey.parse(fromHex("308204bd020100300d06092a864886f70d0101010500048204a7308204a30201000282010100b4ce089a881ca602e8f42fe171f946cd7480617120b3013becf99188e60f79e0231cd898bce1150d858988318af87bba9f146f468208fcf2119c2c672b3bce84337b91c630fcd0063e5639dcccd8b3cd491161826171e200c6240a48d7b6abea22d729a00853ced0cee0d799de7644580294af4de0dd96bb6064f28cc17e29a077668f9317dc31f691d41df9b9e1a472b98f6df35eaf208d6873b529efbf861c2da3631268fbeb639d95295767b62bd968a39ae1f8ccba5cf07ab1f6e064f91f25dbd829a92ea4472ad282a1d13acee1e4bdfc12eab1ba3dd2a0b7e96941533b5e1ac7fd625ca4144abde73096e9248e341d58626576e02fa2675e3dbf65265d02030100010282010045df65c5ca9a3fb1da331c19e500efd2d09618922e8fdf0738a28e12b8cdfc4c9965397375730abec9ff878995ea476eacb1a9fb369fa099302309a9e93458b010714db9a90eda99bf17758f15ff1d25557a891368f328e321afa5e5d6af7aaaa6423e8ce10afa5f09c42cae0321f3718bb5c835b19410ff62d640421338dd7ec628dc43300c23e36bb201c57474de8bd382a64ae081a8a81bf0ecce10169ab362fa3b3736633a2045041e393493bd44c7795c88a9e74a348f6b3da074469db759e29bd7054d2ac252f7efbf49b14c40dbd442abf51091580e0e21e2a01322840ac3f8d4634bccd79cfd41fdb615e07bd1cb858d6e76f3b9e94fd032a5ea290502818100e9d14e6b52e82ead2112a1ec53f521fb9f81384fcb6ad79948afab9b434345db1fe0759b6b7cf787091698d23ec129370cb35ff478c359a7582c5e13c23c15ed919b778fb91219b0c09e6e922f62021d26632c33d8206bd78717f606ec43669e37cdaee172360e2b4f08827a6fc43e4cee822784a20e224bd1b5935d0505c35f02818100c5f536aee5b2f848afc370d68fa2ac1503e4f8c3b85631bf9baaadf0c03055612634b819ee8ac36e217be9f35b6d02f3d206bae460e51eba2adef5a7c40ee3ebf8856a94da2f90488c15051e96593087e4d2e331fd490fce4cd8a8f8b20a3d5cfb865ce0d392f85351a2ddb3bc82d878943370e64b4b5dd8d90e72092b0bcbc302818100ddc23afb0555dab72f2fe9cd27cfcd9c45aa9c0aea25fa37923db2a77e42f6a51df597f5811bb3f429c579c9a5e533bed757e5010bec5342a918e35d201236c5ec1ca467f6a259254f7ab3ea07f08f8ab016cd1c9ab61d31fc19d8a8b63a32c08ab29453942bfa824ee20646336ccf9dcd743a20cc465576cd7dc6372a054e47028180008cbbc8248f28ad5aff99f29e977f0ed7e1ece6ee3e1f093f2f6c283d00655c4db4dbc606a98ffd604e6dc9e5391a46ff1051b88ca4563f821af867acddb5b8540a5acf6b03b2cce0c6b62aed93f5d48ac823256264af8c8d1e14ea0be4876318b7b8ce4f081b746fc79a0203c6013fe4797818cba0bbf3fc36540ebe75dbed028180607cc46d66a8c6c0599730342557c5fba4e2c5ce59cb965be8889fc3e1f3b40fda0f8d09a9ba65a55c3df93f1c7540493dfe0345f5060082417442c0f31259fe8923aa19020a143af648d916ac3f11f6449ad7471fc1ccdb6b8cfd95c71fc27a6113efe24a6884f0fb804cd75e94574785436e1593ee4511431b32cf15040e5a")) otherwise panic("the case\'s RSA key was refused"))
-
 	if let _ = try rsaKey.sign(TlsSignatureScheme.rsaPssRsaeSha512, message: fromHex("00"), salt: fromHex("0102")) 'accepted'
 		print("rsa key with a 2 byte salt signed\n")
 	end 'accepted' else (failure) 'shortSalt'
 		print("rsa key with a 2 byte salt {failure}\n")
 	end 'shortSalt'
-
 	return 0
 end 'main'
 ```
@@ -2243,14 +2067,14 @@ rsa key with a 2 byte salt internalError
 ```
 
 <!-- test: tls-handshake.the-default-peer-trusts-the-operating-system-roots -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
+<!-- skip: language difference: system trust is verified through the platform, as current Go does: there is no pool of system roots to read (maxon's TrustStore.systemRoots and SystemRoots are left out) (README, Where it differs from Maxon: System trust is verified through the platform, as current Go does: there is no pool of system roots to read) -->
 <!-- tier: stdlib/helpers/tls -->
 `SystemRoots.authenticator` builds a peer that verifies a chain against the roots `TrustStore.systemRoots` returns, at the time and for the purpose it is given. The roots are the machine's own, so the case asserts that there are some.
 ```maxon
 function main() returns ExitCode
 	let peer = try SystemRoots.authenticator(X509Purpose.serverAuth, now: WallClock.nowUnixSeconds()) otherwise return 1
-
 	print("roots={peer.anchors.der().count() > 0} now={peer.now > 0} purpose={peer.purpose.name} authenticates={peer.authenticates()}\n")
-
 	return 0
 end 'main'
 ```
@@ -2262,11 +2086,12 @@ roots=true now=true purpose=serverAuth authenticates=true
 ```
 
 <!-- test: tls-handshake.a-user-program-cannot-name-the-replay-seam -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
+<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsClientReplay`, the test seam's driver: it is unexported code, and the replay seam is reached only by library-tier source.
 ```maxon
 function main() returns ExitCode
 	let seam = TlsClientReplay.create()
-
 	return 0
 end 'main'
 ```
@@ -2275,11 +2100,12 @@ error E3008: <fragment>:3:13: type 'TlsClientReplay' is not exported
 ```
 
 <!-- test: tls-handshake.a-user-program-cannot-name-the-unauthenticated-peer -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
+<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsUnauthenticatedPeer`, the peer that skips every check: it is unexported code, and the replay seam is reached only by library-tier source.
 ```maxon
 function main() returns ExitCode
 	let seam = TlsUnauthenticatedPeer.create()
-
 	return 0
 end 'main'
 ```
@@ -2288,11 +2114,12 @@ error E3008: <fragment>:3:13: type 'TlsUnauthenticatedPeer' is not exported
 ```
 
 <!-- test: tls-handshake.a-user-program-cannot-name-the-replaced-client-hello -->
+<!-- native: every test runs TLS handshakes, their key schedules, signatures and key exchanges over bignums and curves, which the interpreter runs past the run deadline of 10 seconds -->
+<!-- positions: moved -->
 A program outside `stdlib/` cannot name `TlsReplacedClientHello`, the source that replaces the ClientHello: it is unexported code, and the replay seam is reached only by library-tier source.
 ```maxon
 function main() returns ExitCode
 	let seam = TlsReplacedClientHello.create()
-
 	return 0
 end 'main'
 ```

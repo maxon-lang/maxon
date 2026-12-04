@@ -1,0 +1,385 @@
+// `gate selftime` records how long the compiler takes to build maxon-bin/, so that the cost of the compiler's own build is on record at
+// every landing (`gate land` runs it after a push that changes the compiler) and not only when somebody remembers. It builds maxon-bin/
+// with the seed (C1), with C1 (C2) and with C2 once more, each without the build cache, and appends a row to
+// docs/self-compile-times.md. A row holds the lines of maxon-bin/, the three wall times, the size of C2's code, the peak of the memory of
+// C2's build, the host and C2's rebuild with a warm cache after one module is touched (cachedRebuild); the host is the machine's
+// name and its target: the times of two machines are not comparable, even of one target, and the watch compares a machine only with
+// itself. The numbers are a record and not a benchmark, except that C2's time is the best of runs builds.
+
+let treeFlag = "--tree="
+
+let commitFlag = "--commit="
+
+let noteFlag = "--note="
+
+let tableFlag = "--table="
+
+let usage = "selftime: it takes --tree=<dir> --commit=<rev> --note=<text> --table=<file>"
+
+// machineVariable names the machine of the rows when it is set, in place of the machine's hostname: a cloud container, whose
+// hostname is different every time, is `cloud` in every row.
+let machineVariable = "MAXON_SELFTIME_MACHINE"
+
+// runs is how many times C2 builds maxon-bin/, of which the fastest is the row's C2 time, and how many times it rebuilds it after a
+// touch, of which the fastest is the Cached column's.
+let runs = 3
+
+// cachedModule is the module whose touch the Cached column times: one in the middle of the graph, which the back end and the driver
+// name and which names the front end, so that the rebuild compiles it again and links every module.
+let cachedModule = "check"
+
+// skipTable's rows say which spec tests run, and change no code of the compiler.
+let skipTable = "maxon-bin/driver/skips.tsv"
+
+// callsForTiming is whether the files that a landing changes call for a timing of the build: the compiler and its runtime, but not
+// the skip table.
+export function callsForTiming(changed StringArray) returns bool
+	for path in changed 'paths'
+		if (path.startsWith("maxon-bin/") or path.startsWith("runtime/")) and path != skipTable then return true
+	end 'paths'
+	return false
+end 'callsForTiming'
+
+// Options are the arguments of `gate selftime`.
+export type Options
+	// tree is the checkout whose maxon-bin/ is built, with its own seed, runtime/ and stdlib/: the repository's own by default.
+	export var tree as String
+	// commit is the revision of the tree that the row is for (HEAD by default), and note is what the row says of it (its subject).
+	export var commit as String
+	export var note as String
+	// table is the file the row is written to.
+	export var table as String
+
+	export static function defaults() returns Options
+		return Options{tree: ".", commit: "HEAD", note: "", table: tablePath.clone()}
+	end 'defaults'
+
+	static function parse(args StringArray) returns Options throws sys.Failure
+		var o = Options.defaults()
+		for a in args 'args'
+			if a.startsWith(treeFlag) 'tree'
+				o.tree = value(a, flag: treeFlag)
+			end 'tree' else if a.startsWith(commitFlag) 'commit'
+				o.commit = value(a, flag: commitFlag)
+			end 'commit' else if a.startsWith(noteFlag) 'note'
+				o.note = value(a, flag: noteFlag)
+			end 'note' else if a.startsWith(tableFlag) 'table'
+				o.table = value(a, flag: tableFlag)
+			end 'table' else 'unknown'
+				throw sys.fail("selftime: no argument \"{a}\": it takes {treeFlag}<dir> {commitFlag}<rev> {noteFlag}<text> {tableFlag}<file>")
+			end 'unknown'
+		end 'args'
+		return o
+	end 'parse'
+end 'Options'
+
+function value(arg String, flag String) returns String
+	return arg.sliceBytes(flag.byteLength(), endPos: arg.byteLength()).clone()
+end 'value'
+
+// run is `gate selftime`, and `gate selftime union <base> <ours> <theirs> <out>`, the merge of the table's rows in a conflict.
+export function run(args StringArray) returns ExitCode
+	try runCommand(args) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'run'
+
+function runCommand(args StringArray) throws sys.Failure
+	if args.count() > 0 and args.get(0) == "union" 'union'
+		if args.count() != 5 then throw sys.fail("usage: gate selftime union <base> <ours> <theirs> <out>")
+		let merged = try union(try sys.readText(args.get(1)), ours: try sys.readText(args.get(2)), theirs: try sys.readText(args.get(3)))
+		try sys.writeText(args.get(4), text: merged)
+		return
+	end 'union'
+	let o = try Options.parse(args)
+	// The table is read before the builds, which take a while to end in a file that cannot take their row.
+	try checkTable(o.table)
+	var record = try measure(o, log: Log.printed)
+	let watch = try recordRow(o.table, record: record)
+	print("{record.row()}\n")
+	if watch.text() != "" then print("{watch.text()}\n")
+end 'runCommand'
+
+// landingWords are what the line of a landing says of the timing.
+export function landingWords(record Record, watch Watch) returns String
+	var words = "; self compile C2 {record.c2 / sys.millisecond} ms on {record.host} ({record.millisPerThousandLines():.1} ms per 1000 lines of maxon-bin/)"
+	if watch.text() != "" then words = "{words}; {watch.text()}"
+	return words
+end 'landingWords'
+
+// commitMessage is the message of the commit that puts the row on main.
+export function commitMessage(record Record) returns String
+	return "Self compile time of {record.commit}: C2 {record.c2 / sys.millisecond} ms on {record.host}"
+end 'commitMessage'
+
+// Log is where a measurement says what it builds.
+export enum Log
+	printed
+	silent
+end 'Log'
+
+function say(log Log, line String)
+	match log 'log'
+		printed then print("{line}\n")
+		silent then return
+	end 'log'
+end 'say'
+
+// checkTable fails when the file cannot take a row: it is missing or has no table of rows, or has a row that is not read.
+export function checkTable(table String) throws sys.Failure
+	_ = try readRows(try sys.readText(table)) otherwise (error) 'unread'
+		throw sys.fail("{table}: {error.text()}")
+	end 'unread'
+end 'checkTable'
+
+// recordRow marks the record by the watch against the table's rows and writes its row into the table, in the order of the dates and
+// in place of the row of its commit that a measurement made before.
+export function recordRow(table String, mutates record Record) returns Watch throws sys.Failure
+	let text = try sys.readText(table)
+	let read = try readRows(text) otherwise (error) 'unread'
+		throw sys.fail("{table}: {error.text()}")
+	end 'unread'
+	let watch = watchRecord(read, record: record)
+	record.watch = watch.cell.clone()
+	let updated = try insertRow(text, record: record) otherwise (error) 'refused'
+		throw sys.fail("{table}: {error.text()}")
+	end 'refused'
+	try sys.writeText(table, text: updated)
+	return watch
+end 'recordRow'
+
+// machine is the name that the machine's rows carry: the variable's value when it is set, else the hostname, lowercased, with each
+// run of blanks one hyphen and no bar, which a name in a cell could not hold.
+export function machine(named String, hostname String) returns String throws sys.Failure
+	var name = named.clone()
+	if name == "" then name = hostname.clone()
+	name = sys.fields(name.replace(cellSeparator, with: "-")).joined(separator: "-").toLower()
+	if name == "" then throw sys.fail("selftime: the machine's name is empty: set {machineVariable}")
+	return name
+end 'machine'
+
+function thisMachine() returns String throws sys.Failure
+	let named = try Process.environmentVariable(machineVariable) otherwise ""
+	if named != "" then return try machine(named, hostname: "")
+	let hostname = try Process.hostname() otherwise (e) 'unnamed'
+		throw sys.fail("selftime: the machine's name is not known ({e.name}): set {machineVariable}")
+	end 'unnamed'
+	return try machine("", hostname: hostname)
+end 'thisMachine'
+
+// measure builds maxon-bin/ of the options' tree with the seed, C1 and C2, and gives the record of the builds: everything but the watch.
+// The caller holds the machine's lock of the heavy commands, which the builds take every core of.
+export function measure(o Options, log Log) returns Record throws sys.Failure
+	let tree = try sys.absolute(o.tree)
+	var info = StringArray.create(0)
+	info.append(["-C", tree.clone(), "log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
+	let said = sys.lines(try sys.capture("", env: sys.noEnvironment(), name: "git", args: info))
+	if said.count() < 3 then throw sys.fail("selftime: git does not say the commit {o.commit} of {tree}")
+	var note = o.note.clone()
+	if note == "" then note = said.get(2).clone()
+	let lines = try countSelfLines(tree)
+	let host = hostCell(try thisMachine(), target: hosts.target())
+	// The compilers that maxon-bin/ builds find runtime/ and stdlib/ by walking up from their own executable: they are built inside the
+	// tree.
+	let work = sys.joined(sys.joined(tree, rel: "bin"), rel: "selftime-{Process.id()}")
+	try sys.makeDirectories(work)
+	var record = try timeBuilds(tree, work: work, log: log) otherwise (error) 'failed'
+		sys.removeTree(work)
+		throw error
+	end 'failed'
+	sys.removeTree(work)
+	record.date = said.get(1).clone()
+	record.commit = said.get(0).clone()
+	record.note = note
+	record.host = host
+	record.lines = lines
+	return record
+end 'measure'
+
+// Build is a build of maxon-bin/ as it was measured: its wall time, the most memory it held resident and the most it had committed, each 0
+// where the system does not say, and what the machine did beside it (busyVerdict), "" on a quiet machine.
+type Build
+	var elapsed as sys.Nanos
+	var peakResident as Count
+	var peakCommit as Count
+	var busy as String
+
+	static function make(elapsed sys.Nanos, busy String) returns Build
+		return Build{elapsed: elapsed, peakResident: 0, peakCommit: 0, busy: busy.clone()}
+	end 'make'
+
+	// measured is a build whose memory is what the system measured of its compiler.
+	static function measured(elapsed sys.Nanos, usage ProcessUse, busy String) returns Build
+		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), busy: busy.clone()}
+	end 'measured'
+end 'Build'
+
+// noteMemory puts the memory of the build whose time is the record's C2 time in the record.
+function noteMemory(mutates record Record, build Build)
+	record.peakResident = build.peakResident
+	record.peakCommit = build.peakCommit
+end 'noteMemory'
+
+// Bracket is the listing of the machine's processes taken just before a timed build, which tells after the build whether the
+// machine was quiet through it.
+type Bracket
+	var before as Snapshot
+
+	static function open() returns Bracket throws sys.Failure
+		return Bracket{before: try snapshot()}
+	end 'open'
+
+	// verdict is busyVerdict of the processor time that other processes used since the bracket was opened, over the elapsed time.
+	function verdict(elapsed sys.Nanos) returns String throws sys.Failure
+		return busyVerdict(foreignUse(before, after: try snapshot(), own: Process.id() as Count), wall: elapsed, processors: Scheduler.machineCpuCount())
+	end 'verdict'
+end 'Bracket'
+
+// busyWords say that a timed build of the attempt was made on a busy machine, and what comes of it.
+function busyWords(what String, busy String, attempt Count) returns String
+	if attempt < busyAttempts then return "the machine was busy during {what} ({busy}): it is timed again"
+	return "the machine was busy during {what} ({busy}) in all {busyAttempts} attempts: the row is marked {busyCell}"
+end 'busyWords'
+
+// markBusy keeps the first busy verdict of the record's builds.
+function markBusy(mutates record Record, busy String)
+	if record.busy == "" then record.busy = busy.clone()
+end 'markBusy'
+
+// timeBuilds is the seed's build of maxon-bin/ into C1, C1's into C2, and C2's runs builds of it, the fastest of which is the row's, and
+// C2's cached rebuild. A compiler that cannot build maxon-bin/ leaves its own cell and the cells after it empty, as the first rows have
+// them, except the seed, whose failure is the repository's. A build on a busy machine is timed again (build), and the record keeps the
+// first busy verdict that stayed.
+function timeBuilds(tree String, work String, log Log) returns Record throws sys.Failure
+	var record = Record.empty()
+	let exe = hosts.executableSuffix()
+	let seed = try sys.absolute(hosts.seedPath(hosts.target()))
+	let c1 = sys.joined(work, rel: "c1{exe}")
+	let c2 = sys.joined(work, rel: "c2{exe}")
+	let c3 = sys.joined(work, rel: "c3{exe}")
+	let bySeed = try build(tree, compiler: seed, output: c1, log: log) otherwise (error) 'seed'
+		throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
+	end 'seed'
+	record.seed = bySeed.elapsed
+	markBusy(record, busy: bySeed.busy)
+	say(log, line: "the seed builds maxon-bin/ in {bySeed.elapsed / sys.millisecond} ms")
+	let byC1 = try build(tree, compiler: c1, output: c2, log: log) otherwise (error) 'c1'
+		say(log, line: "selftime: C1 does not build maxon-bin/: {error.text()}")
+		return record
+	end 'c1'
+	record.c1 = byC1.elapsed
+	markBusy(record, busy: byC1.busy)
+	say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
+	var best = Build.make(0, busy: "")
+	for run in 1 upto try runs + 1 otherwise panic("selftime: too many runs") 'runs'
+		let byC2 = try build(tree, compiler: c2, output: c3, log: log) otherwise (error) 'c2'
+			say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
+			return record
+		end 'c2'
+		markBusy(record, busy: byC2.busy)
+		say(log, line: "C2 builds maxon-bin/ in {byC2.elapsed / sys.millisecond} ms (run {run} of {runs})")
+		if run == 1 or byC2.elapsed < best.elapsed then best = byC2
+	end 'runs'
+	record.c2 = best.elapsed
+	noteMemory(record, build: best)
+	record.textBytes = try codeSize(c2) otherwise (error) 'size'
+		throw sys.fail("selftime: {error.text()}")
+	end 'size'
+	var rebuildLog = ""
+	let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, times: runs, log: rebuildLog, said: log) otherwise (error) 'cached'
+		say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
+		return record
+	end 'cached'
+	record.cached = cached.elapsed
+	markBusy(record, busy: cached.busy)
+	return record
+end 'timeBuilds'
+
+// build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time and the peak of
+// its memory, timed again on a busy machine up to busyAttempts times in all.
+function build(tree String, compiler String, output String, log Log) returns Build throws sys.Failure
+	let args = try compilers.Builder.make().selfBuildArgs(compiler, path: output, extra: StringArray.create(0))
+	var env = EnvMap.create()
+	env.upsert(selftouch.cacheVariable.clone(), value: "off")
+	var last = Build.make(0, busy: "")
+	for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
+		let bracket = try Bracket.open()
+		let start = sys.now()
+		let out = try sys.ran(tree, env: env, name: compiler, args: args)
+		let elapsed = sys.since(start)
+		let busy = try bracket.verdict(elapsed)
+		if not out.succeeded then throw sys.fail("{compiler} build maxon-bin: {out.ending}\n{out.output}")
+		if not File.exists(try sys.pathOf(output)) then throw sys.fail("{compiler} build maxon-bin wrote no {output}")
+		last = Build.measured(elapsed, usage: out.usage, busy: busy)
+		if busy == "" then return last
+		say(log, line: busyWords("the build of maxon-bin/ by {compiler}", busy: busy, attempt: attempt))
+	end 'attempts'
+	return last
+end 'build'
+
+// cachedRebuild is the best time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
+// touched, times times, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module
+// and rebuilds, and says each rebuild.
+function cachedRebuild(tree String, compiler String, module String, times Count, mutates log String, said Log) returns Build throws sys.Failure
+	var modules = StringArray.create(0)
+	modules.push(module.clone())
+	var copied = try selftouch.Copy.make(tree, compiler: compiler, modules: modules)
+	let best = try timedRebuilds(copied, module: module, times: times, log: log, said: said) otherwise (error) 'failed'
+		copied.remove()
+		throw error
+	end 'failed'
+	copied.remove()
+	return best
+end 'cachedRebuild'
+
+// timedRebuilds is the best of the rebuilds after a touch, each timed again on a busy machine as build's are, with the first busy
+// verdict that stayed.
+function timedRebuilds(mutates copied selftouch.Copy, module String, times Count, mutates log String, said Log) returns Build throws sys.Failure
+	_ = try copied.build(log)
+	var best = 0 as sys.Nanos
+	var busy = ""
+	for run in 1 upto try times + 1 otherwise panic("selftime: too many runs") 'runs'
+		var rebuilt = 0 as sys.Nanos
+		for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
+			let bracket = try Bracket.open()
+			rebuilt = try copied.touch(0, log: log)
+			let verdict = try bracket.verdict(rebuilt)
+			if verdict == "" then break 'attempts'
+			say(said, line: busyWords("the rebuild after a touch of {module}", busy: verdict, attempt: attempt))
+			if attempt == busyAttempts and busy == "" then busy = verdict.clone()
+		end 'attempts'
+		say(said, line: "C2 rebuilds maxon-bin/ with its cache after a touch of {module} in {rebuilt / sys.millisecond} ms (run {run} of {times})")
+		if run == 1 or rebuilt < best then best = rebuilt
+	end 'runs'
+	return Build.make(best, busy: busy)
+end 'timedRebuilds'
+
+// countSelfLines is the lines of the tree's maxon-bin/ that are not blank, which is what the rows have counted since the first.
+export function countSelfLines(tree String) returns Count throws sys.Failure
+	return try countLinesBelow(sys.joined(tree, rel: "maxon-bin"))
+end 'countSelfLines'
+
+function countLinesBelow(dir String) returns Count throws sys.Failure
+	let listed = try Directory.list(try sys.pathOf(dir)) otherwise throw sys.fail("cannot list {dir}")
+	var lines = 0 as Count
+	for entry in listed 'each'
+		let name = entry.filename()
+		let path = sys.joined(dir, rel: name)
+		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
+			if not name.startsWith(".") then lines = try lines + (try countLinesBelow(path)) otherwise panic("selftime: lines past i64.max")
+		end 'directory' else if name.endsWith(".maxon") 'source'
+			lines = try lines + countNonBlankLines(try sys.readText(path)) otherwise panic("selftime: lines past i64.max")
+		end 'source'
+	end 'each'
+	return lines
+end 'countLinesBelow'
+
+export function countNonBlankLines(text String) returns Count
+	var n = 0 as Count
+	for line in sys.lines(text) 'lines'
+		if line.trim() != "" then n = try n + 1 otherwise panic("selftime: lines past the count")
+	end 'lines'
+	return n
+end 'countNonBlankLines'

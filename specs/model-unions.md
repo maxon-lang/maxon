@@ -25,7 +25,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Sh
 	none
-	held(r isolated Bk)
+	held(r Bk)
 end 'Sh'
 
 type Bk
@@ -45,7 +45,7 @@ type Bx
 end 'Bx'
 
 function main() returns ExitCode
-	let b = Bx.create(0)
+	var b = Bx.create(0)
 	let u = Sh.held(Bk.create(1))
 	match u 'x1'
 		none then break
@@ -66,7 +66,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -86,9 +86,9 @@ type Cnt
 end 'Cnt'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(0)) as isolated Ub
-	let f = freeze u
-	let c = Cnt.create(0)
+	let u = Ub.u1(Bx.create(0)) as Ub
+	let f = freeze(u)
+	var c = Cnt.create(0)
 	match f 'x1'
 		u0 then break
 		u1 then c.k = 3
@@ -108,7 +108,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -127,7 +127,7 @@ type Cnt
 	end 'create'
 end 'Cnt'
 
-function f(u Ub, c Cnt)
+function f(u Ub, mutates c Cnt)
 	match u 'x1'
 		u0 then break
 		u1 then c.k = 3
@@ -136,7 +136,7 @@ end 'f'
 
 function main() returns ExitCode
 	let u = Ub.u1(Bx.create(0))
-	let c = Cnt.create(0)
+	var c = Cnt.create(0)
 	f(u, c: c)
 	return 0
 end 'main'
@@ -153,7 +153,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -172,7 +172,7 @@ type Cnt
 	end 'create'
 end 'Cnt'
 
-function f(u immutable Ub, c Cnt)
+function f(u frozen with Ub, mutates c Cnt)
 	match u 'x1'
 		u0 then break
 		u1 then c.k = 3
@@ -180,9 +180,9 @@ function f(u immutable Ub, c Cnt)
 end 'f'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(0)) as isolated Ub
-	let fz = freeze u
-	let c = Cnt.create(0)
+	let u = Ub.u1(Bx.create(0)) as Ub
+	let fz = freeze(u)
+	var c = Cnt.create(0)
 	f(fz, c: c)
 	return 0
 end 'main'
@@ -219,9 +219,9 @@ type Cnt
 end 'Cnt'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(0)) as isolated Ub
-	let f = freeze u
-	let c = Cnt.create(0)
+	let u = Ub.u1(Bx.create(0)) as Ub
+	let f = freeze(u)
+	var c = Cnt.create(0)
 	match f 'x1'
 		u0 then break
 		u1 then c.k = 3
@@ -241,7 +241,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -260,15 +260,14 @@ type Cnt
 	end 'create'
 end 'Cnt'
 
-function touch(b Bx, c Cnt)
-	let _ = b
+function touch(b Bx, mutates c Cnt)
 	c.k = 3
 end 'touch'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(0)) as isolated Ub
-	let f = freeze u
-	let c = Cnt.create(0)
+	let u = Ub.u1(Bx.create(0)) as Ub
+	let f = freeze(u)
+	var c = Cnt.create(0)
 	match f 'x1'
 		u0 then break
 		u1(b) then touch(b, c: c)
@@ -281,6 +280,8 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-varpayload-nonlinear-iso-param -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `varpayload-nonlinear-iso-param` of redteamAE/p8.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
@@ -288,7 +289,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Sh
 	none
-	held(r isolated Bk)
+	held(r Bk)
 end 'Sh'
 
 type Bk
@@ -299,12 +300,11 @@ type Bk
 	end 'create'
 end 'Bk'
 
-function giveH(r isolated Bk) returns Sh
+function giveH(consumes r Bk) returns Sh
 	return Sh.held(r)
 end 'giveH'
 
-function useI(r isolated Bk)
-	let _ = r.code
+function useI(consumes r Bk)
 end 'useI'
 
 function main() returns ExitCode
@@ -328,7 +328,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -364,7 +364,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -374,7 +374,7 @@ type Bx
 		return Self{n: n}
 	end 'create'
 
-	function touch()
+	function touch(mutates self)
 		self.n = 1
 	end 'touch'
 end 'Bx'
@@ -400,6 +400,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-a9-method-call-inside-arm -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a9-method-call-inside-arm` of redteamAF.hand_af18, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -407,7 +408,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Vb
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vb'
 
 type Bx
@@ -443,7 +444,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -453,7 +454,7 @@ type Bx
 		return Self{n: n}
 	end 'create'
 
-	function touch()
+	function touch(mutates self)
 		self.n = 1
 	end 'touch'
 end 'Bx'
@@ -463,7 +464,7 @@ type Ho
 	var n as Num
 
 	static function create(u Ub, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'Ho'
 
@@ -488,6 +489,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-a15-isolated-var-match-then-peek -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a15-isolated-var-match-then-peek` of redteamAF.hand_af18, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -495,7 +498,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -518,7 +521,7 @@ function peek(u Ub)
 end 'peek'
 
 function main() returns ExitCode
-	let ub = Ub.u1(Bx.create(1)) as isolated Ub
+	let ub = Ub.u1(Bx.create(1)) as Ub
 	match ub 'x1'
 		u0 then break
 		u1 then peek(ub)
@@ -538,7 +541,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -549,16 +552,15 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let b = Bx.create(9) as isolated Bx
+	let b = Bx.create(9) as Bx
 	let u = Ub.u1(Bx.create(1))
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 	takeB(b)
 	return 0
@@ -569,6 +571,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-m3-copy-use-after-arm -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m3-copy-use-after-arm` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -579,7 +583,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -598,7 +602,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 	eatUT(u)
 	return 0
@@ -609,6 +613,8 @@ error E3102: <fragment>:30:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ag-m4-copy-use-after-arm-peek -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m4-copy-use-after-arm-peek` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -619,7 +625,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -638,9 +644,9 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -649,10 +655,12 @@ error E3102: <fragment>:30:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-ag-m8-copy-into-array -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m8-copy-into-array` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -660,7 +668,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -677,12 +685,12 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let keep = UTArray.create(0)
+	var keep = UTArray.create(0)
 	match u 'x1'
 		none then break
 		have then keep.push(u)
 	end 'x1'
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -691,6 +699,7 @@ error E3102: <fragment>:32:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-ag-m11-copy-return-from-fn -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m11-copy-return-from-fn` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -701,7 +710,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -745,7 +754,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -757,7 +766,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -774,7 +783,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 type Bx
@@ -806,7 +815,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -826,7 +835,7 @@ end 'eatUb'
 
 function main() returns ExitCode
 	let ub = Ub.u1(Bx.create(0))
-	let ua = ub
+	let ua = ub.clone()
 	match ub 'x1'
 		u0 then break
 		u1 then eatUb(ua)
@@ -843,6 +852,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -850,7 +860,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -859,12 +869,12 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -874,10 +884,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-var-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-var-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -885,7 +897,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -901,8 +913,8 @@ function eatUT(x UT)
 end 'eatUT'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
@@ -920,6 +932,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -927,7 +940,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -936,8 +949,8 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let sink = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	var sink = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
@@ -955,6 +968,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -962,7 +976,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -975,12 +989,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = (u if lg(1) != 0 else UT.have(Tk.create(2)))
+		have then _ = (u if lg(1) != 0 else UT.have(Tk.create(2)))
 	end 'x1'
 	return 0
 end 'main'
@@ -994,6 +1008,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1001,7 +1016,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1014,12 +1029,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = (UT.have(Tk.create(2)) if lg(1) != 0 else u)
+		have then _ = (UT.have(Tk.create(2)) if lg(1) != 0 else u)
 	end 'x1'
 	return 0
 end 'main'
@@ -1033,6 +1048,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1040,7 +1056,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1049,7 +1065,7 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
+	_ = UTArray.create(0)
 	let w = UT.have(Tk.create(2))
 	var u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -1068,6 +1084,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1075,7 +1092,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1084,8 +1101,8 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	var u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
@@ -1103,6 +1120,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1110,7 +1128,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1119,12 +1137,12 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -1134,10 +1152,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-var-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-var-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1145,7 +1165,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1154,8 +1174,8 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
@@ -1173,6 +1193,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -1180,7 +1201,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1189,8 +1210,8 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let _ = UTArray.create(0)
-	let _ = UT.have(Tk.create(2))
+	_ = UTArray.create(0)
+	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
@@ -1208,6 +1229,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1215,7 +1237,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1227,18 +1249,18 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
-		have then let _ = h
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -1252,6 +1274,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1259,7 +1282,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1271,18 +1294,17 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
 
 function eatHn(x Hn)
-	let _ = x.k
 end 'eatHn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1300,6 +1322,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1307,7 +1330,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1319,14 +1342,14 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
 
 function main() returns ExitCode
-	let sink = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	var sink = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1344,6 +1367,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1351,7 +1375,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1363,7 +1387,7 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
@@ -1373,12 +1397,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
-		have then let _ = (h if lg(1) != 0 else Hn.create(UT.none, k: 1))
+		have then _ = (h if lg(1) != 0 else Hn.create(UT.none, k: 1))
 	end 'x1'
 	return 0
 end 'main'
@@ -1392,6 +1416,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1399,7 +1424,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1411,7 +1436,7 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
@@ -1421,12 +1446,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
-		have then let _ = (Hn.create(UT.none, k: 1) if lg(1) != 0 else h)
+		have then _ = (Hn.create(UT.none, k: 1) if lg(1) != 0 else h)
 	end 'x1'
 	return 0
 end 'main'
@@ -1440,6 +1465,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1447,7 +1473,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1459,13 +1485,13 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
+	_ = HnArray.create(0)
 	let w = Hn.create(UT.none, k: 1)
 	var h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
@@ -1480,10 +1506,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-rec-slot-copy-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-rec-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1491,7 +1520,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1509,12 +1538,12 @@ type Hn
 end 'Hn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
-		have then let _ = h.u
+		have then let ignored1 = h.u
 	end 'x1'
 	return 0
 end 'main'
@@ -1528,6 +1557,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1535,7 +1565,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1547,15 +1577,15 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
-	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
+	var h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
 		have then h.u = UT.none
@@ -1568,10 +1598,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-rec-slot-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-rec-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1579,7 +1611,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1604,8 +1636,8 @@ function eatUT(x UT)
 end 'eatUT'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1623,6 +1655,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1630,7 +1663,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1642,18 +1675,18 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -1663,10 +1696,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-rec-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-rec-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1674,7 +1709,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1692,8 +1727,8 @@ type Hn
 end 'Hn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1711,6 +1746,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HnArray = Array with Hn
 
 union UT
@@ -1718,7 +1754,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1730,14 +1766,14 @@ type Hn
 	var u as UT
 	var k as Num
 
-	static function create(u UT, k Num) returns Self
+	static function create(consumes u UT, k Num) returns Self
 		return Self{u: u, k: k}
 	end 'create'
 end 'Hn'
 
 function main() returns ExitCode
-	let _ = HnArray.create(0)
-	let _ = Hn.create(UT.none, k: 1)
+	_ = HnArray.create(0)
+	_ = Hn.create(UT.none, k: 1)
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1755,6 +1791,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -1762,7 +1799,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1770,21 +1807,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
-		have then let _ = h
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -1794,10 +1831,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-urec-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-urec-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -1805,7 +1844,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1813,7 +1852,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -1829,8 +1868,8 @@ function eatHd(x Hd)
 end 'eatHd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -1848,6 +1887,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -1855,7 +1895,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1863,17 +1903,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let sink = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	var sink = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -1891,6 +1931,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -1898,7 +1939,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1906,10 +1947,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
@@ -1919,12 +1960,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
-		have then let _ = (h if lg(1) != 0 else Hd.create(UT.none))
+		have then _ = (h if lg(1) != 0 else Hd.create(UT.none))
 	end 'x1'
 	return 0
 end 'main'
@@ -1938,6 +1979,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -1945,7 +1987,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -1953,10 +1995,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
@@ -1966,12 +2008,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
-		have then let _ = (Hd.create(UT.none) if lg(1) != 0 else h)
+		have then _ = (Hd.create(UT.none) if lg(1) != 0 else h)
 	end 'x1'
 	return 0
 end 'main'
@@ -1985,6 +2027,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -1992,7 +2035,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2000,16 +2043,16 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
+	_ = HdArray.create(0)
 	let w = Hd.create(UT.none)
 	var h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
@@ -2024,10 +2067,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-urec-slot-copy-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-urec-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -2035,7 +2081,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2043,7 +2089,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -2052,12 +2098,12 @@ type Hd is unique
 end 'Hd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
-		have then let _ = h.u
+		have then let ignored1 = h.u
 	end 'x1'
 	return 0
 end 'main'
@@ -2071,6 +2117,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -2078,7 +2125,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2086,18 +2133,18 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
-	let h = Hd.create(UT.have(Tk.create(1)))
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
+	var h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
 		have then h.u = UT.none
@@ -2110,10 +2157,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-urec-slot-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-urec-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -2121,7 +2170,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2129,7 +2178,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -2145,8 +2194,8 @@ function eatUT(x UT)
 end 'eatUT'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2164,6 +2213,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -2171,7 +2221,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2179,21 +2229,21 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -2203,10 +2253,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-urec-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-urec-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -2214,7 +2266,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2222,7 +2274,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -2231,8 +2283,8 @@ type Hd is unique
 end 'Hd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2250,6 +2302,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HdArray = Array with Hd
 
 union UT
@@ -2257,7 +2310,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2265,17 +2318,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let _ = HdArray.create(0)
-	let _ = Hd.create(UT.none)
+	_ = HdArray.create(0)
+	_ = Hd.create(UT.none)
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2293,6 +2346,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2300,7 +2354,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2308,30 +2362,30 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
-		have then let _ = hV
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -2345,6 +2399,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2352,7 +2407,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2360,31 +2415,29 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function eatHx(x Hx)
-	let _ = x
-	let _ = 1 as Num
 end 'eatHx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2402,6 +2455,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2409,7 +2463,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2417,26 +2471,26 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let sink = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	var sink = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2454,6 +2508,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2461,7 +2516,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2469,19 +2524,19 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
@@ -2491,12 +2546,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
-		have then let _ = (hV if lg(1) != 0 else Hx.create(UT.none, h: Hd.create(UT.none)))
+		have then _ = (hV if lg(1) != 0 else Hx.create(UT.none, h: Hd.create(UT.none)))
 	end 'x1'
 	return 0
 end 'main'
@@ -2510,6 +2565,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2517,7 +2573,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2525,19 +2581,19 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
@@ -2547,12 +2603,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
-		have then let _ = (Hx.create(UT.none, h: Hd.create(UT.none)) if lg(1) != 0 else hV)
+		have then _ = (Hx.create(UT.none, h: Hd.create(UT.none)) if lg(1) != 0 else hV)
 	end 'x1'
 	return 0
 end 'main'
@@ -2566,6 +2622,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2573,7 +2630,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2581,25 +2638,25 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
+	_ = HxArray.create(0)
 	let w = Hx.create(UT.none, h: Hd.create(UT.none))
 	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
@@ -2614,10 +2671,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest-slot-copy-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-nest-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2625,7 +2685,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2633,7 +2693,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -2641,7 +2701,7 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
@@ -2651,12 +2711,12 @@ type Hx is unique
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
-		have then let _ = hV.h.u
+		have then let ignored1 = hV.h.u
 	end 'x1'
 	return 0
 end 'main'
@@ -2670,6 +2730,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2677,7 +2738,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2685,27 +2746,27 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
-	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
 		have then hV.h.u = UT.none
@@ -2718,10 +2779,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest-slot-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2729,7 +2792,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2737,7 +2800,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -2745,7 +2808,7 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
@@ -2762,8 +2825,8 @@ function eatUT(x UT)
 end 'eatUT'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2781,6 +2844,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2788,7 +2852,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2796,30 +2860,30 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -2829,10 +2893,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2840,7 +2906,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2848,7 +2914,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -2856,7 +2922,7 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
@@ -2866,8 +2932,8 @@ type Hx is unique
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2885,6 +2951,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2892,7 +2959,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2900,26 +2967,26 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2937,6 +3004,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2944,7 +3012,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -2952,30 +3020,30 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
-		have then let _ = hV
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -2989,6 +3057,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -2996,7 +3065,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3004,31 +3073,29 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function eatHx(x Hx)
-	let _ = x
-	let _ = 1 as Num
 end 'eatHx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3046,6 +3113,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3053,7 +3121,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3061,26 +3129,26 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let sink = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	var sink = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3098,6 +3166,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3105,7 +3174,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3113,19 +3182,19 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
@@ -3135,12 +3204,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
-		have then let _ = (hV if lg(1) != 0 else Hx.create(UT.none, h: Hd.create(UT.none)))
+		have then _ = (hV if lg(1) != 0 else Hx.create(UT.none, h: Hd.create(UT.none)))
 	end 'x1'
 	return 0
 end 'main'
@@ -3154,6 +3223,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3161,7 +3231,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3169,19 +3239,19 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
@@ -3191,12 +3261,12 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
-		have then let _ = (Hx.create(UT.none, h: Hd.create(UT.none)) if lg(1) != 0 else hV)
+		have then _ = (Hx.create(UT.none, h: Hd.create(UT.none)) if lg(1) != 0 else hV)
 	end 'x1'
 	return 0
 end 'main'
@@ -3210,6 +3280,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3217,7 +3288,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3225,25 +3296,25 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
+	_ = HxArray.create(0)
 	let w = Hx.create(UT.none, h: Hd.create(UT.none))
 	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
@@ -3258,10 +3329,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest2-slot-copy-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-nest2-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3269,7 +3343,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3277,7 +3351,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -3285,7 +3359,7 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
@@ -3295,12 +3369,12 @@ type Hx is unique
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
-		have then let _ = hV.u
+		have then let ignored1 = hV.u
 	end 'x1'
 	return 0
 end 'main'
@@ -3314,6 +3388,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3321,7 +3396,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3329,27 +3404,27 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
-	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
 		have then hV.u = UT.none
@@ -3362,10 +3437,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest2-slot-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest2-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3373,7 +3450,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3381,7 +3458,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -3389,7 +3466,7 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
@@ -3406,8 +3483,8 @@ function eatUT(x UT)
 end 'eatUT'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3425,6 +3502,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3432,7 +3510,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3440,30 +3518,30 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -3473,10 +3551,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest2-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest2-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3484,7 +3564,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3492,7 +3572,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -3500,7 +3580,7 @@ type Hd is unique
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
@@ -3510,8 +3590,8 @@ type Hx is unique
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3529,6 +3609,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias HxArray = Array with Hx
 
 union UT
@@ -3536,7 +3617,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3544,26 +3625,26 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UT
 	var h as Hd
 
-	static function create(u UT, h Hd) returns Self
+	static function create(consumes u UT, consumes h Hd) returns Self
 		return Self{u: u, h: h}
 	end 'create'
 end 'Hx'
 
 function main() returns ExitCode
-	let _ = HxArray.create(0)
-	let _ = Hx.create(UT.none, h: Hd.create(UT.none))
+	_ = HxArray.create(0)
+	_ = Hx.create(UT.none, h: Hd.create(UT.none))
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3587,7 +3668,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3598,7 +3679,7 @@ end 'Tk'
 function f(u UT)
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 end 'f'
 
@@ -3623,7 +3704,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3634,7 +3715,7 @@ end 'Tk'
 function f(u UT)
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 end 'f'
 
@@ -3648,6 +3729,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-param-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-param-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -3658,7 +3740,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3691,6 +3773,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-fparam-call-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-fparam-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -3701,7 +3784,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3743,7 +3826,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3754,7 +3837,7 @@ end 'Tk'
 function f(u UT)
 	match u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 end 'f'
 
@@ -3779,7 +3862,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3790,7 +3873,7 @@ end 'Tk'
 function f(u UT)
 	match u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 end 'f'
 
@@ -3804,6 +3887,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-param-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-param-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -3814,7 +3898,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3840,6 +3924,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-fparam-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-fparam-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -3850,7 +3935,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3885,7 +3970,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3921,7 +4006,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3946,6 +4031,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-call-no -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -3956,7 +4043,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -3964,14 +4051,14 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hs is unique
+type Hs is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
 		return Self{u: u}
 	end 'create'
 
-	function go(consuming self)
+	function go(consumes self)
 		match self.u 'x1'
 			none then break
 			have then eatHs(self)
@@ -3980,8 +4067,6 @@ type Hs is unique
 end 'Hs'
 
 function eatHs(x Hs)
-	let _ = x
-	let _ = 1 as Num
 end 'eatHs'
 
 function main() returns ExitCode
@@ -3996,6 +4081,8 @@ error E3102: <fragment>:39:2: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-copy-no -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4006,7 +4093,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4014,17 +4101,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hs is unique
+type Hs is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
 		return Self{u: u}
 	end 'create'
 
-	function go(consuming self)
+	function go(consumes self)
 		match self.u 'x1'
 			none then break
-			have then let _ = self
+			have then break
 		end 'x1'
 	end 'go'
 end 'Hs'
@@ -4041,6 +4128,8 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-slot-no -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-slot-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4051,7 +4140,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4059,17 +4148,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hs is unique
+type Hs is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
 		return Self{u: u}
 	end 'create'
 
-	function go(consuming self)
+	function go(consumes self)
 		match self.u 'x1'
 			none then break
-			have then let _ = self.u
+			have then break
 		end 'x1'
 	end 'go'
 end 'Hs'
@@ -4086,6 +4175,8 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-rd -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-rd` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4096,7 +4187,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4104,17 +4195,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hs is unique
+type Hs is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
 		return Self{u: u}
 	end 'create'
 
-	function go(consuming self)
+	function go(consumes self)
 		match self.u 'x1'
 			none then break
-			have(t) then let _ = t.n
+			have(t) then break
 		end 'x1'
 	end 'go'
 end 'Hs'
@@ -4131,6 +4222,8 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-wr -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4141,7 +4234,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4149,14 +4242,14 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hs is unique
+type Hs is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
 		return Self{u: u}
 	end 'create'
 
-	function go(consuming self)
+	function go(consumes self)
 		match self.u 'x1'
 			none then break
 			have(t) then t.n = 5
@@ -4176,6 +4269,8 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-no -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4186,7 +4281,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4194,14 +4289,14 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hs is unique
+type Hs is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
 		return Self{u: u}
 	end 'create'
 
-	function go(consuming self)
+	function go(consumes self)
 		match self.u 'x1'
 			none then break
 			have then break
@@ -4221,10 +4316,12 @@ error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ah-f2-for-copy-no -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f2-for-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4232,7 +4329,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4241,12 +4338,12 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let a = UTArray.create(0)
+	var a = UTArray.create(0)
 	a.push(UT.have(Tk.create(1)))
 	for e in a 'f1'
 		match e 'x2'
 			none then break
-			have then let _ = a
+			have then let ignored1 = a
 		end 'x2'
 	end 'f1'
 	return 0
@@ -4261,6 +4358,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4268,7 +4366,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4277,12 +4375,10 @@ type Tk is unique
 end 'Tk'
 
 function eatArr(x UTArray)
-	let _ = x
-	let _ = 1 as Num
 end 'eatArr'
 
 function main() returns ExitCode
-	let a = UTArray.create(0)
+	var a = UTArray.create(0)
 	a.push(UT.have(Tk.create(1)))
 	for e in a 'f1'
 		match e 'x2'
@@ -4298,10 +4394,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-for-assign-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f2-for-assign-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4309,7 +4408,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4334,10 +4433,13 @@ error E3203: <fragment>:24:14: 'a' roots what 'f1' lends or iterates and cannot 
 ```
 
 <!-- test: model-hand-ah-f2-for-copy-elem-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-for-copy-elem-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4345,7 +4447,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4359,7 +4461,7 @@ function main() returns ExitCode
 	for e in a 'f1'
 		match e 'x2'
 			none then break
-			have then let _ = e
+			have then let ignored1 = e
 		end 'x2'
 	end 'f1'
 	return 0
@@ -4370,10 +4472,12 @@ error E3214: <fragment>:24:18: cannot bind '_' to a unique value read out of a f
 ```
 
 <!-- test: model-hand-ah-f2-for-move-elem-no -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-for-move-elem-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4381,7 +4485,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4417,6 +4521,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4424,7 +4529,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4433,12 +4538,12 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let a = UTArray.create(0)
+	var a = UTArray.create(0)
 	a.push(UT.have(Tk.create(1)))
 	for e in a 'f1'
 		match e 'x2'
 			none then break
-			have(t) then let _ = t.n
+			have(t) then break
 		end 'x2'
 	end 'f1'
 	return 0
@@ -4449,10 +4554,12 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-for-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-for-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4460,7 +4567,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4489,6 +4596,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4496,7 +4604,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4505,7 +4613,7 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let a = UTArray.create(0)
+	var a = UTArray.create(0)
 	a.push(UT.have(Tk.create(1)))
 	for e in a 'f1'
 		match e 'x2'
@@ -4525,6 +4633,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UTArray = Array with UT
 
 union UT
@@ -4532,7 +4641,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4541,17 +4650,16 @@ type Tk is unique
 end 'Tk'
 
 function peekArr(x UTArray) returns Num
-	let _ = x
 	return 1
 end 'peekArr'
 
 function main() returns ExitCode
-	let a = UTArray.create(0)
+	var a = UTArray.create(0)
 	a.push(UT.have(Tk.create(1)))
 	for e in a 'f1'
 		match e 'x2'
 			none then break
-			have then let _ = peekArr(a)
+			have then _ = peekArr(a)
 		end 'x2'
 	end 'f1'
 	return 0
@@ -4562,6 +4670,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-idc-copy-no -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `idc-copy-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4572,7 +4681,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4580,16 +4689,16 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function id(x UT) returns UT
+function id(consumes x UT) returns UT
 	return x
 end 'id'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.have(Tk.create(2))
+	_ = UT.have(Tk.create(2))
 	match id(u) 'x1'
 		none then break
-		have then let _ = u
+		have then let ignored1 = u
 	end 'x1'
 	return 0
 end 'main'
@@ -4599,6 +4708,8 @@ error E3102: <fragment>:26:21: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-ah-cond3-copy-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `cond3-copy-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4609,7 +4720,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4626,7 +4737,7 @@ function main() returns ExitCode
 	let w = UT.have(Tk.create(2))
 	match (u if lg(1) != 0 else w) 'x1'
 		none then break
-		have then let _ = u
+		have then let ignored1 = u
 	end 'x1'
 	return 0
 end 'main'
@@ -4646,7 +4757,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4656,10 +4767,9 @@ end 'Tk'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.none
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -4669,6 +4779,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-idc-call-no -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `idc-call-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4679,7 +4790,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4694,13 +4805,13 @@ function eatUT(x UT)
 	end 'x1'
 end 'eatUT'
 
-function id(x UT) returns UT
+function id(consumes x UT) returns UT
 	return x
 end 'id'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.have(Tk.create(2))
+	_ = UT.have(Tk.create(2))
 	match id(u) 'x1'
 		none then break
 		have then eatUT(u)
@@ -4713,6 +4824,7 @@ error E3102: <fragment>:33:19: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-ah-cond3-call-no -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `cond3-call-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4723,7 +4835,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4767,7 +4879,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4784,7 +4896,6 @@ end 'eatUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.none
 	match u 'x1'
 		none then break
 		have then eatUT(u)
@@ -4807,7 +4918,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4815,7 +4926,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function id(x UT) returns UT
+function id(consumes x UT) returns UT
 	return x
 end 'id'
 
@@ -4824,7 +4935,7 @@ function main() returns ExitCode
 	let w = UT.have(Tk.create(2))
 	match id(u) 'x1'
 		none then break
-		have then let _ = w
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -4834,6 +4945,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-cond3-copy-w-no -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `cond3-copy-w-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -4844,7 +4957,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4861,7 +4974,7 @@ function main() returns ExitCode
 	let w = UT.have(Tk.create(2))
 	match (u if lg(1) != 0 else w) 'x1'
 		none then break
-		have then let _ = w
+		have then let ignored1 = w
 	end 'x1'
 	return 0
 end 'main'
@@ -4881,7 +4994,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4894,7 +5007,7 @@ function main() returns ExitCode
 	let w = UT.none
 	match u 'x1'
 		none then break
-		have then let _ = w
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -4914,7 +5027,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4922,16 +5035,16 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function id(x UT) returns UT
+function id(consumes x UT) returns UT
 	return x
 end 'id'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.have(Tk.create(2))
+	_ = UT.have(Tk.create(2))
 	match id(u) 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -4951,7 +5064,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4968,7 +5081,7 @@ function main() returns ExitCode
 	let w = UT.have(Tk.create(2))
 	match (u if lg(1) != 0 else w) 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -4988,7 +5101,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -4998,10 +5111,9 @@ end 'Tk'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.none
 	match u 'x1'
 		none then break
-		have(t) then let _ = t.n
+		have(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -5011,6 +5123,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-idc-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `idc-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -5021,7 +5134,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5035,7 +5148,7 @@ end 'id'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.have(Tk.create(2))
+	_ = UT.have(Tk.create(2))
 	match id(u) 'x1'
 		none then break
 		have(t) then t.n = 5
@@ -5048,6 +5161,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-cond3-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `cond3-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -5058,7 +5172,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5085,6 +5199,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-alias-before-nothing-wr -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `alias-before-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
@@ -5095,7 +5210,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5105,7 +5220,6 @@ end 'Tk'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.none
 	match u 'x1'
 		none then break
 		have(t) then t.n = 5
@@ -5128,7 +5242,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5136,13 +5250,13 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function id(x UT) returns UT
+function id(consumes x UT) returns UT
 	return x
 end 'id'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.have(Tk.create(2))
+	_ = UT.have(Tk.create(2))
 	match id(u) 'x1'
 		none then break
 		have then break
@@ -5165,7 +5279,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5202,7 +5316,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5212,7 +5326,6 @@ end 'Tk'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = UT.none
 	match u 'x1'
 		none then break
 		have then break
@@ -5225,6 +5338,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a1-lend-with-payload -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a1-lend-with-payload` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5235,7 +5349,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5247,7 +5361,7 @@ function bothT(x UT, y Tk)
 	y.n = 5
 	match x 'x1'
 		none then break
-		have(z) then let _ = z.n
+		have(z) then break
 	end 'x1'
 end 'bothT'
 
@@ -5275,7 +5389,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5286,9 +5400,9 @@ end 'Tk'
 function bothR(x UT, y Tk)
 	match x 'x1'
 		none then break
-		have(z) then let _ = z.n
+		have(z) then break
 	end 'x1'
-	let _ = y.n
+	let ignored1 = y.n
 end 'bothR'
 
 function main() returns ExitCode
@@ -5315,7 +5429,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5323,7 +5437,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -5337,7 +5451,7 @@ function f() returns UT
 end 'f'
 
 function main() returns ExitCode
-	let _ = f()
+	_ = f()
 	return 0
 end 'main'
 ```
@@ -5356,7 +5470,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5364,15 +5478,15 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -5380,7 +5494,7 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	match uV 'x1'
 		none then break
-		have then let _ = Hd.create(idUT(uV))
+		have then _ = Hd.create(idUT(uV))
 	end 'x1'
 	return 0
 end 'main'
@@ -5390,6 +5504,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a14-lend-result-after-reassign -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a14-lend-result-after-reassign` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5400,7 +5515,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5431,6 +5546,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-b12-two-recv -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `b12-two-recv` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5439,13 +5556,13 @@ typealias Num = int(i64.min to i64.max)
 union UT5
 	none
 	have(t Tk)
+
 	function cmp(o UT5) returns Num
-		let _ = o
 		return 1
 	end 'cmp'
 end 'UT5'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5457,7 +5574,7 @@ function main() returns ExitCode
 	let u = UT5.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u.cmp(u)
+		have then _ = u.cmp(u)
 	end 'x1'
 	return 0
 end 'main'
@@ -5467,6 +5584,7 @@ error E3102: <fragment>:25:27: 'u' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-ai-b14-lend-and-cond -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `b14-lend-and-cond` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5477,7 +5595,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5490,9 +5608,6 @@ function lg(x Num) returns Num
 end 'lg'
 
 function lend2(x UT, y UT)
-	let _ = x
-	let _ = y
-	let _ = 1 as Num
 end 'lend2'
 
 function main() returns ExitCode
@@ -5519,7 +5634,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5527,20 +5642,20 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-function clearHd(x Hd)
+function clearHd(mutates x Hd)
 	x.u = UT.none
 end 'clearHd'
 
 function main() returns ExitCode
-	let h = Hd.create(UT.have(Tk.create(1)))
+	var h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
 		have then clearHd(h)
@@ -5553,6 +5668,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-d7-root-writer-payload-pass -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3102, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `d7-root-writer-payload-pass` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5563,7 +5680,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5571,7 +5688,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -5581,7 +5698,6 @@ end 'Hd'
 
 function clearHdT(x Hd, y Tk)
 	x.u = UT.none
-	let _ = y.n
 end 'clearHdT'
 
 function main() returns ExitCode
@@ -5609,7 +5725,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -5618,8 +5734,6 @@ type Tk is unique
 end 'Tk'
 
 function readUT(x UT)
-	let _ = x
-	let _ = 1 as Num
 end 'readUT'
 
 function f() returns UT
@@ -5632,7 +5746,7 @@ function f() returns UT
 end 'f'
 
 function main() returns ExitCode
-	let _ = f()
+	_ = f()
 	return 0
 end 'main'
 ```
@@ -5641,15 +5755,18 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-i2-for-plain-array-match -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `i2-for-plain-array-match` of redteamAI.hand_ai4, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UbArray = Array with Ub
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5660,8 +5777,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
@@ -5688,7 +5804,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5703,17 +5819,16 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	var i = 2 as Num
 	while i != 0 'w1'
 		match u 'x2'
 			u0 then break
-			u1(o) then takeB(o)
+			u1(o) then takeB(o.clone())
 		end 'x2'
 		if lg(1) != 0 'i3'
 			break
@@ -5736,7 +5851,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5751,17 +5866,16 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	var i = 2 as Num
 	while i != 0 'w1'
 		match u 'x2'
 			u0 then break
-			u1(o) then takeB(o)
+			u1(o) then takeB(o.clone())
 		end 'x2'
 		u = Ub.u1(Bx.create(2))
 		if lg(1) != 0 'i3'
@@ -5771,7 +5885,7 @@ function main() returns ExitCode
 	end 'w1'
 	match u 'x4'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x4'
 	return 0
 end 'main'
@@ -5781,6 +5895,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-l3-loop-continue-before-refill -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l3-loop-continue-before-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5788,7 +5904,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5803,12 +5919,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	var i = 2 as Num
 	while i != 0 'w1'
 		i = lg(0)
@@ -5829,6 +5944,8 @@ error E3102: <fragment>:30:9: use of moved value 'u': it was moved in an earlier
 ```
 
 <!-- test: model-hand-ai-l4-loop-refill-conditional -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l4-loop-refill-conditional` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5836,7 +5953,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5851,12 +5968,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	var i = 2 as Num
 	while i != 0 'w1'
 		match u 'x2'
@@ -5876,6 +5992,8 @@ error E3102: <fragment>:29:9: use of moved value 'u': it was moved in an earlier
 ```
 
 <!-- test: model-hand-ai-l5-loop-arm-refill -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l5-loop-arm-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5883,7 +6001,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5899,7 +6017,7 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	var i = 2 as Num
 	while i != 0 'w1'
 		match u 'x2'
@@ -5916,6 +6034,7 @@ error E3102: <fragment>:25:9: use of moved value 'u': it was moved in an earlier
 ```
 
 <!-- test: model-hand-ai-l6-loop-arm-refill-both -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `l6-loop-arm-refill-both` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5923,7 +6042,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5938,12 +6057,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	var i = 2 as Num
 	while i != 0 'w1'
 		match u 'x2'
@@ -5964,6 +6082,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-l7-loop-while-cond-matches -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l7-loop-while-cond-matches` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -5971,7 +6091,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -5986,11 +6106,10 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function cnt(u isolated Ub) returns Num
+function cnt(consumes u Ub) returns Num
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -5999,7 +6118,7 @@ function cnt(u isolated Ub) returns Num
 end 'cnt'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	var i = 2 as Num
 	while cnt(u) != 0 'w1'
 		i = lg(0)
@@ -6019,7 +6138,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -6034,19 +6153,18 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
 	var i = 2 as Num
 	while i != 0 'w1'
-		var u = Ub.u1(Bx.create(5)) as isolated Ub
+		var u = Ub.u1(Bx.create(5)) as Ub
 		var j = 2 as Num
 		while j != 0 'w2'
 			match u 'x3'
 				u0 then break
-				u1(o) then takeB(o)
+				u1(o) then takeB(o.clone())
 			end 'x3'
 			u = Ub.u1(Bx.create(2))
 			j = lg(0)
@@ -6061,6 +6179,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-i1-both-arms-of-if -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i1-both-arms-of-if` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6068,7 +6188,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -6083,19 +6203,18 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -6116,6 +6235,8 @@ error E3102: <fragment>:45:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ai-i2-both-arms-of-if-var-refill-one -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i2-both-arms-of-if-var-refill-one` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6123,7 +6244,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -6138,12 +6259,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -6168,6 +6288,7 @@ error E3102: <fragment>:39:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-ai-i3-match-in-cond-of-if -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i3-match-in-cond-of-if` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
@@ -6175,7 +6296,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -6186,27 +6307,26 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
-function cnt(u isolated Ub) returns Num
+function cnt(consumes u Ub) returns Num
 	match u 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 1
 end 'cnt'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	if cnt(u) != 0 'i1'
 		eatUb(u)
 	end 'i1'
@@ -6218,6 +6338,8 @@ error E3102: <fragment>:39:9: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-aj-union-discard -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `union-discard` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6228,7 +6350,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6245,16 +6367,15 @@ type Kp
 end 'Kp'
 
 function f(t Tk, h Kp)
-	let _ = h
 	let u = t
-	let _ = UT.have(u)
+	_ = UT.have(u)
 end 'f'
 
 function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -6263,6 +6384,7 @@ error E3102: <fragment>:35:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-aj-union-literal-stored -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `union-literal-stored` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
@@ -6273,7 +6395,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6281,24 +6403,24 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
-function f(t Tk, h Hd)
+function f(consumes t Tk, mutates h Hd)
 	let uV = t
 	h.u = UT.have(uV)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -6314,7 +6436,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -6345,6 +6467,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-ca-union-cond -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `ca-union-cond` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
@@ -6363,7 +6487,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -6374,7 +6498,7 @@ end 'Tq'
 
 function main() returns ExitCode
 	let q = Tq.create(1, b: Bx.create(2))
-	let _ = UQ.have((q if 1 != 0 else q))
+	_ = UQ.have((q if 1 != 0 else q))
 	q.n = 6
 	return 0
 end 'main'
@@ -6384,10 +6508,13 @@ error E3102: <fragment>:29:2: use of moved value 'q': its ownership moved to ano
 ```
 
 <!-- test: model-hand-al-w-swap-r-while-r-lent -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-swap-r-while-r-lent` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TrArray = Array with Tr
 
 union UQ
@@ -6403,7 +6530,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tr is unique
+type Tr is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6411,7 +6538,7 @@ type Tr is unique
 	end 'create'
 end 'Tr'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 	var r as Tr
@@ -6427,8 +6554,7 @@ function rdR(rV Tr) returns Num
 end 'rdR'
 
 function both(rV Tr, x UQ)
-	let _ = x
-	let _ = rdR(rV)
+	_ = rdR(rV)
 end 'both'
 
 function main() returns ExitCode
@@ -6445,10 +6571,13 @@ error E3102: <fragment>:50:29: 'u' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-al-w-swap-r-arg-order -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-swap-r-arg-order` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TrArray = Array with Tr
 
 union UQ
@@ -6464,7 +6593,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tr is unique
+type Tr is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6472,7 +6601,7 @@ type Tr is unique
 	end 'create'
 end 'Tr'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 	var r as Tr
@@ -6484,7 +6613,6 @@ type Tq is unique
 end 'Tq'
 
 function both(x UQ, rV Tr)
-	let _ = x
 	rV.n = 4
 end 'both'
 
@@ -6502,6 +6630,8 @@ error E3102: <fragment>:46:21: 'u' is passed at two arguments of this call, and 
 ```
 
 <!-- test: model-hand-an-c1-cond-field-reassign -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c1-cond-field-reassign` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6512,7 +6642,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6520,7 +6650,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -6544,6 +6674,8 @@ error E3197: <fragment>:31:13: cannot write 'u' through 'h', which is read-only 
 ```
 
 <!-- test: model-hand-an-c1-cond-field-move -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c1-cond-field-move` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6554,7 +6686,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6562,7 +6694,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -6576,7 +6708,7 @@ function main() returns ExitCode
 	let g = Ht.create(UT.none, n: 0)
 	match (h if 1 != 0 else g).u 'x1'
 		none then break
-		have then let _ = h
+		have then let ignored1 = h
 	end 'x1'
 	return 0
 end 'main'
@@ -6586,6 +6718,8 @@ error E3214: <fragment>:31:21: cannot move or copy the unique value matched by '
 ```
 
 <!-- test: model-hand-an-c1-cond-field-byref -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `c1-cond-field-byref` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6596,7 +6730,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6604,7 +6738,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -6632,6 +6766,8 @@ error E3207: <fragment>:35:22: 'clearHd2' needs a writable parameter 'x' at line
 ```
 
 <!-- test: model-hand-an-c1-cond-nested-local -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `c1-cond-nested-local` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6642,7 +6778,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6680,7 +6816,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6688,7 +6824,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -6707,6 +6843,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-an-c1-cond-iso-field -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c1-cond-iso-field` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6714,7 +6852,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 union En
@@ -6730,7 +6868,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
+type Hi is noncopyable
 	var u as Ub
 	var e as En
 	var n as Num
@@ -6759,6 +6897,7 @@ The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compile
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union UT
@@ -6771,7 +6910,7 @@ union En
 	b
 end 'En'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6779,25 +6918,24 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UT
 	var e as En
 	var xs as TkArray
 	var n as Num
 
-	static function create(u UT, e En, xs TkArray, n Num) returns Self
-		return Self{u: u, e: e, xs: xs, n: n}
+	static function create(consumes u UT, e En, consumes xs TkArray, n Num) returns Self
+		return Self{u: u, e: e.clone(), xs: xs, n: n}
 	end 'create'
 end 'Hq'
 
 function eatHq(h Hq)
-	let _ = h.n
 end 'eatHq'
 
 function main() returns ExitCode
-	let h = Hq.create(UT.none, e: En.b, xs: TkArray.create(0), n: 0)
+	var h = Hq.create(UT.none, e: En.b, xs: TkArray.create(0), n: 0)
 	h.xs.push(Tk.create(1))
-	for eV in h.xs 'f1'
+	for mutates eV in h.xs 'f1'
 		match h.u 'x2'
 			none then eatHq(h)
 			have then break
@@ -6812,10 +6950,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-an-f1-for-elems-nb-byref-root -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f1-for-elems-nb-byref-root` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union UT
@@ -6828,7 +6969,7 @@ union En
 	b
 end 'En'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6836,7 +6977,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UT
 	var e as En
 	var xs as TkArray
@@ -6869,10 +7010,13 @@ error E3207: <fragment>:43:20: 'clrXs' needs a writable parameter 'h' at line 35
 ```
 
 <!-- test: model-hand-an-f1-for-local-arr-nb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f1-for-local-arr-nb` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union En
@@ -6880,7 +7024,7 @@ union En
 	b
 end 'En'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6907,6 +7051,8 @@ error E3203: <fragment>:25:11: 'xs' roots what 'f1' lends or iterates and cannot
 ```
 
 <!-- test: model-hand-an-m1-move-unique-loop -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-move-unique-loop` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6917,7 +7063,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6931,7 +7077,7 @@ function main() returns ExitCode
 	while it != 0 'w1'
 		match u 'x2'
 			none then break
-			have then let _ = u
+			have then break
 		end 'x2'
 		it = 0
 	end 'w1'
@@ -6943,6 +7089,7 @@ error E3102: <fragment>:21:9: use of moved value 'u': it was moved in an earlier
 ```
 
 <!-- test: model-hand-an-m1-nb-arm-wild-then-bind -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m1-nb-arm-wild-then-bind` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6953,7 +7100,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -6975,6 +7122,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-an-n2-nb-iso-root-to-isoparam -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n2-nb-iso-root-to-isoparam` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -6982,7 +7131,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -6996,11 +7145,11 @@ end 'Bx'
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
-function takeUbI(u isolated Ub)
+function takeUbI(consumes u Ub)
 	eatUb(u)
 end 'takeUbI'
 
@@ -7040,19 +7189,19 @@ type Wq2
 	var p as Pb
 
 	static function create(p Pb) returns Self
-		return Self{p: p}
+		return Self{p: p.clone()}
 	end 'create'
 end 'Wq2'
 
-function mkUP() returns isolated UP
+function mkUP() returns UP
 	return UP.have(Pb.create(1))
 end 'mkUP'
 
 function main() returns ExitCode
-	let wo = Wq2.create(Pb.create(0))
+	var wo = Wq2.create(Pb.create(0))
 	match mkUP() 'x1'
 		none then break
-		have(t) then wo.p = t
+		have(t) then wo.p = t.clone()
 	end 'x1'
 	wo.p.n = 2
 	return 0
@@ -7063,6 +7212,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-an-p1-cond-plain-payload-keep-other-sent -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p1-cond-plain-payload-keep-other-sent` of redteamAN.hand_an3, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
@@ -7085,7 +7235,7 @@ type Wq2
 	var p as Pb
 
 	static function create(p Pb) returns Self
-		return Self{p: p}
+		return Self{p: p.clone()}
 	end 'create'
 end 'Wq2'
 
@@ -7093,22 +7243,20 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function mkUP() returns isolated UP
+function mkUP() returns UP
 	return UP.have(Pb.create(1))
 end 'mkUP'
 
-function takeUPI(x isolated UP)
-	let _ = x
-	let _ = 1 as Num
+function takeUPI(consumes x UP)
 end 'takeUPI'
 
 function main() returns ExitCode
-	let pV = mkUP() as isolated UP
-	let q = mkUP() as isolated UP
-	let wo = Wq2.create(Pb.create(0))
+	let pV = mkUP() as UP
+	let q = mkUP() as UP
+	var wo = Wq2.create(Pb.create(0))
 	match (pV if lg(1) != 0 else q) 'x1'
 		none then break
-		have(t) then wo.p = t
+		have(t) then wo.p = t.clone()
 	end 'x1'
 	takeUPI(q)
 	wo.p.n = 2
@@ -7127,7 +7275,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -7145,20 +7293,19 @@ type Mk
 		return Self{n: n}
 	end 'create'
 
-	function mk() returns isolated Ub
+	function mk() returns Ub
 		return Ub.u1(Bx.create(self.n))
 	end 'mk'
 end 'Mk'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
 	let m = Mk.create(1)
 	match m.mk() 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -7168,10 +7315,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-n3-for-cond-elem-match-cond-binding-two -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `n3-for-cond-elem-match-cond-binding-two` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union UT
@@ -7179,7 +7329,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7187,7 +7337,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hb is unique
+type Hb is noncopyable
 	var xs as TkArray
 	var u as UT
 
@@ -7219,6 +7369,8 @@ error E3207: <fragment>:39:24: 'two' needs a writable parameter 'b' at line 29; 
 ```
 
 <!-- test: model-hand-ao-n4-match-cond-binding-plus-holder-call -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3102, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n4-match-cond-binding-plus-holder-call` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7229,7 +7381,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7237,7 +7389,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -7267,6 +7419,8 @@ error E3207: <fragment>:36:23: 'two' needs a writable parameter 'b' at line 27; 
 ```
 
 <!-- test: model-hand-ao-n5-match-cond-binding-plus-cond-holder-call -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `n5-match-cond-binding-plus-cond-holder-call` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7277,7 +7431,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7285,7 +7439,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -7314,6 +7468,8 @@ error E3207: <fragment>:36:23: 'two' needs a writable parameter 'b' at line 27; 
 ```
 
 <!-- test: model-hand-ao-p1-pin-match-cond-path-nb-plain-field-write -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1-pin-match-cond-path-nb-plain-field-write` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7324,7 +7480,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7332,7 +7488,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -7366,7 +7522,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7374,18 +7530,18 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
-	static function create(u UT, n Num) returns Self
+	static function create(consumes u UT, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Ht'
 
 function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let _ = Ht.create(UT.none, n: 0)
+	var h = Ht.create(UT.have(Tk.create(1)), n: 0)
+	_ = Ht.create(UT.none, n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.n = 5
@@ -7398,6 +7554,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-p1i-pin-match-cond-path-nb-plain-field-write-iso-union -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1i-pin-match-cond-path-nb-plain-field-write-iso-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7405,7 +7563,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -7416,7 +7574,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
+type Hi is noncopyable
 	var u as Ub
 	var n as Num
 
@@ -7447,7 +7605,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -7458,18 +7616,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
+type Hi is noncopyable
 	var u as Ub
 	var n as Num
 
 	static function create(u Ub, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'Hi'
 
 function main() returns ExitCode
-	let h = Hi.create(Ub.u1(Bx.create(1)), n: 0)
-	let _ = Hi.create(Ub.u0, n: 0)
+	var h = Hi.create(Ub.u1(Bx.create(1)), n: 0)
+	_ = Hi.create(Ub.u0, n: 0)
 	match h.u 'x1'
 		u0 then break
 		u1 then h.n = 5
@@ -7482,6 +7640,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-p1p-pin-match-cond-path-nb-plain-field-write-plain-union -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1p-pin-match-cond-path-nb-plain-field-write-plain-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7492,7 +7651,7 @@ union UP
 	have(n Num)
 end 'UP'
 
-type Hp is unique
+type Hp is noncopyable
 	var u as UP
 	var n as Num
 
@@ -7516,6 +7675,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-p1pb-pin-match-cond-path-bind-plain-field-write-plain-union -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1pb-pin-match-cond-path-bind-plain-field-write-plain-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7526,7 +7686,7 @@ union UP
 	have(n Num)
 end 'UP'
 
-type Hp is unique
+type Hp is noncopyable
 	var u as UP
 	var n as Num
 
@@ -7550,6 +7710,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-p1pc-pin-match-bare-cond-plain-union-nb-write-outer -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1pc-pin-match-bare-cond-plain-union-nb-write-outer` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7575,6 +7736,8 @@ error E3203: <fragment>:14:13: 'a' roots what 'x1' lends or iterates and cannot 
 ```
 
 <!-- test: model-hand-ao-p2-pin-nested-cond-deep-path-nb -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p2-pin-nested-cond-deep-path-nb` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7585,7 +7748,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7593,7 +7756,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hr is unique
+type Hr is noncopyable
 	var v as UT
 	var n as Num
 
@@ -7602,7 +7765,7 @@ type Hr is unique
 	end 'create'
 end 'Hr'
 
-type Hu is unique
+type Hu is noncopyable
 	var u as Hr
 	var n as Num
 
@@ -7641,7 +7804,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7649,26 +7812,26 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hr is unique
+type Hr is noncopyable
 	var v as UT
 	var n as Num
 
-	static function create(v UT, n Num) returns Self
+	static function create(consumes v UT, n Num) returns Self
 		return Self{v: v, n: n}
 	end 'create'
 end 'Hr'
 
-type Hu is unique
+type Hu is noncopyable
 	var u as Hr
 	var n as Num
 
-	static function create(u Hr, n Num) returns Self
+	static function create(consumes u Hr, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hu'
 
 function main() returns ExitCode
-	let k = Hu.create(Hr.create(UT.have(Tk.create(2)), n: 0), n: 0)
+	var k = Hu.create(Hr.create(UT.have(Tk.create(2)), n: 0), n: 0)
 	match k.u.v 'x1'
 		none then break
 		have then k.n = 5
@@ -7681,6 +7844,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-q1-nb-cond-arm-read-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `q1-nb-cond-arm-read-field` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7691,7 +7855,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7699,7 +7863,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -7734,7 +7898,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7742,11 +7906,11 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
-	static function create(u UT, n Num) returns Self
+	static function create(consumes u UT, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Ht'
@@ -7766,6 +7930,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-q2-nb-cond-arm-reader-call -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `q2-nb-cond-arm-reader-call` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
@@ -7776,7 +7941,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7784,7 +7949,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -7823,7 +7988,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7831,11 +7996,11 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
-	static function create(u UT, n Num) returns Self
+	static function create(consumes u UT, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Ht'
@@ -7869,7 +8034,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7885,11 +8050,11 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
-	static function create(u UT, n Num) returns Self
+	static function create(consumes u UT, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Ht'
@@ -7897,7 +8062,7 @@ end 'Ht'
 function main() returns ExitCode
 	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
 	let g = Ht.create(UT.none, n: 0)
-	let o = Bx.create(1) as isolated Bx
+	var o = Bx.create(1) as Bx
 	match (h if 1 != 0 else g).u 'x1'
 		none then break
 		have then o.n = 2
@@ -7920,7 +8085,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7936,18 +8101,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
-	static function create(u UT, n Num) returns Self
+	static function create(consumes u UT, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Ht'
 
 function main() returns ExitCode
 	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let o = Bx.create(1) as isolated Bx
+	var o = Bx.create(1) as Bx
 	match h.u 'x1'
 		none then break
 		have then o.n = 2
@@ -7960,6 +8125,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-a1-param-idcall-iso -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102, E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-param-idcall-iso` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -7970,7 +8137,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7989,9 +8156,7 @@ function idUT(x UT) returns UT
 	return x
 end 'idUT'
 
-function isoUT(x isolated UT)
-	let _ = x
-	let _ = 1 as Num
+function isoUT(consumes x UT)
 end 'isoUT'
 
 function fwdIso(x UT)
@@ -8002,7 +8167,7 @@ end 'fwdIso'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	fwdIso(u)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -8012,6 +8177,8 @@ error E3102: <fragment>:41:17: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-ap-g1-recursive-plain-iso -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200, E4014. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `g1-recursive-plain-iso` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8030,7 +8197,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type NdB is unique
+type NdB is noncopyable
 	var next as NUB
 	var b as Bx
 
@@ -8039,14 +8206,10 @@ type NdB is unique
 	end 'create'
 end 'NdB'
 
-function isoNdB(x isolated NdB)
-	let _ = x
-	let _ = 1 as Num
+function isoNdB(consumes x NdB)
 end 'isoNdB'
 
 function peekNdB(x NdB)
-	let _ = x
-	let _ = 1 as Num
 end 'peekNdB'
 
 function main() returns ExitCode
@@ -8062,6 +8225,7 @@ error E3200: <fragment>:39:9: 'l' is not isolated: only a clean call, a `swap` o
 ```
 
 <!-- test: model-hand-ap-m1-cond-same-keep -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-same-keep` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8072,7 +8236,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8080,10 +8244,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
@@ -8099,15 +8263,15 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function stash(x UT, h Hd)
+function stash(consumes x UT, mutates h Hd)
 	h.u = x
 end 'stash'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	stash((uV if lg(1) != 0 else uV), h: h)
-	let _ = peekUT(uV)
+	_ = peekUT(uV)
 	return 0
 end 'main'
 ```
@@ -8116,6 +8280,7 @@ error E3102: <fragment>:44:17: use of moved value 'uV': its ownership moved to t
 ```
 
 <!-- test: model-hand-ap-m1-cond-moves-both-keep -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-moves-both-keep` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8126,7 +8291,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8134,10 +8299,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
@@ -8153,16 +8318,16 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function stash(x UT, h Hd)
+function stash(consumes x UT, mutates h Hd)
 	h.u = x
 end 'stash'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
-	let h = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
 	stash((uV if lg(1) != 0 else v), h: h)
-	let _ = peekUT(v)
+	_ = peekUT(v)
 	return 0
 end 'main'
 ```
@@ -8171,6 +8336,8 @@ error E3102: <fragment>:45:17: use of moved value 'v': its ownership moved to th
 ```
 
 <!-- test: model-hand-ap-m1-cond-lend-leaf-iso -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m1-cond-lend-leaf-iso` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8181,7 +8348,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8197,9 +8364,7 @@ function idUT(x UT) returns UT
 	return x
 end 'idUT'
 
-function isoUT(x isolated UT)
-	let _ = x
-	let _ = 1 as Num
+function isoUT(consumes x UT)
 end 'isoUT'
 
 function main() returns ExitCode
@@ -8214,6 +8379,7 @@ error E3200: <fragment>:33:8: 'c' is not isolated: only a clean call, a `swap` o
 ```
 
 <!-- test: model-hand-ap-m1-cond-lend-both-iso -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-lend-both-iso` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8224,7 +8390,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8243,20 +8409,18 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
-function isoUT(x isolated UT)
-	let _ = x
-	let _ = 1 as Num
+function isoUT(consumes x UT)
 end 'isoUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = (idUT(u) if lg(1) != 0 else idUT(u))
 	isoUT(c)
-	let _ = peekUT(u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -8265,6 +8429,8 @@ error E3102: <fragment>:41:17: use of moved value 'u': its ownership moved to th
 ```
 
 <!-- test: model-hand-ap-k1-cond-arg-beside-var -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8275,7 +8441,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8283,7 +8449,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -8304,7 +8470,7 @@ end 'peekUT'
 
 function bothUT(x UT, y UT, h Hd)
 	h.u = x
-	let _ = peekUT(y)
+	_ = peekUT(y)
 end 'bothUT'
 
 function main() returns ExitCode
@@ -8319,6 +8485,8 @@ error E3102: <fragment>:44:40: 'uV' is passed at two arguments of this call, and
 ```
 
 <!-- test: model-hand-ap-k1-plain-arg-beside-var -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-plain-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8329,7 +8497,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8337,7 +8505,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -8354,7 +8522,7 @@ end 'peekUT'
 
 function bothUT(x UT, y UT, h Hd)
 	h.u = x
-	let _ = peekUT(y)
+	_ = peekUT(y)
 end 'bothUT'
 
 function main() returns ExitCode
@@ -8369,6 +8537,8 @@ error E3102: <fragment>:40:16: 'uV' is passed at two arguments of this call, and
 ```
 
 <!-- test: model-hand-ap-k1-cond-arg-keep-twice -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-arg-keep-twice` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8379,7 +8549,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8387,7 +8557,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -8417,6 +8587,8 @@ error E3102: <fragment>:38:39: 'uV' is passed at two arguments of this call, and
 ```
 
 <!-- test: model-hand-ap-k1-cond-two-args-same -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-two-args-same` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8427,7 +8599,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8435,7 +8607,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -8465,6 +8637,7 @@ error E3102: <fragment>:38:62: 'uV' is passed at two arguments of this call, and
 ```
 
 <!-- test: model-hand-ap-k1-cond-then-var-keep -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-then-var-keep` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
@@ -8475,7 +8648,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8483,10 +8656,10 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
@@ -8495,14 +8668,14 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function stash(x UT, h Hd)
+function stash(consumes x UT, mutates h Hd)
 	h.u = x
 end 'stash'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let h = Hd.create(UT.none)
-	let g = Hd.create(UT.none)
+	var h = Hd.create(UT.none)
+	var g = Hd.create(UT.none)
 	stash((uV if lg(1) != 0 else uV), h: h)
 	stash(uV, h: g)
 	return 0
@@ -8513,6 +8686,8 @@ error E3102: <fragment>:38:8: use of moved value 'uV': its ownership moved to th
 ```
 
 <!-- test: model-hand-ar-z-implicit-store-main -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `z-implicit-store-main` of redteamAR.hand_ar0, in capmodel `reggio/REPORTRTAR.txt`.
 
 ```maxon
@@ -8523,7 +8698,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8531,7 +8706,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
 	static function create(u UT) returns Self
@@ -8540,8 +8715,8 @@ type Hd is unique
 end 'Hd'
 
 function main() returns ExitCode
-	let g = Hd.create(UT.none) as isolated Hd
-	let x = UT.have(Tk.create(1)) as isolated UT
+	let g = Hd.create(UT.none) as Hd
+	let x = UT.have(Tk.create(1)) as UT
 	g.u = x
 	return 0
 end 'main'
@@ -8561,7 +8736,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8573,15 +8748,12 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function iso2(x isolated UT)
-	let _ = x
-	let _ = 1 as Num
+function iso2(consumes x UT)
 end 'iso2'
 
 function main() returns ExitCode
-	let i = UT.have(Tk.create(1)) as isolated UT
+	let i = UT.have(Tk.create(1)) as UT
 	iso2((i if lg(1) != 0 else i))
-	let _ = 1 as Num
 	return 0
 end 'main'
 ```
@@ -8590,6 +8762,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa14-l-two-args -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l-two-args` of redteamFA14.hand_fa14e, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -8600,7 +8774,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8609,9 +8783,6 @@ type Tk is unique
 end 'Tk'
 
 function lend2(x UT, y UT)
-	let _ = x
-	let _ = y
-	let _ = 1 as Num
 end 'lend2'
 
 function main() returns ExitCode
@@ -8638,7 +8809,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8656,7 +8827,7 @@ function f() returns UT
 end 'f'
 
 function main() returns ExitCode
-	let _ = f()
+	_ = f()
 	return 0
 end 'main'
 ```
@@ -8675,7 +8846,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8707,7 +8878,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8723,7 +8894,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = (u if lg(1) != 0 else u)
+		have then _ = (u if lg(1) != 0 else u)
 	end 'x1'
 	return 0
 end 'main'
@@ -8740,7 +8911,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Mq
 	q0(x Bx)
-	q1(y isolated Bx)
+	q1(y Bx)
 end 'Mq'
 
 type Bx
@@ -8751,16 +8922,15 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let rb = Bx.create(5) as isolated Bx
-	let u = Mq.q1(rb) as isolated Mq
+	let rb = Bx.create(5) as Bx
+	let u = Mq.q1(rb) as Mq
 	match u 'x1'
-		q0(xa) then let _ = xa.n
-		q1(o) then takeB(o)
+		q0(xa) then break
+		q1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -8777,7 +8947,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -8788,15 +8958,14 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -8806,6 +8975,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-d3-pc-plain -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `d3-pc-plain` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -8825,7 +8995,7 @@ type Bx
 end 'Bx'
 
 function main() returns ExitCode
-	let u = Pc.u1(Bx.create(1)) as isolated Pc
+	let u = Pc.u1(Bx.create(1)) as Pc
 	match u 'x1'
 		u0 then break
 		u1(b) then b.n = 2
@@ -8838,6 +9008,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-d4-unique -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `d4-unique` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -8848,7 +9019,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8857,7 +9028,7 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let u = UT.have(Tk.create(1)) as isolated UT
+	let u = UT.have(Tk.create(1)) as UT
 	match u 'x1'
 		none then break
 		have(t) then t.n = 2
@@ -8877,10 +9048,10 @@ typealias Num = int(i64.min to i64.max)
 
 union Ui
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'Ui'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8888,13 +9059,12 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
 function main() returns ExitCode
-	let u = Ui.have(Tk.create(1)) as isolated Ui
-	match u 'x1'
+	let u = Ui.have(Tk.create(1)) as Ui
+	match consumes u 'x1'
 		none then break
 		have(t) then takeT(t)
 	end 'x1'
@@ -8913,7 +9083,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Vc
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Vc'
 
 type Bx
@@ -8924,15 +9094,14 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let u = Vc.u1(Bx.create(1)) as isolated Vc
+	let u = Vc.u1(Bx.create(1)) as Vc
 	match u 'x1'
 		u0 then break
-		u1(b) then takeB(b)
+		u1(b) then takeB(b.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -8949,7 +9118,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -8960,14 +9129,13 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Ub)
+function f(consumes u Ub)
 	match u 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 end 'f'
 
@@ -8988,7 +9156,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -8999,11 +9167,10 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function giveUb(b isolated Bx) returns isolated Ub
+function giveUb(consumes b Bx) returns Ub
 	return Ub.u1(b)
 end 'giveUb'
 
@@ -9011,7 +9178,7 @@ function main() returns ExitCode
 	let u = giveUb(Bx.create(2))
 	match u 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -9021,6 +9188,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-e1-match-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e1-match-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9028,7 +9197,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9039,12 +9208,11 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -9061,6 +9229,8 @@ error E3102: <fragment>:27:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-e2-bind-after -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e2-bind-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9068,7 +9238,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9079,17 +9249,16 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
 	end 'x1'
-	let _ = u
+	let ignored1 = u
 	return 0
 end 'main'
 ```
@@ -9098,6 +9267,8 @@ error E3102: <fragment>:27:10: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-e3-call-after -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e3-call-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9105,7 +9276,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9116,19 +9287,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -9142,6 +9312,8 @@ error E3102: <fragment>:34:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-e4-take-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e4-take-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9149,7 +9321,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9160,13 +9332,11 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeTwo(a isolated Bx, b isolated Bx)
-	let _ = b
-	let _ = a.n
+function takeTwo(consumes a Bx, consumes b Bx)
 end 'takeTwo'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeTwo(o, b: o)
@@ -9179,6 +9349,8 @@ error E3102: <fragment>:26:25: use of moved value 'o': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-e9-param-twice -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e9-param-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9186,7 +9358,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9197,11 +9369,10 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Ub)
+function f(consumes u Ub)
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -9222,6 +9393,8 @@ error E3102: <fragment>:26:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-e13-pc-later -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e13-pc-later` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9248,7 +9421,7 @@ function eatPc(u Pc)
 end 'eatPc'
 
 function main() returns ExitCode
-	let u = Pc.u1(Bx.create(1)) as isolated Pc
+	let u = Pc.u1(Bx.create(1)) as Pc
 	match u 'x1'
 		u0 then break
 		u1(b) then b.n = 2
@@ -9262,6 +9435,8 @@ error E3102: <fragment>:30:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-l2-slot -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l2-slot` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9269,7 +9444,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9282,20 +9457,19 @@ end 'Bx'
 
 type Wm
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 	var u as Ub
 
-	static function create(keep Bx, item isolated Bx, u Ub) returns Self
+	static function create(keep Bx, consumes item Bx, u Ub) returns Self
 		return Self{keep: keep, item: item, u: u}
 	end 'create'
 end 'Wm'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let h = Wm.create(Bx.create(0), item: Bx.create(1), u: Ub.u0) as isolated Wm
+	let h = Wm.create(Bx.create(0), item: Bx.create(1), u: Ub.u0) as Wm
 	match h.u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -9308,6 +9482,8 @@ error E3198: <fragment>:35:20: 'o' is isolated and cannot be read outside a bloc
 ```
 
 <!-- test: model-hand-fa15-l3-plain-var -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l3-plain-var` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9315,7 +9491,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9326,8 +9502,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
@@ -9344,6 +9519,8 @@ error E3198: <fragment>:25:20: 'o' is isolated and cannot be read outside a bloc
 ```
 
 <!-- test: model-hand-fa15-l4-plain-param -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l4-plain-param` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9351,7 +9528,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9362,8 +9539,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function f(u Ub)
@@ -9390,7 +9566,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9405,11 +9581,11 @@ function main() returns ExitCode
 	let u = Ub.u1(Bx.create(1))
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 	match u 'x2'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x2'
 	return 0
 end 'main'
@@ -9419,6 +9595,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-l6-lend-ok -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l6-lend-ok` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9426,7 +9604,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9440,15 +9618,15 @@ end 'Bx'
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 	eatUb(u)
 	return 0
@@ -9466,7 +9644,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9481,16 +9659,15 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
-	let w = Ub.u1(Bx.create(6)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
+	let w = Ub.u1(Bx.create(6)) as Ub
 	match (u if lg(1) != 0 else w) 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -9500,6 +9677,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-r38-lend-isolated -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r38-lend-isolated` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9507,7 +9686,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9521,12 +9700,12 @@ end 'Bx'
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then break
 		u1 then eatUb(u)
@@ -9539,6 +9718,8 @@ error E3102: <fragment>:28:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-r38-lend-method -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r38-lend-method` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9547,12 +9728,13 @@ typealias Num = int(i64.min to i64.max)
 union UM
 	none
 	have(t Tk)
+
 	function has() returns Num
 		return 1
 	end 'has'
 end 'UM'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -9561,10 +9743,10 @@ type Tk is unique
 end 'Tk'
 
 function main() returns ExitCode
-	let u = UM.have(Tk.create(1)) as isolated UM
+	let u = UM.have(Tk.create(1)) as UM
 	match u 'x1'
 		none then break
-		have then let _ = u.has()
+		have then _ = u.has()
 	end 'x1'
 	return 0
 end 'main'
@@ -9574,6 +9756,8 @@ error E3102: <fragment>:24:21: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa15-n-loop-outer-no-refill -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-loop-outer-no-refill` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9581,7 +9765,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9596,12 +9780,11 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(1)) as isolated Ub
+	let u = Ub.u1(Bx.create(1)) as Ub
 	var i = 2 as Num
 	while i != 0 'w1'
 		match u 'x2'
@@ -9618,6 +9801,8 @@ error E3102: <fragment>:29:9: use of moved value 'u': it was moved in an earlier
 ```
 
 <!-- test: model-hand-fa15-n-cond-subject -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-cond-subject` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9625,7 +9810,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9640,16 +9825,15 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(1)) as isolated Ub
-	let w = Ub.u1(Bx.create(2)) as isolated Ub
+	let u = Ub.u1(Bx.create(1)) as Ub
+	let w = Ub.u1(Bx.create(2)) as Ub
 	match (u if lg(1) != 0 else w) 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 	match u 'x2'
 		u0 then break
@@ -9663,6 +9847,8 @@ error E3102: <fragment>:32:8: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-n-if-then-read -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-if-then-read` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9670,7 +9856,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9685,19 +9871,18 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(1)) as isolated Ub
+	let u = Ub.u1(Bx.create(1)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
@@ -9720,7 +9905,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9735,16 +9920,15 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(1)) as isolated Ub
+	var u = Ub.u1(Bx.create(1)) as Ub
 	if lg(1) != 0 'i1'
 		match u 'x2'
 			u0 then break
-			u1(o) then takeB(o)
+			u1(o) then takeB(o.clone())
 		end 'x2'
 		u = Ub.u0
 	end 'i1' else 'e3'
@@ -9752,7 +9936,7 @@ function main() returns ExitCode
 	end 'e3'
 	match u 'x4'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x4'
 	return 0
 end 'main'
@@ -9762,6 +9946,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-c1-refill-with-payload -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `c1-refill-with-payload` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9769,7 +9954,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9780,12 +9965,11 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	var u = Ub.u1(Bx.create(5)) as isolated Ub
+	var u = Ub.u1(Bx.create(5)) as Ub
 	match u 'x1'
 		u0 then u = Ub.u0
 		u1(o) then u = Ub.u1(o)
@@ -9809,7 +9993,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9827,24 +10011,23 @@ type Mt
 		return Self{n: n}
 	end 'create'
 
-	function eat(u isolated Ub)
+	function eat(consumes u Ub)
 		match u 'x1'
 			u0 then break
-			u1(o) then takeB(o)
+			u1(o) then takeB(o.clone())
 		end 'x1'
 	end 'eat'
 
-	function eatTwice(u isolated Ub)
+	function eatTwice(consumes u Ub)
 		match u 'x1'
 			u0 then break
-			u1(o) then takeB(o)
+			u1(o) then takeB(o.clone())
 		end 'x1'
-		let _ = 1 as Num
+		let ignored1 = 1 as Num
 	end 'eatTwice'
 end 'Mt'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
@@ -9858,6 +10041,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-c13-slot-union-lent -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `c13-slot-union-lent` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9865,7 +10050,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9878,20 +10063,19 @@ end 'Bx'
 
 type Wm
 	var keep as Bx
-	var item as isolated Bx
+	var item as Bx
 	var u as Ub
 
-	static function create(keep Bx, item isolated Bx, u Ub) returns Self
+	static function create(keep Bx, consumes item Bx, u Ub) returns Self
 		return Self{keep: keep, item: item, u: u}
 	end 'create'
 end 'Wm'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
-	let h = Wm.create(Bx.create(0), item: Bx.create(1), u: Ub.u1(Bx.create(2))) as isolated Wm
+	let h = Wm.create(Bx.create(0), item: Bx.create(1), u: Ub.u1(Bx.create(2))) as Wm
 	match h.u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -9904,15 +10088,18 @@ error E3198: <fragment>:35:20: 'o' is isolated and cannot be read outside a bloc
 ```
 
 <!-- test: model-hand-fa15-c15-for-element -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `c15-for-element` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias UbArray = Array with Ub
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9923,8 +10110,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function main() returns ExitCode
@@ -9951,7 +10137,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -9962,14 +10148,13 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function pull(u isolated Ub) returns isolated Bx
+function pull(consumes u Ub) returns Bx
 	match u 'x1'
 		u0 then return Bx.create(0)
-		u1(o) then return o
+		u1(o) then return o.clone()
 	end 'x1'
 	return Bx.create(1)
 end 'pull'
@@ -9985,6 +10170,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-c26-ret-var -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c26-ret-var` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -9992,7 +10179,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -10003,11 +10190,10 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function pull(u isolated Ub) returns isolated Ub
+function pull(consumes u Ub) returns Ub
 	match u 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -10016,7 +10202,7 @@ function pull(u isolated Ub) returns isolated Ub
 end 'pull'
 
 function main() returns ExitCode
-	let _ = pull(Ub.u1(Bx.create(1)))
+	_ = pull(Ub.u1(Bx.create(1)))
 	return 0
 end 'main'
 ```
@@ -10025,6 +10211,7 @@ error E3102: <fragment>:26:9: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-c27-param-then-caller-read -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c27-param-then-caller-read` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10032,7 +10219,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -10043,19 +10230,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function f(u isolated Ub)
+function f(consumes u Ub)
 	match u 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 end 'f'
 
 function main() returns ExitCode
-	let u = Ub.u1(Bx.create(5)) as isolated Ub
+	let u = Ub.u1(Bx.create(5)) as Ub
 	f(u)
 	f(u)
 	return 0
@@ -10066,6 +10252,7 @@ error E3102: <fragment>:31:4: use of moved value 'u': its ownership moved to ano
 ```
 
 <!-- test: model-hand-fa15-c31-isolated-from-plain-union -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `c31-isolated-from-plain-union` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
@@ -10086,7 +10273,7 @@ end 'Bx'
 
 function main() returns ExitCode
 	let p = Pc.u1(Bx.create(5))
-	let u = p as isolated Pc
+	let u = p as Pc
 	match u 'x1'
 		u0 then break
 		u1(o) then o.n = 1
@@ -10099,6 +10286,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-r-literal -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-literal` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10109,7 +10297,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10120,18 +10308,15 @@ end 'Tk'
 type Kp
 	var k as Tk
 
-	static function create(k Tk) returns Self
+	static function create(consumes k Tk) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Kp'
 
 function readUT(x UT)
-	let _ = x
-	let _ = 1 as Num
 end 'readUT'
 
-function f(t Tk, h Kp)
-	let _ = h
+function f(consumes t Tk, h Kp)
 	let u = t
 	let x = UT.have(u)
 	readUT(x)
@@ -10141,7 +10326,7 @@ function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
 	f(t, h: h)
-	let _ = t.n
+	let ignored1 = t.n
 	return 0
 end 'main'
 ```
@@ -10150,6 +10335,8 @@ error E3102: <fragment>:41:10: use of moved value 't': its ownership moved to th
 ```
 
 <!-- test: model-hand-fa17-w-beside-binding -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-beside-binding` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10160,7 +10347,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10189,6 +10376,8 @@ error E3102: <fragment>:28:16: cannot lend 'u' to parameter 'x' of 'wrUT2', whic
 ```
 
 <!-- test: model-hand-fa17-w-beside-binding-lent -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-beside-binding-lent` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10199,7 +10388,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10212,7 +10401,7 @@ function wrUTt(x UT, y Tk)
 		none then break
 		have(z) then z.n = 5
 	end 'x1'
-	let _ = y.n
+	let ignored1 = y.n
 end 'wrUTt'
 
 function main() returns ExitCode
@@ -10229,6 +10418,8 @@ error E3102: <fragment>:29:16: cannot lend 'u' to parameter 'x' of 'wrUTt', whic
 ```
 
 <!-- test: model-hand-fa17-w-slot-then-clear -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-slot-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10244,7 +10435,7 @@ union UW
 	have(t Tw)
 end 'UW'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10252,7 +10443,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tw is unique
+type Tw is noncopyable
 	var n as Num
 	var inner as UT
 
@@ -10270,10 +10461,9 @@ function clrW(x UW) returns Num
 end 'clrW'
 
 function rd2(a UT, k Num)
-	let _ = k
 	match a 'x1'
 		none then break
-		have(q) then let _ = q.n
+		have(q) then break
 	end 'x1'
 end 'rd2'
 
@@ -10291,6 +10481,8 @@ error E3102: <fragment>:51:32: cannot lend 'u' to parameter 'x' of 'clrW', which
 ```
 
 <!-- test: model-hand-fa17-w-clear-then-slot -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-clear-then-slot` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10306,7 +10498,7 @@ union UW
 	have(t Tw)
 end 'UW'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10314,7 +10506,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tw is unique
+type Tw is noncopyable
 	var n as Num
 	var inner as UT
 
@@ -10332,10 +10524,9 @@ function clrW(x UW) returns Num
 end 'clrW'
 
 function rd3(k Num, a UT)
-	let _ = k
 	match a 'x1'
 		none then break
-		have(q) then let _ = q.n
+		have(q) then break
 	end 'x1'
 end 'rd3'
 
@@ -10353,6 +10544,8 @@ error E3102: <fragment>:51:20: cannot lend 'u' to parameter 'x' of 'clrW', which
 ```
 
 <!-- test: model-hand-fa17-w-bind-then-clear -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-bind-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
@@ -10368,7 +10561,7 @@ union UW
 	have(t Tw)
 end 'UW'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10376,7 +10569,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tw is unique
+type Tw is noncopyable
 	var n as Num
 	var inner as UT
 
@@ -10394,10 +10587,9 @@ function clrW(x UW) returns Num
 end 'clrW'
 
 function rdTw(a Tw, k Num)
-	let _ = k
 	match a.inner 'x1'
 		none then break
-		have(q) then let _ = q.n
+		have(q) then break
 	end 'x1'
 end 'rdTw'
 
@@ -10425,7 +10617,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10433,7 +10625,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function idU(x UT) returns UT
+function idU(consumes x UT) returns UT
 	return x
 end 'idU'
 
@@ -10441,7 +10633,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = idU(u)
+		have then _ = idU(u)
 	end 'x1'
 	return 0
 end 'main'
@@ -10458,10 +10650,10 @@ typealias Num = int(i64.min to i64.max)
 
 union Ui
 	none
-	have(t isolated Tk)
+	have(t Tk)
 end 'Ui'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10472,7 +10664,7 @@ end 'Tk'
 function wrUi2(x Ui)
 	match x 'x1'
 		none then break
-		have then let _ = 1 as Num
+		have then break
 	end 'x1'
 end 'wrUi2'
 
@@ -10508,7 +10700,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10531,6 +10723,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa18-m8-root-writer-replaces-nested-under-binding-view -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m8-root-writer-replaces-nested-under-binding-view` of redteamFA18.hand_fa18, in capmodel `reggio/REPORTFA18.txt`.
 
 ```maxon
@@ -10541,7 +10735,7 @@ union UJ
 	have(j Tj)
 end 'UJ'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10549,7 +10743,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Tj is unique
+type Tj is noncopyable
 	var n as Num
 	var t as Tk
 
@@ -10559,7 +10753,6 @@ type Tj is unique
 end 'Tj'
 
 function rd(tV Tk, z Num) returns Num
-	let _ = z
 	return tV.n
 end 'rd'
 
@@ -10572,7 +10765,7 @@ function repJ(u UJ) returns Num
 end 'repJ'
 
 function both(u UJ, j Tj)
-	let _ = rd(j.t, z: repJ(u))
+	_ = rd(j.t, z: repJ(u))
 end 'both'
 
 function main() returns ExitCode
@@ -10589,6 +10782,8 @@ error E3102: <fragment>:47:16: cannot lend 'u' to parameter 'u' of 'both', which
 ```
 
 <!-- test: model-hand-fa19-x-arm-stored-then-holder-isolated -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-stored-then-holder-isolated` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -10607,7 +10802,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -10625,7 +10820,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-function takeIsoU(x isolated UQ)
+function takeIsoU(consumes x UQ)
 	match x 'x1'
 		none then break
 		have(t) then t.b.n = 9
@@ -10649,6 +10844,8 @@ error E3200: <fragment>:49:11: 'u' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa19-x-arm-callee-local-holder-isolated -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-callee-local-holder-isolated` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
 
 ```maxon
@@ -10667,7 +10864,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -10685,7 +10882,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-function takeIsoU(x isolated UQ)
+function takeIsoU(consumes x UQ)
 	match x 'x1'
 		none then break
 		have(t) then t.b.n = 9
@@ -10720,7 +10917,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -10732,7 +10929,7 @@ type Bx
 end 'Bx'
 
 function main() returns ExitCode
-	let o = Bx.create(1)
+	var o = Bx.create(1)
 	let ub = Ub.u1(Bx.create(1))
 	match ub 'x1'
 		u0 then break
@@ -10753,7 +10950,7 @@ typealias Num = int(i64.min to i64.max)
 
 union UMx
 	none
-	both(t Tq, i isolated Bx)
+	both(t Tq, i Bx)
 end 'UMx'
 
 type Bx
@@ -10764,17 +10961,17 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
 function main() returns ExitCode
-	let o = Bx.create(1)
+	var o = Bx.create(1)
 	let u = UMx.both(Tq.create(1, b: Bx.create(2)), i: Bx.create(3))
 	match u 'x1'
 		none then break
@@ -10788,10 +10985,13 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa20-p5-for-root-writer -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `p5-for-root-writer` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TqArray = Array with Tq
 
 union UT
@@ -10807,7 +11007,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -10833,7 +11033,7 @@ type Ko
 	end 'create'
 end 'Ko'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -10841,7 +11041,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UT
 	var xs as TqArray
 	var n as Num
@@ -10892,12 +11092,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
@@ -10933,12 +11133,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
@@ -10974,12 +11174,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
@@ -10997,6 +11197,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-none-local-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11015,7 +11216,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11045,6 +11246,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-have-local-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11063,7 +11265,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11093,6 +11295,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-both-local-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11111,7 +11314,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11141,6 +11344,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-none-param-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11159,7 +11363,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11193,6 +11397,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-have-param-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11211,7 +11416,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11245,6 +11450,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-both-param-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11263,7 +11469,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11315,26 +11521,26 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then h.n = 5
 		have then break
@@ -11365,26 +11571,26 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.n = 5
@@ -11415,26 +11621,26 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then h.n = 5
 		have then h.n = 5
@@ -11465,26 +11671,26 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then h.u = UQ.none
 		have then break
@@ -11515,26 +11721,26 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.u = UQ.none
@@ -11565,26 +11771,26 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then h.u = UQ.none
 		have then h.u = UQ.none
@@ -11615,30 +11821,30 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function setH(h Hq)
+function setH(mutates h Hq)
 	h.n = 7
 end 'setH'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then setH(h)
 		have then break
@@ -11669,30 +11875,30 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function setH(h Hq)
+function setH(mutates h Hq)
 	h.n = 7
 end 'setH'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then break
 		have then setH(h)
@@ -11723,30 +11929,30 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function setH(h Hq)
+function setH(mutates h Hq)
 	h.n = 7
 end 'setH'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	match h.u 'x1'
 		none then setH(h)
 		have then setH(h)
@@ -11759,6 +11965,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-none-field-reader-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11777,7 +11984,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11786,7 +11993,7 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
@@ -11816,6 +12023,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-have-field-reader-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11834,7 +12042,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11843,7 +12051,7 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
@@ -11873,6 +12081,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-both-field-reader-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -11891,7 +12100,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -11900,7 +12109,7 @@ type Tq is unique
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
@@ -11948,25 +12157,25 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then h.n = 5
 		have then break
@@ -11974,7 +12183,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12002,25 +12211,25 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then break
 		have then h.n = 5
@@ -12028,7 +12237,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12056,25 +12265,25 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then h.n = 5
 		have then h.n = 5
@@ -12082,7 +12291,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12110,25 +12319,25 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then h.u = UQ.none
 		have then break
@@ -12136,7 +12345,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12164,25 +12373,25 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then break
 		have then h.u = UQ.none
@@ -12190,7 +12399,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12218,25 +12427,25 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then h.u = UQ.none
 		have then h.u = UQ.none
@@ -12244,7 +12453,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12272,29 +12481,29 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function setH(h Hq)
+function setH(mutates h Hq)
 	h.n = 7
 end 'setH'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then setH(h)
 		have then break
@@ -12302,7 +12511,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12330,29 +12539,29 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function setH(h Hq)
+function setH(mutates h Hq)
 	h.n = 7
 end 'setH'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then break
 		have then setH(h)
@@ -12360,7 +12569,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12388,29 +12597,29 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
-type Hq is unique
+type Hq is noncopyable
 	var u as UQ
 	var n as Num
 
-	static function create(u UQ, n Num) returns Self
+	static function create(consumes u UQ, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hq'
 
-function setH(h Hq)
+function setH(mutates h Hq)
 	h.n = 7
 end 'setH'
 
-function f(h Hq)
+function f(mutates h Hq)
 	match h.u 'x1'
 		none then setH(h)
 		have then setH(h)
@@ -12418,7 +12627,7 @@ function f(h Hq)
 end 'f'
 
 function main() returns ExitCode
-	let h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
+	var h = Hq.create(UQ.have(Tq.create(1, b: Bx.create(2))), n: 0)
 	f(h)
 	return 0
 end 'main'
@@ -12435,7 +12644,7 @@ typealias Num = int(i64.min to i64.max)
 
 union UI
 	none
-	have(b isolated Bx)
+	have(b Bx)
 end 'UI'
 
 type Bx
@@ -12447,7 +12656,7 @@ type Bx
 end 'Bx'
 
 function main() returns ExitCode
-	let o = Bx.create(1)
+	var o = Bx.create(1)
 	let u = UI.have(Bx.create(1))
 	match u 'x1'
 		none then break
@@ -12468,7 +12677,7 @@ typealias Num = int(i64.min to i64.max)
 
 union UI
 	none
-	have(b isolated Bx)
+	have(b Bx)
 end 'UI'
 
 type Bx
@@ -12479,17 +12688,17 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hi is unique
+type Hi is noncopyable
 	var u as UI
 	var n as Num
 
 	static function create(u UI, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'Hi'
 
 function main() returns ExitCode
-	let h = Hi.create(UI.have(Bx.create(1)), n: 0)
+	var h = Hi.create(UI.have(Bx.create(1)), n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.n = 5
@@ -12509,7 +12718,7 @@ typealias Num = int(i64.min to i64.max)
 
 union UI
 	none
-	have(b isolated Bx)
+	have(b Bx)
 end 'UI'
 
 type Bx
@@ -12541,7 +12750,7 @@ typealias Num = int(i64.min to i64.max)
 
 union UI
 	none
-	have(b isolated Bx)
+	have(b Bx)
 end 'UI'
 
 type Bx
@@ -12605,7 +12814,7 @@ typealias Num = int(i64.min to i64.max)
 
 union UI
 	none
-	have(b isolated Bx)
+	have(b Bx)
 end 'UI'
 
 type Bx
@@ -12617,7 +12826,7 @@ type Bx
 end 'Bx'
 
 function main() returns ExitCode
-	let o = Bx.create(1)
+	var o = Bx.create(1)
 	let u = UI.have(Bx.create(1))
 	match u 'x1'
 		none then o.n = 5
@@ -12631,6 +12840,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-n-after-arm -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `n-after-arm` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -12649,7 +12859,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -12673,6 +12883,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-then-binding-sibling -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `n-nonbinding-then-binding-sibling` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -12691,7 +12902,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -12714,6 +12925,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-moves-root -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `n-nonbinding-moves-root` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -12732,7 +12944,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -12780,12 +12992,12 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
 	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
+		return Self{n: n, b: b.clone()}
 	end 'create'
 end 'Tq'
 
@@ -12793,7 +13005,7 @@ function main() returns ExitCode
 	let u = UQ.have(Tq.create(1, b: Bx.create(2)))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -12803,6 +13015,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-copies-root-then-reads -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-nonbinding-copies-root-then-reads` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
@@ -12821,7 +13035,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tq is unique
+type Tq is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -12834,9 +13048,9 @@ function main() returns ExitCode
 	let u = UQ.have(Tq.create(1, b: Bx.create(2)))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
-	let _ = u
+	let ignored1 = u
 	return 0
 end 'main'
 ```
@@ -12909,6 +13123,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-plain-local-reassign-sibling -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-plain-local-reassign-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -12941,6 +13156,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-plain-cond-reassign-nb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-plain-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -12992,17 +13208,17 @@ type Pb
 	end 'create'
 end 'Pb'
 
-type Hp is unique
+type Hp is noncopyable
 	var u as UP
 	var n as Num
 
 	static function create(u UP, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'Hp'
 
 function main() returns ExitCode
-	let h = Hp.create(UP.have(Pb.create(1)), n: 0)
+	var h = Hp.create(UP.have(Pb.create(1)), n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.u = UP.none
@@ -13037,7 +13253,7 @@ function main() returns ExitCode
 	let u = UP.have(Pb.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13068,7 +13284,7 @@ end 'Pb'
 function main() returns ExitCode
 	let u = UP.have(Pb.create(1))
 	match u 'x1'
-		none then let _ = u
+		none then break
 		have then break
 	end 'x1'
 	return 0
@@ -13079,6 +13295,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-plain-local-move-sibling -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-plain-local-move-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13100,7 +13317,7 @@ end 'Pb'
 function main() returns ExitCode
 	let u = UP.have(Pb.create(1))
 	match u 'x1'
-		none then let _ = u
+		none then break
 		have(t) then t.n = 2
 	end 'x1'
 	return 0
@@ -13134,7 +13351,7 @@ function main() returns ExitCode
 	let v = UP.none
 	match (u if 1 != 0 else v) 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13162,17 +13379,17 @@ type Pb
 	end 'create'
 end 'Pb'
 
-type Hp is unique
+type Hp is noncopyable
 	var u as UP
 	var n as Num
 
 	static function create(u UP, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'Hp'
 
 function main() returns ExitCode
-	let h = Hp.create(UP.have(Pb.create(1)), n: 0)
+	var h = Hp.create(UP.have(Pb.create(1)), n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.n = 5
@@ -13192,7 +13409,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13224,7 +13441,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13256,7 +13473,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13271,7 +13488,7 @@ function main() returns ExitCode
 	var u = Ub.u1(Bx.create(1))
 	match u 'x1'
 		u0 then u = Ub.u0
-		u1(t) then let _ = t.n
+		u1(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13281,6 +13498,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-iso-cond-reassign-nb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-iso-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13288,7 +13507,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13321,7 +13540,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13332,17 +13551,17 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hb2 is unique
+type Hb2 is noncopyable
 	var u as Ub
 	var n as Num
 
 	static function create(u Ub, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'Hb2'
 
 function main() returns ExitCode
-	let h = Hb2.create(Ub.u1(Bx.create(1)), n: 0)
+	var h = Hb2.create(Ub.u1(Bx.create(1)), n: 0)
 	match h.u 'x1'
 		u0 then break
 		u1 then h.u = Ub.u0
@@ -13362,7 +13581,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13377,7 +13596,7 @@ function main() returns ExitCode
 	let u = Ub.u1(Bx.create(1))
 	match u 'x1'
 		u0 then break
-		u1 then let _ = u
+		u1 then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13394,7 +13613,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13408,7 +13627,7 @@ end 'Bx'
 function main() returns ExitCode
 	let u = Ub.u1(Bx.create(1))
 	match u 'x1'
-		u0 then let _ = u
+		u0 then break
 		u1 then break
 	end 'x1'
 	return 0
@@ -13426,7 +13645,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13440,8 +13659,8 @@ end 'Bx'
 function main() returns ExitCode
 	let u = Ub.u1(Bx.create(1))
 	match u 'x1'
-		u0 then let _ = u
-		u1(t) then let _ = t.n
+		u0 then break
+		u1(t) then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13458,7 +13677,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13474,7 +13693,7 @@ function main() returns ExitCode
 	let v = Ub.u0
 	match (u if 1 != 0 else v) 'x1'
 		u0 then break
-		u1 then let _ = u
+		u1 then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13491,7 +13710,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -13502,17 +13721,17 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Hb2 is unique
+type Hb2 is noncopyable
 	var u as Ub
 	var n as Num
 
 	static function create(u Ub, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'Hb2'
 
 function main() returns ExitCode
-	let h = Hb2.create(Ub.u1(Bx.create(1)), n: 0)
+	var h = Hb2.create(Ub.u1(Bx.create(1)), n: 0)
 	match h.u 'x1'
 		u0 then break
 		u1 then h.n = 5
@@ -13535,7 +13754,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13557,6 +13776,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-unique-local-reassign-sibling -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-unique-local-reassign-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13567,7 +13787,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13589,6 +13809,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-unique-cond-reassign-nb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-unique-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13599,7 +13821,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13632,7 +13854,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13640,17 +13862,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
-	static function create(u UT, n Num) returns Self
+	static function create(consumes u UT, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Ht'
 
 function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
+	var h = Ht.create(UT.have(Tk.create(1)), n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.u = UT.none
@@ -13673,7 +13895,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13684,7 +13906,7 @@ end 'Tk'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
-		none then let _ = u
+		none then break
 		have then break
 	end 'x1'
 	return 0
@@ -13695,6 +13917,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-unique-local-move-sibling -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-unique-local-move-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13705,7 +13928,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13716,7 +13939,7 @@ end 'Tk'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
-		none then let _ = u
+		none then break
 		have(t) then t.n = 2
 	end 'x1'
 	return 0
@@ -13727,6 +13950,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-unique-cond-move-nb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `p1-unique-cond-move-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13737,7 +13962,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13750,7 +13975,7 @@ function main() returns ExitCode
 	let v = UT.none
 	match (u if 1 != 0 else v) 'x1'
 		none then break
-		have then let _ = u
+		have then let ignored1 = u
 	end 'x1'
 	return 0
 end 'main'
@@ -13770,7 +13995,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -13778,17 +14003,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
-	static function create(u UT, n Num) returns Self
+	static function create(consumes u UT, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Ht'
 
 function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
+	var h = Ht.create(UT.have(Tk.create(1)), n: 0)
 	match h.u 'x1'
 		none then break
 		have then h.n = 5
@@ -13845,6 +14070,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-none-cond-reassign-nb -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-none-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -13878,17 +14104,17 @@ union En
 	b
 end 'En'
 
-type He is unique
+type He is noncopyable
 	var u as En
 	var n as Num
 
 	static function create(u En, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'He'
 
 function main() returns ExitCode
-	let h = He.create(En.b, n: 0)
+	var h = He.create(En.b, n: 0)
 	match h.u 'x1'
 		a then break
 		b then h.u = En.a
@@ -13913,7 +14139,7 @@ function main() returns ExitCode
 	let u = En.b
 	match u 'x1'
 		a then break
-		b then let _ = u
+		b then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13934,7 +14160,7 @@ end 'En'
 function main() returns ExitCode
 	let u = En.b
 	match u 'x1'
-		a then let _ = u
+		a then break
 		b then break
 	end 'x1'
 	return 0
@@ -13958,7 +14184,7 @@ function main() returns ExitCode
 	let v = En.a
 	match (u if 1 != 0 else v) 'x1'
 		a then break
-		b then let _ = u
+		b then break
 	end 'x1'
 	return 0
 end 'main'
@@ -13978,17 +14204,17 @@ union En
 	b
 end 'En'
 
-type He is unique
+type He is noncopyable
 	var u as En
 	var n as Num
 
 	static function create(u En, n Num) returns Self
-		return Self{u: u, n: n}
+		return Self{u: u.clone(), n: n}
 	end 'create'
 end 'He'
 
 function main() returns ExitCode
-	let h = He.create(En.b, n: 0)
+	var h = He.create(En.b, n: 0)
 	match h.u 'x1'
 		a then break
 		b then h.n = 5
@@ -14001,6 +14227,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-move-then-read -->
+<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p1-move-then-read` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14011,7 +14239,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14023,9 +14251,9 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u
+		have then break
 	end 'x1'
-	let _ = u
+	let ignored1 = u
 	return 0
 end 'main'
 ```
@@ -14034,10 +14262,13 @@ error E3102: <fragment>:23:10: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa23-p1-in-for -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1-in-for` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 typealias TkArray = Array with Tk
 
 union UP
@@ -14045,7 +14276,7 @@ union UP
 	have(t Pb)
 end 'UP'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14061,7 +14292,7 @@ type Pb
 	end 'create'
 end 'Pb'
 
-type Hx is unique
+type Hx is noncopyable
 	var u as UP
 	var xs as TkArray
 
@@ -14095,7 +14326,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14106,18 +14337,17 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
 	match mkUb() 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -14145,18 +14375,17 @@ type Pb
 	end 'create'
 end 'Pb'
 
-function mkUP() returns isolated UP
+function mkUP() returns UP
 	return UP.have(Pb.create(1))
 end 'mkUP'
 
-function takePI(p isolated Pb)
-	let _ = p.n
+function takePI(consumes p Pb)
 end 'takePI'
 
 function main() returns ExitCode
 	match mkUP() 'x1'
 		none then break
-		have(t) then takePI(t)
+		have(t) then takePI(t.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -14176,7 +14405,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14184,16 +14413,15 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function takeT(t isolated Tk)
-	let _ = t.n
+function takeT(consumes t Tk)
 end 'takeT'
 
-function mkUT() returns isolated UT
+function mkUT() returns UT
 	return UT.have(Tk.create(1))
 end 'mkUT'
 
 function main() returns ExitCode
-	match mkUT() 'x1'
+	match consumes mkUT() 'x1'
 		none then break
 		have(t) then takeT(t)
 	end 'x1'
@@ -14205,6 +14433,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p2-swap-field -->
+<!-- skip: language difference: minimaxon does not yet read a swap as a match's subject, until after the cutover (README, Where it differs from Maxon: After the cutover: a swap as a match's subject) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-swap-field` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14212,7 +14441,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14224,25 +14453,24 @@ type Bx
 end 'Bx'
 
 type Wu
-	var u as isolated Ub
+	var u as Ub
 	var n as Num
 
-	static function create(u isolated Ub, n Num) returns Self
+	static function create(consumes u Ub, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Wu'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
 	let w = Wu.create(mkUb(), n: 0)
-	match swap w.u with Ub.u0 'x1'
+	match exchange(w.u, value: Ub.u0 'x1')
 		u0 then break
 		u1(o) then takeB(o)
 	end 'x1'
@@ -14262,7 +14490,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14273,20 +14501,19 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
-	let p = mkUb() as isolated Ub
-	let q = mkUb() as isolated Ub
+	let p = mkUb() as Ub
+	let q = mkUb() as Ub
 	match (p if 1 != 0 else q) 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -14303,7 +14530,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14318,19 +14545,18 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
-	let p = mkUb() as isolated Ub
+	let p = mkUb() as Ub
 	match (p if lg(1) != 0 else mkUb()) 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -14340,6 +14566,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p2-cond-moves-then -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p2-cond-moves-then` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14347,7 +14574,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14358,31 +14585,30 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
-function takeUbI(u isolated Ub)
+function takeUbI(consumes u Ub)
 	eatUb(u)
 end 'takeUbI'
 
 function main() returns ExitCode
-	let p = mkUb() as isolated Ub
-	let q = mkUb() as isolated Ub
+	let p = mkUb() as Ub
+	let q = mkUb() as Ub
 	match (p if 1 != 0 else q) 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	takeUbI(q)
 	return 0
@@ -14393,6 +14619,8 @@ error E3102: <fragment>:43:10: use of moved value 'q': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa23-p2-cond-moves-in-arm -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p2-cond-moves-in-arm` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14400,7 +14628,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14411,28 +14639,27 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
 function eatUb(u Ub)
 	match u 'x1'
 		u0 then break
-		u1(b) then let _ = b.n
+		u1(b) then break
 	end 'x1'
 end 'eatUb'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
-function takeUbI(u isolated Ub)
+function takeUbI(consumes u Ub)
 	eatUb(u)
 end 'takeUbI'
 
 function main() returns ExitCode
-	let p = mkUb() as isolated Ub
-	let q = mkUb() as isolated Ub
+	let p = mkUb() as Ub
+	let q = mkUb() as Ub
 	match (p if 1 != 0 else q) 'x1'
 		u0 then takeUbI(p)
 		u1(o) then takeB(o)
@@ -14445,6 +14672,8 @@ error E3102: <fragment>:40:19: use of moved value 'p': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa23-p2-cond-slot-arm -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3198. Model program `p2-cond-slot-arm` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14452,7 +14681,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14464,25 +14693,24 @@ type Bx
 end 'Bx'
 
 type Wu
-	var u as isolated Ub
+	var u as Ub
 	var n as Num
 
-	static function create(u isolated Ub, n Num) returns Self
+	static function create(consumes u Ub, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Wu'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
 	let w = Wu.create(mkUb(), n: 0)
-	let p = mkUb() as isolated Ub
+	let p = mkUb() as Ub
 	match (p if 1 != 0 else w.u) 'x1'
 		u0 then break
 		u1(o) then takeB(o)
@@ -14502,7 +14730,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14513,22 +14741,21 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
 	match mkUb() 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	match mkUb() 'x2'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x2'
 	return 0
 end 'main'
@@ -14538,6 +14765,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p2-slot-lends -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `p2-slot-lends` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14545,7 +14774,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14557,19 +14786,18 @@ type Bx
 end 'Bx'
 
 type Wu
-	var u as isolated Ub
+	var u as Ub
 	var n as Num
 
-	static function create(u isolated Ub, n Num) returns Self
+	static function create(consumes u Ub, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Wu'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
@@ -14594,7 +14822,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14606,23 +14834,23 @@ type Bx
 end 'Bx'
 
 type Wu
-	var u as isolated Ub
+	var u as Ub
 	var n as Num
 
-	static function create(u isolated Ub, n Num) returns Self
+	static function create(consumes u Ub, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Wu'
 
-function mkUb() returns isolated Ub
+function mkUb() returns Ub
 	return Ub.u1(Bx.create(1))
 end 'mkUb'
 
 function main() returns ExitCode
-	let w = Wu.create(mkUb(), n: 0)
+	var w = Wu.create(mkUb(), n: 0)
 	match w.u 'x1'
 		u0 then break
-		u1(o) then let _ = o.n
+		u1(o) then break
 	end 'x1'
 	w.n = 1
 	return 0
@@ -14633,6 +14861,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p2-fresh-plain-lends -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p2-fresh-plain-lends` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14651,8 +14881,7 @@ type Pb
 	end 'create'
 end 'Pb'
 
-function takePI(p isolated Pb)
-	let _ = p.n
+function takePI(consumes p Pb)
 end 'takePI'
 
 function main() returns ExitCode
@@ -14668,6 +14897,7 @@ error E3200: <fragment>:24:23: 't' is not isolated: only a clean call, a `swap` 
 ```
 
 <!-- test: model-hand-fa23-p2-fresh-plain-read -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-fresh-plain-read` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
@@ -14706,7 +14936,7 @@ typealias Num = int(i64.min to i64.max)
 
 union Ub
 	u0
-	u1(b isolated Bx)
+	u1(b Bx)
 end 'Ub'
 
 type Bx
@@ -14717,19 +14947,18 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeB(b isolated Bx)
-	let _ = b.n
+function takeB(consumes b Bx)
 end 'takeB'
 
-function wrapB(b isolated Bx) returns isolated Ub
+function wrapB(consumes b Bx) returns Ub
 	return Ub.u1(b)
 end 'wrapB'
 
 function main() returns ExitCode
-	let bx = Bx.create(0) as isolated Bx
+	let bx = Bx.create(0) as Bx
 	match wrapB(bx) 'x1'
 		u0 then break
-		u1(o) then takeB(o)
+		u1(o) then takeB(o.clone())
 	end 'x1'
 	return 0
 end 'main'
@@ -14739,6 +14968,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa24-a5-match-cond-path-plain-nb-write -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a5-match-cond-path-plain-nb-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -14749,7 +14979,7 @@ union UP
 	have(n Num)
 end 'UP'
 
-type Hp is unique
+type Hp is noncopyable
 	var u as UP
 	var n as Num
 
@@ -14773,6 +15003,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa24-a6-match-cond-path-binding-read -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a6-match-cond-path-binding-read` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -14783,7 +15014,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14791,7 +15022,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -14815,6 +15046,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa24-c2-match-cond-path-nb-else-arm-local -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c2-match-cond-path-nb-else-arm-local` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -14825,7 +15058,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14833,7 +15066,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -14861,6 +15094,8 @@ error E3197: <fragment>:34:13: cannot write 'u' through 'g', which is read-only 
 ```
 
 <!-- test: model-hand-fa24-c3-match-cond-path-nb-nested-cond -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c3-match-cond-path-nb-nested-cond` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -14871,7 +15106,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14879,7 +15114,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -14904,6 +15139,8 @@ error E3197: <fragment>:32:13: cannot write 'u' through 'k', which is read-only 
 ```
 
 <!-- test: model-hand-fa24-c4-match-cond-path-nb-deep -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c4-match-cond-path-nb-deep` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -14914,7 +15151,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14922,7 +15159,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -14931,7 +15168,7 @@ type Ht is unique
 	end 'create'
 end 'Ht'
 
-type Hw is unique
+type Hw is noncopyable
 	var h as Ht
 
 	static function create(h Ht) returns Self
@@ -14954,6 +15191,8 @@ error E3197: <fragment>:39:13: cannot write 'u' through 'hV.h', which is read-on
 ```
 
 <!-- test: model-hand-fa24-c5-match-cond-path-nb-byref -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `c5-match-cond-path-nb-byref` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -14964,7 +15203,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -14972,7 +15211,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -15000,6 +15239,8 @@ error E3207: <fragment>:35:17: 'clr' needs a writable parameter 'x' at line 27; 
 ```
 
 <!-- test: model-hand-fa24-c6-match-cond-path-nb-move -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c6-match-cond-path-nb-move` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15010,7 +15251,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15018,7 +15259,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Ht is unique
+type Ht is noncopyable
 	var u as UT
 	var n as Num
 
@@ -15032,7 +15273,7 @@ function main() returns ExitCode
 	let g = Ht.create(UT.none, n: 0)
 	match (h if 1 != 0 else g).u 'x1'
 		none then break
-		have then let _ = g
+		have then let ignored1 = g
 	end 'x1'
 	return 0
 end 'main'
@@ -15042,6 +15283,8 @@ error E3214: <fragment>:31:21: cannot move or copy the unique value matched by '
 ```
 
 <!-- test: model-hand-fa24-d1-match-cond-path-plain-union-nb-reassign-root -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `d1-match-cond-path-plain-union-nb-reassign-root` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15052,7 +15295,7 @@ union UP
 	have(n Num)
 end 'UP'
 
-type Hp is unique
+type Hp is noncopyable
 	var u as UP
 	var n as Num
 
@@ -15076,6 +15319,8 @@ error E3203: <fragment>:23:13: 'h' roots what 'x1' lends or iterates and cannot 
 ```
 
 <!-- test: model-hand-fa24-d2-match-cond-path-plain-union-nb-move-root -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `d2-match-cond-path-plain-union-nb-move-root` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15086,7 +15331,7 @@ union UP
 	have(n Num)
 end 'UP'
 
-type Hp is unique
+type Hp is noncopyable
 	var u as UP
 	var n as Num
 
@@ -15100,7 +15345,7 @@ function main() returns ExitCode
 	let g = Hp.create(UP.none, n: 0)
 	match (h if 1 != 0 else g).u 'x1'
 		none then break
-		have then let _ = h
+		have then let ignored1 = h
 	end 'x1'
 	return 0
 end 'main'
@@ -15110,6 +15355,8 @@ error E3214: <fragment>:23:21: cannot move or copy the unique value matched by '
 ```
 
 <!-- test: model-hand-fa24-d3-match-cond-path-mixed-union-plain-arm-field-write -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `d3-match-cond-path-mixed-union-plain-arm-field-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
@@ -15121,7 +15368,7 @@ union UM
 	uq(t Tk)
 end 'UM'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15129,7 +15376,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hm is unique
+type Hm is noncopyable
 	var u as UM
 	var n as Num
 
@@ -15165,7 +15412,7 @@ union UM
 	uq(t Tk)
 end 'UM'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15173,17 +15420,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hm is unique
+type Hm is noncopyable
 	var u as UM
 	var n as Num
 
-	static function create(u UM, n Num) returns Self
+	static function create(consumes u UM, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hm'
 
 function main() returns ExitCode
-	let h = Hm.create(UM.pl(1), n: 0)
+	var h = Hm.create(UM.pl(1), n: 0)
 	match h.u 'x1'
 		none then break
 		pl then break
@@ -15208,7 +15455,7 @@ union UM
 	uq(t Tk)
 end 'UM'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15216,17 +15463,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hm is unique
+type Hm is noncopyable
 	var u as UM
 	var n as Num
 
-	static function create(u UM, n Num) returns Self
+	static function create(consumes u UM, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hm'
 
 function main() returns ExitCode
-	let h = Hm.create(UM.pl(1), n: 0)
+	var h = Hm.create(UM.pl(1), n: 0)
 	match h.u 'x1'
 		none then break
 		pl then h.n = 5
@@ -15251,7 +15498,7 @@ union UM
 	uq(t Tk)
 end 'UM'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15259,17 +15506,17 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hm is unique
+type Hm is noncopyable
 	var u as UM
 	var n as Num
 
-	static function create(u UM, n Num) returns Self
+	static function create(consumes u UM, n Num) returns Self
 		return Self{u: u, n: n}
 	end 'create'
 end 'Hm'
 
 function main() returns ExitCode
-	let h = Hm.create(UM.pl(1), n: 0)
+	var h = Hm.create(UM.pl(1), n: 0)
 	match h.u 'x1'
 		none then break
 		pl(x) then h.n = x
@@ -15293,7 +15540,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15301,9 +15548,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function isoUT(x isolated UT)
-	let _ = x
-	let _ = 1 as Num
+function isoUT(consumes x UT)
 end 'isoUT'
 
 function main() returns ExitCode
@@ -15327,7 +15572,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15337,7 +15582,6 @@ end 'Tk'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = u as isolated UT
 	return 0
 end 'main'
 ```
@@ -15356,7 +15600,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15365,16 +15609,16 @@ type Tk is unique
 end 'Tk'
 
 type Wi
-	var u as isolated UT
+	var u as UT
 
-	static function create(u isolated UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Wi'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let _ = Wi.create(uV)
+	_ = Wi.create(uV)
 	return 0
 end 'main'
 ```
@@ -15393,7 +15637,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15402,16 +15646,16 @@ type Tk is unique
 end 'Tk'
 
 type Wi
-	var u as isolated UT
+	var u as UT
 
-	static function create(u isolated UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Wi'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	let w = Wi.create(UT.none)
+	var w = Wi.create(UT.none)
 	w.u = uV
 	return 0
 end 'main'
@@ -15421,6 +15665,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-o-uq-r0-merge -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `o-uq-r0-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15431,7 +15676,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15441,7 +15686,8 @@ end 'Tk'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = merge u
+	// TODO: 'merge' region expressions are not supported in minimaxon
+	_ = merge u
 	return 0
 end 'main'
 ```
@@ -15450,6 +15696,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-c-plain-part-isoparam -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15468,7 +15716,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -15477,14 +15725,10 @@ type Tp is unique
 	end 'create'
 end 'Tp'
 
-function isoUQ(x isolated UQ)
-	let _ = x
-	let _ = 1 as Num
+function isoUQ(consumes x UQ)
 end 'isoUQ'
 
 function peekUQ(x UQ)
-	let _ = x
-	let _ = 1 as Num
 end 'peekUQ'
 
 function main() returns ExitCode
@@ -15500,6 +15744,8 @@ error E3200: <fragment>:40:8: 'u' is not isolated: only a clean call, a `swap` o
 ```
 
 <!-- test: model-hand-fa25-c-plain-part-isodecl -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-isodecl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15518,7 +15764,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var n as Num
 	var b as Bx
 
@@ -15528,15 +15774,13 @@ type Tp is unique
 end 'Tp'
 
 function peekUQ(x UQ)
-	let _ = x
-	let _ = 1 as Num
 end 'peekUQ'
 
 function main() returns ExitCode
 	let u = UQ.have(Tp.create(1, b: Bx.create(2)))
 	peekUQ(u)
 	peekUQ(u)
-	let _ = u as isolated UQ
+	let ignored1 = u as UQ
 	return 0
 end 'main'
 ```
@@ -15545,6 +15789,8 @@ error E3200: <fragment>:35:10: 'u as isolated UQ' is not isolated: only a clean 
 ```
 
 <!-- test: model-hand-fa25-c-arm-binding-isoparam -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-binding-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15555,7 +15801,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15563,9 +15809,7 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-function isoUT(x isolated UT)
-	let _ = x
-	let _ = 1 as Num
+function isoUT(consumes x UT)
 end 'isoUT'
 
 function main() returns ExitCode
@@ -15582,6 +15826,8 @@ error E3214: <fragment>:26:19: cannot hand 'u' to an `isolated` position: 'u' is
 ```
 
 <!-- test: model-hand-fa25-c-arm-nobind-isodecl -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-isodecl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15592,7 +15838,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15604,7 +15850,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = u as isolated UT
+		have then let ignored1 = u as UT
 	end 'x1'
 	return 0
 end 'main'
@@ -15614,6 +15860,8 @@ error E3214: <fragment>:21:21: cannot hand 'u as isolated UT' to an `isolated` p
 ```
 
 <!-- test: model-hand-fa25-c-arm-nobind-merge -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-arm-nobind-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15624,7 +15872,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15636,7 +15884,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have then let _ = merge u
+		// TODO: 'merge' region expressions are not supported in minimaxon
+		have then _ = merge u
 	end 'x1'
 	return 0
 end 'main'
@@ -15646,6 +15895,8 @@ error E3200: <fragment>:21:21: 'u' is not an isolated value; `merge` moves an is
 ```
 
 <!-- test: model-hand-fa25-c-arm-nobind-slot -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-slot` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15656,7 +15907,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15665,9 +15916,9 @@ type Tk is unique
 end 'Tk'
 
 type Wi
-	var u as isolated UT
+	var u as UT
 
-	static function create(u isolated UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Wi'
@@ -15676,7 +15927,7 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	match uV 'x1'
 		none then break
-		have then let _ = Wi.create(uV)
+		have then _ = Wi.create(uV)
 	end 'x1'
 	return 0
 end 'main'
@@ -15696,7 +15947,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15718,7 +15969,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = (u if lg(1) != 0 else u)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -15727,6 +15978,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-same-then-read -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-same-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15737,7 +15989,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15758,8 +16010,8 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = (u if lg(1) != 0 else u)
-	let _ = peekUT(u)
+	_ = (u if lg(1) != 0 else u)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -15778,7 +16030,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15800,7 +16052,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = ((u if lg(0) != 0 else u) if lg(1) != 0 else u)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -15819,7 +16071,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15842,7 +16094,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let c = ((u if lg(0) != 0 else v) if lg(1) != 0 else u)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -15851,6 +16103,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-moves-both -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-moves-both` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15861,7 +16114,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15883,8 +16136,8 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
-	let _ = (u if lg(1) != 0 else v)
-	let _ = peekUT(v)
+	_ = (u if lg(1) != 0 else v)
+	_ = peekUT(v)
 	return 0
 end 'main'
 ```
@@ -15893,6 +16146,7 @@ error E3102: <fragment>:32:17: use of moved value 'v': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-moves-first -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-moves-first` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15903,7 +16157,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15925,8 +16179,8 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
-	let _ = (u if lg(1) != 0 else v)
-	let _ = peekUT(u)
+	_ = (u if lg(1) != 0 else v)
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -15935,6 +16189,7 @@ error E3102: <fragment>:32:17: use of moved value 'u': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-nested-moves -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-nested-moves` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -15945,7 +16200,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -15968,8 +16223,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let w = UT.have(Tk.create(3))
-	let _ = (u if lg(1) != 0 else (v if lg(0) != 0 else w))
-	let _ = peekUT(w)
+	_ = (u if lg(1) != 0 else (v if lg(0) != 0 else w))
+	_ = peekUT(w)
 	return 0
 end 'main'
 ```
@@ -15988,7 +16243,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16007,14 +16262,13 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function isoRet(x isolated UT) returns Num
-	let _ = x
+function isoRet(consumes x UT) returns Num
 	return 1
 end 'isoRet'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = (isoRet(u) if lg(1) != 0 else peekUT(u))
+	_ = (isoRet(u) if lg(1) != 0 else peekUT(u))
 	return 0
 end 'main'
 ```
@@ -16023,6 +16277,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-arm-moves-then-read -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-arm-moves-then-read` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16033,7 +16288,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16052,15 +16307,14 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function isoRet(x isolated UT) returns Num
-	let _ = x
+function isoRet(consumes x UT) returns Num
 	return 1
 end 'isoRet'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = (isoRet(u) if lg(1) != 0 else peekUT(u))
-	let _ = peekUT(u)
+	_ = (isoRet(u) if lg(1) != 0 else peekUT(u))
+	_ = peekUT(u)
 	return 0
 end 'main'
 ```
@@ -16079,7 +16333,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16091,14 +16345,13 @@ function lg(x Num) returns Num
 	return x
 end 'lg'
 
-function isoRet(x isolated UT) returns Num
-	let _ = x
+function isoRet(consumes x UT) returns Num
 	return 1
 end 'isoRet'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	let _ = (isoRet(u) if lg(1) != 0 else isoRet(u))
+	_ = (isoRet(u) if lg(1) != 0 else isoRet(u))
 	return 0
 end 'main'
 ```
@@ -16117,7 +16370,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16141,7 +16394,7 @@ function main() returns ExitCode
 	var k = 2 as Num
 	while k != 0 'w1'
 		let c = (u if lg(1) != 0 else u)
-		let _ = peekUT(c)
+		_ = peekUT(c)
 		u = UT.have(Tk.create(2))
 		k = lg(0)
 	end 'w1'
@@ -16153,6 +16406,8 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-in-loop-no-refill -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-in-loop-no-refill` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16163,7 +16418,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16187,7 +16442,7 @@ function main() returns ExitCode
 	var k = 2 as Num
 	while k != 0 'w1'
 		let c = (u if lg(1) != 0 else u)
-		let _ = peekUT(c)
+		_ = peekUT(c)
 		k = lg(0)
 	end 'w1'
 	return 0
@@ -16198,6 +16453,7 @@ error E3102: <fragment>:32:12: use of moved value 'u': it was moved in an earlie
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-picks-second -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-two-vars-picks-second` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16208,7 +16464,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16230,8 +16486,8 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
-	let _ = (u if lg(0) != 0 else v)
-	let _ = peekUT(v)
+	_ = (u if lg(0) != 0 else v)
+	_ = peekUT(v)
 	return 0
 end 'main'
 ```
@@ -16240,6 +16496,7 @@ error E3102: <fragment>:32:17: use of moved value 'v': its ownership moved to an
 ```
 
 <!-- test: model-hand-fa25-a-cond-nested-picks-last -->
+<!-- positions: moved -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-nested-picks-last` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
@@ -16250,7 +16507,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16273,8 +16530,8 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let w = UT.have(Tk.create(3))
-	let _ = (u if lg(0) != 0 else (v if lg(0) != 0 else w))
-	let _ = peekUT(w)
+	_ = (u if lg(0) != 0 else (v if lg(0) != 0 else w))
+	_ = peekUT(w)
 	return 0
 end 'main'
 ```
@@ -16293,7 +16550,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16316,7 +16573,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let c = (u if lg(0) != 0 else v)
-	let _ = peekUT(c)
+	_ = peekUT(c)
 	return 0
 end 'main'
 ```
@@ -16335,7 +16592,7 @@ union UT
 	have(t Tk)
 end 'UT'
 
-type Tk is unique
+type Tk is noncopyable
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -16343,16 +16600,16 @@ type Tk is unique
 	end 'create'
 end 'Tk'
 
-type Hd is unique
+type Hd is noncopyable
 	var u as UT
 
-	static function create(u UT) returns Self
+	static function create(consumes u UT) returns Self
 		return Self{u: u}
 	end 'create'
 end 'Hd'
 
 function main() returns ExitCode
-	let h = Hd.create(UT.have(Tk.create(1)))
+	var h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
 		have then h.u = UT.none

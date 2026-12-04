@@ -1,0 +1,507 @@
+// The x64 instruction table, maxon-bin/backend/x64.tsv (its header says what each kind of row holds): the encoding constants,
+// the conditions, the forms with their operands, where the VEX twins go, the forms whose twins are also 256-bit, the
+// choices and the sequences. The registers are x64's of the target table.
+
+let tablePath = "maxon-bin/backend/x64.tsv"
+
+let archName = "x64"
+
+let hexBase = 16
+
+// Kind is what an operand is.
+enum Kind
+	reg
+	mem
+	memIndex
+	rip
+	imm8
+	imm32
+	imm32U
+	imm64
+	rel32
+	cond
+end 'Kind'
+
+// Field is where an operand's bits go.
+enum Field
+	none
+	reg
+	rm
+	opcode
+	vvvv
+end 'Field'
+
+// fieldNumber is a field's number, as a message names it.
+function fieldNumber(f Field) returns Count
+	return match f 'field'
+		none gives 0
+		reg gives 1
+		rm gives 2
+		opcode gives 3
+		vvvv gives 4
+	end 'field'
+end 'fieldNumber'
+
+// Access is what an instruction does with a register operand.
+enum Access
+	none
+	read
+	write
+	readWrite
+end 'Access'
+
+// ModRm says what a form's ModRM byte is.
+enum ModRm
+	none
+	operands
+	digit
+end 'ModRm'
+
+// Operand is one operand of a form or a sequence.
+type Operand
+	var name as String
+	var kind as Kind
+	var field as Field
+	var byteReg as bool
+	var vector as bool
+	var access as Access
+	var scale as FullRangeInt
+
+	static function make(consumes name String, kind Kind, field Field, byteReg bool, vector bool, access Access, scale FullRangeInt) returns Operand
+		return Operand{name: name, kind: kind, field: field, byteReg: byteReg, vector: vector, access: access, scale: scale}
+	end 'make'
+
+	// xmm is an xmm register operand.
+	static function xmm(consumes name String, field Field, access Access) returns Operand
+		return Operand{name: name, kind: Kind.reg, field: field, byteReg: false, vector: true, access: access, scale: 0}
+	end 'xmm'
+
+	function withAccess(given Access) returns Operand
+		var out = self.clone()
+		out.access = given
+		return out
+	end 'withAccess'
+end 'Operand'
+
+typealias Operands = Array with Operand
+
+typealias Bytes = Array with Count
+
+// Effects are what the instruction selection asks of a form.
+type Effects
+	var setsFlags as bool
+	var readsFlags as bool
+	var readsMemory as bool
+	var writesMemory as bool
+
+	static function none() returns Effects
+		return Effects{setsFlags: false, readsFlags: false, readsMemory: false, writesMemory: false}
+	end 'none'
+
+	function same(other Effects) returns bool
+		return setsFlags == other.setsFlags and readsFlags == other.readsFlags and readsMemory == other.readsMemory and writesMemory == other.writesMemory
+	end 'same'
+
+	function isNone() returns bool
+		return not setsFlags and not readsFlags and not readsMemory and not writesMemory
+	end 'isNone'
+end 'Effects'
+
+// Form is one instruction with one shape of operands, and the line of its row, or of its legacy form for a twin.
+type Form
+	var name as String
+	var mnemonic as String
+	var operands as Operands
+	var prefix as Bytes
+	var rexW as bool
+	// vexed says that the form's prefix is a VEX prefix of pp, mmmmm and long; mergesDest says that its vvvv field is its
+	// destination's register.
+	var vexed as bool
+	var pp as Count
+	var mmmmm as Count
+	var long as bool
+	var mergesDest as bool
+	var opcode as Bytes
+	var modrm as ModRm
+	var digit as Count
+	var merges as bool
+	var legacyOnly as bool
+	var effects as Effects
+	var fixedUses as StringArray
+	var fixedDefs as StringArray
+	var clobbers as StringArray
+	var call as bool
+	var ret as bool
+	var commutes as bool
+	var line as Count
+
+	static function named(consumes name String, consumes mnemonic String, line Count) returns Form
+		return Form{name: name, mnemonic: mnemonic, operands: Operands.create(0), prefix: Bytes.create(0), rexW: false, vexed: false, pp: 0, mmmmm: 0, long: false, mergesDest: false, opcode: Bytes.create(0), modrm: ModRm.none, digit: 0, merges: false, legacyOnly: false, effects: Effects.none(), fixedUses: StringArray.create(0), fixedDefs: StringArray.create(0), clobbers: StringArray.create(0), call: false, ret: false, commutes: false, line: line}
+	end 'named'
+end 'Form'
+
+typealias Forms = Array with Form
+
+// Choice is a form picked by the value of an immediate: the first alternative whose immediate holds it.
+type Choice
+	var name as String
+	var alternatives as StringArray
+	var line as Count
+
+	static function make(consumes name String, consumes alternatives StringArray, line Count) returns Choice
+		return Choice{name: name, alternatives: alternatives, line: line}
+	end 'make'
+end 'Choice'
+
+typealias Choices = Array with Choice
+
+// Step is one form of a sequence and where each of its operands comes from: a parameter of the sequence, or a register.
+type Step
+	var form as String
+	var args as StringArray
+
+	static function make(consumes form String, consumes args StringArray) returns Step
+		return Step{form: form, args: args}
+	end 'make'
+end 'Step'
+
+typealias Steps = Array with Step
+
+type Sequence
+	var name as String
+	var operands as Operands
+	var steps as Steps
+	var line as Count
+
+	static function make(consumes name String, line Count) returns Sequence
+		return Sequence{name: name, operands: Operands.create(0), steps: Steps.create(0), line: line}
+	end 'make'
+end 'Sequence'
+
+typealias Sequences = Array with Sequence
+
+// Constant is a name and the value that the generated Maxon gives it.
+type Constant
+	var name as String
+	var value as FullRangeInt
+
+	static function make(consumes name String, value FullRangeInt) returns Constant
+		return Constant{name: name, value: value}
+	end 'make'
+end 'Constant'
+
+typealias Constants = Array with Constant
+
+// Condition is a condition of the machine IR and the number added to the opcode of jcc and setcc, at its line.
+type Condition
+	var name as String
+	var code as FullRangeInt
+	var line as Count
+
+	static function make(consumes name String, code FullRangeInt, line Count) returns Condition
+		return Condition{name: name, code: code, line: line}
+	end 'make'
+end 'Condition'
+
+typealias Conditions = Array with Condition
+
+// Table is the whole table, with the twins among the forms, and x64's registers of the target table.
+type Table
+	var constants as Constants
+	var conditions as Conditions
+	var forms as Forms
+	var choices as Choices
+	var sequences as Sequences
+	var wide as StringArray
+	var wideLines as Counts
+	var registers as StringArray
+	var vectorRegisters as StringArray
+	var named as isa.Named
+
+	static function empty(consumes registers StringArray, consumes vectorRegisters StringArray) returns Table
+		return Table{named: isa.Named.none(), constants: Constants.create(0), conditions: Conditions.create(0), forms: Forms.create(0), choices: Choices.create(0), sequences: Sequences.create(0), wide: StringArray.create(0), wideLines: Counts.create(0), registers: registers, vectorRegisters: vectorRegisters}
+	end 'empty'
+end 'Table'
+
+typealias Counts = Array with Count
+
+// rowColumns is how many columns a row of a kind has, 0 for no kind of row.
+function rowColumns(kind String) returns Count
+	if kind == "const" or kind == "cond" or kind == "choice" or kind == "named" then return 3
+	if kind == "form" then return 12
+	if kind == "operand" then return 7
+	if kind == "twins" then return 1
+	if kind == "wide" or kind == "sequence" then return 2
+	if kind == "step" then return 4
+	return 0
+end 'rowColumns'
+
+// readTable reads the table's text: its rows, and the twins of the forms above the twins row in its place.
+function readTable(src String, registers StringArray, vectorRegisters StringArray) returns Table throws Problem
+	var t = Table.empty(registers.clone(), vectorRegisters: vectorRegisters.clone())
+	var base = Forms.create(0)
+	var twinsAt = 0 as Count
+	var hasTwins = false
+	// ownerForm says that an operand row adds to the last form of base, ownerSequence to the last sequence.
+	var ownerForm = false
+	var ownerSequence = false
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		let want = rowColumns(kind)
+		if want == 0 then throw Problem.at(row.line, what: "no row kind {kind}")
+		if row.count() != want then throw Problem.at(row.line, what: "a {kind} row has {want} columns, found {row.count()}")
+		if kind == "const" 'const'
+			t.constants.push(Constant.make(row.column(1), value: try number(row.column(2), line: row.line)))
+		end 'const' else if kind == "cond" 'cond'
+			t.conditions.push(Condition.make(row.column(1), code: try number(row.column(2), line: row.line), line: row.line))
+		end 'cond' else if kind == "form" 'form'
+			base.push(try readForm(row))
+			ownerForm = true
+			ownerSequence = false
+		end 'form' else if kind == "operand" 'operand'
+			let o = try readOperand(row)
+			let owner = row.column(1)
+			if ownerForm and base.count() > 0 'form'
+				var last = base.pop()
+				if last.name == owner 'named'
+					last.operands.push(o)
+					base.push(last)
+					continue 'rows'
+				end 'named'
+				base.push(last)
+			end 'form'
+			if ownerSequence and t.sequences.count() > 0 'sequence'
+				var last = t.sequences.pop()
+				if last.name == owner 'named'
+					last.operands.push(o)
+					t.sequences.push(last)
+					continue 'rows'
+				end 'named'
+				t.sequences.push(last)
+			end 'sequence'
+			throw Problem.at(row.line, what: "{owner} is not the form or sequence above")
+		end 'operand' else if kind == "twins" 'twins'
+			if hasTwins then throw Problem.at(row.line, what: "a second twins row")
+			hasTwins = true
+			twinsAt = base.count()
+			ownerForm = false
+		end 'twins' else if kind == "named" 'named'
+			try readNamed(t.named, row: row)
+		end 'named' else if kind == "wide" 'wide'
+			t.wide.push(row.column(1))
+			t.wideLines.push(row.line)
+		end 'wide' else if kind == "choice" 'choice'
+			t.choices.push(Choice.make(row.column(1), alternatives: tsv.words(row.column(2)), line: row.line))
+		end 'choice' else if kind == "sequence" 'sequence'
+			t.sequences.push(Sequence.make(row.column(1), line: row.line))
+			ownerForm = false
+			ownerSequence = true
+		end 'sequence' else 'step'
+			let owner = row.column(1)
+			var named = false
+			if ownerSequence and t.sequences.count() > 0 'last'
+				var last = t.sequences.pop()
+				named = last.name == owner
+				if named then last.steps.push(Step.make(row.column(2), args: tsv.words(row.column(3))))
+				t.sequences.push(last)
+			end 'last'
+			if not named then throw Problem.at(row.line, what: "{owner} is not the sequence above")
+		end 'step'
+	end 'rows'
+	if not hasTwins 'plain'
+		t.forms = base
+		return t
+	end 'plain'
+	var fs = Forms.create(0)
+	for (i, f) in base.enumerated() 'before'
+		if i < twinsAt then fs.push(f.clone())
+	end 'before'
+	let twins = try vexTwins(fs)
+	for tw in twins 'twins'
+		fs.push(tw.clone())
+	end 'twins'
+	let wides = try wideTwins(fs, wide: t.wide, wideLines: t.wideLines)
+	for w in wides 'wides'
+		fs.push(w.clone())
+	end 'wides'
+	for (i, f) in base.enumerated() 'after'
+		if i >= twinsAt then fs.push(f.clone())
+	end 'after'
+	t.forms = fs
+	return t
+end 'readTable'
+
+// readForm is a form row, without its operands.
+function readForm(row tsv.Row) returns Form throws Problem
+	var f = Form.named(row.column(1), mnemonic: row.column(2), line: row.line)
+	f.prefix = try hexBytes(row.column(3), line: row.line)
+	f.opcode = try hexBytes(row.column(4), line: row.line)
+	let m = row.column(5)
+	if m == "/r" 'operands'
+		f.modrm = ModRm.operands
+	end 'operands' else if m.byteLength() == 2 and m.byteAt(0) == slashByte and ascii.isDigit(m.byteAt(1)) 'digit'
+		f.modrm = ModRm.digit
+		f.digit = try (m.byteAt(1) - zeroByte) as Count otherwise panic("x64: a digit below 0")
+	end 'digit' else if m != tsv.noneCell 'unknown'
+		throw Problem.at(row.line, what: "{m} is no ModRM byte")
+	end 'unknown'
+	let vex = row.column(6)
+	if vex != tsv.noneCell then try readVex(f, cell: vex, line: row.line)
+	for w in tsv.words(row.column(7)) 'flags'
+		if w == "rexW" 'rexW'
+			f.rexW = true
+		end 'rexW' else if w == "commutes" 'commutes'
+			f.commutes = true
+		end 'commutes' else if w == "merges" 'merges'
+			f.merges = true
+		end 'merges' else if w == "legacyOnly" 'legacyOnly'
+			f.legacyOnly = true
+		end 'legacyOnly' else if w == "call" 'call'
+			f.call = true
+		end 'call' else if w == "ret" 'ret'
+			f.ret = true
+		end 'ret' else 'unknown'
+			throw Problem.at(row.line, what: "{w} is no flag of a form")
+		end 'unknown'
+	end 'flags'
+	for w in tsv.words(row.column(8)) 'effects'
+		if w == "setsFlags" 'sets'
+			f.effects.setsFlags = true
+		end 'sets' else if w == "readsFlags" 'readsFlags'
+			f.effects.readsFlags = true
+		end 'readsFlags' else if w == "readsMemory" 'readsMemory'
+			f.effects.readsMemory = true
+		end 'readsMemory' else if w == "writesMemory" 'writesMemory'
+			f.effects.writesMemory = true
+		end 'writesMemory' else 'unknown'
+			throw Problem.at(row.line, what: "{w} is no effect")
+		end 'unknown'
+	end 'effects'
+	f.fixedUses = tsv.words(row.column(9))
+	f.fixedDefs = tsv.words(row.column(10))
+	f.clobbers = tsv.words(row.column(11))
+	return f
+end 'readForm'
+
+// readVex reads a vex cell into a form: its pp, its map and 256 for the length of a ymm register.
+function readVex(mutates f Form, cell String, line Count) throws Problem
+	let ws = tsv.words(cell)
+	let n = ws.count()
+	if n < 2 or n > 3 then throw Problem.at(line, what: "{cell} is no VEX prefix")
+	if n == 3 and (try ws.get(2) otherwise panic("x64: a third word")) != "256" then throw Problem.at(line, what: "{cell} is no VEX prefix")
+	f.vexed = true
+	f.long = n == 3
+	let pp = try ws.get(0) otherwise panic("x64: no first word")
+	if pp == "np" 'np'
+		f.pp = vexPrefixNone
+	end 'np' else if pp == "66" 'p66'
+		f.pp = vexPrefix66
+	end 'p66' else if pp == "F3" 'f3'
+		f.pp = vexPrefixF3
+	end 'f3' else if pp == "F2" 'f2'
+		f.pp = vexPrefixF2
+	end 'f2' else 'unknown'
+		throw Problem.at(line, what: "{cell} is no VEX prefix")
+	end 'unknown'
+	let map = try ws.get(1) otherwise panic("x64: no second word")
+	if map == "0F" 'plain'
+		f.mmmmm = vexMap0F
+	end 'plain' else if map == "0F38" 'map38'
+		f.mmmmm = vexMap0F38
+	end 'map38' else if map == "0F3A" 'map3a'
+		f.mmmmm = vexMap0F3A
+	end 'map3a' else 'unknown'
+		throw Problem.at(line, what: "{cell} is no VEX prefix")
+	end 'unknown'
+end 'readVex'
+
+// readOperand is an operand row.
+function readOperand(row tsv.Row) returns Operand throws Problem
+	let k = row.column(3)
+	var kind = Kind.reg
+	var byteReg = false
+	var vector = false
+	if k == "byteReg" 'byteReg'
+		byteReg = true
+	end 'byteReg' else if k == "xmm" 'xmm'
+		vector = true
+	end 'xmm' else if k == "mem" 'mem'
+		kind = Kind.mem
+	end 'mem' else if k == "memIndex" 'memIndex'
+		kind = Kind.memIndex
+	end 'memIndex' else if k == "rip" 'rip'
+		kind = Kind.rip
+	end 'rip' else if k == "imm8" 'imm8'
+		kind = Kind.imm8
+	end 'imm8' else if k == "imm32" 'imm32'
+		kind = Kind.imm32
+	end 'imm32' else if k == "imm32U" 'imm32U'
+		kind = Kind.imm32U
+	end 'imm32U' else if k == "imm64" 'imm64'
+		kind = Kind.imm64
+	end 'imm64' else if k == "rel32" 'rel32'
+		kind = Kind.rel32
+	end 'rel32' else if k == "cond" 'cond'
+		kind = Kind.cond
+	end 'cond' else if k != "reg" 'unknown'
+		throw Problem.at(row.line, what: "{k} is no operand kind")
+	end 'unknown'
+	let fl = row.column(4)
+	var field = Field.none
+	if fl == "reg" 'reg'
+		field = Field.reg
+	end 'reg' else if fl == "rm" 'rm'
+		field = Field.rm
+	end 'rm' else if fl == "opcode" 'opcode'
+		field = Field.opcode
+	end 'opcode' else if fl == "vvvv" 'vvvv'
+		field = Field.vvvv
+	end 'vvvv' else if fl != tsv.noneCell 'unknown'
+		throw Problem.at(row.line, what: "{fl} is no field")
+	end 'unknown'
+	let ac = row.column(5)
+	var access = Access.none
+	if ac == "read" 'read'
+		access = Access.read
+	end 'read' else if ac == "write" 'write'
+		access = Access.write
+	end 'write' else if ac == "readWrite" 'readWrite'
+		access = Access.readWrite
+	end 'readWrite' else if ac != tsv.noneCell 'unknown'
+		throw Problem.at(row.line, what: "{ac} is no access")
+	end 'unknown'
+	var scale = 0 as FullRangeInt
+	let sc = row.column(6)
+	if sc != tsv.noneCell then scale = try number(sc, line: row.line)
+	return Operand.make(row.column(2), kind: kind, field: field, byteReg: byteReg, vector: vector, access: access, scale: scale)
+end 'readOperand'
+
+let slashByte = 47 as Byte
+
+let zeroByte = 48 as Byte
+
+// number is a cell's integer: decimal, or hexadecimal after 0x, with an optional minus sign.
+function number(cell String, line Count) returns FullRangeInt throws Problem
+	return try tsv.integer(cell) otherwise throw Problem.at(line, what: "{cell} is no number")
+end 'number'
+
+// hexBytes are a cell's bytes, each two hexadecimal digits, none where it is tsv.noneCell.
+function hexBytes(cell String, line Count) returns Bytes throws Problem
+	var out = Bytes.create(0)
+	for w in tsv.words(cell) 'words'
+		if w.byteLength() != 2 then throw Problem.at(line, what: "{w} is no byte")
+		let high = tsv.hexDigit(w.byteAt(0), base: hexBase)
+		let low = tsv.hexDigit(w.byteAt(1), base: hexBase)
+		if high >= hexBase or low >= hexBase then throw Problem.at(line, what: "{w} is no byte")
+		out.push(high * hexBase + low)
+	end 'words'
+	return out
+end 'hexBytes'
+
+// readNamed reads a named row: a form that the target-neutral passes write or recognize, by its role.
+function readNamed(mutates named isa.Named, row tsv.Row) throws Problem
+	let role = row.column(1)
+	if not isa.roles.contains(role) then throw Problem.at(row.line, what: "{role} is no role of a named form")
+	if named.has(role) then throw Problem.at(row.line, what: "{role} is named twice")
+	named.add(role, form: row.column(2))
+end 'readNamed'

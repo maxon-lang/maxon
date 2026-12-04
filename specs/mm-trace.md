@@ -54,11 +54,11 @@ that is the defect this block exists to catch.**
 <!-- MmTrace -->
 ```maxon
 function main() returns ExitCode
-	let sb = StringBuilder.create()
-	sb.append("ab")
-	sb.append("cd")
-	let s = sb.build()
-	return s.byteLength() as ExitCode
+	var sb = ""
+	sb = "{sb}ab"
+	sb = "{sb}cd"
+	let s = sb
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -231,9 +231,11 @@ global that still allocates while the file that permits it says none do.
 <!-- MmTrace -->
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias NumArray = Array with Num
 
 let Literal = [7, 9, 11]
+
 let Empty = NumArray.create(0)
 
 function main() returns ExitCode
@@ -282,7 +284,7 @@ let Headings = ["## Deferred", "## Notes"]
 function main() returns ExitCode
 	let first = try Headings.get(0) otherwise ""
 	let second = try Headings.get(1) otherwise ""
-	return (first.byteLength() + second.byteLength() + (Headings.count() as BytePos)) as ExitCode
+	return try (first.byteLength() + second.byteLength() + (Headings.count() as BytePos)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -316,6 +318,7 @@ does carry a payload is refused.
 <!-- MmTrace -->
 ```maxon
 typealias Count = int(0 to 100)
+
 typealias CountArray = Array with Count
 
 union Column
@@ -328,7 +331,7 @@ let NoColumn = Column.unwritten
 function main() returns ExitCode
 	match NoColumn 'probe'
 		unwritten then return 0
-		entries(c) then return c.count() as ExitCode
+		entries(c) then return try c.count() as ExitCode otherwise panic("out of range")
 	end 'probe'
 end 'main'
 ```
@@ -360,6 +363,7 @@ union Slot
 end 'Slot'
 
 let NoSlot = Slot.empty
+
 let SevenSlot = Slot.filled(7)
 
 function tallyOf(s Slot) returns Tally
@@ -373,7 +377,6 @@ function main() returns ExitCode
 	if tallyOf(NoSlot) != 0 'anEmptyCaseCarriesNothing'
 		return 1
 	end 'anEmptyCaseCarriesNothing'
-
 	return tallyOf(SevenSlot) as ExitCode
 end 'main'
 ```
@@ -400,12 +403,15 @@ field's array is built before the box that holds them.
 <!-- MmTrace -->
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias CountArray = Array with Count
+
 typealias NameArray = Array with String
 
 type Facts
 	export var counts = CountArray.create(0)
 	export var names = NameArray.create(0)
+
 	static function create() returns Facts
 		return Self{}
 	end 'create'
@@ -413,7 +419,7 @@ end 'Facts'
 
 function main() returns ExitCode
 	let facts = Facts.create()
-	return (facts.counts.count() + facts.names.count()) as ExitCode
+	return try (facts.counts.count() + facts.names.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -446,20 +452,22 @@ call is short an argument.**
 ```maxon
 function main() returns ExitCode
 	let a = spawn Counter.create()
-	let b = a.clone()
+	let b = a.handle
 	try b.tick() otherwise panic("send tick")
+	a.handle.shutdown()
+	a.wait()
 	return 0
 end 'main'
 
-type Counter
+service Counter
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function tick()
-		self.n = self.n + 1
+	export function tick(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'tick'
 end 'Counter'
 
@@ -493,21 +501,20 @@ register files and nothing more.
 ```maxon
 function scaled(count Integer, factor Factor) returns Integer
 	Scheduler.yield()
-
 	if factor > 2.5 'large'
-		return count * 3
+		return try count * 3 otherwise panic("out of range")
 	end 'large'
-
 	return count
 end 'scaled'
 
 function main() returns ExitCode
 	let p = async scaled(12, factor: 3.0)
 	let total = await p
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Factor = float(0.0 to 10.0)
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -524,13 +531,15 @@ mm_free AsyncArgumentImage #1
 <!-- MmTrace -->
 ```maxon
 typealias Key = int(0 to 1000)
+
 typealias Items = Array with Key
 
 let NoItems = Items.create(0)
+
 let NoMoreItems = Items.create(0, zeroed: false)
 
 function main() returns ExitCode
-	return (NoItems.count() + NoMoreItems.count()) as ExitCode
+	return try (NoItems.count() + NoMoreItems.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -549,15 +558,13 @@ line appears here, the buffer has an allocation of its own.**
 typealias Bytes = FixedArray with Byte
 
 function build(count Count) returns Bytes
-	let bytes = Bytes.create(count)
+	var bytes = Bytes.create(count)
 	try bytes.set(0, value: 7) otherwise panic("set")
-
 	return bytes
 end 'build'
 
 function main() returns ExitCode
 	let bytes = build(352)
-
 	return (try bytes.get(0) otherwise panic("get")) as ExitCode
 end 'main'
 ```
@@ -577,13 +584,13 @@ and still one `mm_alloc`.
 <!-- MmTrace -->
 ```maxon
 typealias Word = bits(64)
+
 typealias Wide = FixedArray with 40 Word
 
 function main() returns ExitCode
-	let wide = Wide.create()
+	var wide = Wide.create()
 	wide.set(39, value: 5)
-
-	return wide.get(39) as ExitCode
+	return try wide.get(39) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -619,7 +626,6 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.holding(Body.create(5))
-
 	return match h 'probe'
 		holding(b) gives b.mass as ExitCode
 		empty gives 0
@@ -664,7 +670,6 @@ end 'Shelf'
 
 function main() returns ExitCode
 	let shelf = Shelf.create()
-
 	return match shelf.held 'probe'
 		holding(b) gives b.mass as ExitCode
 		empty gives 0
@@ -705,12 +710,10 @@ end 'Holder'
 typealias HolderArray = Array with Holder
 
 function main() returns ExitCode
-	let all = HolderArray.create(0)
+	var all = HolderArray.create(0)
 	all.push(Holder.holding(Body.create(7)))
 	all.push(Holder.empty)
-
-	let first = try all.get(0) otherwise return 99
-
+	let first = all.get(0)
 	return match first 'probe'
 		holding(b) gives b.mass as ExitCode
 		empty gives 0
@@ -738,22 +741,17 @@ out of the trace.
 <!-- MmTrace -->
 ```maxon
 function main() returns ExitCode
-	let key = ByteArray.create(0)
-
+	var key = ByteArray.create(0)
 	for i in 0 upto 16 'eachByte'
 		key.push(i as Byte)
 	end 'eachByte'
-
 	let aes = try Aes.create(key) otherwise return 99
-	let block = ByteArray.create(0)
-
+	var block = ByteArray.create(0)
 	for _ in 0 upto 16 'eachBlockByte'
 		block.push(0)
 	end 'eachBlockByte'
-
 	let out = try aes.encryptBlock(block) otherwise return 98
-
-	return out.count() as ExitCode
+	return try out.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

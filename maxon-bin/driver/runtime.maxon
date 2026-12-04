@@ -1,0 +1,72 @@
+// checkRuntimeFunctions holds the runtime's source to the functions the compiler calls in it (ir.rtFunctions): each is
+// declared, with the table's signature, and is a plain function that throws nothing, so that a call the compiler emits,
+// which passes words on the stack and takes a word back as a call of any function does, means what the function says.
+// A project with no runtime module has nothing to hold, and the modules before index first are held already.
+function checkRuntimeFunctions(p ast.Project, first Count, mutates errs diag.ErrorList)
+	for m in first upto p.modules.count() 'modules'
+		if p.modules.get(m).isRuntime 'runtime'
+			let wants = ir.rtFunctions(p.builtins)
+			for i in 0 upto wants.count() 'each'
+				checkRuntimeFunction(p, module: m, want: wants.get(i), errs: errs)
+			end 'each'
+		end 'runtime'
+	end 'modules'
+end 'checkRuntimeFunctions'
+
+function checkRuntimeFunction(p ast.Project, module Count, want ir.RtFunction, mutates errs diag.ErrorList)
+	let m = p.moduleAt(module).id
+	let ord = p.moduleAt(module).names.getOr(want.name, fallback: noDeclaration)
+	let fid = runtimeFunctionID(p, module: m, ord: ord)
+	if fid == ast.noFunc 'missing'
+		diag.pushLocatedError(errs, code: diag.errUnknownFunction, message: "the runtime declares no function '{want.name}', which the compiler calls for {ir.rtText(want.entry)}; declare it as '{runtimeSignature(p, want: want)}'", file: p.moduleAt(module).dir.clone(), line: 1, col: 1)
+		return
+	end 'missing'
+	let symbol = ast.funcLinkName(p, fid: fid)
+	if symbol != ir.rtSymbol(want.entry) 'linked'
+		panic("driver: the runtime's '{want.name}' links as {symbol}, where the compiler calls {ir.rtSymbol(want.entry)}")
+	end 'linked'
+	if not matchesSignature(p, fid: fid, want: want) 'differs'
+		let off = p.moduleAt(module).declAt(ord as Count).offset(p.moduleAt(module).tree)
+		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "the compiler calls '{want.name}' for {ir.rtText(want.entry)} as '{runtimeSignature(p, want: want)}', which throws nothing; declare it with that signature", module: m, offset: off)
+	end 'differs'
+end 'checkRuntimeFunction'
+
+// noDeclaration stands for a name that the runtime module does not declare, which no declaration's ordinal is.
+let noDeclaration = 65535 as ast.DeclOrdinal
+
+// runtimeFunctionID is the function that the declaration at ord is, or noFunc when there is none or it is not a function.
+function runtimeFunctionID(p ast.Project, module diag.ModuleID, ord ast.DeclOrdinal) returns ast.FuncID
+	if ord == noDeclaration then return ast.noFunc
+	return ast.declaredFunction(p, ms: ast.ModuleState.ofProject(), module: module, ord: ord)
+end 'runtimeFunctionID'
+
+function matchesSignature(p ast.Project, fid ast.FuncID, want ir.RtFunction) returns bool
+	let f = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: fid).clone()
+	var result = f.retTy
+	if result == ast.noType then result = p.builtins.voidTy
+	if f.generics.count() > 0 or f.errTy != ast.noType or f.params.count() != want.params.count() or result != want.result 'shape'
+		return false
+	end 'shape'
+	for i in 0 upto want.params.count() 'params'
+		if f.params.get(i).ty != want.params.get(i).ty or f.params.get(i).conv != want.params.get(i).conv then return false
+	end 'params'
+	return true
+end 'matchesSignature'
+
+// runtimeSignature is how the runtime's source declares a function the compiler calls.
+function runtimeSignature(p ast.Project, want ir.RtFunction) returns String
+	var out = ByteArray.create(0)
+	out.append("function {want.name}(".toByteArray())
+	for i in 0 upto want.params.count() 'params'
+		if i > 0 then out.append(", ".toByteArray())
+		if want.params.get(i).conv != ast.Convention.convLet 'conv'
+			out.append("{want.params.get(i).conv.keyword()} ".toByteArray())
+		end 'conv'
+		out.append("{want.params.get(i).name} {ast.typeName(ast.TypeSlot.none(), reads: p.types, t: want.params.get(i).ty)}".toByteArray())
+	end 'params'
+	out.append(")".toByteArray())
+	if want.result != p.builtins.voidTy 'returns'
+		out.append(" returns {ast.typeName(ast.TypeSlot.none(), reads: p.types, t: want.result)}".toByteArray())
+	end 'returns'
+	return String.from(out)
+end 'runtimeSignature'

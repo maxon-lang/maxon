@@ -146,18 +146,19 @@ end 'main'
 <!-- test: default-values.array-default-omitted -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function sum(items IntArray = [10, 20, 12]) returns Integer
 	var total = 0 as Integer
 	for item in items 'loop'
-		total = total + item
+		total = try total + item otherwise panic("out of range")
 	end 'loop'
 	return total
 end 'sum'
 
 function main() returns ExitCode
-	return sum()
+	return try sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -167,18 +168,19 @@ end 'main'
 <!-- test: default-values.array-default-provided -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function sum(items IntArray = [10, 20, 12]) returns Integer
 	var total = 0 as Integer
 	for item in items 'loop'
-		total = total + item
+		total = try total + item otherwise panic("out of range")
 	end 'loop'
 	return total
 end 'sum'
 
 function main() returns ExitCode
-	return sum([1, 2, 3])
+	return try sum([1, 2, 3]) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -191,14 +193,14 @@ typealias Integer = int(i64.min to i64.max)
 
 function choose(flag bool = true, a Integer = 40, b Integer = 10) returns Integer
 	if flag 'check'
-		return a + 2
+		return try a + 2 otherwise panic("out of range")
 	end 'check' else 'other'
 		return b
 	end 'other'
 end 'choose'
 
 function main() returns ExitCode
-	return choose()
+	return try choose() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -214,7 +216,7 @@ enum Color
 end 'Color'
 
 function paint(color Color = Color.blue) returns ExitCode
-	return color.rawValue
+	return try color.rawValue as ExitCode otherwise panic("out of range")
 end 'paint'
 
 function main() returns ExitCode
@@ -299,11 +301,11 @@ type Point
 end 'Point'
 
 function sum(p Point = Point.create(10, y: 32)) returns Integer
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
-	return sum()
+	return try sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -324,11 +326,11 @@ type Point
 end 'Point'
 
 function sum(p Point = Point.create(10, y: 32)) returns Integer
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
-	return sum(Point.create(1, y: 2))
+	return try sum(Point.create(1, y: 2)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -362,7 +364,7 @@ function checkLen(data ByteArray = b"hello") returns Integer
 end 'checkLen'
 
 function main() returns ExitCode
-	return checkLen()
+	return try checkLen() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -390,7 +392,7 @@ type Box
 	export let tag as String
 
 	static function make(n Count, scale Count = 3, tag String = "d") returns Box
-		return Self{n: n * scale, tag: tag}
+		return Self{n: try n * scale otherwise panic("out of range"), tag: tag.clone()}
 	end 'make'
 end 'Box'
 
@@ -432,13 +434,13 @@ type Roster
 	export let names as Names
 
 	static function of(names Names = Names.create(0)) returns Roster
-		return Self{names: names}
+		return Self{names: names.clone()}
 	end 'of'
 end 'Roster'
 
 function main() returns ExitCode
 	let empty = Roster.of()
-	return empty.names.count() as ExitCode
+	return try empty.names.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -474,10 +476,11 @@ point. Dropped, it made `b Real = 1e100` default to `1`: a hundred orders of mag
 Write `1.0e100`.
 
 <!-- test: default-values.error.param-default-exponent-without-point -->
+<!-- positions: moved -->
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
-function f(a Real, b Real = 1e100) returns Real
+function f(a Real, b Real = 1 e100) returns Real
 	return a + b
 end 'f'
 
@@ -584,7 +587,7 @@ size=4 fill=1
 typealias Integer = int(i64.min to i64.max)
 
 function place(a Integer = 1, b Integer) returns Integer
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'place'
 
 function main() returns ExitCode
@@ -607,7 +610,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function fetch(retries Integer = 3, delay Integer = 10) returns Integer
 	_ = File.exists(FilePath from "noyield.txt")
-	return retries * 100 + delay
+	return try retries * 100 + delay otherwise panic("out of range")
 end 'fetch'
 
 function main() returns ExitCode
@@ -633,7 +636,7 @@ type Scaler
 	export let offset as Integer
 
 	static function make(scale Integer = 1, offset Integer = 0) returns Scaler
-		return Self{factor: scale * 2, offset: offset}
+		return Self{factor: try scale * 2 otherwise panic("out of range"), offset: offset}
 	end 'make'
 end 'Scaler'
 
@@ -654,9 +657,9 @@ end 'main'
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function pick(times Integer = 1, item T) uses T returns T
+function pick(times Integer = 1, item T) uses T returns T where T implements Copyable
 	print("times={times}\n")
-	return item
+	return item.clone()
 end 'pick'
 
 function main() returns ExitCode
@@ -683,8 +686,8 @@ type Crate uses T
 	export let size as Integer
 	export var item as T
 
-	static function create(size Integer = 1, item T) returns Self
-		return Self{size: size, item: item}
+	static function create(size Integer = 1, item T) returns Self where T implements Copyable
+		return Self{size: size, item: item.clone()}
 	end 'create'
 end 'Crate'
 
@@ -708,11 +711,12 @@ end 'main'
 ### Error: A required first parameter stays positional
 
 <!-- test: default-values.error.a-required-first-parameter-is-still-positional -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function shift(a Integer, b Integer = 2) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'shift'
 
 function main() returns ExitCode
@@ -748,6 +752,7 @@ error E2052: <fragment>:13:24: the first argument cannot be named because its pa
 ```
 
 <!-- test: default-values.error.a-callee-without-defaults-keeps-its-first-argument-positional -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -760,7 +765,7 @@ type Couple
 	end 'create'
 
 	function combine(first Integer, second Integer) returns Integer
-		return a + b + first + second
+		return try a + b + first + second otherwise panic("out of range")
 	end 'combine'
 end 'Couple'
 

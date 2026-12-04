@@ -1,0 +1,187 @@
+// Go's math/rand generator, with the draws of the methods the program generator uses, so that a seed makes the same program
+// whichever generator draws it. It is an additive lagged Fibonacci generator seeded by a linear congruential one.
+
+typealias StringList = Array with String
+
+let rngLen = 607 as Count
+
+let rngTap = 273 as Count
+
+let int32Max = 2147483647 as Count
+
+let twoPow31 = 2147483648 as Count
+
+let maxCount = 18446744073709551615 as Count
+
+let maxWord = 9223372036854775807 as Count
+
+// emptySeedState is the state that Go's generator takes for a seed of 0, which would otherwise make every draw the same.
+let emptySeedState = 89482311 as Count
+
+let seedMultiplier = 48271 as Count
+
+let seedQuotient = 44488 as Count
+
+let seedRemainder = 3399 as Count
+
+// seedWarmup is how many steps of the seeding generator are thrown away before the state is filled.
+let seedWarmup = 20 as Count
+
+// lowBits24 keeps the bits of a 31-bit value that survive a shift left by 40: Go's int64 shift drops the rest.
+let lowBits24 = 16777215 as Count
+
+let shiftHigh = 40 as Count
+
+let shiftMid = 20 as Count
+
+let shiftToInt31 = 32 as Count
+
+let shiftToUint32 = 31 as Count
+
+let uint32Range = 4294967296 as Count
+
+// wrapAdd is a + b modulo 2^64.
+function wrapAdd(a Count, b Count) returns Count
+	let room = maxCount - b
+	if a <= room then return try a + b otherwise panic("fuzz: an addition that fits overflows")
+	let over = a - room
+	return over - 1
+end 'wrapAdd'
+
+// seedStep is one step of the generator that seeds the state: x * 48271 modulo 2^31 - 1.
+function seedStep(x Count) returns Count
+	let hi = x / seedQuotient
+	let lo = x mod seedQuotient
+	let plus = seedMultiplier * lo
+	let minus = seedRemainder * hi
+	if plus >= minus then return plus - minus
+	let wrapped = plus + int32Max
+	return try wrapped - minus otherwise panic("fuzz: a seed step below 0")
+end 'seedStep'
+
+type Rand
+	var vec as project.CountList
+	var tap as Count
+	var feed as Count
+
+	static function new(seed Count) returns Rand
+		let cooked = cookedWords()
+		var vec = project.CountList.create(0)
+		var x = (seed mod int32Max) as Count
+		if x == 0 then x = emptySeedState
+		for _ in 0 upto seedWarmup 'warm'
+			x = seedStep(x)
+		end 'warm'
+		for i in 0 upto rngLen 'fill'
+			x = seedStep(x)
+			var u = (x and lowBits24) shl shiftHigh
+			x = seedStep(x)
+			u = u xor (try x shl shiftMid otherwise panic("fuzz: a seed word past 64 bits"))
+			x = seedStep(x)
+			u = u xor x
+			u = u xor (try cooked.get(i) otherwise panic("cooked: index out of range"))
+			vec.push(u)
+		end 'fill'
+		return Rand{vec: vec, tap: 0, feed: rngLen - rngTap}
+	end 'new'
+
+	// uint64 is the next word of the state.
+	function uint64(mutates self) returns Count
+		if tap == 0 'wrapTap'
+			tap = rngLen - 1
+		end 'wrapTap' else 'stepTap'
+			tap = tap - 1
+		end 'stepTap'
+		if feed == 0 'wrapFeed'
+			feed = rngLen - 1
+		end 'wrapFeed' else 'stepFeed'
+			feed = feed - 1
+		end 'stepFeed'
+		let x = wrapAdd(try vec.get(feed) otherwise panic("vec: index out of range"), b: try vec.get(tap) otherwise panic("vec: index out of range"))
+		try vec.set(feed, value: x) otherwise panic("vec: index out of range")
+		return x
+	end 'uint64'
+
+	function int63(mutates self) returns Count
+		return self.uint64() and maxWord
+	end 'int63'
+
+	function int31(mutates self) returns Count
+		return self.int63() shr shiftToInt31
+	end 'int31'
+
+	function uint32(mutates self) returns Count
+		return self.int63() shr shiftToUint32
+	end 'uint32'
+
+	// intn is a number from 0 up to n, which is more than 0, as Go's Intn draws it: by rejection above the largest multiple of n.
+	function intn(mutates self, n Count) returns Count
+		if n == 0 then panic("fuzz: a draw from an empty range")
+		let below = n - 1
+		if (n and below) == 0 then return self.int31() and below
+		let limit = try int32Max - (twoPow31 mod n) otherwise panic("fuzz: a limit below 0")
+		var v = self.int31()
+		while v > limit 'again'
+			v = self.int31()
+		end 'again'
+		return v mod n
+	end 'intn'
+
+	// shuffleN is a number from 0 up to n by the method Go's Shuffle uses.
+	function shuffleN(mutates self, n Count) returns Count
+		var v = self.uint32()
+		var product = (try v * n otherwise panic("fuzz: a product of 32-bit numbers past 64 bits")) as Count
+		var low = (product mod uint32Range) as Count
+		if low < n 'rejectable'
+			let thresh = (try uint32Range - n otherwise panic("fuzz: a range above 2^32")) mod n
+			while low < thresh 'again'
+				v = self.uint32()
+				product = try v * n otherwise panic("fuzz: a product of 32-bit numbers past 64 bits")
+				low = product mod uint32Range
+			end 'again'
+		end 'rejectable'
+		return product shr 32
+	end 'shuffleN'
+
+	// perm is Go's Perm: a permutation of 0 up to n.
+	function perm(mutates self, n Count) returns project.CountList
+		var m = project.CountList.create(0)
+		for i in 0 upto n 'each'
+			let j = self.intn(i + 1)
+			if j < m.count() 'moved'
+				let old = m.get(j)
+				m.push(old)
+				m.set(j, value: i)
+			end 'moved' else 'first'
+				m.push(i)
+			end 'first'
+		end 'each'
+		return m
+	end 'perm'
+
+	// shuffled is the order that Go's Shuffle gives the elements of a list of n: the index at each position. The swaps it makes
+	// depend only on n.
+	function shuffled(mutates self, n Count) returns project.CountList
+		var order = project.CountList.create(0)
+		for i in 0 upto n 'identity'
+			order.push(i)
+		end 'identity'
+		var i = n
+		while i > 1 'swaps'
+			i = i - 1
+			let j = self.shuffleN(i + 1)
+			let kept = try order.get(i) otherwise panic("order: index out of range")
+			try order.set(i, value: try order.get(j) otherwise panic("order: index out of range")) otherwise panic("order: index out of range")
+			try order.set(j, value: kept) otherwise panic("order: index out of range")
+		end 'swaps'
+		return order
+	end 'shuffled'
+
+	function pick(mutates self, n Count) returns Count
+		return self.intn(n)
+	end 'pick'
+
+	function chance(mutates self, percent Count) returns bool
+		return self.intn(100) < percent
+	end 'chance'
+end 'Rand'

@@ -1,0 +1,272 @@
+// Strands and coroutines: what `async`, `await`, `sleep` and `Scheduler.yield()` lower to. An `async` call starts its
+// function as a coroutine, a green thread of the caller's strand. A strand is a green thread that made a coroutine, its
+// root, and the coroutines it and they make, and its members run one at a time, as maxon's strand of a green thread does:
+// only the member that holds the strand runs the program's code, and a member gives the strand up only where it waits
+// (park), where it yields, and where it finishes, never where it is preempted or in a blocking call. So the strand may
+// move from thread to thread between its waits, as a goroutine does, and two coroutines of it never run at once. The
+// strand is held in its root's record: the member that holds it, and the queue of the members that wait to run, under a
+// lock of its own, since a member that a timer, the event queue or a finish readies takes the strand on whatever thread that
+// is. A coroutine never outlives its root: each is awaited in the frames of the strand's members, which end before the
+// root does.
+
+// lockStrand takes a strand's lock, which its holder and its queue are read and written under.
+function lockStrand(root Count)
+	while __Raw.compareExchange(root, offset: greenStrandLockOffset, expected: unset, desired: set) != unset 'spin'
+		__Raw.spinPause()
+	end 'spin'
+end 'lockStrand'
+
+function unlockStrand(root Count)
+	_ = __Raw.atomicExchange(root, offset: greenStrandLockOffset, value: unset)
+end 'unlockStrand'
+
+// strandQueue puts a member at the end of the strand's queue of the members that wait to run, under its lock.
+function strandQueue(root Count, g Count)
+	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
+	let tail = __Raw.loadWord(root, offset: greenStrandTailOffset)
+	if tail == noGreen 'empty'
+		__Raw.storeWord(root, offset: greenStrandHeadOffset, value: g)
+	end 'empty' else 'after'
+		__Raw.storeWord(tail, offset: greenLinkOffset, value: g)
+	end 'after'
+	__Raw.storeWord(root, offset: greenStrandTailOffset, value: g)
+end 'strandQueue'
+
+// strandNext takes the first member of the strand's queue, under its lock, or gives noGreen when none waits.
+function strandNext(root Count) returns Count
+	let next = __Raw.loadWord(root, offset: greenStrandHeadOffset)
+	if next == noGreen then return noGreen
+	let after = __Raw.loadWord(next, offset: greenLinkOffset)
+	__Raw.storeWord(root, offset: greenStrandHeadOffset, value: after)
+	if after == noGreen then __Raw.storeWord(root, offset: greenStrandTailOffset, value: noGreen)
+	return next
+end 'strandNext'
+
+// strandRelease is the member g giving up the strand it holds: to the member that waits first, which it readies, or to
+// none until a member that waits for something else is readied and takes it.
+function strandRelease(context Count, root Count, g Count)
+	lockStrand(root)
+	if __Raw.loadWord(root, offset: greenStrandHolderOffset) != g 'notHeld'
+		panic("a member of a strand gives up the strand while another holds it")
+	end 'notHeld'
+	let next = strandNext(root)
+	__Raw.storeWord(root, offset: greenStrandHolderOffset, value: next)
+	unlockStrand(root)
+	if next != noGreen then ready(context, g: next)
+end 'strandRelease'
+
+// strandAcquire has the member g, which a ready let run again, take the strand: at once when no member holds it, and else
+// once the holder hands it over, which it waits for parked in the queue.
+function strandAcquire(root Count, g Count)
+	lockStrand(root)
+	let holder = __Raw.loadWord(root, offset: greenStrandHolderOffset)
+	if holder == noGreen 'free'
+		__Raw.storeWord(root, offset: greenStrandHolderOffset, value: g)
+		unlockStrand(root)
+		return
+	end 'free'
+	if holder == g then panic("a member of a strand takes the strand it holds")
+	strandQueue(root, g: g)
+	unlockStrand(root)
+	waitForStrand(root, g: g)
+end 'strandAcquire'
+
+// waitForStrand parks the member g, which is in the strand's queue, until the release that made it the holder readies it.
+// Only that ready tells it so, never the holder word: the release readies g after it has let go of the lock, so a member
+// that read the hand-over there and ran on would leave the ready to land later, as a permit that ends a wait of another
+// cause early, or on its record once it has finished. One park takes the one ready, which the permit keeps when it comes
+// before the park. A ready of another cause cannot come: a member waits for one thing at a time.
+function waitForStrand(root Count, g Count)
+	parkGreen(__Raw.threadContext(), g: g)
+	if __Raw.atomicAdd(root, offset: greenStrandHolderOffset, value: 0) != g 'early'
+		panic("a member of a strand was readied before the strand was handed to it")
+	end 'early'
+end 'waitForStrand'
+
+// strandYield is a yield of the member g that holds the strand: when another member waits to run, it gets the strand,
+// and g waits behind the members queued already; it gives whether it did, and so whether the yield is done.
+function strandYield(context Count, root Count, g Count) returns bool
+	lockStrand(root)
+	let next = strandNext(root)
+	if next == noGreen 'alone'
+		unlockStrand(root)
+		return false
+	end 'alone'
+	strandQueue(root, g: g)
+	__Raw.storeWord(root, offset: greenStrandHolderOffset, value: next)
+	unlockStrand(root)
+	ready(context, g: next)
+	waitForStrand(root, g: g)
+	return true
+end 'strandYield'
+
+// asyncNew is a coroutine of the running green thread's strand that runs code, the thunk of the function an `async` call
+// starts, with the coroutine: not yet runnable, for its arguments to be written. The first coroutine a green thread makes
+// makes it the root of a strand, which it holds.
+function asyncNew(code Count) returns Count
+	let parent = greenCurrent()
+	var root = __Raw.loadWord(parent, offset: greenStrandOffset)
+	if root == noGreen 'first'
+		root = parent
+		__Raw.storeWord(parent, offset: greenStrandOffset, value: parent)
+		__Raw.storeWord(parent, offset: greenStrandHolderOffset, value: parent)
+	end 'first'
+	let g = greenSpawn(code)
+	__Raw.storeWord(g, offset: greenStrandOffset, value: root)
+	return g
+end 'asyncNew'
+
+// asyncStart publishes a coroutine whose arguments are written, as maxon's __gt_ready does last: it waits to run in its
+// strand's queue, behind the members queued before it, and runs once the members that run before it wait.
+function asyncStart(g Count)
+	let root = __Raw.loadWord(g, offset: greenStrandOffset)
+	lockStrand(root)
+	strandQueue(root, g: g)
+	unlockStrand(root)
+end 'asyncStart'
+
+// asyncAwait is `await` of a promise whose function throws nothing: it waits for the coroutine to finish, gives the value its
+// function returned, and frees the coroutine.
+function asyncAwait(promise Count) returns Count
+	return greenAwait(promise)
+end 'asyncAwait'
+
+// asyncWait is the wait of `await` of a promise whose function throws, which asyncError and asyncTake then read.
+function asyncWait(promise Count)
+	greenWait(promise)
+end 'asyncWait'
+
+// asyncError is what the function of a coroutine that asyncWait waited for failed with, 0 when it returned.
+function asyncError(promise Count) returns Count
+	return __Raw.loadWord(promise, offset: greenErrorOffset)
+end 'asyncError'
+
+// asyncTake gives the value the function of a coroutine that asyncWait waited for returned, and frees the coroutine.
+function asyncTake(promise Count) returns Count
+	return greenTake(promise)
+end 'asyncTake'
+
+// cancelled is a coroutine's greenCancelOffset once its promise is cancelled.
+let cancelled = 1 as Count
+
+// asyncCancel is the first half of a promise's cancel, which the compiled code follows with an await of it: the coroutine is
+// marked cancelled, so its thunk does not start a function that has not started, and a sleep or a wait on an event
+// entry it is in ends at once, as do the ones it makes after, and so does its wait in quiesce. A reply's cell is marked too,
+// and changes nothing: its message runs on. A watch of a service's stop is taken off the watchers and given at once (unwatch).
+function asyncCancel(promise Count)
+	__Raw.storeRelease(promise, offset: greenCancelOffset, value: cancelled)
+	expireSleep(__Raw.threadContext(), g: promise)
+	cancelEventWait(__Raw.threadContext(), g: promise)
+	cancelQuiesce(__Raw.threadContext(), g: promise)
+	if isWatch(promise) then unwatch(promise)
+end 'asyncCancel'
+
+// asyncComplete is whether the coroutine or the reply of a promise has finished, which its finish publishes by the exchange
+// of greenFinished into its waiter.
+function asyncComplete(promise Count) returns bool
+	return __Raw.atomicAdd(promise, offset: greenWaiterOffset, value: 0) == greenFinished
+end 'asyncComplete'
+
+// asyncHandle is maxon's `p.inner`: the promise's green thread, which the promise's word is.
+function asyncHandle(promise Count) returns Count
+	return promise
+end 'asyncHandle'
+
+// isCancelled is whether the running green thread is a coroutine whose promise was cancelled.
+function isCancelled(g Count) returns bool
+	return __Raw.loadAcquire(g, offset: greenCancelOffset) == cancelled
+end 'isCancelled'
+
+// longestSleepNanos is the most a sleep waits, about 146 years, so that its deadline never passes the clock's word.
+let longestSleepNanos = 0x4000000000000000 as Count
+
+// sleepMs is maxon's sleep(milliseconds): the running green thread parks for at least that long, and its strand's other
+// members run meanwhile.
+function sleepMs(milliseconds Count)
+	greenSleep(sleepNanos(milliseconds))
+end 'sleepMs'
+
+// sleepNanos is a wait of a number of milliseconds in nanoseconds, at most longestSleepNanos, as a sleep and a timer wait.
+function sleepNanos(milliseconds Count) returns Count
+	let asked = try milliseconds * nanosPerMilli otherwise longestSleepNanos
+	return asked if asked < longestSleepNanos else longestSleepNanos
+end 'sleepNanos'
+
+// schedYield is maxon's Scheduler.yield(): the members of the strand that wait to run, else the green threads that are
+// runnable, run before the caller goes on.
+function schedYield()
+	greenYield()
+end 'schedYield'
+
+// mainRun is what the entry stub calls in place of main, with the code that calls main: main runs as a green thread, as Go
+// runs it as a goroutine, so that it can wait, and the main thread runs the scheduler as every thread does. The process ends when main returns, on the thread that ran it
+// (mainBody), whatever else is live, as Go's does. Only an executable that counts its allocations comes back here, once no
+// green thread or behaviour starts any more and every processor is idle: what main left live is then a program that did
+// not wait for what it started, which liveAtMainEnd reports (the counts are exact: the drain's end was decided with every processor idle, and no thread is given a processor after it, endDrain; the sum is read once, and that is the value reported), and otherwise the entry counts the boxes left. The tracking of
+// the process's descendants is decided first (descendantsAtStart), and in a build given --hash-env the hash state is made
+// (hashAtStart), before main or anything it starts runs.
+function mainRun(code Count) returns Count
+	return runMainGreen(code, counts: 0)
+end 'mainRun'
+
+// mainRunCounted is mainRun in an executable that counts its allocations.
+function mainRunCounted(code Count) returns Count
+	return runMainGreen(code, counts: 1)
+end 'mainRunCounted'
+
+function runMainGreen(code Count, counts Count) returns Count
+	descendantsAtStart()
+	hashAtStart()
+	let context = __Raw.threadContext()
+	let g = greenSpawn(__Raw.codeAddress("mainBody"))
+	greenSetArgument(g, index: mainCodeArgument, value: code)
+	greenSetArgument(g, index: mainCountsArgument, value: counts)
+	_ = queueReady(context, g: g)
+	drainScheduler(context)
+	let result = greenTake(g)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let live = liveCount(scheduler)
+	if live != 0 then liveAtMainEnd(live)
+	descendantsAtExit(scheduler)
+	return exitCodeAfter(scheduler, code: result)
+end 'runMainGreen'
+
+// The arguments of main's green thread: the code that calls main, and whether the executable counts its allocations.
+let mainCodeArgument = 0 as Count
+
+let mainCountsArgument = 1 as Count
+
+// mainBody is the code of main's green thread: it calls main and ends the process with its code, or in an executable that
+// counts its allocations stops the start of anything new (schedMainEndedOffset) and finishes, for mainRun to go on.
+function mainBody(g Count) returns Count
+	let result = __Raw.callCode1(greenArgument(g, index: mainCodeArgument), arg1: g)
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	if greenArgument(g, index: mainCountsArgument) == 0 then endProcess(scheduler, code: result)
+	__Raw.storeRelease(scheduler, offset: schedMainEndedOffset, value: set)
+	return result
+end 'mainBody'
+
+// endProcess ends the process when main has returned, on the thread that ran it, as Go's main goroutine calls exit: every
+// other green thread, behaviour and timer is cut off where it is, no service's finish runs, and the system closes the files
+// and sockets. Every write has reached standard output and error already, unbuffered. The code is main's, or the one
+// Process.setExitCode set last before main returned.
+function endProcess(scheduler Count, code Count)
+	takeExitClaim(__Raw.threadContext())
+	writeSlowedSends(scheduler)
+	writePreemptCounts(scheduler)
+	descendantsAtExit(scheduler)
+	exitProcess(exitCodeAfter(scheduler, code: code))
+end 'endProcess'
+
+// liveAtMainEnd is the end of an executable that counts its allocations whose main returned while behaviours or green threads
+// it started were still live, queued, parked or sleeping: what they hold is not freed, so it says how many on standard error
+// and exits with leakExitCode, as a leak does.
+function liveAtMainEnd(live Count)
+	let handle = standardError()
+	writeHandle(handle, text: liveAtMainEndMessage)
+	writeHandle(handle, text: itoa(live, unsigned: true))
+	writeHandle(handle, text: lineEnd)
+	exitProcess(leakExitCode)
+end 'liveAtMainEnd'
+
+let liveAtMainEndMessage = "main returned before what it started had finished; behaviours and green threads still live: "

@@ -1,0 +1,220 @@
+// The tables of the built-in functions (maxon-bin/ast/builtins_functions.tsv's header says what each kind of row holds): the
+// functions and methods on the built-in types and the intrinsic each lowers to, in three tables by subject whose rows are
+// read in the order of functionPaths.
+
+// functionPaths are the tables of the built-in functions, in the order of their rows.
+let functionPaths = ["maxon-bin/ast/builtins_functions.tsv", "maxon-bin/ast/builtins_library.tsv", "maxon-bin/ast/builtins_raw.tsv"]
+
+let rawKind = "raw"
+
+let hiddenWord = "hidden"
+
+let paramSeparator = ", "
+
+let factSeparator = "="
+
+let boundSeparator = ":"
+
+let checkedFact = "checked"
+
+let ownsOperandsFact = "ownsOperands"
+
+let mayOverlapFact = "mayOverlap"
+
+let runtimeOnlyFact = "runtimeOnly"
+
+let needsAvx2Fact = "needsAvx2"
+
+let lendsFact = "lends"
+
+let placeFact = "place"
+
+let genericFact = "generic"
+
+let boundFact = "bound"
+
+let fieldFact = "field"
+
+let requiresFact = "requires"
+
+let countFact = "count"
+
+let measureFact = "measure"
+
+let widthFact = "width"
+
+let provenFact = "proven"
+
+let spansFact = "spans"
+
+let wholeFact = "whole"
+
+// FunctionRow is a function row: the cells of a built-in function or method, a list's words apart, with its raw row's.
+export type FunctionRow
+	export var owner as String
+	export var name as String
+	export var isStatic as bool
+	export var receiver as String
+	export var params as StringArray
+	export var result as String
+	export var generic as String
+	export var bounds as StringArray
+	export var thrown as String
+	export var intrinsic as String
+	export var lends as bool
+	export var place as bool
+	export var field as String
+	export var checked as bool
+	export var ownsOperands as bool
+	export var mayOverlap as bool
+	export var runtimeOnly as bool
+	export var needsAvx2 as bool
+	export var instead as String
+	export var raw as bool
+	export var rawSurface as Surface
+	export var rawHidden as bool
+	export var requirement as String
+	export var count as String
+	export var measure as String
+	export var width as FullRangeInt
+	export var proven as String
+	export var spans as String
+	export var whole as Ints
+
+	static function fromRow(row tsv.Row, path String) returns FunctionRow throws FunctionError
+		var f = FunctionRow{owner: cell(row, at: 1), name: row.column(2), isStatic: false, receiver: "", params: paramList(row.column(4)), result: cell(row, at: 5), generic: "", bounds: StringArray.create(0), thrown: cell(row, at: 6), intrinsic: row.column(7), lends: false, place: false, field: "", checked: false, ownsOperands: false, mayOverlap: false, runtimeOnly: false, needsAvx2: false, instead: cell(row, at: 9), raw: false, rawSurface: Surface.none(), rawHidden: false, requirement: "", count: "", measure: "", width: 0, proven: "", spans: "", whole: Ints.create(0)}
+		let receiver = row.column(3)
+		if receiver == staticWord 'static'
+			f.isStatic = true
+		end 'static' else if receiver == mutatesConvention or receiver == consumesConvention 'receiver'
+			f.receiver = receiver.clone()
+		end 'receiver' else if receiver != noneCell 'unknown'
+			throw FunctionError.word(path.clone(), line: row.line, word: receiver, want: "{staticWord}, {mutatesConvention}, {consumesConvention} nor {noneCell}")
+		end 'unknown'
+		for w in words(row, at: 8) 'facts'
+			try f.readFact(w, row: row, path: path)
+		end 'facts'
+		return f
+	end 'fromRow'
+
+	// readFact reads a word of the facts cell.
+	function readFact(mutates self, w String, row tsv.Row, path String) throws FunctionError
+		let fact = Cut.of(w, separator: factSeparator)
+		let key = fact.before
+		let value = fact.after
+		if key == checkedFact then checked = true
+		if key == ownsOperandsFact then ownsOperands = true
+		if key == mayOverlapFact then mayOverlap = true
+		if key == runtimeOnlyFact then runtimeOnly = true
+		if key == needsAvx2Fact then needsAvx2 = true
+		if key == lendsFact then lends = true
+		if key == placeFact then place = true
+		if key == genericFact then generic = value.replace(boundSeparator, with: wordSeparator)
+		if key == boundFact then bounds.push(value.replace(boundSeparator, with: wordSeparator))
+		if key == fieldFact then field = value.clone()
+		if key == requiresFact then requirement = value.clone()
+		if key == countFact then count = value.clone()
+		if key == measureFact then measure = value.clone()
+		if key == provenFact then proven = value.clone()
+		if key == spansFact then spans = value.clone()
+		if key == widthFact or key == wholeFact 'number'
+			let n = try tsv.integer(value) otherwise throw FunctionError.number(path.clone(), line: row.line, text: value.clone())
+			if key == widthFact then width = n
+			if key == wholeFact then whole.push(n)
+			return
+		end 'number'
+		if not isFact(key) then throw FunctionError.fact(path.clone(), line: row.line, word: w.clone())
+	end 'readFact'
+end 'FunctionRow'
+
+export typealias Functions = Array with FunctionRow
+
+export typealias Ints = Array with FullRangeInt
+
+// isFact is whether a word, before its value, is a fact a function row may say.
+function isFact(key String) returns bool
+	return key == checkedFact or key == ownsOperandsFact or key == mayOverlapFact or key == runtimeOnlyFact or key == needsAvx2Fact or key == lendsFact or key == placeFact or key == genericFact or key == boundFact or key == fieldFact or key == requiresFact or key == countFact or key == measureFact or key == provenFact or key == spansFact
+end 'isFact'
+
+// paramList is a cell of parameters apart by paramSeparator, a type's arguments in parentheses among them, none for noneCell.
+function paramList(text String) returns StringArray
+	var out = StringArray.create(0)
+	if text == noneCell then return out
+	var depth = 0 as Count
+	var start = 0 as Count
+	let n = text.byteLength()
+	for i in 0 upto n 'bytes'
+		let c = text.byteAt(i)
+		if c == openParenByte then depth = depth + 1
+		if c == closeParenByte and depth > 0 then depth = depth - 1
+		if depth == 0 and text.sliceBytes(i, endPos: n).startsWith(paramSeparator) 'separator'
+			out.push(text.sliceBytes(start, endPos: i).clone())
+			start = i + paramSeparator.byteLength()
+		end 'separator'
+	end 'bytes'
+	out.push(text.sliceBytes(start, endPos: n).clone())
+	return out
+end 'paramList'
+
+// FunctionError is a row of a table of the built-in functions that it cannot read, at its line.
+export union FunctionError implements Error
+	unreadable(path String)
+	kind(path String, line Count, kind String)
+	columns(path String, line Count, kind String, want Count, found Count)
+	word(path String, line Count, word String, want String)
+	number(path String, line Count, text String)
+	fact(path String, line Count, word String)
+	strayRaw(path String, line Count)
+
+	export function text() returns String
+		return match self 'error'
+			unreadable(path) gives "{path} cannot be read"
+			kind(path, line, kind) gives "{path}:{line}: {output.quoted(kind)} is no kind of row"
+			columns(path, line, kind, want, found) gives "{path}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			word(path, line, word, want) gives "{path}:{line}: {output.quoted(word)} is neither {want}"
+			number(path, line, text) gives "{path}:{line}: {output.quoted(text)} is not a number"
+			fact(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no fact of a function row"
+			strayRaw(path, line) gives "{path}:{line}: a raw row with no function row above it"
+		end 'error'
+	end 'text'
+end 'FunctionError'
+
+// functionColumnsOf is how many columns a row of a kind has, 0 for a kind the tables do not have.
+function functionColumnsOf(kind String) returns Count
+	if kind == rawKind then return 4
+	if kind == functionKind then return 10
+	return 0
+end 'functionColumnsOf'
+
+// readFunctions are the rows of every table of the built-in functions, in order.
+function readFunctions() returns Functions throws FunctionError
+	var fs = Functions.create(0)
+	for path in functionPaths 'tables'
+		let at = try FilePath.from(path) otherwise throw FunctionError.unreadable(path.clone())
+		let src = try File.readText(at) otherwise throw FunctionError.unreadable(path.clone())
+		try parseFunctions(fs, src: src, path: path)
+	end 'tables'
+	return fs
+end 'readFunctions'
+
+// parseFunctions adds the rows of a table's text to the rows read before it.
+export function parseFunctions(mutates fs Functions, src String, path String) throws FunctionError
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		let want = functionColumnsOf(kind)
+		if want == 0 then throw FunctionError.kind(path.clone(), line: row.line, kind: kind)
+		if row.count() != want then throw FunctionError.columns(path.clone(), line: row.line, kind: kind, want: want, found: row.count())
+		if kind == functionKind 'function'
+			fs.push(try FunctionRow.fromRow(row, path: path))
+			continue 'rows'
+		end 'function'
+		if fs.count() == 0 or fs.last().raw then throw FunctionError.strayRaw(path.clone(), line: row.line)
+		let hidden = row.column(3)
+		if hidden != hiddenWord and hidden != noneCell then throw FunctionError.word(path.clone(), line: row.line, word: hidden, want: "{hiddenWord} nor {noneCell}")
+		var f = fs.pop()
+		f.raw = true
+		f.rawSurface = Surface.fromRow(row, at: 1)
+		f.rawHidden = hidden == hiddenWord
+		fs.push(f)
+	end 'rows'
+end 'parseFunctions'

@@ -1,0 +1,57 @@
+// A SharedSegment has no close: its drop releases it. A publisher's drop withdraws its name, so a publish of the name after
+// it is a fresh section; an adopter's drop leaves the name to its publisher, so a create after it adopts the publisher's
+// section again and reads the word the publisher wrote. On Windows the section goes with its last handle and view, which the
+// publisher's drop releases, so the same holds there.
+// native-only
+//> held: refused
+//> after the publisher's drop: published, reads 0
+//> adopter: 77
+//> after the adopter's drop: 77, publish refused
+//> after both drops: published
+typealias Tally = int(0 to u64.max)
+
+function sectionName(which String) returns String
+	return "mm-drop-{which}-{Process.id()}"
+end 'sectionName'
+
+// publishes is whether the name is free to publish: the probe it publishes is dropped as the function returns.
+function publishes(name String) returns bool
+	let probe = try SharedSegment.publish(name, bytes: 4096) otherwise return false
+	return probe.segmentName().byteLength() > 0
+end 'publishes'
+
+// readsThroughAnAdopter adopts the published section, reads its first word and drops the adopter.
+function readsThroughAnAdopter(name String) returns Tally
+	let adopter = try SharedSegment.create(name, bytes: 4096) otherwise return 1000
+	return try (try adopter.readWord(0) otherwise return 1001) as Tally otherwise return 1002
+end 'readsThroughAnAdopter'
+
+// writesAndDrops publishes a section under the name, writes a word into it, and drops it.
+function writesAndDrops(name String) returns bool
+	let publisher = try SharedSegment.publish(name, bytes: 4096) otherwise return false
+	try publisher.writeWord(0, value: 42) otherwise return false
+	return not publishes(name)
+end 'writesAndDrops'
+
+function main() returns ExitCode
+	let gone = sectionName("pub")
+	let refusedWhileHeld = writesAndDrops(gone)
+	print("held: {"refused" if refusedWhileHeld else "published"}\n")
+	let fresh = try SharedSegment.publish(gone, bytes: 4096) otherwise return 3
+	let freshWord = try fresh.readWord(0) otherwise return 4
+	print("after the publisher's drop: published, reads {freshWord}\n")
+	let kept = sectionName("adopt")
+	let publisher = try SharedSegment.publish(kept, bytes: 4096) otherwise return 5
+	try publisher.writeWord(0, value: 77) otherwise return 6
+	print("adopter: {readsThroughAnAdopter(kept)}\n")
+	let again = readsThroughAnAdopter(kept)
+	print("after the adopter's drop: {again}, publish {"published" if publishes(kept) else "refused"}\n")
+	release(publisher)
+	print("after both drops: {"published" if publishes(kept) else "refused"}\n")
+	return 0
+end 'main'
+
+// release takes the segment, whose drop ends it as the call returns.
+function release(consumes segment SharedSegment)
+	if segment.segmentName().byteLength() == 0 then panic("a segment without a name")
+end 'release'

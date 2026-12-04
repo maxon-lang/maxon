@@ -1,0 +1,930 @@
+// gate suites runs every suite that holds a compiler to the repository's rules, the compiler's own and those of the programs
+// of the repository written in Maxon. The gate runs it on the compiler it builds from the seed, so a compiler is held to one list of
+// what it must pass.
+//
+// The steps are in lanes that share nothing but the compiler and the checkout: `prelude` is what the others need and runs
+// first, `checks` the compiler's own suites and the generated programs, `fuzz` the fuzz steps, `builds` what is compiled and
+// not run here, `cross` the compiles for the targets whose executables the host does not run, `debug-info` the debug info,
+// which runs the host's own program that overflows its stack, `specs` the spec tests, and a lane for each other target whose
+// executables the host runs. Within a lane the order is the order here. The lanes are in two phases, the second beginning when
+// the first has ended: the reruns of the programs that schedule behaviours under one worker are the one thing here that a
+// loaded machine fails (a timer that fires late reorders what such a program prints), so they run when the other lanes are
+// done. Every step runs in this process, lane by lane, and the first that fails stops the run.
+
+// targets are every target the compiler compiles for, in the order the gate checks them.
+export function targets() returns StringArray
+	var all = StringArray.create(0)
+	all.append(["x64-windows", "x64-linux", "arm64-linux", "arm64-macos"])
+	return all
+end 'targets'
+
+// behaviourWorkers are the worker counts that the programs that schedule behaviours run under again after the corpus has
+// run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
+let behaviourWorkers = "1,2,4"
+
+// hashSeedPin and hashTierPin are the hash seed and tier of every program a test runner starts, as maxon's harness hands the
+// programs of a run its own: a program whose output follows a hash, such as a map's order, then prints the same natively,
+// under the interpreter and on every run. A seed or tier already in the environment is kept.
+let hashSeedPin = "1111111111111111"
+
+let hashTierPin = "software"
+
+// proofSeeds is how many programs of the proof generator the gate runs, which is what fits in half a minute and is far more
+// than the few that find a hole in a proof the generator is aimed at (the closure that changes an index, a count effect).
+let proofSeeds = "180"
+
+// serviceGraphs is how many of the services lane's 6,898 send graphs the gate runs, spread evenly over them, which takes
+// seconds where every one takes four minutes (`fuzz --services` alone).
+let serviceGraphs = "200"
+
+// concurrentSeeds is how many programs of the concurrency generator the gate runs, each under six schedules and three times
+// natively, which takes seconds where the wide run (fuzz --concurrent --native --count=2000) takes minutes.
+let concurrentSeeds = "40"
+
+let cacheVariable = "MAXON_RUN_CACHE_ROOT"
+
+let wslVariable = "WSLENV"
+
+export let recordSpecsFlag = "--record-specs="
+
+export let hostOnlyFlag = "--host-only"
+
+export let partFlag = "--part="
+
+let usage = "usage: gate suites <compiler> [--host-only] [--part=<parts>] [--record-specs=<maxon specs dir>] [corpus args...]"
+
+// The lanes.
+let preludeLane = "prelude"
+
+let checksLane = "checks"
+
+let fuzzLane = "fuzz"
+
+let buildsLane = "builds"
+
+let crossLane = "cross"
+
+let debugInfoLane = "debug-info"
+
+let specsLane = "specs"
+
+let nativeLane = "native"
+
+let behavioursSuffix = "-behaviours"
+
+// focusedLane holds the steps that only the focused gate runs, which no phase of the suites has.
+let focusedLane = "focused"
+
+// The steps whose names another part of the gate names (the focused gate's rules).
+let realGitStep = "real git tests"
+
+let specsUnsharedStep = "specs unshared"
+
+let specsUnsharedPrefix = "specs unshared: "
+
+// realGitTests are the tests of the landing that run git (gate/land).
+let realGitTests = "gate/land/landing.manual.maxtest"
+
+// verifyIrFlag is what every corpus of every target, the host's included, is compiled with: it holds the selection and the
+// allocation of every function to their invariants, which a target's native run of a program does not (x64's allocation of
+// stdlib.crypto.chacha::chaChaBlock broke one that no run could show).
+let verifyIrFlag = "--verify-ir"
+
+export let partMain = "main"
+
+let partFuzz = "fuzz"
+
+let partCross = "cross"
+
+// partWhy, hostOnlyWhy, armLinuxOnlyWhy and armLinuxWhy are what a run says of each step it leaves out.
+let partWhy = "another part of the gate has this step (--part), and CI runs each part as a job of its own"
+
+let hostOnlyWhy = "--host-only: the other targets' executables run on other hosts, and only their compiles run here"
+
+let armLinuxOnlyWhy = "arm64-linux's executables run only on an arm64 Linux host (CI's linux-arm64 job, armLinuxLanes), and never under an emulator"
+
+let armLinuxWhy = "what is compiled and not run here is the work of the host that cross-built the compiler"
+
+// The programs of the repository that the steps build or check.
+let fuzzShardsSource = "fuzzshards"
+
+let benchRunnerSource = "benchrun"
+
+let sampleSource = "sample"
+
+let gateSource = "gate"
+
+// allParts are the parts of the gate, in the order CI's jobs list them.
+function allParts() returns StringArray
+	var all = StringArray.create(0)
+	all.append([partMain, partFuzz, partCross])
+	return all
+end 'allParts'
+
+// partRuns is whether a run of the part runs the steps of the lane: the part of no name runs every lane, and a list of parts
+// separated by commas (`--part=main,fuzz`) runs the lanes of each.
+export function partRuns(part String, lane String) returns bool
+	if part == "" then return true
+	for name in part.split(",") 'names'
+		if name == partFuzz 'fuzz'
+			if lane == fuzzLane then return true
+		end 'fuzz' else if name == partCross 'cross'
+			if lane == crossLane then return true
+		end 'cross' else 'main'
+			if lane != fuzzLane and lane != crossLane then return true
+		end 'main'
+	end 'names'
+	return false
+end 'partRuns'
+
+// partHas is whether the run's part is, or lists, the named part; a run of no part has them all.
+export function partHas(part String, name String) returns bool
+	if part == "" then return true
+	return part.split(",").contains(name)
+end 'partHas'
+
+// checkedPart is the part, which fails when a name of it is no part's.
+export function checkedPart(part String) returns String throws sys.Failure
+	if part == "" then return ""
+	for name in part.split(",") 'names'
+		if not allParts().contains(name) then throw sys.fail("{partFlag}{part}: the parts are {allParts().joined(separator: ", ")}, which a list of them joins with commas")
+	end 'names'
+	return part.clone()
+end 'checkedPart'
+
+// Host is the system the suites run on, as the compiler names targets, and what it has to run another target's executables.
+export type Host
+	export var target as String
+	// limited is whether the host runs only the lanes of lanes, which a run says for each step it leaves out with lanesWhy: a
+	// host without a seed gets its compiler from another host, and runs the lanes that only it can.
+	export var limited as bool
+	export var lanes as StringArray
+	export var lanesWhy as String
+	// hostOnly is whether the run is --host-only: it runs no other target's executables, and says so.
+	export var hostOnly as bool
+	// part is the part of the gate that the run is limited to (--part), "" for all of it.
+	export var part as String
+
+	export static function of(target String, hostOnly bool, part String) returns Host
+		var h = Host{target: target.clone(), limited: false, lanes: StringArray.create(0), lanesWhy: "", hostOnly: false, part: part.clone()}
+		if target == "arm64-linux" 'armLinux'
+			h.limited = true
+			h.lanes = armLinuxLanes()
+			h.lanesWhy = armLinuxWhy.clone()
+		end 'armLinux'
+		if hostOnly then h.ownTargetOnly()
+		return h
+	end 'of'
+
+	// ownTargetOnly makes the host as a host-only run has it.
+	export function ownTargetOnly(mutates self)
+		hostOnly = true
+		if limited then return
+		limited = true
+		lanes = ownLanes()
+		lanesWhy = hostOnlyWhy.clone()
+	end 'ownTargetOnly'
+
+	export function windows() returns bool
+		return target == "x64-windows"
+	end 'windows'
+
+	export function macos() returns bool
+		return target == "arm64-macos"
+	end 'macos'
+
+	export function armLinux() returns bool
+		return target == "arm64-linux"
+	end 'armLinux'
+
+	// runsLane is whether the host runs the lane at all (its lanes, when it is limited to some).
+	export function runsLane(lane String) returns bool
+		return not limited or lanes.contains(lane)
+	end 'runsLane'
+end 'Host'
+
+// ownLanes are the lanes of the host's own target: a lane for another target is left out of a host-only run.
+function ownLanes() returns StringArray
+	var all = StringArray.create(0)
+	all.append([checksLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"])
+	return all
+end 'ownLanes'
+
+// armLinuxLanes are the lanes that arm64 Linux runs natively on a compiler that x64 Linux cross-built: the compiler's own
+// suites, the debug info (whose fault line of an arm64-linux program only this host runs), the spec tests (held to the rows of
+// specs/passed.txt that are unscoped, as a host that does not record is), and the corpus and the reruns of the programs that
+// schedule behaviours for arm64-linux. What is compiled and not run (the lanes builds and cross) is the building host's. No other
+// host runs arm64-linux's executables: the gate uses no emulator.
+export function armLinuxLanes() returns StringArray
+	var all = StringArray.create(0)
+	all.append([checksLane, fuzzLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"])
+	return all
+end 'armLinuxLanes'
+
+// Work is what a step does.
+union Work
+	envrun
+	realGit
+	selftest
+	checkRuntime
+	checkStdlib
+	checkSelf
+	converter
+	nightlyFuzz
+	benchRunner
+	generatorsTests
+	gateTests
+	tmpdirUnset
+	unwritableOutput
+	layout
+	singleLineIfs
+	fuzz
+	fuzzProofs
+	fuzzServices
+	fuzzConcurrent
+	benchmarksCompile
+	hostSkipped
+	selfForArm64
+	cache
+	debugInfo
+	specs
+	specsUnshared
+	corpus
+	behaviours
+	compilesFor(target String)
+	selfTestsCompileFor(target String)
+	stdlibCompilesFor(target String)
+	specsConversion
+	selftestOn(target String)
+	corpusOn(target String)
+	behavioursOn(target String)
+end 'Work'
+
+// Step is a step, the lane it runs in and what it does.
+export type Step
+	export var name as String
+	export var lane as String
+	var work as Work
+
+	static function make(name String, lane String, consumes work Work) returns Step
+		return Step{name: name.clone(), lane: lane.clone(), work: work}
+	end 'make'
+end 'Step'
+
+export typealias Steps = Array with Step
+
+export typealias Phases = Array with StringArray
+
+// Suite is one run of the suites: the host, the compiler, the arguments for `maxon corpus`, and how the run goes.
+export type Suite
+	export var host as Host
+	export var compiler as String
+	export var testArgs as StringArray
+	// recordSpecs is maxon's specs directory when the run converts the specs and records the list of the tests that pass, and
+	// empty for a run that only requires the list.
+	export var recordSpecs as String
+	// onlyHostTarget has the checks of the runtime and the library run for the host's target alone, and the spec step leave out
+	// the names of the list's scoped rows (a focused gate's: the other targets' are CI's); plainSpecs has the spec step run without
+	// the interpreter; everySpecUnshared has the unshared spec step run every test (specsUnsharedStep).
+	export var onlyHostTarget as bool
+	export var plainSpecs as bool
+	export var everySpecUnshared as bool
+	// env is what the environment of every program the run starts gains: the pins of the hash's seed and tier, named in WSLENV.
+	var env as EnvMap
+
+	export static function make(consumes host Host, compiler String) returns Suite
+		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), recordSpecs: "", onlyHostTarget: false, plainSpecs: false, everySpecUnshared: false, env: pinnedEnvironment()}
+	end 'make'
+
+	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
+	// that no phase has).
+	export function steps() returns Steps
+		var all = Steps.create(0)
+		all.push(Step.make("envrun", lane: preludeLane, work: Work.envrun))
+		// The tests of the landing that run git are a manual file of gate/land, which the gate's tests leave out for their time.
+		all.push(Step.make(realGitStep, lane: checksLane, work: Work.realGit))
+		all.push(Step.make("selftest", lane: checksLane, work: Work.selftest))
+		// Nothing compiles the runtime's source until a program is built, so this is what holds it to the language and to the
+		// signatures the compiler calls, for each target, whose branches of the source differ.
+		all.push(Step.make("runtime", lane: checksLane, work: Work.checkRuntime))
+		// A program compiles only the library modules it names, so this is what holds the whole standard library to the
+		// language, for each target.
+		all.push(Step.make("stdlib", lane: checksLane, work: Work.checkStdlib))
+		// The compiler's own source is a program too: a rule that it breaks would otherwise show only when the seed is renewed.
+		all.push(Step.make("self", lane: checksLane, work: Work.checkSelf))
+		// The converter (convert/) is a program of its own that nothing else builds: this holds it to the language and the library.
+		all.push(Step.make("converter", lane: checksLane, work: Work.converter))
+		// fuzzshards/ is run only by the nightly fuzz workflow, which builds it: this holds it to the language and the library.
+		all.push(Step.make("nightly fuzz runner", lane: checksLane, work: Work.nightlyFuzz))
+		// benchrun/ is run by hand to compare minimaxon with Go (docs/benchmarks.md): this holds it to the language and the library.
+		all.push(Step.make("bench runner", lane: checksLane, work: Work.benchRunner))
+		// The generators written in Maxon (gen/) run in the step "generators"; their tests run here.
+		all.push(Step.make("generators' tests", lane: checksLane, work: Work.generatorsTests))
+		// The gate written in Maxon (gate/) is built when a command of it runs; its tests run here.
+		all.push(Step.make("gate's tests", lane: checksLane, work: Work.gateTests))
+		all.push(Step.make("TMPDIR unset", lane: checksLane, work: Work.tmpdirUnset))
+		all.push(Step.make("unwritable output", lane: checksLane, work: Work.unwritableOutput))
+		all.push(Step.make("layout", lane: checksLane, work: Work.layout))
+		all.push(Step.make(singleLineIfStep, lane: checksLane, work: Work.singleLineIfs))
+		// Every program the generator writes that the checker accepts must run clean under the interpreter: a violation is a
+		// hole in the checker.
+		all.push(Step.make("fuzz", lane: fuzzLane, work: Work.fuzz))
+		// The proof generator's programs aim at the range analysis's proofs of access and arithmetic: an access the analysis proved
+		// that lies outside its array is a violation under the interpreter, and the executable must print what the interpreter does.
+		all.push(Step.make("fuzz proofs", lane: fuzzLane, work: Work.fuzzProofs))
+		// Every run of the services lane's send graphs must keep the interpreter's oracles of backpressure.
+		all.push(Step.make("fuzz services", lane: fuzzLane, work: Work.fuzzServices))
+		// The concurrency generator's programs, parallel loops, async lends and services, are accepted by construction and give
+		// one output under every schedule: under the race oracle and the oracles of backpressure, under six schedules of the
+		// interpreter and natively, the outputs must agree.
+		all.push(Step.make("fuzz concurrent", lane: fuzzLane, work: Work.fuzzConcurrent))
+		all.push(Step.make("benchmarks compile", lane: buildsLane, work: Work.benchmarksCompile))
+		all.push(Step.make(hostSkippedStep, lane: focusedLane, work: Work.hostSkipped))
+		all.push(Step.make("self compiles for arm64", lane: buildsLane, work: Work.selfForArm64))
+		all.push(Step.make("cache", lane: buildsLane, work: Work.cache))
+		all.push(Step.make("debug info", lane: debugInfoLane, work: Work.debugInfo))
+		all.push(Step.make("specs", lane: specsLane, work: Work.specs))
+		// The step above compiles every test on one library that it parsed whole, which a run of a hundred tests or more does, so
+		// that the reach a user's program gets from the library's scan never applies to it: this one gives each test its own.
+		all.push(Step.make(specsUnsharedStep, lane: specsLane, work: Work.specsUnshared))
+		// Test programs inherit stdin, so one that reads it would wait until the runner's deadline ends it: run gives none.
+		all.push(Step.make("corpus", lane: nativeLane, work: Work.corpus))
+		all.push(Step.make("behaviours", lane: "{nativeLane}{behavioursSuffix}", work: Work.behaviours))
+		// What is never run here is compiled here: a compile that panics or fails for a target only another host runs would
+		// otherwise show only on that host.
+		for t in foreignTargets(host) 'foreign'
+			all.push(Step.make("compiles for {t}", lane: crossLane, work: Work.compilesFor(t.clone())))
+			all.push(Step.make("self tests compile for {t}", lane: crossLane, work: Work.selfTestsCompileFor(t.clone())))
+		end 'foreign'
+		// A program compiles only the library functions it reaches, so this is what carries every function of the standard
+		// library, and every instance of a generic that the library makes, through code generation, for each target.
+		for t in targets() 'library'
+			all.push(Step.make("{stdlibCompilesStep}{t}", lane: crossLane, work: Work.stdlibCompilesFor(t.clone())))
+		end 'library'
+		// The conversion writes specs/, which the other lanes read: it runs before any of them.
+		if recordSpecs != "" then all.push(Step.make("specs conversion", lane: preludeLane, work: Work.specsConversion))
+		for t in otherRunTargets(host) 'others'
+			all.push(Step.make("selftest on {t}", lane: t, work: Work.selftestOn(t.clone())))
+			all.push(Step.make("corpus on {t}", lane: t, work: Work.corpusOn(t.clone())))
+			all.push(Step.make("behaviours on {t}", lane: "{t}{behavioursSuffix}", work: Work.behavioursOn(t.clone())))
+		end 'others'
+		return all
+	end 'steps'
+
+	// phases are the lanes of each phase that the run has, the second beginning when the first has ended.
+	export function phases() returns Phases
+		var first = StringArray.create(0)
+		first.append([checksLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane])
+		var second = StringArray.create(0)
+		second.push("{nativeLane}{behavioursSuffix}")
+		for t in otherRunTargets(host) 'others'
+			first.push(t.clone())
+			second.push("{t}{behavioursSuffix}")
+		end 'others'
+		var both = Phases.create(0)
+		both.push(self.kept(first))
+		both.push(self.kept(second))
+		return both
+	end 'phases'
+
+	// kept are the lanes that the host and the part run.
+	function kept(lanes StringArray) returns StringArray
+		var out = StringArray.create(0)
+		for each in lanes 'lanes'
+			if host.runsLane(each) and partRuns(host.part, lane: each) then out.push(each.clone())
+		end 'lanes'
+		return out
+	end 'kept'
+
+	// perform does the work of a step.
+	function perform(work Work) throws sys.Failure
+		match work 'work'
+			envrun then try self.buildEnvRunner()
+			realGit then try self.realGitTests()
+			selftest then try self.compile(words("selftest"))
+			checkRuntime then try self.eachCheckedTarget("check runtime")
+			checkStdlib then try self.eachCheckedTarget("check stdlib")
+			checkSelf then try self.compile(words("check maxon-bin --tests --verify-reads"))
+			converter then try self.compile(words("check convert --tests"))
+			nightlyFuzz then _ = try programs.program(compiler, source: fuzzShardsSource)
+			benchRunner then _ = try programs.program(compiler, source: benchRunnerSource)
+			generatorsTests then try self.compile(words("test {programs.generatorsSource}"))
+			gateTests then try self.compile(words("test {gateSource}"))
+			tmpdirUnset then try self.compilesWithoutTmpdir()
+			unwritableOutput then try self.refusesUnwritableOutput()
+			layout then try self.compile(words("fmt --check maxon-bin runtime tests stdlib {programs.converterSource} {programs.generatorsSource} {gateSource} {programs.envRunnerSource} {fuzzShardsSource} {sampleSource} {benchRunnerSource}"))
+			singleLineIfs then try self.singleLineIfsAreWritten()
+			fuzz then try self.compile(words("fuzz"))
+			fuzzProofs then try self.compile(words("fuzz --proofs --native --count={proofSeeds}"))
+			fuzzServices then try self.compile(words("fuzz --services --count={serviceGraphs}"))
+			fuzzConcurrent then try self.compile(words("fuzz --concurrent --native --count={concurrentSeeds}"))
+			benchmarksCompile then try self.benchmarksCompile()
+			hostSkipped then try compileHostSkipped(self)
+			selfForArm64 then try self.selfCompilesForArm64()
+			cache then try cachetest.run(compiler)
+			debugInfo then try checkDebugInfo(self)
+			specs then try specs.required(compiler, recording: recordSpecs != "", interpret: not plainSpecs, namesScoped: not onlyHostTarget)
+			specsUnshared then try self.specsUnshared()
+			corpus then try self.compile(self.withTestArgs(words("corpus {verifyIrFlag}")))
+			behaviours then try self.behaviours("")
+			compilesFor(t) then try self.compilesFor(t)
+			selfTestsCompileFor(t) then try self.compile(words("selftest --compile-only --target={t} --verify-ir"))
+			stdlibCompilesFor(t) then try self.compile(words("check stdlib --codegen --verify-ir --target={t}"))
+			specsConversion then try specs.convertIfStale(compiler, maxonSpecs: recordSpecs, advance: false)
+			selftestOn(t) then try self.otherSelftest(t)
+			corpusOn(t) then try self.otherCorpus(t)
+			behavioursOn(t) then try self.otherBehaviours(t)
+		end 'work'
+	end 'perform'
+
+	// failureOfStep does the work of the step and gives what it failed with, or "".
+	export function failureOfStep(s Step) returns String
+		try self.perform(s.work) otherwise (error) 'failed'
+			return error.text()
+		end 'failed'
+		return ""
+	end 'failureOfStep'
+
+	// quiet runs a program with the run's environment, and shows what it wrote only when it fails.
+	function quiet(name String, args StringArray) throws sys.Failure
+		_ = try sys.capture("", env: env, name: name, args: args)
+	end 'quiet'
+
+	// compile runs the compiler as quiet does.
+	function compile(args StringArray) throws sys.Failure
+		try self.quiet(compiler, args: args)
+	end 'compile'
+
+	// withTestArgs are the arguments followed by the run's arguments for `maxon corpus`.
+	function withTestArgs(args StringArray) returns StringArray
+		var all = args.clone()
+		all.append(testArgs.clone())
+		return all
+	end 'withTestArgs'
+
+	// cacheOffEnvironment is the run's environment for a compile that neither reads nor writes the build cache, the variable named
+	// in WSLENV too.
+	function cacheOffEnvironment() returns EnvMap
+		var off = env.clone()
+		off.upsert(cacheVariable.clone(), value: "off")
+		let wsl = (try off.get(wslVariable) otherwise "").clone()
+		off.upsert(wslVariable.clone(), value: specs.wslVariables(wsl, name: cacheVariable))
+		return off
+	end 'cacheOffEnvironment'
+
+	// buildEnvRunner builds envrun/ with the compiler, for the host, at envRunnerPath, when what it is built from changed.
+	function buildEnvRunner() throws sys.Failure
+		let exe = try sys.absolute(try programs.program(compiler, source: programs.envRunnerSource))
+		let want = try sys.absolute(envRunnerPath())
+		if exe != want then throw sys.fail("envrun: built {exe}, where the runners are given {want}")
+	end 'buildEnvRunner'
+
+	// realGitTests runs the tests of the landing that run git on repositories of their own: they are a manual file of gate/land, which
+	// the gate's tests leave out for their time.
+	function realGitTests() throws sys.Failure
+		try self.compile(words("test {realGitTests}"))
+	end 'realGitTests'
+
+	// eachCheckedTarget runs the compiler's command for each target whose branches of the runtime and the library the run checks:
+	// the host's alone in a focused gate.
+	function eachCheckedTarget(command String) throws sys.Failure
+		if onlyHostTarget 'host'
+			try self.compile(words("{command} --target={host.target}"))
+			return
+		end 'host'
+		for t in targets() 'targets'
+			try self.compile(words("{command} --target={t}"))
+		end 'targets'
+	end 'eachCheckedTarget'
+
+	// behaviours runs the programs that schedule behaviours again under each of behaviourWorkers: they are compiled once for all
+	// counts and each executable is run under each count in turn, envrun/ giving it its count for itself alone (and having WSL
+	// pass it on).
+	function behaviours(target String) throws sys.Failure
+		var args = words("corpus --behaviours")
+		if target != "" then args.push("--target={target}")
+		args.push("--worker-counts={behaviourWorkers}")
+		args.push("--env-runner={try sys.absolute(envRunnerPath())}")
+		try self.compile(self.withTestArgs(args))
+	end 'behaviours'
+
+	// compilesFor compiles the corpus for a target, and every spec test where specsCompiledFor names the target for the host,
+	// runs nothing, and fails at a compiler panic or a compile that does not go as it should.
+	function compilesFor(t String) throws sys.Failure
+		let flags = words("--compile-only --target={t} {verifyIrFlag}")
+		var corpus = words("corpus")
+		corpus.append(flags.clone())
+		try self.compile(self.withTestArgs(corpus))
+		if specsCompiledFor(host.target) != t then return
+		var specRun = words("spec-test specs")
+		specRun.append(flags.clone())
+		try self.compile(specRun)
+	end 'compilesFor'
+
+	// benchmarksCompile compiles every program of tests/bench, and runs none, for every target, with the IR and the allocation of
+	// every function verified: the benchmarks are not part of the corpus, since they run long enough to time, so a change that
+	// stops one compiling would show only when somebody next measures.
+	function benchmarksCompile() throws sys.Failure
+		for t in targets() 'targets'
+			var args = StringArray.create(0)
+			args.push("corpus")
+			args.push(sys.joined("tests", rel: "bench"))
+			args.append(words("--target={t} --verify-ir --compile-only"))
+			try self.compile(self.withTestArgs(args))
+		end 'targets'
+	end 'benchmarksCompile'
+
+	// selfCompilesForArm64 compiles the compiler's own source, the largest program there is, for arm64 as well, uncached, with the
+	// IR and the allocation of every function verified, since only the host's build of it runs in the gate.
+	function selfCompilesForArm64() throws sys.Failure
+		let dir = try sys.scratchDirectory("minimaxon-self-arm64-")
+		let builder = compilers.Builder.make()
+		for t in ["arm64-linux", "arm64-macos"] 'targets'
+			let args = try builder.selfBuildArgs(compiler, path: sys.joined(dir, rel: "maxon"), extra: words("--target={t} --verify-ir")) otherwise (error) 'noArgs'
+				sys.removeTree(dir)
+				throw error
+			end 'noArgs'
+			_ = try sys.capture("", env: self.cacheOffEnvironment(), name: compiler, args: args) otherwise (error) 'failed'
+				sys.removeTree(dir)
+				throw error
+			end 'failed'
+		end 'targets'
+		sys.removeTree(dir)
+	end 'selfCompilesForArm64'
+
+	// compilesWithoutTmpdir runs a program with TMPDIR taken out of the environment, as a GitHub runner leaves it: the compiler
+	// must then use /tmp, as maxon does, and the run, which builds its executable there, must succeed and leave the compiler's
+	// directory in /tmp. Windows has no default for its TEMP, so it is not run there.
+	function compilesWithoutTmpdir() throws sys.Failure
+		if host.windows() 'windows'
+			skip("TMPDIR unset", why: "Windows names its directory of temporary files by TEMP, and has no default for it")
+			return
+		end 'windows'
+		var args = words("-u TMPDIR")
+		args.push(compiler.clone())
+		args.push("execute")
+		args.push(sys.joined(sys.joined("tests", rel: "run"), rel: "a-function-with-no-statement-is-allowed.maxon"))
+		let out = try sys.ran("", env: env, name: "env", args: args)
+		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText("env", args: args)} with TMPDIR unset: {out.ending}")
+		if not Directory.isDirectory(try sys.pathOf("/tmp/minimaxon")) then throw sys.fail("with TMPDIR unset the compiler did not make its directory of temporary files in /tmp")
+	end 'compilesWithoutTmpdir'
+
+	// refusesUnwritableOutput builds a program into a directory that does not exist, which the compiler must refuse as an error
+	// that names the path and the reason, with exit code 1, and not with a panic: an output it cannot write is the environment's.
+	function refusesUnwritableOutput() throws sys.Failure
+		let dir = try sys.scratchDirectory("minimaxon-unwritable-")
+		var suffix = ""
+		if compiler.endsWith(".exe") then suffix = ".exe"
+		let out = sys.joined(sys.joined(dir, rel: "no-such-directory"), rel: "program{suffix}")
+		var sources = StringArray.create(0)
+		sources.push(sys.joined(sys.joined("tests", rel: "run"), rel: "a-function-with-no-statement-is-allowed.maxon"))
+		let args = try compilers.buildArgs(compiler, path: out, args: sources)
+		let built = try sys.ran("", env: env, name: compiler, args: args)
+		sys.removeTree(dir)
+		if not built.exitedWith(1) then throw sys.fail("{built.output}{sys.commandText(compiler, args: args)}: want exit code 1, got {built.ending}")
+		let want = "error: cannot write {out}: a directory of the path does not exist\n"
+		if built.output != want then throw sys.fail("{sys.commandText(compiler, args: args)}: want \"{want}\", got \"{built.output}\"")
+	end 'refusesUnwritableOutput'
+
+	// singleLineIfsAreWritten fails when the rewrite would write a block if of singleLineIfRoots as a single-line if, naming each
+	// one and the command that writes them. The files of stdlib/ that the converter writes are held to it too: the conversion
+	// writes its ifs by the same rule, so a hit there is the converter diverging from the compiler's rule.
+	function singleLineIfsAreWritten() throws sys.Failure
+		var check = words("rewrite --single-line-if --check")
+		check.append(singleLineIfRoots())
+		let out = try sys.ran("", env: env, name: compiler, args: check)
+		if out.succeeded then return
+		var fix = StringArray.create(0)
+		fix.push(compilers.compilerPath())
+		fix.append(words("rewrite --single-line-if"))
+		fix.append(singleLineIfRoots())
+		throw sys.fail("{out.output}{sys.commandText(compiler, args: check)}: {out.ending}\nthe block ifs listed above say the same as a single-line if: write them with\n  {fix.joined(separator: " ")}")
+	end 'singleLineIfsAreWritten'
+
+	// specsUnshared is the step that holds the spec tests to the reach that a user's program gets: the runner gives each test its
+	// own library and holds the listed tests to pass, for the tests that expect a compile error, where a module the reach lacks
+	// shows as an error that is missing or changed, and for every test when everySpecUnshared. Its results are not kept.
+	function specsUnshared() throws sys.Failure
+		try self.buildEnvRunner()
+		var args = StringArray.create(0)
+		args.push("spec-test")
+		args.push(try sys.absolute("specs"))
+		args.append(words("--require-passed --no-shared-library"))
+		args.push("--env-runner={try sys.absolute(envRunnerPath())}")
+		if not everySpecUnshared then args.push("--only-errors")
+		let dir = try sys.scratchDirectory("minimaxon-specs-")
+		let out = try sys.ran(dir, env: env, name: compiler, args: args) otherwise (error) 'unstarted'
+			sys.removeTree(dir)
+			specs.removeTestOutputs()
+			throw error
+		end 'unstarted'
+		sys.removeTree(dir)
+		specs.removeTestOutputs()
+		let counts = specs.countsOf(out.output)
+		if counts == "" then throw specs.noCount(out)
+		if not out.succeeded then throw sys.fail("{specs.lostLines(out.output).joined(separator: "\n")}\n{specsUnsharedPrefix}{counts}")
+		print("{specsUnsharedPrefix}{counts}\n")
+	end 'specsUnshared'
+
+	// otherCorpus runs the corpus for another target that the host runs.
+	function otherCorpus(t String) throws sys.Failure
+		let why = try runsTarget(host, t: t)
+		if why != "" 'skipped'
+			skip("corpus on {t}", why: why)
+			return
+		end 'skipped'
+		try self.compile(self.withTestArgs(words("corpus --target={t} {verifyIrFlag}")))
+	end 'otherCorpus'
+
+	function otherBehaviours(t String) throws sys.Failure
+		let why = try runsTarget(host, t: t)
+		if why != "" 'skipped'
+			skip("behaviours on {t}", why: why)
+			return
+		end 'skipped'
+		try self.behaviours(t)
+	end 'otherBehaviours'
+
+	// otherSelftest runs the compiler's own tests with the compiler built for another target that the host runs. Its tests
+	// build programs for the target the compiler runs on and run them, so the host's selftest holds only the host's target to
+	// them. The compiler goes under bin/, which WSL reaches from the repository's root.
+	function otherSelftest(t String) throws sys.Failure
+		let why = try runsTarget(host, t: t)
+		if why != "" 'skipped'
+			skip("selftest on {t}", why: why)
+			return
+		end 'skipped'
+		let dir = sys.joined(compilers.binDirectory, rel: "selftest-{t}")
+		let built = sys.joined(dir, rel: "maxon")
+		try sys.makeDirectories(dir)
+		try self.otherSelftestIn(t, built: built) otherwise (error) 'failed'
+			sys.removeTree(dir)
+			throw error
+		end 'failed'
+		sys.removeTree(dir)
+	end 'otherSelftest'
+
+	function otherSelftestIn(t String, built String) throws sys.Failure
+		let args = try compilers.Builder.make().selfBuildArgs(compiler, path: built, extra: words("--target={t}"))
+		try self.compile(args)
+		if host.windows() 'wsl'
+			var wsl = StringArray.create(0)
+			wsl.push("--cd")
+			wsl.push(wslPath(try sys.absolute(".")))
+			wsl.push("--exec")
+			wsl.push("./{built.replace("\\", with: "/")}")
+			wsl.push("selftest")
+			try self.quiet("wsl.exe", args: wsl)
+			return
+		end 'wsl'
+		try self.quiet(try sys.absolute(built), args: words("selftest"))
+	end 'otherSelftestIn'
+end 'Suite'
+
+// otherRunTargets are the targets other than the host's whose lanes the suites have: arm64-linux's executables run only on an
+// arm64 Linux host, whose native lanes they are (armLinuxLanes), and the Mac's lane is the one that runs arm64-macos's.
+function otherRunTargets(h Host) returns StringArray
+	var out = StringArray.create(0)
+	for t in targets() 'targets'
+		if t == h.target or t == "arm64-macos" or t == "arm64-linux" then continue 'targets'
+		out.push(t.clone())
+	end 'targets'
+	return out
+end 'otherRunTargets'
+
+// pinnedEnvironment is what every program a run starts gets beside the gate's environment: the pins of the hash's seed and tier
+// unless the gate's environment sets them, and their names in WSLENV, which WSL passes on.
+function pinnedEnvironment() returns EnvMap
+	var env = EnvMap.create()
+	if (try Process.environmentVariable("MAXON_HASH_SEED") otherwise "") == "" then env.upsert("MAXON_HASH_SEED", value: hashSeedPin.clone())
+	if (try Process.environmentVariable("MAXON_HASH_TIER") otherwise "") == "" then env.upsert("MAXON_HASH_TIER", value: hashTierPin.clone())
+	var wsl = try Process.environmentVariable(wslVariable) otherwise ""
+	wsl = specs.wslVariables(wsl, name: "MAXON_HASH_SEED")
+	wsl = specs.wslVariables(wsl, name: "MAXON_HASH_TIER")
+	env.upsert(wslVariable.clone(), value: wsl)
+	return env
+end 'pinnedEnvironment'
+
+// Options are what the command line of `gate suites` asks for.
+type Options
+	var compilers as StringArray
+	var testArgs as StringArray
+	var recordSpecs as String
+	var hostOnly as bool
+	var part as String
+
+	static function parse(args StringArray) returns Options throws sys.Failure
+		var o = Options{compilers: StringArray.create(0), testArgs: StringArray.create(0), recordSpecs: "", hostOnly: false, part: ""}
+		for arg in args 'args'
+			o.take(arg)
+		end 'args'
+		return o
+	end 'parse'
+
+	function take(mutates self, arg String)
+		if arg.startsWith(recordSpecsFlag) 'record'
+			recordSpecs = flagValue(arg, flag: recordSpecsFlag)
+		end 'record' else if arg.startsWith(partFlag) 'part'
+			part = flagValue(arg, flag: partFlag)
+		end 'part' else if arg == hostOnlyFlag 'hostOnly'
+			hostOnly = true
+		end 'hostOnly' else if compilers.count() == 0 'compiler'
+			compilers.push(arg.clone())
+		end 'compiler' else 'test'
+			testArgs.push(arg.clone())
+		end 'test'
+	end 'take'
+end 'Options'
+
+// run is the command `gate suites`.
+export function run(args StringArray) returns ExitCode
+	let started = sys.now()
+	let o = try Options.parse(args) otherwise (error) 'refused'
+		print("{error.text()}\n")
+		return 2
+	end 'refused'
+	if o.compilers.count() == 0 'usage'
+		printError("suites: name the compiler\n{usage}\n")
+		return 2
+	end 'usage'
+	let checked = try checkedPart(o.part) otherwise (error) 'part'
+		print("{error.text()}\n")
+		return 1
+	end 'part'
+	let compiler = try sys.absolute(o.compilers.get(0)) otherwise (error) 'path'
+		print("{error.text()}\n")
+		return 1
+	end 'path'
+	var suite = Suite.make(Host.of(hosts.target(), hostOnly: o.hostOnly, part: checked), compiler: compiler)
+	suite.testArgs = o.testArgs.clone()
+	suite.recordSpecs = o.recordSpecs.clone()
+	var times = Times.create()
+	let failure = failureOf(suite, times: times)
+	times.printTable(sys.since(started))
+	if failure == "" then return 0
+	print("{failure}\n")
+	return 1
+end 'run'
+
+function flagValue(arg String, flag String) returns String
+	return arg.sliceBytes(flag.byteLength(), endPos: arg.byteLength()).clone()
+end 'flagValue'
+
+// failureOf runs the suites, each step timed into times, and gives what failed them, or "".
+export function failureOf(suite Suite, mutates times Times) returns String
+	let steps = suite.steps()
+	let phases = suite.phases()
+	let h = suite.host.clone()
+	if h.limited 'lanes'
+		print("{h.target} runs the lanes {h.lanes.joined(separator: ", ")} only: {h.lanesWhy}\n")
+		for s in steps 'steps'
+			if s.lane != preludeLane and s.lane != focusedLane and not h.lanes.contains(s.lane) then skip(s.name, why: h.lanesWhy)
+		end 'steps'
+	end 'lanes'
+	if h.part != "" 'part'
+		print("{h.target} runs the part {h.part} of the gate only: {partWhy}\n")
+		for s in steps 'steps'
+			if s.lane != preludeLane and s.lane != focusedLane and not partRuns(h.part, lane: s.lane) and h.runsLane(s.lane) then skip(s.name, why: partWhy)
+		end 'steps'
+	end 'part'
+	var prelude = StringArray.create(0)
+	prelude.push(preludeLane.clone())
+	let first = laneFailure(suite, steps: steps, lanes: prelude, times: times)
+	if first != "" then return first
+	var lanes = StringArray.create(0)
+	for phase in phases 'phases'
+		lanes.append(phase.clone())
+	end 'phases'
+	return laneFailure(suite, steps: steps, lanes: lanes, times: times)
+end 'failureOf'
+
+// laneFailure runs the steps of the lanes, in order, each timed, and stops at the first that fails, giving what failed it.
+function laneFailure(suite Suite, steps Steps, lanes StringArray, mutates times Times) returns String
+	for s in steps 'steps'
+		if not lanes.contains(s.lane) then continue 'steps'
+		let start = sys.now()
+		let failure = times.ended(s.name, start: start, failure: suite.failureOfStep(s))
+		if failure != "" then return failure
+	end 'steps'
+	return ""
+end 'laneFailure'
+
+// skip says that a step does not run on this host and why.
+export function skip(step String, why String)
+	print("{step}: skipped on this host, {why}\n")
+end 'skip'
+
+// secondsText is a span as the gate's lines of times write it: seconds with a tenth, seven wide, then ` s`.
+export function secondsText(d sys.Nanos) returns String
+	let tenths = sys.roundedTo(d, unit: sys.tenthOfASecond) / sys.tenthOfASecond
+	var text = "{tenths / 10}.{tenths mod 10}"
+	while text.byteLength() < 7 'pad'
+		text = " {text}"
+	end 'pad'
+	return "{text} s"
+end 'secondsText'
+
+// minutesText is a span in minutes with a tenth, as the summary of a focused gate writes it.
+function minutesText(d sys.Nanos) returns String
+	let tenths = sys.roundedTo(d, unit: tenthOfAMinute) / tenthOfAMinute
+	return "{tenths / 10}.{tenths mod 10}"
+end 'minutesText'
+
+let tenthOfAMinute = 6000000000 as sys.Nanos
+
+let wholeSecond = 1000000000 as sys.Nanos
+
+// summarySlowest is how many of the slowest steps the summary of a focused gate names.
+let summarySlowest = 2
+
+typealias Spans = Array with sys.Nanos
+
+typealias Indices = Array with Count
+
+// Times are the times of the steps run so far, which a run ends with, the longest first: one table for a whole run.
+export type Times
+	var names as StringArray
+	var spans as Spans
+
+	export static function create() returns Times
+		return Times{names: StringArray.create(0), spans: Spans.create(0)}
+	end 'create'
+
+	function add(mutates self, name String, elapsed sys.Nanos)
+		names.push(name.clone())
+		spans.push(elapsed)
+	end 'add'
+
+	// ended keeps the time of the step that began at start and says it, and gives what fails the run at the step: "" when it
+	// passed, else its failure and the step's name.
+	export function ended(mutates self, name String, start sys.Nanos, failure String) returns String
+		let elapsed = sys.since(start)
+		self.add(name, elapsed: elapsed)
+		print("[{secondsText(elapsed)}] {name}\n")
+		if failure == "" then return ""
+		return "{failure}\ncheck failed at: {name}"
+	end 'ended'
+
+	// addAll keeps the times of another table's steps too.
+	export function addAll(mutates self, other Times)
+		for (i, name) in other.names.enumerated() 'steps'
+			self.add(name, elapsed: try other.spans.get(i as Count) otherwise 0)
+		end 'steps'
+	end 'addAll'
+
+	// landingText is the total of the steps and the two slowest, as the line of a landing gives them.
+	export function landingText() returns String
+		if names.count() == 0 then return "run before the landing, not repeated"
+		var total = 0 as sys.Nanos
+		for span in spans 'total'
+			total = try total + span otherwise total
+		end 'total'
+		var slowest = StringArray.create(0)
+		for i in self.longestFirst() 'slowest'
+			if slowest.count() == summarySlowest then break 'slowest'
+			slowest.push("{try names.get(i) otherwise ""} {minutesText(try spans.get(i) otherwise 0)} min")
+		end 'slowest'
+		return "{minutesText(total)} min, slowest {slowest.joined(separator: " and ")}"
+	end 'landingText'
+
+	// longestFirst are the indices of the steps, the longest first and steps of equal time in the order they ran.
+	function longestFirst() returns Indices
+		var order = Indices.create(0)
+		for (i, span) in spans.enumerated() 'order'
+			var at = order.count()
+			while at > 0 'place'
+				let before = try order.get(at - 1) otherwise 0
+				if (try spans.get(before) otherwise 0) >= span then break 'place'
+				at = at - 1
+			end 'place'
+			order.insert(at, value: i as Count)
+		end 'order'
+		return order
+	end 'longestFirst'
+
+	// printSummary ends a focused gate: its total and its two slowest steps in minutes, then the time of each step in seconds in
+	// the order they ran.
+	export function printSummary(total sys.Nanos)
+		var slowest = StringArray.create(0)
+		for i in self.longestFirst() 'slowest'
+			if slowest.count() == summarySlowest then break 'slowest'
+			slowest.push("{try names.get(i) otherwise ""} {minutesText(try spans.get(i) otherwise 0)} min")
+		end 'slowest'
+		var each = StringArray.create(0)
+		for (i, name) in names.enumerated() 'each'
+			each.push("{name} {sys.roundedTo(try spans.get(i as Count) otherwise 0, unit: wholeSecond) / wholeSecond}")
+		end 'each'
+		print("gate time: total {minutesText(total)} min; slowest: {slowest.joined(separator: ", ")}\n")
+		print("step times (s): {each.joined(separator: "; ")}\n")
+	end 'printSummary'
+
+	// printTable prints the steps, the longest first, and the time since the run began.
+	export function printTable(total sys.Nanos)
+		let order = self.longestFirst()
+		print("\nsteps by time:\n")
+		for i in order 'rows'
+			print("  {secondsText(try spans.get(i) otherwise 0)}  {try names.get(i) otherwise ""}\n")
+		end 'rows'
+		print("  {secondsText(total)}  total\n")
+	end 'printTable'
+end 'Times'

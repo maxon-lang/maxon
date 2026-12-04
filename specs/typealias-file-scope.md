@@ -169,7 +169,7 @@ end 'checkB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return checkA() + checkB()
+	return try a.checkA() + b.checkB() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -203,7 +203,7 @@ end 'wideVal'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return unitVal() + wideVal()
+	return try narrow.unitVal() + wide.wideVal() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -290,7 +290,7 @@ end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB()
+	return try a.fromA() + b.fromB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -313,12 +313,12 @@ export typealias Integer = int(i64.min to i64.max)
 // --- file: app/main.maxon
 typealias Codepoint = int(0 to 100)
 
-function narrow(c Codepoint) returns Integer
+function narrow(c Codepoint) returns lib.Integer
 	return c
 end 'narrow'
 
 function main() returns ExitCode
-	return (widen(70000) - narrow(28)) as ExitCode
+	return try (lib.widen(70000) - narrow(28)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -339,7 +339,7 @@ declaration. `Integer` is `lib.maxon`'s alone, and `main.maxon` names it bare.
 export typealias Integer = int(i64.min to i64.max)
 
 export function lift(n Integer) returns Codepoint
-	return n as Codepoint
+	return try n as Codepoint otherwise panic("out of range")
 end 'lift'
 
 export function widen(c Codepoint) returns Codepoint
@@ -349,17 +349,17 @@ end 'widen'
 // --- file: app/main.maxon
 typealias Codepoint = int(0 to 100)
 
-function opaque(n Integer) returns Integer
+function opaque(n lib.Integer) returns lib.Integer
 	return n
 end 'opaque'
 
-function narrow(c Codepoint) returns Integer
+function narrow(c Codepoint) returns lib.Integer
 	return c
 end 'narrow'
 
 function main() returns ExitCode
 	let big = opaque(70000)
-	return (((widen(lift(big)) / 1000) as Integer) - narrow(28)) as ExitCode
+	return try (((lib.widen(lib.lift(big)) / 1000) as lib.Integer) - narrow(28)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -368,6 +368,7 @@ end 'main'
 
 
 <!-- test: error.file-private-alias-still-binds-in-its-own-file -->
+<!-- positions: moved -->
 The direction the rule must not overreach into: an author declaration beats the library's. `main.maxon`
 declares `Codepoint` unmarked and sees no other author `Codepoint`, so `narrow`'s parameter means
 `int(0 to 100)` **in `main.maxon`** — the library's declaration does not widen it. Only a file that sees
@@ -382,12 +383,12 @@ export typealias Integer = int(i64.min to i64.max)
 // --- file: app/main.maxon
 typealias Codepoint = int(0 to 100)
 
-function narrow(c Codepoint) returns Integer
+function narrow(c Codepoint) returns lib.Integer
 	return c
 end 'narrow'
 
 function main() returns ExitCode
-	return (widen(70000) + narrow(150)) as ExitCode
+	return (lib.widen(70000) + narrow(150)) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -423,7 +424,9 @@ end 'libClamp'
 
 // --- file: main.maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias ElementIndex = int(0 to 3)
 
 function ownClamp(i ElementIndex) returns ElementIndex
@@ -431,10 +434,10 @@ function ownClamp(i ElementIndex) returns ElementIndex
 end 'ownClamp'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.resize(20)
 	try a.set(9, value: 42) otherwise ignore
-	print("{try a.get(9) otherwise 0} {ownClamp(3)} {libClamp()}\n")
+	print("{try a.get(9) otherwise 0} {ownClamp(3)} {lib.libClamp()}\n")
 	return 0
 end 'main'
 ```
@@ -446,13 +449,16 @@ end 'main'
 ```
 
 <!-- test: error.a-contested-element-index-still-governs-its-own-file -->
+<!-- positions: moved -->
 The direction the rule must not overreach into — `error.unmarked-alias-still-binds-in-its-own-file`
 one door over. `main.maxon`'s `ElementIndex` means `int(0 to 3)` for `main.maxon`'s OWN cast, even though the
 same name does not reach `Array.get`. If this case stops being an error, resolution has stopped being by
 file.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias ElementIndex = int(0 to 3)
 
 function main() returns ExitCode
@@ -481,22 +487,24 @@ each other's values, so a name resolved to the wrong file is refused whichever f
 ```maxon
 // --- file: high/high.maxon
 export typealias High = int(1000 to 2000)
+
 typealias Slots = Array with High
 
 export function fromHigh() returns High
-	let w = Slots.create(0)
+	var w = Slots.create(0)
 	w.push(1500)
-	return try w.get(0) otherwise 1000
+	return w.get(0)
 end 'fromHigh'
 
 // --- file: main.maxon
 typealias Low = int(0 to 100)
+
 typealias Slots = Array with Low
 
 function main() returns ExitCode
-	let w = Slots.create(0)
+	var w = Slots.create(0)
 	w.push(40)
-	return (((fromHigh() / 100) as Low) + (try w.get(0) otherwise 0)) as ExitCode
+	return (((high.fromHigh() / 100) as Low) + (w.get(0))) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -516,25 +524,27 @@ the form that compiles and then answers wrongly. Both `Byte`s are unmarked, so e
 ```maxon
 // --- file: wide/wide.maxon
 typealias Byte = int(300 to 1000)
+
 typealias Bytes = Array with Byte
 
 export function wide(v Integer) returns Integer
-	let b = Bytes.create(0)
-	b.push(v as Byte)
-	return try b.get(0) otherwise 300
+	var b = Bytes.create(0)
+	b.push(try v as Byte otherwise panic("out of range"))
+	return b.get(0)
 end 'wide'
 
 export typealias Integer = int(i64.min to i64.max)
 
 // --- file: main.maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
-	let b = Bytes.create(0)
+	var b = Bytes.create(0)
 	let two = 200 as Byte
 	b.push(two)
-	return (try b.get(0) otherwise 0) + ((wide(900) / 100) as Byte)
+	return try (b.get(0)) + ((wide.wide(900) / 100) as Byte) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -557,7 +567,7 @@ type Words
 	export var items as Bag
 
 	static function create() returns Words
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push("hi")
 		return Words{items: b}
 	end 'create'
@@ -570,13 +580,14 @@ end 'wordCount'
 
 // --- file: main.maxon
 typealias Num = int(0 to 1000)
+
 typealias Bag = Array with Num
 
 type Nums
 	export var items as Bag
 
 	static function create() returns Nums
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push(7)
 		return Nums{items: b}
 	end 'create'
@@ -584,7 +595,7 @@ end 'Nums'
 
 function main() returns ExitCode
 	let n = Nums.create()
-	return ((try n.items.get(0) otherwise 0) + (wordCount() as Num)) as ExitCode
+	return try ((try n.items.get(0) otherwise 0) + (words.wordCount() as Num)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -600,21 +611,22 @@ emitted symbols.
 ```maxon
 // --- file: a/a.maxon
 export typealias Tally = int(0 to 1000)
+
 typealias Counts = Array with Tally
 
 export function fromA() returns Tally
-	let c = Counts.create(0)
+	var c = Counts.create(0)
 	c.push(40)
-	return try c.get(0) otherwise 0
+	return c.get(0)
 end 'fromA'
 
 // --- file: main.maxon
-typealias Counts = Array with Tally
+typealias Counts = Array with a.Tally
 
 function main() returns ExitCode
-	let c = Counts.create(0)
+	var c = Counts.create(0)
 	c.push(2)
-	return fromA() + (try c.get(0) otherwise 0)
+	return a.fromA() + (c.get(0))
 end 'main'
 ```
 ```exitcode
@@ -631,30 +643,34 @@ the contest is a fixpoint and not a single walk.
 ```maxon
 // --- file: high/high.maxon
 export typealias High = int(1000 to 2000)
+
 typealias Slots = Array with High
+
 typealias Grid = Array with Slots
 
 export function fromHigh() returns High
-	let g = Grid.create(0)
-	let row = Slots.create(0)
+	var g = Grid.create(0)
+	var row = Slots.create(0)
 	row.push(1500)
 	g.push(row)
-	let back = try g.get(0) otherwise Slots.create(0)
+	let back = g.get(0)
 	return try back.get(0) otherwise 1000
 end 'fromHigh'
 
 // --- file: main.maxon
 typealias Low = int(0 to 100)
+
 typealias Slots = Array with Low
+
 typealias Grid = Array with Slots
 
 function main() returns ExitCode
-	let g = Grid.create(0)
-	let row = Slots.create(0)
+	var g = Grid.create(0)
+	var row = Slots.create(0)
 	row.push(40)
 	g.push(row)
-	let back = try g.get(0) otherwise Slots.create(0)
-	return (((fromHigh() / 100) as Low) + (try back.get(0) otherwise 0)) as ExitCode
+	let back = g.get(0)
+	return (((high.fromHigh() / 100) as Low) + (try back.get(0) otherwise 0)) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -663,6 +679,7 @@ end 'main'
 
 
 <!-- test: error.a-contested-alias-is-quoted-as-source-spells-it -->
+<!-- positions: moved -->
 A diagnostic names a declaration back at the author, and the compiler's contest mint (`Byte$300_1000`)
 is a name NO SOURCE LINE HOLDS. The narrowing E3005 and the `otherwise` E3005 are worded in one place
 and share the strip, so one alias prints one way whichever of the two an out-of-range value meets. Both
@@ -678,6 +695,7 @@ end 'narrowByte'
 
 // --- file: main.maxon
 typealias Byte = int(300 to 1000)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -715,7 +733,7 @@ union WordBox
 end 'WordBox'
 
 export function words() returns ExitCode
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push("hi")
 	let w = WordBox.filled(b)
 	return match w 'm'
@@ -726,6 +744,7 @@ end 'words'
 
 // --- file: main.maxon
 typealias Num = int(0 to 1000)
+
 typealias Bag = Array with Num
 
 union NumBox
@@ -734,14 +753,14 @@ union NumBox
 end 'NumBox'
 
 function main() returns ExitCode
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push(7)
 	let n = NumBox.filled(b)
 	let mine = match n 'm'
 		empty gives 0
 		filled gives 7
 	end 'm'
-	return mine + words()
+	return try mine + words.words() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -750,6 +769,7 @@ end 'main'
 
 
 <!-- test: third-file-resolves-a-contested-generic-alias-to-the-nameable-one -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The generic twin of `third-file-resolves-to-the-nameable-declaration`, and the case that pins the whole
 visibility tier: `lib/main.maxon` declares no `Slots` and sees two, `priv.maxon`'s at the root and
 `lib/shared.maxon`'s in its own directory, and it resolves to its own directory's. Its
@@ -758,10 +778,12 @@ visibility tier: `lib/main.maxon` declares no `Slots` and sees two, `priv.maxon`
 ```maxon
 // --- file: lib/shared.maxon
 typealias Elem = int(1000 to 2000)
+
 typealias Slots = Array with Elem
 
 // --- file: priv.maxon
 typealias Elem = int(0 to 100)
+
 typealias Slots = Array with Elem
 
 function fromPriv() returns ExitCode
@@ -784,6 +806,8 @@ end 'main'
 
 
 <!-- test: error.cross-file-generic-alias-cycle-is-a-type-cycle -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project, and a typealias is its module's, where maxon's E3091 for a cycle through type arguments rests on two files of a directory declaring its names (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 ⛔ **A CYCLE THROUGH A CONTESTED ARGUMENT IS A TYPE CYCLE.** The mint a contested argument gets is derived
 from that argument's instance, so each pass of the contest adds one nesting level — bounded on an acyclic
 declaration graph by its depth, and unbounded on a cyclic one. `a.maxon` closes a cycle between its own
@@ -796,6 +820,7 @@ declarations are read as that file's own. The non-convergence IS the detection.
 ```maxon
 // --- file: a/a.maxon
 typealias P = Array with Q
+
 typealias Q = Array with P
 
 export function fromA() returns ExitCode
@@ -804,7 +829,9 @@ end 'fromA'
 
 // --- file: main.maxon
 typealias High = int(1000 to 2000)
+
 typealias P = Array with High
+
 typealias Q = Array with P
 
 function main() returns ExitCode
@@ -817,12 +844,14 @@ error E3091: a/<fragment>:3:11: typealias 'P' forms a type cycle: its type argum
 ```
 
 <!-- test: error.cross-file-generic-alias-cycle-through-one-contested-name -->
+<!-- positions: moved -->
 A cycle through exactly one contested name. `a.maxon` closes `A` and `B` over each other and `main.maxon` declares
 its own `B`, so `B` is the only contested name in the loop. The cycle is reported against the declaration in
 `a.maxon`, whichever order the files and declarations are read in.
 ```maxon
 // --- file: a/a.maxon
 typealias A = Array with B
+
 typealias B = Array with A
 
 export function fromA() returns ExitCode
@@ -831,11 +860,12 @@ end 'fromA'
 
 // --- file: main.maxon
 typealias High = int(1000 to 2000)
+
 typealias B = Array with High
 
 function main() returns ExitCode
 	var b = B.create(0)
-	return fromA() + (b.count() as ExitCode)
+	return try a.fromA() + (b.count() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -844,6 +874,7 @@ error E2012: a/<fragment>:4:11: Circular typealias dependency: B
 
 
 <!-- test: per-instance-alias-on-a-contested-generic-alias -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 `W.Idx` is a PER-INSTANCE alias, whose identity is keyed on the instance-alias NAME — so on a `W` two
 files declare differently it asks the very question the file-less door refuses. The prefix is a source spelling and every caller resolving one has a reading file, so it is resolved as
 that file means it; the two callers that structurally cannot (the coercion authority, which is handed two
@@ -851,8 +882,8 @@ names, and the file-less type erasure) resolve as a stranger would.
 ```maxon
 // --- file: wrap/wrap.maxon
 export type Wrapper uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
-
 	export var value as T
 	export var tag as Idx
 
@@ -867,6 +898,7 @@ end 'Wrapper'
 
 // --- file: a/a.maxon
 typealias Elem = int(0 to 100)
+
 typealias W = Wrapper with Elem
 
 export function fromA() returns ExitCode
@@ -876,6 +908,7 @@ end 'fromA'
 
 // --- file: main.maxon
 typealias Elem = int(1000 to 2000)
+
 typealias W = Wrapper with Elem
 
 function takes(i W.Idx) returns ExitCode
@@ -905,21 +938,25 @@ program's, and the run exits clean.
 // --- file: aboxdef/aboxdef.maxon
 export type Box uses T
 	export var value as T
-	export static function create(v T) returns Self
-		return Self{value: v}
+
+	export static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	export function swap(v T)
-		self.value = v
+
+	export function swap(mutates self, v T) where T implements Copyable
+		self.value = v.clone()
 	end 'swap'
 end 'Box'
 
 // --- file: bhigh/bhigh.maxon
 typealias High = int(1000 to 2000)
+
 typealias Bag = Array with High
-typealias BB = Box with Bag
+
+typealias BB = aboxdef.Box with Bag
 
 export function fromHigh() returns Integer
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push(1500)
 	let box = BB.create(b)
 	return 1 if box.value.count() == 1 else 0
@@ -928,15 +965,17 @@ end 'fromHigh'
 export typealias Integer = int(i64.min to i64.max)
 // --- file: cmain.maxon
 typealias Low = int(0 to 100)
+
 typealias Bag = Array with Low
-typealias BB = Box with Bag
+
+typealias BB = aboxdef.Box with Bag
 
 function main() returns ExitCode
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push(40)
-	let box = BB.create(b)
+	var box = BB.create(b)
 	box.swap(Bag.create(0))
-	return fromHigh() - 1
+	return try bhigh.fromHigh() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -944,6 +983,8 @@ end 'main'
 ```
 
 <!-- test: error.contested-generic-alias-at-the-opaque-copy-gate -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 The twin of the case above at the OTHER reader-free classifier: `typeSupportsDeepClone` carries the identical
 `isGenericAlias → genericAliasInstance` arm, and `requireOpaqueArrayCopyable` drives it over the same
@@ -966,11 +1007,10 @@ the blame edge once, for every case it touches.
 // --- file: acontainer/acontainer.maxon
 export type Container uses Element
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	export static function create() returns Self
-		return Self{ items: ElementArray.create(0) }
+		return Self{items: ElementArray.create(0)}
 	end 'create'
 
 	export function push(item Element)
@@ -978,7 +1018,7 @@ export type Container uses Element
 	end 'push'
 
 	export function duplicate() returns Self
-		return Self{ items: self.items.clone() }
+		return Self{items: self.items.clone()}
 	end 'duplicate'
 end 'Container'
 
@@ -992,6 +1032,7 @@ export type Handle
 end 'Handle'
 
 typealias Bag = Array with Handle
+
 typealias NestedContainer = Container with Bag
 
 export function useHandles() returns Integer
@@ -1005,7 +1046,9 @@ end 'useHandles'
 export typealias Integer = int(i64.min to i64.max)
 // --- file: cmain.maxon
 typealias Low = int(0 to 100)
+
 typealias Bag = Array with Low
+
 typealias NestedContainer = Container with Bag
 
 function main() returns ExitCode
@@ -1033,48 +1076,54 @@ byte-identical program whose second file spells its aliases `M0`/`M1`, and the I
 // --- file: adef/adef.maxon
 export type S0
 	export var s as String
+
 	export static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
 
 export type S1
 	export var s as String
+
 	export static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S1'
 
 export type Box uses T
 	export var value as T
-	export static function create(v T) returns Self
-		return Self{value: v}
+
+	export static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	export function swap(v T)
-		self.value = v
+
+	export function swap(mutates self, v T) where T implements Copyable
+		self.value = v.clone()
 	end 'swap'
 end 'Box'
 
 // --- file: bother/bother.maxon
-typealias N0 = Box with S1
-typealias N1 = Box with N0
+typealias N0 = adef.Box with adef.S1
+
+typealias N1 = adef.Box with N0
 
 export function useOther() returns Integer
-	let w1 = N1.create(N0.create(S1.make("other")))
-	w1.swap(N0.create(S1.make("other2")))
+	var w1 = N1.create(N0.create(adef.S1.make("other")))
+	w1.swap(N0.create(adef.S1.make("other2")))
 	return 1
 end 'useOther'
 
 export typealias Integer = int(i64.min to i64.max)
 // --- file: cmain.maxon
-typealias N0 = Box with S0
-typealias N1 = Box with N0
+typealias N0 = adef.Box with adef.S0
+
+typealias N1 = adef.Box with N0
 
 function main() returns ExitCode
-	let v0 = N0.create(S0.make("x"))
-	let v1 = N1.create(v0)
-	v1.swap(N0.create(S0.make("y")))
-	return useOther() - 1
+	let v0 = N0.create(adef.S0.make("x"))
+	var v1 = N1.create(v0)
+	v1.swap(N0.create(adef.S0.make("y")))
+	return try bother.useOther() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1090,47 +1139,53 @@ disagreement, not a policy.
 // --- file: adef/adef.maxon
 export type S0
 	export var s as String
+
 	export static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S0'
 
 export type S1
 	export var s as String
+
 	export static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'S1'
 
 export type Box uses T
 	export var value as T
-	export static function create(v T) returns Self
-		return Self{value: v}
+
+	export static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
-	export function swap(v T)
-		self.value = v
+
+	export function swap(mutates self, v T) where T implements Copyable
+		self.value = v.clone()
 	end 'swap'
 end 'Box'
 
 // --- file: bother/bother.maxon
-typealias N0 = Box with S1
-typealias N1 = Box with (Box with S1)
+typealias N0 = adef.Box with adef.S1
+
+typealias N1 = adef.Box with (adef.Box with adef.S1)
 
 export function useOther() returns Integer
-	let w1 = N1.create(N0.create(S1.make("other")))
-	w1.swap(N0.create(S1.make("other2")))
+	var w1 = N1.create(N0.create(adef.S1.make("other")))
+	w1.swap(N0.create(adef.S1.make("other2")))
 	return 1
 end 'useOther'
 
 export typealias Integer = int(i64.min to i64.max)
 // --- file: cmain.maxon
-typealias N0 = Box with S0
-typealias N1 = Box with (Box with S0)
+typealias N0 = adef.Box with adef.S0
+
+typealias N1 = adef.Box with (adef.Box with adef.S0)
 
 function main() returns ExitCode
-	let v1 = N1.create(N0.create(S0.make("x")))
-	v1.swap(N0.create(S0.make("y")))
-	return useOther() - 1
+	var v1 = N1.create(N0.create(adef.S0.make("x")))
+	v1.swap(N0.create(adef.S0.make("y")))
+	return try bother.useOther() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1151,14 +1206,16 @@ per-file resolution then lands on identical element types and therefore on one c
 ```maxon
 // --- file: adef/adef.maxon
 export typealias Num = int(0 to 125)
+
 typealias Bag = Array with Num
+
 typealias Pair = (Bag, Num)
 
 public type Keeper
 	var p as Pair
 
 	export static function make() returns Self
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push(7)
 		return Self{p: (b, 1)}
 	end 'make'
@@ -1176,7 +1233,7 @@ end 'useA'
 typealias Bag = Array with String
 
 export function useB() returns Integer
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push("x")
 	return b.count()
 end 'useB'
@@ -1184,7 +1241,7 @@ end 'useB'
 export typealias Integer = int(i64.min to i64.max)
 // --- file: cmain.maxon
 function main() returns ExitCode
-	return ((useA() as Integer) + useB()) as ExitCode
+	return try ((adef.useA() as bother.Integer) + bother.useB()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1192,6 +1249,7 @@ end 'main'
 ```
 
 <!-- test: contested-generic-alias-in-a-cross-file-return-type -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 **A CROSS-FILE RETURN TYPE SPELLED WITH A CONTESTED GENERIC ALIAS RESOLVES IN THE CALLEE'S FILE, AND
 THIS CASE EXISTS TO KEEP IT THAT WAY.** `makeBag` returns `StringArray`, and the CALLER is itself a
 contestant that means something else by that name — the shape that would bite hardest if the return
@@ -1215,6 +1273,7 @@ end 'makeBag'
 
 // --- file: app/cmain.maxon
 typealias Num = int(0 to 125)
+
 typealias StringArray = Array with Num
 
 function main() returns ExitCode
@@ -1235,10 +1294,11 @@ own: `Bag` in `cmain.maxon` is the `Array with String`, and the exported one rea
 ```maxon
 // --- file: adef/adef.maxon
 export typealias Num = int(0 to 125)
+
 export typealias Bag = Array with Num
 
 export function makeBag() returns Bag
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push(4)
 	b.push(9)
 	return b
@@ -1248,10 +1308,10 @@ end 'makeBag'
 typealias Bag = Array with String
 
 function main() returns ExitCode
-	let mine = Bag.create(0)
+	var mine = Bag.create(0)
 	mine.push("x")
-	let theirs = makeBag()
-	return ((try theirs.get(1) otherwise 0) * 10 + (mine.count() as Num)) as ExitCode
+	let theirs = adef.makeBag()
+	return try ((try theirs.get(1) otherwise 0) * 10 + (mine.count() as adef.Num)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1277,19 +1337,20 @@ early once `allFilesFolded` and every name crossing out of the index is canonica
 ```maxon
 // --- file: abother/abother.maxon
 typealias Bag = Array with String
+
 typealias Pair = (Bag, int)
 
 public type Holder
 	var q as Pair
 
 	export static function make() returns Self
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push("xy")
 		return Self{q: (b, 1)}
 	end 'make'
 
 	function first() returns String
-		return try self.q.0.get(0) otherwise ""
+		return (try self.q.0.get(0) otherwise "").clone()
 	end 'first'
 end 'Holder'
 
@@ -1300,19 +1361,21 @@ end 'useB'
 export typealias Integer = int(i64.min to i64.max)
 // --- file: cmain.maxon
 function main() returns ExitCode
-	return (useA() * 10 + useB()) as ExitCode
+	return try (zdef.useA() * 10 + abother.useB()) as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: zdef/zdef.maxon
 typealias Num = int(0 to 125)
+
 typealias Bag = Array with Num
+
 typealias Pair = (Bag, int)
 
 public type Keeper
 	var p as Pair
 
 	export static function make() returns Self
-		let b = Bag.create(0)
+		var b = Bag.create(0)
 		b.push(7)
 		return Self{p: (b, 1)}
 	end 'make'
@@ -1322,7 +1385,7 @@ public type Keeper
 	end 'first'
 end 'Keeper'
 
-export function useA() returns Integer
+export function useA() returns abother.Integer
 	return Keeper.make().first()
 end 'useA'
 ```
@@ -1350,11 +1413,9 @@ Each use resolves `Pair` in its own file, whichever file folds last, so `a` is `
 ```maxon
 // --- file: a/a-main.maxon
 function main() returns ExitCode
-	useGamma()
-
+	z.useGamma()
 	let a = relayA()
-	print("alpha {a.0 - a.1}\n")
-
+	print("alpha {try a.0 - a.1 otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 
@@ -1399,14 +1460,13 @@ The literal `(4, 1)` is what discriminates: `p.0 - p.1` is arithmetic only if `P
 ```maxon
 // --- file: a/a-main.maxon
 function main() returns ExitCode
-	useGamma()
-
+	z.useGamma()
 	return relayA((4, 1))
 end 'main'
 
 // --- file: a/m-alpha.maxon
 function relayA(p Pair) returns ExitCode
-	return (p.0 - p.1) as ExitCode
+	return try (p.0 - p.1) as ExitCode otherwise panic("out of range")
 end 'relayA'
 
 typealias Pair = (int, int)
@@ -1446,11 +1506,9 @@ Both orders give the same answer: each file's `Pair` means its own tuple, whiche
 ```maxon
 // --- file: z/a-main.maxon
 function main() returns ExitCode
-	useGamma()
-
+	m.useGamma()
 	let a = relayA()
-	print("alpha {a.0 - a.1}\n")
-
+	print("alpha {try a.0 - a.1 otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 
@@ -1529,9 +1587,8 @@ tuple and a plain word copy for the scalar one.
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	gammaSide()
-	alphaSide()
-
+	zgamma.gammaSide()
+	malpha.alphaSide()
 	return 0
 end 'main'
 
@@ -1539,8 +1596,8 @@ end 'main'
 export type Box uses T
 	export var item as T
 
-	export static function create(item T) returns Box
-		return Self{item: item}
+	export static function create(item T) returns Box where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -1560,26 +1617,26 @@ end 'SlotA'
 
 export function alphaSide()
 	let h = HolderA.create()
-	let xs = PairsA.create(0)
+	var xs = PairsA.create(0)
 	xs.push((4, 1))
-	let e = try xs.get(0) otherwise return
+	let e = xs.get(0)
 	let b = BoxA.create((6, 3))
 	let s = SlotA.some((8, 5))
 	let ys = xs.clone()
 	let e2 = try ys.get(0) otherwise return
 	let h2 = h.clone()
-
 	let sv = match s 'm'
 		empty gives 0 as Count
-		some(v) gives v.0 - v.1
+		some(v) gives try v.0 - v.1 otherwise panic("out of range")
 	end 'm'
-
-	print("alpha {h.p.0 - h.p.1} {e.0 - e.1} {b.item.0 - b.item.1} {sv} {e2.0 - e2.1} {h2.p.0 - h2.p.1}\n")
+	print("alpha {try h.p.0 - h.p.1 otherwise panic("out of range")} {try e.0 - e.1 otherwise panic("out of range")} {try b.item.0 - b.item.1 otherwise panic("out of range")} {sv} {try e2.0 - e2.1 otherwise panic("out of range")} {try h2.p.0 - h2.p.1 otherwise panic("out of range")}\n")
 end 'alphaSide'
 
 typealias Pair = (Count, Count)
+
 typealias PairsA = Array with Pair
-typealias BoxA = Box with Pair
+
+typealias BoxA = bbox.Box with Pair
 
 // --- file: zgamma/z-gamma.maxon
 type HolderG
@@ -1597,26 +1654,26 @@ end 'SlotG'
 
 export function gammaSide()
 	let h = HolderG.create()
-	let xs = PairsG.create(0)
+	var xs = PairsG.create(0)
 	xs.push(("c", "d"))
-	let e = try xs.get(0) otherwise return
+	let e = xs.get(0)
 	let b = BoxG.create(("e", "f"))
 	let s = SlotG.some(("g", "h"))
 	let ys = xs.clone()
 	let e2 = try ys.get(0) otherwise return
 	let h2 = h.clone()
-
 	let sv = match s 'm'
 		empty gives ""
-		some(v) gives v.0
+		some(v) gives v.0.clone()
 	end 'm'
-
 	print("gamma {h.p.0}{h.p.1} {e.0}{e.1} {b.item.0}{b.item.1} {sv} {e2.0}{e2.1} {h2.p.0}{h2.p.1}\n")
 end 'gammaSide'
 
 typealias Pair = (String, String)
+
 typealias PairsG = Array with Pair
-typealias BoxG = Box with Pair
+
+typealias BoxG = bbox.Box with Pair
 ```
 ```exitcode
 0
@@ -1637,9 +1694,8 @@ and the answer must not move.
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	gammaSide()
-	alphaSide()
-
+	mgamma.gammaSide()
+	zalpha.alphaSide()
 	return 0
 end 'main'
 
@@ -1647,8 +1703,8 @@ end 'main'
 export type Box uses T
 	export var item as T
 
-	export static function create(item T) returns Box
-		return Self{item: item}
+	export static function create(item T) returns Box where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -1668,26 +1724,26 @@ end 'SlotG'
 
 export function gammaSide()
 	let h = HolderG.create()
-	let xs = PairsG.create(0)
+	var xs = PairsG.create(0)
 	xs.push(("c", "d"))
-	let e = try xs.get(0) otherwise return
+	let e = xs.get(0)
 	let b = BoxG.create(("e", "f"))
 	let s = SlotG.some(("g", "h"))
 	let ys = xs.clone()
 	let e2 = try ys.get(0) otherwise return
 	let h2 = h.clone()
-
 	let sv = match s 'm'
 		empty gives ""
-		some(v) gives v.0
+		some(v) gives v.0.clone()
 	end 'm'
-
 	print("gamma {h.p.0}{h.p.1} {e.0}{e.1} {b.item.0}{b.item.1} {sv} {e2.0}{e2.1} {h2.p.0}{h2.p.1}\n")
 end 'gammaSide'
 
 typealias Pair = (String, String)
+
 typealias PairsG = Array with Pair
-typealias BoxG = Box with Pair
+
+typealias BoxG = bbox.Box with Pair
 
 // --- file: zalpha/z-alpha.maxon
 type HolderA
@@ -1705,26 +1761,26 @@ end 'SlotA'
 
 export function alphaSide()
 	let h = HolderA.create()
-	let xs = PairsA.create(0)
+	var xs = PairsA.create(0)
 	xs.push((4, 1))
-	let e = try xs.get(0) otherwise return
+	let e = xs.get(0)
 	let b = BoxA.create((6, 3))
 	let s = SlotA.some((8, 5))
 	let ys = xs.clone()
 	let e2 = try ys.get(0) otherwise return
 	let h2 = h.clone()
-
 	let sv = match s 'm'
 		empty gives 0 as Count
-		some(v) gives v.0 - v.1
+		some(v) gives try v.0 - v.1 otherwise panic("out of range")
 	end 'm'
-
-	print("alpha {h.p.0 - h.p.1} {e.0 - e.1} {b.item.0 - b.item.1} {sv} {e2.0 - e2.1} {h2.p.0 - h2.p.1}\n")
+	print("alpha {try h.p.0 - h.p.1 otherwise panic("out of range")} {try e.0 - e.1 otherwise panic("out of range")} {try b.item.0 - b.item.1 otherwise panic("out of range")} {sv} {try e2.0 - e2.1 otherwise panic("out of range")} {try h2.p.0 - h2.p.1 otherwise panic("out of range")}\n")
 end 'alphaSide'
 
 typealias Pair = (Count, Count)
+
 typealias PairsA = Array with Pair
-typealias BoxA = Box with Pair
+
+typealias BoxA = bbox.Box with Pair
 ```
 ```exitcode
 0
@@ -1762,9 +1818,8 @@ wrong one still compiles and runs. `6 - 3 + 1 + 24` is the exit code; `ef 16` is
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	gammaSide()
-
-	return alphaSide()
+	zgamma.gammaSide()
+	return malpha.alphaSide()
 end 'main'
 
 // --- file: bbox/b-box.maxon
@@ -1773,8 +1828,8 @@ export typealias Integer = int(i64.min to i64.max)
 export type Box uses T
 	export var item as T
 
-	export static function create(item T) returns Box
-		return Self{item: item}
+	export static function create(item T) returns Box where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	export function size() returns Integer
@@ -1785,21 +1840,21 @@ end 'Box'
 // --- file: malpha/m-alpha.maxon
 export function alphaSide() returns ExitCode
 	let b = BoxA.create((6, 3, 1))
-
-	return (b.item.0 - b.item.1 + b.item.2 + b.size()) as ExitCode
+	return try (b.item.0 - b.item.1 + b.item.2 + b.size()) as ExitCode otherwise panic("out of range")
 end 'alphaSide'
 
-typealias BoxA = Box with Pair
-typealias Pair = (Integer, Integer, Integer)
+typealias BoxA = bbox.Box with Pair
+
+typealias Pair = (bbox.Integer, bbox.Integer, bbox.Integer)
 
 // --- file: zgamma/z-gamma.maxon
 export function gammaSide()
 	let b = BoxG.create(("e", "f"))
-
 	print("{b.item.0}{b.item.1} {b.size()}\n")
 end 'gammaSide'
 
-typealias BoxG = Box with Pair
+typealias BoxG = bbox.Box with Pair
+
 typealias Pair = (String, String)
 ```
 ```exitcode
@@ -1818,9 +1873,8 @@ suite would notice.
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	gammaSide()
-
-	return alphaSide()
+	mgamma.gammaSide()
+	return zalpha.alphaSide()
 end 'main'
 
 // --- file: bbox/b-box.maxon
@@ -1829,8 +1883,8 @@ export typealias Integer = int(i64.min to i64.max)
 export type Box uses T
 	export var item as T
 
-	export static function create(item T) returns Box
-		return Self{item: item}
+	export static function create(item T) returns Box where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	export function size() returns Integer
@@ -1841,22 +1895,22 @@ end 'Box'
 // --- file: mgamma/m-gamma.maxon
 export function gammaSide()
 	let b = BoxG.create(("e", "f"))
-
 	print("{b.item.0}{b.item.1} {b.size()}\n")
 end 'gammaSide'
 
-typealias BoxG = Box with Pair
+typealias BoxG = bbox.Box with Pair
+
 typealias Pair = (String, String)
 
 // --- file: zalpha/z-alpha.maxon
 export function alphaSide() returns ExitCode
 	let b = BoxA.create((6, 3, 1))
-
-	return (b.item.0 - b.item.1 + b.item.2 + b.size()) as ExitCode
+	return try (b.item.0 - b.item.1 + b.item.2 + b.size()) as ExitCode otherwise panic("out of range")
 end 'alphaSide'
 
-typealias BoxA = Box with Pair
-typealias Pair = (Integer, Integer, Integer)
+typealias BoxA = bbox.Box with Pair
+
+typealias Pair = (bbox.Integer, bbox.Integer, bbox.Integer)
 ```
 ```exitcode
 28
@@ -1884,16 +1938,14 @@ twin below swaps the files' sort order, and the answer does not move.
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	useGamma()
-
-	return alphaSide() + nominalQ()
+	zgamma.useGamma()
+	return try malpha.alphaSide() + nnominal.nominalQ() otherwise panic("out of range")
 end 'main'
 
 // --- file: malpha/m-alpha.maxon
 export function alphaSide() returns ExitCode
 	let p = makeA()
-
-	return (p.0 - p.1) as ExitCode
+	return try (p.0 - p.1) as ExitCode otherwise panic("out of range")
 end 'alphaSide'
 
 function makeA() returns Pair
@@ -1920,7 +1972,6 @@ end 'nominalQ'
 // --- file: zgamma/z-gamma.maxon
 export function useGamma()
 	let g = makeG()
-
 	print("{g.0}{g.1}\n")
 end 'useGamma'
 
@@ -1944,15 +1995,13 @@ claim whichever the fold reaches first, so the program's meaning does not depend
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	useGamma()
-
-	return alphaSide() + nominalQ()
+	mgamma.useGamma()
+	return try zalpha.alphaSide() + nnominal.nominalQ() otherwise panic("out of range")
 end 'main'
 
 // --- file: mgamma/m-gamma.maxon
 export function useGamma()
 	let g = makeG()
-
 	print("{g.0}{g.1}\n")
 end 'useGamma'
 
@@ -1980,8 +2029,7 @@ end 'nominalQ'
 // --- file: zalpha/z-alpha.maxon
 export function alphaSide() returns ExitCode
 	let p = makeA()
-
-	return (p.0 - p.1) as ExitCode
+	return try (p.0 - p.1) as ExitCode otherwise panic("out of range")
 end 'alphaSide'
 
 function makeA() returns Pair
@@ -2004,14 +2052,13 @@ signature. The root declares no `Pair` and sees only `malpha/`'s, so `sum` takes
 `makeA` returns, and `zgamma/`'s `(String, String)` stays its own (9 + 2).
 ```maxon
 // --- file: a-main.maxon
-function sum(p Pair) returns ExitCode
-	return (p.0 + p.1) as ExitCode
+function sum(p malpha.Pair) returns ExitCode
+	return try (p.0 + p.1) as ExitCode otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
-	useGamma()
-
-	return sum(makeA())
+	zgamma.useGamma()
+	return sum(malpha.makeA())
 end 'main'
 
 // --- file: malpha/m-alpha.maxon
@@ -2039,7 +2086,6 @@ end 'nominalQ'
 // --- file: zgamma/z-gamma.maxon
 export function useGamma()
 	let g = makeG()
-
 	print("{g.0}{g.1}\n")
 end 'useGamma'
 
@@ -2069,6 +2115,7 @@ unsized, so `fixedSize` is already `NoFixedSize` there and dropping it is a no-o
 ```maxon
 // --- file: lib/lib.maxon
 typealias W = int(i64.min to i64.max)
+
 typealias WVec = FixedArray with 8 W
 
 export function wideCount() returns Wide
@@ -2077,7 +2124,7 @@ export function wideCount() returns Wide
 end 'wideCount'
 
 export function wideSlot() returns Wide
-	let v = WVec.create()
+	var v = WVec.create()
 	v.set(7, value: 1779033703)
 	return v.get(7)
 end 'wideSlot'
@@ -2088,11 +2135,11 @@ export typealias Wide = int(i64.min to i64.max)
 typealias W = int(0 to 100)
 
 function double(w W) returns W
-	return w * 2
+	return try w * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
-	print("{double(21)} {wideCount()} {wideSlot()}\n")
+	print("{double(21)} {lib.wideCount()} {lib.wideSlot()}\n")
 	return 0
 end 'main'
 ```
@@ -2108,7 +2155,7 @@ end 'main'
 typealias ProbeWord = float(0.0 to 1.0)
 
 function half(x ProbeWord) returns ProbeWord
-	return x / 2.0
+	return try (x / 2.0) as ProbeWord otherwise panic("out of range")
 end 'half'
 
 function main() returns ExitCode
@@ -2137,13 +2184,13 @@ end 'fromA'
 typealias Measure = float(0.0 to 1.0)
 
 export function fromB() returns ExitCode
-	let m = 0.5 as Measure
-	return trunc(m * 2.0)
+	let m = try 0.5 as Measure otherwise panic("out of range")
+	return try trunc(m * 2.0) as ExitCode otherwise panic("out of range")
 end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB()
+	return try a.fromA() + b.fromB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2154,37 +2201,39 @@ end 'main'
 ```maxon
 // --- file: a/a.maxon
 typealias Measure = int(0 to 100)
+
 typealias IntMeasures = Array with Measure
 
 export function sumA() returns ExitCode
-	let xs = IntMeasures.create(0)
+	var xs = IntMeasures.create(0)
 	xs.push(40 as Measure)
 	xs.push(2 as Measure)
 	var total = 0 as Measure
 	for x in xs 'each'
-		total = total + x
+		total = try total + x otherwise panic("out of range")
 	end 'each'
 	return total
 end 'sumA'
 
 // --- file: b/b.maxon
 typealias Measure = float(0.0 to 1.0)
+
 typealias FloatMeasures = Array with Measure
 
 export function sumB() returns ExitCode
-	let xs = FloatMeasures.create(0)
-	xs.push(0.25 as Measure)
-	xs.push(0.25 as Measure)
-	var total = 0.0 as Measure
+	var xs = FloatMeasures.create(0)
+	xs.push(try 0.25 as Measure otherwise panic("out of range"))
+	xs.push(try 0.25 as Measure otherwise panic("out of range"))
+	var total = try 0.0 as Measure otherwise panic("out of range")
 	for x in xs 'each'
-		total = total + x
+		total = try (total + x) as Measure otherwise panic("out of range")
 	end 'each'
-	return trunc(total * 2.0)
+	return try trunc(total * 2.0) as ExitCode otherwise panic("out of range")
 end 'sumB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return sumA() + sumB()
+	return try a.sumA() + b.sumB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2222,12 +2271,12 @@ end 'FloatBox'
 
 export function fromB() returns ExitCode
 	let b = FloatBox.of(0.5)
-	return trunc(b.m * 2.0)
+	return try trunc(b.m * 2.0) as ExitCode otherwise panic("out of range")
 end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB()
+	return try a.fromA() + b.fromB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2251,15 +2300,15 @@ type IntCell implements IntScaled
 	end 'of'
 
 	function scale(k Measure) returns Measure
-		return n + k
+		return try n + k otherwise panic("out of range")
 	end 'scale'
 end 'IntCell'
 
-type IntRunner uses T where T is IntScaled
+type IntRunner uses T where T implements IntScaled
 	let item as T
 
-	static function of(item T) returns Self
-		return Self{item: item}
+	static function of(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'of'
 
 	function run() returns Measure
@@ -2288,15 +2337,15 @@ type FloatCell implements FloatScaled
 	end 'of'
 
 	function scale(k Measure) returns Measure
-		return n * k
+		return try (n * k) as Measure otherwise panic("out of range")
 	end 'scale'
 end 'FloatCell'
 
-type FloatRunner uses T where T is FloatScaled
+type FloatRunner uses T where T implements FloatScaled
 	let item as T
 
-	static function of(item T) returns Self
-		return Self{item: item}
+	static function of(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'of'
 
 	function run() returns Measure
@@ -2307,12 +2356,12 @@ end 'FloatRunner'
 typealias FloatCellRunner = FloatRunner with FloatCell
 
 export function fromB() returns ExitCode
-	return trunc(FloatCellRunner.of(FloatCell.of(1.0)).run() * 2.0)
+	return try trunc(FloatCellRunner.of(FloatCell.of(1.0)).run() * 2.0) as ExitCode otherwise panic("out of range")
 end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB()
+	return try a.fromA() + b.fromB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2374,12 +2423,12 @@ function takeFloat(s FloatCell) returns Measure
 end 'takeFloat'
 
 export function fromB() returns ExitCode
-	return trunc(takeFloat(FloatCell.of(0.5)) * 2.0)
+	return try trunc(takeFloat(FloatCell.of(0.5)) * 2.0) as ExitCode otherwise panic("out of range")
 end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB()
+	return try a.fromA() + b.fromB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2387,10 +2436,13 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-interface-instance-over-a-file-private-argument-is-refused -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- positions: moved -->
 `lib/b.maxon` and `app/main.maxon` each declare an unmarked `Measure` and `Items`, and `ItemsSource` is `Source with Items` of `lib/b.maxon`'s. An exported alias and an exported function cannot name an unmarked alias, so both are refused and no dispatch through `ItemsSource` reaches `app/main.maxon`'s own `Items`.
 ```maxon
 // --- file: lib/b.maxon
 typealias Measure = int(0 to 1000)
+
 typealias Items = Array with Measure
 
 export interface Source uses Element
@@ -2419,6 +2471,7 @@ end 'makeSource'
 
 // --- file: app/main.maxon
 typealias Measure = int(0 to 100)
+
 typealias Items = Array with Measure
 
 function main() returns ExitCode
@@ -2436,10 +2489,12 @@ error E3167: lib/<fragment>:24:17: exported function 'lib.makeSource' names unex
 ```
 
 <!-- test: error.an-array-literal-stored-into-another-files-field-is-refused-at-the-field -->
+<!-- positions: moved -->
 `lib/bag.maxon` and `app/main.maxon` each declare an unmarked `Measure` and `Items`. `Bag.items` is typed by `lib/bag.maxon`'s `Items`, and an exported field cannot be typed by an unmarked alias, so no array literal can be stored into it from another file.
 ```maxon
 // --- file: lib/bag.maxon
 typealias Measure = int(0 to 1000)
+
 typealias Items = Array with Measure
 
 export type Bag
@@ -2457,15 +2512,16 @@ end 'Bag'
 
 // --- file: app/main.maxon
 typealias Measure = int(0 to 10)
+
 typealias Items = Array with Measure
 
 function main() returns ExitCode
 	var local = Items.create(0)
 	local.push(1)
-	var b = Bag.create()
+	var b = lib.Bag.create()
 	b.items = [400, 500]
 	let one = try local.get(0) otherwise 0
-	return b.second() + (one as ExitCode)
+	return try b.second() + (one as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2484,7 +2540,7 @@ typealias Level = int(0 to 255)
 typealias ALevels = Map with (String, Level)
 
 export function firstOfA() returns String
-	let xs = ALevels.create()
+	var xs = ALevels.create()
 	xs.upsert("k", value: 200)
 	let first = try xs.get("k") otherwise 0
 	return "{first} {xs.count()}"
@@ -2497,7 +2553,7 @@ typealias Level = int(0 to 100000)
 typealias BLevels = Map with (String, Level)
 
 export function firstOfB() returns String
-	let xs = BLevels.create()
+	var xs = BLevels.create()
 	xs.upsert("k", value: 90000)
 	let first = try xs.get("k") otherwise 0
 	return "{first} {xs.count()}"
@@ -2517,6 +2573,8 @@ end 'main'
 ```
 
 <!-- test: error.a-hidden-alias-named-before-a-same-named-member-is-refused -->
+<!-- skip: language difference: modules are Go's and another module's names are always qualified, so a bare name never reaches another module, and a type's nested declaration is in scope through its whole body, where maxon walks a body in order and reaches the hidden file-scope name (README, Where it differs from Maxon: modules are Go's) -->
+<!-- positions: moved -->
 A field written before its type's own nested `Idx` does not name that member — the body walk has not reached
 it — so it names the file-scope `Idx`, which another directory keeps unexported.
 ```maxon
@@ -2531,7 +2589,6 @@ end 'otherIdx'
 // --- file: main.maxon
 type Holder
 	export let at as Idx
-
 	typealias Idx = int(0 to 5)
 
 	static function make() returns Holder
@@ -2550,6 +2607,7 @@ error E3008: <fragment>:12:19: typealias 'Idx' is not exported
 ```
 
 <!-- test: an-extension-body-names-its-types-nested-function-alias-beside-a-hidden-one -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 An extension body names its type's nested function alias bare, and resolves it to that member even though
 another file keeps an unmarked alias of the same name.
 ```maxon
@@ -2564,7 +2622,6 @@ end 'otherStep'
 // --- file: holder/holder.maxon
 export type Holder
 	export let base as ExitCode
-
 	typealias Step = function(ExitCode) returns ExitCode
 
 	export static function make() returns Holder
@@ -2595,6 +2652,7 @@ two types: they meet only through a cast. Each declaring file sees the other dir
 names the other through its directory (`beta.Integer`); its bare `Integer` is its own.
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-an-operator -->
+<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2612,7 +2670,7 @@ end 'pickB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let sum = pickA() + pickB()
+	let sum = alpha.pickA() + beta.pickB()
 	print("{sum}\n")
 	return 0
 end 'main'
@@ -2622,6 +2680,7 @@ error E3005: <fragment>:18:20: operator '+' requires both operands to be the sam
 ```
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-an-argument -->
+<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2634,13 +2693,13 @@ end 'pickA'
 export typealias Integer = int(0 to 1000)
 
 export function settle(v beta.Integer) returns beta.Integer
-	return v + 2
+	return try v + 2 otherwise panic("out of range")
 end 'settle'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let a = pickA()
-	print("{settle(a)}\n")
+	let a = alpha.pickA()
+	print("{beta.settle(a)}\n")
 	return 0
 end 'main'
 ```
@@ -2664,16 +2723,16 @@ end 'pickA'
 export typealias Integer = int(0 to 1000)
 
 export function settle(v beta.Integer) returns beta.Integer
-	return v + 2
+	return try v + 2 otherwise panic("out of range")
 end 'settle'
 
 // --- file: main.maxon
 function asBeta() returns beta.Integer
-	return pickA()
+	return alpha.pickA()
 end 'asBeta'
 
 function main() returns ExitCode
-	print("{settle(asBeta())}\n")
+	print("{beta.settle(asBeta())}\n")
 	return 0
 end 'main'
 ```
@@ -2685,6 +2744,7 @@ end 'main'
 ```
 
 <!-- test: error.two-same-range-declarations-do-not-join -->
+<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2702,7 +2762,7 @@ end 'pickB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let v = pickA() if true else pickB()
+	let v = alpha.pickA() if true else beta.pickB()
 	print("{v}\n")
 	return 0
 end 'main'
@@ -2712,6 +2772,7 @@ error E2028: <fragment>:18:18: ternary expression type mismatch: true branch is 
 ```
 
 <!-- test: error.two-same-range-declarations-do-not-join-in-a-match -->
+<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2735,8 +2796,8 @@ end 'Side'
 
 function pick(s Side) returns ExitCode
 	let v = match s 's'
-		left gives pickA()
-		right gives pickB()
+		left gives alpha.pickA()
+		right gives beta.pickB()
 	end 's'
 	print("{v}\n")
 	return 0
@@ -2751,6 +2812,7 @@ error E3005: <fragment>:23:10: match arms give incompatible types: 'beta.Integer
 ```
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-a-field-store -->
+<!-- positions: moved -->
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 1000)
@@ -2771,11 +2833,11 @@ type Holder
 	var v as beta.Integer
 
 	static function make() returns Holder
-		return Holder{v: pickB()}
+		return Holder{v: beta.pickB()}
 	end 'make'
 
 	function settle() returns ExitCode
-		self.v = pickA()
+		self.v = alpha.pickA()
 		return self.v as ExitCode
 	end 'settle'
 end 'Holder'
@@ -2804,12 +2866,12 @@ end 'pickA'
 export typealias Integer = int(0 to 1000)
 
 export function settle(v beta.Integer) returns beta.Integer
-	return v + 2
+	return try v + 2 otherwise panic("out of range")
 end 'settle'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{settle(pickA() as beta.Integer)}\n")
+	print("{beta.settle(alpha.pickA() as beta.Integer)}\n")
 	return 0
 end 'main'
 ```
@@ -2821,6 +2883,7 @@ end 'main'
 ```
 
 <!-- test: error.a-files-own-declaration-is-another-type-than-the-visible-one -->
+<!-- positions: moved -->
 `main.maxon` declares its own `Integer` and sees `alpha`'s exported one. Its own wins the bare name, so
 `2 as Integer` is `main.maxon`'s, a type of its own that `alpha`'s `pickA` result does not meet at `+`.
 ```maxon
@@ -2835,7 +2898,7 @@ end 'pickA'
 typealias Integer = int(0 to 1000)
 
 function main() returns ExitCode
-	let n = pickA() + (2 as Integer)
+	let n = alpha.pickA() + (2 as Integer)
 	print("{n}\n")
 	return 0
 end 'main'
@@ -2853,15 +2916,15 @@ sees.
 export typealias StringArray = Array with String
 
 export function countAll(xs StringArray) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'countAll'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let xs = StringArray.create(0)
+	var xs = alpha.StringArray.create(0)
 	xs.push("a")
 	xs.push("b")
-	print("{countAll(xs)}\n")
+	print("{alpha.countAll(xs)}\n")
 	return 0
 end 'main'
 ```
@@ -2873,6 +2936,7 @@ end 'main'
 ```
 
 <!-- test: error.two-authors-beside-the-library-are-still-ambiguous -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 Two author declarations are ambiguous whatever the library declares, and the candidate list names only the
 authors'.
 ```maxon
@@ -2910,11 +2974,12 @@ argument is a `Small` of the alias and never the sibling's struct.
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	return cellValue() + nominalQ()
+	return try malpha.cellValue() + nnominal.nominalQ() otherwise panic("out of range")
 end 'main'
 
 // --- file: malpha/m-alpha.maxon
 typealias Small = int(0 to 100) implements Wide
+
 typealias Wide = int(0 to 1000)
 
 type Holder
@@ -2927,7 +2992,6 @@ end 'Holder'
 
 export function cellValue() returns ExitCode
 	let cell = Holder.create(2 as Small)
-
 	return cell.n as ExitCode
 end 'cellValue'
 
@@ -2956,11 +3020,12 @@ The same factory call in a function body.
 ```maxon
 // --- file: a-main.maxon
 function main() returns ExitCode
-	return cellValue() + nominalQ()
+	return try malpha.cellValue() + nnominal.nominalQ() otherwise panic("out of range")
 end 'main'
 
 // --- file: malpha/m-alpha.maxon
 typealias Small = int(0 to 100) implements Wide
+
 typealias Wide = int(0 to 1000)
 
 type Holder
@@ -2996,6 +3061,7 @@ end 'nominalQ'
 ```
 
 <!-- test: error.a-files-own-alias-is-no-generic-base-beside-another-directorys-generic-type -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 `b/shadow.maxon` declares its own `Pair`, so the bare `Pair` in `Pair with ExitCode` names that alias and not the
 generic type `a/` exports under the same name. An alias is not a generic base, so the `with` is refused as one
 and nothing else is said about `Pair`: the alias is used by it, and the exported signature names `Bad`.
@@ -3039,13 +3105,14 @@ export type Pair uses A, B
 	export var first as A
 	export var second as B
 
-	export static function create(first A, second B) returns Self
-		return Self{first: first, second: second}
+	export static function create(first A, second B) returns Self where A implements Copyable, B implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 end 'Pair'
 
 // --- file: b/shadow.maxon
 typealias Pair = int(0 to 5)
+
 typealias Good = a.Pair with (ExitCode, ExitCode)
 
 function narrow(p Pair) returns Pair
@@ -3055,7 +3122,7 @@ end 'narrow'
 export function total() returns ExitCode
 	let g = Good.create(40, second: 2)
 	let kept = narrow(3)
-	return g.first + g.second + (kept as ExitCode) - 3
+	return try g.first + g.second + (kept as ExitCode) - 3 otherwise panic("out of range")
 end 'total'
 
 // --- file: main.maxon

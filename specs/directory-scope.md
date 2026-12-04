@@ -82,7 +82,7 @@ type Counter
 	end 'create'
 
 	function added(n Score) returns Score
-		return total + n
+		return try total + n otherwise panic("out of range")
 	end 'added'
 end 'Counter'
 
@@ -97,6 +97,7 @@ end 'main'
 ```
 
 <!-- test: an-unmarked-function-is-visible-from-a-subdirectory-reached-through-an-export -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 `feature/sub/b.maxon` sits inside `feature/`'s subtree, so it calls `feature/a.maxon`'s unmarked `helper`; the
 root reaches `feature/sub/` through its exported `bridge`.
 ```maxon
@@ -158,25 +159,25 @@ type Filler
 	end 'create'
 
 	function fill() returns ExitCode
-		let b = Box.create()
-		b.v = b.v + step
+		var b = Box.create()
+		b.v = try b.v + step otherwise panic("out of range")
 		return b.v
 	end 'fill'
 end 'Filler'
 
 // --- file: grow.maxon
 extension Box
-	function grown() returns ExitCode
-		self.v = self.v + 20
-		return v + 10
+	function grown(mutates self) returns ExitCode
+		self.v = try self.v + 20 otherwise panic("out of range")
+		return try v + 10 otherwise panic("out of range")
 	end 'grown'
 end 'Box'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	let filled = Filler.create().fill()
-	let b = Box.create()
-	return filled + b.grown()
+	var b = Box.create()
+	return try filled + b.grown() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -184,6 +185,7 @@ end 'main'
 ```
 
 <!-- test: error.an-unmarked-field-is-not-readable-outside-the-subtree -->
+<!-- positions: moved -->
 The TYPE is exported and the FIELD is unmarked, so the reader may name `Box` and may not read `v`.
 ```maxon
 // --- file: feature/box.maxon
@@ -199,7 +201,7 @@ end 'Box'
 
 // --- file: other/main.maxon
 function main() returns ExitCode
-	let b = Box.create(42)
+	let b = feature.Box.create(42)
 	return b.v
 end 'main'
 ```
@@ -208,6 +210,7 @@ error E3014: other/<fragment>:16:11: field 'Box.v' is not exported
 ```
 
 <!-- test: an-unmarked-field-is-readable-from-a-subdirectory -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 // --- file: feature/box.maxon
 public type Box
@@ -229,6 +232,7 @@ end 'main'
 ```
 
 <!-- test: error.module-before-a-declaration-is-a-stray-word -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 module function helper() returns ExitCode
 	return 42
@@ -260,6 +264,7 @@ error E2010: <fragment>:3:2: Expected 'function' but got 'module'
 ```
 
 <!-- test: error.module-after-export-is-a-stray-word -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 export module let LIMIT = 21
 
@@ -272,6 +277,7 @@ error E2001: <fragment>:2:8: Expected function declaration, got 'module'
 ```
 
 <!-- test: error.an-export-read-only-inside-its-directory-is-reported -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 `helper` is read by `lib/b.maxon` alone, which an unmarked `helper` would serve as well.
 ```maxon
 // --- file: lib/a.maxon
@@ -294,6 +300,7 @@ error E3092: lib/<fragment>:3:17: exported function 'lib.helper' is never refere
 ```
 
 <!-- test: error.an-unmarked-function-nothing-in-its-directory-names-is-unused -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 // --- file: lib/a.maxon
 function helper() returns ExitCode
@@ -325,7 +332,7 @@ end 'f'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return f(7)
+	return api.f(7)
 end 'main'
 ```
 ```maxoncstderr
@@ -350,7 +357,7 @@ end 'Holder'
 
 function twice(module Integer) returns Integer
 	var doubled = module
-	doubled = doubled + module
+	doubled = try doubled + module otherwise panic("out of range")
 	return doubled
 end 'twice'
 
@@ -358,7 +365,7 @@ function main() returns ExitCode
 	let h = Holder.create(16)
 	var module = 5 as Integer
 	module = module + 1
-	return (twice(module) + h.module + module) as ExitCode
+	return try (twice(module) + h.module + module) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -376,7 +383,7 @@ end 'helper'
 
 // --- file: feature/main.maxon
 function main() returns ExitCode
-	return helper()
+	return try helper() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -384,6 +391,7 @@ end 'main'
 ```
 
 <!-- test: an-unmarked-function-is-visible-from-a-deeper-subdirectory -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 // --- file: feature/helper.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -436,7 +444,7 @@ end 'Point'
 // --- file: feature/main.maxon
 function main() returns ExitCode
 	let p = Point.create(20, y: 22)
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -479,12 +487,12 @@ end 'inner'
 typealias Int = int(i64.min to i64.max)
 
 function outer() returns Int
-	return inner() + 20
+	return try inner() + 20 otherwise panic("out of range")
 end 'outer'
 
 // --- file: feature/main.maxon
 function main() returns ExitCode
-	return outer()
+	return try outer() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -508,6 +516,7 @@ end 'main'
 ```
 
 <!-- test: an-unmarked-let-is-readable-from-a-constant-initializer-in-a-subdirectory -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 // --- file: feature/limits.maxon
 let LIMIT = 21
@@ -576,6 +585,7 @@ error E3008: feature2/<fragment>:11:9: function 'helper' is not exported
 ```
 
 <!-- test: error.a-sibling-directory-whose-name-contains-a-dot-is-outside-the-subtree -->
+<!-- skip: language difference: a directory is a module, named by its path as a qualifier, so its name is an identifier (E3182), where maxon's directory is a scope whose name may hold a dot (README, Where it differs from Maxon: modules are Go's) -->
 `feature.extra/` is a SIBLING of `feature/`, not a subdirectory of it. Its `.`-joined namespace is
 `feature.extra`, which begins with `feature.` — so a subtree test asked on namespaces rather than on
 directories admits it, and the separator guard that catches `feature2/` walks straight past.
@@ -597,6 +607,7 @@ error E3008: feature.extra/<fragment>:11:9: function 'helper' is not exported
 ```
 
 <!-- test: error.a-dotted-directory-is-not-the-nested-directory-it-renders-like -->
+<!-- skip: language difference: a directory is a module, named by its path as a qualifier, so its name is an identifier (E3182), where maxon's directory is a scope whose name may hold a dot (README, Where it differs from Maxon: modules are Go's) -->
 `my.dir/` and `my/dir/` are different directories that render to the same `.`-joined namespace. The
 reader is in neither the declaring directory nor beneath it.
 ```maxon
@@ -617,6 +628,7 @@ error E3008: my/dir/<fragment>:11:9: function 'helper' is not exported
 ```
 
 <!-- test: a-directory-name-containing-a-dot-is-its-own-subtree -->
+<!-- skip: language difference: a directory is a module, named by its path as a qualifier, so its name is an identifier (E3182), where maxon's directory is a scope whose name may hold a dot (README, Where it differs from Maxon: modules are Go's) -->
 The converse of the two refusals above: a dot in a directory name costs the directory nothing. Its
 own subdirectory is inside its subtree exactly as any other subdirectory is.
 ```maxon
@@ -637,6 +649,7 @@ end 'main'
 ```
 
 <!-- test: a-root-level-unmarked-declaration-is-visible-from-a-subdirectory -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The root directory contains every file, so an unmarked declaration written there is visible
 program-wide.
 ```maxon
@@ -657,6 +670,7 @@ end 'main'
 ```
 
 <!-- test: error.a-root-typealias-only-a-library-file-writes-is-unused -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A library file is in no author's directory, so the root alias it happens to spell credits nothing:
 `stdlib/Builtins.maxon` writes `DecimalPointScale` in its own signatures, and the program's alias of that name
 is still unused.
@@ -672,6 +686,7 @@ error E3062: <fragment>:2:11: unused typealias: 'DecimalPointScale'
 ```
 
 <!-- test: error.an-unmarked-typealias-is-not-a-cast-target-outside-the-subtree -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 The refused cast credits nothing, so the alias nothing in `feature/` names is unused too.
 ```maxon
 // --- file: feature/types.maxon
@@ -709,6 +724,7 @@ error E3008: other/<fragment>:10:10: type 'Color' is not exported
 ```
 
 <!-- test: error.an-unmarked-types-method-is-hidden-outside-the-subtree -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
 A value of an unmarked type that reached a file outside the subtree exposes none of the type's methods there.
 ```maxon
 // --- file: feature/box.maxon
@@ -747,6 +763,7 @@ error E3008: other/<fragment>:28:16: type 'Box' is not exported
 ```
 
 <!-- test: error.an-unmarked-type-is-unreachable-through-a-field-outside-the-subtree -->
+<!-- skip: language difference: a module holds a value of a type that its visibility keeps from it and uses the members of the type that are visible to it, where maxon refuses every use of the value (README, Where it differs from Maxon: a result may be less visible than its function) -->
 The TYPE's visibility outranks the FIELD's: `v` is exported, and the reader still cannot reach it,
 because it may not name `Box`.
 ```maxon
@@ -781,6 +798,7 @@ error E3008: other/<fragment>:24:15: type 'Box' is not exported
 ```
 
 <!-- test: an-unmarked-type-is-reachable-from-a-subdirectory -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 // --- file: feature/box.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -825,7 +843,7 @@ end 'tiny'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return pick() + tiny()
+	return try lib.pick() + z.tiny() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -833,6 +851,7 @@ end 'main'
 ```
 
 <!-- test: error.a-parent-alias-a-nested-directorys-same-named-alias-hides-is-unused -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 `lib/inner/`'s `Size` resolves to its own, nearer alias, so it credits that one and not `lib/`'s, which nothing
 names.
 ```maxon
@@ -856,6 +875,7 @@ error E3062: lib/<fragment>:3:11: unused typealias: 'Size'
 ```
 
 <!-- test: error.a-qualified-static-call-head-the-reader-cannot-see-is-refused-and-the-file-reads-on -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A qualified static-call head the reader may not name is refused at the name, and the refusal does not stop the
 file: a second hidden name later in it is reported too, exactly as two bare ones are.
 ```maxon

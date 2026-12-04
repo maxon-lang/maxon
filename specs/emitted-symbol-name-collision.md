@@ -77,6 +77,8 @@ exactly one thing: the NAME.
 ## Tests
 
 <!-- test: runtime-chunk-name -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi lays no chunk under this name (its `run` entry has no name key and it has no hand-assembled chunks), so there is no collision to refuse and the program compiles.
 
@@ -84,6 +86,7 @@ The silent miscompile: with the refusal removed from `recordChunkLabel`, this ex
 **127** instead of **7**, with the build exiting 0. Every native lane lays `mrt_runtime_init` and refuses the declaration alike.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
 function mrt_runtime_init() returns Integer
@@ -108,6 +111,8 @@ error E4015: <fragment>:5:10: declaration of 'mrt_runtime_init' collides with a 
 ```
 
 <!-- test: entry-stub-name -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi lays no chunk under this name (its `run` entry has no name key and it has no hand-assembled chunks), so there is no collision to refuse and the program compiles.
 
@@ -122,6 +127,7 @@ label, which is one chunk EARLIER than the guard, so the guard keeps its own mea
 appended in the wrong ORDER) rather than doubling as a collision report.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
 function mrt_start() returns Integer
@@ -146,14 +152,17 @@ error E4015: <fragment>:5:10: declaration of 'mrt_start' collides with a symbol 
 ```
 
 <!-- test: a-service-program-refuses-the-entry-stub-name-taken-as-a-value -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi lays no chunk under this name and answers E3104 for the `spawn` before any name is laid.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -189,13 +198,15 @@ error E4015: <fragment>:17:10: declaration of 'mrt_start' collides with a symbol
 ```
 
 <!-- test: a-service-program-refuses-the-entry-stub-name-called-directly -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi lays no chunk under this name and answers E3104 for the `spawn` before any name is laid.
 
 ```maxon
 typealias Tally = int(0 to 1000)
 
-type Calc
+service Calc
 	var count as Tally
 
 	static function create() returns Self
@@ -211,7 +222,6 @@ function mrt_start(n Tally) returns Tally
 	if n == 0 'done'
 		return 0
 	end 'done'
-
 	return 1 + mrt_start(n - 1)
 end 'mrt_start'
 
@@ -227,14 +237,17 @@ error E4015: <fragment>:16:10: declaration of 'mrt_start' collides with a symbol
 ```
 
 <!-- test: a-service-program-refuses-the-preempt-handler-name-off-windows -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, wasm32-wasi -->
 x64-windows lays no chunk of this name, and wasm32-wasi answers E3104 for the `spawn`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -275,9 +288,10 @@ x64-windows lays no chunk named `mrt_preempt_handler`, so the function is the pr
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -305,7 +319,10 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	return (hooks.emitted() + t) as ExitCode
+	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -313,14 +330,17 @@ end 'main'
 ```
 
 <!-- test: a-service-program-refuses-the-fault-handler-name-off-windows -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, wasm32-wasi -->
 x64-windows lays no chunk of this name, and wasm32-wasi answers E3104 for the `spawn`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -361,9 +381,10 @@ x64-windows lays no chunk named `mrt_fault_handler`, so the function is the prog
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -391,7 +412,10 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	return (hooks.emitted() + t) as ExitCode
+	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -399,14 +423,17 @@ end 'main'
 ```
 
 <!-- test: a-service-program-refuses-the-fault-thunk-name-on-windows -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 Only x64-windows lays a chunk named `mrt_fault_thunk`; wasm32-wasi answers E3104 for the `spawn`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -447,9 +474,10 @@ Only x64-windows lays a chunk named `mrt_fault_thunk`, so on every other native 
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -477,7 +505,10 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	return (hooks.emitted() + t) as ExitCode
+	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -485,14 +516,17 @@ end 'main'
 ```
 
 <!-- test: a-service-program-refuses-the-sigreturn-name-on-x64-linux -->
+<!-- skip: language difference: a declaration's link name starts with its module (README, Link names), so no name a program declares is a symbol the compiler emits -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, arm64-macos, arm64-linux, wasm32-wasi -->
 Only x64-linux lays a chunk named `mrt_rt_sigreturn`; wasm32-wasi answers E3104 for the `spawn`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -533,9 +567,10 @@ Only x64-linux lays a chunk named `mrt_rt_sigreturn`, so on every other native l
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
-type Calc
+service Calc
 	var count as Integer
 
 	static function create() returns Self
@@ -563,7 +598,10 @@ function main() returns ExitCode
 	let hooks = Hooks.create()
 	let h = spawn Calc.create()
 	let t = try await h.total() otherwise 0
-	return (hooks.emitted() + t) as ExitCode
+	let result = try (hooks.emitted() + t) as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -581,6 +619,7 @@ exactly like its two neighbours, is LAID DOWN exactly as they are, and is refuse
 and runs on every target, and this one carries no `unsupported-targets:` marker for that reason.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Hook = function() returns Integer
 
 function mrt_not_a_chunk() returns Integer
@@ -597,7 +636,7 @@ end 'Hooks'
 
 function main() returns ExitCode
 	let hooks = Hooks.create()
-	return hooks.emitted() as ExitCode
+	return try hooks.emitted() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

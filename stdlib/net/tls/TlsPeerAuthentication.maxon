@@ -1,0 +1,139 @@
+public interface TlsPeerAuthenticator requires service
+	function verifyChain(mutates self, leaf ByteArray, intermediates ByteArrays, host x509.X509VerifyHost) throws TlsHandshakeError
+	function verifySignature(scheme TlsSignatureScheme, key x509.X509PublicKey, message ByteArray, signature ByteArray) throws TlsHandshakeError
+	function authenticates() returns bool
+end 'TlsPeerAuthenticator'
+
+public union TlsVerificationTime
+	current
+	fixed(at UnixSeconds)
+
+	public function seconds() returns UnixSeconds
+		return match self 'time'
+			current gives clock.WallClock.nowUnixSeconds()
+			fixed(at) gives at
+		end 'time'
+	end 'seconds'
+end 'TlsVerificationTime'
+
+public union TlsPeerRefusal
+	none
+	refused(reason x509error.X509VerifyError)
+end 'TlsPeerRefusal'
+
+// TlsPeerVerdict is what the connection reads of a handshake's peer once it failed (TlsEndpoint.peerRefusal): the peer's
+// refusal, maxon's TlsPeerRefusal, or that the platform that verifies the system's trust could not be asked, which the
+// connection fails with as trustStoreUnavailable, never accepting the chain; library-internal, as Go's SystemRootsError is
+// its own error and no case of a refusal.
+union TlsPeerVerdict
+	none
+	refused(reason x509error.X509VerifyError)
+	platformUnavailable
+end 'TlsPeerVerdict'
+
+// TlsAnchorSource is where a TlsX509Peer's trust comes from: its pool, the system's roots on disk (TlsSystemRoots.maxon),
+// or the platform's verification of the chain (TlsPlatformTrust.maxon), Go's systemVerify.
+enum TlsAnchorSource
+	pool
+	systemRoots
+	platform
+end 'TlsAnchorSource'
+
+// TlsX509Peer holds its roots as a pool frozen once, which the options that trust them and every connection they make
+// share: a connection's peer neither parses its roots nor copies the pool, and its verification reads the pool as it is.
+public type TlsX509Peer implements TlsPeerAuthenticator
+	export let anchors as frozen with x509.X509RootPool
+	export var now as UnixSeconds
+	export var purpose as x509.X509Purpose
+	public var refusal as TlsPeerRefusal
+	// source is where the trust comes from: the pool, or, with the pool empty, the system's roots on disk looked up for each
+	// chain by the names its certificates give, or the platform's verification of the chain at platformTime (0 for the clock).
+	export var source as TlsAnchorSource
+	export var platformTime as UnixSeconds
+	// platformUnavailable is whether the platform could not be asked to verify the chain (TlsPeerVerdict).
+	export var platformUnavailable as bool
+
+	public static function create(roots ByteArrays, now UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
+		return Self{anchors: x509.X509RootPool.create(roots), now: now, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.pool, platformTime: 0, platformUnavailable: false}
+	end 'create'
+
+	export static function trusting(anchors frozen with x509.X509RootPool, now UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
+		return Self{anchors: anchors.clone(), now: now, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.pool, platformTime: 0, platformUnavailable: false}
+	end 'trusting'
+
+	// overSystem is the peer of the system's roots on disk, which the options' load has kept (tlsSystemRootsStatus).
+	export static function overSystem(now UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
+		return Self{anchors: x509.X509RootPool.create(ByteArrays.create(0)), now: now, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.systemRoots, platformTime: 0, platformUnavailable: false}
+	end 'overSystem'
+
+	// overPlatform is the peer that the platform's verification of each chain decides, at the time given, 0 for the
+	// platform's clock, then held to Go's checks after it (tlsPlatformVerify).
+	export static function overPlatform(time UnixSeconds, purpose x509.X509Purpose) returns TlsX509Peer
+		return Self{anchors: x509.X509RootPool.create(ByteArrays.create(0)), now: time, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.platform, platformTime: time, platformUnavailable: false}
+	end 'overPlatform'
+
+	function verifyChain(mutates self, leaf ByteArray, intermediates ByteArrays, host x509.X509VerifyHost) throws TlsHandshakeError
+		if source == TlsAnchorSource.platform 'platform'
+			try tlsPlatformVerify(leaf, intermediates: intermediates, host: host, time: platformTime, purpose: purpose) otherwise (outcome) 'refusedByPlatform'
+				refusal = tlsPlatformRefusal(outcome)
+				platformUnavailable = tlsPlatformUnasked(outcome)
+				throw tlsPlatformHandshakeFailure(outcome)
+			end 'refusedByPlatform'
+			return
+		end 'platform'
+		if source == TlsAnchorSource.systemRoots 'system'
+			// The roots that a certificate of the chain names, as its issuer or as its subject, are the pool of this chain
+			// alone; none at all is an unknown authority.
+			var chain = ByteArrays from [leaf.clone()]
+			chain.append(intermediates.clone())
+			let candidates = tlsSystemCandidates(chain)
+			if candidates.isEmpty() 'unknown'
+				refusal = TlsPeerRefusal.refused(x509error.X509VerifyError.unknownAuthority)
+				throw tlsVerifyFailure(x509error.X509VerifyError.unknownAuthority)
+			end 'unknown'
+			_ = try x509.X509.verifyUnder(leaf, intermediates: intermediates, anchors: x509.X509RootPool.create(candidates), host: host, now: now, purpose: purpose) otherwise (failure) 'refusedBySystem'
+				refusal = TlsPeerRefusal.refused(failure)
+				throw tlsVerifyFailure(failure)
+			end 'refusedBySystem'
+			return
+		end 'system'
+		_ = try x509.X509.verifyUnder(leaf, intermediates: intermediates, anchors: anchors, host: host, now: now, purpose: purpose) otherwise (failure) 'refused'
+			refusal = TlsPeerRefusal.refused(failure)
+			throw tlsVerifyFailure(failure)
+		end 'refused'
+	end 'verifyChain'
+
+	function verifySignature(scheme TlsSignatureScheme, key x509.X509PublicKey, message ByteArray, signature ByteArray) throws TlsHandshakeError
+		try scheme.requireSignature(key, message: message, signature: signature)
+	end 'verifySignature'
+
+	function authenticates() returns bool
+		return true
+	end 'authenticates'
+end 'TlsX509Peer'
+
+public function tlsCertificates(installed RootCertificates) returns ByteArrays
+	var certificates = ByteArrays.create(0)
+	for certificate in installed 'eachCertificate'
+		certificates.push(certificate.clone())
+	end 'eachCertificate'
+	return certificates
+end 'tlsCertificates'
+
+function tlsVerifyCertificateVerify(session TlsSession, peer TlsPeerAuthenticator, signer TlsRole, key x509.X509PublicKey, offered TlsSignatureSchemeCodeArray, code TlsSignatureSchemeCode, signature ByteArray) throws TlsHandshakeError
+	let suite = try session.negotiatedSuite()
+	let scheme = try tlsRequireOfferedScheme(code, offered: offered, algorithm: key.algorithm, protocol: TlsProtocol.tls13)
+	let content = tlsCertificateVerifyContent(signer, transcriptHash: session.transcript.hash(suite.hashAlgorithm()))
+	try peer.verifySignature(scheme, key: key, message: content, signature: signature)
+end 'tlsVerifyCertificateVerify'
+
+function tlsAuthenticateChain(chain ByteArrays, host x509.X509VerifyHost, mutates peer TlsPeerAuthenticator, mutates session TlsSession) returns x509.Certificate throws TlsHandshakeError
+	let leafDer = try chain.first() otherwise throw TlsHandshakeError.decodeError
+	let leaf = try x509.X509.parse(leafDer) otherwise (failure) 'unparsed'
+		throw tlsParseFailure(failure)
+	end 'unparsed'
+	let intermediates = try chain.slice(1, endIndex: chain.count()).toArray() otherwise panic("tlsAuthenticateChain: a chain with a leaf has an intermediate range")
+	try peer.verifyChain(leafDer, intermediates: intermediates, host: host)
+	session.peerChain = chain.clone()
+	return leaf
+end 'tlsAuthenticateChain'

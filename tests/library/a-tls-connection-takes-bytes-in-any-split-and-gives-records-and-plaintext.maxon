@@ -1,0 +1,173 @@
+// A TlsConnection cuts records out of the bytes it is given however they are split: a ClientHello fed whole, cut between
+// its header and its body, and fed one byte at a time gives the server the same flight, and the server's flight fed whole
+// and split at every record gives the client the same answer. Two connections run a whole handshake in memory, records
+// handed from one to the other, and a close_notify sealed on one sets hasPeerClosed on the other, after the plaintext sent
+// before it. A first byte that is no TLS record's is refused with an unexpected_message alert, which is queued for the
+// peer. Native only: the handshakes' curves and signatures run past the interpreter's deadline.
+// native-only
+//> same flight, whole and split at the header: true
+//> same flight, whole and one byte at a time: true
+//> same answer, the flight whole and split at every record: true
+//> established: client true, server true
+//> server read: hello
+//> server peer closed: true
+//> not tls: unexpectedMessage true, alert queued: true
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+let certificateHex = "3082019330820139a0030201020214517e728d32f745266d3a51bf62aec64fcb4bc44d300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236313132393233343430305a170d3336313132363233343430305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004d9072efb2b99ad5b9416dc16aaa6e70914b61fc1a767ae97f26b1bab4cb4aef98ac400702ac8c576cbd205dea2d988edfe55f49f12426dd4f002b119cff035c4a3693067301d0603551d0e0416041462a4bea2d48f5c24d94c76918ab12890f311c8c1301f0603551d2304183016801462a4bea2d48f5c24d94c76918ab12890f311c8c1300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020348003045022068b01d456dbff7c29562da672f824667e73a32a0be14e3f100c2188adcf3744d022100c6db58ec76511a74590952edf4f2c2d265ae3fcef8faf4e5bd821a1b8646243a"
+
+let totalBytes = 67108864
+
+let chunkBytes = 16384
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function filled(count Count, value Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.growFilled(count, value: value)
+	return bytes
+end 'filled'
+
+// A time inside the certificate's validity, so the case does not depend on the clock.
+let verifiedAt = 1900000000
+
+function serverOver(config TlsServerConfig, entropy TlsServerEntropy) returns TlsConnection
+	let peer = TlsX509Peer.create(ByteArrays.create(0), now: verifiedAt, purpose: X509Purpose.clientAuth)
+	let endpoint = try TlsServerHandshake.create(config, entropy: entropy, peer: peer) otherwise panic("the case's server was refused")
+	return TlsConnection.over(endpoint)
+end 'serverOver'
+
+function clientHello(entropy TlsClientEntropy) returns (TlsConnection, ByteArray)
+	let config = TlsClientConfig.defaults(X509VerifyHost.named("localhost"))
+	let peer = TlsX509Peer.create(ByteArrays from [fromHex(certificateHex)], now: verifiedAt, purpose: X509Purpose.serverAuth)
+	let endpoint = try TlsClientHandshake.create(config, entropy: entropy, peer: peer, helloSource: TlsBuiltClientHello.create()) otherwise panic("the case's client was refused")
+	var client = TlsConnection.over(endpoint)
+	var hello = ByteArray.create(0)
+	client.takeRecords(hello)
+	return (client, hello)
+end 'clientHello'
+
+function fed(consumes conn TlsConnection, bytes ByteArray, step Count) returns ByteArray
+	var held = conn
+	var at = 0 as Count
+	while at < bytes.count() 'chunks'
+		var until = try at + step otherwise bytes.count()
+		if until > bytes.count() then until = bytes.count()
+		try held.feed(try bytes.slice(at as ElementIndex, endIndex: until as ElementIndex).toArray() otherwise panic("a slice inside the bytes")) otherwise panic("the server refused the hello")
+		at = until
+	end 'chunks'
+	var out = ByteArray.create(0)
+	held.takeRecords(out)
+	return out
+end 'fed'
+
+function main() returns ExitCode
+	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise return 1
+	let config = TlsServerConfig.defaults(identity.chain.clone(), key: identity.key.clone())
+	// The servers' entropy is given with its X25519 key pair, so that every server made from it answers one hello alike, as a
+	// listener's (forHandshake) would not: it draws the pair of the group it chooses when it takes the share, each server
+	// its own (tlsSecretDrawn).
+	let serverSecret = try TlsKeySecret.create(29, privateKey: filled(32, value: 5)) otherwise return 2
+	let serverEntropy = TlsServerEntropy.create(filled(32, value: 7), keySecrets: TlsKeySecretArray from [serverSecret], pssSalt: filled(64, value: 9))
+	let clientEntropy = try TlsClientEntropy.fresh(TlsClientConfig.defaults(X509VerifyHost.named("localhost"))) otherwise return 2
+	let (_, hello) = clientHello(clientEntropy)
+	let whole = fed(serverOver(config, entropy: serverEntropy), bytes: hello, step: hello.count())
+	let atHeader = fed(serverOver(config, entropy: serverEntropy), bytes: hello, step: 5)
+	let byByte = fed(serverOver(config, entropy: serverEntropy), bytes: hello, step: 1)
+	print("same flight, whole and split at the header: {whole == atHeader}\n")
+	print("same flight, whole and one byte at a time: {whole == byByte}\n")
+	var (wholeClient, _) = clientHello(clientEntropy)
+	var (splitClient, _) = clientHello(clientEntropy)
+	try wholeClient.feed(whole) otherwise return 10
+	var wholeAnswer = ByteArray.create(0)
+	wholeClient.takeRecords(wholeAnswer)
+	var at = 0 as Count
+	while at < whole.count() 'eachRecord'
+		let length = ((try whole.get(at + 3) otherwise panic("whole: index out of range")) as Count) * 256 + ((try whole.get(at + 4) otherwise panic("whole: index out of range")) as Count)
+		let until = at + 5 + length
+		try splitClient.feed(try whole.slice(at as ElementIndex, endIndex: until as ElementIndex).toArray() otherwise panic("a record inside the flight")) otherwise return 11
+		at = until
+	end 'eachRecord'
+	var splitAnswer = ByteArray.create(0)
+	splitClient.takeRecords(splitAnswer)
+	print("same answer, the flight whole and split at every record: {wholeAnswer == splitAnswer}\n")
+	var (client, firstFlight) = clientHello(clientEntropy)
+	var server = serverOver(config, entropy: serverEntropy)
+	var toServer = firstFlight
+	var rounds = 0 as Count
+	while not (client.isEstablished() and server.isEstablished()) and rounds < 8 'handshake'
+		try server.feed(toServer) otherwise return 3
+		var toClient = ByteArray.create(0)
+		server.takeRecords(toClient)
+		try client.feed(toClient) otherwise return 4
+		toServer = ByteArray.create(0)
+		client.takeRecords(toServer)
+		rounds = rounds + 1
+	end 'handshake'
+	try server.feed(toServer) otherwise return 5
+	print("established: client {client.isEstablished()}, server {server.isEstablished()}\n")
+	try client.seal("hello".toByteArray()) otherwise return 6
+	try client.sealNotify() otherwise return 7
+	var last = ByteArray.create(0)
+	client.takeRecords(last)
+	try server.feed(last) otherwise return 8
+	print("server read: {String.from(server.takePlaintext())}\n")
+	print("server peer closed: {server.hasPeerClosed()}\n")
+	var stranger = serverOver(config, entropy: serverEntropy)
+	try stranger.feed("GET / HTTP/1.1\r\n\r\n".toByteArray()) otherwise (error) 'refused'
+		var alert = ByteArray.create(0)
+		stranger.takeRecords(alert)
+		print("not tls: unexpectedMessage {isUnexpected(error)}, alert queued: {not alert.isEmpty()}\n")
+		return 0
+	end 'refused'
+	print("not tls: accepted\n")
+	return 9
+end 'main'
+
+function isUnexpected(error TlsError) returns bool
+	return match error 'error'
+		protocolError(alert) gives alert == TlsAlert.unexpectedMessage
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		timedOut or
+		handshakeTimedOut or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		truncated or
+		closed or
+		handshakePending or
+		trustStoreUnavailable or
+		entropyUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem or
+		certificateRejected or
+		peerAlert or
+		peerAlertUnrecognised gives false
+	end 'error'
+end 'isUnexpected'

@@ -1,0 +1,341 @@
+// The layout of the blocks that leave the path the code goes on along (BlockLayout.findExits): an early return is laid out
+// after the code that goes on, so the branch to it is the one that is not taken; a loop's own exit, and a branch whose two
+// sides both end the function, stay where the function's order put them. Each shape is built in x64's forms and in arm64's,
+// allocated, and planned, and the order of its blocks is read.
+
+// layoutOrder is the blocks of the layout, in order, each followed by a space.
+function layoutOrder(lay BlockLayout) returns String
+	var text = ""
+	for pos in 0 upto lay.order.count() 'blocks'
+		let b = lay.order.get(pos)
+		text = "{text}{b} "
+	end 'blocks'
+	return text
+end 'layoutOrder'
+
+// layoutExits is the blocks of fn that the layout takes for exits, each followed by a space.
+function layoutExits(fn MirFunction, lay BlockLayout) returns String
+	var text = ""
+	for b in 0 upto fn.blocks.count() 'blocks'
+		let exit = try lay.exits.get(b) otherwise panic("a block past the function's")
+		if exit then text = "{text}{b} "
+	end 'blocks'
+	return text
+end 'layoutExits'
+
+// layoutExpect holds the order and the exits that a layout gave to what a test expected.
+function layoutExpect(label String, fn MirFunction, lay BlockLayout, order String, exits String)
+	let got = layoutOrder(lay)
+	if got != order then panic("{label}: the blocks are laid out as {got}, and {order} was expected")
+	let taken = layoutExits(fn, lay: lay)
+	if taken != exits then panic("{label}: the exits are {taken}, and {exits} was expected")
+end 'layoutExpect'
+
+// layoutLoop holds the loop headed by block 1, which sits at position 1, to end where the blocks of its body do: the
+// blocks laid out after it are outside the code that is aligned as a loop.
+function layoutLoop(label String, lay BlockLayout, past Count)
+	if not lay.isLoopHead(1) then panic("{label}: the block at position 1 does not head a loop")
+	let ends = lay.loopEndOf(1)
+	if ends != past then panic("{label}: the loop ends at position {ends}, and {past} was expected")
+end 'layoutLoop'
+
+// mirGuard compares a value and leaves along the branch of its first block, where equal, by block 1, which only sets a value
+// and jumps to block 4, the return, as a throw does; blocks 2 and 3 go on, a little longer, and return 11.
+function mirGuard() returns MirFunction
+	var fn = MirFunction.new("layout.guard", canThrow: false, arch: ast.TargetArch.x64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = mirConst(fn, value: 3)
+	mirOp(fn, form: chooseCmpRegImm(0), a: n, b: noMReg, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.equal, target: 1, args: none)
+	mirJump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	_ = mirConst(fn, value: 7)
+	mirJump(fn, target: 4, args: none)
+	_ = fn.startBlock()
+	let eight = mirConst(fn, value: 8)
+	mirJump(fn, target: 3, args: none)
+	_ = fn.startBlock()
+	let nine = mirAddImm(fn, left: eight, imm: 1)
+	let eleven = mirAddImm(fn, left: nine, imm: 2)
+	mirReturn(fn, value: eleven)
+	_ = fn.startBlock()
+	let ten = mirConst(fn, value: 10)
+	mirReturn(fn, value: ten)
+	fn.endBlock()
+	return fn
+end 'mirGuard'
+
+// mirBoth returns 7 along the branch of its first block, block 1, where equal, and 9 along the other, block 2: nothing
+// says which of them is the likelier.
+function mirBoth() returns MirFunction
+	var fn = MirFunction.new("layout.both", canThrow: false, arch: ast.TargetArch.x64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = mirConst(fn, value: 3)
+	mirOp(fn, form: chooseCmpRegImm(0), a: n, b: noMReg, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.equal, target: 1, args: none)
+	mirJump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	let seven = mirConst(fn, value: 7)
+	mirReturn(fn, value: seven)
+	_ = fn.startBlock()
+	let nine = mirConst(fn, value: 9)
+	mirReturn(fn, value: nine)
+	fn.endBlock()
+	return fn
+end 'mirBoth'
+
+// mirSearch is a loop of blocks 1 and 2 that returns 5 from its first block, block 3, where equal, and leaves from its
+// second, where less, to block 4, which returns 6. Its back edge has no values to move when withMoves is false; when it is
+// true the loop holds a pair of values that swap on every trip, which the edge's own block moves.
+function mirSearch(withMoves bool) returns MirFunction
+	var fn = MirFunction.new("layout.search", canThrow: false, arch: ast.TargetArch.x64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = mirConst(fn, value: 3)
+	let zero = mirConst(fn, value: 0)
+	let one = mirConst(fn, value: 1)
+	var entering = MRegList.create(0)
+	if withMoves then entering = mirArgs2(zero, b: one)
+	mirJump(fn, target: 1, args: entering)
+	_ = fn.startBlock()
+	var p = noMReg
+	var q = noMReg
+	if withMoves 'params'
+		p = fn.addParam(RegClass.gpr)
+		q = fn.addParam(RegClass.gpr)
+	end 'params'
+	mirOp(fn, form: chooseCmpRegImm(0), a: n, b: noMReg, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.equal, target: 3, args: none)
+	mirJump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	mirOp(fn, form: chooseCmpRegImm(9), a: n, b: noMReg, c: noMReg, imm: 9)
+	var again = MRegList.create(0)
+	if withMoves then again = mirArgs2(q, b: p)
+	mirBranch(fn, cond: MCond.less, target: 1, args: again)
+	mirJump(fn, target: 4, args: none)
+	_ = fn.startBlock()
+	let five = mirConst(fn, value: 5)
+	mirReturn(fn, value: five)
+	_ = fn.startBlock()
+	let six = mirConst(fn, value: 6)
+	mirReturn(fn, value: six)
+	fn.endBlock()
+	return fn
+end 'mirSearch'
+
+// a64Guard, a64Both and a64Search are the same shapes in arm64's forms.
+function a64Guard() returns MirFunction
+	var fn = MirFunction.new("layout.guard", canThrow: false, arch: ast.TargetArch.arm64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = a64Const(fn, value: 3)
+	fn.emit(newArm64Target(Arm64Form.cmpRegImm, a: n, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	a64Branch(fn, cond: MCond.equal, target: 1, args: none)
+	a64Jump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	_ = a64Const(fn, value: 7)
+	a64Jump(fn, target: 4, args: none)
+	_ = fn.startBlock()
+	let eight = a64Const(fn, value: 8)
+	a64Jump(fn, target: 3, args: none)
+	_ = fn.startBlock()
+	let nine = a64Def(fn, form: Arm64Form.addRegImm, b: eight, c: noMReg, aux: 0, imm: 1)
+	let eleven = a64Def(fn, form: Arm64Form.addRegImm, b: nine, c: noMReg, aux: 0, imm: 2)
+	a64Return(fn, value: eleven)
+	_ = fn.startBlock()
+	let ten = a64Const(fn, value: 10)
+	a64Return(fn, value: ten)
+	fn.endBlock()
+	return fn
+end 'a64Guard'
+
+function a64Both() returns MirFunction
+	var fn = MirFunction.new("layout.both", canThrow: false, arch: ast.TargetArch.arm64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = a64Const(fn, value: 3)
+	fn.emit(newArm64Target(Arm64Form.cmpRegImm, a: n, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	a64Branch(fn, cond: MCond.equal, target: 1, args: none)
+	a64Jump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	let seven = a64Const(fn, value: 7)
+	a64Return(fn, value: seven)
+	_ = fn.startBlock()
+	let nine = a64Const(fn, value: 9)
+	a64Return(fn, value: nine)
+	fn.endBlock()
+	return fn
+end 'a64Both'
+
+function a64Search(withMoves bool) returns MirFunction
+	var fn = MirFunction.new("layout.search", canThrow: false, arch: ast.TargetArch.arm64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = a64Const(fn, value: 3)
+	let zero = a64Const(fn, value: 0)
+	let one = a64Const(fn, value: 1)
+	var entering = MRegList.create(0)
+	if withMoves then entering = mirArgs2(zero, b: one)
+	a64Jump(fn, target: 1, args: entering)
+	_ = fn.startBlock()
+	var p = noMReg
+	var q = noMReg
+	if withMoves 'params'
+		p = fn.addParam(RegClass.gpr)
+		q = fn.addParam(RegClass.gpr)
+	end 'params'
+	fn.emit(newArm64Target(Arm64Form.cmpRegImm, a: n, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	a64Branch(fn, cond: MCond.equal, target: 3, args: none)
+	a64Jump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	fn.emit(newArm64Target(Arm64Form.cmpRegImm, a: n, b: noMReg, c: noMReg, aux: 0, imm: 9))
+	var again = MRegList.create(0)
+	if withMoves then again = mirArgs2(q, b: p)
+	a64Branch(fn, cond: MCond.less, target: 1, args: again)
+	a64Jump(fn, target: 4, args: none)
+	_ = fn.startBlock()
+	let five = a64Const(fn, value: 5)
+	a64Return(fn, value: five)
+	_ = fn.startBlock()
+	let six = a64Const(fn, value: 6)
+	a64Return(fn, value: six)
+	fn.endBlock()
+	return fn
+end 'a64Search'
+
+// markCold makes block b, which takes no parameters, a cold block, as selection does for one that ends in a trap.
+function markCold(mutates fn MirFunction, b Count)
+	var block = MBlock.make(fn.blockFirst(b), params: 0)
+	block.endAt = fn.blockEnd(b)
+	block.likelihood = Likelihood.cold
+	try fn.blocks.set(b, value: block) otherwise panic("a block past the function's")
+end 'markCold'
+
+// mirChecked branches to block 1, which stops the program and is cold, where equal, and goes on to block 2, which returns 7: a
+// short block that the code goes on in, and a cold one that is shorter still.
+function mirChecked() returns MirFunction
+	var fn = MirFunction.new("layout.checked", canThrow: false, arch: ast.TargetArch.x64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = mirConst(fn, value: 3)
+	mirOp(fn, form: chooseCmpRegImm(0), a: n, b: noMReg, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.equal, target: 1, args: none)
+	mirJump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	mirOp(fn, form: X64Form.ud2, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	_ = fn.startBlock()
+	let seven = mirConst(fn, value: 7)
+	mirReturn(fn, value: seven)
+	fn.endBlock()
+	markCold(fn, b: 1)
+	return fn
+end 'mirChecked'
+
+function a64Checked() returns MirFunction
+	var fn = MirFunction.new("layout.checked", canThrow: false, arch: ast.TargetArch.arm64)
+	let none = MRegList.create(0)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let n = a64Const(fn, value: 3)
+	fn.emit(newArm64Target(Arm64Form.cmpRegImm, a: n, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	a64Branch(fn, cond: MCond.equal, target: 1, args: none)
+	a64Jump(fn, target: 2, args: none)
+	_ = fn.startBlock()
+	fn.emit(newArm64Target(Arm64Form.brk, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	_ = fn.startBlock()
+	let seven = a64Const(fn, value: 7)
+	a64Return(fn, value: seven)
+	fn.endBlock()
+	markCold(fn, b: 1)
+	return fn
+end 'a64Checked'
+
+// x64Planned allocates an x64 function and plans its layout.
+function x64Planned(mutates fn MirFunction) returns BlockLayout
+	allocateColoured(fn, spilled: false)
+	var lay = BlockLayout.new()
+	lay.plan(fn)
+	return lay
+end 'x64Planned'
+
+// a64Planned allocates an arm64 function and plans its layout.
+function a64Planned(mutates fn MirFunction) returns BlockLayout
+	a64Allocate(fn)
+	var lay = BlockLayout.new()
+	lay.plan(fn)
+	return lay
+end 'a64Planned'
+
+// An early return is laid out last, after the block that goes on and the one it ends in, and is the one exit.
+test 'a guard that returns is laid out after the code that goes on'
+	var x = mirGuard()
+	let lay = x64Planned(x)
+	layoutExpect("x64 guard", fn: x, lay: lay, order: "0 2 3 1 4 ", exits: "1 4 ")
+	var a = a64Guard()
+	let armLay = a64Planned(a)
+	layoutExpect("arm64 guard", fn: a, lay: armLay, order: "0 2 3 1 4 ", exits: "1 4 ")
+end 'a guard that returns is laid out after the code that goes on'
+
+// Where both sides of a branch end the function nothing is moved: the order is the function's.
+test 'a branch whose sides both return keeps the order of the function'
+	var x = mirBoth()
+	let lay = x64Planned(x)
+	var inOrder = ""
+	for pos in 0 upto x.order.count() 'blocks'
+		let b = x.order.get(pos)
+		inOrder = "{inOrder}{b} "
+	end 'blocks'
+	layoutExpect("x64 both", fn: x, lay: lay, order: inOrder, exits: "")
+	var a = a64Both()
+	let armLay = a64Planned(a)
+	var armOrder = ""
+	for pos in 0 upto a.order.count() 'blocks'
+		let b = a.order.get(pos)
+		armOrder = "{armOrder}{b} "
+	end 'blocks'
+	layoutExpect("arm64 both", fn: a, lay: armLay, order: armOrder, exits: "")
+end 'a branch whose sides both return keeps the order of the function'
+
+// A branch to a cold block is a check: the block that goes on is no exit, however short, and the cold block is laid out last.
+test 'a check that fails to a cold block leaves the code that goes on where it is'
+	var x = mirChecked()
+	let lay = x64Planned(x)
+	layoutExpect("x64 checked", fn: x, lay: lay, order: "0 2 1 ", exits: "")
+	var a = a64Checked()
+	let armLay = a64Planned(a)
+	layoutExpect("arm64 checked", fn: a, lay: armLay, order: "0 2 1 ", exits: "")
+end 'a check that fails to a cold block leaves the code that goes on where it is'
+
+// In a loop the early return, the exit of the body's first block, goes after the loop, which ends where its body does, and
+// the loop's own exit, from the block that branches back, stays right after the loop: with no values to move on the back edge
+// and with a swap on it.
+test 'a loop keeps its own exit and its early return leaves the body'
+	var x = mirSearch(false)
+	let lay = x64Planned(x)
+	layoutExpect("x64 search", fn: x, lay: lay, order: "0 1 2 4 3 ", exits: "3 ")
+	layoutLoop("x64 search", lay: lay, past: 3)
+	var a = a64Search(false)
+	let armLay = a64Planned(a)
+	layoutExpect("arm64 search", fn: a, lay: armLay, order: "0 1 2 4 3 ", exits: "3 ")
+	layoutLoop("arm64 search", lay: armLay, past: 3)
+end 'a loop keeps its own exit and its early return leaves the body'
+
+test 'a loop whose back edge moves values keeps its own exit'
+	var x = mirSearch(true)
+	let lay = x64Planned(x)
+	let exits = layoutExits(x, lay: lay)
+	if exits != "3 " then panic("x64 search with moves: the exits are {exits}, and 3 was expected")
+	var a = a64Search(true)
+	let armLay = a64Planned(a)
+	let armExits = layoutExits(a, lay: armLay)
+	if armExits != "3 " then panic("arm64 search with moves: the exits are {armExits}, and 3 was expected")
+end 'a loop whose back edge moves values keeps its own exit'

@@ -99,7 +99,6 @@ function exitOf(url String) returns ExitCode
 			tlsFailed gives 10
 		end 'why'
 	end 'refused'
-
 	print("answered with a body of {response.body().byteLength()} bytes\n")
 	return 1
 end 'exitOf'
@@ -145,24 +144,20 @@ end 'main'
 function connectionLines(request HttpRequest) returns String
 	var found = ""
 	let target = try httpConnectTargetOf(request.url()) otherwise return "no-target"
-
 	for line in httpBuildRequest(request, target: target).split("\r\n") 'eachLine'
-		var lowered = line
+		var lowered = line.clone()
 		lowered = lowered.toLower()
-
 		if lowered.startsWith("connection:") 'aConnectionLine'
-			found.append("[{lowered}]")
+			found = "{found}[{lowered}]"
 		end 'aConnectionLine'
 	end 'eachLine'
-
 	return found
 end 'connectionLines'
 
 function main() returns ExitCode
 	let plain = try HttpRequest.create(HttpMethod.get, url: "http://example.com/") otherwise return 1
-	let chosen = try HttpRequest.create(HttpMethod.get, url: "http://example.com/") otherwise return 2
+	var chosen = try HttpRequest.create(HttpMethod.get, url: "http://example.com/") otherwise return 2
 	chosen.setHeader("Connection", value: "keep-alive")
-
 	print("default={connectionLines(plain)} chosen={connectionLines(chosen)}\n")
 	return 0
 end 'main'
@@ -182,13 +177,11 @@ function hostLine(url String) returns String
 	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "no-request"
 	let target = try httpConnectTargetOf(request.url()) otherwise return "no-target"
 	var found = ""
-
 	for line in httpBuildRequest(request, target: target).split("\r\n") 'eachLine'
 		if line.startsWith("Host:") 'aHostLine'
-			found.append("[{line}]")
+			found = "{found}[{line}]"
 		end 'aHostLine'
 	end 'eachLine'
-
 	return "{target.host}:{target.port} {found}"
 end 'hostLine'
 
@@ -223,13 +216,11 @@ function hostLine(url String) returns String
 	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "no-request"
 	let target = try httpConnectTargetOf(request.url()) otherwise return "no-target"
 	var found = ""
-
 	for line in httpBuildRequest(request, target: target).split("\r\n") 'eachLine'
 		if line.startsWith("Host:") 'aHostLine'
-			found.append("[{line}]")
+			found = "{found}[{line}]"
 		end 'aHostLine'
 	end 'eachLine'
-
 	return "{target.host} {target.port} {found}"
 end 'hostLine'
 
@@ -260,35 +251,40 @@ authority `[::1]:<port>` as `Host`. The peer is a raw listener so the case reads
 ```maxon
 let RequestBytes = 4096
 
-function answer(listener TcpListener) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	let request = String.from(try conn.readSome(RequestBytes) otherwise return "recv-failed")
-	_ = try conn.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi") otherwise return "send-failed"
+function answer(mutates listener TcpListener) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	let socketValue1 = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	let request = String.from(socketValue1)
+	_ = try conn.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi") otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
 	var hostLine = "no-host-line"
-
 	for line in request.split("\r\n") 'eachLine'
 		if line.startsWith("Host:") 'aHostLine'
-			hostLine = line
+			hostLine = line.clone()
 		end 'aHostLine'
 	end 'eachLine'
-
+	try conn.close() otherwise ignore
 	return hostLine
 end 'answer'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("::1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("::1", port: 0) otherwise return 1
 	let port = listener.port()
 	let peer = async answer(listener)
-
 	let response = try HttpClient.get("http://[::1]:{port}/x") otherwise (e) 'failed'
 		print("failed {e.name}\n")
 		peer.cancel()
+		try listener.close() otherwise ignore
 		return 2
 	end 'failed'
-
 	let hostLine = await peer
-
 	print("status={response.statusCode().number()} body={response.body()} host-line-ok={hostLine == "Host: [::1]:{port}"}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -314,47 +310,50 @@ here too.
 ```maxon
 let RequestBytes = 4096
 
-function answerAndHold(listener TcpListener, answer String) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	_ = try conn.send(answer) otherwise return "send-failed"
-
+function answerAndHold(mutates listener TcpListener, answer String) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	_ = try conn.send(answer) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
 	while true 'held'
 		let chunk = try conn.readSome(RequestBytes) otherwise (e) 'left'
+			try conn.close() otherwise ignore
 			return e.name
 		end 'left'
-
 		if chunk.isEmpty() 'clientLeft'
+			try conn.close() otherwise ignore
 			return "connectionClosed"
 		end 'clientLeft'
 	end 'held'
 end 'answerAndHold'
 
 function fetch(port NetworkPort, method HttpMethod) returns String
-	let request = try HttpRequest.create(method, url: "http://127.0.0.1:{port}/") otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: "http://127.0.0.1:{port}/") otherwise return "bad-url"
 	request.setHeader("Connection", value: "keep-alive")
-
 	let response = try HttpClient.send(request) otherwise (e) 'failed'
 		return e.name
 	end 'failed'
-
 	return "{response.statusCode().number()} [{response.body()}]"
 end 'fetch'
 
-function exchange(listener TcpListener, method HttpMethod, answer String) returns String
+function exchange(mutates listener TcpListener, method HttpMethod, answer String) returns String
 	let boundPort = listener.port()
 	let peer = async answerAndHold(listener, answer: answer)
 	let got = fetch(boundPort, method: method)
 	let held = await peer
-
 	return "{got} peer={held}"
 end 'exchange'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	print("get={exchange(listener, method: HttpMethod.get, answer: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nhello")}\n")
 	print("head={exchange(listener, method: HttpMethod.head, answer: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n")}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -374,34 +373,36 @@ head=200 [] peer=connectionClosed
 ```maxon
 let RequestBytes = 4096
 
-function answer(listener TcpListener, reply String) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	_ = try conn.send(reply) otherwise return "send-failed"
-	conn.close()
-
+function answer(mutates listener TcpListener, reply String) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	_ = try conn.send(reply) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
+	try conn.close() otherwise ignore
 	return "answered"
 end 'answer'
 
-function exchange(listener TcpListener, reply String) returns String
+function exchange(mutates listener TcpListener, reply String) returns String
 	let boundPort = listener.port()
 	let peer = async answer(listener, reply: reply)
-
 	let response = try HttpClient.get("http://127.0.0.1:{boundPort}/") otherwise (e) 'failed'
 		return "{e.name} peer={await peer}"
 	end 'failed'
-
 	let code = response.statusCode()
-
 	return "{code.name} {code.number()} phrase=[{reasonPhraseOf(code)}] [{response.body()}] peer={await peer}"
 end 'exchange'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	print("listed={exchange(listener, reply: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")}\n")
 	print("unlisted={exchange(listener, reply: "HTTP/1.1 299 Custom\r\nContent-Length: 2\r\n\r\nhi")}\n")
 	print("two-digits={exchange(listener, reply: "HTTP/1.1 99 Short\r\nContent-Length: 2\r\n\r\nhi")}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -444,26 +445,22 @@ function successor(code StatusCode) returns StatusCode
 		badGateway gives StatusCode.serviceUnavailable
 		serviceUnavailable gives StatusCode.httpVersionNotSupported
 		httpVersionNotSupported or
-			other gives StatusCode.other(999)
+		other gives StatusCode.other(999)
 	end 'which'
 end 'successor'
 
 function main() returns ExitCode
 	var code = StatusCode.ok
 	var named = 0 as NamedCount
-
 	while code.number() != 999 'eachNamed'
 		let back = statusCodeOf(code.number())
-
 		if reasonPhraseOf(back) != reasonPhraseOf(code) or back.number() != code.number() 'lost'
 			print("{code.number()} [{reasonPhraseOf(code)}] came back as {back.number()} [{reasonPhraseOf(back)}]\n")
 			return 1
 		end 'lost'
-
-		named = named + 1
+		named = try named + 1 otherwise panic("out of range")
 		code = successor(code)
 	end 'eachNamed'
-
 	print("{named} named statuses round-trip\n")
 	return 0
 end 'main'
@@ -491,17 +488,18 @@ Either end is the peer released by the client's return, and which one a run take
 not the property.
 ```maxon
 let ClientLimitMs = 200
+
 let RequestBytes = 4096
 
-function staySilent(listener TcpListener) returns String
-	let conn = try listener.accept() otherwise return "unaccepted"
-
+function staySilent(mutates listener TcpListener) returns String
+	var conn = try listener.accept() otherwise return "unaccepted"
 	while true 'held'
 		let chunk = try conn.readSome(RequestBytes) otherwise (e) 'left'
+			try conn.close() otherwise ignore
 			return e.name
 		end 'left'
-
 		if chunk.isEmpty() 'clientLeft'
+			try conn.close() otherwise ignore
 			return "connectionClosed"
 		end 'clientLeft'
 	end 'held'
@@ -511,31 +509,29 @@ function clientOutcome(request HttpRequest, limits HttpClientLimits) returns Str
 	let response = try HttpClient.send(request, limits: limits) otherwise (e) 'failed'
 		return "client={e.name}"
 	end 'failed'
-
 	return "client=answered {response.statusCode().number()}"
 end 'clientOutcome'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let boundPort = listener.port()
 	let peer = async staySilent(listener)
 	let request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{boundPort}/") otherwise 'cancelled23'
 		peer.cancel()
 		return 2
 	end 'cancelled23'
-	let limits = HttpClientLimits.create()
+	var limits = HttpClientLimits.create()
 	limits.timeoutMs = ClientLimitMs
-
 	let outcome = clientOutcome(request, limits: limits)
-
 	let ended = await peer
-
 	print("{outcome} peer-released={ended == "connectionClosed" or ended == "unaccepted"}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let listenerResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return listenerResult
 end 'main'
 ```
 ```stdout
@@ -553,43 +549,46 @@ once what arrived passes the cap. The cap is off by default, as Go's client has 
 whole without one.
 ```maxon
 let RequestBytes = 4096
+
 let TenBytes = "0123456789"
 
-function answer(listener TcpListener, reply String) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	_ = try conn.send(reply) otherwise return "send-failed"
-	conn.close()
-
+function answer(mutates listener TcpListener, reply String) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	_ = try conn.send(reply) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
+	try conn.close() otherwise ignore
 	return "answered"
 end 'answer'
 
-function exchange(listener TcpListener, reply String, limits HttpClientLimits) returns String
+function exchange(mutates listener TcpListener, reply String, limits HttpClientLimits) returns String
 	let boundPort = listener.port()
 	let peer = async answer(listener, reply: reply)
 	let request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{boundPort}/") otherwise 'cancelled14'
 		peer.cancel()
 		return "bad-url"
 	end 'cancelled14'
-
 	let response = try HttpClient.send(request, limits: limits) otherwise (e) 'failed'
 		return "{e.name} peer={await peer}"
 	end 'failed'
-
 	return "[{response.body()}] peer={await peer}"
 end 'exchange'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let declared = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{TenBytes}"
 	let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n0123\r\n6\r\n456789\r\n0\r\n\r\n"
 	let closeDelimited = "HTTP/1.1 200 OK\r\n\r\n{TenBytes}"
 	let uncapped = HttpClientLimits.create()
-	let capped = HttpClientLimits.create()
+	var capped = HttpClientLimits.create()
 	capped.maxBodyBytes = HttpBodyCap.atMost(4)
-	let roomy = HttpClientLimits.create()
+	var roomy = HttpClientLimits.create()
 	roomy.maxBodyBytes = HttpBodyCap.atMost(10)
-
 	print("declared-uncapped={exchange(listener, reply: declared, limits: uncapped)}\n")
 	print("declared-at-the-cap={exchange(listener, reply: declared, limits: roomy)}\n")
 	print("declared-over={exchange(listener, reply: declared, limits: capped)}\n")
@@ -597,6 +596,7 @@ function main() returns ExitCode
 	print("chunked-at-the-cap={exchange(listener, reply: chunked, limits: roomy)}\n")
 	print("close-delimited-over={exchange(listener, reply: closeDelimited, limits: capped)}\n")
 	print("close-delimited-at-the-cap={exchange(listener, reply: closeDelimited, limits: roomy)}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -625,51 +625,52 @@ client leaves at once.
 ```maxon
 let RequestBytes = 4096
 
-function answer(listener TcpListener, reply String, hold bool) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	_ = try conn.send(reply) otherwise return "send-failed"
-
+function answer(mutates listener TcpListener, reply String, hold bool) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	_ = try conn.send(reply) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
 	if not hold 'closing'
-		conn.close()
+		try conn.close() otherwise ignore
 		return "closed"
 	end 'closing'
-
 	while true 'held'
 		let chunk = try conn.readSome(RequestBytes) otherwise (e) 'left'
+			try conn.close() otherwise ignore
 			return e.name
 		end 'left'
-
 		if chunk.isEmpty() 'clientLeft'
+			try conn.close() otherwise ignore
 			return "connectionClosed"
 		end 'clientLeft'
 	end 'held'
 end 'answer'
 
 function fetch(port NetworkPort) returns String
-	let request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{port}/") otherwise return "bad-url"
+	var request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{port}/") otherwise return "bad-url"
 	request.setHeader("Connection", value: "keep-alive")
-
 	let response = try HttpClient.send(request) otherwise (e) 'failed'
 		return e.name
 	end 'failed'
-
 	return "{response.statusCode().number()} [{response.body()}]"
 end 'fetch'
 
-function exchange(listener TcpListener, reply String, hold bool) returns String
+function exchange(mutates listener TcpListener, reply String, hold bool) returns String
 	let boundPort = listener.port()
 	let peer = async answer(listener, reply: reply, hold: hold)
 	let got = fetch(boundPort)
 	let held = await peer
-
 	return "{got} peer={held}"
 end 'exchange'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let chunks = "5;name=value\r\nhello\r\n6\r\n world\r\n0\r\nX-Checksum: 1\r\n\r\n"
-
 	print("chunked={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}", hold: false)}\n")
 	print("chunked-with-length={exchange(listener, reply: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}", hold: false)}\n")
 	print("chunked-kept-alive={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{chunks}", hold: true)}\n")
@@ -677,6 +678,7 @@ function main() returns ExitCode
 	print("bad-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\nzz\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
 	print("blank-before-an-extension={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n5 \t;name\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
 	print("text-after-the-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n5 junk\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -702,41 +704,43 @@ connection. Eight interim responses are read past; a ninth is an invalid respons
 typealias InterimCount = int(0 to 16)
 
 let RequestBytes = 4096
+
 let EarlyHints = "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
 
-function answer(listener TcpListener, interimCount InterimCount) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	let reply = StringBuilder.create()
-
+function answer(mutates listener TcpListener, interimCount InterimCount) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	var reply = ""
 	for _ in 0 upto interimCount 'eachInterim'
-		reply.append(EarlyHints)
+		reply = "{reply}{EarlyHints}"
 	end 'eachInterim'
-
-	reply.append("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-	_ = try conn.send(reply.build()) otherwise return "send-failed"
-	conn.close()
-
+	reply = "{reply}HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	_ = try conn.send(reply) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
+	try conn.close() otherwise ignore
 	return "answered"
 end 'answer'
 
-function exchange(listener TcpListener, interimCount InterimCount) returns String
+function exchange(mutates listener TcpListener, interimCount InterimCount) returns String
 	let boundPort = listener.port()
 	let peer = async answer(listener, interimCount: interimCount)
-
 	let response = try HttpClient.get("http://127.0.0.1:{boundPort}/") otherwise (e) 'failed'
 		return "{e.name} peer={await peer}"
 	end 'failed'
-
 	return "{response.statusCode().number()} [{response.body()}] peer={await peer}"
 end 'exchange'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	print("one={exchange(listener, interimCount: 1)}\n")
 	print("eight={exchange(listener, interimCount: 8)}\n")
 	print("nine={exchange(listener, interimCount: 9)}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -759,44 +763,50 @@ on would wait for a peer that waits for it, until its own deadline ended the exc
 ```maxon
 let RequestBytes = 4096
 
-function switchAndHold(listener TcpListener) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	_ = try conn.send("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n") otherwise return "send-failed"
+function switchAndHold(mutates listener TcpListener) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	_ = try conn.send("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n") otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
 	while true 'held'
 		let chunk = try conn.readSome(RequestBytes) otherwise (e) 'left'
+			try conn.close() otherwise ignore
 			return e.name
 		end 'left'
-
 		if chunk.isEmpty() 'clientLeft'
+			try conn.close() otherwise ignore
 			return "connectionClosed"
 		end 'clientLeft'
 	end 'held'
 end 'switchAndHold'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let boundPort = listener.port()
 	let peer = async switchAndHold(listener)
-
-	let request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{boundPort}/") otherwise 'cancelled16'
+	var request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{boundPort}/") otherwise 'cancelled16'
 		peer.cancel()
 		return 2
 	end 'cancelled16'
 	request.setHeader("Connection", value: "Upgrade")
 	request.setHeader("Upgrade", value: "websocket")
-
 	let outcome = try HttpClient.send(request) otherwise (e) 'refused'
 		print("client={e.name} peer={await peer}\n")
 		return 0
 	end 'refused'
-
 	print("client=answered {outcome.statusCode().number()} peer={await peer}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let listenerResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return listenerResult
 end 'main'
 ```
 ```stdout
@@ -813,49 +823,51 @@ after them. The client stops at its head cap and answers `invalidResponse`, and 
 client goes, long before the peer has sent everything it would.
 ```maxon
 let RequestBytes = 4096
+
 let MostLines = 65536
 
-function streamAHead(listener TcpListener) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.readSome(RequestBytes) otherwise return "recv-failed"
-	_ = try conn.send("HTTP/1.1 200 OK\r\n") otherwise return "send-failed"
-
-	let line = StringBuilder.create()
-	line.append("X-Padding: ")
-
+function streamAHead(mutates listener TcpListener) returns String
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.readSome(RequestBytes) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "recv-failed"
+	end 'connEnded'
+	_ = try conn.send("HTTP/1.1 200 OK\r\n") otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'connEnded'
+	var line = ""
+	line = "{line}X-Padding: "
 	for _ in 0 upto 100 'pad'
-		line.append("x")
+		line = "{line}x"
 	end 'pad'
-
-	line.append("\r\n")
-	let field = line.build()
+	line = "{line}\r\n"
+	let field = line
 	var sent = 0 as Count
-
 	while sent < MostLines 'stream'
 		_ = try conn.send(field) otherwise break
 		sent = sent + 1
 	end 'stream'
-
-	conn.close()
+	try conn.close() otherwise ignore
 	return "stoppedEarly={sent < MostLines}"
 end 'streamAHead'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let boundPort = listener.port()
 	let peer = async streamAHead(listener)
-
 	let outcome = try HttpClient.get("http://127.0.0.1:{boundPort}/") otherwise (e) 'failed'
 		print("client={e.name} peer={await peer}\n")
 		return 0
 	end 'failed'
-
 	print("client=answered {outcome.statusCode().number()} peer={await peer}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let listenerResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return listenerResult
 end 'main'
 ```
 ```stdout
@@ -869,7 +881,7 @@ client=invalidResponse peer=stoppedEarly=true
 ```maxon
 function finalResponseOf(head String) returns HttpResponse throws HttpError
 	match try httpResponseStatusOf(head) 'status'
-		final(response) then return response
+		final(response) then return response.clone()
 		interim then throw HttpError.invalidResponse
 	end 'status'
 end 'finalResponseOf'
@@ -879,14 +891,11 @@ function main() returns ExitCode
 	let vary = try response.header("vary") otherwise "absent"
 	let cookies = try response.header("set-cookie") otherwise "absent"
 	let length = try response.header("content-length") otherwise "absent"
-
 	print("vary={vary}\n")
 	print("cookies={cookies.split("\n").count()}\n")
-
 	for cookie in cookies.split("\n") 'eachCookie'
 		print("cookie={cookie}\n")
 	end 'eachCookie'
-
 	print("length={length}\n")
 	return 0
 end 'main'
@@ -908,7 +917,6 @@ function verdict(head String) returns String
 	_ = try httpParseRequestHead(head, scheme: HttpUrlScheme.http) otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	return "accepted"
 end 'verdict'
 
@@ -932,7 +940,7 @@ length-conflicting=malformedRequest
 ```maxon
 function finalResponseOf(head String) returns HttpResponse throws HttpError
 	match try httpResponseStatusOf(head) 'status'
-		final(response) then return response
+		final(response) then return response.clone()
 		interim then throw HttpError.invalidResponse
 	end 'status'
 end 'finalResponseOf'
@@ -941,9 +949,7 @@ function verdict(raw String) returns String
 	let response = try finalResponseOf(raw) otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let host = try response.header("host") otherwise "absent"
-
 	return "accepted host={host}"
 end 'verdict'
 
@@ -951,13 +957,12 @@ function unfolded(raw String) returns String
 	let response = try finalResponseOf(raw) otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	let folded = try response.header("x-folded") otherwise "absent"
-
 	return "accepted x-folded=[{folded.replace(NoBreakSpace, with: NoBreakSpaceSpelling)}]"
 end 'unfolded'
 
 let NoBreakSpace = " "
+
 let NoBreakSpaceSpelling = "<nbsp>"
 
 function main() returns ExitCode
@@ -1126,17 +1131,13 @@ end 'doFileIo'
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let port = listener.port()
-
-	listener.close()
-
+	try listener.close() otherwise ignore
 	let fileTask = async doFileIo()
 	let httpTask = async doHttp(port)
 	let fileResult = await fileTask
 	let httpResult = try await httpTask otherwise 99
-
 	sleep(napMs)
-
-	return httpResult + fileResult
+	return try httpResult + fileResult otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

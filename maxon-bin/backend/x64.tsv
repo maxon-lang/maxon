@@ -1,0 +1,734 @@
+# The x64 instruction table: the source of truth of maxon-bin/backend/x64_gen.maxon (gen/x64) and of the x64 forms of the machine IR.
+# A form is one instruction with one shape of operands, named as maxon's X64Backend.maxon names its encoders (encodeMovRegReg,
+# encodeLoadRegBaseDisp, encodePushReg). A choice selects among forms by the value of an immediate, and a sequence is several
+# forms in a row that the backend always emits together. The registers are those of x64 in targets.tsv.
+#
+# A row's first column is its kind, and a cell holds a word, a number or a list of words apart by spaces, - an empty cell:
+#   const     name value: an encoding constant that the generated Maxon declares, in order (decimal or 0x hex)
+#   cond      name code: a condition of the machine IR (MCond, in its order) and the number added to the opcode of jcc and setcc
+#   named     role form: a form that the target-neutral passes of machine_gen.maxon write or recognize themselves, by its role:
+#               jump, trap, tableJump, kernel, xorGeneral, xorVector, xorVectorVex, xorVectorWide, toVector, toGeneral
+#   form      name mnemonic prefix opcode modrm vex flags effects fixedUses fixedDefs clobbers
+#               prefix: the mandatory prefix bytes in hex, which come before REX (a VEX form has none)
+#               opcode: the opcode bytes in hex with the 0F escape (a VEX form's last byte alone); with an operand in the opcode
+#                 field or a condition, its last byte is the base that the operand is added to
+#               modrm: /r where the operands fill the reg and r/m fields, /digit where reg is an extension of the opcode, - none
+#               vex: the VEX prefix that takes the place of the mandatory prefix, REX and the escape: its pp (np, 66, F3, F2),
+#                 its map (0F, 0F38, 0F3A), and 256 for the length of a whole ymm register
+#               flags: rexW (REX.W, or VEX.W), commutes (a two-address form whose uses may be swapped), merges (a legacy xmm form
+#                 that writes only the low lane of its destination), legacyOnly (an xmm form with no VEX encoding), call
+#                 (clobbers what its convention does not keep), ret (reads the convention's result registers)
+#               effects: setsFlags, readsFlags, readsMemory, writesMemory
+#               fixedUses, fixedDefs, clobbers: the registers it reads, writes a result to, or leaves holding nothing, that no
+#                 operand names
+#   operand   owner name kind field access scale: an operand of the form or sequence above, in the encoder's order
+#               kind: reg, byteReg (a register used as 8 bits), xmm, mem ([base + disp]), memIndex ([base + index*scale +
+#                 disp]), rip ([rip + disp32]), imm8, imm32, imm32U, imm64, rel32 (relative to the end of the instruction),
+#                 cond (added to the last opcode byte)
+#               field: reg, rm, opcode (the low three bits of the last opcode byte), vvvv (of a VEX prefix), - none
+#               access: read, write, readWrite (a register that a two-address form reads and writes), - for no register
+#               scale: what a memIndex operand multiplies its index by
+#   twins     the VEX twins of the legacy xmm forms above, then their 256-bit counterparts, each in the order of its form
+#   wide      name: a legacy xmm form whose twin has a 256-bit counterpart, the L = 1 form of AVX2 on a whole ymm register
+#   choice    name alternatives: the first alternative whose immediate holds the value
+#   sequence  name: forms the backend never emits one of alone, its operands the operand rows after it
+#   step      sequence form args: one form of a sequence, each argument a parameter of the sequence or a register
+
+const	rexBase	0x40
+const	rexWide	8
+const	rexReg	4
+const	rexRm	1
+const	rexIndex	2
+const	modRegister	0xC0
+const	modDisp8	0x40
+const	modDisp32	0x80
+const	ripRelative	5
+const	sibRsp	0x24
+const	sibFollows	4
+const	sibScaleField	0x40
+const	sibIndexField	8
+const	rspLowBits	4
+const	rbpLowBits	5
+const	regFieldScale	8
+const	lowRegisters	8
+const	byteRegisters	4
+const	conditionCodes	0x10
+const	imm8Min	-128
+const	imm8Max	0x7F
+const	imm32Min	-2147483648
+const	imm32Max	0x7FFFFFFF
+const	imm32UMax	0xFFFFFFFF
+const	byteValues	0x100
+const	imm32Values	0x100000000
+const	imm32Bytes	4
+const	imm64Bytes	8
+const	rel32Bytes	4
+const	vexTwoByte	0xC5
+const	vexThreeByte	0xC4
+const	vexRegBit	0x80
+const	vexIndexBit	0x40
+const	vexRmBit	0x20
+const	vexWideBit	0x80
+const	vexLengthBit	4
+const	vexVvvvScale	8
+const	vexVvvvMask	15
+const	vexMap0F	1
+
+cond	overflow	0x0
+cond	noOverflow	0x1
+cond	below	0x2
+cond	aboveEqual	0x3
+cond	equal	0x4
+cond	notEqual	0x5
+cond	belowEqual	0x6
+cond	above	0x7
+cond	sign	0x8
+cond	noSign	0x9
+cond	parity	0xA
+cond	noParity	0xB
+cond	less	0xC
+cond	greaterEqual	0xD
+cond	lessEqual	0xE
+cond	greater	0xF
+
+
+# The forms that the target-neutral passes write or recognize themselves.
+named	jump	JmpRel32
+named	trap	Ud2
+named	tableJump	JmpReg
+named	kernel	Syscall
+named	xorGeneral	XorRegReg
+named	xorVector	XorpsRegReg
+named	xorVectorVex	VxorpsRegRegReg
+named	xorVectorWide	VxorpsYmmRegRegReg
+named	toVector	MovqXmmReg
+named	toGeneral	MovqRegXmm
+
+form	MovRegReg	mov	-	89	/r	-	rexW	-	-	-	-
+operand	MovRegReg	dest	reg	rm	write	-
+operand	MovRegReg	src	reg	reg	read	-
+form	AddRegReg	add	-	01	/r	-	rexW commutes	setsFlags	-	-	-
+operand	AddRegReg	dest	reg	rm	readWrite	-
+operand	AddRegReg	src	reg	reg	read	-
+form	SubRegReg	sub	-	29	/r	-	rexW	setsFlags	-	-	-
+operand	SubRegReg	dest	reg	rm	readWrite	-
+operand	SubRegReg	src	reg	reg	read	-
+# adc and sbb add or subtract the carry flag as well: a word of a sum or a difference of several words.
+form	AdcRegReg	adc	-	11	/r	-	rexW commutes	setsFlags readsFlags	-	-	-
+operand	AdcRegReg	dest	reg	rm	readWrite	-
+operand	AdcRegReg	src	reg	reg	read	-
+form	SbbRegReg	sbb	-	19	/r	-	rexW	setsFlags readsFlags	-	-	-
+operand	SbbRegReg	dest	reg	rm	readWrite	-
+operand	SbbRegReg	src	reg	reg	read	-
+form	AndRegReg	and	-	21	/r	-	rexW commutes	setsFlags	-	-	-
+operand	AndRegReg	dest	reg	rm	readWrite	-
+operand	AndRegReg	src	reg	reg	read	-
+form	OrRegReg	or	-	09	/r	-	rexW commutes	setsFlags	-	-	-
+operand	OrRegReg	dest	reg	rm	readWrite	-
+operand	OrRegReg	src	reg	reg	read	-
+form	XorRegReg	xor	-	31	/r	-	rexW commutes	setsFlags	-	-	-
+operand	XorRegReg	dest	reg	rm	readWrite	-
+operand	XorRegReg	src	reg	reg	read	-
+form	CmpRegReg	cmp	-	39	/r	-	rexW	setsFlags	-	-	-
+operand	CmpRegReg	left	reg	rm	read	-
+operand	CmpRegReg	right	reg	reg	read	-
+form	TestRegReg	test	-	85	/r	-	rexW	setsFlags	-	-	-
+operand	TestRegReg	left	reg	rm	read	-
+operand	TestRegReg	right	reg	reg	read	-
+form	ImulRegReg	imul	-	0F AF	/r	-	rexW commutes	setsFlags	-	-	-
+operand	ImulRegReg	dest	reg	reg	readWrite	-
+operand	ImulRegReg	src	reg	rm	read	-
+# tzcnt is BMI1's: a processor without it runs the encoding as bsf, which gives the same count of every word but 0.
+form	BswapReg	bswap	-	0F C8	-	-	rexW	-	-	-	-
+operand	BswapReg	dest	reg	opcode	readWrite	-
+# bswap of the low 32 bits, which clears the upper half: the bytes of a word that a 32-bit load read, in the other order.
+form	Bswap32Reg	bswap	-	0F C8	-	-	-	-	-	-	-
+operand	Bswap32Reg	dest	reg	opcode	readWrite	-
+form	TzcntRegReg	tzcnt	F3	0F BC	/r	-	rexW	setsFlags	-	-	-
+operand	TzcntRegReg	dest	reg	reg	write	-
+operand	TzcntRegReg	src	reg	rm	read	-
+# cmovcc moves its source into its destination where the condition holds, and leaves the destination else: the
+# length of a String, which its word holds one of two ways, is chosen with no branch.
+form	CmovccRegReg	cmovcc	-	0F 40	/r	-	rexW	readsFlags	-	-	-
+operand	CmovccRegReg	cond	cond	-	-	-
+operand	CmovccRegReg	dest	reg	reg	readWrite	-
+operand	CmovccRegReg	src	reg	rm	read	-
+form	LoadRegBaseDisp	mov	-	8B	/r	-	rexW	readsMemory	-	-	-
+operand	LoadRegBaseDisp	dest	reg	reg	write	-
+operand	LoadRegBaseDisp	base	mem	rm	-	-
+form	StoreBaseDispReg	mov	-	89	/r	-	rexW	writesMemory	-	-	-
+operand	StoreBaseDispReg	base	mem	rm	-	-
+operand	StoreBaseDispReg	src	reg	reg	read	-
+form	LeaRegBaseDisp	lea	-	8D	/r	-	rexW	-	-	-	-
+operand	LeaRegBaseDisp	dest	reg	reg	write	-
+operand	LeaRegBaseDisp	base	mem	rm	-	-
+form	MovzxRegByteBaseDisp	movzx	-	0F B6	/r	-	rexW	readsMemory	-	-	-
+operand	MovzxRegByteBaseDisp	dest	reg	reg	write	-
+operand	MovzxRegByteBaseDisp	base	mem	rm	-	-
+form	StoreBaseDispReg8	mov	-	88	/r	-	-	writesMemory	-	-	-
+operand	StoreBaseDispReg8	base	mem	rm	-	-
+operand	StoreBaseDispReg8	src	byteReg	reg	read	-
+# The indexed forms read and write an element of a buffer: a word at index*8, or a byte at index.
+form	LoadRegBaseIndex8Disp	mov	-	8B	/r	-	rexW	readsMemory	-	-	-
+operand	LoadRegBaseIndex8Disp	dest	reg	reg	write	-
+operand	LoadRegBaseIndex8Disp	base	memIndex	rm	-	8
+form	StoreBaseIndex8DispReg	mov	-	89	/r	-	rexW	writesMemory	-	-	-
+operand	StoreBaseIndex8DispReg	base	memIndex	rm	-	8
+operand	StoreBaseIndex8DispReg	src	reg	reg	read	-
+form	LeaRegBaseIndex8Disp	lea	-	8D	/r	-	rexW	-	-	-	-
+operand	LeaRegBaseIndex8Disp	dest	reg	reg	write	-
+operand	LeaRegBaseIndex8Disp	base	memIndex	rm	-	8
+# The address of a byte of a buffer, base plus index, which a place of a byte-sized type lent by address is.
+form	LeaRegBaseIndex1Disp	lea	-	8D	/r	-	rexW	-	-	-	-
+operand	LeaRegBaseIndex1Disp	dest	reg	reg	write	-
+operand	LeaRegBaseIndex1Disp	base	memIndex	rm	-	1
+# A word at a byte offset, base plus index, which an address the runtime adds up is.
+form	LoadRegBaseIndex1Disp	mov	-	8B	/r	-	rexW	readsMemory	-	-	-
+operand	LoadRegBaseIndex1Disp	dest	reg	reg	write	-
+operand	LoadRegBaseIndex1Disp	base	memIndex	rm	-	1
+form	StoreBaseIndex1DispReg	mov	-	89	/r	-	rexW	writesMemory	-	-	-
+operand	StoreBaseIndex1DispReg	base	memIndex	rm	-	1
+operand	StoreBaseIndex1DispReg	src	reg	reg	read	-
+form	MovzxRegByteBaseIndex1Disp	movzx	-	0F B6	/r	-	rexW	readsMemory	-	-	-
+operand	MovzxRegByteBaseIndex1Disp	dest	reg	reg	write	-
+operand	MovzxRegByteBaseIndex1Disp	base	memIndex	rm	-	1
+form	StoreBaseIndex1DispReg8	mov	-	88	/r	-	-	writesMemory	-	-	-
+operand	StoreBaseIndex1DispReg8	base	memIndex	rm	-	1
+operand	StoreBaseIndex1DispReg8	src	byteReg	reg	read	-
+form	MovzxRegWordBaseDisp	movzx	-	0F B7	/r	-	rexW	readsMemory	-	-	-
+operand	MovzxRegWordBaseDisp	dest	reg	reg	write	-
+operand	MovzxRegWordBaseDisp	base	mem	rm	-	-
+# A 32-bit move clears the upper half of its destination: the mask of a word's low 32 bits in one instruction.
+form	MovReg32Reg	mov	-	89	/r	-	-	-	-	-	-
+operand	MovReg32Reg	dest	reg	rm	write	-
+operand	MovReg32Reg	src	reg	reg	read	-
+# A 32-bit load clears the upper half of its register, which is the zero extension a raw load gives.
+form	LoadReg32BaseDisp	mov	-	8B	/r	-	-	readsMemory	-	-	-
+operand	LoadReg32BaseDisp	dest	reg	reg	write	-
+operand	LoadReg32BaseDisp	base	mem	rm	-	-
+form	StoreBaseDispReg16	mov	66	89	/r	-	-	writesMemory	-	-	-
+operand	StoreBaseDispReg16	base	mem	rm	-	-
+operand	StoreBaseDispReg16	src	reg	reg	read	-
+form	StoreBaseDispReg32	mov	-	89	/r	-	-	writesMemory	-	-	-
+operand	StoreBaseDispReg32	base	mem	rm	-	-
+operand	StoreBaseDispReg32	src	reg	reg	read	-
+form	StoreBaseDispImm8	mov	-	C6	/0	-	-	writesMemory	-	-	-
+operand	StoreBaseDispImm8	base	mem	rm	-	-
+operand	StoreBaseDispImm8	imm	imm8	-	-	-
+# The doubleword is sign-extended to the word it stores.
+form	StoreBaseDispImm32	mov	-	C7	/0	-	rexW	writesMemory	-	-	-
+operand	StoreBaseDispImm32	base	mem	rm	-	-
+operand	StoreBaseDispImm32	imm	imm32	-	-	-
+form	MovzxRegReg8	movzx	-	0F B6	/r	-	rexW	-	-	-	-
+operand	MovzxRegReg8	dest	reg	reg	write	-
+operand	MovzxRegReg8	src	byteReg	rm	read	-
+# sequences are forms the backend never emits one of alone.
+form	SetccReg	setcc	-	0F 90	/0	-	-	readsFlags	-	-	-
+operand	SetccReg	cond	cond	-	-	-
+operand	SetccReg	dest	byteReg	rm	write	-
+form	MovRegImm32	mov	-	B8	-	-	-	-	-	-	-
+operand	MovRegImm32	dest	reg	opcode	write	-
+operand	MovRegImm32	imm	imm32U	-	-	-
+form	MovRegImm32Signed	mov	-	C7	/0	-	rexW	-	-	-	-
+operand	MovRegImm32Signed	dest	reg	rm	write	-
+operand	MovRegImm32Signed	imm	imm32	-	-	-
+form	MovRegImm64	mov	-	B8	-	-	rexW	-	-	-	-
+operand	MovRegImm64	dest	reg	opcode	write	-
+operand	MovRegImm64	imm	imm64	-	-	-
+# choices are what the backend asks for by the value of an immediate: the shortest form that holds it.
+form	AddRegImm8	add	-	83	/0	-	rexW	setsFlags	-	-	-
+operand	AddRegImm8	dest	reg	rm	readWrite	-
+operand	AddRegImm8	imm	imm8	-	-	-
+form	AddRegImm32	add	-	81	/0	-	rexW	setsFlags	-	-	-
+operand	AddRegImm32	dest	reg	rm	readWrite	-
+operand	AddRegImm32	imm	imm32	-	-	-
+form	AndRegImm8	and	-	83	/4	-	rexW	setsFlags	-	-	-
+operand	AndRegImm8	dest	reg	rm	readWrite	-
+operand	AndRegImm8	imm	imm8	-	-	-
+form	AndRegImm32	and	-	81	/4	-	rexW	setsFlags	-	-	-
+operand	AndRegImm32	dest	reg	rm	readWrite	-
+operand	AndRegImm32	imm	imm32	-	-	-
+form	SubRegImm8	sub	-	83	/5	-	rexW	setsFlags	-	-	-
+operand	SubRegImm8	dest	reg	rm	readWrite	-
+operand	SubRegImm8	imm	imm8	-	-	-
+form	SubRegImm32	sub	-	81	/5	-	rexW	setsFlags	-	-	-
+operand	SubRegImm32	dest	reg	rm	readWrite	-
+operand	SubRegImm32	imm	imm32	-	-	-
+form	CmpRegImm8	cmp	-	83	/7	-	rexW	setsFlags	-	-	-
+operand	CmpRegImm8	dest	reg	rm	read	-
+operand	CmpRegImm8	imm	imm8	-	-	-
+form	CmpRegImm32	cmp	-	81	/7	-	rexW	setsFlags	-	-	-
+operand	CmpRegImm32	dest	reg	rm	read	-
+operand	CmpRegImm32	imm	imm32	-	-	-
+form	OrRegImm8	or	-	83	/1	-	rexW	setsFlags	-	-	-
+operand	OrRegImm8	dest	reg	rm	readWrite	-
+operand	OrRegImm8	imm	imm8	-	-	-
+form	OrRegImm32	or	-	81	/1	-	rexW	setsFlags	-	-	-
+operand	OrRegImm32	dest	reg	rm	readWrite	-
+operand	OrRegImm32	imm	imm32	-	-	-
+form	XorRegImm8	xor	-	83	/6	-	rexW	setsFlags	-	-	-
+operand	XorRegImm8	dest	reg	rm	readWrite	-
+operand	XorRegImm8	imm	imm8	-	-	-
+form	XorRegImm32	xor	-	81	/6	-	rexW	setsFlags	-	-	-
+operand	XorRegImm32	dest	reg	rm	readWrite	-
+operand	XorRegImm32	imm	imm32	-	-	-
+# imul with an immediate writes the product into a register of its own, which need not be the one it reads.
+form	ImulRegRegImm8	imul	-	6B	/r	-	rexW	setsFlags	-	-	-
+operand	ImulRegRegImm8	dest	reg	reg	write	-
+operand	ImulRegRegImm8	src	reg	rm	read	-
+operand	ImulRegRegImm8	imm	imm8	-	-	-
+form	ImulRegRegImm32	imul	-	69	/r	-	rexW	setsFlags	-	-	-
+operand	ImulRegRegImm32	dest	reg	reg	write	-
+operand	ImulRegRegImm32	src	reg	rm	read	-
+operand	ImulRegRegImm32	imm	imm32	-	-	-
+# The shifts by a count below the word's bits, which no branch need guard.
+form	ShlRegImm8	shl	-	C1	/4	-	rexW	setsFlags	-	-	-
+operand	ShlRegImm8	reg	reg	rm	readWrite	-
+operand	ShlRegImm8	imm	imm8	-	-	-
+form	ShrRegImm8	shr	-	C1	/5	-	rexW	setsFlags	-	-	-
+operand	ShrRegImm8	reg	reg	rm	readWrite	-
+operand	ShrRegImm8	imm	imm8	-	-	-
+# A rotation left by a count below the bits it turns; of 32 bits, it clears the upper half of the register.
+form	RolRegImm8	rol	-	C1	/0	-	rexW	setsFlags	-	-	-
+operand	RolRegImm8	reg	reg	rm	readWrite	-
+operand	RolRegImm8	imm	imm8	-	-	-
+form	Rol32RegImm8	rol	-	C1	/0	-	-	setsFlags	-	-	-
+operand	Rol32RegImm8	reg	reg	rm	readWrite	-
+operand	Rol32RegImm8	imm	imm8	-	-	-
+# A rotation of the low 16 bits by 8 swaps their two bytes and leaves the bits above them as they were, which are 0
+# in the word of a 16-bit pattern: byteSwapped of one.
+form	Rol16RegImm8	rol	66	C1	/0	-	-	setsFlags	-	-	-
+operand	Rol16RegImm8	reg	reg	rm	readWrite	-
+operand	Rol16RegImm8	imm	imm8	-	-	-
+# A 32-bit add clears the upper half of its destination: the low 32 bits of a sum, whose high bits no operand's
+# reach.
+form	Add32RegReg	add	-	01	/r	-	commutes	setsFlags	-	-	-
+operand	Add32RegReg	dest	reg	rm	readWrite	-
+operand	Add32RegReg	src	reg	reg	read	-
+# A comparison of a register with a word in memory, which need not be loaded into a register first.
+form	CmpRegBaseDisp	cmp	-	3B	/r	-	rexW	setsFlags readsMemory	-	-	-
+operand	CmpRegBaseDisp	left	reg	reg	read	-
+operand	CmpRegBaseDisp	base	mem	rm	-	-
+# The 32-bit exclusive or of a register with itself clears the whole register in two or three bytes; the encoder
+# writes it for a constant 0 where the flags it writes are dead.
+form	XorReg32Reg32	xor	-	31	/r	-	-	setsFlags	-	-	-
+operand	XorReg32Reg32	dest	reg	rm	readWrite	-
+operand	XorReg32Reg32	src	reg	reg	read	-
+# leave drops a frame: it sets rsp to rbp and pops rbp.
+form	Leave	leave	-	C9	-	-	-	readsMemory	-	-	-
+form	NotReg	not	-	F7	/2	-	rexW	-	-	-	-
+operand	NotReg	reg	reg	rm	readWrite	-
+form	NegReg	neg	-	F7	/3	-	rexW	setsFlags	-	-	-
+operand	NegReg	reg	reg	rm	readWrite	-
+form	MulReg	mul	-	F7	/4	-	rexW	setsFlags	rax	rax rdx	-
+operand	MulReg	reg	reg	rm	read	-
+form	ImulReg	imul	-	F7	/5	-	rexW	setsFlags	rax	rax rdx	-
+operand	ImulReg	reg	reg	rm	read	-
+form	DivReg	div	-	F7	/6	-	rexW	setsFlags	rax rdx	rax rdx	-
+operand	DivReg	reg	reg	rm	read	-
+form	IdivReg	idiv	-	F7	/7	-	rexW	setsFlags	rax rdx	rax rdx	-
+operand	IdivReg	reg	reg	rm	read	-
+form	Cqo	cqo	-	99	-	-	rexW	-	rax	rdx	-
+form	ShlRegCl	shl	-	D3	/4	-	rexW	setsFlags	rcx	-	-
+operand	ShlRegCl	reg	reg	rm	readWrite	-
+form	ShrRegCl	shr	-	D3	/5	-	rexW	setsFlags	rcx	-	-
+operand	ShrRegCl	reg	reg	rm	readWrite	-
+form	SarRegCl	sar	-	D3	/7	-	rexW	setsFlags	rcx	-	-
+operand	SarRegCl	reg	reg	rm	readWrite	-
+form	SarRegImm8	sar	-	C1	/7	-	rexW	setsFlags	-	-	-
+operand	SarRegImm8	reg	reg	rm	readWrite	-
+operand	SarRegImm8	imm	imm8	-	-	-
+form	PushReg	push	-	50	-	-	-	writesMemory	-	-	-
+operand	PushReg	reg	reg	opcode	read	-
+# The doubleword is sign-extended to the word it pushes.
+form	PushImm32	push	-	68	-	-	-	writesMemory	-	-	-
+operand	PushImm32	imm	imm32	-	-	-
+form	PopReg	pop	-	58	-	-	-	readsMemory	-	-	-
+operand	PopReg	reg	reg	opcode	write	-
+form	Ret	ret	-	C3	-	-	ret	readsMemory	-	-	-
+form	Ud2	ud2	-	0F 0B	-	-	-	-	-	-	-
+form	RepMovsb	rep movsb	F3	A4	-	-	-	readsMemory writesMemory	rsi rdi rcx	-	rsi rdi rcx
+form	RepStosq	rep stosq	F3	AB	-	-	rexW	writesMemory	rdi rcx rax	-	rdi rcx
+form	RepeCmpsb	repe cmpsb	F3	A6	-	-	-	setsFlags readsMemory	rsi rdi rcx	-	rsi rdi rcx
+form	LeaRegRip	lea	-	8D	/r	-	rexW	-	-	-	-
+operand	LeaRegRip	dest	reg	reg	write	-
+operand	LeaRegRip	disp	rip	rm	-	-
+form	LoadRegRip	mov	-	8B	/r	-	rexW	readsMemory	-	-	-
+operand	LoadRegRip	dest	reg	reg	write	-
+operand	LoadRegRip	disp	rip	rm	-	-
+form	StoreRipReg	mov	-	89	/r	-	rexW	writesMemory	-	-	-
+operand	StoreRipReg	disp	rip	rm	-	-
+operand	StoreRipReg	src	reg	reg	read	-
+form	CallRip	call	-	FF	/2	-	call	readsMemory writesMemory	-	-	-
+operand	CallRip	disp	rip	rm	-	-
+form	CallReg	call	-	FF	/2	-	call	readsMemory writesMemory	-	-	-
+operand	CallReg	reg	reg	rm	read	-
+# The atomic forms and the thread's context, which the runtime's scheduler is written on (README, "The runtime").
+form	LockXaddBaseDispReg	lock xadd	F0	0F C1	/r	-	rexW	setsFlags readsMemory writesMemory	-	-	-
+operand	LockXaddBaseDispReg	base	mem	rm	-	-
+operand	LockXaddBaseDispReg	src	reg	reg	readWrite	-
+# xchg with a memory operand is locked whether or not it has the prefix.
+form	XchgBaseDispReg	xchg	-	87	/r	-	rexW	readsMemory writesMemory	-	-	-
+operand	XchgBaseDispReg	base	mem	rm	-	-
+operand	XchgBaseDispReg	src	reg	reg	readWrite	-
+form	LockCmpxchgBaseDispReg	lock cmpxchg	F0	0F B1	/r	-	rexW	setsFlags readsMemory writesMemory	rax	rax	-
+operand	LockCmpxchgBaseDispReg	base	mem	rm	-	-
+operand	LockCmpxchgBaseDispReg	src	reg	reg	read	-
+form	Pause	pause	F3	90	-	-	-	-	-	-	-
+form	LoadRegGsBaseDisp	mov	65	8B	/r	-	rexW	readsMemory	-	-	-
+operand	LoadRegGsBaseDisp	dest	reg	reg	write	-
+operand	LoadRegGsBaseDisp	base	mem	rm	-	-
+form	LoadRegFsBaseDisp	mov	64	8B	/r	-	rexW	readsMemory	-	-	-
+operand	LoadRegFsBaseDisp	dest	reg	reg	write	-
+operand	LoadRegFsBaseDisp	base	mem	rm	-	-
+# The stub's switch between stacks moves the TEB's bounds of the running stack with it, and the code a stopped
+# green thread is made to return into keeps the flags: forms that only the entry stub writes.
+form	StoreGsBaseDispReg	mov	65	89	/r	-	rexW	writesMemory	-	-	-
+operand	StoreGsBaseDispReg	base	mem	rm	-	-
+operand	StoreGsBaseDispReg	src	reg	reg	read	-
+form	Pushfq	pushfq	-	9C	-	-	-	readsFlags writesMemory	-	-	-
+form	Popfq	popfq	-	9D	-	-	-	setsFlags readsMemory	-	-	-
+# A system call is a call of the system call convention, which says what it reads and clobbers: rcx and r11,
+# which the instruction itself overwrites, among them.
+form	Syscall	syscall	-	0F 05	-	-	call	readsMemory writesMemory	-	-	-
+form	JmpRel32	jmp	-	E9	-	-	-	-	-	-	-
+operand	JmpRel32	rel	rel32	-	-	-
+# The indexed jump: through a register, which ends the block whose edges the TableEntry forms before it name. A
+# TableEntry is a successor, which the encoder writes as a doubleword of the table after the jump and not as an
+# instruction.
+form	JmpReg	jmp	-	FF	/4	-	-	-	-	-	-
+operand	JmpReg	reg	reg	rm	read	-
+form	TableEntry	.long	-	CC	-	-	-	-	-	-	-
+operand	TableEntry	rel	rel32	-	-	-
+# A signed doubleword of a table of them, base plus index times 4, which the jump adds to the table's address.
+form	MovsxdRegBaseIndex4Disp	movsxd	-	63	/r	-	rexW	readsMemory	-	-	-
+operand	MovsxdRegBaseIndex4Disp	dest	reg	reg	write	-
+operand	MovsxdRegBaseIndex4Disp	base	memIndex	rm	-	4
+form	CallRel32	call	-	E8	-	-	call	writesMemory	-	-	-
+operand	CallRel32	rel	rel32	-	-	-
+form	JccRel32	jcc	-	0F 80	-	-	-	readsFlags	-	-	-
+operand	JccRel32	cond	cond	-	-	-
+operand	JccRel32	rel	rel32	-	-	-
+# merging is a scalar form that writes the low lane of its destination and keeps the lanes above it.
+form	MovapsRegReg	movaps	-	0F 28	/r	-	-	-	-	-	-
+operand	MovapsRegReg	dest	xmm	reg	write	-
+operand	MovapsRegReg	src	xmm	rm	read	-
+form	XorpsRegReg	xorps	-	0F 57	/r	-	commutes	-	-	-	-
+operand	XorpsRegReg	dest	xmm	reg	readWrite	-
+operand	XorpsRegReg	src	xmm	rm	read	-
+form	AddsdRegReg	addsd	F2	0F 58	/r	-	commutes	-	-	-	-
+operand	AddsdRegReg	dest	xmm	reg	readWrite	-
+operand	AddsdRegReg	src	xmm	rm	read	-
+form	SubsdRegReg	subsd	F2	0F 5C	/r	-	-	-	-	-	-
+operand	SubsdRegReg	dest	xmm	reg	readWrite	-
+operand	SubsdRegReg	src	xmm	rm	read	-
+form	MulsdRegReg	mulsd	F2	0F 59	/r	-	commutes	-	-	-	-
+operand	MulsdRegReg	dest	xmm	reg	readWrite	-
+operand	MulsdRegReg	src	xmm	rm	read	-
+form	DivsdRegReg	divsd	F2	0F 5E	/r	-	-	-	-	-	-
+operand	DivsdRegReg	dest	xmm	reg	readWrite	-
+operand	DivsdRegReg	src	xmm	rm	read	-
+form	SqrtsdRegReg	sqrtsd	F2	0F 51	/r	-	merges	-	-	-	-
+operand	SqrtsdRegReg	dest	xmm	reg	write	-
+operand	SqrtsdRegReg	src	xmm	rm	read	-
+form	UcomisdRegReg	ucomisd	66	0F 2E	/r	-	-	setsFlags	-	-	-
+operand	UcomisdRegReg	left	xmm	reg	read	-
+operand	UcomisdRegReg	right	xmm	rm	read	-
+form	RoundsdRegRegImm8	roundsd	66	0F 3A 0B	/r	-	merges	-	-	-	-
+operand	RoundsdRegRegImm8	dest	xmm	reg	write	-
+operand	RoundsdRegRegImm8	src	xmm	rm	read	-
+operand	RoundsdRegRegImm8	imm	imm8	-	-	-
+form	Cvtsi2sdRegReg	cvtsi2sd	F2	0F 2A	/r	-	rexW merges	-	-	-	-
+operand	Cvtsi2sdRegReg	dest	xmm	reg	write	-
+operand	Cvtsi2sdRegReg	src	reg	rm	read	-
+form	Cvttsd2siRegReg	cvttsd2si	F2	0F 2C	/r	-	rexW	-	-	-	-
+operand	Cvttsd2siRegReg	dest	reg	reg	write	-
+operand	Cvttsd2siRegReg	src	xmm	rm	read	-
+form	MovqXmmReg	movq	66	0F 6E	/r	-	rexW	-	-	-	-
+operand	MovqXmmReg	dest	xmm	reg	write	-
+operand	MovqXmmReg	src	reg	rm	read	-
+form	MovqRegXmm	movq	66	0F 7E	/r	-	rexW	-	-	-	-
+operand	MovqRegXmm	dest	reg	rm	write	-
+operand	MovqRegXmm	src	xmm	reg	read	-
+form	MovsdRegBaseDisp	movsd	F2	0F 10	/r	-	-	readsMemory	-	-	-
+operand	MovsdRegBaseDisp	dest	xmm	reg	write	-
+operand	MovsdRegBaseDisp	base	mem	rm	-	-
+form	MovsdBaseDispReg	movsd	F2	0F 11	/r	-	-	writesMemory	-	-	-
+operand	MovsdBaseDispReg	base	mem	rm	-	-
+operand	MovsdBaseDispReg	src	xmm	reg	read	-
+form	MovsdRegBaseIndex8Disp	movsd	F2	0F 10	/r	-	-	readsMemory	-	-	-
+operand	MovsdRegBaseIndex8Disp	dest	xmm	reg	write	-
+operand	MovsdRegBaseIndex8Disp	base	memIndex	rm	-	8
+form	MovsdBaseIndex8DispReg	movsd	F2	0F 11	/r	-	-	writesMemory	-	-	-
+operand	MovsdBaseIndex8DispReg	base	memIndex	rm	-	8
+operand	MovsdBaseIndex8DispReg	src	xmm	reg	read	-
+form	MovsdRegRip	movsd	F2	0F 10	/r	-	-	readsMemory	-	-	-
+operand	MovsdRegRip	dest	xmm	reg	write	-
+operand	MovsdRegRip	disp	rip	rm	-	-
+form	MovupsRegBaseDisp	movups	-	0F 10	/r	-	-	readsMemory	-	-	-
+operand	MovupsRegBaseDisp	dest	xmm	reg	write	-
+operand	MovupsRegBaseDisp	base	mem	rm	-	-
+form	MovapsRegRip	movaps	-	0F 28	/r	-	-	readsMemory	-	-	-
+operand	MovapsRegRip	dest	xmm	reg	write	-
+operand	MovapsRegRip	disp	rip	rm	-	-
+form	MovupsBaseDispReg	movups	-	0F 11	/r	-	-	writesMemory	-	-	-
+operand	MovupsBaseDispReg	base	mem	rm	-	-
+operand	MovupsBaseDispReg	src	xmm	reg	read	-
+form	MovupsRegBaseIndex1Disp	movups	-	0F 10	/r	-	-	readsMemory	-	-	-
+operand	MovupsRegBaseIndex1Disp	dest	xmm	reg	write	-
+operand	MovupsRegBaseIndex1Disp	base	memIndex	rm	-	1
+form	MovupsBaseIndex1DispReg	movups	-	0F 11	/r	-	-	writesMemory	-	-	-
+operand	MovupsBaseIndex1DispReg	base	memIndex	rm	-	1
+operand	MovupsBaseIndex1DispReg	src	xmm	reg	read	-
+# The integer forms of SSE2, SSSE3 and SSE4.1 on a whole 128-bit vector (the IR's VecBin and VecShift). A form
+# with a memory operand reads it aligned, as every legacy SSE form but movups does, so its operand is a constant
+# of the read-only data, whose vectors are aligned.
+form	PxorRegReg	pxor	66	0F EF	/r	-	commutes	-	-	-	-
+operand	PxorRegReg	dest	xmm	reg	readWrite	-
+operand	PxorRegReg	src	xmm	rm	read	-
+form	PandRegReg	pand	66	0F DB	/r	-	commutes	-	-	-	-
+operand	PandRegReg	dest	xmm	reg	readWrite	-
+operand	PandRegReg	src	xmm	rm	read	-
+form	PorRegReg	por	66	0F EB	/r	-	commutes	-	-	-	-
+operand	PorRegReg	dest	xmm	reg	readWrite	-
+operand	PorRegReg	src	xmm	rm	read	-
+form	PadddRegReg	paddd	66	0F FE	/r	-	commutes	-	-	-	-
+operand	PadddRegReg	dest	xmm	reg	readWrite	-
+operand	PadddRegReg	src	xmm	rm	read	-
+form	PaddqRegReg	paddq	66	0F D4	/r	-	commutes	-	-	-	-
+operand	PaddqRegReg	dest	xmm	reg	readWrite	-
+operand	PaddqRegReg	src	xmm	rm	read	-
+form	PxorRegRip	pxor	66	0F EF	/r	-	-	readsMemory	-	-	-
+operand	PxorRegRip	dest	xmm	reg	readWrite	-
+operand	PxorRegRip	disp	rip	rm	-	-
+form	PandRegRip	pand	66	0F DB	/r	-	-	readsMemory	-	-	-
+operand	PandRegRip	dest	xmm	reg	readWrite	-
+operand	PandRegRip	disp	rip	rm	-	-
+form	PorRegRip	por	66	0F EB	/r	-	-	readsMemory	-	-	-
+operand	PorRegRip	dest	xmm	reg	readWrite	-
+operand	PorRegRip	disp	rip	rm	-	-
+form	PadddRegRip	paddd	66	0F FE	/r	-	-	readsMemory	-	-	-
+operand	PadddRegRip	dest	xmm	reg	readWrite	-
+operand	PadddRegRip	disp	rip	rm	-	-
+form	PaddqRegRip	paddq	66	0F D4	/r	-	-	readsMemory	-	-	-
+operand	PaddqRegRip	dest	xmm	reg	readWrite	-
+operand	PaddqRegRip	disp	rip	rm	-	-
+form	PshufbRegReg	pshufb	66	0F 38 00	/r	-	-	-	-	-	-
+operand	PshufbRegReg	dest	xmm	reg	readWrite	-
+operand	PshufbRegReg	src	xmm	rm	read	-
+form	PshufbRegRip	pshufb	66	0F 38 00	/r	-	-	readsMemory	-	-	-
+operand	PshufbRegRip	dest	xmm	reg	readWrite	-
+operand	PshufbRegRip	disp	rip	rm	-	-
+form	PsrlqRegImm8	psrlq	66	0F 73	/2	-	-	-	-	-	-
+operand	PsrlqRegImm8	dest	xmm	rm	readWrite	-
+operand	PsrlqRegImm8	imm	imm8	-	-	-
+form	PsrldqRegImm8	psrldq	66	0F 73	/3	-	-	-	-	-	-
+operand	PsrldqRegImm8	dest	xmm	rm	readWrite	-
+operand	PsrldqRegImm8	imm	imm8	-	-	-
+form	PsllqRegImm8	psllq	66	0F 73	/6	-	-	-	-	-	-
+operand	PsllqRegImm8	dest	xmm	rm	readWrite	-
+operand	PsllqRegImm8	imm	imm8	-	-	-
+form	PslldqRegImm8	pslldq	66	0F 73	/7	-	-	-	-	-	-
+operand	PslldqRegImm8	dest	xmm	rm	readWrite	-
+operand	PslldqRegImm8	imm	imm8	-	-	-
+form	PsrldRegImm8	psrld	66	0F 72	/2	-	-	-	-	-	-
+operand	PsrldRegImm8	dest	xmm	rm	readWrite	-
+operand	PsrldRegImm8	imm	imm8	-	-	-
+form	PslldRegImm8	pslld	66	0F 72	/6	-	-	-	-	-	-
+operand	PslldRegImm8	dest	xmm	rm	readWrite	-
+operand	PslldRegImm8	imm	imm8	-	-	-
+form	PinsrqXmmRegImm8	pinsrq	66	0F 3A 22	/r	-	rexW	-	-	-	-
+operand	PinsrqXmmRegImm8	dest	xmm	reg	readWrite	-
+operand	PinsrqXmmRegImm8	src	reg	rm	read	-
+operand	PinsrqXmmRegImm8	imm	imm8	-	-	-
+form	PextrqRegXmmImm8	pextrq	66	0F 3A 16	/r	-	rexW	-	-	-	-
+operand	PextrqRegXmmImm8	dest	reg	rm	write	-
+operand	PextrqRegXmmImm8	src	xmm	reg	read	-
+operand	PextrqRegXmmImm8	imm	imm8	-	-	-
+# The shuffles of SSE2 and SSE4.1 by an immediate: pshufd's 32-bit lanes, palignr's bytes of two vectors and
+# pblendw's 16-bit lanes.
+form	PshufdRegRegImm8	pshufd	66	0F 70	/r	-	-	-	-	-	-
+operand	PshufdRegRegImm8	dest	xmm	reg	write	-
+operand	PshufdRegRegImm8	src	xmm	rm	read	-
+operand	PshufdRegRegImm8	imm	imm8	-	-	-
+form	PalignrRegRegImm8	palignr	66	0F 3A 0F	/r	-	-	-	-	-	-
+operand	PalignrRegRegImm8	dest	xmm	reg	readWrite	-
+operand	PalignrRegRegImm8	src	xmm	rm	read	-
+operand	PalignrRegRegImm8	imm	imm8	-	-	-
+form	PblendwRegRegImm8	pblendw	66	0F 3A 0E	/r	-	-	-	-	-	-
+operand	PblendwRegRegImm8	dest	xmm	reg	readWrite	-
+operand	PblendwRegRegImm8	src	xmm	rm	read	-
+operand	PblendwRegRegImm8	imm	imm8	-	-	-
+# AES-NI's rounds and PCLMULQDQ's carry-less product.
+form	AesencRegReg	aesenc	66	0F 38 DC	/r	-	-	-	-	-	-
+operand	AesencRegReg	dest	xmm	reg	readWrite	-
+operand	AesencRegReg	src	xmm	rm	read	-
+form	AesenclastRegReg	aesenclast	66	0F 38 DD	/r	-	-	-	-	-	-
+operand	AesenclastRegReg	dest	xmm	reg	readWrite	-
+operand	AesenclastRegReg	src	xmm	rm	read	-
+form	AesdecRegReg	aesdec	66	0F 38 DE	/r	-	-	-	-	-	-
+operand	AesdecRegReg	dest	xmm	reg	readWrite	-
+operand	AesdecRegReg	src	xmm	rm	read	-
+form	AesdeclastRegReg	aesdeclast	66	0F 38 DF	/r	-	-	-	-	-	-
+operand	AesdeclastRegReg	dest	xmm	reg	readWrite	-
+operand	AesdeclastRegReg	src	xmm	rm	read	-
+form	AesimcRegReg	aesimc	66	0F 38 DB	/r	-	-	-	-	-	-
+operand	AesimcRegReg	dest	xmm	reg	write	-
+operand	AesimcRegReg	src	xmm	rm	read	-
+form	PclmulqdqRegRegImm8	pclmulqdq	66	0F 3A 44	/r	-	-	-	-	-	-
+operand	PclmulqdqRegRegImm8	dest	xmm	reg	readWrite	-
+operand	PclmulqdqRegRegImm8	src	xmm	rm	read	-
+operand	PclmulqdqRegRegImm8	imm	imm8	-	-	-
+# The SHA extensions' SHA-256 instructions, which have no prefix: sha256rnds2 reads its third operand, the
+# message words with their constants, in xmm0.
+form	Sha256rnds2RegReg	sha256rnds2	-	0F 38 CB	/r	-	legacyOnly	-	xmm0	-	-
+operand	Sha256rnds2RegReg	dest	xmm	reg	readWrite	-
+operand	Sha256rnds2RegReg	src	xmm	rm	read	-
+form	Sha256msg1RegReg	sha256msg1	-	0F 38 CC	/r	-	legacyOnly	-	-	-	-
+operand	Sha256msg1RegReg	dest	xmm	reg	readWrite	-
+operand	Sha256msg1RegReg	src	xmm	rm	read	-
+form	Sha256msg2RegReg	sha256msg2	-	0F 38 CD	/r	-	legacyOnly	-	-	-	-
+operand	Sha256msg2RegReg	dest	xmm	reg	readWrite	-
+operand	Sha256msg2RegReg	src	xmm	rm	read	-
+# The SHA extensions' SHA-1 instructions: sha1rnds4's round function is its immediate, and sha1nexte, sha1msg1 and
+# sha1msg2 take two vectors as sha256msg1 does.
+form	Sha1rnds4RegRegImm8	sha1rnds4	-	0F 3A CC	/r	-	legacyOnly	-	-	-	-
+operand	Sha1rnds4RegRegImm8	dest	xmm	reg	readWrite	-
+operand	Sha1rnds4RegRegImm8	src	xmm	rm	read	-
+operand	Sha1rnds4RegRegImm8	imm	imm8	-	-	-
+form	Sha1nexteRegReg	sha1nexte	-	0F 38 C8	/r	-	legacyOnly	-	-	-	-
+operand	Sha1nexteRegReg	dest	xmm	reg	readWrite	-
+operand	Sha1nexteRegReg	src	xmm	rm	read	-
+form	Sha1msg1RegReg	sha1msg1	-	0F 38 C9	/r	-	legacyOnly	-	-	-	-
+operand	Sha1msg1RegReg	dest	xmm	reg	readWrite	-
+operand	Sha1msg1RegReg	src	xmm	rm	read	-
+form	Sha1msg2RegReg	sha1msg2	-	0F 38 CA	/r	-	legacyOnly	-	-	-	-
+operand	Sha1msg2RegReg	dest	xmm	reg	readWrite	-
+operand	Sha1msg2RegReg	src	xmm	rm	read	-
+# The search of bytes: pcmpeqb makes a byte of 255 where the bytes of its two vectors are equal and 0 where they are
+# not, and pmovmskb gathers the top bit of each byte of its vector into the low 16 bits of a general register.
+form	PcmpeqbRegReg	pcmpeqb	66	0F 74	/r	-	commutes	-	-	-	-
+operand	PcmpeqbRegReg	dest	xmm	reg	readWrite	-
+operand	PcmpeqbRegReg	src	xmm	rm	read	-
+form	PmovmskbRegXmm	pmovmskb	66	0F D7	/r	-	-	-	-	-	-
+operand	PmovmskbRegXmm	dest	reg	reg	write	-
+operand	PmovmskbRegXmm	src	xmm	rm	read	-
+# xgetbv reads the extended control register that ecx names into edx:eax: the state the operating system saves, which
+# cpuid's OSXSAVE bit says it may be asked for. ecx is left as it was.
+form	Xgetbv	xgetbv	-	0F 01 D0	-	-	-	-	rcx	rax rdx	-
+# cpuid reads the leaf in eax and the subleaf in ecx, and writes the four registers of its answer.
+form	Cpuid	cpuid	-	0F A2	-	-	-	-	rax rcx	rax rbx rcx rdx	-
+# The shifts are one opcode, F7, of three prefixes: shlx 66, sarx F3, shrx F2.
+# andn gives the second operand without the bits of the first: the first is the vvvv register, and it sets the sign and
+# zero flags of its result and clears the carry and overflow flags.
+# vzeroupper clears the upper halves of every ymm register, which a function at level avx2 writes before a call and a
+# return (the VEX twins of the xmm forms are made of the legacy forms, vexTwins).
+form	Vzeroupper	vzeroupper	-	77	-	np 0F	-	-	-	-	-
+form	RorxRegRegImm8	rorx	-	F0	/r	F2 0F3A	rexW	-	-	-	-
+operand	RorxRegRegImm8	dest	reg	reg	write	-
+operand	RorxRegRegImm8	src	reg	rm	read	-
+operand	RorxRegRegImm8	imm	imm8	-	-	-
+form	Rorx32RegRegImm8	rorx	-	F0	/r	F2 0F3A	-	-	-	-	-
+operand	Rorx32RegRegImm8	dest	reg	reg	write	-
+operand	Rorx32RegRegImm8	src	reg	rm	read	-
+operand	Rorx32RegRegImm8	imm	imm8	-	-	-
+form	ShlxRegRegReg	shlx	-	F7	/r	66 0F38	rexW	-	-	-	-
+operand	ShlxRegRegReg	dest	reg	reg	write	-
+operand	ShlxRegRegReg	src	reg	rm	read	-
+operand	ShlxRegRegReg	count	reg	vvvv	read	-
+form	Shlx32RegRegReg	shlx	-	F7	/r	66 0F38	-	-	-	-	-
+operand	Shlx32RegRegReg	dest	reg	reg	write	-
+operand	Shlx32RegRegReg	src	reg	rm	read	-
+operand	Shlx32RegRegReg	count	reg	vvvv	read	-
+form	ShrxRegRegReg	shrx	-	F7	/r	F2 0F38	rexW	-	-	-	-
+operand	ShrxRegRegReg	dest	reg	reg	write	-
+operand	ShrxRegRegReg	src	reg	rm	read	-
+operand	ShrxRegRegReg	count	reg	vvvv	read	-
+form	Shrx32RegRegReg	shrx	-	F7	/r	F2 0F38	-	-	-	-	-
+operand	Shrx32RegRegReg	dest	reg	reg	write	-
+operand	Shrx32RegRegReg	src	reg	rm	read	-
+operand	Shrx32RegRegReg	count	reg	vvvv	read	-
+form	SarxRegRegReg	sarx	-	F7	/r	F3 0F38	rexW	-	-	-	-
+operand	SarxRegRegReg	dest	reg	reg	write	-
+operand	SarxRegRegReg	src	reg	rm	read	-
+operand	SarxRegRegReg	count	reg	vvvv	read	-
+form	Sarx32RegRegReg	sarx	-	F7	/r	F3 0F38	-	-	-	-	-
+operand	Sarx32RegRegReg	dest	reg	reg	write	-
+operand	Sarx32RegRegReg	src	reg	rm	read	-
+operand	Sarx32RegRegReg	count	reg	vvvv	read	-
+form	AndnRegRegReg	andn	-	F2	/r	np 0F38	rexW	setsFlags	-	-	-
+operand	AndnRegRegReg	dest	reg	reg	write	-
+operand	AndnRegRegReg	clear	reg	vvvv	read	-
+operand	AndnRegRegReg	src	reg	rm	read	-
+form	Andn32RegRegReg	andn	-	F2	/r	np 0F38	-	setsFlags	-	-	-
+operand	Andn32RegRegReg	dest	reg	reg	write	-
+operand	Andn32RegRegReg	clear	reg	vvvv	read	-
+operand	Andn32RegRegReg	src	reg	rm	read	-
+# The forms of AVX2 on a whole ymm register that have no legacy form to be the counterpart of (the others are
+# wideTwins), which the SHA routines are written with: vperm2i128 takes each 128-bit half of its result from one of the
+# four halves of its two sources (the immediate's low and high nibbles), vinserti128 replaces the half the immediate's
+# bit 0 names of its vvvv source by an xmm register, vbroadcasti128 repeats the 16 bytes at an address, and vpblendd
+# takes each 32-bit lane of its result from one of two sources by a bit of the immediate.
+form	Vperm2i128YmmRegRegRegImm8	vperm2i128	-	46	/r	66 0F3A 256	-	-	-	-	-
+operand	Vperm2i128YmmRegRegRegImm8	dest	xmm	reg	write	-
+operand	Vperm2i128YmmRegRegRegImm8	left	xmm	vvvv	read	-
+operand	Vperm2i128YmmRegRegRegImm8	src	xmm	rm	read	-
+operand	Vperm2i128YmmRegRegRegImm8	imm	imm8	-	-	-
+form	Vinserti128YmmRegRegRegImm8	vinserti128	-	38	/r	66 0F3A 256	-	-	-	-	-
+operand	Vinserti128YmmRegRegRegImm8	dest	xmm	reg	write	-
+operand	Vinserti128YmmRegRegRegImm8	left	xmm	vvvv	read	-
+operand	Vinserti128YmmRegRegRegImm8	src	xmm	rm	read	-
+operand	Vinserti128YmmRegRegRegImm8	imm	imm8	-	-	-
+form	VpblenddYmmRegRegRegImm8	vpblendd	-	02	/r	66 0F3A 256	-	-	-	-	-
+operand	VpblenddYmmRegRegRegImm8	dest	xmm	reg	write	-
+operand	VpblenddYmmRegRegRegImm8	left	xmm	vvvv	read	-
+operand	VpblenddYmmRegRegRegImm8	src	xmm	rm	read	-
+operand	VpblenddYmmRegRegRegImm8	imm	imm8	-	-	-
+form	Vbroadcasti128YmmRegRip	vbroadcasti128	-	5A	/r	66 0F38 256	-	readsMemory	-	-	-
+operand	Vbroadcasti128YmmRegRip	dest	xmm	reg	write	-
+operand	Vbroadcasti128YmmRegRip	disp	rip	rm	-	-
+
+twins
+
+form	Int3	int3	-	CC	-	-	-	-	-	-	-
+form	Nop1	nop	-	90	-	-	-	-	-	-	-
+form	Nop2	nop	66	90	-	-	-	-	-	-	-
+form	Nop3	nop	-	0F 1F 00	-	-	-	-	-	-	-
+form	Nop4	nop	-	0F 1F 40 00	-	-	-	-	-	-	-
+form	Nop5	nop	-	0F 1F 44 00 00	-	-	-	-	-	-	-
+form	Nop6	nop	66	0F 1F 44 00 00	-	-	-	-	-	-	-
+form	Nop7	nop	-	0F 1F 80 00 00 00 00	-	-	-	-	-	-	-
+form	Nop8	nop	-	0F 1F 84 00 00 00 00 00	-	-	-	-	-	-	-
+form	Nop9	nop	66	0F 1F 84 00 00 00 00 00	-	-	-	-	-	-	-
+
+wide	MovapsRegReg
+wide	MovupsRegBaseDisp
+wide	MovupsBaseDispReg
+wide	MovupsRegBaseIndex1Disp
+wide	MovupsBaseIndex1DispReg
+wide	XorpsRegReg
+wide	PxorRegReg
+wide	PandRegReg
+wide	PorRegReg
+wide	PadddRegReg
+wide	PaddqRegReg
+wide	PshufbRegReg
+wide	PsrlqRegImm8
+wide	PsllqRegImm8
+wide	PsrldRegImm8
+wide	PslldRegImm8
+wide	PshufdRegRegImm8
+wide	PalignrRegRegImm8
+wide	PcmpeqbRegReg
+wide	PmovmskbRegXmm
+
+choice	AddRegImm	AddRegImm8 AddRegImm32
+choice	AndRegImm	AndRegImm8 AndRegImm32
+choice	SubRegImm	SubRegImm8 SubRegImm32
+choice	CmpRegImm	CmpRegImm8 CmpRegImm32
+choice	MovRegImm	MovRegImm32 MovRegImm32Signed MovRegImm64
+
+sequence	SetccRax
+operand	SetccRax	cond	cond	-	-	-
+step	SetccRax	SetccReg	cond rax
+step	SetccRax	MovzxRegReg8	rax rax

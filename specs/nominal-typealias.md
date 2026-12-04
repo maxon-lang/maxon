@@ -75,8 +75,10 @@ types, and a value crosses from one to the other only through `as` (`specs/typea
 ### The doors — one refusal each
 
 <!-- test: error.wide-into-narrow-parameter -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function takesNarrow(n Narrow) returns Narrow
@@ -114,9 +116,11 @@ error E3005: <fragment>:11:9: argument type mismatch for 'v': expected 'Score', 
 ```
 
 <!-- test: error.narrow-into-wide-parameter -->
+<!-- positions: moved -->
 The rejection is symmetric: a range that FITS is not a type that matches.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function takesWide(w Wide) returns Wide
@@ -135,11 +139,14 @@ error E3005: <fragment>:11:10: argument type mismatch for 'w': expected 'Wide', 
 ```
 
 <!-- test: error.an-aliased-index-into-array-get -->
+<!-- positions: moved -->
 `Array.get` declares its index `ElementIndex`, so a value of another alias is refused there like at any
 other parameter.
 ```maxon
 typealias Offset = int(0 to u64.max)
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function main() returns ExitCode
@@ -156,9 +163,12 @@ error E3005: <fragment>:10:19: argument type mismatch for 'index': expected 'Ele
 ```
 
 <!-- test: error.an-aliased-index-into-array-set -->
+<!-- positions: moved -->
 ```maxon
 typealias Offset = int(0 to u64.max)
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function main() returns ExitCode
@@ -175,9 +185,12 @@ error E3005: <fragment>:10:11: argument type mismatch for 'index': expected 'Ele
 ```
 
 <!-- test: error.an-aliased-length-into-array-resize -->
+<!-- positions: moved -->
 ```maxon
 typealias Offset = int(0 to u64.max)
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function main() returns ExitCode
@@ -193,9 +206,11 @@ error E3005: <fragment>:9:7: argument type mismatch for 'newLength': expected 'E
 ```
 
 <!-- test: error.array-count-into-another-alias -->
+<!-- positions: moved -->
 `count()` answers a `Count`, which is not the parameter's alias.
 ```maxon
 typealias Narrow = int(0 to 1000)
+
 typealias NarrowArray = Array with Narrow
 
 function takesNarrow(n Narrow) returns Narrow
@@ -215,8 +230,11 @@ error E3005: <fragment>:12:10: argument type mismatch for 'n': expected 'Narrow'
 ```
 
 <!-- test: error.array-count-cast-to-count-is-unneeded -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 typealias Narrow = int(0 to 1000)
+
 typealias NarrowArray = Array with Narrow
 
 function main() returns ExitCode
@@ -237,6 +255,7 @@ error E3010: <fragment>:8:22: unneeded cast: 'Count' already fits in 'Count'
 holding `Count` would refuse it with E3005.
 ```maxon
 typealias Narrow = int(0 to 1000)
+
 typealias NarrowArray = Array with Narrow
 
 function firstIndex() returns ElementIndex
@@ -244,7 +263,7 @@ function firstIndex() returns ElementIndex
 end 'firstIndex'
 
 function main() returns ExitCode
-	let arr = NarrowArray.create(0)
+	var arr = NarrowArray.create(0)
 	arr.push(4)
 	var n = arr.count() as ElementIndex
 	print("{n}")
@@ -261,6 +280,7 @@ end 'main'
 Every collection's `count()` is a `Count`, so each goes to a `Count` parameter with no cast.
 ```maxon
 typealias Narrow = int(0 to 1000)
+
 typealias NarrowArray = Array with Narrow
 
 function takesCount(n Count) returns Count
@@ -268,7 +288,7 @@ function takesCount(n Count) returns Count
 end 'takesCount'
 
 function main() returns ExitCode
-	let arr = NarrowArray.create(0)
+	var arr = NarrowArray.create(0)
 	arr.push(4)
 	let list = List from [10, 20]
 	let map = [1: 10, 2: 20, 3: 30]
@@ -308,9 +328,11 @@ end 'main'
 ```
 
 <!-- test: error.an-element-index-is-not-a-count -->
+<!-- positions: moved -->
 A position is an `ElementIndex`, and an `ElementIndex` is not a `Count`.
 ```maxon
 typealias Narrow = int(0 to 1000)
+
 typealias NarrowArray = Array with Narrow
 
 function takesCount(n Count) returns Count
@@ -320,11 +342,9 @@ end 'takesCount'
 function main() returns ExitCode
 	var arr = NarrowArray.create(0)
 	arr.push(4)
-
-	for (position, _) in arr.withIterator() 'eachElement'
-		print("{takesCount(position.index())}\n")
+	for (position, _) in arr.enumerated() 'eachElement'
+		print("{takesCount(position)}\n")
 	end 'eachElement'
-
 	return 0
 end 'main'
 ```
@@ -336,10 +356,11 @@ error E3005: <fragment>:14:11: argument type mismatch for 'n': expected 'Count',
 Two `Count` subtypes compare through their common ancestor with no cast.
 ```maxon
 typealias Narrow = int(0 to 1000)
+
 typealias NarrowArray = Array with Narrow
 
 function main() returns ExitCode
-	let arr = NarrowArray.create(0)
+	var arr = NarrowArray.create(0)
 	arr.push(4)
 	arr.push(9)
 	let text = "a😀"
@@ -362,6 +383,7 @@ same
 A processor count and an array count are both `Count`s, so they compare with no cast.
 ```maxon
 typealias Narrow = int(0 to 1000)
+
 typealias NarrowArray = Array with Narrow
 
 function main() returns ExitCode
@@ -382,15 +404,17 @@ An alias that `implements` another is its subtype: a `BlockId` goes wherever an 
 expected, with no cast.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function main() returns ExitCode
-	let rows = RowArray.create(0)
+	var rows = RowArray.create(0)
 	rows.push(4)
 	rows.push(9)
 	let last = 1 as BlockId
-	let r = try rows.get(last) otherwise 0
+	let r = rows.get(last)
 	print("{r}")
 	return 0
 end 'main'
@@ -403,6 +427,7 @@ end 'main'
 `typealias LoopHead = int(0 to u64.max) implements BlockId` is a subtype of `BlockId` and of `ElementIndex` both.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias LoopHead = int(0 to u64.max) implements BlockId
 
 function takesBlock(b BlockId) returns BlockId
@@ -426,9 +451,11 @@ end 'main'
 ```
 
 <!-- test: error.a-sibling-subtype-is-refused -->
+<!-- positions: moved -->
 Two subtypes of one alias do not meet: a `VarId` is not a `BlockId`.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias VarId = int(0 to u64.max) implements ElementIndex
 
 function takesBlock(b BlockId) returns BlockId
@@ -477,9 +504,9 @@ function takesBlock(b BlockId) returns BlockId
 end 'takesBlock'
 
 function report(block BlockId, offset ElementIndex)
-	let a = takesBlock(block + offset)
-	let b = takesBlock(offset + block)
-	let c = takesBlock(block + 1)
+	let a = takesBlock(try block + offset otherwise panic("out of range"))
+	let b = takesBlock(try offset + block otherwise panic("out of range"))
+	let c = takesBlock(try block + 1 otherwise panic("out of range"))
 	print("{a} {b} {c}")
 end 'report'
 
@@ -497,6 +524,7 @@ An arithmetic expression satisfies a target alias when ANY of its operands does:
 to a `BlockId` parameter, to a `VarId` parameter, and to an `ElementIndex` one.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias VarId = int(0 to u64.max) implements ElementIndex
 
 function takesBlock(b BlockId) returns BlockId
@@ -528,11 +556,14 @@ end 'main'
 ```
 
 <!-- test: a-mixed-expression-is-guarded-as-its-destination -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `takesBlock(block + varId)` computes the sum into a temporary `BlockId`, so the sum must pass
 `BlockId`'s range check at the door.
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 function takesBlock(b BlockId) returns BlockId
@@ -558,9 +589,12 @@ Stack trace:
 ```
 
 <!-- test: a-mixed-expression-is-guarded-as-a-struct-literal-field -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 type Holder
@@ -588,9 +622,12 @@ Stack trace:
   in mrt_start
 ```
 <!-- test: a-mixed-expression-is-guarded-as-an-assigned-field -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 type Holder
@@ -622,7 +659,9 @@ Stack trace:
 <!-- test: a-mixed-expression-in-range-is-stored-in-a-field -->
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 type Holder
@@ -630,7 +669,7 @@ type Holder
 	export var other as VarId
 
 	static function create(block BlockId, varId VarId) returns Self
-		return Self{block: block + varId, other: block + varId}
+		return Self{block: try block + varId otherwise panic("out of range"), other: try block + varId otherwise panic("out of range")}
 	end 'create'
 end 'Holder'
 
@@ -644,9 +683,12 @@ end 'main'
 7 7
 ```
 <!-- test: a-mixed-expression-is-guarded-as-its-otherwise-merge -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 enum Miss
@@ -657,7 +699,6 @@ function find(ok bool) returns BlockId throws Miss
 	if not ok 'missing'
 		throw Miss.none
 	end 'missing'
-
 	return 1
 end 'find'
 
@@ -682,9 +723,12 @@ Stack trace:
   in mrt_start
 ```
 <!-- test: a-mixed-expression-is-guarded-as-its-match-arm-merge -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 enum Pick
@@ -717,9 +761,12 @@ Stack trace:
   in mrt_start
 ```
 <!-- test: a-mixed-expression-into-a-nominal-parameter-is-guarded-at-the-call -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 function show(b BlockId) returns String
@@ -744,9 +791,13 @@ Stack trace:
 ```
 
 <!-- test: error.a-mixed-expression-no-operand-of-which-fits-the-field -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- positions: moved -->
 ```maxon
 typealias Small = int(0 to 10)
+
 typealias BlockId = int(0 to 10) implements Small
+
 typealias VarId = int(0 to 10) implements Small
 
 type Holder
@@ -771,7 +822,9 @@ error E3005: <fragment>:10:15: cannot assign a value of type 'VarId' to field 'b
 `ElementIndex`: it passes to an `ElementIndex` parameter and indexes an Array with no cast.
 ```maxon
 typealias FooId = int(0 to 1000) implements ElementIndex
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function takesIndex(i ElementIndex) returns ElementIndex
@@ -779,12 +832,12 @@ function takesIndex(i ElementIndex) returns ElementIndex
 end 'takesIndex'
 
 function main() returns ExitCode
-	let rows = RowArray.create(0)
+	var rows = RowArray.create(0)
 	rows.push(4)
 	rows.push(9)
 	let foo = 1 as FooId
 	let i = takesIndex(foo)
-	let r = try rows.get(foo) otherwise 0
+	let r = rows.get(foo)
 	print("{i} {r}")
 	return 0
 end 'main'
@@ -796,6 +849,7 @@ end 'main'
 <!-- test: an-implements-alias-is-transitive -->
 ```maxon
 typealias FooId = int(0 to 1000) implements ElementIndex
+
 typealias BarId = int(0 to 10) implements FooId
 
 function takesIndex(i ElementIndex) returns ElementIndex
@@ -817,8 +871,10 @@ end 'main'
 ```
 
 <!-- test: error.an-implements-range-must-fit-its-parent -->
+<!-- positions: moved -->
 ```maxon
 typealias FooId = int(0 to 1000)
+
 typealias WideId = int(0 to 5000) implements FooId
 
 function main() returns ExitCode
@@ -832,12 +888,14 @@ error E3178: <fragment>:3:46: typealias 'WideId' does not fit the alias it imple
 ```
 
 <!-- test: error.an-implements-alias-must-share-its-parents-primitive -->
+<!-- positions: moved -->
 ```maxon
 typealias FooId = int(0 to 1000)
+
 typealias Ratio = float(0.0 to 1.0) implements FooId
 
 function main() returns ExitCode
-	let r = 0.5 as Ratio
+	let r = try 0.5 as Ratio otherwise panic("out of range")
 	print("{r}")
 	return 0
 end 'main'
@@ -847,6 +905,7 @@ error E3178: <fragment>:3:48: typealias 'Ratio' does not fit the alias it implem
 ```
 
 <!-- test: a-value-narrowed-into-an-implements-alias-is-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias FooId = int(0 to 1000) implements ElementIndex
 
@@ -875,7 +934,9 @@ Stack trace:
 The arms of a ternary over two subtypes of one alias join to that alias.
 ```maxon
 typealias Base = int(0 to 1000)
+
 typealias Left = int(0 to 100) implements Base
+
 typealias Right = int(0 to 200) implements Base
 
 function leftOf() returns Left
@@ -903,7 +964,9 @@ end 'main'
 <!-- test: a-match-over-two-siblings-joins-to-their-parent -->
 ```maxon
 typealias Base = int(0 to 1000)
+
 typealias Left = int(0 to 100) implements Base
+
 typealias Right = int(0 to 200) implements Base
 
 enum Side
@@ -937,9 +1000,12 @@ end 'main'
 ```
 
 <!-- test: error.a-joined-ternary-is-its-parent-not-its-arm -->
+<!-- positions: moved -->
 ```maxon
 typealias Base = int(0 to 1000)
+
 typealias Left = int(0 to 100) implements Base
+
 typealias Right = int(0 to 200) implements Base
 
 function leftOf() returns Left
@@ -965,8 +1031,10 @@ error E3005: <fragment>:20:10: argument type mismatch for 'l': expected 'Left', 
 ```
 
 <!-- test: error.a-ternary-over-unrelated-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Left = int(0 to 100)
+
 typealias Right = int(0 to 200)
 
 function leftOf() returns Left
@@ -993,6 +1061,7 @@ parent.
 ```maxon
 // --- file: a/a.maxon
 typealias Small = int(0 to 100)
+
 typealias Id = int(0 to 10) implements Small
 
 function takeSmall(s Small) returns ExitCode
@@ -1006,6 +1075,7 @@ end 'checkA'
 
 // --- file: b/b.maxon
 typealias Big = int(0 to 1000)
+
 typealias Id = int(0 to 10) implements Big
 
 function takeBig(b Big) returns ExitCode
@@ -1019,7 +1089,7 @@ end 'checkB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return checkA() + checkB()
+	return try a.checkA() + b.checkB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1076,8 +1146,11 @@ end 'main'
 ```
 
 <!-- test: error.an-expression-no-operand-of-which-satisfies-the-target -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- positions: moved -->
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias VarId = int(0 to u64.max) implements ElementIndex
 
 function takesBlock(b BlockId) returns BlockId
@@ -1097,10 +1170,13 @@ error E3005: <fragment>:12:10: argument type mismatch for 'b': expected 'BlockId
 ```
 
 <!-- test: error.a-bound-mixed-expression-is-the-common-ancestor -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- positions: moved -->
 With no target where it lands, `block + varId` takes the nearest common ancestor of its operands, so
 `x` is an `ElementIndex` and no longer satisfies `BlockId`.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias VarId = int(0 to u64.max) implements ElementIndex
 
 function takesBlock(b BlockId) returns BlockId
@@ -1137,11 +1213,14 @@ error E2015: <fragment>:2:21: Unsupported: a typealias over 'identifier' (a type
 ```
 
 <!-- test: error.an-alias-over-the-same-range-is-still-distinct -->
+<!-- positions: moved -->
 Only an alias that `implements` another is compatible with it. One spelled over the same range is its own
 type.
 ```maxon
 typealias Position = int(0 to u64.max)
+
 typealias Row = int(0 to 1000)
+
 typealias RowArray = Array with Row
 
 function main() returns ExitCode
@@ -1162,6 +1241,7 @@ A `return` is the one door that converts by itself: `return n` from a `returns W
 `return n as Wide`.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function widen(n Narrow) returns Wide
@@ -1244,8 +1324,10 @@ error E3005: <fragment>:11:2: Cannot return 'Slot' from function declared to ret
 ```
 
 <!-- test: error.rebind-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function main() returns ExitCode
@@ -1261,8 +1343,10 @@ error E3005: <fragment>:8:2: cannot assign a value of type 'Narrow' to variable 
 ```
 
 <!-- test: error.otherwise-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 enum Fault implements Error
@@ -1285,8 +1369,10 @@ error E3059: <fragment>:15:10: type mismatch: 'otherwise type 'Narrow' does not 
 ```
 
 <!-- test: error.match-arms-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function pick(k Narrow, n Narrow, w Wide) returns Wide
@@ -1308,8 +1394,10 @@ error E3005: <fragment>:6:10: match arms give incompatible types: 'Wide' vs 'Nar
 ```
 
 <!-- test: error.struct-literal-field-store-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 type Holder
@@ -1331,8 +1419,10 @@ error E3005: <fragment>:9:15: cannot assign a value of type 'Narrow' to field 'w
 ```
 
 <!-- test: error.struct-field-assignment-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 type Holder
@@ -1356,8 +1446,10 @@ error E3005: <fragment>:16:4: cannot assign a value of type 'Narrow' to field 'w
 ```
 
 <!-- test: error.union-payload-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 union Slot
@@ -1379,11 +1471,14 @@ error E3005: <fragment>:12:21: type mismatch: 'expected Wide, got Narrow' — ca
 ```
 
 <!-- test: error.array-push-across-aliases -->
+<!-- positions: moved -->
 An array element is a slot like any other: `push` into an `Array with Wide` takes a `Wide`, and a `Narrow`
 is not one.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function main() returns ExitCode
@@ -1398,9 +1493,12 @@ error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide'
 ```
 
 <!-- test: error.array-set-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function main() returns ExitCode
@@ -1415,9 +1513,12 @@ error E3005: <fragment>:9:12: argument type mismatch for 'value': expected 'Wide
 ```
 
 <!-- test: error.array-insert-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function main() returns ExitCode
@@ -1432,10 +1533,13 @@ error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide'
 ```
 
 <!-- test: error.array-literal-element-across-aliases -->
+<!-- positions: moved -->
 `WideArray from [n]` stores `n` into a `Wide` slot, so it is refused as `push` is.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function main() returns ExitCode
@@ -1449,9 +1553,12 @@ error E3005: <fragment>:8:30: argument type mismatch for 'value': expected 'Wide
 ```
 
 <!-- test: error.array-later-literal-element-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function main() returns ExitCode
@@ -1465,9 +1572,12 @@ error E3005: <fragment>:8:33: argument type mismatch for 'value': expected 'Wide
 ```
 
 <!-- test: error.array-grow-filled-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function main() returns ExitCode
@@ -1482,9 +1592,12 @@ error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide'
 ```
 
 <!-- test: error.array-refill-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function main() returns ExitCode
@@ -1499,9 +1612,12 @@ error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide'
 ```
 
 <!-- test: error.fixed-array-set-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideVec = FixedArray with 2 Wide
 
 function main() returns ExitCode
@@ -1516,9 +1632,12 @@ error E3005: <fragment>:9:4: argument type mismatch for 'value': expected 'Wide'
 ```
 
 <!-- test: error.map-key-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideMap = Map with (Wide, Wide)
 
 function main() returns ExitCode
@@ -1533,9 +1652,12 @@ error E3005: <fragment>:9:8: argument type mismatch for 'key': expected 'Wide', 
 ```
 
 <!-- test: error.map-value-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideMap = Map with (Wide, Wide)
 
 function main() returns ExitCode
@@ -1550,9 +1672,12 @@ error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Wide'
 ```
 
 <!-- test: error.set-element-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideSet = Set with Wide
 
 function main() returns ExitCode
@@ -1567,9 +1692,12 @@ error E3005: <fragment>:9:4: argument type mismatch for 'element': expected 'Wid
 ```
 
 <!-- test: error.list-append-across-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideList = List with Wide
 
 function main() returns ExitCode
@@ -1584,9 +1712,12 @@ error E3005: <fragment>:9:4: argument type mismatch for 'value': expected 'Wide'
 ```
 
 <!-- test: error.array-push-across-float-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Reals = Array with Real
 
 function main() returns ExitCode
@@ -1601,9 +1732,12 @@ error E3005: <fragment>:9:8: argument type mismatch for 'value': expected 'Real'
 ```
 
 <!-- test: error.array-literal-element-across-float-aliases -->
+<!-- positions: moved -->
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Reals = Array with Real
 
 function main() returns ExitCode
@@ -1621,7 +1755,9 @@ A slot named `Wide` is entered by a `Wide` value, a plain `int` and an `as Wide`
 and a `from [..]` literal alike.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias WideArray = Array with Wide
 
 function narrowed() returns Narrow
@@ -1629,7 +1765,7 @@ function narrowed() returns Narrow
 end 'narrowed'
 
 function main() returns ExitCode
-	let items = WideArray.create(0)
+	var items = WideArray.create(0)
 	let same = 3 as Wide
 	let plain = 4
 	let n = narrowed()
@@ -1652,17 +1788,19 @@ end 'main'
 ```
 
 <!-- test: error.type-argument-fed-a-different-alias -->
+<!-- positions: moved -->
 A generic instance's type argument is a slot like any other: `Box with Integer` takes an `Integer`, and a
 `Narrow` is not one.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Narrow = int(0 to 16)
 
 type Box uses T
 	export var item as T
 
-	static function create(v T) returns Self
-		return Self{item: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 end 'Box'
 
@@ -1680,6 +1818,7 @@ error E3005: <fragment>:17:17: argument type mismatch for 'v': expected 'Integer
 ```
 
 <!-- test: error.a-user-struct-named-parsedint-is-still-a-record -->
+<!-- positions: moved -->
 `stdlib/Builtins.maxon` declares its full-range alias as `FullRangeInt`, so the user `type ParsedInt` is the
 only declaration of its name. The struct's identity is the bare name, so it does not decay: an `int` at a
 `Box with ParsedInt`'s `T` is refused rather than stored in the box and freed as a record.
@@ -1688,15 +1827,15 @@ type ParsedInt
 	export var s as String
 
 	static function make(t String) returns Self
-		return Self{s: t}
+		return Self{s: t.clone()}
 	end 'make'
 end 'ParsedInt'
 
 type Box uses T
 	export var value as T
 
-	static function create(v T) returns Self
-		return Self{value: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
 
@@ -1713,9 +1852,11 @@ error E3005: <fragment>:21:17: argument type mismatch for 'v': expected 'ParsedI
 ```
 
 <!-- test: error.two-names-over-one-range-are-two-types -->
+<!-- positions: moved -->
 The name is the type. Same base, same bounds, different name: refused.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias AlsoSmall = int(0 to 100)
 
 function takesSmall(s Small) returns Small
@@ -1748,10 +1889,12 @@ end 'main'
 ```
 
 <!-- test: error.interface-method-implemented-over-a-different-alias -->
+<!-- positions: moved -->
 A conformance compares the alias each side declares, so an interface method over `Integer` is not implemented by a
 method over `Int`, even though the two ranges are identical.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Int = int(i64.min to i64.max)
 
 interface Sink
@@ -1785,8 +1928,10 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Adder' has 
 ### Operators — two names never meet without a cast
 
 <!-- test: error.mixed-alias-addition -->
+<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function main() returns ExitCode
@@ -1802,8 +1947,10 @@ error E3005: <fragment>:8:12: operator '+' requires both operands to be the same
 ```
 
 <!-- test: error.mixed-alias-comparison -->
+<!-- positions: moved -->
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function main() returns ExitCode
@@ -1819,9 +1966,11 @@ error E3005: <fragment>:8:13: operator '<' requires both operands to be the same
 ```
 
 <!-- test: error.mixed-alias-min -->
+<!-- positions: moved -->
 `min` and `max` are binary operators spelled as builtins, and they obey the same rule under their own name.
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function main() returns ExitCode
@@ -1837,13 +1986,17 @@ error E3005: <fragment>:8:10: operator 'min' requires both operands to be the sa
 ```
 
 <!-- test: error.file-scope-mixed-alias-addition -->
+<!-- positions: moved -->
 A file-scope initializer folds its operators under the rule a body applies, so two constants of different aliases meet only through a cast.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Tally = int(0 to 100)
 
 let a = 5 as Small
+
 let b = 5 as Tally
+
 let t = a + b
 
 function main() returns ExitCode
@@ -1855,12 +2008,16 @@ error E3005: <fragment>:7:11: operator '+' requires both operands to be the same
 ```
 
 <!-- test: error.file-scope-mixed-alias-comparison -->
+<!-- positions: moved -->
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Tally = int(0 to 100)
 
 let a = 5 as Small
+
 let b = 5 as Tally
+
 let lt = a < b
 
 function main() returns ExitCode
@@ -1872,12 +2029,15 @@ error E3005: <fragment>:7:12: operator '<' requires both operands to be the same
 ```
 
 <!-- test: error.a-file-scope-sum-carries-its-alias -->
+<!-- positions: moved -->
 A file-scope `a + a` over `Small` IS a `Small`, as it is in a body (`error.arithmetic-result-carries-the-alias`), so the constant it binds is refused at a `Tally` parameter.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Tally = int(0 to 100)
 
 let a = 5 as Small
+
 let s = a + a
 
 function f(t Tally) returns ExitCode
@@ -1894,9 +2054,12 @@ error E3005: <fragment>:13:10: argument type mismatch for 't': expected 'Tally',
 ```
 
 <!-- test: error.arithmetic-result-carries-the-alias -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- positions: moved -->
 `a + a2` over `Age` IS an `Age`, so it is refused at a `Year` parameter exactly as `a` alone would be.
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function takesYear(y Year) returns Year
@@ -1916,10 +2079,13 @@ error E3005: <fragment>:12:10: argument type mismatch for 'y': expected 'Year', 
 ```
 
 <!-- test: error.an-adopted-literal-operand-carries-the-alias -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- positions: moved -->
 An unnamed operand ADOPTS the named one, so `a + 1` is an `Age` too — not a bare int that would decay
 into any slot.
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function takesYear(y Year) returns Year
@@ -1938,10 +2104,12 @@ error E3005: <fragment>:11:10: argument type mismatch for 'y': expected 'Year', 
 ```
 
 <!-- test: error.a-shift-adopts-only-its-left-operand -->
+<!-- positions: moved -->
 A shift's right operand is a bit count, not a value of the result's type: `n shl w` is a `Narrow`
 whatever `w` is, and no agreement between the two is asked. So it is refused at a `Wide` parameter.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function takesWide(w Wide) returns Wide
@@ -1961,9 +2129,12 @@ error E3005: <fragment>:12:10: argument type mismatch for 'w': expected 'Wide', 
 ```
 
 <!-- test: error.negation-carries-a-signed-alias -->
+<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (README, Integers) -->
+<!-- positions: moved -->
 `-d` over a SIGNED alias is that alias.
 ```maxon
 typealias Delta = int(-100 to 100)
+
 typealias Wide = int(0 to u64.max)
 
 function takesWide(w Wide) returns Wide
@@ -1982,10 +2153,13 @@ error E3005: <fragment>:11:10: argument type mismatch for 'w': expected 'Wide', 
 ```
 
 <!-- test: error.a-loop-variable-carries-the-element-alias -->
+<!-- positions: moved -->
 `for x in col` over an `Array with Narrow` binds a `Narrow`.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
+
 typealias NarrowCol = Array with Narrow
 
 function takesWide(w Wide) returns Wide
@@ -2049,7 +2223,7 @@ function main() returns ExitCode
 	let bare = 11
 	var acc = 0 as Age
 	for i in 0 upto 3 'count'
-		acc = acc + takesAge(a + i)
+		acc = try acc + takesAge(a + i) otherwise panic("out of range")
 	end 'count'
 	let viaLiteral = takesAge(a + 1)
 	let literalFirst = takesAge(2 + a)
@@ -2071,10 +2245,15 @@ At file scope a constant of an alias folds with another of the same alias, and w
 typealias Small = int(0 to 100)
 
 let a = 5 as Small
+
 let c = 7 as Small
+
 let sum = a + a
+
 let up = a + 1
+
 let literalFirst = 2 + a
+
 let ordered = a < c
 
 function main() returns ExitCode
@@ -2093,11 +2272,15 @@ end 'main'
 Two file-scope constants whose aliases share an ancestor under `implements` fold with no cast, as the same pair does in a body.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
+
 typealias VarId = int(0 to u64.max) implements ElementIndex
 
 let block = 3 as BlockId
+
 let varId = 4 as VarId
+
 let sum = block + varId
+
 let before = block < varId
 
 function main() returns ExitCode
@@ -2150,7 +2333,7 @@ function main() returns ExitCode
 	var w = takesWide(2)
 	w = 32
 	let fallback = try mayFail() otherwise 64
-	let total = h.w + w + fallback + pick(0) + pick(1)
+	let total = try h.w + w + fallback + pick(0) + pick(1) otherwise panic("out of range")
 	print("{total}")
 	return 0
 end 'main'
@@ -2163,10 +2346,12 @@ end 'main'
 ```
 
 <!-- test: error.a-named-value-is-refused-by-the-vars-own-alias -->
+<!-- positions: moved -->
 Every `var` names its alias, so no binding is an unnamed slot a named value can decay into: an `Age`
 stored into a `Year` var is refused at the store, as it is at a `Year` parameter.
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Year = int(0 to 3000)
 
 function takesYear(y Year) returns Year
@@ -2217,6 +2402,7 @@ The legal twin of `error.a-shift-adopts-only-its-left-operand`: the same `n shl 
 `Narrow` is expected.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function takesNarrow(n Narrow) returns Narrow
@@ -2243,6 +2429,7 @@ end 'main'
 first and the negation of `c as Delta` is a `Delta` too.
 ```maxon
 typealias Delta = int(-100 to 100)
+
 typealias Count = int(0 to u64.max)
 
 function takesDelta(d Delta) returns Delta
@@ -2256,7 +2443,7 @@ end 'seven'
 function main() returns ExitCode
 	let d = 5 as Delta
 	let c = seven()
-	print("{takesDelta(-d)} {takesDelta(-(c as Delta))}")
+	print("{takesDelta(-d)} {takesDelta(try -(c as Delta) otherwise panic("out of range"))}")
 	return 0
 end 'main'
 ```
@@ -2268,6 +2455,7 @@ end 'main'
 ```
 
 <!-- test: error.same-name-and-range-across-three-files-is-three-types -->
+<!-- positions: moved -->
 Declarations of `MyInt = int(0 to 1000)` in different files are different types however many there are.
 `alpha/` and `beta/` each export one and name their own through their directory, because each sees the
 other's export too; `main.maxon` declares none, since a third of its own would leave its bare `MyInt`
@@ -2277,19 +2465,19 @@ ambiguous. `alpha.doubleIt`'s result does not pass to `beta.tripleIt`: the cross
 export typealias MyInt = int(0 to 1000)
 
 export function doubleIt(x alpha.MyInt) returns alpha.MyInt
-	return x + x
+	return try x + x otherwise panic("out of range")
 end 'doubleIt'
 
 // --- file: beta/b.maxon
 export typealias MyInt = int(0 to 1000)
 
 export function tripleIt(x beta.MyInt) returns beta.MyInt
-	return x + x + x
+	return try x + x + x otherwise panic("out of range")
 end 'tripleIt'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{tripleIt(doubleIt(4))}")
+	print("{beta.tripleIt(alpha.doubleIt(4))}")
 	return 0
 end 'main'
 ```
@@ -2302,6 +2490,7 @@ error E3005: <fragment>:18:10: argument type mismatch for 'x': expected 'beta.My
 <!-- test: as-crosses-both-ways -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function takesWide(w Wide) returns Wide
@@ -2338,6 +2527,7 @@ on a lane where `ExitCode` is narrower than `Wide`. The widening cast contribute
 second cascade would betray.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function widen(n Narrow) returns Wide
@@ -2345,7 +2535,7 @@ function widen(n Narrow) returns Wide
 end 'widen'
 
 function main() returns ExitCode
-	return widen(9) as ExitCode
+	return try widen(9) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2353,8 +2543,10 @@ end 'main'
 ```
 
 <!-- test: a-narrowing-cast-keeps-its-guard -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function widen(n Narrow) returns Wide
@@ -2379,6 +2571,7 @@ Stack trace:
 ```
 
 <!-- test: an-arithmetic-result-is-unproven-and-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `a + a2` is `Score`-typed, but the name is not a proof: 130 is outside `Score`, and the guard at the
 callee's entry still fires.
 ```maxon
@@ -2408,6 +2601,7 @@ Stack trace:
 ```
 
 <!-- test: an-adopted-result-in-a-packed-array-literal-is-still-guarded -->
+<!-- skip: language difference: an arithmetic result keeps the range it computes and an alias applies where the program names it, where maxon gives the result an alias, or folds it in a signed word, and range-checks it to a panic (README, Where it differs from Maxon: A range that names no alias is a type) -->
 `[s + 1, s + 2]` is an `Array with Small`, because its first element wears `Small` — and `Small` packs at
 one byte. The element wears the name without a proof, so it is converted into the slot through the same
 door a written cast uses, and the guard fires on 256 rather than storing it as 0.
@@ -2438,6 +2632,7 @@ else — the emitted code shows no range cascade in `widen`, exactly as `a-widen
 the written cast.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function widen(n Narrow) returns Wide
@@ -2445,7 +2640,7 @@ function widen(n Narrow) returns Wide
 end 'widen'
 
 function main() returns ExitCode
-	return widen(9) as ExitCode
+	return try widen(9) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2453,10 +2648,12 @@ end 'main'
 ```
 
 <!-- test: a-narrowing-return-keeps-its-guard -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `return w` from a `returns Narrow` function is `return w as Narrow`, and a narrowing cast keeps its guard:
 360 is outside `Narrow`, and the `return` panics.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Narrow = int(0 to 16)
 
 function shrink(w Wide) returns Narrow
@@ -2484,6 +2681,7 @@ Stack trace:
 The tag check licenses an int-to-float widening and `as` performs it, so a `return` performs it too.
 ```maxon
 typealias Tally = int(0 to 100)
+
 typealias Ratio = float(0.0 to 1000.0)
 
 function toRatio(t Tally) returns Ratio
@@ -2538,7 +2736,7 @@ typealias Kid = int(0 to 10) implements Base
 function main() returns ExitCode
 	let k = 4 as Kid
 	print("{k}")
-	return widest()
+	return base.widest()
 end 'main'
 ```
 ```maxoncstderr
@@ -2546,6 +2744,7 @@ error E3008: <fragment>:11:41: typealias 'Base' is not exported
 ```
 
 <!-- test: error.an-implements-parent-two-directories-export-is-ambiguous -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 Two directories export `Base`, so a bare `implements Base` from a third file could mean either and must be
 qualified.
 ```maxon
@@ -2568,6 +2767,7 @@ error E3063: <fragment>:9:41: Ambiguous type name 'Base': more than one visible 
 ```
 
 <!-- test: error.a-qualified-implements-parent-the-reader-cannot-see-is-refused -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A qualified parent is held to the declaration's tier like every other qualified type name: an unmarked alias is
 not nameable from outside its directory.
 ```maxon

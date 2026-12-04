@@ -1,0 +1,112 @@
+// A function never comes back when every path through its body ends in a panic, in Process.exit, or in a call of another
+// function that never comes back (README, "Where it differs from Maxon": maxon asks the last statement to be a panic). The
+// first two are written in the body (ast.bodyDiverges); the third needs the functions its calls name, which inferDiverging
+// finds once the module's functions are declared, in the stage that completes their entries, so that every call of such a function, wherever it stands in the module, ends its
+// block as a panic does. Its fact travels to the modules that call it in the function's entry (FuncEntry.diverges).
+
+// DivergeCandidate is a function of the module that may never come back (ast.mayDiverge) and whose body alone does not
+// show it: its entry, its body, the nodes it spans, and the type whose method it is, or none.
+export type DivergeCandidate
+	export var fn as ast.FuncID
+	export var body as diag.U32
+	export var first as ast.NodeID
+	export var last as ast.NodeID
+	export var owner as ast.TypeID
+
+	export static function make(fn ast.FuncID, body diag.U32, first ast.NodeID, last ast.NodeID, owner ast.TypeID) returns Self
+		return Self{fn: fn, body: body, first: first, last: last, owner: owner}
+	end 'make'
+end 'DivergeCandidate'
+
+export typealias DivergeCandidates = Array with DivergeCandidate
+
+// noteDivergeCandidate keeps the function fid, declared by f, for inferDiverging when it may never come back but its body
+// does not show it alone.
+function noteDivergeCandidate(mutates c Checker, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, owner ast.TypeID)
+	if f.endRef == 0 or not ast.mayDiverge(ms.tree(), f: f) then return
+	c.divergeCandidates.push(DivergeCandidate.make(fid, body: f.body, first: f.id, last: f.endRef, owner: owner))
+end 'noteDivergeCandidate'
+
+// inferDiverging marks each candidate whose every path ends in a call of a function that never comes back, and keeps the
+// call statements that make it so (Checker.divergingCalls), until a round marks nothing: a function that calls one marked
+// in a later round is marked in the round after. A function that only calls itself is never marked. It runs where the
+// entries are written, the declare, which reads the tree as its stage shares it, so the statements are kept in the checker
+// and the check of each call confirms and marks it in the tree (checkExprStmt). The calls it reads are the ones named by a
+// function's name, bare or after its module's, the forms whose function is known before the bodies are typed.
+export function inferDiverging(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
+	let candidates = exchange(c.divergeCandidates, value: DivergeCandidates.create(0))
+	var marked = true
+	while marked 'rounds'
+		marked = false
+		for candidate in candidates 'each'
+			let fid = candidate.fn
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).diverges then continue 'each'
+			markDivergingCalls(c, p: p, ms: ms, first: candidate.first, last: candidate.last, owner: candidate.owner)
+			if pathsEnd(c, t: ms.tree(), s: ast.lastStatement(ms.tree(), body: candidate.body)) 'ends'
+				ast.markDiverges(ms.funcs, f: fid)
+				marked = true
+			end 'ends'
+		end 'each'
+	end 'rounds'
+end 'inferDiverging'
+
+// markDivergingCalls keeps each call statement between first and last whose function is known to never come back.
+function markDivergingCalls(mutates c Checker, p ast.Project, ms ast.ModuleState, first ast.NodeID, last ast.NodeID, owner ast.TypeID)
+	for id in (first as Count) upto (last as Count) 'nodes'
+		let s = id as ast.NodeID
+		if ms.tree().kindOf(s) != ast.NodeKind.exprStmt or c.divergingCalls.has(id) then continue 'nodes'
+		let e = ast.exprStmtE(ms.tree(), id: s)
+		if ms.tree().kindOf(e) != ast.NodeKind.callExpr then continue 'nodes'
+		let fid = namedCallee(c, p: p, ms: ms, callee: ast.callExprCallee(ms.tree(), id: e), owner: owner)
+		if fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).diverges then c.divergingCalls.insert(id, value: true)
+	end 'nodes'
+end 'markDivergingCalls'
+
+// pathsEnd is whether every path through the statement s ends in a panic, Process.exit or a call kept in
+// Checker.divergingCalls: ast.terminates with those calls, of the statements a function that cannot return or throw ends with.
+// Any other statement is taken to come back, which proves nothing.
+function pathsEnd(c Checker, t ast.Tree, s ast.NodeID) returns bool
+	if s == 0 then return false
+	let k = t.kindOf(s)
+	if k == ast.NodeKind.exprStmt 'expr'
+		let e = ast.exprStmtE(t, id: s)
+		return t.kindOf(e) == ast.NodeKind.panicExpr or ast.exitsProcess(t, e: e) or c.divergingCalls.has(s as Count)
+	end 'expr'
+	if k == ast.NodeKind.ifStmt 'if'
+		return ast.ifStmtHasElse(t, id: s) and bodyPathsEnd(c, t: t, ref: ast.ifStmtThenRef(t, id: s)) and bodyPathsEnd(c, t: t, ref: ast.ifStmtElseRef(t, id: s))
+	end 'if'
+	if k == ast.NodeKind.matchStmt 'match'
+		let arms = ast.matchCoreArmsRef(t, id: ast.matchStmtMatch(t, id: s))
+		for i in 0 upto t.listLen(arms) 'each'
+			let arm = t.listAt(arms, index: i) as ast.NodeID
+			if ast.matchArmFalls(t, id: arm) and i + 1 < t.listLen(arms) then continue 'each'
+			let action = ast.matchArmAction(t, id: arm)
+			if not (ast.matchArmForm(t, id: arm) == ast.ArmKind.armPanic or (action != 0 and pathsEnd(c, t: t, s: action))) then return false
+		end 'each'
+		return true
+	end 'match'
+	return false
+end 'pathsEnd'
+
+function bodyPathsEnd(c Checker, t ast.Tree, ref diag.U32) returns bool
+	let n = t.listLen(ref)
+	return n > 0 and pathsEnd(c, t: t, s: t.listAt(ref, index: n - 1) as ast.NodeID)
+end 'bodyPathsEnd'
+
+// namedCallee is the function a callee names before the body is typed: the declaration its name is bound to, bare or
+// after a module's name, or none. A bare name in a method of a type that has, or may have, a method of that name is
+// none, since the check calls the method (siblingMethod), as is a callee of any other form. A name after a module's is still
+// the member it is written as (moduleBodies makes it a name), bound to the declaration all the same.
+function namedCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID
+	let k = ms.tree().kindOf(callee)
+	if k != ast.NodeKind.nameExpr and k != ast.NodeKind.memberExpr then return ast.noFunc
+	if k == ast.NodeKind.nameExpr and owner != ast.noType and not isQualifiedName(c, p: p, ms: ms, e: callee) 'sibling'
+		if ast.familyOfSelf(ms.types, reads: p.types, t: owner) != ast.noType then return ast.noFunc
+		if typeHasKind(p, ms: ms, t: owner, kind: ast.TypeKind.typeParam) then return ast.noFunc
+		if not methodLookup(c, p: p, ms: ms, t: owner, name: ast.nameExprName(ms.tree(), id: callee)).isAbsent() then return ast.noFunc
+	end 'sibling'
+	match consumes ast.nodeDecl(p, ms: ms, node: callee as Count) 'bound'
+		some(ref) then return declaredFunction(p, ms: ms, ref: ref)
+		none then return ast.noFunc
+	end 'bound'
+end 'namedCallee'

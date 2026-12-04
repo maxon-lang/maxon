@@ -1,0 +1,90 @@
+// String.from, File.writeBinary and the endian readers take a view of bytes where they take an array (a built-in's let array
+// parameter with a span entry, or one read in line): each, given a view of a run inside a larger array, gives what it gives
+// for an array of the same bytes, natively and interpreted; a reader's word that runs past the view's end, though still
+// inside its array, is out of bounds.
+//> string from a view: true
+//> written from a view: true
+//> big-endian at widths 2, 4 and 8: true
+//> little-endian at widths 2, 4 and 8: true
+//> a word past the view's end: out of bounds true
+
+function bytesOf(text String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for byte in text.bytes() 'eachByte'
+		bytes.push(byte)
+	end 'eachByte'
+	return bytes
+end 'bytesOf'
+
+function path(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("not a path")
+end 'path'
+
+function temporaryDirectory() returns String
+	let posix = try Process.environmentVariable("TMPDIR") otherwise ""
+	if posix != "" then return posix
+	return try Process.environmentVariable("TEMP") otherwise "."
+end 'temporaryDirectory'
+
+// readersAgree is whether the reader of an order reads the same words at every width from a view of the run as from the run.
+function readersAgree(big ByteArray, run ByteArray, start Count, bigEndian bool) returns bool
+	let view = try big.slice(start, endIndex: start + run.count()) otherwise panic("the run lies in the array")
+	var agree = true
+	for at in 0 upto 4 'eachIndex'
+		if bigEndian 'big'
+			agree = agree and (try __Builtins.readBigEndian(view, at, 2) otherwise 0) == (try __Builtins.readBigEndian(run, at, 2) otherwise 1)
+			agree = agree and (try __Builtins.readBigEndian(view, at, 4) otherwise 0) == (try __Builtins.readBigEndian(run, at, 4) otherwise 1)
+			agree = agree and (try __Builtins.readBigEndian(view, at, 8) otherwise 0) == (try __Builtins.readBigEndian(run, at, 8) otherwise 1)
+		end 'big' else 'little'
+			agree = agree and (try __Builtins.readLittleEndian(view, at, 2) otherwise 0) == (try __Builtins.readLittleEndian(run, at, 2) otherwise 1)
+			agree = agree and (try __Builtins.readLittleEndian(view, at, 4) otherwise 0) == (try __Builtins.readLittleEndian(run, at, 4) otherwise 1)
+			agree = agree and (try __Builtins.readLittleEndian(view, at, 8) otherwise 0) == (try __Builtins.readLittleEndian(run, at, 8) otherwise 1)
+		end 'little'
+	end 'eachIndex'
+	return agree
+end 'readersAgree'
+
+// pastEnd is whether a word that starts inside the view and runs past its end is out of bounds, in either order, with bytes
+// of the array after the view.
+function pastEnd(big ByteArray, run ByteArray, start Count) returns bool
+	let view = try big.slice(start, endIndex: start + run.count()) otherwise panic("the run lies in the array")
+	return refusedBig(view, at: try run.count() - 1 otherwise 0) and refusedLittle(view, at: try run.count() - 2 otherwise 0)
+end 'pastEnd'
+
+function refusedBig(view ArrayView with Byte, at Count) returns bool
+	_ = try __Builtins.readBigEndian(view, at, 2) otherwise (failure) 'refused'
+		return failure == ArrayError.indexOutOfBounds
+	end 'refused'
+	return false
+end 'refusedBig'
+
+function refusedLittle(view ArrayView with Byte, at Count) returns bool
+	_ = try __Builtins.readLittleEndian(view, at, 4) otherwise (failure) 'refused'
+		return failure == ArrayError.indexOutOfBounds
+	end 'refused'
+	return false
+end 'refusedLittle'
+
+function main() returns ExitCode
+	let run = bytesOf("view of bytes")
+	var big = bytesOf("[[")
+	big.append(run.clone())
+	big.append(bytesOf("]]]]]]]]"))
+	let start = 2
+	let view = try big.slice(start, endIndex: start + run.count()) otherwise panic("the run lies in the array")
+	print("string from a view: {String.from(view) == String.from(run)}\n")
+	let stem = "{temporaryDirectory()}/minimaxon_spans_test_{Process.id()}"
+	let fromView = path("{stem}_view.bin")
+	let fromArray = path("{stem}_array.bin")
+	try File.writeBinary(fromView, content: try big.slice(start, endIndex: start + run.count()) otherwise panic("the run lies in the array")) otherwise panic("cannot write")
+	try File.writeBinary(fromArray, content: run) otherwise panic("cannot write")
+	let readView = try File.readBinary(fromView) otherwise panic("cannot read")
+	let readArray = try File.readBinary(fromArray) otherwise panic("cannot read")
+	print("written from a view: {readView.equals(readArray) and readView.equals(run)}\n")
+	try File.delete(fromView) otherwise panic("cannot delete")
+	try File.delete(fromArray) otherwise panic("cannot delete")
+	print("big-endian at widths 2, 4 and 8: {readersAgree(big, run: run, start: start, bigEndian: true)}\n")
+	print("little-endian at widths 2, 4 and 8: {readersAgree(big, run: run, start: start, bigEndian: false)}\n")
+	print("a word past the view's end: out of bounds {pastEnd(big, run: run, start: start)}\n")
+	return 0
+end 'main'

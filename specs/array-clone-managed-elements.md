@@ -25,33 +25,31 @@ the source array (and its original elements) are freed. Only a deep, independent
 typealias Integer = int(i64.min to i64.max)
 
 type Item
-		export var name as String
-		export var value as Integer
+	export var name as String
+	export var value as Integer
 
-		static function create(name String, value Integer) returns Self
-			return Self{name: name, value: value}
-		end 'create'
+	static function create(name String, value Integer) returns Self
+		return Self{name: name.clone(), value: value}
+	end 'create'
 end 'Item'
 
 typealias ItemArray = Array with Item
 
 function makeClone() returns ItemArray
-		let src = ItemArray.create(0)
-		src.push(Item.create("first clone item long enough for heap", value: 10))
-		src.push(Item.create("second clone item long enough for heap", value: 20))
-		return src.clone()
-		// src is freed when this function returns
+	var src = ItemArray.create(0)
+	src.push(Item.create("first clone item long enough for heap", value: 10))
+	src.push(Item.create("second clone item long enough for heap", value: 20))
+	return src.clone()
+// src is freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
-		let cloned = makeClone()
-
-		if cloned.count() != 2 'badCount'
-				return 99
-		end 'badCount'
-
-		let item = try cloned.get(1) otherwise Item.create("", value: 0)
-		return item.value
+	let cloned = makeClone()
+	if cloned.count() != 2 'badCount'
+		return 99
+	end 'badCount'
+	let item = cloned.get(1)
+	return try item.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -70,48 +68,46 @@ short would leave the clone sharing the freed original's `String` rather than ow
 typealias Integer = int(i64.min to i64.max)
 
 type Leaf
-		export var label as String
-		export var value as Integer
+	export var label as String
+	export var value as Integer
 
-		static function create(label String, value Integer) returns Self
-			return Self{label: label, value: value}
-		end 'create'
+	static function create(label String, value Integer) returns Self
+		return Self{label: label.clone(), value: value}
+	end 'create'
 end 'Leaf'
 
 type Mid
-		export var leaf as Leaf
+	export var leaf as Leaf
 
-		static function create(leaf Leaf) returns Self
-			return Self{leaf: leaf}
-		end 'create'
+	static function create(leaf Leaf) returns Self
+		return Self{leaf: leaf.clone()}
+	end 'create'
 end 'Mid'
 
 type Outer
-		export var mid as Mid
+	export var mid as Mid
 
-		static function create(mid Mid) returns Self
-			return Self{mid: mid}
-		end 'create'
+	static function create(mid Mid) returns Self
+		return Self{mid: mid.clone()}
+	end 'create'
 end 'Outer'
 
 typealias OuterArray = Array with Outer
 
 function makeClone() returns OuterArray
-		let src = OuterArray.create(0)
-		src.push(Outer.create(Mid.create(Leaf.create("a nested label long enough to reach the heap", value: 7))))
-		return src.clone()
-		// src and its whole three-level element graph are freed when this function returns
+	var src = OuterArray.create(0)
+	src.push(Outer.create(Mid.create(Leaf.create("a nested label long enough to reach the heap", value: 7))))
+	return src.clone()
+// src and its whole three-level element graph are freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
-		let cloned = makeClone()
-
-		if cloned.count() != 1 'badCount'
-				return 99
-		end 'badCount'
-
-		let outer = try cloned.get(0) otherwise Outer.create(Mid.create(Leaf.create("", value: 0)))
-		return outer.mid.leaf.value
+	let cloned = makeClone()
+	if cloned.count() != 1 'badCount'
+		return 99
+	end 'badCount'
+	let outer = cloned.get(0)
+	return try outer.mid.leaf.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -119,6 +115,8 @@ end 'main'
 ```
 
 <!-- test: error.clone-of-a-struct-holding-a-compiler-owned-handle-is-refused -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔⛔ **THE DEEP-CLONE GATE AND THE CLONE STRATEGY MUST AGREE ABOUT THE COMPILER'S OWN AGGREGATES.**
 `CharacterSet`, `__ManagedFile` and `__ManagedDirectory` have a REGISTERED layout — they need
@@ -146,11 +144,14 @@ the blame edge once, for every case it applies to.
 ```maxon
 type Holder
 	export var f as __ManagedFile
+
 	static function create(f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Holder'
+
 typealias Holders = Array with Holder
+
 function main() returns ExitCode
 	var a = Holders.create(0)
 	let b = a.clone()
@@ -163,26 +164,28 @@ note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the cons
 ```
 
 <!-- test: an-array-of-a-handle-holding-struct-compiles-when-nothing-copies-it -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 The refusal above answers for a COPY. The same element in an array that is only pushed to, walked and counted
 is legal.
 ```maxon
 type Holder
 	export var f as __ManagedFile
+
 	static function create(f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Holder'
+
 typealias Holders = Array with Holder
+
 function main() returns ExitCode
 	let a = Holders.create(0)
 	print("{a.count()}\n")
 	a.push(Holder.create(try __ManagedFile.openRead(b"no-such-file.bin".managed) otherwise return 3))
-
 	for _ in a 'each'
 		print("walked\n")
 	end 'each'
-
 	return a.count() as ExitCode
 end 'main'
 ```
@@ -206,35 +209,34 @@ one of their nodes are freed when the helper returns. A spec case is built with 
 copy faults here rather than reading stale-but-plausible values.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
+
 typealias ListArray = Array with IntList
 
 function makeClone() returns ListArray
-	let src = ListArray.create(0)
-	let a = IntList.create()
+	var src = ListArray.create(0)
+	var a = IntList.create()
 	a.append(10)
 	a.append(20)
 	src.push(a)
-	let b = IntList.create()
+	var b = IntList.create()
 	b.append(30)
 	src.push(b)
 	return src.clone()
-	// src, both chains and all three nodes are freed when this function returns
+// src, both chains and all three nodes are freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
 	let cloned = makeClone()
-
 	if cloned.count() != 2 'badCount'
 		return 91
 	end 'badCount'
-
-	let first = try cloned.get(0) otherwise return 92
-	let second = try cloned.get(1) otherwise return 93
+	let first = cloned.get(0)
+	let second = cloned.get(1)
 	let head = try first.get(0) otherwise return 94
 	let tail = try first.get(1) otherwise return 95
 	let only = try second.get(0) otherwise return 96
-
 	print("{first.count()} {second.count()} {head} {tail} {only}\n")
 	return 0
 end 'main'
@@ -260,29 +262,27 @@ type Holder
 	export var words as StrList
 
 	static function create(words StrList) returns Self
-		return Self{words: words}
+		return Self{words: words.clone()}
 	end 'create'
 end 'Holder'
 
 typealias Holders = Array with Holder
 
 function makeClone() returns Holders
-	let src = Holders.create(0)
-	let w = StrList.create()
+	var src = Holders.create(0)
+	var w = StrList.create()
 	w.append("first list element, long enough to need a heap record")
 	w.append("second list element, long enough to need a heap record")
 	src.push(Holder.create(w))
 	return src.clone()
-	// src, its Holder, its chain and both String records are freed when this function returns
+// src, its Holder, its chain and both String records are freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
 	let cloned = makeClone()
-
 	let h = try cloned.get(0) otherwise return 91
 	let first = try h.words.get(0) otherwise return 92
 	let second = try h.words.get(1) otherwise return 93
-
 	print("{h.words.count()}\n{first}\n{second}\n")
 	return 0
 end 'main'
@@ -310,15 +310,15 @@ typealias StringArrayArray = Array with StringArray
 function firstOf(candidates StringArrayArray) returns String
 	for segments in candidates 'each'
 		for s in segments 'inner'
-			return s
+			return s.clone()
 		end 'inner'
 	end 'each'
 	return "none"
 end 'firstOf'
 
 function main() returns ExitCode
-	let outer = StringArrayArray.create(0)
-	let inner = StringArray.create(0)
+	var outer = StringArrayArray.create(0)
+	var inner = StringArray.create(0)
 	inner.push("a hit long enough to reach the heap")
 	outer.push(inner)
 	print("{firstOf(outer)}\n")
@@ -344,22 +344,20 @@ is a read of freed memory rather than a wrong number.
 typealias StringArrayArray = Array with StringArray
 
 function makeClone() returns StringArrayArray
-	let src = StringArrayArray.create(0)
-	let inner = StringArray.create(0)
+	var src = StringArrayArray.create(0)
+	var inner = StringArray.create(0)
 	inner.push("first inner string, long enough to need a heap record")
 	inner.push("second inner string, long enough to need a heap record")
 	src.push(inner)
 	return src.clone()
-	// src, its inner array and both String records are freed when this function returns
+// src, its inner array and both String records are freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
 	let cloned = makeClone()
-
 	let inner = try cloned.get(0) otherwise return 91
 	let first = try inner.get(0) otherwise return 92
 	let second = try inner.get(1) otherwise return 93
-
 	print("{cloned.count()} {inner.count()}\n{first}\n{second}\n")
 	return 0
 end 'main'
@@ -386,28 +384,27 @@ type Rec
 	export var value as Integer
 
 	static function create(name String, value Integer) returns Self
-		return Self{name: name, value: value}
+		return Self{name: name.clone(), value: value}
 	end 'create'
 end 'Rec'
 
 typealias RecArray = Array with Rec
+
 typealias RecBuckets = Array with RecArray
 
 function makeClone() returns RecBuckets
-	let src = RecBuckets.create(0)
-	let bucket = RecArray.create(0)
+	var src = RecBuckets.create(0)
+	var bucket = RecArray.create(0)
 	bucket.push(Rec.create("a bucketed record name long enough to reach the heap", value: 41))
 	src.push(bucket)
 	return src.clone()
-	// src, its bucket, its Rec and that Rec's String are freed when this function returns
+// src, its bucket, its Rec and that Rec's String are freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
 	let cloned = makeClone()
-
 	let bucket = try cloned.get(0) otherwise return 91
 	let rec = try bucket.get(0) otherwise return 92
-
 	print("{rec.name} {rec.value}\n")
 	return 0
 end 'main'
@@ -428,23 +425,21 @@ lets the source be dropped while the slice is still read.
 typealias StringArrayArray = Array with StringArray
 
 function makeSlice() returns StringArrayArray
-	let src = StringArrayArray.create(0)
-	let first = StringArray.create(0)
+	var src = StringArrayArray.create(0)
+	var first = StringArray.create(0)
 	first.push("dropped inner string, long enough to need a heap record")
-	let second = StringArray.create(0)
+	var second = StringArray.create(0)
 	second.push("kept inner string, long enough to need a heap record")
 	src.push(first)
 	src.push(second)
-	return try src.slice(1, endIndex: 2) otherwise StringArrayArray.create(0)
-	// src and BOTH inner arrays are freed when this function returns
+	return src.slice(1, endIndex: 2).toArray()
+// src and BOTH inner arrays are freed when this function returns
 end 'makeSlice'
 
 function main() returns ExitCode
 	let kept = makeSlice()
-
 	let inner = try kept.get(0) otherwise return 91
 	let s = try inner.get(0) otherwise return 92
-
 	print("{kept.count()} {s}\n")
 	return 0
 end 'main'
@@ -463,26 +458,25 @@ bodies in a row — the container twin of `clone-managed-three-level-cascade`, w
 two per-struct cascades.
 ```maxon
 typealias StringArrayArray = Array with StringArray
+
 typealias StringArrayArrayArray = Array with StringArrayArray
 
 function makeClone() returns StringArrayArrayArray
-	let src = StringArrayArrayArray.create(0)
-	let mid = StringArrayArray.create(0)
-	let leaf = StringArray.create(0)
+	var src = StringArrayArrayArray.create(0)
+	var mid = StringArrayArray.create(0)
+	var leaf = StringArray.create(0)
 	leaf.push("the deepest string, long enough to need a heap record")
 	mid.push(leaf)
 	src.push(mid)
 	return src.clone()
-	// every one of the four levels is freed when this function returns
+// every one of the four levels is freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
 	let cloned = makeClone()
-
 	let mid = try cloned.get(0) otherwise return 91
 	let leaf = try mid.get(0) otherwise return 92
 	let s = try leaf.get(0) otherwise return 93
-
 	print("{cloned.count()} {mid.count()} {leaf.count()}\n{s}\n")
 	return 0
 end 'main'
@@ -507,25 +501,24 @@ by a corpus program — and this case is what would go red if the declared-box r
 for it.
 ```maxon
 typealias StrList = List with String
+
 typealias StrListArray = Array with StrList
 
 function makeClone() returns StrListArray
-	let src = StrListArray.create(0)
-	let words = StrList.create()
+	var src = StrListArray.create(0)
+	var words = StrList.create()
 	words.append("first list element, long enough to need a heap record")
 	words.append("second list element, long enough to need a heap record")
 	src.push(words)
 	return src.clone()
-	// src, its chain, both nodes and both String records are freed when this function returns
+// src, its chain, both nodes and both String records are freed when this function returns
 end 'makeClone'
 
 function main() returns ExitCode
 	let cloned = makeClone()
-
 	let words = try cloned.get(0) otherwise return 91
 	let first = try words.get(0) otherwise return 92
 	let second = try words.get(1) otherwise return 93
-
 	print("{words.count()}\n{first}\n{second}\n")
 	return 0
 end 'main'
@@ -549,21 +542,17 @@ inner array — and every String inside it — twice.
 typealias StringArrayArray = Array with StringArray
 
 function main() returns ExitCode
-	let dest = StringArrayArray.create(0)
-	let first = StringArray.create(0)
+	var dest = StringArrayArray.create(0)
+	var first = StringArray.create(0)
 	first.push("destination inner string, long enough to allocate")
 	dest.push(first)
-
-	let src = StringArrayArray.create(0)
-	let second = StringArray.create(0)
+	var src = StringArrayArray.create(0)
+	var second = StringArray.create(0)
 	second.push("appended inner string, long enough to allocate")
 	src.push(second)
-
-	dest.append(src)
-
+	dest.append(src.clone())
 	let appended = try dest.get(1) otherwise return 91
 	let s = try appended.get(0) otherwise return 92
-
 	print("{dest.count()} {src.count()}\n{s}\n")
 	return 0
 end 'main'
@@ -577,6 +566,7 @@ appended inner string, long enough to allocate
 ```
 
 <!-- test: an-array-no-code-copies-may-hold-an-element-clone-cannot-copy -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 `b/`'s `Holders` holds a handle element no clone can copy, and nothing copies a `Holders`, so it compiles; `a/`'s clone of its own array still works.
 ```maxon
@@ -640,7 +630,7 @@ type Holder
 	export var d as __ManagedDirectory
 
 	static function create(d __ManagedDirectory) returns Self
-		return Self{d: d}
+		return Self{d: d.clone()}
 	end 'create'
 end 'Holder'
 
@@ -660,13 +650,14 @@ end 'main'
 ```
 
 <!-- test: an-array-of-socket-handle-holders-is-dropped-on-every-lane -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
 <!-- tier: stdlib -->
 A lane with no socket substrate refuses every call that opens a socket, so an array of structs holding a `__ManagedSocket` is empty there and its drop closes nothing.
 ```maxon
 type Holder
 	export var s as __ManagedSocket
 
-	static function create(s __ManagedSocket) returns Self
+	static function create(consumes s __ManagedSocket) returns Self
 		return Self{s: s}
 	end 'create'
 end 'Holder'
@@ -687,6 +678,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-cloned-arrays-record-element-leaves-the-source-alone -->
+<!-- skip: language difference: a value has one owner, so the copy of an element that the conversion binds to a var (var x = a.get(i).clone(), which fix writes) changes alone and the array's element keeps its value, where maxon's binding shares the element's record by a reference count and sees the write (README, Where it differs from Maxon: A value has one owner) -->
 ### A write through an element of the clone does not reach the source
 The clone deep-copies each record element, so `e` is the copy's own record and the source's element still reads `1`.
 ```maxon
@@ -738,10 +730,10 @@ end 'Box'
 typealias BoxList = List with Box
 
 function main() returns ExitCode
-	let src = BoxList.create()
+	var src = BoxList.create()
 	src.append(Box.create(1))
 	let c = src.clone()
-	let e = try c.get(0) otherwise return 91
+	var e = (try c.get(0) otherwise return 91).clone()
 	e.n = 9
 	let s = try src.get(0) otherwise return 92
 	print("{s.n}\n")
@@ -772,10 +764,10 @@ end 'Box'
 typealias BoxMap = Map with (Count, Box)
 
 function main() returns ExitCode
-	let src = BoxMap.create()
+	var src = BoxMap.create()
 	src.upsert(1, value: Box.create(1))
 	let c = src.clone()
-	let e = try c.get(1) otherwise return 91
+	var e = (try c.get(1) otherwise return 91).clone()
 	e.n = 9
 	let s = try src.get(1) otherwise return 92
 	print("{s.n}\n")

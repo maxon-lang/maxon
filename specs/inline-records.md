@@ -47,6 +47,7 @@ summing past 64 bits.
 ## Tests
 
 <!-- test: inline-records.two-u32-fields-are-one-word -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 Two 32-bit fields sum to exactly 64 bits, so `Pair` is one word and `sizeof` is 8; as a two-slot heap
 record the program would exit 16.
 ```maxon
@@ -88,25 +89,21 @@ end 'Pair'
 typealias PairArray = Array with Pair
 
 function main() returns ExitCode
-	let holder = PairArray.create(0)
+	var holder = PairArray.create(0)
 	holder.reserve(100)
-
 	let before = HeapStats.allocationsLive()
 	for i in 0 upto 100 'build'
 		holder.push(Pair.create(i, hi: i * 2))
 	end 'build'
 	let after = HeapStats.allocationsLive()
-
 	var sum = 0 as Half
 	for p in holder 'read'
-		sum = sum + p.lo
+		sum = try sum + p.lo otherwise panic("out of range")
 	end 'read'
-
 	if sum != 4950 'values'
 		return 1
 	end 'values'
-
-	return (after - before) as ExitCode
+	return try (after - before) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -114,12 +111,16 @@ end 'main'
 ```
 
 <!-- test: inline-records.mixed-widths-round-trip -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 Five fields of five different widths sum to 31 bits and pack into one word, so the exit code is 8; a
 five-slot heap record would read the values back correctly and exit with that record's size instead.
 ```maxon
 typealias Quad = int(0 to 3)
+
 typealias Nib = int(0 to 15)
+
 typealias Octet = int(0 to u8.max)
+
 typealias Wide = int(0 to u16.max)
 
 type Mixed
@@ -137,10 +138,8 @@ end 'Mixed'
 function main() returns ExitCode
 	let top = Mixed.create(true, q: 3, nib: 15, b: 255, w: 65535)
 	let bottom = Mixed.create(false, q: 0, nib: 0, b: 0, w: 0)
-
 	print("{top.flag} {top.q} {top.nib} {top.b} {top.w}\n")
 	print("{bottom.flag} {bottom.q} {bottom.nib} {bottom.b} {bottom.w}\n")
-
 	return sizeof(Mixed)
 end 'main'
 ```
@@ -153,12 +152,15 @@ false 0 0 0 0
 ```
 
 <!-- test: inline-records.bits-alias-field -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 Four `bits(n)` fields sum to 56 bits, so `Packed` is one word and the exit code is 8; a four-slot heap
 record would exit with its size instead. The two wide fields carry every bit set, so a field read
 that sign-extended or masked short would print the wrong number.
 ```maxon
 typealias Nib4 = bits(4)
+
 typealias Word32 = bits(32)
+
 typealias Half16 = bits(16)
 
 type Packed
@@ -174,9 +176,7 @@ end 'Packed'
 
 function main() returns ExitCode
 	let p = Packed.create(15, b: 9, w: 0xFFFFFFFF, h: 0xFFFF)
-
 	print("{p.a} {p.b} {p.w} {p.h}\n")
-
 	return sizeof(Packed)
 end 'main'
 ```
@@ -188,6 +188,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.array-of-inline-records-is-eight-byte-strided -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 An inline record is a trivial 8-byte element, so 500 pushes into a reserved array allocate nothing; a
 boxed element has the same 8-byte stride (a pointer), but boxing every element would exit 3.
@@ -208,30 +209,24 @@ typealias PairArray = Array with Pair
 function main() returns ExitCode
 	let arr = PairArray.create(0)
 	arr.reserve(500)
-
 	let before = HeapStats.allocationsLive()
 	for i in 0 upto 500 'push'
 		arr.push(Pair.create(i, hi: i))
 	end 'push'
 	let after = HeapStats.allocationsLive()
-
 	if arr.managed.elementSize() != 8 'stride'
 		return 2
 	end 'stride'
-
 	if after != before 'alloc'
 		return 3
 	end 'alloc'
-
 	var sum = 0 as Half
 	for p in arr 'read'
 		sum = sum + p.lo
 	end 'read'
-
 	if sum != 124750 'values'
 		return 4
 	end 'values'
-
 	return 0
 end 'main'
 ```
@@ -265,38 +260,33 @@ type Point implements Hashable, Equatable
 end 'Point'
 
 typealias PointArray = Array with Point
+
 typealias PointMap = Map with (Point, Coord)
 
 function main() returns ExitCode
-	let keys = PointArray.create(0)
+	var keys = PointArray.create(0)
 	keys.reserve(500)
-
 	let before = HeapStats.allocationsLive()
 	for i in 0 upto 500 'build'
 		keys.push(Point.create(i, y: i + 1))
 	end 'build'
 	let after = HeapStats.allocationsLive()
-
-	let m = PointMap.create()
+	var m = PointMap.create()
 	for k in keys 'insert'
-		m.upsert(k, value: k.x)
+		m.upsert(k.clone(), value: k.x)
 	end 'insert'
-
 	var found = 0 as Count
 	for k in keys 'lookup'
 		if m.contains(k) 'hit'
-			found = found + 1
+			found = try found + 1 otherwise panic("out of range")
 		end 'hit'
 	end 'lookup'
-
 	if found != 500 'missing'
 		return 1
 	end 'missing'
-
 	if after != before 'alloc'
 		return 2
 	end 'alloc'
-
 	return 0
 end 'main'
 ```
@@ -314,22 +304,18 @@ typealias Half = int(0 to u32.max)
 type Pair
 	export let lo as Half
 	export let hi as Half
-
 	static let origin = Pair{lo: 1, hi: 2}
 end 'Pair'
 
 function main() returns ExitCode
 	let live = HeapStats.allocationsLive()
-
 	if Pair.origin.lo != 1 'lo'
 		return 90
 	end 'lo'
-
 	if Pair.origin.hi != 2 'hi'
 		return 91
 	end 'hi'
-
-	return live as ExitCode
+	return try live as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -352,29 +338,24 @@ type Pair
 end 'Pair'
 
 function bumped(p Pair) returns Pair
-	return Pair.create(p.lo + 1, hi: p.hi + 1)
+	return Pair.create(try p.lo + 1 otherwise panic("out of range"), hi: try p.hi + 1 otherwise panic("out of range"))
 end 'bumped'
 
 function main() returns ExitCode
 	let a = Pair.create(1, hi: 10)
-
 	let before = HeapStats.allocationsLive()
 	let b = bumped(a)
 	let c = bumped(b)
 	let after = HeapStats.allocationsLive()
-
 	if c.lo != 3 'lo'
 		return 1
 	end 'lo'
-
 	if c.hi != 12 'hi'
 		return 1
 	end 'hi'
-
 	if after != before 'alloc'
 		return 2
 	end 'alloc'
-
 	return 0
 end 'main'
 ```
@@ -402,25 +383,20 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(3, hi: 4)
-	let sum = function() gives p.lo + p.hi
-
+	let sum = function() gives try p.lo + p.hi otherwise panic("out of range")
 	let before = HeapStats.allocationsLive()
 	let first = sum()
 	let second = sum()
 	let after = HeapStats.allocationsLive()
-
 	if first != 7 'firstValue'
 		return 1
 	end 'firstValue'
-
 	if second != 7 'secondValue'
 		return 1
 	end 'secondValue'
-
 	if after != before 'alloc'
 		return 2
 	end 'alloc'
-
 	return 0
 end 'main'
 ```
@@ -444,23 +420,18 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(5, hi: 6)
-
 	let before = HeapStats.allocationsLive()
 	let q = p.clone()
 	let after = HeapStats.allocationsLive()
-
 	if q.lo != 5 'lo'
 		return 1
 	end 'lo'
-
 	if q.hi != 6 'hi'
 		return 1
 	end 'hi'
-
 	if after != before 'alloc'
 		return 2
 	end 'alloc'
-
 	return 0
 end 'main'
 ```
@@ -469,6 +440,8 @@ end 'main'
 ```
 
 <!-- test: inline-records.is-on-an-inline-record-is-refused -->
+<!-- skip: minimaxon has no identity operator -->
+<!-- positions: moved -->
 Two inline records are two words and there is no record for the two names to share, so `is` is
 refused with the diagnostic every primitive already gets.
 ```maxon
@@ -486,6 +459,7 @@ end 'Pair'
 function main() returns ExitCode
 	let a = Pair.create(1, hi: 2)
 	let b = Pair.create(1, hi: 2)
+	// TODO: minimaxon has no identity operator
 	if a is b 'same'
 		return 1
 	end 'same'
@@ -527,27 +501,21 @@ function main() returns ExitCode
 	let good = try Pair.make(1) otherwise Pair.create(0, hi: 0)
 	let bad = try Pair.make(3) otherwise Pair.create(0, hi: 0)
 	let after = HeapStats.allocationsLive()
-
 	if good.lo != 1 'goodLo'
 		return 1
 	end 'goodLo'
-
 	if good.hi != 2 'goodHi'
 		return 1
 	end 'goodHi'
-
 	if bad.lo != 0 'badLo'
 		return 1
 	end 'badLo'
-
 	if bad.hi != 0 'badHi'
 		return 1
 	end 'badHi'
-
 	if after != before 'alloc'
 		return 2
 	end 'alloc'
-
 	return 0
 end 'main'
 ```
@@ -621,6 +589,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-generic-type-stays-a-heap-record -->
+<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (README, Where it differs from Maxon: A record of words is not a heap allocation where a function holds it) -->
 CONTROL: a type with a type parameter never qualifies, even at an instance whose arguments would qualify
 on their own, so constructing one still takes a box. The control is read as an allocation rather than as a
 `sizeof`, because `sizeof` on a generic instance answers the SLOT that holds it — 8 either way — and says
@@ -640,24 +609,21 @@ type Box uses T
 end 'Box'
 
 typealias HalfBox = Box with Half
+
 typealias HalfBoxArray = Array with HalfBox
 
 function main() returns ExitCode
 	let holder = HalfBoxArray.create(0)
 	holder.reserve(4)
-
 	let before = HeapStats.allocationsLive()
 	holder.push(HalfBox.create(1, b: 2))
 	let after = HeapStats.allocationsLive()
-
 	if holder.count() != 1 'held'
 		return 1
 	end 'held'
-
 	if (after - before) != 1 'alloc'
 		return 2
 	end 'alloc'
-
 	return 0
 end 'main'
 ```
@@ -713,6 +679,7 @@ error E3005: specs/inline-records/inline-records.field-range-check-at-the-door.m
 ```
 
 <!-- test: inline-records.runtime-field-range-check -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 CONTROL: a sum of two in-range values of the field's own alias, which the compiler cannot fold, panics at the field's
 door in the factory. The second field is checked as readily as the first.
 ```maxon
@@ -744,6 +711,7 @@ Stack trace:
 ```
 
 <!-- test: inline-records.runtime-first-field-range-check -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 CONTROL: the first field's door is the same door.
 ```maxon
 typealias Nib = int(0 to 15)
@@ -778,6 +746,7 @@ CONTROL: a qualifying type held by a heap record is one 8-byte slot either way �
 pointer to a box — so the outer record's size is the same.
 ```maxon
 typealias Half = int(0 to u32.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Pair
@@ -794,7 +763,7 @@ type Outer
 	export var n as Integer
 
 	static function create(p Pair, n Integer) returns Self
-		return Self{p: p, n: n}
+		return Self{p: p.clone(), n: n}
 	end 'create'
 end 'Outer'
 
@@ -827,11 +796,9 @@ end 'Pair'
 function main() returns ExitCode
 	let p = Pair.create(7, hi: 8)
 	let q = Pair.create(7, hi: 8)
-
 	if p == q 'same'
 		return 0
 	end 'same'
-
 	return 1
 end 'main'
 ```
@@ -923,9 +890,7 @@ end 'Handle'
 
 function main() returns ExitCode
 	let h = Handle.create(0xFFFFFFFFFFFFFFFF)
-
 	print("{h.w}\n")
-
 	return sizeof(Handle)
 end 'main'
 ```
@@ -958,10 +923,9 @@ end 'Slot'
 
 function main() returns ExitCode
 	let s = Slot.filled(Pair.create(7, hi: 3))
-
 	match s 'slot'
 		empty then return 1
-		filled(p) then return (p.lo + p.hi) as ExitCode
+		filled(p) then return try (p.lo + p.hi) as ExitCode otherwise panic("out of range")
 	end 'slot'
 end 'main'
 ```
@@ -970,6 +934,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-contested-alias-is-read-in-the-declaring-file -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 A field's storage width is read through the alias the DECLARING file means, not through a fold over
 every file's declaration. `wide/wide.maxon` declares `Wide` as the whole signed span and never names `Packed`;
 `packed/packed.maxon`, in another directory, declares its own `Wide` and the type built on it, so `Packed` is two 32-bit fields in one
@@ -1004,28 +969,22 @@ export function packedFault(p Packed) returns ExitCode
 	if p.lo != 4294967295 'lo'
 		return 1
 	end 'lo'
-
 	if p.hi != 7 'hi'
 		return 2
 	end 'hi'
-
 	return 0
 end 'packedFault'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	let p = Packed.create(4294967295, hi: 7)
-
 	let fault = packedFault(p)
-
 	if fault != 0 'fault'
 		return fault
 	end 'fault'
-
 	if widest(100) != 99 'wide'
 		return 3
 	end 'wide'
-
 	return packedSize()
 end 'main'
 ```
@@ -1034,6 +993,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-factory-handed-another-inline-record-for-a-field -->
+<!-- positions: moved -->
 A field declared at a ranged alias handed a whole inline record is the argument mismatch, E3005, not a
 constant folded from the other record's word.
 ```maxon
@@ -1051,7 +1011,6 @@ end 'Pair'
 function main() returns ExitCode
 	let inner = Pair.create(1, hi: 2)
 	let outer = Pair.create(inner, hi: 3)
-
 	return 0 if outer.hi == 3 else 1
 end 'main'
 ```

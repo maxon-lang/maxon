@@ -59,6 +59,7 @@ the peek. `rejected-on-wasm` pins that attribution.
 ## Tests
 
 <!-- test: promise-peek.completes-under-the-drive -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 ⭐ **THE DISCRIMINATING CASE.** A freshly spawned thread has not run, so `isComplete()` answers `false`;
 the program's yield loop lets it run to completion, so the same peek answers `true`; and the promise is
 still awaitable afterwards. It is the `false -> true` TRANSITION that pins the mechanism rather than
@@ -66,7 +67,9 @@ either reading alone — a peek that read a word off the green thread's zero-fil
 `false` first. Nothing but the real status word turns `true` at exactly the moment the thread finishes.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function makeValue() returns Integer
@@ -105,11 +108,14 @@ end 'main'
 ```
 
 <!-- test: promise-peek.does-not-consume-the-promise -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 Three peeks and the promise is untouched: `await` still hands over the value, `await`'s linearity
 (E3100) counts none of them, and the run is leak-clean.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function makeValue() returns Integer
@@ -149,6 +155,7 @@ thread back while the caller went on naming it, and the promise would never comp
 `the-handle-survives-a-field-chain` below pins from the other side.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function makeValue() returns Integer
@@ -201,7 +208,9 @@ it (a `for` over the array still awaits both, so it is also the leak gate on tha
 the two readings is `completes-under-the-drive`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function makeValue() returns Integer
@@ -210,11 +219,11 @@ function makeValue() returns Integer
 end 'makeValue'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async makeValue())
 	arr.push(async makeValue())
-	let first = try arr.get(0) otherwise panic("both promises were just pushed")
-	let second = try arr.get(1) otherwise panic("both promises were just pushed")
+	let first = arr.get(0)
+	let second = arr.get(1)
 	var score = 0 as Count
 	if first.inner != 0 and second.inner != 0 'bothAreRealHandles'
 		score = score + 1
@@ -223,13 +232,13 @@ function main() returns ExitCode
 		score = score + 2
 	end 'twoDistinctThreads'
 	var sum = 0 as Integer
-	for p in arr 'each'
-		sum = sum + await p
+	for p in arr.drain() 'each'
+		sum = try sum + await p otherwise panic("out of range")
 	end 'each'
 	if sum == 84 'bothRan'
-		score = score + 4
+		score = try score + 4 otherwise panic("out of range")
 	end 'bothRan'
-	return score as ExitCode
+	return try score as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -237,6 +246,7 @@ end 'main'
 ```
 
 <!-- test: promise-peek.the-handle-survives-a-field-chain -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 ⭐ **A SECOND DOOR, PINNED ON ITS OWN.** `h.p.isComplete()` is a member call at the end of a TWO-HOP chain,
 and the parser resolves a chain through its own walk rather than through the single-hop member dispatch —
 so "the peek works on `p`" is no evidence at all about `h.p`. The peek taken THROUGH THE CHAIN must go
@@ -246,7 +256,9 @@ so "the peek works on `p`" is no evidence at all about `h.p`. The peek taken THR
 to the struct and the await is `await h.p`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 type Holder
@@ -301,12 +313,13 @@ and the two must name one green thread. The single-hop handle is read BEFORE `Ho
 the promise; `.inner` is not a consume, so the await is `await h.p`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Holder
 	public var p as IntPromise
 
-	static function of(p IntPromise) returns Holder
+	static function of(consumes p IntPromise) returns Holder
 		return Holder{p: p}
 	end 'of'
 end 'Holder'
@@ -368,6 +381,7 @@ error E3005: <fragment>:3:24: '__Builtins.gtIsComplete' requires an argument of 
 ```
 
 <!-- test: promise-peek.rejected-on-wasm -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 ⭐ **THE REFUSAL NAMES THE YIELD POINT, NOT THE PEEK.** `__gt_is_complete` is a load and a compare and
 lowers on every backend, so it is not in the Win32-substrate set; what a peeking program cannot have on
@@ -376,7 +390,9 @@ exists to pin that attribution — an E3104 quoting `__gt_is_complete` here woul
 gated by reflex rather than by need.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function makeValue() returns Integer

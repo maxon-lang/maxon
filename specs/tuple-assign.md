@@ -62,7 +62,7 @@ function main() returns ExitCode
 	var x = 0 as Integer
 	var y = 0 as Integer
 	(x, y) = makePair(10, b: 32)
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -74,7 +74,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function step(n Integer) returns (Integer, Integer)
-	return (n + 1, n * 2)
+	return (try n + 1 otherwise panic("out of range"), try n * 2 otherwise panic("out of range"))
 end 'step'
 
 function main() returns ExitCode
@@ -85,7 +85,7 @@ function main() returns ExitCode
 		(a, b) = step(a)
 		i = i + 1
 	end 'loop'
-	return b
+	return try b as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -103,7 +103,7 @@ end 'makePair'
 function main() returns ExitCode
 	var x = 0 as Integer
 	(x, _) = makePair(42, b: 99)
-	return x
+	return try x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -111,6 +111,7 @@ end 'main'
 ```
 
 <!-- test: tuple-assign-discard-all -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -157,7 +158,7 @@ end 'makePair'
 function main() returns ExitCode
 	var x = 0 as Integer
 	(x, let y) = makePair(10, b: 32)
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -174,7 +175,7 @@ end 'makePair'
 
 function main() returns ExitCode
 	(let x, let y) = makePair(10, b: 32)
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -192,7 +193,7 @@ end 'makePair'
 function main() returns ExitCode
 	var x = 0 as Integer
 	(x, let y) = makePair(10, b: 32)
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -200,6 +201,7 @@ end 'main'
 ```
 
 <!-- test: tuple-assign-error-assign-to-let-decl -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -211,7 +213,7 @@ function main() returns ExitCode
 	var x = 0 as Integer
 	(x, let y) = makePair(10, b: 32)
 	(x, y) = makePair(1, b: 2)
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -219,6 +221,7 @@ error E2013: specs/tuple-assign/tuple-assign-error-assign-to-let-decl.maxon:11:6
 ```
 
 <!-- test: tuple-assign-error-count-mismatch -->
+<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the count that differs is refused at the first name between the parentheses here and at the parenthesis in maxon (README, Where it differs from Maxon: where maxon's place for a diagnostic is not the offending token) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

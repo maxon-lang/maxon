@@ -83,7 +83,7 @@ hello
 ```maxon
 function main() returns ExitCode
 	let args = CommandLine.args()
-	return args.count()
+	return try args.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -167,7 +167,7 @@ proves neither direction is converting numerically.
 typealias FloatBits = int(i64.min to i64.max)
 
 function roundTripBits(bits FloatBits) returns FloatBits
-	return __Builtins.floatToBits(__Builtins.bitsToFloat(bits))
+	return __Builtins.floatToBits(__Builtins.bitsToFloat(bits as FullRangeInt))
 end 'roundTripBits'
 
 function main() returns ExitCode
@@ -176,38 +176,31 @@ function main() returns ExitCode
 	if roundTripBits(1) != 1 'subnormalMin'
 		return 1
 	end 'subnormalMin'
-
 	// Largest subnormal (0x000FFFFFFFFFFFFF).
 	if roundTripBits(4503599627370495) != 4503599627370495 'subnormalMax'
 		return 2
 	end 'subnormalMax'
-
 	// Positive zero (0x0000000000000000).
 	if roundTripBits(0) != 0 'positiveZero'
 		return 3
 	end 'positiveZero'
-
 	// 1.0 (0x3FF0000000000000).
 	if roundTripBits(4607182418800017408) != 4607182418800017408 'one'
 		return 4
 	end 'one'
-
 	// Negative zero: its bit pattern is 0x8000000000000000, which `==` on
 	// floats cannot detect because -0.0 == 0.0. Comparing bits does.
 	let negativeZeroBits = __Builtins.floatToBits(-0.0) as FloatBits
 	if roundTripBits(negativeZeroBits) != negativeZeroBits 'negativeZero'
 		return 5
 	end 'negativeZero'
-
 	// Sign bit through the float-first composition.
 	if __Builtins.bitsToFloat(__Builtins.floatToBits(-2.5)) != -2.5 'negativeValue'
 		return 6
 	end 'negativeValue'
-
 	if __Builtins.bitsToFloat(__Builtins.floatToBits(0.5)) != 0.5 'half'
 		return 7
 	end 'half'
-
 	return 0
 end 'main'
 ```
@@ -291,7 +284,7 @@ result must be explicitly discarded with `_ =`.
 ```maxon
 function main() returns ExitCode
 	let s = "direct\n"
-	_ = __Builtins.writeStdout(s.toByteArray().managed)
+	__Builtins.writeStandard(0, s.toByteArray().managed)
 	return 0
 end 'main'
 ```

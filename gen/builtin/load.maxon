@@ -1,0 +1,645 @@
+// The function rows read into what the outputs are written from: each row's signature parsed, the intrinsics the rows lower
+// to with what their rows say of them merged, and the functions of the runtime's source, with the checks of the rows.
+
+let voidName = "Void"
+
+let elementIndexName = "ElementIndex"
+
+let countName = "Count"
+
+let boolName = "Bool"
+
+let arrayName = "Array"
+
+let requiresNone = "none"
+
+let requiresIndexBelow = "indexBelow"
+
+let requiresNonEmpty = "nonEmpty"
+
+let requiresRoom = "room"
+
+let requiresRange = "range"
+
+let countKeep = "keep"
+
+let countGrow = "grow"
+
+let countGrowOne = "growOne"
+
+let countShrink = "shrink"
+
+let countShrinkOne = "shrinkOne"
+
+let countChange = "change"
+
+let measureNone = "none"
+
+let measureCount = "count"
+
+let measureIsEmpty = "isEmpty"
+
+let measureLength = "length"
+
+// requirements, countEffects and measures are the values of the columns, in the order of their enums.
+let requirements = [requiresNone, requiresIndexBelow, requiresNonEmpty, requiresRoom, requiresRange]
+
+let countEffects = [countKeep, countGrow, countGrowOne, countShrink, countShrinkOne, countChange]
+
+let measures = [measureNone, measureCount, measureIsEmpty, measureLength]
+
+// spansInline is the spans of a row whose lowering reads a view argument in line, with no entry of its own.
+let spansInline = "inline"
+
+// defaultWidth is the width of an access whose row says none: the one element the other requirements are about.
+let defaultWidth = 1 as FullRangeInt
+
+// primOwners are the owners of methods of a primitive, which is no type the table declares; the prefix of each one's Builtins
+// fields is its name with its first letter lower.
+let primOwners = ["String", "Character", "Word64", "Word32", "Word16"]
+
+// synthesizedIntrinsics are what the methods that the checker gives a declaration of the program lower to, which no row
+// declares: a payload-free enum's hash() and equals(other), on its ordinal (check/enums.maxon), and the static
+// fromRawValue(raw) of an enum whose cases write raw values or none, and the static fromName(name) of an enum or a union
+// (check/enumlookup.maxon).
+let synthesizedIntrinsics = ["EnumHash", "EnumEquals", "EnumFromRawValue", "EnumFromName"]
+
+typealias IndexOfName = Map with String, Count
+
+typealias NameSet = Set with String
+
+// Bound is a type parameter and the capability it must have.
+export type Bound
+	export var param as String
+	export var iface as String
+
+	static function make(consumes param String, consumes iface String) returns Bound
+		return Bound{param: param, iface: iface}
+	end 'make'
+end 'Bound'
+
+export typealias Bounds = Array with Bound
+
+// Fn is a function row with its signature parsed: generic is the name of its own type parameter and gbound the capability that
+// parameter must have, empty where it has none.
+export type Fn
+	export var row as FunctionRow
+	export var params as Params
+	export var result as TypeExpr
+	export var generic as String
+	export var gbound as String
+	export var bounds as Bounds
+
+	static function make(row FunctionRow, consumes params Params, consumes result TypeExpr) returns Fn
+		return Fn{row: row.clone(), params: params, result: result, generic: "", gbound: "", bounds: Bounds.create(0)}
+	end 'make'
+
+	// key is how a message names the row: its owner and its name.
+	export function key() returns String
+		return "{row.owner}.{row.name}"
+	end 'key'
+
+	// provenCheckedField is the field of the Builtins record that holds a row that has a twin, which provenTwin looks it up by,
+	// as field is for the twin.
+	export function provenCheckedField() returns String
+		return "{row.owner}{output.upperFirst(row.name)}"
+	end 'provenCheckedField'
+end 'Fn'
+
+export typealias Fns = Array with Fn
+
+// Intrinsic is a value of the Intrinsic enum, with what every row that lowers to it says about it: requirement, count, measure
+// and width are given by its rows and, once they are all read, the default where none gave one; changesSelf is whether a row of
+// it mutates or consumes its receiver, which decides the default of count.
+export type Intrinsic
+	export var name as String
+	export var checked as bool
+	export var ownsOperands as bool
+	export var runtimeOnly as bool
+	export var mayOverlap as bool
+	export var needsAvx2 as bool
+	export var requirement as String
+	export var count as String
+	export var measure as String
+	export var width as FullRangeInt
+	export var changesSelf as bool
+
+	static function ofRow(f FunctionRow) returns Intrinsic
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width, changesSelf: changesSelf(f)}
+	end 'ofRow'
+
+	static function synthesized(consumes name String) returns Intrinsic
+		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false}
+	end 'synthesized'
+
+	// sameLowering is whether a row of the intrinsic says what it does of how it is checked or lowered, or where it may be called.
+	function sameLowering(f FunctionRow) returns bool
+		return checked == f.checked and ownsOperands == f.ownsOperands and runtimeOnly == f.runtimeOnly and mayOverlap == f.mayOverlap and needsAvx2 == f.needsAvx2
+	end 'sameLowering'
+
+	// resolveColumns gives a column that no row of the intrinsic said its default, and refuses a count effect on an intrinsic
+	// that no row calls on a receiver it may change.
+	function resolveColumns(mutates self) throws FnError
+		if requirement == "" then requirement = requiresNone.clone()
+		if measure == "" then measure = measureNone.clone()
+		if width == 0 then width = defaultWidth
+		if count == "" and changesSelf 'change'
+			count = countChange.clone()
+			return
+		end 'change'
+		if count == "" 'keep'
+			count = countKeep.clone()
+			return
+		end 'keep'
+		if count != countKeep and not changesSelf then throw FnError.countUnchanged(name.clone(), count: count.clone())
+	end 'resolveColumns'
+end 'Intrinsic'
+
+export typealias Intrinsics = Array with Intrinsic
+
+// Built is what the outputs are written from: the rows parsed, the intrinsics in the order of their first rows and then the
+// synthesized ones, and the functions of the runtime's source in the order of the entries they define.
+export type Built
+	export var fns as Fns
+	export var intrinsics as Intrinsics
+	export var rtFuncs as RtFuncs
+
+	static function make(consumes fns Fns, consumes intrinsics Intrinsics, consumes rtFuncs RtFuncs) returns Built
+		return Built{fns: fns, intrinsics: intrinsics, rtFuncs: rtFuncs}
+	end 'make'
+
+	// intrinsicOf is the intrinsic of the name, which a row declares.
+	function intrinsicOf(name String) returns Intrinsic
+		for each in intrinsics 'intrinsics'
+			if each.name == name then return each.clone()
+		end 'intrinsics'
+		panic("builtin: a row names the intrinsic {name}, which no row declares")
+	end 'intrinsicOf'
+end 'Built'
+
+// FnError is a function row, or the rows of an intrinsic, that a check refuses.
+export union FnError implements Error
+	typeCell(error TypeError)
+	throwsNoEnum(name String, thrown String)
+	noOwner(name String, owner String)
+	receiver(key String, receiver String)
+	twice(key String)
+	ownGeneric(key String)
+	noCapability(key String, bound String)
+	bound(text String, capabilities StringArray)
+	selfWithoutOwner(name String)
+	argumentCount(name String, ty String, given Count, takes Count)
+	unknownType(name String, ty String)
+	boundsNoParam(name String, param String, owner String)
+	defaultNotEnum(name String, param String)
+	defaultNoCase(name String, param String, defaultCase String, enumName String)
+	instead(key String)
+	columnValue(key String, column String, value String, values StringArray)
+	receiverColumns(key String)
+	width(key String)
+	indexBelow(key String, requirement String)
+	room(key String, requirement String)
+	roomWidth(key String, requirement String)
+	range(key String, requirement String)
+	measureCount(key String, measure String)
+	measureBool(key String, measure String)
+	provenThrows(key String)
+	wholeNoSpans(key String)
+	wholeArgument(key String, index FullRangeInt)
+	spansNoArray(key String)
+	spansNoEntry(key String, spans String)
+	spansFewWords(key String, spans String, reads Count)
+	spansNoFunction(key String, spans String)
+	disagree(intrinsic String)
+	disagreeColumn(intrinsic String, column String, have String, row String)
+	disagreeWidth(intrinsic String, have FullRangeInt, row FullRangeInt)
+	disagreeThrows(intrinsic String)
+	sharedCase(intrinsic String, thrown String, other String, index Count)
+	countUnchanged(intrinsic String, count String)
+	twinTwice(key String, proven String)
+	twinNone(key String, proven String)
+	twinDiffers(key String, proven String)
+	twinThrows(key String, proven String)
+	twinNothing(key String)
+	twinColumns(key String, proven String, gotRequirement String, gotWidth FullRangeInt, gotCount String, wantRequirement String, wantWidth FullRangeInt, wantCount String)
+	synthesized(name String)
+
+	export function text() returns String
+		return match self 'error'
+			typeCell(error) gives error.text()
+			throwsNoEnum(name, thrown) gives "{name} throws {thrown}, which is no enum row of the table"
+			noOwner(name, owner) gives "{name} is a method of {owner}, which the table does not declare"
+			receiver(key, receiver) gives "{key}: only a method takes its receiver {output.quoted(receiver)}, and only a method of a type is static"
+			twice(key) gives "{key} is declared twice"
+			ownGeneric(key) gives "{key} has a type parameter of its own; only a free function and a method of a built-in generic type do"
+			noCapability(key, bound) gives "{key}: {bound} is no capability"
+			bound(text, capabilities) gives "bound {output.quoted(text)} is not 'Param Capability' with a capability of {listed(capabilities)}"
+			selfWithoutOwner(name) gives "{name} names Self, and has no owner of its own"
+			argumentCount(name, ty, given, takes) gives "{name} writes {ty} with {given} argument(s); it takes {takes}"
+			unknownType(name, ty) gives "{name} names the type {ty}, which the table does not have"
+			boundsNoParam(name, param, owner) gives "{name} bounds {param}, which is no parameter of {owner}"
+			defaultNotEnum(name, param) gives "{name}: the parameter {param} has a default, which only a let parameter of an enum row of the table may"
+			defaultNoCase(name, param, defaultCase, enumName) gives "{name}: the default of {param} is {defaultCase}, which is no case of {enumName}"
+			instead(key) gives "{key}: a row names what a program calls instead exactly where it is a static function of a record whose calls are raw"
+			columnValue(key, column, value, values) gives "{key}: {column} is {output.quoted(value)}, which is none of {listed(values)}"
+			receiverColumns(key) gives "{key}: Requires, Count, Measure, Width and Proven describe a method of a type of the table on its receiver"
+			width(key) gives "{key}: Width is the elements that a requiresRoom row covers, from 1 on, and no other row has one"
+			indexBelow(key, requirement) gives "{key}: Requires {requirement} names argument 0, which is no ElementIndex nor its type's key"
+			room(key, requirement) gives "{key}: Requires {requirement} names argument 0, which is neither an ElementIndex nor a Count"
+			roomWidth(key, requirement) gives "{key}: Requires {requirement} says no Width"
+			range(key, requirement) gives "{key}: Requires {requirement} names arguments 0 and 1, which are not both an ElementIndex nor its type's key"
+			measureCount(key, measure) gives "{key}: Measure {measure} is a method with no arguments that gives a Count"
+			measureBool(key, measure) gives "{key}: Measure {measure} is a method with no arguments that gives a Bool"
+			provenThrows(key) gives "{key}: Proven names the row that cannot fail where this one can, and this one throws nothing"
+			wholeNoSpans(key) gives "{key}: Whole names the let array parameters a span entry takes whole, and the row has no Spans"
+			wholeArgument(key, index) gives "{key}: Whole names argument {index}, which is no let array parameter"
+			spansNoArray(key) gives "{key}: Spans names a span entry, and the row has no let array parameter to take a view"
+			spansNoEntry(key, spans) gives "{key}: Spans names {spans}, which is no entry the IR calls"
+			spansFewWords(key, spans, reads) gives "{key}: the span entry {spans} takes fewer words than three for each of the row's {reads} let array parameters"
+			spansNoFunction(key, spans) gives "{key}: Spans names {spans}, which no function of the runtime defines"
+			disagree(intrinsic) gives "the rows of intrinsic {intrinsic} disagree on how it is checked or lowered, or where it may be called"
+			disagreeColumn(intrinsic, column, have, row) gives "the rows of intrinsic {intrinsic} disagree on {column}: {have} and {row}"
+			disagreeWidth(intrinsic, have, row) gives "the rows of intrinsic {intrinsic} disagree on Width: {have} and {row}"
+			disagreeThrows(intrinsic) gives "the rows of intrinsic {intrinsic} disagree on whether it throws"
+			sharedCase(intrinsic, thrown, other, index) gives "the rows of intrinsic {intrinsic} throw {thrown} and {other}, whose case {index} differs"
+			countUnchanged(intrinsic, count) gives "intrinsic {intrinsic} says it {count} the count, and no row of it mutates or consumes its receiver"
+			twinTwice(key, proven) gives "{key}: Proven names the Field {proven}, which two rows have"
+			twinNone(key, proven) gives "{key}: Proven names the Field {proven}, which no row has"
+			twinDiffers(key, proven) gives "{key}: its twin {proven} differs in its owner, name, receiver, parameters, result or bounds"
+			twinThrows(key, proven) gives "{key}: its twin {proven} throws, which a twin that cannot fail does not"
+			twinNothing(key) gives "{key}: it has a twin and Requires nothing for the twin to rely on"
+			twinColumns(key, proven, gotRequirement, gotWidth, gotCount, wantRequirement, wantWidth, wantCount) gives "{key}: its twin {proven} needs {gotRequirement} of width {gotWidth} and has the count effect {gotCount}, where it needs {wantRequirement} of width {wantWidth} and has {wantCount}"
+			synthesized(name) gives "the synthesized intrinsic {name} is also a row's"
+		end 'error'
+	end 'text'
+end 'FnError'
+
+// changesSelf is whether a row mutates or consumes its receiver.
+function changesSelf(f FunctionRow) returns bool
+	return f.receiver == mutatesConvention or f.receiver == consumesConvention
+end 'changesSelf'
+
+// isPrimOwner is whether owner is a primitive's.
+function isPrimOwner(owner String) returns bool
+	return primOwners.contains(owner)
+end 'isPrimOwner'
+
+// isEnumRow is whether key is an enum row's.
+function isEnumRow(t Types, key String) returns bool
+	for e in t.enums 'enums'
+		if e.key == key then return true
+	end 'enums'
+	return false
+end 'isEnumRow'
+
+// enumCasesOf are the names of the cases of the enum row of the key, which the caller knows to be one.
+function enumCasesOf(t Types, key String) returns StringArray
+	var out = StringArray.create(0)
+	for e in t.enums 'enums'
+		if e.key != key then continue 'enums'
+		for c in e.cases 'cases'
+			out.push(c.name.clone())
+		end 'cases'
+		return out
+	end 'enums'
+	panic("builtin: {key} is no enum row")
+end 'enumCasesOf'
+
+function enumNameOf(t Types, key String) returns String
+	for e in t.enums 'enums'
+		if e.key == key then return e.name.clone()
+	end 'enums'
+	panic("builtin: {key} is no enum row")
+end 'enumNameOf'
+
+// isBuiltinType is whether key is a builtin row's.
+function isBuiltinType(t Types, key String) returns bool
+	for b in t.builtins 'builtins'
+		if b.key == key then return true
+	end 'builtins'
+	return false
+end 'isBuiltinType'
+
+// keyedParam is the parameter whose values index the type of the table owner, or empty for one that an ElementIndex indexes.
+function keyedParam(t Types, owner String) returns String
+	for b in t.builtins 'builtins'
+		if b.key == owner then return b.keyed.clone()
+	end 'builtins'
+	return ""
+end 'keyedParam'
+
+// rawCalls is whether owner is a record of the table whose static functions are raw intrinsics.
+function rawCalls(t Types, owner String) returns bool
+	for r in t.records 'records'
+		if r.key == owner then return r.rawCalls
+	end 'records'
+	return false
+end 'rawCalls'
+
+function paramIndexOf(params StringArray, name String) returns Option with Count
+	for (i, p) in params.enumerated() 'params'
+		if p == name then return Option.some(i as Count)
+	end 'params'
+	return Option.none
+end 'paramIndexOf'
+
+function isOwnerParam(t Types, owner String, name String) returns bool
+	return paramIndexOf(ownerParams(t, name: owner), name: name).isSome()
+end 'isOwnerParam'
+
+// loadAll is the rows parsed and checked, with the intrinsics and the runtime's functions, in a fixed order, which the outputs keep.
+export function loadAll(types Types, rows Functions, runtime RuntimeTable) returns Built throws BuiltinError
+	var built = try loadFunctions(types, rows: rows, runtime: runtime) otherwise (error) 'functions'
+		throw BuiltinError.functions(error)
+	end 'functions'
+	for name in synthesizedIntrinsics 'synthesized'
+		for each in built.intrinsics 'intrinsics'
+			if each.name == name then throw BuiltinError.functions(FnError.synthesized(name.clone()))
+		end 'intrinsics'
+		built.intrinsics.push(Intrinsic.synthesized(name.clone()))
+	end 'synthesized'
+	built.rtFuncs = try checkEntries(types, t: runtime) otherwise (error) 'entries'
+		throw BuiltinError.entries(error)
+	end 'entries'
+	return built
+end 'loadAll'
+
+// loadFunctions parses the rows and makes the intrinsics of them, holding the rows to each other where they share an
+// intrinsic or are each other's twins.
+function loadFunctions(types Types, rows Functions, runtime RuntimeTable) returns Built throws FnError
+	var fns = Fns.create(0)
+	var intrinsics = Intrinsics.create(0)
+	var seen = IndexOfName.create()
+	var names = NameSet.create()
+	for f in rows 'rows'
+		let r = try loadRow(types, f: f, names: names, runtime: runtime)
+		fns.push(r)
+		if not seen.contains(f.intrinsic) 'first'
+			seen.upsert(f.intrinsic.clone(), value: intrinsics.count())
+			intrinsics.push(Intrinsic.ofRow(f))
+			continue 'rows'
+		end 'first'
+		let at = try seen.get(f.intrinsic) otherwise panic("builtin: an intrinsic the map holds has no place")
+		var merged = (try intrinsics.get(at) otherwise panic("builtin: an intrinsic's place is past the intrinsics")).clone()
+		if not merged.sameLowering(f) then throw FnError.disagree(f.intrinsic.clone())
+		merged.requirement = try mergeColumn(f.intrinsic, column: "Requires", have: merged.requirement, row: f.requirement)
+		merged.count = try mergeColumn(f.intrinsic, column: "Count", have: merged.count, row: f.count)
+		merged.measure = try mergeColumn(f.intrinsic, column: "Measure", have: merged.measure, row: f.measure)
+		merged.width = try mergeWidth(f.intrinsic, have: merged.width, row: f.width)
+		merged.changesSelf = merged.changesSelf or changesSelf(f)
+		try intrinsics.set(at, value: merged.clone()) otherwise panic("builtin: an intrinsic's place is past the intrinsics")
+		try checkSharedFailure(types, fns: fns, f: f)
+	end 'rows'
+	for mutates each in intrinsics 'resolve'
+		try each.resolveColumns()
+	end 'resolve'
+	let built = Built.make(fns, intrinsics: intrinsics, rtFuncs: RtFuncs.create(0))
+	try checkTwins(built)
+	return built
+end 'loadFunctions'
+
+// loadRow is a row with its signature parsed, refused where a check of the row alone refuses it.
+function loadRow(types Types, f FunctionRow, mutates names NameSet, runtime RuntimeTable) returns Fn throws FnError
+	if f.thrown != "" and not isEnumRow(types, key: f.thrown) then throw FnError.throwsNoEnum(f.name.clone(), thrown: f.thrown.clone())
+	if f.owner != "" and not isPrimOwner(f.owner) and not isOwner(types, name: f.owner) then throw FnError.noOwner(f.name.clone(), owner: f.owner.clone())
+	let key = "{f.owner}.{f.name}"
+	if (f.receiver != "" and (f.owner == "" or f.isStatic)) or (f.isStatic and f.owner == "") then throw FnError.receiver(key, receiver: f.receiver.clone())
+	if names.contains(key) and f.field == "" then throw FnError.twice(key)
+	names.insert(key.clone())
+	var params = Params.create(0)
+	for p in f.params 'params'
+		let param = try parseParam(p, aliases: types.aliases) otherwise (error) 'cell'
+			throw FnError.typeCell(error)
+		end 'cell'
+		params.push(param)
+	end 'params'
+	var resultText = f.result.clone()
+	if resultText == "" then resultText = voidName.clone()
+	let result = try parseType(resultText, aliases: types.aliases) otherwise (error) 'result'
+		throw FnError.typeCell(error)
+	end 'result'
+	var r = Fn.make(f, params: params, result: result)
+	if f.generic != "" 'generic'
+		if f.owner != "" and (f.isStatic or isPrimOwner(f.owner) or not isBuiltinType(types, key: f.owner)) then throw FnError.ownGeneric(key)
+		let parts = Cut.of(f.generic, separator: wordSeparator)
+		r.generic = parts.before.clone()
+		r.gbound = parts.after.clone()
+		if r.gbound != "" and not types.capabilities.contains(r.gbound) then throw FnError.noCapability(key, bound: r.gbound.clone())
+	end 'generic'
+	for b in f.bounds 'bounds'
+		let parts = Cut.of(b, separator: wordSeparator)
+		if not parts.found or not types.capabilities.contains(parts.after) then throw FnError.bound(b.clone(), capabilities: types.capabilities.clone())
+		r.bounds.push(Bound.make(parts.before.clone(), iface: parts.after.clone()))
+	end 'bounds'
+	try checkSignature(types, f: r)
+	if rawCalls(types, owner: f.owner) != (f.instead != "") or (f.instead != "" and not f.isStatic) then throw FnError.instead(key)
+	try checkColumns(types, f: r, runtime: runtime)
+	return r
+end 'loadRow'
+
+// checkSignature refuses a signature that names a type the row cannot see.
+function checkSignature(types Types, f Fn) throws FnError
+	for p in f.params 'params'
+		try checkFnType(types, f: f, ty: p.ty)
+		if p.defaultCase != "" then try checkDefault(types, f: f, p: p)
+	end 'params'
+	try checkFnType(types, f: f, ty: f.result)
+	for b in f.bounds 'bounds'
+		if not isOwnerParam(types, owner: f.row.owner, name: b.param) then throw FnError.boundsNoParam(f.row.name.clone(), param: b.param.clone(), owner: f.row.owner.clone())
+	end 'bounds'
+end 'checkSignature'
+
+// checkDefault holds a default to a case of an enum row that the parameter takes by let.
+function checkDefault(types Types, f Fn, p Param) throws FnError
+	if not isEnumRow(types, key: p.ty.name) or p.ty.args.count() > 0 or p.conv != letConvention then throw FnError.defaultNotEnum(f.row.name.clone(), param: p.name.clone())
+	if not enumCasesOf(types, key: p.ty.name).contains(p.defaultCase) then throw FnError.defaultNoCase(f.row.name.clone(), param: p.name.clone(), defaultCase: p.defaultCase.clone(), enumName: enumNameOf(types, key: p.ty.name))
+end 'checkDefault'
+
+// defaultIndex is the index of the case a parameter's default names in its enum row.
+function defaultIndex(types Types, p Param) returns Count
+	for (i, c) in enumCasesOf(types, key: p.ty.name).enumerated() 'cases'
+		if c == p.defaultCase then return i
+	end 'cases'
+	panic("builtin: the default {p.defaultCase} is no case of {p.ty.name}")
+end 'defaultIndex'
+
+// checkFnType refuses a type of a row's signature that the row cannot see.
+function checkFnType(types Types, f Fn, ty TypeExpr) throws FnError
+	if ty.name == selfName 'self'
+		if f.row.owner == "" or isPrimOwner(f.row.owner) then throw FnError.selfWithoutOwner(f.row.name.clone())
+	end 'self' else if ty.name != f.generic and not isOwnerParam(types, owner: f.row.owner, name: ty.name) and not isPrim(types, name: ty.name) and isOwner(types, name: ty.name) 'owner'
+		let takes = ownerParams(types, name: ty.name).count()
+		if ty.args.count() != takes then throw FnError.argumentCount(f.row.name.clone(), ty: ty.name.clone(), given: ty.args.count(), takes: takes)
+	end 'owner' else if ty.name != f.generic and not isOwnerParam(types, owner: f.row.owner, name: ty.name) and not isPrim(types, name: ty.name) 'unknown'
+		throw FnError.unknownType(f.row.name.clone(), ty: ty.name.clone())
+	end 'unknown'
+	for a in ty.args 'args'
+		try checkFnType(types, f: f, ty: a)
+	end 'args'
+end 'checkFnType'
+
+// indexes is whether the parameter p of the row is a position in its receiver: an ElementIndex, or the key of a table.
+function indexes(types Types, f Fn, p Param) returns bool
+	return p.ty.name == elementIndexName or (p.ty.name == keyedParam(types, owner: f.row.owner) and p.ty.name != "")
+end 'indexes'
+
+// checkColumns refuses a value that is no value of its column, and a column on a row that has nothing for it to describe.
+function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
+	let key = f.key()
+	let row = f.row.clone()
+	if row.requirement != "" and not requirements.contains(row.requirement) then throw FnError.columnValue(key, column: "Requires", value: row.requirement.clone(), values: requirements.clone())
+	if row.count != "" and not countEffects.contains(row.count) then throw FnError.columnValue(key, column: "Count", value: row.count.clone(), values: countEffects.clone())
+	if row.measure != "" and not measures.contains(row.measure) then throw FnError.columnValue(key, column: "Measure", value: row.measure.clone(), values: measures.clone())
+	let hasReceiver = row.owner != "" and not row.isStatic
+	let describesReceiver = row.requirement != "" or row.count != "" or row.measure != "" or row.proven != "" or row.width != 0
+	if describesReceiver and not hasReceiver then throw FnError.receiverColumns(key)
+	if row.width < 0 or (row.width != 0 and row.requirement != requiresRoom) then throw FnError.width(key)
+	let params = f.params.count()
+	if row.requirement == requiresIndexBelow 'indexBelow'
+		let first = try f.params.first() otherwise throw FnError.indexBelow(key, requirement: row.requirement.clone())
+		if not indexes(types, f: f, p: first) then throw FnError.indexBelow(key, requirement: row.requirement.clone())
+	end 'indexBelow'
+	if row.requirement == requiresRoom 'room'
+		let first = try f.params.first() otherwise throw FnError.room(key, requirement: row.requirement.clone())
+		if first.ty.name != elementIndexName and first.ty.name != countName then throw FnError.room(key, requirement: row.requirement.clone())
+		if row.width == 0 then throw FnError.roomWidth(key, requirement: row.requirement.clone())
+	end 'room'
+	if row.requirement == requiresRange 'range'
+		let first = try f.params.get(0) otherwise throw FnError.range(key, requirement: row.requirement.clone())
+		let second = try f.params.get(1) otherwise throw FnError.range(key, requirement: row.requirement.clone())
+		if not indexes(types, f: f, p: first) or not indexes(types, f: f, p: second) then throw FnError.range(key, requirement: row.requirement.clone())
+	end 'range'
+	if row.measure == measureCount or row.measure == measureLength 'count'
+		if params != 0 or f.result.name != countName then throw FnError.measureCount(key, measure: row.measure.clone())
+	end 'count'
+	if row.measure == measureIsEmpty 'isEmpty'
+		if params != 0 or f.result.name != boolName then throw FnError.measureBool(key, measure: row.measure.clone())
+	end 'isEmpty'
+	if row.proven != "" and row.thrown == "" then throw FnError.provenThrows(key)
+	try checkSpans(f, key: key, runtime: runtime)
+end 'checkColumns'
+
+// isLetArray is whether a parameter is an array taken by let.
+function isLetArray(p Param) returns bool
+	return p.conv == letConvention and p.ty.name == arrayName
+end 'isLetArray'
+
+// takesView is whether parameter i of a row with spans takes a view: a let parameter of an array, a byte buffer among them,
+// that the row does not read whole.
+function takesView(f Fn, i Count, p Param) returns bool
+	return f.row.spans != "" and isLetArray(p) and not isWhole(f.row, i: i)
+end 'takesView'
+
+// isWhole is whether a row reads its argument i whole.
+function isWhole(row FunctionRow, i Count) returns bool
+	for w in row.whole 'whole'
+		if w >= 0 and w as Count == i then return true
+	end 'whole'
+	return false
+end 'isWhole'
+
+// spanReads are the let array parameters of a row, which take a view where the row has spans.
+function spanReads(f Fn) returns Count
+	var n = 0 as Count
+	for (i, p) in f.params.enumerated() 'params'
+		if takesView(f, i: i as Count, p: p) then n = try n + 1 otherwise panic("builtin: more parameters than a Count")
+	end 'params'
+	return n
+end 'spanReads'
+
+// checkSpans holds a row's spans to a let array parameter and to an entry the IR calls whose function takes each such
+// argument as three words, the span's array, start and count.
+function checkSpans(f Fn, key String, runtime RuntimeTable) throws FnError
+	let row = f.row.clone()
+	if row.spans == "" 'none'
+		if row.whole.count() != 0 then throw FnError.wholeNoSpans(key.clone())
+		return
+	end 'none'
+	for i in row.whole 'whole'
+		if i < 0 or i >= f.params.count() as FullRangeInt then throw FnError.wholeArgument(key.clone(), index: i)
+		let p = try f.params.get(i as Count) otherwise panic("builtin: a whole argument past the parameters")
+		if not isLetArray(p) then throw FnError.wholeArgument(key.clone(), index: i)
+	end 'whole'
+	let reads = spanReads(f)
+	if reads == 0 then throw FnError.spansNoArray(key.clone())
+	if row.spans == spansInline then return
+	var isCall = false
+	var found = false
+	for e in runtime.entries 'entries'
+		if e.name != row.spans then continue 'entries'
+		found = true
+		isCall = e.role == callRole
+	end 'entries'
+	if not found or not isCall then throw FnError.spansNoEntry(key.clone(), spans: row.spans.clone())
+	for r in runtime.functions 'functions'
+		if r.entry != row.spans then continue 'functions'
+		let list = Cut.of(Cut.of(r.signature, separator: signatureOpen).after, separator: signatureClose).before.clone()
+		if list.split(argumentSeparator).count() < (try 3 * reads otherwise panic("builtin: more parameters than a Count")) then throw FnError.spansFewWords(key.clone(), spans: row.spans.clone(), reads: reads)
+		return
+	end 'functions'
+	throw FnError.spansNoFunction(key.clone(), spans: row.spans.clone())
+end 'checkSpans'
+
+// mergeColumn is the value of a column of an intrinsic after one more of its rows: the rows that say it say the same.
+function mergeColumn(intrinsic String, column String, have String, row String) returns String throws FnError
+	if row == "" then return have.clone()
+	if have == "" or have == row then return row.clone()
+	throw FnError.disagreeColumn(intrinsic.clone(), column: column.clone(), have: have.clone(), row: row.clone())
+end 'mergeColumn'
+
+// mergeWidth is the width of an intrinsic after one more of its rows: 0, which a row that leaves the fact out has, says
+// nothing, and the rows that say it say the same.
+function mergeWidth(intrinsic String, have FullRangeInt, row FullRangeInt) returns FullRangeInt throws FnError
+	if row == 0 then return have
+	if have == 0 or have == row then return row
+	throw FnError.disagreeWidth(intrinsic.clone(), have: have, row: row)
+end 'mergeWidth'
+
+// checkSharedFailure holds the rows that lower to one intrinsic and throw different enums to enums whose shared cases have
+// the same indexes, since the lowering fails with a case's index and knows nothing of the row.
+function checkSharedFailure(types Types, fns Fns, f FunctionRow) throws FnError
+	for other in fns 'others'
+		if other.row.intrinsic != f.intrinsic or other.row.thrown == f.thrown then continue 'others'
+		if not isEnumRow(types, key: f.thrown) or not isEnumRow(types, key: other.row.thrown) then throw FnError.disagreeThrows(f.intrinsic.clone())
+		let thrown = enumCasesOf(types, key: f.thrown)
+		let was = enumCasesOf(types, key: other.row.thrown)
+		for (i, name) in thrown.enumerated() 'cases'
+			if i >= was.count() then break 'cases'
+			let wasName = was.get(i)
+			if name != wasName then throw FnError.sharedCase(f.intrinsic.clone(), thrown: f.thrown.clone(), other: other.row.thrown.clone(), index: i as Count)
+		end 'cases'
+	end 'others'
+end 'checkSharedFailure'
+
+// refinesCount is whether a twin's count effect says what its checked row's does, or says it exactly: where the checked
+// row fails nothing changed, so shrink is true of both of its exits and the twin, which has only the success, shrinks by one.
+function refinesCount(twin String, checked String) returns bool
+	return twin == checked or (checked == countShrink and twin == countShrinkOne)
+end 'refinesCount'
+
+// checkTwins holds each row that names its twin to what makes the twin a stand-in for it: the same method of the same type,
+// taking and giving the same, that cannot fail, and the same fact needed and the same effect on the count.
+function checkTwins(t Built) throws FnError
+	for checked in t.fns 'checked'
+		if checked.row.proven == "" then continue 'checked'
+		let key = checked.key()
+		var twins = 0 as Count
+		var twinAt = 0 as Count
+		for (i, other) in t.fns.enumerated() 'twins'
+			if other.row.field != checked.row.proven then continue 'twins'
+			if twins > 0 then throw FnError.twinTwice(key, proven: checked.row.proven.clone())
+			twins = 1
+			twinAt = i as Count
+		end 'twins'
+		if twins == 0 then throw FnError.twinNone(key, proven: checked.row.proven.clone())
+		let twin = (try t.fns.get(twinAt) otherwise panic("builtin: a twin's place is past the rows")).row.clone()
+		let c = checked.row.clone()
+		let same = twin.owner == c.owner and twin.name == c.name and twin.receiver == c.receiver and twin.isStatic == c.isStatic and twin.params == c.params and twin.result == c.result and twin.bounds == c.bounds
+		if not same then throw FnError.twinDiffers(key, proven: c.proven.clone())
+		if twin.thrown != "" then throw FnError.twinThrows(key, proven: c.proven.clone())
+		let want = t.intrinsicOf(c.intrinsic)
+		let got = t.intrinsicOf(twin.intrinsic)
+		if want.requirement == requiresNone then throw FnError.twinNothing(key)
+		if want.requirement != got.requirement or want.width != got.width or not refinesCount(got.count, checked: want.count) then throw FnError.twinColumns(key, proven: c.proven.clone(), gotRequirement: got.requirement.clone(), gotWidth: got.width, gotCount: got.count.clone(), wantRequirement: want.requirement.clone(), wantWidth: want.width, wantCount: want.count.clone())
+	end 'checked'
+end 'checkTwins'

@@ -76,6 +76,7 @@ ticktick
 ```
 
 <!-- test: static-method-statement.error.value-returning-static-is-still-refused -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 The NEGATIVE half. A static whose result falls off the statement is still refused — but under the
 DISCARD code, which names the callee and points at the member the author wrote. Accepting the shape
 strands no box: a program carrying this diagnostic never reaches codegen.
@@ -256,13 +257,14 @@ error E3004: <fragment>:14:11: call to undefined function 'Pair.nope'
 ```
 
 <!-- test: static-method-statement.error.a-method-writing-a-field-of-a-static-let-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The same statement over a `static let`: the receiver chain `Registry.current.items` is immutable (a module-level or `static` `let` holds immutable data), so a method that writes the field is refused as writing through immutable storage (E3207).
 ```maxon
 typealias StringArray = Array with String
 
 type Registry
 	export var items as StringArray
-
 	static let current = Registry{items: StringArray from ["a"]}
 end 'Registry'
 

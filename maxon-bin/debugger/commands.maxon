@@ -1,0 +1,449 @@
+// The commands of a session, maxon's DebugCommands: their names and aliases, what a break target names, and each
+// command's answers.
+
+// commandRows are maxon's commands, each its name and aliases.
+function commandRows() returns Array with StringArray
+	var rows = Array.create(0) as Array with StringArray
+	rows.push(row("break", b: "b", c: ""))
+	rows.push(row("clear", b: "", c: ""))
+	rows.push(row("run", b: "r", c: ""))
+	rows.push(row("continue", b: "c", c: ""))
+	rows.push(row("step", b: "s", c: ""))
+	rows.push(row("next", b: "n", c: ""))
+	rows.push(row("finish", b: "", c: ""))
+	rows.push(row("until", b: "u", c: ""))
+	rows.push(row("backtrace", b: "bt", c: "where"))
+	rows.push(row("print", b: "p", c: ""))
+	rows.push(row("locals", b: "", c: ""))
+	rows.push(row("pause", b: "", c: ""))
+	rows.push(row("detach", b: "", c: ""))
+	rows.push(row("help", b: "?", c: "commands"))
+	rows.push(row("quit", b: "q", c: "exit"))
+	rows.push(row("threads", b: "", c: ""))
+	rows.push(row("gt-backtrace", b: "", c: ""))
+	rows.push(row("gt", b: "", c: ""))
+	rows.push(row("gt-park", b: "", c: ""))
+	rows.push(row("gt-resume", b: "", c: ""))
+	rows.push(row("trace", b: "", c: ""))
+	return rows
+end 'commandRows'
+
+function row(a String, b String, c String) returns StringArray
+	var names = StringArray.create(0)
+	names.push(a.clone())
+	if b != "" then names.push(b.clone())
+	if c != "" then names.push(c.clone())
+	return names
+end 'row'
+
+// canonicalCommand is the name of the command a word names, or none.
+function canonicalCommand(word String) returns Option with String
+	let rows = commandRows()
+	for i in 0 upto rows.count() 'rows'
+		if rows.get(i).contains(word) then return Option.some((try rows.get(i).get(0) otherwise panic("rows: index out of range")).clone())
+	end 'rows'
+	return Option.none
+end 'canonicalCommand'
+
+function helpLines() returns StringArray
+	let rows = commandRows()
+	var lines = StringArray.create(0)
+	for i in 0 upto rows.count() 'rows'
+		var spelling = (try rows.get(i).get(0) otherwise panic("rows: index out of range")).clone()
+		for k in 1 upto rows.get(i).count() 'aliases'
+			spelling = "{spelling}, {rows.get(i).get(k)}"
+		end 'aliases'
+		lines.push(spelling)
+	end 'rows'
+	return lines
+end 'helpLines'
+
+let notStartedMessage = "the program is parked before its first line: `continue` starts it"
+
+let programGoneMessage = "the program is no longer running"
+
+let runningMessage = "the program is running: it must stop before it can be stepped"
+
+let spaceByte = 32 as Byte
+
+// finishRounds is how many stops a program that is let finish may still make, maxon's DetachRoundCap.
+let finishRounds = 64 as Count
+
+// DebugSession is a session's engine and whether the reader has quit.
+export type DebugSession
+	export var engine as DebugEngine
+	export var over as bool
+
+	export static function make(consumes engine DebugEngine) returns DebugSession
+		return DebugSession{engine: engine, over: false}
+	end 'make'
+
+	// run answers one command line.
+	export function run(mutates self, line String) returns DebugReplies
+		var replies = DebugReplies.create(0)
+		let trimmed = table.blankTrimmed(line, fromStart: true, fromEnd: true)
+		var split = trimmed.byteLength()
+		for i in 0 upto trimmed.byteLength() 'word'
+			if trimmed.byteAt(i) == spaceByte and split == trimmed.byteLength() then split = i
+		end 'word'
+		let word = trimmed.sliceBytes(0, endPos: split)
+		let argument = table.blankTrimmed(trimmed.sliceBytes(split, endPos: trimmed.byteLength()), fromStart: true, fromEnd: true)
+		if word == "" then return replies
+		let named = canonicalCommand(word)
+		if not named.isSome() 'unknown'
+			replies.push(DebugReply.failed("'{word}' is not a debugger command"))
+			return replies
+		end 'unknown'
+		replies.push(self.perform(named.unwrap(), argument: argument))
+		return replies
+	end 'run'
+
+	function perform(mutates self, command String, argument String) returns DebugReply
+		if command == "quit" 'quit'
+			over = true
+			return DebugReply.quit
+		end 'quit'
+		if command == "help" then return DebugReply.spoken(helpLines())
+		if engine.state == ProgramState.ended then return DebugReply.failed(programGoneMessage)
+		if command == "break" then return self.arm(argument, clearing: false)
+		if command == "clear" then return self.arm(argument, clearing: true)
+		if command == "run" or command == "continue" then return engine.resume()
+		if command == "until" or command == "pause" or command == "detach" or command == "threads" or command == "gt-backtrace" or command == "gt" or command == "gt-park" or command == "gt-resume" or command == "trace" 'unsupported'
+			return DebugReply.failed("'{command}' is not supported by this debugger yet")
+		end 'unsupported'
+		if engine.state == ProgramState.parked then return DebugReply.failed(notStartedMessage)
+		if engine.state == ProgramState.running then return DebugReply.failed(runningMessage)
+		if command == "step" or command == "next" 'walk'
+			if engine.reason == faultReason then return DebugReply.failed("'{command}' is refused: fault-is-terminal")
+			return engine.walk(command == "step")
+		end 'walk'
+		if command == "finish" then return engine.finish()
+		if command == "backtrace" 'backtrace'
+			let report = engine.stopReport()
+			return DebugReply.walked(report.frames.clone())
+		end 'backtrace'
+		if command == "locals" then return self.locals()
+		if command == "print" then return self.printPath(argument)
+		panic("debugger: the command table names '{command}', which no command answers")
+	end 'perform'
+
+	// stoppedFunction is the function the stopped thread stands in, its offset and what its values are read with.
+	function stoppedFunction() returns Option with Count
+		return engine.reader.functionAt(minus(engine.programCounter(), by: engine.textBase))
+	end 'stoppedFunction'
+
+	function reading() returns Reading
+		let context = match consumes engine.context() 'read'
+			some(c) gives c
+			none gives ByteArray.create(0)
+		end 'read'
+		let fp = contextRegister(context, number: framePointerNumber) if context.count() > 0 else 0
+		return Reading.make(context, fp: fp)
+	end 'reading'
+
+	function locals() returns DebugReply
+		let f = self.stoppedFunction()
+		if not f.isSome() then return DebugReply.locals("", values: ValueTree.new())
+		let fi = f.unwrap()
+		let offset = minus(engine.programCounter(), by: engine.textBase)
+		return DebugReply.locals(engine.reader.funcName(fi), values: renderLocals(engine.host, reader: engine.reader, f: fi, offset: offset, reading: self.reading()))
+	end 'locals'
+
+	function printPath(path String) returns DebugReply
+		let f = self.stoppedFunction()
+		if path == "" or not f.isSome() 'nothing'
+			return DebugReply.failed("'print' needs the name of a local, or a path of fields from one")
+		end 'nothing'
+		let offset = minus(engine.programCounter(), by: engine.textBase)
+		return match consumes renderPath(engine.host, reader: engine.reader, f: f.unwrap(), offset: offset, reading: self.reading(), path: path) 'rendered'
+			some(tree) gives DebugReply.value(tree)
+			none gives DebugReply.failed("no local or field named '{path}' at this stop")
+		end 'rendered'
+	end 'printPath'
+
+	// letItFinish runs a program that has not ended to its end, its breakpoints cleared, as maxon's conversational session
+	// does when the reader leaves: the answers are each stop it still makes (a fault) and its end.
+	export function letItFinish(mutates self) returns DebugReplies
+		var replies = DebugReplies.create(0)
+		if engine.state == ProgramState.ended then return replies
+		engine.clearEveryBreakpoint()
+		var rounds = 0 as Count
+		while engine.state != ProgramState.ended and rounds < finishRounds 'untilItEnds'
+			rounds = rounds + 1
+			let reply = engine.resume()
+			let timedOut = match reply 'which'
+				timedOut gives true
+				breakpoint or
+				stopped or
+				walked or
+				locals or
+				value or
+				exited or
+				crashed or
+				failed or
+				spoken or
+				quit gives false
+			end 'which'
+			replies.push(reply)
+			if timedOut then break 'untilItEnds'
+		end 'untilItEnds'
+		return replies
+	end 'letItFinish'
+
+	// arm sets or clears the breakpoints a target names, answering as maxon's break does.
+	function arm(mutates self, spelling String, clearing bool) returns DebugReply
+		var resolved = resolveTarget(engine.reader, spelling: spelling)
+		if resolved.action != "" then return DebugReply.breakpoint(resolved)
+		for i in 0 upto resolved.offsets.count() 'offsets'
+			let f = engine.reader.functionAt(resolved.offsets.get(i))
+			if f.isSome() and isRuntimeCode(engine.reader, f: f.unwrap()) 'runtime'
+				resolved.action = "refused"
+				resolved.reason = "inside-runtime-symbol"
+				return DebugReply.breakpoint(resolved)
+			end 'runtime'
+		end 'offsets'
+		for i in 0 upto resolved.offsets.count() 'plant'
+			let done = engine.lift(resolved.offsets.get(i), temporary: false) if clearing else engine.plant(resolved.offsets.get(i), temporary: false)
+			if not done and not clearing 'unwritable'
+				resolved.action = "refused"
+				resolved.reason = "unwritable"
+				return DebugReply.breakpoint(resolved)
+			end 'unwritable'
+		end 'plant'
+		resolved.action = "cleared" if clearing else "set"
+		return DebugReply.breakpoint(resolved)
+	end 'arm'
+end 'DebugSession'
+
+let starByte = 42 as Byte
+
+// resolveTarget is the code a break target names, maxon's: `*0x<offset>`, `file.maxon:LINE`, a bare `LINE` in the file that
+// declares main, or a function's name. An answer with an action already is a target that names no code.
+function resolveTarget(reader mxdbg.MxdbgReader, spelling String) returns BreakAnswer
+	if spelling == "" then return refusal("not-set", spelling: spelling)
+	if spelling.byteAt(0) == starByte 'offset'
+		let parsed = parseNumber(spelling.sliceBytes(1, endPos: spelling.byteLength()))
+		if not parsed.isSome() then return refusal("not-set", spelling: spelling)
+		let number = parsed.unwrap()
+		let f = reader.functionAt(number)
+		if not f.isSome() 'outside'
+			var answer = refusal("refused", spelling: spelling)
+			answer.reason = "out-of-text"
+			answer.offsets.push(number)
+			return answer
+		end 'outside'
+		return answerAt(reader, offsets: oneOffset(number))
+	end 'offset'
+	let colon = lastColon(spelling)
+	if colon.isSome() 'fileLine'
+		let at = colon.unwrap()
+		let line = parseNumber(spelling.sliceBytes(try at + 1 otherwise 0, endPos: spelling.byteLength()))
+		if line.isSome() 'numbered'
+			return lineTarget(reader, file: spelling.sliceBytes(0, endPos: at).clone(), line: line.unwrap(), spelling: spelling)
+		end 'numbered'
+	end 'fileLine'
+	let bare = parseNumber(spelling)
+	if bare.isSome() then return lineTarget(reader, file: mainFile(reader), line: bare.unwrap(), spelling: spelling)
+	return functionTarget(reader, spelling: spelling)
+end 'resolveTarget'
+
+function oneOffset(offset Count) returns project.CountList
+	var offsets = project.CountList.create(0)
+	offsets.push(offset)
+	return offsets
+end 'oneOffset'
+
+function refusal(action String, spelling String) returns BreakAnswer
+	var answer = BreakAnswer.make(action.clone(), functionName: "", file: "", line: 0, offsets: project.CountList.create(0))
+	answer.target = spelling.clone()
+	return answer
+end 'refusal'
+
+// answerAt is the answer for offsets of code: the function and the line of the first.
+function answerAt(reader mxdbg.MxdbgReader, consumes offsets project.CountList) returns BreakAnswer
+	let p = positionOf(reader, offset: try offsets.get(0) otherwise panic("offsets: index out of range"))
+	var answer = BreakAnswer.make("", functionName: innermostName(reader, offset: try offsets.get(0) otherwise panic("offsets: index out of range")), file: fileLabel(reader, file: p.file), line: p.line, offsets: offsets)
+	return answer
+end 'answerAt'
+
+// lineTarget is where control enters a line of a file: the line-entry rows of the line table, past the prologue of a
+// function whose first row it is.
+function lineTarget(reader mxdbg.MxdbgReader, file String, line Count, spelling String) returns BreakAnswer
+	if line == 0 then return refusal("not-set", spelling: spelling)
+	var files = project.CountList.create(0)
+	var names = StringArray.create(0)
+	for i in 0 upto reader.fileCount() 'files'
+		if fileMatches(reader.fileName(i), spelling: file) 'match'
+			files.push(i)
+			if not names.contains(reader.fileName(i)) then names.push(reader.fileName(i))
+		end 'match'
+	end 'files'
+	if names.count() > 1 'ambiguous'
+		var answer = refusal("ambiguous", spelling: spelling)
+		answer.candidates = names
+		return answer
+	end 'ambiguous'
+	if files.count() == 0 then return refusal("no-match", spelling: spelling)
+	var offsets = project.CountList.create(0)
+	for f in 0 upto reader.functionCount() 'functions'
+		let first = reader.funcLineFirst(f)
+		for r in first upto plus(first, by: reader.funcLineCount(f)) 'rows'
+			if reader.lineLine(r) as Count == line and files.contains(reader.lineFile(r) as Count) and (reader.lineFlags(r) and mxdbg.MxdbgLineFlagLineEntry) != 0 'entry'
+				var offset = reader.lineOffset(r)
+				if offset == reader.funcStart(f) then offset = bodyStart(reader, f: f)
+				if not offsets.contains(offset) then offsets.push(offset)
+			end 'entry'
+		end 'rows'
+	end 'functions'
+	if offsets.count() == 0 'noCode'
+		var answer = refusal("no-code", spelling: spelling)
+		answer.file = baseName(file)
+		answer.line = line
+		return answer
+	end 'noCode'
+	var answer = answerAt(reader, offsets: offsets)
+	answer.line = line
+	return answer
+end 'lineTarget'
+
+// fileMatches is whether a spelling names a file of the sidecar: all of its path, its end after a separator, or its name.
+function fileMatches(name String, spelling String) returns bool
+	if name == spelling or baseName(name) == spelling then return true
+	return name.endsWith("/{spelling}") or name.endsWith("\\{spelling}")
+end 'fileMatches'
+
+// mainFile is the file of the function named main of the program's own code, where a bare line is.
+function mainFile(reader mxdbg.MxdbgReader) returns String
+	for f in 0 upto reader.functionCount() 'functions'
+		if leafName(reader.funcName(f)) == "main" and isAuthored(reader, f: f) 'main'
+			let first = reader.funcLineFirst(f)
+			if reader.funcLineCount(f) > 0 then return reader.fileName(reader.lineFile(first) as Count)
+		end 'main'
+	end 'functions'
+	return ""
+end 'mainFile'
+
+// functionTarget is the body of the function a name names: its symbol, the symbol past its module (`Type.method`), its
+// last name, or a prefix of one of those, the first of these that any function answers to. A function the inliner copied
+// into its callers and kept no body of is armed at the start of each copy.
+function functionTarget(reader mxdbg.MxdbgReader, spelling String) returns BreakAnswer
+	for pass in 0 upto 4 'passes'
+		var names = StringArray.create(0)
+		var offsets = project.CountList.create(0)
+		for f in 0 upto reader.functionCount() 'functions'
+			let name = reader.funcName(f)
+			if nameMatches(name, spelling: spelling, pass: pass) and not isRuntimeCode(reader, f: f) and not names.contains(name) 'match'
+				names.push(name.clone())
+				offsets.push(bodyStart(reader, f: f))
+			end 'match'
+		end 'functions'
+		if names.count() == 0 'inlined'
+			for r in 0 upto reader.rangeCount() 'ranges'
+				let site = reader.rangeSite(r) as Count
+				let name = reader.siteName(site)
+				if nameMatches(name, spelling: spelling, pass: pass) and isSiteEntry(reader, range: r) 'copy'
+					if not names.contains(name) then names.push(name.clone())
+					offsets.push(reader.rangeStart(r))
+				end 'copy'
+			end 'ranges'
+		end 'inlined'
+		if names.count() > 1 'ambiguous'
+			var answer = refusal("ambiguous", spelling: spelling)
+			answer.candidates = names
+			return answer
+		end 'ambiguous'
+		if names.count() == 1 then return answerAt(reader, offsets: offsets)
+	end 'passes'
+	return refusal("no-match", spelling: spelling)
+end 'functionTarget'
+
+// nameMatches is whether a symbol answers to a spelling by the rule of a pass of functionTarget.
+function nameMatches(name String, spelling String, pass Count) returns bool
+	if pass == 0 then return name == spelling
+	if pass == 1 then return moduleLocal(name) == spelling
+	if pass == 2 then return leafName(name) == spelling
+	return moduleLocal(name).startsWith(spelling)
+end 'nameMatches'
+
+// isSiteEntry is whether a range of inlined code is the first of its site's, where control enters the copy.
+function isSiteEntry(reader mxdbg.MxdbgReader, range Count) returns bool
+	let site = reader.rangeSite(range)
+	for r in 0 upto range 'earlier'
+		if reader.rangeSite(r) == site then return false
+	end 'earlier'
+	return true
+end 'isSiteEntry'
+
+// moduleLocal is a symbol past its module, `export::Pair.make` as `Pair.make`.
+function moduleLocal(symbol String) returns String
+	var at = symbol.byteLength()
+	while at > 1 'back'
+		if symbol.byteAt(at - 1) == colonByte and symbol.byteAt(at - 2) == colonByte 'module'
+			return symbol.sliceBytes(at, endPos: symbol.byteLength()).clone()
+		end 'module'
+		at = at - 1
+	end 'back'
+	return symbol.clone()
+end 'moduleLocal'
+
+// leafName is a symbol's last name, `export::Pair.make` as `make`.
+function leafName(symbol String) returns String
+	let local = moduleLocal(symbol)
+	var at = local.byteLength()
+	while at > 0 'back'
+		if local.byteAt(at - 1) == 46 then return local.sliceBytes(at, endPos: local.byteLength()).clone()
+		at = at - 1
+	end 'back'
+	return local
+end 'leafName'
+
+function lastColon(spelling String) returns Option with Count
+	var at = spelling.byteLength()
+	while at > 0 'back'
+		at = at - 1
+		if spelling.byteAt(at) == colonByte then return Option.some(at)
+	end 'back'
+	return Option.none
+end 'lastColon'
+
+let decimalRadix = 10 as Count
+
+let hexRadix = 16 as Count
+
+let digitZero = 48 as Byte
+
+let digitNine = 57 as Byte
+
+let lowerA = 97 as Byte
+
+let lowerF = 102 as Byte
+
+let upperA = 65 as Byte
+
+let upperF = 70 as Byte
+
+// parseNumber is a decimal or 0x-prefixed hexadecimal number, or none.
+export function parseNumber(spelled String) returns Option with Count
+	var radix = decimalRadix
+	var at = 0 as Count
+	if spelled.startsWith("0x") 'hex'
+		radix = hexRadix
+		at = 2
+	end 'hex'
+	if at >= spelled.byteLength() then return Option.none
+	var value = 0 as Count
+	for i in at upto spelled.byteLength() 'digits'
+		let c = spelled.byteAt(i)
+		var digit = radix
+		if c >= digitZero and c <= digitNine 'decimal'
+			digit = (c - digitZero) as Count
+		end 'decimal' else if c >= lowerA and c <= lowerF 'lower'
+			digit = (c - lowerA) as Count + 10
+		end 'lower' else if c >= upperA and c <= upperF 'upper'
+			digit = (c - upperA) as Count + 10
+		end 'upper'
+		if digit >= radix then return Option.none
+		value = try value * radix + digit otherwise return Option.none
+	end 'digits'
+	return Option.some(value)
+end 'parseNumber'

@@ -38,7 +38,7 @@ let w = sqrt(z)      // 1.414213... (√2)
 ```maxon
 function main() returns ExitCode
 	let x = sqrt(16.0)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -52,7 +52,7 @@ function main() returns ExitCode
 	// sqrt(2) * sqrt(2) should be approximately 2
 	let check = x * x
 	// Trunc to get integer 2
-	return trunc(check)
+	return try trunc(check) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -79,7 +79,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(sqrt(x))
+	return try trunc(sqrt(x)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -93,7 +93,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
 	let check = sqrt(x) * sqrt(x)
-	return trunc(check)
+	return try trunc(check) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

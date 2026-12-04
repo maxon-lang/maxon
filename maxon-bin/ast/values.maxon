@@ -1,0 +1,77 @@
+// strPartsText is the text of the parts of a string literal that has no interpolation.
+export function strPartsText(t Tree, partsRef diag.U32) returns String
+	let count = t.strPartCount(partsRef)
+	if count == 1 then return t.strPartText(partsRef, index: 0 as Count).clone()
+	var text = ByteArray.create(0)
+	for i in 0 upto count 'parts'
+		text.append(t.strPartText(partsRef, index: i).toByteArray())
+	end 'parts'
+	return String.from(text)
+end 'strPartsText'
+
+// charLitText is the UTF-8 text of a character literal, its one grapheme cluster.
+export function charLitText(t Tree, id NodeID) returns String
+	return strPartsText(t, partsRef: charLitPartsRef(t, id: id))
+end 'charLitText'
+
+let utf8LeadThree = 0xE0 as Count
+
+let utf8LeadFour = 0xF0 as Count
+
+let utf8AsciiTop = 0x80 as Count
+
+let utf8ContinuationBits = 0x3F as Count
+
+let utf8ContinuationSpan = 64 as Count
+
+// charLitCodepoint is the code point of a character literal whose cluster is one code point, which is what it is beside an
+// integer; a cluster of several has none.
+export function charLitCodepoint(t Tree, id NodeID) returns Option with Count
+	let text = charLitText(t, id: id)
+	let first = text.byteAt(0) as Count
+	var length = 1 as Count
+	var cp = first
+	if first >= utf8LeadFour 'four'
+		length = 4
+		cp = first - utf8LeadFour
+	end 'four' else if first >= utf8LeadThree 'three'
+		length = 3
+		cp = first - utf8LeadThree
+	end 'three' else if first >= utf8AsciiTop 'two'
+		length = 2
+		cp = first and 0x1F
+	end 'two'
+	if length != text.byteLength() then return Option.none
+	for i in 1 upto length 'continuation'
+		cp = try cp * utf8ContinuationSpan + ((text.byteAt(i) as Count) and utf8ContinuationBits) otherwise panic("ast: a code point past a word")
+	end 'continuation'
+	return Option.some(cp)
+end 'charLitCodepoint'
+
+// floatLitBits is the double of a float literal, its sign flipped when it is written with a minus.
+export function floatLitBits(t Tree, id NodeID) returns Count
+	let magnitude = floatLitMagnitude(t, id: id).lo
+	if floatLitNegative(t, id: id) then return floatNegate(magnitude)
+	return magnitude
+end 'floatLitBits'
+
+// intLitValue is the value an integer literal writes, which its sign decides.
+export function intLitValue(t Tree, id NodeID) returns I128
+	let magnitude = intLitMagnitude(t, id: id)
+	if intLitNegative(t, id: id) then return magnitude.neg()
+	return magnitude
+end 'intLitValue'
+
+// nestedTextParts is the parts of the part at index of an interpolated literal when that part is itself an interpolated
+// literal written with no format: the outer literal takes its parts in its place, so the inner String is never made and its
+// parts are joined with the outer ones.
+export function nestedTextParts(t Tree, partsRef diag.U32, index Count) returns Option with diag.U32
+	if not t.strPartIsExpr(partsRef, index: index) or t.strPartFormat(partsRef, index: index).byteLength() > 0 'other'
+		return Option.none
+	end 'other'
+	let inner = through(t, e: t.strPartExpr(partsRef, index: index))
+	if t.kindOf(inner) != NodeKind.strLit then return Option.none
+	let innerRef = strLitPartsRef(t, id: inner)
+	if t.strIsPlain(innerRef) then return Option.none
+	return Option.some(innerRef)
+end 'nestedTextParts'

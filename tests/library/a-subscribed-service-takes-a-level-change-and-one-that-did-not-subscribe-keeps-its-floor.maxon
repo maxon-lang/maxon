@@ -1,0 +1,38 @@
+// A root sends each level change to the services that subscribed, whose handler hands the table to its logger: the subscribed
+// service logs at the new level, and one that did not subscribe keeps the floor it was given.
+// native-only
+//> level=DEBUG msg=importing by=subscribed
+service Importer implements LogLevelListener
+	var log as Logger
+
+	static function create(consumes log Logger) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function setLogLevels(mutates self, levels frozen with LogLevelTable)
+		self.log.applyLevels(levels)
+	end 'setLogLevels'
+
+	export function run(by String) returns bool
+		self.log.debug("importing", attrs: [LogAttr.string("by", value: by.clone())])
+		return true
+	end 'run'
+end 'Importer'
+
+function main() returns ExitCode
+	var root = LogRoot.create()
+	try root.addConsole("console", format: LogFormat.text(LogOptions.create(addTime: false, addSource: false))) otherwise panic("step 1 failed")
+	let subscribed = spawn Importer.create(root.logger(group: "import"))
+	let other = spawn Importer.create(root.logger(group: "import"))
+	root.subscribe(subscribed)
+	_ = try await subscribed.run("subscribed, before the change") otherwise false
+	try root.setGroupLevel("console", group: "import", level: LogLevel.debug) otherwise panic("step 2 failed")
+	_ = try await subscribed.run("subscribed") otherwise false
+	_ = try await other.run("unsubscribed") otherwise false
+	subscribed.handle.shutdown()
+	subscribed.wait()
+	other.handle.shutdown()
+	other.wait()
+	_ = try root.end() otherwise panic("step 3 failed")
+	return 0
+end 'main'

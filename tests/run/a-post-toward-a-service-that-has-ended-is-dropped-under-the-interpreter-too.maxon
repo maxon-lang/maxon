@@ -1,0 +1,115 @@
+// A posted message made through the handle of a service that has ended is dropped, as the socket-free part of
+// an-arm-made-after-its-service-ended-is-dropped says, and the interpreter runs it as the runtime does: the record of a stale
+// handle is the ended record, to which the posted record is moved, so a watch registered once w has stopped is told as c
+// stops and runs no handler of w, and a timer and a ticker armed toward w drop their message and are cancelled with nothing
+// told. A stop and a wait through the stale handles do nothing and return at once. A service whose type sheds gives its posted
+// messages the word of its shedding horizon, which the ended record, holding no pending words, ignores.
+//> a stop told to an ended service: never told
+//> a stop told to an ended service that held Replies: never told
+//> a timer armed toward an ended service: never told
+//> a long timer toward an ended service holds a message to reset: false
+//> a ticker armed toward an ended service that held Replies: never told
+//> a timer and a stop told to an ended service that sheds: never told
+export typealias Amount = int(0 to 1000000)
+
+export typealias Waiting = Array with Reply with String
+
+service Plain
+	var told as Amount
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function readable(mutates self, what String)
+		print("told after its end: {what}\n")
+		self.told = try self.told + 1 otherwise 0
+	end 'readable'
+end 'Plain'
+
+service Parker
+	var waiting as Waiting
+
+	static function create() returns Self
+		return Self{waiting: Waiting.create(0)}
+	end 'create'
+
+	export function readable(mutates self, what String)
+		print("told after its end, holding {self.waiting.count()} Replies: {what}\n")
+	end 'readable'
+end 'Parker'
+
+service Shedder
+	var told as Amount
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	@policy DropOldest
+	export function tick(mutates self, n Amount)
+		self.told = try self.told + n otherwise 0
+	end 'tick'
+
+	export function readable(mutates self, what String)
+		print("told after its end, shedding: {what}\n")
+	end 'readable'
+end 'Shedder'
+
+function main() returns ExitCode
+	let w = spawn Plain.create()
+	let wEnded = w.stopped()
+	w.handle.shutdown()
+	await wEnded
+	let c = spawn Plain.create()
+	let cEnded = c.stopped()
+	c.notifyStopped(w.post(Plain.Message.readable("a stop")))
+	c.handle.shutdown()
+	c.wait()
+	await cEnded
+	sleep(20)
+	print("a stop told to an ended service: never told\n")
+	let v = spawn Parker.create()
+	let vEnded = v.stopped()
+	v.handle.shutdown()
+	await vEnded
+	let d = spawn Plain.create()
+	let dEnded = d.stopped()
+	d.notifyStopped(v.post(Parker.Message.readable("a stop")))
+	d.handle.shutdown()
+	d.wait()
+	await dEnded
+	sleep(20)
+	print("a stop told to an ended service that held Replies: never told\n")
+	let t = Timer.notifyAfter(1, message: w.post(Plain.Message.readable("a timer")))
+	sleep(20)
+	t.cancel()
+	print("a timer armed toward an ended service: never told\n")
+	var long = Timer.notifyAfter(3600000, message: w.post(Plain.Message.readable("a long timer")))
+	print("a long timer toward an ended service holds a message to reset: {long.reset(3600000)}\n")
+	long.cancel()
+	var k = Ticker.notifyEvery(1, message: v.post(Parker.Message.readable("a ticker")))
+	sleep(20)
+	k.next(v.post(Parker.Message.readable("a tick")))
+	sleep(20)
+	k.cancel()
+	print("a ticker armed toward an ended service that held Replies: never told\n")
+	v.handle.shutdown()
+	v.wait()
+	w.handle.shutdown()
+	w.wait()
+	let s = spawn Shedder.create()
+	let sh = s.handle
+	s.handle.shutdown()
+	s.wait()
+	let late = Timer.notifyAfter(1, message: sh.post(Shedder.Message.readable("a timer")))
+	sleep(20)
+	late.cancel()
+	let e = spawn Plain.create()
+	e.notifyStopped(sh.post(Shedder.Message.readable("a stop")))
+	e.handle.shutdown()
+	e.wait()
+	sleep(20)
+	print("a timer and a stop told to an ended service that sheds: never told\n")
+	return 0
+end 'main'

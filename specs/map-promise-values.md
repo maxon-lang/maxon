@@ -25,7 +25,9 @@ is where the promises' own strand drops them.
 <!-- test: a-map-upserted-promise-is-reclaimed-at-scope-exit -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias PromiseMap = Map with (String, IntPromise)
 
 function work(n Integer) returns Integer
@@ -34,7 +36,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = PromiseMap.create()
+	var held = PromiseMap.create()
 	held.upsert("a", value: async work(1))
 	return 0
 end 'main'
@@ -54,11 +56,9 @@ end 'work'
 
 function main() returns ExitCode
 	let held = ["a": async work(1)]
-
 	if held.count() == 1 'one'
 		return 0
 	end 'one'
-
 	return 2
 end 'main'
 ```
@@ -78,11 +78,9 @@ end 'work'
 function main() returns ExitCode
 	let pending = async work(1)
 	let held = ["a": pending]
-
 	if held.count() == 1 'one'
 		return 0
 	end 'one'
-
 	return 2
 end 'main'
 ```
@@ -93,12 +91,13 @@ end 'main'
 <!-- test: a-map-upserted-record-holding-a-promise-is-reclaimed-at-scope-exit -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Job
 	var running as IntPromise
 
-	static function start(running IntPromise) returns Self
+	static function start(consumes running IntPromise) returns Self
 		return Self{running: running}
 	end 'start'
 end 'Job'
@@ -111,7 +110,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = JobMap.create()
+	var held = JobMap.create()
 	held.upsert("a", value: Job.start(async work(1)))
 	return 0
 end 'main'
@@ -123,6 +122,7 @@ end 'main'
 <!-- test: a-map-upserted-union-carrying-a-promise-is-reclaimed-at-scope-exit -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 union Slot
@@ -138,7 +138,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = SlotMap.create()
+	var held = SlotMap.create()
 	held.upsert("a", value: Slot.running(async work(1)))
 	return 0
 end 'main'
@@ -150,12 +150,13 @@ end 'main'
 <!-- test: a-map-literal-record-holding-a-promise-is-reclaimed-at-scope-exit -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 type Job
 	var running as IntPromise
 
-	static function start(running IntPromise) returns Self
+	static function start(consumes running IntPromise) returns Self
 		return Self{running: running}
 	end 'start'
 end 'Job'
@@ -167,11 +168,9 @@ end 'work'
 
 function main() returns ExitCode
 	let held = ["a": Job.start(async work(1))]
-
 	if held.count() == 1 'one'
 		return 0
 	end 'one'
-
 	return 2
 end 'main'
 ```
@@ -182,6 +181,7 @@ end 'main'
 <!-- test: a-map-literal-union-carrying-a-promise-is-reclaimed-at-scope-exit -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 union Slot
@@ -196,11 +196,9 @@ end 'work'
 
 function main() returns ExitCode
 	let held = ["a": Slot.running(async work(1))]
-
 	if held.count() == 1 'one'
 		return 0
 	end 'one'
-
 	return 2
 end 'main'
 ```
@@ -212,7 +210,9 @@ end 'main'
 <!-- process: own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias PromiseMap = Map with (String, IntPromise)
 
 function work(n Integer) returns Integer
@@ -221,13 +221,11 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let shelf = PromiseMap.create()
+	var shelf = PromiseMap.create()
 	shelf.upsert("a", value: async work(1))
-
 	if shelf.remove("a") 'removed'
 		return 0
 	end 'removed'
-
 	return 2
 end 'main'
 ```

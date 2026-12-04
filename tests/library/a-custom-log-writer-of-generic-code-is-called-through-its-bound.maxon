@@ -1,0 +1,46 @@
+// The writer of a custom log sink may be a type parameter of generic code whose bound requires the sink's write: the check finds
+// the method through the bound, and each instance calls the method of the type the parameter stands for, directly.
+//> 7 bytes in 2 writes
+interface Writes
+	function write(mutates self, bytes ByteArray)
+end 'Writes'
+
+type Tally implements Writes
+	var total as Count
+	var writes as Count
+
+	static function create() returns Tally
+		return Tally{total: 0, writes: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.total = try self.total + bytes.count() otherwise self.total
+		self.writes = try self.writes + 1 otherwise self.writes
+	end 'write'
+end 'Tally'
+
+type Logged uses W where W implements Writes
+	typealias Sink = __LogSink with W
+	let sink as Count
+
+	static function open(consumes writer W) returns Self
+		return Self{sink: Sink.open(writer)}
+	end 'open'
+
+	function write(bytes ByteArray)
+		Sink.write(sink, bytes: bytes)
+	end 'write'
+
+	function take() returns W
+		return Sink.take(sink)
+	end 'take'
+end 'Logged'
+
+function main() returns ExitCode
+	let logged = Logged.open(Tally.create())
+	logged.write("abc".toByteArray())
+	logged.write("defg".toByteArray())
+	let back = logged.take()
+	print("{back.total} bytes in {back.writes} writes\n")
+	return 0
+end 'main'

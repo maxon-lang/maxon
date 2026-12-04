@@ -101,12 +101,14 @@ door admits it.
 ## Tests
 
 <!-- test: count-agrees-with-the-buffers-length -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The adopted array's `count()` is the buffer's `length()`, because it is the same `length@8`. The
 value is pinned as well as the agreement — two readers of one field agree even when both are
 wrong.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -124,11 +126,13 @@ end 'main'
 ```
 
 <!-- test: written-through-the-buffer-read-through-the-array -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 Bytes stored through the BUFFER surface (`setByte`) read back through the ARRAY surface (`get`).
 This is the whole purpose of the static: fill a raw buffer, then name it as the container.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -149,6 +153,7 @@ end 'main'
 ```
 
 <!-- test: the-surface-flips -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE CASE A PURE IDENTITY FAILS.** `push` is an `Array` member the buffer surface does not
 have. If `init` handed back the argument's own `ValueId`, that value would still carry the buffer
@@ -156,6 +161,7 @@ mark and this call would be refused as an unknown `Array` method — the roster,
 It compiles because the adoption clears the mark the retain carries over (`unmarkBufferSurface`).
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -171,6 +177,7 @@ end 'main'
 ```
 
 <!-- test: the-buffer-keeps-its-own-surface -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The other half of the flip, and it needs no error message to say it: the SOURCE is untouched by
 the adoption, so it still answers on the buffer roster (`setByte`, `length`) — while the result
@@ -178,6 +185,7 @@ answers on the array roster (`push`, `get`). Both surfaces are live at once over
 a write through either shows through the other.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -199,11 +207,13 @@ end 'main'
 ```
 
 <!-- test: a-differently-named-byte-alias-still-adopts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The receiver is matched by INSTANCE, never by alias NAME: a second alias over `Array with Byte`
 adopts the same buffer, and the two names denote one type.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Bytes = Array with Byte
 
 function main() returns ExitCode
@@ -222,6 +232,7 @@ end 'main'
 ```
 
 <!-- test: both-owners-reach-scope-exit -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE REFCOUNT CASE.** The buffer and the array it was adopted into are two owners of one
 record, and both die at the same scope exit. A missing retain frees it twice; a retain with no
@@ -229,6 +240,7 @@ matching drop leaks and the run exits **101**. Neither is expressible as a wrong
 is why this case pins 0 rather than a computed value — the leak checker is the assertion.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -250,12 +262,14 @@ end 'main'
 ```
 
 <!-- test: an-unbound-result-is-dropped-at-the-statement -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The result of `init` bound to no name is a statement-scoped owned temporary, exactly as a
 `create()`'s is. The buffer is still readable afterwards — the temporary's drop lowered the count,
 it did not free the record — and the program must not exit 101.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -272,6 +286,7 @@ end 'main'
 ```
 
 <!-- test: the-array-outlives-the-buffer-binding -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE HAND-OFF.** The buffer local dies at the end of `build`, lowering the count by one; the
 array it was adopted into is moved OUT and becomes the caller's sole owner. This is the shape
@@ -279,6 +294,7 @@ array it was adopted into is moved OUT and becomes the caller's sole owner. This
 turns into a use-after-free rather than a leak.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function build() returns ByteArray
@@ -301,6 +317,7 @@ end 'main'
 ```
 
 <!-- test: a-declared-buffer-parameter-adopts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **A BUFFER HANDED IN AS A PARAMETER.** The buffer arrives as a parameter DECLARED
 `__ManagedMemory` — which is where the surface mark comes from at a function boundary
@@ -309,6 +326,7 @@ back out. The parameter is BORROWED, so the retain is what makes the returned ar
 all; without it the caller would receive a record whose only owner is `main`'s `mm`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function wrap(managed __ManagedMemory) returns ByteArray
@@ -331,12 +349,14 @@ end 'main'
 ```
 
 <!-- test: sixty-four-adoptions-of-one-buffer -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The retain/drop pair has to balance every time round, not once: 64 adoptions of one record, each
 dropped at the loop body's scope exit. An off-by-one either way is exit 101 or a use-after-free on
 the next iteration.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -360,6 +380,7 @@ end 'main'
 ```
 
 <!-- test: a-reallocating-grow-is-visible-through-every-adoption -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE ADOPTION IS OF THE RECORD, NOT OF THE BYTES.** Two adoptions of one buffer, then 200
 `push`es through the first — enough to reallocate `buffer@0` several times. The second adoption
@@ -367,6 +388,7 @@ must see all 200, because both names address the same record and the record is w
 pointer. An implementation that copied anything at `init` would read a stale buffer here.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -390,12 +412,14 @@ end 'main'
 ```
 
 <!-- test: the-adopted-array-moves-into-a-struct-field -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The adopted array is consumed by a static factory and stored in a field, while the buffer local
 dies at `build`'s exit. The record then has exactly one owner — the struct — and reaches `main`
 alive.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 type Holder
@@ -426,6 +450,7 @@ end 'main'
 ```
 
 <!-- test: an-ordinary-array-of-the-instance-adopts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐ **WHAT THE DOOR ACTUALLY ASKS, PINNED.** The rule is SAME-INSTANCE, and that admits an
 ORDINARY array of the instance as well as a buffer — `requireSameArrayInstance` never consults the
 buffer mark. Adopting one is an ordinary co-owning retain: `src` and `b` are two owners of one record,
@@ -435,6 +460,7 @@ reading (require `valueIsBufferSurface`) is not merely narrower, it is wrong —
 still work.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -451,6 +477,7 @@ end 'main'
 ```
 
 <!-- test: a-captured-buffer-adopts-inside-a-closure -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **THE MARK DOES NOT CROSS A CLOSURE BOUNDARY AND THE ADOPTION MUST.** `bufferSurfaceValues` is a
 per-function fact about a `ValueId`, so a captured `mm` has lost it inside the closure body —
@@ -460,8 +487,11 @@ correctness property rather than a preference: keyed on the mark, an adoption li
 stop compiling the day it moved inside a closure.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias Counter = function(Integer) returns Integer
 
 function apply(f Counter, x Integer) returns Integer
@@ -481,6 +511,7 @@ end 'main'
 ```
 
 <!-- test: an-opaque-element-array-adopts-and-becomes-the-last-owner -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE OPAQUE INSTANCE, AND THE ADOPTION AS SOLE OWNER.** `parseArrayStaticCall`'s header claims the
 adoption serves an OPAQUE instance (`Array with Element` inside a generic body) exactly as a concrete
 one, "element-agnostic by construction" — and this case is what runs that claim. It is reachable through
@@ -494,7 +525,6 @@ typealias Count = int(0 to u64.max) implements ElementIndex
 
 type Container uses Element
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	static function create() returns Self
@@ -527,6 +557,7 @@ end 'main'
 ```
 
 <!-- test: an-inner-alias-adopts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `parseArrayStaticCall` has TWO call sites and both adopt: a top-level generic alias, and an
 alias declared INSIDE a type body (`enclosingInnerAliases` → `innerArrayStatic`). Every case above
@@ -537,7 +568,6 @@ typealias Byte = int(0 to u8.max)
 
 type Holder
 	typealias Inner = Array with Byte
-
 	export var bytes as Inner
 
 	static function wrap(mm __ManagedMemory) returns Self
@@ -561,6 +591,7 @@ end 'main'
 ```
 
 <!-- test: the-adopted-array-drops-on-the-throw-edge -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ **RELEASE ON EVERY PATH, INCLUDING THE ONE THAT DOES NOT RETURN.** The adopted array is a BOUND owner
 when the function throws past it. Its drop rides the unwind edge or it does not ride at all, and a
@@ -568,6 +599,7 @@ missing one is invisible in a single call — so the pair is run 8 times over bo
 returned, and the leak checker is the assertion.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 enum Boom implements Error
@@ -594,6 +626,7 @@ function main() returns ExitCode
 	end 'spin'
 	return total as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -601,6 +634,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: an-unbound-adoption-is-dropped-when-the-callee-throws -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The other half of the same question, one owner-kind over: the adoption is UNBOUND — a statement-scoped
 pending temporary handed straight to a callee — and the callee throws before it ever reads it. The
@@ -608,6 +642,7 @@ temporary's drop is owed by the statement, and the error edge leaves the stateme
 both outcomes; the buffer's own length is returned afterwards to prove the record survived all 16.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 enum Boom implements Error
@@ -633,6 +668,7 @@ function main() returns ExitCode
 	end 'spin'
 	return (total * 10 + mm.length() as Integer) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -640,10 +676,12 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-non-buffer-argument -->
+<!-- positions: moved -->
 An argument that is not a buffer at all is refused at the call, naming the type the SIGNATURE
 declares (`__ManagedMemory with <element>`) rather than the `Array` spelling of the same instance.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -656,12 +694,15 @@ error E3005: <fragment>:6:20: argument type mismatch for 'managed': expected '__
 ```
 
 <!-- test: error.a-buffer-of-the-wrong-element -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⭐ **THE SILENT WRONG ANSWER THIS DOOR EXISTS TO STOP.** An `Array with Integer` over a BYTE
 buffer would stride by 8 through a byte-packed allocation and read whichever bytes fell on the
 boundaries. The instances differ, so the call is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -675,12 +716,15 @@ error E3005: <fragment>:7:19: argument type mismatch for 'managed': expected '__
 ```
 
 <!-- test: error.a-word-buffer-adopts-only-into-full-range-int-array -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⚠ `__ManagedMemory.create(n, elementSize: 8)` mints `FullRangeIntArray`, and `Array with Integer` is a
 different instance even though `Integer` spans the same range, so a WORD buffer is refused here. Its
 own receiver is `FullRangeIntArray.init(mm)`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
@@ -694,11 +738,13 @@ error E3005: <fragment>:7:19: argument type mismatch for 'managed': expected '__
 ```
 
 <!-- test: error.an-unknown-array-static -->
+<!-- positions: moved -->
 The unknown-static refusal names what the type ACTUALLY provides, `create()` and `init(managed)` — a
 refusal's noun is the authority a reader trusts, so a stale one sends them looking elsewhere for a
 mechanism the type has.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -711,6 +757,7 @@ error E2073: <fragment>:6:20: `Array` static method 'nosuch' — the compiler pr
 ```
 
 <!-- test: a-synthesized-byte-buffer-adopts -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE BYTE-BUFFER BOUNDARY AT THIS DOOR.** A COMPILER-SYNTHESIZED buffer wears the
 reserved element `__ManagedByte`, deliberately a DIFFERENT instance from the user-visible `Byte` —
@@ -728,6 +775,7 @@ library tier. It names no lane: every native lane implements `__md_current_path`
 answers E3104 for it.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -744,6 +792,8 @@ end 'main'
 ```
 
 <!-- test: error.a-synthesized-buffer-is-refused-at-a-narrowed-byte -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ⛔ **AND THE ADMISSION IS THREE QUESTIONS, NOT ONE — THIS CASE IS THE THIRD.**
 The element is still NAMED `Byte` and the record still strides one byte, so a door that asked only
@@ -752,6 +802,7 @@ whichever bytes fell outside it, with no diagnostic anywhere. The third question
 declared element hold EVERY byte value, in every file that declares the name — is what refuses it.
 ```maxon
 typealias Byte = int(0 to 200)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode

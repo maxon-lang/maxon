@@ -1,0 +1,206 @@
+// Every command of the gate uses one compiler, maxon-bin/.maxon/maxon: the gate builds it from the seed, build builds it through C1,
+// and a regeneration builds it first when it is not of the sources as they are, so that nothing is ever made with a compiler
+// of other code. Its stamp, beside it, says how it was built and from what; a build that fails or whose sources changed while
+// it ran leaves none, and a compiler without one is not current.
+
+// binDirectory is the directory every tool of the repository writes its outputs to.
+export let binDirectory = "bin"
+
+// compilerDirectory holds the compiler and its stamp, where maxon's scripts run it from; a digest of maxon-bin/ leaves it out
+// as it leaves out every directory whose name starts with a dot.
+export let compilerDirectory = "maxon-bin/.maxon"
+
+let compilerName = "maxon"
+
+let stampName = "maxon.stamp"
+
+// compilerStampPath is where the stamp of the compiler is.
+function compilerStampPath() returns String
+	return sys.joined(compilerDirectory, rel: stampName)
+end 'compilerStampPath'
+
+// named is the path of the executable of the name in bin/, with the host's suffix.
+export function named(name String) returns String
+	return sys.joined(binDirectory, rel: "{name}{hosts.executableSuffix()}")
+end 'named'
+
+// compilerPath is maxon-bin/.maxon/maxon.
+export function compilerPath() returns String
+	return sys.joined(compilerDirectory, rel: "{compilerName}{hosts.executableSuffix()}")
+end 'compilerPath'
+
+// seed is the host's seed, relative to the repository's root.
+export function seed() returns String throws sys.Failure
+	let path = hosts.seedPath(hosts.target())
+	if path == "" then throw sys.fail("gate: {hosts.target()} has no seed to build the compiler from (arm64 Linux runs only `gate.sh suites <compiler>`)")
+	return path
+end 'seed'
+
+// compilerSources are what the compiler is built from: its own source, the runtime and the library that a build of it reads,
+// and the seed.
+function compilerSources() returns StringArray throws sys.Failure
+	var sources = StringArray.create(0)
+	sources.append(["maxon-bin", "runtime", "stdlib"])
+	sources.push(try seed())
+	return sources
+end 'compilerSources'
+
+// BuildMethod is how the compiler is built, which its stamp records.
+export enum BuildMethod
+	// bySeed is the seed building maxon-bin/ once, the gate's compiler.
+	bySeed
+	// throughC1 is the seed building C1 and C1 building maxon-bin/, so that the compiler carries today's code generator.
+	throughC1
+
+	function word() returns String
+		return match self 'method'
+			bySeed gives "seed"
+			throughC1 gives "c1"
+		end 'method'
+	end 'word'
+end 'BuildMethod'
+
+// Builder builds the compilers of a command: the flags of HEAD's version that every build of the compiler takes, asked of git
+// once.
+export type Builder
+	export var defines as StringArray
+
+	export static function make() returns Builder
+		return Builder{defines: versionDefines()}
+	end 'make'
+
+	function compilerStampOf(method BuildMethod) returns String throws sys.Failure
+		let sources = try stamp.pathsDigest(try compilerSources(), omit: stamp.Omitted.none())
+		return "built {method.word()}\nsources {sources}\ndefines {defines.joined(separator: " ")}"
+	end 'compilerStampOf'
+
+	// builtBy is whether the compiler is there and was built from the sources as they are by the method.
+	function builtBy(method BuildMethod) returns bool throws sys.Failure
+		if not File.exists(try sys.pathOf(compilerPath())) then return false
+		return stamp.stampHolds(compilerStampPath(), stamp: try self.compilerStampOf(method))
+	end 'builtBy'
+
+	// buildCompiler builds the compiler by the method and stamps it.
+	export function buildCompiler(method BuildMethod) throws sys.Failure
+		try sys.makeDirectories(binDirectory)
+		try sys.makeDirectories(compilerDirectory)
+		let before = try self.compilerStampOf(method)
+		sys.remove(compilerStampPath())
+		let compiler = compilerPath()
+		let seedPath = try seed()
+		match method 'method'
+			bySeed then try self.buildSelfWith(try sys.absolute(seedPath), path: compiler)
+			throughC1 then try self.buildThroughC1(seedPath, compiler: compiler)
+		end 'method'
+		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
+		let after = try self.compilerStampOf(method)
+		if after != before then return
+		try sys.writeText(compilerStampPath(), text: after)
+	end 'buildCompiler'
+
+	// buildThroughC1 has the seed build C1 and C1 build the compiler, and removes C1, which nothing reads after.
+	function buildThroughC1(seedPath String, compiler String) throws sys.Failure
+		let c1 = named("c1")
+		try self.buildSelfWith(seedPath, path: c1)
+		try self.buildSelfWith(c1, path: compiler)
+		sys.remove(c1)
+	end 'buildThroughC1'
+
+	// build makes the day-to-day compiler through C1, unless the compiler is already that build of the sources as they are.
+	export function build() throws sys.Failure
+		let built = try self.builtBy(BuildMethod.throughC1)
+		if built 'current'
+			print("build: {compilerPath()} is already built through C1 from the sources as they are\n")
+			return
+		end 'current'
+		let start = sys.now()
+		try self.buildCompiler(BuildMethod.throughC1)
+		print("build: {compilerPath()} built through C1 from the sources as they are in {sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))}\n")
+	end 'build'
+
+	// current is the compiler made of the sources as they are, by either method, built from the seed first when it is missing
+	// or of other sources, as an absolute path.
+	export function current() returns String throws sys.Failure
+		let compiler = compilerPath()
+		if not (try self.builtBy(BuildMethod.bySeed)) and not (try self.builtBy(BuildMethod.throughC1)) 'stale'
+			print("{compiler} is missing or not built from {(try compilerSources()).joined(separator: ", ")} as they are: building it from the seed\n")
+			try self.buildCompiler(BuildMethod.bySeed)
+		end 'stale'
+		return try sys.absolute(compiler)
+	end 'current'
+
+	// selfBuildArgs are the arguments that have the compiler build maxon-bin/ to the executable at path, with the flags every build
+	// of the compiler takes and then extra.
+	export function selfBuildArgs(compiler String, path String, extra StringArray) returns StringArray throws sys.Failure
+		var args = StringArray.create(0)
+		args.push(hashEnvFlag.clone())
+		args.push("maxon-bin")
+		args.append(defines.clone())
+		args.append(extra.clone())
+		return try buildArgs(compiler, path: path, args: args)
+	end 'selfBuildArgs'
+
+	// buildSelfWith has the compiler build maxon-bin/ to the executable at path.
+	export function buildSelfWith(compiler String, path String) throws sys.Failure
+		let args = try self.selfBuildArgs(compiler, path: path, extra: StringArray.create(0))
+		try sys.execute("", env: sys.noEnvironment(), name: compiler, args: args)
+	end 'buildSelfWith'
+end 'Builder'
+
+// hashEnvFlag is given to every build of the compiler itself, the owner's ruling that the compiler is built with the flag, so
+// that it honours MAXON_HASH_SEED and MAXON_HASH_TIER wherever it hashes through the runtime, as the programs the runners build
+// do. A build without it reads neither variable (README, "Where it differs from Maxon").
+let hashEnvFlag = "--hash-env"
+
+// buildArgs are the arguments that have the compiler build with args to the executable at path.
+export function buildArgs(compiler String, path String, args StringArray) returns StringArray throws sys.Failure
+	var all = StringArray.create(0)
+	all.push("build")
+	all.append(args.clone())
+	all.append(hosts.outputArgs(try hosts.outputSpelling(compiler), path: path))
+	return all
+end 'buildArgs'
+
+// The constants of maxon-bin/commandline that a build of the compiler stamps, as maxon-bin/maxon.maxproj stamped the old compiler's: the version
+// (a tag `v<version>` of HEAD, or a branch `release/<version>`, and otherwise the source's default `dev`), the commit and the day
+// it was committed.
+let versionDefineName = "commandline.compilerVersion"
+
+let commitDefineName = "commandline.compilerCommit"
+
+let commitDateDefineName = "commandline.compilerCommitDate"
+
+let releaseTagPrefix = "v"
+
+let releaseBranchPrefix = "release/"
+
+// versionDefines are the --define flags of every build of the compiler. They are of HEAD alone, never of the time or the
+// machine, so every compiler built of one commit says the same and C2 and C3 stay the same bytes. Where git cannot answer, as in
+// a tree with no repository, a value keeps the source's default.
+function versionDefines() returns StringArray
+	var defines = StringArray.create(0)
+	let version = releaseVersion()
+	if version != "" then defines.push("--define={versionDefineName}={version}")
+	let commit = git(["rev-parse", "--short", "HEAD"])
+	if commit != "" then defines.push("--define={commitDefineName}={commit}")
+	let date = git(["log", "-1", "--format=%cd", "--date=short"])
+	if date != "" then defines.push("--define={commitDateDefineName}={date}")
+	return defines
+end 'versionDefines'
+
+// git is what git answers to the arguments, without the white space around it, or "" where it fails.
+function git(args StringArray) returns String
+	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args) otherwise return ""
+	if not out.succeeded then return ""
+	return out.output.trim().clone()
+end 'git'
+
+// releaseVersion is the version that HEAD is a release of, or "": its tag `v<version>`, asked first because CI builds a tag on a
+// detached HEAD, or its branch `release/<version>`.
+function releaseVersion() returns String
+	let tag = git(["describe", "--exact-match", "--tags"])
+	if tag.startsWith(releaseTagPrefix) and tag.byteLength() > releaseTagPrefix.byteLength() then return tag.sliceBytes(releaseTagPrefix.byteLength(), endPos: tag.byteLength()).clone()
+	let branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
+	if branch.startsWith(releaseBranchPrefix) and branch.byteLength() > releaseBranchPrefix.byteLength() then return branch.sliceBytes(releaseBranchPrefix.byteLength(), endPos: branch.byteLength()).clone()
+	return ""
+end 'releaseVersion'

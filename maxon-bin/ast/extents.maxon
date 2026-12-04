@@ -1,0 +1,613 @@
+// Where an expression lies in its module's text, from its first byte to past its last. A node records where it starts, which
+// for an operator is the operator, so the extent is found from the nodes at its two ends and the tokens that close them.
+// Only a fix of a diagnostic asks, so the text is scanned when it does, and an expression whose end this does not know
+// (a match, or a try that leaves with a statement) has no extent.
+
+// Extent is the bytes of a module's text from begin until until.
+export type Extent
+	export var begin as diag.U32
+	export var until as diag.U32
+
+	export static function make(begin diag.U32, until diag.U32) returns Extent
+		return Extent{begin: begin, until: until}
+	end 'make'
+end 'Extent'
+
+let quoteByte = 34 as Byte
+
+let apostropheByte = 39 as Byte
+
+let backslashByte = 92 as Byte
+
+let slashByte = 47 as Byte
+
+let newlineByte = 10 as Byte
+
+let tabByte = 9 as Byte
+
+let openParenByte = 40 as Byte
+
+let closeParenByte = 41 as Byte
+
+let openBracketByte = 91 as Byte
+
+let closeBracketByte = 93 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
+let dotByte = 46 as Byte
+
+let minusByte = 45 as Byte
+
+let underscoreByte = 95 as Byte
+
+let intTypeWord = "int"
+
+let withWord = "with"
+
+function stepOn(at Count) returns Count
+	return try at + 1 otherwise panic("extents: a text longer than memory")
+end 'stepOn'
+
+function stepBack(at Count) returns Count
+	return try at - 1 otherwise panic("extents: a step back from the start of the text")
+end 'stepBack'
+
+function isWordByte(c Byte) returns bool
+	return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == underscoreByte or c >= 128
+end 'isWordByte'
+
+function isSpaceByte(c Byte) returns bool
+	return c == 32 or c == 9 or c == 13 or c == newlineByte
+end 'isSpaceByte'
+
+function isOpening(c Byte) returns bool
+	return c == openParenByte or c == openBracketByte or c == openBraceByte
+end 'isOpening'
+
+function isClosing(c Byte) returns bool
+	return c == closeParenByte or c == closeBracketByte or c == closeBraceByte
+end 'isClosing'
+
+// skipSpace is the first byte at or after at that is not white space.
+export function skipSpace(text String, at Count) returns Count
+	var i = at
+	while i < text.byteLength() and isSpaceByte(text.byteAt(i)) 'space'
+		i = stepOn(i)
+	end 'space'
+	return i
+end 'skipSpace'
+
+// wordEnd is past the run of word bytes at at.
+export function wordEnd(text String, at Count) returns Count
+	var i = at
+	while i < text.byteLength() and isWordByte(text.byteAt(i)) 'word'
+		i = stepOn(i)
+	end 'word'
+	return i
+end 'wordEnd'
+
+// dottedEnd is past a word and the dotted words after it, as a qualified name or a number with a fraction is written.
+function dottedEnd(text String, at Count) returns Count
+	var i = wordEnd(text, at: at)
+	while i < text.byteLength() and text.byteAt(i) == dotByte and stepOn(i) < text.byteLength() and isWordByte(text.byteAt(stepOn(i))) 'dots'
+		i = wordEnd(text, at: stepOn(i))
+	end 'dots'
+	return i
+end 'dottedEnd'
+
+// floatEnd is past the float literal that starts at at: its digits and point, and the sign of its exponent.
+function floatEnd(text String, at Count) returns Count
+	let i = dottedEnd(text, at: at)
+	let before = text.byteAt(try i - 1 otherwise panic("ast: a float literal has no digits"))
+	if i < text.byteLength() and (text.byteAt(i) == 43 or text.byteAt(i) == 45) and (before == 101 or before == 69) 'signed'
+		return wordEnd(text, at: stepOn(i))
+	end 'signed'
+	return i
+end 'floatEnd'
+
+// stringEnd is past the string literal whose opening quote is at at, with the interpolations in it.
+function stringEnd(text String, at Count) returns Count
+	var i = stepOn(at)
+	let n = text.byteLength()
+	while i < n 'chars'
+		let c = text.byteAt(i)
+		if c == backslashByte 'escape'
+			i = stepOn(stepOn(i))
+		end 'escape' else if c == quoteByte 'close'
+			return stepOn(i)
+		end 'close' else if c == openBraceByte 'interpolation'
+			i = closingEnd(text, at: i)
+		end 'interpolation' else if c == newlineByte 'unclosed'
+			return i
+		end 'unclosed' else 'plain'
+			i = stepOn(i)
+		end 'plain'
+	end 'chars'
+	return n
+end 'stringEnd'
+
+// byteStringEnd is past the byte string literal that starts with its b at at: its text has no interpolation, and a newline
+// is part of it.
+function byteStringEnd(text String, at Count) returns Count
+	var i = stepOn(stepOn(at))
+	let n = text.byteLength()
+	while i < n 'chars'
+		let c = text.byteAt(i)
+		if c == backslashByte 'escape'
+			i = stepOn(stepOn(i))
+		end 'escape' else if c == quoteByte 'close'
+			return stepOn(i)
+		end 'close' else 'plain'
+			i = stepOn(i)
+		end 'plain'
+	end 'chars'
+	return n
+end 'byteStringEnd'
+
+// characterEnd is where a character literal whose text starts at at, after its opening quote, ends: past its closing one.
+function characterEnd(text String, at Count) returns Count
+	var i = at
+	let n = text.byteLength()
+	while i < n 'chars'
+		let c = text.byteAt(i)
+		if c == backslashByte 'escape'
+			i = stepOn(stepOn(i))
+		end 'escape' else if c == apostropheByte 'close'
+			return stepOn(i)
+		end 'close' else 'plain'
+			i = stepOn(i)
+		end 'plain'
+	end 'chars'
+	return n
+end 'characterEnd'
+
+// labelEnd is past the quoted label whose opening apostrophe is at at.
+export function labelEnd(text String, at Count) returns Count
+	var i = stepOn(at)
+	while i < text.byteLength() and text.byteAt(i) != apostropheByte and text.byteAt(i) != newlineByte 'chars'
+		i = stepOn(i)
+	end 'chars'
+	if i < text.byteLength() and text.byteAt(i) == apostropheByte then return stepOn(i)
+	return i
+end 'labelEnd'
+
+// jumpEnd is past the statement at at that leaves by a word alone or with a label: a break or a continue, which may name
+// the block it leaves, or a return with no value.
+export function jumpEnd(text String, at Count) returns Count
+	let word = wordEnd(text, at: at)
+	let next = skipSpace(text, at: word)
+	if next < text.byteLength() and text.byteAt(next) == apostropheByte then return labelEnd(text, at: next)
+	return word
+end 'jumpEnd'
+
+// lineEnd is the newline that ends the line at at, or the end of the text.
+export function lineEnd(text String, at Count) returns Count
+	var i = at
+	while i < text.byteLength() and text.byteAt(i) != newlineByte 'line'
+		i = stepOn(i)
+	end 'line'
+	return i
+end 'lineEnd'
+
+// lineBegin is where the line that holds at starts.
+export function lineBegin(text String, at Count) returns Count
+	var i = at
+	while i > 0 and text.byteAt(stepBack(i)) != newlineByte 'line'
+		i = stepBack(i)
+	end 'line'
+	return i
+end 'lineBegin'
+
+// lineAfter is where the line after the one that holds at starts, or the end of the text.
+export function lineAfter(text String, at Count) returns Count
+	let finish = lineEnd(text, at: at)
+	if finish < text.byteLength() then return stepOn(finish)
+	return finish
+end 'lineAfter'
+
+// isIndent is whether the bytes from begin until until are tabs alone.
+export function isIndent(text String, begin Count, until Count) returns bool
+	for i in begin upto until 'bytes'
+		if text.byteAt(i) != tabByte then return false
+	end 'bytes'
+	return true
+end 'isIndent'
+
+// tokenEnd is past the token at at: a string, a label, a comment, a word or one byte.
+function tokenEnd(text String, at Count) returns Count
+	let c = text.byteAt(at)
+	if c == quoteByte then return stringEnd(text, at: at)
+	if c == apostropheByte then return labelEnd(text, at: at)
+	if c == slashByte and stepOn(at) < text.byteLength() and text.byteAt(stepOn(at)) == slashByte 'comment'
+		return lineEnd(text, at: at)
+	end 'comment'
+	if isWordByte(c) then return wordEnd(text, at: at)
+	return stepOn(at)
+end 'tokenEnd'
+
+// closingEnd is past the bracket that closes the one at at, skipping strings, labels and comments.
+function closingEnd(text String, at Count) returns Count
+	var depth = 0 as Count
+	var i = at
+	let n = text.byteLength()
+	while i < n 'tokens'
+		let c = text.byteAt(i)
+		if isOpening(c) 'open'
+			depth = stepOn(depth)
+		end 'open' else if isClosing(c) 'close'
+			depth = try depth - 1 otherwise 0 as Count
+			if depth == 0 then return stepOn(i)
+		end 'close'
+		i = tokenEnd(text, at: i)
+	end 'tokens'
+	return n
+end 'closingEnd'
+
+// typeEnd is past the type written at at: a name, which may be qualified, an int range, and the type arguments after with.
+function typeEnd(text String, at Count) returns Count
+	let start = skipSpace(text, at: at)
+	if start < text.byteLength() and text.byteAt(start) == openParenByte then return closingEnd(text, at: start)
+	var i = dottedEnd(text, at: start)
+	if text.sliceBytes(start, endPos: i) == intTypeWord 'range'
+		let open = skipSpace(text, at: i)
+		if open < text.byteLength() and text.byteAt(open) == openParenByte then return closingEnd(text, at: open)
+	end 'range'
+	let after = skipSpace(text, at: i)
+	let word = wordEnd(text, at: after)
+	if text.sliceBytes(after, endPos: word) == withWord then return typeEnd(text, at: word)
+	return i
+end 'typeEnd'
+
+// defaultEqualsToValue is how far a default value starts after the `=` before it: the layout puts one space between them.
+let defaultEqualsToValue = 2 as Count
+
+// equalsBefore is where the `=` before the default value stands, which maxon reports a refused default at.
+export function equalsBefore(t Tree, value NodeID) returns diag.U32
+	return try (exprStart(t, e: value) - defaultEqualsToValue) as diag.U32 otherwise panic("a default starts before its '='")
+end 'equalsBefore'
+
+// exprStart is where the expression's first token starts, before any parenthesis around its first operand.
+export function exprStart(t Tree, e NodeID) returns Count
+	let k = t.kindOf(e)
+	if k == NodeKind.binaryExpr then return exprStart(t, e: binaryExprL(t, id: e))
+	if k == NodeKind.castExpr then return exprStart(t, e: castExprE(t, id: e))
+	if k == NodeKind.memberExpr 'member'
+		// A method named by its type is checked as a member of the value it is called on, which its text writes after it.
+		let own = t.startOf(e) as Count
+		let obj = exprStart(t, e: memberExprObj(t, id: e))
+		return own if own < obj else obj
+	end 'member'
+	if k == NodeKind.callExpr then return exprStart(t, e: callExprCallee(t, id: e))
+	if k == NodeKind.condExpr then return exprStart(t, e: condExprThen(t, id: e))
+	if k == NodeKind.fromExpr then return exprStart(t, e: fromExprHead(t, id: e))
+	if k == NodeKind.rangeExpr then return exprStart(t, e: rangeExprLow(t, id: e))
+	let start = t.startOf(e) as Count
+	if k == NodeKind.charLit and start > 0 and t.text.byteAt(stepBack(start)) == apostropheByte 'character'
+		// A character literal's text starts after its opening quote (characterEnd), and the expression at the quote.
+		return stepBack(start)
+	end 'character'
+	return start
+end 'exprStart'
+
+// exprEnd is past the expression's last token, or nothing for an expression whose end it does not know, such as the read of
+// an element that a destructuring makes up, which no text holds.
+export function exprEnd(t Tree, e NodeID) returns Option with Count
+	let k = t.kindOf(e)
+	let start = t.startOf(e) as Count
+	if k == NodeKind.binaryExpr then return exprEnd(t, e: binaryExprR(t, id: e))
+	if k == NodeKind.unaryExpr then return exprEnd(t, e: unaryExprE(t, id: e))
+	if k == NodeKind.asyncExpr then return exprEnd(t, e: asyncExprCall(t, id: e))
+	if k == NodeKind.spawnExpr then return exprEnd(t, e: spawnExprCall(t, id: e))
+	if k == NodeKind.awaitExpr then return exprEnd(t, e: awaitExprE(t, id: e))
+	if k == NodeKind.condExpr then return exprEnd(t, e: condExprElse(t, id: e))
+	if k == NodeKind.fromExpr then return exprEnd(t, e: fromExprValue(t, id: e))
+	if k == NodeKind.rangeExpr then return exprEnd(t, e: rangeExprHigh(t, id: e))
+	if k == NodeKind.castExpr then return Option.some(typeEnd(t.text, at: wordEnd(t.text, at: start)))
+	if k == NodeKind.memberExpr and t.text.byteAt(start) != dotByte then return Option.none
+	if k == NodeKind.memberExpr then return Option.some(wordEnd(t.text, at: skipSpace(t.text, at: stepOn(start))))
+	if k == NodeKind.callExpr or k == NodeKind.collectionLitExpr or k == NodeKind.tupleExpr 'bracketed'
+		return Option.some(closingEnd(t.text, at: start))
+	end 'bracketed'
+	if k == NodeKind.floatLit 'float'
+		var at = start
+		if t.text.byteAt(at) == minusByte then at = skipSpace(t.text, at: stepOn(at))
+		return Option.some(floatEnd(t.text, at: at))
+	end 'float'
+	if k == NodeKind.intLit and t.text.byteAt(start) == minusByte 'negative'
+		return Option.some(dottedEnd(t.text, at: skipSpace(t.text, at: stepOn(start))))
+	end 'negative'
+	// A name ends where its word does, unless it is a qualified one, which starts at its module's name and is the member's
+	// (Tree.becomeName): a local's name before a member or a method (`words.filter(...)`) is the name alone.
+	if k == NodeKind.nameExpr and t.text.sliceBytes(start, endPos: wordEnd(t.text, at: start)) == nameExprName(t, id: e) 'plain'
+		return Option.some(wordEnd(t.text, at: start))
+	end 'plain'
+	if k == NodeKind.nameExpr or k == NodeKind.selfExpr or k == NodeKind.boolLit or k == NodeKind.intLit 'word'
+		return Option.some(dottedEnd(t.text, at: start))
+	end 'word'
+	if k == NodeKind.strLit then return Option.some(stringEnd(t.text, at: start))
+	if k == NodeKind.byteStrLit then return Option.some(byteStringEnd(t.text, at: start))
+	if k == NodeKind.charLit then return Option.some(characterEnd(t.text, at: start))
+	if k == NodeKind.panicExpr or k == NodeKind.structLitExpr or k == NodeKind.typeQueryExpr 'opened'
+		return Option.some(closingEnd(t.text, at: openingAfter(t.text, at: start)))
+	end 'opened'
+	if k == NodeKind.tryExpr 'try'
+		if tryFallback(t, e: e) != 0 then return exprEnd(t, e: tryFallback(t, e: e))
+		let ret = tryExprRet(t, id: e)
+		if ret != 0 and returnStmtValue(t, id: ret) != 0 then return exprEnd(t, e: returnStmtValue(t, id: ret))
+		if tryExprThr(t, id: e) != 0 then return exprEnd(t, e: throwStmtValue(t, id: tryExprThr(t, id: e)))
+		var jump = tryExprBrk(t, id: e)
+		if jump == 0 then jump = tryExprCont(t, id: e)
+		if jump == 0 then jump = ret
+		if jump != 0 then return Option.some(jumpEnd(t.text, at: t.startOf(jump) as Count))
+		if tryExprIgnore(t, id: e) or tryExprHandler(t, id: e) != 0 then return Option.none
+		return exprEnd(t, e: tryExprE(t, id: e))
+	end 'try'
+	return Option.none
+end 'exprEnd'
+
+// openingAfter is the first opening bracket at or after at, which starts the arguments of a panic or the fields of a struct
+// literal.
+export function openingAfter(text String, at Count) returns Count
+	var i = at
+	while i < text.byteLength() and not isOpening(text.byteAt(i)) 'scan'
+		i = tokenEnd(text, at: i)
+	end 'scan'
+	return i
+end 'openingAfter'
+
+// exprExtent is the bytes of the expression, with the parentheses that its first or last operand stands in when they hold
+// it whole, or nothing when its end is not known.
+export function exprExtent(t Tree, e NodeID) returns Option with Extent
+	let found = exprEnd(t, e: e)
+	if not found.isSome() then return Option.none
+	var begin = exprStart(t, e: e)
+	var until = found.unwrap()
+	var unopened = 0 as Count
+	var unclosed = 0 as Count
+	var i = begin
+	while i < until 'balance'
+		let c = t.text.byteAt(i)
+		if c == openParenByte 'open'
+			unclosed = stepOn(unclosed)
+		end 'open' else if c == closeParenByte 'close'
+			if unclosed > 0 'paired'
+				unclosed = unclosed - 1
+			end 'paired' else 'unpaired'
+				unopened = stepOn(unopened)
+			end 'unpaired'
+		end 'close'
+		i = tokenEnd(t.text, at: i)
+	end 'balance'
+	while unopened > 0 'opens'
+		var back = begin
+		while back > 0 and isSpaceByte(t.text.byteAt(stepBack(back))) 'space'
+			back = stepBack(back)
+		end 'space'
+		if back == 0 or t.text.byteAt(stepBack(back)) != openParenByte then return Option.none
+		begin = stepBack(back)
+		unopened = unopened - 1
+	end 'opens'
+	while unclosed > 0 'closes'
+		let next = skipSpace(t.text, at: until)
+		if next >= t.text.byteLength() or t.text.byteAt(next) != closeParenByte then return Option.none
+		until = stepOn(next)
+		unclosed = unclosed - 1
+	end 'closes'
+	return Option.some(Extent.make(try begin as diag.U32 otherwise panic("extents: an offset past a module"), until: try until as diag.U32 otherwise panic("extents: an offset past a module")))
+end 'exprExtent'
+
+// isOperand is whether the expression stands as an operand of an operator or the value of a cast, which is to say it is not
+// written whole where an expression ends: whether a word or a symbol of an operator stands just before it or just after it.
+// An expression that is wrapped there needs parentheses around the whole, since the wrapping would take the operator's
+// other operand into it.
+export function isOperand(t Tree, extent Extent) returns bool
+	return operatorBefore(t.text, at: extent.begin as Count) or continuesAfter(t.text, at: extent.until as Count)
+end 'isOperand'
+
+let operatorBytes = "+-*/<>=!"
+
+let operatorWords = "and or not xor mod shl shr as if else"
+
+let assignText = "="
+
+function operatorBefore(text String, at Count) returns bool
+	var i = at
+	while i > 0 and (text.byteAt(stepBack(i)) == 32 or text.byteAt(stepBack(i)) == 9) 'space'
+		i = stepBack(i)
+	end 'space'
+	if i == 0 then return false
+	let last = stepBack(i)
+	if isWordByte(text.byteAt(last)) 'word'
+		var first = last
+		while first > 0 and isWordByte(text.byteAt(stepBack(first))) 'back'
+			first = stepBack(first)
+		end 'back'
+		return holdsWord(operatorWords, word: text.sliceBytes(first, endPos: i))
+	end 'word'
+	var first = i
+	while first > 0 and holdsByte(operatorBytes, c: text.byteAt(stepBack(first))) 'symbols'
+		first = stepBack(first)
+	end 'symbols'
+	return first < i and text.sliceBytes(first, endPos: i) != assignText
+end 'operatorBefore'
+
+function continuesAfter(text String, at Count) returns bool
+	var i = at
+	while i < text.byteLength() and (text.byteAt(i) == 32 or text.byteAt(i) == 9) 'space'
+		i = stepOn(i)
+	end 'space'
+	if i >= text.byteLength() then return false
+	let c = text.byteAt(i)
+	if isWordByte(c) then return holdsWord(operatorWords, word: text.sliceBytes(i, endPos: wordEnd(text, at: i)))
+	return holdsByte(operatorBytes, c: c) or c == dotByte or c == openBracketByte or c == openParenByte
+end 'continuesAfter'
+
+function holdsByte(set String, c Byte) returns bool
+	for i in 0 upto set.byteLength() 'each'
+		if set.byteAt(i) == c then return true
+	end 'each'
+	return false
+end 'holdsByte'
+
+// holdsWord is whether the space-separated list of words holds word.
+function holdsWord(list String, word String) returns bool
+	var start = 0 as Count
+	let n = list.byteLength()
+	for i in 0 upto stepOn(n) 'scan'
+		if i == n or list.byteAt(i) == 32 'cut'
+			if list.sliceBytes(start, endPos: i) == word then return true
+			start = stepOn(i)
+		end 'cut'
+	end 'scan'
+	return false
+end 'holdsWord'
+
+// arithmeticParent is the operation or the cast that takes e as an operand, or the spawn that e is the call of, or 0 when e
+// is none of them: a failure of e is covered by a try around the whole arithmetic expression it is part of, as a person
+// writes one, and a spawn's call by a try around the spawn, since a try cannot be the call that a spawn names. The parser
+// makes a binary operation or a cast once its left operand is made, and a negation, a spawn or a binary operation before
+// its right operand, so the parent is next to the operand's subtree, before or after it: the walk goes out from e both
+// ways, and the climb of outermostArithmetic up a long chain of operations takes a step for each, where a walk from the
+// start of the tree took the whole tree for each.
+export function arithmeticParent(t Tree, e NodeID) returns NodeID
+	let n = t.records.count()
+	var before = e as Count
+	var after = e as Count
+	while before > 1 or stepOn(after) < n 'out'
+		if before > 1 'down'
+			before = stepBack(before)
+			let node = try before as NodeID otherwise panic("extents: more nodes than a NodeID holds")
+			if takesOperand(t, node: node, e: e) then return node
+		end 'down'
+		if stepOn(after) < n 'up'
+			after = stepOn(after)
+			let node = try after as NodeID otherwise panic("extents: more nodes than a NodeID holds")
+			if takesOperand(t, node: node, e: e) then return node
+		end 'up'
+	end 'out'
+	return 0 as NodeID
+end 'arithmeticParent'
+
+// takesOperand is whether node is an arithmetic operation or a cast that takes e as an operand, or a spawn whose call e is.
+function takesOperand(t Tree, node NodeID, e NodeID) returns bool
+	let k = t.kindOf(node)
+	if k == NodeKind.spawnExpr then return spawnExprCall(t, id: node) == e
+	if k == NodeKind.binaryExpr 'binary'
+		return (binaryExprL(t, id: node) == e or binaryExprR(t, id: node) == e) and isArithmetic(binaryExprOp(t, id: node))
+	end 'binary'
+	if k == NodeKind.unaryExpr then return unaryExprE(t, id: node) == e and unaryExprOp(t, id: node) == "-"
+	return k == NodeKind.castExpr and castExprE(t, id: node) == e
+end 'takesOperand'
+
+function isArithmetic(op String) returns bool
+	return op == "+" or op == "-" or op == "*" or op == "/" or op == "mod" or op == "shl" or op == "shr"
+end 'isArithmetic'
+
+// outermostArithmetic is the whole arithmetic expression that e is part of, with the spawn around it if e is a spawn's call.
+export function outermostArithmetic(t Tree, e NodeID) returns NodeID
+	var at = e
+	var parent = arithmeticParent(t, e: at)
+	while parent != 0 'climb'
+		at = parent
+		parent = arithmeticParent(t, e: at)
+	end 'climb'
+	return at
+end 'outermostArithmetic'
+
+// BoundForm is how a bound on a type parameter is written into the header of a function: a where clause of its own, a
+// constraint after the others of the where clause, or one more bound of the parameter's own constraint.
+export enum BoundForm
+	newClause
+	newConstraint
+	moreBounds
+end 'BoundForm'
+
+// BoundPlace is where a bound on a type parameter is written into the header of a function, and in what form; from is
+// where the parameter's own constraint starts, for moreBounds, and at otherwise.
+export type BoundPlace
+	export var at as Count
+	export var form as BoundForm
+	export var from as Count
+
+	export static function make(at Count, form BoundForm) returns BoundPlace
+		return BoundPlace{at: at, form: form, from: at}
+	end 'make'
+
+	export static function after(at Count, from Count) returns BoundPlace
+		return BoundPlace{at: at, form: BoundForm.moreBounds, from: from}
+	end 'after'
+end 'BoundPlace'
+
+let whereWord = "where"
+
+let commaByte = 44 as Byte
+
+// boundPlace is where a bound on the type parameter param goes in the header of the function that starts at at, which the
+// layout keeps on one line: after the last bound of param's constraint, after the last constraint of the where clause, or
+// at the end of the header when there is no where clause. A header that ends in a comment, after which nothing can be
+// written, has none.
+export function boundPlace(text String, at Count, param String) returns Option with BoundPlace
+	let finish = lineEnd(text, at: at)
+	var clause = finish
+	var depth = 0 as Count
+	var i = at
+	while i < finish 'header'
+		let c = text.byteAt(i)
+		let next = tokenEnd(text, at: i)
+		if c == slashByte and next == finish and stepOn(i) < finish and text.byteAt(stepOn(i)) == slashByte 'comment'
+			return Option.none
+		end 'comment'
+		if isOpening(c) 'open'
+			depth = stepOn(depth)
+		end 'open' else if isClosing(c) 'close'
+			depth = try depth - 1 otherwise 0 as Count
+		end 'close' else if depth == 0 and text.sliceBytes(i, endPos: next) == whereWord 'where'
+			clause = i
+			break 'header'
+		end 'where'
+		i = next
+	end 'header'
+	if clause == finish 'noClause'
+		return Option.some(BoundPlace.make(spaceBefore(text, at: finish, from: at), form: BoundForm.newClause))
+	end 'noClause'
+	var part = skipSpace(text, at: wordEnd(text, at: clause))
+	while part < finish 'constraints'
+		let partEnd = constraintEnd(text, at: part, finish: finish)
+		if text.sliceBytes(part, endPos: wordEnd(text, at: part)) == param 'own'
+			return Option.some(BoundPlace.after(spaceBefore(text, at: partEnd, from: part), from: part))
+		end 'own'
+		if partEnd == finish then break 'constraints'
+		part = skipSpace(text, at: stepOn(partEnd))
+	end 'constraints'
+	return Option.some(BoundPlace.make(spaceBefore(text, at: finish, from: at), form: BoundForm.newConstraint))
+end 'boundPlace'
+
+// constraintEnd is the comma that ends the constraint of a where clause that starts at at, or finish, the end of the header.
+function constraintEnd(text String, at Count, finish Count) returns Count
+	var depth = 0 as Count
+	var i = at
+	while i < finish 'tokens'
+		let c = text.byteAt(i)
+		if isOpening(c) 'open'
+			depth = stepOn(depth)
+		end 'open' else if isClosing(c) 'close'
+			depth = try depth - 1 otherwise 0 as Count
+		end 'close' else if depth == 0 and c == commaByte 'comma'
+			return i
+		end 'comma'
+		i = tokenEnd(text, at: i)
+	end 'tokens'
+	return finish
+end 'constraintEnd'
+
+// spaceBefore is where the white space before at starts, going back no further than from.
+function spaceBefore(text String, at Count, from Count) returns Count
+	var i = at
+	while i > from and isSpaceByte(text.byteAt(stepBack(i))) 'back'
+		i = stepBack(i)
+	end 'back'
+	return i
+end 'spaceBefore'

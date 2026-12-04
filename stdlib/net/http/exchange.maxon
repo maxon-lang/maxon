@@ -1,0 +1,579 @@
+// The handler's side of a request: the handler a server calls, the linear exchange it is handed, and the token it returns
+// (README, "Where it differs from Maxon"). The exchange owns the connection's Wire, its socket and the answer's outcome, for the
+// handler's call; each way to answer consumes the exchange and gives the one HttpAnswered, which owns the Wire, and which the
+// handler returns, so that answering twice, or not at all, is refused at compile time and no answer is made in its place. An
+// answer is a send on the socket under the write deadline that throws nothing: a failed send is the connection's, which reads
+// it in the Wire's outcome and closes.
+
+/// What a server calls for each request a connection reads, in the connection's own message: once the request's head and body
+/// have come, with the exchange that answers it. It requires service: each method that meets `handle` waits on no other
+/// service and names a policy for each kind it sends (README, "An interface that requires service"), so a connection may call
+/// it. A handler is shared, frozen, by every connection of its server, and is read only; state that changes lives in a
+/// service the handler holds a handle to.
+public interface HttpHandler requires service
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+end 'HttpHandler'
+
+// What the answer to a request leaves the connection to do: keep the connection for the next request, linger and close it,
+// close it at once (a send that failed, or an exchange abandoned), or wait for an answer deferred.
+enum Outcome
+	kept
+	closing
+	broken
+	deferred
+end 'Outcome'
+
+// WireLink is what a connection's bytes go through on its socket: nothing, or the TLS of an HTTPS server's connection, whose
+// records are read and sent on the socket and whose plaintext is the requests and the answers (TlsConnection).
+union WireLink
+	plain
+	secure(connection tls.TlsConnection)
+end 'WireLink'
+
+// The most bytes of a file one record of TLS carries, and how many records an answer's file is sent in at once.
+let SealedFileChunkBytes = 16384
+
+let SealedFileChunksASend = 4
+
+// A connection's socket, what its bytes go through, the outcome of the answer it carries and the buffers its answers are
+// written into. It moves out of the connection's state into the exchange for the handler's call and comes back in the
+// HttpAnswered.
+type Wire
+	var client as net.TcpClient
+	var link as WireLink
+	var outcome as Outcome
+	// The answer being sent: its head, and its body where that is at most MostCopiedBodyBytes. It is kept from one answer
+	// to the next, so writing an answer allocates nothing, and given back with the connection's read buffer once the
+	// connection has been idle IdleBufferGraceMs (conn.maxon).
+	var out as ByteArray
+	// For a secure link: the records that came, before they are opened, and those to send, sealed. Kept and given back as
+	// out is.
+	var raw as ByteArray
+	var sealed as ByteArray
+
+	static function over(consumes client net.TcpClient, consumes link WireLink) returns Wire
+		return Wire{client: client, link: link, outcome: Outcome.kept, out: ByteArray.create(0), raw: ByteArray.create(0), sealed: ByteArray.create(0)}
+	end 'over'
+
+	// giveBack gives back the buffers an idle connection holds no use for until its next request.
+	function giveBack(mutates self)
+		self.out = ByteArray.create(0)
+		self.raw = ByteArray.create(0)
+		self.sealed = ByteArray.create(0)
+	end 'giveBack'
+
+	// readInto reads what has come on the socket into arrived: the bytes themselves, or, on a secure link, the plaintext of the
+	// records among them, after the records they call for (a handshake's flight) are sent under writeDeadlineMs. A read that
+	// takes count bytes of the socket is read(count) whatever it gave. A secure link whose peer sent its close_notify, or that
+	// failed, is ended: a failure's alert is sent first and the outcome is broken. Where opens is false, as for a connection that
+	// lingers before its close, the bytes go into arrived as they came, unopened.
+	function readInto(mutates self, mutates arrived ByteArray, most stream.ReadCapacity, opens bool, writeDeadlineMs net.SocketDeadlineMs) returns net.ReadInto
+		match consumes exchange(self.link, value: WireLink.plain) 'link'
+			plain then return try self.client.readAvailableInto(arrived, most: most) otherwise net.ReadInto.ended
+			secure(connection) then return self.readSecure(connection, arrived: arrived, most: most, opens: opens, writeDeadlineMs: writeDeadlineMs)
+		end 'link'
+	end 'readInto'
+
+	function readSecure(mutates self, consumes connection tls.TlsConnection, mutates arrived ByteArray, most stream.ReadCapacity, opens bool, writeDeadlineMs net.SocketDeadlineMs) returns net.ReadInto
+		var tls = connection
+		if not opens 'unopened'
+			self.link = WireLink.secure(tls)
+			return try self.client.readAvailableInto(arrived, most: most) otherwise net.ReadInto.ended
+		end 'unopened'
+		self.raw.truncate(0)
+		let got = try self.client.readAvailableInto(self.raw, most: most) otherwise net.ReadInto.ended
+		let count = match got 'got'
+			read(taken) gives taken
+			wouldBlock gives 0 as Count
+			ended gives 0 as Count
+		end 'got'
+		if count > 0 'came'
+			try tls.feed(self.raw) otherwise 'failed'
+				self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+				self.outcome = Outcome.broken
+				self.link = WireLink.secure(tls)
+				return net.ReadInto.ended
+			end 'failed'
+			arrived.append(tls.takePlaintext())
+			self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+		end 'came'
+		let peerClosed = tls.hasPeerClosed()
+		self.link = WireLink.secure(tls)
+		if peerClosed then return net.ReadInto.ended
+		return got
+	end 'readSecure'
+
+	// sendRecords sends the records the connection queued, under writeDeadlineMs; a send that fails breaks the outcome.
+	function sendRecords(mutates self, mutates connection tls.TlsConnection, writeDeadlineMs net.SocketDeadlineMs)
+		self.sealed.truncate(0)
+		connection.takeRecords(self.sealed)
+		if self.sealed.isEmpty() then return
+		try self.client.setWriteDeadline(writeDeadlineMs) otherwise 'gone'
+			self.outcome = Outcome.broken
+			return
+		end 'gone'
+		_ = try self.client.sendAll(self.sealed) otherwise 'unsent'
+			self.outcome = Outcome.broken
+			return
+		end 'unsent'
+	end 'sendRecords'
+
+	// send sends the answer written in out, and then `body`, in one vectored send where there is a body, under the write
+	// deadline, and notes in the outcome whether the connection is kept, closes after it, or failed. On a secure link both
+	// are sealed and their records sent in one send.
+	// The head's Date field, at dateAt (NoDateField for none), is written into out, the second of the send, as the runtime's
+	// processor keeps it (__Builtins.httpDateInto): no String and no allocation of its own.
+	function send(mutates self, body String, keeps bool, writeDeadlineMs net.SocketDeadlineMs, dateAt Count)
+		self.outcome = Outcome.kept if keeps else Outcome.closing
+		if dateAt != NoDateField then __Builtins.httpDateInto(self.out.managed, dateAt)
+		match consumes exchange(self.link, value: WireLink.plain) 'link'
+			plain then self.sendPlain(body, writeDeadlineMs: writeDeadlineMs)
+			secure(connection) then self.sendSecure(connection, body: body, writeDeadlineMs: writeDeadlineMs)
+		end 'link'
+	end 'send'
+
+	function sendPlain(mutates self, body String, writeDeadlineMs net.SocketDeadlineMs)
+		try self.client.setWriteDeadline(writeDeadlineMs) otherwise 'gone'
+			self.outcome = Outcome.broken
+			return
+		end 'gone'
+		if body.isEmpty() 'alone'
+			_ = try self.client.sendAll(self.out) otherwise 'unsent'
+				self.outcome = Outcome.broken
+				return
+			end 'unsent'
+			return
+		end 'alone'
+		_ = try self.client.sendPairFrom(self.out.managed, body: body) otherwise 'unsent'
+			self.outcome = Outcome.broken
+			return
+		end 'unsent'
+	end 'sendPlain'
+
+	function sendSecure(mutates self, consumes connection tls.TlsConnection, body String, writeDeadlineMs net.SocketDeadlineMs)
+		var tls = connection
+		try tls.seal(self.out) otherwise 'unsealed'
+			self.outcome = Outcome.broken
+			self.link = WireLink.secure(tls)
+			return
+		end 'unsealed'
+		if not body.isEmpty() 'bodied'
+			try tls.seal(body.toByteArray()) otherwise 'bodyUnsealed'
+				self.outcome = Outcome.broken
+				self.link = WireLink.secure(tls)
+				return
+			end 'bodyUnsealed'
+		end 'bodied'
+		self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+		self.link = WireLink.secure(tls)
+	end 'sendSecure'
+
+	// sendFile sends the answer's head written in out and then the rest of an open file by the system's file send, each
+	// slice under the write deadline, and closes the file whether or not the send succeeds. On a secure link, which the
+	// system cannot seal, the file is read in chunks of one record each, sealed, and sent SealedFileChunksASend records at a time.
+	function sendFile(mutates self, consumes opened file.FileStreamReader, keeps bool, writeDeadlineMs net.SocketDeadlineMs, dateAt Count)
+		self.send("", keeps: keeps, writeDeadlineMs: writeDeadlineMs, dateAt: dateAt)
+		if self.outcome == Outcome.broken 'gone'
+			closeFile(opened)
+			return
+		end 'gone'
+		match consumes exchange(self.link, value: WireLink.plain) 'link'
+			plain then self.sendFilePlain(opened, writeDeadlineMs: writeDeadlineMs)
+			secure(connection) then self.sendFileSecure(connection, opened: opened, writeDeadlineMs: writeDeadlineMs)
+		end 'link'
+	end 'sendFile'
+
+	function sendFilePlain(mutates self, consumes opened file.FileStreamReader, writeDeadlineMs net.SocketDeadlineMs)
+		_ = try self.client.sendFile(opened, deadlineMs: writeDeadlineMs) otherwise 'unsent'
+			self.outcome = Outcome.broken
+			return
+		end 'unsent'
+	end 'sendFilePlain'
+
+	function sendFileSecure(mutates self, consumes connection tls.TlsConnection, consumes opened file.FileStreamReader, writeDeadlineMs net.SocketDeadlineMs)
+		var tls = connection
+		var reading = opened
+		var chunks = 0 as Count
+		let buffered = try reading.readBytes(reading.unreadBytes()) otherwise ByteArray.create(0)
+		if not buffered.isEmpty() 'buffered'
+			try tls.seal(buffered) otherwise 'unsealed'
+				self.outcome = Outcome.broken
+			end 'unsealed'
+		end 'buffered'
+		while self.outcome != Outcome.broken 'chunks'
+			let chunk = try reading.source.readSome(SealedFileChunkBytes) otherwise 'unread'
+				self.outcome = Outcome.broken
+				break 'chunks'
+			end 'unread'
+			if chunk.isEmpty() then break 'chunks'
+			try tls.seal(chunk) otherwise 'unsealed'
+				self.outcome = Outcome.broken
+				break 'chunks'
+			end 'unsealed'
+			chunks = try chunks + 1 otherwise 0
+			if chunks == SealedFileChunksASend 'batch'
+				self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+				chunks = 0
+			end 'batch'
+		end 'chunks'
+		if self.outcome != Outcome.broken then self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+		closeFile(reading)
+		self.link = WireLink.secure(tls)
+	end 'sendFileSecure'
+
+	// shutdownWrite ends the connection's sending, for a linger: on a secure link a close_notify goes first. It gives whether
+	// the socket took it.
+	function shutdownWrite(mutates self, writeDeadlineMs net.SocketDeadlineMs) returns bool
+		match consumes exchange(self.link, value: WireLink.plain) 'link'
+			plain then return self.shutdownSocket()
+			secure(connection) then return self.shutdownSecure(connection, writeDeadlineMs: writeDeadlineMs)
+		end 'link'
+	end 'shutdownWrite'
+
+	function shutdownSecure(mutates self, consumes connection tls.TlsConnection, writeDeadlineMs net.SocketDeadlineMs) returns bool
+		var tls = connection
+		try tls.sealNotify() otherwise ignore
+		self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+		self.link = WireLink.secure(tls)
+		return self.shutdownSocket()
+	end 'shutdownSecure'
+
+	function shutdownSocket(mutates self) returns bool
+		try self.client.shutdownWrite() otherwise return false
+		return true
+	end 'shutdownSocket'
+end 'Wire'
+
+// closeWire closes a connection's socket: on a secure link whose handshake ended, after a close_notify that waits for the
+// socket at most writeDeadlineMs, so the client reads the end of the connection rather than a truncation.
+function closeWire(consumes wire Wire, writeDeadlineMs net.SocketDeadlineMs)
+	var closing = wire
+	match consumes exchange(closing.link, value: WireLink.plain) 'link'
+		plain then break
+		secure(connection) then notifyClose(closing, connection: connection, writeDeadlineMs: writeDeadlineMs)
+	end 'link'
+	try closing.client.close() otherwise ignore
+end 'closeWire'
+
+function notifyClose(mutates wire Wire, consumes connection tls.TlsConnection, writeDeadlineMs net.SocketDeadlineMs)
+	var tls = connection
+	if not tls.isEstablished() or wire.outcome == Outcome.broken then return
+	try tls.sealNotify() otherwise return
+	wire.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+end 'notifyClose'
+
+// closeFile closes an open file a server does not send, or no more of.
+function closeFile(consumes opened file.FileStreamReader)
+	var reading = opened
+	try reading.source.close() otherwise ignore
+end 'closeFile'
+
+// restOf is how many bytes are left to send of an open file: what its reader holds unread, and the file from its position.
+function restOf(opened file.FileStreamReader) returns Count throws __ManagedFileError
+	let size = try opened.source.file.size()
+	let position = try opened.source.file.position()
+	let left = try (size as Count) - position otherwise 0
+	return try left + (opened.unreadBytes() as Count) otherwise panic("restOf: a file longer than a count")
+end 'restOf'
+
+// How an answer to one request is written: whether the connection is kept after it (the request did not say `Connection:
+// close`, was not HTTP/1.0 without `keep-alive`, and the server is not stopping), its HTTP/1 minor version, whether it was a
+// HEAD, whose answer is the head a GET would have with no body (RFC 9110 §9.3.2), and the write deadline. An exchange answers
+// by it, and so does the connection, for an answer deferred.
+type Answering
+	let keeps as bool
+	let minorVersion as Count
+	let headOnly as bool
+	let writeDeadlineMs as net.SocketDeadlineMs
+
+	static function of(keeps bool, minorVersion Count, headOnly bool, writeDeadlineMs net.SocketDeadlineMs) returns Answering
+		return Answering{keeps: keeps, minorVersion: minorVersion, headOnly: headOnly, writeDeadlineMs: writeDeadlineMs}
+	end 'of'
+
+	// answer writes an answer: its status and the status's reason, its length where the status has a body and the Connection
+	// field, which the connection states, its fields, and its body, which a HEAD and a status that has none (204, 304) are not
+	// sent (RFC 9110 §6.4.1, §9.3.2).
+	function answer(mutates wire Wire, answer HttpAnswer)
+		let carries = httpStatusAllowsContent(answer.status)
+		wire.out.truncate(0)
+		let dateAt = writeStatusLine(wire.out, code: answer.status)
+		if carries 'length'
+			writeText(wire.out, text: SentContentLengthName)
+			writeText(wire.out, text: HeaderNameValueSeparator)
+			writeText(wire.out, text: "{answer.body.byteLength()}")
+			writeText(wire.out, text: HttpLineBreak)
+		end 'length'
+		writeText(wire.out, text: self.field())
+		answer.fields.writeLines(wire.out)
+		writeText(wire.out, text: HttpLineBreak)
+		self.sendBody(wire, body: answer.body, carries: carries, dateAt: dateAt)
+	end 'answer'
+
+	// bodied writes `code`, its reason phrase, and `body` of the type `contentType`, the body left out where the status has
+	// none (204, 304) or the request is a HEAD.
+	function bodied(mutates wire Wire, code StatusCode, body String, contentType HttpFieldValue)
+		let carries = httpStatusAllowsContent(code)
+		let dateAt = writeAnswerHead(wire.out, code: code, contentType: contentType, length: body.byteLength() as Count, carries: carries, field: self.field())
+		self.sendBody(wire, body: body, carries: carries, dateAt: dateAt)
+	end 'bodied'
+
+	// sendBody sends the head written in the wire's out and then `body`, which is copied behind the head where it is short,
+	// so the answer leaves in one buffer, and is sent from its own bytes otherwise.
+	function sendBody(mutates wire Wire, body String, carries bool, dateAt Count)
+		if self.headOnly or not carries 'headOnly'
+			wire.send("", keeps: self.keeps, writeDeadlineMs: self.writeDeadlineMs, dateAt: dateAt)
+			return
+		end 'headOnly'
+		if body.byteLength() <= MostCopiedBodyBytes 'short'
+			writeText(wire.out, text: body)
+			wire.send("", keeps: self.keeps, writeDeadlineMs: self.writeDeadlineMs, dateAt: dateAt)
+			return
+		end 'short'
+		wire.send(body, keeps: self.keeps, writeDeadlineMs: self.writeDeadlineMs, dateAt: dateAt)
+	end 'sendBody'
+
+	// failure writes `code` and its reason phrase, and no body.
+	function failure(mutates wire Wire, code StatusCode)
+		let dateAt = writeBodilessHead(wire.out, code: code, carries: httpStatusAllowsContent(code), field: self.field())
+		wire.send("", keeps: self.keeps, writeDeadlineMs: self.writeDeadlineMs, dateAt: dateAt)
+	end 'failure'
+
+	// file writes 200 and the rest of an open file of the type `contentType`, its length stated, and closes the file.
+	function file(mutates wire Wire, consumes opened file.FileStreamReader, contentType HttpFieldValue)
+		let length = try restOf(opened) otherwise 'unsized'
+			closeFile(opened)
+			wire.outcome = Outcome.broken
+			return
+		end 'unsized'
+		let dateAt = writeAnswerHead(wire.out, code: StatusCode.ok, contentType: contentType, length: length, carries: true, field: self.field())
+		if self.headOnly 'headOnly'
+			closeFile(opened)
+			wire.send("", keeps: self.keeps, writeDeadlineMs: self.writeDeadlineMs, dateAt: dateAt)
+			return
+		end 'headOnly'
+		wire.sendFile(opened, keeps: self.keeps, writeDeadlineMs: self.writeDeadlineMs, dateAt: dateAt)
+	end 'file'
+
+	function field() returns String
+		return connectionField(self.keeps, minorVersion: self.minorVersion)
+	end 'field'
+end 'Answering'
+
+// The handle of the connection whose message runs, which the message takes once (self.handle) and lends to what it calls: an
+// exchange holds it for the handler's call and gives it back in its HttpAnswered, and respondLater moves it into the
+// responder, so a request costs no count of the handle, and only a deferred answer takes one.
+union OwnHandle
+	held(conn Conn.handle)
+	spent
+end 'OwnHandle'
+
+/// A request a connection has read, and the one way to answer it. It is linear: each of `respond`, `respondWith`, `fail`,
+/// `respondFile`, `abandon` and `respondLater` consumes it and gives the `HttpAnswered` that the handler returns. Answering
+/// throws nothing: a send that fails is the connection's, which closes.
+public type HttpExchange
+	/// The request's head: its method, target and fields.
+	public let request as RequestHead
+	/// The request's body, whole, read up to `ServerConfig.maxBodyBytes`.
+	public let requestBody as ByteArray
+	var held as Wire
+	var own as OwnHandle
+	let answering as Answering
+
+	static function over(consumes wire Wire, consumes own OwnHandle, consumes head RequestHead, consumes body ByteArray, answering Answering) returns HttpExchange
+		return HttpExchange{request: head, requestBody: body, held: wire, own: own, answering: answering.clone()}
+	end 'over'
+
+	/// Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's
+	/// length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a
+	/// HEAD leaves out every body.
+	public function respond(consumes self, answer HttpAnswer) returns HttpAnswered
+		var wire = self.held
+		self.answering.answer(wire, answer: answer)
+		return HttpAnswered.over(wire, own: self.own)
+	end 'respond'
+
+	/// Answer with `code`, its reason phrase, and `body` of the type `contentType` (a common one, `HttpFieldValue.plainText`,
+	/// or a constant of the module, `let PlainText = HttpFieldValue from "text/plain"`). A body on a status that has none (204,
+	/// 304) is left out.
+	public function respondWith(consumes self, code StatusCode, body String, contentType HttpFieldValue) returns HttpAnswered
+		var wire = self.held
+		self.answering.bodied(wire, code: code, body: body, contentType: contentType)
+		return HttpAnswered.over(wire, own: self.own)
+	end 'respondWith'
+
+	/// Answer with `code` and its reason phrase, and no body: a handler's answer to its own failure
+	/// (`return exchange.fail(StatusCode.internalServerError)`).
+	public function fail(consumes self, code StatusCode) returns HttpAnswered
+		var wire = self.held
+		self.answering.failure(wire, code: code)
+		return HttpAnswered.over(wire, own: self.own)
+	end 'fail'
+
+	/// Answer 200 with the rest of an open file of the type `contentType`: what its reader holds unread, and then the file from
+	/// its position, by `sendfile` (`TransmitFile` on Windows), so the file never passes through the process, each slice under the
+	/// write deadline. The connection states its length, read from the open file, and so keeps the connection. The file is closed
+	/// within the call, whether or not the send succeeds; a file whose size the system will not tell is not sent, and the
+	/// connection closes, as after a send that fails.
+	public function respondFile(consumes self, consumes opened file.FileStreamReader, contentType HttpFieldValue) returns HttpAnswered
+		var wire = self.held
+		self.answering.file(wire, opened: opened, contentType: contentType)
+		return HttpAnswered.over(wire, own: self.own)
+	end 'respondFile'
+
+	/// Close the connection with no answer.
+	public function abandon(consumes self) returns HttpAnswered
+		var wire = self.held
+		wire.outcome = Outcome.broken
+		return HttpAnswered.over(wire, own: self.own)
+	end 'abandon'
+
+	/// Defer the answer: the handler returns the `HttpAnswered` this gives, and whoever holds the `HttpResponder` answers the
+	/// request later, by a message to the connection. The connection reads nothing more until then; a pipelined request behind
+	/// this one waits for its answer, and is answered after it, in order.
+	public function respondLater(consumes self) returns (HttpResponder, HttpAnswered)
+		var wire = self.held
+		wire.outcome = Outcome.deferred
+		var lent = self.own
+		match consumes lent 'own'
+			held(conn) then return (HttpResponder.over(conn), HttpAnswered.over(wire, own: OwnHandle.spent))
+			spent then panic("HttpExchange.respondLater: an exchange holds the handle of the connection whose message runs")
+		end 'own'
+	end 'respondLater'
+end 'HttpExchange'
+
+/// What answering an exchange gives, which the handler returns: the proof that the request was answered, or deferred. Only the
+/// library makes one, and it is linear, so a handler returns the one its exchange gave on every path.
+public type HttpAnswered
+	let wire as Wire
+	let own as OwnHandle
+
+	static function over(consumes wire Wire, consumes own OwnHandle) returns HttpAnswered
+		return HttpAnswered{wire: wire, own: own}
+	end 'over'
+
+	// apart gives the connection its Wire back, with the answer's outcome, and the handle it lent, unless respondLater took it.
+	function apart(consumes self) returns (Wire, OwnHandle)
+		return (self.wire, self.own)
+	end 'apart'
+end 'HttpAnswered'
+
+/// The right to answer a request whose answer was deferred (`HttpExchange.respondLater`). It is linear: each of `respond`,
+/// `respondWith`, `fail` and `abandon` ends it, once, so dropping it unanswered is refused at compile time. An answer is a
+/// message to the connection that keeps no reply, so it never waits and is allowed in any message; the connection writes it,
+/// and a send that fails is the connection's, which closes. An answer to a connection that has ended goes nowhere.
+public type HttpResponder
+	let conn as Conn.handle
+
+	static function over(consumes conn Conn.handle) returns HttpResponder
+		return HttpResponder{conn: conn}
+	end 'over'
+
+	/// Answer with `answer`, as `HttpExchange.respond` does.
+	public function respond(destructs self, answer HttpAnswer)
+		try self.conn.deliver(Deferred.answer(answer.clone())) otherwise ignore
+	end 'respond'
+
+	/// Answer with `code`, its reason phrase, and `body` of the type `contentType`, as `HttpExchange.respondWith` does.
+	public function respondWith(destructs self, code StatusCode, body String, contentType HttpFieldValue)
+		try self.conn.deliver(Deferred.bodied(code.clone(), body: body.clone(), contentType: contentType.clone())) otherwise ignore
+	end 'respondWith'
+
+	/// Answer with `code` and its reason phrase, and no body.
+	public function fail(destructs self, code StatusCode)
+		try self.conn.deliver(Deferred.failure(code.clone())) otherwise ignore
+	end 'fail'
+
+	/// Close the connection with no answer.
+	public function abandon(destructs self)
+		try self.conn.deliver(Deferred.abandoned) otherwise ignore
+	end 'abandon'
+end 'HttpResponder'
+
+// A deferred answer, which a responder sends its connection.
+export union Deferred
+	answer(answer HttpAnswer)
+	bodied(code StatusCode, body String, contentType HttpFieldValue)
+	failure(code StatusCode)
+	abandoned
+end 'Deferred'
+
+// The fields of type and length of an answer that has no body of the handler's: the connection's refusals and fail.
+let BodilessFields = "Content-Type: text/plain\r\nContent-Length: 0\r\n"
+
+// The Connection field of an answer: none where an HTTP/1.1 connection is kept, which is its default; keep-alive where an
+// HTTP/1.0 one is, which it is not (RFC 9112 §9.3); close where the connection closes after it.
+let KeptAliveField = "Connection: keep-alive\r\n"
+
+let ClosingField = "Connection: close\r\n"
+
+function connectionField(keeps bool, minorVersion Count) returns String
+	if not keeps then return ClosingField
+	return KeptAliveField if minorVersion == 0 else ""
+end 'connectionField'
+
+// MostCopiedBodyBytes is the longest body an answer copies behind its head into the wire's buffer, so the answer leaves in
+// one send from one buffer; a longer body is sent from its own bytes, behind the head, in one vectored send.
+let MostCopiedBodyBytes = 16384
+
+// writeText writes the bytes of `text` at the end of `out`, which grows where it must: from one answer to the next, it does not.
+function writeText(mutates out ByteArray, text String)
+	for b in text.bytes() 'each'
+		out.push(b)
+	end 'each'
+end 'writeText'
+
+// writeStatusLine writes an answer's status line and its Date field at the end of `out`, and gives where the field's value
+// begins in it. Every answer of a server with a clock carries the field (RFC 9110 §6.6.1): the second it is sent in, as an
+// IMF-fixdate, which the running processor formats once a second and keeps (runtime/httpdate.maxon). The line holds
+// DatePlaceholder, and the send writes the field over it in the buffer the head is sent from (Wire.send, at the place this
+// gives), so no String is made for it and no timer refreshes it.
+function writeStatusLine(mutates out ByteArray, code StatusCode) returns Count
+	writeText(out, text: HttpSentVersion)
+	writeText(out, text: " ")
+	writeText(out, text: "{code.number()}")
+	writeText(out, text: " ")
+	writeText(out, text: reasonOf(code))
+	writeText(out, text: HttpLineBreak)
+	writeText(out, text: DateFieldStart)
+	let dateAt = out.count()
+	writeText(out, text: DatePlaceholder)
+	writeText(out, text: HttpLineBreak)
+	return dateAt
+end 'writeStatusLine'
+
+let DateFieldStart = "Date: "
+
+// DatePlaceholder holds the 29 bytes of the Date field's value in a head until its send writes the second over them.
+let DatePlaceholder = "Thu, 01 Jan 1970 00:00:00 GMT"
+
+// NoDateField is the dateAt of a head that carries no Date field: a 100 Continue.
+let NoDateField = 0 as Count
+
+// writeAnswerHead writes over `out` the head of an answer of `code` whose body has `length` bytes of `contentType`, with
+// the Connection field `field`, and gives where its Date field's value begins: a status that has no body (1xx, 204, 304)
+// states no length and no type (RFC 9110 §8.6).
+function writeAnswerHead(mutates out ByteArray, code StatusCode, contentType HttpFieldValue, length Count, carries bool, field String) returns Count
+	out.truncate(0)
+	let dateAt = writeStatusLine(out, code: code)
+	if carries 'typed'
+		writeText(out, text: "Content-Type: ")
+		contentType.writeTo(out)
+		writeText(out, text: "\r\nContent-Length: ")
+		writeText(out, text: "{length}")
+		writeText(out, text: HttpLineBreak)
+	end 'typed'
+	writeText(out, text: field)
+	writeText(out, text: HttpLineBreak)
+	return dateAt
+end 'writeAnswerHead'
+
+// writeBodilessHead writes over `out` the head of an answer of `code` with no body, as writeAnswerHead does, its type plain
+// text: a refusal of the connection's, or a handler's fail.
+function writeBodilessHead(mutates out ByteArray, code StatusCode, carries bool, field String) returns Count
+	out.truncate(0)
+	let dateAt = writeStatusLine(out, code: code)
+	if carries then writeText(out, text: BodilessFields)
+	writeText(out, text: field)
+	writeText(out, text: HttpLineBreak)
+	return dateAt
+end 'writeBodilessHead'

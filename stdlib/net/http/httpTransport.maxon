@@ -1,0 +1,269 @@
+// maxon's helpers/http/httpTransport.maxon, written here. maxon's HttpTransport is a union of a plain TCP connection and a TLS
+// stream. Both are linear here, a method may not exchange its own `self` (E2013), and a match may not take apart a value
+// that has destructors (E3922), so the transport is a record whose one field is that union with an empty case
+// (HttpTransportLink): each method takes the connection out by an exchange, uses it and puts it back, as a TlsStream holds
+// its socket. HttpTransport.plain and HttpTransport.secure make one, as maxon's cases do; close and closeAfterDraining are
+// its destructors, each the close of its case's own; security is `mutates`, as a TlsStream's settled values are (README,
+// "Where it differs from Maxon"). The names, the behaviour and the messages are maxon's.
+
+/// The byte stream HTTP/1.1 runs over: a plain TCP connection or a TLS session on one.
+/// @category Internal
+export union HttpTransportFault implements Error
+	closed
+	timedOut
+	failed
+	secure(error tlserror.TlsError)
+end 'HttpTransportFault'
+
+// HttpTransportLink is what an HttpTransport holds: maxon's two cases, and `none` while a method has the connection out.
+union HttpTransportLink
+	plain(connection net.TcpClient)
+	secure(stream tls.TlsStream)
+	none
+end 'HttpTransportLink'
+
+export type HttpTransport implements stream.ByteSource
+	var link as HttpTransportLink
+
+	export static function plain(consumes connection net.TcpClient) returns HttpTransport
+		return HttpTransport{link: HttpTransportLink.plain(connection)}
+	end 'plain'
+
+	export static function secure(consumes stream tls.TlsStream) returns HttpTransport
+		return HttpTransport{link: HttpTransportLink.secure(stream)}
+	end 'secure'
+
+	export function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
+			plain(connection) then return try plainReadSome(connection, most: most)
+			secure(stream) then return try secureReadSome(stream, most: most)
+			none then panic("HttpTransport: a method found the connection out, which only a method takes, and puts back before it returns")
+		end 'transport'
+	end 'readSome'
+
+	export function send(mutates self, data String) throws HttpTransportFault
+		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
+			plain(connection) then try plainSend(connection, data: data)
+			secure(stream) then try secureSend(stream, data: data)
+			none then panic("HttpTransport: a method found the connection out, which only a method takes, and puts back before it returns")
+		end 'transport'
+	end 'send'
+
+	export function setReadDeadline(mutates self, milliseconds net.SocketDeadlineMs) throws HttpTransportFault
+		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
+			plain(connection) then try plainReadDeadline(connection, milliseconds: milliseconds)
+			secure(stream) then try secureReadDeadline(stream, milliseconds: milliseconds)
+			none then panic("HttpTransport: a method found the connection out, which only a method takes, and puts back before it returns")
+		end 'transport'
+	end 'setReadDeadline'
+
+	export function setWriteDeadline(mutates self, milliseconds net.SocketDeadlineMs) throws HttpTransportFault
+		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
+			plain(connection) then try plainWriteDeadline(connection, milliseconds: milliseconds)
+			secure(stream) then try secureWriteDeadline(stream, milliseconds: milliseconds)
+			none then panic("HttpTransport: a method found the connection out, which only a method takes, and puts back before it returns")
+		end 'transport'
+	end 'setWriteDeadline'
+
+	export function shutdownWrite(mutates self) throws HttpTransportFault
+		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
+			plain(connection) then try plainShutdownWrite(connection)
+			secure(stream) then try secureShutdownWrite(stream)
+			none then panic("HttpTransport: a method found the connection out, which only a method takes, and puts back before it returns")
+		end 'transport'
+	end 'shutdownWrite'
+
+	// A close that fails is ignored, as maxon's close throws nothing: the exchange is over either way.
+	export function close(destructs self)
+		var held = self.link
+		match consumes held 'transport'
+			plain(connection) then try connection.close() otherwise ignore
+			secure(stream) then stream.close()
+			none then return
+		end 'transport'
+	end 'close'
+
+	export function closeAfterDraining(destructs self)
+		var held = self.link
+		match consumes held 'transport'
+			plain(connection) then httpPlainCloseAfterDraining(connection)
+			secure(stream) then stream.closeAfterDraining()
+			none then return
+		end 'transport'
+	end 'closeAfterDraining'
+
+	export function security(mutates self) returns HttpConnectionSecurity throws tlserror.TlsError
+		match consumes exchange(link, value: HttpTransportLink.none) 'transport'
+			plain(connection) then return plainSecurity(connection)
+			secure(stream) then return try secureSecurity(stream)
+			none then panic("HttpTransport: a method found the connection out, which only a method takes, and puts back before it returns")
+		end 'transport'
+	end 'security'
+
+	// putBack puts the connection a method took out back in the transport, which the method left empty.
+	function putBack(mutates self, consumes held HttpTransportLink)
+		match consumes exchange(link, value: held) 'old'
+			plain(other) then try other.close() otherwise ignore
+			secure(other) then other.close()
+			none then return
+		end 'old'
+	end 'putBack'
+
+	function plainReadSome(mutates self, consumes connection net.TcpClient, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		var held = connection
+		let read = try held.readSome(most) otherwise (cause) 'unread'
+			putBack(HttpTransportLink.plain(held))
+			throw cause
+		end 'unread'
+		putBack(HttpTransportLink.plain(held))
+		return read
+	end 'plainReadSome'
+
+	function secureReadSome(mutates self, consumes stream tls.TlsStream, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		var held = stream
+		let read = try held.readSome(most) otherwise (cause) 'unread'
+			putBack(HttpTransportLink.secure(held))
+			throw cause
+		end 'unread'
+		putBack(HttpTransportLink.secure(held))
+		return read
+	end 'secureReadSome'
+
+	function plainSend(mutates self, consumes connection net.TcpClient, data String) throws HttpTransportFault
+		var held = connection
+		_ = try held.send(data) otherwise (cause) 'unsent'
+			putBack(HttpTransportLink.plain(held))
+			throw httpPlainFault(cause)
+		end 'unsent'
+		putBack(HttpTransportLink.plain(held))
+	end 'plainSend'
+
+	function secureSend(mutates self, consumes stream tls.TlsStream, data String) throws HttpTransportFault
+		var held = stream
+		_ = try held.send(data) otherwise (error) 'unsent'
+			putBack(HttpTransportLink.secure(held))
+			throw httpSecureFault(error)
+		end 'unsent'
+		putBack(HttpTransportLink.secure(held))
+	end 'secureSend'
+
+	function plainReadDeadline(mutates self, consumes connection net.TcpClient, milliseconds net.SocketDeadlineMs) throws HttpTransportFault
+		var held = connection
+		try held.setReadDeadline(milliseconds) otherwise (cause) 'refused'
+			putBack(HttpTransportLink.plain(held))
+			throw httpPlainFault(cause)
+		end 'refused'
+		putBack(HttpTransportLink.plain(held))
+	end 'plainReadDeadline'
+
+	function secureReadDeadline(mutates self, consumes stream tls.TlsStream, milliseconds net.SocketDeadlineMs) throws HttpTransportFault
+		var held = stream
+		try held.setReadDeadline(milliseconds) otherwise (error) 'refused'
+			putBack(HttpTransportLink.secure(held))
+			throw httpSecureFault(error)
+		end 'refused'
+		putBack(HttpTransportLink.secure(held))
+	end 'secureReadDeadline'
+
+	function plainWriteDeadline(mutates self, consumes connection net.TcpClient, milliseconds net.SocketDeadlineMs) throws HttpTransportFault
+		var held = connection
+		try held.setWriteDeadline(milliseconds) otherwise (cause) 'refused'
+			putBack(HttpTransportLink.plain(held))
+			throw httpPlainFault(cause)
+		end 'refused'
+		putBack(HttpTransportLink.plain(held))
+	end 'plainWriteDeadline'
+
+	function secureWriteDeadline(mutates self, consumes stream tls.TlsStream, milliseconds net.SocketDeadlineMs) throws HttpTransportFault
+		var held = stream
+		try held.setWriteDeadline(milliseconds) otherwise (error) 'refused'
+			putBack(HttpTransportLink.secure(held))
+			throw httpSecureFault(error)
+		end 'refused'
+		putBack(HttpTransportLink.secure(held))
+	end 'secureWriteDeadline'
+
+	function plainShutdownWrite(mutates self, consumes connection net.TcpClient) throws HttpTransportFault
+		var held = connection
+		try held.shutdownWrite() otherwise (cause) 'refused'
+			putBack(HttpTransportLink.plain(held))
+			throw httpPlainFault(cause)
+		end 'refused'
+		putBack(HttpTransportLink.plain(held))
+	end 'plainShutdownWrite'
+
+	function secureShutdownWrite(mutates self, consumes stream tls.TlsStream) throws HttpTransportFault
+		var held = stream
+		try held.shutdownWrite() otherwise (error) 'refused'
+			putBack(HttpTransportLink.secure(held))
+			throw httpSecureFault(error)
+		end 'refused'
+		putBack(HttpTransportLink.secure(held))
+	end 'secureShutdownWrite'
+
+	function plainSecurity(mutates self, consumes connection net.TcpClient) returns HttpConnectionSecurity
+		putBack(HttpTransportLink.plain(connection))
+		return HttpConnectionSecurity.plaintext
+	end 'plainSecurity'
+
+	function secureSecurity(mutates self, consumes stream tls.TlsStream) returns HttpConnectionSecurity throws tlserror.TlsError
+		var held = stream
+		let security = try settledSecurity(held) otherwise (error) 'unsettled'
+			putBack(HttpTransportLink.secure(held))
+			throw error
+		end 'unsettled'
+		putBack(HttpTransportLink.secure(held))
+		return security
+	end 'secureSecurity'
+end 'HttpTransport'
+
+function settledSecurity(mutates stream tls.TlsStream) returns HttpConnectionSecurity throws tlserror.TlsError
+	return HttpConnectionSecurity.tls(try stream.protocol(), cipherSuite: try stream.cipherSuite(), applicationProtocol: try stream.applicationProtocol(), peerCertificates: try stream.peerCertificates())
+end 'settledSecurity'
+
+function httpPlainFault(cause net.NetworkError) returns HttpTransportFault
+	return match cause 'cause'
+		connectionClosed gives HttpTransportFault.closed
+		timedOut gives HttpTransportFault.timedOut
+		sendFailed gives HttpTransportFault.failed
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted panic("HttpTransport: a connected socket does not throw `{cause.name}`")
+	end 'cause'
+end 'httpPlainFault'
+
+function httpSecureFault(error tlserror.TlsError) returns HttpTransportFault
+	return match error 'error'
+		connectionClosed gives HttpTransportFault.closed
+		timedOut gives HttpTransportFault.timedOut
+		recvFailed or
+		sendFailed gives HttpTransportFault.failed
+		resolveFailed or
+		connectFailed or
+		bindFailed or
+		acceptFailed or
+		acceptInterrupted or
+		handshakeTimedOut or
+		truncated or
+		closed or
+		handshakePending or
+		trustStoreUnavailable or
+		entropyUnavailable or
+		invalidConfiguration or
+		invalidCertificate or
+		invalidPrivateKey or
+		invalidPem or
+		certificateRejected or
+		protocolError or
+		peerAlert or
+		peerAlertUnrecognised gives HttpTransportFault.secure(error.clone())
+	end 'error'
+end 'httpSecureFault'
+
+function httpPlainCloseAfterDraining(consumes connection net.TcpClient)
+	var held = connection
+	net.lingerForThePeer(held)
+	try held.close() otherwise ignore
+end 'httpPlainCloseAfterDraining'

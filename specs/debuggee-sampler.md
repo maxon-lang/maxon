@@ -40,7 +40,7 @@ built from a scratch region the case fills, since only a debuggee hands one out 
 
 ```maxon
 function context() returns RegisterBlock
-	let pages = ScratchPages.reserve(0x1000)
+	var pages = ScratchPages.reserve(0x1000)
 	pages.setWord(0xF8, value: 0x1000)
 	pages.setWord(0x98, value: 0x2000)
 	pages.setWord(0x40, value: 0x2B + (0x246 shl 32))
@@ -48,7 +48,6 @@ function context() returns RegisterBlock
 	pages.setWord(0x1C0, value: 55)
 	let block = RegisterBlock.readFrom(pages, at: 0, length: 0x4D0)
 	pages.release()
-
 	return block
 end 'context'
 
@@ -60,7 +59,6 @@ function main() returns ExitCode
 	let gpr = try block.gpr(1) otherwise return 4
 	let lane = try block.xmmLane(2) otherwise return 5
 	print("{pc} {sp} {flags} {gpr} {lane}\n")
-
 	return 0
 end 'main'
 ```
@@ -78,13 +76,12 @@ segment bits of the word it rewrites.
 
 ```maxon
 function context() returns RegisterBlock
-	let pages = ScratchPages.reserve(0x1000)
+	var pages = ScratchPages.reserve(0x1000)
 	pages.setWord(0xF8, value: 0x1000)
 	pages.setWord(0x98, value: 0x2000)
 	pages.setWord(0x40, value: 0x2B + (0x246 shl 32))
 	let block = RegisterBlock.readFrom(pages, at: 0, length: 0x4D0)
 	pages.release()
-
 	return block
 end 'context'
 
@@ -93,18 +90,15 @@ function main() returns ExitCode
 	let moved = try block.withProgramCounter(0x5000) otherwise return 1
 	let flagged = try block.withFlags(0x202) otherwise return 2
 	let replaced = try block.with(0x98, word: 9) otherwise return 3
-
 	let movedPc = try moved.programCounter() otherwise return 4
 	let keptPc = try block.programCounter() otherwise return 5
 	let newFlags = try flagged.flags() otherwise return 6
 	let segments = (try flagged.word(0x40) otherwise return 7) and 0xFFFFFFFF
 	let newSp = try replaced.stackPointer() otherwise return 8
 	let keptSp = try block.stackPointer() otherwise return 9
-
 	print("{movedPc} {keptPc}\n")
 	print("{newFlags} {segments}\n")
 	print("{newSp} {keptSp}\n")
-
 	return 0
 end 'main'
 ```
@@ -124,11 +118,10 @@ that is not a CONTEXT throws it from the named accessors too.
 
 ```maxon
 function block(length ScratchBytes) returns RegisterBlock
-	let pages = ScratchPages.reserve(0x1000)
+	var pages = ScratchPages.reserve(0x1000)
 	pages.setWord(0, value: 5)
 	let made = RegisterBlock.readFrom(pages, at: 0, length: length)
 	pages.release()
-
 	return made
 end 'block'
 
@@ -160,10 +153,8 @@ function main() returns ExitCode
 	let context = block(0x4D0)
 	print("{wordOutcome(context, offset: 0)} {wordOutcome(context, offset: 3)} {wordOutcome(context, offset: 0x4C8)} {wordOutcome(context, offset: 0x4D0)}\n")
 	print("{withOutcome(context, offset: 8)} {withOutcome(context, offset: 12)} {withOutcome(context, offset: 0x4D0)}\n")
-
 	let short = block(64)
 	print("{wordOutcome(short, offset: 56)} {wordOutcome(short, offset: 64)} {programCounterOutcome(short)}\n")
-
 	return 0
 end 'main'
 ```
@@ -177,6 +168,7 @@ end 'main'
 ```
 
 <!-- test: a-gpr-index-past-the-last-register-panics-at-the-cast -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 `Win64GprIndex` is `int(0 to 15)`, so an index one past the last register never reaches `gpr`: the cast that makes it
 panics.
@@ -187,7 +179,6 @@ function main() returns ExitCode
 	let block = RegisterBlock.readFrom(pages, at: 0, length: 0x4D0)
 	pages.release()
 	let past = b"0123456789abcdef".count() as Win64GprIndex
-
 	return (try block.gpr(past) otherwise 7) as ExitCode
 end 'main'
 ```
@@ -218,26 +209,21 @@ function writeOutcome(trace ProcessTrace, content ByteArray) returns String
 	try trace.writeCode(1, address: 4096, content: content) otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	return "wrote"
 end 'writeOutcome'
 
 function main() returns ExitCode
-	let trace = ProcessTrace.create()
+	var trace = ProcessTrace.create()
 	print("ready {trace.isReady()}\n")
 	print("{readOutcome(trace, count: 0)} {readOutcome(trace, count: 513)} {readOutcome(trace, count: 1000000)}\n")
-
-	let big = ByteArray.create(0)
-
+	var big = ByteArray.create(0)
 	for _ in 0 upto 513 'fill'
 		big.push(0)
 	end 'fill'
-
 	print("{writeOutcome(trace, content: ByteArray.create(0))} {writeOutcome(trace, content: big)}\n")
 	trace.close()
 	trace.close()
 	print("ready {trace.isReady()}\n")
-
 	return 0
 end 'main'
 ```
@@ -259,10 +245,10 @@ no longer holds. The status word sits after the register block and the vector bl
 
 ```maxon
 function main() returns ExitCode
-	let trace = ProcessTrace.create()
+	var trace = ProcessTrace.create()
 	trace.close()
 	let report = trace.wait(0, process: 1)
-
+	//
 	return 0 if not report.arrived() else 1
 end 'main'
 ```
@@ -306,12 +292,11 @@ region on `close`.
 
 ```maxon
 function main() returns ExitCode
-	let port = DebugPort.create()
+	var port = DebugPort.create()
 	print("ready {port.isReady()} thread {port.eventThread()}\n")
 	port.close()
 	port.close()
 	print("ready {port.isReady()}\n")
-
 	return 0
 end 'main'
 ```
@@ -332,16 +317,13 @@ On Windows a port with nothing attached has no event to wait for.
 
 ```maxon
 function main() returns ExitCode
-	let port = DebugPort.create()
+	var port = DebugPort.create()
 	let event = port.waitEvent(0)
-
 	match event 'which'
 		timedOut then print("timed out\n")
 		default panic("an event arrived at a port with no debuggee")
 	end 'which'
-
 	port.close()
-
 	return 0
 end 'main'
 ```
@@ -353,6 +335,7 @@ timed out
 ```
 
 <!-- test: a-census-bucket-past-the-last-panics-at-the-cast -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 `HeapBucketIndex` is `int(0 to 2047)`. The last bucket reads, and an index one past it panics where it is made.
 
 ```maxon
@@ -361,7 +344,6 @@ function main() returns ExitCode
 	let last = (b"x".count() + 2046) as HeapBucketIndex
 	print("last {census.bucketCount(last) >= 0}\n")
 	let past = (b"x".count() + 2047) as HeapBucketIndex
-
 	return (census.bucketCount(past) mod 2) as ExitCode
 end 'main'
 ```
@@ -386,10 +368,8 @@ There is no process 4000000000, so opening it throws.
 function main() returns ExitCode
 	try SampledProcess.open(4000000000) otherwise (e) 'refused'
 		print("{e.name}\n")
-
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -408,22 +388,18 @@ instead, in the cases below.
 
 ```maxon
 function main() returns ExitCode
-	let sampled = try SampledProcess.open(Process.id()) otherwise return 1
+	var sampled = try SampledProcess.open(Process.id()) otherwise return 1
 	let threads = sampled.threads()
 	let modules = try sampled.modules() otherwise return 2
 	print("threads {threads.count() > 0} modules {modules.count() > 0}\n")
-
 	let first = try threads.get(0) otherwise return 3
 	sampled.release(first)
-
 	if let cycles = try sampled.cycles(first) 'known'
 		print("known {cycles}\n")
 	end 'known' else (e) 'unknown'
 		print("{e.name}\n")
 	end 'unknown'
-
 	sampled.close()
-
 	return 0
 end 'main'
 ```
@@ -444,18 +420,15 @@ the host gave it the handle it waits on.
 
 ```maxon
 function main() returns ExitCode
-	let timer = SampleTimer.create(1000000)
-
+	var timer = SampleTimer.create(1000000)
 	if not timer.ready() 'notReady'
 		return 1
 	end 'notReady'
-
 	timer.wait()
 	timer.wait()
 	timer.close()
 	timer.close()
 	print("closed\n")
-
 	return 0
 end 'main'
 ```
@@ -474,10 +447,10 @@ A wait on a closed timer is a bug in the caller, so it panics.
 
 ```maxon
 function main() returns ExitCode
-	let timer = SampleTimer.create(1000000)
+	var timer = SampleTimer.create(1000000)
 	timer.close()
 	timer.wait()
-
+	//
 	return 0
 end 'main'
 ```
@@ -500,38 +473,31 @@ thread answers the program counter and the stack bytes it copied, and `close` re
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		print("ready\n")
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
-	let readiness = try child.takeStdout() otherwise return 7
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
-	let sampled = try SampledProcess.open(pid) otherwise return 4
+	var sampled = try SampledProcess.open(pid) otherwise return 4
 	let threads = sampled.threads()
 	print("threads {threads.count() > 0}\n")
-
 	let first = try threads.get(0) otherwise return 5
 	let captured = try sampled.capture(first) otherwise return 6
-
 	match captured 'result'
 		threadGone then print("gone\n")
 		unreadable then print("unreadable\n")
 		captured(stack) then print("captured {stack.programCounter != 0} {stack.window.byteCount() > 0}\n")
 	end 'result'
-
 	sampled.close()
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
-
 	return 0
 end 'main'
 ```
@@ -556,7 +522,6 @@ function systemLibrary() returns String
 	#if os(Macos)
 		return "libsystem_kernel.dylib"
 	#endif
-
 	#if os(Windows)
 		return "kernel32.dll"
 	#endif
@@ -564,43 +529,34 @@ end 'systemLibrary'
 
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: childArguments) otherwise return 2
 	let pid = try child.processId() otherwise return 3
-	let sampled = try SampledProcess.open(pid) otherwise return 4
+	var sampled = try SampledProcess.open(pid) otherwise return 4
 	let modules = try sampled.modules() otherwise return 5
 	var listed = false
-
 	for module in modules 'eachModule'
 		if module.name.toLower() == systemLibrary() 'isTheSystemLibrary'
 			listed = true
 		end 'isTheSystemLibrary'
 	end 'eachModule'
-
 	print("system library listed {listed}\n")
 	sampled.close()
-
 	let ended = match child.endTree() 'treeEnd'
 		ended gives true
 		survived or
 		unconfirmed gives false
 	end 'treeEnd'
-
 	child.release()
-
 	if not ended 'treeSurvived'
 		return 6
 	end 'treeSurvived'
-
 	return 0
 end 'main'
 ```
@@ -620,41 +576,34 @@ bytes it copied and not the pages: reading a word after the drop answers a word 
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		print("ready\n")
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
-	let readiness = try child.takeStdout() otherwise return 7
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let captured = captureAndDrop(pid)
 	var status = 0 as ExitCode
-
 	match captured 'result'
 		threadGone then status = 5
 		unreadable then status = 6
 		captured(stack) then status = readAfterTheDrop(stack.window)
 	end 'result'
-
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
-
 	return status
 end 'main'
 
 function captureAndDrop(pid Pid) returns SampleCapture
-	let sampled = try SampledProcess.open(pid) otherwise panic("the child is running and traceable")
+	var sampled = try SampledProcess.open(pid) otherwise panic("the child is running and traceable")
 	let threads = sampled.threads()
 	let first = try threads.get(0) otherwise panic("a running child has a thread")
-
 	return try sampled.capture(first) otherwise panic("a stopped thread of the child is capturable")
 end 'captureAndDrop'
 
@@ -667,7 +616,6 @@ function readAfterTheDrop(window StackWindow) returns ExitCode
 	let lowByte = next and 0xFF
 	print("read after the drop {first == again}\n")
 	print("a word at an unaligned offset ends where the next word begins {topByte == lowByte}\n")
-
 	return 0
 end 'readAfterTheDrop'
 ```
@@ -689,27 +637,24 @@ initialising the process. While the child is held there, `modules()` has no list
 `kernel32.dll`. `DebugPort` drives the Win32 debug API, which only Windows provides.
 ```maxon
 let LoadEventsToHold = 2
+
 let EventBudgetMs = 10000
 
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
 	let directory = try me.parent() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
+	var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(me), arguments: childArguments, workingDirectory: WorkingDirectory.at(directory), environment: Environment.inherit, traced: true) otherwise return 2
 	let pid = try child.processId() otherwise return 3
 	let pin = MachinePin.acquire()
-	let port = DebugPort.create()
+	var port = DebugPort.create()
 	var loads = 0 as Count
-
 	while loads < LoadEventsToHold 'untilTheLoaderMaps'
 		let isLoad = match port.waitEvent(EventBudgetMs) 'event'
 			libraryLoaded gives true
@@ -721,18 +666,17 @@ function main() returns ExitCode
 			exception or
 			other gives false
 		end 'event'
-
 		if isLoad 'aLibraryMapped'
 			loads = loads + 1
 		end 'aLibraryMapped'
-
 		if loads < LoadEventsToHold 'notYetHeld'
 			_ = port.continueEvent(DebugDisposition.handled)
 		end 'notYetHeld'
 	end 'untilTheLoaderMaps'
-
-	let sampled = try SampledProcess.open(pid) otherwise return 5
-
+	var sampled = try SampledProcess.open(pid) otherwise 'pinEnded'
+		pin.release()
+		return 5
+	end 'pinEnded'
 	if let held = try sampled.modules() 'heldListed'
 		print("held listed {held.count()} modules\n")
 	end 'heldListed' else (e) 'heldRefused'
@@ -741,34 +685,30 @@ function main() returns ExitCode
 			default panic("the held child's module list was refused for another reason: {e}")
 		end 'why'
 	end 'heldRefused'
-
 	print("detached {port.detach(pid as DebuggeeProcessId)}\n")
-	let modules = try sampled.modules() otherwise return 6
+	let modules = try sampled.modules() otherwise 'pinEnded'
+		pin.release()
+		return 6
+	end 'pinEnded'
 	var listed = false
-
 	for module in modules 'eachModule'
 		if module.name.toLower() == "kernel32.dll" 'isTheSystemLibrary'
 			listed = true
 		end 'isTheSystemLibrary'
 	end 'eachModule'
-
 	print("system library listed {listed}\n")
 	sampled.close()
 	port.close()
 	pin.release()
-
 	let ended = match child.endTree() 'treeEnd'
 		ended gives true
 		survived or
 		unconfirmed gives false
 	end 'treeEnd'
-
 	child.release()
-
 	if not ended 'treeSurvived'
 		return 7
 	end 'treeSurvived'
-
 	return 0
 end 'main'
 ```
@@ -790,10 +730,8 @@ Linux refuses a process the right to trace a thread of its own group, so opening
 function main() returns ExitCode
 	try SampledProcess.open(Process.id()) otherwise (e) 'refused'
 		print("{e.name}\n")
-
 		return 0
 	end 'refused'
-
 	return 1
 end 'main'
 ```
@@ -805,6 +743,7 @@ accessDenied
 ```
 
 <!-- test: a-dropped-seized-set-detaches-the-threads-it-holds -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
 <!-- process: own -->
@@ -815,27 +754,23 @@ then unpins: the child has a tracer while the set holds it and none after, and t
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		print("ready\n")
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
 	let childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
+	let child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: childArguments) otherwise return 2
 	let readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = seizeAndDrop(pid)
 	print("traced after the drop {isTraced(pid)}\n")
 	print("pin depth after the drop {Scheduler.pinDepth()}\n")
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
-
 	return status
 end 'main'
 
@@ -844,29 +779,23 @@ function seizeAndDrop(pid Pid) returns ExitCode
 	let trace = ProcessTrace.create()
 	let seized = SeizedThreads.open(pid, pin: pin)
 	let thread = pid as DebuggeeThreadId
-
 	if not trace.seize(thread) 'refused'
 		return 5
 	end 'refused'
-
 	seized.add(thread)
 	print("traced while held {isTraced(pid)}\n")
-
 	return 0
 end 'seizeAndDrop'
 
 function isTraced(pid Pid) returns bool
 	let path = try FilePath.from("/proc/{pid}/status") otherwise panic("a process id spells a path")
 	let text = try File.readText(path) otherwise panic("the child's status file is readable while the child lives")
-
 	for line in text.split("\n") 'eachLine'
 		if line.startsWith("TracerPid:") 'thisOne'
 			let value = try line.split("\t").get(1) otherwise panic("a tracer line carries a value")
-
 			return value.trim() != "0"
 		end 'thisOne'
 	end 'eachLine'
-
 	panic("a status file names its tracer")
 end 'isTraced'
 ```
@@ -880,6 +809,7 @@ pin depth after the drop 0
 ```
 
 <!-- test: a-dropped-seized-set-kills-the-process-whose-thread-it-cannot-detach -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
 <!-- process: own -->
@@ -891,38 +821,31 @@ line can be pinned exactly.
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 2 'asTheSampler'
 		let target = try int.fromString(try arguments.get(2) otherwise return 1) otherwise return 2
 		holdAndDrop(target as Pid)
-
 		return 0
 	end 'asTheSampler'
-
 	if arguments.count() > 1 'asTheTarget'
 		print("ready\n")
 		sleep(60000)
-
 		return 0
 	end 'asTheTarget'
-
 	let me = try Process.executablePath() otherwise return 1
 	let targetArguments = StringArray.create(0)
 	targetArguments.push("target")
-	let target = try StreamingSubprocess.spawn(Executable.path(me), arguments: targetArguments) otherwise return 2
+	let target = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: targetArguments) otherwise return 2
 	let readiness = try target.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try target.processId() otherwise return 3
 	let samplerArguments = StringArray.create(0)
 	samplerArguments.push("sampler")
 	samplerArguments.push("{pid}")
-	let sampler = try Subprocess.run(Executable.path(me), arguments: samplerArguments) otherwise return 4
+	let sampler = try MxSubprocess.run(MxExecutable.path(me), arguments: samplerArguments) otherwise return 4
 	print("stderr is the one line {sampler.stderr == "sampler: thread {pid} of process {pid} could not be detached within 10000 ms, so the process was killed rather than left stopped\n"}\n")
-
 	let code = try target.wait() otherwise return 8
 	print("ended {code}\n")
 	target.release()
-
 	return 0
 end 'main'
 
@@ -941,6 +864,7 @@ ended 137
 ```
 
 <!-- test: a-dropped-machine-pin-unpins-its-green-thread -->
+<!-- skip: language difference: a MachinePin has a destructor, release, so it has no drop: a pin left to the end of its scope is E3919, where maxon's drop unpins the green thread (README, Where it differs from Maxon: MachinePin) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: wasm32-wasi -->
 A `MachinePin` that is never released is dropped like any record, and the drop unpins the green thread that took
@@ -950,7 +874,6 @@ it: the pin depth is one while the pin lives and zero after.
 function main() returns ExitCode
 	pinAndDrop()
 	print("depth after the drop {Scheduler.pinDepth()}\n")
-
 	return 0
 end 'main'
 
@@ -968,6 +891,7 @@ depth after the drop 0
 ```
 
 <!-- test: a-process-sampling-its-own-threads-never-suspends-its-caller -->
+<!-- skip: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (README, Where it differs from Maxon: A discard takes a value something made) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
 <!-- procs: 4 -->
 <!-- process: own -->
@@ -978,6 +902,7 @@ return.
 
 ```maxon
 typealias ExitCode = int(0 to 255)
+
 typealias Round = int(0 to 1000)
 
 let HeldNanos = 200000000
@@ -985,7 +910,6 @@ let HeldNanos = 200000000
 function captureEverything(sampled SampledProcess) returns Round
 	let threads = sampled.threads()
 	var refusals = 0 as Round
-
 	for thread in threads 'eachThread'
 		if let _ = try sampled.capture(thread) 'sampled'
 			refusals = refusals + 0
@@ -993,13 +917,10 @@ function captureEverything(sampled SampledProcess) returns Round
 			if e != SamplerError.callingThread 'unexpected'
 				panic("an own-process capture failed with {e.name}")
 			end 'unexpected'
-
 			refusals = refusals + 1
 		end 'refused'
 	end 'eachThread'
-
 	sampled.close()
-
 	return refusals
 end 'captureEverything'
 
@@ -1007,14 +928,12 @@ function main() returns ExitCode
 	let sampled = try SampledProcess.open(Process.id()) otherwise return 1
 	let work = async captureEverything(sampled)
 	let started = Clock.nowNanos()
-
 	while Clock.elapsedNanos(started) < HeldNanos 'holdTheMachine'
+		// TODO: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (README, Where it differs from Maxon: A discard takes a value something made)
 		_ = started
 	end 'holdTheMachine'
-
 	let refusals = await work
 	print("survived {refusals > 0}\n")
-
 	return 0
 end 'main'
 ```
@@ -1035,14 +954,12 @@ wasm32-wasi has no unmapped addresses, so a read of freed linear memory does not
 ```maxon
 function reserveAndDrop() returns RegisterWord
 	let pages = __ManagedPages.reserve(0x1000)
-
 	return pages.base() as RegisterWord
 end 'reserveAndDrop'
 
 function main() returns ExitCode
 	let base = reserveAndDrop()
 	print("{__Builtins.profileReadWord(base, 0)}\n")
-
 	return 0
 end 'main'
 ```
@@ -1064,12 +981,11 @@ nothing, and the drop that follows frees only the box.
 
 ```maxon
 function main() returns ExitCode
-	let pages = __ManagedPages.reserve(0x1000)
+	var pages = __ManagedPages.reserve(0x1000)
 	print("{pages.base() != 0} {pages.bytes()}\n")
 	pages.release()
 	pages.release()
 	print("{pages.base()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1102,7 +1018,6 @@ end 'baseOf'
 function main() returns ExitCode
 	let h = Holder.make()
 	print("{baseOf(h) != 0}\n")
-
 	return 0
 end 'main'
 ```
@@ -1135,7 +1050,6 @@ end 'addressOf'
 function main() returns ExitCode
 	let h = Holder.make()
 	print("{addressOf(h) != 0}\n")
-
 	return 0
 end 'main'
 ```
@@ -1154,7 +1068,6 @@ gate finds nothing.
 function main() returns ExitCode
 	let port = DebugPort.create()
 	print("ready {port.isReady()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1173,7 +1086,6 @@ gate finds nothing.
 function main() returns ExitCode
 	let trace = ProcessTrace.create()
 	print("ready {trace.isReady()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1194,9 +1106,7 @@ gate finds nothing.
 ```maxon
 function main() returns ExitCode
 	_ = SampleTimer.create(1000000)
-
 	print("created\n")
-
 	return 0
 end 'main'
 ```
@@ -1218,34 +1128,29 @@ also detaches every thread the sampler still holds seized and unbinds the sampli
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		print("ready\n")
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
-	let readiness = try child.takeStdout() otherwise return 7
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = openAndDrop(pid)
 	print("caller pin depth {Scheduler.pinDepth()}\n")
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
-
 	return status
 end 'main'
 
 function openAndDrop(pid Pid) returns ExitCode
-	let sampled = try SampledProcess.open(pid) otherwise return 4
+	var sampled = try SampledProcess.open(pid) otherwise return 4
 	let threads = sampled.threads()
 	print("opened {threads.count() > 0}\n")
-
 	return 0
 end 'openAndDrop'
 ```
@@ -1265,37 +1170,31 @@ A thread released early closes its handle once; the drop that follows releases o
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		print("ready\n")
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
-	let readiness = try child.takeStdout() otherwise return 7
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = releaseAndDrop(pid)
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
-
 	return status
 end 'main'
 
 function releaseAndDrop(pid Pid) returns ExitCode
-	let sampled = try SampledProcess.open(pid) otherwise return 4
+	var sampled = try SampledProcess.open(pid) otherwise return 4
 	let threads = sampled.threads()
 	let first = try threads.get(0) otherwise return 5
 	sampled.release(first)
 	sampled.release(first)
-
 	print("released {threads.count() > 0}\n")
-
 	return 0
 end 'releaseAndDrop'
 ```
@@ -1314,35 +1213,30 @@ released true
 ```maxon
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-
 	if arguments.count() > 1 'asTheChild'
 		print("ready\n")
 		sleep(60000)
-
 		return 0
 	end 'asTheChild'
-
 	let me = try Process.executablePath() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
-	let readiness = try child.takeStdout() otherwise return 7
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = closeAndDrop(pid)
-	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
 	child.release()
-
 	return status
 end 'main'
 
 function closeAndDrop(pid Pid) returns ExitCode
-	let sampled = try SampledProcess.open(pid) otherwise return 4
+	var sampled = try SampledProcess.open(pid) otherwise return 4
 	_ = sampled.threads()
 	sampled.close()
 	sampled.close()
 	print("closed\n")
-
 	return 0
 end 'closeAndDrop'
 ```
@@ -1362,12 +1256,11 @@ is idempotent, and the drop that follows frees only the box.
 
 ```maxon
 function main() returns ExitCode
-	let held = __ManagedHandle.adopting(__Builtins.profileOpenTarget(Process.id()))
+	var held = __ManagedHandle.adopting(__Builtins.profileOpenTarget(Process.id()))
 	print("{held.handle() != 0}\n")
 	held.release()
 	held.release()
 	print("{held.handle()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1390,7 +1283,6 @@ the process answers a thread walk while the box is alive and answers none throug
 function walksThreads(word RegisterWord) returns bool
 	let thread = __Builtins.profileNextThread(word, 0)
 	__Builtins.profileClose(thread)
-
 	return thread != 0
 end 'walksThreads'
 
@@ -1398,14 +1290,12 @@ function openAndDrop() returns RegisterWord
 	let held = __ManagedHandle.adopting(__Builtins.profileOpenTarget(Process.id()))
 	let word = held.handle() as RegisterWord
 	print("alive {walksThreads(word)}\n")
-
 	return word
 end 'openAndDrop'
 
 function main() returns ExitCode
 	let word = openAndDrop()
 	print("dropped {walksThreads(word)}\n")
-
 	return 0
 end 'main'
 ```
@@ -1426,12 +1316,11 @@ frees only the box.
 
 ```maxon
 function main() returns ExitCode
-	let timer = __ManagedHandle.timer()
+	var timer = __ManagedHandle.timer()
 	print("{timer.handle() != 0}\n")
 	timer.release()
 	timer.release()
 	print("{timer.handle()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1444,15 +1333,17 @@ true
 ```
 
 <!-- test: error.a-debug-port-cannot-be-a-registry-value -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 A `DebugPort` owns an OS reservation that exactly one holder releases, so the share walk refuses it: every thread
 would read a registry value at once, and a close on one would unmap the pages under another.
 
 ```maxon
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default DebugPort = DebugPort.create()
 
 function main() returns ExitCode
 	print("{DebugPort.current().isReady()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1461,9 +1352,12 @@ error E3171: <fragment>:2:9: `DebugPort` cannot be a registry value or a `Shared
 ```
 
 <!-- test: error.a-process-trace-cannot-be-shared-between-threads -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A `ProcessTrace` is refused as a `SharedValue` payload for the same reason.
 
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias SharedTrace = SharedValue with ProcessTrace
 
 function main() returns ExitCode

@@ -1,0 +1,671 @@
+// compilePath compiles the project at path: with an output, to the executable there, and without one only as far as the
+// diagnostics.
+function compilePath(path String, output String, options Options) returns ExitCode
+	var errs = diag.ErrorList.create(0)
+	compileProject(path, output: output, options: options, errs: errs)
+	return report(errs)
+end 'compilePath'
+
+// goalOf is the goal of a compile with an output, an executable, and of one without, the diagnostics of a check, for which
+// it finds the instances and holds the runtime, or, where the options generate code, the units of every module, which are
+// linked with nothing.
+function goalOf(output String, options Options) returns Goal
+	if output != "" then return Goal.executable
+	if options.generatesCode then return Goal.units
+	return Goal.instances
+end 'goalOf'
+
+// buildPath is compilePath for the compiler's build and check commands, whose compile runs as messages of services
+// (startCompile), on every core: the last of them prints the diagnostics and answers the code the process exits with, or
+// exits there where nothing is left to do.
+function buildPath(path String, output String, options Options) returns ExitCode
+	let trace = Trace.start(options.trace)
+	var errs = diag.ErrorList.create(0)
+	var p = projectFor(options)
+	let ready = runtimeFor(p, path: path, output: output, options: options, errs: errs)
+	if errs.count() > 0 then return report(errs)
+	let first = p.modules.count()
+	match consumes project.discoverProjectInto(p, rootPath: path, errs: errs) 'found'
+		some(memory) then return startDiscovered(p, memory: memory, first: first, output: output, options: options, ready: ready, errs: errs, trace: trace)
+		none then return report(errs)
+	end 'found'
+end 'buildPath'
+
+// startDiscovered compiles the modules of p that buildPath discovered, from first on, as messages of services; a compile of
+// tests first reads the files of tests of the modules it tests, and its program starts in the entry that a run of `test`
+// staged beside them (testrun.maxon). A compile that mispredicted is done again, taking no summary before it
+// is made.
+function startDiscovered(consumes p ast.Project, consumes memory project.SourceFiles, first Count, output String, options Options, consumes ready frozen with backend.UnitList, consumes errs diag.ErrorList, consumes trace Trace) returns ExitCode
+	var held = p
+	if options.runsTests and project.addTestFiles(held, first: first, under: options.testsUnder, includesManual: options.includesManual or options.compilesTestsOnly) == 0 'noTests'
+		printError("test: no module under {options.testsUnder} has a file of tests (.maxtest)\n")
+		return diagnosticsExitCode
+	end 'noTests'
+	if options.checksTests then project.addEveryTestFile(held, first: first)
+	let root = held.root.clone()
+	var traced = trace
+	traced.prepare()
+	let finished = startCompile(held, memory: memory, first: first, goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs, trace: traced)
+	if not finished.reachesAlso.isEmpty() 'retry'
+		// The compile failed on names that modules it did not reach hide: it is done again with them, once (hiddenModules).
+		var retried = options.clone()
+		retried.reachesAlso = finished.reachesAlso.clone()
+		return buildPath(root, output: output, options: retried)
+	end 'retry'
+	if finished.again 'again'
+		var again = options.clone()
+		again.speculates = false
+		return buildPath(root, output: output, options: again)
+	end 'again'
+	return finished.code
+end 'startDiscovered'
+
+// compileProject is compilePath's compile, which leaves the diagnostics in errs for the caller to report.
+function compileProject(path String, output String, options Options, mutates errs diag.ErrorList)
+	var p = projectFor(options)
+	let ready = runtimeFor(p, path: path, output: output, options: options, errs: errs)
+	if errs.count() > 0 then return
+	let first = p.modules.count()
+	match consumes project.discoverProjectInto(p, rootPath: path, errs: errs) 'found'
+		some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
+		none then return
+	end 'found'
+end 'compileProject'
+
+// runtimeFor puts the runtime in p and gives its code, checked and compiled, for a compile of the project at path that makes an
+// executable at output, or code that is linked with nothing (Options.generatesCode); a compile that makes neither, or that is
+// of the runtime's own directory, has nothing to link with.
+function runtimeFor(mutates p ast.Project, path String, output String, options Options, mutates errs diag.ErrorList) returns frozen with backend.UnitList
+	if (output != "" or options.generatesCode) and not project.isRuntimeDirectory(p.home, path: path) 'runtime'
+		return freeze(prepareRuntime(p, options: options, errs: errs))
+	end 'runtime'
+	return noReadyUnits()
+end 'runtimeFor'
+
+// noReadyUnits is what a compile that links with nothing made before is given to link with.
+function noReadyUnits() returns frozen with backend.UnitList
+	return freeze(backend.UnitList.create(0))
+end 'noReadyUnits'
+
+// SharedRuntime is the runtime of a run of many compiles: its project alone, checked, and its code, made once and frozen, so
+// that compiles at once read them and none waits for another. Each compile adds its program to a copy of the project and
+// links it with the code. The runtime module is in the project by its place and its flags only: its source and its check
+// are what no program reads, and are the most of the project.
+//
+// A run may share the standard library too, which is nearly all of what a program's compile does: the project of the
+// runtime and the library (library), the library's modules each checked and compiled to its unit once, which a program
+// whose options say so (Options.sharesLibrary) is added to and linked with, instead of its compile adding, parsing, resolving
+// and declaring the library's modules again. A library module's stages read the library's source, the runtime and the
+// options of the target and of the allocation count, and never the program, which is why what they make can be shared
+// (the build cache's key of a module holds the same and nothing of any program, cacheSetupOf).
+type SharedRuntime
+	var p as frozen with ast.Project
+	var ready as frozen with backend.UnitList
+	// cacheDir and compiler are the build cache that the programs compiled on the runtime use, or none, and the digest of
+	// the compiler that its keys hold, which the run reads once.
+	var cacheDir as String
+	var compiler as table.Digest
+	// library is p with the library's modules after the runtime, libraryReady the code of the runtime and of those modules,
+	// and libraryFunctions the IR of those modules as the interpreter runs it, kept only where the run interprets
+	// (Options.keepsLowered); sharesLibrary is whether the run has the library, which it has not where the options of prepare did
+	// not ask, or where the library did not compile, and keepsLibraryFunctions whether it has the IR.
+	var library as frozen with ast.Project
+	var libraryReady as frozen with backend.UnitList
+	var libraryFunctions as frozen with backend.FunctionLists
+	var sharesLibrary as bool
+	var keepsLibraryFunctions as bool
+	// verifiesIr is whether the runtime's and the library's functions passed the verifier as they were compiled (--verify-ir),
+	// which a program compiled with it may then link with in place of compiling them again.
+	var verifiesIr as bool
+
+	// prepare is the runtime of the options' target, with the library where options.sharesLibrary asks for it, and with
+	// the library's IR where options.keepsLowered does too.
+	static function prepare(options Options, mutates errs diag.ErrorList) returns SharedRuntime
+		var p = projectFor(options)
+		let ready = prepareRuntime(p, options: options, errs: errs)
+		_ = ast.takeBody(p, module: runtimeModule)
+		var library = copyOfProject(p)
+		var libraryReady = ready.clone()
+		var libraryFunctions = backend.FunctionLists.create(0)
+		let shares = options.sharesLibrary and errs.count() == 0 and prepareLibrary(library, ready: libraryReady, functions: libraryFunctions, options: options)
+		if not shares 'unshared'
+			library = ast.Project.new("", home: options.home.clone())
+			libraryReady = backend.UnitList.create(0)
+			libraryFunctions = backend.FunctionLists.create(0)
+		end 'unshared'
+		return SharedRuntime{p: freeze(p), ready: freeze(ready), cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: freeze(library), libraryReady: freeze(libraryReady), libraryFunctions: freeze(libraryFunctions), sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
+	end 'prepare'
+
+	// none is the runtime of a run that compiles no executable: nothing is loaded or checked.
+	static function none() returns SharedRuntime
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: freeze(ast.Project.new("", home: ast.Home.none())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: false}
+	end 'none'
+
+	// atHome is this runtime for programs whose library is the one at home's and is not shared, as a spec test that stages a
+	// library of its own compiles (spectiers.maxon); the runtime is this one, which home's is.
+	function atHome(home ast.Home) returns SharedRuntime
+		var held = copyOfProject(p)
+		held.home = home.clone()
+		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: freeze(ast.Project.new("", home: home.clone())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr}
+	end 'atHome'
+
+	// projectForProgram is a copy of the project for one program to be added to: the runtime's, or the runtime's and the
+	// library's where the program's options ask for the library (Options.sharesLibrary).
+	function projectForProgram(options Options) returns ast.Project
+		if options.sharesLibrary then return copyOfProject(library)
+		return copyOfProject(p)
+	end 'projectForProgram'
+
+	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
+	function readyFor(options Options) returns frozen with backend.UnitList
+		if options.sharesLibrary then return share(libraryReady)
+		return share(ready)
+	end 'readyFor'
+
+	// withLibraryFunctions is compiled with the IR of the library's modules before its own, as the interpreter runs a program
+	// that was compiled on the library (Options.sharesLibrary) and kept its IR (Options.keepsLowered).
+	function withLibraryFunctions(consumes compiled CompiledProgram) returns CompiledProgram
+		var held = compiled
+		var modules = backend.FunctionLists.create(0)
+		for functions in libraryFunctions 'library'
+			modules.push(functions.clone())
+		end 'library'
+		for functions in held.generated.modules 'program'
+			modules.push(functions.clone())
+		end 'program'
+		held.generated.modules = modules
+		return held
+	end 'withLibraryFunctions'
+end 'SharedRuntime'
+
+// prepareLibrary adds the standard library's modules to p, which holds the runtime alone, compiles them all, adds their
+// units to ready, which holds the runtime's, and, where options keep the IR as lowered, gives it in functions, a list for each
+// module; it is whether the library was found and compiled. A library that does not compile is no error of this: the
+// programs that name its broken module meet the error in their own compile, as they would without it.
+function prepareLibrary(mutates p ast.Project, mutates ready backend.UnitList, mutates functions backend.FunctionLists, options Options) returns bool
+	let dir = match consumes p.home.library.clone() 'found'
+		some(found) gives found
+		none gives ""
+	end 'found'
+	if dir == "" then return false
+	var errs = diag.ErrorList.create(0)
+	let first = p.modules.count()
+	let memory = match consumes project.discoverProjectInto(p, rootPath: dir, errs: errs) 'discovered'
+		some(found) gives found
+		none gives project.SourceFiles.create(0)
+	end 'discovered'
+	var run = runStages(p, from: Stage.parse, memory: memory, first: first, goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: freeze(ready.clone()), errs: errs)
+	if errs.count() > 0 then return false
+	let generated = run.generated()
+	if options.keepsLowered then functions = generated.modules.clone()
+	var made = exchange(run.made, value: backend.UnitList.create(0))
+	for unit in made 'units'
+		ready.push(unit.clone())
+	end 'units'
+	return true
+end 'prepareLibrary'
+
+// libraryOptionsOf are the options of the compile of the library on the shared runtime: those that its code depends on, which
+// are the same as every program's that is compiled on it, and no cache; and --verify-ir, so that the library's functions are
+// verified once, here, for every program that is compiled on it.
+function libraryOptionsOf(options Options) returns Options
+	var libraryOptions = Options.new(options.home.clone())
+	libraryOptions.target = options.target.clone()
+	libraryOptions.countAllocations = options.countAllocations
+	libraryOptions.countsBoundsTests = options.countsBoundsTests
+	libraryOptions.debugStream = options.debugStream
+	libraryOptions.keepsLowered = options.keepsLowered
+	libraryOptions.verifyIr = options.verifyIr
+	return libraryOptions
+end 'libraryOptionsOf'
+
+// SharedLibrary is the standard library of a run of many checks of programs that no executable is made of: its project alone,
+// checked once and frozen. Each check adds its program to a copy of the project, after the library's modules, which it reads
+// as checked rather than parsing and checking them again. A compiler with no library beside it shares an empty project.
+type SharedLibrary
+	var p as frozen with ast.Project
+
+	// prepare is the library checked for the options' target, or nothing when it has an error, which a check that shares it
+	// would not report.
+	static function prepare(options Options) returns Option with SharedLibrary
+		var p = projectFor(options)
+		var errs = diag.ErrorList.create(0)
+		match consumes options.home.library.clone() 'found'
+			some(dir) then _ = compileLibrary(p, dir: dir, options: options, errs: errs)
+			none then break
+		end 'found'
+		if errs.count() > 0 then return Option.none
+		return Option.some(SharedLibrary{p: freeze(p)})
+	end 'prepare'
+
+	// projectForProgram is a copy of the project for one program to be added to.
+	function projectForProgram() returns ast.Project
+		return copyOfProject(p)
+	end 'projectForProgram'
+end 'SharedLibrary'
+
+// compileLibrary checks the library's source at dir as the project p, which is empty, as far as a check without an output
+// goes.
+function compileLibrary(mutates p ast.Project, dir String, options Options, mutates errs diag.ErrorList) returns Generated
+	match consumes project.discoverProjectInto(p, rootPath: dir, errs: errs) 'found'
+		some(memory) then return compileDiscovered(p, memory: memory, first: 0, ready: noReadyUnits(), output: "", options: options, errs: errs)
+		none then return Generated.nothing()
+	end 'found'
+end 'compileLibrary'
+
+// projectFor is a new project of the options' target, which no module is in yet. A build that counts its allocations checks
+// the ASCII bit of each owned String it drops or copies too, and one that writes debug info keeps the spans of its code.
+function projectFor(options Options) returns ast.Project
+	var p = ast.Project.new("", home: options.home.clone())
+	p.target = options.target.clone()
+	p.entry = options.entry.clone()
+	p.checksStrings = options.countAllocations
+	p.countsBoundsTests = options.countsBoundsTests
+	p.minted = options.minted.clone()
+	p.stagedFrom = options.stagedFrom.clone()
+	p.preemptsFast = options.preemptsFast
+	p.debugStream = options.debugStream
+	p.keepsSpans = options.debugInfo
+	return p
+end 'projectFor'
+
+// copyOfProject is a copy of p, which a frozen project's contents are copied by.
+function copyOfProject(p ast.Project) returns ast.Project
+	return p.clone()
+end 'copyOfProject'
+
+// runtimeModule is the module of the runtime in a project that prepareRuntime made: the first.
+let runtimeModule = 0 as diag.ModuleID
+
+// Generated is what the generate stage lowered, which a compile that makes an executable links and which the interpreter runs
+// as it is: the modules' functions, in the order the check visited the modules, and main; and whether the executable that
+// the compile linked runs the scheduler.
+type Generated
+	var entry as ast.FuncID
+	var modules as backend.FunctionLists
+	var scheduled as bool
+	// irText is the text of the optimized IR of every module, when the options asked to keep it, and nothing otherwise.
+	var irText as String
+	// drivesOtherProcesses is whether the executable reaches a Mach task-port call (backend.LinkFacts), which a runner on
+	// macOS signs it for before it starts it.
+	var drivesOtherProcesses as bool
+
+	static function make(entry ast.FuncID, consumes modules backend.FunctionLists, scheduled bool, consumes irText String) returns Generated
+		return Generated{entry: entry, modules: modules, scheduled: scheduled, irText: irText, drivesOtherProcesses: false}
+	end 'make'
+
+	static function nothing() returns Generated
+		return Generated{entry: ast.noFunc, modules: backend.FunctionLists.create(0), scheduled: false, irText: "", drivesOtherProcesses: false}
+	end 'nothing'
+
+	// linkedOnly is the nothing of a compile that kept nothing but linked an executable, with what the link found of it.
+	static function linkedOnly(drivesOtherProcesses bool) returns Generated
+		var g = Generated.nothing()
+		g.drivesOtherProcesses = drivesOtherProcesses
+		return g
+	end 'linkedOnly'
+end 'Generated'
+
+// CompiledProgram is a program compiled on the shared runtime: its project, which the interpreter needs to name what it runs,
+// and what was lowered.
+type CompiledProgram
+	var p as ast.Project
+	var generated as Generated
+
+	static function make(consumes p ast.Project, consumes generated Generated) returns CompiledProgram
+		return CompiledProgram{p: p, generated: generated}
+	end 'make'
+
+	// nothing is the program that was not kept for the interpreter.
+	static function nothing() returns CompiledProgram
+		return CompiledProgram{p: ast.Project.new("", home: ast.Home.none()), generated: Generated.nothing()}
+	end 'nothing'
+
+	// linkedOnly is nothing for a program that was linked, with what the link found of it.
+	static function linkedOnly(drivesOtherProcesses bool) returns CompiledProgram
+		return CompiledProgram{p: ast.Project.new("", home: ast.Home.none()), generated: Generated.linkedOnly(drivesOtherProcesses)}
+	end 'linkedOnly'
+end 'CompiledProgram'
+
+// compileProjectWith is compileProject for a compile that makes an executable of the project at path, on the runtime that
+// the run shares, and keeps what it lowered.
+function compileProjectWith(shared SharedRuntime, path String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+	var p = shared.projectForProgram(options)
+	// The shared runtime's project was made for no build in particular: a program's own flags that the lowering reads are its.
+	p.debugStream = options.debugStream
+	p.keepsSpans = options.debugInfo
+	let first = p.modules.count()
+	var generated = Generated.nothing()
+	match consumes project.discoverProjectInto(p, rootPath: path, errs: errs) 'found'
+		some(memory) then generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
+		none then generated = Generated.nothing()
+	end 'found'
+	return CompiledProgram.make(p, generated: generated)
+end 'compileProjectWith'
+
+// compileFilesWith is compileProjectWith for a project whose files are held in memory, as the directory at path holds them.
+function compileFilesWith(shared SharedRuntime, path String, files project.SourceFiles, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+	var p = shared.projectForProgram(options)
+	// The shared runtime's project was made for no build in particular: a program's own flags that the lowering reads are its.
+	p.debugStream = options.debugStream
+	p.keepsSpans = options.debugInfo
+	let first = p.modules.count()
+	project.discoverFilesInto(p, rootPath: path, files: files, errs: errs)
+	let generated = compileDiscovered(p, memory: files, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
+	return CompiledProgram.make(p, generated: generated)
+end 'compileFilesWith'
+
+// compileSourceWith is compileProjectWith for a program that is the one file text, named path in the diagnostics.
+function compileSourceWith(shared SharedRuntime, path String, text String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+	var p = shared.projectForProgram(options)
+	// The shared runtime's project was made for no build in particular: a program's own flags that the lowering reads are its.
+	p.debugStream = options.debugStream
+	p.keepsSpans = options.debugInfo
+	let first = p.modules.count()
+	let memory = project.discoverSourceInto(p, path: path, text: text, errs: errs)
+	let generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
+	return CompiledProgram.make(p, generated: generated)
+end 'compileSourceWith'
+
+// compileRuntimeTest compiles a test of the runtime: the file is compiled as one more file of the runtime's module,
+// whose main it holds, so that it may call the runtime's functions and the __Raw intrinsics, as a program may not.
+function compileRuntimeTest(file String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+	var p = projectFor(options)
+	project.discoverRuntime(p)
+	p.moduleAt(ast.modIndex(p.rootModule)).filePaths.push(file.clone())
+	let generated = compileDiscovered(p, memory: project.SourceFiles.create(0), first: 0, ready: noReadyUnits(), output: output, options: options, errs: errs)
+	return CompiledProgram.make(p, generated: generated)
+end 'compileRuntimeTest'
+
+// prepareRuntime makes p the project of the runtime alone, checked, and gives the runtime's code, so that a program is
+// compiled by adding it to a copy of p and linking it with that code, which is the same for every program: the runtime's own
+// source is then loaded, checked and lowered once however many programs are compiled.
+function prepareRuntime(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns backend.UnitList
+	let first = p.modules.count()
+	project.discoverRuntime(p)
+	if options.cacheDir != "" and not options.emitIr and not options.debugInfo and not options.verifiesCache 'probe'
+		match consumes loadedRuntime(p, options: options) 'cached'
+			some(units) then return units
+			none then break
+		end 'cached'
+	end 'probe'
+	return runtimeUnits(p, first: first, options: options, errs: errs)
+end 'prepareRuntime'
+
+// loadedRuntime is the runtime's code from the build cache, or none where the cache holds none for the runtime's source on disk:
+// the runtime's module stays what discoverRuntime made of it, a shell with its files' names, none of their text, and its source's
+// digest, which the program's keys hold. The key is the one the runtime's own compile finds its unit under (unitKeyHasher, as
+// the runtime names no module), and an entry exists only for a compile that passed the check of the compiler's functions
+// (checkRuntimeFunctions) of the same compiler, so a hit has nothing left to check, and nothing after the runtime's compile
+// reads its declarations, types or bodies, which are what its stages would make.
+function loadedRuntime(mutates p ast.Project, options Options) returns Option with backend.UnitList
+	let setup = cacheSetupOf(p, first: 0, options: runtimeOptionsOf(options))
+	var digest = table.Digest.none()
+	match consumes project.diskSourceDigest(p.moduleAt(0)) 'digested'
+		some(found) then digest = found
+		none then return Option.none
+	end 'digested'
+	var h = unitKeyHasher(setup.base, path: p.moduleAt(0).path, source: digest)
+	let key = h.digest()
+	let found = readEntry(setup, key: key)
+	if not found.isSome() then return Option.none
+	p.moduleAt(0).sourceDigest = digest
+	var units = backend.UnitList.create(0)
+	units.push(unitOf(found, dir: setup.dir, key: key))
+	return Option.some(units)
+end 'loadedRuntime'
+
+// runtimeOptionsOf are the options of the compile of the runtime that options ask for the program's compile: those that the
+// runtime's own code depends on.
+function runtimeOptionsOf(options Options) returns Options
+	var runtimeOptions = Options.new(options.home.clone())
+	runtimeOptions.timings = options.timings
+	runtimeOptions.cacheDir = options.cacheDir.clone()
+	runtimeOptions.compiler = options.compiler.clone()
+	runtimeOptions.verifiesCache = options.verifiesCache
+	runtimeOptions.target = options.target.clone()
+	runtimeOptions.countAllocations = options.countAllocations
+	runtimeOptions.countsBoundsTests = options.countsBoundsTests
+	runtimeOptions.debugStream = options.debugStream
+	runtimeOptions.debugInfo = options.debugInfo
+	runtimeOptions.verifyIr = options.verifyIr
+	return runtimeOptions
+end 'runtimeOptionsOf'
+
+// runtimeUnits is prepareRuntime's compile of the runtime, which discoverRuntime put in p as the module at first, from its parse.
+function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns backend.UnitList
+	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.create(0), first: first, goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: noReadyUnits(), errs: errs)
+	if errs.count() > 0 then ast.locateAllErrors(p.modules, errs: errs)
+	return exchange(run.made, value: backend.UnitList.create(0))
+end 'runtimeUnits'
+
+// compileDiscovered compiles the modules of p from the one at index first on, which a project discovered after the modules
+// that p started with, from their parse, and gives back what the generate stage lowered. memory holds the files that the
+// parse reads from memory rather than disk; ready are the units the program is linked with.
+function compileDiscovered(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList) returns Generated
+	return compileFrom(p, from: Stage.parse, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
+end 'compileDiscovered'
+
+// stageInLibrary puts the program's modules from first on in the library tier, in the library module at the path module, or
+// in the library's root where it is "".
+function stageInLibrary(mutates p ast.Project, first Count, module String)
+	for m in first upto p.modules.count() 'modules'
+		p.modules.get(m).stageInLibrary(module)
+	end 'modules'
+end 'stageInLibrary'
+
+// compileLoaded is compileDiscovered for modules that are parsed already.
+function compileLoaded(mutates p ast.Project, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList)
+	_ = compileFrom(p, from: Stage.resolve, memory: project.SourceFiles.create(0), first: first, ready: ready, output: output, options: options, errs: errs)
+end 'compileLoaded'
+
+// compileFrom is the compile of compileDiscovered and compileLoaded: with an output, to the executable there, and without one
+// as far as the diagnostics, which it locates. With options.stagesInLibrary the program's modules are in the library tier.
+function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with backend.UnitList, output String, options Options, mutates errs diag.ErrorList) returns Generated
+	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule)
+	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).
+	let retries = from == Stage.parse and options.reachesAlso.isEmpty() and errs.count() == 0
+	var pristine = ast.Project.new("", home: ast.Home.none())
+	if retries then pristine = copyOfProject(p)
+	var run = runStages(p, from: from, memory: memory, first: first, goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
+	if retries 'retry'
+		let reaches = hiddenModules(p, errs: errs, found: run.errors)
+		if not reaches.isEmpty() 'again'
+			p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none()))
+			errs = diag.ErrorList.create(0)
+			var again = options.clone()
+			again.reachesAlso = reaches
+			return compileFrom(p, from: from, memory: memory, first: first, ready: ready, output: output, options: again, errs: errs)
+		end 'again'
+	end 'retry'
+	let generated = run.generated()
+	if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	return generated
+end 'compileFrom'
+
+// hiddenModules are what the retry of a failed compile adds to its reach (Options.reachesAlso): the library modules, by their
+// paths below the library's root and in the project's order, that the compile did not parse and that declare a name an
+// error of a program's module found undeclared (an error of any stage that names it, `unqualified`), with no visibility mark,
+// or exported to the library alone where that module is not compiled in the library tier. Such a name is no word that
+// reaches its module (libscan.maxon), so the compile that reached the modules the program's words name reports it
+// undeclared, where maxon, which compiles every module, says that it is hidden (E3008); the retry, which parses the modules
+// too, says what maxon says, and its errors are the compile's. A compile with no such error retries nothing, and one that
+// is the retry already is not retried. The modules' names are read by a scan of their files, on the failed compile's way
+// only, and the reach of a compile that succeeds is never widened: what the retry reaches the retry alone does.
+function hiddenModules(p ast.Project, errs diag.ErrorList, found ErrorLists) returns ast.StringList
+	var reaches = ast.StringList.create(0)
+	var unmarked = WordSet.new()
+	var exports = WordSet.new()
+	undeclaredNames(p, errs: errs, unmarked: unmarked, exports: exports)
+	for list in found 'lists'
+		undeclaredNames(p, errs: list, unmarked: unmarked, exports: exports)
+	end 'lists'
+	if unmarked.count() == 0 then return reaches
+	let heads = project.LibraryHeads.of(p, first: 0)
+	for module in p.modules 'modules'
+		if not module.isLibrary or module.decls.count() != 0 then continue 'modules'
+		let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.create(0))
+		var hides = false
+		for name in scan.hiddenNames() 'hidden'
+			if unmarked.has(name) then hides = true
+		end 'hidden'
+		for name in scan.exportedNames() 'exported'
+			if exports.has(name) then hides = true
+		end 'exported'
+		if hides then reaches.push(ast.libraryPathOf(module))
+	end 'modules'
+	return reaches
+end 'hiddenModules'
+
+// undeclaredNames adds the names that errs of a program's module found undeclared to unmarked, and to exports those of a
+// module that is not compiled in the library tier, which an export to the library alone is hidden from.
+function undeclaredNames(p ast.Project, errs diag.ErrorList, mutates unmarked WordSet, mutates exports WordSet)
+	for e in errs 'names'
+		if e.unqualified == "" then continue 'names'
+		let from = e.site.module
+		if from == diag.stdlibID or ast.modIndex(from) >= p.modules.count() or p.moduleAt(ast.modIndex(from)).isLibrary then continue 'names'
+		if not unmarked.has(e.unqualified) then unmarked.insert(e.unqualified.clone(), value: 1)
+		if not p.moduleAt(ast.modIndex(from)).stagedInLibrary and not exports.has(e.unqualified) then exports.insert(e.unqualified.clone(), value: 1)
+	end 'names'
+end 'undeclaredNames'
+
+// hiddenInLibrary makes each error of a program's module that a bare name is undeclared the error that maxon gives, that it
+// is hidden (E3008), where a module of the library declares the name with no visibility mark, or exports it to the library
+// alone and the program is not compiled in the library tier: the name is no word that
+// reaches the module (libscan.maxon), so the compile did not parse it, and only this, on the way to the diagnostics, reads
+// the names that the library hides, by a scan of the modules that it did not parse. A compile with no such error never scans
+// for them.
+function hiddenInLibrary(mutates p ast.Project, mutates errs diag.ErrorList)
+	var wanted = false
+	for e in errs 'wanted'
+		if e.unqualified != "" then wanted = true
+	end 'wanted'
+	if not wanted then return
+	let heads = project.LibraryHeads.of(p, first: 0)
+	var hidden = WordSet.new()
+	var exported = WordSet.new()
+	var m = 0 as Count
+	for module in p.modules 'modules'
+		if module.isLibrary and module.decls.count() == 0 'unparsed'
+			let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.create(0))
+			for name in scan.hiddenNames() 'names'
+				if not hidden.has(name) then hidden.insert(name.clone(), value: m)
+			end 'names'
+			for name in scan.exportedNames() 'exports'
+				if not exported.has(name) then exported.insert(name.clone(), value: m)
+			end 'exports'
+		end 'unparsed'
+		m = after(m)
+	end 'modules'
+	for i in 0 upto errs.count() 'errors'
+		let name = errs.get(i).unqualified.clone()
+		if name == "" then continue 'errors'
+		let from = errs.get(i).site.module
+		if from == diag.stdlibID or ast.modIndex(from) >= p.modules.count() or p.moduleAt(ast.modIndex(from)).isLibrary then continue 'errors'
+		var level = ast.Visibility.unexported
+		var owner = hidden.getOr(name, fallback: p.modules.count())
+		if owner == p.modules.count() and not p.moduleAt(ast.modIndex(from)).stagedInLibrary 'export'
+			level = ast.Visibility.exported
+			owner = exported.getOr(name, fallback: p.modules.count())
+		end 'export'
+		if owner < p.modules.count() 'hidden'
+			errs.get(i).code = diag.errNotExported.clone()
+			errs.get(i).message = ast.notVisible(p, name: name, v: level, owner: p.modules.get(owner).id, from: from)
+			errs.get(i).site.offset = errs.get(i).unqualifiedAt
+			errs.get(i).unqualified = ""
+		end 'hidden'
+	end 'errors'
+end 'hiddenInLibrary'
+
+// frontEnd checks the modules of p, which are parsed: the errors are those of the first stage that has any. makesProgram says
+// that the compile makes an executable, whose root needs a main even when it is the runtime's own project.
+export function frontEnd(mutates p ast.Project, makesProgram bool, mutates errs diag.ErrorList) returns check.Checked
+	return checkLoaded(p, goal: Goal.checked, makesProgram: makesProgram, errs: errs)
+end 'frontEnd'
+
+// declareFront is frontEnd as far as the constants.
+export function declareFront(mutates p ast.Project, mutates errs diag.ErrorList) returns check.Checked
+	return checkLoaded(p, goal: Goal.declared, makesProgram: false, errs: errs)
+end 'declareFront'
+
+function checkLoaded(mutates p ast.Project, goal Goal, makesProgram bool, mutates errs diag.ErrorList) returns check.Checked
+	var run = runStages(p, from: Stage.resolve, memory: project.SourceFiles.create(0), first: 0, goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone()), ready: noReadyUnits(), errs: errs)
+	return exchange(run.checked, value: check.Checked.none())
+end 'checkLoaded'
+
+// lowerLoaded checks the modules of p, which are parsed, and lowers their functions, which is nothing when an error stopped
+// the check.
+function lowerLoaded(mutates p ast.Project, mutates errs diag.ErrorList) returns Generated
+	var run = runStages(p, from: Stage.resolve, memory: project.SourceFiles.create(0), first: 0, goal: Goal.lowered, makesProgram: true, output: "", options: Options.new(p.home.clone()), ready: noReadyUnits(), errs: errs)
+	return run.generated()
+end 'lowerLoaded'
+
+function appendErrors(mutates errs diag.ErrorList, found diag.ErrorList)
+	for i in 0 upto found.count() 'each'
+		errs.push(found.get(i).clone())
+	end 'each'
+end 'appendErrors'
+
+// verifyIr stops the compile at the first function whose IR breaks a rule of the verifier, which is a fault of the compiler.
+function verifyIr(p ast.Project, lowered opt.LoweredLists)
+	let ms = ast.ModuleState.ofProject()
+	for m in 0 upto lowered.count() 'modules'
+		verifyFunctions(p, ms: ms, fns: lowered.get(m))
+	end 'modules'
+end 'verifyIr'
+
+// verifyFunctions is verifyIr for the functions of one module, which a task that holds ms reads in p.
+function verifyFunctions(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList)
+	for i in 0 upto fns.count() 'functions'
+		let problems = ir.verifyIr(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fns.get(i))
+		if problems.count() > 0 'broken'
+			var text = ByteArray.create(0)
+			for k in 0 upto problems.count() 'each'
+				text.append("\n  {problems.get(k)}".toByteArray())
+			end 'each'
+			panic("driver: the IR breaks the verifier's rules:{String.from(text)}")
+		end 'broken'
+	end 'functions'
+end 'verifyFunctions'
+
+// programIrText is the text of the IR of every module's functions, in module order, as --emit-ir writes it.
+function programIrText(p ast.Project, lowered opt.LoweredLists) returns String
+	var text = ByteArray.create(0)
+	for m in 0 upto lowered.count() 'modules'
+		text.append(ir.moduleIrText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: lowered.get(m)).toByteArray())
+	end 'modules'
+	return String.from(text)
+end 'programIrText'
+
+// writeIr writes the IR of every module's functions, in module order, as --emit-ir asks.
+function writeIr(p ast.Project, lowered opt.LoweredLists, path String)
+	ast.writeOutputText(path, content: programIrText(p, lowered: lowered))
+end 'writeIr'
+
+// refusals are the places in the modules' functions where a program needs something the backend cannot run yet, such as
+// a map, a list or a slot map, which only the interpreter runs. One is reported for each function, at its first, and an
+// instance that several modules lowered is reported once.
+function refusals(p ast.Project, lowered opt.LoweredLists, mutates errs diag.ErrorList)
+	var seen = ir.RefusalList.create(0)
+	for m in 0 upto lowered.count() 'modules'
+		for fn in lowered.get(m) 'functions'
+			if fn.refusals.count() > 0 'refused'
+				let r = fn.refusals.get(0).clone()
+				if not containsRefusal(seen, r: r) 'new'
+					diag.pushSiteError(errs, code: r.code.clone(), message: r.message.clone(), module: r.module, offset: r.offset)
+					seen.push(r)
+				end 'new'
+			end 'refused'
+		end 'functions'
+	end 'modules'
+end 'refusals'
+
+function containsRefusal(seen ir.RefusalList, r ir.Refusal) returns bool
+	for i in 0 upto seen.count() 'each'
+		if seen.get(i).module == r.module and seen.get(i).offset == r.offset and seen.get(i).code == r.code and seen.get(i).message == r.message 'same'
+			return true
+		end 'same'
+	end 'each'
+	return false
+end 'containsRefusal'

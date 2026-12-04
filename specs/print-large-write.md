@@ -27,11 +27,9 @@ over it, and over 64 KiB. Each stream is pinned separately for the over-cap size
 function main() returns ExitCode
 	let unit = "0123456789abcdef"
 	var line = ""
-
 	for _ in 0 upto 256 'fill'
-		line.append(unit)
+		line = "{line}{unit}"
 	end 'fill'
-
 	print(line)
 	print("\n")
 	return 0
@@ -50,11 +48,9 @@ end 'main'
 function main() returns ExitCode
 	let unit = "0123456789abcdef"
 	var line = ""
-
 	for _ in 0 upto 512 'fill'
-		line.append(unit)
+		line = "{line}{unit}"
 	end 'fill'
-
 	print(line)
 	print("\n")
 	return 0
@@ -73,11 +69,9 @@ end 'main'
 function main() returns ExitCode
 	let unit = "abcdefghijklmnopqrstuvwxyz"
 	var line = ""
-
 	for _ in 0 upto 158 'fill'
-		line.append(unit)
+		line = "{line}{unit}"
 	end 'fill'
-
 	print(line)
 	print("\n")
 	return 0
@@ -96,11 +90,9 @@ abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzab
 function main() returns ExitCode
 	let unit = "abcdefghijklmnopqrstuvwxyz"
 	var line = ""
-
 	for _ in 0 upto 2521 'fill'
-		line.append(unit)
+		line = "{line}{unit}"
 	end 'fill'
-
 	print(line)
 	print("\n")
 	return 0
@@ -119,11 +111,9 @@ abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzab
 function main() returns ExitCode
 	let unit = "abcdefghijklmnopqrstuvwxyz"
 	var line = ""
-
 	for _ in 0 upto 158 'fill'
-		line.append(unit)
+		line = "{line}{unit}"
 	end 'fill'
-
 	printError(line)
 	printError("\n")
 	return 0
@@ -142,11 +132,9 @@ abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzab
 function main() returns ExitCode
 	let unit = "abcdefghijklmnopqrstuvwxyz"
 	var line = ""
-
 	for _ in 0 upto 2521 'fill'
-		line.append(unit)
+		line = "{line}{unit}"
 	end 'fill'
-
 	printError(line)
 	printError("\n")
 	return 0

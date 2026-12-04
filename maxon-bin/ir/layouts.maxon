@@ -1,0 +1,546 @@
+// The layout table (README, "Layouts"): the one place that says how a value of a type is held and where the parts of a
+// box lie. Lowering, the backend's routines, the datums, the groups of a map and the debug info all ask it, so they agree,
+// and a change of layout is a change of its answers. Every answer is computed from the type's declaration as it is asked
+// for, and allocates nothing.
+//
+// A value is held wherever a value is (a register, a slot, a field, an element, a payload, a capture) in its form: a word
+// of nothing to drop, a managed word (the address of a box it owns or counts, where 0 is the empty place a move leaves), or
+// a String's two words. A record is a managed word: the address of its box of values, one after another, each in its form.
+// A union is held as its UnionForm says: a box of its case index and payload, or a word of nothing to drop.
+
+// ValueForm is how a value is held.
+export enum ValueForm
+	formScalar
+	formManaged
+	formString
+end 'ValueForm'
+
+// Niche is the spare bit pattern of a value's form that no value of the type has, which a layout may give a meaning of its
+// own: the 0 of a managed word, a ranged integer's word below its least value, an enum's word past its last case, a bool's
+// word past true.
+export enum Niche
+	nicheNone
+	nicheNull
+	nicheBelow
+	nicheEnum
+	nicheBool
+end 'Niche'
+
+// UnionForm is how a value of a union is held: the address of a box of its case index and its payload; its case index
+// alone, where no case carries a payload; where one case carries one integer, enum or bool that has a niche and the only
+// other case carries nothing, that payload, with the niche standing for the other case; or, where that one payload is a
+// record or an array, the payload's address, with 0 standing for the other case. The two word forms hold nothing to drop,
+// and the null form drops and copies as its payload, so Option.none and an Option of a number or of a box allocate nothing.
+export enum UnionForm
+	unionBoxed
+	unionCases
+	unionNiche
+	unionNull
+end 'UnionForm'
+
+// isServiceWord is whether the type is a service's handle or owner, a word that holds nothing (runtime/servicetable.maxon):
+// copied as it is and dropped by nothing, though the checker keeps an owner linear. An interface handle is an interface
+// value, the box of a table and such a word.
+export function isServiceWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	let kind = ast.typeKind(tt, reads: reads, t: t)
+	return kind == ast.TypeKind.builtinOwner or (kind == ast.TypeKind.builtinService and not ast.isInterfaceHandle(tt, reads: reads, t: t))
+end 'isServiceWord'
+
+// valueForm is how a value of the type is held.
+export function valueForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ValueForm
+	if ast.isStringType(tt, reads: reads, t: t) then return ValueForm.formString
+	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.unionTy and heldAsScalar(unionForm(tt, reads: reads, t: t)) 'word'
+		return ValueForm.formScalar
+	end 'word'
+	if isServiceWord(tt, reads: reads, t: t) then return ValueForm.formScalar
+	if ast.isManagedType(tt, reads: reads, t: t) then return ValueForm.formManaged
+	return ValueForm.formScalar
+end 'valueForm'
+
+// heldInPlace is whether a value of the type t is held in place where a function holds it: a record with no destructor
+// whose every field is a word of nothing to drop or a record held in place, whose words its own words hold (fieldInline).
+// Its value in a register is the address of its words, which drops nothing: a frame area of the function that made it, the
+// caller's place for a parameter, an element's room in an array's buffer, or the words of a part. A local holds it in a
+// frame area of its own, a result is written to an area the caller passes, a record holds its words among its own, and any
+// other holder (a payload, a capture, the contents of an interface value, a frozen value or a service) holds it as a managed
+// word, the address of a box of its words, which the holder owns. Only holding asks it: every other question of the way a
+// value is held matches on what holding answers.
+function heldInPlace(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	return inPlaceWithin(tt, reads: reads, t: t, depth: deepestInline)
+end 'heldInPlace'
+
+// deepestInline is how many records held in place nest inside one another at most: a record nested deeper is a box. The
+// checker refuses a record that holds itself (E4014), whose nesting would never end; the bound keeps the walk finite
+// whatever type it is asked about, the field that would close such a circle being a box.
+let deepestInline = 16 as Count
+
+// inPlaceWithin is heldInPlace with at most depth more records nested inside t.
+function inPlaceWithin(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, depth Count) returns bool
+	let kind = ast.typeKind(tt, reads: reads, t: t)
+	if kind == ast.TypeKind.builtinView then return true
+	if kind != ast.TypeKind.record then return false
+	if ast.isTupleType(tt, reads: reads, t: t) then return tupleOfWords(tt, reads: reads, t: t)
+	let origin = ast.originOf(tt, reads: reads, t: t)
+	if ast.typeEntry(tt, reads: reads, t: origin).dropFunc != ast.noFunc or hasNativeDrop(tt, reads: reads, t: t) then return false
+	for fieldItem in ast.typeEntry(tt, reads: reads, t: origin).fields 'fields'
+		let field = boundType(tt, reads: reads, owner: t, declared: fieldItem.ty)
+		if valueForm(tt, reads: reads, t: field) == ValueForm.formScalar then continue 'fields'
+		if depth == 0 or not inPlaceWithin(tt, reads: reads, t: field, depth: pred(depth)) then return false
+	end 'fields'
+	return true
+end 'inPlaceWithin'
+
+// tupleOfWords is whether every element of the tuple t is a word of nothing to drop: such a tuple is held in place, so a
+// function's tuple result is written to its caller's area rather than a box of its own. A tuple keeps every other element
+// in its form (fieldHolding), so one with a String, a box or a record among them is a box.
+function tupleOfWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	let origin = ast.originOf(tt, reads: reads, t: t)
+	for field in ast.typeEntry(tt, reads: reads, t: origin).fields 'elements'
+		let element = boundType(tt, reads: reads, owner: t, declared: field.ty)
+		if valueForm(tt, reads: reads, t: element) != ValueForm.formScalar then return false
+	end 'elements'
+	return true
+end 'tupleOfWords'
+
+// inPlaceWords is how many words a value held in place takes: its fields', and one for a record of none, as its box.
+function inPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
+	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return viewWords
+	return boxBytes(fieldWordsBefore(tt, reads: reads, owner: t, index: fieldsOf(tt, reads: reads, owner: t)), tagged: false) / wordBytes
+end 'inPlaceWords'
+
+// A view of an array (ast.TypeKind.builtinView) is held in place as viewWords words: the array it borrows, lent, the index
+// of its first element in the array, and its count.
+export let viewWords = 3 as Count
+
+export let viewSourceWord = 0 as Count
+
+export let viewStartWord = 1 as Count
+
+export let viewCountWord = 2 as Count
+
+// Holder is where a value is held, which decides the way (holding): a variable (a local, a parameter or a result), the field
+// at index of the record owner, an element of an array's buffer, a payload of a union, or a capture of a closure or a
+// behaviour.
+export union Holder
+	inVariable
+	inField(owner ast.TypeID, index Count)
+	inElement
+	inPayload
+	inCapture
+end 'Holder'
+
+// Holding is the way a holder keeps a value of a type, the one answer that the code a function lowers to and the debug info
+// both take, each matching on every case: a word of nothing to drop (heldWord); a String's two words (heldString); the
+// address of a box the holder owns (heldBox); the address of words kept somewhere else, a frame area or the caller's
+// place, which is what a variable holds of a value held in place (heldAddress, with its words); the words of a value held
+// in place among the holder's own (heldInline, with its words); a byte of an array's buffer (heldPacked).
+export union Holding
+	heldWord
+	heldString
+	heldBox
+	heldAddress(words Count)
+	heldInline(words Count)
+	heldPacked
+end 'Holding'
+
+// packedBytes is what an element held as heldPacked takes in an array's buffer.
+let packedBytes = 1 as Count
+
+// holding is how the holder keeps a value of the type t, an instance's types as it is bound. It is built from the predicates
+// of the table (heldInPlace, ast.packsByte) in this one place, and every part of the compiler that depends on the way a
+// value is held matches on its answer, every case named, so that a new way fails the build wherever it is not decided.
+export function holding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, holder Holder) returns Holding
+	return match holder 'holder'
+		inVariable gives addressOrForm(tt, reads: reads, t: t)
+		inField(owner, index) gives fieldHolding(tt, reads: reads, t: t, owner: owner, index: index)
+		inElement gives elementHolding(tt, reads: reads, b: b, t: t)
+		inPayload gives formHolding(tt, reads: reads, t: t)
+		inCapture gives formHolding(tt, reads: reads, t: t)
+	end 'holder'
+end 'holding'
+
+// holdingBytes is the bytes a value takes where it is held as h: an array's stride when h is how its buffer keeps an element.
+export function holdingBytes(h Holding) returns Count
+	return match h 'holding'
+		heldWord gives wordBytes
+		heldString gives stringValueBytes
+		heldBox gives wordBytes
+		heldAddress(_) gives wordBytes
+		heldInline(words) gives wordOffset(words)
+		heldPacked gives packedBytes
+	end 'holding'
+end 'holdingBytes'
+
+// formHolding is how a holder with no way of its own keeps a value: in the form of its type.
+function formHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Holding
+	return match valueForm(tt, reads: reads, t: t) 'form'
+		formScalar gives Holding.heldWord
+		formManaged gives Holding.heldBox
+		formString gives Holding.heldString
+	end 'form'
+end 'formHolding'
+
+function addressOrForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Holding
+	if heldInPlace(tt, reads: reads, t: t) then return Holding.heldAddress(inPlaceWords(tt, reads: reads, t: t))
+	return formHolding(tt, reads: reads, t: t)
+end 'addressOrForm'
+
+// fieldHolding is how the record owner keeps its field at index, of the type t: among the record's own words where the
+// field is a record held in place, which a record of any kind other than a tuple keeps that way, and otherwise in its form.
+// The field's bound type decides it, so a field declared as an instance over the owner's type parameters (Pair with T) is a
+// box in every instance, as the layout of such a field cannot depend on what each instance binds.
+function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner ast.TypeID, index Count) returns Holding
+	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
+	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
+	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return Holding.heldInline(viewWords)
+	if ast.isTupleType(tt, reads: reads, t: owner) then return formHolding(tt, reads: reads, t: t)
+	let declared = ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
+	let field = boundType(tt, reads: reads, owner: owner, declared: declared)
+	if ast.typeKind(tt, reads: reads, t: field) == ast.TypeKind.record and heldInPlace(tt, reads: reads, t: field) 'inline'
+		return Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
+	end 'inline'
+	return formHolding(tt, reads: reads, t: t)
+end 'fieldHolding'
+
+// holdingWords is how many words a value takes where it is held as h among a box's words or a frame area's.
+function holdingWords(h Holding) returns Count
+	return match h 'holding'
+		heldWord gives 1
+		heldString gives stringValueBytes / wordBytes
+		heldBox gives 1
+		heldAddress(_) gives 1
+		heldInline(words) gives words
+		heldPacked gives panic("ir: a byte of a buffer among a box's words")
+	end 'holding'
+end 'holdingWords'
+
+function elementHolding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns Holding
+	if heldInPlace(tt, reads: reads, t: t) then return Holding.heldInline(inPlaceWords(tt, reads: reads, t: t))
+	if ast.packsByte(tt, reads: reads, b: b, elem: t) then return Holding.heldPacked
+	return formHolding(tt, reads: reads, t: t)
+end 'elementHolding'
+
+// plainElementBytes is the bytes an element of the type t takes in an array's buffer where its copy is those bytes as they
+// are: a byte, a word of nothing to drop, or the words of a record held in place, whose fields are such words; 0 for an
+// element whose copy is its own, a String's or a box's. A copy of a span of such elements (an array's slice, append and
+// clone) is then one copy of the span's bytes; any other is a copy of each element. Every one of them asks it here.
+export function plainElementBytes(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns Count
+	return match elementHolding(tt, reads: reads, b: b, t: t) 'way'
+		heldPacked gives packedBytes
+		heldWord gives wordBytes
+		heldInline(words) gives wordOffset(words)
+		heldString gives 0
+		heldBox gives 0
+		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+	end 'way'
+end 'plainElementBytes'
+
+// heldAsScalar is whether a union of the form is held as a word of nothing to drop.
+export function heldAsScalar(form UnionForm) returns bool
+	return match form 'form'
+		unionBoxed gives false
+		unionCases gives true
+		unionNiche gives true
+		unionNull gives false
+	end 'form'
+end 'heldAsScalar'
+
+// holdsManaged is whether a value of the type holds something to drop and to copy: a managed word or a String.
+export function holdsManaged(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	return valueForm(tt, reads: reads, t: t) != ValueForm.formScalar
+end 'holdsManaged'
+
+// valueWords is how many words a value of the type takes where it is held.
+export function valueWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
+	if valueForm(tt, reads: reads, t: t) == ValueForm.formString then return stringValueBytes / wordBytes
+	return 1
+end 'valueWords'
+
+// zeroIsEmpty is whether the value whose words are all 0 is no value of the type, so that an empty slot of an array, which
+// is zeroed, can be told from a filled one: true of a managed word and a String, false of a scalar, whose 0 is a value, and
+// of a union in the null form, whose 0 is its case without a payload.
+export function zeroIsEmpty(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	return holdsManaged(tt, reads: reads, t: t) and not heldAsNull(tt, reads: reads, t: t)
+end 'zeroIsEmpty'
+
+// heldAsNull is whether t is a union held in the null form.
+export function heldAsNull(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	return ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.unionTy and unionForm(tt, reads: reads, t: t) == UnionForm.unionNull
+end 'heldAsNull'
+
+// nicheOf is the niche of a value of the type.
+export function nicheOf(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Niche
+	let form = valueForm(tt, reads: reads, t: t)
+	if form == ValueForm.formManaged 'managed'
+		if heldAsNull(tt, reads: reads, t: t) then return Niche.nicheNone
+		return Niche.nicheNull
+	end 'managed'
+	if form == ValueForm.formString then return Niche.nicheNone
+	return scalarNiche(tt, reads: reads, t: t)
+end 'nicheOf'
+
+// scalarNiche is the niche of a scalar of the type: an integer's whose least value is no further from 0 than an immediate
+// reaches, so that a test of the niche is one compare with an immediate, an enum's and a bool's.
+function scalarNiche(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Niche
+	let kind = ast.typeKind(tt, reads: reads, t: t)
+	if kind == ast.TypeKind.primBool then return Niche.nicheBool
+	if kind == ast.TypeKind.enumTy then return Niche.nicheEnum
+	if kind == ast.TypeKind.intRange and hasWordBelow(ast.typeEntry(tt, reads: reads, t: t)) 'below'
+		return Niche.nicheBelow
+	end 'below'
+	return Niche.nicheNone
+end 'scalarNiche'
+
+// leastImmediate and greatestImmediate bound the niche of an integer: the words an immediate of a compare reaches.
+let leastImmediate = -2147483648 as Word
+
+let greatestImmediate = 2147483647 as Word
+
+// greatestSignedWord is the greatest signed word.
+let greatestSignedWord = 9223372036854775807 as Count
+
+// hasWordBelow is whether a ranged integer is held as a signed word whose least value has a word below it that an
+// immediate reaches.
+function hasWordBelow(entry ast.TypeEntry) returns bool
+	let mostSigned = entry.maxVal.hi < 0 or (entry.maxVal.hi == 0 and entry.maxVal.lo <= greatestSignedWord)
+	let leastSigned = (entry.minVal.hi == 0 and entry.minVal.lo <= greatestSignedWord) or (entry.minVal.hi == -1 and entry.minVal.lo > greatestSignedWord)
+	if not mostSigned or not leastSigned then return false
+	let least = wordOf(entry.minVal)
+	return least > leastImmediate and least <= greatestImmediate
+end 'hasWordBelow'
+
+// nicheWord is the word of the niche of a scalar of the type.
+export function nicheWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
+	return match scalarNiche(tt, reads: reads, t: t) 'niche'
+		nicheBelow gives try wordOf(ast.typeEntry(tt, reads: reads, t: t).minVal) - 1 otherwise panic("ir: a niche below the least word")
+		nicheEnum gives ast.typeEntry(tt, reads: reads, t: t).cases.count() as Word
+		nicheBool gives 2 as Word
+		nicheNone gives panic("ir: a niche of a type that has none")
+		nicheNull gives panic("ir: the niche of a scalar is never null")
+	end 'niche'
+end 'nicheWord'
+
+// leastWord is the least word a scalar of the type, or its niche, can be: what a thrown error's word is counted from
+// (errorBias).
+export function leastWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
+	if scalarNiche(tt, reads: reads, t: t) == Niche.nicheBelow then return nicheWord(tt, reads: reads, t: t)
+	return 0 as Word
+end 'leastWord'
+
+// unionForm is how a value of the union t is held. A case that carries more than one value, or one value in a union of
+// more cases than two, makes it a box at once, so most unions are decided by their first cases.
+// A message union is always a box, laid out as the words a message's behaviour holds after its case, so that a policy is
+// lent the queued message where it lies (README, "Overload policies").
+export function unionForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns UnionForm
+	let origin = ast.originOf(tt, reads: reads, t: t)
+	if ast.isMessageUnion(ast.typeEntry(tt, reads: reads, t: origin).name) then return UnionForm.unionBoxed
+	let cases = ast.typeEntry(tt, reads: reads, t: origin).cases.count()
+	var carrier = cases
+	for c in 0 upto cases 'cases'
+		let payloads = ast.typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
+		if payloads > 1 or (payloads == 1 and cases != 2) then return UnionForm.unionBoxed
+		if payloads == 1 'one'
+			if carrier != cases then return UnionForm.unionBoxed
+			carrier = c
+		end 'one'
+	end 'cases'
+	if carrier == cases then return UnionForm.unionCases
+	let declared = ast.typeEntry(tt, reads: reads, t: origin).caseAt(carrier).payloadAt(0).ty
+	let payload = boundType(tt, reads: reads, owner: t, declared: declared)
+	if scalarNiche(tt, reads: reads, t: payload) != Niche.nicheNone then return UnionForm.unionNiche
+	let kind = ast.typeKind(tt, reads: reads, t: payload)
+	if kind == ast.TypeKind.record or kind == ast.TypeKind.builtinArray then return UnionForm.unionNull
+	return UnionForm.unionBoxed
+end 'unionForm'
+
+// boundType is the type a member of owner declared as declared has where that is the type's own form: a type parameter's
+// argument in an instance, and otherwise the declared type itself. A declared instance of other types (Array with T) is
+// left as it is, which is enough for what the layout asks of it here (whether it is a String, whether it has a scalar
+// niche), and costs no substitution.
+function boundType(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, declared ast.TypeID) returns ast.TypeID
+	if ast.typeKind(tt, reads: reads, t: declared) != ast.TypeKind.typeParam then return declared
+	let origin = ast.originOf(tt, reads: reads, t: owner)
+	let params = ast.typeEntry(tt, reads: reads, t: origin).typeParams.count()
+	for i in 0 upto params 'params'
+		if ast.typeEntry(tt, reads: reads, t: origin).typeParamAt(i) == declared and i < ast.typeEntry(tt, reads: reads, t: owner).typeArgs.count() 'bound'
+			return ast.typeEntry(tt, reads: reads, t: owner).typeArgAt(i)
+		end 'bound'
+	end 'params'
+	return declared
+end 'boundType'
+
+// nichePayload is the type of the one payload of the case caseIndex of the union owner, as boundType gives it.
+function nichePayload(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count) returns ast.TypeID
+	let declared = ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).caseAt(caseIndex).payloadAt(0).ty
+	return boundType(tt, reads: reads, owner: owner, declared: declared)
+end 'nichePayload'
+
+// payloadCase is the case of a union in the niche form that carries the payload, and emptyCase the one the niche stands for.
+export function payloadCase(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
+	if payloadsOf(tt, reads: reads, owner: t, caseIndex: 0) == 1 then return 0
+	return 1
+end 'payloadCase'
+
+export function emptyCase(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
+	if payloadCase(tt, reads: reads, t: t) == 0 then return 1
+	return 0
+end 'emptyCase'
+
+// unionNicheWord is the word that stands for the empty case of a union in the niche form: its payload's niche.
+export function unionNicheWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
+	return nicheWord(tt, reads: reads, t: nichePayload(tt, reads: reads, owner: t, caseIndex: payloadCase(tt, reads: reads, t: t)))
+end 'unionNicheWord'
+
+// errorInBox is whether a thrown error of the type t is the address of a box, which the failure hands to its caller to own:
+// a union held in a box, or the box of one word that holds a union in the null form, whose 0 would say no failure
+// (errorWrapped). Any other error is a word plus its errorBias.
+export function errorInBox(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	if not ast.isUnionError(tt, reads: reads, t: t) then return false
+	return match unionForm(tt, reads: reads, t: t) 'form'
+		unionBoxed gives true
+		unionCases gives false
+		unionNiche gives false
+		unionNull gives true
+	end 'form'
+end 'errorInBox'
+
+// errorWrapped is whether a thrown error of the type t is held in a box of its own: a one-element tuple of a union in the
+// null form, which the throw makes and the handler that binds the error takes apart.
+export function errorWrapped(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	return ast.isUnionError(tt, reads: reads, t: t) and heldAsNull(tt, reads: reads, t: t)
+end 'errorWrapped'
+
+// errorBias is what a thrown error of the union or enum t adds to its word, so that the word a failure hands on is never 0,
+// which says no failure: 1 for a case index, and past the least word of a union held as a word. It is 0 for a union held in
+// a box, whose address is never 0.
+export function errorBias(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
+	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.unionTy then return 1
+	return match unionForm(tt, reads: reads, t: t) 'form'
+		unionBoxed gives 0 as Word
+		unionCases gives 1 as Word
+		unionNiche gives try 1 - leastWord(tt, reads: reads, t: nichePayload(tt, reads: reads, owner: t, caseIndex: payloadCase(tt, reads: reads, t: t))) otherwise panic("ir: an error bias past a word")
+		unionNull gives 0 as Word
+	end 'form'
+end 'errorBias'
+
+// boxBytes is the size of a box of a number of words of values (one for a box of none), and a first word for a union's
+// case index when tagged.
+export function boxBytes(values Count, tagged bool) returns Count
+	var words = values
+	if words < 1 then words = 1
+	if tagged then words = succ(words)
+	return wordOffset(words)
+end 'boxBytes'
+
+// fieldOffset is where a value sits in a box after a number of words of the values before it: after the case index when
+// the box is a union's.
+export function fieldOffset(word Count, tagged bool) returns Count
+	if tagged then return wordOffset(succ(word))
+	return wordOffset(word)
+end 'fieldOffset'
+
+// fieldsOf is how many fields the record owner has, an instance's as its origin declares them.
+export function fieldsOf(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
+	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fields.count()
+end 'fieldsOf'
+
+// casesOf is how many cases the union owner has.
+export function casesOf(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
+	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).cases.count()
+end 'casesOf'
+
+// payloadsOf is how many values the case caseIndex of the union owner carries.
+export function payloadsOf(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count) returns Count
+	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).caseAt(caseIndex).payload.count()
+end 'payloadsOf'
+
+// fieldWordsBefore is how many words the fields of the record owner before index take.
+function fieldWordsBefore(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
+	let origin = ast.originOf(tt, reads: reads, t: owner)
+	var words = 0 as Count
+	for i in 0 upto index 'each'
+		let field = boundType(tt, reads: reads, owner: owner, declared: ast.typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty)
+		let n = holdingWords(fieldHolding(tt, reads: reads, t: field, owner: owner, index: i))
+		words = try words + n otherwise panic("ir: a box past memory")
+	end 'each'
+	return words
+end 'fieldWordsBefore'
+
+// payloadWordsBefore is how many words the payload of the case caseIndex of the union owner before index takes.
+function payloadWordsBefore(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count, index Count) returns Count
+	let origin = ast.originOf(tt, reads: reads, t: owner)
+	var words = 0 as Count
+	for i in 0 upto index 'each'
+		let payload = boundType(tt, reads: reads, owner: owner, declared: ast.typeEntry(tt, reads: reads, t: origin).caseAt(caseIndex).payloadAt(i).ty)
+		words = try words + valueWords(tt, reads: reads, t: payload) otherwise panic("ir: a box past memory")
+	end 'each'
+	return words
+end 'payloadWordsBefore'
+
+// recordDrops is whether the drop of a box of the type t is what the backend's drop routine of a record does and nothing
+// more: the drop of each field that holds something to drop, then the box given back, with no destructor to run and no
+// promise to cancel first. It adds to offsets and types where each such field sits and its type.
+export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, mutates offsets Array with Count, mutates types ast.TypeIDList) returns bool
+	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.record then return false
+	if ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: t)).dropFunc != ast.noFunc then return false
+	if hasNativeDrop(tt, reads: reads, t: t) then return false
+	let origin = ast.originOf(tt, reads: reads, t: t)
+	let generic = ast.typeEntry(tt, reads: reads, t: origin).typeParams.count() > 0
+	for i in 0 upto fieldsOf(tt, reads: reads, owner: t) 'fields'
+		let declared = ast.typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty
+		// An instance the field declares over the record's parameters (Array with T) is the instance's own type only once
+		// its arguments are applied, which makes a type: the drop routine does it.
+		if generic and ast.typeKind(tt, reads: reads, t: declared) != ast.TypeKind.typeParam and ast.typeEntry(tt, reads: reads, t: declared).typeArgs.count() > 0 'instance'
+			return false
+		end 'instance'
+		let fieldTy = boundType(tt, reads: reads, owner: t, declared: declared)
+		if ast.isPromiseType(tt, reads: reads, t: fieldTy) then return false
+		let managed = match holding(tt, reads: reads, b: b, t: fieldTy, holder: Holder.inField(t, index: i)) 'holding'
+			heldInline(_) gives false
+			heldWord gives false
+			heldString gives true
+			heldBox gives true
+			heldAddress(_) gives panic("ir: a field held as the address of words elsewhere or a byte of a buffer")
+			heldPacked gives panic("ir: a field held as the address of words elsewhere or a byte of a buffer")
+		end 'holding'
+		if managed 'managed'
+			offsets.push(fieldOffset(fieldWordsBefore(tt, reads: reads, owner: t, index: i), tagged: false))
+			types.push(fieldTy)
+		end 'managed'
+	end 'fields'
+	return true
+end 'recordDrops'
+
+// hasNativeDrop is whether t is a record of a type that the library declares with a native drop (ast.libraryNativeDrop): its
+// drop routine releases what it holds by a runtime entry (nativeDropEntry) before it frees the box, so it is a box wherever it
+// is held, never words in place, and its drop is more than its fields'.
+export function hasNativeDrop(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.record then return false
+	let origin = ast.originOf(tt, reads: reads, t: t)
+	return ast.typeEntry(tt, reads: reads, t: origin).hasDecl and ast.libraryNativeDrop(ast.typeEntry(tt, reads: reads, t: origin).name.clone())
+end 'hasNativeDrop'
+
+// recordNativeDrop is the name of the native drop of a record that has one, which nativeDropEntry and nativeDropCode read.
+export function recordNativeDrop(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns String
+	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: t)).name.clone()
+end 'recordNativeDrop'
+
+// recordBoxBytes is the size of the box of the record owner, an instance's with its arguments applied.
+export function recordBoxBytes(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
+	return boxBytes(fieldWordsBefore(tt, reads: reads, owner: owner, index: fieldsOf(tt, reads: reads, owner: owner)), tagged: false)
+end 'recordBoxBytes'
+
+// caseBoxBytes is the size of the box of the case caseIndex of the union owner.
+export function caseBoxBytes(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count) returns Count
+	return boxBytes(payloadWordsBefore(tt, reads: reads, owner: owner, caseIndex: caseIndex, index: payloadsOf(tt, reads: reads, owner: owner, caseIndex: caseIndex)), tagged: true)
+end 'caseBoxBytes'
+
+// recordFieldOffset is where the field at index of a box of the record owner sits.
+export function recordFieldOffset(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
+	return fieldOffset(fieldWordsBefore(tt, reads: reads, owner: owner, index: index), tagged: false)
+end 'recordFieldOffset'
+
+// payloadOffset is where the payload at index of a box of the case caseIndex of the union owner sits.
+export function payloadOffset(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, caseIndex Count, index Count) returns Count
+	return fieldOffset(payloadWordsBefore(tt, reads: reads, owner: owner, caseIndex: caseIndex, index: index), tagged: true)
+end 'payloadOffset'

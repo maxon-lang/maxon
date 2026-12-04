@@ -1,0 +1,36 @@
+// Logger.file's log sink (__Builtins.logOpenFile) is shared by the file's identity, its device and inode or its volume and file
+// index, not by its path: two spellings of one file give one sink, one descriptor and one lock, and its writes go to the end of
+// the file in turn. Such a sink is never ended, so the child, this program run again, opens and writes it, and the parent reads
+// and deletes the file once the child's exit has closed it.
+// native-only
+//> child: same sink: true, another file: false
+//> file: first|second|third|
+function main() returns ExitCode
+	let name = "minimaxon_logfile_{Process.id()}.log"
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		let shared = args.get(1).clone()
+		let plain = try FilePath.from(shared.clone()) otherwise return 1
+		let dotted = try FilePath.from("./{shared}") otherwise return 2
+		let other = try FilePath.from("{shared}.other") otherwise return 3
+		let first = try __Builtins.logOpenFile(plain.path.addressableBytes()) otherwise return 4
+		__Builtins.logWrite(first, "first|".toByteArray().managed)
+		let second = try __Builtins.logOpenFile(dotted.path.addressableBytes()) otherwise return 5
+		__Builtins.logWrite(second, "second|".toByteArray().managed)
+		__Builtins.logWrite(first, "third|".toByteArray().managed)
+		let third = try __Builtins.logOpenFile(other.path.addressableBytes()) otherwise return 6
+		print("child: same sink: {first == second}, another file: {third == first}\n")
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise return 7
+	var arguments = StringArray.create(0)
+	arguments.push(name.clone())
+	let out = try MxSubprocess.run(MxExecutable.path(own), arguments: arguments) otherwise return 8
+	print(out.stdout)
+	let path = try FilePath.from(name.clone()) otherwise return 9
+	let other = try FilePath.from("{name}.other") otherwise return 10
+	print("file: {try File.readText(path) otherwise "unread"}\n")
+	try File.delete(path) otherwise return 11
+	try File.delete(other) otherwise return 12
+	return 0
+end 'main'

@@ -1,0 +1,380 @@
+// A send goes to the OS in slices of this size. Windows takes one send of any size into the kernel at
+// once, so an unsliced send to a peer that stops reading never waits and a write deadline never ends it.
+let SendSliceBytes = 1048576
+
+/// A socket deadline in milliseconds, `0` meaning none. The deadline is computed as
+/// `now + milliseconds * 1_000_000` in signed 64-bit nanoseconds, which a count past about
+/// 9.2e12 ms would wrap into the past, timing out every read at once; the ceiling of about 49 days
+/// stays far below that.
+public typealias SocketDeadlineMs = int(0 to 4294967295)
+
+export let NoDeadlineMs = 0 as SocketDeadlineMs
+
+/// TCP networking errors
+public enum NetworkError implements Error
+	resolveFailed
+	connectFailed
+	sendFailed
+	connectionClosed
+	timedOut
+	bindFailed
+	acceptFailed
+	acceptInterrupted
+end 'NetworkError'
+
+/// TCP client connection. Automatically closes when it goes out of scope.
+public type TcpClient implements stream.ByteSource
+	var socket as __ManagedSocket
+
+	/// Connect to a TCP server by hostname and port.
+	/// Resolves the hostname, creates a TCP socket, and connects.
+	/// Throws `NetworkError.timedOut` when the connection is not established within `deadlineMs`.
+	/// The returned TcpClient auto-closes when it goes out of scope.
+	public static function connect(host String, port NetworkPort, deadlineMs SocketDeadlineMs = NoDeadlineMs) returns TcpClient throws NetworkError
+		let sock = try __ManagedSocket.tcpConnect(host.addressableBytes(), port: port, milliseconds: deadlineMs) otherwise (e) 'connErr'
+			match e 'matchConn'
+				resolveFailed then throw NetworkError.resolveFailed
+				timedOut then throw NetworkError.timedOut
+				default throws NetworkError.connectFailed
+			end 'matchConn'
+		end 'connErr'
+		return TcpClient{socket: sock}
+	end 'connect'
+
+	/// Adopt a socket that is already connected — the one `TcpListener.accept()` answers.
+	/// The returned TcpClient auto-closes when it goes out of scope, exactly as a dialled one does.
+	///
+	/// It exists because a struct literal is only writable inside its own type (E3076), so the listener
+	/// wrapper has no other way to hand back the peer type. The socket is the caller's to produce: the only
+	/// producers are `tcpConnect` and `accept`, so no program can forge one.
+	public static function adopt(consumes socket __ManagedSocket) returns TcpClient
+		return TcpClient{socket: socket}
+	end 'adopt'
+
+	/// Send all bytes of a string over this connection.
+	/// Loops internally to handle partial sends.
+	/// Returns the total number of bytes sent.
+	public function send(mutates self, data String) returns BytePos throws NetworkError
+		// Materialized once, outside the loop: a partial send drives this round again, and asking a
+		// short string for its bytes allocates and copies.
+		let bytes = data.addressableBytes()
+		var totalSent = 0 as BytePos
+		var remaining = bytes.length() as BytePos
+		while remaining > 0 'send_loop'
+			// bufferOutOfBounds is impossible here: remaining <= bytes.length() by loop invariant.
+			let sent = try socket.sendFrom(bytes, offset: totalSent, count: remaining if remaining < SendSliceBytes else SendSliceBytes) otherwise (e) 'sendErr'
+				// The deadline is a PREDICATE on the socket, not a variant of the builtin error: it says
+				// whether the call that just failed ran out of time rather than out of connection.
+				if socket.timedOut() then throw NetworkError.timedOut
+				match e 'matchSend'
+					bufferOutOfBounds then panic("TcpClient.send: sendFrom OOB — loop invariant violated")
+					default throws NetworkError.sendFailed
+				end 'matchSend'
+			end 'sendErr'
+			if sent == 0 then throw NetworkError.connectionClosed
+			totalSent = try totalSent + sent otherwise panic("out of range")
+			remaining = try remaining - sent otherwise panic("out of range")
+		end 'send_loop'
+		return totalSent
+	end 'send'
+
+	// Exactly `most`: `__ms_recv` fills the whole capacity, so any spare byte is a read that may
+	// return more than the caller asked for.
+	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
+		let managedBlock = try ByteMemory.create(most as ElementIndex, 1) otherwise 'createErr'
+			panic("TcpClient.readSome: create — most >= 1 guaranteed")
+		end 'createErr'
+		var managed = managedBlock
+		let received = try socket.recv(managed) otherwise 'recvErr'
+			// See `send` for why the deadline crosses as a predicate.
+			if socket.timedOut() then throw stream.StreamError.timedOut
+			throw stream.StreamError.failed(ReceiveFailedReason)
+		end 'recvErr'
+		managed.setLength(received)
+		return ByteArray.init(managed)
+	end 'readSome'
+
+	// readSomeInto reads what comes into `buffer`, after the bytes it holds, waiting until some has, as readSome does: 0
+	// once the peer has ended its sending. The buffer grows to hold up to `most` more bytes where it must, and a read takes
+	// what its room holds. It is the library's, for TlsStream, which reads into its connection's own bytes.
+	export function readSomeInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns BytePos throws stream.StreamError
+		let wanted = buffer.count() + (most as Count)
+		let room = try buffer.capacity() as Count otherwise 0
+		if room < wanted then buffer.reserve(wanted as ElementIndex)
+		let received = try socket.recv(buffer.managed) otherwise 'recvErr'
+			if socket.timedOut() then throw stream.StreamError.timedOut
+			throw stream.StreamError.failed(ReceiveFailedReason)
+		end 'recvErr'
+		return received
+	end 'readSomeInto'
+
+	/// End a read that the peer leaves unanswered after `milliseconds`, with `StreamError.timedOut`.
+	/// `0` clears the deadline. It is measured from this call, not from the read that observes it.
+	public function setReadDeadline(mutates self, milliseconds SocketDeadlineMs) throws NetworkError
+		// The only failure the setter has is a socket that is already closed.
+		try socket.setReadDeadline(milliseconds) otherwise 'deadlineErr'
+			throw NetworkError.connectionClosed
+		end 'deadlineErr'
+	end 'setReadDeadline'
+
+	/// End a send that cannot make progress after `milliseconds`, with `NetworkError.timedOut`.
+	/// `0` clears the deadline. It is measured from this call, not from the send that observes it.
+	public function setWriteDeadline(mutates self, milliseconds SocketDeadlineMs) throws NetworkError
+		// See `setReadDeadline`.
+		try socket.setWriteDeadline(milliseconds) otherwise 'deadlineErr'
+			throw NetworkError.connectionClosed
+		end 'deadlineErr'
+	end 'setWriteDeadline'
+
+	/// Stop sending: the peer reads end-of-stream while this side can still read. Throws
+	/// `connectionClosed` when the socket is already closed.
+	public function shutdownWrite(mutates self) throws NetworkError
+		try socket.shutdownWrite() otherwise (e) 'shutdownErr'
+			match e 'why'
+				closed then throw NetworkError.connectionClosed
+				sendFailed then throw NetworkError.sendFailed
+				default panic("TcpClient.shutdownWrite: `__ms_shutdown_write` raises only `closed` and `sendFailed`")
+			end 'why'
+		end 'shutdownErr'
+	end 'shutdownWrite'
+
+	/// Explicitly close the connection.
+	/// Safe to call multiple times (idempotent).
+	/// Also called automatically when the last reference goes out of scope.
+	public function close(destructs self) throws NetworkError
+		try socket.close() otherwise (e) 'unclosed'
+			throw closeFailureOf(e)
+		end 'unclosed'
+	end 'close'
+end 'TcpClient'
+
+let LingerDeadlineMs = 500
+
+let LingerDrainBytes = 262144
+
+let LingerReadBytes = 8192
+
+// Closing a socket with received bytes still unread resets the connection, which can destroy the
+// answer before the peer reads it (RFC 9112 section 9.6). So the write side is shut first and the
+// peer's bytes drained, bounded in time and bytes so a peer that keeps sending cannot hold it.
+export function lingerForThePeer(mutates connection TcpClient)
+	try connection.shutdownWrite() otherwise return
+	try connection.setReadDeadline(LingerDeadlineMs) otherwise return
+	var drained = 0 as BytePos
+	while drained < LingerDrainBytes 'drain'
+		let chunk = try connection.readSome(LingerReadBytes) otherwise return
+		if chunk.isEmpty() then return
+		drained = drained + chunk.count()
+	end 'drain'
+end 'lingerForThePeer'
+
+let ReceiveFailedReason = "receiving from the socket failed"
+
+// A TCP connection's keepalive, as Go's net sets it: a connected or an accepted TcpClient probes its peer once the connection
+// has been idle for 15 s, every 15 s, and ends the connection after 9 probes go unanswered (runtime/socket.maxon,
+// connectedOptions), as Go's Dialer and ListenConfig do by default. `setKeepAlivePeriod` changes the idle time before the first
+// probe, as Go's TCPConn.SetKeepAlivePeriod does, and 0 turns keepalive off, as a negative Dialer.KeepAlive does in Go. The
+// interval and the count stay Go's 15 s and 9. On Windows they are TCP_KEEPINTVL and TCP_KEEPCNT, which Windows 10 sets (version
+// 1709, 1703 for the count): a system that refuses them keeps its own interval and count, and the idle time is set all the same.
+
+/// The idle time before a connection's first keepalive probe, in milliseconds, `0` meaning no keepalive. It is rounded up to a
+/// whole second, as Go rounds it; 32767 s is the most Linux takes.
+public typealias KeepAlivePeriodMs = int(0 to 32767000)
+
+public extension TcpClient
+	/// Probe the peer once the connection has been idle for `milliseconds`, rounded up to a whole second, and then every 15 s,
+	/// ending the connection after 9 probes go unanswered; `0` turns keepalive off. Throws `connectionClosed` where the system
+	/// refuses the option.
+	public function setKeepAlivePeriod(mutates self, milliseconds KeepAlivePeriodMs) throws NetworkError
+		try __Builtins.socketSetKeepAlive(socket.word, milliseconds as Count) otherwise 'keepAliveErr'
+			throw NetworkError.connectionClosed
+		end 'keepAliveErr'
+	end 'setKeepAlivePeriod'
+end 'TcpClient'
+
+// Readiness as a message (out/dev/step3-readiness-design.md §2): a TcpClient or a TcpListener that a service handles without
+// a green thread. `notifyReadable`, `notifyWritable` and `notifyAcceptable` arm the socket with a posted message, made by
+// `h.post(T.Message.kind(...))`, which the runtime posts to the service once the socket may be ready, and the arm is spent:
+// the handler reads, sends or accepts with the calls that never wait (`readAvailable`, `trySend`, `tryAccept`) until one
+// would, and arms the socket again. An edge that came before the arm posts the message at once, and a message may come when
+// there is nothing to take, which the first call answers. A close ends the arm, and its message is never handled; a call that
+// waits, `readSome`, `send` or `accept`, ends the arm of its mode first.
+
+// wouldBlockWord is what a socket's row that never waits gives where the call would wait (runtime/socket.maxon).
+let wouldBlockWord = 0x4000000000000000 as Count
+
+let readMode = 0 as Count
+
+let writeMode = 1 as Count
+
+/// What a read that never waits found: bytes, nothing yet, or the end of the peer's sending.
+public union ReadAttempt
+	bytes(data ByteArray)
+	wouldBlock
+	ended
+end 'ReadAttempt'
+
+public extension TcpClient
+	/// Post `message` to its service once the connection may have bytes to read, or has ended: once, until it is armed again.
+	public function notifyReadable(mutates self, consumes message services.PostedMessage)
+		__Builtins.socketNotify(socket.word, readMode, message.registered())
+	end 'notifyReadable'
+
+	/// Post `message` to its service once the connection may take bytes again: once, until it is armed again.
+	public function notifyWritable(mutates self, consumes message services.PostedMessage)
+		__Builtins.socketNotify(socket.word, writeMode, message.registered())
+	end 'notifyWritable'
+
+	/// Read up to `most` bytes that have come, never waiting: `wouldBlock` where none have, `ended` once the peer has ended its
+	/// sending.
+	public function readAvailable(mutates self, most stream.ReadCapacity) returns ReadAttempt throws stream.StreamError
+		let managedBlock = try ByteMemory.create(most as ElementIndex, 1) otherwise 'createErr'
+			panic("TcpClient.readAvailable: create — most >= 1 guaranteed")
+		end 'createErr'
+		var managed = managedBlock
+		let room = try (managed.capacity() as Count) - managed.length() otherwise 0
+		let received = try __Builtins.socketTryRead(socket.word, managed, room) otherwise 'recvErr'
+			throw stream.StreamError.failed("receiving from the socket failed")
+		end 'recvErr'
+		if received == wouldBlockWord then return ReadAttempt.wouldBlock
+		if received == 0 then return ReadAttempt.ended
+		managed.setLength(received)
+		return ReadAttempt.bytes(ByteArray.init(managed))
+	end 'readAvailable'
+
+	/// Send what the connection takes of `data` now, never waiting, and give the count: 0 where it takes none, which
+	/// `notifyWritable` waits out.
+	public function trySend(mutates self, data String) returns BytePos throws NetworkError
+		let bytes = data.addressableBytes()
+		let length = bytes.length()
+		if length == 0 then return 0
+		let sent = try __Builtins.socketTrySend(socket.word, bytes, 0, length) otherwise 'sendErr'
+			throw NetworkError.sendFailed
+		end 'sendErr'
+		return sent as BytePos
+	end 'trySend'
+end 'TcpClient'
+
+// The calls a server makes for speed: a read into a buffer the caller lends, so a read allocates nothing of its own and a
+// connection reads each request into the buffer it keeps; a send of two buffers in one vectored call, so a response's head
+// and body leave together with neither copied behind the other; and a send of an open file by the system's sendfile, so the
+// file never passes through the process.
+
+// The most bytes of a file one sendfile is asked for: the system sends what the socket takes of it.
+let SendFileSliceBytes = 1048576 as Count
+
+/// What a read into a lent buffer found: bytes, now after the buffer's own, nothing yet, or the end of the peer's sending.
+public union ReadInto
+	read(count Count)
+	wouldBlock
+	ended
+end 'ReadInto'
+
+public extension TcpClient
+	/// Read up to `most` bytes that have come into `buffer`, after the bytes it holds, never waiting: `wouldBlock` where none
+	/// have, `ended` once the peer has ended its sending. The buffer grows to hold them where it must, and otherwise nothing is
+	/// allocated.
+	public function readAvailableInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns ReadInto throws stream.StreamError
+		let held = buffer.count()
+		let wanted = held + (most as Count)
+		let room = try buffer.capacity() as Count otherwise 0
+		if room < wanted then buffer.reserve(wanted as ElementIndex)
+		let received = try __Builtins.socketTryRead(socket.word, buffer.managed, most as Count) otherwise 'recvErr'
+			throw stream.StreamError.failed("receiving from the socket failed")
+		end 'recvErr'
+		if received == wouldBlockWord then return ReadInto.wouldBlock
+		if received == 0 then return ReadInto.ended
+		return ReadInto.read(received)
+	end 'readAvailableInto'
+
+	/// Send all of `head` and then all of `body`, in one vectored send where the socket takes them, parking while it takes
+	/// none, as `send` does; `timedOut` once the write deadline passes, `connectionClosed` where the peer is gone.
+	public function sendPair(mutates self, head String, body String) returns BytePos throws NetworkError
+		return try self.sendPairFrom(head.addressableBytes(), body: body)
+	end 'sendPair'
+
+	// sendPairFrom is sendPair of a head already in a buffer of its own, which the HTTP server writes its Date field into
+	// before the send (stdlib/net/http, exchange.maxon).
+	export function sendPairFrom(mutates self, first __ManagedMemory with Byte, body String) returns BytePos throws NetworkError
+		let second = body.addressableBytes()
+		let firstLength = first.length() as BytePos
+		var sentOfFirst = 0 as BytePos
+		var sentOfSecond = 0 as BytePos
+		while sentOfFirst < firstLength 'together'
+			let sent = try __Builtins.socketSendPair(socket.word, first, sentOfFirst as Count, second) otherwise throw self.sendFailure()
+			if sent == 0 then throw NetworkError.connectionClosed
+			let leftOfFirst = firstLength - sentOfFirst
+			if sent < leftOfFirst 'partOfTheHead'
+				sentOfFirst = sentOfFirst + sent
+			end 'partOfTheHead' else 'theHead'
+				sentOfFirst = firstLength
+				sentOfSecond = try (sent as BytePos) - leftOfFirst otherwise panic("sendPair: the head sent short")
+			end 'theHead'
+		end 'together'
+		let secondLength = second.length() as BytePos
+		while sentOfSecond < secondLength 'rest'
+			let left = secondLength - sentOfSecond
+			let sent = try socket.sendFrom(second, offset: sentOfSecond, count: left if left < SendSliceBytes else SendSliceBytes) otherwise throw self.sendFailure()
+			if sent == 0 then throw NetworkError.connectionClosed
+			sentOfSecond = try sentOfSecond + sent otherwise panic("sendPair: more of the body sent than it holds")
+		end 'rest'
+		return firstLength + secondLength
+	end 'sendPairFrom'
+
+	/// Send the rest of an open file, what its reader holds unread and then the file from where it is, and close it, whether or
+	/// not the send succeeds, since an open file is ended by its one owner: by the system's sendfile, a slice at a time, each
+	/// slice under a write deadline of `deadlineMs` set as it starts (0 for none), so a large file to a slow but live reader is
+	/// not cut while one that stops reading is. Throws `timedOut` past a slice's deadline, `connectionClosed` where the peer is
+	/// gone and `sendFailed` otherwise.
+	public function sendFile(mutates self, consumes reader file.FileStreamReader, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
+		var reading = reader
+		let sent = try self.sendFileFrom(reading, deadlineMs: deadlineMs) otherwise (e) 'failed'
+			try reading.source.close() otherwise ignore
+			throw e
+		end 'failed'
+		try reading.source.close() otherwise ignore
+		return sent
+	end 'sendFile'
+
+	// sendFileFrom sends what the reader holds unread, then the file.
+	function sendFileFrom(mutates self, mutates reader file.FileStreamReader, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
+		let unread = reader.unreadBytes()
+		var held = 0 as BytePos
+		if unread > 0 'buffered'
+			let bytes = try reader.readBytes(unread) otherwise throw NetworkError.sendFailed
+			try self.setWriteDeadline(deadlineMs)
+			held = try self.sendAll(bytes)
+		end 'buffered'
+		let rest = try self.sendFileRest(reader.source, deadlineMs: deadlineMs)
+		return try held + rest otherwise panic("sendFile: a file longer than a position")
+	end 'sendFileFrom'
+
+	// sendAll sends every byte of `bytes`, parking while the socket takes none: the HTTP server's answer written in the buffer
+	// it keeps (stdlib/net/http, exchange.maxon).
+	export function sendAll(mutates self, bytes ByteArray) returns BytePos throws NetworkError
+		var at = 0 as BytePos
+		let length = bytes.count() as BytePos
+		while at < length 'sending'
+			let left = length - at
+			let sent = try socket.sendFrom(bytes.managed, offset: at, count: left if left < SendSliceBytes else SendSliceBytes) otherwise throw self.sendFailure()
+			if sent == 0 then throw NetworkError.connectionClosed
+			at = try at + sent otherwise panic("sendAll: more sent than there was")
+		end 'sending'
+		return length
+	end 'sendAll'
+
+	function sendFailure(mutates self) returns NetworkError
+		return NetworkError.timedOut if socket.timedOut() else NetworkError.sendFailed
+	end 'sendFailure'
+
+	function sendFileRest(mutates self, mutates source file.FileSource, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
+		var total = 0 as BytePos
+		while true 'slices'
+			try self.setWriteDeadline(deadlineMs)
+			let sent = try source.file.sendOn(socket.word, count: SendFileSliceBytes) otherwise throw self.sendFailure()
+			if sent == 0 then return total
+			total = try total + sent otherwise panic("sendFile: a file longer than a position")
+		end 'slices'
+		return total
+	end 'sendFileRest'
+end 'TcpClient'

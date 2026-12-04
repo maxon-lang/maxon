@@ -35,6 +35,7 @@ passes just as happily with the destructor hard-wired.
 ## Tests
 
 <!-- test: a-chain-at-an-opaque-element-holds-managed-values -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The base case. Every element is a heap `String` the chain owns; the run must end with nothing leaked,
 which is what the exit code reports.
 ```maxon
@@ -72,10 +73,12 @@ end 'main'
 ```
 
 <!-- test: a-chain-at-an-opaque-element-holds-trivial-values -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The trivial control. The same generic body, an element with no destructor: the stamp must be the
 trivial one and the walk must release nothing.
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Small = int(0 to 1000)
 
 type Bag uses Element
@@ -109,12 +112,14 @@ end 'main'
 ```
 
 <!-- test: two-instantiations-of-one-chain-body-carry-their-own-stamps -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE CONTROL THAT MATTERS.** One generic body, two instantiations, in one program. They share the
 compiled body and must not share the element destructor: the `String` bag has to release its elements
 and the `int` bag has to release nothing. A wrong stamp shows up here as a leak (exit 101) or a fault,
 and shows up in neither test above on its own.
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Small = int(0 to 1000)
 
 type Bag uses Element
@@ -135,18 +140,17 @@ type Bag uses Element
 end 'Bag'
 
 typealias StringBag = Bag with String
+
 typealias SmallBag = Bag with Small
 
 function main() returns ExitCode
 	let s = StringBag.create()
 	s.add("alpha")
 	s.add("beta")
-
 	let n = SmallBag.create()
 	n.add(1)
 	n.add(2)
 	n.add(3)
-
 	return (s.size() + n.size()) as ExitCode
 end 'main'
 ```
@@ -155,6 +159,7 @@ end 'main'
 ```
 
 <!-- test: clearing-a-chain-of-opaque-managed-elements-releases-them -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 `clear()` is the runtime walk that reads `element_drop@24` and releases every element still held. With
 an opaque element that stamp is the descriptor's, so this is the case where a zero stamp leaks rather
 than merely being unused.
@@ -197,6 +202,7 @@ end 'main'
 ```
 
 <!-- test: two-type-parameters-each-with-their-own-chain -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ⭐⭐ **THE BLOCK-OFFSET HAZARD, PINNED.** A layout descriptor reserves one block **per type
 parameter**, so a type with two of them holds two chains whose stamps come from two different blocks of
 one descriptor. Reading the wrong block is not a refusal — it stamps the *other* parameter's destructor,
@@ -204,6 +210,7 @@ which for `Small`-then-`String` means either leaking every string or calling a s
 integer. A probe that finds nothing is only a result once it is a case.
 ```maxon
 typealias Count = int(0 to u64.max)
+
 typealias Small = int(0 to 1000)
 
 type Twin uses First, Second
@@ -262,12 +269,12 @@ type Bag uses Element
 		return Self{chain: EChain.create()}
 	end 'create'
 
-	function add(v Element)
-		self.chain.append(v)
+	function add(mutates self, v Element) where Element implements Copyable
+		self.chain.append(v.clone())
 	end 'add'
 
 	// Nothing else in this body needs a layout descriptor, so the move-out has to ask for one itself.
-	function drainOne() throws ArrayError
+	function drainOne(mutates self) throws ArrayError where Element implements Droppable
 		_ = try self.chain.removeFirst()
 	end 'drainOne'
 
@@ -279,11 +286,11 @@ end 'Bag'
 typealias StringBag = Bag with String
 
 function main() returns ExitCode
-	let b = StringBag.create()
+	var b = StringBag.create()
 	b.add("alpha")
 	b.add("beta")
 	try b.drainOne() otherwise panic("drain")
-	return b.size() as ExitCode
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -311,28 +318,28 @@ type Bag uses Element
 		return Self{chain: EChain.create(), spare: EChain.create()}
 	end 'create'
 
-	function add(v Element)
-		self.chain.append(v)
+	function add(mutates self, v Element) where Element implements Copyable
+		self.chain.append(v.clone())
 	end 'add'
 
-	function shift() throws ArrayError
+	function shift(mutates self) throws ArrayError
 		let moved = try self.chain.removeFirst()
 		self.spare.append(moved)
 	end 'shift'
 
 	function total() returns Count
-		return self.chain.count() + self.spare.count()
+		return try self.chain.count() + self.spare.count() otherwise panic("out of range")
 	end 'total'
 end 'Bag'
 
 typealias StringBag = Bag with String
 
 function main() returns ExitCode
-	let b = StringBag.create()
+	var b = StringBag.create()
 	b.add("alpha")
 	b.add("beta")
 	try b.shift() otherwise panic("shift")
-	return b.total() as ExitCode
+	return try b.total() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

@@ -56,9 +56,10 @@ The shape this layout exists for. In `copyTail`'s versioned fast copy the step b
 loop header, whose `cmp / jcc less` is the taken back edge, and the exit is its fall-through.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function copyTail(source WordArray, scratch WordArray, n Word)
+function copyTail(source WordArray, mutates scratch WordArray, n Word)
 	for i in 1 upto n 'copy'
 		let element = try source.get(i as ElementIndex) otherwise panic("copyTail: i < n = source.count()")
 		try scratch.set(i as ElementIndex, value: element) otherwise panic("copyTail: i < n = scratch.count()")
@@ -66,8 +67,8 @@ function copyTail(source WordArray, scratch WordArray, n Word)
 end 'copyTail'
 
 function main() returns ExitCode
-	let source = WordArray.create(0)
-	let scratch = WordArray.create(0)
+	var source = WordArray.create(0)
+	var scratch = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		source.push(i * 3)
 		scratch.push(0)
@@ -75,9 +76,9 @@ function main() returns ExitCode
 	copyTail(source, scratch: scratch, n: 6)
 	var total = 0 as Word
 	for v in scratch 'sum'
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -89,22 +90,23 @@ Control. The bound is zero, so the header runs once and leaves through the exit 
 rotation made a fall-through; the body never runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function sumFrom(a WordArray, n Word, start Word) returns Word
 	var t = start
 	for i in 0 upto n 'each'
-		t = t + (try a.get(i as ElementIndex) otherwise panic("sumFrom: i < n = a.count()"))
+		t = try t + (try a.get(i as ElementIndex) otherwise panic("sumFrom: i < n = a.count()")) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumFrom'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 3 'seed'
 		a.push(i)
 	end 'seed'
-	return sumFrom(a, n: 0, start: 100)
+	return try sumFrom(a, n: 0, start: 100) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -115,22 +117,23 @@ end 'main'
 Control. The body runs once and the header's back edge is not taken.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function sumFrom(a WordArray, n Word, start Word) returns Word
 	var t = start
 	for i in 0 upto n 'each'
-		t = t + (try a.get(i as ElementIndex) otherwise panic("sumFrom: i < n = a.count()"))
+		t = try t + (try a.get(i as ElementIndex) otherwise panic("sumFrom: i < n = a.count()")) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'sumFrom'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 7 to 9 'seed'
 		a.push(i)
 	end 'seed'
-	return sumFrom(a, n: 1, start: 100)
+	return try sumFrom(a, n: 1, start: 100) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -142,6 +145,7 @@ Control. The inner loop's header lands after the inner step block, the outer loo
 step block that follows the inner exit; both back edges and both exits keep their values.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function grid(a WordArray, rows Word, width Word) returns Word
@@ -149,19 +153,19 @@ function grid(a WordArray, rows Word, width Word) returns Word
 	for r in 0 upto rows 'row'
 		var line = 0 as Word
 		for c in 0 upto width 'col'
-			line = line + (try a.get((r * width + c) as ElementIndex) otherwise panic("grid: r * width + c < rows * width = a.count()"))
+			line = try line + (try a.get((r * width + c) as ElementIndex) otherwise panic("grid: r * width + c < rows * width = a.count()")) otherwise panic("out of range")
 		end 'col'
-		t = t + line * (r + 1)
+		t = try t + line * (r + 1) otherwise panic("out of range")
 	end 'row'
 	return t
 end 'grid'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 9 'seed'
 		a.push(i)
 	end 'seed'
-	return grid(a, rows: 3, width: 3)
+	return try grid(a, rows: 3, width: 3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -175,6 +179,7 @@ unconditional latch, so it is left where it is. The loop's one jump latch, the b
 is rotated onto the header; the conditional back edge still reaches it.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function oddSum(a WordArray, n Word) returns Word
@@ -186,17 +191,17 @@ function oddSum(a WordArray, n Word) returns Word
 		if v mod 2 == 0 'even'
 			continue
 		end 'even'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'each'
 	return t
 end 'oddSum'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 8 'seed'
 		a.push(i)
 	end 'seed'
-	return oddSum(a, n: 8)
+	return try oddSum(a, n: 8) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -210,6 +215,7 @@ closes the loop body, not the `even` arm — is the one the header is laid down 
 arm's branch still reaches the header. Evens add 10 each, odds add themselves: 40 + 16.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function weightedSum(a WordArray, n Word) returns Word
@@ -219,20 +225,20 @@ function weightedSum(a WordArray, n Word) returns Word
 		let v = try a.get(i as ElementIndex) otherwise panic("weightedSum: i < n = a.count()")
 		i = i + 1
 		if v mod 2 == 0 'even'
-			t = t + 10
+			t = try t + 10 otherwise panic("out of range")
 			continue
 		end 'even'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'each'
 	return t
 end 'weightedSum'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 8 'seed'
 		a.push(i)
 	end 'seed'
-	return weightedSum(a, n: 8)
+	return try weightedSum(a, n: 8) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -255,15 +261,15 @@ function staircase(n Word) returns Word
 	while i < n 'outer'
 		i = i + 1
 		while j < i 'inner'
-			t = t + j
+			t = try t + j otherwise panic("out of range")
 			j = j + 1
 		end 'inner'
 	end 'outer'
-	return t + 30
+	return try t + 30 otherwise panic("out of range")
 end 'staircase'
 
 function main() returns ExitCode
-	return staircase(5)
+	return try staircase(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -275,22 +281,23 @@ Control. Three of seven indices are past the end, so the guard's sunk slow arm r
 its handler's value rejoins the body below the header chain.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function clampedSum(a WordArray, n Word) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		t = t + (try a.get(i as ElementIndex) otherwise 7)
+		t = try t + (try a.get(i as ElementIndex) otherwise 7) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'clampedSum'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 4 'seed'
 		a.push(i)
 	end 'seed'
-	return clampedSum(a, n: 7)
+	return try clampedSum(a, n: 7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -298,10 +305,12 @@ end 'main'
 ```
 
 <!-- test: a-range-check-fires-inside-a-rotated-loop -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Control. The counter walks below zero, so the range check's sunk panic block runs from inside the
 rotated loop.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function walkDown(a WordArray, start Word) returns Word
@@ -339,28 +348,29 @@ beside it before the exit test. The first array stops at its third element; the 
 its first, so that loop leaves through the chain without an iteration.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function sumUntilZero(a WordArray) returns Word
 	var i = 0 as Word
 	var t = 0 as Word
 	while (try a.get(i as ElementIndex) otherwise panic("sumUntilZero: a ends with a 0")) > 0 'scan'
-		t = t + (try a.get(i as ElementIndex) otherwise panic("sumUntilZero: i < a.count()"))
-		i = i + 1
+		t = try t + (try a.get(i as ElementIndex) otherwise panic("sumUntilZero: i < a.count()")) otherwise panic("out of range")
+		i = try i + 1 otherwise panic("out of range")
 	end 'scan'
 	return t
 end 'sumUntilZero'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(6)
 	a.push(5)
 	a.push(0)
 	a.push(9)
-	let b = WordArray.create(0)
+	var b = WordArray.create(0)
 	b.push(0)
 	b.push(3)
-	return sumUntilZero(a) * 10 + sumUntilZero(b)
+	return try sumUntilZero(a) * 10 + sumUntilZero(b) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -372,6 +382,7 @@ Control. The `break` is a hot exit edge from a body block, not from the header c
 moves the chain around it.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function firstNegative(a WordArray, n Word) returns Word
@@ -385,16 +396,16 @@ function firstNegative(a WordArray, n Word) returns Word
 		end 'hit'
 		i = i + 1
 	end 'scan'
-	return found + 100
+	return try found + 100 otherwise panic("out of range")
 end 'firstNegative'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(3)
 	a.push(4)
 	a.push(-1)
 	a.push(5)
-	return firstNegative(a, n: 4)
+	return try firstNegative(a, n: 4) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -406,6 +417,7 @@ Control. A `return` inside the body leaves a dead continuation behind it; the lo
 and both the found and the not-found paths answer.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function indexOf(a WordArray, n Word, target Word) returns Word
@@ -418,11 +430,11 @@ function indexOf(a WordArray, n Word, target Word) returns Word
 end 'indexOf'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(4)
 	a.push(8)
 	a.push(15)
-	return indexOf(a, n: 3, target: 15) * 10 + indexOf(a, n: 3, target: 99) + 5
+	return try indexOf(a, n: 3, target: 15) * 10 + indexOf(a, n: 3, target: 99) + 5 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -445,7 +457,7 @@ typealias Small = int(0 to 100)
 function spinTo(limit Small) returns Small
 	var i = 0 as Small
 	while true 'spin'
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 		if i == limit 'done'
 			break
 		end 'done'
@@ -472,9 +484,9 @@ function stepTo(limit Small) returns Small
 	var i = 0 as Small
 	while true 'spin'
 		if i mod 2 == 0 'evenStep'
-			i = i + 3
+			i = try i + 3 otherwise panic("out of range")
 		end 'evenStep' else 'oddStep'
-			i = i + 1
+			i = try i + 1 otherwise panic("out of range")
 		end 'oddStep'
 		if i >= limit 'done'
 			break

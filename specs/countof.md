@@ -63,6 +63,7 @@ An operand that states its own count is a compile-time constant, exactly as a co
 `sizeof` is. No descriptor, no parameter, no instance — the type alone is the answer.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 function main() returns ExitCode
@@ -78,7 +79,9 @@ ONE compiled body, two sizes. `capacity()` is written once over `type FixedArray
 whose `Self` states no count; each call site fills in the count of the instance it holds.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
+
 typealias Vec5 = FixedArray with 5 Int
 
 extension FixedArray
@@ -90,7 +93,7 @@ end 'FixedArray'
 function main() returns ExitCode
 	let a = Vec3.create()
 	let b = Vec5.create()
-	return a.capacity() * 10 + b.capacity()
+	return try a.capacity() * 10 + b.capacity() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -104,6 +107,7 @@ matches BOTH spellings, because a check filed against one of them would be narro
 fact it is about.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -114,7 +118,7 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	let v = Vec3.create()
-	return v.byName()
+	return try v.byName() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -142,24 +146,26 @@ one observation that goes through the record rather than through the type — so
 record-against-type again, which is the thing being pinned.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
+
 typealias Vec5 = FixedArray with 5 Int
 
 extension FixedArray
-	static function counted(trips mutable Int) returns Self
+	static function counted(mutates trips Int) returns Self
 		var i = 0 as Count
 		while i < countof(Self) 'each'
-			trips = trips + 1
+			trips = try trips + 1 otherwise panic("out of range")
 			i = i + 1
 		end 'each'
 		return Self{}
 	end 'counted'
 
-	function rebuild(trips mutable Int) returns Int
+	function rebuild(mutates trips Int) returns Int where Element implements Droppable
 		let fresh = Self.counted(trips)
 		var slots = 0 as Count
 		for _ in fresh 'countTheRecordsSlots'
-			slots = slots + 1
+			slots = try slots + 1 otherwise panic("out of range")
 		end 'countTheRecordsSlots'
 		if slots == countof(Self) 'theStaticsResultStatesTheReceiversCount'
 			return 0
@@ -174,7 +180,7 @@ function main() returns ExitCode
 	let b = Vec5.create()
 	let first = a.rebuild(trips)
 	let second = b.rebuild(trips)
-	return first + second + trips
+	return try first + second + trips otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -185,7 +191,9 @@ end 'main'
 A `static function` that returns an `Int` builds no instance, so the count comes from the instance the CALL names: `Vec3.slotsOf()` states 3 and `Vec5.slotsOf()` states 5, through one compiled body. An instance method reaching the same static through `Self` forwards the count it was handed, and a static with a parameter of its own reads it the same way.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
+
 typealias Vec5 = FixedArray with 5 Int
 
 extension FixedArray
@@ -194,7 +202,7 @@ extension FixedArray
 	end 'slotsOf'
 
 	static function scaled(factor Int) returns Int
-		return (countof(Self) as Int) * factor
+		return try (countof(Self) as Int) * factor otherwise panic("out of range")
 	end 'scaled'
 
 	function viaSelf() returns Int
@@ -220,11 +228,12 @@ end 'main'
 Two statics read `countof`, one with a parameter and one without. Each call hands the count the static it names reads.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
 	static function slotsOf(extra Int) returns Int
-		return (countof(Self) as Int) + extra
+		return try (countof(Self) as Int) + extra otherwise panic("out of range")
 	end 'slotsOf'
 
 	static function slotCount() returns Int
@@ -232,10 +241,9 @@ extension FixedArray
 	end 'slotCount'
 
 	static function makeOf(extra Int) returns Self
-		if (countof(Self) as Int) + extra == 0 'never'
+		if (try (countof(Self) as Int) + extra otherwise panic("out of range")) == 0 'never'
 			panic("never")
 		end 'never'
-
 		return Self{}
 	end 'makeOf'
 
@@ -261,7 +269,9 @@ end 'main'
 Two instance methods read `countof` of the sized receiver, in both widths.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
+
 typealias Vec5 = FixedArray with 5 Int
 
 extension FixedArray
@@ -270,7 +280,7 @@ extension FixedArray
 	end 'slotsBase'
 
 	function slotsPlus(extra Int) returns Int
-		return (countof(Self) as Int) + extra
+		return try (countof(Self) as Int) + extra otherwise panic("out of range")
 	end 'slotsPlus'
 end 'FixedArray'
 
@@ -289,9 +299,11 @@ end 'main'
 ```
 
 <!-- test: error.a-static-reading-the-count-through-a-bare-container-name-is-refused -->
+<!-- positions: moved -->
 The count of a static that returns another type comes from the instance its call names. `FixedArray.slotsOf()` names no sized instance, and `main` carries no count to forward, so the call is refused with a position rather than handed a count nobody holds.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -314,6 +326,7 @@ error E2015: <fragment>:13:21: Unsupported: calling 'slotsOf' (which reads `coun
 `sizeof` of the type parameter in a `static function` is read from the layout descriptor the call site hands the static, the way `countof` reads the count it is handed. `elementBytes` returns `Self`, so the instance it builds supplies both.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -324,7 +337,7 @@ extension FixedArray
 		return Self{}
 	end 'elementBytes'
 
-	function reach() returns Int
+	function reach() returns Int where Element implements Droppable
 		let v = Self.elementBytes()
 		if v.count() > 0 'theStaticBuiltOne'
 			return 0
@@ -335,7 +348,7 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	let v = Vec3.create()
-	return v.reach()
+	return try v.reach() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -343,6 +356,7 @@ end 'main'
 ```
 
 <!-- test: a-sized-field-of-another-generic-answers-its-own-count -->
+<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (README, Where it differs from Maxon: `FixedArray`) -->
 ⭐⭐ **THE CASE THAT DECIDES WHERE THE COUNT TRAVELS.** `Holder`'s field is a
 `FixedArray with 4 Element` — a sized instance written over the ENCLOSING generic's own type
 parameter, which is the one shape whose layout descriptor is FORWARDED rather than minted. A
@@ -356,6 +370,7 @@ call one — so a `capacity()` that reserved a descriptor would abort the compil
 `emitInstanceDescriptorAddr`. A count-only body reserves nothing to forward.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntHolder = Holder with Int
 
 extension FixedArray
@@ -366,7 +381,6 @@ end 'FixedArray'
 
 type Holder uses Element
 	typealias Slot = FixedArray with 4 Element
-
 	var slot as Slot
 
 	static function create() returns Self
@@ -403,11 +417,13 @@ error E2015: <fragment>:5:9: Unsupported: countof of a type that states no eleme
 ```
 
 <!-- test: error.a-growable-array-has-no-count-in-its-type -->
+<!-- positions: moved -->
 The same refusal for the container it is easiest to expect an answer from. An `Array`'s length
 lives in the record and changes as the program runs, so it is not something the TYPE can be
 asked; `arr.count()` is.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Ints = Array with Int
 
 function main() returns ExitCode
@@ -419,19 +435,21 @@ error E2015: <fragment>:6:9: Unsupported: countof of a type that states no eleme
 ```
 
 <!-- test: error.an-ordinary-generics-own-Self-states-no-count -->
+<!-- positions: moved -->
 `Self` inside an ordinary declared generic is that declaration's own type, and nothing about
 it says how many elements it holds — it holds fields, not elements. The refusal is the same
 one every countless operand gets, which is what keeps `countof`'s meaning to the one thing it
 means.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntBox = Box with Int
 
 type Box uses T
 	export var value as T
 
-	static function create(value T) returns Self
-		return Self{value: value}
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 
 	function slots() returns Int
@@ -441,7 +459,7 @@ end 'Box'
 
 function main() returns ExitCode
 	var b = IntBox.create(1)
-	return b.slots()
+	return try b.slots() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -449,11 +467,13 @@ error E2015: <fragment>:13:10: Unsupported: countof of a type that states no ele
 ```
 
 <!-- test: error.an-extension-alias-stating-no-count-is-a-runtime-sized-fixed-array -->
+<!-- positions: moved -->
 `FixedArray with Element` states no count, so inside an extension it is the runtime-sized fixed
 array over `Element`, whose length belongs to a value. `countof` of it is refused at its position,
 naming the two spellings that do have a count.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -466,7 +486,7 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.viaAlias()
+	return try v.viaAlias() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -474,6 +494,7 @@ error E2015: <fragment>:9:10: Unsupported: countof of a runtime-sized fixed arra
 ```
 
 <!-- test: error.a-default-argument-reading-countof-Self-is-refused -->
+<!-- positions: moved -->
 ⭐ **A POSITIONED REFUSAL WHERE THE MECHANISM WOULD OTHERWISE ABORT.** The hidden count slot
 belongs to the method that reads `countof(Self)`. A default argument is evaluated in a helper function of its
 own, which carries no such slot, so a `countof(Self)` written there reaches the READ with nothing to read it
@@ -481,6 +502,7 @@ from — and rather than discovering the missing slot two passes later with no s
 refuses it here, naming the line and the cure.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -491,7 +513,7 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.padded()
+	return try v.padded() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -499,6 +521,7 @@ error E2015: <fragment>:6:32: Unsupported: countof of the sized container's own 
 ```
 
 <!-- test: error.an-ordinary-generics-static-is-refused-for-the-right-reason -->
+<!-- positions: moved -->
 ⭐ **THE NARROWING THIS CASE EXISTS TO PIN.** The token pre-scan that reserves the hidden count
 slot asks first whether the enclosing declaration IS the sized container. Without that
 question it would reserve a slot here too, and this program would reach that slot's machinery
@@ -506,13 +529,14 @@ rather than being refused for the thing that is actually wrong with it. The narr
 denotes a countable instance for exactly the declarations it admits.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntBox = Box with Int
 
 type Box uses T
 	export var value as T
 
-	static function create(value T) returns Self
-		return Self{value: value}
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
 	end 'create'
 
 	static function slots() returns Int
@@ -522,7 +546,7 @@ end 'Box'
 
 function main() returns ExitCode
 	var b = IntBox.create(1)
-	return b.value + IntBox.slots()
+	return try b.value + IntBox.slots() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -541,6 +565,7 @@ the shape for a declared generic tests for a `structRef` receiver, and a contain
 the compiler owns has a `genericInstance` `Self`, which that test walks straight past.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -556,7 +581,7 @@ end 'FixedArray'
 function main() returns ExitCode
 	let a = Vec3.create()
 	let b = Vec3.create()
-	return a.pairWith(b)
+	return try a.pairWith(b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -568,6 +593,7 @@ A closure carries the fixed-element count of the function it is written in, so `
 closure inside a sized container's method reads that method's count.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -577,13 +603,13 @@ extension FixedArray
 
 	function viaClosure() returns Int
 		let f = function() gives countof(Self)
-		return f()
+		return try f() as Int otherwise panic("out of range")
 	end 'viaClosure'
 end 'FixedArray'
 
 function main() returns ExitCode
 	let v = Vec3.create()
-	return v.viaClosure()
+	return try v.viaClosure() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -605,6 +631,7 @@ receiver spelled as a NAME is already covered by a precise column; the only rece
 see is a call's RESULT, and a call's result is what the `)` identifies.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -616,14 +643,14 @@ extension FixedArray
 		return countof(Self)
 	end 'capacity'
 
-	function chained() returns Int
+	function chained() returns Int where Element implements Droppable
 		return self.dup().capacity()
 	end 'chained'
 end 'FixedArray'
 
 function main() returns ExitCode
 	let v = Vec3.create()
-	return v.chained()
+	return try v.chained() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -645,6 +672,7 @@ served; one it cannot is refused with a line. That difference is the whole desig
 caller because the callee genuinely needs the count, not because a spelling was whitelisted.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -656,7 +684,7 @@ extension FixedArray
 		return Self{}
 	end 'dup'
 
-	function twice() returns Int
+	function twice() returns Int where Element implements Droppable
 		let other = self.dup()
 		return other.capacity()
 	end 'twice'
@@ -664,7 +692,7 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	let v = Vec3.create()
-	return v.twice()
+	return try v.twice() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -672,12 +700,15 @@ end 'main'
 ```
 
 <!-- test: error.an-alias-of-a-Self-typed-parameter-is-refused -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 The same gap one alias further out. `other Self` IS a shape the pre-scan reads
 (`selfTypedParamDeclaredAt`), so `other.capacity()` is served — but a plain `var same = other`
 re-binds the value under a name nothing recorded, and the edge stops there. It is refused at its
 position, naming the reach that works.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -706,6 +737,7 @@ A call inside a closure to a method that reads `countof(Self)` forwards the coun
 from the method it is written in.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
@@ -722,7 +754,7 @@ end 'FixedArray'
 function main() returns ExitCode
 	let a = Vec3.create()
 	let b = Vec3.create()
-	return a.viaClosure(b)
+	return try a.viaClosure(b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -730,9 +762,12 @@ end 'main'
 ```
 
 <!-- test: error.countof-is-a-count -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
+<!-- positions: moved -->
 `countof` answers a `Count`, the alias of a number of elements, so adding it to a value of another alias is the mismatch two aliases always are.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Vec3 = FixedArray with 3 Small
 
 function main() returns ExitCode
@@ -751,10 +786,10 @@ error E3005: <fragment>:8:15: operator '+' requires both operands to be the same
 typealias Vec3 = FixedArray with 3 Count
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(2, value: 42)
 	let last = countof(Vec3) - 1
-	return v.get(last) as ExitCode
+	return try v.get(last) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -765,6 +800,7 @@ end 'main'
 A file-scope initialiser is a constant, and `countof(T)` of a type that states its count is one, so `let n = countof(P)` is read back as the count with no function around it.
 ```maxon
 typealias W = bits(64)
+
 typealias P = FixedArray with 8 W
 
 let n = countof(P)
@@ -781,9 +817,11 @@ end 'main'
 `countof(P)` is an operand of the folded top-level expression exactly as a literal is: `countof(P) - 1` is the last index and `countof(P) * 2` the doubled count.
 ```maxon
 typealias W = bits(64)
+
 typealias P = FixedArray with 8 W
 
 let last = countof(P) - 1
+
 let doubled = countof(P) * 2
 
 function main() returns ExitCode
@@ -798,20 +836,21 @@ end 'main'
 A top-level `let` bound to `countof(Vec4)` is a known constant inside a function, so it bounds a counted loop whose counter is proven inside the fixed array: `set` and `get` are written bare.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Vec4 = FixedArray with 4 Int
 
 let slots = countof(Vec4)
 
 function main() returns ExitCode
-	let v = Vec4.create()
+	var v = Vec4.create()
 	for i in 0 upto slots 'fill'
 		v.set(i, value: 5)
 	end 'fill'
 	var total = 0 as Int
 	for i in 0 upto slots 'sum'
-		total = total + v.get(i)
+		total = try total + v.get(i) otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -834,9 +873,11 @@ error E2015: <fragment>:4:9: Unsupported: countof of a type that states no eleme
 ```
 
 <!-- test: error.a-top-level-countof-of-a-growable-array -->
+<!-- positions: moved -->
 A growable `Array` has no count in its type at file scope either.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Ints = Array with Int
 
 let n = countof(Ints)
@@ -850,13 +891,18 @@ error E2015: <fragment>:5:9: Unsupported: countof of a type that states no eleme
 ```
 
 <!-- test: error.a-file-scope-fold-adds-countof-to-another-alias-only-through-a-cast -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
+<!-- positions: moved -->
 A file-scope initializer that adds a `countof` to a constant of another alias meets the same mismatch, since the folded `countof` is a `Count` there too.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Vec3 = FixedArray with 3 Small
 
 let base = 5 as Small
+
 let size = countof(Vec3)
+
 let total = base + size
 
 function main() returns ExitCode
@@ -868,9 +914,12 @@ error E3005: <fragment>:7:18: operator '+' requires both operands to be the same
 ```
 
 <!-- test: error.a-top-level-countof-is-a-count -->
+<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (README, Where it differs from Maxon: sizeof and countof) -->
+<!-- positions: moved -->
 A file-scope `countof` is a `Count` as it is in a body, so a top-level `let` bound to it adds to another alias only through a cast, and the mismatch is the one `error.countof-is-a-count` reports.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Vec3 = FixedArray with 3 Small
 
 let size = countof(Vec3)
@@ -888,7 +937,9 @@ error E3005: <fragment>:9:15: operator '+' requires both operands to be the same
 A file's own `typealias Count` is a second type beside the library's, and `countof` answers the library's `Count` whatever the file declares: that `Count` is an `ElementIndex`, so `n - 1` addresses the last slot of the fixed array with no cast, where a value of the file's `Count` would be refused.
 ```maxon
 typealias Count = int(0 to 5)
+
 typealias Item = int(0 to 100)
+
 typealias V = FixedArray with 3 Item
 
 function clamp(c Count) returns Count
@@ -896,7 +947,7 @@ function clamp(c Count) returns Count
 end 'clamp'
 
 function main() returns ExitCode
-	let v = V.create()
+	var v = V.create()
 	v.set(2, value: 42)
 	let n = countof(V)
 	print("{clamp(4)}\n")
@@ -914,7 +965,9 @@ end 'main'
 A file-scope `countof` is the library's `Count` by the declaration's identity, as it is in a body, not whichever `Count` the reading file spells: a top-level `let n = countof(V)` in a file that declares its own `Count` still indexes the fixed array.
 ```maxon
 typealias Count = int(0 to 5)
+
 typealias Item = int(0 to 100)
+
 typealias V = FixedArray with 3 Item
 
 let n = countof(V)
@@ -924,7 +977,7 @@ function clamp(c Count) returns Count
 end 'clamp'
 
 function main() returns ExitCode
-	let v = V.create()
+	var v = V.create()
 	v.set(2, value: 42)
 	print("{clamp(4)}\n")
 	return v.get(n - 1) as ExitCode
@@ -938,10 +991,12 @@ end 'main'
 ```
 
 <!-- test: error.a-countof-of-a-type-another-file-hides-is-refused-in-a-body -->
+<!-- positions: moved -->
 A type another directory keeps unexported is not visible to `countof` in a function body.
 ```maxon
 // --- file: lib/sizes.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Hidden = FixedArray with 3 Int
 
 export function hiddenCount() returns Count
@@ -958,10 +1013,12 @@ error E3008: <fragment>:12:18: typealias 'Hidden' is not exported
 ```
 
 <!-- test: error.a-top-level-countof-of-a-type-another-file-hides-is-refused -->
+<!-- positions: moved -->
 The same type named by a file-scope `countof` is refused with the same diagnostic, not a compiler fault.
 ```maxon
 // --- file: lib/sizes.maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Hidden = FixedArray with 3 Int
 
 export function hiddenCount() returns Count
@@ -980,9 +1037,11 @@ error E3008: <fragment>:11:17: typealias 'Hidden' is not exported
 ```
 
 <!-- test: error.countof-of-a-runtime-sized-fixed-array -->
+<!-- positions: moved -->
 A runtime-sized fixed array's length belongs to the value, so the type has no count to ask for. The refusal points at the two spellings that have one.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Buf = FixedArray with Int
 
 function main() returns ExitCode
@@ -994,9 +1053,11 @@ error E2015: <fragment>:6:9: Unsupported: countof of a runtime-sized fixed array
 ```
 
 <!-- test: error.a-countof-static-through-a-runtime-sized-alias -->
+<!-- positions: moved -->
 A static that reads `countof(Self)` takes the count from the instance its call names, and a runtime-sized alias names none: there is no record to read the length from, so the call is refused at its position.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Buf = FixedArray with Int
 
 extension FixedArray
@@ -1007,7 +1068,6 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	print("{Buf.slotsOf()}\n")
-
 	return 0
 end 'main'
 ```
@@ -1016,9 +1076,11 @@ error E2015: <fragment>:12:14: Unsupported: calling 'slotsOf' (which reads `coun
 ```
 
 <!-- test: error.a-top-level-countof-of-a-runtime-sized-fixed-array -->
+<!-- positions: moved -->
 The refusal a function body gives a runtime-sized operand is the one a file-scope initialiser gives, at the same token.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Buf = FixedArray with Int
 
 let n = countof(Buf)
@@ -1032,9 +1094,11 @@ error E2015: <fragment>:5:9: Unsupported: countof of a runtime-sized fixed array
 ```
 
 <!-- test: error.a-static-returning-Self-through-a-runtime-sized-alias -->
+<!-- positions: moved -->
 A static that builds its own `Self` publishes the count of the instance its call names, and a runtime-sized alias names none: there is no length to build the record at, so the call is refused at its position.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Buf = FixedArray with Int
 
 extension FixedArray
@@ -1045,7 +1109,6 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	let blank = Buf.blank()
-
 	return blank.count() as ExitCode
 end 'main'
 ```

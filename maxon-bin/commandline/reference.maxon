@@ -1,0 +1,89 @@
+// The reference that `help` prints, maxon's (maxon-bin/Main.maxon, commandReference and optionReference): every command's
+// description and every option's, which the rosters of commandline.maxon hold.
+
+// What the compiler reports as its version, maxon's (maxon-bin/Compiler/Version.maxon): defaults that say nothing false, which
+// a build with more to say replaces with --define, so that no build depends on the time or the machine it ran on.
+export let compilerVersion = "dev"
+
+let compilerCommit = "unknown"
+
+let compilerCommitDate = "unknown"
+
+// earlyPreviewNotice is maxon's, ASCII only, since a Windows console renders standard output in its own code page.
+let earlyPreviewNotice = "warning: Maxon is an early preview. The language, standard library and tools may change incompatibly between releases."
+
+// paragraphSeparator parts the paragraphs of a description, each of which starts a line of its own.
+let paragraphSeparator = "\n"
+
+// compilerWorkHeading heads the commands for working on the compiler, which the short list leaves out.
+let compilerWorkHeading = "Commands for working on the compiler itself:"
+
+export let helpCommandName = "help"
+
+export let versionCommandName = "version"
+
+// versionLine is the version, the commit it was built from and the host target, which `version` and the overview print.
+export function versionLine(target String) returns String
+	return "{programName} {compilerVersion} ({compilerCommit} {compilerCommitDate}) ({target})"
+end 'versionLine'
+
+// printOverview answers a command line of nothing: the version and the short list.
+export function printOverview(target String)
+	print("{versionLine(target)}\n{earlyPreviewNotice}\n\n")
+	printCommandList()
+end 'printOverview'
+
+// versionCommand is `version`.
+export function versionCommand(words Array with String, target String) returns ExitCode
+	if refusesExtraWords(words, allowed: 0, usage: "{programName} {versionCommandName}") then return refusedExitCode
+	print("{versionLine(target)}\n")
+	return 0
+end 'versionCommand'
+
+// helpCommand is `help [<command>]`: the whole reference, or one command's part of it. targets are the names of the targets,
+// which the option that names one lists.
+export function helpCommand(words Array with String, targets String) returns ExitCode
+	if refusesExtraWords(words, allowed: 1, usage: "{programName} {helpCommandName} [<command>]") then return refusedExitCode
+	if words.count() == 0 'whole'
+		print("Usage: {programName} <command> [options]\n")
+		printReferenceRun(false, heading: "", targets: targets)
+		printReferenceRun(true, heading: compilerWorkHeading, targets: targets)
+		return 0
+	end 'whole'
+	let named = words.get(0)
+	if not isCommandWord(named) 'unknown'
+		printError("error: unknown command: {named}\n")
+		printCommandList()
+		return refusedExitCode
+	end 'unknown'
+	printCommandSection(named, targets: targets)
+	return 0
+end 'helpCommand'
+
+// refusesExtraWords refuses the words past the allowed count, as maxon's refusedPositionalBeyond, and is whether it does.
+function refusesExtraWords(words Array with String, allowed Count, usage String) returns bool
+	if words.count() <= allowed then return false
+	printError("error: unexpected extra argument: {words.get(allowed)}\nUsage: {usage}\n")
+	return true
+end 'refusesExtraWords'
+
+// printReferenceRun prints the sections of the commands for using the compiler, or for working on it, under the heading.
+function printReferenceRun(forTheCompiler bool, heading String, targets String)
+	if heading != "" then print("\n{heading}\n")
+	for entry in commandEntries() 'entries'
+		if entry.forTheCompiler == forTheCompiler 'audience'
+			print("\n")
+			printCommandSection(entry.word, targets: targets)
+		end 'audience'
+	end 'entries'
+end 'printReferenceRun'
+
+// printCommandSection prints a command's description and each option it takes, so that `help <command>` is its whole surface.
+function printCommandSection(command String, targets String)
+	for entry in commandEntries() 'entries'
+		if entry.word == command then printEntry(entry.label(), text: entry.description())
+	end 'entries'
+	for option in optionEntries(targets) 'options'
+		if option.listed and option.commands.contains(command) then printEntry("  {option.label()}", text: option.description)
+	end 'options'
+end 'printCommandSection'

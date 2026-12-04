@@ -1,0 +1,342 @@
+// A Program is the lowered IR of a whole program, as the modules' lists of functions; the interpreter indexes every function in
+// it, a behaviour's body included, by a number from 1, in the order it finds them.
+
+// convsOf are the conventions of the parameters of a declared function, the receiver of a method counting as the first.
+function convsOf(p ast.Project, decl ast.FuncID) returns project.CountList
+	var convs = project.CountList.create(0)
+	if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).hasReceiver 'receiver'
+		convs.push(ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).selfConv.ordinal)
+	end 'receiver' else if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).isClosure 'closure'
+		convs.push(ast.Convention.convLet.ordinal)
+	end 'closure'
+	for param in ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).params 'params'
+		convs.push(param.conv.ordinal)
+	end 'params'
+	// The area of the result, which the caller lends to be written.
+	for _ in 0 upto ir.resultAreas(ast.TypeSlot.none(), reads: p.types, b: p.builtins, f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl)) 'area'
+		convs.push(ast.Convention.convLet.ordinal)
+	end 'area'
+	if ast.defers(ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl)) 'deferring'
+		// The cell of the message's reply, which `reply.later()` takes.
+		convs.push(ast.Convention.convLet.ordinal)
+	end 'deferring'
+	return convs
+end 'convsOf'
+
+// addFunction indexes a function and the bodies of the behaviours and closures it holds.
+function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList, consumes convs project.CountList)
+	let fi = prog.symbols.count()
+	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), regs: f.regs.count(), frameBoxes: f.frameBoxes, convs: convs)
+	try prog.fnTakesClosure.set(fi, value: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).isClosure) otherwise panic("Program.fnTakesClosure: an index past the end")
+	try prog.fnHasReceiver.set(fi, value: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).hasReceiver) otherwise panic("Program.fnHasReceiver: an index past the end")
+	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
+	paths.push(path.clone())
+	for b in 0 upto f.bodies.count() 'bodies'
+		var child = path.clone()
+		child.push(b)
+		prog.fnChildrenAt(fi).push(prog.symbols.count())
+		var bodyConvs = project.CountList.create(0)
+		if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.bodies.get(b).decl).isClosure 'closure'
+			bodyConvs = convsOf(p, decl: f.bodies.get(b).decl)
+		end 'closure'
+		addFunction(prog, paths: paths, p: p, f: f.bodies.get(b), path: child, convs: bodyConvs)
+	end 'bodies'
+end 'addFunction'
+
+// addTables indexes the tables of the interface values that a function and the bodies in it make, once each, with the
+// function of each method, which every module that boxes such a value has lowered.
+function addTables(mutates prog Program, f ir.IrFunction)
+	for i in 0 upto f.tables.count() 'tables'
+		if not prog.tables.has(f.tables.get(i).symbol) 'new'
+			var methods = project.CountList.create(0)
+			for methodItem in f.tables.get(i).methods 'methods'
+				let fi = try prog.fnByFunc.get(methodItem as Count) otherwise panic("interp: a method of a table has no IR")
+				methods.push(fi)
+			end 'methods'
+			prog.tables.insert(f.tables.get(i).symbol.clone(), value: prog.tableMethods.count())
+			prog.tableMethods.push(methods)
+			prog.tableTypes.push(f.tables.get(i).concrete)
+		end 'new'
+	end 'tables'
+	for b in 0 upto f.bodies.count() 'bodies'
+		addTables(prog, f: f.bodies.get(b))
+	end 'bodies'
+end 'addTables'
+
+// prepareProgram indexes the functions of a program by their declarations, the first that the modules lower for each: an
+// instance that several modules need is lowered by each, and the first is the one that runs.
+function prepareProgram(mutates prog Program, mutates paths CountLists, p ast.Project, modules backend.FunctionLists, entry ast.FuncID)
+	paths.push(project.CountList.create(0))
+	for m in 0 upto modules.count() 'modules'
+		for k in 0 upto modules.get(m).count() 'functions'
+			let decl = modules.get(m).get(k).decl
+			if prog.fnByFunc.has(decl as Count) then continue 'functions'
+			let fi = prog.symbols.count()
+			var path = project.CountList.create(0)
+			path.push(m)
+			path.push(k)
+			prog.fnByFunc.insert(decl as Count, value: fi)
+			addFunction(prog, paths: paths, p: p, f: modules.get(m).get(k), path: path, convs: convsOf(p, decl: decl))
+		end 'functions'
+	end 'modules'
+	for m in 0 upto modules.count() 'tableModules'
+		for tableFunction in modules.get(m) 'tableFunctions'
+			addTables(prog, f: tableFunction)
+		end 'tableFunctions'
+	end 'tableModules'
+	prog.mainFn = try prog.fnByFunc.get(entry as Count) otherwise panic("interp: main has no IR")
+end 'prepareProgram'
+
+// programHashes is whether the code that main reaches calls an entry that makes the hash state (rt.hash.seed, rt.hash.draw
+// and the folds of a span), the calls that reach rt.processHashState in a compiled program, which takes rt.hashAtStart only
+// then. It follows what the link marks live: the functions a function calls, takes the code of, starts or makes a value of,
+// and the methods of the tables it builds; a body written in a function is walked with it.
+function programHashes(prog Program, paths CountLists, modules backend.FunctionLists) returns bool
+	var seen = project.CountList.create(0)
+	for _ in 0 upto prog.symbols.count() 'clear'
+		seen.push(0)
+	end 'clear'
+	var pending = project.CountList.create(0)
+	pending.push(prog.mainFn)
+	try seen.set(prog.mainFn, value: 1) otherwise panic("seen: index out of range")
+	while pending.count() > 0 'walk'
+		let fi = pending.pop()
+		let path = (try paths.get(fi) otherwise panic("paths: index out of range")).clone()
+		if path.count() < 2 then continue 'walk'
+		if reachesHashState(try modules.get(path.get(0)).get(path.get(1)) otherwise panic("modules: index out of range"), prog: prog, seen: seen, pending: pending) then return true
+	end 'walk'
+	return false
+end 'programHashes'
+
+// reachesHashState is whether f, or a body written in it, calls an entry that makes the hash state; the functions it reaches
+// that the walk has not seen go on pending.
+function reachesHashState(f ir.IrFunction, prog Program, mutates seen project.CountList, mutates pending project.CountList) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opCallRuntime 'runtime'
+			let symbol = ir.callRuntimeSymbol(x)
+			if symbol == ir.Rt.rtHashSeed or symbol == ir.Rt.rtHashSeedDraw or symbol == ir.Rt.rtHashBytes or symbol == ir.Rt.rtHashStringBytes then return true
+			continue 'instrs'
+		end 'runtime'
+		var callee = ast.noFunc
+		if x.op == ir.Opcode.opCall then callee = ir.callCallee(f, x: x)
+		if x.op == ir.Opcode.opCodeAddress then callee = ir.codeAddressCallee(f, x: x)
+		if x.op == ir.Opcode.opAsync then callee = ir.asyncCallee(f, x: x)
+		if x.op == ir.Opcode.opFuncValue then callee = ir.funcValueCallee(f, x: x)
+		if callee != ast.noFunc then reach(prog, decl: callee, seen: seen, pending: pending)
+	end 'instrs'
+	for i in 0 upto f.tables.count() 'tables'
+		for method in f.tables.get(i).methods 'methods'
+			reach(prog, decl: method, seen: seen, pending: pending)
+		end 'methods'
+	end 'tables'
+	for b in 0 upto f.bodies.count() 'bodies'
+		if reachesHashState(f.bodies.get(b), prog: prog, seen: seen, pending: pending) then return true
+	end 'bodies'
+	return false
+end 'reachesHashState'
+
+// reach puts the function of a declaration on pending the first time the walk meets it. A declaration with no entry of its
+// own is a body written in a function, which is walked with that function.
+function reach(prog Program, decl ast.FuncID, mutates seen project.CountList, mutates pending project.CountList)
+	if not prog.fnByFunc.has(decl as Count) then return
+	let fi = try prog.fnByFunc.get(decl as Count) otherwise panic("interp: a function the walk met has no index")
+	if (try seen.get(fi) otherwise panic("seen: index out of range")) != 0 then return
+	try seen.set(fi, value: 1) otherwise panic("seen: index out of range")
+	pending.push(fi)
+end 'reach'
+
+// Outcome is what a run did. A program that panics or traps has an exit code like the executable's; a violation is separate from
+// that, and a run that has one stops there.
+export type Outcome
+	export var stdout as String
+	export var stderr as String
+	export var exitCode as ir.Word
+	export var timedOut as bool
+	// unmodelled is whether the run ended at a use of what the native runtime does and the interpreter does not model, which
+	// stderr names.
+	export var unmodelled as bool
+	// deadlocked is whether the run ended in the runtime's deadlock abort (exit deadlockCode), which a program of the fuzz lanes
+	// is written never to meet.
+	export var deadlocked as bool
+	// uncheckedAccess is whether a violation is an access that was lowered with no check, because the checker proved its
+	// index in range or because no slot of its array is empty, and that the check would have failed.
+	export var uncheckedAccess as bool
+	// violations are the reports of the rules the program broke, one to each.
+	export var violations as ast.StringList
+	// frees is every value freed, in the order it was freed: a string by its text, anything else by its kind. Only a run that
+	// asked for it keeps them.
+	export var frees as ast.StringList
+	// behaviours is how many behaviours the program scheduled, so a caller knows whether the schedule mattered.
+	export var behaviours as Count
+	export var steps as Count
+	// oracleFailures are what the oracles of backpressure found (oracles.maxon), which run makes an internal error.
+	export var oracleFailures as ast.StringList
+
+	static function new() returns Outcome
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, steps: 0, oracleFailures: ast.StringList.create(0)}
+	end 'new'
+
+	function freeAt(at Count) returns borrowed String
+		return try frees.get(at) otherwise panic("Outcome.frees: an index past the end")
+	end 'freeAt'
+end 'Outcome'
+
+// liveAtMainEnd is the end of a run whose main returned while what it started still had to run: queued messages, threads that
+// wait or have not begun. The process ends there, so they never run and what they hold is never freed, which is the program's
+// fault, as a leak is: main ends and waits for what it started (an owner's wait, an await) before it returns. What they hold
+// is not reported again as leaks, and the oracles of a run that ended are not asked.
+function liveAtMainEnd(mutates vm Vm)
+	var threads = 0 as Count
+	for t in 1 upto vm.threads.count() 'threads'
+		if not vm.threads.get(t).done then threads = try threads + 1 otherwise panic("interp: more threads than memory")
+	end 'threads'
+	let queued = vm.pending.count() + mutedBehaviours(vm).count()
+	let message = "main returned while {threads} threads and {queued} queued messages had still to run: main ends and waits for what it started before it returns"
+	vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
+end 'liveAtMainEnd'
+
+// leaks are the values still live when the program has ended, which no owner freed.
+function leaks(mutates vm Vm)
+	var count = 0 as Count
+	for o in 1 upto vm.h.oKind.count() 'objects'
+		if vm.h.oFreedFlagAt(o) or vm.h.oImmortalAt(o) then continue 'objects'
+		count = try count + 1 otherwise panic("interp: more leaks than memory")
+		if count <= maxLeaksReported 'reported'
+			var owner = "no owner holds it"
+			if vm.h.oOwnerAt(o) != 0 then owner = "owned by {cellText(vm, c: vm.h.oOwnerAt(o))}"
+			let message = "{objectText(vm, o: o)} is still live at the end of the program, and {owner}"
+			vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
+		end 'reported'
+	end 'objects'
+	if count > maxLeaksReported 'more'
+		let message = "and {count - maxLeaksReported} more values leaked"
+		vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
+	end 'more'
+	let regions = vm.pages.leaked()
+	if regions > 0 'pages'
+		let message = "{regions} page reservation(s) still held at the end of the program, which no release or drop gave back"
+		vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
+	end 'pages'
+end 'leaks'
+
+// CodeText is the text of the instruction, or of the terminator, at a place in a function.
+type CodeText implements FunctionJob
+	var block as Count
+	var pc as ir.Word
+	var text as String
+
+	static function new(block Count, pc ir.Word) returns CodeText
+		return CodeText{block: block, pc: pc, text: ""}
+	end 'new'
+
+	function run(mutates self, p ast.Project, f ir.IrFunction)
+		let first = f.blockAt(block).first
+		if pc < 0 'terminator'
+			text = ir.termText(f, t: f.blockAt(block).term)
+			return
+		end 'terminator'
+		let idx = try first + (pc as Count) otherwise panic("interp: an instruction past memory")
+		if idx < f.blockAt(block).endAt 'instruction'
+			text = ir.instrText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, x: f.instrAt(idx))
+		end 'instruction'
+	end 'run'
+end 'CodeText'
+
+function codeAt(p ast.Project, modules backend.FunctionLists, paths CountLists, fi Count, block Count, pc ir.Word) returns String
+	var job = CodeText.new(block, pc: pc)
+	withFunction(job, p: p, modules: modules, paths: paths, fi: fi)
+	return job.text.clone()
+end 'codeAt'
+
+// violationText is a violation as a report writes it, with the function, the block, the instruction and what happened.
+function violationText(p ast.Project, modules backend.FunctionLists, paths CountLists, vm Vm, v Violation) returns String
+	var place = "the end of the program"
+	var code = ""
+	if v.fn != 0 'placed'
+		let name = vm.prog.symbolAt(v.fn).clone()
+		if v.instr < 0 'terminator'
+			place = "function {name}, block b{v.block}, terminator"
+		end 'terminator' else 'instruction'
+			place = "function {name}, block b{v.block}, instruction #{v.instr}"
+		end 'instruction'
+		let text = codeAt(p, modules: modules, paths: paths, fi: v.fn, block: v.block, pc: v.instr)
+		if text != "" then code = " (`{text}`)"
+	end 'placed'
+	var message = v.message.clone()
+	if v.takenAt != 0 'taken'
+		let taken = codeAt(p, modules: modules, paths: paths, fi: siteFn(v.takenAt), block: siteBlock(v.takenAt), pc: sitePc(v.takenAt))
+		message = "{v.message}{taken}{v.tail}"
+	end 'taken'
+	return "memory-model violation: {violationName(v.kind)} in {place}{code}: {message}"
+end 'violationText'
+
+// run is runChecked's outcome, which an oracle of backpressure or the race oracle (races) that failed makes an internal error: a fault of the model or
+// of the design, which the seed reproduces.
+export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, honoursHashEnvironment bool) returns Outcome
+	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, deadlineMs: deadlineMs, workingDirectory: workingDirectory, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, honoursHashEnvironment: honoursHashEnvironment)
+	if out.oracleFailures.count() > 0 'failed'
+		var input = ""
+		if stdin != "" then input = " with the standard input {goQuote(stdin)}"
+		panic("interp: under the schedule of seed {seed}{input}: {out.oracleFailures.get(0)}")
+	end 'failed'
+	return out
+end 'run'
+
+// runChecked executes the program from main under the schedule of a seed. A run that goes on for more than stepLimit instructions,
+// or for more than deadlineMs milliseconds of real time (noDeadlineMs for none), is stopped. main is the first thread; a behaviour it
+// schedules is another, which runs once it has its service,
+// interleaved with the others where the seed says. The program ends when main has returned, with main's exit code, unless a
+// trap or a violation ends it sooner; what main started and left to run is then a violation (liveAtMainEnd). The program's standard input is stdin, which then ends. races
+// runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
+// honoursHashEnvironment has the run read MAXON_HASH_SEED and MAXON_HASH_TIER, as a program built with --hash-env does.
+function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, honoursHashEnvironment bool) returns Outcome
+	var prog = Program.new()
+	var paths = CountLists.create(0)
+	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
+	var vm = Vm.new(prog, limit: stepLimit, deadlineMs: deadlineMs, workingDirectory: workingDirectory, seed: seed, stdin: stdin.toByteArray())
+	vm.race.enabled = races
+	vm.hash.honoursEnvironment = honoursHashEnvironment
+	// A run that honours the hash environment makes the hash state before main where the program hashes at all, as a
+	// compiled one does (rt.hashAtStart), so that a bad value ends it before main runs.
+	if honoursHashEnvironment and programHashes(vm.prog, paths: paths, modules: modules) 'hashAtStart'
+		try makeHash(vm) otherwise ignore
+	end 'hashAtStart'
+	var job = Interp.new(vm)
+	if job.m.vm.fatal == fatalNone then runScheduler(job, p: p, modules: modules, paths: paths)
+	var out = Outcome.new()
+	out.stdout = String.from(job.m.vm.stdout)
+	out.stderr = String.from(job.m.vm.stderr)
+	out.steps = job.m.vm.steps
+	out.behaviours = job.m.vm.scheduled
+	if job.m.vm.fatal == fatalNone 'finished'
+		out.exitCode = job.m.vm.mainExit
+		if job.m.vm.setExit then out.exitCode = job.m.vm.setExitValue
+		if waitsOn(job.m.vm) 'live'
+			liveAtMainEnd(job.m.vm)
+		end 'live' else 'ended'
+			leaks(job.m.vm)
+			checkEnded(job.m.vm)
+		end 'ended'
+	end 'finished' else if job.m.vm.fatal == fatalExit 'exited'
+		out.exitCode = job.m.vm.exitCode
+	end 'exited' else if job.m.vm.fatal == fatalTimeout 'timedOut'
+		out.timedOut = true
+	end 'timedOut' else if job.m.vm.fatal == fatalUnmodelled 'unmodelled'
+		out.unmodelled = true
+	end 'unmodelled' else if job.m.vm.fatal == fatalDeadlock 'deadlocked'
+		out.exitCode = job.m.vm.exitCode
+		out.deadlocked = true
+	end 'deadlocked'
+	for violation in job.m.vm.violations 'violations'
+		out.violations.push(violationText(p, modules: modules, paths: paths, vm: job.m.vm, v: violation))
+		if violation.kind == provenAccess or violation.kind == emptySlotRead then out.uncheckedAccess = true
+	end 'violations'
+	out.oracleFailures = job.m.vm.oracleFailures.clone()
+	if wantFrees 'frees'
+		for free in job.m.vm.frees 'each'
+			out.frees.push(freeLabel(job.m.vm, o: free))
+		end 'each'
+	end 'frees'
+	return out
+end 'runChecked'

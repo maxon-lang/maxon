@@ -1,0 +1,471 @@
+// siteText is a place in a function, for a report.
+function siteText(vm Vm, site Count) returns String
+	if site == 0 then return "the start of the program"
+	let name = vm.prog.symbolAt(siteFn(site)).clone()
+	let pc = sitePc(site)
+	if pc < 0 then return "{name} b{siteBlock(site)}, terminator"
+	return "{name} b{siteBlock(site)} #{pc}"
+end 'siteText'
+
+// objectText is an object, with where it was made, for a report.
+function objectText(vm Vm, o Count) returns String
+	let kind = vm.h.oKindAt(o)
+	let made = siteText(vm, site: vm.h.oAllocAt(o))
+	if kind == kindString then return "string#{o} {goQuote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
+	return "{kindName(kind)}#{o} (made in {made})"
+end 'objectText'
+
+// cellText is a place, for a report.
+function cellText(vm Vm, c Count) returns String
+	if vm.h.cellHolderAt(c) != 0 then return "a part of {objectText(vm, o: vm.h.cellHolderAt(c))}"
+	if vm.h.cellFrameAt(c) != 0 then return "slot s{vm.h.cellIndexAt(c)} of {vm.prog.symbolAt(slotFunction(vm, c: c))}"
+	return "a place"
+end 'cellText'
+
+// regionText is storage that a borrow, or a change, concerns: a cell, with whatever it holds, or an object.
+function regionText(vm Vm, c Count, o Count) returns String
+	if c != 0 then return cellText(vm, c: c)
+	return objectText(vm, o: o)
+end 'regionText'
+
+function ownerText(vm Vm, o Count) returns String
+	if vm.h.oOwnerAt(o) == 0 then return "no one"
+	return cellText(vm, c: vm.h.oOwnerAt(o))
+end 'ownerText'
+
+// freeLabel names a freed value in the order of frees: a string by its text, anything else by its kind.
+function freeLabel(vm Vm, o Count) returns String
+	if vm.h.oKindAt(o) == kindString then return "string {goQuote(vm.h.textAt(vm.h.oDataAt(o)))}"
+	return kindName(vm.h.oKindAt(o))
+end 'freeLabel'
+
+// violation records a rule broken at the place the run is at, and gives what ends the run.
+function violation(mutates vm Vm, kind Count, consumes message String) returns Halt
+	var v = Violation.make(kind, fn: 0, block: 0, instr: 0, message: message)
+	if vm.top != 0 'placed'
+		v.fn = vm.curFn
+		v.block = vm.curBlock
+		v.instr = vm.curPc
+	end 'placed'
+	vm.violations.push(v)
+	vm.fatal = fatalViolation
+	return Halt.violated
+end 'violation'
+
+// exitWith ends the program as the executable would: a trap, a panic, or main returning.
+function exitWith(mutates vm Vm, code ir.Word) returns Halt
+	vm.exitCode = code
+	vm.fatal = fatalExit
+	return Halt.exited
+end 'exitWith'
+
+// trap is a panic of the program: the compiled code writes the message to standard error and exits with 1.
+function trap(mutates vm Vm, message String) returns Halt
+	return panicLine(vm, prefix: "panic: ", message: message)
+end 'trap'
+
+// trapAt is the panic of the program's own call, which names where it is, as the native runtime's panicAt does.
+function trapAt(mutates vm Vm, location String, message String) returns Halt
+	return panicLine(vm, prefix: "panic at {location}: ", message: message)
+end 'trapAt'
+
+function panicLine(mutates vm Vm, prefix String, message String) returns Halt
+	vm.stderr.append(prefix.toByteArray())
+	vm.stderr.append(message.toByteArray())
+	vm.stderr.push(10 as Byte)
+	return exitWith(vm, code: panicExitCode)
+end 'panicLine'
+
+function timeout(mutates vm Vm) returns Halt
+	vm.fatal = fatalTimeout
+	return Halt.timedOut
+end 'timeout'
+
+// unmodelled ends the run at a use of what the native runtime does and the interpreter has no model of, which is no verdict on
+// the program: the outcome says so (Outcome.unmodelled), with what it was in its standard error, and a caller decides what
+// that is worth.
+function unmodelled(mutates vm Vm, what String) returns Halt
+	vm.stderr.append("interp: {what}\n".toByteArray())
+	vm.fatal = fatalUnmodelled
+	return Halt.unmodelled
+end 'unmodelled'
+
+function requireLive(mutates vm Vm, o Count, what String) throws Halt
+	if vm.h.oFreedFlagAt(o) 'freed'
+		let message = "{objectText(vm, o: o)} is {what} after it was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
+		throw violation(vm, kind: useAfterFree, message: message)
+	end 'freed'
+end 'requireLive'
+
+// live is the object that a handle names, which must exist and must not have been freed.
+function live(mutates vm Vm, o Count, what String) returns Count throws Halt
+	if o == 0 'moved'
+		throw violation(vm, kind: movedUse, message: "{what} uses a value that was moved out or never assigned")
+	end 'moved'
+	try requireLive(vm, o: o, what: what)
+	if vm.tracking then try requireReachable(vm, o: o, what: what)
+	return o
+end 'live'
+
+// newBox makes a record of words, owned by no one yet.
+function newBox(mutates vm Vm, words Count) returns Count
+	let site = vm.site()
+	return vm.h.newBox(words, site: site)
+end 'newBox'
+
+function newString(mutates vm Vm, consumes text String) returns Count
+	let site = vm.site()
+	return vm.h.newString(text, site: site)
+end 'newString'
+
+function newBytes(mutates vm Vm, consumes buf ByteArray) returns Count
+	let site = vm.site()
+	return vm.h.newBytes(buf, site: site)
+end 'newBytes'
+
+function newArray(mutates vm Vm) returns Count
+	let site = vm.site()
+	return vm.h.newArray(site)
+end 'newArray'
+
+function newSharedBox(mutates vm Vm, kind Count) returns Count
+	let site = vm.site()
+	return vm.h.newSharedBox(kind, site: site)
+end 'newSharedBox'
+
+// literal is a string in the executable: it is never freed, and no one owns it.
+function literal(mutates vm Vm, text String) returns Count
+	var knownSlot as Count
+	if vm.h.literals.find(text, slot: knownSlot) 'foundKnown'
+		let o = vm.h.literals.valueAt(knownSlot)
+		return o
+	end 'foundKnown'
+	let o = newString(vm, text: text.clone())
+	try vm.h.oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
+	vm.h.literals.insert(text.clone(), value: o)
+	return o
+end 'literal'
+
+// constantObject is a constant of the executable's data (ir.Datum): made once, its boxes and the strings they hold are
+// immortal, and no one owns them.
+function constantObject(mutates vm Vm, d ir.Datum) returns Count
+	var knownSlot as Count
+	if vm.h.constants.find(d.symbol, slot: knownSlot) 'foundKnown'
+		let o = vm.h.constants.valueAt(knownSlot)
+		return o
+	end 'foundKnown'
+	var objects = project.CountList.create(0)
+	for i in 0 upto d.boxes.count() 'make'
+		let o = match d.boxes.get(i).shape 'shape'
+			words gives newBox(vm, words: ir.datumWordsOf(d.words, first: d.boxes.get(i).first, count: d.boxes.get(i).count))
+			array gives newArray(vm)
+			bytes gives newBytes(vm, buf: ByteArray.create(0))
+		end 'shape'
+		try vm.h.oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
+		objects.push(o)
+	end 'make'
+	for i in 0 upto d.boxes.count() 'fill'
+		let o = try objects.get(i) otherwise panic("objects: index out of range")
+		let box = d.boxes.get(i).clone()
+		var at = 0 as Count
+		for k in 0 upto box.count 'words'
+			let word = d.wordAt(try box.first + k otherwise panic("interp: a constant past memory")).clone()
+			if box.shape == ir.DatumShape.bytes 'byte'
+				vm.h.bufferAt(vm.h.oDataAt(o)).push(try ir.bitsOfWord(word.value) as Byte otherwise panic("interp: an element of a packed constant is no byte"))
+				continue 'words'
+			end 'byte'
+			var c = 0 as Count
+			if box.shape == ir.DatumShape.words 'field'
+				c = try vm.h.oDataAt(o) + at otherwise panic("interp: a constant past memory")
+				at = try at + ir.datumWordWidth(word) otherwise panic("interp: a constant past memory")
+			end 'field' else 'element'
+				c = vm.h.newCell(o)
+				vm.h.elementAt(vm.h.oDataAt(o)).push(c)
+			end 'element'
+			let ref = constantWordRef(vm, d: d, word: word, objects: objects)
+			try vm.h.cellN.set(c, value: constantWordNum(word)) otherwise panic("Heap.cellN: an index past the end")
+			try vm.h.cellR.set(c, value: ref) otherwise panic("Heap.cellR: an index past the end")
+		end 'words'
+	end 'fill'
+	vm.h.constants.insert(d.symbol.clone(), value: try objects.get(d.root) otherwise panic("objects: index out of range"))
+	return try objects.get(d.root) otherwise panic("objects: index out of range")
+end 'constantObject'
+
+// constantWordNum is the number a cell of a constant holds: the word itself for a scalar, 0 for a reference.
+function constantWordNum(word ir.DatumWord) returns ir.Word
+	return match word.part 'part'
+		scalar gives word.value
+		text gives 0 as ir.Word
+		box gives 0 as ir.Word
+	end 'part'
+end 'constantWordNum'
+
+// constantWordRef is the object a cell of a constant holds: a string literal, another box of the constant, or 0 for a
+// scalar.
+function constantWordRef(mutates vm Vm, d ir.Datum, word ir.DatumWord, objects project.CountList) returns ir.Word
+	let o = match word.part 'part'
+		scalar gives 0 as Count
+		text gives literal(vm, text: d.textAt(try word.value as Count otherwise panic("interp: a string of a constant that is not one")))
+		box gives (try objects.get(try word.value as Count otherwise panic("interp: a box of a constant that is not one")) otherwise panic("objects: index out of range"))
+	end 'part'
+	return try o as ir.Word otherwise panic("interp: a handle past a word")
+end 'constantWordRef'
+
+// isConstant is whether an object is part of a constant of the executable's data, which is never written or dropped: an
+// immortal object that is no string and no empty case.
+function isConstant(vm Vm, o Count) returns bool
+	return vm.h.oImmortalAt(o) and vm.h.oKindAt(o) != kindString and vm.h.oKindAt(o) != kindNone
+end 'isConstant'
+
+// noneObject is the one object of kindNone.
+function noneObject(mutates vm Vm) returns Count
+	if vm.h.none == 0 'first'
+		let o = vm.h.newObject(kindNone, site: 0)
+		try vm.h.oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
+		vm.h.none = o
+	end 'first'
+	return vm.h.none
+end 'noneObject'
+
+// nullOf is the handle a comparison sees of the object o: 0 for the empty case, which native code holds as 0.
+function nullOf(vm Vm, o Count) returns Count
+	if o != 0 and o == vm.h.none then return 0
+	return o
+end 'nullOf'
+
+// requireWritable refuses a write to, or a move out of, a place of a constant.
+function requireWritable(mutates vm Vm, c Count, what String) throws Halt
+	let holder = vm.h.cellHolderAt(c)
+	if holder != 0 and isConstant(vm, o: holder) 'constant'
+		throw violation(vm, kind: ownership, message: "{what} changes {objectText(vm, o: holder)}, a constant of the executable, which is never written")
+	end 'constant'
+end 'requireWritable'
+
+// adopt stores an object into a place that owns what it holds. The value must be in flight, owned by no one: a value that has
+// an owner is moved first, and one that is stored twice would be freed twice. What the place held must be gone already, or it
+// is leaked.
+function adopt(mutates vm Vm, c Count, o Count, what String) throws Halt
+	let old = vm.h.refOf(c)
+	if old != 0 and not vm.h.oImmortalAt(old) and not vm.h.oFreedFlagAt(old) and vm.h.heldBy(old, c: c) 'lost'
+		let message = "{what} overwrites {objectText(vm, o: old)}, which {cellText(vm, c: c)} still owns: the old value is lost without being dropped"
+		throw violation(vm, kind: leak, message: message)
+	end 'lost'
+	if o == 0 'moved'
+		throw violation(vm, kind: movedUse, message: "{what} stores a value that was moved out or never assigned")
+	end 'moved'
+	try requireLive(vm, o: o, what: "stored")
+	// Storing an immortal value records nothing.
+	if not vm.h.oImmortalAt(o) 'mortal'
+		if vm.h.isShared(o) 'shared'
+			vm.h.addHolder(o, c: c)
+		end 'shared' else 'owned'
+			if vm.h.oOwnerAt(o) != 0 'twice'
+				let message = "{what} stores {objectText(vm, o: o)} into {cellText(vm, c: c)}, but {cellText(vm, c: vm.h.oOwnerAt(o))} still owns it: a value has one owner, so it must be moved first"
+				throw violation(vm, kind: ownership, message: message)
+			end 'twice'
+			try vm.h.oOwner.set(o, value: c) otherwise panic("Heap.oOwner: an index past the end")
+		end 'owned'
+	end 'mortal'
+	try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
+	try vm.h.cellR.set(c, value: try o as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("Heap.cellR: an index past the end")
+end 'adopt'
+
+// isManaged is whether a register holds an object, as against a scalar or an address.
+function isManaged(f ir.IrFunction, r ir.Reg) returns bool
+	return ir.owning(f.regAt(try r as Count otherwise panic("interp: a register that does not exist")))
+end 'isManaged'
+
+// store puts a register's value in a place, as an owner when the register is managed.
+function store(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String) throws Halt
+	try requireWritable(vm, c: c, what: what)
+	if isManaged(f, r: src) 'managed'
+		let o = vm.ref(src)
+		try adopt(vm, c: c, o: o, what: what)
+		return
+	end 'managed'
+	let at = vm.regAt(src)
+	try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
+	try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+end 'store'
+
+// release takes the object out of a place and leaves it empty, as its owner gives it away or frees it: the object, or 0 when
+// the place holds none.
+function release(mutates vm Vm, c Count, what String) returns Count throws Halt
+	let o = vm.h.refOf(c)
+	if o == 0 then return 0
+	try requireWritable(vm, c: c, what: what)
+	try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
+	try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+	if vm.h.oImmortalAt(o) then return o
+	if vm.h.oFreedFlagAt(o) 'freed'
+		let message = "{what}: {objectText(vm, o: o)} was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))} but {cellText(vm, c: c)} still holds it"
+		throw violation(vm, kind: useAfterFree, message: message)
+	end 'freed'
+	if not vm.h.heldBy(o, c: c) 'foreign'
+		let message = "{what}: {cellText(vm, c: c)} holds {objectText(vm, o: o)}, but it is not that place's to give up: {ownerText(vm, o: o)} owns it"
+		throw violation(vm, kind: ownership, message: message)
+	end 'foreign'
+	if vm.h.isShared(o) 'shared'
+		vm.h.removeHolder(o, c: c)
+	end 'shared' else 'owned'
+		try vm.h.oOwner.set(o, value: 0) otherwise panic("Heap.oOwner: an index past the end")
+	end 'owned'
+	return o
+end 'release'
+
+// drop frees an object and everything it owns, or lowers the count of a shared one by the one owner that is dropping it. The
+// object must be in flight: its owner has given it up.
+function drop(mutates vm Vm, o Count) throws Halt
+	if isConstant(vm, o: o) 'constant'
+		throw violation(vm, kind: ownership, message: "{objectText(vm, o: o)} is a constant of the executable, which is never dropped")
+	end 'constant'
+	if vm.h.oImmortalAt(o) then return
+	if vm.h.isShared(o) 'shared'
+		try unref(vm, o: o)
+		return
+	end 'shared'
+	if vm.h.oFreedFlagAt(o) 'twice'
+		let message = "{objectText(vm, o: o)} was already freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
+		throw violation(vm, kind: doubleFree, message: message)
+	end 'twice'
+	if vm.h.oOwnerAt(o) != 0 'owned'
+		let message = "{objectText(vm, o: o)} is dropped while {cellText(vm, c: vm.h.oOwnerAt(o))} still owns it"
+		throw violation(vm, kind: ownership, message: message)
+	end 'owned'
+	try changed(vm, c: 0, o: o)
+	try free(vm, o: o)
+end 'drop'
+
+// unref is one owner of a frozen value or a service letting go: the value is freed when the last one does.
+function unref(mutates vm Vm, o Count) throws Halt
+	if vm.h.oFreedFlagAt(o) 'twice'
+		let message = "{objectText(vm, o: o)} was already freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
+		throw violation(vm, kind: doubleFree, message: message)
+	end 'twice'
+	let at = vm.h.oDataAt(o)
+	vm.h.sharedAt(at).count = try vm.h.sharedAt(at).count - 1 otherwise panic("interp: a count below the word")
+	if vm.h.sharedAt(at).count < 0 'below'
+		let message = "the count of {objectText(vm, o: o)} fell below 0"
+		throw violation(vm, kind: countWrong, message: message)
+	end 'below'
+	if vm.h.sharedAt(at).count == 0 then try free(vm, o: o)
+end 'unref'
+
+function free(mutates vm Vm, o Count) throws Halt
+	if vm.h.oFreedFlagAt(o) 'twice'
+		let message = "{objectText(vm, o: o)} was already freed at {siteText(vm, site: vm.h.oFreedAtAt(o))} while freeing what contains it"
+		throw violation(vm, kind: doubleFree, message: message)
+	end 'twice'
+	if vm.h.isShared(o) 'shared'
+		let at = vm.h.oDataAt(o)
+		if vm.h.sharedAt(at).holders.count() > 0 or vm.h.sharedAt(at).queue.count() > 0 or vm.h.sharedAt(at).running != 0 'referenced'
+			let message = "{objectText(vm, o: o)} is freed while it is still referenced: {vm.h.sharedAt(at).holders.count()} place(s) hold it and {vm.h.sharedAt(at).queue.count()} behaviour(s) wait for it"
+			throw violation(vm, kind: countWrong, message: message)
+		end 'referenced'
+	end 'shared'
+	if keepsRecord(vm, o: o) 'record'
+		vm.h.sharedAt(vm.h.oDataAt(o)).released = true
+	end 'record' else 'freed'
+		markFreed(vm, o: o)
+	end 'freed'
+	let kind = vm.h.oKindAt(o)
+	let data = vm.h.oDataAt(o)
+	if kind == kindString or kind == kindBytes then return
+	if kind == kindBox 'box'
+		var marked as Count
+		if vm.nativeBoxes.find(o, slot: marked) 'native'
+			let code = vm.nativeBoxes.valueAt(marked)
+			try releaseNative(vm, o: o, code: code)
+		end 'native'
+		for i in 0 upto vm.h.oSizeAt(o) 'fields'
+			try freeCell(vm, c: vm.h.field(o, i: i))
+		end 'fields'
+		return
+	end 'box'
+	if kind == kindFrozen 'frozen'
+		let contents = vm.h.field(o, i: 0)
+		try freeCell(vm, c: contents)
+		return
+	end 'frozen'
+	if kind == kindService 'service'
+		let first = vm.h.field(o, i: 0)
+		let ending = vm.h.sharedAt(data).ending
+		if ending == 0 'plain'
+			try freeCell(vm, c: first)
+			return
+		end 'plain'
+		// The value leaves the service and is in flight until its destructor takes it.
+		let n = vm.h.cellNAt(first)
+		let r = vm.h.cellRAt(first)
+		if vm.h.refOf(first) != 0 'holds'
+			_ = try release(vm, c: first, what: "freeing a service")
+			vm.endingFn.push(ending)
+			vm.endingN.push(n)
+			vm.endingR.push(r)
+		end 'holds'
+		return
+	end 'service'
+	if kind == kindClosure 'closure'
+		for i in 0 upto vm.h.sharedAt(data).owned.count() 'captures'
+			let c = vm.h.field(o, i: captureWord(i))
+			if vm.h.sharedAt(data).ownedAt(i) 'owned'
+				try freeCell(vm, c: c)
+			end 'owned' else 'held'
+				try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
+				try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+			end 'held'
+		end 'captures'
+		return
+	end 'closure'
+	if kind == kindArray 'array'
+		for i in 0 upto vm.h.elementAt(data).count() 'each'
+			let element = try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")
+			try freeCell(vm, c: element)
+		end 'each'
+		vm.h.freeElementPlaces(o)
+		return
+	end 'array'
+	if kind == kindPromise 'promise'
+		try dropPromise(vm, row: data)
+		return
+	end 'promise'
+	if kind == kindReply 'reply'
+		dropDeferredReply(vm, row: data)
+		return
+	end 'reply'
+	panic("interp: unknown object kind {kind}")
+end 'free'
+
+// markFreed is where an object stops being live, which every free of one goes through.
+function markFreed(mutates vm Vm, o Count)
+	try vm.h.oFreed.set(o, value: true) otherwise panic("Heap.oFreed: an index past the end")
+	try vm.h.oFreedAt.set(o, value: vm.site()) otherwise panic("Heap.oFreedAt: an index past the end")
+	try vm.h.oOwner.set(o, value: 0) otherwise panic("Heap.oOwner: an index past the end")
+	vm.frees.push(o)
+end 'markFreed'
+
+// freeCell frees what a place owns, as part of freeing the object the place belongs to.
+function freeCell(mutates vm Vm, c Count) throws Halt
+	if vm.h.cellLentAt(c) 'lent'
+		try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
+		try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+		try vm.h.cellLent.set(c, value: false) otherwise panic("Heap.cellLent: an index past the end")
+		return
+	end 'lent'
+	let o = try release(vm, c: c, what: "freeing its owner")
+	if o != 0 and not vm.h.oImmortalAt(o) 'owned'
+		if vm.h.isShared(o) 'shared'
+			try unref(vm, o: o)
+		end 'shared' else 'plain'
+			try free(vm, o: o)
+		end 'plain'
+	end 'owned'
+end 'freeCell'
+
+// dropCell drops what a place owns, if it owns anything, and leaves it empty.
+function dropCell(mutates vm Vm, c Count) throws Halt
+	if vm.h.refOf(c) == 0 then return
+	try changed(vm, c: c, o: 0)
+	let o = try release(vm, c: c, what: "a drop")
+	if o != 0 then try drop(vm, o: o)
+end 'dropCell'

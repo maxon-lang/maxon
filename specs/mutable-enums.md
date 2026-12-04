@@ -41,6 +41,7 @@ error E2013: specs/mutable-enums/error.assign-to-let-enum-binding.maxon:12:20: '
 ```
 
 <!-- test: mutable-payload-of-a-parameter -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A union-typed PARAMETER is a mutable scrutinee for a field write, so its payload binding takes one — and the
 write lands in the caller's record, which is what the exit code reads back.
 ```maxon
@@ -80,6 +81,7 @@ end 'main'
 ```
 
 <!-- test: parameter-payload-to-a-writing-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The cross-function half of the same rule: the payload is handed to a callee that writes a field of it, which
 is the callee's question rather than the arm's own. A parameter scrutinee's payload may fill that position, for a
 field write only.
@@ -124,6 +126,7 @@ end 'main'
 ```
 
 <!-- test: a-temporary-scrutinee-payload-is-writable -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 ⚖ A union constructed AT the `match` is a temporary this frame owns and nothing else holds, so its payload
 binding is writable: the callee below writes `c`, and the arm reads the write back.
 ```maxon
@@ -159,6 +162,7 @@ end 'main'
 ```
 
 <!-- test: a-let-scrutinee-payload-record-is-written-by-a-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 ⚖ A `let` local is NOT a mutable scrutinee, so its payload cannot be REASSIGNED, but `let` forbids only
 reassignment: the payload binding names a record, and a callee that writes the record writes it in place.
 ```maxon
@@ -218,7 +222,7 @@ type Holder
 	export let settle as Settle
 
 	static function create(settle Settle) returns Self
-		return Self{settle: settle}
+		return Self{settle: settle.clone()}
 	end 'create'
 end 'Holder'
 
@@ -231,20 +235,20 @@ type Registry
 		return Self{held: HolderArray.create(0)}
 	end 'create'
 
-	function keep(settle Settle)
+	function keep(mutates self, settle Settle)
 		self.held.push(Holder.create(settle))
 	end 'keep'
 
-	function run(count Integer)
+	function run(mutates self, count Integer)
 		self.keep(Settle.someMoved(count))
 		self.keep(Settle.moved)
 	end 'run'
 end 'Registry'
 
 function main() returns ExitCode
-	let registry = Registry.create()
+	var registry = Registry.create()
 	registry.run(3)
-	return registry.held.count() as ExitCode
+	return try registry.held.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -266,7 +270,7 @@ type Holder
 	export let settle as Settle
 
 	static function create(settle Settle) returns Self
-		return Self{settle: settle}
+		return Self{settle: settle.clone()}
 	end 'create'
 end 'Holder'
 
@@ -279,20 +283,20 @@ type Registry
 		return Self{held: HolderArray.create(0)}
 	end 'create'
 
-	function keep(settle Settle)
+	function keep(mutates self, settle Settle)
 		self.held.push(Holder.create(settle))
 	end 'keep'
 
-	function run(count Integer)
+	function run(mutates self, count Integer)
 		let settle = Settle.someMoved(count)
 		self.keep(settle)
 	end 'run'
 end 'Registry'
 
 function main() returns ExitCode
-	let registry = Registry.create()
+	var registry = Registry.create()
 	registry.run(3)
-	return registry.held.count() as ExitCode
+	return try registry.held.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -314,7 +318,7 @@ type Holder
 	export let settle as Settle
 
 	static function create(settle Settle) returns Self
-		return Self{settle: settle}
+		return Self{settle: settle.clone()}
 	end 'create'
 end 'Holder'
 
@@ -327,11 +331,11 @@ type Registry
 		return Self{held: HolderArray.create(0)}
 	end 'create'
 
-	function keep(settle Settle)
+	function keep(mutates self, settle Settle)
 		self.held.push(Holder.create(settle))
 	end 'keep'
 
-	function run(count Integer)
+	function run(mutates self, count Integer)
 		let settle = Settle.someMoved(count)
 		self.keep(settle)
 		self.keep(settle)
@@ -339,9 +343,9 @@ type Registry
 end 'Registry'
 
 function main() returns ExitCode
-	let registry = Registry.create()
+	var registry = Registry.create()
 	registry.run(3)
-	return registry.held.count() as ExitCode
+	return try registry.held.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -365,7 +369,7 @@ type Holder
 	export let settle as Settle
 
 	static function create(settle Settle) returns Self
-		return Self{settle: settle}
+		return Self{settle: settle.clone()}
 	end 'create'
 end 'Holder'
 
@@ -378,23 +382,23 @@ type Registry
 		return Self{held: HolderArray.create(0)}
 	end 'create'
 
-	function keep(settle Settle)
+	function keep(mutates self, settle Settle)
 		self.held.push(Holder.create(settle))
 	end 'keep'
 
-	function run(count Integer)
+	function run(mutates self, count Integer)
 		let settle = Settle.someMoved(count)
-		let spare = SettleArray.create(0)
-		spare.push(settle)
+		var spare = SettleArray.create(0)
+		spare.push(settle.clone())
 		self.keep(settle)
 		spare.clear()
 	end 'run'
 end 'Registry'
 
 function main() returns ExitCode
-	let registry = Registry.create()
+	var registry = Registry.create()
 	registry.run(3)
-	return registry.held.count() as ExitCode
+	return try registry.held.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -402,6 +406,7 @@ end 'main'
 ```
 
 <!-- test: a-var-scrutinee-from-a-call-writes-through-its-payload-binding -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A match binding follows its scrutinee BINDING: a `var` gives writable bindings whatever produced its value, so
 a `var` holding a call's result takes the same payload write a `var` holding a constructed union does.
 
@@ -432,12 +437,10 @@ end 'makeSlot'
 function main() returns ExitCode
 	let s = makeSlot()
 	var seen = 0 as Integer
-
 	match s 'step'
 		holding(c) then c.raise()
 		empty then seen = 1
 	end 'step'
-
 	match s 'read'
 		holding(c) then return c.n + seen
 		empty then return 0
@@ -449,6 +452,7 @@ end 'main'
 ```
 
 <!-- test: a-let-scrutinee-from-a-call-writes-through-its-payload-record -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The twin: the same call result bound by a `let` gives bindings that cannot be reassigned, but the record a binding names is written in place all the same.
 
 ```maxon
@@ -478,12 +482,10 @@ end 'makeSlot'
 function main() returns ExitCode
 	let s = makeSlot()
 	var seen = 0 as Integer
-
 	match s 'step'
 		holding(c) then c.raise()
 		empty then seen = 1
 	end 'step'
-
 	match s 'read'
 		holding(c) then return c.n + seen
 		empty then return 0

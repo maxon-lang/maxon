@@ -1,0 +1,30 @@
+// A sender in another module than the service names the error of a send as the service does, `lib.Sink.take.sendError`, in the
+// `throws` clause that propagates it and in the parameter of the function that ends it, which matches the case and ends the token
+// the error gives back.
+//> sink: ended token 1
+//> main: ended token 2 with seven
+function offer(sink lib.Sink.handle, consumes token lib.Token, consumes label String) throws lib.Sink.take.sendError
+	try sink.take(token, label: label)
+end 'offer'
+
+function settle(consumes refused lib.Sink.take.sendError)
+	match consumes refused 'why'
+		serviceStopped(token, label) then token.end("main", note: " with {label}")
+	end 'why'
+end 'settle'
+
+function main() returns ExitCode
+	let sink = spawn lib.Sink.create()
+	let stopped = sink.stopped()
+	try offer(sink, token: lib.Token.make(1), label: "one") otherwise (e) 'refused'
+		settle(e)
+	end 'refused'
+	sink.handle.shutdown()
+	await stopped
+	try offer(sink, token: lib.Token.make(2), label: "seven") otherwise (e) 'refused'
+		settle(e)
+	end 'refused'
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'

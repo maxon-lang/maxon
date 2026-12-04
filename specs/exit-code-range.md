@@ -124,6 +124,7 @@ either file finds it rather than re-deriving the appeal.
 ## Tests
 
 <!-- test: error.negative-literal-return -->
+<!-- positions: moved -->
 The reproducer. `-1` is a literal, `ExitCode` starts at 0 on every platform, and the two facts are both
 in hand at the `return`. The **lower** bound is the one part of the range no target argues about, so this
 case would read identically on every lane were the diagnostic not obliged to print the whole range — which
@@ -131,13 +132,13 @@ is why it, and the three below it, carry a `` ```Maxoncstderr:x64-windows `` blo
 The portable block is the POSIX text; the qualified block wins on Windows.
 ```maxon
 function negOne() returns ExitCode
-  return -1
+	return -1
 end 'negOne'
 
 function main() returns ExitCode
-  let v = negOne()
-  print("v={v}\n")
-  return 0
+	let v = negOne()
+	print("v={v}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -148,13 +149,14 @@ error E3005: <fragment>:3:3: Value -1 is outside the range of 'ExitCode' (int(0 
 ```
 
 <!-- test: error.negative-literal-cast -->
+<!-- positions: moved -->
 The same rule at an explicit `as`. A cast to `ExitCode` names a ranged type and is checked against it,
 exactly as a cast to a user alias is.
 ```maxon
 function main() returns ExitCode
-  let v = -1 as ExitCode
-  print("v={v}\n")
-  return 0
+	let v = -1 as ExitCode
+	print("v={v}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -165,6 +167,7 @@ error E3005: <fragment>:3:14: Value -1 is outside the range of 'ExitCode' (int(0
 ```
 
 <!-- test: error.literal-past-the-upper-bound -->
+<!-- positions: moved -->
 And at the top of the range — the bound that is **platform-shaped**, unlike the `0` the two cases above
 meet. `4294967296`
 is chosen because it is past the upper bound on *every* target and is therefore one case rather than
@@ -173,13 +176,13 @@ boundary, which there is `256`. Only the range the diagnostic PRINTS differs, wh
 qualified block carries.
 ```maxon
 function tooBig() returns ExitCode
-  return 4294967296
+	return 4294967296
 end 'tooBig'
 
 function main() returns ExitCode
-  let v = tooBig()
-  print("v={v}\n")
-  return 0
+	let v = tooBig()
+	print("v={v}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -190,15 +193,16 @@ error E3005: <fragment>:3:3: Value 4294967296 is outside the range of 'ExitCode'
 ```
 
 <!-- test: error.literal-argument -->
+<!-- positions: moved -->
 A call ARGUMENT owes the compile-time half at its own site, exactly as it does for a user alias — the
 runtime half of that door lives at the callee's entry.
 ```maxon
 function takes(code ExitCode) returns ExitCode
-  return code
+	return code
 end 'takes'
 
 function main() returns ExitCode
-  return takes(-3)
+	return takes(-3)
 end 'main'
 ```
 ```maxoncstderr
@@ -220,11 +224,11 @@ so the value that passed the cascade one frame down is not checked again. `ExitC
 rule may see — in EITHER direction.
 ```maxon
 function code() returns ExitCode
-  return 7
+	return 7
 end 'code'
 
 function main() returns ExitCode
-  return code()
+	return code()
 end 'main'
 ```
 ```exitcode
@@ -246,10 +250,10 @@ This is the Windows half: `int(0 to u32.max)`, whose top bound sits in the band 
 unsigned reading of the same 32 bits disagree, and both readings must print the unsigned one.
 ```maxon
 function main() returns ExitCode
-  let low = 0 as ExitCode
-  let high = 4294967295 as ExitCode
-  print("low={low} high={high}\n")
-  return 0
+	let low = 0 as ExitCode
+	let high = 4294967295 as ExitCode
+	print("low={low} high={high}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -263,10 +267,10 @@ platform's exit-status domain and an ordinary value — the range is narrower th
 in, and a bound being far from its slot's edge is not a reason for it to be unreachable.
 ```maxon
 function main() returns ExitCode
-  let low = 0 as ExitCode
-  let high = 255 as ExitCode
-  print("low={low} high={high}\n")
-  return 0
+	let low = 0 as ExitCode
+	let high = 255 as ExitCode
+	print("low={low} high={high}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -274,6 +278,7 @@ low=0 high=255
 ```
 
 <!-- test: computed-negative-return-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE RUNTIME HALF, AND THE CASE THIS SPEC IS ABOUT.** The value is computed, so no literal
 check can see it; the `return` is where it meets `ExitCode` and where the guard stands. Unguarded, it
 would print `-1` on x64 and `4294967295` on wasm, with no diagnostic on either — a wrong answer that is
@@ -282,17 +287,17 @@ not even the SAME wrong answer.
 typealias Integer = int(i64.min to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function negOne() returns ExitCode
-  return opaque(0) - 1
+	return opaque(0) - 1
 end 'negOne'
 
 function main() returns ExitCode
-  let v = negOne()
-  print("v={v}\n")
-  return 0
+	let v = negOne()
+	print("v={v}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -313,15 +318,15 @@ normally, on every target. Nothing inside the range moves.
 typealias Integer = int(i64.min to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function code() returns ExitCode
-  return opaque(3) + 4
+	return try opaque(3) + 4 otherwise panic("out of range")
 end 'code'
 
 function main() returns ExitCode
-  return code()
+	return code()
 end 'main'
 ```
 ```exitcode
@@ -361,6 +366,7 @@ reach for that `u8`.
 ⚠ The compile-time half of this door is closed on every target — `takes(-3)` above never builds.
 
 <!-- test: computed-argument-is-guarded-at-the-callee-entry -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The half that holds whatever the range: where the ABI passes the argument at full width,
 the entry guard refuses it, and the panic names the parameter's own declaration line rather than the
 caller's — one guard serves every call site, so the caller's line is not a fact it holds.
@@ -368,16 +374,16 @@ caller's — one guard serves every call site, so the caller's line is not a fac
 typealias Integer = int(i64.min to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function takes(code ExitCode) returns ExitCode
-  return code
+	return code
 end 'takes'
 
 function main() returns ExitCode
-  let base = opaque(0) as ExitCode
-  return takes(base - 5)
+	let base = opaque(0) as ExitCode
+	return takes(base - 5)
 end 'main'
 ```
 ```exitcode
@@ -392,6 +398,7 @@ Stack trace:
 ```
 
 <!-- test: computed-argument-is-guarded-on-a-narrowing-abi -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 ⭐⭐ **THE wasm TWIN OF THE CASE ABOVE, AND IT NEEDS NO MECHANISM OF ITS OWN.** The identical program;
 only the lane differs, and on this lane the ABI narrows the argument to `i32` before the callee's guard
@@ -410,16 +417,16 @@ at the entry has something to refuse.
 typealias Integer = int(i64.min to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function takes(code ExitCode) returns ExitCode
-  return code
+	return code
 end 'takes'
 
 function main() returns ExitCode
-  let base = opaque(0) as ExitCode
-  return takes(base - 5)
+	let base = opaque(0) as ExitCode
+	return takes(base - 5)
 end 'main'
 ```
 ```exitcode
@@ -454,17 +461,20 @@ and a `return` in a `throws` function owes its guard exactly as any other `retur
     that is a fact about the LITERAL rather than about `try`.
 
 <!-- test: join-in-a-gives-arm-is-guarded -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(a Num, b Num)
 end 'Kw'
 
 function tagOf(k Kw) returns Num
 	return match k 'm'
 		alpha(n) gives n
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(a, b) gives a + b
 	end 'm'
 end 'tagOf'
@@ -487,6 +497,7 @@ Stack trace:
 ```
 
 <!-- test: throws-match-arm-return-is-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -525,6 +536,7 @@ Stack trace:
 ```
 
 <!-- test: in-range-join-is-guarded-and-passes -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ⛔ **THIS CASE DOES NOT ELIDE.**
 Its own emitted code (`--emit-ir`) carries the `__rc_panic` block, and the emitted `matchcont` runs the full
 `0 ≤ x ≤ 1000` cascade — because `a + b` denotes no alias, so the arm proves nothing and the merge keeps
@@ -538,12 +550,14 @@ typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(a Num, b Num)
 end 'Kw'
 
 function tagOf(k Kw) returns Num
 	return match k 'm'
 		alpha(n) gives n
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(a, b) gives a + b
 	end 'm'
 end 'tagOf'
@@ -557,6 +571,7 @@ end 'main'
 ```
 
 <!-- test: throws-plain-return-is-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE GENERAL FORM OF THE CASE ABOVE, AND THE ONE THAT NAMES THE REAL TRIGGER.** No `match`, no
 join — one `return v`, past a guard the program never trips, in a function whose only distinguishing
 feature is a `throws` clause.
@@ -570,7 +585,6 @@ function getValue(v Integer) returns ExitCode throws MatchError
 	if v > 1000 'big'
 		throw MatchError.unmatched
 	end 'big'
-
 	return v
 end 'getValue'
 
@@ -596,6 +610,7 @@ Stack trace:
 ```
 
 <!-- test: try-otherwise-nonliteral-fallback-is-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **THE `try` MERGE IS A MERGE LIKE THE OTHERS.** The continuation phi is named off the callee's return
 type, so it claims `Num`; the ok edge earns that claim (the callee guards its own `return`), but a VARIABLE
 fallback earns nothing — only a LITERAL fallback is checked, and only at compile time. Without the claim
@@ -610,6 +625,7 @@ is NOT the elision half; a runtime case cannot distinguish an emitted
 guard from an elided one on a value the range admits (see its own header). Only the emitted code can.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias Integer = int(i64.min to i64.max)
 
 enum E

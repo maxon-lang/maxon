@@ -17,7 +17,7 @@ case " $TestCorporaJobs " in
 esac
 
 compiler="$(maxon_compiler_path .)"
-[ -x "$compiler" ] || { echo "$script: no compiler at $compiler — run \`./maxon-bin/.maxon/maxon run build\` at the repo root" >&2; exit 1; }
+[ -x "$compiler" ] || { echo "$script: no compiler at $compiler — run \`./gate.sh build\` at the repo root" >&2; exit 1; }
 
 lane="$(maxon_host_target)"
 out="temp/run-test-corpora"

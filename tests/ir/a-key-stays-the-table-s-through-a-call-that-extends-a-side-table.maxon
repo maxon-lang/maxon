@@ -1,0 +1,53 @@
+// A function that pushes to a table and grows a side table to it with extend(to:) keeps the table, as extend only grows the side
+// table and reads the table: a key known before a call of it, or of a method that does the same on its record, still gets with
+// no `bounds` after it.
+// expect-ir: afterGrow has no bounds
+// expect-ir: afterAdd has no bounds
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, Count)
+
+typealias Weights = SideTable with (NodeKey, Count)
+
+type Graph
+	var nodes as Nodes
+	var weights as Weights
+
+	static function make() returns Graph
+		let nodes = Nodes.create()
+		let weights = nodes.side(0 as Count)
+		return Graph{nodes: nodes, weights: weights}
+	end 'make'
+
+	function add(mutates self, v Count) returns NodeKey
+		let k = nodes.push(v)
+		weights.extend(to: nodes)
+		return k
+	end 'add'
+end 'Graph'
+
+function grow(mutates t Nodes, mutates w Weights, v Count)
+	_ = t.push(v)
+	w.extend(to: t)
+end 'grow'
+
+function afterGrow(mutates t Nodes, mutates w Weights) returns Count
+	let k = t.push(3)
+	w.extend(to: t)
+	grow(t, w: w, v: 4)
+	return t.get(k)
+end 'afterGrow'
+
+function afterAdd(mutates g Graph) returns Count
+	let k = g.nodes.push(5)
+	_ = g.add(6)
+	return g.nodes.get(k)
+end 'afterAdd'
+
+function main() returns ExitCode
+	var t = Nodes.create()
+	var w = t.side(0 as Count)
+	var g = Graph.make()
+	print("{afterGrow(t, w: w)} {afterAdd(g)} {t.count()} {w.count()} {g.weights.count()}\n")
+	return 0
+end 'main'

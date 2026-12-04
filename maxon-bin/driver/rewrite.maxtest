@@ -1,0 +1,60 @@
+let blockIfProgram = "function f(x Count) returns Count\n\tif x > 1 'big'\n\t\treturn 2\n\tend 'big'\n\treturn x\nend 'f'\n"
+
+let lineIfProgram = "function f(x Count) returns Count\n\tif x > 1 then return 2\n\treturn x\nend 'f'\n"
+
+// lineIfScratch is a directory of the temporary files, made empty, whose name is the process's and the test's.
+function lineIfScratch(test String) returns FilePath
+	let root = try FilePath.from(ast.temporaryPath("rewrite-line-if-{Process.id()}-{test}")) otherwise panic("the scratch directory of {test} is not a path")
+	removeTree(root.toString())
+	if not Directory.create(root) then panic("the directory {root.toString()} cannot be made")
+	return root
+end 'lineIfScratch'
+
+// lineIfSource writes text as the file name of the directory root, and gives its path.
+function lineIfSource(root FilePath, name String, text String) returns FilePath
+	let path = try FilePath.from(project.joinPath(root.toString(), name: name)) otherwise panic("{name} is not a path")
+	try File.writeText(path, content: text) otherwise panic("{path.toString()} cannot be written")
+	return path
+end 'lineIfSource'
+
+function lineIfRootOf(root FilePath) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	paths.push(root.toString().clone())
+	return paths
+end 'lineIfRootOf'
+
+function requireLineIfText(path FilePath, want String)
+	let text = try File.readText(path) otherwise panic("{path.toString()} cannot be read")
+	if text != want then panic("{path.toString()} reads {text}, not {want}")
+end 'requireLineIfText'
+
+test 'the check of the single-line if rewrite fails on a block if of one simple statement and writes nothing'
+	let root = lineIfScratch("check-block")
+	let file = lineIfSource(root, name: "block.maxon", text: blockIfProgram)
+	if rewriteSingleLineIfs(lineIfRootOf(root), check: true) != diagnosticsExitCode then panic("rewrite: --check passes a block if that the rewrite would write")
+	requireLineIfText(file, want: blockIfProgram)
+	removeTree(root.toString())
+end 'the check of the single-line if rewrite fails on a block if of one simple statement and writes nothing'
+
+test 'the check of the single-line if rewrite passes a file that has nothing to write'
+	let root = lineIfScratch("check-clean")
+	let file = lineIfSource(root, name: "clean.maxon", text: lineIfProgram)
+	if rewriteSingleLineIfs(lineIfRootOf(root), check: true) != 0 then panic("rewrite: --check fails a file whose ifs are single-line")
+	requireLineIfText(file, want: lineIfProgram)
+	removeTree(root.toString())
+end 'the check of the single-line if rewrite passes a file that has nothing to write'
+
+test 'the check of the single-line if rewrite is clean once the rewrite has written what it named'
+	let root = lineIfScratch("check-written")
+	let file = lineIfSource(root, name: "block.maxon", text: blockIfProgram)
+	if rewriteSingleLineIfs(lineIfRootOf(root), check: false) != 0 then panic("rewrite: the rewrite fails")
+	requireLineIfText(file, want: lineIfProgram)
+	if rewriteSingleLineIfs(lineIfRootOf(root), check: true) != 0 then panic("rewrite: --check names an if that the rewrite wrote")
+	removeTree(root.toString())
+end 'the check of the single-line if rewrite is clean once the rewrite has written what it named'
+
+test 'the line of an offset counts the line feeds before it'
+	if lineAtOffset("a\nb\nc\n", offset: 0) != 1 then panic("rewrite: the first byte is not on line 1")
+	if lineAtOffset("a\nb\nc\n", offset: 2) != 2 then panic("rewrite: the byte after one line feed is not on line 2")
+	if lineAtOffset("a\nb\nc\n", offset: 4) != 3 then panic("rewrite: the byte after two line feeds is not on line 3")
+end 'the line of an offset counts the line feeds before it'

@@ -46,18 +46,17 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-function use(r Resp)
+function use(consumes r Resp)
 	print("use {r.peek()}\n")
 	r.fin()
 end 'use'
 
-function branches(r Resp, flag bool)
+function branches(consumes r Resp, flag bool)
 	if flag 'a'
 		r.fin()
 	end 'a' else 'b'
@@ -65,13 +64,12 @@ function branches(r Resp, flag bool)
 	end 'b'
 end 'branches'
 
-function viaReturn(r Resp, flag bool) returns Code
+function viaReturn(consumes r Resp, flag bool) returns Code
 	if flag 'a'
 		let c = r.peek()
 		r.fin()
 		return c
 	end 'a'
-
 	r.fin()
 	return 0
 end 'viaReturn'
@@ -80,10 +78,8 @@ function main() returns ExitCode
 	let r = Resp.create(1)
 	print("peek {r.peek()}\n")
 	r.fin()
-
 	let q = Resp.create(2)
 	use(q)
-
 	branches(Resp.create(3), flag: true)
 	branches(Resp.create(4), flag: false)
 	print("{viaReturn(Resp.create(5), flag: true)}\n")
@@ -121,9 +117,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -131,7 +126,7 @@ function make(code Code) returns Resp
 	return Resp.create(code)
 end 'make'
 
-function pass(r Resp) returns Resp
+function pass(consumes r Resp) returns Resp
 	return r
 end 'pass'
 
@@ -139,15 +134,12 @@ function main() returns ExitCode
 	let a = make(1)
 	let b = pass(a)
 	b.fin()
-
 	var count = 0 as Code
-
 	while count < 2 'loop'
 		let r = make(count)
 		r.fin()
 		count = count + 1
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -176,9 +168,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -190,27 +181,22 @@ function thrv(c Code) returns Code throws Oops
 	if c == 0 'zero'
 		throw Oops.bad
 	end 'zero'
-
 	return c
 end 'thrv'
 
 function f()
 	var r = Resp.create(1)
 	r.fin()
-
 	try 'blk'
 		r = Resp.create(2)
 		let c = thrv(0)
 		print("{c}\n")
-	end 'blk'
-	otherwise (e) 'h'
+	end 'blk' otherwise (e) 'h'
 		match e 'k'
 			bad then r.fin()
 		end 'k'
-
 		return
 	end 'h'
-
 	r.fin()
 end 'f'
 
@@ -243,9 +229,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -257,18 +242,17 @@ function thrv(c Code) returns Code throws Oops
 	if c == 0 'zero'
 		throw Oops.bad
 	end 'zero'
-
 	return c
 end 'thrv'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function take(r Resp, extra Code)
+	export function take(mutates self, consumes r Resp, extra Code)
 		self.n = extra
 		r.fin()
 	end 'take'
@@ -277,10 +261,8 @@ end 'Sink'
 function send(s Sink.handle) throws Oops
 	let extra = try thrv(1)
 	let r = Resp.create(extra)
-
 	try s.take(r, extra: extra) otherwise (e) 'refused'
-		match e 'why'
-			mailboxFull(back, _) then back.fin()
+		match consumes e 'why'
 			serviceStopped(back, _) then back.fin()
 		end 'why'
 	end 'refused'
@@ -289,6 +271,8 @@ end 'send'
 function main() returns ExitCode
 	let s = spawn Sink.create()
 	try send(s) otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -315,21 +299,20 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function take(r Resp)
-		self.n = self.n + 1
+	export function take(mutates self, consumes r Resp)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		r.fin()
 	end 'take'
 end 'Sink'
@@ -337,14 +320,13 @@ end 'Sink'
 function main() returns ExitCode
 	let s = spawn Sink.create()
 	let r = Resp.create(1)
-
 	try s.take(r) otherwise (e) 'refused'
-		match e 'why'
-			mailboxFull(back) then back.fin()
+		match consumes e 'why'
 			serviceStopped(back) then back.fin()
 		end 'why'
 	end 'refused'
-
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -371,9 +353,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -381,41 +362,35 @@ union Back implements Error
 	refused(r Resp)
 end 'Back'
 
-function trySend(r Resp, flag bool) throws Back
+function trySend(consumes r Resp, flag bool) throws Back
 	if flag 'f'
 		throw Back.refused(r)
 	end 'f'
-
 	r.fin()
 end 'trySend'
 
-function viaPropagate(r Resp, flag bool) throws Back
+function viaPropagate(consumes r Resp, flag bool) throws Back
 	try trySend(r, flag: flag)
 end 'viaPropagate'
 
 function main() returns ExitCode
 	let r = Resp.create(1)
-
 	try trySend(r, flag: true) otherwise (e) 'h'
-		match e 'k'
+		match consumes e 'k'
 			refused(back) then back.fin()
 		end 'k'
 	end 'h'
-
 	let q = Resp.create(2)
-
 	try viaPropagate(q, flag: true) otherwise (e) 'h2'
-		match e 'k2'
+		match consumes e 'k2'
 			refused(back) then back.fin()
 		end 'k2'
 	end 'h2'
-
 	try viaPropagate(Resp.create(3), flag: false) otherwise (e) 'h3'
-		match e 'k3'
+		match consumes e 'k3'
 			refused(back) then back.fin()
 		end 'k3'
 	end 'h3'
-
 	return 0
 end 'main'
 ```
@@ -444,9 +419,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -455,8 +429,8 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin()
 		nothing then print("nothing\n")
 	end 'which'
@@ -492,18 +466,17 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-function use(r Resp)
+function use(consumes r Resp)
 	r.fin()
 end 'use'
 
 function main() returns ExitCode
-	let r = Resp.create(1) as isolated Resp
+	let r = Resp.create(1) as Resp
 	use(r)
 	return 0
 end 'main'
@@ -531,21 +504,20 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function bump()
-		self.n = self.n + 1
+	export function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Sink'
 
@@ -554,6 +526,8 @@ function main() returns ExitCode
 	let r = Resp.create(1)
 	try s.bump() otherwise ignore
 	r.fin()
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -580,9 +554,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -601,6 +574,8 @@ fin 1
 ```
 
 <!-- test: a-linear-value-dropped-at-the-end-of-its-scope-is-refused -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -616,9 +591,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -634,6 +608,8 @@ error E3223: <fragment>:24:2: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: a-linear-value-left-by-an-early-return-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -649,9 +625,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -659,7 +634,6 @@ function f(r Resp, flag bool) returns Code
 	if flag 'early'
 		return 1
 	end 'early'
-
 	r.fin()
 	return 0
 end 'f'
@@ -674,6 +648,8 @@ error E3223: <fragment>:23:3: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: a-linear-value-left-by-a-throw-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -689,9 +665,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -703,7 +678,6 @@ function f(r Resp, flag bool) throws Oops
 	if flag 'early'
 		throw Oops.bad
 	end 'early'
-
 	r.fin()
 end 'f'
 
@@ -717,6 +691,8 @@ error E3223: <fragment>:27:3: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: a-linear-value-left-by-a-propagating-try-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -732,9 +708,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -763,6 +738,8 @@ error E3223: <fragment>:32:2: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: overwriting-a-live-linear-variable-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -778,9 +755,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -796,6 +772,8 @@ error E3223: <fragment>:23:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: discarding-a-linear-value-with-let-underscore-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -811,15 +789,13 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 function main() returns ExitCode
 	let r = Resp.create(1)
-	let _ = r
 	return 0
 end 'main'
 ```
@@ -828,6 +804,8 @@ error E3223: <fragment>:24:2: this drops '_', a linear value that was never cons
 ```
 
 <!-- test: rebinding-the-name-of-a-live-linear-value-is-refused -->
+<!-- skip: language difference: a name is bound once in a scope, so a second let of a name is E3006, where maxon allows it and refuses it only while the first holds a live linear value (E3223) (README, Where it differs from Maxon: A name is bound once in a scope) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -843,9 +821,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -861,6 +838,8 @@ error E3223: <fragment>:25:2: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: reading-a-linear-value-after-its-finalizer-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -876,9 +855,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -894,6 +872,7 @@ error E3102: <fragment>:24:10: use of moved value 'r': its ownership moved to an
 ```
 
 <!-- test: calling-a-finalizer-twice-is-refused -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -909,9 +888,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -927,6 +905,7 @@ error E3102: <fragment>:24:2: use of moved value 'r': its ownership moved to ano
 ```
 
 <!-- test: a-finalizer-called-twice-on-a-parameter-is-refused -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -942,13 +921,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-function settle(r Resp)
+function settle(consumes r Resp)
 	r.fin()
 	r.fin()
 end 'settle'
@@ -963,6 +941,8 @@ error E3102: <fragment>:23:2: use of moved value 'r': its ownership moved to ano
 ```
 
 <!-- test: a-linear-value-consumed-in-a-loop-body-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -978,19 +958,16 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 function main() returns ExitCode
 	let r = Resp.create(1)
-
 	for i in 0 upto 2 'loop'
 		r.fin()
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -999,6 +976,7 @@ error E3102: <fragment>:25:3: use of moved value 'r': it was moved in an earlier
 ```
 
 <!-- test: a-let-of-a-linear-value-moves-it-and-the-source-is-refused -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1014,9 +992,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1033,6 +1010,8 @@ error E3102: <fragment>:24:2: use of moved value 'first': its ownership moved to
 ```
 
 <!-- test: a-linear-argument-always-moves-so-the-caller-cannot-read-it-again -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1048,9 +1027,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1070,6 +1048,8 @@ error E3102: <fragment>:28:2: use of moved value 'r': its ownership moved to ano
 ```
 
 <!-- test: destruct-self-outside-a-consuming-method-is-refused -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1085,9 +1065,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1112,6 +1091,8 @@ error E3224: <fragment>:29:3: `destruct self` is written in a method that takes 
 ```
 
 <!-- test: consuming-self-on-a-type-with-no-finalizer-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1127,9 +1108,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1140,7 +1120,7 @@ type Plain
 		return Self{n: n}
 	end 'create'
 
-	function take(consuming self)
+	function take(consumes self)
 		print("{self.n}\n")
 	end 'take'
 end 'Plain'
@@ -1154,6 +1134,8 @@ error E3224: <fragment>:28:11: `consuming self` belongs to a method of a `type` 
 ```
 
 <!-- test: a-method-that-does-not-take-consuming-self-cannot-consume-its-receiver -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1169,9 +1151,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1181,9 +1162,7 @@ type Cut
 	static function create(n Code) returns Self
 		return Self{n: n}
 	end 'create'
-
-	function close(consuming self)
-		destruct self
+	function close(destructs self)
 	end 'close'
 
 	function closeAgain()
@@ -1203,6 +1182,8 @@ error E3224: <fragment>:33:8: this linear value is only lent to this code (a par
 ```
 
 <!-- test: a-linear-value-cannot-be-cloned -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1218,9 +1199,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1237,6 +1217,8 @@ error E3214: <fragment>:23:10: 'Resp' is unique and cannot be cloned
 ```
 
 <!-- test: a-linear-value-is-refused-in-a-field -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1252,9 +1234,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1282,6 +1263,8 @@ error E3224: <fragment>:22:6: the field 'r' holds a linear value, and a linear v
 ```
 
 <!-- test: a-union-carrying-a-linear-value-is-refused-in-a-field -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1297,9 +1280,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1331,6 +1313,8 @@ error E3224: <fragment>:27:6: the field 'slot' holds a linear value, and a linea
 ```
 
 <!-- test: a-linear-value-is-refused-as-a-type-argument -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1346,9 +1330,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1365,6 +1348,8 @@ error E3224: <fragment>:21:11: 'Resp' is a linear value and cannot be a type arg
 ```
 
 <!-- test: a-linear-value-is-refused-as-a-type-argument-of-an-instance-written-inline -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1380,9 +1365,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1407,6 +1391,8 @@ error E3224: <fragment>:29:31: 'Resp' is a linear value and cannot be a type arg
 ```
 
 <!-- test: a-closure-cannot-capture-a-linear-value -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1422,9 +1408,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1441,6 +1426,8 @@ error E3224: <fragment>:23:30: a closure cannot capture 'r', a linear value: a l
 ```
 
 <!-- test: a-tuple-item-cannot-be-a-linear-value -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1456,9 +1443,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1473,6 +1459,8 @@ error E3224: <fragment>:22:14: a tuple holds no linear value: a linear value liv
 ```
 
 <!-- test: an-async-call-takes-no-linear-argument -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1488,9 +1476,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1509,6 +1496,8 @@ error E3224: <fragment>:26:16: an `async` call takes no linear argument: a corou
 ```
 
 <!-- test: an-async-call-of-a-function-with-a-linear-result-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1524,9 +1513,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1546,6 +1534,7 @@ error E3224: <fragment>:26:16: an `async` call of a function that returns a line
 ```
 
 <!-- test: a-function-with-no-result-type-cannot-return-a-linear-value -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1561,9 +1550,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1581,6 +1569,8 @@ error E3005: <fragment>:22:2: type mismatch: 'leak' declares no return type, so 
 ```
 
 <!-- test: a-message-reply-cannot-be-a-linear-value -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1596,13 +1586,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Factory
+service Factory
 	var n as Code
 
 	static function create() returns Self
@@ -1627,6 +1616,8 @@ error E3217: <fragment>:34:10: the message `Factory.make` returns a linear value
 ```
 
 <!-- test: a-linear-value-is-not-passed-through-an-interface-method -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1642,9 +1633,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1678,6 +1668,8 @@ error E3224: <fragment>:38:4: a linear value is never passed to an interface met
 ```
 
 <!-- test: a-linear-value-live-across-an-await-is-refused -->
+<!-- skip: language difference: a wait never drops a frame, so a linear value may be live across one, where maxon refuses it (E3223) (README, Where it differs from Maxon: A wait never drops a frame, so a linear value may be live across one) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
@@ -1694,9 +1686,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1719,6 +1710,8 @@ error E3223: <fragment>:29:10: the linear value 'r' is live across this wait: a 
 ```
 
 <!-- test: a-send-with-a-timeout-is-a-wait-a-live-linear-value-may-not-cross -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
@@ -1735,13 +1728,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
@@ -1756,7 +1748,7 @@ end 'Sink'
 function main() returns ExitCode
 	let s = spawn Sink.create()
 	let r = Resp.create(1)
-	try s.bump(sendTimeout: 5) otherwise ignore
+	try s.bump() otherwise ignore
 	r.fin()
 	return 0
 end 'main'
@@ -1766,6 +1758,8 @@ error E3223: <fragment>:36:6: the linear value 'r' is live across this wait: a w
 ```
 
 <!-- test: a-linear-temporary-live-across-an-await-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
@@ -1782,9 +1776,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1809,6 +1802,8 @@ error E3223: <fragment>:33:26: a linear value is live across this wait: a wait m
 ```
 
 <!-- test: a-linear-temporary-live-at-a-throw-point-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1824,9 +1819,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1838,7 +1832,6 @@ function thrv(c Code) returns Code throws Oops
 	if c == 0 'zero'
 		throw Oops.bad
 	end 'zero'
-
 	return c
 end 'thrv'
 
@@ -1861,6 +1854,8 @@ error E3223: <fragment>:39:26: this drops a linear value that was never consumed
 ```
 
 <!-- test: a-linear-temporary-nobody-consumes-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1876,9 +1871,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1892,6 +1886,8 @@ error E3223: <fragment>:22:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: a-send-with-a-throwing-operand-while-a-linear-value-is-live-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
@@ -1908,9 +1904,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -1922,11 +1917,10 @@ function thrv(c Code) returns Code throws Oops
 	if c == 0 'zero'
 		throw Oops.bad
 	end 'zero'
-
 	return c
 end 'thrv'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
@@ -1942,7 +1936,6 @@ end 'Sink'
 function send(s Sink.handle, r Resp) throws Oops
 	try s.take(r, extra: try thrv(1)) otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull(back, _) then back.fin()
 			serviceStopped(back, _) then back.fin()
 		end 'why'
 	end 'refused'
@@ -1959,6 +1952,8 @@ error E3223: <fragment>:47:23: this drops 'r', a linear value that was never con
 ```
 
 <!-- test: otherwise-ignore-on-a-failed-send-drops-the-linear-argument -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
@@ -1975,13 +1970,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
@@ -2006,6 +2000,8 @@ error E3223: <fragment>:37:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: a-match-arm-that-leaves-the-linear-payload-unconsumed-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -2021,9 +2017,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2049,6 +2044,8 @@ error E3223: <fragment>:28:3: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: a-match-arm-that-binds-no-name-for-a-linear-payload-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -2064,9 +2061,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2092,6 +2088,8 @@ error E3224: <fragment>:28:3: the case 'some' carries the linear value 'r', and 
 ```
 
 <!-- test: a-default-arm-cannot-cover-a-case-with-a-linear-payload -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -2107,9 +2105,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2135,6 +2132,7 @@ error E3224: <fragment>:30:2: `default` covers the case 'some', which carries th
 ```
 
 <!-- test: an-isolated-linear-variable-handed-to-a-consuming-callee-is-moved-not-lent -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -2150,18 +2148,17 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-function use(r Resp)
+function use(consumes r Resp)
 	r.fin()
 end 'use'
 
 function main() returns ExitCode
-	let r = Resp.create(1) as isolated Resp
+	let r = Resp.create(1) as Resp
 	use(r)
 	r.fin()
 	return 0
@@ -2172,6 +2169,7 @@ error E3102: <fragment>:28:2: use of moved value 'r': its ownership moved to ano
 ```
 
 <!-- test: a-reply-handed-to-a-function-that-answers-it-is-moved-not-lent -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -2187,19 +2185,18 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 typealias CodeReply = Reply with Code
 
-function ansNow(waiting CodeReply)
+function ansNow(consumes waiting CodeReply)
 	waiting.answer(3)
 end 'ansNow'
 
-type Dr
+service Dr
 	var n as Code
 
 	static function create() returns Self
@@ -2219,6 +2216,8 @@ function main() returns ExitCode
 	let asked = try d.ask() otherwise panic("sent")
 	let answer = try await asked otherwise panic("answered")
 	print("{answer}\n")
+	d.handle.shutdown()
+	d.wait()
 	return 0
 end 'main'
 ```
@@ -2242,9 +2241,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2259,10 +2257,8 @@ type Gate
 		return Self{n: n}
 	end 'create'
 
-	function close(consuming self) throws Oops
+	function close(destructs self) throws Oops
 		let code = self.n
-		destruct self
-
 		if code == 0 'zero'
 			throw Oops.bad
 		end 'zero'
@@ -2271,18 +2267,13 @@ end 'Gate'
 
 function main() returns ExitCode
 	Resp.create(1).fin()
-
 	try Gate.create(0).close() otherwise ignore
-
 	let g = Gate.create(1)
 	try g.close() otherwise ignore
-
 	let h = Gate.create(0)
-
 	try h.close() otherwise (e) 'failed'
 		print("closed with {e.name}\n")
 	end 'failed'
-
 	return 0
 end 'main'
 ```
@@ -2302,18 +2293,16 @@ typealias Number = int(0 to 999)
 type Cell uses Item
 	var item as Item
 
-	static function holding(item Item) returns Self
-		return Self{item: item}
+	static function holding(item Item) returns Self where Item implements Copyable
+		return Self{item: item.clone()}
 	end 'holding'
-
-	function release(consuming self)
-		destruct self
+	function release(destructs self) where Item implements Droppable
 	end 'release'
 end 'Cell'
 
 typealias NumberCell = Cell with Number
 
-function drop(cell NumberCell)
+function drop(consumes cell NumberCell)
 	cell.release()
 end 'drop'
 
@@ -2328,6 +2317,8 @@ end 'main'
 ```
 
 <!-- test: a-linear-instance-of-a-generic-type-dropped-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Number = int(0 to 999)
@@ -2342,9 +2333,7 @@ type Cell uses Item
 	function peek() returns Item
 		return self.item
 	end 'peek'
-
-	function release(consuming self)
-		destruct self
+	function release(destructs self)
 	end 'release'
 end 'Cell'
 
@@ -2361,6 +2350,8 @@ error E3223: <fragment>:25:2: this drops 'cell', a linear value that was never c
 ```
 
 <!-- test: a-linear-value-live-across-an-acquire-is-refused -->
+<!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (README, Where it differs from Maxon: there is no acquire) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
@@ -2377,13 +2368,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Ledger
+service Ledger
 	var total as Code
 
 	static function create() returns Self
@@ -2396,14 +2386,13 @@ type Ledger
 end 'Ledger'
 
 function work(s Ledger.handle, r Resp) returns Code
+	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (README, Where it differs from Maxon: there is no acquire)
 	acquire s 'held'
 		print("inside\n")
 	end 'held' otherwise 'stopped'
 		print("stopped\n")
 	end 'stopped'
-
 	r.fin()
-
 	return 0
 end 'work'
 
@@ -2418,6 +2407,8 @@ error E3223: <fragment>:34:2: the linear value 'r' is live across this wait: a w
 ```
 
 <!-- test: an-isolated-linear-value-moves-into-an-isolated-parameter-inside-a-modify-block -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 An `isolated` parameter takes an outer isolated linear value inside an open window: that move is one of the destinations a window allows.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2433,9 +2424,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2451,20 +2441,20 @@ type Bag
 	end 'bump'
 end 'Bag'
 
-function takeIso(r isolated Resp)
+function takeIso(consumes r Resp)
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	let plain = merge r
 	plain.fin()
 end 'takeIso'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		bx.bump()
 		takeIso(v)
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2476,6 +2466,8 @@ fin 1
 ```
 
 <!-- test: an-outer-isolated-linear-value-cannot-enter-a-modify-block-through-a-keeping-parameter -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `giveS` keeps its plain parameter, so moving `v` into it inside `modify bx` would put a value of another region into the open one.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2491,9 +2483,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2514,13 +2505,12 @@ function useS(r Resp)
 end 'useS'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		useS(giveS(v))
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2529,6 +2519,8 @@ error E3201: <fragment>:42:14: an isolated value from outside 'w' cannot be move
 ```
 
 <!-- test: an-outer-isolated-linear-value-cannot-enter-a-modify-block-through-a-consuming-receiver -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `wrap` takes `consuming self` and returns it, which moves `v` into the open region just as a keeping parameter does.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2544,12 +2536,11 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 
-	function wrap(consuming self) returns Resp
+	function wrap(consumes self) returns Resp
 		return self
 	end 'wrap'
 end 'Resp'
@@ -2567,13 +2558,12 @@ function useS(r Resp)
 end 'useS'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		useS(v.wrap())
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2582,6 +2572,8 @@ error E3201: <fragment>:42:8: an isolated value from outside 'w' cannot be moved
 ```
 
 <!-- test: an-outer-isolated-linear-value-cannot-enter-a-modify-block-through-the-isolated-result-of-a-call -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `idI` takes `v` into an `isolated` parameter and hands it back as an `isolated` result, which is still `v`'s own region. Moving that result into the keeping parameter of `giveS` puts the outer value into the open region as surely as moving `v` does.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2597,9 +2589,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2611,7 +2602,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function idI(r isolated Resp) returns isolated Resp
+function idI(consumes r Resp) returns Resp
 	return r
 end 'idI'
 
@@ -2624,14 +2615,13 @@ function useS(r Resp)
 end 'useS'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		let w = idI(v)
 		useS(giveS(w))
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2640,6 +2630,8 @@ error E3201: <fragment>:47:14: an isolated value from outside 'w' cannot be move
 ```
 
 <!-- test: an-outer-isolated-linear-value-cannot-enter-a-modify-block-through-a-chain-of-isolated-results -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 Each `idI` call hands the region on, so the value two calls down is still the outer one.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2655,9 +2647,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2669,7 +2660,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function idI(r isolated Resp) returns isolated Resp
+function idI(consumes r Resp) returns Resp
 	return r
 end 'idI'
 
@@ -2682,15 +2673,14 @@ function useS(r Resp)
 end 'useS'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		let first = idI(v)
 		let second = idI(first)
 		useS(giveS(second))
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2699,6 +2689,7 @@ error E3201: <fragment>:48:14: an isolated value from outside 'w' cannot be move
 ```
 
 <!-- test: a-fresh-isolated-value-passed-through-an-isolated-result-moves-freely-inside-a-modify-block -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 A value made inside the block has no outer region to leave, so the same two calls are accepted for it.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2714,9 +2705,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2728,7 +2718,7 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function idI(r isolated Resp) returns isolated Resp
+function idI(consumes r Resp) returns Resp
 	return r
 end 'idI'
 
@@ -2741,14 +2731,13 @@ function useS(r Resp)
 end 'useS'
 
 function main() returns ExitCode
-	let bx = Bag.create() as isolated Bag
-
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
-		let made = Resp.create(2) as isolated Resp
+		let made = Resp.create(2) as Resp
 		let w = idI(made)
 		useS(giveS(w))
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2760,6 +2749,9 @@ fin 2
 ```
 
 <!-- test: an-outer-isolated-linear-value-handed-back-by-a-failed-send-cannot-enter-a-modify-block-through-a-keeping-parameter -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 A failed send hands the sent value back in `mailboxFull` or `serviceStopped`. `v` was outside `w` when it was sent, so what comes back is still the outer region and may not enter the open one.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2775,9 +2767,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2789,15 +2780,16 @@ type Bag
 	end 'create'
 end 'Bag'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function take(r isolated Resp)
+	export function take(consumes r Resp)
 		self.n = self.n + 1
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		let plain = merge r
 		plain.fin()
 	end 'take'
@@ -2813,18 +2805,16 @@ end 'useS'
 
 function main() returns ExitCode
 	let s = spawn Sink.create()
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		try s.take(v) otherwise (e) 'refused'
 			match e 'why'
-				mailboxFull(back) then useS(giveS(back))
 				serviceStopped(back) then useS(giveS(back))
 			end 'why'
 		end 'refused'
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2833,6 +2823,9 @@ error E3201: <fragment>:59:39: an isolated value from outside 'w' cannot be move
 ```
 
 <!-- test: an-outer-isolated-linear-value-handed-back-by-a-failed-send-in-a-try-block-cannot-enter-a-modify-block-through-a-keeping-parameter -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 A bare send inside a block-form `try` routes its failure to the block's handler, and the box the handler binds carries the same hand-back as an explicit `try` does: `v` was outside `w` when it was sent, so what comes back may not enter the open region.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2848,9 +2841,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2862,15 +2854,16 @@ type Bag
 	end 'create'
 end 'Bag'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function take(r isolated Resp)
+	export function take(consumes r Resp)
 		self.n = self.n + 1
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		let plain = merge r
 		plain.fin()
 	end 'take'
@@ -2886,21 +2879,18 @@ end 'useS'
 
 function main() returns ExitCode
 	let s = spawn Sink.create()
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		try 'send'
 			s.take(v)
-		end 'send'
-		otherwise (e) 'refused'
+		end 'send' otherwise (e) 'refused'
 			match e 'why'
-				mailboxFull(back) then useS(giveS(back))
 				serviceStopped(back) then useS(giveS(back))
 			end 'why'
 		end 'refused'
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -2909,6 +2899,10 @@ error E3201: <fragment>:62:39: an isolated value from outside 'w' cannot be move
 ```
 
 <!-- test: a-try-block-that-moves-an-outer-isolated-value-in-a-send-and-routes-a-second-error-is-refused-inside-a-modify-block -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 A send that hands its argument back shares its handler with a second throwing call only if no outer value moves between the two edges, and an isolated value sent from outside `w` does move, so the union of the send error and another error never reaches a handler inside the open region.
 ```maxon
 typealias Code = int(0 to 999)
@@ -2928,9 +2922,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -2942,15 +2935,16 @@ type Bag
 	end 'create'
 end 'Bag'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function take(r isolated Resp)
+	export function take(consumes r Resp)
 		self.n = self.n + 1
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		let plain = merge r
 		plain.fin()
 	end 'take'
@@ -2968,30 +2962,27 @@ function mayFail(code Code) returns Code throws FileError
 	if code == 0 'absent'
 		throw FileError.notFound
 	end 'absent'
-
 	return code
 end 'mayFail'
 
 function main() returns ExitCode
 	let s = spawn Sink.create()
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		try 'both'
 			let n = mayFail(1)
 			s.take(v)
 			print("sent {n}\n")
-		end 'both'
-		otherwise (e) 'refused'
+		end 'both' otherwise (e) 'refused'
 			match e 'why'
-				Sink.take.sendError.mailboxFull(back) then useS(giveS(back))
 				Sink.take.sendError.serviceStopped(back) then useS(giveS(back))
+				// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
 				FileError.notFound then print("missing\n")
 			end 'why'
 		end 'refused'
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -3000,6 +2991,9 @@ error E2015: <fragment>:69:3: Unsupported: a block-form `try` whose body MOVES a
 ```
 
 <!-- test: an-await-of-a-send-that-hands-an-outer-isolated-value-back-cannot-run-inside-a-modify-block -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `try await` sends and then waits for the reply, and the wait is refused inside an open `modify`, so the reply leg's hand-back never reaches a handler inside the window.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3015,9 +3009,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3029,15 +3022,16 @@ type Bag
 	end 'create'
 end 'Bag'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function take(r isolated Resp) returns Code
+	export function take(consumes r Resp) returns Code
 		self.n = self.n + 1
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		let plain = merge r
 		plain.fin()
 		return self.n
@@ -3054,18 +3048,16 @@ end 'useS'
 
 function main() returns ExitCode
 	let s = spawn Sink.create()
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		try await s.take(v) otherwise (e) 'refused'
 			match e 'why'
-				mailboxFull(back) then useS(giveS(back))
 				serviceStopped(back) then useS(giveS(back))
 			end 'why'
 		end 'refused'
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -3074,6 +3066,7 @@ error E3205: <fragment>:58:7: cannot wait inside 'w'; another coroutine could ru
 ```
 
 <!-- test: a-finalizer-that-only-reads-its-receiver-is-accepted-inside-a-modify-block -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 `fin` reads `self.code` and ends in `destruct self`, so `self` goes nowhere and the outer value is destroyed without joining the open region.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3089,9 +3082,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3108,14 +3100,13 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		bx.bump()
 		v.fin()
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -3127,6 +3118,7 @@ fin 1
 ```
 
 <!-- test: a-consuming-method-that-returns-a-field-and-destroys-its-receiver-is-accepted-inside-a-modify-block -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 `close` neither stores, returns nor passes `self`: it copies a number out of it and destroys it.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3142,14 +3134,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function close(consuming self) returns Code
+	function close(destructs self) returns Code
 		let kept = self.code
-		destruct self
 		return kept
 	end 'close'
 
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
@@ -3162,13 +3152,12 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let v = Resp.create(7) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(7) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		print("{v.close()}\n")
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -3180,6 +3169,8 @@ end 'main'
 ```
 
 <!-- test: an-outer-isolated-linear-value-cannot-enter-a-modify-block-through-a-receiver-that-hands-itself-to-a-keeping-function -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `forward` neither returns nor stores `self` itself, but it moves it into `giveS`, which keeps it, so the receiver counts as kept.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3195,12 +3186,11 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 
-	function forward(consuming self) returns Resp
+	function forward(consumes self) returns Resp
 		return giveS(self)
 	end 'forward'
 end 'Resp'
@@ -3222,13 +3212,12 @@ function useS(r Resp)
 end 'useS'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		useS(v.forward())
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -3237,6 +3226,8 @@ error E3201: <fragment>:46:8: an isolated value from outside 'w' cannot be moved
 ```
 
 <!-- test: a-linear-value-is-refused-in-an-array-literal -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 A bare array literal infers `Array with Resp`, an instance whose drop frees its records with no finalizer, so the literal is refused like the written type argument is.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3252,9 +3243,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3269,6 +3259,8 @@ error E3224: <fragment>:22:12: 'Resp' is a linear value and cannot be a type arg
 ```
 
 <!-- test: a-linear-value-is-refused-in-a-map-literal -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -3284,9 +3276,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3301,6 +3292,8 @@ error E3224: <fragment>:22:11: 'Resp' is a linear value and cannot be a type arg
 ```
 
 <!-- test: a-generic-record-instance-inferred-from-a-linear-argument-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -3316,9 +3309,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3345,9 +3337,11 @@ error E3224: <fragment>:34:15: 'Resp' is a linear value and cannot be a type arg
 ```
 
 <!-- test: a-closure-that-builds-a-linear-value-cannot-fill-a-mapped-array -->
+<!-- positions: moved -->
 `map` answers an array of its own element type, so a closure returning a linear value for an integer array is a type mismatch and no `Array with Resp` is ever built.
 ```maxon
 typealias Code = int(0 to 999)
+
 typealias CodeArray = Array with Code
 
 type Resp
@@ -3361,9 +3355,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3379,6 +3372,8 @@ error E3005: <fragment>:24:35: Cannot return 'Resp' from function declared to re
 ```
 
 <!-- test: a-linear-argument-to-a-generic-function-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 Each copy of a generic function is checked against its concrete type, but a linear type argument is refused at the call for the reason a written one is: no generic holds a linear value.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3394,9 +3389,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3416,6 +3410,8 @@ error E3224: <fragment>:27:10: 'Resp' is a linear value and cannot be a type arg
 ```
 
 <!-- test: a-module-let-of-a-linear-type-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 A module-level `let` lives for the whole program and any function can call its finalizer, so it could be consumed twice.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3431,9 +3427,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3450,13 +3445,14 @@ error E3224: <fragment>:21:14: 'shared' holds a linear value, and a module-level
 ```
 
 <!-- test: a-static-let-of-a-linear-type-is-refused -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
 
 type Resp
 	var code as Code
-
 	static let shared = Self{code: 7}
 
 	static function create(code Code) returns Self
@@ -3467,9 +3463,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 
 	static function useShared()
@@ -3488,6 +3483,8 @@ error E3224: <fragment>:7:22: 'Resp.shared' holds a linear value, and a module-l
 ```
 
 <!-- test: a-linear-value-cannot-be-passed-to-an-interface-typed-parameter -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -3507,9 +3504,8 @@ type Resp implements Describable
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3529,6 +3525,8 @@ error E3224: <fragment>:31:10: Cannot pass a value as 'd', which is declared at 
 ```
 
 <!-- test: a-linear-value-cannot-be-returned-as-an-interface-value -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -3548,9 +3546,8 @@ type Resp implements Describable
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3569,6 +3566,8 @@ error E3224: <fragment>:26:2: Cannot return a value from 'widen' as the interfac
 ```
 
 <!-- test: a-linear-value-cannot-be-cast-to-an-interface -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -3588,9 +3587,8 @@ type Resp implements Describable
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3609,6 +3607,8 @@ error E3009: <fragment>:26:11: Cannot cast from Resp to interface
 ```
 
 <!-- test: a-conformer-that-waits-is-refused-so-a-call-through-an-interface-is-no-wait -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A requirement never waits, so a conformer whose method awaits a reply is refused where it is declared, and a call through an interface is never a wait a live linear value must not cross.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3624,13 +3624,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Doubler
+service Doubler
 	var n as Code
 
 	static function create() returns Self
@@ -3675,6 +3674,8 @@ error E3210: <fragment>:44:11: 'Waiting.ask' may wait (it awaits a reply from 'D
 ```
 
 <!-- test: a-timed-send-takes-no-linear-argument -->
+<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -3690,13 +3691,12 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
@@ -3712,14 +3712,11 @@ end 'Sink'
 function main() returns ExitCode
 	let s = spawn Sink.create()
 	let r = Resp.create(1)
-
-	try s.take(r, sendTimeout: 5) otherwise (e) 'refused'
+	try s.take(r) otherwise (e) 'refused'
 		match e 'why'
-			mailboxFull(back) then back.fin()
 			serviceStopped(back) then back.fin()
 		end 'why'
 	end 'refused'
-
 	return 0
 end 'main'
 ```
@@ -3728,6 +3725,8 @@ error E3224: <fragment>:38:8: a linear value is never sent with a `sendTimeout:`
 ```
 
 <!-- test: a-spawn-of-a-factory-that-throws-takes-no-linear-argument -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 A factory that throws may not start the service, and then it would drop the linear value.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3743,9 +3742,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3753,7 +3751,7 @@ enum SinkError implements Error
 	refused
 end 'SinkError'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create(r Resp) returns Self throws SinkError
@@ -3761,7 +3759,6 @@ type Sink
 			r.fin()
 			throw SinkError.refused
 		end 'tooHigh'
-
 		r.fin()
 		return Self{n: 0}
 	end 'create'
@@ -3782,6 +3779,8 @@ error E3224: <fragment>:44:25: a `spawn` takes no linear argument: a factory tha
 ```
 
 <!-- test: cond-over-two-linear-locals-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The conditional expression moves `a` in one arm and `b` in the other, so each path drops the local its arm did not name, and the drop is reported at the conditional.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3797,9 +3796,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3837,9 +3835,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3884,9 +3881,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3949,6 +3945,7 @@ fin 4
 ```
 
 <!-- test: a-linear-local-a-cond-moved-is-refused-after-it -->
+<!-- positions: moved -->
 The conditional moved `a`, nested or not, so finalizing it again is a use after the move.
 ```maxon
 typealias Code = int(0 to 999)
@@ -3960,9 +3957,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -3992,6 +3988,7 @@ error E3102: <fragment>:28:2: use of moved value 'a': its ownership moved to ano
 ```
 
 <!-- test: a-linear-local-a-match-expression-moved-is-refused-after-it -->
+<!-- positions: moved -->
 The `match` expression moved `a`, nested or not, so finalizing it again is a use after the move.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4008,9 +4005,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4046,6 +4042,8 @@ error E3102: <fragment>:39:2: use of moved value 'a': its ownership moved to ano
 ```
 
 <!-- test: a-cond-of-one-linear-local-lent-to-a-method-call-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The conditional moves `a` even when its value is only lent: the merged value is a temporary the method call borrows and nothing consumes.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4057,9 +4055,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 
 	function peek() returns Code
@@ -4083,6 +4080,8 @@ error E3223: <fragment>:23:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: a-cond-naming-a-linear-local-in-one-arm-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Only the first arm names `a`, so the path through the other arm drops it: the verdict an `if` gets when one branch consumes a linear local (`a-branch-consuming-a-linear-local-in-one-arm-is-refused`).
 ```maxon
 typealias Code = int(0 to 999)
@@ -4094,9 +4093,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4116,6 +4114,8 @@ error E3223: <fragment>:19:12: this drops a linear value that was never consumed
 ```
 
 <!-- test: a-branch-consuming-a-linear-local-in-one-arm-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The `if` form of `a-cond-naming-a-linear-local-in-one-arm-is-refused`: the `else` branch drops `a`.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4127,15 +4127,13 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 function pick(flag bool)
 	let a = Resp.create(1)
-
 	if flag 'chosen'
 		a.fin()
 	end 'chosen' else 'built'
@@ -4153,6 +4151,8 @@ error E3223: <fragment>:20:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: a-try-fallback-naming-a-linear-local-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A value `try`'s fallback names `a` and its call arm does not, alone or as the arm of a conditional, so the path where the call succeeds drops `a`: the rule `a-cond-naming-a-linear-local-in-one-arm-is-refused` follows.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4168,9 +4168,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4178,7 +4177,6 @@ function make(code Code) returns Resp throws MkError
 	if code == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Resp.create(code)
 end 'make'
 
@@ -4206,6 +4204,8 @@ error E3223: <fragment>:37:11: this drops a linear value that was never consumed
 ```
 
 <!-- test: a-linear-local-a-try-fallback-moved-is-refused-after-it -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The value `try` moved `a` into its result, so finalizing `a` afterwards is a use after the move: the record is finalized once.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4221,9 +4221,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4231,7 +4230,6 @@ function make(code Code) returns Resp throws MkError
 	if code == 0 'absent'
 		throw MkError.none
 	end 'absent'
-
 	return Resp.create(code)
 end 'make'
 
@@ -4252,6 +4250,8 @@ error E3102: <fragment>:33:2: use of moved value 'a': its ownership moved to ano
 ```
 
 <!-- test: a-break-out-of-a-loop-with-a-live-linear-value-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -4267,23 +4267,19 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 function main() returns ExitCode
 	for i in 0 upto 3 'loop'
 		let r = Resp.create(i)
-
 		if i == 1 'brk'
 			break
 		end 'brk'
-
 		r.fin()
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -4292,6 +4288,8 @@ error E3223: <fragment>:26:4: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: a-continue-past-a-live-linear-value-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -4307,23 +4305,19 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 function main() returns ExitCode
 	for i in 0 upto 3 'loop'
 		let r = Resp.create(i)
-
 		if i == 1 'skip'
 			continue
 		end 'skip'
-
 		r.fin()
 	end 'loop'
-
 	return 0
 end 'main'
 ```
@@ -4347,9 +4341,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4359,8 +4352,8 @@ union Msg
 	nothing
 end 'Msg'
 
-function handle(m Msg)
-	match m 'k'
+function handle(consumes m Msg)
+	match consumes m 'k'
 		data(r) then r.fin()
 		default panic("not data")
 	end 'k'
@@ -4398,9 +4391,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4410,8 +4402,8 @@ union Msg
 	nothing
 end 'Msg'
 
-function handle(m Msg) throws HandleError
-	match m 'k'
+function handle(consumes m Msg) throws HandleError
+	match consumes m 'k'
 		data(r) then r.fin()
 		default throws HandleError.notData
 	end 'k'
@@ -4432,6 +4424,8 @@ fin 1
 ```
 
 <!-- test: a-consuming-method-that-never-consumes-its-receiver-names-self -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -4447,12 +4441,11 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 
-	function wasteful(consuming self)
+	function wasteful(consumes self)
 		print("wasteful {self.code}\n")
 	end 'wasteful'
 end 'Resp'
@@ -4483,31 +4476,28 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
-type Sink
+service Sink
 	var n as Code
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function take(r Resp)
-		self.n = self.n + 1
+	export function take(mutates self, consumes r Resp)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		r.fin()
 	end 'take'
 end 'Sink'
 
 function sendOne(s Sink.handle, code Code)
 	let r = Resp.create(code)
-
 	try s.take(r) otherwise (e) 'refused'
-		match e 'why'
-			mailboxFull(back) then back.fin()
+		match consumes e 'why'
 			serviceStopped(back) then back.fin()
 		end 'why'
 	end 'refused'
@@ -4517,8 +4507,10 @@ function main() returns ExitCode
 	let s = spawn Sink.create()
 	sendOne(s, code: 1)
 	sendOne(s, code: 2)
-	s.shutdown()
+	s.handle.shutdown()
 	sendOne(s, code: 3)
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -4532,6 +4524,8 @@ fin 2
 ```
 
 <!-- test: dropped-promises-and-linear-values-are-reported-in-the-order-of-the-drops -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A linear value and a promise are each dropped twice, by an overwrite in the middle of the function and at its end. The four refusals come in the order the drops happen, whichever kind each is.
 ```maxon
@@ -4548,9 +4542,8 @@ type Resp
 		return self.code
 	end 'peek'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4576,6 +4569,8 @@ error E3223: <fragment>:32:2: this drops 'r', a linear value that was never cons
 ```
 
 <!-- test: an-outer-linear-union-matched-in-a-modify-block-cannot-hand-its-payload-to-a-keeping-parameter -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `u` is declared outside `modify bx`, so inside the block it and the payload its `match` binds are read-only, and `giveS` keeps its parameter: the payload would become part of a union built inside the open region.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4587,9 +4582,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4618,16 +4612,15 @@ function useS(s Sent)
 end 'useS'
 
 function main() returns ExitCode
-	let bx = Bag.create() as isolated Bag
+	let bx = Bag.create() as Bag
 	let u = Sent.notSent(Resp.create(1))
-
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		match u 'm'
 			ok then print("ok\n")
 			notSent(q) then useS(giveS(q))
 		end 'm'
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -4636,6 +4629,8 @@ error E3207: <fragment>:46:3: this linear value comes from outside 'w', where it
 ```
 
 <!-- test: an-outer-linear-union-matched-in-a-modify-block-cannot-hand-its-payload-to-a-consuming-receiver-that-keeps-it -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `wrap` takes `consuming self` and returns it inside a new union, so its receiver is a parameter it keeps, and the payload bound from the outer `u` is read-only inside `modify bx`.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4647,12 +4642,11 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 
-	function wrap(consuming self) returns Sent
+	function wrap(consumes self) returns Sent
 		return Sent.notSent(self)
 	end 'wrap'
 end 'Resp'
@@ -4678,16 +4672,15 @@ function useS(s Sent)
 end 'useS'
 
 function main() returns ExitCode
-	let bx = Bag.create() as isolated Bag
+	let bx = Bag.create() as Bag
 	let u = Sent.notSent(Resp.create(1))
-
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		match u 'm'
 			ok then print("ok\n")
 			notSent(q) then useS(q.wrap())
 		end 'm'
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -4696,6 +4689,8 @@ error E3207: <fragment>:46:3: this linear value comes from outside 'w', where it
 ```
 
 <!-- test: an-outer-linear-union-matched-in-a-modify-block-cannot-build-a-union-around-its-payload -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 Building `Sent.notSent(q)` inside `modify bx` stores the read-only payload into a value of the open region.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4707,9 +4702,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4734,16 +4728,15 @@ function useS(s Sent)
 end 'useS'
 
 function main() returns ExitCode
-	let bx = Bag.create() as isolated Bag
+	let bx = Bag.create() as Bag
 	let u = Sent.notSent(Resp.create(1))
-
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		match u 'm'
 			ok then print("ok\n")
 			notSent(q) then useS(Sent.notSent(q))
 		end 'm'
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -4752,6 +4745,8 @@ error E3207: <fragment>:42:3: this linear value comes from outside 'w', where it
 ```
 
 <!-- test: error.an-outer-linear-union-matched-in-a-modify-block-cannot-consume-its-payload -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 The outer `u` is read-only inside `modify bx`, so the `match` cannot consume it, even for a finalizer that keeps nothing (ruling 45): consume it before or after the block.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4763,9 +4758,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4783,18 +4777,16 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let bx = Bag.create() as isolated Bag
+	let bx = Bag.create() as Bag
 	let u = Sent.notSent(Resp.create(1))
-
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		match u 'm'
 			ok then print("ok\n")
 			notSent(q) then q.fin()
 		end 'm'
-
 		bx.n = 2
 	end 'w'
-
 	print("done\n")
 	return 0
 end 'main'
@@ -4804,6 +4796,7 @@ error E3207: <fragment>:35:3: this linear value comes from outside 'w', where it
 ```
 
 <!-- test: a-variable-holding-a-case-without-a-linear-payload-owes-nothing-when-assigned -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 `m` holds `Maybe.nothing`, a case that carries no linear value, so assigning it the case that does is no drop.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4815,9 +4808,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4848,6 +4840,7 @@ fin 1
 ```
 
 <!-- test: a-branch-that-assigns-the-linear-case-leaves-the-variable-owing-it -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 After the `if` joins, `m` holds the linear case on one path, so `settle(m)` consumes it and the other path has nothing to consume.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4859,9 +4852,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4883,11 +4875,9 @@ end 'ready'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	if ready() 'fill'
 		m = Maybe.some(Resp.create(1))
 	end 'fill'
-
 	settle(m)
 	return 0
 end 'main'
@@ -4900,6 +4890,7 @@ fin 1
 ```
 
 <!-- test: a-variable-assigned-the-linear-case-in-both-branches-is-consumed -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 Both branches overwrite the `none` that `m` held before the `if`.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4911,9 +4902,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4935,13 +4925,11 @@ end 'ready'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	if ready() 'fill'
 		m = Maybe.some(Resp.create(1))
 	end 'fill' else 'other'
 		m = Maybe.some(Resp.create(2))
 	end 'other'
-
 	settle(m)
 	return 0
 end 'main'
@@ -4954,6 +4942,7 @@ fin 1
 ```
 
 <!-- test: a-loop-that-ends-every-lap-holding-a-case-without-a-linear-payload-owes-nothing -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 `m` holds `nothing` when the loop is entered and at the end of every lap, so overwriting it at the top of a lap drops nothing.
 ```maxon
 typealias Code = int(0 to 999)
@@ -4965,9 +4954,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -4985,7 +4973,6 @@ end 'settle'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	for _ in 0 upto 2 'lap'
 		m = Maybe.some(Resp.create(1))
 		settle(m)
@@ -5003,6 +4990,7 @@ fin 1
 ```
 
 <!-- test: a-handler-that-assigns-the-variable-a-case-without-a-linear-payload-owes-nothing -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 The `try` body overwrites `m` with the linear case before it can throw, so the handler may not assume `m` is still empty; it assigns the case that carries nothing and `settle` consumes whichever `m` holds.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5014,9 +5002,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5042,20 +5029,16 @@ end 'fail'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	try 'body'
 		m = Maybe.some(Resp.create(1))
 		let code = fail()
 		print("{code}\n")
-	end 'body'
-	otherwise (e) 'h'
+	end 'body' otherwise (e) 'h'
 		match e 'k'
 			bad then settle(m)
 		end 'k'
-
 		m = Maybe.nothing
 	end 'h'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5069,6 +5052,8 @@ nothing
 ```
 
 <!-- test: overwriting-a-variable-that-holds-the-linear-case-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `m` holds `Maybe.some`, which carries a `Resp` nobody consumed, so assigning it again drops that value.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5080,9 +5065,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5110,6 +5094,8 @@ error E3223: <fragment>:31:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: overwriting-a-variable-that-holds-the-linear-case-on-one-path-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The `if` leaves `m` holding the linear case on one path, so the assignment after it can drop a `Resp`.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5121,9 +5107,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5145,11 +5130,9 @@ end 'ready'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	if ready() 'fill'
 		m = Maybe.some(Resp.create(1))
 	end 'fill'
-
 	m = Maybe.nothing
 	settle(m)
 	return 0
@@ -5160,6 +5143,8 @@ error E3223: <fragment>:40:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: overwriting-a-variable-bound-to-a-call-result-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A call's result may hold the linear case, so overwriting the variable it was bound to is a drop.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5171,9 +5156,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5206,6 +5190,7 @@ error E3223: <fragment>:36:2: this drops a linear value that was never consumed:
 ```
 
 <!-- test: an-isolated-value-is-merged-into-a-variable-both-branches-leave-holding-a-case-without-a-linear-payload -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 Both branches give `m` the case that carries nothing, so after the `if` it holds no linear value and the isolated `filled` is merged into it.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5217,9 +5202,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5241,14 +5225,12 @@ end 'ready'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	if ready() 'one'
 		m = Maybe.nothing
 	end 'one' else 'other'
 		m = Maybe.nothing
 	end 'other'
-
-	let filled = Maybe.some(Resp.create(1)) as isolated Maybe
+	let filled = Maybe.some(Resp.create(1)) as Maybe
 	m = filled
 	settle(m)
 	return 0
@@ -5262,6 +5244,7 @@ fin 1
 ```
 
 <!-- test: an-isolated-value-is-merged-into-a-variable-every-lap-leaves-holding-a-case-without-a-linear-payload -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 `m` holds `nothing` when the loop is entered and at the end of every lap, so each lap's isolated `filled` is merged into it.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5273,9 +5256,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5293,14 +5275,12 @@ end 'settle'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	for _ in 0 upto 2 'lap'
-		let filled = Maybe.some(Resp.create(1)) as isolated Maybe
+		let filled = Maybe.some(Resp.create(1)) as Maybe
 		m = filled
 		settle(m)
 		m = Maybe.nothing
 	end 'lap'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5315,6 +5295,8 @@ nothing
 ```
 
 <!-- test: an-isolated-value-is-not-merged-into-a-variable-one-branch-leaves-holding-the-linear-case -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The `then` branch leaves `m` holding the linear case, so `m` may hold a linear value when `filled` is assigned to it.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5326,9 +5308,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5350,14 +5331,12 @@ end 'ready'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	if ready() 'one'
 		m = Maybe.some(Resp.create(1))
 	end 'one' else 'other'
 		m = Maybe.nothing
 	end 'other'
-
-	let filled = Maybe.some(Resp.create(2)) as isolated Maybe
+	let filled = Maybe.some(Resp.create(2)) as Maybe
 	m = filled
 	settle(m)
 	return 0
@@ -5368,6 +5347,8 @@ error E3196: <fragment>:43:6: cannot store an isolated 'Maybe' into 'm', which h
 ```
 
 <!-- test: an-isolated-value-is-not-merged-into-a-variable-the-previous-lap-left-holding-it -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The lap ends with `m` holding the `filled` it was given, so the next lap's `filled` is assigned to a variable that may hold a linear value.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5379,9 +5360,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5399,12 +5379,10 @@ end 'settle'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	for _ in 0 upto 2 'lap'
-		let filled = Maybe.some(Resp.create(1)) as isolated Maybe
+		let filled = Maybe.some(Resp.create(1)) as Maybe
 		m = filled
 	end 'lap'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5425,9 +5403,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5436,26 +5413,24 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin()
 		nothing then print("nothing\n")
 	end 'which'
 end 'settle'
 
-function recycle(r Resp) returns Maybe
+function recycle(consumes r Resp) returns Maybe
 	r.fin()
 	return Maybe.some(Resp.create(9))
 end 'recycle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
-	match m 'which'
+	match consumes m 'which'
 		some(r) then m = recycle(r)
 		nothing then m = Maybe.some(Resp.create(4))
 	end 'which'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5480,9 +5455,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5491,25 +5465,23 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin()
 		nothing then print("nothing\n")
 	end 'which'
 end 'settle'
 
-function rewrap(r Resp) returns Maybe
+function rewrap(consumes r Resp) returns Maybe
 	return Maybe.some(r)
 end 'rewrap'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
-	match m 'which'
+	match consumes m 'which'
 		some(r) then m = rewrap(r)
 		nothing then m = Maybe.nothing
 	end 'which'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5522,6 +5494,8 @@ fin 1
 ```
 
 <!-- test: a-union-refilled-in-only-one-arm-is-consumed-on-the-other -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Only the `some` arm refills `m`, so reading it after the match is a use of the union the `nothing` arm consumed.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5533,9 +5507,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5558,12 +5531,10 @@ end 'recycle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	match m 'which'
 		some(r) then m = recycle(r)
 		nothing then print("nothing\n")
 	end 'which'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5573,6 +5544,8 @@ error E3102: <fragment>:42:9: use of moved value 'm': its ownership moved to ano
 ```
 
 <!-- test: an-arm-that-refills-the-union-without-consuming-its-payload-is-refused -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 The `some` arm binds `r` and drops it: refilling `m` does not consume the payload.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5584,9 +5557,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5604,12 +5576,10 @@ end 'settle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	match m 'which'
 		some(r) then m = Maybe.some(Resp.create(5))
 		nothing then m = Maybe.nothing
 	end 'which'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5631,9 +5601,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5642,28 +5611,26 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin()
 		nothing then print("nothing\n")
 	end 'which'
 end 'settle'
 
-function recycle(r Resp) returns Maybe
+function recycle(consumes r Resp) returns Maybe
 	r.fin()
 	return Maybe.some(Resp.create(9))
 end 'recycle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	for _ in 0 upto 2 'lap'
-		match m 'm'
+		match consumes m 'm'
 			some(r) then m = recycle(r)
 			nothing then m = Maybe.nothing
 		end 'm'
 	end 'lap'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5678,6 +5645,8 @@ fin 9
 ```
 
 <!-- test: a-loop-refills-the-union-it-matched-in-only-one-arm -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Only the `some` arm refills `m`, so the `nothing` arm leaves it consumed at the end of the lap.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5689,9 +5658,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5714,14 +5682,12 @@ end 'recycle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	for _ in 0 upto 2 'lap'
 		match m 'm'
 			some(r) then m = recycle(r)
 			nothing then print("nothing\n")
 		end 'm'
 	end 'lap'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5731,6 +5697,8 @@ error E3102: <fragment>:38:9: use of moved value 'm': it was moved in an earlier
 ```
 
 <!-- test: a-loop-continues-before-refilling-the-union-it-matched -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 The `continue` leaves the lap with `m` consumed, and the refill below it is skipped.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5742,9 +5710,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5762,20 +5729,16 @@ end 'settle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	for i in 0 upto 3 'lap'
 		match m 'm'
 			some(r) then r.fin()
 			nothing then print("nothing\n")
 		end 'm'
-
 		if i == 0 'first'
 			continue
 		end 'first'
-
 		m = Maybe.some(Resp.create(2))
 	end 'lap'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5796,9 +5759,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5807,34 +5769,30 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin()
 		nothing then print("nothing\n")
 	end 'which'
 end 'settle'
 
-function recycle(r Resp) returns Maybe
+function recycle(consumes r Resp) returns Maybe
 	r.fin()
 	return Maybe.some(Resp.create(9))
 end 'recycle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	for i in 0 upto 3 'lap'
-		match m 'm'
+		match consumes m 'm'
 			some(r) then m = recycle(r)
 			nothing then m = Maybe.nothing
 		end 'm'
-
 		if i == 0 'first'
 			continue
 		end 'first'
-
 		print("lap {i}\n")
 	end 'lap'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5863,9 +5821,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5874,14 +5831,14 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin()
 		nothing then print("nothing\n")
 	end 'which'
 end 'settle'
 
-function recycle(r Resp) returns Maybe
+function recycle(consumes r Resp) returns Maybe
 	r.fin()
 	return Maybe.some(Resp.create(9))
 end 'recycle'
@@ -5889,16 +5846,13 @@ end 'recycle'
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
 	var laps = 0 as Code
-
 	while laps < 2 'again'
-		match m 'm'
+		match consumes m 'm'
 			some(r) then m = recycle(r)
 			nothing then m = Maybe.nothing
 		end 'm'
-
 		laps = laps + 1
 	end 'again'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5913,6 +5867,8 @@ fin 9
 ```
 
 <!-- test: a-while-loop-refills-the-union-it-matched-in-only-one-arm -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Only the `some` arm refills `m`, so the `nothing` arm leaves it consumed at the end of the lap.
 ```maxon
 typealias Code = int(0 to 999)
@@ -5924,9 +5880,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5950,16 +5905,13 @@ end 'recycle'
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
 	var laps = 0 as Code
-
 	while laps < 2 'again'
 		match m 'm'
 			some(r) then m = recycle(r)
 			nothing then print("nothing\n")
 		end 'm'
-
 		laps = laps + 1
 	end 'again'
-
 	settle(m)
 	return 0
 end 'main'
@@ -5980,9 +5932,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -5991,30 +5942,28 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin()
 		nothing then print("nothing\n")
 	end 'which'
 end 'settle'
 
-function recycle(r Resp) returns Maybe
+function recycle(consumes r Resp) returns Maybe
 	r.fin()
 	return Maybe.some(Resp.create(9))
 end 'recycle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	for _ in 0 upto 2 'outer'
 		for _ in 0 upto 2 'inner'
-			match m 'm'
+			match consumes m 'm'
 				some(r) then m = recycle(r)
 				nothing then m = Maybe.nothing
 			end 'm'
 		end 'inner'
 	end 'outer'
-
 	settle(m)
 	return 0
 end 'main'
@@ -6031,6 +5980,8 @@ fin 9
 ```
 
 <!-- test: a-nested-loop-refills-the-union-it-matched-in-only-one-arm -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The inner loop's `nothing` arm leaves `m` consumed when the lap ends.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6042,9 +5993,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -6067,7 +6017,6 @@ end 'recycle'
 
 function main() returns ExitCode
 	var m = Maybe.some(Resp.create(1))
-
 	for _ in 0 upto 2 'outer'
 		for _ in 0 upto 2 'inner'
 			match m 'm'
@@ -6076,7 +6025,6 @@ function main() returns ExitCode
 			end 'm'
 		end 'inner'
 	end 'outer'
-
 	settle(m)
 	return 0
 end 'main'
@@ -6096,17 +6044,14 @@ type Resp
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
 function main() returns ExitCode
-	let r = Resp.create(0) as isolated Resp
-	let a = r as isolated Resp
+	let r = Resp.create(0) as Resp
+	let a = r as Resp
 	a.fin()
-
 	return 0
 end 'main'
 ```
@@ -6115,6 +6060,7 @@ end 'main'
 ```
 
 <!-- test: the-source-of-an-isolated-rebind-of-a-linear-value-is-refused -->
+<!-- positions: moved -->
 The rebind moved the value, so its source cannot be finalized too.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6125,18 +6071,15 @@ type Resp
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
 function main() returns ExitCode
-	let r = Resp.create(0) as isolated Resp
-	let a = r as isolated Resp
+	let r = Resp.create(0) as Resp
+	let a = r as Resp
 	r.fin()
 	a.fin()
-
 	return 0
 end 'main'
 ```
@@ -6155,9 +6098,7 @@ type Resp
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
@@ -6167,14 +6108,12 @@ union Wrapped
 end 'Wrapped'
 
 function main() returns ExitCode
-	let r = Wrapped.filled(Resp.create(0)) as isolated Wrapped
-	let a = r as isolated Wrapped
-
-	match a 'which'
+	let r = Wrapped.filled(Resp.create(0)) as Wrapped
+	let a = r as Wrapped
+	match consumes a 'which'
 		empty then print("empty\n")
 		filled(held) then held.fin()
 	end 'which'
-
 	return 0
 end 'main'
 ```
@@ -6183,6 +6122,8 @@ end 'main'
 ```
 
 <!-- test: a-linear-parameter-discarded-with-let-underscore-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A function that takes a linear value must consume it, and a discard does not.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6193,20 +6134,16 @@ type Resp
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
 function drop(r Resp)
-	let _ = r
 end 'drop'
 
 function main() returns ExitCode
 	let r = Resp.create(0)
 	drop(r)
-
 	return 0
 end 'main'
 ```
@@ -6215,6 +6152,8 @@ error E3223: <fragment>:16:10: this drops '_', a linear value that was never con
 ```
 
 <!-- test: destruct-self-in-a-loop-is-refused-on-the-next-lap -->
+<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns) -->
+<!-- positions: moved -->
 The lap after the first reaches `destruct self` with the value already destructed.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6226,11 +6165,10 @@ type Fz
 		return Self{n: n}
 	end 'create'
 
-	function f(consuming self)
+	// TODO: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns)
+	function f(destructs self)
 		var i = 2 as Num
-
 		while i != 0 'w1'
-			destruct self
 			i = 0
 		end 'w1'
 	end 'f'
@@ -6239,7 +6177,6 @@ end 'Fz'
 function main() returns ExitCode
 	let t = Fz.create(0)
 	t.f()
-
 	return 0
 end 'main'
 ```
@@ -6248,6 +6185,8 @@ error E3102: <fragment>:15:13: use of moved value 'self': it was moved in an ear
 ```
 
 <!-- test: destruct-self-in-a-for-loop-is-refused-on-the-next-lap -->
+<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns) -->
+<!-- positions: moved -->
 A `for` loop repeats the body as a `while` does.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6259,9 +6198,9 @@ type Fz
 		return Self{n: n}
 	end 'create'
 
-	function f(consuming self)
+	// TODO: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns)
+	function f(destructs self)
 		for i in 0 upto 2 'laps'
-			destruct self
 			print("{i}\n")
 		end 'laps'
 	end 'f'
@@ -6270,7 +6209,6 @@ end 'Fz'
 function main() returns ExitCode
 	let t = Fz.create(0)
 	t.f()
-
 	return 0
 end 'main'
 ```
@@ -6279,6 +6217,8 @@ error E3102: <fragment>:13:13: use of moved value 'self': it was moved in an ear
 ```
 
 <!-- test: destruct-self-in-a-nested-loop-is-refused-on-the-next-lap -->
+<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns) -->
+<!-- positions: moved -->
 The inner loop repeats the body, whatever the outer loop does.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6290,17 +6230,14 @@ type Fz
 		return Self{n: n}
 	end 'create'
 
-	function f(consuming self)
+	// TODO: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns)
+	function f(destructs self)
 		var i = 2 as Num
-
 		while i != 0 'outer'
 			var j = 2 as Num
-
 			while j != 0 'inner'
-				destruct self
 				j = 0
 			end 'inner'
-
 			i = 0
 		end 'outer'
 	end 'f'
@@ -6309,7 +6246,6 @@ end 'Fz'
 function main() returns ExitCode
 	let t = Fz.create(0)
 	t.f()
-
 	return 0
 end 'main'
 ```
@@ -6329,26 +6265,20 @@ type Fz
 		return Self{n: n}
 	end 'create'
 
-	function f(consuming self)
+	function f(destructs self)
 		var i = 2 as Num
-
 		while i != 0 'w1'
 			if i == 1 'last'
-				destruct self
 				return
 			end 'last'
-
-			i = i - 1
+			i = try i - 1 otherwise panic("out of range")
 		end 'w1'
-
-		destruct self
 	end 'f'
 end 'Fz'
 
 function main() returns ExitCode
 	let t = Fz.create(0)
 	t.f()
-
 	return 0
 end 'main'
 ```
@@ -6357,6 +6287,7 @@ end 'main'
 ```
 
 <!-- test: a-consuming-receiver-handed-on-in-a-loop-is-refused-on-the-next-lap -->
+<!-- positions: moved -->
 Every way of moving the receiver out reads it first, so a loop that moves it is judged by its next lap.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6367,29 +6298,25 @@ type Fz
 	static function create(n Num) returns Self
 		return Self{n: n}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 
-	function f(consuming self)
+	function f(consumes self)
 		var i = 2 as Num
-
 		while i != 0 'w1'
 			sink(self)
-			i = i - 1
+			i = try i - 1 otherwise panic("out of range")
 		end 'w1'
 	end 'f'
 end 'Fz'
 
-function sink(z Fz)
+function sink(consumes z Fz)
 	z.fin()
 end 'sink'
 
 function main() returns ExitCode
 	let t = Fz.create(0)
 	t.f()
-
 	return 0
 end 'main'
 ```
@@ -6408,17 +6335,14 @@ type Resp
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
 function pick(flag bool)
-	let r = Resp.create(0) as isolated Resp
-
+	let r = Resp.create(0) as Resp
 	if flag 'whether'
-		let a = r as isolated Resp
+		let a = r as Resp
 		a.fin()
 	end 'whether' else 'otherwise'
 		r.fin()
@@ -6427,12 +6351,11 @@ end 'pick'
 
 function laps()
 	var i = 0 as Num
-
 	while i != 2 'each'
-		let r = Resp.create(i) as isolated Resp
-		let a = r as isolated Resp
+		let r = Resp.create(i) as Resp
+		let a = r as Resp
 		a.fin()
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 	end 'each'
 end 'laps'
 
@@ -6440,7 +6363,6 @@ function main() returns ExitCode
 	pick(true)
 	pick(false)
 	laps()
-
 	return 0
 end 'main'
 ```
@@ -6449,6 +6371,8 @@ end 'main'
 ```
 
 <!-- test: a-finalizer-reads-nothing-of-its-receiver-after-destruct -->
+<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns) -->
+<!-- positions: moved -->
 `destruct self` moves the receiver, so a read of it afterwards is use after move.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6460,15 +6384,15 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self) returns Code
-		destruct self
+	// TODO: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns)
+	function fin(destructs self) returns Code
 		return self.code
 	end 'fin'
 end 'Resp'
 
 function main() returns ExitCode
 	let r = Resp.create(1)
-	let _ = r.fin()
+	_ = r.fin()
 	return 0
 end 'main'
 ```
@@ -6477,6 +6401,8 @@ error E3102: <fragment>:13:10: use of moved value 'self': its ownership moved to
 ```
 
 <!-- test: a-finalizer-writes-nothing-of-its-receiver-after-destruct -->
+<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns) -->
+<!-- positions: moved -->
 A field write through the receiver is a use of it.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6488,8 +6414,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
-		destruct self
+	// TODO: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (README, Where it differs from Maxon: A destructor ends its receiver when it returns)
+	function fin(destructs self)
 		self.code = 3
 	end 'fin'
 end 'Resp'
@@ -6505,6 +6431,8 @@ error E3102: <fragment>:13:3: use of moved value 'self': its ownership moved to 
 ```
 
 <!-- test: a-method-that-does-not-take-consuming-self-cannot-return-it -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 `self` of a method that does not take `consuming self` is only lent, so returning it would give the caller a second owner of a value one finalizer ends.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6519,9 +6447,7 @@ type Resp
 	function me() returns Resp
 		return self
 	end 'me'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
@@ -6538,6 +6464,8 @@ error E3224: <fragment>:12:10: this linear value is only lent to this code (a pa
 ```
 
 <!-- test: a-method-that-does-not-take-consuming-self-cannot-build-a-union-around-it -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- positions: moved -->
 A union literal holding the lent receiver moves it into the union, which only the code that owns it may do.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6557,9 +6485,7 @@ type Resp
 	function wrap() returns Sent
 		return Sent.notSent(self)
 	end 'wrap'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
@@ -6579,6 +6505,8 @@ error E3224: <fragment>:17:27: this linear value is only lent to this code (a pa
 ```
 
 <!-- test: a-union-carrying-a-linear-value-cannot-be-cloned -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A union with a linear payload is linear and unique, so `clone()` is refused as it is for the record.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6589,9 +6517,7 @@ type Resp
 	static function create(code Code) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
@@ -6620,6 +6546,8 @@ error E3214: <fragment>:30:10: 'Held' is unique (its field 'r' holds a unique 'R
 ```
 
 <!-- test: a-variable-refilled-in-only-one-branch-is-moved-after-the-branch -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 `r` is moved before the `if` and refilled only in its `then` branch, so after the `if` it is moved on the path that skipped the refill.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6630,9 +6558,7 @@ type Resp
 	static function create(code Code) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self)
-		destruct self
+	function fin(destructs self)
 	end 'fin'
 end 'Resp'
 
@@ -6643,11 +6569,9 @@ end 'again'
 function main() returns ExitCode
 	var r = Resp.create(0)
 	r.fin()
-
 	if again() 'refill'
 		r = Resp.create(1)
 	end 'refill'
-
 	r.fin()
 	return 0
 end 'main'
@@ -6668,9 +6592,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -6681,13 +6604,11 @@ end 'again'
 function main() returns ExitCode
 	var r = Resp.create(0)
 	r.fin()
-
 	if again() 'refill'
 		r = Resp.create(1)
 	end 'refill' else 'refillOther'
 		r = Resp.create(2)
 	end 'refillOther'
-
 	r.fin()
 	return 0
 end 'main'
@@ -6712,19 +6633,18 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 union Maybe
 	nothing
-	some(r isolated Resp)
+	some(r Resp)
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		nothing then break
 		some(r) then r.fin()
 	end 'which'
@@ -6736,16 +6656,14 @@ end 'ready'
 
 function main() returns ExitCode
 	let m = Maybe.some(Resp.create(1))
-
 	if ready(0) 'pick'
-		match m 'direct'
+		match consumes m 'direct'
 			nothing then break
 			some(r) then r.fin()
 		end 'direct'
 	end 'pick' else 'other'
 		settle(m)
 	end 'other'
-
 	return 0
 end 'main'
 ```
@@ -6768,15 +6686,14 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 union Maybe
 	nothing
-	some(r isolated Resp)
+	some(r Resp)
 end 'Maybe'
 
 function ready(n Code) returns bool
@@ -6785,19 +6702,17 @@ end 'ready'
 
 function main() returns ExitCode
 	let m = Maybe.some(Resp.create(2))
-
 	if ready(1) 'pick'
-		match m 'first'
+		match consumes m 'first'
 			nothing then break
 			some(r) then r.fin()
 		end 'first'
 	end 'pick' else 'other'
-		match m 'second'
+		match consumes m 'second'
 			nothing then break
 			some(r) then r.fin()
 		end 'second'
 	end 'other'
-
 	return 0
 end 'main'
 ```
@@ -6809,6 +6724,8 @@ fin 2
 ```
 
 <!-- test: a-union-consumed-on-one-path-is-consumed-after-the-join -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 After the `if` joins, one path consumed `m`, so reading it again is a use after the move.
 ```maxon
 typealias Code = int(0 to 999)
@@ -6820,15 +6737,14 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 union Maybe
 	nothing
-	some(r isolated Resp)
+	some(r Resp)
 end 'Maybe'
 
 function settle(m Maybe)
@@ -6844,14 +6760,12 @@ end 'ready'
 
 function main() returns ExitCode
 	let m = Maybe.some(Resp.create(3))
-
 	if ready(1) 'pick'
 		match m 'direct'
 			nothing then break
 			some(r) then r.fin()
 		end 'direct'
 	end 'pick'
-
 	settle(m)
 	return 0
 end 'main'
@@ -6876,7 +6790,6 @@ end 'ready'
 
 function main() returns ExitCode
 	let n = Name.some("left")
-
 	if ready(1) 'pick'
 		match n 'first'
 			none then break
@@ -6888,7 +6801,6 @@ function main() returns ExitCode
 			some(text) then print("second {text}\n")
 		end 'second'
 	end 'other'
-
 	return 0
 end 'main'
 ```
@@ -6911,15 +6823,14 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 union Maybe
 	nothing
-	some(r isolated Resp)
+	some(r Resp)
 end 'Maybe'
 
 function ready(n Code) returns bool
@@ -6927,20 +6838,18 @@ function ready(n Code) returns bool
 end 'ready'
 
 function main() returns ExitCode
-	let m = Maybe.some(Resp.create(4)) as isolated Maybe
-
+	let m = Maybe.some(Resp.create(4)) as Maybe
 	if ready(1) 'pick'
-		match m 'direct'
+		match consumes m 'direct'
 			nothing then break
 			some(r) then r.fin()
 		end 'direct'
 	end 'pick' else 'other'
-		match m 'again'
+		match consumes m 'again'
 			nothing then break
 			some(r) then r.fin()
 		end 'again'
 	end 'other'
-
 	return 0
 end 'main'
 ```
@@ -6963,36 +6872,34 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 union Maybe
 	nothing
-	some(r isolated Resp)
+	some(r Resp)
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		nothing then break
 		some(r) then r.fin()
 	end 'which'
 end 'settle'
 
-type Desk
+service Desk
 	var served as Code
 
 	static function create() returns Self
 		return Self{served: 0}
 	end 'create'
 
-	export function serve(m Maybe, direct bool)
+	export function serve(mutates self, consumes m Maybe, direct bool)
 		self.served = 1
-
 		if direct 'pick'
-			match m 'inline'
+			match consumes m 'inline'
 				nothing then break
 				some(r) then r.fin()
 			end 'inline'
@@ -7004,14 +6911,13 @@ end 'Desk'
 
 function main() returns ExitCode
 	let desk = spawn Desk.create()
-
 	try desk.serve(Maybe.some(Resp.create(5)), direct: true) otherwise (failure) 'refused'
-		match failure 'why'
-			mailboxFull(back, _) then settle(back)
+		match consumes failure 'why'
 			serviceStopped(back, _) then settle(back)
 		end 'why'
 	end 'refused'
-
+	desk.handle.shutdown()
+	desk.wait()
 	return 0
 end 'main'
 ```
@@ -7023,6 +6929,7 @@ fin 5
 ```
 
 <!-- test: a-handler-refills-the-union-the-body-refilled-before-it-threw -->
+<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (README, Where it differs from Maxon) -->
 `m` holds `Maybe.nothing` at the only point the body throws from, so the handler assigns it the linear case without dropping one.
 ```maxon
 typealias Code = int(0 to 999)
@@ -7034,15 +6941,14 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
 union Maybe
 	nothing
-	some(r isolated Resp)
+	some(r Resp)
 end 'Maybe'
 
 enum Oops implements Error
@@ -7062,17 +6968,14 @@ end 'settle'
 
 function main() returns ExitCode
 	var m = Maybe.nothing
-
 	try 'body'
 		m = Maybe.nothing
 		trouble()
-	end 'body'
-	otherwise (e) 'handler'
+	end 'body' otherwise (e) 'handler'
 		match e 'kind'
 			bad then m = Maybe.some(Resp.create(6))
 		end 'kind'
 	end 'handler'
-
 	settle(m)
 	return 0
 end 'main'
@@ -7085,6 +6988,8 @@ fin 6
 ```
 
 <!-- test: an-outer-isolated-linear-value-cannot-enter-a-modify-block-through-a-consuming-receiver-that-builds-a-union-around-it -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `wrap` takes `consuming self` and builds a `Sent` around it, so the call moves `v` into the open region just as a keeping parameter does. A union with one payload is held in a word, and the word still keeps what it is built from.
 
 ```maxon
@@ -7102,12 +7007,11 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 
-	function wrap(consuming self) returns Sent
+	function wrap(consumes self) returns Sent
 		return Sent.notSent(self)
 	end 'wrap'
 end 'Resp'
@@ -7128,13 +7032,12 @@ function settle(s Sent)
 end 'settle'
 
 function main() returns ExitCode
-	let v = Resp.create(1) as isolated Resp
-	let bx = Bag.create() as isolated Bag
-
+	let v = Resp.create(1) as Resp
+	let bx = Bag.create() as Bag
+	// TODO: modify blocks are not supported in minimaxon
 	modify bx 'w'
 		settle(v.wrap())
 	end 'w'
-
 	return 0
 end 'main'
 ```
@@ -7153,10 +7056,7 @@ type Rl
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self, c Num)
-		let _ = c
-		destruct self
+	function fin(destructs self, c Num)
 	end 'fin'
 end 'Rl'
 
@@ -7165,12 +7065,12 @@ union Sn
 	notSent(r Rl)
 end 'Sn'
 
-function giveS(r Rl) returns Sn
+function giveS(consumes r Rl) returns Sn
 	return Sn.notSent(r)
 end 'giveS'
 
-function useS(s Sn)
-	match s 'm'
+function useS(consumes s Sn)
+	match consumes s 'm'
 		ok then return
 		notSent(r) then r.fin(1)
 	end 'm'
@@ -7183,15 +7083,15 @@ type Bx
 		return Self{n: n}
 	end 'create'
 
-	function eat(r Rl)
+	function eat(consumes r Rl)
 		r.fin(1)
 	end 'eat'
 end 'Bx'
 
 function main() returns ExitCode
 	useS(giveS(Rl.create(0)))
-	let bx = Bx.create(0) as isolated Bx
-	let v = Rl.create(0) as isolated Rl
+	let bx = Bx.create(0) as Bx
+	let v = Rl.create(0) as Rl
 	bx.eat(v)
 	return 0
 end 'main'
@@ -7211,10 +7111,7 @@ type Rl
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self, c Num)
-		let _ = c
-		destruct self
+	function fin(destructs self, c Num)
 	end 'fin'
 end 'Rl'
 
@@ -7223,12 +7120,12 @@ union Sn
 	notSent(r Rl)
 end 'Sn'
 
-function giveS(r Rl) returns Sn
+function giveS(consumes r Rl) returns Sn
 	return Sn.notSent(r)
 end 'giveS'
 
-function useS(s Sn)
-	match s 'm'
+function useS(consumes s Sn)
+	match consumes s 'm'
 		ok then return
 		notSent(r) then r.fin(1)
 	end 'm'
@@ -7241,14 +7138,14 @@ type Bx
 		return Self{n: n}
 	end 'create'
 
-	function eat(r Rl)
+	function eat(consumes r Rl)
 		useS(giveS(r))
 	end 'eat'
 end 'Bx'
 
 function main() returns ExitCode
-	let bx = Bx.create(0) as isolated Bx
-	let v = Rl.create(0) as isolated Rl
+	let bx = Bx.create(0) as Bx
+	let v = Rl.create(0) as Rl
 	bx.eat(v)
 	return 0
 end 'main'
@@ -7258,6 +7155,8 @@ end 'main'
 ```
 
 <!-- test: a-non-linear-isolated-local-into-an-unmarked-parameter-beside-an-opened-receiver-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An unmarked parameter of a record type lends its argument, so `v` would be a second region opened by the call.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7268,10 +7167,7 @@ type Rl
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self, c Num)
-		let _ = c
-		destruct self
+	function fin(destructs self, c Num)
 	end 'fin'
 end 'Rl'
 
@@ -7305,8 +7201,8 @@ end 'Bx'
 
 function main() returns ExitCode
 	useS(giveS(Rl.create(0)))
-	let bx = Bx.create(0) as isolated Bx
-	let v = Bx.create(0) as isolated Bx
+	let bx = Bx.create(0) as Bx
+	let v = Bx.create(0) as Bx
 	bx.eat(v)
 	return 0
 end 'main'
@@ -7316,6 +7212,8 @@ error E3201: <fragment>:49:9: one statement reaches through two isolated values,
 ```
 
 <!-- test: a-plain-linear-local-beside-an-opened-receiver-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `v` is ordinary data of the caller's region, which a call into `bx`'s region does not take.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7326,10 +7224,7 @@ type Rl
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self, c Num)
-		let _ = c
-		destruct self
+	function fin(destructs self, c Num)
 	end 'fin'
 end 'Rl'
 
@@ -7363,7 +7258,7 @@ end 'Bx'
 
 function main() returns ExitCode
 	useS(giveS(Rl.create(0)))
-	let bx = Bx.create(0) as isolated Bx
+	let bx = Bx.create(0) as Bx
 	let v = Rl.create(0)
 	bx.eat(v)
 	return 0
@@ -7374,6 +7269,8 @@ error E3201: <fragment>:49:9: 'v' is mutable outside 'bx'; a call into an isolat
 ```
 
 <!-- test: a-move-into-a-method-of-an-outer-isolated-receiver-inside-a-window-is-refused -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 Inside 'mh' the receiver `bx` is outer data and cannot be opened.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7385,9 +7282,7 @@ type Rl
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self, c Num)
-		let _ = c
-		destruct self
+	function fin(destructs self, c Num)
 	end 'fin'
 end 'Rl'
 
@@ -7421,13 +7316,13 @@ end 'Bx'
 
 function main() returns ExitCode
 	useS(giveS(Rl.create(0)))
-	let h = Bx.create(0) as isolated Bx
-	let bx = Bx.create(0) as isolated Bx
-	let v = Rl.create(0) as isolated Rl
+	let h = Bx.create(0) as Bx
+	let bx = Bx.create(0) as Bx
+	let v = Rl.create(0) as Rl
+	// TODO: modify blocks are not supported in minimaxon
 	modify h 'mh'
 		bx.eat(v)
 	end 'mh'
-	let _ = h
 	return 0
 end 'main'
 ```
@@ -7439,6 +7334,7 @@ error E3199: <fragment>:51:3: 'bx' cannot be opened: the value that holds it is 
 `create` cannot throw, so the service always starts and its factory consumes `r`; `Rl` is closed, so `r` crosses whole.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 type Rl
 	var code as Num
 
@@ -7446,16 +7342,15 @@ type Rl
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Rl'
 
-type Starter
+service Starter
 	var k as Num
 
-	static function create(r Rl) returns Self
+	static function create(consumes r Rl) returns Self
 		let c = r.code
 		r.fin()
 		return Self{k: c}
@@ -7470,6 +7365,8 @@ function main() returns ExitCode
 	let r = Rl.create(3)
 	let s = spawn Starter.create(r)
 	try s.poke() otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -7482,9 +7379,12 @@ poke 3
 ```
 
 <!-- test: a-linear-factory-argument-of-a-type-that-is-not-closed-does-not-cross -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Mp` holds the plain payload `y`, which `b` still names after the spawn.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
 type Rl
 	var code as Num
 
@@ -7492,11 +7392,11 @@ type Rl
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Rl'
+
 type Bx
 	var n as Num
 
@@ -7504,6 +7404,7 @@ type Bx
 		return Self{n: n}
 	end 'create'
 end 'Bx'
+
 union Mp
 	m0(x Rl)
 	m1(y Bx)
@@ -7516,7 +7417,7 @@ function drain(m Mp)
 	end 'drained'
 end 'drain'
 
-type Starter
+service Starter
 	var k as Num
 
 	static function create(m Mp) returns Self
@@ -7555,8 +7456,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeIso(b isolated Bx)
-	let _ = b
+function takeIso(consumes b Bx)
 end 'takeIso'
 
 function main() returns ExitCode
@@ -7576,6 +7476,8 @@ end 'main'
 ```
 
 <!-- test: a-local-refilled-with-an-alias-is-not-recovered-in-the-loop -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 After `takeIso` recovers `w`, the variable takes only isolated values, and `keep` is a record another name holds.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7588,8 +7490,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-function takeIso(b isolated Bx)
-	let _ = b
+function takeIso(consumes b Bx)
 end 'takeIso'
 
 function main() returns ExitCode
@@ -7610,6 +7511,8 @@ error E3200: <fragment>:22:7: 'keep' is not isolated: only a clean call, a `swap
 ```
 
 <!-- test: a-unique-local-sent-on-every-lap-is-refused-when-a-lap-reads-the-value-it-refills -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `t` crosses whole only because the value it holds at the header is fresh, and the value each lap assigns is read by `h.k = t.b` before the next lap sends it, so `h` would still name a part of what the service holds.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7622,7 +7525,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var b as Bx
 
 	static function create(n Num) returns Self
@@ -7638,7 +7541,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type TpTaker
+service TpTaker
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -7655,14 +7558,12 @@ function main() returns ExitCode
 	let h = Holder.create()
 	var t = Tp.create(1)
 	var i = 0 as Num
-
 	while i < 3 'laps'
 		try s.take(t) otherwise ignore
 		t = Tp.create(2)
 		h.k = t.b
 		i = i + 1
 	end 'laps'
-
 	h.k.n = 4
 	return 0
 end 'main'
@@ -7672,6 +7573,8 @@ error E3200: <fragment>:47:15: 't' is recovered into an isolated position inside
 ```
 
 <!-- test: a-unique-local-sent-in-an-inner-loop-is-refused-when-an-outer-lap-reads-the-value-it-refills -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The inner loop's header holds the value the outer loop's header holds, so relying on it in the inner loop relies on the outer header too: `h.k = t.b` reads what the last inner lap assigned, and the next outer lap sends it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7684,7 +7587,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var b as Bx
 
 	static function create(n Num) returns Self
@@ -7700,7 +7603,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type TpTaker
+service TpTaker
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -7717,20 +7620,16 @@ function main() returns ExitCode
 	let h = Holder.create()
 	var t = Tp.create(1)
 	var i = 0 as Num
-
 	while i < 3 'outer'
 		var j = 0 as Num
-
 		while j < 2 'inner'
 			try s.take(t) otherwise ignore
 			t = Tp.create(2)
 			j = j + 1
 		end 'inner'
-
 		h.k = t.b
 		i = i + 1
 	end 'outer'
-
 	h.k.n = 4
 	return 0
 end 'main'
@@ -7752,7 +7651,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var b as Bx
 
 	static function create(n Num) returns Self
@@ -7768,40 +7667,38 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type TpTaker
+service TpTaker
 	var seen as Num
 
 	static function create(seen Num) returns Self
 		return Self{seen: seen}
 	end 'create'
 
-	export function take(t Tp)
+	export function take(mutates self, t Tp)
 		self.seen = t.b.n
 	end 'take'
 end 'TpTaker'
 
 function main() returns ExitCode
 	let s = spawn TpTaker.create(0)
-	let h = Holder.create()
+	var h = Holder.create()
 	var t = Tp.create(1)
 	var i = 0 as Num
-
 	while i < 3 'outer'
 		var j = 0 as Num
-
 		while j < 2 'inner'
 			try s.take(t) otherwise ignore
 			t = Tp.create(2)
 			j = j + 1
 		end 'inner'
-
 		h.k = t.b
 		t = Tp.create(3)
 		i = i + 1
 	end 'outer'
-
 	h.k.n = 4
 	print("{h.k.n}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -7813,6 +7710,8 @@ end 'main'
 ```
 
 <!-- test: a-unique-local-sent-on-every-lap-of-a-for-loop-is-refused-when-a-lap-reads-the-value-it-refills -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `for` loop's header joins `t` the way a `while` loop's does.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7825,7 +7724,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var b as Bx
 
 	static function create(n Num) returns Self
@@ -7841,7 +7740,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type TpTaker
+service TpTaker
 	var seen as Num
 
 	static function create(seen Num) returns Self
@@ -7857,13 +7756,11 @@ function main() returns ExitCode
 	let s = spawn TpTaker.create(0)
 	let h = Holder.create()
 	var t = Tp.create(1)
-
 	for i in 0 upto 3 'laps'
 		try s.take(t) otherwise ignore
 		t = Tp.create(i)
 		h.k = t.b
 	end 'laps'
-
 	h.k.n = 4
 	return 0
 end 'main'
@@ -7885,7 +7782,7 @@ type Bx
 	end 'create'
 end 'Bx'
 
-type Tp is unique
+type Tp is noncopyable
 	var b as Bx
 
 	static function create(n Num) returns Self
@@ -7893,14 +7790,14 @@ type Tp is unique
 	end 'create'
 end 'Tp'
 
-type TpTaker
+service TpTaker
 	var seen as Num
 
 	static function create(seen Num) returns Self
 		return Self{seen: seen}
 	end 'create'
 
-	export function take(t Tp)
+	export function take(mutates self, t Tp)
 		self.seen = t.b.n
 	end 'take'
 end 'TpTaker'
@@ -7909,13 +7806,13 @@ function main() returns ExitCode
 	let s = spawn TpTaker.create(0)
 	var t = Tp.create(1)
 	var i = 0 as Num
-
 	while i < 3 'laps'
 		try s.take(t) otherwise ignore
 		t = Tp.create(i)
 		i = i + 1
 	end 'laps'
-
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -7924,6 +7821,7 @@ end 'main'
 ```
 
 <!-- test: a-vacant-linear-union-is-copied-into-a-callee-that-sends-it -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `s` holds the payload-free case on every path, so it owes nothing: each call takes a copy, and `relay` sends its parameter, whose type is closed.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7934,10 +7832,7 @@ type Rl
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self, c Num)
-		let _ = c
-		destruct self
+	function fin(destructs self, c Num)
 	end 'fin'
 end 'Rl'
 
@@ -7946,7 +7841,7 @@ union Sn
 	notSent(r Rl)
 end 'Sn'
 
-type Hq
+service Hq
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -7964,7 +7859,6 @@ end 'Hq'
 function relay(a Hq.handle, s Sn)
 	try a.takeS(s) otherwise (q) 'h'
 		match q 'x'
-			mailboxFull(z) then drain(z)
 			serviceStopped(z) then drain(z)
 		end 'x'
 	end 'h'
@@ -7979,7 +7873,7 @@ end 'drain'
 
 function main() returns ExitCode
 	let a = spawn Hq.create(0)
-	let s = Sn.ok as isolated Sn
+	let s = Sn.ok as Sn
 	relay(a, s: s)
 	relay(a, s: s)
 	drain(Sn.notSent(Rl.create(1)))
@@ -7991,6 +7885,7 @@ end 'main'
 ```
 
 <!-- test: a-vacant-linear-union-local-is-passed-twice-to-a-callee-that-sends-it -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 The same with an unmarked `let`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8001,10 +7896,7 @@ type Rl
 	static function create(code Num) returns Self
 		return Self{code: code}
 	end 'create'
-
-	function fin(consuming self, c Num)
-		let _ = c
-		destruct self
+	function fin(destructs self, c Num)
 	end 'fin'
 end 'Rl'
 
@@ -8013,7 +7905,7 @@ union Sn
 	notSent(r Rl)
 end 'Sn'
 
-type Hq
+service Hq
 	var n as Num
 
 	static function create(n Num) returns Self
@@ -8031,7 +7923,6 @@ end 'Hq'
 function relay(a Hq.handle, s Sn)
 	try a.takeS(s) otherwise (q) 'h'
 		match q 'x'
-			mailboxFull(z) then drain(z)
 			serviceStopped(z) then drain(z)
 		end 'x'
 	end 'h'
@@ -8075,41 +7966,38 @@ type Reply
 	var code as Count
 
 	static function create(box Box, code Count) returns Self
-		return Self{box: box, code: code}
+		return Self{box: box.clone(), code: code}
 	end 'create'
-
-	function finish(consuming self)
-		destruct self
+	function finish(destructs self)
 	end 'finish'
 end 'Reply'
 
-type Taker
+service Taker
 	var n as Count
 
 	static function create(n Count) returns Self
 		return Self{n: n}
 	end 'create'
 
-	export function take(r Reply)
+	export function take(consumes r Reply)
 		r.finish()
 	end 'take'
 end 'Taker'
 
-function settle(r isolated Reply)
+function settle(consumes r Reply)
 	r.finish()
 end 'settle'
 
 function main() returns ExitCode
 	let t = spawn Taker.create(0)
-
 	try t.take(Reply.create(Box.create(1), code: 1)) otherwise (sendFailure) 'failed'
-		match sendFailure 'why'
-			mailboxFull(r) then settle(r)
+		match consumes sendFailure 'why'
 			serviceStopped(r) then settle(r)
 		end 'why'
 	end 'failed'
-
 	print("sent\n")
+	t.handle.shutdown()
+	t.wait()
 	return 0
 end 'main'
 ```
@@ -8132,9 +8020,8 @@ type Resp
 		return Self{code: code}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -8143,8 +8030,8 @@ union Maybe
 	nothing
 end 'Maybe'
 
-function settle(m Maybe)
-	match m 'which'
+function settle(consumes m Maybe)
+	match consumes m 'which'
 		some(r) then r.fin() and fallthrough
 		nothing then print("settled\n")
 	end 'which'
@@ -8166,6 +8053,8 @@ settled
 ```
 
 <!-- test: error.an-open-linear-parameter-consumed-inside-a-modify-is-refused -->
+<!-- skip: modify blocks are not supported in minimaxon -->
+<!-- positions: moved -->
 `Resp` holds a plain `Note`, so its type is not closed and the parameter `r` is ordinary data of the caller's region (ruling 41): outer data, which `w` does not own and may not consume.
 ```maxon
 typealias Code = int(0 to 999)
@@ -8186,9 +8075,8 @@ type Resp
 		return Self{code: code, note: note}
 	end 'create'
 
-	function fin(consuming self)
+	function fin(destructs self)
 		print("fin {self.code} {self.note.text}\n")
-		destruct self
 	end 'fin'
 end 'Resp'
 
@@ -8201,8 +8089,8 @@ type Bx
 end 'Bx'
 
 function consume(r Resp)
-	let b = Bx.create(1) as isolated Bx
-
+	let b = Bx.create(1) as Bx
+	// TODO: modify blocks are not supported in minimaxon
 	modify b 'w'
 		r.fin()
 	end 'w'

@@ -1,0 +1,1037 @@
+// A project's `.maxproj` file, as maxon's `maxon build` reads it (maxon-bin/Run/ProjectDescription.maxon,
+// Compiler/TaskNames.maxon): the one project file of a directory, the targets it declares, and the target a build names or
+// the one it has. Its targets are read off its tokens, as maxon's roster is, without compiling it. Running a target is a
+// compile, which the driver does: a build of a project file is a series of Steps, each a run the driver compiles the program
+// of, until one is the build the project file describes.
+
+// The extension of a project file, maxon's ProjectFileExtension.
+let projectFileExtension = ".maxproj"
+
+// A target is declared at the left margin: without the column test a type's exported methods would be offered.
+let topLevelColumnStart = 0 as Count
+
+// A name that starts so is never offered as a target.
+let reservedEntryPrefix = "__"
+
+let entryWordSeparatorByte = 45 as Byte
+
+let entryNameSeparatorByte = 95 as Byte
+
+let newlineByte = 10 as Byte
+
+let portableSeparator = "/"
+
+// The exit code of a build that maxon refuses before compiling anything, its OwnFailureExit.
+export let refusedExitCode = 1 as ExitCode
+
+// The extension of a file of tasks, which `run` runs one of, maxon's TaskFileExtension.
+export let taskFileExtension = ".maxtasks"
+
+// DriverFileSearch is what a directory holds of the files of one extension that drive a build, project files or files of tasks:
+// none, one, or the first two of several by name, which is an error, or the directory could not be listed.
+union DriverFileSearch
+	none
+	found(path String)
+	several(first String, second String)
+	unlisted(dir String)
+end 'DriverFileSearch'
+
+// driverFileSearchIn is what the directory dir holds of the files that end in extension.
+function driverFileSearchIn(dir String, extension String) returns DriverFileSearch
+	if not project.isDirectoryPath(dir) then return DriverFileSearch.unlisted(dir.clone())
+	let found = project.filesEndingIn(dir, suffix: extension)
+	let first = try found.first() otherwise return DriverFileSearch.none
+	if found.count() == 1 then return DriverFileSearch.found(first.clone())
+	let second = try found.get(1) otherwise panic("manifest: a list of two driver files has no second")
+	return DriverFileSearch.several(first.clone(), second: second.clone())
+end 'driverFileSearchIn'
+
+// Roster is the targets or tasks that the driver file of a directory declares, or that the directory holds none, or the error
+// that kept them from being read, already printed.
+union Roster
+	noProjectFile
+	declared(projectFile String, targets ast.StringList)
+	refused
+end 'Roster'
+
+// projectRosterIn is the roster of the project file that dir holds.
+function projectRosterIn(dir String) returns Roster
+	return rosterIn(dir, extension: projectFileExtension)
+end 'projectRosterIn'
+
+// rosterIn is the roster of the file ending in extension that dir holds, which maxon refuses when the directory holds two.
+function rosterIn(dir String, extension String) returns Roster
+	match consumes driverFileSearchIn(dir, extension: extension) 'search'
+		none then return Roster.noProjectFile
+		found(path) then return rosterOf(path)
+		several(first, second) then printError("error: {first} and {second} are both in one directory, which holds one {extension} file at most. Merge them into one, or move one into a directory of its own\n")
+		unlisted(path) then printError("error: directory not found: {path}\n")
+	end 'search'
+	return Roster.refused
+end 'rosterIn'
+
+// rosterOf is the targets that the project file at path declares, read off its tokens.
+function rosterOf(path String) returns Roster
+	match consumes project.readTextFile(path) 'read'
+		some(text) then return rosterOfText(text, path: path)
+		none then printError("error: could not read {path}\n")
+	end 'read'
+	return Roster.refused
+end 'rosterOf'
+
+// rosterOfText is the targets that the text of the project file at path declares.
+function rosterOfText(consumes text String, path String) returns Roster
+	let src = syntax.sourceOf(text, path: path)
+	var errs = diag.ErrorList.create(0)
+	var tokens = syntax.Tokens.create(0)
+	var lexed = true
+	try 'lexing'
+		tokens = syntax.lexSource(src, errs: errs, lenient: false)
+	end 'lexing' otherwise 'refused'
+		lexed = false
+	end 'refused'
+	if not lexed 'unlexable'
+		let e = try errs.pop() otherwise panic("manifest: the lexer failed with no error")
+		let at = ast.locateTextOffset(src.text, files: src.files, offset: e.site.offset)
+		printError("{diag.CompileError.at(e.code.clone(), message: e.message.clone(), file: at.file.clone(), line: at.line, col: at.col).format()}\n")
+		return Roster.refused
+	end 'unlexable'
+	return Roster.declared(path.clone(), targets: targetsAmong(tokens, text: src.text))
+end 'rosterOfText'
+
+// targetsAmong is the names of the functions that the tokens declare `export` or `public` at the left margin, but those that
+// start with reservedEntryPrefix, in their order: `export function name(`, four tokens in a row.
+function targetsAmong(tokens syntax.Tokens, text String) returns ast.StringList
+	var names = ast.StringList.create(0)
+	var i = 0 as Count
+	while i + 3 < tokens.count() 'scan'
+		let keyword = tokens.get(i)
+		let declaration = tokens.get(i + 1)
+		let named = tokens.get(i + 2)
+		let opened = tokens.get(i + 3)
+		let exported = keyword.kind == syntax.TokenKind.kw_export or keyword.kind == syntax.TokenKind.kw_public
+		if exported and atLeftMargin(text, start: keyword.start as Count) and declaration.kind == syntax.TokenKind.kw_function and named.kind == syntax.TokenKind.name and opened.kind == syntax.TokenKind.lParen 'declares'
+			let name = named.text(text)
+			if not name.startsWith(reservedEntryPrefix) then names.push(name)
+			i = i + 4
+		end 'declares' else 'other'
+			i = i + 1
+		end 'other'
+	end 'scan'
+	return names
+end 'targetsAmong'
+
+// atLeftMargin is whether the text at start begins a line.
+function atLeftMargin(text String, start Count) returns bool
+	if start == topLevelColumnStart then return true
+	return text.byteAt(start - 1) == newlineByte
+end 'atLeftMargin'
+
+// entryNameOf is the name of the function that a target word of the command line names: a `-` in it is read as `_`.
+function entryNameOf(word String) returns String
+	var name = ""
+	for i in 0 upto word.byteLength() 'bytes'
+		let b = word.byteAt(i)
+		if b == entryWordSeparatorByte 'dash'
+			name = "{name}_"
+		end 'dash' else 'other'
+			name = "{name}{word.sliceBytes(i, endPos: i + 1)}"
+		end 'other'
+	end 'bytes'
+	return name
+end 'entryNameOf'
+
+// entryWordOf is the word that names the target of a function on the command line: each `_` but leading ones is a `-`, so
+// that a listed word never begins with `-` and reads as a flag.
+function entryWordOf(name String) returns String
+	var word = ""
+	var leading = true
+	for i in 0 upto name.byteLength() 'bytes'
+		let b = name.byteAt(i)
+		leading = leading and b == entryNameSeparatorByte
+		if b == entryNameSeparatorByte and not leading 'dash'
+			word = "{word}-"
+		end 'dash' else 'other'
+			word = "{word}{name.sliceBytes(i, endPos: i + 1)}"
+		end 'other'
+	end 'bytes'
+	return word
+end 'entryWordOf'
+
+// printEntryWords prints the word of each target, one a line, on standard output.
+function printEntryWords(targets ast.StringList)
+	for name in targets 'targets'
+		print("{entryWordOf(name)}\n")
+	end 'targets'
+end 'printEntryWords'
+
+// BuildNaming is what the words of `build` name: the project file's one target (no word), a target of it, the paths to
+// compile, or nothing, the refusal printed.
+export union BuildNaming
+	byProject
+	byTarget(projectFile String, name String)
+	byPaths
+	refused
+end 'BuildNaming'
+
+// buildNamingOf is what the positional words of a build name in the directory dir. A lone word that a target of dir's project
+// file spells names it, since a target also names an output; any other word is a path, so that a project does not break the
+// builds of paths it is no part of.
+export function buildNamingOf(words ast.StringList, dir String) returns BuildNaming
+	if words.count() == 0 then return BuildNaming.byProject
+	if words.count() != 1 then return BuildNaming.byPaths
+	let word = words.first()
+	return match consumes projectRosterIn(dir) 'roster'
+		noProjectFile gives BuildNaming.byPaths
+		declared(projectFile, targets) gives namingOfWord(entryNameOf(word), projectFile: projectFile, targets: targets)
+		refused gives BuildNaming.refused
+	end 'roster'
+end 'buildNamingOf'
+
+// namingOfWord is what the name of a word names among the targets of a project file: the target, or else a path.
+function namingOfWord(consumes name String, consumes projectFile String, targets ast.StringList) returns BuildNaming
+	if project.containsString(targets, text: name) then return BuildNaming.byTarget(projectFile, name: name)
+	return BuildNaming.byPaths
+end 'namingOfWord'
+
+// The fields of the description that the library's Build writes (stdlib/system/build/Build.maxon), as maxon reads them back.
+let outputKey = "output"
+
+let sourcesKey = "sources"
+
+let versionKey = "version"
+
+let definesKey = "defines"
+
+let debugInfoKey = "debug_info"
+
+let directoryKey = "directory"
+
+let delegateTargetKey = "target"
+
+let rebuildWithOutputKey = "rebuild_with_output"
+
+let inputsKey = "inputs"
+
+// A described build writes the debug info and does not repeat itself unless it says otherwise.
+let debugInfoWhenUnstated = true
+
+let rebuildWithOutputWhenUnstated = false
+
+// The variables a project file's program runs under: the file it describes its build to, which the library's Build spells too,
+// so that its standard output stays its own, and the compiler that runs it.
+let buildDescriptionVariable = "MAXON_BUILD_DESCRIPTION"
+
+let compilerVariable = "MAXON_COMPILER"
+
+let buildDescriptionSuffix = ".build.json"
+
+// The bound that ends a cycle of project files that delegate to each other, which would otherwise recurse until the process
+// died with nothing said.
+let maxDelegationDepth = 8 as Count
+
+// Where a described build that states no output writes its executable, under the name of its project file, as maxon's does.
+let projectProductsDir = ".maxon"
+
+// Step is where a build of a project file stands: a run of a target or a task, which the driver compiles the program of, the
+// build that a run described, or the exit code it ended with, its reason already printed.
+export union Step
+	run(request RunRequest)
+	resolved(described DescribedBuild)
+	ended(code ExitCode)
+end 'Step'
+
+// RunKind is what a run is for, which says what it prints: a build's run of a target says that its program was compiled, a run
+// for a test's sources does not, and a task says nothing of its own and ends with its own exit code where it describes no build.
+enum RunKind
+	built
+	tested
+	task
+end 'RunKind'
+
+// delegatedKind is the kind of the run that a run of kind delegates to: a task's description is built as `build` builds one.
+function delegatedKind(kind RunKind) returns RunKind
+	if kind == RunKind.task then return RunKind.built
+	return kind
+end 'delegatedKind'
+
+// RunRequest is a run of the target or task entry of the file manifest with the arguments, in the directory of base, depth
+// delegations deep.
+export type RunRequest
+	export var manifest as String
+	export var entry as String
+	var arguments as StringArray
+	var base as ManifestBase
+	var depth as Count
+	var kind as RunKind
+
+	static function make(consumes manifest String, consumes entry String, consumes base ManifestBase, depth Count, kind RunKind) returns RunRequest
+		return RunRequest{manifest: manifest, entry: entry, arguments: StringArray.create(0), base: base, depth: depth, kind: kind}
+	end 'make'
+end 'RunRequest'
+
+// projectStep is the first step of `build` with no path: the one target of the project file of dir, which a project with
+// several lists and refuses, as maxon's does.
+export function projectStep(dir String) returns Step
+	match consumes projectRosterIn(dir) 'roster'
+		noProjectFile then printError("Usage: {commandline.programName} build <file|directory|target> [{commandline.outputFlag}<output>] [--emit-ir] [{commandline.targetFlag}<arch>-<os>]\n\nWith no path, `{commandline.programName} build` builds a target of the `{projectFileExtension}` file in the current directory. There is none here.\n")
+		declared(projectFile, targets) then return soleTargetStep(projectFile, targets: targets)
+		refused then break
+	end 'roster'
+	return Step.ended(refusedExitCode)
+end 'projectStep'
+
+function soleTargetStep(projectFile String, targets ast.StringList) returns Step
+	return match consumes soleTargetOf(projectFile, targets: targets) 'chosen'
+		named(name) gives targetStep(projectFile, target: name)
+		refused gives Step.ended(refusedExitCode)
+	end 'chosen'
+end 'soleTargetStep'
+
+// targetStep is the first step of a build of the target of the project file.
+export function targetStep(projectFile String, target String) returns Step
+	return Step.run(RunRequest.make(projectFile.clone(), entry: target.clone(), base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.built))
+end 'targetStep'
+
+// taskStep is `run` in the directory dir, maxon's TaskCommand: with no word it lists the tasks of the directory's file of
+// tasks, and with one it runs the task the first word names, with the words after it as the task's arguments.
+export function taskStep(dir String, words ast.StringList) returns Step
+	return match consumes rosterIn(dir, extension: taskFileExtension) 'roster'
+		noProjectFile gives Step.ended(refuseWithoutATaskFile())
+		declared(taskFile, tasks) gives declaredTaskStep(taskFile, tasks: tasks, words: words)
+		refused gives Step.ended(refusedExitCode)
+	end 'roster'
+end 'taskStep'
+
+function refuseWithoutATaskFile() returns ExitCode
+	printError("Usage: {commandline.programName} run [<task> [args...]]\n\nA task is an exported function of no parameters returning ExitCode, declared in the `{taskFileExtension}` file in the current directory. There is none here.\n")
+	return refusedExitCode
+end 'refuseWithoutATaskFile'
+
+function declaredTaskStep(taskFile String, tasks ast.StringList, words ast.StringList) returns Step
+	let word = try words.first() otherwise return Step.ended(listTasks(tasks, taskFile: taskFile))
+	let named = entryNameOf(word)
+	if not project.containsString(tasks, text: named) 'undeclared'
+		printError("error: {project.lastComponent(taskFile)} declares no task `{word}`.\n")
+		_ = listTasks(tasks, taskFile: taskFile)
+		return Step.ended(refusedExitCode)
+	end 'undeclared'
+	var request = RunRequest.make(taskFile.clone(), entry: named, base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.task)
+	for i in 1 upto words.count() 'arguments'
+		let argument = words.get(i)
+		request.arguments.push(argument.clone())
+	end 'arguments'
+	return Step.run(request)
+end 'declaredTaskStep'
+
+// listTasks prints the words of the tasks of the file of tasks, which declares none is a failure.
+function listTasks(tasks ast.StringList, taskFile String) returns ExitCode
+	if tasks.count() == 0 'none'
+		printError("{project.lastComponent(taskFile)} declares no tasks.\n")
+		return refusedExitCode
+	end 'none'
+	printEntryWords(tasks)
+	return 0
+end 'listTasks'
+
+// TestPlan is what `test` compiles the tests of in a directory, maxon's projectInputs: the directory's modules as they are,
+// where it holds no project file or one that declares no target, the source root that a step's build describes, or nothing,
+// the reason printed.
+export union TestPlan
+	walk
+	sources(step Step)
+	ended(code ExitCode)
+end 'TestPlan'
+
+// testPlan is what the tests of the directory dir are: those under the source root of its project file's target that word
+// names, or of its one target where word is "".
+export function testPlan(dir String, word String) returns TestPlan
+	return match consumes projectRosterIn(dir) 'roster'
+		noProjectFile gives TestPlan.walk if word == "" else TestPlan.ended(refuseTargetWithoutAProjectFile(dir, word: word))
+		declared(projectFile, targets) gives declaredTestPlan(projectFile, targets: targets, word: word, dir: dir)
+		refused gives TestPlan.ended(refusedExitCode)
+	end 'roster'
+end 'testPlan'
+
+function refuseTargetWithoutAProjectFile(dir String, word String) returns ExitCode
+	printError("error: {dir} holds no `{projectFileExtension}` file, so `{word}` names no target\n")
+	return refusedExitCode
+end 'refuseTargetWithoutAProjectFile'
+
+function declaredTestPlan(projectFile String, targets ast.StringList, word String, dir String) returns TestPlan
+	if word != "" 'named'
+		let name = entryNameOf(word)
+		if project.containsString(targets, text: name) then return TestPlan.sources(testedTargetStep(projectFile, target: name, dir: dir))
+		printError("error: {projectFile} declares no target `{word}`.\n")
+		printEntryWords(targets)
+		return TestPlan.ended(refusedExitCode)
+	end 'named'
+	if targets.count() == 0 then return TestPlan.walk
+	if targets.count() > 1 'several'
+		printError("error: {project.lastComponent(projectFile)} declares {targets.count()} targets, and `maxon test` compiles the sources of a project's one target:\n")
+		printEntryWords(targets)
+		return TestPlan.ended(refusedExitCode)
+	end 'several'
+	let target = targets.first()
+	return TestPlan.sources(testedTargetStep(projectFile, target: target, dir: dir))
+end 'declaredTestPlan'
+
+function testedTargetStep(projectFile String, target String, dir String) returns Step
+	return Step.run(RunRequest.make(projectFile.clone(), entry: target.clone(), base: ManifestBase.directory(dir.clone()), depth: 0, kind: RunKind.tested))
+end 'testedTargetStep'
+
+// sourceOf is the one source root of the described build.
+export function sourceOf(described DescribedBuild) returns String
+	return described.source.clone()
+end 'sourceOf'
+
+// TargetChoice is the target a project file's roster gives where no word names one, or nothing, the refusal printed.
+union TargetChoice
+	named(name String)
+	refused
+end 'TargetChoice'
+
+// soleTargetOf is the one target of a project file; several are listed rather than guessed at, since picking one would report
+// success for a build nobody asked for.
+function soleTargetOf(projectFile String, targets ast.StringList) returns TargetChoice
+	let file = project.lastComponent(projectFile)
+	if targets.count() == 0 'none'
+		printError("error: {file} declares no targets.\n")
+		return TargetChoice.refused
+	end 'none'
+	if targets.count() > 1 'several'
+		printError("error: {file} declares {targets.count()} targets. Name one:\n")
+		printEntryWords(targets)
+		return TargetChoice.refused
+	end 'several'
+	let target = targets.first()
+	return TargetChoice.named(target.clone())
+end 'soleTargetOf'
+
+// ManifestBase is the directory a project file's program runs in, which its relative paths are read against: the working
+// directory, or for a delegated build the directory of the project file it delegates to.
+union ManifestBase
+	workingDirectory
+	directory(dir String)
+end 'ManifestBase'
+
+// rebasedOnManifest is a path that a project file states, read against the directory it ran in.
+function rebasedOnManifest(spelling String, base ManifestBase) returns String
+	return match base 'base'
+		workingDirectory gives spelling.clone()
+		directory(dir) gives anchoredUnder(spelling, dir: dir)
+	end 'base'
+end 'rebasedOnManifest'
+
+function anchoredUnder(spelling String, dir String) returns String
+	if project.isAbsolutePath(spelling) then return spelling.clone()
+	return project.joinPath(dir, name: spelling)
+end 'anchoredUnder'
+
+function workingDirectoryOf(base ManifestBase) returns WorkingDirectory
+	return match base 'base'
+		workingDirectory gives WorkingDirectory.inherit
+		directory(dir) gives WorkingDirectory.at(directoryPath(dir))
+	end 'base'
+end 'workingDirectoryOf'
+
+function directoryPath(dir String) returns FilePath
+	return try FilePath.from(dir) otherwise panic("manifest: the directory {dir} is no path")
+end 'directoryPath'
+
+// DescribedBuild is the one build a project file described: its description, and what was read of it, the output it states
+// or "", its one source root, and whether the program it writes is to build again (rebuild_with_output).
+export type DescribedBuild
+	var description as Description
+	var output as String
+	var source as String
+	var rebuild as bool
+
+	static function make(consumes description Description, consumes output String, consumes source String, rebuild bool) returns DescribedBuild
+		return DescribedBuild{description: description, output: output, source: source, rebuild: rebuild}
+	end 'make'
+end 'DescribedBuild'
+
+// runnerPath is the executable that the driver compiles the program of a run to: it is compiled for this host, whatever
+// --target says, since this machine runs it, and extension is the host's. The delegation depth is in the name, so that no two
+// levels of one build, which Windows may keep the first one's executable locked a moment past its end for, share a path.
+export function runnerPath(request RunRequest, extension String) returns String
+	return ast.temporaryPath("minimaxon-runner-{Process.id()}-{request.depth}-{request.entry}{extension}")
+end 'runnerPath'
+
+// unbuiltRunner is the step after a run whose program could not be compiled, the reason printed by the compile.
+export function unbuiltRunner(request RunRequest) returns Step
+	printError("error: {project.lastComponent(request.manifest)} could not be built — the reason is above\n")
+	return Step.ended(refusedExitCode)
+end 'unbuiltRunner'
+
+// stepAfterRun runs the program of the run, which the driver compiled to runner, and reads the build it describes.
+export function stepAfterRun(request RunRequest, runner String) returns Step
+	return match consumes runManifestProgram(request, runner: runner) 'run'
+		described(text) gives resolveDescription(text, manifest: request.manifest, base: request.base, depth: request.depth, kind: delegatedKind(request.kind))
+		describedNothing(code) gives Step.ended(describedNothingBy(request, code: code))
+		notRun gives Step.ended(refusedExitCode)
+	end 'run'
+end 'stepAfterRun'
+
+// describedNothingBy is the exit code of a run that described no build: a task's own, and for a target an error.
+function describedNothingBy(request RunRequest, code ExitCode) returns ExitCode
+	if request.kind == RunKind.task then return code
+	return describedNoBuild(request.manifest, code: code)
+end 'describedNothingBy'
+
+function describedNoBuild(manifest String, code ExitCode) returns ExitCode
+	printError("error: {project.lastComponent(manifest)} exited {code} and described no build\n")
+	if code == 0 then return refusedExitCode
+	return code
+end 'describedNoBuild'
+
+// ProgramRun is what the run of a project file's program gave: the builds it described, an exit with none, or no run, the
+// reason printed.
+union ProgramRun
+	described(text String)
+	describedNothing(code ExitCode)
+	notRun
+end 'ProgramRun'
+
+// runManifestProgram runs the program of the project file, compiled to runner, in the directory of base with the file to
+// describe its build to. Only the description is read back; what the program prints is its own.
+function runManifestProgram(request RunRequest, runner String) returns ProgramRun
+	let file = project.lastComponent(request.manifest).clone()
+	if request.kind == RunKind.built then print("Compiled the build runner ({file})\n")
+	let description = "{runner}{buildDescriptionSuffix}"
+	if not deletedOrReported(description) then return ProgramRun.notRun
+	let code = runRunner(runner, description: description, request: request)
+	if not deletedOrReported(runner) 'stuck'
+		_ = deletedOrReported(description)
+		return ProgramRun.notRun
+	end 'stuck'
+	if code != 0 'failed'
+		if not deletedOrReported(description) then return ProgramRun.notRun
+		return ProgramRun.describedNothing(code)
+	end 'failed'
+	let path = try FilePath.from(description) otherwise panic("manifest: the description {description} is no path")
+	if not File.exists(path) then return ProgramRun.describedNothing(0)
+	let text = try File.readText(path) otherwise 'unreadable'
+		_ = deletedOrReported(description)
+		printError("error: {file} described a build that could not be read back from {description}\n")
+		return ProgramRun.notRun
+	end 'unreadable'
+	if not deletedOrReported(description) then return ProgramRun.notRun
+	return ProgramRun.described(text)
+end 'runManifestProgram'
+
+// deletedOrReported is whether no file is left at path after deleting it, which is also so for a file that was never there. A
+// file the system refuses to delete is reported with the system's reason, since a temporary file left behind is a fault of the
+// environment to name, never one to pass over.
+function deletedOrReported(path String) returns bool
+	let file = try FilePath.from(path) otherwise panic("manifest: the temporary file {path} is no path")
+	try File.delete(file) otherwise (e) 'refused'
+		if e == FileDeleteError.notFound then return true
+		printError("error: cannot delete {path}: {ast.deleteRefusal(e)}\n")
+		return false
+	end 'refused'
+	return true
+end 'deletedOrReported'
+
+// runRunner runs the program of a run with its arguments and with its standard streams the compiler's own, and gives its exit
+// code.
+function runRunner(runner String, description String, request RunRequest) returns ExitCode
+	let compiler = try Process.executablePath() otherwise panic("manifest: the compiler's own path is unavailable")
+	var overrides = EnvMap.create()
+	overrides.upsert(buildDescriptionVariable.clone(), value: description.clone())
+	overrides.upsert(compilerVariable.clone(), value: compiler.toString())
+	return forwardedWith(runner, arguments: request.arguments, overrides: overrides, directory: workingDirectoryOf(request.base))
+end 'runRunner'
+
+// forwardedWith runs the program at path with the arguments, under the compiler's environment and the overrides, in the directory,
+// with its standard streams the compiler's own, as maxon's spawnForwarding does, and gives its exit code.
+function forwardedWith(path String, arguments StringArray, overrides EnvMap, consumes directory WorkingDirectory) returns ExitCode
+	return forwardedFrom(path, arguments: arguments, overrides: overrides, directory: directory, input: InputSource.inherit, speaker: forwardSpeaker)
+end 'forwardedWith'
+
+// forwardSpeaker is the word that starts what the compiler says of a program of a build it runs.
+let forwardSpeaker = "build"
+
+// forwardedFrom is forwardedWith with the program's standard input taken from input, and what the compiler says of the program
+// started by speaker, maxon's spawnForwarding.
+export function forwardedFrom(path String, arguments StringArray, overrides EnvMap, consumes directory WorkingDirectory, consumes input InputSource, speaker String) returns ExitCode
+	let program = try FilePath.from(path) otherwise panic("manifest: the program {path} is no path")
+	var config = Configuration.create(MxExecutable.path(program))
+	config.arguments = arguments.clone()
+	config.environment = Environment.inheritUpdating(overrides.clone())
+	config.standardInput = input
+	config.standardOutput = OutputDestination.inherit
+	config.standardError = OutputDestination.inherit
+	config.workingDirectory = directory
+	let ran = try config.run() otherwise (e) 'unspawnable'
+		printError("{speaker}: could not run {path} ({e.displayReason()})\n")
+		return refusedExitCode
+	end 'unspawnable'
+	return match ran.status 'status'
+		exited(code) gives code as ExitCode
+		signalled(signal) gives killedBy(path, signal: signal, speaker: speaker)
+	end 'status'
+end 'forwardedFrom'
+
+// forwarded runs the program at path with the arguments as though it had been started by name, as maxon's `execute` runs one:
+// the compiler's environment, working directory and standard streams are its own, and its exit code is the compiler's.
+export function forwarded(path String, arguments StringArray) returns ExitCode
+	return forwardedWith(path, arguments: arguments, overrides: EnvMap.create(), directory: WorkingDirectory.inherit)
+end 'forwarded'
+
+// The variable that marks a build as the second stage of one that asked to build again with the program it wrote, which ends
+// the repetition, since the second stage's description may ask again; maxon's SecondStageVariable.
+let secondStageVariable = "MAXON_SECOND_STAGE"
+
+let secondStageValue = "1"
+
+// repeatedWithOutput is what follows a build that asked to build again with the program it wrote to written, for target: the
+// program runs with this compiler's own arguments, as maxon's repeatedWithOutput does, unless this host cannot run it or this
+// build is already the second stage.
+export function repeatedWithOutput(written String, target ast.Target) returns ExitCode
+	let host = ast.Target.host()
+	if target.name() != host.name() 'cannotRunHere'
+		print("Not repeating this build with the program it wrote: {written} is built for {target.name()}, and this host is {host.name()}.\n")
+		return 0
+	end 'cannotRunHere'
+	match stageOfThisBuild() 'stage'
+		first then break
+		second then return 0
+		unknown then return refuseUnknownStage()
+	end 'stage'
+	let program = anchoredUnder(written, dir: Directory.currentPath().toString())
+	print("Repeating this build with the program it just wrote, {program}\n")
+	var overrides = EnvMap.create()
+	overrides.upsert(secondStageVariable.clone(), value: secondStageValue.clone())
+	return forwardedWith(program, arguments: invocationArguments(), overrides: overrides, directory: WorkingDirectory.inherit)
+end 'repeatedWithOutput'
+
+// BuildStage is whether this build is the first of one that asks to build again, its second, or cannot tell.
+enum BuildStage
+	first
+	second
+	unknown
+end 'BuildStage'
+
+function stageOfThisBuild() returns BuildStage
+	_ = try Process.environmentVariable(secondStageVariable) otherwise (e) 'unset'
+		if e == ProcessIntrospectionError.variableUnset then return BuildStage.first
+		return BuildStage.unknown
+	end 'unset'
+	return BuildStage.second
+end 'stageOfThisBuild'
+
+function refuseUnknownStage() returns ExitCode
+	printError("error: this process's environment could not be read, so whether this build is already its own second stage ({secondStageVariable}) is unknown. It was not repeated.\n")
+	return refusedExitCode
+end 'refuseUnknownStage'
+
+// invocationArguments is this compiler's own arguments, its command and what follows it.
+function invocationArguments() returns StringArray
+	let words = CommandLine.args()
+	var arguments = StringArray.create(0)
+	for i in 1 upto words.count() 'words'
+		let word = words.get(i)
+		arguments.push(word.clone())
+	end 'words'
+	return arguments
+end 'invocationArguments'
+
+function killedBy(runner String, signal ExitInt, speaker String) returns ExitCode
+	printError("{speaker}: {runner} was killed by signal {signal}\n")
+	return refusedExitCode
+end 'killedBy'
+
+// FieldError is what is wrong with a field of a description, which is an error, never a default: a guess is how a build
+// compiles the wrong thing while reporting success.
+union FieldError
+	missing
+	empty
+	notABool
+	notAString
+	notAListOfStrings
+	notAPath(entry String)
+	isADirectory(entry String)
+	notStampable(problem String)
+	notADefinePair(entry String)
+end 'FieldError'
+
+// reportMalformedField prints what is wrong with the field key of the manifest's description.
+function reportMalformedField(key String, error FieldError, manifest String) returns ExitCode
+	let problem = match error 'problem'
+		missing gives "is missing"
+		empty gives "is empty"
+		notABool gives "is not true or false"
+		notAString gives "is not a string"
+		notAListOfStrings gives "is not a list of strings"
+		notAPath(entry) gives "holds `{entry}`, which is not a path"
+		isADirectory(entry) gives "holds `{entry}`, which is a directory, not a file"
+		notStampable(problem) gives problem.clone()
+		notADefinePair(entry) gives "holds `{entry}`, which is not a `<name>{defineSeparator}<value>` pair"
+	end 'problem'
+	printError("error: {project.lastComponent(manifest)}'s `{key}` {problem}\n")
+	return refusedExitCode
+end 'reportMalformedField'
+
+// TextField is a string field of a description: absent, stated, or malformed.
+union TextField
+	unstated
+	stated(text String)
+	failed(error FieldError)
+end 'TextField'
+
+// ListField is a field of a description that lists strings.
+union ListField
+	listed(items ast.StringList)
+	failed(error FieldError)
+end 'ListField'
+
+union FlagField
+	flag(value bool)
+	failed(error FieldError)
+end 'FlagField'
+
+// Description is the one build a project file described, with the project file and the directory it ran in, whose fields its
+// readers read: a key looked up in anything but an object is absent, as the description has none of them.
+type Description
+	var doc as JsonDoc
+	var node as JsonNodeId
+	var manifest as String
+	var base as ManifestBase
+
+	static function make(consumes doc JsonDoc, node JsonNodeId, consumes manifest String, consumes base ManifestBase) returns Description
+		return Description{doc: doc, node: node, manifest: manifest, base: base}
+	end 'make'
+
+	// text is a string field that may be absent, and empty where allowsEmpty.
+	function text(key String, allowsEmpty bool) returns TextField
+		let valueId = try doc.getChild(node, key: key) otherwise return TextField.unstated
+		let value = doc.get(valueId)
+		if value.kind != JsonKind.jsonString then return TextField.failed(FieldError.notAString)
+		if value.stringValue.isEmpty() and not allowsEmpty then return TextField.failed(FieldError.empty)
+		return TextField.stated(value.stringValue.clone())
+	end 'text'
+
+	// output is the required output, which empty leaves to the default.
+	function output() returns TextField
+		if not doc.hasChild(node, key: outputKey) then return TextField.failed(FieldError.missing)
+		return match consumes text(outputKey, allowsEmpty: true) 'stated'
+			stated(spelled) gives TextField.unstated if spelled.isEmpty() else TextField.stated(spelled)
+			unstated gives TextField.unstated
+			failed(error) gives TextField.failed(error)
+		end 'stated'
+	end 'output'
+
+	function flag(key String, unstated bool) returns FlagField
+		let valueId = try doc.getChild(node, key: key) otherwise return FlagField.flag(unstated)
+		let value = doc.get(valueId)
+		if value.kind != JsonKind.jsonBool then return FlagField.failed(FieldError.notABool)
+		return FlagField.flag(value.boolValue)
+	end 'flag'
+
+	// strings is a field that lists strings, absent where required is false.
+	function strings(key String, required bool) returns ListField
+		if not doc.hasChild(node, key: key) 'absent'
+			if required then return ListField.failed(FieldError.missing)
+			return ListField.listed(ast.StringList.create(0))
+		end 'absent'
+		let listId = try doc.getChild(node, key: key) otherwise panic("manifest: a key the description holds cannot be read")
+		let list = doc.get(listId)
+		if list.kind != JsonKind.jsonArray then return ListField.failed(FieldError.notAListOfStrings)
+		var items = ast.StringList.create(0)
+		for entryId in list.children 'entries'
+			let entry = doc.get(entryId)
+			if entry.kind != JsonKind.jsonString then return ListField.failed(FieldError.notAListOfStrings)
+			items.push(entry.stringValue.clone())
+		end 'entries'
+		return ListField.listed(items)
+	end 'strings'
+
+	// paths is a field that lists paths, each read against the directory the project file ran in.
+	function paths(key String, required bool) returns ListField
+		return match consumes strings(key, required: required) 'listed'
+			listed(spellings) gives rebasedPaths(spellings, base: base)
+			failed(error) gives ListField.failed(error)
+		end 'listed'
+	end 'paths'
+end 'Description'
+
+function rebasedPaths(spellings ast.StringList, base ManifestBase) returns ListField
+	var paths = ast.StringList.create(0)
+	for spelling in spellings 'spellings'
+		let stated = rebasedOnManifest(spelling, base: base)
+		if not isPathText(stated) then return ListField.failed(FieldError.notAPath(spelling.clone()))
+		paths.push(stated)
+	end 'spellings'
+	return ListField.listed(paths)
+end 'rebasedPaths'
+
+function isPathText(text String) returns bool
+	_ = try FilePath.from(text) otherwise return false
+	return true
+end 'isPathText'
+
+// declaredInputsOf is the files besides the sources that the description says it rests on, which may not name a directory.
+function declaredInputsOf(description Description) returns ListField
+	return match consumes description.paths(inputsKey, required: false) 'listed'
+		listed(inputs) gives filesOnly(inputs)
+		failed(error) gives ListField.failed(error)
+	end 'listed'
+end 'declaredInputsOf'
+
+function filesOnly(consumes inputs ast.StringList) returns ListField
+	for input in inputs 'inputs'
+		if project.isDirectoryPath(input) then return ListField.failed(FieldError.isADirectory(input.clone()))
+	end 'inputs'
+	return ListField.listed(inputs)
+end 'filesOnly'
+
+// resolveDescription reads the one build that a run of a project file described.
+function resolveDescription(described String, manifest String, base ManifestBase, depth Count, kind RunKind) returns Step
+	let doc = try Json.parse("[{described}]") otherwise return Step.ended(refuseWhatIsNotABuild(described, manifest: manifest))
+	let count = try doc.arrayLength(doc.root) otherwise panic("manifest: a description is read inside brackets, so its root is an array")
+	if count > 1 'several'
+		printError("error: {project.lastComponent(manifest)} described {count} builds in one run, and a target or a task describes one. Give each build its own.\n")
+		return Step.ended(refusedExitCode)
+	end 'several'
+	let chosen = try doc.arrayAt(doc.root, index: 0) otherwise return Step.ended(refuseWhatIsNotABuild(described, manifest: manifest))
+	var description = Description.make(doc, node: chosen, manifest: manifest.clone(), base: base.clone())
+	var delegated = ""
+	match consumes description.text(directoryKey, allowsEmpty: false) 'directory'
+		unstated then break
+		stated(dir) then delegated = dir
+		failed(error) then return Step.ended(reportMalformedField(directoryKey, error: error, manifest: manifest))
+	end 'directory'
+	var output = ""
+	match consumes description.output() 'output'
+		unstated then break
+		stated(text) then output = text
+		failed(error) then return Step.ended(reportMalformedField(outputKey, error: error, manifest: manifest))
+	end 'output'
+	var sources as ast.StringList
+	match consumes description.paths(sourcesKey, required: true) 'sources'
+		listed(list) then sources = list
+		failed(error) then return Step.ended(reportMalformedField(sourcesKey, error: error, manifest: manifest))
+	end 'sources'
+	var rebuild = rebuildWithOutputWhenUnstated
+	match consumes description.flag(rebuildWithOutputKey, unstated: rebuildWithOutputWhenUnstated) 'rebuild'
+		flag(value) then rebuild = value
+		failed(error) then return Step.ended(reportMalformedField(rebuildWithOutputKey, error: error, manifest: manifest))
+	end 'rebuild'
+	match consumes declaredInputsOf(description) 'inputs'
+		listed(_) then break
+		failed(error) then return Step.ended(reportMalformedField(inputsKey, error: error, manifest: manifest))
+	end 'inputs'
+	if delegated != "" then return resolveDelegated(description, directory: delegated, sources: sources, rebuild: rebuild, depth: depth, kind: kind)
+	return resolveOwn(description, output: output, sources: sources, rebuild: rebuild)
+end 'resolveDescription'
+
+// resolveOwn is the build of a description that states its own sources: one source root, which an empty list does not name,
+// since reading it as this directory would compile the whole tree under a command that named nothing.
+function resolveOwn(consumes description Description, consumes output String, sources ast.StringList, rebuild bool) returns Step
+	let file = project.lastComponent(description.manifest).clone()
+	if sources.count() == 0 'none'
+		printError("error: {file} named no sources to compile.\nUse `Build.buildWithConfig` with a non-empty `{sourcesKey}`.\n")
+		return Step.ended(refusedExitCode)
+	end 'none'
+	if sources.count() > 1 'several'
+		printError("error: {file} named {sources.count()} sources, and a build compiles one source root.\nName in `{sourcesKey}` the one directory that holds them all.\n")
+		return Step.ended(refusedExitCode)
+	end 'several'
+	let source = sources.first()
+	return Step.resolved(DescribedBuild.make(description, output: output, source: source.clone(), rebuild: rebuild))
+end 'resolveOwn'
+
+function refuseWhatIsNotABuild(described String, manifest String) returns ExitCode
+	printError("error: {project.lastComponent(manifest)} described something that is not a build.\nIt must write what `Build.build(source)` or `Build.buildWithConfig(config)` writes. It wrote:\n{described}\n")
+	return refusedExitCode
+end 'refuseWhatIsNotABuild'
+
+// resolveDelegated is the build of a description that hands the whole of it to another directory's project file, which no
+// other field of its own may then state.
+function resolveDelegated(description Description, directory String, sources ast.StringList, rebuild bool, depth Count, kind RunKind) returns Step
+	if sources.count() != 0 then return Step.ended(refuseDelegatedWith(sourcesKey, manifest: description.manifest))
+	// Only the delegated project knows the output, so at this level there is no program to repeat.
+	if rebuild then return Step.ended(refuseDelegatedWith(rebuildWithOutputKey, manifest: description.manifest))
+	return match consumes description.text(delegateTargetKey, allowsEmpty: false) 'target'
+		failed(error) gives Step.ended(reportMalformedField(delegateTargetKey, error: error, manifest: description.manifest))
+		unstated gives resolveDelegation(directory, word: "", manifest: description.manifest, base: description.base, depth: depth, kind: kind)
+		stated(word) gives resolveDelegation(directory, word: word, manifest: description.manifest, base: description.base, depth: depth, kind: kind)
+	end 'target'
+end 'resolveDelegated'
+
+function refuseDelegatedWith(key String, manifest String) returns ExitCode
+	printError("error: {project.lastComponent(manifest)} states both a `{directoryKey}` and `{key}`.\nA delegated build hands the whole description to that directory's `{projectFileExtension}` file; it cannot also state `{key}` of its own.\n")
+	return refusedExitCode
+end 'refuseDelegatedWith'
+
+// resolveDelegation runs the target that word names of the project file of directory, or its one target where word is empty,
+// in that directory.
+function resolveDelegation(directory String, word String, manifest String, base ManifestBase, depth Count, kind RunKind) returns Step
+	let file = project.lastComponent(manifest).clone()
+	if depth >= maxDelegationDepth 'tooDeep'
+		printError("error: {file} delegates more than {maxDelegationDepth} deep, which is a cycle.\n")
+		return Step.ended(refusedExitCode)
+	end 'tooDeep'
+	let stated = rebasedOnManifest(directory, base: base)
+	if not isPathText(stated) 'notAPath'
+		printError("error: {file}'s `{directoryKey}` holds `{directory}`, which is not a path\n")
+		return Step.ended(refusedExitCode)
+	end 'notAPath'
+	return match consumes projectRosterIn(stated) 'roster'
+		noProjectFile gives Step.ended(refuseDelegationToNoProject(manifest, directory: directory))
+		refused gives Step.ended(refusedExitCode)
+		declared(projectFile, targets) gives resolveDelegatedTarget(projectFile, targets: targets, word: word, directory: stated, depth: depth + 1, kind: kind)
+	end 'roster'
+end 'resolveDelegation'
+
+function refuseDelegationToNoProject(manifest String, directory String) returns ExitCode
+	printError("error: {project.lastComponent(manifest)} delegates to `{directory}`, which holds no `{projectFileExtension}` file\n")
+	return refusedExitCode
+end 'refuseDelegationToNoProject'
+
+function resolveDelegatedTarget(projectFile String, targets ast.StringList, word String, directory String, depth Count, kind RunKind) returns Step
+	if word == "" 'sole'
+		return match consumes soleTargetOf(projectFile, targets: targets) 'chosen'
+			named(name) gives Step.run(RunRequest.make(projectFile.clone(), entry: name, base: ManifestBase.directory(directory.clone()), depth: depth, kind: kind))
+			refused gives Step.ended(refusedExitCode)
+		end 'chosen'
+	end 'sole'
+	let name = entryNameOf(word)
+	if project.containsString(targets, text: name) then return Step.run(RunRequest.make(projectFile.clone(), entry: name, base: ManifestBase.directory(directory.clone()), depth: depth, kind: kind))
+	printError("error: {projectFile} declares no target `{word}`.\n")
+	printEntryWords(targets)
+	return Step.ended(refusedExitCode)
+end 'resolveDelegatedTarget'
+
+// Settings is what a described build says of how it is compiled, or the exit code of its refusal, already printed.
+union Settings
+	accepted(debugInfo bool, version project.CountList, defines Defines)
+	refused(code ExitCode)
+end 'Settings'
+
+// settingsOf reads the settings of a description for target, whose executable's version field holds the version's components.
+function settingsOf(description Description, target ast.Target) returns Settings
+	let manifest = description.manifest.clone()
+	var debugInfo = debugInfoWhenUnstated
+	match consumes description.flag(debugInfoKey, unstated: debugInfoWhenUnstated) 'debugInfo'
+		flag(value) then debugInfo = value
+		failed(error) then return Settings.refused(reportMalformedField(debugInfoKey, error: error, manifest: manifest))
+	end 'debugInfo'
+	var version = ""
+	match consumes description.text(versionKey, allowsEmpty: true) 'version'
+		unstated then break
+		stated(text) then version = text
+		failed(error) then return Settings.refused(reportMalformedField(versionKey, error: error, manifest: manifest))
+	end 'version'
+	let checked = productVersionFor(version, target: target)
+	if not checked.isStamped() then return Settings.refused(reportMalformedField(versionKey, error: FieldError.notStampable(versionProblem(checked)), manifest: manifest))
+	let components = checked.components()
+	var pairs as ast.StringList
+	match consumes description.strings(definesKey, required: false) 'defines'
+		listed(list) then pairs = list
+		failed(error) then return Settings.refused(reportMalformedField(definesKey, error: error, manifest: manifest))
+	end 'defines'
+	var defines = Defines.create(0)
+	for pair in pairs 'pairs'
+		match consumes defineFromPair(pair) 'pair'
+			pair(define) then defines.push(define)
+			noSeparator then return Settings.refused(reportMalformedField(definesKey, error: FieldError.notADefinePair(pair.clone()), manifest: manifest))
+		end 'pair'
+	end 'pairs'
+	return Settings.accepted(debugInfo, version: components, defines: defines)
+end 'settingsOf'
+
+// Build is what the driver compiles of a described build: the source root, the executable it writes, and whether the project
+// file lets it write the debug info, whether the program is then to build again (repeatedWithOutput), the components of the
+// version its executable is stamped with (none for an unversioned build) and the defines it states, in order; or the exit code
+// of its refusal, already printed.
+export union Build
+	ready(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines Defines)
+	refused(code ExitCode)
+end 'Build'
+
+// buildOf is the compile of the described build for target: to requested, the output that --output= names or "", which answers a
+// narrower question than the project file does, or else to the one it states, or to its default; the directory it is to be
+// in is made.
+export function buildOf(described DescribedBuild, requested String, target ast.Target) returns Build
+	var output = requested.clone()
+	if output == "" then output = rebasedOnManifest(statedOrDefaultOutput(described.output, manifest: described.description.manifest), base: described.description.base)
+	return match consumes settingsOf(described.description, target: target) 'settings'
+		accepted(debugInfo, version, defines) gives readyBuild(described.source, output: executableOutput(output, target: target), debugInfo: debugInfo, rebuild: described.rebuild, version: version, defines: defines)
+		refused(code) gives Build.refused(code)
+	end 'settings'
+end 'buildOf'
+
+function readyBuild(source String, consumes output String, debugInfo bool, rebuild bool, version project.CountList, defines Defines) returns Build
+	makeDirectoryOf(output)
+	return Build.ready(source.clone(), output: output, debugInfo: debugInfo, rebuild: rebuild, version: version.clone(), defines: defines.clone())
+end 'readyBuild'
+
+// statedOrDefaultOutput is the output the description states, or else the name of its project file under projectProductsDir.
+function statedOrDefaultOutput(stated String, manifest String) returns String
+	if stated != "" then return stated.clone()
+	let file = project.lastComponent(manifest)
+	let stem = file.sliceBytes(0, endPos: try file.byteLength() - projectFileExtension.byteLength() otherwise panic("manifest: a project file's name is shorter than its extension"))
+	return "{projectProductsDir}{portableSeparator}{stem}"
+end 'statedOrDefaultOutput'
+
+// executableOutput is the executable a build writes for output: output itself where it already ends in the target's extension,
+// so that `app.exe` and `app` name one file rather than `app.exe.exe`, and output with it otherwise.
+function executableOutput(output String, target ast.Target) returns String
+	let suffix = ast.executableSuffix(target.system)
+	if output.endsWith(suffix) then return output.clone()
+	return "{output}{suffix}"
+end 'executableOutput'
+
+// PathOutput is the executable that a build of a path writes, or the refusal of a directory with no name for it to take.
+export union PathOutput
+	named(output String)
+	refused(code ExitCode)
+end 'PathOutput'
+
+// pathOutput is the executable that a build of path writes, maxon's resolveOutputPath: requested, the output that --output=
+// names, with the target's extension, or else one named for the path, a file built beside itself (`app.maxon` gives `app.exe`)
+// and a directory into itself under its own name (`app` gives `app/app.exe`), the name of `.`, `..` or a trailing separator being
+// that of the directory it leads to. A file system's root has no name, and is refused naming the fix.
+export function pathOutput(path String, requested String, target ast.Target) returns PathOutput
+	if requested != "" then return PathOutput.named(executableOutput(requested, target: target))
+	let suffix = ast.executableSuffix(target.system)
+	if not project.isDirectoryPath(path) then return PathOutput.named("{withoutExtension(path)}{suffix}")
+	let absolute = project.absolutePath(path)
+	let name = project.lastComponent(absolute)
+	if name == "" or name.endsWith(":") 'root'
+		printError("error: {path} has no name for its executable to take. Name the output with {commandline.outputFlag}<path>\n")
+		return PathOutput.refused(refusedExitCode)
+	end 'root'
+	return PathOutput.named(project.joinPath(path, name: "{name}{suffix}"))
+end 'pathOutput'
+
+// withoutExtension is the path without the extension of its last component.
+function withoutExtension(path String) returns String
+	var at = path.byteLength()
+	while at > 0 'back'
+		let before = at - 1
+		let c = path.byteAt(before)
+		if c == slashByte or c == backslashByte then return path.clone()
+		if c == dotByte then return path.sliceBytes(0, endPos: before).clone()
+		at = before
+	end 'back'
+	return path.clone()
+end 'withoutExtension'
+
+let slashByte = 47 as Byte
+
+let backslashByte = 92 as Byte
+
+let dotByte = 46 as Byte
+
+// makeDirectoryOf makes the directories that the file at path is to be in, where they are not there.
+function makeDirectoryOf(path String)
+	let parent = project.parentDir(path)
+	if parent == path or project.isDirectoryPath(parent) then return
+	makeDirectoryOf(parent)
+	let dir = try FilePath.from(parent) otherwise return
+	_ = Directory.create(dir)
+end 'makeDirectoryOf'

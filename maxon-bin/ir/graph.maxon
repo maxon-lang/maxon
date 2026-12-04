@@ -1,0 +1,273 @@
+// The graph algorithms that the IR's flow and the machine IR's blocks share. A graph is over nodes numbered from 0 up
+// to a count, node 0 its entry, with its edges by source and by target in the form buildCsr makes: succ[succStart[n]]
+// up to succ[succStart[n + 1]] are where n goes, pred[predStart[n]] up to pred[predStart[n + 1]] where it is entered
+// from. Each algorithm is linear or near it, since they run on every function of every build.
+
+// noLoop is the loop of a node that no loop holds, and the parent of an outermost loop.
+export let noLoop = -1 as Index
+
+// GraphWalk is the scratch of the walks, reused from one graph to the next so that its arrays keep their capacity.
+export type GraphWalk
+	var stack as Array with Count
+	var cursor as Array with Count
+	var open as Array with bool
+	var solved as Array with bool
+	var isHeader as Array with bool
+	var work as Array with Count
+	var stamp as Array with Count
+	var latchStart as Array with Count
+	var latch as Array with Count
+
+	export static function new() returns GraphWalk
+		return GraphWalk{stack: Array.create(0), cursor: Array.create(0), open: Array.create(0), solved: Array.create(0), isHeader: Array.create(0), work: Array.create(0), stamp: Array.create(0), latchStart: Array.create(0), latch: Array.create(0)}
+	end 'new'
+
+	function cursorAt(at Count) returns borrowed Count
+		return try cursor.get(at) otherwise panic("GraphWalk.cursor: an index past the end")
+	end 'cursorAt'
+
+	function isHeaderAt(at Count) returns borrowed bool
+		return try isHeader.get(at) otherwise panic("GraphWalk.isHeader: an index past the end")
+	end 'isHeaderAt'
+
+	function latchAt(at Count) returns borrowed Count
+		return try latch.get(at) otherwise panic("GraphWalk.latch: an index past the end")
+	end 'latchAt'
+
+	function latchStartAt(at Count) returns borrowed Count
+		return try latchStart.get(at) otherwise panic("GraphWalk.latchStart: an index past the end")
+	end 'latchStartAt'
+
+	function openAt(at Count) returns borrowed bool
+		return try open.get(at) otherwise panic("GraphWalk.open: an index past the end")
+	end 'openAt'
+
+	function solvedAt(at Count) returns borrowed bool
+		return try solved.get(at) otherwise panic("GraphWalk.solved: an index past the end")
+	end 'solvedAt'
+
+	function stampAt(at Count) returns borrowed Count
+		return try stamp.get(at) otherwise panic("GraphWalk.stamp: an index past the end")
+	end 'stampAt'
+end 'GraphWalk'
+
+// graphReversePostorder numbers the nodes that the entry reaches, each before its successors but along a back edge, by a
+// depth-first walk that takes the edges of a node in their order: order is the reached nodes in reverse postorder, rpo
+// the number of each in it, and reached whether the entry reaches it. retreatFrom[k] to retreatTo[k] are the edges the
+// walk takes back to a node still open on its path, in the order it finds them: in a reducible graph, the back edges of
+// its loops. It is a loop over its own stack, since a function can have more blocks than the native stack has frames.
+export function graphReversePostorder(succStart Array with Count, succ Array with Count, nodes Count, mutates order Array with Count, mutates rpo Array with Count, mutates reached Array with bool, mutates retreatFrom Array with Count, mutates retreatTo Array with Count, mutates walk GraphWalk)
+	resetFlags(reached, n: nodes)
+	resetFlags(walk.open, n: nodes)
+	resetCounts(rpo, n: nodes)
+	order.clear()
+	walk.stack.clear()
+	walk.cursor.clear()
+	retreatFrom.clear()
+	retreatTo.clear()
+	walk.stack.push(0)
+	walk.cursor.push(try succStart.get(0) otherwise panic("succStart: index out of range"))
+	try reached.set(0, value: true) otherwise panic("reached: index out of range")
+	try walk.open.set(0, value: true) otherwise panic("GraphWalk.open: an index past the end")
+	while walk.stack.count() > 0 'walk'
+		let top = walk.stack.count() - 1
+		let node = walk.stack.get(top)
+		let at = walk.cursorAt(top)
+		if at < (try succStart.get(plusOne(node)) otherwise panic("succStart: index out of range")) 'more'
+			try walk.cursor.set(top, value: plusOne(at)) otherwise panic("GraphWalk.cursor: an index past the end")
+			let target = try succ.get(at) otherwise panic("succ: index out of range")
+			if not (try reached.get(target) otherwise panic("reached: index out of range")) 'unseen'
+				try reached.set(target, value: true) otherwise panic("reached: index out of range")
+				try walk.open.set(target, value: true) otherwise panic("GraphWalk.open: an index past the end")
+				walk.stack.push(target)
+				walk.cursor.push(try succStart.get(target) otherwise panic("succStart: index out of range"))
+			end 'unseen' else if walk.openAt(target) 'retreating'
+				retreatFrom.push(node)
+				retreatTo.push(target)
+			end 'retreating'
+		end 'more' else 'done'
+			order.push(node)
+			try walk.open.set(node, value: false) otherwise panic("GraphWalk.open: an index past the end")
+			_ = walk.stack.pop()
+			_ = try walk.cursor.pop() otherwise panic("ir: an empty walk")
+		end 'done'
+	end 'walk'
+	let n = order.count()
+	for i in 0 upto n / 2 'reverse'
+		let j = try n - 1 - i otherwise panic("ir: an empty walk")
+		let first = try order.get(i) otherwise panic("order: index out of range")
+		try order.set(i, value: try order.get(j) otherwise panic("order: index out of range")) otherwise panic("order: index out of range")
+		try order.set(j, value: first) otherwise panic("order: index out of range")
+	end 'reverse'
+	for i in 0 upto n 'number'
+		try rpo.set(order.get(i), value: i) otherwise panic("rpo: index out of range")
+	end 'number'
+end 'graphReversePostorder'
+
+// graphDominators finds the immediate dominator of each reached node by Cooper, Harvey and Kennedy's iteration over the
+// reverse postorder, which a reducible graph settles in two passes. The entry's is itself.
+export function graphDominators(predStart Array with Count, pred Array with Count, order Array with Count, rpo Array with Count, nodes Count, mutates idom Array with Count, mutates walk GraphWalk)
+	resetCounts(idom, n: nodes)
+	resetFlags(walk.solved, n: nodes)
+	try walk.solved.set(0, value: true) otherwise panic("GraphWalk.solved: an index past the end")
+	var changed = true
+	while changed 'fixpoint'
+		changed = false
+		for i in 1 upto order.count() 'each'
+			let s = order.get(i)
+			var found = false
+			var best = 0 as Count
+			for e in (try predStart.get(s) otherwise panic("predStart: index out of range")) upto (try predStart.get(plusOne(s)) otherwise panic("predStart: index out of range")) 'preds'
+				let q = try pred.get(e) otherwise panic("pred: index out of range")
+				if not walk.solvedAt(q) then continue 'preds'
+				if not found 'first'
+					best = q
+					found = true
+				end 'first' else 'meet'
+					best = graphCommonDominator(rpo, idom: idom, a: q, other: best)
+				end 'meet'
+			end 'preds'
+			if found and (not walk.solvedAt(s) or (try idom.get(s) otherwise panic("idom: index out of range")) != best) 'moved'
+				try idom.set(s, value: best) otherwise panic("idom: index out of range")
+				try walk.solved.set(s, value: true) otherwise panic("GraphWalk.solved: an index past the end")
+				changed = true
+			end 'moved'
+		end 'each'
+	end 'fixpoint'
+end 'graphDominators'
+
+// graphCommonDominator is the nearest node that dominates both a and other, both reached and with their dominators known
+// so far.
+export function graphCommonDominator(rpo Array with Count, idom Array with Count, a Count, other Count) returns Count
+	var x = a
+	var y = other
+	while x != y 'meet'
+		while (try rpo.get(x) otherwise panic("rpo: index out of range")) > (try rpo.get(y) otherwise panic("rpo: index out of range")) 'upX'
+			x = try idom.get(x) otherwise panic("idom: index out of range")
+		end 'upX'
+		while (try rpo.get(y) otherwise panic("rpo: index out of range")) > (try rpo.get(x) otherwise panic("rpo: index out of range")) 'upY'
+			y = try idom.get(y) otherwise panic("idom: index out of range")
+		end 'upY'
+	end 'meet'
+	return x
+end 'graphCommonDominator'
+
+// graphDominates is whether every path from the entry to the node b passes through the node a, both reached.
+export function graphDominates(rpo Array with Count, idom Array with Count, a Count, b Count) returns bool
+	var x = b
+	while (try rpo.get(x) otherwise panic("rpo: index out of range")) > (try rpo.get(a) otherwise panic("rpo: index out of range")) 'up'
+		x = try idom.get(x) otherwise panic("idom: index out of range")
+	end 'up'
+	return x == a
+end 'graphDominates'
+
+// GraphLoops is the natural loops of a graph: the loops by the reverse postorder of their headers, so an outer loop comes
+// before the loops it holds, each loop's header and the loop it is in; and for each node the innermost loop that holds it
+// and how many loops do.
+export type GraphLoops
+	export var header as Array with Count
+	export var parent as Array with Index
+	export var loopOf as Array with Index
+	export var depth as Array with Count
+
+	export static function new() returns GraphLoops
+		return GraphLoops{header: Array.create(0), parent: Array.create(0), loopOf: Array.create(0), depth: Array.create(0)}
+	end 'new'
+
+	export function loopCount() returns Count
+		return header.count()
+	end 'loopCount'
+
+	// loopAt is the innermost loop that holds the node, or noLoop.
+	export function loopAt(node Count) returns Index
+		return try loopOf.get(node) otherwise panic("ir: node {node} past the graph's")
+	end 'loopAt'
+
+	// find finds the natural loop of each header, the nodes that reach one of its back edges without passing through it.
+	// A retreating edge whose target does not dominate its source would make the graph irreducible, which lowering cannot
+	// make: Maxon has no goto, every loop is entered at its header, and a failure edge or a break only leaves a loop.
+	// Taking the headers in reverse postorder, the loops that hold a header are found before its own loop, the innermost
+	// last, which is what makes the innermost loop of a node the last one to claim it.
+	export function find(mutates self, predStart Array with Count, pred Array with Count, order Array with Count, rpo Array with Count, idom Array with Count, reached Array with bool, retreatFrom Array with Count, retreatTo Array with Count, mutates walk GraphWalk)
+		let nodes = rpo.count()
+		header.clear()
+		parent.clear()
+		loopOf.clear()
+		for n in 0 upto nodes 'none'
+			loopOf.push(noLoop)
+		end 'none'
+		resetCounts(depth, n: nodes)
+		resetFlags(walk.isHeader, n: nodes)
+		for k in 0 upto retreatFrom.count() 'check'
+			let tail = retreatFrom.get(k)
+			let head = try retreatTo.get(k) otherwise panic("retreatTo: index out of range")
+			if not graphDominates(rpo, idom: idom, a: head, b: tail) 'irreducible'
+				panic("ir: an edge back to node {head} from node {tail}, which it does not dominate: the control flow is irreducible")
+			end 'irreducible'
+			try walk.isHeader.set(head, value: true) otherwise panic("GraphWalk.isHeader: an index past the end")
+		end 'check'
+		buildCsr(retreatTo, targets: retreatFrom, nodes: nodes, starts: walk.latchStart, list: walk.latch)
+		resetCounts(walk.stamp, n: nodes)
+		for i in 0 upto order.count() 'headers'
+			let head = order.get(i)
+			if not walk.isHeaderAt(head) then continue 'headers'
+			let loop = header.count()
+			let mark = plusOne(loop)
+			header.push(head)
+			parent.push(try loopOf.get(head) otherwise panic("loopOf: index out of range"))
+			let id = try loop as Index otherwise panic("ir: more loops than an index")
+			self.admit(head, mark: mark, loop: id, walk: walk)
+			walk.work.clear()
+			for e in walk.latchStartAt(head) upto walk.latchStartAt(plusOne(head)) 'latches'
+				let tail = walk.latchAt(e)
+				if walk.stampAt(tail) != mark 'new'
+					self.admit(tail, mark: mark, loop: id, walk: walk)
+					walk.work.push(tail)
+				end 'new'
+			end 'latches'
+			while walk.work.count() > 0 'members'
+				let n = walk.work.pop()
+				for e in (try predStart.get(n) otherwise panic("predStart: index out of range")) upto (try predStart.get(plusOne(n)) otherwise panic("predStart: index out of range")) 'preds'
+					let q = try pred.get(e) otherwise panic("pred: index out of range")
+					if (try reached.get(q) otherwise panic("reached: index out of range")) and walk.stampAt(q) != mark 'new'
+						self.admit(q, mark: mark, loop: id, walk: walk)
+						walk.work.push(q)
+					end 'new'
+				end 'preds'
+			end 'members'
+		end 'headers'
+	end 'find'
+
+	function admit(mutates self, n Count, mark Count, loop Index, mutates walk GraphWalk)
+		try walk.stamp.set(n, value: mark) otherwise panic("GraphWalk.stamp: an index past the end")
+		try loopOf.set(n, value: loop) otherwise panic("loopOf: index out of range")
+		try depth.set(n, value: plusOne(try depth.get(n) otherwise panic("depth: index out of range"))) otherwise panic("depth: index out of range")
+	end 'admit'
+
+	// holds is whether the loop holds the node.
+	export function holds(loop Count, node Count) returns bool
+		var l = try loopOf.get(node) otherwise panic("loopOf: index out of range")
+		while l != noLoop 'up'
+			let at = l as Count
+			if at == loop then return true
+			l = try parent.get(at) otherwise panic("parent: index out of range")
+		end 'up'
+		return false
+	end 'holds'
+
+	export function depthAt(at Count) returns borrowed Count
+		return try depth.get(at) otherwise panic("GraphLoops.depth: an index past the end")
+	end 'depthAt'
+
+	export function headerAt(at Count) returns borrowed Count
+		return try header.get(at) otherwise panic("GraphLoops.header: an index past the end")
+	end 'headerAt'
+
+	export function loopOfAt(at Count) returns borrowed Index
+		return try loopOf.get(at) otherwise panic("GraphLoops.loopOf: an index past the end")
+	end 'loopOfAt'
+
+	export function parentAt(at Count) returns borrowed Index
+		return try parent.get(at) otherwise panic("GraphLoops.parent: an index past the end")
+	end 'parentAt'
+end 'GraphLoops'

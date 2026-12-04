@@ -58,16 +58,16 @@ type Lex
 		return Self{pendingError: OuterErr.unexpectedEof(0, column: 0), hasPending: false}
 	end 'create'
 
-	function bump() throws InnerErr
+	function bump(mutates self) throws InnerErr
 		hasPending = true
 		pendingError = OuterErr.unterminatedString(7, column: 13)
 		throw InnerErr.gone
 	end 'bump'
 
-	function run() returns N throws OuterErr
+	function run(mutates self) returns N throws OuterErr
 		try bump() otherwise 'inner'
 			if hasPending 'hp'
-				throw pendingError
+				throw pendingError.clone()
 			end 'hp'
 			throw OuterErr.unexpectedEof(0, column: 0)
 		end 'inner'
@@ -76,18 +76,18 @@ type Lex
 end 'Lex'
 
 function outer() returns N throws OuterErr
-	let lex = Lex.create()
+	var lex = Lex.create()
 	return try lex.run()
 end 'outer'
 
 function main() returns ExitCode
 	let v = try outer() otherwise (e) 'fail'
 		match e 'kind'
-			unterminatedString(line, column) then return (line + column)
-			unexpectedEof(line, column) then return (line + column + 100)
+			unterminatedString(line, column) then return (try line + column otherwise panic("out of range"))
+			unexpectedEof(line, column) then return (try line + column + 100 otherwise panic("out of range"))
 		end 'kind'
 	end 'fail'
-	return (v + 200)
+	return (try v + 200 otherwise panic("out of range"))
 end 'main'
 ```
 ```exitcode
@@ -120,7 +120,7 @@ function main() returns ExitCode
 		return 0
 	end 'noBinding'
 	if ran 'ranOk'
-		return (v + 5)
+		return (try v + 5 otherwise panic("out of range"))
 	end 'ranOk'
 	return 99
 end 'main'
@@ -173,11 +173,11 @@ end 'process'
 function main() returns ExitCode
 	let v = try process() otherwise (e) 'fail'
 		match e 'kind'
-			unterminatedString(line, column) then return (line + column)
-			unexpectedEof(line, column) then return (line + column + 100)
+			unterminatedString(line, column) then return (try line + column otherwise panic("out of range"))
+			unexpectedEof(line, column) then return (try line + column + 100 otherwise panic("out of range"))
 		end 'kind'
 	end 'fail'
-	return (v + 200)
+	return (try v + 200 otherwise panic("out of range"))
 end 'main'
 ```
 ```exitcode
@@ -216,7 +216,7 @@ type Lex
 	end 'create'
 
 	function run() returns N throws OuterErr
-		throw pendingError
+		throw pendingError.clone()
 	end 'run'
 end 'Lex'
 
@@ -225,14 +225,14 @@ function main() returns ExitCode
 	var caught = 0 as N
 	try lex.run() otherwise (e) 'fail'
 		match e 'k'
-			unterminatedString(line, column) then caught = (line + column)
+			unterminatedString(line, column) then caught = (try line + column otherwise panic("out of range"))
 			unexpectedEof(line, column) then caught = 900
 		end 'k'
 	end 'fail'
 	let again = lex.pendingError
 	match again 'k2'
-		unterminatedString(line, column) then return (caught + line + column)
-		unexpectedEof(line, column) then return (caught + 500)
+		unterminatedString(line, column) then return (try caught + line + column otherwise panic("out of range"))
+		unexpectedEof(line, column) then return (try caught + 500 otherwise panic("out of range"))
 	end 'k2'
 end 'main'
 ```
@@ -279,11 +279,11 @@ end 'Holder'
 function main() returns ExitCode
 	let v = try Holder.boom() otherwise (e) 'fail'
 		match e 'kind'
-			unterminatedString(line, column) then return (line + column)
-			unexpectedEof(line, column) then return (line + column + 100)
+			unterminatedString(line, column) then return (try line + column otherwise panic("out of range"))
+			unexpectedEof(line, column) then return (try line + column + 100 otherwise panic("out of range"))
 		end 'kind'
 	end 'fail'
-	return (v + 200)
+	return (try v + 200 otherwise panic("out of range"))
 end 'main'
 ```
 ```exitcode
@@ -314,7 +314,7 @@ type Body
 	export var e as Err
 
 	static function create(e Err) returns Self
-		return Self{e: e}
+		return Self{e: e.clone()}
 	end 'create'
 end 'Body'
 
@@ -323,9 +323,9 @@ union Wrap
 end 'Wrap'
 
 function probe(body Body) returns Integer throws Err
-	let w = Wrap.held(body)
+	let w = Wrap.held(body.clone())
 	match w 'o'
-		held(b) then throw b.e
+		held(b) then throw b.e.clone()
 	end 'o'
 	return 0
 end 'probe'

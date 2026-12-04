@@ -1,0 +1,78 @@
+// A union of two cases, one of which carries a record and the other nothing, is held as the record's box, with 0 for the
+// other case: taking it out of a field and putting it back with exchange allocates nothing. Thrown, such a union is held in
+// a box of its own, since the error's 0 says no failure, and the handler that names it takes it out again.
+type Thing
+	var n as Count
+	var name as String
+
+	static function create() returns Thing
+		return Thing{n: 0, name: "a name longer than fifteen bytes"}
+	end 'create'
+end 'Thing'
+
+union Slot
+	held(thing Thing)
+	lent
+end 'Slot'
+
+type Owner
+	var slot as Slot
+
+	static function create() returns Owner
+		return Owner{slot: Slot.held(Thing.create())}
+	end 'create'
+
+	function bump(mutates self)
+		var thing = self.take()
+		thing.n = try thing.n + 1 otherwise 0
+		self.put(thing)
+	end 'bump'
+
+	function take(mutates self) returns Thing
+		let old = exchange(self.slot, value: Slot.lent)
+		match consumes old 'old'
+			held(thing) then return thing
+			lent then panic("lent")
+		end 'old'
+	end 'take'
+
+	function put(mutates self, consumes thing Thing)
+		let old = exchange(self.slot, value: Slot.held(thing))
+		match consumes old 'old'
+			held(other) then panic("held")
+			lent then return
+		end 'old'
+	end 'put'
+end 'Owner'
+
+function failing(held bool) throws Slot
+	if held then throw Slot.held(Thing.create())
+	throw Slot.lent
+end 'failing'
+
+function caught(held bool) returns String
+	try failing(held) otherwise (e) 'failed'
+		return match e 'e'
+			held(thing) gives "held {thing.n} {thing.name.byteLength()}"
+			lent gives "lent"
+		end 'e'
+	end 'failed'
+	return "none"
+end 'caught'
+
+function main() returns ExitCode
+	var owner = Owner.create()
+	owner.bump()
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'each'
+		owner.bump()
+	end 'each'
+	let after = HeapStats.threadAllocations()
+	print("{owner.take().n} {try after - before otherwise 0}\n")
+	print("{caught(true)} {caught(false)}\n")
+	try failing(true) otherwise ignore
+	return 0
+end 'main'
+
+//> 1001 0
+//> held 0 32 lent

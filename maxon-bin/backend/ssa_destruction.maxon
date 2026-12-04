@@ -1,0 +1,96 @@
+// SSA destruction: each edge's arguments, coloured, become one parallel copy before the jump along it into the
+// registers of its target's parameters (Colourer.edgeCopies), and a parallel copy is sequenced into moves here. A
+// critical edge, and any edge with arguments out of a block with two successors, has a block of its own already
+// (prepareBlocks), so the copies run only when the edge is taken.
+
+// sequenceCopies writes the parallel copy dsts[i] := srcs[i] as moves: a copy whose target no other copy still reads
+// goes first; when only cycles are left, one target is saved in a register that holds nothing the copy or the values
+// live through it need (a caller-saved one first, which the frame need not keep), or, with none, exchanged with its
+// source by three xors of the registers' class, which need no register; the flags they write are dead before the jump
+// that ends the block. The exchange is the exclusive or of a function's level, on whole ymm registers where it holds a 256-bit
+// vector (exchangeForm).
+function sequenceCopies(mutates out MInstrList, arch ast.TargetArch, level ast.CpuLevel, wide bool, mutates dsts project.CountList, mutates srcs project.CountList, through RegMask, callerSaved RegMask, mutates result ColourResult)
+	var used = through
+	var i = 0 as Count
+	while i < dsts.count() 'trim'
+		used = used or maskOfCount(dsts.get(i)) or maskOfCount(try srcs.get(i) otherwise panic("srcs: index out of range"))
+		if dsts.get(i) == (try srcs.get(i) otherwise panic("srcs: index out of range")) 'same'
+			removePair(dsts, srcs: srcs, i: i)
+			result.elided = nextCount(result.elided)
+		end 'same' else 'kept'
+			i = nextCount(i)
+		end 'kept'
+	end 'trim'
+	while dsts.count() > 0 'drain'
+		for j in 0 upto dsts.count() 'leaves'
+			if not isSourceIn(srcs, r: try dsts.get(j) otherwise panic("dsts: index out of range")) 'leaf'
+				out.push(newCopy(physOfCount(try dsts.get(j) otherwise panic("dsts: index out of range")), src: physOfCount(try srcs.get(j) otherwise panic("srcs: index out of range"))))
+				result.edgeMoves = nextCount(result.edgeMoves)
+				removePair(dsts, srcs: srcs, i: j)
+				continue 'drain'
+			end 'leaf'
+		end 'leaves'
+		let d = try dsts.get(0) otherwise panic("dsts: index out of range")
+		let s = try srcs.get(0) otherwise panic("srcs: index out of range")
+		let class = classOfNumber(arch, number: regNumOfCount(d))
+		let spare = allocatable(arch, class: class) and not used
+		if spare != 0 'spare'
+			var pick = spare and callerSaved
+			if pick == 0 then pick = spare
+			let t = lowestRegister(pick)
+			out.push(newCopy(physOfCount(t), src: physOfCount(d)))
+			result.edgeMoves = nextCount(result.edgeMoves)
+			renameSources(srcs, from: d, into: t)
+		end 'spare' else 'exchange'
+			let a = physOfCount(d)
+			let other = physOfCount(s)
+			let exchange = exchangeForm(arch, class: class, level: level, wide: wide)
+			out.push(newMachine(exchange, a: a, b: a, c: other, aux: 0, imm: 0))
+			out.push(newMachine(exchange, a: other, b: other, c: a, aux: 0, imm: 0))
+			out.push(newMachine(exchange, a: a, b: a, c: other, aux: 0, imm: 0))
+			result.edgeSwaps = nextCount(result.edgeSwaps)
+			removePair(dsts, srcs: srcs, i: 0)
+			swapSources(srcs, a: d, b: s)
+			var j = 0 as Count
+			while j < dsts.count() 'satisfied'
+				if dsts.get(j) == (try srcs.get(j) otherwise panic("srcs: index out of range")) 'done'
+					removePair(dsts, srcs: srcs, i: j)
+				end 'done' else 'pending'
+					j = nextCount(j)
+				end 'pending'
+			end 'satisfied'
+		end 'exchange'
+	end 'drain'
+end 'sequenceCopies'
+
+function removePair(mutates dsts project.CountList, mutates srcs project.CountList, i Count)
+	let last = prevCount(dsts.count())
+	try dsts.set(i, value: try dsts.get(last) otherwise panic("dsts: index out of range")) otherwise panic("dsts: index out of range")
+	try srcs.set(i, value: try srcs.get(last) otherwise panic("srcs: index out of range")) otherwise panic("srcs: index out of range")
+	_ = try dsts.pop() otherwise panic("backend: an empty parallel copy")
+	_ = try srcs.pop() otherwise panic("backend: an empty parallel copy")
+end 'removePair'
+
+function isSourceIn(srcs project.CountList, r Count) returns bool
+	for i in 0 upto srcs.count() 'sources'
+		if srcs.get(i) == r then return true
+	end 'sources'
+	return false
+end 'isSourceIn'
+
+function renameSources(mutates srcs project.CountList, from Count, into Count)
+	for i in 0 upto srcs.count() 'sources'
+		if srcs.get(i) == from then srcs.set(i, value: into)
+	end 'sources'
+end 'renameSources'
+
+// swapSources follows an exchange of two registers: what a copy read from one it now reads from the other.
+function swapSources(mutates srcs project.CountList, a Count, b Count)
+	for i in 0 upto srcs.count() 'sources'
+		if srcs.get(i) == a 'a'
+			srcs.set(i, value: b)
+		end 'a' else if srcs.get(i) == b 'b'
+			srcs.set(i, value: a)
+		end 'b'
+	end 'sources'
+end 'swapSources'

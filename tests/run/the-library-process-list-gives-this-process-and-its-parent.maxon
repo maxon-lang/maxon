@@ -1,0 +1,139 @@
+// The library lists the processes the host runs (`Process.list`) and finds one by its id (`Process.entry`), each as a `ProcessEntry`: its
+// id, its parent's, its name, and its start, its processor time and its resident memory as readings that say why they are absent. This
+// program finds its own entry, with a name, a start between a few minutes ago and now, its processor time and a resident memory;
+// finds itself in the list whole; runs itself as a child, which finds its parent to be this process; and is told `notFound` for an id
+// no host hands out.
+// native-only
+//> own entry: pid=true name=true start=true cpu=true resident=true
+//> the list holds this process once, and more: true
+//> an entry outlives its list: true
+//> a listing allocates little: true
+//> the child finds its parent to be this process: true
+//> an id no host hands out: notFound=true
+
+// What a start may lie before the present: the minutes this program has run for, far more than it has.
+let startWindowNanos = 600_000_000_000
+
+let tolerableNanos = 1_000_000_000
+
+// startIsRecent says whether the start is a moment between the window ago and a second from now.
+function startIsRecent(start Reading with Timestamp) returns bool
+	return match start 'start'
+		value(moment) gives momentIsRecent(moment)
+		unsupported or
+		denied or
+		ended gives false
+	end 'start'
+end 'startIsRecent'
+
+function momentIsRecent(moment Timestamp) returns bool
+	let now = WallClock.nowUnixNanos()
+	let began = try moment.unixNanos() otherwise return false
+	let oldest = try now - startWindowNanos otherwise return false
+	let latest = try now + tolerableNanos otherwise return false
+	return began >= oldest and began <= latest
+end 'momentIsRecent'
+
+function cpuIsKnown(cpu Reading with CpuTime) returns bool
+	return match cpu 'cpu'
+		value(time) gives time.total() >= time.user
+		unsupported or
+		denied or
+		ended gives false
+	end 'cpu'
+end 'cpuIsKnown'
+
+// residentIsKnown says whether the resident memory is a value, which on Linux may be 0 for a live process (the listing's figure is the
+// global part of the kernel's per-processor page counters, and read 0 for this process in 1 of 300 runs of the corpus's twin of this test).
+function residentIsKnown(resident Reading with ByteCount) returns bool
+	return match resident 'resident'
+		value(bytes) gives bytes >= 0
+		unsupported or
+		denied or
+		ended gives false
+	end 'resident'
+end 'residentIsKnown'
+
+// What a listing may allocate besides one record for each process: its buffers, the one shared box and the array.
+let allocationsBesideTheEntries = 16
+
+// ownEntryAfterTheList is this process's entry as a copy that is all that is kept of the listing: the list it came from is dropped
+// before the caller reads the entry.
+function ownEntryAfterTheList() returns ProcessEntry throws ProcessError
+	let all = try Process.list()
+	for entry in all 'each'
+		if entry.pid == Process.id() then return entry.clone()
+	end 'each'
+	throw ProcessError.notFound
+end 'ownEntryAfterTheList'
+
+// theEntryOutlivesItsList says whether the name and the figures of an entry are the same after the whole listing has gone as in a
+// fresh listing of this process.
+function theEntryOutlivesItsList() returns bool
+	let kept = try ownEntryAfterTheList() otherwise return false
+	let fresh = try Process.entry(Process.id()) otherwise return false
+	return kept.pid == fresh.pid and kept.name() == fresh.name() and kept.name().clone() == fresh.name().clone() and startIsRecent(kept.startTime())
+end 'theEntryOutlivesItsList'
+
+// aListingAllocatesLittle says whether a listing costs one allocation for each process and few more, which a copy of each name and
+// a reading of each figure would exceed several times over.
+function aListingAllocatesLittle() returns bool
+	let before = HeapStats.threadAllocations()
+	let all = try Process.list() otherwise return false
+	let spent = try HeapStats.threadAllocations() - before otherwise return false
+	let allowed = all.count() + allocationsBesideTheEntries
+	return spent <= allowed
+end 'aListingAllocatesLittle'
+
+// child says whose child it is: the parent of its own entry.
+function child() returns ExitCode
+	let own = try Process.entry(Process.id()) otherwise return 3
+	print("{own.parent}\n")
+	return 0
+end 'child'
+
+// childFindsItsParent is whether the child of this program finds this process as its parent.
+function childFindsItsParent() returns bool
+	let me = try Process.executablePath() otherwise return false
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(MxExecutable.path(me.clone()))
+	config.arguments = argv
+	let result = try config.run() otherwise return false
+	if result.exitCode() != 0 then return false
+	return result.stdout == "{Process.id()}\n"
+end 'childFindsItsParent'
+
+// isNotFound says whether the id has no process.
+function isNotFound(pid Pid) returns bool
+	_ = try Process.entry(pid) otherwise (e) 'refused'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'refused'
+	return false
+end 'isNotFound'
+
+// noHostHandsOut is an id above every host's: Windows' and Linux's are below 2^32 and macOS's below 100000.
+let noHostHandsOut = 0xFFFFFFFFFFFF as Pid
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child()
+	let own = try Process.entry(Process.id()) otherwise return 1
+	print("own entry: pid={own.pid == Process.id()} name={own.name().byteLength() > 0} start={startIsRecent(own.startTime())} cpu={cpuIsKnown(own.cpu())} resident={residentIsKnown(own.resident())}\n")
+	let all = try Process.list() otherwise return 2
+	var mine = 0 as Count
+	for entry in all 'each'
+		if entry.pid == Process.id() then mine = try mine + 1 otherwise return 5
+	end 'each'
+	print("the list holds this process once, and more: {mine == 1 and all.count() > 1}\n")
+	print("an entry outlives its list: {theEntryOutlivesItsList()}\n")
+	print("a listing allocates little: {aListingAllocatesLittle()}\n")
+	print("the child finds its parent to be this process: {childFindsItsParent()}\n")
+	print("an id no host hands out: notFound={isNotFound(noHostHandsOut)}\n")
+	return 0
+end 'main'

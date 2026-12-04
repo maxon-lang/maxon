@@ -1,0 +1,84 @@
+// The generator of the built-ins: from the tables of the built-in types (maxon-bin/ast/builtins_types.tsv), of the built-in
+// functions (maxon-bin/ast/builtins_functions.tsv, builtins_library.tsv and builtins_raw.tsv) and of the runtime's entries
+// (maxon-bin/ir/runtime_entries.tsv), which it reads and checks, self's declarations of the built-ins, its Builtins record, the
+// runtime's symbols and the dispatch of each intrinsic and entry; and the copies of the runtime's files that the interpreter
+// and the lexer share.
+
+// BuiltinError is what stopped the generator.
+export union BuiltinError implements Error
+	argument(text String)
+	table(error TableError)
+	check(error CheckError)
+	entries(error EntriesError)
+	rows(error FunctionError)
+	functions(error FnError)
+	emit(error EmitError)
+	copy(error CopyError)
+	output(error output.OutputError)
+
+	export function text() returns String
+		return match self 'error'
+			argument(text) gives "unknown argument {output.quoted(text)}; builtin takes none"
+			table(error) gives error.text()
+			check(error) gives error.text()
+			entries(error) gives error.text()
+			rows(error) gives error.text()
+			functions(error) gives error.text()
+			emit(error) gives error.text()
+			copy(error) gives error.text()
+			output(error) gives error.text()
+		end 'error'
+	end 'text'
+end 'BuiltinError'
+
+// run is the generator, which takes no arguments.
+export function run(args StringArray) throws BuiltinError
+	for arg in args 'args'
+		throw BuiltinError.argument(arg.clone())
+	end 'args'
+	let outs = try generate()
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw BuiltinError.output(error)
+	end 'unwritten'
+end 'run'
+
+// generate is every output, once the table is read and checked.
+function generate() returns output.Outputs throws BuiltinError
+	let types = try readTypes()
+	try checkTypes(types) otherwise (error) 'refused'
+		throw BuiltinError.check(error)
+	end 'refused'
+	let runtime = try readEntries()
+	let rows = try readFunctions() otherwise (error) 'rows'
+		throw BuiltinError.rows(error)
+	end 'rows'
+	let built = try loadAll(types, rows: rows, runtime: runtime)
+	var outs = try outputs(types, runtime: runtime, built: built) otherwise (error) 'emit'
+		throw BuiltinError.emit(error)
+	end 'emit'
+	let copies = try copied() otherwise (error) 'copy'
+		throw BuiltinError.copy(error)
+	end 'copy'
+	for c in copies 'copies'
+		outs.push(c.clone())
+	end 'copies'
+	return outs
+end 'generate'
+
+// readTypes is the table's rows.
+function readTypes() returns Types throws BuiltinError
+	let path = try FilePath.from(tablePath) otherwise throw BuiltinError.table(TableError.unreadable)
+	let src = try File.readText(path) otherwise throw BuiltinError.table(TableError.unreadable)
+	return try parseTypes(src) otherwise (error) 'table'
+		throw BuiltinError.table(error)
+	end 'table'
+end 'readTypes'
+
+// readEntries is the rows of the table of the runtime's entries.
+function readEntries() returns RuntimeTable throws BuiltinError
+	let path = try FilePath.from(entriesPath) otherwise throw BuiltinError.entries(EntriesError.unreadable)
+	let src = try File.readText(path) otherwise throw BuiltinError.entries(EntriesError.unreadable)
+	return try parseEntries(src) otherwise (error) 'table'
+		throw BuiltinError.entries(error)
+	end 'table'
+end 'readEntries'

@@ -1,0 +1,147 @@
+// An instruction set as the generators of the machine IR's tables (machine/) and of instruction selection (rule/) see it,
+// which x64/ and arm64/ give from their tables: what the machine IR asks of each form, the forms the target-neutral passes
+// write or recognize themselves, the forms and choices a selection rule may name with the roles of their parameters, and
+// the general registers a rule names a fixed register by.
+
+// RegMask is a set of registers of a target's register file, a bit per number.
+export typealias RegMask = bits(64)
+
+// formRange is how many FormIDs each instruction set has, from its form base: the ranges never meet, so that one table
+// indexed by FormID holds what the machine IR asks of the forms of every instruction set.
+export let formRange = 512
+
+// Form is what the machine IR asks of one form: its register operands in machine order (the definition, then the operand a
+// two-address form reuses, then the others it reads), the registers it reads and writes that no operand names, as masks over
+// the target's register file, its effects, and the names of its twins, empty for none.
+export type Form
+	export var name as String
+	export var operands as Count
+	export var vectorOperands as Count
+	export var defines as bool
+	export var reuses as bool
+	export var commutes as bool
+	export var call as bool
+	export var ret as bool
+	export var patchField as bool
+	export var rematerializable as bool
+	export var setsFlags as bool
+	export var readsFlags as bool
+	export var readsMemory as bool
+	export var writesMemory as bool
+	export var fixedUses as RegMask
+	export var fixedDefs as RegMask
+	export var clobbers as RegMask
+	export var vexTwin as String
+	export var wideTwin as String
+
+	// named is a form of a name with no operands, effects or twins, which the instruction set's own sets.
+	export static function named(consumes name String) returns Form
+		return Form{name: name, operands: 0, vectorOperands: 0, defines: false, reuses: false, commutes: false, call: false, ret: false, patchField: false, rematerializable: false, setsFlags: false, readsFlags: false, readsMemory: false, writesMemory: false, fixedUses: 0, fixedDefs: 0, clobbers: 0, vexTwin: "", wideTwin: ""}
+	end 'named'
+end 'Form'
+
+export typealias Forms = Array with Form
+
+// roles are the roles of the named rows of an instruction table, in the order of the machine IR's questions.
+export let roles = ["jump", "trap", "tableJump", "kernel", "xorGeneral", "xorVector", "xorVectorVex", "xorVectorWide", "toVector", "toGeneral"]
+
+// Named are the forms of an instruction set's named rows by their roles, a case of the form enum each.
+export type Named
+	export var roles as StringArray
+	export var forms as StringArray
+
+	export static function none() returns Named
+		return Named{roles: StringArray.create(0), forms: StringArray.create(0)}
+	end 'none'
+
+	// add names the form of a table's row for a role, given as the table names it.
+	export function add(mutates self, role String, form String)
+		roles.push(role.clone())
+		forms.push(output.lowerFirst(form))
+	end 'add'
+
+	// has is whether a row names a role.
+	export function has(role String) returns bool
+		return roles.contains(role)
+	end 'has'
+
+	// form is the form of a role, empty where no row names it.
+	export function form(role String) returns String
+		for (i, r) in roles.enumerated() 'roles'
+			if r == role then return (try forms.get(i) otherwise panic("isa: a role with no form")).clone()
+		end 'roles'
+		return ""
+	end 'form'
+end 'Named'
+
+// Role is what instruction selection gives a parameter of a form's encoder: a register of the machine instruction, or one
+// of its other fields.
+export enum Role
+	// def is a register the form writes and does not read: the machine instruction's definition.
+	def
+	// reuse is a register a two-address form reads and writes: the definition reuses it.
+	reuse
+	// use is a register the form reads, the base of a memory operand among them.
+	use
+	// disp is the displacement of a memory operand.
+	disp
+	// rip is a field relative to the instruction that refers to a symbol, data or an import.
+	rip
+	// rel is a branch's or a call's relative field, which refers to an edge or a symbol.
+	rel
+	cond
+	imm
+end 'Role'
+
+// ShapeParam is one parameter of an encoder: its name, its role, the field of the machine instruction that holds a register
+// (a, b or c), whether that register is a vector one, and the Maxon type of a displacement or an immediate.
+export type ShapeParam
+	export var name as String
+	export var role as Role
+	export var letter as String
+	export var vector as bool
+	export var ty as String
+
+	export static function make(consumes name String, role Role, consumes letter String, vector bool, consumes ty String) returns ShapeParam
+		return ShapeParam{name: name, role: role, letter: letter, vector: vector, ty: ty}
+	end 'make'
+end 'ShapeParam'
+
+export typealias ShapeParams = Array with ShapeParam
+
+// Shape is what an instruction selection rule may name, by the name its table gives it: a form, or a choice, whose form a
+// generated choose function picks by the value of its immediate. form is the case of the form enum, or for a choice the
+// name its choose function is named after; the parameters are in the encoder's order, which is the order a rule gives them.
+export type Shape
+	export var name as String
+	export var form as String
+	export var choice as bool
+	export var params as ShapeParams
+
+	export static function make(consumes name String, consumes form String, choice bool, consumes params ShapeParams) returns Shape
+		return Shape{name: name, form: form, choice: choice, params: params}
+	end 'make'
+end 'Shape'
+
+export typealias Shapes = Array with Shape
+
+// InstructionSet is one instruction set: its name, the case of ast.TargetArch, the FormID of its first form, its forms in
+// the order of its form enum, its named forms, the shapes of its forms and then of its choices, and its general registers.
+export type InstructionSet
+	export var name as String
+	export var formBase as Count
+	export var forms as Forms
+	export var named as Named
+	export var shapes as Shapes
+	export var registers as StringArray
+
+	export static function make(consumes name String, formBase Count, consumes forms Forms, consumes named Named) returns InstructionSet
+		return InstructionSet{name: name, formBase: formBase, forms: forms, named: named, shapes: Shapes.create(0), registers: StringArray.create(0)}
+	end 'make'
+
+	// typeName is the name of a Maxon type of the instruction set's: its name, capitalized, before what it is ("X64" +
+	// "Form").
+	export function typeName(what String) returns String
+		return "{output.upperFirst(name)}{what}"
+	end 'typeName'
+end 'InstructionSet'

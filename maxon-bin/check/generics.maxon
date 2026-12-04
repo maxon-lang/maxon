@@ -1,0 +1,782 @@
+// What a declaration owes the rest of the program, checked once its members are known: that a type does not contain
+// itself, that it implements the interfaces it names, and that the type arguments of an instance meet the bounds of the
+// parameters they stand for.
+
+// checkCycle refuses a type or a union that contains itself, which would have no finite size.
+function checkCycle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, t ast.TypeID, fields ast.FieldDeclList, mutates errs diag.ErrorList)
+	let own = ast.selfType(ms.types, reads: p.types, declTy: t)
+	var path = ast.StringList.create(0)
+	var visited = BoolIntMap.new()
+	var growing = false
+	var members = ast.TypeIDList.create(0)
+	if not reaches(p, ms: ms, from: own, target: own, path: path, members: members, visited: visited, growing: growing) 'finite'
+		return
+	end 'finite'
+	if c.cycled.has(own as Count) then return
+	for m in members 'members'
+		c.cycled.insert(m as Count, value: true)
+	end 'members'
+	let name = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
+	if growing 'growing'
+		// Each type of the loop is one declaration of it, which is refused once, at the first.
+		for m in members 'declared'
+			let origin = ast.originOf(ms.types, reads: p.types, t: m)
+			let kind = ast.typeKind(ms.types, reads: p.types, t: origin)
+			if kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy 'nominal'
+				let instanceOfOwnParams = ast.selfType(ms.types, reads: p.types, declTy: origin)
+				c.cycled.insert(instanceOfOwnParams as Count, value: true)
+			end 'nominal'
+		end 'declared'
+		let first = try path.first() otherwise panic("a cycle that grows has a path")
+		refuseGrowth(c, p: p, ms: ms, site: site, t: t, fields: fields, first: first, errs: errs)
+		return
+	end 'growing'
+	failAt(c, p: p, ms: ms, node: site, code: diag.errTypeCycle, msg: diag.typeReferenceCycle(name, path: "{name} → {ast.joinNames(path, sep: " → ")}"), errs: errs)
+end 'checkCycle'
+
+// refuseGrowth refuses a type whose field first, the one the search for itself began with, holds it again over larger
+// arguments through other generic types. A union has no field to name, so it is refused as a type that contains itself.
+function refuseGrowth(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, t ast.TypeID, fields ast.FieldDeclList, first String, mutates errs diag.ErrorList)
+	let name = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
+	for i in 0 upto fields.count() 'fields'
+		let f = fields.get(i)
+		if first.startsWith("{f.name}: ") 'named'
+			let own = ast.selfType(ms.types, reads: p.types, declTy: t)
+			let held = ast.fieldType(ms.types, reads: p.types, owner: own, index: i)
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.typeRef), code: diag.errGenericGrowsWithoutBound, msg: diag.genericTypeGrowsWithoutBound(f.name, owner: name, declared: declaredTypeName(p, ms: ms, c: c, tr: f.typeRef, t: held)), errs: errs)
+			return
+		end 'named'
+	end 'fields'
+	failAt(c, p: p, ms: ms, node: site, code: diag.errTypeCycle, msg: "type '{name}' has no finite size: via {first} it contains itself with a larger type argument each time", errs: errs)
+end 'refuseGrowth'
+
+// reaches is whether a value of type from contains one of type target. A type that contains itself with a larger type
+// argument each time never repeats, so it is found by how deeply its instances nest, and sets growing.
+function reaches(p ast.Project, mutates ms ast.ModuleState, from ast.TypeID, target ast.TypeID, mutates path ast.StringList, mutates members ast.TypeIDList, mutates visited BoolIntMap, mutates growing bool) returns bool
+	let kind = ast.typeKind(ms.types, reads: p.types, t: from)
+	let orig = ast.originOf(ms.types, reads: p.types, t: from)
+	if kind == ast.TypeKind.record 'record'
+		for fi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).fields.count() 'fields'
+			let held = ast.fieldType(ms.types, reads: p.types, owner: from, index: fi)
+			let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name}: {ast.typeName(ms.types, reads: p.types, t: held)}"
+			if followEdge(p, ms: ms, edge: edge, held: held, target: target, path: path, members: members, visited: visited, growing: growing) 'found'
+				return true
+			end 'found'
+		end 'fields'
+	end 'record' else if kind == ast.TypeKind.unionTy 'union'
+		for ci in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'cases'
+			for pi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payload.count() 'payload'
+				let held = ast.payloadType(ms.types, reads: p.types, owner: from, caseIndex: ci, index: pi)
+				let edge = "{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).name}.{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payloadAt(pi).name}: {ast.typeName(ms.types, reads: p.types, t: held)}"
+				if followEdge(p, ms: ms, edge: edge, held: held, target: target, path: path, members: members, visited: visited, growing: growing) 'found'
+					return true
+				end 'found'
+			end 'payload'
+		end 'cases'
+	end 'union'
+	return false
+end 'reaches'
+
+// followEdge follows one edge of the search for target: a field or a payload that holds the type held.
+function followEdge(p ast.Project, mutates ms ast.ModuleState, edge String, held ast.TypeID, target ast.TypeID, mutates path ast.StringList, mutates members ast.TypeIDList, mutates visited BoolIntMap, mutates growing bool) returns bool
+	path.push(edge.clone())
+	members.push(held)
+	if held == target then return true
+	if ast.hasTypeDepthOverflow(ms.types, reads: p.types, t: held, depth: 0 as Count) 'deep'
+		growing = true
+		return true
+	end 'deep'
+	if not visited.has(held as Count) 'unseen'
+		visited.insert(held as Count, value: true)
+		if reaches(p, ms: ms, from: held, target: target, path: path, members: members, visited: visited, growing: growing) 'inside'
+			return true
+		end 'inside'
+	end 'unseen'
+	_ = try path.pop() otherwise panic("an edge left that was never followed")
+	_ = try members.pop() otherwise panic("a member left that was never followed")
+	return false
+end 'followEdge'
+
+// refuseInconstructibleFieldBase refuses a member of a bare field name of the receiver whose type is a record no value of which
+// could exist, since its fields close a cycle of records (E2015, as maxon's parser refuses the base): there is no box for
+// the field's read to load. It is whether it refused.
+function refuseInconstructibleFieldBase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().kindOf(obj) != ast.NodeKind.nameExpr or not namesSelfField(c, node: obj) then return false
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record or ast.originOf(ms.types, reads: p.types, t: t) != t then return false
+	if knownConstructible(c, p: p, ms: ms, t: t) then return false
+	failAt(c, p: p, ms: ms, node: obj, code: diag.errUnsupportedFeature, msg: diag.structTypedSelfFieldBase(ast.nameExprName(ms.tree(), id: obj)), errs: errs)
+	return true
+end 'refuseInconstructibleFieldBase'
+
+// namesSelfField is whether the checked name node reads a field of the receiver.
+function namesSelfField(c Checker, node ast.NodeID) returns bool
+	var slot as Count
+	return c.typing.names.find(node as Count, slot: slot) and c.typing.names.valueAt(slot).kind == ast.NameKind.nameSelfField
+end 'namesSelfField'
+
+// knownConstructible is constructible for the record t, asked once per record of the module's check.
+function knownConstructible(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	var slot as Count
+	if c.constructibles.find(t as Count, slot: slot) then return c.constructibles.valueAt(slot)
+	var visiting = BoolIntMap.new()
+	var proven = BoolIntMap.new()
+	let can = constructible(p, ms: ms, t: t, visiting: visiting, proven: proven)
+	c.constructibles.insert(t as Count, value: can)
+	return can
+end 'knownConstructible'
+
+// constructible is whether a value of the record t can exist: none of the records its fields hold, through records alone,
+// is t again. A field of any other type needs no record to exist, as maxon's walk judges it.
+function constructible(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, mutates visiting BoolIntMap, mutates proven BoolIntMap) returns bool
+	if proven.has(t as Count) then return true
+	if visiting.has(t as Count) then return false
+	visiting.insert(t as Count, value: true)
+	for fi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).fields.count() 'fields'
+		let held = ast.fieldType(ms.types, reads: p.types, owner: t, index: fi)
+		if ast.typeKind(ms.types, reads: p.types, t: held) != ast.TypeKind.record or ast.originOf(ms.types, reads: p.types, t: held) != held then continue 'fields'
+		if not constructible(p, ms: ms, t: held, visiting: visiting, proven: proven) then return false
+	end 'fields'
+	proven.insert(t as Count, value: true)
+	return true
+end 'constructible'
+
+// checkConformance checks a declaration against each interface it says it implements: every method is there with the
+// signature the interface gives, so a bound that the declaration meets is never wrong at an instance. The interfaces granted,
+// which an enum is given rather than says, are judged member by member instead (checkGrantedKeys).
+function checkConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, granted ast.TypeIDList, mutates errs diag.ErrorList)
+	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
+	let conforms = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: orig).conforms)
+	var lacks = Shortfall.new()
+	for iface in conforms 'interfaces'
+		if granted.contains(iface) then continue 'interfaces'
+		let mark = errs.count()
+		checkInterface(c, p: p, ms: ms, site: site, nt: nt, iface: iface, conditions: ast.ParamBoundList.create(0), lacks: lacks, errs: errs)
+		if failedSince(errs, mark: mark) then return
+	end 'interfaces'
+	failIncomplete(c, p: p, ms: ms, site: site, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone(), lacks: lacks, errs: errs)
+end 'checkConformance'
+
+// Shortfall is what a type lacks of the interfaces it implements: the methods it does not have, those whose signature
+// differs, and the edits that would mend the differences, of which unfixed have none.
+type Shortfall
+	var missing as ast.StringList
+	var wrong as ast.StringList
+	var edits as diag.FixEdits
+	var unfixed as Count
+	var kind as String
+
+	static function new() returns Shortfall
+		return Shortfall{missing: ast.StringList.create(0), wrong: ast.StringList.create(0), edits: diag.FixEdits.create(0), unfixed: 0 as Count, kind: ""}
+	end 'new'
+
+	// addWrong records a method whose signature differs, and the fix that mends it, if one does: a requirement that two
+	// interfaces of the type share, one extending the other, is recorded once.
+	function addWrong(mutates self, consumes text String, fix diag.Fix)
+		for i in 0 upto wrong.count() 'known'
+			if wrong.get(i) == text then return
+		end 'known'
+		wrong.push(text)
+		if not fix.isSome() 'none'
+			unfixed = try unfixed + 1 otherwise panic("generics: more methods than memory")
+			return
+		end 'none'
+		if kind == "" then kind = fix.kind.clone()
+		for i in 0 upto fix.edits.count() 'edits'
+			edits.push(fix.edits.get(i).clone())
+		end 'edits'
+	end 'addWrong'
+end 'Shortfall'
+
+// failIncomplete files the one error for a type that implements an interface incompletely: the methods it lacks, or else the
+// methods whose signature differs, with the fix where every difference has one.
+function failIncomplete(c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, typeName String, lacks Shortfall, mutates errs diag.ErrorList)
+	if lacks.missing.count() > 0 'missing'
+		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "{diag.missingMethods(typeName, count: "{lacks.missing.count()}")}\n{bulletLines(lacks.missing)}", errs: errs)
+	end 'missing' else if lacks.wrong.count() > 0 'wrong'
+		var fix = diag.Fix.none()
+		if lacks.unfixed == 0 then fix = diag.Fix.make(lacks.kind.clone(), edits: lacks.edits.clone())
+		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: site), code: diag.errConformance, msg: "{diag.wrongSignatureMethods(typeName, count: "{lacks.wrong.count()}")}\n{bulletLines(lacks.wrong)}", fix: fix, errs: errs)
+	end 'wrong'
+end 'failIncomplete'
+
+// bulletLines is the methods of an incomplete implementation, one bulleted line each.
+function bulletLines(items ast.StringList) returns String
+	var lines = ast.StringList.create(0)
+	for i in 0 upto items.count() 'each'
+		lines.push("  - {items.get(i)}")
+	end 'each'
+	return ast.joinNames(lines, sep: "\n")
+end 'bulletLines'
+
+// checkInterface checks a type against one interface it implements, whether its body or an extension says so: each
+// requirement is met, up to the first that is not, and what is lacking is collected into missing and wrong. A conditional
+// conformance, an extension's with a 'where', is met by the methods that extensions add under that 'where'.
+function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, iface ast.TypeID, conditions ast.ParamBoundList, mutates lacks Shortfall, mutates errs diag.ErrorList)
+	let conditional = conditions.count() > 0
+	let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
+	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
+	let ifaceOrig = ast.originOf(ms.types, reads: p.types, t: iface)
+	if ast.typeEntry(ms.types, reads: p.types, t: ifaceOrig).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 'unbound'
+		let associated = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: ifaceOrig).typeParamAt(0)).name.clone()
+		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: diag.unboundAssociatedType(ast.typeEntry(ms.types, reads: p.types, t: orig).name, associated: associated, interfaceName: ast.typeEntry(ms.types, reads: p.types, t: ifaceOrig).name), errs: errs)
+		return
+	end 'unbound'
+	if not conditionsGiveCapabilities(p, ms: ms, nt: nt, iface: iface, conditions: conditions) and not requireCapabilities(c, p: p, ms: ms, site: site, nt: nt, iface: iface, errs: errs) 'capability'
+		return
+	end 'capability'
+	// The interface's 'where' bounds the types a conformance binds to its associated types, which the verify stage checks
+	// here, at the conformance, rather than at each use of it.
+	queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: requirementParams(p, ms: ms, iface: ifaceOrig), args: requirementArgs(p, ms: ms, iface: iface, own: own))
+	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
+	for req in reqs 'sigs'
+		let mark = errs.count()
+		let bound = boundByConformance(c, p: p, ms: ms, own: own, req: req)
+		requireImplements(c, p: p, ms: ms, site: site, nt: orig, own: own, req: bound, inherited: req.iface != iface, conditional: conditional, lacks: lacks, errs: errs)
+		if failedSince(errs, mark: mark) then return
+	end 'sigs'
+end 'checkInterface'
+
+// boundByConformance is the requirement req, inherited from an interface whose associated types the interface it was found
+// in does not bind, at what the type own's conformance to that interface binds them to, as maxon searches the clause:
+// `implements Cursor with Pos, BiCursor` meets `BiCursor`'s inherited `current() returns Element` with a `Pos`. Where own
+// has no such conformance, or req is bound already, it is req as found, and a name that nothing binds denotes itself.
+function boundByConformance(c Checker, p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, req ast.Requirement) returns ast.Requirement
+	let declaring = ast.originOf(ms.types, reads: p.types, t: req.iface)
+	if req.bindings.count() > 0 or ast.typeEntry(ms.types, reads: p.types, t: declaring).typeParams.count() == 0 then return req.clone()
+	let conformance = conformanceTo(p, ms: ms, from: c.modID, t: own, iface: declaring)
+	if conformance == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: conformance).typeArgs.count() == 0 then return req.clone()
+	return ast.Requirement.make(req.iface, sig: req.sig, bindings: ast.typeEntry(ms.types, reads: p.types, t: conformance).typeArgs.clone())
+end 'boundByConformance'
+
+// conditionsGiveCapabilities is whether the conditions of a conditional conformance of nt to iface bound each type parameter
+// of nt by an interface that extends what iface extends of Copyable and Droppable, so that every instance the conformance
+// holds for has it: an array is Cloneable where its element is.
+function conditionsGiveCapabilities(p ast.Project, ms ast.ModuleState, nt ast.TypeID, iface ast.TypeID, conditions ast.ParamBoundList) returns bool
+	if conditions.count() == 0 then return false
+	let copies = ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy)
+	let drops = ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy)
+	for param in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).typeParams 'params'
+		var copied = not copies
+		var dropped = not drops
+		for condition in conditions 'conditions'
+			if condition.paramTy == param 'bounds'
+				copied = copied or ast.reachesInterface(ms.types, reads: p.types, have: condition.ifaceTy, want: p.builtins.copyableTy)
+				dropped = dropped or ast.reachesInterface(ms.types, reads: p.types, have: condition.ifaceTy, want: p.builtins.droppableTy)
+			end 'bounds'
+		end 'conditions'
+		if not copied or not dropped then return false
+	end 'params'
+	return true
+end 'conditionsGiveCapabilities'
+
+// requireCapabilities refuses a type that implements an interface that extends Copyable or Droppable without having it,
+// since every value of the interface has what the interface extends.
+function requireCapabilities(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, iface ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).name.clone()
+	let copies = ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy)
+	if copies or ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy) 'extends'
+		let capName = "Copyable" if copies else "Droppable"
+		let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
+		let lacking = lacksCap(c, p: p, ms: ms, wantCopy: copies, t: own)
+		if lacking.missing 'lacks'
+			let code = diag.errNotCopyable if copies else diag.errNotDroppable
+			failAt(c, p: p, ms: ms, node: site, code: code, msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(ms.types, reads: p.types, info: lacking, capName: capName)}; {lackFixText(ms.types, reads: p.types, info: lacking, capName: capName)}", errs: errs)
+			return false
+		end 'lacks'
+	end 'extends'
+	return true
+end 'requireCapabilities'
+
+// refusesAParameter is whether an error refused one of the parameters specs (ast.ParamSpec.refused).
+function refusesAParameter(specs ast.ParamSpecList) returns bool
+	for spec in specs 'each'
+		if spec.has(ast.ParamFlag.refused) then return true
+	end 'each'
+	return false
+end 'refusesAParameter'
+
+// requireImplements files what an implementation lacks of one requirement: the requirement when the method is missing,
+// with the interface it comes from when it is inherited, and the method beside the requirement when its signature differs.
+function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, inherited bool, conditional bool, mutates lacks Shortfall, mutates errs diag.ErrorList)
+	let iface = req.iface
+	let sig = req.sig
+	let selfParams = requirementParams(p, ms: ms, iface: iface)
+	let bound = requirementBindings(own, req: req)
+	let wantSpecs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone(), params: selfParams, args: bound)
+	let wantReturn = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy, params: selfParams, args: bound)
+	let sigName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
+	let typeName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
+	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+	let mark = errs.count()
+	let m = methodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	// A method a parameter of which an error refused may meet the requirement once it is mended: its error is the one
+	// reported.
+	if m != ast.noFunc and refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params) then return
+	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).bounds.count() > 0 and not (conditional and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).bounds.count() == ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).conditionalBounds) 'ownBounds'
+		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "'{typeName}' says it implements {ifaceName}, but its method '{sigName}' adds a 'where' on the type's parameters, so '{typeName}' would implement {ifaceName} only for some instances: remove the 'where' from the method, or put the bound on the type", errs: errs)
+		return
+	end 'ownBounds'
+	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).throwsUndeclared 'undeclaredThrows'
+		lacks.addWrong("{sigName}() cannot meet {ifaceName}'s requirement, whose 'throws' names no declared enum or union: name the error enum or union in {ifaceName}", fix: diag.Fix.none())
+		return
+	end 'undeclaredThrows'
+	let sigConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
+	let sigError = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
+	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
+	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
+	let sigBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand
+	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: wantSpecs, wantReturn: wantReturn, wantError: sigError, wantResult: sigResult, wantBrand: sigBrand) 'matches'
+		if refusesLazyWitness(c, p: p, ms: ms, site: site, m: m, typeName: typeName, ifaceName: ifaceName, errs: errs) then return
+		noteRequirementMet(c, p: p, ms: ms, site: site, req: req, method: m)
+		return
+	end 'matches'
+	let wanted = signatureText(p, ms: ms, name: sigName, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic, specs: wantSpecs, ret: wantReturn, err: sigError, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, retBrand: sigBrand)
+	if m == ast.noFunc and inherited 'absentInherited'
+		lacks.missing.push("{wanted} (from {ifaceName})")
+		return
+	end 'absentInherited'
+	if m == ast.noFunc 'absent'
+		lacks.missing.push(wanted)
+		return
+	end 'absent'
+	// A method that meets the requirement but for a receiver it does not declare mutable is mended by declaring it so, as
+	// a body that changes its receiver is: the requirement says the caller lends the receiver to be changed.
+	let mStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic
+	let mConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv
+	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: wantSpecs, wantReturn: wantReturn, wantError: sigError, wantResult: sigResult, wantBrand: sigBrand) 'receiver'
+		var fix = diag.Fix.none()
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
+			fix = mutatesSelfFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
+		end 'here'
+		lacks.addWrong("{sigName}() does not declare 'mutates self' (expected {sigName}(mutates self), as {ifaceName} declares it)", fix: fix)
+		return
+	end 'receiver'
+	// One that gives a value where the requirement lends a place is mended by lending it, which its return checks.
+	let mResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result
+	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, own: own, wantSpecs: wantSpecs, wantReturn: wantReturn, wantError: sigError, wantResult: mResult, wantBrand: sigBrand) 'lends'
+		var fix = diag.Fix.none()
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
+			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
+		end 'here'
+		lacks.addWrong("{sigName}() gives a value where {ifaceName} lends a place (expected {wanted})", fix: fix)
+		return
+	end 'lends'
+	lacks.addWrong("{methodSignatureText(p, ms: ms, m: m)} (expected {wanted})", fix: diag.Fix.none())
+end 'requireImplements'
+
+// methodSignatureText is the signature of the method m as an incomplete implementation lists it.
+function methodSignatureText(p ast.Project, ms ast.ModuleState, m ast.FuncID) returns String
+	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retBrand)
+end 'methodSignatureText'
+
+// requiredSignatureText is the signature that the requirement req asks of the type own, as requireImplements expects it.
+function requiredSignatureText(p ast.Project, mutates ms ast.ModuleState, req ast.Requirement, own ast.TypeID) returns String
+	let selfParams = requirementParams(p, ms: ms, iface: req.iface)
+	let bound = requirementBindings(own, req: req)
+	let specs = applySpecs(p, ms: ms, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone(), params: selfParams, args: bound)
+	let ret = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy, params: selfParams, args: bound)
+	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).isStatic, specs: specs, ret: ret, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retBrand)
+end 'requiredSignatureText'
+
+// witnessMatches is whether the method m, which meets a requirement for the type own, takes and gives what the requirement
+// does there. A method that an extension of an interface adds does at its instance for own.
+function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, own ast.TypeID, wantSpecs ast.ParamSpecList, wantReturn ast.TypeID, wantError ast.TypeID, wantResult ast.ResultConv, wantBrand ast.Brand) returns bool
+	var specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params.clone()
+	// A message that defers its reply meets a requirement by what its header declares, which its senders await.
+	var ret = ast.replyTypeOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m))
+	var err = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m))
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).extendedIface != ast.noType 'ofInterface'
+		let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).generics)
+		var args as ast.TypeIDList
+		match consumes ast.interfaceExtensionArgs(p, ms: ms, recv: own, have: ast.seenInterfaces(p, ms: ms, from: c.modID, t: own), fid: m) 'bound'
+			some(a) then args = a
+			// A conformance that binds none of the interface's associated types is refused (E3016): the method is taken to
+			// meet the requirement, so that only that refusal is reported.
+			none then return true
+		end 'bound'
+		specs = applySpecs(p, ms: ms, specs: specs, params: generics, args: args)
+		ret = ast.substituteType(ms.types, reads: p.types, t: ret, params: generics, args: args)
+		err = ast.substituteType(ms.types, reads: p.types, t: err, params: generics, args: args)
+	end 'ofInterface'
+	if not sameSpecs(p, ms: ms, a: specs, b: wantSpecs) or not unnamedSlotMet(p, ms: ms, have: ret, want: wantReturn) or err != wantError then return false
+	if not meetsResult(p, ms: ms, have: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, want: wantResult, t: ret) then return false
+	return sameBrands(c, p: p, ms: ms, specs: specs, want: wantSpecs, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retBrand, wantRet: wantBrand)
+end 'witnessMatches'
+
+// sameBrands is whether a method whose parameters are specs and whose result carries the brand ret declares the brands of
+// the requirement it meets, as maxon's conformance compares them: where both declare a brand, the same one (brandsConflict).
+function sameBrands(c Checker, p ast.Project, ms ast.ModuleState, specs ast.ParamSpecList, want ast.ParamSpecList, ret ast.Brand, wantRet ast.Brand) returns bool
+	if brandsConflict(c, p: p, ms: ms, expected: wantRet, got: ret) then return false
+	for i in 0 upto specs.count() 'each'
+		if brandsConflict(c, p: p, ms: ms, expected: (try want.get(i) otherwise panic("want: index out of range")).brand, got: specs.get(i).brand) then return false
+	end 'each'
+	return true
+end 'sameBrands'
+
+// meetsResult is whether a method whose result is have meets a requirement whose result is want, of the type t. A call
+// through the requirement takes the result as want says, the same word whatever method runs: a method that lends a place
+// meets only a requirement that lends one, and one that gives a value only one that gives a value, except where the value
+// is a scalar that is not a float, which a borrow of it is too.
+function meetsResult(p ast.Project, ms ast.ModuleState, have ast.ResultConv, want ast.ResultConv, t ast.TypeID) returns bool
+	if have == want then return true
+	return want == ast.ResultConv.resultBorrowed and not ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.isFloatType(ms.types, reads: p.types, t: t)
+end 'meetsResult'
+
+// requirementsNamed are the requirements of that name that an interface has: one, or none, or two where an interface
+// declares again a requirement of one it extends.
+function requirementsNamed(p ast.Project, ms ast.ModuleState, iface ast.TypeID, name String) returns ast.RequirementList
+	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
+	var out = ast.RequirementList.create(0)
+	for i in 0 upto reqs.count() 'each'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig).name == name then out.push(reqs.get(i).clone())
+	end 'each'
+	return out
+end 'requirementsNamed'
+
+// requirementsTaking are those of named, the requirements of one name that an interface and the interfaces it extends
+// declare, that take as many arguments as the call at node passes, as maxon picks among them: `Base.label()` beside
+// `Derived.label(width)` are two requirements, and the count of arguments tells them apart. Where one name is required once,
+// or none takes that many, they are named, left for the arity check or the refusal of two requirements of one name.
+function requirementsTaking(p ast.Project, ms ast.ModuleState, named ast.RequirementList, node ast.NodeID) returns ast.RequirementList
+	if named.count() <= 1 then return named.clone()
+	var argCount = 1 as Count
+	if ms.tree().kindOf(node) == ast.NodeKind.callExpr then argCount = ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: node))
+	var out = ast.RequirementList.create(0)
+	for i in 0 upto named.count() 'each'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named.get(i).sig).params.count() == argCount then out.push(named.get(i).clone())
+	end 'each'
+	if out.count() == 0 then return named.clone()
+	return out
+end 'requirementsTaking'
+
+// requirementText is a requirement as maxon names it beside another: its interface and its signature.
+function requirementText(p ast.Project, ms ast.ModuleState, req ast.Requirement) returns String
+	let f = req.sig
+	return "{ast.typeEntry(ms.types, reads: p.types, t: req.iface).name}.{signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isStatic, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retBrand)}"
+end 'requirementText'
+
+// requirementParams are the types a requirement of iface is written over: 'Self', then the interface's associated types.
+function requirementParams(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns ast.TypeIDList
+	let orig = ast.originOf(ms.types, reads: p.types, t: iface)
+	var params = oneType(ast.typeEntry(ms.types, reads: p.types, t: orig).selfParam)
+	params.append(ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams.clone())
+	return params
+end 'requirementParams'
+
+// requirementArgs are what requirementParams stand for where the type own implements iface: own, then the types that iface
+// binds.
+function requirementArgs(p ast.Project, ms ast.ModuleState, iface ast.TypeID, own ast.TypeID) returns ast.TypeIDList
+	var args = oneType(own)
+	args.append(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.clone())
+	return args
+end 'requirementArgs'
+
+// requirementBindings are what requirementParams of the interface that declares req stand for where the type own
+// implements the interface it was found in: own, then the types that req's interface is bound to there.
+function requirementBindings(own ast.TypeID, req ast.Requirement) returns ast.TypeIDList
+	var args = oneType(own)
+	args.append(req.bindings.clone())
+	return args
+end 'requirementBindings'
+
+// conformanceTo is the instance of the interface origin that a declaration code in the module from sees says t implements
+// (its own, or an extension's: ast.seenInterfaces), at t's type arguments, or none: one it names, or one that an interface
+// it names extends, bound as that one binds it, where it binds each associated type.
+function conformanceTo(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, iface ast.TypeID) returns ast.TypeID
+	let orig = ast.originOf(ms.types, reads: p.types, t: t)
+	let conforms = ast.seenInterfaces(p, ms: ms, from: from, t: t)
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams)
+	let args = ast.typeArgsOf(ms.types, reads: p.types, t: t)
+	for i in 0 upto conforms.count() 'each'
+		if ast.originOf(ms.types, reads: p.types, t: conforms.get(i)) == iface 'hit'
+			return ast.substituteType(ms.types, reads: p.types, t: conforms.get(i), params: params, args: args)
+		end 'hit'
+	end 'each'
+	for i in 0 upto conforms.count() 'inherited'
+		let named = ast.substituteType(ms.types, reads: p.types, t: conforms.get(i), params: params, args: args)
+		let bindings = match consumes ast.ancestorBindings(ms.types, reads: p.types, have: named, want: iface) 'ancestor'
+			some(found) gives found
+			none gives ast.TypeIDList.create(0)
+		end 'ancestor'
+		// An interface that extends iface without binding its associated types is no conformance to an instance of it.
+		let binds = bindings.count() == ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams.count()
+		if binds and ast.reachesInterface(ms.types, reads: p.types, have: named, want: iface) then return ast.instantiateType(ms.types, reads: p.types, origin: iface, args: bindings)
+	end 'inherited'
+	return ast.noType
+end 'conformanceTo'
+
+// sameSpecs is whether two parameter lists take the same types under the same conventions, as maxon matches a conformer's
+// method to a requirement: the names a conformer gives its parameters are its own.
+function sameSpecs(p ast.Project, ms ast.ModuleState, a ast.ParamSpecList, b ast.ParamSpecList) returns bool
+	if a.count() != b.count() then return false
+	for i in 0 upto a.count() 'each'
+		if not unnamedSlotMet(p, ms: ms, have: a.get(i).ty, want: b.get(i).ty) or a.get(i).conv != b.get(i).conv then return false
+	end 'each'
+	return true
+end 'sameSpecs'
+
+// unnamedSlotMet is whether a method's parameter or result of type have meets a requirement's of type want: the same type,
+// or, where the requirement's is the unnamed full range of integers or floats (an associated type bound to a bare 'int' or
+// 'float'), an alias of that kind, at a parameter and at the result alike, as maxon's builtinMeetsType lets a named value
+// decay into an unnamed slot.
+function unnamedSlotMet(p ast.Project, ms ast.ModuleState, have ast.TypeID, want ast.TypeID) returns bool
+	if have == want then return true
+	if want == p.builtins.anon64Ty then return typeIsNamedInt(ms.types, reads: p.types, t: have)
+	if want == p.builtins.anonFloatTy then return typeIsNamedFloat(ms.types, reads: p.types, t: have)
+	return false
+end 'unnamedSlotMet'
+
+// signatureText is a method as maxon lists it in an incomplete implementation.
+function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic bool, specs ast.ParamSpecList, ret ast.TypeID, err ast.TypeID, result ast.ResultConv, retBrand ast.Brand) returns String
+	var parts = ast.StringList.create(0)
+	for i in 0 upto specs.count() 'each'
+		if specs.get(i).conv == ast.Convention.convMutates 'written'
+			parts.push("{specs.get(i).name} mutable {brandedName(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
+		end 'written' else 'read'
+			parts.push("{specs.get(i).name} {brandedName(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
+		end 'read'
+	end 'each'
+	var lent = ""
+	if result == ast.ResultConv.resultBorrowed then lent = "borrowed "
+	var text = "{name}({ast.joinNames(parts, sep: ", ")}) returns {lent}{brandedName(p, ms: ms, t: ret, b: retBrand)}"
+	if isStatic then text = "static {text}"
+	if err != ast.noType then text = "{text} throws {nameOfType(p, ms: ms, t: err)}"
+	return text
+end 'signatureText'
+
+// brandedName is how a signature names the type t of a place of brand b: by the brand's typealias where it carries one.
+function brandedName(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand) returns String
+	if b != ast.noBrand then return brandName(p, b: b)
+	return nameOfType(p, ms: ms, t: t)
+end 'brandedName'
+
+// verifyBounds checks the type arguments that the module's instances and inferred calls give against their parameters'
+// bounds. Each bound an argument fails is reported, as maxon reports each clause; the bounds of a conditional extension's method
+// stop at the first the argument fails, since each says only that the value has no such method.
+export function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bounds PendingBoundList, mutates errs diag.ErrorList)
+	var failedSame = false
+	for i in 0 upto bounds.count() 'each'
+		if i > 0 and failedSame and bounds.get(i).receiverTy != ast.noType and sameArgument(bounds.get(i), b: bounds.get((i - 1))) 'skipped'
+			continue 'each'
+		end 'skipped'
+		let mark = errs.count()
+		c.boundedFn = bounds.get(i).withinFn
+		if bounds.get(i).receiverTy != ast.noType 'conditional'
+			requireCondition(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
+		end 'conditional' else 'bound'
+			requireConforms(c, p: p, ms: ms, off: bounds.get(i).off, arg: bounds.get(i).argTy, iface: bounds.get(i).ifaceTy, param: bounds.get(i).paramTy, inFn: bounds.get(i).inFn, errs: errs)
+		end 'bound'
+		failedSame = failedSince(errs, mark: mark)
+	end 'each'
+end 'verifyBounds'
+
+// requireCondition checks one bound of the 'where' of a conditional extension at a call of a method it declares. The
+// method is one of the instances that meet it, so where the type argument does not, the value has no such method, which
+// is how maxon words it.
+function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates errs diag.ErrorList)
+	var refused = diag.ErrorList.create(0)
+	requireConforms(c, p: p, ms: ms, off: bound.off, arg: bound.argTy, iface: bound.ifaceTy, param: bound.paramTy, inFn: bound.inFn, errs: refused)
+	if refused.count() == 0 then return
+	if refused.get(0).code != diag.errBoundNotMet 'other'
+		errs.append(refused)
+		return
+	end 'other'
+	var method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).name.clone()
+	if ast.builtinOfElementwise(method) != "" 'elementwise'
+		// The library's elementwise method of an array, which a call of the array's built-in one runs (ast.runsBuiltin), as
+		// maxon names it.
+		method = ast.builtinOfElementwise(method)
+	end 'elementwise'
+	let msg = diag.conditionalExtensionWithheld(nameOfType(p, ms: ms, t: bound.receiverTy), methodName: method, clause: conditionText(p, ms: ms, method: bound.methodFn), bindingName: nameOfType(p, ms: ms, t: bound.argTy), interfaceName: nameOfType(p, ms: ms, t: bound.ifaceTy))
+	checkFail(c.modID, off: bound.off, code: diag.errInvalidFieldAccess, msg: msg, errs: errs)
+end 'requireCondition'
+
+// conditionText is the 'where' of the conditional extension that declares the method, as it is written.
+function conditionText(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns String
+	var parts = ast.StringList.create(0)
+	var param = ast.noType
+	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds 'each'
+		let b = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).boundAt(i).clone()
+		if b.paramTy == param 'same'
+			let last = try parts.count() - 1 otherwise panic("no condition before")
+			try parts.set(last, value: "{try parts.get(last) otherwise panic("parts: index out of range")} and {nameOfType(p, ms: ms, t: b.ifaceTy)}") otherwise panic("check: no element {last} in parts")
+		end 'same' else 'next'
+			parts.push("{nameOfType(p, ms: ms, t: b.paramTy)} implements {nameOfType(p, ms: ms, t: b.ifaceTy)}")
+			param = b.paramTy
+		end 'next'
+	end 'each'
+	return "where {ast.joinNames(parts, sep: ", ")}"
+end 'conditionText'
+
+function sameArgument(a PendingBound, b PendingBound) returns bool
+	return a.off == b.off and a.paramTy == b.paramTy and a.argTy == b.argTy and a.hasMethod == b.hasMethod and a.methodFn == b.methodFn
+end 'sameArgument'
+
+// requireConforms checks one type argument against one bound of its parameter, which the body of inFn gives.
+function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList)
+	let argName = nameOfType(p, ms: ms, t: arg)
+	let paramName = nameOfType(p, ms: ms, t: param)
+	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+	if iface == p.builtins.awaitableTy and not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'awaitable'
+		// Awaitable is a promise's alone: a type has it by being one, and no declaration says it implements it.
+		if not ast.isPromiseType(ms.types, reads: p.types, t: arg) 'notPromise'
+			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "the type argument '{argName}' for '{paramName}' must be Awaitable, but only a promise is: use a 'Promise with ...' here", errs: errs)
+		end 'notPromise'
+		return
+	end 'awaitable'
+	if p.builtins.isCapability(iface) and iface != p.builtins.awaitableTy 'structural'
+		// A type argument is judged as a part of the values of the generic type, as maxon judges it: a promise is Droppable
+		// there, since the drop of what holds it cancels it (partLacks), where a promise of its own in a local is must-use.
+		let lacking = partLacks(c, p: p, ms: ms, wantCopy: iface == p.builtins.copyableTy, t: arg)
+		if lacking.missing 'lacks'
+			let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: ifaceName)
+			let fix = lackFixText(ms.types, reads: p.types, info: lacking, capName: ifaceName)
+			checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "the type argument '{argName}' for '{paramName}' must be {ifaceName}, but {why}: {fix}", fix: lackBoundFix(p, ms: ms, fn: inFn, info: lacking, capName: ifaceName), errs: errs)
+		end 'lacks'
+		return
+	end 'structural'
+	if isFrozenType(p, ms: ms, t: arg) 'frozen'
+		// A frozen value meets the bounds that the type it holds meets, as maxon's immutable data keeps its type: a call
+		// through the bound runs that type's method on the contents (ir.resolveTarget), which only reads them.
+		let why = frozenRefusal(p, ms: ms, iface: iface)
+		if why != "" 'mutating'
+			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{argName}' must be {ifaceName} for '{paramName}', and a frozen value meets it only where a call through the bound reads its contents, but {why}, and the contents of a frozen value are immutable and shared: pass an owned value, 'thaw(...)', or bound the parameter by an interface whose requirements read their receiver", errs: errs)
+			return
+		end 'mutating'
+		requireConforms(c, p: p, ms: ms, off: off, arg: ast.contentType(ms.types, reads: p.types, t: arg), iface: iface, param: param, inFn: inFn, errs: errs)
+		return
+	end 'frozen'
+	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.interfaceTy) 'interfaceValue'
+		// A value of an interface meets a bound of that interface: a call through the bound runs the method of the value it
+		// holds, through its table. Of another interface, even one it extends, it has no table.
+		if not sameType(ms.types, reads: p.types, a: arg, b: iface) 'other'
+			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "the interface value type '{argName}' must be {ifaceName} for '{paramName}', but a value of an interface meets a bound of that interface alone: pass a value of a type that implements {ifaceName}, or put it in a {ifaceName} value", errs: errs)
+		end 'other'
+		return
+	end 'interfaceValue'
+	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'parameter'
+		if not boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: arg), iface: iface) 'unbounded'
+			checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "the type parameter '{argName}' is not known to be {ifaceName}, which the type argument for '{paramName}' must be: add the bound, '{argName} implements {ifaceName}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: ifaceName), errs: errs)
+		end 'unbounded'
+		return
+	end 'parameter'
+	if arg != ast.noType and (typeIsNominal(ms.types, reads: p.types, t: arg) or ast.extensionKey(p, ms: ms, t: arg).isSome()) 'implementable'
+		requireDeclared(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, errs: errs)
+		return
+	end 'implementable'
+	checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{argName}' must be {ifaceName} for '{paramName}', but only a type, enum or union implements an interface", errs: errs)
+end 'requireConforms'
+
+// boundsExtend is whether one of the bounds is the interface iface or extends it.
+function boundsExtend(p ast.Project, ms ast.ModuleState, bounds ast.TypeIDList, iface ast.TypeID) returns bool
+	for i in 0 upto bounds.count() 'each'
+		if ast.extendsInterface(ms.types, reads: p.types, have: bounds.get(i), want: iface) then return true
+	end 'each'
+	return false
+end 'boundsExtend'
+
+// requireDeclared refuses a nominal type argument whose declaration does not say it implements the interface.
+function requireDeclared(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, mutates errs diag.ErrorList)
+	let orig = ast.originOf(ms.types, reads: p.types, t: arg)
+	let mark = errs.count()
+	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: arg, iface: iface) 'source'
+		found(_) then return
+		ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: off, typeName: nameOfType(p, ms: ms, t: arg), ifaceName: spelled(c, p: p, ms: ms, iface: iface), first: first, second: second, errs: errs)
+		absent then break
+	end 'source'
+	if failedSince(errs, mark: mark) then return
+	let argName = nameOfType(p, ms: ms, t: arg)
+	let paramName = nameOfType(p, ms: ms, t: param)
+	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+	let declared = conformanceTo(p, ms: ms, from: c.modID, t: arg, iface: ast.originOf(ms.types, reads: p.types, t: iface))
+	// One that binds what the bound does is an extension's that holds only where its 'where' is met (conditionUnmet).
+	if declared != ast.noType and not sameType(ms.types, reads: p.types, a: declared, b: iface) 'disagrees'
+		failBindingDisagrees(c, p: p, ms: ms, off: off, arg: arg, declared: declared, iface: iface, param: param, errs: errs)
+		return
+	end 'disagrees'
+	if boundsExtend(p, ms: ms, bounds: ast.seenInterfaces(p, ms: ms, from: c.modID, t: arg), iface: iface) 'conditionUnmet'
+		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{argName}' must be {ifaceName} for '{paramName}', but the extension that says '{extensionTargetName(p, ms: ms, t: arg)}' implements {spelled(c, p: p, ms: ms, iface: iface)} says it only where its type arguments meet its 'where', and those of '{argName}' do not: give it type arguments that do, or wrap it in a type of your own that implements {spelled(c, p: p, ms: ms, iface: iface)}", errs: errs)
+		return
+	end 'conditionUnmet'
+	if not typeIsNominal(ms.types, reads: p.types, t: arg) or (ast.typeEntry(ms.types, reads: p.types, t: orig).hasDecl and ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module == diag.stdlibID) 'builtIn'
+		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{argName}' is built in and implements no interface, so it cannot be {ifaceName} for '{paramName}'; declare 'extension {extensionTargetName(p, ms: ms, t: arg)} implements {spelled(c, p: p, ms: ms, iface: iface)}', or wrap it in a type of your own that declares 'implements {spelled(c, p: p, ms: ms, iface: iface)}'", errs: errs)
+		return
+	end 'builtIn'
+	checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{argName}' must be {ifaceName} for '{paramName}': declare '{declarationWord(p, ms: ms, t: arg)} {ast.typeEntry(ms.types, reads: p.types, t: orig).name} implements {spelled(c, p: p, ms: ms, iface: iface)}'{missingMethods(c, p: p, ms: ms, t: arg, iface: iface)}", errs: errs)
+end 'requireDeclared'
+
+// failAmbiguousConformance refuses a type argument that two declarations the module sees say implements the interface.
+function failAmbiguousConformance(c Checker, p ast.Project, off diag.U32, typeName String, ifaceName String, first ast.Conformance, second ast.Conformance, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: off, code: diag.errAmbiguousConformance, msg: ast.ambiguousConformanceText(p, from: c.modID, typeName: typeName, ifaceName: ifaceName, first: first, second: second), errs: errs)
+end 'failAmbiguousConformance'
+
+// failBindingDisagrees refuses a type argument whose declaration implements the bound's interface, but binds one of its
+// associated types otherwise than the bound says.
+function failBindingDisagrees(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, arg ast.TypeID, declared ast.TypeID, iface ast.TypeID, param ast.TypeID, mutates errs diag.ErrorList)
+	let orig = ast.originOf(ms.types, reads: p.types, t: iface)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() 'each'
+		let claimed = ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgAt(i)
+		let supplied = ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgAt(i)
+		if claimed != supplied 'differs'
+			let associated = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: orig).typeParamAt(i)).name.clone()
+			let msg = diag.boundBindingDisagrees(ast.typeParamOwnerName(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, param: param), param: nameOfType(p, ms: ms, t: param), claimed: nameOfType(p, ms: ms, t: iface), argName: nameOfType(p, ms: ms, t: arg), interfaceName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, associated: associated, supplied: nameOfType(p, ms: ms, t: supplied))
+			checkFail(c.modID, off: off, code: diag.errBoundBindingDisagrees, msg: msg, errs: errs)
+			return
+		end 'differs'
+	end 'each'
+	panic("'{nameOfType(p, ms: ms, t: arg)}' binds what '{nameOfType(p, ms: ms, t: iface)}' does, yet does not implement it")
+end 'failBindingDisagrees'
+
+// extensionTargetName is how an extension names the type t: an integer is `int`.
+function extensionTargetName(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.intRange then return "int"
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
+end 'extensionTargetName'
+
+// spelled is how code in this module names an interface: qualified when another module declares it.
+function spelled(c Checker, p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns String
+	let name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+	if not ast.typeEntry(ms.types, reads: p.types, t: iface).hasDecl then return name
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: iface).decl.module
+	if owner != c.modID and owner != diag.stdlibID and p.moduleAt(ast.modIndex(owner)).path != "" 'qualified'
+		return "{p.moduleAt(ast.modIndex(owner)).path}.{name}"
+	end 'qualified'
+	return name
+end 'spelled'
+
+// declarationWord is the word that declares the type t, as a message tells its author to write: `service` for a service, `type` for any other record.
+function declarationWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.record 'record'
+		return "service" if ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).isService else "type"
+	end 'record'
+	if kind == ast.TypeKind.enumTy then return "enum"
+	if kind == ast.TypeKind.unionTy then return "union"
+	panic("{ast.typeName(ms.types, reads: p.types, t: t)} is not declared as a type, enum or union")
+end 'declarationWord'
+
+// lacksMethod is whether the name finds no method of the kind that the type t could implement a requirement with. Two
+// that extensions add are there, and refused where the conformance is used.
+function lacksMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, isStatic bool) returns bool
+	match consumes methodLookup(c, p: p, ms: ms, t: t, name: name) 'lookup'
+		absent then return true
+		found(fid) then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic != isStatic
+		ambiguous(_, _) then return false
+	end 'lookup'
+end 'lacksMethod'
+
+// missingMethods names the methods of the interface that the type lacks, for the error that asks it to declare one.
+function missingMethods(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, iface ast.TypeID) returns String
+	var missing = ast.StringList.create(0)
+	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
+	for i in 0 upto reqs.count() 'each'
+		let sig = reqs.get(i).sig
+		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
+		if lacksMethod(c, p: p, ms: ms, t: t, name: name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic) 'lacking'
+			missing.push(name)
+		end 'lacking'
+	end 'each'
+	if missing.count() == 0 then return ""
+	return " and add the method(s) {ast.joinNames(missing, sep: ", ")}"
+end 'missingMethods'

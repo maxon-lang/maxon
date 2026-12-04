@@ -1,0 +1,67 @@
+// Values that hold a borrow (README, "Borrowing values"). A cursor of a raw buffer points into the buffer it was made from,
+// so it borrows it, and so does every value of a type that holds one: a record with a field of such a type, a union with
+// such a payload, a tuple or a collection of such elements. That is structural, as Copyable and Droppable are. A value
+// that holds a borrow lives in a local of the scope that made it and is lent to the functions it is passed to; it is not
+// returned past what it borrows, stored where it may outlive it, captured, boxed or frozen, and what it borrows is held
+// while it lives. A type parameter stands only for a type that holds no borrow, except where its code is checked as code
+// over one: the 'Self' of an extension of an interface and an associated type that the interface's 'where' bounds. It
+// never stands for a function value that holds a borrow (mayStandAt).
+
+// holdsBorrow is whether a value of the type t holds a borrow (ast.holdsBorrow).
+export function holdsBorrow(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.holdsBorrow(ms.types, reads: p.types, t: t)
+end 'holdsBorrow'
+
+// PendingBorrowFree is a type argument whose parameter stands only for types that hold no borrow, which the verify stage
+// checks, once the fields of every type it may hold are declared.
+export type PendingBorrowFree
+	export var off as diag.U32
+	export var param as ast.TypeID
+	export var arg as ast.TypeID
+
+	export static function make(off diag.U32, param ast.TypeID, arg ast.TypeID) returns PendingBorrowFree
+		return PendingBorrowFree{off: off, param: param, arg: arg}
+	end 'make'
+end 'PendingBorrowFree'
+
+export typealias PendingBorrowFreeList = Array with PendingBorrowFree
+
+// queueBorrowFree queues the check of the type arguments of an instance or a call against parameters that stand only for
+// types that hold no borrow. A scalar or a String never holds one.
+export function queueBorrowFree(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, params ast.TypeIDList, args ast.TypeIDList)
+	for i in 0 upto params.count() 'each'
+		if i >= args.count() then return
+		if not mayStandAt(p, ms: ms, param: params.get(i), typeBorrows: mayHoldBorrow(p, ms: ms, t: args.get(i)), valueBorrows: false) 'queue'
+			c.pendingBorrowFree.push(PendingBorrowFree.make(off, param: params.get(i), arg: args.get(i)))
+		end 'queue'
+	end 'each'
+end 'queueBorrowFree'
+
+// mayStandAt is whether a value may stand for the type parameter param, whose code, checked once, may store, clone,
+// return or box it: typeBorrows is whether the value's type holds a borrow, valueBorrows whether the value is a function
+// value that holds one. A type that holds a borrow may stand only for a parameter whose code is checked as code over one
+// (mayBorrow). A function value that holds a borrow never may: what it borrows is followed by value, and what the code
+// over param gives back is not followed as borrowing it.
+function mayStandAt(p ast.Project, ms ast.ModuleState, param ast.TypeID, typeBorrows bool, valueBorrows bool) returns bool
+	if valueBorrows then return false
+	return not typeBorrows or ast.typeEntry(ms.types, reads: p.types, t: param).mayBorrow
+end 'mayStandAt'
+
+// mayHoldBorrow is whether a value of the type t could hold a borrow once every type is declared.
+function mayHoldBorrow(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType then return false
+	let k = ast.typeKind(ms.types, reads: p.types, t: t)
+	return k == ast.TypeKind.record or k == ast.TypeKind.unionTy or k == ast.TypeKind.typeParam or k == ast.TypeKind.builtinCursor or k == ast.TypeKind.builtinView or k.isBuiltin()
+end 'mayHoldBorrow'
+
+// verifyBorrowFree refuses a type argument that holds a borrow for a type parameter that stands only for types that hold
+// none: the code over the parameter, checked once, may store, return or box its values.
+export function verifyBorrowFree(c Checker, p ast.Project, mutates ms ast.ModuleState, pending PendingBorrowFreeList, mutates errs diag.ErrorList)
+	for i in 0 upto pending.count() 'each'
+		let holds = holdsBorrow(p, ms: ms, t: pending.get(i).arg)
+		if mayStandAt(p, ms: ms, param: pending.get(i).param, typeBorrows: holds, valueBorrows: false) then continue 'each'
+		let argName = nameOfType(p, ms: ms, t: pending.get(i).arg)
+		let paramName = nameOfType(p, ms: ms, t: pending.get(i).param)
+		checkFail(c.modID, off: pending.get(i).off, code: diag.errBorrowEscapes, msg: "'{argName}' holds a borrow, so it cannot stand for the type parameter '{paramName}', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'", errs: errs)
+	end 'each'
+end 'verifyBorrowFree'

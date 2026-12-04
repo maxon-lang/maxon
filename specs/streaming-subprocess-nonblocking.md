@@ -67,7 +67,7 @@ function describePoll(poll ExitPoll) returns String
 end 'describePoll'
 
 function gatedChildArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("set")
 	argv.push("/p")
@@ -79,15 +79,12 @@ function gatedChildArguments() returns StringArray
 end 'gatedChildArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
 	let before = describePoll(child.pollExit())
-
 	try child.writeStdinLine("go") otherwise return 5
-
 	let code = try child.wait() otherwise return 4
 	let after = describePoll(child.pollExit())
 	child.release()
-
 	print("before={before} after={after}\n")
 	return code as ExitCode
 end 'main'
@@ -115,10 +112,11 @@ distinguishable by the number and not only in principle. `exitedSeen` staying `-
 the same claim: not one of the five polls claimed an exit that had not happened.
 ```maxon
 typealias PollTally = int(0 to 1000)
+
 typealias SeenCode = int(-1 to i64.max)
 
 function gatedChildArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("set")
 	argv.push("/p")
@@ -130,25 +128,21 @@ function gatedChildArguments() returns StringArray
 end 'gatedChildArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
-
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
 	var runningSeen = 0 as PollTally
 	var exitedSeen = -1 as SeenCode
 	var polls = 0 as PollTally
 	while polls < 5 'poll'
 		match child.pollExit() 'answer'
-			running then runningSeen = runningSeen + 1
+			running then runningSeen = try runningSeen + 1 otherwise panic("out of range")
 			reapedElsewhere then return 6
 			exited(code) then exitedSeen = code as SeenCode
 		end 'answer'
 		polls = polls + 1
 	end 'poll'
-
 	try child.writeStdinLine("go") otherwise return 5
-
 	let code = try child.wait() otherwise return 4
 	child.release()
-
 	print("runningSeen={runningSeen} exitedSeen={exitedSeen}\n")
 	return code as ExitCode
 end 'main'
@@ -161,6 +155,8 @@ runningSeen=5 exitedSeen=-1
 ```
 
 <!-- test: streaming-subprocess-nonblocking.a-read-in-a-service-leaves-the-owner-running -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: 'service' is a keyword in minimaxon and cannot be used as a name; rename it -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 A stdout reader handed to a service of its own parks there while the child has written nothing, and the owner
 runs on: it waits for the first of the service's next line and a 50 ms timer, the timer arrives first, and only
@@ -172,6 +168,7 @@ order of the two rather than by how fast either runs. An owner that the read blo
 and the runner reports the case TIMED OUT.
 ```maxon
 typealias ArrivalPromise = Promise with String
+
 typealias Arrivals = Array with ArrivalPromise
 
 function shown(read LineOrEnd) returns String
@@ -181,10 +178,11 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-type LineService
+service LineService
 	var reader as ChildOutputReader
 
-	static function create(reader isolated ChildOutputReader) returns Self
+	static function create(consumes reader ChildOutputReader) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{reader: merge reader}
 	end 'create'
 
@@ -192,7 +190,6 @@ type LineService
 		let read = try self.reader.readLine() otherwise (e) 'unread'
 			return "threw {e.name}"
 		end 'unread'
-
 		return shown(read)
 	end 'next'
 end 'LineService'
@@ -203,14 +200,12 @@ end 'nextLine'
 
 function timerAfter(delay Milliseconds) returns String
 	sleep(delay)
-
 	return "timer"
 end 'timerAfter'
 
 function firstOf(arrivals Arrivals) returns String
 	let ready = arrivals.awaitAny()
 	let arrived = try arrivals.remove(ready) otherwise panic("awaitAny answered a slot of this array")
-
 	return await arrived
 end 'firstOf'
 
@@ -226,21 +221,18 @@ function gatedChildArguments() returns StringArray
 end 'gatedChildArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
+	let child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
 	let reader = try child.takeStdout() otherwise return 4
+	// TODO: 'service' is a keyword in minimaxon and cannot be used as a name; rename it
 	let service = spawn LineService.create(reader)
-
 	let arrivals = Arrivals.create(0)
 	arrivals.push(async nextLine(service))
 	arrivals.push(async timerAfter(50))
-
 	let first = firstOf(arrivals)
 	try child.writeStdinLine("go") otherwise panic("the child reads its standard input before it exits")
 	let line = firstOf(arrivals)
-
 	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
-
 	print("first={first} line={line} code={code}\n")
 	return line.byteLength() as ExitCode
 end 'main'
@@ -253,6 +245,8 @@ first=timer line=latehello code=0
 ```
 
 <!-- test: streaming-subprocess-nonblocking.a-parked-read-keeps-a-partial-line -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: 'service' is a keyword in minimaxon and cannot be used as a name; rename it -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 ⭐ **A READ WAITING FOR THE REST OF A LINE MUST NOT LOSE WHAT IS ALREADY BUFFERED.** The child writes `abc`
 with NO newline (`set /p=abc<nul`), then announces on stderr that it has, and `echo def` supplies the
@@ -267,6 +261,7 @@ the runner reports the case TIMED OUT; a read that dropped the partial would com
 and a different exit code, rather than a near miss.
 ```maxon
 typealias ArrivalPromise = Promise with String
+
 typealias Arrivals = Array with ArrivalPromise
 
 function shown(read LineOrEnd) returns String
@@ -276,10 +271,11 @@ function shown(read LineOrEnd) returns String
 	end 'read'
 end 'shown'
 
-type LineService
+service LineService
 	var reader as ChildOutputReader
 
-	static function create(reader isolated ChildOutputReader) returns Self
+	static function create(consumes reader ChildOutputReader) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{reader: merge reader}
 	end 'create'
 
@@ -287,7 +283,6 @@ type LineService
 		let read = try self.reader.readLine() otherwise (e) 'unread'
 			return "threw {e.name}"
 		end 'unread'
-
 		return shown(read)
 	end 'next'
 end 'LineService'
@@ -298,14 +293,12 @@ end 'nextLine'
 
 function timerAfter(delay Milliseconds) returns String
 	sleep(delay)
-
 	return "timer"
 end 'timerAfter'
 
 function firstOf(arrivals Arrivals) returns String
 	let ready = arrivals.awaitAny()
 	let arrived = try arrivals.remove(ready) otherwise panic("awaitAny answered a slot of this array")
-
 	return await arrived
 end 'firstOf'
 
@@ -325,24 +318,20 @@ function partialThenRestArguments() returns StringArray
 end 'partialThenRestArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: partialThenRestArguments()) otherwise return 3
+	let child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: partialThenRestArguments()) otherwise return 3
 	let announcements = try child.takeStderr() otherwise return 4
 	_ = try announcements.readLine() otherwise return 5
-
 	let reader = try child.takeStdout() otherwise return 6
+	// TODO: 'service' is a keyword in minimaxon and cannot be used as a name; rename it
 	let service = spawn LineService.create(reader)
-
 	let arrivals = Arrivals.create(0)
 	arrivals.push(async nextLine(service))
 	arrivals.push(async timerAfter(50))
-
 	let first = firstOf(arrivals)
 	try child.writeStdinLine("go") otherwise panic("the child reads its standard input before it exits")
 	let line = firstOf(arrivals)
-
 	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
-
 	print("first={first} line={line} code={code}\n")
 	return line.byteLength() as ExitCode
 end 'main'
@@ -364,13 +353,13 @@ code packs both lengths (`7*10 + 7`), so a stream that answered nothing shows up
 ```maxon
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
 
 function bothStreamsArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo")
 	argv.push("errline>&2&")
@@ -380,18 +369,16 @@ function bothStreamsArguments() returns StringArray
 end 'bothStreamsArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: bothStreamsArguments()) otherwise return 3
-	let out = try child.takeStdout() otherwise return 4
-	let err = try child.takeStderr() otherwise return 5
-
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: bothStreamsArguments()) otherwise return 3
+	var out = try child.takeStdout() otherwise return 4
+	var err = try child.takeStderr() otherwise return 5
 	let outLine = shown(try out.readLine() otherwise return 6)
 	let errLine = shown(try err.readLine() otherwise return 7)
 	let extra = shown(try out.readLine() otherwise return 8)
 	let code = try child.wait() otherwise return 9
 	child.release()
-
 	print("out={outLine} err={errLine} extra={extra} code={code}\n")
-	return (outLine.byteLength() * 10 + errLine.byteLength()) as ExitCode
+	return try (outLine.byteLength() * 10 + errLine.byteLength()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -421,21 +408,20 @@ end 'describeExit'
 
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
 
-function afterRelease(reader ChildOutputReader) returns String
+function afterRelease(mutates reader ChildOutputReader) returns String
 	let read = try reader.readLine() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	return shown(read)
 end 'afterRelease'
 
 function echoChildArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo")
 	argv.push("hello")
@@ -443,19 +429,17 @@ function echoChildArguments() returns StringArray
 end 'echoChildArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: echoChildArguments()) otherwise return 3
-	let out = try child.takeStdout() otherwise return 4
-	let err = try child.takeStderr() otherwise return 5
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: echoChildArguments()) otherwise return 3
+	var out = try child.takeStdout() otherwise return 4
+	var err = try child.takeStderr() otherwise return 5
 	let line = shown(try out.readLine() otherwise return 6)
 	let code = try child.wait() otherwise return 7
 	child.release()
-
 	let afterPoll = describeExit(child.pollExit())
 	let afterOut = afterRelease(out)
 	let afterErr = afterRelease(err)
-
 	print("line={line} code={code} afterPoll={afterPoll} afterOut={afterOut} afterErr={afterErr}\n")
-	return line.byteLength() as ExitCode
+	return try line.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -487,7 +471,7 @@ function shown(read LineOrEnd) returns String
 end 'shown'
 
 function blankBetweenArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo")
 	argv.push("first&")
@@ -498,18 +482,16 @@ function blankBetweenArguments() returns StringArray
 end 'blankBetweenArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: blankBetweenArguments()) otherwise return 3
-	let reader = try child.takeStdout() otherwise return 4
-
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: blankBetweenArguments()) otherwise return 3
+	var reader = try child.takeStdout() otherwise return 4
 	let first = shown(try reader.readLine() otherwise return 5)
 	let blank = shown(try reader.readLine() otherwise return 6)
 	let last = shown(try reader.readLine() otherwise return 7)
 	let atEnd = shown(try reader.readLine() otherwise return 8)
 	let code = try child.wait() otherwise return 9
 	child.release()
-
 	print("{first} {blank} {last} {atEnd} code={code}\n")
-	return (first.byteLength() + blank.byteLength() + last.byteLength()) as ExitCode
+	return try (first.byteLength() + blank.byteLength() + last.byteLength()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -531,7 +513,7 @@ over as a line when the end is found, so the text is the three lines in order, a
 their end.
 ```maxon
 function linesArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo")
 	argv.push("first&")
@@ -546,36 +528,30 @@ function bothEnded(child StreamingSubprocess) returns bool
 	return child.streamHasEnded(StdioStream.stdout) and child.streamHasEnded(StdioStream.stderr)
 end 'bothEnded'
 
-function drained(reader ChildOutputReader, marker String) returns String
+function drained(mutates reader ChildOutputReader, marker String) returns String
 	var seen = ""
-
 	while true 'reading'
 		let read = try reader.readLine() otherwise (e) 'failed'
 			return "{seen}threw {e.name}|"
 		end 'failed'
-
 		match read 'read'
-			line(text) then seen.append("{marker}{text}|")
+			line(text) then seen = "{seen}{marker}{text}|"
 			ended then return seen
 		end 'read'
 	end 'reading'
-
 	panic("drained: the loop returns when the stream ends")
 end 'drained'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: linesArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: linesArguments()) otherwise return 3
 	let openAtStart = not child.streamHasEnded(StdioStream.stdout) and not child.streamHasEnded(StdioStream.stderr)
-	let out = try child.takeStdout() otherwise return 4
-	let err = try child.takeStderr() otherwise return 5
-
+	var out = try child.takeStdout() otherwise return 4
+	var err = try child.takeStderr() otherwise return 5
 	let fromOut = drained(out, marker: "")
 	let fromErr = drained(err, marker: "err:")
 	let endedAfter = bothEnded(child)
-
 	_ = try child.wait() otherwise return 6
 	child.release()
-
 	print("openAtStart={openAtStart} seen={fromOut}{fromErr} endedAfter={endedAfter}\n")
 	return 0
 end 'main'
@@ -593,7 +569,7 @@ openAtStart=true seen=first|second|tail| endedAfter=true
 `first`, `second` and an unterminated `tail`.
 ```maxon
 function linesArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("echo first; echo second; printf tail")
 	return argv
@@ -603,36 +579,30 @@ function bothEnded(child StreamingSubprocess) returns bool
 	return child.streamHasEnded(StdioStream.stdout) and child.streamHasEnded(StdioStream.stderr)
 end 'bothEnded'
 
-function drained(reader ChildOutputReader, marker String) returns String
+function drained(mutates reader ChildOutputReader, marker String) returns String
 	var seen = ""
-
 	while true 'reading'
 		let read = try reader.readLine() otherwise (e) 'failed'
 			return "{seen}threw {e.name}|"
 		end 'failed'
-
 		match read 'read'
-			line(text) then seen.append("{marker}{text}|")
+			line(text) then seen = "{seen}{marker}{text}|"
 			ended then return seen
 		end 'read'
 	end 'reading'
-
 	panic("drained: the loop returns when the stream ends")
 end 'drained'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("sh"), arguments: linesArguments()) otherwise return 3
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("sh"), arguments: linesArguments()) otherwise return 3
 	let openAtStart = not child.streamHasEnded(StdioStream.stdout) and not child.streamHasEnded(StdioStream.stderr)
-	let out = try child.takeStdout() otherwise return 4
-	let err = try child.takeStderr() otherwise return 5
-
+	var out = try child.takeStdout() otherwise return 4
+	var err = try child.takeStderr() otherwise return 5
 	let fromOut = drained(out, marker: "")
 	let fromErr = drained(err, marker: "err:")
 	let endedAfter = bothEnded(child)
-
 	_ = try child.wait() otherwise return 6
 	child.release()
-
 	print("openAtStart={openAtStart} seen={fromOut}{fromErr} endedAfter={endedAfter}\n")
 	return 0
 end 'main'

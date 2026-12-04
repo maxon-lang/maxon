@@ -1,0 +1,30 @@
+// CI runs every part of the gate (allParts), each as a job of its own: a part that no job runs is a check that no push makes.
+
+function workflow() returns String
+	return try sys.readText(sys.joined(sys.joined(".github", rel: "workflows"), rel: "ci.yml")) otherwise panic("ci.yml is not there")
+end 'workflow'
+
+// occurrences is how many times the text holds the line.
+function occurrences(text String, line String) returns Count
+	var n = 0 as Count
+	for each in sys.lines(text) 'lines'
+		if each.trim().endsWith(line) and each.trim().contains("run: ") then n = try n + 1 otherwise panic("too many lines")
+	end 'lines'
+	return n
+end 'occurrences'
+
+test 'CI runs every part of the gate on Linux, macOS and Windows'
+	let text = workflow()
+	let shell = "./check.sh {partFlag}"
+	for part in allParts() 'parts'
+		if occurrences(text, line: "{shell}{part}") == 0 then panic(".github/workflows/ci.yml has no job that runs {shell}{part}")
+	end 'parts'
+	// macOS has two jobs, the cross part and the rest of the gate, the fuzz steps with it: every part is run on it too.
+	if occurrences(text, line: "{shell}{partCross}") != 2 then panic("the cross part has {occurrences(text, line: "{shell}{partCross}")} jobs, want a Linux one and a macOS one")
+	if occurrences(text, line: "{shell}{partMain},{partFuzz}") != 1 then panic(".github/workflows/ci.yml has no macOS job that runs {shell}{partMain},{partFuzz}")
+	// Windows has two jobs as well, one of them the part cross, and the parts main and fuzz together are the other.
+	let windows = ".\\check.ps1 {hostOnlyFlag} {partFlag}"
+	for part in [partCross, "{partMain},{partFuzz}"] 'windows'
+		if occurrences(text, line: "{windows}{part}") != 1 then panic(".github/workflows/ci.yml has {occurrences(text, line: "{windows}{part}")} Windows jobs that run {windows}{part}, want 1")
+	end 'windows'
+end 'CI runs every part of the gate on Linux, macOS and Windows'

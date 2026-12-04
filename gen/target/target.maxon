@@ -1,0 +1,143 @@
+// The generator of the target model and the targets' declarations from the target table, maxon-bin/backend/targets.tsv: the
+// architectures, the systems and what each system is asked (maxon-bin/ast/targets_gen.maxon), and for each target the
+// declarations of its register file and calling conventions that the backend reads (maxon-bin/backend/regs_<target>_gen.maxon).
+
+// TargetError is what stopped the generator.
+export union TargetError implements Error
+	argument(text String)
+	table(error TableError)
+	check(error CheckError)
+	output(error output.OutputError)
+
+	export function text() returns String
+		return match self 'error'
+			argument(text) gives "unknown argument {output.quoted(text)}; target takes none"
+			table(error) gives error.text()
+			check(error) gives error.text()
+			output(error) gives error.text()
+		end 'error'
+	end 'text'
+end 'TargetError'
+
+// run is the generator, which takes no arguments.
+export function run(args StringArray) throws TargetError
+	for arg in args 'args'
+		throw TargetError.argument(arg.clone())
+	end 'args'
+	let outs = try generate(readText(tablePath))
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw TargetError.output(error)
+	end 'unwritten'
+end 'run'
+
+// readText is the text of the table, empty where it cannot be read, which the table refuses as having no rows.
+function readText(path String) returns String
+	let at = try FilePath.from(path) otherwise return ""
+	return try File.readText(at) otherwise ""
+end 'readText'
+
+// generate is every output of the table's text: the model, then each target's declarations. Every target that is
+// compiled is checked before the model is written, and each target before its declarations.
+function generate(src String) returns output.Outputs throws TargetError
+	let table = try parseTable(src) otherwise (error) 'table'
+		throw TargetError.table(error)
+	end 'table'
+	for t in table.targets 'compiled'
+		if not t.compiled then continue 'compiled'
+		try checkTarget(t) otherwise (error) 'refused'
+			throw TargetError.check(error)
+		end 'refused'
+	end 'compiled'
+	var outs = output.Outputs.create(0)
+	outs.push(output.Output.make(modelOutput.clone(), code: emitModel(table)))
+	for t in table.targets 'targets'
+		if t.compiled then outs.push(try regsOutput(t, oses: table.oses))
+	end 'targets'
+	for t in table.targets 'pending'
+		if not t.compiled then outs.push(try regsOutput(t, oses: table.oses))
+	end 'pending'
+	return outs
+end 'generate'
+
+// regsOutput is a target's declarations, once its table is checked.
+function regsOutput(t Target, oses Oses) returns output.Output throws TargetError
+	try checkTarget(t) otherwise (error) 'refused'
+		throw TargetError.check(error)
+	end 'refused'
+	let code = try emitRegs(t, oses: oses) otherwise (error) 'unwritten'
+		throw TargetError.check(error)
+	end 'unwritten'
+	return output.Output.make("{regsOutputStart}{t.name}{regsOutputEnd}", code: code)
+end 'regsOutput'
+
+// RegisterFile is a target's registers by class, in the order of its register file, and the ones it reserves: what the
+// generators of the instruction sets (x64/, arm64/) and of the machine IR's tables read of the target table.
+export type RegisterFile
+	export var general as StringArray
+	export var vector as StringArray
+	export var reserved as StringArray
+
+	export static function make(consumes general StringArray, consumes vector StringArray, consumes reserved StringArray) returns RegisterFile
+		return RegisterFile{general: general, vector: vector, reserved: reserved}
+	end 'make'
+
+	static function of(t Target) returns RegisterFile
+		var general = StringArray.create(0)
+		var vector = StringArray.create(0)
+		for r in t.registers 'registers'
+			if r.vector 'vector'
+				vector.push(r.name.clone())
+			end 'vector' else 'general'
+				general.push(r.name.clone())
+			end 'general'
+		end 'registers'
+		return RegisterFile{general: general, vector: vector, reserved: t.reserved.clone()}
+	end 'of'
+end 'RegisterFile'
+
+// registerFile is the register file of the target named name, of the table at the repository's root.
+export function registerFile(name String) returns RegisterFile throws TargetError
+	let table = try parseTable(readText(tablePath)) otherwise (error) 'table'
+		throw TargetError.table(error)
+	end 'table'
+	for t in table.targets 'targets'
+		if t.name == name then return RegisterFile.of(t)
+	end 'targets'
+	panic("target: {name} has no target row")
+end 'registerFile'
+
+// MachineTarget is what the generator of the machine IR's tables reads of a compiled target: its name, its register file,
+// and the registers its internal convention gives its results and its error flag in, empty for none.
+export type MachineTarget
+	export var name as String
+	export var file as RegisterFile
+	export var result as String
+	export var secondResult as String
+	export var floatResult as String
+	export var error as String
+
+	export static function make(consumes name String, consumes file RegisterFile, consumes result String, consumes secondResult String, consumes floatResult String, consumes error String) returns MachineTarget
+		return MachineTarget{name: name, file: file, result: result, secondResult: secondResult, floatResult: floatResult, error: error}
+	end 'make'
+
+	static function of(t Target) returns MachineTarget
+		for c in t.conventions 'conventions'
+			if c.role == Role.internal then return MachineTarget{name: t.name.clone(), file: RegisterFile.of(t), result: c.result.clone(), secondResult: c.secondResult.clone(), floatResult: c.floatResult.clone(), error: c.error.clone()}
+		end 'conventions'
+		return MachineTarget{name: t.name.clone(), file: RegisterFile.of(t), result: "", secondResult: "", floatResult: "", error: ""}
+	end 'of'
+end 'MachineTarget'
+
+export typealias MachineTargets = Array with MachineTarget
+
+// machineTargets are the compiled targets of the table at the repository's root, in its order.
+export function machineTargets() returns MachineTargets throws TargetError
+	let table = try parseTable(readText(tablePath)) otherwise (error) 'table'
+		throw TargetError.table(error)
+	end 'table'
+	var out = MachineTargets.create(0)
+	for t in table.targets 'targets'
+		if t.compiled then out.push(MachineTarget.of(t))
+	end 'targets'
+	return out
+end 'machineTargets'

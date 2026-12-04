@@ -1,0 +1,526 @@
+// The scan of a library module's text: what reaches the module, read from its lines, not from a parse. The layout is part of
+// the syntax (Maxon.g4): a declaration starts a line, its members are the lines one tab deeper, and the lines of a branch of a
+// `#if` are one tab deeper than its directives, so a line says what it declares by its indentation and its first words.
+// The scan reads those words and no others, so a module that nothing reaches is never lexed, and a file with an error in it
+// is no error until the module is reached.
+//
+// A module is reached by a word of a program in two ways only: a name that the module declares at the top level and marks
+// public or export, which is how a program names a type, a function or a constant of it (a name with no mark is the
+// module's own, which no program can name, so a program's local or a built-in that shares it, `exchange`, `Waiting`, reaches
+// nothing; a program that names one is told it is hidden, E3008, as maxon tells it, by hiddenNames, which only the
+// diagnostic of a name no module of the compile declares reads, never the reach); and an exported member of an extension of a type that the
+// module does not declare (a built-in type, or a type of another module), which a program calls without naming the module.
+// A method of a value is that method's name, which the program writes after the value and a dot. A static member, a static
+// function or let or a typealias, is the name of the type it extends: a program writes it after the type's name
+// (`FilePath.create`), or bare in an extension of its own of the type, which writes that name too, so the name is the word
+// that reaches the module, where the member's name (`create`) would reach it from every program that calls a create of any
+// type. A static member of a primitive (`int`, `float`, `bool`, `bits`) is its own name still: a program writes it after an
+// alias of the primitive (`Integer.fromString`), whose declaration writes the primitive as a keyword or a range, no name. The members of a type that the module declares are no words: a program that has a value of the type got it from a
+// module that names this one (or wrote the type's name, which is a top-level name), so the module is reached already.
+// A word of a name or a member that the module marks export rather than public is written with exportMark before it: only a
+// program compiled in the library tier can name it (tests/library, a spec case staged there), so only such a program's
+// words reach it (driver, reachedLibrary), and a program of its own tier that names it is told it is hidden too
+// (exportedNames). A program's type of the name of an export of the library, `Conn`, so reaches nothing.
+// The module also names the library modules that its text writes before a dot and a name, by the last name of the module's path
+// or by the whole path, comments and strings read as code, and the core, which every module depends on (resolve.noteCoreDependency). The scan counts the
+// lines of every branch of a `#if`, whatever the target: a name that a branch left out for the target declares is a word
+// that reaches the module still, which a program never writes.
+
+let tabByte = 9 as Byte
+
+let newlineByte = 10 as Byte
+
+let spaceByte = 32 as Byte
+
+let hashByte = 35 as Byte
+
+let quoteByte = 39 as Byte
+
+// exportMark starts the word of a name that a module exports to the library alone (LibraryScan.words): no name holds it.
+export let exportMark = "^"
+
+// LibraryHead is how a text names a library module before a dot and a name: by the last name of its path (`chacha`), or by
+// the whole path (`crypto.chacha`), whose first name is the module's group.
+export type LibraryHead
+	var leaf as String
+	var group as String
+	var path as String
+
+	// make is the head of the module whose path below the library's root is path.
+	export static function make(consumes path String) returns LibraryHead
+		return LibraryHead{leaf: ast.leafOf(path), group: qualifierHead(path), path: path}
+	end 'make'
+
+	// isNamedBy is whether the text writes the module before a dot and a name, at the name that starts at start and ends at its
+	// first, where first is that name.
+	function isNamedBy(text String, start Count, first String) returns bool
+		return leaf == first or (group == first and writesPath(text, at: start, path: path))
+	end 'isNamedBy'
+end 'LibraryHead'
+
+typealias LibraryHeadList = Array with LibraryHead
+
+// LibraryHeads is the library modules that a scan names: each by its head, in the order a scan numbers them by, with the place
+// of each in the project's modules, and the core among them.
+export type LibraryHeads
+	// modules are the project's modules that the heads name, in order.
+	export var modules as CountList
+	var heads as LibraryHeadList
+	// core is the place of the core among the heads, if the library has one, and testing that of the testing module, whose
+	// TestFailure a module that declares a test throws (declaresTest).
+	var core as Option with Count
+	var testing as Option with Count
+
+	static function make(consumes modules CountList, consumes heads LibraryHeadList, consumes core Option with Count, consumes testing Option with Count) returns LibraryHeads
+		return LibraryHeads{modules: modules, heads: heads, core: core, testing: testing}
+	end 'make'
+
+	// none is the heads of a compile that has no library.
+	export static function none() returns LibraryHeads
+		return LibraryHeads.make(CountList.create(0), heads: LibraryHeadList.create(0), core: Option.none, testing: Option.none)
+	end 'none'
+
+	// of is the heads of the library modules of p from the module at first on.
+	export static function of(p ast.Project, first Count) returns LibraryHeads
+		var modules = CountList.create(0)
+		var heads = LibraryHeadList.create(0)
+		var core as Option with Count
+		core = Option.none
+		var testing as Option with Count
+		testing = Option.none
+		let coreModule = ast.libraryModuleNamed(p, name: ast.libraryCoreModule)
+		let testingModule = ast.libraryModuleNamed(p, name: ast.libraryTestingModule)
+		var m = 0 as Count
+		for candidate in p.modules 'modules'
+			if m >= first and candidate.isLibrary 'library'
+				if coreModule.isSome() and candidate.id == coreModule.clone().unwrap() 'core'
+					core = Option.some(heads.count())
+				end 'core'
+				if testingModule.isSome() and candidate.id == testingModule.clone().unwrap() 'testing'
+					testing = Option.some(heads.count())
+				end 'testing'
+				modules.push(m)
+				heads.push(LibraryHead.make(ast.libraryPathOf(candidate)))
+			end 'library'
+			m = after(m)
+		end 'modules'
+		return LibraryHeads.make(modules, heads: heads, core: core, testing: testing)
+	end 'of'
+
+	// modulesAt are the places among the project's modules of the library modules whose paths below the library's root are
+	// among paths, in the heads' order.
+	export function modulesAt(paths ast.StringList) returns CountList
+		var places = CountList.create(0)
+		var ordinal = 0 as Count
+		for head in heads 'heads'
+			if paths.contains(head.path) then places.push(try modules.get(ordinal) otherwise panic("project: a head past the library's modules"))
+			ordinal = after(ordinal)
+		end 'heads'
+		return places
+	end 'modulesAt'
+
+	// coreModule is the core's place among the project's modules, if the library has one.
+	export function coreModule() returns Option with Count
+		return match core.clone() 'core'
+			some(k) gives Option.some(try modules.get(k) otherwise panic("project: the core is no module of the library"))
+			none gives Option.none
+		end 'core'
+	end 'coreModule'
+end 'LibraryHeads'
+
+// LibraryScan is what the scan of the files of one library module found, or that a file could not be read.
+export type LibraryScan
+	// names are the module's top-level names, and reachingNames those of them that are words: those it marks public or
+	// export.
+	var names as ast.StringList
+	var reachingNames as ast.StringList
+	// extensionMembers are the names of the exported members of the module's extensions, owners the type that the extension
+	// of each extends, by the name it writes, staticMembers whether each is a static member (a static function or let, or a
+	// typealias), and exportedMembers whether the module exports it to the library alone.
+	var extensionMembers as ast.StringList
+	var owners as ast.StringList
+	var staticMembers as BoolList
+	var exportedMembers as BoolList
+	// owner is the type that the extension whose lines are being read extends.
+	var owner as String
+	var named as BoolList
+	// qualifiers are the names other than a module's that the text writes before a dot, each with the name after the dot,
+	// once (`Clock.elapsedNanos`): one that is a static member that another module's extension adds to a type that module does
+	// not declare reaches that module (its staticWord, among its words: driver, reachedLibrary), as maxon's library, one
+	// program, reaches it.
+	var qualifiers as ast.StringList
+	var qualifierSet as NameSet
+	// readable is whether every file of the module was read; a scan of a module that was not says nothing of it.
+	export var readable as bool
+	// texts are the files that were read, which a parse of the module can use in place of reading them again.
+	export var texts as SourceFiles
+
+	// of is the scan of no file yet, of a library whose modules are heads.
+	static function of(heads LibraryHeads) returns LibraryScan
+		var named = BoolList.create(0)
+		for _ in heads.heads 'modules'
+			named.push(false)
+		end 'modules'
+		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFiles.create(0)}
+		match heads.core.clone() 'core'
+			some(k) then scan.markNamed(k)
+			none then break
+		end 'core'
+		return scan
+	end 'of'
+
+	// words are the words that reach the module, each once: its top-level names that it marks public or export, and the words
+	// of the exported members of its extensions that a program writes after a value or another type (memberReach).
+	export function words() returns ast.StringList
+		var declared = NameSet.new()
+		for name in names 'names'
+			if not declared.has(name) then declared.insert(name.clone(), value: 1)
+		end 'names'
+		var words = ast.StringList.create(0)
+		var seen = NameSet.new()
+		for name in reachingNames 'reaching'
+			if not seen.has(name) 'new'
+				seen.insert(name.clone(), value: 1)
+				words.push(name.clone())
+			end 'new'
+		end 'reaching'
+		var place = 0 as Count
+		for member in extensionMembers 'members'
+			let extended = try owners.get(place) otherwise panic("project: an extension member without its type")
+			let isStatic = try staticMembers.get(place) otherwise panic("project: an extension member without its kind")
+			let exported = try exportedMembers.get(place) otherwise panic("project: an extension member without its mark")
+			var reached = ast.StringList.create(0)
+			match consumes ast.memberReach(declared.has(extended), owner: extended, member: member, isStatic: isStatic) 'reach'
+				throughType then break
+				afterType(typeName) then addStaticWords(reached, typeName: typeName, member: member, exported: exported)
+				afterValue(name) then reached.push(wordOf(name, exported: exported))
+			end 'reach'
+			addNew(words, from: reached, seen: seen)
+			place = after(place)
+		end 'members'
+		return words
+	end 'words'
+
+	// hiddenNames are the module's top-level names that it does not mark public or export, which no program names: a
+	// diagnostic reads them to say that a name a program writes is hidden there (driver, hiddenInLibrary), and the reach
+	// never does.
+	export function hiddenNames() returns ast.StringList
+		var visible = NameSet.new()
+		for word in reachingNames 'visible'
+			let name = nameOfWord(word)
+			if not visible.has(name) then visible.insert(name, value: 1)
+		end 'visible'
+		var hidden = ast.StringList.create(0)
+		for name in names 'names'
+			if not visible.has(name) then hidden.push(name.clone())
+		end 'names'
+		return hidden
+	end 'hiddenNames'
+
+	// exportedNames are the module's top-level names that it exports to the library alone, which a program of its own tier
+	// cannot name: the same diagnostic reads them, and the reach does not.
+	export function exportedNames() returns ast.StringList
+		var exported = ast.StringList.create(0)
+		for word in reachingNames 'reaching'
+			if isExportWord(word) then exported.push(nameOfWord(word))
+		end 'reaching'
+		return exported
+	end 'exportedNames'
+
+	// namedModules are the modules among the heads, as the project's modules, that the files may name.
+	export function namedModules(heads LibraryHeads) returns CountList
+		var modules = CountList.create(0)
+		var ordinal = 0 as Count
+		for isNamed in named 'named'
+			if isNamed 'kept'
+				modules.push(try heads.modules.get(ordinal) otherwise panic("project: a head past the library's modules"))
+			end 'kept'
+			ordinal = after(ordinal)
+		end 'named'
+		return modules
+	end 'namedModules'
+
+	// qualifierNames are the names other than a module's that the files write before a dot, with the name after it.
+	export function qualifierNames() returns ast.StringList
+		return qualifiers.clone()
+	end 'qualifierNames'
+
+	function markNamed(mutates self, ordinal Count)
+		try named.set(ordinal, value: true) otherwise panic("project: a library module past the library's modules")
+	end 'markNamed'
+
+	// markTesting marks the testing module named, as a module that declares a test names it (declaresTest).
+	function markTesting(mutates self, heads LibraryHeads)
+		match heads.testing.clone() 'testing'
+			some(k) then self.markNamed(k)
+			none then return
+		end 'testing'
+	end 'markTesting'
+
+	// addText adds what the file at path, whose text is given, declares and names, and keeps its text.
+	function addText(mutates self, path String, consumes text String, heads LibraryHeads)
+		self.scanLines(text, heads: heads)
+		texts.push(SourceFile.make(path.clone(), text: text))
+	end 'addText'
+
+	// scanLines reads the declarations of the text from the first words of its lines, and the qualifiers it writes anywhere.
+	function scanLines(mutates self, text String, heads LibraryHeads)
+		let n = text.byteLength()
+		var at = 0 as Count
+		var branches = 0 as Count
+		var inExtension = false
+		while at < n 'lines'
+			var tabs = 0 as Count
+			while at < n and text.byteAt(at) == tabByte 'tabs'
+				at = after(at)
+				tabs = after(tabs)
+			end 'tabs'
+			let from = at
+			var stop = at
+			while stop < n and text.byteAt(stop) != newlineByte 'line'
+				if text.byteAt(stop) == dotByte then self.noteQualifier(text, dot: stop, heads: heads)
+				stop = after(stop)
+			end 'line'
+			at = after(stop)
+			if stop == from or text.byteAt(from) == slashByte then continue 'lines'
+			if text.byteAt(from) == hashByte 'directive'
+				if startsWithWord(text, at: from, stop: stop, word: "#if") 'open'
+					branches = after(branches)
+				end 'open' else if startsWithWord(text, at: from, stop: stop, word: "#endif") and branches > 0 'close'
+					branches = before(branches)
+				end 'close'
+				continue 'lines'
+			end 'directive'
+			let level = try tabs - branches otherwise continue 'lines'
+			if level == 0 'top'
+				if declaresTest(text, from: from, stop: stop) then self.markTesting(heads)
+				inExtension = self.declarationAt(text, from: from, stop: stop)
+			end 'top' else if level == 1 and inExtension 'member'
+				self.memberAt(text, from: from, stop: stop)
+			end 'member'
+		end 'lines'
+	end 'scanLines'
+
+	// declarationAt reads the top-level declaration whose line is from to stop, adding its name, and says whether it is an
+	// extension, whose members the lines one tab deeper are.
+	function declarationAt(mutates self, text String, from Count, stop Count) returns bool
+		var at = from
+		var keywordEnd = wordEnd(text, at: at, stop: stop)
+		let exported = wordIs(text, at: at, endAt: keywordEnd, word: "export")
+		let visible = exported or wordIs(text, at: at, endAt: keywordEnd, word: "public")
+		if visible 'visibility'
+			at = wordAfter(text, endAt: keywordEnd, stop: stop)
+			keywordEnd = wordEnd(text, at: at, stop: stop)
+		end 'visibility'
+		let nameAt = wordAfter(text, endAt: keywordEnd, stop: stop)
+		let nameEnd = wordEnd(text, at: nameAt, stop: stop)
+		if wordIs(text, at: at, endAt: keywordEnd, word: "extension") 'extension'
+			owner = extendedName(text, from: nameAt, stop: stop)
+			return true
+		end 'extension'
+		if nameEnd > nameAt and declaresName(text, at: at, endAt: keywordEnd) 'declares'
+			names.push(text.sliceBytes(nameAt, endPos: nameEnd).clone())
+			if visible then reachingNames.push(wordOf(text.sliceBytes(nameAt, endPos: nameEnd).clone(), exported: exported))
+		end 'declares'
+		return false
+	end 'declarationAt'
+
+	// memberAt reads the line of a member of an extension, from to stop: a method, a static function, a static let or a
+	// typealias that it exports, whose word words gives by memberReach. A member that has no visibility is the declaring
+	// module's own, which no other module names.
+	function memberAt(mutates self, text String, from Count, stop Count)
+		var at = from
+		var keywordEnd = wordEnd(text, at: at, stop: stop)
+		let exported = wordIs(text, at: at, endAt: keywordEnd, word: "export")
+		if not (exported or wordIs(text, at: at, endAt: keywordEnd, word: "public")) then return
+		at = wordAfter(text, endAt: keywordEnd, stop: stop)
+		keywordEnd = wordEnd(text, at: at, stop: stop)
+		var isStatic = false
+		if wordIs(text, at: at, endAt: keywordEnd, word: "static") 'static'
+			isStatic = true
+			at = wordAfter(text, endAt: keywordEnd, stop: stop)
+			keywordEnd = wordEnd(text, at: at, stop: stop)
+		end 'static'
+		let nameAt = wordAfter(text, endAt: keywordEnd, stop: stop)
+		let nameEnd = wordEnd(text, at: nameAt, stop: stop)
+		if nameEnd == nameAt then return
+		let isAlias = wordIs(text, at: at, endAt: keywordEnd, word: "typealias")
+		let isFunction = wordIs(text, at: at, endAt: keywordEnd, word: "function")
+		let isStaticLet = isStatic and wordIs(text, at: at, endAt: keywordEnd, word: "let")
+		if not (isFunction or isAlias or isStaticLet) then return
+		extensionMembers.push(text.sliceBytes(nameAt, endPos: nameEnd).clone())
+		owners.push(owner.clone())
+		staticMembers.push(isAlias or isStatic)
+		exportedMembers.push(exported)
+	end 'memberAt'
+
+	// noteQualifier marks the library module that the text names right before the dot at dot and a name, where a name stands
+	// there at all: by the last name of its path (`_helpers.slotScan` for stdlib._helpers, `chacha.Key` for stdlib.crypto.chacha)
+	// or by the whole path (`crypto.chacha.Key`). A name that is only the module's group names no module, so the group's
+	// modules are not reached by every `text.` that is a local.
+	function noteQualifier(mutates self, text String, dot Count, heads LibraryHeads)
+		let next = after(dot)
+		if next >= text.byteLength() or not ast.isIdentByte(text.byteAt(next)) then return
+		var start = dot
+		while start > 0 and ast.isIdentByte(text.byteAt(before(start))) 'name'
+			start = before(start)
+		end 'name'
+		if start == dot or (start > 0 and text.byteAt(before(start)) == dotByte) then return
+		let first = text.sliceBytes(start, endPos: dot)
+		var nameEnd = next
+		while nameEnd < text.byteLength() and ast.isIdentByte(text.byteAt(nameEnd)) 'member'
+			nameEnd = after(nameEnd)
+		end 'member'
+		var ordinal = 0 as Count
+		var namesModule = false
+		for head in heads.heads 'heads'
+			if head.isNamedBy(text, start: start, first: first) 'named'
+				self.markNamed(ordinal)
+				namesModule = true
+			end 'named'
+			ordinal = after(ordinal)
+		end 'heads'
+		if namesModule or first == "self" then return
+		let pair = staticWord(first.clone(), member: text.sliceBytes(next, endPos: nameEnd).clone())
+		if not qualifierSet.has(pair) 'qualifier'
+			qualifierSet.insert(pair.clone(), value: 1)
+			qualifiers.push(pair)
+		end 'qualifier'
+	end 'noteQualifier'
+end 'LibraryScan'
+
+typealias NameSet = table.StringMap with Count
+
+// declaresTest is whether the top-level line from to stop declares a test, `test 'name'`, which throws the library's
+// TestFailure though the module need not write its name (check.testFailureType), and so names the testing module.
+function declaresTest(text String, from Count, stop Count) returns bool
+	let quoteAt = try from + ast.testKeywordLength otherwise return false
+	return quoteAt < stop and startsWithWord(text, at: from, stop: stop, word: "test") and text.byteAt(quoteAt) == quoteByte
+end 'declaresTest'
+
+// writesPath is whether the text at the place at spells the library path path, with a dot and a name after it: `crypto.chacha.Key`.
+function writesPath(text String, at Count, path String) returns bool
+	let n = text.byteLength()
+	let last = try at + path.byteLength() otherwise return false
+	if last >= n or text.sliceBytes(at, endPos: last) != path or text.byteAt(last) != dotByte then return false
+	let next = after(last)
+	return next < n and ast.isIdentByte(text.byteAt(next))
+end 'writesPath'
+
+// scanModule is the scan of the files of a library module, at the paths, which are read from memory where they are held there
+// and from disk otherwise, for a library whose modules are heads. A module with a file that cannot be read is not readable,
+// which the parse of the module then reports.
+export function scanModule(paths ast.StringList, heads LibraryHeads, memory SourceFiles) returns LibraryScan
+	var scan = LibraryScan.of(heads)
+	for path in paths 'files'
+		let text = match consumes memoryText(memory, path: path) 'held'
+			some(held) gives Option.some(held)
+			none gives readTextFile(path)
+		end 'held'
+		match consumes text 'read'
+			some(content) then scan.addText(path, text: content, heads: heads)
+			none then scan.readable = false
+		end 'read'
+	end 'files'
+	return scan
+end 'scanModule'
+
+// addNew adds to words each word of from that seen has not seen, and marks it seen.
+function addNew(mutates words ast.StringList, from ast.StringList, mutates seen NameSet)
+	for word in from 'from'
+		if not seen.has(word) 'new'
+			seen.insert(word.clone(), value: 1)
+			words.push(word.clone())
+		end 'new'
+	end 'from'
+end 'addNew'
+
+// addStaticWords adds the words of a static member that an extension adds to a type the module does not declare: the type's
+// name, which a program writes, and the member after it (staticWord), which a module of the library writes.
+function addStaticWords(mutates words ast.StringList, typeName String, member String, exported bool)
+	words.push(wordOf(staticWord(typeName.clone(), member: member), exported: exported))
+	words.push(wordOf(typeName.clone(), exported: exported))
+end 'addStaticWords'
+
+// staticWord is the word of a static member of a type that a module's extension adds to a type it does not declare, which a
+// module of the library writes as `Type.member` to reach it, beside the type's name, which a program writes to: a word of no
+// name, since it holds a dot, so that no program's word is it.
+export function staticWord(consumes typeName String, member String) returns String
+	return "{typeName}.{member}"
+end 'staticWord'
+
+// wordOf is the word of a name that a module marks export, exported, or public.
+function wordOf(consumes name String, exported bool) returns String
+	if exported then return "{exportMark}{name}"
+	return name
+end 'wordOf'
+
+// isExportWord is whether a word is that of a name that a module exports to the library alone.
+export function isExportWord(word String) returns bool
+	return word.byteLength() > 0 and word.byteAt(0) == exportMark.byteAt(0)
+end 'isExportWord'
+
+// nameOfWord is the name that a word stands for.
+export function nameOfWord(word String) returns String
+	if isExportWord(word) then return word.sliceBytes(1, endPos: word.byteLength()).clone()
+	return word.clone()
+end 'nameOfWord'
+
+// declaresName is whether the keyword from at to endAt opens a declaration that a module of the library declares by a name
+// that a program writes bare: everything but an extension, which no name stands for.
+function declaresName(text String, at Count, endAt Count) returns bool
+	return wordIs(text, at: at, endAt: endAt, word: "function") or wordIs(text, at: at, endAt: endAt, word: "type") or wordIs(text, at: at, endAt: endAt, word: "service") or wordIs(text, at: at, endAt: endAt, word: "let") or wordIs(text, at: at, endAt: endAt, word: "enum") or wordIs(text, at: at, endAt: endAt, word: "union") or wordIs(text, at: at, endAt: endAt, word: "typealias") or wordIs(text, at: at, endAt: endAt, word: "interface")
+end 'declaresName'
+
+// extendedName is the name of the type that the extension whose header is from (the type it extends, after the keyword) to
+// stop extends, as it writes it: the last name of a qualified one.
+function extendedName(text String, from Count, stop Count) returns String
+	var start = from
+	var at = from
+	while at < stop and (ast.isIdentByte(text.byteAt(at)) or text.byteAt(at) == dotByte) 'name'
+		if text.byteAt(at) == dotByte then start = after(at)
+		at = after(at)
+	end 'name'
+	return text.sliceBytes(start, endPos: at).clone()
+end 'extendedName'
+
+// wordEnd is where the word that starts at at ends: the first byte that is no part of a name, or stop.
+function wordEnd(text String, at Count, stop Count) returns Count
+	var last = at
+	while last < stop and ast.isIdentByte(text.byteAt(last)) 'word'
+		last = after(last)
+	end 'word'
+	return last
+end 'wordEnd'
+
+// wordAfter is where the word after the one that ends at endAt starts: past the spaces, or stop.
+function wordAfter(text String, endAt Count, stop Count) returns Count
+	var at = endAt
+	while at < stop and text.byteAt(at) == spaceByte 'spaces'
+		at = after(at)
+	end 'spaces'
+	return at
+end 'wordAfter'
+
+// wordIs is whether the text from at to endAt is the word.
+function wordIs(text String, at Count, endAt Count, word String) returns bool
+	let length = try endAt - at otherwise return false
+	return length == word.byteLength() and text.sliceBytes(at, endPos: endAt) == word
+end 'wordIs'
+
+// startsWithWord is whether the line from at to stop begins with the word, which ends where the line does or at a space.
+function startsWithWord(text String, at Count, stop Count, word String) returns bool
+	let last = try at + word.byteLength() otherwise return false
+	if last > stop or text.sliceBytes(at, endPos: last) != word then return false
+	return last == stop or text.byteAt(last) == spaceByte
+end 'startsWithWord'
+
+// after is the place after at: a text is at most 4 GB, and a library has few modules, so it never overflows.
+function after(at Count) returns Count
+	return try at + 1 otherwise panic("project: a place past memory")
+end 'after'
+
+// before is the place before at, where there is one.
+function before(at Count) returns Count
+	return try at - 1 otherwise panic("project: a place before the start")
+end 'before'

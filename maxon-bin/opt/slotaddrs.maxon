@@ -1,0 +1,150 @@
+// Slots whose address a copy of a helper took, made slots again: a caller passes the address of a local to a function that
+// `mutates` it, and once the optimizer has copied the function into the caller, the copy reads and writes the local through
+// that address (`addr s`, `loadat`, `storeat`), a load and a store of memory for each use that no read may be merged across,
+// and SSA construction (ssa.maxon) leaves the slot in the frame since an `addr` names it.
+//
+// Where nothing but the word reads and writes of a slot's own kind take the address of a scalar slot (a byte-wide read or
+// write too, whose place holds a value of 0 to 255 in the low byte of a word that nothing else writes), each of them becomes
+// a load or a store of the slot, and the `addr` a constant that nothing reads, for the fold to remove; SSA construction then
+// makes the slot registers, so a local that a copy of a helper updates stays in a register, as one the caller updated itself.
+// A slot of a managed value (an array a helper only reads or writes the elements of) is made so where the address is only
+// read through, as the elements of a local array are, so that the array is a value the passes after it see.
+//
+// A slot is kept in the frame when its address goes anywhere else (a call that stays, a store of the address, a block's
+// argument, a return, a field's address), when a word read or written through it is of another kind than the slot, when
+// it is no scalar's and no managed value's, or when a managed value is written through it.
+
+// noSlotAddr is what slotOfReg holds for a register that is no slot's address.
+let noSlotAddr = 0 as Count
+
+export type SlotAddrs
+	// By register: the slot, plus 1, whose address it is, or noSlotAddr.
+	var slotOfReg as Array with Count
+	// By slot: whether it stays in the frame, which every slot does that no `addr` names or that is no scalar's.
+	var kept as Array with bool
+	var reads as ir.RegList
+
+	export static function new() returns SlotAddrs
+		return SlotAddrs{slotOfReg: Array.create(0), kept: Array.create(0), reads: ir.RegList.create(0)}
+	end 'new'
+
+	// promote makes loads and stores of the slots of f whose address only word and byte reads and writes of their own kind
+	// name, and gives whether it made any.
+	export function promote(mutates self, mutates f ir.IrFunction) returns bool
+		if f.slots.count() == 0 or not self.findAddresses(f) then return false
+		self.findUses(f)
+		var any = false
+		for v in 0 upto kept.count() 'slots'
+			any = any or not boolAt(kept, i: v)
+		end 'slots'
+		if not any then return false
+		for k in 0 upto f.instrs.count() 'rewrite'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opSlotAddr 'addr'
+				if not boolAt(kept, i: ir.slotAddrSlot(x)) then putInstr(f, k: k, x: ir.newConst(x.dst, value: 0 as ir.Word))
+			end 'addr' else if x.op == ir.Opcode.opLoadAt 'load'
+				let v = self.promotedSlot(ir.loadAtAddr(x))
+				if v.isSome() then putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v.unwrap()))
+			end 'load' else if x.op == ir.Opcode.opLoadByteAt 'loadByte'
+				let v = self.promotedSlot(ir.loadByteAtAddr(x))
+				if v.isSome() then putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v.unwrap()))
+			end 'loadByte' else if x.op == ir.Opcode.opStoreAt 'store'
+				let v = self.promotedSlot(ir.storeAtAddr(x))
+				if v.isSome() then putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.storeAtSrc(x), borrow: false))
+			end 'store' else if x.op == ir.Opcode.opStoreByteAt 'storeByte'
+				let v = self.promotedSlot(ir.storeByteAtAddr(x))
+				if v.isSome() then putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.storeByteAtSrc(x), borrow: false))
+			end 'storeByte'
+		end 'rewrite'
+		return true
+	end 'promote'
+
+	// findAddresses records the slot each register that an `addr` gives is the address of, and keeps every slot but the
+	// scalars that one names, and gives whether f has such an `addr`.
+	function findAddresses(mutates self, f ir.IrFunction) returns bool
+		ir.resetCounts(slotOfReg, n: f.regs.count())
+		ir.resetFlags(kept, n: f.slots.count())
+		var found = false
+		for k in 0 upto f.instrs.count() 'scan'
+			found = found or f.instrAt(k).op == ir.Opcode.opSlotAddr
+		end 'scan'
+		if not found then return false
+		for v in 0 upto kept.count() 'all'
+			setFlag(kept, i: v, v: true)
+		end 'all'
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opSlotAddr 'addr'
+				let v = ir.slotAddrSlot(x)
+				setCount(slotOfReg, i: regIndex(x.dst), v: plusOne(v))
+				if slotKindOf(f, v: v) == ir.IrKind.kindScalar or slotKindOf(f, v: v) == ir.IrKind.kindManaged then setFlag(kept, i: v, v: false)
+			end 'addr'
+		end 'instrs'
+		return true
+	end 'findAddresses'
+
+	// findUses keeps each slot whose address an instruction or a terminator of f reads as anything but the place of a word
+	// or a byte it reads or writes as a scalar.
+	function findUses(mutates self, f ir.IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opLoadAt 'load'
+				self.useWord(f, addr: ir.loadAtAddr(x), kind: kindOf(f, r: x.dst), writes: false)
+			end 'load' else if x.op == ir.Opcode.opLoadByteAt 'loadByte'
+				self.useWord(f, addr: ir.loadByteAtAddr(x), kind: kindOf(f, r: x.dst), writes: false)
+			end 'loadByte' else if x.op == ir.Opcode.opStoreAt 'store'
+				self.useWord(f, addr: ir.storeAtAddr(x), kind: kindOf(f, r: ir.storeAtSrc(x)), writes: true)
+				self.keepRead(ir.storeAtSrc(x))
+			end 'store' else if x.op == ir.Opcode.opStoreByteAt 'storeByte'
+				self.useWord(f, addr: ir.storeByteAtAddr(x), kind: kindOf(f, r: ir.storeByteAtSrc(x)), writes: true)
+				self.keepRead(ir.storeByteAtSrc(x))
+			end 'storeByte' else 'other'
+				reads.clear()
+				ir.instrReads(f, x: x, out: reads)
+				for i in 0 upto reads.count() 'reads'
+					self.keepRead(regAt(reads, i: i))
+				end 'reads'
+			end 'other'
+		end 'instrs'
+		for b in 0 upto f.blocks.count() 'terms'
+			reads.clear()
+			ir.termReads(f, t: f.blockAt(b).term, out: reads)
+			for i in 0 upto reads.count() 'reads'
+				self.keepRead(regAt(reads, i: i))
+			end 'reads'
+		end 'terms'
+	end 'findUses'
+
+	// useWord keeps the slot whose address addr is when what is read or written through it is of another kind than the slot's,
+	// or is written and no scalar: a managed value that a write puts in the place drops the one it held, which a slot's store
+	// does not.
+	function useWord(mutates self, f ir.IrFunction, addr ir.Reg, kind ir.IrKind, writes bool)
+		let slot = countAt(slotOfReg, i: regIndex(addr))
+		if slot == noSlotAddr then return
+		if kind != slotKindOf(f, v: slot - 1) or (writes and kind != ir.IrKind.kindScalar) then setFlag(kept, i: slot - 1, v: true)
+	end 'useWord'
+
+	// keepRead keeps the slot whose address r is, which something reads as a value.
+	function keepRead(mutates self, r ir.Reg)
+		if r == ir.noReg then return
+		let slot = countAt(slotOfReg, i: regIndex(r))
+		if slot != noSlotAddr then setFlag(kept, i: slot - 1, v: true)
+	end 'keepRead'
+
+	// promotedSlot is the slot whose address addr is, where that slot is made loads and stores.
+	function promotedSlot(addr ir.Reg) returns Option with Count
+		let slot = countAt(slotOfReg, i: regIndex(addr))
+		if slot == noSlotAddr or boolAt(kept, i: slot - 1) then return Option.none
+		return Option.some(slot - 1)
+	end 'promotedSlot'
+end 'SlotAddrs'
+
+// slotKindOf is the kind of the slot v of f.
+function slotKindOf(f ir.IrFunction, v Count) returns ir.IrKind
+	return try f.slots.get(v) otherwise panic("opt: a slot past the function's")
+end 'slotKindOf'
+
+// putInstr makes the instruction k of f x, which keeps its span.
+function putInstr(mutates f ir.IrFunction, k Count, consumes x ir.Instr)
+	try f.instrs.set(k, value: x) otherwise panic("opt: an instruction past the function's")
+end 'putInstr'

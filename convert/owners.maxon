@@ -1,0 +1,422 @@
+// A spawn gives the owner of the service it starts, `T.owner`, which is never copied and which its ends consume (README,
+// "Services"), where maxon's gives a counted handle. So a spawn written where its value is not bound to a local, an argument,
+// an element, a field's value or a return, is bound to a `let` on the line before its statement and its handle written in its
+// place, as E3919's fix writes it; a `let` or a `var` that a program declares `T.handle` and binds to a spawn of T is declared
+// `T.owner`; a `clone()` of a local bound to a spawn is its `.handle`, as E3918's fix writes it; and a `shutdown()` or a
+// `stopNow()` of such a local goes through a handle of it, `x.handle.shutdown()`, where its block names the local again after
+// it, as maxon's handle stays usable after its stop. The conversion writes them, not `fix specs`, so that a test that expects
+// an error gets them too.
+
+let handleMember = "handle"
+
+let ownerMember = "owner"
+
+// writeOwners rewrites the spawns, the bindings of spawns and what goes through them in lines.
+function writeOwners(consumes source SourceLines) returns SourceLines
+	var lines = bindSpawns(source)
+	writeOwnerArrays(lines)
+	for i in 0 upto lines.count() 'lines'
+		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
+		let binding = spawnBinding((try lines.get(i) otherwise panic("out of range")).code)
+		if not binding.found then continue 'lines'
+		declareOwner((try lines.get(i) otherwise panic("out of range")).code, at: binding.at)
+		clonesAsHandles(lines, from: i, name: binding.name)
+		stopsThroughHandle(lines, from: i, name: binding.name)
+	end 'lines'
+	return lines
+end 'writeOwners'
+
+// bindSpawns binds each spawn that a line writes where no local is bound to it to a new `let` on the line before, named after
+// the type it spawns and apart from every name the program writes, and writes the local's handle in its place. A spawn on a
+// line whose words before it run it on some runs of the line only, or in a closure, is left as it is.
+function bindSpawns(lines SourceLines) returns SourceLines
+	var taken = Names.create()
+	for l in lines 'names'
+		for t in l.code 'tokens'
+			if t.kind == TokKind.ident then taken.insert(t.text.clone())
+		end 'tokens'
+	end 'names'
+	var out = SourceLines.create(0)
+	for line in lines 'lines'
+		var l = line.clone()
+		if l.removed 'removed'
+			out.push(l)
+			continue 'lines'
+		end 'removed'
+		var before = SourceLines.create(0)
+		while true 'spawns'
+			let spawn = unboundSpawn(l.code)
+			if not spawn.found then break 'spawns'
+			var word = spawn.at
+			if textAt(l.code, at: word) != "spawn" then word = try word + 1 otherwise panic("out of range")
+			let name = freshName(lowerFirstWord(spawnedTypeAfter(l.code, from: try word + 1 otherwise panic("out of range"))), taken: taken)
+			var binding = SourceLine.make(l.origLine)
+			binding.indent = l.indent.clone()
+			binding.code.push(ident("let"))
+			binding.code.push(ident(name))
+			binding.code.push(punct("="))
+			binding.code.append(tokensBetween(l.code, start: spawn.at, stop: spawn.stop))
+			before.push(binding)
+			var code = tokensBetween(l.code, start: 0, stop: spawn.at)
+			code.push(ident(name))
+			code.push(punct("."))
+			code.push(ident(handleMember))
+			code.append(tokensFrom(l.code, start: spawn.stop))
+			l.code = code
+		end 'spawns'
+		// A spawn inside a binding's value is bound before it, so the inner ones come first.
+		if before.count() > 0 then out.append(bindSpawns(before))
+		out.push(l)
+	end 'lines'
+	return out
+end 'bindSpawns'
+
+// SpawnAt is the first spawn of a line, from its word (or the try before it) to the end of its call.
+type SpawnAt
+	export var found as bool
+	export var at as Count
+	export var stop as Count
+
+	static function make(found bool, at Count, stop Count) returns SpawnAt
+		return SpawnAt{found: found, at: at, stop: stop}
+	end 'make'
+end 'SpawnAt'
+
+// unboundSpawn is the first spawn of a line that is not bound to a local or discarded: `let x = spawn ...`, `var x = try spawn
+// ...`, `x = spawn ...`, `_ = spawn ...` and a spawn statement are bound or ended where they are.
+function unboundSpawn(code Tokens) returns SpawnAt
+	for (i, t) in code.enumerated() 'tokens'
+		if t.kind != TokKind.ident or t.text != "spawn" or (i > 0 and textAt(code, at: i - 1) == ".") then continue 'tokens'
+		var at = i as Count
+		if at > 0 and textAt(code, at: at - 1) == "try" then at = at - 1
+		if at == 0 or textAt(code, at: at - 1) == "=" then continue 'tokens'
+		for k in 0 upto at 'before'
+			let w = try code.get(k) otherwise panic("out of range")
+			if w.kind == TokKind.ident and (w.text == "gives" or w.text == "function" or w.text == "and" or w.text == "or" or w.text == "else" or w.text == "otherwise" or w.text == "then") then return SpawnAt.make(false, at: 0, stop: 0)
+		end 'before'
+		let stop = spawnEnd(code, from: try i + 1 otherwise panic("out of range"))
+		if not stop.found then return SpawnAt.make(false, at: 0, stop: 0)
+		return SpawnAt.make(true, at: at, stop: stop.at)
+	end 'tokens'
+	return SpawnAt.make(false, at: 0, stop: 0)
+end 'unboundSpawn'
+
+// spawnEnd is the index after the call that the spawn whose target starts at from makes.
+function spawnEnd(code Tokens, from Count) returns Found
+	var k = from
+	while (try k + 1 otherwise panic("out of range")) < code.count() and kindAt(code, at: k) == TokKind.ident and textAt(code, at: try k + 1 otherwise panic("out of range")) == "." 'chain'
+		k = try k + 2 otherwise panic("out of range")
+	end 'chain'
+	if (try k + 1 otherwise panic("out of range")) >= code.count() or kindAt(code, at: k) != TokKind.ident or textAt(code, at: try k + 1 otherwise panic("out of range")) != "(" then return Found.nowhere()
+	let closing = findMatchingParen(code, openIdx: try k + 1 otherwise panic("out of range"))
+	if not closing.found then return Found.nowhere()
+	return Found.of(try closing.at + 1 otherwise panic("out of range"))
+end 'spawnEnd'
+
+// freshName is base, or base followed by the least number from 2 that makes it a name the program does not write, which it
+// takes.
+function freshName(base String, mutates taken Names) returns String
+	var name = base.clone()
+	var n = 2 as Count
+	while taken.contains(name) 'numbers'
+		name = "{base}{n}"
+		n = try n + 1 otherwise panic("out of range")
+	end 'numbers'
+	taken.insert(name.clone())
+	return name
+end 'freshName'
+
+// lowerFirstWord is a type's name as a local's: its first letter lower case.
+function lowerFirstWord(name String) returns String
+	if name == "" then return "spawned"
+	return "{name.sliceBytes(0, endPos: 1).toLower()}{bytesFrom(name, start: 1)}"
+end 'lowerFirstWord'
+
+// SpawnBinding is the local that a line binds to a spawn, `let x = spawn T.f()` or `var x as T.handle = spawn T.f()`, and the
+// index of the spawn's word.
+type SpawnBinding
+	export var found as bool
+	export var name as String
+	export var at as Count
+
+	static function make(found bool, consumes name String, at Count) returns SpawnBinding
+		return SpawnBinding{found: found, name: name, at: at}
+	end 'make'
+end 'SpawnBinding'
+
+function spawnBinding(code Tokens) returns SpawnBinding
+	if code.count() < 4 or (textAt(code, at: 0) != "let" and textAt(code, at: 0) != "var") or kindAt(code, at: 1) != TokKind.ident then return SpawnBinding.make(false, name: "", at: 0)
+	var k = 2 as Count
+	while (k + 1) < code.count() 'tokens'
+		if textAt(code, at: k) == "=" 'equals'
+			if kindAt(code, at: k + 1) == TokKind.ident and textAt(code, at: k + 1) == "spawn" then return SpawnBinding.make(true, name: textAt(code, at: 1), at: k + 1)
+			return SpawnBinding.make(false, name: "", at: 0)
+		end 'equals'
+		k = k + 1
+	end 'tokens'
+	return SpawnBinding.make(false, name: "", at: 0)
+end 'spawnBinding'
+
+// declareOwner writes `T.owner` for the `T.handle` that a binding declares, where the spawn at at is of T.
+function declareOwner(mutates code Tokens, at Count)
+	if textAt(code, at: 2) != "as" or at < 6 then return
+	let eq = at - 1
+	if textAt(code, at: eq - 1) != handleMember or textAt(code, at: eq - 2) != "." or kindAt(code, at: eq - 3) != TokKind.ident then return
+	if textAt(code, at: eq - 3) == spawnedTypeAfter(code, from: try at + 1 otherwise panic("out of range")) then setText(code, at: eq - 1, text: ownerMember)
+end 'declareOwner'
+
+// stopsThroughHandle rewrites each `name.shutdown()` and `name.stopNow()` of the block that the binding at line from is in,
+// after which the block names name again, to go through a handle of the owner.
+function stopsThroughHandle(mutates lines SourceLines, from Count, name String)
+	let stop = scopeEnd(lines, from: from, depth: (try lines.get(from) otherwise panic("out of range")).indent.byteLength())
+	for j in try from + 1 otherwise panic("out of range") upto stop 'lines'
+		var k = 0 as Count
+		while (k + 4) < (try lines.get(j) otherwise panic("out of range")).code.count() 'tokens'
+			let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
+			let at = k
+			k = k + 1
+			let method = textAt(code, at: at + 2)
+			if textAt(code, at: at) != name or textAt(code, at: at + 1) != "." or (method != "shutdown" and method != "stopNow") or textAt(code, at: at + 3) != "(" or textAt(code, at: at + 4) != ")" then continue 'tokens'
+			if at > 0 and textAt(code, at: at - 1) == "." then continue 'tokens'
+			if not namedAfter(lines, line: j, at: at + 5, stop: stop, name: name) then continue 'tokens'
+			var out = tokensBetween(code, start: 0, stop: at + 1)
+			out.push(punct("."))
+			out.push(ident(handleMember))
+			out.append(tokensFrom(code, start: at + 1))
+			setCode(lines, at: j, code: out)
+		end 'tokens'
+	end 'lines'
+end 'stopsThroughHandle'
+
+// namedAfter is whether name is written as a name after the token at of the line line, before the line stop.
+function namedAfter(lines SourceLines, line Count, at Count, stop Count, name String) returns bool
+	for j in line upto stop 'lines'
+		let l = try lines.get(j) otherwise panic("out of range")
+		if l.removed then continue 'lines'
+		let start = at if j == line else 0
+		for k in start upto l.code.count() 'tokens'
+			if kindAt(l.code, at: k) == TokKind.ident and textAt(l.code, at: k) == name and (k == 0 or textAt(l.code, at: k - 1) != ".") then return true
+		end 'tokens'
+	end 'lines'
+	return false
+end 'namedAfter'
+
+// clonesAsHandles writes `name.handle` for each `name.clone()` of the block that the binding at line from is in.
+function clonesAsHandles(mutates lines SourceLines, from Count, name String)
+	let stop = scopeEnd(lines, from: from, depth: (try lines.get(from) otherwise panic("out of range")).indent.byteLength())
+	for j in try from + 1 otherwise panic("out of range") upto stop 'lines'
+		var k = 0 as Count
+		while (k + 4) < (try lines.get(j) otherwise panic("out of range")).code.count() 'tokens'
+			let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
+			let at = k
+			k = k + 1
+			if textAt(code, at: at) != name or (at > 0 and textAt(code, at: at - 1) == ".") or textAt(code, at: at + 1) != "." or textAt(code, at: at + 2) != "clone" or textAt(code, at: at + 3) != "(" or textAt(code, at: at + 4) != ")" then continue 'tokens'
+			var out = tokensBetween(code, start: 0, stop: at + 2)
+			out.push(ident(handleMember))
+			out.append(tokensFrom(code, start: at + 5))
+			setCode(lines, at: j, code: out)
+		end 'tokens'
+	end 'lines'
+end 'clonesAsHandles'
+
+// A local array of handles that a program fills with the services it spawns holds the owners of those services instead,
+// since a service has one owner, which the scope that holds it ends (README, "Services"), and the scope that holds the array
+// ends each element by a walk of its drain, which `fix` writes as it writes the ends of an owner bound to a local. So where
+// every use of a typealias `A = Array with T.handle` is a local `let xs = A.create(...)`, and every push into such a local
+// is of the owner of a spawn of T bound to a local that its block names no more, the alias is declared
+// `Array with T.owner`, the local a `var` (a drain walks a variable), each push gives the owner itself, and each
+// `try xs.get(i) otherwise f` takes a handle of the element in place, `(try xs.get(i) otherwise f).handle`, since an owner is not
+// copied out of the array. An owner sends as a handle does, so the sends through the elements stay as they are.
+
+// OwnerArray is a local array of handles that the rule may make an array of owners: its declaration's line and the end of
+// its block.
+type OwnerArray
+	export var name as String
+	export var decl as Count
+	export var stop as Count
+
+	static function make(consumes name String, decl Count, stop Count) returns OwnerArray
+		return OwnerArray{name: name, decl: decl, stop: stop}
+	end 'make'
+end 'OwnerArray'
+
+typealias OwnerArrays = Array with OwnerArray
+
+// writeOwnerArrays applies the rule to every alias of an array of handles whose uses all qualify.
+function writeOwnerArrays(mutates lines SourceLines)
+	for i in 0 upto lines.count() 'lines'
+		let serviceName = handleArrayAlias((try lines.get(i) otherwise panic("out of range")).code)
+		if serviceName == "" then continue 'lines'
+		let alias = textAt((try lines.get(i) otherwise panic("out of range")).code, at: 1)
+		let arrays = ownerArraysOf(lines, decl: i, alias: alias, service: serviceName)
+		if not arrays.ok or arrays.arrays.count() == 0 then continue 'lines'
+		setLineText(lines, line: i, at: try (try lines.get(i) otherwise panic("out of range")).code.count() - 1 otherwise panic("out of range"), text: ownerMember)
+		for a in arrays.arrays 'arrays'
+			setLineText(lines, line: a.decl, at: 0, text: "var")
+			for j in try a.decl + 1 otherwise panic("out of range") upto a.stop 'uses'
+				let code = ownerArrayUses((try lines.get(j) otherwise panic("out of range")).code, name: a.name)
+				setCode(lines, at: j, code: code)
+			end 'uses'
+		end 'arrays'
+	end 'lines'
+end 'writeOwnerArrays'
+
+// handleArrayAlias is the service T of a line `typealias A = Array with T.handle`, or empty.
+function handleArrayAlias(code Tokens) returns String
+	if code.count() != 8 or textAt(code, at: 0) != "typealias" or textAt(code, at: 2) != "=" or textAt(code, at: 3) != "Array" or textAt(code, at: 4) != "with" or textAt(code, at: 6) != "." or textAt(code, at: 7) != handleMember then return ""
+	return textAt(code, at: 5)
+end 'handleArrayAlias'
+
+// FoundArrays are the owner arrays of an alias, and whether every use of the alias qualifies.
+type FoundArrays
+	export var ok as bool
+	export var arrays as OwnerArrays
+
+	static function make(ok bool, consumes arrays OwnerArrays) returns FoundArrays
+		return FoundArrays{ok: ok, arrays: arrays}
+	end 'make'
+end 'FoundArrays'
+
+// ownerArraysOf are the locals that the alias declared at line decl is the type of, where every use of the alias is the
+// create of one and every use of each one qualifies.
+function ownerArraysOf(lines SourceLines, decl Count, alias String, service String) returns FoundArrays
+	var out = OwnerArrays.create(0)
+	for j in 0 upto lines.count() 'lines'
+		if j == decl or lines.get(j).removed then continue 'lines'
+		let code = lines.get(j).code.clone()
+		for (k, t) in code.enumerated() 'tokens'
+			if t.kind != TokKind.ident or t.text != alias or (k > 0 and textAt(code, at: k - 1) == ".") then continue 'tokens'
+			if k != 3 or code.count() < 7 or (textAt(code, at: 0) != "let" and textAt(code, at: 0) != "var") or textAt(code, at: 2) != "=" or textAt(code, at: 4) != "." or textAt(code, at: 5) != "create" or textAt(code, at: 6) != "(" then return FoundArrays.make(false, arrays: OwnerArrays.create(0))
+			let a = OwnerArray.make(textAt(code, at: 1), decl: j, stop: scopeEnd(lines, from: j, depth: lines.get(j).indent.byteLength()))
+			if not ownerArrayQualifies(lines, a: a, service: service) then return FoundArrays.make(false, arrays: OwnerArrays.create(0))
+			out.push(a)
+		end 'tokens'
+	end 'lines'
+	return FoundArrays.make(true, arrays: out)
+end 'ownerArraysOf'
+
+// ownerArrayQualifies is whether every use of the array in its block is a push of an owner, a get under a try, an index, a
+// count or a walk, and it is pushed to at least once.
+function ownerArrayQualifies(lines SourceLines, a OwnerArray, service String) returns bool
+	var pushes = 0 as Count
+	for j in try a.decl + 1 otherwise panic("out of range") upto a.stop 'lines'
+		let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
+		for (k, t) in code.enumerated() 'tokens'
+			if t.kind != TokKind.ident or t.text != a.name or (k > 0 and textAt(code, at: k - 1) == ".") then continue 'tokens'
+			if k > 0 and textAt(code, at: k - 1) == "in" then continue 'tokens'
+			if (try k + 3 otherwise panic("out of range")) >= code.count() or textAt(code, at: try k + 1 otherwise panic("out of range")) != "." or textAt(code, at: try k + 3 otherwise panic("out of range")) != "(" then return false
+			let method = textAt(code, at: try k + 2 otherwise panic("out of range"))
+			if method == "count" or method == "isEmpty" or method == "enumerated" then continue 'tokens'
+			if method == "get" 'get'
+				if k == 0 or textAt(code, at: k - 1) != "try" or not getFallbackEnd(code, k: k as Count).found then return false
+				continue 'tokens'
+			end 'get'
+			if method != "push" then return false
+			let owner = pushedOwner(code, k: k as Count)
+			if owner == "" or not spawnedBefore(lines, from: a.decl, at: j, name: owner, service: service) or namedAfter(lines, line: j, at: code.count(), stop: scopeEnd(lines, from: j, depth: (try lines.get(j) otherwise panic("out of range")).indent.byteLength()), name: owner) then return false
+			pushes = try pushes + 1 otherwise panic("out of range")
+		end 'tokens'
+	end 'lines'
+	return pushes > 0
+end 'ownerArrayQualifies'
+
+// pushedOwner is the local whose owner the push at k gives, `xs.push(x)` or `xs.push(x.handle)`, or empty.
+function pushedOwner(code Tokens, k Count) returns String
+	requires code.count() >= 1
+
+	let closing = findMatchingParen(code, openIdx: try k + 3 otherwise panic("out of range"))
+	if not closing.found or closing.at != code.count() - 1 then return ""
+	let arg = tokensBetween(code, start: try k + 4 otherwise panic("out of range"), stop: closing.at)
+	if arg.count() == 1 and kindAt(arg, at: 0) == TokKind.ident then return textAt(arg, at: 0)
+	if arg.count() == 3 and kindAt(arg, at: 0) == TokKind.ident and textAt(arg, at: 1) == "." and textAt(arg, at: 2) == handleMember then return textAt(arg, at: 0)
+	return ""
+end 'pushedOwner'
+
+// spawnedBefore is whether a line between from and at binds name to a spawn of the service.
+function spawnedBefore(lines SourceLines, from Count, at Count, name String, service String) returns bool
+	for j in try from + 1 otherwise panic("out of range") upto at 'lines'
+		let binding = spawnBinding((try lines.get(j) otherwise panic("out of range")).code)
+		if binding.found and binding.name == name and spawnedTypeAfter((try lines.get(j) otherwise panic("out of range")).code, from: try binding.at + 1 otherwise panic("out of range")) == service then return true
+	end 'lines'
+	return false
+end 'spawnedBefore'
+
+// getFallbackEnd is the index after the fallback of the `try xs.get(i) otherwise f` whose array's name is at k: where its line
+// ends or an unmatched closing bracket or a comma closes it; nowhere where the get has no otherwise.
+function getFallbackEnd(code Tokens, k Count) returns Found
+	let closing = findMatchingParen(code, openIdx: try k + 3 otherwise panic("out of range"))
+	if not closing.found or (try closing.at + 1 otherwise panic("out of range")) >= code.count() or textAt(code, at: try closing.at + 1 otherwise panic("out of range")) != "otherwise" then return Found.nowhere()
+	var depth = 0 as Count
+	for m in try closing.at + 2 otherwise panic("out of range") upto code.count() 'tokens'
+		let text = textAt(code, at: m)
+		if text == "(" or text == "[" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if text == ")" or text == "]" 'close'
+			if depth == 0 then return Found.of(m)
+			depth = depth - 1
+		end 'close' else if text == "," and depth == 0 'comma'
+			return Found.of(m)
+		end 'comma'
+	end 'tokens'
+	return Found.of(code.count())
+end 'getFallbackEnd'
+
+// ownerArrayUses rewrites the pushes and gets of the array name in a line.
+function ownerArrayUses(toks Tokens, name String) returns Tokens
+	var code = toks.clone()
+	var k = 0 as Count
+	while k < code.count() and code.count() - k > 3 'tokens'
+		let at = k
+		k = k + 1
+		if kindAt(code, at: at) != TokKind.ident or textAt(code, at: at) != name or (at > 0 and textAt(code, at: at - 1) == ".") or textAt(code, at: at + 1) != "." or textAt(code, at: at + 3) != "(" then continue 'tokens'
+		let method = textAt(code, at: at + 2)
+		if method == "push" 'push'
+			let owner = pushedOwner(code, k: at)
+			if owner != "" 'owner'
+				var out = tokensBetween(code, start: 0, stop: at + 4)
+				out.push(ident(owner))
+				out.push(punct(")"))
+				code = out
+			end 'owner'
+		end 'push' else if method == "get" 'get'
+			code = elementHandle(code, k: at)
+			// The handle's get names the array again: the walk goes on after it, which it has written.
+			k = try findMatchingParen(code, openIdx: at + elementGetOpen).at + 1 otherwise panic("convert: a line past memory")
+		end 'get'
+	end 'tokens'
+	return code
+end 'ownerArrayUses'
+
+// elementGetOpen is how far after the array's name, as it stood, elementHandle writes the opening bracket of its get: the
+// name moves one on, after `(try` in place of `try`, and `.get` follows it.
+let elementGetOpen = 4 as Count
+
+// elementHandle writes `(try xs.get(i as Count) otherwise f).handle` for the `try xs.get(i) otherwise f` whose array's name
+// is at k: an index i written `n as ElementIndex` is `n as Count`.
+function elementHandle(code Tokens, k Count) returns Tokens
+	let closing = findMatchingParen(code, openIdx: try k + 3 otherwise panic("out of range"))
+	let fallbackEnd = getFallbackEnd(code, k: k)
+	var index = tokensBetween(code, start: try k + 4 otherwise panic("out of range"), stop: closing.at)
+	let n = index.count()
+	if n >= 3 and textAt(index, at: n - 2) == "as" and textAt(index, at: n - 1) == "ElementIndex" 'cast'
+		setText(index, at: n - 1, text: "Count")
+	end 'cast' else 'plain'
+		index.push(ident("as"))
+		index.push(ident("Count"))
+	end 'plain'
+	var out = tokensBetween(code, start: 0, stop: try k - 1 otherwise panic("out of range"))
+	out.push(punct("("))
+	out.push(ident("try"))
+	out.push(ident(textAt(code, at: k)))
+	out.push(punct("."))
+	out.push(ident("get"))
+	out.push(punct("("))
+	out.append(index)
+	out.push(punct(")"))
+	out.append(tokensBetween(code, start: try closing.at + 1 otherwise panic("out of range"), stop: fallbackEnd.at))
+	out.push(punct(")"))
+	out.push(punct("."))
+	out.push(ident(handleMember))
+	out.append(tokensFrom(code, start: fallbackEnd.at))
+	return out
+end 'elementHandle'

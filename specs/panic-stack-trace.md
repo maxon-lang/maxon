@@ -15,8 +15,10 @@ The stack trace is printed after the panic message and walks the frame-pointer c
 ### Simple panic with stack trace
 
 <!-- test: simple-panic -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to u8.max)
 
 function dangerous(value Integer) returns Byte
@@ -41,8 +43,10 @@ Stack trace:
 ### Nested call chain
 
 <!-- test: nested-calls -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias SmallInt = int(0 to 100)
 
 function validate(n Integer) returns SmallInt
@@ -77,8 +81,10 @@ Stack trace:
 ### Panic in main directly
 
 <!-- test: panic-in-main -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Bounded = int(10 to 20)
 
 function getVal() returns Integer
@@ -107,8 +113,10 @@ above that one-word outgoing region — so its frame pointer is word-aligned but
 still follows it to `main`.
 
 <!-- test: caller-with-a-stack-argument -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias SmallInt = int(0 to 100)
 
 function total(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, i Integer) returns SmallInt
@@ -136,6 +144,7 @@ Stack trace:
 ```
 
 <!-- test: a-deep-panic-trace-is-complete-on-every-target -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A trace deeper than 20 frames prints every frame, innermost first, on every target.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -193,6 +202,7 @@ Stack trace:
 ```
 
 <!-- test: a-panic-trace-past-the-cap-ends-with-an-elision-line -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A trace deeper than 100 frames prints the innermost 100 and ends with the elision line, on every target.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

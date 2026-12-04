@@ -51,19 +51,23 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		let f = function(v T) gives v.digest()
 		return f(self.item)
@@ -99,22 +103,25 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
 end 'Point'
 
 type Box uses T
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
-extension Box where T is Digest
+extension Box where T implements Digest
 	function itemDigest() returns Code
 		let f = function(v T) gives v.digest()
 		return f(self.item)
@@ -137,6 +144,7 @@ d=93
 ```
 
 <!-- test: witness-closure-inheritance.closure-witness-in-interface-extension -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 An INTERFACE extension's body, which the compiler parses once per conformer with the CONFORMER's own `uses`
 parameters and `where` clause installed (`Parser.openExtensionBodyScope`). A closure there inherits the
 conformer's witness exactly as one in the type's own body does. `93` from the dispatch plus `1` from the
@@ -154,19 +162,23 @@ end 'Peek'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
 		return self.x * 31
 	end 'digest'
 end 'Point'
 
-type Box uses T implements Peek where T is Digest
+type Box uses T implements Peek where T implements Digest
 	export var item as T
+
 	static function create(item T) returns Self
-		return Self{ item: item }
+		return Self{item: item}
 	end 'create'
+
 	function base() returns Code
 		return 1
 	end 'base'
@@ -207,29 +219,35 @@ end 'Digest'
 
 type Times31 implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
 end 'Times31'
 
 type Times2 implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 2
+		return try self.x * 2 otherwise panic("out of range")
 	end 'digest'
 end 'Times2'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		let f = function(v T) gives v.digest()
 		return f(self.item)
@@ -237,6 +255,7 @@ type Box uses T where T is Digest
 end 'Box'
 
 typealias BoxA = Box with Times31
+
 typealias BoxB = Box with Times2
 
 function main() returns ExitCode
@@ -266,23 +285,28 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export typealias TFn = function(T) returns Code
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	static function applyStatic(f TFn, z T) returns Code
 		return f(z)
 	end 'applyStatic'
+
 	function itemDigest() returns Code
 		let outer = function(v T) gives Self.applyStatic(function(w T) gives w.digest(), z: v)
 		return outer(self.item)
@@ -318,19 +342,23 @@ end 'Digest'
 type Tag implements Digest
 	export var name as String
 	export var code as Code
+
 	static function create(name String, code Code) returns Self
-		return Self{ name: name, code: code }
+		return Self{name: name.clone(), code: code}
 	end 'create'
+
 	function digest() returns Code
-		return self.code * 31
+		return try self.code * 31 otherwise panic("out of range")
 	end 'digest'
 end 'Tag'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemDigest() returns Code
 		let f = function(v T) gives v.digest()
 		return f(self.item)
@@ -370,24 +398,29 @@ end 'Tagged'
 
 type Point implements Digest, Tagged
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
+
 	function tag() returns Code
-		return self.x + 7
+		return try self.x + 7 otherwise panic("out of range")
 	end 'tag'
 end 'Point'
 
-type Box uses T where T is Digest and Tagged
+type Box uses T where T implements Digest and Tagged
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function both() returns Code
-		let f = function(v T) gives v.tag() * 1000 + v.digest()
+		let f = function(v T) gives try v.tag() * 1000 + v.digest() otherwise panic("out of range")
 		return f(self.item)
 	end 'both'
 end 'Box'
@@ -424,24 +457,29 @@ end 'Tagged'
 
 type Point implements Digest, Tagged
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
+
 	function tag() returns Code
-		return self.x + 7
+		return try self.x + 7 otherwise panic("out of range")
 	end 'tag'
 end 'Point'
 
-type Box uses T where T is Digest and Tagged
+type Box uses T where T implements Digest and Tagged
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function both(bias Code) returns Code
-		let f = function(v T) gives v.tag() * 1000 + v.digest() + bias
+		let f = function(v T) gives try v.tag() * 1000 + v.digest() + bias otherwise panic("out of range")
 		return f(self.item)
 	end 'both'
 end 'Box'
@@ -473,22 +511,26 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
 end 'Point'
 
-type Pair uses T where T is Digest
+type Pair uses T where T implements Digest
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function sum() returns Code
-		let f = function(p T, q T) gives p.digest() + q.digest()
+		let f = function(p T, q T) gives try p.digest() + q.digest() otherwise panic("out of range")
 		return f(self.a, self.b)
 	end 'sum'
 end 'Pair'
@@ -519,16 +561,19 @@ end 'Digest'
 
 type Point implements Digest
 	export var x as Code
+
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
+
 	static function digestOf(v T) returns Code
 		let f = function(w T) gives w.digest()
 		return f(v)

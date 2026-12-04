@@ -1,0 +1,143 @@
+// Ticker.notifyEvery(10, message: h.post(m)) posts m every 10 ms, the handler of each tick arming the next with
+// next(m). The ticks are on a grid, the first tick plus a whole number of periods, worked out when next is called: each
+// tick comes at or after the first grid point past the moment its next(m) was called, never before it and never at once
+// for being late, whatever the wake's own lateness, which this test does not bound (a manual test holds the 50th tick
+// within a few ms of 500 when the timers or the event wait change). The grid starts when the ticker is made, which the
+// test does not see: it is between the readings of the clock before and after notifyEvery (made, in whole milliseconds
+// after the start), however long the making takes on a loaded or emulated machine. So a tick is off the grid only if it is
+// for every origin in that interval: read at t after a next(m) read at c, it is off when t is before the first point at or
+// past c of every grid whose origin is in [0, made] (gridBound). None is early when the k-th comes at or after k periods,
+// which holds for any of those origins. A period of 0 ticks at once each time it is armed. Each ticker is cancelled at its
+// last tick, and nothing is left.
+//> 50 ticks of 10 ms: none early, each on the first grid point after its next, none at once
+//> 100 ticks of 0 ms: none early
+export typealias Amount = int(0 to 1000000)
+
+typealias Tickers = Array with Ticker
+
+service Pacer implements Ends
+	var tickers as Tickers
+	var start as InstantMs
+	var period as DurationMs
+	var work as DurationMs
+	var most as Amount
+	var ticks as Amount
+	var early as Amount
+	var calledAt as DurationMs
+	var made as DurationMs
+	var offGrid as Amount
+
+	static function create() returns Self
+		return Self{tickers: Tickers.create(0), start: Clock.nowMs(), period: 0, work: 0, most: 0, ticks: 0, early: 0, calledAt: 0, made: 0, offGrid: 0}
+	end 'create'
+
+	export function begin(mutates self, every DurationMs, busy DurationMs, count Amount) returns Amount
+		self.period = every
+		self.work = busy
+		self.most = count
+		self.ticks = 0
+		self.early = 0
+		self.calledAt = 0
+		self.offGrid = 0
+		self.start = Clock.nowMs()
+		self.tickers.push(Ticker.notifyEvery(every, message: self.handle.post(Pacer.Message.tick)))
+		self.made = Clock.elapsedMs(self.start)
+		return count
+	end 'begin'
+
+	export function tick(mutates self)
+		let at = Clock.elapsedMs(self.start)
+		self.ticks = try self.ticks + 1 otherwise self.ticks
+		let due = try self.period * (self.ticks as DurationMs) otherwise 0
+		if at < due then self.early = try self.early + 1 otherwise self.early
+		if self.ticks > 1 and at < gridBound(self.calledAt, made: self.made, period: self.period) 'off'
+			self.offGrid = try self.offGrid + 1 otherwise self.offGrid
+		end 'off'
+		var t = try self.tickers.pop() otherwise panic("a tick with no ticker")
+		if self.ticks == self.most 'last'
+			t.cancel()
+			return
+		end 'last'
+		if self.work > 0 then sleep(self.work as Milliseconds)
+		self.calledAt = Clock.elapsedMs(self.start)
+		t.next(self.handle.post(Pacer.Message.tick))
+		self.tickers.push(t)
+	end 'tick'
+
+	export function isDone() returns bool
+		return self.ticks == self.most
+	end 'isDone'
+
+	export function earlyTicks() returns Amount
+		return self.early
+	end 'earlyTicks'
+
+	export function offGridTicks() returns Amount
+		return self.offGrid
+	end 'offGridTicks'
+
+	function finish(consumes self)
+		var ts = self.tickers
+		while ts.count() > 0 'cancel'
+			let t = ts.pop()
+			t.cancel()
+		end 'cancel'
+		ts.dropEmpty()
+	end 'finish'
+end 'Pacer'
+
+function awaitDone(p Pacer.handle)
+	while true 'wait'
+		let pending = try p.isDone() otherwise panic("a send to a service that runs")
+		if await pending then return
+		sleep(5)
+	end 'wait'
+end 'awaitDone'
+
+function earlyOf(p Pacer.handle) returns Amount
+	let pending = try p.earlyTicks() otherwise panic("a send to a service that runs")
+	return await pending
+end 'earlyOf'
+
+function offGridOf(p Pacer.handle) returns Amount
+	let pending = try p.offGridTicks() otherwise panic("a send to a service that runs")
+	return await pending
+end 'offGridOf'
+
+// gridBound is the first reading a tick may have after a next(m) read at c, over every grid whose origin is between the
+// readings 0 and made: c itself when some such origin puts a point at c (c mod period within made), and else the next point
+// of the grid that starts at 0, c rounded up to a multiple of the period. With made 0 it is c rounded up.
+function gridBound(c DurationMs, made DurationMs, period DurationMs) returns DurationMs
+	if period == 0 then return c
+	let past = c mod period
+	if past <= made then return c
+	return try c + period - past otherwise c
+end 'gridBound'
+
+function main() returns ExitCode
+	let p = spawn Pacer.create()
+	let done = p.stopped()
+	let begun = try p.begin(10, busy: 4, count: 50) otherwise panic("a send to a service that runs")
+	_ = await begun
+	awaitDone(p)
+	let early = earlyOf(p)
+	let off = offGridOf(p)
+	if early == 0 and off == 0 'grid'
+		print("50 ticks of 10 ms: none early, each on the first grid point after its next, none at once\n")
+	end 'grid' else 'drift'
+		print("50 ticks of 10 ms: {early} early, {off} before the first grid point after their next\n")
+	end 'drift'
+	let again = try p.begin(0, busy: 0, count: 100) otherwise panic("a send to a service that runs")
+	_ = await again
+	awaitDone(p)
+	let zeroEarly = earlyOf(p)
+	if zeroEarly == 0 'none'
+		print("100 ticks of 0 ms: none early\n")
+	end 'none' else 'some'
+		print("100 ticks of 0 ms: {zeroEarly} early\n")
+	end 'some'
+	p.handle.shutdown()
+	p.wait()
+	await done
+	return 0
+end 'main'

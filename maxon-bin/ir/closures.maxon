@@ -1,0 +1,78 @@
+// Function values: a closure, a function named as a value, and a call through one. A function value is the address of a
+// counted box that holds the code to call and what the closure captured (README, "The IR").
+
+// closureBodyName is the name of the function that a closure's body becomes, numbered with the other bodies of the
+// enclosing function.
+function closureBodyName(enclosing String, index Count) returns String
+	return ast.closureName(enclosing, index: index)
+end 'closureBodyName'
+
+// visitClosureExpr makes a closure. Its body is a function of its own, which reads what the closure captured from the
+// closure it is called with. The closure owns each managed value that the ownership pass marked consumed, which moves in,
+// and only holds the others: a scalar it copied, a borrow of what the code around it borrows, and the address of a
+// variable that a mutating closure changes.
+function visitClosureExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	let info = closureInfoAt(p, module: l.module, node: e)
+	var body = lowerNested(l, p: p, ms: ms, fn: info.fn, name: closureBodyName(irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f), index: l.b.f.bodies.count()))
+	let fnTy = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e))
+	body.takeSignature(valueSignature(p, ms: ms, t: fnTy))
+	var captures = RegList.create(0)
+	for i in 0 upto info.captures.count() 'captures'
+		let ref = info.captures.get(i).refNode
+		let inner = localEntry(p, module: l.fnModule, id: info.captures.get(i).innerLocal)
+		let t = applyType(l, p: p, ms: ms, t: inner.ty)
+		let owned = holderOwns(l, p: p, ms: ms, t: t) and info.captures.get(i).conv == ast.Convention.convConsumes
+		if inner.captureConv == ast.Convention.convMutates 'address'
+			captures.push(address(l, p: p, ms: ms, e: ref))
+		end 'address' else if owned 'owned'
+			let v = lowerExpr(l, p: p, ms: ms, e: ref)
+			captures.push(boxed(l, p: p, ms: ms, v: v, t: t))
+		end 'owned' else 'value'
+			captures.push(lowerExpr(l, p: p, ms: ms, e: ref))
+		end 'value'
+		body.captureTypes.push(t)
+		body.captureOwned.push(owned)
+	end 'captures'
+	let index = l.b.body(body)
+	let d = newReg(l, kind: IrKind.kindManaged)
+	let instr = l.b.closureInstr(d, body: index, captures: captures)
+	emit(l, i: instr)
+	return d
+end 'visitClosureExpr'
+
+// functionValue makes a closure of a function named as a value, which captures nothing.
+function functionValue(mutates l Lowerer, fn ast.FuncID) returns Reg
+	let d = newReg(l, kind: IrKind.kindManaged)
+	let instr = l.b.funcValueInstr(d, fn: fn)
+	emit(l, i: instr)
+	return d
+end 'functionValue'
+
+// captureRead is the word a closure's body reads of what the closure captured: a borrow of the value the closure holds,
+// which it keeps for every call, or the address of a variable that a mutating closure changes.
+function captureRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
+	let closure = paramReg(l, index: 0, kind: IrKind.kindManaged)
+	var kind = IrKind.kindScalar
+	if loc.captureConv != ast.Convention.convMutates then kind = kindOf(l, p: p, ms: ms, t: loc.ty)
+	let d = newReg(l, kind: kind)
+	emit(l, i: newLoadField(d, obj: closure, offset: captureOffset(loc)))
+	return d
+end 'captureRead'
+
+// captureOffset is where the closure holds what its body's local loc captured.
+function captureOffset(loc ast.LocalEntry) returns Count
+	return try closureCapturesOffset + loc.paramIndex * closureCaptureBytes otherwise panic("lower: a capture past memory")
+end 'captureOffset'
+
+// refAddress is the address of the caller's place that a local passed by address stands for: a parameter's, the one a
+// mutating closure holds of a variable it captured, or the closure's own word that holds a value it owns and changes.
+function refAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
+	if loc.isCapture and loc.captureConv == ast.Convention.convConsumes 'owned'
+		let closure = paramReg(l, index: 0, kind: IrKind.kindManaged)
+		let d = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newFieldAddr(d, obj: closure, offset: captureOffset(loc)))
+		return d
+	end 'owned'
+	if loc.isCapture then return captureRead(l, p: p, ms: ms, loc: loc)
+	return paramReg(l, index: loc.paramIndex, kind: IrKind.kindScalar)
+end 'refAddress'

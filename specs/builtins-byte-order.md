@@ -43,12 +43,10 @@ A read from a non-zero, unaligned index at each width. Bytes 1..2 are `11 22`, b
 and bytes 3..10 are `33 44 55 66 77 88 99 AA`; the least significant byte comes first.
 ```maxon
 function main() returns ExitCode
-	let data = ByteArray.create(0)
-
+	var data = ByteArray.create(0)
 	for byte in [0x10, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA] 'fill'
 		data.push(byte)
 	end 'fill'
-
 	let two = try __Builtins.readLittleEndian(data, 1, 2) otherwise panic("a two-byte read inside the array failed")
 	let four = try __Builtins.readLittleEndian(data, 1, 4) otherwise panic("a four-byte read inside the array failed")
 	let eight = try __Builtins.readLittleEndian(data, 3, 8) otherwise panic("an eight-byte read inside the array failed")
@@ -68,12 +66,10 @@ end 'main'
 The same three reads, most significant byte first.
 ```maxon
 function main() returns ExitCode
-	let data = ByteArray.create(0)
-
+	var data = ByteArray.create(0)
 	for byte in [0x10, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA] 'fill'
 		data.push(byte)
 	end 'fill'
-
 	let two = try __Builtins.readBigEndian(data, 1, 2) otherwise panic("a two-byte read inside the array failed")
 	let four = try __Builtins.readBigEndian(data, 1, 4) otherwise panic("a four-byte read inside the array failed")
 	let eight = try __Builtins.readBigEndian(data, 3, 8) otherwise panic("an eight-byte read inside the array failed")
@@ -94,12 +90,10 @@ The bound is inclusive of the array's final byte: a four-byte read at 4 and an e
 eight-byte array both succeed.
 ```maxon
 function main() returns ExitCode
-	let data = ByteArray.create(0)
-
+	var data = ByteArray.create(0)
 	for byte in [1, 2, 3, 4, 5, 6, 7, 8] 'fill'
 		data.push(byte)
 	end 'fill'
-
 	let tail = try __Builtins.readBigEndian(data, 4, 4) otherwise panic("a read ending at the last byte failed")
 	let whole = try __Builtins.readLittleEndian(data, 0, 8) otherwise panic("a read of the whole array failed")
 	print("{tail as Count} {whole as Count}\n")
@@ -122,7 +116,6 @@ function readFailure(data ByteArray, at Count) returns String
 	try __Builtins.readLittleEndian(data, at, 4) otherwise (e) 'caught'
 		return "{e.name}"
 	end 'caught'
-
 	return "none"
 end 'readFailure'
 
@@ -130,17 +123,14 @@ function getFailure(data ByteArray, at Count) returns String
 	try data.get(at) otherwise (e) 'caught'
 		return "{e.name}"
 	end 'caught'
-
 	return "none"
 end 'getFailure'
 
 function main() returns ExitCode
-	let data = ByteArray.create(0)
-
+	var data = ByteArray.create(0)
 	for byte in [1, 2, 3, 4, 5, 6, 7, 8] 'fill'
 		data.push(byte)
 	end 'fill'
-
 	print("{readFailure(data, at: 4)} {readFailure(data, at: 5)}\n")
 	print("{getFailure(data, at: 7)} {getFailure(data, at: 8)}\n")
 	return 0
@@ -169,17 +159,14 @@ function readFailure(data ByteArray, at Count, wide bool) returns String
 			return "{e.name}"
 		end 'caught'
 	end 'two'
-
 	return "none"
 end 'readFailure'
 
 function main() returns ExitCode
-	let data = ByteArray.create(0)
-
+	var data = ByteArray.create(0)
 	for byte in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] 'fill'
 		data.push(byte)
 	end 'fill'
-
 	let top = u64.max as Count
 	let nearTop = (u64.max - 6) as Count
 	print("{readFailure(data, at: top, wide: true)} {readFailure(data, at: nearTop, wide: true)} {readFailure(data, at: top, wide: false)} {readFailure(data, at: 14, wide: true)}\n")
@@ -198,17 +185,15 @@ indexOutOfBounds indexOutOfBounds indexOutOfBounds indexOutOfBounds
 Each width appends exactly `width` bytes after the existing one, least significant byte first.
 ```maxon
 function main() returns ExitCode
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	out.push(0xEE)
 	__Builtins.appendLittleEndian(out, 0x0102, 2)
 	__Builtins.appendLittleEndian(out, 0x03040506, 4)
 	__Builtins.appendLittleEndian(out, 0x0102030405060708, 8)
 	print("{out.count()}:")
-
 	for byte in out 'each'
 		print(" {byte}")
 	end 'each'
-
 	print("\n")
 	return 0
 end 'main'
@@ -225,17 +210,15 @@ end 'main'
 The same three appends, most significant byte first.
 ```maxon
 function main() returns ExitCode
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	out.push(0xEE)
 	__Builtins.appendBigEndian(out, 0x0102, 2)
 	__Builtins.appendBigEndian(out, 0x03040506, 4)
 	__Builtins.appendBigEndian(out, 0x0102030405060708, 8)
 	print("{out.count()}:")
-
 	for byte in out 'each'
 		print(" {byte}")
 	end 'each'
-
 	print("\n")
 	return 0
 end 'main'
@@ -252,24 +235,20 @@ end 'main'
 Only the low `width` bytes of the word are appended, in the named order, whatever the bytes above them hold.
 ```maxon
 function main() returns ExitCode
-	let little = ByteArray.create(0)
-	let big = ByteArray.create(0)
+	var little = ByteArray.create(0)
+	var big = ByteArray.create(0)
 	__Builtins.appendLittleEndian(little, 0x1122334455, 2)
 	__Builtins.appendLittleEndian(little, 0x1122334455, 4)
 	__Builtins.appendBigEndian(big, 0x1122334455, 2)
 	__Builtins.appendBigEndian(big, 0x1122334455, 4)
 	print("{little.count()}:")
-
 	for byte in little 'eachLittle'
 		print(" {byte}")
 	end 'eachLittle'
-
 	print("\n{big.count()}:")
-
 	for byte in big 'eachBig'
 		print(" {byte}")
 	end 'eachBig'
-
 	print("\n")
 	return 0
 end 'main'
@@ -287,14 +266,12 @@ end 'main'
 An array that has never held an element has no buffer; the append allocates one.
 ```maxon
 function main() returns ExitCode
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	__Builtins.appendBigEndian(out, 0xAABBCCDD, 4)
 	print("{out.count()}:")
-
 	for byte in out 'each'
 		print(" {byte}")
 	end 'each'
-
 	print("\n")
 	return 0
 end 'main'
@@ -312,27 +289,21 @@ A `clone` shares its source's buffer until either side writes. The append must d
 or it would write through into the original's.
 ```maxon
 function main() returns ExitCode
-	let original = ByteArray.create(0)
+	var original = ByteArray.create(0)
 	original.reserve(64)
-
 	for byte in [1, 2, 3, 4] 'fill'
 		original.push(byte)
 	end 'fill'
-
-	let copy = original.clone()
+	var copy = original.clone()
 	__Builtins.appendLittleEndian(copy, 0x08070605, 4)
 	print("{original.count()} {copy.count()}:")
-
 	for byte in original 'eachOriginal'
 		print(" {byte}")
 	end 'eachOriginal'
-
 	print(" |")
-
 	for byte in copy 'eachCopy'
 		print(" {byte}")
 	end 'eachCopy'
-
 	print("\n")
 	return 0
 end 'main'
@@ -349,27 +320,21 @@ end 'main'
 The same sharing seen from the other side: the append goes to the array whose buffer a `clone` is still reading.
 ```maxon
 function main() returns ExitCode
-	let original = ByteArray.create(0)
+	var original = ByteArray.create(0)
 	original.reserve(64)
-
 	for byte in [1, 2, 3, 4] 'fill'
 		original.push(byte)
 	end 'fill'
-
 	let copy = original.clone()
 	__Builtins.appendBigEndian(original, 0x05060708, 4)
 	print("{original.count()} {copy.count()}:")
-
 	for byte in original 'eachOriginal'
 		print(" {byte}")
 	end 'eachOriginal'
-
 	print(" |")
-
 	for byte in copy 'eachCopy'
 		print(" {byte}")
 	end 'eachCopy'
-
 	print("\n")
 	return 0
 end 'main'
@@ -387,26 +352,21 @@ Appending past the capacity again and again grows the buffer between appends; ev
 appended, in both orders.
 ```maxon
 function main() returns ExitCode
-	let little = ByteArray.create(0)
-	let big = ByteArray.create(0)
-
+	var little = ByteArray.create(0)
+	var big = ByteArray.create(0)
 	for n in 0 upto 100 'append'
 		__Builtins.appendLittleEndian(little, n * 1000003, 8)
 		__Builtins.appendBigEndian(big, n * 1000003, 4)
 	end 'append'
-
 	var bad = 0 as Count
-
 	for n in 0 upto 100 'check'
 		let expected = (n * 1000003) as Count
 		let fromLittle = try __Builtins.readLittleEndian(little, n * 8, 8) otherwise panic("a read of an appended word failed")
 		let fromBig = try __Builtins.readBigEndian(big, n * 4, 4) otherwise panic("a read of an appended word failed")
-
 		if (fromLittle as Count) != expected or (fromBig as Count) != (expected and 0xFFFFFFFF) 'differs'
 			bad = bad + 1
 		end 'differs'
 	end 'check'
-
 	print("{little.count()} {big.count()} {bad}\n")
 	return 0
 end 'main'
@@ -419,6 +379,7 @@ end 'main'
 ```
 
 <!-- test: builtins-byte-order.a-generic-born-byte-array-reads-and-appends-as-bytes -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 `Bag with Byte`'s `items` is created inside a shared generic body, and its record strides one byte (`elementSize()`
 is 1) as a `ByteArray` created in a concrete body does. The built-ins see the bytes the array holds: a four-byte read
@@ -441,21 +402,17 @@ typealias ByteBag = Bag with Byte
 
 function main() returns ExitCode
 	let bag = ByteBag.create()
-
 	for byte in [1, 2, 3, 4, 5, 6, 7, 8] 'fill'
 		bag.add(byte)
 	end 'fill'
-
 	let little = try __Builtins.readLittleEndian(bag.items, 2, 4) otherwise panic("a read inside the array failed")
 	let big = try __Builtins.readBigEndian(bag.items, 1, 2) otherwise panic("a read inside the array failed")
 	print("{bag.items.managed.elementSize()} {little as Count} {big as Count}\n")
 	__Builtins.appendBigEndian(bag.items, 0x090A0B0C, 4)
 	print("{bag.items.count()}:")
-
 	for byte in bag.items 'each'
 		print(" {byte}")
 	end 'each'
-
 	print("\n")
 	return 0
 end 'main'
@@ -473,7 +430,7 @@ end 'main'
 An append mutates its `output` in place, so a `let` binding is accepted for it exactly as for `push`.
 ```maxon
 function main() returns ExitCode
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	__Builtins.appendLittleEndian(out, 1, 2)
 	print("{out.count()}\n")
 	return 0
@@ -491,12 +448,12 @@ end 'main'
 A function that writes its `ByteArray` parameter only through an append intrinsic writes that parameter, so handing it
 a `let` binding is accepted at the call exactly as for a function that pushes.
 ```maxon
-function grow(output ByteArray)
+function grow(mutates output ByteArray)
 	__Builtins.appendLittleEndian(output, 1, 2)
 end 'grow'
 
 function main() returns ExitCode
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	grow(out)
 	print("{out.count()}\n")
 	return 0
@@ -514,7 +471,7 @@ end 'main'
 `fillRandom` writes the buffer it is given, so a `let` binding is accepted for it exactly as for `push`.
 ```maxon
 function main() returns ExitCode
-	let drawn = ByteArray.create(0)
+	var drawn = ByteArray.create(0)
 	let status = __Builtins.fillRandom(drawn.managed)
 	print("{status}\n")
 	return 0
@@ -528,13 +485,14 @@ end 'main'
 ```
 
 <!-- test: builtins-byte-order.a-file-read-into-a-let-binding-is-accepted -->
+<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (README, Where it differs from Maxon: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 `read` and `readAppending` fill the buffer they are given, so a `let` binding is accepted for each. The function is not
 called: there is no input file, and the case pins that the program compiles.
 ```maxon
 public function load() returns ExitCode
 	let file = try __ManagedFile.openRead("input.bin".toByteArray()) otherwise return 1
-	let managed = try __ManagedMemory.create(16, 1) otherwise return 1
+	let managed = try ByteMemory.create(16, 1) otherwise return 1
 	let got = try file.read(managed, 16) otherwise return 1
 	print("{got}\n")
 	return 0
@@ -552,8 +510,8 @@ end 'main'
 <!-- tier: stdlib -->
 `recv` fills the buffer it is given, so a `let` binding is accepted for it.
 ```maxon
-public function receive(socket __ManagedSocket) returns ExitCode
-	let managed = try __ManagedMemory.create(16, 1) otherwise return 1
+public function receive(mutates socket __ManagedSocket) returns ExitCode
+	var managed = try ByteMemory.create(16, 1) otherwise return 1
 	let got = try socket.recv(managed) otherwise return 1
 	print("{got}\n")
 	return 0
@@ -579,11 +537,11 @@ type Sink
 		return Sink{bytes: ByteArray.create(0)}
 	end 'create'
 
-	function put()
+	function put(mutates self)
 		__Builtins.appendLittleEndian(self.bytes, 1, 2)
 	end 'put'
 
-	function putBare()
+	function putBare(mutates self)
 		__Builtins.appendLittleEndian(bytes, 1, 2)
 	end 'putBare'
 
@@ -593,10 +551,10 @@ type Sink
 end 'Sink'
 
 function main() returns ExitCode
-	let sink = Sink.create()
+	var sink = Sink.create()
 	sink.put()
 	sink.putBare()
-	return sink.size() as ExitCode
+	return try sink.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -634,10 +592,12 @@ error E3005: <fragment>:4:13: '__Builtins.appendBigEndian' requires a constant w
 ```
 
 <!-- test: builtins-byte-order.source-must-be-a-byte-array -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 An array of any other element is refused: the access is over bytes.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 function main() returns ExitCode

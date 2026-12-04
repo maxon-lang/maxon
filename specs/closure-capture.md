@@ -56,14 +56,15 @@ let values = items.map(function(_) gives defaultValue)
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
 	let offset = 7
-	let result = apply(function(n Integer) gives n + offset, x: 10)
-	return result
+	let result = apply(function(n Integer) gives try n + offset otherwise panic("out of range"), x: 10)
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -76,6 +77,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
@@ -83,7 +85,7 @@ end 'apply'
 function main() returns ExitCode
 	let value = 42
 	let result = apply(function(_ Integer) gives value, x: 99)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -96,6 +98,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
@@ -111,7 +114,7 @@ end 'Level'
 function main() returns ExitCode
 	let level = Level.create(5)
 	let result = apply(function(_ Integer) gives level.rawValue, x: 0)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -135,7 +138,7 @@ function main() returns ExitCode
 	let level = Level.create(5)
 	let arr = [1, 2, 3]
 	let result = arr.map(function(_ Integer) gives level.rawValue)
-	return result.count()
+	return try result.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -148,6 +151,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
@@ -155,8 +159,8 @@ end 'apply'
 function main() returns ExitCode
 	let a = 10
 	let b = 20
-	let result = apply(function(x Integer) gives x + a + b, x: 5)
-	return result
+	let result = apply(function(x Integer) gives try x + a + b otherwise panic("out of range"), x: 5)
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -169,13 +173,14 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns Integer
+
 function apply(f FnTypeAlias1, x Integer) returns Integer
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
-	let result = apply(function(n Integer) gives n * 3, x: 10)
-	return result
+	let result = apply(function(n Integer) gives try n * 3 otherwise panic("out of range"), x: 10)
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -188,13 +193,14 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 typealias FnTypeAlias1 = function(Integer) returns String
+
 function apply(f FnTypeAlias1, x Integer) returns String
 	return f(x)
 end 'apply'
 
 function main() returns ExitCode
 	let prefix = "hello"
-	let result = apply(function(_ Integer) gives prefix, x: 0)
+	let result = apply(function(_ Integer) gives prefix.clone(), x: 0)
 	print(result)
 	return 0
 end 'main'
@@ -232,14 +238,14 @@ type Box implements Greeter
 
 	function greet() returns Integer
 		let myv = v
-		let adder = function(x Integer) gives x + myv
+		let adder = function(x Integer) gives try x + myv otherwise panic("out of range")
 		return adder(10)
 	end 'greet'
 end 'Box'
 
 function main() returns ExitCode
 	let m = Box.make(5)
-	return m.greet()
+	return try m.greet() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -256,7 +262,9 @@ closure record resolves the concrete `LiveRange` type without looking the name
 up in that pruned scope, so the call binds. Returns `7 + 10`.
 ```maxon
 typealias ValId = int(0 to u64.max)
+
 typealias IntThunk = function() returns ExitCode
+
 typealias LRArray = Array with LiveRange
 
 type LiveRange
@@ -276,11 +284,11 @@ type SlotRange
 end 'SlotRange'
 
 function earliest(r LiveRange) returns ExitCode
-	return r.valueId
+	return try r.valueId as ExitCode otherwise panic("out of range")
 end 'earliest'
 
 function earliestSlot(r SlotRange) returns ExitCode
-	return r.off
+	return try r.off as ExitCode otherwise panic("out of range")
 end 'earliestSlot'
 
 function callThunk(t IntThunk) returns ExitCode
@@ -291,18 +299,18 @@ function allocate(ranges LRArray) returns ExitCode
 	var total = 0 as ExitCode
 	var oi = 0 as Count
 	while oi < ranges.count() 'assign'
-		let range = try ranges.get(oi) otherwise panic("oob")
-		total = total + callThunk(function() gives earliest(range))
+		let range = ranges.get(oi)
+		total = try total + callThunk(function() gives earliest(range)) otherwise panic("out of range")
 		oi = oi + 1
 	end 'assign'
 	return total
 end 'allocate'
 
 function main() returns ExitCode
-	let arr = LRArray.create(0)
+	var arr = LRArray.create(0)
 	arr.push(LiveRange.create(7))
 	arr.push(LiveRange.create(10))
-	return allocate(arr) + earliestSlot(SlotRange.create(0))
+	return try allocate(arr) + earliestSlot(SlotRange.create(0)) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -327,7 +335,7 @@ type Box
 	end 'create'
 
 	function doubled() returns ExitCode
-		return self.n + self.n
+		return try self.n + self.n otherwise panic("out of range")
 	end 'doubled'
 end 'Box'
 
@@ -357,6 +365,7 @@ end 'main'
 ```maxon
 
 typealias Msg = function(Integer) returns String
+
 typealias Integer = int(i64.min to i64.max)
 
 function apply(f Msg, x Integer) returns String
@@ -369,7 +378,7 @@ end 'apply'
 // captures nothing; it just returns "hi".
 function main() returns ExitCode
 	let s = apply(function(_ Integer) gives "hi", x: 0)
-	return s.byteLength()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -407,7 +416,7 @@ its block depth at zero across the closure, or `type Box` is never recorded and 
 typealias Integer = int(i64.min to i64.max)
 
 function bumped(n Integer) returns Integer
-	let step = function(k Integer) gives k + 1
+	let step = function(k Integer) gives try k + 1 otherwise panic("out of range")
 	return step(n)
 end 'bumped'
 
@@ -421,7 +430,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = Box.create(40)
-	return b.v + bumped(1)
+	return try b.v + bumped(1) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -439,7 +448,7 @@ type Counter
 	export var n as Integer
 
 	static function bumped(n Integer) returns Integer
-		let step = function(k Integer) gives k + 1
+		let step = function(k Integer) gives try k + 1 otherwise panic("out of range")
 		return step(n)
 	end 'bumped'
 end 'Counter'
@@ -454,7 +463,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = Box.create(40)
-	return b.v + Counter.bumped(1)
+	return try b.v + Counter.bumped(1) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -473,16 +482,15 @@ type Pair
 	export var first as Integer
 
 	static function make(seed Integer) returns Self
-		let step = function(k Integer) gives k + 1
+		let step = function(k Integer) gives try k + 1 otherwise panic("out of range")
 		return Self{first: step(seed), second: 2}
 	end 'make'
-
 	export var second as Integer
 end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.make(39)
-	return p.first * p.second
+	return try p.first * p.second otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -497,15 +505,16 @@ so both go missing — and `dispatchTopLevel` then meets a binding the sweep nev
 typealias Integer = int(i64.min to i64.max)
 
 function bumped(n Integer) returns Integer
-	let step = function(k Integer) gives k + 1
+	let step = function(k Integer) gives try k + 1 otherwise panic("out of range")
 	return step(n)
 end 'bumped'
 
 let Base = 20
+
 let offset = 22
 
 function main() returns ExitCode
-	return Base + offset + bumped(-1)
+	return try Base + offset + bumped(-1) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -521,7 +530,7 @@ panic.
 typealias Integer = int(i64.min to i64.max)
 
 function bumped(n Integer) returns Integer
-	let step = function(k Integer) gives k + 1
+	let step = function(k Integer) gives try k + 1 otherwise panic("out of range")
 	return step(n)
 end 'bumped'
 
@@ -538,7 +547,7 @@ function shade(c Color) returns Integer
 end 'shade'
 
 function main() returns ExitCode
-	return shade(Color.green) + bumped(0)
+	return try shade(Color.green) + bumped(0) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -564,7 +573,7 @@ fields through a ranged alias and this one deliberately uses bare `int`.
 typealias Fn1 = function(int) returns Integer
 
 function apply(f Fn1, x Integer) returns Integer
-	return f(x)
+	return f(x as FullRangeInt)
 end 'apply'
 
 type Counter
@@ -575,14 +584,15 @@ type Counter
 	end 'create'
 
 	function via() returns Integer
-		return apply(function(k Integer) gives k + n, x: 1)
+		return apply(function(k Integer) gives try k + n otherwise panic("out of range"), x: 1)
 	end 'via'
 end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create()
-	return c.via() as ExitCode
+	return try c.via() as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -600,15 +610,16 @@ zero-fills and yields 3. Minted at the storage type it would be a bare `int`, si
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Word = bits(64)
 
 function usesClosure(bump Integer, high Word) returns Integer
-	let op = function(n Integer) gives n + bump + ((high shr 62) as Integer)
+	let op = function(n Integer) gives try n + bump + ((high shr 62) as Integer) otherwise panic("out of range")
 	return op(1)
 end 'usesClosure'
 
 function main() returns ExitCode
-	return usesClosure(38, high: 0xC000000000000000) as ExitCode
+	return try usesClosure(38, high: 0xC000000000000000) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -662,7 +673,7 @@ type Box implements Coded
 	let n as Integer
 
 	function code() returns ExitCode
-		return n
+		return try n as ExitCode otherwise panic("out of range")
 	end 'code'
 
 	static function create(n Integer) returns Self
@@ -670,7 +681,7 @@ type Box implements Coded
 	end 'create'
 end 'Box'
 
-type Wrap uses T where T is Coded
+type Wrap uses T where T implements Coded
 	let item as T
 
 	function run() returns ExitCode
@@ -679,8 +690,8 @@ type Wrap uses T where T is Coded
 		return f()
 	end 'run'
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Wrap'
 
@@ -730,7 +741,7 @@ end 'big'
 function useIt(t IntThunk) returns ExitCode
 	let v = t()
 	let f = function() gives v
-	return f() - 99991
+	return try f() - 99991 otherwise panic("out of range")
 end 'useIt'
 
 function main() returns ExitCode
@@ -763,7 +774,9 @@ and forgotten in the restore list has somewhere to fail.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
+
 typealias Fn1 = function(Integer) returns Integer
 
 function apply(f Fn1, x Integer) returns Integer
@@ -786,28 +799,28 @@ type W implements Named
 	end 'create'
 end 'W'
 
-type Holder uses T where T is Named
+type Holder uses T where T implements Named
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function go() returns Integer
-		let viaClosure = apply(function(n Integer) gives n + 1, x: 0)
-		return self.item.label() + viaClosure
+		let viaClosure = apply(function(n Integer) gives try n + 1 otherwise panic("out of range"), x: 0)
+		return try self.item.label() + viaClosure otherwise panic("out of range")
 	end 'go'
 end 'Holder'
 
 typealias WH = Holder with W
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	a.push(1)
 	a.push(2)
 	var total = 0 as Integer
 	for x in a 'loop'
-		total = total + x + apply(function(n Integer) gives n + 1, x: 0)
+		total = try total + x + apply(function(n Integer) gives try n + 1 otherwise panic("out of range"), x: 0) otherwise panic("out of range")
 	end 'loop'
 	let h = WH.create(W.create(38))
 	print("total={total} go={h.go()}\n")
@@ -834,10 +847,12 @@ instance.
 type"*.
 
 <!-- test: closure-capture.a-bare-var-field-in-a-closure-is-written-like-self-dot-field -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A bare field name inside a closure is `self.field`: the closure writes the `var` field `held` through the call exactly as the spelled-out `self.held` does, and both are accepted.
 
 ```maxon
 typealias NameArray = Array with String
+
 typealias Action = function() returns bool mutates captures
 
 type Held
@@ -885,10 +900,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-bare-let-field-in-a-closure-is-written-like-self-dot-field -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The same bare spelling over a `let` field: the field is only never reassigned, so the closure writes the record it holds through the call, as it does over a `var` field.
 
 ```maxon
 typealias NameArray = Array with String
+
 typealias Action = function() returns bool mutates captures
 
 type Held
@@ -931,10 +948,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-self-let-field-in-a-closure-is-written -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The spelled-out twin of the case above, accepted identically.
 
 ```maxon
 typealias NameArray = Array with String
+
 typealias Action = function() returns bool mutates captures
 
 type Held
@@ -980,17 +999,18 @@ end 'main'
 Both members a base can carry, off one captured instance: a METHOD call and a FIELD read.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias LazyMessage = function() returns String
 
 type Box uses T
 	export let v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
-	function get() returns T
-		return self.v
+	function get() returns T where T implements Copyable
+		return self.v.clone()
 	end 'get'
 end 'Box'
 
@@ -1022,6 +1042,7 @@ of the predicate's tags, and a gate that lost the plain struct would be a worse 
 cures.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias LazyMessage = function() returns String
 
 type Plain
@@ -1032,7 +1053,7 @@ type Plain
 	end 'create'
 
 	function doubled() returns Integer
-		return self.n * 2
+		return try self.n * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Plain'
 
@@ -1057,10 +1078,13 @@ d=42 field=21
 ```
 
 <!-- test: error.a-captured-scalar-still-has-no-members -->
+<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 ⚠ **EVERYTHING ELSE IS REFUSED.** `tagCarriesStructLayoutHere` admits a struct and an instance and nothing
 more, so a captured `int` is refused — and the message is accurate for it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias LazyMessage = function() returns String
 
 function lazy(make LazyMessage)
@@ -1081,11 +1105,11 @@ error E2015: specs/closure-capture/error.a-captured-scalar-still-has-no-members.
 ```
 
 <!-- test: closure-capture.a-closure-in-a-generic-body-is-returned -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 A closure written in a shared generic body carries the enclosing instance's descriptor in its environment, and can be returned.
 ```maxon
 type Cell uses T
 	export var v as T
-
 	typealias Echo = function(T) returns T
 
 	static function make(v T) returns Self
@@ -1141,14 +1165,16 @@ One closure copied into two fields, an Array and a union payload: every holder t
 and drops it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
+
 typealias OpArray = Array with Op
 
 type Pair
 	export var first as Op
 	export var second as Op
 
-	static function create(first Op, second Op) returns Self
+	static function create(consumes first Op, consumes second Op) returns Self
 		return Self{first: first, second: second}
 	end 'create'
 end 'Pair'
@@ -1160,22 +1186,19 @@ end 'Held'
 
 function main() returns ExitCode
 	let label = "a label padded long enough to heap allocate {3}"
-	let f = function(n Integer) gives n + (label.byteLength() as Integer)
+	let f = function(n Integer) gives try n + (label.byteLength() as Integer) otherwise panic("out of range")
 	let p = Pair.create(f, second: f)
-	let ops = OpArray.create(0)
+	var ops = OpArray.create(0)
 	ops.push(f)
 	let h = Held.one(f)
-	var total = p.first(1) + p.second(2)
-
+	var total = try p.first(1) + p.second(2) otherwise panic("out of range")
 	for op in ops 'each'
-		total = total + op(3)
+		total = try total + op(3) otherwise panic("out of range")
 	end 'each'
-
 	match h 'held'
-		one(op) then total = total + op(4)
+		one(op) then total = try total + op(4) otherwise panic("out of range")
 		nothing then total = total + 0
 	end 'held'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1191,6 +1214,7 @@ end 'main'
 The closure outlives the frame whose record it captured.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Reader = function() returns Integer
 
 type Counter
@@ -1203,12 +1227,12 @@ end 'Counter'
 
 function makeReader(start Integer) returns Reader
 	let c = Counter.create(start)
-	return function() gives c.n * 2
+	return function() gives try c.n * 2 otherwise panic("out of range")
 end 'makeReader'
 
 function main() returns ExitCode
 	let r = makeReader(21)
-	return r() as ExitCode
+	return try r() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1216,10 +1240,13 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-closure-passed-to-async -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 The coroutine owns the closure it was handed and runs it after the block that built it has ended.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Measure = function() returns Integer
+
 typealias Pending = Promise with Integer
 
 function later(m Measure) returns Integer
@@ -1248,11 +1275,11 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {2}"
-	let f = function(n Integer) gives n + (word.byteLength() as Integer)
+	let f = function(n Integer) gives try n + (word.byteLength() as Integer) otherwise panic("out of range")
 	var g = f
 	let first = g(1)
-	g = function(n Integer) gives n * 2
-	return (first + f(0) + g(1)) as ExitCode
+	g = function(n Integer) gives try n * 2 otherwise panic("out of range")
+	return try (first + f(0) + g(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1266,12 +1293,12 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {2}"
-	let f = function(n Integer) gives n + (word.byteLength() as Integer)
-	var g = function(n Integer) gives n * 2
+	let f = function(n Integer) gives try n + (word.byteLength() as Integer) otherwise panic("out of range")
+	var g = function(n Integer) gives try n * 2 otherwise panic("out of range")
 	g = f
 	let first = g(1)
-	g = function(n Integer) gives n * 3
-	return (first + f(0) + g(1)) as ExitCode
+	g = function(n Integer) gives try n * 3 otherwise panic("out of range")
+	return try (first + f(0) + g(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1286,15 +1313,13 @@ typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {2}"
 	let quiet = function(n Integer) gives n
-	let writer = function(n Integer) gives n + (word.byteLength() as Integer)
+	let writer = function(n Integer) gives try n + (word.byteLength() as Integer) otherwise panic("out of range")
 	var f = quiet
 	var total = 0 as Integer
-
 	for _ in 0 upto 3 'each'
-		total = total + f(1)
+		total = try total + f(1) otherwise panic("out of range")
 		f = writer
 	end 'each'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1313,16 +1338,14 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {2}"
-	let writer = function(n Integer) gives n + (word.byteLength() as Integer)
+	let writer = function(n Integer) gives try n + (word.byteLength() as Integer) otherwise panic("out of range")
 	var total = 0 as Integer
-
 	for _ in 0 upto 3 'each'
 		var f = writer
-		total = total + f(1)
+		total = try total + f(1) otherwise panic("out of range")
 		f = writer
-		total = total + f(2)
+		total = try total + f(2) otherwise panic("out of range")
 	end 'each'
-
 	print("{total}\n")
 	return 0
 end 'main'
@@ -1341,9 +1364,9 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {3}"
-	let f = function(n Integer) gives n + (word.byteLength() as Integer)
+	let f = function(n Integer) gives try n + (word.byteLength() as Integer) otherwise panic("out of range")
 	let g = f.clone()
-	return (f(1) + g(2)) as ExitCode
+	return try (f(1) + g(2)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1354,13 +1377,14 @@ end 'main'
 A closure stored at a type parameter is retained and released through the instance's descriptor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
 
 type Box uses T
 	export var item as T
 
-	static function make(item T) returns Self
-		return Self{item: item}
+	static function make(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'make'
 end 'Box'
 
@@ -1368,9 +1392,9 @@ typealias OpBox = Box with Op
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {4}"
-	let b = OpBox.make(function(n Integer) gives n + (word.byteLength() as Integer))
+	let b = OpBox.make(function(n Integer) gives try n + (word.byteLength() as Integer) otherwise panic("out of range"))
 	let op = b.item
-	return op(2) as ExitCode
+	return try op(2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1381,6 +1405,7 @@ end 'main'
 A union box holding a capturing closure releases it when the box is dropped, unmatched.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
 
 union Held
@@ -1390,7 +1415,7 @@ end 'Held'
 
 function hold(n Integer) returns Held
 	let word = "a word padded long enough to heap allocate {5}"
-	return Held.one(function(k Integer) gives k + n + (word.byteLength() as Integer))
+	return Held.one(function(k Integer) gives try k + n + (word.byteLength() as Integer) otherwise panic("out of range"))
 end 'hold'
 
 function main() returns ExitCode
@@ -1407,6 +1432,7 @@ held one
 ```
 
 <!-- test: closure-capture.error.a-captured-local-is-moved-into-the-closure -->
+<!-- positions: moved -->
 A capture moves an owned local into the closure, so a read of it after the literal is a use after move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1415,7 +1441,7 @@ function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {1}"
 	let f = function() gives word.byteLength() as Integer
 	print("{word}\n")
-	return f() as ExitCode
+	return try f() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1423,21 +1449,22 @@ error E3102: <fragment>:7:10: use of moved value 'word': its ownership moved to 
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-loop-cannot-capture-an-outer-local -->
+<!-- positions: moved -->
 The first trip moves the outer local into its closure, so the second trip's capture reads a moved value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {1}"
 	var thunks = Thunks.create(0)
-
 	for i in 0 upto 2 'each'
 		thunks.push(function() gives word.byteLength() as Integer)
 	end 'each'
-
-	return thunks.count() as ExitCode
+	return try thunks.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1445,10 +1472,12 @@ error E3102: <fragment>:11:32: use of moved value 'word': it was moved in an ear
 ```
 
 <!-- test: closure-capture.error.a-capture-beside-a-consuming-argument -->
+<!-- positions: moved -->
 A call that consumes `word` and a closure in the same argument list that captures it would both own the one
 record, so the consumed argument is a use after move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Held
@@ -1456,14 +1485,14 @@ type Held
 	export let size as Integer
 
 	static function create(text String, measure Thunk) returns Self
-		return Self{text: text, size: measure()}
+		return Self{text: text.clone(), size: measure()}
 	end 'create'
 end 'Held'
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {1}"
 	let held = Held.create(word, measure: function() gives word.byteLength() as Integer)
-	return held.size as ExitCode
+	return try held.size as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1471,10 +1500,12 @@ error E3102: <fragment>:16:25: use of moved value 'word': its ownership moved to
 ```
 
 <!-- test: closure-capture.a-capture-beside-a-borrowing-argument -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A call that only borrows `word` may take, in the same argument list, a closure that captures it: the closure
 owns the record for as long as the call runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function sum(text String, measure Thunk) returns Integer
@@ -1492,10 +1523,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-parameter-stays-readable -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 A captured parameter takes a reference of its own, so the parameter is still the function's to read and the
 caller's argument outlives the closure that was returned.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function measurer(text String) returns Thunk
@@ -1517,10 +1550,12 @@ a word padded long enough to heap allocate 1 44
 ```
 
 <!-- test: closure-capture.a-captured-self-is-shared-with-the-receiver -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 A closure that reads `self` holds a reference to the receiver's record, not a copy of it: a write through the
 receiver after the closure was built is what the closure reads.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Counter
@@ -1553,6 +1588,7 @@ them: the middle closure takes it from the function, and the inner one takes a r
 environment.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Step = function(Integer) returns Integer
 
 function apply(f Step, x Integer) returns Integer
@@ -1562,8 +1598,8 @@ end 'apply'
 function main() returns ExitCode
 	let base = 10
 	let word = "abcd"
-	let outer = function(k Integer) gives apply(function(n Integer) gives n + k + base + (word.byteLength() as Integer), x: 1)
-	return outer(100) as ExitCode
+	let outer = function(k Integer) gives apply(function(n Integer) gives try n + k + base + (word.byteLength() as Integer) otherwise panic("out of range"), x: 1)
+	return try outer(100) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1578,7 +1614,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	var count = 1 as Integer
-	let f = function(n Integer) gives n + count
+	let f = function(n Integer) gives try n + count otherwise panic("out of range")
 	count = count + 1
 	print("{f(10)} {count}\n")
 	return 0
@@ -1589,10 +1625,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-interface-value-keeps-its-witness -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 A value held at an interface type is two words, and the environment captures both: the closure dispatches
 through the witness it was handed, and its drop releases the value through that witness.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 interface Shape
@@ -1695,6 +1733,7 @@ FAIL
 A captured enum value answers `name`, `ordinal` and a struct-backed record's fields inside the closure.
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias Message = function() returns String
 
 type OpMeta
@@ -1738,6 +1777,7 @@ union Shape
 end 'Shape'
 
 function describer(shape Shape) returns Message
+	let shape = shape.clone()
 	return function() gives shape.describe()
 end 'describer'
 
@@ -1816,13 +1856,14 @@ union Shape
 
 	function text() returns String
 		return match self 'shape'
-			circle(label) gives label
-			square(side) gives side
+			circle(label) gives label.clone()
+			square(side) gives side.clone()
 		end 'shape'
 	end 'text'
 end 'Shape'
 
 function reader(shape Shape) returns Message
+	let shape = shape.clone()
 	return function() gives shape.text()
 end 'reader'
 
@@ -1875,10 +1916,12 @@ beta b-
 ```
 
 <!-- test: closure-capture.a-captured-self-answers-its-record-and-a-union-self-its-name -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 `self` in a struct-backed enum's method answers its record's fields, and `self` in a union's method answers
 `name` and `ordinal`, directly and captured.
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias Message = function() returns String
 
 type OpMeta
@@ -1927,11 +1970,14 @@ fail 1 fail
 ```
 
 <!-- test: closure-capture.self-in-a-struct-backed-union-reads-its-backing-field -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 `self` in a struct-backed union's method reads a backing field by its short name, as a binding does, directly
 and captured.
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias Slot = int(0 to 255)
+
 typealias Message = function() returns String
 
 type OpMeta
@@ -1962,9 +2008,11 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.self-in-a-struct-backed-union-still-reads-no-payload -->
+<!-- positions: moved -->
 A payload name stays unreadable through `self`, backing or not.
 ```maxon
 typealias Latency = int(0 to 50)
+
 typealias Slot = int(0 to 255)
 
 type OpMeta
@@ -1999,7 +2047,7 @@ type Holder
 	export let outcome as Outcome
 
 	static function create(outcome Outcome) returns Self
-		return Self{outcome: outcome}
+		return Self{outcome: outcome.clone()}
 	end 'create'
 
 	function label() returns String
@@ -2055,6 +2103,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-bare-enum-field-answers-its-members-directly-and-captured -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 A bare enum field answers its accessors and methods the same way read directly in a method and captured by
 a closure inside one.
 ```maxon
@@ -2104,7 +2153,7 @@ A `var` handed to a parameter its callee reassigns lives in a cell, and a captur
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function fill(dest mutable String, n Integer)
+function fill(mutates dest String, n Integer)
 	dest = "filled {n} padded out long enough to heap allocate"
 end 'fill'
 
@@ -2125,8 +2174,8 @@ A cell-resident scalar is copied into the environment like any other scalar, so 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function bump(dest mutable Integer)
-	dest = dest + 1
+function bump(mutates dest Integer)
+	dest = try dest + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -2145,11 +2194,13 @@ end 'main'
 ### A closure called out of a slot it can rewrite
 
 <!-- test: closure-capture.a-field-closure-that-replaces-itself-keeps-its-captures-while-it-runs -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 The call holds a reference to the closure it reads out of a field for as long as it runs, so a body that
 replaces the field's closure still reads its own captures.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias Step = function(mutable Holder) returns Integer
+
+typealias Step = function(mutates Holder) returns Integer
 
 type Holder
 	export var step as Step
@@ -2159,7 +2210,7 @@ type Holder
 	end 'create'
 
 	export function swap()
-		self.step = function(_ mutable Holder) gives 0
+		self.step = function(mutates _ Holder) gives 0
 	end 'swap'
 end 'Holder'
 
@@ -2170,7 +2221,7 @@ end 'swapThenMeasure'
 
 function main() returns ExitCode
 	let word = "a word padded long enough to heap allocate {1}"
-	let h = Holder.create(function(other mutable Holder) gives swapThenMeasure(other, text: word))
+	let h = Holder.create(function(mutates other Holder) gives swapThenMeasure(other, text: word))
 	print("{h.step(h)} {h.step(h)}\n")
 	return 0
 end 'main'
@@ -2183,9 +2234,11 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-field-closure-replaced-by-its-own-argument-runs-as-read -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 The call holds the closure it reads out of a field before it evaluates its arguments, so an argument that replaces the field's closure does not free the one being called.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Step = function(Integer) returns Integer
 
 type Holder
@@ -2221,15 +2274,17 @@ end 'main'
 `set` destroys the closure it overwrites through the element's own drop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
+
 typealias OpArray = Array with Op
 
 function main() returns ExitCode
 	let label = "a label padded long enough to heap allocate {3}"
-	let ops = OpArray.create(0)
-	ops.push(function(n Integer) gives n + (label.byteLength() as Integer))
-	try ops.set(0, value: function(n Integer) gives n * 2) otherwise panic("one element")
-	let op = try ops.get(0) otherwise panic("one element")
+	var ops = OpArray.create(0)
+	ops.push(function(n Integer) gives try n + (label.byteLength() as Integer) otherwise panic("out of range"))
+	ops.set(0, value: function(n Integer) gives try n * 2 otherwise panic("out of range"))
+	let op = ops.get(0)
 	print("{op(4)}\n")
 	return 0
 end 'main'
@@ -2245,13 +2300,15 @@ end 'main'
 A map that holds a capturing closure as a value releases it with the map.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
+
 typealias OpMap = Map with (Integer, Op)
 
 function main() returns ExitCode
 	let label = "a label padded long enough to heap allocate {3}"
-	let ops = OpMap.create()
-	ops.upsert(1, value: function(n Integer) gives n + (label.byteLength() as Integer))
+	var ops = OpMap.create()
+	ops.upsert(1, value: function(n Integer) gives try n + (label.byteLength() as Integer) otherwise panic("out of range"))
 	print("{ops.count()}\n")
 	return 0
 end 'main'
@@ -2270,20 +2327,23 @@ A module-level `let` and `var` hold function values: a plain function, and a cap
 rebound to and releases at exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
 
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function adder(text String) returns Op
-	return function(n Integer) gives n + (text.byteLength() as Integer)
+	let text = text.clone()
+	return function(n Integer) gives try n + (text.byteLength() as Integer) otherwise panic("out of range")
 end 'adder'
 
 let doubler = twice
 
 function install(text String) returns Op
-	return function(n Integer) gives n * (text.byteLength() as Integer)
+	let text = text.clone()
+	return function(n Integer) gives try n * (text.byteLength() as Integer) otherwise panic("out of range")
 end 'install'
 
 function main() returns ExitCode
@@ -2314,8 +2374,7 @@ function countdown(n Integer) returns Integer
 	if n == 0 'done'
 		return 0
 	end 'done'
-
-	return step(n - 1) + 1
+	return try step(try n - 1 otherwise panic("out of range")) + 1 otherwise panic("out of range")
 end 'countdown'
 
 let step = countdown
@@ -2335,10 +2394,13 @@ end 'main'
 ### A capture beside the call it is an argument of
 
 <!-- test: closure-capture.error.a-capture-of-the-receiver-of-the-call -->
+<!-- positions: moved -->
 The capture moves the receiver into the closure before `push` writes it, so the push is a use after move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 function main() returns ExitCode
@@ -2354,13 +2416,16 @@ error E3102: <fragment>:8:2: use of moved value 'thunks': its ownership moved to
 ### A self field handed by reference inside a closure
 
 <!-- test: closure-capture.error.a-self-field-handed-by-reference-inside-a-closure -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so a closure that hands a captured value to a function that writes it and is returned is refused for its escape first (README, Where it differs from Maxon: Function values) -->
+<!-- positions: moved -->
 A bare self-field name inside a closure is a capture like any other, so a by-reference parameter cannot be
 handed its storage.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
-function setIt(dest mutable Integer) returns Integer
+function setIt(mutates dest Integer) returns Integer
 	dest = 99
 	return dest
 end 'setIt'
@@ -2389,14 +2454,17 @@ error E2013: <fragment>:18:27: cannot pass 'n' to a function that writes paramet
 ```
 
 <!-- test: closure-capture.error.a-captured-value-handed-to-a-conformer-that-writes-it-is-refused -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so a closure that hands a captured value to a function that writes it and is returned is refused for its escape first (README, Where it differs from Maxon: Function values) -->
+<!-- positions: moved -->
 A closure that calls through an interface hands the position its conformer writes the closure's own copy of `start`,
 so the write cannot reach the original and the call is refused.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Thunk = function() returns Wide
 
 interface Bumper
-	function bump(n mutable Wide) returns Wide
+	function bump(mutates n Wide) returns Wide
 end 'Bumper'
 
 type Doubler implements Bumper
@@ -2406,7 +2474,7 @@ type Doubler implements Bumper
 		return Self{seed: seed}
 	end 'create'
 
-	function bump(n mutable Wide) returns Wide
+	function bump(mutates n Wide) returns Wide
 		n = 50
 		return n
 	end 'bump'
@@ -2428,15 +2496,19 @@ error E2013: <fragment>:23:28: cannot pass 'start' to a function that writes arg
 ### A captured Promise
 
 <!-- test: closure-capture.a-captured-promise-moves-into-the-closure -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A capture moves the promise into the closure, so the green thread stays alive for as long as the closure does
 and runs at the next yield, after the frame that spawned it has ended. `main`'s two yields let `setFlag` run
 to completion on the strand, so the closure's `isComplete()` read answers through a promise that is still
 alive.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Thunk = function() returns Integer
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias FlagCell = SharedValue with Integer
 
 function setFlag(flag FlagCell) returns Integer
@@ -2471,10 +2543,13 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-promise-is-released-with-the-closure -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 A closure that never runs releases the promise it captured when it is dropped.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias Thunk = function() returns Integer
 
 function plain() returns Integer
@@ -2505,9 +2580,11 @@ built
 ```
 
 <!-- test: closure-capture.error.a-captured-promise-is-not-awaited-inside-the-closure -->
+<!-- positions: moved -->
 The closure owns the promise and may run more than once, so its body cannot give it away.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function plain() returns Integer
@@ -2522,7 +2599,7 @@ end 'later'
 
 function main() returns ExitCode
 	let f = later()
-	return f() as ExitCode
+	return try f() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2530,9 +2607,12 @@ error E3141: <fragment>:12:26: a promise cannot be borrowed through 'await': it 
 ```
 
 <!-- test: closure-capture.error.a-captured-promise-read-after-the-literal -->
+<!-- skip: language difference: a closure does not capture a promise (E3141), since its body may run any number of times and a promise is awaited once (README, Where it differs from Maxon: a closure does not capture a promise) -->
+<!-- positions: moved -->
 The capture consumed the promise, so awaiting it in the frame afterwards is a use after move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
 
 function plain() returns Integer
@@ -2565,7 +2645,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias Op = function(Integer) returns Integer
 
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function apply(f Op, x Integer) returns Integer
@@ -2574,8 +2654,8 @@ end 'apply'
 
 function main() returns ExitCode
 	let cmp = twice
-	let triple = function(n Integer) gives n * 3
-	let f = function(n Integer) gives apply(cmp, x: n) + apply(triple, x: n)
+	let triple = function(n Integer) gives try n * 3 otherwise panic("out of range")
+	let f = function(n Integer) gives try apply(cmp, x: n) + apply(triple, x: n) otherwise panic("out of range")
 	print("{f(1)} {cmp(2)} {triple(2)}\n")
 	return 0
 end 'main'
@@ -2593,14 +2673,14 @@ A captured function value is called by its name inside the closure, as it would 
 typealias Integer = int(i64.min to i64.max)
 
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
 	let cmp = twice
 	let word = "a word padded long enough to heap allocate {1}"
-	let measure = function(n Integer) gives n + (word.byteLength() as Integer)
-	let f = function(n Integer) gives cmp(n) + measure(n)
+	let measure = function(n Integer) gives try n + (word.byteLength() as Integer) otherwise panic("out of range")
+	let f = function(n Integer) gives try cmp(n) + measure(n) otherwise panic("out of range")
 	print("{f(1)} {cmp(2)}\n")
 	return 0
 end 'main'
@@ -2618,8 +2698,11 @@ A closure holds a counted reference to every record it captures, so storing it i
 graphs makes a cycle no drop can release. The store is refused.
 
 <!-- test: closure-capture.error.a-closure-stored-into-a-field-of-self-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Counter
@@ -2646,8 +2729,11 @@ error E3183: <fragment>:14:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-stored-into-a-field-of-a-parameter-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Counter
@@ -2674,8 +2760,11 @@ error E3183: <fragment>:15:11: this closure captures 'h' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-bound-first-then-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Counter
@@ -2703,9 +2792,13 @@ error E3183: <fragment>:15:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-pushed-into-an-array-field-of-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 type Counter
@@ -2732,9 +2825,13 @@ error E3183: <fragment>:15:19: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-set-into-an-array-field-of-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 type Counter
@@ -2763,8 +2860,11 @@ error E3183: <fragment>:18:28: this closure captures 'h' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-union-payload-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 union Armed
@@ -2797,9 +2897,11 @@ error E3183: <fragment>:19:16: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.a-closure-stored-into-a-record-it-does-not-capture -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 A closure that captures one record may be stored into another.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Counter
@@ -2827,9 +2929,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-struct-literal-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A closure inside a struct literal is held by the record the literal builds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Counter
@@ -2864,9 +2969,12 @@ error E3183: <fragment>:22:9: this value holds a closure that captures 'c' and i
 ```
 
 <!-- test: closure-capture.error.a-closure-in-a-tuple-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A tuple holds its closure as a record field does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -2897,10 +3005,14 @@ error E3183: <fragment>:18:15: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-closure-in-an-array-literal-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 An array literal holds each element it is built from.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 type Counter
@@ -2927,10 +3039,14 @@ error E3183: <fragment>:15:16: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-local-array-holding-the-closure-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A container filled first and stored afterwards holds what was pushed into it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 type Counter
@@ -2959,9 +3075,12 @@ error E3183: <fragment>:17:16: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-closure-chosen-by-a-ternary-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A merge of two closures may be either of them.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -2993,8 +3112,11 @@ error E3183: <fragment>:19:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-assigned-in-an-if-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3011,11 +3133,9 @@ type Counter
 
 	function arm(live bool)
 		var chosen = idle
-
 		if live 'arming'
 			chosen = function() gives self.n
 		end 'arming'
-
 		self.read = chosen
 	end 'arm'
 end 'Counter'
@@ -3031,8 +3151,11 @@ error E3183: <fragment>:24:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-chosen-by-a-match-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 enum Mode
@@ -3057,7 +3180,6 @@ type Counter
 			quiet gives idle
 			live gives function() gives self.n
 		end 'mode'
-
 		self.read = chosen
 	end 'arm'
 end 'Counter'
@@ -3073,8 +3195,11 @@ error E3183: <fragment>:28:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-assigned-in-a-loop-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3091,11 +3216,9 @@ type Counter
 
 	function arm(rounds Integer)
 		var chosen = idle
-
 		for i in 0 upto rounds 'eachRound'
 			chosen = function() gives self.n + i
 		end 'eachRound'
-
 		self.read = chosen
 	end 'arm'
 end 'Counter'
@@ -3111,9 +3234,12 @@ error E3183: <fragment>:24:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-clone-of-the-closure-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A clone of a closure shares its record.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3145,9 +3271,12 @@ error E3183: <fragment>:19:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-returned-by-a-call-stored-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A callee that hands back its argument hands back the closure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3182,10 +3311,13 @@ error E3183: <fragment>:22:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-a-callee-builds-stored-into-the-var-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 The closure is built by a callee that captures its argument, so this function never names a capture — the
 refusal names the record by the `var` the store is written through.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Counter
@@ -3212,9 +3344,12 @@ error E3183: <fragment>:20:11: this closure captures 'c' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-capturing-a-closure-stored-into-what-the-inner-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A closure holds everything the closures it captures hold.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3246,9 +3381,12 @@ error E3183: <fragment>:19:15: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-handed-to-a-method-that-stores-it-into-its-receiver -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A callee that stores its argument into its receiver stores the closure there.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3283,8 +3421,11 @@ error E3183: <fragment>:22:16: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-handed-to-a-method-of-the-parameter-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3319,9 +3460,12 @@ error E3183: <fragment>:23:12: this closure captures 'h' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.a-closure-a-closure-body-stores-into-what-it-captures -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 The rule holds inside a closure body, for a record it captured.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3358,10 +3502,13 @@ error E3183: <fragment>:23:45: this closure captures 'self' and is stored into a
 ```
 
 <!-- test: closure-capture.error.a-closure-capturing-a-borrowed-field-stored-into-that-field -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A captured borrow of a field is held too: storing the closure into the record the borrow names closes a cycle no drop can release, and the cycle check refuses the store.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3404,6 +3551,7 @@ error E3183: <fragment>:27:21: this closure captures 'held' and is stored into a
 A closure that captures a copy of a field holds no reference to the record, so storing it there is legal.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3419,15 +3567,15 @@ type Counter
 		return Self{n: 7, label: "a label padded long enough to heap allocate {1}", read: idle}
 	end 'create'
 
-	export function arm()
+	export function arm(mutates self)
 		let count = self.n
 		let copy = self.label.clone()
-		self.read = function() gives count + (copy.byteLength() as Integer) - (copy.byteLength() as Integer)
+		self.read = function() gives try count + (copy.byteLength() as Integer) - (copy.byteLength() as Integer) otherwise panic("out of range")
 	end 'arm'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	c.arm()
 	print("{c.read()}\n")
 	return 0
@@ -3444,6 +3592,7 @@ end 'main'
 A closure capturing one record's borrowed field may be stored into a sibling record: neither reaches the other.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3467,14 +3616,14 @@ type Counter
 		return Self{left: Inner.create(3), right: Inner.create(4)}
 	end 'create'
 
-	export function arm()
-		let borrowed = self.left
+	export function arm(mutates self)
+		let borrowed = self.left.clone()
 		self.right.read = function() gives borrowed.n
 	end 'arm'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	c.arm()
 	print("{c.right.read()}\n")
 	return 0
@@ -3488,9 +3637,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-stored-into-a-fresh-record-another-fresh-record-holds -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 Two records built in one function close a cycle as two handed in would: the closure captures the record that holds the one it is stored into.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3532,10 +3684,14 @@ error E3183: <fragment>:35:11: this closure captures 'b' and is stored into a re
 ```
 
 <!-- test: closure-capture.error.an-array-of-closures-appended-into-what-they-capture -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 Appending an array of function values shares its closures with the receiver.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 type Counter
@@ -3564,9 +3720,12 @@ error E3183: <fragment>:18:10: this value holds a closure that captures 'h' and 
 ```
 
 <!-- test: closure-capture.error.a-callee-stores-a-closure-capturing-one-argument-into-the-other-handed-one-record -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 A callee that stores a closure capturing one parameter into another closes a cycle when both arguments are one record.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3604,6 +3763,7 @@ error E3183: <fragment>:23:10: this value holds a closure that captures 'c' and 
 A field read before it is overwritten names the record it held then, so a closure capturing that record may be stored into the record that replaced it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3626,15 +3786,15 @@ type Panel
 		return Self{left: Button.create(1)}
 	end 'create'
 
-	export function rewire()
-		let old = self.left
+	export function rewire(mutates self)
+		let old = self.left.clone()
 		self.left = Button.create(2)
 		self.left.onClick = function() gives old.n
 	end 'rewire'
 end 'Panel'
 
 function main() returns ExitCode
-	let p = Panel.create()
+	var p = Panel.create()
 	p.rewire()
 	print("{p.left.onClick()} {p.left.n}\n")
 	return 0
@@ -3648,9 +3808,11 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-closure-capturing-one-field-of-a-fresh-record-stored-into-its-sibling -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 Each field of a record built in the function holds what was stored into it, so a closure capturing one field may be stored into its sibling.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3704,6 +3866,7 @@ end 'main'
 A call through a function value lands only on a body taking exactly its arguments, so a function of another arity that stores a closure is not consulted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3719,18 +3882,19 @@ type Counter
 	end 'create'
 end 'Counter'
 
-function wire(target Counter, source Counter)
+function wire(mutates target Counter, source Counter)
+	let source = source.clone()
 	target.read = function() gives source.n
 end 'wire'
 
 function readTwice(c Counter) returns Integer
-	let reader = function(t Counter) gives t.n + c.n
+	let reader = function(t Counter) gives try t.n + c.n otherwise panic("out of range")
 	return reader(c)
 end 'readTwice'
 
 function main() returns ExitCode
 	let wiring = wire
-	let a = Counter.create(1)
+	var a = Counter.create(1)
 	let b = Counter.create(2)
 	wiring(a, b)
 	print("{a.read()} {readTwice(b)}\n")
@@ -3745,9 +3909,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-stored-into-the-local-it-captured -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
+<!-- positions: moved -->
 Capturing a local moves it into the closure, so storing the closure into that local's record afterwards uses a moved value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -3774,6 +3941,7 @@ error E3102: <fragment>:20:2: use of moved value 'h': its ownership moved to the
 ```
 
 <!-- test: closure-capture.a-closure-writing-a-captured-parameter-writes-the-functions-parameter -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
 A parameter a closure captures is the caller's record, retained: a write through it in the closure's body is a write of the parameter, so the `let` handed to `bump` is written.
 
 ```maxon
@@ -3812,10 +3980,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-captured-parameter-written-through-a-closure-handed-to-a-callee-or-nested-in-another -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The write happens wherever the closure is called, so a closure handed to a callee that calls it, and a closure written inside another closure, write the captured parameter alike.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Thunk = function() returns Count mutates captures
 
 type Box
@@ -3895,6 +4065,8 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-closure-writing-within-a-captured-parameter-writes-a-frozen-record -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A closure that writes the record a captured parameter's field holds writes the graph the parameter denotes, which a frozen record is refused by.
 
 ```maxon
@@ -3927,7 +4099,7 @@ function bump(o Outer) returns Count
 end 'bump'
 
 function main() returns ExitCode
-	let g = freeze Outer.create(2)
+	let g = freeze(Outer.create(2))
 	let r = bump(g)
 	print("{g.inner.n}{r}\n")
 	return 0
@@ -3938,6 +4110,8 @@ error E3207: <fragment>:32:15: 'bump' writes 'o' (line 26: `let f = function() g
 ```
 
 <!-- test: closure-capture.error.a-captured-parameter-written-within-by-a-closure-handed-to-a-callee-writes-a-frozen-record -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The closure is handed to a callee that calls it; the write is the same wherever the closure runs.
 
 ```maxon
@@ -3976,7 +4150,7 @@ function bump(o Outer) returns Count
 end 'bump'
 
 function main() returns ExitCode
-	let g = freeze Outer.create(2)
+	let g = freeze(Outer.create(2))
 	let r = bump(g)
 	print("{g.inner.n}{r}\n")
 	return 0
@@ -3987,6 +4161,7 @@ error E3207: <fragment>:38:15: 'bump' writes 'o' (line 32: `let f = function() g
 ```
 
 <!-- test: closure-capture.a-closure-writing-within-a-captured-parameter-writes-a-local-let -->
+<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (README, Where it differs from Maxon: Function values) -->
 A closure that writes inside the record a captured `let` holds writes it, as the same write in the body does.
 
 ```maxon
@@ -4033,10 +4208,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.an-escaping-closure-that-writes-a-captured-parameter-keeps-it -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (README, Where it differs from Maxon: Function values) -->
 `arm` returns a closure that captures `b` and writes it, so the parameter outlives the call; handing `arm` a `let` is accepted, and `main` reads the write.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Bump = function() returns Count mutates captures
 
 type Box
@@ -4076,6 +4253,7 @@ The closure stored in the slot outlives `arm`, so it keeps every record it captu
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Read = function() returns Count
 
 type Box
@@ -4094,12 +4272,13 @@ type Slot
 	end 'create'
 end 'Slot'
 
-function arm(b Box, slot mutable Slot)
+function arm(b Box, mutates slot Slot)
+	let b = b.clone()
 	slot.show = function() gives b.n
 end 'arm'
 
 function main() returns ExitCode
-	let slot = Slot.create()
+	var slot = Slot.create()
 	let b = Box.create(1)
 	arm(b, slot: slot)
 	print("{slot.show()} {b.n}\n")
@@ -4114,10 +4293,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-let-captured-by-an-escaping-closure-that-returns-it-is-accepted -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (README, Where it differs from Maxon: Function values) -->
 The closure stored in the slot hands back the record it captured, so `main` writes it through `x`; the escaping closure keeps `b`, and handing it the `let` is accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Get = function() returns Box
 
 type Box
@@ -4136,7 +4317,7 @@ type Slot
 	end 'create'
 end 'Slot'
 
-function arm(b Box, slot mutable Slot)
+function arm(b Box, mutates slot Slot)
 	slot.get = function() gives b
 end 'arm'
 
@@ -4158,10 +4339,12 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-let-captured-by-an-escaping-closure-read-through-another-function-is-accepted -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape, so the fix captures a clone of the parameter, and the test, which reads what the closure shares with its caller, runs to another answer (README, Where it differs from Maxon: Function values) -->
 The same closure called from `fetch`, so nothing in `main`'s body links `x` to `b`; handing it the `let` is accepted.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Get = function() returns Box
 
 type Box
@@ -4180,7 +4363,7 @@ type Slot
 	end 'create'
 end 'Slot'
 
-function arm(b Box, slot mutable Slot)
+function arm(b Box, mutates slot Slot)
 	slot.get = function() gives b
 end 'arm'
 
@@ -4206,11 +4389,14 @@ end 'main'
 ```
 
 <!-- test: closure-capture.a-parameter-kept-through-a-recursive-callee-beside-a-closure-is-accepted -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 `arm` captures `b` in an escaping closure and also hands it to `helper`, which pushes it into an array; each keeps it, and the two functions calling each other changes nothing.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Boxes = Array with Box
+
 typealias Read = function() returns Count
 
 type Box
@@ -4229,15 +4415,14 @@ type Slot
 	end 'create'
 end 'Slot'
 
-function arm(b Box, depth Count, slot mutable Slot, kept mutable Boxes)
+function arm(b Box, depth Count, mutates slot Slot, mutates kept Boxes)
 	slot.show = function() gives b.n
-
 	if depth > 0 'deeper'
 		helper(b, depth: 0, slot: slot, kept: kept)
 	end 'deeper'
 end 'arm'
 
-function helper(b Box, depth Count, slot mutable Slot, kept mutable Boxes)
+function helper(b Box, depth Count, mutates slot Slot, mutates kept Boxes)
 	kept.push(b)
 	arm(b, depth: depth, slot: slot, kept: kept)
 end 'helper'
@@ -4264,7 +4449,9 @@ end 'main'
 A closure written as an element of a returned array literal keeps the record it captured.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Reader = function() returns Integer
+
 typealias Readers = Array with Reader
 
 type Counter
@@ -4277,13 +4464,13 @@ end 'Counter'
 
 function makeReaders(start Integer) returns Readers
 	let c = Counter.create(start)
-	return [function() gives 1, function() gives c.n * 2, function() gives 3]
+	return [function() gives 1, function() gives try c.n * 2 otherwise panic("out of range"), function() gives 3]
 end 'makeReaders'
 
 function main() returns ExitCode
 	let readers = makeReaders(21)
 	let r = try readers.get(1) otherwise return 1
-	return r() as ExitCode
+	return try r() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4295,7 +4482,9 @@ The returned literal carries a closure that writes `b`; handing `arm` the `let` 
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Bump = function() returns Count mutates captures
+
 typealias Bumps = Array with Bump
 
 type Box
@@ -4306,12 +4495,13 @@ type Box
 	end 'create'
 end 'Box'
 
-function zero(b Box) returns Count
+function zero(mutates b Box) returns Count
 	b.n = 9
 	return 0
 end 'zero'
 
 function arm(b Box) returns Bumps
+	let b = b.clone()
 	return [function() gives zero(b)]
 end 'arm'
 
@@ -4334,7 +4524,9 @@ A closure in the returned literal keeps `b` as a closure returned bare does, whe
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Read = function() returns Count
+
 typealias Reads = Array with Read
 
 type Box
@@ -4346,6 +4538,7 @@ type Box
 end 'Box'
 
 function arm(b Box) returns Reads
+	let b = b.clone()
 	return [function() gives b.n]
 end 'arm'
 
@@ -4364,11 +4557,16 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-nested-array-literal-of-closures-pushed-into-what-they-capture -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 The inner literal is an element of an array `self` holds, so the closure in it would be held by the record it captures.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
+
 typealias Groups = Array with Thunks
 
 type Counter
@@ -4395,10 +4593,14 @@ error E3183: <fragment>:16:20: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-returned-array-literal-of-closures-stored-into-what-they-capture -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 The literal a callee returns holds a closure over `h`, and storing it into `h` closes the cycle.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Thunks = Array with Thunk
 
 type Counter
@@ -4429,9 +4631,12 @@ error E3183: <fragment>:20:12: this value holds a closure that captures 'h' and 
 ```
 
 <!-- test: closure-capture.error.a-closure-cycle-is-found-after-a-refused-function-body-first-named-a-closure-free-type -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 The type `Plain`, which holds no closure, is first named inside the function body that is refused, and `Wrap`, which holds one, is the next type the file names. The closure reference cycle through `Wrap` is still found.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function refused()
@@ -4491,9 +4696,12 @@ error E3183: <fragment>:29:15: this value holds a closure that captures 'self' a
 ```
 
 <!-- test: closure-capture.error.a-closure-cycle-is-found-after-a-refused-function-body-first-built-a-closure-free-instance -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 The same with generic instances: `Box with Plain`, which holds no closure, is first built inside the function body that is refused, and `Box with Wrap`, which holds one, is the next instance the file builds. The closure reference cycle through `Box with Wrap` is still found.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 type Box uses T
@@ -4561,6 +4769,7 @@ error E3183: <fragment>:51:16: this value holds a closure that captures 'pocket'
 Two capturing closures of one shape, `writer` and `reader`, are both bound with `let`. A call through a local `let` closure value is judged against the one closure the value names, so `reader(box)` is accepted over a frozen `box` although the sibling `writer` writes its parameter, and `writer(box)` is refused. A value that was reassigned, or that a branch or a loop merged, may name any closure of its shape, so a call through it is judged against all of them.
 
 <!-- test: closure-capture.a-call-through-a-local-closure-is-judged-against-the-closure-it-names -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 `reader` only reads `box`, so `reader(box)` is accepted with the `let` `box`. `writer` writes through its parameter and is called on a `var`.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4598,6 +4807,8 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-local-closure-that-writes-its-parameter-refuses-a-frozen-argument -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `writer` writes through its parameter, so handing it the frozen `box` is refused at the call.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4616,7 +4827,7 @@ function bump(b Box, step Tally) returns Tally
 end 'bump'
 
 function main() returns ExitCode
-	let box = freeze Box.create(1)
+	let box = freeze(Box.create(1))
 	var scratch = Box.create(5)
 	let step = 2 as Tally
 	let writer = function(b Box) gives bump(b, step: step)
@@ -4632,6 +4843,7 @@ error E3207: <fragment>:24:16: the closure at <fragment>:21:15 writes 'b' (it ca
 ```
 
 <!-- test: closure-capture.a-call-through-a-local-closure-that-only-reads-takes-a-frozen-argument-beside-a-writer -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 `reader(box)` reaches only `reader`, which reads its parameter, so the frozen `box` is accepted though a closure of the same shape beside it writes its own parameter.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4650,7 +4862,7 @@ function bump(b Box, step Tally) returns Tally
 end 'bump'
 
 function main() returns ExitCode
-	let box = freeze Box.create(1)
+	let box = freeze(Box.create(1))
 	let scratch = Box.create(5)
 	let step = 2 as Tally
 	let writer = function(b Box) gives bump(b, step: step)
@@ -4669,6 +4881,8 @@ end 'main'
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-reassigned-closure-value-is-judged-against-every-closure-of-its-shape -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `f` names `reader` or `writer` depending on the branch, so the call through it is judged against both.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4687,7 +4901,7 @@ function bump(b Box, step Tally) returns Tally
 end 'bump'
 
 function main() returns ExitCode
-	let box = freeze Box.create(1)
+	let box = freeze(Box.create(1))
 	let step = 2 as Tally
 	let writer = function(b Box) gives bump(b, step: step)
 	let reader = function(b Box) gives b.weight + step
@@ -4705,6 +4919,8 @@ error E3207: <fragment>:26:11: the closure at <fragment>:20:15 writes 'b' (it ca
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-loop-carried-closure-value-is-judged-against-every-closure-of-its-shape -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The loop assigns a writing closure to `f`, so the call at the top of the next trip may reach it.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4723,7 +4939,7 @@ function bump(b Box, step Tally) returns Tally
 end 'bump'
 
 function main() returns ExitCode
-	let box = freeze Box.create(1)
+	let box = freeze(Box.create(1))
 	let step = 2 as Tally
 	let reader = function(b Box) gives b.weight + step
 	var f = reader
@@ -4741,6 +4957,8 @@ error E3207: <fragment>:24:20: the closure at <fragment>:25:7 writes 'b' (it cal
 ```
 
 <!-- test: closure-capture.error.a-call-through-a-merged-closure-value-is-judged-against-the-whole-shape-even-when-only-readers-reach-it -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Every closure `f` is assigned in the loop only reads, but the value is merged across the loop's back edge, so it is judged against the whole shape, including the `writer` that is called elsewhere.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4759,7 +4977,7 @@ function bump(b Box, step Tally) returns Tally
 end 'bump'
 
 function main() returns ExitCode
-	let box = freeze Box.create(1)
+	let box = freeze(Box.create(1))
 	var scratch = Box.create(5)
 	let step = 2 as Tally
 	let writer = function(b Box) gives bump(b, step: step)
@@ -4783,6 +5001,8 @@ error E3207: <fragment>:26:20: the closure at <fragment>:21:15 writes 'b' (it ca
 A closure that hands its parameter to a `Holder` keeps it in an `immutable` field. A call that lands on such a closure and hands it a mutable value is refused, and the message names the closure the call reaches that keeps the argument, in the lifted closure's own name: the first closure in source order that keeps it when several do. A closure that only reads the argument is not named.
 
 <!-- test: closure-capture.error.a-refused-kept-argument-of-a-local-closure-call-names-that-closure -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `reader(v)` reaches only `reader`, which keeps nothing. `keeper(v)` reaches only `keeper`, the second closure literal of `main`, which keeps `b` in an `immutable` field of a `Holder`, so only it is refused and the refusal names it.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4796,7 +5016,7 @@ type Box
 end 'Box'
 
 type Holder
-	let held as immutable Box
+	let held as frozen with Box
 
 	static function create(held Box) returns Self
 		return Self{held: held}
@@ -4824,6 +5044,8 @@ error E3207: <fragment>:30:16: the closure at <fragment>:27:15 needs 'b' frozen 
 ```
 
 <!-- test: closure-capture.error.a-refused-kept-argument-of-a-merged-closure-call-names-the-closure-that-keeps-it -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `f` names `reader` or `keeper`. Only `keeper` keeps `b`, so the refusal names `keeper`, the second closure literal, though `reader` is the first member of the shape.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4837,7 +5059,7 @@ type Box
 end 'Box'
 
 type Holder
-	let held as immutable Box
+	let held as frozen with Box
 
 	static function create(held Box) returns Self
 		return Self{held: held}
@@ -4868,6 +5090,8 @@ error E3207: <fragment>:33:11: the closure at <fragment>:27:15 needs 'b' frozen 
 ```
 
 <!-- test: closure-capture.error.a-refused-kept-argument-of-a-merged-closure-call-names-the-first-closure-that-keeps-it -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `f` names `reader`, `keeperA` or `keeperB`. Both keepers keep `b`, and the refusal names the first of them in source order.
 ```maxon
 typealias Tally = int(0 to 1000000)
@@ -4881,7 +5105,7 @@ type Box
 end 'Box'
 
 type Holder
-	let held as immutable Box
+	let held as frozen with Box
 
 	static function create(held Box) returns Self
 		return Self{held: held}
@@ -4901,11 +5125,9 @@ function main() returns ExitCode
 	if step > 1 'first'
 		f = keeperA
 	end 'first'
-
 	if step > 2 'second'
 		f = keeperB
 	end 'second'
-
 	var v = Box.create(1)
 	let k = f(v)
 	v.weight = k
@@ -4922,12 +5144,17 @@ error E3207: <fragment>:39:11: the closure at <fragment>:27:16 needs 'b' frozen 
 Two closures of one shape reach one call through a parameter. One of them also pushes onto a module-level `let` array, which is refused for the write, and the cycle the other closure closes through the parameter is reported once, at the call.
 
 <!-- test: closure-capture.error.a-closure-pushing-onto-a-module-let-beside-a-plain-closure-of-its-shape -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `storePlain` and `storeAndStash` share the shape `Wire`; `storeAndStash` also pushes onto the module-level `Hub` array. The cycle both close when `drive` hands them one record twice is found at the call in `drive`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Tally = int(0 to 1000000)
-typealias Wire = function(mutable Counter, mutable Counter) returns Tally
+
+typealias Wire = function(mutates Counter, mutates Counter) returns Tally
 
 function idle() returns Integer
 	return 0
@@ -4944,18 +5171,18 @@ end 'Counter'
 
 let Hub = [0 as Integer]
 
-function storePlain(t mutable Counter, p mutable Counter) returns Tally
+function storePlain(mutates t Counter, mutates p Counter) returns Tally
 	t.read = function() gives p.n
 	return 0
 end 'storePlain'
 
-function storeAndStash(t mutable Counter, p mutable Counter) returns Tally
+function storeAndStash(mutates t Counter, mutates p Counter) returns Tally
 	t.read = function() gives p.n
 	Hub.push(1)
 	return 0
 end 'storeAndStash'
 
-function drive(f Wire, c mutable Counter) returns Tally
+function drive(f Wire, mutates c Counter) returns Tally
 	return f(c, c)
 end 'drive'
 
@@ -4972,12 +5199,17 @@ error E3183: <fragment>:34:10: this value holds a closure that captures 'c' and 
 ```
 
 <!-- test: closure-capture.error.a-closure-pushing-onto-a-module-let-before-a-plain-closure-of-its-shape -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The same two closures called in the other order.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Tally = int(0 to 1000000)
-typealias Wire = function(mutable Counter, mutable Counter) returns Tally
+
+typealias Wire = function(mutates Counter, mutates Counter) returns Tally
 
 function idle() returns Integer
 	return 0
@@ -4994,18 +5226,18 @@ end 'Counter'
 
 let Hub = [0 as Integer]
 
-function storePlain(t mutable Counter, p mutable Counter) returns Tally
+function storePlain(mutates t Counter, mutates p Counter) returns Tally
 	t.read = function() gives p.n
 	return 0
 end 'storePlain'
 
-function storeAndStash(t mutable Counter, p mutable Counter) returns Tally
+function storeAndStash(mutates t Counter, mutates p Counter) returns Tally
 	t.read = function() gives p.n
 	Hub.push(1)
 	return 0
 end 'storeAndStash'
 
-function drive(f Wire, c mutable Counter) returns Tally
+function drive(f Wire, mutates c Counter) returns Tally
 	return f(c, c)
 end 'drive'
 
@@ -5026,9 +5258,12 @@ error E3183: <fragment>:34:10: this value holds a closure that captures 'c' and 
 A closure that captures two parameters and is stored into a record either of them may be closes a cycle through both. The refusal names the parameter declared first, not the one the closure mentions first.
 
 <!-- test: closure-capture.error.a-store-meeting-two-records-names-the-parameter-declared-first -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 `target` is `first` or `second`, and the closure captures `second` before `first`. The store is refused once, naming `first`, the parameter declared first. The call in `main` is refused for each argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function idle() returns Integer
@@ -5067,12 +5302,17 @@ error E3183: <fragment>:26:10: this value holds a closure that captures 'x' and 
 `make0` and `make1` each return a closure of shape `Op` that captures `next`, an `Op`, and calls it with the arguments permuted. Each of those closures is both a body a call through an `Op` may land on and a caller of that same set, so what one stores reaches the others one permutation at a time. The summaries settle to the same fixed point whichever of `make0` and `make1` is declared first: each closure's refusal names the same record, and only the lines move.
 
 <!-- test: closure-capture.error.closures-calling-through-their-own-shape-settle-the-same-with-make0-declared-first -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 `make0` is declared first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Tally = int(0 to 1000000)
-typealias Op = function(mutable Counter, mutable Counter, mutable Counter) returns Tally
+
+typealias Op = function(mutates Counter, mutates Counter, mutates Counter) returns Tally
 
 function idle() returns Integer
 	return 0
@@ -5087,20 +5327,20 @@ type Counter
 	end 'create'
 end 'Counter'
 
-function base(t mutable Counter, p mutable Counter, q mutable Counter) returns Tally
+function base(mutates t Counter, mutates p Counter, mutates q Counter) returns Tally
 	q.read = function() gives t.n
 	return 0
 end 'base'
 
 function make0(next Op) returns Op
-	return function(t mutable Counter, p mutable Counter, q mutable Counter) gives next(q, t, q)
+	return function(mutates t Counter, mutates p Counter, mutates q Counter) gives next(q, t, q)
 end 'make0'
 
 function make1(next Op) returns Op
-	return function(t mutable Counter, p mutable Counter, q mutable Counter) gives next(p, q, t)
+	return function(mutates t Counter, mutates p Counter, mutates q Counter) gives next(p, q, t)
 end 'make1'
 
-function drive(f Op, a mutable Counter, b mutable Counter) returns Tally
+function drive(f Op, mutates a Counter, mutates b Counter) returns Tally
 	return f(a, b, b)
 end 'drive'
 
@@ -5123,12 +5363,17 @@ error E3183: <fragment>:43:34: this value holds a closure that captures 'x' and 
 ```
 
 <!-- test: closure-capture.error.closures-calling-through-their-own-shape-settle-the-same-with-make1-declared-first -->
+<!-- skip: language difference: a closure owns what it captures or borrows it without escaping, so the cycle that E3183 guards against cannot be made (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 `make1` is declared first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Tally = int(0 to 1000000)
-typealias Op = function(mutable Counter, mutable Counter, mutable Counter) returns Tally
+
+typealias Op = function(mutates Counter, mutates Counter, mutates Counter) returns Tally
 
 function idle() returns Integer
 	return 0
@@ -5143,20 +5388,20 @@ type Counter
 	end 'create'
 end 'Counter'
 
-function base(t mutable Counter, p mutable Counter, q mutable Counter) returns Tally
+function base(mutates t Counter, mutates p Counter, mutates q Counter) returns Tally
 	q.read = function() gives t.n
 	return 0
 end 'base'
 
 function make1(next Op) returns Op
-	return function(t mutable Counter, p mutable Counter, q mutable Counter) gives next(p, q, t)
+	return function(mutates t Counter, mutates p Counter, mutates q Counter) gives next(p, q, t)
 end 'make1'
 
 function make0(next Op) returns Op
-	return function(t mutable Counter, p mutable Counter, q mutable Counter) gives next(q, t, q)
+	return function(mutates t Counter, mutates p Counter, mutates q Counter) gives next(q, t, q)
 end 'make0'
 
-function drive(f Op, a mutable Counter, b mutable Counter) returns Tally
+function drive(f Op, mutates a Counter, mutates b Counter) returns Tally
 	return f(a, b, b)
 end 'drive'
 
@@ -5183,8 +5428,10 @@ error E3183: <fragment>:43:34: this value holds a closure that captures 'x' and 
 `var g = b` and `g = b` hold the one closure `b` names, whatever the type of `b` says about its captures.
 
 <!-- test: closure-capture.a-mutates-captures-closure-held-in-a-local-let-is-copied-into-a-var -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Bump = function() returns Tally mutates captures
 
 type Total
@@ -5212,7 +5459,6 @@ function main() returns ExitCode
 	let first = g()
 	let second = b()
 	print("{first} {second}\n")
-
 	var h = make()
 	h = b
 	print("{h()}\n")
@@ -5230,11 +5476,14 @@ end 'main'
 <!-- test: a-closure-cast-to-another-function-alias-outlives-its-var-being-reassigned -->
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Callback = function() returns Small
+
 typealias Other = function() returns Small
 
 function make(label String) returns Callback
-	return function() gives label.count() as Small
+	let label = label.clone()
+	return function() gives try label.count() as Small otherwise panic("out of range")
 end 'make'
 
 function main() returns ExitCode
@@ -5244,7 +5493,6 @@ function main() returns ExitCode
 	let n = 5
 	print("{n}\n")
 	print("{g()} {f()}\n")
-
 	return 0
 end 'main'
 ```

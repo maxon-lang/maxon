@@ -68,7 +68,7 @@ end 'E'
 function pick(n Small) returns Small throws E
 	let r = match n 'k'
 		1 gives 5
-		default throws E.p(Box.make().name)
+		default throws E.p(Box.make().name.clone())
 	end 'k'
 	return r
 end 'pick'
@@ -110,7 +110,7 @@ end 'E'
 
 function pick(n Small) returns Small throws E
 	let r = match n 'k'
-		1 throws E.p(Box.make().name)
+		1 then throw E.p(Box.make().name.clone())
 		default gives 5
 	end 'k'
 	return r

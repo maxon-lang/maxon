@@ -1,0 +1,231 @@
+// The .rsrc section every Windows executable carries, maxon's (PeWriter.buildRsrcSection): a VS_VERSIONINFO, whose fields
+// are zero until a described build states a version, and an application manifest that declares the program runs as its
+// invoker, which opts it out of the heuristic that asks to elevate an executable whose name looks like an installer's
+// ("update", "setup", "patch").
+//
+// The resource tree's offsets are from the start of the section and are known before a byte is written:
+//
+//   @0    root directory (16) + 2 entries (16)   the two type directories
+//   @32   RT_VERSION type directory (16) + entry (8)
+//   @56   RT_MANIFEST type directory (16) + entry (8)
+//   @80   RT_VERSION language directory (16) + entry (8)
+//   @104  RT_MANIFEST language directory (16) + entry (8)
+//   @128  RT_VERSION data entry (16)
+//   @144  RT_MANIFEST data entry (16)
+//   @160  the version resource, then the manifest
+//
+// Windows binary-searches the entries of a directory by ID, so they ascend: RT_VERSION (16) before RT_MANIFEST (24).
+
+let rtVersionTypeId = 16 as Count
+
+let rtManifestTypeId = 24 as Count
+
+let versionResourceId = 1 as Count
+
+let manifestResourceId = 1 as Count
+
+let rsrcLangIdEnUs = 0x409 as Count
+
+let rsrcVersionTypeDirOffset = 32 as Count
+
+let rsrcManifestTypeDirOffset = 56 as Count
+
+let rsrcVersionLangDirOffset = 80 as Count
+
+let rsrcManifestLangDirOffset = 104 as Count
+
+let rsrcVersionDataEntryOffset = 128 as Count
+
+let rsrcManifestDataEntryOffset = 144 as Count
+
+let rsrcFirstBlobOffset = 160 as Count
+
+// rsrcSubdirBit marks a directory entry's offset as one of a directory, not of a data entry.
+let rsrcSubdirBit = 0x80000000 as Count
+
+let manifestXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\"><security><requestedPrivileges><requestedExecutionLevel level=\"asInvoker\" uiAccess=\"false\"/></requestedPrivileges></security></trustInfo></assembly>"
+
+let verFixedFileInfoSignature = 0xFEEF04BD as Count
+
+let verFixedFileInfoStrucVersion = 0x00010000 as Count
+
+let verFileFlagsMask = 0x3F as Count
+
+let verFileOsNtWindows32 = 0x00040004 as Count
+
+let verFileTypeApp = 1 as Count
+
+// US English and the UTF-16 code page, which the string table's name and the Translation value both spell, in opposite word
+// orders.
+let verLangIdEnUs = 0x0409 as Count
+
+let verCodePageUtf16 = 0x04B0 as Count
+
+let verStringTableName = "040904B0"
+
+let verTypeBinary = 0 as Count
+
+let verTypeText = 1 as Count
+
+// verHeaderBytes are the three words every structure of the version resource opens with: its length, its value's length and
+// its type.
+let verHeaderBytes = 6 as Count
+
+let verAlignment = 4 as Count
+
+let verHighWord = 65536 as Count
+
+// The components of a Windows version, which a version resource holds four of.
+let peVersionMajor = 0 as Count
+
+let peVersionMinor = 1 as Count
+
+let peVersionPatch = 2 as Count
+
+let peVersionBuild = 3 as Count
+
+// buildRsrcSection is the .rsrc section at rsrcRva, for the executable stamp describes. A data entry's address is from the
+// image's start, where every directory entry's offset is from the section's.
+function buildRsrcSection(rsrcRva Count, stamp ImageStamp) returns ByteArray
+	let manifest = manifestXml.toByteArray()
+	let versionBlob = buildVersionResource(stamp)
+	let manifestOffset = sum(rsrcFirstBlobOffset, b: alignUp(versionBlob.count(), alignment: verAlignment))
+	var rsrc = ByteArray.create(0)
+	pushResourceDirHeader(rsrc, entries: 2)
+	pushU32(rsrc, v: rtVersionTypeId)
+	pushU32(rsrc, v: rsrcSubdirBit or rsrcVersionTypeDirOffset)
+	pushU32(rsrc, v: rtManifestTypeId)
+	pushU32(rsrc, v: rsrcSubdirBit or rsrcManifestTypeDirOffset)
+	pushResourceDirHeader(rsrc, entries: 1)
+	pushU32(rsrc, v: versionResourceId)
+	pushU32(rsrc, v: rsrcSubdirBit or rsrcVersionLangDirOffset)
+	pushResourceDirHeader(rsrc, entries: 1)
+	pushU32(rsrc, v: manifestResourceId)
+	pushU32(rsrc, v: rsrcSubdirBit or rsrcManifestLangDirOffset)
+	pushResourceDirHeader(rsrc, entries: 1)
+	pushU32(rsrc, v: rsrcLangIdEnUs)
+	pushU32(rsrc, v: rsrcVersionDataEntryOffset)
+	pushResourceDirHeader(rsrc, entries: 1)
+	pushU32(rsrc, v: rsrcLangIdEnUs)
+	pushU32(rsrc, v: rsrcManifestDataEntryOffset)
+	pushDataEntry(rsrc, rva: sum(rsrcRva, b: rsrcFirstBlobOffset), size: versionBlob.count())
+	pushDataEntry(rsrc, rva: sum(rsrcRva, b: manifestOffset), size: manifest.count())
+	rsrc.append(versionBlob)
+	padTo(rsrc)
+	rsrc.append(manifest)
+	return rsrc
+end 'buildRsrcSection'
+
+// pushResourceDirHeader adds an IMAGE_RESOURCE_DIRECTORY with entries entries keyed by ID: its characteristics, time stamp,
+// versions and count of named entries are zero.
+function pushResourceDirHeader(mutates w ByteArray, entries Count)
+	pushZeros(w, n: 14)
+	pushU16(w, v: entries)
+end 'pushResourceDirHeader'
+
+// pushDataEntry adds an IMAGE_RESOURCE_DATA_ENTRY of the bytes at rva, whose code page and reserved word are zero.
+function pushDataEntry(mutates w ByteArray, rva Count, size Count)
+	pushU32(w, v: rva)
+	pushU32(w, v: size)
+	pushU32(w, v: 0)
+	pushU32(w, v: 0)
+end 'pushDataEntry'
+
+function padTo(mutates w ByteArray)
+	pushZeros(w, n: verPadding(w.count()))
+end 'padTo'
+
+// verUtf16 is text, ASCII by construction, as UTF-16LE with its terminator.
+function verUtf16(text String) returns ByteArray
+	var out = ByteArray.create(0)
+	for b in text.toByteArray() 'bytes'
+		pushU16(out, v: b as Count)
+	end 'bytes'
+	pushU16(out, v: 0)
+	return out
+end 'verUtf16'
+
+// verPadding is how many bytes reach the next 32-bit boundary from length: each member of a structure starts aligned, and the
+// padding after a key counts in its structure's length, where the padding before a sibling counts in neither.
+function verPadding(length Count) returns Count
+	return try alignUp(length, alignment: verAlignment) - length otherwise panic("an alignment below its length")
+end 'verPadding'
+
+// verStructure is a structure of the version resource: its header, its key and the padding after it, and its value or
+// children, with valueLength counted in WCHARs for text and in bytes for a binary value.
+function verStructure(key String, valueLength Count, kind Count, consumes payload ByteArray) returns ByteArray
+	var body = verUtf16(key)
+	pushZeros(body, n: verPadding(sum(verHeaderBytes, b: body.count())))
+	body.append(payload)
+	var out = ByteArray.create(0)
+	pushU16(out, v: sum(verHeaderBytes, b: body.count()))
+	pushU16(out, v: valueLength)
+	pushU16(out, v: kind)
+	out.append(body)
+	return out
+end 'verStructure'
+
+// verAppendChild appends a child to buf, aligned where it lands in the resource, whose offset of buf's start is base.
+function verAppendChild(mutates buf ByteArray, base Count, consumes child ByteArray)
+	pushZeros(buf, n: verPadding(sum(base, b: buf.count())))
+	buf.append(child)
+end 'verAppendChild'
+
+function verStringEntry(key String, value String) returns ByteArray
+	let valueBytes = verUtf16(value)
+	return verStructure(key, valueLength: valueBytes.count() / 2, kind: verTypeText, payload: valueBytes)
+end 'verStringEntry'
+
+// verFixedFileInfo is the VS_FIXEDFILEINFO, the binary half of the version, from the same four components as the strings.
+function verFixedFileInfo(stamp ImageStamp) returns ByteArray
+	let high = sum(product(stamp.component(peVersionMajor), b: verHighWord), b: stamp.component(peVersionMinor))
+	let low = sum(product(stamp.component(peVersionPatch), b: verHighWord), b: stamp.component(peVersionBuild))
+	var out = ByteArray.create(0)
+	pushU32(out, v: verFixedFileInfoSignature)
+	pushU32(out, v: verFixedFileInfoStrucVersion)
+	pushU32(out, v: high)
+	pushU32(out, v: low)
+	pushU32(out, v: high)
+	pushU32(out, v: low)
+	pushU32(out, v: verFileFlagsMask)
+	pushU32(out, v: 0)
+	pushU32(out, v: verFileOsNtWindows32)
+	pushU32(out, v: verFileTypeApp)
+	pushZeros(out, n: 12)
+	return out
+end 'verFixedFileInfo'
+
+// buildVersionResource is the VS_VERSIONINFO of the executable stamp describes. Every structure is built after its children,
+// so each length counts bytes that already exist.
+function buildVersionResource(stamp ImageStamp) returns ByteArray
+	let dotted = "{stamp.component(peVersionMajor)}.{stamp.component(peVersionMinor)}.{stamp.component(peVersionPatch)}.{stamp.component(peVersionBuild)}"
+	var strings = ByteArray.create(0)
+	verAppendChild(strings, base: 0, child: verStringEntry("Comments", value: stamp.comments))
+	verAppendChild(strings, base: 0, child: verStringEntry("FileDescription", value: stamp.product))
+	verAppendChild(strings, base: 0, child: verStringEntry("FileVersion", value: dotted))
+	verAppendChild(strings, base: 0, child: verStringEntry("InternalName", value: stamp.product))
+	verAppendChild(strings, base: 0, child: verStringEntry("OriginalFilename", value: stamp.originalFilename))
+	verAppendChild(strings, base: 0, child: verStringEntry("ProductName", value: stamp.product))
+	verAppendChild(strings, base: 0, child: verStringEntry("ProductVersion", value: dotted))
+	let stringTable = verStructure(verStringTableName, valueLength: 0, kind: verTypeText, payload: strings)
+	let stringFileInfo = verStructure("StringFileInfo", valueLength: 0, kind: verTypeText, payload: stringTable)
+	var translation = ByteArray.create(0)
+	pushU16(translation, v: verLangIdEnUs)
+	pushU16(translation, v: verCodePageUtf16)
+	let varEntry = verStructure("Translation", valueLength: translation.count(), kind: verTypeBinary, payload: translation)
+	let varFileInfo = verStructure("VarFileInfo", valueLength: 0, kind: verTypeText, payload: varEntry)
+	let fixed = verFixedFileInfo(stamp)
+	let fixedSize = fixed.count()
+	var rootBody = verUtf16("VS_VERSION_INFO")
+	pushZeros(rootBody, n: verPadding(sum(verHeaderBytes, b: rootBody.count())))
+	rootBody.append(fixed)
+	pushZeros(rootBody, n: verPadding(sum(verHeaderBytes, b: rootBody.count())))
+	verAppendChild(rootBody, base: verHeaderBytes, child: stringFileInfo)
+	verAppendChild(rootBody, base: verHeaderBytes, child: varFileInfo)
+	var out = ByteArray.create(0)
+	pushU16(out, v: sum(verHeaderBytes, b: rootBody.count()))
+	pushU16(out, v: fixedSize)
+	pushU16(out, v: verTypeBinary)
+	out.append(rootBody)
+	return out
+end 'buildVersionResource'

@@ -1,0 +1,61 @@
+// The scratch bytes of an OS thread: a byte array that the library's log formats each record into, kept in a word of the
+// thread's heap record (heapScratchOffset) between records so that a record allocates nothing. A take moves the array out and
+// leaves the word empty, so the array is the taker's owned value until it gives it back: a green thread that parks between the
+// two holds it wherever it goes on, a take while it is out (a writer that logs again from inside a write) makes a fresh one, and
+// a give finds the word of whichever thread it runs on. The runtime's code is never preempted, so the word needs no atomic.
+
+// scratchRoomBytes is the room of a new scratch array, and the most that a returned one may hold and still be kept: a record
+// longer than it grows the array onto the heap, and that array is freed when it comes back.
+let scratchRoomBytes = 1024 as Count
+
+// scratchBytes is the running thread's kept scratch array, empty, or a new one with room for scratchRoomBytes.
+function scratchBytes() returns Count
+	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	let kept = __Raw.loadWord(heap, offset: heapScratchOffset)
+	if kept == noBox then return bytesNewWith(scratchRoomBytes)
+	__Raw.storeWord(heap, offset: heapScratchOffset, value: noBox)
+	return kept
+end 'scratchBytes'
+
+// returnScratchBytes takes a scratch array back: kept, emptied, where the running thread keeps none and its room is at most
+// scratchRoomBytes, and freed otherwise.
+function returnScratchBytes(bytes Count)
+	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	if __Raw.loadWord(heap, offset: heapScratchOffset) == noBox and arrayCapacity(bytes) <= scratchRoomBytes 'keep'
+		__Raw.storeWord(bytes, offset: arrayLengthOffset, value: 0)
+		__Raw.storeWord(heap, offset: heapScratchOffset, value: bytes)
+		return
+	end 'keep'
+	freeScratch(bytes)
+end 'returnScratchBytes'
+
+// freeScratch frees a byte array: its buffer where it is not the box's own room, then its box.
+function freeScratch(bytes Count)
+	let buffer = collectionData(bytes)
+	if not heldInBox(bytes, buffer: buffer) then free(buffer)
+	free(bytes)
+end 'freeScratch'
+
+// sweepScratch frees the scratch array that each thread's heap keeps, at the end of a program that counts its allocations, once
+// no other thread runs (quiesceForCount): the arrays are the runtime's, not boxes the program left behind.
+function sweepScratch(context Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler 'alone'
+		sweepScratchOf(__Raw.loadWord(context, offset: contextHeapOffset))
+		return
+	end 'alone'
+	var thread = firstHeapThread(scheduler)
+	while thread != noThread 'threads'
+		sweepScratchOf(__Raw.loadWord(thread, offset: contextHeapOffset))
+		thread = nextHeapThread(scheduler, thread: thread)
+	end 'threads'
+end 'sweepScratch'
+
+// sweepScratchOf frees the scratch array that a heap keeps, if any.
+function sweepScratchOf(heap Count)
+	if heap == noHeap then return
+	let kept = __Raw.loadWord(heap, offset: heapScratchOffset)
+	if kept == noBox then return
+	__Raw.storeWord(heap, offset: heapScratchOffset, value: noBox)
+	freeScratch(kept)
+end 'sweepScratchOf'

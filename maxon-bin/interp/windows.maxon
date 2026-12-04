@@ -1,0 +1,181 @@
+// borrowsStorage is whether an instruction gives a pointer or an address into storage that already exists, which a change
+// would leave dangling, and not a value that is new and only being built.
+function borrowsStorage(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opLoadParam or x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opLoadAt or x.op == ir.Opcode.opSlotAddr or x.op == ir.Opcode.opFieldAddr or x.op == ir.Opcode.opElemAddr or x.op == ir.Opcode.opElemLoad 'storage'
+		return true
+	end 'storage'
+	if x.op == ir.Opcode.opCallRuntime 'runtime'
+		// The entries whose symbol ends in .elem.
+		let symbol = ir.callRuntimeSymbol(x)
+		return symbol == ir.Rt.rtArrayElem or symbol == ir.Rt.rtStrsElem or symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtBytesElem
+	end 'runtime'
+	return false
+end 'borrowsStorage'
+
+// buildInfo finds, for each instruction of a function, the calls that hold its result as an argument while the arguments after
+// it are evaluated.
+function buildInfo(mutates vm Vm, f ir.IrFunction, fi Count)
+	var info = Info.new(f.instrs.count())
+	var tail = project.CountList.create(0)
+	for _ in 0 upto f.instrs.count() 'tails'
+		tail.push(0)
+	end 'tails'
+	// defOf is 1 more than the instruction that last defines a register, in the order of the blocks.
+	var defOf = project.CountList.create(0)
+	for _ in 0 upto f.regs.count() 'regs'
+		defOf.push(0)
+	end 'regs'
+	for k in 0 upto f.instrs.count() 'defs'
+		match consumes ir.instrDef(f.instrs.get(k)) 'def'
+			some(dst) then try defOf.set(try dst as Count otherwise panic("interp: a register that does not exist"), value: k + 1) otherwise panic("defOf: index out of range")
+			none then break
+		end 'def'
+	end 'defs'
+	for bi in 0 upto f.blocks.count() 'blocks'
+		for k in f.blocks.get(bi).first upto f.blocks.get(bi).endAt 'instrs'
+			if f.instrAt(k).op != ir.Opcode.opCall then continue 'instrs'
+			let argsStart = ir.callArgsStart(f.instrAt(k))
+			let argsCount = ir.callArgsCount(f.instrAt(k))
+			if argsCount < 2 then continue 'instrs'
+			let callee = try vm.prog.fnByFunc.get(ir.callCallee(f, x: f.instrAt(k)) as Count) otherwise panic("interp: a call of a function that has no IR")
+			let last = argsCount - 1
+			for i in 0 upto last 'args'
+				if ownsArgument(try vm.prog.fnConvAt(callee).get(i) otherwise panic("fnConvAt: index out of range")) then continue 'args'
+				let arg = f.argAt(try argsStart + i otherwise panic("interp: an argument past the pool"))
+				let def = try defOf.get(try arg as Count otherwise panic("interp: a register that does not exist")) otherwise panic("defOf: index out of range")
+				if def != 0 'defined'
+					let at = def - 1
+					if borrowsStorage(f.instrAt(at)) 'borrows'
+						let entry = info.calls.count()
+						info.calls.push(k)
+						info.blocks.push(bi)
+						info.next.push(0)
+						let link = entry + 1
+						if info.headAt(at) == 0 'first'
+							try info.head.set(at, value: link) otherwise panic("Info.head: an index past the end")
+						end 'first' else 'later'
+							try info.next.set(try (try tail.get(at) otherwise panic("tail: index out of range")) - 1 otherwise panic("interp: a chain without a tail"), value: link) otherwise panic("Info.next: an index past the end")
+						end 'later'
+						try tail.set(at, value: link) otherwise panic("tail: index out of range")
+					end 'borrows'
+				end 'defined'
+			end 'args'
+		end 'instrs'
+	end 'blocks'
+	try vm.prog.infos.set(fi, value: info) otherwise panic("Program.infos: an index past the end")
+	try vm.prog.infoBuilt.set(fi, value: true) otherwise panic("Program.infoBuilt: an index past the end")
+end 'buildInfo'
+
+// openWindow holds the borrow that the instruction at index k, which has just run in block def, gave to a call that is waiting for
+// the arguments after it.
+function openWindow(mutates vm Vm, f ir.IrFunction, k Count, call Count, callBlock Count, def Count)
+	let dst = f.instrAt(k).dst
+	let at = vm.regAt(dst)
+	let word = vm.regRAt(at)
+	// The receiver of the method that runs, whole, is no place a call can replace or move (the checker's keepsItsPlace): a call
+	// that changes it writes only what it holds, and the call waiting for it reads it after, as maxon's order has it.
+	if vm.prog.fnHasReceiverAt(vm.curFn) and word != 0 and word == vm.regRAt(vm.paramAt(0)) then return
+	var cell = 0 as Count
+	var obj = 0 as Count
+	if word < 0 'address'
+		cell = try (0 - word) as Count otherwise panic("interp: an address past a word")
+	end 'address' else if word > 0 'object'
+		let o = word as Count
+		if vm.h.oImmortalAt(o) or vm.h.isShared(o) then return
+		obj = o
+	end 'object' else 'none'
+		return
+	end 'none'
+	let here = vm.site()
+	vm.windows.push(Window.make(call, block: callBlock, def: def, frame: vm.top, cell: cell, obj: obj, at: here))
+end 'openWindow'
+
+// skipWindows closes the windows of the calls that a failure, which goes to the block target, skips. A call that a path from
+// there reaches without computing its argument again, such as the one an 'otherwise' value is an argument of, still runs and
+// keeps its window; one that runs again only after its argument is computed again gets a new window then.
+function skipWindows(mutates vm Vm, f ir.IrFunction, target Count)
+	var i = 0 as Count
+	while i < vm.windows.count() 'each'
+		if vm.windows.get(i).frame == vm.top and not pathEnters(f, start: target, goal: vm.windows.get(i).block, avoid: vm.windows.get(i).def) 'skipped'
+			_ = vm.windows.remove(i)
+		end 'skipped' else 'kept'
+			i = i + 1
+		end 'kept'
+	end 'each'
+end 'skipWindows'
+
+// endWindows closes the windows of a frame that ends: a return or a failure out of it skips the calls still waiting.
+function endWindows(mutates vm Vm)
+	var i = 0 as Count
+	while i < vm.windows.count() 'each'
+		if vm.windows.get(i).frame == vm.top 'ended'
+			_ = vm.windows.remove(i)
+		end 'ended' else 'kept'
+			i = i + 1
+		end 'kept'
+	end 'each'
+end 'endWindows'
+
+// pathEnters is whether a path from the block start enters the block goal without entering the block avoid first.
+function pathEnters(f ir.IrFunction, start Count, goal Count, avoid Count) returns bool
+	if start == goal then return true
+	var reached = BoolList.create(0)
+	for _ in 0 upto f.blocks.count() 'blocks'
+		reached.push(false)
+	end 'blocks'
+	var work = project.CountList.create(0)
+	work.push(start)
+	try reached.set(start, value: true) otherwise panic("reached: index out of range")
+	while work.count() > 0 'walk'
+		let b = work.pop()
+		var next = project.CountList.create(0)
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			match consumes ir.instrFail(f.instrAt(k)) 'fail'
+				some(target) then next.push(try target as Count otherwise panic("interp: a failure block that does not exist"))
+				none then break
+			end 'fail'
+		end 'instrs'
+		var successors = ir.SuccessorVisitor.new()
+		ir.visitTerm(successors, f: f, t: f.blockAt(b).term)
+		for i in 0 upto successors.out.count() 'successors'
+			next.push(try successors.out.get(i) as Count otherwise panic("interp: a successor that does not exist"))
+		end 'successors'
+		for i in 0 upto next.count() 'visit'
+			let n = next.get(i)
+			if not (try reached.get(n) otherwise panic("reached: index out of range")) and n != avoid 'unseen'
+				try reached.set(n, value: true) otherwise panic("reached: index out of range")
+				work.push(n)
+			end 'unseen'
+		end 'visit'
+	end 'walk'
+	return try reached.get(goal) otherwise panic("reached: index out of range")
+end 'pathEnters'
+
+// closeWindows closes the windows of the call at index k of the frame that runs, which is about to run.
+function closeWindows(mutates vm Vm, call Count)
+	var n = vm.windows.count()
+	while n > 0 and vm.windowAt(n - 1).call == call and vm.windowAt(n - 1).frame == vm.top 'closing'
+		n = n - 1
+	end 'closing'
+	while vm.windows.count() > n 'drop'
+		_ = vm.windows.pop()
+	end 'drop'
+end 'closeWindows'
+
+// changed is called wherever a place is written or a structure changes: no borrow that a call is waiting to use may reach it,
+// because the call would then use what moved.
+function changed(mutates vm Vm, c Count, o Count) throws Halt
+	if vm.tracking then try requireMutable(vm, c: c, o: o)
+	for i in 0 upto vm.windows.count() 'windows'
+		if vm.h.overlaps(vm.windowAt(i).cell, ao: vm.windowAt(i).obj, bc: c, bo: o) 'overlap'
+			let prefix = "{regionText(vm, c: vm.windowAt(i).cell, o: vm.windowAt(i).obj)} is borrowed by an argument (`"
+			let at = vm.windowAt(i).at
+			let tail = "` at {siteText(vm, site: at)}) that a call is still waiting to use, and this changes {regionText(vm, c: c, o: o)}"
+			let halt = violation(vm, kind: exclusivity, message: prefix)
+			let last = try vm.violations.count() - 1 otherwise panic("interp: a violation that was not recorded")
+			vm.violationAt(last).takenAt = at
+			vm.violationAt(last).tail = tail
+			throw halt
+		end 'overlap'
+	end 'windows'
+end 'changed'

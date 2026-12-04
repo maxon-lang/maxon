@@ -1,0 +1,76 @@
+// A client of an HTTPS server that sends half of a TLS record and stalls is closed at the server's head deadline, which the
+// handshake runs under, with nothing sent: the connection read what came by readiness and waited for the rest holding no
+// green thread. A client that then completes its handshake is answered.
+// native-only
+//> the staller read 0 bytes, closed after the head deadline: true
+//> GET: 200 Hello, world!
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+let certificateHex = "3082019330820139a0030201020214517e728d32f745266d3a51bf62aec64fcb4bc44d300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236313132393233343430305a170d3336313132363233343430305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004d9072efb2b99ad5b9416dc16aaa6e70914b61fc1a767ae97f26b1bab4cb4aef98ac400702ac8c576cbd205dea2d988edfe55f49f12426dd4f002b119cff035c4a3693067301d0603551d0e0416041462a4bea2d48f5c24d94c76918ab12890f311c8c1301f0603551d2304183016801462a4bea2d48f5c24d94c76918ab12890f311c8c1300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020348003045022068b01d456dbff7c29562da672f824667e73a32a0be14e3f100c2188adcf3744d022100c6db58ec76511a74590952edf4f2c2d265ae3fcef8faf4e5bd821a1b8646243a"
+
+let totalBytes = 67108864
+
+let chunkBytes = 16384
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+type Hello implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: "Hello, world!", contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'Hello'
+
+let headDeadlineMs = 300
+
+function main() returns ExitCode
+	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise return 1
+	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: TlsServerOptions.create(identity)) otherwise return 2
+	let port = server.port()
+	var config = ServerConfig.create()
+	config.headDeadlineMs = headDeadlineMs
+	let serving = server.serve(freeze(Hello.create()), config: config)
+	var staller = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("the staller's connect")
+	// A handshake record's header, which declares 512 bytes, and 8 of them.
+	let half = ByteArray from [0x16, 0x03, 0x01, 0x02, 0x00, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38]
+	_ = try staller.send(String.from(half)) otherwise panic("the staller's send")
+	let start = Clock.nowMs()
+	let read = try staller.readSome(64) otherwise ByteArray.create(1)
+	let waited = try Clock.nowMs() - start otherwise panic("out of range")
+	print("the staller read {read.count()} bytes, closed after the head deadline: {waited >= headDeadlineMs - 50}\n")
+	try staller.close() otherwise ignore
+	var options = TlsClientOptions.create()
+	try options.setTrustedRoots(RootCertificates from [fromHex(certificateHex)]) otherwise panic("the case's root was refused")
+	let request = try HttpRequest.create(HttpMethod.get, url: "https://localhost:{port}/") otherwise panic("the case's URL was refused")
+	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
+		print("GET: {error.name}\n")
+		serving.stop(1000)
+		return 3
+	end 'failed'
+	print("GET: {response.statusCode().number()} {response.body()}\n")
+	serving.stop(1000)
+	return 0
+end 'main'

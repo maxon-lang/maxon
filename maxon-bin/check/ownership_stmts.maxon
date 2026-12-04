@@ -1,0 +1,1215 @@
+// The statements of the ownership pass, the tries that send a failure to its handler, and the loops and matches that
+// paths leave and meet again in.
+
+// walk checks a block, which is a scope: the locals it declares end with it.
+function walk(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, body diag.U32, consumes s OwnState) returns OwnState
+	return walkScope(o, p: p, ms: ms, body: body, s: s, mark: o.obliged.count())
+end 'walk'
+
+// walkScope checks a block that ends the scope of the obliged locals from mark on: a function's body ends its parameters
+// with the locals it declares, which end in the reverse order of all of them.
+function walkScope(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, body diag.U32, consumes s OwnState, mark Count) returns OwnState
+	let held = o.projections.count()
+	let holders = o.holders.count()
+	var cur = s
+	for i in 0 upto ms.tree().listLen(body) 'each'
+		let st = ms.tree().listAt(body, index: i) as ast.NodeID
+		cur = stmt(o, p: p, ms: ms, st: st, s: cur)
+	end 'each'
+	// The function values that the block's locals hold end with it, and so do their holds.
+	release(o, mark: held)
+	releaseHolders(o, mark: holders)
+	return endBlockScope(o, p: p, ms: ms, mark: mark, s: cur, body: body)
+end 'walkScope'
+
+function stmt(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let mark = o.inFlight.count()
+	let visited = visitStmtOwn(o, p: p, ms: ms, st: st, s: s)
+	let out = applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: visited)
+	land(o, mark: mark)
+	return endPending(out)
+end 'stmt'
+
+function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let k = ms.tree().kindOf(st)
+	if k == ast.NodeKind.letStmt then return letStmtOwn(o, p: p, ms: ms, st: st, s: s)
+	if k == ast.NodeKind.assignStmt then return assignStmtOwn(o, p: p, ms: ms, st: st, s: s)
+	if k == ast.NodeKind.destructStmt or k == ast.NodeKind.tupleAssignStmt 'expansion'
+		let steps = ast.expansionOf(o.c.typing, node: st).clone()
+		var cur = s
+		let assigns = k == ast.NodeKind.tupleAssignStmt and not o.c.reportsAll
+		for i in 0 upto steps.count() 'steps'
+			let mark = o.errs.count()
+			cur = stmt(o, p: p, ms: ms, st: steps.get(i), s: cur)
+			// A tuple assignment is one statement, which maxon refuses at its first target that cannot take its element.
+			if assigns and o.errs.count() > mark then break 'steps'
+		end 'steps'
+		return cur
+	end 'expansion'
+	if k == ast.NodeKind.discardStmt 'discard'
+		let value = ast.discardStmtValue(ms.tree(), id: st)
+		let out = eval(o, p: p, ms: ms, e: value, s: s)
+		requireTemporaryDroppable(o, p: p, ms: ms, e: value, site: ms.tree().startOf(st), s: out, kind: OwnDropKind.dropDiscard)
+		return out
+	end 'discard'
+	if k == ast.NodeKind.exprStmt 'expr'
+		let e = ast.exprStmtE(ms.tree(), id: st)
+		if ms.tree().kindOf(e) == ast.NodeKind.spawnExpr or isTriedSpawn(ms.tree(), e: e) 'spawn'
+			let spawned = eval(o, p: p, ms: ms, e: e, s: s)
+			spawnStatement(o, p: p, ms: ms, e: e, s: spawned)
+			return spawned
+		end 'spawn'
+		let out = expr(o, p: p, ms: ms, e: e, s: s)
+		if ms.tree().kindOf(e) == ast.NodeKind.panicExpr or ast.exitsProcess(ms.tree(), e: e) 'panics'
+			return OwnState.unreachable()
+		end 'panics'
+		return out
+	end 'expr'
+	if k == ast.NodeKind.ifStmt 'if'
+		let cond = expr(o, p: p, ms: ms, e: ast.ifStmtCond(ms.tree(), id: st), s: s)
+		let a = walk(o, p: p, ms: ms, body: ast.ifStmtThenRef(ms.tree(), id: st), s: cond.clone())
+		var b = cond
+		if ast.ifStmtHasElse(ms.tree(), id: st) 'else'
+			b = walk(o, p: p, ms: ms, body: ast.ifStmtElseRef(ms.tree(), id: st), s: b)
+		end 'else'
+		return join(o, p: p, ms: ms, a: a, b: b)
+	end 'if'
+	if k == ast.NodeKind.ifTryStmt then return ifTryStmtOwn(o, p: p, ms: ms, st: st, s: s)
+	if k == ast.NodeKind.whileStmt 'while'
+		return loopOwn(o, p: p, ms: ms, target: st, s: s, body: ast.whileStmtBodyRef(ms.tree(), id: st), cond: ast.whileStmtCond(ms.tree(), id: st), fresh: ast.noLocal, owned: false)
+	end 'while'
+	if k == ast.NodeKind.forStmt and not ast.forStmtIsRange(ms.tree(), id: st) 'forEach'
+		return forEachOwn(o, p: p, ms: ms, st: st, s: s)
+	end 'forEach'
+	if k == ast.NodeKind.forStmt 'for'
+		let start = expr(o, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: st), s: s)
+		let bound = expr(o, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: st), s: start)
+		let entered = enterParallel(o, ms: ms, st: st)
+		let out = loopOwn(o, p: p, ms: ms, target: st, s: bound, body: ast.forStmtBodyRef(ms.tree(), id: st), cond: 0 as ast.NodeID, fresh: ast.noLocal, owned: false)
+		leaveParallel(o, entered: entered)
+		return out
+	end 'for'
+	if k == ast.NodeKind.matchStmt 'match'
+		let outer = o.leavingMatch
+		if armsAllLeave(ms.tree(), core: ast.matchStmtMatch(ms.tree(), id: st)) then o.leavingMatch = st
+		let out = matchOwn(o, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: st), s: s)
+		o.leavingMatch = outer
+		return out
+	end 'match'
+	if k == ast.NodeKind.tryStmt then return tryStmtOwn(o, p: p, ms: ms, st: st, s: s)
+	if k == ast.NodeKind.returnStmt then return returnStmtOwn(o, p: p, ms: ms, st: st, s: s)
+	if k == ast.NodeKind.throwStmt then return throwStmtOwn(o, p: p, ms: ms, st: st, s: s)
+	if k == ast.NodeKind.breakStmt then return jumpOwn(o, p: p, ms: ms, st: st, s: s, isBreak: true)
+	if k == ast.NodeKind.continueStmt then return jumpOwn(o, p: p, ms: ms, st: st, s: s, isBreak: false)
+	// A precondition is never evaluated: it reads, moves and borrows nothing.
+	if k == ast.NodeKind.requiresStmt then return s
+	panic("ownership: the node {st} of kind {k.name} is no statement")
+end 'visitStmtOwn'
+
+function letStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let sym = ownLocalOf(o, node: st)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
+	let init = ast.letStmtInit(ms.tree(), id: st)
+	if init == 0 'uninitialised'
+		oblige(o, p: p, ms: ms, l: sym, site: site)
+		return withFact(s, fact: OwnFact.make(sym, site: site, kind: OwnFactKind.factUninitialised, dest: OwnDest.of(OwnDestKind.destVariable)))
+	end 'uninitialised'
+	let name = ast.letStmtName(ms.tree(), id: st).clone()
+	if o.c.typing.localAt(sym as Count).projected then return lentLetOwn(o, p: p, ms: ms, sym: sym, init: init, s: s)
+	let out = consume(o, p: p, ms: ms, e: init, dest: OwnDest.make(OwnDestKind.destBinding, name: name), s: s)
+	bindHolder(o, p: p, ms: ms, local: sym, e: init)
+	bindBorrowHolder(o, p: p, ms: ms, local: sym, e: init)
+	oblige(o, p: p, ms: ms, l: sym, site: site)
+	return bindLends(without(out, l: sym), holder: sym)
+end 'letStmtOwn'
+
+// lentLetOwn checks a let that borrows what it is bound to (check.bindsLent): a borrowed result, such as a view of a
+// String's bytes, or what a destructuring of a lent tuple makes (check/destructure.maxon), an element of the tuple or the
+// tuple a call lends, or a constant laid out in the data (check.lendsConstant), which lends from nothing of the function.
+// It borrows that place instead of moving it, and holds what the place borrows from until its last use: a change of what
+// it holds makes it stale (requireNotProjected), which a later read refuses (readRoot), and binding it again, as the next
+// pass of a loop does, ends that. It owns nothing, so nothing drops.
+function lentLetOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, sym ast.LocalID, init ast.NodeID, consumes s OwnState) returns OwnState
+	let out = expr(o, p: p, ms: ms, e: init, s: s)
+	let name = o.c.typing.localAt(sym as Count).name.clone()
+	let ty = ownType(o, node: init)
+	let call = projectionOf(o, ms: ms, e: init)
+	if call != 0 then refuseTemporaryLender(o, p: p, ms: ms, name: name, e: init, call: call, t: ty)
+	let lent = boundPaths(o, p: p, ms: ms, e: init)
+	for i in 0 upto lent.count() 'each'
+		if call != 0 'result'
+			o.projections.push(OwnProjection.lent(lent.get(i).clone(), kind: OwnProjectionKind.projectLent, ty: ty, holder: "'{name}'", bound: init, local: sym))
+		end 'result' else 'tuple'
+			o.projections.push(OwnProjection.lent(lent.get(i).clone(), kind: OwnProjectionKind.projectBorrow, ty: ty, holder: "'{name}'", bound: 0 as ast.NodeID, local: sym))
+		end 'tuple'
+	end 'each'
+	return without(out, l: sym)
+end 'lentLetOwn'
+
+// refuseTemporaryLender refuses binding name to e, the result of call, where the call lends from a value made in the
+// statement, which ends before name does.
+function refuseTemporaryLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, e ast.NodeID, call ast.NodeID, t ast.TypeID)
+	let temporary = temporaryLender(o, p: p, ms: ms, call: call)
+	if temporary != 0 'temporary'
+		let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
+		failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: temporary), code: diag.errBorrowEscapes, msg: "'{name}' is bound to what '{projectionName(o, p: p, ms: ms, call: call)}' lends from this value, which ends with the statement, so '{name}' would outlive it; bind the value to a variable first, or copy what '{name}' is bound to with '.clone()'", fix: fix)
+	end 'temporary'
+end 'refuseTemporaryLender'
+
+// viewAssignOwn checks an assignment to a var bound to a borrowed result (check.bindsLent), such as a view of a String's
+// bytes. It owns nothing and holds the places its binding lends from for its scope, so it is given only another result
+// that lends from within those places, or from the var itself, as 'rest = rest.sliceBytes(1, endPos: n)' does: the holds
+// it took at its binding keep the new one as they kept the old. Nothing is dropped. Any other value, which would need an
+// owner, is E3901, and a result that lends from what the var does not hold is E3927; each is fixed by binding the var to
+// a copy, which owns its value.
+function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, value ast.NodeID, site diag.U32, consumes s OwnState) returns OwnState
+	let out = expr(o, p: p, ms: ms, e: value, s: s)
+	let name = o.c.typing.localAt(local as Count).name.clone()
+	let bound = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(local as Count).definedAt)
+	let ty = ownType(o, node: value)
+	let call = projectionOf(o, ms: ms, e: value)
+	if call == 0 'owned'
+		let fix = cloneFixIf(o, p: p, ms: ms, e: bound, t: ty)
+		failFixed(o, p: p, site: site, code: diag.errMoveOutOfField, msg: "'{name}' is bound to a borrowed result and owns nothing, so it can be given only another result lent from what it holds, not a value of its own; bind '{name}' to a copy with '.clone()' to give it values", fix: fix)
+		return without(out, l: local)
+	end 'owned'
+	refuseTemporaryLender(o, p: p, ms: ms, name: name, e: value, call: call, t: ty)
+	let lent = boundPaths(o, p: p, ms: ms, e: value)
+	for i in 0 upto lent.count() 'each'
+		if not heldByBinding(o, bound: bound, path: lent.get(i)) 'unheld'
+			let fix = cloneFixIf(o, p: p, ms: ms, e: bound, t: ty)
+			let lender = pathText(o, p: p, ms: ms, path: lent.get(i))
+			failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, msg: "'{name}' holds only what it was bound to lends from, so it cannot be given what '{projectionName(o, p: p, ms: ms, call: call)}' lends from '{lender}', which it could outlive; lend from what '{name}' holds or from '{name}' itself, or bind '{name}' to a copy with '.clone()'", fix: fix)
+			break 'each'
+		end 'unheld'
+	end 'each'
+	requireNotProjected(o, p: p, ms: ms, path: AccessPath.at(local), site: site)
+	requireUnlent(o, p: p, ms: ms, root: local, site: site, s: out)
+	return without(out, l: local)
+end 'viewAssignOwn'
+
+// boundPaths are the places that a binding to the borrowed result e holds: those e is lent from, where a lender that is
+// itself a let or a var bound to a borrowed result, which owns nothing, stands for what it holds, since all it lends lies
+// there. So a view lent from a var that views a String holds the String, and the var may be narrowed while the view lives.
+function boundPaths(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPaths
+	let lent = lentPaths(o, p: p, ms: ms, e: e)
+	var out = AccessPaths.create(0)
+	for i in 0 upto lent.count() 'each'
+		let bound = lentBinding(o, ms: ms, local: lent.get(i).root)
+		if bound == 0 'owner'
+			out.push(lent.get(i).clone())
+			continue 'each'
+		end 'owner'
+		for j in 0 upto o.projections.count() 'held'
+			if o.projections.get(j).kind == OwnProjectionKind.projectLent and o.projections.get(j).bound == bound 'same'
+				out.push(o.projections.get(j).subject.clone())
+			end 'same'
+		end 'held'
+	end 'each'
+	return out
+end 'boundPaths'
+
+// lentBinding is the call that a let or a var bound to a borrowed result is bound to, and 0 for any other local.
+function lentBinding(o Ownership, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
+	if not isLentLet(ms.tree(), l: o.c.typing.localAt(local as Count)) then return 0 as ast.NodeID
+	let init = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(local as Count).definedAt)
+	if projectionOf(o, ms: ms, e: init) == 0 then return 0 as ast.NodeID
+	return init
+end 'lentBinding'
+
+// heldByBinding is whether path lies within a place that the binding to the borrowed result bound holds.
+function heldByBinding(o Ownership, bound ast.NodeID, path AccessPath) returns bool
+	for i in 0 upto o.projections.count() 'each'
+		if o.projections.get(i).kind == OwnProjectionKind.projectLent and o.projections.get(i).bound == bound and o.projections.get(i).subject.contains(path) 'held'
+			return true
+		end 'held'
+	end 'each'
+	return false
+end 'heldByBinding'
+
+// temporaryLender is an argument that a call of a function returning a borrowed place lends it from, through the calls
+// nested in it, which is a value made in the statement and dropped at its end, or 0 where every one outlives the
+// statement: a place, a constant or a literal of the executable.
+function temporaryLender(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.NodeID
+	let from = lenders(o, p: p, ms: ms, call: call)
+	for i in 0 upto from.count() 'each'
+		let inner = projectionOf(o, ms: ms, e: from.get(i))
+		if inner != 0 'nested'
+			let found = temporaryLender(o, p: p, ms: ms, call: inner)
+			if found != 0 then return found
+			continue 'each'
+		end 'nested'
+		if not outlivesStatement(o, p: p, ms: ms, e: from.get(i)) then return from.get(i)
+	end 'each'
+	return 0 as ast.NodeID
+end 'temporaryLender'
+
+// outlivesStatement is whether the value of e lives past the statement that reads it: a place, a name of a constant or a
+// global, or a literal of the executable's data.
+function outlivesStatement(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let n = placeThrough(o, ms: ms, e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr then return true
+	if k == ast.NodeKind.memberExpr 'member'
+		return isPlaceMember(ownMember(o, node: n).kind) and outlivesStatement(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+	end 'member'
+	return isStaticString(ms, e: n)
+end 'outlivesStatement'
+
+// isStaticString is whether e is a String literal with nothing interpolated, also in parentheses: its bytes are in the
+// executable's data for the whole run, so a borrow of it is a borrow of nothing that ends.
+function isStaticString(ms ast.ModuleState, e ast.NodeID) returns bool
+	let n = ast.through(ms.tree(), e: e)
+	return ms.tree().kindOf(n) == ast.NodeKind.strLit and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: n))
+end 'isStaticString'
+
+function assignStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let written = ast.assignStmtTarget(ms.tree(), id: st)
+	if ms.tree().kindOf(written) == ast.NodeKind.tryExpr 'try'
+		// `try p.get(k).n = v` passes the target's failure on (check.checkAssign), before anything is written.
+		let added = enterTry(o, handles: false)
+		let out = assignToOwn(o, p: p, ms: ms, st: st, target: ast.tryExprE(ms.tree(), id: written), s: s)
+		let entry = leaveTryEntry(o, added: added)
+		handled(o, p: p, ms: ms, e: written, entry: entry)
+		return out
+	end 'try'
+	return assignToOwn(o, p: p, ms: ms, st: st, target: written, s: s)
+end 'assignStmtOwn'
+
+// assignToOwn checks the assignment st of its value to target, its target or the place a try before it covers. A change
+// it made to what a let bound to a borrowed result holds makes the let stale after it (applyStale).
+function assignToOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, consumes s OwnState) returns OwnState
+	let assigned = assignTo(o, p: p, ms: ms, st: st, target: target, s: s)
+	return applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: assigned)
+end 'assignToOwn'
+
+function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, consumes s OwnState) returns OwnState
+	let value = ast.assignStmtValue(ms.tree(), id: st)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
+	requireStoredBorrows(o, p: p, ms: ms, target: target, value: value, site: site)
+	let k = ms.tree().kindOf(target)
+	if k == ast.NodeKind.nameExpr 'name'
+		let name = ownName(o, node: target).clone()
+		let targetName = ast.nameExprName(ms.tree(), id: target).clone()
+		if name.kind == ast.NameKind.nameLocal and o.c.typing.localAt(name.local as Count).isView() 'view'
+			return viewAssignOwn(o, p: p, ms: ms, local: name.local, value: value, site: site, s: s)
+		end 'view'
+		if name.kind == ast.NameKind.nameLocal 'local'
+			let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.make(OwnDestKind.destVariable, name: targetName), s: s)
+			requireRebindable(o, p: p, ms: ms, site: site, path: AccessPath.at(name.local), call: ast.noType)
+			requireUnlent(o, p: p, ms: ms, root: name.local, site: site, s: out)
+			if not out.dead 'live'
+				requireHeld(o, p: p, ms: ms, site: site, ob: OwnObliged.make(name.local, site: 0 as diag.U32, destroys: false), s: out, kind: OwnDropKind.dropOverwrite)
+			end 'live'
+			return unemptied(without(out, l: name.local), path: AccessPath.at(name.local))
+		end 'local'
+		if name.kind == ast.NameKind.nameSelfField 'selfField'
+			let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: targetName), s: s)
+			let path = pathOf(o, p: p, ms: ms, e: target)
+			requireWritable(o, p: p, ms: ms, site: site, path: path)
+			requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: out)
+			match consumes assignPart(o, p: p, ms: ms, st: st, target: target, path: path, s: out) 'part'
+				some(next) then return next
+				none then break
+			end 'part'
+			requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: out)
+			return readRoot(o, p: p, ms: ms, l: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: target), s: out)
+		end 'selfField'
+		if name.kind == ast.NameKind.nameConst or name.kind == ast.NameKind.nameFunc 'const'
+			let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.make(OwnDestKind.destVariable, name: targetName.clone()), s: s)
+			fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: diag.letReassigned(targetName))
+			return out
+		end 'const'
+		panic("ownership: unhandled assignment target")
+	end 'name'
+	if k == ast.NodeKind.memberExpr 'member'
+		let field = ast.memberExprName(ms.tree(), id: target).clone()
+		let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: field.clone()), s: s)
+		if changesProjection(o, p: p, ms: ms, e: target, site: site, what: "assigned") 'projection'
+			return changedThroughProjection(o, p: p, ms: ms, st: st, target: target, of: ast.memberExprObj(ms.tree(), id: target), s: out)
+		end 'projection'
+		let path = pathOf(o, p: p, ms: ms, e: target)
+		if not path.isPlace() 'temporary'
+			fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "the field '{field}' belongs to a temporary value, so assigning it changes nothing; assign it on a variable")
+			return out
+		end 'temporary'
+		// A field written through `self` that cannot be changed is refused at the field, as maxon places it, and any other place at the statement.
+		let writeSite = offsetOfOwn(o, p: p, ms: ms, node: target) if ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: target)) == ast.NodeKind.selfExpr else site
+		requireWritable(o, p: p, ms: ms, site: writeSite, path: path)
+		requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: out)
+		match consumes assignPart(o, p: p, ms: ms, st: st, target: target, path: path, s: out) 'part'
+			some(next) then return next
+			none then break
+		end 'part'
+		requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: out)
+		return eval(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: target), s: out)
+	end 'member'
+	panic("ownership: unhandled assignment target")
+end 'assignTo'
+
+// changedThroughProjection is the rest of an assignment of a part of a borrowed result: where its function lends the place
+// to be changed, the value the part held is dropped and of, what holds the part, is evaluated, which checks the call that
+// lends it; a place lent only to be read was refused already.
+function changedThroughProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, of ast.NodeID, consumes s OwnState) returns OwnState
+	let call = projectionOf(o, ms: ms, e: target)
+	if not lendsWritably(o, p: p, ms: ms, call: call) then return s
+	requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
+	return eval(o, p: p, ms: ms, e: of, s: s)
+end 'changedThroughProjection'
+
+// requireOverwriteDroppable is the drop of the value a field or an element holds when an assignment replaces it.
+// A promise there is dropped as its holder would drop it, cancelled, or skipped when a take left the slot empty, as maxon's
+// store into a promise field releases what the field held.
+function requireOverwriteDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, s OwnState)
+	if not s.dead and not ast.isPromiseType(ms.types, reads: p.types, t: ownType(o, node: target)) 'live'
+		if s.emptied.count() > 0 and s.isEmptied(pathOf(o, p: p, ms: ms, e: target)) then return
+		let name = placeText(ms.tree(), e: target)
+		requireDroppable(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: st), t: ownType(o, node: target), d: OwnDrop.make(OwnDropKind.dropOverwrite, name: name))
+	end 'live'
+end 'requireOverwriteDroppable'
+
+// consumeInto is the value stored into a part of a variable. The part's address is taken before the value is
+// computed, so the target stays borrowed while it is: a call in the value that changes the variable could otherwise make
+// the store land where the part used to be.
+function consumeInto(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID, consumes dest OwnDest, consumes s OwnState) returns OwnState
+	let held = o.projections.count()
+	hold(o, p: p, ms: ms, place: target, kind: OwnProjectionKind.projectTarget, byAddress: true)
+	let out = consume(o, p: p, ms: ms, e: value, dest: dest, s: s)
+	release(o, mark: held)
+	return out
+end 'consumeInto'
+
+// runNested checks the body of a behaviour or a closure, written at site, as a function of its own.
+function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, body diag.U32, site ast.NodeID, closureTy ast.TypeID)
+	var sites = ast.NodeIDList.create(0)
+	for _ in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count() 'params'
+		sites.push(site)
+	end 'params'
+	let modID = o.c.modID
+	let checker = exchange(o.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
+	let found = exchange(o.errs, value: diag.ErrorList.create(0))
+	var inner = Ownership.make(checker, errs: found)
+	inner.closureTy = closureTy
+	inner.guarded = o.guarded
+	inner.borrowing = exchange(o.borrowing, value: BoolIntMap.new())
+	run(inner, p: p, ms: ms, fid: fid, body: body, paramSites: sites)
+	o.errs = exchange(inner.errs, value: diag.ErrorList.create(0))
+	o.borrowing = exchange(inner.borrowing, value: BoolIntMap.new())
+	o.c = exchange(inner.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
+end 'runNested'
+
+// walkHandler walks the handler of a try, from the state its failures reach. A handler that names the error owns it, as a local
+// is owned, so an error that cannot be dropped, the error of a send that gives its arguments back among them, is ended there:
+// matched away, with each arm ending what it holds, or moved on.
+function walkHandler(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, body diag.U32, consumes entry OwnState) returns OwnState
+	if not o.c.typing.nodeLocals.has(node as Count) then return walk(o, p: p, ms: ms, body: body, s: entry)
+	let scope = o.obliged.count()
+	let error = ownLocalOf(o, node: node)
+	oblige(o, p: p, ms: ms, l: error, site: offsetOfOwn(o, p: p, ms: ms, node: node))
+	let walked = walk(o, p: p, ms: ms, body: body, s: without(entry, l: error))
+	return endScope(o, p: p, ms: ms, mark: scope, s: walked)
+end 'walkHandler'
+
+// tryStmtOwn checks the body of a try block with its failures going to the handler, which starts from the join of the
+// states where they happen.
+function tryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let handles = ast.tryStmtHasOtherwise(ms.tree(), id: st)
+	let body = ast.tryStmtBodyRef(ms.tree(), id: st)
+	if not enterTry(o, handles: handles) then return walk(o, p: p, ms: ms, body: body, s: s)
+	let after = walk(o, p: p, ms: ms, body: body, s: s)
+	let c = leaveTry(o)
+	if not handles then return after
+	let handler = walkHandler(o, p: p, ms: ms, node: st, body: ast.tryStmtHandlerRef(ms.tree(), id: st), entry: c.entry)
+	return join(o, p: p, ms: ms, a: after, b: handler)
+end 'tryStmtOwn'
+
+// ifTryStmtOwn checks a conditional try: the failures of its call go to the else block, which starts from the join of the
+// states where they happen, and the block that runs when the call succeeds owns what the call gave.
+function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let call = ast.ifTryStmtCall(ms.tree(), id: st)
+	let name = ast.ifTryStmtName(ms.tree(), id: st).clone()
+	let mark = o.inFlight.count()
+	let added = enterTry(o, handles: true)
+	var after = s
+	if name != "" 'binds'
+		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: call)) 'borrows'
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: call), code: diag.errBorrowEscapes, msg: "'{name}' would hold a borrow, which 'if try' cannot bind; bind it with 'let {name} = try ... otherwise ...'")
+		end 'borrows'
+		after = consume(o, p: p, ms: ms, e: call, dest: OwnDest.make(OwnDestKind.destVariable, name: name.clone()), s: after)
+	end 'binds' else 'bare'
+		after = expr(o, p: p, ms: ms, e: call, s: after)
+	end 'bare'
+	let entry = leaveTryEntry(o, added: added)
+	land(o, mark: mark)
+	let scope = o.obliged.count()
+	if name != "" 'bound'
+		let sym = ownLocalOf(o, node: st)
+		oblige(o, p: p, ms: ms, l: sym, site: offsetOfOwn(o, p: p, ms: ms, node: st))
+		after = without(after, l: sym)
+	end 'bound'
+	let walked = walk(o, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: st), s: after)
+	let succeeded = endBlockScope(o, p: p, ms: ms, mark: scope, s: walked, body: ast.ifTryStmtThenRef(ms.tree(), id: st))
+	if not ast.ifTryStmtHasElse(ms.tree(), id: st) then return join(o, p: p, ms: ms, a: succeeded, b: entry)
+	let failed = walkHandler(o, p: p, ms: ms, node: call, body: ast.ifTryStmtElseRef(ms.tree(), id: st), entry: entry)
+	return join(o, p: p, ms: ms, a: succeeded, b: failed)
+end 'ifTryStmtOwn'
+
+// enterTry starts a try: one with a handler catches what it covers, and one without passes it to the try around it, or
+// with none around it to the caller. It gives whether the try added a catch.
+function enterTry(mutates o Ownership, handles bool) returns bool
+	if not handles and o.catches.count() > 0 then return false
+	let obliged = o.obliged.count()
+	o.catches.push(OwnCatch.make(not handles, obliged: obliged))
+	return true
+end 'enterTry'
+
+// leaveTry ends a try that enterTry added a catch for, and gives the catch.
+function leaveTry(mutates o Ownership) returns OwnCatch
+	return try o.catches.pop() otherwise panic("ownership: no try to leave")
+end 'leaveTry'
+
+// leaveTryEntry ends the try of a try expression: the state where its handler starts, which no path reaches when the
+// try added no catch.
+function leaveTryEntry(mutates o Ownership, added bool) returns OwnState
+	if not added then return OwnState.unreachable()
+	let c = leaveTry(o)
+	return c.entry
+end 'leaveTryEntry'
+
+// failure is a place where the operation just checked can fail: the state there goes to the innermost try's handler, or
+// out of the function. Either way the scopes the failure leaves are dropped, and so is what is in flight.
+function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, s OwnState)
+	if s.dead or o.catches.count() == 0 then return
+	if o.inFlight.count() > 0 'inFlight'
+		let e = o.inFlight.get(o.inFlight.count() - 1)
+		if lacksOnlyByOwners(o, p: p, ms: ms, t: ownType(o, node: e)) 'owner'
+			ownerDropped(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), msg: "a failure at line {lineOf(o, p: p, ms: ms, site: site)} would drop this value before what takes it runs, but '{ast.typeName(ms.types, reads: p.types, t: ownType(o, node: e))}' is or holds the owner of a service, which is never dropped; compute what can fail first, into a variable")
+		end 'owner' else 'linear'
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errNotDroppable, msg: "a failure at line {lineOf(o, p: p, ms: ms, site: site)} would drop this value before what takes it runs, but '{ast.typeName(ms.types, reads: p.types, t: ownType(o, node: e))}' cannot be dropped; compute what can fail first, into a variable")
+		end 'linear'
+	end 'inFlight'
+	let last = try o.catches.count() - 1 otherwise 0 as Count
+	if o.catchAt(last).propagates 'propagates'
+		leaveDrains(o, p: p, ms: ms, from: 0 as Count, site: site)
+		requireEnded(o, p: p, ms: ms, from: 0 as Count, s: s, site: site, kind: OwnDropKind.dropFailure)
+		return
+	end 'propagates'
+	let from = o.catchAt(last).obliged
+	leaveDrains(o, p: p, ms: ms, from: drainsLeftByFailure(o, catch: last), site: site)
+	let left = leave(o, p: p, ms: ms, from: from, s: s.clone(), site: site, kind: OwnDropKind.dropFailure)
+	let entry = exchange(o.catchAt(last).entry, value: OwnState.unreachable())
+	let joined = join(o, p: p, ms: ms, a: entry, b: left)
+	(try o.catches.get(last) otherwise panic("ownership: no element {last} in catches")).entry = joined
+end 'failure'
+
+// land forgets the values in flight since mark: what took them has run.
+function land(mutates o Ownership, mark Count)
+	truncate(o.inFlight, mark: mark)
+end 'land'
+
+// takeInFlight takes the values in flight since mark away, last first, for a path on which they were never computed;
+// giveInFlight puts them back as they were.
+function takeInFlight(mutates o Ownership, mark Count) returns ast.NodeIDList
+	var taken = ast.NodeIDList.create(0)
+	while o.inFlight.count() > mark 'each'
+		taken.push(o.inFlight.pop())
+	end 'each'
+	return taken
+end 'takeInFlight'
+
+function giveInFlight(mutates o Ownership, consumes taken ast.NodeIDList)
+	var left = taken
+	while not left.isEmpty() 'each'
+		o.inFlight.push(left.pop())
+	end 'each'
+end 'giveInFlight'
+
+// handled checks what a transparent try does on a failure: return, break, continue or throw, or a handler block that leaves, or
+// nothing for a try that passes it to the caller.
+function handled(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes entry OwnState)
+	let mark = o.inFlight.count()
+	let ret = ast.tryExprRet(ms.tree(), id: e)
+	let brk = ast.tryExprBrk(ms.tree(), id: e)
+	let cont = ast.tryExprCont(ms.tree(), id: e)
+	let thr = ast.tryExprThr(ms.tree(), id: e)
+	let handler = ast.tryExprHandler(ms.tree(), id: e)
+	if handler != 0 'handler'
+		_ = walkHandler(o, p: p, ms: ms, node: e, body: ast.handlerBlockBodyRef(ms.tree(), id: handler), entry: entry)
+	end 'handler' else if ret != 0 'return'
+		_ = returnStmtOwn(o, p: p, ms: ms, st: ret, s: entry)
+	end 'return' else if brk != 0 'break'
+		_ = jumpOwn(o, p: p, ms: ms, st: brk, s: entry, isBreak: true)
+	end 'break' else if cont != 0 'continue'
+		_ = jumpOwn(o, p: p, ms: ms, st: cont, s: entry, isBreak: false)
+	end 'continue' else if thr != 0 'throw'
+		_ = throwStmtOwn(o, p: p, ms: ms, st: thr, s: entry)
+	end 'throw' else if ast.panicsOnFailure(ms.tree(), e: e) 'panic'
+		_ = expr(o, p: p, ms: ms, e: ast.tryFallback(ms.tree(), e: e), s: entry)
+	end 'panic'
+	land(o, mark: mark)
+end 'handled'
+
+// tryExprOwn is a try whose value comes from its expression or from 'otherwise', like the branches of a conditional, or
+// a transparent one, whose expression is only read.
+function tryExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let inner = ast.tryExprE(ms.tree(), id: e)
+	let passes = ast.propagates(ms.tree(), e: e)
+	if ast.isTransparent(ms.tree(), e: e) 'transparent'
+		let mark = o.inFlight.count()
+		let added = enterTry(o, handles: not passes)
+		let after = eval(o, p: p, ms: ms, e: inner, s: s)
+		let entry = leaveTryEntry(o, added: added)
+		// What leaves on a failure runs where the expression failed, without what the expression would have given.
+		let computed = takeInFlight(o, mark: mark)
+		handled(o, p: p, ms: ms, e: e, entry: entry)
+		giveInFlight(o, taken: computed)
+		return after
+	end 'transparent'
+	if ast.tryExprIgnore(ms.tree(), id: e) 'ignore'
+		let added = enterTry(o, handles: not passes)
+		let after = eval(o, p: p, ms: ms, e: inner, s: s)
+		let entry = leaveTryEntry(o, added: added)
+		return join(o, p: p, ms: ms, a: after, b: entry)
+	end 'ignore'
+	let handler = ast.tryExprHandler(ms.tree(), id: e)
+	if handler != 0 'falls'
+		let mark = o.inFlight.count()
+		let added = enterTry(o, handles: true)
+		let after = eval(o, p: p, ms: ms, e: inner, s: s)
+		let entry = leaveTryEntry(o, added: added)
+		// The handler runs where the expression failed, so nothing the expression computed is in flight there; it is again
+		// where the expression gave its value.
+		let computed = takeInFlight(o, mark: mark)
+		let ended = walkHandler(o, p: p, ms: ms, node: e, body: ast.handlerBlockBodyRef(ms.tree(), id: handler), entry: entry)
+		land(o, mark: mark)
+		giveInFlight(o, taken: computed)
+		return join(o, p: p, ms: ms, a: after, b: ended)
+	end 'falls'
+	let mark = o.inFlight.count()
+	let added = enterTry(o, handles: not passes)
+	if isLentTryOwn(o, ms: ms, e: e) 'lent'
+		// The place is lent, and so is the fallback, which a local holds where it is made here (check.holdFallback).
+		let read = eval(o, p: p, ms: ms, e: inner, s: s)
+		let failed = leaveTryEntry(o, added: added)
+		land(o, mark: mark)
+		if o.c.typing.nodeLocals.has(ast.tryFallback(ms.tree(), e: e) as Count) 'held'
+			let made = consume(o, p: p, ms: ms, e: ast.tryFallback(ms.tree(), e: e), dest: OwnDest.of(OwnDestKind.destVariable), s: failed)
+			return join(o, p: p, ms: ms, a: read, b: made)
+		end 'held'
+		let borrowed = eval(o, p: p, ms: ms, e: ast.tryFallback(ms.tree(), e: e), s: failed)
+		return join(o, p: p, ms: ms, a: read, b: borrowed)
+	end 'lent'
+	let after = consume(o, p: p, ms: ms, e: inner, dest: OwnDest.of(OwnDestKind.destResult), s: s)
+	let entry = leaveTryEntry(o, added: added)
+	land(o, mark: mark)
+	let fallback = consume(o, p: p, ms: ms, e: ast.tryFallback(ms.tree(), e: e), dest: OwnDest.of(OwnDestKind.destResult), s: entry)
+	return join(o, p: p, ms: ms, a: after, b: fallback)
+end 'tryExprOwn'
+
+function returnStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	var out = s
+	let value = ast.returnStmtValue(ms.tree(), id: st)
+	if refusesMergedPromise(o, p: p, ms: ms, e: value, door: "return", site: offsetOfOwn(o, p: p, ms: ms, node: st)) then return OwnState.unreachable()
+	if value != 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed and ms.tree().kindOf(value) == ast.NodeKind.tupleExpr 'lentTuple'
+		out = lentTupleOwn(o, p: p, ms: ms, e: value, s: out)
+	end 'lentTuple' else if value != 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed 'lent'
+		out = expr(o, p: p, ms: ms, e: value, s: out)
+		requireLentByParameters(o, p: p, ms: ms, e: value)
+	end 'lent' else if value != 0 'value'
+		out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.of(OwnDestKind.destReturn), s: out)
+	end 'value'
+	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
+	requireSetsInitialised(o, p: p, s: out, site: site)
+	if not out.dead then leaveDrains(o, p: p, ms: ms, from: 0 as Count, site: site)
+	o.exitValue = value
+	requireEnded(o, p: p, ms: ms, from: 0 as Count, s: out, site: site, kind: OwnDropKind.dropReturn)
+	o.exitValue = 0 as ast.NodeID
+	return OwnState.unreachable()
+end 'returnStmtOwn'
+
+// requireLentToChange is the law of a place that a 'mutates self' method lends to be changed: it lies in 'self', which the
+// caller passed mutates and holds while it uses the place, so the place is writable and reached through no other name.
+function requireLentToChange(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, site diag.U32, fnName String, text String, root ast.LocalEntry, path AccessPath)
+	if not root.isSelf 'notSelf'
+		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, which lies in 'self', and '{text}' lies in '{root.name}'; return a place in 'self', or declare 'returns T' to give a value")
+		return
+	end 'notSelf'
+	if path.crossesFrozen() or ast.typeKind(ms.types, reads: p.types, t: ownType(o, node: e)) == ast.TypeKind.builtinFrozen 'frozen'
+		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read")
+		return
+	end 'frozen'
+end 'requireLentToChange'
+
+// lentTupleOwn checks the tuple that a function returning a borrowed place returns, which is lent element by element: each
+// element that is managed is a place under the law of requireLentByParameters, which it lends, and a scalar is its value,
+// as a borrow of one is. The tuple holds those borrows and no value of its own (README, "Tuples").
+function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	if ast.lendsToChange(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv) 'changing'
+		let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUnsupported, msg: "'{fnName}' lends a tuple to be changed, and a tuple, a box of borrows, is lent only to be read; lend each place from a method of its own")
+	end 'changing'
+	let lit = try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the tuple at node {e} was not typed")
+	let elements = lit.ordered.clone()
+	var out = s
+	for i in 0 upto elements.count() 'each'
+		out = expr(o, p: p, ms: ms, e: elements.get(i), s: out)
+		if isManagedOwn(p, ms: ms, t: ownType(o, node: elements.get(i))) or ast.boxedTo(o.c.typing, node: elements.get(i)) != ast.noType 'place'
+			requireLentByParameters(o, p: p, ms: ms, e: elements.get(i))
+		end 'place'
+	end 'each'
+	return out
+end 'lentTupleOwn'
+
+// requireLentByParameters is the law of a function that returns a borrowed place: the place lies in what the caller lent
+// it, a let or a mutates parameter or a self that is not consumed, so it outlives the call. Through a call of another
+// such function it lies in whatever that call may lend it from. A managed place cannot lie in a scalar, so a scalar
+// argument of such a call lends nothing to a managed result.
+function requireLentByParameters(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	if ast.boxedTo(o.c.typing, node: e) != ast.noType 'boxed'
+		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value")
+		return
+	end 'boxed'
+	let changing = ast.lendsToChange(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv)
+	let call = projectionOf(o, ms: ms, e: e)
+	if call != 0 'projection'
+		if changing and not lendsWritably(o, p: p, ms: ms, call: call) 'readOnly'
+			let inner = projectionName(o, p: p, ms: ms, call: call)
+			fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
+			return
+		end 'readOnly'
+		let from = lenders(o, p: p, ms: ms, call: call)
+		for i in 0 upto from.count() 'each'
+			requireLentByParameters(o, p: p, ms: ms, e: from.get(i))
+		end 'each'
+		return
+	end 'projection'
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() 'fresh'
+		if not isStaticString(ms, e: e) 'made'
+			fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value")
+		end 'made'
+		return
+	end 'fresh'
+	let root = o.c.typing.localAt(path.root as Count).clone()
+	let text = pathText(o, p: p, ms: ms, path: path)
+	if root.isLazy 'lazy'
+		// What a read of a lazy parameter gives lives only until the statement that reads it ends, inside the copy of the body.
+		fail(o, p: p, site: site, code: diag.errLazyNotExpanded, msg: "'{text}' lies in the lazy parameter '{root.name}', whose value lives only until the statement that reads it ends, so '{fnName}' cannot lend it; take the parameter without 'lazy', or declare 'returns T' to give a value")
+		return
+	end 'lazy'
+	if changing 'toChange'
+		requireLentToChange(o, p: p, ms: ms, e: e, site: site, fnName: fnName, text: text, root: root, path: path)
+		return
+	end 'toChange'
+	if root.isSelf 'self'
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv
+		if not lends(conv) 'owned'
+			fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in 'self', which '{fnName}' takes '{conv.keyword()} self' and so ends when it returns; take 'self' as a let or as 'mutates self', or declare 'returns T' to give a value")
+		end 'owned'
+		return
+	end 'self'
+	if root.isParam 'param'
+		if not lends(root.conv) 'owned'
+			fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in '{root.name}', a '{root.conv.keyword()}' parameter, which '{fnName}' owns and ends when it returns; take '{root.name}' as a let or a 'mutates' parameter, or declare 'returns T' to give a value")
+		end 'owned'
+		return
+	end 'param'
+	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in the local '{root.name}', which ends when '{fnName}' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value")
+end 'requireLentByParameters'
+
+// throwStmtOwn is a failure that always happens: it goes to the innermost try's handler, or with none out of the
+// function. The error it throws is what the failure carries, so it has landed and is not dropped by it.
+function throwStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let mark = o.inFlight.count()
+	let out = consume(o, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: st), dest: OwnDest.of(OwnDestKind.destReturn), s: s)
+	land(o, mark: mark)
+	let added = enterTry(o, handles: false)
+	failure(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: st), s: out)
+	if added then _ = leaveTry(o)
+	return OwnState.unreachable()
+end 'throwStmtOwn'
+
+// jumpOwn is a break or a continue, whose state joins the frame's where the jump lands.
+function jumpOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState, isBreak bool) returns OwnState
+	let frame = frameOf(o, target: ownJump(o, node: st))
+	var kind = OwnDropKind.dropContinue
+	if isBreak then kind = OwnDropKind.dropBreak
+	let from = o.frameAt(frame).obliged
+	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
+	if not s.dead 'live'
+		leaveDrains(o, p: p, ms: ms, from: drainsLeftByJump(o, frame: frame, isBreak: isBreak), site: site)
+	end 'live'
+	let left = leave(o, p: p, ms: ms, from: from, s: s, site: site, kind: kind)
+	if isBreak 'breaks'
+		let breaks = exchange(o.frameAt(frame).breaks, value: OwnState.unreachable())
+		let joined = join(o, p: p, ms: ms, a: breaks, b: left)
+		(try o.frames.get(frame) otherwise panic("ownership: no element {frame} in frames")).breaks = joined
+	end 'breaks' else 'continues'
+		let continues = exchange(o.frameAt(frame).continues, value: OwnState.unreachable())
+		let joined = join(o, p: p, ms: ms, a: continues, b: left)
+		(try o.frames.get(frame) otherwise panic("ownership: no element {frame} in frames")).continues = joined
+	end 'continues'
+	return OwnState.unreachable()
+end 'jumpOwn'
+
+// loop walks the body again from what the first walk added to the state, which is enough for a fact to reach the top of
+// the next iteration; a first walk that adds nothing needs no second.
+// fresh is a local that each pass through the body gives a value of its own before the body runs, or none; owned is whether
+// the pass owns it, so that one that cannot be dropped must be moved on or ended by the pass, as a local the body declares.
+function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, consumes s OwnState, body diag.U32, cond ast.NodeID, fresh ast.LocalID, owned bool) returns OwnState
+	pushFrameOwn(o, target: target)
+	let frame = try o.frames.count() - 1 otherwise 0 as Count
+	var entry = s
+	if cond != 0 then entry = expr(o, p: p, ms: ms, e: cond, s: entry)
+	var after = OwnState.unreachable()
+	for i in 0 upto 2 'walks'
+		var pass = entry.clone()
+		if fresh != ast.noLocal then pass = without(pass, l: fresh)
+		let passMark = o.obliged.count()
+		if owned then oblige(o, p: p, ms: ms, l: fresh, site: offsetOfOwn(o, p: p, ms: ms, node: target))
+		after = walkScope(o, p: p, ms: ms, body: body, s: pass, mark: passMark)
+		let continues = o.frameAt(frame).continues.clone()
+		let top = joinLoop(o, p: p, ms: ms, entry: entry.clone(), back: after.clone())
+		let next = joinLoop(o, p: p, ms: ms, entry: top, back: continues)
+		if sameState(next, b: entry) then break 'walks'
+		entry = next
+		if cond != 0 then entry = expr(o, p: p, ms: ms, e: cond, s: entry)
+	end 'walks'
+	let closed = popFrameOwn(o)
+	// A loop whose condition is the literal true is left by 'break' alone, so no path leaves it from the top or the
+	// bottom of the body.
+	if isTrue(ms.tree(), e: cond) then return closed.breaks
+	let bottom = joinLoop(o, p: p, ms: ms, entry: entry, back: after)
+	return join(o, p: p, ms: ms, a: bottom, b: closed.breaks)
+end 'loopOwn'
+
+// forEachOwn checks a for over a collection. An array lends each element to the variable in turn, so a place it is stays
+// held while the body runs, as a match subject is while an arm that binds its payload does: the body may read it but
+// neither change nor move it, except through the variable, whose fields are as writable as the element's. A type with the
+// iteration protocol gives each element as a value of its own; one that is its own cursor is moved on in place, so a
+// place it is must be mutable, and is held as an array is. A collection that is not a place is a temporary that the
+// statement owns.
+function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	let source = ast.forStmtFrom(ms.tree(), id: st)
+	let start = expr(o, p: p, ms: ms, e: source, s: s)
+	let path = pathOf(o, p: p, ms: ms, e: source)
+	// A borrowed result is held where it lies, but lends no part of itself to be changed through the variable.
+	let projected = projectionOf(o, ms: ms, e: source) != 0
+	if o.c.typing.drains.has(st as Count) then return drainOwn(o, p: p, ms: ms, st: st, path: path, s: start)
+	if ast.forStmtIsMutates(ms.tree(), id: st) then requireLendsWritably(o, p: p, ms: ms, st: st, path: path, s: start)
+	var held = path.isPlace() or projected
+	var lends = path.isPlace()
+	var fresh = ast.noLocal
+	if o.c.typing.iterations.has(st as Count) 'protocol'
+		let info = iterationOwn(o, node: st)
+		lends = false
+		// An element that current() lends is a borrow of the cursor, which the loop holds; one it gives is the variable's.
+		if info.current.result != ast.ResultConv.resultBorrowed then fresh = ownLocalOf(o, node: st)
+		// A loop over a cursor moves it on in place; one over a collection holds it only where the cursor it makes borrows
+		// it, as an array's loop does.
+		let walksItself = not info.hasFactory
+		held = held and (walksItself or holdsBorrowOf(o, p: p, ms: ms, t: info.cursorTy))
+		let site = offsetOfOwn(o, p: p, ms: ms, node: source)
+		if walksItself and held and ast.isByAddress(info.advance.selfConv) and not changesProjection(o, p: p, ms: ms, e: source, site: site, what: "moved on as the cursor of a for") 'advances'
+			requireWritable(o, p: p, ms: ms, site: site, path: path)
+			requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: start)
+		end 'advances'
+	end 'protocol'
+	// A view lends its elements read-only, so the variable is no way to change the array, and a view that is no place, a
+	// temporary of the statement, holds what it borrows for the walk, as a local bound to it would.
+	let walksView = ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ownType(o, node: source))) == ast.TypeKind.builtinView
+	if walksView then lends = false
+	var lent = ast.LocalIDList.create(0)
+	if lends 'element'
+		lent.push(ownLocalOf(o, node: st))
+		// A take of the promise out of the slot the variable names spends the variable for the pass alone.
+		if ast.isPromiseType(ms.types, reads: p.types, t: o.c.typing.localAt(ownLocalOf(o, node: st) as Count).ty) 'slots'
+			fresh = ownLocalOf(o, node: st)
+		end 'slots'
+	end 'element'
+	for i in 0 upto lent.count() 'lend'
+		o.lenders.push(OwnLender.make(lent.get(i), collection: path.clone()))
+	end 'lend'
+	let mark = o.projections.count()
+	if held 'hold'
+		let lent = lentPaths(o, p: p, ms: ms, e: source)
+		for i in 0 upto lent.count() 'each'
+			var loop = OwnProjection.make(lent.get(i).clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectLoop, ty: ownType(o, node: source))
+			// The loop is named where it lends its elements to change, which a copy of the array would not see.
+			if ast.forStmtIsMutates(ms.tree(), id: st) then loop.holder = mutatesLoopHolder
+			o.projections.push(loop)
+		end 'each'
+	end 'hold'
+	if walksView and not path.isPlace() 'viewBorrows'
+		let borrowed = valueBorrows(o, p: p, ms: ms, e: source)
+		for i in 0 upto borrowed.roots.count() 'roots'
+			let root = o.c.typing.localAt(borrowed.roots.get(i) as Count).clone()
+			o.projections.push(OwnProjection.capture(AccessPath.at(borrowed.roots.get(i)), kind: OwnProjectionKind.projectBorrow, ty: root.ty, holder: "the view this loop walks"))
+		end 'roots'
+	end 'viewBorrows'
+	let entered = enterParallel(o, ms: ms, st: st)
+	let out = loopOwn(o, p: p, ms: ms, target: st, s: start, body: ast.forStmtBodyRef(ms.tree(), id: st), cond: 0 as ast.NodeID, fresh: fresh, owned: false)
+	leaveParallel(o, entered: entered)
+	release(o, mark: mark)
+	for _ in 0 upto lent.count() 'unlend'
+		_ = try o.lenders.pop() otherwise panic("ownership: the lender of a loop's variable vanished")
+	end 'unlend'
+	return out
+end 'forEachOwn'
+
+// requireLendsWritably refuses a `for mutates` over what the function may not change: its elements are changed through the
+// variable, so the array must be a place that is mutable (E2013 where it is a let, as a 'mutates' argument would be) and that
+// no let still borrows, and not a temporary, which nothing would see changed (E3990).
+function requireLendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, path AccessPath, s OwnState)
+	let source = ast.forStmtFrom(ms.tree(), id: st)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
+	if not path.isPlace() 'temporary'
+		fail(o, p: p, site: site, code: diag.errMutatesLoopSource, msg: "a 'for mutates' changes the elements of the array it walks, which takes an array place the function may write: a 'var', a 'mutates' parameter or a field of a mutable 'self'; this one is a temporary that nothing would see changed; bind it to a 'var' first, or drop 'mutates'")
+		return
+	end 'temporary'
+	requireWritable(o, p: p, ms: ms, site: site, path: path)
+	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+end 'requireLendsWritably'
+
+// drainOwn checks a for over `xs.drain()`. xs must be a place the function may change, and the walk holds it against every
+// use while the body runs, a read too (requireUndrained), since the slots it has moved elements out of are empty. Each
+// element is the variable's own, which a pass that does not move it on drops, or, where it cannot be dropped, must end. A
+// walk that ends early drops the elements it has not reached, so an exit that ends it so needs them Droppable (leaveDrains);
+// a walk that runs to its end leaves the array empty, and an empty array drops nothing (OwnState.emptied).
+function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, path AccessPath, consumes s OwnState) returns OwnState
+	let source = ast.forStmtFrom(ms.tree(), id: st)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
+	let held = path.isPlace()
+	if held 'place'
+		requireWritable(o, p: p, ms: ms, site: site, path: path)
+		requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+	end 'place' else 'temporary'
+		fail(o, p: p, site: site, code: diag.errUnsupportedFeature, msg: "Unsupported: a `for` over `drain()` walks the array of a variable or a field, which it leaves at count 0; bind this one to a `var` first")
+	end 'temporary'
+	let element = ownLocalOf(o, node: st)
+	let elementType = o.c.typing.localAt(element as Count).ty
+	let linear = held and lacksDroppable(o, p: p, ms: ms, t: elementType)
+	if linear 'linear'
+		o.linearDrains.push(OwnDrain.make(o.frames.count(), catches: o.catches.count(), ty: elementType, name: pathText(o, p: p, ms: ms, path: path)))
+	end 'linear'
+	let mark = o.projections.count()
+	if held 'hold'
+		o.projections.push(OwnProjection.make(path.clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectDrain, ty: ownType(o, node: source)))
+		o.draining = try o.draining + 1 otherwise panic("ownership: too many walks of a drain")
+	end 'hold'
+	let out = loopOwn(o, p: p, ms: ms, target: st, s: s, body: ast.forStmtBodyRef(ms.tree(), id: st), cond: 0 as ast.NodeID, fresh: element, owned: true)
+	release(o, mark: mark)
+	if held 'release'
+		o.draining = try o.draining - 1 otherwise panic("ownership: a walk of a drain ended that was never begun")
+	end 'release'
+	if linear 'unwalk'
+		_ = try o.linearDrains.pop() otherwise panic("ownership: a walk of a drain ended that was never begun")
+	end 'unwalk'
+	if held and onlyFields(path) then return emptiedAt(out, path: path)
+	return out
+end 'drainOwn'
+
+// leaveDrains is a way out of the walks of a drain from the index from of linearDrains on, which ends them early: the
+// elements they have not reached are dropped, so they must be Droppable.
+function leaveDrains(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Count, site diag.U32)
+	for i in from upto o.linearDrains.count() 'each'
+		let d = o.linearDrainAt(i).clone()
+		requireDroppable(o, p: p, ms: ms, site: site, t: d.ty, d: OwnDrop.make(OwnDropKind.dropDrained, name: d.name))
+	end 'each'
+end 'leaveDrains'
+
+// drainsLeftByJump is the index of the first walk of a drain that a break or a continue to the loop of frame leaves: one
+// inside that loop, and the loop itself on a break.
+function drainsLeftByJump(o Ownership, frame Count, isBreak bool) returns Count
+	for i in 0 upto o.linearDrains.count() 'each'
+		if o.linearDrains.get(i).frame > frame or (isBreak and o.linearDrains.get(i).frame == frame) then return i
+	end 'each'
+	return o.linearDrains.count()
+end 'drainsLeftByJump'
+
+// drainsLeftByFailure is the index of the first walk of a drain that a failure caught by the try at index catch leaves:
+// one begun inside that try.
+function drainsLeftByFailure(o Ownership, catch Count) returns Count
+	for i in 0 upto o.linearDrains.count() 'each'
+		if o.linearDrains.get(i).catches > catch then return i
+	end 'each'
+	return o.linearDrains.count()
+end 'drainsLeftByFailure'
+
+function iterationOwn(o Ownership, node ast.NodeID) returns ast.IterationInfo
+	return try o.c.typing.iterations.get(node as Count).clone() otherwise panic("ownership: the for at node {node} walks no iteration protocol")
+end 'iterationOwn'
+
+function isTrue(tree ast.Tree, e ast.NodeID) returns bool
+	return e != 0 and tree.kindOf(e) == ast.NodeKind.boolLit and ast.boolLitValue(tree, id: e)
+end 'isTrue'
+
+function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, consumes s OwnState) returns OwnState
+	let consuming = ast.matchCoreConsumes(ms.tree(), id: core)
+	let subject = ast.matchCoreSubject(ms.tree(), id: core)
+	var start = s
+	if consuming 'consumes'
+		_ = requireMayTakeApart(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: subject), t: ast.contentType(ms.types, reads: p.types, t: ownType(o, node: subject)), what: "a 'match consumes'")
+		let flight = o.inFlight.count()
+		start = consume(o, p: p, ms: ms, e: subject, dest: OwnDest.of(OwnDestKind.destMatch), s: start)
+		// The arms take the subject apart, each owning what it binds, so the subject is no longer in flight in them.
+		land(o, mark: flight)
+	end 'consumes' else 'reads'
+		start = expr(o, p: p, ms: ms, e: subject, s: start)
+	end 'reads'
+	pushFrameOwn(o, target: core)
+	let matchMark = o.borrowingMatches.count()
+	if not consuming then o.borrowingMatches.push(core)
+	var subjectPaths = AccessPaths.create(0)
+	var subjectKnown = false
+	var result = OwnState.unreachable()
+	let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
+	var fell = OwnState.unreachable()
+	for i in 0 upto ms.tree().listLen(arms) 'arms'
+		let arm = ms.tree().listAt(arms, index: i) as ast.NodeID
+		let entered = join(o, p: p, ms: ms, a: start.clone(), b: fell)
+		var a = freshBindings(o, ms: ms, arm: arm, s: entered)
+		let mark = o.obliged.count()
+		if consuming then takeApart(o, p: p, ms: ms, core: core, arm: arm)
+		let borrows = armBorrows(o, p: p, ms: ms, arm: arm)
+		if borrows and not subjectKnown 'find'
+			subjectPaths = lentPaths(o, p: p, ms: ms, e: subject)
+			subjectKnown = true
+		end 'find'
+		let held = o.projections.count()
+		if borrows 'hold'
+			for j in 0 upto subjectPaths.count() 'each'
+				o.projections.push(OwnProjection.make(subjectPaths.get(j).clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectMatch, ty: ownType(o, node: subject)))
+			end 'each'
+		end 'hold'
+		let form = ast.matchArmForm(ms.tree(), id: arm)
+		if form == ast.ArmKind.armThen 'then'
+			a = stmt(o, p: p, ms: ms, st: ast.matchArmAction(ms.tree(), id: arm), s: a)
+		end 'then' else if form == ast.ArmKind.armGives 'gives'
+			let flight = o.inFlight.count()
+			a = consume(o, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), dest: OwnDest.of(OwnDestKind.destResult), s: a)
+			land(o, mark: flight)
+		end 'gives' else 'panics'
+			_ = expr(o, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), s: a)
+			a = OwnState.unreachable()
+		end 'panics'
+		release(o, mark: held)
+		a = endScope(o, p: p, ms: ms, mark: mark, s: a)
+		fell = OwnState.unreachable()
+		if ast.matchArmFalls(ms.tree(), id: arm) 'falls'
+			fell = a
+		end 'falls' else 'leaves'
+			result = join(o, p: p, ms: ms, a: result, b: a)
+		end 'leaves'
+	end 'arms'
+	result = join(o, p: p, ms: ms, a: result, b: fell)
+	truncate(o.borrowingMatches, mark: matchMark)
+	let closed = popFrameOwn(o)
+	return join(o, p: p, ms: ms, a: result, b: closed.breaks)
+end 'matchOwn'
+
+// freshBindings is the state at the start of an arm, whose bindings each hold the payload the arm binds them to anew,
+// whatever a pass of a loop around the match did with them before.
+function freshBindings(o Ownership, ms ast.ModuleState, arm ast.NodeID, consumes s OwnState) returns OwnState
+	var out = s
+	let patterns = ast.matchArmPatternsRef(ms.tree(), id: arm)
+	for i in 0 upto ms.tree().listLen(patterns) 'patterns'
+		let pat = ms.tree().listAt(patterns, index: i) as ast.NodeID
+		if ast.patternForm(ms.tree(), id: pat) != ast.PatternKind.patCase then continue 'patterns'
+		let info = ownPattern(o, node: pat)
+		for j in 0 upto info.bindings.count() 'bindings'
+			if info.bindings.get(j) != ast.noLocal then out = without(out, l: info.bindings.get(j))
+		end 'bindings'
+	end 'patterns'
+	return out
+end 'freshBindings'
+
+// armBorrows is whether an arm binds a payload that is not a scalar, which borrows from the subject.
+function armBorrows(o Ownership, p ast.Project, ms ast.ModuleState, arm ast.NodeID) returns bool
+	let patterns = ast.matchArmPatternsRef(ms.tree(), id: arm)
+	for i in 0 upto ms.tree().listLen(patterns) 'patterns'
+		let pat = ms.tree().listAt(patterns, index: i) as ast.NodeID
+		if ast.patternForm(ms.tree(), id: pat) != ast.PatternKind.patCase then continue 'patterns'
+		let info = ownPattern(o, node: pat)
+		for j in 0 upto info.bindings.count() 'bindings'
+			let l = info.bindings.get(j)
+			if l != ast.noLocal and o.c.typing.localAt(l as Count).projected then return true
+		end 'bindings'
+	end 'patterns'
+	return false
+end 'armBorrows'
+
+// consumingMatchFix is the change that lets an arm move out what a binding of a match that borrows its subject holds: the
+// innermost such match that binds it consumes its subject. Nothing where no match being checked binds it.
+function consumingMatchFix(o Ownership, p ast.Project, ms ast.ModuleState, binding ast.LocalID) returns diag.Fix
+	var i = o.borrowingMatches.count()
+	while i > 0 'matches'
+		i = i - 1
+		let core = o.borrowingMatchAt(i)
+		if bindsInMatch(o, ms: ms, core: core, l: binding) then return subjectConsumesFix(o, p: p, ms: ms, core: core)
+	end 'matches'
+	return diag.Fix.none()
+end 'consumingMatchFix'
+
+// bindsInMatch is whether an arm of the match binds the local l.
+function bindsInMatch(o Ownership, ms ast.ModuleState, core ast.NodeID, l ast.LocalID) returns bool
+	let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
+	for i in 0 upto ms.tree().listLen(arms) 'arms'
+		let arm = ms.tree().listAt(arms, index: i) as ast.NodeID
+		let patterns = ast.matchArmPatternsRef(ms.tree(), id: arm)
+		for j in 0 upto ms.tree().listLen(patterns) 'patterns'
+			let pat = ms.tree().listAt(patterns, index: j) as ast.NodeID
+			if ast.patternForm(ms.tree(), id: pat) != ast.PatternKind.patCase then continue 'patterns'
+			let info = ownPattern(o, node: pat)
+			for k in 0 upto info.bindings.count() 'bindings'
+				if info.bindings.get(k) == l then return true
+			end 'bindings'
+		end 'patterns'
+	end 'arms'
+	return false
+end 'bindsInMatch'
+
+// subjectConsumesFix makes the match consume its subject where the function may give it whole: a value made for the match,
+// a local it owns, or a let parameter, which it takes with consumes first. Nothing for a part of another value or a borrow.
+function subjectConsumesFix(o Ownership, p ast.Project, ms ast.ModuleState, core ast.NodeID) returns diag.Fix
+	let subject = ast.matchCoreSubject(ms.tree(), id: core)
+	let path = pathOf(o, p: p, ms: ms, e: subject)
+	if not path.isPlace() then return matchConsumesFix(ms.tree(), subject: subject, param: 0 as ast.NodeID)
+	if path.steps.count() > 0 then return diag.Fix.none()
+	let root = o.c.typing.localAt(path.root as Count).clone()
+	if root.isSelf or root.isCapture or root.projected then return diag.Fix.none()
+	if root.isParam and root.conv == ast.Convention.convLet 'lent'
+		return matchConsumesFix(ms.tree(), subject: subject, param: root.definedAt)
+	end 'lent'
+	if isBorrowed(root) then return diag.Fix.none()
+	return matchConsumesFix(ms.tree(), subject: subject, param: 0 as ast.NodeID)
+end 'subjectConsumesFix'
+
+// takeApart is the start of an arm of a match that consumes its subject: each payload the arm names is an owned local of
+// the arm, and the payloads it does not name are dropped with the subject.
+function takeApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, arm ast.NodeID)
+	let u = ast.contentType(ms.types, reads: p.types, t: ownType(o, node: ast.matchCoreSubject(ms.tree(), id: core)))
+	if ast.typeKind(ms.types, reads: p.types, t: u) != ast.TypeKind.unionTy then return
+	let orig = ast.originOf(ms.types, reads: p.types, t: u)
+	let patterns = ast.matchArmPatternsRef(ms.tree(), id: arm)
+	for i in 0 upto ms.tree().listLen(patterns) 'patterns'
+		let pat = ms.tree().listAt(patterns, index: i) as ast.NodeID
+		if ast.patternForm(ms.tree(), id: pat) != ast.PatternKind.patCase then continue 'patterns'
+		let info = ownPattern(o, node: pat).clone()
+		let site = offsetOfOwn(o, p: p, ms: ms, node: pat)
+		for j in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(info.caseIdx).payload.count() 'payload'
+			if j < info.bindings.count() and info.bindings.get(j) != ast.noLocal 'named'
+				oblige(o, p: p, ms: ms, l: info.bindings.get(j), site: site)
+			end 'named' else 'dropped'
+				let name = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(info.caseIdx).payloadAt(j).name.clone()
+				let t = ast.payloadType(ms.types, reads: p.types, owner: u, caseIndex: info.caseIdx, index: j)
+				requireDroppable(o, p: p, ms: ms, site: site, t: t, d: OwnDrop.make(OwnDropKind.dropPayload, name: name))
+			end 'dropped'
+		end 'payload'
+	end 'patterns'
+	if ast.matchArmIsDefault(ms.tree(), id: arm) 'default'
+		requireUnnamedCasesDroppable(o, p: p, ms: ms, core: core, arm: arm, u: u)
+	end 'default'
+end 'takeApart'
+
+// requireUnnamedCasesDroppable is the drop of what a default arm leaves in the subject: the payloads of the cases that no
+// arm names.
+function requireUnnamedCasesDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, arm ast.NodeID, u ast.TypeID)
+	let orig = ast.originOf(ms.types, reads: p.types, t: u)
+	var named = Array.filled(ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count(), value: false)
+	let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
+	for i in 0 upto ms.tree().listLen(arms) 'arms'
+		let other = ms.tree().listAt(arms, index: i) as ast.NodeID
+		let patterns = ast.matchArmPatternsRef(ms.tree(), id: other)
+		for j in 0 upto ms.tree().listLen(patterns) 'patterns'
+			let pat = ms.tree().listAt(patterns, index: j) as ast.NodeID
+			if ast.patternForm(ms.tree(), id: pat) == ast.PatternKind.patCase 'case'
+				try named.set(ownPattern(o, node: pat).caseIdx, value: true) otherwise panic("ownership: no element {ownPattern(o, node: pat).caseIdx} in named")
+			end 'case'
+		end 'patterns'
+	end 'arms'
+	let site = offsetOfOwn(o, p: p, ms: ms, node: arm)
+	for ci in 0 upto named.count() 'cases'
+		if named.get(ci) then continue 'cases'
+		for pi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payload.count() 'payload'
+			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payloadAt(pi).name.clone()
+			let t = ast.payloadType(ms.types, reads: p.types, owner: u, caseIndex: ci, index: pi)
+			requireDroppable(o, p: p, ms: ms, site: site, t: t, d: OwnDrop.make(OwnDropKind.dropPayload, name: name))
+		end 'payload'
+	end 'cases'
+end 'requireUnnamedCasesDroppable'
+
+// ParallelScope is a parallel loop whose body encloses the code being checked: from is its first variable (the index of
+// enumerated() comes first), and own, where it walks a place, the element each iteration is lent, as a path into that
+// place.
+export type ParallelScope
+	export var from as ast.LocalID
+	export var hasOwn as bool
+	export var own as AccessPath
+
+	static function make(from ast.LocalID, hasOwn bool, consumes own AccessPath) returns Self
+		return Self{from: from, hasOwn: hasOwn, own: own}
+	end 'make'
+end 'ParallelScope'
+
+export typealias ParallelScopes = Array with ParallelScope
+
+// enterParallel starts the body of the for st, and says whether it is a parallel loop, whose scope it pushes.
+function enterParallel(mutates o Ownership, ms ast.ModuleState, st ast.NodeID) returns bool
+	if not ast.forStmtIsParallel(ms.tree(), id: st) then return false
+	let element = ownLocalOf(o, node: st)
+	var first = element
+	let index = o.c.typing.indexes.getOr(st as Count, fallback: ast.noLocal)
+	if index != ast.noLocal and (index as Count) < (first as Count) then first = index
+	match consumes lenderOf(o, local: element) 'lender'
+		some(collection) then o.parallels.push(ParallelScope.make(first, hasOwn: true, own: lentPlace(o, path: throughElement(collection, path: AccessPath.at(element)))))
+		none then o.parallels.push(ParallelScope.make(first, hasOwn: false, own: AccessPath.at(element)))
+	end 'lender'
+	return true
+end 'enterParallel'
+
+function leaveParallel(mutates o Ownership, entered bool)
+	if entered then _ = try o.parallels.pop() otherwise panic("ownership: a parallel loop ended that was never begun")
+end 'leaveParallel'
+
+// parallelAllows is whether the bodies of the parallel loops around the code may change or move the place path: from the
+// innermost out, a place declared in a body is that iteration's own, and so is a part of the element it is lent, which
+// the body around that loop sees as a change of the place the loop walks.
+function parallelAllows(o Ownership, place AccessPath) returns bool
+	let path = lentPlace(o, path: place)
+	var k = o.parallels.count()
+	while k > 0 'scopes'
+		k = k - 1
+		if (path.root as Count) >= (o.parallelAt(k).from as Count) then return true
+		if not o.parallelAt(k).hasOwn or o.parallelAt(k).own.root != path.root or o.parallelAt(k).own.steps.count() > path.steps.count() 'notOwn'
+			return false
+		end 'notOwn'
+		for i in 0 upto o.parallelAt(k).own.steps.count() 'steps'
+			if not sameStep(o.parallelAt(k).own.stepAt(i), b: path.stepAt(i)) then return false
+		end 'steps'
+	end 'scopes'
+	return true
+end 'parallelAllows'
+
+// lentPlace is the place a path names, with the variable of each for around it that is lent an element replaced by that
+// element of its collection, so that two paths to one place compare equal.
+function lentPlace(o Ownership, path AccessPath) returns AccessPath
+	var out = path.clone()
+	var rounds = o.lenders.count()
+	while rounds > 0 'lenders'
+		rounds = rounds - 1
+		match consumes lenderOf(o, local: out.root) 'lender'
+			some(collection) then out = throughElement(collection, path: out)
+			none then return out
+		end 'lender'
+	end 'lenders'
+	return out
+end 'lentPlace'
+
+// sameStep is whether two steps select the same part: one field, or an element, which for the element a parallel loop
+// lends is the iteration's own whatever its index is written as.
+function sameStep(a PathStep, b PathStep) returns bool
+	return a.sameField(b) or (a.isElement() and b.isElement())
+end 'sameStep'

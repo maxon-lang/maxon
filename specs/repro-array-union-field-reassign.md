@@ -26,32 +26,33 @@ pointer.
 ## Tests
 
 <!-- test: match-binding-shadowing-self-field-rejected -->
+<!-- positions: moved -->
 ### Match binding name shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
 
 union Op
-		literal(payload Idx)
-		nop
+	literal(payload Idx)
+	nop
 end 'Op'
 
 type Holder
-		export var payload as Idx
+	export var payload as Idx
 
-		static function create() returns Self
-				return Self{payload: 999}
-		end 'create'
+	static function create() returns Self
+		return Self{payload: 999}
+	end 'create'
 
-		function check(op Op) returns Idx
-				match op 'm'
-						literal(payload) then return payload
-						nop then return 0
-				end 'm'
-		end 'check'
+	function check(op Op) returns Idx
+		match op 'm'
+			literal(payload) then return payload
+			nop then return 0
+		end 'm'
+	end 'check'
 end 'Holder'
 
 function main() returns ExitCode
-		return Holder.create().check(Op.literal(7))
+	return Holder.create().check(Op.literal(7))
 end 'main'
 ```
 ```maxoncstderr
@@ -59,26 +60,27 @@ error E3006: specs/repro-array-union-field-reassign/match-binding-shadowing-self
 ```
 
 <!-- test: param-shadowing-self-field-rejected -->
+<!-- positions: moved -->
 ### Function parameter shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
 
 type Counter
-		export var count as Idx
+	export var count as Idx
 
-		static function create() returns Self
-				return Self{count: 0}
-		end 'create'
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
 
-		function bump(count Idx)
-				print("{count}\n")
-		end 'bump'
+	function bump(count Idx)
+		print("{count}\n")
+	end 'bump'
 end 'Counter'
 
 function main() returns ExitCode
-		var c = Counter.create()
-		c.bump(5)
-		return 0
+	var c = Counter.create()
+	c.bump(5)
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -86,25 +88,26 @@ error E3006: specs/repro-array-union-field-reassign/param-shadowing-self-field-r
 ```
 
 <!-- test: let-shadowing-self-field-rejected -->
+<!-- positions: moved -->
 ### `let` declaration shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
 
 type Holder
-		export var value as Idx
+	export var value as Idx
 
-		static function create() returns Self
-				return Self{value: 0}
-		end 'create'
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
 
-		function compute() returns Idx
-				let value = 42 as Idx
-				return value
-		end 'compute'
+	function compute() returns Idx
+		let value = 42 as Idx
+		return value
+	end 'compute'
 end 'Holder'
 
 function main() returns ExitCode
-		return Holder.create().compute()
+	return Holder.create().compute()
 end 'main'
 ```
 ```maxoncstderr
@@ -112,30 +115,32 @@ error E3006: specs/repro-array-union-field-reassign/let-shadowing-self-field-rej
 ```
 
 <!-- test: for-in-shadowing-self-field-rejected -->
+<!-- positions: moved -->
 ### `for ... in` loop variable shadowing a self field is rejected
 ```maxon
 typealias Idx = int(0 to 1024)
+
 typealias IdxArray = Array with Idx
 
 type Holder
-		export var element as Idx
-		export var elements as IdxArray
+	export var element as Idx
+	export var elements as IdxArray
 
-		static function create() returns Self
-				return Self{element: 0, elements: IdxArray.create(0)}
-		end 'create'
+	static function create() returns Self
+		return Self{element: 0, elements: IdxArray.create(0)}
+	end 'create'
 
-		function sum() returns Idx
-				var total = 0 as Idx
-				for element in self.elements 'each'
-						total = total + element
-				end 'each'
-				return total
-		end 'sum'
+	function sum() returns Idx
+		var total = 0 as Idx
+		for element in self.elements 'each'
+			total = total + element
+		end 'each'
+		return total
+	end 'sum'
 end 'Holder'
 
 function main() returns ExitCode
-		return Holder.create().sum()
+	return Holder.create().sum()
 end 'main'
 ```
 ```maxoncstderr

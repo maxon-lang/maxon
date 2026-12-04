@@ -60,8 +60,8 @@ end 'Op'
 function scored(op Op) returns Code
 	let v = match op 'op'
 		add or
-			sub or
-			mul gives 1
+		sub or
+		mul gives 1
 		halt gives 9
 	end 'op'
 	return v
@@ -70,9 +70,9 @@ end 'scored'
 function labelled(op Op) returns Code
 	match op 'op'
 		add or
-			halt then return 5
+		halt then return 5
 		sub or
-			mul then return 6
+		mul then return 6
 	end 'op'
 end 'labelled'
 
@@ -103,8 +103,8 @@ end 'Color'
 function pick(c Color) returns Code
 	match c 'c'
 		red or
-			green or
-			blue then return 4
+		green or
+		blue then return 4
 	end 'c'
 end 'pick'
 
@@ -117,6 +117,7 @@ end 'main'
 ```
 
 <!-- test: error.case-added-mid-span-is-named -->
+<!-- positions: moved -->
 ⭐ **THE ARGUMENT FOR THE WHOLE RULE, AS A TEST.** `Op` once read `add sub mul halt`, and an arm
 covering the first three was spelled `add to mul`. `fma` is then added BETWEEN `sub` and `mul` — the
 mid-span insert. A range would have absorbed it in silence: its endpoints still say `add` and `mul`,
@@ -137,8 +138,8 @@ end 'Op'
 function classify(op Op) returns Code
 	match op 'op'
 		add or
-			sub or
-			mul then return 1
+		sub or
+		mul then return 1
 		halt then return 2
 	end 'op'
 end 'classify'
@@ -152,6 +153,7 @@ error E2026: specs/match-case-range-removed/error.case-added-mid-span-is-named.m
 ```
 
 <!-- test: error.enum-case-range -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 A case range over a union is refused, quoting the range as the source spells it.
 ```maxon
 typealias Code = int(0 to 125)
@@ -177,6 +179,7 @@ error E3146: specs/match-case-range-removed/error.enum-case-range.maxon:12:3: 'a
 ```
 
 <!-- test: error.enum-case-range-upto -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 `upto` is refused for the same reason and by the same code.
 ```maxon
 typealias Code = int(0 to 125)
@@ -203,6 +206,7 @@ error E3146: specs/match-case-range-removed/error.enum-case-range-upto.maxon:12:
 ```
 
 <!-- test: error.enum-case-range-unknown-upper -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 The range is refused BEFORE its upper bound is resolved, so an upper naming no case is still
 E3146 and not E3034. Pinning the order fixes which mistake a reader is told about first.
 ```maxon
@@ -229,6 +233,7 @@ error E3146: specs/match-case-range-removed/error.enum-case-range-unknown-upper.
 ```
 
 <!-- test: error.packed-or-chain -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 Two alternatives on one line is refused, positioned at the token standing where the newline
 belongs.
 ```maxon

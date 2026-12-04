@@ -28,7 +28,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let p = Point.create(10, y: 20)
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -50,7 +50,7 @@ type Point
 end 'Point'
 
 function main() returns ExitCode
-	let p = Point.create(1, y: 2)
+	var p = Point.create(1, y: 2)
 	p.x = 100
 	return p.x
 end 'main'
@@ -76,7 +76,7 @@ end 'Point'
 function main() returns ExitCode
 	let a = Point.create(1, y: 2)
 	let b = a
-	return b.x
+	return try b.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -103,7 +103,7 @@ end 'readX'
 
 function main() returns ExitCode
 	let p = Point.create(42, y: 0)
-	return readX(p)
+	return try readX(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -126,11 +126,11 @@ end 'Item'
 typealias ItemArray = Array with Item
 
 function main() returns ExitCode
-	let arr = ItemArray.create(0)
+	var arr = ItemArray.create(0)
 	let item = Item.create(7)
 	arr.push(item)
-	let got = try arr.get(0) otherwise Item.create(0)
-	return got.value
+	let got = arr.get(0)
+	return try got.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -157,7 +157,7 @@ end 'makePoint'
 
 function main() returns ExitCode
 	let p = makePoint(5, y: 10)
-	return p.x
+	return try p.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -171,9 +171,8 @@ end 'main'
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(count mutable Count) returns Count
-	count = count + 1
-
+function bump(mutates count Count) returns Count
+	count = try count + 1 otherwise panic("out of range")
 	return count
 end 'bump'
 
@@ -183,9 +182,8 @@ function main() returns ExitCode
 	var count = 1 as Count
 	let first = bump(count)
 	let second = bump(count)
-	let allocs = HeapStats.threadAllocations() - allocsBefore
-	let frees = HeapStats.threadFrees() - freesBefore
-
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("out of range")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("out of range")
 	print("{first} {second} {count} {allocs} {frees}\n")
 	return 0
 end 'main'
@@ -203,9 +201,8 @@ The closure holds the cell's address after `bump` returns, so the cell is heap s
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(count mutable Count) returns Count
-	count = count + 1
-
+function bump(mutates count Count) returns Count
+	count = try count + 1 otherwise panic("out of range")
 	return count
 end 'bump'
 
@@ -215,8 +212,7 @@ function main() returns ExitCode
 	let first = bump(count)
 	let read = function() gives count
 	let second = read()
-	let live = HeapStats.allocationsLive() - liveBefore
-
+	let live = try HeapStats.allocationsLive() - liveBefore otherwise panic("out of range")
 	print("{first} {second} {live > 0}\n")
 	return 0
 end 'main'
@@ -229,15 +225,15 @@ end 'main'
 ```
 
 <!-- test: a-cell-lent-to-a-coroutine-stays-on-the-heap-until-it-is-drained -->
+<!-- skip: language difference: a green thread's stack is fixed and never moves, so a cell lent to a coroutine stays in its caller's frame and allocates nothing, where maxon's relocating frames keep it on the heap; allocation counts are not part of what a program may rely on across compilers (README, Where it differs from Maxon: A frame area allocates nothing) -->
 `async` hands the coroutine the caller's own cell for a `mutable` parameter and runs on frames that grow by relocation, so a program with a coroutine keeps every parameter cell on the heap: the one live allocation after the await is the caller's `count`, which holds the coroutine's write.
 
 ```maxon
 typealias Count = int(0 to 1000)
 
-function bump(count mutable Count) returns Count
+function bump(mutates count Count) returns Count
 	Scheduler.yield()
 	count = count + 1
-
 	return count
 end 'bump'
 
@@ -247,7 +243,6 @@ function main() returns ExitCode
 	let pending = async bump(count)
 	let result = await pending
 	let live = HeapStats.allocationsLive() - liveBefore
-
 	print("{result} {count} {live}\n")
 	return 0
 end 'main'

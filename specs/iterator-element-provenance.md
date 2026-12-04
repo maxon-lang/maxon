@@ -42,16 +42,14 @@ end 'Counter'
 typealias Plain = Array with Counter
 
 function main() returns ExitCode
-	let items = Plain.create(0)
+	var items = Plain.create(0)
 	items.push(Counter.create(4))
-	let frozen = items
-
-	for (_, c) in frozen.withIterator() 'each'
+	var frozen = items
+	for mutates (_, c) in frozen.enumerated() 'each'
 		c.n = 99
 	end 'each'
-
 	let first = try frozen.get(0) otherwise return 1
-	return first.n as ExitCode
+	return try first.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -75,20 +73,18 @@ end 'Counter'
 typealias Plain = Array with Counter
 
 function build() returns Plain
-	let items = Plain.create(0)
+	var items = Plain.create(0)
 	items.push(Counter.create(4))
 	return items
 end 'build'
 
 function main() returns ExitCode
-	let frozen = build()
-
-	for (_, c) in frozen.withIterator() 'each'
+	var frozen = build()
+	for mutates (_, c) in frozen.enumerated() 'each'
 		c.n = 99
 	end 'each'
-
 	let first = try frozen.get(0) otherwise return 1
-	return first.n as ExitCode
+	return try first.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -115,23 +111,23 @@ type Bag
 	export var items as Plain
 
 	static function create(items Plain) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 end 'Bag'
 
-function bumpAll(bag Bag)
-	for (_, c) in bag.items.withIterator() 'each'
+function bumpAll(mutates bag Bag)
+	for mutates (_, c) in bag.items.enumerated() 'each'
 		c.n = 99
 	end 'each'
 end 'bumpAll'
 
 function main() returns ExitCode
-	let items = Plain.create(0)
+	var items = Plain.create(0)
 	items.push(Counter.create(4))
-	let bag = Bag.create(items)
+	var bag = Bag.create(items)
 	bumpAll(bag)
 	let first = try bag.items.get(0) otherwise return 1
-	return first.n as ExitCode
+	return try first.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -139,6 +135,7 @@ end 'main'
 ```
 
 <!-- test: the-current-element-of-a-cursor-over-a-let-array-can-be-bound-to-a-var -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 A cursor made from the `let` `frozen` hands out `frozen`'s elements, so `var c` writes one.
 
 ```maxon
@@ -158,11 +155,9 @@ function main() returns ExitCode
 	let items = Plain.create(0)
 	items.push(Counter.create(4))
 	let frozen = items
-
 	let it = try frozen.createIterator() otherwise return 2
 	let c = it.current()
 	c.n = 99
-
 	let first = try frozen.get(0) otherwise return 1
 	return first.n as ExitCode
 end 'main'
@@ -172,6 +167,7 @@ end 'main'
 ```
 
 <!-- test: the-current-element-of-a-cursor-over-a-let-array-is-written-by-a-callee -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The element is passed straight to `bump`, which writes it.
 
 ```maxon
@@ -195,10 +191,8 @@ function main() returns ExitCode
 	let items = Plain.create(0)
 	items.push(Counter.create(4))
 	let frozen = items
-
 	let it = try frozen.createIterator() otherwise return 2
 	bump(it.current())
-
 	let first = try frozen.get(0) otherwise return 1
 	return first.n as ExitCode
 end 'main'
@@ -208,6 +202,7 @@ end 'main'
 ```
 
 <!-- test: an-element-read-out-of-a-let-moved-from-a-var-can-be-bound-to-a-var -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `get` on the `let` that took `items` over hands out an element of `frozen`. No cursor is involved.
 
 ```maxon
@@ -227,10 +222,8 @@ function main() returns ExitCode
 	let items = Plain.create(0)
 	items.push(Counter.create(4))
 	let frozen = items
-
 	let c = try frozen.get(0) otherwise return 2
 	c.n = 99
-
 	let first = try frozen.get(0) otherwise return 1
 	return first.n as ExitCode
 end 'main'
@@ -240,6 +233,7 @@ end 'main'
 ```
 
 <!-- test: a-var-array-hands-out-writable-elements-through-a-for-and-a-cursor -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 Over a `var` array the same two routes write: the `for` variable and the cursor's element both are the array's own
 records.
 
@@ -260,18 +254,15 @@ function main() returns ExitCode
 	let items = Plain.create(0)
 	items.push(Counter.create(4))
 	items.push(Counter.create(5))
-
-	for (_, c) in items.withIterator() 'each'
+	for (_, c) in items.enumerated() 'each'
 		c.n = c.n + 10
 	end 'each'
-
 	let it = try items.createIterator() otherwise return 2
 	let c = it.current()
 	c.n = c.n + 100
 	try it.advance() otherwise return 3
 	let d = it.current()
 	d.n = d.n + 1000
-
 	let first = try items.get(0) otherwise return 1
 	let second = try items.get(1) otherwise return 1
 	return (first.n + second.n - 1000 - 100) as ExitCode
@@ -303,24 +294,20 @@ function read(c Counter) returns Integer
 end 'read'
 
 function main() returns ExitCode
-	let items = Plain.create(0)
+	var items = Plain.create(0)
 	items.push(Counter.create(4))
 	items.push(Counter.create(5))
 	let frozen = items
-
 	var total = 0 as Integer
-
-	for (_, c) in frozen.withIterator() 'each'
-		total = total + read(c)
+	for (_, c) in frozen.enumerated() 'each'
+		total = try total + read(c) otherwise panic("out of range")
 	end 'each'
-
-	let it = try frozen.createIterator() otherwise return 2
+	var it = try frozen.createIterator() otherwise return 2
 	let head = it.current()
-	total = total + head.n
+	total = try total + head.n otherwise panic("out of range")
 	try it.advance() otherwise return 3
-	total = total + read(it.current())
-
-	return total as ExitCode
+	total = try total + read(it.current()) otherwise panic("out of range")
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

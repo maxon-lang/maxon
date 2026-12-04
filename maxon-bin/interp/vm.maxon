@@ -1,0 +1,855 @@
+// The interpreter runs the lowered IR of a whole program while it tracks the heap the way the memory model describes it, and
+// reports a violation where the program breaks a rule: a value used after it was freed, freed twice, leaked, used after it
+// moved, owned twice, or reached through two overlapping borrows. A program that the checker accepted must run clean, so a
+// violation is a hole in the checker or in lowering. It is for tests and development, and never part of a compiled program.
+//
+// It also gives the primitives that the backend has no code for (map, list and slot map) their meaning, and a trap in the
+// program behaves as it does natively: the same standard output and the same exit code.
+
+// panicExitCode is what a panic, and every check that the compiled code makes, exits with.
+let panicExitCode = 1 as ir.Word
+
+// illegalInstructionExitCode is what a program that reaches a trap terminator exits with when compiled: the ud2
+// instruction raises STATUS_ILLEGAL_INSTRUCTION.
+let illegalInstructionExitCode = -1073741795 as ir.Word
+
+// stackOverflowExitCode is STATUS_STACK_OVERFLOW.
+let stackOverflowExitCode = -1073741571 as ir.Word
+
+let maxCallDepth = 100000 as Count
+
+// defaultStepLimit is how many instructions a program may run before it is called a timeout.
+export let defaultStepLimit = 500000000 as Count
+
+// noDeadlineMs is the deadline of a run that has none: the step limit alone ends it.
+export let noDeadlineMs = 18446744073709551615 as Count
+
+// clockCheckSteps is how many instructions a run takes between two readings of the clock that the deadline is held to, which
+// keeps the reading out of the cost of each.
+let clockCheckSteps = 65536 as Count
+
+// elapsedMillis is the milliseconds since started, a reading of the machine's clock, which a clock that stepped back makes none.
+function elapsedMillis(startedNanos Count) returns Count
+	let elapsed = try (Clock.nowNanos() as Count) - startedNanos otherwise 0
+	return elapsed / (nanosPerMillisecond as Count)
+end 'elapsedMillis'
+
+// maxLeaksReported keeps a report of a program that leaks everything short.
+let maxLeaksReported = 8 as Count
+
+let stdoutHandle = 1 as ir.Word
+
+let stderrHandle = 2 as ir.Word
+
+let heapHandle = 3 as ir.Word
+
+let wordBytes = 8 as Count
+
+// What ended the run: nothing yet, the program's exit, a violation, or the step limit.
+let fatalNone = 0 as Count
+
+let fatalExit = 1 as Count
+
+let fatalViolation = 2 as Count
+
+let fatalTimeout = 3 as Count
+
+// fatalUnmodelled is a program that uses what the native runtime does and the interpreter has no model of.
+let fatalUnmodelled = 4 as Count
+
+// fatalDeadlock is a run in which no thread can run and no timer is set while main has not returned: the runtime's abort, which
+// leaves its code in exitCode.
+let fatalDeadlock = 5 as Count
+
+// noFailure is what failTo holds when the last instruction did not fail.
+let noFailure = -1 as ir.Word
+
+// Convention codes of a parameter, as the callee takes its argument.
+let convLet = 0 as Count
+
+let convConsumes = 3 as Count
+
+let convDestructs = 4 as Count
+
+// ownsArgument is whether the callee owns what it is given: the caller's value moves in.
+function ownsArgument(conv Count) returns bool
+	return conv == convConsumes or conv == convDestructs
+end 'ownsArgument'
+
+// window is a borrow that a call holds while the arguments after it are evaluated: the address or pointer is taken when its
+// argument is, and used when the call runs.
+type Window
+	// call is the index of the call's instruction in its function, and block the block it is in.
+	var call as Count
+	var block as Count
+	// def is the block of the instruction whose borrow the window holds.
+	var def as Count
+	var frame as Count
+	// A region is a cell with whatever it holds, or an object; the one that is not named is 0.
+	var cell as Count
+	var obj as Count
+	// at is where the borrow was taken, which is also the instruction that took it.
+	var at as Count
+
+	static function make(call Count, block Count, def Count, frame Count, cell Count, obj Count, at Count) returns Window
+		return Window{call: call, block: block, def: def, frame: frame, cell: cell, obj: obj, at: at}
+	end 'make'
+end 'Window'
+
+typealias Windows = Array with Window
+
+// Info is what a function's IR says before it runs: for each instruction, the calls that hold its result as an argument
+// while the arguments after it are evaluated, as a chain through the three columns: head[i] is 1 more than the first link
+// of instruction i, and next[link] is 1 more than the following one.
+type Info
+	var head as project.CountList
+	var calls as project.CountList
+	var blocks as project.CountList
+	var next as project.CountList
+
+	static function new(instrs Count) returns Info
+		var head = project.CountList.create(0)
+		for _ in 0 upto instrs 'each'
+			head.push(0)
+		end 'each'
+		return Info{head: head, calls: project.CountList.create(0), blocks: project.CountList.create(0), next: project.CountList.create(0)}
+	end 'new'
+
+	function blockAt(at Count) returns borrowed Count
+		return try blocks.get(at) otherwise panic("Info.blocks: an index past the end")
+	end 'blockAt'
+
+	function callAt(at Count) returns borrowed Count
+		return try calls.get(at) otherwise panic("Info.calls: an index past the end")
+	end 'callAt'
+
+	function headAt(at Count) returns borrowed Count
+		return try head.get(at) otherwise panic("Info.head: an index past the end")
+	end 'headAt'
+
+	function nextAt(at Count) returns borrowed Count
+		return try next.get(at) otherwise panic("Info.next: an index past the end")
+	end 'nextAt'
+end 'Info'
+
+typealias Infos = Array with Info
+
+// Program is what the interpreter knows about the functions before the first instruction runs: for each function, indexed from 1,
+// its text for a report, its sizes, the conventions of its parameters and where to find it.
+type Program
+	var symbols as ast.StringList
+	var fnSlots as project.CountList
+	var fnRegs as project.CountList
+	var fnFrameBoxes as project.CountList
+	// fnConvs are the conventions of a function's parameters, the receiver of a method counting as the first.
+	var fnConvs as CountLists
+	// fnChildren are the behaviour bodies of a function, in the order the function names them.
+	var fnChildren as CountLists
+	// fnTakesClosure is whether a function is the body of a closure, which a call through a function value gives the closure
+	// first, and fnCaptureOwned whether such a body's closure owns each value it captured.
+	var fnTakesClosure as BoolList
+	var fnCaptureOwned as Array with BoolList
+	// fnHasReceiver is whether a function is a method, whose first parameter is its receiver.
+	var fnHasReceiver as BoolList
+	var fnByFunc as table.IntMap with Count
+	// tables are the tables of the interface values that the program makes, by their symbols, and tableMethods the
+	// functions of each table's methods.
+	var tables as table.StringMap with Count
+	var tableMethods as CountLists
+	var tableTypes as ast.TypeIDList
+	var infos as Infos
+	var infoBuilt as BoolList
+	var mainFn as Count
+
+	static function new() returns Program
+		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnConvs: CountLists.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableTypes: ast.TypeIDList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), mainFn: 0}
+		p.add("", slots: 0, regs: 0, frameBoxes: 0, convs: project.CountList.create(0))
+		return p
+	end 'new'
+
+	// add makes the next function, which has the index that the count of the ones before it, and 1, names.
+	function add(mutates self, consumes symbol String, slots Count, regs Count, frameBoxes Count, consumes convs project.CountList)
+		symbols.push(symbol)
+		fnSlots.push(slots)
+		fnRegs.push(regs)
+		fnFrameBoxes.push(frameBoxes)
+		fnConvs.push(convs)
+		fnChildren.push(project.CountList.create(0))
+		fnTakesClosure.push(false)
+		fnCaptureOwned.push(BoolList.create(0))
+		fnHasReceiver.push(false)
+		infos.push(Info.new(0))
+		infoBuilt.push(false)
+	end 'add'
+
+	function fnCaptureOwnedAt(at Count) returns borrowed BoolList
+		return try fnCaptureOwned.get(at) otherwise panic("Program.fnCaptureOwned: an index past the end")
+	end 'fnCaptureOwnedAt'
+
+	function fnChildrenAt(at Count) returns borrowed project.CountList
+		return try fnChildren.get(at) otherwise panic("Program.fnChildren: an index past the end")
+	end 'fnChildrenAt'
+
+	function fnConvAt(at Count) returns borrowed project.CountList
+		return try fnConvs.get(at) otherwise panic("Program.fnConvs: an index past the end")
+	end 'fnConvAt'
+
+	function fnFrameBoxAt(at Count) returns borrowed Count
+		return try fnFrameBoxes.get(at) otherwise panic("Program.fnFrameBoxes: an index past the end")
+	end 'fnFrameBoxAt'
+
+	function fnHasReceiverAt(at Count) returns borrowed bool
+		return try fnHasReceiver.get(at) otherwise panic("Program.fnHasReceiver: an index past the end")
+	end 'fnHasReceiverAt'
+
+	function fnRegAt(at Count) returns borrowed Count
+		return try fnRegs.get(at) otherwise panic("Program.fnRegs: an index past the end")
+	end 'fnRegAt'
+
+	function fnSlotAt(at Count) returns borrowed Count
+		return try fnSlots.get(at) otherwise panic("Program.fnSlots: an index past the end")
+	end 'fnSlotAt'
+
+	function fnTakesClosureAt(at Count) returns borrowed bool
+		return try fnTakesClosure.get(at) otherwise panic("Program.fnTakesClosure: an index past the end")
+	end 'fnTakesClosureAt'
+
+	function infoBuiltAt(at Count) returns borrowed bool
+		return try infoBuilt.get(at) otherwise panic("Program.infoBuilt: an index past the end")
+	end 'infoBuiltAt'
+
+	function infoAt(at Count) returns borrowed Info
+		return try infos.get(at) otherwise panic("Program.infos: an index past the end")
+	end 'infoAt'
+
+	function symbolAt(at Count) returns borrowed String
+		return try symbols.get(at) otherwise panic("Program.symbols: an index past the end")
+	end 'symbolAt'
+
+	function tableMethodAt(at Count) returns borrowed project.CountList
+		return try tableMethods.get(at) otherwise panic("Program.tableMethods: an index past the end")
+	end 'tableMethodAt'
+
+	function tableTypeAt(at Count) returns borrowed ast.TypeID
+		return try tableTypes.get(at) otherwise panic("Program.tableTypes: an index past the end")
+	end 'tableTypeAt'
+end 'Program'
+
+// Frames are the calls that are running, in columns by the serial of the call. Nothing names a frame once it has returned:
+// its windows end with it, its frame boxes are marked freed, and its slots name their function and no frame (Heap.cellFrame), so
+// its serial goes to the next call, and a run keeps a row for each call that is running, not one for every call it has made.
+// epoch is the number of the call among every call of the run, which an address of a slot holds, so that an address taken in
+// a frame that has returned is found stale when another frame of the function has taken its slots.
+type Frames
+	var fn as project.CountList
+	var thread as project.CountList
+	var epoch as project.CountList
+	var block as project.CountList
+	var pc as ir.WordList
+	var idx as project.CountList
+	var paramBase as project.CountList
+	var regBase as project.CountList
+	var slotBase as project.CountList
+	var retDst as ir.WordList
+	var retErr as ir.WordList
+	// boxes are a frame's frame boxes, each the box's object, or 0 until the frame first makes it. The objects are freed when
+	// the frame ends, so a box that outlived its frame is used after it was freed.
+	var boxes as CountLists
+	// post is whether the instruction the frame is at has run and what comes after it has not, which is where a frame waits
+	// for a callee to return.
+	var post as BoolList
+	// free are the serials of frames that have returned, which the next calls take.
+	var free as project.CountList
+
+	static function new() returns Frames
+		var f = Frames{fn: project.CountList.create(0), thread: project.CountList.create(0), epoch: project.CountList.create(0), block: project.CountList.create(0), pc: ir.WordList.create(0), idx: project.CountList.create(0), paramBase: project.CountList.create(0), regBase: project.CountList.create(0), slotBase: project.CountList.create(0), retDst: ir.WordList.create(0), retErr: ir.WordList.create(0), boxes: CountLists.create(0), post: BoolList.create(0), free: project.CountList.create(0)}
+		// Serial 0 is no frame.
+		_ = f.push(0, onThread: 0, params: 0, regs: 0, slots: 0, frameBoxes: 0, dst: -1, err: -1, call: 0)
+		return f
+	end 'new'
+
+	// push makes the frame of a call and gives its serial: a free one, or the next.
+	function push(mutates self, fnIndex Count, onThread Count, params Count, regs Count, slots Count, frameBoxes Count, dst ir.Word, err ir.Word, call Count) returns Count
+		if free.count() > 0 'reuse'
+			let reused = free.pop()
+			try fn.set(reused, value: fnIndex) otherwise panic("fn: index out of range")
+			try thread.set(reused, value: onThread) otherwise panic("thread: index out of range")
+			try epoch.set(reused, value: call) otherwise panic("epoch: index out of range")
+			try block.set(reused, value: 0) otherwise panic("block: index out of range")
+			try pc.set(reused, value: 0) otherwise panic("pc: index out of range")
+			try idx.set(reused, value: 0) otherwise panic("idx: index out of range")
+			try paramBase.set(reused, value: params) otherwise panic("paramBase: index out of range")
+			try regBase.set(reused, value: regs) otherwise panic("regBase: index out of range")
+			try slotBase.set(reused, value: slots) otherwise panic("slotBase: index out of range")
+			try retDst.set(reused, value: dst) otherwise panic("retDst: index out of range")
+			try retErr.set(reused, value: err) otherwise panic("retErr: index out of range")
+			(try boxes.get(reused) otherwise panic("boxes: index out of range")).truncate(0)
+			for _ in 0 upto frameBoxes 'boxes'
+				(try boxes.get(reused) otherwise panic("boxes: index out of range")).push(0)
+			end 'boxes'
+			try post.set(reused, value: false) otherwise panic("post: index out of range")
+			return reused
+		end 'reuse'
+		let serial = fn.count()
+		fn.push(fnIndex)
+		thread.push(onThread)
+		epoch.push(call)
+		block.push(0)
+		pc.push(0)
+		idx.push(0)
+		paramBase.push(params)
+		regBase.push(regs)
+		slotBase.push(slots)
+		retDst.push(dst)
+		retErr.push(err)
+		var made = project.CountList.create(frameBoxes)
+		for _ in 0 upto frameBoxes 'boxes'
+			made.push(0)
+		end 'boxes'
+		boxes.push(made)
+		post.push(false)
+		return serial
+	end 'push'
+
+	// returned gives the serial of a frame that has returned to the next call.
+	function returned(mutates self, serial Count)
+		free.push(serial)
+	end 'returned'
+
+	function blockAt(at Count) returns borrowed Count
+		return try block.get(at) otherwise panic("Frames.block: an index past the end")
+	end 'blockAt'
+
+	function boxAt(at Count) returns borrowed project.CountList
+		return try boxes.get(at) otherwise panic("Frames.boxes: an index past the end")
+	end 'boxAt'
+
+	function epochAt(at Count) returns borrowed Count
+		return try epoch.get(at) otherwise panic("Frames.epoch: an index past the end")
+	end 'epochAt'
+
+	function fnAt(at Count) returns borrowed Count
+		return try fn.get(at) otherwise panic("Frames.fn: an index past the end")
+	end 'fnAt'
+
+	function idxAt(at Count) returns borrowed Count
+		return try idx.get(at) otherwise panic("Frames.idx: an index past the end")
+	end 'idxAt'
+
+	function paramBaseAt(at Count) returns borrowed Count
+		return try paramBase.get(at) otherwise panic("Frames.paramBase: an index past the end")
+	end 'paramBaseAt'
+
+	function pcAt(at Count) returns borrowed ir.Word
+		return try pc.get(at) otherwise panic("Frames.pc: an index past the end")
+	end 'pcAt'
+
+	function postAt(at Count) returns borrowed bool
+		return try post.get(at) otherwise panic("Frames.post: an index past the end")
+	end 'postAt'
+
+	function regBaseAt(at Count) returns borrowed Count
+		return try regBase.get(at) otherwise panic("Frames.regBase: an index past the end")
+	end 'regBaseAt'
+
+	function retDstAt(at Count) returns borrowed ir.Word
+		return try retDst.get(at) otherwise panic("Frames.retDst: an index past the end")
+	end 'retDstAt'
+
+	function retErrAt(at Count) returns borrowed ir.Word
+		return try retErr.get(at) otherwise panic("Frames.retErr: an index past the end")
+	end 'retErrAt'
+
+	function slotBaseAt(at Count) returns borrowed Count
+		return try slotBase.get(at) otherwise panic("Frames.slotBase: an index past the end")
+	end 'slotBaseAt'
+
+	function threadAt(at Count) returns borrowed Count
+		return try thread.get(at) otherwise panic("Frames.thread: an index past the end")
+	end 'threadAt'
+end 'Frames'
+
+// noTimer is a thread's wakeAt while it sleeps on no timer.
+let noTimer = -1 as ir.Word
+
+// Thread is one running line of execution: main, the body of a behaviour, or a coroutine.
+type Thread
+	// name is the function that the thread runs.
+	var name as Count
+	// behaviour is the behaviour this thread runs, or 0 for main and a coroutine.
+	var behaviour as Count
+	// promise is the row of the promise a coroutine finishes, or 0 for a thread that is no coroutine.
+	var promise as Count
+	// strand is the strand the thread is a member of, or 0 for a thread that has made no coroutine and is none's.
+	var strand as Count
+	var done as bool
+	// begun is whether the thread has made its first frame, and finished whether its last has returned.
+	var begun as bool
+	var finished as bool
+	var ticked as bool
+	// parked is whether the thread waits for something another thread or a timer does; woke is whether the wait of a sleep
+	// ended, and yielding whether a yield handed the strand on, so that the entry that waited, run again, goes on.
+	var parked as bool
+	var woke as bool
+	var yielding as bool
+	// pins is how many pins to its machine the thread holds.
+	var pins as Count
+	// service is the service whose message the thread runs, which the message's start names, or 0.
+	var svc as Count
+	// sendTo is the service a send of the thread took a place in, until the thread schedules its message, or 0.
+	var sendTo as Count
+	// wakeAt is when the thread's sleep ends on the interpreter's clock, or noTimer.
+	var wakeAt as ir.Word
+	var stackTop as Count
+	// What the function of the thread's first frame gave: its value, and its error with the box of an error union.
+	var retN as ir.Word
+	var retR as ir.Word
+	var errN as ir.Word
+	var errR as ir.Word
+	// startN and startR are the arguments a coroutine's function is called with when it first runs.
+	var startN as ir.WordList
+	var startR as ir.WordList
+	// The registers of the interpreter that belong to the thread, kept here while another thread runs.
+	var regN as ir.WordList
+	var regR as ir.WordList
+	var frames as project.CountList
+	var windows as Windows
+	var dropWaits as project.CountList
+	// job is the parallel loop whose chunk the thread runs, and joining the one it waits for, or 0 (parallel.maxon).
+	var job as Count
+	var joining as Count
+
+	static function new(name Count, behaviour Count) returns Thread
+		return Thread{name: name, behaviour: behaviour, promise: 0, strand: 0, done: false, begun: false, finished: false, ticked: false, parked: false, woke: false, yielding: false, pins: 0, svc: 0, sendTo: 0, wakeAt: noTimer, stackTop: 0, retN: 0, retR: 0, errN: 0, errR: 0, startN: ir.WordList.create(0), startR: ir.WordList.create(0), regN: ir.WordList.create(0), regR: ir.WordList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), dropWaits: project.CountList.create(0), job: 0, joining: 0}
+	end 'new'
+
+	function startNAt(at Count) returns borrowed ir.Word
+		return try startN.get(at) otherwise panic("Thread.startN: an index past the end")
+	end 'startNAt'
+
+	function startRAt(at Count) returns borrowed ir.Word
+		return try startR.get(at) otherwise panic("Thread.startR: an index past the end")
+	end 'startRAt'
+end 'Thread'
+
+// Strands, by their id from 1: the thread that made the strand's first coroutine (its root), the member that holds it
+// and runs, or 0, and the members that wait to run, in the order they came.
+type Strands
+	var root as project.CountList
+	var holder as project.CountList
+	var queue as CountLists
+
+	static function new() returns Strands
+		var s = Strands{root: project.CountList.create(0), holder: project.CountList.create(0), queue: CountLists.create(0)}
+		s.root.push(0)
+		s.holder.push(0)
+		s.queue.push(project.CountList.create(0))
+		return s
+	end 'new'
+
+	function holderAt(at Count) returns borrowed Count
+		return try holder.get(at) otherwise panic("Strands.holder: an index past the end")
+	end 'holderAt'
+
+	function queueAt(at Count) returns borrowed project.CountList
+		return try queue.get(at) otherwise panic("Strands.queue: an index past the end")
+	end 'queueAt'
+
+	function rootAt(at Count) returns borrowed Count
+		return try root.get(at) otherwise panic("Strands.root: an index past the end")
+	end 'rootAt'
+end 'Strands'
+
+// Promises, by their row from 1: the coroutine that finishes one (0 for a reply, which a message's behaviour gives),
+// whether it has finished, was cancelled, and its function started, what it gave, and the thread that waits for it; watches is,
+// for a watch of a service's stop, which no message gives, that service, and 0 for any other.
+type Promises
+	var thread as project.CountList
+	var finished as BoolList
+	var cancelled as BoolList
+	var started as BoolList
+	var valueN as ir.WordList
+	var valueR as ir.WordList
+	var errN as ir.WordList
+	var errR as ir.WordList
+	var waiter as project.CountList
+	var watches as project.CountList
+
+	static function new() returns Promises
+		var p = Promises{thread: project.CountList.create(0), finished: BoolList.create(0), cancelled: BoolList.create(0), started: BoolList.create(0), valueN: ir.WordList.create(0), valueR: ir.WordList.create(0), errN: ir.WordList.create(0), errR: ir.WordList.create(0), waiter: project.CountList.create(0), watches: project.CountList.create(0)}
+		p.add(0)
+		return p
+	end 'new'
+
+	function add(mutates self, coroutine Count) returns Count
+		let row = thread.count()
+		thread.push(coroutine)
+		finished.push(false)
+		cancelled.push(false)
+		started.push(false)
+		valueN.push(0)
+		valueR.push(0)
+		errN.push(0)
+		errR.push(0)
+		waiter.push(0)
+		watches.push(0)
+		return row
+	end 'add'
+
+	function cancelledAt(at Count) returns borrowed bool
+		return try cancelled.get(at) otherwise panic("Promises.cancelled: an index past the end")
+	end 'cancelledAt'
+
+	function errNAt(at Count) returns borrowed ir.Word
+		return try errN.get(at) otherwise panic("Promises.errN: an index past the end")
+	end 'errNAt'
+
+	function errRAt(at Count) returns borrowed ir.Word
+		return try errR.get(at) otherwise panic("Promises.errR: an index past the end")
+	end 'errRAt'
+
+	function finishedAt(at Count) returns borrowed bool
+		return try finished.get(at) otherwise panic("Promises.finished: an index past the end")
+	end 'finishedAt'
+
+	function startedAt(at Count) returns borrowed bool
+		return try started.get(at) otherwise panic("Promises.started: an index past the end")
+	end 'startedAt'
+
+	function threadAt(at Count) returns borrowed Count
+		return try thread.get(at) otherwise panic("Promises.thread: an index past the end")
+	end 'threadAt'
+
+	function valueNAt(at Count) returns borrowed ir.Word
+		return try valueN.get(at) otherwise panic("Promises.valueN: an index past the end")
+	end 'valueNAt'
+
+	function valueRAt(at Count) returns borrowed ir.Word
+		return try valueR.get(at) otherwise panic("Promises.valueR: an index past the end")
+	end 'valueRAt'
+
+	function waiterAt(at Count) returns borrowed Count
+		return try waiter.get(at) otherwise panic("Promises.waiter: an index past the end")
+	end 'waiterAt'
+
+	function watchAt(at Count) returns borrowed Count
+		return try watches.get(at) otherwise panic("Promises.watches: an index past the end")
+	end 'watchAt'
+end 'Promises'
+
+typealias Threads = Array with Thread
+
+// Behaviour columns, by the id of the behaviour, from 1: a message's behaviour, its body, what it captured, the service it
+// waits for, and how backpressure mutes it (strands.maxon): whether it is kept muted and the service it waits on.
+type Behaviours
+	var body as project.CountList
+	var capturesN as WordLists
+	var capturesR as WordLists
+	var services as project.CountList
+	var seq as project.CountList
+	var started as BoolList
+	var mute as project.CountList
+	var mutedOn as project.CountList
+	// pair and pairSeq are the sender and receiver a message is of and its place among their messages, 0 for a behaviour
+	// that is no message, and handled how many times its handler started (oracles.maxon).
+	var pair as project.CountList
+	var pairSeq as project.CountList
+	var handled as project.CountList
+
+	static function new() returns Behaviours
+		var b = Behaviours{body: project.CountList.create(0), capturesN: WordLists.create(0), capturesR: WordLists.create(0), services: project.CountList.create(0), seq: project.CountList.create(0), started: BoolList.create(0), mute: project.CountList.create(0), mutedOn: project.CountList.create(0), pair: project.CountList.create(0), pairSeq: project.CountList.create(0), handled: project.CountList.create(0)}
+		b.body.push(0)
+		b.capturesN.push(ir.WordList.create(0))
+		b.capturesR.push(ir.WordList.create(0))
+		b.services.push(0)
+		b.seq.push(0)
+		b.started.push(false)
+		b.mute.push(0)
+		b.mutedOn.push(0)
+		b.pair.push(0)
+		b.pairSeq.push(0)
+		b.handled.push(0)
+		return b
+	end 'new'
+
+	function bodyAt(at Count) returns borrowed Count
+		return try body.get(at) otherwise panic("Behaviours.body: an index past the end")
+	end 'bodyAt'
+
+	function capturesNAt(at Count) returns borrowed ir.WordList
+		return try capturesN.get(at) otherwise panic("Behaviours.capturesN: an index past the end")
+	end 'capturesNAt'
+
+	function capturesRAt(at Count) returns borrowed ir.WordList
+		return try capturesR.get(at) otherwise panic("Behaviours.capturesR: an index past the end")
+	end 'capturesRAt'
+
+	function handledAt(at Count) returns borrowed Count
+		return try handled.get(at) otherwise panic("Behaviours.handled: an index past the end")
+	end 'handledAt'
+
+	function pairAt(at Count) returns borrowed Count
+		return try pair.get(at) otherwise panic("Behaviours.pair: an index past the end")
+	end 'pairAt'
+
+	function pairSeqAt(at Count) returns borrowed Count
+		return try pairSeq.get(at) otherwise panic("Behaviours.pairSeq: an index past the end")
+	end 'pairSeqAt'
+
+	function seqAt(at Count) returns borrowed Count
+		return try seq.get(at) otherwise panic("Behaviours.seq: an index past the end")
+	end 'seqAt'
+
+	function serviceAt(at Count) returns borrowed Count
+		return try services.get(at) otherwise panic("Behaviours.services: an index past the end")
+	end 'serviceAt'
+end 'Behaviours'
+
+// Vm is everything a run has: the heap, the calls, the output, and the scheduler's state.
+type Vm
+	var h as Heap
+	var prog as Program
+	var fr as Frames
+	// calls is how many calls the run has made, the epoch of the last frame.
+	var calls as Count
+	// slotBlocks are, by function, the first cells of the blocks of slots that its frames that returned gave back, which its
+	// next frames take.
+	var slotBlocks as CountLists
+	// The state of the thread that has the turn.
+	var regN as ir.WordList
+	var regR as ir.WordList
+	var frames as project.CountList
+	var windows as Windows
+	// top is the serial of the frame that runs, with the function, block and instruction it is at, and where its parameters and
+	// its registers start in the thread's words; stackTop is where the next frame's would.
+	var top as Count
+	var curFn as Count
+	var curBlock as Count
+	var curPc as ir.Word
+	// curIdx is the index of the instruction that runs in its function's list, which curBlock and curPc place.
+	var curIdx as Count
+	var paramBase as Count
+	var regBase as Count
+	var slotBase as Count
+	var stackTop as Count
+	// post is whether the top frame's instruction has run and what comes after it has not.
+	var post as bool
+	// failTo is the block that a failed instruction goes to, or -1 when the last one did not fail.
+	var failTo as ir.Word
+	// switched is whether the top frame changed or the thread gave up its turn, so the loop that runs a frame has to start over.
+	var switched as bool
+	var yielded as bool
+	// ticked is whether the instruction that the thread resumes at was counted before the thread gave up its turn.
+	var ticked as bool
+	// The arguments of the call being made, until its frame has them.
+	var argN as ir.WordList
+	var argR as ir.WordList
+	var stdout as ByteArray
+	var stderr as ByteArray
+	// stdin is what the program reads as its standard input, and stdinRead how much of it it has read.
+	var stdin as ByteArray
+	var stdinRead as Count
+	var violations as Violations
+	var exitCode as ir.Word
+	var fatal as Count
+	var steps as Count
+	var limit as Count
+	// deadlineMs is how many milliseconds of the machine's own clock the run may take, from startedNanos, which ends it as the step limit
+	// does (the program's clock is the interpreter's, clockNanos, and says nothing of real time); sinceClock counts the instructions
+	// since the clock was last read.
+	var deadlineMs as Count
+	var startedNanos as Count
+	var sinceClock as Count
+	// workingDirectory is the directory the program's relative paths and its children are relative to, when the run has one of its own, as
+	// the process that an executable of the program is has: a run that has none uses the interpreter's, which is where a spec test that
+	// writes a file by a relative path would leave it, in the checkout.
+	var workingDirectory as String
+	// frees are the objects that were freed, in the order they were.
+	var frees as project.CountList
+	// endings are the destructors of services that were freed and still have to run, with the values they end, in the order the
+	// services were freed. A service can be freed deep inside the free of a record or an array, where a call cannot be made, so the
+	// thread that dropped runs them once the instruction that dropped has finished.
+	var endingFn as project.CountList
+	var endingN as ir.WordList
+	var endingR as ir.WordList
+	// The scheduler's.
+	var rng as Rng
+	var cur as Count
+	var threads as Threads
+	var behaviours as Behaviours
+	// pending are the behaviours that have not started, in the order they were scheduled.
+	var pending as project.CountList
+	var scheduled as Count
+	// concurrent is whether a behaviour has ever been scheduled: until then there is one thread and nothing to interleave.
+	var concurrent as bool
+	// tracking is whether the heap has anything that only some threads may touch: a frozen value or a service has been made.
+	var tracking as bool
+	var mainExit as ir.Word
+	// setExit is whether the program called Process.setExitCode, whose last code, setExitValue, it then ends with in
+	// place of main's.
+	var setExit as bool
+	var setExitValue as ir.Word
+	// clockNanos is the interpreter's monotonic clock: a program has no real time here, so it moves by clockStepNanos at
+	// each reading, which keeps a run deterministic.
+	var clockNanos as ir.Word
+	// strands and promises are the coroutines' and the replies', and sleepers the threads that sleep on a timer, in the order
+	// they went to sleep, which is the order threads due at once wake in.
+	var strands as Strands
+	var promises as Promises
+	// parallels are the parallel loops that run, by their row (parallel.maxon).
+	var parallels as ParallelJobs
+	var sleepers as project.CountList
+	// quiescer is the thread that waits in Scheduler.quiesce, 0 for none, which the scheduler readies once no thread can run and
+	// no timer is set; quiesced is the thread it readied, which takes quiesceAnswer, the count of the others still live, as it
+	// runs again.
+	var quiescer as Count
+	var quiesced as Count
+	var quiesceAnswer as Count
+	// posted are the posted records' columns, timers the timers that post them, and postedWatches the watches of a stop that
+	// post a message (posted.maxon).
+	var posted as PostedRecords
+	var timers as Timers
+	var postedWatches as PostedWatches
+	// services is the interpreter's service table: the object of each service, by the index a handle holds below its
+	// generation (strands.maxon, "Handles"). An entry is never reused. endedService is the counterpart of the table's ended
+	// record (runtime/servicetable.maxon, newEndedRecord), made by the first entry that finds a handle stale (endedRecord),
+	// and 0 until then.
+	var services as project.CountList
+	var endedService as Count
+	// dropWaits are the promises of the thread that runs that a drop cancelled before they finished, which the thread waits
+	// for once the instruction that dropped has finished, as the runtime's drop of a promise does.
+	var dropWaits as project.CountList
+	var burst as Count
+	// turnLimit is how many messages of a service run with more queued before it is behind, the runtime's turnBehaviours,
+	// drawn from the seed for each run, so that a few messages already make a service behind.
+	var turnLimit as Count
+	// hash is the run's hash state, which its first hash that needs the seed makes.
+	var hash as HashState
+	// seed is the seed of the run's schedule, deliveries the messages it sent, and oracleFailures what the oracles of
+	// backpressure found (oracles.maxon).
+	var seed as ir.Word
+	var deliveries as Deliveries
+	var oracleFailures as ast.StringList
+	// coin is drawn from to make a service behind where it is not, at a send of a kind with a policy and at a start of a message
+	// of a type with shedding kinds, so that every policy's admit and shed runs; it is a stream of its own, so that the
+	// interleavings a seed gives do not move. views are the views of shedding policies (strands.maxon), each the behaviours it
+	// holds, emptied once it is closed.
+	var coin as Rng
+	var views as CountLists
+	// viewArrays are, by view, the array of its messages that it gave, or 0.
+	var viewArrays as project.CountList
+	// files are the files that the program has open (handles.maxon).
+	var files as OpenFiles
+	// logSinks are the log sinks that the program has made (logsinks.maxon).
+	var logSinks as LogSinks
+	// race is the race oracle's state (race.maxon).
+	var race as Race
+	// pages are the reservations of pages the program has made, and nativeBoxes the boxes of records with a native drop, each
+	// with its drop's number (pages.maxon).
+	var pages as PageRegions
+	var nativeBoxes as table.IntMap with Count
+
+	static function new(consumes prog Program, limit Count, deadlineMs Count, workingDirectory String, seed ir.Word, consumes stdin ByteArray) returns Vm
+		var vm = Vm{h: Heap.new(), prog: prog, fr: Frames.new(), calls: 0, slotBlocks: CountLists.create(0), regN: ir.WordList.create(0), regR: ir.WordList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), top: 0, curFn: 0, curBlock: 0, curPc: 0, curIdx: 0, paramBase: 0, regBase: 0, slotBase: 0, stackTop: 0, post: false, failTo: noFailure, switched: false, yielded: false, ticked: false, argN: ir.WordList.create(0), argR: ir.WordList.create(0), stdout: ByteArray.create(0), stderr: ByteArray.create(0), stdin: stdin, stdinRead: 0, violations: Violations.create(0), exitCode: 0, fatal: fatalNone, steps: 0, limit: limit, deadlineMs: deadlineMs, startedNanos: Clock.nowNanos() as Count, sinceClock: 0, workingDirectory: workingDirectory.clone(), frees: project.CountList.create(0), endingFn: project.CountList.create(0), endingN: ir.WordList.create(0), endingR: ir.WordList.create(0), rng: Rng.new(seed), cur: 0, threads: Threads.create(0), behaviours: Behaviours.new(), pending: project.CountList.create(0), scheduled: 0, concurrent: false, tracking: false, mainExit: 0, setExit: false, setExitValue: 0, clockNanos: 0, strands: Strands.new(), promises: Promises.new(), parallels: ParallelJobs.new(), sleepers: project.CountList.create(0), quiescer: 0, quiesced: 0, quiesceAnswer: 0, posted: PostedRecords.new(), timers: Timers.new(), postedWatches: PostedWatches.new(), services: project.CountList.create(0), endedService: 0, dropWaits: project.CountList.create(0), burst: 0, turnLimit: turnLimitOf(seed), hash: HashState.new(seed), seed: seed, deliveries: Deliveries.new(), oracleFailures: ast.StringList.create(0), coin: Rng.stream(seed, lo: coinStream), views: CountLists.create(0), viewArrays: project.CountList.create(0), files: OpenFiles.new(), logSinks: LogSinks.new(), race: Race.new(), pages: PageRegions.new(), nativeBoxes: table.IntMap.new()}
+		// Thread 0 is no thread.
+		vm.threads.push(Thread.new(0, behaviour: 0))
+		return vm
+	end 'new'
+
+	// regAt is where a register is in the thread's words.
+	function regAt(r ir.Reg) returns Count
+		let index = try r as Count otherwise panic("interp: a register that does not exist")
+		return try regBase + index otherwise panic("interp: a register past memory")
+	end 'regAt'
+
+	function paramAt(i Count) returns Count
+		return try paramBase + i otherwise panic("interp: a parameter past memory")
+	end 'paramAt'
+
+	function num(r ir.Reg) returns ir.Word
+		return try regN.get(self.regAt(r)) otherwise panic("regN: index out of range")
+	end 'num'
+
+	// ref is the object a register holds, or 0.
+	function ref(r ir.Reg) returns Count
+		let word = try regR.get(self.regAt(r)) otherwise panic("regR: index out of range")
+		if word > 0 then return word as Count
+		return 0
+	end 'ref'
+
+	// address is the cell a register has the address of, or 0 for a register that is not an address.
+	function address(r ir.Reg) returns Count
+		let word = try regR.get(self.regAt(r)) otherwise panic("regR: index out of range")
+		if word < 0 then return try (0 - word) as Count otherwise panic("interp: an address past a word")
+		return 0
+	end 'address'
+
+	function setNum(mutates self, r ir.Reg, n ir.Word)
+		let at = self.regAt(r)
+		try regN.set(at, value: n) otherwise panic("regN: index out of range")
+		try regR.set(at, value: 0) otherwise panic("regR: index out of range")
+	end 'setNum'
+
+	// setRecord gives a register a service's record, as rt.service.record and a reserve give it (strands.maxon): the object
+	// of the service as its ref, which a when names as its service, and recordWord as its number, which a reserve's caller
+	// compares with the least record.
+	function setRecord(mutates self, r ir.Reg, o Count)
+		let at = self.regAt(r)
+		try regN.set(at, value: recordWord) otherwise panic("regN: index out of range")
+		try regR.set(at, value: try o as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("regR: index out of range")
+	end 'setRecord'
+
+	function setRef(mutates self, r ir.Reg, o Count)
+		let at = self.regAt(r)
+		try regN.set(at, value: 0) otherwise panic("regN: index out of range")
+		try regR.set(at, value: try o as ir.Word otherwise panic("interp: a handle past a word")) otherwise panic("regR: index out of range")
+	end 'setRef'
+
+	function setAddress(mutates self, r ir.Reg, c Count, version Count)
+		let at = self.regAt(r)
+		try regN.set(at, value: try version as ir.Word otherwise panic("interp: a version past a word")) otherwise panic("regN: index out of range")
+		try regR.set(at, value: try 0 - (c as ir.Word) otherwise panic("interp: a handle past a word")) otherwise panic("regR: index out of range")
+	end 'setAddress'
+
+	// site is where the frame that runs is.
+	function site() returns Count
+		if top == 0 then return 0
+		return packSite(curFn, block: curBlock, pc: curPc)
+	end 'site'
+
+	function threadAt(at Count) returns borrowed Thread
+		return try threads.get(at) otherwise panic("Vm.threads: an index past the end")
+	end 'threadAt'
+
+	function argRAt(at Count) returns borrowed ir.Word
+		return try argR.get(at) otherwise panic("Vm.argR: an index past the end")
+	end 'argRAt'
+
+	function pendingAt(at Count) returns borrowed Count
+		return try pending.get(at) otherwise panic("Vm.pending: an index past the end")
+	end 'pendingAt'
+
+	function regNAt(at Count) returns borrowed ir.Word
+		return try regN.get(at) otherwise panic("Vm.regN: an index past the end")
+	end 'regNAt'
+
+	function regRAt(at Count) returns borrowed ir.Word
+		return try regR.get(at) otherwise panic("Vm.regR: an index past the end")
+	end 'regRAt'
+
+	function slotBlockAt(at Count) returns borrowed project.CountList
+		return try slotBlocks.get(at) otherwise panic("Vm.slotBlocks: an index past the end")
+	end 'slotBlockAt'
+
+	function viewAt(at Count) returns borrowed project.CountList
+		return try views.get(at) otherwise panic("Vm.views: an index past the end")
+	end 'viewAt'
+
+	function violationAt(at Count) returns borrowed Violation
+		return try violations.get(at) otherwise panic("Vm.violations: an index past the end")
+	end 'violationAt'
+
+	function windowAt(at Count) returns borrowed Window
+		return try windows.get(at) otherwise panic("Vm.windows: an index past the end")
+	end 'windowAt'
+end 'Vm'

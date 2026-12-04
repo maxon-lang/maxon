@@ -1,0 +1,178 @@
+// A child that is setuid is a child to spawn, open and end as any other. macOS refuses to the user the fuller reads of such a process
+// (proc_bsdinfo), but its unique id and its parent's read and the kill is the real user's to give, so its streaming spawn opens it by
+// that identity (before the identity open, the spawn failed: "started, but its process could not be opened"), its details give the
+// start (kern.proc.pid's) and say the owner is denied, and it is ended by Process.endDescendants and by the descendants gate at a clean exit, which the same
+// end serves. On macOS the child is /usr/bin/top, setuid root, which stays alive without a terminal when it is asked for no end to its
+// samples (-l 0). On Linux no setuid program is certain to stay alive without a terminal (su and sudo ask one for a password and end),
+// and the host refuses the user nothing of the identity of one (pidfd_open and /proc/<pid>/stat are open to every process whatever its
+// user id), so the child there is this program in its idle mode, the case of any child, whose details give the start; on Windows there
+// is no setuid, and the child is the same. The gate's path is a child of this program armed by a token, as the harness arms one, that
+// spawns the child, says its id and returns with it running: the gate ends it and names it in a frame on standard error. Whether the
+// child runs is asked of its id (Process.isAlive, false for a process that has ended and is not yet reaped), and a child that an end
+// missed is killed through its own handle before any wait for it, so that a failed end never waits on a top that never ends.
+// native-only
+//> the child runs: true
+//> the child's details are what the host gives: true
+//> the end names the child: true
+//> the child has ended: true
+//> the gate's child ran: true
+//> the gate names the child: true
+//> the gate's child has ended: true
+
+typealias PidArray = Array with Pid
+
+let idleMs = 30000 as Milliseconds
+
+let trackVariable = "MAXON_TRACK_DESCENDANTS"
+
+let armedValue = "A4242"
+
+let framePrefix = "@@maxon-spec@@!"
+
+// spawnChild starts the child that stays alive: /usr/bin/top on macOS, this program in its idle mode elsewhere.
+function spawnChild() returns StreamingSubprocess throws MxSubprocessError
+	var arguments = StringArray.create(0)
+	#if os(macOS)
+		let top = try FilePath.from("/usr/bin/top") otherwise throw MxSubprocessError.spawnFailed("the path of top is none")
+		arguments.push("-l")
+		arguments.push("0")
+		return try StreamingSubprocess.spawn(MxExecutable.path(top), arguments: arguments)
+	#else
+		let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+		arguments.push("idle")
+		return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments)
+	#endif
+end 'spawnChild'
+
+// detailsAsHostGives is whether the child's details are what the host gives of it: on macOS the start and the path read and the owner
+// is denied, as proc_bsdinfo is to the user for a setuid process; elsewhere the start reads.
+function detailsAsHostGives(child StreamingSubprocess) returns bool
+	let details = try child.details() otherwise return false
+	#if os(macOS)
+		let startRead = match details.startTime 'start'
+			value(_) gives true
+			unsupported gives false
+			denied gives false
+			ended gives false
+		end 'start'
+		let ownerDenied = match details.owner 'owner'
+			value(_) gives false
+			unsupported gives false
+			denied gives true
+			ended gives false
+		end 'owner'
+		let pathRead = match details.path 'path'
+			value(_) gives true
+			unsupported gives false
+			denied gives false
+			ended gives false
+		end 'path'
+		return startRead and ownerDenied and pathRead
+	#else
+		return match details.startTime 'start'
+			value(_) gives true
+			unsupported gives false
+			denied gives false
+			ended gives false
+		end 'start'
+	#endif
+end 'detailsAsHostGives'
+
+// names is whether the report of an end of the descendants holds the process of an id.
+function names(found DescendantProcessArray, pid Pid) returns bool
+	for entry in found 'entries'
+		if entry.pid == pid then return true
+	end 'entries'
+	return false
+end 'names'
+
+// endChild kills the child where an end missed it, so that the wait that follows ends, and waits for it and lets it go.
+function endChild(mutates child StreamingSubprocess, pid Pid)
+	if Process.isAlive(pid) then try child.kill() otherwise ignore
+	_ = try child.wait() otherwise 0
+	child.release()
+end 'endChild'
+
+// killById ends the process of an id that an end missed, through a handle opened by the id.
+function killById(pid Pid)
+	if not Process.isAlive(pid) then return
+	let handle = try Process.open(pid) otherwise return
+	try handle.kill() otherwise ignore
+	_ = try handle.waitExit() otherwise (e) 'unwaited'
+		handle.close()
+		return
+	end 'unwaited'
+	handle.close()
+end 'killById'
+
+// gateChild is the armed child of the gate's path: it spawns the child, says its id and returns with the child running, which the
+// gate at its exit ends.
+function gateChild() returns ExitCode
+	var child = try spawnChild() otherwise return 3
+	let pid = try child.processId() as Pid otherwise 0 as Pid
+	print("{pid}\n")
+	child.release()
+	return 0
+end 'gateChild'
+
+// framedPids is the ids that the frames of a gate's report name.
+function framedPids(text String) returns PidArray
+	var found = PidArray.create(0)
+	for line in text.split("\n") 'eachLine'
+		if line.startsWith(framePrefix) 'framed'
+			let fields = line.replace(framePrefix, with: "").split(" ")
+			let digits = try fields.get(0) otherwise continue
+			let pid = try int.fromString(digits) otherwise continue
+			found.push(try pid as Pid otherwise continue)
+		end 'framed'
+	end 'eachLine'
+	return found
+end 'framedPids'
+
+// theGate runs the armed child, whose exit gate ends the child it left running, and says what it found.
+function theGate()
+	var overrides = EnvMap.create()
+	overrides.upsert(trackVariable, value: armedValue)
+	let me = try Process.executablePath() otherwise return
+	var config = Configuration.create(MxExecutable.path(me))
+	config.arguments.push("gate")
+	config.environment = Environment.inheritUpdating(overrides)
+	let ran = try config.run() otherwise (e) 'unran'
+		print("the gate's child did not run: {e.displayReason()}\n")
+		return
+	end 'unran'
+	let parsed = try int.fromString(ran.stdout.trim()) otherwise 0
+	let pid = try parsed as Pid otherwise 0 as Pid
+	print("the gate's child ran: {ran.status.code() == 0 and pid != 0}\n")
+	var listed = false
+	for framed in framedPids(ran.stderr) 'frames'
+		if framed == pid then listed = true
+	end 'frames'
+	print("the gate names the child: {listed}\n")
+	print("the gate's child has ended: {pid != 0 and not Process.isAlive(pid)}\n")
+	if pid != 0 then killById(pid)
+end 'theGate'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'asChild'
+		if args.get(1) == "gate" then return gateChild()
+		sleep(idleMs)
+		return 0
+	end 'asChild'
+	// The first end arms the tracking of the descendants, as every program that ends them does.
+	_ = Process.endDescendants()
+	var child = try spawnChild() otherwise (e) 'unspawned'
+		print("the child did not start: {e.displayReason()}\n")
+		return 1
+	end 'unspawned'
+	let pid = try child.processId() as Pid otherwise 0 as Pid
+	print("the child runs: {Process.isAlive(pid)}\n")
+	print("the child's details are what the host gives: {detailsAsHostGives(child)}\n")
+	let found = Process.endDescendants()
+	print("the end names the child: {names(found, pid: pid)}\n")
+	print("the child has ended: {not Process.isAlive(pid)}\n")
+	endChild(child, pid: pid)
+	theGate()
+	return 0
+end 'main'

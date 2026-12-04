@@ -1,0 +1,1077 @@
+// The linker lays the units out, resolves symbols and patches the references in the code. It keeps only the sections of
+// code and the pieces of data that the entry reaches, as Go's linker does: every function is compiled, and what nothing
+// calls is dropped here. The layout follows the order of the units, and of the sections and pieces in each.
+
+let linkDataAlignment = 8 as Count
+
+let importSlotBytes = 8 as Count
+
+// The 32-bit field of a call or a reference counts from the end of the field.
+let linkFieldBytes = 4 as Count
+
+enum LinkTargetKind
+	linkUndefined
+	linkCode
+	linkData
+	linkPreemptibleCode
+end 'LinkTargetKind'
+
+// LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, or
+// the table of preemptible code.
+type LinkTarget
+	var kind as LinkTargetKind
+	var unit as Count
+	var part as Count
+	var offset as Count
+
+	static function make(kind LinkTargetKind, unit Count, part Count, offset Count) returns LinkTarget
+		return LinkTarget{kind: kind, unit: unit, part: part, offset: offset}
+	end 'make'
+end 'LinkTarget'
+
+typealias LinkTargetList = Array with LinkTarget
+
+typealias BoolList = Array with bool
+
+// LinkUnit is a unit as the link sees it: its sections and pieces, which of them the entry reaches, and where those go.
+type LinkUnit
+	// sections and pieces end with one past the last, so part i runs to the start of part i+1.
+	var sections as CodeSectionList
+	var sectionStarts as project.CountList
+	var pieces as project.CountList
+	var liveCode as BoolList
+	var liveData as BoolList
+	// readOnly says which pieces go in the image's read-only data (DataSection.readOnly) rather than its data.
+	var readOnly as BoolList
+	// wide says which pieces start on a vectorAlignment boundary (DataSection.wide).
+	var wide as BoolList
+	// codeAt and dataAt are where each live section and piece go, counted from codeBase, and from dataBase or constBase by
+	// the piece's part of the image, where the layout puts the unit; codeSize, dataSize and constSize are how much the
+	// unit's live parts take.
+	var codeAt as project.CountList
+	var dataAt as project.CountList
+	var codeBase as Count
+	var dataBase as Count
+	var constBase as Count
+	var codeSize as Count
+	var dataSize as Count
+	var constSize as Count
+	var hasCode as bool
+	var hasData as bool
+	var hasConst as bool
+	// firstID is the id of the unit's first definition: its code symbols, then its data symbols.
+	var firstID as Count
+	// targets is the id of what each symbol fixup names, and dataPieces the piece each data fixup points into. A section
+	// has them once a mark has found it live, and they are used only while it is.
+	var targets as project.CountList
+	var dataPieces as project.CountList
+
+	static function make(consumes sections CodeSectionList, consumes sectionStarts project.CountList, consumes pieces project.CountList, consumes liveCode BoolList, consumes liveData BoolList, consumes readOnly BoolList, consumes wide BoolList, consumes codeAt project.CountList, consumes dataAt project.CountList, consumes targets project.CountList, consumes dataPieces project.CountList) returns LinkUnit
+		return LinkUnit{sections: sections, sectionStarts: sectionStarts, pieces: pieces, liveCode: liveCode, liveData: liveData, readOnly: readOnly, wide: wide, codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces}
+	end 'make'
+
+	function codeAtAt(at Count) returns borrowed Count
+		return try codeAt.get(at) otherwise panic("LinkUnit.codeAt: an index past the end")
+	end 'codeAtAt'
+
+	function dataAtAt(at Count) returns borrowed Count
+		return try dataAt.get(at) otherwise panic("LinkUnit.dataAt: an index past the end")
+	end 'dataAtAt'
+
+	function dataPieceAt(at Count) returns borrowed Count
+		return try dataPieces.get(at) otherwise panic("LinkUnit.dataPieces: an index past the end")
+	end 'dataPieceAt'
+
+	function liveCodeAt(at Count) returns borrowed bool
+		return try liveCode.get(at) otherwise panic("LinkUnit.liveCode: an index past the end")
+	end 'liveCodeAt'
+
+	function liveDataAt(at Count) returns borrowed bool
+		return try liveData.get(at) otherwise panic("LinkUnit.liveData: an index past the end")
+	end 'liveDataAt'
+
+	function pieceAt(at Count) returns borrowed Count
+		return try pieces.get(at) otherwise panic("LinkUnit.pieces: an index past the end")
+	end 'pieceAt'
+
+	function readOnlyAt(at Count) returns borrowed bool
+		return try readOnly.get(at) otherwise panic("LinkUnit.readOnly: an index past the end")
+	end 'readOnlyAt'
+
+	function sectionAt(at Count) returns borrowed CodeSection
+		return try sections.get(at) otherwise panic("LinkUnit.sections: an index past the end")
+	end 'sectionAt'
+
+	function targetAt(at Count) returns borrowed Count
+		return try targets.get(at) otherwise panic("LinkUnit.targets: an index past the end")
+	end 'targetAt'
+
+	function wideAt(at Count) returns borrowed bool
+		return try wide.get(at) otherwise panic("LinkUnit.wide: an index past the end")
+	end 'wideAt'
+end 'LinkUnit'
+
+typealias LinkUnitList = Array with LinkUnit
+
+// LiveSection is a section of a unit that the mark has found and not yet read.
+type LiveSection
+	var unit as Count
+	var index as Count
+
+	static function make(unit Count, index Count) returns LiveSection
+		return LiveSection{unit: unit, index: index}
+	end 'make'
+end 'LiveSection'
+
+typealias LiveSectionList = Array with LiveSection
+
+// containing is the index of the part whose start is the last at or before an offset.
+function containing(starts project.CountList, offset Count) returns Count
+	var low = 0 as Count
+	var high = starts.count()
+	while low < high 'search'
+		let span = high - low
+		let middle = try low + span / 2 otherwise panic("link: a part past memory")
+		if (try starts.get(middle) otherwise panic("starts: index out of range")) <= offset 'after'
+			low = try middle + 1 otherwise panic("link: a part past memory")
+		end 'after' else 'before'
+			high = middle
+		end 'before'
+	end 'search'
+	return try low - 1 otherwise panic("link: an offset before the first part")
+end 'containing'
+
+function falses(count Count) returns BoolList
+	return BoolList.filled(count, value: false)
+end 'falses'
+
+function zeros(count Count) returns project.CountList
+	return project.CountList.filled(count, value: 0 as Count)
+end 'zeros'
+
+function newLinkUnit(u CodeUnit) returns LinkUnit
+	var sections = CodeSectionList.create(0)
+	if u.sections.count() == 0 'single'
+		sections.push(CodeSection.make(0, symbolFixups: 0, dataFixups: 0, importFixups: 0, alignment: functionAlignment, preemptible: false))
+	end 'single' else 'several'
+		if u.sections.get(0).code != 0 then panic("link: a unit has code before its first section")
+		for i in 0 upto u.sections.count() 'copy'
+			sections.push(u.sections.get(i).clone())
+		end 'copy'
+	end 'several'
+	sections.push(CodeSection.make(u.asm.code.count(), symbolFixups: u.asm.symbolFixups.count(), dataFixups: u.asm.dataFixups.count(), importFixups: u.asm.importFixups.count(), alignment: functionAlignment, preemptible: false))
+	var sectionStarts = project.CountList.create(0)
+	for i in 0 upto sections.count() 'starts'
+		sectionStarts.push(sections.get(i).code)
+	end 'starts'
+	var pieces = project.CountList.create(0)
+	var readOnly = BoolList.create(0)
+	var wide = BoolList.create(0)
+	if u.data.pieces.count() == 0 'none'
+		pieces.push(0)
+		readOnly.push(false)
+		wide.push(false)
+	end 'none' else 'some'
+		for i in 0 upto u.data.pieces.count() 'copy'
+			pieces.push(u.data.pieces.get(i))
+			readOnly.push(u.data.readOnlyAt(i))
+			wide.push(u.data.wideAt(i))
+		end 'copy'
+	end 'some'
+	pieces.push(u.data.bytes.count())
+	let sectionCount = sections.count() - 1
+	let pieceCount = pieces.count() - 1
+	return LinkUnit.make(sections, sectionStarts: sectionStarts, pieces: pieces, liveCode: falses(sectionCount), liveData: falses(pieceCount), readOnly: readOnly, wide: wide, codeAt: zeros(sectionCount), dataAt: zeros(pieceCount), targets: zeros(u.asm.symbolFixups.count()), dataPieces: zeros(u.asm.dataFixups.count()))
+end 'newLinkUnit'
+
+// Linked is the executable of a link, the map of its code's symbols and the lines of its code when the link was asked for
+// them, and whether the program runs the scheduler (SchedulerChoice).
+export type Linked
+	export var image as Image
+	export var symbolMap as String
+	export var lines as CodeLines
+	export var scheduled as bool
+	// drivesOtherProcesses is whether the live code reaches a Mach task-port call of the sampler (machTaskPortCalls): such a
+	// program asks for the task of another process, which macOS gives only to an image that carries the get-task-allow
+	// entitlement, so a runner that starts it signs it so first (maxon's CompileProduct.drivesOtherProcesses).
+	export var drivesOtherProcesses as bool
+	export var copies as InstanceCopies
+
+	static function make(consumes image Image, consumes symbolMap String, consumes lines CodeLines, scheduled bool, drivesOtherProcesses bool, consumes copies InstanceCopies) returns Linked
+		return Linked{image: image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, drivesOtherProcesses: drivesOtherProcesses, copies: copies}
+	end 'make'
+end 'Linked'
+
+let permilleOfCode = 1000 as Count
+
+let permillePerPercentOfCode = 10 as Count
+
+// InstanceCopies is what --timings reports of the instances that several units define: the definitions the link met after
+// the first one of their symbol, which it never reaches, and the code they hold against the code of every unit. Nothing is
+// counted unless the link is asked to (counts).
+export type InstanceCopies
+	var counts as bool
+	var copies as Count
+	var copyBytes as Count
+	var codeBytes as Count
+
+	export static function make(counts bool) returns InstanceCopies
+		return InstanceCopies{counts: counts, copies: 0, copyBytes: 0, codeBytes: 0}
+	end 'make'
+
+	// noteCopy counts a definition of an instance that another unit defined first, which holds bytes of code.
+	function noteCopy(mutates self, bytes Count)
+		copies = try copies + 1 otherwise panic("link: more instance copies than memory")
+		copyBytes = try copyBytes + bytes otherwise panic("link: more code than memory")
+	end 'noteCopy'
+
+	// noteUnit counts the code of a unit among the code the copies are a share of.
+	function noteUnit(mutates self, bytes Count)
+		codeBytes = try codeBytes + bytes otherwise panic("link: more code than memory")
+	end 'noteUnit'
+
+	// report is the line --timings prints, or nothing when the link did not count.
+	export function report() returns String
+		if not counts then return ""
+		var permille = 0 as Count
+		if codeBytes > 0 'share'
+			let scaled = try copyBytes * permilleOfCode otherwise panic("link: the share of the copies passes a word")
+			permille = scaled / codeBytes
+		end 'share'
+		return "instance copies in the link: {copies} extra, {copyBytes} of {codeBytes} bytes of code ({permille / permillePerPercentOfCode}.{permille mod permillePerPercentOfCode}%)\n"
+	end 'report'
+end 'InstanceCopies'
+
+// Substitute is a symbol that a program without the scheduler links to another definition: a routine of the scheduler that
+// code outside it names, and its form for a program of one thread.
+export type Substitute
+	var symbol as String
+	var alone as String
+
+	export static function make(consumes symbol String, consumes alone String) returns Substitute
+		return Substitute{symbol: symbol, alone: alone}
+	end 'make'
+end 'Substitute'
+
+export typealias SubstituteList = Array with Substitute
+
+// SchedulerChoice is how a link decides whether a program runs the scheduler, by reachability: the program is linked as one
+// of a single thread, every substitute in place of its symbol, and when the live code then reaches a witness it uses the
+// scheduler, and is linked again with every symbol its own. The witnesses are code that whatever needs the scheduler
+// reaches, and nothing else does. The options are the other parts of the runtime a link leaves out the same way: each has its
+// substitutes in place until the live code reaches its witness. The settled substitutes are the ones the build decided, which
+// stand whatever the live code reaches.
+export type SchedulerChoice
+	var witnesses as ast.StringList
+	var substitutes as SubstituteList
+	var options as LinkOptionList
+	var settled as SubstituteList
+
+	export static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList) returns SchedulerChoice
+		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled}
+	end 'make'
+end 'SchedulerChoice'
+
+// LinkOption is a part of the runtime that a program links only when its live code reaches witness: until then each of the
+// substitutes stands in place of its symbol.
+export type LinkOption
+	var witness as String
+	var substitutes as SubstituteList
+
+	export static function make(consumes witness String, consumes substitutes SubstituteList) returns LinkOption
+		return LinkOption{witness: witness, substitutes: substitutes}
+	end 'make'
+end 'LinkOption'
+
+export typealias LinkOptionList = Array with LinkOption
+
+// PendingOption is an option whose witness the live code has not reached yet, with the definitions its substitutes stand in for.
+type PendingOption
+	var witness as String
+	var saved as SavedTargetList
+
+	static function make(consumes witness String, consumes saved SavedTargetList) returns PendingOption
+		return PendingOption{witness: witness, saved: saved}
+	end 'make'
+end 'PendingOption'
+
+typealias PendingOptionList = Array with PendingOption
+
+// SavedTarget is the definition of a symbol that a substitute's stands in for while the link marks a program of one thread.
+type SavedTarget
+	var id as Count
+	var target as LinkTarget
+
+	static function make(id Count, consumes target LinkTarget) returns SavedTarget
+		return SavedTarget{id: id, target: target}
+	end 'make'
+end 'SavedTarget'
+
+typealias SavedTargetList = Array with SavedTarget
+
+// substitute puts the definition of each substitute in place of its symbol's, and gives what it replaced. A symbol that no
+// unit defines is named by none, as in a program linked with a runtime of its own.
+function substitute(mutates defined LinkTargetList, symbols SymbolIds, substitutes SubstituteList) returns SavedTargetList
+	var saved = SavedTargetList.create(0)
+	for substitute in substitutes 'substitutes'
+		let id = lookupSymbol(symbols, symbol: substitute.symbol)
+		if id == 0 then continue 'substitutes'
+		let alone = lookupSymbol(symbols, symbol: substitute.alone)
+		if (try defined.get(alone) otherwise panic("defined: index out of range")).kind != LinkTargetKind.linkCode 'missing'
+			panic("link: {substitute.alone}, the form of {substitute.symbol} that a link puts in its place, is not code")
+		end 'missing'
+		saved.push(SavedTarget.make(id, target: (try defined.get(id) otherwise panic("defined: index out of range")).clone()))
+		try defined.set(id, value: (try defined.get(alone) otherwise panic("defined: index out of range")).clone()) otherwise panic("defined: index out of range")
+	end 'substitutes'
+	return saved
+end 'substitute'
+
+// restore gives each symbol that substitute replaced its own definition back.
+function restore(mutates defined LinkTargetList, saved SavedTargetList)
+	for i in 0 upto saved.count() 'saved'
+		try defined.set(saved.get(i).id, value: saved.get(i).target.clone()) otherwise panic("defined: index out of range")
+	end 'saved'
+end 'restore'
+
+// reaches is whether the mark found the code that a symbol names live.
+function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns bool
+	let id = lookupSymbol(symbols, symbol: symbol)
+	if id == 0 or (try defined.get(id) otherwise panic("defined: index out of range")).kind != LinkTargetKind.linkCode then return false
+	return (try links.get((try defined.get(id) otherwise panic("defined: index out of range")).unit) otherwise panic("links: index out of range")).liveCodeAt((try defined.get(id) otherwise panic("defined: index out of range")).part)
+end 'reaches'
+
+// reachesAny is whether the mark found any of the witnesses' code live.
+function reachesAny(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, witnesses ast.StringList) returns bool
+	for witness in witnesses 'witnesses'
+		if reaches(links, symbols: symbols, defined: defined, symbol: witness) then return true
+	end 'witnesses'
+	return false
+end 'reachesAny'
+
+// forgetLive makes every section and piece dead again, for another mark from the entry.
+function forgetLive(mutates links LinkUnitList)
+	for i in 0 upto links.count() 'units'
+		links.get(i).liveCode = falses(links.get(i).liveCode.count())
+		links.get(i).liveData = falses(links.get(i).liveData.count())
+	end 'units'
+end 'forgetLive'
+
+// LinkUnits are the units of a link in the order it lays them out: the first of the program's own (the entry stub), the
+// ready units, which every program linked with them shares and a link only reads, and then the rest of the program's own.
+export type LinkUnits
+	var ready as frozen with UnitList
+	var own as UnitList
+
+	static function make(consumes ready frozen with UnitList, consumes own UnitList) returns LinkUnits
+		if own.count() == 0 then panic("link: a program has no entry stub to lay out first")
+		return LinkUnits{ready: ready, own: own}
+	end 'make'
+
+	function count() returns Count
+		return ready.count() + own.count()
+	end 'count'
+
+	// at is the unit at place i of the layout.
+	function at(i Count) returns borrowed CodeUnit
+		if i == 0 then return try own.get(0) otherwise panic("own: index out of range")
+		if i <= ready.count() then return try ready.get(ir.pred(i)) otherwise panic("ready: index out of range")
+		return try own.get(i - ready.count()) otherwise panic("own: index out of range")
+	end 'at'
+
+	// add puts the units at the end of the layout.
+	function add(mutates self, consumes units UnitList)
+		var held = units
+		for i in 0 upto held.count() 'units'
+			own.push(exchange(held.get(i), value: CodeUnit.new()))
+		end 'units'
+	end 'add'
+end 'LinkUnits'
+
+// link is the executable of the units for the system, with the code reachable from the entry symbol, and the scheduler
+// only when the program needs it (choice). With mapsSymbols it also gives the map of the code's symbols (see
+// symbolMapText), and with describesLines the lines of its code (describeLines).
+export function link(units LinkUnits, entry String, choice SchedulerChoice, target ast.Target, stamp ImageStamp, mapsSymbols bool, describesLines bool, countsCopies bool) returns Linked
+	var copies = InstanceCopies.make(countsCopies)
+	var links = LinkUnitList.create(0)
+	for i in 0 upto units.count() 'units'
+		links.push(newLinkUnit(units.at(i)))
+	end 'units'
+	// Ids count from 1, so that 0 is no definition, and end with the table of preemptible code.
+	var next = 1 as Count
+	for i in 0 upto links.count() 'ids'
+		links.get(i).firstID = next
+		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
+	end 'ids'
+	let preemptibleCode = next
+	var symbols = SymbolIds.new()
+	var defined = LinkTargetList.filled(try preemptibleCode + 1 otherwise panic("link: more symbols than memory"), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	for i in 0 upto links.count() 'define'
+		defineSymbols(links.get(i), u: units.at(i), index: i, symbols: symbols, defined: defined, copies: copies)
+	end 'define'
+	try defined.set(preemptibleCode, value: LinkTarget.make(LinkTargetKind.linkPreemptibleCode, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
+	_ = defineSymbol(symbols, id: preemptibleCode, symbol: ir.rtSymbol(ir.Rt.rtPreemptibleCode), repeatable: false)
+	let startId = lookupSymbol(symbols, symbol: entry)
+	let start = (try defined.get(startId) otherwise panic("defined: index out of range")).clone()
+	if start.kind != LinkTargetKind.linkCode then panic("no entry symbol {entry}")
+	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
+	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
+	var pending = PendingOptionList.create(0)
+	for option in choice.options 'options'
+		pending.push(PendingOption.make(option.witness.clone(), saved: substitute(defined, symbols: symbols, substitutes: option.substitutes)))
+	end 'options'
+	markLive(links, units: units, symbols: symbols, defined: defined, start: start)
+	var scheduled = false
+	var marking = true
+	while marking 'choose'
+		marking = false
+		if not scheduled and reachesAny(links, symbols: symbols, defined: defined, witnesses: choice.witnesses) 'scheduler'
+			restore(defined, saved: saved)
+			scheduled = true
+			marking = true
+		end 'scheduler'
+		var waiting = PendingOptionList.create(0)
+		while pending.count() > 0 'options'
+			let option = pending.pop()
+			if reaches(links, symbols: symbols, defined: defined, symbol: option.witness) 'taken'
+				restore(defined, saved: option.saved)
+				marking = true
+			end 'taken' else 'waits'
+				waiting.push(option)
+			end 'waits'
+		end 'options'
+		pending = waiting
+		if marking 'again'
+			forgetLive(links)
+			markLive(links, units: units, symbols: symbols, defined: defined, start: start)
+		end 'again'
+	end 'choose'
+	let drives = reachesAny(links, symbols: symbols, defined: defined, witnesses: machTaskPortCalls())
+	let sizes = layOut(links, arch: target.arch)
+	let table = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
+	let tableAt = alignUp(sizes.data, alignment: linkDataAlignment)
+	let dataSize = try tableAt + table.bytes() otherwise panic("link: data past memory")
+	let pointers = livePointers(links, units: units)
+	let imports = LinkImports.of(target.system, links: links, units: units)
+	var image = buildImage(target, layout: ImageLayout.make(sizes.code, constSize: sizes.constant, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone()), imports: imports.names, stamp: stamp)
+	var code = ByteArray.create(0)
+	var parts = ImageParts.make(ByteArray.create(sizes.constant), data: ByteArray.create(dataSize))
+	var depths = StackDepths.of(links)
+	for i in 0 upto links.count() 'copy'
+		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, tableAt: tableAt, arch: target.arch, depths: depths, units: units, symbols: symbols)
+	end 'copy'
+	table.write(parts.data, at: tableAt, image: image)
+	writePointers(target.system, image: image, data: parts.data, pointers: pointers)
+	var lines = CodeLines.none()
+	if describesLines then lines = describeLines(links, units: units, code: code, image: image)
+	placeCode(image, at: 0, bytes: code)
+	placeConstants(image, bytes: parts.constants)
+	placeData(image, at: 0, bytes: parts.data)
+	var symbolMap = ""
+	if mapsSymbols 'map'
+		// The map names each symbol at its own definition, so a substitute's code is listed by its own name.
+		restore(defined, saved: saved)
+		restore(defined, saved: settled)
+		for option in pending 'options'
+			restore(defined, saved: option.saved)
+		end 'options'
+		symbolMap = symbolMapText(links, units: units, symbols: symbols, defined: defined, textRva: image.textRva, codeSize: sizes.code)
+	end 'map'
+	return Linked.make(image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, drivesOtherProcesses: drives, copies: copies)
+end 'link'
+
+// machTaskPortCalls are the symbols of the sampler's Mach calls (the profileMach* rows), which maxon's RuntimeUsage marks as
+// usesMachTaskPorts when any is reached.
+function machTaskPortCalls() returns ast.StringList
+	var out = ast.StringList.create(0)
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachSelfTask))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachTaskForPid))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachTaskThreads))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachThreadInfo))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachReadMemory))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachTaskInfo))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachReleasePort))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachReleaseMemory))
+	out.push(ir.rtSymbol(ir.Rt.rtProfileMachSample))
+	return out
+end 'machTaskPortCalls'
+
+// livePointers are the words of the live data that hold the address of other data, with both where they end up in the data
+// section, in the order of their places, which is the order the base relocations list them in.
+function livePointers(links LinkUnitList, units LinkUnits) returns DataPointerList
+	var out = DataPointerList.create(0)
+	for u in 0 upto links.count() 'units'
+		for pointerItem in units.at(u).data.pointers 'pointers'
+			let pointer = pointerItem.clone()
+			let piece = containing(links.get(u).pieces, offset: pointer.pos)
+			if not links.get(u).liveDataAt(piece) then continue 'pointers'
+			if links.get(u).readOnlyAt(piece) then panic("link: a word that holds an address in a piece of read-only data")
+			if containing(links.get(u).pieces, offset: pointer.target) != piece 'apart'
+				panic("link: a pointer of the data reaches past its piece")
+			end 'apart'
+			let base = try links.get(u).dataBase + links.get(u).dataAtAt(piece) otherwise panic("link: data past memory")
+			let pos = try base + (try pointer.pos - links.get(u).pieceAt(piece) otherwise panic("link: a pointer before its piece")) otherwise panic("link: data past memory")
+			if out.count() > 0 and (try out.get(ir.pred(out.count())) otherwise panic("out: index out of range")).pos >= pos 'order'
+				panic("link: the pointers of the data are out of order")
+			end 'order'
+			let target = try base + (try pointer.target - links.get(u).pieceAt(piece) otherwise panic("link: a pointer before its piece")) otherwise panic("link: data past memory")
+			out.push(DataPointer.make(pos, target: target))
+		end 'pointers'
+	end 'units'
+	return out
+end 'livePointers'
+
+// patch64 writes the 64-bit little-endian value at an offset of the bytes.
+function patch64(mutates bytes ByteArray, at Count, value Count)
+	var rest = value
+	for i in 0 upto wordBytes 'bytes'
+		try bytes.set(try at + i otherwise panic("link: a word past memory"), value: (rest mod byteValues) as Byte) otherwise panic("bytes: index out of range")
+		rest = rest / byteValues
+	end 'bytes'
+end 'patch64'
+
+// MapEntry is one function or routine in the executable's code, as the symbol map lists it.
+type MapEntry
+	var rva as Count
+	var symbol as String
+
+	static function make(rva Count, consumes symbol String) returns MapEntry
+		return MapEntry{rva: rva, symbol: symbol}
+	end 'make'
+end 'MapEntry'
+
+typealias MapEntryList = Array with MapEntry
+
+// symbolMapText is, for every function and routine the executable keeps, its RVA, its size and its symbol, one per line in
+// address order, so that a profiler (sample/) can name the code an address is in. A symbol's size runs to the next
+// symbol, so it takes in the padding after it.
+function symbolMapText(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, textRva Count, codeSize Count) returns String
+	var entries = MapEntryList.create(0)
+	for u in 0 upto links.count() 'units'
+		for i in 0 upto units.at(u).codeSymbols.count() 'symbols'
+			let id = try links.get(u).firstID + i otherwise panic("link: more symbols than memory")
+			let t = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
+			if lookupSymbol(symbols, symbol: units.at(u).codeSymbolAt(i).symbol) == id and links.get(u).liveCodeAt(t.part) 'kept'
+				entries.push(MapEntry.make(try textRva + codeOffset(links, t: t) otherwise panic("link: code past memory"), symbol: units.at(u).codeSymbolAt(i).symbol.clone()))
+			end 'kept'
+		end 'symbols'
+	end 'units'
+	// The code is laid out in the order the entries are found in, so they are sorted already unless a unit defines its symbols
+	// out of order; the sort is stable, keeping the order of those at one address.
+	entries.sortBy(function(a MapEntry, b MapEntry) gives table.countOrder(a.rva, b: b.rva))
+	var text = ByteArray.create(0)
+	for i in 0 upto entries.count() 'entries'
+		var finish = (try textRva + codeSize otherwise panic("link: code past memory")) as Count
+		let next = i + 1
+		if next < entries.count() then finish = entries.get(next).rva
+		text.append("{entries.get(i).rva:08x} ".toByteArray())
+		let size = try finish - entries.get(i).rva otherwise panic("link: symbols out of order")
+		text.append("{size:08x} ".toByteArray())
+		text.append(entries.get(i).symbol.toByteArray())
+		text.push(10 as Byte)
+	end 'entries'
+	return String.from(text)
+end 'symbolMapText'
+
+typealias SymbolIds = table.StringMap with Count
+
+// defineSymbol records the symbol of an id. A symbol that another id defines too is an internal error unless it is
+// repeatable: an instance of a generic function, which every unit that needs it defines. The table finds the first
+// unit's, so the others' code is never reached and the mark drops it. It gives whether the symbol was entered, which is
+// false for such a copy.
+function defineSymbol(mutates symbols SymbolIds, id Count, symbol String, repeatable bool) returns bool
+	if symbols.has(symbol) 'held'
+		if not repeatable then panic("symbol {symbol} is defined twice")
+		return false
+	end 'held'
+	symbols.insert(symbol.clone(), value: id)
+	return true
+end 'defineSymbol'
+
+// lookupSymbol is the id of the definition of a symbol, or 0 for none.
+function lookupSymbol(symbols SymbolIds, symbol String) returns Count
+	var idSlot as Count
+	if symbols.find(symbol, slot: idSlot) then return symbols.valueAt(idSlot)
+	return 0
+end 'lookupSymbol'
+
+// defineSymbols enters what the unit defines into the table, and where each definition is.
+function defineSymbols(mutates l LinkUnit, u CodeUnit, index Count, mutates symbols SymbolIds, mutates defined LinkTargetList, mutates copies InstanceCopies)
+	if copies.counts then copies.noteUnit(u.asm.code.count())
+	var id = l.firstID
+	for i in 0 upto u.codeSymbols.count() 'code'
+		let offset = u.codeSymbols.get(i).offset
+		try defined.set(id, value: LinkTarget.make(LinkTargetKind.linkCode, unit: index, part: containing(l.sectionStarts, offset: offset), offset: offset)) otherwise panic("defined: index out of range")
+		let entered = defineSymbol(symbols, id: id, symbol: u.codeSymbols.get(i).symbol, repeatable: u.codeSymbols.get(i).instance)
+		if not entered and copies.counts 'copy'
+			let part = containing(l.sectionStarts, offset: offset)
+			let next = try part + 1 otherwise panic("link: more sections than memory")
+			let sectionEnd = try l.sectionStarts.get(next) otherwise panic("link: a section without its end")
+			let sectionStart = try l.sectionStarts.get(part) otherwise panic("link: a section without its start")
+			copies.noteCopy(try sectionEnd - sectionStart otherwise panic("link: sections out of order"))
+		end 'copy'
+		id = try id + 1 otherwise panic("link: more symbols than memory")
+	end 'code'
+	for i in 0 upto u.dataSymbols.count() 'data'
+		let offset = u.dataSymbols.get(i).offset
+		try defined.set(id, value: LinkTarget.make(LinkTargetKind.linkData, unit: index, part: containing(l.pieces, offset: offset), offset: offset)) otherwise panic("defined: index out of range")
+		_ = defineSymbol(symbols, id: id, symbol: u.dataSymbols.get(i).symbol, repeatable: u.dataSymbols.get(i).instance)
+		id = try id + 1 otherwise panic("link: more symbols than memory")
+	end 'data'
+end 'defineSymbols'
+
+// markLive finds the sections and pieces that the entry reaches through the symbols and data their code refers to. The
+// layout does not depend on the order they are found in.
+function markLive(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget)
+	try (try links.get(start.unit) otherwise panic("links: index out of range")).liveCode.set(start.part, value: true) otherwise panic("LinkUnit.liveCode: an index past the end")
+	var work = LiveSectionList.create(0)
+	work.push(LiveSection.make(start.unit, index: start.part))
+	var at = 0 as Count
+	while at < work.count() 'reach'
+		let section = work.get(at).clone()
+		at = at + 1
+		markSection(links, u: units.at(section.unit), symbols: symbols, defined: defined, section: section, work: work)
+	end 'reach'
+end 'markLive'
+
+// markSection reads one live section, of the unit u: the pieces of data and the sections of code it refers to. It queues the
+// sections that no one had reached before.
+function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, defined LinkTargetList, section LiveSection, mutates work LiveSectionList)
+	let unit = section.unit
+	let begin = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section.index).clone()
+	let nextSection = try section.index + 1 otherwise panic("link: more sections than memory")
+	let finish = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(nextSection).clone()
+	for j in begin.dataFixups upto finish.dataFixups 'data'
+		let piece = containing((try links.get(unit) otherwise panic("links: index out of range")).pieces, offset: u.asm.dataFixupAt(j).dataOffset)
+		try (try links.get(unit) otherwise panic("links: index out of range")).dataPieces.set(j, value: piece) otherwise panic("LinkUnit.dataPieces: an index past the end")
+		try (try links.get(unit) otherwise panic("links: index out of range")).liveData.set(piece, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
+	end 'data'
+	for j in begin.symbolFixups upto finish.symbolFixups 'symbols'
+		// A fixup's id is the same in every mark of a link, which a mark's lookup fills in once: no symbol's id is 0.
+		var id = (try links.get(unit) otherwise panic("links: index out of range")).targetAt(j)
+		if id == 0 'unlooked'
+			id = lookupSymbol(symbols, symbol: u.asm.symbolFixupAt(j).symbol)
+			try (try links.get(unit) otherwise panic("links: index out of range")).targets.set(j, value: id) otherwise panic("LinkUnit.targets: an index past the end")
+		end 'unlooked'
+		let target = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
+		if target.kind == LinkTargetKind.linkUndefined 'undefined'
+			panic("undefined symbol {u.asm.symbolFixupAt(j).symbol}")
+		end 'undefined' else if target.kind == LinkTargetKind.linkData 'dataTarget'
+			try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
+		end 'dataTarget' else if target.kind == LinkTargetKind.linkCode 'codeTarget'
+			if not (try links.get(target.unit) otherwise panic("links: index out of range")).liveCodeAt(target.part) 'fresh'
+				try (try links.get(target.unit) otherwise panic("links: index out of range")).liveCode.set(target.part, value: true) otherwise panic("LinkUnit.liveCode: an index past the end")
+				work.push(LiveSection.make(target.unit, index: target.part))
+			end 'fresh'
+		end 'codeTarget' else if target.kind != LinkTargetKind.linkPreemptibleCode 'unknown'
+			panic("link: unknown target kind {target.kind.name}")
+		end 'unknown'
+	end 'symbols'
+end 'markSection'
+
+// LinkSizes are how much code, read-only data and data the live parts of every unit take.
+type LinkSizes
+	var code as Count
+	var constant as Count
+	var data as Count
+
+	static function make(code Count, constant Count, data Count) returns LinkSizes
+		return LinkSizes{code: code, constant: constant, data: data}
+	end 'make'
+end 'LinkSizes'
+
+// ImageParts are the bytes of the image's read-only data and of its data, which the link writes the live pieces into.
+type ImageParts
+	var constants as ByteArray
+	var data as ByteArray
+
+	static function make(consumes constants ByteArray, consumes data ByteArray) returns ImageParts
+		return ImageParts{constants: constants, data: data}
+	end 'make'
+end 'ImageParts'
+
+// layOut places the live sections and pieces, unit after unit, and gives the sizes of the code, the read-only data and the
+// data. Each unit places its own parts from its own start, which is on the architecture's codeBoundary; the running sum over
+// the units then gives each its base.
+function layOut(mutates links LinkUnitList, arch ast.TargetArch) returns LinkSizes
+	let boundary = codeBoundary(arch)
+	var codeSize = 0 as Count
+	var constSize = 0 as Count
+	var dataSize = 0 as Count
+	for i in 0 upto links.count() 'units'
+		place(links.get(i), boundary: boundary)
+		if links.get(i).hasCode then codeSize = alignUp(codeSize, alignment: boundary)
+		links.get(i).codeBase = codeSize
+		codeSize = try codeSize + links.get(i).codeSize otherwise panic("link: code past memory")
+		if links.get(i).hasData then dataSize = alignUp(dataSize, alignment: linkDataAlignment)
+		links.get(i).dataBase = dataSize
+		dataSize = try dataSize + links.get(i).dataSize otherwise panic("link: data past memory")
+		if links.get(i).hasConst then constSize = alignUp(constSize, alignment: vectorAlignment)
+		links.get(i).constBase = constSize
+		constSize = try constSize + links.get(i).constSize otherwise panic("link: data past memory")
+	end 'units'
+	return LinkSizes.make(codeSize, constant: constSize, data: dataSize)
+end 'layOut'
+
+// place gives each live section and piece its offset from the start of the unit's code, which is on boundary, and its data.
+function place(mutates l LinkUnit, boundary Count)
+	for s in 0 upto l.liveCode.count() 'sections'
+		if l.liveCode.get(s) 'live'
+			let alignment = l.sectionAt(s).alignment
+			if alignment > boundary or alignment == 0 'boundary'
+				panic("link: a section that asks for a boundary of {alignment} bytes, which the image does not start its code on")
+			end 'boundary'
+			let length = try l.sectionAt(s + 1).code - l.sectionAt(s).code otherwise panic("link: a section that ends before it starts")
+			l.hasCode = true
+			l.codeSize = alignUp(l.codeSize, alignment: alignment)
+			l.codeSize = try l.codeSize + fitLine(l.codeSize, bytes: length) otherwise panic("link: code past memory")
+			try l.codeAt.set(s, value: l.codeSize) otherwise panic("LinkUnit.codeAt: an index past the end")
+			l.codeSize = try l.codeSize + length otherwise panic("link: code past memory")
+		end 'live'
+	end 'sections'
+	for p in 0 upto l.liveData.count() 'pieces'
+		if not l.liveData.get(p) then continue 'pieces'
+		let length = try l.pieceAt(p + 1) - l.pieceAt(p) otherwise panic("link: a piece that ends before it starts")
+		if l.readOnlyAt(p) 'constant'
+			l.hasConst = true
+			l.constSize = alignUp(l.constSize, alignment: vectorAlignment if l.wideAt(p) else linkDataAlignment)
+			try l.dataAt.set(p, value: l.constSize) otherwise panic("LinkUnit.dataAt: an index past the end")
+			l.constSize = try l.constSize + length otherwise panic("link: data past memory")
+		end 'constant' else 'data'
+			l.hasData = true
+			l.dataSize = alignUp(l.dataSize, alignment: linkDataAlignment)
+			try l.dataAt.set(p, value: l.dataSize) otherwise panic("LinkUnit.dataAt: an index past the end")
+			l.dataSize = try l.dataSize + length otherwise panic("link: data past memory")
+		end 'data'
+	end 'pieces'
+end 'place'
+
+// codeOffset is where the definition of a symbol of code ends up in the code.
+function codeOffset(links LinkUnitList, t LinkTarget) returns Count
+	if t.kind != LinkTargetKind.linkCode then panic("link: a target of kind {t.kind.name} has no place in the code")
+	let inSection = try t.offset - (try links.get(t.unit) otherwise panic("links: index out of range")).sectionAt(t.part).code otherwise panic("link: a definition before its section")
+	return try (try links.get(t.unit) otherwise panic("links: index out of range")).codeBase + (try links.get(t.unit) otherwise panic("links: index out of range")).codeAtAt(t.part) + inSection otherwise panic("link: code past memory")
+end 'codeOffset'
+
+// pieceRva is the address in the image of the byte at an offset of a unit's data, in a live piece: in the image's read-only
+// data or its data, by the piece.
+function pieceRva(l LinkUnit, piece Count, offset Count, image Image) returns Count
+	let inPiece = try offset - l.pieceAt(piece) otherwise panic("link: a reference before its piece")
+	if l.readOnlyAt(piece) 'constant'
+		return try image.constRva + l.constBase + l.dataAtAt(piece) + inPiece otherwise panic("link: an address past the image")
+	end 'constant'
+	return try image.dataRva + l.dataBase + l.dataAtAt(piece) + inPiece otherwise panic("link: an address past the image")
+end 'pieceRva'
+
+// copyRange puts the bytes of src from one offset up to another at an offset of dest.
+function copyRange(mutates dest ByteArray, at Count, src ByteArray, begin Count, finish Count)
+	for i in begin upto finish 'each'
+		try dest.set(try at + (i - begin) otherwise panic("link: a copy past memory"), value: try src.get(i) otherwise panic("src: index out of range")) otherwise panic("dest: index out of range")
+	end 'each'
+end 'copyRange'
+
+// appendRange puts the bytes of src from one offset up to another at the end of dest.
+function appendRange(mutates dest ByteArray, src ByteArray, begin Count, finish Count)
+	for i in begin upto finish 'each'
+		dest.push(try src.get(i) otherwise panic("src: index out of range"))
+	end 'each'
+end 'appendRange'
+
+// StackDepths are, of each section of each unit of a link, the most of the stack that the calls its code makes may take
+// below its stack pointer, which a word of a stack depth asks for (__Raw.calleeStackDepth): each found once, by the sections
+// its symbol fixups name, the code of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A
+// fixup's symbol of data counts nothing, nor a call of an import, which is the system's own stack.
+type StackDepths
+	// state is, per unit and section, 0 for not looked at, 1 while its callees are being looked at and 2 once depth holds
+	// its depth.
+	var state as CountLists
+	var depth as CountLists
+
+	static function of(links LinkUnitList) returns StackDepths
+		var state = CountLists.create(0)
+		var depth = CountLists.create(0)
+		for i in 0 upto links.count() 'units'
+			state.push(zeros(links.get(i).liveCode.count()))
+			depth.push(zeros(links.get(i).liveCode.count()))
+		end 'units'
+		return StackDepths{state: state, depth: depth}
+	end 'of'
+
+	// below is the most of the stack the calls of the section's code may take below its stack pointer.
+	function below(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList, unit Count, section Count) returns Count
+		let seen = (try state.get(unit).get(section) otherwise panic("StackDepths: an index past the end"))
+		if seen == stackDepthFound then return (try depth.get(unit).get(section) otherwise panic("StackDepths: an index past the end"))
+		if seen == stackDepthLooking then panic("link: a stack depth through a call that recurses, which has no bound")
+		try state.get(unit).set(section, value: stackDepthLooking) otherwise panic("StackDepths: an index past the end")
+		let u = units.at(unit)
+		let first = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section).symbolFixups
+		let last = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(try section + 1 otherwise panic("link: more sections than memory")).symbolFixups
+		var most = 0 as Count
+		for j in first upto last 'fixups'
+			let target = (try defined.get((try links.get(unit) otherwise panic("links: index out of range")).targetAt(j)) otherwise panic("defined: index out of range")).clone()
+			if target.kind != LinkTargetKind.linkCode then continue 'fixups'
+			let callee = (try links.get(target.unit) otherwise panic("links: index out of range")).sectionAt(target.part).clone()
+			if not callee.stackKnown 'unknown'
+				panic("link: a stack depth through {u.asm.symbolFixupAt(j).symbol}, whose code says nothing of its stack")
+			end 'unknown'
+			let total = try callee.stackBytes + self.below(links, units: units, defined: defined, unit: target.unit, section: target.part) otherwise panic("link: a stack depth past memory")
+			most = maxOf(most, b: total)
+		end 'fixups'
+		try state.get(unit).set(section, value: stackDepthFound) otherwise panic("StackDepths: an index past the end")
+		try depth.get(unit).set(section, value: most) otherwise panic("StackDepths: an index past the end")
+		return most
+	end 'below'
+end 'StackDepths'
+
+typealias CountLists = Array with project.CountList
+
+let stackDepthLooking = 1 as Count
+
+let stackDepthFound = 2 as Count
+
+// linkPatch makes the field of a kind at pos of the code, which sits at textRva, reach target, an address of the image.
+function linkPatch(mutates code ByteArray, kind FixupKind, pos Count, textRva Count, target Count)
+	match kind 'kind'
+		rel32 then patchLinkRel32(code, pos: pos, textRva: textRva, target: target)
+		branch26 or
+		branch19 then arm64PatchBranch(code, kind: kind, at: pos, distance: linkDistance(pos, textRva: textRva, target: target))
+		page21 then arm64PatchPages(code, at: pos, place: try textRva + pos otherwise panic("link: an address past the image"), target: target)
+		pageOffset12 or
+		pageOffset12Word or
+		pageOffset12Vector then arm64PatchPageOffset(code, kind: kind, at: pos, target: target)
+		adr21 or
+		tableOffset then panic("link: a fixup of kind {kind.name}, which a label of the code fills in, is left for the link")
+	end 'kind'
+end 'linkPatch'
+
+// linkDistance is how far target is from the instruction at pos of the code, which sits at textRva, in bytes.
+function linkDistance(pos Count, textRva Count, target Count) returns FullRangeInt
+	let place = try textRva + pos otherwise panic("link: an address past the image")
+	return try (target as FullRangeInt) - (place as FullRangeInt) otherwise panic("link: a reference past the range of the image")
+end 'linkDistance'
+
+// patchLinkRel32 makes the 32-bit field at pos, which counts from its own end, reach target.
+function patchLinkRel32(mutates code ByteArray, pos Count, textRva Count, target Count)
+	let after = try textRva + pos + linkFieldBytes otherwise panic("link: an address past the image")
+	let relative = try (target as FullRangeInt) - (after as FullRangeInt) otherwise panic("link: a reference past the range of the image")
+	patch32(code, at: pos, value: try relative as Imm32 otherwise panic("link: a reference past 2 GiB"))
+end 'patchLinkRel32'
+
+// copyAndPatch puts the live sections and pieces of a unit, u at place unit of the layout, into the code and the data of the
+// image and fills in the addresses they refer to. A section moves as a whole, so a fixup keeps its place in it. The units
+// come in the order of their places, so the code is written in that order, with traps in the gaps that align a section.
+function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links LinkUnitList, unit Count, u CodeUnit, defined LinkTargetList, image Image, imports LinkImports, tableAt Count, arch ast.TargetArch, mutates depths StackDepths, units LinkUnits, symbols SymbolIds)
+	let l = (try links.get(unit) otherwise panic("links: index out of range")).clone()
+	for p in 0 upto l.liveData.count() 'pieces'
+		if not l.liveData.get(p) then continue 'pieces'
+		if l.readOnlyAt(p) 'constant'
+			copyRange(parts.constants, at: try l.constBase + l.dataAtAt(p) otherwise panic("link: data past memory"), src: u.data.bytes, begin: l.pieceAt(p), finish: l.pieceAt(p + 1))
+		end 'constant' else 'data'
+			copyRange(parts.data, at: try l.dataBase + l.dataAtAt(p) otherwise panic("link: data past memory"), src: u.data.bytes, begin: l.pieceAt(p), finish: l.pieceAt(p + 1))
+		end 'data'
+	end 'pieces'
+	for d in 0 upto u.data.depths.count() 'depths'
+		let piece = containing(l.pieces, offset: u.data.depths.get(d).pos)
+		if not l.liveDataAt(piece) then continue 'depths'
+		let target = (try defined.get(lookupSymbol(symbols, symbol: u.data.depths.get(d).symbol)) otherwise panic("defined: index out of range")).clone()
+		if target.kind != LinkTargetKind.linkCode 'notCode'
+			panic("link: the stack depth of {u.data.depths.get(d).symbol}, which is not code")
+		end 'notCode'
+		let bytes = depths.below(links, units: units, defined: defined, unit: target.unit, section: target.part)
+		patch64(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), value: bytes)
+	end 'depths'
+	for s in 0 upto l.liveCode.count() 'sections'
+		if not l.liveCode.get(s) then continue 'sections'
+		let begin = l.sectionAt(s).clone()
+		let finish = l.sectionAt(s + 1).clone()
+		let at = try l.codeBase + l.codeAtAt(s) otherwise panic("link: code past memory")
+		encodeTraps(code, arch: arch, bytes: try at - code.count() otherwise panic("link: sections out of the order of their places"))
+		appendRange(code, src: u.asm.code, begin: begin.code, finish: finish.code)
+		for j in begin.dataFixups upto finish.dataFixups 'dataFixups'
+			let fixup = u.asm.dataFixupAt(j).clone()
+			let target = pieceRva(l, piece: l.dataPieceAt(j), offset: fixup.dataOffset, image: image)
+			linkPatch(code, kind: fixup.kind, pos: movedPos(at, fixupPos: fixup.pos, sectionStart: begin.code), textRva: image.textRva, target: target)
+		end 'dataFixups'
+		for j in begin.importFixups upto finish.importFixups 'importFixups'
+			let fixup = u.asm.importFixupAt(j).clone()
+			let index = imports.slotOf(fixup.name)
+			if index >= image.importSlots then panic("link: a call of an import that the executable has no slot for")
+			let slot = try index * importSlotBytes otherwise panic("link: an import past memory")
+			linkPatch(code, kind: fixup.kind, pos: movedPos(at, fixupPos: fixup.pos, sectionStart: begin.code), textRva: image.textRva, target: try image.iatRva + slot otherwise panic("link: an address past the image"))
+		end 'importFixups'
+		for j in begin.symbolFixups upto finish.symbolFixups 'symbolFixups'
+			let target = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
+			var address = 0 as Count
+			if target.kind == LinkTargetKind.linkPreemptibleCode 'table'
+				address = try image.dataRva + tableAt otherwise panic("link: an address past the image")
+			end 'table' else if target.kind == LinkTargetKind.linkData 'dataTarget'
+				address = pieceRva(try links.get(target.unit) otherwise panic("links: index out of range"), piece: target.part, offset: target.offset, image: image)
+			end 'dataTarget' else if target.kind == LinkTargetKind.linkCode 'codeTarget'
+				address = try image.textRva + codeOffset(links, t: target) otherwise panic("link: an address past the image")
+			end 'codeTarget' else 'unknown'
+				panic("link: a live fixup has a target of kind {target.kind.name}")
+			end 'unknown'
+			let fixup = u.asm.symbolFixupAt(j).clone()
+			linkPatch(code, kind: fixup.kind, pos: movedPos(at, fixupPos: fixup.pos, sectionStart: begin.code), textRva: image.textRva, target: address)
+		end 'symbolFixups'
+	end 'sections'
+end 'copyAndPatch'
+
+// LinkImports are the library functions an executable imports, which are the ones its live sections call and no other:
+// the names its table binds, in the order of their slots, and the function's name of each slot that a fixup names. A PE
+// binds its DLL functions in the order of their names, by byte; a Mach-O binds its libSystem functions in the order of
+// macosImports, under their symbols, since dyld binds each slot at launch. A static ELF imports nothing.
+type LinkImports
+	var names as NameList
+	var called as NameList
+
+	static function of(system ast.TargetSystem, links LinkUnitList, units LinkUnits) returns LinkImports
+		return match ast.imageFormatOf(system) 'format'
+			pe gives LinkImports.dll(calledNames(links, units: units))
+			elf gives LinkImports{names: NameList.create(0), called: NameList.create(0)}
+			machO gives LinkImports.libSystem(calledNames(links, units: units))
+		end 'format'
+	end 'of'
+
+	// dll is a PE's table: each DLL function called, under its own name.
+	static function dll(consumes called NameList) returns LinkImports
+		var sorted = called
+		sorted.sort()
+		return LinkImports{names: sorted.clone(), called: sorted}
+	end 'dll'
+
+	// libSystem is a Mach-O's table: each libSystem function called, in the order of macosImports, under its symbol.
+	static function libSystem(called NameList) returns LinkImports
+		let all = macosImports()
+		var indices = project.CountList.create(0)
+		var ordered = NameList.create(0)
+		for i in 0 upto all.count() 'listed'
+			if containsName(called, name: all.get(i)) 'calledHere'
+				indices.push(i)
+				ordered.push(all.get(i).clone())
+			end 'calledHere'
+		end 'listed'
+		for i in 0 upto called.count() 'known'
+			_ = macosImportIndex(called.get(i))
+		end 'known'
+		return LinkImports{names: machoSymbolsOf(indices), called: ordered}
+	end 'libSystem'
+
+	// slotOf is the slot of the library function that a live fixup names.
+	function slotOf(name String) returns Count
+		for i in 0 upto called.count() 'slots'
+			if called.get(i) == name then return i
+		end 'slots'
+		panic("link: a live call of the library function {name}, which the import table does not hold")
+	end 'slotOf'
+end 'LinkImports'
+
+// calledNames are the library functions that the live sections of the units call, each once, in the order of the first
+// call in the units' order.
+function calledNames(links LinkUnitList, units LinkUnits) returns NameList
+	var names = NameList.create(0)
+	for u in 0 upto links.count() 'units'
+		for s in 0 upto links.get(u).liveCode.count() 'sections'
+			if links.get(u).liveCodeAt(s) 'live'
+				let next = s + 1
+				for j in links.get(u).sectionAt(s).importFixups upto links.get(u).sectionAt(next).importFixups 'fixups'
+					if not containsName(names, name: units.at(u).asm.importFixupAt(j).name) 'new'
+						names.push(units.at(u).asm.importFixupAt(j).name.clone())
+					end 'new'
+				end 'fixups'
+			end 'live'
+		end 'sections'
+	end 'units'
+	return names
+end 'calledNames'
+
+function containsName(names NameList, name String) returns bool
+	for i in 0 upto names.count() 'names'
+		if names.get(i) == name then return true
+	end 'names'
+	return false
+end 'containsName'
+
+// movedPos is where a fixup of a section is once the section is at an offset of the image's code.
+function movedPos(at Count, fixupPos Count, sectionStart Count) returns Count
+	let inSection = try fixupPos - sectionStart otherwise panic("link: a fixup before its section")
+	return try at + inSection otherwise panic("link: code past memory")
+end 'movedPos'
+
+// namedByLiveCode is whether a live section refers to the symbol of an id: the mark gave the target of each fixup of a
+// live section.
+function namedByLiveCode(links LinkUnitList, id Count) returns bool
+	for u in 0 upto links.count() 'units'
+		for s in 0 upto links.get(u).liveCode.count() 'sections'
+			if not links.get(u).liveCodeAt(s) then continue 'sections'
+			let next = s + 1
+			for j in links.get(u).sectionAt(s).symbolFixups upto links.get(u).sectionAt(next).symbolFixups 'fixups'
+				if links.get(u).targetAt(j) == id then return true
+			end 'fixups'
+		end 'sections'
+	end 'units'
+	return false
+end 'namedByLiveCode'
+
+// PreemptibleTable is the table of the code that the monitor may stop a green thread in (g.preemptibleCode), which the
+// runtime searches with the address a thread was stopped at: the live preemptible sections (CodeSection), those that
+// follow each other in the layout as one range, in the order of the code. The link puts it after the data of every
+// unit, and only when live code names it, so a program with no green thread has none. Its words are the count of the
+// ranges, then each range's start and end as how far below the table they are, since the code comes before the data in
+// both images and the distance is the same wherever the image is loaded.
+type PreemptibleTable
+	var wanted as bool
+	// starts and ends are where each range begins and ends in the image's code.
+	var starts as project.CountList
+	var ends as project.CountList
+
+	static function of(links LinkUnitList, wanted bool) returns PreemptibleTable
+		var starts = project.CountList.create(0)
+		var ends = project.CountList.create(0)
+		if wanted 'wanted'
+			var open = false
+			for u in 0 upto links.count() 'units'
+				for s in 0 upto links.get(u).liveCode.count() 'sections'
+					if not links.get(u).liveCodeAt(s) then continue 'sections'
+					if not links.get(u).sectionAt(s).preemptible 'closed'
+						open = false
+						continue 'sections'
+					end 'closed'
+					let at = try links.get(u).codeBase + links.get(u).codeAtAt(s) otherwise panic("link: code past memory")
+					let length = try links.get(u).sectionAt(s + 1).code - links.get(u).sectionAt(s).code otherwise panic("link: a section that ends before it starts")
+					let finish = try at + length otherwise panic("link: code past memory")
+					if open 'extend'
+						try ends.set(ir.pred(ends.count()), value: finish) otherwise panic("ends: index out of range")
+					end 'extend' else 'begin'
+						starts.push(at)
+						ends.push(finish)
+						open = true
+					end 'begin'
+				end 'sections'
+			end 'units'
+		end 'wanted'
+		return PreemptibleTable{wanted: wanted, starts: starts, ends: ends}
+	end 'of'
+
+	// bytes is the room the table takes in the data: none when no code names it.
+	function bytes() returns Count
+		if not wanted then return 0
+		return try (1 + starts.count() * 2) * wordBytes otherwise panic("link: data past memory")
+	end 'bytes'
+
+	// write puts the table at an offset of the image's data.
+	function write(mutates data ByteArray, at Count, image Image)
+		if not wanted then return
+		let table = try image.dataRva + at otherwise panic("link: an address past the image")
+		patch64(data, at: at, value: starts.count())
+		for i in 0 upto starts.count() 'ranges'
+			let slot = try at + (1 + i * 2) * wordBytes otherwise panic("link: data past memory")
+			patch64(data, at: slot, value: belowTable(try image.textRva + starts.get(i) otherwise panic("link: an address past the image"), table: table))
+			patch64(data, at: try slot + wordBytes otherwise panic("link: data past memory"), value: belowTable(try image.textRva + (try ends.get(i) otherwise panic("ends: index out of range")) otherwise panic("link: an address past the image"), table: table))
+		end 'ranges'
+	end 'write'
+end 'PreemptibleTable'
+
+// belowTable is how far an address of the code is below the table of preemptible code.
+function belowTable(address Count, table Count) returns Count
+	return try table - address otherwise panic("link: the image's code is not below its data")
+end 'belowTable'

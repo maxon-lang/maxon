@@ -1,0 +1,100 @@
+// The in-place forms of both AEADs against their copying forms: for every length from 0 to 300 at offsets 0, 1 and 13 of a
+// buffer with bytes after the tag's room, sealInPlace leaves seal's bytes in the range and the tag after it and no other byte
+// changed, and openInPlace opens them back to the plaintext, and with a tag changed throws and leaves the range zero and the
+// bytes around it as they were; for AES-GCM on the processor's instructions where the
+// processor has them (AesGcm.create) and on the bitsliced cipher (AesGcm.build), whose in-place bytes are the same; and the
+// ChaCha20 key stream XORed in place, on the vectors where the processor has them, is the portable rounds' at every length
+// and offset. Native only: the bitsliced cipher takes the interpreter seconds over these lengths, where the executable
+// takes a fraction of one; the interpreted path is the test of the vectors in place (tests/run).
+// native-only
+//> aes-gcm: 903 lengths, 0 wrong
+//> aes-gcm bitsliced: 903 lengths, 0 wrong
+//> chacha20-poly1305: 903 lengths, 0 wrong
+//> chacha20 in place: 903 lengths, 0 wrong
+
+function bytesFor(seed Count, count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for index in 0 upto count 'eachByte'
+		let mixed = try ((index + seed * 977 + 1) * 2654435761 + 12345) mod 4294967296 otherwise panic("out of range")
+		bytes.push(((mixed shr 11) and 0xFF) as Byte)
+	end 'eachByte'
+	return bytes
+end 'bytesFor'
+
+function part(bytes ByteArray, start Count, endIndex Count) returns ByteArray
+	return try bytes.slice(start, endIndex: endIndex).toArray() otherwise panic("the slice lies inside the array")
+end 'part'
+
+// wrongAt is 0 when the in-place forms of cipher give seal's bytes and open them back for the plaintext at offset, and
+// 1 otherwise.
+function wrongAt(cipher Aead, offset Count, plain ByteArray, nonce ByteArray, additional ByteArray) returns Count
+	let sealed = try cipher.seal(nonce, plaintext: plain, additionalData: additional) otherwise panic("sealed")
+	var buffer = bytesFor(7, count: offset)
+	buffer.append(plain.clone())
+	buffer.append(ByteArray.create(16))
+	buffer.append(bytesFor(8, count: 5))
+	let given = buffer.clone()
+	let until = try offset + plain.count() otherwise panic("out of range")
+	let tagEnd = try until + 16 otherwise panic("out of range")
+	try cipher.sealInPlace(buffer, from: offset, until: until, nonce: nonce, additionalData: additional) otherwise panic("sealed")
+	if not part(buffer, start: offset, endIndex: tagEnd).equals(sealed) then return 1
+	if not part(buffer, start: 0, endIndex: offset).equals(part(given, start: 0, endIndex: offset)) then return 1
+	if not part(buffer, start: tagEnd, endIndex: buffer.count()).equals(part(given, start: tagEnd, endIndex: given.count())) then return 1
+	try cipher.openInPlace(buffer, from: offset, until: tagEnd, nonce: nonce, additionalData: additional) otherwise return 1
+	if not part(buffer, start: offset, endIndex: until).equals(plain) then return 1
+	if not part(buffer, start: tagEnd, endIndex: buffer.count()).equals(part(given, start: tagEnd, endIndex: given.count())) then return 1
+	// The same sealed bytes with the tag's first byte changed: the open throws and leaves the range it decrypted zero.
+	var forged = given.clone()
+	try cipher.sealInPlace(forged, from: offset, until: until, nonce: nonce, additionalData: additional) otherwise panic("sealed")
+	try forged.set(until, value: (try forged.get(until) otherwise panic("in range")) xor 0x80) otherwise panic("in range")
+	let before = forged.clone()
+	var refused = false
+	try cipher.openInPlace(forged, from: offset, until: tagEnd, nonce: nonce, additionalData: additional) otherwise 'forgedRefused'
+		refused = true
+	end 'forgedRefused'
+	if not refused or not part(forged, start: offset, endIndex: until).equals(ByteArray.create(plain.count())) then return 1
+	if not part(forged, start: 0, endIndex: offset).equals(part(before, start: 0, endIndex: offset)) or not part(forged, start: until, endIndex: forged.count()).equals(part(before, start: until, endIndex: before.count())) then return 1
+	return 0
+end 'wrongAt'
+
+function wrongOf(cipher Aead) returns Count
+	var wrong = 0 as Count
+	for length in 0 to 300 'eachLength'
+		for offset in [0, 1, 13] 'eachOffset'
+			wrong = try wrong + wrongAt(cipher, offset: offset as Count, plain: bytesFor(length, count: length), nonce: bytesFor(2, count: 12), additional: bytesFor(length + 3, count: length mod 29)) otherwise panic("out of range")
+		end 'eachOffset'
+	end 'eachLength'
+	return wrong
+end 'wrongOf'
+
+// chachaWrong counts the lengths and offsets where the key stream XORed in place differs from the portable rounds'.
+function chachaWrong() returns Count
+	let key = bytesFor(4, count: 32)
+	let nonce = bytesFor(5, count: 12)
+	var wrong = 0 as Count
+	for length in 0 to 300 'eachLength'
+		for offset in [0, 1, 13] 'eachOffset'
+			let data = bytesFor(length + 9, count: length)
+			let expected = try ChaCha20.xorKeyStreamPortable(key, nonce: nonce, counter: 1, data: data) otherwise panic("streamed")
+			var buffer = bytesFor(6, count: offset as Count)
+			buffer.append(data)
+			buffer.append(bytesFor(3, count: 4))
+			let start = offset as Count
+			let finish = start + length
+			// The range is what xorKeyStreamInPlace requires; the test proves it here, as a caller must.
+			if start > finish or finish > buffer.count() then panic("the buffer holds the range")
+			try ChaCha20.xorKeyStreamInPlace(key, nonce: nonce, counter: 1, buffer: buffer, from: start, until: finish) otherwise panic("streamed")
+			if not part(buffer, start: offset as Count, endIndex: offset as Count + length).equals(expected) or not part(buffer, start: 0, endIndex: offset as Count).equals(bytesFor(6, count: offset as Count)) then wrong = try wrong + 1 otherwise panic("out of range")
+		end 'eachOffset'
+	end 'eachLength'
+	return wrong
+end 'chachaWrong'
+
+function main() returns ExitCode
+	let key = bytesFor(1, count: 16)
+	print("aes-gcm: 903 lengths, {wrongOf(try AesGcm.create(key) otherwise panic("the key is valid"))} wrong\n")
+	print("aes-gcm bitsliced: 903 lengths, {wrongOf(try AesGcm.build(key, bitsliced: true) otherwise panic("the key is valid"))} wrong\n")
+	print("chacha20-poly1305: 903 lengths, {wrongOf(try ChaCha20Poly1305.create(bytesFor(3, count: 32)) otherwise panic("the key is valid"))} wrong\n")
+	print("chacha20 in place: 903 lengths, {chachaWrong()} wrong\n")
+	return 0
+end 'main'

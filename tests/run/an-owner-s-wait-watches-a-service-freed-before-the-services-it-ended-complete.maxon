@@ -1,0 +1,35 @@
+// A service whose last drop comes before the services it ended as their owner have completed keeps its record until it has
+// completed, so its owner's wait still finds it and returns once the whole tree has ended. Under the interpreter the schedule
+// of seed 1 drops the root's last hold while its children run, before main's wait.
+service Tally
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function report(mutates self)
+		self.n = try self.n + 1 otherwise 0
+	end 'report'
+end 'Tally'
+
+service Node
+	static function grow(level Count, tally Tally.handle) returns Self
+		try tally.report() otherwise panic("the tally runs until main shuts it down")
+		if level < 2 'children'
+			_ = spawn Node.grow(level + 1, tally: tally.clone())
+			_ = spawn Node.grow(level + 1, tally: tally.clone())
+		end 'children'
+		return Self{}
+	end 'grow'
+end 'Node'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create()
+	let root = spawn Node.grow(0, tally: tally.handle)
+	root.handle.shutdown()
+	root.wait()
+	tally.handle.shutdown()
+	tally.wait()
+	return 0
+end 'main'

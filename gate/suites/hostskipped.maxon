@@ -1,0 +1,108 @@
+// The programs of the corpus that say they do not run on the host (`// unsupported-targets:`) are run by no step of a focused
+// gate, which leaves out the lanes of the other targets as CI's, so a change of the front end that stops one of them compiling
+// for the targets that do run it showed only on CI (63c15921 broke three so). compileHostSkipped stages those programs in a
+// directory of their own and compiles it for each other target, running nothing, as the `compiles for` steps compile the
+// whole corpus: the runner itself leaves out of each target's compile the programs that list it.
+
+// corpusDirectory holds the corpus, the programs and projects that the runner compiles and runs.
+let corpusDirectory = "tests"
+
+// corpusBenchDirectory is the benchmarks' directory of the corpus, whose programs the runner leaves out.
+let corpusBenchDirectory = "bench"
+
+// corpusModulesDirectory holds the corpus's projects, one directory each.
+let corpusModulesDirectory = "modules"
+
+let programExtension = ".maxon"
+
+// unsupportedTargetsDirective is unsupportedTargetsPrefix of maxon-bin/driver/test.maxon: a comment line that lists, apart by
+// commas, the targets a program does not run on.
+let unsupportedTargetsDirective = "// unsupported-targets:"
+
+// unsupportedOn is whether the text of a source file has a line that lists the target among those it does not run on.
+export function unsupportedOn(text String, target String) returns bool
+	for line in sys.lines(text) 'lines'
+		let trimmed = line.trim()
+		if not trimmed.startsWith(unsupportedTargetsDirective) then continue 'lines'
+		let list = trimmed.sliceBytes(unsupportedTargetsDirective.byteLength(), endPos: trimmed.byteLength()).clone()
+		for name in list.split(",") 'names'
+			if name.trim() == target then return true
+		end 'names'
+	end 'lines'
+	return false
+end 'unsupportedOn'
+
+// corpusUnit is what the runner runs for the file at rel, a path below the corpus's directory with slashes: the file, or the
+// directory of its project.
+export function corpusUnit(rel String) returns String
+	let parts = rel.split("/")
+	if parts.count() > 2 and parts.get(0) == corpusModulesDirectory then return "{parts.get(0)}/{parts.get(1)}"
+	return rel.clone()
+end 'corpusUnit'
+
+// programsSkippedOn are the programs and projects of the corpus at root, as paths below it with slashes in the order of the
+// files, of which a file says it does not run on the target.
+function programsSkippedOn(root String, target String) returns StringArray throws sys.Failure
+	var units = StringArray.create(0)
+	try addSkipped(root, rel: "", target: target, units: units)
+	return units
+end 'programsSkippedOn'
+
+function addSkipped(root String, rel String, target String, mutates units StringArray) throws sys.Failure
+	let dir = sys.joined(root, rel: rel)
+	let listed = try Directory.list(try sys.pathOf(dir)) otherwise throw sys.fail("cannot list {dir}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	for name in names 'names'
+		var below = name.clone()
+		if rel != "" then below = "{rel}/{name}"
+		let path = sys.joined(root, rel: below)
+		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
+			if below != corpusBenchDirectory then try addSkipped(root, rel: below, target: target, units: units)
+			continue 'names'
+		end 'directory'
+		if not name.endsWith(programExtension) then continue 'names'
+		let unit = corpusUnit(below)
+		if unsupportedOn(try sys.readText(path), target: target) and not units.contains(unit) then units.push(unit)
+	end 'names'
+end 'addSkipped'
+
+// compileHostSkipped compiles the programs of the corpus that do not run on the host for every other target, with the IR and
+// the allocation of every program verified, and runs none: the targets that list a program are left out of that program's
+// compile by the runner. Each unit is staged at its own path below the staged corpus, where the runner finds its tier.
+function compileHostSkipped(suite Suite) throws sys.Failure
+	let units = try programsSkippedOn(corpusDirectory, target: suite.host.target)
+	if units.count() == 0 then return
+	let dir = try sys.scratchDirectory("minimaxon-skipped-")
+	try compileStaged(suite, units: units, dir: dir) otherwise (error) 'failed'
+		sys.removeTree(dir)
+		throw error
+	end 'failed'
+	sys.removeTree(dir)
+end 'compileHostSkipped'
+
+function compileStaged(suite Suite, units StringArray, dir String) throws sys.Failure
+	let staged = sys.joined(dir, rel: corpusDirectory)
+	for unit in units 'units'
+		let from = sys.joined(corpusDirectory, rel: unit)
+		let to = sys.joined(staged, rel: unit)
+		if Directory.isDirectory(try sys.pathOf(from)) 'project'
+			try sys.copyTree(from, to: to)
+		end 'project' else 'file'
+			try sys.makeDirectories(try sys.directoryOf(to))
+			try sys.copyFile(from, to: to)
+		end 'file'
+	end 'units'
+	for t in targets() 'targets'
+		if t == suite.host.target then continue 'targets'
+		var args = StringArray.create(0)
+		args.push("corpus")
+		args.push(staged.clone())
+		args.append(words("--compile-only --target={t} {verifyIrFlag}"))
+		args.append(suite.testArgs.clone())
+		try suite.compile(args)
+	end 'targets'
+end 'compileStaged'

@@ -1,0 +1,184 @@
+// The split of a native build's element accesses: an element read, the address of an element and a byte of a byte array
+// each read the address of the array's elements from its box before they reach the element, and each becomes that read
+// (Buffer) and the access at the index of the address it gives (ElemAt, ElemAddrAt, ByteAt, and a word's LoadRaw at the\n// address plus the index). The address is then a value
+// as any read gives: common subexpression elimination reads it once for the accesses of the array that no write outside
+// the elements of arrays separates (motion.maxon), as in `a[i] = a[i] + x`, and loop-invariant code motion moves it out
+// of a loop that changes no array's box. The interpreter runs the accesses whole, as the expansion makes them.
+//
+// The cost is one pass over the instructions of a function that accesses an element, each moved once.
+//
+// The accesses then take what their index is the sum or difference of with a constant as their displacement (displace),
+// once the flow of the split function says where each index is defined.
+
+export type BufferSplit
+	// held is, between functions, an empty list that keeps the room of the instructions of the last function split, which
+	// the next function's are written into, so that no list grows anew. spans are the spans of a function that keeps them.
+	var held as ir.InstrList
+	var spans as ir.SpanList
+	// accesses are the places in the function split of the accesses it made that have a displacement (ElemAt, ElemAddrAt,
+	// ByteAt), and rewrite is what a rule of generic.rules rewrites one to.
+	var accesses as Array with Count
+	var rewrite as Rewrite
+
+	export static function new() returns BufferSplit
+		return BufferSplit{held: ir.InstrList.create(0), spans: ir.SpanList.create(0), accesses: Array.create(0), rewrite: Rewrite.new()}
+	end 'new'
+
+	// split splits the element accesses of f, and says whether it had one. Its instructions are held while the walk writes
+	// f's anew, and nothing between can fail or read f's instructions, so f is never left without them.
+	export function split(mutates self, mutates f ir.IrFunction) returns bool
+		accesses.clear()
+		if not accessesElement(f) then return false
+		var old = exchange(f.instrs, value: exchange(held, value: ir.InstrList.create(0)))
+		f.instrs.reserve(old.count())
+		spans.clear()
+		var walk = ir.BlockWalk.start(f)
+		var k = 0 as Count
+		for x in old.drain() 'instrs'
+			walk.reach(f, k: k, written: f.instrs.count())
+			if splitInto(f, x: x) 'made'
+				self.noteAccess(f)
+			end 'made' else 'kept'
+				f.instrs.push(x)
+			end 'kept'
+			if f.keepsSpans 'spans'
+				while spans.count() < f.instrs.count() 'span'
+					spans.push(f.spanAt(k))
+				end 'span'
+			end 'spans'
+			k = try k + 1 otherwise panic("opt: more instructions than a count holds")
+		end 'instrs'
+		walk.finish(f, k: k, written: f.instrs.count())
+		held = old
+		ir.takeSpans(f, laid: spans)
+		return true
+	end 'split'
+
+	// noteAccess keeps the place of the instruction that the split wrote last if it is an access that has a displacement.
+	function noteAccess(mutates self, f ir.IrFunction)
+		let last = try f.instrs.count() - 1 otherwise panic("opt: a split that wrote no instruction")
+		if hasDisplacement(f.instrAt(last).op) then accesses.push(last)
+	end 'noteAccess'
+
+	// displace gives each access that the split made, of f as it is split, the constant that its index is the sum or the
+	// difference of as its displacement, as far as the rules of generic.rules take it, where defs says where each register of
+	// f is defined, and says whether any did. Only the access changes: the sum stays for whatever else reads it, and the
+	// fold removes it where nothing does.
+	export function displace(mutates self, mutates f ir.IrFunction, defs ir.Defs) returns bool
+		var any = false
+		for at in accesses 'accesses'
+			if rewritesAccess(f, at: at, defs: defs, out: rewrite) 'folded'
+				try f.instrs.set(at, value: rewrite.instr.clone()) otherwise panic("opt: an access past the function's own")
+				any = true
+			end 'folded'
+		end 'accesses'
+		return any
+	end 'displace'
+end 'BufferSplit'
+
+// hasDisplacement is whether op is an access of an element at an index that a buffer's address is given, which has a
+// displacement.
+function hasDisplacement(op ir.Opcode) returns bool
+	return op == ir.Opcode.opElemAt or op == ir.Opcode.opElemAddrAt or op == ir.Opcode.opByteAt
+end 'hasDisplacement'
+
+// rewritesAccess is whether a rule of generic.rules rewrites the access at at of f, to what out then holds. The rule of an
+// access rewrites it to an access, with no instruction before it and no register in its place.
+function rewritesAccess(mutates f ir.IrFunction, at Count, defs ir.Defs, mutates out Rewrite) returns bool
+	let op = f.instrAt(at).op
+	var folded = false
+	if op == ir.Opcode.opElemAt 'elem'
+		folded = rewriteElemAt(f, at: at, defs: defs, out: out, raises: true)
+	end 'elem' else if op == ir.Opcode.opElemAddrAt 'address'
+		folded = rewriteElemAddrAt(f, at: at, defs: defs, out: out, raises: true)
+	end 'address' else if op == ir.Opcode.opByteAt 'byte'
+		folded = rewriteByteAt(f, at: at, defs: defs, out: out, raises: true)
+	end 'byte' else 'other'
+		panic("opt: a place noted as an access holds another instruction")
+	end 'other'
+	if folded and (out.kind != RewriteKind.rewriteToInstr or out.pre.count() > 0) 'more'
+		panic("opt: a rule of an access rewrites it to more than an access")
+	end 'more'
+	return folded
+end 'rewritesAccess'
+
+// splitInto writes the instruction x after f's instructions, split, where it is an element access, and says whether it
+// was; the caller writes any other instruction as it is, moved there, since a value held in place that a call consumes is
+// a copy.
+function splitInto(mutates f ir.IrFunction, x ir.Instr) returns bool
+	let op = x.op
+	let dst = x.dst
+	let src = x.a
+	let index = x.b
+	if op == ir.Opcode.opElemLoad 'read'
+		let shift = ir.elemLoadShift(x)
+		let data = buffer(f, src: src)
+		f.instrs.push(ir.newElemAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement))
+	end 'read' else if op == ir.Opcode.opElemAddr 'address'
+		let shift = ir.elemAddrShift(x)
+		let data = buffer(f, src: src)
+		f.instrs.push(ir.newElemAddrAt(dst, data: data, index: index, shift: shift, disp: ir.noDisplacement))
+	end 'address' else if splitsByte(x) 'byte'
+		let data = buffer(f, src: src)
+		f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
+	end 'byte' else if op == ir.Opcode.opLoadWord 'word'
+		let data = bytesOf(f, src: src, of: ir.loadWordOf(x))
+		let at = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newBin(at, op: ir.BinOp.binAdd, left: data, right: index, unsigned: true, fail: ir.noBlock))
+		f.instrs.push(ir.newLoadRaw(dst, addr: at, width: ir.rawWidthOfBits(ir.loadWordWidth(x))))
+	end 'word' else if splitsStringByte(x) 'string'
+		let data = stringBytes(f, src: src)
+		f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
+	end 'string' else 'other'
+		return false
+	end 'other'
+	return true
+end 'splitInto'
+
+// buffer writes the read of the buffer of the array src after f's instructions and gives the register it reads into.
+function buffer(mutates f ir.IrFunction, src ir.Reg) returns ir.Reg
+	let data = f.newReg(ir.IrKind.kindScalar)
+	f.instrs.push(ir.newBuffer(data, src: src))
+	return data
+end 'buffer'
+
+// stringBytes writes the address of the bytes of the String src after f's instructions and gives the register it is in: where
+// the String holds its bytes in its two words, the frame box they are written to.
+function stringBytes(mutates f ir.IrFunction, src ir.Reg) returns ir.Reg
+	let data = f.newReg(ir.IrKind.kindScalar)
+	let box = f.newFrameBox()
+	f.instrs.push(ir.newStrBytes(data, src: src, box: box))
+	return data
+end 'stringBytes'
+
+// bytesOf is the address of the bytes of src, an array or a byte array or a String as of says.
+function bytesOf(mutates f ir.IrFunction, src ir.Reg, of ir.Collection) returns ir.Reg
+	return match of 'of'
+		collectionArray gives buffer(f, src: src)
+		collectionString gives stringBytes(f, src: src)
+	end 'of'
+end 'bytesOf'
+
+// accessesElement is whether f has an element access that the split splits.
+function accessesElement(f ir.IrFunction) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		let op = f.instrs.get(k).op
+		if op == ir.Opcode.opElemLoad or op == ir.Opcode.opElemAddr or op == ir.Opcode.opLoadWord or splitsByte(f.instrs.get(k)) or splitsStringByte(f.instrs.get(k)) 'found'
+			return true
+		end 'found'
+	end 'instrs'
+	return false
+end 'accessesElement'
+
+// splitsStringByte is whether x reads a byte of a String. It becomes the address of the String's bytes (strbytes: its
+// first word, or a frame box its words are written to where it holds its bytes in them) and the byte at the index of it,
+// so that the test of which a String is, and the address, are a pure value that leaves a loop that holds the String: the
+// loop then reads a byte at an address, as it does of a byte array.
+function splitsStringByte(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opLoadByte and ir.loadByteOf(x) == ir.Collection.collectionString
+end 'splitsStringByte'
+
+// splitsByte is whether x reads a byte of a byte array, whose buffer is a word of its box.
+function splitsByte(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opLoadByte and ir.loadByteOf(x) == ir.Collection.collectionArray
+end 'splitsByte'

@@ -1,0 +1,116 @@
+#if arch(x64) or arch(arm64)
+	// Runtime-sized, so `create(n)` is one allocation; the schedule is built once and never grown.
+	export typealias AesSchedule = FixedArray with Byte
+
+	let aesHardwareKeyWordShift = 2
+
+	let aesHardwareScheduleRoundBytes = 32
+
+	let aesHardwareFirstByte = 0
+
+	let aesHardwareCounterBytes = 4
+
+	let aesHardwareWidestGroup = 8
+
+	let aesHardwareMaskLead = 1
+
+	// `__Builtins.aesExpandKey` ends the program unless the array holds exactly the encryption keys and
+	// the decryption keys of a 16-, 24- or 32-byte `key`.
+	export function aesHardwareSchedule(key ByteArray) returns AesSchedule
+		let rounds = (key.count() shr aesHardwareKeyWordShift) + aesRoundsOverKeyWords
+		var schedule = AesSchedule.create(try (rounds + 1) * aesHardwareScheduleRoundBytes otherwise panic("out of range"))
+		__Builtins.aesExpandKey(schedule, key)
+		return schedule
+	end 'aesHardwareSchedule'
+
+	function aesHardwareCryptRefitted(schedule AesSchedule, block ByteArray, mutates output ByteArray, at ElementIndex, direction AesDirection) throws AesError
+		try aesRequireBlock(block)
+		aesHoldBlock(output, at: at)
+		match direction 'operation'
+			encrypt then __Builtins.aesEncryptBlock(output, at, schedule, block, aesHardwareFirstByte)
+			decrypt then __Builtins.aesDecryptBlock(output, at, schedule, block, aesHardwareFirstByte)
+		end 'operation'
+	end 'aesHardwareCryptRefitted'
+
+	// The refit condition is spelled in each `*Into`: leaf inlining does not cascade, so one predicate
+	// for the whole condition would be a second flat leaf and add a setcc and a cmp to the hot path.
+	function aesHardwareEncryptInto(schedule AesSchedule, block ByteArray, mutates output ByteArray, at ElementIndex) throws AesError
+		if block.count() != aesBlockBytes or aesOutputIsShort(output, at: at) 'refit'
+			try aesHardwareCryptRefitted(schedule, block: block, output: output, at: at, direction: AesDirection.encrypt)
+			return
+		end 'refit'
+		__Builtins.aesEncryptBlock(output, at, schedule, block, aesHardwareFirstByte)
+	end 'aesHardwareEncryptInto'
+
+	function aesHardwareDecryptInto(schedule AesSchedule, block ByteArray, mutates output ByteArray, at ElementIndex) throws AesError
+		if block.count() != aesBlockBytes or aesOutputIsShort(output, at: at) 'refit'
+			try aesHardwareCryptRefitted(schedule, block: block, output: output, at: at, direction: AesDirection.decrypt)
+			return
+		end 'refit'
+		__Builtins.aesDecryptBlock(output, at, schedule, block, aesHardwareFirstByte)
+	end 'aesHardwareDecryptInto'
+
+	function aesHardwareCounterBlock(nonce ByteArray, firstCounter AesCounter, streamBlocks Count) returns ByteArray throws AesKeyStreamError
+		if nonce.count() != aesNonceBytes then throw AesKeyStreamError.invalidNonceLength
+		let first = firstCounter as Count
+		// `aesCtrXor` wraps its counter word without a signal, so a stream that would wrap is refused here.
+		if (try first + streamBlocks otherwise panic("out of range")) > aesCounterLimit 'overflow'
+			throw AesKeyStreamError.counterOverflow
+		end 'overflow'
+		var block = ByteArray.create(aesBlockBytes, zeroed: false)
+		block.append(nonce.clone())
+		let counterWord = first as AesWord
+		__Builtins.appendBigEndian(block, counterWord as OrderedWord, aesHardwareCounterBytes)
+		return block
+	end 'aesHardwareCounterBlock'
+
+	function aesHardwareCtrWalk(mutates buffer ByteArray, at Count, schedule AesSchedule, counterBlock ByteArray, firstBlock Count, blocks Count)
+		var done = 0 as Count
+		var group = aesHardwareWidestGroup as Count
+		while group > 0 'eachGroupSize'
+			while (try done + group otherwise panic("out of range")) <= blocks 'eachGroup'
+				__Builtins.aesCtrXor(buffer, try at + (done shl aesBlockShift) otherwise panic("out of range"), schedule, counterBlock, try firstBlock + done otherwise panic("out of range"), group)
+				done = try done + group otherwise panic("out of range")
+			end 'eachGroup'
+			group = group shr 1
+		end 'eachGroupSize'
+	end 'aesHardwareCtrWalk'
+
+	// `aesCtrXor` takes whole blocks, so the data is appended zero-padded to a block boundary, XORed in
+	// place and cut back to its length: the padding bytes never reach the caller.
+	function aesHardwareXorAppend(mutates output ByteArray, schedule AesSchedule, counterBlock ByteArray, firstBlock Count, data ByteArray, blocks Count)
+		let start = output.count()
+		let paddedEnd = try start + (blocks shl aesBlockShift) otherwise panic("out of range")
+		output.reserve(paddedEnd)
+		output.append(data.clone())
+		output.resize(paddedEnd)
+		aesHardwareCtrWalk(output, at: start, schedule: schedule, counterBlock: counterBlock, firstBlock: firstBlock, blocks: blocks)
+		output.truncate(start + data.count())
+	end 'aesHardwareXorAppend'
+
+	function aesHardwareXorKeyStreamAppend(mutates output ByteArray, schedule AesSchedule, nonce ByteArray, counter AesCounter, data ByteArray) throws AesKeyStreamError
+		let blocks = (data.count() + aesBlockBytes - 1) shr aesBlockShift
+		let counterBlock = try aesHardwareCounterBlock(nonce, firstCounter: counter, streamBlocks: blocks)
+		aesHardwareXorAppend(output, schedule: schedule, counterBlock: counterBlock, firstBlock: 0, data: data, blocks: blocks)
+	end 'aesHardwareXorKeyStreamAppend'
+
+	function aesHardwareXorKeyStream(schedule AesSchedule, nonce ByteArray, counter AesCounter, data ByteArray) returns ByteArray throws AesKeyStreamError
+		var output = ByteArray.create(0)
+		try aesHardwareXorKeyStreamAppend(output, schedule: schedule, nonce: nonce, counter: counter, data: data)
+		return output
+	end 'aesHardwareXorKeyStream'
+
+	function aesHardwareXorKeyStreamPastFirstBlock(schedule AesSchedule, nonce ByteArray, counter AesCounter, data ByteArray, mutates output ByteArray) returns AesPair throws AesKeyStreamError
+		let blocks = (data.count() + aesBlockBytes - 1) shr aesBlockShift
+		let counterBlock = try aesHardwareCounterBlock(nonce, firstCounter: counter, streamBlocks: blocks + aesHardwareMaskLead)
+		var mask = ByteArray.create(aesBlockBytes)
+		aesHardwareCtrWalk(mask, at: 0, schedule: schedule, counterBlock: counterBlock, firstBlock: 0, blocks: aesHardwareMaskLead)
+		aesHardwareXorAppend(output, schedule: schedule, counterBlock: counterBlock, firstBlock: aesHardwareMaskLead, data: data, blocks: blocks)
+		return (aesHardwareMaskLane(mask, at: aesHardwareFirstByte), aesHardwareMaskLane(mask, at: aesLaneBytes))
+	end 'aesHardwareXorKeyStreamPastFirstBlock'
+
+	// Little-endian, which is how the bitsliced cipher's lanes read a block; `AesGcm` consumes both alike.
+	function aesHardwareMaskLane(mask ByteArray, at Count) returns AesWord
+		return (try __Builtins.readLittleEndian(mask, at, aesLaneBytes) otherwise panic("aes: a lane inside the 16-byte mask block is missing")) as AesWord
+	end 'aesHardwareMaskLane'
+#endif

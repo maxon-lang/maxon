@@ -1,0 +1,108 @@
+// The rewrites and the checks of a statement.
+
+let serviceAcquireWarning = "language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (README, Where it differs from Maxon: there is no acquire)"
+
+// isStringSplitMember is whether a member is one of maxon's String methods that split it into graphemes, characters or
+// lines, which a for loop walks in maxon and which minimaxon's String does not have: its elements are its grapheme clusters,
+// and its views give its bytes, code points and UTF-16 units. A name is such a member only after a dot, and when called.
+function isStringSplitMember(word String) returns bool
+	return word == "graphemes" or word == "characters" or word == "lines"
+end 'isStringSplitMember'
+
+// iteratesSupported is whether the source of a `for x in source` loop may be something minimaxon walks: the converter cannot
+// see its type, so it refuses only a source whose last call is a split of a string, the one thing the refusal names. Every
+// other source, a cursor, a view's iterator or the cases of an enum or a union among them, is left to the checker.
+function iteratesSupported(toks Tokens) returns bool
+	var inAt = Found.nowhere()
+	for (i, t) in toks.enumerated() 'find'
+		if t.kind == TokKind.ident and t.text == "in" 'in'
+			inAt = Found.of(i as Count)
+			break 'find'
+		end 'in'
+	end 'find'
+	if not inAt.found then return true
+	var stop = toks.count()
+	if stop > 0 and kindAt(toks, at: stop - 1) == TokKind.label then stop = stop - 1
+	let source = tokensBetween(toks, start: try inAt.at + 1 otherwise panic("out of range"), stop: stop)
+	if source.count() == 0 then return false
+	for i in 1 upto source.count() 'members'
+		if textAt(source, at: i - 1) != "." or not isStringSplitMember(textAt(source, at: i)) or textAt(source, at: i + 1) != "(" then continue 'members'
+		if closesSource(source, open: i + 1) then return false
+	end 'members'
+	return true
+end 'iteratesSupported'
+
+// closesSource is whether the call whose `(` is at open ends the loop's source: its `)` is the last token, so the loop walks
+// what the call gives, and not something a later member makes of it.
+function closesSource(source Tokens, open Count) returns bool
+	var depth = 0 as Count
+	for i in open upto source.count() 'tokens'
+		let t = textAt(source, at: i)
+		if t == "(" or t == "[" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if t == ")" or t == "]" 'close'
+			if depth > 0 then depth = depth - 1
+			if depth == 0 then return i + 1 == source.count()
+		end 'close'
+	end 'tokens'
+	return false
+end 'closesSource'
+
+function hasRangeKeyword(toks Tokens) returns bool
+	var depth = 0 as Count
+	for t in toks 'each'
+		if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if t.text == ")" or t.text == "]" or t.text == "\}" 'close'
+			if depth > 0 then depth = depth - 1
+		end 'close' else if (t.text == "to" or t.text == "upto") and depth == 0 'range'
+			return true
+		end 'range'
+	end 'each'
+	return false
+end 'hasRangeKeyword'
+
+function transformStmtAndExpr(mutates line SourceLine, mutates w Warner)
+	warnDroppedSchedulerMembers(line.code.clone(), line: line, w: w)
+	// `freeze <unary_expr>` becomes `freeze(<unary_expr>)` and `swap <target> with <expr>` becomes `exchange(<target>, value:
+	// <expr>)`.
+	var toks = rewriteRegionExprs(line.code.clone(), line: line, w: w)
+	toks = rewriteArmThrows(toks)
+	toks = rewriteDiscards(toks)
+	toks = dropRawBufferCasts(toks)
+	toks = dropBufferCStrings(toks)
+	toks = rewriteClosureParams(toks, line: line, w: w)
+	toks = rewriteTupleElements(toks)
+	toks = rewriteToStringCalls(toks)
+	toks = rewriteTimestampCasts(toks)
+	toks = rewriteTimeReads(toks)
+	toks = rewriteWriteStdout(toks)
+	toks = rewriteSubprocessDeadline(toks)
+	toks = rewriteFromPostfix(toks)
+	line.code = toks.clone()
+	// The checks of the statement's head.
+	let head = textAt(toks, at: 0)
+	let endsInLabel = toks.count() > 0 and kindAt(toks, at: toks.count() - 1) == TokKind.label
+	if head == "modify" 'modify'
+		if endsInLabel then w.warn(line, message: "modify blocks are not supported in minimaxon")
+	end 'modify' else if head == "acquire" 'acquire'
+		if endsInLabel then w.warn(line, message: serviceAcquireWarning)
+	end 'acquire' else if head == "for" 'for'
+		if not hasRangeKeyword(toks) and not iteratesSupported(toks) then w.warn(line, message: "for loops over graphemes(), characters() or lines() of a string are not supported in minimaxon; loop over the string itself, whose elements are its grapheme clusters, or a view")
+	end 'for' else if head == "let" or head == "var" 'binding'
+		if toks.count() > 1 and kindAt(toks, at: 1) == TokKind.ident and isKeywordName(textAt(toks, at: 1)) then w.warn(line, message: keywordNameMessage(textAt(toks, at: 1)))
+	end 'binding'
+	// The checks of every token of the line.
+	for (i, t) in toks.enumerated() 'tokens'
+		if t.kind == TokKind.string 'string'
+			if t.text.contains("\{") and interpolatesTypeFromValue(t.text) then w.warn(line, message: typeFromValueWarning)
+		end 'string' else if t.kind == TokKind.ident 'word'
+			if t.text == "from" 'from'
+				if isTypeFromValue(toks, idx: i as Count) then w.warn(line, message: typeFromValueWarning)
+			end 'from' else if t.text == "otherwise" 'otherwise'
+				let label = handlerLabelIndex(toks, idx: i as Count)
+				if head != "end" and label.found and label.at != (try toks.count() - 1 otherwise panic("out of range")) then w.warn(line, message: "a block handler ('otherwise (e) 'label'') inside brackets is not supported in minimaxon; bind the value on a line of its own")
+			end 'otherwise'
+		end 'word'
+	end 'tokens'
+end 'transformStmtAndExpr'

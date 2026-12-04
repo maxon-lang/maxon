@@ -1,0 +1,271 @@
+// The table of the runtime's entries, maxon-bin/ir/runtime_entries.tsv (its header says what each kind of row holds): the units of
+// the backend's runtime, the symbols the runtime defines, and the functions of the runtime's source that define some of them.
+
+let entriesPath = "maxon-bin/ir/runtime_entries.tsv"
+
+let unitKind = "unit"
+
+let entryKind = "entry"
+
+let functionKind = "function"
+
+let callRole = "call"
+
+let internalRole = "internal"
+
+let globalRole = "global"
+
+// roles are what an entry is to the code that names it.
+let roles = [callRole, internalRole, globalRole]
+
+let readArrays = "read"
+
+let writeArrays = "write"
+
+let changeArrays = "change"
+
+// arrayEffects are what a call of an entry may do to an array it is given.
+let arrayEffects = [readArrays, writeArrays, changeArrays]
+
+let signatureOpen = "("
+
+let signatureClose = ")"
+
+let closeParenByte = 41 as Byte
+
+// voidType is the result of a runtime function that gives nothing.
+let voidType = "Void"
+
+// Unit is a code unit of the backend's runtime, or a place an entry lives that has no code of its own.
+export type Unit
+	export var key as String
+	export var doc as String
+
+	static function fromRow(row tsv.Row) returns Unit
+		return Unit{key: row.column(1), doc: row.column(2)}
+	end 'fromRow'
+end 'Unit'
+
+export typealias Units = Array with Unit
+
+// Entry is a symbol the runtime defines: its name, its symbol, its unit's key, its role and what it does to the arrays it is
+// given.
+export type Entry
+	export var name as String
+	export var symbol as String
+	export var unit as String
+	export var role as String
+	export var arrays as String
+	export var doc as String
+
+	static function fromRow(row tsv.Row) returns Entry
+		return Entry{name: row.column(1), symbol: row.column(2), unit: row.column(3), role: row.column(4), arrays: row.column(5), doc: row.column(6)}
+	end 'fromRow'
+end 'Entry'
+
+export typealias Entries = Array with Entry
+
+// RuntimeFunction is the function of the runtime's source that defines an entry, its signature as the runtime declares it.
+export type RuntimeFunction
+	export var entry as String
+	export var signature as String
+
+	static function fromRow(row tsv.Row) returns RuntimeFunction
+		return RuntimeFunction{entry: row.column(1), signature: row.column(2)}
+	end 'fromRow'
+end 'RuntimeFunction'
+
+export typealias RuntimeFunctions = Array with RuntimeFunction
+
+// RuntimeTable is the rows of the table, each kind in the order of its rows.
+export type RuntimeTable
+	export var units as Units
+	export var entries as Entries
+	export var functions as RuntimeFunctions
+
+	static function empty() returns RuntimeTable
+		return RuntimeTable{units: Units.create(0), entries: Entries.create(0), functions: RuntimeFunctions.create(0)}
+	end 'empty'
+end 'RuntimeTable'
+
+// RtFunc is a runtime function with its signature read, for the entry it defines; one that returns nothing has the result
+// voidType.
+export type RtFunc
+	export var entry as Entry
+	export var name as String
+	export var params as Params
+	export var result as TypeExpr
+
+	static function make(entry Entry, consumes name String, consumes params Params, consumes result TypeExpr) returns RtFunc
+		return RtFunc{entry: entry.clone(), name: name, params: params, result: result}
+	end 'make'
+end 'RtFunc'
+
+export typealias RtFuncs = Array with RtFunc
+
+export typealias Params = Array with Param
+
+// EntriesError is a row of the table of the runtime's entries that it cannot read, at its line, or that a check refuses.
+export union EntriesError implements Error
+	unreadable
+	kind(line Count, kind String)
+	columns(line Count, kind String, want Count, found Count)
+	typeCell(error TypeError)
+	unit(name String, unit String)
+	role(name String, role String)
+	arrays(name String, arrays String)
+	twoFunctions(entry String)
+	globalFunction(entry String)
+	notSignature(signature String)
+	mutates(signature String, param String)
+	notWord(signature String, ty String)
+	noEntry(signature String, entry String)
+	drop(name String, entry String)
+
+	export function text() returns String
+		return match self 'error'
+			unreadable gives "{entriesPath} cannot be read"
+			kind(line, kind) gives "{entriesPath}:{line}: {output.quoted(kind)} is no kind of row"
+			columns(line, kind, want, found) gives "{entriesPath}:{line}: a {kind} row has {want} tab-separated columns, found {found}"
+			typeCell(error) gives error.text()
+			unit(name, unit) gives "entry {name} is in unit {unit}, which the table does not have"
+			role(name, role) gives "entry {name} has the role {output.quoted(role)}"
+			arrays(name, arrays) gives "entry {name} says {output.quoted(arrays)} of the arrays it is given, which is none of {listed(arrayEffects)}"
+			twoFunctions(entry) gives "entry {entry} has two runtime functions"
+			globalFunction(entry) gives "entry {entry} is a global, which no function defines"
+			notSignature(signature) gives "runtime function {output.quoted(signature)} is not 'name(param Type, ...) Result'"
+			mutates(signature, param) gives "runtime function {output.quoted(signature)} takes {param} mutates: the compiler passes an entry values, never places"
+			notWord(signature, ty) gives "runtime function {output.quoted(signature)} names {ty}: a runtime function takes and gives only words, of a type of primTypes"
+			noEntry(signature, entry) gives "runtime function {output.quoted(signature)} names the entry {entry}, which the table does not have"
+			drop(name, entry) gives "the native drop of {name} names {entry}, which is no internal entry"
+		end 'error'
+	end 'text'
+end 'EntriesError'
+
+// entryColumnsOf is how many columns a row of a kind has, 0 for a kind the table does not have.
+function entryColumnsOf(kind String) returns Count
+	if kind == unitKind or kind == functionKind then return 3
+	if kind == entryKind then return 7
+	return 0
+end 'entryColumnsOf'
+
+// parseEntries reads the table's text.
+export function parseEntries(src String) returns RuntimeTable throws EntriesError
+	var t = RuntimeTable.empty()
+	for row in tsv.rows(src) 'rows'
+		let kind = row.column(0)
+		let want = entryColumnsOf(kind)
+		if want == 0 then throw EntriesError.kind(row.line, kind: kind)
+		if row.count() != want then throw EntriesError.columns(row.line, kind: kind, want: want, found: row.count())
+		if kind == unitKind then t.units.push(Unit.fromRow(row))
+		if kind == entryKind then t.entries.push(Entry.fromRow(row))
+		if kind == functionKind then t.functions.push(RuntimeFunction.fromRow(row))
+	end 'rows'
+	return t
+end 'parseEntries'
+
+// checkEntries refuses an entry in no unit of the table, of no role or of no effect on its arrays, and reads the runtime
+// functions, which checkNativeDrops follows.
+export function checkEntries(types Types, t RuntimeTable) returns RtFuncs throws EntriesError
+	for e in t.entries 'entries'
+		if not hasUnit(t, key: e.unit) then throw EntriesError.unit(e.name.clone(), unit: e.unit.clone())
+		if not roles.contains(e.role) then throw EntriesError.role(e.name.clone(), role: e.role.clone())
+		if not arrayEffects.contains(e.arrays) then throw EntriesError.arrays(e.name.clone(), arrays: e.arrays.clone())
+	end 'entries'
+	let funcs = try runtimeFunctions(types, t: t)
+	try checkNativeDrops(types, t: t)
+	return funcs
+end 'checkEntries'
+
+function hasUnit(t RuntimeTable, key String) returns bool
+	for u in t.units 'units'
+		if u.key == key then return true
+	end 'units'
+	return false
+end 'hasUnit'
+
+// runtimeFunctions are the runtime functions read, in the order of the entries they define: an entry has at most one, a
+// global none, and each names an entry of the table.
+function runtimeFunctions(types Types, t RuntimeTable) returns RtFuncs throws EntriesError
+	for (i, r) in t.functions.enumerated() 'functions'
+		for (j, other) in t.functions.enumerated() 'before'
+			if j >= i then break 'before'
+			if other.entry == r.entry then throw EntriesError.twoFunctions(r.entry.clone())
+		end 'before'
+	end 'functions'
+	var out = RtFuncs.create(0)
+	for e in t.entries 'entries'
+		for r in t.functions 'functions'
+			if r.entry != e.name then continue 'functions'
+			if e.role == globalRole then throw EntriesError.globalFunction(e.name.clone())
+			out.push(try parseRuntimeFunction(types, entry: e, signature: r.signature))
+			break 'functions'
+		end 'functions'
+	end 'entries'
+	for r in t.functions 'functions'
+		if not hasEntry(t, name: r.entry) then throw EntriesError.noEntry(r.signature.clone(), entry: r.entry.clone())
+	end 'functions'
+	return out
+end 'runtimeFunctions'
+
+function hasEntry(t RuntimeTable, name String) returns bool
+	for e in t.entries 'entries'
+		if e.name == name then return true
+	end 'entries'
+	return false
+end 'hasEntry'
+
+// lastClose is where the last signatureClose of text is, or its length where it has none.
+function lastClose(text String) returns Count
+	var at = text.byteLength()
+	while at > 0 'back'
+		at = at - 1
+		if text.byteAt(at) == closeParenByte then return at
+	end 'back'
+	return text.byteLength()
+end 'lastClose'
+
+// parseRuntimeFunction reads a signature, `name(param Type, ...) Result`, which takes and gives only words and no place.
+function parseRuntimeFunction(types Types, entry Entry, signature String) returns RtFunc throws EntriesError
+	let open = Cut.of(signature, separator: signatureOpen)
+	let close = lastClose(signature)
+	let openAt = open.before.byteLength()
+	if not open.found or openAt == 0 or close == signature.byteLength() or close < openAt then throw EntriesError.notSignature(signature.clone())
+	var params = Params.create(0)
+	let inner = tsv.trimmed(signature.sliceBytes(openAt + 1, endPos: close))
+	if inner != "" 'params'
+		for p in inner.split(argumentSeparator) 'each'
+			let param = try parseParam(tsv.trimmed(p), aliases: types.aliases) otherwise (error) 'cell'
+				throw EntriesError.typeCell(error)
+			end 'cell'
+			params.push(param)
+		end 'each'
+	end 'params'
+	let resultText = tsv.trimmed(signature.sliceBytes(try close + 1 otherwise panic("builtin: a signature past a Count"), endPos: signature.byteLength()))
+	let result = try parseType(voidType if resultText == "" else resultText, aliases: types.aliases) otherwise (error) 'cell'
+		throw EntriesError.typeCell(error)
+	end 'cell'
+	for p in params 'mutates'
+		if p.conv == mutatesConvention then throw EntriesError.mutates(signature.clone(), param: p.name.clone())
+	end 'mutates'
+	for p in params 'words'
+		if not isPrim(types, name: p.ty.name) or p.ty.args.count() > 0 then throw EntriesError.notWord(signature.clone(), ty: p.ty.name.clone())
+	end 'words'
+	if not isPrim(types, name: result.name) or result.args.count() > 0 then throw EntriesError.notWord(signature.clone(), ty: result.name.clone())
+	return RtFunc.make(entry, name: open.before.clone(), params: params, result: result)
+end 'parseRuntimeFunction'
+
+// checkNativeDrops holds each native drop of the types to an internal entry of the runtime, which only the drop routine
+// calls.
+function checkNativeDrops(types Types, t RuntimeTable) throws EntriesError
+	for d in types.nativeDrops 'drops'
+		if not isInternalEntry(t, name: d.entry) then throw EntriesError.drop(d.name.clone(), entry: d.entry.clone())
+	end 'drops'
+end 'checkNativeDrops'
+
+function isInternalEntry(t RuntimeTable, name String) returns bool
+	for e in t.entries 'entries'
+		if e.name == name and e.role == internalRole then return true
+	end 'entries'
+	return false
+end 'isInternalEntry'

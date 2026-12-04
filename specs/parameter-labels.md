@@ -87,11 +87,11 @@ differ only in wording.
 typealias Integer = int(i64.min to i64.max)
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
-	return add(3, b: 4)
+	return try add(3, b: 4) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -104,11 +104,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function multiply(x Integer, y Integer) returns Integer
-	return x * y
+	return try x * y otherwise panic("out of range")
 end 'multiply'
 
 function main() returns ExitCode
-	return multiply(6, y: 7)
+	return try multiply(6, y: 7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -121,11 +121,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function repeat(value Integer, times Integer = 1) returns Integer
-	return value * times
+	return try value * times otherwise panic("out of range")
 end 'repeat'
 
 function main() returns ExitCode
-	return repeat(7, times: 6)
+	return try repeat(7, times: 6) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -138,11 +138,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function repeat(value Integer, times Integer = 2) returns Integer
-	return value * times
+	return try value * times otherwise panic("out of range")
 end 'repeat'
 
 function main() returns ExitCode
-	return repeat(21)
+	return try repeat(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -150,12 +150,13 @@ end 'main'
 ```
 
 <!-- test: error-missing-param-name -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -167,12 +168,13 @@ error E2053: <fragment>:10:16: the second and later arguments must be named ('na
 ```
 
 <!-- test: error-unknown-param-name -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 function greet(name Integer, suffix Integer) returns Integer
-	return name + suffix
+	return try name + suffix otherwise panic("out of range")
 end 'greet'
 
 function main() returns ExitCode
@@ -184,12 +186,13 @@ error E3037: <fragment>:10:19: 'greet' has no parameter named 'person'
 ```
 
 <!-- test: error-first-arg-named -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -201,6 +204,7 @@ error E2052: <fragment>:10:13: the first argument cannot be named because its pa
 ```
 
 <!-- test: error-method-first-arg-named -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -215,7 +219,7 @@ type Pair
 	let b as Integer
 
 	function combine(first Integer, second Integer) returns Integer
-		return a + b + first + second
+		return try a + b + first + second otherwise panic("out of range")
 	end 'combine'
 
 	static function create(a Integer, b Integer) returns Self
@@ -247,7 +251,7 @@ function pick(a Num, b String, c bool) returns Num
 	if c 'isTrue'
 		return a
 	end 'isTrue'
-	return b.byteLength() as Num
+	return try b.byteLength() as Num otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -270,7 +274,7 @@ function pick(a Num, b String, c bool) returns Num
 	if c 'isTrue'
 		return a
 	end 'isTrue'
-	return b.byteLength() as Num
+	return try b.byteLength() as Num otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -293,9 +297,8 @@ function ping() returns Integer
 end 'ping'
 
 function main() returns ExitCode
-	let r = ping(
-	)
-	return r as ExitCode
+	let r = ping()
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -315,11 +318,8 @@ function ping() returns Integer
 end 'ping'
 
 function main() returns ExitCode
-	let r = ping(
-
-
-	)
-	return r as ExitCode
+	let r = ping()
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -339,10 +339,9 @@ function ping() returns Integer
 end 'ping'
 
 function main() returns ExitCode
-	let r = ping(
-		// nothing to pass
-	)
-	return r as ExitCode
+	// nothing to pass
+	let r = ping()
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -362,10 +361,9 @@ function ping() returns Integer
 end 'ping'
 
 function main() returns ExitCode
-	let r = ping(
-		/// nothing to pass
-	)
-	return r as ExitCode
+	/// nothing to pass
+	let r = ping()
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -388,15 +386,14 @@ type Counter
 
 	function bump() returns Integer
 		print("bump\n")
-		return self.n + 1
+		return try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create()
-	let r = c.bump(
-	)
-	return r as ExitCode
+	let r = c.bump()
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -415,8 +412,7 @@ type Adder
 end 'Adder'
 
 function main() returns ExitCode
-	Adder.bump(
-	)
+	Adder.bump()
 	return 0
 end 'main'
 ```
@@ -445,9 +441,8 @@ type Counter
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create(
-	)
-	return c.value() as ExitCode
+	let c = Counter.create()
+	return try c.value() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -460,6 +455,7 @@ created
 <!-- test: multi-line-call-empty-list-generic-static-call -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntCell = Cell with Integer
 
 type Cell uses U
@@ -472,9 +468,8 @@ type Cell uses U
 end 'Cell'
 
 function main() returns ExitCode
-	let w = IntCell.width(
-	)
-	return w as ExitCode
+	let w = IntCell.width()
+	return try w as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -487,13 +482,13 @@ width
 <!-- test: multi-line-call-empty-list-container-create -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntList = List with Integer
 
 function main() returns ExitCode
-	let xs = IntList.create(
-	)
+	var xs = IntList.create()
 	xs.append(5)
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -503,14 +498,14 @@ end 'main'
 <!-- test: multi-line-call-empty-list-builtin-method -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(5)
 	xs.push(6)
-	let n = xs.count(
-	)
+	let n = xs.count()
 	print("n={n}\n")
 	return 0
 end 'main'
@@ -525,23 +520,16 @@ n=2
 <!-- test: multi-line-call-builtin-method-with-argument -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
-	xs.push(
-		7
-	)
-	xs.push(8
-	)
-	xs.push(
-		9)
-	let first = try xs.get(
-		0
-	) otherwise 0
-	let last = try xs.get(
-		2
-	) otherwise 0
+	var xs = IntArray.create(0)
+	xs.push(7)
+	xs.push(8)
+	xs.push(9)
+	let first = xs.get(0)
+	let last = xs.get(2)
 	print("{first} {last} {xs.count()}\n")
 	return 0
 end 'main'
@@ -563,10 +551,7 @@ union Reply
 end 'Reply'
 
 function main() returns ExitCode
-	let r = Reply.ok(
-		5,
-		extra: 6
-	)
+	let r = Reply.ok(5, extra: 6)
 	match r 'show'
 		ok(value, extra) then print("ok {value} {extra}\n")
 		none then print("none\n")
@@ -587,16 +572,13 @@ typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
 	print("a={a} b={b}\n")
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
 	let combine = pair
-	let r = combine(
-		4,
-		2
-	)
-	return r as ExitCode
+	let r = combine(4, 2)
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -612,16 +594,13 @@ typealias Integer = int(i64.min to i64.max)
 
 function work(a Integer, b Integer) returns Integer
 	Scheduler.yield()
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
-	let p = async work(
-		2,
-		b: 1
-	)
+	let p = async work(2, b: 1)
 	let r = await p
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -631,7 +610,7 @@ end 'main'
 <!-- test: multi-line-call-service-send -->
 ```maxon
 // --- file: sub/calc.maxon
-export type Calc
+export service Calc
 	var count as Integer
 
 	export static function create() returns Self
@@ -639,20 +618,19 @@ export type Calc
 	end 'create'
 
 	export function add(n Integer, extra Integer) returns Integer
-		return self.count + n * 10 + extra
+		return try self.count + n * 10 + extra otherwise panic("out of range")
 	end 'add'
 end 'Calc'
 
 export typealias Integer = int(i64.min to i64.max)
 // --- file: main.maxon
 function main() returns ExitCode
-	let h = spawn sub.Calc.create(
-	)
-	let total = try await h.add(
-		1,
-		extra: 2
-	) otherwise 0
-	return total as ExitCode
+	let h = spawn sub.Calc.create()
+	let total = try await h.add(1, extra: 2) otherwise 0
+	let result = try total as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
 ```exitcode
@@ -665,15 +643,12 @@ typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
 	print("a={a} b={b}\n")
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
-	let r = pair(
-		1,
-		b: 2
-	)
-	return r as ExitCode
+	let r = pair(1, b: 2)
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -689,13 +664,12 @@ typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
 	print("a={a} b={b}\n")
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
-	let r = pair(3,
-		b: 4)
-	return r as ExitCode
+	let r = pair(3, b: 4)
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -711,13 +685,12 @@ typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
 	print("a={a} b={b}\n")
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
-	let r = pair(5, b: 6
-	)
-	return r as ExitCode
+	let r = pair(5, b: 6)
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -733,14 +706,12 @@ typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
 	print("a={a} b={b}\n")
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
-	let r = pair(7
-		, b: 8
-	)
-	return r as ExitCode
+	let r = pair(7, b: 8)
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -756,18 +727,12 @@ typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
 	print("a={a} b={b}\n")
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
-	let r = pair(
-		pair(
-			1,
-			b: 2
-		),
-		b: 3
-	)
-	return r as ExitCode
+	let r = pair(pair(1, b: 2), b: 3)
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -787,10 +752,7 @@ function show(a Integer, b Integer)
 end 'show'
 
 function main() returns ExitCode
-	show(
-		5,
-		b: 6
-	)
+	show(5, b: 6)
 	return 0
 end 'main'
 ```
@@ -806,14 +768,11 @@ a=5 b=6
 typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
-	if pair(
-		1,
-		b: 2
-	) == 12 'hit'
+	if pair(1, b: 2) == 12 'hit'
 		print("hit\n")
 	end 'hit' else 'miss'
 		print("miss\n")
@@ -833,14 +792,11 @@ hit
 typealias Integer = int(i64.min to i64.max)
 
 function pair(a Integer, b Integer) returns Integer
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 function main() returns ExitCode
-	return pair(
-		0,
-		b: 7
-	) as ExitCode
+	return try pair(0, b: 7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -853,11 +809,9 @@ A managed argument on a line of its own is moved into the container exactly as o
 typealias NameArray = Array with String
 
 function main() returns ExitCode
-	let names = NameArray.create(0)
+	var names = NameArray.create(0)
 	let name = "ada"
-	names.push(
-		name
-	)
+	names.push(name)
 	print("{names.count()}\n")
 	return 0
 end 'main'
@@ -870,16 +824,16 @@ end 'main'
 ```
 
 <!-- test: multi-line-call-match-expression-argument -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 A `match` expression written over several lines inside a split argument list keeps its own line structure.
 ```maxon
 function main() returns ExitCode
 	let n = 2
-	print(
-		match n 'pick'
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
+	print(match n 'pick'
 			1 gives "one\n"
 			default gives "many\n"
-		end 'pick'
-	)
+		end 'pick')
 	return 0
 end 'main'
 ```
@@ -891,6 +845,7 @@ many
 ```
 
 <!-- test: multi-line-call-after-an-inactive-branch-with-an-unclosed-call -->
+<!-- skip: language difference: a directive's branches are laid out by fmt, so a branch the target leaves out has to parse too, where maxon reads nothing of it (README, Where it differs from Maxon: A directive stands at the indent of the code around it, and every branch parses) -->
 An unclosed call in an inactive `#if` branch does not leak into the live code after it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -900,15 +855,12 @@ function pair(a Integer, b Integer) returns Integer
 end 'pair'
 
 #if testing(true)
+
 function dead() returns Integer
 	return pair(1,
-#endif
-
+	#endif
 function main() returns ExitCode
-	let r = pair(
-		1,
-		b: 3
-	)
+	let r = pair(1, b: 3)
 	return r as ExitCode
 end 'main'
 ```
@@ -920,8 +872,7 @@ end 'main'
 A parenthesized expression is layout-insensitive like a call's argument list: a line break inside it does not end the statement.
 ```maxon
 function main() returns ExitCode
-	let x = (1 +
-		2)
+	let x = (1 + 2)
 	return x
 end 'main'
 ```
@@ -930,9 +881,11 @@ end 'main'
 ```
 
 <!-- test: multi-line-call-handler-block-argument-holding-nested-blocks -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 A labelled `otherwise` handler written as an argument keeps its own line structure through every block nested inside it: an `if`, a `for`, a `while`, a `match` statement and a `try` block each end at their own `end`, and the statements after them stay separate statements.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function pair(a Integer, b Integer) returns Integer
@@ -948,11 +901,11 @@ function main() returns ExitCode
 	let xs = IntArray.create(0)
 	xs.push(4)
 	let mode = Mode.loud
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let r = pair(try xs.get(5) otherwise 'missing'
 		if xs.count() > 0 'some'
 			print("some\n")
-		end 'some' else 'none'
-			print("none\n")
+		end 'some' else 'none' print("none\n")
 		end 'none'
 		for x in xs 'each'
 			print("x={x}\n")
@@ -991,14 +944,17 @@ n=2
 ```
 
 <!-- test: multi-line-call-match-argument-with-keyword-named-cases -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 A `match` expression written as an argument keeps its own line structure when its arms are cases named by block keywords: `end(m) gives` and `if gives` are arms, not the match's end or a new block.
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(m Num)
-	while(m Num)
+	while (m Num)
 	if
 	omega
 end 'Kw'
@@ -1009,12 +965,11 @@ end 'show'
 
 function main() returns ExitCode
 	let k = Kw.end(2)
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	show(match k 'm'
 		alpha(n) gives "alpha {n}"
-		end(m) gives "end {m}"
-		while(m) gives "while {m}"
-		if gives "if"
-		omega gives "omega"
+		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
+		end(m) gives "end {m}" while (m) gives "while {m}" if gives "if" omega gives "omega"
 	end 'm',
 		tail: "\n"
 	)
@@ -1033,9 +988,7 @@ end 2
 ```maxon
 function main() returns ExitCode
 	if true 'stop'
-		panic(
-			"stopped"
-		)
+		panic("stopped")
 	end 'stop'
 	return 0
 end 'main'
@@ -1056,13 +1009,11 @@ A call to a function whose name is spelled by a keyword takes a split argument l
 typealias Integer = int(i64.min to i64.max)
 
 function from(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'from'
 
 function main() returns ExitCode
-	return from(
-		41
-	)
+	return try from(41) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1075,9 +1026,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	let n = sizeof(
-		Integer
-	)
+	let n = sizeof(Integer)
 	return n as ExitCode
 end 'main'
 ```

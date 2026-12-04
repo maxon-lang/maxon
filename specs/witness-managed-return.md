@@ -56,6 +56,7 @@ shape is promoted and survives, so it is specifically the witness-result slot.
 The single-sink `repeated-persist-overwrites-decref-old` below runs everywhere.
 ```maxon
 typealias Payload = int(0 to u64.max)
+
 typealias ChunkArray = Array with Chunk
 
 // A managed struct returned BY VALUE from a witness-dispatched method — the plain
@@ -94,10 +95,10 @@ type Store
 		return Self{saved: Chunk.create(0)}
 	end 'create'
 
-	function populate(maker ChunkMaker)
-		let transient = ChunkArray.create(0)
+	function populate(mutates self, maker ChunkMaker)
+		var transient = ChunkArray.create(0)
 		let chunk = maker.makeChunk()
-		self.saved = chunk
+		self.saved = chunk.clone()
 		transient.push(chunk)
 	end 'populate'
 
@@ -114,7 +115,7 @@ function obtainMaker(seed Payload) returns ChunkMaker
 end 'obtainMaker'
 
 function main() returns ExitCode
-	let store = Store.create()
+	var store = Store.create()
 	let maker = obtainMaker(42)
 	store.populate(maker)
 	print("{store.readSaved()}\n")
@@ -170,7 +171,7 @@ type Store
 		return Self{saved: Chunk.create(0)}
 	end 'create'
 
-	function refresh(maker ChunkMaker)
+	function refresh(mutates self, maker ChunkMaker)
 		self.saved = maker.makeChunk()
 	end 'refresh'
 
@@ -184,7 +185,7 @@ function obtainMaker(seed Payload) returns ChunkMaker
 end 'obtainMaker'
 
 function main() returns ExitCode
-	let store = Store.create()
+	var store = Store.create()
 	let maker = obtainMaker(40)
 	var i = 1 as Payload
 	while i <= 4 'loop'

@@ -1,0 +1,108 @@
+// The x64 instruction set as the generator of the machine IR's tables sees it (machine/): x64's forms are the first FormIDs.
+
+// instructionSet is the instruction set of the table at the repository's root, once the table is checked.
+export function instructionSet(file target.RegisterFile) returns isa.InstructionSet throws Problem
+	let t = try readTable(readText(tablePath), registers: file.general, vectorRegisters: file.vector)
+	try check(t)
+	// The 256-bit counterpart of each twin that has one, by the twin's name.
+	var twins = StringArray.create(0)
+	var wides = StringArray.create(0)
+	for f in t.forms 'wide'
+		let wide = try wideTwinName(f, wide: t.wide)
+		if wide == "" then continue 'wide'
+		twins.push(try vexTwinName(f))
+		wides.push(output.lowerFirst(wide))
+	end 'wide'
+	var forms = isa.Forms.create(0)
+	for f in t.forms 'forms'
+		var m = isa.Form.named(output.lowerFirst(f.name))
+		m.operands = machineOperands(f)
+		m.vectorOperands = vectorMask(f)
+		m.defines = hasDef(f)
+		m.reuses = reuses(f)
+		m.commutes = f.commutes
+		m.call = f.call
+		m.ret = f.ret
+		m.patchField = hasPatchField(f)
+		m.rematerializable = rematerializable(f)
+		m.setsFlags = f.effects.setsFlags
+		m.readsFlags = f.effects.readsFlags
+		m.readsMemory = f.effects.readsMemory
+		m.writesMemory = f.effects.writesMemory
+		m.fixedUses = try maskOf(t, names: f.fixedUses, line: f.line)
+		m.fixedDefs = try maskOf(t, names: f.fixedDefs, line: f.line)
+		m.clobbers = try maskOf(t, names: f.clobbers, line: f.line)
+		m.vexTwin = output.lowerFirst(try vexTwinName(f))
+		for (i, twin) in twins.enumerated() 'twins'
+			if twin == f.name then m.wideTwin = (try wides.get(i) otherwise panic("x64: a twin with no counterpart")).clone()
+		end 'twins'
+		forms.push(m)
+	end 'forms'
+	var set = isa.InstructionSet.make(archName.clone(), formBase: 0, forms: forms, named: t.named.clone())
+	set.shapes = try shapes(t)
+	set.registers = t.registers.clone()
+	return set
+end 'instructionSet'
+
+// shapes are what an instruction selection rule may name: each form, and each choice, whose parameters are its first
+// alternative's with the immediate of the choice. A sequence is none: the forms of one fix registers, which selection names
+// as copies to and from them.
+function shapes(t Table) returns isa.Shapes throws Problem
+	var out = isa.Shapes.create(0)
+	for f in t.forms 'forms'
+		out.push(isa.Shape.make(f.name.clone(), form: output.lowerFirst(f.name), choice: false, params: shapeParams(f)))
+	end 'forms'
+	for c in t.choices 'choices'
+		let first = try formByName(t.forms, name: try c.alternatives.get(0) otherwise panic("x64: a choice with no alternatives"), line: c.line)
+		let ty = Immediate.of(try immediateKind(t, c: c)).ty.clone()
+		var ps = isa.ShapeParams.create(0)
+		for p in shapeParams(first) 'params'
+			var q = p.clone()
+			if q.role == isa.Role.imm then q.ty = ty.clone()
+			ps.push(q)
+		end 'params'
+		out.push(isa.Shape.make(c.name.clone(), form: c.name.clone(), choice: true, params: ps))
+	end 'choices'
+	return out
+end 'shapes'
+
+// shapeParams are the parameters of a form with their roles, its registers lettered in machine order as machineArgs letters
+// them.
+function shapeParams(f Form) returns isa.ShapeParams
+	var out = isa.ShapeParams.create(0)
+	for o in f.operands 'ops'
+		if o.kind == Kind.reg 'reg'
+			if o.access == Access.read 'read'
+				out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.use, letter: useLetter(f, name: o.name), vector: o.vector, ty: ""))
+			end 'read' else if o.access == Access.write 'write'
+				out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.def, letter: "a", vector: o.vector, ty: ""))
+			end 'write' else if o.access == Access.readWrite 'readWrite'
+				out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.reuse, letter: "b", vector: o.vector, ty: ""))
+			end 'readWrite' else 'none'
+				panic("{f.name}: register {o.name} with no access")
+			end 'none'
+		end 'reg' else if o.kind == Kind.mem or o.kind == Kind.memIndex 'mem'
+			out.push(isa.ShapeParam.make("base", role: isa.Role.use, letter: useLetter(f, name: "base"), vector: false, ty: ""))
+			if o.kind == Kind.memIndex then out.push(isa.ShapeParam.make("index", role: isa.Role.use, letter: useLetter(f, name: "index"), vector: false, ty: ""))
+			out.push(isa.ShapeParam.make("disp", role: isa.Role.disp, letter: "", vector: false, ty: typeDisp.clone()))
+		end 'mem' else if o.kind == Kind.rip 'rip'
+			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.rip, letter: "", vector: false, ty: ""))
+		end 'rip' else if o.kind == Kind.rel32 'rel'
+			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.rel, letter: "", vector: false, ty: ""))
+		end 'rel' else if o.kind == Kind.cond 'cond'
+			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.cond, letter: "", vector: false, ty: ""))
+		end 'cond' else 'immediate'
+			out.push(isa.ShapeParam.make(o.name.clone(), role: isa.Role.imm, letter: "", vector: false, ty: Immediate.of(o.kind).ty.clone()))
+		end 'immediate'
+	end 'ops'
+	return out
+end 'shapeParams'
+
+// maskOf is the set of the named registers, which the check has found in the register file.
+function maskOf(t Table, names StringArray, line Count) returns isa.RegMask throws Problem
+	var m = 0 as isa.RegMask
+	for name in names 'names'
+		m = m or ((1 as isa.RegMask) shl try registerNumber(t, name: name, line: line))
+	end 'names'
+	return m
+end 'maskOf'

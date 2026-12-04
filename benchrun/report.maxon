@@ -1,0 +1,318 @@
+// The Markdown report of the results of several targets, side by side.
+
+let nanosPerMilli = 1000000.0
+
+let kilobyte = 1024.0
+
+// minPhaseMillis is the shortest best time, of either implementation, that a phase needs to count in a mean of ratios: below it
+// the clocks' granularity decides the ratio.
+let minPhaseMillis = 1.0
+
+// worstPhases is how many phases of each target the summary names.
+let worstPhases = 3 as Count
+
+// ratioNote says how to read a ratio.
+let ratioNote = "Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every time is the best of the rounds."
+
+// Best is the least of some values, where there is one.
+union Best
+	some(value FullRangeInt)
+	none
+end 'Best'
+
+function best(values Values) returns Best
+	if values.count() == 0 then return Best.none
+	var least = values.get(0)
+	for v in values 'values'
+		if v < least then least = v
+	end 'values'
+	return Best.some(least)
+end 'best'
+
+// Millis is the best time of a phase in milliseconds, and whether the run measured it.
+type Millis
+	var value as FullRangeFloat
+	var ok as bool
+
+	static function measured(value FullRangeFloat) returns Self
+		return Self{value: value, ok: true}
+	end 'measured'
+
+	static function unmeasured() returns Self
+		return Self{value: 0.0, ok: false}
+	end 'unmeasured'
+end 'Millis'
+
+function bestMillis(m Measure, phase String) returns Millis
+	for p in m.phases 'phases'
+		if p.phase != phase then continue 'phases'
+		return match best(p.times) 'best'
+			some(nanos) gives Millis.measured((nanos as FullRangeFloat) / nanosPerMilli)
+			none gives Millis.unmeasured()
+		end 'best'
+	end 'phases'
+	return Millis.unmeasured()
+end 'bestMillis'
+
+// Comparison is one phase of one benchmark on one target.
+type Comparison
+	var benchmark as String
+	var phase as String
+	var minimaxon as FullRangeFloat
+	var goTime as FullRangeFloat
+
+	static function make(benchmark String, phase String, minimaxon FullRangeFloat, goTime FullRangeFloat) returns Self
+		return Self{benchmark: benchmark.clone(), phase: phase.clone(), minimaxon: minimaxon, goTime: goTime}
+	end 'make'
+
+	function ratio() returns FullRangeFloat
+		return minimaxon / goTime
+	end 'ratio'
+end 'Comparison'
+
+typealias Comparisons = Array with Comparison
+
+typealias Ratios = Array with FullRangeFloat
+
+// comparisons lists the phases that both implementations measured, benchmark by benchmark, the whole run last.
+function comparisons(r Results) returns Comparisons
+	var all = Comparisons.create(0)
+	for b in r.benchmarks 'benchmarks'
+		for phase in phaseOrder(b) 'phases'
+			let mx = bestMillis(b.measure(minimaxonAt), phase: phase)
+			let g = bestMillis(b.measure(goAt), phase: phase)
+			if mx.ok and g.ok and g.value > 0.0 and mx.value > 0.0 then all.push(Comparison.make(b.name, phase: phase, minimaxon: mx.value, goTime: g.value))
+		end 'phases'
+	end 'benchmarks'
+	return all
+end 'comparisons'
+
+// phaseOrder is the phases of a benchmark in the order minimaxon printed them, then Go's others, with the whole run last.
+function phaseOrder(b Benchmark) returns StringArray
+	var phases = StringArray.create(0)
+	for m in b.measures 'measures'
+		addPhasesOf(phases, from: m.phaseNames())
+	end 'measures'
+	phases.push(workPhase)
+	return phases
+end 'phaseOrder'
+
+// addPhasesOf adds to phases each of from that is not the whole run and not there yet.
+function addPhasesOf(mutates phases StringArray, from StringArray)
+	for p in from 'from'
+		if p != workPhase and not phases.contains(p) then phases.push(p.clone())
+	end 'from'
+end 'addPhasesOf'
+
+function geometricMean(ratios Ratios) returns FullRangeFloat
+	var sum = 0.0 as FullRangeFloat
+	for r in ratios 'ratios'
+		sum = sum + Math.log(r)
+	end 'ratios'
+	return Math.exp(sum / (ratios.count() as FullRangeFloat))
+end 'geometricMean'
+
+function formatMillis(m Millis) returns String
+	if not m.ok then return missing.clone()
+	return "{m.value:.2}"
+end 'formatMillis'
+
+function formatRatio(mx Millis, g Millis) returns String
+	if not mx.ok or not g.ok or g.value == 0.0 then return missing.clone()
+	return "{mx.value / g.value:.2}"
+end 'formatRatio'
+
+// report is the Markdown report of the results of several targets, side by side.
+function report(all ResultsArray) returns String
+	var w = StringArray.create(0)
+	w.push("# minimaxon against Go\n\n{ratioNote}\n\n")
+	writeSystems(w, all: all)
+	writeSummary(w, all: all)
+	for name in benchmarkNames(all) 'names'
+		writeBenchmark(w, all: all, name: name)
+	end 'names'
+	writeFootprint(w, all: all)
+	return w.joined()
+end 'report'
+
+function benchmarkNames(all ResultsArray) returns StringArray
+	var names = StringArray.create(0)
+	for r in all 'results'
+		for b in r.benchmarks 'benchmarks'
+			if not names.contains(b.name) then names.push(b.name.clone())
+		end 'benchmarks'
+	end 'results'
+	names.sort()
+	return names
+end 'benchmarkNames'
+
+function writeSystems(mutates w StringArray, all ResultsArray)
+	w.push("## Systems\n\n| target | CPU | cores | OS | rounds | compiler | Go |\n|---|---|---|---|---|---|---|\n")
+	for r in all 'results'
+		w.push("| {r.target} | {r.metaValue("cpu")} | {r.metaValue("cores")} | {r.metaValue("uname")} | {r.metaValue("rounds")} | {r.metaValue("compiler")} | {r.metaValue("go")} |\n")
+	end 'results'
+	w.push("\n")
+end 'writeSystems'
+
+// sortedByRatioDescending is the comparisons with the greatest ratio first, those of equal ratio in the order they came.
+function sortedByRatioDescending(list Comparisons) returns Comparisons
+	var sorted = Comparisons.create(0)
+	for c in list 'list'
+		var at = sorted.count()
+		while at > 0 'place'
+			let before = try sorted.get(at - 1) otherwise panic("sortedByRatioDescending: no comparison before {at}")
+			if before.ratio() >= c.ratio() then break 'place'
+			at = at - 1
+		end 'place'
+		sorted.insert(at, value: c.clone())
+	end 'list'
+	return sorted
+end 'sortedByRatioDescending'
+
+function writeSummary(mutates w StringArray, all ResultsArray)
+	w.push("## Summary\n\n")
+	w.push("| target | geometric-mean ratio of the programs | of the phases of 1 ms or more | worst phases |\n|---|---|---|---|\n")
+	for r in all 'results'
+		var programs = Ratios.create(0)
+		var phases = Ratios.create(0)
+		var counted = Comparisons.create(0)
+		for c in comparisons(r) 'comparisons'
+			if c.phase == workPhase then programs.push(c.ratio())
+			if min(c.minimaxon, c.goTime) >= minPhaseMillis 'counted'
+				phases.push(c.ratio())
+				counted.push(c.clone())
+			end 'counted'
+		end 'comparisons'
+		var worst = StringArray.create(0)
+		for c in sortedByRatioDescending(counted) 'worst'
+			if worst.count() == worstPhases then break 'worst'
+			worst.push("{c.benchmark} / {c.phase} {c.ratio():.2}")
+		end 'worst'
+		w.push("| {r.target} | {formatMean(programs)} | {formatMean(phases)} | {worst.joined(separator: "; ")} |\n")
+	end 'results'
+	w.push("\n")
+end 'writeSummary'
+
+function formatMean(ratios Ratios) returns String
+	if ratios.count() == 0 then return missing.clone()
+	return "{geometricMean(ratios):.2} ({ratios.count()})"
+end 'formatMean'
+
+function writeBenchmark(mutates w StringArray, all ResultsArray, name String)
+	w.push("## {name}\n\n| phase |")
+	for r in all 'heads'
+		w.push(" {r.target} minimaxon ms | {r.target} Go ms | {r.target} ratio |")
+	end 'heads'
+	w.push("\n|---|")
+	for _ in all 'rules'
+		w.push("---:|---:|---:|")
+	end 'rules'
+	w.push("\n")
+	var phases = StringArray.create(0)
+	for r in all 'results'
+		for b in r.benchmarks 'benchmarks'
+			if b.name == name then addPhasesOf(phases, from: phaseOrder(b))
+		end 'benchmarks'
+	end 'results'
+	phases.push(workPhase)
+	for p in phases 'phases'
+		w.push("| {p} |")
+		for r in all 'cells'
+			var mx = Millis.unmeasured()
+			var g = Millis.unmeasured()
+			for b in r.benchmarks 'benchmarks'
+				if b.name != name then continue 'benchmarks'
+				mx = bestMillis(b.measure(minimaxonAt), phase: p)
+				g = bestMillis(b.measure(goAt), phase: p)
+			end 'benchmarks'
+			w.push(" {formatMillis(mx)} | {formatMillis(g)} | {formatRatio(mx, g: g)} |")
+		end 'cells'
+		w.push("\n")
+	end 'phases'
+	w.push("\n")
+	for r in all 'problems'
+		for b in r.benchmarks 'benchmarks'
+			if b.name != name then continue 'benchmarks'
+			for problem in problems(b) 'each'
+				w.push("- {r.target}: {problem}\n")
+			end 'each'
+		end 'benchmarks'
+	end 'problems'
+	w.push("\n")
+end 'writeBenchmark'
+
+// quotedList is the lines as Go's %q writes a slice of strings.
+function quotedList(lines StringArray) returns String
+	var quoted = StringArray.create(0)
+	for line in lines 'lines'
+		quoted.push("{line:q}")
+	end 'lines'
+	return "[{quoted.joined(separator: " ")}]"
+end 'quotedList'
+
+// numberList is the values as Go's %v writes a slice of integers.
+function numberList(values Values) returns String
+	var texts = StringArray.create(0)
+	for v in values 'values'
+		texts.push("{v}")
+	end 'values'
+	return "[{texts.joined(separator: " ")}]"
+end 'numberList'
+
+// problems lists what is wrong with the runs of a benchmark: a run that failed, or one that printed other than the expected
+// result, which makes its times meaningless.
+function problems(b Benchmark) returns StringArray
+	var found = StringArray.create(0)
+	for (i, m) in b.measures.enumerated() 'measures'
+		let impl = implName(i as Count)
+		if m.exits.count() == 0 'notRun'
+			found.push("{impl} did not run")
+			continue 'measures'
+		end 'notRun'
+		var failed = false
+		for code in m.exits 'exits'
+			if code != 0 then failed = true
+		end 'exits'
+		if failed then found.push("{impl} exited with a failure (exit codes {numberList(m.exits)})")
+		if b.expected.count() > 0 and not m.result.equals(b.expected) then found.push("{impl} printed {quotedList(m.result)}, not the expected {quotedList(b.expected)}")
+	end 'measures'
+	return found
+end 'problems'
+
+function writeFootprint(mutates w StringArray, all ResultsArray)
+	w.push("## Peak memory and executable size\n\nPeak memory is the largest resident set of the runs, in MiB; size is the file's, in KiB.\n\n| program |")
+	for r in all 'heads'
+		w.push(" {r.target} minimaxon MiB | {r.target} Go MiB | {r.target} minimaxon KiB | {r.target} Go KiB |")
+	end 'heads'
+	w.push("\n|---|")
+	for _ in all 'rules'
+		w.push("---:|---:|---:|---:|")
+	end 'rules'
+	w.push("\n")
+	for name in benchmarkNames(all) 'names'
+		w.push("| {name} |")
+		for r in all 'cells'
+			var cell = " - | - | - | - |"
+			for b in r.benchmarks 'benchmarks'
+				if b.name == name then cell = " {peakMiB(b.measure(minimaxonAt))} | {peakMiB(b.measure(goAt))} | {sizeKiB(b.measure(minimaxonAt))} | {sizeKiB(b.measure(goAt))} |"
+			end 'benchmarks'
+			w.push(cell)
+		end 'cells'
+		w.push("\n")
+	end 'names'
+	w.push("\n")
+end 'writeFootprint'
+
+function peakMiB(m Measure) returns String
+	if m.rssKB.count() == 0 then return missing.clone()
+	var most = m.rssKB.get(0)
+	for v in m.rssKB 'values'
+		if v > most then most = v
+	end 'values'
+	return "{(most as FullRangeFloat) / kilobyte:.1}"
+end 'peakMiB'
+
+function sizeKiB(m Measure) returns String
+	if m.size == 0 then return missing.clone()
+	return "{(m.size as FullRangeFloat) / kilobyte:.0}"
+end 'sizeKiB'

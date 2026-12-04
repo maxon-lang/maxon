@@ -75,7 +75,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let result = Math.log(1.0)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -86,7 +86,7 @@ end 'main'
 <!-- test: ln-of-large -->
 ```maxon
 function main() returns ExitCode
-	let result = Math.log(100.0)  // ln(100) ≈ 4.6
+	let result = Math.log(100.0) // ln(100) ≈ 4.6
 	print("{result}\n")
 	return 0
 end 'main'
@@ -102,7 +102,7 @@ end 'main'
 <!-- test: int-promotion -->
 ```maxon
 function main() returns ExitCode
-	let result = Math.log(10)  // Int promoted to float
+	let result = Math.log(10) // Int promoted to float
 	print("{result}\n")
 	return 0
 end 'main'

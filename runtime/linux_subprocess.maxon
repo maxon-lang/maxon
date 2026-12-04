@@ -1,0 +1,538 @@
+// Running a program on Linux, which has no call that spawns one: the run clones the process as vfork does, and the child
+// puts the write ends of two pipes in place of its standard output and error and executes the program (execve), as
+// maxon's runtime builds a child out of clone, pipe2, dup3 and execve. The child runs in the run's memory, on its stack,
+// while the run's thread waits in the clone until the child has executed the program or exited (CLONE_VM | CLONE_VFORK, as
+// glibc's posix_spawn and Go's forkExec make a child), so a start copies no page tables and costs the same however large
+// the run's process is; what the child may do in that time is execChild's. The clone holds the fork lock (linux.maxon), so that
+// the child never gets a copy of a file that a write has open, and the child first closes its copy of each file open for
+// writing through an open file (the writers' list), so that it never holds one that a run of that file then fails on as busy.
+// A third pipe, closed on exec, tells the run whether
+// the execve failed and with what errno: a child that executed the program closes it unwritten. The run reads both
+// output pipes as the child goes on, through the event queue, so that a child that fills one cannot block waiting for the run to
+// read the other, and watches for the child's exit through the pidfd of the child (eventProcessNew), which epoll reports
+// readable once it has ended; the child is then waited for, which returns at once. The child's environment is the run's own, or a
+// block of the caller's. It leads a process group of its own, which ends the tree it starts (subprocess.maxon: endTree). Its
+// standard input is the run's, none (the null device), a file or a fourth pipe, which the run writes the input into as the child
+// reads it, through the event queue too, and its output and error are pipes, the null device, files or the run's own
+// (subprocess.maxon).
+
+#if os(Linux)
+	// The run's record, one allocation: the ends of the three pipes as eventChildPipe makes them (the read end then the write
+	// end, a word each), the status pipe as pipe2 writes it (the read end then the write end, 32 bits each), the errno a failed
+	// execve wrote, the run's wait (subprocess.maxon), and what the clone reads: every signal as a
+	// set, the thread's mask from before the clone blocked them, a struct sigaction of SIG_DFL, all zero, which the child gives
+	// every signal it resets (defaultActions), the fds the child puts at its standard streams, and the fds opened for the streams that are files.
+	let runOutputPipeOffset = 0 as Count
+
+	let runErrorPipeOffset = (runOutputPipeOffset + pipeEndBytes) as Count
+
+	let runInputPipeOffset = (runErrorPipeOffset + pipeEndBytes) as Count
+
+	let runStatusPipeOffset = (runInputPipeOffset + pipeEndBytes) as Count
+
+	let runExecErrnoOffset = (runStatusPipeOffset + pipeFdsBytes) as Count
+
+	let runAllSignalsOffset = (runExecErrnoOffset + wordBytes) as Count
+
+	let runCloneMaskOffset = (runAllSignalsOffset + wordBytes) as Count
+
+	let runDefaultActionOffset = (runCloneMaskOffset + wordBytes) as Count
+
+	// A struct sigaction that the child reads its own action of SIGHUP and SIGINT into (defaultActions).
+	let runFoundActionOffset = (runDefaultActionOffset + linuxSigactionBytes) as Count
+
+	// The fds that the child puts in place of its standard input, output and error, or noFd for a stream it keeps as it is.
+	let runInputFdOffset = (runFoundActionOffset + linuxSigactionBytes) as Count
+
+	let runOutputFdOffset = (runInputFdOffset + wordBytes) as Count
+
+	let runErrorFdOffset = (runOutputFdOffset + wordBytes) as Count
+
+	// Whether the child leads a session of its own (a detached one) and not only a process group.
+	let runSessionOffset = (runErrorFdOffset + wordBytes) as Count
+
+	// The open-file limit the child is given back before its execve, the scheduler's record of the one the process started with,
+	// or 0 where the process did not raise it (ulimit.maxon).
+	let runFileLimitOffset = (runSessionOffset + wordBytes) as Count
+
+	let runStreamFilesOffset = (runFileLimitOffset + wordBytes) as Count
+
+	let runWaitOffset = (runStreamFilesOffset + streamFilesBytes) as Count
+
+	let runRecordBytes = (runWaitOffset + waitBytes) as Count
+
+	let pipeFdsBytes = 8
+
+	let pipeWriteEndOffset = 4
+
+	let stdoutFd = 1
+
+	let stderrFd = 2
+
+	// nullDeviceFlags is O_RDWR | O_CLOEXEC, which the null device is opened with: a stream of the child's that is none or
+	// discarded is dup3's copy of it, which stays open on exec.
+	let nullDeviceFlags = linuxOpenCloseOnExec or 2
+
+	let nullDevicePath = "/dev/null"
+
+	// execFailedExitCode is what a child whose execve failed exits with, as a shell's does.
+	let execFailedExitCode = 127
+
+	let noUsage = 0
+
+	// The separator of the directories of PATH, which a program named without a directory is looked for in.
+	let searchPathVariable = "PATH"
+
+	let searchPathSeparator = 0x3A as Byte
+
+	function pipeFd(pipes Count, writeEnd bool) returns Count
+		return __Raw.loadWord32(pipes, offset: pipeWriteEndOffset if writeEnd else 0)
+	end 'pipeFd'
+
+	// isProgramAt is whether a zero-terminated path names a file that is not a directory.
+	function isProgramAt(cPath Count) returns bool
+		let stat = alloc(linuxStatBytes)
+		let result = statCString(cPath, stat: stat)
+		let mode = __Raw.loadWord32(stat, offset: linuxStatModeOffset)
+		free(stat)
+		return not failed(result) and (mode and linuxModeTypeMask) != linuxModeDirectory
+	end 'isProgramAt'
+
+	// joinedPath is a new zero-terminated path of the bytes of a directory, a separator and a name.
+	function joinedPath(directory Count, directoryLength Count, name Count, nameLength Count) returns Count
+		let path = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(directoryLength, right: nameLength), right: 2))
+		if directoryLength != 0 then copyBytes(directory, target: path, count: directoryLength)
+		let at = storeNextByte(path, offset: directoryLength, value: slashByte)
+		if nameLength != 0 then copyBytes(name, target: __Raw.wrappingAdd(path, right: at), count: nameLength)
+		return path
+	end 'joinedPath'
+
+	// programPath is a new zero-terminated path of the program that an executable names, its bytes and length: the name itself
+	// when it holds a separator, and otherwise the first directory of PATH that holds a program of the name, as execvp looks; 0
+	// when there is none.
+	function programPath(name Count, nameLength Count) returns Count
+		for i in 0 upto nameLength 'separator'
+			if __Raw.loadByte(name, offset: i) == slashByte then return cStringOfBytes(name, length: nameLength)
+		end 'separator'
+		var unset = 0 as Count
+		let search = osEnvironmentVariable(searchPathVariable, errorAddress: __Raw.addressOf(unset))
+		if unset != 0 then return 0
+		let searchBytes = __Raw.stringBytes(search)
+		let searchLength = __Raw.stringLength(search)
+		var start = 0 as Count
+		while start <= searchLength 'directories'
+			var stop = start
+			while stop < searchLength and __Raw.loadByte(searchBytes, offset: stop) != searchPathSeparator 'directory'
+				stop = stop + 1
+			end 'directory'
+			let candidate = joinedPath(__Raw.wrappingAdd(searchBytes, right: start), directoryLength: __Raw.wrappingSub(stop, right: start), name: name, nameLength: nameLength)
+			if isProgramAt(candidate) then return candidate
+			freeUncounted(candidate)
+			start = __Raw.wrappingAdd(stop, right: 1)
+		end 'directories'
+		return 0
+	end 'programPath'
+
+	// closePipe closes both ends of the status pipe, which pipe2 made.
+	function closePipe(pipes Count)
+		closeFd(pipeFd(pipes, writeEnd: false))
+		closeFd(pipeFd(pipes, writeEnd: true))
+	end 'closePipe'
+
+	// openPipes makes the pipes of a run that the set of pipes names, each end closed on exec, and the status pipe, and gives
+	// 0, or the failure of the pipe it could not make; a pipe it could not make leaves those before it closed.
+	function openPipes(run Count, pipes Count) returns Count
+		let wait = fieldAt(run, offset: runWaitOffset)
+		let output = fieldAt(run, offset: runOutputPipeOffset)
+		let errors = fieldAt(run, offset: runErrorPipeOffset)
+		let input = fieldAt(run, offset: runInputPipeOffset)
+		let made = openRunPipes(wait, output: output, errors: errors, input: input, pipes: pipes)
+		if made != 0 then return made
+		let status = __Raw.syscall2(linuxSysPipe2, arg1: fieldAt(run, offset: runStatusPipeOffset), arg2: linuxOpenCloseOnExec)
+		if failed(status) 'status'
+			closeChildEnds(output, errors: errors, input: input, pipes: pipes)
+			closeOurEnds(wait)
+			return pipeFailure(win32CodeOf(errnoOf(status)))
+		end 'status'
+		return 0
+	end 'openPipes'
+
+	// execChild is the child of a run: it closes its copy of each fd of the writers' list, which the fork lock that the run
+	// holds alone keeps as it is, before any step that may fail and end it (closeWriters, linux.maxon); it leads a process group
+	// of its own (a session of its own for a detached child), puts the fds that the run names (an end of a pipe, a
+	// file or the null device) in place of its standard input, output and error, which dup3 leaves open on exec, moves to the
+	// zero-terminated directory unless that is noDirectory, gives itself back the open-file limit the process started with where
+	// the process raised it (restoreFileLimit, as Go's child does), and executes the program with the environment that the vector
+	// of its entries is. When a step fails it writes the errno down the status pipe and exits.
+	//
+	// The child shares the run's memory and runs on the run's stack below the frame of runChild, while the run's thread
+	// waits in the clone, as Go's forkAndExecInChild1 does. So it makes only raw system calls and reads what the run made
+	// for it before the clone and the writers' list: it allocates nothing, takes no lock, changes no state of the scheduler, and returns from
+	// nothing (execve or exit_group ends it), so no frame of the run's is used again. The words it writes to the run's frame
+	// past the clone are the ones the run writes itself when it resumes (the compiler takes the call of execChild for one
+	// that returns, so a value the run holds across the clone keeps its place on the child's path too), and its own frames are
+	// below the run's stack pointer. Every signal is blocked from before the clone, so that no handler runs on the shared
+	// memory: the child gives the preemption signal and a watched interrupt, the signals with a handler, their default action, in its own table of
+	// actions, which clone without CLONE_SIGHAND copies, and gives itself the run's mask back just before the execve, which
+	// keeps the mask, as a forked child had it.
+	function execChild(run Count, path Count, vector Count, directory Count, envp Count, writers Count)
+		closeWriters(writers)
+		defaultActions(run)
+		if wordAt(run, offset: runSessionOffset) != 0 'session'
+			failChildUnless(run, result: __Raw.syscall0(linuxSysSetsid))
+		end 'session' else 'group'
+			failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
+		end 'group'
+		if wordAt(run, offset: runInputFdOffset) != noFd 'input'
+			failChildUnless(run, result: placeFd(wordAt(run, offset: runInputFdOffset), at: stdinFd))
+		end 'input'
+		if wordAt(run, offset: runOutputFdOffset) != noFd 'output'
+			failChildUnless(run, result: placeFd(wordAt(run, offset: runOutputFdOffset), at: stdoutFd))
+		end 'output'
+		if wordAt(run, offset: runErrorFdOffset) != noFd 'errors'
+			failChildUnless(run, result: placeFd(wordAt(run, offset: runErrorFdOffset), at: stderrFd))
+		end 'errors'
+		if directory != noDirectory 'directory'
+			let moved = __Raw.syscall1(linuxSysChdir, arg1: directory)
+			if failed(moved) then failChild(run, errno: errnoOf(moved) or unmovedMark)
+		end 'directory'
+		restoreFileLimit(wordAt(run, offset: runFileLimitOffset))
+		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes))
+		let result = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: vector, arg3: envp)
+		failChild(run, errno: errnoOf(result))
+	end 'execChild'
+
+	// defaultActions gives the child the default action of every signal but an ignored SIGHUP or SIGINT, in its own table of actions,
+	// which clone without CLONE_SIGHAND copies: the preemption signal and every watched interrupt, the ones with a handler, whose
+	// handler would otherwise run in the child, on the run's memory, for a signal that comes as the child lets its signals through
+	// before the execve; and every signal that this process was started with ignored, SIGPIPE above all, whose ignored action an
+	// execve would otherwise hand down. So a program the runtime starts gets the actions a program started by Go's os/exec gets,
+	// where the child gives every signal the runtime handles its default and keeps only an ignored SIGHUP or SIGINT ignored
+	// (Go's clearSignalHandlers), whatever this process inherited.
+	function defaultActions(run Count)
+		var signal = 1 as Count
+		while signal <= linuxLastSignal 'signals'
+			if signal != linuxSigkill and signal != linuxSigstop and not keptIgnored(run, signal: signal) 'changeable'
+				failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: fieldAt(run, offset: runDefaultActionOffset), arg3: 0, arg4: linuxSignalMaskBytes))
+			end 'changeable'
+			signal = signal + 1
+		end 'signals'
+	end 'defaultActions'
+
+	// keptIgnored is whether the child keeps a signal's action as it is: SIGHUP or SIGINT, ignored, as this process was started
+	// with it or as a watch's last cancel gave it back.
+	function keptIgnored(run Count, signal Count) returns bool
+		if signal != linuxSighup and signal != linuxSigint then return false
+		let found = fieldAt(run, offset: runFoundActionOffset)
+		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: 0, arg3: found, arg4: linuxSignalMaskBytes))
+		return __Raw.loadWord(found, offset: linuxSigactionHandlerOffset) == linuxSigIgnore
+	end 'keptIgnored'
+
+	// placeFd makes an fd the one at a standard stream that an execve keeps, and gives 0 or -errno. dup3 refuses an fd that is the
+	// stream already (the run's own standard stream was closed, so that the fd it opened took the number), whose close-on-exec flag
+	// is cleared instead.
+	function placeFd(fd Count, at Count) returns Count
+		if fd == at then return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetDescriptorFlags, arg3: 0)
+		return __Raw.syscall3(linuxSysDup3, arg1: fd, arg2: at, arg3: noFlags)
+	end 'placeFd'
+
+	// failChildUnless is failChild for the result of a system call of the child that failed, which is -errno.
+	function failChildUnless(run Count, result Count)
+		if failed(result) then failChild(run, errno: errnoOf(result))
+	end 'failChildUnless'
+
+	// failChild writes the errno of the step of the child that failed down the status pipe and exits.
+	function failChild(run Count, errno Count)
+		__Raw.storeWord(run, offset: runExecErrnoOffset, value: errno)
+		_ = writeAll(pipeFd(fieldAt(run, offset: runStatusPipeOffset), writeEnd: true), data: fieldAt(run, offset: runExecErrnoOffset), length: wordBytes)
+		exitProcess(execFailedExitCode)
+	end 'failChild'
+
+	// noDirectory is the directory of a child that starts in the run's working directory.
+	let noDirectory = 0
+
+	// unmovedMark is set in what a child writes down the status pipe when it could not move to its directory, which fails
+	// the spawn whatever the errno, as CreateProcessW fails it on Windows, rather than saying the program was not found.
+	let unmovedMark = 0x100000000
+
+	// execErrno is the errno that the child of a run wrote down the status pipe, or 0 when the pipe closed unwritten, as an
+	// execve that succeeded closes it.
+	function execErrno(run Count) returns Count
+		let status = pipeFd(fieldAt(run, offset: runStatusPipeOffset), writeEnd: false)
+		while true 'read'
+			let got = __Raw.syscall3(linuxSysRead, arg1: status, arg2: fieldAt(run, offset: runExecErrnoOffset), arg3: wordBytes)
+			if failed(got) and errnoOf(got) == linuxEintr then continue 'read'
+			closeFd(status)
+			if got == wordBytes then return __Raw.loadWord(run, offset: runExecErrnoOffset)
+			return 0
+		end 'read'
+		return 0
+	end 'execErrno'
+
+	// noteRusage keeps what the struct rusage that wait4 filled says of the child in a usage: its peak memory in bytes, which the
+	// struct counts in KiB, and its CPU times in nanoseconds. A figure that does not fit a word of bytes or nanoseconds is absent.
+	function noteRusage(usage Count, rusage Count)
+		let peakKib = __Raw.loadWord(rusage, offset: linuxRusageMaxRssOffset)
+		if peakKib >= 0 and peakKib <= usageKibMost then noteUsageMemory(usage, bytes: peakKib * linuxRusageMaxRssUnitBytes)
+		let user = fieldAt(rusage, offset: linuxRusageUserOffset)
+		let system = fieldAt(rusage, offset: linuxRusageSystemOffset)
+		noteUsageTimevals(usage, userSeconds: __Raw.loadWord(user, offset: 0), userMicros: __Raw.loadWord(user, offset: linuxTimevalMicrosOffset), systemSeconds: __Raw.loadWord(system, offset: 0), systemMicros: __Raw.loadWord(system, offset: linuxTimevalMicrosOffset))
+	end 'noteRusage'
+
+	// waitMeasured is wait4 for a child of a run with the options, which keeps the child's wait status in the run's wait and, where
+	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
+	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno.
+	function waitMeasured(pid Count, wait Count, options Count) returns Count
+		let rusage = alloc(linuxRusageBytes)
+		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage)
+		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
+		free(rusage)
+		return result
+	end 'waitMeasured'
+
+	// reap waits for the child to end and gives its wait status.
+	function reap(run Count, pid Count) returns Count
+		let wait = fieldAt(run, offset: runWaitOffset)
+		while true 'wait'
+			let result = waitMeasured(pid, wait: wait, options: noWaitOptions)
+			if not (failed(result) and errnoOf(result) == linuxEintr) then return __Raw.loadWord32(fieldAt(wait, offset: waitStatusOffset), offset: 0)
+		end 'wait'
+		return 0
+	end 'reap'
+
+	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
+	// (and it is waited for then): a child that has not been waited for may always be.
+	function childWaited(wait Count, child Count, options Count) returns bool
+		while true 'wait'
+			let result = waitMeasured(child, wait: wait, options: options)
+			if failed(result) and errnoOf(result) == linuxEintr then continue 'wait'
+			if failed(result) then panic("cannot wait for a child that has not been waited for")
+			if result == child then markReaped(wait)
+			return result == child
+		end 'wait'
+		return false
+	end 'childWaited'
+
+	// orphanEnded is whether a child that nothing waits for has ended, which it waits for if so: without waiting for one that has
+	// not, and a pid that is not a child of this process, one that something else waited for, is gone.
+	function orphanEnded(pid Count) returns bool
+		let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: waitNoHang, arg4: noUsage)
+		if failed(result) then return errnoOf(result) != linuxEintr
+		return result == pid
+	end 'orphanEnded'
+
+	// orphanReap waits for a child that nothing waits for, which its pidfd says has ended, and ends with it, or with the wait's
+	// failure where it is no child of this process.
+	function orphanReap(pid Count)
+		while true 'wait'
+			let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: noWaitOptions, arg4: noUsage)
+			if not (failed(result) and errnoOf(result) == linuxEintr) then return
+		end 'wait'
+	end 'orphanReap'
+
+	// orphanArmed is whether the event queue watches the process of an orphan's entry, which a pidfd always does.
+	function orphanArmed(entry Count) returns bool
+		return true
+	end 'orphanArmed'
+
+	// orphanClose closes the pidfd of an orphan's entry, which takes it off the event queue.
+	function orphanClose(scheduler Count, entry Count)
+		closeFd(__Raw.loadWord(entry, offset: entryHandleOffset))
+	end 'orphanClose'
+
+	// childExited is whether the child has exited, which it waits for if so, its wait status kept in the wait then. It never waits
+	// otherwise: the entry that its pidfd is may hold an event of its last owner, so a wake of the entry is no proof.
+	function childExited(wait Count, child Count) returns bool
+		return isReaped(wait) or childWaited(wait, child: child, options: waitNoHang)
+	end 'childExited'
+
+	// signalGroup sends a signal to the process group that the child leads, which the child's pid names, and gives 0 or -errno.
+	function signalGroup(pid Count, signal Count) returns Count
+		return __Raw.syscall2(linuxSysKill, arg1: __Raw.wrappingSub(0, right: pid), arg2: signal)
+	end 'signalGroup'
+
+	// noSuchGroup is whether the result of signalGroup says that the group has no member.
+	function noSuchGroup(result Count) returns bool
+		return failed(result) and errnoOf(result) == linuxEsrch
+	end 'noSuchGroup'
+
+	// openStreamFile is the fd of the file that the bytes of a path name, open to read an existing file, or made or emptied for
+	// writing, closed on exec, or -errno.
+	function openStreamFile(path Count, length Count, forWrite bool) returns Count
+		if forWrite then return openPathBytes(path, length: length, flags: linuxOpenReplace, mode: linuxFileMode)
+		return openPathBytes(path, length: length, flags: linuxOpenReadOnly, mode: 0)
+	end 'openStreamFile'
+
+	// prepareClone fills what the clone and its child read of the run's record: the set of every signal, SIG_DFL's struct
+	// sigaction, and the open-file limit the process started with, where it raised it.
+	function prepareClone(run Count)
+		__Raw.storeWord(run, offset: runAllSignalsOffset, value: 0xFFFFFFFFFFFFFFFF as Count)
+		__Raw.storeWord(run, offset: runFileLimitOffset, value: startingFileLimit())
+		for at in 0 upto linuxSigactionBytes / wordBytes 'action'
+			__Raw.storeWord(fieldAt(run, offset: runDefaultActionOffset), offset: at * wordBytes, value: 0)
+		end 'action'
+	end 'prepareClone'
+
+	// reapChild waits for a child that has not run, or that is ended, and gives its wait status.
+	function reapChild(run Count, pid Count) returns Count
+		enterBlocking()
+		let status = reap(run, pid: pid)
+		exitBlocking()
+		return status
+	end 'reapChild'
+
+	// newRun is a new run: a record whose wait has no entries and whose streams keep their fds.
+	function newRun() returns Count
+		let run = alloc(runRecordBytes)
+		waitNew(fieldAt(run, offset: runWaitOffset))
+		return run
+	end 'newRun'
+
+	// waitOf is the wait of a run, which awaitChild serves.
+	function waitOf(run Count) returns Count
+		return fieldAt(run, offset: runWaitOffset)
+	end 'waitOf'
+
+	// openNullDevice is an fd of the null device, closed on exec, or -errno.
+	function openNullDevice() returns Count
+		let path = cStringOf(nullDevicePath)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: nullDeviceFlags, arg4: 0)
+		freeUncounted(path)
+		return fd
+	end 'openNullDevice'
+
+	// streamFd is the fd that the child puts at a stream whose kind is given: an end of the run's pipe for a collected stream, the
+	// fd of the file of one that is a file, the null device for one that is none or discarded, and noFd for one that the child
+	// inherits.
+	function streamFd(kind Count, collected Count, pipeEnd Count, nullFd Count, inherited Count, file Count, fileFd Count) returns Count
+		if kind == collected then return pipeEnd
+		if kind == inherited then return noFd
+		if kind == file then return fileFd
+		return nullFd
+	end 'streamFd'
+
+	// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
+	// every pipe and fd it made closed. The zero-terminated copy of the directory and the vector of the environment are freed
+	// before it returns, on every way out.
+	function startChild(request Count, run Count) returns Count
+		let wait = fieldAt(run, offset: runWaitOffset)
+		let blob = wordAt(request, offset: requestArgvOffset)
+		let program = programPath(blob, nameLength: terminatedLength(blob))
+		if program == 0 then return systemFailure(failureStepProgram, code: linuxEnoent)
+		let pipes = pipesOf(request)
+		let inputKind = wordAt(request, offset: requestInputKindOffset)
+		let outputKind = wordAt(request, offset: requestOutputKindOffset)
+		let errorKind = wordAt(request, offset: requestErrorKindOffset)
+		prepareRun(wait, request: request)
+		let opened = openPipes(run, pipes: pipes)
+		if opened != 0 'pipes'
+			freeUncounted(program)
+			return opened
+		end 'pipes'
+		let files = fieldAt(run, offset: runStreamFilesOffset)
+		let unfiled = openStreamFiles(request, files: files)
+		if unfiled != 0 'unfiled'
+			closePipe(fieldAt(run, offset: runStatusPipeOffset))
+			closeChildEnds(fieldAt(run, offset: runOutputPipeOffset), errors: fieldAt(run, offset: runErrorPipeOffset), input: fieldAt(run, offset: runInputPipeOffset), pipes: pipes)
+			closeOurEnds(wait)
+			freeUncounted(program)
+			return unfiled
+		end 'unfiled'
+		var nullFd = noFd
+		if inputKind == spawnStdinNone or outputKind == spawnOutputDiscard or errorKind == spawnOutputDiscard 'nulled'
+			nullFd = openNullDevice()
+			if failed(nullFd) 'unopened'
+				let failure = systemFailure(failureStepStream, code: errnoOf(nullFd))
+				closeStreamFiles(files)
+				closePipe(fieldAt(run, offset: runStatusPipeOffset))
+				closeChildEnds(fieldAt(run, offset: runOutputPipeOffset), errors: fieldAt(run, offset: runErrorPipeOffset), input: fieldAt(run, offset: runInputPipeOffset), pipes: pipes)
+				closeOurEnds(wait)
+				freeUncounted(program)
+				return failure
+			end 'unopened'
+		end 'nulled'
+		__Raw.storeWord(run, offset: runInputFdOffset, value: streamFd(inputKind, collected: spawnStdinBytes, pipeEnd: endOf(fieldAt(run, offset: runInputPipeOffset), writeEnd: false), nullFd: nullFd, inherited: spawnStdinInherit, file: spawnStdinFile, fileFd: wordAt(files, offset: streamInputFileOffset)))
+		__Raw.storeWord(run, offset: runOutputFdOffset, value: streamFd(outputKind, collected: spawnOutputCollect, pipeEnd: endOf(fieldAt(run, offset: runOutputPipeOffset), writeEnd: true), nullFd: nullFd, inherited: spawnOutputInherit, file: spawnOutputFile, fileFd: wordAt(files, offset: streamOutputFileOffset)))
+		__Raw.storeWord(run, offset: runErrorFdOffset, value: streamFd(errorKind, collected: spawnOutputCollect, pipeEnd: endOf(fieldAt(run, offset: runErrorPipeOffset), writeEnd: true), nullFd: nullFd, inherited: spawnOutputInherit, file: spawnOutputFile, fileFd: wordAt(files, offset: streamErrorFileOffset)))
+		let detached = isDetached(request)
+		__Raw.storeWord(run, offset: runSessionOffset, value: set if detached else unset)
+		let vector = argumentVector(blob, argc: wordAt(request, offset: requestArgcOffset))
+		let own = ownEnvironment(request)
+		var envp = environment()
+		if own != 0 then envp = own
+		var start = noDirectory as Count
+		let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
+		if directoryLength != 0 'directory'
+			start = cStringOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
+		end 'directory'
+		prepareClone(run)
+		let lock = forkLock()
+		enterBlocking()
+		holdForkAlone(lock)
+		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
+		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+		if pid == 0 then execChild(run, path: program, vector: vector, directory: start, envp: envp, writers: lock)
+		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes)
+		releaseForkAlone(lock)
+		exitBlocking()
+		if start != noDirectory then freeUncounted(start)
+		if own != 0 then freeUncounted(own)
+		freeUncounted(vector)
+		freeUncounted(program)
+		closeChildEnds(fieldAt(run, offset: runOutputPipeOffset), errors: fieldAt(run, offset: runErrorPipeOffset), input: fieldAt(run, offset: runInputPipeOffset), pipes: pipes)
+		closeStreamFiles(files)
+		if nullFd != noFd then closeFd(nullFd)
+		closeFd(pipeFd(fieldAt(run, offset: runStatusPipeOffset), writeEnd: true))
+		if failed(pid) 'spawn'
+			closeFd(pipeFd(fieldAt(run, offset: runStatusPipeOffset), writeEnd: false))
+			closeOurEnds(wait)
+			return systemFailure(failureStepProgram, code: errnoOf(pid))
+		end 'spawn'
+		let unexecuted = execErrno(run)
+		if unexecuted != 0 'unexecuted'
+			_ = reapChild(run, pid: pid)
+			closeOurEnds(wait)
+			if (unexecuted and unmovedMark) != 0 'unmoved'
+				return systemFailure(failureStepDirectory, code: unexecuted and failureCodeMask)
+			end 'unmoved'
+			return systemFailure(failureStepProgram, code: unexecuted)
+		end 'unexecuted'
+		if detached 'left'
+			__Raw.storeWord(wait, offset: waitPidOffset, value: pid)
+			return 0
+		end 'left'
+		let watch = eventProcessNew(pid)
+		if watch == noEntry 'unwatched'
+			endAndReap(run, pid: pid)
+			closeOurEnds(wait)
+			return setupFailure()
+		end 'unwatched'
+		__Raw.storeWord(wait, offset: waitChildOffset, value: pid)
+		__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
+		__Raw.storeWord(wait, offset: waitPidOffset, value: pid)
+		return 0
+	end 'startChild'
+
+	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed, and the
+	// child is left running, with its group, for the event queue to wait for once it ends (eventProcessOrphan), which a child that
+	// has been waited for already needs no more of than its entry given back.
+	function renounceRun(run Count)
+		let wait = waitOf(run)
+		closeOurEnds(wait)
+		if isReaped(wait) 'reaped'
+			eventProcessFree(wordAt(wait, offset: waitProcessOffset))
+		end 'reaped' else 'running'
+			eventProcessOrphan(wordAt(wait, offset: waitProcessOffset), pid: wordAt(wait, offset: waitChildOffset))
+		end 'running'
+	end 'renounceRun'
+
+	// finishRun gives back what a child holds once its wait has ended, which on Linux is nothing: the pid was waited for.
+	function finishRun(run Count)
+	end 'finishRun'
+
+	// resolveProgram is the program that a name asks for, as a new zero-terminated path, or 0 when there is none: the name's own
+	// lookup (programPath), as execvp does.
+	function resolveProgram(name Count, length Count) returns Count
+		return programPath(name, nameLength: length)
+	end 'resolveProgram'
+#endif

@@ -1,0 +1,486 @@
+// The verifier: the rules that the IR of every function keeps, which a pass that changes it must keep too. Each register is
+// defined once, by an instruction or as a block parameter; every definition dominates its uses; an edge passes as many
+// arguments, of the kinds, as its target has parameters, and the entry has none; and an edge that leaves its block before
+// its end (an instruction's `else`) passes none and is the only edge into the block it goes to.
+//
+// Dominance is over the segments of Flow (flow.maxon), the blocks cut after each instruction that can fail.
+
+// verifyIr is what is wrong with the IR of a function and of its bodies, a line for each rule it breaks.
+export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns ast.StringList
+	var problems = ast.StringList.create(0)
+	verifyInto(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, problems: problems)
+	return problems
+end 'verifyIr'
+
+function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, mutates problems ast.StringList)
+	var v = Verifier.new(irSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f))
+	for k in 0 upto f.instrs.count() 'lazy'
+		let op = f.instrs.get(k).op
+		if op == Opcode.opLazyArg or op == Opcode.opLazyRead or op == Opcode.opLazyRelease then panic("ir: {f.name} holds a {op.name} that the expansion of lazy calls left")
+	end 'lazy'
+	v.run(f)
+	if v.problems.count() == 0 then v.checkFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
+	if v.problems.count() == 0 then v.frameStaysHome(f, lends: f.decl != ast.noFunc and ast.funcEntry(ft, funcReads: funcReads, f: f.decl).result == ast.ResultConv.resultBorrowed)
+	problems.append(v.problems)
+	for i in 0 upto f.bodies.count() 'bodies'
+		verifyInto(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f.bodies.get(i), problems: problems)
+	end 'bodies'
+end 'verifyInto'
+
+function plusOne(n Count) returns Count
+	return try n + 1 otherwise panic("ir: a count past memory")
+end 'plusOne'
+
+function regIndex(r Reg) returns Count
+	return try r as Count otherwise panic("ir: a register that is not one")
+end 'regIndex'
+
+// Derivation is where the addresses that derivedRegs follows come from: the function's own frame, or its caller. The frame's
+// addresses are those of its slots and boxes, which only the compiler makes; a frame area is also what __Raw.frameBuffer
+// gives the program, whose address the program may give on as any number of raw memory's.
+enum Derivation
+	ofFrame
+	ofCaller
+end 'Derivation'
+
+// derivedRegs flags each register of f whose value is an address that from says, or one past it: what an offset, an element
+// address or a block's parameter makes of one. A caller's address leads on to what is loaded from it.
+function derivedRegs(f IrFunction, from Derivation) returns Array with bool
+	var flags as Array with bool
+	flags = Array.create(f.regs.count())
+	var edges = SuccessorVisitor.new()
+	var changed = true
+	while changed 'fixpoint'
+		changed = false
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				let x = f.instrAt(k)
+				if x.dst == noReg or regFlag(flags, r: x.dst) then continue 'instrs'
+				if derives(x, from: from, flags: flags) 'derived'
+					setRegFlag(flags, r: x.dst)
+					changed = true
+				end 'derived'
+			end 'instrs'
+			edges.clear()
+			visitTerm(edges, f: f, t: f.blocks.get(b).term)
+			for e in 0 upto edges.out.count() 'edges'
+				let target = blockIndex(edges.out.get(e))
+				let start = try edges.argsStart.get(e) otherwise panic("ir: an edge without its arguments")
+				let count = try edges.argsCount.get(e) otherwise panic("ir: an edge without its arguments")
+				for i in 0 upto count 'args'
+					let param = f.blockParam(target, i: i)
+					if regFlag(flags, r: param) or not regFlag(flags, r: f.argAt(try start + i otherwise panic("ir: an edge's arguments past memory"))) then continue 'args'
+					setRegFlag(flags, r: param)
+					changed = true
+				end 'args'
+			end 'edges'
+		end 'blocks'
+	end 'fixpoint'
+	return flags
+end 'derivedRegs'
+
+// derives is whether the instruction x gives an address that from says, given the registers flags already holds as such.
+function derives(x Instr, from Derivation, flags Array with bool) returns bool
+	let op = x.op
+	if op == Opcode.opFieldAddr then return regFlag(flags, r: fieldAddrObj(x))
+	if op == Opcode.opElemAddrAt then return regFlag(flags, r: elemAddrAtData(x))
+	if op == Opcode.opBin 'offset'
+		let o = binOp(x)
+		if o == BinOp.binAdd then return regFlag(flags, r: binLeft(x)) or regFlag(flags, r: binRight(x))
+		if o == BinOp.binSub then return regFlag(flags, r: binLeft(x))
+		return false
+	end 'offset'
+	return match from 'from'
+		ofFrame gives op == Opcode.opSlotAddr or op == Opcode.opFrameBox or (op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
+		ofCaller gives op == Opcode.opLoadParam or (op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
+	end 'from'
+end 'derives'
+
+function regFlag(flags Array with bool, r Reg) returns bool
+	return try flags.get(regIndex(r)) otherwise panic("ir: a register past the function's")
+end 'regFlag'
+
+function setRegFlag(mutates flags Array with bool, r Reg)
+	try flags.set(regIndex(r), value: true) otherwise panic("ir: a register past the function's")
+end 'setRegFlag'
+
+// isStore is whether the instruction x writes a register to memory at an address.
+function isStore(x Instr) returns bool
+	let op = x.op
+	return op == Opcode.opStoreField or op == Opcode.opStoreAt or op == Opcode.opStoreRaw or op == Opcode.opStoreRelease
+end 'isStore'
+
+// storedValue is the register that the store x writes.
+function storedValue(x Instr) returns Reg
+	let op = x.op
+	if op == Opcode.opStoreField then return storeFieldSrc(x)
+	if op == Opcode.opStoreAt then return storeAtSrc(x)
+	if op == Opcode.opStoreRaw then return storeRawSrc(x)
+	if op == Opcode.opStoreRelease then return storeReleaseSrc(x)
+	panic("ir: {x.op.name} is not a store")
+end 'storedValue'
+
+// storedAddress is the address that the store x writes to.
+function storedAddress(x Instr) returns Reg
+	let op = x.op
+	if op == Opcode.opStoreField then return storeFieldObj(x)
+	if op == Opcode.opStoreAt then return storeAtAddr(x)
+	if op == Opcode.opStoreRaw then return storeRawAddr(x)
+	if op == Opcode.opStoreRelease then return storeReleaseAddr(x)
+	panic("ir: {x.op.name} is not a store")
+end 'storedAddress'
+
+// Verifier checks one function over its Flow.
+type Verifier
+	var name as String
+	var problems as ast.StringList
+	var flow as Flow
+	var scratch as RegList
+
+	static function new(consumes name String) returns Verifier
+		return Verifier{name: name, problems: ast.StringList.create(0), flow: Flow.new(), scratch: RegList.create(0)}
+	end 'new'
+
+	function problem(mutates self, text String)
+		problems.push("{name}: {text}")
+	end 'problem'
+
+	function run(mutates self, f IrFunction)
+		if f.blocks.count() == 0 'empty'
+			self.problem("the function has no blocks")
+			return
+		end 'empty'
+		if not self.checkShape(f) then return
+		if f.keepsSpans and f.spans.count() != f.instrs.count() 'spans'
+			self.problem("the function keeps {f.spans.count()} spans for {f.instrs.count()} instructions")
+		end 'spans'
+		flow.build(f)
+		self.definedOnce()
+		self.checkReads(f)
+		self.midBlockEdges()
+		self.checkVectors(f)
+	end 'run'
+
+	// frameStaysHome checks that no address in the function's own frame leaves it with the return: none is returned as the
+	// place a function lends (lends) or as a value that holds one, and none is stored through an address that its caller gave
+	// (a parameter, or what one leads to), such as the area a result held in place or a lent tuple is written to. The frame
+	// ends with the return, so what such an address names is the next frame's, or what the monitor's stop of the green thread
+	// saves below the stack pointer. A word returned by a function that lends nothing is a number to the program, which raw
+	// memory's code (__Raw.addressOf) may make of a slot of its own.
+	function frameStaysHome(mutates self, f IrFunction, lends bool)
+		let inFrame = derivedRegs(f, from: Derivation.ofFrame)
+		let callers = derivedRegs(f, from: Derivation.ofCaller)
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				let x = f.instrAt(k)
+				if not isStore(x) or not regFlag(inFrame, r: storedValue(x)) then continue 'instrs'
+				let src = storedValue(x)
+				if regFlag(callers, r: storedAddress(x)) then self.problem("instruction {k} of b{b} stores %{src}, an address in the function's own frame, through %{storedAddress(x)}, which its caller gave")
+			end 'instrs'
+			let t = f.blocks.get(b).term.clone()
+			if t.kind == TermKind.termRet and regFlag(inFrame, r: retValue(t)) and (lends or f.kindAt(retValue(t)) != IrKind.kindScalar) 'returned'
+				self.problem("b{b} returns %{retValue(t)}, an address in the function's own frame, which ends with the return")
+			end 'returned'
+		end 'blocks'
+	end 'frameStaysHome'
+
+	// checkVectors checks that the operands of each vector operation agree in width: the operations that the 128-bit and the
+	// 256-bit vectors share take the width of their registers, so all of a shared operation's vector registers are of the one
+	// kind, and the operations that join, split and cross the halves have the kinds they are made for.
+	function checkVectors(mutates self, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			let op = x.op
+			if op == Opcode.opVecLoad or op == Opcode.opVecZero 'result'
+				self.expectVector(f, k: k, r: x.dst)
+			end 'result' else if op == Opcode.opVecStore 'store'
+				self.expectVector(f, k: k, r: vecStoreSrc(x))
+			end 'store' else if op == Opcode.opVecWord 'word'
+				self.expectVector(f, k: k, r: vecWordSrc(x))
+			end 'word' else if op == Opcode.opVecMatchMask 'mask'
+				self.expectVector(f, k: k, r: vecMatchMaskSrc(x))
+			end 'mask' else if op == Opcode.opVecBin 'bin'
+				self.expectAlike(f, k: k, d: x.dst, a: vecBinLeft(x), b: vecBinRight(x))
+			end 'bin' else if op == Opcode.opVecShift 'shift'
+				self.expectAlike(f, k: k, d: x.dst, a: vecShiftSrc(x), b: vecShiftSrc(x))
+			end 'shift' else if op == Opcode.opVecShuffleDwords 'dwords'
+				self.expectAlike(f, k: k, d: x.dst, a: vecShuffleDwordsSrc(x), b: vecShuffleDwordsSrc(x))
+			end 'dwords' else if op == Opcode.opVecAlignBytes 'align'
+				self.expectAlike(f, k: k, d: x.dst, a: vecAlignBytesHigh(x), b: vecAlignBytesLow(x))
+			end 'align' else if op == Opcode.opVecBlendWords 'blend'
+				self.expectAlike(f, k: k, d: x.dst, a: vecBlendWordsLeft(x), b: vecBlendWordsRight(x))
+			end 'blend' else if op == Opcode.opVecBlendDwords 'blendDwords'
+				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindVector256)
+				self.expectAlike(f, k: k, d: x.dst, a: vecBlendDwordsLeft(x), b: vecBlendDwordsRight(x))
+			end 'blendDwords' else if op == Opcode.opVecHalves 'halves'
+				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindVector256)
+				self.expectKind(f, k: k, r: vecHalvesLow(x), kind: IrKind.kindVector)
+				self.expectKind(f, k: k, r: vecHalvesHigh(x), kind: IrKind.kindVector)
+			end 'halves' else if op == Opcode.opVecPermute128 'permute'
+				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindVector256)
+				self.expectAlike(f, k: k, d: x.dst, a: vecPermute128Left(x), b: vecPermute128Right(x))
+			end 'permute'
+		end 'instrs'
+	end 'checkVectors'
+
+	// expectKind is a problem unless the register r is of the kind.
+	function expectKind(mutates self, f IrFunction, k Count, r Reg, kind IrKind)
+		if f.kindAt(r) != kind then self.problem("instruction {k} has the {kindName(f.kindAt(r))} %{r} where a {kindName(kind)} is wanted")
+	end 'expectKind'
+
+	// expectVector is a problem unless the register r is a vector.
+	function expectVector(mutates self, f IrFunction, k Count, r Reg)
+		if not isVectorKind(f.kindAt(r)) then self.problem("instruction {k} has the {kindName(f.kindAt(r))} %{r} where a vector is wanted")
+	end 'expectVector'
+
+	// expectAlike is a problem unless the three registers are vectors of one width.
+	function expectAlike(mutates self, f IrFunction, k Count, d Reg, a Reg, b Reg)
+		self.expectVector(f, k: k, r: d)
+		self.expectKind(f, k: k, r: a, kind: f.kindAt(d))
+		self.expectKind(f, k: k, r: b, kind: f.kindAt(d))
+	end 'expectAlike'
+
+	// regOk is whether a register is one of the function's, which a problem names if it is not.
+	function regOk(mutates self, f IrFunction, r Reg, block Count) returns bool
+		if r < 0 or regIndex(r) >= f.regs.count() 'outside'
+			self.problem("b{block} names %{r}, which the function does not have")
+			return false
+		end 'outside'
+		return true
+	end 'regOk'
+
+	function regsOk(mutates self, f IrFunction, regs RegList, block Count) returns bool
+		var ok = true
+		for i in 0 upto regs.count() 'each'
+			if not self.regOk(f, r: regs.get(i), block: block) then ok = false
+		end 'each'
+		return ok
+	end 'regsOk'
+
+	// checkFloats holds each call to the float signature of the code it reaches, where the function shows that code
+	// (convention.maxon): a direct call to its callee's declaration; a callvalue of a closure that the function makes to
+	// the closure's body, and of a named function made a value to the function's declaration; and a callwitness on an
+	// interface value that the function boxes to the method in the box's table. A function value or an interface value
+	// that comes from elsewhere (a parameter, a field, a block's parameter) shows no code, and is held only where it is
+	// made.
+	function checkFloats(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let op = f.instrs.get(k).op
+			if op == Opcode.opCall 'call'
+				let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callCallee(f, x: f.instrs.get(k)))
+				self.expectFloats(f, k: k, args: sig.args, result: sig.result, shift: 0, of: "its callee's declaration")
+			end 'call' else if op == Opcode.opCallValue 'value'
+				let made = flow.defs.instrAt(regIndex(f.argAt(callValueArgsStart(f.instrs.get(k)) as Count)))
+				if made != noDef 'shown'
+					let at = made as Count
+					if f.instrAt(at).op == Opcode.opClosure 'closure'
+						let body = closureBody(f, x: f.instrAt(at))
+						self.expectFloats(f, k: k, args: f.bodyAt(body).floatParams, result: f.bodyAt(body).floatResult, shift: 0, of: "its closure's body")
+					end 'closure' else if f.instrAt(at).op == Opcode.opFuncValue 'named'
+						let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: funcValueCallee(f, x: f.instrAt(at)))
+						self.expectFloats(f, k: k, args: sig.args, result: sig.result, shift: 1, of: "the declaration of the function it holds")
+					end 'named'
+				end 'shown'
+			end 'value' else if op == Opcode.opCallWitness 'witness'
+				let made = flow.defs.instrAt(regIndex(f.argAt(callWitnessArgsStart(f.instrs.get(k)) as Count)))
+				if made != noDef 'shown'
+					let at = made as Count
+					if f.instrAt(at).op == Opcode.opBox 'box'
+						self.expectMethodFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k, t: boxTable(f, x: f.instrAt(at)))
+					end 'box' else if f.instrAt(at).op == Opcode.opFrameBox 'frameBox'
+						self.expectMethodFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k, t: frameBoxTable(f, x: f.instrAt(at)))
+					end 'frameBox'
+				end 'shown'
+			end 'witness'
+		end 'instrs'
+	end 'checkFloats'
+
+	// expectMethodFloats holds the callwitness f.instrAt(k) to the method that its slot names in the table t.
+	function expectMethodFloats(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count, t WitnessTable)
+		let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: t.methodAt(callWitnessSlot(f.instrAt(k))))
+		self.expectFloats(f, k: k, args: sig.args, result: sig.result, shift: 0, of: "the method of its interface value's table")
+	end 'expectMethodFloats'
+
+	// expectFloats holds the call f.instrAt(k) to the signature args and result of the code it reaches, whose parameter
+	// i is the call's argument i + shift (the closure a named function's code does not take).
+	function expectFloats(mutates self, f IrFunction, k Count, args FloatMask, result bool, shift Count, of String)
+		let mask = callFloats(f, x: f.instrAt(k))
+		for i in shift upto callArgCount(f.instrAt(k)) 'args'
+			if isFloatAt(mask, place: i) != isFloatAt(args, place: i - shift) 'differs'
+				self.problem("instruction {k} passes the floats {floatsText(mask)}, which {of} does not take")
+				return
+			end 'differs'
+		end 'args'
+		if callReturnsFloat(f.instrAt(k)) != result 'result'
+			self.problem("instruction {k} takes its result as a {floatOrWord(callReturnsFloat(f.instrAt(k)))}, which {of} gives as a {floatOrWord(result)}")
+		end 'result'
+	end 'expectFloats'
+
+	// checkShape checks that every block, register and argument that the function names is there and that every edge
+	// passes what its target takes; the analyses after it index by them.
+	function checkShape(mutates self, f IrFunction) returns bool
+		var ok = true
+		let n = f.blocks.count()
+		if f.blockAt(0).paramCount > 0 'entryParams'
+			self.problem("the entry b0 has parameters, which no edge sets")
+			ok = false
+		end 'entryParams'
+		for b in 0 upto n 'blocks'
+			var params = RegList.create(0)
+			for i in 0 upto f.blocks.get(b).paramCount 'params'
+				params.push(f.blockParam(b, i: i))
+			end 'params'
+			if not self.regsOk(f, regs: params, block: b) then ok = false
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				var regs = RegList.create(0)
+				instrReads(f, x: f.instrAt(k), out: regs)
+				instrWrites(f.instrAt(k), out: regs)
+				if not self.regsOk(f, regs: regs, block: b) then ok = false
+				let fail = failTarget(f.instrAt(k))
+				if fail != noBlock and (fail < 0 or blockIndex(fail) >= n) 'badFail'
+					self.problem("an instruction of b{b} fails to b{fail}, which the function does not have")
+					ok = false
+				end 'badFail'
+			end 'instrs'
+			var regs = RegList.create(0)
+			termReads(f, t: f.blocks.get(b).term, out: regs)
+			if not self.regsOk(f, regs: regs, block: b) then ok = false
+			var next = SuccessorVisitor.new()
+			visitTerm(next, f: f, t: f.blocks.get(b).term)
+			for e in 0 upto next.out.count() 'edges'
+				let target = next.out.get(e)
+				if target < 0 or blockIndex(target) >= n 'badTarget'
+					self.problem("b{b} goes to b{target}, which the function does not have")
+					ok = false
+					continue 'edges'
+				end 'badTarget'
+				if not self.edgeArgsOk(f, source: b, target: blockIndex(target), start: next.argsStartAt(e), count: next.argsCountAt(e)) 'badArgs'
+					ok = false
+				end 'badArgs'
+			end 'edges'
+			if not self.indexedOk(f, b: b) then ok = false
+		end 'blocks'
+		return ok
+	end 'checkShape'
+
+	// indexedOk checks that a switch that native code makes an indexed jump of has a case for each value from its first
+	// case's up, in order, since its table is indexed by the value less the first.
+	function indexedOk(mutates self, f IrFunction, b Count) returns bool
+		let t = f.blockAt(b).term.clone()
+		if t.kind != TermKind.termSwitch or not switchIndexed(t) then return true
+		if switchCasesCount(t) == 0 'empty'
+			self.problem("b{b} ends in an indexed switch with no case")
+			return false
+		end 'empty'
+		let start = switchCasesStart(t)
+		var expected = f.caseAt(start).value
+		for i in 0 upto switchCasesCount(t) 'cases'
+			let at = try start + i otherwise panic("ir: a case list is out of range")
+			if f.caseAt(at).value != expected 'gap'
+				self.problem("the indexed switch of b{b} has no case for the value {expected}, between its first and its last")
+				return false
+			end 'gap'
+			if i + 1 < switchCasesCount(t) 'next'
+				expected = try expected + 1 otherwise panic("ir: an indexed switch runs past the largest word")
+			end 'next'
+		end 'cases'
+		return true
+	end 'indexedOk'
+
+	// edgeArgsOk checks the arguments that an edge from block source passes to target: one of each parameter's kind.
+	function edgeArgsOk(mutates self, f IrFunction, source Count, target Count, start Count, count Count) returns bool
+		let params = f.blockAt(target).paramCount
+		if count != params 'arity'
+			self.problem("b{source} passes {count} arguments to b{target}, which has {params} parameters")
+			return false
+		end 'arity'
+		let stop = try start + count otherwise panic("ir: an edge's arguments past memory")
+		if stop > f.args.count() 'pool'
+			self.problem("the arguments that b{source} passes to b{target} lie past the pool")
+			return false
+		end 'pool'
+		var ok = true
+		for i in 0 upto count 'each'
+			let arg = f.argAt(try start + i otherwise panic("ir: an edge's arguments past memory"))
+			let param = f.blockParam(target, i: i)
+			if not self.regOk(f, r: arg, block: source) 'bad'
+				ok = false
+				continue 'each'
+			end 'bad'
+			if f.regAt(regIndex(arg)) != f.regAt(regIndex(param)) 'kind'
+				self.problem("b{source} passes the {kindName(f.regAt(regIndex(arg)))} %{arg} to the {kindName(f.regAt(regIndex(param)))} parameter %{param} of b{target}")
+				ok = false
+			end 'kind'
+		end 'each'
+		return ok
+	end 'edgeArgsOk'
+
+	// definedOnce checks that no register is defined twice.
+	function definedOnce(mutates self)
+		for i in 0 upto flow.defs.againReg.count() 'each'
+			let r = flow.defs.againRegAt(i)
+			let first = flow.segBlockAt(flow.defs.segAt(regIndex(r)))
+			let again = flow.segBlockAt(flow.defs.againSegAt(i))
+			self.problem("%{r} is defined in b{first} and again in b{again}: a register is defined once")
+		end 'each'
+	end 'definedOnce'
+
+	function checkRead(mutates self, r Reg, seg Count, key Count, block Count)
+		let i = regIndex(r)
+		if not flow.defs.definedAt(i) 'undefined'
+			self.problem("%{r} is used in b{block} and defined nowhere")
+			return
+		end 'undefined'
+		let home = flow.defs.segAt(i)
+		if home == seg 'sameSegment'
+			if flow.defs.place(r) >= key then self.problem("%{r} is used in b{block} before its definition")
+			return
+		end 'sameSegment'
+		if not flow.reachedAt(home) or not flow.dominates(home, b: seg) 'undominated'
+			self.problem("%{r} is used in b{block}, which its definition in b{flow.segBlockAt(home)} does not dominate")
+		end 'undominated'
+	end 'checkRead'
+
+	// checkReads checks that the definition of each register that a reached instruction or terminator reads comes before it on
+	// every path.
+	function checkReads(mutates self, f IrFunction)
+		for s in 0 upto flow.segCount() 'segs'
+			if not flow.reachedAt(s) then continue 'segs'
+			let b = flow.segBlockAt(s)
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				scratch.clear()
+				instrReads(f, x: f.instrAt(k), out: scratch)
+				for r in 0 upto scratch.count() 'reads'
+					let read = try scratch.get(r) otherwise panic("scratch: index out of range")
+					self.checkRead(read, seg: s, key: plusOne(k), block: b)
+				end 'reads'
+			end 'instrs'
+			if not flow.endsInFailure(s) 'term'
+				scratch.clear()
+				termReads(f, t: f.blockAt(b).term, out: scratch)
+				for r in 0 upto scratch.count() 'reads'
+					let read = try scratch.get(r) otherwise panic("scratch: index out of range")
+					self.checkRead(read, seg: s, key: plusOne(f.blockAt(b).endAt), block: b)
+				end 'reads'
+			end 'term'
+		end 'segs'
+	end 'checkReads'
+
+	// midBlockEdges checks that the block each failure edge goes to has that edge as its only one in, which keeps what is
+	// defined there a matter of where in its block the instruction is. The entry is entered from the function's caller too.
+	function midBlockEdges(mutates self)
+		var reported as Array with bool
+		reported = Array.create(flow.segCount())
+		for s in 0 upto flow.segCount() 'segs'
+			if not flow.endsInFailure(s) then continue 'segs'
+			let target = flow.succAt(flow.succStartAt(s))
+			let edgesIn = try flow.predStartAt(plusOne(target)) - flow.predStartAt(target) otherwise panic("ir: edges out of order")
+			var entering = edgesIn as Count
+			if target == 0 then entering = plusOne(entering)
+			if entering != 1 and not (try reported.get(target) otherwise panic("reported: index out of range")) 'shared'
+				try reported.set(target, value: true) otherwise panic("reported: index out of range")
+				self.problem("b{flow.segBlockAt(target)}, where an instruction of b{flow.segBlockAt(s)} fails to, has {entering} edges in: a block that an instruction's failure goes to has that edge as its only one")
+			end 'shared'
+		end 'segs'
+	end 'midBlockEdges'
+end 'Verifier'

@@ -37,6 +37,7 @@ When you see this error, consider:
 ## Tests
 
 <!-- test: bare-identifier -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	var x = 0 as FullRangeInt
@@ -51,6 +52,7 @@ error E2001: specs/unknown-keyword-error/bare-identifier.maxon:4:2: unexpected t
 ```
 
 <!-- test: typo-keyword -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5

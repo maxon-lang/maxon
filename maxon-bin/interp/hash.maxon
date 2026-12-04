@@ -1,0 +1,257 @@
+// The interpreter's hash entries and ordered words, which run the runtime's fold (hashfold_gen.maxon). Its secret is the
+// one MAXON_HASH_SEED pins, as a compiled program's is, or else a word of the run's own random numbers, so that a run is
+// deterministic, as its clock is. A run reads MAXON_HASH_SEED and MAXON_HASH_TIER only when it was given --hash-env, or a
+// runner started it, as a compiled program reads them only when it was built so (runtime/hash.maxon).
+
+// HashState is the run's hash state, made by its first hash that needs the seed: the secret, the fold of no bytes under
+// it, whether it is pinned, how many seeds a pinned run has drawn, the numbers an unpinned run draws its secrets from,
+// apart from the scheduler's so that a hash never changes an interleaving, and whether the run reads the two variables.
+type HashState
+	var made as bool
+	var secret as HashWord
+	var seed as HashWord
+	var pinned as bool
+	var draws as HashWord
+	var rng as Rng
+	var honoursEnvironment as bool
+
+	static function new(seed ir.Word) returns HashState
+		return HashState{made: false, secret: 0, seed: 0, pinned: false, draws: 0, rng: Rng.new(seed), honoursEnvironment: false}
+	end 'new'
+end 'HashState'
+
+export let hashSeedVariable = "MAXON_HASH_SEED"
+
+// hashSeedShownBytes is the most of a refused pin that the message shows, as the runtime's does.
+let hashSeedShownBytes = 31 as Count
+
+let hashSeedRefusalExitCode = 1 as ir.Word
+
+export let hashTierVariable = "MAXON_HASH_TIER"
+
+// makeHash makes the run's hash state at its first hash: a pin that is not a secret ends the run as it ends a compiled
+// program, and so does a MAXON_HASH_TIER that names no tier or the AES tier (hashRefusal). A run that does not honour the
+// environment reads neither variable.
+function makeHash(mutates vm Vm) throws Halt
+	if vm.hash.made then return
+	var pin = ""
+	var tier = ""
+	if vm.hash.honoursEnvironment 'honoured'
+		pin = try Process.environmentVariable(hashSeedVariable) otherwise ""
+		tier = try Process.environmentVariable(hashTierVariable) otherwise ""
+	end 'honoured'
+	let refusal = hashRefusal(pin, tier: tier)
+	if refusal != "" 'refused'
+		vm.stderr.append(refusal.toByteArray())
+		throw exitWith(vm, code: hashSeedRefusalExitCode)
+	end 'refused'
+	if pin.byteLength() > 0 'pinned'
+		vm.hash.secret = hashSecretOfText(pin)
+		vm.hash.pinned = true
+	end 'pinned' else 'drawn'
+		vm.hash.secret = vm.hash.rng.uint64() as HashWord
+	end 'drawn'
+	vm.hash.seed = hashEmptyFold(vm.hash.secret)
+	vm.hash.made = true
+end 'makeHash'
+
+// hashRefusal is the line a run ends with, with hashSeedRefusalExitCode, over a MAXON_HASH_SEED and a MAXON_HASH_TIER, the
+// runtime's (runtime/hash.maxon) word for word, or nothing where it takes both: a pin that is not 16 hexadecimal digits is
+// refused first, then a tier that is none, or the AES tier, which the interpreter cannot run: its one tier is the software
+// fold. An empty value is none, and each shows at most hashSeedShownBytes of its value.
+function hashRefusal(pin String, tier String) returns String
+	if pin.byteLength() > 0 and not hashIsSecretText(pin) 'malformed'
+		return "MAXON_HASH_SEED={shownOfValue(pin)} is not a hash seed: expected 16 hexadecimal digits\n"
+	end 'malformed'
+	if tier.byteLength() == 0 or tier == "software" then return ""
+	if tier == "aes" then return "MAXON_HASH_TIER={shownOfValue(tier)} is not available on this host: its best hash tier is software\n"
+	return "MAXON_HASH_TIER={shownOfValue(tier)} is not a hash tier: expected aes or software\n"
+end 'hashRefusal'
+
+// shownOfValue is what a refusal shows of a variable's value: its first hashSeedShownBytes bytes.
+function shownOfValue(value String) returns String
+	var shown = value.byteLength()
+	if shown > hashSeedShownBytes then shown = hashSeedShownBytes
+	return value.sliceBytes(0, endPos: shown).clone()
+end 'shownOfValue'
+
+function entryHashSeed(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try makeHash(vm)
+	giveNum(vm, x: x, n: ir.wordOfBits(vm.hash.seed as Count))
+end 'entryHashSeed'
+
+function entryHashSeedDraw(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try makeHash(vm)
+	if vm.hash.pinned 'pinned'
+		let index = vm.hash.draws
+		vm.hash.draws = index + 1
+		giveNum(vm, x: x, n: ir.wordOfBits(hashDrawn(index, secret: vm.hash.secret) as Count))
+		return
+	end 'pinned'
+	let drawn = ir.wordOfBits(vm.hash.rng.uint64())
+	giveNum(vm, x: x, n: drawn)
+end 'entryHashSeedDraw'
+
+// HashInput is a span the fold reads: its bytes.
+type HashInput
+	var bytes as ByteArray
+
+	static function make(consumes bytes ByteArray) returns HashInput
+		return HashInput{bytes: bytes}
+	end 'make'
+
+	function byteAt(at Count) returns borrowed Byte
+		return try bytes.get(at) otherwise panic("HashInput.bytes: an index past the end")
+	end 'byteAt'
+end 'HashInput'
+
+// hashMulHigh is the fold's high word of the 128-bit product of two words (hashfold_gen.maxon).
+function hashMulHigh(left HashWord, right HashWord) returns HashWord
+	return ir.mulWide(left as Count, b: right as Count).hi as HashWord
+end 'hashMulHigh'
+
+function hashLoadWord(input HashInput, at Count) returns HashWord
+	return hashLoadBytes(input, at: at, count: hashWordBytes)
+end 'hashLoadWord'
+
+function hashLoadHalf(input HashInput, at Count) returns HashWord
+	return hashLoadBytes(input, at: at, count: hashHalfWordBytes)
+end 'hashLoadHalf'
+
+function hashLoadByte(input HashInput, at Count) returns HashWord
+	return input.byteAt(at) as HashWord
+end 'hashLoadByte'
+
+// hashLoadBytes is the count bytes at a position, the first the least significant, as the machine loads them.
+function hashLoadBytes(input HashInput, at Count, count Count) returns HashWord
+	var word = 0 as HashWord
+	var shift = 0 as HashWord
+	for i in 0 upto count 'bytes'
+		word = word or ((input.byteAt(try at + i otherwise panic("interp: a hashed span past memory")) as HashWord) shl shift)
+		shift = shift + hashBitsPerByte
+	end 'bytes'
+	return word
+end 'hashLoadBytes'
+
+function entryRandomFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a fill of random bytes")
+	try makeHash(vm)
+	let length = vm.h.bufferAt(vm.h.oDataAt(b)).count()
+	for at in 0 upto length 'bytes'
+		try vm.h.bufferAt(vm.h.oDataAt(b)).set(at, value: (vm.hash.rng.uint64() and 255) as Byte) otherwise panic("bufferAt: index out of range")
+	end 'bytes'
+	giveNum(vm, x: x, n: ir.wordOfBits(0 as Count))
+end 'entryRandomFill'
+
+function entryHashWord(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0)) as HashWord
+	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)) as HashWord
+	giveNum(vm, x: x, n: ir.wordOfBits(hashWordFold(word, seed: seed) as Count))
+end 'entryHashWord'
+
+function entryHashBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a hash of bytes")
+	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
+	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3)) as HashWord
+	try makeHash(vm)
+	let length = vm.h.bufferAt(vm.h.oDataAt(b)).count()
+	if at > length or count > length - at 'outside'
+		throw trap(vm, message: "a hashed span reaches past the end of its array")
+	end 'outside'
+	let input = HashInput.make(copiedBytes(vm.h.bufferAt(vm.h.oDataAt(b)), start: at, stop: try at + count otherwise panic("interp: a hashed span past a count")))
+	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(input, count: count, seed: seed) as Count))
+end 'entryHashBytes'
+
+// entryHashWords is the fold of the bytes of all the words of an array that holds a word to an element, each least
+// significant first, as the runtime's hashWords reads them where the array holds them.
+function entryHashWords(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a hash of an array's words")
+	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)) as HashWord
+	try makeHash(vm)
+	var bytes = ByteArray.create(0)
+	let data = vm.h.oDataAt(a)
+	for wordItem in vm.h.elementAt(data) 'words'
+		bytes.appendWord64(ir.bitsOfWord(vm.h.cellNAt(wordItem)) as Word64)
+	end 'words'
+	let count = bytes.count()
+	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(HashInput.make(bytes), count: count, seed: seed) as Count))
+end 'entryHashWords'
+
+// entryHashWidenedBytes is the fold of the bytes of a byte array each widened to a word, least significant byte first, as
+// the runtime's hashWidenedBytes folds them.
+function entryHashWidenedBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a hash of an array's widened bytes")
+	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)) as HashWord
+	try makeHash(vm)
+	var bytes = ByteArray.create(0)
+	let data = vm.h.oDataAt(b)
+	for byte in vm.h.bufferAt(data) 'bytes'
+		bytes.appendWord64(byte as Word64)
+	end 'bytes'
+	let count = bytes.count()
+	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(HashInput.make(bytes), count: count, seed: seed) as Count))
+end 'entryHashWidenedBytes'
+
+function entryHashStringBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let s = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindString, what: "a hash of a string's bytes")
+	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
+	let seed = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3)) as HashWord
+	try makeHash(vm)
+	let bytes = vm.h.textAt(vm.h.oDataAt(s)).toByteArray()
+	let length = bytes.count()
+	if at > length or count > length - at 'outside'
+		throw trap(vm, message: "a hashed span reaches past the end of its string")
+	end 'outside'
+	let input = HashInput.make(copiedBytes(bytes, start: at, stop: try at + count otherwise panic("interp: a hashed span past a count")))
+	if at == 0 and count == length 'whole'
+		giveNum(vm, x: x, n: ir.wordOfBits(hashWholeText(input, count: count, seed: seed) as Count))
+		return
+	end 'whole'
+	giveNum(vm, x: x, n: ir.wordOfBits(hashSpan(input, count: count, seed: seed) as Count))
+end 'entryHashStringBytes'
+
+// hashWholeText is the hash of all the count bytes of a String or a Character, as the runtime's hashStringBytes gives it:
+// one that a compiled program holds in its two words, its first eight bytes and the rest, each zero past them, is hashed
+// as those words, and a longer one as its span.
+function hashWholeText(input HashInput, count Count, seed HashWord) returns HashWord
+	if count == 0 or count > ir.stringInlineBytes then return hashSpan(input, count: count, seed: seed)
+	if count <= hashWordBytes 'one'
+		return hashShortFold(hashLoadBytes(input, at: 0, count: count), rest: 0, count: count, seed: seed)
+	end 'one'
+	let rest = hashLoadBytes(input, at: hashWordBytes, count: count - hashWordBytes)
+	return hashShortFold(hashLoadWord(input, at: 0), rest: rest, count: count, seed: seed)
+end 'hashWholeText'
+
+// entryBytesReadWord is the width bytes from an index as a word, the first the most significant where bigEndian, or
+// indexOutOfBounds when they are not all inside the array.
+function entryBytesReadWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a read of an ordered word")
+	let at = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	let width = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
+	let bigEndian = argNum(vm, f: f, x: x, i: 3) != 0
+	let length = vm.h.bufferAt(vm.h.oDataAt(b)).count()
+	if at >= length or length - at < width 'outside'
+		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorIndexOutOfBounds))
+		return
+	end 'outside'
+	try errorWord(vm, f: f, x: x, word: 0)
+	var word = 0 as HashWord
+	for i in 0 upto width 'bytes'
+		word = word or (((try vm.h.bufferAt(vm.h.oDataAt(b)).get(try at + i otherwise panic("interp: an ordered word past memory")) otherwise panic("bufferAt: index out of range")) as HashWord) shl orderedWordShift(i, width: width, bigEndian: bigEndian))
+	end 'bytes'
+	giveNum(vm, x: x, n: ir.wordOfBits(word as Count))
+end 'entryBytesReadWord'
+
+// entryBytesAppendWord appends the width low bytes of a word, the most significant first where bigEndian.
+function entryBytesAppendWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "an append of an ordered word")
+	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)) as HashWord
+	let width = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
+	let bigEndian = argNum(vm, f: f, x: x, i: 3) != 0
+	try restructure(vm, o: b)
+	for i in 0 upto width 'bytes'
+		vm.h.bufferAt(vm.h.oDataAt(b)).push(orderedWordByte(word, index: i, width: width, bigEndian: bigEndian))
+	end 'bytes'
+end 'entryBytesAppendWord'

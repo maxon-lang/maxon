@@ -37,7 +37,7 @@ commit its pinned seed refuses.
 
 **The seed chain is how a refusal is found:** `scripts/land.sh verdict [<commit>]` (default `HEAD`) is the
 plan's verdict, run locally. In a git worktree at `temp/land-verdict/tree`, the seed the commit pins builds the
-commit for every native lane of `maxon-bin/targets.tsv` on this one machine: this host's lane first, with
+commit for every native lane of `scripts/targets/targets.tsv` on this one machine: this host's lane first, with
 `scripts/build-from-seed.sh`, then each other lane's `maxon-bin` with `--target`, one after another. The first
 lane that fails ends it, named with its build's tail. A refusal is that failure, whose message names the lane
 (`… refuses <commit> on <lane>`); any other failure, such as fetching the seed, is the run's own error. Its
@@ -133,7 +133,7 @@ with either key anywhere else fails the plan: `move it into the final paragraph`
 2. **credential** (`main` only) mints the landing App's token and drops it, so a missing or
    under-permissioned App fails before anything is published.
 3. **chain** walks the chain, checks out `S` as pushed and runs `scripts/freeze-seed.sh`, which builds `maxon-bin`
-   for every native target in `maxon-bin/targets.tsv` with the chain's last compiler and packages each as
+   for every native target in `scripts/targets/targets.tsv` with the chain's last compiler and packages each as
    `maxon-<tag>-<target>` (in the table's `archive` format, the binary alone) with `SHA256SUMS` and
    `NOTES.md`.
 4. **prove** runs on every native lane's own runner: `scripts/fetch-seed.sh <tag> <lane> --from=<dist>`, then
@@ -330,9 +330,9 @@ live within minutes.
 
 ---
 
-## Targets are rows of `maxon-bin/targets.tsv`
+## Targets are rows of `scripts/targets/targets.tsv`
 
-Every target the compiler accepts is one row of `maxon-bin/targets.tsv`, and the compiler, the scripts, the
+Every target the compiler accepts is one row of `scripts/targets/targets.tsv`, and the compiler, the scripts, the
 workflows and the installers read their targets from it. It is TAB-separated with a header row, `-` marks an
 empty cell, and a cell that holds several values is a comma list. Readers find a column by its header name.
 
@@ -432,7 +432,7 @@ rebuilds.
 
 | | |
 |---|---|
-| **Homebrew** | `installer/homebrew/generate.sh` → `dist/homebrew/maxon.rb`, for the targets whose `channels` cell in `maxon-bin/targets.tsv` holds `homebrew`. `homebrew.yml` installs and `brew test`s it on each of them before committing it to `maxon-lang/homebrew-tap` as `Formula/maxon.rb`. ⛔ Installs as `maxon-lang/tap/maxon` and cannot be shortened: bare `maxon` is Maxon Computer's **cask**. |
+| **Homebrew** | `installer/homebrew/generate.sh` → `dist/homebrew/maxon.rb`, for the targets whose `channels` cell in `scripts/targets/targets.tsv` holds `homebrew`. `homebrew.yml` installs and `brew test`s it on each of them before committing it to `maxon-lang/homebrew-tap` as `Formula/maxon.rb`. ⛔ Installs as `maxon-lang/tap/maxon` and cannot be shortened: bare `maxon` is Maxon Computer's **cask**. |
 | **Docker** | `installer/docker/Dockerfile`, built by `docker.yml` from the release's own archives into `ghcr.io/maxon-lang/maxon` — `debian` (the default) and `distroless` variants, for each target whose `channels` cell holds `docker`, on the platform its `docker` column names, each built on its own runner and tested before anything is pushed. Tags `X.Y.Z` and `X.Y` (plus `X` from 1.0), with `-distroless` for the second variant; `latest` and `distroless` move only when the version is the newest release. ⚠ GHCR creates the package private: make it public once, in the organisation's package settings. |
 | **VS Code** | `vscode-extension/`, published to the Marketplace and Open VSX from the same `.vsix`. Its version is a calendar version, `YEAR.MONTH.PATCH` (`2026.9.0`), independent of the compiler's so the two are never confused: a release takes the month it ships in, a second that month bumps PATCH, no leading zeros. `scripts/extension-release-gate.sh` refuses a changed extension whose version did not move. |
 

@@ -1,0 +1,119 @@
+// The handler of a 10 ms ticker's first tick ends 35 ms after the tick, so the ticks of 20, 30 and 40 ms pass while it runs:
+// its next(m) arms the first tick of the grid past now, so the ticks missed are skipped and none is fired at once for being
+// late, as Go's Ticker would fire the one its channel kept. The tick after it, handled at once, is the next of the grid.
+// Whatever the wake's lateness, which this test does not bound (a manual test holds the next tick at grid tick 5 and the
+// one after at 6 when the timers or the event wait change), each comes at or after the first grid point past its next(m),
+// read in whole milliseconds from the test's start, at or before which the grid starts: the second tick at grid tick 4 or
+// later and after the late handler ended, the third after the second. The ticker is cancelled at its third tick, and
+// nothing is left.
+//> a 35 ms handler of a 10 ms ticker: the next tick on the first grid point after the handler, none at once, then the next
+export typealias Amount = int(0 to 1000000)
+
+typealias Tickers = Array with Ticker
+
+// period is the ticker's, and lateBy how long after its tick the first tick's handler ends.
+let period = 10 as DurationMs
+
+let lateBy = 35 as DurationMs
+
+service Pacer implements Ends
+	var tickers as Tickers
+	var start as InstantMs
+	var ticks as Amount
+	var second as DurationMs
+	var third as DurationMs
+	var firstCall as DurationMs
+	var secondCall as DurationMs
+
+	static function create() returns Self
+		return Self{tickers: Tickers.create(0), start: Clock.nowMs(), ticks: 0, second: 0, third: 0, firstCall: 0, secondCall: 0}
+	end 'create'
+
+	export function begin(mutates self) returns Amount
+		self.start = Clock.nowMs()
+		self.tickers.push(Ticker.notifyEvery(period, message: self.handle.post(Pacer.Message.tick)))
+		return 0
+	end 'begin'
+
+	export function tick(mutates self)
+		let at = Clock.elapsedMs(self.start)
+		self.ticks = try self.ticks + 1 otherwise self.ticks
+		var t = try self.tickers.pop() otherwise panic("a tick with no ticker")
+		if self.ticks == 1 'late'
+			let until = period + lateBy
+			if at < until then sleep((until - at) as Milliseconds)
+		end 'late'
+		if self.ticks == 2 then self.second = at
+		if self.ticks == 3 'third'
+			self.third = at
+			t.cancel()
+			return
+		end 'third'
+		let called = Clock.elapsedMs(self.start)
+		if self.ticks == 1 'first'
+			self.firstCall = called
+		end 'first' else 'second'
+			self.secondCall = called
+		end 'second'
+		t.next(self.handle.post(Pacer.Message.tick))
+		self.tickers.push(t)
+	end 'tick'
+
+	export function isDone() returns bool
+		return self.ticks >= 3
+	end 'isDone'
+
+	// at is when the second or third tick came (which 2 or 3), or when the first or second tick's next(m) was called (which
+	// 1 or 4).
+	export function at(which Amount) returns DurationMs
+		if which == 1 then return self.firstCall
+		if which == 2 then return self.second
+		return self.third if which == 3 else self.secondCall
+	end 'at'
+
+	function finish(consumes self)
+		var ts = self.tickers
+		while ts.count() > 0 'cancel'
+			let t = ts.pop()
+			t.cancel()
+		end 'cancel'
+		ts.dropEmpty()
+	end 'finish'
+end 'Pacer'
+
+function atOf(p Pacer.handle, which Amount) returns DurationMs
+	let pending = try p.at(which) otherwise panic("a send to a service that runs")
+	return await pending
+end 'atOf'
+
+// onGrid is the first reading a tick may have after a next(m) read at c: c rounded up to a multiple of the period.
+function onGrid(c DurationMs) returns DurationMs
+	let up = try c + period - 1 otherwise c
+	return try up - up mod period otherwise c
+end 'onGrid'
+
+function main() returns ExitCode
+	let p = spawn Pacer.create()
+	let done = p.stopped()
+	let begun = try p.begin() otherwise panic("a send to a service that runs")
+	_ = await begun
+	while true 'wait'
+		let pending = try p.isDone() otherwise panic("a send to a service that runs")
+		if await pending then break
+		sleep(5)
+	end 'wait'
+	let firstCall = atOf(p, which: 1)
+	let second = atOf(p, which: 2)
+	let secondCall = atOf(p, which: 4)
+	let third = atOf(p, which: 3)
+	let afterHandler = second >= onGrid(firstCall) and firstCall >= period + lateBy and second >= 4 * period
+	if afterHandler and third >= onGrid(secondCall) and third >= second 'skipped'
+		print("a 35 ms handler of a 10 ms ticker: the next tick on the first grid point after the handler, none at once, then the next\n")
+	end 'skipped' else 'wrong'
+		print("a 35 ms handler of a 10 ms ticker: its next(m) at {firstCall} ms, the next tick at {second} ms, its next(m) at {secondCall} ms, then {third} ms\n")
+	end 'wrong'
+	p.handle.shutdown()
+	p.wait()
+	await done
+	return 0
+end 'main'

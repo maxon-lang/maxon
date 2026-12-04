@@ -29,55 +29,49 @@ The answers are the machine's own, so the case below asserts properties of them 
 ## Tests
 
 <!-- test: trust-store.system-roots-are-der-certificates -->
+<!-- skip: language difference: system trust is verified through the platform, as current Go does: there is no pool of system roots to read (maxon's TrustStore.systemRoots and SystemRoots are left out) (README, Where it differs from Maxon: System trust is verified through the platform, as current Go does: there is no pool of system roots to read) -->
 The machine holds at least one root, and every root is one DER `SEQUENCE` whose declared length is exactly the bytes that follow its header.
 ```maxon
 typealias DerSpan = int(0 to u32.max)
 
 let DerSequenceTag = 0x30
+
 let DerLongFormFlag = 0x80
+
 let DerLengthOctetsMask = 0x7F
+
 let DerOctetRadix = 256
 
 function declaredSpan(root ByteArray) returns DerSpan
 	let first = try root.get(1) otherwise return 0
 	let lengthOctets = (first and DerLengthOctetsMask) as DerSpan
-
 	if first < DerLongFormFlag 'shortForm'
 		return (first as DerSpan) + 2
 	end 'shortForm'
-
 	var length = 0 as DerSpan
-
 	for index in 0 upto lengthOctets 'eachLengthOctet'
 		let octet = try root.get((2 + index) as ElementIndex) otherwise return 0
 		length = length * DerOctetRadix + (octet as DerSpan)
 	end 'eachLengthOctet'
-
 	return length + 2 + lengthOctets
 end 'declaredSpan'
 
 function main() returns ExitCode
 	let roots = try TrustStore.systemRoots() otherwise return 1
 	print("count > 0: {roots.count() > 0}\n")
-
 	var allSequences = true
 	var allSized = true
-
 	for root in roots 'eachRoot'
 		let first = try root.get(0) otherwise return 2
-
 		if first != DerSequenceTag 'notASequence'
 			allSequences = false
 		end 'notASequence'
-
 		if declaredSpan(root) != (root.count() as DerSpan) 'wrongSize'
 			allSized = false
 		end 'wrongSize'
 	end 'eachRoot'
-
 	print("every entry starts with 0x30: {allSequences}\n")
 	print("every entry is exactly its declared length: {allSized}\n")
-
 	return 0
 end 'main'
 ```

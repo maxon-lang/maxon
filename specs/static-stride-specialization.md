@@ -103,18 +103,19 @@ The emitted code (`--emit-ir`) is the reading: `@total` is eight instructions pe
 with no call at all — which is also why its prologue saves none of `rbx`/`r12`/`r13`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray) returns Word
 	var t = 0 as Word
 	for v in a 'loop'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'loop'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		a.push(i * i)
 	end 'seed'
@@ -142,23 +143,24 @@ compares and the byte arm; the destructor question is answered statically for a 
 Every slot is written and read back, so a wrong width or a wrong address is a wrong exit code.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function fill(a WordArray, n Word)
+function fill(mutates a WordArray, n Word)
 	for i in 0 upto n 'each'
 		try a.set(i as ElementIndex, value: i * 3 + 1) otherwise panic("set: index out of range")
 	end 'each'
 end 'fill'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(0)
 	end 'seed'
 	fill(a, n: 5)
 	var seen = 0 as Word
 	for i in 0 upto 5 'check'
-		seen = seen + (try a.get(i) otherwise panic("get: index out of range"))
+		seen = try seen + (try a.get(i) otherwise panic("get: index out of range")) otherwise panic("out of range")
 	end 'check'
 	if seen != 35 'sum'
 		return 1
@@ -187,13 +189,13 @@ typealias Total = int(0 to u64.max)
 function sumBytes(b ByteArray) returns Total
 	var t = 0 as Total
 	for v in b 'loop'
-		t = t + v as Total
+		t = try t + v as Total otherwise panic("out of range")
 	end 'loop'
 	return t
 end 'sumBytes'
 
 function main() returns ExitCode
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	for i in 0 upto 10 'seed'
 		b.push(i as Byte)
 	end 'seed'
@@ -215,6 +217,7 @@ end 'main'
 ```
 
 <!-- test: a-packed-element-is-read-and-written-through-its-field-arm -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 A NEGATIVE `element_size@24` IS A WIDTH, NOT AN ERROR. `int(0 to 3)` packs four elements to the byte
 and stamps `-2`, which selects the two-bit arm — so the pass emits that one arm and nothing else. The
@@ -226,6 +229,7 @@ asserted, so a specialization that treated `-2` as a byte stride would read one 
 whole byte and answer wrong rather than merely slower.
 ```maxon
 typealias Q = int(0 to 3)
+
 typealias QArray = Array with Q
 
 function main() returns ExitCode
@@ -268,7 +272,9 @@ stride — and that is the shape the emitted code (`--emit-ir`) shows. `main`'s 
 element types are specialized as usual: the difference between the two is the whole rule.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias Byte = int(0 to 255)
+
 typealias Idx = int(0 to u64.max) implements ElementIndex
 
 type Bag uses Element
@@ -279,25 +285,27 @@ type Bag uses Element
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function add(value Element)
-		items.push(value)
+	function add(mutates self, value Element) where Element implements Copyable
+		items.push(value.clone())
 	end 'add'
 
-	function put(i Idx, value Element)
-		try items.set(i, value: value) otherwise panic("Bag.put: index out of range")
+	function put(mutates self, i Idx, value Element) where Element implements Copyable
+		try items.set(i, value: value.clone()) otherwise panic("Bag.put: index out of range")
 	end 'put'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias WordBag = Bag with Word
+
 typealias ByteBag = Bag with Byte
+
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
-	let w = WordBag.create()
+	var w = WordBag.create()
 	w.add(1000000)
 	w.add(2000000)
 	w.put(1, value: 3000000)
@@ -307,8 +315,7 @@ function main() returns ExitCode
 	if (try w.at(1) otherwise return 1) != 3000000 'wordSecond'
 		return 3
 	end 'wordSecond'
-
-	let b = ByteBag.create()
+	var b = ByteBag.create()
 	b.add(200)
 	b.add(7)
 	b.put(1, value: 255)
@@ -318,11 +325,10 @@ function main() returns ExitCode
 	if (try b.at(1) otherwise return 1) != 255 'byteSecond'
 		return 5
 	end 'byteSecond'
-
 	// The same element width reached DIRECTLY, where the stride is known and the fork is gone.
-	let direct = WordArray.create(0)
+	var direct = WordArray.create(0)
 	direct.push(9)
-	if (try direct.get(0) otherwise return 1) != 9 'directWord'
+	if (direct.get(0)) != 9 'directWord'
 		return 6
 	end 'directWord'
 	return 0
@@ -333,6 +339,7 @@ end 'main'
 ```
 
 <!-- test: a-substituted-container-field-is-byte-strided-as-it-is-typed -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 ⛔⛔ **THE RED-GATE CONTROL, AND THE PROGRAM THAT PINS THE RULE.** `Bag with Byte`'s `items` is
 declared `Array with Element` inside a SHARED generic body, and its record stamps `element_size@24` with the

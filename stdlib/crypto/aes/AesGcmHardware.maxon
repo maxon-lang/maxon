@@ -1,0 +1,51 @@
+#if arch(x64) or arch(arm64)
+	// The table size restates `AesGcmTableBytes` in `CryptoRuntime.maxon`, which reads the round count
+	// off the key block's length past it: another size is a wrong round count, and a guard ends the
+	// program only when that length is not one the guards accept.
+	let aesGcmHardwareTableBytes = 256
+
+	let aesGcmHardwareTagBytes = 16
+
+	let aesGcmHardwareTagRoom = ByteArray from [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+	let aesGcmHardwareScheduleHalfShift = 1
+
+	export typealias AesGcmKeyBlock = FixedArray with Byte
+
+	export function aesGcmHardwareKeys(schedule AesSchedule) returns AesGcmKeyBlock
+		var keys = AesGcmKeyBlock.create(aesGcmHardwareTableBytes + (schedule.count() shr aesGcmHardwareScheduleHalfShift))
+		__Builtins.aesGcmInit(keys, schedule)
+		return keys
+	end 'aesGcmHardwareKeys'
+
+	export function aesGcmHardwareSealInto(mutates output ByteArray, at ElementIndex, keys AesGcmKeyBlock, nonce ArrayView with Byte, plaintext ArrayView with Byte, additionalData ArrayView with Byte)
+		// The sealed bytes are made room for by a copy of the plaintext and of the tag's room, which the routine overwrites:
+		// one copy, where a resize's fill of zeros and the routine's writing over them would be two passes.
+		output.resize(at)
+		output.append(plaintext.toArray())
+		output.append(aesGcmHardwareTagRoom)
+		__Builtins.aesGcmSeal(output, at, keys, nonce, additionalData, plaintext)
+	end 'aesGcmHardwareSealInto'
+
+	// aesGcmHardwareSealRange seals buffer's bytes from from to until where they are and writes the tag from until, which
+	// sealInPlace has made sure the buffer holds.
+	export function aesGcmHardwareSealRange(mutates buffer ByteArray, from ElementIndex, until ElementIndex, keys AesGcmKeyBlock, nonce ArrayView with Byte, additionalData ArrayView with Byte)
+		__Builtins.aesGcmSealRange(buffer, from, until, keys, nonce, additionalData)
+	end 'aesGcmHardwareSealRange'
+
+	// aesGcmHardwareOpenRange is whether the tag that ends buffer's bytes from from to until is right, and only where it is
+	// opens the bytes before it where they are: the routine writes nothing when the tag is wrong.
+	export function aesGcmHardwareOpenRange(mutates buffer ByteArray, from ElementIndex, until ElementIndex, keys AesGcmKeyBlock, nonce ArrayView with Byte, additionalData ArrayView with Byte) returns bool
+		return __Builtins.aesGcmOpenRange(buffer, from, until, keys, nonce, additionalData)
+	end 'aesGcmHardwareOpenRange'
+
+	export function aesGcmHardwareOpen(keys AesGcmKeyBlock, nonce ArrayView with Byte, sealed ArrayView with Byte, additionalData ArrayView with Byte, ciphertextBytes Count) returns ByteArray throws aead.AeadError
+		// The plaintext is made of a copy of the ciphertext, which the routine overwrites: one copy, where a new byte array
+		// of zeros and the routine's writing over them would be two passes.
+		var plaintext = try sealed.slice(0, endIndex: ciphertextBytes).toArray() otherwise panic("aesGcmHardwareOpen: the ciphertext lies in the sealed bytes")
+		if not __Builtins.aesGcmOpen(plaintext, aesHardwareFirstByte, keys, nonce, additionalData, sealed) 'forged'
+			throw aead.AeadError.authenticationFailed
+		end 'forged'
+		return plaintext
+	end 'aesGcmHardwareOpen'
+#endif

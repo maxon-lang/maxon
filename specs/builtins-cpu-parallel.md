@@ -246,6 +246,7 @@ end 'main'
 ```
 
 <!-- test: builtins-cpu-parallel.cpu-count-agrees-with-a-child-environment -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 **THE ONE DISCRIMINATOR AGAINST A CONSTANT.** Spawn `cmd /c echo %NUMBER_OF_PROCESSORS%` and read
 the environment Windows gave the child — a second reading of the same fact through a mechanism that
@@ -256,6 +257,7 @@ about whether this machine has one processor, which a fixed `1` cannot do on any
 The child is waited on and both structs released, so the case is leak-clean.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -366,6 +368,7 @@ error E3104: <fragment>:4:6: 'MachinePin.release' lowers to the runtime entry '_
 ```
 
 <!-- test: builtins-cpu-parallel.the-raw-pin-pair-is-refused-on-wasm -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 `Scheduler.pinToMachine()`, `Scheduler.unpinFromMachine()` and `Scheduler.currentMachine()` are refused on WASI at their
 own spans for the same reason.
@@ -374,7 +377,6 @@ function main() returns ExitCode
 	if not Scheduler.pinToMachine() 'refused'
 		return 1
 	end 'refused'
-
 	Scheduler.unpinFromMachine()
 	return Scheduler.currentMachine() as ExitCode
 end 'main'
@@ -416,6 +418,7 @@ end 'main'
 ```
 
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-is-one-under-async -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 <!-- tier: stdlib -->
 **THE CASE THAT SAYS THE COUNTER IS MAINTAINED, AND READS 1 UNLESS THE MONITOR ACTED.** A program that
 spawns two coroutines, runs them and awaits them observes one worker M, or the system monitor stepped in: a
@@ -438,6 +441,7 @@ can spell it because its copy sits in the Documentation section, above `## Tests
 markers.
 ```maxon
 function work(n ExitCode) returns ExitCode
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	__Builtins.parallelBoundary()
 	return n + 1
 end 'work'
@@ -497,6 +501,8 @@ end 'main'
 ```
 
 <!-- test: builtins-cpu-parallel.error.the-per-processor-counters-are-refused-off-their-substrate -->
+<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (README, Where it differs from Maxon: there is no currentStackBytes) -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 ⛔⛔ **THE PER-PROCESSOR COUNTERS ARE REFUSED WITH `E3104`, NOT LEFT TO THE BACKEND.** Off its substrate a
@@ -539,12 +545,12 @@ function main() returns ExitCode
 	let c8 = __Builtins.schedIdleProcessorCount()
 	let c9 = __Builtins.schedGtRecordsCarved()
 	let c10 = __Builtins.schedParkWakeCount()
+	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (README, Where it differs from Maxon: there is no currentStackBytes)
 	let c11 = __Builtins.gtStackBytes()
 	let c12 = __Builtins.schedNetpollBlockCount()
 	let c13 = __Builtins.schedTimerScanStepCount()
 	let c14 = __Builtins.schedSyscallCount()
 	let c15 = __Builtins.schedProcessorCount()
-
 	return (c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 + c14 + c15) as ExitCode
 end 'main'
 ```
@@ -574,15 +580,15 @@ one that follows the wait, and the wait answers 0. wasm32-wasi has no green thre
 ```maxon
 typealias Greetings = int(0 to 1000)
 
-type Greeter
+service Greeter
 	var greeted as Greetings
 
 	static function create() returns Self
 		return Self{greeted: 0}
 	end 'create'
 
-	export function greet(times Greetings)
-		self.greeted = self.greeted + times
+	export function greet(mutates self, times Greetings)
+		self.greeted = try self.greeted + times otherwise panic("out of range")
 		sleep(20)
 		print("greeted {self.greeted}\n")
 	end 'greet'
@@ -591,8 +597,8 @@ end 'Greeter'
 function main() returns ExitCode
 	let greeter = spawn Greeter.create()
 	try greeter.greet(2) otherwise panic("an open mailbox with room takes the send")
-	greeter.shutdown()
-
+	greeter.handle.shutdown()
+	greeter.wait()
 	let outstanding = Scheduler.quiesce()
 	print("quiesced {outstanding}\n")
 	return 0
@@ -614,12 +620,10 @@ has no green threads.
 ```maxon
 function main() returns ExitCode
 	sleep(1)
-
 	if not Scheduler.pinToMachine() 'refused'
 		print("refused\n")
 		return 1
 	end 'refused'
-
 	let pinned = Scheduler.currentMachine()
 	sleep(10)
 	let resumed = Scheduler.currentMachine()
@@ -643,7 +647,6 @@ pin that another owner of the same thread took.
 ```maxon
 function main() returns ExitCode
 	Scheduler.unpinFromMachine()
-
 	return 0
 end 'main'
 ```
@@ -655,6 +658,7 @@ fatal error: a machine pin was released by a green thread that holds none
 ```
 
 <!-- test: builtins-cpu-parallel.a-pinned-service-outlives-main-and-resumes-on-its-machine -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 A service pins itself to the machine that runs it and parks on timers until `main` publishes a release. That
 machine is the main one, so it waits for its pinned thread while another machine runs `main` to its end, and the
@@ -664,11 +668,13 @@ the machine it parked on, and the program exits 0 with nothing leaked. The relea
 last line after `main`'s, so no timer is compared to how long `main` takes to get there.
 ```maxon
 typealias Count = int(0 to 1000)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ReleaseCell = SharedValue with bool
 
 let releasePollMs = 1
 
-type Holder
+service Holder
 	let released as ReleaseCell
 	var held as Count
 
@@ -681,14 +687,11 @@ type Holder
 			print("refused\n")
 			return
 		end 'refused'
-
 		let parkedOn = Scheduler.currentMachine()
 		print("the pinned service parks\n")
-
 		while not self.released.current() 'untilReleased'
 			sleep(releasePollMs)
 		end 'untilReleased'
-
 		self.held = self.held + 1
 		print("the pinned service resumed on its own machine {Scheduler.currentMachine() == parkedOn}\n")
 		Scheduler.unpinFromMachine()

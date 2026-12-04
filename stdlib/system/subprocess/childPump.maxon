@@ -1,0 +1,270 @@
+// maxon's helpers/stream/childPump.maxon, written here: maxon reads each stream in a `ChildLineReader` service and awaits
+// its replies; here a read is a coroutine that the reader moves into and comes back out of with the line, so the pump is a
+// plain record that needs no service (README, "Where it differs from Maxon"). The names, the behaviour and the edge cases
+// are maxon's.
+
+public let DefaultPumpWaitMs = 1000 as clock.DurationMs
+
+public union PumpEvent
+	said(stream StdioStream, text String)
+	closed(stream StdioStream)
+	broke(stream StdioStream, reason String)
+	silent
+	exhausted
+
+	public function deliverTo(mutates sink Sink) uses Sink where Sink implements ChildLineSink
+		match self 'event'
+			said(stream, text) then sink.heard(stream, text: text)
+			broke(stream, reason) then sink.broken(stream, reason: reason)
+			closed or
+			silent or
+			exhausted then break
+		end 'event'
+	end 'deliverTo'
+end 'PumpEvent'
+
+public interface ChildLineSink
+	function heard(mutates self, stream StdioStream, text String)
+	function broken(mutates self, stream StdioStream, reason String)
+end 'ChildLineSink'
+
+public enum TailEnd
+	drained
+	stillOpen
+end 'TailEnd'
+
+// What one of the pump's coroutines gives back: a read, with the reader it moved into it and the event it made, or the end
+// of a tick or of a wait for the child's stdin, which carry nothing.
+union Arrival
+	read(reader ChildOutputReader, event PumpEvent)
+	passed
+end 'Arrival'
+
+typealias PumpPromise = Promise with Arrival
+
+typealias PumpPromiseArray = Array with PumpPromise
+
+let FirstSlot = 0
+
+let TickSlot = FirstSlot
+
+function readLineFrom(consumes reader ChildOutputReader, which StdioStream) returns Arrival
+	var owned = reader
+	let read = try owned.readLineWithin(stream.StreamMessageCap) otherwise (e) 'broken'
+		let reason = e.displayReason()
+		return Arrival.read(owned, event: PumpEvent.broke(which, reason: reason))
+	end 'broken'
+	let event = match consumes read 'read'
+		line(text) gives PumpEvent.said(which, text: text)
+		ended gives PumpEvent.closed(which)
+		pastTheCap gives PumpEvent.broke(which, reason: "a line ran past the reader's cap")
+	end 'read'
+	return Arrival.read(owned, event: event)
+end 'readLineFrom'
+
+function pumpedTick(waitMs clock.DurationMs) returns Arrival
+	sleep.sleep(waitMs as sleep.Milliseconds)
+	return Arrival.passed
+end 'pumpedTick'
+
+function stdinWritable(consumes watch StdinWatch, blockedPasses BlockedPasses) returns Arrival
+	watch.untilWritable(blockedPasses)
+	return Arrival.passed
+end 'stdinWritable'
+
+function nextBlockedPass(passes BlockedPasses) returns BlockedPasses
+	return passes if passes == BlockedPassesMax else (passes + 1) as BlockedPasses
+end 'nextBlockedPass'
+
+public type ChildPump
+	var arrivals as PumpPromiseArray
+	var watching as bool
+	var blockedPasses as BlockedPasses
+
+	public static function of(mutates child StreamingSubprocess) returns ChildPump throws MxSubprocessError
+		let stdout = try child.takeStdout()
+		let stderr = try child.takeStderr()
+		var arrivals = PumpPromiseArray.create(0)
+		arrivals.push(async readLineFrom(stdout, which: StdioStream.stdout))
+		arrivals.push(async readLineFrom(stderr, which: StdioStream.stderr))
+		return Self{arrivals: arrivals, watching: false, blockedPasses: BlockedPassesNone}
+	end 'of'
+
+	export function watchStdin(mutates self, child StreamingSubprocess, progressed bool) throws MxSubprocessError
+		if progressed then self.blockedPasses = BlockedPassesNone
+		if self.watching then return
+		let watch = try child.stdinWatch()
+		self.blockedPasses = nextBlockedPass(self.blockedPasses)
+		let passes = self.blockedPasses
+		self.arrivals.insert(FirstSlot, value: async stdinWritable(watch, blockedPasses: passes))
+		self.watching = true
+	end 'watchStdin'
+
+	function unwatchStdin(mutates self)
+		if not self.watching then return
+		let watch = try self.arrivals.remove(FirstSlot) otherwise panic("ChildPump.unwatchStdin: a watch holds the first slot")
+		watch.cancel()
+		self.watching = false
+	end 'unwatchStdin'
+
+	public function poll(mutates self) returns PumpEvent
+		return self.takeCompleted(true)
+	end 'poll'
+
+	public function pollWithoutRearming(mutates self) returns PumpEvent
+		return self.takeCompleted(false)
+	end 'pollWithoutRearming'
+
+	function takeCompleted(mutates self, rearming bool) returns PumpEvent
+		if self.arrivals.count() == self.watchWidth() then return PumpEvent.exhausted
+		for slot in FirstSlot upto self.arrivals.count() 'eachArrival'
+			if (try self.arrivals.get(slot) otherwise panic("arrivals: index out of range")).isComplete() then return self.settle(slot, rearming: rearming, watchSlot: FirstSlot)
+		end 'eachArrival'
+		return PumpEvent.silent
+	end 'takeCompleted'
+
+	public function next(mutates self, waitMs clock.DurationMs = DefaultPumpWaitMs) returns PumpEvent
+		let arrived = self.poll()
+		match arrived 'arrived'
+			silent then break
+			said or
+			closed or
+			broke or
+			exhausted then return arrived
+		end 'arrived'
+		if waitMs == 0 then return arrived
+		self.arrivals.insert(TickSlot, value: async pumpedTick(waitMs))
+		let ready = self.arrivals.awaitAny()
+		if ready != TickSlot 'aReaderSpoke'
+			let event = self.settle(ready, rearming: true, watchSlot: TickSlot + 1)
+			self.dropTick()
+			return event
+		end 'aReaderSpoke'
+		self.dropTick()
+		return self.poll()
+	end 'next'
+
+	public function nextWithin(mutates self, waitMs clock.DurationMs, started InstantMs, deadlineMs clock.DurationMs) returns PumpEvent
+		let remaining = Clock.remainingMs(started, deadlineMs: deadlineMs)
+		return self.next(waitMs if waitMs < remaining else remaining)
+	end 'nextWithin'
+
+	function watchWidth() returns Count
+		return 1 if self.watching else 0
+	end 'watchWidth'
+
+	function settle(mutates self, slot ElementIndex, rearming bool, watchSlot ElementIndex) returns PumpEvent
+		let arrived = try self.arrivals.remove(slot) otherwise panic("ChildPump.settle: the slot is inside the array")
+		let arrival = await arrived
+		if self.watching and slot == watchSlot 'stdinWritable'
+			self.watching = false
+			match consumes arrival 'watch'
+				passed then return PumpEvent.silent
+				read panic("ChildPump.settle: the stdin watch's slot held a read")
+			end 'watch'
+		end 'stdinWritable'
+		match consumes arrival 'arrival'
+			read(reader, event) then return self.settleRead(reader, event: event, rearming: rearming)
+			passed panic("ChildPump.settle: a tick was settled as a stream's read")
+		end 'arrival'
+	end 'settle'
+
+	function settleRead(mutates self, consumes reader ChildOutputReader, consumes event PumpEvent, rearming bool) returns PumpEvent
+		match event 'event'
+			said(stream, _) then self.rearm(reader, stream: stream, rearming: rearming)
+			closed or
+			broke then break
+			silent or
+			exhausted then panic("ChildPump.settle: a stream's reader answered {event.name}")
+		end 'event'
+		return event
+	end 'settleRead'
+
+	// A stream left unread drops its reader, and with it what the reader holds: the pump only polls without rearming on its
+	// way to its release.
+	function rearm(mutates self, consumes reader ChildOutputReader, stream StdioStream, rearming bool)
+		if not rearming then return
+		self.arrivals.push(async readLineFrom(reader, which: stream))
+	end 'rearm'
+
+	function dropTick(mutates self)
+		let tick = try self.arrivals.remove(TickSlot) otherwise panic("ChildPump.dropTick: the tick holds the first slot")
+		tick.cancel()
+	end 'dropTick'
+
+	// A cancel ends a read that is parked on the child's stream at once, so the pump stops whether or not the streams have
+	// ended.
+	public function stop(consumes self)
+		var pump = self
+		while pump.arrivals.count() > 0 'cancelling'
+			let pending = pump.arrivals.remove(0)
+			pending.cancel()
+		end 'cancelling'
+	end 'stop'
+
+	public function release(consumes self, mutates child StreamingSubprocess)
+		self.stop()
+		child.release()
+	end 'release'
+end 'ChildPump'
+
+public type PumpTail
+	let began as InstantMs
+	let silenceMs as clock.DurationMs
+	let capMs as clock.DurationMs
+
+	public static function begin(silenceMs clock.DurationMs, capMs clock.DurationMs) returns Self
+		return Self{began: Clock.nowMs(), silenceMs: silenceMs, capMs: capMs}
+	end 'begin'
+
+	public function drainAndRelease(consumes pump ChildPump, mutates child StreamingSubprocess, mutates into Sink) uses Sink returns TailEnd where Sink implements ChildLineSink
+		var pumping = pump
+		let tail = self.drain(pumping, into: into)
+		pumping.release(child)
+		return tail
+	end 'drainAndRelease'
+
+	public function drainAndEndHolders(consumes pump ChildPump, mutates child StreamingSubprocess, mutates into Sink) uses Sink returns SurvivorEnd where Sink implements ChildLineSink
+		var pumping = pump
+		let survivors = match self.drain(pumping, into: into) 'tail'
+			drained gives SurvivorEnd.noneHeld
+			stillOpen gives SurvivorEnd.ended(child.endTree())
+		end 'tail'
+		pumping.release(child)
+		return survivors
+	end 'drainAndEndHolders'
+
+	function drain(mutates pump ChildPump, mutates into Sink) uses Sink returns TailEnd where Sink implements ChildLineSink
+		// First: a finished watch settles as `silent`, which ends the tail early. A `PumpEvent` arm
+		// for it would be unreachable to every consumer outside this module, which cannot watch.
+		pump.unwatchStdin()
+		while Clock.remainingMs(self.began, deadlineMs: self.capMs) > 0 'untilTheCap'
+			let event = pump.nextWithin(self.silenceMs, started: self.began, deadlineMs: self.capMs)
+			event.deliverTo(into)
+			match event 'event'
+				said or
+				closed or
+				broke then continue
+				silent then return TailEnd.stillOpen
+				exhausted then return TailEnd.drained
+			end 'event'
+		end 'untilTheCap'
+		return self.absorbWhatHasArrived(pump, into: into)
+	end 'drain'
+
+	function absorbWhatHasArrived(mutates pump ChildPump, mutates into Sink) uses Sink returns TailEnd where Sink implements ChildLineSink
+		var leftUnread = false
+		while true 'onePass'
+			let event = pump.pollWithoutRearming()
+			event.deliverTo(into)
+			match event 'event'
+				said then leftUnread = true
+				closed or
+				broke then continue
+				silent then return TailEnd.stillOpen
+				exhausted then return TailEnd.stillOpen if leftUnread else TailEnd.drained
+			end 'event'
+		end 'onePass'
+		panic("PumpTail.absorbWhatHasArrived: the pass is left only by a return")
+	end 'absorbWhatHasArrived'
+end 'PumpTail'

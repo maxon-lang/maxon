@@ -1,0 +1,51 @@
+// The log sink of a custom writer, `__LogSink with W` (runtime/logsinks.maxon): the runtime keeps the writer's box in the sink's
+// record from open to take, and a write takes the sink's lock, calls W's own write on the box it lends, directly, and gives the
+// lock back. rt.log.enter and rt.log.leave have no row of their own, so this lowering is the only code that calls them.
+
+// logWriterType is the writer type of a call of a custom log sink's function, at the type arguments the code is bound to.
+function logWriterType(l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns ast.TypeID
+	let written = try c.info.typeArgs.get(0) otherwise panic("lower: a log sink's call has no writer type")
+	return applyType(l, p: p, ms: ms, t: written)
+end 'logWriterType'
+
+// lowerLogSinkOpen moves the writer into a new sink and gives the sink's id: the writer comes as the call's consumed argument, in a
+// box of its own where a variable holds its words in place (argValue), which the sink keeps.
+function lowerLogSinkOpen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let writer = try args.get(0) otherwise panic("a log sink's open takes a writer, which the checker has seen")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtLogOpen, kind: IrKind.kindScalar, args: argsOf1(writer))
+end 'lowerLogSinkOpen'
+
+// lowerLogSinkTake ends the sink and gives its writer back, its words copied out of the box where a variable holds them in place.
+function lowerLogSinkTake(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let id = try args.get(0) otherwise panic("a log sink's take takes its id, which the checker has seen")
+	let box = entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtLogTake, kind: IrKind.kindManaged, args: argsOf1(id))
+	let t = logWriterType(l, p: p, ms: ms, c: c)
+	return unboxed(l, p: p, ms: ms, v: box, t: t)
+end 'lowerLogSinkTake'
+
+// lowerLogSinkWrite is rt.log.enter, then, where it lent the writer's box, the direct call of the writer type's write on it
+// with the bytes, then rt.log.leave. The write throws nothing (check.checkLogSinkWriteArgs), so its normal end is the one way
+// on from the call; a panic inside it ends the process with the lock held.
+function lowerLogSinkWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let id = try args.get(0) otherwise panic("a log sink's write takes its id, which the checker has seen")
+	let bytes = try args.get(1) otherwise panic("a log sink's write takes its bytes, which the checker has seen")
+	var refused = diag.ErrorList.create(0)
+	let found = logSinkWriter(p, ms: ms, module: l.module, site: c.node, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs, errs: refused)
+	if not found.isSome() then panic("lower: a log sink's writer was refused after its module's instances were found")
+	let method = checkedCallee(l, p: p, ms: ms, target: found.unwrap())
+	let site = siteOf(l, p: p, node: c.node)
+	let t = logWriterType(l, p: p, ms: ms, c: c)
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	let box = entry(l, p: p, site: site, symbol: Rt.rtLogEnter, kind: kind, args: argsOf1(id))
+	let write = l.b.newBlock()
+	let after = l.b.newBlock()
+	let zero = konst(l, value: 0 as Word)
+	let entered = compare(l, op: CmpOp.cmpNe, a: box, b: zero, unsigned: true)
+	l.b.terminate(l.cur, t: newBranch(entered, ifTrue: write, ifFalse: after))
+	l.cur = write
+	emitCall(l, p: p, ms: ms, dst: noReg, target: method, args: argsOf2(box, b: bytes))
+	entryVoid(l, p: p, site: site, symbol: Rt.rtLogLeave, args: argsOf1(id))
+	goTo(l, target: after)
+	l.cur = after
+	return konst(l, value: 0 as Word)
+end 'lowerLogSinkWrite'

@@ -1,0 +1,664 @@
+/// Hash map on the design of Go's (`internal/runtime/maps`): slots in groups of eight, each group with a control word that
+/// tells which of its slots hold a key, the keys and their values side by side, and tables found through a directory by
+/// the top bits of the hash, so the map grows one table at a time and never rehashes the whole of it.
+/// @category Collections
+// A map literal makes a Map by its static `init`, which the compiler finds by name (BuiltinDictionaryLiteral).
+
+// MapError - errors for dictionary/map operations
+public enum MapError implements Error
+	keyNotFound
+	keyAlreadyExists
+end 'MapError'
+
+// Occupied entries. An entry needs a slot, so this is bounded by the slots a map can have, which is 2^63 at most.
+public typealias EntryCount = int(0 to 9223372036854775808) implements Count
+
+// MapHash is a key's hash spread over 64 bits under the map's seed: its top bits choose a table, the bits from the eighth
+// up choose the group a probe starts at, and the low seven tell the keys of a group apart.
+typealias MapHash = bits(64)
+
+// ControlWord is a group's control word, a byte for each of its slots from the low byte up: the low seven bits of the
+// hash of the key the slot holds, whose top bit is clear, or the mark of an empty or a deleted slot, whose top bit is set.
+typealias ControlWord = bits(64)
+
+// A table has at most maxTableCapacity slots, so these index its groups (maxTableCapacity / groupSlots of them), the slots
+// of a group and its slots, and count its slots.
+typealias GroupIndex = int(0 to 127) implements Count
+
+typealias SlotInGroup = int(0 to 7) implements Count
+
+typealias TableSlot = int(0 to 1023) implements Count
+
+typealias TableCount = int(0 to 1024) implements Count
+
+// Depth is how many top bits of a hash a directory reads (the map's global depth) or a table is chosen by (its local
+// depth).
+typealias Depth = int(0 to 64) implements Count
+
+let groupSlots = 8
+
+let slotInGroupMask = 7
+
+let maxTableCapacity = 1024
+
+// A table grows when the slots its entries and tombstones take pass maxGroupLoad of every groupSlots.
+let maxGroupLoad = 7
+
+// A table's tombstones are pruned only when they are at least a tenth of its slots, and only when a tenth of its slots
+// can be freed, so that the walk of every entry that pruning is pays for itself.
+let pruneShare = 10
+
+let hashBits = 64
+
+let emptyControl = 0x80 as ControlWord
+
+let deletedControl = 0xFE as ControlWord
+
+let controlLowBits = 0x0101010101010101 as ControlWord
+
+let controlHighBits = 0x8080808080808080 as ControlWord
+
+let emptyGroup = 0x8080808080808080 as ControlWord
+
+let controlByteMask = 0xFF as ControlWord
+
+let controlByteBits = 8
+
+// The shift that brings the bit of an empty mark onto the bit of a full slot's top, which a deleted mark also has set.
+let emptyMarkShift = 6
+
+let hashLowMask = 0x7F as MapHash
+
+// h1Shift drops the low seven bits, which the control bytes hold, from the bits a probe starts at.
+let h1Shift = 7
+
+// A set of hits has the top bit of each matching slot's byte set, so the zeros below the lowest one, shifted down by
+// slotOfBitShift, are that slot's index: the hits are read with no loop.
+let slotOfBitShift = 3
+
+// spread multiplies a key's hash under the seed by an odd constant and folds the high half of the product onto the low,
+// so every bit of the 64 depends on every bit of the hash: the table, the group and the control byte are all of it.
+let hashMultiplier = 0x9E3779B97F4A7C15 as MapHash
+
+let hashFoldShift = 32
+
+function spread(hash core.HashValue, seed MapHash) returns MapHash
+	let mixed = ((hash as MapHash) xor seed) * hashMultiplier
+	return mixed xor (mixed shr hashFoldShift)
+end 'spread'
+
+// controlOf is the control byte of a slot that holds a key of hash.
+function controlOf(hash MapHash) returns ControlWord
+	return (hash and hashLowMask) as ControlWord
+end 'controlOf'
+
+// matchControl is the slots of a group whose control byte is control: a set top bit of each one's byte. A byte below a
+// matching one may match falsely, which only costs a comparison of its key.
+function matchControl(group ControlWord, control ControlWord) returns ControlWord
+	let v = group xor (controlLowBits * control)
+	return ((v - controlLowBits) and not v) and controlHighBits
+end 'matchControl'
+
+function matchEmpty(group ControlWord) returns ControlWord
+	return (group and not (group shl emptyMarkShift)) and controlHighBits
+end 'matchEmpty'
+
+function matchEmptyOrDeleted(group ControlWord) returns ControlWord
+	return group and controlHighBits
+end 'matchEmptyOrDeleted'
+
+function matchFull(group ControlWord) returns ControlWord
+	return (not group) and controlHighBits
+end 'matchFull'
+
+// firstMatch is the first slot of a set of hits that is not empty.
+function firstMatch(hits ControlWord) returns SlotInGroup
+	let index = (__Builtins.trailingZeros(hits as Count) shr slotOfBitShift) and slotInGroupMask
+	return index as SlotInGroup
+end 'firstMatch'
+
+function withoutFirst(hits ControlWord) returns ControlWord
+	return hits and (hits - 1)
+end 'withoutFirst'
+
+function controlAt(group ControlWord, slot SlotInGroup) returns ControlWord
+	return (group shr (slot * controlByteBits)) and controlByteMask
+end 'controlAt'
+
+function withControl(group ControlWord, slot SlotInGroup, control ControlWord) returns ControlWord
+	let shift = slot * controlByteBits
+	return (group and not (controlByteMask shl shift)) or (control shl shift)
+end 'withControl'
+
+function groupOf(slot TableSlot) returns GroupIndex
+	return slot / groupSlots
+end 'groupOf'
+
+function slotInGroup(slot TableSlot) returns SlotInGroup
+	return slot and slotInGroupMask
+end 'slotInGroup'
+
+function slotAt(group GroupIndex, index SlotInGroup) returns TableSlot
+	return group * groupSlots + index
+end 'slotAt'
+
+// A probe visits a table's groups in the triangular sequence from the group its hash names: h, h + 1, h + 1 + 2, ...
+// modulo the number of groups, which is a power of two, so the sequence visits every group once in that many steps.
+function firstGroup(hash MapHash, mask GroupIndex) returns GroupIndex
+	return ((hash shr h1Shift) and (mask as MapHash)) as GroupIndex
+end 'firstGroup'
+
+function nextGroup(group GroupIndex, step GroupIndex, mask GroupIndex) returns GroupIndex
+	return (group + step) and mask
+end 'nextGroup'
+
+// MapTable is one table of a map: a power of two of groups, each a control word and groupSlots pairs of a key and its
+// value. Its growthLeft is how many empty slots inserts may still take before it grows: an entry and a tombstone both
+// keep a slot from a probe's end, so both count against its load.
+export type MapTable uses Key, Value where Key implements core.Hashable and core.Equatable
+	typealias Groups = __GroupMemory with Key, Value
+	var groups as Groups
+	// mask is one less than the number of groups, a power of two, so any bits `and` it are the index of a group.
+	var mask as GroupIndex
+	var used as TableCount
+	var growthLeft as TableCount
+	var localDepth as Depth
+	// firstEntry is the first entry of the map's directory that names the table.
+	var firstEntry as Count
+
+	static function create(capacity TableCount, localDepth Depth, firstEntry Count) returns Self
+		let count = capacity / groupSlots
+		let mask = try (count - 1) as GroupIndex otherwise panic("Map: a table has a group")
+		return Self{groups: Groups.create(count, control: emptyGroup as Count), mask: mask, used: 0, growthLeft: Self.maxGrowth(capacity), localDepth: localDepth, firstEntry: firstEntry}
+	end 'create'
+
+	// small is the one group of a map of at most groupSlots entries, which no probe goes past, so all of its slots fill.
+	static function small() returns Self
+		var table = Self.create(groupSlots, localDepth: 0, firstEntry: 0)
+		table.growthLeft = groupSlots
+		return table
+	end 'small'
+
+	// maxGrowth is how many inserts an empty table of a capacity takes: one group keeps a slot empty to end a probe, and
+	// more keep groupSlots - maxGroupLoad of every groupSlots.
+	static function maxGrowth(capacity TableCount) returns TableCount
+		if capacity <= groupSlots then return try capacity - 1 otherwise panic("Map: a table has a group")
+		return capacity * maxGroupLoad / groupSlots
+	end 'maxGrowth'
+
+	function capacity() returns TableCount
+		return (mask + 1) * groupSlots
+	end 'capacity'
+
+	function control(group GroupIndex) returns ControlWord
+		return groups.control(group) as ControlWord
+	end 'control'
+
+	function setControl(mutates self, group GroupIndex, word ControlWord)
+		groups.setControl(group, value: word as Count)
+	end 'setControl'
+
+	function tombstones() returns TableCount
+		return try capacity() * maxGroupLoad / groupSlots - used - growthLeft otherwise panic("Map: a table counts its tombstones")
+	end 'tombstones'
+
+	// find is the slot that holds key, whose hash is hash, and throws keyNotFound where none does: a probe ends at a group
+	// with an empty slot, which an insert would have taken, or once it has visited every group.
+	function find(key Key, hash MapHash) returns TableSlot throws MapError
+		let wanted = controlOf(hash)
+		var group = firstGroup(hash, mask: mask)
+		var step = 0 as GroupIndex
+		while true 'probe'
+			let word = control(group)
+			var hits = matchControl(word, control: wanted)
+			while hits != 0 'candidates'
+				let slot = slotAt(group, index: firstMatch(hits))
+				if groups.first(slot) == key then return slot
+				hits = withoutFirst(hits)
+			end 'candidates'
+			if matchEmpty(word) != 0 or step >= mask then throw MapError.keyNotFound
+			step = step + 1
+			group = nextGroup(group, step: step, mask: mask)
+		end 'probe'
+		panic("Map: a probe ends")
+	end 'find'
+
+	// valueOf is the value of key, whose hash is hash, and throws keyNotFound where the table holds no such key. It probes as
+	// find does but reads the value in the slot where the key matches, as Go's mapaccess does in its own loop: a lookup
+	// that took find's slot would walk back from the map to the table and the slot for the value.
+	function valueOf(key Key, hash MapHash) returns borrowed Value throws MapError
+		let wanted = controlOf(hash)
+		var group = firstGroup(hash, mask: mask)
+		var step = 0 as GroupIndex
+		while true 'probe'
+			let word = control(group)
+			var hits = matchControl(word, control: wanted)
+			while hits != 0 'candidates'
+				let slot = slotAt(group, index: firstMatch(hits))
+				if groups.first(slot) == key then return groups.second(slot)
+				hits = withoutFirst(hits)
+			end 'candidates'
+			if matchEmpty(word) != 0 or step >= mask then throw MapError.keyNotFound
+			step = step + 1
+			group = nextGroup(group, step: step, mask: mask)
+		end 'probe'
+		panic("Map: a probe ends")
+	end 'valueOf'
+
+	// vacancy is the slot an insert of a key of hash takes: the first empty or deleted slot on its probe.
+	function vacancy(hash MapHash) returns TableSlot
+		var group = firstGroup(hash, mask: mask)
+		var step = 0 as GroupIndex
+		while true 'probe'
+			let open = matchEmptyOrDeleted(control(group))
+			if open != 0 then return slotAt(group, index: firstMatch(open))
+			if step >= mask then panic("Map: a table has an empty or a deleted slot wherever an insert probes")
+			step = step + 1
+			group = nextGroup(group, step: step, mask: mask)
+		end 'probe'
+		panic("Map: a probe ends")
+	end 'vacancy'
+
+	function isDeleted(slot TableSlot) returns bool
+		return controlAt(control(groupOf(slot)), slot: slotInGroup(slot)) == deletedControl
+	end 'isDeleted'
+
+	// place moves an entry into a slot that vacancy gave: an empty one takes from growthLeft, a deleted one does not.
+	function place(mutates self, slot TableSlot, consumes key Key, consumes value Value, hash MapHash) where Key implements Droppable, Value implements Droppable
+		let group = groupOf(slot)
+		let at = slotInGroup(slot)
+		if controlAt(control(group), slot: at) == emptyControl 'fresh'
+			growthLeft = try growthLeft - 1 otherwise panic("Map: an insert into a table with no growth left")
+		end 'fresh'
+		setControl(group, word: withControl(control(group), slot: at, control: controlOf(hash)))
+		groups.put(slot, first: key, second: value)
+		used = try used + 1 otherwise panic("Map: a table past its slots")
+	end 'place'
+
+	// erase drops the entry of a slot. Only a full group can be passed by a probe, and a group that is not full stays so
+	// until the table is rebuilt, so the slot of a group with an empty one is empty again; in a full group it is a
+	// tombstone, which keeps the probes through the group going. A map of one group has no probe to keep.
+	function erase(mutates self, slot TableSlot, small bool) where Key implements Droppable, Value implements Droppable
+		let group = groupOf(slot)
+		groups.clear(slot)
+		used = try used - 1 otherwise panic("Map: an erase from an empty table")
+		if small or matchEmpty(control(group)) != 0 'reusable'
+			setControl(group, word: withControl(control(group), slot: slotInGroup(slot), control: emptyControl))
+			growthLeft = try growthLeft + 1 otherwise panic("Map: a table past its slots")
+		end 'reusable' else 'tombstone'
+			setControl(group, word: withControl(control(group), slot: slotInGroup(slot), control: deletedControl))
+		end 'tombstone'
+	end 'erase'
+
+	// drain moves into another table each entry whose hash, under the map's seed, has the bits of side where it has the
+	// bits of split: every entry for a split of 0, and one half of the table for the bit a split divides it by.
+	function drain(mutates self, mutates into Self, seed MapHash, split MapHash, side MapHash) where Key implements Droppable, Value implements Droppable
+		for g in 0 to mask 'groups'
+			let group = g as GroupIndex
+			var full = matchFull(control(group))
+			while full != 0 'entries'
+				let at = firstMatch(full)
+				full = withoutFirst(full)
+				let slot = slotAt(group, index: at)
+				let hash = spread(groups.first(slot).hash(), seed: seed)
+				if (hash and split) == side 'moves'
+					let key = groups.takeFirst(slot)
+					let value = groups.takeSecond(slot)
+					setControl(group, word: withControl(control(group), slot: at, control: emptyControl))
+					used = try used - 1 otherwise panic("Map: a drain of an empty table")
+					into.place(into.vacancy(hash), key: key, value: value, hash: hash)
+				end 'moves'
+			end 'entries'
+		end 'groups'
+	end 'drain'
+
+	// pruneTombstones empties the tombstones that no entry's probe passes, as Go's map does, where they are enough to be
+	// worth it; an entry's probe passes a tombstone only in a group that is full and is not the entry's own.
+	function pruneTombstones(mutates self, seed MapHash)
+		let capacity = capacity()
+		if tombstones() * pruneShare < capacity then return
+		var needed = Array.filled(mask + 1, value: false)
+		for g in 0 to mask 'groups'
+			let group = g as GroupIndex
+			var full = matchFull(control(group))
+			while full != 0 'entries'
+				let slot = slotAt(group, index: firstMatch(full))
+				full = withoutFirst(full)
+				let hash = spread(groups.first(slot).hash(), seed: seed)
+				var probe = firstGroup(hash, mask: mask)
+				var step = 0 as GroupIndex
+				while probe != group 'passes'
+					if matchEmptyOrDeleted(control(probe)) != 0 then try needed.set(probe, value: true) otherwise panic("needed: index out of range")
+					step = try step + 1 otherwise panic("Map: a probe that misses its entry's group")
+					probe = nextGroup(probe, step: step, mask: mask)
+				end 'passes'
+			end 'entries'
+			if matchEmpty(control(group)) != 0 then try needed.set(group, value: true) otherwise panic("needed: index out of range")
+		end 'groups'
+		var freed = 0 as TableCount
+		for g in 0 to mask 'count'
+			if not (try needed.get(g) otherwise panic("needed: index out of range")) 'spare'
+				var deleted = matchEmptyOrDeleted(control(g))
+				while deleted != 0 'each'
+					freed = try freed + 1 otherwise panic("Map: a table past its slots")
+					deleted = withoutFirst(deleted)
+				end 'each'
+			end 'spare'
+		end 'count'
+		if freed * pruneShare < capacity then return
+		for g in 0 to mask 'prune'
+			if not (try needed.get(g) otherwise panic("needed: index out of range")) 'spare'
+				var deleted = matchEmptyOrDeleted(control(g))
+				while deleted != 0 'each'
+					setControl(g, word: withControl(control(g), slot: firstMatch(deleted), control: emptyControl))
+					growthLeft = try growthLeft + 1 otherwise panic("Map: a table past its slots")
+					deleted = withoutFirst(deleted)
+				end 'each'
+			end 'spare'
+		end 'prune'
+	end 'pruneTombstones'
+
+	// fullFrom is the first slot at or after from that holds an entry, and throws exhausted where none does.
+	function fullFrom(from TableCount) returns TableSlot throws IterationError
+		var g = (from / groupSlots) as Count
+		if g > mask then throw IterationError.exhausted
+		let group = g as GroupIndex
+		let below = (from and slotInGroupMask) * controlByteBits
+		var full = matchFull(control(group)) and not ((1 as ControlWord shl below) - 1)
+		if full != 0 then return slotAt(group, index: firstMatch(full))
+		g = g + 1
+		while g <= mask 'groups'
+			let next = g as GroupIndex
+			full = matchFull(control(next))
+			if full != 0 then return slotAt(next, index: firstMatch(full))
+			g = g + 1
+		end 'groups'
+		throw IterationError.exhausted
+	end 'fullFrom'
+
+	// fullAfter is the slots of slot's group after it that hold an entry.
+	function fullAfter(slot TableSlot) returns ControlWord
+		let shift = slotInGroup(slot) * controlByteBits
+		let upTo = ((1 as ControlWord shl shift) - 1) or (controlByteMask shl shift)
+		return matchFull(control(groupOf(slot))) and not upTo
+	end 'fullAfter'
+end 'MapTable'
+
+public type Map uses Key, Value implements core.Iterable with (Entry, MapIterator) where Key implements core.Hashable and core.Equatable
+	public typealias Entry = (Key, Value)
+	typealias KeyColumn = Array with Key
+	typealias ValueColumn = Array with Value
+	typealias Table = MapTable with Key, Value
+	typealias Tables = Array with Table
+	typealias TableDirectory = Array with Count
+	// tables holds each table once, in the order the map made them, and tableDirectory names, for each value of a hash's top
+	// globalDepth bits, the index in tables of the table that holds its keys. A map of at most groupSlots entries is one
+	// table of one group and has no directory, and an empty map has no table.
+	var tables = Tables.create(0)
+	var tableDirectory = TableDirectory.create(0)
+	var storedCount = 0 as EntryCount
+	var seed = 0 as MapHash
+	var globalDepth = 0 as Depth
+
+	/// Create an empty map
+	public static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// A map literal is a call of init with its keys and its values each in an array, in the order they are written, which
+	// it consumes: each pair is moved in by upsert, so a later key replaces an earlier one. The values are turned end for
+	// end where they lie, so that each pops off as the walk of the keys reaches its key.
+	static function init(consumes initKeys KeyColumn, consumes initValues ValueColumn) returns Self where Key implements Droppable, Value implements Droppable
+		var keys = initKeys
+		var values = initValues
+		let n = values.count()
+		if n > 1 'reverse'
+			var low = 0 as ElementIndex
+			var high = n - 1
+			while low < high 'swap'
+				try values.managed.swap(low, j: high) otherwise panic("Map.init: a swap inside the values")
+				low = low + 1
+				high = high - 1
+			end 'swap'
+		end 'reverse'
+		var result = Self{}
+		for key in keys.drain() 'insert_loop'
+			let value = try values.pop() otherwise panic("Map.init: a value for each key")
+			result.upsert(key, value: value)
+		end 'insert_loop'
+		return result
+	end 'init'
+
+	function hashOf(key Key) returns MapHash
+		return spread(key.hash(), seed: seed)
+	end 'hashOf'
+
+	function isSmall() returns bool
+		return tableDirectory.count() == 0
+	end 'isSmall'
+
+	// tableOf is the index in tables of the table that holds the keys of hash.
+	function tableOf(hash MapHash) returns Count
+		if tableDirectory.count() <= 1 then return 0
+		return try tableDirectory.get((hash shr (hashBits - globalDepth)) as Count) otherwise panic("tableDirectory: index out of range")
+	end 'tableOf'
+
+	// allocate makes the one group of a map that has none, and draws its seed.
+	function allocate(mutates self)
+		if tables.count() == 0 'none'
+			seed = __Builtins.hashSeed() as MapHash
+			tables.push(Table.small())
+		end 'none'
+	end 'allocate'
+
+	/// Insert a key-value pair into the map
+	/// Throws if the key already exists
+	/// Grows the table the key goes to when its slots in use pass 7/8 of them
+	public function insert(mutates self, consumes key Key, consumes value Value) throws MapError where Key implements Droppable, Value implements Droppable
+		allocate()
+		let hash = hashOf(key)
+		let t = tableOf(hash)
+		_ = try (try tables.get(t) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise 'absent'
+			putAbsent(key, value: value, hash: hash)
+			return
+		end 'absent'
+		throw MapError.keyAlreadyExists
+	end 'insert'
+
+	/// Insert or update a key-value pair in the map
+	/// If the key already exists, updates the value
+	/// Grows the table the key goes to when its slots in use pass 7/8 of them
+	public function upsert(mutates self, consumes key Key, consumes value Value) where Key implements Droppable, Value implements Droppable
+		allocate()
+		let hash = hashOf(key)
+		let t = tableOf(hash)
+		let slot = try (try tables.get(t) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise 'absent'
+			putAbsent(key, value: value, hash: hash)
+			return
+		end 'absent'
+		(try tables.get(t) otherwise panic("tables: index out of range")).groups.setSecond(slot, value: value)
+	end 'upsert'
+
+	// putAbsent moves in an entry whose key the map does not hold. A table with no growth left first prunes its
+	// tombstones, and grows or splits where that frees too few, after which the key's table is looked up again.
+	function putAbsent(mutates self, consumes key Key, consumes value Value, hash MapHash) where Key implements Droppable, Value implements Droppable
+		while true 'room'
+			let t = tableOf(hash)
+			if isSmall() 'small'
+				if (try tables.get(t) otherwise panic("tables: index out of range")).used < groupSlots 'fits'
+					(try tables.get(t) otherwise panic("tables: index out of range")).place((try tables.get(t) otherwise panic("tables: index out of range")).vacancy(hash), key: key, value: value, hash: hash)
+					storedCount = try storedCount + 1 otherwise panic("Map: more entries than slots")
+					return
+				end 'fits'
+				growToTable()
+				continue 'room'
+			end 'small'
+			let slot = (try tables.get(t) otherwise panic("tables: index out of range")).vacancy(hash)
+			if not (try tables.get(t) otherwise panic("tables: index out of range")).isDeleted(slot) and (try tables.get(t) otherwise panic("tables: index out of range")).growthLeft == 0 then (try tables.get(t) otherwise panic("tables: index out of range")).pruneTombstones(seed)
+			if (try tables.get(t) otherwise panic("tables: index out of range")).isDeleted(slot) or (try tables.get(t) otherwise panic("tables: index out of range")).growthLeft > 0 'roomy'
+				(try tables.get(t) otherwise panic("tables: index out of range")).place(slot, key: key, value: value, hash: hash)
+				storedCount = try storedCount + 1 otherwise panic("Map: more entries than slots")
+				return
+			end 'roomy'
+			rehash(t)
+		end 'room'
+	end 'putAbsent'
+
+	// growToTable moves the entries of a map's one group into a table of two groups, the first table of its directory.
+	function growToTable(mutates self) where Key implements Droppable, Value implements Droppable
+		var table = Table.create(groupSlots * 2, localDepth: 0, firstEntry: 0)
+		(try tables.get(0) otherwise panic("tables: index out of range")).drain(table, seed: seed, split: 0, side: 0)
+		_ = exchange(try tables.get(0) otherwise panic("tables: index out of range"), value: table)
+		tableDirectory.push(0)
+		globalDepth = 0
+	end 'growToTable'
+
+	// rehash makes room in a table with no growth left: twice its slots up to maxTableCapacity, and past that two tables
+	// that each take the half of it that the next bit of the hash names.
+	function rehash(mutates self, t Count) where Key implements Droppable, Value implements Droppable
+		let capacity = (try tables.get(t) otherwise panic("tables: index out of range")).capacity()
+		if capacity * 2 <= maxTableCapacity 'grow'
+			let doubled = try (capacity * 2) as TableCount otherwise panic("Map: a table past its largest")
+			var table = Table.create(doubled, localDepth: (try tables.get(t) otherwise panic("tables: index out of range")).localDepth, firstEntry: (try tables.get(t) otherwise panic("tables: index out of range")).firstEntry)
+			(try tables.get(t) otherwise panic("tables: index out of range")).drain(table, seed: seed, split: 0, side: 0)
+			_ = exchange(try tables.get(t) otherwise panic("tables: index out of range"), value: table)
+			return
+		end 'grow'
+		split(t)
+	end 'rehash'
+
+	// split replaces a table by the two its keys divide into by the hash's bit below its local depth, as extendible
+	// hashing does: where the table is at the directory's depth, the directory doubles first, each entry twice over.
+	function split(mutates self, t Count) where Key implements Droppable, Value implements Droppable
+		let depth = try ((try tables.get(t) otherwise panic("tables: index out of range")).localDepth + 1) as Depth otherwise panic("Map: a table split past the hash's bits")
+		let bit = 1 as MapHash shl (hashBits - depth)
+		var left = Table.create(maxTableCapacity, localDepth: depth, firstEntry: 0)
+		var right = Table.create(maxTableCapacity, localDepth: depth, firstEntry: 0)
+		(try tables.get(t) otherwise panic("tables: index out of range")).drain(left, seed: seed, split: bit, side: 0)
+		(try tables.get(t) otherwise panic("tables: index out of range")).drain(right, seed: seed, split: bit, side: bit)
+		if (try tables.get(t) otherwise panic("tables: index out of range")).localDepth == globalDepth 'deeper'
+			var doubled = TableDirectory.create(0)
+			for i in 0 upto tableDirectory.count() 'entries'
+				doubled.push(tableDirectory.get(i))
+				doubled.push(tableDirectory.get(i))
+			end 'entries'
+			tableDirectory = doubled
+			for k in 0 upto tables.count() 'reindex'
+				tables.get(k).firstEntry = try tables.get(k).firstEntry * 2 otherwise panic("Map: a directory past memory")
+			end 'reindex'
+			globalDepth = try (globalDepth + 1) as Depth otherwise panic("Map: a directory past the hash's bits")
+		end 'deeper'
+		let entries = try (1 as Count) shl (globalDepth - depth) otherwise panic("Map: a table deeper than its directory")
+		left.firstEntry = (try tables.get(t) otherwise panic("tables: index out of range")).firstEntry
+		right.firstEntry = try left.firstEntry + entries otherwise panic("Map: a directory past memory")
+		let r = tables.count()
+		for j in 0 upto entries 'name'
+			try tableDirectory.set(try left.firstEntry + j otherwise panic("Map: a directory past memory"), value: t) otherwise panic("tableDirectory: index out of range")
+			try tableDirectory.set(try right.firstEntry + j otherwise panic("Map: a directory past memory"), value: r) otherwise panic("tableDirectory: index out of range")
+		end 'name'
+		_ = exchange(try tables.get(t) otherwise panic("tables: index out of range"), value: left)
+		tables.push(right)
+	end 'split'
+
+	/// Lend the value for a key where it lies, which the map still owns; throws if not found. A copy is `.clone()`.
+	public function get(key Key) returns borrowed Value throws MapError
+		if storedCount == 0 then throw MapError.keyNotFound
+		let hash = hashOf(key)
+		let t = tableOf(hash)
+		return try (try tables.get(t) otherwise panic("tables: index out of range")).valueOf(key, hash: hash)
+	end 'get'
+
+	/// Check if key exists in the map
+	public function contains(key Key) returns bool
+		if storedCount == 0 then return false
+		let hash = hashOf(key)
+		let t = tableOf(hash)
+		_ = try (try tables.get(t) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise return false
+		return true
+	end 'contains'
+
+	/// Remove key from map, returns true if key was present
+	public function remove(mutates self, key Key) returns bool where Key implements Droppable, Value implements Droppable
+		if storedCount == 0 then return false
+		let hash = hashOf(key)
+		let t = tableOf(hash)
+		let slot = try (try tables.get(t) otherwise panic("tables: index out of range")).find(key, hash: hash) otherwise return false
+		(try tables.get(t) otherwise panic("tables: index out of range")).erase(slot, small: isSmall())
+		storedCount = storedCount - 1
+		return true
+	end 'remove'
+
+	/// Get number of entries in the map
+	public function count() returns EntryCount
+		return storedCount
+	end 'count'
+
+	/// Create a fresh iterator positioned at the first occupied entry.
+	/// Throws IterationError.exhausted if the map is empty.
+	public function createIterator() returns MapIterator throws IterationError
+		return try MapIterator.create(tables)
+	end 'createIterator'
+
+	/// Get current capacity (total number of slots)
+	public function getCapacity() returns _helpers.TableCapacity
+		var total = 0 as _helpers.TableCapacity
+		for t in 0 upto tables.count() 'tables'
+			total = try total + (tables.get(t).capacity() as _helpers.TableCapacity) otherwise panic("Map: more slots than memory")
+		end 'tables'
+		return total
+	end 'getCapacity'
+end 'Map'
+
+/// Iterator for Map: the entries of each table in turn, in the order of its slots.
+/// Positioning invariant: the cursor is at a table and slot holds an entry of it, which current() lends; later holds the
+/// slots of slot's group after it that hold one, so a step within a group reads no control word.
+public type MapIterator uses Key, Value implements core.Iterator with Entry where Key implements core.Hashable and core.Equatable
+	public typealias Entry = (Key, Value)
+	export typealias IterTable = MapTable with Key, Value
+	export typealias IterTables = Array with IterTable
+	typealias TableCursor = __ManagedMemoryCursor with IterTable
+	var tables as TableCursor
+	var slot as TableSlot
+	var later as ControlWord
+
+	export static function create(tables IterTables) returns Self throws IterationError
+		var cursor = try tables.managed.createCursor() otherwise throw IterationError.exhausted
+		let first = try Self.fullFrom(cursor, from: 0)
+		let later = cursor.current().fullAfter(first)
+		return Self{tables: cursor, slot: first, later: later}
+	end 'create'
+
+	// fullFrom is the first slot at or after from in the cursor's table that holds an entry, or in a table after it, to
+	// which it moves the cursor.
+	static function fullFrom(mutates cursor TableCursor, from TableCount) returns TableSlot throws IterationError
+		var start = from
+		while true 'tables'
+			let found = try cursor.current().fullFrom(start) otherwise 'none'
+				try cursor.advance() otherwise throw IterationError.exhausted
+				start = 0
+				continue 'tables'
+			end 'none'
+			return found
+		end 'tables'
+		panic("Map: a walk of the tables ends")
+	end 'fullFrom'
+
+	public function current() returns borrowed Entry
+		return (tables.current().groups.first(slot), tables.current().groups.second(slot))
+	end 'current'
+
+	/// The key of the current entry, which a Set walks.
+	public function key() returns borrowed Key
+		return tables.current().groups.first(slot)
+	end 'key'
+
+	public function advance(mutates self) throws IterationError
+		if later != 0 'inGroup'
+			slot = slotAt(groupOf(slot), index: firstMatch(later))
+			later = withoutFirst(later)
+			return
+		end 'inGroup'
+		slot = try Self.fullFrom(tables, from: (groupOf(slot) + 1) * groupSlots)
+		later = tables.current().fullAfter(slot)
+	end 'advance'
+end 'MapIterator'

@@ -1,0 +1,430 @@
+// The rules for a file of maxon's library: its helpers' types, the literal markers, the declarations minimaxon's library
+// keeps of a file, and the export of what another module names.
+
+typealias NamesByName = Map with String, String
+
+typealias WordsByFile = Map with String, Names
+
+// LibraryNames are what a run read of the library at root: the types its helpers declare public, each with the directory
+// of its file, and the words each of its files writes. One run converts files of one library, so one root is kept.
+type LibraryNames
+	export var helperRoot as String
+	export var helpers as NamesByName
+	export var wordsRoot as String
+	export var words as WordsByFile
+
+	static function create() returns LibraryNames
+		return LibraryNames{helperRoot: "", helpers: NamesByName.create(), wordsRoot: "", words: WordsByFile.create()}
+	end 'create'
+
+	// helperTypes are the names of the types and typealiases that the helpers of the library at root declare public, which
+	// are export here (exportMembersNamingHelpers): visible to the whole library and to no program. Each maps to the
+	// directory of the file that declares it.
+	function readHelpers(mutates self, root String)
+		if helperRoot == root and root != "" then return
+		helperRoot = root.clone()
+		helpers = NamesByName.create()
+		var files = StringArray.create(0)
+		walkFiles(joinPath(root, rel: helpersDir), isRoot: true, ext: sourceExt, files: files)
+		files.sort()
+		for file in files 'files'
+			let dir = directoryOf(file)
+			for line in readFileText(file).split("\n") 'lines'
+				let name = helperDeclarationName(line)
+				if name != "" then helpers.upsert(name, value: dir.clone())
+			end 'lines'
+		end 'files'
+	end 'readHelpers'
+
+	// readWords reads the identifiers that each file of the library at root writes in code, with those of the
+	// interpolations of its strings, by the file's path from root in slashes.
+	function readWords(mutates self, root String)
+		if wordsRoot == root and root != "" then return
+		wordsRoot = root.clone()
+		words = WordsByFile.create()
+		var files = StringArray.create(0)
+		walkFiles(root, isRoot: true, ext: sourceExt, files: files)
+		for file in files 'files'
+			let text = readFileText(file).replace("\r\n", with: "\n")
+			words.upsert(slashed(relativePath(file, base: root)), value: wordsOf(text))
+		end 'files'
+	end 'readWords'
+end 'LibraryNames'
+
+// slashed is a path with slashes for the system's separators.
+function slashed(path String) returns String
+	return path.replace("\\", with: "/")
+end 'slashed'
+
+// helperDeclarationName is the name a line `public type Name`, or of an enum, a union, an interface or a typealias, declares
+// at the top of a helper's file, or empty for any other line.
+function helperDeclarationName(line String) returns String
+	if not line.startsWith("public") then return ""
+	var at = afterBlanks(line, from: 6)
+	if at == 6 then return ""
+	let wordEnd = identEnd(line, from: at)
+	let word = line.sliceBytes(at, endPos: wordEnd).clone()
+	if word != "type" and word != "enum" and word != "union" and word != "interface" and word != "typealias" then return ""
+	at = afterBlanks(line, from: wordEnd)
+	if at == wordEnd then return ""
+	let nameEnd = wordCharsEnd(line, from: at)
+	if nameEnd == at then return ""
+	return line.sliceBytes(at, endPos: nameEnd).clone()
+end 'helperDeclarationName'
+
+// afterBlanks is where the white space of text from from on ends.
+function afterBlanks(text String, from Count) returns Count
+	var at = from
+	while at < text.byteLength() and isSpaceByte(text.byteAt(at)) 'blanks'
+		at = at + 1
+	end 'blanks'
+	return at
+end 'afterBlanks'
+
+// wordCharsEnd is where the letters, digits and underscores of text from from on end, as a regular expression's \w+ reads.
+function wordCharsEnd(text String, from Count) returns Count
+	var at = from
+	while at < text.byteLength() and isIdentPart(text.byteAt(at)) 'word'
+		at = at + 1
+	end 'word'
+	return at
+end 'wordCharsEnd'
+
+// blockEnd is the line of the `end` at the indentation indent that closes the block that line start opens.
+function blockEnd(lines SourceLines, start Count, indent String) returns Count
+	for k in try start + 1 otherwise panic("out of range") upto lines.count() 'scan'
+		let l = lines.get(k)
+		if l.code.count() > 0 and l.indent == indent and textAt(l.code, at: 0) == "end" then return k
+	end 'scan'
+	return try lines.count() - 1 otherwise panic("out of range")
+end 'blockEnd'
+
+// isLiteralMarker is whether a name is one of the marker interfaces by which maxon's compiler finds the type a literal makes
+// (BuiltinStringLiteral, BuiltinDictionaryLiteral and the others of maxon's Builtins.maxon): minimaxon's literals make its
+// built-in types, and a map literal the library's Map, so a library type does not implement one.
+function isLiteralMarker(name String) returns bool
+	if not name.startsWith("Builtin") or not name.endsWith("Literal") or name.byteLength() < 14 then return false
+	for i in 0 upto name.byteLength() 'each'
+		if not isIdentPart(name.byteAt(i)) then return false
+	end 'each'
+	return true
+end 'isLiteralMarker'
+
+// dropLiteralMarkers leaves the literal markers out of the implements clause of each type the lines declare.
+function dropLiteralMarkers(mutates lines SourceLines)
+	for i in 0 upto lines.count() 'lines'
+		let l = try lines.get(i) otherwise panic("out of range")
+		let declIdx = skipModifiers(l.code)
+		if l.removed or declIdx >= l.code.count() or textAt(l.code, at: declIdx) != "type" then continue 'lines'
+		let at = findToken(l.code, from: declIdx, text: "implements")
+		if not at.found then continue 'lines'
+		var stop = l.code.count()
+		var items = TokenGroups.create(0)
+		var depth = 0 as Depth
+		var from = try at.at + 1 otherwise panic("out of range")
+		for k in from upto l.code.count() 'items'
+			let t = l.code.get(k)
+			if depth == 0 and t.kind == TokKind.ident and (t.text == "where" or t.text == "uses") 'clause'
+				stop = k
+				break 'items'
+			end 'clause'
+			if t.text == "(" 'open'
+				depth = try depth + 1 otherwise panic("out of range")
+			end 'open' else if t.text == ")" 'close'
+				depth = try depth - 1 otherwise panic("out of range")
+			end 'close' else if depth == 0 and t.text == "," 'comma'
+				items.push(tokensBetween(l.code, start: from, stop: k))
+				from = k + 1
+			end 'comma'
+		end 'items'
+		items.push(tokensBetween(l.code, start: from, stop: stop))
+		var kept = TokenGroups.create(0)
+		for item in items 'keep'
+			if item.count() > 0 and not isLiteralMarker(textAt(item, at: 0)) then kept.push(item.clone())
+		end 'keep'
+		if kept.count() == items.count() then continue 'lines'
+		var out = tokensBetween(l.code, start: 0, stop: at.at)
+		for (j, item) in kept.enumerated() 'write'
+			if j == 0 'first'
+				out.push((try l.code.get(at.at) otherwise panic("out of range")).clone())
+			end 'first' else 'next'
+				out.push(punct(","))
+			end 'next'
+			out.append(item.clone())
+		end 'write'
+		out.append(tokensFrom(l.code, start: stop))
+		setCode(lines, at: i, code: out)
+	end 'lines'
+end 'dropLiteralMarkers'
+
+// exportMembersNamingHelpers makes export each public declaration of a file of the library whose parameters, or whose
+// target if it is a typealias, name a type that is less visible than public: a helper's. A signature may not name a less
+// visible type there (E3167), while its result may (README, "Modules"). A helper converted with its directory (maxon's
+// helpers/tls) keeps the public of its own: a type of the helper's own directory is as visible as the file's.
+function exportMembersNamingHelpers(mutates lines SourceLines, helpers NamesByName, dir String)
+	for i in 0 upto lines.count() 'lines'
+		let l = lines.get(i)
+		if l.removed or l.code.count() == 0 then continue 'lines'
+		let declIdx = skipModifiers(l.code)
+		if declIdx >= l.code.count() or not hasModifier(tokensBetween(l.code, start: 0, stop: declIdx), word: "public") then continue 'lines'
+		var named = Tokens.create(0)
+		let word = textAt(l.code, at: declIdx)
+		if word == "typealias" 'typealias'
+			let eq = findToken(l.code, from: declIdx + 1, text: "=")
+			if eq.found then named = tokensFrom(l.code, start: try eq.at + 1 otherwise panic("out of range"))
+		end 'typealias' else if word == "function" 'function'
+			let lp = findToken(l.code, from: declIdx + 1, text: "(")
+			if lp.found 'params'
+				let rp = findMatchingParen(l.code, openIdx: lp.at)
+				if rp.found then named = tokensBetween(l.code, start: try lp.at + 1 otherwise panic("out of range"), stop: rp.at)
+			end 'params'
+		end 'function'
+		var namesHelper = false
+		for t in named 'named'
+			if t.kind == TokKind.ident and helpers.contains(t.text) and (try helpers.get(t.text) otherwise "") != dir then namesHelper = true
+		end 'named'
+		if namesHelper then makeExport(lines.get(i))
+	end 'lines'
+end 'exportMembersNamingHelpers'
+
+// hasModifier says whether the modifiers of a declaration (the tokens before its word) include the word.
+function hasModifier(modifiers Tokens, word String) returns bool
+	for t in modifiers 'each'
+		if t.kind == TokKind.ident and t.text == word then return true
+	end 'each'
+	return false
+end 'hasModifier'
+
+// In maxon an unmarked declaration is visible to the subtree of the directory that declares it, so a file at the root of the
+// library lets every other file of the library name its unmarked declarations. Here an unmarked declaration is the declaring
+// module's only, and the library is laid out in modules (stdlib/files.txt), so a declaration that a file of another module
+// names becomes `export`, which reaches the whole library and no program. A file that is not converted yet counts as another
+// module: it may land in any, and an export that its module did not need reaches nothing more. A file that has graduated
+// is converted and present as it was, so it stays in the listing: taking it out would turn it into a file not converted yet,
+// and the converted files would export declarations that only it names.
+
+// wordsOf are the identifiers of src outside comments, with those inside the braces of its string literals.
+function wordsOf(src String) returns Names
+	var words = Names.create()
+	for t in lex(src) 'tokens'
+		if t.kind == TokKind.ident 'ident'
+			words.insert(t.text.clone())
+		end 'ident' else if t.kind == TokKind.string 'string'
+			for w in interpolatedWords(t.text) 'words'
+				words.insert(w.clone())
+			end 'words'
+		end 'string'
+	end 'tokens'
+	return words
+end 'wordsOf'
+
+// interpolatedWords are the identifiers in the braces of a string literal's text.
+function interpolatedWords(literal String) returns StringArray
+	var words = StringArray.create(0)
+	var depth = 0 as Count
+	let n = literal.byteLength()
+	var i = 0 as Count
+	while i < n 'bytes'
+		let c = literal.byteAt(i)
+		if c == backslashByte and depth == 0 'escape'
+			i = i + 1
+		end 'escape' else if c == openBraceByte 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if c == closeBraceByte and depth > 0 'close'
+			depth = depth - 1
+		end 'close' else if depth > 0 and isIdentStart(c) 'word'
+			let start = i
+			while (i + 1) < n and isIdentPart(literal.byteAt(i + 1)) 'part'
+				i = i + 1
+			end 'part'
+			words.push(literal.sliceBytes(start, endPos: i + 1).clone())
+		end 'word'
+		i = i + 1
+	end 'bytes'
+	return words
+end 'interpolatedWords'
+
+// NamedWords are the words other modules name, when the rule is on.
+type NamedWords
+	export var on as bool
+	export var words as Names
+
+	static function off() returns NamedWords
+		return NamedWords{on: false, words: Names.create()}
+	end 'off'
+
+	static function of(consumes words Names) returns NamedWords
+		return NamedWords{on: true, words: words}
+	end 'of'
+end 'NamedWords'
+
+// namedByOtherModules are the words that a file of the library which may name file's unmarked declarations writes, and
+// whose module is not file's: those under the directory that declares file (maxon's rule for an unmarked declaration), other
+// than file's own, that the listing puts in another module or does not list.
+function namedByOtherModules(mutates run Run, root String, file String) returns NamedWords
+	let base = "{slashed(root)}/"
+	let full = slashed(file)
+	if not full.startsWith(base) then panic("convert: {file} is not under the library at {root}")
+	let rel = bytesFrom(full, start: base.byteLength())
+	if not run.listed or not run.listing.contains(rel) then return NamedWords.off()
+	let module = try run.listing.get(rel).clone() otherwise panic("convert: a listed file went missing")
+	let at = lastIndexOf(rel, needle: "/")
+	let dir = bytesBefore(rel, stop: at.at) if at.found else "."
+	run.library.readWords(root)
+	var words = Names.create()
+	for (other, found) in run.library.words 'files'
+		if other == rel or (dir != "." and not other.startsWith("{dir}/")) then continue 'files'
+		if run.listing.contains(other) and (try run.listing.get(other) otherwise "") == module then continue 'files'
+		for w in found 'words'
+			words.insert(w.clone())
+		end 'words'
+	end 'files'
+	return NamedWords.of(words)
+end 'namedByOtherModules'
+
+// Declaration is an unmarked declaration of a file that another module could name: its line, the index in the line's code
+// of the word that starts it, its name, and whether it declares a type.
+type Declaration
+	export var line as Count
+	export var at as Count
+	export var name as String
+	export var isType as bool
+
+	static function make(line Count, at Count, consumes name String, isType bool) returns Declaration
+		return Declaration{line: line, at: at, name: name, isType: isType}
+	end 'make'
+end 'Declaration'
+
+typealias Declarations = Array with Declaration
+
+// exportDeclarationsNamedElsewhere writes export before each unmarked declaration of the file that another module names: a
+// top-level declaration, or a member of a type, an enum, a union or an extension, other than the cases of an enum. A
+// signature may not name a less visible type (E3167), so each type of the file that an exported declaration's signature
+// names is exported too.
+function exportDeclarationsNamedElsewhere(mutates lines SourceLines, named NamedWords)
+	if not named.on then return
+	let declared = unmarkedDeclarations(lines)
+	var exported = Flags.create(0)
+	var pending = Counts.create(0)
+	for (i, d) in declared.enumerated() 'named'
+		let marked = named.words.contains(d.name)
+		exported.push(marked)
+		if marked then pending.push(i as Count)
+	end 'named'
+	var next = 0 as Count
+	while next < pending.count() 'pending'
+		let d = try declared.get(pending.get(next)) otherwise panic("out of range")
+		next = next + 1
+		for word in signatureWords((try lines.get(d.line) otherwise panic("out of range")).code, at: d.at) 'words'
+			for (i, other) in declared.enumerated() 'types'
+				if other.isType and other.name == word and not (try exported.get(i) otherwise panic("out of range")) 'mark'
+					try exported.set(i, value: true) otherwise panic("out of range")
+					pending.push(i as Count)
+				end 'mark'
+			end 'types'
+		end 'words'
+	end 'pending'
+	for (i, d) in declared.enumerated() 'write'
+		if not (try exported.get(i) otherwise panic("out of range")) then continue 'write'
+		var code = (try lines.get(d.line) otherwise panic("out of range")).code.clone()
+		var at = 0 as Count
+		while kindAt(code, at: at) == TokKind.annot 'annotations'
+			at = try at + 1 otherwise panic("out of range")
+		end 'annotations'
+		code.insert(at, value: ident("export"))
+		setCode(lines, at: d.line, code: code)
+	end 'write'
+end 'exportDeclarationsNamedElsewhere'
+
+// DeclFrame is a line that may open a block: its indentation's width and its first word.
+type DeclFrame
+	export var tabs as Count
+	export var word as String
+
+	static function make(tabs Count, consumes word String) returns DeclFrame
+		return DeclFrame{tabs: tabs, word: word}
+	end 'make'
+end 'DeclFrame'
+
+typealias DeclFrames = Array with DeclFrame
+
+// unmarkedDeclarations are the declarations of lines that no `public` or `export` marks and that another module could name,
+// in the order of the file.
+function unmarkedDeclarations(lines SourceLines) returns Declarations
+	var found = Declarations.create(0)
+	var open = DeclFrames.create(0)
+	for i in 0 upto lines.count() 'lines'
+		let l = lines.get(i)
+		if l.removed or l.code.count() == 0 then continue 'lines'
+		let tabs = l.indent.byteLength()
+		while open.count() > 0 and open.last().tabs >= tabs 'close'
+			_ = open.pop()
+		end 'close'
+		var enclosing = StringArray.create(0)
+		for f in open 'enclosing'
+			if not isConditionWord(f.word) then enclosing.push(f.word.clone())
+		end 'enclosing'
+		var at = skipModifiers(l.code)
+		if at >= l.code.count() then at = l.code.count() - 1
+		open.push(DeclFrame.make(tabs, word: textAt(l.code, at: at)))
+		if not isDeclaredHere(enclosing) then continue 'lines'
+		let name = unmarkedDeclarationName(l.code)
+		if name != "" then found.push(Declaration.make(i, at: at, name: name, isType: isTypeWord(textAt(l.code, at: at))))
+	end 'lines'
+	return found
+end 'unmarkedDeclarations'
+
+// isTypeWord is whether a word starts the declaration of a type, whose name a signature may write.
+function isTypeWord(word String) returns bool
+	return word == "type" or word == "enum" or word == "union" or word == "interface" or word == "typealias"
+end 'isTypeWord'
+
+// signatureWords are the identifiers that the line of a declaration writes after its name, other than in the result of a
+// function, which a less visible type may be.
+function signatureWords(code Tokens, at Count) returns StringArray
+	var words = StringArray.create(0)
+	var inResult = false
+	for t in tokensFrom(code, start: try at + 2 otherwise panic("out of range")) 'tokens'
+		if t.text == "returns" 'result'
+			inResult = true
+		end 'result' else if t.text == "throws" or t.text == "where" 'after'
+			inResult = false
+		end 'after' else if t.kind == TokKind.ident and not inResult 'word'
+			words.push(t.text.clone())
+		end 'word'
+	end 'tokens'
+	return words
+end 'signatureWords'
+
+// isConditionWord is whether a line that opens a block starts a conditional compilation, whose lines are those of the
+// declaration level it sits in.
+function isConditionWord(word String) returns bool
+	return word == "#if" or word == "#else" or word == "#elseif"
+end 'isConditionWord'
+
+// isDeclaredHere is whether lines inside the blocks of enclosing declare a name that other modules may name: the top level,
+// or the body of a type, enum, union or extension that sits there. An interface's requirements have the interface's own
+// visibility.
+function isDeclaredHere(enclosing StringArray) returns bool
+	if enclosing.count() == 0 then return true
+	if enclosing.count() > 1 then return false
+	let word = enclosing.get(0)
+	return word == "type" or word == "enum" or word == "union" or word == "extension"
+end 'isDeclaredHere'
+
+// isDeclaringWord is whether a word starts a declaration that has a name.
+function isDeclaringWord(word String) returns bool
+	return word == "function" or isTypeWord(word) or word == "let" or word == "var"
+end 'isDeclaringWord'
+
+// unmarkedDeclarationName is the name a line declares when the line has neither `public` nor `export`, or empty.
+function unmarkedDeclarationName(code Tokens) returns String
+	let at = skipModifiers(code)
+	let next = try at + 1 otherwise panic("out of range")
+	if next >= code.count() or kindAt(code, at: at) != TokKind.ident or not isDeclaringWord(textAt(code, at: at)) or kindAt(code, at: next) != TokKind.ident then return ""
+	for k in 0 upto at 'modifiers'
+		let word = textAt(code, at: k)
+		if word == "public" or word == "export" then return ""
+	end 'modifiers'
+	return textAt(code, at: next)
+end 'unmarkedDeclarationName'

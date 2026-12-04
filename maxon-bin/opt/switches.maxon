@@ -1,0 +1,928 @@
+// Switch lowering: a chain of tests of one register against constants, however it was lowered (an if and else if chain, a match
+// over integers, characters, enum cases or a union's tags), and a Switch that lowering made, become the code that tests them the
+// fewest times. A chain is a run of blocks that each hold nothing but constants and the equality of the register with one of
+// them, and a branch on it, where the false edge is the one edge into the next block and passes nothing; it is read as a
+// switch of the cases that the branches' true edges are, and the first block that is not a test of it is where no case goes.
+//
+// The cases are grouped by where they go: those that go where no case does are no case, and the others make runs of consecutive
+// values that one arm takes. The runs, not the values, decide the code, in this order:
+// - where every arm only gives a constant, and the cases are a progression, the constant is computed from the value, and
+//   where they are close together it is read from a table of them (emitYielding);
+// - up to maxRangeRuns of them are tested in turn, each by the register less its first value below its length: one compare;
+// - more of them, over at most bitTestSpan values that few arms take, are a bit of a mask for each arm behind one test of the
+//   span;
+// - more of them, close enough together (tableSpanPerRun values for each run), are an indexed jump through a table of the span,
+//   whose entries repeat the arms (a Switch that Indexed is on);
+// - the rest are a tree of halves of the runs, down to a chain of maxRangeRuns of them.
+// A case's arm is what its edge goes to and passes: two cases that go to one block with other arguments are two arms. The
+// thresholds are chosen by the measurements in README, "The IR".
+
+// maxRangeRuns is the most runs tested one after the other: more are a tree or a table. Measured on an i7-8700 (README, "The
+// IR"), a chain of dense arms costs 15.7 ns a call at 3 runs and 21.1 at 32 on values that no pattern predicts, 8.9 and 13.5
+// on a cycle of them, a table 17.2 to 19.1 and 8.8 to 9.3, and the two cross at 5 runs when the two kinds of input are as
+// likely as each other. A tree of halves is worse than the chain on values that no pattern predicts (24.7 at 32 runs), and is
+// the way only where the values are too far apart for a table.
+let maxRangeRuns = 5 as Count
+
+// minChainTests is the fewest tests that make a chain of one register a switch: two tests are all a switch of two cases
+// would be.
+let minChainTests = 3 as Count
+
+// tableSpanPerRun is the most values that the table of an indexed jump has for each run it serves, beyond which the entries
+// that the gaps take (4 bytes each) cost more than the tests of a tree.
+let tableSpanPerRun = 4 as Count
+
+// maxTestBlockInstrs is the most instructions of a block that a chain passes through, as mayHoldSwitch counts them: the
+// constants and the comparison, and what nothing reads, which is rare.
+let maxTestBlockInstrs = 6 as Count
+
+// SwitchMask is the bits of a mask of values, a bit for each of the bitTestSpan values.
+typealias SwitchMask = bits(64)
+
+// bitTestSpan is the most values that a mask covers: the bits of a word.
+let bitTestSpan = 64 as Count
+
+// maxBitTestArms is the most arms that masks serve, a test and a branch each. Two arms of 8, 16 and 40 values, measured, cost
+// what the table of the same does (14.6 to 14.9 ns a call on values that no pattern predicts, 9.3 to 10.6 on a cycle) with no
+// load and no jump through a register, and a third arm adds a test; more would add more than the table's one jump.
+let maxBitTestArms = 3 as Count
+
+// minTableRuns is the fewest runs that an indexed jump serves, one more than maxRangeRuns: the chain of fewer is as fast.
+let minTableRuns = 6 as Count
+
+// maxTableSpan is the most entries of a table.
+let maxTableSpan = 65536 as Count
+
+// minValueRuns is the fewest runs of a switch whose arms only give constants that are computed, or read from a table, and not
+// tested. Measured, a progression of 3 values costs 10.7 ns a call on values that no pattern predicts and 7.2 on a cycle, where
+// the tests cost 15.2 and 8.1; 16 values read from a table 9.3 and 7.3, where an indexed jump costs 18.4 and 7.7.
+let minValueRuns = 3 as Count
+
+// tableEntryShift is the size of a value table's entry, a word, as a shift.
+let tableEntryShift = 3 as Count
+
+// SwitchRun is consecutive values, lo to hi, that the arm `arm` takes, as its number plus 1.
+type SwitchRun
+	export var lo as ir.Word
+	export var hi as ir.Word
+	export var arm as Count
+
+	export static function make(lo ir.Word, hi ir.Word, arm Count) returns SwitchRun
+		return SwitchRun{lo: lo, hi: hi, arm: arm}
+	end 'make'
+end 'SwitchRun'
+
+typealias SwitchRuns = Array with SwitchRun
+
+// SwitchEdge is where an edge goes and what it passes: the registers of the pass's pool from start on, count of them.
+type SwitchEdge
+	export var target as ir.BlockID
+	export var start as Count
+	export var count as Count
+
+	export static function make(target ir.BlockID, start Count, count Count) returns SwitchEdge
+		return SwitchEdge{target: target, start: start, count: count}
+	end 'make'
+end 'SwitchEdge'
+
+typealias SwitchEdges = Array with SwitchEdge
+
+// SwitchTest is what a block that ends in a branch on the equality of a register and a constant tests, and where it goes.
+type SwitchTest
+	export var valid as bool
+	export var value as ir.Reg
+	export var constant as ir.Word
+	export var yes as SwitchEdge
+	export var no as SwitchEdge
+
+	static function none() returns SwitchTest
+		return SwitchTest{valid: false, value: ir.noReg, constant: 0, yes: SwitchEdge.make(ir.noBlock, start: 0, count: 0), no: SwitchEdge.make(ir.noBlock, start: 0, count: 0)}
+	end 'none'
+
+	static function make(value ir.Reg, constant ir.Word, yes SwitchEdge, no SwitchEdge) returns SwitchTest
+		return SwitchTest{valid: true, value: value, constant: constant, yes: yes.clone(), no: no.clone()}
+	end 'make'
+end 'SwitchTest'
+
+// SwitchYield is what an arm that only gives a constant is: the constant, and whether the arm's block returns it or jumps
+// with it, as the one argument of its edge, to the block join.
+type SwitchYield
+	export var valid as bool
+	export var value as ir.Word
+	export var exits as bool
+	export var join as ir.BlockID
+
+	static function none() returns SwitchYield
+		return SwitchYield{valid: false, value: 0, exits: false, join: ir.noBlock}
+	end 'none'
+
+	static function make(value ir.Word, exits bool, join ir.BlockID) returns SwitchYield
+		return SwitchYield{valid: true, value: value, exits: exits, join: join}
+	end 'make'
+end 'SwitchYield'
+
+export type Switches
+	var editor as Editor
+	// By register: how many times it is read, the instruction plus 1 that defines it, whether a const does and its value.
+	var reads as Array with Count
+	var definedAt as Array with Count
+	var isConst as Array with bool
+	var constant as ir.WordList
+	// By block: how many edges enter it, whether it is a pure test (a chain may pass through it), and whether a chain passes
+	// through it from another test.
+	var entries as Array with Count
+	var pure as Array with bool
+	var inner as Array with bool
+	// By block: the register it tests plus 1 where it ends in a test of one against a constant, as it was before the pass
+	// changed any block, and 0 where it does not.
+	var testsReg as Array with Count
+	// The switch being lowered: the register, its arms, the registers the arms pass, the fallback, the cases and the arm each
+	// goes to (a number plus 1), the cases' places in the order of their values, and the runs they make.
+	var value as ir.Reg
+	var arms as SwitchEdges
+	var pool as ir.RegList
+	var fallback as SwitchEdge
+	var caseValue as ir.WordList
+	var caseArm as Array with Count
+	var order as Array with Count
+	var scratch as Array with Count
+	var runs as SwitchRuns
+	var regs as ir.RegList
+	var none as ir.RegList
+	// before is the block that the blocks the lowering adds are laid out before.
+	var before as Count
+
+	export static function new() returns Switches
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0}
+	end 'new'
+
+	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
+	// what the lowering leaves dead is removed by it (dropTest). A closure's or a behaviour's body is lowered by the call that
+	// refine makes on it.
+	export function lower(mutates self, mutates f ir.IrFunction)
+		if f.refusals.count() > 0 or f.blocks.count() == 0 or not mayHoldSwitch(f) then return
+		self.facts(f)
+		editor.begin(f)
+		let original = f.blocks.count()
+		for b in 0 upto original 'blocks'
+			if boolAt(inner, i: b) then continue 'blocks'
+			if not self.collect(f, head: b) then continue 'blocks'
+			self.before = b
+			if plusOne(b) < original then self.before = plusOne(b)
+			let tested = self.testOf(f, head: b)
+			if self.lowerCases(f, head: b) and tested != ir.noReg then self.dropTest(f, cond: tested)
+		end 'blocks'
+		editor.finish(f)
+	end 'lower'
+
+	// testOf is the register that the branch ending block head is on, and ir.noReg where the block ends in anything else.
+	function testOf(f ir.IrFunction, head Count) returns ir.Reg
+		let t = f.blockAt(head).term.clone()
+		if t.kind != ir.TermKind.termBranch then return ir.noReg
+		return ir.branchCond(t)
+	end 'testOf'
+
+	// dropTest removes the comparison that made cond, the register the branch of a block that was lowered was on, and the
+	// constants that only it read: nothing reads them once the block ends in the lowered code.
+	function dropTest(mutates self, f ir.IrFunction, cond ir.Reg)
+		if countAt(reads, i: regIndex(cond)) != 1 then return
+		let k = linkIndex(countAt(definedAt, i: regIndex(cond)))
+		let x = f.instrAt(k)
+		editor.remove(k)
+		self.release(ir.cmpLeft(x))
+		self.release(ir.cmpRight(x))
+	end 'dropTest'
+
+	// release notes that an instruction removed no longer reads r, and removes the const r is where nothing else does.
+	function release(mutates self, r ir.Reg)
+		let i = regIndex(r)
+		let n = countAt(reads, i: i)
+		setCount(reads, i: i, v: prevCount(n))
+		if n == 1 and boolAt(isConst, i: i) then editor.remove(linkIndex(countAt(definedAt, i: i)))
+	end 'release'
+
+	// facts finds what the pass reads of each register and block, and which blocks a chain passes through.
+	function facts(mutates self, f ir.IrFunction)
+		let nRegs = f.regs.count()
+		let nBlocks = f.blocks.count()
+		ir.resetCounts(reads, n: nRegs)
+		ir.resetCounts(definedAt, n: nRegs)
+		ir.resetFlags(isConst, n: nRegs)
+		ir.resetCounts(entries, n: nBlocks)
+		ir.resetFlags(pure, n: nBlocks)
+		ir.resetFlags(inner, n: nBlocks)
+		while constant.count() < nRegs 'grow'
+			constant.push(0)
+		end 'grow'
+		for b in 0 upto nBlocks 'blocks'
+			let block = f.blockAt(b)
+			for k in block.first upto block.endAt 'instrs'
+				let x = f.instrAt(k)
+				if x.dst != ir.noReg then setCount(definedAt, i: regIndex(x.dst), v: plusOne(k))
+				if x.op == ir.Opcode.opConst 'const'
+					setFlag(isConst, i: regIndex(x.dst), v: true)
+					setWord(constant, i: regIndex(x.dst), v: ir.constValue(x))
+				end 'const'
+				regs.clear()
+				ir.instrReads(f, x: x, out: regs)
+				self.countReads()
+				let fail = ir.failTarget(x)
+				if fail != ir.noBlock then self.enter(fail)
+			end 'instrs'
+			regs.clear()
+			ir.termReads(f, t: block.term, out: regs)
+			self.countReads()
+			editor.loadEdges(f, b: b)
+			self.enterEdges()
+		end 'blocks'
+		for b in 0 upto nBlocks 'pure'
+			setFlag(pure, i: b, v: self.isPure(f, b: b))
+		end 'pure'
+		ir.resetCounts(testsReg, n: nBlocks)
+		for b in 0 upto nBlocks 'tested'
+			let t = self.parseTest(f, b: b)
+			if t.valid then setCount(testsReg, i: b, v: plusOne(regIndex(t.value)))
+		end 'tested'
+		for b in 0 upto nBlocks 'inner'
+			let t = self.parseTest(f, b: b)
+			if t.valid and self.passesThrough(f, b: b, t: t) then setFlag(inner, i: ir.blockIndex(t.no.target), v: true)
+		end 'inner'
+	end 'facts'
+
+	function countReads(mutates self)
+		for r in regs 'reads'
+			let i = regIndex(r)
+			setCount(reads, i: i, v: plusOne(countAt(reads, i: i)))
+		end 'reads'
+	end 'countReads'
+
+	// enterEdges counts an entry for each block that the edges editor.loadEdges read go to.
+	function enterEdges(mutates self)
+		for target in editor.edges.out 'edges'
+			let t = ir.blockIndex(target)
+			setCount(entries, i: t, v: plusOne(countAt(entries, i: t)))
+		end 'edges'
+	end 'enterEdges'
+
+	function enter(mutates self, target ir.BlockID)
+		let t = ir.blockIndex(target)
+		setCount(entries, i: t, v: plusOne(countAt(entries, i: t)))
+	end 'enter'
+
+	// isPure is whether block b holds nothing but constants and one comparison for equality, which the branch that ends it
+	// is on, and no register it defines is read but by them: a chain may pass through such a block, since no edge goes to it
+	// once the chain is lowered.
+	function isPure(f ir.IrFunction, b Count) returns bool
+		let block = f.blockAt(b)
+		if block.paramCount != 0 or block.term.kind != ir.TermKind.termBranch then return false
+		var compares = 0 as Count
+		var left = ir.noReg
+		var right = ir.noReg
+		for k in block.first upto block.endAt 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opCmp 'compared'
+				left = ir.cmpLeft(x)
+				right = ir.cmpRight(x)
+			end 'compared'
+		end 'instrs'
+		for k in block.first upto block.endAt 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opConst 'const'
+				var comparedBy = 0 as Count
+				if x.dst == left then comparedBy = plusOne(comparedBy)
+				if x.dst == right then comparedBy = plusOne(comparedBy)
+				if countAt(reads, i: regIndex(x.dst)) != comparedBy then return false
+			end 'const' else if x.op == ir.Opcode.opCmp and ir.cmpOp(x) == ir.CmpOp.cmpEq and ir.branchCond(block.term) == x.dst and countAt(reads, i: regIndex(x.dst)) == 1 'compare'
+				compares = plusOne(compares)
+			end 'compare' else if removable(x) and x.dst != ir.noReg and countAt(reads, i: regIndex(x.dst)) == 0 'dead'
+				// Nothing reads it: it goes with the block, which the lowered chain leaves unreached.
+				continue 'instrs'
+			end 'dead' else 'other'
+				return false
+			end 'other'
+		end 'instrs'
+		return compares == 1
+	end 'isPure'
+
+	// parseTest is what block b tests, if it ends in a branch on the equality of a register of a scalar and a constant that
+	// a comparison in b makes.
+	function parseTest(f ir.IrFunction, b Count) returns SwitchTest
+		let block = f.blockAt(b)
+		let t = block.term.clone()
+		if t.kind != ir.TermKind.termBranch then return SwitchTest.none()
+		let defined = countAt(definedAt, i: regIndex(ir.branchCond(t)))
+		if defined == 0 then return SwitchTest.none()
+		let k = linkIndex(defined)
+		if k < block.first or k >= block.endAt then return SwitchTest.none()
+		let x = f.instrAt(k)
+		if x.op != ir.Opcode.opCmp or ir.cmpOp(x) != ir.CmpOp.cmpEq then return SwitchTest.none()
+		let left = regIndex(ir.cmpLeft(x))
+		let right = regIndex(ir.cmpRight(x))
+		var tested = ir.noReg
+		var against = 0 as ir.Word
+		if boolAt(isConst, i: right) and not boolAt(isConst, i: left) 'rightConst'
+			tested = ir.cmpLeft(x)
+			against = wordAt(constant, i: right)
+		end 'rightConst' else if boolAt(isConst, i: left) and not boolAt(isConst, i: right) 'leftConst'
+			tested = ir.cmpRight(x)
+			against = wordAt(constant, i: left)
+		end 'leftConst' else 'neither'
+			return SwitchTest.none()
+		end 'neither'
+		if kindOf(f, r: tested) != ir.IrKind.kindScalar then return SwitchTest.none()
+		let yes = SwitchEdge.make(ir.branchIfTrue(t), start: ir.branchTrueArgsStart(t), count: ir.branchTrueArgsCount(t))
+		let no = SwitchEdge.make(ir.branchIfFalse(t), start: ir.branchFalseArgsStart(t), count: ir.branchFalseArgsCount(t))
+		return SwitchTest.make(tested, constant: against, yes: yes, no: no)
+	end 'parseTest'
+
+	// passesThrough is whether the false edge of the test t of block b goes to a pure block that nothing else enters, passing
+	// nothing, and that tests the register t does: where a chain goes on.
+	function passesThrough(f ir.IrFunction, b Count, t SwitchTest) returns bool
+		let next = ir.blockIndex(t.no.target)
+		if next == b or t.no.count != 0 or not boolAt(pure, i: next) or countAt(entries, i: next) != 1 then return false
+		return countAt(testsReg, i: next) == plusOne(regIndex(t.value))
+	end 'passesThrough'
+
+	// collect reads the chain of tests that starts at block head, or the Switch that ends it, into the cases, the arms and the
+	// fallback, and gives whether it is one to lower: a Switch that is not indexed, or a chain of minChainTests tests or more.
+	function collect(mutates self, f ir.IrFunction, head Count) returns bool
+		caseValue.clear()
+		caseArm.clear()
+		arms.clear()
+		pool.clear()
+		if f.blockAt(head).term.kind == ir.TermKind.termSwitch then return self.collectSwitch(f, head: head)
+		var cur = head
+		var t = self.parseTest(f, b: cur)
+		if not t.valid then return false
+		value = t.value
+		while t.valid and t.value == value and not self.hasCase(t.constant) 'chain'
+			caseValue.push(t.constant)
+			let arm = self.armOf(f, e: t.yes)
+			caseArm.push(arm)
+			let kept = self.intern(f, e: t.no)
+			fallback = kept
+			if not self.passesThrough(f, b: cur, t: t) then break 'chain'
+			cur = ir.blockIndex(t.no.target)
+			t = self.parseTest(f, b: cur)
+		end 'chain'
+		return caseValue.count() >= minChainTests
+	end 'collect'
+
+	function hasCase(v ir.Word) returns bool
+		for c in caseValue 'cases'
+			if c == v then return true
+		end 'cases'
+		return false
+	end 'hasCase'
+
+	// collectSwitch reads the Switch that ends block head into the cases, the arms and the fallback.
+	function collectSwitch(mutates self, f ir.IrFunction, head Count) returns bool
+		let t = f.blockAt(head).term.clone()
+		if ir.switchIndexed(t) then return false
+		value = ir.switchValue(t)
+		let first = ir.switchCasesStart(t)
+		for i in 0 upto ir.switchCasesCount(t) 'cases'
+			let c = f.caseAt(sum(first, b: i))
+			caseValue.push(c.value)
+			let arm = self.armOf(f, e: SwitchEdge.make(c.target, start: c.argsStart(), count: c.argsCount()))
+			caseArm.push(arm)
+		end 'cases'
+		let kept = self.intern(f, e: SwitchEdge.make(ir.switchFallback(t), start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t)))
+		fallback = kept
+		return true
+	end 'collectSwitch'
+
+	// intern copies the registers an edge of f passes into the pool, and gives the edge as it is there.
+	function intern(mutates self, f ir.IrFunction, e SwitchEdge) returns SwitchEdge
+		let at = pool.count()
+		for i in 0 upto e.count 'args'
+			pool.push(regAt(f.args, i: sum(e.start, b: i)))
+		end 'args'
+		return SwitchEdge.make(e.target, start: at, count: e.count)
+	end 'intern'
+
+	// armOf is the arm that goes where an edge of f goes, passing what it passes, as its number plus 1: the arm of an
+	// earlier case, or a new one.
+	function armOf(mutates self, f ir.IrFunction, e SwitchEdge) returns Count
+		let kept = self.intern(f, e: e)
+		for a in 0 upto arms.count() 'arms'
+			if self.sameEdge(edgeAt(arms, i: a), other: kept) 'same'
+				pool.truncate(kept.start)
+				return plusOne(a)
+			end 'same'
+		end 'arms'
+		arms.push(kept)
+		return arms.count()
+	end 'armOf'
+
+	// sameEdge is whether two edges of the pool go to one block and pass the same registers.
+	function sameEdge(a SwitchEdge, other SwitchEdge) returns bool
+		if a.target != other.target or a.count != other.count then return false
+		for i in 0 upto a.count 'args'
+			if regAt(pool, i: sum(a.start, b: i)) != regAt(pool, i: sum(other.start, b: i)) then return false
+		end 'args'
+		return true
+	end 'sameEdge'
+
+	// lowerCases lowers the switch that collect read, in block head, and gives whether it changed f: a chain of at most
+	// maxRangeRuns tests of one value each that nothing better serves is already the code the tests make, and is left as it is.
+	function lowerCases(mutates self, mutates f ir.IrFunction, head Count) returns bool
+		self.sortCases()
+		self.makeRuns()
+		let tested = value
+		let fb = fallback.clone()
+		let r = runs.count()
+		if r == 0 'none'
+			self.jumpTo(f, block: head, e: fb)
+		end 'none' else if r >= minValueRuns and self.emitYielding(f, block: head, tested: tested, fb: fb) 'values'
+			return true
+		end 'values' else if r <= maxRangeRuns 'ranges'
+			if r == caseValue.count() and f.blockAt(head).term.kind != ir.TermKind.termSwitch then return false
+			self.emitTree(f, block: head, tested: tested, fb: fb, from: 0, upTo: r)
+		end 'ranges' else if self.masksFit() 'masks'
+			self.emitMasks(f, block: head, tested: tested, fb: fb)
+		end 'masks' else if self.tableFits() 'table'
+			self.emitTable(f, block: head, tested: tested, fb: fb)
+		end 'table' else 'tree'
+			self.emitTree(f, block: head, tested: tested, fb: fb, from: 0, upTo: r)
+		end 'tree'
+		return true
+	end 'lowerCases'
+
+	// emitYielding makes the code of block `block` of a switch whose every arm, and its fallback, only gives a constant, to the
+	// block they all go on to or from the function: the constant is computed, as the value less the first times a step plus
+	// a base where the constants are an arithmetic progression of the values, and otherwise read from a table of them, a
+	// datum. A value past the cases goes to the fallback, whose constant is what the gaps of a table hold. It gives
+	// whether it made the code.
+	function emitYielding(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge) returns bool
+		let fallbackYield = yieldOf(f, e: fb)
+		if not fallbackYield.valid then return false
+		let low = runAt(runs, i: 0).lo
+		let limit = self.tableLimit()
+		if not self.within(low, high: runAt(runs, i: prevCount(runs.count())).hi, limit: limit) then return false
+		var values = ir.WordList.create(0)
+		var gaps = false
+		for r in 0 upto runs.count() 'runs'
+			let run = runAt(runs, i: r)
+			let y = yieldOf(f, e: edgeAt(arms, i: prevCount(run.arm)))
+			if not y.valid or y.exits != fallbackYield.exits or y.join != fallbackYield.join then return false
+			while values.count() < distanceOf(low, toward: run.lo) 'gap'
+				values.push(fallbackYield.value)
+				gaps = true
+			end 'gap'
+			for _ in 0 upto plusOne(distanceOf(run.lo, toward: run.hi)) 'cases'
+				values.push(y.value)
+			end 'cases'
+		end 'runs'
+		let span = values.count()
+		let step = try wordAt(values, i: 1) - wordAt(values, i: 0) otherwise panic("opt: a step past the word")
+		var progression = not gaps and step != 0
+		var expected = wordAt(values, i: 0)
+		for i in 0 upto span 'progression'
+			if wordAt(values, i: i) != expected then progression = false
+			expected = try expected + step otherwise wordAt(values, i: i)
+		end 'progression'
+		if progression 'affine'
+			self.emitAffine(f, block: block, tested: tested, fb: fb, low: low, step: step, first: wordAt(values, i: 0), span: span, yield: fallbackYield)
+			return true
+		end 'affine'
+		if not self.tableFits() then return false
+		self.emitValueTable(f, block: block, tested: tested, fb: fb, low: low, values: values, yield: fallbackYield)
+		return true
+	end 'emitYielding'
+
+	// armsOfRuns is the arms that the runs go to, in the order of the first run of each, as numbers plus 1.
+	function armsOfRuns() returns Array with Count
+		var found as Array with Count
+		found = Array.create(0)
+		for run in runs 'runs'
+			var known = false
+			for a in found 'found'
+				if a == run.arm then known = true
+			end 'found'
+			if not known then found.push(run.arm)
+		end 'runs'
+		return found
+	end 'armsOfRuns'
+
+	// masksFit is whether the runs are tested by one bit of a mask for each arm: they lie in the bits of a word, and few arms
+	// take them.
+	function masksFit() returns bool
+		if self.armsOfRuns().count() > maxBitTestArms then return false
+		let width = bitTestSpan as FullRangeInt
+		let gap = try (runAt(runs, i: prevCount(runs.count())).hi as FullRangeInt) - (runAt(runs, i: 0).lo as FullRangeInt) otherwise width
+		return gap < width
+	end 'masksFit'
+
+	// emitMasks ends block `block` with the test of whether the value is within bitTestSpan of the first run's, which goes to
+	// the fallback where it is not, and then a test of the bit that the value less the first run's is, of the mask of each
+	// arm in turn: the last arm's is left out where the runs leave no gap, since what the others did not take is its.
+	function emitMasks(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge)
+		let low = runAt(runs, i: 0).lo
+		let span = plusOne(distanceOf(low, toward: runAt(runs, i: prevCount(runs.count())).hi))
+		let index = self.offsetBy(f, block: block, tested: tested, low: low)
+		let length = self.constReg(f, block: block, v: try span as ir.Word otherwise panic("opt: a span past the word"))
+		let inside = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: index, right: length, unsigned: true)
+		var cur = self.newBlock(f)
+		self.branchTo(f, block: block, cond: inside, yes: plainEdge(cur), no: fb)
+		var covered = 0 as Count
+		for run in runs 'runs'
+			covered = sum(covered, b: plusOne(distanceOf(run.lo, toward: run.hi)))
+		end 'runs'
+		var one = ir.noReg
+		let each = self.armsOfRuns()
+		for a in 0 upto each.count() 'arms'
+			let arm = countAt(each, i: a)
+			let yes = edgeAt(arms, i: prevCount(arm)).clone()
+			if plusOne(a) == each.count() and covered == span 'last'
+				self.jumpTo(f, block: cur, e: yes)
+				return
+			end 'last'
+			if one == ir.noReg then one = self.constReg(f, block: cur, v: 1)
+			var mask = 0 as SwitchMask
+			for run in runs 'runs'
+				if run.arm == arm 'own'
+					let first = distanceOf(low, toward: run.lo)
+					for k in first upto plusOne(distanceOf(low, toward: run.hi)) 'bits'
+						mask = mask or ((1 as SwitchMask) shl k)
+					end 'bits'
+				end 'own'
+			end 'runs'
+			let bits = self.constReg(f, block: cur, v: ir.wordOfBits(mask as Count))
+			let shifted = f.newReg(ir.IrKind.kindScalar)
+			editor.append(cur, x: ir.newBin(shifted, op: ir.BinOp.binShr, left: bits, right: index, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
+			let bit = f.newReg(ir.IrKind.kindScalar)
+			editor.append(cur, x: ir.newBin(bit, op: ir.BinOp.binAnd, left: shifted, right: one, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
+			if plusOne(a) == each.count() 'end'
+				self.branchTo(f, block: cur, cond: bit, yes: yes, no: fb)
+			end 'end' else 'more'
+				let next = self.newBlock(f)
+				self.branchTo(f, block: cur, cond: bit, yes: yes, no: plainEdge(next))
+				cur = next
+			end 'more'
+		end 'arms'
+	end 'emitMasks'
+
+	// tableLimit is the most values that a table of the runs may span: tableSpanPerRun for each, and no more than maxTableSpan.
+	function tableLimit() returns Count
+		return minOf(try tableSpanPerRun * runs.count() otherwise panic("opt: a table past memory"), b: maxTableSpan)
+	end 'tableLimit'
+
+	// within is whether high is fewer than limit values above low.
+	function within(low ir.Word, high ir.Word, limit Count) returns bool
+		let top = try limit as FullRangeInt otherwise panic("opt: a table past the word")
+		let gap = try (high as FullRangeInt) - (low as FullRangeInt) otherwise top
+		return gap < top
+	end 'within'
+
+	// emitAffine ends block `block` with a test that the value is one of the span values from low up, whose constant is
+	// the step times the value less low, plus first, and gives it to where the arms go on; a value past them goes to the
+	// fallback.
+	function emitAffine(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge, low ir.Word, step ir.Word, first ir.Word, span Count, yield SwitchYield)
+		let index = self.offsetBy(f, block: block, tested: tested, low: low)
+		let length = self.constReg(f, block: block, v: try span as ir.Word otherwise panic("opt: a span past the word"))
+		let inside = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: index, right: length, unsigned: true)
+		let body = self.newBlock(f)
+		var result = index
+		if step != 1 'scale'
+			let factor = self.constReg(f, block: body, v: step)
+			result = f.newReg(ir.IrKind.kindScalar)
+			editor.append(body, x: ir.newBin(result, op: ir.BinOp.binMul, left: index, right: factor, unsigned: false, fail: ir.noBlock), span: ir.noSpan)
+		end 'scale'
+		if first != 0 'base'
+			let added = self.constReg(f, block: body, v: first)
+			let sum = f.newReg(ir.IrKind.kindScalar)
+			editor.append(body, x: ir.newBin(sum, op: ir.BinOp.binAdd, left: result, right: added, unsigned: false, fail: ir.noBlock), span: ir.noSpan)
+			result = sum
+		end 'base'
+		self.yieldTo(f, block: body, v: result, yield: yield)
+		self.branchTo(f, block: block, cond: inside, yes: plainEdge(body), no: fb)
+	end 'emitAffine'
+
+	// emitValueTable is emitAffine for constants that no progression gives: the constant is the word at the value less
+	// low of a datum that holds them, the gaps' being the fallback's.
+	function emitValueTable(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge, low ir.Word, values ir.WordList, yield SwitchYield)
+		let index = self.offsetBy(f, block: block, tested: tested, low: low)
+		let length = self.constReg(f, block: block, v: values.count() as ir.Word)
+		let inside = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: index, right: length, unsigned: true)
+		let body = self.newBlock(f)
+		var datum = ir.Datum.make(tableSymbol(values))
+		datum.boxes.push(ir.DatumBox.make(ir.DatumShape.words, first: 0, count: values.count()))
+		for v in values 'words'
+			datum.words.push(ir.DatumWord.make(ir.DatumPart.scalar, value: v))
+		end 'words'
+		let item = f.datumIndex(datum)
+		let base = f.newReg(ir.IrKind.kindManaged)
+		editor.append(body, x: ir.newDatum(base, item: item), span: ir.noSpan)
+		let element = f.newReg(ir.IrKind.kindScalar)
+		editor.append(body, x: ir.newElemAt(element, data: base, index: index, shift: tableEntryShift, disp: ir.noDisplacement), span: ir.noSpan)
+		self.yieldTo(f, block: body, v: element, yield: yield)
+		self.branchTo(f, block: block, cond: inside, yes: plainEdge(body), no: fb)
+	end 'emitValueTable'
+
+	// offsetBy is the register less low, in block `block`: the register itself where low is 0.
+	function offsetBy(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, low ir.Word) returns ir.Reg
+		if low == 0 then return tested
+		let first = self.constReg(f, block: block, v: low)
+		let index = f.newReg(ir.IrKind.kindScalar)
+		editor.append(block, x: ir.newBin(index, op: ir.BinOp.binSub, left: tested, right: first, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
+		return index
+	end 'offsetBy'
+
+	// yieldTo ends block `block` with what the arms end with, given the register v: a return of it, or a jump to the block
+	// they go on to, passing it.
+	function yieldTo(mutates self, mutates f ir.IrFunction, block Count, v ir.Reg, yield SwitchYield)
+		if yield.exits 'return'
+			editor.retarget(f, b: block, t: ir.newRet(v))
+			return
+		end 'return'
+		let start = f.args.count()
+		f.args.push(v)
+		editor.retarget(f, b: block, t: ir.newJumpWith(yield.join, argsStart: ir.indexOf(start), argsCount: 1))
+	end 'yieldTo'
+
+	// sortCases puts the cases' places in the order of their values.
+	function sortCases(mutates self)
+		order.clear()
+		for i in 0 upto caseValue.count() 'cases'
+			order.push(i)
+		end 'cases'
+		sortByValue(order, scratch: scratch, values: caseValue, from: 0, upTo: order.count())
+	end 'sortCases'
+
+	// makeRuns makes runs of the cases in order: a case goes on the run before it when its value is the next one and it goes
+	// to the same arm. A case that goes where the fallback does is no case.
+	function makeRuns(mutates self)
+		runs.clear()
+		for o in order 'cases'
+			let v = wordAt(caseValue, i: o)
+			let arm = countAt(caseArm, i: o)
+			if self.sameEdge(edgeAt(arms, i: prevCount(arm)), other: fallback) then continue 'cases'
+			if runs.count() > 0 'previous'
+				var last = runs.pop()
+				if last.arm == arm and v == try last.hi + 1 otherwise panic("opt: a case past the largest word") 'extends'
+					last.hi = v
+					runs.push(last)
+					continue 'cases'
+				end 'extends'
+				runs.push(last)
+			end 'previous'
+			runs.push(SwitchRun.make(v, hi: v, arm: arm))
+		end 'cases'
+	end 'makeRuns'
+
+	// tableFits is whether the runs are served by an indexed jump: enough of them, close enough together.
+	function tableFits() returns bool
+		let r = runs.count()
+		if r < minTableRuns then return false
+		return self.within(runAt(runs, i: 0).lo, high: runAt(runs, i: prevCount(r)).hi, limit: self.tableLimit())
+	end 'tableFits'
+
+	// emitTree makes the runs from up to upTo, which are two or more, the code of block `block`: a chain of their tests when
+	// there are few, and otherwise a test of whether the register is below the first value of the run in the middle, over
+	// two blocks that the halves are made the code of. A value no run has goes to the fallback.
+	function emitTree(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge, from Count, upTo Count)
+		let n = try upTo - from otherwise panic("opt: runs out of order")
+		if n <= maxRangeRuns 'chain'
+			var cur = block
+			for i in from upto upTo 'runs'
+				let run = runAt(runs, i: i).clone()
+				let yes = edgeAt(arms, i: prevCount(run.arm)).clone()
+				if plusOne(i) < upTo 'more'
+					let next = self.newBlock(f)
+					self.testRun(f, block: cur, tested: tested, run: run, yes: yes, no: plainEdge(next))
+					cur = next
+				end 'more' else 'last'
+					self.testRun(f, block: cur, tested: tested, run: run, yes: yes, no: fb)
+				end 'last'
+			end 'runs'
+			return
+		end 'chain'
+		let mid = sum(from, b: n / 2)
+		let left = self.newBlock(f)
+		let right = self.newBlock(f)
+		let pivot = self.constReg(f, block: block, v: runAt(runs, i: mid).lo.clone())
+		let below = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: tested, right: pivot, unsigned: false)
+		self.branchTo(f, block: block, cond: below, yes: plainEdge(left), no: plainEdge(right))
+		self.emitTree(f, block: left, tested: tested, fb: fb, from: from, upTo: mid)
+		self.emitTree(f, block: right, tested: tested, fb: fb, from: mid, upTo: upTo)
+	end 'emitTree'
+
+	// testRun ends block `block` with a test of whether the register is in a run: the compare with its value for one, and
+	// for more the register less the first value, below the length as an unsigned number.
+	function testRun(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, run SwitchRun, yes SwitchEdge, no SwitchEdge)
+		var cond as ir.Reg
+		if run.lo == run.hi 'single'
+			let c = self.constReg(f, block: block, v: run.lo)
+			cond = self.compare(f, block: block, op: ir.CmpOp.cmpEq, left: tested, right: c, unsigned: false)
+		end 'single' else 'range'
+			var offset = tested
+			if run.lo != 0 'shift'
+				let first = self.constReg(f, block: block, v: run.lo)
+				let sub = f.newReg(ir.IrKind.kindScalar)
+				editor.append(block, x: ir.newBin(sub, op: ir.BinOp.binSub, left: tested, right: first, unsigned: true, fail: ir.noBlock), span: ir.noSpan)
+				offset = sub
+			end 'shift'
+			let length = self.constReg(f, block: block, v: try (run.hi - run.lo) + 1 otherwise panic("opt: a run longer than the word"))
+			cond = self.compare(f, block: block, op: ir.CmpOp.cmpLt, left: offset, right: length, unsigned: true)
+		end 'range'
+		self.branchTo(f, block: block, cond: cond, yes: yes, no: no)
+	end 'testRun'
+
+	// emitTable ends block `block` with an indexed Switch: a case for each value from the first run's to the last run's, the
+	// fallback's edge for the ones that no run has.
+	function emitTable(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge)
+		let first = f.cases.count()
+		var next = runAt(runs, i: 0).lo
+		for r in 0 upto runs.count() 'runs'
+			let run = runAt(runs, i: r).clone()
+			while next < run.lo 'gap'
+				self.pushCase(f, v: next, e: fb)
+				next = next + 1
+			end 'gap'
+			let e = edgeAt(arms, i: prevCount(run.arm)).clone()
+			while next <= run.hi 'values'
+				self.pushCase(f, v: next, e: e)
+				next = try next + 1 otherwise panic("opt: a table past the largest word")
+			end 'values'
+		end 'runs'
+		let start = f.args.count()
+		self.pushArgs(f, e: fb)
+		let t = ir.newSwitchWith(true, value: tested, casesFirst: ir.indexOf(first), casesCount: ir.indexOf(try f.cases.count() - first otherwise panic("opt: cases out of order")), fallback: fb.target, fallbackArgsStart: ir.indexOf(start), fallbackArgsCount: ir.indexOf(fb.count))
+		editor.retarget(f, b: block, t: t)
+	end 'emitTable'
+
+	function pushCase(mutates self, mutates f ir.IrFunction, v ir.Word, e SwitchEdge)
+		let start = f.args.count()
+		self.pushArgs(f, e: e)
+		f.cases.push(ir.SwitchCase.make(v, target: e.target, args: ir.indexOf(start), argCount: ir.indexOf(e.count)))
+	end 'pushCase'
+
+	// pushArgs gives an edge of the pool arguments of its own in f.
+	function pushArgs(mutates self, mutates f ir.IrFunction, e SwitchEdge)
+		for i in 0 upto e.count 'args'
+			f.args.push(regAt(pool, i: sum(e.start, b: i)))
+		end 'args'
+	end 'pushArgs'
+
+	// branchTo ends block `block` with a branch on cond.
+	function branchTo(mutates self, mutates f ir.IrFunction, block Count, cond ir.Reg, yes SwitchEdge, no SwitchEdge)
+		let start = f.args.count()
+		self.pushArgs(f, e: yes)
+		self.pushArgs(f, e: no)
+		editor.retarget(f, b: block, t: ir.newBranchWith(cond, ifTrue: yes.target, trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(yes.count), ifFalse: no.target, falseArgsCount: ir.indexOf(no.count)))
+	end 'branchTo'
+
+	// jumpTo ends block `block` with a jump along an edge.
+	function jumpTo(mutates self, mutates f ir.IrFunction, block Count, e SwitchEdge)
+		let start = f.args.count()
+		self.pushArgs(f, e: e)
+		editor.retarget(f, b: block, t: ir.newJumpWith(e.target, argsStart: ir.indexOf(start), argsCount: ir.indexOf(e.count)))
+	end 'jumpTo'
+
+	// newBlock adds a block, laid out before the one the lowering is for, which the caller ends.
+	function newBlock(mutates self, mutates f ir.IrFunction) returns Count
+		return editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newTrap())
+	end 'newBlock'
+
+	// constant puts a const at the end of block `block` and gives its register.
+	function constReg(mutates self, mutates f ir.IrFunction, block Count, v ir.Word) returns ir.Reg
+		let r = f.newReg(ir.IrKind.kindScalar)
+		editor.append(block, x: ir.newConst(r, value: v), span: ir.noSpan)
+		return r
+	end 'constReg'
+
+	// compare puts a comparison at the end of block `block` and gives its register.
+	function compare(mutates self, mutates f ir.IrFunction, block Count, op ir.CmpOp, left ir.Reg, right ir.Reg, unsigned bool) returns ir.Reg
+		let r = f.newReg(ir.IrKind.kindScalar)
+		editor.append(block, x: ir.newCmp(r, op: op, left: left, right: right, unsigned: unsigned), span: ir.noSpan)
+		return r
+	end 'compare'
+end 'Switches'
+
+// sortByValue sorts the places from from up to upTo of order by the values they name, through scratch: a merge sort, stable.
+function sortByValue(mutates order Array with Count, mutates scratch Array with Count, values ir.WordList, from Count, upTo Count)
+	if plusOne(from) >= upTo then return
+	while scratch.count() < upTo 'room'
+		scratch.push(0)
+	end 'room'
+	let mid = sum(from, b: (try upTo - from otherwise panic("opt: a range out of order")) / 2)
+	sortByValue(order, scratch: scratch, values: values, from: from, upTo: mid)
+	sortByValue(order, scratch: scratch, values: values, from: mid, upTo: upTo)
+	var i = from as Count
+	var j = mid as Count
+	for k in from upto upTo 'merge'
+		if j >= upTo or (i < mid and wordAt(values, i: countAt(order, i: i)) <= wordAt(values, i: countAt(order, i: j))) 'left'
+			setCount(scratch, i: k, v: countAt(order, i: i))
+			i = plusOne(i)
+		end 'left' else 'right'
+			setCount(scratch, i: k, v: countAt(order, i: j))
+			j = plusOne(j)
+		end 'right'
+	end 'merge'
+	for k in from upto upTo 'copy'
+		setCount(order, i: k, v: countAt(scratch, i: k))
+	end 'copy'
+end 'sortByValue'
+
+// mayHoldSwitch is whether f has a Switch that is not indexed, or the blocks that a chain of the fewest tests has beyond its
+// first: small blocks with no parameter that end in a branch and compare for equality. The facts of the pass, found for every
+// function, need not be for one that has fewer.
+function mayHoldSwitch(f ir.IrFunction) returns bool
+	var tests = 0 as Count
+	for block in f.blocks 'blocks'
+		if block.term.kind == ir.TermKind.termSwitch and not ir.switchIndexed(block.term) then return true
+		if block.term.kind == ir.TermKind.termBranch and block.paramCount == 0 and sum(block.first, b: maxTestBlockInstrs) >= block.endAt and holdsEquality(f, block: block) then tests = plusOne(tests)
+	end 'blocks'
+	return plusOne(tests) >= minChainTests
+end 'mayHoldSwitch'
+
+// holdsEquality is whether block has a comparison for equality.
+function holdsEquality(f ir.IrFunction, block ir.Block) returns bool
+	for k in block.first upto block.endAt 'instrs'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opCmp and ir.cmpOp(x) == ir.CmpOp.cmpEq then return true
+	end 'instrs'
+	return false
+end 'holdsEquality'
+
+// yieldOf is what the block an edge goes to does, if it only gives a constant: a block with no parameter that holds one const,
+// and returns it or jumps with it as the one argument. An edge that passes arguments does more.
+function yieldOf(f ir.IrFunction, e SwitchEdge) returns SwitchYield
+	if e.count != 0 then return SwitchYield.none()
+	let target = f.blockAt(ir.blockIndex(e.target))
+	if target.paramCount != 0 or target.endAt != plusOne(target.first) then return SwitchYield.none()
+	let x = f.instrAt(target.first)
+	if x.op != ir.Opcode.opConst then return SwitchYield.none()
+	let t = target.term.clone()
+	if t.kind == ir.TermKind.termRet and ir.retValue(t) == x.dst then return SwitchYield.make(ir.constValue(x), exits: true, join: ir.noBlock)
+	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and regAt(f.args, i: ir.jumpArgsStart(t)) == x.dst then return SwitchYield.make(ir.constValue(x), exits: false, join: ir.jumpTarget(t))
+	return SwitchYield.none()
+end 'yieldOf'
+
+// distanceOf is how many values high is above low, which is no lower and no more than a table spans.
+function distanceOf(low ir.Word, toward ir.Word) returns Count
+	return try ((try (toward as FullRangeInt) - (low as FullRangeInt) otherwise panic("opt: a span past the word")) as Count) otherwise panic("opt: a span below 0")
+end 'distanceOf'
+
+// tableSymbol names the datum of a value table by its values, so that tables of equal values are one datum.
+function tableSymbol(values ir.WordList) returns String
+	var text = "switch table"
+	for v in values 'values'
+		text = "{text} {v}"
+	end 'values'
+	return text
+end 'tableSymbol'
+
+// plainEdge is an edge to block b that passes nothing.
+function plainEdge(b Count) returns SwitchEdge
+	return SwitchEdge.make(ir.blockOf(b), start: 0, count: 0)
+end 'plainEdge'
+
+function prevCount(n Count) returns Count
+	return try n - 1 otherwise panic("opt: a count below 0")
+end 'prevCount'
+
+function minOf(a Count, b Count) returns Count
+	return a if a < b else b
+end 'minOf'
+
+function kindOf(f ir.IrFunction, r ir.Reg) returns ir.IrKind
+	return try f.regs.get(regIndex(r)) otherwise panic("opt: a register past the function's")
+end 'kindOf'
+
+function countAt(a Array with Count, i Count) returns Count
+	return try a.get(i) otherwise panic("opt: fact {i} past its list of {a.count()}")
+end 'countAt'
+
+function boolAt(a Array with bool, i Count) returns bool
+	return try a.get(i) otherwise panic("opt: a fact past its list")
+end 'boolAt'
+
+function wordAt(a ir.WordList, i Count) returns ir.Word
+	return try a.get(i) otherwise panic("opt: a constant past its list")
+end 'wordAt'
+
+function regAt(a ir.RegList, i Count) returns ir.Reg
+	return try a.get(i) otherwise panic("opt: a register past its list")
+end 'regAt'
+
+function edgeAt(a SwitchEdges, i Count) returns borrowed SwitchEdge
+	return try a.get(i) otherwise panic("opt: an arm past its list")
+end 'edgeAt'
+
+function runAt(a SwitchRuns, i Count) returns borrowed SwitchRun
+	return try a.get(i) otherwise panic("opt: a run past its list")
+end 'runAt'
+
+function setCount(mutates a Array with Count, i Count, v Count)
+	try a.set(i, value: v) otherwise panic("opt: a fact past its list")
+end 'setCount'
+
+function setFlag(mutates a Array with bool, i Count, v bool)
+	try a.set(i, value: v) otherwise panic("opt: a fact past its list")
+end 'setFlag'
+
+function setWord(mutates a ir.WordList, i Count, v ir.Word)
+	try a.set(i, value: v) otherwise panic("opt: a constant past its list")
+end 'setWord'

@@ -1,0 +1,305 @@
+// maxon's pair loop is `for (iter, x) in xs.withIterator()`, whose iterator the body asks for its index(); minimaxon's is
+// `for (i, x) in xs.enumerated()`, which binds the index itself (README, "Where it differs from Maxon").
+
+let withIteratorMethod = "withIterator"
+
+let iteratorIndexCall = ".index()"
+
+// iteratorUseMessage is the warning for a use of withIterator()'s iterator that is not its index(), which has no
+// equivalent: the loop binds the index and nothing else. A withIterator() that is not the sequence of a `for (iter, x)` loop
+// hands out the iterator itself, as a value or in the pair a loop binds whole, so it is such a use too (README, "Where it
+// differs from Maxon": there is no iterator object).
+let iteratorUseMessage = "a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone"
+
+// OpenLoop is a pair loop whose body is still being read: its indentation and its iterator's name.
+type OpenLoop
+	export var indent as String
+	export var iterator as String
+
+	static function make(consumes indent String, consumes iterator String) returns OpenLoop
+		return OpenLoop{indent: indent, iterator: iterator}
+	end 'make'
+end 'OpenLoop'
+
+typealias OpenLoops = Array with OpenLoop
+
+// rewriteWithIterator turns each `for (iter, x) in xs.withIterator()` into `for (iter, x) in xs.enumerated()` and each
+// `iter.index()` in its body into `iter`, the index that the loop now binds under the iterator's name. Any other use of the
+// iterator is left as it is and warned of. A loop's body is the lines indented deeper than its `for`. A loop whose
+// withIterator() traps on an empty collection gets its guard on a line of its own before it (plainPairHead).
+function rewriteWithIterator(mutates lines SourceLines, mutates w Warner)
+	var open = OpenLoops.create(0)
+	var guards = GuardLines.create(0)
+	for i in 0 upto lines.count() 'lines'
+		if lines.get(i).removed or lines.get(i).code.count() == 0 then continue 'lines'
+		let width = lines.get(i).indent.byteLength()
+		while open.count() > 0 and open.last().indent.byteLength() >= width 'close'
+			_ = open.pop()
+		end 'close'
+		for (k, loop) in open.enumerated() 'loops'
+			var shadowed = false
+			for m in try k + 1 otherwise panic("out of range") upto open.count() 'inner'
+				if open.get(m).iterator == loop.iterator then shadowed = true
+			end 'inner'
+			if shadowed then continue 'loops'
+			let rewritten = rewriteIteratorUses(lines.get(i), iterator: loop.iterator, w: w)
+			lines.get(i).code = rewritten
+		end 'loops'
+		let plain = plainPairHead(lines.get(i).code)
+		lines.get(i).code = plain.code.clone()
+		if plain.guard.count() > 0 then guards.push(GuardLine.make(i, code: plain.guard.clone()))
+		let call = withIteratorCall(lines.get(i).code)
+		if not call.found 'other'
+			if callsWithIterator(lines.get(i).code) then w.warn(lines.get(i), message: iteratorUseMessage)
+			continue 'lines'
+		end 'other'
+		setText(lines.get(i).code, at: call.at, text: "enumerated")
+		let line = lines.get(i)
+		let iterator = textAt(line.code, at: 2)
+		if iterator != "_" then open.push(OpenLoop.make(line.indent.clone(), iterator: iterator))
+	end 'lines'
+	if guards.count() == 0 then return
+	var out = SourceLines.create(0)
+	var next = 0 as Count
+	for (i, l) in lines.enumerated() 'guarded'
+		if next < guards.count() and guards.get(next).at == i 'guard'
+			var guard = SourceLine.make(l.origLine)
+			guard.indent = l.indent.clone()
+			guard.code = guards.get(next).code.clone()
+			out.push(guard)
+			next = next + 1
+		end 'guard'
+		out.push(l.clone())
+	end 'guarded'
+	lines = out
+end 'rewriteWithIterator'
+
+// GuardLine is the code of a guard to write before the line at at.
+type GuardLine
+	export var at as Count
+	export var code as Tokens
+
+	static function make(at Count, consumes code Tokens) returns GuardLine
+		return GuardLine{at: at, code: code}
+	end 'make'
+end 'GuardLine'
+
+typealias GuardLines = Array with GuardLine
+
+// PlainHead is a pair loop's line with its sequence written bare (plainPairHead), and the guard to write before it, the
+// code of `if xs.count() == 0 then panic(...)`, or no tokens where it needs none.
+type PlainHead
+	export var code as Tokens
+	export var guard as Tokens
+
+	static function make(consumes code Tokens, consumes guard Tokens) returns PlainHead
+		return PlainHead{code: code, guard: guard}
+	end 'make'
+end 'PlainHead'
+
+// plainPairHead is the line of a `for (iter, x) in` loop whose sequence is a withIterator() call written in parentheses or
+// as `try xs.withIterator() otherwise panic(...)`, with the sequence written bare as `xs.enumerated()`. In parentheses the
+// for absorbs the IterationError that an empty collection's withIterator() throws, as it does from a bare call, and runs
+// no trips, as enumerated() does. Under a `try` the panic is no claim but a trap: maxon's Array.createIterator throws
+// IterationError.exhausted on an empty array (ArrayIterator.create, `createCursor() otherwise throw`), so maxon's run of
+// the loop over an empty array panics with the message and exits 1, and over [5] runs. That form gets the guard
+// `if xs.count() == 0 then panic(...)` with the same argument, written only where xs is a name or a field path, which the
+// guard and the loop may each evaluate; any other line, a receiver that is a call or an index among them, is as it was,
+// and keeps the warning of a withIterator() outside a pair loop.
+function plainPairHead(toks Tokens) returns PlainHead
+	let none = PlainHead.make(toks.clone(), guard: Tokens.create(0))
+	let n = toks.count()
+	if n < 9 or textAt(toks, at: 0) != "for" or textAt(toks, at: 1) != "(" or kindAt(toks, at: n - 1) != TokKind.label then return none
+	let inAt = findToken(toks, from: 0, text: "in")
+	if not inAt.found then return none
+	let first = try inAt.at + 1 otherwise panic("out of range")
+	var start = first
+	var stop = n - 1
+	var message = Tokens.create(0)
+	var traps = false
+	var peeling = true
+	while peeling and start < stop 'peel'
+		peeling = false
+		if textAt(toks, at: start) == "(" and closesAt(toks, open: start, at: stop - 1) 'group'
+			start = start + 1
+			stop = stop - 1
+			peeling = true
+		end 'group' else if isWordAt(toks, at: start, word: "try") and not traps 'try'
+			let other = otherwiseAt(toks, start: start + 1, stop: stop)
+			let fallback = try other.at + 1 otherwise panic("out of range")
+			let opening = try fallback + 1 otherwise panic("out of range")
+			if other.found and isWordAt(toks, at: fallback, word: "panic") and closesAt(toks, open: opening, at: stop - 1) 'panics'
+				message = tokensBetween(toks, start: try opening + 1 otherwise panic("out of range"), stop: stop - 1)
+				traps = true
+				start = start + 1
+				stop = other.at
+				peeling = true
+			end 'panics'
+		end 'try'
+	end 'peel'
+	if start == first or stop < (try start + 5 otherwise panic("out of range")) then return none
+	if textAt(toks, at: stop - 4) != "." or textAt(toks, at: stop - 3) != withIteratorMethod or textAt(toks, at: stop - 2) != "(" or textAt(toks, at: stop - 1) != ")" then return none
+	let receiver = tokensBetween(toks, start: start, stop: stop - 4)
+	var guard = Tokens.create(0)
+	if traps 'guard'
+		if not isPlacePath(receiver) then return none
+		guard.push(ident("if"))
+		guard.append(receiver.clone())
+		guard.push(punct("."))
+		guard.push(ident("count"))
+		guard.push(punct("("))
+		guard.push(punct(")"))
+		guard.push(punct("=="))
+		guard.push(Token.of(TokKind.int, text: "0"))
+		guard.push(ident("then"))
+		guard.push(ident("panic"))
+		guard.push(punct("("))
+		guard.append(message)
+		guard.push(punct(")"))
+	end 'guard'
+	var out = tokensBetween(toks, start: 0, stop: first)
+	out.append(tokensBetween(toks, start: start, stop: stop))
+	out.push(toks.get(n - 1).clone())
+	return PlainHead.make(out, guard: guard)
+end 'plainPairHead'
+
+// isPlacePath is whether the tokens are a name or a field path, `a`, `self.items`, `a.b.c`, which reads the same each time.
+function isPlacePath(toks Tokens) returns bool
+	var name = true
+	for t in toks 'each'
+		if name and t.kind != TokKind.ident then return false
+		if not name and t.text != "." then return false
+		name = not name
+	end 'each'
+	return not name
+end 'isPlacePath'
+
+// closesAt is whether the bracket at open is a `(` that the token at at closes.
+function closesAt(toks Tokens, open Count, at Count) returns bool
+	if textAt(toks, at: open) != "(" then return false
+	let close = findMatchingParen(toks, openIdx: open)
+	return close.found and close.at == at
+end 'closesAt'
+
+// otherwiseAt is the `otherwise` between start and stop that no bracket encloses.
+function otherwiseAt(toks Tokens, start Count, stop Count) returns Found
+	var depth = 0 as Count
+	var k = start
+	while k < stop 'scan'
+		let text = textAt(toks, at: k)
+		if text == "(" or text == "[" 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if (text == ")" or text == "]") and depth > 0 'close'
+			depth = depth - 1
+		end 'close' else if depth == 0 and isWordAt(toks, at: k, word: "otherwise") 'other'
+			return Found.of(k)
+		end 'other'
+		k = k + 1
+	end 'scan'
+	return Found.nowhere()
+end 'otherwiseAt'
+
+// withIteratorCall is the index of the `withIterator` of a `for (iter, x) in xs.withIterator() 'label'` line.
+function withIteratorCall(toks Tokens) returns Found
+	let n = toks.count()
+	if n < 9 or textAt(toks, at: 0) != "for" or textAt(toks, at: 1) != "(" or kindAt(toks, at: 2) != TokKind.ident or textAt(toks, at: 3) != "," or kindAt(toks, at: n - 1) != TokKind.label then return Found.nowhere()
+	let call = n - 4
+	if textAt(toks, at: call - 1) != "." or textAt(toks, at: call) != withIteratorMethod or textAt(toks, at: call + 1) != "(" or textAt(toks, at: call + 2) != ")" then return Found.nowhere()
+	return Found.of(call)
+end 'withIteratorCall'
+
+// callsWithIterator is whether the line calls a `withIterator()`.
+function callsWithIterator(toks Tokens) returns bool
+	var i = 1 as Count
+	while (i + 2) < toks.count() 'scan'
+		if textAt(toks, at: i - 1) == "." and textAt(toks, at: i) == withIteratorMethod and textAt(toks, at: i + 1) == "(" and textAt(toks, at: i + 2) == ")" then return true
+		i = i + 1
+	end 'scan'
+	return false
+end 'callsWithIterator'
+
+// rewriteIteratorUses is the line with each `iterator.index()` made `iterator`, warning of any other use of the name. The
+// names a `for` binds, before its `in`, are no use of it.
+function rewriteIteratorUses(mutates line SourceLine, iterator String, mutates w Warner) returns Tokens
+	let toks = line.code.clone()
+	var from = 0 as Count
+	if textAt(toks, at: 0) == "for" 'head'
+		let found = findToken(toks, from: 0, text: "in")
+		from = found.at if found.found else toks.count()
+	end 'head'
+	var out = tokensBetween(toks, start: 0, stop: from)
+	var k = from
+	while k < toks.count() 'tokens'
+		var t = toks.get(k).clone()
+		if t.kind == TokKind.string 'string'
+			let rewritten = rewriteIteratorInString(t.text, iterator: iterator)
+			if rewritten.other then w.warn(line, message: iteratorUseMessage)
+			t.text = rewritten.text.clone()
+			out.push(t)
+			k = k + 1
+			continue 'tokens'
+		end 'string'
+		if t.kind != TokKind.ident or t.text != iterator or (k > 0 and textAt(toks, at: k - 1) == ".") 'other'
+			out.push(t)
+			k = k + 1
+			continue 'tokens'
+		end 'other'
+		if textAt(toks, at: k + 1) == "." and textAt(toks, at: k + 2) == "index" and textAt(toks, at: k + 3) == "(" and textAt(toks, at: k + 4) == ")" 'index'
+			out.push(t)
+			k = k + 5
+			continue 'tokens'
+		end 'index'
+		w.warn(line, message: iteratorUseMessage)
+		out.push(t)
+		k = k + 1
+	end 'tokens'
+	return out
+end 'rewriteIteratorUses'
+
+// RewrittenString is a string literal's text with its interpolations rewritten, and whether they used the name otherwise.
+type RewrittenString
+	export var text as String
+	export var other as bool
+
+	static function make(consumes text String, other bool) returns RewrittenString
+		return RewrittenString{text: text, other: other}
+	end 'make'
+end 'RewrittenString'
+
+// rewriteIteratorInString is rewriteIteratorUses for the interpolations of a string literal, which the lexer keeps in the
+// string's one token: each `iterator.index()` in braces becomes `iterator`, and other is whether the name is used there
+// otherwise.
+function rewriteIteratorInString(text String, iterator String) returns RewrittenString
+	var out = ByteArray.create(0)
+	var depth = 0 as Count
+	var other = false
+	let n = text.byteLength()
+	let width = iterator.byteLength()
+	var i = 0 as Count
+	while i < n 'bytes'
+		let c = text.byteAt(i)
+		if c == backslashByte and depth == 0 and (i + 1) < n 'escape'
+			out.push(c)
+			out.push(text.byteAt(i + 1))
+			i = i + 2
+			continue 'bytes'
+		end 'escape'
+		if c == openBraceByte 'open'
+			depth = try depth + 1 otherwise panic("out of range")
+		end 'open' else if c == closeBraceByte and depth > 0 'close'
+			depth = depth - 1
+		end 'close' else if depth > 0 and text.sliceBytes(i, endPos: n).startsWith(iterator) and (i == 0 or (not isIdentPart(text.byteAt(i - 1)) and text.byteAt(i - 1) != dotByte)) and ((i + width) == n or not isIdentPart(text.byteAt(i + width))) 'name'
+			out.append(iterator.toByteArray())
+			i = i + width
+			if text.sliceBytes(i, endPos: n).startsWith(iteratorIndexCall) 'index'
+				i = i + iteratorIndexCall.byteLength()
+			end 'index' else 'other'
+				other = true
+			end 'other'
+			continue 'bytes'
+		end 'name'
+		out.push(c)
+		i = i + 1
+	end 'bytes'
+	return RewrittenString.make(String.from(out), other: other)
+end 'rewriteIteratorInString'

@@ -64,21 +64,22 @@ the `length@8`/`buffer@0` loads sit before the loop header; the body is the unsi
 the store.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function fill(a WordArray, n Count)
+function fill(mutates a WordArray, n Count)
 	for i in 0 upto n 'each'
 		try a.set(i, value: (i * 3 + 1) as Word) otherwise panic("fill: i < n = a.count()")
 	end 'each'
 end 'fill'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.resize(5)
 	fill(a, n: 5)
 	var seen = 0 as Word
 	for v in a 'check'
-		seen = seen + v
+		seen = try seen + v otherwise panic("out of range")
 	end 'check'
 	if seen != 35 'sum'
 		return 1
@@ -96,18 +97,19 @@ which kept plain LICM out; here the length and the buffer are read once before t
 is the bound check and the element load.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'sum'
-		t = t + (try a.get(i) otherwise panic("total: i < n = a.count()"))
+		t = try t + (try a.get(i) otherwise panic("total: i < n = a.count()")) otherwise panic("out of range")
 	end 'sum'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		a.push(i * i)
 	end 'seed'
@@ -127,28 +129,29 @@ false on entry and the loop runs the slow version: the first write detaches, `b`
 and `a` is untouched. A fast version entered here would write through the sharing.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function overwrite(b WordArray, n Count)
+function overwrite(mutates b WordArray, n Count)
 	for i in 0 upto n 'each'
 		try b.set(i, value: (100 + i) as Word) otherwise panic("overwrite: i < n = b.count()")
 	end 'each'
 end 'overwrite'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 4 'seed'
 		a.push(i)
 	end 'seed'
-	let b = try a.slice(0, endIndex: 4) otherwise panic("main: 0..4 is within a")
+	var b = try a.slice(0, endIndex: 4).toArray() otherwise panic("main: 0..4 is within a")
 	overwrite(b, n: 4)
 	var sumA = 0 as Word
 	for v in a 'readA'
-		sumA = sumA + v
+		sumA = try sumA + v otherwise panic("out of range")
 	end 'readA'
 	var sumB = 0 as Word
 	for v in b 'readB'
-		sumB = sumB + v
+		sumB = try sumB + v otherwise panic("out of range")
 	end 'readB'
 	if sumA != 6 'aUntouched'
 		return 1
@@ -173,19 +176,20 @@ follow a stale pointer. The callee table alone is pinned by the unexpanded shape
 `ir-specs/loop-unswitching.md`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function grow(a WordArray, n Count) returns Word
+function grow(mutates a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		a.push(i as Word)
-		t = t + (try a.get(0) otherwise panic("grow: a holds an element on entry"))
+		a.push(try i as Word otherwise panic("out of range"))
+		t = try t + (a.get(0)) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'grow'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(7)
 	if grow(a, n: 40) != 280 'sum'
 		return 1
@@ -206,19 +210,20 @@ bound check; `__managed_get` and `__managed_set` write nothing on that path, the
 and the loop continues with its hoisted length and buffer still true.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function walk(a WordArray, n Count) returns Word
+function walk(mutates a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		t = t + (try a.get(i) otherwise 99)
+		t = try t + (try a.get(i) otherwise 99) otherwise panic("out of range")
 		try a.set(i, value: (i * 2) as Word) otherwise ignore
 	end 'each'
 	return t
 end 'walk'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(i)
 	end 'seed'
@@ -227,7 +232,7 @@ function main() returns ExitCode
 	end 'sum'
 	var seen = 0 as Word
 	for v in a 'check'
-		seen = seen + v
+		seen = try seen + v otherwise panic("out of range")
 	end 'check'
 	if seen != 20 'rewritten'
 		return 2
@@ -244,20 +249,21 @@ Control for the exit phi. `last` is assigned inside the loop and read after it, 
 hand it to the exit block through one block argument.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function lastDoubled(a WordArray, n Count) returns Word
+function lastDoubled(mutates a WordArray, n Count) returns Word
 	var last = -1 as Word
 	for i in 0 upto n 'each'
 		let v = try a.get(i) otherwise panic("lastDoubled: i < n = a.count()")
 		try a.set(i, value: v * 2) otherwise panic("lastDoubled: i < n = a.count()")
-		last = v * 2
+		last = try v * 2 otherwise panic("out of range")
 	end 'each'
 	return last
 end 'lastDoubled'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 4 'seed'
 		a.push(i + 1)
 	end 'seed'
@@ -281,18 +287,19 @@ that leaves the inner loop through the outer's exit, so no single exit of the in
 its reader and the inner loop is refused too. Behaviour is pinned; the emitted code (`--emit-ir`) holds one copy, and nothing in the suite pins that.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function firstBigRow(rows WordArray, width Count, limit Word) returns Word
+function firstBigRow(mutates rows WordArray, width Count, limit Word) returns Word
 	var found = -1 as Word
 	var r = 0 as Word
 	while r < limit 'outer'
-		rows.push(r * 10)
+		rows.push(try r * 10 otherwise panic("out of range"))
 		for c in 0 upto width 'inner'
 			let v = try rows.get(c) otherwise panic("firstBigRow: c < width <= rows.count()")
 			try rows.set(c, value: v + 1) otherwise panic("firstBigRow: c < width <= rows.count()")
 			if v > 25 'hit'
-				found = r * 100 + (c as Word)
+				found = try r * 100 + (c as Word) otherwise panic("out of range")
 				break 'outer'
 			end 'hit'
 		end 'inner'
@@ -302,7 +309,7 @@ function firstBigRow(rows WordArray, width Count, limit Word) returns Word
 end 'firstBigRow'
 
 function main() returns ExitCode
-	let rows = WordArray.create(0)
+	var rows = WordArray.create(0)
 	for _ in 0 upto 3 'seed'
 		rows.push(20)
 	end 'seed'
@@ -327,6 +334,7 @@ leave that reader with a value nothing defines on its path; the loop is refused 
 answers 506.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function tally(a WordArray) returns Word
@@ -334,18 +342,18 @@ function tally(a WordArray) returns Word
 	var last = 0 as Count
 	var i = 0 as ElementIndex
 	while true 'l'
-		t = t + (try a.get(i) otherwise 0)
+		t = try t + (try a.get(i) otherwise 0) otherwise panic("out of range")
 		last = a.count()
 		if i >= 2 'stop'
 			break
 		end 'stop'
 		i = i + 1
 	end 'l'
-	return (last as Word) * 100 + t
+	return try (last as Word) * 100 + t otherwise panic("out of range")
 end 'tally'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	a.push(2)
 	a.push(3)
@@ -362,10 +370,12 @@ end 'main'
 ```
 
 <!-- test: two-names-for-one-record -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 Control for aliasing. `a` and `b` are one record, not a view: a hoisted length or buffer read through
 one name must be the record's, so writes through `a` are read back through `b`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function crossWrite(a WordArray, b WordArray, n Count) returns Word

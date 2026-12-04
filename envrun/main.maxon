@@ -1,0 +1,255 @@
+// envrun runs a command with environment variables set for it alone, so that the test runner can start the same executable
+// under another worker count (MAXON_MAX_PROCS) without the runner's own environment, and so its own width, changing. It also
+// has WSL pass the variables on (WSLENV names the ones it forwards), which a Linux executable run through wsl.exe needs, and
+// ends the command when the deadline passes, since the runner can end only the process it started and not the one that
+// process started:
+//
+//	envrun [--deadline=MS] [--feed-after=LINE --feed=LINE] NAME=VALUE... command [argument...]
+//
+// With --feed-after the command's standard input is a pipe that envrun writes nothing to until a line of the command's
+// standard output is LINE, and then the line of --feed, and closes it, as maxon's queued input does: maxon's spec runner does
+// this for a test's `<!-- stdin: after "LINE" -->`, so that a read that blocked in the kernel completes and the program ends
+// on its own. The command's two output streams then come through the library's pump (ChildPump), a line at a time, as maxon's
+// runner of such a test reads them.
+//
+// The command's output and exit code are envrun's. When the deadline passes envrun ends the command's process tree and then
+// waits, so that the runner, whose deadline it is, ends envrun and reports the run as timed out as it would for a command with
+// no envrun.
+//
+// As maxon's harness runs a command: a fed command's output is relayed a line at a time, as the pump reads it, so a CR before a line's LF is dropped, a last line with no LF gets one, and its
+// standard error comes through a pipe rather than being inherited; the deadline ends the command's whole process tree (the
+// library's Configuration deadline and StreamingSubprocess.endTree) and not the process alone; a command that cannot be run
+// or that a signal ended is named in the library's words (`executable not found: X`, `signal 9`); and a fed command given
+// no --deadline is given unboundedMs, a week, since the pump counts down from one.
+
+let exitUsage = 2 as ExitCode
+
+let exitFailed = 125 as ExitCode
+
+let deadlineFlag = "--deadline="
+
+let feedAfterFlag = "--feed-after="
+
+let feedFlag = "--feed="
+
+let wslEnvironment = "WSLENV"
+
+let wslSeparator = ":"
+
+let usage = "usage: envrun [--deadline=MS] NAME=VALUE... command [argument...]"
+
+// expiredWaitMs is how long envrun waits once it has ended the command at the deadline: longer than any runner's deadline, so
+// that the runner ends it first.
+let expiredWaitMs = 3600000
+
+// unboundedMs is the deadline of a fed command run with no --deadline: a run that long is one that nothing ends.
+let unboundedMs = 604800000 as DurationMs
+
+// The tail of a fed command's output after it ends, maxon's harness's (tests/support/FedProcess.maxon): how long the streams
+// may be silent, and how long the tail may last, before what still holds them open is ended.
+let tailSilenceMs = 1000 as DurationMs
+
+let tailCapMs = 10000 as DurationMs
+
+let underscoreByte = 95 as Byte
+
+let equalsByte = 61 as Byte
+
+let slashByte = 47 as Byte
+
+// Request is what the command line asks: the deadline (0 for none), the feed, the assignments, and the command and its
+// arguments.
+type Request
+	var deadlineMs as Count
+	var feeds as bool
+	var anchor as String
+	var feed as String
+	var environment as EnvMap
+	var names as StringArray
+	var name as String
+	var arguments as StringArray
+
+	static function empty() returns Self
+		return Self{deadlineMs: 0, feeds: false, anchor: "", feed: "", environment: EnvMap.create(), names: StringArray.create(0), name: "", arguments: StringArray.create(0)}
+	end 'empty'
+end 'Request'
+
+function main() returns ExitCode
+	var args = StringArray.create(0)
+	for (i, arg) in CommandLine.args().enumerated() 'args'
+		if i > 0 then args.push(arg.clone())
+	end 'args'
+	var request = Request.empty()
+	var at = 0 as Count
+	if args.count() > 0 and args.get(0).startsWith(deadlineFlag) 'deadline'
+		let text = args.get(0).sliceBytes(deadlineFlag.byteLength(), endPos: args.get(0).byteLength()).clone()
+		let ms = try Count.fromString(text) otherwise 0
+		if ms < 1 'refused'
+			printError("envrun: {deadlineFlag} takes a number of milliseconds from 1\n")
+			return exitUsage
+		end 'refused'
+		request.deadlineMs = ms
+		at = 1
+	end 'deadline'
+	if args.count() > at + 1 and args.get(at).startsWith(feedAfterFlag) and args.get(at + 1).startsWith(feedFlag) 'feed'
+		request.anchor = withoutPrefix(args.get(at), prefix: feedAfterFlag)
+		request.feed = withoutPrefix(args.get(at + 1), prefix: feedFlag)
+		request.feeds = true
+		at = at + 2
+	end 'feed'
+	while at < args.count() 'assignments'
+		let arg = args.get(at)
+		let split = nameEnd(arg)
+		if split == 0 then break 'assignments'
+		let name = arg.sliceBytes(0, endPos: split).clone()
+		let valueStart = try split + 1 otherwise panic("envrun: an argument longer than memory")
+		request.environment.upsert(name.clone(), value: arg.sliceBytes(valueStart, endPos: arg.byteLength()).clone())
+		request.names.push(name)
+		at = at + 1
+	end 'assignments'
+	if at >= args.count() 'usage'
+		printError("{usage}\n")
+		return exitUsage
+	end 'usage'
+	request.name = args.get(at).clone()
+	at = at + 1
+	while at < args.count() 'arguments'
+		request.arguments.push(args.get(at).clone())
+		at = at + 1
+	end 'arguments'
+	let current = try Process.environmentVariable(wslEnvironment) otherwise ""
+	request.environment.upsert(wslEnvironment.clone(), value: forwardedToWSL(current, names: request.names))
+	if request.feeds then return runFed(request)
+	return runInherited(request)
+end 'main'
+
+// withoutPrefix is the text after prefix, which it starts with.
+function withoutPrefix(text String, prefix String) returns String
+	return text.sliceBytes(prefix.byteLength(), endPos: text.byteLength()).clone()
+end 'withoutPrefix'
+
+// nameEnd is where the name of the variable that arg assigns ends, the place of its `=`, or 0 when arg is no assignment: the
+// name is a letter or an underscore and then letters, digits and underscores, as a shell's is.
+export function nameEnd(arg String) returns Count
+	var i = 0 as Count
+	while i < arg.byteLength() and arg.byteAt(i) != equalsByte 'name'
+		let c = arg.byteAt(i)
+		let letter = c == underscoreByte or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+		let digit = c >= 48 and c <= 57
+		if not letter and (i == 0 or not digit) then return 0
+		i = i + 1
+	end 'name'
+	if i == arg.byteLength() then return 0
+	return i
+end 'nameEnd'
+
+// forwardedToWSL is the value of WSLENV with names added to those it already forwards (an entry of it is a name, then
+// flags after a `/`).
+export function forwardedToWSL(current String, names StringArray) returns String
+	var forwarded = StringArray.create(0)
+	if current != "" then forwarded = current.split(wslSeparator)
+	for name in names 'names'
+		var found = false
+		for entry in forwarded 'entries'
+			if entryName(entry) == name then found = true
+		end 'entries'
+		if not found then forwarded.push(name.clone())
+	end 'names'
+	return forwarded.joined(separator: wslSeparator)
+end 'forwardedToWSL'
+
+// entryName is the name of an entry of WSLENV, the text before its flags.
+function entryName(entry String) returns String
+	var i = 0 as Count
+	while i < entry.byteLength() and entry.byteAt(i) != slashByte 'name'
+		i = i + 1
+	end 'name'
+	return entry.sliceBytes(0, endPos: i).clone()
+end 'entryName'
+
+// executableOf is the program to run of a name: a path where it holds a separator, else a name the system searches its PATH
+// for, as Go's exec.Command takes it.
+function executableOf(name String) returns MxExecutable throws MxSubprocessError
+	if not name.contains("/") and not name.contains("\\") then return MxExecutable.name(name.clone())
+	return MxExecutable.path(try FilePath.from(name) otherwise throw MxSubprocessError.executableNotFound(name.clone()))
+end 'executableOf'
+
+// runInherited runs the command on envrun's own standard streams.
+function runInherited(request Request) returns ExitCode
+	let executable = try executableOf(request.name) otherwise (e) 'unnamed'
+		return failed(e.displayReason())
+	end 'unnamed'
+	var config = Configuration.create(executable)
+	config.arguments = request.arguments.clone()
+	config.environment = Environment.inheritUpdating(request.environment.clone())
+	config.standardInput = InputSource.inherit
+	config.standardOutput = OutputDestination.inherit
+	config.standardError = OutputDestination.inherit
+	if request.deadlineMs > 0 then config.deadline = MxWaitDeadline.within(request.deadlineMs as WaitDeadlineMs)
+	let out = try config.run() otherwise (e) 'notRun'
+		if e.deadlineFired() then return expired()
+		return failed(e.displayReason())
+	end 'notRun'
+	return match out.status 'status'
+		exited(code) gives code as ExitCode
+		signalled(signal) gives failed("signal {signal}")
+	end 'status'
+end 'runInherited'
+
+// Relay is where a fed command's lines go: to envrun's stream of the same name, each with its line ending.
+type Relay implements ChildLineSink
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function heard(mutates self, stream StdioStream, text String)
+		match stream 'stream'
+			stdout then print("{text}\n")
+			stderr then printError("{text}\n")
+		end 'stream'
+	end 'heard'
+
+	// A stream that cannot be read is one that ended, as a copy of it that meets an error ends.
+	function broken(mutates self, stream StdioStream, reason String)
+		return
+	end 'broken'
+end 'Relay'
+
+// runFed runs the command with its standard input fed after the anchor and its output relayed, until its output ends and it
+// exits, or until the deadline.
+function runFed(request Request) returns ExitCode
+	let executable = try executableOf(request.name) otherwise (e) 'unnamed'
+		return failed(e.displayReason())
+	end 'unnamed'
+	var child = try StreamingSubprocess.spawnWithEnvironment(executable, arguments: request.arguments.clone(), workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(request.environment.clone())) otherwise (e) 'unstarted'
+		return failed(e.displayReason())
+	end 'unstarted'
+	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
+		child.release()
+		return failed(e.displayReason())
+	end 'untaken'
+	var feed = StdinFeed.afterLine(request.anchor.clone(), line: request.feed.clone())
+	var relay = Relay.make()
+	var deadlineMs = unboundedMs
+	if request.deadlineMs > 0 then deadlineMs = request.deadlineMs as DurationMs
+	let ending = awaitChildEnd(pump, child: child, into: relay, feed: feed, started: Clock.nowMs(), deadlineMs: deadlineMs, endsWhen: RunEndsWhen.outputEnds)
+	_ = concludeChild(pump, child: child, into: relay, ending: ending, tailSilenceMs: tailSilenceMs, tailCapMs: tailCapMs)
+	return match ending 'ending'
+		exited(code) gives code as ExitCode
+		deadline gives expired()
+		reapedElsewhere gives failed("the command's exit status went to another process")
+		waitFailed(refusal) gives failed(refusal.displayReason())
+	end 'ending'
+end 'runFed'
+
+// failed says why envrun could not run the command or have its exit code.
+function failed(reason String) returns ExitCode
+	printError("envrun: {reason}\n")
+	return exitFailed
+end 'failed'
+
+// expired waits, once the command is ended at the deadline, for the runner to end envrun.
+function expired() returns ExitCode
+	sleep(expiredWaitMs)
+	return exitFailed
+end 'expired'

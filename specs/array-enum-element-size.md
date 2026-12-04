@@ -19,21 +19,21 @@ Basic verification that pushing multiple enum values gives the correct count.
 typealias Integer = int(i64.min to i64.max)
 
 union Op
-		add(value Integer)
-		sub(value Integer)
-		nop
+	add(value Integer)
+	sub(value Integer)
+	nop
 end 'Op'
 
 typealias OpArray = Array with Op
 
 function main() returns ExitCode
-		let ops = OpArray.create(0)
-		ops.push(Op.add(1))
-		ops.push(Op.sub(2))
-		ops.push(Op.nop)
-		ops.push(Op.add(3))
-		ops.push(Op.sub(4))
-		return ops.count()
+	var ops = OpArray.create(0)
+	ops.push(Op.add(1))
+	ops.push(Op.sub(2))
+	ops.push(Op.nop)
+	ops.push(Op.add(3))
+	ops.push(Op.sub(4))
+	return try ops.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -47,25 +47,24 @@ Verifies that earlier pushed elements are still accessible (not overwritten).
 typealias Integer = int(i64.min to i64.max)
 
 union Op
-		add(value Integer)
-		sub(value Integer)
-		nop
+	add(value Integer)
+	sub(value Integer)
+	nop
 end 'Op'
 
 typealias OpArray = Array with Op
 
 function main() returns ExitCode
-		let ops = OpArray.create(0)
-		ops.push(Op.add(10))
-		ops.push(Op.sub(20))
-		ops.push(Op.add(30))
-
-		let first = try ops.get(0) otherwise Op.nop
-		match first 'check'
-				add(v) then return v
-				sub then return 99
-				nop then return 98
-		end 'check'
+	var ops = OpArray.create(0)
+	ops.push(Op.add(10))
+	ops.push(Op.sub(20))
+	ops.push(Op.add(30))
+	let first = ops.get(0)
+	match first 'check'
+		add(v) then return try v as ExitCode otherwise panic("out of range")
+		sub then return 99
+		nop then return 98
+	end 'check'
 end 'main'
 ```
 ```exitcode
@@ -78,25 +77,24 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 union Op
-		add(value Integer)
-		sub(value Integer)
-		nop
+	add(value Integer)
+	sub(value Integer)
+	nop
 end 'Op'
 
 typealias OpArray = Array with Op
 
 function main() returns ExitCode
-		let ops = OpArray.create(0)
-		ops.push(Op.add(10))
-		ops.push(Op.sub(20))
-		ops.push(Op.add(42))
-
-		let last = try ops.get(2) otherwise Op.nop
-		match last 'check'
-				add(v) then return v
-				sub then return 99
-				nop then return 98
-		end 'check'
+	var ops = OpArray.create(0)
+	ops.push(Op.add(10))
+	ops.push(Op.sub(20))
+	ops.push(Op.add(42))
+	let last = ops.get(2)
+	match last 'check'
+		add(v) then return try v as ExitCode otherwise panic("out of range")
+		sub then return 99
+		nop then return 98
+	end 'check'
 end 'main'
 ```
 ```exitcode
@@ -110,58 +108,54 @@ This mirrors the IrOp pattern from the self-hosted compiler.
 typealias Integer = int(i64.min to i64.max)
 
 union CfOp
-		br(target Integer)
-		condBr(cond Integer)
+	br(target Integer)
+	condBr(cond Integer)
 end 'CfOp'
 
 union IrOp
-		cf(op CfOp)
-		arith(value Integer)
+	cf(op CfOp)
+	arith(value Integer)
 end 'IrOp'
 
 typealias IrOpArray = Array with IrOp
 
 function checkFirst(ops IrOpArray) returns Integer
-		let first = try ops.get(0) otherwise IrOp.arith(0)
-		match first 'innerCheckFirst'
-				arith(v) then return v
-				cf then return 99
-		end 'innerCheckFirst'
+	let first = try ops.get(0) otherwise IrOp.arith(0)
+	match first 'innerCheckFirst'
+		arith(v) then return v
+		cf then return 99
+	end 'innerCheckFirst'
 end 'checkFirst'
 
 function checkMid(ops IrOpArray) returns Integer
-		let mid = try ops.get(2) otherwise IrOp.arith(0)
-		match mid 'innerCheckMid'
-				cf then return 1
-				arith then return 0
-		end 'innerCheckMid'
+	let mid = try ops.get(2) otherwise IrOp.arith(0)
+	match mid 'innerCheckMid'
+		cf then return 1
+		arith then return 0
+	end 'innerCheckMid'
 end 'checkMid'
 
 function main() returns ExitCode
-		let ops = IrOpArray.create(0)
-		ops.push(IrOp.arith(10))
-		ops.push(IrOp.arith(20))
-		ops.push(IrOp.cf(CfOp.br(99)))
-		ops.push(IrOp.arith(30))
-		ops.push(IrOp.arith(40))
-
-		if ops.count() != 5 'badCount'
-				return 1
-		end 'badCount'
-
-		// First element must still be arith(10), not overwritten
-		let v = checkFirst(ops)
-		if v != 10 'wrong'
-				return 2
-		end 'wrong'
-
-		// Middle element must be cf variant
-		let m = checkMid(ops)
-		if m != 1 'wrongMid'
-				return 3
-		end 'wrongMid'
-
-		return 0
+	var ops = IrOpArray.create(0)
+	ops.push(IrOp.arith(10))
+	ops.push(IrOp.arith(20))
+	ops.push(IrOp.cf(CfOp.br(99)))
+	ops.push(IrOp.arith(30))
+	ops.push(IrOp.arith(40))
+	if ops.count() != 5 'badCount'
+		return 1
+	end 'badCount'
+	// First element must still be arith(10), not overwritten
+	let v = checkFirst(ops)
+	if v != 10 'wrong'
+		return 2
+	end 'wrong'
+	// Middle element must be cf variant
+	let m = checkMid(ops)
+	if m != 1 'wrongMid'
+		return 3
+	end 'wrongMid'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -177,45 +171,45 @@ at indices > 0 and the cascade crashes.
 typealias Integer = int(i64.min to i64.max)
 
 union CfOp
-		br(target Integer)
+	br(target Integer)
 end 'CfOp'
 
 union IrOp
-		cf(op CfOp)
-		arith(value Integer)
+	cf(op CfOp)
+	arith(value Integer)
 end 'IrOp'
 
 typealias IrOpArray = Array with IrOp
 
 type Block
-		export var id as Integer
-		export var ops as IrOpArray
-		export var terminator as IrOp
+	export var id as Integer
+	export var ops as IrOpArray
+	export var terminator as IrOp
 
-		static function create(id Integer, ops IrOpArray, terminator IrOp) returns Self
-			return Self{id: id, ops: ops, terminator: terminator}
-		end 'create'
+	static function create(id Integer, ops IrOpArray, terminator IrOp) returns Self
+		return Self{id: id, ops: ops.clone(), terminator: terminator.clone()}
+	end 'create'
 end 'Block'
 
 function makeBlock() returns Block
-		let b = Block.create(1, ops: IrOpArray.create(0), terminator: IrOp.cf(CfOp.br(0)))
-		b.ops.push(IrOp.arith(10))
-		b.ops.push(IrOp.arith(20))
-		b.ops.push(IrOp.arith(30))
-		b.ops.push(IrOp.arith(40))
-		b.ops.push(IrOp.arith(50))
-		return b
+	var b = Block.create(1, ops: IrOpArray.create(0), terminator: IrOp.cf(CfOp.br(0)))
+	b.ops.push(IrOp.arith(10))
+	b.ops.push(IrOp.arith(20))
+	b.ops.push(IrOp.arith(30))
+	b.ops.push(IrOp.arith(40))
+	b.ops.push(IrOp.arith(50))
+	return b
 end 'makeBlock'
 
 function main() returns ExitCode
-		// makeBlock returns a block; the local goes out of scope and is freed.
-		// The cascade must correctly free 5 ops in the array.
-		let b = makeBlock()
-		let first = try b.ops.get(0) otherwise IrOp.arith(0)
-		match first 'check'
-				arith(v) then return v
-				cf then return 99
-		end 'check'
+	// makeBlock returns a block; the local goes out of scope and is freed.
+	// The cascade must correctly free 5 ops in the array.
+	let b = makeBlock()
+	let first = try b.ops.get(0) otherwise IrOp.arith(0)
+	match first 'check'
+		arith(v) then return try v as ExitCode otherwise panic("out of range")
+		cf then return 99
+	end 'check'
 end 'main'
 ```
 ```exitcode
@@ -272,21 +266,18 @@ function markNegative(s Signal) returns Signal
 end 'markNegative'
 
 function main() returns ExitCode
-	let a = Signals.create(0)
+	var a = Signals.create(0)
 	a.push(Signal.plus)
 	a.push(Signal.zero)
 	a.push(Signal.minus)
 	a.sortBy(bySignal)
-
 	let first = try a.first() otherwise Signal.zero
 	let last = try a.last() otherwise Signal.zero
-
 	var seenNegative = 0 as Integer
 	for v in a.map(markNegative) 'each'
-		seenNegative = seenNegative + (v.rawValue as Integer)
+		seenNegative = try seenNegative + (v.rawValue as Integer) otherwise panic("out of range")
 	end 'each'
-
-	return ((((first.rawValue as Integer) + 2) * 100) + (((last.rawValue as Integer) + 2) * 10) + seenNegative) as ExitCode
+	return try ((((first.rawValue as Integer) + 2) * 100) + (((last.rawValue as Integer) + 2) * 10) + seenNegative) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -604,16 +595,16 @@ end 'Byte'
 typealias Bs = Array with Byte
 
 function main() returns ExitCode
-	let a = Bs.create(0)
+	var a = Bs.create(0)
 	a.push(Byte.c299)
 	a.push(Byte.c0)
 	a.push(Byte.c260)
-	let b = Bs.create(0)
+	var b = Bs.create(0)
 	b.push(Byte.c299)
 	b.push(Byte.c0)
 	b.push(Byte.c260)
-	let first = try a.get(0) otherwise return 9
-	let last = try a.get(2) otherwise return 9
+	let first = a.get(0)
+	let last = a.get(2)
 	print("{first == Byte.c299} {last == Byte.c260} {a == b} {a.count()}\n")
 	return 0
 end 'main'
@@ -639,16 +630,16 @@ end 'Byte'
 typealias Bs = Array with Byte
 
 function main() returns ExitCode
-	let a = Bs.create(0)
+	var a = Bs.create(0)
 	a.push(Byte.high)
 	a.push(Byte.low)
 	a.push(Byte.mid)
-	let b = Bs.create(0)
+	var b = Bs.create(0)
 	b.push(Byte.high)
 	b.push(Byte.low)
 	b.push(Byte.mid)
-	let first = try a.get(0) otherwise return 9
-	let last = try a.get(2) otherwise return 9
+	let first = a.get(0)
+	let last = a.get(2)
 	print("{first == Byte.high} {last == Byte.mid} {a == b} {a.count()}\n")
 	return 0
 end 'main'

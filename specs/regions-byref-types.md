@@ -19,13 +19,15 @@ coroutines alike.
 ## Tests
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 `widen` may write any `Wide` value, which the `Narrow` variable `x` cannot hold.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
@@ -41,13 +43,15 @@ error E3005: <fragment>:11:8: argument type mismatch for 'n': expected 'Wide', g
 ```
 
 <!-- test: a-wide-variable-at-a-narrower-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 The variable's type must equal the parameter's in this direction too.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function shrink(n mutable Narrow)
+function shrink(mutates n Narrow)
 	n = 5
 end 'shrink'
 
@@ -63,10 +67,12 @@ error E3005: <fragment>:11:2: argument type mismatch for 'n': expected 'Narrow',
 ```
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-a-method-is-refused -->
+<!-- positions: moved -->
 A method call is a call like any other.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 type Settler
@@ -76,8 +82,8 @@ type Settler
 		return Self{total: 0}
 	end 'create'
 
-	function settle(n mutable Wide)
-		n = n + self.total
+	function settle(mutates n Wide)
+		n = try n + self.total otherwise panic("out of range")
 	end 'settle'
 end 'Settler'
 
@@ -94,17 +100,18 @@ error E3005: <fragment>:20:17: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-an-async-callee-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The coroutine writes the variable itself, so the same rule holds.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide) returns Wide
+function bumpWide(mutates n Wide) returns Wide
 	Scheduler.yield()
 	n = 50
-
 	return n
 end 'bumpWide'
 
@@ -121,18 +128,19 @@ error E3005: <fragment>:14:25: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-a-generic-async-callee-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The generic instance a coroutine runs is checked as a direct call's is: `bumpWide` writes any `Wide` into the caller's variable.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function bumpWide(n mutable Wide, tag T) uses T returns T
+function bumpWide(mutates n Wide, tag T) uses T returns T where T implements Copyable
 	Scheduler.yield()
 	n = 50
-
-	return tag
+	return tag.clone()
 end 'bumpWide'
 
 function main() returns ExitCode
@@ -148,12 +156,14 @@ error E3005: <fragment>:14:25: argument type mismatch for 'n': expected 'Wide', 
 ```
 
 <!-- test: an-inline-range-at-a-mutable-parameter-is-refused-at-its-declaration -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A `mutable` parameter has a named alias for its type, so no formal is an unnamed range the variable could be compared to.
 
 ```maxon
 typealias Narrow = int(0 to 10)
 
-function widen(n mutable int(0 to 100))
+function widen(mutates n int(0 to 100))
 	n = 50
 end 'widen'
 
@@ -175,11 +185,10 @@ The control: a `Wide` variable at the generic coroutine's `mutable Wide` paramet
 ```maxon
 typealias Wide = int(0 to 100)
 
-function bumpWide(n mutable Wide, tag T) uses T returns T
+function bumpWide(mutates n Wide, tag T) uses T returns T where T implements Copyable
 	Scheduler.yield()
 	n = 50
-
-	return tag
+	return tag.clone()
 end 'bumpWide'
 
 function main() returns ExitCode
@@ -203,7 +212,7 @@ The control: a `Wide` variable at a `mutable Wide` parameter.
 ```maxon
 typealias Wide = int(0 to 100)
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
@@ -222,10 +231,12 @@ end 'main'
 ```
 
 <!-- test: a-narrow-field-at-a-wider-mutable-parameter-is-refused -->
+<!-- positions: moved -->
 A field cell handed by reference has the field's declared type.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 type Gauge
@@ -236,7 +247,7 @@ type Gauge
 	end 'create'
 end 'Gauge'
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
@@ -257,11 +268,11 @@ A `mutable Wide` parameter handed on to another `mutable Wide` parameter has the
 ```maxon
 typealias Wide = int(0 to 100)
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-function relay(n mutable Wide)
+function relay(mutates n Wide)
 	widen(n)
 end 'relay'
 
@@ -280,13 +291,15 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-async -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A generic body cannot rebind a `mutable T` parameter, and the instance's own formal is `T` bound to its argument, so a variable handed there has exactly that type.
 
 ```maxon
 typealias Wide = int(0 to 100)
 
-function setTo(slot mutable T, value T) uses T
+function setTo(mutates slot T, value T) uses T
 	Scheduler.yield()
 	slot = value
 end 'setTo'
@@ -305,12 +318,14 @@ error E2013: <fragment>:6:2: 'slot' is a generic parameter and cannot be reassig
 ```
 
 <!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-sync -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 The direct call's twin of the coroutine above.
 
 ```maxon
 typealias Wide = int(0 to 100)
 
-function setTo(slot mutable T, value T) uses T
+function setTo(mutates slot T, value T) uses T
 	slot = value
 end 'setTo'
 
@@ -327,17 +342,18 @@ error E2013: <fragment>:5:2: 'slot' is a generic parameter and cannot be reassig
 ```
 
 <!-- test: a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-async -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The other arguments make `T` `Wide`, and the instance may overwrite the `Narrow` variable with any `Wide`.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function pick(slot mutable T, other T, first bool) uses T returns T
+function pick(mutates slot T, other T, first bool) uses T returns T where T implements Copyable
 	Scheduler.yield()
-
-	return slot if first else other
+	return slot.clone() if first else other.clone()
 end 'pick'
 
 function main() returns ExitCode
@@ -354,14 +370,16 @@ error E3005: <fragment>:14:21: argument type mismatch for 'slot': expected 'Wide
 ```
 
 <!-- test: a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-sync -->
+<!-- positions: moved -->
 The direct call is refused as the coroutine is.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function pick(slot mutable T, other T, first bool) uses T returns T
-	return slot if first else other
+function pick(mutates slot T, other T, first bool) uses T returns T where T implements Copyable
+	return slot.clone() if first else other.clone()
 end 'pick'
 
 function main() returns ExitCode
@@ -382,12 +400,12 @@ The control: the variable and the value are both `Narrow`, so `T` is `Narrow`.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function pick(slot mutable T, other T, first bool) uses T returns T
+function pick(mutates slot T, other T, first bool) uses T returns T where T implements Copyable
 	Scheduler.yield()
-
-	return slot if first else other
+	return slot.clone() if first else other.clone()
 end 'pick'
 
 function main() returns ExitCode
@@ -411,10 +429,11 @@ The control: the variable and the value are both `Narrow`, so `T` is `Narrow`.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function pick(slot mutable T, other T, first bool) uses T returns T
-	return slot if first else other
+function pick(mutates slot T, other T, first bool) uses T returns T where T implements Copyable
+	return slot.clone() if first else other.clone()
 end 'pick'
 
 function main() returns ExitCode
@@ -433,14 +452,16 @@ end 'main'
 ```
 
 <!-- test: a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-sync -->
+<!-- positions: moved -->
 The `inner` instance is requested only while the `outer` instance's body is parsed, and its `T` is `Wide` through `other`.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function inner(slot mutable T, other T, first bool) uses T returns T
-	return slot if first else other
+function inner(mutates slot T, other T, first bool) uses T returns T where T implements Copyable
+	return slot.clone() if first else other.clone()
 end 'inner'
 
 function outer(other T) uses T returns T
@@ -459,23 +480,23 @@ error E3005: <fragment>:11:15: argument type mismatch for 'slot': expected 'Wide
 ```
 
 <!-- test: a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The coroutine twin of the nested instance above.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function inner(slot mutable T, other T, first bool) uses T returns T
+function inner(mutates slot T, other T, first bool) uses T returns T where T implements Copyable
 	Scheduler.yield()
-
-	return slot if first else other
+	return slot.clone() if first else other.clone()
 end 'inner'
 
 function outer(other T) uses T returns T
 	var y = 3 as Narrow
 	let p = async inner(y, other: other, first: false)
-
 	return await p
 end 'outer'
 
@@ -490,17 +511,20 @@ error E3005: <fragment>:13:22: argument type mismatch for 'slot': expected 'Wide
 ```
 
 <!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-sync -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 `pass` hands its `slot` on to `widen`, whose formal is `mutable Wide`, so the instance `pass` with `T` as `Wide` may write any `Wide` through the `Narrow` variable.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-function pass(slot mutable T, other T) uses T
+function pass(mutates slot T, other T) uses T
 	widen(slot)
 end 'pass'
 
@@ -517,18 +541,21 @@ error E3005: <fragment>:16:7: argument type mismatch for 'slot': expected 'Wide'
 ```
 
 <!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-async -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The coroutine twin of the relay above.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-function pass(slot mutable T, other T) uses T
+function pass(mutates slot T, other T) uses T
 	Scheduler.yield()
 	widen(slot)
 end 'pass'
@@ -547,10 +574,12 @@ error E3005: <fragment>:17:21: argument type mismatch for 'slot': expected 'Wide
 ```
 
 <!-- test: a-generic-types-method-with-a-type-parameter-formal-writes-nothing-through-it -->
+<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (README, Where it differs from Maxon) -->
 A method of a generic type has one body for every instance, where `T` is opaque: it cannot rebind `v`, cannot hand it to a function whose formal is a concrete alias, and a generic function cannot take an opaque `T`. A `Narrow` variable handed there is never overwritten.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 type Box uses T
@@ -560,7 +589,7 @@ type Box uses T
 		return Self{value: v}
 	end 'create'
 
-	function fill(v mutable T)
+	function fill(mutates v T)
 		self.value = v
 	end 'fill'
 end 'Box'
@@ -583,17 +612,20 @@ end 'main'
 ```
 
 <!-- test: an-opaque-type-parameter-cannot-be-handed-to-a-generic-function-by-reference -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 The generic type's method cannot relay its `mutable T` formal to a generic function either.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-function pass(slot mutable T, other T) uses T
+function pass(mutates slot T, other T) uses T
 	widen(slot)
 end 'pass'
 
@@ -604,7 +636,7 @@ type Box uses T
 		return Self{value: v}
 	end 'create'
 
-	function fill(v mutable T)
+	function fill(mutates v T)
 		pass(v, other: self.value)
 	end 'fill'
 end 'Box'
@@ -624,10 +656,12 @@ error E3181: <fragment>:21:3: type parameter 'T' of 'pass' cannot be 'type param
 ```
 
 <!-- test: a-method-of-a-primitive-cannot-assign-its-receiver -->
+<!-- positions: moved -->
 A method's receiver is read-only, so a `Narrow` variable it is called on is never overwritten.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
 extension int
@@ -648,11 +682,13 @@ error E2001: <fragment>:7:3: unexpected token: 'self'
 ```
 
 <!-- test: a-field-cell-declared-in-another-file-keeps-its-own-alias-when-the-reader-declares-the-name -->
+<!-- positions: moved -->
 The field's `Narrow` is the declaring file's, whatever `app/main.maxon` means by the same name, so it is compared with `Wide` as that declaration.
 
 ```maxon
 // --- file: a/gauge.maxon
 export typealias Wide = int(0 to 100)
+
 export typealias Narrow = int(0 to 10) implements Wide
 
 export type Gauge
@@ -666,12 +702,12 @@ end 'Gauge'
 // --- file: app/main.maxon
 typealias Narrow = int(0 to 5)
 
-function widen(n mutable Wide)
+function widen(mutates n a.Wide)
 	n = 50
 end 'widen'
 
 function main() returns ExitCode
-	var gauge = Gauge.create()
+	var gauge = a.Gauge.create()
 	var other = 2 as Narrow
 	widen(gauge.level)
 	print("{gauge.level} {other}\n")
@@ -683,18 +719,19 @@ error E3005: app/<fragment>:24:8: argument type mismatch for 'n': expected 'Wide
 ```
 
 <!-- test: a-function-type-cannot-name-a-type-parameter -->
+<!-- positions: moved -->
 A function type is a typealias, and a typealias names no type parameter, so no function value has a `T` formal for a `Narrow` variable to be handed to.
 
 ```maxon
 typealias Wide = int(0 to 100)
 
-typealias Step = function(mutable T)
+typealias Step = function(mutates T)
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-function apply(step Step, n mutable Wide)
+function apply(step Step, mutates n Wide)
 	step(n)
 end 'apply'
 
@@ -710,22 +747,26 @@ error E3011: <fragment>:4:35: Unknown type 'T'
 ```
 
 <!-- test: a-generic-function-is-not-a-function-value -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body before the use of the function as a value (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 A generic function has no single formal for a function value to carry, so it cannot be passed where a `mutable Wide` function is expected.
 
 ```maxon
 typealias Wide = int(0 to 100)
-typealias Narrow = int(0 to 10) implements Wide
-typealias Step = function(mutable Wide)
 
-function widen(n mutable Wide)
+typealias Narrow = int(0 to 10) implements Wide
+
+typealias Step = function(mutates Wide)
+
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-function relay(n mutable T) uses T
+function relay(mutates n T) uses T
 	widen(n)
 end 'relay'
 
-function apply(step Step, n mutable Wide)
+function apply(step Step, mutates n Wide)
 	step(n)
 end 'apply'
 
@@ -741,15 +782,19 @@ error E2004: <fragment>:20:8: Undefined variable 'relay'
 ```
 
 <!-- test: a-narrow-tuple-variable-at-a-wider-mutable-tuple-parameter-is-refused -->
+<!-- positions: moved -->
 A tuple's elements are ranged too, so the callee may write a `Wide` element a `Narrow` element cannot hold.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
+
 typealias WidePair = (Wide, Wide)
+
 typealias NarrowPair = (Narrow, Narrow)
 
-function widen(p mutable WidePair)
+function widen(mutates p WidePair)
 	p.0 = 50
 end 'widen'
 
@@ -769,13 +814,15 @@ error E3005: <fragment>:17:2: argument type mismatch for 'p': expected 'WidePair
 ```
 
 <!-- test: a-narrow-variable-at-a-mutable-exitcode-is-refused -->
+<!-- positions: moved -->
 `ExitCode` is a ranged alias of its own, so a `Narrow` variable is not an `ExitCode` variable.
 
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10) implements Wide
 
-function reset(code mutable ExitCode)
+function reset(mutates code ExitCode)
 	code = 77
 end 'reset'
 
@@ -791,17 +838,18 @@ error E3005: <fragment>:11:2: argument type mismatch for 'code': expected 'ExitC
 ```
 
 <!-- test: a-generic-and-a-non-generic-function-of-one-name-bind-in-their-own-directories -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The two `bump`s have different parameter names and live in different directories, so each call binds the declaration its reader names and the label fills that declaration's parameter.
 
 ```maxon
 // --- file: a/a.maxon
 export typealias Wide = int(0 to 100)
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-export function bump(slot mutable T, other T) uses T
+export function bump(mutates slot T, other T) uses T
 	widen(slot)
 	print("{other}\n")
 end 'bump'
@@ -810,12 +858,11 @@ end 'bump'
 export function callA() returns Wide
 	var x = 3 as Wide
 	bump(x, other: 5)
-
 	return x
 end 'callA'
 
 // --- file: b/b.maxon
-export function bump(n mutable Wide, amount Wide)
+export function bump(mutates n Wide, amount Wide)
 	n = amount
 end 'bump'
 
@@ -839,16 +886,17 @@ end 'main'
 ```
 
 <!-- test: a-generic-and-a-non-generic-function-cannot-share-a-name-in-one-directory -->
+<!-- positions: moved -->
 One directory declares a function name once, so a generic and a non-generic declaration never share a key.
 
 ```maxon
 typealias Wide = int(0 to 100)
 
-function bump(n mutable Wide, amount Wide)
+function bump(mutates n Wide, amount Wide)
 	n = amount
 end 'bump'
 
-function bump(slot mutable T, other T) uses T
+function bump(mutates slot T, other T) uses T
 	slot = other
 end 'bump'
 
@@ -864,17 +912,19 @@ error E3006: <fragment>:8:10: duplicate definition of 'bump' — already declare
 ```
 
 <!-- test: a-private-generic-function-of-another-file-is-refused-as-not-exported-before-its-instance-is-judged -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
+<!-- positions: moved -->
 The instance of `relay` is declared in `lib/lib.maxon` and the call names it from `app/main.maxon`, outside `lib/`, so the call is refused as naming a function that is not exported.
 
 ```maxon
 // --- file: lib/lib.maxon
 export typealias Wide = int(0 to 100)
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
-function relay(slot mutable T, other T) uses T
+function relay(mutates slot T, other T) uses T
 	widen(slot)
 	print("{other}\n")
 end 'relay'
@@ -896,14 +946,16 @@ error E3008: app/<fragment>:21:2: function 'relay' is not exported
 ```
 
 <!-- test: a-private-function-of-another-file-is-refused-as-not-exported-before-its-parameters-are-judged -->
+<!-- positions: moved -->
 `widen` is not exported, so the call is refused as naming it; the callee's `Wide` formal is not compared with the `Narrow` variable.
 
 ```maxon
 // --- file: lib/lib.maxon
 export typealias Wide = int(0 to 100)
+
 export typealias Narrow = int(0 to 10) implements Wide
 
-function widen(n mutable Wide)
+function widen(mutates n Wide)
 	n = 50
 end 'widen'
 
@@ -913,7 +965,7 @@ end 'inside'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	var x = inside()
+	var x = lib.inside()
 	widen(x)
 	print("{x}\n")
 	return 0

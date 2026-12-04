@@ -1,0 +1,223 @@
+// The landing run on repositories of its own: a bare repository as origin, the checkout that lands and another that pushes to main
+// meanwhile, with the checks scripted, so that git is real and no compiler runs. The gate's step `real git tests` runs this file.
+
+let tableText = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|\n| 2026-11-01 | aaaaaaaa | first | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
+
+// Repos are the three repositories of a test, in a directory of their own.
+type Repos
+	var dir as String
+	var origin as String
+	var work as Repo
+	var other as Repo
+
+	static function make() returns Repos
+		let dir = try sys.temporaryDirectory("minimaxon-land-") otherwise panic("no directory for the repositories")
+		let origin = sys.joined(dir, rel: "origin.git")
+		let work = sys.joined(dir, rel: "work")
+		let other = sys.joined(dir, rel: "other")
+		git(Repo.at(dir), args: ["init", "--quiet", "--bare", "-b", "main", origin.clone()])
+		try sys.makeDirectories(work) otherwise panic("no work")
+		let w = Repo.at(work)
+		git(w, args: ["init", "--quiet", "-b", "main"])
+		configure(w)
+		git(w, args: ["remote", "add", "origin", origin.clone()])
+		commitFile(w, path: selftime.tablePath, text: tableText, message: "the table")
+		commitFile(w, path: "a.txt", text: "a\n", message: "a file")
+		commitFile(w, path: "specs/README.md", text: "specs\n", message: "the specs")
+		git(w, args: ["push", "--quiet", "-u", "origin", "main"])
+		git(Repo.at(dir), args: ["clone", "--quiet", origin.clone(), other.clone()])
+		let o = Repo.at(other)
+		configure(o)
+		git(w, args: ["checkout", "--quiet", "-b", "feature"])
+		return Repos{dir: dir, origin: origin, work: w, other: o}
+	end 'make'
+
+	function remove()
+		sys.removeTree(dir)
+	end 'remove'
+
+	// mainOfOrigin is the commit that main of origin points at.
+	function mainOfOrigin() returns String
+		return try work.out(args(["ls-remote", origin.clone(), "refs/heads/main"])) otherwise panic("no main")
+	end 'mainOfOrigin'
+
+	// lockOfOrigin is what the lock's ref of origin is, "" when there is none.
+	function lockOfOrigin() returns String
+		return try work.out(args(["ls-remote", origin.clone(), lockRefName.clone()])) otherwise panic("no ls-remote")
+	end 'lockOfOrigin'
+
+	// pushOther commits the file on the other checkout and pushes it to main.
+	function pushOther(path String, text String)
+		git(other, args: ["pull", "--quiet", "origin", "main"])
+		commitFile(other, path: path, text: text, message: "main moves in {path}")
+		git(other, args: ["push", "--quiet", "origin", "HEAD:main"])
+	end 'pushOther'
+end 'Repos'
+
+function args(list StringArray) returns StringArray
+	return list.clone()
+end 'args'
+
+function git(repo Repo, args StringArray)
+	_ = try repo.out(args) otherwise (error) 'failed'
+		panic("git {args.joined(separator: " ")}: {error.text()}")
+	end 'failed'
+end 'git'
+
+function configure(repo Repo)
+	git(repo, args: ["config", "user.email", "land@test.invalid"])
+	git(repo, args: ["config", "user.name", "land test"])
+	git(repo, args: ["config", "core.autocrlf", "false"])
+end 'configure'
+
+function commitFile(repo Repo, path String, text String, message String)
+	let full = sys.joined(repo.dir, rel: path)
+	try sys.makeDirectories(try sys.directoryOf(full) otherwise panic("no directory")) otherwise panic("no directory")
+	try sys.writeText(full, text: text) otherwise panic("cannot write {full}")
+	git(repo, args: ["add", "-A"])
+	git(repo, args: ["commit", "--quiet", "-m", message.clone()])
+end 'commitFile'
+
+function options(gated bool) returns Options
+	var o = try Options.parse(StringArray.create(0), hostname: "tester") otherwise panic("the options are refused")
+	o.gated = gated
+	return o
+end 'options'
+
+// landing is the landing of the work checkout with the checks scripted to fail at failing ("" for none), which waits for no lock.
+function landing(r Repos, gated bool, failing String) returns Landing
+	return Landing.make(r.work, opts: options(gated), checks: Checks.scripted(failing.clone()), timing: Timing.of(900, refresh: 300, poll: 1, wait: 0))
+end 'landing'
+
+function tipOf(repo Repo) returns String
+	return try repo.git("rev-parse HEAD") otherwise panic("no HEAD")
+end 'tipOf'
+
+function expectLanded(r Repos, l Landing, ran String)
+	let pushed = r.mainOfOrigin()
+	if not pushed.startsWith(tipOf(r.work)) then panic("main of origin is {pushed}, not the tip {tipOf(r.work)}")
+	if r.lockOfOrigin() != "" then panic("the lock is left on origin: {r.lockOfOrigin()}")
+	if l.ran.joined(separator: ", ") != ran then panic("the checks ran {l.ran.joined(separator: ", ")}, want {ran}")
+end 'expectLanded'
+
+test 'a branch on a main that did not move is gated and pushed, and the lock let go'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	var l = landing(r, gated: false, failing: "")
+	try l.run() otherwise (error) 'failed'
+		panic("the landing failed: {error.text()}")
+	end 'failed'
+	expectLanded(r, l: l, ran: "focused, selftime")
+	r.remove()
+end 'a branch on a main that did not move is gated and pushed, and the lock let go'
+
+test 'a main that gained only rows of the self compile times calls for no check'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	r.pushOther(selftime.tablePath, text: "{tableText}| 2026-11-02 | bbbbbbbb | second | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n")
+	var l = landing(r, gated: true, failing: "")
+	try l.run() otherwise (error) 'failed'
+		panic("the landing failed: {error.text()}")
+	end 'failed'
+	expectLanded(r, l: l, ran: "selftime")
+	if l.tier != Tier.none then panic("the tier is {l.tier.name()}")
+	r.remove()
+end 'a main that gained only rows of the self compile times calls for no check'
+
+test 'a main that moved in the compiler calls for tier ii on the rebased tip'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	r.pushOther("maxon-bin/y.maxon", text: "y\n")
+	var l = landing(r, gated: true, failing: "")
+	try l.run() otherwise (error) 'failed'
+		panic("the landing failed: {error.text()}")
+	end 'failed'
+	expectLanded(r, l: l, ran: "tier ii, selftime")
+	r.remove()
+end 'a main that moved in the compiler calls for tier ii on the rebased tip'
+
+test 'a conflict in a generated file is resolved by writing it again'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
+	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+	try sys.writeText(sys.joined(r.work.dir, rel: "maxon-bin/ir/ops.tsv"), text: "an input\n") otherwise panic("cannot write the input")
+	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "landing\n", message: "the landing")
+	r.pushOther("maxon-bin/ir/ops_gen.maxon", text: "main\n")
+	var l = landing(r, gated: true, failing: "")
+	try l.run() otherwise (error) 'failed'
+		panic("the landing failed: {error.text()}")
+	end 'failed'
+	expectLanded(r, l: l, ran: "regenerate, tier ii+regenerated, selftime")
+	r.remove()
+end 'a conflict in a generated file is resolved by writing it again'
+
+test 'a lock that another holds stops a landing that waits no longer, and nothing is pushed'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	git(r.other, args: ["fetch", "--quiet", "origin"])
+	var held = Lock.make(r.other, who: "elsewhere", branch: "theirs", timing: Timing.standard())
+	var clock = WorkClock.start()
+	_ = try held.acquire(clock) otherwise panic("the other's lock is not taken")
+	let before = r.mainOfOrigin()
+	var l = landing(r, gated: true, failing: "")
+	try l.run() otherwise (error) 'failed'
+		if not error.text().contains("the lock is held by \"elsewhere theirs") then panic("the landing failed otherwise: {error.text()}")
+		if r.mainOfOrigin() != before then panic("main moved")
+		try held.release() otherwise panic("the other's lock is not released")
+		r.remove()
+		return
+	end 'failed'
+	panic("the landing went on past a lock that another holds")
+end 'a lock that another holds stops a landing that waits no longer, and nothing is pushed'
+
+test 'a failing step pushes nothing and lets the lock go'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	r.pushOther("maxon-bin/y.maxon", text: "y\n")
+	let before = r.mainOfOrigin()
+	var o = options(true)
+	o.rounds = 1
+	var l = Landing.make(r.work, opts: o, checks: Checks.scripted("tier ii"), timing: Timing.of(900, refresh: 300, poll: 1, wait: 0))
+	try l.run() otherwise (error) 'failed'
+		if not error.text().contains("landing stopped at the tier ii checks") then panic("the landing failed otherwise: {error.text()}")
+		if r.mainOfOrigin() != before then panic("main moved")
+		if r.lockOfOrigin() != "" then panic("the lock is left on origin")
+		r.remove()
+		return
+	end 'failed'
+	panic("the landing went on past a failing step")
+end 'a failing step pushes nothing and lets the lock go'
+
+// hungPushHook is a pre-push hook that never ends for a push to main, and lets every other push (the lock's) through. It spins in
+// the shell rather than starting a sleep: on Windows a sleep that Git's shell started outlived the end of the hook's tree at the
+// deadline.
+let hungPushHook = "#!/bin/sh\nwhile read localRef localSha remoteRef remoteSha; do\n\tif [ \"$remoteRef\" = refs/heads/main ]; then while :; do :; done; fi\ndone\nexit 0\n"
+
+// hungGitMs is how long a git command of the test of a git that hangs may run: long enough for the test's other commands.
+let hungGitMs = 3000
+
+// makeRunnable gives the file the mode that git on Linux and macOS runs a hook with; Windows's git runs a hook by its first line, and
+// a Windows without a chmod leaves the file as it is.
+function makeRunnable(path String)
+	_ = try sys.ran("", env: sys.noEnvironment(), name: "chmod", args: args(["+x", path.clone()])) otherwise return
+end 'makeRunnable'
+
+test 'a git that hangs is ended at its deadline, and the landing stops with the lock let go'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "the landing")
+	let hook = sys.joined(sys.joined(sys.joined(r.work.dir, rel: ".git"), rel: "hooks"), rel: "pre-push")
+	try sys.writeText(hook, text: hungPushHook) otherwise panic("cannot write the hook")
+	makeRunnable(hook)
+	let before = r.mainOfOrigin()
+	var o = options(true)
+	o.rounds = 1
+	var l = Landing.make(Repo.within(r.work.dir, deadlineMs: hungGitMs), opts: o, checks: Checks.scripted(""), timing: Timing.of(900, refresh: 300, poll: 1, wait: 0))
+	try l.run() otherwise (error) 'failed'
+		if not error.text().contains("timed out") then panic("the landing failed otherwise: {error.text()}")
+		if r.mainOfOrigin() != before then panic("main moved")
+		if r.lockOfOrigin() != "" then panic("the lock is left on origin")
+		r.remove()
+		return
+	end 'failed'
+	panic("the landing went on past a git that hangs")
+end 'a git that hangs is ended at its deadline, and the landing stops with the lock let go'

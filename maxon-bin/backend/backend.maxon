@@ -1,0 +1,77 @@
+// The backend from the IR of a program to its executable: the entry stub, the code of every module's functions, the drop
+// and copy routine of each type that code asks for, and the link. The runtime's heap, arrays, strings and OS are Maxon
+// source that comes in as functions of the modules, so a call to one is a call to a symbol that the link resolves.
+
+export typealias FunctionLists = Array with ir.IrFunctionList
+
+// buildProgram is the executable image of the functions of every module, in module order, with entry as the function
+// that main is: linkProgram of the modules' units. With mapsSymbols the result also holds the map of the code's symbols.
+export function buildProgram(mutates p ast.Project, modules FunctionLists, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool) returns Linked
+	var units = UnitList.create(0)
+	var errs = diag.ErrorList.create(0)
+	var clock = EmitClock.off()
+	var ms = ast.lendProject(p)
+	var forms = AsWritten.new()
+	for i in 0 upto modules.count() 'modules'
+		units.push(emitModule(p, ms: ms, fns: modules.get(i), forms: forms, verifies: true, clock: clock, errs: errs))
+	end 'modules'
+	ast.giveBack(p, ms: ms)
+	if errs.count() > 0 then panic("backend: a program built without the driver is refused: {errs.get(0).message}")
+	return linkProgram(p, modules: units, ready: ready, entry: entry, options: options, mapsSymbols: mapsSymbols)
+end 'buildProgram'
+
+// linkProgram is the executable image of the units of every module, in module order, with entry as the function that main
+// is. The units are in the order the link lays them out in: the entry stub, the ready-made units (the ones that the build
+// cache has, and any that are not made from IR), the modules, and the routines. The ready units are frozen and only read, so
+// that many programs, at once, can be linked with the same ones.
+export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool) returns Linked
+	return linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), mapsSymbols: mapsSymbols)
+end 'linkProgram'
+
+// linkStamped is linkProgram of an image stamped with stamp.
+function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, stamp ImageStamp, mapsSymbols bool) returns Linked
+	var ms = ast.lendProject(p)
+	let symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry)
+	var stub = UnitList.create(0)
+	stub.push(emitRuntime(EntryCalls.make(symbol, reportsBoundsTests: options.countsBoundsTests), options: options, target: p.target))
+	var units = LinkUnits.make(share(ready), own: stub)
+	units.add(modules)
+	let routines = emitTypeRoutines(p, ms: ms, units: units)
+	ast.giveBack(p, ms: ms)
+	units.add(routines)
+	return link(units, entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(options.honoursHashEnvironment, countsBoundsTests: options.countsBoundsTests), target: p.target, stamp: stamp, mapsSymbols: mapsSymbols, describesLines: p.keepsSpans, countsCopies: options.countsInstanceCopies)
+end 'linkStamped'
+
+// compileProgram writes the executable that linkProgram makes of the modules' units to out, stamped with version and out's name, the map of its code's symbols to
+// symbolMap when that is not empty, and its debug info beside it when p keeps spans (writeSidecar), and gives what the link
+// found of it: whether it runs the scheduler and whether it drives other processes. An executable of tests starts in the __maxon_test_main of its staged tree (driver/testrun.maxon).
+export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, out FilePath, version project.CountList, symbolMap String) returns LinkFacts
+	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(out.toString(), version: version), mapsSymbols: symbolMap != "")
+	stampBuildId(linked.image.file)
+	try writeImage(linked.image, path: out) otherwise (e) 'image'
+		ast.unwritableOutput(out.toString(), reason: ast.writeRefusal(e))
+	end 'image'
+	if symbolMap != "" then ast.writeOutputText(symbolMap, content: linked.symbolMap)
+	if options.countsInstanceCopies then printError(linked.copies.report())
+	if p.keepsSpans 'debugInfo'
+		try writeSidecar(p, lines: linked.lines, out: out) otherwise (e) 'sidecar'
+			ast.unwritableOutput(sidecarPathOf(out.toString()), reason: ast.writeRefusal(e))
+		end 'sidecar'
+	end 'debugInfo'
+	return LinkFacts.make(linked.scheduled, drivesOtherProcesses: linked.drivesOtherProcesses)
+end 'compileProgram'
+
+// LinkFacts is what the link of a program found of it (Linked): whether it runs the scheduler, and whether it reaches a Mach
+// task-port call, which macOS answers only for an image that carries the get-task-allow entitlement.
+export type LinkFacts
+	export var scheduled as bool
+	export var drivesOtherProcesses as bool
+
+	export static function make(scheduled bool, drivesOtherProcesses bool) returns LinkFacts
+		return LinkFacts{scheduled: scheduled, drivesOtherProcesses: drivesOtherProcesses}
+	end 'make'
+
+	export static function none() returns LinkFacts
+		return LinkFacts{scheduled: false, drivesOtherProcesses: false}
+	end 'none'
+end 'LinkFacts'

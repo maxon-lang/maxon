@@ -47,7 +47,6 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = true
-
 	if x 'check'
 		return 1
 	end 'check' else 'else_check'
@@ -74,7 +73,7 @@ function test_bool_param(flag bool) returns Integer
 end 'test_bool_param'
 
 function main() returns ExitCode
-	return test_bool_param(true)
+	return try test_bool_param(true) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

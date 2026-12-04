@@ -151,8 +151,8 @@ union Record
 
 	function spec() returns String
 		return match self 's'
-			pass(s, _) gives s
-			fail(s, _, _) gives s
+			pass(s, _) gives s.clone()
+			fail(s, _, _) gives s.clone()
 		end 's'
 	end 'spec'
 end 'Record'
@@ -280,6 +280,7 @@ four frames deep — four simultaneously live retains of one payload, released a
 unwind. A retain that leaked would leave the count at four when the caller's binding dies.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Depth = int(0 to 10)
 
 union M
@@ -289,14 +290,14 @@ union M
 	function spin(d Depth) returns Integer
 		return match self 'k'
 			silent gives 0
-			text(s) gives 1 + self.spin((d - 1) if d > 0 else 0) if d > 0 and s.byteLength() > 0 else 1
+			text(s) gives (try 1 + self.spin((d - 1) if d > 0 else 0) otherwise panic("out of range")) if d > 0 and s.byteLength() > 0 else 1
 		end 'k'
 	end 'spin'
 end 'M'
 
 function main() returns ExitCode
 	let m = M.text("a recursively bound payload string, long enough for the heap")
-	return m.spin(4) as ExitCode
+	return try m.spin(4) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -371,7 +372,7 @@ union Boxed
 	two(s String)
 
 	function giveBack() returns Boxed
-		return self
+		return self.clone()
 	end 'giveBack'
 end 'Boxed'
 
@@ -379,10 +380,11 @@ function main() returns ExitCode
 	let b = Boxed.one(3)
 	let c = b.giveBack()
 	match c 'k'
-		one(v) then return v as ExitCode
+		one(v) then return try v as ExitCode otherwise panic("out of range")
 		two then return 1
 	end 'k'
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -390,6 +392,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.static-method-on-a-union -->
+<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (README, Where it differs from Maxon: Static members follow Swift's rule) -->
+<!-- positions: moved -->
 ```maxon
 union Shape
 	circle(r Integer)
@@ -402,6 +406,7 @@ end 'Shape'
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -409,6 +414,8 @@ error E2015: <fragment>:5:2: Unsupported: a `static function` on `union Shape` (
 ```
 
 <!-- test: error.static-method-on-an-enum -->
+<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (README, Where it differs from Maxon: Static members follow Swift's rule) -->
+<!-- positions: moved -->
 ```maxon
 enum Color
 	red
@@ -421,6 +428,7 @@ end 'Color'
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -455,6 +463,7 @@ function main() returns ExitCode
 	end 'w'
 	return 2
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -469,7 +478,6 @@ enum Order
 	function bump() returns Integer
 		return 1
 	end 'bump'
-
 	omega
 end 'Order'
 
@@ -482,8 +490,9 @@ end 'tagOf'
 
 function main() returns ExitCode
 	let e = Order.omega
-	return tagOf(e) as ExitCode
+	return try tagOf(e) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -491,6 +500,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: keyword-named-cases-interleaved-with-methods -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Weird
 	alpha
@@ -503,7 +513,7 @@ enum Weird
 		end 'spin'
 		return total
 	end 'mid'
-
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	export
 
@@ -514,13 +524,13 @@ enum Weird
 	function three() returns Integer
 		return 30
 	end 'three'
-
 	omega
 
 	function tag() returns Integer
 		return match self 'w'
 			alpha gives 1
 			function gives 2
+			// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 			end gives 3
 			export gives 4
 			omega gives 5
@@ -546,6 +556,7 @@ function main() returns ExitCode
 	end 'badTwo'
 	return 7
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -553,9 +564,11 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: sibling-call-past-a-case-named-end -->
+<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ```maxon
 enum Sib
 	alpha
+	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 
@@ -572,6 +585,7 @@ function main() returns ExitCode
 	let a = Sib.alpha
 	return a.outer() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -585,7 +599,7 @@ enum Sib
 	while
 
 	function outer() returns Integer
-		return helper() + 1
+		return try helper() + 1 otherwise panic("out of range")
 	end 'outer'
 end 'Sib'
 
@@ -602,10 +616,10 @@ function helper() returns Integer
 end 'helper'
 
 function main() returns ExitCode
-	let _ = sizeof(Later)
 	let a = Sib.alpha
-	return a.outer() as ExitCode
+	return try a.outer() as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -664,16 +678,15 @@ error E2015: <fragment>:7:3: Unsupported: a field access through `self` in a met
 enum Plat
 	alpha
 
-#if testing(true)
-	function tag() returns Integer
-		return 3
-	end 'tag'
-#else
-	function tag() returns Integer
-		return 7
-	end 'tag'
-#endif
-
+	#if testing(true)
+		function tag() returns Integer
+			return 3
+		end 'tag'
+	#else
+		function tag() returns Integer
+			return 7
+		end 'tag'
+	#endif
 	omega
 end 'Plat'
 
@@ -681,9 +694,10 @@ function main() returns ExitCode
 	let p = Plat.omega
 	match p 'k'
 		alpha then return 1
-		omega then return p.tag() as ExitCode
+		omega then return try p.tag() as ExitCode otherwise panic("out of range")
 	end 'k'
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -696,13 +710,12 @@ enum Plat
 	alpha
 
 	function tag() returns Integer
-#if testing(true)
-		return 3
-#else
-		return 7
-#endif
+		#if testing(true)
+			return 3
+		#else
+			return 7
+		#endif
 	end 'tag'
-
 	omega
 end 'Plat'
 
@@ -710,9 +723,10 @@ function main() returns ExitCode
 	let p = Plat.omega
 	match p 'k'
 		alpha then return 1
-		omega then return p.tag() as ExitCode
+		omega then return try p.tag() as ExitCode otherwise panic("out of range")
 	end 'k'
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

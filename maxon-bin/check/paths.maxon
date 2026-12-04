@@ -1,0 +1,315 @@
+// What the ownership pass knows of a place: a local followed by the selections from it. Two fields overlap when they
+// are the same field. Every element overlaps every other element of the same collection, whatever their indexes say,
+// because two indexes cannot be told apart before the program runs. The contents of a frozen value are one place, and an
+// immutable one.
+
+export enum StepKind
+	stepField
+	stepElement
+	stepFrozen
+end 'StepKind'
+
+// PathStep is one selection from a value. A field is named by its index in the record it is selected from, which is
+// the field itself among the paths that share the steps before it; the record is kept for the field's name and whether
+// it is a var.
+export type PathStep
+	export var kind as StepKind
+	export var owner as ast.TypeID
+	export var field as Count
+
+	export static function fieldOf(owner ast.TypeID, field Count) returns PathStep
+		return PathStep{kind: StepKind.stepField, owner: owner, field: field}
+	end 'fieldOf'
+
+	export static function element() returns PathStep
+		return PathStep{kind: StepKind.stepElement, owner: ast.noType, field: 0 as Count}
+	end 'element'
+
+	export static function contents() returns PathStep
+		return PathStep{kind: StepKind.stepFrozen, owner: ast.noType, field: 0 as Count}
+	end 'contents'
+
+	export function isElement() returns bool
+		return kind == StepKind.stepElement
+	end 'isElement'
+
+	export function overlaps(b PathStep) returns bool
+		if kind != b.kind then panic("paths: a field, an element and frozen contents select from the same value")
+		return kind != StepKind.stepField or field == b.field
+	end 'overlaps'
+
+	// sameField is whether two steps select the same field.
+	export function sameField(b PathStep) returns bool
+		return kind == StepKind.stepField and b.kind == StepKind.stepField and field == b.field
+	end 'sameField'
+end 'PathStep'
+
+export typealias PathSteps = Array with PathStep
+
+// AccessPath names a place: a local or parameter followed by selections from it. A path whose root is noLocal names no
+// place: the expression computes a fresh value.
+export type AccessPath
+	export var root as ast.LocalID
+	export var steps as PathSteps
+
+	export static function none() returns AccessPath
+		return AccessPath{root: ast.noLocal, steps: PathSteps.create(0)}
+	end 'none'
+
+	export static function at(root ast.LocalID) returns AccessPath
+		return AccessPath{root: root, steps: PathSteps.create(0)}
+	end 'at'
+
+	export function isPlace() returns bool
+		return root != ast.noLocal
+	end 'isPlace'
+
+	// crossesFrozen is whether a place lies inside a frozen value, whose contents nothing may change or take.
+	export function crossesFrozen() returns bool
+		for i in 0 upto steps.count() 'each'
+			if steps.get(i).kind == StepKind.stepFrozen then return true
+		end 'each'
+		return false
+	end 'crossesFrozen'
+
+	// crossesElement is whether a place is, or lies inside, an element of a primitive, which only the primitive owns.
+	export function crossesElement() returns bool
+		for i in 0 upto steps.count() 'each'
+			if steps.get(i).isElement() then return true
+		end 'each'
+		return false
+	end 'crossesElement'
+
+	// overlaps is whether two accesses can reach the same storage: one path is a prefix of the other.
+	export function overlaps(q AccessPath) returns bool
+		if root != q.root then return false
+		var n = steps.count()
+		if q.steps.count() < n then n = q.steps.count()
+		for i in 0 upto n 'each'
+			if not steps.get(i).overlaps(q.steps.get(i)) then return false
+		end 'each'
+		return true
+	end 'overlaps'
+
+	// contains is whether q lies within this place: this path is a prefix of q's, an element step standing for every element.
+	export function contains(q AccessPath) returns bool
+		return self.isPlace() and steps.count() <= q.steps.count() and self.overlaps(q)
+	end 'contains'
+
+	function stepAt(at Count) returns borrowed PathStep
+		return try steps.get(at) otherwise panic("AccessPath.steps: an index past the end")
+	end 'stepAt'
+end 'AccessPath'
+
+export typealias AccessPaths = Array with AccessPath
+
+// fieldName is the name of the field a step selects.
+function fieldName(p ast.Project, ms ast.ModuleState, step PathStep) returns String
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: step.owner)).fieldAt(step.field).name.clone()
+end 'fieldName'
+
+// fieldIsVar is whether the field a step selects may be assigned.
+function fieldIsVar(p ast.Project, ms ast.ModuleState, step PathStep) returns bool
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: step.owner)).fieldAt(step.field).isVar
+end 'fieldIsVar'
+
+function pathText(o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath) returns String
+	var b = ByteArray.create(0)
+	b.append(o.c.typing.localAt(path.root as Count).name.toByteArray())
+	for i in 0 upto path.steps.count() 'each'
+		let k = path.steps.get(i).kind
+		if k == StepKind.stepElement 'element'
+			b.append(".get({unnamedPlace})".toByteArray())
+		end 'element' else if k == StepKind.stepField 'field'
+			b.append(".{fieldName(p, ms: ms, step: path.steps.get(i))}".toByteArray())
+		end 'field'
+	end 'each'
+	return String.from(b)
+end 'pathText'
+
+// unnamedPlace stands for an expression that is too long to repeat in a message.
+let unnamedPlace = ".."
+
+// placeText is how an index or a collection is written in a message: a name, a literal or a selection from one.
+function placeText(tree ast.Tree, e ast.NodeID) returns String
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.intLit then return ast.intLitValue(tree, id: e).toString()
+	if k == ast.NodeKind.nameExpr then return ast.nameExprName(tree, id: e).clone()
+	if k == ast.NodeKind.selfExpr then return "self"
+	if k == ast.NodeKind.memberExpr 'member'
+		return "{placeText(tree, e: ast.memberExprObj(tree, id: e))}.{ast.memberExprName(tree, id: e)}"
+	end 'member'
+	return unnamedPlace.clone()
+end 'placeText'
+
+// withContents appends the steps from a value of type t to what it lends: one for each frozen value that t nests.
+function withContents(p ast.Project, ms ast.ModuleState, mutates steps PathSteps, t ast.TypeID)
+	var cur = t
+	while cur != ast.noType and ast.typeKind(ms.types, reads: p.types, t: cur) == ast.TypeKind.builtinFrozen 'frozen'
+		steps.push(PathStep.contents())
+		cur = ast.typeArgAt(ms.types, reads: p.types, t: cur, index: 0)
+	end 'frozen'
+end 'withContents'
+
+// pathOf is the place an expression names, or a path with no root for an expression that computes a fresh value. A bare
+// field name selects from the receiver of the function being checked.
+function pathOf(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
+	let n = placeThrough(o, ms: ms, e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.nameExpr 'name'
+		let name = ownName(o, node: n)
+		if name.kind == ast.NameKind.nameLocal and name.refit == 0 then return AccessPath.at(name.local)
+		if name.kind == ast.NameKind.nameSelfField 'selfField'
+			let receiver = fieldHolderOf(o, p: p, ms: ms, name: name)
+			var path = AccessPath.at(receiver)
+			path.steps.push(PathStep.fieldOf(o.c.typing.localAt(receiver as Count).ty, field: name.fieldIndex))
+			return path
+		end 'selfField'
+		return AccessPath.none()
+	end 'name'
+	if k == ast.NodeKind.selfExpr then return AccessPath.at(selfLocalOf(o, p: p, ms: ms))
+	if k == ast.NodeKind.memberExpr 'member'
+		let member = ownMember(o, node: n)
+		if member.kind == ast.MemberKind.memberView 'view'
+			return pathOf(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+		end 'view'
+		if member.kind != ast.MemberKind.memberField then return AccessPath.none()
+		let obj = ast.memberExprObj(ms.tree(), id: n)
+		var path = pathOf(o, p: p, ms: ms, e: obj)
+		if not path.isPlace() then return path
+		withContents(p, ms: ms, steps: path.steps, t: ownType(o, node: obj))
+		path.steps.push(PathStep.fieldOf(member.ownerTy, field: member.fieldIndex))
+		return path
+	end 'member'
+	return AccessPath.none()
+end 'pathOf'
+
+// placeThrough is the expression whose place e is, under the transparent tries and the casts that re-brand around it
+// (ast.throughPlace).
+function placeThrough(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	return ast.throughPlace(ms.tree(), typing: o.c.typing, e: e)
+end 'placeThrough'
+
+// isPlaceMember is whether a member of a value is a place inside it, or the value itself seen as another type (a view).
+function isPlaceMember(kind ast.MemberKind) returns bool
+	return kind == ast.MemberKind.memberField or kind == ast.MemberKind.memberView
+end 'isPlaceMember'
+
+// isView is whether an expression is a view of a value (`xs.managed`), which is the value, so it is owned, moved and borrowed
+// as its object is.
+function isView(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ms.tree().kindOf(e) == ast.NodeKind.memberExpr and ownMember(o, node: e).kind == ast.MemberKind.memberView
+end 'isView'
+
+// projectionOf is the call of a function that returns a borrowed place which e is, or selects a field or an element of, or
+// 0 where e is no part of such a place. Such a place is a projection as an element is: it is read where it stands, and
+// never moved, changed or kept.
+function projectionOf(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let n = placeThrough(o, ms: ms, e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.callExpr 'call'
+		if ast.isProjectionCall(o.c.typing, call: n) then return n
+		return 0 as ast.NodeID
+	end 'call'
+	if k == ast.NodeKind.memberExpr 'member'
+		if not isPlaceMember(ownMember(o, node: n).kind) then return 0 as ast.NodeID
+		return projectionOf(o, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+	end 'member'
+	if isLentTryOwn(o, ms: ms, e: n) then return projectionOf(o, ms: ms, e: ast.tryExprE(ms.tree(), id: n))
+	return 0 as ast.NodeID
+end 'projectionOf'
+
+// isLentTryOwn is ast.isLentTry for the ownership pass.
+function isLentTryOwn(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ast.isLentTry(o.c.typing, e: e)
+end 'isLentTryOwn'
+
+// readsLentTry is whether e is, or selects a field or an element of, a try that lends a place or its fallback (isLentTry),
+// which lends either only to be read: on a failure the place is the fallback, which nothing may change through the try.
+function readsLentTry(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
+	let n = placeThrough(o, ms: ms, e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.memberExpr 'member'
+		return isPlaceMember(ownMember(o, node: n).kind) and readsLentTry(o, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+	end 'member'
+	return isLentTryOwn(o, ms: ms, e: n)
+end 'readsLentTry'
+
+// lenders are the arguments that a call of a function returning a borrowed place may lend it from: each one it passes to a
+// let or a mutates parameter, the receiver among them, and for a place lent to be changed the receiver alone. Which one the place is in is the callee's to decide and is not
+// known at the call, so the place borrows all of them, as a let projection borrows its let arguments in Hylo. A scalar
+// argument lends nothing to a place that is not a scalar, as a position given to a slice of a String does not.
+function lenders(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.NodeIDList
+	let info = ownCall(o, node: call)
+	let managed = isManagedOwn(p, ms: ms, t: ownType(o, node: call))
+	var out = ast.NodeIDList.create(0)
+	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
+	if ast.lendsToChange(info.result, selfConv: info.selfConv) or (info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)) 'inSelf'
+		// A place lent to be changed, or one that lies in self, lies in the receiver alone (requireLentByParameters,
+		// check.lendsInSelf).
+		out.push(receiver)
+		return out
+	end 'inSelf'
+	if receiver != 0 and lends(info.selfConv) and mayLend(o, p: p, ms: ms, arg: receiver, managed: managed) 'receiver'
+		out.push(receiver)
+	end 'receiver'
+	for i in 0 upto info.ordered.count() 'args'
+		if info.ordered.get(i) != 0 and lends(info.paramSpecAt(i).conv) and mayLend(o, p: p, ms: ms, arg: info.ordered.get(i), managed: managed) 'lent'
+			out.push(info.ordered.get(i))
+		end 'lent'
+	end 'args'
+	return out
+end 'lenders'
+
+// mayLend is whether an argument may hold the place a call lends, whose result is managed or a scalar.
+function mayLend(o Ownership, p ast.Project, ms ast.ModuleState, arg ast.NodeID, managed bool) returns bool
+	return not managed or isManagedOwn(p, ms: ms, t: ownType(o, node: arg))
+end 'mayLend'
+
+// lends is whether a parameter of a convention borrows its argument for the call, so that a place the callee returns may
+// lie in it.
+function lends(conv ast.Convention) returns bool
+	return conv == ast.Convention.convLet or conv == ast.Convention.convMutates
+end 'lends'
+
+// lentPaths are the places that a borrow of e keeps: the place e names, or for a part of a borrowed result, every place
+// its call may lend it from, through the calls nested in those. A fresh value among the lenders is a temporary of the
+// statement, which nothing else can reach.
+function lentPaths(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPaths
+	var out = AccessPaths.create(0)
+	addLentPaths(o, p: p, ms: ms, e: e, paths: out)
+	return out
+end 'lentPaths'
+
+function addLentPaths(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
+	let n = placeThrough(o, ms: ms, e: e)
+	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
+		// The place on a success, or the fallback on a failure: the borrow holds both.
+		addLentPaths(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: n), paths: paths)
+		let fallback = ast.tryFallback(ms.tree(), e: n)
+		if o.c.typing.nodeLocals.has(fallback as Count) 'held'
+			paths.push(AccessPath.at(try o.c.typing.nodeLocals.get(fallback as Count) otherwise panic("table: no local was recorded for the node")))
+		end 'held' else 'fallback'
+			addLentPaths(o, p: p, ms: ms, e: fallback, paths: paths)
+		end 'fallback'
+		return
+	end 'lentTry'
+	let call = projectionOf(o, ms: ms, e: e)
+	if call == 0 'place'
+		let path = pathOf(o, p: p, ms: ms, e: e)
+		if path.isPlace() then paths.push(path)
+		return
+	end 'place'
+	let from = lenders(o, p: p, ms: ms, call: call)
+	for i in 0 upto from.count() 'each'
+		addLentPaths(o, p: p, ms: ms, e: from.get(i), paths: paths)
+	end 'each'
+end 'addLentPaths'
+
+// projectionName is how a message names the function whose borrowed result a projection is part of: for a call through a
+// bound or an interface value, which runs no function of its own, the requirement it calls.
+function projectionName(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns String
+	let info = ownCall(o, node: call)
+	let f = info.method if info.fn == ast.noFunc else info.fn
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name.clone()
+end 'projectionName'

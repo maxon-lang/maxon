@@ -109,7 +109,7 @@ function main() returns ExitCode
 	while i < [1, 2, 3].count() 'loop'
 		i = i + 1
 	end 'loop'
-	return i as ExitCode
+	return try i as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -130,11 +130,11 @@ function main() returns ExitCode
 	var i = 0 as Integer
 	while i < 500 'loop'
 		if [1, 2, 3].count() == 3 'x'
-			n = n + 1
+			n = try n + 1 otherwise panic("out of range")
 		end 'x'
 		i = i + 1
 	end 'loop'
-	return n / 100
+	return try n / 100 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -170,7 +170,7 @@ function main() returns ExitCode
 		2 gives [3, 4, 5].count()
 		default panic("no")
 	end 'm'
-	return v
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -182,7 +182,7 @@ end 'main'
 function main() returns ExitCode
 	let c = false
 	let v = [1, 2].count() if c else [3, 4, 5].count()
-	return v
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -194,7 +194,7 @@ end 'main'
 function main() returns ExitCode
 	let c = true
 	let v = [1, 2].count() if c else [3, 4, 5].count()
-	return v
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -266,9 +266,9 @@ inside a condition that is itself re-evaluated per iteration.
 function main() returns ExitCode
 	var i = 0 as ElementIndex
 	while (try [10, 20, 30].get(i) otherwise 0) > 0 'loop'
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 	end 'loop'
-	return i as ExitCode
+	return try i as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -291,7 +291,7 @@ this spec's table covers.
 
 ```maxon
 function main() returns ExitCode
-	return [1: 10, 2: 20, 3: 30].count() as ExitCode
+	return try [1: 10, 2: 20, 3: 30].count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -331,9 +331,9 @@ typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	var total = 0 as Integer
 	for i in 0 upto 200 'spin'
-		total = total + i - i + (["alpha a fairly long heap string": "beta another long heap string", "gamma a third long heap string": "delta a fourth long heap string"].count() as Integer)
+		total = try total + i - i + (["alpha a fairly long heap string": "beta another long heap string", "gamma a third long heap string": "delta a fourth long heap string"].count() as Integer) otherwise panic("out of range")
 	end 'spin'
-	return (total / 100) as ExitCode
+	return try (total / 100) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

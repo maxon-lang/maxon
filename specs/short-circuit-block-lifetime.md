@@ -47,6 +47,7 @@ both fail them.
 ## Tests
 
 <!-- test: consumed-arg-scalar-borrow-survives-throwing-call -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 A managed `Blk` owned by a `blocks` array, aliased into a `currentBlock` cursor
 field, then handed to a THROWING recursive method (`parseExpressionBP`) that
 consumes it. Its scalar `.id`, loaded before the call and used AFTER it, keeps the

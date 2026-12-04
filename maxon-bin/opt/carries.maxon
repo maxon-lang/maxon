@@ -1,0 +1,413 @@
+// Carry pairs: a sum or a difference of words and its carry or borrow out (__Builtins.addWithCarry and the others, carry.sum
+// and carry.carry in the IR) are one add or subtract on x64 and arm64, and a chain of them, each carry in the out of the pair
+// before it, one add and then adds with carry (backend.carryPartner, carryChained). The backend takes a pair only as the word
+// and then its out, and a chain only where nothing but constants stands between its links. A source writes them in any order:
+// the out before its word, or the word as a plain `a + b` beside the carry of a + b + 0, and each link of a chain after what its
+// operands need. This pass puts each pair in the backend's order and lifts what stands between the links of a chain above the
+// chain, so the out of each link is still in the flags when the next one reads it.
+//
+// A pair is an out and, in its block, the word of the same three words: a carry instruction that gives the word, or, for an
+// out whose carry or borrow in is the constant 0, an add that cannot fail of its two words in either order, or a subtract that
+// cannot fail of them in order, which give the same word. The later of the two is moved beside the earlier and reads the
+// earlier one's words, which are defined before it: the word goes just before its out, or the out just after its word. In SSA
+// form a definition moved earlier in its block is still before every read of it; an out moved up to its word needs its carry
+// in defined before the word, and where it is not the word goes down to its out if nothing between reads the word, and else
+// the pair is left as it is.
+//
+// A link of a chain is a pair whose carry in is the out of a pair before it in the block. What stands between two links, a
+// constant or a pure operation (motion.maxon) that is no carry instruction, goes above the chain's first pair where it reads
+// nothing that the chain or what stays between defines. A function with no carry instruction is not walked past one scan of
+// its instructions.
+
+// Places are places in a block, or registers' instructions.
+typealias Places = Array with Count
+
+// noCarryPlace is a place in a block that no instruction is at.
+let noCarryPlace = 4294967295 as Count
+
+// The places of a carry instruction's words in its arguments: left, right and the carry or borrow in.
+let carryWordCount = 3 as Count
+
+let carryInPlace = 2 as Count
+
+export type CarryPairs
+	// paired is how many pairs the pass put side by side, over every function it was given.
+	export var paired as Count
+	// By register: the instruction of the function that defines it, or noCarryPlace.
+	var defAt as Array with Count
+	// The block being arranged: its first instruction, a copy of its instructions and their spans, and by place the
+	// instruction to put before it or after it, whether it moved, whether it is in a pair, and the order the places end in.
+	var first as Count
+	var xs as ir.InstrList
+	var spans as ir.SpanList
+	var before as Array with Count
+	var after as Array with Count
+	var moved as Array with bool
+	var inPair as Array with bool
+	var order as Array with Count
+	// By place, over the order: where it is in it, the place of the first pair of the chain it is a link of, whether it
+	// goes above a chain and the next that goes above the same chain, and by place the first of those.
+	var at as Array with Count
+	var chainFirst as Array with Count
+	var lifted as Array with bool
+	var nextLifted as Array with Count
+	var firstLifted as Array with Count
+	var lastLifted as Array with Count
+	var arranged as Array with Count
+	var reads as ir.RegList
+
+	export static function new() returns CarryPairs
+		return CarryPairs{paired: 0, defAt: Array.create(0), first: 0, xs: ir.InstrList.create(0), spans: ir.SpanList.create(0), before: Array.create(0), after: Array.create(0), moved: Array.create(0), inPair: Array.create(0), order: Array.create(0), at: Array.create(0), chainFirst: Array.create(0), lifted: Array.create(0), nextLifted: Array.create(0), firstLifted: Array.create(0), lastLifted: Array.create(0), arranged: Array.create(0), reads: ir.RegList.create(0)}
+	end 'new'
+
+	// arrange puts the carry pairs of f's blocks in the backend's order and their chains side by side, and gives whether it
+	// moved any instruction. f is in SSA form.
+	export function arrange(mutates self, mutates f ir.IrFunction) returns bool
+		if not holdsCarryOut(f) then return false
+		self.findDefs(f)
+		var changed = false
+		for b in 0 upto f.blocks.count() 'blocks'
+			if self.arrangeBlock(f, b: b) then changed = true
+		end 'blocks'
+		return changed
+	end 'arrange'
+
+	function findDefs(mutates self, f ir.IrFunction)
+		defAt.clear()
+		for _ in 0 upto f.regs.count() 'regs'
+			defAt.push(noCarryPlace)
+		end 'regs'
+		var k = 0 as Count
+		for x in f.instrs 'instrs'
+			if x.dst != ir.noReg then try defAt.set(regIndex(x.dst), value: k) otherwise panic("opt: a register past the function's")
+			k = nextPlace(k)
+		end 'instrs'
+	end 'findDefs'
+
+	// arrangeBlock arranges block b of f, and gives whether it moved any instruction.
+	function arrangeBlock(mutates self, mutates f ir.IrFunction, b Count) returns bool
+		let block = f.blockAt(b)
+		first = block.first
+		let n = try block.endAt - block.first otherwise panic("opt: a block that ends before it starts")
+		xs.clear()
+		var outs = 0 as Count
+		for k in block.first upto block.endAt 'copy'
+			let x = f.instrAt(k)
+			if isCarryOut(x) then outs = outs + 1
+			xs.push(x.clone())
+		end 'copy'
+		if outs == 0 then return false
+		resetPlaces(before, n: n, value: noCarryPlace)
+		resetPlaces(after, n: n, value: noCarryPlace)
+		ir.resetFlags(moved, n: n)
+		ir.resetFlags(inPair, n: n)
+		var changed = false
+		for o in 0 upto n 'outs'
+			if isCarryOut(self.instr(o)) and self.pairOut(f, o: o) then changed = true
+		end 'outs'
+		order.clear()
+		for i in 0 upto n 'place'
+			if self.flag(moved, i: i) then continue
+			let ahead = placeAt(before, i: i)
+			if ahead != noCarryPlace then order.push(ahead)
+			order.push(i)
+			let behind = placeAt(after, i: i)
+			if behind != noCarryPlace then order.push(behind)
+		end 'place'
+		if self.liftBetweenLinks(f, n: n) then changed = true
+		if not changed then return false
+		self.write(f, n: n)
+		return true
+	end 'arrangeBlock'
+
+	// pairOut finds the word of the out at place o and puts the two side by side, and gives whether it moved either.
+	function pairOut(mutates self, mutates f ir.IrFunction, o Count) returns bool
+		let w = self.wordOf(f, o: o)
+		if w == noCarryPlace then return false
+		let out = self.instr(o).clone()
+		let word = self.instr(w).clone()
+		if w > o 'wordAfter'
+			// The word goes just before its out and reads the out's words.
+			self.setInstr(w, x: self.carryWord(f, word: word, out: out, words: ir.carryArgsStart(out)))
+			try before.set(o, value: w) otherwise panic("opt: a place past the block's")
+			try moved.set(w, value: true) otherwise panic("opt: a place past the block's")
+			self.markPair(w, o: o)
+			return true
+		end 'wordAfter'
+		let carryIn = self.argOf(f, x: out, index: carryInPlace)
+		let adjacent = nextPlace(w) == o
+		if adjacent or self.definedBefore(carryIn, place: w) 'outUp'
+			// The out goes just after its word and reads the word's words.
+			let words = self.wordsOf(f, word: word, carryIn: carryIn)
+			self.setInstr(w, x: self.carryWord(f, word: word, out: out, words: words))
+			var up = out.clone()
+			up.a = try words as ir.Reg otherwise panic("opt: an argument past the pool")
+			self.setInstr(o, x: up)
+			if not adjacent 'apart'
+				try after.set(w, value: o) otherwise panic("opt: a place past the block's")
+				try moved.set(o, value: true) otherwise panic("opt: a place past the block's")
+			end 'apart'
+			self.markPair(w, o: o)
+			return not adjacent or word.op != ir.Opcode.opCarry
+		end 'outUp'
+		if self.readBetween(f, r: word.dst, from: w, until: o) then return false
+		// The word goes down to just before its out and reads the out's words.
+		self.setInstr(w, x: self.carryWord(f, word: word, out: out, words: ir.carryArgsStart(out)))
+		try before.set(o, value: w) otherwise panic("opt: a place past the block's")
+		try moved.set(w, value: true) otherwise panic("opt: a place past the block's")
+		self.markPair(w, o: o)
+		return true
+	end 'pairOut'
+
+	function markPair(mutates self, w Count, o Count)
+		try inPair.set(w, value: true) otherwise panic("opt: a place past the block's")
+		try inPair.set(o, value: true) otherwise panic("opt: a place past the block's")
+		paired = nextPlace(paired)
+	end 'markPair'
+
+	// wordOf is the place of the word that pairs with the out at place o, the nearest one not yet in a pair, or noCarryPlace.
+	function wordOf(f ir.IrFunction, o Count) returns Count
+		let out = self.instr(o)
+		var best = noCarryPlace
+		var bestDistance = noCarryPlace
+		for w in 0 upto xs.count() 'words'
+			if w == o or self.flag(inPair, i: w) then continue
+			if not self.wordFor(f, x: self.instr(w), out: out) then continue
+			let distance = w - o if w > o else o - w
+			if distance < bestDistance 'nearer'
+				best = w
+				bestDistance = distance
+			end 'nearer'
+		end 'words'
+		return best
+	end 'wordOf'
+
+	// wordFor is whether x gives the word of the three words of the carry or borrow out out.
+	function wordFor(f ir.IrFunction, x ir.Instr, out ir.Instr) returns bool
+		let adds = ir.carryOp(out) == ir.CarryOp.carryCarryOut
+		if x.op == ir.Opcode.opCarry 'carry'
+			if ir.carryOp(x) != (ir.CarryOp.carrySum if adds else ir.CarryOp.carryDifference) then return false
+			for i in 0 upto carryWordCount 'words'
+				if not self.sameWord(f, a: self.argOf(f, x: x, index: i), b: self.argOf(f, x: out, index: i)) then return false
+			end 'words'
+			return true
+		end 'carry'
+		if x.op != ir.Opcode.opBin or ir.binHasFail(x) then return false
+		if not self.isZero(f, r: self.argOf(f, x: out, index: carryInPlace)) then return false
+		let left = self.argOf(f, x: out, index: 0)
+		let right = self.argOf(f, x: out, index: 1)
+		let a = ir.binLeft(x)
+		let c = ir.binRight(x)
+		if adds and ir.binOp(x) == ir.BinOp.binAdd 'add'
+			return (self.sameWord(f, a: a, b: left) and self.sameWord(f, a: c, b: right)) or (self.sameWord(f, a: a, b: right) and self.sameWord(f, a: c, b: left))
+		end 'add'
+		return not adds and ir.binOp(x) == ir.BinOp.binSub and self.sameWord(f, a: a, b: left) and self.sameWord(f, a: c, b: right)
+	end 'wordFor'
+
+	// carryWord is the word word as a carry instruction of the out out's kind that reads the three words at words in the
+	// pool, which are defined where it is put.
+	function carryWord(mutates f ir.IrFunction, word ir.Instr, out ir.Instr, words Count) returns ir.Instr
+		let op = ir.CarryOp.carrySum if ir.carryOp(out) == ir.CarryOp.carryCarryOut else ir.CarryOp.carryDifference
+		let start = try words as ir.Reg otherwise panic("opt: an argument past the pool")
+		let count = carryWordCount as ir.Reg
+		return ir.newCarry(word.dst, op: op, argsStart: start, argsCount: count)
+	end 'carryWord'
+
+	// wordsOf is where in the pool the three words of the word word start, which come before it: its own for a carry
+	// instruction, and for an add or a subtract its two operands and carryIn, the constant 0 of its out, appended.
+	function wordsOf(mutates f ir.IrFunction, word ir.Instr, carryIn ir.Reg) returns Count
+		if word.op == ir.Opcode.opCarry then return ir.carryArgsStart(word)
+		let start = f.args.count()
+		f.args.push(ir.binLeft(word))
+		f.args.push(ir.binRight(word))
+		f.args.push(carryIn)
+		return start
+	end 'wordsOf'
+
+	// liftBetweenLinks moves what stands between the links of each chain of the order above the chain's first pair, where it
+	// can, and gives whether it moved any.
+	function liftBetweenLinks(mutates self, f ir.IrFunction, n Count) returns bool
+		resetPlaces(at, n: n, value: noCarryPlace)
+		for p in 0 upto order.count() 'where'
+			try at.set(placeAt(order, i: p), value: p) otherwise panic("opt: a place past the block's")
+		end 'where'
+		resetPlaces(chainFirst, n: n, value: noCarryPlace)
+		ir.resetFlags(lifted, n: n)
+		resetPlaces(nextLifted, n: n, value: noCarryPlace)
+		resetPlaces(firstLifted, n: n, value: noCarryPlace)
+		resetPlaces(lastLifted, n: n, value: noCarryPlace)
+		var any = false
+		for p in 0 upto order.count() 'links'
+			let w = placeAt(order, i: p)
+			let link = self.linkBefore(f, w: w)
+			if link == noCarryPlace then continue
+			// link is the place of the out before; the chain starts at its word's chain, or at its word.
+			let linkWord = placeAt(order, i: try placeAt(at, i: link) - 1 otherwise panic("opt: a link's out with no word before it"))
+			var start = placeAt(chainFirst, i: linkWord)
+			if start == noCarryPlace then start = linkWord
+			try chainFirst.set(w, value: start) otherwise panic("opt: a place past the block's")
+			for g in nextPlace(placeAt(at, i: link)) upto p 'between'
+				let e = placeAt(order, i: g)
+				if self.liftable(f, e: e, start: start) 'lift'
+					try lifted.set(e, value: true) otherwise panic("opt: a place past the block's")
+					let last = placeAt(lastLifted, i: start)
+					if last == noCarryPlace 'firstLift'
+						try firstLifted.set(start, value: e) otherwise panic("opt: a place past the block's")
+					end 'firstLift' else 'nextLift'
+						try nextLifted.set(last, value: e) otherwise panic("opt: a place past the block's")
+					end 'nextLift'
+					try lastLifted.set(start, value: e) otherwise panic("opt: a place past the block's")
+					any = true
+				end 'lift'
+			end 'between'
+		end 'links'
+		if not any then return false
+		arranged.clear()
+		for p in 0 upto order.count() 'rewrite'
+			let e = placeAt(order, i: p)
+			if self.flag(lifted, i: e) then continue
+			var l = placeAt(firstLifted, i: e)
+			while l != noCarryPlace 'lifts'
+				arranged.push(l)
+				l = placeAt(nextLifted, i: l)
+			end 'lifts'
+			arranged.push(e)
+		end 'rewrite'
+		let none = Places.create(0)
+		order = exchange(arranged, value: none)
+		return true
+	end 'liftBetweenLinks'
+
+	// linkBefore is, where the place w holds a word of a pair whose carry in is the out of a pair earlier in the order, the
+	// place of that out, or noCarryPlace.
+	function linkBefore(f ir.IrFunction, w Count) returns Count
+		let x = self.instr(w)
+		if x.op != ir.Opcode.opCarry or isCarryOut(x) or not self.flag(inPair, i: w) then return noCarryPlace
+		let d = placeAt(defAt, i: regIndex(self.argOf(f, x: x, index: carryInPlace)))
+		if d == noCarryPlace or d < first or d - first >= xs.count() then return noCarryPlace
+		let o = d - first
+		if not isCarryOut(self.instr(o)) or not self.flag(inPair, i: o) then return noCarryPlace
+		let q = placeAt(at, i: o)
+		if q == 0 or q >= placeAt(at, i: w) then return noCarryPlace
+		let word = placeAt(order, i: q - 1)
+		if not self.flag(inPair, i: word) or isCarryOut(self.instr(word)) then return noCarryPlace
+		return o
+	end 'linkBefore'
+
+	// liftable is whether the instruction at place e may go above the instruction at place start: a constant, or a pure
+	// operation that is no carry instruction, that reads nothing defined from start on by an instruction that stays.
+	function liftable(mutates self, f ir.IrFunction, e Count, start Count) returns bool
+		let x = self.instr(e).clone()
+		if x.op == ir.Opcode.opCarry then return false
+		let motion = motionOf(x)
+		if motion != Motion.constant and motion != Motion.pure then return false
+		reads.clear()
+		ir.instrReads(f, x: x, out: reads)
+		let from = placeAt(at, i: start)
+		let to = placeAt(at, i: e)
+		for r in reads 'reads'
+			let d = placeAt(defAt, i: regIndex(r))
+			if d == noCarryPlace or d < first or d - first >= xs.count() then continue
+			let p = placeAt(at, i: d - first)
+			if p >= from and p < to and not self.flag(lifted, i: d - first) then return false
+		end 'reads'
+		return true
+	end 'liftable'
+
+	// write puts the block's instructions, and their spans where f keeps them, in the order.
+	function write(mutates self, mutates f ir.IrFunction, n Count)
+		if f.keepsSpans 'keep'
+			spans.clear()
+			for k in first upto try first + n otherwise panic("opt: a block past the function's") 'spans'
+				spans.push(try f.spans.get(k) otherwise panic("opt: a span past the function's"))
+			end 'spans'
+		end 'keep'
+		for p in 0 upto n 'store'
+			let i = placeAt(order, i: p)
+			try f.instrs.set(first + p, value: self.instr(i).clone()) otherwise panic("opt: an instruction past the function's")
+			if f.keepsSpans then try f.spans.set(first + p, value: try spans.get(i) otherwise panic("opt: a span past the block's")) otherwise panic("opt: a span past the function's")
+		end 'store'
+	end 'write'
+
+	function instr(i Count) returns borrowed ir.Instr
+		return try xs.get(i) otherwise panic("opt: a place past the block's")
+	end 'instr'
+
+	function setInstr(mutates self, i Count, consumes x ir.Instr)
+		try xs.set(i, value: x) otherwise panic("opt: a place past the block's")
+	end 'setInstr'
+
+	function flag(flags Array with bool, i Count) returns bool
+		return try flags.get(i) otherwise panic("opt: a place past the block's")
+	end 'flag'
+
+	function argOf(f ir.IrFunction, x ir.Instr, index Count) returns ir.Reg
+		return try f.args.get(ir.carryArgsStart(x) + index) otherwise panic("opt: an argument past the pool")
+	end 'argOf'
+
+	// definedBefore is whether the register r is defined before the place p of the block: in another block, or above p.
+	function definedBefore(r ir.Reg, place Count) returns bool
+		let d = placeAt(defAt, i: regIndex(r))
+		if d == noCarryPlace or d < first or d - first >= xs.count() then return true
+		return d - first < place
+	end 'definedBefore'
+
+	// readBetween is whether an instruction of the block after place from and before place until reads the register r.
+	function readBetween(mutates self, f ir.IrFunction, r ir.Reg, from Count, until Count) returns bool
+		for k in nextPlace(from) upto until 'between'
+			reads.clear()
+			ir.instrReads(f, x: self.instr(k).clone(), out: reads)
+			if reads.contains(r) then return true
+		end 'between'
+		return false
+	end 'readBetween'
+
+	// sameWord is whether the registers a and b hold one word: they are one register, or two constants of one value.
+	function sameWord(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
+		if a == b then return true
+		let da = placeAt(defAt, i: regIndex(a))
+		let db = placeAt(defAt, i: regIndex(b))
+		if da == noCarryPlace or db == noCarryPlace then return false
+		let x = f.instrAt(da)
+		let y = f.instrAt(db)
+		return x.op == ir.Opcode.opConst and y.op == ir.Opcode.opConst and ir.constValue(x) == ir.constValue(y)
+	end 'sameWord'
+
+	function isZero(f ir.IrFunction, r ir.Reg) returns bool
+		let d = placeAt(defAt, i: regIndex(r))
+		if d == noCarryPlace then return false
+		let x = f.instrAt(d)
+		return x.op == ir.Opcode.opConst and ir.constValue(x) == 0
+	end 'isZero'
+end 'CarryPairs'
+
+// holdsCarryOut is whether f has a carry or a borrow out, the one instruction the pass starts from.
+function holdsCarryOut(f ir.IrFunction) returns bool
+	for x in f.instrs 'instrs'
+		if isCarryOut(x) then return true
+	end 'instrs'
+	return false
+end 'holdsCarryOut'
+
+// isCarryOut is whether x is a carry or a borrow out.
+function isCarryOut(x ir.Instr) returns bool
+	if x.op != ir.Opcode.opCarry then return false
+	let op = ir.carryOp(x)
+	return op == ir.CarryOp.carryCarryOut or op == ir.CarryOp.carryBorrowOut
+end 'isCarryOut'
+
+// nextPlace is the place after p, which a count of instructions never reaches the end of the words with.
+function nextPlace(p Count) returns Count
+	return try p + 1 otherwise panic("opt: a place past the last word")
+end 'nextPlace'
+
+function placeAt(places Array with Count, i Count) returns Count
+	return try places.get(i) otherwise panic("opt: a place past the block's")
+end 'placeAt'
+
+function resetPlaces(mutates places Array with Count, n Count, value Count)
+	places.clear()
+	for _ in 0 upto n 'places'
+		places.push(value)
+	end 'places'
+end 'resetPlaces'

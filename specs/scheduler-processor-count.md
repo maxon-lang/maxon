@@ -92,16 +92,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "18446744073709551621"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
 	print("child exit={run.exitCode()}\n")
 	return 0
@@ -131,16 +128,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "12abc"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
 	print("child exit={run.exitCode()}\n")
 	return 0
@@ -168,16 +162,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "+4"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
 	print("child exit={run.exitCode()}\n")
 	return 0
@@ -206,16 +197,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "00000000000000000000000000000000000000004"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
 	print("child exit={run.exitCode()}\n")
 	return 0
@@ -235,15 +223,15 @@ services then run on.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-type Worker
+service Worker
 	var done as Tally
 
 	static function create() returns Self
 		return Self{done: 0}
 	end 'create'
 
-	export function work(units Tally) returns Tally
-		self.done = self.done + units
+	export function work(mutates self, units Tally) returns Tally
+		self.done = try self.done + units otherwise panic("out of range")
 		return self.done
 	end 'work'
 end 'Worker'
@@ -253,10 +241,14 @@ function main() returns ExitCode
 	let h = spawn Worker.create()
 	let units = try await h.work(4) otherwise 0
 	let after = Scheduler.processorCount()
-
 	if before == after and before >= 1 'stable'
-		return units as ExitCode
+		let result = units as ExitCode
+		h.handle.shutdown()
+		h.wait()
+		return result
 	end 'stable'
+	h.handle.shutdown()
+	h.wait()
 	return 1
 end 'main'
 ```

@@ -73,10 +73,9 @@ function coloured(seed Tick) returns Tick
 	var rounds = 0 as Tick
 	while rounds < 3 'mix'
 		carry = (carry + step) mod 97
-		step = step + rounds
+		step = try step + rounds otherwise panic("out of range")
 		rounds = rounds + 1
 	end 'mix'
-
 	return carry
 end 'coloured'
 
@@ -103,13 +102,11 @@ function spilled(seed Tick) returns Tick
 		carry = (carry + rounds) mod 89
 		rounds = rounds + 1
 	end 'grind'
-
 	return (carry + a + b + c + d + e + f + g + h + j + k + m + n + p + q + r + t) mod 89
 end 'spilled'
 
 function main() returns ExitCode
 	print("{coloured(2)}:{spilled(3)}\n")
-
 	return 0
 end 'main'
 ```
@@ -133,17 +130,15 @@ typealias Tick = int(0 to 1000)
 function pick(flag bool, lo Tick, hi Tick) returns Tick
 	var chosen = 0 as Tick
 	if flag 'takeHigh'
-		chosen = hi + 1
+		chosen = try hi + 1 otherwise panic("out of range")
 	end 'takeHigh' else 'takeLow'
-		chosen = lo + 2
+		chosen = try lo + 2 otherwise panic("out of range")
 	end 'takeLow'
-
 	return chosen
 end 'pick'
 
 function main() returns ExitCode
 	print("{pick(true, lo: 1, hi: 2)}:{pick(false, lo: 1, hi: 2)}\n")
-
 	return 0
 end 'main'
 ```
@@ -168,8 +163,8 @@ typealias Tick = int(0 to 1000)
 type Accum uses T
 	export var seed as T
 
-	static function create(seed T) returns Self
-		return Self{seed: seed}
+	static function create(seed T) returns Self where T implements Copyable
+		return Self{seed: seed.clone()}
 	end 'create'
 
 	function fold(bump Tick) returns Tick
@@ -178,10 +173,9 @@ type Accum uses T
 		var rounds = 0 as Tick
 		while rounds < 3 'roll'
 			total = (total + step) mod 91
-			step = step + rounds
+			step = try step + rounds otherwise panic("out of range")
 			rounds = rounds + 1
 		end 'roll'
-
 		return total
 	end 'fold'
 end 'Accum'
@@ -191,7 +185,6 @@ typealias TickAccum = Accum with Tick
 function main() returns ExitCode
 	let acc = TickAccum.create(5)
 	print("{acc.fold(7)}\n")
-
 	return 0
 end 'main'
 ```

@@ -1,0 +1,445 @@
+// fuzzshards runs `fuzz` over a range of seeds in parallel processes, one shard of the range each, and reports the lowest
+// failing seed: the nightly fuzz workflow (.github/workflows/nightly-fuzz.yml) runs it, and it runs the same anywhere the
+// compiler runs.
+//
+//	fuzzshards <compiler> <first seed> <count> [fuzz flag]...
+//
+// The fuzz flags (such as --native) go to every shard, which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The
+// shards are FUZZ_SHARDS processes (default: the number of the machine's processors), and their output and kept programs go
+// under FUZZ_OUT (default: a new temporary directory): shard<k>.log, keep<k>/, and failures/, which holds the failing programs
+// and the logs of the shards that failed. When GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0
+// when every shard passed, 1 when one failed, and 2 when its arguments are wrong.
+//
+// A shard's standard output is written to its log as it comes, and its standard error, which fuzz writes only when it cannot
+// run, after it ends: the library's Configuration opens a file once for each stream it is given.
+
+let exitPassed = 0 as ExitCode
+
+let exitFailed = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+let usage = "usage: fuzzshards <compiler> <first seed> <count> [fuzz flag]...\n\nThe fuzz flags (such as --native) go to every shard, which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The\nshards are FUZZ_SHARDS processes (default: the number of the machine's processors), and their output and kept programs go\nunder FUZZ_OUT (default: a new temporary directory): shard<k>.log, keep<k>/, and failures/, which holds the failing programs\nand the logs of the shards that failed. When GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0\nwhen every shard passed, 1 when one failed, and 2 when its arguments are wrong.\n"
+
+let shardsVariable = "FUZZ_SHARDS"
+
+let outVariable = "FUZZ_OUT"
+
+let summaryVariable = "GITHUB_STEP_SUMMARY"
+
+let commitVariable = "GITHUB_SHA"
+
+// tailLines is how many of the last lines of a shard's log the report shows, and failedTailLines of a shard that failed with
+// no seed named.
+let tailLines = 4
+
+let failedTailLines = 20
+
+// notStarted is the code of a shard whose fuzz could not be started, a shell's for a command it cannot run.
+let notStarted = 127 as ExitInt
+
+// signalledBase is added to the signal that ended a shard, as a shell reports it.
+let signalledBase = 128
+
+// The largest output of a shard's standard error that is kept.
+let errorLimit = 16777216 as ByteLimit
+
+let zeroByte = 48 as Byte
+
+let nineByte = 57 as Byte
+
+// Shard is one process of the run: its number, its first seed and its count of seeds.
+type Shard
+	var number as Count
+	var first as Count
+	var count as Count
+
+	static function make(number Count, first Count, count Count) returns Self
+		return Self{number: number, first: first, count: count}
+	end 'make'
+end 'Shard'
+
+typealias Shards = Array with Shard
+
+typealias Ends = Promise with ExitInt
+
+typealias EndsArray = Array with Ends
+
+typealias Seeds = Array with Count
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() < 4 'usage'
+		printError(usage)
+		return exitUsage
+	end 'usage'
+	let compiler = args.get(1).clone()
+	let firstText = args.get(2).clone()
+	let countText = args.get(3).clone()
+	var flags = StringArray.create(0)
+	for (i, arg) in args.enumerated() 'flags'
+		if i > 3 then flags.push(arg.clone())
+	end 'flags'
+	if not allDigits(firstText) or not allDigits(countText) 'notNumbers'
+		printError("fuzzshards: the first seed and the count are numbers\n")
+		return exitUsage
+	end 'notNumbers'
+	let first = try Count.fromString(firstText) otherwise 0
+	let count = try Count.fromString(countText) otherwise 0
+	if count < 1 'noCount'
+		printError("fuzzshards: the count is at least 1\n")
+		return exitUsage
+	end 'noCount'
+	if not isFile(compiler) 'noCompiler'
+		printError("fuzzshards: no executable compiler at {compiler}\n")
+		return exitUsage
+	end 'noCompiler'
+	var shardsText = try Process.environmentVariable(shardsVariable) otherwise ""
+	if shardsText == "" then shardsText = "{Scheduler.machineCpuCount()}"
+	var shards = try Count.fromString(shardsText) otherwise 0
+	if not allDigits(shardsText) or shards < 1 'noShards'
+		printError("fuzzshards: {shardsVariable} is a number of at least 1\n")
+		return exitUsage
+	end 'noShards'
+	if shards > count then shards = count
+	let code = try run(compiler, flags: flags, first: first, count: count, shards: shards) otherwise (error) 'failed'
+		printError("fuzzshards: {error.text()}\n")
+		return exitFailed
+	end 'failed'
+	return code
+end 'main'
+
+// Failure is what stops the run before it can report on the shards.
+union Failure implements Error
+	failed(message String)
+
+	function text() returns String
+		return match self 'failure'
+			failed(message) gives message.clone()
+		end 'failure'
+	end 'text'
+end 'Failure'
+
+function fail(message String) returns Failure
+	return Failure.failed(message.clone())
+end 'fail'
+
+// run runs the shards, reports on each and, when one failed, names the failing seeds and keeps their programs and logs.
+function run(compiler String, flags StringArray, first Count, count Count, shards Count) returns ExitCode throws Failure
+	let per = try (count + shards - 1) / shards otherwise throw fail("{count} seeds in {shards} shards is a range too large")
+	let last = try first + count - 1 otherwise throw fail("the seeds from {first} run past the largest seed")
+	let out = try outDirectory()
+	try makeDirectories(out)
+	try clearOut(out)
+	let summary = try Process.environmentVariable(summaryVariable) otherwise ""
+	let flagText = flags.joined(separator: " ")
+	var range = "seeds {first} to {last} ({count} seeds) in {shards} shards of up to {per}, fuzz flags: {flagText.clone() if flagText != "" else "none"}"
+	let commit = try Process.environmentVariable(commitVariable) otherwise ""
+	if commit != "" then range = "{range}, commit {commit}"
+	print("fuzzshards: {range}\n")
+	print("fuzzshards: output in {out}\n")
+	try appendSummary(summary, text: "### fuzz on {systemName()} {machineName()}\n\nRange: {range}.\n\n")
+	var started = Shards.create(0)
+	var ends = EndsArray.create(0)
+	var s = first
+	var left = count
+	for k in 0 upto shards 'shards'
+		if left == 0 then break 'shards'
+		let m = per if per < left else left
+		started.push(Shard.make(k, first: s, count: m))
+		ends.push(async runShard(compiler.clone(), flags: flags.clone(), shard: Shard.make(k, first: s, count: m), out: out.clone()))
+		left = left - m
+		if left > 0 then s = try s + m otherwise panic("fuzzshards: a shard past the last seed")
+	end 'shards'
+	var failed = Shards.create(0)
+	for shard in started 'reports'
+		let pending = try ends.remove(0) otherwise panic("fuzzshards: a shard with no end")
+		let code = await pending
+		let shardLast = try shard.first + shard.count - 1 otherwise panic("fuzzshards: a shard past the last seed")
+		print("== shard {shard.number}: seeds {shard.first} to {shardLast}, exit {code}\n")
+		for line in lastLines(readOrEmpty(logPath(out, shard: shard.number)), count: tailLines) 'tail'
+			print("   {line}\n")
+		end 'tail'
+		if code != 0 then failed.push(Shard.make(shard.number, first: shard.first, count: shard.count))
+	end 'reports'
+	if failed.count() == 0 'passed'
+		print("fuzzshards: every shard passed\n")
+		try appendSummary(summary, text: "Every shard passed.\n")
+		return exitPassed
+	end 'passed'
+	try reportFailures(compiler, flagText: flagText, failed: failed, out: out, summary: summary)
+	return exitFailed
+end 'run'
+
+// runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives its exit
+// code.
+function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns ExitInt
+	let log = logPath(out, shard: shard.number)
+	var arguments = StringArray.create(0)
+	arguments.push("fuzz")
+	for flag in flags 'flags'
+		arguments.push(flag.clone())
+	end 'flags'
+	arguments.push("--seed={shard.first}")
+	arguments.push("--count={shard.count}")
+	arguments.push("--keep={pathIn(out, rel: "keep{shard.number}")}")
+	let logFile = try FilePath.from(log) otherwise return notStarted
+	var config = Configuration.create(executableOf(compiler))
+	config.arguments = arguments
+	config.standardOutput = OutputDestination.file(logFile)
+	config.standardError = OutputDestination.collect(errorLimit)
+	let ran = try config.run() otherwise (e) 'unstarted'
+		appendOrNot(log, text: "fuzzshards: {e.displayReason()}\n")
+		return notStarted
+	end 'unstarted'
+	appendOrNot(log, text: ran.stderr)
+	return match ran.status 'status'
+		exited(code) gives code
+		signalled(signal) gives try signal + signalledBase otherwise signal
+	end 'status'
+end 'runShard'
+
+// reportFailures names the failing seeds, the lowest and the command that reproduces it, and copies the failing programs and
+// the logs of the failed shards to failures/.
+function reportFailures(compiler String, flagText String, failed Shards, out String, summary String) throws Failure
+	let failures = pathIn(out, rel: "failures")
+	try makeDirectories(failures)
+	var seeds = Seeds.create(0)
+	for shard in failed 'seeds'
+		let keep = pathIn(out, rel: "keep{shard.number}")
+		for name in namesIn(keep) 'kept'
+			let seed = seedOfProgram(name)
+			if seed.isSome() 'program'
+				seeds.push(seed.unwrap())
+				copyOrNot(pathIn(keep, rel: name), to: pathIn(failures, rel: name))
+			end 'program'
+		end 'kept'
+		let log = readOrEmpty(logPath(out, shard: shard.number))
+		for line in log.split("\n") 'lines'
+			let seed = seedOfLine(line)
+			if seed.isSome() then seeds.push(seed.unwrap())
+		end 'lines'
+		copyOrNot(logPath(out, shard: shard.number), to: pathIn(failures, rel: "shard{shard.number}.log"))
+	end 'seeds'
+	seeds.sort()
+	var named = Seeds.create(0)
+	for seed in seeds 'unique'
+		if named.count() == 0 or named.last() != seed then named.push(seed)
+	end 'unique'
+	var repro = "{compiler} fuzz"
+	if flagText != "" then repro = "{repro} {flagText}"
+	if named.count() > 0 'named'
+		let lowest = named.get(0)
+		var list = StringArray.create(0)
+		for seed in named 'list'
+			list.push("{seed}")
+		end 'list'
+		let seedText = list.joined(separator: " ")
+		let command = "{repro} --seed={lowest} --count=1 --keep=kept"
+		print("fuzzshards: FAILED, failing seeds: {seedText}\n")
+		print("fuzzshards: first failing seed {lowest}; reproduce with: {command}\n")
+		try appendSummary(summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nReproduce from the root of a checkout of this commit, with the compiler built from it:\n\n```\n{command}\n```\n\n`fuzz --dump --seed={lowest}` prints the program; the failing programs are in the run's artifact.\n")
+		return
+	end 'named'
+	// No seed is named when a shard failed as a whole: it could not start, or its checker accepted too few programs.
+	var numbers = ""
+	for shard in failed 'numbers'
+		numbers = "{numbers} {shard.number}"
+	end 'numbers'
+	print("fuzzshards: FAILED, with no failing seed named, in shards:{numbers}\n")
+	for shard in failed 'logs'
+		print("== shard {shard.number}\n")
+		for line in lastLines(readOrEmpty(logPath(out, shard: shard.number)), count: failedTailLines) 'tail'
+			print("{line}\n")
+		end 'tail'
+	end 'logs'
+	try appendSummary(summary, text: "**FAILED** with no failing seed named, in shards:{numbers}; their logs are in the job log and the run's artifact.\n")
+end 'reportFailures'
+
+// seedOfProgram is the seed of a kept program's file name, seed<N>.maxon.
+export function seedOfProgram(name String) returns Option with Count
+	let prefix = "seed"
+	let suffix = ".maxon"
+	if not name.startsWith(prefix) or not name.endsWith(suffix) then return Option.none
+	if name.byteLength() <= prefix.byteLength() + suffix.byteLength() then return Option.none
+	let stop = try name.byteLength() - suffix.byteLength() otherwise return Option.none
+	return numberOf(name.sliceBytes(prefix.byteLength(), endPos: stop))
+end 'seedOfProgram'
+
+// seedOfLine is the seed of a line of a shard's log that names a failing one, `seed <N>: ...`.
+export function seedOfLine(line String) returns Option with Count
+	let prefix = "seed "
+	if not line.startsWith(prefix) then return Option.none
+	var stop = prefix.byteLength()
+	while stop < line.byteLength() and isDigit(line.byteAt(stop)) 'digits'
+		stop = stop + 1
+	end 'digits'
+	if stop == prefix.byteLength() or stop + 1 >= line.byteLength() then return Option.none
+	if line.sliceBytes(stop, endPos: stop + 2) != ": " then return Option.none
+	return numberOf(line.sliceBytes(prefix.byteLength(), endPos: stop))
+end 'seedOfLine'
+
+// numberOf is the number that text writes in decimal digits alone.
+function numberOf(text String) returns Option with Count
+	if not allDigits(text) then return Option.none
+	let n = try Count.fromString(text) otherwise return Option.none
+	return Option.some(n)
+end 'numberOf'
+
+// allDigits is whether text is decimal digits alone, and not empty.
+export function allDigits(text String) returns bool
+	if text.byteLength() == 0 then return false
+	for i in 0 upto text.byteLength() 'bytes'
+		if not isDigit(text.byteAt(i)) then return false
+	end 'bytes'
+	return true
+end 'allDigits'
+
+function isDigit(b Byte) returns bool
+	return b >= zeroByte and b <= nineByte
+end 'isDigit'
+
+// lastLines are the last count lines of text, as tail gives them: a line ending that ends the text starts no line.
+export function lastLines(text String, count Count) returns StringArray
+	var lines = text.split("\n")
+	if lines.count() > 0 and lines.last() == "" then _ = lines.pop()
+	var tail = StringArray.create(0)
+	let from = lines.count() - count if lines.count() > count else 0
+	for (i, line) in lines.enumerated() 'lines'
+		if i >= from then tail.push(line.clone())
+	end 'lines'
+	return tail
+end 'lastLines'
+
+// outDirectory is FUZZ_OUT, or a new directory in the system's directory of temporary files.
+function outDirectory() returns String throws Failure
+	let named = try Process.environmentVariable(outVariable) otherwise ""
+	if named != "" then return named
+	let parent = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
+	for attempt in 0 upto 10000 'names'
+		let dir = pathIn(parent, rel: "fuzzshards.{Process.id()}-{Clock.nowNanos()}-{attempt}")
+		let at = try pathOf(dir)
+		if Directory.isDirectory(at) then continue 'names'
+		if Directory.create(at) then return dir
+	end 'names'
+	throw fail("cannot create a directory fuzzshards.* in {parent}")
+end 'outDirectory'
+
+// clearOut removes what an earlier run left in out: its logs, its kept programs and its failures.
+function clearOut(out String) throws Failure
+	for name in namesIn(out) 'names'
+		let ours = (name.startsWith("shard") and name.endsWith(".log")) or name.startsWith("keep") or name == "failures"
+		if not ours then continue 'names'
+		let path = try pathOf(pathIn(out, rel: name))
+		if Directory.isDirectory(path) 'directory'
+			_ = Directory.removeTree(path)
+		end 'directory' else 'file'
+			try File.delete(path) otherwise throw fail("cannot remove {path.toString()}")
+		end 'file'
+	end 'names'
+end 'clearOut'
+
+// namesIn are the names of the entries of the directory, none where it cannot be listed.
+function namesIn(dir String) returns StringArray
+	var names = StringArray.create(0)
+	let at = try FilePath.from(dir) otherwise return names
+	let listed = try Directory.list(at) otherwise return names
+	for entry in listed 'each'
+		names.push(entry.filename())
+	end 'each'
+	names.sort()
+	return names
+end 'namesIn'
+
+// appendSummary adds text to the step summary that GITHUB_STEP_SUMMARY names, when it names one.
+function appendSummary(summary String, text String) throws Failure
+	if summary == "" then return
+	let writer = try FileWriter.openAppend(try pathOf(summary)) otherwise throw fail("cannot write {summary}")
+	try writer.writeAllText(text) otherwise throw fail("cannot write {summary}")
+end 'appendSummary'
+
+// appendOrNot adds text to the file, as far as it can.
+function appendOrNot(path String, text String)
+	if text == "" then return
+	let at = try FilePath.from(path) otherwise return
+	let writer = try FileWriter.openAppend(at) otherwise return
+	try writer.writeAllText(text) otherwise return
+end 'appendOrNot'
+
+// copyOrNot copies the file, as far as it can.
+function copyOrNot(from String, to String)
+	let source = try FilePath.from(from) otherwise return
+	let target = try FilePath.from(to) otherwise return
+	let data = try File.readBinary(source) otherwise return
+	try File.writeBinary(target, content: data) otherwise return
+end 'copyOrNot'
+
+// readOrEmpty is the text of the file, or nothing where it cannot be read.
+function readOrEmpty(path String) returns String
+	let at = try FilePath.from(path) otherwise return ""
+	return try File.readText(at) otherwise ""
+end 'readOrEmpty'
+
+// isFile is whether path names a file that is no directory.
+function isFile(path String) returns bool
+	let at = try FilePath.from(path) otherwise return false
+	return File.exists(at) and not Directory.isDirectory(at)
+end 'isFile'
+
+// executableOf is the program to run of a name: a path where it holds a separator, else a name the system searches its PATH
+// for.
+function executableOf(name String) returns MxExecutable
+	if not name.contains("/") and not name.contains("\\") then return MxExecutable.name(name.clone())
+	let path = try FilePath.from(name) otherwise return MxExecutable.name(name.clone())
+	return MxExecutable.path(path)
+end 'executableOf'
+
+function logPath(out String, shard Count) returns String
+	return pathIn(out, rel: "shard{shard}.log")
+end 'logPath'
+
+// pathIn is the path rel under dir, with the system's separator between them.
+function pathIn(dir String, rel String) returns String
+	let separator = FilePath.separator()
+	if dir.endsWith(separator) or dir.endsWith("/") then return "{dir}{rel}"
+	return "{dir}{separator}{rel}"
+end 'pathIn'
+
+function pathOf(path String) returns FilePath throws Failure
+	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
+end 'pathOf'
+
+// makeDirectories creates the directory and every one above it that is missing.
+function makeDirectories(path String) throws Failure
+	let dir = try pathOf(path)
+	if Directory.isDirectory(dir) then return
+	let parent = try dir.parent() otherwise throw fail("cannot create {path}")
+	if parent.toString() != "" and parent.toString() != path then try makeDirectories(parent.toString())
+	_ = Directory.create(dir)
+	if not Directory.isDirectory(dir) then throw fail("cannot create {path}")
+end 'makeDirectories'
+
+// systemName and machineName are the host as uname -s and uname -m name it.
+function systemName() returns String
+	#if os(Windows)
+		return "Windows"
+	#endif
+	#if os(Linux)
+		return "Linux"
+	#endif
+	#if os(macOS)
+		return "Darwin"
+	#endif
+end 'systemName'
+
+function machineName() returns String
+	#if os(macOS)
+		return "arm64"
+	#else
+		#if arch(arm64)
+			return "aarch64"
+		#else
+			return "x86_64"
+		#endif
+	#endif
+end 'machineName'

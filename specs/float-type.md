@@ -50,7 +50,7 @@ function main() returns ExitCode
 	let y = 2.0
 	let z = x + y
 	let result = trunc(z)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -80,7 +80,7 @@ function main() returns ExitCode
 	let a = 10.0
 	let b = 3.0
 	let result = a / b
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -94,7 +94,7 @@ function main() returns ExitCode
 	let x = 5
 	let y = 2.0
 	let result = x + y
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -114,7 +114,7 @@ function main() returns ExitCode
 		f = f + 2.5
 		i = i + 1
 	end 'loop'
-	return trunc(f)
+	return try trunc(f) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -137,8 +137,9 @@ function work(a Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	return work(19)
+	return try work(19) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -161,8 +162,9 @@ function work(a Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	return work(19)
+	return try work(19) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -181,7 +183,7 @@ end 'computePi'
 function main() returns ExitCode
 	let x = computePi()
 	let result = trunc(x)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -209,10 +211,11 @@ type Particle
 end 'Particle'
 
 function main() returns ExitCode
-	let p = Particle.make(2.5, velocity: 4.0)
+	var p = Particle.make(2.5, velocity: 4.0)
 	p.velocity = 6.0
-	return trunc(p.momentum())
+	return try trunc(p.momentum()) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -244,9 +247,9 @@ type Particle
 end 'Particle'
 
 function main() returns ExitCode
-	let p = Particle.make(2.5, velocity: 4.0)
+	var p = Particle.make(2.5, velocity: 4.0)
 	p.velocity = 6.0
-	return trunc(p.momentum())
+	return try trunc(p.momentum()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -278,7 +281,7 @@ end 'Particle'
 function main() returns ExitCode
 	let p = Particle.make()
 	if p.mass == 3.0 'exact'
-		return trunc(p.mass * 14.0)
+		return try trunc(p.mass * 14.0) as ExitCode otherwise panic("out of range")
 	end 'exact'
 	return 7
 end 'main'
@@ -309,7 +312,7 @@ end 'Particle'
 function main() returns ExitCode
 	let p = Particle.make()
 	if p.mass == 2.5 'exact'
-		return trunc(p.mass * 8.0)
+		return try trunc(p.mass * 8.0) as ExitCode otherwise panic("out of range")
 	end 'exact'
 	return 7
 end 'main'
@@ -340,7 +343,7 @@ function main() returns ExitCode
 	let p = Particle.make()
 	if p.mass == 0.0 'zeroMass'
 		if p.vel == 0.0 'zeroVel'
-			return trunc((p.mass + p.vel + 4.2) * 10.0)
+			return try trunc((p.mass + p.vel + 4.2) * 10.0) as ExitCode otherwise panic("out of range")
 		end 'zeroVel'
 	end 'zeroMass'
 	return 7
@@ -408,8 +411,9 @@ function scaled(x Real) returns Real
 end 'scaled'
 
 function main() returns ExitCode
-	return trunc(scaled(21.0))
+	return try trunc(scaled(21.0)) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -417,9 +421,11 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: error.a-float-alias-local-does-not-pass-as-another-alias -->
+<!-- positions: moved -->
 A float alias is nominal: a local of one alias does not pass where another is expected.
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Weight = float(0.0 to 1.0)
 
 function show(w Weight)
@@ -437,8 +443,10 @@ error E3005: specs/float-type/error.a-float-alias-local-does-not-pass-as-another
 ```
 
 <!-- test: error.a-float-alias-parameter-does-not-pass-as-another-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Weight = float(0.0 to 1.0)
 
 function show(w Weight)
@@ -459,8 +467,10 @@ error E3005: specs/float-type/error.a-float-alias-parameter-does-not-pass-as-ano
 ```
 
 <!-- test: error.a-float-alias-field-does-not-pass-as-another-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Weight = float(0.0 to 1.0)
 
 type Mix
@@ -486,21 +496,23 @@ error E3005: specs/float-type/error.a-float-alias-field-does-not-pass-as-another
 ```
 
 <!-- test: error.a-float-alias-mutated-parameter-does-not-pass-as-another-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Weight = float(0.0 to 1.0)
 
 function show(w Weight)
 	print("{w}\n")
 end 'show'
 
-function settle(r mutable Ratio)
+function settle(mutates r Ratio)
 	r = 0.25
 	show(r)
 end 'settle'
 
 function main() returns ExitCode
-	var level = 0.5 as Ratio
+	var level = try 0.5 as Ratio otherwise panic("out of range")
 	settle(level)
 	return 0
 end 'main'
@@ -510,8 +522,10 @@ error E3005: specs/float-type/error.a-float-alias-mutated-parameter-does-not-pas
 ```
 
 <!-- test: error.a-captured-float-alias-does-not-pass-as-another-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Weight = float(0.0 to 1.0)
 
 function describe(w Weight) returns String
@@ -530,9 +544,12 @@ error E3005: specs/float-type/error.a-captured-float-alias-does-not-pass-as-anot
 ```
 
 <!-- test: error.a-float-alias-array-element-does-not-pass-as-another-alias -->
+<!-- positions: moved -->
 ```maxon
 typealias Ratio = float(0.0 to 1.0)
+
 typealias Weight = float(0.0 to 1.0)
+
 typealias RatioArray = Array with Ratio
 
 function show(w Weight)
@@ -555,6 +572,7 @@ error E3005: specs/float-type/error.a-float-alias-array-element-does-not-pass-as
 A runtime value of an unsigned range converts to float as its unsigned value, rounding to nearest even.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Real = float(f64.min to f64.max)
 
 function widen(w Wide) returns Real
@@ -613,7 +631,7 @@ end 'take'
 function main() returns ExitCode
 	let xs = [0.25, 0.75]
 	let r = try xs.get(0) otherwise 0.5
-	print("{take(r)}\n")
+	print("{take(try r as Unit otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -657,7 +675,7 @@ end 'take'
 function main() returns ExitCode
 	let xs = [1.5, 2.5]
 	for x in xs 'each'
-		print("{take(x * 2.0)}\n")
+		print("{take(try (x * 2.0) as Span otherwise panic("out of range"))}\n")
 	end 'each'
 	return 0
 end 'main'
@@ -681,7 +699,7 @@ end 'take'
 
 function main() returns ExitCode
 	for i in 1 upto 4 'each'
-		print("{take(i * 2.0)}\n")
+		print("{take(try (i * 2.0) as Span otherwise panic("out of range"))}\n")
 	end 'each'
 	return 0
 end 'main'
@@ -727,7 +745,7 @@ end 'take'
 function main() returns ExitCode
 	let flag = 3 > 2
 	let r = 0.25 if flag else 0.75
-	print("{take(r)}\n")
+	print("{take(try r as Unit otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -772,8 +790,8 @@ end 'take'
 function main() returns ExitCode
 	let xs = [1.5, 2.5]
 	let r = try xs.get(0) otherwise 2.0
-	let q = try (4.5 / r) otherwise 0.0
-	print("{take(r + r)} {take(r * r)} {take(r - 1.0)} {take(q)} {take(5.0 - r)} {take(abs(-r))}\n")
+	let q = (4.5 / r)
+	print("{take(try (r + r) as Span otherwise panic("out of range"))} {take(try (r * r) as Span otherwise panic("out of range"))} {take(try (r - 1.0) as Span otherwise panic("out of range"))} {take(try q as Span otherwise panic("out of range"))} {take(try (5.0 - r) as Span otherwise panic("out of range"))} {take(try abs(-r) as Span otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -796,7 +814,7 @@ end 'take'
 function main() returns ExitCode
 	let xs = [4.0, 9.0]
 	let r = try xs.get(0) otherwise 4.0
-	print("{take(sqrt(r))} {take(floor(r))} {take(ceil(r))} {take(round(r))} {take(min(r, 5.0))} {take(max(r, 6.0))}\n")
+	print("{take(try sqrt(r) as Span otherwise panic("out of range"))} {take(try floor(r) as Span otherwise panic("out of range"))} {take(try ceil(r) as Span otherwise panic("out of range"))} {take(try round(r) as Span otherwise panic("out of range"))} {take(try min(r, 5.0) as Span otherwise panic("out of range"))} {take(try max(r, 6.0) as Span otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -819,7 +837,7 @@ end 'take'
 function main() returns ExitCode
 	let xs = [-3.0, 2.0]
 	let r = try xs.get(0) otherwise 0.0
-	print("{take(abs(r))}\n")
+	print("{take(try abs(r) as Span otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -906,7 +924,7 @@ function main() returns ExitCode
 	let xs = [0.25, 0.75]
 	let r = try xs.get(0) otherwise 0.5
 	let t = (r, 0.5)
-	print("{take(t.0)} {take(t.1)}\n")
+	print("{take(try t.0 as Unit otherwise panic("out of range"))} {take(try t.1 as Unit otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -965,7 +983,7 @@ end 'echo'
 
 function main() returns ExitCode
 	let n = CommandLine.args().count() + 8
-	print("{echo(sqrt(n))} {echo(floor(n))} {echo(ceil(n))} {echo(round(n))} {echo(abs(n))} {echo(min(n, 4.5))} {echo(max(n, 4.5))} {echo(n + 1.5)}\n")
+	print("{echo(sqrt(n as FullRangeFloat))} {echo(floor(n as FullRangeFloat))} {echo(ceil(n as FullRangeFloat))} {echo(round(n as FullRangeFloat))} {echo(abs(n as FullRangeFloat))} {echo(min(n as FullRangeFloat, 4.5))} {echo(max(n as FullRangeFloat, 4.5))} {echo(n + 1.5)}\n")
 	return 0
 end 'main'
 ```

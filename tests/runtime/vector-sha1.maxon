@@ -1,0 +1,321 @@
+// Each target's SHA-1 instructions (x64's sha1rnds4, sha1nexte, sha1msg1 and sha1msg2; arm64's sha1c, sha1p, sha1m, sha1h,
+// sha1su0 and sha1su1) against FIPS 180-4 and Go's crypto/sha1: messages of 3, 55, 56 and 1000 bytes (so one, one, two and
+// sixteen blocks, byte i of the last three i * 7 + 3 modulo 256) compressed into SHA-1's initial state, the schedule of a
+// block made first and held in memory and its twenty groups of four rounds taken from there. The runtime's routine, which
+// writes the groups out (sha1Compress, runtime/sha1.maxon), is held to the same digests, and to this loop's state for each
+// count of blocks from one to sixteen. Where the processor has the instructions (cpuHasSha1: the SHA extensions on x64, the
+// SHA1 bit of the probe on arm64) they run; elsewhere the checks are passed over, and the probe says so on standard
+// error. A vector is no parameter, so the schedule is read from memory.
+// expect-ir: testCompress has some vecsha
+// expect-ir: testCompress has no call
+// expect-ir: sha1Compress has some vecsha
+// expect-ir: sha1Compress has no call
+//> sha-1 abc ok
+//> sha-1 55 bytes ok
+//> sha-1 56 bytes ok
+//> sha-1 1000 bytes ok
+//> sha-1 routine abc ok
+//> sha-1 routine 55 bytes ok
+//> sha-1 routine 56 bytes ok
+//> sha-1 routine 1000 bytes ok
+//> sha-1 routine agrees with the loop ok
+
+let testBlockBytes = 64 as Count
+
+let testBlockShift = 6 as Count
+
+let testStateBytes = 20 as Count
+
+let testVectorBytes = 16 as Count
+
+let testEOffset = 16 as Count
+
+let testPaddingBytes = 9 as Count
+
+let testLengthBytes = 8 as Count
+
+let testBitsPerByte = 8 as Count
+
+let testByteMask = 0xFF as Count
+
+let testWordMask = 0xFFFFFFFF as Count
+
+let testWordShift = 32 as Count
+
+let testPatternStep = 7 as Count
+
+let testPatternStart = 3 as Count
+
+let testMarker = 0x80 as Count
+
+// The most blocks a message here has, and the groups of four rounds of a block: the first four take the block's words, the
+// rest extend them, and each fifth of them has a round function of its own.
+let testMostBlocks = 16 as Count
+
+let testGroups = 20 as Count
+
+let testLoadedGroups = 4 as Count
+
+let testFunctionGroups = 5 as Count
+
+let testScheduleBytes = 320 as Count
+
+// The round functions of sha1rnds4's immediate: choose, parity, majority and parity again.
+let testChoose = 0 as Count
+
+let testParity = 1 as Count
+
+let testMajority = 2 as Count
+
+let testParityAgain = 3 as Count
+
+// The byte picks that reverse a vector (x64 keeps a block's words in the other order, each word's bytes swapped) and that
+// swap the bytes of each 32-bit lane (arm64).
+let testReverseLow = 0x08090A0B0C0D0E0F as Count
+
+let testReverseHigh = 0x0001020304050607 as Count
+
+let testLaneSwapLow = 0x0405060700010203 as Count
+
+let testLaneSwapHigh = 0x0C0D0E0F08090A0B as Count
+
+typealias TestWord = bits(64)
+
+// SHA-1's round constants, one for each fifth of the groups.
+let testK0 = 0x5A827999 as TestWord
+
+let testK1 = 0x6ED9EBA1 as TestWord
+
+let testK2 = 0x8F1BBCDC as TestWord
+
+let testK3 = 0xCA62C1D6 as TestWord
+
+function main() returns ExitCode
+	if cpuHasSha1() 'instructions'
+		testMessages(false)
+		testMessages(true)
+		testAgreement()
+	end 'instructions' else 'none'
+		testPassOver("the processor has no SHA instructions", names: "sha-1 abc ok\nsha-1 55 bytes ok\nsha-1 56 bytes ok\nsha-1 1000 bytes ok\nsha-1 routine abc ok\nsha-1 routine 55 bytes ok\nsha-1 routine 56 bytes ok\nsha-1 routine 1000 bytes ok\nsha-1 routine agrees with the loop ok\n")
+	end 'none'
+	return 0
+end 'main'
+
+// testRun compresses the blocks into the state by the loop below or by the runtime's routine, which writes the groups out.
+function testRun(state Count, data Count, blocks Count, schedule Count, routine bool)
+	if routine 'written'
+		sha1Compress(state, source: data, blocks: blocks)
+	end 'written' else 'loop'
+		testCompress(state, data: data, blocks: blocks, schedule: schedule)
+	end 'loop'
+end 'testRun'
+
+function testMessages(routine bool)
+	let prefix = "sha-1 routine" if routine else "sha-1"
+	let data = alloc(testMostBlocks * testBlockBytes)
+	let state = alloc(testStateBytes)
+	let schedule = alloc(testScheduleBytes)
+	testSetAbc(data)
+	testFillState(state)
+	testRun(state, data: data, blocks: 1, schedule: schedule, routine: routine)
+	testCheck("{prefix} abc", ok: testStateIs(state, w0: 0x4706816AA9993E36, w1: 0x7850C26CBA3E2571, e: 0x9CD0D89D))
+	var blocks = testPadMessage(data, length: 55)
+	testFillState(state)
+	testRun(state, data: data, blocks: blocks, schedule: schedule, routine: routine)
+	testCheck("{prefix} 55 bytes", ok: testStateIs(state, w0: 0xEF34BFEEDDF57317, w1: 0x359098933B6DF83D, e: 0x0EB278BC))
+	blocks = testPadMessage(data, length: 56)
+	testFillState(state)
+	testRun(state, data: data, blocks: blocks, schedule: schedule, routine: routine)
+	testCheck("{prefix} 56 bytes", ok: testStateIs(state, w0: 0x0FC889D0A0D492BB, w1: 0x7066AB6FECA3BC13, e: 0x4F74F369))
+	blocks = testPadMessage(data, length: 1000)
+	testFillState(state)
+	testRun(state, data: data, blocks: blocks, schedule: schedule, routine: routine)
+	testCheck("{prefix} 1000 bytes", ok: testStateIs(state, w0: 0x0A10FA974231A8A5, w1: 0x1FDEF85558DB8EC7, e: 0xB751048A))
+	free(data)
+	free(state)
+	free(schedule)
+end 'testMessages'
+
+// testAgreement holds the routine to the loop for each count of blocks from one to sixteen of the same bytes.
+function testAgreement()
+	let data = alloc(testMostBlocks * testBlockBytes)
+	let state = alloc(testStateBytes)
+	let other = alloc(testStateBytes)
+	let schedule = alloc(testScheduleBytes)
+	_ = testPadMessage(data, length: 1000)
+	var agree = true
+	for count in 1 upto testMostBlocks + 1 'counts'
+		testFillState(state)
+		testFillState(other)
+		testCompress(state, data: data, blocks: count, schedule: schedule)
+		sha1Compress(other, source: data, blocks: count)
+		if not testSameState(state, other: other) then agree = false
+	end 'counts'
+	testCheck("sha-1 routine agrees with the loop", ok: agree)
+	free(data)
+	free(state)
+	free(other)
+	free(schedule)
+end 'testAgreement'
+
+#if arch(x64)
+	// testCompress is Intel's use of the instructions: the state's A to D in a vector with A in its highest lane and E alone
+	// in the highest lane of another, a block's words each four in a vector in reverse, the words from the 16th on each four
+	// by sha1msg1, an exclusive or and sha1msg2, and for each group of four rounds sha1nexte (E, which is the A that the
+	// group before rotated, added to the group's words) and sha1rnds4.
+	function testCompress(state Count, data Count, blocks Count, schedule Count)
+		let reverse = __Raw.vectorOfWords(testReverseLow, high: testReverseHigh)
+		var abcd = __Raw.vectorShuffleDwords(__Raw.vectorLoad(state, offset: 0), order: 0x1B)
+		let initialE = __Raw.loadWord32(state, offset: testEOffset) as TestWord
+		var e = __Raw.vectorOfWords(0, high: (initialE shl testWordShift) as Count)
+		var at = data
+		var left = blocks
+		while left > 0 'blocks'
+			let savedAbcd = abcd
+			let savedE = e
+			for group in 0 upto testLoadedGroups 'load'
+				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: group * testVectorBytes), picks: reverse))
+			end 'load'
+			for group in testLoadedGroups upto testGroups 'extend'
+				let mixed = __Raw.vectorXor(__Raw.vectorSha1Message1(__Raw.vectorLoad(schedule, offset: (group - 4) * testVectorBytes), right: __Raw.vectorLoad(schedule, offset: (group - 3) * testVectorBytes)), right: __Raw.vectorLoad(schedule, offset: (group - 2) * testVectorBytes))
+				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorSha1Message2(mixed, right: __Raw.vectorLoad(schedule, offset: (group - 1) * testVectorBytes)))
+			end 'extend'
+			var previous = abcd
+			var words = __Raw.vectorAddLanes32(e, right: __Raw.vectorLoad(schedule, offset: 0))
+			for group in 0 upto testGroups 'groups'
+				if group > 0 then words = __Raw.vectorSha1NextE(previous, right: __Raw.vectorLoad(schedule, offset: group * testVectorBytes))
+				previous = abcd
+				if group < testFunctionGroups 'choose'
+					abcd = __Raw.vectorSha1Rounds4(abcd, words: words, logic: testChoose)
+				end 'choose' else if group < testFunctionGroups * 2 'parity'
+					abcd = __Raw.vectorSha1Rounds4(abcd, words: words, logic: testParity)
+				end 'parity' else if group < testFunctionGroups * 3 'majority'
+					abcd = __Raw.vectorSha1Rounds4(abcd, words: words, logic: testMajority)
+				end 'majority' else 'parityAgain'
+					abcd = __Raw.vectorSha1Rounds4(abcd, words: words, logic: testParityAgain)
+				end 'parityAgain'
+			end 'groups'
+			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
+			e = __Raw.vectorSha1NextE(previous, right: savedE)
+			at = __Raw.wrappingAdd(at, right: testBlockBytes)
+			left = left - 1
+		end 'blocks'
+		__Raw.vectorStore(state, offset: 0, value: __Raw.vectorShuffleDwords(abcd, order: 0x1B))
+		__Raw.storeWord32(state, offset: testEOffset, value: (__Raw.vectorWord(e, lane: 1) shr testWordShift) and testWordMask)
+	end 'testCompress'
+#else
+	// testCompress is Go's sha1block for arm64: the state's A to D as they are laid out, E in the lowest lane of another
+	// vector, a block's words each four in a vector with each word's bytes swapped, the words from the 16th on each four by
+	// sha1su0 and sha1su1, and for each group of four rounds sha1c, sha1p or sha1m of the words with the group's constant
+	// added, and sha1h of the state's A from before it, which is the E of the next group.
+	function testCompress(state Count, data Count, blocks Count, schedule Count)
+		let swap = __Raw.vectorOfWords(testLaneSwapLow, high: testLaneSwapHigh)
+		var abcd = __Raw.vectorLoad(state, offset: 0)
+		var e = __Raw.vectorOfWords(__Raw.loadWord32(state, offset: testEOffset) as Count, high: 0)
+		var at = data
+		var left = blocks
+		while left > 0 'blocks'
+			let savedAbcd = abcd
+			let savedE = e
+			for group in 0 upto testLoadedGroups 'load'
+				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: group * testVectorBytes), picks: swap))
+			end 'load'
+			for group in testLoadedGroups upto testGroups 'extend'
+				let partial = __Raw.vectorSha1Su0(__Raw.vectorLoad(schedule, offset: (group - 4) * testVectorBytes), second: __Raw.vectorLoad(schedule, offset: (group - 3) * testVectorBytes), third: __Raw.vectorLoad(schedule, offset: (group - 2) * testVectorBytes))
+				__Raw.vectorStore(schedule, offset: group * testVectorBytes, value: __Raw.vectorSha1Su1(partial, second: __Raw.vectorLoad(schedule, offset: (group - 1) * testVectorBytes)))
+			end 'extend'
+			for group in 0 upto testGroups 'groups'
+				let k = testConstantOf(group)
+				let both = (k or (k shl testWordShift)) as Count
+				let words = __Raw.vectorAddLanes32(__Raw.vectorLoad(schedule, offset: group * testVectorBytes), right: __Raw.vectorOfWords(both, high: both))
+				let copy = abcd
+				if group < testFunctionGroups 'choose'
+					abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
+				end 'choose' else if group < testFunctionGroups * 2 'parity'
+					abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+				end 'parity' else if group < testFunctionGroups * 3 'majority'
+					abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
+				end 'majority' else 'parityAgain'
+					abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+				end 'parityAgain'
+				e = __Raw.vectorSha1H(copy)
+			end 'groups'
+			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
+			e = __Raw.vectorAddLanes32(e, right: savedE)
+			at = __Raw.wrappingAdd(at, right: testBlockBytes)
+			left = left - 1
+		end 'blocks'
+		__Raw.vectorStore(state, offset: 0, value: abcd)
+		__Raw.storeWord32(state, offset: testEOffset, value: __Raw.vectorWord(e, lane: 0) and testWordMask)
+	end 'testCompress'
+
+	// testConstantOf is the round constant of a group of four rounds.
+	function testConstantOf(group Count) returns TestWord
+		if group < testFunctionGroups then return testK0
+		if group < testFunctionGroups * 2 then return testK1
+		if group < testFunctionGroups * 3 then return testK2
+		return testK3
+	end 'testConstantOf'
+#endif
+
+// testPadMessage writes a message of the length (byte i i * 7 + 3 modulo 256) padded as SHA-1 pads it, and gives its blocks.
+function testPadMessage(data Count, length Count) returns Count
+	let blocks = (try length + testPaddingBytes + testBlockBytes - 1 otherwise panic("a message past memory")) shr testBlockShift
+	let padded = try blocks shl testBlockShift otherwise panic("a message past memory")
+	for i in 0 upto padded 'bytes'
+		var value = 0 as Count
+		if i < length then value = (try i * testPatternStep + testPatternStart otherwise panic("a message past memory")) and testByteMask
+		if i == length then value = testMarker
+		__Raw.storeByte(data, offset: i, value: value as Byte)
+	end 'bytes'
+	let lengthBits = try length * testBitsPerByte otherwise panic("a message past memory")
+	for k in 0 upto testLengthBytes 'length'
+		let at = try padded - 1 - k otherwise panic("a message past memory")
+		__Raw.storeByte(data, offset: at, value: ((lengthBits shr (k * testBitsPerByte)) and testByteMask) as Byte)
+	end 'length'
+	return blocks
+end 'testPadMessage'
+
+// testSetAbc writes "abc" padded into the one block at the address.
+function testSetAbc(data Count)
+	__Raw.storeWord(data, offset: 0, value: 0x80636261)
+	for i in 8 upto testBlockBytes - testLengthBytes 'zeros'
+		__Raw.storeByte(data, offset: i, value: 0)
+	end 'zeros'
+	__Raw.storeWord(data, offset: testBlockBytes - testLengthBytes, value: 0x1800000000000000)
+end 'testSetAbc'
+
+// testFillState writes SHA-1's initial state, a to e, each a little-endian 32-bit word.
+function testFillState(at Count)
+	__Raw.storeWord(at, offset: 0, value: 0xEFCDAB8967452301)
+	__Raw.storeWord(at, offset: 8, value: 0x1032547698BADCFE)
+	__Raw.storeWord32(at, offset: testEOffset, value: 0xC3D2E1F0)
+end 'testFillState'
+
+function testSameState(at Count, other Count) returns bool
+	return testStateIs(at, w0: __Raw.loadWord(other, offset: 0), w1: __Raw.loadWord(other, offset: 8), e: __Raw.loadWord32(other, offset: testEOffset))
+end 'testSameState'
+
+// testStateIs is whether the five words at the address are those of the state of the digest.
+function testStateIs(at Count, w0 Count, w1 Count, e Count) returns bool
+	return __Raw.loadWord(at, offset: 0) == w0 and __Raw.loadWord(at, offset: 8) == w1 and __Raw.loadWord32(at, offset: testEOffset) == e
+end 'testStateIs'
+
+function testCheck(name String, ok bool)
+	if ok 'ok'
+		testWrite("{name} ok\n")
+	end 'ok' else 'wrong'
+		testWrite("{name} gave another value\n")
+	end 'wrong'
+end 'testCheck'
+
+// testPassOver writes the lines of the checks a processor without their instructions does not run, and says why on
+// standard error.
+function testPassOver(why String, names String)
+	write(__Raw.loadWord(__Raw.stderrAddress(), offset: 0), text: "{why}: its checks are passed over\n")
+	testWrite(names)
+end 'testPassOver'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

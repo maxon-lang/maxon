@@ -1,0 +1,466 @@
+// The entry stub of an arm64 executable, as entry_linux.maxon is x64's on Linux: the code the process starts at keeps
+// the stack pointer the kernel started it with, where the arguments and the environment are, sets the standard handles,
+// points tpidr_el0 at the main thread's context, moves to a stack of the main thread's reserve, runs main by rt.runMain
+// (start.maxon) and exits with what main returns. A thread the runtime makes starts in the routine the runtime calls to
+// make it, which clones the process's thread onto the stack the runtime mapped, with its context as the clone's thread
+// pointer. The fault handler and the restorer its signals return through are here too, with the green threads' code
+// (green_arm64.maxon). Every system call is svc with its number in x8 and its words in x0 to x5, which keeps every
+// register but x0, the result. The stack switch, the signal stack, the mappings and the fault handler serve macOS's entry
+// too (entry_macos.maxon), each call of the system made by the system's way (emitArm64StubCall).
+
+// The registers the stub works in: x9 to x14, which no system call's word is passed in, and x19, which keeps the main
+// stack's reserve across the calls that guard it.
+let stubTemp = Arm64Register.x9
+
+let stubSecond = Arm64Register.x10
+
+let stubThird = Arm64Register.x11
+
+let stubFourth = Arm64Register.x12
+
+let stubFifth = Arm64Register.x13
+
+let stubReserve = Arm64Register.x19
+
+// emitArm64Runtime is the unit of the entry for an arm64 target, by its system.
+function emitArm64Runtime(calls EntryCalls, options RuntimeOptions, system ast.TargetSystem) returns CodeUnit
+	return match system 'system'
+		linux gives emitArm64LinuxRuntime(calls, options: options)
+		windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+		macos gives emitArm64MacosRuntime(calls, options: options)
+	end 'system'
+end 'emitArm64Runtime'
+
+// Arm64StubCall is a call of the system that the stub makes on every arm64 system, whose words are in x0 to x5: a system
+// call on Linux, a libSystem function on macOS, whose host convention passes its first words in those registers too.
+enum Arm64StubCall
+	stubWrite
+	stubExit
+	stubMap
+	stubProtect
+	stubSignalStack
+end 'Arm64StubCall'
+
+// emitArm64StubCall makes a call of the system with the words in x0 to x5; its result is in x0.
+function emitArm64StubCall(mutates u CodeUnit, system ast.TargetSystem, call Arm64StubCall)
+	requireArm64StubConventions(system)
+	match system 'system'
+		linux then arm64StubSyscall(u, number: arm64LinuxStubNumber(call))
+		macos then u.asm.arm64CallImport(macosStubImport(call))
+		windows then panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+end 'emitArm64StubCall'
+
+function arm64LinuxStubNumber(call Arm64StubCall) returns FullRangeInt
+	return match call 'call'
+		stubWrite gives arm64LinuxSysWrite
+		stubExit gives arm64LinuxSysExitGroup
+		stubMap gives arm64LinuxSysMmap
+		stubProtect gives arm64LinuxSysMprotect
+		stubSignalStack gives arm64LinuxSysSigaltstack
+	end 'call'
+end 'arm64LinuxStubNumber'
+
+// requireArm64StubConventions holds the system's calls to the registers the stub passes their words and takes their
+// result in, which are Linux's system call's.
+function requireArm64StubConventions(system ast.TargetSystem)
+	if system != ast.TargetSystem.macos then return
+	for i in 0 upto arm64LinuxSyscallArgCount 'words'
+		if arm64HostArg(system, index: i) != arm64StubArg(i) 'apart'
+			panic("backend: the stub passes a word of a macOS call in a register its host convention does not")
+		end 'apart'
+	end 'words'
+	if arm64HostResult(system) != arm64LinuxSyscallResult 'result'
+		panic("backend: the stub takes a macOS call's result from a register its host convention does not give it in")
+	end 'result'
+end 'requireArm64StubConventions'
+
+// emitArm64LinuxRuntime is the arm64 Linux unit of the entry: the standard handles, the main thread's context and the stack
+// pointer the process started with, which the runtime's source reads; the entry, the routine that starts a thread, and the
+// fault handler with the restorer its signals return through.
+function emitArm64LinuxRuntime(calls EntryCalls, options RuntimeOptions) returns CodeUnit
+	var u = CodeUnit.new()
+	u.defineData(ir.rtSymbol(ir.Rt.rtStdout), size: wordBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtStderr), size: wordBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtMainContext), size: contextBytes)
+	u.defineData(ir.rtSymbol(ir.Rt.rtProcessStart), size: wordBytes)
+	emitStartData(u, options: options)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
+	keepDebugStreamNames(u, options: options, a: arm64Arch)
+	emitArm64LinuxEntry(u, count: options.countAllocations)
+	emitStartRoutines(u, a: arm64Arch, calls: calls, count: options.countAllocations)
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtThreadStart))
+	emitArm64ThreadStart(u)
+	u.beginSection()
+	u.defineCode(faultSymbol)
+	emitArm64FaultHandler(u, system: ast.TargetSystem.linux)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtSigreturn))
+	arm64StubSyscall(u, number: arm64LinuxSysRtSigreturn)
+	emitArm64GreenRoutines(u, system: ast.TargetSystem.linux)
+	emitArm64PreemptHandler(u, system: ast.TargetSystem.linux)
+	emitArm64InterruptHandler(u, system: ast.TargetSystem.linux)
+	return u
+end 'emitArm64LinuxRuntime'
+
+// arm64StubSyscall makes the system call of a number with the words in x0 to x5.
+function arm64StubSyscall(mutates u CodeUnit, number FullRangeInt)
+	u.asm.arm64MovImm(arm64LinuxSyscallNumber, value: number)
+	u.asm.arm64Svc()
+end 'arm64StubSyscall'
+
+// arm64StubArg is the register of a system call's word at an index.
+function arm64StubArg(index Count) returns Arm64Register
+	return arm64LinuxSyscallArg(index)
+end 'arm64StubArg'
+
+// macosFailedCall is what a libSystem function that fails returns, -1, with the error in errno.
+let macosFailedCall = -1
+
+// arm64BranchIfFailed goes to a label where the result of a call of the system says it failed: on Linux -errno, a word
+// above -linuxErrnoLimit, and on macOS -1.
+function arm64BranchIfFailed(mutates u CodeUnit, system ast.TargetSystem, to LabelID)
+	match system 'system'
+		linux then arm64BranchOnResult(u, value: 0 - (linuxErrnoLimit as FullRangeInt), cond: MCond.above, to: to)
+		macos then arm64BranchOnResult(u, value: macosFailedCall, cond: MCond.equal, to: to)
+		windows then panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+end 'arm64BranchIfFailed'
+
+// arm64IntOfResult clears the upper half of the result of a call that returns an int, which macOS's host convention
+// leaves undefined: a Linux system call gives a whole word.
+function arm64IntOfResult(mutates u CodeUnit, system ast.TargetSystem)
+	if system == ast.TargetSystem.macos 'host'
+		encodeArm64AndRegMask(u.asm.code, dest: arm64LinuxSyscallResult, src: arm64LinuxSyscallResult, imm: arm64IntMask)
+	end 'host'
+end 'arm64IntOfResult'
+
+// arm64IntMask is the lower half of a word, an int's.
+let arm64IntMask = 0xFFFFFFFF
+
+// arm64BranchOnResult goes to a label where a call's result compares with a value by the condition.
+function arm64BranchOnResult(mutates u CodeUnit, value FullRangeInt, cond MCond, to LabelID)
+	u.asm.arm64MovImm(stubTemp, value: value)
+	u.asm.arm64Cmp(arm64LinuxSyscallResult, right: stubTemp)
+	u.asm.arm64BranchIf(cond, label: to)
+end 'arm64BranchOnResult'
+
+// arm64PageBytes, arm64ProtNone, arm64ProtReadWrite and arm64MapFlags are a system's values of mmap and mprotect.
+function arm64PageBytes(system ast.TargetSystem) returns FullRangeInt
+	return match system 'system'
+		linux gives linuxPageBytes
+		macos gives macosPageBytes
+		windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+end 'arm64PageBytes'
+
+function arm64ProtNone(system ast.TargetSystem) returns FullRangeInt
+	return match system 'system'
+		linux gives linuxProtNone
+		macos gives macosProtNone
+		windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+end 'arm64ProtNone'
+
+function arm64ProtReadWrite(system ast.TargetSystem) returns FullRangeInt
+	return match system 'system'
+		linux gives linuxProtReadWrite
+		macos gives macosProtReadWrite
+		windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+end 'arm64ProtReadWrite'
+
+// arm64MapFlags are the flags of zeroed pages of no file, which a reserve has the system commit a page at a time.
+function arm64MapFlags(system ast.TargetSystem, reserve bool) returns FullRangeInt
+	return match system 'system'
+		linux gives (linuxMapAnonPrivate or linuxMapNoReserve) if reserve else linuxMapAnonPrivate
+		macos gives (macosMapAnonPrivate or macosMapNoReserve) if reserve else macosMapAnonPrivate
+		windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+end 'arm64MapFlags'
+
+// emitArm64LinuxEntry writes the executable's entry point, where the kernel starts the process with sp at the argument
+// count and every other register 0.
+function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
+	u.asm.arm64Mov(stubTemp, src: Arm64Register.sp)
+	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: stubTemp)
+	u.asm.arm64MovImm(stubTemp, value: linuxStdoutFd)
+	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: stubTemp)
+	u.asm.arm64MovImm(stubTemp, value: linuxStderrFd)
+	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: stubTemp)
+	let unmapped = u.asm.newLabel()
+	// tpidr_el0 is the main thread's context, as a worker's start makes it its own.
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	encodeArm64MsrTpidr(u.asm.code, src: stubTemp)
+	emitArm64MainStack(u, system: ast.TargetSystem.linux, unmapped: unmapped)
+	emitArm64SignalStack(u, system: ast.TargetSystem.linux)
+	emitArm64FaultActions(u)
+	u.asm.arm64CallSymbol(runMainSymbol)
+	if count then u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtCheckLeaks))
+	arm64StubSyscall(u, number: arm64LinuxSysExitGroup)
+	u.asm.bind(unmapped)
+	u.asm.arm64AddressData(arm64ArgWord(), dataOffset: u.data.textOffset(stackUnmapped))
+	u.asm.arm64MovImm(arm64InternalArg(1), value: literalWord(stackUnmapped))
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtPanic))
+end 'emitArm64LinuxEntry'
+
+// emitArm64MainStack moves the main thread to a stack of stackReserveBytes of its own, as a worker's, its lowest page the
+// guard, whose address it keeps in the main thread's context for the fault handler (contextStackGuardOffset), and goes to
+// unmapped when the system refuses.
+function emitArm64MainStack(mutates u CodeUnit, system ast.TargetSystem, unmapped LabelID)
+	emitArm64Map(u, system: system, bytes: stackReserveBytes, reserve: true)
+	arm64BranchIfFailed(u, system: system, to: unmapped)
+	u.asm.arm64Mov(stubReserve, src: arm64LinuxSyscallResult)
+	u.asm.arm64MovImm(arm64StubArg(1), value: arm64PageBytes(system))
+	u.asm.arm64MovImm(arm64StubArg(2), value: arm64ProtNone(system))
+	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubProtect)
+	arm64IntOfResult(u, system: system)
+	u.asm.arm64BranchIfNotZero(arm64LinuxSyscallResult, label: unmapped)
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64Store(stubTemp, disp: contextStackGuardOffset, src: stubReserve)
+	emitArm64InterruptAddress(u, context: stubTemp, handler: stubSecond)
+	u.asm.arm64MovImm(stubTemp, value: stackReserveBytes)
+	u.asm.arm64Add(stubTemp, left: stubReserve, right: stubTemp)
+	u.asm.arm64Mov(Arm64Register.sp, src: stubTemp)
+end 'emitArm64MainStack'
+
+// emitArm64Map maps bytes of zeroed pages of no file, readable and writable, a reserve that the system commits a page at
+// a time when reserve is set; the address is in x0.
+function emitArm64Map(mutates u CodeUnit, system ast.TargetSystem, bytes FullRangeInt, reserve bool)
+	u.asm.arm64MovImm(arm64StubArg(0), value: noAddress)
+	u.asm.arm64MovImm(arm64StubArg(1), value: bytes)
+	u.asm.arm64MovImm(arm64StubArg(2), value: arm64ProtReadWrite(system))
+	u.asm.arm64MovImm(arm64StubArg(3), value: arm64MapFlags(system, reserve: reserve))
+	u.asm.arm64MovImm(arm64StubArg(4), value: noFile)
+	u.asm.arm64MovImm(arm64StubArg(5), value: noOffset)
+	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubMap)
+end 'emitArm64Map'
+
+// emitArm64ThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
+// convention with the top of the stack it mapped for the thread, where it has stored the thread's context. The routine
+// gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack and its
+// context as tpidr_el0, and calls the runtime's workerMain with it. arm64's clone takes the thread pointer before the
+// child's tid.
+function emitArm64ThreadStart(mutates u CodeUnit)
+	let child = u.asm.newLabel()
+	u.asm.arm64Load(arm64StubArg(3), base: arm64ArgWord(), disp: 0)
+	u.asm.arm64Mov(arm64StubArg(1), src: arm64ArgWord())
+	u.asm.arm64MovImm(arm64StubArg(0), value: arm64LinuxCloneThreadFlags)
+	u.asm.arm64MovImm(arm64StubArg(2), value: noTid)
+	u.asm.arm64MovImm(arm64StubArg(4), value: noTid)
+	arm64StubSyscall(u, number: arm64LinuxSysClone)
+	u.asm.arm64BranchIfZero(arm64LinuxSyscallResult, label: child)
+	u.asm.arm64Ret()
+	u.asm.bind(child)
+	emitArm64SignalStack(u, system: ast.TargetSystem.linux)
+	u.asm.arm64Load(arm64ArgWord(), base: Arm64Register.sp, disp: 0)
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
+	u.asm.arm64MovImm(arm64StubArg(0), value: workerExitCode)
+	arm64StubSyscall(u, number: arm64LinuxSysExit)
+end 'emitArm64ThreadStart'
+
+// Arm64StackRecord is where a system's stack_t, which sigaltstack reads, holds each of its fields, and its size.
+type Arm64StackRecord
+	var sp as FullRangeInt
+	var flags as FullRangeInt
+	var size as FullRangeInt
+	var bytes as Count
+
+	static function of(system ast.TargetSystem) returns Arm64StackRecord
+		return match system 'system'
+			linux gives Arm64StackRecord{sp: stackSpOffset, flags: stackFlagsOffset, size: stackSizeOffset, bytes: stackRecordBytes}
+			macos gives Arm64StackRecord{sp: macosStackSpOffset, flags: macosStackFlagsOffset, size: macosStackSizeOffset, bytes: macosStackRecordBytes}
+			windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+		end 'system'
+	end 'of'
+end 'Arm64StackRecord'
+
+// emitArm64SignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on, as x64's
+// does, through a stack_t below the stack pointer, a room the stack's alignment rounds up. Its flags are a word of zeros
+// on either system, whose stack_t pads them to one.
+function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem)
+	let skip = u.asm.newLabel()
+	let record = Arm64StackRecord.of(system)
+	let room = alignUp(record.bytes, alignment: arm64StackAlignment)
+	emitArm64Map(u, system: system, bytes: faultStackGuarantee, reserve: false)
+	arm64BranchIfFailed(u, system: system, to: skip)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
+	u.asm.arm64Store(Arm64Register.sp, disp: record.sp, src: arm64LinuxSyscallResult)
+	u.asm.arm64Store(Arm64Register.sp, disp: record.flags, src: arm64ZeroRegister)
+	u.asm.arm64MovImm(stubTemp, value: faultStackGuarantee)
+	u.asm.arm64Store(Arm64Register.sp, disp: record.size, src: stubTemp)
+	u.asm.arm64Mov(arm64StubArg(0), src: Arm64Register.sp)
+	u.asm.arm64MovImm(arm64StubArg(1), value: noOldStack)
+	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubSignalStack)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(room))
+	u.asm.bind(skip)
+end 'emitArm64SignalStack'
+
+// emitArm64FaultActions makes the fault handler the action of each signal of a hardware fault, for every thread, through
+// a struct sigaction below the stack pointer.
+function emitArm64FaultActions(mutates u CodeUnit)
+	let room = alignUp(linuxSigactionBytes, alignment: arm64StackAlignment)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
+	u.asm.arm64Address(stubTemp, symbol: faultSymbol)
+	u.asm.arm64Store(Arm64Register.sp, disp: linuxSigactionHandlerOffset, src: stubTemp)
+	u.asm.arm64MovImm(stubTemp, value: linuxFaultActionFlags)
+	u.asm.arm64Store(Arm64Register.sp, disp: linuxSigactionFlagsOffset, src: stubTemp)
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
+	u.asm.arm64Store(Arm64Register.sp, disp: linuxSigactionRestorerOffset, src: stubTemp)
+	u.asm.arm64Store(Arm64Register.sp, disp: linuxSigactionMaskOffset, src: arm64ZeroRegister)
+	emitArm64FaultAction(u, signal: linuxSigsegv)
+	emitArm64FaultAction(u, signal: linuxSigbus)
+	emitArm64FaultAction(u, signal: linuxSigfpe)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(room))
+end 'emitArm64FaultActions'
+
+function emitArm64FaultAction(mutates u CodeUnit, signal FullRangeInt)
+	u.asm.arm64MovImm(arm64StubArg(0), value: signal)
+	u.asm.arm64Mov(arm64StubArg(1), src: Arm64Register.sp)
+	u.asm.arm64MovImm(arm64StubArg(2), value: noOldAction)
+	u.asm.arm64MovImm(arm64StubArg(3), value: linuxSignalMaskBytes)
+	arm64StubSyscall(u, number: arm64LinuxSysRtSigaction)
+end 'emitArm64FaultAction'
+
+// emitArm64FaultHandler writes the handler of the signals of a hardware fault (AAPCS64: the signal in x0, the siginfo in
+// x1, the context in x2), on the thread's signal stack: it writes `panic: <what> at rip=0x<address>` to standard error,
+// as maxon's arm64 runtime does, and exits with the panic code, making nothing but system calls. arm64's division
+// raises no signal, so a SIGFPE reads as the x64 handler reads one. A memory fault is a stack overflow by x64's rule
+// (stackFaultReach): beside the stack pointer, with the stack pointer beside the guard of a stack the thread knows.
+function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
+	let report = u.asm.newLabel()
+	let memory = u.asm.newLabel()
+	let wild = u.asm.newLabel()
+	let overflowed = u.asm.newLabel()
+	let near = u.asm.newLabel()
+	let spent = u.asm.newLabel()
+	let frame = alignUp(faultFrameSize, alignment: arm64StackAlignment)
+	let line = stubSecond
+	let signals = Arm64SignalLayout.of(system)
+	let info = arm64ArgRegister(ConventionKind.host, system: system, index: 1)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(frame)))
+	emitArm64StoppedRegister(u, system: system, dst: stubTemp, pc: true)
+	u.asm.arm64Store(Arm64Register.sp, disp: faultAddressSlot, src: stubTemp)
+	u.asm.arm64CmpImm(arm64ArgWord(), value: signals.fpe)
+	u.asm.arm64BranchIf(MCond.notEqual, label: memory)
+	u.asm.arm64LoadWord32(stubTemp, base: info, disp: signals.codeOffset)
+	u.asm.arm64CmpImm(stubTemp, value: signals.integerOverflow)
+	u.asm.arm64BranchIf(MCond.equal, label: overflowed)
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(divideByZeroWords)))
+	u.asm.arm64Jump(report)
+	u.asm.bind(overflowed)
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(integerOverflowWords)))
+	u.asm.arm64Jump(report)
+	u.asm.bind(memory)
+	u.asm.arm64Load(stubTemp, base: info, disp: signals.addressOffset)
+	emitArm64StoppedRegister(u, system: system, dst: stubThird, pc: false)
+	u.asm.arm64Sub(stubTemp, left: stubTemp, right: stubThird)
+	emitArm64WithinReach(u, value: stubTemp, scratch: stubFourth, overflow: near)
+	u.asm.arm64Jump(wild)
+	u.asm.bind(near)
+	emitArm64LoadContext(u, system: system, dst: stubFourth)
+	u.asm.arm64BranchIfZero(stubFourth, label: wild)
+	u.asm.arm64Load(stubTemp, base: stubFourth, disp: contextStackGuardOffset)
+	emitArm64BesideGuard(u, guard: stubTemp, overflow: spent)
+	u.asm.arm64Load(stubFourth, base: stubFourth, disp: contextGreenOffset)
+	u.asm.arm64BranchIfZero(stubFourth, label: wild)
+	u.asm.arm64Load(stubFourth, base: stubFourth, disp: greenStackOffset)
+	u.asm.arm64BranchIfZero(stubFourth, label: wild)
+	u.asm.arm64Load(stubTemp, base: stubFourth, disp: pooledStackLowOffset)
+	emitArm64BesideGuard(u, guard: stubTemp, overflow: spent)
+	u.asm.arm64Jump(wild)
+	u.asm.bind(spent)
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(stackOverflowWords)))
+	u.asm.arm64Jump(report)
+	u.asm.bind(wild)
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(accessViolationWords)))
+	u.asm.bind(report)
+	u.asm.arm64Load(arm64StubArg(2), base: line, disp: 0)
+	u.asm.arm64AddImm(arm64StubArg(1), src: line, value: wordBytes)
+	emitArm64StderrWrite(u, system: system)
+	emitArm64AddressDigits(u)
+	u.asm.arm64AddImm(arm64StubArg(1), src: Arm64Register.sp, value: faultDigitsSlot)
+	u.asm.arm64MovImm(arm64StubArg(2), value: addressDigits + 1)
+	emitArm64StderrWrite(u, system: system)
+	u.asm.arm64MovImm(arm64StubArg(0), value: faultExitCode)
+	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubExit)
+end 'emitArm64FaultHandler'
+
+// emitArm64BesideGuard goes to overflow when the faulting stack pointer in stubThird is within stackFaultReach of the guard
+// whose lowest address is in guard, a register other than stubFifth, which it works in; a guard of 0 is no stack's, and
+// never near it.
+function emitArm64BesideGuard(mutates u CodeUnit, guard Arm64Register, overflow LabelID)
+	u.asm.arm64Sub(stubFifth, left: stubThird, right: guard)
+	emitArm64WithinReach(u, value: stubFifth, scratch: guard, overflow: overflow)
+end 'emitArm64BesideGuard'
+
+// emitArm64WithinReach goes to overflow when the difference in value lies within stackFaultReach on either side of 0,
+// working in value and scratch.
+function emitArm64WithinReach(mutates u CodeUnit, value Arm64Register, scratch Arm64Register, overflow LabelID)
+	u.asm.arm64MovImm(scratch, value: stackFaultReach)
+	u.asm.arm64Add(value, left: value, right: scratch)
+	u.asm.arm64MovImm(scratch, value: 2 * stackFaultReach)
+	u.asm.arm64Cmp(value, right: scratch)
+	u.asm.arm64BranchIf(MCond.below, label: overflow)
+end 'emitArm64WithinReach'
+
+// Arm64SignalLayout is what the fault handler reads of a system's signals: the number of SIGFPE, the si_code of an
+// integer overflow, and where a siginfo_t holds si_code and the address of a fault.
+type Arm64SignalLayout
+	var fpe as FullRangeInt
+	var integerOverflow as FullRangeInt
+	var codeOffset as FullRangeInt
+	var addressOffset as FullRangeInt
+
+	static function of(system ast.TargetSystem) returns Arm64SignalLayout
+		return match system 'system'
+			linux gives Arm64SignalLayout{fpe: linuxSigfpe, integerOverflow: fpeIntegerOverflow, codeOffset: siginfoCodeOffset, addressOffset: siginfoAddressOffset}
+			macos gives Arm64SignalLayout{fpe: macosSigfpe, integerOverflow: macosFpeIntegerOverflow, codeOffset: macosSiginfoCodeOffset, addressOffset: macosSiginfoAddressOffset}
+			windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+		end 'system'
+	end 'of'
+end 'Arm64SignalLayout'
+
+// emitArm64StoppedRegister reads the program counter, or the stack pointer, of the code a signal stopped, from the context
+// its handler is handed in x2: Linux's ucontext_t holds the registers, and macOS's the address of a record of them.
+function emitArm64StoppedRegister(mutates u CodeUnit, system ast.TargetSystem, dst Arm64Register, pc bool)
+	let context = arm64ArgRegister(ConventionKind.host, system: system, index: 2)
+	match system 'system'
+		linux then u.asm.arm64Load(dst, base: context, disp: arm64LinuxUcontextPcOffset if pc else arm64LinuxUcontextSpOffset)
+		macos then emitArm64MacosStoppedRegister(u, dst: dst, context: context, pc: pc)
+		windows then panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+end 'emitArm64StoppedRegister'
+
+function emitArm64MacosStoppedRegister(mutates u CodeUnit, dst Arm64Register, context Arm64Register, pc bool)
+	u.asm.arm64Load(dst, base: context, disp: macosUcontextMcontextOffset)
+	u.asm.arm64Load(dst, base: dst, disp: macosMcontextPcOffset if pc else macosMcontextSpOffset)
+end 'emitArm64MacosStoppedRegister'
+
+// emitArm64StderrWrite writes the x2 bytes at x1 to standard error.
+function emitArm64StderrWrite(mutates u CodeUnit, system ast.TargetSystem)
+	u.asm.arm64LoadSymbol(arm64StubArg(0), symbol: ir.rtSymbol(ir.Rt.rtStderr))
+	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubWrite)
+end 'emitArm64StderrWrite'
+
+// emitArm64AddressDigits writes the faulting address, in the handler's frame, as addressDigits hexadecimal digits and a
+// newline at faultDigitsSlot, as x64's does.
+function emitArm64AddressDigits(mutates u CodeUnit)
+	let value = stubTemp
+	let digits = stubSecond
+	let nibble = stubThird
+	let byte = stubFourth
+	u.asm.arm64Load(value, base: Arm64Register.sp, disp: faultAddressSlot)
+	u.asm.arm64AddressData(digits, dataOffset: u.data.countedTextOffset(hexDigits))
+	u.asm.arm64AddImm(digits, src: digits, value: wordBytes)
+	for i in 0 upto addressDigits 'digits'
+		let lastDigit = try faultDigitsSlot + addressDigits - 1 otherwise panic("backend: the fault frame is past 2 GiB")
+		encodeArm64AndRegMask(u.asm.code, dest: nibble, src: value, imm: nibbleMask)
+		u.asm.arm64LoadByte(byte, base: digits, index: nibble)
+		encodeArm64StrbOff(u.asm.code, src: byte, base: Arm64Register.sp, disp: imm32Of(lastDigit - i))
+		encodeArm64UbfmRegReg(u.asm.code, dest: value, src: value, immr: nibbleBits, imms: arm64SignShift)
+	end 'digits'
+	u.asm.arm64MovImm(byte, value: newlineByte)
+	encodeArm64StrbOff(u.asm.code, src: byte, base: Arm64Register.sp, disp: faultNewlineSlot)
+end 'emitArm64AddressDigits'

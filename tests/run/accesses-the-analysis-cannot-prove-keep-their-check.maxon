@@ -1,0 +1,456 @@
+// An access stays checked wherever its index may lie outside the collection by the time it runs, and the try around it
+// catches the index past the end: each loop below reads one element past what is left. Had the analysis proved one of
+// them, the try would be refused (E3944), and a read with no check would run past the end.
+typealias Counts = Array with Count
+
+type Holder
+	export var items as Counts
+
+	static function make(consumes items Counts) returns Holder
+		return Holder{items: items}
+	end 'make'
+
+	function drain(mutates self)
+		items.clear()
+	end 'drain'
+end 'Holder'
+
+function shrink(mutates xs Counts)
+	try xs.pop() otherwise panic("empty")
+end 'shrink'
+
+typealias Cut = function() returns Count mutates captures
+
+function cutOnce(mutates xs Counts) returns Count
+	try xs.pop() otherwise panic("empty")
+	return xs.count()
+end 'cutOnce'
+
+function apply(mutates f Cut) returns Count
+	return f()
+end 'apply'
+
+function threes() returns Counts
+	return Counts.filled(3, value: 3)
+end 'threes'
+
+// popped shrinks the array its loop runs over.
+function popped() returns Count
+	var xs = threes()
+	var missed = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		let v = try xs.get(i) otherwise 100
+		missed = try missed + v otherwise panic("overflowed")
+		try xs.pop() otherwise panic("empty")
+	end 'each'
+	return missed
+end 'popped'
+
+function cleared() returns Count
+	var xs = threes()
+	var missed = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+		xs.clear()
+	end 'each'
+	return missed
+end 'cleared'
+
+function removed() returns Count
+	var xs = threes()
+	var missed = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+		_ = try xs.remove(0) otherwise panic("empty")
+	end 'each'
+	return missed
+end 'removed'
+
+function assigned() returns Count
+	var xs = threes()
+	var missed = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+		xs = Counts.filled(1, value: 3)
+	end 'each'
+	return missed
+end 'assigned'
+
+function passed() returns Count
+	var xs = threes()
+	var missed = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+		shrink(xs)
+	end 'each'
+	return missed
+end 'passed'
+
+function captured() returns Count
+	var xs = threes()
+	var missed = 0 as Count
+	for i in 0 upto 3 'each'
+		if i < xs.count() 'guarded'
+			_ = apply(function() gives cutOnce(xs))
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+		end 'guarded'
+	end 'each'
+	return missed
+end 'captured'
+
+// stepped moves the index past the count after the condition compared it.
+function stepped() returns Count
+	let xs = threes()
+	var missed = 0 as Count
+	var i = 0 as Count
+	while i < xs.count() 'each'
+		i = i + 2
+		missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+	end 'each'
+	return missed
+end 'stepped'
+
+// other reads xs at the indices of a longer array.
+function other() returns Count
+	let xs = threes()
+	let ys = Counts.filled(4, value: 1)
+	var missed = 0 as Count
+	for i in 0 upto ys.count() 'each'
+		missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+	end 'each'
+	return missed
+end 'other'
+
+// viaHolder empties the array through a method of the record that holds it.
+function viaHolder() returns Count
+	var h = Holder.make(threes())
+	var missed = 0 as Count
+	for i in 0 upto 3 'each'
+		if i < h.items.count() 'guarded'
+			h.drain()
+			missed = try missed + (try h.items.get(i) otherwise 100) otherwise panic("overflowed")
+		end 'guarded'
+	end 'each'
+	return missed
+end 'viaHolder'
+
+// guardThenPop pops after the guard, which leaves the count at the index.
+function guardThenPop() returns Count
+	var xs = threes()
+	var missed = 0 as Count
+	if 2 < xs.count() 'guarded'
+		xs.pop()
+		missed = try xs.get(2) otherwise 100
+	end 'guarded'
+	return missed
+end 'guardThenPop'
+
+function two() returns Count
+	return 2
+end 'two'
+
+function grow(mutates i Count)
+	i = try i + 1 otherwise panic("overflowed")
+end 'grow'
+
+// The local n holds the count of xs only until xs changes: each function below changes xs after binding n, then reads xs
+// below n.
+function staleAfterPop() returns Count
+	var xs = threes()
+	let n = xs.count()
+	let i = two()
+	try xs.pop() otherwise panic("empty")
+	if i < n then return try xs.get(i) otherwise 100
+	return 0
+end 'staleAfterPop'
+
+function staleAfterClear() returns Count
+	var xs = threes()
+	let n = xs.count()
+	let i = two()
+	xs.clear()
+	if i < n then return try xs.get(i) otherwise 100
+	return 0
+end 'staleAfterClear'
+
+function staleAfterAssign() returns Count
+	var xs = threes()
+	let n = xs.count()
+	let i = two()
+	xs = Counts.filled(1, value: 3)
+	if i < n then return try xs.get(i) otherwise 100
+	return 0
+end 'staleAfterAssign'
+
+function staleAfterCall() returns Count
+	var xs = threes()
+	let n = xs.count()
+	let i = two()
+	shrink(xs)
+	if i < n then return try xs.get(i) otherwise 100
+	return 0
+end 'staleAfterCall'
+
+function staleAfterClosure() returns Count
+	var xs = threes()
+	let n = xs.count()
+	let i = two()
+	_ = apply(function() gives cutOnce(xs))
+	if i < n then return try xs.get(i) otherwise 100
+	return 0
+end 'staleAfterClosure'
+
+// staleBound assigns the local that held the count.
+function staleBound() returns Count
+	let xs = threes()
+	var n = xs.count()
+	let i = two()
+	n = 9
+	if i < n then return try xs.get(i + 1) otherwise 100
+	return 0
+end 'staleBound'
+
+// nextOfGuarded reads one past an index that only the index itself was guarded for.
+function nextOfGuarded() returns Count
+	let xs = threes()
+	let i = two()
+	if i < xs.count() then return try xs.get(i + 1) otherwise 100
+	return 0
+end 'nextOfGuarded'
+
+// movedTerm guards i + 1, then moves i, so the sum it reads is past the guard.
+function movedTerm() returns Count
+	let xs = threes()
+	var i = 1 as Count
+	if i + 1 < xs.count() 'guarded'
+		grow(i)
+		return try xs.get(i + 1) otherwise 100
+	end 'guarded'
+	return 0
+end 'movedTerm'
+
+// boundOne binds j to i + 1 under a guard on i, which leaves j at most the count.
+function boundOne() returns Count
+	let xs = threes()
+	let i = two()
+	if i < xs.count() 'guarded'
+		let j = i + 1
+		return try xs.get(j) otherwise 100
+	end 'guarded'
+	return 0
+end 'boundOne'
+
+// poppedInCondition pops in the condition after reading the count, which the guard compared with the count before the pop.
+function poppedInCondition() returns Count
+	var xs = threes()
+	let i = two()
+	if xs.count() == 3 'known'
+		if i < xs.count() and xs.pop() >= 0 then return try xs.get(i) otherwise 100
+	end 'known'
+	return 0
+end 'poppedInCondition'
+
+function emptied(mutates h Holder)
+	h.items.clear()
+end 'emptied'
+
+// Each function below guards an index before a loop whose body falsifies the guard by the time a later iteration reads at
+// the index: a pop, a call that takes the array to change it, a method of the record that holds it, a call that takes that
+// record to change it, an assignment of the record, a closure made in the body, a walk of a drain, a pop in a nested loop, a pop on an
+// iteration that continues, a pop on the path that breaks out, and a pop before a throw caught outside the loop and inside
+// it.
+function loopPop() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+			try xs.pop() otherwise panic("empty")
+		end 'each'
+	end 'guarded'
+	return missed
+end 'loopPop'
+
+function loopPassed() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+			shrink(xs)
+		end 'each'
+	end 'guarded'
+	return missed
+end 'loopPassed'
+
+function loopHolderMethod() returns Count
+	var h = Holder.make(threes())
+	let i = two()
+	var missed = 0 as Count
+	if i < h.items.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try h.items.get(i) otherwise 100) otherwise panic("overflowed")
+			h.drain()
+		end 'each'
+	end 'guarded'
+	return missed
+end 'loopHolderMethod'
+
+function loopHolderPassed() returns Count
+	var h = Holder.make(threes())
+	let i = two()
+	var missed = 0 as Count
+	if i < h.items.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try h.items.get(i) otherwise 100) otherwise panic("overflowed")
+			emptied(h)
+		end 'each'
+	end 'guarded'
+	return missed
+end 'loopHolderPassed'
+
+function loopHolderAssigned() returns Count
+	var h = Holder.make(threes())
+	let i = two()
+	var missed = 0 as Count
+	if i < h.items.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try h.items.get(i) otherwise 100) otherwise panic("overflowed")
+			h = Holder.make(Counts.filled(1, value: 3))
+		end 'each'
+	end 'guarded'
+	return missed
+end 'loopHolderAssigned'
+
+function loopClosure() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+			_ = apply(function() gives cutOnce(xs))
+		end 'each'
+	end 'guarded'
+	return missed
+end 'loopClosure'
+
+function loopDrain() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+			for x in xs.drain() 'drained'
+				missed = try missed + x otherwise panic("overflowed")
+			end 'drained'
+		end 'each'
+	end 'guarded'
+	return missed
+end 'loopDrain'
+
+function nestedPop() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+			for _ in 0 upto 1 'inner'
+				try xs.pop() otherwise panic("empty")
+			end 'inner'
+		end 'each'
+	end 'guarded'
+	return missed
+end 'nestedPop'
+
+function continuedPop() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		for k in 0 upto 3 'each'
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+			if k == 0 'first'
+				try xs.pop() otherwise panic("empty")
+				continue 'each'
+			end 'first'
+		end 'each'
+	end 'guarded'
+	return missed
+end 'continuedPop'
+
+function brokenPop() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		var k = 0 as Count
+		while k < 5 'each'
+			if k == 1 'cut'
+				try xs.pop() otherwise panic("empty")
+				break 'each'
+			end 'cut'
+			k = k + 1
+		end 'each'
+		missed = try xs.get(i) otherwise 100
+	end 'guarded'
+	return missed
+end 'brokenPop'
+
+function thrownOut() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		try 'loop'
+			for k in 0 upto 3 'each'
+				try xs.pop() otherwise panic("empty")
+				if k == 0 then throw ArrayError.indexOutOfBounds
+			end 'each'
+		end 'loop' otherwise 'caught'
+			missed = try xs.get(i) otherwise 100
+		end 'caught'
+	end 'guarded'
+	return missed
+end 'thrownOut'
+
+function thrownInside() returns Count
+	var xs = threes()
+	let i = two()
+	var missed = 0 as Count
+	if i < xs.count() 'guarded'
+		for _ in 0 upto 2 'each'
+			missed = try missed + (try xs.get(i) otherwise 100) otherwise panic("overflowed")
+			try 'cut'
+				try xs.pop() otherwise panic("empty")
+				throw ArrayError.indexOutOfBounds
+			end 'cut' otherwise 'caught'
+				missed = try missed + 1 otherwise panic("overflowed")
+			end 'caught'
+		end 'each'
+	end 'guarded'
+	return missed
+end 'thrownInside'
+
+function main() returns ExitCode
+	print("{popped()} {cleared()} {removed()} {assigned()} {passed()}\n")
+	print("{captured()} {stepped()} {other()} {viaHolder()} {guardThenPop()}\n")
+	print("{staleAfterPop()} {staleAfterClear()} {staleAfterAssign()} {staleAfterCall()} {staleAfterClosure()}\n")
+	print("{staleBound()} {nextOfGuarded()} {movedTerm()} {boundOne()} {poppedInCondition()}\n")
+	print("{loopPop()} {loopPassed()} {loopHolderMethod()} {loopHolderPassed()} {loopHolderAssigned()}\n")
+	print("{loopClosure()} {loopDrain()} {nestedPop()} {continuedPop()}\n")
+	print("{brokenPop()} {thrownOut()} {thrownInside()}\n")
+	return 0
+end 'main'
+
+//> 106 203 106 203 106
+//> 103 103 109 100 100
+//> 100 100 100 100 100
+//> 100 100 100 100 100
+//> 103 103 103 103 103
+//> 103 112 103 203
+//> 100 100 105

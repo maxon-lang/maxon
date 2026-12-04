@@ -1,0 +1,129 @@
+// A deadline of a wait (StreamingSubprocess.wait, over the runtime's one wait row) ends the whole tree of a child that is a shell of Git
+// for Windows, whose `sleep 61 &` is a process that left the job that holds the child's tree (CREATE_BREAKAWAY_FROM_JOB, which the job
+// lets any of its processes use, and which the shell's fork and exec use) through a parent that has ended by the time the tree is
+// ended: the sleeper keeps the id of that parent, which is no process by then, so no walk of the processes by parent reaches it, and
+// only the job's own record of the processes that joined it does. The run said timedOut while the sleeper ran for the rest of its
+// minute. This program starts that shell, whose script waits until its sleeper has been exec'd and says the Windows id of it on its
+// standard output (/proc/$p/winpid of the shell: the parent of the shell's sleeper may have ended by then, so it is not looked for
+// below the shell; and no sleep.exe of another program is taken for it, as the sleeper of another copy of this program is when the
+// copies run at once, under every count of workers, or the sleeper of a test of the corpus that runs alongside), reads that id, ends
+// the run at a deadline, and asks whether that sleeper has ended; and the result is timedOut (kind 2), never treeNotEnded (3). The
+// shell is Git's, where Git is installed in its usual place (the path may name another sh first, Cygwin's, whose exec does not break
+// away), or else the path's; where there is none the program says the same with a note on its standard error, which it cannot test.
+// native-only
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the shell started a sleeper: true
+//> the deadline ended the tree: kind=2
+//> the sleeper has ended: true
+
+typealias Pids = Array with Pid
+
+let deadlineMilliseconds = 200
+
+let sleeperName = "sleep.exe"
+
+let killNumber = 9
+
+// The shell's script: it starts a sleeper in the background, waits until the sleeper is the process that its exec made (its
+// /proc/$p/exename is the sleep's, where before the exec it is the shell's), says the Windows id of it, and waits for it.
+let script = "sleep 61 & p=$!; until [ \"$(cat /proc/$p/exename)\" = /usr/bin/sleep ]; do :; done; cat /proc/$p/winpid; wait"
+
+// gitShell is the sh of Git for Windows where Git is installed in its usual place.
+let gitShell = "C:\\Program Files\\Git\\bin\\sh.exe"
+
+// shellPath is the path of the sh that the test runs: Git's, or the one that the path names, or the empty string where there is none.
+function shellPath() returns String
+	let git = try FilePath.from(gitShell) otherwise return ""
+	if File.exists(git) then return gitShell
+	let name = "sh"
+	let found = String.init(__Builtins.subprocessResolveOnPath(name.cstr()))
+	if found == name then return ""
+	return found
+end 'shellPath'
+
+// shellArguments are the arguments of the shell: the script.
+function shellArguments() returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	return arguments
+end 'shellArguments'
+
+// idSaid is the id that the shell said, the first line of its output, or none.
+function idSaid(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the shell's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the shell said an id that is none")
+end 'idSaid'
+
+// isSleeper is whether the process of an id is a sleep.exe that runs.
+function isSleeper(id Pid) returns bool
+	let entry = try Process.entry(id) otherwise return false
+	return entry.name() == sleeperName
+end 'isSleeper'
+
+// everyEnded is whether none of the processes of a list runs.
+function everyEnded(ids Pids) returns bool
+	for id in ids 'ids'
+		if Process.isAlive(id) then return false
+	end 'ids'
+	return true
+end 'everyEnded'
+
+// endAll ends the processes of a list that run, so that a sleeper that outlived the run does not outlive the test.
+function endAll(ids Pids)
+	for id in ids 'ids'
+		if not Process.isAlive(id) then continue
+		let word = __Builtins.processOpen(id as Count, 0, 0)
+		_ = __Builtins.processSignal(word, killNumber)
+		__Builtins.processClose(word)
+	end 'ids'
+end 'endAll'
+
+// kindOf is the kind that a wait's deadline gave: 2 for timedOut, 3 for treeNotEnded, and 0 for a wait that did not end by its
+// deadline.
+function kindOf(mutates streaming StreamingSubprocess) returns Count
+	try 'wait'
+		_ = streaming.wait(MxWaitDeadline.within(deadlineMilliseconds))
+		return 0
+	end 'wait' otherwise (e) 'ended'
+		match e 'kind'
+			timeout then return 2
+			treeNotEnded then return 3
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost then return 0
+		end 'kind'
+	end 'ended'
+end 'kindOf'
+
+function main() returns ExitCode
+	let shell = shellPath()
+	if shell == "" 'absent'
+		printError("no sh on the path: the shape of Git's shell is not run\n")
+		print("the shell started a sleeper: true\n")
+		print("the deadline ended the tree: kind=2\n")
+		print("the sleeper has ended: true\n")
+		return 0
+	end 'absent'
+	let shellFile = try FilePath.from(shell) otherwise return 1
+	var streaming = try StreamingSubprocess.spawn(MxExecutable.path(shellFile), arguments: shellArguments()) otherwise return 1
+	let id = try idSaid(streaming) otherwise return 2
+	var sleepers = Pids.create(0)
+	if isSleeper(id) then sleepers.push(id)
+	print("the shell started a sleeper: {sleepers.count() != 0}\n")
+	print("the deadline ended the tree: kind={kindOf(streaming)}\n")
+	streaming.release()
+	print("the sleeper has ended: {everyEnded(sleepers)}\n")
+	endAll(sleepers)
+	return 0
+end 'main'

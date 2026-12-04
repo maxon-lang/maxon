@@ -1,0 +1,56 @@
+// The idle-connection benchmark's HTTP server (bench/README.md, "idle"): the library's HttpServer, plain or HTTPS
+// (HttpServer.bindTls), answering every request with 200 and "Hello, world!", for `peer http` (bench/idle/peer) to open its
+// connections to, send one request on each and leave them idle, keep-alive, while it reads the server's memory.
+//
+//	httpserver <port> <connections> [tls|chacha]
+//
+// `chacha` is tls held to TLS_CHACHA20_POLY1305_SHA256, where the default suites put AES-GCM first on AES hardware.
+//
+// It prints `listening <port> <pid>` and serves until it is killed. The certificate is for `localhost` on a P-256 key, as
+// bench/crypto/tlsloopback.maxon's; the peer does not verify it.
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+let Greeting = "Hello, world!"
+
+function digits(text String) returns Count
+	var value = 0 as Count
+	for i in 0 upto text.byteLength() 'each'
+		let digit = try (text.byteAt(i) as Count) - 48 otherwise return 0
+		if digit > 9 then return 0
+		value = try value * 10 + digit otherwise return 0
+	end 'each'
+	return value
+end 'digits'
+
+type Hello implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: Greeting, contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'Hello'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let port = try digits(args.get(1).clone() if args.count() > 1 else "0") as NetworkPort otherwise 0
+	let secure = args.count() > 3 and (args.get(3) == "tls" or args.get(3) == "chacha")
+	let chacha = args.count() > 3 and args.get(3) == "chacha"
+	var config = ServerConfig.create()
+	config.idleTimeoutMs = 600000
+	var server = try HttpServer.bind("127.0.0.1", port: port) otherwise panic("httpserver: a server on the loopback")
+	if secure 'secure'
+		server.close()
+		let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise panic("httpserver: the certificate")
+		var options = TlsServerOptions.create(identity)
+		if chacha then try options.setCipherSuites(TlsCipherSuiteArray from [TlsCipherSuite.tls13(Tls13CipherSuite.chaCha20Poly1305Sha256)]) otherwise panic("httpserver: ChaCha20")
+		server = try HttpServer.bindTls("127.0.0.1", port: port, options: options) otherwise panic("httpserver: a TLS server on the loopback")
+	end 'secure'
+	print("listening {server.port()} {Process.id()}\n")
+	let serving = server.serve(freeze(Hello.create()), config: config)
+	serving.wait()
+	return 0
+end 'main'

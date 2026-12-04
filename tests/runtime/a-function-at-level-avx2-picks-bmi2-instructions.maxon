@@ -1,0 +1,140 @@
+// A function whose first statement is __Raw.avx2Level() is at level avx2: where the processor has BMI1 and BMI2 (cpuid
+// leaf 7, ebx bits 3 and 8; elsewhere the check is passed over) its rotates by a constant are rorx, its variable shifts
+// shlx, shrx and sarx, and a value and another's complement andn, and gives what the baseline's rol, shl by cl, shr, sar and
+// not and and give. The marker makes no code, and the function below it at the baseline level keeps rol and shifts by cl.
+//> rotate ok
+//> shifts ok
+//> andn ok
+// expect-ir: bmiTurn64 has 1 rotl
+// expect-ir: bmiTurn32 has 1 rotl32
+// expect-ir: bmiTurn64 has no call
+
+typealias Word = bits(64)
+
+typealias Lanes = int(i64.min to i64.max)
+
+let lowMask = 0xFFFFFFFF as Word
+
+function baseTurn64(v Word) returns Word
+	return (v shl 13) or (v shr 51)
+end 'baseTurn64'
+
+function bmiTurn64(v Word) returns Word
+	__Raw.avx2Level()
+	return (v shl 13) or (v shr 51)
+end 'bmiTurn64'
+
+function baseTurn32(v Word) returns Word
+	let x = v and lowMask
+	return ((x shl 7) or (x shr 25)) and lowMask
+end 'baseTurn32'
+
+function bmiTurn32(v Word) returns Word
+	__Raw.avx2Level()
+	let x = v and lowMask
+	return ((x shl 7) or (x shr 25)) and lowMask
+end 'bmiTurn32'
+
+function baseLeft(v Word, n Count) returns Word
+	return v shl n
+end 'baseLeft'
+
+function bmiLeft(v Word, n Count) returns Word
+	__Raw.avx2Level()
+	return v shl n
+end 'bmiLeft'
+
+function baseRight(v Word, n Count) returns Word
+	return v shr n
+end 'baseRight'
+
+function bmiRight(v Word, n Count) returns Word
+	__Raw.avx2Level()
+	return v shr n
+end 'bmiRight'
+
+function baseSigned(v Lanes, n Count) returns Lanes
+	return v shr n
+end 'baseSigned'
+
+function bmiSigned(v Lanes, n Count) returns Lanes
+	__Raw.avx2Level()
+	return v shr n
+end 'bmiSigned'
+
+function baseClear(a Word, b Word) returns Word
+	return a and (not b)
+end 'baseClear'
+
+function bmiClear(a Word, b Word) returns Word
+	__Raw.avx2Level()
+	return a and (not b)
+end 'bmiClear'
+
+// hasBmi is whether the processor has BMI1 and BMI2, which only an x64 processor can lack.
+function hasBmi() returns bool
+	#if arch(x64)
+		if __Raw.cpuid(0, subleaf: 0, register: 0) < 7 then return false
+		let ebx = __Raw.cpuid(7, subleaf: 0, register: 1)
+		return (ebx and 0x108) == 0x108
+	#else
+		return true
+	#endif
+end 'hasBmi'
+
+function main() returns ExitCode
+	__Raw.avx2Level()
+	if hasBmi() 'bmi'
+		report("rotate", ok: testRotate())
+		report("shifts", ok: testShifts())
+		report("andn", ok: testClear())
+	end 'bmi' else 'none'
+		print("rotate ok\nshifts ok\nandn ok\n")
+	end 'none'
+	return 0
+end 'main'
+
+function testRotate() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	var v = 0x123456789ABCDEF0 as Word
+	for _ in 0 upto 64 'values'
+		ok = ok and baseTurn64(v) == bmiTurn64(v) and baseTurn32(v) == bmiTurn32(v)
+		v = (v * 0x9E3779B97F4A7C15 as Word) + (1 as Word)
+	end 'values'
+	return ok
+end 'testRotate'
+
+function testShifts() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	var v = 0x8123456789ABCDEF as Word
+	for n in 0 upto 70 'counts'
+		ok = ok and baseLeft(v, n: n) == bmiLeft(v, n: n) and baseRight(v, n: n) == bmiRight(v, n: n)
+		let signed = (v as Lanes)
+		ok = ok and baseSigned(signed, n: n) == bmiSigned(signed, n: n)
+		v = (v * 0x9E3779B97F4A7C15 as Word) + (1 as Word)
+	end 'counts'
+	return ok
+end 'testShifts'
+
+function testClear() returns bool
+	__Raw.avx2Level()
+	var ok = true
+	var a = 0xF0F0F0F00FF0AA55 as Word
+	var b = 0x0FF0123456789ABC as Word
+	for _ in 0 upto 64 'values'
+		ok = ok and baseClear(a, b: b) == bmiClear(a, b: b)
+		a = (a * 0x9E3779B97F4A7C15 as Word) + (3 as Word)
+		b = (b * 0x9E3779B97F4A7C15 as Word) + (7 as Word)
+	end 'values'
+	return ok
+end 'testClear'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} ok\n")
+	end 'ok' else 'wrong'
+		print("{name} WRONG\n")
+	end 'wrong'
+end 'report'

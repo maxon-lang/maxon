@@ -1,0 +1,549 @@
+// The arm64 encoder of machine IR, as encode_x64.maxon is x64's: an allocated function, every operand physical, into a
+// code unit, with the label uses and fixups of arm64's kinds. The blocks are laid out as a BlockLayout plans
+// (branches.maxon). The frame is maxon's (Arm64PrologueEpilogue.maxon): every function but a leaf that needs none
+// (arm64NeedsFrame) has a frame record, the caller's frame pointer and the return address, which the frame pointer points at; the room for the arguments its calls pass on
+// the stack is below it, at the stack pointer, where AAPCS64 has a callee find them; the slots are above it, the fixed
+// ones and then the spill slots, a word each at [x29 + 16 + slot*8]; and the callee-saved registers its values were given
+// are kept in words above the slots. The stack pointer does not move between the prologue and an epilogue.
+
+// arm64ProbeBytes is how far the stack may grow past the last page it touched: a frame bigger than that touches each
+// page on the way down, so the guard page is met in order. A system of larger pages has a guard of as many 4 KB ones.
+let arm64ProbeBytes = 4096
+
+// arm64PreIndexReach is the largest frame that one stp with a pre-index of the stack pointer opens: the 7 bits of the
+// pair's offset, in words.
+let arm64PreIndexReach = 504
+
+// encodeArm64Function writes a function whose registers are allocated into the unit, as a section of its own, and
+// defines its symbol, on the boundary start. A conditional branch reaches 1 MB either way, so in a function longer than that one may not reach
+// its block: the function is written again with each such branch the inverted branch over a b, as maxon does, until every
+// branch reaches. Only a branch that went far is written the long way, and it stays long, so the writing ends.
+export function encodeArm64Function(mutates u CodeUnit, fn MirFunction, instance bool, start Count, mutates lay BlockLayout)
+	lay.plan(fn)
+	lay.framed = arm64NeedsFrame(fn)
+	arm64NoteAccesses(fn, lay: lay)
+	lay.sites.clear()
+	lay.relaxed.clear()
+	u.beginSection()
+	u.alignSection(start)
+	u.defineFunction(fn.symbol, instance: instance)
+	u.asm.relaxes = true
+	arm64EncodeBlocks(u, fn: fn, lay: lay)
+	while u.asm.farBranches.count() != 0 'relax'
+		for i in 0 upto u.asm.farBranches.count() 'far'
+			lay.relax(u.asm.farBranches.get(i))
+		end 'far'
+		u.asm.farBranches.clear()
+		u.rewindSection()
+		arm64EncodeBlocks(u, fn: fn, lay: lay)
+	end 'relax'
+	u.asm.relaxes = false
+end 'encodeArm64Function'
+
+// arm64EncodeBlocks writes the blocks of fn in the order of the layout.
+function arm64EncodeBlocks(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
+	lay.site = 0
+	u.startRows()
+	if fn.keepsSpans then lay.startCode(fn, at: u.asm.pos())
+	for _ in 0 upto fn.blocks.count() 'labels'
+		_ = u.asm.newLabel()
+	end 'labels'
+	for pos in 0 upto lay.order.count() 'blocks'
+		let b = lay.orderAt(pos)
+		u.asm.bind(b as LabelID)
+		if fn.keepsSpans and lay.startsExit(b as Count) then u.noteBlockStart()
+		lay.encodingPos = pos
+		var next = noNextBlock
+		if pos + 1 < lay.order.count() then next = lay.order.get(pos + 1) as ir.Index
+		var k = fn.blockAt(b as Count).first
+		while k < fn.blockAt(b as Count).endAt 'instrs'
+			let at = u.asm.pos()
+			let encoded = k
+			k = arm64EncodeAt(u, fn: fn, lay: lay, k: k, stop: fn.blockAt(b as Count).endAt, next: next)
+			if fn.keepsSpans then noteSpans(u, fn: fn, lay: lay, from: encoded, upTo: k, at: at)
+		end 'instrs'
+		if fn.keepsSpans then try lay.codeEnd.set(b as Count, value: u.asm.pos()) otherwise panic("BlockLayout.codeEnd: an index past the end")
+	end 'blocks'
+end 'arm64EncodeBlocks'
+
+// arm64EncodeAt encodes instruction k of fn, or it and the instruction after it in its block, which ends at stop, as one,
+// and is the instruction after them: a jump to the block laid out next is left out, a conditional branch to it over a jump
+// becomes one branch the other way, and two loads or two stores of adjacent words are one ldp or stp (arm64Pairs).
+function arm64EncodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, k Count, stop Count, next ir.Index) returns Count
+	let after = nextCount(k)
+	if isEdgeJump(fn.instrAt(k)) and lay.goesTo(fn, edge: refIndex(fn.instrAt(k)), b: next) then return after
+	let x = fn.instrAt(k)
+	if isArm64Form(x, form: Arm64Form.tableEntry) 'entry'
+		lay.tableEntries.push(lay.label(fn, edge: refIndex(x)) as LabelID)
+		return after
+	end 'entry'
+	if not arm64IsEdgeBranch(fn.instrAt(k)) 'other'
+		if after < stop and arm64Pairs(fn.instrAt(k), next: fn.instrAt(after)) and arm64PairForwards(lay, first: fn.instrAt(k), next: fn.instrAt(after), at: k) 'pair'
+			arm64EncodePair(u, first: fn.instrAt(k), next: fn.instrAt(after))
+			return nextCount(after)
+		end 'pair'
+		arm64EncodeInstr(u, fn: fn, lay: lay, x: x)
+		if isArm64Form(x, form: Arm64Form.br) 'table'
+			u.asm.writeTable(lay.tableLabel, entries: lay.tableEntries)
+			lay.tableEntries.clear()
+		end 'table'
+		return after
+	end 'other'
+	if after < stop and isEdgeJump(fn.instrAt(after)) and lay.goesTo(fn, edge: refIndex(fn.instrAt(k)), b: next) 'overJump'
+		var other = arm64Inverted(fn.instrAt(k))
+		other.aux = fn.instrAt(after).aux
+		arm64EncodeEdgeBranch(u, fn: fn, lay: lay, x: other)
+		return nextCount(after)
+	end 'overJump'
+	arm64EncodeEdgeBranch(u, fn: fn, lay: lay, x: fn.instrAt(k))
+	return after
+end 'arm64EncodeAt'
+
+// arm64PairLow and arm64PairHigh are the reach of the offset of an ldp or stp of two words: 7 bits of words, signed.
+let arm64PairLow = -512
+
+let arm64PairHigh = 504
+
+let arm64PairWordBytes = 8
+
+// arm64WordLoad and arm64WordStore are whether an instruction is a load or a store of a word at a constant offset from a
+// base register, which a pair replaces.
+function arm64WordLoad(x MInstr) returns bool
+	return x.ref == MRef.none and (isArm64Form(x, form: Arm64Form.ldr64Off) or isArm64Form(x, form: Arm64Form.ldr64Unscaled))
+end 'arm64WordLoad'
+
+function arm64WordStore(x MInstr) returns bool
+	return x.ref == MRef.none and (isArm64Form(x, form: Arm64Form.str64Off) or isArm64Form(x, form: Arm64Form.str64Unscaled))
+end 'arm64WordStore'
+
+// arm64Pairs is whether x and the instruction after it, next, are one ldp or stp: two loads or two stores of the words at
+// adjacent offsets from one base, in either order, the lower at an offset the pair's field holds. Two loads pair only
+// where the first leaves the base and the other's register alone, so that the pair reads what they read: ldp writes
+// both registers after reading both words. Two stores always do.
+function arm64Pairs(x MInstr, next MInstr) returns bool
+	let loads = arm64WordLoad(x) and arm64WordLoad(next)
+	if not loads and not (arm64WordStore(x) and arm64WordStore(next)) then return false
+	if x.b != next.b then return false
+	let low = x.aux if x.aux < next.aux else next.aux
+	let high = next.aux if x.aux < next.aux else x.aux
+	if (high as FullRangeInt) - (low as FullRangeInt) != arm64PairWordBytes or low < arm64PairLow or low > arm64PairHigh or (low as FullRangeInt) mod arm64PairWordBytes != 0 'offsets'
+		return false
+	end 'offsets'
+	return not loads or (x.a != x.b and x.a != next.a)
+end 'arm64Pairs'
+
+// arm64AccessBytes is how many bytes a load or a store at a constant offset from its base reaches, or 0 for an instruction
+// that is no such access.
+function arm64AccessBytes(x MInstr) returns Count
+	if x.ref != MRef.none then return 0
+	if isArm64Form(x, form: Arm64Form.str64Off) or isArm64Form(x, form: Arm64Form.str64Unscaled) or isArm64Form(x, form: Arm64Form.strDOff) or isArm64Form(x, form: Arm64Form.strDUnscaled) then return 8
+	if isArm64Form(x, form: Arm64Form.ldr64Off) or isArm64Form(x, form: Arm64Form.ldr64Unscaled) or isArm64Form(x, form: Arm64Form.ldrDOff) or isArm64Form(x, form: Arm64Form.ldrDUnscaled) then return 8
+	if isArm64Form(x, form: Arm64Form.str32Off) or isArm64Form(x, form: Arm64Form.ldr32Off) then return 4
+	if isArm64Form(x, form: Arm64Form.strhOff) or isArm64Form(x, form: Arm64Form.ldrhOff) then return 2
+	if isArm64Form(x, form: Arm64Form.strbOff) or isArm64Form(x, form: Arm64Form.ldrbOff) then return 1
+	if isArm64Form(x, form: Arm64Form.strQOff) or isArm64Form(x, form: Arm64Form.ldrQOff) then return 16
+	return 0
+end 'arm64AccessBytes'
+
+// arm64AccessIndexed is whether an instruction loads or stores through a base and an index register, at an offset not known.
+function arm64AccessIndexed(x MInstr) returns bool
+	if isArm64Form(x, form: Arm64Form.str64Idx) or isArm64Form(x, form: Arm64Form.str64Idx1) or isArm64Form(x, form: Arm64Form.strbIdx) or isArm64Form(x, form: Arm64Form.strDIdx) then return true
+	return isArm64Form(x, form: Arm64Form.ldr64Idx) or isArm64Form(x, form: Arm64Form.ldr64Idx1) or isArm64Form(x, form: Arm64Form.ldrbIdx) or isArm64Form(x, form: Arm64Form.ldrDIdx) or isArm64Form(x, form: Arm64Form.ldrswIdx4)
+end 'arm64AccessIndexed'
+
+// arm64AccessStores is whether an access that arm64AccessBytes or arm64AccessIndexed names is a store.
+function arm64AccessStores(x MInstr) returns bool
+	return isArm64Form(x, form: Arm64Form.str64Off) or isArm64Form(x, form: Arm64Form.str64Unscaled) or isArm64Form(x, form: Arm64Form.strDOff) or isArm64Form(x, form: Arm64Form.strDUnscaled) or isArm64Form(x, form: Arm64Form.str32Off) or isArm64Form(x, form: Arm64Form.strhOff) or isArm64Form(x, form: Arm64Form.strbOff) or isArm64Form(x, form: Arm64Form.strQOff) or isArm64Form(x, form: Arm64Form.str64Idx) or isArm64Form(x, form: Arm64Form.str64Idx1) or isArm64Form(x, form: Arm64Form.strbIdx) or isArm64Form(x, form: Arm64Form.strDIdx)
+end 'arm64AccessStores'
+
+// noAccessOffset and everyAccessByte are the first byte and the byte after the last that an indexed access may reach, not
+// known.
+let noAccessOffset = -9223372036854775807 as FullRangeInt
+
+let everyAccessByte = 9223372036854775807 as FullRangeInt
+
+// noAccess ends a list of accesses through one base.
+let noAccess = 18446744073709551615 as Count
+
+// arm64NoteAccesses keeps the loads and stores of fn through a base register for arm64PairForwards, with the blocks they are
+// in, and the outermost loop around the block at each position of the layout.
+function arm64NoteAccesses(fn MirFunction, mutates lay BlockLayout)
+	lay.accessBases.clear()
+	lay.accessHead.clear()
+	lay.accessNext.clear()
+	for _ in 0 upto firstVirtual as Count 'registers'
+		lay.accessHead.push(noAccess)
+	end 'registers'
+	lay.accessStores.clear()
+	lay.accessFrom.clear()
+	lay.accessTo.clear()
+	lay.accessPos.clear()
+	lay.accessAt.clear()
+	lay.loopFrom.clear()
+	lay.loopTo.clear()
+	let positions = lay.order.count()
+	for pos in 0 upto positions 'own'
+		lay.loopFrom.push(pos)
+		lay.loopTo.push(pos)
+	end 'own'
+	for head in 0 upto positions 'loops'
+		if not lay.isLoopHead(head) then continue
+		let past = lay.loopEndOf(head)
+		for pos in head upto past 'inside'
+			if pos >= positions then break 'inside'
+			let widest = try lay.loopTo.get(pos) otherwise panic("backend: a position past the layout")
+			if widest == pos or past > widest 'wider'
+				try lay.loopFrom.set(pos, value: head) otherwise panic("backend: a position past the layout")
+				try lay.loopTo.set(pos, value: past) otherwise panic("backend: a position past the layout")
+			end 'wider'
+		end 'inside'
+	end 'loops'
+	// The instructions are read where they are, each with the position of its block, which the blocks' ranges give; a block
+	// the layout leaves out holds only its jump.
+	lay.positionAt.clear()
+	for _ in 0 upto fn.instrs.count() 'unplaced'
+		lay.positionAt.push(positions)
+	end 'unplaced'
+	for pos in 0 upto positions 'placed'
+		let id = lay.order.get(pos)
+		let range = try fn.blocks.get(id as Count) otherwise panic("backend: a block past the function's")
+		for at in range.first upto range.endAt 'instrs'
+			try lay.positionAt.set(at, value: pos) otherwise panic("backend: an instruction past the function's")
+		end 'instrs'
+	end 'placed'
+	var k = 0 as Count
+	for x in fn.instrs 'instrs'
+		let pos = try lay.positionAt.get(k) otherwise panic("backend: an instruction past the function's")
+		let at = k
+		k = nextCount(k)
+		if x.kind != MKind.target or x.ref != MRef.none or pos >= positions then continue 'instrs'
+		let bytes = arm64AccessBytes(x)
+		if bytes == 0 and not arm64AccessIndexed(x) then continue 'instrs'
+		if not isPhysical(x.b) then continue 'instrs'
+		let register = physicalNumber(x.b) as Count
+		let index = lay.accessBases.count()
+		lay.accessNext.push(try lay.accessHead.get(register) otherwise panic("backend: a register past the register file"))
+		try lay.accessHead.set(register, value: index) otherwise panic("backend: a register past the register file")
+		lay.accessBases.push(x.b)
+		lay.accessStores.push(arm64AccessStores(x))
+		lay.accessPos.push(pos)
+		lay.accessAt.push(at)
+		if bytes > 0 'offset'
+			lay.accessFrom.push(x.aux as FullRangeInt)
+			lay.accessTo.push(try (x.aux as FullRangeInt) + (try bytes as FullRangeInt otherwise panic("backend: an access wider than a vector")) otherwise panic("backend: an access's offset past the words"))
+		end 'offset' else 'indexed'
+			lay.accessFrom.push(noAccessOffset)
+			lay.accessTo.push(everyAccessByte)
+		end 'indexed'
+	end 'instrs'
+end 'arm64NoteAccesses'
+
+// arm64PairForwards is whether two word loads or stores that arm64Pairs would make one ldp or stp, the first of them
+// instruction at, keep store-to-load forwarding: a load cannot take its value from a store of another width over its bytes,
+// and waits for the store to retire (about 1 ns a time on Apple's cores, measured) where same-width accesses forward. So an
+// ldp is not made where a narrower store through the same base reaches either word before it, and an stp is not made where a
+// narrower load through it reads either word after it. Before them is earlier in their block; after them is later in it; and
+// both are anywhere in a loop around their block, whose back edge runs the one before the other again. A push's read of an
+// array's length and capacity, whose length the push then stores, is one; an access in code that no loop repeats, on the far
+// side of the pair, is not.
+function arm64PairForwards(lay BlockLayout, first MInstr, next MInstr, at Count) returns bool
+	let loads = arm64WordLoad(first)
+	let base = first.b
+	let low = (first.aux if first.aux < next.aux else next.aux) as FullRangeInt
+	let high = low + arm64PairBytes
+	let here = lay.encodingPos
+	let from = try lay.loopFrom.get(here) otherwise panic("backend: a position past the layout")
+	let to = try lay.loopTo.get(here) otherwise panic("backend: a position past the layout")
+	if not isPhysical(base) then return true
+	var i = try lay.accessHead.get(physicalNumber(base) as Count) otherwise panic("backend: a register past the register file")
+	while i != noAccess 'accesses'
+		let this = i
+		i = try lay.accessNext.get(this) otherwise panic("backend: an access past its list")
+		// The other kind of access is the one that cannot forward to or from the pair: a store before an ldp, a load after an stp.
+		if (try lay.accessStores.get(this) otherwise panic("backend: an access past its list")) != loads then continue
+		let reachFrom = try lay.accessFrom.get(this) otherwise panic("backend: an access past its list")
+		let reachTo = try lay.accessTo.get(this) otherwise panic("backend: an access past its list")
+		if reachFrom >= high or reachTo <= low or (reachFrom == low and reachTo == high) then continue
+		let pos = try lay.accessPos.get(this) otherwise panic("backend: an access past its list")
+		let k = try lay.accessAt.get(this) otherwise panic("backend: an access past its list")
+		if pos == here and ((loads and k < at) or (not loads and k > nextCount(at))) then return false
+		if to > from and pos >= from and pos < to then return false
+	end 'accesses'
+	return true
+end 'arm64PairForwards'
+
+// arm64EncodePair writes the ldp or stp of x and next, which arm64Pairs holds to be one, with the register of the lower
+// word first.
+function arm64EncodePair(mutates u CodeUnit, first MInstr, next MInstr)
+	let swapped = next.aux < first.aux
+	let low = arm64GeneralRegister(next.a if swapped else first.a)
+	let high = arm64GeneralRegister(first.a if swapped else next.a)
+	let disp = next.aux if swapped else first.aux
+	let base = arm64GeneralRegister(first.b)
+	if arm64WordLoad(first) 'load'
+		encodeArm64Ldp64(u.asm.code, first: low, second: high, base: base, disp: disp)
+	end 'load' else 'store'
+		encodeArm64Stp64(u.asm.code, first: low, second: high, base: base, disp: disp)
+	end 'store'
+end 'arm64EncodePair'
+
+// arm64Inverted is a conditional branch that goes where x does when x does not.
+function arm64Inverted(x MInstr) returns MInstr
+	var other = x.clone()
+	if isArm64Form(x, form: Arm64Form.bCond) 'condition'
+		other.cond = negated(x.cond)
+	end 'condition' else if isArm64Form(x, form: Arm64Form.cbz) 'zero'
+		other.form = arm64FormID(Arm64Form.cbnz)
+	end 'zero' else if isArm64Form(x, form: Arm64Form.cbnz) 'notZero'
+		other.form = arm64FormID(Arm64Form.cbz)
+	end 'notZero' else 'unconditional'
+		panic("backend: an inverted branch of an instruction that is no conditional branch")
+	end 'unconditional'
+	return other
+end 'arm64Inverted'
+
+// arm64OverBranch is the distance of a branch to the instruction after the one after it.
+let arm64OverBranch = 8
+
+// arm64EncodeEdgeBranch writes a conditional branch along an edge: the branch itself, or once it went past the reach of
+// its field, the inverted branch over a b to its block.
+function arm64EncodeEdgeBranch(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)
+	let at = u.asm.pos()
+	if not lay.nextSite(at) 'near'
+		arm64EncodeTarget(u, fn: fn, lay: lay, x: x)
+		return
+	end 'near'
+	arm64EncodeForm(u, x: arm64Inverted(x))
+	arm64PatchBranch(u.asm.code, kind: FixupKind.branch19, at: at, distance: arm64OverBranch)
+	encodeArm64B(u.asm.code, rel: 0)
+	u.asm.arm64UseLabel(lay.label(fn, edge: refIndex(x)), kind: FixupKind.branch26)
+end 'arm64EncodeEdgeBranch'
+
+// arm64IsEdgeBranch is whether an instruction is a conditional branch along an edge: b.cond, cbz or cbnz.
+function arm64IsEdgeBranch(x MInstr) returns bool
+	return x.ref == MRef.edge and (isArm64Form(x, form: Arm64Form.bCond) or isArm64Form(x, form: Arm64Form.cbz) or isArm64Form(x, form: Arm64Form.cbnz))
+end 'arm64IsEdgeBranch'
+
+function arm64EncodeInstr(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)
+	match x.kind 'kind'
+		target then arm64EncodeTarget(u, fn: fn, lay: lay, x: x)
+		copy then arm64EncodeCopy(u, x: x)
+		spill then arm64FrameAccess(u, load: false, r: x.a, disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
+		reload or
+		restore then arm64FrameAccess(u, load: true, r: x.a, disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
+		parallelCopy then panic("backend: a parallel copy that allocation left")
+		frameSetup then arm64EncodeFrameSetup(u, fn: fn, framed: lay.framed)
+		frameTeardown then arm64EncodeFrameTeardown(u, fn: fn, framed: lay.framed)
+	end 'kind'
+end 'arm64EncodeInstr'
+
+// arm64NeedsFrame is whether a function needs a frame of its own: it has slots, spills or callee-saved registers, which
+// are kept above the frame record and addressed from x29, or arguments on the stack either way, or a call, which
+// overwrites x30, or it names x29 or x30 itself. Otherwise it is a leaf, which AAPCS64 lets keep no frame record: the
+// caller's frame pointer and the return address stay in their registers, and a green thread stopped in it resumes with
+// both, as rt.asyncPreempt keeps every register.
+function arm64NeedsFrame(fn MirFunction) returns bool
+	if fn.slotsGiven() > 0 or fn.savedRegs != 0 or fn.outgoingBytes != 0 or fn.incomingStack then return true
+	let fp = arm64PhysReg(arm64FramePointer)
+	let lr = arm64PhysReg(arm64LinkRegister)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if arm64UsesFrame(fn.instrs.get(k), fp: fp, lr: lr) then return true
+	end 'instrs'
+	return false
+end 'arm64NeedsFrame'
+
+function arm64UsesFrame(x MInstr, fp MReg, lr MReg) returns bool
+	return match x.kind 'kind'
+		target gives isCall(x.form) or namesFrame(x, fp: fp, other: lr)
+		copy gives namesFrame(x, fp: fp, other: lr)
+		spill or
+		reload or
+		restore gives true
+		parallelCopy gives panic("backend: a parallel copy that allocation left")
+		frameSetup or
+		frameTeardown gives false
+	end 'kind'
+end 'arm64UsesFrame'
+
+// arm64EncodeCopy moves a register to another of its class.
+function arm64EncodeCopy(mutates u CodeUnit, x MInstr)
+	if x.a == x.b then return
+	match classOfNumber(arm64Arch, number: physicalNumber(x.a)) 'class'
+		gpr then encodeArm64MovRegReg(u.asm.code, dest: arm64GeneralRegister(x.a), src: arm64GeneralRegister(x.b))
+		xmm then encodeArm64OrrVec16(u.asm.code, dest: arm64VectorRegister(x.a), left: arm64VectorRegister(x.b), right: arm64VectorRegister(x.b))
+	end 'class'
+end 'arm64EncodeCopy'
+
+// arm64FrameAccess loads or stores the register r, of either class, at a displacement from the frame pointer: by the scaled
+// offset where it holds the displacement, and otherwise at the address the address scratch register is given.
+function arm64FrameAccess(mutates u CodeUnit, load bool, r MReg, disp FullRangeInt)
+	var base = arm64FramePointer
+	var offset = disp
+	let isVector = classOfNumber(arm64Arch, number: physicalNumber(r)) == RegClass.xmm
+	if not arm64Ldr64OffHolds(disp) or (isVector and not arm64LdrQOffHolds(disp)) 'far'
+		u.asm.arm64AddImm(arm64AddressScratch, src: arm64FramePointer, value: disp)
+		base = arm64AddressScratch
+		offset = 0
+	end 'far'
+	let field = try offset as Imm32 otherwise panic("backend: a frame past 2 GiB")
+	match classOfNumber(arm64Arch, number: physicalNumber(r)) 'class'
+		gpr then arm64EncodeWordAccess(u, load: load, r: arm64GeneralRegister(r), base: base, disp: field)
+		xmm then arm64EncodeVectorAccess(u, load: load, r: arm64VectorRegister(r), base: base, disp: field)
+	end 'class'
+end 'arm64FrameAccess'
+
+function arm64EncodeWordAccess(mutates u CodeUnit, load bool, r Arm64Register, base Arm64Register, disp Imm32)
+	if load 'load'
+		encodeArm64Ldr64Off(u.asm.code, dest: r, base: base, disp: disp)
+	end 'load' else 'store'
+		encodeArm64Str64Off(u.asm.code, src: r, base: base, disp: disp)
+	end 'store'
+end 'arm64EncodeWordAccess'
+
+function arm64EncodeVectorAccess(mutates u CodeUnit, load bool, r Arm64Register, base Arm64Register, disp Imm32)
+	if load 'load'
+		encodeArm64LdrQOff(u.asm.code, dest: r, base: base, disp: disp)
+	end 'load' else 'store'
+		encodeArm64StrQOff(u.asm.code, src: r, base: base, disp: disp)
+	end 'store'
+end 'arm64EncodeVectorAccess'
+
+// arm64OperandRegister is register operand i of a form as its encoder takes it, of the class the form names it, or x0
+// for one the form does not have, which its encoder does not read.
+function arm64OperandRegister(x MInstr, index Count, count Count) returns Arm64Register
+	if index >= count then return Arm64Register.x0
+	let r = operandAt(x, index: index)
+	return match operandClass(x.form, index: index) 'class'
+		gpr gives arm64GeneralRegister(r)
+		xmm gives arm64VectorRegister(r)
+	end 'class'
+end 'arm64OperandRegister'
+
+// arm64FixupKindOf is the kind of the fixup of a form's patched field: the distance of a branch, an adrp's pages, or the
+// low bits of an address after one, in words for the load and the store of a word and in 16 bytes for the load of a vector.
+function arm64FixupKindOf(x MInstr) returns FixupKind
+	if isArm64Form(x, form: Arm64Form.b) or isArm64Form(x, form: Arm64Form.bl) then return FixupKind.branch26
+	if isArm64Form(x, form: Arm64Form.bCond) or isArm64Form(x, form: Arm64Form.cbz) or isArm64Form(x, form: Arm64Form.cbnz) 'near'
+		return FixupKind.branch19
+	end 'near'
+	if isArm64Form(x, form: Arm64Form.adrp) then return FixupKind.page21
+	if isArm64Form(x, form: Arm64Form.addPageOff) then return FixupKind.pageOffset12
+	if isArm64Form(x, form: Arm64Form.ldr64PageOff) or isArm64Form(x, form: Arm64Form.str64PageOff) or isArm64Form(x, form: Arm64Form.ldrDPageOff) 'words'
+		return FixupKind.pageOffset12Word
+	end 'words'
+	if isArm64Form(x, form: Arm64Form.ldrQPageOff) then return FixupKind.pageOffset12Vector
+	panic("backend: an arm64 form with a field a reference patches of no fixup kind")
+end 'arm64FixupKindOf'
+
+// arm64EncodeForm writes the instruction word of x's form from its fields, with any field a reference patches left 0.
+function arm64EncodeForm(mutates u CodeUnit, x MInstr)
+	let n = machineOperandCount(x.form)
+	encodeArm64MachineForm(u.asm.code, form: x.form, a: arm64OperandRegister(x, index: 0, count: n), b: arm64OperandRegister(x, index: 1, count: n), c: arm64OperandRegister(x, index: 2, count: n), aux: x.aux, imm: x.imm, cond: x.cond)
+end 'arm64EncodeForm'
+
+function arm64EncodeTarget(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)
+	if reuses(x) and x.a != x.b 'reuse'
+		panic("backend: a two-address definition in another register than the operand it reuses")
+	end 'reuse'
+	if hasPatchField(x.form) != (x.ref != MRef.none) 'reference'
+		panic("backend: a reference on a form without a field for it, or a field with no reference")
+	end 'reference'
+	arm64EncodeForm(u, x: x)
+	match x.ref 'ref'
+		none then return
+		edge then u.asm.arm64UseLabel(lay.label(fn, edge: refIndex(x)), kind: arm64FixupKindOf(x))
+		symbol then u.asm.arm64NoteSymbol(arm64FixupKindOf(x), symbol: fn.symbolAt(refIndex(x)))
+		data then u.asm.arm64NoteData(arm64FixupKindOf(x), dataOffset: refIndex(x))
+		importSlot then u.asm.arm64NoteImport(arm64FixupKindOf(x), name: fn.symbolAt(refIndex(x)))
+		table then arm64UseTable(u, lay: lay)
+	end 'ref'
+end 'arm64EncodeTarget'
+
+// arm64UseTable makes the adr written last give the table of the indexed jump that ends the block, which the jump writes
+// where it is.
+function arm64UseTable(mutates u CodeUnit, mutates lay BlockLayout)
+	lay.tableLabel = u.asm.newLabel()
+	u.asm.arm64UseLabel(lay.tableLabel, kind: FixupKind.adr21)
+end 'arm64UseTable'
+
+// arm64SavedDisp is where the frame keeps a callee-saved register the function's values were given, the words before it
+// taken by those before it: in the words above its slots.
+function arm64SavedDisp(fn MirFunction, word Count) returns FullRangeInt
+	return arm64WordDisp(try fn.slotsGiven() + word otherwise panic("backend: a frame past memory")) as FullRangeInt
+end 'arm64SavedDisp'
+
+// arm64SavedWords is the words of the frame that a callee-saved register takes: a general register one, and a vector
+// register two, since a value the convention keeps in one across a call may be a 128-bit vector.
+function arm64SavedWords(r Count) returns Count
+	return 1 if r < arm64FirstVector else vectorSlotWords
+end 'arm64SavedWords'
+
+// arm64FrameSize is the bytes a function's frame takes below its caller's stack pointer: the outgoing arguments, the frame
+// record, the slots and the callee-saved registers, a multiple of the stack's alignment.
+function arm64FrameSize(fn MirFunction) returns Count
+	var words = 0 as Count
+	for r in 0 upto arm64RegisterFileSize 'registers'
+		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'saved'
+			words = try words + arm64SavedWords(r) otherwise panic("backend: a frame past memory")
+		end 'saved'
+	end 'registers'
+	let saved = try words * wordBytes otherwise panic("backend: a frame past memory")
+	return alignUp(try fn.outgoingBytes + arm64FrameRecordBytes + fn.frameBytes() + saved otherwise panic("backend: a frame past memory"), alignment: arm64StackAlignment)
+end 'arm64FrameSize'
+
+// arm64EncodeFrameSetup is the prologue: the frame made room for below the stack pointer, touching each page of a frame
+// past one, the frame record stored above the outgoing arguments and the frame pointer pointed at it, the callee-saved
+// registers the function's values were given kept above the slots, and for a function that takes arguments on the stack,
+// their address, its caller's stack pointer, in arm64IncomingBase. A leaf with no frame has no prologue.
+function arm64EncodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
+	if not framed then return
+	let size = arm64FrameSize(fn)
+	let sp = Arm64Register.sp
+	if fn.outgoingBytes == 0 and size <= arm64PreIndexReach 'pair'
+		encodeArm64Stp64Pre(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: sp, disp: (0 - (size as FullRangeInt)) as Imm32)
+		u.asm.arm64Mov(arm64FramePointer, src: sp)
+	end 'pair' else 'room'
+		var rest = size
+		while rest > arm64ProbeBytes 'pages'
+			u.asm.arm64AddImm(sp, src: sp, value: arm64Negated(arm64Disp(arm64ProbeBytes)))
+			encodeArm64Str64Off(u.asm.code, src: arm64ZeroRegister, base: sp, disp: 0)
+			rest = rest - arm64ProbeBytes
+		end 'pages'
+		u.asm.arm64AddImm(sp, src: sp, value: arm64Negated(arm64Disp(rest)))
+		if size > arm64ProbeBytes then encodeArm64Str64Off(u.asm.code, src: arm64ZeroRegister, base: sp, disp: 0)
+		u.asm.arm64AddImm(arm64Scratch, src: sp, value: arm64Disp(fn.outgoingBytes))
+		encodeArm64Stp64(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: arm64Scratch, disp: 0)
+		u.asm.arm64Mov(arm64FramePointer, src: arm64Scratch)
+	end 'room'
+	arm64SaveCallee(u, fn: fn, load: false)
+	if fn.incomingStack 'incoming'
+		u.asm.arm64AddImm(arm64IncomingBase, src: arm64FramePointer, value: arm64Disp(try size - fn.outgoingBytes otherwise panic("backend: a frame below its outgoing arguments")))
+	end 'incoming'
+end 'arm64EncodeFrameSetup'
+
+// arm64SaveCallee stores, or loads back, the callee-saved registers the function's values were given, in the words above
+// its slots, the general ones and then the vector ones whole, each in the order of the register file.
+function arm64SaveCallee(mutates u CodeUnit, fn MirFunction, load bool)
+	var word = 0 as Count
+	for r in 0 upto arm64RegisterFileSize 'registers'
+		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'saved'
+			arm64FrameAccess(u, load: load, r: physOfCount(r), disp: arm64SavedDisp(fn, word: word))
+			word = try word + arm64SavedWords(r) otherwise panic("backend: a frame past memory")
+		end 'saved'
+	end 'registers'
+end 'arm64SaveCallee'
+
+// arm64EncodeFrameTeardown loads back the callee-saved registers and the frame record, and gives the frame back: the stack
+// pointer is the frame's bottom at every epilogue. A leaf with no frame has nothing to give back.
+function arm64EncodeFrameTeardown(mutates u CodeUnit, fn MirFunction, framed bool)
+	if not framed then return
+	arm64SaveCallee(u, fn: fn, load: true)
+	let size = arm64FrameSize(fn)
+	let sp = Arm64Register.sp
+	if fn.outgoingBytes == 0 and size <= arm64PreIndexReach 'pair'
+		encodeArm64Ldp64Post(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: sp, disp: imm32Of(size))
+		return
+	end 'pair'
+	encodeArm64Ldp64(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: arm64FramePointer, disp: 0)
+	u.asm.arm64AddImm(sp, src: sp, value: arm64Disp(size))
+end 'arm64EncodeFrameTeardown'

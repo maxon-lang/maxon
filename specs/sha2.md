@@ -37,35 +37,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -142,45 +136,37 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function report(id String, algorithm HashAlgorithm, chunks ChunkHexList)
-	let digest = Digest.create(algorithm)
-
+	var digest = Digest.create(algorithm)
 	for chunk in chunks 'eachChunk'
 		digest.update(fromHex(chunk))
 	end 'eachChunk'
-
 	print("{id} [{toHex(digest.finalize())}]\n")
 end 'report'
 
@@ -249,27 +235,24 @@ sha512-chunked-009 [8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb688
 ```
 
 <!-- test: sha2.a-million-letters -->
+<!-- manual: runs 4.3 s: a million letters hashed twice, which is computing and not waiting -->
 RFC 6234 TEST3: a million repetitions of `a`, hashed in one call and as a thousand chunks of a thousand.
 ```maxon
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 typealias Repetition = int(0 to 1000000)
 
 function letters(count Repetition) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for _ in 0 upto count 'eachLetter'
 		bytes.push(0x61)
 	end 'eachLetter'
-
 	return bytes
 end 'letters'
 
@@ -282,24 +265,20 @@ function oneShot(algorithm HashAlgorithm, data ByteArray) returns ByteArray
 end 'oneShot'
 
 function chunked(algorithm HashAlgorithm, chunk ByteArray) returns ByteArray
-	let digest = Digest.create(algorithm)
-
+	var digest = Digest.create(algorithm)
 	for _ in 0 upto 1000 'eachChunk'
 		digest.update(chunk)
 	end 'eachChunk'
-
 	return digest.finalize()
 end 'chunked'
 
 function main() returns ExitCode
 	let million = letters(1000000)
 	let thousand = letters(1000)
-
 	for algorithm in HashAlgorithm.allCases 'eachAlgorithm'
 		print("{algorithm.name} one-shot [{toHex(oneShot(algorithm, data: million))}]\n")
 		print("{algorithm.name} chunked [{toHex(chunked(algorithm, chunk: thousand))}]\n")
 	end 'eachAlgorithm'
-
 	return 0
 end 'main'
 ```
@@ -319,7 +298,7 @@ sha512 chunked [e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973eb
 A second `finalize()` on one `Digest` is a programming error, so it panics rather than returning a digest.
 ```maxon
 function main() returns ExitCode
-	let d = Digest.create(HashAlgorithm.sha256)
+	var d = Digest.create(HashAlgorithm.sha256)
 	_ = d.finalize()
 	_ = d.finalize()
 	return 0
@@ -343,7 +322,7 @@ Stack trace:
 An `update()` after `finalize()` is a programming error, so it panics rather than extending a finished message.
 ```maxon
 function main() returns ExitCode
-	let d = Digest.create(HashAlgorithm.sha256)
+	var d = Digest.create(HashAlgorithm.sha256)
 	_ = d.finalize()
 	d.update([0x61])
 	return 0
@@ -364,6 +343,8 @@ Stack trace:
 ```
 
 <!-- test: sha2.the-hardware-and-software-compressions-agree -->
+<!-- native: its interpreted run takes over 10 s (it is stopped at the run deadline), over the 2 s the gate may spend on one test: a million letters hashed twice in software -->
+<!-- skip: minimaxon compresses SHA-384 and SHA-512 on arm64's SHA-512 instructions where the processor has them (the README's Where it differs from Maxon), where the test asserts that they have no hardware compression -->
 <!-- tier: stdlib -->
 SHA-256 has two compressions: the SHA instructions (SHA-NI on x64, the ARMv8 SHA2 extension on arm64) where
 the CPU has them, and the portable one everywhere else. `Digest.create` takes the hardware one when it can,
@@ -375,21 +356,17 @@ typealias LengthList = Array with Count
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
 		text.append("{byte:02x}")
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
 function letters(count Count) returns ByteArray
 	let bytes = ByteArray.create(0)
-
 	for _ in 0 upto count 'eachLetter'
 		bytes.push(0x61)
 	end 'eachLetter'
-
 	return bytes
 end 'letters'
 
@@ -397,7 +374,6 @@ function digestOf(digest Digest, chunk ByteArray, times Count) returns String
 	for _ in 0 upto times 'eachChunk'
 		digest.update(chunk)
 	end 'eachChunk'
-
 	return toHex(digest.finalize())
 end 'digestOf'
 
@@ -420,25 +396,20 @@ function main() returns ExitCode
 	print("forced software: {not Digest.build(HashAlgorithm.sha256, software: true).usesHardware()}\n")
 	print("sha384 software: {not Digest.create(HashAlgorithm.sha384).usesHardware()}\n")
 	print("sha512 software: {not Digest.create(HashAlgorithm.sha512).usesHardware()}\n")
-
 	report("empty", chunk: ByteArray.create(0), times: 1)
 	report("abc", chunk: "abc".toByteArray(), times: 1)
 	report("two-block", chunk: "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".toByteArray(), times: 1)
 	report("million", chunk: letters(1000), times: 1000)
-
 	let lengths = LengthList from [1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000]
 	var disagreements = 0 as Count
-
 	for length in lengths 'eachLength'
 		let message = letters(length)
 		let hardware = digestOf(Digest.create(HashAlgorithm.sha256), chunk: message, times: 1)
 		let software = digestOf(Digest.build(HashAlgorithm.sha256, software: true), chunk: message, times: 1)
-
 		if hardware != software 'differs'
 			disagreements = disagreements + 1
 		end 'differs'
 	end 'eachLength'
-
 	print("boundary disagreements={disagreements}\n")
 	return 0
 end 'main'

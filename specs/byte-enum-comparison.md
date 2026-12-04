@@ -152,6 +152,7 @@ end 'main'
 ```maxon
 
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 enum Ascii
@@ -161,11 +162,11 @@ enum Ascii
 end 'Ascii'
 
 function main() returns ExitCode
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	out.push(Ascii.space)
 	out.push(Ascii.zero)
-	let first = try out.get(0) otherwise 99
-	let second = try out.get(1) otherwise 99
+	let first = out.get(0)
+	let second = out.get(1)
 	if first == 32 and second == 48 'ok'
 		return 0
 	end 'ok'

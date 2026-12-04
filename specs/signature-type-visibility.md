@@ -116,6 +116,7 @@ library signature names is therefore written `public` itself.
 The rule bites where the function outranks a type in its signature.
 
 <!-- test: error.an-export-function-names-a-file-private-parameter-and-return-type -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 ⭐ **TWO POSITIONS, ONE TYPE, TWO DIAGNOSTICS, IN SIGNATURE ORDER** — the parameter first, then the
 return type. One offending (function, type) pair per POSITION is what makes the report tell an author
 what to change, and both sit at the function name.
@@ -140,6 +141,7 @@ error E3167: api/<fragment>:5:17: exported function 'api.f' names unexported typ
 ```
 
 <!-- test: error.an-export-function-throws-a-file-private-error -->
+<!-- positions: moved -->
 The throws clause is a signature position: a caller that wants to MATCH on the error has to be able to
 name it. The `otherwise` here does not, so nothing but this rule refuses the program.
 ```maxon
@@ -152,13 +154,12 @@ export function f(flag bool) returns ExitCode throws LibError
 	if flag 'guard'
 		throw LibError.tooBig
 	end 'guard'
-
 	return 7
 end 'f'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let n = try f(false) otherwise 0
+	let n = try api.f(false) otherwise 0
 	print("{n}")
 	return 0
 end 'main'
@@ -168,6 +169,7 @@ error E3167: api/<fragment>:7:17: exported function 'api.f' names unexported enu
 ```
 
 <!-- test: error.an-export-function-read-in-its-directory-names-an-unmarked-type -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 The only reader sits in `api/` itself, where `Config` is visible, and the rule still holds: an `export`
 function's surface is judged at `export`, whoever calls it. Both tier words are read off the written modifiers.
 ```maxon
@@ -196,6 +198,7 @@ error E3167: api/<fragment>:11:17: exported function 'api.make' names unexported
 ```
 
 <!-- test: error.a-public-function-names-an-export-type -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 ⭐ **THE TOP OF THE LADDER.** `public` states API surface, and API surface may not be built out of a
 type that is merely `export`. Nothing else about this program differs from a legal one.
 ```maxon
@@ -224,6 +227,7 @@ error E3167: api/<fragment>:11:17: public function 'api.make' names exported typ
 ```
 
 <!-- test: error.a-type-argument-counts -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 ⭐⭐ **THE WALK IS STRUCTURAL, NOT SURFACE.** `SecretArray` is `export` and passes on its own; the
 element it carries does not, and a caller holding the array holds `Secret` values. Asking only the
 written name would let every unmarked type out through one exported alias.
@@ -258,6 +262,7 @@ error E3167: api/<fragment>:11:17: exported function 'api.all' names unexported 
 ```
 
 <!-- test: error.a-tuple-element-counts -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 The tuple itself names no declaration and is asked nothing. Its ELEMENTS are asked, one at a time —
 `ExitCode` answers and `Secret` does not.
 ```maxon
@@ -283,6 +288,7 @@ error E3167: api/<fragment>:9:17: exported function 'api.pair' names unexported 
 ```
 
 <!-- test: error.a-generic-instances-base-type-counts -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 A generic instance names two things and both are asked: the argument, and the BASE the argument is
 substituted into. `IntBox` is `export` and its argument `ExitCode` is a primitive, so the surface and
 the argument both answer — the base `Box` does not, and a caller holding the returned value holds a
@@ -334,7 +340,7 @@ end 'Box'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let b = Box.create()
+	let b = api.Box.create()
 	return 7 if b.get(7) else 0
 end 'main'
 ```
@@ -361,7 +367,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let h = Holder.create()
+	let h = api.Holder.create()
 	return 7 if h.unionCasesFor(7) else 0
 end 'main'
 ```
@@ -370,6 +376,7 @@ error E3167: api/<fragment>:10:18: exported function 'api.Holder.unionCasesFor' 
 ```
 
 <!-- test: error.a-public-interface-member-names-a-file-private-type -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 An interface member writes no modifier of its own, so it takes the INTERFACE's: a caller reaches the
 requirement through `Sized`, and whatever can name `Sized` must be able to name what `size` returns.
 The conforming `Box.size` is unmarked and names the same alias legally — the tier that was
@@ -407,6 +414,7 @@ error E3167: api/<fragment>:6:11: public function 'api.Sized.size' names unexpor
 ```
 
 <!-- test: error.a-narrower-generic-alias-in-an-interface-requirement-return-is-refused -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 A generic alias is a declaration like a ranged one, and a requirement's return type is asked like a
 function's. `Tallies` is unmarked and `Stocked` is `export`, so whatever can name `Stocked` must be able to
 name what `items` returns.
@@ -445,11 +453,13 @@ error E3167: api/<fragment>:6:11: exported function 'api.Stocked.items' names un
 ```
 
 <!-- test: error.a-narrower-alias-as-an-instance-argument-in-an-interface-requirement-is-refused -->
+<!-- positions: moved -->
 The structural walk reaches a requirement's parameters too. `Secrets` is `export`, but the element it carries
 is the unmarked `Secret`, and a conformer's caller hands `keep` an array of them.
 ```maxon
 // --- file: api/lib.maxon
 typealias Secret = int(0 to 9)
+
 export typealias Secrets = Array with Secret
 
 export interface Keeper
@@ -458,7 +468,7 @@ end 'Keeper'
 
 type Vault implements Keeper
 	function keep(xs Secrets) returns ExitCode
-		return xs.count() as ExitCode
+		return try xs.count() as ExitCode otherwise panic("out of range")
 	end 'keep'
 
 	static function create() returns Self
@@ -474,7 +484,7 @@ end 'hold'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return hold()
+	return api.hold()
 end 'main'
 ```
 ```maxoncstderr
@@ -509,7 +519,7 @@ type Vault implements Keeper
 	end 'sample'
 
 	function keep(xs ElementArray) returns ExitCode
-		return xs.count() as ExitCode
+		return try xs.count() as ExitCode otherwise panic("out of range")
 	end 'keep'
 end 'Vault'
 
@@ -519,7 +529,7 @@ end 'hold'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return hold()
+	return api.hold()
 end 'main'
 ```
 ```maxoncstderr
@@ -551,6 +561,7 @@ error E3008: api/<fragment>:4:15: typealias 'SeriesTermLimit' is not exported
 ```
 
 <!-- test: error.an-export-function-names-an-unmarked-type-declared-in-another-file -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 The declaring file is not the naming file. `Config` is unmarked, so `api/lib.maxon` may name it and
 `app/main.maxon` may not — which is exactly the gap the rule closes, and the only shape in this file
 where the type and the function are written in two different files.
@@ -602,12 +613,12 @@ public type Holder
 end 'Holder'
 
 // --- file: app/main.maxon
-function scoreOf(h Holder) returns Score
+function scoreOf(h api.Holder) returns api.Score
 	return h.score
 end 'scoreOf'
 
 function main() returns ExitCode
-	return scoreOf(Holder.create(11)) as ExitCode
+	return scoreOf(api.Holder.create(11)) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -625,17 +636,17 @@ export typealias Tally = int(0 to 100)
 export type Box uses T
 	export var item as T
 
-	export static function create(item T) returns Self
-		return Self{item: item}
+	export static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	export function get() returns T
-		return self.item
+	export function get() returns T where T implements Copyable
+		return self.item.clone()
 	end 'get'
 end 'Box'
 
 // --- file: app/main.maxon
-typealias TallyBox = Box with Tally
+typealias TallyBox = api.Box with api.Tally
 
 function main() returns ExitCode
 	let b = TallyBox.create(11)
@@ -662,12 +673,12 @@ end 'Item'
 export type Bag uses Item
 	export var held as Item
 
-	export static function create(held Item) returns Self
-		return Self{held: held}
+	export static function create(held Item) returns Self where Item implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 
-	export function first() returns Item
-		return self.held
+	export function first() returns Item where Item implements Copyable
+		return self.held.clone()
 	end 'first'
 end 'Bag'
 
@@ -677,11 +688,12 @@ end 'seed'
 
 // --- file: app/main.maxon
 typealias Tally = int(0 to 100)
-typealias TallyBag = Bag with Tally
+
+typealias TallyBag = api.Bag with Tally
 
 function main() returns ExitCode
 	let b = TallyBag.create(7)
-	return (b.first() as ExitCode) + seed()
+	return try (b.first() as ExitCode) + api.seed() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -721,7 +733,7 @@ function sizeOf(s lib.X) returns ExitCode
 end 'sizeOf'
 
 function main() returns ExitCode
-	return f(7) + sizeOf(Meter.create())
+	return try export.f(7) + sizeOf(Meter.create()) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -765,9 +777,9 @@ end 'f'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let n = f(7) + libCode()
+	let n = export.f(7) + lib.libCode()
 	print("{n}\n")
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -809,9 +821,9 @@ end 'base'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let n = Wrapper.make().at(7) + base()
+	let n = api.Wrapper.make().at(7) + api.base()
 	print("{n}\n")
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -841,7 +853,7 @@ end 'Wrapper'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Wrapper.make().at(7)
+	return api.Wrapper.make().at(7)
 end 'main'
 ```
 ```maxoncstderr
@@ -879,6 +891,7 @@ error E3008: more/<fragment>:13:23: typealias 'Arr' is not exported
 ```
 
 <!-- test: error.a-qualified-file-private-inner-alias-from-another-file-is-refused -->
+<!-- positions: moved -->
 Qualifying the name does not widen it. `Wrapper.Idx` is unmarked, so it is unmarked to `api/lib.maxon`
 however visible `Wrapper` is, and `app/main.maxon` cannot name it as `Wrapper.Idx` any more than bare.
 ```maxon
@@ -896,12 +909,12 @@ export type Wrapper
 end 'Wrapper'
 
 // --- file: app/main.maxon
-function g(i Wrapper.Idx) returns ExitCode
+function g(i api.Wrapper.Idx) returns ExitCode
 	return i as ExitCode
 end 'g'
 
 function main() returns ExitCode
-	return g(3) + Wrapper.make().code()
+	return g(3) + api.Wrapper.make().code()
 end 'main'
 ```
 ```maxoncstderr
@@ -909,12 +922,15 @@ error E3008: app/<fragment>:16:14: typealias 'Wrapper.Idx' is not exported
 ```
 
 <!-- test: error.a-per-instance-spelling-of-a-file-private-inner-alias-is-refused -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 An instance alias reaches the same member. `Pools` names `Pool with ExitCode`, so `Pools.Idx` is that
 instance's copy of `Pool`'s unmarked inner alias, unmarked to `api/lib.maxon`, and naming it from
 `app/main.maxon` is refused as the generic's own spelling is.
 ```maxon
 // --- file: api/lib.maxon
 export type Pool uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Idx = int(0 to 9)
 	var item as T
 
@@ -948,6 +964,7 @@ in one program so that a check written as a strict comparison fails on both.
 ```maxon
 // --- file: api/lib.maxon
 public typealias Score = int(0 to 100)
+
 typealias Slot = int(0 to 100)
 
 public function scored(s Score) returns Score
@@ -993,12 +1010,10 @@ end 'widen'
 function main() returns ExitCode
 	let s = "hi"
 	var n = 0 as ExitCode
-
 	for b in s.bytes() 'each'
-		n = n + (b as ExitCode)
+		n = try n + (b as ExitCode) otherwise panic("out of range")
 	end 'each'
-
-	return (n + ((widen(400) - 400) as ExitCode)) as ExitCode
+	return try (n + ((api.widen(400) - 400) as ExitCode)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1014,25 +1029,23 @@ it.
 ```maxon
 // --- file: api/lib.maxon
 export typealias Tally = int(0 to 1000)
+
 export typealias ByteArray = Array with Tally
 
 export function widest(xs ByteArray) returns Tally
 	var top = 0 as Tally
-
 	for x in xs 'each'
 		top = x if x > top else top
 	end 'each'
-
 	return top
 end 'widest'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
 	let digest = sha256("hi".toByteArray())
-	let tallies = api.ByteArray.create(0)
+	var tallies = api.ByteArray.create(0)
 	tallies.push(900)
-
-	return ((widest(tallies) - 900) + (digest.count() as Tally)) as ExitCode
+	return try ((api.widest(tallies) - 900) + (digest.count() as api.Tally)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1040,6 +1053,7 @@ end 'main'
 ```
 
 <!-- test: error.a-reached-unmarked-demand-does-not-excuse-an-export -->
+<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (README, Where it differs from Maxon: After the cutover: `lint`) -->
 ⚠ **A REACHED DEMAND EXCUSES ONLY THE TIER IT ASKS FOR.** `hold` is unmarked and `pkg/sub/user.maxon`
 reaches it, so the demand on `Item` is reached — but what an unmarked function needs is an unmarked type.
 `Item` is `export`, nothing outside `pkg/` names it, and E3092 is the verdict the audit gives without the
@@ -1073,6 +1087,7 @@ error E3092: pkg/<fragment>:3:13: exported type 'Item' is never referenced outsi
 ```
 
 <!-- test: error.a-contested-generic-alias-is-judged-by-the-readers-own-declaration -->
+<!-- positions: moved -->
 ⚠ **THE TIER IS THE READER'S DECLARATION'S, NOT THE FIRST ONE FILED UNDER THE NAME.** The library declares a
 `public` `StringArray`, and `pkg/lib.maxon` keeps an unmarked one of its own, which is what its bare
 `StringArray` means because the library takes no part in ambiguity. `pkg.apply` is `export` and its `Handler`
@@ -1084,15 +1099,15 @@ for `alpha.count`, whose `StringArray` IS the library's.
 export typealias Tally = int(0 to 100)
 
 export function count(b StringArray) returns Tally
-	return b.count() as Tally
+	return try b.count() as Tally otherwise panic("out of range")
 end 'count'
 
 // --- file: pkg/lib.maxon
-typealias StringArray = Array with Tally
+typealias StringArray = Array with alpha.Tally
 
-export typealias Handler = function(StringArray) returns Tally
+export typealias Handler = function(StringArray) returns alpha.Tally
 
-export function apply(h Handler, b StringArray) returns Tally
+export function apply(h Handler, b StringArray) returns alpha.Tally
 	return h(b)
 end 'apply'
 
@@ -1100,8 +1115,7 @@ end 'apply'
 function main() returns ExitCode
 	var b = StringArray.create(0)
 	b.push("x")
-
-	return count(b) as ExitCode
+	return alpha.count(b) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -1111,6 +1125,7 @@ error E3167: pkg/<fragment>:14:17: exported function 'pkg.apply' names unexporte
 ```
 
 <!-- test: error.an-alias-walked-from-another-file-judges-its-components-in-its-own-file -->
+<!-- positions: moved -->
 ⚠ **AN ALIAS'S COMPONENTS MEAN WHAT THEY MEAN WHERE THE ALIAS IS WRITTEN.** `Handler` is declared in
 `pkg/lib.maxon`, whose bare `StringArray` is its own unmarked alias. `pkg/use.maxon` declares no
 `StringArray`, so there the bare name would mean the library's `public` one. `apply` is written in
@@ -1129,7 +1144,7 @@ end 'apply'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return apply(function(xs) gives xs.count() as ExitCode)
+	return pkg.apply(function(xs) gives try xs.count() as ExitCode otherwise panic("out of range"))
 end 'main'
 ```
 ```maxoncstderr
@@ -1138,12 +1153,14 @@ error E3167: pkg/<fragment>:8:17: exported function 'pkg.apply' names unexported
 ```
 
 <!-- test: error.a-function-alias-over-a-file-private-instance-element-is-refused -->
+<!-- positions: moved -->
 A function alias's parameter that is a generic alias is asked like any other component. `Cb` is `export`,
 and its parameter `Secrets` is unmarked, so `f` names an unmarked alias. The walk stops at the first
 narrower declaration it reaches, so `Secret` inside `Secrets` is not reported as well.
 ```maxon
 // --- file: api/lib.maxon
 typealias Secret = int(0 to 9)
+
 typealias Secrets = Array with Secret
 
 export typealias Cb = function(Secrets) returns ExitCode
@@ -1156,7 +1173,7 @@ end 'f'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return f(function(xs) gives xs.count() as ExitCode)
+	return api.f(function(xs) gives try xs.count() as ExitCode otherwise panic("out of range"))
 end 'main'
 ```
 ```maxoncstderr
@@ -1177,7 +1194,7 @@ end 'first'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return first((7, 1))
+	return api.first((7, 1))
 end 'main'
 ```
 ```maxoncstderr
@@ -1210,7 +1227,7 @@ type Report
 	end 'create'
 end 'Report'
 
-type Worker
+service Worker
 	var seed as Tally
 
 	static function create(seed Tally) returns Self
@@ -1225,12 +1242,15 @@ end 'Worker'
 export function tally() returns ExitCode
 	let h = spawn Worker.create(7)
 	let r = try await h.run() otherwise Report.create(0)
-	return r.n as ExitCode
+	let result = r.n as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'tally'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return tally()
+	return api.tally()
 end 'main'
 ```
 ```exitcode
@@ -1238,6 +1258,8 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-services-message-names-a-file-private-type -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
+<!-- positions: moved -->
 ⭐⭐ **THE EXEMPTION STOPS AT THE SERVICE TYPE'S TIER, AND ONE WORD IS THE WHOLE DIFFERENCE.** This program
 is the case above with `export` written on `type Worker`; every other byte is the same. Now any file may
 name `Worker`, spawn one and hold the handle `run` sits on — so `run`'s reply has to be nameable at that
@@ -1258,7 +1280,7 @@ type Report
 	end 'create'
 end 'Report'
 
-export type Worker
+export service Worker
 	var seed as Tally
 
 	static function create(seed Tally) returns Self
@@ -1286,11 +1308,13 @@ error E3167: api/<fragment>:20:18: exported function 'api.Worker.run' names unex
 ```
 
 <!-- test: error.a-contested-function-alias-is-named-as-written -->
+<!-- positions: moved -->
 Two directories declare an unmarked `Op` over two shapes, so each declaration is held under a name of its
 own inside the compiler. The refusal still names `Op`, which is what the author wrote.
 ```maxon
 // --- file: aaa/a.maxon
 export typealias Small = int(0 to 1000)
+
 typealias Op = function(Small) returns Small
 
 export function twice(f Op) returns Small
@@ -1310,7 +1334,7 @@ end 'once'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (aaa.twice(function(x) gives x + 1) as ExitCode) + zzz.once()
+	return try (aaa.twice(function(x) gives try x + 1 otherwise panic("out of range")) as ExitCode) + zzz.once() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1334,7 +1358,7 @@ export let BIG = Status.big
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return 7 if BIG == BIG else 0
+	return 7 if api.BIG == api.BIG else 0
 end 'main'
 ```
 ```maxoncstderr
@@ -1404,7 +1428,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return 7 if Holder.DEFAULT == Holder.DEFAULT else 0
+	return 7 if api.Holder.DEFAULT == api.Holder.DEFAULT else 0
 end 'main'
 ```
 ```maxoncstderr
@@ -1421,7 +1445,7 @@ export let CAP = 50 as Small
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return CAP as ExitCode
+	return api.CAP as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -1439,7 +1463,7 @@ export let EMPTY = Tallies.create(0)
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return EMPTY.count() as ExitCode
+	return try api.EMPTY.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1461,7 +1485,7 @@ export let BIG = Status.big
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return match BIG 'which'
+	return match api.BIG 'which'
 		big gives 7
 		small gives 1
 	end 'which'
@@ -1492,7 +1516,7 @@ end 'code'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return code()
+	return api.code()
 end 'main'
 ```
 ```exitcode
@@ -1504,13 +1528,15 @@ Primitives, `String` and a library container name no declaration an author wrote
 ```maxon
 // --- file: api/lib.maxon
 export let LIMIT = 7
+
 export let GREETING = "hi"
+
 export let PRIMES = [2, 3, 5]
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	print("{GREETING}{PRIMES.count()}")
-	return LIMIT
+	print("{api.GREETING}{api.PRIMES.count()}")
+	return api.LIMIT
 end 'main'
 ```
 ```exitcode
@@ -1521,6 +1547,7 @@ hi3
 ```
 
 <!-- test: an-inferred-library-type-is-not-judged-as-a-same-named-private-one -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 `api/lib.maxon` declares an unmarked `HeapCensusMode` of its own, beside the library's `public` one. `MODE`
 holds `stdlib.HeapCensusMode.byTag`, so its type is the library's enum: the declaration the initializer
 reached, not whichever `HeapCensusMode` the binding's own file declares.
@@ -1549,7 +1576,6 @@ function main() returns ExitCode
 	if not ownIsFirst() 'ownIsWrong'
 		return 2
 	end 'ownIsWrong'
-
 	return match MODE 'which'
 		byTag gives 7
 		bySizeClass gives 1
@@ -1582,6 +1608,7 @@ error E3167: api/<fragment>:8:12: exported constant 'api.MODE' names unexported 
 ```
 
 <!-- test: a-parameter-naming-the-librarys-type-is-not-judged-as-a-same-named-private-one -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 A function's parameter type is judged by the declaration it names, the same as a binding's type:
 `stdlib.HeapCensusMode` is the library's `public` enum, and the unmarked `HeapCensusMode` beside the
 function is another type.
@@ -1615,7 +1642,6 @@ function main() returns ExitCode
 	if not ownIsFirst() 'ownIsWrong'
 		return 2
 	end 'ownIsWrong'
-
 	return match flip(stdlib.HeapCensusMode.bySizeClass) 'which'
 		byTag gives 7
 		bySizeClass gives 1
@@ -1632,9 +1658,11 @@ Equal is enough for a binding too, at both tiers that name a type: unmarked besi
 ```maxon
 // --- file: api/lib.maxon
 typealias Slot = int(0 to 100)
+
 public typealias Score = int(0 to 100)
 
 let FIRST = 3 as Slot
+
 public let TOP = 9 as Score
 
 // --- file: api/main.maxon
@@ -1688,7 +1716,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Holder.create().code()
+	return api.Holder.create().code()
 end 'main'
 ```
 ```maxoncstderr
@@ -1711,7 +1739,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Holder.create().pair.1
+	return api.Holder.create().pair.1
 end 'main'
 ```
 ```maxoncstderr
@@ -1736,11 +1764,11 @@ end 'Holder'
 typealias Scores = Array with ExitCode
 
 function tally(scores Scores) returns ExitCode
-	return scores.count() as ExitCode
+	return try scores.count() as ExitCode otherwise panic("out of range")
 end 'tally'
 
 function main() returns ExitCode
-	return tally(Scores.create(0)) + Holder.create().pair.1
+	return try tally(Scores.create(0)) + api.Holder.create().pair.1 otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1765,11 +1793,11 @@ end 'Holder'
 typealias Scores = Array with ExitCode
 
 function tally(scores Scores) returns ExitCode
-	return scores.count() as ExitCode
+	return try scores.count() as ExitCode otherwise panic("out of range")
 end 'tally'
 
 function main() returns ExitCode
-	return tally(Scores.create(0)) + Holder.create().scores.count() as ExitCode
+	return try tally(Scores.create(0)) + api.Holder.create().scores.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1804,7 +1832,7 @@ end 'modeCode'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return modeCode(Holder.create())
+	return api.modeCode(api.Holder.create())
 end 'main'
 ```
 ```exitcode
@@ -1832,7 +1860,6 @@ end 'Holder'
 // --- file: api/main.maxon
 function main() returns ExitCode
 	let h = Holder.create()
-
 	return match h.mode 'which'
 		fast gives 7
 		slow gives 1
@@ -1870,7 +1897,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Holder.create().code()
+	return api.Holder.create().code()
 end 'main'
 ```
 ```exitcode
@@ -1904,7 +1931,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let h = Holder.create()
+	let h = api.Holder.create()
 	return h.code()
 end 'main'
 ```
@@ -1931,7 +1958,6 @@ end 'Holder'
 
 export function code() returns ExitCode
 	let h = Holder.create()
-
 	return match h.mode 'which'
 		fast gives 7
 		slow gives 1
@@ -1940,7 +1966,7 @@ end 'code'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return code()
+	return api.code()
 end 'main'
 ```
 ```exitcode
@@ -1968,7 +1994,7 @@ end 'sample'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return match sample() 'which'
+	return match api.sample() 'which'
 		ok(v) gives 7 if v == v else 0
 		failed gives 1
 	end 'which'
@@ -1998,7 +2024,7 @@ end 'sample'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return match sample() 'which'
+	return match api.sample() 'which'
 		ok(v) gives 7 if v == v else 0
 		failed gives 1
 	end 'which'
@@ -2030,7 +2056,7 @@ end 'code'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return code()
+	return api.code()
 end 'main'
 ```
 ```exitcode
@@ -2108,8 +2134,8 @@ export typealias ModeArray = Array with Mode
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let modes = ModeArray.create(0)
-	return (modes.count() as ExitCode) + 7
+	let modes = api.ModeArray.create(0)
+	return try (modes.count() as ExitCode) + 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2129,7 +2155,7 @@ typealias ModeArray = Array with Mode
 // --- file: api/main.maxon
 function main() returns ExitCode
 	let modes = ModeArray.create(0)
-	return (modes.count() as ExitCode) + 7
+	return try (modes.count() as ExitCode) + 7 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2148,12 +2174,12 @@ typealias ModeArray = Array with Mode
 
 export function code() returns ExitCode
 	let modes = ModeArray.create(0)
-	return (modes.count() as ExitCode) + 7
+	return try (modes.count() as ExitCode) + 7 otherwise panic("out of range")
 end 'code'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return code()
+	return api.code()
 end 'main'
 ```
 ```exitcode
@@ -2180,7 +2206,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Holder.create().code()
+	return api.Holder.create().code()
 end 'main'
 ```
 ```maxoncstderr
@@ -2219,7 +2245,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Holder.create().code()
+	return api.Holder.create().code()
 end 'main'
 ```
 ```maxoncstderr
@@ -2244,7 +2270,7 @@ end 'Mode'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Mode.fast.code()
+	return api.Mode.fast.code()
 end 'main'
 ```
 ```maxoncstderr
@@ -2252,6 +2278,7 @@ error E3167: api/<fragment>:7:13: exported enum 'api.Mode' names unexported inte
 ```
 
 <!-- test: error.an-exported-type-constrained-by-a-file-private-interface-is-refused -->
+<!-- positions: moved -->
 A `where` constraint is a requirement every user of `Box` has to satisfy, so the interface it names has to be
 nameable wherever `Box` is.
 ```maxon
@@ -2260,7 +2287,7 @@ interface Marker
 	function code() returns ExitCode
 end 'Marker'
 
-export type Box uses T where T is Marker
+export type Box uses T where T implements Marker
 	let item as T
 
 	export static function create(item T) returns Self
@@ -2316,12 +2343,12 @@ export type Holder implements Marker
 end 'Holder'
 
 // --- file: app/main.maxon
-function report(m Marker) returns ExitCode
+function report(m api.Marker) returns ExitCode
 	return m.code()
 end 'report'
 
 function main() returns ExitCode
-	return report(Holder.create())
+	return report(api.Holder.create())
 end 'main'
 ```
 ```exitcode
@@ -2359,7 +2386,7 @@ end 'Holder'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Holder.create().code()
+	return api.Holder.create().code()
 end 'main'
 ```
 ```exitcode
@@ -2389,7 +2416,7 @@ end 'code'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return code()
+	return api.code()
 end 'main'
 ```
 ```exitcode
@@ -2403,20 +2430,20 @@ export interface Marker
 	function code() returns ExitCode
 end 'Marker'
 
-export type Box uses T where T is Marker
+export type Box uses T where T implements Marker
 	let item as T
 
 	export function run() returns ExitCode
 		return self.item.code()
 	end 'run'
 
-	export static function create(item T) returns Self
-		return Self{item: item}
+	export static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
 // --- file: app/main.maxon
-type Item implements Marker
+type Item implements api.Marker
 	function code() returns ExitCode
 		return 7
 	end 'code'
@@ -2426,7 +2453,7 @@ type Item implements Marker
 	end 'create'
 end 'Item'
 
-typealias ItemBox = Box with Item
+typealias ItemBox = api.Box with Item
 
 function main() returns ExitCode
 	return ItemBox.create(Item.create()).run()
@@ -2447,7 +2474,7 @@ export interface Outer extends Inner
 end 'Outer'
 
 // --- file: app/main.maxon
-type Impl implements Outer
+type Impl implements api.Outer
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2461,8 +2488,8 @@ type Impl implements Outer
 	end 'more'
 end 'Impl'
 
-function use(o Outer) returns ExitCode
-	return o.code() + o.more()
+function use(o api.Outer) returns ExitCode
+	return try o.code() + o.more() otherwise panic("out of range")
 end 'use'
 
 function main() returns ExitCode
@@ -2474,6 +2501,7 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-interface-requirement-names-an-unmarked-type -->
+<!-- skip: language difference: a result may be a less visible type here (README, Where it differs from Maxon: A result may be less visible than its function) -->
 An interface requirement takes the interface's tier (see above), so an `export` interface's requirement may not
 name an unmarked type.
 ```maxon
@@ -2513,7 +2541,7 @@ end 'latency'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return latency(Instruction.load)
+	return api.latency(api.Instruction.load)
 end 'main'
 ```
 ```maxoncstderr
@@ -2539,7 +2567,7 @@ end 'latency'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return latency(Instruction.load)
+	return api.latency(api.Instruction.load)
 end 'main'
 ```
 ```exitcode
@@ -2547,10 +2575,11 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-alias-over-a-file-private-services-handle-is-refused -->
+<!-- positions: moved -->
 A service's handle is the service's own tier, so an alias naming `Worker.handle` names `Worker`.
 ```maxon
 // --- file: api/lib.maxon
-type Worker
+service Worker
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2564,12 +2593,15 @@ export typealias WorkerArray = Array with Worker.handle
 
 export function start() returns ExitCode
 	let h = spawn Worker.create()
-	return try await h.run() otherwise 0
+	let result = try await h.run() otherwise 0
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'start'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return start()
+	return api.start()
 end 'main'
 ```
 ```maxoncstderr
@@ -2581,7 +2613,7 @@ The control, and the reason the demand is filed against `Worker` and not against
 `api/lib.maxon` names `Worker`, and the audit would call it unused if the alias's demand did not reach it.
 ```maxon
 // --- file: api/lib.maxon
-export type Worker
+export service Worker
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -2595,13 +2627,16 @@ export typealias WorkerArray = Array with Worker.handle
 
 export function start() returns ExitCode
 	let h = spawn Worker.create()
-	return try await h.run() otherwise 0
+	let result = try await h.run() otherwise 0
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'start'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let workers = WorkerArray.create(0)
-	return start() + (workers.count() as ExitCode)
+	let workers = api.WorkerArray.create(0)
+	return try api.start() + (workers.count() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2623,6 +2658,7 @@ export type Item
 end 'Item'
 
 export typealias ItemArray = Array with Item
+
 export typealias ItemRows = Array with ItemArray
 
 export function seed() returns ExitCode
@@ -2631,8 +2667,8 @@ end 'seed'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let rows = ItemRows.create(0)
-	return seed() + (rows.count() as ExitCode)
+	let rows = api.ItemRows.create(0)
+	return try api.seed() + (rows.count() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2656,7 +2692,7 @@ export type Middle
 	export let leaf as Leaf
 
 	static function create(leaf Leaf) returns Self
-		return Self{leaf: leaf}
+		return Self{leaf: leaf.clone()}
 	end 'create'
 end 'Middle'
 
@@ -2674,7 +2710,7 @@ end 'Root'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return Root.make().total()
+	return api.Root.make().total()
 end 'main'
 ```
 ```exitcode
@@ -2682,6 +2718,7 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-generic-function-constrained-by-a-file-private-interface-is-refused -->
+<!-- positions: moved -->
 A generic function's `where` constraint is a requirement every caller has to meet, so the interface it names is
 held to the function's tier. The refusal sits at the function name.
 ```maxon
@@ -2690,7 +2727,7 @@ interface Marker
 	function code() returns ExitCode
 end 'Marker'
 
-export function bigger(a T, b T) uses T returns T where T is Marker
+export function bigger(a T, b T) uses T returns T where T implements Marker
 	return a if a.code() > b.code() else b
 end 'bigger'
 
@@ -2710,12 +2747,12 @@ export interface Marker
 	function code() returns ExitCode
 end 'Marker'
 
-export function bigger(a T, b T) uses T returns T where T is Marker
-	return a if a.code() > b.code() else b
+export function bigger(a T, b T) uses T returns T where T implements Marker and Copyable
+	return a.clone() if a.code() > b.code() else b.clone()
 end 'bigger'
 
 // --- file: app/main.maxon
-type Item implements Marker
+type Item implements api.Marker
 	let n as ExitCode
 
 	function code() returns ExitCode
@@ -2728,7 +2765,7 @@ type Item implements Marker
 end 'Item'
 
 function main() returns ExitCode
-	return bigger(Item.create(3), b: Item.create(7)).code()
+	return api.bigger(Item.create(3), b: Item.create(7)).code()
 end 'main'
 ```
 ```exitcode
@@ -2736,6 +2773,7 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-extension-method-constrained-by-a-file-private-interface-is-refused -->
+<!-- positions: moved -->
 The conditional extension's `where` clause is part of every method's contract: only a conformer of `Marker` has
 the method, so whoever can call it has to be able to name `Marker`.
 ```maxon
@@ -2744,14 +2782,12 @@ interface Marker
 	function code() returns ExitCode
 end 'Marker'
 
-extension Array where Element is Marker
+extension Array where Element implements Marker
 	export function total() returns ExitCode
 		var sum = 0 as ExitCode
-
 		for item in self 'each'
 			sum = sum + item.code()
 		end 'each'
-
 		return sum
 	end 'total'
 end 'Array'

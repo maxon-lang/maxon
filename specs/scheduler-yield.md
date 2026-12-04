@@ -79,6 +79,7 @@ serves the lanes that have a green-thread substrate and is refused with **E3104*
 ## Tests
 
 <!-- test: scheduler-yield.sibling-runs -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 The discriminating case: a yield really does hand the processor to a SIBLING that would not otherwise run
 first. `spinner` is created FIRST, so it is the member of `main`'s strand that runs first once `main` parks on
 its await; it yields a thousand times and then reports whether `setter` ever ran. `setter` sets the flag as its
@@ -96,6 +97,7 @@ states above.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias FlagCell = SharedValue with Integer
 
 function setter(flag FlagCell) returns Integer
@@ -142,7 +144,7 @@ end 'lonely'
 
 function main() returns ExitCode
 	let p = async lonely()
-	return await p as ExitCode
+	return try await p as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -150,6 +152,7 @@ end 'main'
 ```
 
 <!-- test: scheduler-yield.spin-wait-from-main -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 **A spin-wait on the MAIN thread makes progress.** `main` is a green thread like any other, so a yield taken
 there puts it behind its strand's runnable members exactly as a yield from a coroutine does, and `worker`
 gets its turn. This is the case that makes `while not ready { Scheduler.yield() }` usable
@@ -158,6 +161,7 @@ spin, `7` means a thousand yields went by without it running once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ProgressCell = SharedValue with Integer
 
 function worker(progressed ProgressCell) returns Integer
@@ -202,14 +206,14 @@ yield is ACCEPTED — where the same function without it would be refused with E
 typealias Integer = int(i64.min to i64.max)
 
 function computeThenYield(n Integer) returns Integer
-	let squared = n * n
+	let squared = try n * n otherwise panic("out of range")
 	Scheduler.yield()
 	return squared
 end 'computeThenYield'
 
 function main() returns ExitCode
 	let p = async computeThenYield(6)
-	return await p as ExitCode
+	return try await p as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -238,7 +242,7 @@ function main() returns ExitCode
 	let n = await p
 	let echo = "green"
 	Scheduler.yield()
-	return (n + (echo.count() as Integer)) as ExitCode
+	return try (n + (echo.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -246,6 +250,7 @@ end 'main'
 ```
 
 <!-- test: scheduler-yield.spin-wait-hands-its-processor-to-a-machine-regaining-one -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 **A SPIN-WAIT THAT YIELDS GIVES ITS PROCESSOR TO A MACHINE WAITING TO REGAIN ONE.** At one processor `reader`
@@ -262,9 +267,11 @@ published `answered`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias StageCell = SharedValue with Integer
 
 let reading = 1 as Integer
+
 let answered = 2 as Integer
 
 function textOf(read LineOrEnd) returns String
@@ -274,7 +281,7 @@ function textOf(read LineOrEnd) returns String
 	end 'read'
 end 'textOf'
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -285,7 +292,6 @@ type Reader
 		stage.publish(reading)
 		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
 		stage.publish(answered)
-
 		return line.count()
 	end 'read'
 end 'Reader'
@@ -294,20 +300,15 @@ function main() returns ExitCode
 	let stage = StageCell.create(0 as Integer)
 	let reader = spawn Reader.create()
 	let answer = try reader.read(stage.clone()) otherwise panic("an open mailbox with room takes the send")
-
 	while stage.current() < reading 'untilReading'
 		Scheduler.yield()
 	end 'untilReading'
-
 	print("S: reader is in the kernel\n")
-
 	while stage.current() < answered 'untilAnswered'
 		Scheduler.yield()
 	end 'untilAnswered'
-
 	let n = await answer
 	print("answered {n}\n")
-
 	return 0
 end 'main'
 ```
@@ -320,6 +321,7 @@ answered 5
 ```
 
 <!-- test: scheduler-yield.spin-wait-with-a-sibling-hands-its-processor-over -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 The previous case with a sibling in the spinner's strand: `main` and the coroutine it starts both spin on
@@ -329,9 +331,11 @@ the same, and `reader` answers.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias StageCell = SharedValue with Integer
 
 let reading = 1 as Integer
+
 let answered = 2 as Integer
 
 function textOf(read LineOrEnd) returns String
@@ -341,7 +345,7 @@ function textOf(read LineOrEnd) returns String
 	end 'read'
 end 'textOf'
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -352,7 +356,6 @@ type Reader
 		stage.publish(reading)
 		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
 		stage.publish(answered)
-
 		return line.count()
 	end 'read'
 end 'Reader'
@@ -361,7 +364,6 @@ function spinner(stage StageCell) returns Integer
 	while stage.current() < answered 'spin'
 		Scheduler.yield()
 	end 'spin'
-
 	return stage.current()
 end 'spinner'
 
@@ -370,21 +372,16 @@ function main() returns ExitCode
 	let reader = spawn Reader.create()
 	let answer = try reader.read(stage.clone()) otherwise panic("an open mailbox with room takes the send")
 	let sibling = async spinner(stage.clone())
-
 	while stage.current() < reading 'untilReading'
 		Scheduler.yield()
 	end 'untilReading'
-
 	print("S: reader is in the kernel\n")
-
 	while stage.current() < answered 'untilAnswered'
 		Scheduler.yield()
 	end 'untilAnswered'
-
 	let seen = await sibling
 	let n = await answer
 	print("answered {n} seen {seen}\n")
-
 	return 0
 end 'main'
 ```
@@ -397,6 +394,7 @@ answered 5 seen 2
 ```
 
 <!-- test: scheduler-yield.a-preempted-spin-hands-its-processor-to-a-machine-regaining-one -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 The same shape with no yield in the wait at all: `main` busy-waits on the cell, and the monitor's preemption is what
@@ -404,9 +402,11 @@ takes its processor, so it is a preemption that has to hand the processor to the
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias StageCell = SharedValue with Integer
 
 let reading = 1 as Integer
+
 let answered = 2 as Integer
 
 function textOf(read LineOrEnd) returns String
@@ -416,7 +416,7 @@ function textOf(read LineOrEnd) returns String
 	end 'read'
 end 'textOf'
 
-type Reader
+service Reader
 	var id as Integer
 
 	static function create() returns Self
@@ -427,18 +427,15 @@ type Reader
 		stage.publish(reading)
 		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
 		stage.publish(answered)
-
 		return line.count()
 	end 'read'
 end 'Reader'
 
 function busyUntil(stage StageCell, target Integer) returns Integer
 	var polls = 0 as Integer
-
 	while stage.current() < target 'busy'
 		polls = polls + 1
 	end 'busy'
-
 	return polls
 end 'busyUntil'
 
@@ -446,14 +443,11 @@ function main() returns ExitCode
 	let stage = StageCell.create(0 as Integer)
 	let reader = spawn Reader.create()
 	let answer = try reader.read(stage.clone()) otherwise panic("an open mailbox with room takes the send")
-
 	_ = busyUntil(stage, target: reading)
 	print("S: reader is in the kernel\n")
-
 	_ = busyUntil(stage, target: answered)
 	let n = await answer
 	print("answered {n}\n")
-
 	return 0
 end 'main'
 ```

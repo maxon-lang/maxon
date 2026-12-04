@@ -1,0 +1,112 @@
+// The library's Map: a million inserts, hits, misses and removes, and a walk of every entry, by integer keys and by string
+// keys, the work of a table that a compiler's passes look names up in.
+typealias Word = int(0 to u64.max)
+
+typealias WordMap = Map with (Word, Word)
+
+typealias TextMap = Map with (String, Word)
+
+typealias Texts = Array with String
+
+let size = 1000000 as Count
+
+// spread scatters the integer keys, so they are not inserted in the order of their hashes.
+let spread = 7919 as Word
+
+// lap prints the time of the phase that began at since, which bench.ps1 and benchrun/ read from the line, and gives the
+// time the next one begins.
+function lap(phase String, since InstantNanos) returns InstantNanos
+	let now = Clock.nowNanos()
+	let elapsed = try (now - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	return now
+end 'lap'
+
+function integerKeys() returns Word
+	var started = Clock.nowNanos()
+	var m = WordMap.create()
+	for i in 0 upto size 'insert'
+		m.upsert((i as Word) * spread, value: i as Word)
+	end 'insert'
+	started = lap("int insert", since: started)
+	var sum = 0 as Word
+	for i in 0 upto size 'hits'
+		sum = try sum + (try m.get((i as Word) * spread) otherwise panic("a key went missing")) otherwise panic("sum overflowed")
+	end 'hits'
+	started = lap("int hit", since: started)
+	var misses = 0 as Word
+	for i in 0 upto size 'misses'
+		if not m.contains((i as Word) * spread + 1) then misses = try misses + 1 otherwise panic("count overflowed")
+	end 'misses'
+	started = lap("int miss", since: started)
+	for (k, v) in m 'walk'
+		sum = try sum + v + (k mod 2) otherwise panic("sum overflowed")
+	end 'walk'
+	started = lap("int iterate", since: started)
+	var removed = 0 as Word
+	for i in 0 upto size 'remove'
+		if m.remove((i as Word) * spread) then removed = try removed + 1 otherwise panic("count overflowed")
+	end 'remove'
+	started = lap("int remove", since: started)
+	return try sum + misses + removed + (m.count() as Word) otherwise panic("sum overflowed")
+end 'integerKeys'
+
+function stringKeys() returns Word
+	var started = Clock.nowNanos()
+	var keys = Texts.create(0)
+	var absent = Texts.create(0)
+	for i in 0 upto size 'names'
+		keys.push("key{i}")
+		absent.push("none{i}")
+	end 'names'
+	started = lap("string build", since: started)
+	// An insert consumes its key, and these keys are looked up again below, so each is copied into the map: Go's map shares
+	// the caller's bytes, so this phase copies once where Go does not. The phase after it inserts keys it builds and does
+	// not keep, which move in with no copy, as Go's do.
+	var m = TextMap.create()
+	for i in 0 upto size 'insert'
+		m.upsert((try keys.get(i) otherwise panic("keys: index out of range")).clone(), value: i as Word)
+	end 'insert'
+	started = lap("string insert", since: started)
+	var built = TextMap.create()
+	for i in 0 upto size 'built'
+		built.upsert("key{i}", value: i as Word)
+	end 'built'
+	started = lap("string insert built", since: started)
+	var sum = 0 as Word
+	for i in 0 upto size 'hits'
+		sum = try sum + (try m.get(try keys.get(i) otherwise panic("keys: index out of range")) otherwise panic("a key went missing")) otherwise panic("sum overflowed")
+	end 'hits'
+	started = lap("string hit", since: started)
+	var misses = 0 as Word
+	for i in 0 upto size 'misses'
+		if not m.contains(try absent.get(i) otherwise panic("absent: index out of range")) then misses = try misses + 1 otherwise panic("count overflowed")
+	end 'misses'
+	started = lap("string miss", since: started)
+	for (k, v) in m 'walk'
+		sum = try sum + v + (k.byteLength() as Word) otherwise panic("sum overflowed")
+	end 'walk'
+	started = lap("string iterate", since: started)
+	var removed = 0 as Word
+	for i in 0 upto size 'remove'
+		if m.remove(try keys.get(i) otherwise panic("keys: index out of range")) then removed = try removed + 1 otherwise panic("count overflowed")
+	end 'remove'
+	started = lap("string remove", since: started)
+	return try sum + misses + removed + (m.count() as Word) + (built.count() as Word) otherwise panic("sum overflowed")
+end 'stringKeys'
+
+function work() returns ExitCode
+	print("{integerKeys()} {stringKeys()}\n")
+	return 0
+end 'work'
+
+// main times the work, which bench.ps1 reads from the line it prints after the result.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> 1000001500000 1000010888890

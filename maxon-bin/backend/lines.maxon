@@ -1,0 +1,186 @@
+// The lines of a linked executable's code, which a build with --debug-info describes in its sidecar (README, "Debug info"):
+// the functions the link kept, with where each starts and ends in the code and its frame, and the rows of their units' line
+// tables (CodeUnit.lineOffsets) and their locals (CodeUnit.debugLocals) at their places in it, with the inline sites the rows
+// name. Like the map of the code's symbols it
+// observes the layout and changes nothing of it, so the executable is the same with it or without.
+
+// CodeLines are a linked executable's lines: offsets count from the start of its code, which is at textRva from base.
+export type CodeLines
+	export var base as Count
+	export var textRva as Count
+	export var codeSize as Count
+	// buildId is the first eight bytes of the SHA-256 of the code, maxon's build id (outputDigest), in their order.
+	export var buildId as ByteArray
+	// functions are the symbols of the kept functions and routines, each the first its section defines, in the order of the
+	// code, with where each starts and ends.
+	export var functions as ast.StringList
+	export var starts as project.CountList
+	export var ends as project.CountList
+	// rows are the offset of each row and its span, whose site field names sites + 1 as an IR function's names its own.
+	export var rowOffsets as project.CountList
+	export var rowSpans as ir.SpanList
+	// sites are the inline sites that a row, or a site a row is in, names: the callee's symbol and the call's span.
+	export var siteCallees as ast.StringList
+	export var siteCalls as ir.SpanList
+	// frames are each function's frame, all 0 for one that no frame describes (code that no IR made); locals are the locals
+	// of the functions at their places in the code, a function's after those of the ones before it, and localFunctions the
+	// function of each.
+	export var frames as DebugFrameList
+	export var locals as DebugLocalList
+	export var localFunctions as project.CountList
+
+	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0)}
+	end 'new'
+
+	static function none() returns CodeLines
+		return CodeLines.new(0, textRva: 0, codeSize: 0, buildId: ByteArray.create(0))
+	end 'none'
+
+	function endAt(at Count) returns borrowed Count
+		return try ends.get(at) otherwise panic("CodeLines.ends: an index past the end")
+	end 'endAt'
+
+	function frameAt(at Count) returns borrowed DebugFrame
+		return try frames.get(at) otherwise panic("CodeLines.frames: an index past the end")
+	end 'frameAt'
+
+	function localFunctionAt(at Count) returns borrowed Count
+		return try localFunctions.get(at) otherwise panic("CodeLines.localFunctions: an index past the end")
+	end 'localFunctionAt'
+
+	function rowSpanAt(at Count) returns borrowed ir.Word
+		return try rowSpans.get(at) otherwise panic("CodeLines.rowSpans: an index past the end")
+	end 'rowSpanAt'
+
+	function siteCallAt(at Count) returns borrowed ir.Word
+		return try siteCalls.get(at) otherwise panic("CodeLines.siteCalls: an index past the end")
+	end 'siteCallAt'
+
+	function startAt(at Count) returns borrowed Count
+		return try starts.get(at) otherwise panic("CodeLines.starts: an index past the end")
+	end 'startAt'
+end 'CodeLines'
+
+// buildIdBytes is how many bytes of the code's digest the build id is.
+let buildIdBytes = 8 as Count
+
+// codeBuildId is maxon's build id of code: the first eight bytes of its SHA-256.
+export function codeBuildId(code ByteArray) returns ByteArray
+	let digest = sha256(code)
+	var id = ByteArray.create(0)
+	for i in 0 upto buildIdBytes 'bytes'
+		id.push(try digest.get(i) otherwise panic("digest: index out of range"))
+	end 'bytes'
+	return id
+end 'codeBuildId'
+
+// describeLines is the lines of the code that the link laid out: the live sections of every unit, in the order of the code,
+// and the rows of each that fall in one.
+function describeLines(links LinkUnitList, units LinkUnits, code ByteArray, image Image) returns CodeLines
+	var lines = CodeLines.new(image.base, textRva: image.textRva, codeSize: code.count(), buildId: codeBuildId(code))
+	for u in 0 upto links.count() 'units'
+		describeUnit(lines, l: links.get(u), u: units.at(u))
+	end 'units'
+	return lines
+end 'describeLines'
+
+typealias SiteIndexes = Array with ir.Index
+
+// noSite is a unit's site that no live row names, which the description leaves out.
+let noSite = -1 as ir.Index
+
+// describeUnit adds the live functions of unit u, the rows of their code and the sites those rows are in.
+function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
+	var symbol = 0 as Count
+	var frame = 0 as Count
+	var local = 0 as Count
+	let sectionCount = l.liveCode.count()
+	for s in 0 upto sectionCount 'sections'
+		let begin = l.sectionAt(s).code
+		let finish = l.sectionAt(plusCount(s)).code
+		while symbol < u.codeSymbols.count() and u.codeSymbols.get(symbol).offset < begin 'before'
+			symbol = plusCount(symbol)
+		end 'before'
+		while frame < u.debugFrames.count() and u.debugFrames.get(frame).start < begin 'framesBefore'
+			frame = plusCount(frame)
+		end 'framesBefore'
+		let named = l.liveCode.get(s) and symbol < u.codeSymbols.count() and u.codeSymbols.get(symbol).offset < finish
+		let at = sectionAt(l, s: s)
+		if named 'named'
+			lines.functions.push(u.codeSymbolAt(symbol).symbol.clone())
+			lines.starts.push(at)
+			lines.ends.push(try at + (finish - begin) otherwise panic("link: code past memory"))
+			if frame < u.debugFrames.count() and u.debugFrames.get(frame).start < finish 'framed'
+				var described = u.debugFrames.get(frame).clone()
+				described.start = placedIn(at, offset: described.start, begin: begin)
+				lines.frames.push(described)
+			end 'framed' else 'unframed'
+				lines.frames.push(DebugFrame.make(at, size: 0, params: 0, prologue: 0))
+			end 'unframed'
+		end 'named'
+		while local < u.debugLocals.count() and u.debugLocals.get(local).start < finish 'locals'
+			if named and u.debugLocals.get(local).start >= begin 'kept'
+				var placed = u.debugLocals.get(local).clone()
+				placed.start = placedIn(at, offset: placed.start, begin: begin)
+				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
+				lines.locals.push(placed)
+				lines.localFunctions.push(try lines.functions.count() - 1 otherwise panic("link: a local of no function"))
+			end 'kept'
+			local = plusCount(local)
+		end 'locals'
+	end 'sections'
+	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
+	for r in 0 upto u.lineOffsets.count() 'used'
+		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
+		if s < sectionCount and l.liveCode.get(s) then useSite(siteAt, u: u, field: ir.spanSite(u.lineSpanAt(r)))
+	end 'used'
+	for t in 0 upto siteAt.count() 'sites'
+		if siteAt.get(t) != noSite 'kept'
+			siteAt.set(t, value: try (lines.siteCallees.count()) as ir.Index otherwise panic("link: more inline sites than an index names"))
+			lines.siteCallees.push(u.siteCalleeAt(t).clone())
+			lines.siteCalls.push(globalSpan(siteAt, span: u.siteCallAt(t)))
+		end 'kept'
+	end 'sites'
+	for r in 0 upto u.lineOffsets.count() 'rows'
+		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
+		if s < sectionCount and l.liveCode.get(s) 'live'
+			lines.rowOffsets.push(try sectionAt(l, s: s) + (u.lineOffsets.get(r) - l.sectionAt(s).code) otherwise panic("link: a row before its section"))
+			lines.rowSpans.push(globalSpan(siteAt, span: u.lineSpanAt(r)))
+		end 'live'
+	end 'rows'
+end 'describeUnit'
+
+// useSite marks the unit's site that a site field names used, and the sites its call is in.
+function useSite(mutates siteAt SiteIndexes, u CodeUnit, field Count)
+	var at = field
+	while at != ir.ownBody 'up'
+		let t = ir.pred(at)
+		if (try siteAt.get(t) otherwise panic("siteAt: index out of range")) != noSite then return
+		try siteAt.set(t, value: 0) otherwise panic("siteAt: index out of range")
+		at = ir.spanSite(u.siteCallAt(t))
+	end 'up'
+end 'useSite'
+
+// globalSpan is a span of a unit with its site field naming the site of the description it became.
+function globalSpan(siteAt SiteIndexes, span ir.Word) returns ir.Word
+	let field = ir.spanSite(span)
+	if span == ir.noSpan or field == ir.ownBody then return span
+	let global = try (try siteAt.get(ir.pred(field)) otherwise panic("siteAt: index out of range")) as Count otherwise panic("link: a row in a site the description left out")
+	return ir.withSite(span, site: ir.succ(global))
+end 'globalSpan'
+
+// placedIn is where an offset of a unit's code, in the section that starts at begin there, is in the code that places that
+// section at at.
+function placedIn(at Count, offset Count, begin Count) returns Count
+	return try at + (offset - begin) otherwise panic("link: code past memory")
+end 'placedIn'
+
+// sectionAt is where a live section of a unit starts in the code.
+function sectionAt(l LinkUnit, s Count) returns Count
+	return try l.codeBase + l.codeAtAt(s) otherwise panic("link: code past memory")
+end 'sectionAt'
+
+function plusCount(n Count) returns Count
+	return try n + 1 otherwise panic("link: a count past memory")
+end 'plusCount'

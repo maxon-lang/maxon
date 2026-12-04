@@ -1,0 +1,124 @@
+// The handler of one awaited send binds the send's error merged with the reply's through an interface handle, as through the
+// type's own handle, and for a kind whose policy refuses it, where the send fails with SendBusyError: busy is then the case
+// the compiler adds to the await's error, and serviceStopped follows it. Of a type that implements StopsNow, the await's own
+// serviceStopped is the send's.
+// schedules: 6
+//> 5 71 72
+//> 71 2 70
+//> answered once: true
+export typealias Amount = int(0 to 1000000)
+
+typealias Integer = int(i64.min to i64.max)
+
+enum MathError implements Error
+	divideByZero
+end 'MathError'
+
+interface Divider
+	function divide(n Integer, by Integer) returns Integer throws MathError
+end 'Divider'
+
+service Calc implements Divider
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function divide(n Integer, by Integer) returns Integer throws MathError
+		if by == 0 then throw MathError.divideByZero
+		return try (n / by) otherwise 0
+	end 'divide'
+end 'Calc'
+
+function ask(d Divider.handle, by Integer) returns Integer
+	return try await d.divide(10, by: by) otherwise (e) 'failed'
+		match e 'why'
+			divideByZero then return 71
+			serviceStopped then return 72
+		end 'why'
+	end 'failed'
+end 'ask'
+
+enum TakeError implements Error
+	zero
+end 'TakeError'
+
+service Sink
+	var seen as Amount
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function fill(mutates self, n Amount)
+		self.seen = try self.seen + n otherwise 0
+	end 'fill'
+
+	@policy Refuse
+	export function take(n Amount) returns Amount throws TakeError
+		if n == 0 then throw TakeError.zero
+		return n
+	end 'take'
+end 'Sink'
+
+service Halting implements StopsNow
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function divide(n Integer, by Integer) returns Integer throws MathError
+		if by == 0 then throw MathError.divideByZero
+		return try (n / by) otherwise 0
+	end 'divide'
+end 'Halting'
+
+function halting(h Halting.handle, by Integer) returns Integer
+	return try await h.divide(10, by: by) otherwise (e) 'failed'
+		match e 'why'
+			serviceStopped then return 70
+			divideByZero then return 71
+		end 'why'
+	end 'failed'
+end 'halting'
+
+function main() returns ExitCode
+	let h = spawn Calc.create()
+	let first = ask(h, by: 2)
+	let second = ask(h, by: 0)
+	h.handle.shutdown()
+	let third = ask(h, by: 1)
+	h.wait()
+	print("{first} {second} {third}\n")
+	let g = spawn Halting.create()
+	let zero = halting(g, by: 0)
+	let five = halting(g, by: 5)
+	g.handle.stopNow()
+	let stopped = halting(g, by: 2)
+	g.wait()
+	print("{zero} {five} {stopped}\n")
+	let s = spawn Sink.create()
+	var handled = 0 as Amount
+	var zeros = 0 as Amount
+	var refused = 0 as Amount
+	for i in 0 upto 200 'send'
+		for j in 0 upto 20 'fill'
+			try s.fill(1) otherwise break 'fill'
+		end 'fill'
+		_ = try await s.take(i) otherwise (e) 'no'
+			match e 'why'
+				zero then zeros = try zeros + 1 otherwise 0
+				busy then refused = try refused + 1 otherwise 0
+				serviceStopped then print("stopped\n")
+			end 'why'
+			continue 'send'
+		end 'no'
+		handled = try handled + 1 otherwise 0
+	end 'send'
+	print("answered once: {handled + zeros + refused == 200 and zeros <= 1}\n")
+	s.handle.shutdown()
+	s.wait()
+	return 0
+end 'main'

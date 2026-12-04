@@ -1,0 +1,85 @@
+// The generator of the arm64 encoder: the arm64 instruction table, maxon-bin/backend/arm64.tsv, to
+// maxon-bin/backend/arm64_gen.maxon, the arm64 encoder: the register enum, one encoder per form that appends the instruction's
+// word to a code buffer, the encodings of the immediates that are not a plain field, the ladder that sets a register to any
+// word, the form enum and its FormIDs, and the encoder of a machine instruction; and maxon-bin/backend/arm64_golden_gen.maxtest,
+// the part of the golden test that knows the table (golden.maxon).
+
+let outputPath = "maxon-bin/backend/arm64_gen.maxon"
+
+// Problem is a row of the table that the generator cannot make code of, at its line, or 0 for the table as a whole.
+export union Problem implements Error
+	at(line Count, what String)
+
+	// text is the table, the line and what is wrong there.
+	export function text() returns String
+		return match self 'problem'
+			at(line, what) gives "{tablePath}{lineText(line)}: {what}"
+		end 'problem'
+	end 'text'
+end 'Problem'
+
+// lineText is the line a message names after the table, none for 0.
+function lineText(line Count) returns String
+	if line == 0 then return ""
+	return ":{line}"
+end 'lineText'
+
+// Arm64Error is what stopped the generator.
+export union Arm64Error implements Error
+	argument(text String)
+	problem(problem Problem)
+	target(error target.TargetError)
+	output(error output.OutputError)
+
+	export function text() returns String
+		return match self 'error'
+			argument(text) gives "unknown argument {output.quoted(text)}; arm64 takes none"
+			problem(problem) gives problem.text()
+			target(error) gives error.text()
+			output(error) gives error.text()
+		end 'error'
+	end 'text'
+end 'Arm64Error'
+
+// run is the generator, which takes no arguments.
+export function run(args StringArray) throws Arm64Error
+	for arg in args 'args'
+		throw Arm64Error.argument(arg.clone())
+	end 'args'
+	let file = try target.registerFile(archName) otherwise (error) 'registers'
+		throw Arm64Error.target(error)
+	end 'registers'
+	let src = readText(tablePath)
+	let code = try generate(src, file: file) otherwise (problem) 'refused'
+		throw Arm64Error.problem(problem)
+	end 'refused'
+	let golden = try generateGolden(src, file: file) otherwise (problem) 'goldenRefused'
+		throw Arm64Error.problem(problem)
+	end 'goldenRefused'
+	var outs = output.Outputs.create(0)
+	outs.push(output.Output.make(outputPath.clone(), code: code))
+	outs.push(output.Output.make(goldenPath.clone(), code: golden))
+	try output.written(outs) otherwise (error) 'unwritten'
+		throw Arm64Error.output(error)
+	end 'unwritten'
+end 'run'
+
+// readText is the text of the table, empty where it cannot be read.
+function readText(path String) returns String
+	let at = try FilePath.from(path) otherwise return ""
+	return try File.readText(at) otherwise ""
+end 'readText'
+
+// generate is the encoder of the table's text, once the table is checked.
+function generate(src String, file target.RegisterFile) returns String throws Problem
+	let t = try readTable(src, file: file)
+	try check(t)
+	return emitMaxon(t)
+end 'generate'
+
+// generateGolden is the part of maxon-bin/backend's golden test that knows the table, once the table is checked.
+function generateGolden(src String, file target.RegisterFile) returns String throws Problem
+	let t = try readTable(src, file: file)
+	try check(t)
+	return emitGolden(t)
+end 'generateGolden'

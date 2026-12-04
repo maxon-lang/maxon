@@ -1,0 +1,33 @@
+// The handshake's transcript: the messages, which a TLS 1.2 CertificateVerify signs and a HelloRetryRequest folds into a
+// message_hash, and a running SHA-256 of them, fed each message as it is appended, as Go's handshake keeps its running
+// hash: a transcript hash is that digest's copy finalized, so no message is hashed twice. SHA-256 is the hash of every
+// suite but TLS_AES_256_GCM_SHA384 and its TLS 1.2 kin, whose hash is taken of the messages when it is asked for.
+type TlsTranscript
+	var messages as ByteArray
+	var running as sha2.Digest
+
+	export static function create() returns TlsTranscript
+		return Self{messages: ByteArray.create(0), running: sha2.Digest.create(sha2.HashAlgorithm.sha256)}
+	end 'create'
+
+	function append(mutates self, message ByteArray)
+		messages.append(message.clone())
+		running.update(message)
+	end 'append'
+
+	function restartAsMessageHash(mutates self, suite Tls13CipherSuite)
+		messages = Tls13KeySchedule.messageHash(suite, clientHello: messages)
+		running = sha2.Digest.create(sha2.HashAlgorithm.sha256)
+		running.update(messages)
+	end 'restartAsMessageHash'
+
+	function content() returns ByteArray
+		return messages.clone()
+	end 'content'
+
+	function hash(algorithm sha2.HashAlgorithm) returns ByteArray
+		if algorithm != sha2.HashAlgorithm.sha256 then return sha2.sha2Once(algorithm, data: messages)
+		var digest = running.copied()
+		return digest.finalize()
+	end 'hash'
+end 'TlsTranscript'

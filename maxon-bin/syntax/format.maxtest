@@ -1,0 +1,98 @@
+function formatText(text String, label String) returns String
+	return match consumes formatSource("{label}.maxon", text: text) 'result'
+		formatted(done) gives done
+		refused(errors) panic("{label}: the formatter refused: {(try errors.get(0) otherwise panic("errors: index out of range")).format()}")
+	end 'result'
+end 'formatText'
+
+// expectLayout checks the layout written for input, and that formatting the output again changes nothing.
+function expectLayout(label String, input String, expected String)
+	let got = formatText(input, label: label)
+	table.assertEqStr(got, expected: expected, label: label)
+	table.assertEqStr(formatText(got, label: label), expected: expected, label: "{label} again")
+end 'expectLayout'
+
+// expectRefusal checks that the formatter refuses input for something it cannot lay out, and so writes nothing.
+function expectRefusal(label String, input String, expectedMessage String)
+	match formatSource("{label}.maxon", text: input) 'result'
+		formatted(_) then panic("{label}: expected the error '{expectedMessage}', but the formatter wrote a layout")
+		refused(errors) then checkErrorMessage((try errors.get(0) otherwise panic("errors: index out of range")).message, expected: expectedMessage, label: label)
+	end 'result'
+end 'expectRefusal'
+
+test 'format whitespace'
+	expectLayout("spaces and tabs between tokens", input: "let   x =\t1 +   2\n", expected: "let x = 1 + 2\n")
+	expectLayout("missing spaces around operators and after commas", input: "let x=a+b*c\nlet y=f(a,b)\n", expected: "let x = a + b * c\n\nlet y = f(a, b)\n")
+	expectLayout("spaces where tokens join", input: "let y = f (a , b )\nlet z = a . b\nlet w = - 1\n", expected: "let y = f(a, b)\n\nlet z = a.b\n\nlet w = -1\n")
+	expectLayout("trailing whitespace", input: "let x = 1  \t\n", expected: "let x = 1\n")
+	expectLayout("carriage returns", input: "let x = 1\r\n\r\nlet y = 2\r\n", expected: "let x = 1\n\nlet y = 2\n")
+	expectLayout("no final newline", input: "let x = 1", expected: "let x = 1\n")
+	expectLayout("byte order mark", input: "﻿let x = 1\n", expected: "let x = 1\n")
+	expectLayout("empty and blank files", input: "", expected: "")
+	expectLayout("only blank lines", input: "\n \n\t\n", expected: "")
+end 'format whitespace'
+
+test 'format blank lines'
+	expectLayout("missing blank line between declarations", input: "let a = 1\nlet b = 2\nlet c = 3\n", expected: "let a = 1\n\nlet b = 2\n\nlet c = 3\n")
+	expectLayout("extra blank lines between declarations", input: "let a = 1\n\n\n\nlet b = 2\n", expected: "let a = 1\n\nlet b = 2\n")
+	expectLayout("blank lines at the start and the end of the file", input: "\n\nlet a = 1\n\n\n", expected: "let a = 1\n")
+	expectLayout("blank line with tabs and spaces", input: "let a = 1\n\t \t\nlet b = 2\n", expected: "let a = 1\n\nlet b = 2\n")
+	expectLayout("blank lines inside a function", input: "function f()\n\n\tlet a = 1\n\n\tlet b = 2\nend 'f'\n", expected: "function f()\n\tlet a = 1\n\tlet b = 2\nend 'f'\n")
+	expectLayout("blank line between fields and before the first method", input: "type T\n\n\tvar a as T\n\n\tvar b as T\n\n\tfunction f()\n\t\tlet x = 1\n\tend 'f'\nend 'T'\n", expected: "type T\n\tvar a as T\n\tvar b as T\n\n\tfunction f()\n\t\tlet x = 1\n\tend 'f'\nend 'T'\n")
+	expectLayout("blank lines before methods", input: "type T\n\tfunction f()\n\t\tlet x = 1\n\tend 'f'\n\tfunction g()\n\t\tlet x = 1\n\tend 'g'\n\n\n\tstatic function h()\n\t\tlet x = 1\n\tend 'h'\nend 'T'\n", expected: "type T\n\tfunction f()\n\t\tlet x = 1\n\tend 'f'\n\n\tfunction g()\n\t\tlet x = 1\n\tend 'g'\n\n\tstatic function h()\n\t\tlet x = 1\n\tend 'h'\nend 'T'\n")
+	expectLayout("an interface has no blank lines", input: "interface I\n\tfunction f()\n\n\tfunction g()\nend 'I'\n", expected: "interface I\n\tfunction f()\n\tfunction g()\nend 'I'\n")
+	expectLayout("an interface's function with requires lines is set apart like a method, after another's lines too", input: "interface I\n\tfunction f()\n\tfunction g(x Count)\n\t\trequires x > 0\n\tfunction h(x Count)\n\t\trequires x > 1\n\n\tfunction k()\nend 'I'\n", expected: "interface I\n\tfunction f()\n\n\tfunction g(x Count)\n\t\trequires x > 0\n\n\tfunction h(x Count)\n\t\trequires x > 1\n\tfunction k()\nend 'I'\n")
+end 'format blank lines'
+
+test 'format comments'
+	expectLayout("comment lines are indented like the line after them", input: "function f()\n// first\n\t\t// second\n\tlet a = 1\n  // third\n\tlet b = 2\n\t\t// at the end\nend 'f'\n  // before the end label\n", expected: "function f()\n\t// first\n\t// second\n\tlet a = 1\n\t// third\n\tlet b = 2\n// at the end\nend 'f'\n\n// before the end label\n")
+	expectLayout("comment after code is one space away", input: "let a = 1// no space\nlet b = 2    // many spaces\nlet c = 3\t// a tab\n", expected: "let a = 1 // no space\n\nlet b = 2 // many spaces\n\nlet c = 3 // a tab\n")
+	expectLayout("comment text keeps its own spacing and loses trailing whitespace", input: "//   spaced   out  \nlet a = 1  \n", expected: "//   spaced   out\nlet a = 1\n")
+	expectLayout("comment paragraphs keep their blank line, and doubled blank lines collapse", input: "// one\n\n\n// two\nlet a = 1\n\n\n// three\n\n// four\nlet b = 2\n", expected: "// one\n\n// two\nlet a = 1\n\n// three\n\n// four\nlet b = 2\n")
+	expectLayout("a comment after a declaration gets its blank line", input: "let a = 1\n// then\nlet b = 2\n", expected: "let a = 1\n\n// then\nlet b = 2\n")
+	expectLayout("a comment before a method goes after its blank line", input: "type T\n\tvar a as T\n\t// about f\n\tfunction f()\n\t\tlet x = 1\n\tend 'f'\nend 'T'\n", expected: "type T\n\tvar a as T\n\n\t// about f\n\tfunction f()\n\t\tlet x = 1\n\tend 'f'\nend 'T'\n")
+	expectLayout("comments at the end of the file", input: "let a = 1\n// last\n\n\n// really last\n\n", expected: "let a = 1\n\n// last\n\n// really last\n")
+	expectLayout("a file of comments only", input: "\n\n  // one\n\n\n// two  \n\n", expected: "// one\n\n// two\n")
+	expectLayout("doc comments and directives are comments", input: "/// docs\nfunction main() returns ExitCode\n\t//> out\n\t// expect-exit:   1\n\treturn 0\nend 'main'\n", expected: "/// docs\nfunction main() returns ExitCode\n\t//> out\n\t// expect-exit:   1\n\treturn 0\nend 'main'\n")
+end 'format comments'
+
+test 'format strings'
+	expectLayout("a string keeps its spaces and its slashes", input: "let s =   \"a   b // c\"  // end\n", expected: "let s = \"a   b // c\" // end\n")
+	expectLayout("interpolations are formatted too", input: "let s = \"\{ a+b \} and \{f( x,y )\}\"\n", expected: "let s = \"\{a + b\} and \{f(x, y)\}\"\n")
+	expectLayout("nested interpolations", input: "let s = \"\{f(\"\{ x+1 \}\")\}\"\n", expected: "let s = \"\{f(\"\{x + 1\}\")\}\"\n")
+end 'format strings'
+
+test 'format refusals'
+	expectRefusal("indented with spaces", input: "function f()\n  let a = 1\nend 'f'\n", expectedMessage: "a line is indented with a space; indent with tabs only")
+	expectRefusal("indented too deep", input: "function f()\n\t\tlet a = 1\nend 'f'\n", expectedMessage: "a line is indented more than one tab deeper than the line above")
+	expectRefusal("a line break inside parentheses", input: "let a = f(1,\n2)\n", expectedMessage: "a line breaks inside parentheses; keep what they hold on one line")
+	expectRefusal("a block comment", input: "/* no */\nlet a = 1\n", expectedMessage: "a block comment is not allowed; write // comments on their own lines or after code")
+	expectRefusal("a syntax error", input: "let = 1\n", expectedMessage: "Expected a name but got '='")
+	expectRefusal("an unterminated string", input: "let a = \"x\n", expectedMessage: "Unterminated string literal")
+end 'format refusals'
+
+test 'format markdown'
+	let doc = "Prose  with `let  x=1` kept.\n\n```maxon\nlet a=1\nlet b = 2\n```\n\n```\nlet   c = 3\n```\n\n```powershell\nlet   d = 4\n```\n\n```maxon\nlet = broken\n```\n\n```maxon\nlet e = 5\n```\n"
+	let expected = "Prose  with `let  x=1` kept.\n\n```maxon\nlet a = 1\n\nlet b = 2\n```\n\n```\nlet c = 3\n```\n\n```powershell\nlet   d = 4\n```\n\n```maxon\nlet = broken\n```\n\n```maxon\nlet e = 5\n```\n"
+	table.assertEqStr(formatMarkdown("a.md", text: doc), expected: expected, label: "markdown blocks that are programs")
+	let crlfDoc = "text\r\n```maxon\r\nlet a=1\r\n```\r\n"
+	let crlfExpected = "text\r\n```maxon\r\nlet a = 1\r\n```\r\n"
+	table.assertEqStr(formatMarkdown("a.md", text: crlfDoc), expected: crlfExpected, label: "markdown carriage returns")
+end 'format markdown'
+
+test 'a keyword as a name'
+	expectLayout("a function, a parameter and a call named by keywords", input: "function with(n Count, extension Count) returns Count\n\treturn n+extension\nend 'with'\n\nlet a = Box . default (1)\n", expected: "function with(n Count, extension Count) returns Count\n\treturn n + extension\nend 'with'\n\nlet a = Box.default(1)\n")
+	var errs = diag.ErrorList.create(0)
+	let text = "function with(extension Count) returns Count\n\treturn extension\nend 'with'\n\ntypealias Counts = Array with Count\n"
+	let edits = try keywordEdits(sourceOf(text.clone(), path: "names.maxon"), old: "with", replacement: "using", errs: errs) otherwise panic("a keyword as a name: the lexer refused the program")
+	table.assertEqStr(applyEdits(text, edits: edits), expected: "function with(extension Count) returns Count\n\treturn extension\nend 'with'\n\ntypealias Counts = Array using Count\n", label: "a rename of a keyword leaves the names it spells")
+end 'a keyword as a name'
+
+test 'a service keeps its block'
+	expectLayout("a service laid out as a type is", input: "export   service Ledger  implements   Ends\n\tvar total as Count\n\tstatic function create() returns Self\n\t\treturn make(0,1)\n\tend 'create'\nend 'Ledger'\n", expected: "export service Ledger implements Ends\n\tvar total as Count\n\n\tstatic function create() returns Self\n\t\treturn make(0, 1)\n\tend 'create'\nend 'Ledger'\n")
+end 'a service keeps its block'
+
+test 'an interface that requires service keeps its clause'
+	expectLayout("the clause follows the extends and the where clauses on one line", input: "export   interface Route  uses Key  extends   Copyable  where Key implements   Hashable   requires   service\n\tfunction handle(key Key) returns Count\nend 'Route'\n", expected: "export interface Route uses Key extends Copyable where Key implements Hashable requires service\n\tfunction handle(key Key) returns Count\nend 'Route'\n")
+	expectLayout("an interface with only the clause", input: "interface Route requires   service\n\tfunction handle() returns Count\nend 'Route'\n", expected: "interface Route requires service\n\tfunction handle() returns Count\nend 'Route'\n")
+end 'an interface that requires service keeps its clause'

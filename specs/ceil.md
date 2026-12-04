@@ -43,7 +43,7 @@ let i = trunc(ceil(x))   // 4
 function main() returns ExitCode
 	let x = 3.1
 	let y = trunc(ceil(x))
-	return y
+	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -55,7 +55,7 @@ end 'main'
 function main() returns ExitCode
 	let neg = -3.9
 	let y = trunc(ceil(neg))
-	return y + 10
+	return try y + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -67,7 +67,7 @@ end 'main'
 function main() returns ExitCode
 	let x = 5.0
 	let y = trunc(ceil(x))
-	return y
+	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -80,7 +80,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(ceil(x))
+	return try trunc(ceil(x)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -93,7 +93,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(ceil(x)) + 10
+	return try trunc(ceil(x)) + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -106,7 +106,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(ceil(x))
+	return try trunc(ceil(x)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

@@ -1,0 +1,129 @@
+// gate preempt is the stress of a debugging aid, run by hand (no gate step: a round of builds takes longer than a gate step
+// may): the compiler built with --fast-preemption, whose monitor stops its green threads a hundred times as often as Go's slice,
+// builds maxon-bin/ again and again. A value that a stop between two instructions breaks (a lent place in a frame that has ended,
+// which the saving of the registers below the stack pointer overwrites; a register that the stop does not save) makes such a
+// build fail now and then, which at the usual slice takes hundreds of builds to show.
+
+// fastPreemptionFlag is the compiler's flag that builds a program whose monitor's slice is a hundredth of the usual.
+let fastPreemptionFlag = "--fast-preemption"
+
+// atOnce is how many builds of maxon-bin/ run at once: more threads than cores, so that the scheduler moves green threads between
+// them, as the stress that found the first such fault ran them.
+let atOnce = 3
+
+let runsFlag = "--runs="
+
+let defaultRuns = 30
+
+let usage = "usage: gate preempt [--runs=<n>]"
+
+// run is the command: it builds the fast-preemption compiler with maxon-bin/.maxon/maxon and has it build maxon-bin/ the number of times
+// --runs says, uncached, atOnce at once, naming each build that fails by the last line of its output.
+export function run(args StringArray) returns ExitCode
+	var runs = defaultRuns as Count
+	for arg in args 'args'
+		if not arg.startsWith(runsFlag) 'unknown'
+			printError("preempt: no flag {arg}\n{usage}\n")
+			return 2
+		end 'unknown'
+		runs = try Count.fromString(arg.sliceBytes(runsFlag.byteLength(), endPos: arg.byteLength())) otherwise 0
+		if runs < 1 'none'
+			printError("preempt: --runs takes a positive count\n")
+			return 2
+		end 'none'
+	end 'args'
+	try stress(runs) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'run'
+
+function stress(runs Count) throws sys.Failure
+	let builder = compilers.Builder.make()
+	let compiler = try builder.current()
+	// The compiler finds runtime/ and stdlib/ by walking up from its own executable, so it is built inside the tree.
+	let fast = compilers.named("preempt-fast")
+	var flags = StringArray.create(0)
+	flags.push(fastPreemptionFlag.clone())
+	let fastArgs = try builder.selfBuildArgs(compiler, path: fast, extra: flags)
+	let built = try sys.ran("", env: cacheOffEnvironment(), name: compiler, args: fastArgs)
+	if not built.succeeded then throw sys.fail("preempt: the fast-preemption compiler does not build: {built.output}{sys.commandText(compiler, args: fastArgs)}: {built.ending}")
+	let dir = try sys.temporaryDirectory("minimaxon-preempt-") otherwise (error) 'noDir'
+		sys.remove(fast)
+		throw error
+	end 'noDir'
+	let failures = builds(builder, fast: fast, dir: dir, runs: runs)
+	sys.remove(fast)
+	sys.removeTree(dir)
+	for failure in failures 'failures'
+		print("{failure}\n")
+	end 'failures'
+	print("preempt: {failures.count()} of {runs} builds of maxon-bin/ under fast preemption failed\n")
+	if failures.count() > 0 then throw sys.fail("preempt: a build under fast preemption failed")
+end 'stress'
+
+function cacheOffEnvironment() returns EnvMap
+	var env = EnvMap.create()
+	env.upsert(selftouch.cacheVariable.clone(), value: "off")
+	return env
+end 'cacheOffEnvironment'
+
+typealias Attempts = Array with Promise with String
+
+// builds runs the builds, atOnce at once, each of them a coroutine whose wait for its build lets the others run, and gives a
+// line for each that failed, in order.
+function builds(builder compilers.Builder, fast String, dir String, runs Count) returns StringArray
+	var failures = StringArray.create(0)
+	var first = 0 as Count
+	while first < runs 'rounds'
+		var last = try first + atOnce otherwise runs
+		if last > runs then last = runs
+		var attempts = Attempts.create(0)
+		for i in first upto last 'start'
+			let output = sys.joined(dir, rel: "self{i mod atOnce}{hosts.executableSuffix()}")
+			let number = i + 1
+			let args = try builder.selfBuildArgs(fast, path: output, extra: StringArray.create(0)) otherwise (error) 'unargued'
+				failures.push("build {number}: {error.text()}")
+				continue 'start'
+			end 'unargued'
+			attempts.push(async attempt(fast.clone(), args: args, number: number))
+		end 'start'
+		var lines = StringArray.create(0)
+		while attempts.count() > 0 'finish'
+			let p = attempts.pop()
+			lines.push(await p)
+		end 'finish'
+		while lines.count() > 0 'inOrder'
+			let line = lines.pop()
+			if line != "" then failures.push(line)
+		end 'inOrder'
+		first = last
+	end 'rounds'
+	return failures
+end 'builds'
+
+// attempt is the build of the number with the arguments, "" where it succeeds and else a line that names it by the last line of
+// its output.
+function attempt(consumes fast String, consumes args StringArray, number Count) returns String
+	let out = try sys.ran("", env: cacheOffEnvironment(), name: fast, args: args) otherwise (error) 'unstarted'
+		return "build {number}: {error.text()}"
+	end 'unstarted'
+	if out.succeeded then return ""
+	return "build {number}: {lastOutputLine(out.output)} ({sys.commandText(fast, args: args)}: {out.ending})"
+end 'attempt'
+
+// lastOutputLine is the last line of a build's output: what a panic or a refused program ends with.
+export function lastOutputLine(out String) returns String
+	var text = out.clone()
+	while text.endsWith("\n") or text.endsWith("\r") 'ends'
+		text = text.sliceBytes(0, endPos: try text.byteLength() - 1 otherwise 0).clone()
+	end 'ends'
+	var start = text.byteLength()
+	while start > 0 and text.byteAt(start - 1) != newlineByte 'back'
+		start = start - 1
+	end 'back'
+	return text.sliceBytes(start, endPos: text.byteLength()).trim().clone()
+end 'lastOutputLine'
+
+let newlineByte = 10 as Byte

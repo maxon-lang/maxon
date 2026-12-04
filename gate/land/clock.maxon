@@ -1,0 +1,63 @@
+// The working-time clock. Every duration a landing prints that says how long its work took (a round's recheck, the landing's time)
+// is the wall time less the time the landing spent waiting for something it does not run: this machine's lock of the heavy commands,
+// and origin's landing lock. A landing waits for one thing at a time.
+
+// Wait is what a wait is for.
+export enum Wait
+	machine
+	origin
+end 'Wait'
+
+// WorkClock keeps the waits of a landing.
+export type WorkClock
+	var machineWaits as sys.Nanos
+	var originWaits as sys.Nanos
+
+	export static function start() returns WorkClock
+		return WorkClock{machineWaits: 0, originWaits: 0}
+	end 'start'
+
+	// waited counts a wait that ended.
+	export function waited(mutates self, kind Wait, span sys.Nanos)
+		match kind 'kind'
+			machine then machineWaits = try machineWaits + span otherwise machineWaits
+			origin then originWaits = try originWaits + span otherwise originWaits
+		end 'kind'
+	end 'waited'
+
+	// mark is the beginning of a stretch of work.
+	export function mark() returns WorkMark
+		return WorkMark.of(sys.now(), machine: machineWaits, origin: originWaits)
+	end 'mark'
+
+	// waitedSince is the wait of the kind since the mark.
+	export function waitedSince(m WorkMark, kind Wait) returns sys.Nanos
+		return match kind 'kind'
+			machine gives try machineWaits - m.machine otherwise 0
+			origin gives try originWaits - m.origin otherwise 0
+		end 'kind'
+	end 'waitedSince'
+
+	// working is the time of work since the mark: the wall time less every wait.
+	export function working(m WorkMark) returns sys.Nanos
+		let wall = sys.since(m.at)
+		let waits = try self.waitedSince(m, kind: Wait.machine) + self.waitedSince(m, kind: Wait.origin) otherwise 0
+		return try wall - waits otherwise 0
+	end 'working'
+end 'WorkClock'
+
+// WorkMark is where a stretch of work began, with the waits so far.
+export type WorkMark
+	var at as sys.Nanos
+	var machine as sys.Nanos
+	var origin as sys.Nanos
+
+	static function of(at sys.Nanos, machine sys.Nanos, origin sys.Nanos) returns WorkMark
+		return WorkMark{at: at, machine: machine, origin: origin}
+	end 'of'
+end 'WorkMark'
+
+// rounded is a span as a landing's lines write it: to a tenth of a second, as Go's Duration writes it.
+export function rounded(d sys.Nanos) returns String
+	return sys.durationText(sys.roundedTo(d, unit: sys.tenthOfASecond))
+end 'rounded'

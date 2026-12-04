@@ -1,0 +1,343 @@
+// SHA-1 on the processor's instructions, the routine of the library's __Builtins.sha1Blocks: the blocks of the data compressed
+// into a state of five little-endian 32-bit words, a to e, as Go's crypto/sha1 does on each target, step for step: x64's SHA
+// extensions (sha1rnds4, sha1nexte, sha1msg1 and sha1msg2: blockSHANI, from Intel's paper) and arm64's SHA1 instructions
+// (sha1c, sha1p, sha1m, sha1h, sha1su0 and sha1su1: sha1block_arm64.s). Each block's twenty groups of four rounds are written
+// out, so the vectors of the schedule stay in registers and the round constants are an operand of the code; a vector is held
+// across no call (E5900). A processor without the instructions has no second tier: cpuHasSha1 answers false there, and the
+// library compresses by its own rounds.
+
+let sha1StateBytes = 20 as Count
+
+// The state's fifth word, E, is at this offset; the rest, A to D, are the four words of a vector.
+let sha1EOffset = 16 as Count
+
+let sha1WordShift = 32 as Count
+
+let sha1WordMask = 0xFFFFFFFF as Count
+
+typealias Sha1Word = bits(64)
+
+// The features that give sha1Blocks its one tier: x64's SHA extensions, which have SHA-1's instructions beside SHA-256's,
+// and arm64's SHA1 instructions, which its probe keeps apart from SHA2.
+#if arch(x64)
+	let sha1Feature = featureSha
+#else
+	let sha1Feature = featureSha1
+#endif
+
+// cpuHasSha1 is __Builtins.cpuHasSha1: whether sha1Blocks has a tier on this processor.
+function cpuHasSha1() returns bool
+	return (cpuFeatures() and sha1Feature) != 0
+end 'cpuHasSha1'
+
+// sha1Blocks is __Builtins.sha1Blocks: the 64-byte blocks from dataAt of the data compressed into the 20-byte state, which
+// ends the program when the state is another size or the blocks are not all in the data.
+function sha1Blocks(state Count, data Count, dataAt Count, blocks Count)
+	if collectionLength(state) != sha1StateBytes 'stateSize'
+		runtimeFatal(aesWrongSize)
+		return
+	end 'stateSize'
+	let length = collectionLength(data)
+	if dataAt > length or blocks > (length - dataAt) shr shaBlockShift 'outside'
+		runtimeFatal(aesWrongSize)
+		return
+	end 'outside'
+	if blocks == 0 then return
+	sha1Compress(collectionData(state), source: collectionPlace(data, index: dataAt, elementBytes: byteBytes), blocks: blocks)
+end 'sha1Blocks'
+
+#if arch(x64)
+	// The round functions that sha1rnds4's immediate picks: choose, parity, majority and parity again, each for twenty rounds.
+	let sha1Choose = 0 as Count
+
+	let sha1Parity = 1 as Count
+
+	let sha1Majority = 2 as Count
+
+	let sha1ParityAgain = 3 as Count
+
+	// The order of pshufd that reverses the four 32-bit lanes of a vector: the instructions keep A in the highest lane.
+	let sha1LaneReversal = 0x1B as Count
+
+	// sha1Compress is blockSHANI: the state's A to D in one vector with A in its highest lane and E alone in the highest lane
+	// of another, a block's words each four in a vector (the 16 bytes reversed, which puts each word's bytes and the words in
+	// the order the instructions read), and for each group of four rounds sha1nexte (E, which is the A that the group before
+	// rotated, added to the group's words) and sha1rnds4, with sha1msg1, an exclusive or and sha1msg2 for the schedule.
+	function sha1Compress(state Count, source Count, blocks Count)
+		let reverse = __Raw.vectorOfWords(aesReverseLow, high: aesReverseHigh)
+		var abcd = __Raw.vectorShuffleDwords(__Raw.vectorLoad(state, offset: 0), order: sha1LaneReversal)
+		let initialE = __Raw.loadWord32(state, offset: sha1EOffset) as Sha1Word
+		var e0 = __Raw.vectorOfWords(0, high: (initialE shl sha1WordShift) as Count)
+		var at = source
+		var left = blocks
+		while left > 0 'blocks'
+			let savedAbcd = abcd
+			let savedE = e0
+			var message0 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: 0), picks: reverse)
+			e0 = __Raw.vectorAddLanes32(e0, right: message0)
+			var e1 = abcd
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Choose)
+			var message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes), picks: reverse)
+			e1 = __Raw.vectorSha1NextE(e1, right: message1)
+			e0 = abcd
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Choose)
+			message0 = __Raw.vectorSha1Message1(message0, right: message1)
+			var message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 2), picks: reverse)
+			e0 = __Raw.vectorSha1NextE(e0, right: message2)
+			e1 = abcd
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Choose)
+			message1 = __Raw.vectorSha1Message1(message1, right: message2)
+			message0 = __Raw.vectorXor(message0, right: message2)
+			var message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 3), picks: reverse)
+			e1 = __Raw.vectorSha1NextE(e1, right: message3)
+			e0 = abcd
+			message0 = __Raw.vectorSha1Message2(message0, right: message3)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Choose)
+			message2 = __Raw.vectorSha1Message1(message2, right: message3)
+			message1 = __Raw.vectorXor(message1, right: message3)
+			e0 = __Raw.vectorSha1NextE(e0, right: message0)
+			e1 = abcd
+			message1 = __Raw.vectorSha1Message2(message1, right: message0)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Choose)
+			message3 = __Raw.vectorSha1Message1(message3, right: message0)
+			message2 = __Raw.vectorXor(message2, right: message0)
+			e1 = __Raw.vectorSha1NextE(e1, right: message1)
+			e0 = abcd
+			message2 = __Raw.vectorSha1Message2(message2, right: message1)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Parity)
+			message0 = __Raw.vectorSha1Message1(message0, right: message1)
+			message3 = __Raw.vectorXor(message3, right: message1)
+			e0 = __Raw.vectorSha1NextE(e0, right: message2)
+			e1 = abcd
+			message3 = __Raw.vectorSha1Message2(message3, right: message2)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Parity)
+			message1 = __Raw.vectorSha1Message1(message1, right: message2)
+			message0 = __Raw.vectorXor(message0, right: message2)
+			e1 = __Raw.vectorSha1NextE(e1, right: message3)
+			e0 = abcd
+			message0 = __Raw.vectorSha1Message2(message0, right: message3)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Parity)
+			message2 = __Raw.vectorSha1Message1(message2, right: message3)
+			message1 = __Raw.vectorXor(message1, right: message3)
+			e0 = __Raw.vectorSha1NextE(e0, right: message0)
+			e1 = abcd
+			message1 = __Raw.vectorSha1Message2(message1, right: message0)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Parity)
+			message3 = __Raw.vectorSha1Message1(message3, right: message0)
+			message2 = __Raw.vectorXor(message2, right: message0)
+			e1 = __Raw.vectorSha1NextE(e1, right: message1)
+			e0 = abcd
+			message2 = __Raw.vectorSha1Message2(message2, right: message1)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Parity)
+			message0 = __Raw.vectorSha1Message1(message0, right: message1)
+			message3 = __Raw.vectorXor(message3, right: message1)
+			e0 = __Raw.vectorSha1NextE(e0, right: message2)
+			e1 = abcd
+			message3 = __Raw.vectorSha1Message2(message3, right: message2)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Majority)
+			message1 = __Raw.vectorSha1Message1(message1, right: message2)
+			message0 = __Raw.vectorXor(message0, right: message2)
+			e1 = __Raw.vectorSha1NextE(e1, right: message3)
+			e0 = abcd
+			message0 = __Raw.vectorSha1Message2(message0, right: message3)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Majority)
+			message2 = __Raw.vectorSha1Message1(message2, right: message3)
+			message1 = __Raw.vectorXor(message1, right: message3)
+			e0 = __Raw.vectorSha1NextE(e0, right: message0)
+			e1 = abcd
+			message1 = __Raw.vectorSha1Message2(message1, right: message0)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Majority)
+			message3 = __Raw.vectorSha1Message1(message3, right: message0)
+			message2 = __Raw.vectorXor(message2, right: message0)
+			e1 = __Raw.vectorSha1NextE(e1, right: message1)
+			e0 = abcd
+			message2 = __Raw.vectorSha1Message2(message2, right: message1)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1Majority)
+			message0 = __Raw.vectorSha1Message1(message0, right: message1)
+			message3 = __Raw.vectorXor(message3, right: message1)
+			e0 = __Raw.vectorSha1NextE(e0, right: message2)
+			e1 = abcd
+			message3 = __Raw.vectorSha1Message2(message3, right: message2)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1Majority)
+			message1 = __Raw.vectorSha1Message1(message1, right: message2)
+			message0 = __Raw.vectorXor(message0, right: message2)
+			e1 = __Raw.vectorSha1NextE(e1, right: message3)
+			e0 = abcd
+			message0 = __Raw.vectorSha1Message2(message0, right: message3)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1ParityAgain)
+			message2 = __Raw.vectorSha1Message1(message2, right: message3)
+			message1 = __Raw.vectorXor(message1, right: message3)
+			e0 = __Raw.vectorSha1NextE(e0, right: message0)
+			e1 = abcd
+			message1 = __Raw.vectorSha1Message2(message1, right: message0)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1ParityAgain)
+			message3 = __Raw.vectorSha1Message1(message3, right: message0)
+			message2 = __Raw.vectorXor(message2, right: message0)
+			e1 = __Raw.vectorSha1NextE(e1, right: message1)
+			e0 = abcd
+			message2 = __Raw.vectorSha1Message2(message2, right: message1)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1ParityAgain)
+			message3 = __Raw.vectorXor(message3, right: message1)
+			e0 = __Raw.vectorSha1NextE(e0, right: message2)
+			e1 = abcd
+			message3 = __Raw.vectorSha1Message2(message3, right: message2)
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e0, logic: sha1ParityAgain)
+			e1 = __Raw.vectorSha1NextE(e1, right: message3)
+			e0 = abcd
+			abcd = __Raw.vectorSha1Rounds4(abcd, words: e1, logic: sha1ParityAgain)
+			e0 = __Raw.vectorSha1NextE(e0, right: savedE)
+			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
+			at = __Raw.wrappingAdd(at, right: shaBlockBytes)
+			left = left - 1
+		end 'blocks'
+		__Raw.vectorStore(state, offset: 0, value: __Raw.vectorShuffleDwords(abcd, order: sha1LaneReversal))
+		__Raw.storeWord32(state, offset: sha1EOffset, value: (__Raw.vectorWord(e0, lane: 1) shr sha1WordShift) and sha1WordMask)
+	end 'sha1Compress'
+#else
+	// SHA-1's round constants, each twice in a vector's 64-bit lane: the words that a group's schedule vector has added.
+	let sha1KChoosePair = 0x5A8279995A827999 as Count
+
+	let sha1KParityPair = 0x6ED9EBA16ED9EBA1 as Count
+
+	let sha1KMajorityPair = 0x8F1BBCDC8F1BBCDC as Count
+
+	let sha1KParityAgainPair = 0xCA62C1D6CA62C1D6 as Count
+
+	// sha1Compress is Go's sha1block for arm64: the state's A to D as they are laid out and E in the lowest lane of another
+	// vector, a block's words each four in a vector with each word's bytes swapped, and for each group of four rounds
+	// sha1c, sha1p or sha1m of the words with the group's constant added, sha1h of the state's A from before it, which is the
+	// E of the next group, and sha1su0 and sha1su1 for the schedule.
+	function sha1Compress(state Count, source Count, blocks Count)
+		let swap = __Raw.vectorOfWords(shaLaneSwapLow, high: shaLaneSwapHigh)
+		var abcd = __Raw.vectorLoad(state, offset: 0)
+		var e = __Raw.vectorOfWords(__Raw.loadWord32(state, offset: sha1EOffset) as Count, high: 0)
+		var at = source
+		var left = blocks
+		while left > 0 'blocks'
+			let savedAbcd = abcd
+			let savedE = e
+			var message0 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: 0), picks: swap)
+			var message1 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes), picks: swap)
+			var message2 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 2), picks: swap)
+			var message3 = __Raw.vectorShuffleBytes(__Raw.vectorLoad(at, offset: shaVectorBytes * 3), picks: swap)
+			var words = __Raw.vectorAddLanes32(message0, right: __Raw.vectorOfWords(sha1KChoosePair, high: sha1KChoosePair))
+			message0 = __Raw.vectorSha1Su0(message0, second: message1, third: message2)
+			var copy = abcd
+			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message0 = __Raw.vectorSha1Su1(message0, second: message3)
+			words = __Raw.vectorAddLanes32(message1, right: __Raw.vectorOfWords(sha1KChoosePair, high: sha1KChoosePair))
+			message1 = __Raw.vectorSha1Su0(message1, second: message2, third: message3)
+			copy = abcd
+			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message1 = __Raw.vectorSha1Su1(message1, second: message0)
+			words = __Raw.vectorAddLanes32(message2, right: __Raw.vectorOfWords(sha1KChoosePair, high: sha1KChoosePair))
+			message2 = __Raw.vectorSha1Su0(message2, second: message3, third: message0)
+			copy = abcd
+			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message2 = __Raw.vectorSha1Su1(message2, second: message1)
+			words = __Raw.vectorAddLanes32(message3, right: __Raw.vectorOfWords(sha1KChoosePair, high: sha1KChoosePair))
+			message3 = __Raw.vectorSha1Su0(message3, second: message0, third: message1)
+			copy = abcd
+			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message3 = __Raw.vectorSha1Su1(message3, second: message2)
+			words = __Raw.vectorAddLanes32(message0, right: __Raw.vectorOfWords(sha1KChoosePair, high: sha1KChoosePair))
+			message0 = __Raw.vectorSha1Su0(message0, second: message1, third: message2)
+			copy = abcd
+			abcd = __Raw.vectorSha1C(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message0 = __Raw.vectorSha1Su1(message0, second: message3)
+			words = __Raw.vectorAddLanes32(message1, right: __Raw.vectorOfWords(sha1KParityPair, high: sha1KParityPair))
+			message1 = __Raw.vectorSha1Su0(message1, second: message2, third: message3)
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message1 = __Raw.vectorSha1Su1(message1, second: message0)
+			words = __Raw.vectorAddLanes32(message2, right: __Raw.vectorOfWords(sha1KParityPair, high: sha1KParityPair))
+			message2 = __Raw.vectorSha1Su0(message2, second: message3, third: message0)
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message2 = __Raw.vectorSha1Su1(message2, second: message1)
+			words = __Raw.vectorAddLanes32(message3, right: __Raw.vectorOfWords(sha1KParityPair, high: sha1KParityPair))
+			message3 = __Raw.vectorSha1Su0(message3, second: message0, third: message1)
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message3 = __Raw.vectorSha1Su1(message3, second: message2)
+			words = __Raw.vectorAddLanes32(message0, right: __Raw.vectorOfWords(sha1KParityPair, high: sha1KParityPair))
+			message0 = __Raw.vectorSha1Su0(message0, second: message1, third: message2)
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message0 = __Raw.vectorSha1Su1(message0, second: message3)
+			words = __Raw.vectorAddLanes32(message1, right: __Raw.vectorOfWords(sha1KParityPair, high: sha1KParityPair))
+			message1 = __Raw.vectorSha1Su0(message1, second: message2, third: message3)
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message1 = __Raw.vectorSha1Su1(message1, second: message0)
+			words = __Raw.vectorAddLanes32(message2, right: __Raw.vectorOfWords(sha1KMajorityPair, high: sha1KMajorityPair))
+			message2 = __Raw.vectorSha1Su0(message2, second: message3, third: message0)
+			copy = abcd
+			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message2 = __Raw.vectorSha1Su1(message2, second: message1)
+			words = __Raw.vectorAddLanes32(message3, right: __Raw.vectorOfWords(sha1KMajorityPair, high: sha1KMajorityPair))
+			message3 = __Raw.vectorSha1Su0(message3, second: message0, third: message1)
+			copy = abcd
+			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message3 = __Raw.vectorSha1Su1(message3, second: message2)
+			words = __Raw.vectorAddLanes32(message0, right: __Raw.vectorOfWords(sha1KMajorityPair, high: sha1KMajorityPair))
+			message0 = __Raw.vectorSha1Su0(message0, second: message1, third: message2)
+			copy = abcd
+			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message0 = __Raw.vectorSha1Su1(message0, second: message3)
+			words = __Raw.vectorAddLanes32(message1, right: __Raw.vectorOfWords(sha1KMajorityPair, high: sha1KMajorityPair))
+			message1 = __Raw.vectorSha1Su0(message1, second: message2, third: message3)
+			copy = abcd
+			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message1 = __Raw.vectorSha1Su1(message1, second: message0)
+			words = __Raw.vectorAddLanes32(message2, right: __Raw.vectorOfWords(sha1KMajorityPair, high: sha1KMajorityPair))
+			message2 = __Raw.vectorSha1Su0(message2, second: message3, third: message0)
+			copy = abcd
+			abcd = __Raw.vectorSha1M(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message2 = __Raw.vectorSha1Su1(message2, second: message1)
+			words = __Raw.vectorAddLanes32(message3, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
+			message3 = __Raw.vectorSha1Su0(message3, second: message0, third: message1)
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			message3 = __Raw.vectorSha1Su1(message3, second: message2)
+			words = __Raw.vectorAddLanes32(message0, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			words = __Raw.vectorAddLanes32(message1, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			words = __Raw.vectorAddLanes32(message2, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			words = __Raw.vectorAddLanes32(message3, right: __Raw.vectorOfWords(sha1KParityAgainPair, high: sha1KParityAgainPair))
+			copy = abcd
+			abcd = __Raw.vectorSha1P(abcd, e: e, words: words)
+			e = __Raw.vectorSha1H(copy)
+			abcd = __Raw.vectorAddLanes32(abcd, right: savedAbcd)
+			e = __Raw.vectorAddLanes32(e, right: savedE)
+			at = __Raw.wrappingAdd(at, right: shaBlockBytes)
+			left = left - 1
+		end 'blocks'
+		__Raw.vectorStore(state, offset: 0, value: abcd)
+		__Raw.storeWord32(state, offset: sha1EOffset, value: __Raw.vectorWord(e, lane: 0) and sha1WordMask)
+	end 'sha1Compress'
+#endif

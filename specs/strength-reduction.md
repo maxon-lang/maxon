@@ -86,28 +86,31 @@ post-shift is ZERO so no shift op is emitted at all (`3`, reached here through `
 divisors, which negate the quotient and leave the remainder alone.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
+
 typealias PosDivisor = int(2 to 1000000)
+
 typealias NegDivisor = int(-1000000 to -2)
 
 function refDiv(n Word, d PosDivisor) returns Word
-	return try (n / (d as Word)) otherwise panic("d is never zero")
+	return (n / (d as Word))
 end 'refDiv'
 
 function refMod(n Word, d PosDivisor) returns Word
-	return try (n mod (d as Word)) otherwise panic("d is never zero")
+	return (n mod (d as Word))
 end 'refMod'
 
 function refDivNeg(n Word, d NegDivisor) returns Word
-	return try (n / (d as Word)) otherwise panic("d is never zero")
+	return (n / (d as Word))
 end 'refDivNeg'
 
 function refModNeg(n Word, d NegDivisor) returns Word
-	return try (n mod (d as Word)) otherwise panic("d is never zero")
+	return (n mod (d as Word))
 end 'refModNeg'
 
 function edgeDividends() returns WordArray
-	let ns = WordArray.create(0)
+	var ns = WordArray.create(0)
 	ns.push(0)
 	ns.push(1)
 	ns.push(-1)
@@ -206,32 +209,34 @@ tabulated — which keeps this file free of magic numbers and makes the arithmet
 With it, halving `anc` turns this case RED with exit 5.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
+
 typealias PosDivisor = int(2 to 1000000)
 
 function refDiv(n Word, d PosDivisor) returns Word
-	return try (n / (d as Word)) otherwise panic("d is never zero")
+	return (n / (d as Word))
 end 'refDiv'
 
 function refMod(n Word, d PosDivisor) returns Word
-	return try (n mod (d as Word)) otherwise panic("d is never zero")
+	return (n mod (d as Word))
 end 'refMod'
 
 // The largest positive `n` with `n mod d == d - 1`. Both divisions here read a RUNTIME divisor, so
 // neither is reduced and neither can be folded — the value is the hardware's answer, not the pass's.
 function hardestDividend(d PosDivisor) returns Word
-	return i64.max - (try ((refMod(i64.max, d: d) + 1) mod (d as Word)) otherwise panic("d is never zero"))
+	return try i64.max - (try ((refMod(i64.max, d: d) + 1) mod (d as Word)) otherwise panic("d is never zero")) otherwise panic("out of range")
 end 'hardestDividend'
 
 function neighbourhood(d PosDivisor) returns WordArray
 	let anc = hardestDividend(d)
-	let ns = WordArray.create(0)
+	var ns = WordArray.create(0)
 	ns.push(anc)
-	ns.push(anc - 1)
-	ns.push(anc + 1)
-	ns.push(-anc)
-	ns.push(-anc - 1)
-	ns.push(-anc + 1)
+	ns.push(try anc - 1 otherwise panic("out of range"))
+	ns.push(try anc + 1 otherwise panic("out of range"))
+	ns.push(try -anc otherwise panic("out of range"))
+	ns.push(try -anc - 1 otherwise panic("out of range"))
+	ns.push(try -anc + 1 otherwise panic("out of range"))
 	return ns
 end 'neighbourhood'
 
@@ -341,19 +346,21 @@ name them. `10` is included to check that a magic divisor on this path divides r
 dividends.
 ```maxon
 typealias Unsigned = bits(64)
+
 typealias UnsignedArray = Array with Unsigned
+
 typealias UPosDivisor = int(2 to 1000000)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n / (d as Unsigned)) otherwise panic("d is never zero")
+	return (n / (d as Unsigned))
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n mod (d as Unsigned)) otherwise panic("d is never zero")
+	return (n mod (d as Unsigned))
 end 'refUMod'
 
 function main() returns ExitCode
-	let ns = UnsignedArray.create(0)
+	var ns = UnsignedArray.create(0)
 	ns.push(0)
 	ns.push(1)
 	ns.push(31)
@@ -362,7 +369,6 @@ function main() returns ExitCode
 	ns.push(top)
 	ns.push(top + 9223372036854775807)
 	ns.push(top + 3122306832379791762)
-
 	for u in ns 'each'
 		if u / 2 != refUDiv(u, d: 2) 'divTwo'
 			return 1
@@ -395,29 +401,30 @@ and the divisor is folded, so it reaches the classifier as a constant and takes 
 quotient. A reduction that read it as `-16` would answer `576460752303423550`.
 ```maxon
 typealias Unsigned = bits(64)
+
 typealias UPosDivisor = int(2 to u64.max)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n / (d as Unsigned)) otherwise panic("d is never zero")
+	return (n / (d as Unsigned))
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n mod (d as Unsigned)) otherwise panic("d is never zero")
+	return (n mod (d as Unsigned))
 end 'refUMod'
 
 function main() returns ExitCode
 	let huge = (9223372036854775807 as Unsigned) + (9223372036854775793 as Unsigned)
 	let a = (9223372036854775807 as Unsigned) + 1000
-	if a / huge != refUDiv(a, d: huge as UPosDivisor) 'quotient'
+	if (try a / huge otherwise panic("out of range")) != refUDiv(a, d: try huge as UPosDivisor otherwise panic("out of range")) 'quotient'
 		return 1
 	end 'quotient'
-	if a mod huge != refUMod(a, d: huge as UPosDivisor) 'remainder'
+	if (try a mod huge otherwise panic("out of range")) != refUMod(a, d: try huge as UPosDivisor otherwise panic("out of range")) 'remainder'
 		return 2
 	end 'remainder'
-	if a / huge != 0 'quotientIsZero'
+	if (try a / huge otherwise panic("out of range")) != 0 'quotientIsZero'
 		return 3
 	end 'quotientIsZero'
-	if a mod huge != a 'remainderIsTheDividend'
+	if (try a mod huge otherwise panic("out of range")) != a 'remainderIsTheDividend'
 		return 4
 	end 'remainderIsTheDividend'
 	return 0
@@ -463,6 +470,7 @@ end 'main'
 ```
 
 <!-- test: a-reduced-division-still-meets-its-range-check -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 CONTROL. The rewrite replaces the `div` op but keeps its RESULT VALUE ID, which is what the guard
 `insertRangeChecks` had already emitted names. Give the reduced quotient back a value its ranged
 typealias excludes and that guard must still fire, at the same line and out of the same frame — a
@@ -525,19 +533,21 @@ the subtraction would otherwise go unseen. Each comparison returns its own exit 
 the divisor and the operator it failed on rather than merely reporting a mismatch.
 ```maxon
 typealias Unsigned = bits(64)
+
 typealias UnsignedArray = Array with Unsigned
+
 typealias UPosDivisor = int(2 to 4294967295)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n / (d as Unsigned)) otherwise panic("d is never zero")
+	return (n / (d as Unsigned))
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n mod (d as Unsigned)) otherwise panic("d is never zero")
+	return (n mod (d as Unsigned))
 end 'refUMod'
 
 function edgeDividends() returns UnsignedArray
-	let ns = UnsignedArray.create(0)
+	var ns = UnsignedArray.create(0)
 	ns.push(0)
 	ns.push(1)
 	ns.push(31)
@@ -630,35 +640,35 @@ replace the probe with one the gate above already makes. The guard is an equalit
 than an ordering, so it says exactly that and nothing about how patterns compare.
 ```maxon
 typealias Unsigned = bits(64)
+
 typealias UnsignedArray = Array with Unsigned
+
 typealias UPosDivisor = int(2 to 4294967295)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n / (d as Unsigned)) otherwise panic("d is never zero")
+	return (n / (d as Unsigned))
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return try (n mod (d as Unsigned)) otherwise panic("d is never zero")
+	return (n mod (d as Unsigned))
 end 'refUMod'
 
 // The largest `n` below 2^64 with `n mod d == d - 1`, from two runtime-divisor `mod`s the pass cannot
 // see through and the folder cannot evaluate.
 function hardestDividend(d UPosDivisor) returns Unsigned
 	let umax = u64.max as Unsigned
-	return umax - (try ((refUMod(umax, d: d) + 1) mod (d as Unsigned)) otherwise panic("d is never zero"))
+	return umax - (((refUMod(umax, d: d) + 1) mod (d as Unsigned)))
 end 'hardestDividend'
 
 function neighbourhood(d UPosDivisor) returns UnsignedArray
 	let umax = u64.max as Unsigned
 	let nc = hardestDividend(d)
-	let ns = UnsignedArray.create(0)
+	var ns = UnsignedArray.create(0)
 	ns.push(nc)
 	ns.push(nc - 1)
-
 	if nc != umax 'roomAbove'
 		ns.push(nc + 1)
 	end 'roomAbove'
-
 	return ns
 end 'neighbourhood'
 

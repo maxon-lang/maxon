@@ -80,6 +80,7 @@ function main() returns ExitCode
 	print("enabled={__DebugStream.enabled()}\n")
 	return 0
 end 'main'
+
 typealias NameId = int(0 to 65535)
 ```
 ```stdout
@@ -111,6 +112,7 @@ function main() returns ExitCode
 	__DebugStream.phaseEnd(phase, 7)
 	return 0
 end 'main'
+
 typealias NameId = int(0 to 65535)
 ```
 ```log-trace
@@ -124,6 +126,7 @@ log_phase_end compile unit=7
 ```
 
 <!-- test: debugstream-log-events.a-green-thread-program-logs-before-its-scheduler-exists -->
+<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⛔⛔ **THE CASE THAT CATCHES A PRE-INITIALIZED SCHEDULER READ, WHICH IS A SEGFAULT.** Every log
 entry stamps the green thread that authored it, which is `M->currentGt` (`sched-processor.md`) —
@@ -142,6 +145,7 @@ the process dying while writing the entry. A run that survives to emit all three
 its `async` is the whole property.
 ```maxon
 function work(n Integer) returns Integer
+	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)
 	Scheduler.parallelBoundary()
 	return n * 2
 end 'work'
@@ -154,7 +158,9 @@ function main() returns ExitCode
 	let p = async work(21)
 	return await p as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias NameId = int(0 to 65535)
 ```
 ```log-trace
@@ -180,6 +186,7 @@ function main() returns ExitCode
 	print("enabled={__DebugStream.enabled()}\n")
 	return 0
 end 'main'
+
 typealias NameId = int(0 to 65535)
 ```
 ```log-trace
@@ -203,6 +210,7 @@ function main() returns ExitCode
 	__DebugStream.event(ev, 0, 0, 200, 2, 0)
 	return 0
 end 'main'
+
 typealias NameId = int(0 to 65535)
 ```
 ```log-trace
@@ -214,6 +222,7 @@ log_event step cat=0 lvl=0 unit=200 a0=2 a1=0
 ```
 
 <!-- test: debugstream-log-events.error.event-arity -->
+<!-- positions: moved -->
 An intrinsic has no declaration for the ordinary arity check to read, so the count is checked at the
 call — the same `builtinArity` every other builtin raises, at the callee's own token.
 ```maxon
@@ -222,6 +231,7 @@ function main() returns ExitCode
 	__DebugStream.event(ev, 1, 2)
 	return 0
 end 'main'
+
 typealias NameId = int(0 to 65535)
 ```
 ```maxoncstderr
@@ -259,6 +269,7 @@ error E3005: <fragment>:3:16: '__DebugStream.text' requires an argument of type 
 ```
 
 <!-- test: debugstream-log-events.error.an-emitting-member-answers-nothing -->
+<!-- positions: moved -->
 The four emitting members return nothing, so reading a result is reading a value that is not there —
 the same refusal a void user call gets in value position.
 ```maxon
@@ -267,6 +278,7 @@ function main() returns ExitCode
 	let x = __DebugStream.event(ev, 1, 2, 3, 4, 5)
 	return 0
 end 'main'
+
 typealias NameId = int(0 to 65535)
 ```
 ```maxoncstderr
@@ -274,6 +286,7 @@ error E2004: <fragment>:4:24: Function '__DebugStream.event' does not return a v
 ```
 
 <!-- test: debugstream-log-events.error.a-label-is-refused -->
+<!-- positions: moved -->
 ⚠ **A LABEL IS REFUSED.** The compiler refuses `unitId: 7` here, because it
 has no parameter names for this family and an unchecked label on a positional call is a mis-slot
 waiting to happen. See this spec's documentation.
@@ -283,6 +296,7 @@ function main() returns ExitCode
 	__DebugStream.phaseBegin(phase, unitId: 7)
 	return 0
 end 'main'
+
 typealias NameId = int(0 to 65535)
 ```
 ```maxoncstderr

@@ -1,0 +1,40 @@
+// A memory fault beside the stack pointer is a stack overflow only when the stack pointer is beside the guard of a stack
+// the thread knows (backend.stackFaultReach): a page given back to the system 32 KiB below the stack pointer of main, whose
+// stack is far from spent, faults as an invalid access, as pages that a program reserved and gave back just above the top
+// of the main thread's stack once did on x64-linux. Windows reports an overflow by the stack's bounds, not by this rule.
+// unsupported-targets: x64-windows
+// expect-exit: 1
+// expect-stderr: panic: nil pointer or invalid memory access
+
+// besideBytes is how far below the stack pointer the page is, well within the handler's reach of it.
+let besideBytes = 32768 as Count
+
+// unmappedBytes is a page of every system the test runs on, macOS's 16 KiB, which is four of Linux's.
+let unmappedBytes = 16384 as Count
+
+function main() returns ExitCode
+	var held = 0 as Count
+	let below = __Raw.wrappingSub(__Raw.addressOf(held), right: besideBytes)
+	let page = __Raw.wrappingSub(below, right: below and (unmappedBytes - 1))
+	unmapPage(page)
+	print("read {__Raw.loadWord(page, offset: 0)}\n")
+	return 0
+end 'main'
+
+#if os(Linux)
+	function unmapPage(page Count)
+		if failed(__Raw.syscall2(linuxSysMunmap, arg1: page, arg2: unmappedBytes)) then panic("munmap refused")
+	end 'unmapPage'
+#endif
+
+#if os(macOS)
+	function unmapPage(page Count)
+		if __Raw.callImport2("munmap", arg1: page, arg2: unmappedBytes) != 0 then panic("munmap refused")
+	end 'unmapPage'
+#endif
+
+#if os(Windows)
+	function unmapPage(page Count)
+		panic("not on Windows")
+	end 'unmapPage'
+#endif

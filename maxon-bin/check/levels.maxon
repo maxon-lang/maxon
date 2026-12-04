@@ -1,0 +1,93 @@
+// CPU levels (ast.CpuLevel, README "CPU levels"): the runtime writes a function for a processor with AVX2, BMI1 and BMI2 by
+// starting its body with the marker __Raw.avx2Level(), and instruction selection then picks those instructions for it. Such a
+// function faults on a processor without them, so a call of it is a compile error unless the caller is at level avx2 as well
+// or stands in the then-branch of an `if` whose condition is `__Builtins.cpuHasAvx2()` itself, and it is no function value.
+//
+// The level is read from the declaration (the first statement of the body, after its 'requires' lines), so every call, in any
+// order of the module's functions, is judged against it; a module with no such function judges nothing (Checker.hasLevels).
+
+let rawOwnerName = "__Raw"
+
+let levelMarkerName = "avx2Level"
+
+// levelOfBody is the level a function's body declares: avx2 where its first statement after the 'requires' lines is the marker.
+function levelOfBody(ms ast.ModuleState, body diag.U32) returns ast.CpuLevel
+	if levelMarker(ms, body: body) == 0 as ast.NodeID then return ast.CpuLevel.baseline
+	return ast.CpuLevel.avx2
+end 'levelOfBody'
+
+// levelMarker is the call of the marker that starts a body, or 0 where the body does not start with it.
+function levelMarker(ms ast.ModuleState, body diag.U32) returns ast.NodeID
+	if body == 0 then return 0 as ast.NodeID
+	let count = ms.tree().listLen(body)
+	for i in 0 upto count 'statements'
+		let s = ms.tree().listAt(body, index: i) as ast.NodeID
+		if ms.tree().kindOf(s) == ast.NodeKind.requiresStmt then continue 'statements'
+		return markerCall(ms, statement: s)
+	end 'statements'
+	return 0 as ast.NodeID
+end 'levelMarker'
+
+// markerCall is the call that the statement s is, if it is a call of __Raw.avx2Level, and 0 otherwise.
+function markerCall(ms ast.ModuleState, statement ast.NodeID) returns ast.NodeID
+	if ms.tree().kindOf(statement) != ast.NodeKind.exprStmt then return 0 as ast.NodeID
+	let call = ast.exprStmtE(ms.tree(), id: statement)
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return 0 as ast.NodeID
+	let callee = ast.callExprCallee(ms.tree(), id: call)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return 0 as ast.NodeID
+	if ast.memberExprName(ms.tree(), id: callee) != levelMarkerName then return 0 as ast.NodeID
+	let owner = ast.memberExprObj(ms.tree(), id: callee)
+	if ms.tree().kindOf(owner) != ast.NodeKind.nameExpr then return 0 as ast.NodeID
+	if ast.nameExprName(ms.tree(), id: owner) != rawOwnerName then return 0 as ast.NodeID
+	return call
+end 'markerCall'
+
+// refusesLevelMarker refuses a call of __Raw.avx2Level that is not the first statement of the own body of a function that is no
+// method, no closure and no generic: the level is the declaration's, which a caller reads without checking the body.
+function refusesLevelMarker(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
+	let own = c.fn != ast.noFunc and not c.inClosure and entry.ownerTy == ast.noType and entry.generics.count() == 0
+	if own and levelMarker(ms, body: c.functionBody) == call then return false
+	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelMarkerMisplaced, msg: "'__Raw.avx2Level()' puts the function it is in at level avx2, which a caller reads from the declaration: write it as the first statement of the own body of a function that is no method, message, closure or generic, after its 'requires' lines", errs: errs)
+	return true
+end 'refusesLevelMarker'
+
+// refusesVectorWithoutLevel refuses a call of a 256-bit vector operation (ast.intrinsicNeedsAvx2) in a function that is not at level
+// avx2: its instructions fault on a processor without AVX2, and instruction selection takes them only for a function at that level.
+// The marker is what puts a function there, never its use of a value of the type, so the fix is named; a closure, whose body is a
+// function of its own at the baseline, is refused whatever function it is in.
+function refusesVectorWithoutLevel(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
+	if c.fn != ast.noFunc and not c.inClosure and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).level == ast.CpuLevel.avx2 then return false
+	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelVector, msg: "'__Raw.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is a 256-bit vector operation, whose instructions fault on a processor without AVX2: the function it is in is at level avx2 only when its first statement is '__Raw.avx2Level()' (in a function that is no method, message, closure or generic, after its 'requires' lines), which a value of the type does not imply", errs: errs)
+	return true
+end 'refusesVectorWithoutLevel'
+
+// holdsLevel is whether the code being checked runs only where the processor has what a function at level avx2 uses: the
+// function being checked is at that level itself, or the statement is in the then-branch of its `if` on the probe.
+function holdsLevel(c Checker, p ast.Project, ms ast.ModuleState) returns bool
+	if c.fn == ast.noFunc then return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).level == ast.CpuLevel.avx2 or c.guardFn == c.fn
+end 'holdsLevel'
+
+// refusesLevelCall refuses a call of the function target, at level avx2, that stands where the processor is not known to have
+// what it uses. Only a module that has such a function judges its calls (hasLevels): the marker is the runtime's, and no
+// other module names a function of it.
+function refusesLevelCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
+	if not c.hasLevels or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).level == ast.CpuLevel.baseline then return false
+	if holdsLevel(c, p: p, ms: ms) then return false
+	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelCall, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is at level avx2: it uses instructions that fault on a processor without AVX2, BMI1 and BMI2, so it is called from a function at level avx2 (its first statement '__Raw.avx2Level()'), or inside the then-branch of 'if __Builtins.cpuHasAvx2()', the condition being that call alone: an 'else' branch, an early return and a stored result do not guard it", errs: errs)
+	return true
+end 'refusesLevelCall'
+
+// refusesLevelValue refuses the function fid, at level avx2, named as a function value, whose calls no guard covers.
+function refusesLevelValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fid ast.FuncID, name String, mutates errs diag.ErrorList) returns bool
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).level == ast.CpuLevel.baseline then return false
+	failAt(c, p: p, ms: ms, node: e, code: diag.errLevelValue, msg: "'{name}' is at level avx2, which only a direct call can be shown to run on a processor with AVX2, BMI1 and BMI2, so it is not a function value: call it directly, from a function at level avx2 or inside the then-branch of 'if __Builtins.cpuHasAvx2()'", errs: errs)
+	return true
+end 'refusesLevelValue'
+
+// isAvx2Probe is whether the condition cond of an `if` is the call of __Builtins.cpuHasAvx2() itself.
+function isAvx2Probe(c Checker, ms ast.ModuleState, cond ast.NodeID) returns bool
+	if ms.tree().kindOf(cond) != ast.NodeKind.callExpr or not c.typing.calls.has(cond as Count) then return false
+	return c.typing.calls.expect(cond as Count, what: "call").intrinsic == ast.Intrinsic.intrCpuHasAvx2
+end 'isAvx2Probe'

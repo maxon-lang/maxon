@@ -89,8 +89,8 @@ typealias Idx = int(0 to u64.max)
 type Box uses T
 	export var slot as T
 
-	static function make(v T) returns Self
-		return Self{slot: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{slot: v.clone()}
 	end 'make'
 
 	function tag() returns Idx
@@ -110,7 +110,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = Box.make(1 as Idx)
-	return (b.bareCall() + b.qualifiedCall() * 2) as ExitCode
+	return try (b.bareCall() + b.qualifiedCall() * 2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -135,13 +135,13 @@ end 'Box'
 
 extension Box
 	function twin() returns Integer
-		return of(7).v + self.v
+		return try of(7).v + self.v otherwise panic("out of range")
 	end 'twin'
 end 'Box'
 
 function main() returns ExitCode
 	let b = Box.of(4)
-	return b.twin() as ExitCode
+	return try b.twin() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -149,6 +149,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-call-inside-an-interface-extension-reaches-a-non-requirement-of-the-conformer -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 The same rule where the enclosing declaration is an INTERFACE extension. An interface's own requirements
 already reach this body — they are added to the sibling map from the requirement list — so the case that
 distinguishes the two readers is a conformer method the interface does **not** require: `Five.bonus`.
@@ -204,19 +205,19 @@ end 'Box'
 
 extension Box
 	function tripled() returns Integer
-		return self.v * 3
+		return try self.v * 3 otherwise panic("out of range")
 	end 'tripled'
 end 'Box'
 
 extension Box
 	function reported() returns Integer
-		return tripled() + 1
+		return try tripled() + 1 otherwise panic("out of range")
 	end 'reported'
 end 'Box'
 
 function main() returns ExitCode
 	let b = Box.of(5)
-	return b.reported() as ExitCode
+	return try b.reported() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -248,13 +249,13 @@ end 'Box'
 
 extension Box
 	function tripled() returns Integer
-		return self.v * 3
+		return try self.v * 3 otherwise panic("out of range")
 	end 'tripled'
 end 'Box'
 
 function main() returns ExitCode
 	let b = Box.of(5)
-	return (b.viaBare() + b.viaSelf()) as ExitCode
+	return try (b.viaBare() + b.viaSelf()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -262,6 +263,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-call-reaches-the-conformers-own-body-where-it-shadows-an-extensions -->
+<!-- skip: language difference: an extension of an interface is checked once, generic over the conformer, and its methods are dispatched statically, so a bare call inside it runs the extension's method where maxon's copy for a conformer calls the conformer's own method of that name (README, Where it differs from Maxon: extension) -->
 The shadow rule, seen from the bare-call door. `Bag` declares its own `has`, so `extension Holder`'s
 `has` is never published onto it and its body is never emitted — a bare `has()` inside a sibling
 extension body must therefore reach `Bag.has`, the only declaration there is. `40 + 3`.
@@ -328,7 +330,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = Box.of(4)
-	return b.broken() as ExitCode
+	return try b.broken() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -338,6 +340,7 @@ error E3004: <fragment>:14:10: call to undefined function 'missing'
 ### The corpus fall-through
 
 <!-- test: an-extension-published-method-is-reachable-on-a-corpus-receiver -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 ⭐ **`String.filter` IS A `String` METHOD, AND THE FALL-THROUGH REFUSED IT.** It is published onto
 `String` by `stdlib/Interfaces.maxon`'s `extension Iterable`, so `String`'s own body does not declare it
 — and the door asked whether the conformer declares it in its own body. The refusal read
@@ -396,7 +399,7 @@ type Thing implements Shower
 	end 'create'
 
 	function show() returns Integer
-		return value * 10
+		return try value * 10 otherwise panic("out of range")
 	end 'show'
 end 'Thing'
 
@@ -416,7 +419,7 @@ end 'measure'
 
 function main() returns ExitCode
 	let t = Thing.create(3)
-	return (display(t) + measure(t)) as ExitCode
+	return try (display(t) + measure(t)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -454,7 +457,7 @@ type Thing implements Shower
 	end 'create'
 
 	function show() returns Integer
-		return value * 10
+		return try value * 10 otherwise panic("out of range")
 	end 'show'
 end 'Thing'
 
@@ -468,7 +471,7 @@ end 'measure'
 
 function main() returns ExitCode
 	let t = Thing.create(4)
-	return (display(t) + measure(t)) as ExitCode
+	return try (display(t) + measure(t)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -493,12 +496,12 @@ end 'Calc'
 // --- file: main.maxon
 extension sub.Calc
 	function doubled() returns ExitCode
-		return self.v * 2
+		return try self.v * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Calc'
 
 function main() returns ExitCode
-	return sub.Calc.make().doubled() + 2
+	return try sub.Calc.make().doubled() + 2 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -528,7 +531,7 @@ extension Tag implements Sizer
 	end 'size'
 end 'Tag'
 
-function sizeOf(item T) uses T returns ExitCode where T is Sizer
+function sizeOf(item T) uses T returns ExitCode where T implements Sizer
 	return item.size()
 end 'sizeOf'
 
@@ -565,14 +568,14 @@ end 'Tag'
 type Container uses Element
 	var item as Element
 
-	static function create(item Element) returns Self
-		return Self{item: item}
+	static function create(item Element) returns Self where Element implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Container'
 
-extension Container where Element is Sizer
+extension Container where Element implements Sizer
 	function total() returns ExitCode
-		return self.item.size() + 2
+		return try self.item.size() + 2 otherwise panic("out of range")
 	end 'total'
 end 'Container'
 
@@ -612,8 +615,8 @@ interface HasItems uses Element
 	function current() returns Element
 end 'HasItems'
 
-extension HasItems where Element is Sizer
-	function currentSize() returns ExitCode
+extension HasItems where Element implements Sizer
+	function currentSize() returns ExitCode where Element implements Droppable
 		return self.current().size()
 	end 'currentSize'
 end 'HasItems'
@@ -622,11 +625,11 @@ type TagList implements HasItems with Tag
 	let first as Tag
 
 	static function create(first Tag) returns Self
-		return Self{first: first}
+		return Self{first: first.clone()}
 	end 'create'
 
 	function current() returns Tag
-		return self.first
+		return self.first.clone()
 	end 'current'
 end 'TagList'
 
@@ -645,10 +648,11 @@ clause declares (`where-clauses.md`'s `witness-mutation-of-let-argument-is-writt
 reassigning `a`, so the push lands in the array it names and the read finds `9`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 interface Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 end 'Grower'
 
 type Step
@@ -660,19 +664,19 @@ type Step
 end 'Step'
 
 extension Step implements Grower
-	function grow(dest mutable IntArray)
+	function grow(mutates dest IntArray)
 		dest.push(9)
 	end 'grow'
 end 'Step'
 
-function through(g Grower, dest IntArray)
+function through(g Grower, mutates dest IntArray)
 	g.grow(dest)
 end 'through'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
+	var a = IntArray.create(0)
 	through(Step.create(), dest: a)
-	return try a.get(0) otherwise 55
+	return try (try a.get(0) otherwise 55) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

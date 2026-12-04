@@ -25,22 +25,20 @@ The cases whose subject is the emitted code are in `ir-specs/returned-parameters
 through each time, the loop ends with one record, and the leak gate finds nothing.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
-function touch(cells TallyArray) returns TallyArray
+function touch(mutates cells TallyArray) returns TallyArray
 	try cells.set(0, value: (try cells.get(0) otherwise panic("get")) + 1) otherwise panic("set")
-
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
 	var last = TallyArray.create(0)
 	last.push(0)
-
 	for _ in 0 upto 1000 'each'
 		last = touch(last)
 	end 'each'
-
 	print("{try last.get(0) otherwise 0} {last.count()}\n")
 	return 0
 end 'main'
@@ -53,10 +51,12 @@ end 'main'
 ```
 
 <!-- test: the-result-is-the-argument-whichever-name-holds-it -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `let` and `var` names bound to the result of `touch(a)` share `a`'s record: a write through any of them is
 seen through all, and the record is released once when the last name goes.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function touch(cells TallyArray) returns TallyArray
@@ -69,7 +69,6 @@ function main() returns ExitCode
 	let b = touch(a)
 	let c = touch(b)
 	c.push(2)
-
 	print("{a.count()} {b.count()} {c.count()}\n")
 	return 0
 end 'main'
@@ -82,10 +81,12 @@ end 'main'
 ```
 
 <!-- test: a-returned-parameter-also-stored-in-a-field-is-counted-for-both -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `keep` stores its parameter in a field and also returns it, so the one record has the field, the returned
 name and the caller's name as owners. Releasing them in any order frees it once.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Shelf
@@ -108,7 +109,6 @@ function main() returns ExitCode
 	let again = shelf.keep(cells)
 	again.push(6)
 	cells = TallyArray.create(0)
-
 	print("{shelf.held.count()} {again.count()} {cells.count()}\n")
 	return 0
 end 'main'
@@ -125,14 +125,14 @@ end 'main'
 returns a parameter; both paths hand back one counted reference.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function pick(cells TallyArray, keepIt bool) returns TallyArray
 	if keepIt 'keep'
-		return cells
+		return cells.clone()
 	end 'keep'
-
-	let fresh = TallyArray.create(0)
+	var fresh = TallyArray.create(0)
 	fresh.push(9)
 	return fresh
 end 'pick'
@@ -140,11 +140,9 @@ end 'pick'
 function main() returns ExitCode
 	var last = TallyArray.create(0)
 	last.push(1)
-
 	for round in 0 upto 6 'each'
 		last = pick(last, keepIt: round mod 2 == 0)
 	end 'each'
-
 	print("{try last.get(0) otherwise 0} {last.count()}\n")
 	return 0
 end 'main'
@@ -161,27 +159,26 @@ end 'main'
 counted reference. Calling it directly and through the value must both leave one owner per name.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
-typealias Step = function(mutable TallyArray) returns TallyArray
 
-function touch(cells mutable TallyArray) returns TallyArray
+typealias Step = function(mutates TallyArray) returns TallyArray
+
+function touch(mutates cells TallyArray) returns TallyArray
 	cells.push(1)
-
-	return cells
+	return cells.clone()
 end 'touch'
 
-function apply(step Step, cells TallyArray) returns TallyArray
+function apply(step Step, mutates cells TallyArray) returns TallyArray
 	return step(cells)
 end 'apply'
 
 function main() returns ExitCode
 	var last = TallyArray.create(0)
-
 	for _ in 0 upto 4 'each'
 		last = touch(last)
 		last = apply(touch, cells: last)
 	end 'each'
-
 	print("{last.count()}\n")
 	return 0
 end 'main'
@@ -198,10 +195,11 @@ end 'main'
 interface and a call on the concrete type must both hand back a counted reference.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 interface Advances
-	function advance(cells mutable TallyArray) returns TallyArray
+	function advance(mutates cells TallyArray) returns TallyArray
 end 'Advances'
 
 type Stepper implements Advances
@@ -211,26 +209,23 @@ type Stepper implements Advances
 		return Self{bump: 1}
 	end 'create'
 
-	function advance(cells mutable TallyArray) returns TallyArray
+	function advance(mutates cells TallyArray) returns TallyArray
 		cells.push(self.bump)
-
-		return cells
+		return cells.clone()
 	end 'advance'
 end 'Stepper'
 
-function throughTheInterface(advancer Advances, cells TallyArray) returns TallyArray
+function throughTheInterface(advancer Advances, mutates cells TallyArray) returns TallyArray
 	return advancer.advance(cells)
 end 'throughTheInterface'
 
 function main() returns ExitCode
 	let stepper = Stepper.create()
 	var last = TallyArray.create(0)
-
 	for _ in 0 upto 5 'each'
 		last = stepper.advance(last)
 		last = throughTheInterface(stepper, cells: last)
 	end 'each'
-
 	print("{last.count()}\n")
 	return 0
 end 'main'
@@ -247,31 +242,31 @@ end 'main'
 keep the old record alive until its last use.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Shelf
 	export var held as TallyArray
 
 	static function create() returns Shelf
-		let held = TallyArray.create(0)
+		var held = TallyArray.create(0)
 		held.push(7)
 		return Self{held: held}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		self.held = TallyArray.create(0)
 	end 'reset'
 end 'Shelf'
 
 function touch(cells TallyArray) returns TallyArray
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	let seen = touch(shelf.held)
 	shelf.reset()
-
 	print("{try seen.get(0) otherwise 0} {shelf.held.count()}\n")
 	return 0
 end 'main'
@@ -284,15 +279,16 @@ end 'main'
 ```
 
 <!-- test: two-parameters-naming-one-record-return-the-first-counted -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 `first` returns its first parameter and is called with one record as both arguments, so the one record is
 returned counted and each parameter name is a borrow.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function first(a TallyArray, b TallyArray) returns TallyArray
 	b.push(a.count() as Tally)
-
 	return a
 end 'first'
 
@@ -301,7 +297,6 @@ function main() returns ExitCode
 	cells.push(4)
 	var out = first(cells, b: cells)
 	out = first(out, b: out)
-
 	print("{out.count()} {cells.count()}\n")
 	return 0
 end 'main'
@@ -318,6 +313,7 @@ end 'main'
 or throws.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 enum Refused implements Error
@@ -328,19 +324,16 @@ function touch(cells TallyArray) returns TallyArray throws Refused
 	if cells.count() mod 2 == 1 'odd'
 		throw Refused.odd
 	end 'odd'
-
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
 	var last = TallyArray.create(0)
 	last.push(1)
 	last.push(2)
-
 	for _ in 0 upto 3 'each'
 		last = try touch(last) otherwise last
 	end 'each'
-
 	last.push(3)
 	last = try touch(last) otherwise TallyArray.create(0)
 	print("{last.count()}\n")
@@ -360,20 +353,20 @@ end 'main'
 `b`.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function touch(cells TallyArray) returns TallyArray
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
 	var a = TallyArray.create(0)
 	a.push(3)
-	let b = touch(a)
+	var b = touch(a)
 	a = TallyArray.create(0)
 	b.push(4)
-
-	print("{a.count()} {b.count()} {try b.get(0) otherwise 0}\n")
+	print("{a.count()} {b.count()} {b.get(0)}\n")
 	return 0
 end 'main'
 ```
@@ -389,20 +382,20 @@ A write through the result lands between taking the reference and releasing the 
 cannot be treated as a pair that does nothing: the write is seen by the record that outlives `a`.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function touch(cells TallyArray) returns TallyArray
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
 	var a = TallyArray.create(0)
 	a.push(3)
-	let b = touch(a)
+	var b = touch(a)
 	b.push(4)
 	b.push(5)
 	a = TallyArray.create(0)
-
 	print("{a.count()} {b.count()}\n")
 	return 0
 end 'main'
@@ -419,23 +412,24 @@ end 'main'
 must keep the record alive after `a`'s is released.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias TallyArrays = Array with TallyArray
 
 function touch(cells TallyArray) returns TallyArray
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
-	let holder = TallyArrays.create(0)
+	var holder = TallyArrays.create(0)
 	var a = TallyArray.create(0)
 	a.push(8)
 	holder.push(touch(a))
 	a = TallyArray.create(0)
 	a.push(1)
 	a.push(2)
-
-	let kept = try holder.get(0) otherwise TallyArray.create(0)
+	let kept = holder.get(0)
 	print("{kept.count()} {try kept.get(0) otherwise 0} {a.count()}\n")
 	return 0
 end 'main'
@@ -452,29 +446,28 @@ end 'main'
 result; every step of the chain is a counted reference to one record.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
-function fill(cells TallyArray, count Tally)
+function fill(mutates cells TallyArray, count Tally)
 	for i in 0 upto count 'each'
 		cells.push(i)
 	end 'each'
 end 'fill'
 
-function touch(cells TallyArray) returns TallyArray
+function touch(mutates cells TallyArray) returns TallyArray
 	fill(cells, count: 1)
-
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
 	var last = TallyArray.create(0)
 	var other = TallyArray.create(0)
-
 	for _ in 0 upto 5 'each'
-		last = touch(touch(last))
+		var array = touch(last)
+		last = touch(array)
 		other = touch(other)
 	end 'each'
-
 	print("{last.count()} {other.count()}\n")
 	return 0
 end 'main'
@@ -492,18 +485,16 @@ literal itself: reading it is free and writing it is refused. The caller writes 
 passed through `touch`; the writes, and the rebinds that follow, must not fault or reach the literal.
 ```maxon
 function touch(bytes ByteArray) returns ByteArray
-	return bytes
+	return bytes.clone()
 end 'touch'
 
 function main() returns ExitCode
 	var last = touch(b"abc".clone())
 	last.push(100)
-
 	for _ in 0 upto 3 'each'
 		last = touch(last)
 		last.push(7)
 	end 'each'
-
 	print("{last.count()} {touch(b"abc").count()}\n")
 	return 0
 end 'main'
@@ -520,24 +511,23 @@ The module-level array is an image record. Passing it through `touch` into a `va
 `var` and rebinding it repeatedly must leave the constant at three elements.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 let Seed = TallyArray from [1, 2, 3]
 
 function touch(cells TallyArray) returns TallyArray
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
 	let kept = touch(Seed)
 	var last = Seed.clone()
 	last.push(4)
-
 	for _ in 0 upto 3 'each'
 		last = touch(last)
 		last.push(5)
 	end 'each'
-
 	print("{last.count()} {Seed.count()} {kept.count()}\n")
 	return 0
 end 'main'
@@ -562,21 +552,17 @@ type Plain
 		return Self{hits: 0}
 	end 'create'
 
-	function bump() returns Plain
-		self.hits = self.hits + 1
-
-		return self
+	function bump(mutates self) returns Plain
+		self.hits = try self.hits + 1 otherwise panic("out of range")
+		return self.clone()
 	end 'bump'
 end 'Plain'
 
 function main() returns ExitCode
 	var last = Plain.create()
-
-
 	for _ in 0 upto 25 'each'
 		last = last.bump()
 	end 'each'
-
 	print("{last.hits}\n")
 	return 0
 end 'main'
@@ -589,16 +575,18 @@ end 'main'
 ```
 
 <!-- test: a-closure-that-returns-its-argument-through-a-returning-function-balances -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 A closure calls `touch` and a free function value is built from `touch` itself, so both a direct call
 inside a lifted body and a call through a pointer reach the function.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
-typealias Step = function(mutable TallyArray) returns TallyArray
 
-function touch(cells mutable TallyArray) returns TallyArray
+typealias Step = function(mutates TallyArray) returns TallyArray
+
+function touch(mutates cells TallyArray) returns TallyArray
 	cells.push(1)
-
 	return cells
 end 'touch'
 
@@ -606,13 +594,11 @@ function main() returns ExitCode
 	let viaClosure = function(cells TallyArray) gives touch(cells)
 	let viaValue = touch as Step
 	var last = TallyArray.create(0)
-
 	for _ in 0 upto 4 'each'
 		last = viaClosure(last)
 		last = viaValue(last)
 		last = touch(last)
 	end 'each'
-
 	print("{last.count()}\n")
 	return 0
 end 'main'
@@ -629,22 +615,21 @@ end 'main'
 record it hands back must be counted for the awaiting `var`.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
-function touch(cells TallyArray) returns TallyArray
+function touch(mutates cells TallyArray) returns TallyArray
 	cells.push(1)
-
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
 	var last = TallyArray.create(0)
-
 	for _ in 0 upto 3 'each'
-		let pending = async touch(last.clone())
+		var array = last.clone()
+		let pending = async touch(array)
 		last = await pending
 	end 'each'
-
 	print("{last.count()}\n")
 	return 0
 end 'main'
@@ -661,6 +646,7 @@ end 'main'
 function, called directly and through the instance's own methods.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Pass uses Element
@@ -670,8 +656,8 @@ type Pass uses Element
 		return Self{marker: 1}
 	end 'create'
 
-	function through(item Element) returns Element
-		return item
+	function through(item Element) returns Element where Element implements Copyable
+		return item.clone()
 	end 'through'
 end 'Pass'
 
@@ -681,12 +667,10 @@ function main() returns ExitCode
 	let pass = CellsPass.create()
 	var last = TallyArray.create(0)
 	last.push(0)
-
 	for _ in 0 upto 6 'each'
 		last = pass.through(last)
 		last.push(pass.marker)
 	end 'each'
-
 	print("{last.count()}\n")
 	return 0
 end 'main'
@@ -703,25 +687,24 @@ A slice shares its parent's buffer until a write. Passing one through `touch` an
 must leave the parent as it was.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function touch(cells TallyArray) returns TallyArray
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
-	let parent = TallyArray.create(0)
+	var parent = TallyArray.create(0)
 	parent.push(1)
 	parent.push(2)
 	parent.push(3)
-	var part = touch(try parent.slice(0, endIndex: 2) otherwise TallyArray.create(0))
+	var part = touch(parent.slice(0, endIndex: 2).toArray())
 	part.push(9)
-
 	for _ in 0 upto 2 'each'
 		part = touch(part)
 		part.push(8)
 	end 'each'
-
 	print("{parent.count()} {part.count()}\n")
 	return 0
 end 'main'
@@ -738,23 +721,21 @@ The statement after the exhaustive `if`/`else` returns is never reached. Its cal
 holds a retain that has no partner on any path, and must not trip the pairing walk.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function touch(cells TallyArray) returns TallyArray
-	return cells
+	return cells.clone()
 end 'touch'
 
 function pick(flag bool, cells TallyArray) returns TallyArray
-	var last = cells
-
+	var last = cells.clone()
 	if flag 'yes'
 		return last
 	end 'yes' else 'no'
 		return touch(last)
 	end 'no'
-
 	last = touch(last)
-
 	return last
 end 'pick'
 
@@ -763,7 +744,6 @@ function main() returns ExitCode
 	cells.push(2)
 	cells = pick(true, cells: cells)
 	cells = pick(false, cells: cells)
-
 	print("{cells.count()}\n")
 	return 0
 end 'main'
@@ -781,21 +761,18 @@ reached from a predecessor that holds a counted record and one that holds the li
 to its result; none may write to the literal, and the counts must not drift between calls.
 ```maxon
 function touch(bytes ByteArray) returns ByteArray
-	return bytes
+	return bytes.clone()
 end 'touch'
 
 function route(flag bool) returns ByteArray
 	var last = ByteArray.create(0)
 	last.push(1)
-
 	if flag 'again'
 		last = touch(last)
 	end 'again' else 'first'
 		last = touch(b"xyz".clone())
 	end 'first'
-
 	last.push(9)
-
 	return last
 end 'route'
 
@@ -817,6 +794,7 @@ the field's own release. A loop rebinding through `bump` and through a free func
 parameter must keep each struct's array whole.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 type Counter
@@ -827,38 +805,33 @@ type Counter
 		return Self{hits: 0, log: TallyArray.create(0)}
 	end 'create'
 
-	function bump() returns Counter
-		self.hits = self.hits + 1
+	function bump(mutates self) returns Counter
+		self.hits = try self.hits + 1 otherwise panic("out of range")
 		self.log.push(self.hits)
-
-		return self
+		return self.clone()
 	end 'bump'
 end 'Counter'
 
-function spin(counter Counter, laps Tally)
+function spin(mutates counter Counter, laps Tally)
 	for _ in 0 upto laps 'each'
-		counter.hits = counter.hits + 1
+		counter.hits = try counter.hits + 1 otherwise panic("out of range")
 	end 'each'
 end 'spin'
 
-function adopt(counter Counter) returns Counter
+function adopt(mutates counter Counter) returns Counter
 	spin(counter, laps: 2)
-
-	return counter
+	return counter.clone()
 end 'adopt'
 
 function main() returns ExitCode
 	var first = Counter.create()
 	var second = Counter.create()
-
 	for _ in 0 upto 10 'eachFirst'
 		first = adopt(first)
 	end 'eachFirst'
-
 	for _ in 0 upto 20 'eachSecond'
 		second = second.bump()
 	end 'eachSecond'
-
 	print("{first.hits} {first.log.count()} {second.hits} {second.log.count()}\n")
 	return 0
 end 'main'
@@ -871,29 +844,29 @@ end 'main'
 ```
 
 <!-- test: a-parameter-stored-in-a-container-and-returned-keeps-one-owner-per-holder -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `stash` pushes its parameter into a container and returns it, so the record is owned by the container, by the
 returned reference and by the caller's name. Rebinding the name through `stash` repeatedly must leave every
 slot of the container naming the one record.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
+
 typealias TallyArrays = Array with TallyArray
 
 function stash(holder TallyArrays, cells TallyArray) returns TallyArray
 	holder.push(cells)
-
 	return cells
 end 'stash'
 
 function main() returns ExitCode
 	let holder = TallyArrays.create(0)
 	var last = TallyArray.create(0)
-
 	for _ in 0 upto 3 'each'
 		last = stash(holder, cells: last)
 		last.push(1)
 	end 'each'
-
 	let kept = try holder.get(2) otherwise TallyArray.create(0)
 	print("{holder.count()} {last.count()} {kept.count()}\n")
 	return 0
@@ -911,20 +884,19 @@ A closure builds a small value tuple, with the second element chosen by a condit
 and through a function value. Both calls must read the same pair back.
 ```maxon
 typealias Num = int(0 to 1000)
+
 typealias PairOp = function(Num, Num) returns (Num, Num)
 
 function apply(op PairOp, a Num, b Num) returns Num
 	let pair = op(a, b)
-
-	return pair._0 + pair._1
+	return try pair.0 + pair.1 otherwise panic("out of range")
 end 'apply'
 
 function main() returns ExitCode
-	let widen = function(a Num, b Num) gives (a + 1, (b + 2) if a > 5 else b)
+	let widen = function(a Num, b Num) gives (try a + 1 otherwise panic("out of range"), (try b + 2 otherwise panic("out of range")) if a > 5 else b)
 	let direct = widen(10, 20)
 	let miss = widen(1, 2)
-
-	print("{direct._0} {direct._1} {miss._0} {miss._1} {apply(widen, a: 10, b: 20)}\n")
+	print("{direct.0} {direct.1} {miss.0} {miss.1} {apply(widen, a: 10, b: 20)}\n")
 	return 0
 end 'main'
 ```
@@ -940,17 +912,16 @@ The closure's whole body is its array parameter, so the function behind the valu
 The caller rebinds its `var` through the closure on every lap and writes through the result.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let same = function(cells TallyArray) gives cells
+	let same = function(cells TallyArray) gives cells.clone()
 	var last = TallyArray.create(0)
-
 	for _ in 0 upto 9 'each'
 		last = same(last)
 		last.push(1)
 	end 'each'
-
 	print("{last.count()}\n")
 	return 0
 end 'main'
@@ -963,27 +934,26 @@ end 'main'
 ```
 
 <!-- test: a-recursive-function-that-returns-its-parameter-balances -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 `descend` recurses and returns the parameter its caller handed it, so the references it takes unwind to one.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyArray = Array with Tally
 
 function descend(cells TallyArray, depth Tally) returns TallyArray
 	if depth == 0 'bottom'
 		return cells
 	end 'bottom'
-
 	cells.push(depth)
 	let inner = descend(cells, depth: depth - 1)
 	inner.push(0)
-
 	return cells
 end 'descend'
 
 function main() returns ExitCode
 	var cells = TallyArray.create(0)
 	cells = descend(cells, depth: 5)
-
 	print("{cells.count()}\n")
 	return 0
 end 'main'

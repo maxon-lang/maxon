@@ -56,7 +56,7 @@ test_corpus_declaration() {
 
 		$1 == "requires" {
 			if (NF != 2 || $2 !~ /^[^=]+=[^=]+$/) {
-				fail("`requires` takes one COLUMN=VALUE selector over the columns of maxon-bin/targets.tsv")
+				fail("`requires` takes one COLUMN=VALUE selector over the columns of scripts/targets/targets.tsv")
 			}
 
 			print $1, $2

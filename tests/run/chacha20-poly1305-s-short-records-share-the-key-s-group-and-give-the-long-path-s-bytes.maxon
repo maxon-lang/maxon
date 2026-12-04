@@ -1,0 +1,53 @@
+// A ChaCha20-Poly1305 seal or open in place of a record that fits beside the one-time key in one group of the key stream
+// (at most 192 bytes) takes both from one call; every length up to a few bytes past that gives the bytes and the tag of the
+// allocating seal and open, whose path makes the key and the data's stream apart, and a forged tag is refused, the range
+// zeroed.
+function bytesOf(n Count, from Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto n 'each'
+		bytes.push((((from as Count) + (i mod 256)) mod 256) as Byte)
+	end 'each'
+	return bytes
+end 'bytesOf'
+
+function check(cipher ChaCha20Poly1305, nonce ByteArray, additional ByteArray, n Count) returns bool throws AeadError
+	let plain = bytesOf(n, from: 3)
+	let sealed = try cipher.seal(nonce, plaintext: plain, additionalData: additional)
+	var buffer = plain.clone()
+	buffer.append(bytesOf(16, from: 0))
+	if buffer.count() < 16 or n > buffer.count() - 16 then return false
+	try cipher.sealInPlace(buffer, from: 0, until: n, nonce: nonce, additionalData: additional)
+	if not buffer.equals(sealed) then return false
+	try cipher.openInPlace(buffer, from: 0, until: buffer.count(), nonce: nonce, additionalData: additional)
+	let opened = try cipher.open(nonce, sealed: sealed, additionalData: additional)
+	if n > buffer.count() then return false
+	return buffer.slice(0, endIndex: n).toArray().equals(opened) and opened.equals(plain)
+end 'check'
+
+function main() returns ExitCode
+	let cipher = try ChaCha20Poly1305.create(bytesOf(32, from: 7)) otherwise panic("key")
+	let nonce = bytesOf(12, from: 1)
+	let additional = bytesOf(5, from: 9)
+	var bad = 0 as Count
+	for n in 0 to 200 'lengths'
+		let same = try check(cipher, nonce: nonce, additional: additional, n: n) otherwise false
+		if not same then bad = bad + 1
+	end 'lengths'
+	print("lengths that differ: {bad}\n")
+	var forged = try cipher.seal(nonce, plaintext: bytesOf(64, from: 5), additionalData: additional) otherwise panic("seal")
+	let last = try forged.count() - 1 otherwise panic("a sealed record holds its tag")
+	try forged.set(last, value: (try forged.get(last) otherwise 0) xor 1) otherwise panic("tag")
+	try cipher.openInPlace(forged, from: 0, until: forged.count(), nonce: nonce, additionalData: additional) otherwise (e) 'refused'
+		var zeroed = true
+		for i in 0 upto 64 'scan'
+			if (try forged.get(i) otherwise 1) != 0 then zeroed = false
+		end 'scan'
+		print("forged short record: refused, range zeroed {zeroed}\n")
+		return 0
+	end 'refused'
+	print("forged short record: accepted\n")
+	return 1
+end 'main'
+
+//> lengths that differ: 0
+//> forged short record: refused, range zeroed true

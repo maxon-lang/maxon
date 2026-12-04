@@ -1,0 +1,113 @@
+test 'project'
+	var errs = diag.ErrorList.create(0)
+	let optProj = loadProject("maxon-bin", home: ast.Home.none(), errs: errs)
+	var p as ast.Project
+	match consumes optProj 'pr'
+		some(pv) then p = pv
+		none then panic("loadProject(\"maxon-bin\") returned none")
+	end 'pr'
+	if errs.count() > 0 then panic("loadProject(\"maxon-bin\") reported {errs.get(0).format()}")
+	if p.modules.count() < 6 then panic("expected >= 6 modules in self, got {p.modules.count()}")
+	if not p.byPath.has("") or not p.byPath.has("ast") or not p.byPath.has("project") or not p.byPath.has("syntax") 'paths'
+		panic("expected root, ast, project, syntax modules in p.byPath")
+	end 'paths'
+	let g = newGraph(p)
+	match checkAcyclic(g, p: p) 'cyc'
+		some(ce) then panic("unexpected cycle: {ce.format()}")
+		none then break
+	end 'cyc'
+end 'project'
+
+test 'a source file in the root of the library is refused'
+	var errs = diag.ErrorList.create(0)
+	var p = match consumes loadProject("tests/run/generics.maxon", home: ast.Home.none(), errs: errs) 'pr'
+		some(pv) gives pv
+		none panic("loadProject(\"tests/run/generics.maxon\") returned none")
+	end 'pr'
+	addLibraryFrom(p, dir: "maxon-bin/project/library-root-file", errs: errs)
+	var refusals = 0 as Count
+	for e in errs 'errs'
+		if e.code == "E3928" then refusals = try refusals + 1 otherwise panic("project: more errors than memory")
+	end 'errs'
+	if errs.count() != 1 or refusals != 1 'refused'
+		panic("a library whose root holds Stray.maxon: expected one E3928, got {errs.count()} errors")
+	end 'refused'
+end 'a source file in the root of the library is refused'
+
+// groupedLibrary is a library held in memory whose files are at the paths `<library>/<module path>/<file>`: the module paths
+// given, with dots, each holding a file with one function of the module's last name, and a stray file where a path is given.
+function groupedLibrary(modules ast.StringList, strays ast.StringList) returns SourceFiles
+	var files = SourceFiles.create(0)
+	for path in modules 'modules'
+		let leaf = ast.leafOf(path)
+		files.push(SourceFile.make(joinPath(joinPath("<library>", name: path.replace(".", with: ast.hostSeparator())), name: "Module.maxon"), text: "public function {leaf}Function()\nend '{leaf}Function'\n"))
+	end 'modules'
+	for path in strays 'strays'
+		files.push(SourceFile.make(joinPath(joinPath("<library>", name: path.replace(".", with: ast.hostSeparator())), name: "Stray.maxon"), text: "function stray()\nend 'stray'\n"))
+	end 'strays'
+	return files
+end 'groupedLibrary'
+
+// libraryOf is the project, with no program but a root, that has the library of files.
+function libraryOf(files SourceFiles, mutates errs diag.ErrorList) returns ast.Project
+	var p = match consumes loadProject("tests/run/generics.maxon", home: ast.Home.none(), errs: errs) 'pr'
+		some(pv) gives pv
+		none panic("loadProject(\"tests/run/generics.maxon\") returned none")
+	end 'pr'
+	addLibraryFiles(p, dir: "<library>", files: files, errs: errs)
+	return p
+end 'libraryOf'
+
+function pathsOf(first String, second String) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	paths.push(first.clone())
+	paths.push(second.clone())
+	return paths
+end 'pathsOf'
+
+test 'a source file in a group directory of the library is refused'
+	var modules = pathsOf("core", second: "crypto.aes")
+	var strays = ast.StringList.create(0)
+	strays.push("crypto")
+	var errs = diag.ErrorList.create(0)
+	_ = libraryOf(groupedLibrary(modules, strays: strays), errs: errs)
+	if errs.count() != 1 or errs.get(0).code != "E3928" 'refused'
+		panic("a group directory that holds Stray.maxon: expected one E3928, got {errs.count()} errors")
+	end 'refused'
+end 'a source file in a group directory of the library is refused'
+
+test 'a library module is found by the last name of its path, and a group directory is no module'
+	var errs = diag.ErrorList.create(0)
+	var modules = pathsOf("core", second: "crypto.chacha")
+	modules.push("net.net")
+	modules.push("net.http")
+	let p = libraryOf(groupedLibrary(modules, strays: ast.StringList.create(0)), errs: errs)
+	if errs.count() != 0 then panic("a grouped library reported {errs.get(0).format()}")
+	table.assertEqStr(libraryPathNamed(p, name: "chacha"), expected: "stdlib.crypto.chacha", label: "chacha")
+	table.assertEqStr(libraryPathNamed(p, name: "net"), expected: "stdlib.net.net", label: "net")
+	table.assertEqStr(libraryPathNamed(p, name: "core"), expected: "stdlib.core", label: "core")
+	table.assertEqStr(libraryPathNamed(p, name: "crypto"), expected: "", label: "crypto, a group directory")
+end 'a library module is found by the last name of its path, and a group directory is no module'
+
+// libraryPathNamed is the path of the library module that ast.libraryModuleNamed finds by the name, or "" where it finds none.
+function libraryPathNamed(p ast.Project, name String) returns String
+	match ast.libraryModuleNamed(p, name: name) 'found'
+		some(id) then return p.moduleAt(ast.modIndex(id)).path.clone()
+		none then return ""
+	end 'found'
+end 'libraryPathNamed'
+
+test 'a last name that two library modules have names neither, and the whole paths name them'
+	var errs = diag.ErrorList.create(0)
+	var modules = pathsOf("core", second: "left.shared")
+	modules.push("right.shared")
+	let p = libraryOf(groupedLibrary(modules, strays: ast.StringList.create(0)), errs: errs)
+	table.assertEqStr(libraryPathNamed(p, name: "shared"), expected: "", label: "shared")
+	table.assertEqStr(ast.joinNames(ast.libraryPathsEnding(p.modules, leaf: "shared"), sep: " "), expected: "left.shared right.shared", label: "the paths that end so")
+end 'a last name that two library modules have names neither, and the whole paths name them'
+
+test 'a name joined to a root stays under the root'
+	table.assertEqStr(joinPath("/", name: "stdlib"), expected: "/stdlib", label: "joinPath(\"/\")")
+	table.assertEqStr(joinPath("C:\\", name: "stdlib"), expected: "C:\\stdlib", label: "joinPath(\"C:\\\\\")")
+	table.assertEqStr(joinPath("/tmp/", name: "stdlib"), expected: "/tmp{ast.hostSeparator()}stdlib", label: "joinPath(\"/tmp/\")")
+end 'a name joined to a root stays under the root'

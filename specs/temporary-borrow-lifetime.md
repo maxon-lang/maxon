@@ -96,8 +96,8 @@ array is bound to no name. Before the promotion this printed `455743088879883039
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -108,8 +108,8 @@ function make() returns Bytes
 end 'make'
 
 function main() returns ExitCode
-	let n = try make().get(0) otherwise ByteArray.create(0)
-	return n.count()
+	let n = (try make().get(0) otherwise ByteArray.create(0)).clone()
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -123,8 +123,8 @@ borrow-yielding accessor funnels through one door, so one promotion covers all o
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -135,8 +135,8 @@ function make() returns Bytes
 end 'make'
 
 function main() returns ExitCode
-	let n = try make().first() otherwise ByteArray.create(0)
-	return n.count()
+	let n = (try make().first() otherwise ByteArray.create(0)).clone()
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -149,8 +149,8 @@ end 'main'
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -159,8 +159,8 @@ function make() returns Bytes
 end 'make'
 
 function main() returns ExitCode
-	let n = try make().last() otherwise ByteArray.create(0)
-	return n.count()
+	let n = (try make().last() otherwise ByteArray.create(0)).clone()
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -176,8 +176,8 @@ memory. Extending the container's lifetime is what puts the two back in order.
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -188,8 +188,8 @@ function make() returns Bytes
 end 'make'
 
 function main() returns ExitCode
-	let n = try make().get(0) otherwise ByteArray.create(0)
-	return n.count()
+	let n = (try make().get(0) otherwise ByteArray.create(0)).clone()
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -201,11 +201,12 @@ The DIVERGING `otherwise` takes a different finish path (`finishTerminatedTry`, 
 incref anywhere), so it is a separate reaching route to the same free — and it read the same poison.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -216,12 +217,12 @@ function make() returns Bytes
 end 'make'
 
 function count() returns Wide
-	let n = try make().get(0) otherwise return 0
+	let n = (try make().get(0) otherwise return 0).clone()
 	return n.count()
 end 'count'
 
 function main() returns ExitCode
-	return count()
+	return try count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -236,8 +237,8 @@ reaches it.
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -250,8 +251,8 @@ end 'make'
 function main() returns ExitCode
 	let t = true
 	let d = ByteArray.create(0)
-	let n = (try make().get(0) otherwise d) if t else d
-	return n.count()
+	let n = ((try make().get(0) otherwise d).clone()) if t else d
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -264,11 +265,12 @@ iteration at the body's `end`, or a loop that runs a thousand times holds a thou
 back on the last iteration, so an early free is still the poison.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -279,10 +281,10 @@ end 'make'
 function main() returns ExitCode
 	var total = 0 as Wide
 	for _ in 0 upto 4 'each'
-		let n = try make().get(0) otherwise ByteArray.create(0)
-		total = total + (n.count() as Wide)
+		let n = (try make().get(0) otherwise ByteArray.create(0)).clone()
+		total = try total + (n.count() as Wide) otherwise panic("out of range")
 	end 'each'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -296,8 +298,8 @@ increfs). That incref has to run while the container is still alive, which it do
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -308,12 +310,12 @@ function make() returns Bytes
 end 'make'
 
 function borrowOut() returns ByteArray
-	return try make().get(0) otherwise ByteArray.create(0)
+	return (try make().get(0) otherwise ByteArray.create(0)).clone()
 end 'borrowOut'
 
 function main() returns ExitCode
 	let n = borrowOut()
-	return n.count()
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -326,11 +328,12 @@ exactly once. A promotion that keyed on anything but the value's own identity wo
 and the other never.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias Bytes = Array with ByteArray
 
 function make(n Wide) returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	for _ in 0 upto n 'fill'
 		inner.push(1)
 	end 'fill'
@@ -339,9 +342,9 @@ function make(n Wide) returns Bytes
 end 'make'
 
 function main() returns ExitCode
-	let a = try make(2).get(0) otherwise ByteArray.create(0)
-	let b = try make(3).get(0) otherwise ByteArray.create(0)
-	return a.count() + b.count()
+	let a = (try make(2).get(0) otherwise ByteArray.create(0)).clone()
+	let b = (try make(3).get(0) otherwise ByteArray.create(0)).clone()
+	return try a.count() + b.count() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -356,8 +359,8 @@ scalar read alongside changes nothing.
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -368,8 +371,8 @@ function make() returns Bytes
 end 'make'
 
 function main() returns ExitCode
-	let n = try make().get(0) otherwise ByteArray.create(0)
-	return n.count() + make().count()
+	let n = (try make().get(0) otherwise ByteArray.create(0)).clone()
+	return try n.count() + make().count() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -384,7 +387,7 @@ type Holder
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Holder'
 
@@ -393,8 +396,8 @@ function makeHolder() returns Holder
 end 'makeHolder'
 
 function main() returns ExitCode
-	let s = makeHolder().name
-	return s.byteLength()
+	let s = makeHolder().name.clone()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -413,7 +416,7 @@ type Holder
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Holder'
 
@@ -432,14 +435,14 @@ end 'makeB'
 
 function pickLength(p Pick) returns Wide
 	let s = match p 'pick'
-		first gives makeA().name
-		second gives makeB().name
+		first gives makeA().name.clone()
+		second gives makeB().name.clone()
 	end 'pick'
 	return s.byteLength()
 end 'pickLength'
 
 function main() returns ExitCode
-	return pickLength(Pick.first) * 10 + pickLength(Pick.second)
+	return try pickLength(Pick.first) * 10 + pickLength(Pick.second) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -456,7 +459,7 @@ type Holder
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Holder'
 
@@ -469,12 +472,12 @@ function makeB() returns Holder
 end 'makeB'
 
 function pickLength(t bool) returns Wide
-	let s = makeA().name if t else makeB().name
+	let s = makeA().name.clone() if t else makeB().name.clone()
 	return s.byteLength()
 end 'pickLength'
 
 function main() returns ExitCode
-	return pickLength(true) * 10 + pickLength(false)
+	return try pickLength(true) * 10 + pickLength(false) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -489,11 +492,12 @@ The condition's records are therefore released per iteration, in the condition's
 exactly as its temporaries are. 200 trips, so a per-trip leak is unmissable.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -503,10 +507,10 @@ end 'make'
 
 function main() returns ExitCode
 	var n = 0 as Wide
-	while n < ((try make().get(0) otherwise ByteArray.create(0)).count() as Wide) * 100 'loop'
+	while n < (try ((try make().get(0) otherwise ByteArray.create(0)).count() as Wide) * 100 otherwise panic("out of range")) 'loop'
 		n = n + 1
 	end 'loop'
-	return n / 100
+	return try n / 100 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -521,8 +525,8 @@ floor; without it the allocator panics with `seedInUse: a use dominates its def`
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -551,7 +555,7 @@ type Holder
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Holder'
 
@@ -567,10 +571,10 @@ end 'makeWrap'
 function main() returns ExitCode
 	let w = makeWrap()
 	let s = match w 'k'
-		held(h) gives h.name
+		held(h) gives h.name.clone()
 		nothing gives "zz"
 	end 'k'
-	return s.byteLength()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -589,13 +593,14 @@ answers 1.
 typealias Wide = int(i64.min to i64.max)
 
 let A = [1, 2, 3]
+
 let B = [4, 5]
 
 type Holder
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Holder'
 
@@ -618,7 +623,7 @@ function pick() returns Wide
 end 'pick'
 
 function main() returns ExitCode
-	return pick()
+	return try pick() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -633,8 +638,8 @@ holds.
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -645,8 +650,9 @@ function make() returns Bytes
 end 'make'
 
 function main() returns ExitCode
-	let n = try make().pop() otherwise ByteArray.create(0)
-	return n.count()
+	var array = make()
+	let n = try array.pop() otherwise ByteArray.create(0)
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -659,17 +665,18 @@ dangle, and the accessor returns before any ownership question is asked. Correct
 after.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias Ints = Array with Wide
 
 function make() returns Ints
-	let outer = Ints.create(0)
+	var outer = Ints.create(0)
 	outer.push(41)
 	return outer
 end 'make'
 
 function main() returns ExitCode
 	let n = try make().get(0) otherwise 0
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -685,8 +692,8 @@ list (the owned values NO binding owns) and not the owned-heap bit.
 typealias Bytes = Array with ByteArray
 
 function make() returns Bytes
-	let outer = Bytes.create(0)
-	let inner = ByteArray.create(0)
+	var outer = Bytes.create(0)
+	var inner = ByteArray.create(0)
 	inner.push(1)
 	inner.push(2)
 	inner.push(3)
@@ -699,7 +706,7 @@ end 'make'
 function main() returns ExitCode
 	let held = make()
 	let n = try held.get(0) otherwise ByteArray.create(0)
-	return n.count()
+	return try n.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -707,12 +714,15 @@ end 'main'
 ```
 
 <!-- test: promise-read-out-of-a-temporary-array -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 A promise element is a bare word, so the accessor hands it back through the TRIVIAL arm — and the
 array's destructor still reclaims it (`__gt_promise_drop`). A temporary that hands one out must
 therefore live to the borrower's scope exactly as one holding a managed element does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer
@@ -736,11 +746,14 @@ end 'main'
 ```
 
 <!-- test: promise-first-out-of-a-temporary-array -->
+<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (README, Where it differs from Maxon: A read of an element lends it) -->
 `first()` takes that same trivial arm and names slot 0 without an index argument, and it owes the
 promotion for the same reason.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntPromise = Promise with Integer
+
 typealias IntPromiseArray = Array with IntPromise
 
 function plain() returns Integer

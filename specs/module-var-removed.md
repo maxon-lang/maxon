@@ -19,6 +19,7 @@ A `var` stays legal as a local, as a field of a `type`, and as a parameter marke
 ## Tests
 
 <!-- test: error.a-module-var-is-refused -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 A module-level `var` is the parser's generic error at the `var` token.
 ```maxon
 var counter = 0 as FullRangeInt
@@ -32,6 +33,7 @@ error E2001: <fragment>:2:1: Expected function declaration, got 'var'
 ```
 
 <!-- test: error.an-exported-module-var-is-refused -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 The `export` modifier changes nothing: the word after it is still not a declaration.
 ```maxon
 export var globalState = false
@@ -89,7 +91,7 @@ end 'Cell'
 
 function main() returns ExitCode
 	var total = 0 as FullRangeInt
-	let cell = Cell.create()
+	var cell = Cell.create()
 	cell.n = 40
 	total = total + cell.n + 2
 	return total

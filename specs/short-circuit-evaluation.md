@@ -40,8 +40,8 @@ Short-circuit semantics compose through chains of `and`/`or` expressions. In
 
 <!-- test: and-skips-right-when-left-false -->
 ```maxon
-function trackAndReturn(result bool, sideEffectCount mutable FullRangeInt) returns bool
-	sideEffectCount = sideEffectCount + 1
+function trackAndReturn(result bool, mutates sideEffectCount FullRangeInt) returns bool
+	sideEffectCount = try sideEffectCount + 1 otherwise panic("out of range")
 	return result
 end 'trackAndReturn'
 
@@ -51,7 +51,7 @@ function main() returns ExitCode
 	if result 'r'
 		return 99
 	end 'r'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -60,8 +60,8 @@ end 'main'
 
 <!-- test: and-evaluates-right-when-left-true -->
 ```maxon
-function trackAndReturn(result bool, sideEffectCount mutable FullRangeInt) returns bool
-	sideEffectCount = sideEffectCount + 1
+function trackAndReturn(result bool, mutates sideEffectCount FullRangeInt) returns bool
+	sideEffectCount = try sideEffectCount + 1 otherwise panic("out of range")
 	return result
 end 'trackAndReturn'
 
@@ -71,7 +71,7 @@ function main() returns ExitCode
 	if not result 'r'
 		return 99
 	end 'r'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -80,8 +80,8 @@ end 'main'
 
 <!-- test: or-skips-right-when-left-true -->
 ```maxon
-function trackAndReturn(result bool, sideEffectCount mutable FullRangeInt) returns bool
-	sideEffectCount = sideEffectCount + 1
+function trackAndReturn(result bool, mutates sideEffectCount FullRangeInt) returns bool
+	sideEffectCount = try sideEffectCount + 1 otherwise panic("out of range")
 	return result
 end 'trackAndReturn'
 
@@ -91,7 +91,7 @@ function main() returns ExitCode
 	if not result 'r'
 		return 99
 	end 'r'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -100,8 +100,8 @@ end 'main'
 
 <!-- test: or-evaluates-right-when-left-false -->
 ```maxon
-function trackAndReturn(result bool, sideEffectCount mutable FullRangeInt) returns bool
-	sideEffectCount = sideEffectCount + 1
+function trackAndReturn(result bool, mutates sideEffectCount FullRangeInt) returns bool
+	sideEffectCount = try sideEffectCount + 1 otherwise panic("out of range")
 	return result
 end 'trackAndReturn'
 
@@ -111,7 +111,7 @@ function main() returns ExitCode
 	if not result 'r'
 		return 99
 	end 'r'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -120,8 +120,8 @@ end 'main'
 
 <!-- test: and-chain-short-circuits-on-first-false -->
 ```maxon
-function trackAndReturn(result bool, sideEffectCount mutable FullRangeInt) returns bool
-	sideEffectCount = sideEffectCount + 1
+function trackAndReturn(result bool, mutates sideEffectCount FullRangeInt) returns bool
+	sideEffectCount = try sideEffectCount + 1 otherwise panic("out of range")
 	return result
 end 'trackAndReturn'
 
@@ -131,7 +131,7 @@ function main() returns ExitCode
 	if result 'r'
 		return 99
 	end 'r'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -140,8 +140,8 @@ end 'main'
 
 <!-- test: or-chain-short-circuits-on-first-true -->
 ```maxon
-function trackAndReturn(result bool, sideEffectCount mutable FullRangeInt) returns bool
-	sideEffectCount = sideEffectCount + 1
+function trackAndReturn(result bool, mutates sideEffectCount FullRangeInt) returns bool
+	sideEffectCount = try sideEffectCount + 1 otherwise panic("out of range")
 	return result
 end 'trackAndReturn'
 
@@ -151,7 +151,7 @@ function main() returns ExitCode
 	if not result 'r'
 		return 99
 	end 'r'
-	return sideEffectCount
+	return try sideEffectCount as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -165,8 +165,7 @@ typealias Index = int(0 to u64.max) implements ElementIndex
 function main() returns ExitCode
 	let arr = [10 as Index, 20 as Index, 30 as Index]
 	let i = 5 as Index
-
-	if i < arr.count() and (try arr.get(i) otherwise 0 as Index) > 0 'check'
+	if i < arr.count() and (arr.get(i)) > 0 'check'
 		return 1
 	end 'check'
 	return 42
@@ -196,7 +195,7 @@ end 'main'
 ```maxon
 typealias Integer = int(0 to u64.max)
 
-function setFlag(bit Integer, trace mutable Integer) returns bool
+function setFlag(bit Integer, mutates trace Integer) returns bool
 	trace = trace or bit
 	return false
 end 'setFlag'
@@ -206,7 +205,7 @@ function main() returns ExitCode
 	if setFlag(1, trace: trace) and setFlag(2, trace: trace) 'never'
 		return 99
 	end 'never'
-	return trace as ExitCode
+	return try trace as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -215,13 +214,13 @@ end 'main'
 
 <!-- test: short-circuit-in-while-condition -->
 ```maxon
-function check(trace mutable FullRangeInt) returns bool
-	trace = trace + 1
+function check(mutates trace FullRangeInt) returns bool
+	trace = try trace + 1 otherwise panic("out of range")
 	return trace < 3
 end 'check'
 
-function alwaysFalse(trace mutable FullRangeInt) returns bool
-	trace = trace + 100
+function alwaysFalse(mutates trace FullRangeInt) returns bool
+	trace = try trace + 100 otherwise panic("out of range")
 	return false
 end 'alwaysFalse'
 
@@ -230,7 +229,7 @@ function main() returns ExitCode
 	while check(trace) and alwaysFalse(trace) 'loop'
 		return 99
 	end 'loop'
-	return trace
+	return try trace as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -239,18 +238,18 @@ end 'main'
 
 <!-- test: nested-short-circuit -->
 ```maxon
-function a(calls mutable FullRangeInt) returns bool
-	calls = calls + 1
+function a(mutates calls FullRangeInt) returns bool
+	calls = try calls + 1 otherwise panic("out of range")
 	return true
 end 'a'
 
-function b(calls mutable FullRangeInt) returns bool
-	calls = calls + 10
+function b(mutates calls FullRangeInt) returns bool
+	calls = try calls + 10 otherwise panic("out of range")
 	return false
 end 'b'
 
-function c(calls mutable FullRangeInt) returns bool
-	calls = calls + 100
+function c(mutates calls FullRangeInt) returns bool
+	calls = try calls + 100 otherwise panic("out of range")
 	return true
 end 'c'
 
@@ -259,7 +258,7 @@ function main() returns ExitCode
 	let inner = b(calls) or c(calls)
 	let result = a(calls) and inner
 	if result 'r'
-		return calls as ExitCode
+		return try calls as ExitCode otherwise panic("out of range")
 	end 'r'
 	return 99
 end 'main'
@@ -281,9 +280,11 @@ typealias Integer = int(i64.min to i64.max)
 
 type Box
 	export var v as Integer
+
 	static function make(v Integer) returns Box
 		return Box{v: v}
 	end 'make'
+
 	function contains(x Integer) returns bool
 		return self.v == x
 	end 'contains'
@@ -291,9 +292,11 @@ end 'Box'
 
 type Bag
 	export var w as Integer
+
 	static function make(w Integer) returns Bag
 		return Bag{w: w}
 	end 'make'
+
 	function contains(x Integer) returns bool
 		return self.w == x
 	end 'contains'

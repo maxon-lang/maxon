@@ -1,0 +1,60 @@
+// Process.setPriority sets the scheduling priority of the whole process and Process.priority reads it back: lowered to
+// background and then to idle, it reads each level, and so does a service started before either change, whose handler runs on
+// one of the runtime's threads (Linux keeps a nice value for each thread, which setPriority sets on every one). Rising again
+// from idle to normal is the host's to allow: Linux and macOS refuse it without privilege (notPermitted), Windows allows it,
+// and neither substitutes another level. Native only: the interpreter does not change the priority of the process it runs in.
+// native-only
+//> background: main background, service background
+//> idle: main idle, service idle
+//> rising to normal: as the host rules
+
+service Reader
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function priorityText() returns String
+		return levelText(Process.priority())
+	end 'priorityText'
+end 'Reader'
+
+function levelText(reading PriorityReading) returns String
+	return match reading 'reading'
+		level(priority) gives match priority 'level'
+			idle gives "idle"
+			background gives "background"
+			normal gives "normal"
+			high gives "high"
+		end 'level'
+		other(raw) gives "other {raw}"
+	end 'reading'
+end 'levelText'
+
+function lowered(level ProcessPriority, name String, reader Reader.owner) returns String
+	try Process.setPriority(level) otherwise return "{name}: refused"
+	let seen = try await reader.priorityText() otherwise panic("the reader runs until it is shut down")
+	return "{name}: main {levelText(Process.priority())}, service {seen}"
+end 'lowered'
+
+// risingAsRuled is whether a rise from idle to normal went as the host rules: allowed on Windows, refused for want of privilege
+// on Linux and macOS, where a process running as root may also be allowed it.
+function risingAsRuled() returns bool
+	try Process.setPriority(ProcessPriority.normal) otherwise (e) 'refused'
+		#if os(windows)
+			return false
+		#else
+			return e == ProcessPriorityError.notPermitted
+		#endif
+	end 'refused'
+	return levelText(Process.priority()) == "normal"
+end 'risingAsRuled'
+
+function main() returns ExitCode
+	let reader = spawn Reader.create()
+	print("{lowered(ProcessPriority.background, name: "background", reader: reader)}\n")
+	print("{lowered(ProcessPriority.idle, name: "idle", reader: reader)}\n")
+	print("rising to normal: {"as the host rules" if risingAsRuled() else "not as the host rules"}\n")
+	reader.handle.shutdown()
+	reader.wait()
+	return 0
+end 'main'

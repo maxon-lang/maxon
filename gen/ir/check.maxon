@@ -1,0 +1,283 @@
+// The check of the table, which refuses a table that the generator cannot make consistent code of, and what the check and
+// the emitters ask of the rows.
+
+typealias Ids = Array with Count
+
+let exitsEffect = "Exits"
+
+let failsEffect = "Fails"
+
+let fieldDst = "dst"
+
+let fieldFlags = "flags"
+
+let fieldSub = "sub"
+
+// instrFields and termFields are the fields of the two records, in the order the codec writes them.
+function instrFields() returns StringArray
+	return ["dst", "a", "b", "c", "imm", "sub", "flags"]
+end 'instrFields'
+
+function termFields() returns StringArray
+	return ["value", "target", "other", "first", "count", "args", "targetArgs", "otherArgs", "flags"]
+end 'termFields'
+
+// kindFields are the fields an operand of a kind may be held in.
+function kindFields(k Kind) returns StringArray
+	return match k 'kind'
+		reg gives ["a", "b", "value"]
+		regs gives ["a"]
+		moreRegs gives ["c"]
+		slot gives ["imm"]
+		int gives ["imm", "c", "sub"]
+		word gives ["imm"]
+		symbol gives ["imm"]
+		enumValue gives ["sub"]
+		flag gives ["flags"]
+		block gives ["target", "other"]
+		fail gives ["c"]
+		text gives ["c"]
+		type gives ["c"]
+		callee gives ["c"]
+		routine gives ["c"]
+		errorReg gives ["imm"]
+		body gives ["imm"]
+		datum gives ["c"]
+		frameBox gives ["imm"]
+		cases gives ["first"]
+		table gives ["c"]
+		floats gives ["a"]
+		failure gives ["a"]
+		edgeArgs gives ["args"]
+		moreEdgeArgs gives ["otherArgs"]
+	end 'kind'
+end 'kindFields'
+
+// check refuses a table that the generator cannot make consistent code of.
+function check(t Table) throws Problem
+	try checkEval(t)
+	var names = StringArray.create(0)
+	for o in t.ops 'ops'
+		if names.contains(o.name) then throw Problem.twice(o.line, op: o.name.clone())
+		names.push(o.name.clone())
+		if o.term and o.result != Result.none then throw Problem.terminatorValue(o.line, op: o.name.clone())
+		let recordFields = termFields() if o.term else instrFields()
+		var usedFields = StringArray.create(0)
+		var usedNames = StringArray.create(0)
+		var operands = StringArray.create(0)
+		for (e, x) in o.operands.enumerated() 'operands'
+			let i = e as Count
+			if operands.contains(x.name) then throw Problem.operandTwice(x.line, op: o.name.clone(), x: x.name.clone())
+			operands.push(x.name.clone())
+			if not kindFields(x.kind).contains(x.field) or not recordFields.contains(x.field) then throw Problem.field(x.line, op: o.name.clone(), x: x.name.clone(), field: x.field.clone())
+			if pooled(x) and not listInFieldBefore(o, at: i, field: x.field) then throw Problem.poolAlone(x.line, op: o.name.clone(), x: x.name.clone())
+			for (j, f) in usedFields.enumerated() 'used'
+				if f != x.field or x.kind == Kind.flag or pooled(x) then continue 'used'
+				throw Problem.sharedField(x.line, op: o.name.clone(), x: x.name.clone(), prev: (try usedNames.get(j as Count) otherwise panic("ir: a used field with no name")).clone(), field: x.field.clone())
+			end 'used'
+			setUsed(usedFields, names: usedNames, field: x.field, name: x.name)
+			if x.count != "" 'count'
+				if x.kind != Kind.regs and x.kind != Kind.cases and x.kind != Kind.edgeArgs then throw Problem.countNoList(x.line, op: o.name.clone(), x: x.name.clone())
+				setUsed(usedFields, names: usedNames, field: x.count, name: x.name)
+			end 'count'
+			if x.kind == Kind.moreRegs and (i == 0 or kindBefore(o, at: i) != Kind.regs) then throw Problem.moreRegsAlone(x.line, op: o.name.clone(), x: x.name.clone())
+			if x.kind == Kind.moreEdgeArgs and not kindIsBefore(o, at: i, kind: Kind.edgeArgs) then throw Problem.moreEdgeArgsAlone(x.line, op: o.name.clone(), x: x.name.clone())
+			if isEdgeArgs(x) and (i == 0 or kindBefore(o, at: i) != Kind.block) then throw Problem.edgeNoBlock(x.line, op: o.name.clone(), x: x.name.clone())
+			if x.kind == Kind.enumValue and not hasEnum(t, name: x.enumName) then throw Problem.unknownEnum(x.line, op: o.name.clone(), x: x.name.clone(), enumName: x.enumName.clone())
+			let needsFlag = x.kind == Kind.flag or x.kind == Kind.errorReg
+			let badFlag = (needsFlag and x.flag == "") or (x.flag != "" and not hasFlag(t, name: x.flag)) or (x.flag != "" and not needsFlag and x.kind != Kind.fail)
+			if badFlag then throw Problem.flag(x.line, op: o.name.clone(), x: x.name.clone(), flag: x.flag.clone())
+			if (optional(x) or x.kind == Kind.flag or pooled(x)) != (x.text != "") then throw Problem.textRule(x.line, op: o.name.clone(), x: x.name.clone())
+			if not o.text.contains("\{{x.name}\}") then throw Problem.unprinted(x.line, op: o.name.clone(), x: x.name.clone())
+		end 'operands'
+		for part in try templateParts(o.text, line: o.line) 'parts'
+			if part.operand != "" and not operands.contains(part.operand) then throw Problem.printsNone(o.line, op: o.name.clone(), x: part.operand.clone())
+		end 'parts'
+		for e in o.effects 'effects'
+			if not t.effects.contains(e) then throw Problem.unknownEffect(o.line, op: o.name.clone(), effect: e.clone())
+			if e == exitsEffect and not o.term then throw Problem.exitsNoTerminator(o.line, op: o.name.clone())
+		end 'effects'
+	end 'ops'
+end 'check'
+
+// setUsed says that the field holds the operand name, in place of what it held.
+function setUsed(mutates fields StringArray, mutates names StringArray, field String, name String)
+	for (i, f) in fields.enumerated() 'each'
+		if f != field then continue 'each'
+		try names.set(i as Count, value: name.clone()) otherwise panic("ir: a used field with no name")
+		return
+	end 'each'
+	fields.push(field.clone())
+	names.push(name.clone())
+end 'setUsed'
+
+// kindBefore is the kind of the operand just before the one at i, which is not the first.
+function kindBefore(o Op, at Count) returns Kind
+	return (try o.operands.get(try at - 1 otherwise panic("ir: no operand before the first")) otherwise panic("ir: an operand past its operation")).kind
+end 'kindBefore'
+
+// kindIsBefore is whether an operand of the kind is before the one at i.
+function kindIsBefore(o Op, at Count, kind Kind) returns bool
+	for (j, y) in o.operands.enumerated() 'before'
+		if j >= at then return false
+		if y.kind == kind then return true
+	end 'before'
+	return false
+end 'kindIsBefore'
+
+// listInFieldBefore is whether a list of registers in the field is before the operand at i.
+function listInFieldBefore(o Op, at Count, field String) returns bool
+	for (j, y) in o.operands.enumerated() 'before'
+		if j >= at then return false
+		if y.kind == Kind.regs and y.field == field then return true
+	end 'before'
+	return false
+end 'listInFieldBefore'
+
+// optional is whether an operand may be absent from an instruction.
+function optional(x Operand) returns bool
+	return x.kind == Kind.routine or x.kind == Kind.errorReg or (x.kind == Kind.fail and x.flag != "") or (x.kind == Kind.int and x.text != "")
+end 'optional'
+
+// usesPool is whether an operand indexes a pool of the function, which only the builder appends to.
+function usesPool(x Operand) returns bool
+	let k = x.kind
+	return k == Kind.regs or k == Kind.moreRegs or k == Kind.text or k == Kind.type or k == Kind.callee or k == Kind.routine or k == Kind.body or k == Kind.cases or k == Kind.table or k == Kind.edgeArgs or k == Kind.moreEdgeArgs
+end 'usesPool'
+
+// pooled is whether an operand is no field of the record but held by its function's pool by where its list of registers
+// starts.
+function pooled(x Operand) returns bool
+	return x.kind == Kind.floats or x.kind == Kind.failure
+end 'pooled'
+
+// isEdgeArgs is whether an operand is the arguments of an edge.
+function isEdgeArgs(x Operand) returns bool
+	return x.kind == Kind.edgeArgs or x.kind == Kind.moreEdgeArgs
+end 'isEdgeArgs'
+
+function isList(x Operand) returns bool
+	return x.kind == Kind.regs or x.kind == Kind.moreRegs or x.kind == Kind.cases or isEdgeArgs(x)
+end 'isList'
+
+function hasEnum(t Table, name String) returns bool
+	for e in t.enums 'enums'
+		if e.name == name then return true
+	end 'enums'
+	return false
+end 'hasEnum'
+
+// enumOf is the enum named name, which the check has found in the table.
+function enumOf(t Table, name String) returns borrowed Enum
+	for (i, e) in t.enums.enumerated() 'enums'
+		if e.name == name then return try t.enums.get(i) otherwise panic("ir: an enum past the table")
+	end 'enums'
+	panic("ir: no enum {name}")
+end 'enumOf'
+
+function hasFlag(t Table, name String) returns bool
+	for f in t.flags 'flags'
+		if f.name == name then return true
+	end 'flags'
+	for f in t.termFlags 'termFlags'
+		if f.name == name then return true
+	end 'termFlags'
+	return false
+end 'hasFlag'
+
+function hasFailOperand(o Op) returns bool
+	for x in o.operands 'operands'
+		if x.kind == Kind.fail then return true
+	end 'operands'
+	return false
+end 'hasFailOperand'
+
+// opEffects are the effects of an operation, with Fails for one that can fail.
+function opEffects(o Op) returns StringArray
+	var out = o.effects.clone()
+	if hasFailOperand(o) then out.push(failsEffect)
+	return out
+end 'opEffects'
+
+// effectBit is the bit of an effect in Effects.
+function effectBit(t Table, e String) returns Count
+	if e == failsEffect then return t.effects.count()
+	for (i, x) in t.effects.enumerated() 'effects'
+		if x == e then return i as Count
+	end 'effects'
+	panic("ir: no effect {e}")
+end 'effectBit'
+
+// bit is 1 shifted left by n.
+function bit(n Count) returns Count
+	return try (1 as Count) shl n otherwise panic("ir: a bit past a Count")
+end 'bit'
+
+// Part is a piece of a printer template: literal text, or an operand.
+type Part
+	var text as String
+	var operand as String
+
+	static function make(consumes text String, consumes operand String) returns Part
+		return Part{text: text, operand: operand}
+	end 'make'
+end 'Part'
+
+typealias Parts = Array with Part
+
+let openBrace = "\{"
+
+let closeBrace = "\}"
+
+// templateParts are the pieces of the template of the operation of the table's line line.
+function templateParts(template String, line Count) returns Parts throws Problem
+	var out = Parts.create(0)
+	var rest = template.clone()
+	while rest != "" 'parts'
+		if not rest.contains(openBrace) 'none'
+			out.push(Part.make(rest.clone(), operand: ""))
+			break 'parts'
+		end 'none'
+		let open = (try rest.findFirst(openBrace) otherwise panic("ir: a brace that is not there")).bytePos()
+		if open > 0 then out.push(Part.make(rest.sliceBytes(0, endPos: open).clone(), operand: ""))
+		let after = rest.sliceBytes(open, endPos: rest.byteLength()).clone()
+		let close = (try after.findFirst(closeBrace) otherwise throw Problem.unclosed(line, template: template.clone())).bytePos()
+		out.push(Part.make("", operand: after.sliceBytes(1, endPos: close).clone()))
+		rest = after.sliceBytes(try close + 1 otherwise panic("ir: a template past a Count"), endPos: after.byteLength()).clone()
+	end 'parts'
+	return out
+end 'templateParts'
+
+// operandOf is the operand of o named name.
+function operandOf(o Op, name String) returns borrowed Operand throws Problem
+	for (i, x) in o.operands.enumerated() 'operands'
+		if x.name == name then return try o.operands.get(i) otherwise panic("ir: an operand past its operation")
+	end 'operands'
+	throw Problem.noOperand(o.line, op: o.name.clone(), x: name.clone())
+end 'operandOf'
+
+// listBefore is the list that a moreRegs or a moreEdgeArgs operand at i continues: the nearest one before it of the kind it
+// follows.
+function listBefore(o Op, at Count) returns borrowed Operand
+	let want = Kind.edgeArgs if (try o.operands.get(at) otherwise panic("ir: an operand past its operation")).kind == Kind.moreEdgeArgs else Kind.regs
+	var found = o.operands.count()
+	for (j, y) in o.operands.enumerated() 'before'
+		if j >= at then break 'before'
+		if y.kind == want then found = j as Count
+	end 'before'
+	return try o.operands.get(found) otherwise panic("ir: {o.name} continues no list")
+end 'listBefore'
+
+// opsOf are the terminators when term is set, and the instructions otherwise, by their place in the table.
+function opsOf(t Table, term bool) returns Ids
+	var out = Ids.create(0)
+	for (i, o) in t.ops.enumerated() 'ops'
+		if o.term == term then out.push(i as Count)
+	end 'ops'
+	return out
+end 'opsOf'
+
+// opAt is the operation at i of the table.
+function opAt(t Table, i Count) returns borrowed Op
+	return try t.ops.get(i) otherwise panic("ir: an operation past the table")
+end 'opAt'

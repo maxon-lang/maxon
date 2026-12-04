@@ -294,7 +294,7 @@ function main() returns ExitCode
 	end 'loop'
 	print("\n")
 	var acc = ""
-	acc.append("x,y")
+	acc = "{acc}x,y"
 	let grown = acc.split(",")
 	print("{grown.count()}\n")
 	return 0
@@ -321,7 +321,7 @@ end 'shout'
 
 function firstWord(line String) returns String
 	let parts = line.split(" ")
-	return try parts.first() otherwise "?"
+	return (try parts.first() otherwise "?").clone()
 end 'firstWord'
 
 function main() returns ExitCode
@@ -334,10 +334,10 @@ function main() returns ExitCode
 	while i < 200 'loop'
 		let line = "k{i},v{i}"
 		let parts = line.split(",")
-		total = total + parts.count()
+		total = try total + parts.count() otherwise panic("out of range")
 		let r = line.replace(",", with: ";")
 		if r.contains(";") 'has'
-			total = total + 1
+			total = try total + 1 otherwise panic("out of range")
 		end 'has'
 		i = i + 1
 	end 'loop'
@@ -359,6 +359,7 @@ HeLLoHELLO
 ### A module-scope `let` String is a receiver like any other
 ```maxon
 let Greeting = "Hello, World"
+
 let Mutable = "a-b-c"
 
 function main() returns ExitCode
@@ -397,7 +398,7 @@ difference.
 ```maxon
 function makeAffix(head bool) returns String
 	var s = "af"
-	s.append("fix" if head else "ter")
+	s = "{s}{"fix" if head else "ter"}"
 	return s
 end 'makeAffix'
 
@@ -471,7 +472,7 @@ typealias Tag = int(0 to 9)
 
 function piece(n Tag) returns String
 	var s = "p"
-	s.append("{n}")
+	s = "{s}{n}"
 	return s
 end 'piece'
 
@@ -487,7 +488,7 @@ function main() returns ExitCode
 	print("{needle.byteLength()}{wide.byteLength()}\n")
 	print("[{needle}][{wide}]\n")
 	var grown = "MiXeD"
-	grown.append("-CaSe-TAIL")
+	grown = "{grown}-CaSe-TAIL"
 	print("[{grown.toLower()}][{grown.toUpper()}][{grown}]\n")
 	return 0
 end 'main'

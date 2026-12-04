@@ -1,0 +1,132 @@
+// minimaxon's library may not grow an array of a type parameter with resize (it would publish slots that hold no element)
+// where maxon's code resizes an array and then fills every slot from 0 in a loop: `a.resize(n)`, `var i = 0`, `while i < n`
+// whose body stores `try a.set(i, value: v) otherwise ...` and steps `i = i + 1`. rewriteFilledPrefix says the same with the
+// count: the array is emptied and given the room (`a.truncate(0)`, `a.reserve(n)`), and each store is the push of v, which
+// lands at i; the store's handler goes, since a push does not fail.
+
+// callTokens is `receiver.method(`, the start of a call.
+function callTokens(receiver String, method String) returns Tokens
+	var out = Tokens.create(0)
+	out.push(ident(receiver))
+	out.push(punct("."))
+	out.push(ident(method))
+	out.push(punct("("))
+	return out
+end 'callTokens'
+
+// scratchResizeName is the receiver of a statement `s.resize(n)`, or empty.
+function scratchResizeName(code Tokens) returns String
+	if code.count() < 5 or kindAt(code, at: 0) != TokKind.ident or textAt(code, at: 1) != "." or textAt(code, at: 2) != "resize" or textAt(code, at: 3) != "(" then return ""
+	let closing = findMatchingParen(code, openIdx: 3)
+	if not closing.found or closing.at != code.count() - 1 then return ""
+	return textAt(code, at: 0)
+end 'scratchResizeName'
+
+function rewriteFilledPrefix(mutates lines SourceLines) returns SourceLines
+	var out = SourceLines.create(0)
+	for i in 0 upto lines.count() 'lines'
+		let name = scratchResizeName((try lines.get(i) otherwise panic("out of range")).code)
+		if name == "" or not fillsPrefix(lines, at: i, name: name) 'keep'
+			out.push((try lines.get(i) otherwise panic("out of range")).clone())
+			continue 'lines'
+		end 'keep'
+		let l = try lines.get(i) otherwise panic("out of range")
+		let size = tokensBetween(l.code, start: 4, stop: try l.code.count() - 1 otherwise panic("out of range"))
+		var truncate = SourceLine.make(l.origLine)
+		truncate.indent = l.indent.clone()
+		truncate.code = callTokens(name, method: "truncate")
+		truncate.code.push(Token.of(TokKind.int, text: "0"))
+		truncate.code.push(punct(")"))
+		out.push(truncate)
+		var reserve = SourceLine.make(l.origLine)
+		reserve.indent = l.indent.clone()
+		reserve.code = callTokens(name, method: "reserve")
+		reserve.code.append(size)
+		reserve.code.push(punct(")"))
+		out.push(reserve)
+	end 'lines'
+	return out
+end 'rewriteFilledPrefix'
+
+// fillsPrefix is whether the resize of name at line at is followed by a counter from 0 and a loop over it up to the
+// resize's size that stores to name at the counter alone, and steps the counter by one, and rewrites those stores to pushes
+// when it is.
+function fillsPrefix(mutates lines SourceLines, at Count, name String) returns bool
+	let resize = (try lines.get(at) otherwise panic("out of range")).code.clone()
+	let size = tokensBetween(resize, start: 4, stop: try resize.count() - 1 otherwise panic("out of range"))
+	let indent = (try lines.get(at) otherwise panic("out of range")).indent.clone()
+	let decl = nextCodeLine(lines, from: try at + 1 otherwise panic("out of range"))
+	if not decl.found then return false
+	let declCode = (try lines.get(decl.at) otherwise panic("out of range")).code.clone()
+	if declCode.count() < 4 or textAt(declCode, at: 0) != "var" or textAt(declCode, at: 2) != "=" or textAt(declCode, at: 3) != "0" or (try lines.get(decl.at) otherwise panic("out of range")).indent != indent then return false
+	let counter = textAt(declCode, at: 1)
+	let loop = nextCodeLine(lines, from: try decl.at + 1 otherwise panic("out of range"))
+	if not loop.found or (try lines.get(loop.at) otherwise panic("out of range")).indent != indent or not isLoopUpTo((try lines.get(loop.at) otherwise panic("out of range")).code, counter: counter, size: size) then return false
+	let last = blockEnd(lines, start: loop.at, indent: indent)
+	let body = "{indent}\t"
+	var stepped = false
+	var stores = Counts.create(0)
+	for j in try loop.at + 1 otherwise panic("out of range") upto last 'body'
+		let l = try lines.get(j) otherwise panic("out of range")
+		let code = l.code.clone()
+		if l.removed or code.count() == 0 then continue 'body'
+		if l.indent == body and isStepOf(code, counter: counter) then stepped = true
+		for k in 0 upto code.count() 'tokens'
+			if textAt(code, at: k) == name and textAt(code, at: k + 1) == "." and textAt(code, at: k + 2) == "set" 'store'
+				if k != 1 or textAt(code, at: 0) != "try" or code.count() < 7 or textAt(code, at: 5) != counter or textAt(code, at: 6) != "," then return false
+				stores.push(j)
+			end 'store'
+		end 'tokens'
+	end 'body'
+	if not stepped or stores.count() == 0 then return false
+	for j in stores 'check'
+		if not storeAsPush(lines, j: j, name: name, write: false) then return false
+	end 'check'
+	for j in stores 'write'
+		_ = storeAsPush(lines, j: j, name: name, write: true)
+	end 'write'
+	return true
+end 'fillsPrefix'
+
+// isLoopUpTo is whether code is `while counter < size 'label'`.
+function isLoopUpTo(code Tokens, counter String, size Tokens) returns bool
+	if code.count() != (4 + size.count()) or textAt(code, at: 0) != "while" or textAt(code, at: 1) != counter or textAt(code, at: 2) != "<" or kindAt(code, at: code.count() - 1) != TokKind.label then return false
+	for (k, t) in size.enumerated() 'size'
+		if textAt(code, at: try 3 + k otherwise panic("out of range")) != t.text then return false
+	end 'size'
+	return true
+end 'isLoopUpTo'
+
+// isStepOf is whether code is `counter = counter + 1`.
+function isStepOf(code Tokens, counter String) returns bool
+	return code.count() == 5 and textAt(code, at: 0) == counter and textAt(code, at: 1) == "=" and textAt(code, at: 2) == counter and textAt(code, at: 3) == "+" and textAt(code, at: 4) == "1"
+end 'isStepOf'
+
+// storeAsPush rewrites the store `try name.set(i, value: v) otherwise ...` at line j to `name.push(v)`, leaving out its
+// handler, a panic on the line or a labelled block of lines after it, where write is set, and says whether it is such a
+// store.
+function storeAsPush(mutates lines SourceLines, j Count, name String, write bool) returns bool
+	let code = (try lines.get(j) otherwise panic("out of range")).code.clone()
+	let closing = findMatchingParen(code, openIdx: 4)
+	let label = findToken(code, from: 5, text: "value")
+	if not closing.found or not label.found or (try label.at + 2 otherwise panic("out of range")) >= closing.at or textAt(code, at: try label.at + 1 otherwise panic("out of range")) != ":" or (try closing.at + 1 otherwise panic("out of range")) >= code.count() or textAt(code, at: try closing.at + 1 otherwise panic("out of range")) != "otherwise" then return false
+	let tail = tokensFrom(code, start: try closing.at + 2 otherwise panic("out of range"))
+	var push = callTokens(name, method: "push")
+	push.append(tokensBetween(code, start: try label.at + 2 otherwise panic("out of range"), stop: closing.at))
+	push.push(punct(")"))
+	if tail.count() == 4 and textAt(tail, at: 0) == "panic" and textAt(tail, at: 1) == "(" and kindAt(tail, at: 2) == TokKind.string and textAt(tail, at: 3) == ")" 'panic'
+		if write then setCode(lines, at: j, code: push)
+		return true
+	end 'panic'
+	if tail.count() == 1 and kindAt(tail, at: 0) == TokKind.label 'block'
+		if write 'write'
+			let last = blockEnd(lines, start: j, indent: (try lines.get(j) otherwise panic("out of range")).indent)
+			for k in try j + 1 otherwise panic("out of range") to last 'drop'
+				markRemoved(lines, at: k)
+			end 'drop'
+			setCode(lines, at: j, code: push)
+		end 'write'
+		return true
+	end 'block'
+	return false
+end 'storeAsPush'

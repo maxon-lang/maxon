@@ -43,7 +43,7 @@ let i = trunc(round(x))   // 4
 function main() returns ExitCode
 	let x = 3.7
 	let y = trunc(round(x))
-	return y
+	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -55,7 +55,7 @@ end 'main'
 function main() returns ExitCode
 	let neg = -2.3
 	let y = trunc(round(neg))
-	return y + 10
+	return try y + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -67,7 +67,7 @@ end 'main'
 function main() returns ExitCode
 	let x = 2.5
 	let y = trunc(round(x))
-	return y
+	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -80,7 +80,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(round(x))
+	return try trunc(round(x)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -93,7 +93,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(round(x)) + 10
+	return try trunc(round(x)) + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -106,7 +106,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(round(x))
+	return try trunc(round(x)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -127,7 +127,7 @@ undiagnosed has no other symptom. A QUALIFIED callee is unaffected — `Point.ro
 typealias Tally = int(0 to 1000)
 
 function round(n Tally) returns Tally
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'round'
 
 function main() returns ExitCode

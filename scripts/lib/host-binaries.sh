@@ -1,5 +1,5 @@
 # WHERE THIS HOST'S MAXON BINARIES ARE, AND WHAT EACH TARGET CALLS ITS BINARY AND ITS ARCHIVE —
-# read ONCE, from `maxon-bin/targets.tsv`, for every script that drives or ships one.
+# read ONCE, from `scripts/targets/targets.tsv`, for every script that drives or ships one.
 #
 # POSIX sh, because `scripts/release-postflight.sh` is `#!/bin/sh` and sources it: no `local` (a
 # function that needs its own variables runs in a `( )` subshell), no `[[`, no arrays.
@@ -26,7 +26,7 @@ maxon_require_long_paths() {
 	return 1
 }
 
-# The compiler in <tree> — the one everything here runs. Gitignored; `./maxon-bin/.maxon/maxon run build` at the root makes it.
+# The compiler in <tree> — the one everything here runs. Gitignored; `./gate.sh build` makes it.
 maxon_compiler_path() { printf '%s/maxon-bin/.maxon/maxon%s' "${1:-.}" "${2-$MAXON_EXE_EXT}"; }
 
 # The pinned seed compiler, placed here by scripts/fetch-seed.sh, used to build the tree when the slot above is
@@ -75,7 +75,7 @@ maxon_host_target() (
 #
 # Relative to the repository root, because a sourced POSIX script cannot find its own path: a caller
 # that runs anywhere else sets MAXON_TARGETS_TABLE first.
-MAXON_TARGETS_TABLE="${MAXON_TARGETS_TABLE:-maxon-bin/targets.tsv}"
+MAXON_TARGETS_TABLE="${MAXON_TARGETS_TABLE:-scripts/targets/targets.tsv}"
 TableSeparator="$(printf '\t')"
 NoValue="-"
 

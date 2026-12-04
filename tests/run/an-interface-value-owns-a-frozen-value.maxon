@@ -1,0 +1,100 @@
+// An interface value owns a frozen value put in it, one owner of the frozen value, where every requirement of the interface
+// reads its receiver: its table runs the methods of the type the frozen value holds on the contents, its drop lowers the
+// count, its copy shares the frozen value, and a cast takes the frozen value back out. A frozen value nested in another, a
+// box made in a generic instance read the same contents, and boxes sent to a service are dropped there.
+typealias Shapes = Array with Shape
+
+interface Named
+	function name() returns String
+end 'Named'
+
+interface Shape extends Named
+	function area() returns Count
+end 'Shape'
+
+interface Copied extends Copyable
+	function area() returns Count
+end 'Copied'
+
+type Square implements Shape, Copied
+	export let side as Count
+	export let label as String
+
+	static function of(side Count) returns Self
+		return Self{side: side, label: "sq{side}"}
+	end 'of'
+
+	function area() returns Count
+		return try self.side * self.side otherwise panic("big")
+	end 'area'
+
+	function name() returns String
+		return self.label.clone()
+	end 'name'
+end 'Square'
+
+type Holder
+	export let item as Shape
+
+	static function of(consumes item Shape) returns Self
+		return Self{item: item}
+	end 'of'
+end 'Holder'
+
+service Shelf
+	var held as Shapes
+
+	static function create() returns Self
+		return Self{held: Shapes.create(0)}
+	end 'create'
+
+	export function keep(mutates self, consumes shape Shape) returns Count
+		self.held.push(shape)
+		return self.held.count()
+	end 'keep'
+end 'Shelf'
+
+function measure(s Shape) returns Count
+	return s.area()
+end 'measure'
+
+function boxed(consumes x T) uses T returns Shape where T implements Shape and Droppable
+	return x
+end 'boxed'
+
+function main() returns ExitCode
+	let f = freeze(Square.of(3))
+	let s = f.clone() as Shape
+	print("{s.area()} {measure(f)}\n")
+	var shapes = Shapes.create(0)
+	shapes.push(f.clone())
+	shapes.push(boxed(f.clone()))
+	shapes.push(Square.of(5))
+	shapes.push(freeze(freeze(Square.of(4))))
+	for each in shapes 'each'
+		print("{each.name()} {each.area()}\n")
+	end 'each'
+	let h = Holder.of(f.clone())
+	let c = f.clone() as Copied
+	let d = c.clone()
+	print("{h.item.area()} {c.area()} {d.area()}\n")
+	let shelf = spawn Shelf.create()
+	let first = try shelf.keep(f.clone()) otherwise panic("shelf: refused")
+	let second = try shelf.keep(s) otherwise panic("shelf: refused")
+	print("{await first} {await second}\n")
+	shelf.handle.shutdown()
+	shelf.wait()
+	let back = try shapes.pop() as frozen with (frozen with Square) otherwise panic("not frozen")
+	let again = try h.item as frozen with Square otherwise panic("not frozen")
+	print("{back.name()} {again.area()} {f.area()}\n")
+	return 0
+end 'main'
+
+//> 9 9
+//> sq3 9
+//> sq3 9
+//> sq5 25
+//> sq4 16
+//> 9 9 9
+//> 1 2
+//> sq4 9 9

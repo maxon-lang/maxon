@@ -1,0 +1,85 @@
+// An `ArrayView with T` is a lent view of a run of an array that owns nothing: made by slice(start, endIndex:), read with
+// count, isEmpty, get, first and last, copied out with toArray, and made of a whole array where an `Array with T` is given
+// to a let parameter of the view's type. A view of noncopyable elements reads them where they stand, and a record keeps a
+// view among its own words, which a function may return where the view borrows an array its caller lends.
+type Token is noncopyable
+	export var name as String
+
+	static function make(consumes name String) returns Token
+		return Token{name: name}
+	end 'make'
+end 'Token'
+
+typealias Score = int(i64.min to i64.max)
+
+typealias Tokens = Array with Token
+
+// Window is a record that holds a view, so it borrows the array the view sees.
+type Window
+	export var v as ArrayView with Score
+	export var tag as Score
+
+	static function make(v ArrayView with Score, tag Score) returns Window
+		return Window{v: v, tag: tag}
+	end 'make'
+end 'Window'
+
+// windowOf is a window on the middle of an array the caller lends, whose view is made in this function's frame.
+function windowOf(a Array with Score) returns Window
+	return Window.make(try a.slice(1, endIndex: 3) otherwise panic("a run of the array"), tag: 7)
+end 'windowOf'
+
+// total adds the elements of a view it is lent.
+function total(v ArrayView with Score) returns Score
+	var sum = 0 as Score
+	for i in 0 upto v.count() 'each'
+		sum = try sum + v.get(i) otherwise panic("the total overflowed")
+	end 'each'
+	return sum
+end 'total'
+
+// longest is the length of the longest name among the tokens a view sees, each read in place.
+function longest(v ArrayView with Token) returns Count
+	var most = 0 as Count
+	for i in 0 upto v.count() 'each'
+		let n = v.get(i).name.byteLength()
+		if n > most then most = n
+	end 'each'
+	return most
+end 'longest'
+
+function main() returns ExitCode
+	let a = [10, 20, 30, 40, 50] as Array with Score
+	let mid = try a.slice(1, endIndex: 4) otherwise panic("a run of the array")
+	print("{mid.count()} {mid.isEmpty()} {try mid.get(0) otherwise 0} {try mid.first() otherwise 0} {try mid.last() otherwise 0}\n")
+	print("{total(mid)} {total(a)}\n")
+	let copy = mid.toArray()
+	print("{copy.count()} {try copy.get(2) otherwise 0}\n")
+	let empty = try a.slice(5, endIndex: 5) otherwise panic("the empty run at the end")
+	print("{empty.count()} {empty.isEmpty()}\n")
+	let none = try empty.first() otherwise -1
+	if none == -1 then print("no first\n")
+	let past = try mid.get(3) otherwise -1
+	if past == -1 then print("past the view\n")
+	let bad = try a.slice(4, endIndex: 2) otherwise empty
+	print("{bad.count()}\n")
+	var tokens = Tokens.create(0)
+	tokens.push(Token.make("ab"))
+	tokens.push(Token.make("abcd"))
+	tokens.push(Token.make("abc"))
+	let tail = tokens.slice(1, endIndex: 3)
+	print("{longest(tail)} {longest(tokens)} {(try tail.first() otherwise panic("a first")).name}\n")
+	let w = windowOf(a)
+	print("{w.v.count()} {try w.v.last() otherwise 0} {w.tag} {total(w.v)}\n")
+	return 0
+end 'main'
+
+//> 3 false 20 20 40
+//> 90 150
+//> 3 40
+//> 0 true
+//> no first
+//> past the view
+//> 0
+//> 4 4 abcd
+//> 2 30 7 50

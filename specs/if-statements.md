@@ -166,21 +166,18 @@ function main() returns ExitCode
 	if classify(0) != 0 'zeroArm'
 		return 1
 	end 'zeroArm'
-
 	if classify(5) != 1 'smallArm'
 		return 2
 	end 'smallArm'
-
 	if classify(50) != 2 'mediumArm'
 		return 3
 	end 'mediumArm'
-
 	if classify(200) != 3 'largeArm'
 		return 4
 	end 'largeArm'
-
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -209,7 +206,7 @@ function main() returns ExitCode
 	let b = classify(5)
 	let c = classify(50)
 	let d = classify(200)
-	return a + b * 3 + c * 9 + d * 27
+	return try a + b * 3 + c * 9 + d * 27 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -235,7 +232,7 @@ function test(c Integer, next Integer) returns Integer
 end 'test'
 
 function main() returns ExitCode
-	return test(5, next: 0)
+	return try test(5, next: 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -261,7 +258,7 @@ function test(x Integer) returns Integer
 end 'test'
 
 function main() returns ExitCode
-	return test(5)
+	return try test(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -269,6 +266,7 @@ end 'main'
 ```
 
 <!-- test: if-statements.single-line-block-rejected -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	if true 'x' return 1 end 'x'
@@ -280,11 +278,13 @@ error E2001: specs/if-statements/if-statements.single-line-block-rejected.maxon:
 ```
 
 <!-- test: if-statements.statement-and-end-on-one-line-rejected -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A statement ends its line, so the `end` closing its block cannot follow it there.
 ```maxon
 function main() returns ExitCode
 	if true 'x'
-		return 1	end 'x'
+		return 1 end 'x'
 	return 0
 end 'main'
 ```
@@ -293,13 +293,15 @@ error E2001: specs/if-statements/if-statements.statement-and-end-on-one-line-rej
 ```
 
 <!-- test: if-statements.statement-after-return-on-one-line-is-unreachable -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A second statement after a `return` on the same line is unreachable code, which is the more specific error.
 ```maxon
 typealias Small = int(0 to 9)
 
 function main() returns ExitCode
 	var x = 1 as Small
-	return x	x = 2
+	return x x = 2
 end 'main'
 ```
 ```maxoncstderr
@@ -307,13 +309,15 @@ error E3071: specs/if-statements/if-statements.statement-after-return-on-one-lin
 ```
 
 <!-- test: if-statements.self-assignment-after-return-on-one-line-is-unreachable -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A statement's position is judged before its content: a self-assignment after a `return` on its line is unreachable code first.
 ```maxon
 typealias Small = int(0 to 9)
 
 function main() returns ExitCode
 	var x = 1 as Small
-	return x	x = x
+	return x x = x
 end 'main'
 ```
 ```maxoncstderr
@@ -321,13 +325,15 @@ error E3071: specs/if-statements/if-statements.self-assignment-after-return-on-o
 ```
 
 <!-- test: if-statements.block-if-sharing-a-line-with-a-statement -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A block `if` written after a statement on the same line is refused at the `if`, before its block is read.
 ```maxon
 typealias Small = int(0 to 9)
 
 function main() returns ExitCode
 	var x = 1 as Small
-	print("one\n")	if x == 1 'a'
+	print("one\n") if x == 1 'a'
 		x = 3
 	end 'a'
 	return x
@@ -338,13 +344,15 @@ error E2001: specs/if-statements/if-statements.block-if-sharing-a-line-with-a-st
 ```
 
 <!-- test: if-statements.shared-line-is-refused-before-the-block-it-opens -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 The shared line is the error even when the block it opens holds a later one.
 ```maxon
 typealias Small = int(0 to 9)
 
 function main() returns ExitCode
 	var x = 1 as Small
-	print("one\n")	while x < 3 'w'
+	print("one\n") while x < 3 'w'
 		x = nope
 	end 'w'
 	return x
@@ -355,10 +363,12 @@ error E2001: specs/if-statements/if-statements.shared-line-is-refused-before-the
 ```
 
 <!-- test: if-statements.shared-line-names-nothing-past-its-first-token -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 The shared line is refused at its first token, before a qualified name after it is resolved.
 ```maxon
 function main() returns ExitCode
-	print("one\n")	nowhere.inner.shout()
+	print("one\n") nowhere.inner.shout()
 	return 0
 end 'main'
 ```
@@ -367,13 +377,15 @@ error E2001: specs/if-statements/if-statements.shared-line-names-nothing-past-it
 ```
 
 <!-- test: if-statements.self-assignment-sharing-a-line-is-the-self-assignment -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A self-assignment written after a statement on its line is refused as the self-assignment, the more specific error.
 ```maxon
 typealias Small = int(0 to 9)
 
 function main() returns ExitCode
 	var x = 1 as Small
-	print("one\n")	x = x
+	print("one\n") x = x
 	return x
 end 'main'
 ```
@@ -382,6 +394,8 @@ error E3067: specs/if-statements/if-statements.self-assignment-sharing-a-line-is
 ```
 
 <!-- test: if-statements.two-statements-on-one-line-rejected -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 One statement per line: a second statement after the first on the same line is refused.
 ```maxon
 typealias Small = int(0 to 9)
@@ -389,7 +403,7 @@ typealias Small = int(0 to 9)
 function main() returns ExitCode
 	var x = 1 as Small
 	var y = 2 as Small
-	x = 3	y = 4
+	x = 3 y = 4
 	return x + y
 end 'main'
 ```
@@ -434,7 +448,6 @@ The two arms assign `level` five times between them with one mutable binding in 
 ```maxon
 function merged(pick FullRangeInt) returns FullRangeInt
 	var level = 0 as FullRangeInt
-
 	if pick == 1 'high'
 		level = level + 1
 		level = level + 2
@@ -443,7 +456,6 @@ function merged(pick FullRangeInt) returns FullRangeInt
 		level = level + 8
 		level = level + 16
 	end 'low'
-
 	return level
 end 'merged'
 

@@ -1,0 +1,29 @@
+// native-only
+// __Builtins.platformVerifyChain, the platform's verification of a certificate chain (runtime/trust.maxon), given a
+// certificate that is three bytes of nothing: Windows' crypt32 refuses to read it (CertCreateCertificateContext,
+// CRYPT_E_ASN1_BADTAG under the policy's tag, runtime/windows_trust.maxon), macOS's Security.framework too
+// (SecCertificateCreateWithData, errSecDecode negated, runtime/macos_trust.maxon), and every other system answers that the
+// platform cannot be asked (trustCannotAsk) for it; no chain is written back on any. Native only: what answers is the
+// system's platform, and the interpreter answers trustCannotAsk on every system, Windows and macOS too, so an interpreted
+// run would need the other expectation there; a peer's certificate that does not parse, which the interpreter runs too, is
+// a-peer-s-certificate-that-does-not-parse-is-a-bad-certificate-before-the-platform-is-asked.
+//> the platform answers as its system does: true, chain written: 0
+
+function main() returns ExitCode
+	var built = ByteArray.create(0)
+	var chain = ByteArray.create(0)
+	__Builtins.appendLittleEndian(chain, 3 as OrderedWord, 8)
+	chain.append(ByteArray from [0x30, 0x01, 0x00])
+	#if os(Windows)
+		let expected = 0x2008009310B as Count
+	#else
+		#if os(macOS)
+			let expected = 26275 as Count
+		#else
+			let expected = 0x8000000000000000 as Count
+		#endif
+	#endif
+	let status = __Builtins.platformVerifyChain(built, chain, ByteArray from [0x65, 0x78], 0)
+	print("the platform answers as its system does: {status == expected}, chain written: {built.count()}\n")
+	return 0
+end 'main'

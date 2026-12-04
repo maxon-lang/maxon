@@ -1,0 +1,622 @@
+// Loop-invariant code motion, maxon's LoopInvariantCodeMotion (hoistFromLoop, hoistIntoPreheader): an instruction whose
+// operands do not change in a loop, and which gives the same answer on every iteration, moves to the loop's preheader,
+// the block that runs once before the loop's header is first entered. The loops are taken innermost first, and what
+// leaves a loop is seen by the loop around it where the inner loop starts, so a value leaves a whole nest in one run.
+//
+// What may move (motion.maxon), each only with operands defined outside the loop or moved out of it before it:
+//
+// - A pure operation, from anywhere in the loop: it cannot fail or fault, so running it when the loop body would not
+//   have changes nothing a program sees.
+// - A read, when nothing in the loop may write what it reads (the loop holds no clobber, or holds only stores of
+//   elements and the read reads no element: motion.maxon), so it reads the same on every iteration, and when the first
+//   iteration runs it anyway: its segment dominates every way out of the loop and every edge back to the header, or it
+//   is in the header's prefix (below). A loop that holds a call of any kind, or a store other than of an element, keeps
+//   every read where it is, but for the read of the place of the one array it pushes to; one that stores elements keeps its
+//   element reads. Where no write reaches
+//   it, a read of one of the function's slots may move from anywhere, since the frame is always there to read, and so may a read of the place a parameter lends. The read of an array's buffer (buffers.maxon
+//   split it off each element access) may also move when the length of the same array has moved to the preheader
+//   before it: that read proved the box there, and nothing frees a box that the loop still names, so reading another
+//   word of its header cannot fault. The access at the index stays.
+// - A check or a division, only from the prefix: the instructions from the header on, up to the first one that stays
+//   and has an effect or can fail, through the blocks that a jump or a guard (below) goes on to. The prefix runs
+//   whenever the preheader has run, so such an instruction ran first in the iteration after nothing a program sees but
+//   stores of elements: it fails or faults in the preheader exactly when it would have at the start of the first
+//   iteration, with the same message. A check also needs its failure block outside the loop, and everything that block
+//   dominates (at most maxFailPathSegments segments) to read only values defined outside the loop, since it is then
+//   entered from the preheader; after a store of an element, its failure must also only fail (onlyFails), since a store
+//   is seen by no read once the program has stopped.
+// - A guard, a branch in the prefix on a condition the loop does not change whose other edge only fails, as the check of
+//   an index of `try a.get(i) otherwise panic(...)` with i a constant: it moves to the end of a block of the preheader
+//   chain, and the loop goes on by a jump. What moved before it in the prefix goes to the block before it, and what moved
+//   after it, or from anywhere else in the loop, to the blocks after it, since a read there may depend on it.
+//
+// A constant is never moved: a reader that leaves takes a copy of the constant along, and the one in the loop stays for
+// its other readers. A loop entered from one block whose only edge is to the header has that block as its preheader;
+// otherwise one is made on the edges into the header from outside the loop, laid out right before it.
+//
+// The cost is linear in the instructions and the sum of the loops' sizes: one analysis, one decision per instruction of
+// each loop that holds it, and one copy of the function when something moved.
+
+// maxFailPathSegments is the most segments that the failure block of a check that moves may dominate, so that the check
+// of what they read stays small; a trap block and the jump to a shared panic block are one or two.
+let maxFailPathSegments = 8 as Count
+
+// noTarget is an instruction's target when no loop moved it.
+let noTarget = 0 as Count
+
+export type Licm
+	// hoisted is how many instructions the pass moved out of a loop, over every function it was given, once for each loop.
+	export var hoisted as Count
+	var editor as Editor
+	// By register: the segment where it is defined as far as the loops are concerned; for a value moved out of a loop, the
+	// immediate dominator of the loop's header, which is outside it and inside every loop around it.
+	var home as Array with Count
+	// By register: the loop plus 1 whose preheader reads the header of the box it holds, or 0.
+	var witness as Array with Count
+	// By instruction: the segment it runs first in for the must-run test (the header of the loop it last left), the loop
+	// plus 1 that it last left, and its place plus 1 in order when it left that one.
+	var runsAt as Array with Count
+	var target as Array with Count
+	var lastAt as Array with Count
+	// The instructions in the order they moved, an instruction again each time it leaves another loop.
+	var order as Array with Count
+	// The places in order of what left each loop: from leftFirst[l] (plus 1, or noChain), each one's next in leftNext.
+	var leftFirst as Array with Count
+	var leftLast as Array with Count
+	var leftNext as Array with Count
+	// By loop: whether anything left it, and the preheader it goes to.
+	var anyLeft as Array with bool
+	var preheader as Array with Count
+	// By block: the loop plus 1 whose prefix the walk found it in. By segment: the loop plus 1 whose guard ending it moved,
+	// and that guard's failure block, whose edge then no longer leaves the loop.
+	var walked as Array with Count
+	var guardSegLoop as Array with Count
+	var guardSegFail as Array with Count
+	// The guards that moved, each loop's together from guardFirst[l], guardCount[l] of them, in the order they run: the
+	// block of each, its condition, its failure block, and the edge it goes on by, which the loop keeps as a jump.
+	var guardFirst as Array with Count
+	var guardCount as Array with Count
+	var guardBlock as Array with Count
+	var guardCond as ir.RegList
+	var guardFail as ir.BlockIDList
+	var guardCont as ir.BlockIDList
+	var guardContTrue as Array with bool
+	var guardArgsStart as Array with Count
+	var guardArgsCount as Array with Count
+	// By instruction that moved: how many guards of the loop it last left moved before it, which is the block of that
+	// loop's preheader chain it goes to; chain is that count for the loop being decided.
+	var chainOf as Array with Count
+	var chain as Count
+	// The preheader chain of each loop: chainBlock[chainStart[l]] on, one block more than its guards, the first the
+	// preheader and each next one the block its guard goes on to.
+	var chainStart as Array with Count
+	var chainBlock as Array with Count
+	var mustSeg as Count
+	// By register: how many times the instructions and terminators read it.
+	var readCount as Array with Count
+	var regs as ir.RegList
+	var names as ir.RegList
+	var params as ir.RegList
+	var stack as Array with Count
+
+	export static function new() returns Licm
+		return Licm{hoisted: 0, editor: Editor.new(), home: Array.create(0), witness: Array.create(0), runsAt: Array.create(0), target: Array.create(0), lastAt: Array.create(0), order: Array.create(0), leftFirst: Array.create(0), leftLast: Array.create(0), leftNext: Array.create(0), anyLeft: Array.create(0), preheader: Array.create(0), walked: Array.create(0), guardSegLoop: Array.create(0), guardSegFail: Array.create(0), guardFirst: Array.create(0), guardCount: Array.create(0), guardBlock: Array.create(0), guardCond: ir.RegList.create(0), guardFail: ir.BlockIDList.create(0), guardCont: ir.BlockIDList.create(0), guardContTrue: Array.create(0), guardArgsStart: Array.create(0), guardArgsCount: Array.create(0), chainOf: Array.create(0), chain: 0, chainStart: Array.create(0), chainBlock: Array.create(0), mustSeg: 0, readCount: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), stack: Array.create(0)}
+	end 'new'
+
+	// hoist moves what is invariant out of the loops of f and says whether anything moved. f is in SSA form and keeps the
+	// verifier's rules; analysis and facts describe it, and it has a loop.
+	export function hoist(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
+		self.start(f, analysis: analysis, facts: facts)
+		var l = facts.loops.loopCount()
+		while l > 0 'loops'
+			l = l - 1
+			self.fromLoop(f, l: l, analysis: analysis, facts: facts)
+		end 'loops'
+		if order.count() == 0 and guardBlock.count() == 0 then return false
+		self.place(f, analysis: analysis, facts: facts)
+		return true
+	end 'hoist'
+
+	function start(mutates self, f ir.IrFunction, analysis Analysis, facts LoopFacts)
+		let n = f.regs.count()
+		ir.resetCounts(home, n: n)
+		ir.resetCounts(witness, n: n)
+		for r in 0 upto n 'regs'
+			if analysis.flow.defs.definedAt(r) then try home.set(r, value: analysis.flow.defs.segAt(r)) otherwise panic("home: index out of range")
+		end 'regs'
+		ir.resetCounts(runsAt, n: f.instrs.count())
+		ir.resetCounts(target, n: f.instrs.count())
+		ir.resetCounts(lastAt, n: f.instrs.count())
+		for s in 0 upto analysis.flow.segCount() 'segs'
+			for i in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				try runsAt.set(i, value: s) otherwise panic("runsAt: index out of range")
+			end 'instrs'
+		end 'segs'
+		order.clear()
+		leftNext.clear()
+		ir.resetCounts(leftFirst, n: facts.loops.loopCount())
+		ir.resetCounts(leftLast, n: facts.loops.loopCount())
+		ir.resetFlags(anyLeft, n: facts.loops.loopCount())
+		ir.resetCounts(preheader, n: facts.loops.loopCount())
+		ir.resetCounts(walked, n: f.blocks.count())
+		ir.resetCounts(guardSegLoop, n: analysis.flow.segCount())
+		ir.resetCounts(guardSegFail, n: analysis.flow.segCount())
+		ir.resetCounts(guardFirst, n: facts.loops.loopCount())
+		ir.resetCounts(guardCount, n: facts.loops.loopCount())
+		guardBlock.clear()
+		guardCond.clear()
+		guardFail.clear()
+		guardCont.clear()
+		guardContTrue.clear()
+		guardArgsStart.clear()
+		guardArgsCount.clear()
+		ir.resetCounts(chainOf, n: f.instrs.count())
+		chain = 0
+		ir.resetCounts(readCount, n: n)
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				regs.clear()
+				ir.instrReads(f, x: f.instrAt(k), out: regs)
+				self.countReads()
+			end 'instrs'
+			regs.clear()
+			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
+			self.countReads()
+		end 'blocks'
+	end 'start'
+
+	function countReads(mutates self)
+		for i in 0 upto regs.count() 'reads'
+			let r = regIndex(regs.get(i))
+			try readCount.set(r, value: plusOne(try readCount.get(r) otherwise panic("readCount: index out of range"))) otherwise panic("readCount: index out of range")
+		end 'reads'
+	end 'countReads'
+
+	// fromLoop decides what leaves loop l, whose inner loops are decided already.
+	function fromLoop(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts)
+		let head = facts.loops.headerAt(l)
+		let mark = plusOne(l)
+		self.findMustSeg(l, analysis: analysis, facts: facts)
+		try guardFirst.set(l, value: guardBlock.count()) otherwise panic("guardFirst: index out of range")
+		chain = 0
+		// The prefix first, from the header's block on.
+		var b = analysis.flow.segBlockAt(head)
+		var prefix = true
+		var stored = false
+		var walking = true
+		while walking 'walk'
+			try walked.set(b, value: mark) otherwise panic("walked: index out of range")
+			for s in analysis.flow.segBaseAt(b) upto analysis.flow.segBaseAt(plusOne(b)) 'segs'
+				if not facts.loops.holds(l, node: s) 'outside'
+					prefix = false
+					break 'segs'
+				end 'outside'
+				for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+					if not self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: prefix, stored: stored, analysis: analysis, facts: facts) and prefix 'stays'
+						let m = motionOf(f.instrAt(k))
+						if m == Motion.clobber and storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k)) 'element'
+							stored = true
+						end 'element' else if m != Motion.constant and m != Motion.pure and m != Motion.read 'seen'
+							prefix = false
+						end 'seen'
+					end 'stays'
+				end 'instrs'
+			end 'segs'
+			if not prefix then break 'walk'
+			let next = self.prefixNext(f, b: b, l: l, analysis: analysis, facts: facts)
+			if next == ir.noBlock 'last'
+				walking = false
+			end 'last' else 'on'
+				b = ir.blockIndex(next)
+			end 'on'
+		end 'walk'
+		try guardCount.set(l, value: try guardBlock.count() - (try guardFirst.get(l) otherwise panic("guardFirst: index out of range")) otherwise panic("opt: guards out of order")) otherwise panic("guardCount: index out of range")
+		if (try guardCount.get(l) otherwise panic("guardCount: index out of range")) > 0 'guarded'
+			try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
+			self.findMustSeg(l, analysis: analysis, facts: facts)
+		end 'guarded'
+		for m in facts.memberStartAt(l) upto facts.memberStartAt(plusOne(l)) 'members'
+			let s = facts.memberAt(m)
+			if (try walked.get(analysis.flow.segBlockAt(s)) otherwise panic("walked: index out of range")) == mark then continue 'members'
+			let inner = facts.headerOfAt(s)
+			if inner != ir.noLoop and loopIndex(inner) != l 'innerHeader'
+				self.fromInner(f, inner: loopIndex(inner), l: l, analysis: analysis, facts: facts)
+			end 'innerHeader'
+			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				if (try target.get(k) otherwise panic("target: index out of range")) == noTarget 'inPlace'
+					_ = self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: false, stored: false, analysis: analysis, facts: facts)
+				end 'inPlace'
+			end 'instrs'
+		end 'members'
+	end 'fromLoop'
+
+	// fromInner considers again, for loop l, what left its inner loop inner and went no further.
+	function fromInner(mutates self, f ir.IrFunction, inner Count, l Count, analysis Analysis, facts LoopFacts)
+		let mark = plusOne(inner)
+		var link = try leftFirst.get(inner) otherwise panic("leftFirst: index out of range")
+		while link != noChain 'moved'
+			let i = linkIndex(link)
+			link = try leftNext.get(i) otherwise panic("leftNext: index out of range")
+			let k = try order.get(i) otherwise panic("order: index out of range")
+			if (try target.get(k) otherwise panic("target: index out of range")) == mark and (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == plusOne(i) 'there'
+				_ = self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: false, stored: false, analysis: analysis, facts: facts)
+			end 'there'
+		end 'moved'
+	end 'fromInner'
+
+	// prefixNext is the block the prefix of loop l goes on to from block b, whose instructions it holds: the target of a
+	// jump, or the edge a guard goes on by, the guard then moving to the preheader; ir.noBlock where the prefix ends. A
+	// guard is a branch on a condition the loop does not change whose other edge goes, with no arguments, to a block that
+	// only fails (onlyFails). The prefix runs on every iteration, so the guard is asked on each with the same answer, and
+	// the first time after nothing but what has no effect a failure lets a program see (fromLoop): asked once before the
+	// loop, it fails exactly when the first iteration would have, with the same message.
+	function prefixNext(mutates self, f ir.IrFunction, b Count, l Count, analysis Analysis, facts LoopFacts) returns ir.BlockID
+		let t = f.blockAt(b).term.clone()
+		if t.kind == ir.TermKind.termJump 'jump'
+			let to = ir.jumpTarget(t)
+			if self.prefixGoesTo(to, l: l, analysis: analysis, facts: facts) then return to
+			return ir.noBlock
+		end 'jump'
+		if t.kind != ir.TermKind.termBranch then return ir.noBlock
+		let c = ir.branchCond(t)
+		if facts.loops.holds(l, node: try home.get(regIndex(c)) otherwise panic("home: index out of range")) then return ir.noBlock
+		let ifTrue = ir.branchIfTrue(t)
+		let ifFalse = ir.branchIfFalse(t)
+		var contTrue = true
+		if ir.branchFalseArgsCount(t) == 0 and self.prefixGoesTo(ifTrue, l: l, analysis: analysis, facts: facts) and self.onlyFails(f, b: ifFalse, l: l, analysis: analysis, facts: facts) 'onTrue'
+			contTrue = true
+		end 'onTrue' else if ir.branchTrueArgsCount(t) == 0 and self.prefixGoesTo(ifFalse, l: l, analysis: analysis, facts: facts) and self.onlyFails(f, b: ifTrue, l: l, analysis: analysis, facts: facts) 'onFalse'
+			contTrue = false
+		end 'onFalse' else 'notGuard'
+			return ir.noBlock
+		end 'notGuard'
+		let cont = ifTrue if contTrue else ifFalse
+		let fail = ifFalse if contTrue else ifTrue
+		let last = try analysis.flow.segBaseAt(plusOne(b)) - 1 otherwise panic("opt: a block with no segment")
+		try guardSegLoop.set(last, value: plusOne(l)) otherwise panic("guardSegLoop: index out of range")
+		try guardSegFail.set(last, value: analysis.flow.segBaseAt(ir.blockIndex(fail))) otherwise panic("guardSegFail: index out of range")
+		guardBlock.push(b)
+		guardCond.push(c)
+		guardFail.push(fail)
+		guardCont.push(cont)
+		guardContTrue.push(contTrue)
+		guardArgsStart.push(ir.branchTrueArgsStart(t) if contTrue else ir.branchFalseArgsStart(t))
+		guardArgsCount.push(ir.branchTrueArgsCount(t) if contTrue else ir.branchFalseArgsCount(t))
+		hoisted = plusOne(hoisted)
+		chain = plusOne(chain)
+		return cont
+	end 'prefixNext'
+
+	// prefixGoesTo is whether the prefix of loop l may go on into block b: one of the loop's that the walk has not been in
+	// and that heads no loop.
+	function prefixGoesTo(b ir.BlockID, l Count, analysis Analysis, facts LoopFacts) returns bool
+		let at = ir.blockIndex(b)
+		let s = analysis.flow.segBaseAt(at)
+		return facts.loops.holds(l, node: s) and (try walked.get(at) otherwise panic("walked: index out of range")) != plusOne(l) and facts.headerOfAt(s) == ir.noLoop
+	end 'prefixGoesTo'
+
+	// onlyFails is whether block b is outside loop l and only fails: it and the blocks it jumps on to, at most
+	// maxFailPathSegments of them, hold no instruction that can fail and end in a trap, and read only values defined outside
+	// l, since the preheader then goes to it. A store the loop made before is seen by no read once the program has stopped.
+	function onlyFails(mutates self, f ir.IrFunction, b ir.BlockID, l Count, analysis Analysis, facts LoopFacts) returns bool
+		var at = ir.blockIndex(b)
+		for _ in 0 upto maxFailPathSegments 'path'
+			if facts.loops.holds(l, node: analysis.flow.segBaseAt(at)) then return false
+			for k in f.blockAt(at).first upto f.blockAt(at).endAt 'instrs'
+				if ir.failTarget(f.instrAt(k)) != ir.noBlock then return false
+				regs.clear()
+				ir.instrReads(f, x: f.instrAt(k), out: regs)
+				if not self.readsOutside(l, analysis: analysis, facts: facts) then return false
+			end 'instrs'
+			let t = f.blockAt(at).term.clone()
+			if t.kind == ir.TermKind.termTrap then return true
+			if t.kind != ir.TermKind.termJump then return false
+			regs.clear()
+			ir.termReads(f, t: t, out: regs)
+			if not self.readsOutside(l, analysis: analysis, facts: facts) then return false
+			at = ir.blockIndex(ir.jumpTarget(t))
+		end 'path'
+		return false
+	end 'onlyFails'
+
+	// findMustSeg finds mustSeg for loop l (mustRunSeg), where the edge of a guard that moved to the preheader is never
+	// taken in the loop, so it is no way out.
+	function findMustSeg(mutates self, l Count, analysis Analysis, facts LoopFacts)
+		mustSeg = mustRunSeg(l, analysis: analysis, facts: facts, movedLoop: guardSegLoop, movedFail: guardSegFail)
+	end 'findMustSeg'
+
+	// consider moves x, instruction k, out of loop l if it may go, and says whether it did. stored is whether a store of
+	// an element that stays came before it in the prefix.
+	function consider(mutates self, f ir.IrFunction, x ir.Instr, k Count, l Count, inPrefix bool, stored bool, analysis Analysis, facts LoopFacts) returns bool
+		let m = motionOf(x)
+		let movable = match m 'motion'
+			constant gives false
+			pure gives true
+			divides gives inPrefix
+			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x), l: l, analysis: analysis, facts: facts))
+			read gives not facts.clobbersFor(l, f: f, defs: analysis.flow.defs, x: x) and (inPrefix or analysis.flow.dominates(try runsAt.get(k) otherwise panic("runsAt: index out of range"), b: mustSeg) or self.witnessed(x, l: l) or x.op == ir.Opcode.opLoadSlot or readsLentPlace(f, defs: analysis.flow.defs, x: x))
+			sharedRead or
+			quiet or
+			clobber gives false
+		end 'motion'
+		if not movable or self.foldsIntoAccess(f, x: x, k: k, analysis: analysis, facts: facts) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
+			return false
+		end 'stays'
+		let mark = plusOne(l)
+		try target.set(k, value: mark) otherwise panic("target: index out of range")
+		try chainOf.set(k, value: chain) otherwise panic("chainOf: index out of range")
+		try runsAt.set(k, value: facts.loops.headerAt(l)) otherwise panic("runsAt: index out of range")
+		order.push(k)
+		leftNext.push(noChain)
+		let link = order.count()
+		if (try leftLast.get(l) otherwise panic("leftLast: index out of range")) == noChain 'first'
+			try leftFirst.set(l, value: link) otherwise panic("leftFirst: index out of range")
+		end 'first' else 'more'
+			try leftNext.set(linkIndex(try leftLast.get(l) otherwise panic("leftLast: index out of range")), value: link) otherwise panic("leftNext: index out of range")
+		end 'more'
+		try leftLast.set(l, value: link) otherwise panic("leftLast: index out of range")
+		try lastAt.set(k, value: order.count()) otherwise panic("lastAt: index out of range")
+		try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
+		hoisted = plusOne(hoisted)
+		let box = boxRead(x)
+		if box != ir.noReg then try witness.set(regIndex(box), value: mark) otherwise panic("witness: index out of range")
+		regs.clear()
+		ir.instrWrites(x, out: regs)
+		let outside = analysis.flow.idomAt(facts.loops.headerAt(l))
+		for i in 0 upto regs.count() 'writes'
+			if regs.get(i) != ir.noReg then try home.set(regIndex(regs.get(i)), value: outside) otherwise panic("home: index out of range")
+		end 'writes'
+		return true
+	end 'consider'
+
+	// witnessed is whether x reads an array's buffer whose box a read that left loop l before it read.
+	function witnessed(x ir.Instr, l Count) returns bool
+		return x.op == ir.Opcode.opBuffer and (try witness.get(regIndex(ir.bufferSrc(x))) otherwise panic("witness: index out of range")) == plusOne(l)
+	end 'witnessed'
+
+	// foldsIntoAccess is whether x, at k, is a sum of a register and a constant that only the access right after it reads,
+	// as its address: instruction selection makes such a sum the access's own displacement (isel.maxon, Selector.fuses), so
+	// in the loop it costs nothing, and moved out of it it would hold a register through the whole loop.
+	function foldsIntoAccess(f ir.IrFunction, x ir.Instr, k Count, analysis Analysis, facts LoopFacts) returns bool
+		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binHasFail(x) then return false
+		if not self.isConstant(f, r: ir.binRight(x), analysis: analysis, facts: facts) and not self.isConstant(f, r: ir.binLeft(x), analysis: analysis, facts: facts) 'variable'
+			return false
+		end 'variable'
+		let next = plusOne(k)
+		if next >= f.instrs.count() or (try readCount.get(regIndex(x.dst)) otherwise panic("readCount: index out of range")) != 1 or not analysis.flow.defs.definedAt(regIndex(x.dst)) or next >= analysis.flow.segEndAt(analysis.flow.defs.segAt(regIndex(x.dst))) 'apart'
+			return false
+		end 'apart'
+		let op = f.instrs.get(next).op
+		if op == ir.Opcode.opVecLoad then return ir.vecLoadAddr(f.instrs.get(next)) == x.dst
+		if op == ir.Opcode.opVecStore then return ir.vecStoreAddr(f.instrs.get(next)) == x.dst
+		if op == ir.Opcode.opLoadAt then return ir.loadAtAddr(f.instrs.get(next)) == x.dst
+		if op == ir.Opcode.opStoreAt then return ir.storeAtAddr(f.instrs.get(next)) == x.dst
+		return false
+	end 'foldsIntoAccess'
+
+	// invariant is whether every operand of x is defined outside loop l, or is a constant, which a copy serves.
+	function invariant(mutates self, f ir.IrFunction, x ir.Instr, l Count, analysis Analysis, facts LoopFacts) returns bool
+		regs.clear()
+		ir.instrReads(f, x: x, out: regs)
+		for i in 0 upto regs.count() 'reads'
+			let r = regs.get(i)
+			if facts.loops.holds(l, node: try home.get(regIndex(r)) otherwise panic("home: index out of range")) and not self.isConstant(f, r: r, analysis: analysis, facts: facts) 'varies'
+				return false
+			end 'varies'
+		end 'reads'
+		return true
+	end 'invariant'
+
+	// isConstant is whether an instruction that motion.maxon calls constant defines r.
+	function isConstant(f ir.IrFunction, r ir.Reg, analysis Analysis, facts LoopFacts) returns bool
+		let at = analysis.flow.defs.instrAt(regIndex(r))
+		if at == ir.noDef then return false
+		return motionOf(f.instrAt(at as Count)) == Motion.constant
+	end 'isConstant'
+
+	// failStaysOut is whether the failure block of the check x is outside loop l and what it dominates reads only what is
+	// defined outside l, within maxFailPathSegments segments.
+	function failStaysOut(mutates self, f ir.IrFunction, x ir.Instr, l Count, analysis Analysis, facts LoopFacts) returns bool
+		let fail = analysis.flow.segBaseAt(ir.blockIndex(ir.failTarget(x)))
+		if facts.loops.holds(l, node: fail) then return false
+		stack.clear()
+		stack.push(fail)
+		var seen = 0 as Count
+		while stack.count() > 0 'walk'
+			let s = stack.pop()
+			seen = plusOne(seen)
+			if seen > maxFailPathSegments then return false
+			for i in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+				regs.clear()
+				ir.instrReads(f, x: f.instrAt(i), out: regs)
+				if not self.readsOutside(l, analysis: analysis, facts: facts) then return false
+			end 'instrs'
+			if not analysis.flow.endsInFailure(s) 'last'
+				regs.clear()
+				ir.termReads(f, t: f.blockAt(analysis.flow.segBlockAt(s)).term, out: regs)
+				if not self.readsOutside(l, analysis: analysis, facts: facts) then return false
+			end 'last'
+			for c in analysis.domStartAt(s) upto analysis.domStartAt(plusOne(s)) 'children'
+				let child = analysis.domChildAt(c)
+				stack.push(child)
+			end 'children'
+		end 'walk'
+		return true
+	end 'failStaysOut'
+
+	// readsOutside is whether every register in regs is defined outside loop l.
+	function readsOutside(l Count, analysis Analysis, facts LoopFacts) returns bool
+		for i in 0 upto regs.count() 'each'
+			if facts.loops.holds(l, node: try home.get(regIndex(regs.get(i))) otherwise panic("home: index out of range")) then return false
+		end 'each'
+		return true
+	end 'readsOutside'
+
+	// place makes the preheaders and moves each instruction to the preheader of the last loop it left, in the order it
+	// left that loop, with a copy of each constant it reads from inside that loop.
+	function place(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
+		editor.begin(f)
+		ir.resetCounts(chainStart, n: facts.loops.loopCount())
+		chainBlock.clear()
+		for l in 0 upto facts.loops.loopCount() 'loops'
+			if (try anyLeft.get(l) otherwise panic("anyLeft: index out of range")) 'some'
+				let ph = self.preheaderOf(f, l: l, analysis: analysis, facts: facts)
+				try preheader.set(l, value: ph) otherwise panic("preheader: index out of range")
+				self.chainGuards(f, l: l, ph: ph, analysis: analysis, facts: facts)
+			end 'some'
+		end 'loops'
+		names.clear()
+		for r in 0 upto f.regs.count() 'names'
+			names.push(ir.regOf(r))
+		end 'names'
+		for i in 0 upto order.count() 'order'
+			let k = try order.get(i) otherwise panic("order: index out of range")
+			if (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == plusOne(i) 'last'
+				let l = try (try target.get(k) otherwise panic("target: index out of range")) - 1 otherwise panic("opt: an instruction that moved has no loop")
+				self.move(f, k: k, l: l, analysis: analysis, facts: facts)
+			end 'last'
+		end 'order'
+		editor.finish(f)
+	end 'place'
+
+	// chainGuards makes the preheader chain of loop l from its preheader ph: each guard that moved ends the block before
+	// it, going on to a new block laid out before the header that ends as ph did, and the loop's own branch of it becomes
+	// a jump on.
+	function chainGuards(mutates self, mutates f ir.IrFunction, l Count, ph Count, analysis Analysis, facts LoopFacts)
+		let hb = analysis.flow.segBlockAt(facts.loops.headerAt(l))
+		try chainStart.set(l, value: chainBlock.count()) otherwise panic("chainStart: index out of range")
+		chainBlock.push(ph)
+		var last = ph
+		params.clear()
+		for g in (try guardFirst.get(l) otherwise panic("guardFirst: index out of range")) upto sum(try guardFirst.get(l) otherwise panic("guardFirst: index out of range"), b: try guardCount.get(l) otherwise panic("guardCount: index out of range")) 'guards'
+			let next = editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: f.blockAt(last).term.clone())
+			let on = ir.blockOf(next)
+			let branch = ir.newBranch(try guardCond.get(g) otherwise panic("guardCond: index out of range"), ifTrue: on, ifFalse: try guardFail.get(g) otherwise panic("guardFail: index out of range")) if (try guardContTrue.get(g) otherwise panic("guardContTrue: index out of range")) else ir.newBranch(try guardCond.get(g) otherwise panic("guardCond: index out of range"), ifTrue: try guardFail.get(g) otherwise panic("guardFail: index out of range"), ifFalse: on)
+			editor.retarget(f, b: last, t: branch)
+			editor.retarget(f, b: try guardBlock.get(g) otherwise panic("guardBlock: index out of range"), t: ir.newJumpWith(try guardCont.get(g) otherwise panic("guardCont: index out of range"), argsStart: ir.indexOf(try guardArgsStart.get(g) otherwise panic("guardArgsStart: index out of range")), argsCount: ir.indexOf(try guardArgsCount.get(g) otherwise panic("guardArgsCount: index out of range"))))
+			chainBlock.push(next)
+			last = next
+		end 'guards'
+	end 'chainGuards'
+
+	// move moves instruction k to the preheader of loop l, whose values then live across the loop.
+	function move(mutates self, mutates f ir.IrFunction, k Count, l Count, analysis Analysis, facts LoopFacts)
+		regs.clear()
+		ir.instrWrites(f.instrAt(k), out: regs)
+		for i in 0 upto regs.count() 'writes'
+			if regs.get(i) != ir.noReg then f.lengthen(regs.get(i))
+		end 'writes'
+		let into = try chainBlock.get(sum(try chainStart.get(l) otherwise panic("chainStart: index out of range"), b: try chainOf.get(k) otherwise panic("chainOf: index out of range"))) otherwise panic("chainBlock: index out of range")
+		self.appendToPreheader(f, x: f.instrAt(k).clone(), span: ir.spanAt(f, k: k), l: l, into: into, analysis: analysis, facts: facts)
+		editor.remove(k)
+	end 'move'
+
+	// appendToPreheader writes x, which leaves loop l, in the block into of its preheader chain, after a copy of each constant it reads from inside
+	// l: invariant lets such a read leave, and the constant's own definition stays where it is. Each keeps the span of what
+	// it moves or copies: x's is span.
+	function appendToPreheader(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, span ir.Word, l Count, into Count, analysis Analysis, facts LoopFacts)
+		let ph = into
+		regs.clear()
+		ir.instrReads(f, x: x, out: regs)
+		params.clear()
+		for i in 0 upto regs.count() 'reads'
+			let r = regs.get(i)
+			if facts.loops.holds(l, node: try home.get(regIndex(r)) otherwise panic("home: index out of range")) and (try names.get(regIndex(r)) otherwise panic("names: index out of range")) == r 'constant'
+				let def = try analysis.flow.defs.instrAt(regIndex(r)) as Count otherwise panic("opt: a constant with no definition")
+				let kind = f.regAt(regIndex(r))
+				let copy = f.newReg(kind)
+				names.push(copy)
+				var c = f.instrAt(def).clone()
+				c.dst = copy
+				editor.append(ph, x: c, span: ir.spanAt(f, k: def))
+				try names.set(regIndex(r), value: copy) otherwise panic("names: index out of range")
+				params.push(r)
+			end 'constant'
+		end 'reads'
+		var moved = x
+		if params.count() > 0 'renamed'
+			ir.renameInstrReads(moved, args: f.args, names: names)
+			for i in 0 upto params.count() 'reset'
+				let r = params.get(i)
+				try names.set(regIndex(r), value: r) otherwise panic("names: index out of range")
+			end 'reset'
+		end 'renamed'
+		editor.append(ph, x: moved, span: span)
+	end 'appendToPreheader'
+
+	// preheaderOf is the block before the header of loop l that runs once each time the loop is entered: the one block
+	// that enters it, when its only edge is to the header, or a block made for it on the edges that enter it.
+	function preheaderOf(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns Count
+		let head = facts.loops.headerAt(l)
+		let hb = analysis.flow.segBlockAt(head)
+		let header = ir.blockOf(hb)
+		stack.clear()
+		var edges = 0 as Count
+		for e in analysis.flow.predStartAt(head) upto analysis.flow.predStartAt(plusOne(head)) 'preds'
+			let p = analysis.flow.predAt(e)
+			if analysis.flow.reachedAt(p) and not facts.loops.holds(l, node: p) 'entering'
+				let pb = analysis.flow.segBlockAt(p)
+				if not self.listed(pb) 'new'
+					stack.push(pb)
+					editor.loadEdges(f, b: pb)
+					for edge in editor.edges.out 'count'
+						if edge == header then edges = plusOne(edges)
+					end 'count'
+				end 'new'
+			end 'entering'
+		end 'preds'
+		if edges == 1 and stack.count() == 1 and f.blockAt(stack.get(0)).term.kind == ir.TermKind.termJump 'own'
+			return stack.get(0)
+		end 'own'
+		let made = ir.blockOf(f.blocks.count())
+		if edges == 1 'oneEdge'
+			let pb = try stack.get(0) otherwise panic("stack: index out of range")
+			editor.loadEdges(f, b: pb)
+			var start = 0 as Count
+			var count = 0 as Count
+			for i in 0 upto editor.edges.out.count() 'find'
+				if editor.edges.outAt(i) == header 'in'
+					start = editor.edges.argsStartAt(i)
+					count = editor.edges.argsCountAt(i)
+					try editor.edges.out.set(i, value: made) otherwise panic("SuccessorVisitor.out: an index past the end")
+					try editor.edges.argsCount.set(i, value: 0) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
+				end 'in'
+			end 'find'
+			editor.storeEdges(f, b: pb)
+			params.clear()
+			return editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: ir.newJumpWith(header, argsStart: ir.indexOf(start), argsCount: ir.indexOf(count)))
+		end 'oneEdge'
+		params.clear()
+		for i in 0 upto f.blockAt(hb).paramCount 'params'
+			let p = f.blockParam(hb, i: i)
+			let kind = f.regAt(regIndex(p))
+			let r = f.newReg(kind)
+			params.push(r)
+		end 'params'
+		let argsAt = f.args.count()
+		f.args.append(params.clone())
+		for j in 0 upto stack.count() 'enter'
+			let pb = stack.get(j)
+			editor.loadEdges(f, b: pb)
+			for i in 0 upto editor.edges.out.count() 'edges'
+				if editor.edges.outAt(i) == header then try editor.edges.out.set(i, value: made) otherwise panic("SuccessorVisitor.out: an index past the end")
+			end 'edges'
+			editor.storeEdges(f, b: pb)
+		end 'enter'
+		return editor.addBlock(f, before: hb, params: params, start: 0, count: params.count(), t: ir.newJumpWith(header, argsStart: ir.indexOf(argsAt), argsCount: ir.indexOf(params.count())))
+	end 'preheaderOf'
+
+	function listed(b Count) returns bool
+		for i in 0 upto stack.count() 'each'
+			if stack.get(i) == b then return true
+		end 'each'
+		return false
+	end 'listed'
+end 'Licm'
+
+// boxRead is the array whose box x reads the header of, or ir.noReg.
+function boxRead(x ir.Instr) returns ir.Reg
+	if x.op == ir.Opcode.opBuffer then return ir.bufferSrc(x)
+	if x.op == ir.Opcode.opLength and ir.lengthOf(x) == ir.Collection.collectionArray then return ir.lengthSrc(x)
+	return ir.noReg
+end 'boxRead'

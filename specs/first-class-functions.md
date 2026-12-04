@@ -232,12 +232,12 @@ the rules.
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
 	let f = double
-	return f(21)
+	return try f(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -248,6 +248,7 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -255,11 +256,11 @@ function apply(f UnaryOp, x Integer) returns Integer
 end 'apply'
 
 function triple(n Integer) returns Integer
-	return n * 3
+	return try n * 3 otherwise panic("out of range")
 end 'triple'
 
 function main() returns ExitCode
-	return apply(triple, x: 10)
+	return try apply(triple, x: 10) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -272,8 +273,8 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	let f = function(x Integer) gives x * 5
-	return f(8)
+	let f = function(x Integer) gives try x * 5 otherwise panic("out of range")
+	return try f(8) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -284,6 +285,7 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -291,7 +293,7 @@ function apply(f UnaryOp, x Integer) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	return apply(function(n Integer) gives n + 7, x: 10)
+	return try apply(function(n Integer) gives try n + 7 otherwise panic("out of range"), x: 10) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -302,6 +304,7 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias BinaryOp = function(Integer, Integer) returns Integer
 
 function calculate(f BinaryOp, a Integer, b Integer) returns Integer
@@ -309,11 +312,11 @@ function calculate(f BinaryOp, a Integer, b Integer) returns Integer
 end 'calculate'
 
 function add(x Integer, y Integer) returns Integer
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
-	return calculate(add, a: 15, b: 27)
+	return try calculate(add, a: 15, b: 27) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -326,11 +329,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function triple(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'triple'
 
 function main() returns ExitCode
@@ -338,7 +341,7 @@ function main() returns ExitCode
 	let a = f(10)
 	f = triple
 	let b = f(10)
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -349,10 +352,11 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -360,7 +364,7 @@ function apply(f UnaryOp, x Integer) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	return apply(double, x: 21)
+	return try apply(double, x: 21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -371,10 +375,11 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias BinaryOp = function(Integer, Integer) returns Integer
 
 function add(x Integer, y Integer) returns Integer
-	return x + y
+	return try x + y otherwise panic("out of range")
 end 'add'
 
 function compute(f BinaryOp, a Integer, b Integer) returns Integer
@@ -382,7 +387,7 @@ function compute(f BinaryOp, a Integer, b Integer) returns Integer
 end 'compute'
 
 function main() returns ExitCode
-	return compute(add, a: 15, b: 27)
+	return try compute(add, a: 15, b: 27) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -393,6 +398,7 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -400,7 +406,7 @@ function apply(f UnaryOp, x Integer) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	return apply(function(n Integer) gives n + 5, x: 37)
+	return try apply(function(n Integer) gives try n + 5 otherwise panic("out of range"), x: 37) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -411,10 +417,11 @@ end 'main'
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function pickDouble() returns UnaryOp
@@ -423,7 +430,7 @@ end 'pickDouble'
 
 function main() returns ExitCode
 	let f = pickDouble()
-	return f(21)
+	return try f(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -439,6 +446,7 @@ declaration is known.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -450,11 +458,11 @@ function driver() returns Integer
 end 'driver'
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function main() returns ExitCode
-	return driver()
+	return try driver() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -469,6 +477,7 @@ correctly.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(x Integer, f UnaryOp) returns Integer
@@ -484,15 +493,15 @@ function useTrip() returns Integer
 end 'useTrip'
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function trip(n Integer) returns Integer
-	return n * 3
+	return try n * 3 otherwise panic("out of range")
 end 'trip'
 
 function main() returns ExitCode
-	return useDbl() - useTrip()
+	return try useDbl() - useTrip() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -537,6 +546,7 @@ end 'Sorter'
 
 // --- file: main.maxon
 typealias Number = int(i64.min to i64.max)
+
 typealias NumberSorter = Sorter with Number
 
 function pickLarger(a Number, b Number) returns Number
@@ -574,8 +584,8 @@ typealias Integer = int(i64.min to i64.max)
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
-		return Self{value: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Holder'
 
@@ -593,11 +603,13 @@ export extension Holder
 end 'Holder'
 
 typealias IntHolder = Holder with Integer
+
 typealias FlagHolder = Holder with bool
+
 typealias TextHolder = Holder with String
 
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function flip(b bool) returns bool
@@ -635,11 +647,10 @@ taking it is called on an instance with a closure over that instance's own type.
 ```maxon
 type Cell uses T
 	export var v as T
-
 	typealias Pick = function(Self) returns T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
 	function through(p Pick) returns T
@@ -651,7 +662,7 @@ typealias StrCell = Cell with String
 
 function main() returns ExitCode
 	let c = StrCell.make("picked")
-	print("{c.through(function(x StrCell) gives x.v)}\n")
+	print("{c.through(function(x StrCell) gives x.v.clone())}\n")
 	return 0
 end 'main'
 ```
@@ -678,8 +689,8 @@ end 'Shade'
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
-		return Self{value: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Holder'
 
@@ -733,24 +744,25 @@ end 'Container'
 extension Container
 	export typealias ItemPredicate = function(Item) returns bool
 
-	function checkOnly(p ItemPredicate) returns bool
+	function checkOnly(p ItemPredicate) returns bool where Item implements Droppable
 		return p(self.only())
 	end 'checkOnly'
 end 'Container'
 
-type Bag uses Element implements Container with Element
+type Bag uses Element implements Container with Element where Element implements Copyable
 	export var value as Element
 
-	static function create(v Element) returns Self
-		return Self{value: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 
 	function only() returns Element
-		return self.value
+		return self.value.clone()
 	end 'only'
 end 'Bag'
 
 typealias IntBag = Bag with Integer
+
 typealias TextBag = Bag with String
 
 function isBig(n Integer) returns bool
@@ -776,6 +788,7 @@ true false
 ```
 
 <!-- test: first-class-function.error.alias-over-a-type-parameter-named-outside-an-instantiation -->
+<!-- skip: language difference: a typealias that an extension of a generic type declares over its type parameter is not a name at file scope, so naming it there is an unknown type (E3011), where maxon reaches the alias and refuses it at the door (E3005) (README, Where it differs from Maxon: A typealias of an extension is a member of the type) -->
 The over-acceptance guard, and the one thing about this alias that stays unrepresentable. A nested
 `typealias` is published under its BARE name as well as under `<Type>.<member>`, so `Transform` can be
 written at FILE SCOPE — where there is no receiver, no instantiation and therefore nothing to bind `Element`
@@ -829,8 +842,8 @@ typealias Integer = int(i64.min to i64.max)
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
-		return Self{value: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Holder'
 
@@ -843,10 +856,11 @@ export extension Holder
 end 'Holder'
 
 typealias IntHolder = Holder with Integer
+
 typealias TextHolder = Holder with String
 
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function shout(s String) returns String
@@ -876,23 +890,24 @@ parameter gets, reached from a different producer.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
 	let h = Handler.create(double)
-	return h.op(21)
+	return try h.op(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -905,24 +920,25 @@ the local is callable.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
 	let h = Handler.create(double)
 	let f = h.op
-	return f(21)
+	return try f(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -935,18 +951,19 @@ returned from a function.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -961,7 +978,7 @@ function main() returns ExitCode
 	let h = Handler.create(double)
 	let viaArg = apply(h.op, x: 10)
 	let returned = pick(h)
-	return viaArg + returned(11)
+	return try viaArg + returned(11) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -973,12 +990,13 @@ A method dispatches through its own function-typed field with `self.op(...)`.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 
@@ -988,12 +1006,12 @@ type Handler
 end 'Handler'
 
 function triple(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'triple'
 
 function main() returns ExitCode
 	let h = Handler.create(triple)
-	return h.run(14)
+	return try h.run(14) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1005,12 +1023,13 @@ The receiver of a field call may itself be reached through a field chain.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
@@ -1019,17 +1038,17 @@ type Outer
 	export var inner as Handler
 
 	static function create(inner Handler) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Outer'
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
 	let o = Outer.create(Handler.create(double))
-	return o.inner.op(21)
+	return try o.inner.op(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1043,12 +1062,13 @@ takes: each entry stores a function, and driving the table calls it for its effe
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Pass = function(Integer)
 
 type PassEntry
 	export var run as Pass
 
-	static function create(run Pass) returns Self
+	static function create(consumes run Pass) returns Self
 		return Self{run: run}
 	end 'create'
 end 'PassEntry'
@@ -1064,14 +1084,12 @@ function narrow(x Integer)
 end 'narrow'
 
 function main() returns ExitCode
-	let passes = PassArray.create(0)
+	var passes = PassArray.create(0)
 	passes.push(PassEntry.create(widen))
 	passes.push(PassEntry.create(narrow))
-
 	for p in passes 'drive'
 		p.run(7)
 	end 'drive'
-
 	return 0
 end 'main'
 ```
@@ -1089,10 +1107,11 @@ without binding it first.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function pick() returns UnaryOp
@@ -1100,7 +1119,7 @@ function pick() returns UnaryOp
 end 'pick'
 
 function main() returns ExitCode
-	return pick()(21)
+	return try pick()(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1108,12 +1127,14 @@ end 'main'
 ```
 
 <!-- test: first-class-function.void-value-called-as-statement -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A VOID function value is called at STATEMENT position, for its effect, with no result to bind — the
 call the statement position exists for, and the shape a table of void callbacks is driven by. The
 statement-position call path sends a function-typed local's name to the same indirect-call lowering the
 expression position uses; treated as a direct callee it would be E3004 ("call to undefined function"). The side effect (two increments of a shared cell
 passed to the callback) proves the call actually RAN, not merely that it compiled — a no-op would return 0.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
 
 function bump(sideEffect Cell)
@@ -1141,13 +1162,13 @@ value-returning DIRECT call does there. Discarding the first result must not dis
 typealias Integer = int(i64.min to i64.max)
 
 function inc(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'inc'
 
 function main() returns ExitCode
 	let f = inc
 	f(10)
-	return f(41)
+	return try f(41) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1178,13 +1199,16 @@ the postfix expression and applies the trailing `(args)` through the SAME indire
 `(` becomes a call statement — a bare field read (`h.op`) is not a statement and stays an error.
 
 <!-- test: first-class-function.field-void-called-as-statement -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A VOID function-typed FIELD called at STATEMENT position, for its effect — the shape a table of
 callbacks or compiler passes keyed by a struct field is driven by, each entry a function value called for
 effect. The statement dispatcher parses `h.op` as a field load and applies the trailing call through the
 indirect-call lowering. The side effect (two
 increments of a shared cell passed to the callback) proves the call RAN — a no-op would return 0.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
+
 typealias Task = function(Cell)
 
 type Holder
@@ -1219,24 +1243,25 @@ is dropped, `h.op(41)` yields 42.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function inc(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'inc'
 
 function main() returns ExitCode
 	let h = Handler.create(inc)
 	h.op(10)
-	return h.op(41)
+	return try h.op(41) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1244,11 +1269,14 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-two-fields-called-as-statements -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A struct with TWO function-typed fields, each called at statement position. Each call must dispatch through
 its OWN field — `p.first` runs `bumpA` (+10) and `p.second` runs `bumpB` (+4) — so the total is 14 only when
 the two field loads are not confused.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
+
 typealias Task = function(Cell)
 
 type Pair
@@ -1284,11 +1312,14 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-nested-void-called-as-statement -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 The receiver of a field call may itself be reached through a field CHAIN. `o.inner.op()` resolves the chain
 to the function-typed field and applies the trailing call for effect — the statement-position twin of the
 value-position `o.inner.op(21)`. The side effect (two increments) proves it ran.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
+
 typealias Task = function(Cell)
 
 type Holder
@@ -1325,12 +1356,15 @@ end 'main'
 ```
 
 <!-- test: first-class-function.call-result-called-as-statement -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A call whose RESULT is a function value is itself called at statement position, for its effect. `pickBump()`
 yields the `bump` function and the trailing `()` calls it — the statement-position twin of the value-position
 `pick()(21)`, and the chaining `parsePostfix` already does in expression position. The side effect (two
 increments) proves both hops ran.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with FullRangeInt
+
 typealias Task = function(Cell)
 
 function bump(sideEffect Cell)
@@ -1364,7 +1398,7 @@ typealias Msg = function() returns String
 type Holder
 	export var op as Msg
 
-	static function create(op Msg) returns Self
+	static function create(consumes op Msg) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Holder'
@@ -1385,23 +1419,25 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-read-statement-still-errors -->
+<!-- positions: moved -->
 The over-acceptance guard for a postfix callee: ONLY a postfix FOLLOWED BY `(` becomes a call statement. A
 bare function-typed field READ (`h.op` with no `(`) is not a call and not a statement, so it is an
 unsupported-statement error.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function inc(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'inc'
 
 function main() returns ExitCode
@@ -1428,16 +1464,16 @@ type Counter
 		return Self{n: 0}
 	end 'create'
 
-	function tick()
-		self.n = self.n + 3
+	function tick(mutates self)
+		self.n = try self.n + 3 otherwise panic("out of range")
 	end 'tick'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create()
+	var c = Counter.create()
 	c.tick()
 	c.tick()
-	return c.n as ExitCode
+	return try c.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1450,12 +1486,13 @@ signature travels with the type, not with the file that reads it.
 ```maxon
 // --- file: handler.maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 
@@ -1466,7 +1503,7 @@ end 'Handler'
 
 // --- file: main.maxon
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function pick(h Handler) returns UnaryOp
@@ -1478,7 +1515,7 @@ function main() returns ExitCode
 	let viaField = h.op(10)
 	let viaSelf = h.run(5)
 	let f = pick(h)
-	return viaField + viaSelf + f(1)
+	return try viaField + viaSelf + f(1) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1491,19 +1528,20 @@ function-typed field and called like any other. It is what a table of handlers i
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function main() returns ExitCode
-	let h = Handler.create(function(n Integer) gives n * 2)
-	return h.op(21)
+	let h = Handler.create(function(n Integer) gives try n * 2 otherwise panic("out of range"))
+	return try h.op(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1523,25 +1561,26 @@ A capturing closure stored into a function-typed FIELD is called through it; the
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
-	let h = Handler.create(double)
+	var h = Handler.create(double)
 	let bump = 20
-	h.op = function(n Integer) gives n + bump
-	return h.op(22)
+	h.op = function(n Integer) gives try n + bump otherwise panic("out of range")
+	return try h.op(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1553,19 +1592,20 @@ A capturing closure stored at CONSTRUCTION (`Self{op: closure}`) outlives the fa
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
 	static function trap(bump Integer) returns Self
-		return Self{op: function(n Integer) gives n + bump}
+		return Self{op: function(n Integer) gives try n + bump otherwise panic("out of range")}
 	end 'trap'
 end 'Handler'
 
 function main() returns ExitCode
 	let h = Handler.trap(20)
-	return h.op(22)
+	return try h.op(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1577,16 +1617,17 @@ RETURNING a capturing closure hands its environment to the caller: `makeAdder`'s
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function makeAdder(bump Integer) returns UnaryOp
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	return f
 end 'makeAdder'
 
 function main() returns ExitCode
 	let add = makeAdder(20)
-	return add(22)
+	return try add(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1600,19 +1641,17 @@ A capturing closure in an array literal is owned by the array, beside a plain fu
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
 	let bump = 20
-	let ops = [double, function(n Integer) gives n + bump]
+	let ops = [double, function(n Integer) gives try n + bump otherwise panic("out of range")]
 	var total = 0 as Integer
-
 	for op in ops 'each'
-		total = total + op(11)
+		total = try total + op(11) otherwise panic("out of range")
 	end 'each'
-
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1624,6 +1663,7 @@ A capturing closure rides in a union PAYLOAD out of the frame that built it and 
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 union Action
@@ -1632,13 +1672,13 @@ union Action
 end 'Action'
 
 function make(bump Integer) returns Action
-	return Action.run(function(n Integer) gives n + bump)
+	return Action.run(function(n Integer) gives try n + bump otherwise panic("out of range"))
 end 'make'
 
 function main() returns ExitCode
 	let a = make(20)
 	match a 'go'
-		run(op) then return op(22)
+		run(op) then return try op(22) as ExitCode otherwise panic("out of range")
 		idle then return 1
 	end 'go'
 end 'main'
@@ -1652,10 +1692,11 @@ A capturing closure stored into a payload is owned by the union's box, and the b
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 union Action
@@ -1666,10 +1707,9 @@ end 'Action'
 function main() returns ExitCode
 	let bump = 20
 	var a = Action.run(double)
-	a = Action.run(function(n Integer) gives n + bump)
-
+	a = Action.run(function(n Integer) gives try n + bump otherwise panic("out of range"))
 	match a 'call'
-		run(op) then return op(22)
+		run(op) then return try op(22) as ExitCode otherwise panic("out of range")
 		idle then return 1
 	end 'call'
 end 'main'
@@ -1686,6 +1726,7 @@ it.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -1694,9 +1735,9 @@ end 'apply'
 
 function main() returns ExitCode
 	let bump = 20
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	let direct = f(2)
-	return apply(f, x: 20) + direct
+	return try apply(f, x: 20) + direct otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1708,21 +1749,22 @@ A callee that STORES the closure it is handed keeps it: the struct field owns a 
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function main() returns ExitCode
 	let bump = 20
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	let h = Handler.create(f)
-	return h.op(21)
+	return try h.op(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1734,17 +1776,18 @@ A callee that RETURNS the closure it is handed gives the caller a reference of i
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
-function identity(f UnaryOp) returns UnaryOp
+function identity(consumes f UnaryOp) returns UnaryOp
 	return f
 end 'identity'
 
 function main() returns ExitCode
 	let bump = 20
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	let g = identity(f)
-	return g(21)
+	return try g(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1761,6 +1804,7 @@ It is a RUN and not a compile: the answer proves the closure record, and the cap
 the whole chain.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function ping(f UnaryOp, n Integer) returns Integer
@@ -1771,12 +1815,12 @@ function ping(f UnaryOp, n Integer) returns Integer
 end 'ping'
 
 function pong(f UnaryOp, n Integer) returns Integer
-	return ping(f, n: n - 1)
+	return ping(f, n: try n - 1 otherwise panic("out of range"))
 end 'pong'
 
 function main() returns ExitCode
 	let bump = 20
-	return ping(function(n Integer) gives n + bump, n: 5) as ExitCode
+	return try ping(function(n Integer) gives try n + bump otherwise panic("out of range"), n: 5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1787,32 +1831,33 @@ end 'main'
 Three hops of pass-down ending in a callee that stores the closure: the stored closure is called after every hop has returned.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
-function hop3(f UnaryOp) returns Handler
+function hop3(consumes f UnaryOp) returns Handler
 	return Handler.create(f)
 end 'hop3'
 
-function hop2(f UnaryOp) returns Handler
+function hop2(consumes f UnaryOp) returns Handler
 	return hop3(f)
 end 'hop2'
 
-function hop1(f UnaryOp) returns Handler
+function hop1(consumes f UnaryOp) returns Handler
 	return hop2(f)
 end 'hop1'
 
 function main() returns ExitCode
 	let bump = 20
-	let h = hop1(function(n Integer) gives n + bump)
-	return h.op(21) as ExitCode
+	let h = hop1(function(n Integer) gives try n + bump otherwise panic("out of range"))
+	return try h.op(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1823,31 +1868,32 @@ end 'main'
 A cycle whose store is inside it: `ping` and `pong` call each other and `ping` stores the closure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Holder
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Holder'
 
-function ping(f UnaryOp, n Integer) returns Holder
+function ping(consumes f UnaryOp, n Integer) returns Holder
 	if n <= 0 'done'
 		return Holder.create(f)
 	end 'done'
 	return pong(f, n: n - 1)
 end 'ping'
 
-function pong(f UnaryOp, n Integer) returns Holder
-	return ping(f, n: n - 1)
+function pong(consumes f UnaryOp, n Integer) returns Holder
+	return ping(f, n: try n - 1 otherwise panic("out of range"))
 end 'pong'
 
 function main() returns ExitCode
 	let bump = 20
-	let h = pong(function(n Integer) gives n + bump, n: 5)
-	return h.op(21) as ExitCode
+	let h = pong(function(n Integer) gives try n + bump otherwise panic("out of range"), n: 5)
+	return try h.op(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1869,22 +1915,18 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let bump = 5
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	var total = 0 as Integer
-
 	total = total + f(1)
-
 	if total > 0 'taken'
-		total = total + f(10)
+		total = try total + f(10) otherwise panic("out of range")
 	end 'taken'
-
 	var i = 0 as Integer
 	while i < 2 'loop'
-		total = total + f(100)
+		total = try total + f(100) otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1914,18 +1956,16 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let bump = 5 as Integer
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	var i = 0 as Integer
 	var acc = 0 as Integer
-
 	while i < 5 'loop'
 		let r = f(i)
 		print("i={i} -> {r}\n")
-		acc = acc + r
+		acc = try acc + r otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-
-	return acc as ExitCode
+	return try acc as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1948,6 +1988,7 @@ iteration reading dead memory.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -1956,16 +1997,14 @@ end 'apply'
 
 function main() returns ExitCode
 	let bump = 5 as Integer
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	var i = 0 as Integer
 	var acc = 0 as Integer
-
 	while i < 5 'loop'
-		acc = acc + apply(f, x: i)
+		acc = try acc + apply(f, x: i) otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-
-	return acc as ExitCode
+	return try acc as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1979,6 +2018,7 @@ captures, so the callee reads `bump` whichever call shape delivered it.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 enum ApplyError implements Error
@@ -1989,18 +2029,15 @@ function applyChecked(f UnaryOp, n Integer) returns Integer throws ApplyError
 	if n < 0 'guard'
 		throw ApplyError.negative
 	end 'guard'
-
 	return f(n)
 end 'applyChecked'
 
 function main() returns ExitCode
 	let bump = 5 as Integer
-	let f = function(n Integer) gives n + bump
-
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	let ok = try applyChecked(f, n: 10) otherwise 0
 	let bad = try applyChecked(f, n: -1) otherwise 99
-
-	return (ok + bad) as ExitCode
+	return try (ok + bad) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2023,19 +2060,15 @@ typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	var total = 0 as Integer
 	var i = 0 as Integer
-
 	while i < 5 'l'
-		let bump = i * 10
-		let f = function(n Integer) gives n + bump
-
+		let bump = try i * 10 otherwise panic("out of range")
+		let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 		if true 'inner'
-			total = total + f(1)
+			total = try total + f(1) otherwise panic("out of range")
 		end 'inner'
-
 		i = i + 1
 	end 'l'
-
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2049,27 +2082,28 @@ plain function reference through a parameter that happens to share the name, and
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Handler'
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function usesClosure(bump Integer) returns Integer
-	let op = function(n Integer) gives n + bump
+	let op = function(n Integer) gives try n + bump otherwise panic("out of range")
 	return op(1)
 end 'usesClosure'
 
-function storeIt(h Handler, op UnaryOp) returns Handler
-	let hh = h
+function storeIt(h Handler, consumes op UnaryOp) returns Handler
+	var hh = h.clone()
 	hh.op = op
 	return hh
 end 'storeIt'
@@ -2077,7 +2111,7 @@ end 'storeIt'
 function main() returns ExitCode
 	let h = Handler.create(double)
 	let h2 = storeIt(h, op: double)
-	return h2.op(20) + usesClosure(1)
+	return try h2.op(20) + usesClosure(1) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2090,15 +2124,16 @@ static record that no drop releases.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function pick() returns UnaryOp
-	return function(n Integer) gives n * 2
+	return function(n Integer) gives try n * 2 otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
 	let f = pick()
-	return f(21)
+	return try f(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2111,6 +2146,7 @@ matched back out.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 union Action
@@ -2119,7 +2155,7 @@ union Action
 end 'Action'
 
 function make() returns Action
-	return Action.run(function(n Integer) gives n + 1)
+	return Action.run(function(n Integer) gives try n + 1 otherwise panic("out of range"))
 end 'make'
 
 function main() returns ExitCode
@@ -2139,17 +2175,18 @@ A capturing closure as a ternary ARM merges with the other arm and is returned o
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function makeAdder(bump Integer) returns UnaryOp
-	let inc = function(n Integer) gives n + bump
-	let dbl = function(n Integer) gives n * 2
+	let inc = function(n Integer) gives try n + bump otherwise panic("out of range")
+	let dbl = function(n Integer) gives try n * 2 otherwise panic("out of range")
 	return inc if bump > 0 else dbl
 end 'makeAdder'
 
 function main() returns ExitCode
 	let f = makeAdder(20)
-	return f(22)
+	return try f(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2163,14 +2200,14 @@ A capturing closure merged through a ternary and called in the same frame.
 typealias Integer = int(i64.min to i64.max)
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function main() returns ExitCode
 	let bump = 20
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	let h = f if bump > 0 else dbl
-	return h(22)
+	return try h(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2184,18 +2221,18 @@ A capturing closure as a `gives` arm of a match expression merges with the other
 typealias Integer = int(i64.min to i64.max)
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function main() returns ExitCode
 	let bump = 20
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	let sel = 1 as Integer
 	let h = match sel 'pick'
 		1 gives f
 		default gives dbl
 	end 'pick'
-	return h(22)
+	return try h(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2207,10 +2244,11 @@ A capturing closure as an `otherwise` fallback: the call throws, so the merge ta
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 enum E implements Error
@@ -2226,9 +2264,9 @@ end 'pick'
 
 function main() returns ExitCode
 	let bump = 20
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	let h = try pick(-1) otherwise f
-	return h(22) as ExitCode
+	return try h(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2240,14 +2278,15 @@ Returning a capturing closure from a block other than the one that bound it.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function makeAdder(bump Integer) returns UnaryOp
-	let f = function(n Integer) gives n + bump
+	let f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	if bump > 0 'guard'
 		return f
 	end 'guard'
@@ -2256,7 +2295,7 @@ end 'makeAdder'
 
 function main() returns ExitCode
 	let add = makeAdder(20)
-	return add(22)
+	return try add(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2272,10 +2311,10 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let c = 1
-	let twice = function(n Integer) gives n * 2
-	let thrice = function(n Integer) gives n * 3
+	let twice = function(n Integer) gives try n * 2 otherwise panic("out of range")
+	let thrice = function(n Integer) gives try n * 3 otherwise panic("out of range")
 	let h = twice if c > 0 else thrice
-	return h(21)
+	return try h(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2289,6 +2328,7 @@ else. This is a TYPE rule: it fires for a plain top-level function that captures
 would fire just the same if closures did not exist.
 
 <!-- test: first-class-function.function-value-into-int-local-errors -->
+<!-- positions: moved -->
 The same rule for a LOCAL. The value is never read, so nothing downstream would report the mismatch:
 without this rule the whole program would compile CLEAN.
 ```maxon
@@ -2296,7 +2336,7 @@ without this rule the whole program would compile CLEAN.
 typealias Integer = int(i64.min to i64.max)
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function main() returns ExitCode
@@ -2327,6 +2367,7 @@ error E3005: specs/first-class-functions/first-class-function.capturing-closure-
 ```
 
 <!-- test: first-class-function.function-value-returned-as-int-errors -->
+<!-- positions: moved -->
 The RETURN position reaches the same mismatch by a different road: the numeric widening table
 answers only for numeric kinds, so the return check asks the type rule first, and a function kind
 gets the worded type error rather than falling off the table as an E9001 "Unhandled cast
@@ -2336,7 +2377,7 @@ combination: Function -> Integer".
 typealias Integer = int(i64.min to i64.max)
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function bad() returns Integer
@@ -2344,7 +2385,7 @@ function bad() returns Integer
 end 'bad'
 
 function main() returns ExitCode
-	return bad() as ExitCode
+	return try bad() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2352,6 +2393,7 @@ error E3005: specs/first-class-functions/first-class-function.function-value-ret
 ```
 
 <!-- test: first-class-function.function-value-as-arg-errors -->
+<!-- positions: moved -->
 The CALL-ARGUMENT position reaches the same type rule through `SemanticCheck.checkArgTypes`. Without a
 test here a sabotage of the `functionIntoNonFunction` routing at that site stays green — the condition
 is single-homed (`checkDeclaredType`), and this case is what pins the ROUTE.
@@ -2360,7 +2402,7 @@ is single-homed (`checkDeclaredType`), and this case is what pins the ROUTE.
 typealias Integer = int(i64.min to i64.max)
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function takesInt(n Integer) returns Integer
@@ -2376,6 +2418,7 @@ error E3005: specs/first-class-functions/first-class-function.function-value-as-
 ```
 
 <!-- test: first-class-function.function-value-into-field-errors -->
+<!-- positions: moved -->
 The FIELD-STORE position (`b.slot = dbl`, a struct field holding a non-function). This case is what pins
 the field-store `functionIntoNonFunction` arm; nothing else in the suite reaches it.
 ```maxon
@@ -2391,7 +2434,7 @@ type Box
 end 'Box'
 
 function dbl(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'dbl'
 
 function main() returns ExitCode
@@ -2444,10 +2487,11 @@ error E3101: specs/first-class-functions/first-class-function.throwing-function-
 The guard above is about `throws` and nothing else — an ordinary function value is untouched.
 ```maxon
 typealias Num = int(0 to 200)
+
 typealias Op = function(Num) returns Num
 
 function double(a Num) returns Num
-	return a * 2
+	return try a * 2 otherwise panic("out of range")
 end 'double'
 
 function apply(f Op, x Num) returns Num
@@ -2471,14 +2515,16 @@ closure that calls it. A base that declares no such method is refused for what i
 `.min` and `.max`, and any other base is told it has no such member.
 
 <!-- test: error.static-method-of-a-plain-type-is-not-a-function-value -->
+<!-- positions: moved -->
 A static method of a plain type passed where a function is wanted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Transform = function(Integer) returns Integer
 
 type Ops
 	static function twice(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 end 'Ops'
 
@@ -2495,6 +2541,7 @@ error E2078: specs/first-class-functions/error.static-method-of-a-plain-type-is-
 ```
 
 <!-- test: error.static-method-of-a-generic-instance-alias-is-not-a-function-value -->
+<!-- positions: moved -->
 The base is a `typealias` of a generic instance, so the declaration lives on the generic type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2502,8 +2549,8 @@ typealias Integer = int(i64.min to i64.max)
 type Holder uses T
 	var item as T
 
-	static function pick(a T, b T) returns T
-		return a
+	static function pick(a T, b T) returns T where T implements Copyable
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
@@ -2519,6 +2566,7 @@ error E2078: specs/first-class-functions/error.static-method-of-a-generic-instan
 ```
 
 <!-- test: error.static-method-of-a-bare-generic-type-is-not-a-function-value -->
+<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (README, Where it differs from Maxon: a generic type is named with its arguments) -->
 The base is the generic type itself.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2585,14 +2633,16 @@ error E2078: specs/first-class-functions/error.static-method-named-like-a-bound-
 ```
 
 <!-- test: error.static-method-through-self-is-not-a-function-value -->
+<!-- positions: moved -->
 `Self` denotes the enclosing type, so the sentence names it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Transform = function(Integer) returns Integer
 
 type Ops
 	static function twice(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 
 	static function chosen() returns Transform
@@ -2610,6 +2660,7 @@ error E2078: specs/first-class-functions/error.static-method-through-self-is-not
 ```
 
 <!-- test: error.static-method-through-self-in-a-generic-body-is-not-a-function-value -->
+<!-- positions: moved -->
 Inside the body of a generic type, `Self` names the generic base itself.
 ```maxon
 type Box uses T
@@ -2630,6 +2681,7 @@ type Box uses T
 end 'Box'
 
 typealias Small = int(0 to 65535)
+
 typealias SmallBox = Box with Small
 
 function main() returns ExitCode
@@ -2643,6 +2695,7 @@ error E2078: <fragment>:14:16: 'Self.width' is a method, and a method is not a f
 ```
 
 <!-- test: error.static-method-through-a-directory-is-not-a-function-value -->
+<!-- positions: moved -->
 The type is named through the directory that declares it.
 ```maxon
 // --- file: lib/ops.maxon
@@ -2650,7 +2703,7 @@ export typealias Quantity = int(0 to 200)
 
 export type Ops
 	export static function twice(n Quantity) returns Quantity
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 end 'Ops'
 
@@ -2673,11 +2726,12 @@ error E2078: <fragment>:19:23: 'lib.Ops.twice' is a method, and a method is not 
 The cure the sentence offers runs, and a sized type still reads its bounds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Transform = function(Integer) returns Integer
 
 type Ops
 	static function twice(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 end 'Ops'
 
@@ -2696,6 +2750,7 @@ end 'main'
 ```
 
 <!-- test: error.a-method-name-on-a-ranged-alias-is-a-missing-member -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name of another module's alias is an undefined name here (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The bare name means the author's ranged alias, which declares no members, even though the library's type of
 that name declares `stdin`.
 ```maxon
@@ -2713,6 +2768,7 @@ error E2073: app/<fragment>:7:18: 'Console' is a ranged alias and has no member 
 ```
 
 <!-- test: error.an-instance-method-read-through-its-type-is-not-a-function-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2720,7 +2776,7 @@ type Adder
 	var n as Integer
 
 	function bump(by Integer) returns Integer
-		return n + by
+		return try n + by otherwise panic("out of range")
 	end 'bump'
 end 'Adder'
 
@@ -2734,12 +2790,13 @@ error E2078: <fragment>:13:16: 'Adder.bump' is an instance method, and a method 
 ```
 
 <!-- test: error.assigning-to-a-method-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Ops
 	static function twice(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 end 'Ops'
 
@@ -2779,6 +2836,7 @@ error E2078: <fragment>:3:16: 'float.fromString' is a method, and a method is no
 ```
 
 <!-- test: error.a-primitive-static-byte-is-not-a-function-value -->
+<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (README, Where it differs from Maxon: sizeof) -->
 ```maxon
 function main() returns ExitCode
 	let f = byte.fromString
@@ -2809,6 +2867,7 @@ error E2078: <fragment>:11:14: 'int.make' is a method, and a method is not a fun
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-is-not-a-function-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2833,14 +2892,14 @@ type Widget implements Maker
 	end 'id'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	let f = T.make
 	return x.id()
 end 'build'
 
 function main() returns ExitCode
 	let w = Widget.create(1)
-	return build(w) as ExitCode
+	return try build(w) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2848,6 +2907,7 @@ error E2078: <fragment>:26:12: 'T.make' is a requirement of 'Maker', and a requi
 ```
 
 <!-- test: error.an-unknown-member-of-a-type-parameter-is-refused -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2867,14 +2927,14 @@ type Widget implements Maker
 	end 'id'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	let f = T.nope
 	return x.id()
 end 'build'
 
 function main() returns ExitCode
 	let w = Widget.create(1)
-	return build(w) as ExitCode
+	return try build(w) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -2912,13 +2972,14 @@ error E2078: <fragment>:11:13: 'u8.parse' is a method, and a method is not a fun
 ```
 
 <!-- test: error.a-static-of-a-directory-qualified-generic-alias-is-not-a-function-value -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib/holder.maxon
 export type Holder uses T
 	export var item as T
 
-	export static function pick(a T, b T) returns T
-		return a
+	export static function pick(a T, b T) returns T where T implements Copyable
+		return a.clone()
 	end 'pick'
 end 'Holder'
 
@@ -2935,12 +2996,13 @@ error E2078: <fragment>:15:25: 'lib.FlagHolder.pick' is a method, and a method i
 ```
 
 <!-- test: error.a-static-read-at-module-scope-is-not-a-function-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Ops
 	static function twice(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 end 'Ops'
 
@@ -2974,8 +3036,10 @@ error E3008: <fragment>:11:18: function 'lib.Ops.twice' is not exported
 ```
 
 <!-- test: error.a-container-alias-create-is-not-a-function-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Numbers = Array with Integer
 
 function main() returns ExitCode
@@ -3022,6 +3086,7 @@ error E2073: <fragment>:3:15: 'bool' has no static method named 'x' — a primit
 ```
 
 <!-- test: error.an-unknown-static-of-byte-is-refused-for-what-it-lacks -->
+<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (README, Where it differs from Maxon: sizeof) -->
 ```maxon
 function main() returns ExitCode
 	let f = byte.max
@@ -3050,7 +3115,10 @@ error E2073: <fragment>:9:14: 'lib' is a directory and has no member 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-value -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3063,7 +3131,10 @@ error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3076,7 +3147,10 @@ error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-store -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3089,7 +3163,10 @@ error E2073: <fragment>:5:7: type 'Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.a-shared-value-alias-static-is-not-a-function-value -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3102,7 +3179,10 @@ error E2078: <fragment>:5:15: 'Flag.create' is a method, and a method is not a f
 ```
 
 <!-- test: error.a-shared-value-alias-instance-method-is-not-a-function-value -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Flag = SharedValue with bool
 
 function main() returns ExitCode
@@ -3115,8 +3195,11 @@ error E2078: <fragment>:5:15: 'Flag.current' is an instance method, and a method
 ```
 
 <!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib/flag.maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 export typealias Flag = SharedValue with bool
 
 // --- file: main.maxon
@@ -3130,8 +3213,10 @@ error E2073: <fragment>:7:19: type 'lib.Flag' has no static member named 'nope'
 ```
 
 <!-- test: error.an-interface-instance-alias-static-names-no-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntIter = Iterator with Integer
 
 function main() returns ExitCode
@@ -3179,8 +3264,11 @@ end 'main'
 ```
 
 <!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib/flag.maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 export typealias Flag = SharedValue with bool
 
 // --- file: main.maxon
@@ -3206,6 +3294,7 @@ error E2073: <fragment>:2:13: 'int' has no static method named 'nope' — a prim
 ```
 
 <!-- test: error.an-unknown-static-of-byte-at-module-scope-is-refused-for-what-it-lacks -->
+<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (README, Where it differs from Maxon: sizeof) -->
 ```maxon
 let n = byte.nope()
 
@@ -3218,6 +3307,7 @@ error E2073: <fragment>:2:14: 'byte' has no static method named 'nope' — a pri
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-outranks-a-top-level-type-of-that-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3248,13 +3338,13 @@ type Widget implements Maker
 	end 'id'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	let f = T.make
 	return 0
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.create(1)) as ExitCode
+	return try build(Widget.create(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3262,6 +3352,7 @@ error E2078: <fragment>:32:12: 'T.make' is a requirement of 'Maker', and a requi
 ```
 
 <!-- test: error.a-call-through-a-type-parameter-outranks-a-top-level-type-of-that-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3292,12 +3383,12 @@ type Widget implements Maker
 	end 'id'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	return T.make() + x.id()
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.create(1)) as ExitCode
+	return try build(Widget.create(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3305,6 +3396,7 @@ error E3116: <fragment>:32:11: 'T.make' is a `static` requirement, and a `static
 ```
 
 <!-- test: error.an-instance-requirement-called-through-a-type-parameter-is-not-called-static -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3324,12 +3416,12 @@ type Widget implements Maker
 	end 'id'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	return T.id()
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.create(1)) as ExitCode
+	return try build(Widget.create(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3337,6 +3429,7 @@ error E2073: <fragment>:21:11: 'T' is a type parameter and 'id' is an instance r
 ```
 
 <!-- test: error.an-instance-requirement-read-through-a-type-parameter-is-not-a-static-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3356,13 +3449,13 @@ type Widget implements Maker
 	end 'id'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	let f = T.id
 	return 0
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.create(1)) as ExitCode
+	return try build(Widget.create(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3370,6 +3463,7 @@ error E2078: <fragment>:21:12: 'T.id' is an instance method, and a method is not
 ```
 
 <!-- test: error.a-static-requirement-called-as-a-statement-through-a-type-parameter -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3389,7 +3483,7 @@ type Widget implements Pinger
 	end 'ping'
 end 'Widget'
 
-function build(x T) uses T where T is Pinger
+function build(x T) uses T where T implements Pinger
 	T.ping()
 end 'build'
 
@@ -3403,6 +3497,7 @@ error E3116: <fragment>:21:4: 'T.ping' is a `static` requirement, and a `static`
 ```
 
 <!-- test: error.a-static-requirement-called-as-a-statement-through-a-type-parameter-beside-a-top-level-type-of-that-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3428,7 +3523,7 @@ type Widget implements Pinger
 	end 'ping'
 end 'Widget'
 
-function build(x T) uses T where T is Pinger
+function build(x T) uses T where T implements Pinger
 	T.ping()
 end 'build'
 
@@ -3448,8 +3543,8 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function make(item T) returns Self
-		return Self{item: item}
+	static function make(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'make'
 end 'Box'
 
@@ -3457,7 +3552,7 @@ typealias IntBox = Box with Integer
 
 function main() returns ExitCode
 	let b = IntBox.make(5)
-	return b.item as ExitCode
+	return try b.item as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3471,8 +3566,8 @@ typealias Integer = int(i64.min to i64.max)
 type Box uses T
 	export var item as T
 
-	static function make(item T) returns Self
-		return Self{item: item}
+	static function make(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'make'
 end 'Box'
 
@@ -3480,8 +3575,7 @@ typealias IntBox = Box with Integer
 
 function main() returns ExitCode
 	let b = IntBox.make(5)
-
-	return b.item as ExitCode
+	return try b.item as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3489,6 +3583,7 @@ end 'main'
 ```
 
 <!-- test: error.a-type-call-through-a-type-parameter-reaches-the-static-requirement -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3516,12 +3611,12 @@ type Widget implements Maker, Namer
 	end 'name'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker and Namer
+function build(x T) uses T returns Integer where T implements Maker and Namer
 	return T.make() + x.name()
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.create(3)) as ExitCode
+	return try build(Widget.create(3)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3552,8 +3647,10 @@ error E2073: <fragment>:2:16: 'String' has no static method named 'nope' — the
 ```
 
 <!-- test: error.an-unknown-static-of-a-builtin-container-at-module-scope-is-refused-as-a-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 let x = IntArray.nope
@@ -3586,8 +3683,7 @@ end 'make'
 // --- file: main.maxon
 function main() returns ExitCode
 	let h = byte.make()
-
-	return h.n as ExitCode
+	return try h.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3617,6 +3713,7 @@ error E3185: <fragment>:3:2: '__ManagedFile' named outside the library tiers: th
 ```
 
 <!-- test: error.a-raw-handle-static-at-module-scope-in-user-code-is-not-reachable -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ```maxon
 let h = __ManagedFile.openRead("p")
 
@@ -3691,7 +3788,7 @@ error E2045: <fragment>:2:17: Function calls are not allowed in global variable 
 ```maxon
 function main() returns ExitCode
 	let n = try int.fromString("5") otherwise 0
-	return n as ExitCode
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3708,8 +3805,7 @@ let byte = Integers from [6]
 
 function main() returns ExitCode
 	let first = try byte.get(0) otherwise 0
-
-	return first as ExitCode
+	return try first as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3726,13 +3822,13 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	byte.ping()
-	return byte.twice(2) as ExitCode
+	return try byte.twice(2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3753,14 +3849,14 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	byte.ping()
 	let f = byte.twice
-	return f(3) as ExitCode
+	return try f(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3808,6 +3904,7 @@ end 'main'
 
 
 <!-- test: error.a-store-to-a-directory-let-through-a-directory-named-like-a-primitive-names-nothing -->
+<!-- positions: moved -->
 ```maxon
 // --- file: byte/m.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -3821,7 +3918,7 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
@@ -3845,7 +3942,7 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
@@ -3853,7 +3950,7 @@ let f = byte.twice
 
 function main() returns ExitCode
 	byte.ping()
-	return f(3) as ExitCode
+	return try f(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3874,13 +3971,13 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	lib.ping()
-	return lib.twice(2) as ExitCode
+	return try lib.twice(2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3901,14 +3998,14 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
 function main() returns ExitCode
 	lib.ping()
 	let f = lib.twice
-	return f(3) as ExitCode
+	return try f(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3956,6 +4053,7 @@ end 'main'
 
 
 <!-- test: error.a-store-to-a-directory-let-through-an-ordinary-directory-names-nothing -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib/m.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -3969,7 +4067,7 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
@@ -3993,7 +4091,7 @@ export function ping()
 end 'ping'
 
 export function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 // --- file: main.maxon
@@ -4001,7 +4099,7 @@ let f = lib.twice
 
 function main() returns ExitCode
 	lib.ping()
-	return f(3) as ExitCode
+	return try f(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4042,8 +4140,10 @@ helped
 
 
 <!-- test: error.a-type-parameter-outranks-a-container-alias-of-its-name -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias T = Array with Integer
 
 interface Maker
@@ -4062,12 +4162,12 @@ type Widget implements Maker
 	end 'create'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	return T.create(0)
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.make(1)) as ExitCode
+	return try build(Widget.make(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4076,8 +4176,12 @@ error E3116: <fragment>:22:11: 'T.create' is a `static` requirement, and a `stat
 
 
 <!-- test: error.a-type-parameter-outranks-a-shared-value-alias-of-its-name -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias T = SharedValue with bool
 
 interface Maker
@@ -4096,7 +4200,7 @@ type Widget implements Maker
 	end 'create'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	return T.create()
 end 'build'
 
@@ -4134,13 +4238,14 @@ error E3185: <fragment>:3:16: '__ManagedMemoryCursor' named outside the library 
 
 
 <!-- test: error.a-static-of-a-directory-type-read-as-a-value-at-module-scope-is-named-by-its-whole-chain -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib/ops.maxon
 export typealias Integer = int(i64.min to i64.max)
 
 export type Ops
 	export static function twice(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 end 'Ops'
 
@@ -4209,6 +4314,7 @@ error E2078: <fragment>:17:14: 'Box.wrap' is a method, and a method is not a fun
 
 
 <!-- test: error.a-call-through-a-type-parameter-names-a-static-requirement-in-a-generic-type-body -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4228,7 +4334,7 @@ type Widget implements Maker
 	end 'make'
 end 'Widget'
 
-type Holder uses T where T is Maker
+type Holder uses T where T implements Maker
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -4244,7 +4350,7 @@ typealias WidgetHolder = Holder with Widget
 
 function main() returns ExitCode
 	let h = WidgetHolder.create(1)
-	return h.go() as ExitCode
+	return try h.go() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4252,6 +4358,7 @@ error E3116: <fragment>:28:12: 'T.make' is a `static` requirement, and a `static
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-of-a-generic-type-is-not-a-function-value -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4271,7 +4378,7 @@ type Widget implements Maker
 	end 'make'
 end 'Widget'
 
-type Holder uses T where T is Maker
+type Holder uses T where T implements Maker
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -4288,7 +4395,7 @@ typealias WidgetHolder = Holder with Widget
 
 function main() returns ExitCode
 	let h = WidgetHolder.create(1)
-	return h.go() as ExitCode
+	return try h.go() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4296,6 +4403,7 @@ error E2078: <fragment>:28:13: 'T.make' is a requirement of 'Maker', and a requi
 ```
 
 <!-- test: error.a-call-through-a-type-parameter-names-a-static-requirement-in-a-generic-function -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4320,12 +4428,12 @@ type Widget implements Maker
 	end 'id'
 end 'Widget'
 
-function build(x T) uses T returns Integer where T is Maker
+function build(x T) uses T returns Integer where T implements Maker
 	return T.make() + x.id()
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.create(1)) as ExitCode
+	return try build(Widget.create(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4333,8 +4441,10 @@ error E3116: <fragment>:26:11: 'T.make' is a `static` requirement, and a `static
 ```
 
 <!-- test: error.an-async-spawn-of-a-static-a-container-alias-lacks-is-refused-for-what-it-lacks -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Numbers = Array with Integer
 
 function main() returns ExitCode
@@ -4405,6 +4515,7 @@ the float return register; reading it from the integer one would color a move ac
 ```maxon
 
 typealias Ratio = float(0.0 to 1000.0)
+
 typealias FloatFn = function() returns Ratio
 
 function getVal() returns Ratio
@@ -4418,7 +4529,7 @@ end 'callIt'
 function main() returns ExitCode
 	let fn = getVal
 	let r = callIt(fn)
-	return trunc(r) as ExitCode
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4432,10 +4543,11 @@ parameter as the target's real float type so the register files agree caller-to-
 ```maxon
 
 typealias Ratio = float(0.0 to 1000.0)
+
 typealias ScaleFn = function(Ratio) returns Ratio
 
 function scale(x Ratio) returns Ratio
-	return x * 2.0
+	return try (x * 2.0) as Ratio otherwise panic("out of range")
 end 'scale'
 
 function apply(f ScaleFn, v Ratio) returns Ratio
@@ -4445,7 +4557,7 @@ end 'apply'
 function main() returns ExitCode
 	let fn = scale
 	let r = apply(fn, v: 10.5)
-	return trunc(r) as ExitCode
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4459,12 +4571,14 @@ back from the file the caller wrote it to.
 ```maxon
 
 typealias Ratio = float(0.0 to 1000.0)
+
 typealias Count = int(0 to 1000)
+
 typealias MixFn = function(Count, Ratio) returns Ratio
 
 function combine(n Count, x Ratio) returns Ratio
 	if n > 0 'pos'
-		return x * 2.0
+		return try (x * 2.0) as Ratio otherwise panic("out of range")
 	end 'pos'
 	return x
 end 'combine'
@@ -4476,7 +4590,7 @@ end 'apply'
 function main() returns ExitCode
 	let fn = combine
 	let r = apply(fn, n: 3, x: 5.25)
-	return trunc(r) as ExitCode
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4490,12 +4604,14 @@ slot 0 but the int in GPR slot 1, and the callee reads the int from GPR slot 0.
 ```maxon
 
 typealias Ratio = float(0.0 to 1000.0)
+
 typealias Count = int(0 to 1000)
+
 typealias MixFn = function(Ratio, Count) returns Ratio
 
 function combine(x Ratio, n Count) returns Ratio
 	if n > 1 'pos'
-		return x * 4.0
+		return try (x * 4.0) as Ratio otherwise panic("out of range")
 	end 'pos'
 	return x
 end 'combine'
@@ -4507,7 +4623,7 @@ end 'apply'
 function main() returns ExitCode
 	let fn = combine
 	let r = apply(fn, x: 2.5, n: 5)
-	return trunc(r) as ExitCode
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4525,7 +4641,7 @@ typealias Ratio = float(0.0 to 1000.0)
 function main() returns ExitCode
 	let f = function(x Ratio) gives x * 2.0
 	let r = f(10.5)
-	return trunc(r) as ExitCode
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4545,11 +4661,11 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let bump = 20
-	var f = function(n Integer) gives n + bump
+	var f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	if bump > 5 'branch'
-		f = function(n Integer) gives n * bump
+		f = function(n Integer) gives try n * bump otherwise panic("out of range")
 	end 'branch'
-	return f(2)
+	return try f(2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4557,9 +4673,11 @@ end 'main'
 ```
 
 <!-- test: first-class-function.capturing-closure-handed-to-async -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 A capturing closure handed to an `async` call is held by the coroutine until it ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Step = function(Integer) returns Integer
 
 function later(step Step) returns Integer
@@ -4585,13 +4703,13 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let bump = 20
-	var f = function(n Integer) gives n + bump
+	var f = function(n Integer) gives try n + bump otherwise panic("out of range")
 	var i = 0 as Integer
 	while i < 2 'loop'
-		f = function(n Integer) gives n * bump
+		f = function(n Integer) gives try n * bump otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return f(2)
+	return try f(2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4599,13 +4717,15 @@ end 'main'
 ```
 
 <!-- test: first-class-function.capturing-closure-through-witness-dispatch -->
+<!-- skip: language difference: a closure that borrows what it captures does not escape (README, Where it differs from Maxon: Function values) -->
 A capturing closure handed to an interface method dispatched through a witness, which stores it and calls it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 interface Stasher
-	function stash(mutable self, fn mutable UnaryOp) returns Integer
+	function stash(mutates self, mutates fn UnaryOp) returns Integer
 end 'Stasher'
 
 type Slot implements Stasher
@@ -4615,13 +4735,13 @@ type Slot implements Stasher
 		return Self{op: op}
 	end 'create'
 
-	function stash(fn mutable UnaryOp) returns Integer
+	function stash(mutates fn UnaryOp) returns Integer
 		self.op = fn
 		return self.op(2)
 	end 'stash'
 end 'Slot'
 
-type W uses T where T is Stasher
+type W uses T where T implements Stasher
 	export var inner as T
 
 	static function create(inner T) returns Self
@@ -4655,20 +4775,20 @@ A capturing closure pushed into an Array is owned by the Array.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
+
 typealias OpArray = Array with UnaryOp
 
 function main() returns ExitCode
 	let bump = 20
-	let a = OpArray.create(0)
-	a.push(function(n Integer) gives n + bump)
+	var a = OpArray.create(0)
+	a.push(function(n Integer) gives try n + bump otherwise panic("out of range"))
 	var total = 0 as Integer
-
 	for op in a 'each'
-		total = total + op(22)
+		total = try total + op(22) otherwise panic("out of range")
 	end 'each'
-
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4684,7 +4804,8 @@ a silent wrong answer, not a crash.
 ```maxon
 
 typealias Real = float(f64.min to f64.max)
-typealias Scaler = function(v Real) returns Real
+
+typealias Scaler = function(Real) returns Real
 
 function twice(v Real) returns Real
 	return v * 2.0
@@ -4697,7 +4818,7 @@ end 'apply'
 function main() returns ExitCode
 	let fn = twice
 	let r = apply(fn)
-	return trunc(r) as ExitCode
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4713,12 +4834,12 @@ the same answer through one lookup.
 typealias Ratio = float(0.0 to 1000.0)
 
 function scale(x Ratio) returns Ratio
-	return x * 2.0
+	return try (x * 2.0) as Ratio otherwise panic("out of range")
 end 'scale'
 
 function main() returns ExitCode
 	let fn = scale
-	return trunc(fn(3)) as ExitCode
+	return try trunc(fn(3)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4734,7 +4855,7 @@ typealias Ratio = float(0.0 to 1000.0)
 
 function main() returns ExitCode
 	let f = function(x Ratio) gives x * 2.0
-	return trunc(f(3)) as ExitCode
+	return try trunc(f(3)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4749,12 +4870,14 @@ widening neither leaves `x` an integer whose f64 reading is ~2.5e-323 (0).
 ```maxon
 
 typealias Ratio = float(0.0 to 1000.0)
+
 typealias Count = int(0 to 1000)
-typealias MixFn = function(n Count, x Ratio) returns Ratio
+
+typealias MixFn = function(Count, Ratio) returns Ratio
 
 function combine(n Count, x Ratio) returns Ratio
 	if n == 3 'exact'
-		return x * 10.0
+		return try (x * 10.0) as Ratio otherwise panic("out of range")
 	end 'exact'
 	return x
 end 'combine'
@@ -4765,7 +4888,7 @@ end 'apply'
 
 function main() returns ExitCode
 	let fn = combine
-	return trunc(apply(fn)) as ExitCode
+	return try trunc(apply(fn)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4778,7 +4901,8 @@ an over-strict signature rule, which would otherwise refuse every cast a program
 ```maxon
 
 typealias Real = float(f64.min to f64.max)
-typealias Scaler = function(v Real) returns Real
+
+typealias Scaler = function(Real) returns Real
 
 function twice(v Real) returns Real
 	return v * 2.0
@@ -4786,7 +4910,7 @@ end 'twice'
 
 function main() returns ExitCode
 	let f = twice as Scaler
-	return trunc(f(3.0)) as ExitCode
+	return try trunc(f(3.0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4800,14 +4924,15 @@ closure.
 ```maxon
 
 typealias Ratio = float(0.0 to 1000.0)
-typealias ScaleFn = function(x Ratio) returns Ratio
+
+typealias ScaleFn = function(Ratio) returns Ratio
 
 function apply(f ScaleFn, v Ratio) returns Ratio
 	return f(v)
 end 'apply'
 
 function main() returns ExitCode
-	return trunc(apply(function(x Ratio) gives x * 3.0, v: 4.0)) as ExitCode
+	return try trunc(apply(function(x Ratio) gives try (x * 3.0) as Ratio otherwise panic("out of range"), v: 4.0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4815,16 +4940,19 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.cast-return-type-mismatch -->
+<!-- positions: moved -->
 A cast whose target function type returns something else. Accepted, the integer the function really
 returns would be read back out of the float return register.
 ```maxon
 
 typealias Real = float(f64.min to f64.max)
+
 typealias Integer = int(i64.min to i64.max)
-typealias FloatFn = function(x Real) returns Real
+
+typealias FloatFn = function(Real) returns Real
 
 function intish(x Real) returns Integer
-	return trunc(x) + 14
+	return try trunc(x) + 14 otherwise panic("out of range")
 end 'intish'
 
 function main() returns ExitCode
@@ -4837,14 +4965,17 @@ error E3009: <fragment>:12:17: function type mismatch in cast: expected 'fn(Real
 ```
 
 <!-- test: first-class-function.error.cast-param-type-mismatch -->
+<!-- positions: moved -->
 The parameter half of the same rule: the target function type declares a `float` parameter the
 function itself declares as an int, so every call through the cast value would write the argument to
 the wrong register file.
 ```maxon
 
 typealias Real = float(f64.min to f64.max)
+
 typealias Integer = int(i64.min to i64.max)
-typealias FloatFn = function(x Real) returns Real
+
+typealias FloatFn = function(Real) returns Real
 
 function intParam(x Integer) returns Real
 	return x * 2.0
@@ -4860,15 +4991,17 @@ error E3009: <fragment>:12:19: function type mismatch in cast: expected 'fn(Real
 ```
 
 <!-- test: first-class-function.error.cast-arity-mismatch -->
+<!-- positions: moved -->
 The arity half: a one-parameter function cast to a two-parameter function type. Every call through it
 supplies an argument the callee never reads and reads a parameter the caller never wrote.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
-typealias Bin = function(a Integer, b Integer) returns Integer
+
+typealias Bin = function(Integer, Integer) returns Integer
 
 function one(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'one'
 
 function main() returns ExitCode
@@ -4882,16 +5015,19 @@ error E3036: <fragment>:12:10: 'Bin' expects 2 argument(s) but 1 were provided
 ```
 
 <!-- test: first-class-function.error.wrong-signature-into-function-param -->
+<!-- positions: moved -->
 The rule is NOT cast-only. The same disagreement reached through a function-typed PARAMETER — no cast
 anywhere — is refused the same way; an argument check that compared only the `function` TAG would accept it.
 ```maxon
 
 typealias Real = float(f64.min to f64.max)
+
 typealias Integer = int(i64.min to i64.max)
-typealias FloatFn = function(x Real) returns Real
+
+typealias FloatFn = function(Real) returns Real
 
 function intish(x Real) returns Integer
-	return trunc(x) + 14
+	return try trunc(x) + 14 otherwise panic("out of range")
 end 'intish'
 
 function use(f FloatFn) returns Real
@@ -4908,15 +5044,17 @@ error E3005: <fragment>:16:10: argument type mismatch for 'f': expected 'fn(Real
 ```
 
 <!-- test: first-class-function.error.wrong-signature-returned -->
+<!-- positions: moved -->
 And through a `return`, the third door — a two-parameter function handed back where a one-parameter
 function type is declared.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
-typealias UnaryOp = function(n Integer) returns Integer
+
+typealias UnaryOp = function(Integer) returns Integer
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function pick() returns UnaryOp
@@ -4925,7 +5063,7 @@ end 'pick'
 
 function main() returns ExitCode
 	let f = pick()
-	return f(4) as ExitCode
+	return try f(4) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4933,6 +5071,7 @@ error E3005: <fragment>:11:2: function type mismatch in return: expected 'fn(Int
 ```
 
 <!-- test: first-class-function.error.wrong-signature-into-union-payload -->
+<!-- positions: moved -->
 And through a union PAYLOAD, the fourth door — the one position a declared function type reaches that no
 `PendingFunctionTypeDoor` covered. `requireScalarPayloadArg` gated on `checkDeclaredType` alone, which
 answers `ok` for function-into-function on the TAG, so a two-parameter function stored in a one-parameter
@@ -4941,6 +5080,7 @@ payload and called through it read a slot nobody passed (`v=7` on arm64-macOS) a
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias OneArg = function(Integer) returns Integer
 
 union Box
@@ -4949,7 +5089,7 @@ union Box
 end 'Box'
 
 function twoArg(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'twoArg'
 
 function call(x Box) returns Integer
@@ -5070,6 +5210,7 @@ error E3005: <fragment>:36:22: function type mismatch storing into union payload
 ```
 
 <!-- test: first-class-function.error.different-enum-return-into-function-param -->
+<!-- positions: moved -->
 The RETURN slot has the identical erasure and needs the identical carrier: a `function() returns Color`
 arriving where `function() returns Shade` is declared would hand back a three-case ordinal to a two-arm
 `match` — a clean compile that dies `STATUS_STACK_OVERFLOW` falling off the end of it.
@@ -5089,6 +5230,7 @@ enum Shade
 end 'Shade'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias ShadeMaker = function() returns Shade
 
 function makeColor() returns Color
@@ -5113,6 +5255,7 @@ error E3005: <fragment>:30:10: argument type mismatch for 'f': expected 'fn() re
 ```
 
 <!-- test: first-class-function.error.int-function-into-enum-function-type -->
+<!-- positions: moved -->
 And the other half of the erasure — a function over a plain ranged INT reaching an enum-typed function
 place. It is the same wrong answer with the identity missing on one side rather than differing on both:
 the callee would read an ordinal as a number, or a number as an ordinal. Refused at the CAST door, so
@@ -5126,10 +5269,11 @@ enum Color
 end 'Color'
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias ColorFn = function(Color) returns Color
 
 function bump(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -5206,6 +5350,7 @@ red
 ```
 
 <!-- test: first-class-function.per-instance-alias-param-agrees -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ⚠ **THE FALSE-REFUSAL CONTROL, and it is why the two fill sites are ONE rather than the comparison
 loosened.** Both branches that build a `FunctionShape` — the DECLARED one and the ALIAS one — classify a
 parameter through ONE parser-tier extraction (`Parser.aggregateNameOf`: a struct OR an enum OR a
@@ -5216,6 +5361,7 @@ identity on one side and none on the other, and this legal program would be refu
 typealias Integer = int(i64.min to i64.max)
 
 type Pool uses T
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 15)
 	export var v as T
 
@@ -5225,7 +5371,8 @@ type Pool uses T
 end 'Pool'
 
 typealias IntPool = Pool with Integer
-typealias IdxFn = function(i IntPool.Idx) returns Integer
+
+typealias IdxFn = function(IntPool.Idx) returns Integer
 
 function widen(i IntPool.Idx) returns Integer
 	return i as Integer
@@ -5258,7 +5405,7 @@ union Payload
 	none
 end 'Payload'
 
-typealias PayloadFn = function(p Payload) returns Integer
+typealias PayloadFn = function(Payload) returns Integer
 
 function unwrap(p Payload) returns Integer
 	return match p 'm'
@@ -5296,7 +5443,8 @@ enum Color
 end 'Color'
 
 typealias ColorMaker = function() returns Color
-typealias ColorEater = function(c Color) returns Integer
+
+typealias ColorEater = function(Color) returns Integer
 
 function useMaker(f ColorMaker) returns Integer
 	let c = f()
@@ -5331,11 +5479,13 @@ function declared over a different alias of the same shape is refused there
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
-typealias InnerA = function(x Integer) returns Integer
-typealias Outer = function(f InnerA) returns Integer
+
+typealias InnerA = function(Integer) returns Integer
+
+typealias Outer = function(InnerA) returns Integer
 
 function dbl(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'dbl'
 
 function runner(f InnerA) returns Integer
@@ -5349,7 +5499,7 @@ function drive(o Outer) returns Integer
 end 'drive'
 
 function main() returns ExitCode
-	return drive(runner) as ExitCode
+	return try drive(runner) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5357,6 +5507,7 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.nested-function-type-mismatch -->
+<!-- positions: moved -->
 The other half of the same descent: when the nested function types genuinely DISAGREE the door must
 refuse, because `runner`'s own body calls its parameter through `InnerB`'s signature while the caller
 supplied an `InnerA` — the wrong answer lands one level in, where nothing else looks. The diagnostic
@@ -5364,10 +5515,14 @@ names the nested types, which is what makes it readable at all.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
-typealias InnerA = function(x Integer) returns Integer
-typealias InnerB = function(x Real) returns Real
-typealias Outer = function(f InnerA) returns Integer
+
+typealias InnerA = function(Integer) returns Integer
+
+typealias InnerB = function(Real) returns Real
+
+typealias Outer = function(InnerA) returns Integer
 
 function runner(_ InnerB) returns Integer
 	return 1
@@ -5386,16 +5541,18 @@ error E3005: <fragment>:18:9: argument type mismatch for '_': expected 'fn(Inner
 ```
 
 <!-- test: first-class-function.error.indirect-call-too-few-args -->
+<!-- positions: moved -->
 An indirect call that supplies fewer arguments than the function type declares. The missing argument
 would be read out of whatever the register held — `f(3)` against `a + b` would return 3 — and the arity
 a function value promises is exactly the fact the declared type carries.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
-typealias Bin = function(a Integer, b Integer) returns Integer
+
+typealias Bin = function(Integer, Integer) returns Integer
 
 function two(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'two'
 
 function use(f Bin) returns Integer
@@ -5403,7 +5560,7 @@ function use(f Bin) returns Integer
 end 'use'
 
 function main() returns ExitCode
-	return use(two) as ExitCode
+	return try use(two) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -5411,15 +5568,17 @@ error E3036: <fragment>:11:10: 'Bin' expects 2 argument(s) but 1 were provided
 ```
 
 <!-- test: first-class-function.error.indirect-call-arg-type-mismatch -->
+<!-- positions: moved -->
 And an indirect call whose argument is the wrong KIND. Unchecked, a `String` at an int parameter would
 reach the backend untouched and the callee would do integer arithmetic on a heap pointer.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
-typealias Un = function(a Integer) returns Integer
+
+typealias Un = function(Integer) returns Integer
 
 function one(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'one'
 
 function use(f Un) returns Integer
@@ -5427,7 +5586,7 @@ function use(f Un) returns Integer
 end 'use'
 
 function main() returns ExitCode
-	return use(one) as ExitCode
+	return try use(one) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -5441,10 +5600,11 @@ thunk, whose signature is `(userargs, __env)` — so a 13-argument function valu
 14-parameter thunk, exactly the x64 pool, and it fits. Result is `sum(1..13) = 91`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op13 = function(Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer) returns Integer
 
 function sum13(a0 Integer, a1 Integer, a2 Integer, a3 Integer, a4 Integer, a5 Integer, a6 Integer, a7 Integer, a8 Integer, a9 Integer, a10 Integer, a11 Integer, a12 Integer) returns Integer
-	return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12
+	return try a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 otherwise panic("out of range")
 end 'sum13'
 
 function callIt(f Op13) returns Integer
@@ -5452,7 +5612,7 @@ function callIt(f Op13) returns Integer
 end 'callIt'
 
 function main() returns ExitCode
-	return callIt(sum13) as ExitCode
+	return try callIt(sum13) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5471,10 +5631,11 @@ the dead-def fact it is (see `ir-specs/register-pressure.md`, where the same dem
 no function value anywhere). Result is `sum(1..14) = 105`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op14 = function(Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer) returns Integer
 
 function sum14(a0 Integer, a1 Integer, a2 Integer, a3 Integer, a4 Integer, a5 Integer, a6 Integer, a7 Integer, a8 Integer, a9 Integer, a10 Integer, a11 Integer, a12 Integer, a13 Integer) returns Integer
-	return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13
+	return try a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 otherwise panic("out of range")
 end 'sum14'
 
 function callIt(f Op14) returns Integer
@@ -5482,7 +5643,7 @@ function callIt(f Op14) returns Integer
 end 'callIt'
 
 function main() returns ExitCode
-	return callIt(sum14) as ExitCode
+	return try callIt(sum14) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5495,10 +5656,11 @@ forwarded arguments plus the dead `__env` is twenty-one against fourteen, reliev
 in the thunk and in the caller alike. Result is `sum(1..20) = 210`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op20 = function(Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer) returns Integer
 
 function sum20(a0 Integer, a1 Integer, a2 Integer, a3 Integer, a4 Integer, a5 Integer, a6 Integer, a7 Integer, a8 Integer, a9 Integer, a10 Integer, a11 Integer, a12 Integer, a13 Integer, a14 Integer, a15 Integer, a16 Integer, a17 Integer, a18 Integer, a19 Integer) returns Integer
-	return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19
+	return try a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19 otherwise panic("out of range")
 end 'sum20'
 
 function callIt(f Op20) returns Integer
@@ -5506,7 +5668,7 @@ function callIt(f Op20) returns Integer
 end 'callIt'
 
 function main() returns ExitCode
-	return callIt(sum20) as ExitCode
+	return try callIt(sum20) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5521,10 +5683,11 @@ simply further past the pool, which is worth pinning on both lanes. The trailing
 so the sum fits an exit code while the first twenty stay distinct. Result is `sum(1..20) = 210`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op26 = function(Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer) returns Integer
 
 function sum26(a0 Integer, a1 Integer, a2 Integer, a3 Integer, a4 Integer, a5 Integer, a6 Integer, a7 Integer, a8 Integer, a9 Integer, a10 Integer, a11 Integer, a12 Integer, a13 Integer, a14 Integer, a15 Integer, a16 Integer, a17 Integer, a18 Integer, a19 Integer, a20 Integer, a21 Integer, a22 Integer, a23 Integer, a24 Integer, a25 Integer) returns Integer
-	return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19 + a20 + a21 + a22 + a23 + a24 + a25
+	return try a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19 + a20 + a21 + a22 + a23 + a24 + a25 otherwise panic("out of range")
 end 'sum26'
 
 function callIt(f Op26) returns Integer
@@ -5532,7 +5695,7 @@ function callIt(f Op26) returns Integer
 end 'callIt'
 
 function main() returns ExitCode
-	return callIt(sum26) as ExitCode
+	return try callIt(sum26) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5548,18 +5711,19 @@ so the caller's twenty live arguments must be relieved by genuine cold splits. R
 `sum(1..20) = 210`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op20 = function(Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer) returns Integer
 
 function sum20(a0 Integer, a1 Integer, a2 Integer, a3 Integer, a4 Integer, a5 Integer, a6 Integer, a7 Integer, a8 Integer, a9 Integer, a10 Integer, a11 Integer, a12 Integer, a13 Integer, a14 Integer, a15 Integer, a16 Integer, a17 Integer, a18 Integer, a19 Integer) returns Integer
-	return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19
+	return try a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19 otherwise panic("out of range")
 end 'sum20'
 
 function callIt(f Op20, base Integer) returns Integer
-	return f(base + 1, base + 2, base + 3, base + 4, base + 5, base + 6, base + 7, base + 8, base + 9, base + 10, base + 11, base + 12, base + 13, base + 14, base + 15, base + 16, base + 17, base + 18, base + 19, base + 20)
+	return f(try base + 1 otherwise panic("out of range"), try base + 2 otherwise panic("out of range"), try base + 3 otherwise panic("out of range"), try base + 4 otherwise panic("out of range"), try base + 5 otherwise panic("out of range"), try base + 6 otherwise panic("out of range"), try base + 7 otherwise panic("out of range"), try base + 8 otherwise panic("out of range"), try base + 9 otherwise panic("out of range"), try base + 10 otherwise panic("out of range"), try base + 11 otherwise panic("out of range"), try base + 12 otherwise panic("out of range"), try base + 13 otherwise panic("out of range"), try base + 14 otherwise panic("out of range"), try base + 15 otherwise panic("out of range"), try base + 16 otherwise panic("out of range"), try base + 17 otherwise panic("out of range"), try base + 18 otherwise panic("out of range"), try base + 19 otherwise panic("out of range"), try base + 20 otherwise panic("out of range"))
 end 'callIt'
 
 function main() returns ExitCode
-	return callIt(sum20, base: 0) as ExitCode
+	return try callIt(sum20, base: 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5607,6 +5771,7 @@ two ends agree whatever the rebuild does; losing `ExitCode`'s width would leave 
 the one above red, which is precisely the pair that says which.
 ```maxon
 typealias Code = int(0 to u32.max)
+
 typealias CodeThunk = function() returns Code
 
 function nine() returns Code
@@ -5640,7 +5805,7 @@ end 'four'
 
 function twice(t Thunk) returns ExitCode
 	let v = t()
-	return v + v + 1
+	return try v + v + 1 otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
@@ -5664,10 +5829,11 @@ ends say i32 — and the case that catches the difference is `bool-param-through
 where there is no thunk to lose the width symmetrically.
 ```maxon
 typealias Outcome = int(0 to u32.max)
+
 typealias Bump = function(ExitCode) returns Outcome
 
 function bump(c ExitCode) returns Outcome
-	return c + 1
+	return try c + 1 otherwise panic("out of range")
 end 'bump'
 
 function applyIt(f Bump, c ExitCode) returns Outcome
@@ -5698,6 +5864,7 @@ as a plain function, and the `if loud` is what makes the answer depend on the ar
 arriving: pass the wrong word and `7 + 4` does not come back.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias BoolFn = function(bool) returns Integer
 
 function apply(f BoolFn) returns Integer
@@ -5706,7 +5873,7 @@ end 'apply'
 
 function main() returns ExitCode
 	let bump = 4
-	return apply(function(loud bool) gives (7 + bump) if loud else 3) as ExitCode
+	return try apply(function(loud bool) gives (7 + bump) if loud else 3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5723,6 +5890,7 @@ a function value one shape. This case is the guard on that agreement: it fails t
 diverge. Returns `7`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias BoolFn = function(bool) returns Integer
 
 function takesBool(loud bool) returns Integer
@@ -5734,7 +5902,7 @@ function apply(f BoolFn) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	return apply(takesBool) as ExitCode
+	return try apply(takesBool) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5789,6 +5957,7 @@ alias=4000000000
 ```
 
 <!-- test: first-class-function.exitcode-through-alias-computes-at-machine-width -->
+<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (README, Where it differs from Maxon: A shift past the width overflows) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
 ⚠ **A WINDOWS-LANE READING, WHICH IS A REAL LOSS ON WASM.**
 `return 4000000000` is E3005 on every other target — `ExitCode` is `int(0 to 255)` there — so those lanes
@@ -5923,6 +6092,7 @@ what this case pins beside `exitcode-return-through-alias`: the two sub-64 retur
 through DIFFERENT columns, and only the `named` column can lose it.
 ```maxon
 typealias Num = int(0 to 100)
+
 typealias Pred = function(Num) returns bool
 
 function isBig(n Num) returns bool
@@ -5952,8 +6122,9 @@ typealias Thunk = function() returns ExitCode
 
 type Holder
 	export let cb as Thunk
-	static function create(cb Thunk) returns Self
-		return Self{ cb: cb }
+
+	static function create(consumes cb Thunk) returns Self
+		return Self{cb: cb}
 	end 'create'
 end 'Holder'
 
@@ -5977,6 +6148,7 @@ the GENERIC instance machinery rather than a field declaration, so the two are s
 same stored `(tag, name)` pair, and either could have been left behind.
 ```maxon
 typealias Thunk = function() returns ExitCode
+
 typealias ThunkArray = Array with Thunk
 
 function nine() returns ExitCode
@@ -5984,9 +6156,9 @@ function nine() returns ExitCode
 end 'nine'
 
 function main() returns ExitCode
-	let a = ThunkArray.create(0)
+	var a = ThunkArray.create(0)
 	a.push(nine)
-	let f = try a.get(0) otherwise panic("a.get(0) on a one-element array")
+	let f = a.get(0)
 	return f()
 end 'main'
 ```
@@ -6012,7 +6184,9 @@ about this is cross-file: the ORDINAL is the hazard, and a declaration two lines
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
 
 type Field
@@ -6024,10 +6198,11 @@ type Field
 end 'Field'
 
 typealias FieldArray = Array with Field
+
 typealias FieldsBuilder = function(Integer) returns FieldArray
 
 function buildFields(n Integer) returns FieldArray
-	let out = FieldArray.create(0)
+	var out = FieldArray.create(0)
 	out.push(Field.create(n))
 	return out
 end 'buildFields'
@@ -6039,9 +6214,9 @@ function apply(f FieldsBuilder) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	let s = SmallArray.create(0)
+	var s = SmallArray.create(0)
 	s.push(3)
-	return (apply(buildFields) + (s.count() as Integer)) as ExitCode
+	return try (apply(buildFields) + (s.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -6057,7 +6232,9 @@ program never writes in that position, because the alias's parameter type would 
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
 
 type Field
@@ -6069,6 +6246,7 @@ type Field
 end 'Field'
 
 typealias FieldArray = Array with Field
+
 typealias FieldConsumer = function(FieldArray) returns Integer
 
 function countFields(fields FieldArray) returns Integer
@@ -6076,15 +6254,15 @@ function countFields(fields FieldArray) returns Integer
 end 'countFields'
 
 function apply(f FieldConsumer) returns Integer
-	let fields = FieldArray.create(0)
+	var fields = FieldArray.create(0)
 	fields.push(Field.create(5))
 	return f(fields)
 end 'apply'
 
 function main() returns ExitCode
-	let s = SmallArray.create(0)
+	var s = SmallArray.create(0)
 	s.push(3)
-	return (apply(countFields) + (s.count() as Integer)) as ExitCode
+	return try (apply(countFields) + (s.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -6092,6 +6270,7 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.generic-instance-returned-through-alias-refuses-a-different-instance -->
+<!-- positions: moved -->
 ⛔⛔ **THE WRONG ANSWER, AND IT IS A SEGFAULT.** The two cases above are false REFUSALS — a legal program
 turned away. This is the other polarity, and it is what makes the lost identity a memory-safety defect
 rather than an inconvenience: `buildSmalls` returns `Array with Small`, a **ranged-integer** array, where
@@ -6106,7 +6285,9 @@ a type did not match itself.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
 
 type Field
@@ -6118,6 +6299,7 @@ type Field
 end 'Field'
 
 typealias FieldArray = Array with Field
+
 typealias FieldsBuilder = function(Integer) returns FieldArray
 
 function buildSmalls(_ Integer) returns SmallArray
@@ -6141,6 +6323,7 @@ error E3005: <fragment>:31:9: argument type mismatch for 'f': expected 'fn(Integ
 ```
 
 <!-- test: first-class-function.error.generic-instance-returned-through-alias-refuses-a-different-instance-either-order -->
+<!-- positions: moved -->
 ⭐ **THE ORDER TWIN, AND IT IS THE ONE THAT ISOLATES THE RENDERER.** The identical program with the two
 generic aliases declared the other way round, so `Array with Field` is instance 0 and the decayed
 declared side coincides with the truth. An ordinal reading would therefore reach the **right verdict here**
@@ -6164,8 +6347,11 @@ type Field
 end 'Field'
 
 typealias FieldArray = Array with Field
+
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
+
 typealias FieldsBuilder = function(Integer) returns FieldArray
 
 function buildSmalls(_ Integer) returns SmallArray
@@ -6215,7 +6401,9 @@ constructible in-process at all, because the query cache is in-memory only.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
 
 type Field
@@ -6239,16 +6427,16 @@ extension Field
 end 'Field'
 
 function buildFields(n Integer) returns FieldArray
-	let out = FieldArray.create(0)
+	var out = FieldArray.create(0)
 	out.push(Field.create(n))
 	return out
 end 'buildFields'
 
 function main() returns ExitCode
-	let s = SmallArray.create(0)
+	var s = SmallArray.create(0)
 	s.push(3)
 	let f = Field.create(1)
-	return (f.runIt(buildFields) + (s.count() as Integer)) as ExitCode
+	return try (f.runIt(buildFields) + (s.count() as Integer)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -6256,6 +6444,7 @@ end 'main'
 ```
 
 <!-- test: first-class-function.error.generic-instance-through-an-extension-body-alias-refuses-a-different-instance -->
+<!-- positions: moved -->
 ⛔ **THE NEGATIVE TWIN OF THE CASE ABOVE, so the extension-body population is pinned in BOTH polarities
 exactly as the file-scope one is.** `buildSmalls` returns `Array with Small` where `Builder` promises
 `Array with Field`; the identity carried in `FunctionAliasParam.identity` is what makes that a
@@ -6264,7 +6453,9 @@ types rather than saying `struct` twice.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
+
 typealias SmallArray = Array with Small
 
 type Field
@@ -6308,11 +6499,10 @@ alias whose parameter is `Self`, is offered the receiver's own instance.
 ```maxon
 type Cell uses T
 	export var v as T
-
 	typealias Pick = function(Self) returns T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
 	function through(p Pick) returns T
@@ -6324,7 +6514,7 @@ typealias StrCell = Cell with String
 
 function main() returns ExitCode
 	let c = StrCell.make("inferred")
-	print("{c.through(function(x) gives x.v)}\n")
+	print("{c.through(function(x) gives x.v.clone())}\n")
 	return 0
 end 'main'
 ```
@@ -6340,11 +6530,10 @@ inferred
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 end 'Cell'
 
@@ -6374,11 +6563,10 @@ stored!
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(Self) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 end 'Cell'
 
@@ -6407,11 +6595,10 @@ first stored
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 end 'Cell'
 
@@ -6426,7 +6613,7 @@ function whisper(s String) returns String
 end 'whisper'
 
 function main() returns ExitCode
-	let c = StrCell.make("stored", pick: shout)
+	var c = StrCell.make("stored", pick: shout)
 	c.pick = whisper
 	print("{c.pick(c.v)}\n")
 	return 0
@@ -6445,11 +6632,10 @@ stored...
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 
 	function getter() returns Pick
@@ -6485,11 +6671,10 @@ typealias Transform = function(String) returns String
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 end 'Cell'
 
@@ -6518,15 +6703,15 @@ passed!
 
 
 <!-- test: error.first-class-function.a-function-field-read-through-an-instance-refuses-a-wrong-argument -->
+<!-- positions: moved -->
 ```maxon
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 end 'Cell'
 
@@ -6552,7 +6737,9 @@ The callee is a plain function reached as a value; its `__fnref_` thunk forwards
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
+
 typealias Runner = function(Op, Integer) returns Integer
 
 function run(f Op, x Integer) returns Integer
@@ -6566,7 +6753,7 @@ end 'pick'
 function main() returns ExitCode
 	let offset = 5
 	let runner = pick()
-	let result = runner(function(n Integer) gives n + offset, 10)
+	let result = runner(function(n Integer) gives try n + offset otherwise panic("out of range"), 10)
 	print("{result}\n")
 	return 0
 end 'main'
@@ -6580,17 +6767,19 @@ The callee is a closure literal handed down as a parameter; two capturing argume
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
+
 typealias Runner = function(Op, Integer) returns Integer
 
 function twice(runner Runner, x Integer) returns Integer
 	let scale = 3
-	return runner(function(n Integer) gives n * scale, x) + runner(function(n Integer) gives n + scale, x)
+	return try runner(function(n Integer) gives try n * scale otherwise panic("out of range"), x) + runner(function(n Integer) gives try n + scale otherwise panic("out of range"), x) otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
 	let bump = 1
-	let result = twice(function(f Op, x Integer) gives f(x) + bump, x: 4)
+	let result = twice(function(f Op, x Integer) gives try f(x) + bump otherwise panic("out of range"), x: 4)
 	print("{result}\n")
 	return 0
 end 'main'
@@ -6604,7 +6793,9 @@ A function-typed PARAMETER forwarded into an indirect call is the closure it arr
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
+
 typealias Runner = function(Op, Integer) returns Integer
 
 function run(f Op, x Integer) returns Integer
@@ -6617,7 +6808,7 @@ end 'relay'
 
 function main() returns ExitCode
 	let offset = 30
-	let result = relay(function(n Integer) gives n + offset, runner: run)
+	let result = relay(function(n Integer) gives try n + offset otherwise panic("out of range"), runner: run)
 	print("{result}\n")
 	return 0
 end 'main'
@@ -6631,16 +6822,20 @@ Two function-typed parameters around a float one: each closure is one word in it
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
+
 typealias Op = function(Integer) returns Integer
+
 typealias Scale = function(Real) returns Real
+
 typealias Mixer = function(Op, Real, Scale, Integer) returns Real
 
 function mix(f Op, r Real, g Scale, n Integer) returns Real
 	return g(r) + (f(n) as Real)
 end 'mix'
 
-function chosen(m Mixer) returns Mixer
+function chosen(consumes m Mixer) returns Mixer
 	return m
 end 'chosen'
 
@@ -6648,7 +6843,7 @@ function main() returns ExitCode
 	let add = 2
 	let factor = 1.5
 	let mixer = chosen(function(f Op, r Real, g Scale, n Integer) gives mix(f, r: r, g: g, n: n) * 2.0)
-	let result = mixer(function(n Integer) gives n + add, 2.0, function(x Real) gives x * factor, 10)
+	let result = mixer(function(n Integer) gives try n + add otherwise panic("out of range"), 2.0, function(x Real) gives x * factor, 10)
 	print("{result}\n")
 	return 0
 end 'main'
@@ -6662,17 +6857,18 @@ A capturing closure handed through a function value to a body that stores it.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
 
 type Keeper
 	export var kept as Op
 
-	static function create(f Op) returns Keeper
+	static function create(consumes f Op) returns Keeper
 		return Keeper{kept: f}
 	end 'create'
 end 'Keeper'
 
-function keep(f Op, x Integer) returns Integer
+function keep(consumes f Op, x Integer) returns Integer
 	let k = Keeper.create(f)
 	return k.kept(x)
 end 'keep'
@@ -6680,7 +6876,7 @@ end 'keep'
 function main() returns ExitCode
 	let offset = 5
 	let runner = keep
-	let result = runner(function(n Integer) gives n + offset, 10)
+	let result = runner(function(n Integer) gives try n + offset otherwise panic("out of range"), 10)
 	print("{result}\n")
 	return 0
 end 'main'
@@ -6716,11 +6912,13 @@ end 'main'
 ```
 
 <!-- test: a-closure-literal-result-is-range-checked-against-its-function-types-ranged-return -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A closure passed where `function(Small) returns Small` is declared returns `Small`, under the rules a
 `return` from a function declared `returns Small` is held to. `v * 3` cannot be proved in range, so it is
 checked when the closure returns: 5 passes, and 12 stops the program.
 ```maxon
 typealias Small = int(0 to 9)
+
 typealias Op = function(Small) returns Small
 
 function apply(o Op, v Small) returns Small
@@ -6748,10 +6946,12 @@ Stack trace:
 ```
 
 <!-- test: error.a-closure-literal-result-outside-its-function-types-ranged-return-is-refused -->
+<!-- positions: moved -->
 A literal is proved against the declared return type where it is written, as `return 50` from a function
 declared `returns Small` is.
 ```maxon
 typealias Small = int(0 to 9)
+
 typealias Op = function(Small) returns Small
 
 function apply(o Op, v Small) returns Small
@@ -6767,10 +6967,12 @@ error E3005: <fragment>:10:27: Value 50 is outside the range of 'Small' (int(0 t
 ```
 
 <!-- test: error.a-function-value-called-with-three-hundred-arguments-is-an-arity-error -->
+<!-- positions: moved -->
 A call through a function-typed parameter that writes three hundred arguments is refused as an arity mismatch, the same as one that writes two, rather than overflowing the table that tracks which argument position forwards to which parameter.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Op = function(Count) returns Count
 
 function h(g Op, p Count) returns Count
@@ -6791,9 +6993,11 @@ error E3036: <fragment>:6:10: 'Op' expects 1 argument(s) but 300 were provided
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-written-into-a-function-typed-field-is-refused -->
+<!-- positions: moved -->
 A function-typed field is a slot with a declared shape, and a write into it is judged against that shape as a call through the field will rely on it: a one-parameter function stored in a field that declares none is refused, rather than called later with an argument nobody passed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function seven() returns Integer
@@ -6801,7 +7005,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 type Holder
@@ -6823,9 +7027,11 @@ error E3005: <fragment>:23:4: function type mismatch assigning to field 'op': ex
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-written-into-a-function-typed-field-through-self-is-refused -->
+<!-- positions: moved -->
 The write through `self` inside a method is the same door as the write through a variable.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function seven() returns Integer
@@ -6833,7 +7039,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 type Holder
@@ -6859,13 +7065,15 @@ error E3005: <fragment>:21:8: function type mismatch assigning to field 'op': ex
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-in-a-struct-literal-field-is-refused -->
+<!-- positions: moved -->
 The struct literal is the third door into the same slot.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 type Holder
@@ -6888,9 +7096,11 @@ error E3005: <fragment>:14:17: function type mismatch assigning to field 'op': e
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-written-into-a-tuple-element-is-refused -->
+<!-- positions: moved -->
 A tuple element declared with a function type judges a later write to it the way the tuple literal judges its initial value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function seven() returns Integer
@@ -6898,7 +7108,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -6912,9 +7122,11 @@ error E3005: <fragment>:15:8: function type mismatch in a tuple element: expecte
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-reassigned-to-a-variable-is-refused -->
+<!-- positions: moved -->
 The variable door, which already judged the shape, stays refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function seven() returns Integer
@@ -6922,7 +7134,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -6936,10 +7148,13 @@ error E3005: <fragment>:15:2: function type mismatch assigning to variable 'f': 
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-pushed-onto-an-array-of-functions-is-refused -->
+<!-- positions: moved -->
 An array element is a slot of the container's declared element type, so `push` judges the shape.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias ThunkArray = Array with Thunk
 
 function seven() returns Integer
@@ -6947,7 +7162,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -6962,10 +7177,13 @@ error E3005: <fragment>:17:5: function type mismatch in a container element: exp
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-set-into-an-array-of-functions-is-refused -->
+<!-- positions: moved -->
 `set` is the second mutator that writes an element of an array in place.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias ThunkArray = Array with Thunk
 
 function seven() returns Integer
@@ -6973,7 +7191,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -6988,10 +7206,13 @@ error E3005: <fragment>:17:9: function type mismatch in a container element: exp
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-in-an-array-literal-of-functions-is-refused -->
+<!-- positions: moved -->
 An array literal naming its element type judges every element against it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias ThunkArray = Array with Thunk
 
 function seven() returns Integer
@@ -6999,7 +7220,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -7012,10 +7233,13 @@ error E3005: <fragment>:15:35: function type mismatch in a container element: ex
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-inserted-into-an-array-of-functions-is-refused -->
+<!-- positions: moved -->
 `insert` is a signatured call, so its argument is judged as any call argument is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias ThunkArray = Array with Thunk
 
 function seven() returns Integer
@@ -7023,7 +7247,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -7038,14 +7262,17 @@ error E3005: <fragment>:17:5: argument type mismatch for 'value': expected 'fn()
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-upserted-into-a-map-of-functions-is-refused -->
+<!-- positions: moved -->
 `upsert` is a signatured call, so its argument is judged as any call argument is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias ThunkMap = Map with (Integer, Thunk)
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -7062,7 +7289,9 @@ error E3005: <fragment>:12:4: argument type mismatch for 'value': expected 'fn()
 The shape check refuses a different shape and nothing else: a function of the declared shape is stored through a field write, a tuple element write, a `push`, a `set` and an array literal, and each is called back.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias ThunkArray = Array with Thunk
 
 function seven() returns Integer
@@ -7082,15 +7311,15 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	h.op = nine
-	let t = (seven as Thunk, 1 as Integer)
+	var t = (seven as Thunk, 1 as Integer)
 	t.0 = nine
-	let xs = ThunkArray from [seven, seven]
+	var xs = ThunkArray from [seven, seven]
 	xs.push(nine)
-	try xs.set(0, value: nine) otherwise panic("set")
+	xs.set(0, value: nine)
 	let fromTuple = t.0
-	let fromArray = try xs.get(0) otherwise panic("get")
+	let fromArray = xs.get(0)
 	let pushed = try xs.get(2) otherwise panic("get")
 	print("{h.op()} {fromTuple()} {fromArray()} {pushed()}\n")
 	return 0
@@ -7104,9 +7333,11 @@ end 'main'
 ```
 
 <!-- test: error.a-call-through-a-reassigned-function-typed-variable-reports-only-the-refused-assignment -->
+<!-- positions: moved -->
 A call through a function-typed variable is typed by the variable's declared function type, not by the function last assigned to it, so a refused assignment is the only diagnostic: the call is not also judged against the refused function's parameters.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function seven() returns Integer
@@ -7114,7 +7345,7 @@ function seven() returns Integer
 end 'seven'
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -7131,6 +7362,7 @@ error E3005: <fragment>:15:2: function type mismatch assigning to variable 'f': 
 A function-typed variable reassigned on one branch only is called through the value it holds at run time: the call reaches the reassigned function when the branch ran and the original when it did not.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function seven() returns Integer
@@ -7162,13 +7394,15 @@ end 'main'
 ```
 
 <!-- test: error.a-call-through-a-cast-result-is-checked-against-the-cast-type -->
+<!-- positions: moved -->
 A variable bound to a refused cast is declared at the cast's function type, so a call that matches that type adds no diagnostic of its own and the cast is the only refusal.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
 
 function add(a Integer) returns Integer
-	return a + 1
+	return try a + 1 otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
@@ -7181,10 +7415,12 @@ error E3009: <fragment>:10:14: function type mismatch in cast: expected 'fn() re
 ```
 
 <!-- test: error.a-function-over-a-narrower-parameter-is-refused-at-a-wider-function-type -->
+<!-- positions: moved -->
 Agreement is variance-aware. A function type's parameter is a place the caller writes into, so the declared parameter must fit inside the range the function itself accepts: `takesByte` accepts `0 to 255`, so it is refused as a function over an unranged `int`, whose caller may pass `1000`.
 ```maxon
 typealias Byte = int(0 to 255)
-typealias Thunk = function(x int)
+
+typealias Thunk = function(int)
 
 function takesByte(b Byte)
 	print("{b}\n")
@@ -7201,10 +7437,13 @@ error E3009: <fragment>:10:20: function type mismatch in cast: expected 'fn(int)
 ```
 
 <!-- test: error.a-function-over-a-wider-return-is-refused-at-a-narrower-function-type -->
+<!-- positions: moved -->
 The return slot runs the other way: the declared return must contain every value the function can return, so a function whose result is an unranged `int` is refused where a `Byte` result is declared.
 ```maxon
 typealias Byte = int(0 to 255)
+
 typealias Wide = function() returns int
+
 typealias Narrow = function() returns Byte
 
 function run(g Wide) returns ExitCode
@@ -7228,9 +7467,13 @@ error E3009: <fragment>:7:12: function type mismatch in cast: expected 'fn() ret
 The two sound directions stay accepted: a function over a wider parameter stands where a `Byte` parameter is declared, and a function returning a `Byte` stands where an unranged result is declared.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to 255)
-typealias Wide = function(x int) returns int
-typealias Narrow = function(b Byte) returns int
+
+typealias Wide = function(int) returns int
+
+typealias Narrow = function(Byte) returns int
+
 typealias WideReturn = function() returns int
 
 function small() returns Byte
@@ -7238,7 +7481,7 @@ function small() returns Byte
 end 'small'
 
 function twice(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'twice'
 
 function through(g Wide) returns Integer
@@ -7260,10 +7503,12 @@ end 'main'
 ```
 
 <!-- test: error.a-function-over-a-narrower-parameter-is-refused-at-a-function-typed-argument -->
+<!-- positions: moved -->
 The same variance holds at an argument door: a function over a `Byte` parameter is refused where a function over an unranged parameter is declared.
 ```maxon
 typealias Byte = int(0 to 255)
-typealias Wide = function(x int)
+
+typealias Wide = function(int)
 
 function takesByte(b Byte)
 	print("{b}\n")
@@ -7283,10 +7528,13 @@ error E3005: <fragment>:14:2: argument type mismatch for 'g': expected 'fn(int)'
 ```
 
 <!-- test: error.a-function-held-at-a-function-type-is-judged-at-that-type-by-every-door -->
+<!-- positions: moved -->
 A function value held at a function type is judged at that type, not at the function behind it: `f` is held at `Thunk`, so `apply` declaring a distinct brand `Callback` of the same shape refuses it after a reassignment too, exactly as it refuses any value of type `Thunk`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Callback = function() returns Integer
 
 function seven() returns Integer
@@ -7308,7 +7556,7 @@ function through(t Thunk) returns Integer
 end 'through'
 
 function main() returns ExitCode
-	return through(seven) as ExitCode
+	return try through(seven) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -7316,10 +7564,13 @@ error E3005: <fragment>:21:9: argument type mismatch for 'c': expected 'Callback
 ```
 
 <!-- test: error.a-function-typed-parameter-is-judged-at-its-declared-type-at-an-argument-door -->
+<!-- positions: moved -->
 The control for the case above: a value that IS a `Thunk` is refused by `apply` the same way, with the same sentence.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Thunk = function() returns Integer
+
 typealias Callback = function() returns Integer
 
 function seven() returns Integer
@@ -7335,7 +7586,7 @@ function through(t Thunk) returns Integer
 end 'through'
 
 function main() returns ExitCode
-	return through(seven) as ExitCode
+	return try through(seven) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -7343,11 +7594,14 @@ error E3005: <fragment>:15:9: argument type mismatch for 'c': expected 'Callback
 ```
 
 <!-- test: error.a-closure-without-an-offered-result-does-not-fit-a-narrower-declared-result -->
+<!-- positions: moved -->
 A closure literal bound by `let` is parsed without the function type it will meet, so its result is the unranged `int` its body computes and nothing range-checks it. It therefore does not fit a function type declaring a `Byte` result, however it is passed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Byte = int(0 to 255)
-typealias Make = function(n Integer) returns Byte
+
+typealias Make = function(Integer) returns Byte
 
 function run(m Make) returns Byte
 	return m(1000)
@@ -7367,6 +7621,7 @@ error E3005: <fragment>:12:10: argument type mismatch for 'm': expected 'fn(Inte
 A closure literal written where a function type is declared (a struct-literal field, a field or variable write) is offered that type's parameter and result types, so its result is checked against the declared `Count` rather than inferred as an unranged `int`.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Read = function() returns Count
 
 type Slot
@@ -7378,7 +7633,7 @@ type Slot
 end 'Slot'
 
 function main() returns ExitCode
-	let s = Slot.create()
+	var s = Slot.create()
 	print("{s.show()}\n")
 	s.show = function() gives 9
 	print("{s.show()}\n")
@@ -7397,15 +7652,17 @@ end 'main'
 A closure literal returned from a function declared to return a function type is written where that type is declared, so it is offered the type's parameter and result types and its result is checked against the declared `Count`.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Read = function() returns Count
-typealias Scale = function(n Count) returns Count
+
+typealias Scale = function(Count) returns Count
 
 function make() returns Read
 	return function() gives 7
 end 'make'
 
 function scaler() returns Scale
-	return function(n) gives n * 2
+	return function(n) gives try n * 2 otherwise panic("out of range")
 end 'scaler'
 
 function main() returns ExitCode
@@ -7423,9 +7680,11 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-returned-from-a-function-declared-to-return-a-function-type-is-range-checked -->
+<!-- positions: moved -->
 The offer is what checks the returned closure: a body outside the declared `Count` range is refused at the closure.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Read = function() returns Count
 
 function make() returns Read
@@ -7447,6 +7706,7 @@ error E3005: <fragment>:6:20: Value 5000 is outside the range of 'Count' (int(0 
 A closure's parameter list may span lines: a line break inside its parentheses is layout.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -7454,16 +7714,9 @@ function apply(f UnaryOp, x Integer) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	let inc = function(
-		x Integer
-	) gives x + 1
-	let r = apply(
-		function(
-			n Integer
-		) gives n * 2,
-		x: 20
-	)
-	return inc(r) as ExitCode
+	let inc = function(x Integer) gives try x + 1 otherwise panic("out of range")
+	let r = apply(function(n Integer) gives try n * 2 otherwise panic("out of range"), x: 20)
+	return try inc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -7473,12 +7726,11 @@ end 'main'
 <!-- test: multi-line-function-type-alias-parameter-list -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-typealias Combine = function(Integer,
-	Integer
-) returns Integer
+
+typealias Combine = function(Integer, Integer) returns Integer
 
 function add(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function run(f Combine) returns Integer
@@ -7486,7 +7738,7 @@ function run(f Combine) returns Integer
 end 'run'
 
 function main() returns ExitCode
-	return run(add) as ExitCode
+	return try run(add) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

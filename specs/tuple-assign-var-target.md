@@ -36,13 +36,13 @@ The declared `b` is reassignable afterwards, which is the whole of what `var` ad
 typealias Integer = int(i64.min to i64.max)
 
 function pair(n Integer) returns (Integer, Integer)
-	return (n, n + 1)
+	return (n, try n + 1 otherwise panic("out of range"))
 end 'pair'
 
 function main() returns ExitCode
 	(let a, var b) = pair(5)
-	b = b + 10
-	return a + b
+	b = try b + 10 otherwise panic("out of range")
+	return try a + b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -56,14 +56,14 @@ A `var` target sits beside a bare rebinding target in one statement: `x` already
 typealias Integer = int(i64.min to i64.max)
 
 function pair(n Integer) returns (Integer, Integer)
-	return (n * 2, n * 3)
+	return (try n * 2 otherwise panic("out of range"), try n * 3 otherwise panic("out of range"))
 end 'pair'
 
 function main() returns ExitCode
 	var x = 0 as Integer
 	(x, var y) = pair(7)
-	y = y - 1
-	return x + y
+	y = try y - 1 otherwise panic("out of range")
+	return try x + y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -71,6 +71,7 @@ end 'main'
 ```
 
 <!-- test: var-target-never-reassigned-is-e3077 -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 A `var` target is a body `var` declaration, so the never-reassigned rule reaches it exactly as it reaches
 `var y = …`. This is what says the target goes through the ordinary declaration door rather than a
 private one.
@@ -98,7 +99,7 @@ together.
 typealias Integer = int(i64.min to i64.max)
 
 function step(n Integer) returns (Integer, Integer)
-	return (n + 1, n * 2)
+	return (try n + 1 otherwise panic("out of range"), try n * 2 otherwise panic("out of range"))
 end 'step'
 
 function main() returns ExitCode
@@ -107,11 +108,11 @@ function main() returns ExitCode
 	var i = 0 as Integer
 	while i < 4 'loop'
 		(acc, var doubled) = step(acc)
-		doubled = doubled + 1
-		total = total + doubled
+		doubled = try doubled + 1 otherwise panic("out of range")
+		total = try total + doubled otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

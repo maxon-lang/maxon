@@ -1,0 +1,847 @@
+// Common subexpression elimination, maxon's CommonSubexpressionElimination (analyzeBlock, canonicalExpressionOf): an
+// instruction that computes what an instruction that dominates it computed already is removed, and what read its value
+// reads the earlier one's. The walk goes down the dominator tree of the segments with a table of what is computed on the
+// path from the entry, each segment's entries removed when the walk leaves it, so a sibling never sees them.
+//
+// What is merged is what motion.maxon calls keyed: a pure operation, a division, a check and a read, each by its operation,
+// its operands (read through the replacements found so far, so a chain collapses in one walk) and its immediates. An
+// operand that a constant gives is keyed by its number, not by its register: constants are never merged (motion.maxon), so
+// two uses of one number read two registers, which are one operand. A check
+// that an identical one dominates cannot fail, since the earlier one passed: a redundant bounds check of the same index
+// against the same length goes, with its failure block. A check's entry is made at the start of the segment after it,
+// which is where it is known to have passed and where its value is defined; its failure block does not see it.
+//
+// A read is merged only with one that reads the same memory: each read is keyed by the version of memory it sees, a number
+// that changes wherever memory may change. Versions are given along the reverse postorder: a segment's starts as a new
+// one at the entry, where its predecessors end with different versions, and at the header of a loop that may write
+// memory; otherwise it is the one every predecessor ends with (for a loop's header, every predecessor outside the loop).
+// Each instruction that may write memory starts a new one. Two points that share a version have no write between them on
+// any path from the one to the other: the version is new after a write, and is handed on only where every way in agrees,
+// so a path that passed a write carries another version until it reaches the point that made its own. With the earlier
+// point dominating the later one, that is when the later read may take the earlier one's value. The memory outside the
+// elements of arrays has versions of its own, given the same way, which a store of an element does not change
+// (motion.maxon): a read that reads no element (a box's length or buffer, a slot, a parameter's place, a field) is keyed
+// by those, so the box, length and buffer of an array are read once around the stores of its elements.
+//
+// A segment that starts a block which only one side of a branch enters knows the branch's condition, true or false,
+// everywhere it dominates, as the table knows what was computed: a branch below it on the same condition becomes a jump to
+// the side it takes, and the editor leaves out the blocks that only the other side reached.
+//
+// What the walk knows also proves indexes below lengths, as unsigned words, everywhere a segment dominates: a branch's
+// condition that is such a comparison, on the side where it says so, and a parameter of a block that each edge into it
+// gives a value below one length on the way in (the edge leaves a branch that says so, directly or through blocks that
+// one edge enters and that jump on, as a preheader does), as the index of a counted loop is at its header: below the length at the guard and at the test of each
+// iteration. The length is defined above the block, so it is the same on every edge. A bounds check of a proven index
+// against its length cannot fail, and goes with its failure block.
+//
+// The cost is linear: one analysis, one pass over the segments in reverse postorder, the walk with its table (open
+// addressing, its slots stamped by function so it is never cleared), and the copy of the function when something went.
+
+// smallestCseTable is the fewest slots the table of a function has; it has at least twice as many as the function has
+// instructions, so a probe stays short.
+let smallestCseTable = 64 as Count
+
+// noVersion is the version of what reads no memory.
+let noVersion = 0 as Count
+
+// noEntry is a table slot that holds nothing, and a register with no replacement found yet.
+let noEntry = 0 as Count
+
+let cseLow32Mask = 4294967295 as Count
+
+let cseHalfShift = 32 as Count
+
+let cseFnvOffset = 2166136261 as Count
+
+let cseFnvPrime = 16777619 as Count
+
+// What the branches above a segment say of a register as a condition: nothing, that it is false, or that it is true.
+let unknownCondition = 0 as Count
+
+let conditionFails = 1 as Count
+
+let conditionHolds = 2 as Count
+
+// cseConstantTag sets the key of a constant operand apart from that of the register of the same number.
+let cseConstantTag = 2863311530 as Count
+
+export type Cse
+	// merged is how many instructions the pass removed, over every function it was given.
+	export var merged as Count
+	// decided is how many comparisons the pass decided from the indexes proven below lengths, which a fold then removes the
+	// branches of, over every function it was given.
+	export var decided as Count
+	var editor as Editor
+	// By segment: the version of memory it starts and ends with, and of the memory outside the elements of arrays.
+	var entry as Array with Count
+	var exit as Array with Count
+	var outsideEntry as Array with Count
+	var outsideExit as Array with Count
+	var versions as Count
+	// The register each register is read as, and whether any is read as another.
+	var repl as ir.RegList
+	var replaced as bool
+	// The table: by slot, the instruction plus 1 that it holds, the version it read, and the stamp of the function that
+	// filled it; filled lists the slots in the order they were filled, which the walk empties back to a mark.
+	var slotInstr as Array with Count
+	var slotVersion as Array with Count
+	var slotStamp as Array with Count
+	var stamp as Count
+	var mask as Count
+	var filled as Array with Count
+	// The walk: the segments on the path, the next child of each, and the height of filled when it was entered.
+	var stack as Array with Count
+	var cursor as Array with Count
+	var marks as Array with Count
+	var regs as ir.RegList
+	// By register: whether a constant gives it, and the number it gives.
+	var constant as Array with bool
+	var constantValue as Array with ir.Word
+	// By register: what the branches on the path to the segment being walked say of it as a condition; learned lists the
+	// registers they decided, which the walk forgets back to a mark as it leaves the segment that learned them.
+	var known as Array with Count
+	var learned as ir.RegList
+	var learnedMarks as Array with Count
+	// The indexes proven below lengths on the path, each beside its length, which the walk forgets back to a mark as it
+	// leaves the segment that proved them.
+	// provenSlack is how far below the length each index is, at least 1: an index below its length by n has index + (n - 1)
+	// below it as well.
+	var provenIndex as ir.RegList
+	var provenLength as ir.RegList
+	var provenSlack as Array with Count
+	var provenMarks as Array with Count
+	// The registers that the path says are at least a number, each beside that number (at least 1), which the walk forgets
+	// back to a mark as it leaves the segment that learned them.
+	var leastReg as ir.RegList
+	var leastBy as Array with Count
+	var leastMarks as Array with Count
+
+	export static function new() returns Cse
+		return Cse{leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
+	end 'new'
+
+	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
+	// analysis and facts describe.
+	export function eliminate(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
+		self.version(analysis, facts: facts)
+		self.startTable(f)
+		repl.clear()
+		for r in 0 upto f.regs.count() 'regs'
+			repl.push(ir.regOf(r))
+		end 'regs'
+		replaced = false
+		self.findConstants(f)
+		ir.resetCounts(known, n: f.regs.count())
+		learned.clear()
+		learnedMarks.clear()
+		provenIndex.clear()
+		provenLength.clear()
+		provenSlack.clear()
+		provenMarks.clear()
+		leastReg.clear()
+		leastBy.clear()
+		leastMarks.clear()
+		editor.begin(f)
+		self.walk(f, analysis: analysis, facts: facts)
+		if not editor.changed then return
+		if replaced and f.keepsSpans then ir.renameBound(f, repl: repl)
+		editor.finish(f)
+	end 'eliminate'
+
+	// findConstants records which registers of f a constant gives.
+	function findConstants(mutates self, f ir.IrFunction)
+		ir.resetFlags(constant, n: f.regs.count())
+		constantValue.clear()
+		for _ in 0 upto f.regs.count() 'regs'
+			constantValue.push(0)
+		end 'regs'
+		for k in 0 upto f.instrs.count() 'instrs'
+			if f.instrs.get(k).op == ir.Opcode.opConst 'const'
+				try constant.set(regIndex(f.instrs.get(k).dst), value: true) otherwise panic("constant: index out of range")
+				try constantValue.set(regIndex(f.instrs.get(k).dst), value: ir.constValue(f.instrs.get(k))) otherwise panic("constantValue: index out of range")
+			end 'const'
+		end 'instrs'
+	end 'findConstants'
+
+	// isConstant is whether a constant gives the register of an operand field, which may hold no register.
+	function isConstant(r ir.Reg) returns bool
+		return r != ir.noReg and regIndex(r) < constant.count() and (try constant.get(regIndex(r)) otherwise panic("constant: index out of range"))
+	end 'isConstant'
+
+	// sameOperand is whether two operand fields name one value: one register, or two that constants give the same number.
+	function sameOperand(a ir.Reg, b ir.Reg) returns bool
+		if a == b then return true
+		return self.isConstant(a) and self.isConstant(b) and (try constantValue.get(regIndex(a)) otherwise panic("constantValue: index out of range")) == (try constantValue.get(regIndex(b)) otherwise panic("constantValue: index out of range"))
+	end 'sameOperand'
+
+	// operandPart is the bits of an operand field that its key hashes: its constant's number, or its register.
+	function operandPart(r ir.Reg) returns Count
+		if self.isConstant(r) 'constant'
+			let bits = ir.bitsOfWord(try constantValue.get(regIndex(r)) otherwise panic("constantValue: index out of range"))
+			return (bits xor (bits shr cseHalfShift) xor cseConstantTag) and cseLow32Mask
+		end 'constant'
+		return regPart(r)
+	end 'operandPart'
+
+	// sameVectorWidth is false for the results of two instructions of which one is a 256-bit vector and the other a 128-bit one:
+	// a load of the same address is one operation of the IR at both widths (the width is the result's kind), so the operands and
+	// the immediates do not tell them apart.
+	function sameVectorWidth(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
+		let kindA = f.kindAt(a)
+		let kindB = f.kindAt(b)
+		if not ir.isVectorKind(kindA) and not ir.isVectorKind(kindB) then return true
+		return kindA == kindB
+	end 'sameVectorWidth'
+
+	// sameComputation is whether two keyed instructions compute the same thing: the same operation on the same operands and
+	// immediates. The failure block of a check is not part of what it computes.
+	// An operation that reads its operands from args (ir.instrPool) holds in its fields only where they are, so its
+	// operands are compared there.
+	function sameComputation(f ir.IrFunction, a ir.Instr, b ir.Instr) returns bool
+		if a.op != b.op or a.sub != b.sub or a.flags != b.flags or a.imm != b.imm then return false
+		if a.dst != ir.noReg and b.dst != ir.noReg and not self.sameVectorWidth(f, a: a.dst, b: b.dst) then return false
+		var aStart as Count
+		var aCount as Count
+		if not ir.instrPool(a, start: aStart, count: aCount) 'fields'
+			return self.sameOperand(a.a, b: b.a) and self.sameOperand(a.b, b: b.b)
+		end 'fields'
+		var bStart as Count
+		var bCount as Count
+		_ = ir.instrPool(b, start: bStart, count: bCount)
+		if aCount != bCount then return false
+		for i in 0 upto aCount 'pooled'
+			if not self.sameOperand(f.argAt(sum(aStart, b: i)), b: f.argAt(sum(bStart, b: i))) then return false
+		end 'pooled'
+		return true
+	end 'sameComputation'
+
+	// hashOf is the slot a keyed instruction that sees memory at version v starts its probe at, before the mask: 32-bit
+	// FNV-1a over its parts, each cut to 32 bits so that no product overflows.
+	function hashOf(f ir.IrFunction, x ir.Instr, v Count) returns Count
+		let bits = ir.bitsOfWord(x.imm)
+		var h = cseFnvOffset
+		h = mixHash(h, part: x.op.ordinal)
+		h = mixHash(h, part: x.sub as Count)
+		h = mixHash(h, part: x.flags as Count)
+		var start as Count
+		var count as Count
+		if ir.instrPool(x, start: start, count: count) 'pooled'
+			for i in 0 upto count 'args'
+				h = mixHash(h, part: self.operandPart(f.argAt(sum(start, b: i))))
+			end 'args'
+		end 'pooled' else 'fields'
+			h = mixHash(h, part: self.operandPart(x.a))
+			h = mixHash(h, part: self.operandPart(x.b))
+		end 'fields'
+		h = mixHash(h, part: bits and cseLow32Mask)
+		h = mixHash(h, part: bits shr cseHalfShift)
+		return mixHash(h, part: v and cseLow32Mask)
+	end 'hashOf'
+
+	// version gives each segment the version of memory it starts and ends with, and of the memory outside the elements of
+	// arrays, which only the writes that are not stores of elements change.
+	function version(mutates self, analysis Analysis, facts LoopFacts)
+		let segs = analysis.flow.segCount()
+		ir.resetCounts(entry, n: segs)
+		ir.resetCounts(exit, n: segs)
+		ir.resetCounts(outsideEntry, n: segs)
+		ir.resetCounts(outsideExit, n: segs)
+		versions = noVersion
+		for i in 0 upto analysis.flow.order.count() 'order'
+			let s = analysis.flow.order.get(i)
+			let head = facts.headerOfAt(s)
+			let looped = head != ir.noLoop
+			var v = agreedVersion(s, exits: exit, loopWrites: looped and (try facts.clobbers.get(loopIndex(head)) otherwise panic("LoopFacts.clobbers: an index past the end")), analysis: analysis, facts: facts)
+			if v == noVersion then v = self.newVersion()
+			try entry.set(s, value: v) otherwise panic("entry: index out of range")
+			try exit.set(s, value: v) otherwise panic("exit: index out of range")
+			if facts.clobberAt(s) != noClobber 'writes'
+				let after = self.newVersion()
+				try exit.set(s, value: after) otherwise panic("exit: index out of range")
+			end 'writes'
+			var w = agreedVersion(s, exits: outsideExit, loopWrites: looped and facts.clobbersOutsideAt(loopIndex(head)), analysis: analysis, facts: facts)
+			if w == noVersion then w = self.newVersion()
+			try outsideEntry.set(s, value: w) otherwise panic("outsideEntry: index out of range")
+			try outsideExit.set(s, value: w) otherwise panic("outsideExit: index out of range")
+			if facts.lastOutsideAt(s) != noClobber 'writesOutside'
+				let after = self.newVersion()
+				try outsideExit.set(s, value: after) otherwise panic("outsideExit: index out of range")
+			end 'writesOutside'
+		end 'order'
+	end 'version'
+
+	function newVersion(mutates self) returns Count
+		versions = plusOne(versions)
+		return versions
+	end 'newVersion'
+
+	// startTable makes the table room for f, empty.
+	function startTable(mutates self, f ir.IrFunction)
+		var size = smallestCseTable
+		let wanted = f.instrs.count() * 2
+		while size < wanted 'grow'
+			size = size * 2
+		end 'grow'
+		if slotInstr.count() < size 'room'
+			ir.resetCounts(slotInstr, n: size)
+			ir.resetCounts(slotVersion, n: size)
+			ir.resetCounts(slotStamp, n: size)
+			stamp = 0
+		end 'room'
+		stamp = plusOne(stamp)
+		mask = try size - 1 otherwise panic("opt: a table of no slots")
+		filled.clear()
+	end 'startTable'
+
+	// walk visits the segments the entry reaches in preorder of the dominator tree, over a stack of its own, since a
+	// function can have more segments than the native stack has frames.
+	function walk(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
+		stack.clear()
+		cursor.clear()
+		marks.clear()
+		self.enter(f, s: 0, analysis: analysis, facts: facts)
+		while stack.count() > 0 'pending'
+			let top = stack.count() - 1
+			let s = stack.get(top)
+			let at = try cursor.get(top) otherwise panic("cursor: index out of range")
+			if at < analysis.domStartAt(plusOne(s)) 'child'
+				try cursor.set(top, value: plusOne(at)) otherwise panic("cursor: index out of range")
+				let child = analysis.domChildAt(at)
+				self.enter(f, s: child, analysis: analysis, facts: facts)
+			end 'child' else 'leave'
+				let mark = try marks.pop() otherwise panic("opt: an empty walk")
+				while filled.count() > mark 'empty'
+					let slot = filled.pop()
+					try slotStamp.set(slot, value: 0) otherwise panic("slotStamp: index out of range")
+				end 'empty'
+				let learnedMark = try learnedMarks.pop() otherwise panic("opt: an empty walk")
+				while learned.count() > learnedMark 'forget'
+					let r = learned.pop()
+					try known.set(regIndex(r), value: unknownCondition) otherwise panic("known: index out of range")
+				end 'forget'
+				let provenMark = try provenMarks.pop() otherwise panic("opt: an empty walk")
+				while provenIndex.count() > provenMark 'unprove'
+					_ = provenIndex.pop()
+					_ = try provenLength.pop() otherwise panic("opt: an empty walk")
+					_ = try provenSlack.pop() otherwise panic("opt: an empty walk")
+				end 'unprove'
+				let leastMark = try leastMarks.pop() otherwise panic("opt: an empty walk")
+				while leastReg.count() > leastMark 'unlearn'
+					_ = leastReg.pop()
+					_ = try leastBy.pop() otherwise panic("opt: an empty walk")
+				end 'unlearn'
+				_ = stack.pop()
+				_ = try cursor.pop() otherwise panic("opt: an empty walk")
+			end 'leave'
+		end 'pending'
+	end 'walk'
+
+	// enter visits the segment s: what it computes that was computed on the path to it goes, and the rest is recorded.
+	function enter(mutates self, mutates f ir.IrFunction, s Count, analysis Analysis, facts LoopFacts)
+		let children = analysis.domStartAt(s)
+		stack.push(s)
+		cursor.push(children)
+		let height = filled.count()
+		marks.push(height)
+		learnedMarks.push(learned.count())
+		provenMarks.push(provenIndex.count())
+		leastMarks.push(leastReg.count())
+		self.learnBranch(f, s: s, analysis: analysis)
+		self.learnParams(f, s: s, analysis: analysis)
+		if s != analysis.flow.segBaseAt(analysis.flow.segBlockAt(s)) 'afterCheck'
+			// The check that ended the segment before this one passed here.
+			let k = try analysis.flow.segEndAt(try s - 1 otherwise panic("opt: a segment before the first")) - 1 otherwise panic("opt: an empty segment ends in a check")
+			if not editor.isRemoved(k) and keyed(motionOf(f.instrAt(k))) then self.record(f, k: k, v: noVersion)
+		end 'afterCheck'
+		var v = try entry.get(s) otherwise panic("entry: index out of range")
+		var w = try outsideEntry.get(s) otherwise panic("outsideEntry: index out of range")
+		let last = facts.clobberAt(s)
+		let lastOutside = facts.lastOutsideAt(s)
+		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+			if replaced then f.renameReadsAt(k, names: repl)
+			if opAt(f, k: k) == ir.Opcode.opBounds and self.provenBelow(f, index: ir.boundsIndex(f.instrAt(k)), length: ir.boundsLength(f.instrAt(k)), analysis: analysis) 'proven'
+				editor.remove(k)
+				merged = plusOne(merged)
+				continue 'instrs'
+			end 'proven'
+			if opAt(f, k: k) == ir.Opcode.opCmp then self.decideCompare(f, x: f.instrAt(k), analysis: analysis)
+			let m = motionOf(f.instrAt(k))
+			if m == Motion.clobber 'clobber'
+				v = (try exit.get(s) otherwise panic("exit: index out of range")) if plusOne(k) == last else self.newVersion()
+				if not storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k)) 'outside'
+					w = (try outsideExit.get(s) otherwise panic("outsideExit: index out of range")) if plusOne(k) == lastOutside else self.newVersion()
+				end 'outside'
+				continue 'instrs'
+			end 'clobber'
+			if not keyed(m) then continue 'instrs'
+			var seen = noVersion
+			if m == Motion.read then seen = w if readsBeyondElements(f, defs: analysis.flow.defs, x: f.instrAt(k)) else v
+			let earlier = self.lookup(f, k: k, v: seen)
+			if earlier != noEntry 'redundant'
+				editor.remove(k)
+				merged = plusOne(merged)
+				let dst = f.instrAt(k).dst
+				if dst != ir.noReg 'value'
+					let kept = f.instrAt(linkIndex(earlier)).dst
+					try repl.set(regIndex(dst), value: kept) otherwise panic("repl: index out of range")
+					f.lengthen(kept)
+					replaced = true
+				end 'value'
+			end 'redundant' else if not ir.instrCanFail(f.instrAt(k)) 'record'
+				self.record(f, k: k, v: seen)
+			end 'record'
+		end 'instrs'
+		// Every read of a replaced register is dominated by what it replaced, so it comes later in the walk: the walk
+		// renames them all as it goes.
+		if replaced and not analysis.flow.endsInFailure(s) 'term'
+			let b = analysis.flow.segBlockAt(s)
+			ir.renameTermReads((try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term, args: f.args, cases: f.cases, names: repl)
+		end 'term'
+		if not analysis.flow.endsInFailure(s) then self.takeKnownSide(f, b: analysis.flow.segBlockAt(s))
+	end 'enter'
+
+	// learnBranch records what the branch into the segment s says of its condition, where s starts a block that the branch
+	// alone enters: the condition holds on its true side and not on its false one, everywhere that s dominates.
+	function learnBranch(mutates self, f ir.IrFunction, s Count, analysis Analysis)
+		if s != analysis.flow.segBaseAt(analysis.flow.segBlockAt(s)) or plusOne(analysis.flow.predStartAt(s)) != analysis.flow.predStartAt(plusOne(s)) 'notOnlyEdge'
+			return
+		end 'notOnlyEdge'
+		let p = analysis.flow.predAt(analysis.flow.predStartAt(s))
+		if analysis.flow.endsInFailure(p) then return
+		let from = analysis.flow.segBlockAt(p)
+		if f.blockAt(from).term.kind != ir.TermKind.termBranch then return
+		let cond = ir.branchCond(f.blockAt(from).term)
+		if (try known.get(regIndex(cond)) otherwise panic("known: index out of range")) != unknownCondition then return
+		let b = analysis.flow.segBlockAt(s)
+		let holds = ir.blockIndex(ir.branchIfTrue(f.blockAt(from).term)) == b
+		try known.set(regIndex(cond), value: conditionHolds if holds else conditionFails) otherwise panic("known: index out of range")
+		learned.push(cond)
+		let below = self.comparedBelow(f, cond: cond, holds: holds, analysis: analysis)
+		if below.isSome() 'proves'
+			let pair = below.unwrap()
+			self.prove(pair.index, length: pair.length, slack: 1)
+		end 'proves'
+		self.learnLeast(f, cond: cond, holds: holds, analysis: analysis)
+		self.learnFits(f, cond: cond, holds: holds, analysis: analysis)
+	end 'learnBranch'
+
+	// learnLeast records the register that the branch on cond says is at least a number, where the comparison of it with a
+	// constant says so: a length that is not 0, is 1, or is not below 1 is at least 1, whatever the form of the test.
+	function learnLeast(mutates self, f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis)
+		let x = self.definition(f, r: cond, analysis: analysis)
+		if not x.isSome() then return
+		let c = x.unwrap()
+		var op = ir.cmpOp(c)
+		if not holds then op = negatedCmp(op)
+		var value = ir.cmpLeft(c)
+		var bound = ir.cmpRight(c)
+		if self.isConstant(value) 'mirror'
+			op = mirroredCmp(op)
+			value = ir.cmpRight(c)
+			bound = ir.cmpLeft(c)
+		end 'mirror'
+		let n = self.constantCount(bound)
+		if self.isConstant(value) or not n.isSome() then return
+		let least = leastWhere(op, n: n.unwrap(), unsigned: ir.cmpUnsigned(c))
+		if not least.isSome() then return
+		let by = least.unwrap()
+		if by == 0 then return
+		leastReg.push(self.canon(value))
+		leastBy.push(by)
+	end 'learnLeast'
+
+	// prove records that index is below length by at least slack on the path.
+	function prove(mutates self, index ir.Reg, length ir.Reg, slack Count)
+		provenIndex.push(index)
+		provenLength.push(length)
+		provenSlack.push(slack)
+	end 'prove'
+
+	// learnFits proves an index below a length by a constant where the branch on cond says that a word of that many bytes
+	// fits: the index is at most the length less the constant, and the length is at least the constant on the path, so the
+	// subtraction does not wrap and index + (constant - 1) is below the length, as the check of a read of a word at the
+	// index is.
+	function learnFits(mutates self, f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis)
+		let x = self.definition(f, r: cond, analysis: analysis)
+		if not x.isSome() then return
+		let c = x.unwrap()
+		if not ir.cmpUnsigned(c) then return
+		let op = ir.cmpOp(c)
+		var index = ir.noReg
+		var limit = ir.noReg
+		if (op == ir.CmpOp.cmpLe and holds) or (op == ir.CmpOp.cmpGt and not holds) 'leftAtMost'
+			index = ir.cmpLeft(c)
+			limit = ir.cmpRight(c)
+		end 'leftAtMost' else if (op == ir.CmpOp.cmpGe and holds) or (op == ir.CmpOp.cmpLt and not holds) 'rightAtMost'
+			index = ir.cmpRight(c)
+			limit = ir.cmpLeft(c)
+		end 'rightAtMost' else 'other'
+			return
+		end 'other'
+		let d = self.definedBy(f, r: limit, op: ir.Opcode.opBin, analysis: analysis)
+		if not d.isSome() then return
+		let s = d.unwrap()
+		if ir.binOp(s) != ir.BinOp.binSub or not ir.binUnsigned(s) or ir.binHasFail(s) then return
+		let length = ir.binLeft(s)
+		let by = self.constantCount(ir.binRight(s))
+		if not by.isSome() then return
+		let slack = by.unwrap()
+		if slack == 0 or self.leastKnown(length) < slack then return
+		self.prove(index, length: self.canon(length), slack: slack)
+	end 'learnFits'
+
+	// leastKnown is the most that the path says length is at least, as unsigned words, or 0 when it says nothing.
+	function leastKnown(length ir.Reg) returns Count
+		var most = 0 as Count
+		for i in 0 upto leastReg.count() 'least'
+			if not self.sameOperand(self.canon(regAt(leastReg, i: i)), b: self.canon(length)) then continue 'least'
+			if countAt(leastBy, i: i) > most then most = countAt(leastBy, i: i)
+		end 'least'
+		return most
+	end 'leastKnown'
+
+	// decideCompare makes the comparison x, which the walk is at, known where the indexes proven below lengths decide it: an
+	// unsigned index below its length is below it, and is not at or above it.
+	function decideCompare(mutates self, f ir.IrFunction, x ir.Instr, analysis Analysis)
+		if not ir.cmpUnsigned(x) or countAt(known, i: regIndex(x.dst)) != unknownCondition then return
+		let op = ir.cmpOp(x)
+		var fact = unknownCondition
+		if op == ir.CmpOp.cmpLt and self.provenBelow(f, index: ir.cmpLeft(x), length: ir.cmpRight(x), analysis: analysis) 'below'
+			fact = conditionHolds
+		end 'below' else if op == ir.CmpOp.cmpGe and self.provenBelow(f, index: ir.cmpLeft(x), length: ir.cmpRight(x), analysis: analysis) 'notAbove'
+			fact = conditionFails
+		end 'notAbove'
+		if fact == unknownCondition then return
+		setCount(known, i: regIndex(x.dst), v: fact)
+		learned.push(x.dst)
+		decided = plusOne(decided)
+	end 'decideCompare'
+
+	// learnParams proves each parameter of the block that s starts below a length where every edge into it gives a value
+	// below that length, and the length is defined in a segment that dominates s.
+	function learnParams(mutates self, f ir.IrFunction, s Count, analysis Analysis)
+		let b = analysis.flow.segBlockAt(s)
+		if s == 0 or s != analysis.flow.segBaseAt(b) or f.blockAt(b).paramCount == 0 then return
+		for j in 0 upto f.blockAt(b).paramCount 'params'
+			var length = ir.noReg
+			var edges = 0 as Count
+			var proven = true
+			for e in analysis.flow.predStartAt(s) upto analysis.flow.predStartAt(plusOne(s)) 'edges'
+				let p = analysis.flow.predAt(e)
+				if not analysis.flow.reachedAt(p) then continue 'edges'
+				let bound = self.edgeBound(f, p: p, to: b, j: j, analysis: analysis)
+				if not bound.isSome() 'unknown'
+					proven = false
+					break 'edges'
+				end 'unknown'
+				let n = bound.unwrap()
+				if edges == 0 'first'
+					length = n
+				end 'first' else if not self.sameOperand(self.canon(length), b: self.canon(n)) 'differs'
+					proven = false
+					break 'edges'
+				end 'differs'
+				edges = plusOne(edges)
+			end 'edges'
+			if proven and edges > 0 and self.definedAbove(length, s: s, analysis: analysis) 'proves'
+				self.prove(f.blockParam(b, i: j), length: self.canon(length), slack: 1)
+			end 'proves'
+		end 'params'
+	end 'learnParams'
+
+	// definedAbove is whether a constant gives r, or its definition is in a segment that dominates s and is not s, so that
+	// r holds one value wherever s is entered from.
+	function definedAbove(r ir.Reg, s Count, analysis Analysis) returns bool
+		if self.isConstant(r) then return true
+		let at = regIndex(self.canon(r))
+		if not analysis.flow.defs.definedAt(at) then return false
+		let d = analysis.flow.defs.segAt(at)
+		return d != s and analysis.flow.dominates(d, b: s)
+	end 'definedAbove'
+
+	// edgeBound is the length that the edge from segment p into block b proves the value it passes to the parameter j of
+	// b below: the edge leaves a branch, or a block that ends in a jump and is entered from one segment, whose own edge
+	// leaves such a branch, on the side where the branch's condition says so. Values are SSA registers, so what the
+	// branch compared holds all the way along.
+	function edgeBound(f ir.IrFunction, p Count, to Count, j Count, analysis Analysis) returns Option with ir.Reg
+		if analysis.flow.endsInFailure(p) then return Option.none
+		let from = analysis.flow.segBlockAt(p)
+		let arg = edgeArg(f, from: from, to: to, j: j)
+		if not arg.isSome() then return Option.none
+		var block = from
+		var into = to
+		for _ in 0 upto maxProofSteps 'back'
+			if f.blockAt(block).term.kind == ir.TermKind.termBranch 'branch'
+				let yes = ir.blockIndex(ir.branchIfTrue(f.blockAt(block).term))
+				let no = ir.blockIndex(ir.branchIfFalse(f.blockAt(block).term))
+				if yes == no then return Option.none
+				return self.boundAt(f, cond: ir.branchCond(f.blockAt(block).term), holds: yes == into, index: arg.unwrap(), analysis: analysis)
+			end 'branch'
+			let start = analysis.flow.segBaseAt(block)
+			if f.blockAt(block).term.kind != ir.TermKind.termJump or plusOne(analysis.flow.predStartAt(start)) != analysis.flow.predStartAt(plusOne(start)) 'notPassing'
+				return Option.none
+			end 'notPassing'
+			let before = analysis.flow.predAt(analysis.flow.predStartAt(start))
+			if analysis.flow.endsInFailure(before) then return Option.none
+			into = block
+			block = analysis.flow.segBlockAt(before)
+		end 'back'
+		return Option.none
+	end 'edgeBound'
+
+	// boundAt is the length that the branch on cond proves index below, on its true side where holds says so and on its
+	// false side otherwise.
+	function boundAt(f ir.IrFunction, cond ir.Reg, holds bool, index ir.Reg, analysis Analysis) returns Option with ir.Reg
+		let below = self.comparedBelow(f, cond: cond, holds: holds, analysis: analysis)
+		if below.isSome() 'compared'
+			let pair = below.unwrap()
+			if self.sameOperand(self.canon(pair.index), b: self.canon(index)) then return Option.some(pair.length)
+		end 'compared'
+		if self.isConstant(index) and (try constantValue.get(regIndex(index)) otherwise panic("constantValue: index out of range")) == 0 'zero'
+			return self.nonZero(f, cond: cond, holds: holds, analysis: analysis)
+		end 'zero'
+		return Option.none
+	end 'boundAt'
+
+	// comparedBelow is the index and the length that the comparison cond proves the one below the other, as unsigned
+	// words, where it holds, or fails when holds is false.
+	function comparedBelow(f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis) returns Option with BelowPair
+		let x = self.definition(f, r: cond, analysis: analysis)
+		if not x.isSome() then return Option.none
+		let c = x.unwrap()
+		if not ir.cmpUnsigned(c) then return Option.none
+		let op = ir.cmpOp(c)
+		if (op == ir.CmpOp.cmpLt and holds) or (op == ir.CmpOp.cmpGe and not holds) 'leftBelow'
+			return Option.some(BelowPair.make(ir.cmpLeft(c), length: ir.cmpRight(c)))
+		end 'leftBelow'
+		if (op == ir.CmpOp.cmpGt and holds) or (op == ir.CmpOp.cmpLe and not holds) 'rightBelow'
+			return Option.some(BelowPair.make(ir.cmpRight(c), length: ir.cmpLeft(c)))
+		end 'rightBelow'
+		return Option.none
+	end 'comparedBelow'
+
+	// nonZero is the register that the comparison cond proves is not 0, which 0 is below, where it holds, or fails when
+	// holds is false.
+	function nonZero(f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis) returns Option with ir.Reg
+		let x = self.definition(f, r: cond, analysis: analysis)
+		if not x.isSome() then return Option.none
+		let c = x.unwrap()
+		let op = ir.cmpOp(c)
+		if not ((op == ir.CmpOp.cmpNe and holds) or (op == ir.CmpOp.cmpEq and not holds)) then return Option.none
+		if self.isConstant(ir.cmpRight(c)) and (try constantValue.get(regIndex(ir.cmpRight(c))) otherwise panic("constantValue: index out of range")) == 0 'rightZero'
+			return Option.some(ir.cmpLeft(c))
+		end 'rightZero'
+		if self.isConstant(ir.cmpLeft(c)) and (try constantValue.get(regIndex(ir.cmpLeft(c))) otherwise panic("constantValue: index out of range")) == 0 'leftZero'
+			return Option.some(ir.cmpRight(c))
+		end 'leftZero'
+		return Option.none
+	end 'nonZero'
+
+	// definition is the comparison that defines r, if one does.
+	function definition(f ir.IrFunction, r ir.Reg, analysis Analysis) returns Option with ir.Instr
+		return self.definedBy(f, r: r, op: ir.Opcode.opCmp, analysis: analysis)
+	end 'definition'
+
+	// definedBy is the instruction of the operation op that defines r, if one does.
+	function definedBy(f ir.IrFunction, r ir.Reg, op ir.Opcode, analysis Analysis) returns Option with ir.Instr
+		let at = analysis.flow.defs.instrAt(regIndex(r))
+		if at == ir.noDef then return Option.none
+		let x = f.instrAt(at as Count)
+		if x.op != op then return Option.none
+		return Option.some(x.clone())
+	end 'definedBy'
+
+	// constantCount is the number that a constant gives r, if it gives one and it is no less than 0.
+	function constantCount(r ir.Reg) returns Option with Count
+		if not self.isConstant(r) then return Option.none
+		let word = try constantValue.get(regIndex(r)) otherwise panic("opt: a constant past the function's registers")
+		if word < 0 then return Option.none
+		return Option.some(word as Count)
+	end 'constantCount'
+
+	// canon is the register a read of r reads once the replacements found so far are made.
+	function canon(r ir.Reg) returns ir.Reg
+		return try repl.get(regIndex(r)) otherwise panic("repl: index out of range")
+	end 'canon'
+
+	// provenBelow is whether the path to the segment being walked proved index below length.
+	// An index that is a sum of a proven one and a constant below the proven slack is proven too, and a constant index is
+	// below a length that the path says is above it.
+	function provenBelow(f ir.IrFunction, index ir.Reg, length ir.Reg, analysis Analysis) returns bool
+		let named = self.canon(index)
+		let fixed = self.constantCount(named)
+		if fixed.isSome() and fixed.unwrap() < self.leastKnown(length) then return true
+		var base = ir.noReg
+		var amount = 0 as Count
+		let found = self.definedBy(f, r: named, op: ir.Opcode.opBin, analysis: analysis)
+		if found.isSome() 'defined'
+			let sum = found.unwrap()
+			let by = self.constantCount(ir.binRight(sum))
+			if ir.binOp(sum) == ir.BinOp.binAdd and ir.binUnsigned(sum) and not ir.binHasFail(sum) and by.isSome() 'added'
+				base = self.canon(ir.binLeft(sum))
+				amount = by.unwrap()
+			end 'added'
+		end 'defined'
+		for i in 0 upto provenIndex.count() 'pairs'
+			if not self.sameOperand(self.canon(regAt(provenLength, i: i)), b: self.canon(length)) then continue 'pairs'
+			let proven = self.canon(regAt(provenIndex, i: i))
+			if self.sameOperand(proven, b: named) then return true
+			if base != ir.noReg and self.sameOperand(proven, b: base) and amount < countAt(provenSlack, i: i) then return true
+		end 'pairs'
+		return false
+	end 'provenBelow'
+
+	// takeKnownSide makes a branch of block b on a condition that the branches above it decided a jump to the side it takes.
+	function takeKnownSide(mutates self, mutates f ir.IrFunction, b Count)
+		if f.blockAt(b).term.kind != ir.TermKind.termBranch then return
+		let fact = try known.get(regIndex(ir.branchCond(f.blockAt(b).term))) otherwise panic("known: index out of range")
+		if fact == conditionHolds 'holds'
+			let jump = ir.newJumpWith(ir.branchIfTrue(f.blockAt(b).term), argsStart: ir.indexOf(ir.branchTrueArgsStart(f.blockAt(b).term)), argsCount: ir.indexOf(ir.branchTrueArgsCount(f.blockAt(b).term)))
+			editor.retarget(f, b: b, t: jump)
+		end 'holds' else if fact == conditionFails 'fails'
+			let jump = ir.newJumpWith(ir.branchIfFalse(f.blockAt(b).term), argsStart: ir.indexOf(ir.branchFalseArgsStart(f.blockAt(b).term)), argsCount: ir.indexOf(ir.branchFalseArgsCount(f.blockAt(b).term)))
+			editor.retarget(f, b: b, t: jump)
+		end 'fails'
+	end 'takeKnownSide'
+
+	// lookup is the instruction plus 1 in the table that computes what instruction k does with memory at version v, or
+	// noEntry.
+	function lookup(f ir.IrFunction, k Count, v Count) returns Count
+		var slot = self.hashOf(f, x: f.instrAt(k), v: v) and mask
+		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
+			let other = try slotInstr.get(slot) otherwise panic("slotInstr: index out of range")
+			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.sameComputation(f, a: f.instrAt(linkIndex(other)), b: f.instrAt(k)) 'hit'
+				return other
+			end 'hit'
+			slot = (try slot + 1 otherwise panic("opt: a slot past memory")) and mask
+		end 'probe'
+		return noEntry
+	end 'lookup'
+
+	function record(mutates self, f ir.IrFunction, k Count, v Count)
+		var slot = self.hashOf(f, x: f.instrAt(k), v: v) and mask
+		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
+			slot = (try slot + 1 otherwise panic("opt: a slot past memory")) and mask
+		end 'probe'
+		try slotStamp.set(slot, value: stamp) otherwise panic("slotStamp: index out of range")
+		try slotInstr.set(slot, value: plusOne(k)) otherwise panic("slotInstr: index out of range")
+		try slotVersion.set(slot, value: v) otherwise panic("slotVersion: index out of range")
+		filled.push(slot)
+	end 'record'
+end 'Cse'
+
+// maxProofSteps is the most blocks that one edge enters and that jump on, that an edge passes through on its way back to
+// the branch that proves its value below a length: the preheader that loop-invariant code motion makes, and the block of
+// the branch's side.
+let maxProofSteps = 4 as Count
+
+// BelowPair is an index that a comparison proves below a length, as unsigned words.
+type BelowPair
+	var index as ir.Reg
+	var length as ir.Reg
+
+	static function make(index ir.Reg, length ir.Reg) returns BelowPair
+		return BelowPair{index: index, length: length}
+	end 'make'
+end 'BelowPair'
+
+// negatedCmp is the comparison that holds where op fails.
+function negatedCmp(op ir.CmpOp) returns ir.CmpOp
+	return match op 'op'
+		cmpEq gives ir.CmpOp.cmpNe
+		cmpNe gives ir.CmpOp.cmpEq
+		cmpLt gives ir.CmpOp.cmpGe
+		cmpLe gives ir.CmpOp.cmpGt
+		cmpGt gives ir.CmpOp.cmpLe
+		cmpGe gives ir.CmpOp.cmpLt
+	end 'op'
+end 'negatedCmp'
+
+// mirroredCmp is the comparison that says of a pair of operands what op says of the pair the other way round.
+function mirroredCmp(op ir.CmpOp) returns ir.CmpOp
+	return match op 'op'
+		cmpEq gives ir.CmpOp.cmpEq
+		cmpNe gives ir.CmpOp.cmpNe
+		cmpLt gives ir.CmpOp.cmpGt
+		cmpLe gives ir.CmpOp.cmpGe
+		cmpGt gives ir.CmpOp.cmpLt
+		cmpGe gives ir.CmpOp.cmpLe
+	end 'op'
+end 'mirroredCmp'
+
+// leastWhere is how much a value is at least where `value op n` holds, n being a number of 0 or more. An order, signed or
+// not, puts a value at least at n (above n for >), and so does equality; a value that an unsigned test says is not 0 is at
+// least 1, which a signed one does not, since a value below 0 is not 0 either. An upper bound says nothing of the least.
+function leastWhere(op ir.CmpOp, n Count, unsigned bool) returns Option with Count
+	return match op 'op'
+		cmpEq gives Option.some(n)
+		cmpNe gives leastNonZero(n, unsigned: unsigned)
+		cmpGe gives Option.some(n)
+		cmpGt gives leastAbove(n)
+		cmpLt gives Option.none
+		cmpLe gives Option.none
+	end 'op'
+end 'leastWhere'
+
+// leastNonZero is 1 where an unsigned test says a value is not n and n is 0.
+function leastNonZero(n Count, unsigned bool) returns Option with Count
+	if not unsigned or n != 0 then return Option.none
+	return Option.some(1)
+end 'leastNonZero'
+
+// leastAbove is n plus 1, which is none where that is past a count.
+function leastAbove(n Count) returns Option with Count
+	let next = try n + 1 otherwise return Option.none
+	return Option.some(next)
+end 'leastAbove'
+
+// agreedVersion is the version that segment s starts with when every predecessor the entry reaches (for a loop's header,
+// every one outside the loop) ends with the same one in exits and loopWrites says the loop it heads leaves it as it is;
+// otherwise it is noVersion, and s starts a new one.
+function agreedVersion(s Count, exits Array with Count, loopWrites bool, analysis Analysis, facts LoopFacts) returns Count
+	if s == 0 or loopWrites then return noVersion
+	let head = facts.headerOfAt(s)
+	var v = noVersion
+	for e in analysis.flow.predStartAt(s) upto analysis.flow.predStartAt(plusOne(s)) 'preds'
+		let p = analysis.flow.predAt(e)
+		if not analysis.flow.reachedAt(p) or (head != ir.noLoop and facts.loops.holds(loopIndex(head), node: p)) 'skip'
+			continue 'preds'
+		end 'skip'
+		if v == noVersion 'first'
+			v = try exits.get(p) otherwise panic("exits: index out of range")
+		end 'first' else if (try exits.get(p) otherwise panic("exits: index out of range")) != v 'differs'
+			return noVersion
+		end 'differs'
+	end 'preds'
+	return v
+end 'agreedVersion'
+
+// edgeArg is the argument that block from passes to the parameter j of block to along its one edge to it, if it has one.
+function edgeArg(f ir.IrFunction, from Count, to Count, j Count) returns Option with ir.Reg
+	let term = f.blockAt(from).term.clone()
+	var start = 0 as Count
+	if term.kind == ir.TermKind.termJump and ir.blockIndex(ir.jumpTarget(term)) == to 'jump'
+		start = ir.jumpArgsStart(term)
+	end 'jump' else if term.kind == ir.TermKind.termBranch and ir.blockIndex(ir.branchIfTrue(term)) == to and ir.blockIndex(ir.branchIfFalse(term)) != to 'yes'
+		start = ir.branchTrueArgsStart(term)
+	end 'yes' else if term.kind == ir.TermKind.termBranch and ir.blockIndex(ir.branchIfFalse(term)) == to and ir.blockIndex(ir.branchIfTrue(term)) != to 'no'
+		start = ir.branchFalseArgsStart(term)
+	end 'no' else 'other'
+		return Option.none
+	end 'other'
+	return Option.some(f.argAt(try start + j otherwise panic("opt: an argument past the pool")))
+end 'edgeArg'
+
+// regPart is the bits of a register field, which an operand that is not there holds as 0 or ir.noReg.
+function regPart(r ir.Reg) returns Count
+	return ir.bitsOfWord(r as ir.Word) and cseLow32Mask
+end 'regPart'
+
+function mixHash(h Count, part Count) returns Count
+	return (try (h xor (part and cseLow32Mask)) * cseFnvPrime otherwise panic("opt: a 32-bit hash past a word")) and cseLow32Mask
+end 'mixHash'
+
+// loopIndex is the loop that an index of ir.GraphLoops names, which is not ir.noLoop.
+function loopIndex(l ir.Index) returns Count
+	return try l as Count otherwise panic("opt: a loop below 0")
+end 'loopIndex'

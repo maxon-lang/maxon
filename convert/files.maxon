@@ -1,0 +1,60 @@
+// The files a run reads and writes, by their paths as text, as the command line gives them.
+
+// walkFiles adds to files every file under path whose name ends in ext, leaving out a directory whose name starts with a dot
+// below the root, as Go's filepath.WalkDir walks.
+function walkFiles(path String, isRoot bool, ext String, mutates files StringArray)
+	let dir = try FilePath.from(path) otherwise return
+	let listed = try Directory.list(dir) otherwise return
+	for entry in listed 'each'
+		let name = entry.filename()
+		let full = joinPath(path, rel: name)
+		let at = try FilePath.from(full) otherwise continue 'each'
+		if Directory.isDirectory(at) 'directory'
+			if name.startsWith(".") then continue 'each'
+			walkFiles(full, isRoot: false, ext: ext, files: files)
+		end 'directory' else if name.endsWith(ext) 'file'
+			files.push(full)
+		end 'file'
+	end 'each'
+end 'walkFiles'
+
+// directoryOf is the directory of a path, in the system's separators: "." for a path of one name.
+function directoryOf(path String) returns String
+	let at = try FilePath.from(path) otherwise panic("convert: {path} is not a path")
+	let parent = try at.parent() otherwise return "."
+	return parent.toString()
+end 'directoryOf'
+
+// baseName is the last name of a path.
+function baseName(path String) returns String
+	let at = try FilePath.from(path) otherwise panic("convert: {path} is not a path")
+	return at.filename()
+end 'baseName'
+
+// joinPath is rel under dir, with the system's separator between them.
+function joinPath(dir String, rel String) returns String
+	if dir == "" then return rel.clone()
+	let separator = FilePath.separator()
+	if dir.endsWith(separator) or dir.endsWith("/") then return "{dir}{rel}"
+	return "{dir}{separator}{rel}"
+end 'joinPath'
+
+// relativePath is file's path under base, which file starts with as walkFiles joined them.
+function relativePath(file String, base String) returns String
+	var start = base.byteLength()
+	if start < file.byteLength() and (file.byteAt(start) == slashByte or file.byteAt(start) == backslashByte) then start = start + 1
+	if start > file.byteLength() then return file.clone()
+	return file.sliceBytes(start, endPos: file.byteLength()).clone()
+end 'relativePath'
+
+// makeDirectories creates path and every directory above it that is missing, and says whether it is a directory then.
+function makeDirectories(path String) returns bool
+	let dir = try FilePath.from(path) otherwise return false
+	if Directory.isDirectory(dir) then return true
+	let parent = try dir.parent() otherwise return false
+	if parent.toString() != "" and parent.toString() != path 'parent'
+		if not makeDirectories(parent.toString()) then return false
+	end 'parent'
+	_ = Directory.create(dir)
+	return Directory.isDirectory(dir)
+end 'makeDirectories'

@@ -1,0 +1,202 @@
+// What a measurement of selfab reads from the compiler and makes of its times.
+
+// The IR operation that tests an index against a length (the IR table's Bounds), and the runtime entry that fails a read of an
+// empty slot of an array (panicEmptySlot): what the compiler's ircount command counts in an IR file.
+let boundsArgument = "op=bounds"
+
+let emptySlotArgument = "call=rt.panicEmptySlot"
+
+// The stage of --timings that totals the table, the line that starts a table, its header row, and the columns of a stage's row.
+let timingsTotalStage = "total"
+
+let timingsHeader = "compile timings"
+
+let timingsHeaderRow = "stage"
+
+let timingsStageCols = 3
+
+// checkStages are the stages of --timings whose time is the compiler checking function bodies.
+function isCheckStage(stage String) returns bool
+	return stage == "bodies" or stage == "verify"
+end 'isCheckStage'
+
+// Report is what a compile of maxon-bin/ with a side's compiler says besides its time.
+export type Report
+	// checkShare is the percentage of the compile's task time that the check stages took.
+	export var checkShare as FullRangeFloat
+	// bounds and emptySlots count the run-time checks in the IR of the compiler that the side's compiler makes: tests of an
+	// index against a length, and reads of an array's slot that fail when it is empty.
+	export var bounds as Count
+	export var emptySlots as Count
+
+	static function make(checkShare FullRangeFloat, counts CheckCounts) returns Report
+		return Report{checkShare: checkShare, bounds: counts.bounds, emptySlots: counts.emptySlots}
+	end 'make'
+end 'Report'
+
+// CheckCounts are the counts that ircount gives.
+export type CheckCounts
+	export var bounds as Count
+	export var emptySlots as Count
+
+	static function make(bounds Count, emptySlots Count) returns CheckCounts
+		return CheckCounts{bounds: bounds, emptySlots: emptySlots}
+	end 'make'
+end 'CheckCounts'
+
+// inspect compiles maxon-bin/ twice more with a side's compiler: once for the time of its stages and once for its IR, whose
+// operations the counter, a compiler that has the ircount command (the working tree's), counts: one way of counting for both
+// sides, the one the corpus's IR expectations use.
+function inspect(s Side, counter String) returns Report throws sys.Failure
+	var timed = StringArray.create(0)
+	timed.push("--timings")
+	let timings = try sys.capture(s.tree, env: cacheOffEnvironment(), name: s.compiler, args: s.buildArgs(timed))
+	let share = try checkShare(timings)
+	var emitted = StringArray.create(0)
+	emitted.push("--emit-ir")
+	try sys.execute(s.tree, env: cacheOffEnvironment(), name: s.compiler, args: s.buildArgs(emitted))
+	return Report.make(share, counts: try countChecks(counter, path: "{s.output()}{irSuffix}"))
+end 'inspect'
+
+// checkShare reads the last table of stages that --timings prints, the program's, which follows the runtime's: rows of a
+// name, milliseconds and a percentage, under a header row and ended by the row of the total.
+export function checkShare(timings String) returns FullRangeFloat throws sys.Failure
+	var total = 0.0 as FullRangeFloat
+	var check = 0.0 as FullRangeFloat
+	var inTable = false
+	for line in sys.lines(timings) 'lines'
+		if line.startsWith(timingsHeader) 'header'
+			total = 0.0
+			check = 0.0
+			inTable = true
+			continue 'lines'
+		end 'header'
+		let fields = sys.fields(line)
+		if not inTable or fields.count() != timingsStageCols then continue 'lines'
+		let stage = fields.get(0)
+		let time = fields.get(1)
+		let share = fields.get(2)
+		if stage == timingsHeaderRow or not share.endsWith("%") then continue 'lines'
+		let millis = try FullRangeFloat.fromString(time) otherwise throw sys.fail("--timings: the time \"{time}\" of stage {stage} is not a number")
+		if stage == timingsTotalStage 'total'
+			total = millis
+			inTable = false
+		end 'total' else if isCheckStage(stage) 'check'
+			check = check + millis
+		end 'check'
+	end 'lines'
+	if total == 0.0 then throw sys.fail("--timings: no table of stages ended by a \"{timingsTotalStage}\" row in\n{timings}")
+	return 100.0 * check / total
+end 'checkShare'
+
+// countChecks counts the lines of an IR file that are a bounds test or the failure of an empty slot, as the counter's ircount
+// command does.
+function countChecks(counter String, path String) returns CheckCounts throws sys.Failure
+	var args = StringArray.create(0)
+	args.append(["ircount", path.clone(), boundsArgument.clone(), emptySlotArgument.clone()])
+	return try parseCounts(try sys.capture(".", env: sys.noEnvironment(), name: counter, args: args))
+end 'countChecks'
+
+// parseCounts reads the lines of ircount's output, `<argument> <count>`.
+export function parseCounts(out String) returns CheckCounts throws sys.Failure
+	var counts = CheckCounts.make(0, emptySlots: 0)
+	var hasBounds = false
+	var hasEmptySlots = false
+	for line in sys.lines(out) 'lines'
+		let fields = sys.fields(line)
+		if fields.count() != 2 then throw sys.fail("ircount: unexpected line \"{line}\"")
+		let name = fields.get(0)
+		let n = try Count.fromString(fields.get(1)) otherwise throw sys.fail("ircount: the count in \"{line}\" is not a number")
+		if name == boundsArgument 'bounds'
+			counts.bounds = n
+			hasBounds = true
+		end 'bounds'
+		if name == emptySlotArgument 'emptySlots'
+			counts.emptySlots = n
+			hasEmptySlots = true
+		end 'emptySlots'
+	end 'lines'
+	if not hasBounds then throw sys.fail("ircount: no count of {boundsArgument} in\n{out}")
+	if not hasEmptySlots then throw sys.fail("ircount: no count of {emptySlotArgument} in\n{out}")
+	return counts
+end 'parseCounts'
+
+// median is the middle of the times, the mean of the two middle ones, truncated, for an even count.
+export function median(times Times) returns sys.Nanos
+	var sorted = times.clone()
+	sorted.sort()
+	let middle = sorted.count() / 2
+	let upper = try sorted.get(middle) otherwise panic("selfab: the median of no times")
+	if sorted.count() mod 2 == 1 then return upper
+	let lower = try sorted.get(middle - 1) otherwise panic("selfab: the median of no times")
+	return (try lower + upper otherwise panic("selfab: times past i64.max nanoseconds")) / 2
+end 'median'
+
+// ratio is the float a over b.
+export function ratio(a sys.Nanos, over sys.Nanos) returns FullRangeFloat
+	return (a as FullRangeFloat) / (over as FullRangeFloat)
+end 'ratio'
+
+// RatioRange is the lowest and the highest of the ratios B/A of the pairs of runs that followed each other.
+export type RatioRange
+	export var low as FullRangeFloat
+	export var high as FullRangeFloat
+
+	static function make(low FullRangeFloat, high FullRangeFloat) returns RatioRange
+		return RatioRange{low: low, high: high}
+	end 'make'
+end 'RatioRange'
+
+export function ratioRange(timesA Times, timesB Times) returns RatioRange
+	var range = RatioRange.make(0.0, high: 0.0)
+	for (i, a) in timesA.enumerated() 'pairs'
+		let r = ratio(try timesB.get(i) otherwise panic("selfab: fewer times of B than of A"), over: a)
+		if i == 0 or r < range.low then range.low = r
+		if i == 0 or r > range.high then range.high = r
+	end 'pairs'
+	return range
+end 'ratioRange'
+
+// order is the order of the sides in run i: A first, then B first in turn, so that a drift of the machine's speed reaches both
+// the same.
+export function order(i Count) returns Sides
+	var sides = Sides.create(0)
+	if i mod 2 == 1 'bFirst'
+		sides.append([1, 0])
+	end 'bFirst' else 'aFirst'
+		sides.append([0, 1])
+	end 'aFirst'
+	return sides
+end 'order'
+
+// minimumOf and maximumOf are the least and the most of the times.
+function minimumOf(times Times) returns sys.Nanos
+	var least = try times.get(0) otherwise panic("selfab: the minimum of no times")
+	for t in times 'each'
+		if t < least then least = t
+	end 'each'
+	return least
+end 'minimumOf'
+
+function maximumOf(times Times) returns sys.Nanos
+	var most = try times.get(0) otherwise panic("selfab: the maximum of no times")
+	for t in times 'each'
+		if t > most then most = t
+	end 'each'
+	return most
+end 'maximumOf'
+
+// timesText says what each side's runs took, in milliseconds, and how the medians compare.
+export function timesText(title String, a String, b String, timesA Times, timesB Times) returns String
+	let range = ratioRange(timesA, timesB: timesB)
+	var out = "{title}, {timesA.count()} runs each, interleaved\n"
+	out = "{out}{sideText(a, times: timesA)}{sideText(b, times: timesB)}"
+	return "{out}  B/A of the medians {ratio(median(timesB), over: median(timesA)):.4}; B/A by pair of runs {range.low:.4}-{range.high:.4}\n"
+end 'timesText'
+
+function sideText(name String, times Times) returns String
+	return "  {sys.padRight(name, width: 28)} median {sys.milliseconds(median(times)):7.1} ms  range {sys.milliseconds(minimumOf(times)):7.1}-{sys.milliseconds(maximumOf(times)):7.1} ms\n"
+end 'sideText'
+
+// Sides are indexes of the sides, 0 for A and 1 for B.
+typealias Sides = Array with Count

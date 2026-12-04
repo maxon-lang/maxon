@@ -1,0 +1,78 @@
+// A ticker at a period of 0 whose handler arms the next tick with a fresh message, as a kept connection re-arms its socket's
+// readable: each tick's post takes the record of the delivery before it, which has finished and which its thunk parked on
+// the service (runtime/service.maxon, "The reused posted record"), so a tick allocates only the message union's box and the
+// PostedMessage's word, which the compiler has yet to place, and never a `when` record, which a tick cost before (3).
+// Not interpreted: it counts the runtime's boxes, which the interpreter's posted records are not.
+// native-only
+//> allocations per re-armed tick: 2
+export typealias Amount = int(0 to 1000000)
+
+typealias Tickers = Array with Ticker
+
+let first = 100 as Amount
+
+let most = 1100 as Amount
+
+service Pacer implements Ends
+	var tickers as Tickers
+	var ticks as Amount
+	var from as HeapCount
+	var to as HeapCount
+
+	static function create() returns Self
+		return Self{tickers: Tickers.create(0), ticks: 0, from: 0, to: 0}
+	end 'create'
+
+	export function begin(mutates self) returns Amount
+		self.tickers.push(Ticker.notifyEvery(0, message: self.handle.post(Pacer.Message.tick)))
+		return 0
+	end 'begin'
+
+	export function tick(mutates self)
+		self.ticks = try self.ticks + 1 otherwise self.ticks
+		if self.ticks == first then self.from = HeapStats.process().allocations
+		var t = try self.tickers.pop() otherwise panic("a tick with no ticker")
+		if self.ticks == most 'last'
+			self.to = HeapStats.process().allocations
+			t.cancel()
+			return
+		end 'last'
+		t.next(self.handle.post(Pacer.Message.tick))
+		self.tickers.push(t)
+	end 'tick'
+
+	// perTick is the boxes a tick allocated plus 1 once the ticks are done, and 0 until then.
+	export function perTick() returns Amount
+		if self.ticks != most then return 0
+		return try ((try self.to - self.from otherwise 0) / (most - first) + 1) as Amount otherwise 0
+	end 'perTick'
+
+	function finish(consumes self)
+		var ts = self.tickers
+		while ts.count() > 0 'cancel'
+			let t = ts.pop()
+			t.cancel()
+		end 'cancel'
+		ts.dropEmpty()
+	end 'finish'
+end 'Pacer'
+
+function main() returns ExitCode
+	let p = spawn Pacer.create()
+	let done = p.stopped()
+	let begun = try p.begin() otherwise panic("a send to a service that runs")
+	_ = await begun
+	while true 'wait'
+		let pending = try p.perTick() otherwise panic("a send to a service that runs")
+		let each = await pending
+		if each != 0 'done'
+			print("allocations per re-armed tick: {each - 1}\n")
+			break
+		end 'done'
+		sleep(2)
+	end 'wait'
+	p.handle.shutdown()
+	p.wait()
+	await done
+	return 0
+end 'main'

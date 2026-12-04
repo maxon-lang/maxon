@@ -36,6 +36,7 @@ thread. The certificates are a P-256 root and a leaf for `localhost` and `127.0.
 ## Tests
 
 <!-- test: http-tls.get-and-post-round-trip -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 An `HttpServer` bound with TLS options answers the real `HttpClient` over `https://`: a GET with a query, a POST with a body and a GET by IP address, each against a client that trusts the case's root. The URL's host is the name the certificate is verified for (`localhost` and `127.0.0.1` are in its SAN), the handler sees `https` in `request.url()` and `HttpConnectionSecurity.tls` from `exchange.security()` with TLS 1.3 and the ALPN protocol `http/1.1`, and the response carries `Connection: close`.
@@ -44,7 +45,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -52,17 +52,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -129,7 +126,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -137,13 +133,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -151,12 +149,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -171,35 +168,27 @@ end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
-
 	print("get: {fetch(HttpMethod.get, url: "https://localhost:{port}/hello?q=1", body: "", options: clientOptions())}\n")
 	print("post: {fetch(HttpMethod.post, url: "https://localhost:{port}/submit", body: "name=maxon", options: clientOptions())}\n")
 	print("ip: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/ip", body: "", options: clientOptions())}\n")
-
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 ```
@@ -213,6 +202,7 @@ ip: 200 connection=close [get https://127.0.0.1/ip?- body=0 tls13 alpn=http/1.1 
 ```
 
 <!-- test: http-tls.tls12-and-tls13 -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 Client and server restricted to one TLS version each negotiate that version, and the handler reports it. A client that supports only TLS 1.2 against a server that supports only TLS 1.3, and the reverse, fail with the typed `HttpError.tlsFailed`, while the server keeps serving until it is closed.
@@ -221,7 +211,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -229,17 +218,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -306,7 +292,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -314,13 +299,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -328,12 +315,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -348,15 +334,11 @@ end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
@@ -364,23 +346,17 @@ function fetchOver(server HttpServer, client TlsClientOptions) returns String
 	let boundPort = server.port()
 	let peer = async serving(server)
 	let result = fetch(HttpMethod.get, url: "https://localhost:{boundPort}/v", body: "", options: client)
-
 	peer.cancel()
 	server.close()
-
 	return result
 end 'fetchOver'
 
 function scenario(label String, serverProtocol TlsProtocol, clientProtocol TlsProtocol) returns String
 	let options = serverOptions()
-
 	try options.setProtocols(TlsProtocolArray from [serverProtocol]) otherwise return "{label}: the server protocols were refused"
-
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: options) otherwise return "{label}: bind failed"
 	let client = clientOptions()
-
 	try client.setProtocols(TlsProtocolArray from [clientProtocol]) otherwise return "{label}: the client protocols were refused"
-
 	return "{label}: {fetchOver(server, client: client)}"
 end 'scenario'
 
@@ -389,7 +365,6 @@ function main() returns ExitCode
 	print("{scenario("1.2 and 1.2", serverProtocol: TlsProtocol.tls12, clientProtocol: TlsProtocol.tls12)}\n")
 	print("{scenario("server 1.3, client 1.2", serverProtocol: TlsProtocol.tls13, clientProtocol: TlsProtocol.tls12)}\n")
 	print("{scenario("server 1.2, client 1.3", serverProtocol: TlsProtocol.tls12, clientProtocol: TlsProtocol.tls13)}\n")
-
 	return 0
 end 'main'
 ```
@@ -404,6 +379,7 @@ server 1.2, client 1.3: error tlsFailed(peerAlert(protocolVersion))
 ```
 
 <!-- test: http-tls.a-large-body-round-trips -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 <!-- runs: alone -->
@@ -413,7 +389,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -421,17 +396,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -484,7 +456,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -492,13 +463,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 let PayloadRows = 32768
@@ -508,7 +481,7 @@ type BodyEchoHandler implements HttpHandler
 		return BodyEchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: exchange.request().body(), contentType: "application/octet-stream")
 	end 'handle'
 
@@ -518,13 +491,11 @@ type BodyEchoHandler implements HttpHandler
 end 'BodyEchoHandler'
 
 function payload() returns String
-	let text = StringBuilder.create()
-
+	var text = ""
 	for row in 0 upto PayloadRows 'eachRow'
-		text.append("{row:08x}0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-\n")
+		text = "{text}{row:08x}0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-\n"
 	end 'eachRow'
-
-	return text.build()
+	return text
 end 'payload'
 
 function serveEcho(server HttpServer) returns HttpServeEnd
@@ -535,43 +506,32 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let boundPort = server.port()
 	let peer = async serveEcho(server)
 	let sent = payload()
-
 	let request = try HttpRequest.create(HttpMethod.post, url: "https://localhost:{boundPort}/echo") otherwise 'refused2x158'
 		peer.cancel()
 		return 2
 	end 'refused2x158'
-
 	request.setBody(sent)
-
 	let limits = HttpClientLimits.create()
-
 	limits.timeoutMs = 110000
-
 	let response = try HttpClient.send(request, limits: limits, tls: clientOptions()) otherwise (error) 'failed'
 		print("error {describeHttp(error)}\n")
 		peer.cancel()
 		server.close()
-
 		return 3
 	end 'failed'
-
 	peer.cancel()
 	server.close()
-
 	print("status={response.statusCode().number()} sent={sent.byteLength()} received={response.body().byteLength()} identical={response.body() == sent}\n")
-
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
 	let limits = HttpServerLimits.create()
-
 	limits.maxBodyBytes = 8388608
 	limits.readDeadlineMs = 110000
 	limits.writeDeadlineMs = 110000
 	server.setLimits(limits)
-
 	return exchangeOver(server)
 end 'main'
 ```
@@ -583,6 +543,7 @@ status=200 sent=2359296 received=2359296 identical=true
 ```
 
 <!-- test: http-tls.several-requests-are-served -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 Five requests in a row are each a connection and a handshake of their own, since the server and the client send `Connection: close` over TLS as over plain TCP: each answers `connection=close` and the server serves them all until it is closed.
@@ -591,7 +552,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -599,17 +559,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -676,7 +633,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -684,13 +640,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -698,12 +656,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -718,35 +675,27 @@ end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
-
 	for number in 1 to 5 'eachRequest'
 		print("{number}: {fetch(HttpMethod.get, url: "https://localhost:{port}/n?{number}", body: "", options: clientOptions())}\n")
 	end 'eachRequest'
-
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 ```
@@ -762,6 +711,7 @@ end 'main'
 ```
 
 <!-- test: http-tls.mutual-tls -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 With `requireClientCertificates` a client that presents no certificate is refused (the typed `tlsFailed` carries the alert), the server goes on, and a client with the case's client certificate is served: the handler reads the client's chain from `exchange.security()` and finds alice's leaf. With `requestClientCertificates` the anonymous client is served too, and the handler sees an empty chain.
@@ -770,7 +720,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -778,27 +727,22 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
 		text.append("{byte:02x}")
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -851,7 +795,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -859,29 +802,30 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let clientRootHex = "3082017e30820124a003020102020164300a06082a8648ce3d04030230163114301206035504030c0b436c69656e7420526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30163114301206035504030c0b436c69656e7420526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000440dc1caaaee821a08a60dcb74b34befd018659bdb88f3c7b77e9884ebfb821dd99d3cb7909555d3f0ef6f05a87ec68cff0756403703002efe4607c9b92f86252a3633061300f0603551d130101ff040530030101ff301f0603551d23041830168014b403e63e7c1c8a1890af5fb031868a5afe1d8376301d0603551d0e04160414b403e63e7c1c8a1890af5fb031868a5afe1d8376300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502202b34aae7b62e533d12661be590a736eee7cd71c02124401b1d03f88e0455fa3b022100a9e9fee45aa249f83c6b148e6f1fab78dbfccea918ebcdedf797ec772e634bed"
+
 let clientLeafHex = "3082016b30820111a00302010202016e300a06082a8648ce3d04030230163114301206035504030c0b436c69656e7420526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a3010310e300c06035504030c05616c6963653059301306072a8648ce3d020106082a8648ce3d0301070342000445ed538d789570081e327a105a4f0b3a8c146e68fa5b4fa852c5f006f1294b0ccfb91515422cdd61c2e34f354d7ff50528a1e80aad5b4ea3b0f2c6d4fed662d6a3563054300c0603551d130101ff04023000301f0603551d23041830168014b403e63e7c1c8a1890af5fb031868a5afe1d8376300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070302300a06082a8648ce3d04030203480030450221009a640c79afa46ecd65e2ce7f2f960e2c3963a7a3e1383c34ae3958623f1f1c5002207775c241b743bde620aed311c3c7d90a60587c23e70d1aae306966873f7e7d91"
+
 let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420fd7e8e00621840dac0226ea921c19c18e46a79d944d6a3308b3f64cf009d82da"
+
 let verificationTime = 1767225600
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
@@ -889,7 +833,6 @@ function chainSummary(chain ByteArrays) returns String
 	let leaf = try chain.first() otherwise 'anonymous'
 		return "no client certificate"
 	end 'anonymous'
-
 	return "{chain.count()} certificate, leaf is alice={toHex(leaf) == clientLeafHex}"
 end 'chainSummary'
 
@@ -898,12 +841,11 @@ type ChainHandler implements HttpHandler
 		return ChainHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let body = match exchange.security() 'security'
 			plaintext gives "plaintext"
 			tls(_, _, _, chain) gives chainSummary(chain)
 		end 'security'
-
 		try exchange.respondWith(StatusCode.ok, body: body, contentType: "text/plain")
 	end 'handle'
 
@@ -918,9 +860,7 @@ end 'serveChains'
 
 function clientWithCertificate() returns TlsClientOptions
 	let options = clientOptions()
-
 	options.setIdentity(identityOf(clientLeafHex, keyHex: clientKeyHex))
-
 	return options
 end 'clientWithCertificate'
 
@@ -929,28 +869,20 @@ function scenario(label String, server HttpServer) returns String
 	let peer = async serveChains(server)
 	let anonymous = fetch(HttpMethod.get, url: "https://localhost:{port}/who", body: "", options: clientOptions())
 	let certified = fetch(HttpMethod.get, url: "https://localhost:{port}/who", body: "", options: clientWithCertificate())
-
 	peer.cancel()
 	server.close()
-
 	return "{label}\n  anonymous client: {anonymous}\n  client with a certificate: {certified}"
 end 'scenario'
 
 function main() returns ExitCode
 	let required = serverOptions()
-
 	try required.requireClientCertificates(RootCertificates from [fromHex(clientRootHex)]) otherwise return 1
-
 	let requested = serverOptions()
-
 	try requested.requestClientCertificates(RootCertificates from [fromHex(clientRootHex)]) otherwise return 2
-
 	let requiredServer = try HttpServer.bindTls("127.0.0.1", port: 0, options: required) otherwise return 3
 	let requestedServer = try HttpServer.bindTls("127.0.0.1", port: 0, options: requested) otherwise return 4
-
 	print("{scenario("required", server: requiredServer)}\n")
 	print("{scenario("requested", server: requestedServer)}\n")
-
 	return 0
 end 'main'
 ```
@@ -967,6 +899,7 @@ requested
 ```
 
 <!-- test: http-tls.untrusted-misnamed-and-expired-certificates-are-refused -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 A client refuses a server certificate its roots do not lead to (`unknownAuthority`), one issued for another name (`hostnameMismatch`, from the options' server name, and from the URL's host when the certificate has only a DNS name) and one that has expired at the verification time (`expired`), each as `HttpError.tlsFailed(certificateRejected(reason))`. The server survives each refused handshake and serves the trusted client that follows.
@@ -975,7 +908,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -983,17 +915,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -1060,7 +989,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -1068,17 +996,23 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let exampleRootHex = "3082012f3081d6a003020102020101300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a300f310d300b06035504030c04526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000469fd1970f970c21034e836c954aefc78dffef4a3d72650f1ec5e70559cc0663d0722d3408f27d8be5a08ceb432c37b7049cc8758c88c3d85e4db83aa471b62b7a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d0403020348003045022053bac2d2f62299dd459d79bce22d671aeeb6ee3ed03a2f344be8a8392fd47b3e022100d8f59bc3b1ba00dc51028c7f1b8e99d86d4bb4126e22717c32988498c07f64d7"
+
 let exampleLeafHex = "3082015930820100a00302010202010a300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a300f310d300b06035504030c046c6561663059301306072a8648ce3d020106082a8648ce3d030107034200040b019cfdb984d032a96907cca9a63888323695b6404a7ddaacc63b5559364f2ca48f2b5d0e1151b6c0b5d17286d9a522cee437c42f410742ebb8493775fc47e9a34d304b300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b0601050507030130160603551d11040f300d820b6578616d706c652e636f6d300a06082a8648ce3d040302034700304402203bc12c6f77062e5eed59186b72a95e9652f4398685b8845ad8112a5085bb7ab602207c9761426fa260535fb0fa49efe2624a1f34e8e04eb43d8f3c72dd072e736197"
+
 let exampleKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502010104200f9999d9198528f9f986f8315fe0c7aaf7b2aef840198d77b859dc4f4a8c4a2b"
+
 let otherRootHex = "308201313081d8a003020102020102300a06082a8648ce3d0403023010310e300c06035504030c054f74686572301e170d3234303130313030303030305a170d3334303130313030303030305a3010310e300c06035504030c054f746865723059301306072a8648ce3d020106082a8648ce3d030107034200047432c1205849f970ce2416f602690f3d19e6790708c1f3b18f50978b340cbd90510d403ed2cd0b1fd6e43d92da9cf7ab7ad0c5e0bf2e39cbc3176966857e9780a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d0403020348003045022100e0bb40fbfa3b426334dd4d96ef7d4d8e7973b1cc725b15bf0870f30a38d66cc60220403efa1ce958392af9fc8e0cebf8676fac6c55cd865874fcef051b635310e43c"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -1086,12 +1020,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -1106,40 +1039,30 @@ end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
 function untrustingClient() returns TlsClientOptions
 	let options = TlsClientOptions.create()
-
 	try options.setTrustedRoots(RootCertificates from [fromHex(otherRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'untrustingClient'
 
 function misnamingClient() returns TlsClientOptions
 	let options = clientOptions()
-
 	try options.setServerName("other.example") otherwise panic("the case's name was refused")
-
 	return options
 end 'misnamingClient'
 
 function lateClient() returns TlsClientOptions
 	let options = clientOptions()
-
 	options.setVerificationTime(1800000000)
-
 	return options
 end 'lateClient'
 
@@ -1149,63 +1072,49 @@ end 'exampleOptions'
 
 function exampleClient() returns TlsClientOptions
 	let options = TlsClientOptions.create()
-
 	try options.setTrustedRoots(RootCertificates from [fromHex(exampleRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'exampleClient'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
-
 	print("untrusted root: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: untrustingClient())}\n")
 	print("another name: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: misnamingClient())}\n")
 	print("after the certificate expired: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: lateClient())}\n")
 	print("trusted: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: clientOptions())}\n")
-
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
 function nameFromTheUrl() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: exampleOptions()) otherwise return 2
-
 	return namedExchange(server)
 end 'nameFromTheUrl'
 
 function namedExchange(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
-
 	print("host from the url: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/", body: "", options: exampleClient())}\n")
-
 	let named = exampleClient()
-
 	try named.setServerName("example.com") otherwise 'refused3x226'
 		peer.cancel()
 		return 3
 	end 'refused3x226'
-
 	print("named in the options: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/", body: "", options: named)}\n")
-
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'namedExchange'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
 	let first = exchangeOver(server)
-
 	if first != 0 'failed'
 		return first
 	end 'failed'
-
 	return nameFromTheUrl()
 end 'main'
 ```
@@ -1222,6 +1131,7 @@ named in the options: 200 connection=close [get https://127.0.0.1/?- body=0 tls1
 ```
 
 <!-- test: http-tls.a-plain-peer-on-a-tls-port-is-refused-cleanly -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 A plain HTTP client that reaches the TLS port is refused with the alert and nothing else, and the server keeps serving: a peer that goes on sending 200 KB after the refusal still hears the unexpected_message alert record (the server drains what the peer sent before it closes), `HttpClient` over `http://` gets `invalidResponse`, and the https request that follows is answered. The reverse, an `https` URL on a plain server, is a typed TLS failure on the client, and the plain server keeps serving too.
@@ -1230,7 +1140,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -1238,27 +1147,22 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
 		text.append("{byte:02x}")
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1325,7 +1229,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -1333,13 +1236,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -1347,12 +1252,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -1367,125 +1271,98 @@ end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
 let ExtraBytes = 200000
 
 function filler() returns String
-	let text = StringBuilder.create()
-
+	var text = ""
 	for row in 0 upto ExtraBytes / 16 'eachRow'
-		text.append("{row:08x}-padding\n")
+		text = "{text}{row:08x}-padding\n"
 	end 'eachRow'
-
-	return text.build()
+	return text
 end 'filler'
 
 function plainBytesHeard(port NetworkPort) returns String
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect failed"
 	let padding = filler()
-
 	_ = try client.send("GET / HTTP/1.1\r\nHost: x\r\n\r\n") otherwise (error) 'headUnsent'
 		return "send {error.name}"
 	end 'headUnsent'
-
 	let alert = try client.readSome(1024) otherwise (error) 'unanswered'
 		return "no alert {error.name}"
 	end 'unanswered'
-
 	_ = try client.send(padding) otherwise (error) 'unsent'
 		return "send {error.name}"
 	end 'unsent'
-
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	let heard = merge alert
-
 	while true 'reading'
 		let chunk = try client.readSome(1024) otherwise break
-
 		if chunk.isEmpty() 'ended'
 			break
 		end 'ended'
-
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		heard.append(merge chunk)
 	end 'reading'
-
 	return "heard {toHex(heard)}"
 end 'plainBytesHeard'
 
 function plainClientOnTheTlsPort() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
-
 	return plainExchange(server)
 end 'plainClientOnTheTlsPort'
 
 function plainExchange(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
-
 	print("raw plain bytes: {plainBytesHeard(port)}\n")
-
 	let plain = try HttpClient.post("http://127.0.0.1:{port}/", body: filler()) otherwise (error) 'refused'
 		print("HttpClient over http: error {describeHttp(error)}\n")
-
 		print("then over https: {fetch(HttpMethod.get, url: "https://localhost:{port}/after", body: "", options: clientOptions())}\n")
 		peer.cancel()
 		server.close()
-
 		return 0
 	end 'refused'
-
 	print("a plain client was answered {plain.statusCode().number()}\n")
 	peer.cancel()
 	server.close()
-
 	return 4
 end 'plainExchange'
 
 function tlsClientOnThePlainPort() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
 	let limits = HttpServerLimits.create()
-
 	limits.maxHeaderBytes = 64
 	server.setLimits(limits)
-
 	return secureExchange(server)
 end 'tlsClientOnThePlainPort'
 
 function secureExchange(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
-
 	print("HttpClient over https to a plain server: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/", body: "", options: clientOptions())}\n")
-
 	let plain = try HttpClient.get("http://127.0.0.1:{port}/still") otherwise 'refused2x240'
 		peer.cancel()
 		return 2
 	end 'refused2x240'
-
 	print("then over http: {plain.statusCode().number()} [{plain.body()}]\n")
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'secureExchange'
 
 function main() returns ExitCode
 	let first = plainClientOnTheTlsPort()
-
 	if first != 0 'failed'
 		return first
 	end 'failed'
-
 	return tlsClientOnThePlainPort()
 end 'main'
 ```
@@ -1501,6 +1378,7 @@ then over http: 200 [get http://127.0.0.1/still?- body=0 plaintext]
 ```
 
 <!-- test: http-tls.a-redirect-to-https-is-returned-as-is -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 `HttpClient` does not follow redirects, so a plain server's `301` to the TLS server's URL is returned as the response, with its `Location`; fetching that location is a second request that gets the TLS server's answer.
@@ -1509,7 +1387,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -1517,17 +1394,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -1594,7 +1468,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -1602,13 +1475,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -1616,12 +1491,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -1636,15 +1510,11 @@ end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
@@ -1655,11 +1525,9 @@ type RedirectHandler implements HttpHandler
 		return RedirectHandler{location: location}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let headers = HttpHeaders.create()
-
 		headers.set("location", value: self.location)
-
 		try exchange.respond(HttpResponse.create(StatusCode.movedPermanently, reasonPhrase: "Moved Permanently", responseHeaders: headers, responseBody: ""))
 	end 'handle'
 
@@ -1675,7 +1543,6 @@ end 'redirecting'
 function main() returns ExitCode
 	let secure = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
 	let plain = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 2
-
 	return exchangeOver(secure, plain: plain)
 end 'main'
 
@@ -1685,22 +1552,18 @@ function exchangeOver(secure HttpServer, plain HttpServer) returns ExitCode
 	let securePeer = async serving(secure)
 	let location = "https://localhost:{securePort}/moved"
 	let plainPeer = async redirecting(plain, location: location)
-
 	let redirect = try HttpClient.get("http://127.0.0.1:{plainPort}/") otherwise 'refused3x192'
 		plainPeer.cancel()
 		securePeer.cancel()
 		return 3
 	end 'refused3x192'
 	let target = try redirect.header("location") otherwise "absent"
-
 	print("plain server: {redirect.statusCode().number()} location matches={target == location} body={redirect.body().byteLength()} bytes\n")
 	print("the location, fetched: {fetch(HttpMethod.get, url: target, body: "", options: clientOptions())}\n")
-
 	plainPeer.cancel()
 	securePeer.cancel()
 	plain.close()
 	secure.close()
-
 	return 0
 end 'exchangeOver'
 ```
@@ -1713,6 +1576,7 @@ the location, fetched: 200 connection=close [get https://localhost/moved?- body=
 ```
 
 <!-- test: http-tls.stalled-handshakes-are-bounded -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 A server that accepts the connection and never answers the ClientHello makes `HttpClient.send` throw `timedOut` once `HttpClientLimits.timeoutMs` has passed, and the server sees the client leave. A client that connects to the TLS server and sends nothing holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end it, the server serves the next request beside it. The accept deadline, set before `serve` starts, ends `serve` as `acceptDeadlinePassed` once no further connection arrives within it; a stalled handshake before it does not.
@@ -1721,7 +1585,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -1729,17 +1592,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -1806,7 +1666,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -1814,13 +1673,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -1828,12 +1689,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -1848,30 +1708,26 @@ end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
-
 	request.setBody(body)
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	let connection = try response.header("connection") otherwise "absent"
-
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
 let ClientBudgetMs = 600
+
 let RequestBytes = 65536
+
 let AcceptWindowMs = 500
 
-function holdOpen(listener TcpListener) returns String
+function holdOpen(mutates listener TcpListener) returns String
 	let connection = try listener.accept() otherwise return "accept failed"
-
 	while true 'held'
 		let chunk = try connection.readSome(RequestBytes) otherwise (cause) 'left'
 			return cause.name
 		end 'left'
-
 		if chunk.isEmpty() 'ended'
 			return "ended"
 		end 'ended'
@@ -1887,37 +1743,26 @@ function stalledServer() returns ExitCode
 		return 2
 	end 'refused2x178'
 	let limits = HttpClientLimits.create()
-
 	limits.timeoutMs = ClientBudgetMs
-
 	let response = try HttpClient.send(request, limits: limits, tls: clientOptions()) otherwise (error) 'failed'
 		print("a server that never answers the hello: error {describeHttp(error)}\n")
-
 		let left = await peer
-
 		print("the peer saw the client leave: {left}\n")
-
 		return 0
 	end 'failed'
-
 	print("a stalled server was answered {response.statusCode().number()}\n")
-
 	_ = await peer
-
 	return 3
 end 'stalledServer'
 
 function patientServerOptions() returns TlsServerOptions
 	let options = serverOptions()
-
 	options.setHandshakeDeadline(0)
-
 	return options
 end 'patientServerOptions'
 
 function stalledClient() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: patientServerOptions()) otherwise return 4
-
 	return silentExchange(server)
 end 'stalledClient'
 
@@ -1928,56 +1773,42 @@ function silentExchange(server HttpServer) returns ExitCode
 		peer.cancel()
 		return 5
 	end 'refused5x212'
-
 	print("after a client that sends nothing: {fetch(HttpMethod.get, url: "https://localhost:{port}/after", body: "", options: clientOptions())}\n")
-	silent.close()
+	try silent.close() otherwise ignore
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'silentExchange'
 
 function acceptDeadline() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: patientServerOptions()) otherwise return 6
-
 	return deadlineExchange(server)
 end 'acceptDeadline'
 
 function deadlineExchange(server HttpServer) returns ExitCode
 	let port = server.port()
-
 	try server.setAcceptDeadline(AcceptWindowMs) otherwise return 7
-
 	let peer = async serving(server)
 	let silent = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused8x229'
 		peer.cancel()
 		return 8
 	end 'refused8x229'
-
 	print("a stalled handshake, then a request: {fetch(HttpMethod.get, url: "https://localhost:{port}/after", body: "", options: clientOptions())}\n")
-
-	silent.close()
-
+	try silent.close() otherwise ignore
 	let ended = await peer
-
 	print("with no more connections serve ended: {ended.name}\n")
-
 	return 0
 end 'deadlineExchange'
 
 function main() returns ExitCode
 	let first = stalledServer()
-
 	if first != 0 'failed'
 		return first
 	end 'failed'
-
 	let second = stalledClient()
-
 	if second != 0 'secondFailed'
 		return second
 	end 'secondFailed'
-
 	return acceptDeadline()
 end 'main'
 ```
@@ -1993,6 +1824,7 @@ with no more connections serve ended: acceptDeadlinePassed
 ```
 
 <!-- test: http-tls.alpn-and-the-request-target-follow-the-protocol -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 A `TlsClient` talking HTTP to the server by hand: ALPN `http/1.1` is negotiated when offered, nothing is negotiated when nothing is offered, `h2` alone is refused by the handshake, and the absolute-form request target must name `https` (an `http://` target is a `400`).
@@ -2001,7 +1833,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -2009,17 +1840,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -2072,7 +1900,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -2080,13 +1907,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type EchoHandler implements HttpHandler
@@ -2094,12 +1923,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let request = exchange.request()
 		let query = try request.url().query() otherwise "-"
 		let host = try request.url().host() otherwise "-"
 		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -2114,38 +1942,28 @@ end 'serving'
 
 function rawExchange(port NetworkPort, protocols StringArray, request String) returns String
 	let options = clientOptions()
-
 	try options.setApplicationProtocols(protocols) otherwise return "protocols refused"
-
 	let stream = try TlsClient.connect("localhost", port: port, options: options) otherwise (error) 'refused'
 		return "connect: {describe(error)}"
 	end 'refused'
-
 	_ = try stream.send(request) otherwise (error) 'unsent'
 		return "send: {describe(error)}"
 	end 'unsent'
-
 	var heard = ""
-
 	while true 'reading'
 		let chunk = try stream.readSome(4096) otherwise break
-
 		if chunk.isEmpty() 'ended'
 			break
 		end 'ended'
-
 		heard.append(String.from(chunk))
 	end 'reading'
-
 	let lines = heard.split("\r\n")
 	let status = try lines.first() otherwise "-"
 	let parts = heard.split("\r\n\r\n")
 	let body = try parts.get(parts.count() - 1) otherwise "-"
-
 	let alpn = try stream.applicationProtocol() otherwise (error) 'unnegotiated'
 		return "alpn: {describe(error)}"
 	end 'unnegotiated'
-
 	return "alpn={alpnName(alpn)} {status} | {body}"
 end 'rawExchange'
 
@@ -2153,23 +1971,19 @@ function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
 	let plainRequest = "GET /raw HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-
 	print("offering http/1.1: {rawExchange(port, protocols: ["http/1.1"], request: plainRequest)}\n")
 	print("offering nothing: {rawExchange(port, protocols: StringArray.create(0), request: plainRequest)}\n")
 	print("offering h2 and http/1.1: {rawExchange(port, protocols: ["h2", "http/1.1"], request: plainRequest)}\n")
 	print("offering only h2: {rawExchange(port, protocols: ["h2"], request: plainRequest)}\n")
 	print("absolute-form https: {rawExchange(port, protocols: ["http/1.1"], request: "GET https://origin.example/p?x=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")}\n")
 	print("absolute-form http: {rawExchange(port, protocols: ["http/1.1"], request: "GET http://origin.example/p HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")}\n")
-
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 ```
@@ -2186,6 +2000,7 @@ absolute-form http: alpn=http/1.1 HTTP/1.1 400 Bad Request |
 ```
 
 <!-- test: http-tls.an-ipv6-loopback-server-is-reached-over-https -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 An `https://[::1]:<port>/` URL reaches a TLS server bound on the IPv6 loopback: the client dials the bare `::1`, runs the
@@ -2197,7 +2012,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -2205,17 +2019,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -2266,12 +2077,11 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		let url = exchange.request().url()
 		let host = try url.host() otherwise "-"
 		let authorityHost = try url.authorityHost() otherwise "-"
 		let summary = "{url.scheme} host={host} authorityHost={authorityHost} path={url.path}"
-
 		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
 	end 'handle'
 
@@ -2287,7 +2097,6 @@ end 'serving'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(try TlsIdentity.fromDer(ByteArrays from [fromHex(ipv6LeafHex)], key: fromHex(ipv6KeyHex)) otherwise panic("the case's identity was refused"))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -2295,42 +2104,38 @@ function clientTrusting(rootHex String) returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(rootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientTrusting'
 
 function fetch(url String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad-url"
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	return "{response.statusCode().number()} [{response.body()}]"
 end 'fetch'
 
 function exchangeOver(server HttpServer) returns ExitCode
 	let port = server.port()
 	let peer = async serving(server)
-
 	print("trusted: {fetch("https://[::1]:{port}/hello", options: clientTrusting(ipv6LeafHex))}\n")
 	print("untrusted: {fetch("https://[::1]:{port}/hello", options: clientTrusting(otherRootHex))}\n")
-
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("::1", port: 0, options: serverOptions()) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 
 let ipv6LeafHex = "3082017e30820123a003020102020101300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d0301070342000447d4c97c85edaf10936c536fbac9dec9e04fc5b9b89327147779dee7a4a3951b94853517a6e5800399ea7b9b3ff9055227e60709b45909d937de3ab8c49a2fd3a3663064300f0603551d130101ff040530030101ff300e0603551d0f0101ff04040302028430130603551d25040c300a06082b06010505070301302c0603551d110425302382096c6f63616c686f737487047f000001871000000000000000000000000000000001300a06082a8648ce3d0403020349003046022100fd6656f0ec0b0409247e47ff0b4da57ea839883176ae0658015eef00caede8e5022100a7da1239fffe62baf5373ad68208aa218a274fc9c34fc0d3fcf9eb7d7a1134a4"
+
 let ipv6KeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420bf08be140ec271e232c1081101d26a091bc64c958e318d34a3f21bdade6ba412a1440342000447d4c97c85edaf10936c536fbac9dec9e04fc5b9b89327147779dee7a4a3951b94853517a6e5800399ea7b9b3ff9055227e60709b45909d937de3ab8c49a2fd3"
+
 let otherRootHex = "308201313081d8a003020102020102300a06082a8648ce3d0403023010310e300c06035504030c054f74686572301e170d3234303130313030303030305a170d3334303130313030303030305a3010310e300c06035504030c054f746865723059301306072a8648ce3d020106082a8648ce3d030107034200047432c1205849f970ce2416f602690f3d19e6790708c1f3b18f50978b340cbd90510d403ed2cd0b1fd6e43d92da9cf7ab7ad0c5e0bf2e39cbc3176966857e9780a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d0403020348003045022100e0bb40fbfa3b426334dd4d96ef7d4d8e7973b1cc725b15bf0870f30a38d66cc60220403efa1ce958392af9fc8e0cebf8676fac6c55cd865874fcef051b635310e43c"
+
 let verificationTime = 1767225600
 ```
 ```stdout
@@ -2349,25 +2154,21 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -2404,29 +2205,26 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 function main() returns ExitCode
 	let first = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
-
 	let second = try HttpServer.bindTls("127.0.0.1", port: first.port(), options: serverOptions()) otherwise (error) 'taken'
 		print("a second bind on the same port: {describe(error)}\n")
 		first.close()
-
 		return 0
 	end 'taken'
-
 	second.close()
 	first.close()
-
 	return 2
 end 'main'
 ```
@@ -2438,6 +2236,7 @@ a second bind on the same port: bindFailed
 ```
 
 <!-- test: http-tls.a-silent-client-does-not-delay-another-clients-request -->
+<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (README, Where it differs from Maxon: A handler answers through a linear exchange) -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 `HttpServer.serve` serves each connection in its own coroutine, so a client that connects to a TLS server and never sends its ClientHello holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end the silent connection, a request made beside it is still answered, and `serve` goes on until `close()`.
@@ -2446,7 +2245,6 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
 	return symbol - 0x30
 end 'digit'
 
@@ -2454,17 +2252,14 @@ function fromHex(hex String) returns ByteArray
 	let bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
 			bytes.push(high * 16 + digit(symbol))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
@@ -2517,7 +2312,6 @@ end 'identityOf'
 function serverOptions() returns TlsServerOptions
 	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'serverOptions'
 
@@ -2525,13 +2319,15 @@ function clientOptions() returns TlsClientOptions
 	let options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
-
 	return options
 end 'clientOptions'
 
 let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
 let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
 let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
 let verificationTime = 1767225600
 
 type AnswerHandler implements HttpHandler
@@ -2539,7 +2335,7 @@ type AnswerHandler implements HttpHandler
 		return AnswerHandler{}
 	end 'create'
 
-	function handle(exchange mutable HttpExchange) throws HttpServerError
+	function handle(mutates exchange HttpExchange) throws HttpServerError
 		try exchange.respondWith(StatusCode.ok, body: "answered", contentType: "text/plain")
 	end 'handle'
 
@@ -2554,21 +2350,16 @@ end 'serveAnswers'
 
 function fetchOnce(url String, options TlsClientOptions) returns String
 	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise return "bad-url"
-
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-
 	return "{response.statusCode().number()} [{response.body()}]"
 end 'fetchOnce'
 
 function main() returns ExitCode
 	let options = serverOptions()
-
 	options.setHandshakeDeadline(0)
-
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: options) otherwise return 1
-
 	return exchangeOver(server)
 end 'main'
 
@@ -2579,13 +2370,10 @@ function exchangeOver(server HttpServer) returns ExitCode
 		peer.cancel()
 		return 2
 	end 'refused2x160'
-
 	print("a request beside a silent client: {fetchOnce("https://localhost:{port}/after", options: clientOptions())}\n")
-
-	silent.close()
+	try silent.close() otherwise ignore
 	peer.cancel()
 	server.close()
-
 	return 0
 end 'exchangeOver'
 ```

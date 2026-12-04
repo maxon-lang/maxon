@@ -97,8 +97,8 @@ end 'main'
 <!-- test: tan.with-int-promotion -->
 ```maxon
 function main() returns ExitCode
-	let x = 0  // int
-	let result = Math.tan(x)  // x promoted to 0.0
+	let x = 0 // int
+	let result = Math.tan(x) // x promoted to 0.0
 	if result == 0.0 'check'
 		return 0
 	end 'check'

@@ -119,7 +119,7 @@ pure face started from `KeyedHasher.empty(seed)`. A seed that did not reach the 
 state from outside it, would let the two disagree.
 ```maxon
 function objectFold(seed HashSeed) returns HashDigest
-	let hasher = KeyedHasher.create(seed)
+	var hasher = KeyedHasher.create(seed)
 	hasher.combineBytes("hello".toByteArray())
 	hasher.combine(42)
 	return hasher.finalize()
@@ -130,7 +130,6 @@ function main() returns ExitCode
 	let first = objectFold(seed)
 	let second = objectFold(seed)
 	let pure = KeyedHasher.combined(KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: "hello".toByteArray()), value: 42)
-
 	print("two hashers agree: {first == second}\n")
 	print("the pure face agrees: {first == pure}\n")
 	return 0
@@ -154,19 +153,15 @@ typealias MessageList = Array with String
 function main() returns ExitCode
 	let one = HashSeed.random()
 	let other = HashSeed.random()
-
 	print("the seeds differ: {not one.toBytes().equals(other.toBytes())}\n")
 	print("the empty states differ: {KeyedHasher.empty(one) != KeyedHasher.empty(other)}\n")
-
 	let messages = MessageList from ["", "a", "hello", "a message longer than one sixteen-byte block"]
-
 	for message in messages 'eachMessage'
 		let bytes = message.toByteArray()
 		let underOne = KeyedHasher.combinedBytes(KeyedHasher.empty(one), bytes: bytes)
 		let underOther = KeyedHasher.combinedBytes(KeyedHasher.empty(other), bytes: bytes)
 		print("{bytes.count()} bytes differ: {underOne != underOther}\n")
 	end 'eachMessage'
-
 	return 0
 end 'main'
 ```
@@ -196,19 +191,15 @@ function main() returns ExitCode
 	let seed = HashSeed.random()
 	let bytes = seed.toBytes()
 	print("bytes={bytes.count()}\n")
-
 	let back = try HashSeed.fromBytes(bytes) otherwise panic("8 bytes are a seed")
 	let message = "a seed survives its bytes".toByteArray()
-
 	print("same bytes: {back.toBytes().equals(bytes)}\n")
 	print("same empty state: {KeyedHasher.empty(back) == KeyedHasher.empty(seed)}\n")
 	print("same digest: {KeyedHasher.combinedBytes(KeyedHasher.empty(back), bytes: message) == KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: message)}\n")
-
-	let seven = bytes.clone()
+	var seven = bytes.clone()
 	_ = try seven.pop() otherwise panic("8 bytes have a last")
-	let nine = bytes.clone()
+	var nine = bytes.clone()
 	nine.push(0)
-
 	print("0 refused: {refused(ByteArray.create(0))}\n")
 	print("7 refused: {refused(seven)}\n")
 	print("9 refused: {refused(nine)}\n")
@@ -236,22 +227,18 @@ both faces of `KeyedHasher`. A fold over a flat byte stream reaches one digest f
 typealias PartArray = Array with String
 
 function objectFold(parts PartArray, seed HashSeed) returns HashDigest
-	let hasher = KeyedHasher.create(seed)
-
+	var hasher = KeyedHasher.create(seed)
 	for part in parts 'each'
 		hasher.combineBytes(part.toByteArray())
 	end 'each'
-
 	return hasher.finalize()
 end 'objectFold'
 
 function pureFold(parts PartArray, seed HashSeed) returns HashDigest
 	var state = KeyedHasher.empty(seed)
-
 	for part in parts 'each'
 		state = KeyedHasher.combinedBytes(state, bytes: part.toByteArray())
 	end 'each'
-
 	return state
 end 'pureFold'
 
@@ -260,7 +247,6 @@ function main() returns ExitCode
 	let whole = PartArray from ["abc"]
 	let abThenC = PartArray from ["ab", "c"]
 	let aThenBc = PartArray from ["a", "bc"]
-
 	print("object whole/ab-c: {objectFold(whole, seed: seed) != objectFold(abThenC, seed: seed)}\n")
 	print("object whole/a-bc: {objectFold(whole, seed: seed) != objectFold(aThenBc, seed: seed)}\n")
 	print("object ab-c/a-bc: {objectFold(abThenC, seed: seed) != objectFold(aThenBc, seed: seed)}\n")
@@ -293,25 +279,21 @@ message has no bit to flip, so the lengths start at 1.
 typealias LengthList = Array with Count
 
 function bytesFor(length Count) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for index in 0 upto length 'eachByte'
-		let mixed = ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296
+		let mixed = try ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296 otherwise panic("out of range")
 		bytes.push(((mixed shr 11) and 0xFF) as Byte)
 	end 'eachByte'
-
 	return bytes
 end 'bytesFor'
 
 function bitsSet(pattern HashDigest) returns Count
 	var rest = pattern
 	var count = 0 as Count
-
 	while rest != 0 'eachBit'
-		count = count + ((rest and 1) as Count)
+		count = try count + ((rest and 1) as Count) otherwise panic("out of range")
 		rest = rest shr 1
 	end 'eachBit'
-
 	return count
 end 'bitsSet'
 
@@ -319,33 +301,27 @@ function main() returns ExitCode
 	let lengths = LengthList from [1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 300]
 	let masks = ByteArray from [1, 2, 4, 8, 16, 32, 64, 128]
 	let seed = HashSeed.random()
-
 	for length in lengths 'eachLength'
 		let bytes = bytesFor(length)
 		let digest = KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: bytes)
 		var moved = 0 as Count
 		var flips = 0 as Count
 		var unmoved = 0 as Count
-
 		for index in 0 upto length 'eachByte'
 			let original = try bytes.get(index) otherwise panic("the index is inside the message")
-
 			for mask in masks 'eachMask'
-				let flipped = bytes.clone()
+				var flipped = bytes.clone()
 				try flipped.set(index, value: original xor mask) otherwise panic("the index is inside the message")
 				let distance = bitsSet(digest xor KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: flipped))
-				moved = moved + distance
-				flips = flips + 1
-
+				moved = try moved + distance otherwise panic("out of range")
+				flips = try flips + 1 otherwise panic("out of range")
 				if distance == 0 'unchanged'
-					unmoved = unmoved + 1
+					unmoved = try unmoved + 1 otherwise panic("out of range")
 				end 'unchanged'
 			end 'eachMask'
 		end 'eachByte'
-
-		print("{length} mean>=16: {moved >= flips * 16} never 0: {unmoved == 0}\n")
+		print("{length} mean>=16: {moved >= (try flips * 16 otherwise panic("out of range"))} never 0: {unmoved == 0}\n")
 	end 'eachLength'
-
 	return 0
 end 'main'
 ```
@@ -385,32 +361,29 @@ function spelled(hash HashValue) returns String
 end 'spelled'
 
 function child() returns ExitCode
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes("one message".toByteArray())
 	print("{spelled(hasher.finalize())}\n")
 	return 0
 end 'child'
 
-function spawnChild(me FilePath) returns CollectedOutput
-	let argv = StringArray.create(0)
+function spawnChild(me FilePath) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": ""])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'spawnChild'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let first = spawnChild(me)
 	let second = spawnChild(me)
 	let third = spawnChild(me)
-
 	print("children exit={first.exitCode()} {second.exitCode()} {third.exitCode()}\n")
 	print("children printed a hash: {first.stdout.count() > 1 and second.stdout.count() > 1 and third.stdout.count() > 1}\n")
 	print("not all equal: {not (first.stdout == second.stdout and second.stdout == third.stdout)}\n")
@@ -442,35 +415,29 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
-
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
-
 		isHigh = not isHigh
 	end 'eachSymbol'
-
 	return bytes
 end 'fromHex'
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -488,7 +455,6 @@ function hostRuns(tier String) returns bool
 	end 'aes' else if tier == "software" 'software'
 		return true
 	end 'software'
-
 	panic("'{tier}' is not one of the tiers this case runs")
 end 'hostRuns'
 
@@ -496,25 +462,22 @@ function bestTier() returns String
 	if hostRuns("aes") 'aes'
 		return "aes"
 	end 'aes'
-
 	return "software"
 end 'bestTier'
 
-function runUnder(me FilePath, tier String, seedHex String) returns CollectedOutput
-	let argv = StringArray.create(0)
+function runUnder(me FilePath, tier String, seedHex String) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier, "SEED": seedHex])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier.clone(), "SEED": seedHex.clone()])
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'runUnder'
 
-function answeredAsTheHostAllows(run CollectedOutput, tier String) returns bool
+function answeredAsTheHostAllows(run MxCollectedOutput, tier String) returns bool
 	if hostRuns(tier) 'runs'
 		return run.exitCode() == 0 and run.stderr == "" and run.stdout.count() > 1
 	end 'runs'
-
 	return run.exitCode() == 1 and run.stdout == "" and run.stderr == "MAXON_HASH_TIER={tier} is not available on this host: its best hash tier is {bestTier()}\n"
 end 'answeredAsTheHostAllows'
 
@@ -522,35 +485,28 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let seedHex = toHex(HashSeed.random().toBytes())
 	let tiers = TierList from ["aes", "software"]
-	let digests = StringArray.create(0)
-
+	var digests = StringArray.create(0)
 	for tier in tiers 'eachTier'
 		let first = runUnder(me, tier: tier, seedHex: seedHex)
 		let second = runUnder(me, tier: tier, seedHex: seedHex)
 		print("{tier} answers as the host allows: {answeredAsTheHostAllows(first, tier: tier) and answeredAsTheHostAllows(second, tier: tier)}\n")
 		print("{tier} is the same twice: {first.stdout == second.stdout}\n")
-
 		if hostRuns(tier) 'runs'
 			digests.push(first.stdout)
 		end 'runs'
 	end 'eachTier'
-
 	var distinct = true
-
-	for (outer, one) in digests.withIterator() 'eachOne'
-		for (inner, other) in digests.withIterator() 'eachOther'
-			if outer.index() < inner.index() and one == other 'same'
+	for (outer, one) in digests.enumerated() 'eachOne'
+		for (inner, other) in digests.enumerated() 'eachOther'
+			if outer < inner and one == other 'same'
 				distinct = false
 			end 'same'
 		end 'eachOther'
 	end 'eachOne'
-
 	print("the tiers give different digests: {distinct}\n")
-
 	let unset = runUnder(me, tier: "", seedHex: seedHex)
 	let best = runUnder(me, tier: bestTier(), seedHex: seedHex)
 	print("an empty tier is the best tier: {unset.exitCode() == 0 and unset.stdout == best.stdout}\n")
@@ -581,20 +537,16 @@ function main() returns ExitCode
 		if CommandLine.args().count() > 8 'neverReached'
 			print("{"abc".hash():08x}\n")
 		end 'neverReached'
-
 		print("main ran\n")
 		return 0
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "fast"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child stdout=[{run.stdout}]\n")
 	print("child stderr=[{run.stderr}]\n")
 	print("child exit={run.exitCode()}\n")
@@ -623,33 +575,30 @@ written in, so one seed, one tier and one program reproduce one hash in every pr
 it the hash, differs between hosts. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
 function child() returns ExitCode
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes("abc".toByteArray())
 	let folded = hasher.finalize()
 	print("{folded:08x}\n{folded == "abc".hash()}\n")
 	return 0
 end 'child'
 
-function spawnPinned(me FilePath, seed String) returns CollectedOutput
-	let argv = StringArray.create(0)
+function spawnPinned(me FilePath, seed String) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'spawnPinned'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let upper = spawnPinned(me, seed: "0123456789ABCDEF")
 	let lower = spawnPinned(me, seed: "0123456789abcdef")
 	let other = spawnPinned(me, seed: "fedcba9876543210")
-
 	print("children exit={upper.exitCode()} {lower.exitCode()} {other.exitCode()}\n")
 	print("children stderr=[{upper.stderr}] [{lower.stderr}] [{other.stderr}]\n")
 	print("a hash was printed: {upper.stdout.count() > 1}\n")
@@ -683,20 +632,16 @@ function main() returns ExitCode
 		if CommandLine.args().count() > 8 'neverReached'
 			print("{"abc".hash():08x}\n")
 		end 'neverReached'
-
 		print("main ran\n")
 		return 0
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child stdout=[{run.stdout}]\n")
 	print("child stderr=[{run.stderr}]\n")
 	print("child exit={run.exitCode()}\n")
@@ -724,7 +669,6 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 8 'neverReached'
 		print("{"abc".hash():08x}\n")
 	end 'neverReached'
-
 	print("main ran\n")
 	return 0
 end 'main'
@@ -746,7 +690,6 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 8 'neverReached'
 		print("{"abc".hash():08x}\n")
 	end 'neverReached'
-
 	print("main ran\n")
 	return 0
 end 'main'
@@ -769,7 +712,6 @@ that prints it would print part of the seed.
 ```maxon
 function main() returns ExitCode
 	let created = Hasher.create().finalize()
-
 	print("created is not the seed's low half: {created != 0x67452301}\n")
 	print("created is not the seed's high half: {created != 0xefcdab89}\n")
 	return 0
@@ -797,15 +739,12 @@ function main() returns ExitCode
 	let word = 0xefcdab8967452301 as HashDigest
 	let created = KeyedHasher.create(seed)
 	let carried = created.finalize()
-
 	print("empty is not the seed word: {KeyedHasher.empty(seed) != word}\n")
 	print("created is not the seed word: {carried != word}\n")
 	print("the faces agree: {carried == KeyedHasher.empty(seed)}\n")
-
-	let resumed = KeyedHasher.resume(carried)
+	var resumed = KeyedHasher.resume(carried)
 	resumed.combineBytes("lo".toByteArray())
 	resumed.combine(7)
-
 	let pure = KeyedHasher.combined(KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: "lo".toByteArray()), value: 7)
 	print("resumed continues the fold: {resumed.finalize() == pure}\n")
 	return 0
@@ -849,22 +788,20 @@ software fold differs, in how a multiply carries, in the byte order a word is re
 padded, reddens here on its own lane.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerList = Array with Integer
 
 function main() returns ExitCode
 	let message = ByteArray from [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14]
 	let spelled = ByteArray from [0xF0, 0xDE, 0xBC, 0x9A, 0x78, 0x56, 0x34, 0x12]
 	let explicit = try HashSeed.fromBytes(spelled) otherwise panic("8 bytes are a seed")
-
-	let processFold = Hasher.create()
+	var processFold = Hasher.create()
 	processFold.combineBytes(message)
 	processFold.combine(0x0123456789ABCDEF)
 	print("process fold: {processFold.finalize():08x}\n")
-
 	print("abc: {"abc".hash():08x}\n")
-	print("array: {IntegerList from [1, 2, 3, 4, 5].hash():08x}\n")
-
-	let seededFold = KeyedHasher.create(explicit)
+	print("array: {(IntegerList from [1, 2, 3, 4, 5]).hash():08x}\n")
+	var seededFold = KeyedHasher.create(explicit)
 	seededFold.combineBytes(message)
 	seededFold.combine(0x0123456789ABCDEF)
 	print("seeded fold: {seededFold.finalize():016x}\n")
@@ -892,7 +829,6 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 8 'neverReached'
 		print("{"abc".hash():08x}\n")
 	end 'neverReached'
-
 	print("main ran\n")
 	return 0
 end 'main'
@@ -975,13 +911,11 @@ carried value. Without that pair a caller that threads the running value through
 need a second copy of the fold.
 ```maxon
 function main() returns ExitCode
-	let first = KeyedHasher.create(HashSeed.random())
+	var first = KeyedHasher.create(HashSeed.random())
 	first.combineBytes("hel".toByteArray())
 	let carried = first.finalize()
-
-	let second = KeyedHasher.resume(carried)
+	var second = KeyedHasher.resume(carried)
 	second.combineBytes("lo".toByteArray())
-
 	print("resumed is the pure step: {second.finalize() == KeyedHasher.combinedBytes(carried, bytes: "lo".toByteArray())}\n")
 	print("resumed moved the state: {KeyedHasher.combinedBytes(carried, bytes: "lo".toByteArray()) != carried}\n")
 	return 0
@@ -1002,12 +936,10 @@ with themselves forever and only disagree with each other, which is why the pin 
 ```maxon
 function main() returns ExitCode
 	let seed = HashSeed.random()
-	let byObject = KeyedHasher.create(seed)
+	var byObject = KeyedHasher.create(seed)
 	byObject.combineBytes("hello".toByteArray())
 	byObject.combine(42)
-
 	let byValue = KeyedHasher.combined(KeyedHasher.combinedBytes(KeyedHasher.empty(seed), bytes: "hello".toByteArray()), value: 42)
-
 	print("empty states agree: {KeyedHasher.create(seed).finalize() == KeyedHasher.empty(seed)}\n")
 	print("folds agree: {byObject.finalize() == byValue}\n")
 	return 0
@@ -1030,7 +962,7 @@ typealias PartArray = Array with String
 
 function taggedFold(state HashDigest, text String) returns HashDigest
 	let bytes = text.toByteArray()
-	let hasher = KeyedHasher.resume(state)
+	var hasher = KeyedHasher.resume(state)
 	hasher.combineBytes(bytes)
 	hasher.combine(bytes.count() as HashDigest)
 	return hasher.finalize()
@@ -1038,11 +970,9 @@ end 'taggedFold'
 
 function foldParts(parts PartArray, seed HashSeed) returns HashDigest
 	var state = KeyedHasher.create(seed).finalize()
-
 	for part in parts 'each'
 		state = taggedFold(state, text: part)
 	end 'each'
-
 	return state
 end 'foldParts'
 
@@ -1051,7 +981,6 @@ function main() returns ExitCode
 	let whole = foldParts(["abc"], seed: seed)
 	let abThenC = foldParts(["ab", "c"], seed: seed)
 	let aThenBc = foldParts(["a", "bc"], seed: seed)
-
 	print("whole/ab-c: {whole != abThenC}\n")
 	print("whole/a-bc: {whole != aThenBc}\n")
 	print("ab-c/a-bc: {abThenC != aThenBc}\n")
@@ -1079,29 +1008,24 @@ end 'mixBytes'
 
 function pureParts(parts PartArray, seed HashSeed) returns HashDigest
 	var state = KeyedHasher.empty(seed)
-
 	for part in parts 'each'
 		state = mixBytes(state, bytes: part.toByteArray())
 	end 'each'
-
 	return state
 end 'pureParts'
 
 function objectParts(parts PartArray, seed HashSeed) returns HashDigest
-	let hasher = KeyedHasher.create(seed)
-
+	var hasher = KeyedHasher.create(seed)
 	for part in parts 'each'
 		let bytes = part.toByteArray()
 		hasher.combineBytes(bytes)
 		hasher.combine(bytes.count() as HashDigest)
 	end 'each'
-
 	return hasher.finalize()
 end 'objectParts'
 
 function main() returns ExitCode
 	let seed = HashSeed.random()
-
 	print("whole={pureParts(["abc"], seed: seed) == objectParts(["abc"], seed: seed)}\n")
 	print("ab-c={pureParts(["ab", "c"], seed: seed) == objectParts(["ab", "c"], seed: seed)}\n")
 	print("a-bc={pureParts(["a", "bc"], seed: seed) == objectParts(["a", "bc"], seed: seed)}\n")
@@ -1132,19 +1056,19 @@ and a tier that differs is named with what its child wrote. Not on `wasm32-wasi`
 is refused at compile time and the tier is always `software`.
 ```maxon
 typealias DigestList = Array with HashDigest
+
 typealias TierList = Array with String
 
 let StateCount = 64 as Count
 
 function allDistinct(digests DigestList) returns bool
-	for (outer, one) in digests.withIterator() 'eachOne'
-		for (inner, other) in digests.withIterator() 'eachOther'
-			if outer.index() < inner.index() and one == other 'same'
+	for (outer, one) in digests.enumerated() 'eachOne'
+		for (inner, other) in digests.enumerated() 'eachOther'
+			if outer < inner and one == other 'same'
 				return false
 			end 'same'
 		end 'eachOther'
 	end 'eachOne'
-
 	return true
 end 'allDistinct'
 
@@ -1153,43 +1077,33 @@ function words() returns DigestList
 end 'words'
 
 function child() returns ExitCode
-	let states = DigestList.create(0)
-
+	var states = DigestList.create(0)
 	for _ in 0 upto StateCount 'eachState'
 		states.push(KeyedHasher.empty(HashSeed.random()))
 	end 'eachState'
-
 	print("states distinct={allDistinct(states)}\n")
-
-	for (iter, word) in words().withIterator() 'eachWord'
-		let folded = DigestList.create(0)
-
+	for (iter, word) in words().enumerated() 'eachWord'
+		var folded = DigestList.create(0)
 		for state in states 'eachState'
 			folded.push(KeyedHasher.combined(state, value: word))
 		end 'eachState'
-
-		print("w={iter.index()} distinct={allDistinct(folded)}\n")
+		print("w={iter} distinct={allDistinct(folded)}\n")
 	end 'eachWord'
-
-	let atOneState = DigestList.create(0)
+	var atOneState = DigestList.create(0)
 	let oneSeed = HashSeed.random()
-
 	for word in words() 'eachWord'
 		atOneState.push(KeyedHasher.combined(KeyedHasher.empty(oneSeed), value: word))
 	end 'eachWord'
-
 	print("words distinct={allDistinct(atOneState)}\n")
 	return 0
 end 'child'
 
 function intactReport() returns String
 	var report = "states distinct=true\n"
-
 	for index in 0 upto words().count() 'eachWord'
-		report.append("w={index} distinct=true\n")
+		report = "{report}w={index} distinct=true\n"
 	end 'eachWord'
-
-	report.append("words distinct=true\n")
+	report = "{report}words distinct=true\n"
 	return report
 end 'intactReport'
 
@@ -1199,42 +1113,35 @@ function hostRuns(tier String) returns bool
 	end 'aes' else if tier == "software" 'software'
 		return true
 	end 'software'
-
 	panic("'{tier}' is not one of the tiers this case runs")
 end 'hostRuns'
 
-function runUnder(me FilePath, tier String) returns CollectedOutput
-	let argv = StringArray.create(0)
+function runUnder(me FilePath, tier String) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier.clone()])
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'runUnder'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let tiers = TierList from ["aes", "software"]
 	var kept = true
-
 	for tier in tiers 'eachTier'
 		if not hostRuns(tier) 'absent'
 			continue
 		end 'absent'
-
 		let run = runUnder(me, tier: tier)
-
 		if run.exitCode() != 0 or run.stdout != intactReport() 'forgot'
 			kept = false
 			print("tier={tier} exit={run.exitCode()}\n{run.stdout}{run.stderr}")
 		end 'forgot'
 	end 'eachTier'
-
 	print("all tiers keep the state: {kept}\n")
 	return 0
 end 'main'
@@ -1258,37 +1165,43 @@ lane's word and differ only in the second word of each lane. For two seeds drawn
 each pair must reach two digests. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
 typealias Word = int(0 to u64.max)
+
 typealias WordList = Array with Word
 
 let ShortLaneKey = 0xe7037ed1a0b428db as Word
+
 let SecondLaneKey = 0x8ebc6af09c88c6e3 as Word
+
 let ThirdLaneKey = 0x589965cc75374cc3 as Word
+
 let WordBytes = 8
+
 let TailBytes = 16
+
 let TailByte = 0x22
+
 let FirstMiddle = 0x11
+
 let SecondMiddle = 0x33
 
-function pushWord(bytes ByteArray, word Word)
+function pushWord(mutates bytes ByteArray, word Word)
 	for index in 0 upto WordBytes 'eachByte'
 		bytes.push(((word shr (index * 8)) and 0xFF) as Byte)
 	end 'eachByte'
 end 'pushWord'
 
-function pushRun(bytes ByteArray, value Byte, count Count)
+function pushRun(mutates bytes ByteArray, value Byte, count Count)
 	for _ in 0 upto count 'eachByte'
 		bytes.push(value)
 	end 'eachByte'
 end 'pushRun'
 
 function message(lanes WordList, middle Byte) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for lane in lanes 'eachLane'
 		pushWord(bytes, word: lane xor 1)
 		pushRun(bytes, value: middle, count: WordBytes)
 	end 'eachLane'
-
 	pushRun(bytes, value: TailByte, count: TailBytes)
 	return bytes
 end 'message'
@@ -1302,13 +1215,11 @@ end 'collides'
 function child() returns ExitCode
 	let short = WordList from [ShortLaneKey]
 	let long = WordList from [ShortLaneKey, SecondLaneKey, ThirdLaneKey]
-
 	for draw in 1 to 2 'eachSeed'
 		let seed = HashSeed.random()
 		print("seed {draw}: {message(short, middle: FirstMiddle).count()} bytes collide={collides(short, seed: seed)}\n")
 		print("seed {draw}: {message(long, middle: FirstMiddle).count()} bytes collide={collides(long, seed: seed)}\n")
 	end 'eachSeed'
-
 	return 0
 end 'child'
 
@@ -1316,16 +1227,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "software"])
-	let run = try Subprocess.runConfiguration(config) otherwise return 4
-
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child exit={run.exitCode()} stderr=[{run.stderr}]\n{run.stdout}")
 	return 0
 end 'main'
@@ -1348,7 +1256,7 @@ boundary. The state is not readable, so the 32-bit answer is the whole observabl
 that all agreed would be a chance of about 2^-96.
 ```maxon
 function fold(first String, second String) returns HashValue
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes(first.toByteArray())
 	hasher.combine(42)
 	hasher.combineBytes(second.toByteArray())
@@ -1357,7 +1265,6 @@ end 'fold'
 
 function main() returns ExitCode
 	let reference = fold("abc", second: "def")
-
 	print("equal steps agree: {reference == fold("abc", second: "def")}\n")
 	print("other bytes differ: {reference != fold("abc", second: "deg")}\n")
 	print("other first part differs: {reference != fold("abd", second: "def")}\n")
@@ -1385,11 +1292,9 @@ function accept(value HashValue) returns HashValue
 end 'accept'
 
 function main() returns ExitCode
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes("abc".toByteArray())
-
 	let value = accept(hasher.finalize())
-
 	print("the fold is the hash of the string: {value == "abc".hash()}\n")
 	print("at most 8 digits: {"{value:x}".byteLength() <= 8}\n")
 	return 0
@@ -1429,7 +1334,7 @@ error E3005: <fragment>:9:10: argument type mismatch for 'digest': expected 'Has
 `Character` of several bytes, and a `ByteArray` of the same bytes as the `String` each agree with it.
 ```maxon
 function folded(bytes ByteArray) returns HashValue
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes(bytes)
 	return hasher.finalize()
 end 'folded'
@@ -1438,7 +1343,6 @@ function main() returns ExitCode
 	let message = "a message of the process fold"
 	let empty = ""
 	let euro = '€'
-
 	print("string: {message.hash() == folded(message.toByteArray())}\n")
 	print("empty string: {empty.hash() == folded(ByteArray.create(0))}\n")
 	print("character: {euro.hash() == folded("€".toByteArray())}\n")
@@ -1565,15 +1469,14 @@ draw that ignored the pin would make the two runs agree with a chance of about 2
 where the subprocess band is refused at compile time.
 ```maxon
 let DrawsPerChild = 4
+
 let SpelledSeedLength = 17
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1581,29 +1484,25 @@ function child() returns ExitCode
 	for _ in 0 upto DrawsPerChild 'eachDraw'
 		print("{toHex(HashSeed.random().toBytes())}\n")
 	end 'eachDraw'
-
 	return 0
 end 'child'
 
-function spawnPinned(me FilePath) returns CollectedOutput
-	let argv = StringArray.create(0)
+function spawnPinned(me FilePath) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123456789abcdef"])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'spawnPinned'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let first = spawnPinned(me)
 	let second = spawnPinned(me)
-
 	print("children exit={first.exitCode()} {second.exitCode()}\n")
 	print("each child printed four seeds: {first.stdout.count() == DrawsPerChild * SpelledSeedLength and second.stdout.count() == DrawsPerChild * SpelledSeedLength}\n")
 	print("the two runs drew one sequence: {first.stdout == second.stdout}\n")
@@ -1631,15 +1530,14 @@ they are the same on every host. Not on `wasm32-wasi`, where the subprocess band
 the tier is always `software`.
 ```maxon
 let DrawsPerChild = 4
+
 let SpelledSeedLength = 17
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1647,7 +1545,6 @@ function child() returns ExitCode
 	for _ in 0 upto DrawsPerChild 'eachDraw'
 		print("{toHex(HashSeed.random().toBytes())}\n")
 	end 'eachDraw'
-
 	return 0
 end 'child'
 
@@ -1655,17 +1552,16 @@ function hostRunsAes() returns bool
 	return __Builtins.cpuHasAes()
 end 'hostRunsAes'
 
-function runUnder(me FilePath, tier String) returns CollectedOutput
-	let argv = StringArray.create(0)
+function runUnder(me FilePath, tier String) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123456789abcdef", "MAXON_HASH_TIER": tier])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123456789abcdef", "MAXON_HASH_TIER": tier.clone()])
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'runUnder'
 
-function drewFourSeeds(run CollectedOutput) returns bool
+function drewFourSeeds(run MxCollectedOutput) returns bool
 	return run.exitCode() == 0 and run.stderr == "" and run.stdout.count() == DrawsPerChild * SpelledSeedLength
 end 'drewFourSeeds'
 
@@ -1673,13 +1569,10 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let aes = runUnder(me, tier: "aes")
 	let software = runUnder(me, tier: "software")
-
 	let aesAsTheHostAllows = drewFourSeeds(aes) if hostRunsAes() else aes.exitCode() == 1 and aes.stdout == "" and aes.stderr == "MAXON_HASH_TIER=aes is not available on this host: its best hash tier is software\n"
-
 	print("aes answers as the host allows: {aesAsTheHostAllows}\n")
 	print("software drew four seeds: {drewFourSeeds(software)}\n")
 	print("the tiers drew one sequence: {not hostRunsAes() or aes.stdout == software.stdout}\n")
@@ -1703,15 +1596,14 @@ each child prints the 8 bytes of four successive draws. How a pin maps to its se
 the difference is asserted. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
 let DrawsPerChild = 4
+
 let SpelledSeedLength = 17
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1719,33 +1611,29 @@ function child() returns ExitCode
 	for _ in 0 upto DrawsPerChild 'eachDraw'
 		print("{toHex(HashSeed.random().toBytes())}\n")
 	end 'eachDraw'
-
 	return 0
 end 'child'
 
-function spawnPinned(me FilePath, seed String) returns CollectedOutput
-	let argv = StringArray.create(0)
+function spawnPinned(me FilePath, seed String) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-
-	let config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'spawnPinned'
 
-function firstDraw(run CollectedOutput) returns String
-	return try run.stdout.split("\n").get(0) otherwise panic("a split has a first piece")
+function firstDraw(run MxCollectedOutput) returns String
+	return try run.stdout.split("\n").get(0).clone() otherwise panic("a split has a first piece")
 end 'firstDraw'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let one = spawnPinned(me, seed: "0123456789abcdef")
 	let other = spawnPinned(me, seed: "fedcba9876543210")
-
 	print("children exit={one.exitCode()} {other.exitCode()}\n")
 	print("each child printed four seeds: {one.stdout.count() == DrawsPerChild * SpelledSeedLength and other.stdout.count() == DrawsPerChild * SpelledSeedLength}\n")
 	print("the first draws differ: {firstDraw(one) != firstDraw(other)}\n")
@@ -1778,11 +1666,9 @@ let SpelledDrawLength = 16
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
@@ -1799,45 +1685,40 @@ function child(mode String) returns ExitCode
 		print("{toHex(HashSeed.random().toBytes())}\n")
 		return 0
 	end 'discarding'
-
 	return 3
 end 'child'
 
-function spawnUnder(me FilePath, mode String, seed String) returns CollectedOutput
-	let argv = StringArray.create(0)
+function spawnUnder(me FilePath, mode String, seed String) returns MxCollectedOutput
+	var argv = StringArray.create(0)
 	argv.push("child")
-	argv.push(mode)
-
-	let config = Configuration.create(Executable.path(me))
+	argv.push(mode.clone())
+	var config = Configuration.create(MxExecutable.path(me.clone()))
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed])
-	return try Subprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 end 'spawnUnder'
 
-function line(run CollectedOutput, at Count) returns String
-	return try run.stdout.split("\n").get(at) otherwise "<no line {at}>"
+function line(run MxCollectedOutput, at Count) returns String
+	return (try run.stdout.split("\n").get(at) otherwise "<no line {at}>").clone()
 end 'line'
 
-function drawsDiffer(run CollectedOutput) returns bool
+function drawsDiffer(run MxCollectedOutput) returns bool
 	let first = line(run, at: 0)
 	let second = line(run, at: 1)
 	let third = line(run, at: 2)
 	let spelled = first.count() == SpelledDrawLength and second.count() == SpelledDrawLength and third.count() == SpelledDrawLength
-
 	return spelled and first != second and second != third and first != third and line(run, at: 3) == "false"
 end 'drawsDiffer'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
-		let mode = try CommandLine.args().get(2) otherwise return 4
+		let mode = (try CommandLine.args().get(2) otherwise return 4).clone()
 		return child(mode)
 	end 'iAmTheChild'
-
 	let me = try Process.executablePath() otherwise return 2
 	let pinned = spawnUnder(me, mode: "every", seed: "0123456789abcdef")
 	let discarding = spawnUnder(me, mode: "discarding", seed: "0123456789abcdef")
 	let unpinned = spawnUnder(me, mode: "every", seed: "")
-
 	print("children exit={pinned.exitCode()} {discarding.exitCode()} {unpinned.exitCode()}\n")
 	print("pinned, every draw differs: {drawsDiffer(pinned)}\n")
 	print("unpinned, every draw differs: {drawsDiffer(unpinned)}\n")
@@ -1856,6 +1737,7 @@ the discarded draw advanced the sequence: true
 ```
 
 <!-- test: an-unpinned-process-draws-fresh-random-seeds-on-every-lane -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 <!-- env: MAXON_HASH_SEED= -->
 An empty `MAXON_HASH_SEED` is no pin, on every lane, `wasm32-wasi` included: the program runs, and each
 `HashSeed.random()` is fresh entropy. Three draws in one process differ from each other, key three different
@@ -1876,11 +1758,9 @@ function main() returns ExitCode
 	let first = HashSeed.random()
 	let second = HashSeed.random()
 	let third = HashSeed.random()
-
 	let bytesDiffer = not first.toBytes().equals(second.toBytes()) and not second.toBytes().equals(third.toBytes()) and not first.toBytes().equals(third.toBytes())
 	let emptiesDiffer = KeyedHasher.empty(first) != KeyedHasher.empty(second) and KeyedHasher.empty(second) != KeyedHasher.empty(third) and KeyedHasher.empty(first) != KeyedHasher.empty(third)
 	let digestsDiffer = digestUnder(first) != digestUnder(second) and digestUnder(second) != digestUnder(third) and digestUnder(first) != digestUnder(third)
-
 	print("the draws differ: {bytesDiffer}\n")
 	print("the draws key different empty states: {emptiesDiffer}\n")
 	print("the draws give different digests: {digestsDiffer}\n")
@@ -1909,76 +1789,76 @@ read the counter before either advanced it would take one index and draw one see
 bytes, so a counter that is not advanced atomically shows as a repeated line. A set of every line counts them.
 ```maxon
 typealias Tally = int(0 to 1000000)
-typealias DrawerHandleArray = Array with Drawer.handle
+
+typealias DrawerHandleArray = Array with Drawer.owner
+
 typealias DrawsPromise = Promise with String
+
 typealias DrawsPromiseArray = Array with DrawsPromise
+
 typealias DrawnSet = Set with String
 
 let drawers = 4
+
 let drawsEach = 2000
+
 let SpelledSeedLength = 16
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
-
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
-
 	return text
 end 'toHex'
 
-type Drawer
+service Drawer
 	var made as Tally
 
 	static function create() returns Self
 		return Self{made: 0}
 	end 'create'
 
-	export function draw(count Tally) returns String
+	export function draw(mutates self, count Tally) returns String
 		var lines = ""
-
 		for _ in 0 upto count 'eachDraw'
-			lines.append("{toHex(HashSeed.random().toBytes())}\n")
-			self.made = self.made + 1
+			lines = "{lines}{toHex(HashSeed.random().toBytes())}\n"
+			self.made = try self.made + 1 otherwise panic("out of range")
 		end 'eachDraw'
-
 		return lines
 	end 'draw'
 end 'Drawer'
 
 function main() returns ExitCode
-	let handles = DrawerHandleArray.create(0)
-
+	var handles = DrawerHandleArray.create(0)
 	for _ in 0 upto drawers 'spawnEach'
-		handles.push(spawn Drawer.create())
+		let drawer = spawn Drawer.create()
+		handles.push(drawer)
 	end 'spawnEach'
-
-	let replies = DrawsPromiseArray.create(0)
-
+	var replies = DrawsPromiseArray.create(0)
 	for handle in handles 'sendEach'
 		replies.push(try handle.draw(drawsEach) otherwise panic("an open mailbox with room takes the send"))
 	end 'sendEach'
-
-	let seen = DrawnSet.create()
+	var seen = DrawnSet.create()
 	var lines = 0 as Tally
 	var spelled = true
-
-	for reply in replies 'collect'
+	for reply in replies.drain() 'collect'
 		let text = await reply
-
 		for line in text.split("\n") 'eachLine'
 			if line != "" 'aDraw'
 				spelled = spelled and line.count() == SpelledSeedLength
-				seen.insert(line)
-				lines = lines + 1
+				seen.insert(line.clone())
+				lines = try lines + 1 otherwise panic("out of range")
 			end 'aDraw'
 		end 'eachLine'
 	end 'collect'
-
 	print("every service drew its share: {lines == drawers * drawsEach}\n")
 	print("every line spells a seed: {spelled}\n")
-	print("no two draws repeat a seed: {(seen.count() as Tally) == lines}\n")
+	print("no two draws repeat a seed: {(try seen.count() as Tally otherwise panic("out of range")) == lines}\n")
+	for drawer2 in handles.drain() 'handlesDrained'
+		drawer2.handle.shutdown()
+		drawer2.wait()
+	end 'handlesDrained'
 	return 0
 end 'main'
 ```
@@ -1992,6 +1872,7 @@ no two draws repeat a seed: true
 ```
 
 <!-- test: a-pinned-draw-is-not-the-pin -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 <!-- env: MAXON_HASH_SEED=0123456789abcdef -->
 A pin fixes the sequence of draws, and no draw is the pin itself, on every lane, `wasm32-wasi` included. Under the
 pin `0123456789abcdef`, whose 8 bytes `01 23 45 67 89 AB CD EF` are the process seed, two draws differ from each
@@ -2010,7 +1891,6 @@ function main() returns ExitCode
 	let pinned = try HashSeed.fromBytes(spelled) otherwise panic("8 bytes are a seed")
 	let first = HashSeed.random()
 	let second = HashSeed.random()
-
 	print("the draws differ: {not first.toBytes().equals(second.toBytes())}\n")
 	print("the first is not the pin: {not first.toBytes().equals(spelled)}\n")
 	print("the second is not the pin: {not second.toBytes().equals(spelled)}\n")

@@ -1,0 +1,96 @@
+// The parsers of the CPU quota of a control group (cgroup.maxon) over texts of the files they read, as Go's runtime reads them
+// (internal/runtime/cgroup): the group of the CPU controller, the mount whose root holds it (escapes, roots and a path that goes
+// up out of the mount's namespace), and a quota over its period rounded up to a count of processors and to at least 2.
+//> cgroup cases: 0 failed
+
+// testTally is the count of failed cases after one more case, which names itself when it is not held.
+function testTally(failures Count, name String, held bool) returns Count
+	if held then return failures
+	testWrite("failed: ")
+	testWrite(name)
+	testWrite("\n")
+	return __Raw.wrappingAdd(failures, right: 1)
+end 'testTally'
+
+// testPathIs is whether the length bytes at an address are the bytes of the text.
+function testPathIs(path Count, length Count, text String) returns bool
+	if length != __Raw.stringLength(text) then return false
+	return bytesMatch(path, other: __Raw.stringBytes(text), count: length)
+end 'testPathIs'
+
+// testGroup is whether the group in the text of /proc/self/cgroup has the wanted version and path.
+function testGroup(text String, wantedVersion Count, wantedPath String) returns bool
+	var start = 0 as Count
+	var finish = 0 as Count
+	let version = findCpuCgroup(__Raw.stringBytes(text), length: __Raw.stringLength(text), startAddress: __Raw.addressOf(start), endAddress: __Raw.addressOf(finish))
+	if version != wantedVersion then return false
+	if version == noCgroup then return true
+	return testPathIs(__Raw.wrappingAdd(__Raw.stringBytes(text), right: start), length: __Raw.wrappingSub(finish, right: start), text: wantedPath)
+end 'testGroup'
+
+// testDirectory is whether the directory that the mount list gives a group of a version is the wanted path, or none where wanted is
+// the empty text.
+function testDirectory(mounts String, version Count, group String, wanted String) returns bool
+	let out = alloc(2 * cgroupPathBytes)
+	let scratch = alloc(cgroupPathBytes)
+	let length = cgroupDirectory(__Raw.stringBytes(mounts), mountsLength: __Raw.stringLength(mounts), version: version, cgroup: __Raw.stringBytes(group), cgroupLength: __Raw.stringLength(group), out: out, scratch: scratch)
+	var held = false
+	if __Raw.stringLength(wanted) == 0 then held = length == noPath
+	if __Raw.stringLength(wanted) != 0 then held = testPathIs(out, length: length, text: wanted)
+	free(out)
+	free(scratch)
+	return held
+end 'testDirectory'
+
+function testVersionOne(quota String, period String, wanted Count) returns bool
+	return versionOneLimit(__Raw.stringBytes(quota), quotaLength: __Raw.stringLength(quota), periodText: __Raw.stringBytes(period), periodLength: __Raw.stringLength(period)) == wanted
+end 'testVersionOne'
+
+function testVersionTwo(text String, wanted Count) returns bool
+	return versionTwoLimit(__Raw.stringBytes(text), length: __Raw.stringLength(text)) == wanted
+end 'testVersionTwo'
+
+function main() returns ExitCode
+	var failures = 0 as Count
+	failures = testTally(failures, name: "a second-version group", held: testGroup("0::/user.slice/session-1.scope\n", wantedVersion: cgroupVersionTwo, wantedPath: "/user.slice/session-1.scope"))
+	failures = testTally(failures, name: "a first-version cpu controller wins over the second version", held: testGroup("12:memory:/m\n4:cpu,cpuacct:/docker/abc\n0::/\n", wantedVersion: cgroupVersionOne, wantedPath: "/docker/abc"))
+	failures = testTally(failures, name: "a first-version group of no cpu is not the controller", held: testGroup("12:memory:/m\n0::/n\n", wantedVersion: cgroupVersionTwo, wantedPath: "/n"))
+	failures = testTally(failures, name: "no group", held: testGroup("", wantedVersion: noCgroup, wantedPath: ""))
+	failures = testTally(failures, name: "a line with no path", held: testGroup("0::\n", wantedVersion: noCgroup, wantedPath: ""))
+	failures = testTally(failures, name: "a path that does not start at the root", held: testGroup("0::x\n", wantedVersion: noCgroup, wantedPath: ""))
+	let v2Mounts = "22 1 8:2 / / rw - ext4 /dev/sda2 rw\n36 25 0:30 / /sys/fs/cgroup rw,nosuid,nodev shared:4 - cgroup2 cgroup2 rw\n"
+	failures = testTally(failures, name: "the second-version mount holds the group", held: testDirectory(v2Mounts, version: cgroupVersionTwo, group: "/a/b", wanted: "/sys/fs/cgroup/a/b"))
+	failures = testTally(failures, name: "the group at the root is the mount", held: testDirectory(v2Mounts, version: cgroupVersionTwo, group: "/", wanted: "/sys/fs/cgroup"))
+	failures = testTally(failures, name: "the first-version query skips a second-version mount", held: testDirectory(v2Mounts, version: cgroupVersionOne, group: "/a/b", wanted: ""))
+	failures = testTally(failures, name: "a group that goes up out of the namespace is reached by no mount", held: testDirectory(v2Mounts, version: cgroupVersionTwo, group: "/../x", wanted: ""))
+	let rooted = "40 25 0:31 /a /mnt/cg\\040dir rw master:1 shared:2 - cgroup2 none rw\n"
+	failures = testTally(failures, name: "a mount whose root holds the group gives the mount point and what is below the root", held: testDirectory(rooted, version: cgroupVersionTwo, group: "/a/b", wanted: "/mnt/cg dir/b"))
+	failures = testTally(failures, name: "a root is held only at a name's end", held: testDirectory(rooted, version: cgroupVersionTwo, group: "/ab", wanted: ""))
+	failures = testTally(failures, name: "a group that is the root is the mount point", held: testDirectory(rooted, version: cgroupVersionTwo, group: "/a", wanted: "/mnt/cg dir"))
+	failures = testTally(failures, name: "an escape that is not whole", held: testDirectory("40 25 0:31 /a /mnt/cg\\04 rw - cgroup2 none rw\n", version: cgroupVersionTwo, group: "/a", wanted: ""))
+	let v1Mounts = "30 25 0:27 / /sys/fs/cgroup/cpu,cpuacct rw,nosuid shared:10 - cgroup cgroup rw,cpu,cpuacct\n"
+	failures = testTally(failures, name: "the first-version mount of the cpu controller", held: testDirectory(v1Mounts, version: cgroupVersionOne, group: "/docker/x", wanted: "/sys/fs/cgroup/cpu,cpuacct/docker/x"))
+	failures = testTally(failures, name: "a first-version mount of another controller is skipped", held: testDirectory("30 25 0:27 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n", version: cgroupVersionOne, group: "/x", wanted: ""))
+	failures = testTally(failures, name: "a quota of two processors", held: testVersionTwo("200000 100000\n", wanted: 2))
+	failures = testTally(failures, name: "a quota under two is two", held: testVersionTwo("50000 100000\n", wanted: fewestLimitedProcessors))
+	failures = testTally(failures, name: "a quota of none is two", held: testVersionTwo("0 100000\n", wanted: fewestLimitedProcessors))
+	failures = testTally(failures, name: "a quota is rounded up", held: testVersionTwo("250000 100000\n", wanted: 3))
+	failures = testTally(failures, name: "a quota of four processors", held: testVersionTwo("400000 100000\n", wanted: 4))
+	failures = testTally(failures, name: "max is no limit", held: testVersionTwo("max 100000\n", wanted: noProcessorLimit))
+	failures = testTally(failures, name: "a period of 0 is no limit", held: testVersionTwo("100000 0\n", wanted: noProcessorLimit))
+	failures = testTally(failures, name: "a limit with no end of line is no limit", held: testVersionTwo("100000 100000", wanted: noProcessorLimit))
+	failures = testTally(failures, name: "a limit that is no number is no limit", held: testVersionTwo("1x 100000\n", wanted: noProcessorLimit))
+	failures = testTally(failures, name: "a first-version quota of -1 is no limit", held: testVersionOne("-1\n", period: "100000\n", wanted: noProcessorLimit))
+	failures = testTally(failures, name: "a first-version quota of three processors", held: testVersionOne("300000\n", period: "100000\n", wanted: 3))
+	failures = testTally(failures, name: "a first-version quota is rounded up", held: testVersionOne("350000\n", period: "100000\n", wanted: 4))
+	failures = testTally(failures, name: "a first-version quota under two is two", held: testVersionOne("100000\n", period: "100000\n", wanted: fewestLimitedProcessors))
+	testWrite("cgroup cases: ")
+	testWrite(itoa(failures, unsigned: true))
+	testWrite(" failed\n")
+	if failures != 0 then return 1
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

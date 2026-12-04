@@ -1,0 +1,42 @@
+// A function that returns a tuple of boxes it makes is copied into a caller that only moves the tuple's fields out and drops
+// it, and the tuple's box becomes a slot for each field: a round of apart and rejoin allocates the new Pair alone.
+// expect-ir: rejoin does not call Pair.apart
+// expect-ir: rejoin has no alloc
+//> 22 1
+
+type Part
+	var text as String
+
+	static function of(consumes text String) returns Part
+		return Part{text: text}
+	end 'of'
+end 'Part'
+
+type Pair
+	let left as Part
+	let right as Part
+
+	static function of(consumes left Part, consumes right Part) returns Pair
+		return Pair{left: left, right: right}
+	end 'of'
+
+	function apart(consumes self) returns (Part, Part)
+		return (self.left, self.right)
+	end 'apart'
+end 'Pair'
+
+function rejoin(consumes pair Pair) returns Pair
+	let (left, right) = pair.apart()
+	return Pair.of(right, right: left)
+end 'rejoin'
+
+function main() returns ExitCode
+	var pair = Pair.of(Part.of("a left part, not short"), right: Part.of("a right part, not short"))
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto 1000 'each'
+		pair = rejoin(pair)
+	end 'each'
+	let after = HeapStats.threadAllocations()
+	print("{pair.left.text.byteLength()} {(try after - before otherwise 0) / 1000}\n")
+	return 0
+end 'main'

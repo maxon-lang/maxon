@@ -1,0 +1,657 @@
+// The top of a loop: what is known where the loop is entered stays at its top unless the body can falsify it
+// (RangeState.keepThrough), so one walk of the body serves every iteration. What the body can do is found by a scan of its
+// statements and expressions before the walk, which notes every way the walk itself sees a place change: an assignment to
+// the place or to what holds it, an argument taken mutates or sets, a receiver a call takes to change (with the count
+// effect of a built-in row, a change of everything in it for any other function), a closure made in the body that
+// captures a local to change it, and a walk of a drain. What the scan cannot name, a call of a function value, an await and
+// a behaviour, is opaque: whatever may be assigned is forgotten. A local declared in the body is never known where the loop
+// is entered, so its declaration notes nothing. A break, a continue, a return and a throw only end an iteration early,
+// having done what the statements before them did, which the scan has noted already.
+
+// rangeLoopTop makes the state at the top of the loop s from the state where the loop is entered: what the body may falsify
+// is forgotten, and the accumulators of the loops around keep their bounds.
+function rangeLoopTop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+	if r.fn == ast.noFunc or isDead(r, s: r.st) then return
+	let loop = rangeLoopOf(r, p: p, ms: ms, s: s)
+	rangeOwn(r)
+	let st = r.st
+	r.states.listAt(st).keepThrough(r.scans, loop: loop, mutable: r.mutable, wide: r.wide)
+	for i in 0 upto r.bounds.count() 'bounds'
+		let slot = r.bounds.get(i).local
+		let bounded = r.states.listAt(st).spanAt(slot).clamp(r.bounds.get(i).span)
+		try (try r.states.list.get(st) otherwise panic("ranges: no element {st} in list")).spans.set(slot, value: bounded) otherwise panic("ranges: no element {slot} in spans")
+	end 'bounds'
+end 'rangeLoopTop'
+
+// rangeLoopOf is the loop s among the scans, its body scanned the first time it is asked for: a loop inside one already
+// scanned was scanned with it.
+function rangeLoopOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns Count
+	match consumes r.scans.find(s) 'found'
+		some(loop) then return loop
+		none then break
+	end 'found'
+	var scans = exchange(r.scans, value: LoopScans.new())
+	let loop = effectsOfLoop(r, p: p, ms: ms, s: s, scans: scans)
+	r.scans = scans
+	return loop
+end 'rangeLoopOf'
+
+// rangeLoopMoves is how the body of the loop s may move a place, which a for loop asks of the places its bounds name.
+function rangeLoopMoves(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, q Place) returns ast.CountEffect
+	let loop = rangeLoopOf(r, p: p, ms: ms, s: s)
+	return r.scans.effectOn(loop, q: q, mutable: r.mutable)
+end 'rangeLoopMoves'
+
+// effectsOfLoop scans what each iteration of the loop s runs, and gives the loop: a while loop's condition and its body, a
+// for loop's body. A for loop's bounds and the collection it walks are evaluated once, before the loop, so their effects are
+// those of the code around it.
+function effectsOfLoop(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans) returns Count
+	let loop = scans.enter(s)
+	let k = ms.tree().kindOf(s)
+	if k == ast.NodeKind.whileStmt 'while'
+		effectsOfExpr(r, p: p, ms: ms, e: ast.whileStmtCond(ms.tree(), id: s), scans: scans)
+		effectsOfBlock(r, p: p, ms: ms, body: ast.whileStmtBodyRef(ms.tree(), id: s), scans: scans)
+	end 'while' else if k == ast.NodeKind.forStmt 'for'
+		effectsOfBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s), scans: scans)
+	end 'for' else 'other'
+		panic("ranges: the node {s} of kind {k.name} is no loop")
+	end 'other'
+	scans.leave()
+	return loop
+end 'effectsOfLoop'
+
+function effectsOfBlock(r Ranges, p ast.Project, ms ast.ModuleState, body diag.U32, mutates scans LoopScans)
+	for i in 0 upto ms.tree().listLen(body) 'each'
+		effectsOfStmt(r, p: p, ms: ms, s: ms.tree().listAt(body, index: i) as ast.NodeID, scans: scans)
+	end 'each'
+end 'effectsOfBlock'
+
+function effectsOfStmt(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
+	let k = ms.tree().kindOf(s)
+	match k 'kind'
+		letStmt then effectsOfOptional(r, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s), scans: scans)
+		destructStmt or
+		tupleAssignStmt then effectsOfSteps(r, p: p, ms: ms, s: s, scans: scans)
+		assignStmt then effectsOfAssign(r, p: p, ms: ms, s: s, scans: scans)
+		discardStmt then effectsOfExpr(r, p: p, ms: ms, e: ast.discardStmtValue(ms.tree(), id: s), scans: scans)
+		exprStmt then effectsOfExpr(r, p: p, ms: ms, e: ast.exprStmtE(ms.tree(), id: s), scans: scans)
+		ifStmt then effectsOfIf(r, p: p, ms: ms, s: s, scans: scans)
+		ifTryStmt then effectsOfIfTry(r, p: p, ms: ms, s: s, scans: scans)
+		whileStmt then _ = effectsOfLoop(r, p: p, ms: ms, s: s, scans: scans)
+		forStmt then effectsOfFor(r, p: p, ms: ms, s: s, scans: scans)
+		tryStmt then effectsOfTryStmt(r, p: p, ms: ms, s: s, scans: scans)
+		throwStmt then effectsOfExpr(r, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: s), scans: scans)
+		returnStmt then effectsOfOptional(r, p: p, ms: ms, e: ast.returnStmtValue(ms.tree(), id: s), scans: scans)
+		breakStmt or
+		continueStmt or
+		requiresStmt then break
+		matchStmt then effectsOfMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), scans: scans)
+		none or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		funcType or
+		funcTypeParam or
+		bound or
+		typeRef or
+		typeCount or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig or
+		endLabel or
+		bindName or
+		assignTarget or
+		handlerBlock or
+		matchCore or
+		matchArm or
+		pattern or
+		memberExpr or
+		callExpr or
+		fromExpr or
+		unaryExpr or
+		asyncExpr or
+		awaitExpr or
+		castExpr or
+		binaryExpr or
+		rangeExpr or
+		condExpr or
+		tryExpr or
+		intLit or
+		floatLit or
+		strLit or
+		byteStrLit or
+		boolLit or
+		charLit or
+		nameExpr or
+		selfExpr or
+		tupleExpr or
+		structLitExpr or
+		structField or
+		collectionLitExpr or
+		arg or
+		spawnExpr or
+		panicExpr or
+		matchExpr or
+		typeQueryExpr or
+		closureExpr or
+		loopSetting or
+		closureParam then panic("ranges: the node {s} of kind {k.name} is no statement")
+	end 'kind'
+end 'effectsOfStmt'
+
+function effectsOfOptional(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	if e != 0 then effectsOfExpr(r, p: p, ms: ms, e: e, scans: scans)
+end 'effectsOfOptional'
+
+function effectsOfSteps(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
+	let steps = ast.expansionOf(r.typing, node: s)
+	for i in 0 upto steps.count() 'steps'
+		effectsOfStmt(r, p: p, ms: ms, s: steps.get(i), scans: scans)
+	end 'steps'
+end 'effectsOfSteps'
+
+// effectsOfAssign notes the place an assignment writes. A target the analysis does not follow, an element or a field too
+// deep, holds nothing it follows: an element is not a place, and a write to it changes no count.
+function effectsOfAssign(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
+	let target = ast.assignStmtTarget(ms.tree(), id: s)
+	effectsOfExpr(r, p: p, ms: ms, e: target, scans: scans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.assignStmtValue(ms.tree(), id: s), scans: scans)
+	effectsAt(r, p: p, ms: ms, e: target, effect: ast.CountEffect.countChange, scans: scans)
+end 'effectsOfAssign'
+
+function effectsOfIf(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.ifStmtCond(ms.tree(), id: s), scans: scans)
+	effectsOfBlock(r, p: p, ms: ms, body: ast.ifStmtThenRef(ms.tree(), id: s), scans: scans)
+	if ast.ifStmtHasElse(ms.tree(), id: s) 'else'
+		effectsOfBlock(r, p: p, ms: ms, body: ast.ifStmtElseRef(ms.tree(), id: s), scans: scans)
+	end 'else'
+end 'effectsOfIf'
+
+function effectsOfIfTry(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.ifTryStmtCall(ms.tree(), id: s), scans: scans)
+	effectsOfBlock(r, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), scans: scans)
+	if ast.ifTryStmtHasElse(ms.tree(), id: s) 'else'
+		effectsOfBlock(r, p: p, ms: ms, body: ast.ifTryStmtElseRef(ms.tree(), id: s), scans: scans)
+	end 'else'
+end 'effectsOfIfTry'
+
+// effectsOfFor notes a for loop inside the body: its bounds, or the collection it walks, run once per iteration of the loop
+// around it, and a walk of a drain shrinks the array it drains; its own body is scanned as a loop of its own, inside.
+function effectsOfFor(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
+	let from = ast.forStmtFrom(ms.tree(), id: s)
+	effectsOfExpr(r, p: p, ms: ms, e: from, scans: scans)
+	effectsOfOptional(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s), scans: scans)
+	if walksDrain(r, s: s) then effectsAt(r, p: p, ms: ms, e: from, effect: ast.CountEffect.countShrink, scans: scans)
+	_ = effectsOfLoop(r, p: p, ms: ms, s: s, scans: scans)
+end 'effectsOfFor'
+
+function effectsOfTryStmt(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
+	effectsOfBlock(r, p: p, ms: ms, body: ast.tryStmtBodyRef(ms.tree(), id: s), scans: scans)
+	if ast.tryStmtHasOtherwise(ms.tree(), id: s) 'handler'
+		effectsOfBlock(r, p: p, ms: ms, body: ast.tryStmtHandlerRef(ms.tree(), id: s), scans: scans)
+	end 'handler'
+end 'effectsOfTryStmt'
+
+function effectsOfMatch(r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.matchCoreSubject(ms.tree(), id: core), scans: scans)
+	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
+	for i in 0 upto ms.tree().listLen(armsRef) 'arms'
+		let arm = ms.tree().listAt(armsRef, index: i) as ast.NodeID
+		if ast.matchArmForm(ms.tree(), id: arm) == ast.ArmKind.armThen 'then'
+			effectsOfStmt(r, p: p, ms: ms, s: ast.matchArmAction(ms.tree(), id: arm), scans: scans)
+		end 'then' else 'value'
+			effectsOfOptional(r, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), scans: scans)
+		end 'value'
+	end 'arms'
+end 'effectsOfMatch'
+
+function effectsOfExpr(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	let k = ms.tree().kindOf(e)
+	match k 'kind'
+		memberExpr then effectsOfMember(r, p: p, ms: ms, e: e, scans: scans)
+		callExpr then effectsOfCall(r, p: p, ms: ms, e: e, scans: scans)
+		fromExpr then effectsOfExpr(r, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e), scans: scans)
+		unaryExpr then effectsOfExpr(r, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: e), scans: scans)
+		asyncExpr then effectsOfCall(r, p: p, ms: ms, e: ast.asyncExprCall(ms.tree(), id: e), scans: scans)
+		awaitExpr then effectsOfAwait(r, p: p, ms: ms, e: e, scans: scans)
+		castExpr then effectsOfExpr(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), scans: scans)
+		binaryExpr then effectsOfChain(r, p: p, ms: ms, e: e, scans: scans)
+		rangeExpr then effectsOfRange(r, p: p, ms: ms, e: e, scans: scans)
+		condExpr then effectsOfCond(r, p: p, ms: ms, e: e, scans: scans)
+		tryExpr then effectsOfTry(r, p: p, ms: ms, e: e, scans: scans)
+		intLit or
+		floatLit or
+		byteStrLit or
+		boolLit or
+		charLit or
+		nameExpr or
+		selfExpr or
+		typeQueryExpr then break
+		strLit then effectsOfStr(r, p: p, ms: ms, e: e, scans: scans)
+		tupleExpr or
+		structLitExpr then effectsOfStruct(r, p: p, ms: ms, e: e, scans: scans)
+		collectionLitExpr then effectsOfCollection(r, p: p, ms: ms, e: e, scans: scans)
+		spawnExpr then effectsOfSpawn(r, p: p, ms: ms, e: e, scans: scans)
+		panicExpr then effectsOfExpr(r, p: p, ms: ms, e: ast.panicExprMessage(ms.tree(), id: e), scans: scans)
+		matchExpr then effectsOfMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), scans: scans)
+		closureExpr then effectsOfClosure(r, e: e, scans: scans)
+		none or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		funcType or
+		funcTypeParam or
+		bound or
+		typeRef or
+		typeCount or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig or
+		endLabel or
+		letStmt or
+		destructStmt or
+		bindName or
+		tupleAssignStmt or
+		assignTarget or
+		discardStmt or
+		assignStmt or
+		exprStmt or
+		ifStmt or
+		ifTryStmt or
+		whileStmt or
+		forStmt or
+		tryStmt or
+		handlerBlock or
+		throwStmt or
+		returnStmt or
+		breakStmt or
+		continueStmt or
+		requiresStmt or
+		matchStmt or
+		matchCore or
+		matchArm or
+		pattern or
+		structField or
+		arg or
+		loopSetting or
+		closureParam then panic("ranges: the node {e} of kind {k.name} is no expression")
+	end 'kind'
+end 'effectsOfExpr'
+
+// effectsAt notes that the body may have the count effect effect on what e names, if it names a place the analysis follows.
+function effectsAt(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, mutates scans LoopScans)
+	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+		some(place) then scans.change(place, effect: effect)
+		none then break
+	end 'place'
+end 'effectsAt'
+
+// effectsChanged notes that the body may change what e names, if it names a place the analysis follows, but for the tables in
+// it where keepsTables says the call only grows them, as the walk's rangeChangedAt decides it.
+function effectsChanged(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, keepsTables bool, mutates scans LoopScans)
+	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+		some(place) then scanChanged(p, ms: ms, place: place, t: typeOf(r, e: e), keepsTables: keepsTables, scans: scans)
+		none then break
+	end 'place'
+end 'effectsChanged'
+
+function scanChanged(p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID, keepsTables bool, mutates scans LoopScans)
+	if keepsTables 'keeps'
+		let tables = tablesWithin(p, ms: ms, place: place, t: t)
+		if tables.count() > 0 'tables'
+			scans.changeKeeping(place, tables: tables)
+			return
+		end 'tables'
+	end 'keeps'
+	scans.change(place, effect: ast.CountEffect.countChange)
+end 'scanChanged'
+
+function effectsOfMember(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	if r.typing.names.has(e as Count) or ast.memberOfType(memberInfoOf(r, e: e).kind) then return
+	effectsOfExpr(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), scans: scans)
+end 'effectsOfMember'
+
+// effectsOfCall notes what a call may change, as the walk's rangeCallExpr decides it: each argument taken to change, and a
+// receiver taken to change by the count effect of its row. A call of a function value runs code the scan cannot see, which
+// may change what a closure captured where it was made, before the loop or in it.
+function effectsOfCall(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	let call = r.typing.calls.expect(e as Count, what: "call")
+	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
+	if receiver != 0 then effectsOfExpr(r, p: p, ms: ms, e: receiver, scans: scans)
+	if call.kind == ast.CallKind.callValue 'value'
+		effectsOfExpr(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e), scans: scans)
+		scans.opaque()
+	end 'value'
+	for i in 0 upto call.ordered.count() 'args'
+		let a = call.ordered.get(i)
+		if a != 0 then effectsOfExpr(r, p: p, ms: ms, e: a, scans: scans)
+		if argumentChanges(call, i: i) then effectsChanged(r, p: p, ms: ms, e: a, keepsTables: argumentKeepsTables(call, i: i), scans: scans)
+	end 'args'
+	if receiverChanges(call, receiver: receiver) 'receiverChanges'
+		let effect = receiverEffect(p, ms: ms, info: call, receiverType: typeOf(r, e: receiver))
+		if effect == ast.CountEffect.countChange 'unknown'
+			effectsChanged(r, p: p, ms: ms, e: receiver, keepsTables: receiverKeepsTables(p, ms: ms, info: call), scans: scans)
+		end 'unknown' else 'known'
+			effectsAt(r, p: p, ms: ms, e: receiver, effect: effect, scans: scans)
+		end 'known'
+	end 'receiverChanges'
+end 'effectsOfCall'
+
+// effectsOfAwait is opaque: what the call of the promise changes, the analysis learns only where it is awaited.
+function effectsOfAwait(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.awaitExprE(ms.tree(), id: e), scans: scans)
+	scans.opaque()
+end 'effectsOfAwait'
+
+// effectsOfChain walks an operator and the operators nested in its left operand without taking stack for each.
+function effectsOfChain(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	var node = e
+	while ms.tree().kindOf(node) == ast.NodeKind.binaryExpr 'chain'
+		effectsOfExpr(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: node), scans: scans)
+		node = ast.binaryExprL(ms.tree(), id: node)
+	end 'chain'
+	effectsOfExpr(r, p: p, ms: ms, e: node, scans: scans)
+end 'effectsOfChain'
+
+function effectsOfRange(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.rangeExprLow(ms.tree(), id: e), scans: scans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.rangeExprHigh(ms.tree(), id: e), scans: scans)
+end 'effectsOfRange'
+
+function effectsOfCond(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.condExprCond(ms.tree(), id: e), scans: scans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e), scans: scans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e), scans: scans)
+end 'effectsOfCond'
+
+// effectsOfTry notes what a try covers and what its handler runs, whichever form the handler has.
+function effectsOfTry(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), scans: scans)
+	effectsOfOptional(r, p: p, ms: ms, e: ast.tryFallback(ms.tree(), e: e), scans: scans)
+	let handler = ast.tryExprHandler(ms.tree(), id: e)
+	if handler != 0 'handler'
+		effectsOfBlock(r, p: p, ms: ms, body: ast.handlerBlockBodyRef(ms.tree(), id: handler), scans: scans)
+	end 'handler'
+	let ret = ast.tryExprRet(ms.tree(), id: e)
+	if ret != 0 then effectsOfStmt(r, p: p, ms: ms, s: ret, scans: scans)
+	let thr = ast.tryExprThr(ms.tree(), id: e)
+	if thr != 0 then effectsOfStmt(r, p: p, ms: ms, s: thr, scans: scans)
+end 'effectsOfTry'
+
+function effectsOfStr(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	let partsRef = ast.strLitPartsRef(ms.tree(), id: e)
+	for i in 0 upto ms.tree().strPartCount(partsRef) 'parts'
+		if ms.tree().strPartIsExpr(partsRef, index: i) 'interpolated'
+			effectsOfExpr(r, p: p, ms: ms, e: ms.tree().strPartExpr(partsRef, index: i), scans: scans)
+		end 'interpolated'
+	end 'parts'
+end 'effectsOfStr'
+
+function effectsOfStruct(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	effectsOfEach(r, p: p, ms: ms, values: r.typing.structLits.expect(e as Count, what: "record literal").ordered, scans: scans)
+end 'effectsOfStruct'
+
+// effectsOfEach notes the effects of each value given, a value of 0 being one left out.
+function effectsOfEach(r Ranges, p ast.Project, ms ast.ModuleState, values ast.NodeIDList, mutates scans LoopScans)
+	for i in 0 upto values.count() 'values'
+		effectsOfOptional(r, p: p, ms: ms, e: values.get(i), scans: scans)
+	end 'values'
+end 'effectsOfEach'
+
+function effectsOfCollection(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
+	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
+	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
+		effectsOfExpr(r, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, scans: scans)
+	end 'each'
+	for i in 0 upto ms.tree().listLen(valuesRef) 'values'
+		effectsOfExpr(r, p: p, ms: ms, e: ms.tree().listAt(valuesRef, index: i) as ast.NodeID, scans: scans)
+	end 'values'
+end 'effectsOfCollection'
+
+function effectsOfSpawn(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
+	effectsOfExpr(r, p: p, ms: ms, e: ast.spawnExprCall(ms.tree(), id: e), scans: scans)
+end 'effectsOfSpawn'
+
+// effectsOfClosure notes each local a closure made in the body captures to change, which its calls change wherever they
+// run. Its body runs when it is called and changes nothing else the analysis follows.
+function effectsOfClosure(r Ranges, e ast.NodeID, mutates scans LoopScans)
+	if not r.typing.closures.has(e as Count) then return
+	effectsOfCaptures(r, captures: r.typing.closures.expect(e as Count, what: "closure").captures, scans: scans)
+end 'effectsOfClosure'
+
+function effectsOfCaptures(r Ranges, captures ast.CaptureList, mutates scans LoopScans)
+	for i in 0 upto captures.count() 'captures'
+		if capturesToChange(captures.get(i)) 'changes'
+			scans.change(Place.local(slotOf(r, local: captures.get(i).outerLocal)), effect: ast.CountEffect.countChange)
+		end 'changes'
+	end 'captures'
+end 'effectsOfCaptures'
+
+// rangeInvariantForm is whether e is what a loop invariant may say: comparisons joined by 'and', each bounding the difference
+// of two sides ('!=' bounds none), a side being an integer place or a count, moved by a constant or not, or a constant.
+function rangeInvariantForm(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.binaryExpr then return false
+	let op = ast.binaryExprOp(ms.tree(), id: e)
+	let l = ast.binaryExprL(ms.tree(), id: e)
+	let right = ast.binaryExprR(ms.tree(), id: e)
+	if op == "and" and typeOf(r, e: e) == p.builtins.boolTy 'conjunction'
+		return rangeInvariantForm(r, p: p, ms: ms, e: l) and rangeInvariantForm(r, p: p, ms: ms, e: right)
+	end 'conjunction'
+	if not isComparisonOp(op) or op == "!=" then return false
+	return rangeSideOf(r, p: p, ms: ms, e: l, s: r.st).isSome() and rangeSideOf(r, p: p, ms: ms, e: right, s: r.st).isSome()
+end 'rangeInvariantForm'
+
+// invariantFormText is the error for a loop invariant that says what the analysis does not follow.
+function invariantFormText(t ast.Tree, e ast.NodeID) returns String
+	return "a loop invariant compares integer places, counts and constants, each side one of them moved by a constant or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': '{exprText(t, e: e)}' says something else; state it in that form, or test it with 'if' in the body"
+end 'invariantFormText'
+
+// rangeSideOf is the side of a comparison that the integer expression e is, with the span its place has in the state s: a
+// constant, or a place moved by a constant whose sum is exact. A sum that may wrap says nothing of its place.
+function rangeSideOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, s Count) returns Option with CompareSide
+	if not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) then return Option.none
+	match consumes rangeConstantOf(r, p: p, ms: ms, e: e) 'constant'
+		some(c) then return Option.some(CompareSide.constant(c))
+		none then break
+	end 'constant'
+	match consumes rangeOffsetOf(r, p: p, ms: ms, e: e) 'offset'
+		some(o) then return rangeOffsetSide(r, p: p, ms: ms, o: o, s: s)
+		none then return Option.none
+	end 'offset'
+end 'rangeSideOf'
+
+function rangeOffsetSide(r Ranges, p ast.Project, ms ast.ModuleState, o Offset, s Count) returns Option with CompareSide
+	if not o.exact then return Option.none
+	let span = rangeSpanAt(r, p: p, ms: ms, s: s, place: o.at, t: typeOf(r, e: o.node))
+	return Option.some(CompareSide.placed(o.at.clone(), span: span, by: o.by.clone()))
+end 'rangeOffsetSide'
+
+// rangeUnproven is the first comparison of the invariant e, whose form rangeInvariantForm accepted, that the state s does not
+// prove, or 0 where it proves them all.
+function rangeUnproven(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, s Count) returns ast.NodeID
+	let op = ast.binaryExprOp(ms.tree(), id: e)
+	let l = ast.binaryExprL(ms.tree(), id: e)
+	let right = ast.binaryExprR(ms.tree(), id: e)
+	if op == "and" 'conjunction'
+		let first = rangeUnproven(r, p: p, ms: ms, e: l, s: s)
+		if first != 0 then return first
+		return rangeUnproven(r, p: p, ms: ms, e: right, s: s)
+	end 'conjunction'
+	let x = rangeSideOf(r, p: p, ms: ms, e: l, s: s).unwrap()
+	let y = rangeSideOf(r, p: p, ms: ms, e: right, s: s).unwrap()
+	if r.states.listAt(s).provesCompared(x, op: op, y: y) then return 0 as ast.NodeID
+	return e
+end 'rangeUnproven'
+
+// rangeRequireInvariant reports the first comparison of the invariant of the while loop at loop that the current state does
+// not prove, at the node at, or at the comparison where at is 0. where says which point of the loop it is and how to keep
+// the invariant there.
+function rangeRequireInvariant(mutates r Ranges, p ast.Project, ms ast.ModuleState, loop ast.NodeID, at ast.NodeID, where String)
+	if r.probing or r.failed or isDead(r, s: r.st) then return
+	let broken = rangeUnproven(r, p: p, ms: ms, e: ast.whileStmtInvariant(ms.tree(), id: loop), s: r.st)
+	if broken == 0 then return
+	let node = broken if at == 0 else at
+	rangeRaiseFixed(r, p: p, ms: ms, node: node, code: diag.errLoopInvariant, msg: "the loop invariant '{exprText(ms.tree(), e: broken)}' is not known {where}, or leave it out of 'requires'", fix: unrequireFix(ms.tree(), s: loop))
+end 'rangeRequireInvariant'
+
+// A counter of a while loop: a local the condition bounds from above, `i + k < bound` or `i + k <= bound` (k a constant
+// of 0 or more, the sum under a try that panics on a failure too, as one side of an `and` of the condition too), that the body changes only by steps up, `i = i + c` with c a
+// constant of 0 or more, outside any loop inside, a try around the sum that panics on a failure included. A trip runs only
+// where the condition held at its top, so the counter there lay below the bound less k, and the steps of the trip add at
+// most the sum of their constants: at the top of the next trip the counter lies below the bound's highest less k plus that
+// sum, which joined with where it was entered is its span at the top (rangeCountersAtTop), so the condition's own `i + k`
+// and the steps cannot fail where that fits the type. The bound is read at the top of the loop, where it is what it is at
+// the start of every trip.
+type LoopCounter
+	export var place as Place
+	export var node as ast.NodeID
+	export var entered as Span
+	export var offset as ast.I128
+	export var strict as bool
+	export var bound as ast.NodeID
+
+	static function make(consumes place Place, node ast.NodeID, consumes entered Span, consumes offset ast.I128, strict bool, bound ast.NodeID) returns LoopCounter
+		return LoopCounter{place: place, node: node, entered: entered, offset: offset, strict: strict, bound: bound}
+	end 'make'
+end 'LoopCounter'
+
+typealias LoopCounters = Array with LoopCounter
+
+// rangeLoopCounters are the counters that the condition of the while loop s bounds, with their spans where the loop is
+// entered, before rangeLoopTop forgets what the body changes.
+function rangeLoopCounters(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns LoopCounters
+	var out = LoopCounters.create(0)
+	if r.fn == ast.noFunc or isDead(r, s: r.st) then return out
+	counterTerms(r, p: p, ms: ms, c: ast.whileStmtCond(ms.tree(), id: s), out: out)
+	return out
+end 'rangeLoopCounters'
+
+function counterTerms(mutates r Ranges, p ast.Project, ms ast.ModuleState, c ast.NodeID, mutates out LoopCounters)
+	let e = ast.through(ms.tree(), e: c)
+	if ms.tree().kindOf(e) != ast.NodeKind.binaryExpr then return
+	let op = ast.binaryExprOp(ms.tree(), id: e)
+	if op == "and" 'both'
+		counterTerms(r, p: p, ms: ms, c: ast.binaryExprL(ms.tree(), id: e), out: out)
+		counterTerms(r, p: p, ms: ms, c: ast.binaryExprR(ms.tree(), id: e), out: out)
+		return
+	end 'both'
+	if op != "<" and op != "<=" then return
+	var name = ast.through(ms.tree(), e: ast.binaryExprL(ms.tree(), id: e))
+	if ms.tree().kindOf(name) == ast.NodeKind.tryExpr and ast.panicsOnFailure(ms.tree(), e: name) then name = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: name))
+	var offset = ast.I128.zero()
+	if ms.tree().kindOf(name) == ast.NodeKind.binaryExpr and ast.binaryExprOp(ms.tree(), id: name) == "+" 'moved'
+		let k = rangePeek(r, p: p, ms: ms, s: r.st, e: ast.binaryExprR(ms.tree(), id: name))
+		if not k.lo.eq(k.hi) or k.lo.isNeg() then return
+		offset = k.lo.clone()
+		name = ast.through(ms.tree(), e: ast.binaryExprL(ms.tree(), id: name))
+	end 'moved'
+	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr or not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: name)) then return
+	if not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: ast.binaryExprR(ms.tree(), id: e))) then return
+	var place as Place
+	match consumes rangePlaceOf(r, p: p, ms: ms, e: name) 'place'
+		some(q) then place = q
+		none then return
+	end 'place'
+	if not place.isLocal() then return
+	let entered = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: typeOf(r, e: name))
+	out.push(LoopCounter.make(place, node: name, entered: entered, offset: offset, strict: op == "<", bound: ast.binaryExprR(ms.tree(), id: e)))
+end 'counterTerms'
+
+// rangeCountersAtTop gives each counter of the while loop s its span at the top, once rangeLoopTop made the top: where every
+// change the scan found of it is one of the steps of the body, the span it was entered with joined with the bound's highest
+// less its offset, less one for a strict bound, plus the steps of a trip.
+function rangeCountersAtTop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, counters LoopCounters)
+	if counters.isEmpty() or isDead(r, s: r.st) then return
+	let loop = rangeLoopOf(r, p: p, ms: ms, s: s)
+	for counter in counters 'each'
+		let writes = r.scans.writesTo(loop, q: counter.place, mutable: r.mutable)
+		if not writes.isSome() then continue 'each'
+		var steps = CounterSteps.new()
+		counterSteps(r, p: p, ms: ms, body: ast.whileStmtBodyRef(ms.tree(), id: s), counter: counter, steps: steps)
+		if not steps.ok or steps.count != writes.unwrap() then continue 'each'
+		var top = rangePeek(r, p: p, ms: ms, s: r.st, e: counter.bound).hi.sub(counter.offset).add(steps.sum)
+		if counter.strict then top = top.sub(ast.I128.one())
+		let reach = Span.make(counter.entered.lo.clone(), hi: ast.maxI128(counter.entered.hi, b: top))
+		let cur = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: counter.place, t: typeOf(r, e: counter.node))
+		var st = r.st
+		let from = r.st
+		rangeRefineAt(r, st: st, from: from, place: counter.place, cur: cur, next: cur.clamp(reach))
+		r.st = st
+	end 'each'
+end 'rangeCountersAtTop'
+
+// CounterSteps are the steps of a counter that a walk of a body found: how many, the sum of their constants, and whether
+// every change of the counter it met is one.
+type CounterSteps
+	export var count as Count
+	export var sum as ast.I128
+	export var ok as bool
+
+	static function new() returns CounterSteps
+		return CounterSteps{count: 0 as Count, sum: ast.I128.zero(), ok: true}
+	end 'new'
+end 'CounterSteps'
+
+// counterSteps walks the statements of a body, and of the ifs in it, for the steps of the counter. A loop inside is not
+// walked, so a step there is left out of the count, which then differs from the scan's.
+function counterSteps(mutates r Ranges, p ast.Project, ms ast.ModuleState, body diag.U32, counter LoopCounter, mutates steps CounterSteps)
+	for i in 0 upto ms.tree().listLen(body) 'each'
+		let st = ms.tree().listAt(body, index: i) as ast.NodeID
+		let k = ms.tree().kindOf(st)
+		if k == ast.NodeKind.ifStmt 'if'
+			counterSteps(r, p: p, ms: ms, body: ast.ifStmtThenRef(ms.tree(), id: st), counter: counter, steps: steps)
+			if ast.ifStmtHasElse(ms.tree(), id: st) then counterSteps(r, p: p, ms: ms, body: ast.ifStmtElseRef(ms.tree(), id: st), counter: counter, steps: steps)
+		end 'if' else if k == ast.NodeKind.assignStmt 'assign'
+			counterStep(r, p: p, ms: ms, s: st, counter: counter, steps: steps)
+		end 'assign'
+	end 'each'
+end 'counterSteps'
+
+// counterStep counts the assignment s if it is a step of the counter: `i = i + c` or `i = c + i`, c a constant of 0 or
+// more, or that sum under a try that panics on a failure. An assignment of the counter of any other form is no step.
+function counterStep(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, counter LoopCounter, mutates steps CounterSteps)
+	let target = rangePlaceOf(r, p: p, ms: ms, e: ast.assignStmtTarget(ms.tree(), id: s))
+	if not target.isSome() or not target.unwrap().same(counter.place) then return
+	var v = ast.through(ms.tree(), e: ast.assignStmtValue(ms.tree(), id: s))
+	if ms.tree().kindOf(v) == ast.NodeKind.tryExpr and ast.panicsOnFailure(ms.tree(), e: v) then v = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: v))
+	if ms.tree().kindOf(v) != ast.NodeKind.binaryExpr or ast.binaryExprOp(ms.tree(), id: v) != "+" 'other'
+		steps.ok = false
+		return
+	end 'other'
+	let left = ast.binaryExprL(ms.tree(), id: v)
+	let right = ast.binaryExprR(ms.tree(), id: v)
+	var constant = right
+	if not namesPlace(r, p: p, ms: ms, e: left, place: counter.place) 'swapped'
+		if not namesPlace(r, p: p, ms: ms, e: right, place: counter.place) 'neither'
+			steps.ok = false
+			return
+		end 'neither'
+		constant = left
+	end 'swapped'
+	let c = rangePeek(r, p: p, ms: ms, s: r.st, e: constant)
+	if not c.lo.eq(c.hi) or c.lo.isNeg() 'notConstant'
+		steps.ok = false
+		return
+	end 'notConstant'
+	steps.count = try steps.count + 1 otherwise panic("ranges: more steps than memory")
+	steps.sum = steps.sum.add(c.lo)
+end 'counterStep'

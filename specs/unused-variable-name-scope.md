@@ -66,6 +66,7 @@ end 'main'
 ```
 
 <!-- test: one-loop-of-that-name-and-no-mention-is-still-refused -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as FullRangeInt
@@ -85,12 +86,12 @@ enclosing binding as a CAPTURE. `4 + 1 + 3 = 9`.
 ```maxon
 function main() returns ExitCode
 	let i = 5 as FullRangeInt
-	let f = function() gives i + 1
+	let f = function() gives try i + 1 otherwise panic("out of range")
 	var total = f()
 	for i in 0 upto 3 'a'
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 	end 'a'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -98,11 +99,14 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-parameter-of-that-name-does-not-excuse-it -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 The negative control for the case above, and the reason the closure's list is CLEARED
 rather than shared: `i` here is the closure's OWN parameter, a name the enclosing
 function never mentions, so the loop binding is still unused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 function main() returns ExitCode
 	var total = 0 as Integer
 	for i in 0 upto 3 'a'

@@ -92,6 +92,7 @@ Both names are reserved words, so no program can declare or shadow them.
 ## Tests
 
 <!-- test: error.caller-location-at-module-scope -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 The initializer of a module-level or `static` `let` calls `Site.here`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 // --- file: main.maxon
@@ -170,7 +171,7 @@ end 'lineOf'
 function main() returns ExitCode
 	let first = lineOf("first")
 	let second = lineOf("second")
-	return (second - first) as ExitCode
+	return try (second - first) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -219,7 +220,7 @@ end 'tell'
 function main() returns ExitCode
 	let d = tell("defaulted")
 	let e = tell("explicit", file: "hand-written.maxon", at: 99)
-	return (e - d) as ExitCode
+	return try (e - d) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -243,7 +244,7 @@ end 'note'
 function main() returns ExitCode
 	let a = note("bothDefaulted")
 	let b = note("levelGiven", level: 5)
-	return (b - a) as ExitCode
+	return try (b - a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -261,7 +262,7 @@ type Probe
 	let tag as String
 
 	static function create(tag String) returns Self
-		return Self{tag: tag}
+		return Self{tag: tag.clone()}
 	end 'create'
 
 	static function mark(tag String, at SourceLineNumber = __line__) returns SourceLineNumber
@@ -279,7 +280,7 @@ function main() returns ExitCode
 	let s = Probe.mark("static")
 	let p = Probe.create("inst")
 	let i = p.hit()
-	return (i - s) as ExitCode
+	return try (i - s) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

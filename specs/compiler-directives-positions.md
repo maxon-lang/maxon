@@ -242,7 +242,6 @@ union Backing
 	software
 	cached
 	closed
-
 	#if testing(true)
 		hardware
 	#endif
@@ -251,14 +250,12 @@ end 'Backing'
 function describe(backing Backing)
 	match backing 'backing'
 		software then print("software\n")
-
 		#if testing(true)
 			hardware then print("dead hardware\n")
 			cached then print("dead cached\n")
 		#else
 			cached then print("live cached\n")
 		#endif
-
 		closed then print("closed\n")
 	end 'backing'
 end 'describe'
@@ -267,7 +264,6 @@ function main() returns ExitCode
 	describe(Backing.software)
 	describe(Backing.cached)
 	describe(Backing.closed)
-
 	return 0
 end 'main'
 ```
@@ -455,6 +451,7 @@ error E2063: specs/compiler-directives-positions/error.orphan-else.maxon:4:1: '#
 ```
 
 <!-- test: error.trailing-condition-tokens -->
+<!-- positions: moved -->
 ⭐⭐ **TEXT AFTER A CONDITION IS REFUSED, AND THE REASON IS THAT ACCEPTING IT WAS TARGET-DEPENDENT.**
 The condition grammar stops at the first token no production wants, and the filter resumes its walk
 from exactly there — so without this refusal, `os ( Linux )` here would be emitted **into the
@@ -466,9 +463,9 @@ neither answer mentioning a directive.
 Its own code (**E2065**, not E2064) because there is no predicate name to correct here.
 ```maxon
 #if os(Windows) os(Linux)
-function main() returns ExitCode
-	return 7
-end 'main'
+	function main() returns ExitCode
+		return 7
+	end 'main'
 #endif
 ```
 ```maxoncstderr
@@ -476,6 +473,7 @@ error E2065: specs/compiler-directives-positions/error.trailing-condition-tokens
 ```
 
 <!-- test: error.malformed-condition -->
+<!-- positions: moved -->
 The OTHER shape E2065 answers: a condition that does not parse.
 A missing `)` is not an unknown predicate — the name `os` is perfectly good — which is why these two
 faults do not share E2064, whose registry text promises the reader that a predicate name is
@@ -487,6 +485,7 @@ that line's `newline`.
 function main() returns ExitCode
 	return 5
 end 'main'
+
 #if os(Windows
 #endif
 ```
@@ -495,13 +494,16 @@ error E2065: specs/compiler-directives-positions/error.malformed-condition.maxon
 ```
 
 <!-- test: error.dead-branch-lexically-invalid -->
+<!-- positions: moved -->
 **A DEAD BRANCH IS STILL LEXED.** The whole file is tokenized before this pass runs at all, so
 lexical garbage in a branch nobody will parse is still an error — `E1002`, from the lexer, not from
 the filter. That is the boundary that makes the rest of this file's behaviour coherent: a dead branch escapes PARSING and NAME RESOLUTION,
 never TOKENIZATION.
 ```maxon
 #if testing(true)
-	let x = "unterminated
+
+let x = "unterminated
+
 #endif
 
 function main() returns ExitCode
@@ -522,17 +524,17 @@ leaves no declaration silently missing — the reading is unambiguous, so there 
 prevent.
 ```maxon
 #if os(Plan9)
-function main() returns ExitCode
-	return 1
-end 'main'
+	function main() returns ExitCode
+		return 1
+	end 'main'
 #else
-function main() returns ExitCode
-	return 2
-end 'main'
+	function main() returns ExitCode
+		return 2
+	end 'main'
 #else
-function main() returns ExitCode
-	return 3
-end 'main'
+	function main() returns ExitCode
+		return 3
+	end 'main'
 #endif
 ```
 ```exitcode
@@ -553,7 +555,6 @@ directive could have taken effect.
 	#if os(Windows) this is not a condition
 	#endif
 #endif
-
 function main() returns ExitCode
 	return 21
 end 'main'
@@ -563,6 +564,7 @@ end 'main'
 ```
 
 <!-- test: error.refused-field-after-gated-first-field-poisons-the-type -->
+<!-- positions: moved -->
 A member refused for a lost declaration fact poisons the whole type when it is a field and only the method when it is inside one, and a type whose first member is a live `#if` field must still tell its later ungated field from the method before it. The refused `value` field is storage, so `h.absent` is a consequence of the refused type and goes unreported, while `other` stays independent.
 ```maxon
 type Holder
@@ -573,7 +575,6 @@ type Holder
 	export function value() returns ExitCode
 		return self.flag
 	end 'value'
-
 	export let value as ExitCode
 
 	static function create() returns Holder

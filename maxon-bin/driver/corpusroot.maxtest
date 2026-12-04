@@ -1,0 +1,42 @@
+test 'a directory of the corpus is a part of the corpus'
+	let tests = project.joinPath("checkout", name: project.testsDirName)
+	let modules = project.joinPath(tests, name: modulesDir)
+	let bench = project.joinPath(tests, name: benchDir)
+	let ofCase = project.joinPath(modules, name: "a-case")
+	if corpusRootOfDirectory(tests) != tests then panic("corpus: the tests directory is not its own root")
+	if corpusRootOfDirectory(modules) != tests then panic("corpus: tests/modules is not a part of the corpus")
+	if corpusRootOfDirectory(ofCase) != tests then panic("corpus: a case of tests/modules is not a part of the corpus")
+	if corpusRootOfDirectory(bench) != bench then panic("corpus: tests/bench, which the corpus leaves out, is not its own root")
+	let elsewhere = project.joinPath("checkout", name: "elsewhere")
+	if corpusRootOfDirectory(elsewhere) != elsewhere then panic("corpus: a directory under no tests directory is not its own root")
+	var files = ast.StringList.create(0)
+	files.push(project.joinPath(tests, name: "a.maxon"))
+	files.push(ofCase.clone())
+	files.push(project.joinPath(modules, name: "a-case-more"))
+	let kept = filesWithin(files, dir: modules)
+	if kept.count() != 2 then panic("corpus: {kept.count()} files are within tests/modules, not its two cases")
+	if kept.get(0) != ofCase then panic("corpus: the first file within tests/modules is {kept.get(0)}")
+	if filesWithin(files, dir: ofCase).count() != 1 then panic("corpus: a directory is within itself, and a directory that starts with its name is not within it")
+end 'a directory of the corpus is a part of the corpus'
+
+test 'a path of tests that names nothing is refused as a usage error'
+	let missing = project.joinPath("no-such-checkout", name: project.testsDirName)
+	var corpus = StringArray.create(0)
+	corpus.append([commandline.corpusCommandName, missing.clone()])
+	if testCommand(corpus, given: Options.new(ast.Home.none()), mode: TestMode.corpus) != usageExitCode then panic("corpus: a missing directory is not a usage error")
+	var specs = StringArray.create(0)
+	specs.append([commandline.specTestCommandName, project.joinPath(missing, name: "a.md")])
+	if testCommand(specs, given: Options.new(ast.Home.none()), mode: TestMode.specs) != usageExitCode then panic("spec-test: a missing spec file is not a usage error")
+	var tests = StringArray.create(0)
+	tests.append([commandline.testCommandName, project.joinPath(missing, name: "a.maxtest")])
+	if testCommand(tests, given: Options.new(ast.Home.none()), mode: TestMode.projectTests) != usageExitCode then panic("test: a missing file of tests is not a usage error")
+end 'a path of tests that names nothing is refused as a usage error'
+
+test 'a second place of tests is refused by corpus and spec-test, as by test'
+	var corpus = StringArray.create(0)
+	corpus.append([commandline.corpusCommandName, "a", "b"])
+	if testCommand(corpus, given: Options.new(ast.Home.none()), mode: TestMode.corpus) != usageExitCode then panic("corpus: a second path is not refused")
+	var specs = StringArray.create(0)
+	specs.append([commandline.specTestCommandName, "a.md", "b.md"])
+	if testCommand(specs, given: Options.new(ast.Home.none()), mode: TestMode.specs) != usageExitCode then panic("spec-test: a second path is not refused")
+end 'a second place of tests is refused by corpus and spec-test, as by test'

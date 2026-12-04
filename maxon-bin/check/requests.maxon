@@ -1,0 +1,131 @@
+// The request union of a service (README, "Services"): maxon's `Calc.request`, a union with a case for each message kind of
+// the service in source order, the first at 0, whose payload is the message's parameters, and its companion
+// `Calc.request.unionCases`. Nothing declares either: the checker makes each where a module first names it, in a type, a value
+// or a call, as a structure keyed by the service (ast.nestedShape), so every module that names it has the one type and a
+// program that names neither has neither.
+
+// hasRequestUnion is whether the declaration ref is a service that has a request union: one whose body declares no member
+// `request` of its own, which the name after the service then stands for.
+function hasRequestUnion(p ast.Project, ref ast.DeclRef) returns bool
+	match ast.moduleDecl(p, ref: ref) 'decl'
+		typeDecl(td) then return td.isService and not ast.declaresMember(td, name: ast.requestUnionMember)
+		funcDecl(_) then return false
+		enumDecl(_) then return false
+		unionDecl(_) then return false
+		aliasDecl(_) then return false
+		constDecl(_) then return false
+		interfaceDecl(_) then return false
+		extensionDecl(_) then return false
+	end 'decl'
+end 'hasRequestUnion'
+
+// isRequestRef is whether the type written Owner.member names the request union of the service Owner, `Calc.request`, which
+// is no typealias: the type reference is the union (requestTypeOf).
+function isRequestRef(p ast.Project, ref ast.MemberRef) returns bool
+	return ref.member == ast.requestUnionMember and hasRequestUnion(p, ref: ref.owner)
+end 'isRequestRef'
+
+// requestTypeOf is the request union that the type reference tr names, `Calc.request` or `lib.Calc.request`, when it is one.
+function requestTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	for ref in ast.resolutionOf(p, ms: ms).memberRefs.clone() 'each'
+		if ref.node != tr or not isRequestRef(p, ref: ref) then continue 'each'
+		let state = match consumes typeOfDecl(p, ms: ms, ref: ref.owner) 'state'
+			some(t) gives t
+			none gives ast.noType
+		end 'state'
+		if state == ast.noType then return Option.none
+		let off = ms.tree().startOf(tr)
+		if ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) > 0 'args'
+			failNotGeneric(c, off: off, name: "{ast.typeName(ms.types, reads: p.types, t: state)}.{ast.requestUnionMember}", errs: errs)
+			return Option.some(ast.noType)
+		end 'args'
+		if ast.typeEntry(ms.types, reads: p.types, t: state).typeParams.count() > 0 'generic'
+			let name = ast.typeName(ms.types, reads: p.types, t: state)
+			checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{name}.{ast.requestUnionMember}' names the request union of the generic service '{name}', whose messages are at its type parameters; only a service with none has one yet", errs: errs)
+			return Option.some(ast.noType)
+		end 'generic'
+		return Option.some(requestUnionOf(c, p: p, ms: ms, service: state))
+	end 'each'
+	return Option.none
+end 'requestTypeOf'
+
+// requestUnionOf is the request union of the service, made the first time a module names it and found after: a case for each
+// export or public instance method, its message kinds in source order with the first at 0, whose payload is the message's parameters by
+// their names and types. Its code is named in the module of its service, where its cases are, as a message's send error's is.
+// It is noType for a generic service and for one a parameter of whose messages names no type.
+function requestUnionOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, service ast.TypeID) returns ast.TypeID
+	if ast.typeEntry(ms.types, reads: p.types, t: service).typeParams.count() > 0 then return ast.noType
+	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: service), name: ast.requestUnionMember)
+	match consumes ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.unionTy, owner: service, member: ast.requestUnionMember, name: name) 'made'
+		some(t) then return t
+		none then break
+	end 'made'
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: service).decl.clone()
+	var e = ast.TypeEntry.make(ast.TypeKind.unionTy, name: name)
+	e.hasDecl = true
+	e.decl = decl.clone()
+	let td = match ast.moduleDecl(p, ref: decl) 'service'
+		typeDecl(d) gives d.clone()
+		funcDecl(_) panic("check: a service is declared by no type")
+		enumDecl(_) panic("check: a service is declared by no type")
+		unionDecl(_) panic("check: a service is declared by no type")
+		aliasDecl(_) panic("check: a service is declared by no type")
+		constDecl(_) panic("check: a service is declared by no type")
+		interfaceDecl(_) panic("check: a service is declared by no type")
+		extensionDecl(_) panic("check: a service is declared by no type")
+	end 'service'
+	var tag = 0 as Count
+	for m in td.methods 'methods'
+		if not ast.isMessageKind(m) then continue 'methods'
+		var payload = ast.CaseFieldList.create(0)
+		let fid = methodNamed(p, ms: ms, t: service, name: m.name)
+		for (j, param) in m.params.enumerated() 'params'
+			let t = messageParamType(c, p: p, ms: ms, service: service, fid: fid, decl: decl, param: param, index: j as Count)
+			if t == ast.noType then return ast.noType
+			payload.push(ast.CaseFieldInfo.make(param.name.clone(), ty: t))
+		end 'params'
+		e.cases.push(ast.CaseInfo.make(m.name.clone(), payload: payload, hasRaw: false, rawValue: ast.I128.fromCount(tag)))
+		tag = try tag + 1 otherwise panic("check: too many messages")
+	end 'methods'
+	return ast.makeNestedShape(ms.types, owner: service, member: ast.requestUnionMember, e: e)
+end 'requestUnionOf'
+
+// messageParamType is the type of the parameter at index of a message of the service: the one its signature declared, or, in
+// the module of the service before its declare reached the message, the type its reference names there.
+function messageParamType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, service ast.TypeID, fid ast.FuncID, decl ast.DeclRef, param ast.Param, index Count) returns ast.TypeID
+	if fid != ast.noFunc and index < ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count() 'declared'
+		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(index).ty
+	end 'declared'
+	if decl.module != c.modID then return ast.noType
+	var probe = diag.ErrorList.create(0)
+	return resolveTypeRef(c, p: p, ms: ms, tr: param.typeRef, selfTy: service, errs: probe)
+end 'messageParamType'
+
+// requestServiceOf is the service whose request union t is, or noType where t is none.
+function requestServiceOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if t == ast.noType or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.unionTy or not ast.typeEntry(ms.types, reads: p.types, t: t).hasDecl then return ast.noType
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: t).decl.clone()
+	if ast.declKindOf(p, ref: decl) != ast.DeclKind.typeDecl or not hasRequestUnion(p, ref: decl) then return ast.noType
+	if ast.typeEntry(ms.types, reads: p.types, t: t).name != ast.nestedAliasName(ast.declName(p, ref: decl), name: ast.requestUnionMember) then return ast.noType
+	return match consumes ast.declType(p, ms: ms, ref: decl) 'service'
+		some(s) gives s
+		none gives ast.noType
+	end 'service'
+end 'requestServiceOf'
+
+// requestCasesOf is the companion of the request union u, `Calc.request.unionCases`: an enum with a case for each of the
+// union's, in its order, whose raw value is its place, made the first time a module names it.
+function requestCasesOf(mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID
+	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: u), name: ast.unionCasesMember)
+	match consumes ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: u, member: ast.unionCasesMember, name: name) 'made'
+		some(t) then return t
+		none then break
+	end 'made'
+	var e = ast.TypeEntry.make(ast.TypeKind.enumTy, name: name)
+	e.hasDecl = true
+	e.decl = ast.typeEntry(ms.types, reads: p.types, t: u).decl.clone()
+	for (i, kind) in ast.typeEntry(ms.types, reads: p.types, t: u).cases.enumerated() 'cases'
+		e.cases.push(ast.CaseInfo.make(kind.name.clone(), payload: ast.CaseFieldList.create(0), hasRaw: false, rawValue: ast.I128.fromCount(i as Count)))
+	end 'cases'
+	return ast.makeNestedShape(ms.types, owner: u, member: ast.unionCasesMember, e: e)
+end 'requestCasesOf'

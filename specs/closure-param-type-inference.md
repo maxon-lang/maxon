@@ -80,10 +80,10 @@ applied — so this fails on its VALUE if the refusal below ever over-reaches.
 
 function main() returns ExitCode
 	let nums = [1, 2, 3]
-	let out = nums.map(function(a) gives a * 10)
+	let out = nums.map(function(a) gives try a * 10 otherwise panic("out of range"))
 	var sum = 0 as FullRangeInt
 	for n in out 'loop'
-		sum = sum + n
+		sum = try sum + n otherwise panic("out of range")
 	end 'loop'
 	print("sum={sum}\n")
 	return 0
@@ -134,6 +134,7 @@ error E3005: <fragment>:5:17: argument type mismatch for 'transform': expected '
 ```
 
 <!-- test: error-a-named-function-of-the-wrong-arity-is-refused-at-the-argument -->
+<!-- positions: moved -->
 ⭐ **The shape a closure-literal check structurally cannot see.** There is no closure here at all — a bare
 reference to a function declared elsewhere — so the arity is not a fact the parse of this line holds. It is
 pinned so a later refactor cannot quietly narrow the rule back to closure literals and keep the suite
@@ -142,7 +143,7 @@ green.
 typealias Integer = int(i64.min to i64.max)
 
 function twoArg(a Integer, b Integer) returns Integer
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'twoArg'
 
 function main() returns ExitCode
@@ -223,6 +224,7 @@ its OWN `map`, whose transform is `Doubler` — so `x` takes `Doubler`'s `Intege
 produced an array.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Doubler = function(Integer) returns Integer
 
 type Counter
@@ -239,7 +241,7 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(2)
-	print("{c.map(function(x) gives x * 2)}\n")
+	print("{c.map(function(x) gives try x * 2 otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```
@@ -253,19 +255,18 @@ parameter types from it — every position whose declared type is a function typ
 parameter, and a comparator has two.
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreArray = Array with Score
 
 function main() returns ExitCode
-	let scores = ScoreArray.create(0)
+	var scores = ScoreArray.create(0)
 	scores.push(3)
 	scores.push(1)
 	scores.push(2)
 	scores.sortBy(function(left, right) gives right.compare(left))
-
 	for score in scores 'each'
 		print("{score}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -282,16 +283,14 @@ alias's instance, and a closure that declares its parameters at `ByteArray` matc
 typealias Rows = Array with ByteArray
 
 function main() returns ExitCode
-	let rows = Rows.create(0)
+	var rows = Rows.create(0)
 	rows.push("ccc".toByteArray())
 	rows.push("a".toByteArray())
 	rows.push("bb".toByteArray())
-	rows.sortBy(function(left ByteArray, right ByteArray) gives left.count().compare(right.count()))
-
+	rows.sortBy(function(left ByteArray, right ByteArray) gives left.count().compare(right.count() as FullRangeInt))
 	for row in rows 'each'
 		print("{row.count()}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -307,16 +306,14 @@ The same comparator with its parameter types left out takes them from the generi
 typealias Rows = Array with ByteArray
 
 function main() returns ExitCode
-	let rows = Rows.create(0)
+	var rows = Rows.create(0)
 	rows.push("ccc".toByteArray())
 	rows.push("a".toByteArray())
 	rows.push("bb".toByteArray())
-	rows.sortBy(function(left, right) gives right.count().compare(left.count()))
-
+	rows.sortBy(function(left, right) gives right.count().compare(left.count() as FullRangeInt))
 	for row in rows 'each'
 		print("{row.count()}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -331,20 +328,19 @@ The offer is not a container's: any call argument whose parameter is declared wi
 the closure written there, a user function's as much as the standard library's.
 ```maxon
 typealias Tally = int(0 to 1000)
+
 typealias Combine = function(Tally, Tally) returns Tally
 
 function fold(start Tally, step Combine, times Tally) returns Tally
 	var total = start
-
 	for _ in 0 upto times 'each'
 		total = step(total, 3)
 	end 'each'
-
 	return total
 end 'fold'
 
 function main() returns ExitCode
-	let total = fold(1, step: function(acc, n) gives acc + n, times: 4)
+	let total = fold(1, step: function(acc, n) gives try acc + n otherwise panic("out of range"), times: 4)
 	print("{total}\n")
 	return 0
 end 'main'
@@ -370,12 +366,13 @@ type Batch uses T
 end 'Batch'
 
 typealias TallyBatch = Batch with Tally
+
 typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
-	let seed = TallyArray.create(0)
+	var seed = TallyArray.create(0)
 	seed.push(4)
-	print("{TallyBatch.measure(seed, inspect: function(items) gives items.count())}\n")
+	print("{TallyBatch.measure(seed, inspect: function(items) gives try items.count() as Tally otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
 ```

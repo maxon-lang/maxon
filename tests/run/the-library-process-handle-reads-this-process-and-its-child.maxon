@@ -1,0 +1,273 @@
+// The library opens a process by its id (`Process.open`, `ProcessEntry.open`) as a `ProcessHandle`, which is linear and ended by `close`,
+// and reads what the host says of it now (`details`: start, processor time, resident, most resident, virtual size, most committed
+// memory, owner and executable path, each a reading that says why it is absent) and whether it has ended. This program opens itself
+// and finds its start, its path and its owner to be those of its own entry; opens its own entry; opens a child that waits for the end
+// of its input, finds it running with this program's owner, and sees it end; is told `notFound` for an id no host hands out; and finds the
+// open of an entry of a process that has ended either refused or a handle that says the process has ended. The virtual size is absent on
+// Windows, whose process counters have none, and a figure elsewhere.
+// native-only
+//> own details: start=true cpu=true resident=true virtual=true path=true owner=true
+//> own start is its entry's, and its path is the executable's: true
+//> own peaks where the host keeps them: true
+//> own entry opens: true
+//> the child: running=true owner is ours=true path=true
+//> the child has ended: true
+//> an id no host hands out: notFound=true
+//> an entry of an ended process is refused or ended: true
+
+// The start of one process read twice may differ on Linux, where the boot that its ticks count from is the clock less the uptime.
+let startToleranceNanos = 1_000_000_000
+
+// An id above every host's: Windows' and Linux's are below 2^32 and macOS's below 100000.
+let noHostHandsOut = 0xFFFFFFFFFFFF as Pid
+
+// A figure that is not there to be read.
+enum Absent implements Error
+	absent
+end 'Absent'
+
+// nanosOf is the nanoseconds since 1970 of a reading of a start, or throws where it is absent.
+function nanosOf(start Reading with Timestamp) returns UnixNanos throws Absent
+	return match start 'start'
+		value(moment) gives try moment.unixNanos() otherwise throw Absent.absent
+		unsupported or
+		denied or
+		ended throws Absent.absent
+	end 'start'
+end 'nanosOf'
+
+function nanosIsThere(start Reading with Timestamp) returns bool
+	_ = try nanosOf(start) otherwise return false
+	return true
+end 'nanosIsThere'
+
+// startsAgree says whether two readings of one start are the same moment, to the tolerance.
+function startsAgree(first Reading with Timestamp, second Reading with Timestamp) returns bool
+	let one = try nanosOf(first) otherwise return false
+	let two = try nanosOf(second) otherwise return false
+	let low = one if one < two else two
+	let high = two if one < two else one
+	let apart = try high - low otherwise return false
+	return apart <= startToleranceNanos
+end 'startsAgree'
+
+function isValue(figure Reading with ByteCount) returns bool
+	return match figure 'figure'
+		value(bytes) gives bytes > 0
+		unsupported or
+		denied or
+		ended gives false
+	end 'figure'
+end 'isValue'
+
+function cpuIsKnown(cpu Reading with CpuTime) returns bool
+	return match cpu 'cpu'
+		value(time) gives time.total() >= time.user
+		unsupported or
+		denied or
+		ended gives false
+	end 'cpu'
+end 'cpuIsKnown'
+
+// peaksAreKept is whether the host gives the most resident and the most committed memory of a live process: Windows and Linux do.
+function peaksAreKept() returns bool
+	#if os(Macos)
+		return false
+	#else
+		return true
+	#endif
+end 'peaksAreKept'
+
+// hostGivesVirtualSize is whether the host gives the address space of a live process: Linux and macOS do, Windows's counters have none.
+function hostGivesVirtualSize() returns bool
+	#if os(Windows)
+		return false
+	#else
+		return true
+	#endif
+end 'hostGivesVirtualSize'
+
+// bytesOf is the figure of a reading of bytes, 0 where it is absent.
+function bytesOf(figure Reading with ByteCount) returns ByteCount
+	return match figure 'figure'
+		value(bytes) gives bytes
+		unsupported or
+		denied or
+		ended gives 0
+	end 'figure'
+end 'bytesOf'
+
+// peaksAreRight says whether the most resident memory is at least the resident memory and the most committed is a figure, where the host
+// keeps peaks, and whether both are absent where it does not.
+function peaksAreRight(details ProcessDetails) returns bool
+	if not peaksAreKept() 'absent'
+		return not isValue(details.peakResident) and not isValue(details.peakCommit)
+	end 'absent'
+	return bytesOf(details.peakResident) >= bytesOf(details.resident) and isValue(details.peakCommit)
+end 'peaksAreRight'
+
+// ownerText is the owner as a line, empty where there is none.
+function ownerText(owner Reading with ProcessOwner) returns String
+	return match owner 'owner'
+		value(who) gives textOf(who)
+		unsupported or
+		denied or
+		ended gives ""
+	end 'owner'
+end 'ownerText'
+
+function textOf(who ProcessOwner) returns String
+	return match who 'who'
+		uid(id) gives "uid {id}"
+		sid(text) gives "sid {text}"
+	end 'who'
+end 'textOf'
+
+// pathText is the path of the executable as a line, empty where there is none.
+function pathText(path Reading with FilePath) returns String
+	return match path 'path'
+		value(found) gives found.path.clone()
+		unsupported or
+		denied or
+		ended gives ""
+	end 'path'
+end 'pathText'
+
+// A handle is linear, so a function that reads one holds it only as a borrowed parameter, and the function that opened it ends it,
+// whatever the reads answered.
+
+// readOwn prints what the details of this process hold, read through its own handle.
+function readOwn(handle ProcessHandle) returns bool
+	let details = try handle.details() otherwise return false
+	let entry = try Process.entry(Process.id()) otherwise return false
+	let executable = try Process.executablePath() otherwise return false
+	print("own details: start={nanosIsThere(details.startTime)} cpu={cpuIsKnown(details.cpu)} resident={isValue(details.resident)} virtual={isValue(details.virtualSize) == hostGivesVirtualSize()} path={pathText(details.path).byteLength() > 0} owner={ownerText(details.owner).byteLength() > 0}\n")
+	print("own start is its entry's, and its path is the executable's: {startsAgree(details.startTime, second: entry.startTime()) and pathText(details.path) == executable.path}\n")
+	print("own peaks where the host keeps them: {peaksAreRight(details)}\n")
+	return true
+end 'readOwn'
+
+// ownDetails opens this process by its id and reads it.
+function ownDetails() returns bool
+	let handle = try Process.open(Process.id()) otherwise return false
+	let read = readOwn(handle)
+	handle.close()
+	return read
+end 'ownDetails'
+
+// ownOwner is the owner of this process as a line, from its details.
+function ownOwner() returns String
+	let handle = try Process.open(Process.id()) otherwise return ""
+	let details = try handle.details() otherwise (e) 'unread'
+		handle.close()
+		return ""
+	end 'unread'
+	handle.close()
+	return ownerText(details.owner)
+end 'ownOwner'
+
+// isRunning says whether the process of the handle has not ended.
+function isRunning(handle ProcessHandle) returns bool
+	let ended = try handle.hasEnded() otherwise return false
+	return not ended
+end 'isRunning'
+
+// hasEnded says whether the process of the handle has ended.
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise false
+end 'hasEnded'
+
+// ownEntryOpens says whether the entry of this process opens, to a handle that has not ended.
+function ownEntryOpens() returns bool
+	let entry = try Process.entry(Process.id()) otherwise return false
+	let handle = try entry.open() otherwise return false
+	let running = isRunning(handle)
+	handle.close()
+	return running
+end 'ownEntryOpens'
+
+// child waits for the end of its input.
+function child() returns ExitCode
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 2
+	return 0
+end 'child'
+
+function childArguments() returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	return arguments
+end 'childArguments'
+
+// readChild prints what the details of the running child hold.
+function readChild(handle ProcessHandle, ours String) returns bool
+	let before = try handle.details() otherwise return false
+	let theirs = ownerText(before.owner)
+	print("the child: running={isRunning(handle)} owner is ours={theirs == ours and theirs.byteLength() > 0} path={pathText(before.path).byteLength() > 0}\n")
+	return true
+end 'readChild'
+
+// theChild opens a child that waits for the end of its input, reads it running, ends its input, waits for its end and reads it ended.
+function theChild() returns bool
+	let ours = ownOwner()
+	let own = try Process.executablePath() otherwise return false
+	var streaming = try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: childArguments()) otherwise return false
+	let pid = try streaming.processId() otherwise return false
+	let handle = try Process.open(pid) otherwise return false
+	let read = readChild(handle, ours: ours)
+	streaming.closeStdin()
+	_ = try streaming.wait() otherwise 0
+	print("the child has ended: {hasEnded(handle)}\n")
+	streaming.release()
+	handle.close()
+	return read
+end 'theChild'
+
+// isNotFound says whether the open of an id is refused as `notFound`.
+function isNotFound(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise (e) 'refused'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'refused'
+	handle.close()
+	return false
+end 'isNotFound'
+
+// anEndedEntryIsGone says whether the entry of a child, listed while it ran, is refused as `notFound` once the child has ended, or opens to
+// a handle that says it has ended: Windows keeps the object of an ended process for as long as anything holds it open, which for a
+// moment after the wait may be the system itself.
+function anEndedEntryIsGone() returns bool
+	let own = try Process.executablePath() otherwise return false
+	var streaming = try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: childArguments()) otherwise return false
+	let pid = try streaming.processId() otherwise return false
+	let entry = try Process.entry(pid) otherwise return false
+	streaming.closeStdin()
+	_ = try streaming.wait() otherwise return false
+	streaming.release()
+	let handle = try entry.open() otherwise (e) 'refused'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'refused'
+	let ended = hasEnded(handle)
+	handle.close()
+	return ended
+end 'anEndedEntryIsGone'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child()
+	if not ownDetails() then return 1
+	print("own entry opens: {ownEntryOpens()}\n")
+	if not theChild() then return 2
+	print("an id no host hands out: notFound={isNotFound(noHostHandsOut)}\n")
+	print("an entry of an ended process is refused or ended: {anEndedEntryIsGone()}\n")
+	return 0
+end 'main'

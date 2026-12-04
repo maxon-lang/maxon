@@ -44,7 +44,7 @@ function main() returns ExitCode
 	let neg = -5.5
 	let x = abs(neg)
 	let y = trunc(x)
-	return y
+	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -56,7 +56,7 @@ end 'main'
 function main() returns ExitCode
 	let neg = -42.0
 	let x = abs(neg)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -83,7 +83,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(abs(x))
+	return try trunc(abs(x)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -96,7 +96,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(abs(x))
+	return try trunc(abs(x)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -146,12 +146,12 @@ name. Returns 7.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function abs(x T) uses T returns T
-	return x
+function abs(x T) uses T returns T where T implements Copyable
+	return x.clone()
 end 'abs'
 
 function main() returns ExitCode
-	return (abs(0 - 3 as Integer) + 10) as ExitCode
+	return try (abs(0 - 3 as Integer) + 10) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

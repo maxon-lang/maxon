@@ -61,9 +61,10 @@ read at 0 and both writes carry no bound check; the first write asks the three s
 write is the store alone.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function swapFirstTwo(a WordArray)
+function swapFirstTwo(mutates a WordArray)
 	let second = try a.get(1) otherwise panic("swapFirstTwo: a holds two elements")
 	let first = try a.get(0) otherwise panic("swapFirstTwo: a holds two elements")
 	try a.set(1, value: first) otherwise panic("swapFirstTwo: a holds two elements")
@@ -71,7 +72,7 @@ function swapFirstTwo(a WordArray)
 end 'swapFirstTwo'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(3)
 	a.push(5)
 	a.push(7)
@@ -93,21 +94,22 @@ in the chain `unswitchInvariantGuards` put before it folds and the slow version 
 buffer loads.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function carry(count WordArray, n ElementIndex) returns Word
+function carry(mutates count WordArray, n ElementIndex) returns Word
 	try count.set(1, value: 0) otherwise panic("carry: n >= 2")
 	var carried = 0 as Word
 	for i in 1 upto n 'each'
 		let digit = try count.get(i) otherwise panic("carry: i < n = count.count()")
-		carried = carried + digit + 1
+		carried = try carried + digit + 1 otherwise panic("out of range")
 		try count.set(i, value: digit + 1) otherwise panic("carry: i < n = count.count()")
 	end 'each'
 	return carried
 end 'carry'
 
 function main() returns ExitCode
-	let count = WordArray.create(0)
+	var count = WordArray.create(0)
 	count.resize(6)
 	if carry(count, n: 6) != 5 'firstPass'
 		return 1
@@ -127,19 +129,20 @@ Control for the callee rule. `clone` shares the buffer, so the second write must
 first value. A rule that carried the first write's facts across the clone would write through the share.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	a.push(2)
-	try a.set(0, value: 10) otherwise panic("main: a holds two elements")
+	a.set(0, value: 10)
 	let b = a.clone()
-	try a.set(0, value: 20) otherwise panic("main: a holds two elements")
+	a.set(0, value: 20)
 	if (try b.get(0) otherwise 0) != 10 'bKeepsTheFirstWrite'
 		return 1
 	end 'bKeepsTheFirstWrite'
-	if (try a.get(0) otherwise 0) != 20 'aTakesTheSecond'
+	if (a.get(0)) != 20 'aTakesTheSecond'
 		return 2
 	end 'aTakesTheSecond'
 	return 0
@@ -154,20 +157,21 @@ Control for the callee rule, through a view: a slice of `a` reads `a`'s buffer, 
 must detach and the view keeps what it saw.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	a.push(2)
 	a.push(3)
-	try a.set(1, value: 10) otherwise panic("main: a holds three elements")
-	let view = try a.slice(0, endIndex: 2) otherwise panic("main: 0..2 is within a")
-	try a.set(1, value: 20) otherwise panic("main: a holds three elements")
+	a.set(1, value: 10)
+	let view = a.slice(0, endIndex: 2).toArray()
+	a.set(1, value: 20)
 	if (try view.get(1) otherwise 0) != 10 'viewKeepsTheFirstWrite'
 		return 1
 	end 'viewKeepsTheFirstWrite'
-	if (try a.get(1) otherwise 0) != 20 'aTakesTheSecond'
+	if (a.get(1)) != 20 'aTakesTheSecond'
 		return 2
 	end 'aTakesTheSecond'
 	return 0
@@ -182,13 +186,14 @@ Control for the callee rule's default. `share` is a user function the runtime de
 here it clones, so the write after it must detach.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function share(a WordArray) returns WordArray
 	return a.clone()
 end 'share'
 
-function rewrite(a WordArray) returns WordArray
+function rewrite(mutates a WordArray) returns WordArray
 	try a.set(0, value: 10) otherwise panic("rewrite: a holds an element")
 	let kept = share(a)
 	try a.set(0, value: 20) otherwise panic("rewrite: a holds an element")
@@ -196,7 +201,7 @@ function rewrite(a WordArray) returns WordArray
 end 'rewrite'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	let kept = rewrite(a)
 	if (try kept.get(0) otherwise 0) != 10 'keptHoldsTheFirstWrite'
@@ -218,19 +223,20 @@ detach, so the write after it still has to ask, and detaches. A rule that read t
 as proof would write through the share.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	a.push(2)
 	let b = a.clone()
 	try a.set(99, value: 5) otherwise ignore
-	try a.set(0, value: 9) otherwise panic("main: a holds two elements")
+	a.set(0, value: 9)
 	if (try b.get(0) otherwise 0) != 1 'bUntouched'
 		return 1
 	end 'bUntouched'
-	if (try a.get(0) otherwise 0) != 9 'aRewritten'
+	if (a.get(0)) != 9 'aRewritten'
 		return 2
 	end 'aRewritten'
 	return 0
@@ -245,9 +251,10 @@ Control for the join. The write under the `if` is never taken, so below the join
 the write there must detach from `b`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function rewrite(a WordArray, n Word)
+function rewrite(mutates a WordArray, n Word)
 	if n > 100 'never'
 		try a.set(0, value: 1) otherwise panic("rewrite: a holds two elements")
 	end 'never'
@@ -255,7 +262,7 @@ function rewrite(a WordArray, n Word)
 end 'rewrite'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	a.push(2)
 	let b = a.clone()
@@ -279,9 +286,10 @@ buffer `a`'s facts were about, so a rule that cleared only the callee's own reco
 write through `a` land in the share.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function rewrite(a WordArray, b WordArray) returns WordArray
+function rewrite(mutates a WordArray, b WordArray) returns WordArray
 	try a.set(0, value: 10) otherwise panic("rewrite: a holds two elements")
 	let kept = b.clone()
 	try a.set(1, value: 20) otherwise panic("rewrite: a holds two elements")
@@ -289,10 +297,10 @@ function rewrite(a WordArray, b WordArray) returns WordArray
 end 'rewrite'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	a.push(2)
-	let kept = rewrite(a, b: a)
+	let kept = rewrite(a, b: a.clone())
 	if (try kept.get(1) otherwise 0) != 2 'keptUntouched'
 		return 1
 	end 'keptUntouched'
@@ -313,13 +321,13 @@ A store that skipped the release leaks the first string, and a leak is exit 101.
 ```maxon
 typealias StringArray = Array with String
 
-function rewrite(a StringArray)
+function rewrite(mutates a StringArray)
 	try a.set(0, value: "first heap string with enough bytes to be allocated") otherwise panic("rewrite: a holds an element")
 	try a.set(0, value: "second heap string with enough bytes to be allocated") otherwise panic("rewrite: a holds an element")
 end 'rewrite'
 
 function main() returns ExitCode
-	let a = StringArray.create(0)
+	var a = StringArray.create(0)
 	a.push("seed")
 	rewrite(a)
 	let kept = try a.get(0) otherwise ""

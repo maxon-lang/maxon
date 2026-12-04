@@ -1,0 +1,45 @@
+// A processor's first slice is on schedule tick 0 when its first green thread comes from no slice to inherit (runqGet), as
+// main's does here, and the monitor's first look at it starts the slice's time: a monitor that took the tick it has never
+// seen for the one it saw at clock 0 would hold the slice to be long over and ask at its first round, before the green
+// thread has run for preemptNanos, and spend the slice's one ask before the program's first measure of asks.
+// runs: alone
+//> the first slice was asked once it had run a slice
+
+// testDeadlineNanos is how long the green thread waits for the monitor's first look before the test fails, within the
+// runner's 10 seconds.
+let testDeadlineNanos = 4000000000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+// testCoordinator polls until the monitor has looked at its processor or asked it. The ask is allowed only when the polls
+// themselves were preemptNanos apart, since the first look may then have come and the slice have run out between them.
+function testCoordinator(g Count) returns Count
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	var last = osClockNanos()
+	let giveUp = __Raw.wrappingAdd(last, right: testDeadlineNanos)
+	while true 'poll'
+		// The monitor counts an ask before it keeps the time of it, so a look that finds the time kept finds the ask counted.
+		let seen = __Raw.loadAcquire(proc, offset: procSeenWhenOffset)
+		let asks = __Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset)
+		let now = osClockNanos()
+		if asks != 0 or seen != 0 'looked'
+			if asks != 0 and __Raw.wrappingSub(now, right: last) < preemptNanos then panic("the monitor asked a green thread that had run {__Raw.wrappingSub(now, right: last) / nanosPerMicro} us at most, a slice being {preemptNanos / nanosPerMicro} us")
+			break 'poll'
+		end 'looked'
+		if now >= giveUp then panic("the monitor did not look at the processor in {testDeadlineNanos / nanosPerMilli} ms")
+		last = now
+	end 'poll'
+	testWrite("the first slice was asked once it had run a slice\n")
+	return 0
+end 'testCoordinator'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

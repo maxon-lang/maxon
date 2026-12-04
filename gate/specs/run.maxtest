@@ -1,0 +1,38 @@
+let sampleRun = "NEW a.md: one\r\nLOST b.md: two: the output differs\r\nDROPPED c.md: three\r\n12 passed, 1 failed, 3 skipped (4 replayed)\r\nSlow tool starts: a.md: one 5230.0 ms; b.md: two 410.2 ms\r\n2 tests of passed.txt did not pass\r\nFAIL d.md: four\r\n"
+
+test 'the counts of a run are read from the start of their line'
+	if countsOf(sampleRun) != "12 passed, 1 failed, 3 skipped" then panic("the counts are {countsOf(sampleRun)}")
+	if countsOf("no count\npassed, 1 failed, 2 skipped\n") != "" then panic("a line with no number is read as the counts")
+	if countsOf("") != "" then panic("an empty run has counts")
+end 'the counts of a run are read from the start of their line'
+
+test 'the lost tests and the slow tool starts are found'
+	if lostLines(sampleRun).joined(separator: "|") != "LOST b.md: two: the output differs|2 tests of passed.txt did not pass" then panic("the lost lines are {lostLines(sampleRun).joined(separator: "|")}")
+	if toolsLine(sampleRun) != "Slow tool starts: a.md: one 5230.0 ms; b.md: two 410.2 ms" then panic("the tools line is {toolsLine(sampleRun)}")
+	if toolsLine("12 passed, 0 failed, 3 skipped\n") != "" then panic("a run that started no slow tool has a tools line")
+	if linesStarting(sampleRun, prefix: "NEW ").count() != 1 or linesStarting(sampleRun, prefix: "DROPPED ").count() != 1 then panic("the new and dropped lines are miscounted")
+end 'the lost tests and the slow tool starts are found'
+
+// A run that ended, passing or not, keeps its results for the next run, which runs the listed tests that did not pass again; a
+// crash keeps nothing, and the runner's refusal of the kept results has every test run.
+test 'only a run that ended keeps its results'
+	if not endedAsARun(TerminationStatus.exited(0)) or not endedAsARun(TerminationStatus.exited(1)) then panic("a run that ended keeps nothing")
+	if endedAsARun(TerminationStatus.exited(2)) or endedAsARun(TerminationStatus.signalled(9)) then panic("a crash keeps its results")
+	if not refusedReplay(TerminationStatus.exited(3)) or refusedReplay(TerminationStatus.exited(1)) or refusedReplay(TerminationStatus.signalled(3)) then panic("the refusal is misread")
+end 'only a run that ended keeps its results'
+
+test 'a variable is named once in WSLENV'
+	if wslVariables("", name: "A") != "A" then panic("{wslVariables("", name: "A")}")
+	if wslVariables("B:A", name: "A") != "B:A" then panic("{wslVariables("B:A", name: "A")}")
+	if wslVariables("B", name: "A") != "B:A" then panic("{wslVariables("B", name: "A")}")
+end 'a variable is named once in WSLENV'
+
+// The prefix and the flags the gate gives and reads are the runner's.
+test 'the runs use the runners words'
+	let spec = try sys.readText(sys.joined(sys.joined("maxon-bin", rel: "driver"), rel: "spec.maxon")) otherwise panic("spec.maxon is not there")
+	if not spec.contains("let toolRunsPrefix = \"{toolRunsPrefix}\"\n") then panic("spec.maxon does not print the line of slow tool starts as {toolRunsPrefix}")
+	let flags = try sys.readText(sys.joined(sys.joined("maxon-bin", rel: "commandline"), rel: "flags.maxon")) otherwise panic("flags.maxon is not there")
+	for flag in [onlyScopedElsewhereFlag, saveFlag, replayFlag, envRunnerFlag, requireFlag, recordPassedFlag, interpretFlag] 'flags'
+		if not flags.contains("\"{flag}\"") then panic("maxon-bin/commandline/flags.maxon does not define {flag}")
+	end 'flags'
+end 'the runs use the runners words'

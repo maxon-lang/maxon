@@ -1,0 +1,29 @@
+// hiddenOnly is the errors of a compile of the program at path whose one error is a consequence (diag.pushConsequence) of a
+// refusal that nothing reported, as located for the report.
+function hiddenOnly(path String) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	var p = loadProjectAt(path, errs: errs)
+	if errs.count() > 0 then panic("{path}: cannot be loaded")
+	diag.pushConsequence(errs, code: diag.errUnknownType, message: diag.unknownType("Missing"), module: 0 as diag.ModuleID, offset: 0 as diag.U32)
+	ast.locateAllErrors(p.modules, errs: errs)
+	return errs
+end 'hiddenOnly'
+
+test 'a compile whose only errors are hidden consequences fails and says a refusal was hidden'
+	var errs = hiddenOnly("tests/run/generics.maxon")
+	// The report fails a compile by the count of the errors it is given (report), which the hidden consequence is one of.
+	if errs.count() != 1 then panic("expected the hidden consequence, got {errs.count()} errors")
+	if errs.get(0).code != diag.errUnknownType then panic("expected {diag.errUnknownType}, got {errs.get(0).format()}")
+	if not errs.get(0).message.startsWith(ast.hiddenRefusalNote) then panic("expected the note of a hidden refusal, got {errs.get(0).format()}")
+	if not errs.get(0).located then panic("the hidden consequence is not placed in its file")
+end 'a compile whose only errors are hidden consequences fails and says a refusal was hidden'
+
+test 'a consequence beside a reported refusal stays hidden'
+	var errs = diag.ErrorList.create(0)
+	var p = loadProjectAt("tests/run/generics.maxon", errs: errs)
+	diag.pushSiteError(errs, code: diag.errUnknownType, message: diag.unknownType("Missing"), module: 0 as diag.ModuleID, offset: 0 as diag.U32)
+	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: "a use of what was refused", module: 0 as diag.ModuleID, offset: 0 as diag.U32)
+	ast.locateAllErrors(p.modules, errs: errs)
+	if errs.count() != 1 or errs.get(0).code != diag.errUnknownType then panic("expected the reported refusal alone, got {errs.count()} errors")
+	if errs.get(0).message.startsWith(ast.hiddenRefusalNote) then panic("a reported refusal is noted as hidden: {errs.get(0).format()}")
+end 'a consequence beside a reported refusal stays hidden'

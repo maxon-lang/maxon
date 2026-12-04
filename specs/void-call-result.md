@@ -174,15 +174,15 @@ case is about the void check, so the discard is spelled the way both rules accep
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function answer(calls mutable Integer) returns Integer
-	calls = calls + 1
+function answer(mutates calls Integer) returns Integer
+	calls = try calls + 1 otherwise panic("out of range")
 	return 42
 end 'answer'
 
 function main() returns ExitCode
 	var calls = 0 as Integer
 	_ = answer(calls)
-	return 41 + calls
+	return try 41 + calls otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -206,9 +206,11 @@ sentence is TRUE. The pairs are what distinguish *"the check is name-scoped"* fr
 gone"*.
 
 <!-- test: error.unknown-array-method-in-value-position -->
+<!-- positions: moved -->
 An unknown `Array` method in value position is the roster refusal, not a claim that it exists.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -223,6 +225,7 @@ error E2015: <fragment>:8:14: Unsupported: `Array` member 'frobnicate' — the c
 ```
 
 <!-- test: error.unknown-set-method-in-value-position -->
+<!-- positions: moved -->
 The same for a `Set`.
 
 ⭐ **`Set` IS NOT SYNTHESIZED, SO THE SENTENCE IS THE ORDINARY ONE.** With `stdlib/Set.maxon` listed there
@@ -232,6 +235,7 @@ which is character-for-character what `Map` answers for `m.frobnicate()`
 refusal is about the member being unknown, not about the call being in value position.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntSet = Set with Int
 
 function main() returns ExitCode
@@ -246,6 +250,7 @@ error E4006: <fragment>:8:12: Type 'Set' has no method named 'frobnicate'
 ```
 
 <!-- test: error.unknown-buffer-member-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The `__ManagedMemory` buffer surface has its own roster, and it is the one the reader needs — the two
 method sets differ, so naming the `Array`'s here would send them to the wrong question.
@@ -261,11 +266,13 @@ error E2015: <fragment>:4:13: Unsupported: `__ManagedMemory` member 'frobnicate'
 ```
 
 <!-- test: error.buffer-only-method-on-an-array-in-value-position -->
+<!-- positions: moved -->
 ⭐ The sharpest spelling of the false claim: `grow` IS a name this dispatcher knows, but only on the
 BUFFER surface — so on a plain `Array` it is as absent as `frobnicate`, and it was reported as an
 existing void method of it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -280,12 +287,14 @@ error E2015: <fragment>:8:14: Unsupported: `Array` member 'grow' — the compile
 ```
 
 <!-- test: error.array-void-mutator-in-value-position -->
+<!-- positions: moved -->
 ⚠ THE CONTROL. `push` really is a void `Array` mutator, so here the sentence is TRUE and E2004 is the
 right answer. `specs/stdlib-array.md`'s `push-self-assignment` documents this exact program as
 the mutators-hand-the-receiver-back behaviour it is waiting on; this pins what the compiler says
 about it TODAY, so the property is tested rather than described.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -299,6 +308,7 @@ error E2004: <fragment>:7:12: Function 'push' does not return a value
 ```
 
 <!-- test: error.set-void-mutator-in-value-position -->
+<!-- positions: moved -->
 ⚠ THE CONTROL for `Set` — `insert` is its one void mutator.
 
 ⭐ **IT NAMES `Set.insert` RATHER THAN A BARE `insert`, FOR THE REASON ITS `String` NEIGHBOUR TWO CASES
@@ -306,6 +316,7 @@ DOWN RECORDS**: an arm blames the member the author wrote, while a corpus call n
 actually resolved to. `stdlib/Set.maxon` is listed, so this is that second shape.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntSet = Set with Int
 
 function main() returns ExitCode
@@ -319,6 +330,7 @@ error E2004: <fragment>:7:12: Function 'Set.insert' does not return a value
 ```
 
 <!-- test: error.string-void-mutator-in-value-position -->
+<!-- skip: language difference: a String is built by interpolation, so there is no String.append, of a temporary or of a place (README, Where it differs from Maxon: A String is built by interpolation) -->
 ⚠ THE CONTROL for `String`, and one whose refusal DOES NOT COME FROM AN ARM. `append` is
 `stdlib/String.maxon`'s, so this is the ORDINARY refusal every void call gets. ⭐ **That is why it names
 `String.append` where an arm would name a bare member**: an arm blames the member the author wrote, while
@@ -355,8 +367,10 @@ answer. The three cases above cover `push`, `Set.insert` and `String.append`; th
 nine.
 
 <!-- test: error.array-reserve-in-value-position -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -371,8 +385,10 @@ error E2004: <fragment>:8:14: Function 'Array.reserve' does not return a value
 ```
 
 <!-- test: error.array-resize-in-value-position -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -387,8 +403,10 @@ error E2004: <fragment>:8:14: Function 'resize' does not return a value
 ```
 
 <!-- test: error.array-clear-in-value-position -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -403,8 +421,10 @@ error E2004: <fragment>:8:14: Function 'Array.clear' does not return a value
 ```
 
 <!-- test: error.array-insert-in-value-position -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -419,8 +439,10 @@ error E2004: <fragment>:8:14: Function 'Array.insert' does not return a value
 ```
 
 <!-- test: error.array-append-in-value-position -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -435,6 +457,7 @@ error E2004: <fragment>:8:14: Function 'append' does not return a value
 ```
 
 <!-- test: error.buffer-setlength-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ The buffer's three void mutators are THROWING, and a `try` around one makes the result unused — so
 this reachable spelling is the one WITHOUT the `try`, which is exactly where the guard fires.
@@ -450,6 +473,7 @@ error E2004: <fragment>:4:13: Function 'setLength' does not return a value
 ```
 
 <!-- test: error.buffer-setbyte-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -463,6 +487,7 @@ error E2004: <fragment>:4:13: Function 'setByte' does not return a value
 ```
 
 <!-- test: error.buffer-grow-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -476,6 +501,7 @@ error E2004: <fragment>:4:13: Function 'grow' does not return a value
 ```
 
 <!-- test: error.buffer-append-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `append` is the one name with TWO void arms — the buffer's throwing one and the `Array`'s — so it needs
 a control on each receiver, or a guard lost from either arm passes on the other's case.
@@ -521,8 +547,10 @@ guards prevent. Both spellings are pinned below.
 `try …set(…) otherwise …` and assert the value it stored, on both surfaces.
 
 <!-- test: error.array-set-in-value-position -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -537,6 +565,7 @@ error E3059: <fragment>:8:10: type mismatch: ''set' does not return a value'
 ```
 
 <!-- test: error.buffer-set-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐ The buffer's `set` is a SECOND callee (`__managed_mem_set`, capacity-bounded where the `Array`'s is
 length-bounded), reached through the same arm — so it needs its own case for the reason the two `append`
@@ -558,11 +587,13 @@ error E3059: <fragment>:4:10: type mismatch: ''set' does not return a value'
 ```
 
 <!-- test: error.bare-array-set-in-value-position -->
+<!-- positions: moved -->
 ⚠ THE OTHER HALF — the same call WITHOUT the `try`, which is the arm's guard's case and not the tag's. One
 case covers both surfaces here, because one guard in one arm does (the surface only picks the callee), and
 what it pins is that the parser refuses this itself rather than handing a `void` to a binding.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
@@ -606,6 +637,7 @@ return a value`), by the arm's own `resultUsed` guard. **Two codes, two checks, 
 and they must both be here, because a guard lost from either arm passes on the other's case.
 
 <!-- test: error.buffer-try-setlength-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -619,6 +651,7 @@ error E3059: <fragment>:4:10: type mismatch: ''setLength' does not return a valu
 ```
 
 <!-- test: error.buffer-try-setbyte-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -632,6 +665,7 @@ error E3059: <fragment>:4:10: type mismatch: ''setByte' does not return a value'
 ```
 
 <!-- test: error.buffer-try-grow-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -645,6 +679,7 @@ error E3059: <fragment>:4:10: type mismatch: ''grow' does not return a value'
 ```
 
 <!-- test: error.buffer-try-append-in-value-position -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- tier: stdlib -->
 
 ⚖ **`append` IS NOT IN THIS ENUMERATION, AND THIS IS THE CASE THAT SAYS SO.** The four above it are void
@@ -669,6 +704,7 @@ error E3055: <fragment>:5:10: try requires a throwing function: this builtin cal
 ```
 
 <!-- test: error.file-try-delete-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE THREE CASES BELOW ARE THE ONES THE "SIX" MISSED, AND THEY ARE HERE RATHER THAN IN
 `managed-file.md`/`managed-directory.md` FOR THE REASON THIS WHOLE BLOCK EXISTS: the roster E3059 can reach
@@ -691,6 +727,7 @@ error E3059: <fragment>:3:10: type mismatch: ''delete' does not return a value'
 ```
 
 <!-- test: error.file-try-rename-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -703,6 +740,7 @@ error E3059: <fragment>:3:10: type mismatch: ''rename' does not return a value'
 ```
 
 <!-- test: error.dir-try-create-in-value-position -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ⚠ `create` is spelled by THREE unrelated constants (`Parser.CreateMethod` for `Array`/`Set`,
 `ManagedMemoryCreateMethod`, `ManagedDirectoryCreateMethod`) because three unrelated surfaces happen to use

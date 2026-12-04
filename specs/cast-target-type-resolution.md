@@ -174,8 +174,8 @@ function seed() returns FullRangeInt
 end 'seed'
 
 function main() returns ExitCode
-	let ms = seed() as Milliseconds
-	return ms as ExitCode
+	let ms = try seed() as Milliseconds otherwise panic("out of range")
+	return try ms as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -219,6 +219,7 @@ error E3009: specs/cast-target-type-resolution/error.cast-int-literal-to-enum.ma
 ```
 
 <!-- test: error.cast-computed-int-to-enum -->
+<!-- positions: moved -->
 The same refusal for an integer only the run knows, which is the one that can hold a value no case carries.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -230,7 +231,7 @@ enum Color
 end 'Color'
 
 function pick(n Integer) returns Integer
-	return n + 7
+	return try n + 7 otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -255,7 +256,7 @@ enum Color
 end 'Color'
 
 function pick(n Integer) returns Integer
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode

@@ -91,8 +91,8 @@ function kind(d Day) returns ExitCode
 		mon gives 1
 		tue gives 2
 		wed or
-			thu or
-			fri gives 3
+		thu or
+		fri gives 3
 		sat gives 4
 		sun gives 5
 	end 'm'
@@ -230,9 +230,9 @@ typealias N = int(i64.min to i64.max)
 function ored(x N) returns N
 	return match x 'c'
 		1 or
-			9 gives 1
+		9 gives 1
 		3 or
-			7 gives 2
+		7 gives 2
 		5 gives 3
 		default gives 9
 	end 'c'
@@ -604,6 +604,7 @@ end 'main'
 ```
 
 <!-- test: dispatch.float-scrutinee-chain -->
+<!-- skip: language difference: minimaxon does not yet read a float pattern in a match, until after the cutover (README, Where it differs from Maxon: After the cutover: a float pattern in a `match`) -->
 ```maxon
 function main() returns ExitCode
 	let x = 2.5
@@ -648,6 +649,7 @@ function main() returns ExitCode
 	end 'd'
 	return n
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -678,6 +680,7 @@ function main() returns ExitCode
 	end 'c'
 	return n
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -715,6 +718,7 @@ function main() returns ExitCode
 	end 'e'
 	return n
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -814,6 +818,7 @@ function main() returns ExitCode
 	end 'i'
 	return n
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -857,6 +862,7 @@ function main() returns ExitCode
 	end 'f'
 	return n
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1029,6 +1035,7 @@ function main() returns ExitCode
 	end 'g'
 	return n
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

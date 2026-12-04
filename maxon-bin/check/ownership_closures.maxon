@@ -1,0 +1,231 @@
+// The borrows of function values in the ownership pass. A closure never copies what it captures: it borrows what the code
+// around it borrows, and a mutating closure borrows the variables it changes, so a function value that holds a borrow may
+// be called, bound to a local and passed to a parameter that borrows it, but it may not escape, which is storing it,
+// returning it, passing it to consumes, copying it or capturing it in something that escapes. While it lives, what it
+// borrows is held as a match subject is.
+
+// borrowsOf is what the function value of e borrows: none for one that owns everything it holds, which a closure that
+// only moved owners and scalars in is, and so is a value of unknown origin that is owned (a call's result, a field, a
+// consumes parameter). A borrowed one of unknown origin, a parameter or what a closure captured, is assumed to hold
+// borrows.
+function borrowsOf(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
+	var out = OwnBorrows.new()
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.castExpr then return borrowsOf(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e))
+	if k == ast.NodeKind.condExpr 'cond'
+		out.addAll(borrowsOf(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e)))
+		out.addAll(borrowsOf(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e)))
+		return out
+	end 'cond'
+	if k == ast.NodeKind.closureExpr 'closure'
+		var infoSlot as Count
+		if o.c.typing.closures.find(e as Count, slot: infoSlot) 'foundInfo'
+			let info = o.c.typing.closures.valueAt(infoSlot)
+			closureBorrows(o, info: info, closure: e, out: out)
+		end 'foundInfo'
+		return out
+	end 'closure'
+	if k != ast.NodeKind.nameExpr then return out
+	let name = ownName(o, node: e)
+	if name.kind != ast.NameKind.nameLocal then return out
+	localBorrows(o, p: p, ms: ms, local: name.local, out: out)
+	return out
+end 'borrowsOf'
+
+// closureBorrows adds what a closure borrows: each capture it borrows or changes, and what a function value it took
+// over borrows.
+function closureBorrows(o Ownership, info ast.ClosureInfo, closure ast.NodeID, mutates out OwnBorrows)
+	for i in 0 upto info.captures.count() 'captures'
+		let conv = info.captures.get(i).conv
+		if conv == ast.Convention.convConsumes 'moved'
+			match consumes heldBy(o, local: info.captures.get(i).outerLocal) 'holder'
+				some(held) then out.addAll(held)
+				none then break
+			end 'holder'
+		end 'moved' else 'borrowed'
+			if conv != ast.Convention.convMutates and out.name == "" then out.closure = closure
+			out.add(info.captures.get(i).name, root: info.captures.get(i).outerLocal, changes: conv == ast.Convention.convMutates)
+		end 'borrowed'
+	end 'captures'
+end 'closureBorrows'
+
+// localBorrows adds what the function value in a local borrows: what was bound to it, or, for a borrowed parameter or
+// capture of a function type, the local itself.
+function localBorrows(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, mutates out OwnBorrows)
+	let held = heldBy(o, local: local)
+	if held.isSome() 'holder'
+		out.addAll(held.unwrap())
+		return
+	end 'holder'
+	let entry = o.c.typing.localAt(local as Count).clone()
+	if not ast.isFunctionType(ms.types, reads: p.types, t: entry.ty) or not entry.isParam or ast.ownsValue(entry.conv) 'owned'
+		return
+	end 'owned'
+	out.name = entry.name.clone()
+	if entry.isCapture 'capture'
+		out.capture = local
+	end 'capture' else 'parameter'
+		out.param = local
+	end 'parameter'
+end 'localBorrows'
+
+// heldBy is what the function value bound to a local borrows, from its innermost binding: none for a local bound to no
+// value that holds borrows.
+function heldBy(o Ownership, local ast.LocalID) returns Option with OwnBorrows
+	var i = o.holders.count()
+	while i > 0 'each'
+		i = i - 1
+		if o.holderAt(i).local == local then return Option.some(o.holderAt(i).borrows.clone())
+	end 'each'
+	return Option.none
+end 'heldBy'
+
+// requireNoBorrows refuses a function value that holds a borrow where it escapes, which what says.
+function requireNoBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, what String)
+	let b = borrowsOf(o, p: p, ms: ms, e: e)
+	if not b.any() then return
+	failBorrows(o, p: p, ms: ms, e: e, b: b, what: what)
+end 'requireNoBorrows'
+
+// requireStandsAt refuses a function value that holds a borrow where it is passed to the parameter at index i of the
+// function a call runs, when the parameter's declared type is a type parameter, whatever its convention (mayStandAt). One
+// that owns what it is given refuses the value where it is consumed (consume).
+function requireStandsAt(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, i Count, arg ast.NodeID)
+	if ast.ownsValue(call.paramSpecAt(i).conv) or not ast.isFunctionType(ms.types, reads: p.types, t: ownType(o, node: arg)) 'elsewhere'
+		return
+	end 'elsewhere'
+	let f = call.method if call.kind == ast.CallKind.callBound else call.fn
+	if f == ast.noFunc or i >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.count() then return
+	let param = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramAt(i).ty
+	if ast.typeKind(ms.types, reads: p.types, t: param) != ast.TypeKind.typeParam then return
+	let b = borrowsOf(o, p: p, ms: ms, e: arg)
+	if mayStandAt(p, ms: ms, param: param, typeBorrows: false, valueBorrows: b.any()) then return
+	failBorrows(o, p: p, ms: ms, e: arg, b: b, what: "passed where the type parameter '{nameOfType(p, ms: ms, t: param)}' stands, whose code may store, clone or return it")
+end 'requireStandsAt'
+
+// failBorrows refuses the function value of e, which holds the borrows b, where it escapes, which what says.
+function failBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, b OwnBorrows, what String)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	if b.mutableName != "" 'mutable'
+		var own = ""
+		if borrowsVariable(o, b: b) 'variable'
+			own = ", or declare '{b.mutableName}' with 'let' so that the closure owns its value and keeps its changes"
+		end 'variable'
+		fail(o, p: p, site: site, code: diag.errClosureBorrow, msg: "this function value borrows '{b.mutableName}' to change it, which it captured, so it cannot be {what}: it could outlive the borrow; call it here, or pass it to a parameter that borrows it{own}")
+		return
+	end 'mutable'
+	if b.param != ast.noLocal 'parameter'
+		let param = o.c.typing.localAt(b.param as Count).clone()
+		var fix = diag.Fix.none()
+		if param.conv == ast.Convention.convLet 'let'
+			fix = conventionFix(ms.tree(), param: param.definedAt, keyword: fixKindConsumes)
+		end 'let'
+		failFixed(o, p: p, site: site, code: diag.errClosureBorrow, msg: "'{b.name}' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be {what}; declare the parameter 'consumes {b.name}' to own it", fix: fix)
+		return
+	end 'parameter'
+	if b.capture != ast.noLocal 'capture'
+		fail(o, p: p, site: site, code: diag.errClosureBorrow, msg: "'{b.name}' is a function value this closure captured, which it only borrows, so it cannot be {what}")
+		return
+	end 'capture'
+	let root = borrowedRoot(o, b: b)
+	let rootType = o.c.typing.localAt(root as Count).ty
+	let advice = copyAdvice(o, p: p, ms: ms, t: rootType, ifCopyable: "clone the value into a local first ('let copy = {b.name}.clone()') and capture that", fallback: "pass the value to the function value's call as an argument instead")
+	let message = "this function value borrows '{b.name}', which it captured, so it cannot be {what}: it could outlive the borrow; {advice}"
+	let fix = capturedCloneFix(o, p: p, ms: ms, b: b, root: root)
+	failFixed(o, p: p, site: site, code: diag.errClosureBorrow, msg: message, fix: fix)
+end 'failBorrows'
+
+// borrowsVariable is whether the variable a function value borrows to change, which a message names, is a local 'var',
+// which a closure would own were it a 'let'.
+function borrowsVariable(o Ownership, b OwnBorrows) returns bool
+	for i in 0 upto b.roots.count() 'roots'
+		if b.mutableAt(i) and o.c.typing.localAt(b.roots.get(i) as Count).name == b.mutableName 'named'
+			return not o.c.typing.localAt(b.roots.get(i) as Count).isParam
+		end 'named'
+	end 'roots'
+	panic("ownership: a function value changes '{b.mutableName}', which it did not capture")
+end 'borrowsVariable'
+
+// borrowedRoot is the variable the borrow a message names (b.name) is of.
+function borrowedRoot(o Ownership, b OwnBorrows) returns ast.LocalID
+	for i in 0 upto b.roots.count() 'roots'
+		if not b.mutableAt(i) and o.c.typing.localAt(b.roots.get(i) as Count).name == b.name then return b.roots.get(i)
+	end 'roots'
+	panic("ownership: a function value borrows '{b.name}', which it did not capture")
+end 'borrowedRoot'
+
+// capturedCloneFix shadows a borrowed parameter that a closure captured with a clone of it on the line before the closure's
+// statement, so that the closure captures a value it owns. A receiver, a parameter that is not borrowed, a closure inside
+// a closure and a type that cannot be copied have none.
+function capturedCloneFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, root ast.LocalID) returns diag.Fix
+	let entry = o.c.typing.localAt(root as Count).clone()
+	if b.closure == 0 or not entry.isParam or entry.isSelf or entry.isCapture or entry.conv != ast.Convention.convLet 'notParameter'
+		return diag.Fix.none()
+	end 'notParameter'
+	if lacksCap(o.c, p: p, ms: ms, wantCopy: true, t: entry.ty).missing then return diag.Fix.none()
+	return shadowCloneFix(ms.tree(), e: b.closure, name: entry.name)
+end 'capturedCloneFix'
+
+// bindHolder records that a local declared here is bound to a function value that borrows, and holds what it borrows for
+// as long as the local's scope lasts.
+function bindHolder(mutates o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, e ast.NodeID)
+	if not ast.isFunctionType(ms.types, reads: p.types, t: o.c.typing.localAt(local as Count).ty) then return
+	let b = borrowsOf(o, p: p, ms: ms, e: e)
+	if not b.any() then return
+	holdBorrows(o, p: p, b: b, holder: "'{o.c.typing.localAt(local as Count).name}'")
+	o.holders.push(OwnHolder.make(local, borrows: b))
+end 'bindHolder'
+
+// holdArgument holds what a closure written as an argument borrows while the rest of the call is evaluated. A local
+// holds its own for its whole scope.
+function holdArgument(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
+	let k = ms.tree().kindOf(e)
+	if k != ast.NodeKind.closureExpr and k != ast.NodeKind.castExpr then return
+	let b = borrowsOf(o, p: p, ms: ms, e: e)
+	if b.any() then holdBorrows(o, p: p, b: b, holder: "the closure passed to this call")
+end 'holdArgument'
+
+// holdBorrows holds the variables a function value borrows: one it changes against every other use, and one it reads
+// against being replaced, which only a mutable variable can be.
+function holdBorrows(mutates o Ownership, p ast.Project, b OwnBorrows, holder String)
+	for i in 0 upto b.roots.count() 'roots'
+		let root = o.c.typing.localAt(b.roots.get(i) as Count).clone()
+		if b.mutableAt(i) 'mutable'
+			o.projections.push(OwnProjection.capture(AccessPath.at(b.roots.get(i)), kind: OwnProjectionKind.projectMutableCapture, ty: root.ty, holder: holder.clone()))
+			o.mutableHeld = true
+		end 'mutable' else if isMutableLocal(root) and not root.isSelf 'replaceable'
+			o.projections.push(OwnProjection.capture(AccessPath.at(b.roots.get(i)), kind: OwnProjectionKind.projectCapture, ty: root.ty, holder: holder.clone()))
+		end 'replaceable'
+	end 'roots'
+end 'holdBorrows'
+
+// requireNotMutablyHeld refuses a read of a variable that a mutating closure borrows to change while it lives.
+function requireNotMutablyHeld(mutates o Ownership, p ast.Project, local ast.LocalID, site diag.U32)
+	if not o.mutableHeld then return
+	for i in 0 upto o.projections.count() 'each'
+		if o.projectionAt(i).kind == OwnProjectionKind.projectMutableCapture and o.projectionAt(i).subject.root == local 'held'
+			let name = o.c.typing.localAt(local as Count).name.clone()
+			fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{name}' is borrowed to be changed by {o.projectionAt(i).holder}, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made")
+			return
+		end 'held'
+	end 'each'
+end 'requireNotMutablyHeld'
+
+// releaseHolders ends the holders declared since mark, whose scope ends.
+function releaseHolders(mutates o Ownership, mark Count)
+	truncate(o.holders, mark: mark)
+end 'releaseHolders'
+
+// requireCallable refuses a call of a value whose type mutates its captures where the caller may not change the value: the
+// call changes the state its closure holds. A temporary is called once, so nothing sees the change.
+function requireCallable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID)
+	let t = ownType(o, node: callee)
+	if not ast.isMutatingFunction(ms.types, reads: p.types, t: t) then return
+	if changesProjection(o, p: p, ms: ms, e: callee, site: offsetOfOwn(o, p: p, ms: ms, node: callee), what: "called, since '{nameOfType(p, ms: ms, t: t)}' mutates captures") 'projection'
+		return
+	end 'projection'
+	let path = pathOf(o, p: p, ms: ms, e: callee)
+	if path.isPlace() 'place'
+		requireWritableFor(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: callee), path: path, call: t)
+	end 'place'
+end 'requireCallable'

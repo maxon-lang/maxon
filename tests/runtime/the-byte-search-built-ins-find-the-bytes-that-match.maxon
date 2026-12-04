@@ -1,0 +1,115 @@
+// compareBytesEqual makes a byte of 255 where the bytes of its two vectors are equal and 0 where they are not (pcmpeqb; cmeq
+// .16b), and matchMask gathers the bytes it made into a word of matchStride() bits for each, the lowest bits for byte 0, all set
+// for a match (pmovmskb: 1 bit; shrn by 4 of the 16-bit lanes and fmov: 4 bits). The lowest match is trailingZeros(mask) / stride,
+// and mask and not (unit shl bit) clears it, unit being the bits of one byte; a vector of no match and one of 16 are the mask 0
+// and the one of every bit.
+//> compare ok
+//> mask ok
+//> none ok
+//> all ok
+//> lowest ok
+//> clear ok
+
+typealias Mask = bits(64)
+
+let matchLowWord = 0x0706050403020100 as Count
+
+let matchHighWord = 0x0F0E0D0C0B0A0908 as Count
+
+// The same bytes but for 3, 7 and 12, which are 0x5A.
+let otherLowWord = 0x5A0605045A020100 as Count
+
+let otherHighWord = 0x0F0E0D5A0B0A0908 as Count
+
+let everyByteOne = 0x0101010101010101 as Count
+
+let matchBytes = 16 as Count
+
+// A vector is held across no call, and the helpers below, copied into main, share the vectors of their constants: they are all
+// run before the first call that main makes.
+function main() returns ExitCode
+	let compared = comparison()
+	let mask = matchesOfDifferent()
+	let none = noneMatch()
+	let every = allMatch()
+	let stride = __Raw.vectorMatchStride()
+	let unit = unitOf(stride)
+	report("compare", ok: compared)
+	report("mask", ok: mask == expectedMask(stride, unit: unit, first: 3, second: 7, third: 12))
+	report("none", ok: none == 0)
+	report("all", ok: every == expectedMask(stride, unit: unit, first: matchBytes, second: matchBytes, third: matchBytes))
+	let rest = mask and not (unit shl 0)
+	report("lowest", ok: lowestMatch(mask) == 0 and lowestMatch(rest) == 1)
+	report("clear", ok: matches(mask, stride: stride, unit: unit) == 13)
+	return 0
+end 'main'
+
+// comparison is whether the bytes that compareBytesEqual makes of two vectors that differ at three bytes are 255 and 0.
+function comparison() returns bool
+	let a = __Raw.vectorOfWords(matchLowWord, high: matchHighWord)
+	let b = __Raw.vectorOfWords(otherLowWord, high: otherHighWord)
+	let equal = __Raw.vectorCompareBytesEqual(a, right: b)
+	return __Raw.vectorWord(equal, lane: 0) == 0x00FFFFFF00FFFFFF and __Raw.vectorWord(equal, lane: 1) == 0xFFFFFF00FFFFFFFF
+end 'comparison'
+
+function matchesOfDifferent() returns Mask
+	let a = __Raw.vectorOfWords(matchLowWord, high: matchHighWord)
+	let b = __Raw.vectorOfWords(otherLowWord, high: otherHighWord)
+	return __Raw.vectorMatchMask(__Raw.vectorCompareBytesEqual(a, right: b)) as Mask
+end 'matchesOfDifferent'
+
+function noneMatch() returns Count
+	let a = __Raw.vectorOfWords(matchLowWord, high: matchHighWord)
+	let apart = __Raw.vectorXor(a, right: __Raw.vectorOfWords(everyByteOne, high: everyByteOne))
+	return __Raw.vectorMatchMask(__Raw.vectorCompareBytesEqual(a, right: apart))
+end 'noneMatch'
+
+function allMatch() returns Mask
+	let a = __Raw.vectorOfWords(matchLowWord, high: matchHighWord)
+	return __Raw.vectorMatchMask(__Raw.vectorCompareBytesEqual(a, right: a)) as Mask
+end 'allMatch'
+
+// unitOf is the bits of one byte of a mask: stride bits, all set.
+function unitOf(stride Count) returns Mask
+	var unit = 0 as Mask
+	for _ in 0 upto stride 'bits'
+		unit = (unit shl 1) or (1 as Mask)
+	end 'bits'
+	return unit
+end 'unitOf'
+
+// lowestMatch is the byte of the lowest match of a mask that has one: its lowest set bit's place, over the stride, which is
+// never 0, so that the quotient needs no try.
+function lowestMatch(mask Mask) returns Count
+	return __Builtins.trailingZeros(mask as Count) / __Raw.vectorMatchStride()
+end 'lowestMatch'
+
+// expectedMask is the mask of 16 bytes of which all match but the three at the places given, and all of them when those are
+// past the 16.
+function expectedMask(stride Count, unit Mask, first Count, second Count, third Count) returns Mask
+	var mask = 0 as Mask
+	for i in 0 upto matchBytes 'bytes'
+		if i != first and i != second and i != third then mask = mask or (unit shl (try i * stride otherwise panic("a mask past a word")))
+	end 'bytes'
+	return mask
+end 'expectedMask'
+
+// matches is how many matches a mask holds, found as a search finds them: the lowest, and then the mask without it.
+function matches(mask Mask, stride Count, unit Mask) returns Count
+	var rest = mask
+	var found = 0 as Count
+	while rest != 0 'rest'
+		let bit = try lowestMatch(rest) * stride otherwise panic("a mask past a word")
+		rest = rest and not (unit shl bit)
+		found = try found + 1 otherwise panic("more matches than bytes")
+	end 'rest'
+	return found
+end 'matches'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} ok\n")
+	end 'ok' else 'wrong'
+		print("{name} WRONG\n")
+	end 'wrong'
+end 'report'

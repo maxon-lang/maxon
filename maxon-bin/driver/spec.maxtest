@@ -1,0 +1,93 @@
+let toolDeadlineMs = 30000 as Count
+
+let denyEveryone = "*S-1-1-0:(RD)"
+
+function runTool(tool String, arguments StringArray) returns bool
+	let out = try Subprocess.runWithDeadline(Executable.name(tool.clone()), arguments: arguments, deadline: WaitDeadline.within(toolDeadlineMs)) otherwise return false
+	return out.exitCode() == 0
+end 'runTool'
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("{text} is not a path")
+end 'pathOf'
+
+// scratchTree is a directory of the temporary files, made empty, whose name is the process's and the test's.
+function scratchTree(test String) returns FilePath
+	let root = pathOf(ast.temporaryPath("spec-cleanup-{Process.id()}-{test}"))
+	removeTree(root.toString())
+	if not Directory.create(root) then panic("the directory {root.toString()} cannot be made")
+	return root
+end 'scratchTree'
+
+function writeFile(path FilePath)
+	try File.writeText(path, content: "x") otherwise panic("{path.toString()} cannot be written")
+end 'writeFile'
+
+// denyListing takes the right to list the directory at path from everyone, as the spec test of listing an unreadable directory does.
+function denyListing(path FilePath) returns bool
+	var arguments = StringArray.create(0)
+	if hostTarget().system == ast.TargetSystem.windows 'windows'
+		arguments.push(path.toString())
+		arguments.push("/deny")
+		arguments.push(denyEveryone)
+		return runTool("icacls", arguments: arguments)
+	end 'windows'
+	arguments.push("000")
+	arguments.push(path.toString())
+	return runTool("chmod", arguments: arguments)
+end 'denyListing'
+
+test 'the cleanup of a run removes a directory that a test left unlistable'
+	let root = scratchTree("unlistable")
+	let denied = pathOf(project.joinPath(root.toString(), name: "denied"))
+	let inner = pathOf(project.joinPath(denied.toString(), name: "inner"))
+	if not Directory.create(inner) then panic("the directory {inner.toString()} cannot be made")
+	writeFile(pathOf(project.joinPath(inner.toString(), name: "file")))
+	writeFile(pathOf(project.joinPath(root.toString(), name: "beside")))
+	if not denyListing(denied) then panic("the listing of {denied.toString()} cannot be denied")
+	removeTree(root.toString())
+	if Directory.isDirectory(root) 'left'
+		panic("the cleanup left {root.toString()}, which holds a directory that its test denied itself")
+	end 'left'
+end 'the cleanup of a run removes a directory that a test left unlistable'
+
+test 'the cleanup of a run that cannot remove an entry names it and removes the rest'
+	let root = scratchTree("stuck")
+	let stuckDirectory = pathOf(project.joinPath(root.toString(), name: "stuck"))
+	let stuck = pathOf(project.joinPath(stuckDirectory.toString(), name: "file"))
+	if not Directory.create(stuckDirectory) then panic("the directory {stuckDirectory.toString()} cannot be made")
+	writeFile(stuck)
+	writeFile(pathOf(project.joinPath(root.toString(), name: "beside")))
+	var arguments = StringArray.create(0)
+	var release = StringArray.create(0)
+	var tool = "chmod"
+	if hostTarget().system == ast.TargetSystem.windows 'windows'
+		// A read-only file is one that DeleteFileW refuses and that restoring its list of access does not change.
+		tool = "attrib"
+		arguments.push("+R")
+		arguments.push(stuck.toString())
+		release.push("-R")
+		release.push(stuck.toString())
+	end 'windows' else 'elsewhere'
+		// A directory its owner may not write is one whose files cannot be deleted, and restoring a file's access does not change it.
+		arguments.push("555")
+		arguments.push(stuckDirectory.toString())
+		release.push("755")
+		release.push(stuckDirectory.toString())
+	end 'elsewhere'
+	if not runTool(tool, arguments: arguments) then panic("{tool} cannot hold {stuck.toString()}")
+	removeTree(root.toString())
+	// A hold that the user running the tests may go past (root deletes a file of a directory that is not writable) leaves nothing
+	// that the cleanup could not remove, so there is nothing to release and nothing to say of the removal that failed.
+	if not Directory.isDirectory(root) 'unheld'
+		print("the hold on {stuck.toString()} did not take (running as root): the cleanup removed it\n")
+		return
+	end 'unheld'
+	let besideGone = not File.exists(pathOf(project.joinPath(root.toString(), name: "beside")))
+	if not runTool(tool, arguments: release) then panic("{tool} cannot release {stuck.toString()}")
+	removeTree(root.toString())
+	if not besideGone then panic("the cleanup left the file beside the one it could not remove")
+	if Directory.isDirectory(root) 'left'
+		panic("the cleanup left {root.toString()} when what held {stuck.toString()} was released")
+	end 'left'
+end 'the cleanup of a run that cannot remove an entry names it and removes the rest'

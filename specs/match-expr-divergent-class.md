@@ -71,7 +71,7 @@ function main() returns ExitCode
 		1 gives 5
 		default gives 7.5
 	end 'a'
-	return trunc(r)
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -88,7 +88,7 @@ function main() returns ExitCode
 		1 gives 2.5
 		default gives 9
 	end 'a'
-	return trunc(r)
+	return try trunc(r) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

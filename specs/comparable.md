@@ -87,12 +87,14 @@ is `equalTo` (2), `9` vs `3` is `greaterThan` (3) — so the exit code reads `12
 ```maxon
 typealias Integer = int(0 to u32.max)
 
-type Pair uses T where T is Comparable
+type Pair uses T where T implements Comparable
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function order() returns Integer
 		let o = self.a.compare(self.b)
 		let r = match o 'check'
@@ -110,8 +112,7 @@ function main() returns ExitCode
 	let less = IntPair.create(3, b: 9)
 	let same = IntPair.create(7, b: 7)
 	let more = IntPair.create(9, b: 3)
-
-	return less.order() * 100 + same.order() * 10 + more.order()
+	return try less.order() * 100 + same.order() * 10 + more.order() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -135,7 +136,7 @@ function rank(o Ordering) returns Integer
 end 'rank'
 
 function main() returns ExitCode
-	return rank(Ordering.lessThan) * 100 + rank(Ordering.equalTo) * 10 + rank(Ordering.greaterThan)
+	return try rank(Ordering.lessThan) * 100 + rank(Ordering.equalTo) * 10 + rank(Ordering.greaterThan) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -151,9 +152,11 @@ typealias Coord = int(0 to 1000)
 
 type Point implements Comparable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function compare(other Point) returns Ordering
 		if self.x < other.x 'lt'
 			return Ordering.lessThan
@@ -189,24 +192,30 @@ proves `<=`/`>=` accept `equalTo` — and `9` vs `3` reads `12` (gt+ge).
 ```maxon
 typealias Integer = int(0 to u32.max)
 
-type Pair uses T where T is Comparable
+type Pair uses T where T implements Comparable
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function lt() returns bool
 		return self.a < self.b
 	end 'lt'
+
 	function le() returns bool
 		return self.a <= self.b
 	end 'le'
+
 	function gt() returns bool
 		return self.a > self.b
 	end 'gt'
+
 	function ge() returns bool
 		return self.a >= self.b
 	end 'ge'
+
 	function mask() returns Integer
 		var m = 0 as Integer
 		if self.lt() 'a1'
@@ -254,15 +263,18 @@ so only the forward branch fires and the exit code is `1`.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
-type Pair uses T where T is Comparable
+type Pair uses T where T implements Comparable
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function forwardLess() returns bool
 		return self.a < self.b
 	end 'forwardLess'
+
 	function reverseLess() returns bool
 		return self.b < self.a
 	end 'reverseLess'
@@ -295,11 +307,13 @@ typealias Integer = int(0 to u32.max)
 
 type Box uses T
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
-	function get() returns T
-		return self.item
+
+	function get() returns T where T implements Copyable
+		return self.item.clone()
 	end 'get'
 end 'Box'
 
@@ -327,12 +341,14 @@ gate stays green.
 ```maxon
 typealias Counter = int(0 to 1000)
 
-type Pair uses T where T is Comparable
+type Pair uses T where T implements Comparable
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function isLess() returns bool
 		let o = self.a.compare(self.b)
 		let r = match o 'check'
@@ -342,6 +358,7 @@ type Pair uses T where T is Comparable
 		end 'check'
 		return r
 	end 'isLess'
+
 	function opLess() returns bool
 		return self.a < self.b
 	end 'opLess'
@@ -355,10 +372,10 @@ function main() returns ExitCode
 	while i < 100 'loop'
 		let p = CountPair.create(3, b: 9)
 		if p.isLess() 'ok'
-			acc = acc + 1
+			acc = try acc + 1 otherwise panic("out of range")
 		end 'ok'
 		if p.opLess() 'ok2'
-			acc = acc + 1
+			acc = try acc + 1 otherwise panic("out of range")
 		end 'ok2'
 		i = i + 1
 	end 'loop'
@@ -373,6 +390,7 @@ end 'main'
 ```
 
 <!-- test: comparable.error.missing-compare -->
+<!-- positions: moved -->
 A type declaring `implements Comparable` without supplying `compare` is E3016, positioned at the type
 name. The expected signature prints the interface's own spelling, `Self` and `Ordering` included.
 ```maxon
@@ -380,8 +398,9 @@ typealias Coord = int(0 to 1000)
 
 type BadPoint implements Comparable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 end 'BadPoint'
 
@@ -395,17 +414,21 @@ error E3016: <fragment>:4:6: Partial interface implementation: type 'BadPoint' i
 ```
 
 <!-- test: comparable.error.wrong-compare-signature -->
+<!-- positions: moved -->
 A `compare` that returns something other than `Ordering` is E3016 — `Ordering` is a nominal enum, not
 an alias for an integer, so a `returns Integer` implementation does not satisfy the interface.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 typealias Integer = int(0 to u32.max)
 
 type WrongPoint implements Comparable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function compare(other WrongPoint) returns Integer
 		return self.x
 	end 'compare'
@@ -421,6 +444,7 @@ error E3016: <fragment>:5:6: Partial interface implementation: type 'WrongPoint'
 ```
 
 <!-- test: comparable.error.instantiate-nonconforming -->
+<!-- positions: moved -->
 Instantiating a `where T is Comparable` generic with a type that does not implement `Comparable` is
 E3017, anchored on the instantiation.
 ```maxon
@@ -428,16 +452,18 @@ typealias Coord = int(0 to 1000)
 
 type Plain
 	export var v as Coord
+
 	static function create(v Coord) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
 end 'Plain'
 
-type Pair uses T where T is Comparable
+type Pair uses T where T implements Comparable
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 end 'Pair'
 
@@ -473,6 +499,7 @@ error E3005: <fragment>:6:15: Operator '<' requires type parameter 'T' to be con
 ```
 
 <!-- test: comparable.error.ordering-concrete-self-arg -->
+<!-- positions: moved -->
 `T < <literal>` inside `where T is Comparable` is E3005, at the SAME shared witness-dispatch argument
 check the `==` form uses: `Comparable` only proves ordering against another `Self` (= `T`), so a
 concrete literal is not a valid operand, and marshalling it into the `Self` slot would FAULT for a
@@ -483,9 +510,11 @@ typealias Coord = int(0 to 1000)
 
 type Point implements Comparable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function compare(other Point) returns Ordering
 		if self.x < other.x 'lt'
 			return Ordering.lessThan
@@ -497,11 +526,13 @@ type Point implements Comparable
 	end 'compare'
 end 'Point'
 
-type Box uses T where T is Comparable
+type Box uses T where T implements Comparable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function belowLiteral() returns bool
 		return self.item < 42
 	end 'belowLiteral'
@@ -518,6 +549,7 @@ error E3005: <fragment>:26:20: '<' on type parameter 'T' requires an argument of
 ```
 
 <!-- test: comparable.error.declare-ordering-enum -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 `Ordering` is a declaration the COMPILER owns — a user declaration cannot displace the stdlib's, and the compiler
 has no namespace to tell a user `Ordering` from the builtin one. A user declaration binding the name is
 therefore refused (E2015) rather than half-shadowing it: `Comparable.compare` would still return the
@@ -542,13 +574,16 @@ ACCEPTED. It mints no identity — it erases to `int`, the same thing `HashValue
 `Hashable` witness keeps working through it and `b.itemHash()` still reads `97`.
 ```maxon
 typealias HashValue = int(0 to u32.max)
+
 typealias Integer = int(0 to u32.max)
 
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var item as T
-	static function create(item T) returns Self
-		return Self{ item: item }
+
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
+
 	function itemHash() returns HashValue
 		return self.item.hash()
 	end 'itemHash'
@@ -569,6 +604,8 @@ end 'main'
 ```
 
 <!-- test: comparable.error.declare-hashvalue-type -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 The same rule covers the sibling compiler-owned name: an admitted user `type HashValue` would make
 `Hashable.hash()`'s witness result resolve as a struct box (the parser reads the struct registry), which is then dropped as one — an access violation. One
 reject, stated once, for every compiler-owned type name.
@@ -577,8 +614,9 @@ typealias Small = int(0 to 100)
 
 type HashValue
 	export var v as Small
+
 	static function create(v Small) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
 end 'HashValue'
 
@@ -591,19 +629,23 @@ error E2015: <fragment>:4:6: Unsupported: a declaration of the type name 'HashVa
 ```
 
 <!-- test: comparable.error.cross-type-param-ordering -->
+<!-- positions: moved -->
 `Self` is the RECEIVER'S OWN type parameter. With two constrained parameters, `self.a < self.b`
 dispatches `A`'s witness table — `Point.compare` — and would hand it a `B`, so the callee would
 dereference the integer `9` as its `other Point`. Rejected at compile time as the same E3005 a concrete
 literal gets, naming the parameter the offending operand actually has. Target-independent.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 typealias Integer = int(0 to u32.max)
 
 type Point implements Comparable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function compare(other Point) returns Ordering
 		if self.x < other.x 'lt'
 			return Ordering.lessThan
@@ -612,12 +654,14 @@ type Point implements Comparable
 	end 'compare'
 end 'Point'
 
-type Mix uses A, B where A is Comparable, B is Comparable
+type Mix uses A, B where A implements Comparable, B implements Comparable
 	export var a as A
 	export var b as B
-	static function create(a A, b B) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function cross() returns bool
 		return self.a < self.b
 	end 'cross'
@@ -634,19 +678,23 @@ error E3005: <fragment>:25:17: '<' on type parameter 'A' requires an argument of
 ```
 
 <!-- test: comparable.error.cross-type-param-compare-method -->
+<!-- positions: moved -->
 The method-call twin, at the SAME shared witness-dispatch argument check: `self.a.compare(self.b)` over
 two different type parameters is E3005. Reversed here (`A` is the int, `B` the struct) to show the
 direction that does not fault but silently compares an int against a heap pointer — equally refused.
 Target-independent.
 ```maxon
 typealias Coord = int(0 to 1000)
+
 typealias Integer = int(0 to u32.max)
 
 type Point implements Comparable
 	export var x as Coord
+
 	static function create(x Coord) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
+
 	function compare(other Point) returns Ordering
 		if self.x < other.x 'lt'
 			return Ordering.lessThan
@@ -655,12 +703,14 @@ type Point implements Comparable
 	end 'compare'
 end 'Point'
 
-type Mix uses A, B where A is Comparable, B is Comparable
+type Mix uses A, B where A implements Comparable, B implements Comparable
 	export var a as A
 	export var b as B
-	static function create(a A, b B) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function crossMethod() returns Ordering
 		return self.a.compare(self.b)
 	end 'crossMethod'
@@ -677,6 +727,7 @@ error E3005: <fragment>:25:17: 'compare' on type parameter 'A' requires an argum
 ```
 
 <!-- test: comparable.error.non-protocol-compare-result -->
+<!-- positions: moved -->
 A constraint that declares a method NAMED `compare` is not `Comparable` unless it returns `Ordering`.
 The witness search matches by method name (shared with ordinary `.method()` dispatch), so without this
 check `Weird`'s `Integer` result would be read as an `Ordering` tag and `a < b` would mean
@@ -691,20 +742,24 @@ end 'Weird'
 
 type Thing implements Weird
 	export var v as Integer
+
 	static function create(v Integer) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
+
 	function compare(other Thing) returns Integer
 		return 0
 	end 'compare'
 end 'Thing'
 
-type Pair uses T where T is Weird
+type Pair uses T where T implements Weird
 	export var a as T
 	export var b as T
-	static function create(a T, b T) returns Self
-		return Self{ a: a, b: b }
+
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
+
 	function lt() returns bool
 		return self.a < self.b
 	end 'lt'

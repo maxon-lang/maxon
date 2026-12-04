@@ -1,0 +1,1433 @@
+// The fixes of the diagnostics whose message names one change: each is built from the nodes the message is built from, and
+// only when the diagnostic is raised, so a program that checks clean never pays for them.
+
+// The kinds of fix, by which a tool counts what it changed.
+export let fixKindTry = "try"
+
+export let fixKindCast = "as"
+
+export let fixKindClone = "clone"
+
+// fixKindToArray copies a view of an array out into an array of its own, `.toArray()`, where a slice's view is kept or changed.
+export let fixKindToArray = "toArray"
+
+export let fixKindConsumes = "consumes"
+
+export let fixKindMutates = "mutates"
+
+export let fixKindMutatesSelf = "mutates self"
+
+// fixKindForMutates marks a for that changes its elements through its variable `for mutates`.
+export let fixKindForMutates = "for mutates"
+
+export let fixKindBorrowed = "borrowed"
+
+export let fixKindVar = "var"
+
+export let fixKindEnding = "ending"
+
+export let fixKindBound = "bound"
+
+let fixKindBind = "bind"
+
+// fixKindHandle takes a handle of a service from its owner.
+let fixKindHandle = "handle"
+
+export let fixKindInterpolation = "interpolation"
+
+export let fixKindMatchConsumes = "match consumes"
+
+export let fixKindUntry = "no try"
+
+let fixKindDiscard = "no discard"
+
+let fixKindEnds = "ends"
+
+let fixKindService = "service"
+
+// typeKeyword and serviceKeyword are the words that open the declaration of a type and of a service.
+let typeKeyword = "type"
+
+let serviceKeyword = "service"
+
+let fixKindUnrequire = "no requires"
+
+let fixKindThaw = "thaw"
+
+let fixKindFreeze = "freeze"
+
+let fixKindArm = "arm"
+
+export let fixKindRequiresService = "requires service"
+
+// fixPanicText is what the panic of a try that a fix writes says: the failure it stands for, which the program never
+// expected.
+let fixPanicText = "out of range"
+
+let letKeyword = "let"
+
+let varKeyword = "var"
+
+let openParenByte = 40 as Byte
+
+let closeParenByte = 41 as Byte
+
+let openBracketByte = 91 as Byte
+
+let closeBracketByte = 93 as Byte
+
+let newlineByte = 10 as Byte
+
+let carriageReturnByte = 13 as Byte
+
+let tabByte = 9 as Byte
+
+let apostropheBeforeName = 1 as Count
+
+let spaceByte = 32 as Byte
+
+let dotByte = 46 as Byte
+
+let upperA = 65 as Byte
+
+let upperZ = 90 as Byte
+
+let lowerA = 97 as Byte
+
+let lowerZ = 122 as Byte
+
+let digit0 = 48 as Byte
+
+let digit9 = 57 as Byte
+
+let underscoreByte = 95 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
+let returnsKeyword = "returns"
+
+let otherwiseKeyword = "otherwise"
+
+let borrowedKeyword = "borrowed"
+
+let thenKeyword = "then"
+
+let ifKeyword = "if"
+
+let returnKeyword = "return"
+
+function fixOf(consumes kind String, consumes edits diag.FixEdits) returns diag.Fix
+	return diag.Fix.make(kind, edits: edits)
+end 'fixOf'
+
+function at32(offset Count) returns diag.U32
+	return try offset as diag.U32 otherwise panic("fixes: an offset past a module")
+end 'at32'
+
+// wrapFix writes before and after around the expression, with parentheses around the whole of it when it is an operand.
+function wrapFix(t ast.Tree, consumes kind String, e ast.NodeID, before String, after String) returns diag.Fix
+	let found = ast.exprExtent(t, e: e)
+	if not found.isSome() then return diag.Fix.none()
+	let extent = found.unwrap()
+	var open = before.clone()
+	var close = after.clone()
+	if ast.isOperand(t, extent: extent) 'grouped'
+		open = "({before}"
+		close = "{after})"
+	end 'grouped'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: extent.begin, text: open))
+	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: close))
+	return fixOf(kind, edits: edits)
+end 'wrapFix'
+
+function panicClause() returns String
+	return " otherwise panic(\"{fixPanicText}\")"
+end 'panicClause'
+
+// isCompound is whether the expression e needs parentheses where a cast is written after it.
+function isCompound(t ast.Tree, e ast.NodeID) returns bool
+	let k = t.kindOf(e)
+	return k == ast.NodeKind.binaryExpr or k == ast.NodeKind.unaryExpr or k == ast.NodeKind.condExpr or k == ast.NodeKind.rangeExpr or k == ast.NodeKind.tryExpr or k == ast.NodeKind.castExpr or k == ast.NodeKind.asyncExpr or k == ast.NodeKind.awaitExpr or k == ast.NodeKind.spawnExpr
+end 'isCompound'
+
+// tryFix covers the failure of e with a try around the whole arithmetic expression it is part of, which panics: what
+// "handle the failure with 'try'" asks for, where the program had no handling of its own.
+export function tryFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	return coverFix(t, kind: fixKindTry, e: ast.outermostArithmetic(t, e: e), before: "try ", after: panicClause(), castsAfter: false)
+end 'tryFix'
+
+// coverFix writes before and after around the expression e as wrapFix does, where they cover it with an otherwise of their
+// own. A try inside e that passes its failure on (one with no otherwise of its own) would pass it to that otherwise, which
+// would then stand for it, so each such try, the outermost ones, is first bound to a new let on the line before e's
+// statement, at its indentation, and its name written where it was: `return (try f()) as Byte` becomes
+// `let tried4 = try f()` and `return try tried4 as Byte otherwise panic("out of range")`. A line that cannot take a binding
+// before it (a loop's condition, an else if, an arm of a match) and a try that its line computes on some runs only (after
+// 'and' or 'or', in a branch of a conditional, in a fallback) have no fix, and the diagnostic stays. Where after starts
+// with a cast (castsAfter), a compound e is written in parentheses before it.
+function coverFix(t ast.Tree, consumes kind String, e ast.NodeID, before String, after String, castsAfter bool) returns diag.Fix
+	let found = ast.exprExtent(t, e: e)
+	if not found.isSome() then return diag.Fix.none()
+	let extent = found.unwrap()
+	let passing = passingTriesIn(t, extent: extent)
+	let compound = castsAfter and isCompound(t, e: e)
+	if passing.count() == 0 'covered'
+		if compound then return wrapFix(t, kind: kind, e: e, before: "{before}(", after: "){after}")
+		return wrapFix(t, kind: kind, e: e, before: before, after: after)
+	end 'covered'
+	let lineStart = ast.lineBegin(t.text, at: extent.begin as Count)
+	var start = lineStart
+	while start < extent.begin as Count and t.text.byteAt(start) == tabByte 'indent'
+		start = start + 1
+	end 'indent'
+	let indent = t.text.sliceBytes(lineStart, endPos: start)
+	let lineEnd = ast.lineAfter(t.text, at: start)
+	let fnFound = functionSpan(t.text, at: start)
+	if not fnFound.isSome() then return diag.Fix.none()
+	let fn = fnFound.unwrap()
+	let counted = countedTries(t, fn: fn)
+	var bindings = ""
+	var written = ""
+	var at = extent.begin as Count
+	var taken = ast.StringList.create(0)
+	var wholeHoisted = false
+	for node in passing 'each'
+		let tried = ast.exprExtent(t, e: node).unwrap()
+		let span = groupedSpan(t.text, tried: tried, within: extent)
+		wholeHoisted = span.begin == extent.begin and span.until == extent.until
+		if hoistWords(t, from: start, until: span.begin as Count, before: true) != HoistWord.neutral or hoistWords(t, from: span.until as Count, until: lineEnd, before: false) == HoistWord.misplaced 'unbound'
+			return diag.Fix.none()
+		end 'unbound'
+		let name = hoistedName(t.text, fn: fn, rank: rankOf(t, node: node, counted: counted), total: counted.count(), taken: taken)
+		taken.push(name.clone())
+		bindings = "{bindings}{letKeyword} {name} = {t.text.sliceBytes(tried.begin as Count, endPos: tried.until as Count)}\n{indent}"
+		written = "{written}{t.text.sliceBytes(at, endPos: span.begin as Count)}{name}"
+		at = span.until as Count
+	end 'each'
+	written = "{written}{t.text.sliceBytes(at, endPos: extent.until as Count)}"
+	if compound and not wholeHoisted then written = "({written})"
+	var open = before.clone()
+	var close = after.clone()
+	if ast.isOperand(t, extent: extent) 'grouped'
+		open = "({before}"
+		close = "{after})"
+	end 'grouped'
+	var edits = diag.FixEdits.create(0)
+	if extent.begin as Count == start 'statement'
+		edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: "{bindings}{open}{written}{close}"))
+	end 'statement' else 'operand'
+		edits.push(diag.FixEdit.insert(t.module, at: at32(start), text: bindings))
+		edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: "{open}{written}{close}"))
+	end 'operand'
+	return fixOf(kind, edits: edits)
+end 'coverFix'
+
+// passingTriesIn are the tries inside extent that pass their failure on, in the order of the text: the outermost ones, and
+// none that a try inside extent with an otherwise of its own covers, whose failure goes to that otherwise.
+function passingTriesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
+	var passing = ast.NodeList.create(0)
+	var handled = ast.NodeList.create(0)
+	let n = t.records.count()
+	for i in 1 upto n 'nodes'
+		let node = try i as ast.NodeID otherwise panic("fixes: more nodes than a NodeID holds")
+		if t.kindOf(node) != ast.NodeKind.tryExpr then continue 'nodes'
+		let found = ast.exprExtent(t, e: node)
+		if not found.isSome() or not spanHolds(extent, inner: found.unwrap()) then continue 'nodes'
+		if ast.propagates(t, e: node) 'passes'
+			passing.push(node)
+		end 'passes' else 'handles'
+			handled.push(node)
+		end 'handles'
+	end 'nodes'
+	var ordered = ast.NodeList.create(0)
+	var after = 0 as Count
+	var more = true
+	while more 'pick'
+		more = false
+		var best = 0 as ast.NodeID
+		var bestBegin = 0 as Count
+		for node in passing 'candidates'
+			let span = ast.exprExtent(t, e: node).unwrap()
+			let begin = span.begin as Count
+			if begin < after or insideAnother(t, node: node, span: span, among: passing) or insideAnother(t, node: node, span: span, among: handled) 'skipped'
+				continue 'candidates'
+			end 'skipped'
+			if best == 0 or begin < bestBegin 'earlier'
+				best = node
+				bestBegin = begin
+			end 'earlier'
+		end 'candidates'
+		if best != 0 'found'
+			ordered.push(best)
+			after = ast.exprExtent(t, e: best).unwrap().until as Count
+			more = true
+		end 'found'
+	end 'pick'
+	return ordered
+end 'passingTriesIn'
+
+// insideAnother is whether span, the extent of node, lies inside the extent of another node of among.
+function insideAnother(t ast.Tree, node ast.NodeID, span ast.Extent, among ast.NodeList) returns bool
+	for other in among 'others'
+		if other != node and spanHolds(ast.exprExtent(t, e: other).unwrap(), inner: span) then return true
+	end 'others'
+	return false
+end 'insideAnother'
+
+function spanHolds(outer ast.Extent, inner ast.Extent) returns bool
+	return outer.begin <= inner.begin and inner.until <= outer.until
+end 'spanHolds'
+
+// groupedSpan is the extent tried with the parentheses that group it alone, where they stand inside within: `(try f())` of
+// `(try f()) as Byte`, and not the parentheses of a call's arguments, which follow a name or a closing bracket with no space
+// between, as the layout writes a call.
+function groupedSpan(text String, tried ast.Extent, within ast.Extent) returns ast.Extent
+	var begin = tried.begin as Count
+	var until = tried.until as Count
+	while begin > 0 'parentheses'
+		let opening = spaceBefore(text, at: begin)
+		if opening == 0 or opening - 1 < within.begin as Count or text.byteAt(opening - 1) != openParenByte 'unopened'
+			break 'parentheses'
+		end 'unopened'
+		let closing = ast.skipSpace(text, at: until)
+		if closing >= within.until as Count or text.byteAt(closing) != closeParenByte then break 'parentheses'
+		let ahead = opening - 1
+		if ahead > 0 and (isNameByte(text.byteAt(ahead - 1)) or text.byteAt(ahead - 1) == closeParenByte or text.byteAt(ahead - 1) == closeBracketByte) 'call'
+			break 'parentheses'
+		end 'call'
+		begin = opening - 1
+		until = closing + 1
+	end 'parentheses'
+	return ast.Extent.make(at32(begin), until: at32(until))
+end 'groupedSpan'
+
+// spaceBefore is at, back past the spaces and tabs before it.
+function spaceBefore(text String, at Count) returns Count
+	var i = at
+	while i > 0 and (text.byteAt(i - 1) == spaceByte or text.byteAt(i - 1) == tabByte) 'space'
+		i = i - 1
+	end 'space'
+	return i
+end 'spaceBefore'
+
+// functionSpan is the extent of the function whose body holds at: from the start of its header's line, the nearest line
+// above at that is less indented and declares a function, to the end of the line of the end that closes it. It is nothing
+// outside a function.
+function functionSpan(text String, at Count) returns Option with ast.Extent
+	let depth = indentWidth(text, begin: ast.lineBegin(text, at: at))
+	var line = ast.lineBegin(text, at: at)
+	while line > 0 'up'
+		line = ast.lineBegin(text, at: line - 1)
+		let width = indentWidth(text, begin: line)
+		let lineEnd = ast.lineAfter(text, at: line)
+		if width < depth and isFunctionHeader(text, begin: offsetPast(line, by: width), until: lineEnd) 'header'
+			var close = lineEnd
+			while close < text.byteLength() 'down'
+				let next = ast.lineAfter(text, at: close)
+				if indentWidth(text, begin: close) == width and holdsAt(text, at: offsetPast(close, by: width), word: "end ") 'closed'
+					return Option.some(ast.Extent.make(at32(line), until: at32(next)))
+				end 'closed'
+				close = next
+			end 'down'
+			return Option.none
+		end 'header'
+	end 'up'
+	return Option.none
+end 'functionSpan'
+
+// offsetPast is at moved on by by.
+function offsetPast(at Count, by Count) returns Count
+	return try at + by otherwise panic("fixes: an offset past a module")
+end 'offsetPast'
+
+// indentWidth is how many tabs start the line that starts at begin.
+function indentWidth(text String, begin Count) returns Count
+	var i = begin
+	while i < text.byteLength() and text.byteAt(i) == tabByte 'tabs'
+		i = i + 1
+	end 'tabs'
+	return try i - begin otherwise panic("fixes: a line before its start")
+end 'indentWidth'
+
+// holdsAt is whether text holds word at at.
+function holdsAt(text String, at Count, word String) returns bool
+	let past = try at + word.byteLength() otherwise panic("fixes: an offset past a module")
+	return past <= text.byteLength() and text.sliceBytes(at, endPos: past) == word
+end 'holdsAt'
+
+// isFunctionHeader is whether the line from begin until until declares a function: its words before 'function' are
+// modifiers.
+function isFunctionHeader(text String, begin Count, until Count) returns bool
+	var at = begin
+	while at < until 'words'
+		let past = ast.wordEnd(text, at: at)
+		if past == at then return false
+		let word = text.sliceBytes(at, endPos: past)
+		if word == "function" then return true
+		if word != "public" and word != "export" and word != "static" then return false
+		at = ast.skipSpace(text, at: past)
+	end 'words'
+	return false
+end 'isFunctionHeader'
+
+// countedTries are the tries of the function fn that coverFix numbers its bindings by, in the order of the text: each try
+// that passes its failure on and is not the whole of its statement, which is a try coverFix may bind, and each that is
+// the value of a binding it wrote (`let tried2 = try f()`). A binding takes a try's place in the order, so a try keeps its
+// number from one round of fixes to the next.
+function countedTries(t ast.Tree, fn ast.Extent) returns ast.NodeList
+	var counted = ast.NodeList.create(0)
+	let n = t.records.count()
+	for i in 1 upto n 'nodes'
+		let node = try i as ast.NodeID otherwise panic("fixes: more nodes than a NodeID holds")
+		if t.kindOf(node) != ast.NodeKind.tryExpr or not ast.propagates(t, e: node) then continue 'nodes'
+		let found = ast.exprExtent(t, e: node)
+		if not found.isSome() then continue 'nodes'
+		let extent = found.unwrap()
+		if not spanHolds(fn, inner: extent) then continue 'nodes'
+		if isWholeStatement(t.text, tried: extent) and not isTriedBinding(t.text, tried: extent) then continue 'nodes'
+		counted.push(node)
+	end 'nodes'
+	return counted
+end 'countedTries'
+
+// isWholeStatement is whether the try is all of its statement's value: nothing follows it on its line, and what is before it
+// is a return, a binding or an assignment.
+function isWholeStatement(text String, tried ast.Extent) returns bool
+	let begin = ast.lineBegin(text, at: tried.begin as Count)
+	let first = offsetPast(begin, by: indentWidth(text, begin: begin))
+	let rest = table.blankTrimmed(text.sliceBytes(tried.until as Count, endPos: ast.lineAfter(text, at: tried.begin as Count)), fromStart: true, fromEnd: true)
+	if rest != "" then return false
+	let head = table.blankTrimmed(text.sliceBytes(first, endPos: tried.begin as Count), fromStart: true, fromEnd: true)
+	if head == "" or head == "return" then return true
+	return head.endsWith(" =") and not head.contains("(")
+end 'isWholeStatement'
+
+// isTriedBinding is whether the try is the value of a binding coverFix wrote: `let tried<number> = ` before it.
+function isTriedBinding(text String, tried ast.Extent) returns bool
+	let begin = ast.lineBegin(text, at: tried.begin as Count)
+	let head = table.blankTrimmed(text.sliceBytes(offsetPast(begin, by: indentWidth(text, begin: begin)), endPos: tried.begin as Count), fromStart: true, fromEnd: true)
+	let prefix = "{letKeyword} {hoistBase}"
+	if not head.startsWith(prefix) or not head.endsWith(" =") then return false
+	let digits = head.sliceBytes(prefix.byteLength(), endPos: head.byteLength() - 2)
+	if digits.byteLength() == 0 then return false
+	for i in 0 upto digits.byteLength() 'each'
+		let b = digits.byteAt(i)
+		if b < zeroDigit or b > nineDigit then return false
+	end 'each'
+	return true
+end 'isTriedBinding'
+
+// rankOf is the number, from 1, of node among counted.
+function rankOf(t ast.Tree, node ast.NodeID, counted ast.NodeList) returns Count
+	let at = ast.exprExtent(t, e: node).unwrap().begin
+	var rank = 1 as Count
+	for other in counted 'each'
+		if other != node and ast.exprExtent(t, e: other).unwrap().begin < at then rank = nextOf(rank)
+	end 'each'
+	return rank
+end 'rankOf'
+
+let hoistBase = "tried"
+
+let zeroDigit = 48 as Byte
+
+let nineDigit = 57 as Byte
+
+// hoistedName is the name of the local that coverFix binds a try to: `tried` and the try's number among the counted tries of
+// its function (rank of total), so that the names come from the function alone, whatever the rest of the module holds. A
+// name that the function writes already, or that the module declares at its top, or another of the fix's (taken), is
+// passed over for the number total further on, which no counted try of the function has.
+function hoistedName(text String, fn ast.Extent, rank Count, total Count, taken ast.StringList) returns String
+	var number = rank
+	var name = "{hoistBase}{number}"
+	while holdsNameWord(text, begin: fn.begin as Count, until: fn.until as Count, word: name) or declaresAtTop(text, name: name) or taken.contains(name) 'written'
+		number = try number + total otherwise panic("fixes: more tries than a module holds")
+		name = "{hoistBase}{number}"
+	end 'written'
+	return name
+end 'hoistedName'
+
+// declaresAtTop is whether the module declares name at its top, as a let or a var.
+function declaresAtTop(text String, name String) returns bool
+	return text.startsWith("{letKeyword} {name} ") or text.startsWith("{varKeyword} {name} ") or text.contains("\n{letKeyword} {name} ") or text.contains("\n{varKeyword} {name} ")
+end 'declaresAtTop'
+
+// untryFix removes a try that covers nothing that can fail, with the handler that never runs, leaving the code the try
+// covers. A conditional try has no fix: its block and its else are written as a call and the code that follows it.
+export function untryFix(t ast.Tree, site ast.NodeID) returns diag.Fix
+	let kind = t.kindOf(site)
+	if kind == ast.NodeKind.tryExpr then return untryExprFix(t, site: site)
+	if kind == ast.NodeKind.tryStmt then return untryBlockFix(t, site: site)
+	if kind == ast.NodeKind.ifTryStmt then return diag.Fix.none()
+	panic("fixes: a try fix for a node that is no try")
+end 'untryFix'
+
+// unrequireFix removes the invariant of the while loop s with its 'requires', which is the change a loop invariant that the
+// analysis cannot prove, or does not follow, names: what needed it is then refused where it is not known.
+function unrequireFix(t ast.Tree, s ast.NodeID) returns diag.Fix
+	let cond = ast.exprExtent(t, e: ast.whileStmtCond(t, id: s))
+	let invariant = ast.exprExtent(t, e: ast.whileStmtInvariant(t, id: s))
+	if not cond.isSome() or not invariant.isSome() then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: cond.unwrap().until, until: invariant.unwrap().until, text: ""))
+	return fixOf(fixKindUnrequire, edits: edits)
+end 'unrequireFix'
+
+// untryExprFix removes the 'try' of a try expression and its handler, whichever of the forms of handler it has, and leaves
+// the parentheses around what it covered.
+function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
+	let start = ast.exprStart(t, e: site)
+	let afterTry = ast.skipSpace(t.text, at: ast.wordEnd(t.text, at: start))
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: at32(start), until: at32(afterTry), text: ""))
+	if ast.propagates(t, e: site) then return fixOf(fixKindUntry, edits: edits)
+	let covered = wrappedEnd(t, begin: afterTry, e: ast.tryExprE(t, id: site))
+	if not covered.isSome() then return diag.Fix.none()
+	let coveredEnd = covered.unwrap()
+	let finish = tryEnd(t, e: site, covered: coveredEnd)
+	if not finish.isSome() then return diag.Fix.none()
+	edits.push(diag.FixEdit.make(t.module, begin: at32(coveredEnd), until: at32(finish.unwrap()), text: ""))
+	return fixOf(fixKindUntry, edits: edits)
+end 'untryExprFix'
+
+// wrappedEnd is past the expression e and the parentheses that stand around all of it, as many closing ones as there are
+// opening ones between begin and the start of its extent. It is nothing where the end of e is not known or the parentheses
+// do not close.
+function wrappedEnd(t ast.Tree, begin Count, e ast.NodeID) returns Option with Count
+	let found = ast.exprExtent(t, e: e)
+	if not found.isSome() then return Option.none
+	let extent = found.unwrap()
+	var opened = 0 as Count
+	for i in begin upto extent.begin as Count 'between'
+		if t.text.byteAt(i) == openParenByte 'open'
+			opened = try opened + 1 otherwise panic("fixes: more parentheses than a module holds")
+		end 'open'
+	end 'between'
+	var at = extent.until as Count
+	while opened > 0 'close'
+		let next = ast.skipSpace(t.text, at: at)
+		if next >= t.text.byteLength() or t.text.byteAt(next) != closeParenByte then return Option.none
+		at = next + 1
+		opened = opened - 1
+	end 'close'
+	return Option.some(at)
+end 'wrappedEnd'
+
+// untryBlockFix removes the 'try' line of a try block, the line of the 'end' that closes its body and its handler, and one
+// tab of each line of the body, which it keeps. The handler never runs, so what it holds is dropped with it. A block whose
+// 'try' or 'end' shares its line with other code has no fix.
+function untryBlockFix(t ast.Tree, site ast.NodeID) returns diag.Fix
+	var last = ast.tryStmtEnd(t, id: site)
+	let bodyEnd = last
+	if ast.tryStmtHasOtherwise(t, id: site) then last = ast.tryStmtHandlerEnd(t, id: site)
+	if bodyEnd == 0 or last == 0 then return diag.Fix.none()
+	let opened = ast.labelEnd(t.text, at: t.labelStart(ast.tryStmtLabelRef(t, id: site)) as Count)
+	let headerBegin = ast.lineBegin(t.text, at: t.startOf(site) as Count)
+	let tailBegin = ast.lineBegin(t.text, at: t.endKeywordStart(bodyEnd) as Count)
+	if not ast.isIndent(t.text, begin: headerBegin, until: t.startOf(site) as Count) or not ast.isIndent(t.text, begin: tailBegin, until: t.endKeywordStart(bodyEnd) as Count) 'shared'
+		return diag.Fix.none()
+	end 'shared'
+	var edits = diag.FixEdits.create(0)
+	var line = ast.lineAfter(t.text, at: opened)
+	edits.push(diag.FixEdit.make(t.module, begin: at32(headerBegin), until: at32(line), text: ""))
+	while line < tailBegin 'body'
+		if t.text.byteAt(line) == tabByte 'indented'
+			edits.push(diag.FixEdit.make(t.module, begin: at32(line), until: at32(line + 1), text: ""))
+		end 'indented'
+		line = ast.lineAfter(t.text, at: line)
+	end 'body'
+	edits.push(diag.FixEdit.make(t.module, begin: at32(tailBegin), until: at32(ast.lineAfter(t.text, at: endLabelPast(t, label: last))), text: ""))
+	return fixOf(fixKindUntry, edits: edits)
+end 'untryBlockFix'
+
+// endLabelPast is past the label that closes a block, whose label node is label: the node starts at the name, after the
+// apostrophe that opens the label.
+function endLabelPast(t ast.Tree, label ast.NodeID) returns Count
+	return ast.labelEnd(t.text, at: try (t.startOf(label) as Count) - apostropheBeforeName otherwise panic("fixes: an end label starts before its apostrophe"))
+end 'endLabelPast'
+
+// tryEnd is where a try expression ends, whose covered expression ends at covered: after its fallback, the value of its
+// return or throw, the statement or the block its handler is, or the word ignore.
+function tryEnd(t ast.Tree, e ast.NodeID, covered Count) returns Option with Count
+	let ret = ast.tryExprRet(t, id: e)
+	if ret != 0 and ast.returnStmtValue(t, id: ret) != 0 'returns'
+		return wrappedEnd(t, begin: ast.wordEnd(t.text, at: t.startOf(ret) as Count), e: ast.returnStmtValue(t, id: ret))
+	end 'returns'
+	let thr = ast.tryExprThr(t, id: e)
+	if thr != 0 'throws'
+		return wrappedEnd(t, begin: ast.wordEnd(t.text, at: t.startOf(thr) as Count), e: ast.throwStmtValue(t, id: thr))
+	end 'throws'
+	var jump = ast.tryExprBrk(t, id: e)
+	if jump == 0 then jump = ast.tryExprCont(t, id: e)
+	if jump == 0 then jump = ret
+	if jump != 0 then return Option.some(ast.jumpEnd(t.text, at: t.startOf(jump) as Count))
+	if ast.tryExprIgnore(t, id: e) 'ignores'
+		return Option.some(ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: covered)))))
+	end 'ignores'
+	let handler = ast.tryExprHandler(t, id: e)
+	if handler != 0 and ast.handlerBlockEnd(t, id: handler) != 0 'block'
+		return Option.some(endLabelPast(t, label: ast.handlerBlockEnd(t, id: handler)))
+	end 'block'
+	if handler != 0 then return Option.none
+	let fallback = ast.tryFallback(t, e: e)
+	if fallback == 0 then panic("fixes: a try with no handler that does not pass its failure on")
+	return wrappedEnd(t, begin: ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: covered)), e: fallback)
+end 'tryEnd'
+
+// passingTryFix covers the failure of e with a try that passes it to the caller, around the whole arithmetic expression it is
+// part of, where the function throws the failure's error itself.
+export function passingTryFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	return wrapFix(t, kind: fixKindTry, e: ast.outermostArithmetic(t, e: e), before: "try ", after: "")
+end 'passingTryFix'
+
+// returnFix writes the conversion that a return makes to the integer type named target as a cast that a try covers.
+export function returnFix(t ast.Tree, e ast.NodeID, target String) returns diag.Fix
+	return coverFix(t, kind: fixKindTry, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true)
+end 'returnFix'
+
+// castFix converts the value of e to the integer type named target, as a cast to it is written. A cast already there is
+// written to target in place, since a cast does not take another as its operand (E2079).
+export function castFix(t ast.Tree, e ast.NodeID, target String) returns diag.Fix
+	if t.kindOf(e) == ast.NodeKind.castExpr 'recast'
+		let found = ast.exprEnd(t, e: e)
+		if not found.isSome() then return diag.Fix.none()
+		var edits = diag.FixEdits.create(0)
+		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(ast.castExprTarget(t, id: e)), until: at32(found.unwrap()), text: target.clone()))
+		return fixOf(fixKindCast, edits: edits)
+	end 'recast'
+	if isCompound(t, e: e) then return wrapFix(t, kind: fixKindCast, e: e, before: "(", after: ") as {target}")
+	return wrapFix(t, kind: fixKindCast, e: e, before: "", after: " as {target}")
+end 'castFix'
+
+// panicArmFix adds an arm of the cases that panics to the match whose core is core, before the 'end' that closes it and one
+// tab further in, a case on each line as the layout writes an 'or'. A match whose 'end' shares its line with other code has
+// no fix.
+export function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, isExpr bool) returns diag.Fix
+	let endNode = ast.matchCoreEnd(t, id: core)
+	if endNode == 0 then return diag.Fix.none()
+	let endAt = t.endKeywordStart(endNode) as Count
+	let begin = ast.lineBegin(t.text, at: endAt)
+	if not ast.isIndent(t.text, begin: begin, until: endAt) then return diag.Fix.none()
+	let indent = t.text.sliceBytes(begin, endPos: endAt)
+	let action = "" if isExpr else " then"
+	var arm = ""
+	for name in cases 'cases'
+		if arm != "" then arm = "{arm} or\n"
+		arm = "{arm}{indent}\t{name}"
+	end 'cases'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(begin), text: "{arm}{action} panic(\"{fixPanicText}\")\n"))
+	return fixOf(fixKindArm, edits: edits)
+end 'panicArmFix'
+
+// cloneFix copies the value of the place e instead of moving it.
+export function cloneFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	if t.kindOf(e) == ast.NodeKind.tryExpr and not ast.propagates(t, e: e) 'handled'
+		// A block handler cannot stand inside brackets, and what it leaves with is no value of the try: the copy is of the
+		// value that succeeded.
+		if ast.tryExprHandler(t, id: e) != 0 then return cloneFix(t, e: ast.tryExprE(t, id: e))
+		// A '.clone()' after the handler would copy only the fallback, or the value it returns or throws.
+		return wrapFix(t, kind: fixKindClone, e: e, before: "(", after: ").clone()")
+	end 'handled'
+	let found = ast.exprEnd(t, e: e)
+	if not found.isSome() then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(found.unwrap()), text: ".clone()"))
+	return fixOf(fixKindClone, edits: edits)
+end 'cloneFix'
+
+// toArrayFix copies the view that e gives out into an array of its own, writing `.toArray()` after it: inside a try, after
+// what the try covers, so `try a.slice(i, endIndex: j) otherwise ...` becomes `try a.slice(i, endIndex: j).toArray() otherwise
+// ...`, the copy made where the slice succeeded.
+export function toArrayFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	if t.kindOf(e) == ast.NodeKind.tryExpr then return toArrayFix(t, e: ast.tryExprE(t, id: e))
+	let found = ast.exprEnd(t, e: e)
+	if not found.isSome() then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(found.unwrap()), text: ".toArray()"))
+	return fixOf(fixKindToArray, edits: edits)
+end 'toArrayFix'
+
+// thawFix passes an owned copy of the contents of the frozen value e instead of the frozen value.
+function thawFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	return wrapFix(t, kind: fixKindThaw, e: e, before: "thaw(", after: ")")
+end 'thawFix'
+
+// freezeFix gives up the value of e to a frozen value of it, where a frozen value of its type is wanted.
+function freezeFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+	return wrapFix(t, kind: fixKindFreeze, e: e, before: "freeze(", after: ")")
+end 'freezeFix'
+
+// conventionFix writes a convention before a parameter that has none.
+export function conventionFix(t ast.Tree, param ast.NodeID, consumes keyword String) returns diag.Fix
+	if param == 0 or t.kindOf(param) != ast.NodeKind.param then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: t.startOf(param), text: "{keyword} "))
+	return fixOf(keyword, edits: edits)
+end 'conventionFix'
+
+// matchConsumesFix makes a match consume its subject, so that each arm owns the payloads it binds, and first takes the
+// parameter param with consumes, when there is one, for the match to have it to give.
+export function matchConsumesFix(t ast.Tree, subject ast.NodeID, param ast.NodeID) returns diag.Fix
+	let found = ast.exprExtent(t, e: subject)
+	if not found.isSome() then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	if param != 0 'param'
+		if t.kindOf(param) != ast.NodeKind.param then return diag.Fix.none()
+		edits.push(diag.FixEdit.insert(t.module, at: t.startOf(param), text: "{fixKindConsumes} "))
+	end 'param'
+	edits.push(diag.FixEdit.insert(t.module, at: found.unwrap().begin, text: "{fixKindConsumes} "))
+	return fixOf(fixKindMatchConsumes, edits: edits)
+end 'matchConsumesFix'
+
+// letToVar replaces the let keyword at start with var, or gives no fix where it is not written there.
+function letToVar(t ast.Tree, start Count) returns diag.Fix
+	let finish = try start + letKeyword.byteLength() otherwise panic("fixes: an offset past a module")
+	if finish > t.text.byteLength() or t.text.sliceBytes(start, endPos: finish) != letKeyword 'notWritten'
+		return diag.Fix.none()
+	end 'notWritten'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: at32(start), until: at32(finish), text: varKeyword))
+	return fixOf(fixKindVar, edits: edits)
+end 'letToVar'
+
+// varFix declares the local of a let statement with var.
+export function varFix(t ast.Tree, stmt ast.NodeID) returns diag.Fix
+	if stmt == 0 or t.kindOf(stmt) != ast.NodeKind.letStmt then return diag.Fix.none()
+	return letToVar(t, start: t.startOf(stmt) as Count)
+end 'varFix'
+
+// HoistWord is what a word before a temporary on its statement's line, or after it, says of binding the temporary to a var
+// on the line before.
+enum HoistWord
+	// neutral is any word that leaves the temporary computed whenever the line runs.
+	neutral
+	// conditional is a word that computes it on some runs of the line only (the right of 'and' or 'or', a branch of a
+	// conditional, a try's fallback): binding it first computes it on every run, which only a factory may (isFactoryOfPlaces).
+	conditional
+	// misplaced is a word that makes the line no statement of its own, or one run again for each turn of a loop: the line
+	// before is no place to bind it.
+	misplaced
+end 'HoistWord'
+
+function hoistWord(word String, first bool, before bool) returns HoistWord
+	if word == "while" or word == "until" or word == "end" or word == "gives" or word == "then" or word == "function" 'misplaced'
+		return HoistWord.misplaced
+	end 'misplaced'
+	if word == "if" and not (first and before) or before and (word == "and" or word == "or" or word == "else" or word == "otherwise") 'conditional'
+		return HoistWord.conditional
+	end 'conditional'
+	return HoistWord.neutral
+end 'hoistWord'
+
+// bindFix binds the temporary e, which a mutates parameter or a mutates self method changes, to a new var on the line before
+// its statement, named base or base followed by a number, the skip-th such name no local of the function has, so that the
+// change has a variable to land in, as the message asks: `X509Reader.over(b).sequenceElements()` becomes
+// `var x509Reader = X509Reader.over(b)` and `x509Reader.sequenceElements()`. A statement is one line; a temporary that the
+// line computes only on some of its runs is bound only where it is a factory's value (factory).
+export function bindFix(t ast.Tree, e ast.NodeID, base String, locals ast.LocalEntryList, ids ast.LocalIDList, factory bool, skip Count) returns diag.Fix
+	return bindAs(t, e: e, base: base, locals: locals, ids: ids, factory: factory, skip: skip, keyword: varKeyword, use: "")
+end 'bindFix'
+
+// ownerCloneFix writes `o.handle` for `o.clone()` of the owner of a service, which is never copied: a handle sends to the
+// service as the owner does.
+export function ownerCloneFix(t ast.Tree, call ast.NodeID) returns diag.Fix
+	let whole = ast.exprExtent(t, e: call)
+	if not whole.isSome() then return diag.Fix.none()
+	let until = whole.unwrap().until as Count
+	let written = ".{cloneMethod}()"
+	if until < written.byteLength() then return diag.Fix.none()
+	let begin = until - written.byteLength()
+	if t.text.sliceBytes(begin, endPos: until) != written then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: at32(begin), until: at32(until), text: ".{ast.serviceHandleMember}"))
+	return fixOf(fixKindHandle, edits: edits)
+end 'ownerCloneFix'
+
+// ownerBindFix binds the owner of a service that the spawn or the call e gives to a new let on the line before its statement,
+// named after the service, and passes the owner's handle where e was: `register(spawn Logger.create())` becomes
+// `let logger = spawn Logger.create()` and `register(logger.handle)`. The name is one the module's text does not write, the
+// skip-th such, so that the bindings of one round of fixes, which are checked apart, are named apart.
+export function ownerBindFix(t ast.Tree, e ast.NodeID, base String, locals ast.LocalEntryList, ids ast.LocalIDList, skip Count) returns diag.Fix
+	let name = unusedWordName(t, locals: locals, ids: ids, base: base, skip: skip)
+	return bindAs(t, e: e, base: name, locals: locals, ids: ids, factory: false, skip: 0, keyword: letKeyword, use: ".{ast.serviceHandleMember}")
+end 'ownerBindFix'
+
+// unusedWordName is base, or base and a number from 2, the skip-th of them (from 0) that no local of locals that ids names is
+// named and that the module's text does not write as a word.
+function unusedWordName(t ast.Tree, locals ast.LocalEntryList, ids ast.LocalIDList, base String, skip Count) returns String
+	var left = skip
+	var n = 1 as Count
+	while true 'candidates'
+		let name = base.clone() if n == 1 else "{base}{n}"
+		if not isLocalName(locals, ids: ids, name: name) and not holdsNameWord(t.text, begin: 0, until: t.text.byteLength(), word: name) 'unused'
+			if left == 0 then return name
+			left = left - 1
+		end 'unused'
+		n = try n + 1 otherwise panic("fixes: more names than a module holds")
+	end 'candidates'
+	panic("fixes: no unused name")
+end 'unusedWordName'
+
+// bindsMade is how many of the errors carry a fix that binds a value to a new local.
+export function bindsMade(errs diag.ErrorList) returns Count
+	var n = 0 as Count
+	for i in 0 upto errs.count() 'each'
+		if errs.get(i).fix.kind == fixKindBind then n = n + 1
+	end 'each'
+	return n
+end 'bindsMade'
+
+// bindAs binds the temporary e to a new local declared with keyword on the line before its statement (bindFix), and writes
+// the local's name followed by use where e was.
+function bindAs(t ast.Tree, e ast.NodeID, base String, locals ast.LocalEntryList, ids ast.LocalIDList, factory bool, skip Count, keyword String, use String) returns diag.Fix
+	let found = ast.exprExtent(t, e: e)
+	if not found.isSome() then return diag.Fix.none()
+	let extent = found.unwrap()
+	let begin = extent.begin as Count
+	var start = ast.lineBegin(t.text, at: begin)
+	while start < begin and t.text.byteAt(start) == tabByte 'indent'
+		start = start + 1
+	end 'indent'
+	let indent = t.text.sliceBytes(ast.lineBegin(t.text, at: begin), endPos: start)
+	let before = hoistWords(t, from: start, until: begin, before: true)
+	let after = hoistWords(t, from: extent.until as Count, until: ast.lineAfter(t.text, at: begin), before: false)
+	if before == HoistWord.misplaced or after == HoistWord.misplaced or not factory and (before == HoistWord.conditional or after == HoistWord.conditional) 'unbound'
+		return diag.Fix.none()
+	end 'unbound'
+	let name = unusedName(locals, ids: ids, base: base, skip: skip)
+	let value = t.text.sliceBytes(begin, endPos: extent.until as Count)
+	var edits = diag.FixEdits.create(0)
+	if begin == start 'statement'
+		edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: "{keyword} {name} = {value}\n{indent}{name}{use}"))
+	end 'statement' else 'operand'
+		edits.push(diag.FixEdit.insert(t.module, at: at32(start), text: "{keyword} {name} = {value}\n{indent}"))
+		edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: "{name}{use}"))
+	end 'operand'
+	return fixOf(fixKindBind, edits: edits)
+end 'bindAs'
+
+// shadowCloneFix writes `let name = name.clone()` on the line before the statement that holds the closure e, which stays in
+// scope for the rest of the block, so that e captures a clone. The clone moves into the closure, so a statement that reads
+// name after e in the same block (nameReadAfter), a line that is no statement of its own (hoistWord) and a closure whose start
+// is unknown have none.
+export function shadowCloneFix(t ast.Tree, e ast.NodeID, name String) returns diag.Fix
+	let begin = ast.exprStart(t, e: e)
+	var start = ast.lineBegin(t.text, at: begin)
+	while start < begin and t.text.byteAt(start) == tabByte 'indent'
+		start = start + 1
+	end 'indent'
+	if hoistWords(t, from: start, until: begin, before: true) == HoistWord.misplaced then return diag.Fix.none()
+	let lineStart = ast.lineBegin(t.text, at: begin)
+	let indent = t.text.sliceBytes(lineStart, endPos: start)
+	if nameReadAfter(t, name: name, at: begin, tabs: indent.byteLength()) then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(start), text: "{letKeyword} {name} = {name}.clone()\n{indent}"))
+	return fixOf(fixKindClone, edits: edits)
+end 'shadowCloneFix'
+
+// nameReadAfter is whether the word name is written after the closure that starts at the byte at, in the block of the statement
+// that holds it, which is indented by tabs: the rest of the line is the closure, and so are the lines that follow it more
+// deeply indented, and the block ends at the first line indented less.
+function nameReadAfter(t ast.Tree, name String, at Count, tabs Count) returns bool
+	var line = ast.lineAfter(t.text, at: at)
+	var inClosure = true
+	while line < t.text.byteLength() 'lines'
+		let next = ast.lineAfter(t.text, at: line)
+		var body = line
+		while body < next and t.text.byteAt(body) == tabByte 'indent'
+			body = body + 1
+		end 'indent'
+		if body >= next or t.text.byteAt(body) == newlineByte or t.text.byteAt(body) == carriageReturnByte 'blank'
+			line = next
+			continue 'lines'
+		end 'blank'
+		let depth = try body - line otherwise panic("fixes: a line starts after its indent")
+		if depth < tabs then return false
+		if depth == tabs then inClosure = false
+		if not inClosure and holdsNameWord(t.text, begin: body, until: next, word: name) then return true
+		line = next
+	end 'lines'
+	return false
+end 'nameReadAfter'
+
+// holdsNameWord is whether the text from begin until until has the word as a whole name.
+function holdsNameWord(text String, begin Count, until Count, word String) returns bool
+	let width = word.byteLength()
+	if until < begin or width > (until - begin) then return false
+	let last = try until - width otherwise panic("fixes: a word is longer than the text")
+	var i = begin
+	while i <= last 'positions'
+		let past = try i + width otherwise panic("fixes: an offset past a module")
+		if text.sliceBytes(i, endPos: past) == word and (i == begin or not isNameByte(text.byteAt(try i - 1 otherwise panic("fixes: an offset before a module")))) and (past == until or not isNameByte(text.byteAt(past))) 'found'
+			return true
+		end 'found'
+		i = try i + 1 otherwise panic("fixes: an offset past a module")
+	end 'positions'
+	return false
+end 'holdsNameWord'
+
+// hoistWords is the strongest of what the words of the text from from until until say (hoistWord), before the temporary
+// or after it.
+function hoistWords(t ast.Tree, from Count, until Count, before bool) returns HoistWord
+	var held = HoistWord.neutral
+	var at = from
+	while at < until 'words'
+		let past = ast.wordEnd(t.text, at: at)
+		if past == at 'punctuation'
+			at = at + 1
+			continue 'words'
+		end 'punctuation'
+		let word = hoistWord(t.text.sliceBytes(at, endPos: past), first: at == from, before: before)
+		if word == HoistWord.misplaced then return word
+		if word == HoistWord.conditional then held = word
+		at = past
+	end 'words'
+	return held
+end 'hoistWords'
+
+// bindingName is the name of a var that holds a value of the type named typeName: the name without its module and its
+// type arguments, its first letter lower case (`x509.X509Reader` is `x509Reader`), or `value` where that leaves no name.
+export function bindingName(typeName String) returns String
+	var first = 0 as Count
+	var until = typeName.byteLength()
+	for i in 0 upto typeName.byteLength() 'bytes'
+		let b = typeName.byteAt(i)
+		if b == dotByte 'qualified'
+			first = i + 1
+		end 'qualified' else if not isNameByte(b) 'arguments'
+			until = i
+			break 'bytes'
+		end 'arguments'
+	end 'bytes'
+	if first >= until or typeName.byteAt(first) < upperA or typeName.byteAt(first) > upperZ then return "value"
+	return "{typeName.sliceBytes(first, endPos: first + 1).toLower()}{typeName.sliceBytes(first + 1, endPos: until)}"
+end 'bindingName'
+
+function isNameByte(b Byte) returns bool
+	return b >= upperA and b <= upperZ or b >= lowerA and b <= lowerZ or b >= digit0 and b <= digit9 or b == underscoreByte
+end 'isNameByte'
+
+// unusedName is base, or base and a number from 2, the skip-th of them (from 0) that no local of locals that ids names is named.
+function unusedName(locals ast.LocalEntryList, ids ast.LocalIDList, base String, skip Count) returns String
+	var left = skip
+	var n = 1 as Count
+	while true 'candidates'
+		let name = base.clone() if n == 1 else "{base}{n}"
+		if not isLocalName(locals, ids: ids, name: name) 'unused'
+			if left == 0 then return name
+			left = left - 1
+		end 'unused'
+		n = try n + 1 otherwise panic("fixes: more names than a module holds")
+	end 'candidates'
+	panic("fixes: no unused name")
+end 'unusedName'
+
+function isLocalName(locals ast.LocalEntryList, ids ast.LocalIDList, name String) returns bool
+	for i in 0 upto ids.count() 'each'
+		if (try locals.get(ids.get(i) as Count) otherwise panic("locals: index out of range")).name == name then return true
+	end 'each'
+	return false
+end 'isLocalName'
+
+// letFieldFix declares the field that an assignment changes with var, in the module that declares its type: another
+// module's source is not the one being checked, so a field of its types has no fix.
+export function letFieldFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID, field String) returns diag.Fix
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner))
+	if not entry.hasDecl or entry.decl.module != ms.module then return diag.Fix.none()
+	let t = ms.tree()
+	match p.moduleAt(ast.modIndex(ms.module)).declAt(entry.decl.ordinal as Count) 'declared'
+		typeDecl(td) then return letFieldDeclFix(t, fields: td.fields, field: field)
+		funcDecl(_) then return diag.Fix.none()
+		constDecl(_) then return diag.Fix.none()
+		enumDecl(_) then return diag.Fix.none()
+		unionDecl(_) then return diag.Fix.none()
+		aliasDecl(_) then return diag.Fix.none()
+		interfaceDecl(_) then return diag.Fix.none()
+		extensionDecl(_) then return diag.Fix.none()
+	end 'declared'
+end 'letFieldFix'
+
+// letFieldDeclFix is the fix of the field named field among a type's field declarations: its let, which a visibility
+// word may come before.
+function letFieldDeclFix(t ast.Tree, fields ast.FieldDeclList, field String) returns diag.Fix
+	for i in 0 upto fields.count() 'each'
+		if fields.get(i).name != field then continue 'each'
+		var at = t.startOf(fields.get(i).id) as Count
+		let afterVisibility = ast.skipSpace(t.text, at: ast.wordEnd(t.text, at: at))
+		if t.text.sliceBytes(at, endPos: ast.wordEnd(t.text, at: at)) != letKeyword then at = afterVisibility
+		return letToVar(t, start: at)
+	end 'each'
+	return diag.Fix.none()
+end 'letFieldDeclFix'
+
+// mutatesSelfFix declares the receiver of the method mutable, first among its parameters. A method whose receiver is
+// already written with another convention has none: the message names no change for it.
+// forMutatesInsert is the edit that writes 'mutates ' after the 'for' that starts the statement st.
+export function forMutatesInsert(t ast.Tree, st ast.NodeID) returns diag.Fix
+	let keyword = ast.wordEnd(t.text, at: t.startOf(st) as Count)
+	let at = ast.skipSpace(t.text, at: keyword)
+	if at >= t.text.byteLength() then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(at), text: "mutates "))
+	return fixOf(fixKindForMutates, edits: edits)
+end 'forMutatesInsert'
+
+export function mutatesSelfFix(t ast.Tree, method ast.NodeID) returns diag.Fix
+	if method == 0 or t.kindOf(method) != ast.NodeKind.funcDecl then return diag.Fix.none()
+	let open = ast.openingAfter(t.text, at: t.startOf(method) as Count)
+	if open >= t.text.byteLength() then return diag.Fix.none()
+	let inside = open + 1
+	let first = ast.skipSpace(t.text, at: inside)
+	var text = "mutates self, "
+	if first < t.text.byteLength() and t.text.byteAt(first) == closeParenByte 'empty'
+		text = "mutates self"
+	end 'empty' else 'parameters'
+		let word = ast.wordEnd(t.text, at: first)
+		let second = ast.skipSpace(t.text, at: word)
+		if t.text.sliceBytes(second, endPos: ast.wordEnd(t.text, at: second)) == "self" then return diag.Fix.none()
+	end 'parameters'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(inside), text: text))
+	return fixOf(fixKindMutatesSelf, edits: edits)
+end 'mutatesSelfFix'
+
+// borrowedResultFix declares that the method lends its result, which a requirement it meets lends: 'borrowed' after the
+// 'returns' of its header, the first on the line it starts.
+export function borrowedResultFix(t ast.Tree, method ast.NodeID) returns diag.Fix
+	if method == 0 or t.kindOf(method) != ast.NodeKind.funcDecl then return diag.Fix.none()
+	let written = "{returnsKeyword} "
+	var at = t.startOf(method) as Count
+	while at < t.text.byteLength() and t.text.byteAt(at) != newlineByte 'scan'
+		let past = at + written.byteLength()
+		if past <= t.text.byteLength() and t.text.sliceBytes(at, endPos: past) == written 'returns'
+			var edits = diag.FixEdits.create(0)
+			edits.push(diag.FixEdit.insert(t.module, at: at32(past), text: "{borrowedKeyword} "))
+			return fixOf(fixKindBorrowed, edits: edits)
+		end 'returns'
+		at = at + 1
+	end 'scan'
+	return diag.Fix.none()
+end 'borrowedResultFix'
+
+// stringAppendFix is the repair for the call `place.append(value)` of a String that stands alone as a statement, on its
+// line or after the then of a match arm or a single-line if, on an assignable place: converted maxon code is repaired by fix, and a String is built here by the interpolation assigned
+// back to it, `place = "{place}{value}"`, where a literal value's text goes in as it is written. It is no fix for a call
+// in any other position, on a place that is no name, or whose text it cannot find.
+export function stringAppendFix(t ast.Tree, call ast.NodeID) returns diag.Fix
+	let callee = ast.callExprCallee(t, id: call)
+	let argsRef = ast.callExprArgsRef(t, id: call)
+	if t.kindOf(callee) != ast.NodeKind.memberExpr or t.listLen(argsRef) != 1 then return diag.Fix.none()
+	let arg = ast.argValue(t, id: t.listAt(argsRef, index: 0 as Count) as ast.NodeID)
+	let value = ast.exprExtent(t, e: arg)
+	let whole = ast.exprExtent(t, e: call)
+	if not value.isSome() or not whole.isSome() then return diag.Fix.none()
+	let valueExtent = value.unwrap()
+	let extent = whole.unwrap()
+	if not aloneOnItsLine(t, begin: extent.begin as Count, until: extent.until as Count) and not afterThen(t, begin: extent.begin as Count, until: extent.until as Count) 'notStatement'
+		return diag.Fix.none()
+	end 'notStatement'
+	// The place is the text before the member's dot, which is where a member node starts: the extent of a bare name runs on
+	// through the dotted words after it, as a qualified name's does.
+	let placeText = table.blankTrimmed(t.text.sliceBytes(ast.exprStart(t, e: ast.memberExprObj(t, id: callee)), endPos: t.startOf(callee) as Count), fromStart: false, fromEnd: true)
+	if not isDottedName(placeText) then return diag.Fix.none()
+	var part = "\{{t.text.sliceBytes(valueExtent.begin as Count, endPos: valueExtent.until as Count)}\}"
+	if t.kindOf(arg) == ast.NodeKind.strLit 'literal'
+		part = t.text.sliceBytes(nextOf(valueExtent.begin as Count), endPos: try (valueExtent.until as Count) - 1 otherwise panic("fixes: a string literal with no quotes")).clone()
+	end 'literal'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: "{placeText} = \"\{{placeText}\}{part}\""))
+	return fixOf(fixKindInterpolation, edits: edits)
+end 'stringAppendFix'
+
+// toStringFix is the repair for the call `x.toString()` of a built-in type, which has no such method: the interpolation
+// "{x}" is the one way to make the text of a value. A call that is itself the whole of an interpolated part with no format,
+// "{x.toString()}", becomes the part "{x}".
+export function toStringFix(t ast.Tree, call ast.NodeID) returns diag.Fix
+	let callee = ast.callExprCallee(t, id: call)
+	if t.kindOf(callee) != ast.NodeKind.memberExpr or t.listLen(ast.callExprArgsRef(t, id: call)) != 0 'shape'
+		return diag.Fix.none()
+	end 'shape'
+	let whole = ast.exprExtent(t, e: call)
+	if not whole.isSome() then return diag.Fix.none()
+	let extent = whole.unwrap()
+	// The receiver is the call's text before the dot of `.toString()`: a bare name's extent runs on through the dotted words
+	// after it, so the receiver's own extent does not end it.
+	let callText = t.text.sliceBytes(extent.begin as Count, endPos: extent.until as Count)
+	let tail = "{toStringMethod}()"
+	if not callText.endsWith(tail) then return diag.Fix.none()
+	var text = table.blankTrimmed(callText.sliceBytes(0, endPos: try callText.byteLength() - tail.byteLength() otherwise panic("fixes: a short call")), fromStart: false, fromEnd: true)
+	if not text.endsWith(".") then return diag.Fix.none()
+	text = table.blankTrimmed(text.sliceBytes(0, endPos: text.byteLength() - 1), fromStart: false, fromEnd: true)
+	var written = "\"\{{text}\}\""
+	if extent.begin > 0 and t.text.byteAt((extent.begin as Count) - 1) == openBraceByte and (extent.until as Count) < t.text.byteLength() and t.text.byteAt(extent.until as Count) == closeBraceByte 'part'
+		written = text.clone()
+	end 'part'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: written))
+	return fixOf(fixKindInterpolation, edits: edits)
+end 'toStringFix'
+
+// endingFix ends a value that the exit at the offset at would drop, with call, the call that ends it, written before the exit:
+// on a line of its own where the exit starts its line, and, where the exit is the handler of a try on the line
+// (`otherwise return 1`), by making the handler a block named label that ends the value and then leaves. An exit inside
+// parentheses, which a block cannot be, has no fix. A return whose own line names the value (name), as `return f(conn)`
+// does, would use it after the call has ended it, so the return's value (value) is first taken into a local that a return
+// then gives (returnedAfterFix); an exit that is not such a return has no fix.
+export function endingFix(t ast.Tree, at diag.U32, name String, call String, label String, value ast.NodeID, locals ast.LocalEntryList, ids ast.LocalIDList) returns diag.Fix
+	let start = at as Count
+	var lineStart = start
+	while lineStart > 0 'back'
+		let prev = lineStart - 1
+		if t.text.byteAt(prev) == newlineByte then break 'back'
+		lineStart = prev
+	end 'back'
+	var indentEnd = lineStart
+	while indentEnd < start and isBlank(t.text.byteAt(indentEnd)) 'indent'
+		indentEnd = nextOf(indentEnd)
+	end 'indent'
+	let indent = t.text.sliceBytes(lineStart, endPos: indentEnd).clone()
+	var edits = diag.FixEdits.create(0)
+	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
+	if before.startsWith("{ifKeyword} ") and before.endsWith(" {thenKeyword}") 'lineIf'
+		let thenAt = try indentEnd + before.byteLength() - thenKeyword.byteLength() otherwise panic("fixes: a then before its line")
+		let read = mentionsWord(t.text, from: start, until: ast.lineAfter(t.text, at: start), word: name)
+		return lineIfExitFix(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedName(locals, ids: ids, base: "{name}Result", skip: 0) if read else "")
+	end 'lineIf'
+	if mentionsWord(t.text, from: start, until: ast.lineAfter(t.text, at: start), word: name) 'used'
+		if indentEnd != start then return diag.Fix.none()
+		return returnedAfterFix(t, at: at, value: value, indent: indent, call: call, result: unusedName(locals, ids: ids, base: "{name}Result", skip: 0))
+	end 'used'
+	if indentEnd == start 'ownLine'
+		edits.push(diag.FixEdit.insert(t.module, at: at, text: "{call}\n{indent}"))
+		return fixOf(fixKindEnding, edits: edits)
+	end 'ownLine'
+	return handlerExitFix(t, at: at, indentEnd: indentEnd, indent: indent, calls: "{indent}\t{call}\n", label: label, kind: fixKindEnding, valueBegin: 0 as Count, result: "")
+end 'endingFix'
+
+// lineIfExitFix ends a value before the exit at at that is the statement of a single-line if, whose `then` starts at thenAt:
+// the if becomes its block form, named label, which holds the call that ends the value and then the exit, so that
+// `rewrite --single-line-if`, which folds a block of one statement, leaves it so. With a value, where the exit is a return
+// whose value reads the value ended, the return's value is taken into the local result first, the call follows and a return
+// gives result, where the line holds nothing past that value; an exit that reads the value any other way has no fix.
+function lineIfExitFix(t ast.Tree, at diag.U32, thenAt Count, indent String, call String, label String, value ast.NodeID, result String) returns diag.Fix
+	var edits = diag.FixEdits.create(0)
+	if result == "" 'plain'
+		edits.push(diag.FixEdit.make(t.module, begin: at32(thenAt), until: at, text: "'{label}'\n{indent}\t{call}\n{indent}\t"))
+		edits.push(diag.FixEdit.insert(t.module, at: at32(ast.lineEnd(t.text, at: at as Count)), text: "\n{indent}end '{label}'"))
+		return fixOf(fixKindEnding, edits: edits)
+	end 'plain'
+	if value == 0 or not t.text.sliceBytes(at as Count, endPos: ast.lineAfter(t.text, at: at as Count)).startsWith("{returnKeyword} ") then return diag.Fix.none()
+	let found = ast.exprExtent(t, e: value)
+	if not found.isSome() then return diag.Fix.none()
+	let extent = found.unwrap()
+	if table.blankTrimmed(t.text.sliceBytes(extent.until as Count, endPos: ast.lineAfter(t.text, at: at as Count)), fromStart: true, fromEnd: true) != "" then return diag.Fix.none()
+	edits.push(diag.FixEdit.make(t.module, begin: at32(thenAt), until: extent.begin, text: "'{label}'\n{indent}\t{letKeyword} {result} = "))
+	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "\n{indent}\t{call}\n{indent}\t{returnKeyword} {result}\n{indent}end '{label}'"))
+	return fixOf(fixKindEnding, edits: edits)
+end 'lineIfExitFix'
+
+// unusedLabel is the label of the block that a single-line if at at becomes: base for the first single-line if of its function,
+// base with its place among them from 2 for a later one, so that fixes of one round name their blocks apart, and the first
+// number past that which the module's text writes nowhere, so that a block of an earlier round keeps its name too.
+function unusedLabel(t ast.Tree, base String, at Count) returns String
+	var place = 1 as Count
+	var line = ast.lineBegin(t.text, at: at)
+	while line > 0 'lines'
+		line = ast.lineBegin(t.text, at: line - 1)
+		let text = table.blankTrimmed(t.text.sliceBytes(line, endPos: ast.lineEnd(t.text, at: line)), fromStart: true, fromEnd: true)
+		if text.startsWith("function ") or text.contains(" function ") then break 'lines'
+		if text.startsWith("{ifKeyword} ") and text.contains(" {thenKeyword} ") then place = nextOf(place)
+	end 'lines'
+	var n = place
+	var label = base.clone() if n == 1 else "{base}{n}"
+	while t.text.contains("'{label}'") 'taken'
+		n = nextOf(n)
+		label = "{base}{n}"
+	end 'taken'
+	return label
+end 'unusedLabel'
+
+// handlerExitFix writes calls, lines of their own that end at a newline, before the exit at at that is the handler of a try
+// on its line (`otherwise return 1`), by making the handler a block named label that runs them and then leaves. With a
+// valueBegin, where the value of the return starts, the value is taken into the local result first and the block returns
+// result after the calls. An exit inside parentheses or brackets, which a block cannot be, and one that is no such handler,
+// have no fix.
+function handlerExitFix(t ast.Tree, at diag.U32, indentEnd Count, indent String, calls String, label String, kind String, valueBegin Count, result String) returns diag.Fix
+	let start = at as Count
+	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
+	if not before.endsWith(otherwiseKeyword) then return diag.Fix.none()
+	var lineEnd = start
+	var opens = 0 as Count
+	var closes = 0 as Count
+	while lineEnd < t.text.byteLength() and t.text.byteAt(lineEnd) != newlineByte and t.text.byteAt(lineEnd) != carriageReturnByte 'rest'
+		let b = t.text.byteAt(lineEnd)
+		if b == openParenByte or b == openBracketByte 'open'
+			opens = nextOf(opens)
+		end 'open' else if b == closeParenByte or b == closeBracketByte 'close'
+			closes = nextOf(closes)
+		end 'close'
+		lineEnd = nextOf(lineEnd)
+	end 'rest'
+	if closes > opens then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	if valueBegin > start 'bound'
+		edits.push(diag.FixEdit.make(t.module, begin: at, until: at32(valueBegin), text: "'{label}'\n{indent}\t{letKeyword} {result} = "))
+		edits.push(diag.FixEdit.insert(t.module, at: at32(lineEnd), text: "\n{calls}{indent}\treturn {result}\n{indent}end '{label}'"))
+		return fixOf(kind.clone(), edits: edits)
+	end 'bound'
+	edits.push(diag.FixEdit.insert(t.module, at: at, text: "'{label}'\n{calls}{indent}\t"))
+	edits.push(diag.FixEdit.insert(t.module, at: at32(lineEnd), text: "\n{indent}end '{label}'"))
+	return fixOf(kind.clone(), edits: edits)
+end 'handlerExitFix'
+
+// returnedAfterFix ends a value that the value of the return at at reads: the value is bound to the local result, which the
+// call that ends the value follows and a return then gives, where the line of the return holds nothing but that return.
+function returnedAfterFix(t ast.Tree, at diag.U32, value ast.NodeID, indent String, call String, result String) returns diag.Fix
+	if value == 0 then return diag.Fix.none()
+	let found = ast.exprExtent(t, e: value)
+	if not found.isSome() then return diag.Fix.none()
+	let extent = found.unwrap()
+	if table.blankTrimmed(t.text.sliceBytes(extent.until as Count, endPos: ast.lineAfter(t.text, at: at as Count)), fromStart: true, fromEnd: true) != "" 'more'
+		return diag.Fix.none()
+	end 'more'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: at, until: extent.begin, text: "let {result} = "))
+	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "\n{indent}{call}\n{indent}return {result}"))
+	return fixOf(fixKindEnding, edits: edits)
+end 'returnedAfterFix'
+
+// mentionsWord is whether the text from from until until holds word as a word of its own.
+function mentionsWord(text String, from Count, until Count, word String) returns bool
+	var at = from
+	while at < until 'words'
+		let past = ast.wordEnd(text, at: at)
+		if past == at 'punctuation'
+			at = nextOf(at)
+			continue 'words'
+		end 'punctuation'
+		if text.sliceBytes(at, endPos: past) == word then return true
+		at = past
+	end 'words'
+	return false
+end 'mentionsWord'
+
+function nextOf(at Count) returns Count
+	return try at + 1 otherwise panic("fixes: an offset past a module")
+end 'nextOf'
+
+// discardFix removes the discard s of a value that already exists, which does nothing: the line it stands alone on or, as the
+// action of a match arm, the statement, which becomes the 'break' that leaves the match. A discard that is the one
+// statement of its block, which may not be empty, or that shares its line otherwise, has none.
+function discardFix(t ast.Tree, s ast.NodeID, inArm bool, sole bool) returns diag.Fix
+	let found = ast.exprExtent(t, e: ast.discardStmtValue(t, id: s))
+	if not found.isSome() then return diag.Fix.none()
+	let begin = t.startOf(s) as Count
+	let until = found.unwrap().until as Count
+	var edits = diag.FixEdits.create(0)
+	if inArm 'arm'
+		edits.push(diag.FixEdit.make(t.module, begin: at32(begin), until: at32(until), text: "break"))
+		return fixOf(fixKindDiscard, edits: edits)
+	end 'arm'
+	if sole or not aloneOnItsLine(t, begin: begin, until: until) then return diag.Fix.none()
+	edits.push(diag.FixEdit.make(t.module, begin: at32(ast.lineBegin(t.text, at: begin)), until: at32(ast.lineAfter(t.text, at: until)), text: ""))
+	return fixOf(fixKindDiscard, edits: edits)
+end 'discardFix'
+
+// aloneOnItsLine is whether only blanks stand on the line of the text from begin until until, before and after it.
+function aloneOnItsLine(t ast.Tree, begin Count, until Count) returns bool
+	var at = begin
+	while at > 0 'before'
+		let prev = at - 1
+		let b = t.text.byteAt(prev)
+		if b == newlineByte then break 'before'
+		if not isBlank(b) then return false
+		at = prev
+	end 'before'
+	at = until
+	while at < t.text.byteLength() and t.text.byteAt(at) != newlineByte 'after'
+		if not isBlank(t.text.byteAt(at)) then return false
+		at = nextOf(at)
+	end 'after'
+	return true
+end 'aloneOnItsLine'
+
+// afterThen is whether the text from begin until until ends its line and follows the 'then' on it of a match arm or of a
+// single-line if.
+function afterThen(t ast.Tree, begin Count, until Count) returns bool
+	let line = ast.lineBegin(t.text, at: begin)
+	let before = table.blankTrimmed(t.text.sliceBytes(line, endPos: begin), fromStart: false, fromEnd: true)
+	if not before.endsWith(" {thenKeyword}") or not aloneOnItsLine(t, begin: line, until: until) then return false
+	return true
+end 'afterThen'
+
+function isBlank(b Byte) returns bool
+	return b == tabByte or b == spaceByte or b == carriageReturnByte
+end 'isBlank'
+
+// isDottedName is whether text is names joined by dots: a local, a field of one, or a static field of a type.
+function isDottedName(text String) returns bool
+	if text.byteLength() == 0 then return false
+	for i in 0 upto text.byteLength() 'each'
+		let b = text.byteAt(i)
+		let word = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95 or b == 46
+		if not word then return false
+	end 'each'
+	return true
+end 'isDottedName'
+
+// endsDeclFix declares the type td Ends, after the interfaces it implements or its name and type parameters, and writes its
+// finish last in its body, with a line of its body for each call: what E3956 asks of a service's state that cannot be
+// dropped. A type with no end label has none.
+function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList) returns diag.Fix
+	if td.endRef == 0 then return diag.Fix.none()
+	let start = t.startOf(td.id) as Count
+	var lineEnd = start
+	while lineEnd < t.text.byteLength() and t.text.byteAt(lineEnd) != newlineByte and t.text.byteAt(lineEnd) != carriageReturnByte 'header'
+		lineEnd = nextOf(lineEnd)
+	end 'header'
+	var at = lineEnd
+	if td.whereList.count() > 0 'where'
+		let clause = " where "
+		var scan = start
+		var past = clause.byteLength()
+		past = past + scan
+		while past <= lineEnd 'scan'
+			if t.text.sliceBytes(scan, endPos: past) == clause 'found'
+				at = scan
+				break 'scan'
+			end 'found'
+			scan = nextOf(scan)
+			past = nextOf(past)
+		end 'scan'
+	end 'where'
+	let named = ", Ends" if td.conforms != 0 else " implements Ends"
+	var endLine = t.startOf(td.endRef) as Count
+	while endLine > 0 and t.text.byteAt(endLine - 1) != newlineByte 'back'
+		endLine = endLine - 1
+	end 'back'
+	var indentEnd = endLine
+	while isBlank(t.text.byteAt(indentEnd)) 'indent'
+		indentEnd = nextOf(indentEnd)
+	end 'indent'
+	let indent = "{t.text.sliceBytes(endLine, endPos: indentEnd)}\t"
+	var body = ""
+	for call in calls 'calls'
+		body = "{body}{indent}\t{call}\n"
+	end 'calls'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(at), text: named))
+	edits.push(diag.FixEdit.insert(t.module, at: at32(endLine), text: "\n{indent}function finish(consumes self)\n{body}{indent}end 'finish'\n"))
+	return fixOf(fixKindEnds, edits: edits)
+end 'endsDeclFix'
+
+// serviceHeaderFix writes `service` for the `type` that opens the declaration of the type that ref names, where a file of
+// the program declares it: a type of the library or of the runtime is no file that a fix may edit.
+function serviceHeaderFix(p ast.Project, ref ast.DeclRef) returns diag.Fix
+	if ref.module == diag.stdlibID or ast.isLibraryModule(p, modID: ref.module) or ast.isRuntimeModule(p, modID: ref.module) 'notProgram'
+		return diag.Fix.none()
+	end 'notProgram'
+	for declaring in p.modules 'modules'
+		if declaring.id == ref.module 'declares'
+			return serviceHeaderEdit(declaring.tree, nameAt: declaring.tree.reportStartOf(ast.declNodeID(p, ref: ref)) as Count)
+		end 'declares'
+	end 'modules'
+	return diag.Fix.none()
+end 'serviceHeaderFix'
+
+// serviceHeaderEdit is the fix that writes `service` for the word `type` before the name at nameAt in the text of t, and is no
+// fix where that word does not stand there.
+function serviceHeaderEdit(t ast.Tree, nameAt Count) returns diag.Fix
+	var wordEnd = nameAt
+	while wordEnd > 0 and isBlank(t.text.byteAt(wordEnd - 1)) 'blanks'
+		wordEnd = wordEnd - 1
+	end 'blanks'
+	let wordStart = try wordEnd - typeKeyword.byteLength() otherwise return diag.Fix.none()
+	if t.text.sliceBytes(wordStart, endPos: wordEnd) != typeKeyword then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: at32(wordStart), until: at32(wordEnd), text: serviceKeyword.clone()))
+	return fixOf(fixKindService, edits: edits)
+end 'serviceHeaderEdit'
+
+// boundFix gives the type parameter named param the bound in the where clause of the function or the type declared at decl,
+// a type parameter of its own or, for a function, of the type it is a method of: what "add the bound 'where T implements
+// Copyable'" asks for.
+export function boundFix(t ast.Tree, decl ast.NodeID, param String, bound String) returns diag.Fix
+	if decl == 0 or not (t.kindOf(decl) == ast.NodeKind.funcDecl or t.kindOf(decl) == ast.NodeKind.typeDecl or t.kindOf(decl) == ast.NodeKind.unionDecl) 'noHeader'
+		return diag.Fix.none()
+	end 'noHeader'
+	match consumes ast.boundPlace(t.text, at: t.startOf(decl) as Count, param: param) 'place'
+		some(place) then return fixOf(fixKindBound, edits: boundEdits(t, place: place, param: param, bound: bound))
+		none then return diag.Fix.none()
+	end 'place'
+end 'boundFix'
+
+function boundEdits(t ast.Tree, place ast.BoundPlace, param String, bound String) returns diag.FixEdits
+	var edits = diag.FixEdits.create(0)
+	match place.form 'form'
+		newClause then edits.push(diag.FixEdit.insert(t.module, at: at32(place.at), text: " where {param} implements {bound}"))
+		newConstraint then edits.push(diag.FixEdit.insert(t.module, at: at32(place.at), text: ", {param} implements {bound}"))
+		moreBounds then edits.push(moreBoundsEdit(t, place: place, bound: bound))
+	end 'form'
+	return edits
+end 'boundEdits'
+
+// Copyable includes Droppable, so a constraint that gains Copyable gives up its Droppable for it rather than naming both.
+let copyableBound = "Copyable"
+
+let droppableBound = "Droppable"
+
+// moreBoundsEdit adds bound to the constraint of the parameter's own that place names: in place of the bound it includes
+// where the constraint names that one, and after its last bound otherwise.
+function moreBoundsEdit(t ast.Tree, place ast.BoundPlace, bound String) returns diag.FixEdit
+	if bound == copyableBound 'stronger'
+		var before = place.from
+		while before < place.at 'words'
+			let i = before + 1
+			let past = try i + droppableBound.byteLength() otherwise panic("fixes: an offset past a module")
+			if past <= place.at and isBlank(t.text.byteAt(before)) and (past == place.at or isBlank(t.text.byteAt(past))) and holdsAt(t.text, at: i, word: droppableBound) 'included'
+				return diag.FixEdit.make(t.module, begin: at32(i), until: at32(past), text: bound.clone())
+			end 'included'
+			before = i
+		end 'words'
+	end 'stronger'
+	return diag.FixEdit.insert(t.module, at: at32(place.at), text: " and {bound}")
+end 'moreBoundsEdit'
+
+// requiresServiceFix declares the interface iface as requiring service, at the end of the first line of its declaration,
+// after its extends and where clauses, in the module of the program that declares it: what E3221 names for a holder that
+// calls through it. An interface of the library or the runtime is not the program's to change.
+export function requiresServiceFix(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns diag.Fix
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface))
+	if not entry.hasDecl or entry.requiresService then return diag.Fix.none()
+	let m = ast.modIndex(entry.decl.module)
+	if p.moduleAt(m).isLibrary or p.moduleAt(m).isRuntime or p.moduleAt(m).isCompiler then return diag.Fix.none()
+	match p.moduleAt(m).declAt(entry.decl.ordinal as Count) 'declared'
+		interfaceDecl(d) then return requiresServiceHeaderFix(p.moduleAt(m).tree, decl: d.id)
+		typeDecl(_) then return diag.Fix.none()
+		funcDecl(_) then return diag.Fix.none()
+		constDecl(_) then return diag.Fix.none()
+		enumDecl(_) then return diag.Fix.none()
+		unionDecl(_) then return diag.Fix.none()
+		aliasDecl(_) then return diag.Fix.none()
+		extensionDecl(_) then return diag.Fix.none()
+	end 'declared'
+end 'requiresServiceFix'
+
+// requiresServiceHeaderFix writes 'requires service' at the end of the header of the interface declared at decl, before a
+// comment that ends the line.
+function requiresServiceHeaderFix(t ast.Tree, decl ast.NodeID) returns diag.Fix
+	var at = t.startOf(decl) as Count
+	let size = t.text.byteLength()
+	while at < size and t.text.byteAt(at) != newlineByte and not holdsAt(t.text, at: at, word: "//") 'header'
+		at = at + 1
+	end 'header'
+	while at > 0 and (t.text.byteAt(at - 1) == spaceByte or t.text.byteAt(at - 1) == tabByte or t.text.byteAt(at - 1) == carriageReturnByte) 'blank'
+		at = at - 1
+	end 'blank'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(t.module, at: at32(at), text: " {fixKindRequiresService}"))
+	return fixOf(fixKindRequiresService, edits: edits)
+end 'requiresServiceHeaderFix'

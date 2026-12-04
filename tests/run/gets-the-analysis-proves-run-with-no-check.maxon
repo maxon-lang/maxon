@@ -1,0 +1,131 @@
+// Where the analysis proves the index of a get or a set of an Array or a FixedArray inside the array, the element is read
+// or written with no check: in a counted for, under a guard, in a while loop that requires an invariant, at a midpoint,
+// through a record held in place, a byte, a String, a fixed array and an element passed to be changed.
+typealias Counts = Array with Count
+
+typealias Four = FixedArray with 4 Count
+
+typealias Points = Array with Point
+
+typealias Strings = Array with String
+
+type Point
+	var x as Count
+	var y as Count
+
+	static function make(x Count, y Count) returns Point
+		return Point{x: x, y: y}
+	end 'make'
+end 'Point'
+
+function bump(mutates n Count)
+	n = try n + 1 otherwise panic("bump overflowed")
+end 'bump'
+
+function doubled(mutates xs Counts) returns Count
+	var total = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		xs.set(i, value: try xs.get(i) * 2 otherwise panic("doubled overflowed"))
+		total = try total + xs.get(i) otherwise panic("total overflowed")
+	end 'each'
+	return total
+end 'doubled'
+
+function neighbours(xs Counts, i Count) returns Count
+	if i < xs.count() 'inside'
+		let here = xs.get(i)
+		if i + 1 < xs.count() then return try here + xs.get(i + 1) otherwise panic("sum overflowed")
+		return here
+	end 'inside'
+	return 0
+end 'neighbours'
+
+function reverse(mutates ys Counts)
+	if ys.count() < 2 then return
+	var lo = 0 as Count
+	var hi = ys.count()
+	hi = hi - 1
+	while lo < hi requires hi < ys.count() 'swap'
+		let a = ys.get(lo)
+		ys.set(lo, value: ys.get(hi))
+		ys.set(hi, value: a)
+		lo = lo + 1
+		hi = hi - 1
+	end 'swap'
+end 'reverse'
+
+function search(xs Counts, wanted Count) returns Count
+	var lo = 0 as Count
+	var hi = xs.count()
+	while lo < hi requires hi <= xs.count() 'halve'
+		let mid = lo + (hi - lo) / 2
+		if xs.get(mid) < wanted 'below'
+			lo = mid + 1
+		end 'below' else 'atOrAbove'
+			hi = mid
+		end 'atOrAbove'
+	end 'halve'
+	return lo
+end 'search'
+
+function moved(mutates points Points) returns Count
+	var total = 0 as Count
+	for i in 0 upto points.count() 'each'
+		points.get(i).x = points.get(i).y
+		bump(points.get(i).y)
+		total = try total + points.get(i).x + points.get(i).y otherwise panic("total overflowed")
+	end 'each'
+	return total
+end 'moved'
+
+function shouted(mutates bytes ByteArray, mutates words Strings) returns String
+	for i in 0 upto bytes.count() 'bytes'
+		let b = bytes.get(i)
+		if b >= 97 and b <= 122 then bytes.set(i, value: b - 32)
+	end 'bytes'
+	for i in 0 upto words.count() 'words'
+		words.set(i, value: "{words.get(i)}!")
+	end 'words'
+	var text = String.from(bytes)
+	for i in 0 upto words.count() 'join'
+		text = "{text} {words.get(i)}"
+	end 'join'
+	return text
+end 'shouted'
+
+function fixedSum() returns Count
+	var four = Four.create()
+	var total = 0 as Count
+	for i in 0 upto countof(Four) 'fill'
+		four.set(i, value: i + 1)
+		bump(four.get(i))
+		total = try total + four.get(i) otherwise panic("total overflowed")
+	end 'fill'
+	return total
+end 'fixedSum'
+
+function main() returns ExitCode
+	var xs = Counts.create(0)
+	for k in 1 upto 6 'fill'
+		xs.push(k)
+	end 'fill'
+	let total = doubled(xs)
+	reverse(xs)
+	var points = Points.create(0)
+	points.push(Point.make(0, y: 1))
+	points.push(Point.make(0, y: 5))
+	var bytes = "abc".toByteArray()
+	var words = Strings.create(0)
+	words.push("hi")
+	words.push("yo")
+	var sorted = Counts.create(0)
+	for k in 0 upto 5 'sorted'
+		sorted.push(k * 2 + 1)
+	end 'sorted'
+	print("{total} {try xs.get(0) otherwise panic("xs: index out of range")}{try xs.get(4) otherwise panic("xs: index out of range")} {neighbours(xs, i: 1)} {neighbours(xs, i: 4)} {search(sorted, wanted: 5)} {search(sorted, wanted: 10)}\n")
+	print("{moved(points)} {shouted(bytes, words: words)} {fixedSum()}\n")
+	return 0
+end 'main'
+
+//> 30 102 14 2 2 5
+//> 14 ABC hi! yo! 14

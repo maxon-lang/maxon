@@ -1,0 +1,656 @@
+// Interrupts, Go's os/signal: a watch of a set of signals (osInterruptWatch) takes each of them from the system for as long as it
+// lives, as a pending bit of its own that next takes the lowest of, take takes all of, and a posted record armed on it is queued by.
+// Nothing is installed until the first watch of a signal: a program that watches nothing keeps the system's default, and dies by
+// the signal as it did. The first watch of a signal makes rt.interruptHandler (maxon-bin/backend/interrupt.maxon) its action and keeps the
+// action it found, which the last cancel of the signal gives back, so a signal the program was started with ignored is ignored again,
+// but for a signal found with its default action where that default ignores it (SIGWINCH, SIGCONT, SIGIO, SIGINFO), whose handler
+// stays and drops what no watch has (handlerKept: giving such a signal its default while it comes can kill a process on macOS);
+// on Windows the handler is the console's control handler, installed once for the life of the process, which answers only the
+// events whose number a watch has (Go's 2 for Ctrl-C and Ctrl-Break, 15 for a close of the console, a logoff and a shutdown) and
+// leaves the others to the system's default.
+//
+// THE HUB. One record for the process, made by the first watch and kept for good (keep: no box of the program's, which the leak
+// check counts not), as Go keeps its signal queue: a handler may still run on another thread after the last cancel, and the wake it
+// writes must never reach an fd or a key that is another's by then. The handler stores 1 in the hub's word of the signal and wakes
+// the hub's event entry, a user entry's eventfd on Linux, a pipe's write end on macOS, a packet keyed by a user entry on Windows: one
+// wake, no lock, no allocation, on whatever thread the system ran it on. The hub's green thread, which runs from the first watch to
+// the last cancel, waits on that entry, takes every word that is set, and gives each signal to every watch of it under the hub's
+// lock: a bit of the watch's pending set, a kick of the watch's own entry that a next parked there wakes by, and the queue of the
+// record the watch is armed with. Parked, the hub is one event waiter of the scheduler, so a program that waits for nothing but a
+// signal is no deadlock (exit 92), and it ends with the last cancel, so a program that watches nothing more is held to the deadlock
+// again; a parked green thread keeps nothing alive, so a watch does not keep a program running past main's return.
+//
+// A watch's word is its record, which the library holds until it cancels it; its holds are the library's and each posted record's
+// that names it, which gives its hold back as it starts. Everything of a watch, its link on the hub's list and its pending set
+// among them, is read and written under the hub's lock.
+
+// The hub's words of the runtime's own, after those the handler reads (interruptPendingOffset to interruptWatchedOffset): the
+// lock, the list of the watches, the hub's green thread (0 while none runs), whether the last cancel is ending it, the pipe's read
+// end (macOS), whether the console's control handler is installed (Windows), a scratch record that a watch builds an action in under
+// the lock, the buffer the hub's green thread drains the pipe into without it, the set of the signals whose handler is kept installed
+// with no watch (actionGivenBack), the count of the watches of each signal, and the action found at each signal's first watch.
+let hubLockOffset = 280 as Count
+
+let hubWatchesOffset = 288 as Count
+
+let hubGreenOffset = 296 as Count
+
+let hubEndingOffset = 304 as Count
+
+let hubReaderOffset = 312 as Count
+
+let hubConsoleOffset = 320 as Count
+
+let hubScratchOffset = 328 as Count
+
+let hubScratchBytes = 64 as Count
+
+let hubDrainOffset = 392 as Count
+
+let hubDrainBytes = 64 as Count
+
+let hubKeptOffset = 456 as Count
+
+let hubCountsOffset = 512 as Count
+
+let hubActionsOffset = 768 as Count
+
+// hubActionBytes is the room of each signal's action that the hub keeps, the larger struct sigaction of the two systems.
+let hubActionBytes = 32 as Count
+
+let hubBytes = 1792 as Count
+
+// What the scheduler's word of the hub holds before the first watch has made it, and while it does.
+let hubNone = 0 as Count
+
+let hubMaking = 1 as Count
+
+// A watch: its link on the hub's list, its set, its pending set, its event entry, the record it is armed with or whose message is
+// posted and not started (or 0), which of the two that record is, and its holds.
+let sigWatchNextOffset = 0 as Count
+
+let sigWatchMaskOffset = 8 as Count
+
+let sigWatchPendingOffset = 16 as Count
+
+let sigWatchEntryOffset = 24 as Count
+
+let sigWatchRecordOffset = 32 as Count
+
+let sigWatchStateOffset = 40 as Count
+
+let sigWatchHoldsOffset = 48 as Count
+
+let sigWatchBytes = 56 as Count
+
+let sigWatchArmed = 0 as Count
+
+let sigWatchPosted = 1 as Count
+
+// What osInterruptWatch gives where the host refused an action, and osInterruptNext where the deadline passed and where the
+// coroutine was cancelled.
+let interruptRefused = 0xFFFFFFFFFFFFFFFF as Count
+
+let interruptExpired = 0 as Count
+
+let interruptCancelled = 0xFFFFFFFFFFFFFFFF as Count
+
+// What osProcessConsoleBreak gives: the system took the event, or refused it.
+let consoleBreakTaken = 0 as Count
+
+let consoleBreakRefused = 1 as Count
+
+// signalBit is the bit of a signal's number in a set.
+function signalBit(signal Count) returns Count
+	return try (1 as Count) shl signal otherwise panic("a signal's number past a word")
+end 'signalBit'
+
+// signalSetBit is the bit of a signal's number in the system's set of signals (a sigset_t), which has none for 0.
+function signalSetBit(signal Count) returns Count
+	return signalBit(signal) shr 1
+end 'signalSetBit'
+
+// pendingWordOffset is where the hub holds the word of a signal's number that the handler stores in.
+function pendingWordOffset(signal Count) returns Count
+	return __Raw.wrappingAdd(interruptPendingOffset, right: try signal * wordBytes otherwise panic("a signal's number past memory"))
+end 'pendingWordOffset'
+
+function signalCountOffset(signal Count) returns Count
+	return __Raw.wrappingAdd(hubCountsOffset, right: try signal * wordBytes otherwise panic("a signal's number past memory"))
+end 'signalCountOffset'
+
+function signalActionOffset(signal Count) returns Count
+	return __Raw.wrappingAdd(hubActionsOffset, right: try signal * hubActionBytes otherwise panic("a signal's number past memory"))
+end 'signalActionOffset'
+
+// runtimeSignals is the set of the signals that are the runtime's own, which no watch may take: the library refuses them first.
+function runtimeSignals() returns Count
+	#if os(Linux)
+		return signalBit(0) or signalBit(linuxSigpipe) or signalBit(linuxSigchld) or signalBit(linuxSigurg) or signalBit(linuxSigsegv) or signalBit(linuxSigbus) or signalBit(linuxSigfpe) or signalBit(linuxSigkill) or signalBit(linuxSigstop)
+	#endif
+	#if os(macOS)
+		return signalBit(0) or signalBit(macosSigpipe) or signalBit(macosSigchld) or signalBit(macosSigurg) or signalBit(macosSigsegv) or signalBit(macosSigbus) or signalBit(macosSigfpe) or signalBit(macosSigkill) or signalBit(macosSigstop)
+	#endif
+	#if os(Windows)
+		return not (signalBit(interruptConsoleSignal) or signalBit(interruptCloseSignal))
+	#endif
+end 'runtimeSignals'
+
+// requireWatchable panics on a set that names a signal no watch may take, or a number past the hub's.
+function requireWatchable(mask Count)
+	if (mask shr interruptSignalLimit) != 0 then panic("a watch of interrupts names a signal past the last the runtime takes")
+	if (mask and runtimeSignals()) != 0 then panic("a watch of interrupts names a signal that is the runtime's own")
+end 'requireWatchable'
+
+// interruptHandlerAddress is the address of rt.interruptHandler, which the entry keeps in the main thread's context. A program built
+// by a compiler that emits no handler has 0 there, and no way to name a watch either: such a compiler knows no interruptWatch.
+function interruptHandlerAddress() returns Count
+	let handler = __Raw.loadWord(mainContext(__Raw.threadContext()), offset: contextInterruptHandlerOffset)
+	if handler == 0 then panic("a watch of interrupts in a program whose compiler emitted no interrupt handler: build it with a compiler that has interrupts")
+	return handler
+end 'interruptHandlerAddress'
+
+// hubMade is the hub, which the first caller makes.
+function hubMade() returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	while true 'made'
+		let hub = __Raw.loadAcquire(scheduler, offset: schedInterruptsOffset)
+		if hub > hubMaking then return hub
+		if hub == hubNone and __Raw.compareExchange(scheduler, offset: schedInterruptsOffset, expected: hubNone, desired: hubMaking) == hubNone 'make'
+			let made = hubMake()
+			__Raw.storeRelease(scheduler, offset: schedInterruptsOffset, value: made)
+			return made
+		end 'make'
+		greenYield()
+	end 'made'
+	return 0
+end 'hubMade'
+
+// hubMake makes the hub's record and its entry with what the handler wakes it by.
+function hubMake() returns Count
+	let hub = keep(hubBytes)
+	#if os(macOS)
+		let ends = __Raw.wrappingAdd(hub, right: hubScratchOffset)
+		if not eventPipe(ends) then panic("cannot make the pipe that interrupts wake the runtime by")
+		let reader = __Raw.loadWord(ends, offset: 0)
+		let entry = eventRegister(reader)
+		if entry == noEntry then panic("cannot register the pipe that interrupts wake the runtime by")
+		__Raw.storeWord(hub, offset: hubReaderOffset, value: reader)
+		__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(ends, offset: wordBytes))
+		__Raw.storeWord(hub, offset: interruptEntryOffset, value: entry)
+	#else
+		let entry = eventUserNew()
+		__Raw.storeWord(hub, offset: interruptEntryOffset, value: entry)
+		#if os(Windows)
+			__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedEventQueueOffset))
+		#else
+			__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(entry, offset: entryHandleOffset))
+		#endif
+	#endif
+	return hub
+end 'hubMake'
+
+// interruptsWatched is the set of the signals that a watch has, for a thread that starts (setThreadIdentity), 0 before any watch.
+function interruptsWatched(context Count) returns Count
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return 0
+	let hub = __Raw.loadAcquire(scheduler, offset: schedInterruptsOffset)
+	if hub <= hubMaking then return 0
+	return __Raw.loadAcquire(hub, offset: interruptWatchedOffset)
+end 'interruptsWatched'
+
+// osInterruptWatch watches the signals of a set, armed with a posted record or 0, and gives the word of the watch; where the host
+// refuses an action it gives interruptRefused, with nothing armed and the record dropped.
+function osInterruptWatch(mask Count, record Count) returns Count
+	requireWatchable(mask)
+	_ = interruptHandlerAddress()
+	let hub = hubMade()
+	let watch = alloc(sigWatchBytes)
+	zeroRange(watch, from: 0, count: sigWatchBytes as ZeroedBytes)
+	__Raw.storeWord(watch, offset: sigWatchMaskOffset, value: mask)
+	__Raw.storeWord(watch, offset: sigWatchEntryOffset, value: eventUserNew())
+	__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 1)
+	let listed = record != 0 and recordListed(watch, record: record)
+	hubLock(hub)
+	while __Raw.loadWord(hub, offset: hubEndingOffset) == set 'ending'
+		// The last cancel is ending the hub's green thread, which a new one may not wait beside on the hub's entry.
+		hubUnlock(hub)
+		greenYield()
+		hubLock(hub)
+	end 'ending'
+	if not actionsTaken(hub, mask: mask) 'refused'
+		var dropped = 0 as Count
+		if listed 'drop'
+			setPostedMark(record, bit: postedCancelled)
+			dropped = record
+			__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 2)
+		end 'drop'
+		let last = sigWatchLetGo(watch)
+		hubUnlock(hub)
+		if dropped != 0 then postedQueue(dropped)
+		eventUserFree(__Raw.loadWord(watch, offset: sigWatchEntryOffset))
+		if last then free(watch)
+		return interruptRefused
+	end 'refused'
+	if listed 'armed'
+		__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: record)
+		__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchArmed)
+		__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 2)
+	end 'armed'
+	__Raw.storeWord(watch, offset: sigWatchNextOffset, value: __Raw.loadWord(hub, offset: hubWatchesOffset))
+	__Raw.storeWord(hub, offset: hubWatchesOffset, value: watch)
+	if __Raw.loadWord(hub, offset: hubGreenOffset) == 0 'start'
+		let g = greenSpawn(__Raw.codeAddress("interruptHubMain"))
+		greenSetArgument(g, index: 0, value: hub)
+		__Raw.storeRelease(hub, offset: hubGreenOffset, value: g)
+		greenReady(g)
+	end 'start'
+	hubUnlock(hub)
+	return watch
+end 'osInterruptWatch'
+
+// recordListed names the watch in a posted record and lists it on its service's armed list, and says whether it did: a service
+// that has ended lists none, and the record, which names nothing, is queued at once, cancelled, so its thunk drops what it holds.
+function recordListed(watch Count, record Count) returns bool
+	setPostedMark(record, bit: postedOnInterrupt)
+	__Raw.storeWord(record, offset: postedInterruptOffset(), value: watch)
+	if armedListAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), record: record) then return true
+	clearPostedMark(record, bit: postedOnInterrupt)
+	__Raw.storeWord(record, offset: postedInterruptOffset(), value: 0)
+	postedQueue(record)
+	return false
+end 'recordListed'
+
+// actionsTaken makes the handler the action of each signal of the set that no watch has yet, under the hub's lock, as the first
+// watch of the signal, and counts the set's signals as watched once more; where the host refuses one, those it took here are given
+// back and it says so.
+function actionsTaken(hub Count, mask Count) returns bool
+	#if os(Windows)
+		if __Raw.loadWord(hub, offset: hubConsoleOffset) == unset 'install'
+			if dword(__Raw.callImport2("SetConsoleCtrlHandler", arg1: interruptHandlerAddress(), arg2: 1)) == 0 then return false
+			__Raw.storeWord(hub, offset: hubConsoleOffset, value: set)
+		end 'install'
+	#else
+		var signal = 1 as Count
+		while signal < interruptSignalLimit 'install'
+			if (mask and signalBit(signal)) != 0 and __Raw.loadWord(hub, offset: signalCountOffset(signal)) == 0 'first'
+				if not actionTaken(hub, signal: signal) 'refused'
+					actionsGivenBack(hub, mask: mask and __Raw.wrappingSub(signalBit(signal), right: 1))
+					return false
+				end 'refused'
+			end 'first'
+			signal = signal + 1
+		end 'install'
+	#endif
+	var counted = 1 as Count
+	while counted < interruptSignalLimit 'count'
+		if (mask and signalBit(counted)) != 0 then __Raw.storeWord(hub, offset: signalCountOffset(counted), value: __Raw.wrappingAdd(__Raw.loadWord(hub, offset: signalCountOffset(counted)), right: 1))
+		counted = counted + 1
+	end 'count'
+	__Raw.storeRelease(hub, offset: interruptWatchedOffset, value: __Raw.loadWord(hub, offset: interruptWatchedOffset) or mask)
+	return true
+end 'actionsTaken'
+
+// actionsGivenBack gives each signal of a set that no watch has the action found at its first watch, but keeps the handler of one
+// whose found action was the default and whose default is to ignore it (handlerKept).
+function actionsGivenBack(hub Count, mask Count)
+	#if os(Windows)
+		return
+	#else
+		var signal = 1 as Count
+		while signal < interruptSignalLimit 'restore'
+			if (mask and signalBit(signal)) != 0 and __Raw.loadWord(hub, offset: signalCountOffset(signal)) == 0 'unwatched'
+				if handlerKept(hub, signal: signal) 'kept'
+					__Raw.storeWord(hub, offset: hubKeptOffset, value: __Raw.loadWord(hub, offset: hubKeptOffset) or signalBit(signal))
+				end 'kept' else 'restored'
+					actionGivenBack(hub, signal: signal)
+				end 'restored'
+			end 'unwatched'
+			signal = signal + 1
+		end 'restore'
+	#endif
+end 'actionsGivenBack'
+
+#if os(Windows)
+#else
+	// handlerKept is whether the last cancel of a signal leaves the handler its action: where the action found at the first watch was
+	// the default and the default ignores the signal. Giving such a signal SIG_DFL back while it comes can kill a process of many
+	// threads on macOS, which Go never meets, keeping its handler for every signal; the hub drops a signal that no watch has, and an
+	// exec gives a caught signal its default, so a child is not touched by it. A signal whose default ends the process, and one found
+	// ignored, gets its action back, which a program that cancels its watch to be ended by the next Ctrl-C needs.
+	function handlerKept(hub Count, signal Count) returns bool
+		if (defaultIgnoredSignals() and signalBit(signal)) == 0 then return false
+		return foundDefault(__Raw.wrappingAdd(hub, right: signalActionOffset(signal)))
+	end 'handlerKept'
+
+	// handlerStillKept is whether the handler of a signal is its action still, which the last cancel kept (handlerKept); the first
+	// watch after it takes it as it is, and the action found before it stays the one the hub keeps.
+	function handlerStillKept(hub Count, signal Count) returns bool
+		let kept = __Raw.loadWord(hub, offset: hubKeptOffset)
+		if (kept and signalBit(signal)) == 0 then return false
+		__Raw.storeWord(hub, offset: hubKeptOffset, value: kept and not signalBit(signal))
+		return true
+	end 'handlerStillKept'
+#endif
+
+#if os(Linux)
+	// defaultIgnoredSignals is the set of the signals whose default action ignores them (Go's _SigIgn, less the stop signals).
+	function defaultIgnoredSignals() returns Count
+		return signalBit(linuxSigchld) or signalBit(linuxSigcont) or signalBit(linuxSigurg) or signalBit(linuxSigwinch)
+	end 'defaultIgnoredSignals'
+
+	// foundDefault is whether a struct sigaction is the default action.
+	function foundDefault(action Count) returns bool
+		return __Raw.loadWord(action, offset: linuxSigactionHandlerOffset) == linuxSigDefault
+	end 'foundDefault'
+
+	// actionTaken makes the handler the action of a signal, with the flags of the preemption signal's, and keeps the action it
+	// found; a signal that came before is forgotten, and the signal is let through to the running thread, which lives as long as the
+	// process (Go's ensureSigM: one thread that takes it is enough for a signal sent to the process), as a thread that starts lets
+	// every watched signal through (setThreadIdentity).
+	function actionTaken(hub Count, signal Count) returns bool
+		__Raw.storeWord(hub, offset: pendingWordOffset(signal), value: 0)
+		if not handlerStillKept(hub, signal: signal) 'install'
+			let action = __Raw.wrappingAdd(hub, right: hubScratchOffset)
+			__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: interruptHandlerAddress())
+			__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: linuxPreemptActionFlags)
+			__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
+			__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)
+			let found = __Raw.wrappingAdd(hub, right: signalActionOffset(signal))
+			if failed(__Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: action, arg3: found, arg4: linuxSignalMaskBytes)) then return false
+		end 'install'
+		var through = signalSetBit(signal)
+		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.addressOf(through), arg3: 0, arg4: linuxSignalMaskBytes)
+		return true
+	end 'actionTaken'
+
+	function actionGivenBack(hub Count, signal Count)
+		_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalActionOffset(signal)), arg3: 0, arg4: linuxSignalMaskBytes)
+	end 'actionGivenBack'
+#endif
+
+#if os(macOS)
+	// defaultIgnoredSignals is the set of the signals whose default action ignores them (Go's _SigIgn, less the stop signals).
+	function defaultIgnoredSignals() returns Count
+		return signalBit(macosSigurg) or signalBit(macosSigcont) or signalBit(macosSigchld) or signalBit(macosSigio) or signalBit(macosSigwinch) or signalBit(macosSiginfo)
+	end 'defaultIgnoredSignals'
+
+	// foundDefault is whether a struct sigaction is the default action.
+	function foundDefault(action Count) returns bool
+		return __Raw.loadWord(action, offset: macosSigactionHandlerOffset) == macosSigDefault
+	end 'foundDefault'
+
+	// actionTaken is Linux's, through libSystem's sigaction, which supplies the trampoline, and pthread_sigmask.
+	function actionTaken(hub Count, signal Count) returns bool
+		__Raw.storeWord(hub, offset: pendingWordOffset(signal), value: 0)
+		if not handlerStillKept(hub, signal: signal) 'install'
+			let action = __Raw.wrappingAdd(hub, right: hubScratchOffset)
+			__Raw.storeWord(action, offset: macosSigactionHandlerOffset, value: interruptHandlerAddress())
+			__Raw.storeWord32(action, offset: macosSigactionMaskOffset, value: 0)
+			__Raw.storeWord32(action, offset: macosSigactionFlagsOffset, value: macosPreemptActionFlags)
+			let found = __Raw.wrappingAdd(hub, right: signalActionOffset(signal))
+			if intResult(__Raw.callImport3("sigaction", arg1: signal, arg2: action, arg3: found)) != 0 then return false
+		end 'install'
+		var through = signalSetBit(signal)
+		_ = __Raw.callImport3("pthread_sigmask", arg1: macosSigUnblock, arg2: __Raw.addressOf(through), arg3: noOldMask)
+		return true
+	end 'actionTaken'
+
+	function actionGivenBack(hub Count, signal Count)
+		_ = __Raw.callImport3("sigaction", arg1: signal, arg2: __Raw.wrappingAdd(hub, right: signalActionOffset(signal)), arg3: noOldAction)
+	end 'actionGivenBack'
+#endif
+
+function hubLock(hub Count)
+	spinLock(hub, offset: hubLockOffset)
+end 'hubLock'
+
+function hubUnlock(hub Count)
+	spinUnlock(hub, offset: hubLockOffset)
+end 'hubUnlock'
+
+// hubOf is the hub of a watch, which is made.
+function hubOf() returns Count
+	return __Raw.loadAcquire(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), offset: schedInterruptsOffset)
+end 'hubOf'
+
+// sigWatchLetGo takes one off a watch's holds, under the hub's lock, and says whether that was the last.
+function sigWatchLetGo(watch Count) returns bool
+	let holds = __Raw.wrappingSub(__Raw.loadWord(watch, offset: sigWatchHoldsOffset), right: 1)
+	__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: holds)
+	return holds == 0
+end 'sigWatchLetGo'
+
+// interruptHubMain is the hub's green thread, the hub its argument: until the last cancel takes it off the hub, it waits for a
+// wake of the hub's entry, takes the signals that came and gives them to the watches.
+function interruptHubMain(g Count) returns Count
+	let hub = greenArgument(g, index: 0)
+	let entry = __Raw.loadWord(hub, offset: interruptEntryOffset)
+	while __Raw.loadAcquire(hub, offset: hubGreenOffset) == g 'wakes'
+		_ = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
+		#if os(macOS)
+			hubPipeDrained(hub)
+		#endif
+		hubDelivers(hub)
+	end 'wakes'
+	return 0
+end 'interruptHubMain'
+
+#if os(macOS)
+	// hubPipeDrained reads the pipe that the handler writes a byte to for each signal until it is empty, before the words are taken,
+	// so that a signal after the drain writes a byte that the edge-triggered entry reports anew. It reads into a buffer of its own,
+	// since it holds no lock and a watch builds an action in the scratch record under it. The read end does not wait: EAGAIN is the
+	// pipe emptied, and EINTR, a signal that broke the read off, reads again.
+	function hubPipeDrained(hub Count)
+		let reader = __Raw.loadWord(hub, offset: hubReaderOffset)
+		let buffer = __Raw.wrappingAdd(hub, right: hubDrainOffset)
+		var reading = true
+		while reading 'drain'
+			let got = sysRead(reader, buffer: buffer, length: hubDrainBytes)
+			reading = interrupted(got) if failed(got) else got > 0
+		end 'drain'
+	end 'hubPipeDrained'
+#endif
+
+// hubDelivers takes every signal's word that the handler set and gives each signal that came to every watch of it.
+function hubDelivers(hub Count)
+	var came = 0 as Count
+	var signal = 1 as Count
+	while signal < interruptSignalLimit 'words'
+		if __Raw.loadAcquire(hub, offset: pendingWordOffset(signal)) != 0 and __Raw.atomicExchange(hub, offset: pendingWordOffset(signal), value: 0) != 0 then came = came or signalBit(signal)
+		signal = signal + 1
+	end 'words'
+	if came == 0 then return
+	hubLock(hub)
+	var watch = __Raw.loadWord(hub, offset: hubWatchesOffset)
+	while watch != 0 'watches'
+		let given = came and __Raw.loadWord(watch, offset: sigWatchMaskOffset)
+		if given != 0 then watchGiven(watch, signals: given)
+		watch = __Raw.loadWord(watch, offset: sigWatchNextOffset)
+	end 'watches'
+	hubUnlock(hub)
+end 'hubDelivers'
+
+// watchGiven gives a watch signals that came, under the hub's lock: they join its pending set, a next parked on its entry is woken,
+// and the record it is armed with is queued.
+function watchGiven(watch Count, signals Count)
+	__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: __Raw.loadWord(watch, offset: sigWatchPendingOffset) or signals)
+	watchPosts(watch)
+	eventKick(__Raw.loadWord(watch, offset: sigWatchEntryOffset))
+end 'watchGiven'
+
+// watchPosts queues the record a watch is armed with, under the hub's lock, where it has one armed.
+function watchPosts(watch Count)
+	let record = __Raw.loadWord(watch, offset: sigWatchRecordOffset)
+	if record == 0 or __Raw.loadWord(watch, offset: sigWatchStateOffset) != sigWatchArmed then return
+	__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchPosted)
+	postedQueue(record)
+end 'watchPosts'
+
+// osInterruptNext parks the running green thread until a signal of a watch is pending, takes the lowest and gives its number;
+// interruptExpired where the milliseconds (0 for none) passed first and interruptCancelled where the coroutine was cancelled.
+function osInterruptNext(watch Count, ms Count) returns Count
+	let hub = hubOf()
+	let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
+	var deadline = eventNoDeadline
+	if ms != 0 then deadline = eventDeadline(try ms * nanosPerMilli otherwise panic("a deadline past the end of the clock"))
+	while true 'next'
+		hubLock(hub)
+		let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
+		if pending != 0 'taken'
+			let signal = lowestSignal(pending)
+			__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: __Raw.wrappingSub(pending, right: signalBit(signal)))
+			hubUnlock(hub)
+			return signal
+		end 'taken'
+		hubUnlock(hub)
+		let status = eventWait(entry, mode: eventRead, deadline: deadline)
+		if status == eventExpired then return interruptExpired
+		if status == eventCancelled then return interruptCancelled
+		if status == eventClosed then panic("a watch of interrupts was cancelled while a next waited on it")
+	end 'next'
+	return 0
+end 'osInterruptNext'
+
+// lowestSignal is the number of the lowest signal of a set that is not empty.
+function lowestSignal(signals Count) returns Count
+	for signal in 1 upto interruptSignalLimit 'lowest'
+		if (signals and signalBit(signal)) != 0 then return signal
+	end 'lowest'
+	panic("the lowest signal of an empty set")
+end 'lowestSignal'
+
+// osInterruptTake takes every pending signal of a watch and gives their set.
+function osInterruptTake(watch Count) returns Count
+	let hub = hubOf()
+	hubLock(hub)
+	let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
+	__Raw.storeWord(watch, offset: sigWatchPendingOffset, value: 0)
+	hubUnlock(hub)
+	return pending
+end 'osInterruptTake'
+
+// osInterruptRearm arms a watch with a posted record, queued at once where a signal of the watch is pending; the record it was armed
+// with, or whose message is posted and has not started, is dropped (marked cancelled, and queued where it was armed), as a timer's
+// arm anew drops its last.
+function osInterruptRearm(watch Count, record Count)
+	let hub = hubOf()
+	if not recordListed(watch, record: record) then return
+	hubLock(hub)
+	__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: __Raw.wrappingAdd(__Raw.loadWord(watch, offset: sigWatchHoldsOffset), right: 1))
+	let dropped = watchDropsRecord(watch)
+	__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: record)
+	__Raw.storeWord(watch, offset: sigWatchStateOffset, value: sigWatchArmed)
+	if __Raw.loadWord(watch, offset: sigWatchPendingOffset) != 0 then watchPosts(watch)
+	hubUnlock(hub)
+	if dropped != 0 then postedQueue(dropped)
+end 'osInterruptRearm'
+
+// watchDropsRecord drops the record a watch has, under the hub's lock: it is marked cancelled, which its start drops it by, and
+// gives the record to queue where it was armed and so never queued, else 0.
+function watchDropsRecord(watch Count) returns Count
+	let record = __Raw.loadWord(watch, offset: sigWatchRecordOffset)
+	if record == 0 then return 0
+	__Raw.storeWord(watch, offset: sigWatchRecordOffset, value: 0)
+	setPostedMark(record, bit: postedCancelled)
+	if __Raw.loadWord(watch, offset: sigWatchStateOffset) == sigWatchArmed then return record
+	return 0
+end 'watchDropsRecord'
+
+// osInterruptCancel ends a watch, Go's Stop: it is off the hub's list before this returns, so nothing is given to it or posted by it
+// after; its record is dropped; the last watch of a signal gives it its action back (actionsGivenBack); and the last watch ends the
+// hub's green thread, which this awaits, so that a program that watches nothing more is held to the deadlock again.
+function osInterruptCancel(watch Count)
+	let hub = hubOf()
+	let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
+	if __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
+	hubLock(hub)
+	watchUnlinked(hub, watch: watch)
+	let mask = __Raw.loadWord(watch, offset: sigWatchMaskOffset)
+	var unwatched = 0 as Count
+	var signal = 1 as Count
+	while signal < interruptSignalLimit 'counts'
+		if (mask and signalBit(signal)) != 0 'watched'
+			let count = __Raw.wrappingSub(__Raw.loadWord(hub, offset: signalCountOffset(signal)), right: 1)
+			__Raw.storeWord(hub, offset: signalCountOffset(signal), value: count)
+			if count == 0 then unwatched = unwatched or signalBit(signal)
+		end 'watched'
+		signal = signal + 1
+	end 'counts'
+	__Raw.storeRelease(hub, offset: interruptWatchedOffset, value: __Raw.loadWord(hub, offset: interruptWatchedOffset) and not unwatched)
+	actionsGivenBack(hub, mask: unwatched)
+	let dropped = watchDropsRecord(watch)
+	var ended = 0 as Count
+	if __Raw.loadWord(hub, offset: hubWatchesOffset) == 0 'last'
+		ended = __Raw.loadWord(hub, offset: hubGreenOffset)
+		__Raw.storeRelease(hub, offset: hubGreenOffset, value: 0)
+		__Raw.storeWord(hub, offset: hubEndingOffset, value: set)
+		eventKick(__Raw.loadWord(hub, offset: interruptEntryOffset))
+	end 'last'
+	let last = sigWatchLetGo(watch)
+	hubUnlock(hub)
+	if dropped != 0 then postedQueue(dropped)
+	if ended != 0 'ending'
+		_ = greenAwait(ended)
+		hubLock(hub)
+		__Raw.storeWord(hub, offset: hubEndingOffset, value: unset)
+		hubUnlock(hub)
+	end 'ending'
+	eventUserFree(entry)
+	if last then free(watch)
+end 'osInterruptCancel'
+
+// watchUnlinked takes a watch off the hub's list, under its lock.
+function watchUnlinked(hub Count, watch Count)
+	var before = 0 as Count
+	var at = __Raw.loadWord(hub, offset: hubWatchesOffset)
+	while at != watch 'find'
+		if at == 0 then panic("a watch of interrupts is cancelled that the hub does not hold")
+		before = at
+		at = __Raw.loadWord(at, offset: sigWatchNextOffset)
+	end 'find'
+	let next = __Raw.loadWord(watch, offset: sigWatchNextOffset)
+	if before == 0 'first'
+		__Raw.storeWord(hub, offset: hubWatchesOffset, value: next)
+	end 'first' else 'inner'
+		__Raw.storeWord(before, offset: sigWatchNextOffset, value: next)
+	end 'inner'
+end 'watchUnlinked'
+
+// interruptRecordStarts is what the start of a record that a watch was armed with does: the watch no longer names it, and the
+// record gives back its hold of the watch.
+function interruptRecordStarts(record Count)
+	let watch = __Raw.loadWord(record, offset: postedInterruptOffset())
+	let hub = hubOf()
+	hubLock(hub)
+	if __Raw.loadWord(watch, offset: sigWatchRecordOffset) == record then __Raw.storeWord(watch, offset: sigWatchRecordOffset, value: 0)
+	let last = sigWatchLetGo(watch)
+	hubUnlock(hub)
+	if last then free(watch)
+end 'interruptRecordStarts'
+
+// interruptDisarm is what the end of a service does to a watch that one of its listed records names, under the service's armedLock:
+// a record still armed is dropped and queued cancelled, so no watch posts to a service that has ended.
+function interruptDisarm(record Count)
+	let watch = __Raw.loadWord(record, offset: postedInterruptOffset())
+	let hub = hubOf()
+	hubLock(hub)
+	var dropped = 0 as Count
+	if __Raw.loadWord(watch, offset: sigWatchRecordOffset) == record then dropped = watchDropsRecord(watch)
+	hubUnlock(hub)
+	if dropped != 0 then postedQueue(dropped)
+end 'interruptDisarm'
+
+// osProcessConsoleBreak sends Ctrl-Break to the process group that the open process of a word leads, which shares this process's
+// console, and says whether the system took it. Linux and macOS never call it: their interrupt is a signal.
+function osProcessConsoleBreak(handle Count) returns Count
+	#if os(Windows)
+		let open = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
+		if open == 0 then return consoleBreakRefused
+		let taken = dword(__Raw.callImport2("GenerateConsoleCtrlEvent", arg1: windowsCtrlBreakEvent, arg2: wordAt(open, offset: openPidOffset))) != 0
+		_ = __Raw.atomicAdd(open, offset: openUsersOffset, value: stepDown)
+		return consoleBreakTaken if taken else consoleBreakRefused
+	#else
+		panic("processConsoleBreak is Windows' alone: a POSIX process is interrupted by a signal")
+	#endif
+end 'osProcessConsoleBreak'

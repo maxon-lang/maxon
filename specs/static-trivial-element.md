@@ -75,7 +75,9 @@ bound, the buffer load, the element load and the edge to the continuation. No `[
 `__im_empty` block, no `cmpRegImm32 …, 0` on the loaded element.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias WordArray = Array with Word
 
 function pick(a WordArray, i Idx) returns Word
@@ -83,13 +85,13 @@ function pick(a WordArray, i Idx) returns Word
 end 'pick'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		a.push(i * i)
 	end 'seed'
 	var t = 0 as Word
 	for i in 0 upto 6 'sum'
-		t = t + pick(a, i: i)
+		t = try t + pick(a, i: i) otherwise panic("out of range")
 	end 'sum'
 	if t != 55 'total'
 		return 1
@@ -111,21 +113,22 @@ load and its branch. Every slot is written and read back, so a store that went t
 wrong exit code.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function fill(a WordArray, n Word)
+function fill(mutates a WordArray, n Word)
 	for i in 0 upto n 'each'
 		try a.set(i as ElementIndex, value: i * 3 + 1) otherwise panic("set: index out of range")
 	end 'each'
 end 'fill'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.resize(5)
 	fill(a, n: 5)
 	var seen = 0 as Word
 	for v in a 'check'
-		seen = seen + v
+		seen = try seen + v otherwise panic("out of range")
 	end 'check'
 	if seen != 35 'sum'
 		return 1
@@ -144,14 +147,15 @@ takes the slow arm. Sabotage — stamping this site trivial — stores over four
 and the leak gate answers exit 101.
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Names = Array with String
 
-function relabel(a Names, i Idx)
+function relabel(mutates a Names, i Idx)
 	try a.set(i, value: "renamed-{i}") otherwise panic("set: index out of range")
 end 'relabel'
 
 function main() returns ExitCode
-	let a = Names.create(0)
+	var a = Names.create(0)
 	for i in 0 upto 4 'seed'
 		a.push("original-{i}")
 	end 'seed'
@@ -160,7 +164,7 @@ function main() returns ExitCode
 	end 'rewrite'
 	var bytes = 0 as Idx
 	for s in a 'measure'
-		bytes = bytes + s.byteLength()
+		bytes = try bytes + s.byteLength() otherwise panic("out of range")
 	end 'measure'
 	if bytes != 36 'total'
 		return 1
@@ -173,6 +177,7 @@ end 'main'
 ```
 
 <!-- test: a-managed-element-read-still-reports-an-empty-slot -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 The control for the read arm. A slot opened through the raw buffer holds nothing; read back through
 `Array.get` over a managed element it is `emptySlot`, which only the `__im_empty` arm can say. The
@@ -206,6 +211,7 @@ String field keeps it, and the Strings the direct `set` overwrites are still des
 101).
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias Idx = int(0 to u64.max) implements ElementIndex
 
 type Bag uses Element
@@ -216,33 +222,33 @@ type Bag uses Element
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function add(value Element)
-		items.push(value)
+	function add(mutates self, value Element) where Element implements Copyable
+		items.push(value.clone())
 	end 'add'
 
-	function put(i Idx, value Element)
-		try items.set(i, value: value) otherwise panic("Bag.put: index out of range")
+	function put(mutates self, i Idx, value Element) where Element implements Copyable
+		try items.set(i, value: value.clone()) otherwise panic("Bag.put: index out of range")
 	end 'put'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias WordBag = Bag with Word
+
 typealias NameBag = Bag with String
 
 function main() returns ExitCode
-	let w = WordBag.create()
+	var w = WordBag.create()
 	w.add(10)
 	w.add(20)
 	w.put(1, value: 30)
 	try w.items.set(0, value: 40) otherwise return 1
-	if (try w.at(0) otherwise return 1) + (try w.items.get(1) otherwise return 1) != 70 'words'
+	if (try (try w.at(0) otherwise return 1) + (try w.items.get(1) otherwise return 1) otherwise panic("out of range")) != 70 'words'
 		return 2
 	end 'words'
-
-	let n = NameBag.create()
+	var n = NameBag.create()
 	n.add("alpha")
 	n.add("beta")
 	n.put(0, value: "gamma")

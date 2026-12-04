@@ -99,7 +99,7 @@ if [ -z "$history_only" ]; then
 		*) compiler="$caller_dir/$compiler" ;;
 	esac
 
-	[ -x "$compiler" ] || cannot_run "no compiler at $compiler — build one with \`./maxon-bin/.maxon/maxon run build\` at the repo root"
+	[ -x "$compiler" ] || cannot_run "no compiler at $compiler — build one with \`./gate.sh build\` at the repo root"
 fi
 
 temp_make dir check-scale-rows || cannot_run "cannot make a temporary directory"

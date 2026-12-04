@@ -71,7 +71,7 @@ Multi-byte characters are single graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "中文"  // 2 CJK characters
+	let s = "中文" // 2 CJK characters
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -90,7 +90,7 @@ Basic emoji are single graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "🎉🎊🎁"  // 3 emoji
+	let s = "🎉🎊🎁" // 3 emoji
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -109,7 +109,7 @@ Flag emoji (pairs of regional indicators) are single graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "🇺🇸"  // US flag (2 regional indicators = 1 grapheme)
+	let s = "🇺🇸" // US flag (2 regional indicators = 1 grapheme)
 	print("{s.count()}\n")
 	print("{s.bytes().count()}\n")
 	return 0
@@ -130,7 +130,7 @@ Multiple flags are separate graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "🇺🇸🇬🇧🇫🇷"  // 3 flags
+	let s = "🇺🇸🇬🇧🇫🇷" // 3 flags
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -149,7 +149,7 @@ Emoji with skin tone modifiers are single graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "👋🏽"  // Wave + medium skin tone
+	let s = "👋🏽" // Wave + medium skin tone
 	print("{s.count()}\n")
 	print("{s.bytes().count()}\n")
 	return 0
@@ -170,7 +170,7 @@ Family emoji (ZWJ sequences) are single graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "👨‍👩‍👧"  // Man + ZWJ + Woman + ZWJ + Girl
+	let s = "👨‍👩‍👧" // Man + ZWJ + Woman + ZWJ + Girl
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -189,7 +189,7 @@ Professional emoji (ZWJ sequences) are single graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "👨‍💻"  // Man + ZWJ + Computer = Man Technologist
+	let s = "👨‍💻" // Man + ZWJ + Computer = Man Technologist
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -227,7 +227,7 @@ Mixed ASCII, emoji, and CJK:
 
 ```maxon
 function main() returns ExitCode
-	let s = "Hi🎉中"  // H, i, party, 中 = 4 graphemes
+	let s = "Hi🎉中" // H, i, party, 中 = 4 graphemes
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -244,8 +244,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-	let prop = graphemeBreakProperty(65)  // 'A'
-	print("{prop}\n")  // GBP_Other = 0
+	let prop = graphemeBreakProperty(65) // 'A'
+	print("{prop}\n") // GBP_Other = 0
 	return 0
 end 'main'
 ```
@@ -261,8 +261,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-	let prop = graphemeBreakProperty(13)  // CR
-	print("{prop}\n")  // GBP_CR = 1
+	let prop = graphemeBreakProperty(13) // CR
+	print("{prop}\n") // GBP_CR = 1
 	return 0
 end 'main'
 ```
@@ -278,8 +278,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-	let prop = graphemeBreakProperty(10)  // LF
-	print("{prop}\n")  // GBP_LF = 2
+	let prop = graphemeBreakProperty(10) // LF
+	print("{prop}\n") // GBP_LF = 2
 	return 0
 end 'main'
 ```
@@ -295,8 +295,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-	let prop = graphemeBreakProperty(8205)  // ZWJ U+200D
-	print("{prop}\n")  // GBP_ZWJ = 5
+	let prop = graphemeBreakProperty(8205) // ZWJ U+200D
+	print("{prop}\n") // GBP_ZWJ = 5
 	return 0
 end 'main'
 ```
@@ -312,8 +312,8 @@ end 'main'
 
 ```maxon
 function main() returns ExitCode
-	let prop = graphemeBreakProperty(127482)  // Regional Indicator U
-	print("{prop}\n")  // GBP_Regional_Indicator = 6
+	let prop = graphemeBreakProperty(127482) // Regional Indicator U
+	print("{prop}\n") // GBP_Regional_Indicator = 6
 	return 0
 end 'main'
 ```
@@ -330,10 +330,10 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	if isExtendedPictographic(128512) 'c1'
-		print("{1}\n")  // 😀
+		print("{1}\n") // 😀
 	end 'c1'
 	if isExtendedPictographic(65) 'c2'
-		print("{0}\n")      // 'A'
+		print("{0}\n") // 'A'
 	end 'c2'
 	return 0
 end 'main'
@@ -352,7 +352,7 @@ A base character followed by a combining acute accent (U+0301) forms one graphem
 
 ```maxon
 function main() returns ExitCode
-	let s = "e\u0301"  // e + combining acute = é (1 grapheme, 3 bytes)
+	let s = "e\u0301" // e + combining acute = é (1 grapheme, 3 bytes)
 	print("{s.count()}\n")
 	print("{s.byteLength()}\n")
 	return 0
@@ -373,7 +373,7 @@ A base character with multiple combining marks forms one grapheme:
 
 ```maxon
 function main() returns ExitCode
-	let s = "a\u0308\u0301"  // a + diaeresis + acute = 1 grapheme
+	let s = "a\u0308\u0301" // a + diaeresis + acute = 1 grapheme
 	print("{s.count()}\n")
 	print("{s.byteLength()}\n")
 	return 0
@@ -394,10 +394,10 @@ Iterating a string with combining marks yields grapheme clusters:
 
 ```maxon
 function main() returns ExitCode
-	let s = "caf\u0065\u0301"  // c, a, f, e+combining accent = 4 graphemes
+	let s = "caf\u0065\u0301" // c, a, f, e+combining accent = 4 graphemes
 	var count = 0 as Count
 	for _ in s 'loop'
-		count = count + 1
+		count = try count + 1 otherwise panic("out of range")
 	end 'loop'
 	print("{count}\n")
 	return 0
@@ -417,7 +417,7 @@ Three regional indicators: first two pair into a flag, third is standalone = 2 g
 
 ```maxon
 function main() returns ExitCode
-	let s = "🇺🇸🇬"  // US flag (2 RIs) + standalone G (1 RI) = 2 graphemes
+	let s = "🇺🇸🇬" // US flag (2 RIs) + standalone G (1 RI) = 2 graphemes
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -436,7 +436,7 @@ Four regional indicators pair into two flags = 2 graphemes:
 
 ```maxon
 function main() returns ExitCode
-	let s = "🇺🇸🇬🇧"  // US flag + GB flag = 2 graphemes
+	let s = "🇺🇸🇬🇧" // US flag + GB flag = 2 graphemes
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -459,7 +459,7 @@ ASCII. Verified RED by removing the CR test from the literal scan, which reports
 
 ```maxon
 function main() returns ExitCode
-	let s = "a\r\nb"  // a, CRLF, b = 3 graphemes over 4 bytes
+	let s = "a\r\nb" // a, CRLF, b = 3 graphemes over 4 bytes
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -482,7 +482,7 @@ claim one byte per grapheme over a buffer whose CR+LF is a single two-byte clust
 ```maxon
 function main() returns ExitCode
 	var s = "a\r"
-	s.append("\nb")
+	s = "{s}\nb"
 	print("{s.count()}\n")
 	return 0
 end 'main'

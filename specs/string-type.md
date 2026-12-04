@@ -272,8 +272,8 @@ Hello, World!
 
 <!-- test: print-multiple-literals-and-global -->
 ```maxon
-function bump(n Integer, total mutable Integer) returns Integer
-	total = total + n
+function bump(n Integer, mutates total Integer) returns Integer
+	total = try total + n otherwise panic("out of range")
 	return total
 end 'bump'
 
@@ -284,8 +284,9 @@ function main() returns ExitCode
 	print("bar")
 	let b = bump(5, total: total)
 	print("baz")
-	return b - a - 5
+	return try b - a - 5 otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -528,7 +529,7 @@ function main() returns ExitCode
 	let s = "hello world"
 	if let idx = try s.findLast("xyz") 'found'
 		print("FOUND\n")
-		return idx.charIndex() as ExitCode
+		return try idx.charIndex() as ExitCode otherwise panic("out of range")
 	end 'found' else 'not_found'
 		print("NOT_FOUND\n")
 	end 'not_found'
@@ -865,6 +866,7 @@ end 'main'
 ```
 
 <!-- test: utf16-is-lead-surrogate -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	// 0xD83D = 55357 (high surrogate for 😀)
@@ -888,6 +890,7 @@ end 'main'
 ```
 
 <!-- test: utf16-is-trail-surrogate -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	// 0xDE00 = 56832 (low surrogate for 😀)
@@ -911,6 +914,7 @@ end 'main'
 ```
 
 <!-- test: utf16-is-surrogate -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	if utf16IsSurrogate(55357) 'c7'
@@ -934,11 +938,12 @@ end 'main'
 ```
 
 <!-- test: utf16-width -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
-	print("{utf16Width(65)}\n")      // ASCII 'A' = 1 code unit
-	print("{utf16Width(945)}\n")     // Greek α = 1 code unit (BMP)
-	print("{utf16Width(128512)}\n")  // 😀 U+1F600 = 2 code units
+	print("{utf16Width(65)}\n") // ASCII 'A' = 1 code unit
+	print("{utf16Width(945)}\n") // Greek α = 1 code unit (BMP)
+	print("{utf16Width(128512)}\n") // 😀 U+1F600 = 2 code units
 	return 0
 end 'main'
 ```
@@ -952,11 +957,12 @@ end 'main'
 ```
 
 <!-- test: utf16-encode-surrogates -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	// 😀 U+1F600 = 128512
-	print("{utf16LeadSurrogate(128512)}\n")   // 55357 (0xD83D)
-	print("{utf16TrailSurrogate(128512)}\n")  // 56832 (0xDE00)
+	print("{utf16LeadSurrogate(128512)}\n") // 55357 (0xD83D)
+	print("{utf16TrailSurrogate(128512)}\n") // 56832 (0xDE00)
 	return 0
 end 'main'
 ```
@@ -969,11 +975,12 @@ end 'main'
 ```
 
 <!-- test: utf16-decode-surrogates -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	// Decode surrogate pair back to codepoint
 	let cp = utf16DecodeSurrogates(55357, low: 56832)
-	print("{cp}\n")  // 128512 (U+1F600)
+	print("{cp}\n") // 128512 (U+1F600)
 	return 0
 end 'main'
 ```
@@ -985,19 +992,20 @@ end 'main'
 ```
 
 <!-- test: utf16-is-bmp -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	if utf16IsBmp(65) 'c10'
-		print("1\n")       // ASCII
+		print("1\n") // ASCII
 	end 'c10'
 	if utf16IsBmp(945) 'c11'
-		print("2\n")      // Greek α
+		print("2\n") // Greek α
 	end 'c11'
 	if utf16IsBmp(65535) 'c12'
-		print("3\n")    // U+FFFF (last BMP)
+		print("3\n") // U+FFFF (last BMP)
 	end 'c12'
 	if utf16IsBmp(128512) 'c13'
-		print("0\n")   // 😀 (not BMP)
+		print("0\n") // 😀 (not BMP)
 	end 'c13'
 	return 0
 end 'main'
@@ -1012,16 +1020,17 @@ end 'main'
 ```
 
 <!-- test: utf16-valid-surrogate-pair -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	if utf16IsValidSurrogatePair(55357, low: 56832) 'c14'
-		print("1\n")  // valid pair
+		print("1\n") // valid pair
 	end 'c14'
 	if utf16IsValidSurrogatePair(56832, low: 55357) 'c15'
-		print("0\n")  // reversed
+		print("0\n") // reversed
 	end 'c15'
 	if utf16IsValidSurrogatePair(65, low: 66) 'c16'
-		print("0\n")        // not surrogates
+		print("0\n") // not surrogates
 	end 'c16'
 	return 0
 end 'main'
@@ -1052,7 +1061,7 @@ type Holder
 	export var parts as Pieces
 
 	static function create(parts Pieces) returns Self
-		return Self{parts: parts}
+		return Self{parts: parts.clone()}
 	end 'create'
 end 'Holder'
 
@@ -1063,12 +1072,10 @@ end 'pieces'
 function main() returns ExitCode
 	let a = pieces("one,two,three")
 	print("{a.count()}\n")
-
 	let h = Holder.create(pieces("p,q"))
 	let first = try h.parts.get(0) otherwise panic("two elements were pushed")
 	print("[{first}]\n")
-
-	let derived = ["seed"]
+	var derived = ["seed"]
 	for round in 0 upto 200 'rounds'
 		let tmp = "{round},x,{round}"
 		for p in tmp.split(",") 'each'
@@ -1076,7 +1083,6 @@ function main() returns ExitCode
 		end 'each'
 	end 'rounds'
 	print("{derived.count()}\n")
-
 	let whole = "abc".split("")
 	print("{whole.count()}\n")
 	return 0
@@ -1108,7 +1114,7 @@ function takesPieces(p Pieces) returns Integer
 end 'takesPieces'
 
 function main() returns ExitCode
-	let literal = ["seed"]
+	var literal = ["seed"]
 	let fromSplit = "a,b,c".split(",")
 	print("{takesPieces(fromSplit as Pieces)}\n")
 	print("{takesPieces(literal)}\n")
@@ -1118,6 +1124,7 @@ function main() returns ExitCode
 	print("{literal.count()}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

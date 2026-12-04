@@ -1,0 +1,646 @@
+// slotCell is the cell of a slot of the frame that runs.
+function slotCell(vm Vm, slot Count) returns Count
+	return try vm.slotBase + slot otherwise panic("interp: a slot past memory")
+end 'slotCell'
+
+// copyToReg gives a register the value that a cell holds.
+function copyToReg(mutates vm Vm, dst ir.Reg, c Count)
+	let at = vm.regAt(dst)
+	try vm.regN.set(at, value: vm.h.cellNAt(c)) otherwise panic("Vm.regN: an index past the end")
+	try vm.regR.set(at, value: vm.h.cellRAt(c)) otherwise panic("Vm.regR: an index past the end")
+end 'copyToReg'
+
+// The exec functions run one operation each. An operation whose check fails leaves
+// the block it goes to in failTo.
+
+// execConst gives a number, or, in a managed register, the empty case of a union held as its payload's address: lowering
+// writes no other constant there.
+function execConst(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	if isManaged(f, r: x.dst) 'none'
+		if x.imm != 0 then panic("interp: a managed register is given the number {x.imm}")
+		let none = noneObject(vm)
+		vm.setRef(x.dst, o: none)
+		return
+	end 'none'
+	vm.setNum(x.dst, n: x.imm)
+end 'execConst'
+
+function execStr(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let o = literal(vm, text: ir.strText(f, x: x))
+	vm.setRef(x.dst, o: o)
+end 'execStr'
+
+function execDatum(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let o = constantObject(vm, d: f.datumAt(ir.datumItem(x)))
+	vm.setRef(x.dst, o: o)
+end 'execDatum'
+
+function execLoadSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let slot = ir.loadSlotSlot(x)
+	let c = slotCell(vm, slot: slot)
+	raceCell(vm, c: c, write: false)
+	if ir.owning(f.slotAt(slot)) then _ = try live(vm, o: vm.h.refOf(c), what: "a read of the slot")
+	copyToReg(vm, dst: x.dst, c: c)
+end 'execLoadSlot'
+
+function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let c = slotCell(vm, slot: ir.storeSlotSlot(x))
+	raceCell(vm, c: c, write: true)
+	let src = ir.storeSlotSrc(x)
+	if not isManaged(f, r: src) 'scalar'
+		let at = vm.regAt(src)
+		try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
+		try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+		return
+	end 'scalar'
+	if ir.storeSlotBorrow(x) 'borrow'
+		_ = try live(vm, o: vm.ref(src), what: "a binding")
+		let at = vm.regAt(src)
+		try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
+		try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+		return
+	end 'borrow'
+	try changed(vm, c: c, o: 0)
+	let o = vm.ref(src)
+	try adopt(vm, c: c, o: o, what: "the store")
+end 'execStoreSlot'
+
+function execSlotAddr(mutates vm Vm, x ir.Instr)
+	let c = slotCell(vm, slot: ir.slotAddrSlot(x))
+	let epoch = vm.fr.epochAt(vm.top)
+	vm.setAddress(x.dst, c: c, version: epoch)
+end 'execSlotAddr'
+
+function execLoadParam(mutates vm Vm, x ir.Instr)
+	let from = vm.paramAt(ir.loadParamParam(x))
+	let at = vm.regAt(x.dst)
+	try vm.regN.set(at, value: try vm.regN.get(from) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Vm.regN: an index past the end")
+	try vm.regR.set(at, value: try vm.regR.get(from) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Vm.regR: an index past the end")
+end 'execLoadParam'
+
+// fieldOf is the word of a box that an offset names.
+function fieldOf(mutates vm Vm, obj ir.Reg, offset Count, what String) returns Count throws Halt
+	if vm.address(obj) != 0 'inside'
+		// The address of a field whose words are its record's own, the words of a record held in place: its cells are the
+		// box's from that field on.
+		let c = try target(vm, addr: obj, what: what)
+		let holder = vm.h.cellHolderAt(c)
+		if holder == 0 or vm.h.oKindAt(holder) != kindBox or (offset mod wordBytes) != 0 'outside'
+			panic("interp: {what} reaches through an address that is no field of a box, at offset {offset}")
+		end 'outside'
+		let index = try c - vm.h.oDataAt(holder) + offset / wordBytes otherwise panic("interp: {what} reaches before its box")
+		if index >= vm.h.oSizeAt(holder) 'past'
+			panic("interp: {what} reaches outside {objectText(vm, o: holder)} at offset {offset}")
+		end 'past'
+		return vm.h.field(holder, i: index)
+	end 'inside'
+	let o = try live(vm, o: vm.ref(obj), what: what)
+	let kind = vm.h.oKindAt(o)
+	if (kind != kindBox and kind != kindClosure) or (offset mod wordBytes) != 0 or (offset / wordBytes) >= vm.h.oSizeAt(o) 'outside'
+		panic("interp: {what} reaches outside {objectText(vm, o: o)} at offset {offset}")
+	end 'outside'
+	return vm.h.field(o, i: offset / wordBytes)
+end 'fieldOf'
+
+function execLoadField(mutates vm Vm, x ir.Instr) throws Halt
+	let c = try fieldOf(vm, obj: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), what: "a field read")
+	raceCell(vm, c: c, write: false)
+	copyToReg(vm, dst: x.dst, c: c)
+end 'execLoadField'
+
+function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let c = try fieldOf(vm, obj: ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), what: "a field write")
+	raceCell(vm, c: c, write: true)
+	try changed(vm, c: c, o: 0)
+	if ir.storeFieldBorrow(x) 'lends'
+		let src = ir.storeFieldSrc(x)
+		_ = try live(vm, o: vm.ref(src), what: "a value a field borrows")
+		let at = vm.regAt(src)
+		try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
+		try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+		try vm.h.cellLent.set(c, value: true) otherwise panic("Heap.cellLent: an index past the end")
+		return
+	end 'lends'
+	try store(vm, f: f, c: c, src: ir.storeFieldSrc(x), what: "the field store")
+end 'execStoreField'
+
+function execFieldAddr(mutates vm Vm, x ir.Instr) throws Halt
+	let c = try fieldOf(vm, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x), what: "taking the address of a field")
+	let version = vm.h.oVersionAt(vm.h.cellHolderAt(c))
+	vm.setAddress(x.dst, c: c, version: version)
+end 'execFieldAddr'
+
+// addressIsValid is whether the cell an address names is still there: the structure that holds it must be alive and unchanged
+// since the address was taken, and the frame of a slot must not have returned.
+function addressIsValid(vm Vm, c Count, version ir.Word) returns bool
+	let holder = vm.h.cellHolderAt(c)
+	if holder != 0 'held'
+		if vm.h.oFreedFlagAt(holder) then return false
+		if vm.h.oVersionAt(holder) != (try version as Count otherwise panic("interp: a version below 0")) 'stale'
+			return false
+		end 'stale'
+	end 'held'
+	return slotHolds(vm, c: c, version: version)
+end 'addressIsValid'
+
+// slotHolds is whether the cell c, if it is a slot, is still the slot that an address with the version was taken of: its
+// frame has not returned, and its block of slots was not given to another frame of its function since, whose epoch differs.
+function slotHolds(vm Vm, c Count, version ir.Word) returns bool
+	if vm.h.cellFrameAt(c) == 0 then return true
+	let frame = slotFrame(vm, c: c)
+	return frame != 0 and (try vm.fr.epochAt(frame) as ir.Word otherwise panic("interp: an epoch past a word")) == version
+end 'slotHolds'
+
+function requireValid(mutates vm Vm, c Count, version ir.Word, what String) throws Halt
+	let holder = vm.h.cellHolderAt(c)
+	if holder != 0 'held'
+		try requireLive(vm, o: holder, what: what)
+		if (try version as Count otherwise panic("interp: a version below 0")) < vm.h.oBornAt(holder) 'freed'
+			let message = "{what} uses an address into a value that was freed, whose place {objectText(vm, o: holder)} holds now"
+			throw violation(vm, kind: useAfterFree, message: message)
+		end 'freed'
+		if vm.h.oVersionAt(holder) != (try version as Count otherwise panic("interp: a version below 0")) 'stale'
+			let message = "{what} uses an address into {objectText(vm, o: holder)} that was taken before the structure changed"
+			throw violation(vm, kind: staleBorrow, message: message)
+		end 'stale'
+	end 'held'
+	if not slotHolds(vm, c: c, version: version) 'returned'
+		let message = "{what} uses the address of a slot of {vm.prog.symbolAt(slotFunction(vm, c: c))}, which has returned"
+		throw violation(vm, kind: staleBorrow, message: message)
+	end 'returned'
+end 'requireValid'
+
+// target is the cell an address names, which must still be there.
+function target(mutates vm Vm, addr ir.Reg, what String) returns Count throws Halt
+	let a = vm.address(addr)
+	if a == 0 then throw violation(vm, kind: movedUse, message: "{what} uses an address that was never taken")
+	let version = vm.num(addr)
+	if not addressIsValid(vm, c: a, version: version) then try requireValid(vm, c: a, version: version, what: what)
+	if vm.tracking then try requireReachableCell(vm, c: a, what: what)
+	return a
+end 'target'
+
+function execLoadAt(mutates vm Vm, x ir.Instr) throws Halt
+	let c = try target(vm, addr: ir.loadAtAddr(x), what: "a read through an address")
+	raceCell(vm, c: c, write: false)
+	if ir.loadAtFilled(x) then try requireFilledCell(vm, c: c, what: "a read of an element through its address")
+	copyToReg(vm, dst: x.dst, c: c)
+end 'execLoadAt'
+
+function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let c = try target(vm, addr: ir.storeAtAddr(x), what: "a write through an address")
+	raceCell(vm, c: c, write: true)
+	try changed(vm, c: c, o: 0)
+	try store(vm, f: f, c: c, src: ir.storeAtSrc(x), what: "the store")
+end 'execStoreAt'
+
+// execLoadByteAt reads a place of a byte-sized type that a call lent (ir.lentInByte): a byte of a byte array's buffer, which
+// byteCell made a cell for, or a cell that holds the value, all of which the byte holds, since it is from 0 to 255.
+function execLoadByteAt(mutates vm Vm, x ir.Instr) throws Halt
+	let c = try target(vm, addr: ir.loadByteAtAddr(x), what: "a read through an address")
+	raceCell(vm, c: c, write: false)
+	let holder = vm.h.cellHolderAt(c)
+	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
+		vm.setNum(x.dst, n: (try vm.h.bufferAt(vm.h.oDataAt(holder)).get(vm.h.cellIndexAt(c)) otherwise panic("bufferAt: index out of range")) as ir.Word)
+		return
+	end 'buffer'
+	copyToReg(vm, dst: x.dst, c: c)
+end 'execLoadByteAt'
+
+// execStoreByteAt writes the low byte of a word to a place of a byte-sized type that a call lent, as execLoadByteAt reads
+// it.
+function execStoreByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let c = try target(vm, addr: ir.storeByteAtAddr(x), what: "a write through an address")
+	raceCell(vm, c: c, write: true)
+	let holder = vm.h.cellHolderAt(c)
+	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
+		let data = vm.h.oDataAt(holder)
+		let cell = vm.h.cellIndexAt(c)
+		try vm.h.buffers.get(data).set(cell, value: lowByte(vm.num(ir.storeByteAtSrc(x)))) otherwise panic("Heap.buffers: an index past the end")
+		return
+	end 'buffer'
+	try changed(vm, c: c, o: 0)
+	try store(vm, f: f, c: c, src: ir.storeByteAtSrc(x), what: "the store")
+end 'execStoreByteAt'
+
+function execLoadGlobal(mutates vm Vm, x ir.Instr)
+	let symbol = ir.loadGlobalSymbol(x)
+	if symbol == ir.Rt.rtStdout 'stdout'
+		vm.setNum(x.dst, n: stdoutHandle)
+		return
+	end 'stdout'
+	if symbol == ir.Rt.rtStderr 'stderr'
+		vm.setNum(x.dst, n: stderrHandle)
+		return
+	end 'stderr'
+	if symbol == ir.Rt.rtHeap 'heap'
+		vm.setNum(x.dst, n: heapHandle)
+		return
+	end 'heap'
+	panic("interp: unknown global {ir.rtSymbol(symbol)}")
+end 'execLoadGlobal'
+
+// execBin computes an operation in a word, and sets failTo when a checked one does not fit. The range analysis proved
+// that an operation without a check fits, and a guard before it rules out a divisor of 0 and a negative shift count, so
+// finding one is a compiler bug.
+function execBin(mutates vm Vm, x ir.Instr)
+	var result as ir.Word
+	let outcome = ir.evalBin(ir.binOp(x), a: vm.num(x.a), b: vm.num(x.b), unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x), value: result)
+	match outcome 'outcome'
+		outcomeValue then vm.setNum(x.dst, n: result)
+		outcomeFails then vm.failTo = x.c as ir.Word
+		outcomeUndefined then panic("interp: {ir.binOpText(ir.binOp(x))} of operands that no guard checked")
+	end 'outcome'
+end 'execBin'
+
+function execCmp(mutates vm Vm, x ir.Instr)
+	var a = vm.num(x.a)
+	var b = vm.num(x.b)
+	let objectA = nullOf(vm, o: vm.ref(x.a))
+	let objectB = nullOf(vm, o: vm.ref(x.b))
+	if objectA != 0 or objectB != 0 'objects'
+		a = try objectA as ir.Word otherwise panic("interp: a handle past a word")
+		b = try objectB as ir.Word otherwise panic("interp: a handle past a word")
+	end 'objects'
+	vm.setNum(x.dst, n: 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: ir.cmpUnsigned(x)) else 0)
+end 'execCmp'
+
+function execNeg(mutates vm Vm, x ir.Instr)
+	var result as ir.Word
+	if ir.evalNeg(vm.num(x.a), checked: ir.negHasFail(x), value: result) == ir.Outcome.outcomeFails 'failed'
+		vm.failTo = x.c as ir.Word
+		return
+	end 'failed'
+	vm.setNum(x.dst, n: result)
+end 'execNeg'
+
+function execNot(mutates vm Vm, x ir.Instr)
+	vm.setNum(x.dst, n: ir.evalNot(vm.num(x.a)))
+end 'execNot'
+
+// execCarry is a carry instruction of its three words, by ir.evalCarry.
+function execCarry(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let start = ir.carryArgsStart(x)
+	let left = vm.num(f.argAt(start))
+	let right = vm.num(f.argAt(try start + 1 otherwise panic("interp: a carry past its arguments")))
+	let carryIn = vm.num(f.argAt(try start + 2 otherwise panic("interp: a carry past its arguments")))
+	vm.setNum(x.dst, n: ir.evalCarry(ir.carryOp(x), left: left, right: right, carryIn: carryIn))
+end 'execCarry'
+
+function execTrailingZeros(mutates vm Vm, x ir.Instr)
+	vm.setNum(x.dst, n: ir.evalTrailingZeros(vm.num(x.a)))
+end 'execTrailingZeros'
+
+function execGuard(mutates vm Vm, x ir.Instr)
+	if not ir.evalGuard(ir.guardKind(x), a: vm.num(x.a), bound: ir.guardBound(x)) then vm.failTo = x.c as ir.Word
+end 'execGuard'
+
+function execAlloc(mutates vm Vm, x ir.Instr)
+	var words = (ir.allocBytes(x) / wordBytes) as Count
+	if words == 0 then words = 1
+	let o = newBox(vm, words: words)
+	if ir.allocHasDrop(x) then vm.nativeBoxes.insert(o, value: ir.allocDrop(x).unwrap())
+	vm.setRef(x.dst, o: o)
+end 'execAlloc'
+
+// execWhen schedules a behaviour, or makes the record of a posted message, which it gives (makePosted).
+function execWhen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if x.dst != ir.noReg 'posted'
+		try makePosted(vm, f: f, x: x)
+		return
+	end 'posted'
+	try schedule(vm, f: f, x: x)
+end 'execWhen'
+
+function execDrop(mutates vm Vm, x ir.Instr) throws Halt
+	// A register is written before it is dropped on every path, so one that holds nothing is a drop of a value that was never
+	// made: a native frame does not zero its registers, and would free whatever they held.
+	let o = vm.ref(x.a)
+	if o == 0 'unassigned'
+		throw violation(vm, kind: movedUse, message: "a drop of a register that holds no value: it was never assigned on this path")
+	end 'unassigned'
+	try drop(vm, o: o)
+end 'execDrop'
+
+function execCopy(mutates vm Vm, x ir.Instr) throws Halt
+	let o = try live(vm, o: vm.ref(ir.copySrc(x)), what: "a copy")
+	let copy = try copyObject(vm, o: o)
+	vm.setRef(x.dst, o: copy)
+end 'execCopy'
+
+function execDropSlot(mutates vm Vm, x ir.Instr) throws Halt
+	let c = slotCell(vm, slot: ir.dropSlotSlot(x))
+	raceCell(vm, c: c, write: true)
+	try dropCell(vm, c: c)
+end 'execDropSlot'
+
+function execDropAt(mutates vm Vm, x ir.Instr) throws Halt
+	let c = try target(vm, addr: ir.dropAtAddr(x), what: "a drop through an address")
+	raceCell(vm, c: c, write: true)
+	try dropCell(vm, c: c)
+end 'execDropAt'
+
+// moveOut reads the value of a place that owns one and leaves the place empty: the value is in flight until whatever receives
+// it takes it.
+function moveOut(mutates vm Vm, c Count, dst ir.Reg, what String) throws Halt
+	if vm.h.refOf(c) == 0 'empty'
+		throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
+	end 'empty'
+	raceCell(vm, c: c, write: true)
+	try changed(vm, c: c, o: 0)
+	copyToReg(vm, dst: dst, c: c)
+	_ = try release(vm, c: c, what: what)
+end 'moveOut'
+
+function execMoveSlot(mutates vm Vm, x ir.Instr) throws Halt
+	let c = slotCell(vm, slot: ir.moveSlotSlot(x))
+	try moveOut(vm, c: c, dst: x.dst, what: "a move out of the slot")
+end 'execMoveSlot'
+
+function execMoveAt(mutates vm Vm, x ir.Instr) throws Halt
+	let c = try target(vm, addr: ir.moveAtAddr(x), what: "a move through an address")
+	try moveOut(vm, c: c, dst: x.dst, what: "a move out of the place")
+end 'execMoveAt'
+
+// argumentConv is how a callee takes its i-th argument, the receiver of a method counting as the first.
+function argumentConv(vm Vm, callee Count, i Count) returns Count
+	return try vm.prog.fnConvAt(callee).get(i) otherwise panic("fnConvAt: index out of range")
+end 'argumentConv'
+
+// checkArgument refuses an argument that cannot be used: a value that is gone, or a borrow that is stale.
+function checkArgument(mutates vm Vm, f ir.IrFunction, callee Count, i Count, r ir.Reg) throws Halt
+	let at = vm.regAt(r)
+	let word = vm.regRAt(at)
+	if word < 0 'address'
+		let c = try (0 - word) as Count otherwise panic("interp: an address past a word")
+		let version = vm.regNAt(at)
+		if not addressIsValid(vm, c: c, version: version) 'stale'
+			let what = "argument {i} of the call to {vm.prog.symbolAt(callee)}"
+			try requireValid(vm, c: c, version: version, what: what)
+		end 'stale'
+		return
+	end 'address'
+	if isManaged(f, r: r) 'managed'
+		let o = vm.ref(r)
+		if o == 0 or vm.h.oFreedFlagAt(o) or vm.tracking 'check'
+			let what = "argument {i} of the call to {vm.prog.symbolAt(callee)}"
+			_ = try live(vm, o: o, what: what)
+		end 'check'
+	end 'managed'
+end 'checkArgument'
+
+// requireDisjoint is the law of exclusivity at one call: an argument that the callee may change, by address or by owning it,
+// must not reach any place that another argument reaches. The arguments are the ones in argN and argR. An argument that is a
+// value of no tracked storage, a scalar or a string in the executable or a shared value, reaches nothing.
+function requireDisjoint(mutates vm Vm, callee Count, count Count) throws Halt
+	if count < 2 then return
+	var reaches = 0 as Count
+	for i in 0 upto count 'each'
+		if vm.argRAt(i) != 0 then reaches = try reaches + 1 otherwise panic("interp: more arguments than memory")
+	end 'each'
+	if reaches < 2 then return
+	for j in 1 upto count 'second'
+		for i in 0 upto j 'first'
+			let ai = argumentCell(vm, i: i)
+			let ao = argumentObject(vm, i: i)
+			let aj = argumentCell(vm, i: j)
+			let bo = argumentObject(vm, i: j)
+			let valid = (ai != 0 or ao != 0) and (aj != 0 or bo != 0)
+			if valid and (ai != 0 or aj != 0 or argumentConv(vm, callee: callee, i: i) != convLet or argumentConv(vm, callee: callee, i: j) != convLet) and vm.h.overlaps(ai, ao: ao, bc: aj, bo: bo) 'overlap'
+				let message = "arguments {i} and {j} of the call to {vm.prog.symbolAt(callee)} reach one place, {regionText(vm, c: ai, o: ao)} and {regionText(vm, c: aj, o: bo)}, and one of them is passed so that the callee may change it"
+				throw violation(vm, kind: exclusivity, message: message)
+			end 'overlap'
+		end 'first'
+	end 'second'
+end 'requireDisjoint'
+
+// argumentCell is the cell that an argument has the address of, or 0: a cell is always reached by the callee as one it may change.
+function argumentCell(vm Vm, i Count) returns Count
+	let word = vm.argRAt(i)
+	if word < 0 then return try (0 - word) as Count otherwise panic("interp: an address past a word")
+	return 0
+end 'argumentCell'
+
+// argumentObject is the object that an argument holds when it is storage of the program's: not a string in the executable and
+// not a frozen value or a service, which every thread reaches the same way.
+function argumentObject(vm Vm, i Count) returns Count
+	let word = vm.argRAt(i)
+	if word > 0 'object'
+		let o = word as Count
+		if not vm.h.oImmortalAt(o) and not vm.h.isShared(o) then return o
+	end 'object'
+	return 0
+end 'argumentObject'
+
+function execCall(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let callee = try vm.prog.fnByFunc.get(ir.callCallee(f, x: x) as Count) otherwise panic("interp: a callee has no IR")
+	let start = ir.callArgsStart(x)
+	let count = ir.callArgsCount(x)
+	clearArguments(vm)
+	for i in 0 upto count 'args'
+		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
+		let at = vm.regAt(r)
+		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
+		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
+		try checkArgument(vm, f: f, callee: callee, i: i, r: r)
+	end 'args'
+	try requireDisjoint(vm, callee: callee, count: count)
+	let call = vm.curIdx
+	closeWindows(vm, call: call)
+	var err = -1 as ir.Word
+	if ir.callHasErrReg(x) then err = x.imm
+	vm.post = true
+	try enterFrame(vm, fn: callee, dst: x.dst as ir.Word, err: err)
+end 'execCall'
+
+// execCallValue calls the function a closure holds. The body of a closure takes the closure first, to read what it captured;
+// a named function takes only the arguments after it.
+function execCallValue(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let start = ir.callValueArgsStart(x)
+	let count = ir.callValueArgsCount(x)
+	let o = try live(vm, o: vm.ref(f.argAt(start)), what: "a call through a function value")
+	if vm.h.oKindAt(o) != kindClosure 'notClosure'
+		panic("interp: a call through {objectText(vm, o: o)}, which is not a function value")
+	end 'notClosure'
+	let callee = try vm.h.cellNAt(vm.h.field(o, i: closureFnWord)) as Count otherwise panic("interp: a closure that calls no function")
+	var first = 1 as Count
+	if vm.prog.fnTakesClosureAt(callee) then first = 0
+	clearArguments(vm)
+	for i in first upto count 'args'
+		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
+		let at = vm.regAt(r)
+		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
+		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
+		let index = i - first
+		try checkArgument(vm, f: f, callee: callee, i: index, r: r)
+	end 'args'
+	let given = try count - first otherwise panic("interp: a call through a function value without the value")
+	try requireDisjoint(vm, callee: callee, count: given)
+	let call = vm.curIdx
+	closeWindows(vm, call: call)
+	vm.post = true
+	try enterFrame(vm, fn: callee, dst: x.dst as ir.Word, err: -1)
+end 'execCallValue'
+
+// execClosure makes a closure of a body of the function that runs: it owns each capture that the body says it owns, which
+// must be in flight, and holds the others as they are, a scalar or a borrow.
+function execClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.closureBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
+	let start = ir.closureCapturesStart(x)
+	let count = ir.closureCapturesCount(x)
+	let owned = vm.prog.fnCaptureOwnedAt(body).clone()
+	let site = vm.site()
+	let o = vm.h.newClosure(body, captures: count, owned: owned.clone(), site: site)
+	for i in 0 upto count 'captures'
+		let r = f.argAt(try start + i otherwise panic("interp: a capture past the pool"))
+		let c = vm.h.field(o, i: captureWord(i))
+		if (try owned.get(i) otherwise panic("owned: index out of range")) 'owned'
+			try store(vm, f: f, c: c, src: r, what: "the capture of a closure")
+		end 'owned' else 'held'
+			if isManaged(f, r: r) then _ = try live(vm, o: vm.ref(r), what: "a value a closure borrows")
+			let at = vm.regAt(r)
+			try vm.h.cellN.set(c, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
+			try vm.h.cellR.set(c, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+		end 'held'
+	end 'captures'
+	vm.setRef(x.dst, o: o)
+end 'execClosure'
+
+// execFuncValue makes a closure of a function named as a value, which captures nothing.
+function execFuncValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let fn = functionOf(vm, id: ir.funcValueCallee(f, x: x))
+	let site = vm.site()
+	let o = vm.h.newClosure(fn, captures: 0, owned: BoolList.create(0), site: site)
+	vm.setRef(x.dst, o: o)
+end 'execFuncValue'
+
+// The box of an interface value is a record of two words: the table, which the interpreter names by its index among the
+// program's tables, and the value.
+let boxTableWord = (ir.ifaceTableOffset / wordBytes) as Count
+
+let boxValueWord = (ir.ifaceValueOffset / wordBytes) as Count
+
+// tableIndex is the index among the program's tables of the table that a box names by its symbol.
+function tableIndex(vm Vm, t ir.WitnessTable) returns ir.Word
+	let index = try vm.prog.tables.get(t.symbol) otherwise panic("interp: the table {t.symbol} was not indexed")
+	return try index as ir.Word otherwise panic("interp: a table past a word")
+end 'tableIndex'
+
+// execBox makes an interface value on the heap, which owns the value: it must be in flight, or a scalar.
+function execBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let o = newBox(vm, words: ir.ifaceBoxBytes / wordBytes)
+	try vm.h.cellN.set(vm.h.field(o, i: boxTableWord), value: tableIndex(vm, t: ir.boxTable(f, x: x))) otherwise panic("Heap.cellN: an index past the end")
+	try store(vm, f: f, c: vm.h.field(o, i: boxValueWord), src: ir.boxValue(x), what: "the box of an interface value")
+	vm.setRef(x.dst, o: o)
+end 'execBox'
+
+// execFrameBox makes an interface value in a frame box of the frame that runs, which holds the value as it is and owns
+// nothing: a value lent to a borrow, or a scalar. The frame box is a record of the frame's, made the first time the frame
+// reaches it and the same one each time after, as the executable's is the same two words of the frame; it is no heap
+// allocation, so nothing frees it, and it ends with its frame.
+function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let src = ir.frameBoxValue(x)
+	if isManaged(f, r: src) then _ = try live(vm, o: vm.ref(src), what: "a value that an interface value borrows")
+	let at = ir.frameBoxBox(x)
+	if (try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")) == 0 'first'
+		let made = newBox(vm, words: ir.ifaceBoxBytes / wordBytes)
+		try vm.fr.boxAt(vm.top).set(at, value: made) otherwise panic("boxAt: index out of range")
+	end 'first'
+	let o = try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")
+	try vm.h.cellN.set(vm.h.field(o, i: boxTableWord), value: tableIndex(vm, t: ir.frameBoxTable(f, x: x))) otherwise panic("Heap.cellN: an index past the end")
+	let c = vm.h.field(o, i: boxValueWord)
+	let r = vm.regAt(src)
+	try vm.h.cellN.set(c, value: try vm.regN.get(r) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
+	try vm.h.cellR.set(c, value: try vm.regR.get(r) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
+	vm.setRef(x.dst, o: o)
+end 'execFrameBox'
+
+// execFrameArea gives the frame area of the frame that runs, a record of as many words as the tuple it holds the borrows
+// of, made the first time the frame reaches it and the same one each time after, as the executable's is the same words of
+// the frame. It owns nothing and nothing owns it: the frame keeps it, so a function may lend it, and it ends with its frame
+// as a frame box does.
+function execFrameArea(mutates vm Vm, x ir.Instr)
+	let at = ir.frameAreaBox(x)
+	if (try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")) == 0 'first'
+		let made = newBox(vm, words: ir.frameAreaWords(x))
+		try vm.h.oFrameArea.set(made, value: true) otherwise panic("Heap.oFrameArea: an index past the end")
+		try vm.fr.boxAt(vm.top).set(at, value: made) otherwise panic("boxAt: index out of range")
+	end 'first'
+	let o = try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")
+	vm.setRef(x.dst, o: o)
+end 'execFrameArea'
+
+// endFrameBoxes ends the frame boxes of the frame serial as it returns: each is marked freed without being a free of the
+// program's, so a use of one after its frame is a use after free.
+function endFrameBoxes(mutates vm Vm, serial Count)
+	for o in vm.fr.boxAt(serial) 'boxes'
+		if o != 0 'made'
+			try vm.h.oFreed.set(o, value: true) otherwise panic("Heap.oFreed: an index past the end")
+			try vm.h.oFreedAt.set(o, value: vm.site()) otherwise panic("Heap.oFreedAt: an index past the end")
+		end 'made'
+	end 'boxes'
+end 'endFrameBoxes'
+
+// execCallWitness calls the method of the table of an interface value: the receiver is the value the box holds, lent
+// or moved out of the box, which is then freed, as the method takes it.
+function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let start = ir.callWitnessArgsStart(x)
+	let count = ir.callWitnessArgsCount(x)
+	let o = try live(vm, o: vm.ref(f.argAt(start)), what: "a call through an interface value")
+	let index = try vm.h.cellNAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
+	let callee = try vm.prog.tableMethodAt(index).get(ir.callWitnessSlot(x)) otherwise panic("tableMethodAt: index out of range")
+	var c = vm.h.field(o, i: boxValueWord)
+	let conv = ir.callWitnessRecv(x)
+	// A box that owns a frozen value (ir.witnessTable) lends the method its contents, read as rt.frozen.get reads them, and
+	// every requirement of its interface reads its receiver (check.frozenHoldable).
+	while vm.h.refOf(c) != 0 and vm.h.oKindAt(vm.h.refOf(c)) == kindFrozen 'frozen'
+		if conv == ir.ReceiverConv.receiverMoved then panic("interp: a call through an interface value moves the contents of the frozen value it holds")
+		let held = try shared(vm, o: vm.h.refOf(c), kind: kindFrozen, what: "a call through an interface value that holds a frozen value")
+		c = vm.h.field(held, i: 0)
+	end 'frozen'
+	clearArguments(vm)
+	vm.argN.push(vm.h.cellNAt(c))
+	vm.argR.push(vm.h.cellRAt(c))
+	if conv == ir.ReceiverConv.receiverMoved 'moved'
+		if vm.h.refOf(c) != 0 'object'
+			try changed(vm, c: c, o: 0)
+			_ = try release(vm, c: c, what: "a call that consumes the value of an interface value")
+		end 'object'
+		try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
+		try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+		try drop(vm, o: o)
+	end 'moved'
+	for i in 1 upto count 'args'
+		let r = f.argAt(try start + i otherwise panic("interp: an argument past the pool"))
+		let at = vm.regAt(r)
+		vm.argN.push(try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end"))
+		vm.argR.push(try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end"))
+		try checkArgument(vm, f: f, callee: callee, i: i, r: r)
+	end 'args'
+	try requireDisjoint(vm, callee: callee, count: count)
+	let call = vm.curIdx
+	closeWindows(vm, call: call)
+	var err = -1 as ir.Word
+	if ir.callWitnessHasErrReg(x) then err = x.imm
+	vm.post = true
+	try enterFrame(vm, fn: callee, dst: x.dst as ir.Word, err: err)
+end 'execCallWitness'
+
+// execIsType tests the type of the value an interface value holds, which its table names.
+function execIsType(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let o = try live(vm, o: vm.ref(ir.isTypeSrc(x)), what: "a cast of an interface value")
+	let index = try vm.h.cellNAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
+	if vm.prog.tableTypeAt(index) == ir.isTypeTy(f, x: x) 'same'
+		vm.setNum(x.dst, n: 1)
+	end 'same' else 'other'
+		vm.setNum(x.dst, n: 0)
+	end 'other'
+end 'execIsType'
+
+// clearArguments empties the arguments of the call being made.
+function clearArguments(mutates vm Vm)
+	while vm.argN.count() > 0 'each'
+		_ = vm.argN.pop()
+		try vm.argR.pop() otherwise ignore
+	end 'each'
+end 'clearArguments'

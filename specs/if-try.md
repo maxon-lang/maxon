@@ -158,7 +158,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	if let value = try mayFail(true) 'check'
-		return value
+		return try value as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 0
 end 'main'
@@ -185,7 +185,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	if let value = try mayFail(false) 'check'
-		return value
+		return try value as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 99
 end 'main'
@@ -266,7 +266,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	if let value = try mayFail(false) 'check'
-		return value
+		return try value as ExitCode otherwise panic("out of range")
 	end 'check' else 'err'
 		return 77
 	end 'err'
@@ -294,7 +294,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	if let value = try mayFail(true) 'check'
-		return value
+		return try value as ExitCode otherwise panic("out of range")
 	end 'check' else 'err'
 		return 77
 	end 'err'
@@ -323,8 +323,8 @@ end 'mayFail'
 
 function main() returns ExitCode
 	if var value = try mayFail(true) 'check'
-		value = value + 10
-		return value
+		value = try value + 10 otherwise panic("out of range")
+		return try value as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 0
 end 'main'
@@ -352,8 +352,8 @@ end 'mayFail'
 
 function main() returns ExitCode
 	if var value = try mayFail(false) 'check'
-		value = value + 10
-		return value
+		value = try value + 10 otherwise panic("out of range")
+		return try value as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 99
 end 'main'
@@ -380,8 +380,8 @@ end 'makeGreeting'
 
 function main() returns ExitCode
 	if var s = try makeGreeting(true) 'check'
-		s.append(" world")
-		return s.bytes().count()
+		s = "{s} world"
+		return try s.bytes().count() as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 0
 end 'main'
@@ -474,11 +474,11 @@ function main() returns ExitCode
 	var i = 0 as Integer
 	while i < 5 'loop'
 		if let val = try mayFail(i) 'check'
-			sum = sum + val
+			sum = try sum + val otherwise panic("out of range")
 		end 'check'
 		i = i + 1
 	end 'loop'
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -486,6 +486,7 @@ end 'main'
 ```
 
 <!-- test: error.if-try-redundant-contains-get -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 Pattern `if x.contains(k) ... try x.get(k) otherwise ...` performs two lookups when one
 suffices via `if let`/`if var`. Flagged as a compile-time error to push users toward the
 single-lookup form.
@@ -509,6 +510,7 @@ error E3087: specs/if-try/error.if-try-redundant-contains-get.maxon:8:7: redunda
 ```
 
 <!-- test: error.if-try-redundant-contains-get-field-receiver -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 The double-lookup lint matches receivers structurally, so field-access chains
 (e.g. `holder.cache.contains(k)` paired with `holder.cache.get(k)`) are flagged
 the same as bare-local receivers.
@@ -544,6 +546,7 @@ error E3087: specs/if-try/error.if-try-redundant-contains-get-field-receiver.max
 ```
 
 <!-- test: error.if-try-non-throwing -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 Using `if try` with a non-throwing function is a compile-time error.
 
 ```maxon
@@ -575,6 +578,7 @@ enum MyError implements Error
 end 'MyError'
 
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 type MultiManaged
@@ -583,7 +587,7 @@ type MultiManaged
 	export var tag as String
 
 	static function create(numbers IntArray, text String, tag String) returns Self
-		return Self{numbers: numbers, text: text, tag: tag}
+		return Self{numbers: numbers.clone(), text: text.clone(), tag: tag.clone()}
 	end 'create'
 end 'MultiManaged'
 
@@ -591,7 +595,7 @@ function mayFail(succeed bool) returns MultiManaged throws MyError
 	if not succeed 'check'
 		throw MyError.failed
 	end 'check'
-	let nums = IntArray.create(0)
+	var nums = IntArray.create(0)
 	nums.push(10)
 	nums.push(20)
 	return MultiManaged.create(nums, text: "hello", tag: "world")
@@ -602,11 +606,11 @@ function main() returns ExitCode
 	var i = 0 as Count
 	while i < 3 'loop'
 		if let item = try mayFail(true) 'check'
-			result = result + (try item.numbers.get(0) otherwise 0)
+			result = try result + (try item.numbers.get(0) otherwise 0) otherwise panic("out of range")
 		end 'check'
 		i = i + 1
 	end 'loop'
-	return result as ExitCode
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -619,7 +623,9 @@ Test cleanup of deeply nested structs with multiple managed fields at function r
 ```maxon
 
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
+
 typealias StringArray = Array with String
 
 type Inner
@@ -627,7 +633,7 @@ type Inner
 	export var values as IntArray
 
 	static function create(name String, values IntArray) returns Self
-		return Self{name: name, values: values}
+		return Self{name: name.clone(), values: values.clone()}
 	end 'create'
 end 'Inner'
 
@@ -637,15 +643,15 @@ type Outer
 	export var tags as StringArray
 
 	static function create(label String, inner Inner, tags StringArray) returns Self
-		return Self{label: label, inner: inner, tags: tags}
+		return Self{label: label.clone(), inner: inner.clone(), tags: tags.clone()}
 	end 'create'
 end 'Outer'
 
 function createOuter() returns Outer
-	let inner = Inner.create("test", values: IntArray.create(0))
+	var inner = Inner.create("test", values: IntArray.create(0))
 	inner.values.push(1)
 	inner.values.push(2)
-	let outer = Outer.create("outer", inner: inner, tags: StringArray.create(0))
+	var outer = Outer.create("outer", inner: inner, tags: StringArray.create(0))
 	outer.tags.push("tag1")
 	outer.tags.push("tag2")
 	return outer
@@ -653,7 +659,7 @@ end 'createOuter'
 
 function main() returns ExitCode
 	let outer = createOuter()
-	return try outer.inner.values.get(0) otherwise 0
+	return try (try outer.inner.values.get(0) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -687,7 +693,7 @@ function helper(x Int) returns Int throws MyError
 end 'helper'
 
 function main() returns ExitCode
-	return try helper(3) otherwise 99
+	return try (try helper(3) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -714,7 +720,6 @@ function tryB(n Integer) returns Integer throws MyError
 	if n > 1000 'big'
 		throw MyError.failed
 	end 'big'
-
 	return n
 end 'tryB'
 
@@ -725,7 +730,7 @@ function main() returns ExitCode
 	end 'a' else if let b = try tryB(42) 'b'
 		result = b
 	end 'b'
-	return result as ExitCode
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -760,7 +765,7 @@ function main() returns ExitCode
 	end 'b' else 'fallback'
 		result = 7
 	end 'fallback'
-	return result as ExitCode
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -792,7 +797,7 @@ function main() returns ExitCode
 	end 'two' else 'fallback'
 		result = 99
 	end 'fallback'
-	return result as ExitCode
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -809,6 +814,7 @@ dereferenced null — the compiler crashed with an internal E9001 rather than
 compiling the program.
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias Transform = function(Score) returns Score
 
 enum PickError implements Error
@@ -816,7 +822,7 @@ enum PickError implements Error
 end 'PickError'
 
 function double(x Score) returns Score
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function pick(ok bool) returns Transform throws PickError
@@ -829,10 +835,9 @@ end 'pick'
 function main() returns ExitCode
 	let f = try pick(true) otherwise panic("pick(true) cannot fail")
 	let a = f(3)
-
 	if let g = try pick(true) 'ok'
 		let b = g(4)
-		return a + b
+		return try a + b otherwise panic("out of range")
 	end 'ok' else 'bad'
 		return 1
 	end 'bad'
@@ -916,11 +921,11 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function recordVisit(succeed bool, visits mutable Integer) throws MyError
+function recordVisit(succeed bool, mutates visits Integer) throws MyError
 	if not succeed 'check'
 		throw MyError.failed
 	end 'check'
-	visits = visits + 1
+	visits = try visits + 1 otherwise panic("out of range")
 end 'recordVisit'
 
 function main() returns ExitCode
@@ -944,6 +949,7 @@ end 'main'
 ```
 
 <!-- test: if-try-impure-result-may-be-discarded -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
 An IMPURE callee's result may be dropped, provided the program SAYS so: `_` is the discard
 identifier, and writing it is the whole of what the rule asks for. The call still runs — the
 counter it bumps proves it — and the then-block still tests only whether it threw.
@@ -956,7 +962,7 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function impureFail(succeed bool, calls mutable Integer) returns Integer throws MyError
+function impureFail(succeed bool, mutates calls Integer) returns Integer throws MyError
 	calls = calls + 1
 	if not succeed 'check'
 		throw MyError.failed
@@ -985,6 +991,7 @@ end 'main'
 ```
 
 <!-- test: error.if-try-pure-result-is-not-saved-by-discard -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
 `_` does not save a PURE callee, and that is the rule's point rather than a gap in it: a pure call
 whose answer nobody wants is the wrong call. The site has to bind the result and USE it, or ask a
 function that answers the question it actually has — `s.contains(x)` rather than a discarded
@@ -1037,7 +1044,7 @@ end 'pureFail'
 
 function main() returns ExitCode
 	if let value = try pureFail(true) 'check'
-		return value
+		return try value as ExitCode otherwise panic("out of range")
 	end 'check'
 	return 0
 end 'main'
@@ -1079,6 +1086,7 @@ error E3059: specs/if-try/error.if-try-binds-a-void-result.maxon:14:13: type mis
 ```
 
 <!-- test: error.if-try-discards-a-void-result -->
+<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (README, Where it differs from Maxon: After the cutover: `if let _ = try f()`) -->
 `_` is exempt from the unused checks, not from arithmetic: it discards a result, and a void call has
 no result to discard. Refused on the same code as its named-binding sibling, because it is the same
 mistake with a different spelling — and it compiled clean before, binding nothing from nothing.

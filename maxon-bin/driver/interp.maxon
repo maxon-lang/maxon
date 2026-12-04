@@ -1,0 +1,129 @@
+// The interp command runs a program under the tracking interpreter, which runs a map, a list, a slot map, a frozen value and
+// services, and reports a violation of the memory model. The program's output and exit code are its own, unless a
+// violation or a timeout ends the run. A program that schedules behaviours runs under the schedule that --seed picks.
+
+let violationExitCode = 4 as ExitCode
+
+let timeoutExitCode = 5 as ExitCode
+
+// unmodelledExitCode ends a program that uses what the native runtime does and the interpreter does not model.
+let unmodelledExitCode = 6 as ExitCode
+
+// parseSeed is the number a seed flag gives, as Go's strconv.ParseInt reads it in base 10: an optional sign and digits.
+function parseSeed(text String) returns Option with Count
+	var at = 0 as Count
+	var negative = false
+	if text.byteLength() > 0 and (text.byteAt(0) == 45 or text.byteAt(0) == 43) 'sign'
+		negative = text.byteAt(0) == 45
+		at = 1
+	end 'sign'
+	if at >= text.byteLength() then return Option.none
+	var magnitude = 0 as Count
+	while at < text.byteLength() 'digits'
+		let c = text.byteAt(at)
+		if c < 48 or c > 57 then return Option.none
+		let digit = (c - 48) as Count
+		magnitude = try magnitude * 10 + digit otherwise return Option.none
+		at = at + 1
+	end 'digits'
+	if negative 'negated'
+		// The schedule is named by the bits of the seed, which is the two's complement of a negative one.
+		if magnitude > 9223372036854775808 then return Option.none
+		if magnitude == 0 then return Option.some(0 as Count)
+		return Option.some((18446744073709551615 - magnitude) + 1)
+	end 'negated'
+	if magnitude > 9223372036854775807 then return Option.none
+	return Option.some(magnitude)
+end 'parseSeed'
+
+// interpCommand is the interp command; args holds the command first, then its path and its flags in any order.
+function interpCommand(args StringArray, honoursHashEnvironment bool, home ast.Home) returns ExitCode
+	var seedBits = 0 as Count
+	var wantFrees = false
+	var races = false
+	var path = ""
+	var named = false
+	for i in 1 upto args.count() 'args'
+		if args.get(i).byteLength() >= commandline.seedFlagPrefix.byteLength() and args.get(i).sliceBytes(0, endPos: commandline.seedFlagPrefix.byteLength()) == commandline.seedFlagPrefix 'seed'
+			let number = parseSeed(args.get(i).sliceBytes(commandline.seedFlagPrefix.byteLength(), endPos: args.get(i).byteLength()))
+			if not number.isSome() 'invalid'
+				printError("--seed takes a number\n")
+				return usageExitCode
+			end 'invalid'
+			seedBits = number.unwrap()
+		end 'seed' else if args.get(i) == commandline.freesFlag 'frees'
+			wantFrees = true
+		end 'frees' else if args.get(i) == commandline.raceFlag 'race'
+			races = true
+		end 'race' else if not named 'path'
+			path = args.get(i).clone()
+			named = true
+		end 'path'
+	end 'args'
+	if not named 'unnamed'
+		printError(usage(commandline.interpCommandName))
+		return usageExitCode
+	end 'unnamed'
+	var errs = diag.ErrorList.create(0)
+	let loaded = project.loadProject(path, home: home, errs: errs)
+	match consumes loaded 'load'
+		some(p) then return interpLoaded(p, seed: interp.seedOf(seedBits), wantFrees: wantFrees, races: races, honoursHashEnvironment: honoursHashEnvironment, errs: errs)
+		none then return report(errs)
+	end 'load'
+end 'interpCommand'
+
+// interpLoaded checks and lowers the project, as a build does but with no runtime and no backend, then runs it. What only the
+// interpreter runs is no refusal here.
+function interpLoaded(consumes loadedProject ast.Project, seed ir.Word, wantFrees bool, races bool, honoursHashEnvironment bool, mutates errs diag.ErrorList) returns ExitCode
+	var p = loadedProject
+	let generated = lowerForInterpreter(p, errs: errs)
+	if errs.count() > 0 then return report(errs)
+	let out = interp.run(p, modules: generated.modules, entry: generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: interp.noDeadlineMs, workingDirectory: inheritedDirectory, seed: seed, wantFrees: wantFrees, races: races, stdin: "", honoursHashEnvironment: honoursHashEnvironment)
+	print(out.stdout)
+	printError(out.stderr)
+	for i in 0 upto out.violations.count() 'violations'
+		printError("{out.violations.get(i)}\n")
+	end 'violations'
+	for i in 0 upto out.frees.count() 'frees'
+		printError("freed: {out.frees.get(i)}\n")
+	end 'frees'
+	if out.violations.count() > 0 then return violationExitCode
+	if out.timedOut 'timedOut'
+		printError("timed out\n")
+		return timeoutExitCode
+	end 'timedOut'
+	if out.unmodelled then return unmodelledExitCode
+	return interp.exitStatus(out.exitCode)
+end 'interpLoaded'
+
+// lowerForInterpreter checks and lowers a project that has no runtime, as a build does but with no backend, so that the
+// interpreter can run it. What it lowered is nothing when errs has any.
+function lowerForInterpreter(mutates p ast.Project, mutates errs diag.ErrorList) returns Generated
+	let generated = lowerLoaded(p, errs: errs)
+	if errs.count() == 0 then reportRefusals(generated.modules, errs: errs)
+	ast.locateAllErrors(p.modules, errs: errs)
+	return generated
+end 'lowerForInterpreter'
+
+// lowerSource is lowerForInterpreter for a program that is the one file text, named path in diagnostics, which gives the
+// errors it found.
+export function lowerSource(path String, text String, home ast.Home) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: home.clone())
+	project.loadSourceInto(p, path: path, text: text, errs: errs)
+	if errs.count() == 0 then _ = lowerForInterpreter(p, errs: errs)
+	return errs
+end 'lowerSource'
+
+// reportRefusals reports what a function's lowering could not make, the first of each function, as the backend's refusals
+// are.
+function reportRefusals(lowered backend.FunctionLists, mutates errs diag.ErrorList)
+	for m in 0 upto lowered.count() 'modules'
+		for fn in lowered.get(m) 'functions'
+			if fn.refusals.count() > 0 'refused'
+				let refusal = fn.refusals.get(0).clone()
+				diag.pushSiteError(errs, code: refusal.code.clone(), message: refusal.message.clone(), module: refusal.module, offset: refusal.offset)
+			end 'refused'
+		end 'functions'
+	end 'modules'
+end 'reportRefusals'

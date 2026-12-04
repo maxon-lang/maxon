@@ -1,0 +1,75 @@
+// The members of __DebugStream, maxon's (specs/debugstream-name-id.md, debugstream-log-events.md), which take their arguments
+// by their places and are refused at the member's name, as maxon's parser refuses them.
+
+// isDebugStreamMember is whether a built-in is a member of __DebugStream.
+function isDebugStreamMember(intrinsic ast.Intrinsic) returns bool
+	return intrinsic == ast.Intrinsic.intrDebugStreamNameId or intrinsic == ast.Intrinsic.intrDebugStreamEnabled or emitsDebugStreamEvent(intrinsic)
+end 'isDebugStreamMember'
+
+// emitsDebugStreamEvent is whether a member of __DebugStream writes an event, which gives no value.
+function emitsDebugStreamEvent(intrinsic ast.Intrinsic) returns bool
+	return intrinsic == ast.Intrinsic.intrDebugStreamPhaseBegin or intrinsic == ast.Intrinsic.intrDebugStreamPhaseEnd or intrinsic == ast.Intrinsic.intrDebugStreamEvent or intrinsic == ast.Intrinsic.intrDebugStreamText
+end 'emitsDebugStreamEvent'
+
+// callDebugStream types a call of a member of __DebugStream. Each argument is typed by itself first, so that one of the wrong
+// kind is refused at the member with the kind it needs, a word or text's String, before it is bound to its parameter; a word
+// is any integer, as maxon's is, bound at its own type. A member
+// that writes an event is refused where its call is no statement of its own, since it gives no value (E2004). nameId's type is
+// the constant id that the order gave its name.
+function callDebugStream(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
+	if emitsDebugStreamEvent(info.intrinsic) and c.statementCall != call 'value'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errExpressionError, msg: diag.operandReturnsNoValue(callee), errs: errs)
+		return ast.noType
+	end 'value'
+	let mark = errs.count()
+	let ordered = orderArgs(c, p: p, ms: ms, call: call, callee: callee, specs: specs, receivers: 0, errs: errs)
+	if failedSince(errs, mark: mark) then return ast.noType
+	var bound = specs.clone()
+	for i in 0 upto specs.count() 'args'
+		let t = checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: ast.noType, errs: errs)
+		if t == ast.noType then return ast.noType
+		if info.intrinsic == ast.Intrinsic.intrDebugStreamNameId 'name'
+			if refusesUnwrittenName(c, p: p, ms: ms, callee: callee, arg: try ordered.get(i) otherwise panic("ordered: index out of range"), t: t, errs: errs) then return ast.noType
+		end 'name' else if specs.get(i).ty == p.builtins.stringTy 'text'
+			if t != p.builtins.stringTy 'notText'
+				failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{callee}' requires an argument of type String, but its argument is {gotName(p, ms: ms, t: t)}", errs: errs)
+				return ast.noType
+			end 'notText'
+		end 'text' else if not ast.isIntType(ms.types, reads: p.types, t: t) 'notWord'
+			failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{callee}' requires an argument of type int, but its argument is {gotName(p, ms: ms, t: t)}", errs: errs)
+			return ast.noType
+		end 'notWord' else if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.constInt 'word'
+			(try bound.get(i) otherwise panic("check: a debug stream argument with no parameter")).ty = t
+		end 'word'
+	end 'args'
+	var typed = info
+	typed.ordered = bindArgs(c, p: p, ms: ms, call: call, callee: callee, specs: bound, receivers: 0, argsChecked: true, payload: false, errs: errs)
+	typed.paramSpecs = bound
+	if failedSince(errs, mark: mark) then return ast.noType
+	let intrinsic = typed.intrinsic
+	let target = typed.fn
+	c.typing.calls.insert(call as Count, value: typed)
+	if intrinsic == ast.Intrinsic.intrDebugStreamNameId 'id'
+		let name = ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: try ordered.get(0) otherwise panic("ordered: index out of range")))
+		return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(c.nameIds.idOf(name)))
+	end 'id'
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
+end 'callDebugStream'
+
+// refusesUnwrittenName refuses the argument of nameId, of type t, where it is not a name the program writes, and is whether
+// it did: maxon reads the name off a string literal's token, so a hole is refused at its '{' as the ')' that the call has not
+// reached (E2010), and any other value as no string literal (E3005).
+function refusesUnwrittenName(c Checker, p ast.Project, ms ast.ModuleState, callee String, arg ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ms.tree().kindOf(arg) == ast.NodeKind.strLit 'literal'
+		let parts = ast.strLitPartsRef(ms.tree(), id: arg)
+		for i in 0 upto ms.tree().strPartCount(parts) 'parts'
+			if not ms.tree().strPartIsExpr(parts, index: i) then continue 'parts'
+			let hole = exprOffset(c, p: p, ms: ms, node: ms.tree().strPartExpr(parts, index: i))
+			checkFail(c.modID, off: try hole - 1 otherwise panic("check: a hole at the start of its module"), code: diag.errExpectedToken, msg: diag.expectedToken("')'", got: "interpolation start"), errs: errs)
+			return true
+		end 'parts'
+		return false
+	end 'literal'
+	failAtStart(c, p: p, ms: ms, node: arg, code: diag.errTypeMismatch, msg: "'{callee}' requires a string literal, but its argument is {gotName(p, ms: ms, t: t)}", errs: errs)
+	return true
+end 'refusesUnwrittenName'

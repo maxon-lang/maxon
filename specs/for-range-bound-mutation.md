@@ -102,6 +102,7 @@ end 'main'
 ```
 
 <!-- test: array-source-push-in-body-extends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 The other half of the pin: an ARRAY source is writable in the body, and the loop re-reads its
 live count, so each element the body pushes is visited. The element read before a push that
 reallocates the array stays valid.
@@ -115,7 +116,6 @@ function main() returns ExitCode
 		if arr.count() < 3 'grow'
 			arr.push("growing element number {arr.count() + 40}")
 		end 'grow'
-
 		print("{s} {s.byteLength()}\n")
 	end 'l'
 	print("count={arr.count()}\n")
@@ -133,10 +133,12 @@ count=3
 ```
 
 <!-- test: array-shared-through-a-field-cleared-in-body-ends-the-iteration -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 A `Holder` stores the same record the loop walks, and grows then clears it from inside the body.
 The element read before the call stays valid, and the next step sees the cleared count and ends.
 ```maxon
 typealias Tally = int(0 to i64.max)
+
 typealias Words = Array with String
 
 type Holder
@@ -178,12 +180,13 @@ done seen=1 arrCount=0
 ```
 
 <!-- test: module-array-cleared-by-a-callee-ends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 A callee clears the module `var` array the loop walks. The element read before the call stays
 valid, and the next step sees the cleared count and ends.
 ```maxon
 typealias Lines = Array with String
 
-function wipe(pending mutable Lines)
+function wipe(mutates pending Lines)
 	pending.clear()
 end 'wipe'
 
@@ -207,10 +210,12 @@ end 'main'
 ```
 
 <!-- test: module-array-rebound-in-body-walks-the-old-record -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 Rebinding the module `var` the loop walks leaves the loop on the record it started on, to that
 record's end.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 function main() returns ExitCode

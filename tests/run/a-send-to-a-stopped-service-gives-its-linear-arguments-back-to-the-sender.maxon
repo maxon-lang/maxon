@@ -1,0 +1,69 @@
+// A send to a service that has stopped fails with the message's own error, whose case serviceStopped holds the arguments the
+// send was given, in the order of the parameters: a value that cannot be dropped is not lost by the failure but comes back to its
+// sender, which owns the error and ends it by matching it away, and ends each value there. The message queued before the
+// service was shut down still ran.
+// schedules: 6
+//> sink: ended token 1
+//> the sender: ended token 2 with seven
+//> the sender: ended token 3
+//> refused 2 of 3, handled 1
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String, note String)
+		print("{by}: ended token {self.id}{note}\n")
+	end 'end'
+end 'Token'
+
+service Sink
+	var handled as Amount
+
+	static function create() returns Self
+		return Self{handled: 0}
+	end 'create'
+
+	export function take(mutates self, consumes token Token, label String)
+		token.end("sink", note: "")
+		self.handled = try self.handled + 1 otherwise 0
+	end 'take'
+
+	export function count() returns Amount
+		return self.handled
+	end 'count'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	try sink.take(Token.make(1), label: "one") otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, label) then token.end("the sender", note: " with {label}")
+		end 'why'
+	end 'refused'
+	let handled = try await sink.count() otherwise 0
+	sink.handle.shutdown()
+	await stopped
+	var refused = 0 as Amount
+	try sink.take(Token.make(2), label: "seven") otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, label) then token.end("the sender", note: " with {label}")
+		end 'why'
+		refused = refused + 1
+	end 'refused'
+	try sink.take(Token.make(3), label: "three") otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, _) then token.end("the sender", note: "")
+		end 'why'
+		refused = refused + 1
+	end 'refused'
+	print("refused {refused} of 3, handled {handled}\n")
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'

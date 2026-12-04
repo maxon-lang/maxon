@@ -1,0 +1,217 @@
+// The lowering of floats. A float is the 64 bits of its double in a scalar register; an integer that meets a float
+// converts to it where it meets it, and the float functions are instructions of their own.
+
+// floatWord is the word that the bits of a double are.
+function floatWord(bits Count) returns Word
+	return wordOf(ast.I128.fromCount(bits))
+end 'floatWord'
+
+// floatOf is the double of the value v of the node e, whose type is an integer or a float, or an enum whose value e reads
+// as the number behind it (rawReads), which v is: an integer constant is its double, and any other integer converts.
+function floatOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID) returns Reg
+	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e))
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.enumTy and p.typingAt(l.mi).rawReads.has(e as Count) 'raw'
+		if ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()).rawKind == ast.RawKind.float 'floats'
+			return v
+		end 'floats'
+		let d = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newIntToFloat(d, src: v, unsigned: false))
+		return d
+	end 'raw'
+	return floatOfType(l, p: p, ms: ms, v: v, t: t)
+end 'floatOf'
+
+// floatOfType is the double of the value v of the number type t: an integer constant is its double, and any other integer
+// converts.
+function floatOfType(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.constInt 'constant'
+		return konst(l, value: floatWord(ast.floatFromInt(ast.typeEntry(ms.types, reads: p.types, t: t).minVal)))
+	end 'constant'
+	if kind == ast.TypeKind.intRange 'integer'
+		let d = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newIntToFloat(d, src: v, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: t)))
+		return d
+	end 'integer'
+	if kind == ast.TypeKind.constFloat or kind == ast.TypeKind.floatRange then return v
+	panic("lower: {ast.typeName(ms.types, reads: p.types, t: t)} is no number to make a float of")
+end 'floatOfType'
+
+function fBinOpOfText(op String) returns FBinOp
+	return match op 'op'
+		"+" gives FBinOp.fBinAdd
+		"-" gives FBinOp.fBinSub
+		"*" gives FBinOp.fBinMul
+		"/" gives FBinOp.fBinDiv
+		default panic("lower: '{op}' is no float operator")
+	end 'op'
+end 'fBinOpOfText'
+
+// floatOperator lowers an arithmetic operator or a comparison on floats, whose operands are left and right. A division
+// by 0 is IEEE's: an infinity, or a NaN for 0.0 / 0.0.
+function floatOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, left Reg, right Reg) returns Reg
+	let a = floatOf(l, p: p, ms: ms, v: left, e: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e))
+	let b = floatOf(l, p: p, ms: ms, v: right, e: ast.binaryExprR(p.moduleAt(l.mi).tree, id: e))
+	let d = newReg(l, kind: IrKind.kindScalar)
+	if isCmpOpText(op) 'compare'
+		emit(l, i: newFCmp(d, op: cmpOpOfText(op), left: a, right: b))
+		return d
+	end 'compare'
+	emit(l, i: newFBin(d, op: fBinOpOfText(op), left: a, right: b))
+	return d
+end 'floatOperator'
+
+// branchUnless goes on in a new block where cond holds, and to fail where it does not.
+function branchUnless(mutates l Lowerer, cond Reg, fail BlockID)
+	let next = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: next, ifFalse: fail))
+	l.cur = next
+end 'branchUnless'
+
+// lowerFloatToBits is __Builtins.floatToBits: a float is the 64 bits of its double already, so its bits are its register.
+function lowerFloatToBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return try args.get(0) otherwise panic("args: index out of range")
+end 'lowerFloatToBits'
+
+// lowerBitsToFloat is __Builtins.bitsToFloat, the inverse of floatToBits: the integer is the 64 bits of the double already.
+function lowerBitsToFloat(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return try args.get(0) otherwise panic("args: index out of range")
+end 'lowerBitsToFloat'
+
+// floatNegation flips the sign of a double, its bit 63, as IEEE-754 negates: -(0.0) is -0.0 and a NaN keeps its payload.
+function floatNegation(mutates l Lowerer, v Reg) returns Reg
+	let sign = konst(l, value: floatWord(ast.floatSignBit))
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(d, op: BinOp.binXor, left: v, right: sign, unsigned: false, fail: noBlock))
+	return d
+end 'floatNegation'
+
+// floatConverted is a value of the node e converted to the float range target: where the range analysis says it may lie
+// outside it, a double below the range, above it, or a NaN, fails with overflow.
+function floatConverted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID, target ast.TypeID, fails Byte) returns Reg
+	let d = floatOf(l, p: p, ms: ms, v: v, e: e)
+	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails)
+end 'floatConverted'
+
+// floatFitted is the double d checked against the range of the float type target, where fails says it may lie outside.
+function floatFitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d Reg, target ast.TypeID, fails Byte) returns Reg
+	if (fails and (ast.failBelow or ast.failAbove)) == 0 then return d
+	let fail = failure(l, p: p, ms: ms, errorCase: ast.errorOverflow, err: noReg, errDrop: ast.noType)
+	let lo = konst(l, value: floatWord(ast.floatLowBits(ms.types, reads: p.types, t: target)))
+	let atLeast = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFCmp(atLeast, op: CmpOp.cmpGe, left: d, right: lo))
+	branchUnless(l, cond: atLeast, fail: fail)
+	let hi = konst(l, value: floatWord(ast.floatHighBits(ms.types, reads: p.types, t: target)))
+	let atMost = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFCmp(atMost, op: CmpOp.cmpLe, left: d, right: hi))
+	branchUnless(l, cond: atMost, fail: fail)
+	return d
+end 'floatFitted'
+
+// floatArg is the double of the argument of a float function.
+function floatArg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
+	return floatOf(l, p: p, ms: ms, v: try args.get(0) otherwise panic("args: index out of range"), e: c.orderedAt(0))
+end 'floatArg'
+
+function floatUnary(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, op FUnaryOp) returns Reg
+	let a = floatArg(l, p: p, ms: ms, c: c, args: args)
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFUnary(d, op: op, src: a))
+	return d
+end 'floatUnary'
+
+// lowerFloatTrunc gives an integer argument back as it is, as the checker types it (check.truncatedInteger).
+function lowerFloatTrunc(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let argTy = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.orderedAt(0)))
+	if ast.isIntType(ms.types, reads: p.types, t: argTy) then return try args.get(0) otherwise panic("args: index out of range")
+	let a = floatArg(l, p: p, ms: ms, c: c, args: args)
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFloatToInt(d, src: a))
+	return d
+end 'lowerFloatTrunc'
+
+function lowerFloatRound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return floatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnaryRound)
+end 'lowerFloatRound'
+
+function lowerFloatFloor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return floatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnaryFloor)
+end 'lowerFloatFloor'
+
+function lowerFloatCeil(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return floatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnaryCeil)
+end 'lowerFloatCeil'
+
+function lowerFloatSqrt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return floatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnarySqrt)
+end 'lowerFloatSqrt'
+
+// lowerFloatAbs clears the sign bit, as IEEE-754's abs does.
+function lowerFloatAbs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let a = floatArg(l, p: p, ms: ms, c: c, args: args)
+	let mask = konst(l, value: floatWord(ast.floatMagnitudeMask))
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(d, op: BinOp.binAnd, left: a, right: mask, unsigned: false, fail: noBlock))
+	return d
+end 'lowerFloatAbs'
+
+// floatPick is the first argument where it compares as op to the second, and the second otherwise, a NaN among them.
+function floatPick(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, op CmpOp) returns Reg
+	let a = floatOf(l, p: p, ms: ms, v: try args.get(0) otherwise panic("args: index out of range"), e: c.orderedAt(0))
+	let b = floatOf(l, p: p, ms: ms, v: try args.get(1) otherwise panic("args: index out of range"), e: c.orderedAt(1))
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	emit(l, i: newStoreSlot(slot, src: b, borrow: false))
+	let cond = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newFCmp(cond, op: op, left: a, right: b))
+	let take = l.b.newBlock()
+	let join = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: take, ifFalse: join))
+	l.cur = take
+	emit(l, i: newStoreSlot(slot, src: a, borrow: false))
+	goTo(l, target: join)
+	l.cur = join
+	return load(l, slot: slot)
+end 'floatPick'
+
+// integerPick is min or max of two integers, the first where it compares op to the second and the second otherwise,
+// compared in the unsigned word where either may pass i64.max, as the checker's word for them is (wordSpanning).
+function integerPick(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, op CmpOp) returns Reg
+	let a = try args.first() otherwise panic("lower: min and max take two arguments")
+	let b = try args.last() otherwise panic("lower: min and max take two arguments")
+	let unsigned = passesI64(l, p: p, ms: ms, e: try c.ordered.first() otherwise panic("lower: min and max take two arguments")) or passesI64(l, p: p, ms: ms, e: try c.ordered.last() otherwise panic("lower: min and max take two arguments"))
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	emit(l, i: newStoreSlot(slot, src: b, borrow: false))
+	let cond = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newCmp(cond, op: op, left: a, right: b, unsigned: unsigned))
+	let take = l.b.newBlock()
+	let join = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: take, ifFalse: join))
+	l.cur = take
+	emit(l, i: newStoreSlot(slot, src: a, borrow: false))
+	goTo(l, target: join)
+	l.cur = join
+	return load(l, slot: slot)
+end 'integerPick'
+
+// passesI64 is whether the integer argument e may be above i64.max.
+function passesI64(l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e))
+	return not ast.typeEntry(ms.types, reads: p.types, t: t).maxVal.fitsI64()
+end 'passesI64'
+
+// picksIntegers is whether a call of min or max is of two integers, which the checker typed as an integer.
+function picksIntegers(l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns bool
+	let t = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))
+	return ast.isIntType(ms.types, reads: p.types, t: t)
+end 'picksIntegers'
+
+function lowerFloatMin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	if picksIntegers(l, p: p, ms: ms, c: c) then return integerPick(l, p: p, ms: ms, c: c, args: args, op: CmpOp.cmpLt)
+	return floatPick(l, p: p, ms: ms, c: c, args: args, op: CmpOp.cmpLt)
+end 'lowerFloatMin'
+
+function lowerFloatMax(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	if picksIntegers(l, p: p, ms: ms, c: c) then return integerPick(l, p: p, ms: ms, c: c, args: args, op: CmpOp.cmpGt)
+	return floatPick(l, p: p, ms: ms, c: c, args: args, op: CmpOp.cmpGt)
+end 'lowerFloatMax'

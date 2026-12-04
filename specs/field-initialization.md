@@ -73,7 +73,7 @@ end 'Point'
 
 function main() returns ExitCode
 	let p = Point.make(1, y: 41)
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -95,7 +95,7 @@ end 'Defaults'
 
 function main() returns ExitCode
 	let d = Defaults.make()
-	return d.a + d.b
+	return try d.a + d.b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -116,7 +116,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let t = Thing.make(42)
-	return t.value
+	return try t.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -139,7 +139,7 @@ end 'Mixed'
 
 function main() returns ExitCode
 	let m = Mixed.make(32)
-	return m.a + m.b
+	return try m.a + m.b otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -185,8 +185,10 @@ as a String record, and the compiler access-violates (`0xC0000005`). A compiler 
 not a definition of what that program means.
 
 <!-- test: type-parameter-field-expression-default-errors -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StrBox = Box with String
 
 type Box uses T
@@ -306,6 +308,7 @@ error E3086: specs/field-initialization/missing-non-exported-errors.maxon:10:14:
 ```
 
 <!-- test: abandoned-factory-body-reports-only-its-own-error -->
+<!-- positions: moved -->
 ```maxon
 
 typealias EntryArray = Array with Entry
@@ -314,7 +317,7 @@ type Label
 	export let text as ByteArray
 
 	static function create(text ByteArray) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 end 'Label'
 
@@ -338,9 +341,9 @@ type Registry
 		return Self{entries: EntryArray.create(0)}
 	end 'create'
 
-	function declare(name ByteArray) returns Entry
+	function declare(mutates self, name ByteArray) returns Entry
 		var entry = Entry.wrapped(name)
-		self.entries.push(entry)
+		self.entries.push(entry.clone())
 		return entry
 	end 'declare'
 end 'Registry'
@@ -375,7 +378,7 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.make(41)
-	return c.value + c.version
+	return try c.value + c.version otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -402,7 +405,7 @@ end 'Branched'
 
 function main() returns ExitCode
 	let b = Branched.make(true)
-	return b.value
+	return try b.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -427,7 +430,7 @@ end 'Broken'
 
 function main() returns ExitCode
 	let b = Broken.make(true)
-	return b.value
+	return try b.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -454,7 +457,7 @@ end 'LoopOnly'
 
 function main() returns ExitCode
 	let l = LoopOnly.make(1)
-	return l.value
+	return try l.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -482,7 +485,7 @@ end 'TwoReturns'
 
 function main() returns ExitCode
 	let t = TwoReturns.make(true)
-	return t.value
+	return try t.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -529,7 +532,7 @@ end 'parseB'
 
 function main() returns ExitCode
 	let o = Outer.miss()
-	return o.inner.b
+	return try o.inner.b as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

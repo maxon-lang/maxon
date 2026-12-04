@@ -70,7 +70,9 @@ typealias Tally = int(0 to u64.max)
 
 // Four in flight at once plus the warm-up, and the peer is done when it has answered exactly that many.
 let rounds = 5
+
 let readers = 4
+
 let attemptCap = 5
 
 enum Attempt implements Error
@@ -78,29 +80,42 @@ enum Attempt implements Error
 	disturbed
 end 'Attempt'
 
-function echoRounds(listener TcpListener) returns Tally
+function echoRounds(mutates listener TcpListener) returns Tally
 	var served = 0 as Tally
-
 	while served < rounds 'serving'
-		let conn = try listener.accept() otherwise return served
-		let heard = String.from(try conn.readSome(1024) otherwise return served)
-		_ = try conn.send(heard) otherwise return served
+		var conn = try listener.accept() otherwise return served
+		let socketValue1 = try conn.readSome(1024) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return served
+		end 'connEnded'
+		let heard = String.from(socketValue1)
+		_ = try conn.send(heard) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return served
+		end 'connEnded'
 		served = served + 1
+		try conn.close() otherwise ignore
 	end 'serving'
-
 	return served
 end 'echoRounds'
 
 function echoOnce(port NetworkPort, n Tally) returns Tally throws NetworkError
-	let client = try TcpClient.connect("127.0.0.1", port: port)
+	var client = try TcpClient.connect("127.0.0.1", port: port)
 	let msg = "maxon line {n}\n"
-	_ = try client.send(msg)
-	let response = String.from(try client.readSome(1024) otherwise return 0)
-
+	_ = try client.send(msg) otherwise (socketFailure) 'failedExit1'
+		try client.close() otherwise ignore
+		throw socketFailure
+	end 'failedExit1'
+	let socketValue2 = try client.readSome(1024) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return 0
+	end 'clientEnded'
+	let response = String.from(socketValue2)
 	if response == msg 'echoed'
+		try client.close() otherwise ignore
 		return 1
 	end 'echoed'
-
+	try client.close() otherwise ignore
 	return 0
 end 'echoOnce'
 
@@ -108,49 +123,45 @@ end 'echoOnce'
 // that holds the machine is retaken on every one. The peer is awaited before the verdict so a discarded
 // attempt leaves no green thread behind.
 function attempt() returns (Tally, bool) throws Attempt
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise throw Attempt.noListener
-	return try attemptOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise throw Attempt.noListener
+	let failedExitResult2 = try attemptOver(listener) otherwise (socketFailure) 'failedExit2'
+		try listener.close() otherwise ignore
+		throw socketFailure
+	end 'failedExit2'
+	try listener.close() otherwise ignore
+	return failedExitResult2
 end 'attempt'
 
-function attemptOver(listener TcpListener) returns (Tally, bool) throws Attempt
+function attemptOver(mutates listener TcpListener) returns (Tally, bool) throws Attempt
 	let port = listener.port()
 	let peer = async echoRounds(listener)
 	_ = try echoOnce(port, n: 0) otherwise 0
-
 	let beforeRetake = Scheduler.counters().retakes
 	let beforePreempt = Scheduler.counters().preempts
-
 	let p1 = async echoOnce(port, n: 1)
 	let p2 = async echoOnce(port, n: 2)
 	let p3 = async echoOnce(port, n: 3)
 	let p4 = async echoOnce(port, n: 4)
-
 	let r1 = try await p1 otherwise 0
 	let r2 = try await p2 otherwise 0
 	let r3 = try await p3 otherwise 0
 	let r4 = try await p4 otherwise 0
-	let ok = r1 + r2 + r3 + r4
-
-	let retaken = Scheduler.counters().retakes - beforeRetake
-	let preempted = Scheduler.counters().preempts - beforePreempt
-	let stuck = (retaken + preempted) > 0
-
+	let ok = try r1 + r2 + r3 + r4 otherwise panic("out of range")
+	let retaken = try Scheduler.counters().retakes - beforeRetake otherwise panic("out of range")
+	let preempted = try Scheduler.counters().preempts - beforePreempt otherwise panic("out of range")
+	let stuck = (try retaken + preempted otherwise panic("out of range")) > 0
 	let served = await peer
-
 	if served != rounds 'peer'
 		panic("unreachable: every round-trip that returned was answered by this peer")
 	end 'peer'
-
 	if ok == readers and stuck 'noise'
 		throw Attempt.disturbed
 	end 'noise'
-
 	return (ok, stuck)
 end 'attemptOver'
 
 function main() returns ExitCode
 	var tries = 0 as Tally
-
 	while tries < attemptCap 'attempts'
 		tries = tries + 1
 		let outcome = try attempt() otherwise (e) 'disturbed'
@@ -159,11 +170,9 @@ function main() returns ExitCode
 				disturbed then continue
 			end 'why'
 		end 'disturbed'
-
 		print("ok={outcome.0} stuck={outcome.1}\n")
 		return 0
 	end 'attempts'
-
 	print("ok={readers} stuck=true\n")
 	return 0
 end 'main'
@@ -176,6 +185,7 @@ ok=4 stuck=false
 ```
 
 <!-- test: netpoll-socket.a-literal-address-round-trip-enters-no-kernel-bracket -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
 <!-- procs: 1 -->
 **A ROUND-TRIP TO A LITERAL ADDRESS ENTERS NO KERNEL BRACKET.** Every call it makes on a non-blocking socket —
 the connect, the send, the receive and both ends' close — either returns at once or is waited for on the
@@ -191,57 +201,53 @@ typealias Tally = int(0 to u64.max)
 // Four in flight at once plus the warm-up, and the peer is done when it has answered exactly that many.
 let rounds = 5
 
-function echoRounds(listener TcpListener) returns Tally
+function echoRounds(mutates listener TcpListener) returns Tally
 	var served = 0 as Tally
-
 	while served < rounds 'serving'
 		let conn = try listener.accept() otherwise return served
-		let heard = String.from(try conn.readSome(1024) otherwise return served)
+		let socketValue1 = try conn.readSome(1024) otherwise return served
+		let heard = String.from(socketValue1)
 		_ = try conn.send(heard) otherwise return served
 		served = served + 1
+		try conn.close() otherwise ignore
 	end 'serving'
-
 	return served
 end 'echoRounds'
 
 function echoOnce(port NetworkPort, n Tally) returns Tally throws NetworkError
 	let client = try TcpClient.connect("127.0.0.1", port: port)
 	let msg = "maxon line {n}\n"
-	_ = try client.send(msg)
-	let response = String.from(try client.readSome(1024) otherwise return 0)
-
+	_ = try client.send(msg) otherwise (socketFailure) 'failedExit1'
+		try client.close() otherwise ignore
+		throw socketFailure
+	end 'failedExit1'
+	let socketValue2 = try client.readSome(1024) otherwise return 0
+	let response = String.from(socketValue2)
 	if response == msg 'echoed'
 		return 1
 	end 'echoed'
-
 	return 0
 end 'echoOnce'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
 	let peer = async echoRounds(listener)
 	_ = try echoOnce(port, n: 0) otherwise 0
-
 	let before = Scheduler.counters().syscalls
-
 	let p1 = async echoOnce(port, n: 1)
 	let p2 = async echoOnce(port, n: 2)
 	let p3 = async echoOnce(port, n: 3)
 	let p4 = async echoOnce(port, n: 4)
-
 	let r1 = try await p1 otherwise 0
 	let r2 = try await p2 otherwise 0
 	let r3 = try await p3 otherwise 0
 	let r4 = try await p4 otherwise 0
 	let ok = r1 + r2 + r3 + r4
 	let served = await peer
-
 	let brackets = Scheduler.counters().syscalls - before
-
 	if served != rounds 'peer'
 		panic("unreachable: every round-trip that returned was answered by this peer")
 	end 'peer'
-
 	print("ok={ok} brackets={brackets}\n")
 	return 0
 end 'exchangeOver'
@@ -275,60 +281,69 @@ typealias Tally = int(0 to u64.max)
 // One poller park per reader is the floor: a reader that held its machine never reached the poller at all.
 let readers = 2
 
-function echoRounds(listener TcpListener) returns Tally
+function echoRounds(mutates listener TcpListener) returns Tally
 	var served = 0 as Tally
-
 	while served < readers 'serving'
-		let conn = try listener.accept() otherwise return served
-		let heard = String.from(try conn.readSome(1024) otherwise return served)
-		_ = try conn.send(heard) otherwise return served
+		var conn = try listener.accept() otherwise return served
+		let socketValue1 = try conn.readSome(1024) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return served
+		end 'connEnded'
+		let heard = String.from(socketValue1)
+		_ = try conn.send(heard) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return served
+		end 'connEnded'
 		served = served + 1
+		try conn.close() otherwise ignore
 	end 'serving'
-
 	return served
 end 'echoRounds'
 
 function echoOnce(port NetworkPort, n Tally) returns Tally throws NetworkError
-	let client = try TcpClient.connect("127.0.0.1", port: port)
+	var client = try TcpClient.connect("127.0.0.1", port: port)
 	let msg = "maxon line {n}\n"
-	_ = try client.send(msg)
-	let response = String.from(try client.readSome(1024) otherwise return 0)
-
+	_ = try client.send(msg) otherwise (socketFailure) 'failedExit1'
+		try client.close() otherwise ignore
+		throw socketFailure
+	end 'failedExit1'
+	let socketValue2 = try client.readSome(1024) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return 0
+	end 'clientEnded'
+	let response = String.from(socketValue2)
 	if response == msg 'echoed'
+		try client.close() otherwise ignore
 		return 1
 	end 'echoed'
-
+	try client.close() otherwise ignore
 	return 0
 end 'echoOnce'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let beforeParks = Scheduler.counters().netpollBlocks
-
 	let port = listener.port()
 	let peer = async echoRounds(listener)
 	let p1 = async echoOnce(port, n: 1)
 	let p2 = async echoOnce(port, n: 2)
-
 	let r1 = try await p1 otherwise 0
 	let r2 = try await p2 otherwise 0
-	let ok = r1 + r2
-
-	let parks = Scheduler.counters().netpollBlocks - beforeParks
+	let ok = try r1 + r2 otherwise panic("out of range")
+	let parks = try Scheduler.counters().netpollBlocks - beforeParks otherwise panic("out of range")
 	let blocked = parks >= readers
-
 	let served = await peer
-
 	if served != readers 'peer'
 		panic("unreachable: every round-trip that returned was answered by this peer")
 	end 'peer'
-
 	print("ok={ok} blocked={blocked}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let listenerResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return listenerResult
 end 'main'
 ```
 ```stdout
@@ -358,40 +373,51 @@ machine waits in the poller to decode the completion before the wait asks its de
 again"* does. A lost read therefore shows up as `heard=` with one timeout counted, not as a hang.
 ```maxon
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let dialing = async TcpClient.connect("127.0.0.1", port: listener.port())
-	let peer = try listener.accept() otherwise 'cancelled3'
+	var peer = try listener.accept() otherwise 'cancelled3'
 		dialing.cancel()
+		try listener.close() otherwise ignore
 		return 1
 	end 'cancelled3'
-	let client = try await dialing otherwise return 1
-
-	_ = try peer.send("abc") otherwise return 1
-	peer.close()
-	try client.setReadDeadline(1) otherwise return 1
+	var client = try await dialing otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		try peer.close() otherwise ignore
+		return 1
+	end 'listenerEnded'
+	_ = try peer.send("abc") otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		try peer.close() otherwise ignore
+		try client.close() otherwise ignore
+		return 1
+	end 'listenerEnded'
+	try peer.close() otherwise ignore
+	try client.setReadDeadline(1) otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		try client.close() otherwise ignore
+		return 1
+	end 'listenerEnded'
 	sleep(100)
-
 	var heard = ""
 	var timeouts = 0 as Count
 	var open = true
-
 	while open 'reading'
 		if let chunk = try client.readSome(1024) 'got'
 			heard = "{heard}{String.from(chunk)}"
 			open = not chunk.isEmpty()
 		end 'got' else (e) 'failed'
 			match e 'why'
-				timedOut then timeouts = timeouts + 1
+				timedOut then timeouts = try timeouts + 1 otherwise panic("out of range")
 				failed or
 				closed or
 				secure then panic("unreachable: a read of a peer that sent and closed ends in its bytes, its close or its deadline")
 			end 'why'
-
 			try client.setReadDeadline(0) otherwise panic("unreachable: the reading side is still open")
 		end 'failed'
 	end 'reading'
-
 	print("heard={heard} timeouts={timeouts}\n")
+	try listener.close() otherwise ignore
+	try client.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -406,50 +432,55 @@ heard=abc timeouts=0
 <!-- procs: 1 -->
 ```maxon
 let WriteDeadlineMs = 300
+
 let ChunkBytes = 1048576
+
 let MostChunks = 512
 
 function oneChunk() returns String
-	let chunk = StringBuilder.create()
-
+	var chunk = ""
 	for _ in 0 upto ChunkBytes 'fill'
-		chunk.append("x")
+		chunk = "{chunk}x"
 	end 'fill'
-
-	return chunk.build()
+	return chunk
 end 'oneChunk'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let dialing = async TcpClient.connect("127.0.0.1", port: listener.port())
 	let peer = try listener.accept() otherwise 'cancelled17'
 		dialing.cancel()
+		try listener.close() otherwise ignore
 		return 1
 	end 'cancelled17'
-	let client = try await dialing otherwise return 1
-	try client.setWriteDeadline(WriteDeadlineMs) otherwise return 1
-
+	var client = try await dialing otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		try peer.close() otherwise ignore
+		return 1
+	end 'listenerEnded'
+	try client.setWriteDeadline(WriteDeadlineMs) otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		try peer.close() otherwise ignore
+		try client.close() otherwise ignore
+		return 1
+	end 'listenerEnded'
 	let chunk = oneChunk()
 	var chunks = 0 as Count
 	var fired = false
-
 	while chunks < MostChunks and not fired 'sending'
 		_ = try client.send(chunk) otherwise (e) 'failed'
 			match e 'why'
 				timedOut then fired = true
 				default panic("unreachable: a send to a peer that holds its connection open and reads nothing ends in its bytes or its deadline")
 			end 'why'
-
 			continue
 		end 'failed'
-
 		chunks = chunks + 1
 	end 'sending'
-
-	client.close()
-	peer.close()
-
+	try client.close() otherwise panic("out of range")
+	try peer.close() otherwise ignore
 	print("timedOut={fired}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -461,6 +492,7 @@ timedOut=true
 ```
 
 <!-- test: netpoll-socket.a-connect-deadline-ends-a-handshake-nobody-answers -->
+<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (README, Where it differs from Maxon: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
 <!-- procs: 1 -->
 **A CONNECT DEADLINE ANSWERS `timedOut`.** A listener that never accepts fills its backlog, and
 once the queue is full the kernel drops every further SYN, so the next handshake is never answered and a
@@ -469,26 +501,25 @@ dial with no deadline waits out the kernel's own SYN retries — tens of seconds
 fired from one the kernel eventually supplied, and no elapsed time is compared to a threshold.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias HeldClients = Array with TcpClient
 
 let deadlineMs = 300
+
 let dialCap = 1000
 
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let held = HeldClients.create(0)
 	var dialled = 0 as Tally
-
 	while dialled < dialCap 'fill'
 		let client = try TcpClient.connect("127.0.0.1", port: listener.port(), deadlineMs: deadlineMs) otherwise (e) 'dialErr'
 			print("{e.name}\n")
 			return 0
 		end 'dialErr'
-
 		held.push(client)
 		dialled = dialled + 1
 	end 'fill'
-
 	print("the backlog never filled\n")
 	return 1
 end 'main'
@@ -501,6 +532,7 @@ timedOut
 ```
 
 <!-- test: netpoll-socket.drop-a-parked-reader -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A PROMISE DROPPED WHILE ITS COROUTINE IS PARKED IN `readSome` DOES NOT HANG THE EXIT.** `main` spawns a reader
 that connects and then reads from a peer that never writes, waits until that reader is observably parked on
@@ -559,39 +591,32 @@ separates a promise dropped off the POLLER from one dropped at a plain I/O yield
 runs, never opens a socket, `parkedFrom` stays `0` for ever, and the drop takes the never-ran arm. The peek pins that the reader really was still parked when it was dropped — a completed thread
 reads `1`.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ParkMark = SharedValue with SchedulerEventCount
 
 function parkedInRecv(parkedFrom ParkMark) returns bool
 	let mark = parkedFrom.current()
-
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-
 	return Scheduler.counters().netpollBlocks >= mark
 end 'parkedInRecv'
 
 function stall(listener TcpListener, parkedFrom ParkMark) returns ExitCode throws NetworkError
 	let client = try TcpClient.connect("127.0.0.1", port: listener.port())
-
 	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
 	_ = try client.readSome(1024) otherwise return 1
-
 	return 0
 end 'stall'
 
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-
 	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
 	let reader = async stall(listener, parkedFrom: parkedFrom.clone())
-
 	while not parkedInRecv(parkedFrom) 'untilParkedInRecv'
 		sleep(1)
 	end 'untilParkedInRecv'
-
 	let stillWaiting = not reader.isComplete()
-
 	print("dropped={stillWaiting}\n")
 	reader.cancel()
 	return 0
@@ -605,6 +630,7 @@ dropped=true
 ```
 
 <!-- test: netpoll-socket.a-renounced-reader-does-not-start-a-read-nothing-can-end -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A RENOUNCED COROUTINE MAY NOT OPEN A READ NOTHING CAN END.** The drop is one-shot: it reaches the thread in
 whatever state it is in and is then spent. A coroutine dropped while it is on a TIMER — a `sleep`, or the I/O
@@ -632,6 +658,7 @@ read, and it has to wait for the count to move to do it.
 ```maxon
 typealias Dialled = int(0 to 1)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias DialledFlag = SharedValue with Dialled
 
 function stall(listener TcpListener, dialled DialledFlag) returns ExitCode throws NetworkError
@@ -639,22 +666,17 @@ function stall(listener TcpListener, dialled DialledFlag) returns ExitCode throw
 	dialled.publish(1 as Dialled)
 	sleep(1000)
 	_ = try client.readSome(1024) otherwise return 1
-
 	return 0
 end 'stall'
 
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-
 	let dialled = DialledFlag.create(0 as Dialled)
 	let reader = async stall(listener, dialled: dialled.clone())
-
 	while dialled.current() == 0 'untilDialled'
 		Scheduler.yield()
 	end 'untilDialled'
-
 	let stillWaiting = not reader.isComplete()
-
 	print("dropped={stillWaiting}\n")
 	reader.cancel()
 	return 0
@@ -668,31 +690,33 @@ dropped=true
 ```
 
 <!-- test: netpoll-socket.a-socket-lent-to-a-parked-reader-cannot-be-closed-under-it -->
+<!-- positions: moved -->
 <!-- procs: 1 -->
 **A SOCKET HAS ONE OWNER AT A TIME, SO NO ONE CAN CLOSE IT UNDER A PARKED READER.** `async readUntilClosed(client)`
 lends the socket to the coroutine that reads it until the promise is awaited or cancelled, so `readOver` closing it
 in between is a use of a lent value (E3102). The reader closes its own socket when it returns, and it cannot do that
 while it is parked in `readSome`.
 ```maxon
-function readUntilClosed(client TcpClient) returns ExitCode
+function readUntilClosed(mutates client TcpClient) returns ExitCode
 	_ = try client.readSome(1024) otherwise return 1
-
 	return 0
 end 'readUntilClosed'
 
-function readOver(client TcpClient) returns ExitCode
+function readOver(consumes client TcpClient) returns ExitCode
+	var client = client
 	let reader = async readUntilClosed(client)
-
 	Scheduler.yield()
-	client.close()
-
+	try client.close() otherwise ignore
 	return await reader
 end 'readOver'
 
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise return 1
-
+	let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise 'closedExit1'
+		try listener.close() otherwise ignore
+		return 1
+	end 'closedExit1'
+	try listener.close() otherwise ignore
 	return readOver(client)
 end 'main'
 ```
@@ -701,6 +725,7 @@ error E3102: <fragment>:12:2: use of moved value 'client': it is lent to the cor
 ```
 
 <!-- test: netpoll-socket.a-cancelled-reader-leaves-its-descriptor-clean-for-the-next-socket -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- unsupported-targets: x64-windows -->
 **A SOCKET WHOSE PARKED READER WAS CANCELLED IS CLOSED WITH NOTHING STILL WAITING ON IT, SO THE NEXT SOCKET ON
@@ -742,26 +767,24 @@ the state this case is about would not be built.
 
 ```maxon
 typealias ReadOutcome = int(0 to 3)
+
 typealias Answered = int(0 to 1)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ParkMark = SharedValue with SchedulerEventCount
 
 function parkedAt(from ParkMark) returns bool
 	let mark = from.current()
-
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-
 	return Scheduler.counters().netpollBlocks >= mark
 end 'parkedAt'
 
 // Nothing is ever sent on this connection, so this read parks and is still parked when the owner cancels.
-function readNothing(client TcpClient, parkedFrom ParkMark) returns ReadOutcome
+function readNothing(mutates client TcpClient, parkedFrom ParkMark) returns ReadOutcome
 	var code = 0 as ReadOutcome
-
 	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
-
 	try client.readSome(1024) otherwise (e) 'readErr'
 		match e 'which'
 			failed then code = 1
@@ -770,26 +793,22 @@ function readNothing(client TcpClient, parkedFrom ParkMark) returns ReadOutcome
 			secure then panic("unreachable: a plain socket's read throws no TLS failure")
 		end 'which'
 	end 'readErr'
-
 	return code
 end 'readNothing'
 
-function echoUntilAnswered(listener TcpListener, peerFrom ParkMark) returns Answered
+function echoUntilAnswered(mutates listener TcpListener, peerFrom ParkMark) returns Answered
 	var answered = 0 as Answered
-
 	while answered == 0 'serving'
 		let conn = try listener.accept() otherwise return 0
 		peerFrom.publish(Scheduler.counters().netpollBlocks + 1)
 		let heard = try conn.readSome(1024) otherwise continue
-
 		if heard.isEmpty() 'silent'
 			continue
 		end 'silent'
-
 		_ = try conn.send(String.from(heard)) otherwise return 0
 		answered = 1
+		try conn.close() otherwise ignore
 	end 'serving'
-
 	return answered
 end 'echoUntilAnswered'
 
@@ -798,7 +817,7 @@ function main() returns ExitCode
 	return reuseOver(listener)
 end 'main'
 
-function reuseOver(listener TcpListener) returns ExitCode
+function reuseOver(mutates listener TcpListener) returns ExitCode
 	let peerFrom = ParkMark.create(0 as SchedulerEventCount)
 	let boundPort = listener.port()
 	let peer = async echoUntilAnswered(listener, peerFrom: peerFrom.clone())
@@ -806,40 +825,32 @@ function reuseOver(listener TcpListener) returns ExitCode
 		peer.cancel()
 		return 1
 	end 'firstConnectFailed'
-
 	let reused = reuseItsDescriptor(first, port: boundPort, peerFrom: peerFrom)
 	let answered = await peer
-
 	if answered != 1 'peer'
 		panic("unreachable: the read that returned was answered by this peer")
 	end 'peer'
-
 	print(reused)
 	return 0
 end 'reuseOver'
 
-function reuseItsDescriptor(first TcpClient, port NetworkPort, peerFrom ParkMark) returns String
+function reuseItsDescriptor(consumes first TcpClient, port NetworkPort, peerFrom ParkMark) returns String
+	var first = first
 	while not parkedAt(peerFrom) 'untilPeerParked'
 		sleep(1)
 	end 'untilPeerParked'
-
 	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
 	let stale = async readNothing(first, parkedFrom: parkedFrom.clone())
-
 	while not parkedAt(parkedFrom) 'untilReaderParked'
 		sleep(1)
 	end 'untilReaderParked'
-
 	stale.cancel()
-	first.close()
-
+	try first.close() otherwise ignore
 	// The lowest free descriptor is the one just closed, so this connection inherits the released record.
 	let second = try TcpClient.connect("127.0.0.1", port: port) otherwise return "the second connect failed\n"
-
 	_ = try second.send("reuse\n") otherwise return "the send failed\n"
-
-	let echo = String.from(try second.readSome(1024) otherwise return "the echo never arrived\n")
-
+	let socketValue1 = try second.readSome(1024) otherwise return "the echo never arrived\n"
+	let echo = String.from(socketValue1)
 	return "echoed={echo == "reuse\n"}\n"
 end 'reuseItsDescriptor'
 ```
@@ -851,31 +862,37 @@ echoed=true
 ```
 
 <!-- test: netpoll-socket.a-second-reader-cannot-be-started-on-a-socket-lent-to-the-first -->
+<!-- positions: moved -->
 <!-- procs: 1 -->
 **A SOCKET HAS ONE READER AT A TIME, BECAUSE IT HAS ONE OWNER AT A TIME.** `async readNothing(client)` lends the
 socket to the coroutine that reads it until the promise is awaited or cancelled, so `readOver` reading it again in
 between is a use of a lent value (E3102). Two reads of one socket are never in flight together.
 ```maxon
-function readNothing(client TcpClient) returns ExitCode
+function readNothing(mutates client TcpClient) returns ExitCode
 	_ = try client.readSome(1024) otherwise return 1
-
 	return 0
 end 'readNothing'
 
-function readOver(client TcpClient) returns ExitCode
+function readOver(mutates client TcpClient) returns ExitCode
 	let first = async readNothing(client)
-
 	Scheduler.yield()
-	_ = try client.readSome(1024) otherwise return 2
-
+	_ = try client.readSome(1024) otherwise 'beforeExit'
+		first.cancel()
+		return 2
+	end 'beforeExit'
 	return await first
 end 'readOver'
 
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise return 1
-
-	return readOver(client)
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise 'closedExit1'
+		try listener.close() otherwise ignore
+		return 1
+	end 'closedExit1'
+	try listener.close() otherwise ignore
+	let socketResult = readOver(client)
+	try client.close() otherwise ignore
+	return socketResult
 end 'main'
 ```
 ```maxoncstderr
@@ -896,38 +913,40 @@ so a reader that never parks is a TIMEOUT and no sleep has to outlast the host.
 ⚠ **THE PEER SENDS ONLY AFTER THE CANCEL.** The reader cannot be the one to take the bytes, so the read that returns
 them is the owner's.
 ```maxon
-function readNothing(client TcpClient) returns ExitCode
+function readNothing(mutates client TcpClient) returns ExitCode
 	_ = try client.readSome(1024) otherwise return 1
-
 	return 0
 end 'readNothing'
 
-function readOver(client TcpClient, peer TcpClient) returns String
+function readOver(mutates client TcpClient, mutates peer TcpClient) returns String
 	let parksBefore = Scheduler.counters().netpollBlocks
 	let first = async readNothing(client)
-
 	while Scheduler.counters().netpollBlocks == parksBefore 'untilParked'
 		Scheduler.yield()
 	end 'untilParked'
-
 	first.cancel()
-
 	_ = try peer.send("late") otherwise return "the send failed"
-
 	let heard = try client.readSome(1024) otherwise (e) 'unheard'
 		return "recv threw {e.name}"
 	end 'unheard'
-
 	return "heard={String.from(heard)}"
 end 'readOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise return 2
-	let peer = try listener.accept() otherwise return 3
-
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		return 2
+	end 'listenerEnded'
+	var peer = try listener.accept() otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		try client.close() otherwise ignore
+		return 3
+	end 'listenerEnded'
 	print("{readOver(client, peer: peer)}\n")
-
+	try listener.close() otherwise ignore
+	try client.close() otherwise ignore
+	try peer.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -951,37 +970,51 @@ a collision into a failure that looks like a defect.
 ```maxon
 typealias Served = int(0 to 1)
 
-function serveOne(listener TcpListener) returns Served
-	let conn = try listener.accept() otherwise return 0
-	let heard = String.from(try conn.readSome(1024) otherwise return 0)
-	_ = try conn.send(heard) otherwise return 0
-
+function serveOne(mutates listener TcpListener) returns Served
+	var conn = try listener.accept() otherwise return 0
+	let socketValue1 = try conn.readSome(1024) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return 0
+	end 'connEnded'
+	let heard = String.from(socketValue1)
+	_ = try conn.send(heard) otherwise 'connEnded'
+		try conn.close() otherwise ignore
+		return 0
+	end 'connEnded'
+	try conn.close() otherwise ignore
 	return 1
 end 'serveOne'
 
 function roundTrip(port NetworkPort) returns bool
 	let payload = "maxon loopback\n"
-
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
-	_ = try client.send(payload) otherwise return false
-	let answer = String.from(try client.readSome(1024) otherwise return false)
-
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
+	_ = try client.send(payload) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return false
+	end 'clientEnded'
+	let socketValue2 = try client.readSome(1024) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return false
+	end 'clientEnded'
+	let answer = String.from(socketValue2)
+	try client.close() otherwise ignore
 	return answer == payload
 end 'roundTrip'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
 	let peer = async serveOne(listener)
 	let echoed = roundTrip(port)
 	let served = await peer
-
 	print("echoed={echoed} served={served}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let listenerResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return listenerResult
 end 'main'
 ```
 ```stdout
@@ -992,6 +1025,7 @@ echoed=true served=1
 ```
 
 <!-- test: netpoll-socket.a-parked-accept-is-on-the-poller -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **THE PARKS ARE COUNTED ON THE ACCEPTING SIDE TOO.** A listener that answers is not yet a listener that PARKS:
 an `accept` spun on in a loop, or one left inside a blocking kernel call while sysmon rescues the machine,
@@ -1007,24 +1041,21 @@ bound, so an accept that held its machine is a TIMEOUT and no sleep has to outla
 ```maxon
 typealias Served = int(0 to 1)
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ParkMark = SharedValue with SchedulerEventCount
 
 function parkedInAccept(parkedFrom ParkMark) returns bool
 	let mark = parkedFrom.current()
-
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-
 	return Scheduler.counters().netpollBlocks >= mark
 end 'parkedInAccept'
 
-function acceptOne(listener TcpListener, parkedFrom ParkMark) returns Served
+function acceptOne(mutates listener TcpListener, parkedFrom ParkMark) returns Served
 	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
-
 	let conn = try listener.accept() otherwise return 0
 	_ = try conn.readSome(1024) otherwise return 0
-
 	return 1
 end 'acceptOne'
 
@@ -1032,22 +1063,18 @@ function dialOnceParked(port NetworkPort, parkedFrom ParkMark) returns bool
 	while not parkedInAccept(parkedFrom) 'untilParkedInAccept'
 		sleep(1)
 	end 'untilParkedInAccept'
-
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
 	_ = try client.send("knock\n") otherwise return false
-
 	return true
 end 'dialOnceParked'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
 	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
 	let acceptor = async acceptOne(listener, parkedFrom: parkedFrom.clone())
 	let dialer = async dialOnceParked(port, parkedFrom: parkedFrom.clone())
-
 	let served = await acceptor
 	let dialled = await dialer
-
 	print("served={served} dialled={dialled}\n")
 	return 0
 end 'exchangeOver'
@@ -1076,48 +1103,74 @@ so the verdict is per-connection identity and not an ordering the scheduler happ
 ```maxon
 typealias Served = int(0 to 2)
 
-function serveBoth(listener TcpListener) returns Served
-	let earlier = try listener.accept() otherwise return 0
-	let later = try listener.accept() otherwise return 0
-
+function serveBoth(mutates listener TcpListener) returns Served
+	var earlier = try listener.accept() otherwise return 0
+	var later = try listener.accept() otherwise 'earlierEnded'
+		try earlier.close() otherwise ignore
+		return 0
+	end 'earlierEnded'
 	var served = 0 as Served
-
-	let fromEarlier = String.from(try earlier.readSome(1024) otherwise return served)
-	_ = try earlier.send(fromEarlier) otherwise return served
+	let socketValue1 = try earlier.readSome(1024) otherwise 'earlierEnded'
+		try earlier.close() otherwise ignore
+		try later.close() otherwise ignore
+		return served
+	end 'earlierEnded'
+	let fromEarlier = String.from(socketValue1)
+	_ = try earlier.send(fromEarlier) otherwise 'earlierEnded'
+		try earlier.close() otherwise ignore
+		try later.close() otherwise ignore
+		return served
+	end 'earlierEnded'
 	served = served + 1
-
-	let fromLater = String.from(try later.readSome(1024) otherwise return served)
-	_ = try later.send(fromLater) otherwise return served
+	let socketValue2 = try later.readSome(1024) otherwise 'earlierEnded'
+		try earlier.close() otherwise ignore
+		try later.close() otherwise ignore
+		return served
+	end 'earlierEnded'
+	let fromLater = String.from(socketValue2)
+	_ = try later.send(fromLater) otherwise 'earlierEnded'
+		try earlier.close() otherwise ignore
+		try later.close() otherwise ignore
+		return served
+	end 'earlierEnded'
 	served = served + 1
-
+	try earlier.close() otherwise ignore
+	try later.close() otherwise ignore
 	return served
 end 'serveBoth'
 
 function roundTrip(port NetworkPort, payload String) returns bool
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
-	_ = try client.send(payload) otherwise return false
-	let answer = String.from(try client.readSome(1024) otherwise return false)
-
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
+	_ = try client.send(payload) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return false
+	end 'clientEnded'
+	let socketValue3 = try client.readSome(1024) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return false
+	end 'clientEnded'
+	let answer = String.from(socketValue3)
+	try client.close() otherwise ignore
 	return answer == payload
 end 'roundTrip'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
 	let peer = async serveBoth(listener)
 	let earlier = async roundTrip(port, payload: "first payload\n")
 	let later = async roundTrip(port, payload: "second payload\n")
-
 	let earlierOk = await earlier
 	let laterOk = await later
 	let served = await peer
-
 	print("earlier={earlierOk} later={laterOk} served={served}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let listenerResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return listenerResult
 end 'main'
 ```
 ```stdout
@@ -1128,6 +1181,7 @@ earlier=true later=true served=2
 ```
 
 <!-- test: netpoll-socket.drop-a-parked-accept -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **AN ACCEPT IS DROPPED FROM THE POLLER THE SAME WAY A READ IS.** A listener registers on the poller for
 readability just as a socket does, so a coroutine suspended in `accept` is reachable by exactly the machinery
@@ -1150,41 +1204,34 @@ to outlast the host.
 ```maxon
 let cleanExit = 42
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ParkMark = SharedValue with SchedulerEventCount
 
 function parkedInAccept(parkedFrom ParkMark) returns bool
 	let mark = parkedFrom.current()
-
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-
 	return Scheduler.counters().netpollBlocks >= mark
 end 'parkedInAccept'
 
-function stall(listener TcpListener, parkedFrom ParkMark) returns ExitCode throws NetworkError
+function stall(mutates listener TcpListener, parkedFrom ParkMark) returns ExitCode throws NetworkError
 	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
-	_ = try listener.accept()
-
+	var discardedSocket = try listener.accept()
+	try discardedSocket.close() otherwise ignore
 	return 0
 end 'stall'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
-
 	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
 	let acceptor = async stall(listener, parkedFrom: parkedFrom.clone())
-
 	while not parkedInAccept(parkedFrom) 'untilParkedInAccept'
 		sleep(1)
 	end 'untilParkedInAccept'
-
 	let stillWaiting = not acceptor.isComplete()
-
 	acceptor.cancel()
-
 	let stillBound = listener.port() == port
-
 	print("dropped={stillWaiting} bound={stillBound}\n")
 	return cleanExit as ExitCode
 end 'exchangeOver'
@@ -1202,30 +1249,29 @@ dropped=true bound=true
 ```
 
 <!-- test: netpoll-socket.a-listener-lent-to-a-parked-accept-cannot-be-closed-under-it -->
+<!-- positions: moved -->
 <!-- procs: 1 -->
 **A LISTENER HAS ONE OWNER AT A TIME, SO NO ONE CAN CLOSE IT UNDER A PARKED ACCEPT.** `async acceptUntilClosed(listener)`
 lends the listener to the coroutine that accepts on it until the promise is awaited or cancelled, so `exchangeOver`
 closing it in between is a use of a lent value (E3102). A listener is closed by its owner once the accept is over,
 and an accept that is no longer wanted is ended by `cancel()`.
 ```maxon
-function acceptUntilClosed(listener TcpListener) returns ExitCode
-	_ = try listener.accept() otherwise return 1
-
+function acceptUntilClosed(mutates listener TcpListener) returns ExitCode
+	var discardedSocket = try listener.accept() otherwise return 1
+	try discardedSocket.close() otherwise ignore
 	return 0
 end 'acceptUntilClosed'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(consumes listener TcpListener) returns ExitCode
+	var listener = listener
 	let acceptor = async acceptUntilClosed(listener)
-
 	Scheduler.yield()
-	listener.close()
-
+	try listener.close() otherwise ignore
 	return await acceptor
 end 'exchangeOver'
 
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-
 	return exchangeOver(listener)
 end 'main'
 ```
@@ -1234,6 +1280,7 @@ error E3102: <fragment>:12:2: use of moved value 'listener': it is lent to the c
 ```
 
 <!-- test: netpoll-socket.a-renounced-acceptor-does-not-start-an-accept-nothing-can-end -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- procs: 1 -->
 **AN ACCEPT A RENOUNCED COROUTINE OPENS IS THE SAME UNENDABLE WAIT A READ IS.** A listener registers on the
 poller for readability exactly as a socket does, so a coroutine renounced on a timer and left free to carry on
@@ -1254,32 +1301,27 @@ typealias Sleeping = int(0 to 1)
 
 let cleanExit = 42
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias SleepingFlag = SharedValue with Sleeping
 
-function stall(listener TcpListener, sleeping SleepingFlag) returns ExitCode throws NetworkError
+function stall(mutates listener TcpListener, sleeping SleepingFlag) returns ExitCode throws NetworkError
 	sleeping.publish(1 as Sleeping)
 	sleep(1000)
-	_ = try listener.accept()
-
+	var discardedSocket = try listener.accept()
+	try discardedSocket.close() otherwise ignore
 	return 0
 end 'stall'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
-
 	let sleeping = SleepingFlag.create(0 as Sleeping)
 	let acceptor = async stall(listener, sleeping: sleeping.clone())
-
 	while sleeping.current() == 0 'untilSleeping'
 		Scheduler.yield()
 	end 'untilSleeping'
-
 	let stillWaiting = not acceptor.isComplete()
-
 	acceptor.cancel()
-
 	let stillBound = listener.port() == port
-
 	print("dropped={stillWaiting} bound={stillBound}\n")
 	return cleanExit as ExitCode
 end 'exchangeOver'
@@ -1297,30 +1339,34 @@ dropped=true bound=true
 ```
 
 <!-- test: netpoll-socket.a-second-accept-cannot-be-started-on-a-listener-lent-to-the-first -->
+<!-- positions: moved -->
 <!-- procs: 1 -->
 **A LISTENER HAS ONE ACCEPTOR AT A TIME, BECAUSE IT HAS ONE OWNER AT A TIME.** `async acceptOnce(listener)` lends the
 listener to the coroutine that accepts on it until the promise is awaited or cancelled, so `exchangeOver` accepting
 again in between is a use of a lent value (E3102). Two accepts on one listener are never in flight together.
 ```maxon
-function acceptOnce(listener TcpListener) returns ExitCode
-	_ = try listener.accept() otherwise return 1
-
+function acceptOnce(mutates listener TcpListener) returns ExitCode
+	var discardedSocket = try listener.accept() otherwise return 1
+	try discardedSocket.close() otherwise ignore
 	return 0
 end 'acceptOnce'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let first = async acceptOnce(listener)
-
 	Scheduler.yield()
-	_ = try listener.accept() otherwise return 2
-
+	var discardedSocket = try listener.accept() otherwise 'beforeExit'
+		first.cancel()
+		return 2
+	end 'beforeExit'
+	try discardedSocket.close() otherwise ignore
 	return await first
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let socketResult = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return socketResult
 end 'main'
 ```
 ```maxoncstderr
@@ -1343,17 +1389,15 @@ error has nowhere to go is silently discarded.
 function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let port = listener.port()
-
 	var refused = false
-
 	try TcpListener.bind("127.0.0.1", port: port) otherwise (e) 'again'
 		match e 'which'
 			bindFailed then refused = true
 			default panic("unreachable: a port this process is already listening on can only refuse a bind")
 		end 'which'
 	end 'again'
-
 	print("refused={refused}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -1368,41 +1412,44 @@ refused=true
 <!-- procs: 1 -->
 ```maxon
 let deadlineMs = 300
+
 let clockSlackMs = 20
 
 function connectOnce(port NetworkPort) returns ExitCode
 	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return 1
-	client.close()
-
+	try client.close() otherwise ignore
 	return 0
 end 'connectOnce'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	try listener.setAcceptDeadline(deadlineMs) otherwise return 2
-
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	try listener.setAcceptDeadline(deadlineMs) otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		return 2
+	end 'listenerEnded'
 	var fired = false
 	let start = Clock.nowMs()
-
 	try listener.accept() otherwise (e) 'acceptErr'
 		match e 'check'
 			timedOut then fired = true
 			default panic("unreachable: nobody connects, so only the accept deadline can end this accept")
 		end 'check'
 	end 'acceptErr'
-
 	let tookMs = Clock.elapsedMs(start)
-
-	try listener.setAcceptDeadline(0) otherwise return 3
+	try listener.setAcceptDeadline(0) otherwise 'listenerEnded'
+		try listener.close() otherwise ignore
+		return 3
+	end 'listenerEnded'
 	let peer = async connectOnce(listener.port())
 	let accepted = try listener.accept() otherwise 'cancelled28'
 		peer.cancel()
+		try listener.close() otherwise ignore
 		return 4
 	end 'cancelled28'
-	accepted.close()
+	try accepted.close() otherwise ignore
 	let connected = await peer
-
-	print("timedOut={fired} notEarly={tookMs + clockSlackMs >= deadlineMs} servedAfterClearing={connected == 0}\n")
+	print("timedOut={fired} notEarly={(try tookMs + clockSlackMs otherwise panic("out of range")) >= deadlineMs} servedAfterClearing={connected == 0}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -1414,72 +1461,61 @@ timedOut=true notEarly=true servedAfterClearing=true
 ```
 
 <!-- test: netpoll-socket.shutting-down-the-write-side-ends-the-peers-reads-and-leaves-its-own -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 <!-- procs: 1 -->
 **`shutdownWrite` ENDS ONE DIRECTION AND ONLY ONE.** The peer's next read sees the end of the stream, the peer can
 still send, and the side that shut its writes still reads what arrives. The server's lingering close stands on all
 three and reports none of them, so a wrong call or a missing import on a lane is invisible anywhere else. Once the
 socket is closed there is nothing left to shut, and saying so is the call's to do.
 ```maxon
-function halfClosed(listener TcpListener) returns String
+function halfClosed(mutates listener TcpListener) returns String
 	let conn = try listener.accept() otherwise return "accept-failed"
 	_ = try conn.send("before") otherwise return "send-failed"
-
 	try conn.shutdownWrite() otherwise (e) 'unshut'
 		return "shutdown threw {e.name}"
 	end 'unshut'
-
 	let heard = try conn.readSome(1024) otherwise (e) 'unheard'
 		return "recv threw {e.name}"
 	end 'unheard'
-
-	conn.close()
-
+	try conn.close() otherwise ignore
 	let again = "shutdown after close {shutdownOutcome(conn)}"
-
 	return "heard={String.from(heard)} {again}"
 end 'halfClosed'
 
-function shutdownOutcome(conn TcpClient) returns String
+function shutdownOutcome(mutates conn TcpClient) returns String
 	try conn.shutdownWrite() otherwise (e) 'refused'
 		return "threw {e.name}"
 	end 'refused'
-
 	return "returned"
 end 'shutdownOutcome'
 
-function nextRead(client TcpClient) returns String
+function nextRead(mutates client TcpClient) returns String
 	let read = try client.readSome(1024) otherwise (e) 'unread'
 		return e.name
 	end 'unread'
-
 	if read.isEmpty() 'ended'
 		return "ended"
 	end 'ended'
-
 	return String.from(read)
 end 'nextRead'
 
-function exchangeOver(listener TcpListener) returns ExitCode
+function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let boundPort = listener.port()
 	let peer = async halfClosed(listener)
-
 	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled36'
 		peer.cancel()
 		return 2
 	end 'cancelled36'
 	let first = nextRead(client)
 	let ended = nextRead(client)
-
 	_ = try client.send("after") otherwise 'cancelled40'
 		peer.cancel()
 		return 4
 	end 'cancelled40'
 	let served = await peer
-	client.close()
-
+	try client.close() otherwise ignore
 	print("first={first} then={ended}\n")
 	print("{served}\n")
-
 	return 0
 end 'exchangeOver'
 
@@ -1497,80 +1533,75 @@ heard=after shutdown after close threw connectionClosed
 ```
 
 <!-- test: netpoll-socket.a-connection-reset-before-it-is-accepted-leaves-the-listener-serving -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- procs: 1 -->
 <!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 typealias AcceptRound = int(0 to 8)
 
 let AcceptRounds = 8 as AcceptRound
+
 let Greeting = "hello"
 
 function resetBeforeAccept(port NetworkPort) returns bool
-	let argv = StringArray.create(0)
-
+	var argv = StringArray.create(0)
 	#if os(Windows)
 		argv.push("-NoProfile")
 		argv.push("-Command")
 		argv.push("$s = New-Object System.Net.Sockets.Socket([System.Net.Sockets.AddressFamily]::InterNetwork, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Tcp); $s.LingerState = New-Object System.Net.Sockets.LingerOption($true, 0); $s.Connect('127.0.0.1', {port}); $s.Close()")
-		let helper = Executable.name("powershell")
+		let helper = MxExecutable.name("powershell")
 	#else
 		argv.push("-MSocket")
 		argv.push("-e")
 		argv.push("socket(my $s, PF_INET, SOCK_STREAM, 0) or die; setsockopt($s, SOL_SOCKET, SO_LINGER, pack(\"ii\", 1, 0)) or die; connect($s, pack_sockaddr_in({port}, inet_aton(\"127.0.0.1\"))) or die; close($s)")
-		let helper = Executable.name("perl")
+		let helper = MxExecutable.name("perl")
 	#endif
-
-	let res = try Subprocess.run(helper, arguments: argv) otherwise return false
-
+	let res = try MxSubprocess.run(helper, arguments: argv) otherwise return false
 	return res.succeeded()
 end 'resetBeforeAccept'
 
 function greet(port NetworkPort) returns ExitCode
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return 1
-	_ = try client.send(Greeting) otherwise return 2
-	client.close()
-
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return 1
+	_ = try client.send(Greeting) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return 2
+	end 'clientEnded'
+	try client.close() otherwise ignore
 	return 0
 end 'greet'
 
-function greetingOf(conn TcpClient) returns String
+function greetingOf(mutates conn TcpClient) returns String
 	let read = try conn.readSome(1024) otherwise (e) 'unread'
 		return e.name
 	end 'unread'
-
 	return String.from(read)
 end 'greetingOf'
 
-function serveTheGreeting(listener TcpListener) returns String
+function serveTheGreeting(mutates listener TcpListener) returns String
 	for round in 0 upto AcceptRounds 'eachAccept'
-		let conn = try listener.accept() otherwise (e) 'refused'
+		var conn = try listener.accept() otherwise (e) 'refused'
 			if e == NetworkError.acceptInterrupted 'retriable'
 				continue
 			end 'retriable'
-
 			return "ended by {e.name} in round {round}"
 		end 'refused'
-
 		let heard = greetingOf(conn)
-		conn.close()
-
+		try conn.close() otherwise ignore
 		if heard == Greeting 'theGreeting'
 			return "served"
 		end 'theGreeting'
 	end 'eachAccept'
-
 	return "no greeting in {AcceptRounds} accepts"
 end 'serveTheGreeting'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let reset = resetBeforeAccept(listener.port())
 	let peer = async greet(listener.port())
 	let outcome = serveTheGreeting(listener)
 	let greeted = await peer
-
 	print("reset={reset} {outcome} greeted={greeted == 0}\n")
-
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -1588,45 +1619,39 @@ reset=true served greeted=true
 typealias HeldCount = int(0 to 256)
 
 let HeldLimit = 256
+
 let DescriptorLimit = "ulimit -n 64 && exec \"$0\" child"
+
 let RanOut = "ran-out"
 
-function acceptOutcome(listener TcpListener) returns String
+function acceptOutcome(mutates listener TcpListener) returns String
 	let conn = try listener.accept() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
-	conn.close()
-
+	try conn.close() otherwise ignore
 	return "accepted"
 end 'acceptOutcome'
 
-function fillThenProbe(listener TcpListener, depth HeldCount) returns String
+function fillThenProbe(mutates listener TcpListener, depth HeldCount) returns String
 	if depth >= HeldLimit 'neverRanOut'
 		return "filled=false"
 	end 'neverRanOut'
-
 	let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise return RanOut
 	let below = fillThenProbe(listener, depth: depth + 1)
-
 	if below != RanOut 'probedBelow'
-		client.close()
-
+		try client.close() otherwise ignore
 		return below
 	end 'probedBelow'
-
 	let first = acceptOutcome(listener)
-	client.close()
+	try client.close() otherwise ignore
 	let second = acceptOutcome(listener)
-
 	return "filled=true first={first} second={second}"
 end 'fillThenProbe'
 
 function outOfDescriptors() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 5
-
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 5
 	print("{fillThenProbe(listener, depth: 0)}\n")
-
+	try listener.close() otherwise ignore
 	return 0
 end 'outOfDescriptors'
 
@@ -1634,16 +1659,13 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'theChild'
 		return outOfDescriptors()
 	end 'theChild'
-
 	let exe = try Process.executablePath() otherwise return 2
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push(DescriptorLimit)
 	argv.push(exe.path)
-
-	let res = try Subprocess.run(Executable.name("sh"), arguments: argv) otherwise return 3
+	let res = try MxSubprocess.run(MxExecutable.name("sh"), arguments: argv) otherwise return 3
 	print(res.stdout)
-
 	return 0 if res.succeeded() else 4
 end 'main'
 ```

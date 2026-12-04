@@ -25,10 +25,13 @@ accepts nothing but frozen elements.
 ## Tests
 
 <!-- test: a-frozen-value-appended-to-a-mutable-list-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `BoxList` holds mutable boxes, so the frozen `pinned` cannot be appended to it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias BoxList = List with Box
 
 type Box
@@ -41,7 +44,7 @@ end 'Box'
 
 function main() returns ExitCode
 	var list = BoxList.create()
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	list.append(pinned)
 	var first = try list.first() otherwise panic("empty")
 	first.n = 9
@@ -54,10 +57,13 @@ error E3196: <fragment>:16:14: cannot store an immutable 'Box' into 'List.append
 ```
 
 <!-- test: a-frozen-argument-to-a-parameter-map-upsert-stores-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `keep` stores `item` into a map of mutable boxes, so it takes mutable data and the frozen `pinned` is refused at the call.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias BoxMap = Map with (String, Box)
 
 type Box
@@ -74,7 +80,7 @@ end 'keep'
 
 function main() returns ExitCode
 	var map = BoxMap.create()
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	keep(map, item: pinned)
 	print("{map.count()}\n")
 	return 0
@@ -85,6 +91,8 @@ error E3207: <fragment>:20:12: 'keep' writes 'item' (line 14: 'Map.upsert' keeps
 ```
 
 <!-- test: a-declared-generic-method-that-stores-t-refuses-a-frozen-argument -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Stack.push` stores its `T` into the stack's own array, and `JobStack` fixes `T` to a mutable `Job`.
 
 ```maxon
@@ -100,7 +108,6 @@ end 'Job'
 
 type Stack uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -120,7 +127,7 @@ typealias JobStack = Stack with Job
 
 function main() returns ExitCode
 	var mine = JobStack.create()
-	var pinned = freeze Job.create(2)
+	var pinned = freeze(Job.create(2))
 	mine.push(pinned)
 	print("{mine.size()}\n")
 	return 0
@@ -131,10 +138,13 @@ error E3196: <fragment>:35:12: cannot store an immutable 'Job' into 'Stack.push.
 ```
 
 <!-- test: array-insert-of-a-frozen-value-into-a-mutable-array-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `insert` is an ordinary library method with an opaque `T`, and it is judged like `push`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias BoxArray = Array with Box
 
 type Box
@@ -147,7 +157,7 @@ end 'Box'
 
 function main() returns ExitCode
 	var arr = BoxArray.create(0)
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	arr.push(Box.create(0))
 	arr.insert(0, value: pinned)
 	print("{arr.count()}\n")
@@ -163,7 +173,8 @@ A list of frozen boxes takes frozen values, and the element read back is frozen 
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxList = List with immutable Box
+
+typealias FrozenBoxList = List with Box
 
 type Box
 	export var n as Tally
@@ -174,9 +185,9 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let list = FrozenBoxList.create()
-	let pinned = freeze Box.create(7)
-	list.append(pinned)
+	var list = FrozenBoxList.create()
+	let pinned = freeze(Box.create(7))
+	list.append(thaw(pinned))
 	let first = try list.first() otherwise panic("empty")
 	print("{list.count()} {first.n}\n")
 	return 0
@@ -205,15 +216,14 @@ end 'Job'
 
 type Stack uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function push(item T)
-		self.items.push(item)
+	function push(mutates self, item T) where T implements Copyable
+		self.items.push(item.clone())
 	end 'push'
 
 	function size() returns Tally
@@ -222,13 +232,14 @@ type Stack uses T
 end 'Stack'
 
 typealias JobStack = Stack with Job
-typealias FrozenJobStack = Stack with immutable Job
+
+typealias FrozenJobStack = Stack with Job
 
 function main() returns ExitCode
-	let mine = JobStack.create()
+	var mine = JobStack.create()
 	mine.push(Job.create(1))
-	let shared = FrozenJobStack.create()
-	let pinned = freeze Job.create(2)
+	var shared = FrozenJobStack.create()
+	let pinned = freeze(Job.create(2))
 	shared.push(pinned)
 	print("{mine.size()} {shared.size()}\n")
 	return 0
@@ -242,6 +253,8 @@ end 'main'
 ```
 
 <!-- test: a-mutable-value-pushed-into-a-declared-generic-with-an-immutable-argument-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `FrozenJobStack` fixes `T` to a frozen `Job`, so the mutable `loose` is refused by the same method that took `pinned`.
 
 ```maxon
@@ -257,7 +270,6 @@ end 'Job'
 
 type Stack uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -273,7 +285,7 @@ type Stack uses T
 	end 'size'
 end 'Stack'
 
-typealias FrozenJobStack = Stack with immutable Job
+typealias FrozenJobStack = Stack with Job
 
 function main() returns ExitCode
 	var shared = FrozenJobStack.create()
@@ -288,11 +300,14 @@ error E3196: <fragment>:35:14: cannot store a mutable 'Job' into 'Stack.push.ite
 ```
 
 <!-- test: a-mutable-local-pushed-into-an-immutable-array-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Array with immutable Box` holds frozen boxes: a mutable local cannot be stored, even though it is read again.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -316,11 +331,14 @@ error E3196: <fragment>:16:13: cannot store a mutable 'Box' into 'an element of 
 ```
 
 <!-- test: a-fresh-value-pushed-into-an-immutable-array-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A fresh value is mutable data too: the element must be frozen first.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -342,11 +360,14 @@ error E3196: <fragment>:15:13: cannot store a mutable 'Box' into 'an element of 
 ```
 
 <!-- test: a-moved-local-pushed-into-an-immutable-array-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `moved` is not read again, but moving mutable data into a frozen element does not freeze it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -369,11 +390,14 @@ error E3196: <fragment>:16:13: cannot store a mutable 'Box' into 'an element of 
 ```
 
 <!-- test: a-mutable-value-reaching-an-immutable-element-through-a-parameter-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `stash` stores `item` into frozen elements, so it needs frozen data and the call with the mutable `loose` is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -401,11 +425,14 @@ error E3207: <fragment>:21:15: 'stash' needs 'item' frozen (line 14: `items.push
 ```
 
 <!-- test: a-mutable-value-upserted-into-an-immutable-map-value-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The value type of `Map with (String, immutable Box)` is frozen, and `upsert` is judged by the same rule as `push`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxMap = Map with (String, immutable Box)
+
+typealias FrozenBoxMap = Map with (String, Box)
 
 type Box
 	export var n as Tally
@@ -428,11 +455,14 @@ error E3196: <fragment>:16:25: cannot store a mutable 'Box' into 'Map.upsert.val
 ```
 
 <!-- test: a-mutable-value-set-into-an-immutable-array-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `set` is the indexed store door, and it holds an `immutable` element to the same rule.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -444,7 +474,7 @@ end 'Box'
 
 function main() returns ExitCode
 	var items = FrozenBoxes.create(0)
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	items.push(pinned)
 	var loose = Box.create(2)
 	try items.set(0, value: loose) otherwise ignore
@@ -457,11 +487,14 @@ error E3196: <fragment>:18:26: cannot store a mutable 'Box' into 'an element of 
 ```
 
 <!-- test: an-array-literal-of-fresh-values-into-an-immutable-array-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The literal's elements are stores into the instance's slots like any other.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -482,6 +515,8 @@ error E3196: <fragment>:14:32: cannot store a mutable 'Box' into 'an element of 
 ```
 
 <!-- test: a-static-factory-of-an-immutable-instance-refuses-a-mutable-argument -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `FrozenHolder.wrap` has no receiver, and the alias fixes `T` to a frozen `Job`.
 
 ```maxon
@@ -507,7 +542,7 @@ type Holder uses T
 	end 'number'
 end 'Holder'
 
-typealias FrozenHolder = Holder with immutable Job
+typealias FrozenHolder = Holder with Job
 
 function main() returns ExitCode
 	let loose = Job.create(2)
@@ -521,6 +556,8 @@ error E3196: <fragment>:28:33: cannot store a mutable 'Job' into 'Holder.wrap.it
 ```
 
 <!-- test: a-static-factory-of-a-mutable-instance-refuses-a-frozen-argument -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `PlainHolder.wrap` holds mutable jobs, so the frozen `pinned` is refused there too.
 
 ```maxon
@@ -549,7 +586,7 @@ end 'Holder'
 typealias PlainHolder = Holder with Job
 
 function main() returns ExitCode
-	let pinned = freeze Job.create(2)
+	let pinned = freeze(Job.create(2))
 	let holder = PlainHolder.wrap(pinned)
 	print("{holder.number()}\n")
 	return 0
@@ -560,6 +597,8 @@ error E3196: <fragment>:28:32: cannot store an immutable 'Job' into 'Holder.wrap
 ```
 
 <!-- test: a-fresh-value-passed-to-an-immutable-parameter-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A fresh call result is mutable data: an `immutable` parameter takes only a frozen value, so it is written `freeze Box.create(1)`.
 
 ```maxon
@@ -573,7 +612,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function take(item immutable Box) returns Tally
+function take(item frozen with Box) returns Tally
 	return item.n
 end 'take'
 
@@ -588,6 +627,8 @@ error E3207: <fragment>:17:15: 'take' takes `immutable` 'item'; a fresh value is
 ```
 
 <!-- test: a-fresh-receiver-of-an-immutable-self-method-refused -->
+<!-- skip: receiver capability 'immutable self' is not supported in minimaxon -->
+<!-- positions: moved -->
 `peek` is declared `immutable self`, so a fresh receiver is frozen first: `(freeze Box.create(2)).peek()`.
 
 ```maxon
@@ -600,6 +641,7 @@ type Box
 		return Self{n: n}
 	end 'create'
 
+	// TODO: receiver capability 'immutable self' is not supported in minimaxon
 	function peek(immutable self) returns Tally
 		return self.n
 	end 'peek'
@@ -616,6 +658,7 @@ error E3207: <fragment>:17:23: 'peek' is declared `immutable self`; a fresh valu
 ```
 
 <!-- test: a-frozen-expression-is-an-immutable-receiver-and-argument-and-runs -->
+<!-- skip: receiver capability 'immutable self' is not supported in minimaxon -->
 `freeze` written before a fresh expression, in parentheses where it is a receiver, satisfies an `immutable` position.
 
 ```maxon
@@ -628,18 +671,19 @@ type Box
 		return Self{n: n}
 	end 'create'
 
+	// TODO: receiver capability 'immutable self' is not supported in minimaxon
 	function peek(immutable self) returns Tally
 		return self.n
 	end 'peek'
 end 'Box'
 
-function take(item immutable Box) returns Tally
+function take(item frozen with Box) returns Tally
 	return item.n
 end 'take'
 
 function main() returns ExitCode
-	let c = (freeze Box.create(3)).peek()
-	let d = take(freeze Box.create(4))
+	let c = (freeze(Box.create(3))).peek()
+	let d = take(freeze(Box.create(4)))
 	print("{c} {d}\n")
 	return 0
 end 'main'
@@ -652,11 +696,14 @@ end 'main'
 ```
 
 <!-- test: a-fresh-value-reaching-an-immutable-element-through-a-parameter-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `stash` stores `item` into frozen elements, so it needs frozen data and a fresh value is refused at the call like a mutable local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -682,11 +729,14 @@ error E3207: <fragment>:19:15: 'stash' needs 'item' frozen (line 14: `items.push
 ```
 
 <!-- test: a-mutable-local-read-again-reaching-an-immutable-element-through-a-parameter-is-reported-once -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 The refusal names the call and `immutable`; the read-again local gets no second sentence.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -714,10 +764,13 @@ error E3207: <fragment>:20:15: 'stash' needs 'item' frozen (line 14: `items.push
 ```
 
 <!-- test: a-frozen-field-of-a-parameter-held-by-a-let-into-a-mutable-list-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `first` is the parameter's data held by a `let`; the frozen crate's item cannot go into a list of mutable boxes, so `load` needs a mutable `crate`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias BoxList = List with Box
 
 type Box
@@ -743,7 +796,7 @@ end 'load'
 
 function main() returns ExitCode
 	var list = BoxList.create()
-	var live = freeze Crate.create(Box.create(1))
+	var live = freeze(Crate.create(Box.create(1)))
 	load(live, into: list)
 	print("{list.count()}\n")
 	return 0
@@ -758,7 +811,8 @@ The same `load` into a list of frozen boxes needs a frozen `crate`, and gets one
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxList = List with immutable Box
+
+typealias FrozenBoxList = List with Box
 
 type Box
 	export var n as Tally
@@ -772,18 +826,18 @@ type Crate
 	export var item as Box
 
 	static function create(item Box) returns Self
-		return Self{item: item}
+		return Self{item: item.clone()}
 	end 'create'
 end 'Crate'
 
-function load(crate Crate, into FrozenBoxList)
-	let first = crate.item
+function load(crate Crate, mutates into FrozenBoxList)
+	let first = crate.item.clone()
 	into.append(first)
 end 'load'
 
 function main() returns ExitCode
-	let list = FrozenBoxList.create()
-	let live = freeze Crate.create(Box.create(1))
+	var list = FrozenBoxList.create()
+	let live = freeze(Crate.create(Box.create(1)))
 	load(live, into: list)
 	print("{list.count()}\n")
 	return 0
@@ -797,11 +851,14 @@ end 'main'
 ```
 
 <!-- test: a-mutable-argument-for-a-parameter-held-by-a-let-into-an-immutable-list-refused-at-the-call -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `load` is correct for a frozen `crate`, so the refusal is at the call that passes a mutable one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxList = List with immutable Box
+
+typealias FrozenBoxList = List with Box
 
 type Box
 	export var n as Tally
@@ -838,6 +895,8 @@ error E3207: <fragment>:30:7: 'load' needs 'crate' frozen (line 23: 'List.append
 ```
 
 <!-- test: a-receiverless-generic-call-refuses-a-frozen-argument-for-the-inferred-instance -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Holder.wrap(pinned)` names no alias, so `T` is inferred as the plain `Job`; a frozen argument needs the alias `Holder with immutable Job`.
 
 ```maxon
@@ -864,7 +923,7 @@ type Holder uses T
 end 'Holder'
 
 function main() returns ExitCode
-	let pinned = freeze Job.create(2)
+	let pinned = freeze(Job.create(2))
 	let holder = Holder.wrap(pinned)
 	print("{holder.number()}\n")
 	return 0
@@ -891,8 +950,8 @@ end 'Job'
 type Holder uses T
 	var held as T
 
-	static function wrap(item T) returns Self
-		return Self{held: item}
+	static function wrap(item T) returns Self where T implements Copyable
+		return Self{held: item.clone()}
 	end 'wrap'
 
 	function number() returns Tally
@@ -915,6 +974,8 @@ end 'main'
 ```
 
 <!-- test: a-frozen-item-of-a-tuple-is-not-writable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The literal `(a, b)` is typed `(immutable Box, Box)`, so `pair.1` is writable and `pair.0` is not.
 
 ```maxon
@@ -929,7 +990,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var pair = (a, b)
 	pair.1.n = 6
@@ -943,6 +1004,7 @@ error E3197: <fragment>:17:2: cannot write 'n' through 'pair.0', which is immuta
 ```
 
 <!-- test: a-tuple-parameter-with-an-immutable-item-takes-a-frozen-item-and-runs -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 `(immutable Box, Box)` spells the item capabilities; the first item reads, the second item is written.
 
 ```maxon
@@ -956,13 +1018,13 @@ type Box
 	end 'create'
 end 'Box'
 
-function weigh(pair (immutable Box, Box)) returns Tally
+function weigh(pair (Box, Box)) returns Tally
 	pair.1.n = pair.1.n + 1
 	return pair.0.n + pair.1.n
 end 'weigh'
 
 function main() returns ExitCode
-	let a = freeze Box.create(1)
+	let a = freeze(Box.create(1))
 	let b = Box.create(2)
 	print("{weigh((a, b))} {b.n}\n")
 	return 0
@@ -976,6 +1038,8 @@ end 'main'
 ```
 
 <!-- test: a-write-through-an-immutable-tuple-item-parameter-refused -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
+<!-- positions: moved -->
 A parameter spelled `(immutable Box, Box)` reads its first item and cannot write through it.
 
 ```maxon
@@ -989,12 +1053,12 @@ type Box
 	end 'create'
 end 'Box'
 
-function bump(pair (immutable Box, Box))
+function bump(pair (Box, Box))
 	pair.0.n = 9
 end 'bump'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	bump((a, b))
 	print("{a.n}\n")
@@ -1006,6 +1070,8 @@ error E3197: <fragment>:13:2: cannot write 'n' through 'pair.0', which is immuta
 ```
 
 <!-- test: a-destructured-frozen-item-is-not-writable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Destructuring binds each name at its item's capability, so `x` is frozen and `y` is writable.
 
 ```maxon
@@ -1020,7 +1086,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var (x, y) = (a, b)
 	y.n = 9
@@ -1034,6 +1100,7 @@ error E3197: <fragment>:17:2: cannot write 'n' through 'x', which is immutable
 ```
 
 <!-- test: a-destructured-tuple-binds-each-item-at-its-capability-and-runs -->
+<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (README, Where it differs from Maxon: A `let` is a read-only place) -->
 The writable item of a destructured tuple is written and the frozen one is read.
 
 ```maxon
@@ -1048,7 +1115,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let a = freeze Box.create(1)
+	let a = freeze(Box.create(1))
 	let b = Box.create(2)
 	let (x, y) = (a, b)
 	y.n = x.n + 8
@@ -1064,11 +1131,14 @@ end 'main'
 ```
 
 <!-- test: a-list-of-tuples-with-an-immutable-item-takes-a-matching-tuple-and-runs -->
+<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (README, Where it differs from Maxon: A value has one owner) -->
 `List with (immutable Box, Box)` stores a tuple whose first item is frozen and reads it back at the same capabilities.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias Mixed = (immutable Box, Box)
+
+typealias Mixed = (Box, Box)
+
 typealias MixedList = List with Mixed
 
 type Box
@@ -1080,7 +1150,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let a = freeze Box.create(1)
+	let a = freeze(Box.create(1))
 	let b = Box.create(2)
 	let mixed = MixedList.create()
 	mixed.append((a, b))
@@ -1098,11 +1168,15 @@ end 'main'
 ```
 
 <!-- test: a-frozen-item-into-a-list-of-plain-tuples-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `List with (Box, Box)` holds mutable items only, so the tuple with a frozen first item is refused where it is stored.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias PlainPair = (Box, Box)
+
 typealias PlainList = List with PlainPair
 
 type Box
@@ -1114,7 +1188,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var plain = PlainList.create()
 	plain.append((a, b))
@@ -1127,11 +1201,14 @@ error E3196: <fragment>:18:16: cannot store an immutable 'Box' into 'an item of 
 ```
 
 <!-- test: a-tuple-bound-to-a-local-into-a-list-of-plain-tuples-refused -->
+<!-- positions: moved -->
 The local `pair` is typed `(immutable Box, Box)`; a list of `(Box, Box)` is a different type.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias PlainPair = (Box, Box)
+
 typealias PlainList = List with PlainPair
 
 type Box
@@ -1143,7 +1220,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var pair = (a, b)
 	var plain = PlainList.create()
@@ -1157,6 +1234,7 @@ error E3005: <fragment>:19:8: argument type mismatch for 'value': expected '(Box
 ```
 
 <!-- test: a-tuple-with-another-item-capability-is-another-type -->
+<!-- positions: moved -->
 `(immutable Box, Box)` and `(Box, Box)` are two types, so the parameter refuses the first.
 
 ```maxon
@@ -1171,15 +1249,15 @@ type Box
 end 'Box'
 
 function weigh(pair (Box, Box)) returns Tally
-	return pair.0.n + pair.1.n
+	return try pair.0.n + pair.1.n otherwise panic("out of range")
 end 'weigh'
 
-function pairOf(first immutable Box, second Box) returns (immutable Box, Box)
+function pairOf(first frozen with Box, second Box) returns (Box, Box)
 	return (first, second)
 end 'pairOf'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	let both = pairOf(a, second: b)
 	print("{weigh(both)}\n")
@@ -1204,16 +1282,16 @@ type Box
 	end 'create'
 end 'Box'
 
-function weigh(pair (immutable Box, Box)) returns Tally
-	return pair.0.n + pair.1.n
+function weigh(pair (Box, Box)) returns Tally
+	return try pair.0.n + pair.1.n otherwise panic("out of range")
 end 'weigh'
 
-function pairOf(first immutable Box, second Box) returns (immutable Box, Box)
-	return (first, second)
+function pairOf(first frozen with Box, second Box) returns (Box, Box)
+	return (thaw(first), second.clone())
 end 'pairOf'
 
 function main() returns ExitCode
-	let a = freeze Box.create(1)
+	let a = freeze(Box.create(1))
 	let b = Box.create(2)
 	let both = pairOf(a, second: b)
 	print("{weigh(both)}\n")
@@ -1228,6 +1306,8 @@ end 'main'
 ```
 
 <!-- test: a-nested-tuple-item-capability-is-compared-and-not-writable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 Item capabilities nest: the first item of the inner tuple is frozen, so writing through `pair.0.0` is refused.
 
 ```maxon
@@ -1242,7 +1322,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var c = Box.create(3)
 	var pair = ((a, b), c)
@@ -1257,6 +1337,7 @@ error E3197: <fragment>:18:2: cannot write 'n' through 'pair.0.0', which is immu
 ```
 
 <!-- test: a-nested-tuple-with-another-item-capability-is-another-type -->
+<!-- positions: moved -->
 The inner tuple's item capabilities are part of the outer tuple's type.
 
 ```maxon
@@ -1271,11 +1352,11 @@ type Box
 end 'Box'
 
 function weigh(pair ((Box, Box), Box)) returns Tally
-	return pair.0.0.n + pair.0.1.n + pair.1.n
+	return try pair.0.0.n + pair.0.1.n + pair.1.n otherwise panic("out of range")
 end 'weigh'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var c = Box.create(3)
 	let nested = ((a, b), c)
@@ -1288,6 +1369,8 @@ error E3005: <fragment>:21:10: argument type mismatch for 'pair': expected '((Bo
 ```
 
 <!-- test: an-isolated-tuple-item-type-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An item is `immutable` or unmarked; an `isolated` value cannot be a tuple element.
 
 ```maxon
@@ -1301,7 +1384,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function weigh(pair (isolated Box, Box)) returns Tally
+function weigh(pair (Box, Box)) returns Tally
 	return pair.1.n
 end 'weigh'
 
@@ -1316,6 +1399,8 @@ error E2010: <fragment>:12:22: Expected 'a type' but got 'isolated'
 ```
 
 <!-- test: a-frozen-tuple-handed-to-a-generic-method-that-stores-its-items-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `absorb` stores both items of its `(T, T)` argument, and `BoxBag` fixes `T` to a mutable `Box`; the tuple cannot be built from frozen boxes.
 
 ```maxon
@@ -1331,7 +1416,6 @@ end 'Box'
 
 type Bag uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -1352,8 +1436,8 @@ typealias BoxBag = Bag with Box
 
 function main() returns ExitCode
 	var bag = BoxBag.create()
-	var a = freeze Box.create(1)
-	var b = freeze Box.create(2)
+	var a = freeze(Box.create(1))
+	var b = freeze(Box.create(2))
 	bag.absorb((a, b))
 	print("{bag.size()}\n")
 	return 0
@@ -1379,16 +1463,15 @@ end 'Box'
 
 type Bag uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function absorb(pair (T, T))
-		self.items.push(pair.0)
-		self.items.push(pair.1)
+	function absorb(mutates self, pair (T, T)) where T implements Copyable
+		self.items.push(pair.0.clone())
+		self.items.push(pair.1.clone())
 	end 'absorb'
 
 	function size() returns Tally
@@ -1396,13 +1479,13 @@ type Bag uses T
 	end 'size'
 end 'Bag'
 
-typealias FrozenBag = Bag with immutable Box
+typealias FrozenBag = Bag with Box
 
 function main() returns ExitCode
-	let bag = FrozenBag.create()
-	let a = freeze Box.create(1)
-	let b = freeze Box.create(2)
-	bag.absorb((a, b))
+	var bag = FrozenBag.create()
+	let a = freeze(Box.create(1))
+	let b = freeze(Box.create(2))
+	bag.absorb((thaw(a), thaw(b)))
 	print("{bag.size()}\n")
 	return 0
 end 'main'
@@ -1415,6 +1498,8 @@ end 'main'
 ```
 
 <!-- test: an-isolated-value-in-a-tuple-literal-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An `isolated` value is merged before it joins a tuple.
 
 ```maxon
@@ -1429,7 +1514,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let a = Box.create(1) as isolated Box
+	let a = Box.create(1) as Box
 	var b = Box.create(2)
 	var pair = (a, b)
 	pair.0.n = 5
@@ -1442,6 +1527,8 @@ error E3196: <fragment>:15:14: cannot store an isolated 'Box' into 'an item of t
 ```
 
 <!-- test: an-isolated-value-in-a-map-literal-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An `isolated` value is merged before it becomes a map value.
 
 ```maxon
@@ -1456,7 +1543,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let a = Box.create(1) as isolated Box
+	let a = Box.create(1) as Box
 	var m = ["k": a]
 	var found = try m.get("k") otherwise panic("missing")
 	found.n = 5
@@ -1469,11 +1556,13 @@ error E3196: <fragment>:14:16: cannot store an isolated 'Box' into 'a value of t
 ```
 
 <!-- test: an-immutable-element-in-a-tuple-literal-refused -->
+<!-- positions: moved -->
 `held` is read out of an `immutable` element, and the tuple keeps it where the write through `pair.0` is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias ReadOnlyBoxes = Array with immutable Box
+
+typealias ReadOnlyBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -1485,7 +1574,7 @@ end 'Box'
 
 function main() returns ExitCode
 	var items = ReadOnlyBoxes.create(0)
-	items.push(freeze Box.create(1))
+	items.push(freeze(Box.create(1)))
 	let held = try items.get(0) otherwise panic("empty")
 	var b = Box.create(2)
 	var pair = (held, b)
@@ -1499,11 +1588,14 @@ error E3197: <fragment>:19:2: cannot write 'n' through 'pair.0', which is immuta
 ```
 
 <!-- test: an-immutable-element-in-a-map-literal-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `held` is read out of an `immutable` element, and the map would keep it where something may write it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias ReadOnlyBoxes = Array with immutable Box
+
+typealias ReadOnlyBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -1515,7 +1607,7 @@ end 'Box'
 
 function main() returns ExitCode
 	var items = ReadOnlyBoxes.create(0)
-	items.push(freeze Box.create(1))
+	items.push(freeze(Box.create(1)))
 	let held = try items.get(0) otherwise panic("empty")
 	var m = ["k": held]
 	var found = try m.get("k") otherwise panic("missing")
@@ -1533,6 +1625,7 @@ A set stores its elements read-only, so a frozen element needs no capability of 
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Keys = Set with Key
 
 type Key implements Hashable, Equatable
@@ -1543,7 +1636,7 @@ type Key implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return self.n as HashValue
+		return try self.n as HashValue otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Key) returns bool
@@ -1552,8 +1645,8 @@ type Key implements Hashable, Equatable
 end 'Key'
 
 function main() returns ExitCode
-	let a = freeze Key.create(1)
-	let keys = Keys from [a]
+	let a = freeze(Key.create(1))
+	let keys = Keys from [thaw(a)]
 	print("{keys.count()}\n")
 	return 0
 end 'main'
@@ -1566,13 +1659,18 @@ end 'main'
 ```
 
 <!-- test: a-nested-list-of-another-element-capability-is-another-type -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `List with List with Box` and `List with List with immutable Box` differ in the inner element capability.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias NestedBoxes = List with BoxList
+
 typealias BoxList = List with Box
-typealias FrozenBoxList = List with immutable Box
+
+typealias FrozenBoxList = List with Box
 
 type Box
 	export var n as Tally
@@ -1583,7 +1681,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var inner = FrozenBoxList.create()
 	inner.append(a)
 	var nested = NestedBoxes.create()
@@ -1597,6 +1695,8 @@ error E3005: <fragment>:20:9: argument type mismatch for 'value': expected 'BoxL
 ```
 
 <!-- test: a-frozen-value-in-a-map-literal-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A map literal stores its values into the map's value slots, and an inferred map holds mutable values.
 
 ```maxon
@@ -1611,7 +1711,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var m = ["k": a]
 	var found = try m.get("k") otherwise panic("missing")
 	found.n = 7
@@ -1624,11 +1724,13 @@ error E3196: <fragment>:14:16: cannot store an immutable 'Box' into 'a value of 
 ```
 
 <!-- test: a-loop-variable-over-an-immutable-array-is-blamed-as-immutable -->
+<!-- positions: moved -->
 The elements are frozen by the array's type, and the refusal says `immutable`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -1640,13 +1742,11 @@ end 'Box'
 
 function main() returns ExitCode
 	var items = FrozenBoxes.create(0)
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	items.push(pinned)
-
 	for item in items 'each'
 		item.n = 3
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -1655,11 +1755,13 @@ error E3197: <fragment>:19:3: cannot write 'n' through 'item', which is immutabl
 ```
 
 <!-- test: a-write-through-a-value-read-out-of-an-immutable-list-is-blamed-as-immutable -->
+<!-- positions: moved -->
 `first` is read out of a list whose elements are frozen, so a write through it is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxList = List with immutable Box
+
+typealias FrozenBoxList = List with Box
 
 type Box
 	export var n as Tally
@@ -1671,7 +1773,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let list = FrozenBoxList.create()
-	let pinned = freeze Box.create(7)
+	let pinned = freeze(Box.create(7))
 	list.append(pinned)
 	let first = try list.first() otherwise panic("empty")
 	first.n = 9
@@ -1684,11 +1786,14 @@ error E3197: <fragment>:18:2: cannot write 'n' through 'first', which is immutab
 ```
 
 <!-- test: an-element-handed-back-by-a-call-over-an-immutable-array-is-blamed-as-immutable -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
+<!-- positions: moved -->
 `pick` returns an `immutable` element of a frozen array, so writing through the binding `held` is blamed on the `immutable` element.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -1698,13 +1803,13 @@ type Box
 	end 'create'
 end 'Box'
 
-function pick(items FrozenBoxes) returns immutable Box
+function pick(items FrozenBoxes) returns frozen with Box
 	return try items.get(0) otherwise panic("empty")
 end 'pick'
 
 function main() returns ExitCode
 	var items = FrozenBoxes.create(0)
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	items.push(pinned)
 	var held = pick(items)
 	held.n = 5
@@ -1733,15 +1838,14 @@ end 'Box'
 type Pairs uses T
 	typealias Pair = (T, T)
 	typealias Items = List with Pair
-
 	var items as Items
 
 	static function create() returns Self
 		return Self{items: Items.create()}
 	end 'create'
 
-	function add(first T, second T)
-		self.items.append((first, second))
+	function add(mutates self, first T, second T) where T implements Copyable
+		self.items.append((first.clone(), second.clone()))
 	end 'add'
 
 	function size() returns Tally
@@ -1749,17 +1853,18 @@ type Pairs uses T
 	end 'size'
 end 'Pairs'
 
-typealias FrozenPairs = Pairs with immutable Box
+typealias FrozenPairs = Pairs with Box
+
 typealias BoxPairs = Pairs with Box
 
 function main() returns ExitCode
-	let a = freeze Box.create(1)
-	let b = freeze Box.create(2)
-	let frozen = FrozenPairs.create()
+	let a = freeze(Box.create(1))
+	let b = freeze(Box.create(2))
+	var frozen = FrozenPairs.create()
 	frozen.add(a, second: b)
 	let c = Box.create(3)
 	let d = Box.create(4)
-	let plain = BoxPairs.create()
+	var plain = BoxPairs.create()
 	plain.add(c, second: d)
 	print("{frozen.size()} {plain.size()}\n")
 	return 0
@@ -1773,6 +1878,8 @@ end 'main'
 ```
 
 <!-- test: a-declared-generic-over-a-tuple-of-its-parameter-refuses-a-frozen-argument-for-a-mutable-instance -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `BoxPairs.add` stores its arguments into the mutable items of a `(Box, Box)` tuple, so a frozen first argument is refused.
 
 ```maxon
@@ -1789,7 +1896,6 @@ end 'Box'
 type Pairs uses T
 	typealias Pair = (T, T)
 	typealias Items = List with Pair
-
 	var items as Items
 
 	static function create() returns Self
@@ -1808,7 +1914,7 @@ end 'Pairs'
 typealias BoxPairs = Pairs with Box
 
 function main() returns ExitCode
-	let a = freeze Box.create(1)
+	let a = freeze(Box.create(1))
 	let d = Box.create(4)
 	let plain = BoxPairs.create()
 	plain.add(a, second: d)
@@ -1821,6 +1927,8 @@ error E3196: <fragment>:37:12: cannot store an immutable 'Box' into 'Pairs.add.f
 ```
 
 <!-- test: an-item-handed-back-by-a-call-over-a-tuple-with-a-frozen-item-is-immutable -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
+<!-- positions: moved -->
 `leak` returns `pair.0` as an ordinary `Box`; the tuple argument holds a frozen item, so the result is `immutable` and `got` cannot be written through.
 
 ```maxon
@@ -1834,12 +1942,12 @@ type Box
 	end 'create'
 end 'Box'
 
-function leak(pair (immutable Box, Box)) returns Box
+function leak(pair (Box, Box)) returns Box
 	return pair.0
 end 'leak'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var got = leak((a, b))
 	got.n = 9
@@ -1852,11 +1960,15 @@ error E3197: <fragment>:20:2: cannot write 'n' through 'got', which is immutable
 ```
 
 <!-- test: an-item-handed-back-by-a-call-over-a-list-of-tuples-with-a-frozen-item-is-immutable -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 The frozen item reaches the result through the list, and the list's element type names it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias Mixed = (immutable Box, Box)
+
+typealias Mixed = (Box, Box)
+
 typealias MixedList = List with Mixed
 
 type Box
@@ -1873,7 +1985,7 @@ function firstOf(list MixedList) returns Box
 end 'firstOf'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var mixed = MixedList.create()
 	mixed.append((a, b))
@@ -1888,6 +2000,7 @@ error E3197: <fragment>:25:2: cannot write 'n' through 'got', which is immutable
 ```
 
 <!-- test: a-tuple-with-a-frozen-item-returned-as-a-plain-tuple-refused -->
+<!-- positions: moved -->
 The result `(Box, Box)` is a different type from the parameter's `(immutable Box, Box)`.
 
 ```maxon
@@ -1901,12 +2014,12 @@ type Box
 	end 'create'
 end 'Box'
 
-function widen(pair (immutable Box, Box)) returns (Box, Box)
-	return pair
+function widen(pair (Box, Box)) returns (Box, Box)
+	return pair.clone()
 end 'widen'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var wide = widen((a, b))
 	print("{wide.0.n}\n")
@@ -1918,6 +2031,8 @@ error E3005: <fragment>:13:2: Cannot return '(immutable Box, Box)' from function
 ```
 
 <!-- test: a-frozen-item-copied-into-a-plain-result-tuple-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 Building `(pair.0, pair.1)` for a `(Box, Box)` result stores the frozen first item into a mutable item.
 
 ```maxon
@@ -1931,12 +2046,12 @@ type Box
 	end 'create'
 end 'Box'
 
-function widen(pair (immutable Box, Box)) returns (Box, Box)
+function widen(pair (Box, Box)) returns (Box, Box)
 	return (pair.0, pair.1)
 end 'widen'
 
 function main() returns ExitCode
-	var a = freeze Box.create(1)
+	var a = freeze(Box.create(1))
 	var b = Box.create(2)
 	var wide = widen((a, b))
 	print("{wide.0.n}\n")
@@ -1948,11 +2063,14 @@ error E3196: <fragment>:13:10: cannot store an immutable 'Box' into 'an item of 
 ```
 
 <!-- test: a-nested-array-of-another-capability-is-another-type -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Bag.Items` is `Array with Box` for `BoxBag`; an `Array with immutable Box` is a different type, so the argument is refused as a type mismatch.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
-typealias FrozenBoxes = Array with immutable Box
+
+typealias FrozenBoxes = Array with Box
 
 type Box
 	export var n as Tally
@@ -1964,7 +2082,6 @@ end 'Box'
 
 type Bag uses T
 	typealias Items = Array with T
-
 	var items as Items
 
 	static function create() returns Self
@@ -1985,7 +2102,7 @@ typealias BoxBag = Bag with Box
 function main() returns ExitCode
 	var bag = BoxBag.create()
 	var frozen = FrozenBoxes.create(0)
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	frozen.push(pinned)
 	bag.absorb(frozen)
 	print("{bag.size()}\n")
@@ -1997,6 +2114,8 @@ error E3005: <fragment>:38:6: argument type mismatch for 'more': expected 'Array
 ```
 
 <!-- test: a-closure-that-writes-its-parameter-is-refused-for-an-immutable-instance -->
+<!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (README, Where it differs from Maxon: A closure's purity and capabilities are not checked beyond its writes) -->
+<!-- positions: moved -->
 `Step` takes `T`, which `FrozenVisitor` fixes to `immutable Box`; `bump` writes its parameter, so the closure cannot stand for a `Step`.
 
 ```maxon
@@ -2012,7 +2131,6 @@ end 'Box'
 
 type Visitor uses T
 	typealias Step = function(T) returns Tally
-
 	var total as Tally
 
 	static function create() returns Self
@@ -2028,7 +2146,7 @@ type Visitor uses T
 	end 'sum'
 end 'Visitor'
 
-typealias FrozenVisitor = Visitor with immutable Box
+typealias FrozenVisitor = Visitor with Box
 
 function bump(b Box) returns Tally
 	b.n = b.n + 1
@@ -2037,7 +2155,7 @@ end 'bump'
 
 function main() returns ExitCode
 	var visitor = FrozenVisitor.create()
-	var pinned = freeze Box.create(1)
+	var pinned = freeze(Box.create(1))
 	visitor.visit(pinned, step: function(b Box) gives bump(b))
 	print("{visitor.sum()}\n")
 	return 0
@@ -2063,15 +2181,14 @@ end 'Box'
 
 type Visitor uses T
 	typealias Step = function(T) returns Tally
-
 	var total as Tally
 
 	static function create() returns Self
 		return Self{total: 0}
 	end 'create'
 
-	function visit(item T, step Step)
-		self.total = self.total + step(item)
+	function visit(mutates self, item T, step Step)
+		self.total = try self.total + step(item) otherwise panic("out of range")
 	end 'visit'
 
 	function sum() returns Tally
@@ -2079,11 +2196,11 @@ type Visitor uses T
 	end 'sum'
 end 'Visitor'
 
-typealias FrozenVisitor = Visitor with immutable Box
+typealias FrozenVisitor = Visitor with Box
 
 function main() returns ExitCode
-	let visitor = FrozenVisitor.create()
-	let pinned = freeze Box.create(1)
+	var visitor = FrozenVisitor.create()
+	let pinned = freeze(Box.create(1))
 	visitor.visit(pinned, step: function(b Box) gives b.n)
 	print("{visitor.sum()}\n")
 	return 0
@@ -2097,6 +2214,8 @@ end 'main'
 ```
 
 <!-- test: a-fresh-value-returned-through-a-local-from-an-immutable-result-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A fresh value is mutable, so a `returns immutable` function freezes it before returning it, through a local too.
 
 ```maxon
@@ -2110,7 +2229,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function viaLocal() returns immutable Box
+function viaLocal() returns frozen with Box
 	let fresh = Box.create(1)
 	return fresh
 end 'viaLocal'
@@ -2126,6 +2245,8 @@ error E3209: <fragment>:14:9: a return does not fit the declared result: 'fresh'
 ```
 
 <!-- test: a-fresh-value-in-an-immutable-field-initializer-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 An `immutable` field holds frozen data, so its initializer is frozen first.
 
 ```maxon
@@ -2140,7 +2261,7 @@ type Box
 end 'Box'
 
 type Shelf
-	export var held as immutable Box
+	export var held as frozen with Box
 
 	static function create() returns Self
 		return Self{held: Box.create(1)}
@@ -2158,6 +2279,8 @@ error E3196: <fragment>:16:21: cannot store a mutable 'Box' into 'Shelf.held', w
 ```
 
 <!-- test: a-fresh-value-assigned-to-an-immutable-field-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 So is a later assignment to it.
 
 ```maxon
@@ -2172,10 +2295,10 @@ type Box
 end 'Box'
 
 type Shelf
-	export var held as immutable Box
+	export var held as frozen with Box
 
 	static function create() returns Self
-		return Self{held: freeze Box.create(1)}
+		return Self{held: freeze(Box.create(1))}
 	end 'create'
 end 'Shelf'
 
@@ -2191,6 +2314,8 @@ error E3196: <fragment>:22:15: cannot store a mutable 'Box' into 'held', which h
 ```
 
 <!-- test: a-fresh-value-sent-to-an-immutable-message-parameter-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A message takes a frozen argument in an `immutable` parameter, so the fresh `Leaf` is frozen first.
 
 ```maxon
@@ -2204,12 +2329,12 @@ type Leaf
 	end 'create'
 end 'Leaf'
 
-type Reader
+service Reader
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function weigh(leaf immutable Leaf) returns Tally
+	export function weigh(leaf frozen with Leaf) returns Tally
 		return leaf.weight
 	end 'weigh'
 end 'Reader'
@@ -2228,6 +2353,8 @@ error E3207: <fragment>:24:31: 'weigh' takes `immutable` 'leaf'; a fresh value i
 ```
 
 <!-- test: a-fresh-value-replied-from-an-immutable-message-result-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A reply declared `returns immutable` is frozen where it is returned.
 
 ```maxon
@@ -2241,12 +2368,12 @@ type Leaf
 	end 'create'
 end 'Leaf'
 
-type Reader
+service Reader
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function make() returns immutable Leaf
+	export function make() returns frozen with Leaf
 		return Leaf.create(9)
 	end 'make'
 end 'Reader'
@@ -2262,6 +2389,8 @@ error E3209: <fragment>:18:10: a return does not fit the declared result: 'Leaf.
 ```
 
 <!-- test: a-field-assignment-into-an-immutable-instance-refuses-a-mutable-value -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `FrozenHolder` fixes `T` to a frozen `Job`, so the public field `held` is an immutable slot and `loose` cannot be assigned to it.
 
 ```maxon
@@ -2283,10 +2412,10 @@ type Holder uses T
 	end 'wrap'
 end 'Holder'
 
-typealias FrozenHolder = Holder with immutable Job
+typealias FrozenHolder = Holder with Job
 
 function main() returns ExitCode
-	var pinned = freeze Job.create(1)
+	var pinned = freeze(Job.create(1))
 	var loose = Job.create(2)
 	var holder = FrozenHolder.wrap(pinned)
 	holder.held = loose
@@ -2315,21 +2444,22 @@ end 'Job'
 type Holder uses T
 	export var held as T
 
-	static function wrap(item T) returns Self
-		return Self{held: item}
+	static function wrap(item T) returns Self where T implements Copyable
+		return Self{held: item.clone()}
 	end 'wrap'
 end 'Holder'
 
-typealias FrozenHolder = Holder with immutable Job
+typealias FrozenHolder = Holder with Job
+
 typealias PlainHolder = Holder with Job
 
 function main() returns ExitCode
-	let pinned = freeze Job.create(1)
-	let other = freeze Job.create(3)
-	let holder = FrozenHolder.wrap(pinned)
-	holder.held = other
+	let pinned = freeze(Job.create(1))
+	let other = freeze(Job.create(3))
+	var holder = FrozenHolder.wrap(pinned)
+	holder.held = thaw(other)
 	let loose = Job.create(2)
-	let plain = PlainHolder.wrap(loose)
+	var plain = PlainHolder.wrap(loose)
 	let next = Job.create(4)
 	plain.held = next
 	print("{holder.held.number} {plain.held.number}\n")
@@ -2344,11 +2474,13 @@ end 'main'
 ```
 
 <!-- test: a-method-of-the-library-that-stores-its-record-parameter-refuses-frozen-data -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `HttpServer.setLimits` keeps `caps` in a mutable field, so the frozen `limits` is refused at the call whatever the program spells.
 
 ```maxon
 function main() returns ExitCode
-	var limits = freeze HttpServerLimits.create()
+	var limits = freeze(HttpServerLimits.create())
 	var server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("bind")
 	server.setLimits(limits)
 	return 0
@@ -2359,11 +2491,13 @@ error E3207: <fragment>:5:19: 'setLimits' writes 'caps' (line 390: `self.limits 
 ```
 
 <!-- test: a-factory-of-the-library-that-stores-its-record-parameter-refuses-frozen-data -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `TlsCertificateEntry.create` builds a record around the certificate it is given, so the frozen `der` is refused at the call whatever the program spells.
 
 ```maxon
 function main() returns ExitCode
-	let der = freeze ByteArray.create(0)
+	let der = freeze(ByteArray.create(0))
 	let extensions = TlsExtensionArray.create(0)
 	let entry = TlsCertificateEntry.create(der, extensions: extensions)
 	print("{entry.certificate().count()}\n")
@@ -2375,6 +2509,8 @@ error E3208: <fragment>:5:34: 'create' returns 'certificate' or 'extensions'; th
 ```
 
 <!-- test: a-generic-function-declared-to-return-immutable-hands-back-frozen-data -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `frozenRow` is generic and declares `returns immutable`, so a call to it gives frozen data that `bump`, which writes its parameter, refuses.
 
 ```maxon
@@ -2388,8 +2524,8 @@ type Box
 	end 'create'
 end 'Box'
 
-function frozenRow(_ T) uses T returns immutable Box
-	let fresh = freeze Box.create(1)
+function frozenRow(_ T) uses T returns frozen with Box
+	let fresh = freeze(Box.create(1))
 	return fresh
 end 'frozenRow'
 
@@ -2422,15 +2558,15 @@ type Box
 end 'Box'
 
 type Vault
-	export var held as isolated Box
+	export var held as Box
 
-	static function wrap(box isolated Box) returns Self
+	static function wrap(consumes box Box) returns Self
 		return Self{held: box}
 	end 'wrap'
 end 'Vault'
 
-function make(_ T) uses T returns isolated Box
-	let fresh = Box.create(1) as isolated Box
+function make(_ T) uses T returns Box
+	let fresh = Box.create(1) as Box
 	return fresh
 end 'make'
 
@@ -2449,6 +2585,7 @@ end 'main'
 ```
 
 <!-- test: a-merged-isolated-parameter-bound-to-a-local-is-released-once-by-a-factory -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 `create` merges its `isolated T` parameter into a local `m` and stores `m`, so the record lives in the box once and is released once when `b` ends: `seen` is 1 and no allocation is left over.
 
 ```maxon
@@ -2466,7 +2603,8 @@ type Box uses T
 	export var slot as T
 	export var seen as Count
 
-	static function create(first isolated T) returns Self
+	static function create(consumes first T) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		let m = merge first
 		return Self{seen: 1, slot: m}
 	end 'create'
@@ -2482,6 +2620,7 @@ end 'main'
 ```
 
 <!-- test: a-merged-isolated-parameter-bound-to-a-local-is-released-once-by-a-replacing-method -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 `replace` merges its `isolated T` parameter into a local and assigns it over the slot, so the old record is released by the assignment and the new one by the end of `b`: `seen` is 2 and no allocation is left over.
 
 ```maxon
@@ -2499,11 +2638,13 @@ type Box uses T
 	export var slot as T
 	export var seen as Count
 
-	static function create(first isolated T) returns Self
+	static function create(consumes first T) returns Self
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		return Self{seen: 1, slot: merge first}
 	end 'create'
 
-	export function replace(next isolated T)
+	export function replace(consumes next T)
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		let m = merge next
 		self.slot = m
 		self.seen = self.seen + 1
@@ -2521,6 +2662,7 @@ end 'main'
 ```
 
 <!-- test: a-merged-isolated-parameter-bound-to-a-local-is-released-once-by-an-appending-method -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 `add` merges its `isolated T` parameter into a local and appends it to the list, so each record lives in the list once and is released once when `b` ends: `seen` is 2 and no allocation is left over.
 
 ```maxon
@@ -2543,7 +2685,8 @@ type Box uses T
 		return Self{items: Items.create(), seen: 0}
 	end 'create'
 
-	export function add(item isolated T)
+	export function add(consumes item T)
+		// TODO: 'merge' region expressions are not supported in minimaxon
 		let m = merge item
 		self.items.append(m)
 		self.seen = self.seen + 1

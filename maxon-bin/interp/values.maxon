@@ -1,0 +1,563 @@
+// The interpreter keeps the heap the way the rules describe it: every value has one owner, which is the place that holds
+// it (a slot, a field, an element), and the places that only borrow a value hold the same handle without owning it. A
+// value in flight, such as the result of a call, has no owner yet. A place is a cell and a value is an object, each named
+// by a handle that is an index into the heap's columns, and 0 names none.
+
+typealias BoolList = Array with bool
+
+typealias ByteArrays = Array with ByteArray
+
+typealias CountLists = Array with project.CountList
+
+typealias WordLists = Array with ir.WordList
+
+let kindBox = 0 as Count
+
+let kindString = 1 as Count
+
+let kindArray = 2 as Count
+
+// kindNone is the empty case of a union held as its payload's address (ir.UnionForm), which native code holds as 0: one
+// object that no one owns and nothing frees, so a managed register that holds it holds a value, where 0 says it holds none.
+let kindNone = 3 as Count
+
+// kindFrozen and kindService are boxes with many owners: a count of them, not one owner, decides when the box is freed.
+let kindFrozen = 6 as Count
+
+let kindService = 7 as Count
+
+let kindBytes = 8 as Count
+
+// kindClosure is a function value's box, which the values that copy it share, as a frozen value's: its words are the count,
+// the function it calls (here the function's index) and its drop routine (unused here), then what it captured.
+let kindClosure = 9 as Count
+
+// kindPromise is the promise of an async call or of a reply, which has no words: its contents are a row of the Vm's
+// promises (oData), which the coroutine or the message fills and an await reads.
+let kindPromise = 10 as Count
+
+// kindReply is a deferred reply, a Reply, which has no words: its contents are the row of the promise its sender awaits
+// (oData), which its answer finishes, and its free finishes with ReplyStopped.serviceStopped where no answer did.
+let kindReply = 11 as Count
+
+// closureFnWord is the word of a closure that holds the function it calls.
+let closureFnWord = 1 as Count
+
+// closureHeaderWords are the words of a closure before what it captured, and captureWords the words of each capture.
+let closureHeaderWords = 3 as Count
+
+let captureWords = (ir.closureCaptureBytes / wordBytes) as Count
+
+// captureWord is the word of a closure that its capture at an index starts at.
+function captureWord(index Count) returns Count
+	return try closureHeaderWords + index * captureWords otherwise panic("interp: a capture past memory")
+end 'captureWord'
+
+function kindName(kind Count) returns String
+	return match kind 'k'
+		0 gives "record"
+		1 gives "string"
+		2 gives "array"
+		3 gives "empty case"
+		6 gives "frozen value"
+		7 gives "service"
+		8 gives "byte array"
+		9 gives "function value"
+		10 gives "promise"
+		11 gives "deferred reply"
+		default gives panic("interp: {kind} is no object kind")
+	end 'k'
+end 'kindName'
+
+// A site is a place in a function, for a report: where a value was made or freed. It is the function's index, the block and
+// the instruction in it packed in a word, and 0 for the start of the program, where no function runs yet.
+let siteBlockShift = 2097152 as Count
+
+let siteFnShift = 4398046511104 as Count
+
+let sitePcMask = 2097151 as Count
+
+// terminatorPc is the instruction index of a block's terminator.
+let terminatorPc = -1 as ir.Word
+
+function packSite(fn Count, block Count, pc ir.Word) returns Count
+	let after = try (pc + 1) as Count otherwise panic("interp: an instruction before the terminator")
+	if after > sitePcMask or block >= siteBlockShift then panic("interp: a function too large to name a place in it")
+	return try (fn * siteFnShift) + (block * siteBlockShift) + after otherwise panic("interp: a site past a word")
+end 'packSite'
+
+function siteFn(site Count) returns Count
+	return site / siteFnShift
+end 'siteFn'
+
+function siteBlock(site Count) returns Count
+	return (site / siteBlockShift) mod siteBlockShift
+end 'siteBlock'
+
+// sitePc is the index of the instruction at a site: -1 for a terminator.
+function sitePc(site Count) returns ir.Word
+	return ((site and sitePcMask) as ir.Word) - 1
+end 'sitePc'
+
+// SharedData is what a frozen value or a service has besides its contents: how many owners it has, which are the references
+// that places hold or that are in flight, and for a service the behaviours that have been scheduled on it and have not
+// finished. holders are the places that hold one.
+type SharedData
+	var count as ir.Word
+	var holders as project.CountList
+	// queue is the behaviours waiting for a service, in the order they were scheduled, the first of them being the one that runs
+	// once it has its service; running is the behaviour that has the service now.
+	var queue as project.CountList
+	var running as Count
+	// ending is the destructor a service ends its value with when its count reaches 0, instead of dropping the value: a function
+	// index, or 0 for any other object.
+	var ending as Count
+	// cell is the place that holds the value.
+	var cell as Count
+	// owned are, for a closure, whether it owns each value it captured, which freeing it frees, or only borrows it.
+	var owned as BoolList
+	// gate is a service's mailbox, as the runtime's gate is: the messages sent and not started, with serviceClosed added once
+	// the service is shut down. behind, muted, turn, senders, marks, handled and most are its backpressure (strands.maxon):
+	// whether it is behind, whether a message of it is kept muted, how many of its messages ran since its queue was last
+	// empty, the senders slowed on it, in order, the mark of each, how many of its messages have started, and the most
+	// messages a slowed send found queued with its own.
+	var gate as Count
+	var behind as bool
+	var muted as bool
+	var turn as Count
+	var senders as project.CountList
+	var marks as project.CountList
+	var handled as Count
+	var most as Count
+	// listedOn is the service this one is listed on, 0 for none, and kept the behaviour of its message kept while it is muted.
+	var listedOn as Count
+	var kept as Count
+	// pending is, for a service whose type has kinds of a coalescing policy, the box in each kind's pending word, or 0.
+	var pending as project.CountList
+	// sheds is whether a message of the service has started as one of a type with shedding kinds, whose last pending word is
+	// the horizon of its views (strands.maxon), the behaviour that ends them, or 0.
+	var sheds as bool
+	// stoppedNow is whether the service was stopped at once (strands.maxon, "Stops"): its messages queued are not handled.
+	var stoppedNow as bool
+	// watchers are the promises of the watches of its stop that its end has not finished (strands.maxon, "Watching a stop").
+	var watchers as project.CountList
+	// posted is how many posted messages are queued on the service and have not started, which a sender's mark counts as it
+	// counts the gate's; armedEnded is whether its end has taken back the arms of the timers that would post to it, after
+	// which no arm toward it is made (posted.maxon).
+	var posted as Count
+	var armedEnded as bool
+	// generation is a service's generation in the service table, as the runtime's record holds it beside its index
+	// (runtime/servicetable.maxon): 1 when it is made, stepped once as it completes, so a handle, which holds the generation
+	// it was made with, is stale once it has (strands.maxon, "Handles"). ownEnded is whether it has ended itself, children
+	// how many services it ended as their owner have not completed, and parent the service that ended it as its owner in a
+	// message, a factory or a finish, whose children count it until it completes, or 0.
+	var generation as Count
+	var ownEnded as bool
+	var children as Count
+	var parent as Count
+	// tableIndex is the service's index in the interpreter's service table (Vm.services).
+	var tableIndex as Count
+	// released is whether a service's last drop has come before its completion, which then frees its record (keepsRecord).
+	var released as bool
+
+	static function new() returns SharedData
+		return SharedData{count: 1, holders: project.CountList.create(0), queue: project.CountList.create(0), running: 0, ending: 0, cell: 0, owned: BoolList.create(0), gate: 0, behind: false, muted: false, turn: 0, senders: project.CountList.create(0), marks: project.CountList.create(0), handled: 0, most: 0, listedOn: 0, kept: 0, pending: project.CountList.create(0), sheds: false, stoppedNow: false, watchers: project.CountList.create(0), posted: 0, armedEnded: false, generation: firstGeneration, ownEnded: false, children: 0, parent: 0, tableIndex: 0, released: false}
+	end 'new'
+
+	function holderAt(at Count) returns borrowed Count
+		return try holders.get(at) otherwise panic("SharedData.holders: an index past the end")
+	end 'holderAt'
+
+	function ownedAt(at Count) returns borrowed bool
+		return try owned.get(at) otherwise panic("SharedData.owned: an index past the end")
+	end 'ownedAt'
+
+	function pendingAt(at Count) returns borrowed Count
+		return try pending.get(at) otherwise panic("SharedData.pending: an index past the end")
+	end 'pendingAt'
+
+	function queueAt(at Count) returns borrowed Count
+		return try queue.get(at) otherwise panic("SharedData.queue: an index past the end")
+	end 'queueAt'
+end 'SharedData'
+
+typealias SharedDatas = Array with SharedData
+
+// Heap is every cell and every object the program has made, in columns, so that a handle is an index. A freed object keeps its
+// place, for the report of a use after the free. A cell is taken again only where an address of it is found stale all the
+// same: the slots of a frame that returned, by the next frame of its function (takeSlots, by the frame's epoch), and the
+// places of elements that an array gave up or of an array that was freed, by the elements of arrays (elementPlace, by the
+// versions of their holders).
+type Heap
+	// A cell is a place that holds a value: a frame slot, a word of a box, an element of a primitive. A value is two words: a
+	// scalar is n; a handle of an object is r; and an address, a borrow of a cell that a callee may change, has the cell's
+	// handle negated in r and the version of the structure it was taken in in n.
+	var cellN as ir.WordList
+	var cellR as ir.WordList
+	// cellHolder is the object that a cell is a part of, or 0. cellFrame is, for a slot, the frame it belongs to while the frame
+	// runs, and returnedSlot plus the frame's function once it has returned; 0 for any other cell. A frame's slots are a block of
+	// cells that only frames of its function take, one after another.
+	var cellHolder as project.CountList
+	var cellFrame as project.CountList
+	var cellIndex as project.CountList
+	// cellLent is whether a cell lends the object it names rather than owning it: a cursor's word that borrows the buffer
+	// it walks, which the cell's owner neither frees nor copies.
+	var cellLent as BoolList
+	// An object's columns. oData is where its contents are: the first cell of a box, an index into the heap's texts, buffers,
+	// element lists or shared data by its kind.
+	var oKind as project.CountList
+	var oFreed as BoolList
+	var oImmortal as BoolList
+	// oFrameArea is whether an object is the frame area of a frame (ir.FrameArea), which the frame keeps and nothing owns.
+	var oFrameArea as BoolList
+	var oOwner as project.CountList
+	// oVersion is the version of an object's structure, drawn with oBorn, the version it was made with, from lastVersion, so that
+	// no two structures share one: an address that a version older than its holder's birth was taken into is into a value
+	// that was freed and whose places another took (freePlaces).
+	var oVersion as project.CountList
+	var oBorn as project.CountList
+	var lastVersion as Count
+	var oData as project.CountList
+	var oSize as project.CountList
+	var oAlloc as project.CountList
+	var oFreedAt as project.CountList
+	var texts as ast.StringList
+	var buffers as ByteArrays
+	// byteCells are, by buffer, the cell of each byte whose address was taken, or 0 (byteCell).
+	var byteCells as CountLists
+	var elements as CountLists
+	// spareCells are, by element list, the places of elements that an array gave up, which its next elements take: an address
+	// of one is stale already, since giving it up changed the array's structure.
+	var spareCells as CountLists
+	// freePlaces are the places of the elements of arrays that were freed, which any array's next elements take.
+	var freePlaces as project.CountList
+	var shareds as SharedDatas
+	// literals are the strings that are in the executable, by their text, and constants the constants that are, by their
+	// symbol.
+	var literals as table.StringMap with Count
+	// none is the object of kindNone, once it is made.
+	var none as Count
+	var constants as table.StringMap with Count
+
+	static function new() returns Heap
+		var h = Heap{cellN: ir.WordList.create(0), cellR: ir.WordList.create(0), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), cellLent: BoolList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), none: 0}
+		// Handle 0 names nothing, so every column starts with a row that is never used.
+		_ = h.newCell(0)
+		h.oKind.push(0)
+		h.oFreed.push(false)
+		h.oImmortal.push(false)
+		h.oFrameArea.push(false)
+		h.oOwner.push(0)
+		h.oVersion.push(0)
+		h.oBorn.push(0)
+		h.oData.push(0)
+		h.oSize.push(0)
+		h.oAlloc.push(0)
+		h.oFreedAt.push(0)
+		h.texts.push("")
+		h.buffers.push(ByteArray.create(0))
+		h.byteCells.push(project.CountList.create(0))
+		h.elements.push(project.CountList.create(0))
+		h.spareCells.push(project.CountList.create(0))
+		h.shareds.push(SharedData.new())
+		return h
+	end 'new'
+
+	function newCell(mutates self, holder Count) returns Count
+		let c = cellN.count()
+		cellN.push(0)
+		cellR.push(0)
+		cellHolder.push(holder)
+		cellFrame.push(0)
+		cellIndex.push(0)
+		cellLent.push(false)
+		return c
+	end 'newCell'
+
+	// newObject makes an object of a kind, whose contents the caller then makes.
+	function newObject(mutates self, kind Count, site Count) returns Count
+		let o = oKind.count()
+		oKind.push(kind)
+		oFreed.push(false)
+		oImmortal.push(false)
+		oFrameArea.push(false)
+		oOwner.push(0)
+		let born = self.nextVersion()
+		oVersion.push(born)
+		oBorn.push(born)
+		oData.push(0)
+		oSize.push(0)
+		oAlloc.push(site)
+		oFreedAt.push(0)
+		if kind == kindFrozen or kind == kindService or kind == kindClosure 'shared'
+			try oData.set(o, value: shareds.count()) otherwise panic("oData: index out of range")
+			shareds.push(SharedData.new())
+		end 'shared'
+		return o
+	end 'newObject'
+
+	// newClosure makes a function value that calls the function fn and holds what it captured, which the caller then stores
+	// in its words from closureHeaderWords on.
+	function newClosure(mutates self, fn Count, captures Count, consumes owned BoolList, site Count) returns Count
+		let o = self.newObject(kindClosure, site: site)
+		let first = cellN.count()
+		let words = captureWord(captures)
+		for _ in 0 upto words 'each'
+			_ = self.newCell(o)
+		end 'each'
+		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell = first
+		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).owned = owned
+		try oSize.set(o, value: words) otherwise panic("oSize: index out of range")
+		try cellN.set(first + closureFnWord, value: try fn as ir.Word otherwise panic("interp: a function past a word")) otherwise panic("cellN: index out of range")
+		return o
+	end 'newClosure'
+
+	// newBox makes a record of words, each its own cell.
+	function newBox(mutates self, words Count, site Count) returns Count
+		let o = self.newObject(kindBox, site: site)
+		try oData.set(o, value: cellN.count()) otherwise panic("oData: index out of range")
+		try oSize.set(o, value: words) otherwise panic("oSize: index out of range")
+		for _ in 0 upto words 'each'
+			_ = self.newCell(o)
+		end 'each'
+		return o
+	end 'newBox'
+
+	function newString(mutates self, consumes text String, site Count) returns Count
+		let o = self.newObject(kindString, site: site)
+		try oData.set(o, value: texts.count()) otherwise panic("oData: index out of range")
+		texts.push(text)
+		return o
+	end 'newString'
+
+	function newBytes(mutates self, consumes buf ByteArray, site Count) returns Count
+		let o = self.newObject(kindBytes, site: site)
+		try oData.set(o, value: buffers.count()) otherwise panic("oData: index out of range")
+		buffers.push(buf)
+		byteCells.push(project.CountList.create(0))
+		return o
+	end 'newBytes'
+
+	function newArray(mutates self, site Count) returns Count
+		let o = self.newObject(kindArray, site: site)
+		try oData.set(o, value: elements.count()) otherwise panic("oData: index out of range")
+		elements.push(project.CountList.create(0))
+		spareCells.push(project.CountList.create(0))
+		return o
+	end 'newArray'
+
+	// nextVersion is a version no structure has had.
+	function nextVersion(mutates self) returns Count
+		lastVersion = try lastVersion + 1 otherwise panic("interp: more versions than memory")
+		return lastVersion
+	end 'nextVersion'
+
+	// elementPlace is a place for an element of the array a, empty: one that the array gave up, one of an array that was
+	// freed, or a new one.
+	function elementPlace(mutates self, a Count) returns Count
+		let data = try oData.get(a) otherwise panic("oData: index out of range")
+		var c = 0 as Count
+		if (try spareCells.get(data) otherwise panic("spareCells: index out of range")).count() > 0 'spare'
+			c = try (try spareCells.get(data) otherwise panic("spareCells: index out of range")).pop() otherwise panic("interp: no spare place")
+		end 'spare' else if freePlaces.count() > 0 'freed'
+			c = freePlaces.pop()
+			try cellHolder.set(c, value: a) otherwise panic("cellHolder: index out of range")
+		end 'freed' else 'new'
+			return self.newCell(a)
+		end 'new'
+		try cellN.set(c, value: 0) otherwise panic("cellN: index out of range")
+		try cellR.set(c, value: 0) otherwise panic("cellR: index out of range")
+		try cellLent.set(c, value: false) otherwise panic("cellLent: index out of range")
+		try cellIndex.set(c, value: 0) otherwise panic("cellIndex: index out of range")
+		return c
+	end 'elementPlace'
+
+	// freeElementPlaces takes the places of the elements of the array a, which was freed and has given up what they held, for the
+	// elements of other arrays.
+	function freeElementPlaces(mutates self, a Count)
+		let data = try oData.get(a) otherwise panic("oData: index out of range")
+		freePlaces.append((try elements.get(data) otherwise panic("elements: index out of range")).clone())
+		freePlaces.append((try spareCells.get(data) otherwise panic("spareCells: index out of range")).clone())
+		try elements.set(data, value: project.CountList.create(0)) otherwise panic("elements: index out of range")
+		try spareCells.set(data, value: project.CountList.create(0)) otherwise panic("spareCells: index out of range")
+	end 'freeElementPlaces'
+
+	// givePlaceUp takes the place c of an element that the array a no longer has, empty, for its next element.
+	function givePlaceUp(mutates self, a Count, c Count)
+		(try spareCells.get(try oData.get(a) otherwise panic("oData: index out of range")) otherwise panic("spareCells: index out of range")).push(c)
+	end 'givePlaceUp'
+
+	// newSharedBox makes a frozen value or a service with one place for the value it holds.
+	function newSharedBox(mutates self, kind Count, site Count) returns Count
+		let o = self.newObject(kind, site: site)
+		let cell = self.newCell(o)
+		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell = cell
+		try oSize.set(o, value: 1) otherwise panic("oSize: index out of range")
+		return o
+	end 'newSharedBox'
+
+	function isShared(o Count) returns bool
+		return (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindFrozen or (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindService or (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindClosure
+	end 'isShared'
+
+	// field is the cell of a box that an index names: a frozen value and a service have the one, which holds their value, and a
+	// closure's words follow the first.
+	function field(o Count, i Count) returns Count
+		if (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindFrozen or (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindService then return (try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell
+		if (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindClosure 'closure'
+			return try (try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell + i otherwise panic("interp: a word past memory")
+		end 'closure'
+		return try (try oData.get(o) otherwise panic("oData: index out of range")) + i otherwise panic("interp: a field past memory")
+	end 'field'
+
+	function refOf(c Count) returns Count
+		let r = try cellR.get(c) otherwise panic("cellR: index out of range")
+		if r > 0 then return r as Count
+		return 0
+	end 'refOf'
+
+	// heldBy is whether a place is an owner of the object: the one owner of an ordinary value, or one of the many of a
+	// shared one.
+	function heldBy(o Count, c Count) returns bool
+		if self.isShared(o) then return self.holds(o, c: c)
+		return (try oOwner.get(o) otherwise panic("oOwner: index out of range")) == c
+	end 'heldBy'
+
+	function holds(o Count, c Count) returns bool
+		let at = try oData.get(o) otherwise panic("oData: index out of range")
+		for holder in (try shareds.get(at) otherwise panic("shareds: index out of range")).holders 'each'
+			if holder == c then return true
+		end 'each'
+		return false
+	end 'holds'
+
+	function addHolder(mutates self, o Count, c Count)
+		if not self.holds(o, c: c) then (try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).holders.push(c)
+	end 'addHolder'
+
+	function removeHolder(mutates self, o Count, c Count)
+		let at = try oData.get(o) otherwise panic("oData: index out of range")
+		for i in 0 upto (try shareds.get(at) otherwise panic("shareds: index out of range")).holders.count() 'each'
+			if (try shareds.get(at) otherwise panic("shareds: index out of range")).holderAt(i) == c 'found'
+				try (try shareds.get(at) otherwise panic("shareds: index out of range")).holders.remove(i) otherwise ignore
+				return
+			end 'found'
+		end 'each'
+	end 'removeHolder'
+
+	// within is whether o is x or is owned, through any number of owners, by x.
+	function within(o Count, x Count) returns bool
+		var at = o
+		while at != 0 'owners'
+			if at == x then return true
+			let owner = try oOwner.get(at) otherwise panic("oOwner: index out of range")
+			if owner == 0 then return false
+			at = try cellHolder.get(owner) otherwise panic("cellHolder: index out of range")
+		end 'owners'
+		return false
+	end 'within'
+
+	// inside is whether a cell is part of x.
+	function inside(c Count, x Count) returns bool
+		return (try cellHolder.get(c) otherwise panic("cellHolder: index out of range")) != 0 and x != 0 and self.within(try cellHolder.get(c) otherwise panic("cellHolder: index out of range"), x: x)
+	end 'inside'
+
+	// overlaps is whether two regions can reach the same storage: one is, or lies inside, the other. A region is a cell, with
+	// whatever it holds, or an object.
+	function overlaps(ac Count, ao Count, bc Count, bo Count) returns bool
+		if ac != 0 and bc != 0 'cells'
+			return ac == bc or self.inside(ac, x: self.refOf(bc)) or self.inside(bc, x: self.refOf(ac))
+		end 'cells'
+		if ac != 0 then return self.inside(ac, x: bo) or (self.refOf(ac) != 0 and self.within(bo, x: self.refOf(ac)))
+		if bc != 0 then return self.overlaps(bc, ao: bo, bc: ac, bo: ao)
+		return self.within(ao, x: bo) or self.within(bo, x: ao)
+	end 'overlaps'
+
+	function oDataAt(at Count) returns borrowed Count
+		return try oData.get(at) otherwise panic("Heap.oData: an index past the end")
+	end 'oDataAt'
+
+	function sharedAt(at Count) returns borrowed SharedData
+		return try shareds.get(at) otherwise panic("Heap.shareds: an index past the end")
+	end 'sharedAt'
+
+	function bufferAt(at Count) returns borrowed ByteArray
+		return try buffers.get(at) otherwise panic("Heap.buffers: an index past the end")
+	end 'bufferAt'
+
+	function byteCellAt(at Count) returns borrowed project.CountList
+		return try byteCells.get(at) otherwise panic("Heap.byteCells: an index past the end")
+	end 'byteCellAt'
+
+	function cellFrameAt(at Count) returns borrowed Count
+		return try cellFrame.get(at) otherwise panic("Heap.cellFrame: an index past the end")
+	end 'cellFrameAt'
+
+	function cellHolderAt(at Count) returns borrowed Count
+		return try cellHolder.get(at) otherwise panic("Heap.cellHolder: an index past the end")
+	end 'cellHolderAt'
+
+	function cellIndexAt(at Count) returns borrowed Count
+		return try cellIndex.get(at) otherwise panic("Heap.cellIndex: an index past the end")
+	end 'cellIndexAt'
+
+	function cellLentAt(at Count) returns borrowed bool
+		return try cellLent.get(at) otherwise panic("Heap.cellLent: an index past the end")
+	end 'cellLentAt'
+
+	function cellNAt(at Count) returns borrowed ir.Word
+		return try cellN.get(at) otherwise panic("Heap.cellN: an index past the end")
+	end 'cellNAt'
+
+	function cellRAt(at Count) returns borrowed ir.Word
+		return try cellR.get(at) otherwise panic("Heap.cellR: an index past the end")
+	end 'cellRAt'
+
+	function elementAt(at Count) returns borrowed project.CountList
+		return try elements.get(at) otherwise panic("Heap.elements: an index past the end")
+	end 'elementAt'
+
+	function oAllocAt(at Count) returns borrowed Count
+		return try oAlloc.get(at) otherwise panic("Heap.oAlloc: an index past the end")
+	end 'oAllocAt'
+
+	function oBornAt(at Count) returns borrowed Count
+		return try oBorn.get(at) otherwise panic("Heap.oBorn: an index past the end")
+	end 'oBornAt'
+
+	function oFrameAreaAt(at Count) returns borrowed bool
+		return try oFrameArea.get(at) otherwise panic("Heap.oFrameArea: an index past the end")
+	end 'oFrameAreaAt'
+
+	function oFreedFlagAt(at Count) returns borrowed bool
+		return try oFreed.get(at) otherwise panic("Heap.oFreed: an index past the end")
+	end 'oFreedFlagAt'
+
+	function oFreedAtAt(at Count) returns borrowed Count
+		return try oFreedAt.get(at) otherwise panic("Heap.oFreedAt: an index past the end")
+	end 'oFreedAtAt'
+
+	function oImmortalAt(at Count) returns borrowed bool
+		return try oImmortal.get(at) otherwise panic("Heap.oImmortal: an index past the end")
+	end 'oImmortalAt'
+
+	function oKindAt(at Count) returns borrowed Count
+		return try oKind.get(at) otherwise panic("Heap.oKind: an index past the end")
+	end 'oKindAt'
+
+	function oOwnerAt(at Count) returns borrowed Count
+		return try oOwner.get(at) otherwise panic("Heap.oOwner: an index past the end")
+	end 'oOwnerAt'
+
+	function oSizeAt(at Count) returns borrowed Count
+		return try oSize.get(at) otherwise panic("Heap.oSize: an index past the end")
+	end 'oSizeAt'
+
+	function oVersionAt(at Count) returns borrowed Count
+		return try oVersion.get(at) otherwise panic("Heap.oVersion: an index past the end")
+	end 'oVersionAt'
+
+	function textAt(at Count) returns borrowed String
+		return try texts.get(at) otherwise panic("Heap.texts: an index past the end")
+	end 'textAt'
+end 'Heap'

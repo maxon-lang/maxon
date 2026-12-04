@@ -1,0 +1,181 @@
+// A top-level or static let whose value is a box laid out in the executable's data (ir.datumOf) is lent to a let bound to it,
+// as an element of an array is lent to a let bound to `get`: the binding owns nothing, and a use that must own it takes an
+// explicit copy (README, "Constants in the data section"). The checker decides it when it types the constant, by the same
+// walk as ir.datumWord over what it knows then (datumForm), and keeps the answer in the constant's value (ConstValue.laidOut),
+// so that a module that reads the constant knows it without the constant's own module.
+
+// DatumForm is what a value of a constant is before the program runs, as ir.datumWord lays it out: built where it is read,
+// a word (a number, a bool, a case of an enum, a plain string), or a box of the data.
+enum DatumForm
+	built
+	word
+	box
+end 'DatumForm'
+
+// laidOutValue gives the constant value its form, from the walk of e, its expression: a constant of each instance of a
+// generic type is built where it is read, with the instance's arguments bound.
+function laidOutValue(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates value ast.ConstValue)
+	if value.instanceOf != ast.noType then return
+	let form = datumForm(c, p: p, ms: ms, e: e)
+	value.laidOut = form == DatumForm.box
+	value.known = form != DatumForm.built
+end 'laidOutValue'
+
+// lendsConstant is whether a let bound to e, of type t, is lent the constant e reads rather than owning a copy of it: e names
+// a constant laid out in the data, of a type that owns heap, as itself (not fitted to another type, not boxed into an
+// interface).
+function lendsConstant(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns bool
+	if not ast.isManagedType(ms.types, reads: p.types, t: t) then return false
+	let n = ast.through(ms.tree(), e: e)
+	if ms.tree().kindOf(n) != ast.NodeKind.nameExpr or not c.typing.names.has(n as Count) then return false
+	if ast.boxedTo(c.typing, node: e) != ast.noType or ast.boxedTo(c.typing, node: n) != ast.noType then return false
+	let name = nameInfoOf(c.typing, node: n)
+	if name.kind != ast.NameKind.nameConst or name.refit != 0 then return false
+	match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
+		some(value) then return value.laidOut and value.instanceOf == ast.noType
+		none then return false
+	end 'value'
+end 'lendsConstant'
+
+// datumForm is the form of the value of the expression e of a constant of the module, by the walk of ir.datumWord: a
+// constant it names has the form its value was given when it was typed, and a call of a literal factory is a box where
+// its arguments are known, since the factory's body, which the checker types later, is one record literal.
+function datumForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns DatumForm
+	if e == 0 or ast.nodeType(c.typing, node: e) == ast.noType then return DatumForm.built
+	if ast.boxedTo(c.typing, node: e) != ast.noType or c.typing.rawReads.has(e as Count) then return DatumForm.built
+	let ty = ast.nodeType(c.typing, node: e)
+	let tk = ast.typeKind(ms.types, reads: p.types, t: ty)
+	let k = ms.tree().kindOf(e)
+	let branches = k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr
+	if (tk == ast.TypeKind.constInt or tk == ast.TypeKind.constFloat) and not branches then return DatumForm.word
+	if k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit then return DatumForm.word
+	if k == ast.NodeKind.strLit 'strLit'
+		if ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: e)) then return DatumForm.word
+		return DatumForm.built
+	end 'strLit'
+	if k == ast.NodeKind.nameExpr then return datumNameForm(c, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.memberExpr 'memberExpr'
+		if not c.typing.members.has(e as Count) then return DatumForm.built
+		let kind = c.typing.members.expect(e as Count, what: "member").kind
+		if kind == ast.MemberKind.memberEnumCase then return DatumForm.word
+		if kind == ast.MemberKind.memberUnionCase then return DatumForm.box
+		return DatumForm.built
+	end 'memberExpr'
+	if k == ast.NodeKind.castExpr then return datumCastForm(c, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.callExpr then return datumCallForm(c, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'structLitExpr'
+		if not c.typing.structLits.has(e as Count) then return DatumForm.built
+		let lit = c.typing.structLits.expect(e as Count, what: "record literal")
+		if ast.typeKind(ms.types, reads: p.types, t: lit.ty) == ast.TypeKind.builtinArray 'emptyArray'
+			if datumArrayLaidOut(p, ms: ms, ty: lit.ty) then return DatumForm.box
+			return DatumForm.built
+		end 'emptyArray'
+		// A field left to its default is read from the record's declaration, which may be another module's: it is taken as
+		// known, as the defaults of records laid out in the data are.
+		for value in lit.ordered 'each'
+			if value != 0 and datumForm(c, p: p, ms: ms, e: value) == DatumForm.built then return DatumForm.built
+		end 'each'
+		return DatumForm.box
+	end 'structLitExpr'
+	if k == ast.NodeKind.collectionLitExpr then return datumArrayForm(c, p: p, ms: ms, e: e, ty: ty)
+	if k == ast.NodeKind.fromExpr 'fromExpr'
+		if not ast.isLiteralCollection(ms.types, reads: p.types, t: ty) then return DatumForm.built
+		return datumArrayForm(c, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e), ty: ty)
+	end 'fromExpr'
+	return DatumForm.built
+end 'datumForm'
+
+// datumNameForm is the form of a name in a constant: another constant's, as its value was given when it was typed.
+function datumNameForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns DatumForm
+	if not c.typing.names.has(e as Count) then return DatumForm.built
+	let name = nameInfoOf(c.typing, node: e)
+	if name.kind != ast.NameKind.nameConst then return DatumForm.built
+	match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
+		some(value) then return formOfConstant(value)
+		none then return DatumForm.built
+	end 'value'
+end 'datumNameForm'
+
+// formOfConstant is the form that a constant's value was given when it was typed.
+function formOfConstant(value ast.ConstValue) returns DatumForm
+	if value.laidOut then return DatumForm.box
+	if value.known then return DatumForm.word
+	return DatumForm.built
+end 'formOfConstant'
+
+// datumCastForm is the form of a cast in a constant (ir.datumCast): one that only renames the type is its operand's, and one
+// of an integer the checker knows to an integer type that holds it a word.
+function datumCastForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns DatumForm
+	let inner = ast.castExprE(ms.tree(), id: e)
+	let target = ast.nodeType(c.typing, node: e)
+	if ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.interfaceTy then return DatumForm.built
+	if ast.nodeType(c.typing, node: inner) == ast.noType then return DatumForm.built
+	let source = ast.nodeType(c.typing, node: inner)
+	if ast.castRebrands(ms.types, reads: p.types, src: source, target: target) then return datumForm(c, p: p, ms: ms, e: inner)
+	if ast.typeKind(ms.types, reads: p.types, t: source) != ast.TypeKind.constInt or ast.typeKind(ms.types, reads: p.types, t: target) != ast.TypeKind.intRange 'notInteger'
+		return DatumForm.built
+	end 'notInteger'
+	let v = ast.typeEntry(ms.types, reads: p.types, t: source).minVal.clone()
+	if not ast.typeEntry(ms.types, reads: p.types, t: target).minVal.le(v) or not ast.typeEntry(ms.types, reads: p.types, t: target).maxVal.ge(v) 'outside'
+		return DatumForm.built
+	end 'outside'
+	return DatumForm.word
+end 'datumCastForm'
+
+// datumCallForm is the form of a call in a constant (ir.datumCall): a copy is its receiver's, and a case of a union with a
+// payload, `create` of an array and a literal factory are boxes where what they are given is known.
+function datumCallForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns DatumForm
+	if not c.typing.calls.has(e as Count) then return DatumForm.built
+	let info = c.typing.calls.expect(e as Count, what: "call")
+	if info.kind == ast.CallKind.callCopy then return datumForm(c, p: p, ms: ms, e: ast.callReceiver(ms.tree(), e: e, kind: info.kind))
+	if info.kind == ast.CallKind.callUnionCtor 'ctor'
+		for value in info.ordered 'each'
+			if value == 0 or datumForm(c, p: p, ms: ms, e: value) == DatumForm.built then return DatumForm.built
+		end 'each'
+		return DatumForm.box
+	end 'ctor'
+	if info.kind != ast.CallKind.callStatic or info.fn == ast.noFunc then return DatumForm.built
+	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
+	if op == ast.Intrinsic.intrArrayCreate or op == ast.Intrinsic.intrArrayCreateZeroed or op == ast.Intrinsic.intrArrayFilled or op == ast.Intrinsic.intrFixedArrayCreate or op == ast.Intrinsic.intrFixedArrayFilled or op == ast.Intrinsic.intrFixedArrayCreateCounted 'create'
+		if not datumArrayLaidOut(p, ms: ms, ty: ast.nodeType(c.typing, node: e)) then return DatumForm.built
+		let stated = op == ast.Intrinsic.intrFixedArrayCreate or op == ast.Intrinsic.intrFixedArrayFilled
+		let first = try info.ordered.get(0) otherwise 0 as ast.NodeID
+		if not stated and (first == 0 or datumForm(c, p: p, ms: ms, e: first) != DatumForm.word) then return DatumForm.built
+		var value = 0 as ast.NodeID
+		if op == ast.Intrinsic.intrFixedArrayFilled then value = first
+		if op == ast.Intrinsic.intrArrayFilled then value = try info.ordered.get(1) otherwise 0 as ast.NodeID
+		if value != 0 and datumForm(c, p: p, ms: ms, e: value) == DatumForm.built then return DatumForm.built
+		return DatumForm.box
+	end 'create'
+	if op != ast.Intrinsic.intrNone then return DatumForm.built
+	for i in 0 upto info.ordered.count() 'each'
+		let arg = info.ordered.get(i)
+		if arg == 0 or datumForm(c, p: p, ms: ms, e: arg) == DatumForm.built then return DatumForm.built
+		if i < info.paramSpecs.count() and convertsToFloat(c, p: p, ms: ms, param: info.paramSpecs.get(i), arg: arg) then return DatumForm.built
+	end 'each'
+	return DatumForm.box
+end 'datumCallForm'
+
+// convertsToFloat is whether the integer argument arg is converted to the float parameter param, which the data does not do.
+function convertsToFloat(c Checker, p ast.Project, ms ast.ModuleState, param ast.ParamSpec, arg ast.NodeID) returns bool
+	return ast.isFloatType(ms.types, reads: p.types, t: param.ty) and ast.isIntType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: arg))
+end 'convertsToFloat'
+
+// datumArrayForm is the form of an array literal e of the type ty in a constant (ir.datumArray): a box where the array is
+// one the data lays out and each element is known.
+function datumArrayForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, ty ast.TypeID) returns DatumForm
+	if not datumArrayLaidOut(p, ms: ms, ty: ty) then return DatumForm.built
+	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
+	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
+		if datumForm(c, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID) == DatumForm.built then return DatumForm.built
+	end 'each'
+	return DatumForm.box
+end 'datumArrayForm'
+
+// datumArrayLaidOut is whether an array of the type ty can be laid out in the data (ir.datumArrayShape): an Array, not a map
+// or a list, of elements of a known type.
+function datumArrayLaidOut(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns bool
+	let bt = ast.contentType(ms.types, reads: p.types, t: ty)
+	if ast.typeKind(ms.types, reads: p.types, t: bt) != ast.TypeKind.builtinArray then return false
+	return ast.typeKind(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: bt, index: 0)) != ast.TypeKind.typeParam
+end 'datumArrayLaidOut'

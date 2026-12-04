@@ -1,0 +1,233 @@
+// `ProcessHandle.killTree()` ends the process that a handle names and the tree below it, whoever started it, and says `ended`. A
+// child of this program (this program run again) starts a grandchild of its own, which stays in the child's tree on every host, and
+// says its id; the child's handle, opened by its id, ends both, and the grandchild's own handle finds it ended. The same end by
+// `StreamingSubprocess.endTree()`, which ends the tree of a child through the runtime's other row, answers `ended` as well, over the
+// one `TreeEnd`. Then a child that starts a grandchild detached and ends, so that the grandchild is an orphan whose root has
+// ended: where the host keeps the root's id for the handle (Windows, whose handle pins it and whose creation times link the orphan)
+// the end finds the orphan and ends it, and where it does not (Linux and macOS, whose orphans are init's or launchd's) the root
+// has no tree left to find and the end throws `notFound`, the orphan left running until the test ends it by its own handle. Not
+// exercised: `killTree`'s refusal of the root (the row's -2, which throws `notPermitted`), since the only process this user is
+// refused is the host's most protected one, and a tree end of pid 1 is unsafe where the user is root (Linux: it would end init's
+// tree) and, on Windows, would sweep the System process's tree.
+// native-only
+//> the end of the tree of a child: ended
+//> the grandchild has ended, and the child by the kill: true
+//> the end of a child's tree by the child's own endTree: ended
+//> the grandchild of that child has ended: true
+//> the end of the tree of a root that has ended: the host's answer: true
+//> its orphan: the host's answer: true
+
+// What a child that the kill ended has as its status, and, for a root that has ended and left an orphan, what the end of its tree
+// answers, and whether the orphan is ended by it, as the host has them.
+#if os(Windows)
+	let killedStatus = "exited 1"
+
+	let endedRootAnswer = "ended"
+
+	let orphanEnded = true
+#endif
+
+#if os(Linux)
+	let killedStatus = "signalled 9"
+
+	let endedRootAnswer = "notFound"
+
+	let orphanEnded = false
+#endif
+
+#if os(macOS)
+	let killedStatus = "signalled 9"
+
+	let endedRootAnswer = "notFound"
+
+	let orphanEnded = false
+#endif
+
+// The wait that a process that is to have ended is given, and the least that a process that sleeps for ever is awaited.
+let endsWithinMs = 5000 as Count
+
+let idleMs = 60000 as Milliseconds
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnSelf(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode))
+end 'spawnSelf'
+
+// idle is the grandchild: it runs until it is ended.
+function idle() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'idle'
+
+// tree is the child: it starts a grandchild in its own tree, says the grandchild's id and reads its input to the end.
+function tree() returns ExitCode
+	var grandchild = try spawnSelf("idle") otherwise return 2
+	let id = try grandchild.processId() otherwise return 3
+	print("{id}\n")
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 4
+	grandchild.release()
+	return 0
+end 'tree'
+
+// leave is the child: it starts a grandchild detached, says its id and ends, which leaves the grandchild an orphan.
+function leave() returns ExitCode
+	let own = try Process.executablePath() otherwise return 2
+	var config = Configuration.create(MxExecutable.path(own))
+	config.arguments = selfArguments("idle")
+	let id = try config.runDetached() otherwise return 3
+	print("{id}\n")
+	return 0
+end 'leave'
+
+function child(mode String) returns ExitCode
+	if mode == "idle" then return idle()
+	if mode == "tree" then return tree()
+	if mode == "leave" then return leave()
+	return 9
+end 'child'
+
+// grandchildOf is the id that a child said, the first line of its output.
+function grandchildOf(mutates streaming StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text) otherwise throw MxSubprocessError.ioFailed("the child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the child said an id that is none")
+end 'grandchildOf'
+
+function errorName(error ProcessError) returns String
+	return match error 'error'
+		notFound gives "notFound"
+		notPermitted gives "notPermitted"
+		unsupported gives "unsupported"
+		failed gives "failed"
+	end 'error'
+end 'errorName'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// killTreeOutcome is what the end of the tree of a handle's process answered: `ended`, or what else, or the name of the error.
+function killTreeOutcome(handle ProcessHandle) returns String
+	let found = try handle.killTree() otherwise (e) 'refused'
+		return errorName(e)
+	end 'refused'
+	return treeText(found)
+end 'killTreeOutcome'
+
+function statusText(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exited {code}"
+		signalled(code) gives "signalled {code}"
+	end 'status'
+end 'statusText'
+
+// terminationText is how a child that a handle's wait found ended ended, read after the child's own wait, which reaps it: a wait of
+// another handle that says the process has ended does not say that the poll, which does not block, has seen the child reapable.
+function terminationText(child StreamingSubprocess) returns String
+	_ = try child.wait() otherwise return "unwaited"
+	return match child.pollTermination() 'polled'
+		running gives "running"
+		reapedElsewhere gives "reaped elsewhere"
+		ended(status) gives statusText(status)
+	end 'polled'
+end 'terminationText'
+
+// endsSoon says whether the process of a handle ends within the wait that an ended process is given.
+function endsSoon(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endsSoon'
+
+// theKillTree ends the tree of a child through a handle opened by its id.
+function theKillTree() returns bool
+	var streaming = try spawnSelf("tree") otherwise return false
+	let root = try streaming.processId() otherwise return false
+	let id = try grandchildOf(streaming) otherwise return false
+	let grandchild = try Process.open(id) otherwise return false
+	let handle = try Process.open(root) otherwise (e) 'unopened'
+		grandchild.close()
+		return false
+	end 'unopened'
+	let answer = killTreeOutcome(handle)
+	print("the end of the tree of a child: {answer}\n")
+	let rootEnded = endsSoon(handle)
+	handle.close()
+	let grandchildEnded = endsSoon(grandchild)
+	grandchild.close()
+	let how = terminationText(streaming)
+	streaming.release()
+	print("the grandchild has ended, and the child by the kill: {rootEnded and grandchildEnded and how == killedStatus}\n")
+	return true
+end 'theKillTree'
+
+// theEndTree ends the tree of a child through the child's own endTree.
+function theEndTree() returns bool
+	var streaming = try spawnSelf("tree") otherwise return false
+	let id = try grandchildOf(streaming) otherwise return false
+	let grandchild = try Process.open(id) otherwise return false
+	print("the end of a child's tree by the child's own endTree: {treeText(streaming.endTree())}\n")
+	let grandchildEnded = endsSoon(grandchild)
+	grandchild.close()
+	streaming.release()
+	print("the grandchild of that child has ended: {grandchildEnded}\n")
+	return true
+end 'theEndTree'
+
+// theEndedRoot ends the tree of a root that has ended and left an orphan, then ends the orphan if the host's end has not.
+function theEndedRoot() returns bool
+	var streaming = try spawnSelf("leave") otherwise return false
+	let root = try streaming.processId() otherwise return false
+	let id = try grandchildOf(streaming) otherwise return false
+	let orphan = try Process.open(id) otherwise return false
+	let handle = try Process.open(root) otherwise (e) 'unopened'
+		orphan.close()
+		return false
+	end 'unopened'
+	let rootEnded = endsSoon(handle)
+	let answer = killTreeOutcome(handle)
+	handle.close()
+	print("the end of the tree of a root that has ended: the host's answer: {rootEnded and answer == endedRootAnswer}\n")
+	let endedByIt = endsOrLeaves(orphan)
+	orphan.close()
+	streaming.release()
+	print("its orphan: the host's answer: {endedByIt == orphanEnded}\n")
+	return true
+end 'theEndedRoot'
+
+// endsOrLeaves says whether the process of a handle has ended; one that has not is ended by its own kill, so that nothing is left.
+function endsOrLeaves(handle ProcessHandle) returns bool
+	let ended = try handle.hasEnded() otherwise return false
+	if ended then return true
+	try handle.kill() otherwise return false
+	_ = endsSoon(handle)
+	return false
+end 'endsOrLeaves'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	if not theKillTree() then return 1
+	if not theEndTree() then return 2
+	if not theEndedRoot() then return 3
+	return 0
+end 'main'

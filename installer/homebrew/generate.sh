@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Generate the Homebrew formula for a built release, into dist/homebrew/, for every target whose
-# `channels` cell in maxon-bin/targets.tsv holds `homebrew`.
+# `channels` cell in scripts/targets/targets.tsv holds `homebrew`.
 #
 # ⭐ HOMEBREW MAKES MAXON USABLE IN THE SHELL THAT INSTALLED IT. `brew install` links the binary into
 # Homebrew's `bin` — `/opt/homebrew/bin` on macOS, `/home/linuxbrew/.linuxbrew/bin` on Linux — which is

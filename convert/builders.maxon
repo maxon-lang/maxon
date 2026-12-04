@@ -1,0 +1,109 @@
+// minimaxon has no StringBuilder: a String is built by an interpolation assigned back to it, which appends in place (README,
+// "Where it differs from Maxon"). rewriteStringBuilders writes a builder that only gathers text as that String: a local made
+// by `StringBuilder.create()` whose every later use in its scope is a statement `b.append(x)` or the one `b.build()`, which
+// is its last, becomes a String local that each append extends, `b = "{b}x"`, and the build becomes the local itself. A
+// builder used any other way is left as it is.
+function rewriteStringBuilders(mutates lines SourceLines)
+	for i in 0 upto lines.count() 'lines'
+		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
+		let name = builderDeclName((try lines.get(i) otherwise panic("out of range")).code)
+		if name == "" then continue 'lines'
+		let found = builderUses(lines, decl: i, name: name)
+		if not found.ok then continue 'lines'
+		var code = Tokens.create(0)
+		code.push(ident("var" if found.appends.count() > 0 else "let"))
+		code.push(ident(name))
+		code.push(punct("="))
+		code.push(Token.of(TokKind.string, text: "\"\""))
+		setCode(lines, at: i, code: code)
+		for at in found.appends 'appends'
+			let appended = appendAsInterpolation((try lines.get(at) otherwise panic("out of range")).code, name: name)
+			setCode(lines, at: at, code: appended)
+		end 'appends'
+		let built = builtAsLocal((try lines.get(found.buildLine) otherwise panic("out of range")).code, at: found.buildToken)
+		setCode(lines, at: found.buildLine, code: built)
+	end 'lines'
+end 'rewriteStringBuilders'
+
+// builderDeclName is the name a line `let b = StringBuilder.create()` or `var b = ...` declares, or empty.
+function builderDeclName(code Tokens) returns String
+	if code.count() != 8 or (textAt(code, at: 0) != "let" and textAt(code, at: 0) != "var") or kindAt(code, at: 1) != TokKind.ident or textAt(code, at: 2) != "=" then return ""
+	if textAt(code, at: 3) != "StringBuilder" or textAt(code, at: 4) != "." or textAt(code, at: 5) != "create" or textAt(code, at: 6) != "(" or textAt(code, at: 7) != ")" then return ""
+	return textAt(code, at: 1)
+end 'builderDeclName'
+
+// BuilderUses are the lines that append to a builder and the token that builds it, and whether those are its only uses
+// with the build last.
+type BuilderUses
+	export var appends as Counts
+	export var buildLine as Count
+	export var buildToken as Count
+	export var ok as bool
+
+	static function none() returns BuilderUses
+		return BuilderUses{appends: Counts.create(0), buildLine: 0, buildToken: 0, ok: false}
+	end 'none'
+end 'BuilderUses'
+
+// builderUses finds the lines after the declaration at decl, in its scope, that append to the builder name and the one that
+// builds it.
+function builderUses(lines SourceLines, decl Count, name String) returns BuilderUses
+	var result = BuilderUses.none()
+	var built = false
+	let indent = (try lines.get(decl) otherwise panic("out of range")).indent.byteLength()
+	for j in try decl + 1 otherwise panic("out of range") upto lines.count() 'lines'
+		let l = lines.get(j)
+		if l.removed or l.code.count() == 0 then continue 'lines'
+		if l.indent.byteLength() < indent then break 'lines'
+		for (k, t) in l.code.enumerated() 'tokens'
+			if t.kind != TokKind.ident or t.text != name or (k > 0 and textAt(l.code, at: k - 1) == ".") then continue 'tokens'
+			if built then return BuilderUses.none()
+			if k == 0 and isAppendStatement(l.code) 'append'
+				result.appends.push(j)
+			end 'append' else if isBuildCall(tokensFrom(l.code, start: k)) 'build'
+				result.buildLine = j
+				result.buildToken = k as Count
+				built = true
+			end 'build' else 'other'
+				return BuilderUses.none()
+			end 'other'
+		end 'tokens'
+	end 'lines'
+	result.ok = built
+	return result
+end 'builderUses'
+
+// isAppendStatement is whether a line is `b.append(x)` and nothing more.
+function isAppendStatement(code Tokens) returns bool
+	if code.count() <= 4 or textAt(code, at: 1) != "." or textAt(code, at: 2) != "append" or textAt(code, at: 3) != "(" then return false
+	let closing = findMatchingParen(code, openIdx: 3)
+	return closing.found and closing.at == code.count() - 1
+end 'isAppendStatement'
+
+// isBuildCall is whether the tokens start with `b.build()`.
+function isBuildCall(code Tokens) returns bool
+	return code.count() >= 5 and textAt(code, at: 1) == "." and textAt(code, at: 2) == "build" and textAt(code, at: 3) == "(" and textAt(code, at: 4) == ")"
+end 'isBuildCall'
+
+// appendAsInterpolation writes `b.append(x)` as `b = "{b}x"`: a plain literal's text goes in as it is written, and any
+// other argument as an interpolated part.
+function appendAsInterpolation(code Tokens, name String) returns Tokens
+	let arg = tokensBetween(code, start: 4, stop: try code.count() - 1 otherwise panic("out of range"))
+	var part = "\{{renderCodeTokens(arg)}\}"
+	if arg.count() == 1 'literal'
+		let text = textAt(arg, at: 0)
+		if kindAt(arg, at: 0) == TokKind.string and text.byteLength() >= 2 and text.startsWith("\"") and not text.startsWith("\"\"\"") then part = text.sliceBytes(1, endPos: text.byteLength() - 1).clone()
+	end 'literal'
+	var out = Tokens.create(0)
+	out.push(ident(name))
+	out.push(punct("="))
+	out.push(Token.of(TokKind.string, text: "\"\{{name}\}{part}\""))
+	return out
+end 'appendAsInterpolation'
+
+// builtAsLocal replaces the call `b.build()` at index at with the String local b.
+function builtAsLocal(code Tokens, at Count) returns Tokens
+	var out = tokensBetween(code, start: 0, stop: try at + 1 otherwise panic("out of range"))
+	out.append(tokensFrom(code, start: try at + 5 otherwise panic("out of range")))
+	return out
+end 'builtAsLocal'

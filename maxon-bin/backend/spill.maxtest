@@ -1,0 +1,857 @@
+typealias WordList = Array with FullRangeInt
+
+// spillIterations is how many times the loops of these tests run.
+let spillIterations = 10
+
+// exitMask keeps a sum within an exit code.
+let exitMask = 255
+
+// mirValue is a register holding n that is not a constant: the sum of a constant and 0, so spilling must store it.
+function mirValue(mutates fn MirFunction, n FullRangeInt) returns MReg
+	let c = mirConst(fn, value: n)
+	return mirAddImm(fn, left: c, imm: 0)
+end 'mirValue'
+
+function mirSar(mutates fn MirFunction, src MReg) returns MReg
+	return mirDef(fn, form: X64Form.sarRegImm8, b: src, c: noMReg, imm: 1)
+end 'mirSar'
+
+// mirReturnMasked returns the low byte of a value.
+function mirReturnMasked(mutates fn MirFunction, value MReg)
+	let masked = mirDef(fn, form: chooseAndRegImm(exitMask), b: value, c: noMReg, imm: exitMask)
+	mirReturn(fn, value: masked)
+end 'mirReturnMasked'
+
+function exitOf(n FullRangeInt) returns ExitCode
+	let low = (n and exitMask) as Count
+	return low as ExitCode
+end 'exitOf'
+
+function wrapAdd(a FullRangeInt, b FullRangeInt) returns FullRangeInt
+	return try a + b otherwise panic("a test sum past 64 bits")
+end 'wrapAdd'
+
+// spillOf spills a function and requires it to fit and to have no refusal.
+function spillOf(label String, mutates fn MirFunction) returns SpillResult
+	return spillUnder(label, fn: fn, convs: Conventions.make(ast.Target.windowsX64()))
+end 'spillOf'
+
+// spillUnder is spillOf under the conventions convs.
+function spillUnder(label String, mutates fn MirFunction, convs Conventions) returns SpillResult
+	var s = Spiller.under(convs.clone())
+	let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
+	if result.refusals.count() > 0 'refused'
+		panic("{label}: refused with E5001: {pressureRefusalMessage(result.refusals.get(0), place: label, target: "x64")}")
+	end 'refused'
+	let problems = verifyPressureUnder(fn, convs: convs)
+	if problems.count() > 0 then panic("{label}: {problems.get(0)}")
+	return result
+end 'spillUnder'
+
+function expectCount(label String, what String, got Count, want Count)
+	if got != want then panic("{label}: {got} {what}, not {want}")
+end 'expectCount'
+
+// expectSpillCode requires a spilled function's spills and reloads, in all and on the hot path, and its restores.
+function expectSpillCode(label String, fn MirFunction, spills Count, reloads Count, hotSpills Count, hotReloads Count, restores Count)
+	let counts = spillCodeCounts(fn)
+	expectCount(label, what: "spills", got: counts.spills, want: spills)
+	expectCount(label, what: "reloads", got: counts.reloads, want: reloads)
+	expectCount(label, what: "spills on the hot path", got: counts.hotSpills, want: hotSpills)
+	expectCount(label, what: "reloads on the hot path", got: counts.hotReloads, want: hotReloads)
+	expectCount(label, what: "restores", got: counts.restores, want: restores)
+end 'expectSpillCode'
+
+// LoopShape is a counted loop with accumulators, as the study's kernels are: before the loop, `idle` values that only
+// the code after it reads, and a bound in a register; in it, accumulator j becomes itself plus half of accumulator j + 1
+// (the last one taking the first's new value), `memory` of them kept in spill slots by hand; and after it, the sum of
+// everything. call puts a call of mir.double in the loop (in a cold block of its own with coldCall), whose result the
+// first accumulator adds; coldUse is a value defined before the loop that only a cold block in it reads.
+type LoopShape
+	var accs as Count
+	var memory as Count
+	var idle as Count
+	var call as bool
+	var coldCall as bool
+	var coldUse as bool
+	// keepsNothing spills the loop under an internal convention whose calls keep no register.
+	var keepsNothing as bool
+
+	static function make(accs Count, memory Count, idle Count) returns LoopShape
+		return LoopShape{accs: accs, memory: memory, idle: idle, call: false, coldCall: false, coldUse: false, keepsNothing: false}
+	end 'make'
+end 'LoopShape'
+
+function accStart(j Count) returns FullRangeInt
+	return try (j * 3 + 1) as FullRangeInt otherwise panic("an accumulator past 64 bits")
+end 'accStart'
+
+function idleStart(j Count) returns FullRangeInt
+	return try (j * 7 + 2) as FullRangeInt otherwise panic("a value past 64 bits")
+end 'idleStart'
+
+// coldEvery is the bit of the counter that sends an iteration through the cold block.
+let coldEvery = 4
+
+// loopExpected is what the loop of a shape returns, worked out directly.
+function loopExpected(shape LoopShape) returns ExitCode
+	var a = WordList.create(0)
+	for j in 0 upto shape.accs 'start'
+		a.push(accStart(j))
+	end 'start'
+	for i in 0 upto spillIterations 'iterations'
+		for j in 0 upto shape.accs 'accs'
+			let next = nextAcc(j, accs: shape.accs)
+			try a.set(j, value: wrapAdd(try a.get(j) otherwise panic("a: index out of range"), b: (try a.get(next) otherwise panic("a: index out of range")) / 2)) otherwise panic("a: index out of range")
+		end 'accs'
+		if shape.call and (not shape.coldCall or (i / coldEvery) mod 2 == 1) 'call'
+			try a.set(0, value: wrapAdd(try a.get(0) otherwise panic("a: index out of range"), b: (i * 2) as FullRangeInt)) otherwise panic("a: index out of range")
+		end 'call'
+	end 'iterations'
+	var sum = 0 as FullRangeInt
+	for j in 0 upto shape.accs 'sum'
+		sum = wrapAdd(sum, b: try a.get(j) otherwise panic("a: index out of range"))
+	end 'sum'
+	for j in 0 upto shape.idle 'idle'
+		sum = wrapAdd(sum, b: idleStart(j))
+	end 'idle'
+	if shape.coldUse then sum = wrapAdd(sum, b: coldUseValue)
+	return exitOf(sum)
+end 'loopExpected'
+
+let coldUseValue = 5
+
+// mirShapedLoop builds the loop of a shape.
+function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let exit = 3 as MBlockID
+	let cold = 4 as MBlockID
+	let rejoin = 5 as MBlockID
+	let registers = try shape.accs - shape.memory otherwise panic("more accumulators in memory than there are")
+	fn.spillSlots = shape.memory
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var idle = MRegList.create(0)
+	for j in 0 upto shape.idle 'idle'
+		idle.push(mirValue(fn, n: idleStart(j)))
+	end 'idle'
+	var coldValue = noMReg
+	if shape.coldUse then coldValue = mirValue(fn, n: coldUseValue)
+	let bound = mirValue(fn, n: spillIterations as FullRangeInt)
+	var args = MRegList.create(0)
+	args.push(mirConst(fn, value: 0))
+	for j in 0 upto shape.accs 'start'
+		let v = mirValue(fn, n: accStart(j))
+		if j < registers 'register'
+			args.push(v)
+		end 'register' else 'memory'
+			fn.emit(newSpill(v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
+		end 'memory'
+	end 'start'
+	mirJump(fn, target: header, args: args)
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	var acc = MRegList.create(0)
+	for j in 0 upto registers 'params'
+		acc.push(fn.addParam(RegClass.gpr))
+	end 'params'
+	mirOp(fn, form: X64Form.cmpRegReg, a: i, b: bound, c: noMReg, imm: 0)
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	var current = acc.clone()
+	for j in 0 upto shape.accs 'update'
+		let next = nextAcc(j, accs: shape.accs)
+		let source = accRead(fn, current: current, j: next, registers: registers)
+		let half = mirSar(fn, src: source)
+		let old = accRead(fn, current: current, j: j, registers: registers)
+		let sum = mirAdd(fn, left: old, right: half)
+		if j < registers 'register'
+			try current.set(j, value: sum) otherwise panic("current: index out of range")
+		end 'register' else 'memory'
+			fn.emit(newSpill(sum, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
+		end 'memory'
+	end 'update'
+	let step = mirAddImm(fn, left: i, imm: 1)
+	if shape.call or shape.coldUse 'branches'
+		var through = MRegList.create(0)
+		through.push(step)
+		for j in 0 upto registers 'through'
+			through.push(try current.get(j) otherwise panic("current: index out of range"))
+		end 'through'
+		if shape.call and not shape.coldCall 'hotCall'
+			let doubled = mirCallDouble(fn, value: i)
+			try current.set(0, value: mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: doubled)) otherwise panic("current: index out of range")
+			try through.set(1, value: try current.get(0) otherwise panic("current: index out of range")) otherwise panic("through: index out of range")
+			mirJump(fn, target: header, args: through)
+		end 'hotCall' else 'cold'
+			let bit = mirDef(fn, form: chooseAndRegImm(coldEvery), b: i, c: noMReg, imm: coldEvery as FullRangeInt)
+			mirOp(fn, form: chooseCmpRegImm(0), a: bit, b: noMReg, c: noMReg, imm: 0)
+			mirBranch(fn, cond: MCond.notEqual, target: cold, args: MRegList.create(0))
+			mirJump(fn, target: header, args: through)
+		end 'cold'
+	end 'branches' else 'plain'
+		var back = MRegList.create(0)
+		back.push(step)
+		for j in 0 upto registers 'back'
+			back.push(try current.get(j) otherwise panic("current: index out of range"))
+		end 'back'
+		mirJump(fn, target: header, args: back)
+	end 'plain'
+	_ = fn.startBlock()
+	var total = mirConst(fn, value: 0)
+	for j in 0 upto shape.accs 'sum'
+		let value = accRead(fn, current: acc, j: j, registers: registers)
+		total = mirAdd(fn, left: total, right: value)
+	end 'sum'
+	for j in 0 upto idle.count() 'idleSum'
+		total = mirAdd(fn, left: total, right: idle.get(j))
+	end 'idleSum'
+	if shape.coldUse then total = mirAdd(fn, left: total, right: coldValue)
+	mirReturnMasked(fn, value: total)
+	if (shape.call and shape.coldCall) or shape.coldUse 'coldBlock'
+		_ = fn.startBlock()
+		fn.blockAt(cold as Count).likelihood = Likelihood.cold
+		var extra = mirConst(fn, value: 0)
+		if shape.call then extra = mirCallDouble(fn, value: i)
+		if shape.coldUse 'use'
+			let junk = mirAdd(fn, left: coldValue, right: coldValue)
+			let none = mirDef(fn, form: chooseAndRegImm(0), b: junk, c: noMReg, imm: 0)
+			extra = mirAdd(fn, left: extra, right: none)
+		end 'use'
+		let first = mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: extra)
+		var through = MRegList.create(0)
+		through.push(step)
+		through.push(first)
+		for j in 1 upto registers 'through'
+			through.push(try current.get(j) otherwise panic("current: index out of range"))
+		end 'through'
+		mirJump(fn, target: rejoin, args: through)
+		_ = fn.startBlock()
+		var params = MRegList.create(0)
+		for j in 0 upto nextOf(registers) 'params'
+			params.push(fn.addParam(RegClass.gpr))
+		end 'params'
+		mirJump(fn, target: header, args: params)
+	end 'coldBlock'
+	fn.endBlock()
+	return fn
+end 'mirShapedLoop'
+
+// nextAcc is the accumulator whose half accumulator j adds: the next one, the first after the last.
+function nextAcc(j Count, accs Count) returns Count
+	let next = nextOf(j)
+	if next == accs then return 0
+	return next
+end 'nextAcc'
+
+function addCounts2(a Count, b Count) returns Count
+	return try a + b otherwise panic("a count past memory")
+end 'addCounts2'
+
+function nextOf(n Count) returns Count
+	return try n + 1 otherwise panic("a count past memory")
+end 'nextOf'
+
+// accRead is the current value of accumulator j: its register, or a reload of its slot.
+function accRead(mutates fn MirFunction, current MRegList, j Count, registers Count) returns MReg
+	if j < registers then return try current.get(j) otherwise panic("current: index out of range")
+	let v = mirGpr(fn)
+	fn.emit(newReload(v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
+	return v
+end 'accRead'
+
+// mirCallDouble calls mir.double on a value, which the internal convention passes in its first argument register, and
+// gives its result.
+function mirCallDouble(mutates fn MirFunction, value MReg) returns MReg
+	mirCopyIn(fn, dst: x64InternalArg(0), src: value)
+	let callee = fn.addSymbol(mirDoubleSymbol)
+	fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: backend.regMaskOf(backend.x64InternalArg(0))))
+	return mirCopyOut(fn, src: x64InternalResult)
+end 'mirCallDouble'
+
+// runSpilledLoop spills a shape's loop, holds it to its spill code, and runs it.
+function runSpilledLoop(mutates p ast.Project, label String, shape LoopShape, spills Count, reloads Count, hotSpills Count, hotReloads Count, restores Count) returns SpillResult
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = mirShapedLoop(ast.funcLinkName(p, fid: entry), shape: shape)
+	var convs = Conventions.make(ast.Target.windowsX64())
+	if shape.keepsNothing then convs = Conventions.keeping(ast.Target.windowsX64(), calleeSaved: 0)
+	let result = spillUnder(label, fn: fn, convs: convs)
+	expectSpillCode(label, fn: fn, spills: spills, reloads: reloads, hotSpills: hotSpills, hotReloads: hotReloads, restores: restores)
+	var fns = oneMir(fn)
+	if shape.call then fns.push(mirDouble())
+	runSpilledMir(p, fns: fns, entry: entry, name: "minimaxon_spill_{label}.exe", expectedCode: loopExpected(shape))
+	return result
+end 'runSpilledLoop'
+
+// refusalOf spills a shape's loop and gives its refusal, which it requires there to be.
+function refusalOfShape(label String, shape LoopShape) returns PressureRefusal
+	var fn = mirShapedLoop("refused", shape: shape)
+	var s = Spiller.new(ast.Target.windowsX64())
+	let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
+	if result.refusals.count() != 1 then panic("{label}: {result.refusals.count()} refusals, not one")
+	return result.refusals.get(0).clone()
+end 'refusalOfShape'
+
+// The fourteen general registers x64 gives values: rsp and rbp hold the stack and the frame.
+let x64Pool = 14
+
+function testSpillFits(mutates p ast.Project)
+	// Six accumulators, the counter, the bound and the half in flight: nine values, no spill at all.
+	_ = runSpilledLoop(p, label: "fits", shape: LoopShape.make(6, memory: 0, idle: 0), spills: 0, reloads: 0, hotSpills: 0, hotReloads: 0, restores: 0)
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = mirLoop(ast.funcLinkName(p, fid: entry))
+	_ = spillOf("mirLoop", fn: fn)
+	expectSpillCode("mirLoop", fn: fn, spills: 0, reloads: 0, hotSpills: 0, hotReloads: 0, restores: 0)
+	runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_mirloop.exe", expectedCode: 136)
+end 'testSpillFits'
+
+function testSpillIdleAcrossLoop(mutates p ast.Project)
+	// Ten accumulators, the counter, the bound and the half are thirteen in the loop; six values idle across it make
+	// nineteen, so the five read last after the loop are stored where they are defined and reloaded after it.
+	_ = runSpilledLoop(p, label: "idle", shape: LoopShape.make(10, memory: 0, idle: 6), spills: 5, reloads: 5, hotSpills: 0, hotReloads: 0, restores: 0)
+end 'testSpillIdleAcrossLoop'
+
+function testSpillColdUse(mutates p ast.Project)
+	// Eleven accumulators with the counter, the bound and the half are fourteen, and a value read only by a cold block
+	// of the loop would make fifteen: it is stored before the loop and reloaded in the cold block and after the loop,
+	// off the hot path. The cold block itself then holds fifteen at one point, so it lends the bound's register for
+	// it with a bracket, which leaves the hot path alone.
+	var shape = LoopShape.make(11, memory: 0, idle: 0)
+	shape.coldUse = true
+	_ = runSpilledLoop(p, label: "colduse", shape: shape, spills: 2, reloads: 2, hotSpills: 0, hotReloads: 0, restores: 1)
+end 'testSpillColdUse'
+
+function testSpillCallInLoop(mutates p ast.Project)
+	// Under a convention whose calls keep no register, every value live across a call is stored where it is defined
+	// and reloaded after it: the four accumulators, the bound and the step, in the loop.
+	var shape = LoopShape.make(4, memory: 0, idle: 0)
+	shape.call = true
+	shape.keepsNothing = true
+	_ = runSpilledLoop(p, label: "call", shape: shape, spills: 6, reloads: 6, hotSpills: 5, hotReloads: 6, restores: 0)
+	// In a cold block the same call brackets the values live across it, and the hot path keeps them in registers.
+	var cold = LoopShape.make(4, memory: 0, idle: 0)
+	cold.call = true
+	cold.coldCall = true
+	cold.keepsNothing = true
+	_ = runSpilledLoop(p, label: "coldcall", shape: cold, spills: 6, reloads: 0, hotSpills: 0, hotReloads: 0, restores: 6)
+	// The target's calls keep five registers: of the six values live across the call, one is in memory across it.
+	var kept = LoopShape.make(4, memory: 0, idle: 0)
+	kept.call = true
+	_ = runSpilledLoop(p, label: "callkept", shape: kept, spills: 1, reloads: 1, hotSpills: 0, hotReloads: 1, restores: 0)
+end 'testSpillCallInLoop'
+
+function testSpillRefusal(mutates p ast.Project)
+	// Sixteen accumulators, the counter and the bound are eighteen, and the half makes nineteen at the worst point,
+	// five over x64's fourteen. An accumulator in memory still needs a register where it is read and where it is
+	// written, so at its own update it frees none: six must go, and five do not do.
+	let shape = LoopShape.make(16, memory: 0, idle: 0)
+	let r = refusalOfShape("press", shape: shape)
+	expectCount("press", what: "registers held at the worst point", got: r.held, want: 19)
+	expectCount("press", what: "registers available", got: r.available, want: x64Pool)
+	expectCount("press", what: "values the lower bound asks for", got: r.bound, want: 5)
+	expectCount("press", what: "values that must go", got: r.needed, want: 6)
+	let text = pressureRefusalMessage(r, place: "press.maxon:3", target: "x64")
+	let want = "the loop at press.maxon:3 needs 5 more register(s) than are available: 19 values must be held in general-purpose registers at once inside this loop, but x64 has only 14; remove 6 of them from the loop, for example by holding them in an array that the loop indexes"
+	if text != want then panic("press: the message is '{text}'")
+	let short = refusalOfShape("press5", shape: LoopShape.make(16, memory: 5, idle: 0))
+	expectCount("press5", what: "values that must go", got: short.needed, want: 1)
+	// With six in memory it fits, and spilling adds nothing to the spill code written by hand: six stores before the
+	// loop and six in it, and per accumulator in memory two reloads in the loop and one after it.
+	let fits = runSpilledLoop(p, label: "press6", shape: LoopShape.make(16, memory: 6, idle: 0), spills: 12, reloads: 18, hotSpills: 6, hotReloads: 12, restores: 0)
+	expectCount("press6", what: "stores spilling added", got: fits.stores, want: 0)
+	expectCount("press6", what: "reloads spilling added", got: addCounts2(fits.reloads, b: fits.remats), want: 0)
+end 'testSpillRefusal'
+
+// nestedAccs is how many accumulators the inner loop of the nested test carries: with its counter, the outer counter
+// it reads, the half in flight and the outer-only value, fifteen values, one over x64's pool.
+let nestedAccs = 11
+
+// outerIterations is how many times the outer loop of the nested test runs.
+let outerIterations = 3
+
+// mirNested is two loops: the inner one updates the accumulators and reads the outer counter; the outer one carries a
+// value w that only it reads, after the inner loop, idle across the inner loop's peak.
+function mirNested(symbol String) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let outer = 1 as MBlockID
+	let inner = 2 as MBlockID
+	let body = 3 as MBlockID
+	let latch = 4 as MBlockID
+	let exit = 5 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var args = MRegList.create(0)
+	args.push(mirConst(fn, value: 0))
+	args.push(mirValue(fn, n: 1))
+	for j in 0 upto nestedAccs 'start'
+		args.push(mirValue(fn, n: accStart(j)))
+	end 'start'
+	mirJump(fn, target: outer, args: args)
+	_ = fn.startBlock()
+	let j = fn.addParam(RegClass.gpr)
+	let w = fn.addParam(RegClass.gpr)
+	var outerAcc = MRegList.create(0)
+	for k in 0 upto nestedAccs 'outerParams'
+		outerAcc.push(fn.addParam(RegClass.gpr))
+	end 'outerParams'
+	fn.emit(newX64Target(chooseCmpRegImm(outerIterations), a: j, b: noMReg, c: noMReg, aux: 0, imm: outerIterations as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	var into = MRegList.create(0)
+	into.push(mirConst(fn, value: 0))
+	for k in 0 upto nestedAccs 'into'
+		into.push(try outerAcc.get(k) otherwise panic("outerAcc: index out of range"))
+	end 'into'
+	mirJump(fn, target: inner, args: into)
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	var acc = MRegList.create(0)
+	for k in 0 upto nestedAccs 'innerParams'
+		acc.push(fn.addParam(RegClass.gpr))
+	end 'innerParams'
+	fn.emit(newX64Target(chooseCmpRegImm(spillIterations), a: i, b: noMReg, c: noMReg, aux: 0, imm: spillIterations as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: latch, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	var current = acc.clone()
+	for k in 0 upto nestedAccs 'update'
+		let half = mirSar(fn, src: try current.get((k + 1) mod nestedAccs) otherwise panic("current: index out of range"))
+		try current.set(k, value: mirAdd(fn, left: try current.get(k) otherwise panic("current: index out of range"), right: half)) otherwise panic("current: index out of range")
+	end 'update'
+	try current.set(0, value: mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: j)) otherwise panic("current: index out of range")
+	var back = MRegList.create(0)
+	back.push(mirAddImm(fn, left: i, imm: 1))
+	for k in 0 upto nestedAccs 'back'
+		back.push(try current.get(k) otherwise panic("current: index out of range"))
+	end 'back'
+	mirJump(fn, target: inner, args: back)
+	_ = fn.startBlock()
+	let nextW = mirAdd(fn, left: w, right: j)
+	var round = MRegList.create(0)
+	round.push(mirAddImm(fn, left: j, imm: 1))
+	round.push(nextW)
+	for k in 0 upto nestedAccs 'round'
+		round.push(try acc.get(k) otherwise panic("acc: index out of range"))
+	end 'round'
+	mirJump(fn, target: outer, args: round)
+	_ = fn.startBlock()
+	var total = w
+	for k in 0 upto nestedAccs 'sum'
+		total = mirAdd(fn, left: total, right: try outerAcc.get(k) otherwise panic("outerAcc: index out of range"))
+	end 'sum'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirNested'
+
+function nestedExpected() returns ExitCode
+	var a = WordList.create(0)
+	for k in 0 upto nestedAccs 'start'
+		a.push(accStart(k))
+	end 'start'
+	var w = 1 as FullRangeInt
+	for j in 0 upto outerIterations 'outer'
+		for i in 0 upto spillIterations 'inner'
+			for k in 0 upto nestedAccs 'update'
+				try a.set(k, value: wrapAdd(try a.get(k) otherwise panic("a: index out of range"), b: (try a.get((k + 1) mod nestedAccs) otherwise panic("a: index out of range")) / 2)) otherwise panic("a: index out of range")
+			end 'update'
+			try a.set(0, value: wrapAdd(try a.get(0) otherwise panic("a: index out of range"), b: j as FullRangeInt)) otherwise panic("a: index out of range")
+		end 'inner'
+		w = wrapAdd(w, b: j as FullRangeInt)
+	end 'outer'
+	var total = w
+	for k in 0 upto nestedAccs 'sum'
+		total = wrapAdd(total, b: try a.get(k) otherwise panic("a: index out of range"))
+	end 'sum'
+	return exitOf(total)
+end 'nestedExpected'
+
+function testSpillNested(mutates p ast.Project)
+	// The outer-only value is idle across the inner loop: it is stored where the outer loop defines it and reloaded
+	// after the inner loop, so the inner loop fits and nothing is spilled in it.
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = mirNested(ast.funcLinkName(p, fid: entry))
+	_ = spillOf("nested", fn: fn)
+	expectSpillCode("nested", fn: fn, spills: 1, reloads: 1, hotSpills: 1, hotReloads: 1, restores: 0)
+	runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_nested.exe", expectedCode: nestedExpected())
+end 'testSpillNested'
+
+// twoSlotsStep is what the loop of the two-slots test adds to its value in each iteration.
+let twoSlotsStep = 3
+
+// mirTwoSlots is a loop that defines a value which two slots hold: the next iteration's, which an edge stores in the slot of
+// a memory parameter (slot 0, params_memory.maxon) for the header to reload, and the one read after the loop, which a split
+// stores right after the definition (slot 1). afterLoopFirst is which of the two stores comes first, since a register that
+// is stored to two slots has two stores in one order or the other.
+function mirTwoSlots(symbol String, afterLoopFirst bool) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let exit = 2 as MBlockID
+	fn.spillSlots = 2
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	let start = mirValue(fn, n: 1)
+	fn.emit(newSpill(start, slot: 0))
+	var args = MRegList.create(0)
+	args.push(mirConst(fn, value: 0))
+	mirJump(fn, target: header, args: args)
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	let param = mirGpr(fn)
+	fn.emit(newReload(param, slot: 0))
+	let next = mirAddImm(fn, left: param, imm: twoSlotsStep)
+	if afterLoopFirst 'afterFirst'
+		fn.emit(newSpill(next, slot: 1))
+		fn.emit(newSpill(next, slot: 0))
+	end 'afterFirst' else 'paramFirst'
+		fn.emit(newSpill(next, slot: 0))
+		fn.emit(newSpill(next, slot: 1))
+	end 'paramFirst'
+	let step = mirAddImm(fn, left: i, imm: 1)
+	fn.emit(newX64Target(chooseCmpRegImm(spillIterations), a: step, b: noMReg, c: noMReg, aux: 0, imm: spillIterations as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
+	var back = MRegList.create(0)
+	back.push(step)
+	mirJump(fn, target: header, args: back)
+	_ = fn.startBlock()
+	let result = mirGpr(fn)
+	fn.emit(newReload(result, slot: 1))
+	mirReturnMasked(fn, value: result)
+	fn.endBlock()
+	return fn
+end 'mirTwoSlots'
+
+function testSpillValueInTwoSlots(mutates p ast.Project)
+	// The value defined in the loop is stored in two slots, and the loop defines it for both: spill code of either is where
+	// the loop defines its value, whichever store comes first.
+	let wanted = exitOf((1 + spillIterations * twoSlotsStep) as FullRangeInt)
+	for afterLoopFirst in BoolList from [true, false] 'orders'
+		let entry = addFunction(p, name: "main", errTy: ast.noType)
+		var fn = mirTwoSlots(ast.funcLinkName(p, fid: entry), afterLoopFirst: afterLoopFirst)
+		_ = spillOf("twoslots", fn: fn)
+		runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_twoslots.exe", expectedCode: wanted)
+	end 'orders'
+end 'testSpillValueInTwoSlots'
+
+// straightValues is how many values the straight-line test holds at once.
+let straightValues = 24
+
+function testSpillStraightLine(mutates p ast.Project)
+	// x1 to x24, each x(k) + k, then their sum from x24 down: at its peak 24 values are live, so the ten read last are
+	// spilled by farthest next use, each stored once and reloaded once.
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = MirFunction.new(ast.funcLinkName(p, fid: entry), canThrow: false, arch: ast.TargetArch.x64)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var xs = MRegList.create(0)
+	xs.push(mirValue(fn, n: 1))
+	var expected = 1 as FullRangeInt
+	var x = 1 as FullRangeInt
+	for k in 1 upto straightValues 'values'
+		xs.push(mirAddImm(fn, left: try xs.get(k - 1) otherwise panic("xs: index out of range"), imm: k as Imm32))
+		x = wrapAdd(x, b: k as FullRangeInt)
+		expected = wrapAdd(expected, b: x)
+	end 'values'
+	var total = try xs.get(straightValues - 1) otherwise panic("xs: index out of range")
+	var k = (straightValues - 1) as Count
+	while k > 0 'sum'
+		k = k - 1
+		total = mirAdd(fn, left: total, right: try xs.get(k) otherwise panic("xs: index out of range"))
+	end 'sum'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	let result = spillOf("straight", fn: fn)
+	expectSpillCode("straight", fn: fn, spills: 10, reloads: 10, hotSpills: 0, hotReloads: 0, restores: 0)
+	expectCount("straight", what: "slots", got: fn.spillSlots, want: 10)
+	expectCount("straight", what: "stores counted", got: result.stores, want: 10)
+	runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_straight.exe", expectedCode: exitOf(expected))
+end 'testSpillStraightLine'
+
+// edgeConstants is how many constants the jump of the test of edge constants passes, and edgeValues how many other
+// values its loop computes and keeps live across it, with the counter and the sum: three more than x64's 14 at the
+// jump.
+let edgeConstants = 3
+
+let edgeValues = 11
+
+// testSpillEdgeConstants is a loop whose body ends in a jump that passes three constants to the join, while 13 values
+// live across it. Spilling's relief of constants makes each constant again just before the jump, so the body ends c1,
+// c2, c3, jump. The jump reads all three and is over the pool, and at the second constant the first one, read by the
+// jump past it, was picked and made again before the jump: c2, c3, c1, jump, the same body rotated, round after round,
+// a hang of the build. A run of definitions that read nothing needs as many registers at its last one in any order, so
+// no move within it is a relief (leavesPlain), and the jump is left to the sweep of all, which spills others of its
+// values.
+function testSpillEdgeConstants(mutates p ast.Project)
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = MirFunction.new(ast.funcLinkName(p, fid: entry), canThrow: false, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let join = 3 as MBlockID
+	let after = 4 as MBlockID
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var start = MRegList.create(0)
+	start.push(mirConst(fn, value: 0))
+	start.push(mirValue(fn, n: 0))
+	mirJump(fn, target: header, args: start)
+	_ = fn.startBlock()
+	let i = fn.addParam(RegClass.gpr)
+	let sum = fn.addParam(RegClass.gpr)
+	fn.emit(newX64Target(chooseCmpRegImm(spillIterations), a: i, b: noMReg, c: noMReg, aux: 0, imm: spillIterations as FullRangeInt))
+	mirBranch(fn, cond: MCond.greaterEqual, target: after, args: MRegList.create(0))
+	mirJump(fn, target: body, args: MRegList.create(0))
+	_ = fn.startBlock()
+	var args = MRegList.create(0)
+	for j in 0 upto edgeConstants 'constants'
+		args.push(mirConst(fn, value: 100 + j as FullRangeInt))
+	end 'constants'
+	var xs = MRegList.create(0)
+	xs.push(mirAddImm(fn, left: i, imm: 1))
+	for k in 1 upto edgeValues 'values'
+		xs.push(mirAddImm(fn, left: try xs.get(k - 1) otherwise panic("xs: index out of range"), imm: k as Imm32))
+	end 'values'
+	mirJump(fn, target: join, args: args)
+	_ = fn.startBlock()
+	var total = sum
+	for j in 0 upto edgeConstants 'params'
+		let param = fn.addParam(RegClass.gpr)
+		total = mirAdd(fn, left: total, right: param)
+	end 'params'
+	for k in 0 upto edgeValues 'sum'
+		total = mirAdd(fn, left: total, right: try xs.get(k) otherwise panic("xs: index out of range"))
+	end 'sum'
+	var back = MRegList.create(0)
+	back.push(mirAddImm(fn, left: i, imm: 1))
+	back.push(total)
+	mirJump(fn, target: header, args: back)
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: sum)
+	fn.endBlock()
+	var expected = 0 as FullRangeInt
+	for n in 0 upto spillIterations 'iterations'
+		for j in 0 upto edgeConstants 'constants'
+			expected = wrapAdd(expected, b: 100 + j as FullRangeInt)
+		end 'constants'
+		var x = n + 1 as FullRangeInt
+		expected = wrapAdd(expected, b: x)
+		for k in 1 upto edgeValues 'values'
+			x = wrapAdd(x, b: k as FullRangeInt)
+			expected = wrapAdd(expected, b: x)
+		end 'values'
+	end 'iterations'
+	// The loop holds more values at the jump than x64 has registers, so it is spilled as any other code, as the emit
+	// does where it knows the loop as the program wrote it fits.
+	let convs = Conventions.make(ast.Target.windowsX64())
+	var s = Spiller.under(convs.clone())
+	let result = spillFunction(fn, s: s, rule: HotLoops.spill)
+	let problems = verifyPressureUnder(fn, convs: convs)
+	if problems.count() > 0 then panic("edge constants: {problems.get(0)}")
+	if result.rounds > 8 then panic("edge constants: {result.rounds} rounds of spilling")
+	runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_edge_constants.exe", expectedCode: exitOf(expected))
+end 'testSpillEdgeConstants'
+
+// fixedLive is how many values the tests of fixed registers keep live across them: with the operands, one over what a
+// division (rax and rdx fixed) or a shift (rcx fixed) leaves.
+let fixedLive = 13
+
+function testSpillFixedRegisters(mutates p ast.Project)
+	// Thirteen values live across a division by a register: rax and rdx hold the dividend and the result, and two of
+	// the values are spilled.
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = MirFunction.new(ast.funcLinkName(p, fid: entry), canThrow: false, arch: ast.TargetArch.x64)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var live = MRegList.create(0)
+	var expected = 0 as FullRangeInt
+	for k in 0 upto fixedLive 'values'
+		live.push(mirValue(fn, n: idleStart(k)))
+		expected = wrapAdd(expected, b: idleStart(k))
+	end 'values'
+	let dividend = mirValue(fn, n: 100)
+	let divisor = mirValue(fn, n: 7)
+	mirCopyIn(fn, dst: X64Register.rax, src: dividend)
+	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
+	let quotient = mirCopyOut(fn, src: X64Register.rax)
+	let remainder = mirCopyOut(fn, src: X64Register.rdx)
+	var total = mirAdd(fn, left: quotient, right: remainder)
+	for k in 0 upto fixedLive 'sum'
+		total = mirAdd(fn, left: total, right: try live.get(k) otherwise panic("live: index out of range"))
+	end 'sum'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	_ = spillOf("division", fn: fn)
+	expectSpillCode("division", fn: fn, spills: 2, reloads: 2, hotSpills: 0, hotReloads: 0, restores: 0)
+	runSpilledMir(p, fns: oneMir(fn), entry: entry, name: "minimaxon_spill_division.exe", expectedCode: exitOf(wrapAdd(expected, b: 16)))
+	// The same with a shift by a count in rcx.
+	let shiftEntry = addFunction(p, name: "main", errTy: ast.noType)
+	var shift = MirFunction.new(ast.funcLinkName(p, fid: shiftEntry), canThrow: false, arch: ast.TargetArch.x64)
+	_ = shift.startBlock()
+	shift.emit(newFrameSetup())
+	var held = MRegList.create(0)
+	for k in 0 upto fixedLive 'values'
+		held.push(mirValue(shift, n: idleStart(k)))
+	end 'values'
+	let five = mirValue(shift, n: 5)
+	let count = mirValue(shift, n: 3)
+	mirCopyIn(shift, dst: X64Register.rcx, src: count)
+	let shifted = mirDef(shift, form: X64Form.shlRegCl, b: five, c: noMReg, imm: 0)
+	var sum = shifted
+	for k in 0 upto fixedLive 'sum'
+		sum = mirAdd(shift, left: sum, right: try held.get(k) otherwise panic("held: index out of range"))
+	end 'sum'
+	mirReturnMasked(shift, value: sum)
+	shift.endBlock()
+	_ = spillOf("shift", fn: shift)
+	expectSpillCode("shift", fn: shift, spills: 2, reloads: 2, hotSpills: 0, hotReloads: 0, restores: 0)
+	runSpilledMir(p, fns: oneMir(shift), entry: shiftEntry, name: "minimaxon_spill_shift.exe", expectedCode: exitOf(wrapAdd(expected, b: 40)))
+end 'testSpillFixedRegisters'
+
+test 'spilling'
+	var p = ast.Project.new("self", home: ast.Home.none())
+	_ = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0)))
+	testSpillFits(p)
+	testSpillIdleAcrossLoop(p)
+	testSpillColdUse(p)
+	testSpillCallInLoop(p)
+	testSpillRefusal(p)
+	testSpillNested(p)
+	testSpillValueInTwoSlots(p)
+	testSpillStraightLine(p)
+	testSpillFixedRegisters(p)
+	testSpillEdgeConstants(p)
+	testSpillScale()
+end 'spilling'
+
+// scaleSegments is how many segments the synthetic function of the scale test has, and scaleAccs and scaleStraight
+// how many accumulators its loops carry and how many values its straight-line code holds at once.
+let scaleSegments = 100
+
+let scaleAccs = 8
+
+let scaleStraight = 20
+
+// scaleBlocks is how many blocks a segment of the scale test adds: a loop's header and body, straight-line code that
+// branches, a cold block that calls, and the join.
+let scaleBlocks = 5
+
+// mirScale is a synthetic function of many segments, each a loop that fits, straight-line code over its pool, and a
+// cold call, which the scale test spills to see that the work stays near linear.
+function mirScale(segments Count, straight Count) returns MirFunction
+	var fn = MirFunction.new("scale", canThrow: false, arch: ast.TargetArch.x64)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	var carry = mirValue(fn, n: 1)
+	for seg in 0 upto segments 'segments'
+		let base = try 1 + seg * scaleBlocks otherwise panic("a block past memory")
+		let header = try base as MBlockID otherwise panic("a block past a branch")
+		let body = try (base + 1) as MBlockID otherwise panic("a block past a branch")
+		let after = try (base + 2) as MBlockID otherwise panic("a block past a branch")
+		let cold = try (base + 3) as MBlockID otherwise panic("a block past a branch")
+		let join = try (base + 4) as MBlockID otherwise panic("a block past a branch")
+		var args = MRegList.create(0)
+		args.push(mirConst(fn, value: 0))
+		for j in 0 upto scaleAccs 'start'
+			args.push(mirAddImm(fn, left: carry, imm: j as Imm32))
+		end 'start'
+		mirJump(fn, target: header, args: args)
+		_ = fn.startBlock()
+		let i = fn.addParam(RegClass.gpr)
+		var acc = MRegList.create(0)
+		for j in 0 upto scaleAccs 'params'
+			acc.push(fn.addParam(RegClass.gpr))
+		end 'params'
+		fn.emit(newX64Target(chooseCmpRegImm(spillIterations), a: i, b: noMReg, c: noMReg, aux: 0, imm: spillIterations as FullRangeInt))
+		mirBranch(fn, cond: MCond.greaterEqual, target: after, args: MRegList.create(0))
+		mirJump(fn, target: body, args: MRegList.create(0))
+		_ = fn.startBlock()
+		var back = MRegList.create(0)
+		back.push(mirAddImm(fn, left: i, imm: 1))
+		for j in 0 upto scaleAccs 'update'
+			let half = mirSar(fn, src: try acc.get(nextAcc(j, accs: scaleAccs)) otherwise panic("acc: index out of range"))
+			back.push(mirAdd(fn, left: try acc.get(j) otherwise panic("acc: index out of range"), right: half))
+		end 'update'
+		mirJump(fn, target: header, args: back)
+		_ = fn.startBlock()
+		var sum = try acc.get(0) otherwise panic("acc: index out of range")
+		for j in 1 upto scaleAccs 'sum'
+			sum = mirAdd(fn, left: sum, right: try acc.get(j) otherwise panic("acc: index out of range"))
+		end 'sum'
+		var xs = MRegList.create(0)
+		xs.push(sum)
+		for k in 1 upto straight 'values'
+			xs.push(mirAddImm(fn, left: try xs.get(k - 1) otherwise panic("xs: index out of range"), imm: try k as Imm32 otherwise panic("a step past 32 bits")))
+		end 'values'
+		let last = try straight - 1 otherwise panic("no straight-line values")
+		var total = try xs.get(last) otherwise panic("xs: index out of range")
+		var k = last as Count
+		while k > 0 'fold'
+			k = k - 1
+			total = mirAdd(fn, left: total, right: try xs.get(k) otherwise panic("xs: index out of range"))
+		end 'fold'
+		mirOp(fn, form: chooseCmpRegImm(0), a: total, b: noMReg, c: noMReg, imm: 0)
+		mirBranch(fn, cond: MCond.equal, target: cold, args: MRegList.create(0))
+		var through = MRegList.create(0)
+		through.push(total)
+		mirJump(fn, target: join, args: through)
+		_ = fn.startBlock()
+		fn.blockAt(cold as Count).likelihood = Likelihood.cold
+		var called = MRegList.create(0)
+		called.push(mirCallDouble(fn, value: total))
+		mirJump(fn, target: join, args: called)
+		_ = fn.startBlock()
+		carry = fn.addParam(RegClass.gpr)
+	end 'segments'
+	mirReturnMasked(fn, value: carry)
+	fn.endBlock()
+	return fn
+end 'mirScale'
+
+function testSpillScale()
+	var fn = mirScale(scaleSegments, straight: scaleStraight)
+	var s = Spiller.new(ast.Target.windowsX64())
+	let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
+	if result.refusals.count() > 0 then panic("scale: refused")
+	// Each segment's straight-line code holds six values over the pool, which cost a store and a reload each; a round
+	// that spills them all and one that finds nothing left are all it takes.
+	let over = try scaleStraight - x64Pool otherwise panic("a pool past the values")
+	expectCount("scale", what: "stores", got: result.stores, want: scaleSegments * over)
+	expectCount("scale", what: "reloads", got: result.reloads, want: scaleSegments * over)
+	expectCount("scale", what: "rounds", got: result.rounds, want: 2)
+	let problems = verifyPressureUnder(fn, convs: s.convs)
+	if problems.count() > 0 then panic("scale: {problems.get(0)}")
+end 'testSpillScale'
+
+// A panic's message in a cold block, built of interpolated calls while the strings of the earlier ones are live, panicked
+// the x64 register allocator (59d43678: a dead bracket left a value in a register no pressure counted, "has no home";
+// a two-address definition refused the register of the dying operand it reuses, "has no free register"). arm64, with
+// more registers, never reached it, so this guards it through the gate's compile of these tests for x64
+// (`selftest --compile-only --target=x64-windows`): the compile is the test, and the call below only runs it.
+function bracketQuoted(s String) returns String
+	return "<{s}>"
+end 'bracketQuoted'
+
+function bracketNumbered(v Count) returns String
+	return "#{v}"
+end 'bracketNumbered'
+
+function bracketReport(a String, b Count, c String, d Count, e String, why String) returns Count
+	if why != "" 'broken'
+		panic("rules: from {bracketQuoted(a)}, {bracketNumbered(b)} gives {bracketQuoted(c)}{why}, but {bracketNumbered(d)} can become {bracketQuoted(e)}")
+	end 'broken'
+	return d
+end 'bracketReport'
+
+function bracketSpread(a Count, b Count, c Count, d Count, e Count, f Count, why String) returns Count
+	if why != "" 'broken'
+		panic("rules: {bracketNumbered(a)} and {bracketNumbered(b)} and {bracketNumbered(c)} and {bracketNumbered(d)} and {bracketNumbered(e)} and {bracketNumbered(f)} and {bracketNumbered(a)}{why}")
+	end 'broken'
+	return f
+end 'bracketSpread'
+
+test 'a panic message of interpolated calls compiles'
+	expectCount("bracket", what: "report", got: bracketReport("x", b: 1, c: "y", d: 3, e: "z", why: ""), want: 3)
+	expectCount("bracket", what: "spread", got: bracketSpread(1, b: 2, c: 3, d: 4, e: 5, f: 6, why: ""), want: 6)
+end 'a panic message of interpolated calls compiles'

@@ -1,0 +1,121 @@
+// The machine IR's tables of two small instruction given, and the problems of instruction given that do not fit them.
+
+function smallTarget(name String) returns target.MachineTarget
+	let file = target.RegisterFile.make(StringArray from ["r0", "r1", "r2", "sp"], vector: StringArray from ["v0", "v1"], reserved: StringArray from ["sp"])
+	return target.MachineTarget.make(name.clone(), file: file, result: "r0", secondResult: "r1", floatResult: "v0", error: "r2")
+end 'smallTarget'
+
+function smallTargets() returns target.MachineTargets
+	var out = target.MachineTargets.create(0)
+	out.push(smallTarget("x64"))
+	out.push(smallTarget("arm64"))
+	return out
+end 'smallTargets'
+
+// smallSet is an instruction set of the forms jump, trap, xor, vxor, move and call, whose named rows name them.
+function smallSet(name String, formBase Count) returns isa.InstructionSet
+	var forms = isa.Forms.create(0)
+	forms.push(isa.Form.named("jump"))
+	var trap = isa.Form.named("trap")
+	trap.fixedUses = 0x2
+	forms.push(trap)
+	var exclusive = isa.Form.named("xor")
+	exclusive.operands = 3
+	exclusive.defines = true
+	exclusive.reuses = true
+	exclusive.commutes = true
+	exclusive.setsFlags = true
+	exclusive.vexTwin = "vxor"
+	forms.push(exclusive)
+	var vxor = isa.Form.named("vxor")
+	vxor.operands = 3
+	vxor.defines = true
+	vxor.vectorOperands = 7
+	forms.push(vxor)
+	var move = isa.Form.named("move")
+	move.operands = 2
+	move.defines = true
+	move.vectorOperands = 1
+	forms.push(move)
+	var call = isa.Form.named("call")
+	call.call = true
+	call.clobbers = 0x7
+	forms.push(call)
+	var named = isa.Named.none()
+	named.add("jump", form: "Jump")
+	named.add("trap", form: "Trap")
+	named.add("tableJump", form: "Jump")
+	named.add("kernel", form: "Call")
+	named.add("xorGeneral", form: "Xor")
+	named.add("xorVector", form: "Vxor")
+	named.add("toVector", form: "Move")
+	named.add("toGeneral", form: "Move")
+	return isa.InstructionSet.make(name.clone(), formBase: formBase, forms: forms, named: named)
+end 'smallSet'
+
+function smallSets() returns InstructionSets
+	var out = InstructionSets.create(0)
+	out.push(smallSet("x64", formBase: 0))
+	out.push(smallSet("arm64", formBase: 512))
+	return out
+end 'smallSets'
+
+// problem is the refusal of the instruction given, or empty where they fit.
+function problem(given InstructionSets) returns String
+	_ = try generateFrom(smallTargets(), machines: given) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'problem'
+
+function expectProblem(given InstructionSets, want String)
+	let got = problem(given)
+	if got != want then panic("problem {output.quoted(got)}, want {output.quoted(want)}")
+end 'expectProblem'
+
+function expectCode(code String, want String)
+	if not code.contains(want) then panic("no {output.quoted(want)} in:\n{code}")
+end 'expectCode'
+
+// withForm is the small given with the form at of the first one replaced.
+function withForm(at Count, form isa.Form) returns InstructionSets
+	var given = smallSets()
+	var first = (try given.get(0) otherwise panic("no first set")).clone()
+	try first.forms.set(at, value: form.clone()) otherwise panic("no form {at}")
+	try given.set(0, value: first) otherwise panic("no first set")
+	return given
+end 'withForm'
+
+test 'two small instruction given give a table of digits by FormID and the forms the passes write'
+	let code = try generateFrom(smallTargets(), machines: smallSets()) otherwise panic("refused: {problem(smallSets())}")
+	expectCode(code, want: "export let formCount = 518\n")
+	expectCode(code, want: "export function machineOperandCount(form FormID) returns Count\n\treturn formDigit(\"003320")
+	expectCode(code, want: "export function isExclusiveOr(form FormID) returns bool\n\treturn formDigit(\"001100")
+	expectCode(code, want: "\t\t2 gives 3\n\t\t514 gives 515\n\t\tdefault panic(\"backend: a form with no VEX twin\")")
+	expectCode(code, want: "\t\t0 gives 0x0\n\t\t1 gives 0x2\n\t\tdefault panic(\"backend: a form table of fixedUses holds no mask\")")
+	expectCode(code, want: "\t\tarm64 gives classForm(class, general: 514, vector: 515)\n")
+	expectCode(code, want: "\t\tx64 gives classMaskOf(class, general: 0x7, vector: 0x30)\n")
+	expectCode(code, want: "export function reservedOf(arch ast.TargetArch) returns RegMask\n\treturn match arch 'arch'\n\t\tx64 gives 0x8\n")
+	expectCode(code, want: "export function internalFloatResultOf(arch ast.TargetArch) returns RegNum\n\treturn match arch 'arch'\n\t\tx64 gives 4 as RegNum\n")
+end 'two small instruction given give a table of digits by FormID and the forms the passes write'
+
+test 'instruction given that do not fit the machine IR are refused'
+	var named = isa.Form.named("jump")
+	named.operands = 10
+	expectProblem(withForm(0, form: named), want: "machineOperandCount of jump is 10, which no digit is")
+	var twin = isa.Form.named("jump")
+	twin.vexTwin = "vjump"
+	expectProblem(withForm(0, form: twin), want: "x64: vjump, the VEX twin of jump, is no form of its")
+	expectProblem(withForm(1, form: isa.Form.named("stop")), want: "x64: trap is no form of its")
+	var given = InstructionSets.create(0)
+	given.push(smallSet("x64", formBase: 0))
+	given.push(smallSet("arm64", formBase: 3))
+	expectProblem(given, want: "arm64: its forms are not a range of their own of FormIDs")
+	var swapped = InstructionSets.create(0)
+	swapped.push(smallSet("arm64", formBase: 0))
+	swapped.push(smallSet("x64", formBase: 512))
+	expectProblem(swapped, want: "the instruction set of target x64 is arm64")
+	var one = InstructionSets.create(0)
+	one.push(smallSet("x64", formBase: 0))
+	expectProblem(one, want: "2 targets and 1 instruction sets")
+end 'instruction given that do not fit the machine IR are refused'

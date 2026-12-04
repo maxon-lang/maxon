@@ -1,0 +1,202 @@
+// maxon's helpers/tls/Tls12ServerFlow.maxon, written here: the flow holds no session and no peer, where maxon's holds the
+// ones its handshake holds too; each method that reads or changes them takes them from the handshake that owns them
+// (`mutates session`, `mutates peer`), so the flow no longer implements TlsMessageHandler, whose dispatch takes neither.
+// dispatch matches a copy of the phase, which the method it calls changes. The rest is the conversion's, and the names and the
+// behaviour are maxon's.
+
+union Tls12ClientProof
+	anonymous
+	certified(key x509.X509PublicKey)
+end 'Tls12ClientProof'
+
+type Tls12ServerContext
+	var parameters as Tls12Parameters
+	var secret as TlsKeySecret
+
+	export static function create(parameters Tls12Parameters, secret TlsKeySecret) returns Tls12ServerContext
+		return Self{parameters: parameters.clone(), secret: secret.clone()}
+	end 'create'
+end 'Tls12ServerContext'
+
+union Tls12ServerPhase
+	idle
+	awaitingClientCertificate(context Tls12ServerContext)
+	awaitingClientKeyExchange(context Tls12ServerContext, proof Tls12ClientProof)
+	awaitingClientCertificateVerify(key x509.X509PublicKey, secrets Tls12Secrets)
+	awaitingFinished(secrets Tls12Secrets)
+	connected
+end 'Tls12ServerPhase'
+
+type Tls12ServerChoice
+	var suite as Tls12CipherSuite
+	var scheme as TlsSignatureScheme
+	var group as TlsGroupCode
+	var alpn as TlsAlpnChoice
+	var acknowledgesName as bool
+	var extendedMasterSecret as bool
+	var secureRenegotiation as bool
+	var answersPointFormats as bool
+
+	export static function create(suite Tls12CipherSuite, scheme TlsSignatureScheme, group TlsGroupCode, alpn TlsAlpnChoice, hello TlsClientHello, scan TlsExtensionScan) returns Tls12ServerChoice
+		return Self{suite: suite, scheme: scheme, group: group, alpn: alpn.clone(), acknowledgesName: scan.types.contains(TlsExtensionKind.serverName.code()), extendedMasterSecret: scan.types.contains(TlsExtensionKind.extendedMasterSecret.code()), secureRenegotiation: scan.types.contains(TlsExtensionKind.renegotiationInfo.code()) or hello.cipherSuites().contains(tlsRenegotiationScsv), answersPointFormats: scan.types.contains(TlsExtensionKind.ecPointFormats.code())}
+	end 'create'
+end 'Tls12ServerChoice'
+
+type Tls12ServerFlow
+	var config as TlsServerConfig
+	var entropy as TlsServerEntropy
+	var phase as Tls12ServerPhase
+
+	export static function create(config TlsServerConfig, entropy TlsServerEntropy) returns Tls12ServerFlow
+		return Self{config: config.clone(), entropy: entropy.clone(), phase: Tls12ServerPhase.idle}
+	end 'create'
+
+	function begin(mutates self, raw ByteArray, hello TlsClientHello, scan TlsExtensionScan, mutates session TlsSession) throws TlsHandshakeError
+		let choice = try tls12Negotiate(config, hello: hello, scan: scan)
+		let secret = try tlsSecretDrawn(entropy.keySecrets, group: choice.group)
+		let parameters = Tls12Parameters.create(choice.suite, clientRandom: hello.random(), serverRandom: tls12ServerRandom(config, entropy: entropy), extendedMasterSecret: choice.extendedMasterSecret)
+		session.input.version = TlsInboundVersion.tls12
+		session.negotiation = TlsNegotiation.keyed12(choice.suite, group: choice.group)
+		session.alpn = choice.alpn.clone()
+		session.transcript.append(raw)
+		var flight = ByteArray.create(0)
+		try session.emit(flight, message: TlsHandshakeMessage.serverHello(tls12ServerHello(choice, parameters: parameters)))
+		try session.emit(flight, message: TlsHandshakeMessage.tls12Certificate(config.chain.clone()))
+		try session.emit(flight, message: TlsHandshakeMessage.serverKeyExchange(try tls12KeyExchange(config, entropy: entropy, choice: choice, parameters: parameters, secret: secret)))
+		if config.clientAuthentication != TlsClientAuthentication.none 'requestClient'
+			try session.emit(flight, message: tls12CertificateRequest(config))
+		end 'requestClient'
+		try session.emit(flight, message: TlsHandshakeMessage.serverHelloDone)
+		try session.writer.writeHandshake(flight)
+		let context = Tls12ServerContext.create(parameters, secret: secret)
+		phase = match config.clientAuthentication 'authentication'
+			none gives Tls12ServerPhase.awaitingClientKeyExchange(context, proof: Tls12ClientProof.anonymous)
+			request or
+			require gives Tls12ServerPhase.awaitingClientCertificate(context)
+		end 'authentication'
+	end 'begin'
+
+	function dispatch(mutates self, message ByteArray, mutates session TlsSession, mutates peer TlsPeerAuthenticator) throws TlsHandshakeError
+		let current = phase.clone()
+		match current 'phase'
+			idle then throw TlsHandshakeError.internalError
+			awaitingClientCertificate(context) then try acceptClientCertificate(message, context: context, session: session, peer: peer)
+			awaitingClientKeyExchange(context, proof) then try acceptClientKeyExchange(message, context: context, proof: proof, session: session)
+			awaitingClientCertificateVerify(key, secrets) then try acceptClientCertificateVerify(message, key: key, secrets: secrets, session: session, peer: peer)
+			awaitingFinished(secrets) then try acceptFinished(message, secrets: secrets, session: session)
+			connected then try session.followTls12Message(message)
+		end 'phase'
+	end 'dispatch'
+
+	function acceptClientCertificate(mutates self, raw ByteArray, context Tls12ServerContext, mutates session TlsSession, mutates peer TlsPeerAuthenticator) throws TlsHandshakeError
+		let certificates = try tlsDecodeTls12Certificate(raw)
+		session.transcript.append(raw)
+		if certificates.isEmpty() 'anonymous'
+			if config.clientAuthentication == TlsClientAuthentication.require 'required'
+				throw TlsHandshakeError.handshakeFailure
+			end 'required'
+			phase = Tls12ServerPhase.awaitingClientKeyExchange(context.clone(), proof: Tls12ClientProof.anonymous)
+			return
+		end 'anonymous'
+		let leaf = try tlsAuthenticateChain(certificates, host: x509.X509VerifyHost.none, peer: peer, session: session)
+		phase = Tls12ServerPhase.awaitingClientKeyExchange(context.clone(), proof: Tls12ClientProof.certified(leaf.publicKey()))
+	end 'acceptClientCertificate'
+
+	function acceptClientKeyExchange(mutates self, raw ByteArray, context Tls12ServerContext, proof Tls12ClientProof, mutates session TlsSession) throws TlsHandshakeError
+		let publicKey = try tlsDecodeClientKeyExchange(raw)
+		let named = try TlsNamedGroup.fromRawValue(context.secret.group) otherwise throw TlsHandshakeError.internalError
+		let shared = try named.sharedSecret(context.secret.privateKey, peerShare: publicKey)
+		session.transcript.append(raw)
+		let secrets = try Tls12Secrets.derive(context.parameters, preMasterSecret: shared, sessionHash: session.transcript.hash(context.parameters.suite.hashAlgorithm()))
+		match proof 'proof'
+			anonymous then try awaitClientFinished(secrets, session: session)
+			certified(key) then phase = Tls12ServerPhase.awaitingClientCertificateVerify(key.clone(), secrets: secrets)
+		end 'proof'
+	end 'acceptClientKeyExchange'
+
+	function acceptClientCertificateVerify(mutates self, raw ByteArray, key x509.X509PublicKey, secrets Tls12Secrets, mutates session TlsSession, mutates peer TlsPeerAuthenticator) throws TlsHandshakeError
+		let (code, signature) = try tlsDecodeCertificateVerify(raw, protocol: TlsProtocol.tls12)
+		let scheme = try tlsRequireOfferedScheme(code, offered: config.clientSignatureAlgorithms, algorithm: key.algorithm, protocol: TlsProtocol.tls12)
+		try peer.verifySignature(scheme, key: key, message: session.transcript.content(), signature: signature)
+		session.transcript.append(raw)
+		session.peerVerified = peer.authenticates()
+		try awaitClientFinished(secrets, session: session)
+	end 'acceptClientCertificateVerify'
+
+	function awaitClientFinished(mutates self, secrets Tls12Secrets, mutates session TlsSession) throws TlsHandshakeError
+		try session.input.expectChangeCipherSpec(try secrets.cipher(Tls12Sender.client))
+		phase = Tls12ServerPhase.awaitingFinished(secrets.clone())
+	end 'awaitClientFinished'
+
+	function acceptFinished(mutates self, raw ByteArray, secrets Tls12Secrets, mutates session TlsSession) throws TlsHandshakeError
+		let verifyData = try tlsDecodeFinished(raw, protocol: TlsProtocol.tls12)
+		try secrets.requireFinished(Tls12Sender.client, session: session, verifyData: verifyData)
+		session.transcript.append(raw)
+		try session.input.requireKeyBoundary()
+		session.input.established = true
+		try secrets.sendFinished(Tls12Sender.server, session: session)
+		phase = Tls12ServerPhase.connected
+	end 'acceptFinished'
+end 'Tls12ServerFlow'
+
+function tls12Negotiate(config TlsServerConfig, hello TlsClientHello, scan TlsExtensionScan) returns Tls12ServerChoice throws TlsHandshakeError
+	if not hello.compressionMethods.contains(tlsNullCompression) then throw TlsHandshakeError.handshakeFailure
+	if hello.cipherSuites().contains(tlsFallbackScsv) and config.protocols.contains(TlsProtocol.tls13) 'fallback'
+		throw TlsHandshakeError.inappropriateFallback
+	end 'fallback'
+	if scan.renegotiated.count() != 0 then throw TlsHandshakeError.handshakeFailure
+	let suite = try tls12ChooseSuite(config, hello: hello)
+	if not scan.types.contains(TlsExtensionKind.supportedGroups.code()) then throw TlsHandshakeError.handshakeFailure
+	if scan.types.contains(TlsExtensionKind.ecPointFormats.code()) and not scan.pointFormats.contains(tlsUncompressedPointFormat) 'pointFormats'
+		throw TlsHandshakeError.illegalParameter
+	end 'pointFormats'
+	let group = try config.preferredGroup(scan)
+	if not scan.types.contains(TlsExtensionKind.signatureAlgorithms.code()) 'noSchemes'
+		throw TlsHandshakeError.handshakeFailure
+	end 'noSchemes'
+	let scheme = try tlsPickScheme(config.signatureAlgorithms, offered: scan.signatureSchemes, algorithm: config.key.algorithm(), protocol: TlsProtocol.tls12) otherwise throw TlsHandshakeError.handshakeFailure
+	return Tls12ServerChoice.create(suite, scheme: scheme, group: group, alpn: try config.applicationProtocol(scan), hello: hello, scan: scan)
+end 'tls12Negotiate'
+
+function tls12ChooseSuite(config TlsServerConfig, hello TlsClientHello) returns Tls12CipherSuite throws TlsHandshakeError
+	for code in tlsServerSuiteOrder(config.cipherSuites, offered: hello.cipherSuites()) 'eachSuite'
+		let suite = try Tls12CipherSuite.fromRawValue(code) otherwise continue
+		if hello.cipherSuites().contains(code) and tlsSuiteFitsKey(suite, algorithm: config.key.algorithm()) 'usable'
+			return suite
+		end 'usable'
+	end 'eachSuite'
+	throw TlsHandshakeError.handshakeFailure
+end 'tls12ChooseSuite'
+
+function tls12ServerRandom(config TlsServerConfig, entropy TlsServerEntropy) returns ByteArray
+	if not config.protocols.contains(TlsProtocol.tls13) then return entropy.random.clone()
+	var random = tlsRecordPart(entropy.random, start: 0, endIndex: tlsDowngradeSentinelOffset)
+	random.append(tlsDowngradeSentinelTls12)
+	return random
+end 'tls12ServerRandom'
+
+function tls12ServerHello(choice Tls12ServerChoice, parameters Tls12Parameters) returns TlsServerHello
+	var extensions = TlsExtensionArray.create(0)
+	if choice.acknowledgesName then extensions.push(TlsExtension.serverNameAcknowledgement)
+	if choice.extendedMasterSecret then extensions.push(TlsExtension.extendedMasterSecret)
+	if choice.secureRenegotiation then extensions.push(TlsExtension.renegotiationInfo(ByteArray.create(0)))
+	if choice.answersPointFormats 'pointFormats'
+		extensions.push(TlsExtension.ecPointFormats(ByteArray from [tlsUncompressedPointFormat]))
+	end 'pointFormats'
+	choice.alpn.appendTo(extensions)
+	return TlsServerHello.create(tlsLegacyVersion, random: parameters.serverRandom, legacySessionIdEcho: ByteArray.create(0), cipherSuite: try choice.suite.rawValue as TlsCipherSuiteCode otherwise panic("out of range"), compressionMethod: tlsNullCompression, extensions: TlsExtensionBlock.listed(extensions))
+end 'tls12ServerHello'
+
+function tls12KeyExchange(config TlsServerConfig, entropy TlsServerEntropy, choice Tls12ServerChoice, parameters Tls12Parameters, secret TlsKeySecret) returns Tls12ServerKeyExchange throws TlsHandshakeError
+	let signature = try config.key.sign(choice.scheme, message: try parameters.signedParameters(choice.group, publicKey: secret.publicKey), salt: entropy.pssSalt)
+	return Tls12ServerKeyExchange.create(choice.group, publicKey: secret.publicKey, signatureScheme: choice.scheme.code(), signature: signature)
+end 'tls12KeyExchange'
+
+function tls12CertificateRequest(config TlsServerConfig) returns TlsHandshakeMessage
+	var authorities = TlsAuthorityNameArray.create(0)
+	for authority in config.clientAuthorities 'eachAuthority'
+		authorities.push(authority.clone())
+	end 'eachAuthority'
+	let types = ByteArray from [Tls12CertificateType.rsaSign.code(), Tls12CertificateType.ecdsaSign.code()]
+	return TlsHandshakeMessage.tls12CertificateRequest(Tls12CertificateRequest.create(types, signatureSchemes: config.clientSignatureAlgorithms, authorities: authorities))
+end 'tls12CertificateRequest'

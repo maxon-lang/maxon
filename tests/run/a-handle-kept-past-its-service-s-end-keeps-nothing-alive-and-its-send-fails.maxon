@@ -1,0 +1,59 @@
+// A handle keeps nothing alive: main keeps one in a local and another in a closure, the owner's shutdown drains the service
+// and its wait returns, and a send through either handle then fails with serviceStopped, as does a watch of it, which
+// completes at once.
+//> counted 2
+//> the kept handle's send: stopped
+//> the closure's send: stopped
+//> a watch of the ended service completes
+export typealias Amount = int(0 to 1000)
+
+typealias Send = function() returns bool
+
+service Counter
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = try self.n + 1 otherwise 0
+	end 'bump'
+
+	export function count() returns Amount
+		return self.n
+	end 'count'
+end 'Counter'
+
+// sent is whether a bump through the handle was taken.
+function sent(h Counter.handle) returns bool
+	try h.bump() otherwise (e) 'failed'
+		match e 'why'
+			serviceStopped then return false
+		end 'why'
+	end 'failed'
+	return true
+end 'sent'
+
+function word(taken bool) returns String
+	return "taken" if taken else "stopped"
+end 'word'
+
+function main() returns ExitCode
+	let counter = spawn Counter.create()
+	let kept = counter.handle
+	let captured = kept.clone()
+	var closure as Send
+	closure = function() gives sent(captured)
+	try counter.bump() otherwise panic("a running service takes the send")
+	try counter.bump() otherwise panic("a running service takes the send")
+	let n = try await counter.count() otherwise 0
+	print("counted {n}\n")
+	counter.handle.shutdown()
+	counter.wait()
+	print("the kept handle's send: {word(sent(kept))}\n")
+	print("the closure's send: {word(closure())}\n")
+	await kept.stopped()
+	print("a watch of the ended service completes\n")
+	return 0
+end 'main'

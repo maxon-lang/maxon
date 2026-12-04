@@ -1,0 +1,228 @@
+// The list of the tests that pass, specs/passed.txt, as the gate reads it: for the landing's merge of two lists, the spec step's
+// count of the scoped rows and the step that records x64-linux under WSL. A row is `file.md: test`, which every target is held to,
+// or has a scope, `file.md: test @x64-windows,x64-linux`, which only the targets it names are held to (README, "Tests"). The spec
+// runner defines the grammar (maxon-bin/driver/passedlist.maxon) and enforces it; a test holds scopeMarker, scopeSeparator and
+// recordingHosts to the runner's.
+
+// scopeMarker stands between a row's test and its scope.
+let scopeMarker = " @"
+
+// scopeSeparator stands between the targets of a scope.
+let scopeSeparator = ","
+
+// recordingHosts are the targets whose gates write the list, in the order that a scope names them. arm64-linux runs the spec tests
+// in CI alone and never records, so it holds the unscoped rows only.
+export function recordingHosts() returns StringArray
+	var hosts = StringArray.create(0)
+	hosts.append(["x64-windows", "x64-linux", "arm64-macos"])
+	return hosts
+end 'recordingHosts'
+
+// Row is a row of the list: the test, and the targets that hold it, none for a row that every target holds.
+export type Row
+	export var key as String
+	export var scope as StringArray
+
+	export static function make(consumes key String, consumes scope StringArray) returns Row
+		return Row{key: key, scope: scope}
+	end 'make'
+
+	// text is the row as the list writes it.
+	export function text() returns String
+		if scope.count() == 0 then return key.clone()
+		return "{key}{scopeMarker}{scope.joined(separator: scopeSeparator)}"
+	end 'text'
+
+	// holds is whether the target is held to the row: every target is to an unscoped row, and only those it names to a scoped one.
+	export function holds(target String) returns bool
+		return scope.count() == 0 or scope.contains(target)
+	end 'holds'
+end 'Row'
+
+export typealias Rows = Array with Row
+
+typealias Places = Map with String, Count
+
+// rankOf is where the name stands among the recording hosts.
+function rankOf(name String) returns Option with Count
+	for (i, host) in recordingHosts().enumerated() 'hosts'
+		if host == name then return Option.some(i as Count)
+	end 'hosts'
+	return Option.none
+end 'rankOf'
+
+// parseRow reads a row, and refuses one that is malformed: a scope that is empty or names a target that does not record, or names
+// one twice or out of the order of recordingHosts.
+export function parseRow(line String) returns Row throws sys.Failure
+	let parts = line.split(scopeMarker)
+	if parts.count() < 2 then return Row.make(line.clone(), scope: StringArray.create(0))
+	let key = parts.get(0)
+	if key == "" then throw sys.fail("{line}: the row has no test before its scope")
+	let order = recordingHosts().joined(separator: scopeSeparator)
+	let scope = line.sliceBytes(key.byteLength() + scopeMarker.byteLength(), endPos: line.byteLength())
+	var names = StringArray.create(0)
+	var next = 0 as Count
+	for name in scope.split(scopeSeparator) 'names'
+		let rank = rankOf(name)
+		if not rank.isSome() then throw sys.fail("{line}: \"{name}\" is no target that records (a scope is some of {order})")
+		let at = rank.unwrap()
+		if at < next then throw sys.fail("{line}: \"{name}\" is repeated or out of order (a scope names its targets in the order {order})")
+		next = try at + 1 otherwise panic("gate: a rank past the hosts")
+		names.push(name.clone())
+	end 'names'
+	return Row.make(key.clone(), scope: names)
+end 'parseRow'
+
+// parseRows reads a list, with a line number on the error of the first row that is malformed, and with one row to each test
+// (withOneRowToATest).
+export function parseRows(text String) returns Rows throws sys.Failure
+	var rows = Rows.create(0)
+	for (n, line) in sys.lines(text).enumerated() 'lines'
+		if line == "" then continue 'lines'
+		let number = try n + 1 otherwise panic("gate: a line past the count")
+		let row = try parseRow(line) otherwise (error) 'malformed'
+			throw sys.fail("line {number}: {error.text()}")
+		end 'malformed'
+		rows.push(row)
+	end 'lines'
+	return withOneRowToATest(rows)
+end 'parseRows'
+
+// withOneRowToATest is the rows with one row for each test, in the order of each test's first row, and the scope of each the
+// united scope of all its rows (mergeScopes). A list that holds a test twice is one that git merged line by line, where each side
+// gave the test's row other hosts and the two lines did not meet: no host is then taken out of a scope by the row that is read
+// last, and a row that every target holds stays so. The spec runner reads the list the same way (maxon-bin/driver/passedlist.maxon).
+function withOneRowToATest(rows Rows) returns Rows
+	var places = Places.create()
+	var united = Rows.create(0)
+	for row in rows 'rows'
+		if places.contains(row.key) 'repeated'
+			let at = try places.get(row.key) otherwise panic("gate: a held test has no place")
+			let held = try united.get(at) otherwise panic("gate: a place past the rows")
+			let merged = mergeScopes(held.scope, b: row.scope)
+			try united.set(at, value: Row.make(row.key.clone(), scope: merged)) otherwise panic("gate: a place past the rows")
+		end 'repeated' else 'first'
+			places.upsert(row.key.clone(), value: united.count())
+			united.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+		end 'first'
+	end 'rows'
+	return united
+end 'withOneRowToATest'
+
+// mergeScopes is the scope of a row that two lists both hold: every target that either names, in the order of recordingHosts, and
+// none, every target, when either holds the row for every target.
+function mergeScopes(a StringArray, b StringArray) returns StringArray
+	var merged = StringArray.create(0)
+	if a.count() == 0 or b.count() == 0 then return merged
+	for host in recordingHosts() 'hosts'
+		if a.contains(host) or b.contains(host) then merged.push(host.clone())
+	end 'hosts'
+	return merged
+end 'mergeScopes'
+
+// keysOf are the tests of the rows, to look up.
+function keysOf(rows Rows) returns Places
+	var keys = Places.create()
+	for row in rows 'rows'
+		keys.upsert(row.key.clone(), value: 0)
+	end 'rows'
+	return keys
+end 'keysOf'
+
+// union merges the two sides of the list that both changed from base: every test that either side added, and none that a side
+// deleted, as the landing's union of rows does for any list of rows, and for a test both sides hold the union of their scopes (a
+// side that holds it for every target wins). The rows are sorted by test, as the spec runner writes them. A side that is not a
+// list is refused, naming it.
+export function union(base String, ours String, theirs String) returns String throws sys.Failure
+	let baseRows = try parseRows(base) otherwise (error) 'base'
+		throw sys.fail("the common ancestor: {error.text()}")
+	end 'base'
+	let ourRows = try parseRows(ours) otherwise (error) 'ours'
+		throw sys.fail("main: {error.text()}")
+	end 'ours'
+	let theirRows = try parseRows(theirs) otherwise (error) 'theirs'
+		throw sys.fail("the landing: {error.text()}")
+	end 'theirs'
+	let inBase = keysOf(baseRows)
+	let inOurs = keysOf(ourRows)
+	let inTheirs = keysOf(theirRows)
+	var kept = Rows.create(0)
+	for row in ourRows 'ours'
+		if not inBase.contains(row.key) or inTheirs.contains(row.key) then kept.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+	end 'ours'
+	for row in theirRows 'theirs'
+		if not inBase.contains(row.key) or inOurs.contains(row.key) then kept.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+	end 'theirs'
+	let united = withOneRowToATest(kept)
+	var keys = StringArray.create(0)
+	var places = Places.create()
+	for (i, row) in united.enumerated() 'rows'
+		keys.push(row.key.clone())
+		places.upsert(row.key.clone(), value: i as Count)
+	end 'rows'
+	keys.sort()
+	var text = ""
+	for key in keys 'sorted'
+		let at = try places.get(key) otherwise panic("gate: a sorted test has no place")
+		let row = try united.get(at) otherwise panic("gate: a place past the rows")
+		text = "{text}{row.text()}\n"
+	end 'sorted'
+	return text
+end 'union'
+
+// scoped are the rows of the list that are scoped, in the list's order.
+export function scoped(rows Rows) returns Rows
+	var out = Rows.create(0)
+	for row in rows 'rows'
+		if row.scope.count() > 0 then out.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+	end 'rows'
+	return out
+end 'scoped'
+
+// scopedCount is how the spec step's line says how many of the listed rows are scoped.
+export function scopedCount(rows Rows) returns String
+	return "{scoped(rows).count()} of the {rows.count()} listed rows are scoped"
+end 'scopedCount'
+
+// scopedNames are the lines that name each scoped row with its scope, so that a pass that only some platforms have seen stays in
+// view until the others record it.
+export function scopedNames(rows Rows) returns StringArray
+	var lines = StringArray.create(0)
+	for row in scoped(rows) 'rows'
+		lines.push("  {row.text()}")
+	end 'rows'
+	return lines
+end 'scopedNames'
+
+// scopedHeading comes before the names of the scoped rows.
+export let scopedHeading = "scoped rows, held by the targets they name only (passes that the other recording hosts have not seen yet):"
+
+// read reads the list of the tests that pass at path.
+export function read(path String) returns Rows throws sys.Failure
+	let text = try sys.readText(path)
+	return try parseRows(text) otherwise (error) 'malformed'
+		throw sys.fail("{path}: {error.text()}")
+	end 'malformed'
+end 'read'
+
+// scopedWithout are the rows of the list that a scope leaves the target out of: the rows the target is not held to, which another
+// host recorded.
+export function scopedWithout(rows Rows, target String) returns Rows
+	var out = Rows.create(0)
+	for row in rows 'rows'
+		if not row.holds(target) then out.push(Row.make(row.key.clone(), scope: row.scope.clone()))
+	end 'rows'
+	return out
+end 'scopedWithout'
+
+// gainedTarget are the keys of the rows that a list has with the target in their scope, or for every target, and that the earlier
+// list had scoped without it.
+export function gainedTarget(before Rows, after Rows, target String) returns StringArray
+	var gained = StringArray.create(0)
+	for b in scopedWithout(before, target: target) 'before'
+		for a in after 'after'
+			if a.key == b.key and a.holds(target) then gained.push(a.key.clone())
+		end 'after'
+	end 'before'
+	return gained
+end 'gainedTarget'

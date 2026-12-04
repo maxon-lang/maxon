@@ -1,0 +1,150 @@
+// The owners of bin/ and its clean.
+
+// writeTree makes the files of a directory tree under root: a name that ends in a slash is a directory, which holds a file.
+function writeTree(root String, names StringArray)
+	for name in names 'names'
+		var path = sys.joined(root, rel: name)
+		if name.endsWith("/") then path = sys.joined(root, rel: "{name}inside")
+		try sys.makeDirectories(try sys.directoryOf(path)) otherwise panic("cannot make the directory of {path}")
+		try sys.writeText(path, text: name) otherwise panic("cannot write {path}")
+	end 'names'
+end 'writeTree'
+
+function entriesOf(dir String) returns StringArray
+	let listed = try Directory.list(try sys.pathOf(dir)) otherwise panic("cannot list {dir}")
+	var names = StringArray.create(0)
+	for entry in listed 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names
+end 'entriesOf'
+
+function sameLife(a Life, b Life) returns bool
+	return match a 'a'
+		keptByOwner gives match b 'b'
+			keptByOwner gives true
+			perStep gives false
+		end 'b'
+		perStep gives match b 'b'
+			keptByOwner gives false
+			perStep gives true
+		end 'b'
+	end 'a'
+end 'sameLife'
+
+function requirePerStep(name String, owner Owner)
+	if sameLife(owner.life, b: Life.keptByOwner) then panic("{name} has the life of {owner.writer}, not the one the gate gives it")
+end 'requirePerStep'
+
+function exists(path String) returns bool
+	let at = try sys.pathOf(path) otherwise panic("{path} is not a path")
+	return File.exists(at) or Directory.isDirectory(at)
+end 'exists'
+
+test 'every owner names its entries and its tool, by patterns that are well formed'
+	for o in owners() 'owners'
+		if o.writer == "" or o.names.count() == 0 then panic("a row of owners names no tool or no entry: {o.names.joined(separator: " ")}")
+		for pattern in o.names 'names'
+			if not wellFormed(pattern) then panic("the pattern {pattern} of {o.writer} is malformed")
+		end 'names'
+	end 'owners'
+end 'every owner names its entries and its tool, by patterns that are well formed'
+
+test 'a pattern matches as Go path.Match does'
+	for yes in [["c[0-3].exe", "c2.exe"], ["selftest-*", "selftest-x64-linux"], ["timers*", "timers"], ["a?c", "abc"], ["[^0-3]", "7"], ["maxon-spec-*", "maxon-spec-a.exe"]] 'yes'
+		if not matches(yes.get(0), name: yes.get(1)) then panic("{yes.get(0)} does not match {yes.get(1)}")
+	end 'yes'
+	for no in [["c[0-3].exe", "c4.exe"], ["c[0-3]", "c1.exe"], ["a?c", "ac"], ["[^0-3]", "2"], ["maxon", "maxon-linux"]] 'no'
+		if matches(no.get(0), name: no.get(1)) then panic("{no.get(0)} matches {no.get(1)}")
+	end 'no'
+end 'a pattern matches as Go path.Match does'
+
+// A name that two rows could both own would be owned by the first, and a row after it could never say otherwise.
+test 'no name is owned by two rows of different lives'
+	let all = owners()
+	for (i, a) in all.enumerated() 'rows'
+		for (j, b) in all.enumerated() 'others'
+			if j <= i or sameLife(a.life, b: b.life) then continue 'others'
+			for pa in a.names 'names'
+				if pa.contains("*") or pa.contains("?") or pa.contains("[") then continue 'names'
+				for pb in b.names 'patterns'
+					if matches(pb, name: pa) then panic("{pa} ({a.writer}) is also matched by {pb} ({b.writer}) of the other life")
+				end 'patterns'
+			end 'names'
+		end 'others'
+	end 'rows'
+end 'no name is owned by two rows of different lives'
+
+// Every path the gate writes in bin/ is one owners names, with the life the gate gives it: a kept one is read by a later run, and
+// a per-step one is removed when its step ends.
+test 'every path the gate writes is owned with its life'
+	for name in sys.fields("envrun.exe envrun spec-results.txt spec-results.stamp specs-layout.cache specs-fixed specs-conversion.stamp maxon-arm64-linux gate.exe gate gate.fingerprint convert.exe gen.stamp") 'kept'
+		match verdictOf(name) 'verdict'
+			kept then continue 'kept'
+			removed(why) then panic("{name} is written by the gate and removed by the clean: {why}")
+		end 'verdict'
+	end 'kept'
+	for name in sys.fields("c1.exe c2.exe c3.exe specs-layout specs-layout.cache.tmp specs-fix-stage selftest-x64-windows selftest-x64-linux selftest-arm64-linux selftest-arm64-macos maxon-spec-app-dir-tool.exe selftime-1234") 'transient'
+		match ownerOf(name) 'owner'
+			some(o) then requirePerStep(name, owner: o)
+			none then panic("{name} is written by the gate and owned by no row of owners")
+		end 'owner'
+	end 'transient'
+end 'every path the gate writes is owned with its life'
+
+test 'the clean removes scratch and leftovers and keeps what is owned'
+	let root = try sys.temporaryDirectory("maxon-bindir-") otherwise panic("no directory")
+	let bin = sys.joined(root, rel: "bin")
+	writeTree(root, names: sys.fields("outside.exe"))
+	let kept = sys.fields("envrun.exe spec-results.txt spec-results.stamp specs-conversion.stamp specs-layout.cache specs-fixed/ maxon-arm64-linux http-hello")
+	writeTree(bin, names: kept)
+	writeTree(bin, names: sys.fields("c1.exe c2.exe c3.exe/ seed-x64-linux seed-stage/ selftest-x64-linux/ specs-layout/ maxon-spec-app-dir-tool.exe"))
+	writeTree(bin, names: sys.fields("t.exe c4.exe prof.exe.map main.exe chain/ maxon-linux notes.txt"))
+	cleanBin(bin, keep: StringArray.create(0))
+	var want = StringArray.create(0)
+	for name in kept 'kept'
+		if name.endsWith("/") 'directory'
+			want.push(name.sliceBytes(0, endPos: name.byteLength() - 1).clone())
+		end 'directory' else 'file'
+			want.push(name.clone())
+		end 'file'
+	end 'kept'
+	want.sort()
+	let got = entriesOf(bin)
+	if got != want then panic("bin/ holds {got.joined(separator: " ")} after the clean, not what is owned and kept: {want.joined(separator: " ")}")
+	if not exists(sys.joined(sys.joined(bin, rel: "specs-fixed"), rel: "inside")) then panic("the fix cache lost a file")
+	if not exists(sys.joined(root, rel: "outside.exe")) then panic("a file outside bin/ was touched")
+	cleanBin(bin, keep: StringArray.create(0))
+	if entriesOf(bin) != got then panic("a second clean changed bin/")
+	sys.removeTree(root)
+end 'the clean removes scratch and leftovers and keeps what is owned'
+
+// What `gate suites` is told to run, whatever its name and wherever in bin/, is a step's input.
+test 'the clean keeps what a run is told to use'
+	let root = try sys.temporaryDirectory("maxon-bindir-") otherwise panic("no directory")
+	let bin = sys.joined(root, rel: "bin")
+	writeTree(bin, names: sys.fields("gate-compiler-under-a-name-of-its-own tools/compiler scratch.exe"))
+	var keep = StringArray.create(0)
+	keep.append([sys.joined(bin, rel: "gate-compiler-under-a-name-of-its-own"), sys.joined(sys.joined(bin, rel: "tools"), rel: "compiler"), sys.joined(root, rel: "elsewhere"), bin.clone()])
+	cleanBin(bin, keep: keep)
+	let got = entriesOf(bin)
+	if got.joined(separator: " ") != "gate-compiler-under-a-name-of-its-own tools" then panic("bin/ holds {got.joined(separator: " ")}")
+	sys.removeTree(root)
+end 'the clean keeps what a run is told to use'
+
+test 'the clean goes quietly with no bin'
+	let root = try sys.temporaryDirectory("maxon-bindir-") otherwise panic("no directory")
+	cleanBin(sys.joined(root, rel: "no-bin"), keep: StringArray.create(0))
+	sys.removeTree(root)
+end 'the clean goes quietly with no bin'
+
+test 'the compiler of the suites is kept'
+	var args = StringArray.create(0)
+	args.append(["bin/maxon-arm64-linux", "--lane=x"])
+	let suites = keeps("suites", args: args)
+	if suites.count() == 0 or suites.get(0) != "bin/maxon-arm64-linux" then panic("suites keeps {suites.joined(separator: " ")}")
+	var other = StringArray.create(0)
+	other.push("bin/something")
+	if keeps("check", args: other).contains("bin/something") then panic("check keeps the compiler of its arguments")
+end 'the compiler of the suites is kept'

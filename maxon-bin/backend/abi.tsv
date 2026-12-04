@@ -1,0 +1,1328 @@
+# The ABI table: what the runtime (runtime/) and the compiler's code (maxon-bin/ir, maxon-bin/backend) must agree on, each row naming
+# which of them get it, so that none keeps a copy that can drift. gen/abi writes runtime/layout_gen.maxon,
+# maxon-bin/ir/layout_gen.maxon and maxon-bin/backend/layout_gen.maxon from its const, arm64 and entry rows, and
+# maxon-bin/backend/imports_gen.maxon from its import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty
+# cell. A row's first column says what it is:
+#
+# const	name	value	scale	to	arm64	doc
+#   a named number, written as `let name = value` with the comment `name is doc`: its value, decimal or 0x and hex digits,
+#   counted in words (words: the file has it times wordBytes) or as it is (plain: the word size itself, a bit, a count, a
+#   system's number); the files that get it (runtime, ir, backend); and, for a Linux row, the value the arm64 kernel has
+#   where it differs from x64's (- where it does not, none where arm64 has no such call or flag). The runtime's source is
+#   compiled for one target, so it gets a row of a different or no value on arm64 under `#if arch(arm64)` with its arm64
+#   value and under the `#else` with x64's; the backend writes the code of every target, so it gets the arm64 value of such a
+#   row by the row's name after arm64 (linuxSysRead and arm64LinuxSysRead).
+# arm64	name	value	scale	to	doc
+#   a number that only the arm64 kernel has: a call the runtime makes there in place of one it lacks (each the one relative
+#   to a directory fd of the call it lacks, or the one with a signal mask), the runtime's under `#if arch(arm64)` and the
+#   backend's by its name after arm64.
+# entry	name	windows	elsewhere	doc
+#   a word of the event entry's layout, which depends on the system, the runtime's alone: its place in words on Windows and
+#   on the other systems (Linux and macOS), - where that system's entry lacks the field. A row of one place on every system
+#   is written as a const row is; the others under `#if os(Windows)` and its `#else`. The entry is a whole number of cache
+#   lines (eventEntryBytes), and no two of its fields overlap (an OVERLAPPED, a field whose name ends in OverlappedOffset,
+#   is four words).
+# import	name	fixed
+#   a function of macOS's libSystem that the runtime or the entry stub may call, by its C name, and for a variadic one the
+#   words it takes in registers (- for one that is not variadic): every word after them goes on the stack, as Apple's
+#   convention passes a variadic argument. An executable binds only those its live code calls (the link narrows them and
+#   numbers their slots of __got), so the order is no slot's. A PE imports the DLL functions its live code calls by their
+#   names (maxon-bin/backend's LinkImports), so they have no rows.
+
+# The boxes: what a box of each kind holds and at which offset.
+
+const	wordBytes	8	plain	runtime ir backend	-	the size of a word: an address, a length, an integer, a handle, and each field of a box.
+
+const	noBox	0	plain	runtime	-	the empty place: a box address that names nothing, which a move leaves behind and a free skips.
+
+const	tagOffset	0	words	ir	-	where a union box holds its case index; the payload follows it.
+
+# A String is two words, held inline wherever a value is: the address of its bytes and a word of its length and flags.
+const	stringBytesOffset	0	words	ir backend	-	where a String holds the address of its first byte, UTF-8 with no terminator: in the executable's read-only data for a literal, a heap box for an owned string, the bytes of another string for a borrowed view.
+const	stringWordOffset	1	words	ir backend	-	where a String holds its word: its length in bytes shifted left by stringLengthShift, with stringAsciiBit, stringOwnedBit and stringViewBit.
+const	stringValueBytes	2	words	ir backend	-	the size of a String in memory: a field, an element, a capture or a slot of one.
+const	stringOwnedBit	1	plain	runtime ir backend	-	the bit of a String's word that says it owns its bytes, a box of runtime::alloc that its drop frees; a literal and a view own none, so their drop does nothing and touches no memory.
+const	stringViewBit	4	plain	runtime ir backend	-	the bit of a String's word that says it is a view of another String's bytes, which it owns none of: its copy copies them, where a literal's copy is the literal, since its bytes outlive every copy.
+const	stringAsciiBit	2	plain	runtime ir backend	-	the bit of a String's word that says every byte is below 0x80 and none is a carriage return, so each grapheme cluster and each code point is one byte; clear means nothing is known.
+const	stringLengthShift	3	plain	runtime ir backend	-	how far a String's length is shifted up in its word, past its flags: the length is the word shifted right by it.
+const	leakExitCode	99	plain	runtime backend	-	what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; it differs from every code a program or a trap gives, and `maxon test` reads it as a leak.
+
+# A String of 1 to stringInlineBytes bytes holds them in its two words (runtime/inline.maxon), and so does a Character,
+# which is laid out as a String is: the first eight in the first word, the rest in the second between stringLengthShift
+# and stringCountShift, their count above them and the bit at stringInlineShift. Neither the owned bit nor the view bit
+# is set, so its drop does nothing and its copy is its two words, as a literal's are, and its ASCII bit is exact, so
+# two such Strings are the same exactly where their words are. A longer Character is a String of its bytes.
+const	stringInlineBytes	15	plain	runtime ir backend	-	the most bytes a String holds in its two words; every String of 1 to that many bytes holds them there, and the empty String never does.
+const	stringInlineShift	63	plain	runtime ir backend	-	the bit of a String's word that says it holds its bytes in its two words: a length never reaches it.
+const	stringCountShift	59	plain	runtime ir backend	-	where the word of a String that holds its bytes keeps their count, in the four bits under stringInlineShift.
+const	charOrderSame	1	plain	runtime ir	-	what rt.char.compare gives for two Characters of the same bytes: 1 less where the first is before the second, 1 more where it is after, so an operator compares the answer with it as it would the two Characters.
+const	wordElementShift	3	plain	ir backend	-	how far the index of an element of a word is shifted to its offset in a buffer: wordBytes is 1 shifted by it.
+const	stringElementShift	4	plain	ir backend	-	how far the index of a String element is shifted to its offset in a buffer: stringValueBytes is 1 shifted by it.
+const	byteElementShift	0	plain	ir backend	-	how far the index of a byte of a byte array's buffer is shifted to its offset: none, a byte being 1 byte.
+
+# A byte array's box is an array's box, so its routines read the same offsets; only its buffer differs.
+const	arrayLengthOffset	0	words	runtime ir backend	-	where the box of an array, and of a byte array, holds its length, a count of elements.
+const	arrayCapacityOffset	1	words	runtime ir backend	-	where the box of an array, and of a byte array, holds its capacity, a count of elements.
+const	arrayDataOffset	2	words	runtime ir backend	-	where the box of an array, and of a byte array, holds the address of its buffer, which has a word of 8 bytes to an element of an array and a byte to an element of a byte array.
+const	arrayHeaderBytes	3	words	runtime ir backend	-	the size of the box of an array and of a byte array.
+const	arrayInlineBytes	232	plain	runtime backend	-	the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
+
+# A closure is a counted box: a function value is one word, the address of it, and copying the value shares the box.
+const	closureCountOffset	0	words	backend	-	where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
+const	closureCodeOffset	1	words	backend	-	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
+const	closureDropOffset	2	words	backend	-	where the box of a closure holds the address of the routine that drops what it owns, or 0 when it owns nothing.
+const	closureCapturesOffset	3	words	ir backend	-	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
+const	closureCaptureBytes	2	words	ir backend	-	the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
+
+# An interface value is the box of a value of a type that implements the interface, and the address of the table of
+# that type's code for the interface, the box owned like a record's: the address a word, and the value as many as it
+# takes, a String's two.
+const	ifaceTableOffset	0	words	ir backend	-	where the box of an interface value holds the address of its table.
+const	ifaceValueOffset	1	words	ir backend	-	where the box of an interface value holds the value, which it owns unless it lends it to a call.
+const	ifaceBoxBytes	3	words	ir backend	-	the size of the box of an interface value: the table's address and the widest value, a String's two words.
+# A table is code: an entry is a jump to the routine or the method, padded to a word, so calling an entry is calling
+# what it jumps to, with the arguments as they are.
+const	tableEntryBytes	1	words	backend	-	the size of an entry of the table of an interface value.
+const	arm64TableEntryBytes	2	words	backend	-	the size of an entry of the table of an interface value on arm64, where the address of a type's name and the return that give it take three instructions of 4 bytes.
+const	tableDropEntry	0	plain	backend	-	the entry of a table that drops the value the box holds.
+const	tableCopyEntry	1	plain	backend	-	the entry of a table that copies the value the box holds, for an interface whose values are Copyable.
+const	tableTypeEntry	2	plain	backend	-	the entry of a table that gives the address that names the type of the value the box holds, which a cast to a type compares.
+const	tableFirstMethod	3	plain	backend	-	the entry of the first method of a table, the methods following in the order the interface requires them.
+
+# A frozen value is a counted box that holds the value, read in place by every owner and borrow.
+const	frozenCountOffset	0	words	runtime backend	-	where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
+const	frozenValueOffset	1	words	runtime backend	-	where the box of a frozen value holds the value: a scalar, the address of its box, or a String's two words.
+const	frozenBoxBytes	3	words	runtime backend	-	the size of the box of a frozen value.
+
+# A cown has no lock word: the behaviours waiting on it are a chain of their request slots, the newest at tail.
+const	serviceCountOffset	0	words	runtime backend	-	where a service's record holds how many holds keep it, stepped atomically.
+const	serviceTailOffset	1	words	runtime backend	-	where a service's record holds the address of the newest request slot queued on it, its mailbox's tail, or 0 when no message holds or waits for it.
+const	serviceEndingOffset	2	words	runtime backend	-	where a service's record holds the address of the code that ends its state in place of a drop (its `Ends` finish), or 0.
+const	serviceStateOffset	3	words	runtime backend	-	where a service's record holds its state, a word or a String's two: a message is given this field's address.
+# A service is a cown with its mailbox's gate after the cown's words, so a behaviour, a share and a drop of the handle
+# are a cown's.
+const	serviceGateOffset	5	words	runtime	-	where a service holds its mailbox's gate, stepped atomically: how many messages are queued and not yet started, how many of those are the places of slowed tasks not yet queued (serviceParked), and its flags: serviceClosed once it is shut down, serviceBehind and serviceMuted.
+const	serviceHandleOffset	6	words	runtime backend	-	where a service holds its handle, its index in the service table and its generation above it (servicetable.maxon), beside the gate on its line: a send through a handle that is not this word fails as a send to a stopped service, and the service's end adds a generation.
+const	serviceHandledOffset	7	words	runtime	-	where a service holds how many of its messages, sent and posted, have started, which only the holder of its cown writes, before the start gives its place back: a slowed sender is let go once it passes the sender's mark. It lies beside the gate, which each start steps already.
+const	serviceReleaseAtOffset	8	words	runtime	-	where a service holds the mark of the oldest sender slowed on it, written under the lock of its list, or noMark for none: a start that brings serviceHandledOffset to it lets the senders go whose marks it has passed.
+const	serviceMutedOffset	9	words	runtime	-	where a service holds the senders slowed on it, a ring of entries named by its newest, whose link names the oldest, 0 for none, with mutedLock added while one holds it.
+const	serviceMostOffset	10	words	runtime	-	where a service holds the most messages a slowed send found queued with its own, which only a slowed send writes: every count past turnBehaviours is one.
+const	serviceLinkOffset	11	words	runtime	-	where a service listed on another holds its link in that one's ring, and once its unmute queues its kept message, the rest of the ring that message unmutes when it runs.
+const	serviceWaitOffset	12	words	runtime	-	where a service holds 0, waitListed while it is listed on another that slows it, or the record of its message whose release is kept while it is muted.
+const	serviceArmedOffset	13	words	runtime	-	where a service holds the posted records armed on event entries that would post to it, linked through their prev and next words, 0 for none, with armedLock added while one holds it.
+const	servicePostedOffset	14	words	runtime	-	where a service holds how many posted messages are queued on it and have not started, stepped atomically: what a slowed sender's mark counts of them, as the gate counts sent ones.
+const	serviceMarkOffset	15	words	runtime	-	where a service listed on another holds its mark there: the count of the receiver's messages that must start before it is let go.
+const	serviceOnOffset	16	words	runtime	-	where a service listed on another holds that receiver while it is listed, written under the receiver's lock.
+const	serviceSpareOffset	17	words	runtime	-	where a service keeps the record of a posted message to it whose delivery has finished, for its next post to take in place of a new one (rt.service.postedTake), or 0: it holds nothing and no hold on the service, and the service's free frees it.
+const	serviceChildrenOffset	18	words	runtime	-	where a service holds the count of the services it ended as their owner that have not ended yet, plus serviceOwnEnd while it has not ended itself, and its flags serviceParented and serviceReleased (servicetable.maxon), stepped atomically: the step that takes the count to 0 completes it, which its watches see, and bumps its generation.
+const	servicePendingOffset	19	words	runtime	-	where a service whose type has kinds of a coalescing policy holds the box of their pending words, a word each, 0 for none, kept until the record is reused, past the grace period, so that a send that found the service live reads them whatever ends meanwhile.
+const	serviceParentOffset	20	words	runtime	-	where a service that its owner ended in a message, a factory or a finish of another holds that service's record, whose children count counts it until it has completed (rt.service.adopt), written before serviceParented is set; a free record of the service table holds the next one free here.
+const	serviceBytes	21	words	runtime	-	the size of a service.
+
+# A message's behaviour record: its header, its request slot, its service, and its captures.
+const	behaviourLinkOffset	0	words	runtime	-	where a runnable behaviour's record links to the next entry of the global run queue.
+const	behaviourRunOffset	1	words	runtime backend	-	where a behaviour's record holds the address of its thunk, which is called with the record.
+const	behaviourSlotsOffset	2	words	runtime backend	-	where a behaviour's request slot begins; its service follows it, and its captures, a word each, follow that.
+const	requestServiceOffset	0	words	runtime backend	-	where a request slot holds the service it asks for.
+const	requestNextOffset	1	words	runtime backend	-	where a request slot holds the address of the slot queued on the same service after it, or 0.
+const	requestOwnerOffset	2	words	runtime backend	-	where a request slot holds the address of the record of its behaviour.
+const	requestSlotBytes	3	words	runtime backend	-	the size of a request slot.
+
+# A parallel loop's job (runtime/parallel.maxon): its header, then a part for each processor that takes chunks of it,
+# the caller's first. A helper's part is queued as a behaviour's record is, so its first two words are a behaviour's
+# link and run; the chunk code that the compiler makes reads the part's closure and its chunk's indices.
+const	partLinkOffset	0	words	runtime	-	where a part of a parallel loop links to the next entry of the global run queue while it is queued, as behaviourLinkOffset.
+const	partRunOffset	1	words	runtime	-	where a part of a parallel loop holds the code that runs it, parallelHelper, as behaviourRunOffset.
+const	partJobOffset	2	words	runtime	-	where a part of a parallel loop holds the address of its job.
+const	partEnvOffset	3	words	runtime ir	-	where a part of a parallel loop holds the word that the chunk code is given with each chunk: the address of the environment of the loop's body.
+const	partLowOffset	4	words	runtime ir	-	where a part of a parallel loop holds the first index of the chunk it runs, counted from 0.
+const	partHighOffset	5	words	runtime ir	-	where a part of a parallel loop holds the index past the last of the chunk it runs.
+const	partFailIndexOffset	6	words	runtime ir	-	where the chunk code stores the index whose body failed, when it gives back an error's word.
+const	partBytes	16	words	runtime ir	-	the size of a part of a parallel loop: sharingBytes, so the parts that different cores write are on lines of their own.
+const	jobChunkCodeOffset	0	words	runtime	-	where a parallel loop's job holds the address of the code that runs one chunk with a part, giving 0 or an error's word.
+const	jobDropOffset	1	words	runtime	-	where a parallel loop's job holds the address of the code that drops an error's word that is not the lowest index's, or 0 when an error owns nothing.
+const	jobCountOffset	2	words	runtime	-	where a parallel loop's job holds how many indices it has.
+const	jobChunkSizeOffset	3	words	runtime	-	where a parallel loop's job holds how many indices a chunk has, the last fewer.
+const	jobChunksOffset	4	words	runtime	-	where a parallel loop's job holds how many chunks it has.
+const	jobWaiterOffset	5	words	runtime	-	where a parallel loop's job holds the green thread of its caller, which the last helper to finish readies.
+const	jobLockOffset	6	words	runtime	-	where a parallel loop's job holds the lock of its failure, taken only by a chunk that failed.
+const	jobFailIndexOffset	7	words	runtime	-	where a parallel loop's job holds the lowest index whose body failed, all ones while none has.
+const	jobFailWordOffset	8	words	runtime	-	where a parallel loop's job holds the error's word of the lowest index that failed, 0 while none has.
+const	jobNextOffset	16	words	runtime	-	where a parallel loop's job holds the next chunk to take, stepped atomically by every part, on a line of its own.
+const	jobPendingOffset	17	words	runtime	-	where a parallel loop's job holds how many of its parts have not finished taking chunks, stepped atomically.
+const	jobHeaderBytes	32	words	runtime	-	the size of a parallel loop's job before its parts.
+
+# A thread's context is what the thread-local slot holds: the main thread's is a global of the entry, a worker's the
+# runtime's. It is Go's M, the machine: the fields of the OS thread whatever processor (P) it holds. The main thread's
+# is reserved by the entry of the compiler that built the program, so a field the runtime writes is in the layout
+# from the seed that compiles the runtime on.
+const	contextSchedulerOffset	0	words	runtime backend	-	where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
+const	contextAllNextOffset	1	words	runtime	-	where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
+const	contextParkEventOffset	2	words	runtime	-	where a thread's context holds the event it waits on while it has no processor, on Windows, and the mutex and condition it waits on, on macOS.
+const	contextHeapOffset	3	words	runtime	-	where a thread's context holds the address of its heap's record, 0 until the thread's first alloc makes it.
+const	contextRandomOffset	4	words	runtime	-	where a thread's context holds the state of its random numbers, which pick the processor it steals from first.
+const	contextProcOffset	5	words	runtime	-	where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
+const	contextGreenOffset	6	words	runtime backend	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
+const	contextSchedSwitchOffset	7	words	runtime	-	where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
+const	contextSwitchFromOffset	8	words	runtime backend	-	where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
+const	contextSwitchToOffset	9	words	runtime backend	-	where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
+const	contextIntentOffset	10	words	runtime	-	where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, or finish it.
+const	contextSyscallOffset	11	words	runtime	-	where a thread's context holds 1 while its green thread is in a blocking call (Go's entersyscall to exitsyscall), which the monitor never stops.
+const	contextSpinningOffset	12	words	runtime	-	where a thread's context holds 1 while it looks for work with no green thread to run (Go's m.spinning).
+const	contextDrainsOffset	13	words	runtime	-	where a thread's context holds 1 on the main thread, which runs the scheduler while main runs as a green thread, and whose search for work ends, in an executable that counts its allocations, once main has returned and every processor is idle.
+const	contextSignalPendingOffset	14	words	runtime	-	where a thread's context holds 1 while a preemption the monitor sent it is not yet answered (Go's m.signalPending), on Linux and macOS; on Windows the thread's cycle count when the monitor last suspended it, which the thread must pass before the monitor suspends it again.
+const	contextThreadOffset	15	words	runtime	-	where a thread's context holds what the monitor stops the thread by: on Windows a handle that may suspend it and read and set its registers, on Linux its thread id.
+const	contextPreemptCodeOffset	16	words	runtime backend	-	where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
+const	contextSignalCodeOffset	17	words	runtime backend	-	where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
+const	contextNextProcOffset	18	words	runtime	-	where a thread's context holds the processor that the thread that woke it hands it (Go's m.nextp), 0 for none.
+const	contextStoppedOffset	19	words	runtime	-	where a thread's context holds 1 while it waits with no processor for one, the word a Linux thread waits on with a futex.
+const	contextIdleNextOffset	20	words	runtime	-	where a thread's context holds the next of the threads that wait with no processor, a list the scheduler's lock guards.
+const	contextStartCodeOffset	21	words	runtime	-	where a thread's context holds the address of the code that the thread the runtime starts with it runs, called with the context: the monitor's loop, or 0 for a worker's.
+const	contextHashOffset	22	words	runtime	-	where the main thread's context holds the address of the process's hash state (hashStateBytes), 0 until the first hash that needs the seed makes it; every other thread's context holds it too once that thread has read it from the main thread's, so a hash reads it from its own thread's context.
+const	contextStackGuardOffset	23	words	runtime backend	-	where a thread's context holds the lowest address of the guard of the thread's own stack, the reserve it started on, which the fault handler holds a fault's stack pointer to; the entry writes the main thread's and a worker's start the worker's, and 0 is a stack the handler knows nothing of.
+const	contextInterruptHandlerOffset	21	words	runtime backend	-	where the main thread's context holds the address of rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), which the entry writes so that the runtime can make it a signal's action or the console's control handler: the word of contextStartCodeOffset, which only a thread the runtime starts reads, and never the main thread's, so the main context of a program built by a compiler that emits no handler (the seed, for C1) holds 0 there and needs no word past its layout.
+const	contextBytes	24	words	runtime backend	-	the size of a thread's context.
+
+# The interrupts' hub (runtime/interrupts.maxon): what rt.interruptHandler reads and writes of it. A word for each signal's
+# number, 1 while the signal has come and the hub has not taken it, which the handler stores plainly and the hub takes with an
+# exchange; the wake that the handler gives the hub, by the system: on Linux the eventfd of the hub's user entry, written; on macOS
+# the write end of a pipe whose read end the hub's entry is, written a byte; on Windows the port, which a packet keyed by the hub's
+# entry is posted to. The watched set, by number, which the Windows handler answers by.
+const	interruptPendingOffset	0	words	runtime backend	-	where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
+const	interruptSignalLimit	32	plain	runtime backend	-	how many signals' numbers the hub has a word and a bit of a watch's set for, 0 to 31: every signal of macOS, and the standard signals of Linux.
+const	interruptWakeOffset	32	words	runtime backend	-	where the hub holds what the handler wakes it by: the eventfd (Linux), the pipe's write end (macOS), the port (Windows).
+const	interruptEntryOffset	33	words	runtime backend	-	where the hub holds its event entry, the key of the packet the Windows handler posts.
+const	interruptWatchedOffset	34	words	runtime backend	-	where the hub holds the set of the numbers that a watch has, bit n for number n, which the Windows handler answers an event of the console by.
+const	interruptConsoleSignal	2	plain	runtime backend	-	the number a Windows watch takes Ctrl-C and Ctrl-Break by, Go's syscall.SIGINT.
+const	interruptCloseSignal	15	plain	runtime backend	-	the number a Windows watch takes the close of the console, a logoff and a shutdown by, Go's syscall.SIGTERM.
+const	windowsCtrlCEvent	0	plain	backend	-	CTRL_C_EVENT: the event of the console that Ctrl-C gives its handler.
+const	windowsCtrlBreakEvent	1	plain	runtime backend	-	CTRL_BREAK_EVENT: the event of the console that Ctrl-Break gives its handler, and that GenerateConsoleCtrlEvent sends a process group.
+const	windowsCtrlCloseEvent	2	plain	backend	-	CTRL_CLOSE_EVENT: the console is being closed.
+const	windowsCtrlLogoffEvent	5	plain	backend	-	CTRL_LOGOFF_EVENT: the user is logging off, which a service is told.
+const	windowsCtrlShutdownEvent	6	plain	backend	-	CTRL_SHUTDOWN_EVENT: the system is shutting down.
+const	windowsInfinite	0xFFFFFFFF	plain	backend	-	INFINITE: the wait of Sleep with no end, which the handler of a close parks in, as Go's does, so that the program has until the system ends it.
+
+# The process's hash state (runtime/hash.maxon): the secret every seeded hash is keyed by, drawn from the system or
+# pinned by MAXON_HASH_SEED, the fold of no bytes under it that a Hasher starts from, whether the secret is pinned,
+# and how many seeds a pinned process has drawn.
+const	hashSecretOffset	0	words	runtime	-	where the hash state holds the process's secret.
+const	hashSeedOffset	1	words	runtime	-	where the hash state holds the fold of no bytes under the secret, which __Builtins.hashSeed gives.
+const	hashPinnedOffset	2	words	runtime	-	where the hash state holds 1 when MAXON_HASH_SEED pinned the secret.
+const	hashDrawsOffset	3	words	runtime	-	where the hash state holds how many seeds __Builtins.drawHashSeed has drawn in a pinned process, stepped atomically.
+const	hashTierOffset	4	words	runtime	-	where the hash state holds the process's hash tier: 0 the software fold, 1 the AES rounds.
+const	hashStateBytes	5	words	runtime	-	the size of the hash state.
+
+# A switch record: the registers of a stack that is not running, which rt.stackSwitch saves when it leaves the stack
+# and loads when it goes back on it. The registers are those the internal convention keeps across a call, which is
+# what the switch is to the code that calls it, and the frame pointer; on Windows also the stack's bounds in the TEB,
+# which the kernel reads to grow a stack and to raise its overflow.
+const	switchSpOffset	0	words	runtime backend	-	where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
+const	switchRbxOffset	1	words	runtime backend	-	where a switch record holds rbx, which rt.greenStart passes to the code it calls.
+const	switchRbpOffset	2	words	runtime backend	-	where a switch record holds rbp.
+const	switchR12Offset	3	words	runtime backend	-	where a switch record holds r12, the address of the code that rt.greenStart calls; r13, r14 and r15 follow it.
+const	switchStackBaseOffset	7	words	runtime backend	-	where a switch record holds the top of its stack, the TEB's StackBase on Windows.
+const	switchStackLimitOffset	8	words	runtime backend	-	where a switch record holds the lowest committed address of its stack, the TEB's StackLimit on Windows.
+const	switchStackLowOffset	9	words	runtime backend	-	where a switch record holds the lowest address of its stack's reserve, the TEB's DeallocationStack on Windows.
+const	switchXmmOffset	10	words	runtime backend	-	where a switch record holds xmm6 to xmm15, two words each.
+const	switchBytes	30	words	runtime backend	-	the size of a switch record.
+const	switchKeptGprs	6	plain	backend	-	how many general registers a switch record holds: those the internal convention keeps and the frame pointer.
+const	switchKeptXmms	10	plain	backend	-	how many xmm registers a switch record holds, those the internal convention keeps.
+
+# The words of a Windows thread's TEB that bound the stack it runs on, which the kernel reads to grow the stack a page
+# at a time and to raise a stack overflow, and which a switch to another stack therefore moves with it.
+const	tebStackBaseOffset	1	words	backend	-	where the TEB holds the top of the running stack (NT_TIB.StackBase).
+const	tebStackLimitOffset	2	words	backend	-	where the TEB holds the lowest committed address of the running stack (NT_TIB.StackLimit).
+const	tebDeallocationStackOffset	0x28F	words	backend	-	where the TEB holds the lowest address of the running stack's reserve (DeallocationStack, 0x1478).
+
+# The Windows CONTEXT that GetThreadContext and SetThreadContext read and write, of which the monitor moves the stack
+# pointer and the instruction pointer of a thread it stops; the record is aligned to 16 bytes.
+const	windowsContextFlagsOffset	0x30	plain	runtime	-	where a CONTEXT holds which of its parts a call reads or writes (ContextFlags, 32 bits).
+const	windowsContextRspOffset	0x98	plain	runtime	-	where a CONTEXT holds Rsp.
+const	windowsContextRipOffset	0xF8	plain	runtime	-	where a CONTEXT holds Rip.
+const	windowsContextBytes	0x4D0	plain	runtime	-	the size of a CONTEXT.
+const	windowsContextAlignment	16	plain	runtime	-	the alignment that GetThreadContext asks of a CONTEXT.
+const	windowsContextControl	0x100001	plain	runtime	-	CONTEXT_AMD64 | CONTEXT_CONTROL: the part of a CONTEXT that holds the segments, the flags, Rsp and Rip.
+
+# The machine's name (<sysinfoapi.h>): the COMPUTER_NAME_FORMAT that GetComputerNameExW is asked for.
+const	windowsComputerNamePhysicalDnsHostname	5	plain	runtime	-	ComputerNamePhysicalDnsHostname: the DNS host name of the machine itself, which a cluster's name does not replace, as Go's os.Hostname asks for it.
+
+# What GetProcessTimes and GetProcessMemoryInfo (K32GetProcessMemoryInfo, which kernel32 exports) tell of a process that has exited.
+const	windowsFiletimeNanos	100	plain	runtime	-	the nanoseconds of a FILETIME's tick: the times GetProcessTimes gives are counts of 100 ns.
+const	windowsProcessMemoryCountersBytes	72	plain	runtime	-	the size of a PROCESS_MEMORY_COUNTERS: two 32-bit words, cb and PageFaultCount, then eight SIZE_Ts; its cb is set to it.
+const	windowsProcessMemoryCountersPeakWorkingSetOffset	8	plain	runtime	-	where a PROCESS_MEMORY_COUNTERS holds PeakWorkingSetSize, in bytes.
+const	windowsProcessMemoryCountersWorkingSetOffset	16	plain	runtime	-	where a PROCESS_MEMORY_COUNTERS holds WorkingSetSize, in bytes.
+const	windowsProcessMemoryCountersPeakPagefileOffset	64	plain	runtime	-	where a PROCESS_MEMORY_COUNTERS holds PeakPagefileUsage, the most the process has committed, in bytes.
+
+# The listing of the processes (rt.os.processList): the buffer it fills is a header of the count of the processes and of the
+# nanoseconds of a tick of the start times, then a record of each process, words of eight bytes: its id, its parent's id, its start
+# time as the system counts it (raw: ticks since the system's own epoch, which the library converts), which of its figures are
+# known, the user and system CPU times in nanoseconds, the resident memory in bytes, the threads, the bytes of its name, and then
+# the name, zero-padded to a whole word. A figure that the system did not give is no 0: its bit of the known word is clear.
+const	processListCountOffset	0	plain	runtime	-	where the listing's header holds the count of the processes it lists.
+const	processListStartTickNanosOffset	8	plain	runtime	-	where the listing's header holds the nanoseconds in a tick of the start times, 0 where the system has no start time.
+const	processListHeaderBytes	16	plain	runtime	-	the size of the listing's header, which the first record follows.
+const	processRecordPidOffset	0	plain	runtime	-	where a listed process's record holds its id.
+const	processRecordParentOffset	8	plain	runtime	-	where a listed process's record holds its parent's id.
+const	processRecordStartOffset	16	plain	runtime	-	where a listed process's record holds its start time in ticks of the header's tick, from the system's own epoch: 1601 on Windows (100 ns), boot on Linux (clock ticks), 1970 on macOS (microseconds).
+const	processRecordKnownOffset	24	plain	runtime	-	where a listed process's record holds the bits of the figures that are known (processKnownStart and its kin).
+const	processRecordUserNanosOffset	32	plain	runtime	-	where a listed process's record holds its user CPU time in nanoseconds.
+const	processRecordSystemNanosOffset	40	plain	runtime	-	where a listed process's record holds its system CPU time in nanoseconds.
+const	processRecordResidentOffset	48	plain	runtime	-	where a listed process's record holds its resident memory in bytes.
+const	processRecordThreadsOffset	56	plain	runtime	-	where a listed process's record holds its count of threads.
+const	processRecordNameLengthOffset	64	plain	runtime	-	where a listed process's record holds the bytes of its name, which follow the record's fixed words.
+const	processRecordFixedBytes	72	plain	runtime	-	the size of a listed process's record before its name.
+const	processKnownStart	1	plain	runtime	-	the bit of the known word that says the start time is the system's.
+const	processKnownTimes	2	plain	runtime	-	the bit of the known word that says the two CPU times are the system's.
+const	processKnownResident	4	plain	runtime	-	the bit of the known word that says the resident memory is the system's.
+const	processKnownThreads	8	plain	runtime	-	the bit of the known word that says the count of threads is the system's.
+const	processKnownDenied	16	plain	runtime	-	the bit of the known word that says the system refused the CPU times, the resident memory and the threads of this process to this user, which is why they are absent.
+
+# The details of one process (rt.os.processDetails), which a handle that rt.os.processOpen gave names: the buffer it fills is one
+# record of words of eight bytes: which of its figures are known and which the system refused to this user (a bit each, the same
+# bits), whether the process has ended, the nanoseconds in a tick of the start time, the start time as the system counts it (raw,
+# as a listed process's), the user and system CPU times in nanoseconds, the resident memory, the most resident memory, the virtual
+# size and the most committed memory in bytes, the id of the owner where the system names one by a number, the bytes of the
+# executable's path and the bytes of the owner's name where the system names one by text, and then the path and the owner's name,
+# each zero-padded to a whole word. A figure that the system did not give is no 0: its bit of the known word is clear, and the
+# figure is absent for the reason that the other words say (ended before denied before unsupported).
+const	processDetailsKnownOffset	0	plain	runtime	-	where the details' record holds the bits of the figures that are known (processDetailStart and its kin).
+const	processDetailsDeniedOffset	8	plain	runtime	-	where the details' record holds the bits of the figures that the system refused to this user, by the same bits.
+const	processDetailsEndedOffset	16	plain	runtime	-	where the details' record holds 1 where the process has ended (the system still holds it, or its id is another process's now), else 0.
+const	processDetailsStartTickNanosOffset	24	plain	runtime	-	where the details' record holds the nanoseconds in a tick of the start time.
+const	processDetailsStartOffset	32	plain	runtime	-	where the details' record holds the start time in ticks, from the system's own epoch, as a listed process's does.
+const	processDetailsUserNanosOffset	40	plain	runtime	-	where the details' record holds the user CPU time in nanoseconds.
+const	processDetailsSystemNanosOffset	48	plain	runtime	-	where the details' record holds the system CPU time in nanoseconds.
+const	processDetailsResidentOffset	56	plain	runtime	-	where the details' record holds the resident memory in bytes.
+const	processDetailsPeakResidentOffset	64	plain	runtime	-	where the details' record holds the most resident memory the process has held, in bytes.
+const	processDetailsVirtualOffset	72	plain	runtime	-	where the details' record holds the size of the process's address space in bytes.
+const	processDetailsPeakCommitOffset	80	plain	runtime	-	where the details' record holds the most memory the process has had committed, in bytes (Windows' peak pagefile usage; Linux's VmPeak, the peak of the address space, which is the closest the system keeps).
+const	processDetailsOwnerIdOffset	88	plain	runtime	-	where the details' record holds the id of the process's owner, where the system names the owner by a number.
+const	processDetailsPathLengthOffset	96	plain	runtime	-	where the details' record holds the bytes of the executable's path, which follow the record's fixed words.
+const	processDetailsOwnerLengthOffset	104	plain	runtime	-	where the details' record holds the bytes of the owner's name, which follow the path's padded bytes.
+const	processDetailsFixedBytes	112	plain	runtime	-	the size of the details' record before the path.
+const	processDetailStart	1	plain	runtime	-	the bit of the known word (and of the denied word) of the start time.
+const	processDetailTimes	2	plain	runtime	-	the bit of the two CPU times.
+const	processDetailResident	4	plain	runtime	-	the bit of the resident memory.
+const	processDetailPeakResident	8	plain	runtime	-	the bit of the most resident memory.
+const	processDetailVirtual	16	plain	runtime	-	the bit of the virtual size.
+const	processDetailPeakCommit	32	plain	runtime	-	the bit of the most committed memory.
+const	processDetailPath	64	plain	runtime	-	the bit of the executable's path.
+const	processDetailOwnerId	128	plain	runtime	-	the bit of the owner's numeric id.
+const	processDetailOwnerText	256	plain	runtime	-	the bit of the owner's name as text (a Windows SID's string).
+
+# What the owner of a Windows process is read from (<winnt.h>): the process's token, asked for TOKEN_USER, whose SID is a revision, a
+# count of sub-authorities, a 48-bit identifier authority (big endian) and that many 32-bit sub-authorities.
+const	windowsTokenQuery	8	plain	runtime	-	TOKEN_QUERY: the access to a token that GetTokenInformation needs.
+const	windowsTokenUser	1	plain	runtime	-	TokenUser: the TOKEN_INFORMATION_CLASS that gives a TOKEN_USER, whose first word is the pointer of the user's SID.
+const	windowsTokenUserBytes	256	plain	runtime	-	room for a TOKEN_USER and its SID, which hold at most 16 and 68 bytes.
+const	windowsSidSubAuthorityCountOffset	1	plain	runtime	-	where a SID holds its count of sub-authorities, a byte.
+const	windowsSidAuthorityOffset	2	plain	runtime	-	where a SID holds its identifier authority, six bytes, the most significant first.
+const	windowsSidAuthorityBytes	6	plain	runtime	-	the bytes of a SID's identifier authority.
+const	windowsSidSubAuthorityOffset	8	plain	runtime	-	where a SID holds its first sub-authority, 32 bits, the others after it.
+const	windowsSidSubAuthorityBytes	4	plain	runtime	-	the bytes of a SID's sub-authority.
+
+# What NtQuerySystemInformation(SystemProcessInformation) answers (ntexapi.h: SYSTEM_PROCESS_INFORMATION, x64, which follows each
+# process with its threads): a record of each process, whose first word is the bytes to the next, 0 for the last.
+const	windowsSystemProcessInformation	5	plain	runtime	-	SystemProcessInformation: the SYSTEM_INFORMATION_CLASS that gives every process's record in one call.
+const	windowsStatusInfoLengthMismatch	0xC0000004	plain	runtime	-	STATUS_INFO_LENGTH_MISMATCH: the buffer was too small, and the call has said in its last argument the bytes it needs.
+const	windowsProcessInfoNextOffset	0	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds NextEntryOffset, 32 bits.
+const	windowsProcessInfoThreadsOffset	4	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds NumberOfThreads, 32 bits.
+const	windowsProcessInfoCreateTimeOffset	32	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds CreateTime, a FILETIME's 100 ns ticks since 1601, 0 for the idle process.
+const	windowsProcessInfoUserTimeOffset	40	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds UserTime, in 100 ns ticks.
+const	windowsProcessInfoKernelTimeOffset	48	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds KernelTime, in 100 ns ticks.
+const	windowsProcessInfoNameLengthOffset	56	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds the length in bytes of ImageName, a UNICODE_STRING, 16 bits.
+const	windowsProcessInfoNameBufferOffset	64	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds the pointer of ImageName's UTF-16 text, which is not zero-terminated.
+const	windowsProcessInfoPidOffset	80	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds UniqueProcessId, a HANDLE that holds the id in its low 32 bits.
+const	windowsProcessInfoParentOffset	88	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds InheritedFromUniqueProcessId, the parent's id as the id is held.
+const	windowsProcessInfoWorkingSetOffset	144	plain	runtime	-	where a SYSTEM_PROCESS_INFORMATION holds WorkingSetSize, in bytes.
+
+# What CreateToolhelp32Snapshot and Process32FirstW and Process32NextW answer (<tlhelp32.h>: PROCESSENTRY32W), which the listing
+# falls back to where ntdll has no NtQuerySystemInformation.
+const	windowsTh32csSnapProcess	2	plain	runtime	-	TH32CS_SNAPPROCESS: a snapshot of the processes.
+const	windowsProcessEntry32Bytes	568	plain	runtime	-	the size of a PROCESSENTRY32W, whose first 32 bits, dwSize, are set to it.
+const	windowsProcessEntry32PidOffset	8	plain	runtime	-	where a PROCESSENTRY32W holds th32ProcessID, 32 bits.
+const	windowsProcessEntry32ThreadsOffset	28	plain	runtime	-	where a PROCESSENTRY32W holds cntThreads, 32 bits.
+const	windowsProcessEntry32ParentOffset	32	plain	runtime	-	where a PROCESSENTRY32W holds th32ParentProcessID, 32 bits.
+const	windowsProcessEntry32NameOffset	44	plain	runtime	-	where a PROCESSENTRY32W holds szExeFile, the zero-terminated UTF-16 name of the executable file.
+
+# The counts that rt.schedCounter answers, one for each field of Scheduler.counters()'s SchedulerCounters, which the
+# lowering of the call passes to it.
+const	schedCounterSteals	0	plain	runtime ir	-	the count of stolen work.
+const	schedCounterRetakes	1	plain	runtime ir	-	the count of processors retaken.
+const	schedCounterMaxActiveWorkers	2	plain	runtime ir	-	the count of the most threads that ran green threads at once.
+const	schedCounterRecycledThreads	3	plain	runtime ir	-	the count of records a free list served.
+const	schedCounterTimerStarts	4	plain	runtime ir	-	the count of threads the monitor started for a timer.
+const	schedCounterSyscalls	5	plain	runtime ir	-	the count of blocking calls entered.
+const	schedCounterSlices	6	plain	runtime ir	-	the count of slices started.
+const	schedCounterPreempts	7	plain	runtime ir	-	the count of asks to stop honoured.
+const	schedCounterParkWakes	8	plain	runtime ir	-	the count of waits returned.
+const	schedCounterNetpollBlocks	9	plain	runtime ir	-	the count of parks on an event entry.
+const	schedCounterIdleProcessors	10	plain	runtime ir	-	the count of idle processors.
+const	schedCounterThreadRecordsCarved	11	plain	runtime ir	-	the count of records carved.
+const	schedCounterTimerScanSteps	12	plain	runtime ir	-	the count of timer entries a cancel's scan inspected.
+const	schedCounterGlobalPushes	13	plain	runtime ir	-	the count of pushes on the global run queue.
+
+# The scheduler's record (Go's sched), made when the first behaviour or green thread is made or an exit code set: the
+# counts every thread reads, the global run queue, the idle processors and threads, the free green threads and stacks,
+# the event queue, the fork lock and the writers' list, then the address of each processor, the main thread's first. The words that several fields
+# change together are under its lock; the timers are each processor's (procTimersOffset).
+const	schedProcsOffset	0	words	runtime	-	where the scheduler's record holds how many processors there are (Go's gomaxprocs): the processors the process may use, or what MAXON_MAX_PROCS asks.
+const	schedMadeProcsOffset	1	words	runtime	-	where the scheduler's record holds how many processors are made: a processor is made when a thread first takes it, and those made are the first of the ids, under the lock.
+const	schedLockOffset	2	words	runtime	-	where the scheduler's record holds its lock (Go's sched.lock): 1 while a thread holds it.
+const	schedStartedOffset	3	words	runtime	-	where the scheduler's record holds 1 once the monitor's thread is started, which the first behaviour or green thread does.
+const	schedExitSetOffset	4	words	runtime	-	where the scheduler's record holds 1 once Process.setExitCode has been called.
+const	schedExitCodeOffset	5	words	runtime	-	where the scheduler's record holds the code that Process.setExitCode set last, which the process ends with in place of main's when main returns.
+const	schedRunqHeadOffset	6	words	runtime	-	where the scheduler's record holds the oldest green thread of the global run queue, linked through greenLinkOffset, under the lock.
+const	schedRunqTailOffset	7	words	runtime	-	where the scheduler's record holds the newest green thread of the global run queue, under the lock.
+const	schedRunqSizeOffset	8	words	runtime	-	where the scheduler's record holds how many green threads the global run queue holds, written under the lock and read without it to choose whether to look.
+const	schedIdleProcsOffset	9	words	runtime	-	where the scheduler's record holds the processors no thread holds (Go's pidle), linked through procLinkOffset, under the lock.
+const	schedIdleProcCountOffset	10	words	runtime	-	where the scheduler's record holds how many processors are idle (Go's npidle), written under the lock and read without it.
+const	schedIdleThreadsOffset	11	words	runtime	-	where the scheduler's record holds the threads that wait with no processor (Go's midle), linked through contextIdleNextOffset, under the lock.
+const	schedSpinningOffset	12	words	runtime	-	where the scheduler's record holds how many threads look for work to steal (Go's nmspinning), stepped atomically.
+const	schedAllThreadsOffset	13	words	runtime	-	where the scheduler's record holds the newest thread that runs green threads (Go's allm), linked through contextAllNextOffset.
+const	schedFreeGreensOffset	14	words	runtime	-	where the scheduler's record holds the green threads' records that are free beyond what the processors keep, linked through greenLinkOffset, under the lock.
+const	schedFreeStacksOffset	15	words	runtime	-	where the scheduler's record holds the stacks that are free beyond what the processors keep, linked through pooledStackNextOffset, under the lock.
+const	schedCountsSlowedOffset	16	words	runtime	-	where the scheduler's record holds 1 when MAXON_COUNT_SLOWED_SENDS is on, so that each slowed send is counted in schedSlowedSendsOffset and the count is written at the end, resolved before main runs.
+const	schedSlowedSendsOffset	17	words	runtime	-	where the scheduler's record holds how many sends were slowed (serviceReserve found the receiver behind), stepped atomically, only while schedCountsSlowedOffset is 1.
+const	schedPreemptCountsOffset	18	words	runtime	-	where the scheduler's record holds 0, or when MAXON_COUNT_PREEMPTS is on the address of the record of the counts of preemption (preemptCount*), resolved before main runs.
+const	schedMainEndedOffset	19	words	runtime	-	where the scheduler's record holds 1 once main has returned in an executable that counts its allocations: no green thread or behaviour starts after it, and the main thread's run of the scheduler ends once every processor is idle.
+const	schedEventQueueOffset	20	words	runtime	-	where the scheduler's record holds the event queue: the completion port on Windows, the epoll fd on Linux.
+const	schedEventBreakOffset	21	words	runtime	-	where the scheduler's record holds the eventfd that breaks the event queue's wait, on Linux.
+const	schedLastTakeOffset	22	words	runtime	-	where the scheduler's record holds when its events were last taken, in nanoseconds, and 0 while a thread waits in it (Go's sched.lastpoll).
+const	schedTakeUntilOffset	23	words	runtime	-	where the scheduler's record holds when the thread that waits in the event queue wakes for a timer, 0 for none (Go's sched.pollUntil).
+const	schedEventWakeSigOffset	24	words	runtime	-	where the scheduler's record holds 1 while a break of the event queue's wait is sent and not yet taken (Go's netpollWakeSig).
+const	schedEventWaitersOffset	25	words	runtime	-	where the scheduler's record holds how many green threads wait on an event entry, stepped atomically.
+const	schedExitClaimOffset	26	words	runtime backend	-	where the scheduler's record holds the context of the thread that holds the claim of exiting and stopping threads (Go's suspendLock), 0 for none: the monitor holds it while a thread it stops is suspended, and a thread that ends the process takes it for good, so ExitProcess never meets a thread the monitor suspended.
+const	schedMainThreadOffset	27	words	runtime	-	where the scheduler's record holds the main thread's context.
+const	schedMonitorOffset	28	words	runtime	-	where the scheduler's record holds the monitor's context (Go's sysmon).
+const	schedRegistersOffset	29	words	runtime	-	where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows.
+const	schedCarveNextOffset	30	words	runtime	-	where the scheduler's record holds the next free byte of the block the green threads' records are carved from, under the lock.
+const	schedCarveEndOffset	31	words	runtime	-	where the scheduler's record holds the end of that block.
+const	schedCarveBytesOffset	32	words	runtime	-	where the scheduler's record holds the size of the next block that records are carved from, 0 before the first, under the lock.
+const	schedFreeStackCountOffset	33	words	runtime	-	where the scheduler's record holds how many stacks its list of free ones holds, under the lock.
+const	schedPinnedOffset	34	words	runtime	-	where the scheduler's record holds how many green threads are pinned to their threads, stepped atomically, so a scheduler with none never reads a green thread's pin.
+const	schedPreemptAsksOffset	35	words	runtime	-	where the scheduler's record holds how many times the monitor has asked a green thread to stop (preemptOne), once a slice and not again for an ask it repeats on the slice's schedtick, to whichever green thread then runs, which only the monitor writes and the tests of its pace read.
+const	schedForkLockOffset	36	words	runtime	-	where the scheduler's record holds the fork lock on Linux (Go's syscall.ForkLock): how many writes of a file and opens and closes of one open for writing hold it shared, with forkHeldBit set while a clone holds it or waits to; a futex word.
+const	schedPreemptStopsOffset	37	words	runtime	-	where the scheduler's record holds how many times the monitor has signalled or suspended a thread to stop its green thread, an ask or an ask again, which only the monitor writes and the tests of its pace read.
+const	schedMonitorTimerOffset	38	words	runtime	-	where the scheduler's record holds the high-resolution waitable timer the monitor sleeps on, on Windows, 0 where the system makes none.
+const	schedEntryFreeOffset	39	words	runtime	-	where the scheduler's record holds the first free event entry, linked through entryLinkOffset, under the lock: an entry is never given back to the system, so an event the event queue took for one before it was freed finds an entry still, as Go keeps its pollDescs.
+const	schedPipeSerialOffset	40	words	runtime	-	where the scheduler's record holds the serial of the next pipe that eventPipe names, on Windows, stepped atomically.
+const	schedHandlesOffset	41	words	runtime	-	where the scheduler's record holds the address of the table that names the children and the results of subprocess spawns (a word that a handle packs a slot and the slot's generation into), 0 until the first spawn.
+const	schedProcessEntryFreeOffset	42	words	runtime	-	where the scheduler's record holds the first free event entry that was a process's, linked through entryLinkOffset, under the lock: such an entry is taken again only as a process's (or, on Windows, as an open process's exit's, whose wait packet the system may have signalled), since a system may still hold a notification keyed by it that no other kind of entry could tell from its own.
+const	schedMachinesOffset	43	words	runtime	-	where the scheduler's record holds how many threads it has started, the last one's number, under the scheduler's lock.
+const	schedPreemptOffOffset	44	words	runtime	-	where the scheduler's record holds 1 when MAXON_PREEMPT is off, so the monitor takes no processor from the thread holding it, resolved before main runs.
+const	schedWriterCountOffset	45	words	runtime	-	where the scheduler's record holds how many fds the writers' list holds on Linux: those of the files open for writing through an open file, which the child of a clone closes before its execve; changed under the lock by a thread that holds the fork lock shared, and read by a clone, which holds it alone.
+const	schedWritersOffset	46	words	runtime	-	where the scheduler's record holds the writers' list on Linux, schedWriterSlots fds of a word each, of which the first schedWriterCountOffset's count are listed.
+const	schedWriterSlots	256	plain	runtime	-	how many fds the writers' list holds at most: an open for writing past them fails as the kernel's EMFILE does, before the file is opened.
+const	schedWatchersOffset	302	words	runtime	-	where the scheduler's record holds the newest of the watches of services' stops (service.maxon, "Watching a stop"), linked from each to the one before, written under the lock and read without it, 0 for none.
+const	schedFileLimitOffset	303	words	runtime	-	where the scheduler's record holds the open-file limit the process started with, on Linux and macOS, a struct rlimit of two words (the soft limit, then the hard one), which a child is given back on Linux.
+const	schedFileLimitRaisedOffset	305	words	runtime	-	where the scheduler's record holds 1 once the soft open-file limit is raised from the one the process started with.
+const	schedWinsockOffset	306	words	runtime	-	where the scheduler's record holds the address of the table of the sockets of Windows (windows_socket.maxon): the functions of ws2_32 and ntdll that its sockets call, found by name, and the groups of AFD handles that poll them, 0 until the first socket.
+const	schedTrustOffset	307	words	runtime	-	where the scheduler's record holds the address of the table of the functions the platform's verification of a chain calls (trust.maxon), found once by name, 0 until the first verification: on macOS Security's and CoreFoundation's with dlsym (macos_trust.maxon, to come), on Windows crypt32's with GetProcAddress (to come); a process runs on one system, so one word serves each.
+const	schedWaitTimerOffset	308	words	runtime	-	where the scheduler's record holds, on Windows, the high-resolution waitable timer that wakes the thread in the event queue's wait at the earliest timer's time (Go's m.waitIocpTimer), made with the record, 0 where the system makes none: GetQueuedCompletionStatusEx counts its timeout in the system's timer ticks, 15.6 ms by default.
+const	schedWaitPacketOffset	309	words	runtime	-	where the scheduler's record holds, on Windows, the wait completion packet (Go's m.waitIocpHandle, NtCreateWaitCompletionPacket) that ties the waitable timer of schedWaitTimerOffset to the completion port, so that its expiry is a packet the wait takes, keyed eventTimerKey; 0 where the system has none, and the wait then ends by its timeout alone.
+const	schedWaitAssociateOffset	310	words	runtime	-	where the scheduler's record holds, on Windows, the address of ntdll's NtAssociateWaitCompletionPacket, found by name.
+const	schedWaitCancelOffset	311	words	runtime	-	where the scheduler's record holds, on Windows, the address of ntdll's NtCancelWaitCompletionPacket, found by name.
+# The scheduler's counts of its events that no processor owns (Scheduler.counters(), maxon's __sched_* counters): each
+# only grows, and a reader reads it without the lock at any time.
+const	schedRetakesOffset	312	words	runtime	-	where the scheduler's record holds how many processors the monitor has taken from a thread in a blocking call (retake), which only the monitor writes.
+const	schedTimerStartsOffset	313	words	runtime	-	where the scheduler's record holds how many threads the monitor has started for a timer that is due while no thread waits in the event queue, which only the monitor writes.
+const	schedGlobalPushesOffset	314	words	runtime	-	where the scheduler's record holds how many green threads and behaviours have been put on the global run queue, stepped under the lock.
+const	schedRecordsCarvedOffset	315	words	runtime	-	where the scheduler's record holds how many green threads' records have been carved, never taken from a free list, stepped atomically.
+const	schedRecycledOffset	316	words	runtime	-	where the scheduler's record holds how many green threads' records its free list served, stepped under the lock; what a processor's own list served counts in procRecycledOffset.
+const	schedParkWakesOffset	317	words	runtime	-	where the scheduler's record holds how many times a thread's wait has returned: stopped on its event (waitStopped) or in the event queue's wait, stepped atomically.
+const	schedServiceTableOffset	321	words	runtime	-	where the scheduler's record holds the service table (servicetable.maxon): its lock, its free lists and how many records it has carved, made with the scheduler.
+const	schedDescendantsOffset	318	words	runtime	-	where the scheduler's record holds the tracking of the process's descendants (process.maxon), decided before main runs: 0 where the process does not track them, and else the address of the tracking's record.
+# The service table's two words start a line of the record's own (318 holds the descendants' tracking, 319 the system's
+# roots), which only the log sinks' two words and the processors' addresses after them share: every handle's decode reads
+# the directory, every print reads the logged streams, and the counters before it are stepped by every thread.
+const	schedSystemRootsOffset	319	words	runtime	-	where the scheduler's record holds the address of the system's roots on disk (trust_roots.maxon), a block kept for the process and set once by a compare-and-swap: the load's status, the index of its certificates by the hash of their raw subjects, and their DER; 0 until the first load.
+const	schedServiceDirectoryOffset	320	words	runtime	-	where the scheduler's record holds the service table's directory, the address of each of its segments by its number, a word each, 0 until it is carved: a handle's index is found by one load of it and an offset in the segment.
+const	schedLogTableOffset	322	words	runtime	-	where the scheduler's record holds the table of the log sinks (logsinks.maxon), 0 until the first sink, set once by a compare-and-swap.
+const	schedLoggedStreamsOffset	323	words	runtime	-	where the scheduler's record holds a bit for each standard stream that a log sink has joined to its lock (logsinks.maxon), which print and writeStandard read: set once, and never cleared.
+const	schedQuiesceWaiterOffset	324	words	runtime	-	where the scheduler's record holds the green thread that waits in Scheduler.quiesce, 0 for none: one waits at a time, claimed by a compare-exchange by the thread that goes idle last, a cancel of the waiter or the waiter itself.
+const	schedQuiesceAnswerOffset	325	words	runtime	-	where the scheduler's record holds how many green threads and behaviours were live when the thread that goes idle last claimed the quiesce waiter, which the waiter reads once readied.
+const	schedDebugStreamOffset	326	words	runtime	-	where the scheduler's record holds the debug stream's state (debugstream.maxon): 0 until the first call of a producer's entry, 1 while that call attaches, then a kept block of the segment's base (0 for a dark producer) and the ring's lock.
+const	schedQuerySystemOffset	327	words	runtime	-	where the scheduler's record holds, on Windows, the address of ntdll's NtQuerySystemInformation, found by name at the first listing of the processes, 0 until then or where ntdll has none.
+const	schedProcessListBytesOffset	328	words	runtime	-	where the scheduler's record holds the bytes the last listing of the processes needed (osProcessList), 0 until the first, so that the next listing is asked for with room that fits and a call that asks the size answers from it with no enumeration.
+const	schedProcessKernelBytesOffset	329	words	runtime	-	where the scheduler's record holds, on Windows, the bytes that NtQuerySystemInformation gave the last listing of the processes, 0 until the first, so that the next listing's one call has room for what the kernel answers.
+const	schedIdleThreadCountOffset	330	words	runtime	-	where the scheduler's record holds how many threads wait on the list of idle threads (Go's sched.nmidle), stepped under the lock by the list's three doors, so it is the list's length.
+const	schedLockedThreadCountOffset	331	words	runtime	-	where the scheduler's record holds how many threads are counted as waiting for what only another thread can give them (Go's sched.nmidlelocked): a thread that waits for its pinned green thread, and the bracket of a party that holds a processor or events outside every thread (the monitor's retake and take), stepped under the lock.
+const	schedInterruptsOffset	332	words	runtime backend	-	where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process, and 1 while that watch makes it: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
+const	schedProcessorsOffset	333	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+
+# A processor (Go's P): what a thread must hold to run green threads, its local run queue (a ring that its owner puts
+# at the tail of and that the owner and thieves take from the head of, and runnext, the green thread readied last),
+# its caches of free green threads and stacks, the ticks the monitor reads, and its timers.
+const	procIdOffset	0	words	runtime	-	where a processor holds its index among the processors.
+const	procStatusOffset	1	words	runtime	-	where a processor holds what it is doing (procIdle, procRunning, procSyscall), which the monitor takes it from a blocking call by with a compare-exchange.
+const	procThreadOffset	2	words	runtime	-	where a processor holds the context of the thread that holds it (Go's p.m), 0 while none or while that thread is in a blocking call.
+const	procLinkOffset	3	words	runtime	-	where a processor holds the next idle processor, under the scheduler's lock.
+const	procSchedTickOffset	4	words	runtime	-	where a processor holds how many slices it has started (Go's schedtick): one for each green thread it starts that does not inherit the slice.
+const	procSyscallTickOffset	5	words	runtime	-	where a processor holds how many blocking calls its threads have entered (Go's syscalltick).
+const	procSeenTickOffset	6	words	runtime	-	where a processor holds the schedtick the monitor saw last (Go's sysmontick.schedtick), noSeenTick until its first look, which only the monitor reads and writes.
+const	procSeenWhenOffset	7	words	runtime	-	where a processor holds when the monitor first saw that schedtick, in nanoseconds.
+const	procSeenSyscallTickOffset	8	words	runtime	-	where a processor holds the syscalltick the monitor saw last.
+const	procSeenSyscallWhenOffset	9	words	runtime	-	where a processor holds when the monitor first saw that syscalltick, in nanoseconds.
+const	procFreeGreensOffset	10	words	runtime	-	where a processor holds its free green threads' records, linked through greenLinkOffset, which only its owner reads and writes.
+const	procFreeGreenCountOffset	11	words	runtime	-	where a processor holds how many free green threads it keeps.
+const	procFreeStacksOffset	12	words	runtime	-	where a processor holds its free stacks, linked through pooledStackNextOffset, which only its owner reads and writes.
+const	procFreeStackCountOffset	13	words	runtime	-	where a processor holds how many free stacks it keeps.
+const	procLiveOffset	14	words	runtime	-	where a processor holds how many behaviours and green threads its threads made live, less those that finished on it, a wrapping word that only the thread holding it writes: the sum over the processors is how many are left, exact while every processor is idle.
+const	procRunNextOffset	15	words	runtime	-	where a processor holds the green thread readied last, which runs next (Go's runnext), 0 for none.
+# The words that thieves take from begin sharingBytes (runtime/sched.maxon) past the owner's, as Go's runq is apart
+# from its p's other fields, so that a steal does not take the line of the owner's free lists and counts from it.
+const	procRunqHeadOffset	16	words	runtime	-	where a processor holds the index of the oldest green thread of its run queue, which a taker advances with a compare-exchange.
+const	procRunqTailOffset	17	words	runtime	-	where a processor holds the index past the newest green thread of its run queue, which only its owner writes.
+const	procRunqOffset	18	words	runtime	-	where a processor's run queue begins, procRunqSlots green threads; index i is slot i modulo procRunqSlots.
+const	procRunqSlots	256	plain	runtime	-	how many green threads a processor's run queue holds, Go's: a full one sends half of them to the global run queue.
+# The monitor's word past the run queue, which it writes only while a green thread holds the processor past its slice.
+const	procAskGapOffset	274	words	runtime	-	where a processor holds how long the monitor waits before it asks again the green thread it asked to stop on the schedtick it saw last, 0 while it has not asked on that tick, which only the monitor reads and writes.
+# The owner's words of the inherited slice (Go's inheritTime), which only the thread holding the processor reads and
+# writes. procInheritOffset lives from the search for work to the start of what it found: findRunnable clears it each
+# time round, on the processor it holds then, runqGet sets it only when it takes runnext, and scheduleLoop reads it right
+# after findRunnable, before anything can hand the processor on; a pinned green thread started for its thread never
+# inherits. procSliceAskedOffset is the ask of the slice the processor runs and no other: execute takes it when it starts
+# an entry that inherits (into the green thread's ask) and clears it when it starts one that does not, and when the green
+# thread switches back writes there the ask it left unanswered: none after a preemption, which answers it; the one it had
+# after a finish, a park, a yield, which an inherited successor then takes. A green thread that loses its processor in a
+# blocking call writes nothing. As in Go, acquiring a processor starts no slice: a processor goes idle only with
+# runnext empty, so what a thread runs first on one it took from the idle list starts a slice of its own, and one handed
+# on from a blocking call with runnext set runs it on the slice of the green thread that readied it, which the monitor
+# asks to stop once that slice is over.
+const	procSliceAskedOffset	276	words	runtime	-	where a processor holds 1 while the monitor's ask to stop the slice it runs is not answered: left by the green thread that switched back with it, for the next green thread that inherits the slice to take as its own ask.
+const	procInheritOffset	277	words	runtime	-	where a processor holds 1 while the entry its thread's search for work took last came from its runnext, which then runs on the slice of the green thread that readied it (Go's inheritTime).
+# The processor's Date field (runtime/httpdate.maxon), an owner's words: only the thread that holds the processor reads
+# and writes them, in runtime code, which the monitor never stops.
+const	procDateSecondOffset	278	words	runtime	-	where a processor holds the second since 1970 of the Date field it keeps, plus 1, or 0 before it has made one.
+const	procDateOffset	279	words	runtime	-	where a processor's Date field begins: that second as an IMF-fixdate (RFC 9110 §5.6.7), httpDateBytes bytes in four words.
+# The processor's counts of its own events (Scheduler.counters()), maxon's per-P counters: only the thread holding the
+# processor steps them, with a plain step, and a reader sums them over the processors without a lock.
+const	procStealsOffset	283	words	runtime	-	where a processor holds how many times its thread has stolen work from another processor's run queue (stealWork).
+const	procRecycledOffset	284	words	runtime	-	where a processor holds how many green threads' records its own free list served to its thread; the scheduler's list counts in schedRecycledOffset.
+const	procPreemptsOffset	285	words	runtime	-	where a processor holds how many of the monitor's asks to stop green threads on it have been honoured (stopAsked).
+const	procNetpollBlocksOffset	286	words	runtime	-	where a processor holds how many times a green thread on it has parked on an event entry (eventWaitOnce).
+const	procSyscallsOffset	287	words	runtime	-	where a processor holds how many blocking calls green threads on it have entered (enterBlocking), which procSyscallTickOffset counts too with the monitor's retakes.
+# The processor's timers (Go's p.timers, runtime/timers.maxon), on a line of their own past the owner's words, since
+# other processors take the lock to steal what is due or to cancel or reset a timer on the heap, and the thread that
+# waits in the event queue and the monitor read the earliest.
+const	procTimersLockOffset	288	words	runtime	-	where a processor holds its timers' lock (Go's timers.mu): 1 while a thread holds it. It guards the processor's heap and the index of each entry on it, and, with the entry's own lock, the processor word of each entry on it (a timer's in its timerHoldsOffset, greenTimerHeapOffset) and the when its slot says. It comes after a service's armedLock and before an entry's own lock (a timer's, a green thread's timer lock: Go's timers < timer) and the page heap's lock; no thread holds two processors' timers' locks at once, takes one while it holds an entry's lock, takes the scheduler's lock while it holds one, or takes one while it holds the scheduler's.
+const	procTimersOffset	289	words	runtime	-	where a processor holds the address of its timers' heap, a 4-ary min-heap of 16-byte slots {when, entry} (Go's timerWhen) by when each is due, whose entries are the sleeping green threads and the timers that post a message, under the processor's timers' lock.
+const	procTimerCountOffset	290	words	runtime	-	where a processor holds how many timers its heap holds, under its timers' lock.
+const	procTimerCapacityOffset	291	words	runtime	-	where a processor holds how many timers its heap has room for, under its timers' lock.
+const	procTimerNextOffset	292	words	runtime	-	where a processor holds when the earliest timer of its heap is due, in nanoseconds, or 0 when there is none (Go's minWhenHeap): written under its timers' lock and read without it.
+const	procTimerZombiesOffset	293	words	runtime	-	where a processor holds how many entries of its heap are dead (Go's ts.zombies): cancelled or cleared where they are, for its owner to take off; changed atomically under the entry's lock, by any processor.
+const	procTimerModifiedOffset	294	words	runtime	-	where a processor holds a lower bound of the whens of the entries of its heap moved to earlier than their slots say, 0 for none (Go's minWhenModified): lowered with a compare-exchange under the entry's lock, by any processor, and exchanged for 0 by the scan that puts them in their places (timersAdjust).
+# The progress starts a line of its own past the timers' (words 295 to 303 are left empty): its owner steps it at every
+# scheduling point, and the timers' line is read by every processor that steals timers.
+const	procProgressOffset	304	words	runtime	-	where a processor holds how many scheduling points it has passed: each search for a green thread to run (findRunnable) and each start of one (execute), stepped by its owner alone and read by the service table, which reuses a freed record only once every processor that was running has passed one since it was freed (servicetable.maxon, "The grace period").
+const	procBytes	320	words	runtime	-	the size of a processor.
+
+# A green thread (Go's g): its state, the code it runs and the word it runs it with, the arguments the code reads, the
+# word the code gave back, the stack it runs on once it runs and the registers of that stack while it does not.
+const	greenStatusOffset	0	words	runtime	-	where a green thread holds its status (greenIdle, greenRunnable, ...), changed with compare-exchanges where a reader of another thread may race.
+const	greenLinkOffset	1	words	runtime	-	where a green thread holds the next of the list it is on: the global run queue or a list of free records.
+const	greenStackOffset	2	words	runtime backend	-	where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
+const	greenCodeOffset	3	words	runtime	-	where a green thread holds the address of the code it runs, which is called with greenArgOffset's word.
+const	greenArgOffset	4	words	runtime	-	where a green thread holds the word its code is called with: a behaviour's record, or the green thread itself.
+const	greenResultOffset	5	words	runtime	-	where a green thread holds the word its code gave back once it finished.
+const	greenWaiterOffset	6	words	runtime	-	where a green thread holds the green thread that waits for it to finish, or greenFinished once it has, exchanged atomically.
+const	greenKindOffset	7	words	runtime	-	where a green thread holds whether it runs a behaviour, whose record the scheduler frees when it finishes, or is awaited.
+const	greenWhenOffset	8	words	runtime	-	where a green thread holds when its sleep or its deadline ends, in nanoseconds, and 0 (noTimer) while it has none, when its timer is dead where it is on a heap or on none, written under its timer lock (greenTimerLockOffset).
+const	greenPreemptOffset	9	words	runtime	-	where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt).
+const	greenArgsOffset	10	words	runtime backend	-	where a green thread's arguments begin, greenArgWords words that its code reads: an async call's arguments, which its thunk passes to the function.
+const	greenArgWords	8	plain	runtime backend	-	how many words of arguments a green thread holds, and so how many an async call passes.
+const	greenSwitchOffset	18	words	runtime	-	where a green thread holds the switch record of its stack while it does not run.
+# A strand is a green thread that made a coroutine, its root, and the coroutines it and they make, which run one at a
+# time: the root's record holds the strand, and every member names the root.
+const	greenStrandOffset	48	words	runtime	-	where a green thread holds the root of the strand it is a member of, 0 for one that has made no coroutine and is none.
+const	greenStrandHolderOffset	49	words	runtime	-	where the root of a strand holds the member that may run, 0 while each waits for something other than the strand, under the strand's lock.
+const	greenStrandHeadOffset	50	words	runtime	-	where the root of a strand holds the first of the members that wait to run, linked through greenLinkOffset, under the strand's lock.
+const	greenStrandTailOffset	51	words	runtime	-	where the root of a strand holds the last of the members that wait to run, under the strand's lock.
+const	greenStrandLockOffset	52	words	runtime	-	where the root of a strand holds the lock of its holder and its queue, 1 while it is held.
+const	greenErrorOffset	53	words	runtime backend	-	where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
+# A stop has the stopped green thread write its own return into rt.asyncPreempt: Windows grows a stack through its
+# guard page only for the stack's own thread, so a write from the monitor's thread at the frontier would fault.
+const	greenResumeOffset	54	words	runtime	-	where a green thread holds the address the monitor stopped it at, which rt.asyncPreempt returns to, from the stop until asyncPreempted writes it into the slot of greenResumeSlotOffset.
+const	greenResumeSlotOffset	55	words	runtime	-	where a green thread holds the address of the word on its stack that rt.asyncPreempt returns through, below the stack pointer it was stopped at, which the stop leaves unwritten.
+const	greenCancelOffset	56	words	runtime backend	-	where a coroutine holds 1 once its promise is cancelled: its thunk does not start a function that has not started, and its sleeps end at once.
+const	greenHandedOffset	57	words	runtime	-	where a green thread that runs behaviours holds the behaviour that the release of the one it ran made runnable and handed on to it, to run next in the same turn, 0 for none; only its own thread reads and writes it.
+# A pin (Go's LockOSThread): the thread a green thread runs on alone, and how many pins it holds.
+const	greenLockedOffset	58	words	runtime	-	where a green thread holds the context of the thread it is pinned to (Go's g.lockedm), 0 while it is pinned to none.
+const	greenPinsOffset	59	words	runtime	-	where a green thread holds how many pins it holds, which nest: the last unpin frees it from its thread.
+# A green thread's CPU clock (osThreadCpuTicks) is its thread's plus what the threads it ran on before gave it, kept
+# from its first read on, as maxon's GtOffCpuOffset is.
+const	greenCpuKeptOffset	60	words	runtime	-	where a green thread holds 1 once it has read its CPU clock, from when each switch keeps greenCpuClockOffset; only its own thread reads and writes it.
+const	greenCpuClockOffset	61	words	runtime	-	where a green thread holds what its CPU clock adds to the CPU time of the thread it runs on: the time of the threads it ran on before, less what the thread it runs on had used when it came to it; only its own thread reads and writes it.
+const	greenTimerIndexOffset	62	words	runtime	-	where a green thread holds its index in the timers' heap it is on, under that heap's lock, so it is taken off in a logarithmic time.
+const	greenEventOffset	63	words	runtime	-	where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there.
+# What a green thread that runs behaviours knows of backpressure (service.maxon).
+const	greenServiceOffset	64	words	runtime	-	where a green thread holds the service whose message it runs, which the message's start names, 0 while it runs none.
+const	greenMuteOffset	65	words	runtime	-	where a task readied from a list of slowed senders holds the entries its wake goes on to unmute; 0 otherwise.
+const	greenMarkOffset	66	words	runtime	-	where a task parked on a service that slows it holds its mark: the count of the service's messages that must start before it is let go.
+const	greenTimerHeapOffset	67	words	runtime	-	where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
+const	greenTimerLockOffset	68	words	runtime	-	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
+const	greenTimerKeyedOffset	69	words	runtime	-	where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
+const	greenMutexNextOffset	70	words	runtime	-	where a green thread parked on a mutex's semaphore holds the next of the green threads parked there (mutex.maxon), under the semaphore's lock; read only while it is on that queue.
+const	greenBytes	71	words	runtime	-	the size of a green thread's record.
+
+# A selector: the record of an awaitAny that waits, which every promise it waits on names as its waiter, tagged, as the
+# one sudog of Go's select that every case shares.
+const	selectorGreenOffset	0	words	runtime	-	where a selector holds the green thread that waits.
+const	selectorDoneOffset	1	words	runtime	-	where a selector holds 1 once a finish has claimed the wake of its green thread, by a compare-exchange from 0.
+const	selectorRefsOffset	2	words	runtime	-	where a selector holds how many hold it, the green thread and each promise it is the waiter of, stepped atomically: the last to let it go frees it.
+const	selectorBytes	3	words	runtime	-	the size of a selector.
+
+# A pooled stack: a reserve of stackReserveBytes that the system commits a page at a time, its lowest page the guard,
+# with its record at the top of the reserve, so a stack given back to the system takes its record with it.
+const	pooledStackLowOffset	0	words	runtime backend	-	where a pooled stack holds the lowest address of its reserve.
+const	pooledStackHighOffset	1	words	runtime	-	where a pooled stack holds the address past its top, which is its record's.
+const	pooledStackLimitOffset	2	words	runtime	-	where a pooled stack holds the lowest address committed, the TEB's StackLimit on Windows, as its last green thread left it.
+const	pooledStackNextOffset	3	words	runtime	-	where a pooled stack holds the next free stack of the list it is on.
+const	pooledStackBytes	4	words	runtime	-	the size of a pooled stack's record.
+
+# The counts of preemption that MAXON_COUNT_PREEMPTS=on keeps (schedPreemptCountsOffset) and writes once the scheduler
+# is drained, each stepped atomically: what the monitor asked and sent, what each stop of a thread found, and what the
+# green threads took.
+const	preemptCountAsksOffset	0	words	runtime	-	where the counts hold how many times the monitor asked a green thread to stop, an ask again among them (preemptOne).
+const	preemptCountSignalsOffset	1	words	runtime	-	where the counts hold how many times the monitor signalled or suspended a thread to stop its green thread.
+const	preemptCountPendingOffset	2	words	runtime	-	where the counts hold how many asks sent nothing, since the thread had not answered the signal before or had not run since the last suspension.
+const	preemptCountStoppedOffset	3	words	runtime	-	where the counts hold how many stops of a thread made its green thread return into rt.asyncPreempt.
+const	preemptCountUnaskedOffset	4	words	runtime	-	where the counts hold how many stops found the thread running no green thread, or one not asked to stop.
+const	preemptCountCallOffset	5	words	runtime	-	where the counts hold how many stops found the green thread in a call into the system that the runtime brackets.
+const	preemptCountUnsafeOffset	6	words	runtime	-	where the counts hold how many stops found the green thread in code that may not be stopped: the runtime's, a routine, the stub or a DLL's, or its stack pointer out of its stack.
+const	preemptCountTakenOffset	7	words	runtime	-	where the counts hold how many asks the green threads took: by rt.asyncPreempt, at a message's start (honourAsk), or at the end of a behaviour of a turn.
+const	preemptCountStopNanosOffset	8	words	runtime	-	where the counts hold the nanoseconds the stops of threads took: the signal's handler on Linux and macOS, from the suspension to the resumption on Windows.
+const	preemptCountsBytes	9	words	runtime	-	the size of the counts of preemption.
+
+# A thread's block, which its context names: the switch record of its scheduler, the timespec its clock and sleeps go
+# through on Linux, and the room the event queue writes its events into, so that neither allocates.
+const	threadBlockClockOffset	30	words	runtime	-	where a thread's block holds a timespec, two words.
+const	threadBlockEventsOffset	32	words	runtime	-	where a thread's block holds the event queue's events, eventSlots of them.
+const	eventSlots	64	plain	runtime	-	how many events a thread takes from the event queue at once.
+# The context of the main thread is the entry's, of the size of the seed that compiled the runtime, so what a pin adds
+# to a thread is in its block, which the runtime makes.
+const	threadBlockLockedOffset	288	words	runtime	-	where a thread's block holds the green thread pinned to the thread (Go's m.lockedg), which it runs and no other, 0 for none.
+# A change of a user event on macOS, a kevent of four words, has a place of its own, apart from the events, since a take
+# passes a break on while it reads them, and a box would be live while the thread makes the change, which the leak check
+# after a drain counts when another thread breaks the event queue's wait at the end.
+const	threadBlockChangeOffset	289	words	runtime	-	where a thread's block holds the one change of a user event that the thread makes to the event queue, a struct kevent on macOS.
+const	threadBlockMachineOffset	293	words	runtime	-	where a thread's block holds the thread's number among those the scheduler started, from 1 in the order they started, which Scheduler.currentMachine gives.
+const	threadBlockBytes	294	words	runtime	-	the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, a change of a user event and the thread's number.
+
+# An event entry's layout differs by system (runtime/eventqueue.maxon).
+
+# A Windows OVERLAPPED_ENTRY, which GetQueuedCompletionStatusEx fills one of for each completion.
+const	windowsEntryKeyOffset	0	words	runtime	-	where an OVERLAPPED_ENTRY holds the completion key.
+const	windowsEntryOverlappedOffset	1	words	runtime	-	where an OVERLAPPED_ENTRY holds the address of the OVERLAPPED that completed, 0 for a posted packet.
+const	windowsEntryTransferredOffset	3	words	runtime	-	where an OVERLAPPED_ENTRY holds the number of bytes transferred, 32 bits, which a job's notification holds its message in.
+const	windowsEntryBytes	4	words	runtime	-	the size of an OVERLAPPED_ENTRY.
+
+# A thread's heap (runtime/heap.maxon): a record of the size classes, each named by its key, a multiple of a word below
+# heapAlignBytes. At a class's key the record holds the top of the class's stack of freed boxes, and past each table's
+# offset, at the key, the end of that stack, its start and the size of the class's boxes. The record is aligned to
+# heapAlignBytes, so a box's header, the record's address plus the key, names both.
+const	heapOutOffset	53	words	runtime	-	where a heap's record holds how many boxes it carved from chunks plus how many large boxes it holds, less those it freed.
+const	heapLargeKey	63	words	runtime	-	the key in the header of a large box, a run of the page heap of its own; its stack is always full, so a free of it takes the slow path.
+const	heapLimitsOffset	64	words	runtime	-	where a heap's record holds, at a class's key past it, the end of the class's stack.
+const	heapBasesOffset	128	words	runtime	-	where a heap's record holds, at a class's key past it, the start of the class's stack.
+const	heapBoxBytesOffset	192	words	runtime	-	where a heap's record holds, at a class's key past it, the size of the class's boxes.
+const	heapNextOffset	256	words	runtime	-	where a heap's record holds the address of the next slot to carve from its current chunk.
+const	heapEndOffset	257	words	runtime	-	where a heap's record holds the end of its current chunk.
+const	heapEmptyStackOffset	258	words	runtime	-	where a heap's record holds the word 0, the stack of every class that has none of its own yet.
+const	heapChunkBytesOffset	260	words	runtime	-	where a heap's record holds the size of its next chunk, 0 before its first.
+const	heapBatchOffset	261	words	runtime	-	where a heap's record holds the boxes of another heap that its thread freed and has not yet put on that heap's list, linked through their first words, the last freed first.
+const	heapBatchLastOffset	262	words	runtime	-	where a heap's record holds the first box it batched, the end of the batch's links.
+const	heapBatchCountOffset	263	words	runtime	-	where a heap's record holds how many boxes its batch holds.
+const	heapBatchOwnerOffset	264	words	runtime	-	where a heap's record holds the heap whose boxes its batch holds.
+const	heapAllocsOffset	265	words	runtime	-	where a heap's record holds how many boxes its thread allocated, which HeapStats reads.
+const	heapFreesOffset	266	words	runtime	-	where a heap's record holds how many boxes its thread freed, which HeapStats reads.
+const	heapAllocBytesOffset	267	words	runtime	-	where a heap's record holds how many bytes the boxes its thread allocated asked for, which HeapStats reads.
+const	heapRemoteOffset	272	words	runtime	-	where a heap's record holds the list of the boxes that other threads freed, linked through their first words, 128 bytes from the words its own thread writes, since other threads write it: a cache line of its own, and of Apple's cores'.
+const	heapLargeKeptOffset	288	words	runtime	-	where a heap's record holds how many bytes of the large blocks that its thread freed it keeps for large boxes to come.
+const	heapLargeVictimOffset	289	words	runtime	-	where a heap's record holds the offset of the slot of its kept large blocks that it gives back next when it needs room, round the slots.
+const	heapPagesOffset	290	words	runtime	-	where a heap's record holds the process's page heap, its first arena, which every heap's record names.
+const	heapScratchOffset	291	words	runtime	-	where a heap's record holds the scratch byte array its thread keeps (runtime/scratch.maxon), or 0 while it keeps none: a word of the OS thread, which a green thread's take moves out.
+const	heapLargeSlotsOffset	292	words	runtime	-	where a heap's record holds its kept large blocks, a block's address or 0 a word each, to the end of the record.
+const	heapRecordBytes	324	words	runtime	-	the size of a heap's record.
+const	heapAlignBytes	512	plain	runtime	-	the alignment of a heap's record, above every key.
+
+# An arena of the page heap (runtime/pages.maxon): address space reserved at once, whose first pages hold this header and
+# its four bitmaps. The page heap's own words are in the header of its first arena, which every other arena leaves unused.
+const	arenaNextOffset	0	words	runtime	-	where an arena's header holds the next arena of the page heap, 0 after the last.
+const	arenaPagesOffset	1	words	runtime	-	where an arena's header holds how many pages it spans, its header's among them, a multiple of 64.
+const	arenaHintOffset	2	words	runtime	-	where an arena's header holds the lowest of its pages that may be free, where a search for a run starts.
+const	pagesLockOffset	3	words	runtime	-	where the page heap's first arena holds the page heap's lock, a word taken by a compare-exchange from 0 to 1.
+const	pagesInUseOffset	4	words	runtime	-	where the page heap's first arena holds how many pages of every arena are given out.
+const	pagesRetainedOffset	5	words	runtime	-	where the page heap's first arena holds how many free pages are committed: given back to the page heap and not yet to the system.
+const	pagesScavengedAtOffset	6	words	runtime	-	where the page heap's first arena holds the monotonic clock's nanoseconds at its last release pass.
+const	pagesClockOffset	7	words	runtime	-	where the page heap's first arena holds the timespec, two words, that it reads the clock into on Linux, under its lock.
+const	arenaBitmapsOffset	9	words	runtime	-	where an arena's header ends and its bitmaps start, a bit per page each: the pages given out, those written since the system zeroed them, those the system holds no memory for, and those freed since the last release pass.
+
+const	stackReserveBytes	268435456	plain	runtime backend	-	the stack each thread reserves, the main thread's in the executable's header and a worker's when the runtime starts it, so a behaviour has the same stack on every thread. The compiler's passes recurse once per level of an expression, and a left-leaning chain of operators is as deep as it is long: a sum of 4,000 names takes about 22 MB. A reserve is only address space, committed a page at a time as the stack grows, so it costs a program nothing that it does not use.
+
+const	byteBytes	1	plain	runtime backend	-	the size of an element of a byte array.
+
+# The Linux x64 kernel's numbers that the runtime's Linux source and the entry stub pass to it: the system calls by their x86-64
+# numbers (arch/x86/entry/syscalls/syscall_64.tbl), which differ from every other architecture's, and the flags and the layouts
+# of the records they read and write. Each is the kernel's value, under maxon's name where its Linux runtime has one
+# (Targets/Shared/LinuxRuntime.maxon, Targets/X64/X64LinuxRuntime.maxon). The arm64 column holds the arm64 kernel's value where
+# it differs: its system calls by the generic table (include/uapi/asm-generic/unistd.h), and the layouts its records have there.
+# The system calls.
+const	linuxSysRead	0	plain	runtime	63	read(fd, buffer, count).
+const	linuxSysWrite	1	plain	runtime backend	64	write(fd, buffer, count).
+const	linuxSysClose	3	plain	runtime	57	close(fd).
+const	linuxSysFstat	5	plain	runtime	80	fstat(fd, stat).
+const	linuxSysMmap	9	plain	runtime backend	222	mmap(address, length, protection, flags, fd, offset).
+const	linuxSysMprotect	10	plain	runtime backend	226	mprotect(address, length, protection).
+const	linuxSysMunmap	11	plain	runtime	215	munmap(address, length).
+const	linuxSysMadvise	28	plain	runtime	233	madvise(address, length, advice).
+const	linuxSysRtSigaction	13	plain	runtime backend	134	rt_sigaction(signal, action, old action, size of the signal mask).
+const	linuxSysRtSigprocmask	14	plain	runtime	135	rt_sigprocmask(how, set, old set, size of the signal mask).
+const	linuxSysRtSigreturn	15	plain	backend	139	rt_sigreturn(), which a signal handler's restorer calls.
+const	linuxSysSchedYield	24	plain	runtime	124	sched_yield().
+const	linuxSysGetpid	39	plain	runtime	172	getpid().
+const	linuxSysGetpriority	140	plain	runtime	141	getpriority(which, who): 20 minus the nice value, as the kernel answers it.
+const	linuxSysSetpriority	141	plain	runtime	140	setpriority(which, who, nice): the nice value of the calling thread, and of the threads and processes it starts.
+const	linuxSysClone	56	plain	runtime backend	220	clone(flags, stack, parent tid, child tid, tls), x86-64's order of the last two.
+const	linuxSysExecve	59	plain	runtime	221	execve(path, argv, envp).
+const	linuxSysExit	60	plain	runtime backend	93	exit(code), which ends the calling thread alone.
+const	linuxSysWait4	61	plain	runtime	260	wait4(pid, status, options, usage).
+const	linuxSysKill	62	plain	runtime	129	kill(pid, signal): a negative pid names the process group of its absolute value.
+const	linuxSysPtrace	101	plain	runtime	117	ptrace(request, pid, address, data): a debugger's request of a traced thread (the library's ProcessTrace).
+const	linuxSysProcessVmReadv	310	plain	runtime	270	process_vm_readv(pid, local iovecs, count, remote iovecs, count, flags): bytes of another process's memory.
+const	linuxSysSetpgid	109	plain	runtime	154	setpgid(pid, group): 0 and 0 make the calling process the leader of a process group of its own.
+const	linuxSysSetsid	112	plain	runtime	157	setsid(): the calling process leads a new session, and a process group of its own, with no controlling terminal.
+const	linuxSysGetcwd	79	plain	runtime	17	getcwd(buffer, size).
+const	linuxSysChdir	80	plain	runtime	49	chdir(path).
+const	linuxSysRename	82	plain	runtime	none	rename(old, new), which replaces what is at new.
+const	linuxSysMkdir	83	plain	runtime	none	mkdir(path, mode).
+const	linuxSysRmdir	84	plain	runtime	none	rmdir(path), which removes an empty directory.
+const	linuxSysUnlink	87	plain	runtime	none	unlink(path), which refuses a directory.
+const	linuxSysSigaltstack	131	plain	backend	132	sigaltstack(stack, old stack).
+const	linuxSysArchPrctl	158	plain	backend	none	arch_prctl(code, address).
+const	linuxSysPrctl	157	plain	runtime	167	prctl(option, argument): PR_SET_CHILD_SUBREAPER makes the process the parent of its descendants' orphans.
+const	linuxSysFutex	202	plain	runtime	98	futex(address, operation, value, timeout, address2, value3).
+const	linuxSysSchedGetaffinity	204	plain	runtime	123	sched_getaffinity(pid, size of the mask, mask).
+const	linuxSysSchedSetaffinity	203	plain	runtime	122	sched_setaffinity(pid, size of the mask, mask): the processors the calling thread may run on.
+const	linuxSysGetdents64	217	plain	runtime	61	getdents64(fd, buffer, size).
+const	linuxSysClockGettime	228	plain	runtime	113	clock_gettime(clock, timespec).
+const	linuxSysExitGroup	231	plain	runtime backend	94	exit_group(code), which ends every thread of the process.
+const	linuxSysOpenat	257	plain	runtime	56	openat(directory fd, path, flags, mode).
+const	linuxSysNewfstatat	262	plain	runtime	79	newfstatat(directory fd, path, stat, flags).
+const	linuxSysStatx	332	plain	runtime	291	statx(directory fd, path, flags, mask, statx): the time a file was made, which a struct stat has no field for.
+const	linuxSysReadlinkat	267	plain	runtime	78	readlinkat(directory fd, path, buffer, size).
+const	linuxSysUtimensat	280	plain	runtime	88	utimensat(directory fd, path, times, flags): the times a file was last read and written, as two timespecs.
+const	linuxSysDup3	292	plain	runtime	24	dup3(old fd, new fd, flags).
+const	linuxSysPipe2	293	plain	runtime	59	pipe2(fds, flags).
+const	linuxSysFcntl	72	plain	runtime	25	fcntl(fd, command, argument).
+const	linuxSysFsync	74	plain	runtime	82	fsync(fd): the file's data and metadata written to its device.
+const	linuxSysFlock	73	plain	runtime	32	flock(fd, operation): an advisory lock of the whole file that the fd's open file description holds, as Go's filelock takes one.
+const	linuxSysFtruncate	77	plain	runtime	46	ftruncate(fd, length): the file cut or grown to length, as a shared segment is sized.
+const	linuxSysLinkat	265	plain	runtime	37	linkat(old directory fd, old, new directory fd, new, flags): a second name for a file, which fails when new is there.
+const	linuxSysRenameat2	316	plain	runtime	276	renameat2(old directory fd, old, new directory fd, new, flags), which with no flags replaces what is at new and with RENAME_NOREPLACE fails when new is there.
+const	linuxSysLseek	8	plain	runtime	62	lseek(fd, offset, whence): an lseek of 0 from SEEK_CUR reads the file's position.
+const	linuxSysGettid	186	plain	runtime	178	gettid(): the calling thread's id, which a signal is sent to.
+const	linuxSysTgkill	234	plain	runtime	131	tgkill(process id, thread id, signal): a signal to one thread of a process.
+const	linuxSysNanosleep	35	plain	runtime	101	nanosleep(timespec, remaining).
+const	linuxSysGetrandom	318	plain	runtime	278	getrandom(buffer, count, flags): bytes of the system's entropy, which a hash secret is drawn from.
+const	linuxSysEpollCreate1	291	plain	runtime	20	epoll_create1(flags): the event queue.
+const	linuxSysEpollCtl	233	plain	runtime	21	epoll_ctl(epoll fd, operation, fd, event).
+const	linuxSysEpollWait	232	plain	runtime	none	epoll_wait(epoll fd, events, most events, timeout in milliseconds).
+const	linuxSysEventfd2	290	plain	runtime	19	eventfd2(initial count, flags): a counter that the event queue sees readable while it is above 0.
+const	linuxSysPidfdOpen	434	plain	runtime	-	pidfd_open(pid, flags): an fd that the event queue sees readable once the process has ended, which the kernel has from 5.3, under the same number on every architecture.
+const	linuxSysPidfdSendSignal	424	plain	runtime	-	pidfd_send_signal(pidfd, signal, siginfo, flags): a signal to the process that a pidfd names, which is that process alone and never one that took its id after it ended, which the kernel has from 5.1, under the same number on every architecture.
+const	linuxSysSocket	41	plain	runtime	198	socket(domain, type, protocol).
+const	linuxSysConnect	42	plain	runtime	203	connect(fd, address, address length).
+const	linuxSysAccept4	288	plain	runtime	242	accept4(fd, address, address length, flags).
+const	linuxSysSendto	44	plain	runtime	206	sendto(fd, buffer, count, flags, address, address length).
+const	linuxSysRecvfrom	45	plain	runtime	207	recvfrom(fd, buffer, count, flags, address, address length).
+const	linuxSysSendmsg	46	plain	runtime	211	sendmsg(fd, message header, flags): a send of the buffers its io vector names, in one call.
+const	linuxSysSendfile	40	plain	runtime	71	sendfile(out fd, in fd, offset address, count): a send of a file's bytes from the offset, which it moves on, with no copy into the process.
+const	linuxSysShutdown	48	plain	runtime	210	shutdown(fd, how).
+const	linuxSysBind	49	plain	runtime	200	bind(fd, address, address length).
+const	linuxSysListen	50	plain	runtime	201	listen(fd, backlog).
+const	linuxSysGetsockname	51	plain	runtime	204	getsockname(fd, address, address length).
+const	linuxSysGetpeername	52	plain	runtime	205	getpeername(fd, address, address length): a socket's peer, which a connect that has ended has.
+const	linuxSysSetsockopt	54	plain	runtime	208	setsockopt(fd, level, option, value, value length).
+const	linuxSysGetsockopt	55	plain	runtime	209	getsockopt(fd, level, option, value, value length).
+const	linuxSysPrlimit64	302	plain	runtime	261	prlimit64(pid, resource, new limit, old limit): reads or sets a limit of a process, 0 for the caller, as Go's syscall package does.
+const	linuxSysUname	63	plain	runtime	160	uname(buffer): fills a struct new_utsname, whose nodename is the machine's name.
+const	linuxSysPpoll	271	plain	runtime	73	ppoll(fds, count, timeout, signal mask, size of the mask): which of the fds are ready now, where the timeout is a timespec of 0.
+
+# epoll and eventfd.
+const	linuxEpollCloexec	0x80000	plain	runtime	-	EPOLL_CLOEXEC: the event queue is closed in a child that execs.
+const	linuxEventfdFlags	0x80800	plain	runtime	-	EFD_CLOEXEC | EFD_NONBLOCK: an eventfd closed in a child that execs, whose read of a count of 0 fails at once.
+const	linuxEpollCtlAdd	1	plain	runtime	-	EPOLL_CTL_ADD: registers an fd with the event queue.
+const	linuxEpollCtlDel	2	plain	runtime	-	EPOLL_CTL_DEL: takes an fd off the event queue.
+const	linuxEpollIn	1	plain	runtime	-	EPOLLIN: an event for an fd that has something to read.
+const	linuxEpollOut	4	plain	runtime	-	EPOLLOUT: an event for an fd that has room to write.
+const	linuxEpollErr	8	plain	runtime	-	EPOLLERR: an fd with an error, which a read and a write both see.
+const	linuxEpollHup	0x10	plain	runtime	-	EPOLLHUP: an fd whose other end has hung up, which a read and a write both see.
+const	linuxEpollRdhup	0x2000	plain	runtime	-	EPOLLRDHUP: an fd whose other end has closed its writing half, which a read sees.
+const	linuxEpollEt	0x80000000	plain	runtime	-	EPOLLET: an event reported once as the fd becomes ready, not while it stays so.
+const	linuxEpollEventDataOffset	4	plain	runtime	8	where a struct epoll_event, which x86-64 packs, holds its 64-bit data word, after the 32-bit events.
+const	linuxEpollEventBytes	12	plain	runtime	16	the size of a packed struct epoll_event.
+const	linuxPollIn	1	plain	runtime	-	POLLIN: the event of a struct pollfd for data to read, which a pidfd has once its process has ended.
+const	linuxPollFdEventsOffset	4	plain	runtime	-	where a struct pollfd holds the events asked for, 16 bits, after the fd.
+const	linuxPollFdReventsOffset	6	plain	runtime	-	where a struct pollfd holds the events that came, 16 bits.
+const	linuxPollFdBytes	8	plain	runtime	-	the size of a struct pollfd.
+
+# Sockets (<sys/socket.h>, <netinet/in.h>, <netinet/tcp.h>), the same on x64 and arm64.
+const	linuxAfInet	2	plain	runtime	-	AF_INET, the family of a struct sockaddr_in, 16 bits at its start.
+const	linuxAfInet6	10	plain	runtime	-	AF_INET6, the family of a struct sockaddr_in6.
+const	linuxSockStream	1	plain	runtime	-	SOCK_STREAM: a TCP socket of the family.
+const	linuxSockNonblock	0x800	plain	runtime	-	SOCK_NONBLOCK: a socket, or an accepted one, whose calls that would wait fail with EAGAIN.
+const	linuxSockCloexec	0x80000	plain	runtime	-	SOCK_CLOEXEC: a socket, or an accepted one, that an execve closes.
+const	linuxSolSocket	1	plain	runtime	-	SOL_SOCKET: the level of a socket's own options.
+const	linuxSoReuseaddr	2	plain	runtime	-	SO_REUSEADDR: a listener may bind a port that a connection of an earlier one still holds in TIME_WAIT, as Go sets it on every listener.
+const	linuxSoError	4	plain	runtime	-	SO_ERROR: the error a socket has pending, which reading clears: a non-blocking connect's outcome.
+const	linuxIpprotoTcp	6	plain	runtime	-	IPPROTO_TCP: the level of TCP's options.
+const	linuxTcpNodelay	1	plain	runtime	-	TCP_NODELAY: a send goes out at once, not held back to join the next (Nagle's algorithm off), as Go sets it.
+const	linuxSoKeepalive	9	plain	runtime	-	SO_KEEPALIVE: a connection that stays idle is probed, and ended when its peer stops answering, as Go sets it.
+const	linuxTcpKeepidle	4	plain	runtime	-	TCP_KEEPIDLE: how many seconds a connection stays idle before its first probe.
+const	linuxTcpKeepintvl	5	plain	runtime	-	TCP_KEEPINTVL: how many seconds between the probes that go unanswered.
+const	linuxTcpKeepcnt	6	plain	runtime	-	TCP_KEEPCNT: how many probes go unanswered before the connection is ended.
+const	linuxIpprotoIpv6	41	plain	runtime	-	IPPROTO_IPV6: the level of IPv6's options.
+const	linuxIpv6V6only	0x1A	plain	runtime	-	IPV6_V6ONLY: an IPv6 socket takes IPv6 alone, not IPv4 too as mapped addresses; Go clears it on a listener of the wildcard address, so that :: is both families' wildcard.
+const	linuxIovecBytes	16	plain	runtime	-	a struct iovec: the buffer's address, then its length.
+const	linuxIovecLengthOffset	8	plain	runtime	-	where a struct iovec holds its length.
+const	linuxMsghdrBytes	56	plain	runtime	-	a struct msghdr: the peer's address and its length, the io vector and its count, the control data and its length, the flags.
+const	linuxMsghdrIovOffset	16	plain	runtime	-	where a struct msghdr holds the address of its io vector.
+const	linuxMsghdrIovlenOffset	24	plain	runtime	-	where a struct msghdr holds how many buffers its io vector has.
+const	linuxShutWrite	1	plain	runtime	-	SHUT_WR: shutdown ends the sending half, which the peer reads as the end.
+const	linuxSockaddrIn4Bytes	16	plain	runtime	-	a struct sockaddr_in: the family (16 bits), the port (16 bits, big-endian), the address (4 bytes), 8 bytes of zeros.
+const	linuxSockaddrIn6Bytes	28	plain	runtime	-	a struct sockaddr_in6: the family, the port, the flow information (32 bits), the address (16 bytes), the scope (32 bits).
+const	linuxSockaddrPortOffset	2	plain	runtime	-	where a struct sockaddr_in or sockaddr_in6 holds its port, its high byte first.
+const	linuxSockaddrIn4AddressOffset	4	plain	runtime	-	where a struct sockaddr_in holds its address.
+const	linuxSockaddrIn6AddressOffset	8	plain	runtime	-	where a struct sockaddr_in6 holds its address.
+
+# The kernel's struct sigaction: the handler, the flags, the restorer and the mask, a word each.
+const	linuxSigactionHandlerOffset	0	plain	runtime backend	-	where a struct sigaction holds the handler.
+const	linuxSigactionFlagsOffset	8	plain	runtime backend	-	where a struct sigaction holds the flags.
+const	linuxSigactionRestorerOffset	16	plain	runtime backend	-	where a struct sigaction holds the restorer, the code the handler returns through, which x86-64 requires.
+const	linuxSigactionMaskOffset	24	plain	runtime backend	-	where a struct sigaction holds the signals blocked while the handler runs.
+const	linuxSigactionBytes	32	plain	runtime backend	-	the size of a struct sigaction.
+const	linuxSignalMaskBytes	8	plain	runtime backend	-	the size of the signal mask that rt_sigaction takes.
+const	linuxFaultActionFlags	0x0C000004	plain	backend	-	SA_SIGINFO | SA_ONSTACK | SA_RESTORER: the flags of the fault handler's action, which runs on the thread's signal stack and is handed the siginfo and the context.
+const	linuxPreemptActionFlags	0x1C000004	plain	runtime	-	SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_RESTART: the flags of the preemption signal's action and of a watched interrupt's, which also has a system call that the signal broke off made again where it can be.
+const	linuxSigurg	23	plain	runtime	-	SIGURG, the signal the monitor stops a thread with, as Go's runtime does: no program of the runtime's asks for it.
+const	linuxSigUnblock	1	plain	runtime	-	SIG_UNBLOCK: rt_sigprocmask lets the signals of the set through and leaves the others as they are.
+const	linuxSigSetMask	2	plain	runtime	-	SIG_SETMASK: rt_sigprocmask makes the set the mask.
+const	linuxSigpipe	13	plain	runtime	-	SIGPIPE, which a write to a pipe with no reader sends the writing thread.
+const	linuxSigDefault	0	plain	runtime	-	SIG_DFL: the action a signal has when nothing changed it, which for SIGPIPE ends the process.
+const	linuxSigIgnore	1	plain	runtime	-	SIG_IGN: the action that drops a signal.
+# The ucontext_t that a handler is given holds the registers of the code the signal stopped.
+const	linuxUcontextSpOffset	160	plain	runtime backend	432	where a ucontext_t holds the stopped code's stack pointer.
+const	linuxUcontextPcOffset	168	plain	runtime backend	440	where a ucontext_t holds the address of the stopped code, its program counter.
+
+# A system call that fails returns -errno, a word in the last page of the address space.
+const	linuxErrnoLimit	4096	plain	runtime backend	-	one past the largest errno: a result above the word -linuxErrnoLimit is a failure.
+
+# mmap and mprotect.
+const	linuxPageBytes	4096	plain	runtime backend	-	the size of a page.
+const	linuxProtNone	0	plain	runtime backend	-	PROT_NONE: a page that faults when touched, a stack's guard.
+const	linuxProtReadWrite	3	plain	runtime backend	-	PROT_READ | PROT_WRITE.
+const	linuxMapAnonPrivate	0x22	plain	runtime backend	-	MAP_PRIVATE | MAP_ANONYMOUS: zeroed pages of no file.
+const	linuxMapNoReserve	0x4000	plain	runtime backend	-	MAP_NORESERVE: a stack's address space, committed a page at a time as it is touched.
+const	linuxMadvDontNeed	4	plain	runtime	-	MADV_DONTNEED: the kernel frees the memory of private anonymous pages, which read zero when next touched.
+const	linuxMapShared	1	plain	runtime	-	MAP_SHARED: a mapping of a file whose writes every mapping of it sees, as a shared section is mapped.
+
+# arch_prctl and clone: the thread pointer, which fs addresses, and a worker's thread.
+const	linuxArchSetFs	0x1002	plain	backend	none	ARCH_SET_FS: arch_prctl sets the base that fs addresses from.
+const	linuxCloneWorkerFlags	0x90F00	plain	backend	-	CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS: a thread of the process with the thread pointer it is given, maxon's worker flags but CLONE_CHILD_CLEARTID, since nothing waits for a worker to end.
+const	linuxCloneChildFlags	0x4111	plain	runtime	-	CLONE_VM | CLONE_VFORK | SIGCHLD, posix_spawn's and Go's: clone makes a child process that runs in the parent's memory, on its stack, while the calling thread waits until the child executes a program or exits, so that a start costs the same whatever the parent's size; the child signals the parent when it ends.
+
+# futex.
+const	linuxFutexWaitPrivate	128	plain	runtime	-	FUTEX_WAIT | FUTEX_PRIVATE_FLAG: sleep while the 32-bit word holds the value.
+const	linuxFutexWakePrivate	129	plain	runtime	-	FUTEX_WAKE | FUTEX_PRIVATE_FLAG: wake as many sleepers of the word as the value says.
+
+# The clocks.
+const	linuxClockRealtime	0	plain	runtime	-	CLOCK_REALTIME: the calendar, as the system keeps it.
+const	linuxClockMonotonic	1	plain	runtime	-	CLOCK_MONOTONIC.
+const	linuxClockThreadCpu	3	plain	runtime	-	CLOCK_THREAD_CPUTIME_ID: the CPU time of the calling thread.
+const	linuxClockBoottime	7	plain	runtime	-	CLOCK_BOOTTIME: the time since the machine booted, suspended time included.
+const	linuxTimespecBytes	16	plain	runtime	-	a timespec: the seconds, then the nanoseconds, a word each.
+const	linuxTimespecNanosOffset	8	plain	runtime	-	where a timespec holds its nanoseconds, after its seconds.
+
+# Files.
+const	linuxAtCwdNegated	100	plain	runtime	-	AT_FDCWD, -100, negated: the directory fd of a path relative to the working directory.
+const	linuxAtSymlinkNoFollow	0x100	plain	runtime	-	AT_SYMLINK_NOFOLLOW: the flag that makes newfstatat read a symbolic link itself, as lstat does.
+const	linuxAtRemoveDirectory	0x200	plain	runtime	-	AT_REMOVEDIR: the flag that makes unlinkat remove an empty directory, as rmdir does, on arm64, which has no rmdir.
+const	linuxOpenReadOnly	0x80000	plain	runtime	-	O_RDONLY | O_CLOEXEC.
+const	linuxOpenReplace	0x80241	plain	runtime	-	O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC.
+const	linuxOpenAppend	0x80441	plain	runtime	-	O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC: Go's os.OpenFile for appending, which makes the file where it is not there and writes at its end.
+const	linuxOpenCreateNew	0x800C1	plain	runtime	-	O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC: a file that must not be there, made and opened in one step.
+const	linuxOpenLock	0x80042	plain	runtime	-	O_RDWR | O_CREAT | O_CLOEXEC: the open of a file to lock, made where it is not there and never emptied, as Go's lockedfile opens one.
+const	linuxOpenReadWrite	2	plain	runtime	-	O_RDWR, without O_CLOEXEC: an fd that an execve keeps, as a standard stream is.
+const	linuxOpenSharedSegment	0xC2	plain	runtime	-	O_RDWR | O_CREAT | O_EXCL: the open of a file of /dev/shm that publishes a shared section, maxon's LinuxShmCreateFlags.
+const	linuxSharedSegmentMode	0x180	plain	runtime	-	0600: the mode of a shared section the runtime publishes, maxon's PosixSharedSegmentMode.
+const	linuxOpenCloseOnExec	0x80000	plain	runtime	-	O_CLOEXEC: an fd that an execve closes, as pipe2 takes it.
+const	linuxOpenNonblock	0x800	plain	runtime	-	O_NONBLOCK: a write that would wait writes what fits, or fails with EAGAIN.
+const	linuxFcntlGetDescriptorFlags	1	plain	runtime	-	F_GETFD: fails with EBADF for an fd that is not open.
+const	linuxFcntlSetDescriptorFlags	2	plain	runtime	-	F_SETFD: with 0, an fd that an execve keeps.
+const	linuxFcntlGetFlags	3	plain	runtime	-	F_GETFL.
+const	linuxFcntlDupCloseOnExec	1030	plain	runtime	-	F_DUPFD_CLOEXEC: a second fd of the same open file description, the lowest at or above the argument, that an execve closes.
+const	linuxRenameNoReplace	1	plain	runtime	-	RENAME_NOREPLACE: a renameat2 that fails with EEXIST where new is there.
+const	linuxOpenPath	0x280000	plain	runtime	-	O_PATH | O_CLOEXEC: an fd that names a file without opening it for reading or writing, as a path is resolved through.
+const	linuxFcntlSetFlags	4	plain	runtime	-	F_SETFL.
+const	linuxOpenDirectory	0x90000	plain	runtime	0x84000	O_RDONLY | O_DIRECTORY | O_CLOEXEC.
+const	linuxFileMode	0x1B6	plain	runtime	-	0666, which the umask narrows: the mode of a file the runtime makes.
+const	linuxExecutableFileMode	0x1ED	plain	runtime	-	0755, which the umask narrows: the mode of a file the runtime makes for FilePermission.executable.
+const	linuxDirectoryMode	0x1FF	plain	runtime	-	0777, which the umask narrows: the mode of a directory the runtime makes.
+const	linuxStatBytes	144	plain	runtime	128	the size of a struct stat.
+const	linuxStatDeviceOffset	0	plain	runtime	-	where a struct stat holds st_dev, the device of the file, on x64 and arm64: with st_ino the file's identity.
+const	linuxStatInodeOffset	8	plain	runtime	-	where a struct stat holds st_ino, the file's inode on its device, on x64 and arm64.
+const	linuxStatModeOffset	24	plain	runtime	16	where a struct stat holds st_mode, 32 bits.
+const	linuxStatSizeOffset	48	plain	runtime	-	where a struct stat holds st_size.
+const	linuxSeekCur	1	plain	runtime	-	SEEK_CUR: an lseek from the file's position, which an lseek of 0 reads.
+const	linuxStatAccessedOffset	72	plain	runtime	-	where a struct stat holds st_atim, whose first word is its seconds.
+const	linuxStatAccessedNanosOffset	80	plain	runtime	-	where a struct stat holds the nanoseconds of st_atim, whose low 32 bits are all that they use.
+const	linuxStatModifiedOffset	88	plain	runtime	-	where a struct stat holds st_mtim, whose first word is its seconds.
+const	linuxStatModifiedNanosOffset	96	plain	runtime	-	where a struct stat holds the nanoseconds of st_mtim, whose low 32 bits are all that they use.
+const	linuxStatxBytes	256	plain	runtime	-	the size of a struct statx.
+const	linuxStatxMaskOffset	0	plain	runtime	-	where a struct statx holds stx_mask, 32 bits: the fields the kernel filled.
+const	linuxStatxCreatedOffset	80	plain	runtime	-	where a struct statx holds stx_btime, whose first word is its seconds.
+const	linuxStatxCreatedNanosOffset	88	plain	runtime	-	where a struct statx holds the nanoseconds of stx_btime, 32 bits.
+const	linuxStatxBirthTime	0x800	plain	runtime	-	STATX_BTIME: asked for in the mask of a statx, and set in stx_mask when the file system records when a file was made.
+const	linuxModeTypeMask	0xF000	plain	runtime	-	S_IFMT: the bits of st_mode that say what a file is.
+const	linuxModeDirectory	0x4000	plain	runtime	-	S_IFDIR.
+const	linuxModeFifo	0x1000	plain	runtime	-	S_IFIFO: a FIFO, which an open file waits on through the event queue.
+const	linuxModeSocket	0xC000	plain	runtime	-	S_IFSOCK: a socket, which an open file waits on through the event queue.
+const	linuxModeCharacter	0x2000	plain	runtime	-	S_IFCHR: a character device, a terminal among them.
+const	linuxModeOwnerWrite	0x80	plain	runtime	-	S_IWUSR: a file without it is the read-only one of FileInfo.
+const	linuxDirentLengthOffset	16	plain	runtime	-	where a linux_dirent64 holds the length of its record, 16 bits.
+const	linuxDirentNameOffset	19	plain	runtime	-	where a linux_dirent64 holds its name, zero-terminated.
+
+# struct new_utsname (<linux/utsname.h>), which uname fills: six texts of __NEW_UTS_LEN + 1 bytes each, the same on x64 and arm64.
+const	linuxUtsnameLengthMost	64	plain	runtime	-	__NEW_UTS_LEN: the most bytes a text of a struct new_utsname holds, before its terminator; a name of that many may have been cut, which Go's os.Hostname reads from /proc instead.
+const	linuxUtsnameBytes	390	plain	runtime	-	the size of a struct new_utsname: sysname, nodename, release, version, machine and domainname, each linuxUtsnameLengthMost + 1 bytes.
+const	linuxUtsnameNodenameOffset	65	plain	runtime	-	where a struct new_utsname holds nodename, the machine's name, zero-terminated, after sysname.
+
+# struct rusage (<linux/resource.h>), which wait4 fills for the child it reaps, the same on x64 and arm64: two struct timevals, then
+# ru_maxrss, which Linux counts in KiB (macOS in bytes). A struct timeval holds its seconds and its microseconds in 64 bits each.
+const	linuxRusageBytes	144	plain	runtime	-	the size of a struct rusage: the two times, then fourteen longs.
+const	linuxRusageUserOffset	0	plain	runtime	-	where a struct rusage holds ru_utime, the user CPU time, whose first word is its seconds.
+const	linuxRusageSystemOffset	16	plain	runtime	-	where a struct rusage holds ru_stime, the system CPU time, whose first word is its seconds.
+const	linuxRusageMaxRssOffset	32	plain	runtime	-	where a struct rusage holds ru_maxrss, the largest resident set the child had, in KiB.
+const	linuxRusageMaxRssUnitBytes	1024	plain	runtime	-	the bytes in a unit of ru_maxrss.
+const	linuxTimevalMicrosOffset	8	plain	runtime	-	where a struct timeval holds tv_usec, after tv_sec, 64 bits.
+
+# The auxiliary vector (<linux/auxvec.h>) the kernel puts after the environment on the stack, a pair of words each, ended by AT_NULL:
+# the system's units, which the listing of the processes converts /proc's pages and clock ticks by.
+const	linuxAtPagesz	6	plain	runtime	-	AT_PAGESZ: the system's page size in bytes, the unit of the resident memory of /proc/<pid>/stat.
+const	linuxAtClktck	17	plain	runtime	-	AT_CLKTCK: the frequency of times() and of the clock ticks of /proc/<pid>/stat (USER_HZ).
+
+# The errors told apart, and the signals.
+const	linuxEperm	1	plain	runtime	-	EPERM.
+const	linuxEnoent	2	plain	runtime	-	ENOENT.
+const	linuxEsrch	3	plain	runtime	-	ESRCH: a signal to a process or a group that has no member left.
+const	linuxEbadf	9	plain	runtime	-	EBADF: an fd that is not open.
+const	linuxRlimitNofile	7	plain	runtime	-	RLIMIT_NOFILE: the limit of the fds a process may have open, a struct rlimit of the soft limit then the hard one, 64 bits each.
+const	linuxEintr	4	plain	runtime	-	EINTR: a call that a signal broke off, which is made again.
+const	linuxEnxio	6	plain	runtime	-	ENXIO: an open for writing with O_NONBLOCK of a FIFO that no reader has open.
+const	linuxEagain	11	plain	runtime	-	EAGAIN.
+const	linuxEnosys	38	plain	runtime	-	ENOSYS: a system call the kernel does not have.
+const	linuxEacces	13	plain	runtime	-	EACCES.
+const	linuxEbusy	16	plain	runtime	-	EBUSY.
+const	linuxEexist	17	plain	runtime	-	EEXIST.
+const	linuxEnotdir	20	plain	runtime	-	ENOTDIR.
+const	linuxEisdir	21	plain	runtime	-	EISDIR.
+const	linuxEtxtbsy	26	plain	runtime	-	ETXTBSY.
+const	linuxEnotempty	39	plain	runtime	-	ENOTEMPTY.
+const	linuxEpipe	32	plain	runtime	-	EPIPE: a write to a pipe whose reader has closed it.
+const	linuxEfault	14	plain	runtime	-	EFAULT: an address the kernel cannot reach, which accept refuses for good.
+const	linuxEinval	22	plain	runtime	-	EINVAL: an accept of a socket that is not listening, refused for good.
+const	linuxEnotsock	88	plain	runtime	-	ENOTSOCK: an accept of an fd that is not a socket, refused for good.
+const	linuxEconnaborted	103	plain	runtime	-	ECONNABORTED: a connection that ended before accept took it, which accept passes over.
+const	linuxEisconn	106	plain	runtime	-	EISCONN: a connect of a socket that is connected.
+const	linuxEalready	114	plain	runtime	-	EALREADY: a connect while one is in progress.
+const	linuxEinprogress	115	plain	runtime	-	EINPROGRESS: a non-blocking connect that has started and not ended.
+const	linuxSigkill	9	plain	runtime	-	SIGKILL.
+const	linuxSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do.
+const	linuxSigint	2	plain	runtime	-	SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
+const	linuxSigstop	19	plain	runtime	-	SIGSTOP, whose action cannot be changed.
+const	linuxSigcont	18	plain	runtime	-	SIGCONT, whose default action, past continuing a stopped process, is to ignore it.
+const	linuxSigwinch	28	plain	runtime	-	SIGWINCH, whose default action is to ignore it.
+const	linuxSigchld	17	plain	runtime	-	SIGCHLD, which the runtime's waits for children are told by: no watch may take it.
+const	linuxSigsegv	11	plain	runtime	-	SIGSEGV, which the fault handler takes: no watch may take it.
+const	linuxSigbus	7	plain	runtime	-	SIGBUS, which the fault handler takes: no watch may take it.
+const	linuxSigfpe	8	plain	runtime	-	SIGFPE, which the fault handler takes: no watch may take it.
+const	linuxLastSignal	64	plain	runtime	-	the last signal's number, SIGRTMAX: the signals are 1 to it.
+
+# The calls the runtime makes on the arm64 kernel in place of those it lacks, and the flags only it uses.
+arm64	linuxSysMkdirat	34	plain	runtime	mkdirat(directory fd, path, mode).
+arm64	linuxSysUnlinkat	35	plain	runtime	unlinkat(directory fd, path, flags), which with no flags refuses a directory.
+arm64	linuxSysEpollPwait	22	plain	runtime	epoll_pwait(epoll fd, events, most events, timeout in milliseconds, signal mask, size of the mask).
+arm64	linuxCloneThreadFlags	0xD0F00	plain	backend	the worker's flags with CLONE_SYSVSEM, glibc's flags of a thread: the thread shares the undo list of System V semaphores, which no thread of the runtime has.
+
+# macOS's numbers that the runtime's macOS source and the entry stub pass to libSystem, which every program on macOS reaches the
+# system through: Apple's system calls are not a stable interface. Each is the value of arm64 macOS's headers (<sys/fcntl.h>,
+# <sys/stat.h>, <sys/dirent.h>, <sys/errno.h>, <sys/signal.h>, <sys/_types/_ucontext64.h>, <arm/_mcontext.h>, <sys/event.h>,
+# <pthread/pthread_impl.h>, <spawn.h>), under maxon's name where its Darwin runtime has one
+# (Targets/Arm64/Arm64DarwinRuntime.maxon, Arm64FaultRuntime.maxon).
+# The clocks.
+const	macosClockRealtime	0	plain	runtime	-	CLOCK_REALTIME: the calendar, as the system keeps it.
+const	macosClockMonotonic	6	plain	runtime	-	CLOCK_MONOTONIC: the time since the machine booted, sleep included.
+const	macosClockThreadCpu	16	plain	runtime	-	CLOCK_THREAD_CPUTIME_ID: the CPU time of the calling thread.
+const	macosClockUptimeRaw	8	plain	runtime	-	CLOCK_UPTIME_RAW: clock_gettime_nsec_np's monotonic clock, which stands still while the machine sleeps, as Linux's CLOCK_MONOTONIC does.
+const	macosTimespecBytes	16	plain	runtime	-	a timespec: the seconds, then the nanoseconds, a word each.
+
+# mmap and mprotect.
+const	macosPageBytes	16384	plain	runtime backend	-	the size of a page of arm64 macOS, which mprotect works in.
+const	macosProtNone	0	plain	runtime backend	-	PROT_NONE: a page that faults when touched, a stack's guard.
+const	macosProtReadWrite	3	plain	runtime backend	-	PROT_READ | PROT_WRITE.
+const	macosMapAnonPrivate	0x1002	plain	runtime backend	-	MAP_ANON | MAP_PRIVATE: zeroed pages of no file.
+const	macosMapNoReserve	0x40	plain	runtime backend	-	MAP_NORESERVE: a stack's address space, committed a page at a time as it is touched.
+const	macosMapFixed	0x10	plain	runtime	-	MAP_FIXED: the mapping replaces what is at the address it is given.
+const	macosMapShared	1	plain	runtime	-	MAP_SHARED: a mapping of an object whose writes every mapping of it sees, as a shared section is mapped.
+
+# Files.
+const	macosOpenReadOnly	0x1000000	plain	runtime	-	O_RDONLY | O_CLOEXEC.
+const	macosOpenEventOnly	0x1008000	plain	runtime	-	O_EVTONLY | O_CLOEXEC: an fd that names a file for its events alone, asking no access to read it, as a path is resolved through.
+const	macosOpenReadWrite	2	plain	runtime	-	O_RDWR, without O_CLOEXEC: an fd that an exec keeps, as a standard stream is.
+const	macosOpenReplace	0x1000601	plain	runtime	-	O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC.
+const	macosOpenAppend	0x1000209	plain	runtime	-	O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC: Go's os.OpenFile for appending, which makes the file where it is not there and writes at its end.
+const	macosOpenCreateNew	0x1000A01	plain	runtime	-	O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC: a file that must not be there, made and opened in one step.
+const	macosOpenLock	0x1000202	plain	runtime	-	O_RDWR | O_CREAT | O_CLOEXEC: the open of a file to lock, made where it is not there and never emptied, as Go's lockedfile opens one.
+const	macosOpenSharedSegment	0xA02	plain	runtime	-	O_RDWR | O_CREAT | O_EXCL: the shm_open that publishes a shared section, maxon's DarwinShmCreateFlags.
+const	macosSharedSegmentMode	0x180	plain	runtime	-	0600: the mode of a shared section the runtime publishes, maxon's PosixSharedSegmentMode.
+const	macosFileMode	0x1B6	plain	runtime	-	0666, which the umask narrows: the mode of a file the runtime makes.
+const	macosExecutableFileMode	0x1ED	plain	runtime	-	0755, which the umask narrows: the mode of a file the runtime makes for FilePermission.executable.
+const	macosDirectoryMode	0x1FF	plain	runtime	-	0777, which the umask narrows: the mode of a directory the runtime makes.
+const	macosPathBytes	1024	plain	runtime	-	PATH_MAX, the longest path libSystem gives back, with its terminator.
+const	macosStatBytes	144	plain	runtime	-	the size of a struct stat, whose inode is 64 bits on arm64.
+const	macosStatDeviceOffset	0	plain	runtime	-	where a struct stat holds st_dev, the device of the file, 32 bits: with st_ino the file's identity.
+const	macosStatInodeOffset	8	plain	runtime	-	where a struct stat holds st_ino, the file's inode on its device, 64 bits.
+const	macosStatModeOffset	4	plain	runtime	-	where a struct stat holds st_mode, 16 bits.
+const	macosStatAccessedOffset	32	plain	runtime	-	where a struct stat holds st_atimespec, whose first word is its seconds.
+const	macosStatAccessedNanosOffset	40	plain	runtime	-	where a struct stat holds the nanoseconds of st_atimespec, whose low 32 bits are all that they use.
+const	macosStatModifiedOffset	48	plain	runtime	-	where a struct stat holds st_mtimespec, whose first word is its seconds.
+const	macosStatModifiedNanosOffset	56	plain	runtime	-	where a struct stat holds the nanoseconds of st_mtimespec, whose low 32 bits are all that they use.
+const	macosStatCreatedOffset	80	plain	runtime	-	where a struct stat holds st_birthtimespec, the time the file was made, whose first word is its seconds.
+const	macosStatCreatedNanosOffset	88	plain	runtime	-	where a struct stat holds the nanoseconds of st_birthtimespec, whose low 32 bits are all that they use.
+const	macosStatSizeOffset	96	plain	runtime	-	where a struct stat holds st_size.
+const	macosTimespecNanosOffset	8	plain	runtime	-	where a timespec holds its nanoseconds, after its seconds.
+const	macosAtCwdNegated	2	plain	runtime	-	AT_FDCWD, -2, negated: the directory fd of a path relative to the working directory.
+const	macosModeTypeMask	0xF000	plain	runtime	-	S_IFMT: the bits of st_mode that say what a file is.
+const	macosModeDirectory	0x4000	plain	runtime	-	S_IFDIR.
+const	macosModeSocket	0xC000	plain	runtime	-	S_IFSOCK: a socket, which an open file waits on through the event queue.
+const	macosModeCharacter	0x2000	plain	runtime	-	S_IFCHR: a character device, a terminal among them.
+const	macosModeFifo	0x1000	plain	runtime	-	S_IFIFO: a FIFO, whose reads do not wait on the event queue and are made non-blocking.
+const	macosModeOwnerWrite	0x80	plain	runtime	-	S_IWUSR: a file without it is the read-only one of FileInfo.
+const	macosEpipe	32	plain	runtime	-	EPIPE: a write to a pipe whose reader has closed it.
+const	macosFcntlGetFlags	3	plain	runtime	-	F_GETFL.
+const	macosFcntlSetFlags	4	plain	runtime	-	F_SETFL.
+const	macosFcntlGetFd	1	plain	runtime	-	F_GETFD: fails with EBADF for an fd that is not open.
+const	macosFcntlSetFd	2	plain	runtime	-	F_SETFD.
+const	macosFdCloexec	1	plain	runtime	-	FD_CLOEXEC: an fd that an exec closes.
+const	macosOpenNonblock	4	plain	runtime	-	O_NONBLOCK: a write that would wait writes what fits, or fails with EAGAIN.
+const	macosOpenAccessMask	3	plain	runtime	-	O_ACCMODE: the bits of an fd's status flags that say whether it reads, writes or both.
+const	macosOpenReadAccess	0	plain	runtime	-	O_RDONLY: the access of an fd opened only to read.
+const	macosPollIn	1	plain	runtime	-	POLLIN: a struct pollfd's event of data to read.
+const	macosFcntlFullFsync	51	plain	runtime	-	F_FULLFSYNC: the file's data written to the device and the device's own cache flushed, which fsync does not promise on macOS.
+const	macosFcntlGetPath	50	plain	runtime	-	F_GETPATH: the path an fd names, written into a buffer of MAXPATHLEN bytes.
+const	macosRenameExclusive	4	plain	runtime	-	RENAME_EXCL: a renamex_np that fails with EEXIST where the destination is there.
+const	macosDirentNameOffset	21	plain	runtime	-	where a struct dirent that readdir gives holds its name, zero-terminated, after d_ino, d_seekoff, d_reclen, d_namlen and d_type.
+
+# struct rusage (<sys/resource.h>), which wait4 fills for the child it reaps: two struct timevals, then ru_maxrss, which macOS counts in
+# bytes (Linux in KiB). A struct timeval holds its seconds in 64 bits and its microseconds in 32, with 4 bytes of padding after.
+const	macosRusageBytes	144	plain	runtime	-	the size of a struct rusage: the two times, then fourteen longs.
+const	macosRusageUserOffset	0	plain	runtime	-	where a struct rusage holds ru_utime, the user CPU time, whose first word is its seconds.
+const	macosRusageSystemOffset	16	plain	runtime	-	where a struct rusage holds ru_stime, the system CPU time, whose first word is its seconds.
+const	macosRusageMaxRssOffset	32	plain	runtime	-	where a struct rusage holds ru_maxrss, the largest resident set the child had, in bytes.
+const	macosTimevalMicrosOffset	8	plain	runtime	-	where a struct timeval holds tv_usec, 32 bits, after tv_sec.
+
+# The errors told apart, which a call that fails leaves in errno.
+const	macosEperm	1	plain	runtime	-	EPERM.
+const	macosEnoent	2	plain	runtime	-	ENOENT.
+const	macosEsrch	3	plain	runtime	-	ESRCH: a kevent of EVFILT_PROC for a process that has ended or is ending, which the filter cannot watch, and a signal to a process or a group that has no member left.
+const	macosEintr	4	plain	runtime	-	EINTR: a call that a signal broke off, which is made again.
+const	macosEbadf	9	plain	runtime	-	EBADF: an fd that is not open.
+const	macosEnomem	12	plain	runtime	-	ENOMEM: what proc_pidinfo leaves for a buffer too small for the path of PROC_PIDPATHINFO, with 0 as its result like a success.
+const	macosRlimitNofile	8	plain	runtime	-	RLIMIT_NOFILE: the limit of the fds a process may have open, a struct rlimit of the soft limit then the hard one, 64 bits each.
+const	macosEacces	13	plain	runtime	-	EACCES.
+
+# proc_pidinfo's PROC_PIDTASKINFO (<sys/proc_info.h>: struct proc_taskinfo) of one process, which the listing reads for the figures
+# kern.proc.all does not give: its CPU times are in the units of mach_absolute_time, whose frequency hw.tbfrequency says. The system
+# refuses it for another user's process.
+const	macosProcPidTaskInfo	4	plain	runtime	-	PROC_PIDTASKINFO: the flavor of proc_pidinfo that gives a struct proc_taskinfo.
+const	macosProcTaskInfoBytes	96	plain	runtime	-	the size of a struct proc_taskinfo, which a successful proc_pidinfo of the flavor returns.
+const	macosTaskInfoResidentOffset	8	plain	runtime	-	where a struct proc_taskinfo holds pti_resident_size, in bytes.
+const	macosTaskInfoUserOffset	16	plain	runtime	-	where a struct proc_taskinfo holds pti_total_user, in mach absolute time units.
+const	macosTaskInfoSystemOffset	24	plain	runtime	-	where a struct proc_taskinfo holds pti_total_system, in mach absolute time units.
+const	macosTaskInfoThreadsOffset	84	plain	runtime	-	where a struct proc_taskinfo holds pti_threadnum, 32 bits.
+const	macosTaskInfoVirtualOffset	0	plain	runtime	-	where a struct proc_taskinfo holds pti_virtual_size, in bytes.
+
+# proc_pidinfo's PROC_PIDTBSDINFO (<sys/proc_info.h>: struct proc_bsdinfo), which the system refuses (EPERM) for a process of another
+# user: its state, its owner and the time it started, as kern.proc.all gives them; and PROC_PIDPATHINFO, which proc_pidpath is (a zeroed buffer that the
+# system fills with the path of the executable, at most PROC_PIDPATHINFO_MAXSIZE bytes).
+const	macosProcPidBsdInfo	3	plain	runtime	-	PROC_PIDTBSDINFO: the flavor of proc_pidinfo that gives a struct proc_bsdinfo.
+const	macosProcBsdInfoBytes	136	plain	runtime	-	the size of a struct proc_bsdinfo, which a successful proc_pidinfo of the flavor returns.
+const	macosBsdInfoStatusOffset	4	plain	runtime	-	where a struct proc_bsdinfo holds pbi_status, 32 bits: the process's state, as kern.proc.all's.
+const	macosBsdInfoUidOffset	20	plain	runtime	-	where a struct proc_bsdinfo holds pbi_uid, 32 bits: the user that owns the process.
+const	macosBsdInfoStartSecondsOffset	120	plain	runtime	-	where a struct proc_bsdinfo holds pbi_start_tvsec, since 1970.
+const	macosBsdInfoStartMicrosOffset	128	plain	runtime	-	where a struct proc_bsdinfo holds pbi_start_tvusec, the microseconds after the seconds.
+const	macosProcPidPathInfo	11	plain	runtime	-	PROC_PIDPATHINFO: the flavor of proc_pidinfo that gives the path of the process's executable.
+const	macosProcPidPathInfoMaxBytes	4096	plain	runtime	-	PROC_PIDPATHINFO_MAXSIZE: the most bytes of a path that the flavor takes.
+const	macosEbusy	16	plain	runtime	-	EBUSY.
+const	macosEexist	17	plain	runtime	-	EEXIST.
+const	macosEnotdir	20	plain	runtime	-	ENOTDIR.
+const	macosEisdir	21	plain	runtime	-	EISDIR.
+const	macosEtxtbsy	26	plain	runtime	-	ETXTBSY.
+const	macosEagain	35	plain	runtime	-	EAGAIN.
+const	macosEnotempty	66	plain	runtime	-	ENOTEMPTY.
+const	macosEnotsup	45	plain	runtime	-	ENOTSUP: a file system that has no F_FULLFSYNC, whose sync is made by fsync.
+const	flockShared	1	plain	runtime	-	LOCK_SH of flock, the same on Linux and macOS: a lock that other shared ones share.
+const	flockExclusive	2	plain	runtime	-	LOCK_EX of flock, the same on Linux and macOS: a lock that keeps every other one out.
+const	flockNonblocking	4	plain	runtime	-	LOCK_NB of flock, the same on Linux and macOS: a lock that another holds fails with EWOULDBLOCK (EAGAIN) rather than waiting.
+const	flockUnlock	8	plain	runtime	-	LOCK_UN of flock, the same on Linux and macOS: the lock given up.
+
+const	macosEfault	14	plain	runtime	-	EFAULT: an address the kernel cannot reach, which accept refuses for good.
+const	macosEinval	22	plain	runtime	-	EINVAL: an accept of a socket that is not listening, refused for good.
+const	macosEinprogress	36	plain	runtime	-	EINPROGRESS: a non-blocking connect that has started and not ended.
+const	macosEalready	37	plain	runtime	-	EALREADY: a connect while one is in progress.
+const	macosEnotsock	38	plain	runtime	-	ENOTSOCK: an accept of an fd that is not a socket, refused for good.
+const	macosEconnaborted	53	plain	runtime	-	ECONNABORTED: a connection that ended before accept took it, which accept passes over.
+const	macosEisconn	56	plain	runtime	-	EISCONN: a connect of a socket that is connected.
+
+# Sockets (<sys/socket.h>, <netinet/in.h>, <netinet/tcp.h>).
+const	macosAfInet	2	plain	runtime	-	AF_INET, the family of a struct sockaddr_in, the byte after its length.
+const	macosAfInet6	30	plain	runtime	-	AF_INET6, the family of a struct sockaddr_in6.
+const	macosSockStream	1	plain	runtime	-	SOCK_STREAM: a TCP socket of the family.
+const	macosSolSocket	0xFFFF	plain	runtime	-	SOL_SOCKET: the level of a socket's own options.
+const	macosSoReuseaddr	4	plain	runtime	-	SO_REUSEADDR: a listener may bind a port that a connection of an earlier one still holds in TIME_WAIT, as Go sets it on every listener.
+const	macosSoError	0x1007	plain	runtime	-	SO_ERROR: the error a socket has pending, which reading clears: a non-blocking connect's outcome.
+const	macosIpprotoTcp	6	plain	runtime	-	IPPROTO_TCP: the level of TCP's options.
+const	macosTcpNodelay	1	plain	runtime	-	TCP_NODELAY: a send goes out at once, not held back to join the next (Nagle's algorithm off), as Go sets it.
+const	macosIovecBytes	16	plain	runtime	-	a struct iovec: the buffer's address, then its length, which writev reads.
+const	macosIovecLengthOffset	8	plain	runtime	-	where a struct iovec holds its length.
+const	macosSeekCur	1	plain	runtime	-	SEEK_CUR: an lseek from the file's position, which an lseek of 0 reads and sendfile does not move.
+const	macosSoKeepalive	8	plain	runtime	-	SO_KEEPALIVE: a connection that stays idle is probed, and ended when its peer stops answering, as Go sets it.
+const	macosTcpKeepalive	0x10	plain	runtime	-	TCP_KEEPALIVE: how many seconds a connection stays idle before its first probe, Linux's TCP_KEEPIDLE.
+const	macosTcpKeepintvl	0x101	plain	runtime	-	TCP_KEEPINTVL: how many seconds between the probes that go unanswered.
+const	macosTcpKeepcnt	0x102	plain	runtime	-	TCP_KEEPCNT: how many probes go unanswered before the connection is ended.
+const	macosIpprotoIpv6	41	plain	runtime	-	IPPROTO_IPV6: the level of IPv6's options.
+const	macosIpv6V6only	0x1B	plain	runtime	-	IPV6_V6ONLY: an IPv6 socket takes IPv6 alone, not IPv4 too as mapped addresses; Go clears it on a listener of the wildcard address, so that :: is both families' wildcard.
+const	macosShutWrite	1	plain	runtime	-	SHUT_WR: shutdown ends the sending half, which the peer reads as the end.
+const	macosSockaddrIn4Bytes	16	plain	runtime	-	a struct sockaddr_in: its length (a byte), the family (a byte), the port (16 bits, big-endian), the address (4 bytes), 8 bytes of zeros.
+const	macosSockaddrIn6Bytes	28	plain	runtime	-	a struct sockaddr_in6: its length, the family, the port, the flow information (32 bits), the address (16 bytes), the scope (32 bits).
+const	macosSockaddrFamilyOffset	1	plain	runtime	-	where a struct sockaddr_in or sockaddr_in6 holds its family, the byte after the byte of its length.
+const	macosSockaddrPortOffset	2	plain	runtime	-	where a struct sockaddr_in or sockaddr_in6 holds its port, its high byte first.
+const	macosSockaddrIn4AddressOffset	4	plain	runtime	-	where a struct sockaddr_in holds its address.
+const	macosSockaddrIn6AddressOffset	8	plain	runtime	-	where a struct sockaddr_in6 holds its address.
+const	macosAddrinfoBytes	48	plain	runtime	-	a struct addrinfo: ai_flags, ai_family, ai_socktype, ai_protocol (32 bits each), ai_addrlen (32 bits, then 4 of padding), ai_canonname, ai_addr and ai_next.
+const	macosAddrinfoFamilyOffset	4	plain	runtime	-	where a struct addrinfo holds ai_family, 32 bits.
+const	macosAddrinfoSocktypeOffset	8	plain	runtime	-	where a struct addrinfo holds ai_socktype, 32 bits.
+const	macosAddrinfoAddrOffset	32	plain	runtime	-	where a struct addrinfo holds ai_addr, the address of its sockaddr: after ai_canonname, which BSD puts first.
+
+# The signals, and the struct sigaction of libSystem's sigaction, which supplies the trampoline a handler returns
+# through itself: the handler, the mask and the flags, 16 bytes.
+const	macosSigfpe	8	plain	runtime backend	-	SIGFPE.
+const	macosSigkill	9	plain	runtime	-	SIGKILL.
+const	macosSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do.
+const	macosSigint	2	plain	runtime	-	SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
+const	macosSigstop	17	plain	runtime	-	SIGSTOP, whose action cannot be changed.
+const	macosSigchld	20	plain	runtime	-	SIGCHLD, which the runtime's waits for children are told by: no watch may take it.
+const	macosSigcont	19	plain	runtime	-	SIGCONT, whose default action, past continuing a stopped process, is to ignore it.
+const	macosSigio	23	plain	runtime	-	SIGIO, whose default action is to ignore it.
+const	macosSigwinch	28	plain	runtime	-	SIGWINCH, whose default action is to ignore it.
+const	macosSiginfo	29	plain	runtime	-	SIGINFO, whose default action is to ignore it.
+const	macosLastSignal	31	plain	runtime	-	the last signal's number: the signals are 1 to it, a bit each of a 32-bit sigset_t.
+const	macosSigbus	10	plain	runtime backend	-	SIGBUS: an access a mapped page refuses, which a stack's guard page gives.
+const	macosSigsegv	11	plain	runtime backend	-	SIGSEGV.
+const	macosSigurg	16	plain	runtime	-	SIGURG, the signal the monitor stops a thread with, as Go's runtime does: no program of the runtime's asks for it.
+const	macosSigUnblock	2	plain	runtime	-	SIG_UNBLOCK: pthread_sigmask lets the signals of the set, a 32-bit sigset_t, through and leaves the others as they are.
+const	macosSigpipe	13	plain	runtime	-	SIGPIPE, which a write to a pipe with no reader sends the writing thread.
+const	macosSigDefault	0	plain	runtime	-	SIG_DFL: the action a signal has when nothing changed it, which for SIGPIPE ends the process.
+const	macosSigIgnore	1	plain	runtime	-	SIG_IGN: the action that drops a signal.
+const	macosFpeIntegerOverflow	8	plain	backend	-	FPE_INTOVF: the si_code of a SIGFPE of an integer overflow.
+const	macosSigactionHandlerOffset	0	plain	runtime backend	-	where a struct sigaction holds the handler.
+const	macosSigactionMaskOffset	8	plain	runtime backend	-	where a struct sigaction holds the signals blocked while the handler runs, 32 bits.
+const	macosSigactionFlagsOffset	12	plain	runtime backend	-	where a struct sigaction holds the flags, 32 bits.
+const	macosSigactionBytes	16	plain	runtime backend	-	the size of a struct sigaction.
+const	macosFaultActionFlags	0x41	plain	backend	-	SA_SIGINFO | SA_ONSTACK: the flags of the fault handler's action, which runs on the thread's signal stack and is handed the siginfo and the context.
+const	macosPreemptActionFlags	0x43	plain	runtime	-	SA_SIGINFO | SA_ONSTACK | SA_RESTART: the flags of the preemption signal's action and of a watched interrupt's, which also has a call that the signal broke off made again where it can be.
+const	macosSiginfoCodeOffset	8	plain	backend	-	where a siginfo_t holds si_code, 32 bits.
+const	macosSiginfoAddressOffset	24	plain	backend	-	where a siginfo_t holds si_addr, the address a fault was at, after six 32-bit fields.
+const	macosStackSpOffset	0	plain	backend	-	where a stack_t holds ss_sp, the lowest address of the stack.
+const	macosStackSizeOffset	8	plain	backend	-	where a stack_t holds ss_size.
+const	macosStackFlagsOffset	16	plain	backend	-	where a stack_t holds ss_flags, 32 bits.
+const	macosStackRecordBytes	24	plain	backend	-	the size of a stack_t.
+# The ucontext_t a handler is given holds a pointer to the registers of the code the signal stopped.
+const	macosUcontextMcontextOffset	48	plain	runtime backend	-	where a ucontext_t holds uc_mcontext, the address of the stopped code's registers, after uc_onstack, uc_sigmask, uc_stack, uc_link and uc_mcsize.
+const	macosMcontextSpOffset	0x108	plain	runtime backend	-	where an mcontext64 holds the stopped code's stack pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
+const	macosMcontextPcOffset	0x110	plain	runtime backend	-	where an mcontext64 holds the address of the stopped code, its program counter.
+
+# kqueue: a struct kevent, and the user event that the event queue's wait is broken off and an event entry signalled by.
+const	macosKeventBytes	32	plain	runtime	-	the size of a struct kevent: ident, filter (16 bits), flags (16 bits), fflags (32 bits), data and udata.
+const	macosKeventFilterOffset	8	plain	runtime	-	where a struct kevent holds its filter, 16 bits.
+const	macosKeventFlagsOffset	10	plain	runtime	-	where a struct kevent holds its flags, 16 bits.
+const	macosKeventFflagsOffset	12	plain	runtime	-	where a struct kevent holds the flags of its filter, 32 bits.
+const	macosKeventUdataOffset	24	plain	runtime	-	where a struct kevent holds udata, the word it is reported with.
+const	macosEvfiltUser	0xFFF6	plain	runtime	-	EVFILT_USER, -10 in 16 bits: an event that a kevent call triggers, of no fd.
+const	macosEvAddClear	0x21	plain	runtime	-	EV_ADD | EV_CLEAR: registers an event that its report resets, so it is reported once for any number of triggers before it.
+const	macosEvDelete	0x2	plain	runtime	-	EV_DELETE: takes an event off the kqueue.
+const	macosEvfiltRead	0xFFFF	plain	runtime	-	EVFILT_READ, -1 in 16 bits: an event of an fd that has something to read.
+const	macosEvfiltWrite	0xFFFE	plain	runtime	-	EVFILT_WRITE, -2 in 16 bits: an event of an fd that has room to write.
+const	macosEvfiltProc	0xFFFB	plain	runtime	-	EVFILT_PROC, -5 in 16 bits: an event of a process, of the kinds its fflags ask for.
+const	macosNoteExit	0x80000000	plain	runtime	-	NOTE_EXIT: the fflags of EVFILT_PROC that ask for the process's exit.
+const	macosNoteTrigger	0x1000000	plain	runtime	-	NOTE_TRIGGER: the fflags that trigger a user event.
+
+# Threads and parking.
+const	macosPthreadAttrBytes	64	plain	runtime	-	the size of a pthread_attr_t.
+const	macosPthreadMutexBytes	64	plain	runtime	-	the size of a pthread_mutex_t.
+const	macosPthreadCondBytes	48	plain	runtime	-	the size of a pthread_cond_t.
+const	macosScNprocessorsOnln	58	plain	runtime	-	_SC_NPROCESSORS_ONLN: sysconf's count of the processors online.
+
+# posix_spawn.
+const	macosSpawnObjectBytes	8	plain	runtime	-	the size of a posix_spawn_file_actions_t and of a posix_spawnattr_t, each the address of what the init call allocates.
+const	macosSpawnCloexecDefault	0x4000	plain	runtime	-	POSIX_SPAWN_CLOEXEC_DEFAULT: the child has only the fds the file actions give it, so no other run's pipe stays open in it.
+const	macosSpawnSetPgroup	0x2	plain	runtime	-	POSIX_SPAWN_SETPGROUP: the child joins the process group that posix_spawnattr_setpgroup names, 0 being a group of its own.
+const	macosSpawnSetSigdef	0x4	plain	runtime	-	POSIX_SPAWN_SETSIGDEF: the child gets the default action of each signal of the set that posix_spawnattr_setsigdefault names.
+const	macosSpawnSetSid	0x400	plain	runtime	-	POSIX_SPAWN_SETSID: the child leads a new session, and a process group of its own, with no controlling terminal.
+
+# The layout of an event entry, in the order of its words. An entry is what a green thread waits on in the event queue (a system
+# handle registered with it, eventRegister, or a user event, eventUserNew), with a state word for each way it is waited on,
+# reading and writing, readied by an event or a completion whose key is the entry. Windows' operations are overlapped, so its
+# entry holds the OVERLAPPED of each mode (and, for a socket, the memory of its poll of AFD); on Linux and macOS the system
+# holds nothing of an operation and the entry is its words alone.
+#
+# The runtime makes entries a block of the page heap at a time (entryBlockMake), so an entry starts at a multiple of its size
+# and shares no cache line with a record of another kind. Its size is a whole number of lines of 64 bytes, the cache line of x64
+# and of the arm64 Linux machines, so the entries of two connections share a line only where a line is wider than that (Apple's
+# cores', 128 bytes). The words that are written while a connection is in use (the two state words, which the poller and the
+# green threads write, the kind the poller reads, the waiters' count and the closing flag) are the first seven, so they share
+# the first line, and on Windows the OVERLAPPEDs, which the system writes as an operation completes, are on the lines after it.
+entry	entryReadStateOffset	0	0	where an event entry holds the state of a wait to read, or of a user event: the green thread that waits, eventQueued once an event came that no wait has taken, or what claimed the wake of the waiter (a deadline, a close, a cancel), exchanged atomically.
+entry	entryHandleOffset	1	1	where an event entry holds its handle: the fd or the HANDLE registered, or for a user event the eventfd that signals it, on Linux, and the kqueue whose user event of the entry signals it, on macOS.
+entry	entryWriteStateOffset	2	2	where an event entry holds the state of a wait to write, as entryReadStateOffset's.
+entry	entryKindOffset	3	3	where an event entry holds what it is: free, a user event, or a handle.
+entry	entryClosingOffset	4	4	where an event entry holds 1 once it is evicted, so its waits end and a wait after ends at once.
+entry	entryWaitingOffset	5	5	where an event entry holds how many green threads are in a wait on it, stepped atomically: a close waits until none is.
+entry	entryLinkOffset	6	6	where a free event entry holds the next of the scheduler's free list, and an entry of a wait for an open process's end the next of the entries that the open process lists (process.maxon's waiterAdd).
+entry	entryReadOverlappedOffset	7	-	where an event entry holds the OVERLAPPED of a read of its handle, four words, whose completion readies the wait to read; only Windows' entry has it.
+entry	entryWriteOverlappedOffset	11	-	where an event entry holds the OVERLAPPED of a write of its handle, four words, whose completion readies the wait to write; only Windows' entry has it.
+entry	entryOrphanOffset	15	7	where a process's event entry holds the pid of the child whose exit it is watched for by no green thread (0 for none): the take of its event reaps the child and gives the entry back, and whoever exchanges the word to 0 first owns that. Other kinds of entry use the word for what they hold: on Windows a handle's entry says in it which of its modes has an operation in flight, and a socket's entry holds its base handle.
+entry	eventEntryBytes	16	8	the size of an event entry: two lines on Windows, one on Linux and macOS.
+
+# The libSystem functions a macOS executable may call. A name missing here is found by the test of gen/abi rather than by a
+# panic at link time.
+import	_exit	-
+import	write	-
+import	writev	-
+import	sendfile	-
+import	lseek	-
+import	read	-
+import	open	2
+import	close	-
+import	fcntl	2
+import	fstat	-
+import	stat	-
+import	lstat	-
+import	readlink	-
+import	utimensat	-
+import	mmap	-
+import	munmap	-
+import	mprotect	-
+import	getpid	-
+import	getpriority	-
+import	setpriority	-
+import	getcwd	-
+import	clock_gettime_nsec_np	-
+import	nanosleep	-
+import	__error	-
+import	rename	-
+import	renamex_np	-
+import	fsync	-
+import	flock	-
+import	unlink	-
+import	mkdir	-
+import	rmdir	-
+import	opendir	-
+import	readdir	-
+import	closedir	-
+import	_NSGetExecutablePath	-
+import	realpath	-
+import	free	-
+import	sysconf	-
+import	getentropy	-
+import	sched_yield	-
+import	pthread_attr_init	-
+import	pthread_attr_setstacksize	-
+import	pthread_attr_destroy	-
+import	pthread_create	-
+import	pthread_key_create	-
+import	pthread_setspecific	-
+import	pthread_self	-
+import	pthread_kill	-
+import	pthread_sigmask	-
+import	pthread_mutex_init	-
+import	pthread_mutex_lock	-
+import	pthread_mutex_unlock	-
+import	pthread_cond_init	-
+import	pthread_cond_wait	-
+import	pthread_cond_signal	-
+import	sigaction	-
+import	sigaltstack	-
+import	kqueue	-
+import	kevent	-
+import	poll	-
+import	pipe	-
+import	waitpid	-
+import	wait4	-
+import	kill	-
+import	posix_spawn	-
+import	posix_spawn_file_actions_init	-
+import	posix_spawn_file_actions_adddup2	-
+import	posix_spawn_file_actions_addchdir_np	-
+import	posix_spawn_file_actions_addinherit_np	-
+import	posix_spawn_file_actions_destroy	-
+import	posix_spawnattr_init	-
+import	posix_spawnattr_setflags	-
+import	posix_spawnattr_setpgroup	-
+import	posix_spawnattr_setsigdefault	-
+import	posix_spawnattr_destroy	-
+import	socket	-
+import	socketpair	-
+import	bind	-
+import	listen	-
+import	accept	-
+import	connect	-
+import	getsockname	-
+import	getpeername	-
+import	getsockopt	-
+import	setsockopt	-
+import	shutdown	-
+import	getaddrinfo	-
+import	freeaddrinfo	-
+import	getrlimit	-
+import	setrlimit	-
+import	sysctl	-
+import	proc_listallpids	-
+import	proc_pidinfo	-
+import	sysctlbyname	-
+import	shm_open	2
+import	shm_unlink	-
+import	ftruncate	-
+import	link	-
+# The Mach calls of the sampler, as maxon binds them (its OsImportSlot, MachOWriter's names): the task of a process and of
+# this one, the threads of a task and what each reports, a thread suspended, read and resumed, another task's memory read,
+# a port's right and a region of memory given back, which runtime/profile.maxon calls as plain imports.
+import	mach_task_self	-
+import	task_for_pid	-
+import	task_threads	-
+import	thread_info	-
+import	thread_suspend	-
+import	thread_resume	-
+import	thread_get_state	-
+import	mach_thread_self	-
+import	mach_vm_read_overwrite	-
+import	task_info	-
+import	mach_port_deallocate	-
+import	mach_vm_deallocate	-
+# The loader, which the platform's trust (runtime/macos_trust.maxon, to come) opens Security and CoreFoundation by, and finds
+# their functions with.
+import	dlopen	-
+import	dlsym	-
+

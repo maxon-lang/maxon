@@ -1,0 +1,87 @@
+// The AES-GCM routines take a view where they take a read array (a built-in's let array parameter with a span entry): the
+// key block made from a view of the schedule, the bytes sealed and opened with the nonce, the additional data and the text
+// each a view of a run inside one larger array, alone or among arrays, and sealed and opened in place under a view of the
+// nonce and the additional data, are the bytes the same calls give with arrays. Native only, on a processor with the AES
+// instructions: the interpreter has none and refuses the routines whatever they are given, and a processor without them
+// prints the same lines without the calls.
+// native-only
+//> key block from a view of the schedule: true
+//> sealed from views: true
+//> sealed from a view among arrays: true
+//> opened from views: true
+//> sealed and opened in place under views: true
+
+let lead = 5
+
+function filled(n Count, seed Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for index in 0 upto n 'each'
+		bytes.push(((index and 0xFF) xor (seed and 0xFF)) as Byte)
+	end 'each'
+	return bytes
+end 'filled'
+
+// within is the bytes with lead bytes before them and 7 after, so that a view of them sees a run inside a larger array.
+function within(bytes ByteArray) returns ByteArray
+	var all = filled(lead, seed: 0x5A)
+	all.append(bytes.clone())
+	all.append(filled(7, seed: 0xA5))
+	return all
+end 'within'
+
+function inner(all ByteArray) returns ArrayView with Byte
+	return try all.slice(lead, endIndex: all.count() - 7) otherwise panic("the run lies in the array")
+end 'inner'
+
+function sameBlocks(a AesGcmKeyBlock, b AesGcmKeyBlock) returns bool
+	if a.count() != b.count() then return false
+	for index in 0 upto a.count() 'each'
+		if a.get(index) != b.get(index) then return false
+	end 'each'
+	return true
+end 'sameBlocks'
+
+function main() returns ExitCode
+	if not __Builtins.cpuHasAes() 'none'
+		print("key block from a view of the schedule: true\nsealed from views: true\nsealed from a view among arrays: true\nopened from views: true\nsealed and opened in place under views: true\n")
+		return 0
+	end 'none'
+	let schedule = aesHardwareSchedule(filled(16, seed: 1))
+	let keys = aesGcmHardwareKeys(schedule)
+	var scheduleBytes = ByteArray.create(0)
+	for byte in schedule 'copy'
+		scheduleBytes.push(byte)
+	end 'copy'
+	let allSchedule = within(scheduleBytes)
+	var fromView = AesGcmKeyBlock.create(keys.count())
+	__Builtins.aesGcmInit(fromView, inner(allSchedule))
+	print("key block from a view of the schedule: {sameBlocks(keys, b: fromView)}\n")
+	let nonce = filled(12, seed: 2)
+	let additional = filled(13, seed: 3)
+	let plain = filled(100, seed: 4)
+	let allNonce = within(nonce)
+	let allAdditional = within(additional)
+	let allPlain = within(plain)
+	var sealedArrays = ByteArray.create(116)
+	__Builtins.aesGcmSeal(sealedArrays, 0, keys, nonce, additional, plain)
+	var sealedViews = ByteArray.create(116)
+	__Builtins.aesGcmSeal(sealedViews, 0, keys, inner(allNonce), inner(allAdditional), inner(allPlain))
+	print("sealed from views: {sealedViews.equals(sealedArrays)}\n")
+	var sealedMixed = ByteArray.create(116)
+	__Builtins.aesGcmSeal(sealedMixed, 0, keys, nonce, inner(allAdditional), plain)
+	print("sealed from a view among arrays: {sealedMixed.equals(sealedArrays)}\n")
+	let allSealed = within(sealedArrays)
+	var openedArrays = ByteArray.create(100)
+	let rightArrays = __Builtins.aesGcmOpen(openedArrays, 0, keys, nonce, additional, sealedArrays)
+	var openedViews = ByteArray.create(100)
+	let rightViews = __Builtins.aesGcmOpen(openedViews, 0, keys, inner(allNonce), inner(allAdditional), inner(allSealed))
+	print("opened from views: {rightArrays and rightViews and openedViews.equals(openedArrays) and openedViews.equals(plain)}\n")
+	var inPlace = plain.clone()
+	inPlace.append(ByteArray.create(16))
+	__Builtins.aesGcmSealRange(inPlace, 0, 100, keys, inner(allNonce), inner(allAdditional))
+	let sealedInPlace = inPlace.equals(sealedArrays)
+	let rightInPlace = __Builtins.aesGcmOpenRange(inPlace, 0, 116, keys, inner(allNonce), inner(allAdditional))
+	let openedInPlace = try inPlace.slice(0, endIndex: 100) otherwise panic("the text lies in the buffer")
+	print("sealed and opened in place under views: {sealedInPlace and rightInPlace and openedInPlace.equals(plain)}\n")
+	return 0
+end 'main'

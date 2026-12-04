@@ -1,0 +1,43 @@
+// A read that would wait on a socket armed in its mode takes the arm back, and the edge that came between its call and the
+// take-back, which the arm took and queued as its message, is not lost to it: it makes its call again in place of waiting for
+// an edge that never comes again (runtime/socket.maxon, socketAwait, which an accept and a send wait through too). Each round
+// arms the server's connection, sends a byte to it and reads it with the read that waits, so the edge lands in the window now
+// and then, whether the arm's record is still queued or has started: before the fix, most runs of this program hung on macOS
+// with eight at once, where a loopback send reaches the peer a moment after it returns. One connection serves every round, so
+// the rounds use no port.
+// native-only
+//> read every byte: 10000
+export typealias Amount = int(0 to 1000000)
+
+service Watcher
+	var told as Amount
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function arrived(mutates self)
+		self.told = try self.told + 1 otherwise 0
+	end 'arrived'
+end 'Watcher'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("a connection to the listener")
+	var server = try listener.accept() otherwise panic("an accept")
+	let w = spawn Watcher.create()
+	var bytes = 0 as Count
+	for _ in 0 upto 10000 'rounds'
+		server.notifyReadable(w.post(Watcher.Message.arrived))
+		_ = try client.send("x") otherwise panic("a send to the server")
+		let got = try server.readSome(64) otherwise panic("a read that waits")
+		bytes = try bytes + got.count() otherwise panic("a count past the range")
+	end 'rounds'
+	print("read every byte: {bytes}\n")
+	w.handle.shutdown()
+	w.wait()
+	try server.close() otherwise ignore
+	try client.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0
+end 'main'

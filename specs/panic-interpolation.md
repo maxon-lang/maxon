@@ -46,11 +46,11 @@ Stack trace:
 <!-- test: panic-interpolation.basic-int -->
 ```maxon
 function main() returns ExitCode
-		let x = 42
-		if x > 0 'check'
-				panic("value is {x}")
-		end 'check'
-		return 0
+	let x = 42
+	if x > 0 'check'
+		panic("value is {x}")
+	end 'check'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -66,12 +66,12 @@ Stack trace:
 <!-- test: panic-interpolation.multiple-values -->
 ```maxon
 function main() returns ExitCode
-		let a = 10
-		let b = 20
-		if a < b 'check'
-				panic("{a} != {b}")
-		end 'check'
-		return 0
+	let a = 10
+	let b = 20
+	if a < b 'check'
+		panic("{a} != {b}")
+	end 'check'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -87,12 +87,12 @@ Stack trace:
 <!-- test: panic-interpolation.expression -->
 ```maxon
 function main() returns ExitCode
-		let a = 3
-		let b = 4
-		if a < b 'check'
-				panic("result: {a + b}")
-		end 'check'
-		return 0
+	let a = 3
+	let b = 4
+	if a < b 'check'
+		panic("result: {a + b}")
+	end 'check'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -108,11 +108,11 @@ Stack trace:
 <!-- test: panic-interpolation.format-spec -->
 ```maxon
 function main() returns ExitCode
-		let x = 42
-		if x > 0 'check'
-				panic("hex: {x:x}")
-		end 'check'
-		return 0
+	let x = 42
+	if x > 0 'check'
+		panic("hex: {x:x}")
+	end 'check'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -130,14 +130,14 @@ Stack trace:
 typealias Integer = int(i64.min to i64.max)
 
 function check(n Integer)
-		if n < 0 'neg'
-				panic("check failed: {n} is negative")
-		end 'neg'
+	if n < 0 'neg'
+		panic("check failed: {n} is negative")
+	end 'neg'
 end 'check'
 
 function main() returns ExitCode
-		check(-5)
-		return 0
+	check(-5)
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -154,10 +154,10 @@ Stack trace:
 <!-- test: panic-interpolation.plain-string-unchanged -->
 ```maxon
 function main() returns ExitCode
-		if true 'check'
-				panic("simple message")
-		end 'check'
-		return 0
+	if true 'check'
+		panic("simple message")
+	end 'check'
+	return 0
 end 'main'
 ```
 ```exitcode

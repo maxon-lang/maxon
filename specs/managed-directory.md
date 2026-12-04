@@ -74,6 +74,7 @@ end
 ## Tests
 
 <!-- test: managed-directory.exists -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -91,6 +92,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.not-exists -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -106,6 +108,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.current-path -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -122,6 +125,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.open-search-nonexistent -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -140,6 +144,7 @@ not found
 ```
 
 <!-- test: managed-directory.open-search-throws -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -154,6 +159,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.create-throws -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -168,6 +174,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.next-without-try -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
@@ -181,6 +188,7 @@ error E3057: specs/managed-directory/managed-directory.next-without-try.maxon:4:
 ```
 
 <!-- test: managed-directory.search-and-list -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
 enum TestFileError implements Error
@@ -190,7 +198,7 @@ end 'TestFileError'
 type TestFile
 	export var file as __ManagedFile
 
-	static function openWrite(path __ManagedMemory) returns TestFile throws TestFileError
+	static function openWrite(path __ManagedMemory with Byte) returns TestFile throws TestFileError
 		let wr = try __ManagedFile.openWrite(path) otherwise 'f'
 			throw TestFileError.openFailed
 		end 'f'
@@ -205,7 +213,7 @@ end 'TestDirError'
 type TestDir
 	export var dir as __ManagedDirectory
 
-	static function search(pattern __ManagedMemory) returns TestDir throws TestDirError
+	static function search(pattern __ManagedMemory with Byte) returns TestDir throws TestDirError
 		let handle = try __ManagedDirectory.openSearch(pattern) otherwise 'fail'
 			throw TestDirError.searchFailed
 		end 'fail'
@@ -228,26 +236,22 @@ function main() returns ExitCode
 		print("create failed")
 		return 1
 	end 'createFail'
-
 	try createFile("{dirPath}/file1.txt", content: "a") otherwise 'c1Err'
 		return 5
 	end 'c1Err'
 	try createFile("{dirPath}/file2.txt", content: "b") otherwise 'c2Err'
 		return 5
 	end 'c2Err'
-
 	// Search the directory
 	let dir = try TestDir.search("{dirPath}/*".toByteArray().managed) otherwise 'searchFail'
 		print("search failed")
 		return 2
 	end 'searchFail'
-
 	var fileCount = 0 as Count
 	while (try dir.dir.next() otherwise return 3) != 0 'loop'
 		fileCount = fileCount + 1
 	end 'loop'
 	dir.dir.close()
-
 	// Clean up
 	try __ManagedFile.delete("{dirPath}/file1.txt".toByteArray().managed) otherwise 'del1Err'
 		return 4
@@ -258,7 +262,6 @@ function main() returns ExitCode
 	try __ManagedDirectory.delete(dirPath.toByteArray().managed) otherwise 'delDirErr'
 		return 4
 	end 'delDirErr'
-
 	if fileCount == 2 'checkCount'
 		return 42
 	end 'checkCount'
@@ -271,6 +274,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.open-search-not-found-variant -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The errno→variant mapping ensures that opening a search on a path that does
@@ -326,6 +330,7 @@ Each of the nine cases below pins a mechanism the ten cases above do not reach,
 rather than restating a passing one.
 
 <!-- test: managed-directory.next-does-not-skip-the-first-match -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **The advance-first PENDING flag.** `FindFirstFileW` does not merely open a
@@ -356,14 +361,12 @@ function main() returns ExitCode
 	try __ManagedDirectory.create(dirPath.toByteArray().managed) otherwise return 1
 	try writeFile("{dirPath}/alpha.txt") otherwise return 2
 	try writeFile("{dirPath}/beta.txt") otherwise return 2
-
 	let dir = try __ManagedDirectory.openSearch("{dirPath}/*.txt".toByteArray().managed) otherwise return 3
 	var count = 0 as ExitCode
 	while (try dir.next() otherwise return 4) != 0 'loop'
 		count = count + 1
 	end 'loop'
 	dir.close()
-
 	try __ManagedFile.delete("{dirPath}/alpha.txt".toByteArray().managed) otherwise return 5
 	try __ManagedFile.delete("{dirPath}/beta.txt".toByteArray().managed) otherwise return 5
 	try __ManagedDirectory.delete(dirPath.toByteArray().managed) otherwise return 5
@@ -378,6 +381,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.filename-round-trip -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **`filename()` — which no case above reaches.** It answers with a FRESH
@@ -406,7 +410,6 @@ function main() returns ExitCode
 	let dirPath = "test_md_filename"
 	try __ManagedDirectory.create(dirPath.toByteArray().managed) otherwise return 1
 	try writeFile("{dirPath}/only.txt") otherwise return 2
-
 	let dir = try __ManagedDirectory.openSearch("{dirPath}/*.txt".toByteArray().managed) otherwise return 3
 	var found = 0 as Count
 	while (try dir.next() otherwise return 4) != 0 'loop'
@@ -416,7 +419,6 @@ function main() returns ExitCode
 		end 'isTheFile'
 	end 'loop'
 	dir.close()
-
 	try __ManagedFile.delete("{dirPath}/only.txt".toByteArray().managed) otherwise return 5
 	try __ManagedDirectory.delete(dirPath.toByteArray().managed) otherwise return 5
 	if found == 1 'exactlyOne'
@@ -430,6 +432,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.next-after-close-throws-closed -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⚠ **`next()` after `close()` throws `closed`.** Without the guard, `close()`
@@ -457,6 +460,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.exists-discriminates-file-from-directory -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `exists()` asks whether the path is a DIRECTORY, so an existing plain file is
@@ -495,6 +499,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.create-existing-is-create-failed -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 `CreateDirectoryW` on a path that already exists reports
@@ -523,6 +528,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.auto-close -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 The RAII half: a search opened and NEVER closed explicitly, reclaimed only by
@@ -569,6 +575,7 @@ error E2051: <fragment>:2:6: identifier '__ManagedDirectoryError' is reserved: d
 ```
 
 <!-- test: managed-directory.dotfiles-are-entries-not-dot-pseudo-entries -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 ⭐ **THE DOT FILTER IS THREE BYTES, AND ALL SEVENTEEN CASES ABOVE PASS IF IT IS
@@ -605,7 +612,6 @@ function main() returns ExitCode
 	try writeFile("{dirPath}/.gitignore") otherwise return 2
 	try writeFile("{dirPath}/..config") otherwise return 2
 	try writeFile("{dirPath}/plain.txt") otherwise return 2
-
 	let dir = try __ManagedDirectory.openSearch("{dirPath}/*".toByteArray().managed) otherwise return 3
 	var seen = 0 as ExitCode
 	var dots = 0 as Count
@@ -628,12 +634,10 @@ function main() returns ExitCode
 		end 'doubleDot'
 	end 'loop'
 	dir.close()
-
 	try __ManagedFile.delete("{dirPath}/.gitignore".toByteArray().managed) otherwise return 5
 	try __ManagedFile.delete("{dirPath}/..config".toByteArray().managed) otherwise return 5
 	try __ManagedFile.delete("{dirPath}/plain.txt".toByteArray().managed) otherwise return 5
 	try __ManagedDirectory.delete(dirPath.toByteArray().managed) otherwise return 5
-
 	if dots != 0 'pseudoEntryLeaked'
 		return 6
 	end 'pseudoEntryLeaked'
@@ -648,6 +652,7 @@ end 'main'
 ```
 
 <!-- test: managed-directory.eof-and-close-are-both-idempotent -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 
 Two contracts nothing above states. **EOF is a plain 0 and stays one**: an empty
@@ -663,7 +668,6 @@ in one program.
 function main() returns ExitCode
 	let dirPath = "test_md_empty_search"
 	try __ManagedDirectory.create(dirPath.toByteArray().managed) otherwise return 1
-
 	let dir = try __ManagedDirectory.openSearch("{dirPath}/*".toByteArray().managed) otherwise return 2
 	let first = try dir.next() otherwise return 3
 	if first != 0 'emptyDirectoryHasNoRealEntry'
@@ -673,7 +677,6 @@ function main() returns ExitCode
 	if second != 0 'eofStaysEof'
 		return 6
 	end 'eofStaysEof'
-
 	dir.close()
 	dir.close()
 	try __ManagedDirectory.delete(dirPath.toByteArray().managed) otherwise return 7

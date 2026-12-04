@@ -1,0 +1,184 @@
+function expectRewrittenToReg(mutates f ir.IrFunction, defs ir.Defs, at Count, want ir.Reg, label String)
+	var out = Rewrite.new()
+	if not rewriteInstr(f, at: at, defs: defs, out: out, raises: true) then panic("{label}: no rule rewrites it")
+	if out.kind != RewriteKind.rewriteToReg or out.reg != want then panic("{label}: it is not rewritten to %{want}")
+end 'expectRewrittenToReg'
+
+function expectKept(mutates f ir.IrFunction, defs ir.Defs, at Count, label String)
+	var out = Rewrite.new()
+	if rewriteInstr(f, at: at, defs: defs, out: out, raises: true) then panic("{label}: a rule rewrites it")
+end 'expectKept'
+
+// expectRewrittenToInstr runs the rules on the instruction at and gives what they rewrite it to.
+function expectRewrittenToInstr(mutates f ir.IrFunction, defs ir.Defs, at Count, label String) returns Rewrite
+	var out = Rewrite.new()
+	if not rewriteInstr(f, at: at, defs: defs, out: out, raises: true) then panic("{label}: no rule rewrites it")
+	if out.kind != RewriteKind.rewriteToInstr then panic("{label}: it is not rewritten to an instruction")
+	return out
+end 'expectRewrittenToInstr'
+
+function emitTo(mutates f ir.IrFunction, consumes x ir.Instr) returns Count
+	let at = f.instrs.count()
+	f.instrs.push(x)
+	return at
+end 'emitTo'
+
+function emitBin(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool, fail ir.BlockID) returns Count
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	return emitTo(f, x: ir.newBin(dst, op: op, left: left, right: right, unsigned: unsigned, fail: fail))
+end 'emitBin'
+
+function emitNeg(mutates f ir.IrFunction, src ir.Reg, fail ir.BlockID) returns Count
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	return emitTo(f, x: ir.newNeg(dst, src: src, fail: fail))
+end 'emitNeg'
+
+test 'rewrite'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "rules", paramCount: 2)
+	let x = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newLoadParam(x, param: 0))
+	let y = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newLoadParam(y, param: 1))
+	let zero = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(zero, value: 0))
+	let eight = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(eight, value: 8))
+	let fail = 0 as ir.BlockID
+	let addZero = emitBin(f, op: ir.BinOp.binAdd, left: x, right: zero, unsigned: false, fail: fail)
+	let zeroAdd = emitBin(f, op: ir.BinOp.binAdd, left: zero, right: y, unsigned: true, fail: ir.noBlock)
+	let andSelf = emitBin(f, op: ir.BinOp.binAnd, left: y, right: y, unsigned: false, fail: ir.noBlock)
+	let mulZero = emitBin(f, op: ir.BinOp.binMul, left: zero, right: x, unsigned: false, fail: fail)
+	let mulEight = emitBin(f, op: ir.BinOp.binMul, left: eight, right: x, unsigned: false, fail: ir.noBlock)
+	let checkedMulEight = emitBin(f, op: ir.BinOp.binMul, left: x, right: eight, unsigned: false, fail: fail)
+	let xorSelf = emitBin(f, op: ir.BinOp.binXor, left: x, right: x, unsigned: false, fail: ir.noBlock)
+	let subXY = emitBin(f, op: ir.BinOp.binSub, left: x, right: y, unsigned: false, fail: fail)
+	let negX = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newNeg(negX, src: x, fail: ir.noBlock))
+	let negNegX = emitNeg(f, src: negX, fail: fail)
+	let stop = f.instrs.count()
+	f.blocks.push(ir.Block.make(0, endAt: stop, params: 0, paramCount: 0, term: ir.newRet(x)))
+	var flow = ir.Flow.new()
+	flow.build(f)
+	expectRewrittenToReg(f, defs: flow.defs, at: addZero, want: x, label: "x + 0")
+	expectRewrittenToReg(f, defs: flow.defs, at: zeroAdd, want: y, label: "0 + y")
+	expectRewrittenToReg(f, defs: flow.defs, at: andSelf, want: y, label: "y and y")
+	expectRewrittenToReg(f, defs: flow.defs, at: mulZero, want: zero, label: "0 * x")
+	expectKept(f, defs: flow.defs, at: checkedMulEight, label: "a checked x * 8")
+	expectKept(f, defs: flow.defs, at: subXY, label: "x - y")
+	// An unchecked -x of i64.min is i64.min, which a checked - of it would fail on.
+	expectKept(f, defs: flow.defs, at: negNegX, label: "a checked -(-x) of an unchecked -x")
+	let regs = f.regs.count()
+	let shift = expectRewrittenToInstr(f, defs: flow.defs, at: mulEight, label: "8 * x")
+	if shift.pre.count() != 1 or ir.constValue(shift.pre.get(0)) != 3 or shift.pre.get(0).dst != ir.regOf(regs) 'pre'
+		panic("8 * x: the shift count is not a new const 3")
+	end 'pre'
+	if shift.instr.op != ir.Opcode.opBin or ir.binOp(shift.instr) != ir.BinOp.binShl or ir.binLeft(shift.instr) != x or ir.binRight(shift.instr) != ir.regOf(regs) or ir.binHasFail(shift.instr) or shift.instr.dst != f.instrAt(mulEight).dst 'shl'
+		panic("8 * x: it is not rewritten to x shl 3")
+	end 'shl'
+	let cleared = expectRewrittenToInstr(f, defs: flow.defs, at: xorSelf, label: "x xor x")
+	if cleared.instr.op != ir.Opcode.opConst or ir.constValue(cleared.instr) != 0 or cleared.pre.count() != 0 'zero'
+		panic("x xor x: it is not rewritten to const 0")
+	end 'zero'
+end 'rewrite'
+
+// expectDisplaced runs the rules on the access at and says that it is rewritten to an access of the same operation with the
+// same data, the index of the sum or difference it read, the same scale and the displacement want.
+function expectDisplaced(mutates f ir.IrFunction, defs ir.Defs, at Count, index ir.Reg, want ir.Word, label String)
+	let out = expectRewrittenToInstr(f, defs: defs, at: at, label: label)
+	let x = out.instr
+	let was = f.instrAt(at)
+	if out.pre.count() != 0 or x.op != was.op or x.dst != was.dst or x.a != was.a or x.b != index or x.sub != was.sub or x.imm != want 'shape'
+		panic("{label}: it is not rewritten to the access at %{index} with the displacement {want}")
+	end 'shape'
+end 'expectDisplaced'
+
+// An element access at an index that is a register plus or less an unchecked constant is the access at the register with the
+// constant added to its displacement, as far as the displacement stays within what its element's size reaches; a checked sum
+// is read as it is.
+test 'an element access at an index that is a register and a constant takes the constant as its displacement'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "displaced", paramCount: 2)
+	let data = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newLoadParam(data, param: 0))
+	let i = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newLoadParam(i, param: 1))
+	let three = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(three, value: 3))
+	let past = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(past, value: 0x7FFFFFFF))
+	let fail = 0 as ir.BlockID
+	let plus = emitBin(f, op: ir.BinOp.binAdd, left: i, right: three, unsigned: true, fail: ir.noBlock)
+	let minus = emitBin(f, op: ir.BinOp.binSub, left: i, right: three, unsigned: true, fail: ir.noBlock)
+	let checkedSum = emitBin(f, op: ir.BinOp.binAdd, left: i, right: three, unsigned: false, fail: fail)
+	let far = emitBin(f, op: ir.BinOp.binAdd, left: i, right: past, unsigned: true, fail: ir.noBlock)
+	let plusReg = f.instrAt(plus).dst
+	let minusReg = f.instrAt(minus).dst
+	let checkedReg = f.instrAt(checkedSum).dst
+	let farReg = f.instrAt(far).dst
+	let twice = emitBin(f, op: ir.BinOp.binAdd, left: plusReg, right: three, unsigned: true, fail: ir.noBlock)
+	let twiceReg = f.instrAt(twice).dst
+	// A counter added to itself, as the loop of code that nothing reaches comes to when the fold makes its parameter the sum.
+	let counter = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newBin(counter, op: ir.BinOp.binAdd, left: counter, right: three, unsigned: true, fail: ir.noBlock))
+	let readTwice = f.newReg(ir.IrKind.kindScalar)
+	let readCounter = f.newReg(ir.IrKind.kindScalar)
+	let read = f.newReg(ir.IrKind.kindScalar)
+	let readBelow = f.newReg(ir.IrKind.kindScalar)
+	let address = f.newReg(ir.IrKind.kindScalar)
+	let byteRead = f.newReg(ir.IrKind.kindScalar)
+	let readChecked = f.newReg(ir.IrKind.kindScalar)
+	let readFar = f.newReg(ir.IrKind.kindScalar)
+	let plain = f.newReg(ir.IrKind.kindScalar)
+	let readAt = emitTo(f, x: ir.newElemAt(read, data: data, index: plusReg, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	let belowAt = emitTo(f, x: ir.newElemAt(readBelow, data: data, index: minusReg, shift: ir.wordElementShift, disp: 5))
+	let addressAt = emitTo(f, x: ir.newElemAddrAt(address, data: data, index: minusReg, shift: ir.stringElementShift, disp: ir.noDisplacement))
+	let byteAt = emitTo(f, x: ir.newByteAt(byteRead, data: data, index: plusReg, disp: 1))
+	let checkedAt = emitTo(f, x: ir.newElemAt(readChecked, data: data, index: checkedReg, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	let farAt = emitTo(f, x: ir.newElemAt(readFar, data: data, index: farReg, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	let plainAt = emitTo(f, x: ir.newElemAt(plain, data: data, index: i, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	let twiceAt = emitTo(f, x: ir.newElemAt(readTwice, data: data, index: twiceReg, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	let counterAt = emitTo(f, x: ir.newElemAt(readCounter, data: data, index: counter, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	let stop = f.instrs.count()
+	f.blocks.push(ir.Block.make(0, endAt: stop, params: 0, paramCount: 0, term: ir.newRet(read)))
+	var flow = ir.Flow.new()
+	flow.build(f)
+	expectDisplaced(f, defs: flow.defs, at: readAt, index: i, want: 3, label: "an element at i + 3")
+	expectDisplaced(f, defs: flow.defs, at: belowAt, index: i, want: 2, label: "an element 5 past i - 3")
+	expectDisplaced(f, defs: flow.defs, at: addressAt, index: i, want: -3, label: "the address of a String element at i - 3")
+	expectDisplaced(f, defs: flow.defs, at: byteAt, index: i, want: 4, label: "a byte 1 past i + 3")
+	expectKept(f, defs: flow.defs, at: checkedAt, label: "an element at a checked i + 3")
+	expectKept(f, defs: flow.defs, at: farAt, label: "an element at i plus more than a displacement reaches")
+	expectKept(f, defs: flow.defs, at: plainAt, label: "an element at i")
+	expectKept(f, defs: flow.defs, at: twiceAt, label: "an element at a sum of a sum, which a rule would only take one of at a time")
+	expectKept(f, defs: flow.defs, at: counterAt, label: "an element at a counter that is added to itself")
+end 'an element access at an index that is a register and a constant takes the constant as its displacement'
+
+// A vector of two constant words folds to a vector constant, which the back ends read as one load of read-only data, and a
+// vector of words that are not both constants stays one.
+test 'a vector of two constant words folds to a vector constant'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let low = b.konst(entry, value: 0x0123456789ABCDEF)
+	let high = b.konst(entry, value: 7)
+	let held = b.b.f.newReg(ir.IrKind.kindVector)
+	b.b.emit(entry, i: ir.newVecFromWords(held, low: low, high: high))
+	let lane = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(entry, i: ir.newVecWord(lane, src: held, lane: 1))
+	let mixed = b.b.f.newReg(ir.IrKind.kindVector)
+	b.b.emit(entry, i: ir.newVecFromWords(mixed, low: lane, high: high))
+	let other = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(entry, i: ir.newVecWord(other, src: mixed, lane: 0))
+	b.b.terminate(entry, t: ir.newRet(other))
+	var f = b.b.finish()
+	var fold = Fold.new()
+	fold.foldFunction(f, raises: true)
+	var constants = 0 as Count
+	var words = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).op == ir.Opcode.opVecConst then constants = constants + 1
+		if f.instrs.get(k).op == ir.Opcode.opVecFromWords then words = words + 1
+	end 'instrs'
+	if constants != 1 or words != 1 'differs'
+		panic("{constants} vector constants and {words} vectors of words, not one of each")
+	end 'differs'
+end 'a vector of two constant words folds to a vector constant'

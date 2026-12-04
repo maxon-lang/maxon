@@ -1,0 +1,200 @@
+// The list of the tests that pass (specs/passed.txt): a row for each test. A row is `file.md: test`, which every target is held
+// to, or has a scope after it, `file.md: test @x64-windows,x64-linux`, which only the targets it names are held to. A scope is
+// how a pass that one platform saw stays that platform's until the others have seen it too (README, "Tests"). The grammar is
+// defined here, and gate/passedrows reads the same one to merge two lists; a test of it holds the two to the same marker,
+// separator and hosts.
+
+// scopeMarker stands between a row's test and its scope: a test's name is a slug, which has no space.
+let scopeMarker = " @"
+
+// scopeSeparator stands between the targets of a scope.
+let scopeSeparator = ","
+
+// recordingHosts are the targets whose gates write the list, in the order a scope names them. A scope names no other target:
+// arm64-linux runs the spec tests in CI alone and never records, so it holds the unscoped rows and is held to no scoped one.
+function recordingHosts() returns ast.StringList
+	var hosts = ast.StringList.create(0)
+	hosts.push("x64-windows")
+	hosts.push("x64-linux")
+	hosts.push("arm64-macos")
+	return hosts
+end 'recordingHosts'
+
+// recordsList is whether the target's gate writes the list.
+function recordsList(target String) returns bool
+	let hosts = recordingHosts()
+	for host in hosts 'hosts'
+		if host == target then return true
+	end 'hosts'
+	return false
+end 'recordsList'
+
+// PassedRow is a row of the list: the test's key, and its scope as the targets that hold it, in the order of recordingHosts and
+// apart by scopeSeparator, or nothing for a row that every target holds.
+type PassedRow
+	var key as String
+	var scope as String
+
+	static function make(consumes key String, consumes scope String) returns PassedRow
+		return PassedRow{key: key, scope: scope}
+	end 'make'
+end 'PassedRow'
+
+typealias PassedRows = Array with PassedRow
+
+union PassedRowRead
+	row(value PassedRow)
+	malformed(reason String)
+end 'PassedRowRead'
+
+union PassedRowsRead
+	rows(value PassedRows)
+	refused(reason String)
+end 'PassedRowsRead'
+
+// hostRank is where the name stands among the recording hosts, or nothing for a name that is none.
+function hostRank(name String) returns Option with Count
+	let hosts = recordingHosts()
+	var at = 0 as Count
+	for host in hosts 'hosts'
+		if host == name then return Option.some(at)
+		at = offsetBy(at, by: 1)
+	end 'hosts'
+	return Option.none
+end 'hostRank'
+
+// scopeFault is why the text after a row's marker is no scope, or nothing when it is one: one or more recording hosts, each once,
+// in the order of recordingHosts.
+function scopeFault(scope String) returns Option with String
+	let order = joinWith(recordingHosts(), separator: scopeSeparator)
+	if scope == "" then return Option.some("the scope names no target (a scope is some of {order})")
+	var next = 0 as Count
+	let named = project.splitAtByte(scope, separator: commaByte)
+	for name in named 'names'
+		let rank = hostRank(name)
+		if not rank.isSome() 'unknown'
+			return Option.some("\"{name}\" is no target that records (a scope is some of {order})")
+		end 'unknown'
+		let position = rank.unwrap()
+		if position < next 'order'
+			return Option.some("\"{name}\" is repeated or out of order (a scope names its targets in the order {order})")
+		end 'order'
+		next = offsetBy(position, by: 1)
+	end 'names'
+	return Option.none
+end 'scopeFault'
+
+// parsePassedRow reads a row of the list, or says why it is not one.
+function parsePassedRow(line String) returns PassedRowRead
+	let marker = findText(line, needle: scopeMarker)
+	if not marker.isSome() then return PassedRowRead.row(PassedRow.make(line.clone(), scope: ""))
+	let at = marker.unwrap()
+	if at == 0 then return PassedRowRead.malformed("{line}: the row has no test before its scope")
+	let scope = line.sliceBytes(offsetBy(at, by: scopeMarker.byteLength()), endPos: line.byteLength())
+	let fault = scopeFault(scope)
+	if fault.isSome() then return PassedRowRead.malformed("{line}: {fault.unwrap()}")
+	return PassedRowRead.row(PassedRow.make(line.sliceBytes(0, endPos: at).clone(), scope: scope.clone()))
+end 'parsePassedRow'
+
+// hostsNamedBy are the recording hosts that either of the scopes names, in the order of recordingHosts.
+function hostsNamedBy(first String, second String) returns ast.StringList
+	var names = ast.StringList.create(0)
+	let hosts = recordingHosts()
+	for name in hosts 'order'
+		if listsTarget(first, target: name) or listsTarget(second, target: name) then names.push(name.clone())
+	end 'order'
+	return names
+end 'hostsNamedBy'
+
+// unitedScope is the scope of a test that two rows of the list give: every host that either names, in the order of recordingHosts,
+// and nothing, a row that every target holds, when either row has no scope.
+function unitedScope(first String, second String) returns String
+	if first == "" or second == "" then return ""
+	return joinWith(hostsNamedBy(first, second: second), separator: scopeSeparator)
+end 'unitedScope'
+
+// withOneRowToATest is the rows with one row for each test, in the order of each test's first row, and the scope of each the
+// united scope of all its rows (unitedScope). A list that holds a test twice is one that git merged line by line, where each side
+// gave the test's row other hosts and the two lines did not meet: no host is then taken out of a scope by the row that is read
+// last, and a row that every target holds stays so.
+function withOneRowToATest(rows PassedRows) returns PassedRows
+	var scopes = ScopeIndex.new()
+	for row in rows 'scopes'
+		let held = scopes.copied(row.key)
+		if held.isSome() 'repeated'
+			scopes.insert(row.key.clone(), value: unitedScope(held.unwrap(), second: row.scope))
+		end 'repeated' else 'first'
+			scopes.insert(row.key.clone(), value: row.scope.clone())
+		end 'first'
+	end 'scopes'
+	var united = PassedRows.create(0)
+	var emitted = TestSet.new()
+	for row in rows 'rows'
+		if not emitted.has(row.key) 'first'
+			emitted.insert(row.key.clone(), value: setMember)
+			united.push(PassedRow.make(row.key.clone(), scope: scopes.getOr(row.key, fallback: "").clone()))
+		end 'first'
+	end 'rows'
+	return united
+end 'withOneRowToATest'
+
+// passedRowsOf is the rows that the text of a list holds, one for each test, or why a line is not a row.
+function passedRowsOf(text String) returns PassedRowsRead
+	var rows = PassedRows.create(0)
+	var number = 0 as Count
+	let lines = splitLines(withoutCarriageReturns(text, loneToo: false))
+	for line in lines 'lines'
+		number = offsetBy(number, by: 1)
+		if line != "" 'named'
+			match consumes parsePassedRow(line) 'row'
+				row(value) then rows.push(value)
+				malformed(reason) then return PassedRowsRead.refused("line {number}: {reason}")
+			end 'row'
+		end 'named'
+	end 'lines'
+	return PassedRowsRead.rows(withOneRowToATest(rows))
+end 'passedRowsOf'
+
+// passedRowText is the row of a test of this key and scope.
+function passedRowText(key String, scope String) returns String
+	if scope == "" then return key.clone()
+	return "{key}{scopeMarker}{scope}"
+end 'passedRowText'
+
+// holdsRow is whether the target is held to a row of this scope: every target is to an unscoped row, and only those it names to a
+// scoped one.
+function holdsRow(scope String, target String) returns bool
+	return scope == "" or listsTarget(scope, target: target)
+end 'holdsRow'
+
+// recordingRuns are the recording hosts that the test runs on, in the order of recordingHosts: those that its own markers
+// (unsupported-targets, a result block for another target, a facility the target's system lacks) leave in (runTargets).
+function recordingRuns(test SpecTest) returns ast.StringList
+	let runs = runTargets(test)
+	let hosts = recordingHosts()
+	var names = ast.StringList.create(0)
+	for host in hosts 'hosts'
+		for target in runs 'targets'
+			if target.name() == host then names.push(host.clone())
+		end 'targets'
+	end 'hosts'
+	return names
+end 'recordingRuns'
+
+function namesHave(names ast.StringList, name String) returns bool
+	for candidate in names 'names'
+		if candidate == name then return true
+	end 'names'
+	return false
+end 'namesHave'
+
+// scopeAfterPass is the scope of a row once the host has passed it: the scope it had (nothing for a row that is new) with the
+// host added, and nothing, so no suffix, when that covers every recording host that runs the test. A host adds itself and never
+// takes another out.
+function scopeAfterPass(scope String, host String, runs ast.StringList) returns String
+	let names = hostsNamedBy(scope, second: host)
+	for run in runs 'runs'
+		if not namesHave(names, name: run) then return joinWith(names, separator: scopeSeparator)
+	end 'runs'
+	return ""
+end 'scopeAfterPass'

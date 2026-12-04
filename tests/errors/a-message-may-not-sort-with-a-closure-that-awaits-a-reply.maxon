@@ -1,0 +1,37 @@
+// A closure's body is checked as the code of the message that passes it, so one that awaits a reply makes the message
+// wait on another party.
+export typealias Amount = int(0 to 1000000)
+
+service Peer
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function value() returns Amount
+		return self.n
+	end 'value'
+end 'Peer'
+
+service Sorter
+	var items as Array with Amount
+	var peer as Peer.handle
+
+	static function create(consumes peer Peer.handle) returns Self
+		return Self{items: [3, 1, 2], peer: peer}
+	end 'create'
+
+	export function sorted(mutates self)
+		let other = self.peer.clone()
+		self.items.sortBy(function(x Amount, y Amount) gives (try await other.value() otherwise 0).compare(y))
+	end 'sorted'
+end 'Sorter'
+
+function main() returns ExitCode
+	let h = spawn Sorter.create(spawn Peer.create())
+	try h.sorted() otherwise ignore
+	return 0
+end 'main'
+
+// expect-error: E3221 at 25:2

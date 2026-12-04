@@ -1,0 +1,43 @@
+// The rows under SharedSegment answer as maxon's: a publish of a name gives a handle and a second publish of it -1, an adopt of a
+// name nothing publishes -2 and of one smaller than it asks 0; a word written through one view is read through another, at a
+// byte offset, and copied out as its little-endian bytes; an adopter's release leaves the name, and the publisher's close
+// withdraws it, so an adopt after it is -2 again.
+// native-only
+//> publish twice: true -1
+//> adopt: unpublished -2, too large 0, fits true
+//> through the other view: 258 at 8, bytes 2 1 0
+//> after the adopter's release: true
+//> after the close: -2
+let name = "minimaxon-shm-rows-test"
+
+let unpublished = "minimaxon-shm-rows-none"
+
+let sectionBytes = 4096
+
+let largerBytes = 65536
+
+function main() returns ExitCode
+	let handle = __Builtins.sharedMemoryCreate(name.cstr(), sectionBytes)
+	let again = __Builtins.sharedMemoryCreate(name.cstr(), sectionBytes)
+	print("publish twice: {handle > 0} {again}\n")
+	let none = __Builtins.sharedMemoryAdopt(unpublished.cstr(), sectionBytes)
+	let tooLarge = __Builtins.sharedMemoryAdopt(name.cstr(), largerBytes)
+	let adopted = __Builtins.sharedMemoryAdopt(name.cstr(), sectionBytes)
+	print("adopt: unpublished {none}, too large {tooLarge}, fits {adopted > 0}\n")
+	let publisherHandle = try handle as Count otherwise return 1
+	let adopterHandle = try adopted as Count otherwise return 1
+	let publisherView = __Builtins.sharedMemoryMap(publisherHandle, sectionBytes)
+	let adopterView = __Builtins.sharedMemoryMap(adopterHandle, sectionBytes)
+	__Builtins.sharedMemoryWriteWord(publisherView, 8, 258)
+	let word = __Builtins.sharedMemoryReadWord(adopterView, 8)
+	let bytes = ByteArray.init(__Builtins.sharedMemoryCopyOut(adopterView, 8, 3))
+	print("through the other view: {word} at 8, bytes {try bytes.get(0) otherwise 9} {try bytes.get(1) otherwise 9} {try bytes.get(2) otherwise 9}\n")
+	__Builtins.sharedMemoryRelease(adopterHandle, adopterView, sectionBytes)
+	let readopted = __Builtins.sharedMemoryAdopt(name.cstr(), sectionBytes)
+	print("after the adopter's release: {readopted > 0}\n")
+	let readoptedHandle = try readopted as Count otherwise return 1
+	__Builtins.sharedMemoryRelease(readoptedHandle, 0, sectionBytes)
+	__Builtins.sharedMemoryClose(publisherHandle, publisherView, sectionBytes, name.cstr())
+	print("after the close: {__Builtins.sharedMemoryAdopt(name.cstr(), sectionBytes)}\n")
+	return 0
+end 'main'

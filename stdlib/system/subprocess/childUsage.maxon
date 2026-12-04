@@ -1,0 +1,67 @@
+// What the reap of a child measured of it, read from the runtime's rows `subprocessResultUsage` (the result of a collected run)
+// and `subprocessChildUsage` (a streaming child), which give one figure by number: 0 says which of the others the system gave
+// (the bits below), 1 is the peak memory in bytes, 2 and 3 the user and the system processor time in nanoseconds, 4 the most
+// memory committed in bytes, and a figure that is not known is 0. The numbers and the bits are those of `runtime/subprocess.maxon` (`usageFigure*`, `usageHas*`).
+
+let UsageFigureKnown = 0 as FullRangeInt
+
+let UsageFigurePeakMemory = 1 as FullRangeInt
+
+let UsageFigureUserNanos = 2 as FullRangeInt
+
+let UsageFigureSystemNanos = 3 as FullRangeInt
+
+let UsageFigurePeakCommit = 4 as FullRangeInt
+
+let UsageHasMemory = 1 as FullRangeInt
+
+let UsageHasTimes = 2 as FullRangeInt
+
+let UsageHasCommit = 4 as FullRangeInt
+
+// bytesReading is a peak of memory the runtime gave, whose bit of known is has, or `unsupported` where the system gave none.
+function bytesReading(known FullRangeInt, has FullRangeInt, peakBytes FullRangeInt) returns core.Reading with process.ByteCount
+	if (known and has) == 0 then return core.Reading.unsupported
+	let bytes = try peakBytes as process.ByteCount otherwise return core.Reading.unsupported
+	return core.Reading.value(bytes)
+end 'bytesReading'
+
+// cpuReading is the two processor times the runtime gave, or `unsupported` where the system gave them not.
+function cpuReading(known FullRangeInt, userNanos FullRangeInt, systemNanos FullRangeInt) returns core.Reading with process.CpuTime
+	if (known and UsageHasTimes) == 0 then return core.Reading.unsupported
+	let user = try userNanos as clock.DurationNanos otherwise return core.Reading.unsupported
+	let system = try systemNanos as clock.DurationNanos otherwise return core.Reading.unsupported
+	return core.Reading.value(process.CpuTime.create(user, system: system))
+end 'cpuReading'
+
+// usageOf is the use of a child from the five figures of its usage.
+function usageOf(known FullRangeInt, peakBytes FullRangeInt, userNanos FullRangeInt, systemNanos FullRangeInt, commitBytes FullRangeInt) returns process.ProcessUse
+	let cpu = cpuReading(known, userNanos: userNanos, systemNanos: systemNanos)
+	let resident = bytesReading(known, has: UsageHasMemory, peakBytes: peakBytes)
+	return process.ProcessUse.create(cpu, peakResident: resident, peakCommit: bytesReading(known, has: UsageHasCommit, peakBytes: commitBytes))
+end 'usageOf'
+
+// usageOfResult is the use of the child that a collected run's result (a word of `subprocessWaitCollect`) is of.
+function usageOfResult(result FullRangeInt) returns process.ProcessUse
+	let known = __Builtins.subprocessResultUsage(result, UsageFigureKnown)
+	let peakBytes = __Builtins.subprocessResultUsage(result, UsageFigurePeakMemory)
+	let userNanos = __Builtins.subprocessResultUsage(result, UsageFigureUserNanos)
+	let systemNanos = __Builtins.subprocessResultUsage(result, UsageFigureSystemNanos)
+	let commitBytes = __Builtins.subprocessResultUsage(result, UsageFigurePeakCommit)
+	return usageOf(known, peakBytes: peakBytes, userNanos: userNanos, systemNanos: systemNanos, commitBytes: commitBytes)
+end 'usageOfResult'
+
+// usageOfChild is the use of a streaming child that has been reaped, from its handle word.
+function usageOfChild(handle FullRangeInt) returns process.ProcessUse
+	let known = __Builtins.subprocessChildUsage(handle, UsageFigureKnown)
+	let peakBytes = __Builtins.subprocessChildUsage(handle, UsageFigurePeakMemory)
+	let userNanos = __Builtins.subprocessChildUsage(handle, UsageFigureUserNanos)
+	let systemNanos = __Builtins.subprocessChildUsage(handle, UsageFigureSystemNanos)
+	let commitBytes = __Builtins.subprocessChildUsage(handle, UsageFigurePeakCommit)
+	return usageOf(known, peakBytes: peakBytes, userNanos: userNanos, systemNanos: systemNanos, commitBytes: commitBytes)
+end 'usageOfChild'
+
+// noUsage is the use of a child that has not been reaped, or whose handle is given back: no figure, none of them 0.
+function noUsage() returns process.ProcessUse
+	return process.ProcessUse.create(core.Reading.unsupported, peakResident: core.Reading.unsupported, peakCommit: core.Reading.unsupported)
+end 'noUsage'

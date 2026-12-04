@@ -1,0 +1,192 @@
+union Option uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'o'
+			some(v) gives true
+			none gives false
+		end 'o'
+	end 'isSome'
+
+	function unwrap(consumes self) returns T
+		match consumes self 'o'
+			some(value) then return value
+			none then panic("unwrap of an Option that holds no value")
+		end 'o'
+	end 'unwrap'
+end 'Option'
+
+// Small is a byte-sized type: a List or an Array packs it, and a place of it lent by address is one byte wide.
+typealias Small = int(0 to 200)
+
+interface Scorable
+	function score() returns Count
+end 'Scorable'
+
+interface Growable
+	function grow(mutates self, by Count)
+end 'Growable'
+
+type Meter implements Scorable, Growable
+	var n as Count
+
+	static function make(n Count) returns Meter
+		return Meter{n: n}
+	end 'make'
+
+	function score() returns Count
+		return n
+	end 'score'
+
+	function grow(mutates self, by Count)
+		n = n + by if n < 1000 and by < 1000 else n
+	end 'grow'
+end 'Meter'
+
+type Box uses T where T implements Droppable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function peek() returns T where T implements Copyable
+		return item.clone()
+	end 'peek'
+
+	function replace(mutates self, consumes next T)
+		item = next
+	end 'replace'
+
+	function take(consumes self) returns T where T implements Copyable
+		return item.clone()
+	end 'take'
+end 'Box'
+
+function dup(x T) uses T returns T where T implements Copyable
+	return x.clone()
+end 'dup'
+
+function put(mutates items Array with T, consumes x T) uses T
+	items.push(x)
+end 'put'
+
+function firstOf(items Array with T) uses T returns Option with T where T implements Copyable
+	if items.isEmpty() 'e'
+		return Option.none
+	end 'e'
+	return Option.some(items.get(0).clone())
+end 'firstOf'
+
+function overwrite(mutates target T, value T) uses T where T implements Copyable and Droppable
+	target = value.clone()
+end 'overwrite'
+
+function total(x T) uses T returns Count where T implements Scorable
+	return x.score()
+end 'total'
+
+function totalFrozen(x frozen with T) uses T returns Count where T implements Scorable
+	return x.score()
+end 'totalFrozen'
+
+function growTwice(mutates x T) uses T where T implements Growable
+	x.grow(1)
+	x.grow(2)
+end 'growTwice'
+
+// Thunk is the function type of the closures that actFunctionValue passes.
+typealias Thunk = function() returns Count
+
+// runLent calls a function value it is lent, beside a value at a type parameter.
+function runLent(x T, f Thunk) uses T returns Count where T implements Copyable
+	let again = x.clone()
+	return f()
+end 'runLent'
+
+function keep(consumes x T) uses T returns T
+	return x
+end 'keep'
+
+function pass2(consumes a T, consumes b T, first bool) uses T returns T where T implements Droppable
+	if first 'f'
+		return a
+	end 'f'
+	return b
+end 'pass2'
+
+function both(a A, mutates b B) uses A, B where B implements Copyable and Droppable, A implements Copyable and Droppable
+	b = b.clone()
+	let c = a.clone()
+end 'both'
+
+function consume(consumes x T) uses T where T implements Droppable
+	let kept = x
+end 'consume'
+
+function both2(a A, consumes b B) uses A, B where A implements Copyable and Droppable, B implements Droppable
+	consume(b)
+	let c = a.clone()
+end 'both2'
+
+function fill(sets out T, from T) uses T where T implements Copyable
+	out = from.clone()
+end 'fill'
+
+function churn(mutates items Array with T) uses T returns Count where T implements Droppable
+	try items.pop() otherwise ignore
+	return items.count()
+end 'churn'
+
+function churnList(mutates items List with T) uses T returns Count where T implements Droppable
+	try items.removeFirst() otherwise ignore
+	return items.count()
+end 'churnList'
+
+function churnMap(mutates m Map with (String, V)) uses V returns Count where V implements Droppable
+	let gone = m.remove("k0")
+	return m.count()
+end 'churnMap'
+
+function churnSlotMap(mutates p SlotMap with T, consumes x T) uses T returns Count
+	let h = p.insert(x)
+	return p.count()
+end 'churnSlotMap'
+
+function shrink(mutates items Array with Count) returns Count
+	try items.pop() otherwise ignore
+	return items.count()
+end 'shrink'
+
+function bump(mutates x Count)
+	x = x + 1 if x < 1000 else x
+end 'bump'
+
+function mint(consumes x T) uses T returns SlotKey with T where T implements Droppable
+	var p as SlotMap with T
+	p = SlotMap.create()
+	return p.insert(x)
+end 'mint'
+
+function lookReturning(x T, consumes result R) uses T, R returns R
+	return result
+end 'lookReturning'
+
+function rebuildReturning(mutates x T, consumes result R) uses T, R returns R where T implements Copyable and Droppable
+	let again = x.clone()
+	x = again
+	return result
+end 'rebuildReturning'
+
+function swallowReturning(consumes x T, consumes result R) uses T, R returns R where T implements Droppable
+	let kept = x
+	return result
+end 'swallowReturning'
+
+function eraseReturning(mutates items Array with T, consumes result R) uses T, R returns R where T implements Droppable
+	if items.count() > 0 'e'
+		_ = try items.remove(0) otherwise panic("index out of range")
+	end 'e'
+	return result
+end 'eraseReturning'

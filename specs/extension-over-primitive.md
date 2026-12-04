@@ -61,7 +61,7 @@ end 'int'
 
 function main() returns ExitCode
 	let n = 21
-	return n.doubled() as ExitCode
+	return try n.doubled() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -80,8 +80,9 @@ end 'float'
 
 function main() returns ExitCode
 	let x = 4.0
-	return trunc(x.tripled()) as ExitCode
+	return try trunc(x.tripled()) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -104,7 +105,7 @@ end 'bool'
 function main() returns ExitCode
 	let t = true
 	let f = false
-	return (t.asCount() + f.asCount()) as ExitCode
+	return try (t.asCount() + f.asCount()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -123,7 +124,7 @@ end 'int'
 
 function main() returns ExitCode
 	let n = 40
-	return n.twin().twin() as ExitCode
+	return try n.twin().twin() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -142,7 +143,7 @@ end 'int'
 
 function main() returns ExitCode
 	let n = 20
-	return n.plus(22) as ExitCode
+	return try n.plus(22) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -164,11 +165,13 @@ extension bool implements Hashable
 	end 'hash'
 end 'bool'
 
-type Box uses T where T is Hashable
+type Box uses T where T implements Hashable
 	export var a as T
-	static function create(a T) returns Self
-		return Self{ a: a }
+
+	static function create(a T) returns Self where T implements Copyable
+		return Self{a: a.clone()}
 	end 'create'
+
 	function digest() returns HashValue
 		return self.a.hash()
 	end 'digest'
@@ -188,6 +191,7 @@ direct=9 witness=9
 ```
 
 <!-- test: error.an-extension-may-not-redeclare-a-member-the-primitive-already-has -->
+<!-- skip: language difference: extensions and the conformances they declare are scoped as Hylo scopes them, so what an extension adds is judged where it is seen (E4006 for a method of an extension the call does not see, E3941 for a second conformance seen at one place), where maxon sees every extension of the program and refuses by the member (E3008, E3006) (README, Where it differs from Maxon: extension) -->
 `int` already has the synthesized `hash`, so the extension's declaration is a duplicate and is refused at the
 redeclared name.
 ```maxon
@@ -207,6 +211,7 @@ error E3006: <fragment>:3:11: Duplicate method 'hash' in type 'int'
 ```
 
 <!-- test: an-extension-on-a-primitive-may-not-declare-storage -->
+<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2015 for a var or let declared in an extension body is the parser's E2010 here (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 An extension adds behaviour, never storage — there is no layout for a field to join. The primitive
 target does not relax that, and the refusal is the same one every other extension body gets.
 ```maxon
@@ -225,6 +230,7 @@ error E2015: <fragment>:5:2: Unsupported: a `var` declaration in an `extension` 
 ```
 
 <!-- test: error.byte-is-not-an-extendable-primitive -->
+<!-- skip: language difference: there is no byte type, so byte names no type to extend here and an extension of it is an unknown type (E3011), where maxon refuses the extension as E2015 (README, Where it differs from Maxon: sizeof) -->
 ⭐ **`byte` is admitted by `namesAPrimitiveType` and is NOT an extendable target, and the difference is
 the point.** That predicate names the set with STATICS (`byte.fromString`); this door needs the set with
 VALUES. `byte` names no type in the compiler — a byte-sized value is an `int` range (`typealias Byte = int(0 to
@@ -261,7 +267,7 @@ end 'int'
 
 function main() returns ExitCode
 	let n = 5
-	return n.peek() as ExitCode
+	return try n.peek() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -269,6 +275,7 @@ error E2015: <fragment>:6:10: Unsupported: a field access through `self` in a me
 ```
 
 <!-- test: error.an-interface-extension-publishes-nothing-onto-a-primitive -->
+<!-- skip: language difference: an extension of an interface reaches every conformer, an integer type too (README, Where it differs from Maxon: `extension`) -->
 ⭐⭐ **THE BOUNDARY OF PRIMITIVE EXTENSIONS, PINNED SO IT CANNOT DRIFT INTO A WRONG ANSWER.** A
 primitive may be an extension TARGET, and this case's `extension int implements Doubler` is accepted and
 conformance-checked. It may NOT be an interface CONFORMER: `ProgramSignatures.conformersOf` builds its

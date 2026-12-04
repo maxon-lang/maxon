@@ -41,11 +41,11 @@ The standard library defines two range types:
 <!-- test: ranges.basic-inclusive -->
 ```maxon
 function main() returns ExitCode
-		var sum = 0 as ExitCode
-		for i in 1 to 5 'loop'
-				sum = sum + i
-		end 'loop'
-		return sum
+	var sum = 0 as ExitCode
+	for i in 1 to 5 'loop'
+		sum = sum + i
+	end 'loop'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -55,11 +55,11 @@ end 'main'
 <!-- test: ranges.basic-exclusive -->
 ```maxon
 function main() returns ExitCode
-		var sum = 0 as ExitCode
-		for i in 1 upto 5 'loop'
-				sum = sum + i
-		end 'loop'
-		return sum
+	var sum = 0 as ExitCode
+	for i in 1 upto 5 'loop'
+		sum = sum + i
+	end 'loop'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -69,11 +69,11 @@ end 'main'
 <!-- test: ranges.zero-start -->
 ```maxon
 function main() returns ExitCode
-		var sum = 0 as ExitCode
-		for i in 0 to 3 'loop'
-				sum = sum + i
-		end 'loop'
-		return sum
+	var sum = 0 as ExitCode
+	for i in 0 to 3 'loop'
+		sum = sum + i
+	end 'loop'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -83,11 +83,11 @@ end 'main'
 <!-- test: ranges.single-element-inclusive -->
 ```maxon
 function main() returns ExitCode
-		var count = 0 as ExitCode
-		for _ in 5 to 5 'loop'
-				count = count + 1
-		end 'loop'
-		return count
+	var count = 0 as ExitCode
+	for _ in 5 to 5 'loop'
+		count = count + 1
+	end 'loop'
+	return count
 end 'main'
 ```
 ```exitcode
@@ -97,11 +97,11 @@ end 'main'
 <!-- test: ranges.single-element-exclusive -->
 ```maxon
 function main() returns ExitCode
-		var count = 0 as ExitCode
-		for _ in 5 upto 6 'loop'
-				count = count + 1
-		end 'loop'
-		return count
+	var count = 0 as ExitCode
+	for _ in 5 upto 6 'loop'
+		count = count + 1
+	end 'loop'
+	return count
 end 'main'
 ```
 ```exitcode
@@ -111,11 +111,11 @@ end 'main'
 <!-- test: ranges.empty-inclusive -->
 ```maxon
 function main() returns ExitCode
-		var count = 0 as ExitCode
-		for _ in 5 to 3 'loop'
-				count = count + 1
-		end 'loop'
-		return count
+	var count = 0 as ExitCode
+	for _ in 5 to 3 'loop'
+		count = count + 1
+	end 'loop'
+	return count
 end 'main'
 ```
 ```exitcode
@@ -125,11 +125,11 @@ end 'main'
 <!-- test: ranges.empty-exclusive -->
 ```maxon
 function main() returns ExitCode
-		var count = 0 as ExitCode
-		for _ in 5 upto 5 'loop'
-				count = count + 1
-		end 'loop'
-		return count
+	var count = 0 as ExitCode
+	for _ in 5 upto 5 'loop'
+		count = count + 1
+	end 'loop'
+	return count
 end 'main'
 ```
 ```exitcode
@@ -139,13 +139,13 @@ end 'main'
 <!-- test: ranges.variable-bounds -->
 ```maxon
 function main() returns ExitCode
-		let start = 2
-		let finish = 4
-		var sum = 0 as ExitCode
-		for i in start to finish 'loop'
-				sum = sum + i
-		end 'loop'
-		return sum
+	let start = 2
+	let finish = 4
+	var sum = 0 as ExitCode
+	for i in start to finish 'loop'
+		sum = sum + i
+	end 'loop'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -158,19 +158,19 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function getStart() returns Integer
-		return 1
+	return 1
 end 'getStart'
 
 function getEnd() returns Integer
-		return 4
+	return 4
 end 'getEnd'
 
 function main() returns ExitCode
-		var sum = 0 as Integer
-		for i in getStart() to getEnd() 'loop'
-				sum = sum + i
-		end 'loop'
-		return sum as ExitCode
+	var sum = 0 as Integer
+	for i in getStart() to getEnd() 'loop'
+		sum = try sum + i otherwise panic("out of range")
+	end 'loop'
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -180,11 +180,11 @@ end 'main'
 <!-- test: ranges.negative-bounds -->
 ```maxon
 function main() returns ExitCode
-		var sum = 0 as FullRangeInt
-		for i in -2 to 2 'loop'
-				sum = sum + i
-		end 'loop'
-		return sum as ExitCode
+	var sum = 0 as FullRangeInt
+	for i in -2 to 2 'loop'
+		sum = sum + i
+	end 'loop'
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -194,14 +194,14 @@ end 'main'
 <!-- test: ranges.break-in-range -->
 ```maxon
 function main() returns ExitCode
-		var last = 0 as ExitCode
-		for i in 1 to 100 'loop'
-				last = i
-				if i == 5 'done'
-						break
-				end 'done'
-		end 'loop'
-		return last
+	var last = 0 as ExitCode
+	for i in 1 to 100 'loop'
+		last = i
+		if i == 5 'done'
+			break
+		end 'done'
+	end 'loop'
+	return last
 end 'main'
 ```
 ```exitcode
@@ -211,14 +211,14 @@ end 'main'
 <!-- test: ranges.continue-in-range -->
 ```maxon
 function main() returns ExitCode
-		var sum = 0 as ExitCode
-		for i in 1 to 10 'loop'
-				if i mod 2 == 0 'skip'
-						continue
-				end 'skip'
-				sum = sum + i
-		end 'loop'
-		return sum
+	var sum = 0 as ExitCode
+	for i in 1 to 10 'loop'
+		if i mod 2 == 0 'skip'
+			continue
+		end 'skip'
+		sum = sum + i
+	end 'loop'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -228,13 +228,13 @@ end 'main'
 <!-- test: ranges.nested-ranges -->
 ```maxon
 function main() returns ExitCode
-		var sum = 0 as ExitCode
-		for i in 1 to 3 'outer'
-				for j in 1 to 3 'inner'
-						sum = sum + i * j
-				end 'inner'
-		end 'outer'
-		return sum
+	var sum = 0 as ExitCode
+	for i in 1 to 3 'outer'
+		for j in 1 to 3 'inner'
+			sum = sum + i * j
+		end 'inner'
+	end 'outer'
+	return sum
 end 'main'
 ```
 ```exitcode
@@ -244,12 +244,12 @@ end 'main'
 <!-- test: ranges.large-range -->
 ```maxon
 function main() returns ExitCode
-		var sum = 0 as Count
-		for _ in 1 to 1000 'loop'
-				sum = sum + 1
-		end 'loop'
-		print("{sum}")
-		return 0
+	var sum = 0 as Count
+	for _ in 1 to 1000 'loop'
+		sum = sum + 1
+	end 'loop'
+	print("{sum}")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -262,11 +262,11 @@ end 'main'
 <!-- test: ranges.character-range -->
 ```maxon
 function main() returns ExitCode
-		var count = 0 as ExitCode
-		for _ in 'a' to 'z' 'loop'
-				count = count + 1
-		end 'loop'
-		return count
+	var count = 0 as ExitCode
+	for _ in 'a' to 'z' 'loop'
+		count = try count + 1 otherwise panic("out of range")
+	end 'loop'
+	return count
 end 'main'
 ```
 ```exitcode
@@ -276,10 +276,10 @@ end 'main'
 <!-- test: ranges.character-range-print -->
 ```maxon
 function main() returns ExitCode
-		for c in 'a' to 'e' 'loop'
-				print("{c}\n")
-		end 'loop'
-		return 0
+	for c in 'a' to 'e' 'loop'
+		print("{c}\n")
+	end 'loop'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -297,12 +297,12 @@ e
 A range used outside a for-in header is a first-class value with `createIterator()`.
 ```maxon
 function main() returns ExitCode
-		let it = try (1 upto 4).createIterator() otherwise return 99
-		var sum = 0 as RangeBound
-		for v in it 'loop'
-				sum = sum + v
-		end 'loop'
-		return sum as ExitCode
+	var it = try (1 upto 4).createIterator() otherwise return 99
+	var sum = 0 as RangeBound
+	for v in it 'loop'
+		sum = try sum + v otherwise panic("out of range")
+	end 'loop'
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -313,12 +313,12 @@ end 'main'
 `to` produces an inclusive Range — `createIterator()` visits the endpoint.
 ```maxon
 function main() returns ExitCode
-		let it = try (1 to 4).createIterator() otherwise return 99
-		var sum = 0 as RangeBound
-		for v in it 'loop'
-				sum = sum + v
-		end 'loop'
-		return sum as ExitCode
+	var it = try (1 to 4).createIterator() otherwise return 99
+	var sum = 0 as RangeBound
+	for v in it 'loop'
+		sum = try sum + v otherwise panic("out of range")
+	end 'loop'
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -329,10 +329,10 @@ end 'main'
 `(start upto end).withIterator()` exposes the underlying iterator inside the loop.
 ```maxon
 function main() returns ExitCode
-		for (iter, v) in (10 upto 13).withIterator() 'loop'
-				print("{iter.index()}:{v}\n")
-		end 'loop'
-		return 0
+	for (iter, v) in (10 upto 13).enumerated() 'loop'
+		print("{iter}:{v}\n")
+	end 'loop'
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -348,8 +348,8 @@ end 'main'
 An empty exclusive range fails to construct an iterator.
 ```maxon
 function main() returns ExitCode
-		let it = try (5 upto 5).createIterator() otherwise return 7
-		return it.current()
+	let it = try (5 upto 5).createIterator() otherwise return 7
+	return try it.current() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -360,8 +360,8 @@ end 'main'
 An empty inclusive range (end < start) also throws.
 ```maxon
 function main() returns ExitCode
-		let it = try (5 to 3).createIterator() otherwise return 7
-		return it.current()
+	let it = try (5 to 3).createIterator() otherwise return 7
+	return try it.current() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -372,12 +372,12 @@ end 'main'
 A range can be bound to a variable and iterated via the standard for-in path.
 ```maxon
 function main() returns ExitCode
-		let r = 1 upto 5
-		var sum = 0 as RangeBound
-		for x in r 'loop'
-				sum = sum + x
-		end 'loop'
-		return sum as ExitCode
+	let r = 1 upto 5
+	var sum = 0 as RangeBound
+	for x in r 'loop'
+		sum = try sum + x otherwise panic("out of range")
+	end 'loop'
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -445,7 +445,7 @@ typealias Row = int(0 to 63)
 function sumTo(lastRow Row) returns Row
 	var total = 0 as Row
 	for r in 0 to lastRow 'l'
-		total = total + r
+		total = try total + r otherwise panic("out of range")
 	end 'l'
 	return total
 end 'sumTo'
@@ -453,7 +453,7 @@ end 'sumTo'
 function main() returns ExitCode
 	var chars = 0 as Row
 	for _ in 'a' to 'e' 'k'
-		chars = chars + 1
+		chars = try chars + 1 otherwise panic("out of range")
 	end 'k'
 	return (sumTo(5) + chars) as ExitCode
 end 'main'
@@ -481,19 +481,16 @@ missed drop on any arm is the runner's exit 101 rather than a wrong string.
 function main() returns ExitCode
 	var two = ""
 	for c in 'à' to 'å' 'twoByte'
-		two.append("{c}")
+		two = "{two}{c}"
 	end 'twoByte'
-
 	var three = ""
 	for c in '一' to '五' 'threeByte'
-		three.append("{c}")
+		three = "{three}{c}"
 	end 'threeByte'
-
 	var four = ""
 	for c in '😀' to '😃' 'fourByte'
-		four.append("{c}")
+		four = "{four}{c}"
 	end 'fourByte'
-
 	print("two={two}\nthree={three}\nfour={four}\n")
 	return 0
 end 'main'
@@ -617,7 +614,7 @@ function main() returns ExitCode
 	var total = 0 as Count
 	for i in 0 upto 200 'each'
 		if i < 100 'inRange'
-			total = total + (take(i) as Count)
+			total = total + (take(i as Small) as Count)
 		end 'inRange'
 	end 'each'
 	print("{total}\n")

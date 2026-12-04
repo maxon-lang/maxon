@@ -41,12 +41,12 @@ end 'Kind'
 function isScalar(k Kind) returns bool
 	return match k 'check'
 		boolean or
-			integer or
-			float gives true
+		integer or
+		float gives true
 		named or
-			function or
-			unresolved or
-			other gives false
+		function or
+		unresolved or
+		other gives false
 	end 'check'
 end 'isScalar'
 
@@ -111,7 +111,7 @@ end 'Wrapper'
 function classify(ref Wrapper) returns Dim
 	let raw = match ref 'unwrap'
 		void gives MyType.unresolved
-		value(inner) gives inner
+		value(inner) gives inner.clone()
 	end 'unwrap'
 	return match raw 'r'
 		named(id) gives id

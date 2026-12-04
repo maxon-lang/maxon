@@ -1,0 +1,844 @@
+export enum PatternKind
+	patLiteral
+	patRange
+	patCase
+end 'PatternKind'
+
+export enum ArmKind
+	armThen
+	armGives
+	armPanic
+end 'ArmKind'
+
+export enum NameKind
+	nameUnresolved
+	nameLocal
+	nameConst
+	nameSelfField
+	nameFunc
+end 'NameKind'
+
+export enum CallKind
+	callUnresolved
+	callFunction
+	callMethod
+	callStatic
+	callUnionCtor
+	callPrint
+	callPrintError
+	callCopy
+	callBound
+	callValue
+	// callSend is a message to a service through its handle: fn is the handler, an export or public method of the service's type,
+	// and body the behaviour that runs it on the service's state.
+	callSend
+end 'CallKind'
+
+export enum MemberKind
+	memberUnresolved
+	memberField
+	memberEnumCase
+	memberUnionCase
+	memberEnumName
+	memberEnumOrdinal
+	memberEnumRaw
+	memberUnionName
+	memberUnionOrdinal
+	memberUnionRaw
+	// memberRawField is a field of the raw value of an enum or a union value, read as the value's own: `op.latency` is
+	// `op.rawValue.latency`.
+	memberRawField
+	// The member case kinds read the name, the ordinal, the raw value or a field of the raw value of the case that a union type
+	// names (`Op.mul.latency`), which has a payload, so that no value of it is made: the case is the tag.
+	memberCaseName
+	memberCaseOrdinal
+	memberCaseRaw
+	memberCaseRawField
+	memberAllCases
+	memberAllCaseNames
+	memberLimit
+	// memberView is a view of a built-in generic value (`xs.managed`): the value itself, as an instance of another type.
+	memberView
+	// memberSelfHandle is `self.handle` in a message: another owner of the handle of the service whose message runs, a fresh
+	// value of the type's handle, for a type that declares no field of the name.
+	memberSelfHandle
+	// memberOwnerHandle is `o.handle` of an owner of a service: a new handle of the service, a fresh value, which the owner
+	// only lends.
+	memberOwnerHandle
+	// memberPromiseInner is `p.inner` of a promise in the library tiers: its green thread's handle, a Count, read in place.
+	memberPromiseInner
+end 'MemberKind'
+
+// memberOfType is whether a member is read from a type that the expression names, never from a value, so there is no
+// object to evaluate.
+export function memberOfType(kind MemberKind) returns bool
+	return kind == MemberKind.memberEnumCase or kind == MemberKind.memberUnionCase or kind == MemberKind.memberAllCases or kind == MemberKind.memberAllCaseNames or kind == MemberKind.memberLimit or kind == MemberKind.memberCaseName or kind == MemberKind.memberCaseOrdinal or kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField
+end 'memberOfType'
+
+export let failNone = 0 as Byte
+
+export let failOverflow = 1 as Byte
+
+export let failDivZero = 2 as Byte
+
+export let failShift = 4 as Byte
+
+export let failRange = 8 as Byte
+
+export let failArithmetic = 7 as Byte
+
+// failBelow is a result below the minimum of its type that the word still holds.
+export let failBelow = 16 as Byte
+
+// failAbove is a result above the maximum of its type that the word still holds.
+export let failAbove = 32 as Byte
+
+export type ArithInfo
+	export var operand as TypeID
+	export var word as TypeID
+	export var fails as Byte
+	export var unreached as bool
+	export var checkedFail as bool
+
+	export static function make(operand TypeID, word TypeID, fails Byte, unreached bool, checkedFail bool) returns ArithInfo
+		return ArithInfo{operand: operand, word: word, fails: fails, unreached: unreached, checkedFail: checkedFail}
+	end 'make'
+end 'ArithInfo'
+
+export type NameInfo
+	export var kind as NameKind
+	export var local as LocalID
+	export var hasDecl as bool
+	export var decl as DeclRef
+	export var fieldName as String
+	export var fieldIndex as Count
+	// func is the function that a name used as a value stands for.
+	export var func as FuncID
+	// refit is, for a name of a let bound to a literal of bare numbers, a constant, where the use needs a collection of
+	// other integer types, the literal, which the use builds again as its own type: a new value rather than the let's
+	// storage (check/refits.maxon). It is 0 for every other name.
+	export var refit as NodeID
+
+	export static function localName(local LocalID) returns NameInfo
+		return NameInfo{kind: NameKind.nameLocal, local: local, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: "", fieldIndex: 0 as Count, func: noFunc, refit: 0 as NodeID}
+	end 'localName'
+
+	export static function constName(consumes decl DeclRef) returns NameInfo
+		return NameInfo{kind: NameKind.nameConst, local: noLocal, hasDecl: true, decl: decl, fieldName: "", fieldIndex: 0 as Count, func: noFunc, refit: 0 as NodeID}
+	end 'constName'
+
+	// selfFieldName is a bare name of a field of the receiver, self.fieldName: of the function's own where holder is noLocal,
+	// and of the receiver that a closure in a method captured, the closure's local holder, otherwise.
+	export static function selfFieldName(consumes fieldName String, fieldIndex Count, holder LocalID) returns NameInfo
+		return NameInfo{kind: NameKind.nameSelfField, local: holder, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), fieldName: fieldName, fieldIndex: fieldIndex, func: noFunc, refit: 0 as NodeID}
+	end 'selfFieldName'
+
+	// funcName is a function named as a value, which it is not called where it is named.
+	export static function funcName(consumes decl DeclRef, func FuncID) returns NameInfo
+		return NameInfo{kind: NameKind.nameFunc, local: noLocal, hasDecl: true, decl: decl, fieldName: "", fieldIndex: 0 as Count, func: func, refit: 0 as NodeID}
+	end 'funcName'
+end 'NameInfo'
+
+export type MemberInfo
+	export var kind as MemberKind
+	export var hasMethod as bool
+	export var method as FuncID
+	export var ownerTy as TypeID
+	export var fieldIndex as Count
+	export var enumCase as Count
+	export var typeArgs as TypeIDList
+
+	export static function make(kind MemberKind, ownerTy TypeID) returns MemberInfo
+		return MemberInfo{kind: kind, hasMethod: false, method: noFunc, ownerTy: ownerTy, fieldIndex: 0 as Count, enumCase: 0 as Count, typeArgs: TypeIDList.create(0)}
+	end 'make'
+end 'MemberInfo'
+
+export type CallInfo
+	export var kind as CallKind
+	export var fn as FuncID
+	export var typeArgs as TypeIDList
+	export var paramSpecs as ParamSpecList
+	export var selfConv as Convention
+	export var receiverTy as TypeID
+	export var ordered as NodeIDList
+	export var method as FuncID
+	export var unionTy as TypeID
+	export var unionCase as Count
+	export var intrinsic as Intrinsic
+	// result is the callee's: whether the call gives a value or a place it borrows from the arguments.
+	export var result as ResultConv
+	// body is, for a send or a spawn whose factory runs on the service, the function of the behaviour that runs it there.
+	export var body as FuncID
+	// replyKept is, for a send whose handler replies, whether the sender keeps the reply as a promise; a send discarded
+	// with `_ =` drops it on the service.
+	export var replyKept as bool
+
+	export static function make(kind CallKind, fn FuncID, receiverTy TypeID) returns CallInfo
+		return CallInfo{kind: kind, fn: fn, typeArgs: TypeIDList.create(0), paramSpecs: ParamSpecList.create(0), selfConv: Convention.convLet, receiverTy: receiverTy, ordered: NodeIDList.create(0), method: noFunc, unionTy: noType, unionCase: 0 as Count, intrinsic: Intrinsic.intrNone, result: ResultConv.resultOwned, body: noFunc, replyKept: false}
+	end 'make'
+
+	export function orderedAt(at Count) returns borrowed NodeID
+		return try ordered.get(at) otherwise panic("CallInfo.ordered: an index past the end")
+	end 'orderedAt'
+
+	export function paramSpecAt(at Count) returns borrowed ParamSpec
+		return try paramSpecs.get(at) otherwise panic("CallInfo.paramSpecs: an index past the end")
+	end 'paramSpecAt'
+
+	export function typeArgAt(at Count) returns borrowed TypeID
+		return try typeArgs.get(at) otherwise panic("CallInfo.typeArgs: an index past the end")
+	end 'typeArgAt'
+end 'CallInfo'
+
+// IterationInfo is how a for walks a value of a type that declares maxon's iteration protocol: the call that makes a
+// cursor of the collection, when the collection is not one itself, and the calls that read the cursor's element and
+// move it on, which throw IterationError where there is none.
+export type IterationInfo
+	export var hasFactory as bool
+	export var factory as CallInfo
+	export var current as CallInfo
+	export var advance as CallInfo
+	export var cursorTy as TypeID
+
+	export static function make(cursorTy TypeID, consumes current CallInfo, consumes advance CallInfo) returns IterationInfo
+		return IterationInfo{hasFactory: false, factory: CallInfo.make(CallKind.callMethod, fn: noFunc, receiverTy: noType), current: current, advance: advance, cursorTy: cursorTy}
+	end 'make'
+
+	// calls are the calls a loop makes, the factory first where there is one.
+	export function calls() returns CallInfoList
+		var out = CallInfoList.create(0)
+		if hasFactory then out.push(factory.clone())
+		out.push(current.clone())
+		out.push(advance.clone())
+		return out
+	end 'calls'
+end 'IterationInfo'
+
+export typealias CallInfoList = Array with CallInfo
+
+export type StructLitInfo
+	export var ty as TypeID
+	// ordered are the value expressions of the fields in the order of the record's fields; a field the literal leaves to
+	// its default has none (the node 0).
+	export var ordered as NodeIDList
+
+	export static function make(ty TypeID, consumes ordered NodeIDList) returns StructLitInfo
+		return StructLitInfo{ty: ty, ordered: ordered}
+	end 'make'
+end 'StructLitInfo'
+
+export type PatternInfo
+	export var kind as PatternKind
+	export var caseIdx as Count
+	export var bindings as LocalIDList
+	export var hasConstInt as bool
+	export var constVal as I128
+
+	export static function makeCase(caseIdx Count, consumes bindings LocalIDList) returns PatternInfo
+		return PatternInfo{kind: PatternKind.patCase, caseIdx: caseIdx, bindings: bindings, hasConstInt: false, constVal: I128.zero()}
+	end 'makeCase'
+
+	// makeValue is a pattern that matches a value or a range of values, which binds nothing.
+	export static function makeValue(kind PatternKind) returns PatternInfo
+		return PatternInfo{kind: kind, caseIdx: 0 as Count, bindings: LocalIDList.create(0), hasConstInt: false, constVal: I128.zero()}
+	end 'makeValue'
+end 'PatternInfo'
+
+export type Capture
+	export var name as String
+	export var refNode as NodeID
+	export var outerLocal as LocalID
+	export var innerLocal as LocalID
+	export var conv as Convention
+
+	export static function make(consumes name String, refNode NodeID, outerLocal LocalID, innerLocal LocalID, conv Convention) returns Capture
+		return Capture{name: name, refNode: refNode, outerLocal: outerLocal, innerLocal: innerLocal, conv: conv}
+	end 'make'
+end 'Capture'
+
+export typealias CaptureList = Array with Capture
+
+// behaviourSuffix joins the name of a function to the number of a behaviour body in it.
+export let behaviourSuffix = "$when"
+
+// behaviourName is the name of the function that a behaviour's body becomes, numbered in the order the bodies are met in
+// the enclosing function.
+export function behaviourName(enclosing String, index Count) returns String
+	return "{enclosing}{behaviourSuffix}{index}"
+end 'behaviourName'
+
+// receiverName is the name a method's receiver is bound by, which is how a closure in the method captures it.
+export let receiverName = "self"
+
+// closureSuffix joins the name of a function to the number of a closure in it.
+export let closureSuffix = "$fn"
+
+// closureName is the name of the function that a closure's body becomes, numbered in the order the closures are met in the
+// enclosing function.
+export function closureName(enclosing String, index Count) returns String
+	return "{enclosing}{closureSuffix}{index}"
+end 'closureName'
+
+// ClosureInfo is what the check found of a closure: the function its body is, its function type, and what it captures. A
+// capture whose convention is consumes moves into the closure, or is copied when it is a scalar; one whose convention is
+// let is a value the code around the closure only borrows, which the closure borrows too; and one whose convention is
+// mutates is a variable that a mutating closure borrows to change.
+export type ClosureInfo
+	export var fn as FuncID
+	export var ty as TypeID
+	export var captures as CaptureList
+
+	export static function make(fn FuncID, ty TypeID, consumes captures CaptureList) returns ClosureInfo
+		return ClosureInfo{fn: fn, ty: ty, captures: captures}
+	end 'make'
+end 'ClosureInfo'
+
+export typealias NodeClosureMap = table.IntMap with ClosureInfo
+
+export typealias NodeDeclMap = table.IntMap with DeclRef
+
+export typealias NodeModMap = table.IntMap with diag.ModuleID
+
+export typealias NodeBoolMap = table.IntMap with bool
+
+export typealias NodeStrMap = table.IntMap with String
+
+export typealias NodeStrListMap = table.IntMap with StringList
+
+// KeyNames are the declarations of the standard library that a payload-free enum is a key by: the interfaces Hashable and
+// Equatable, which it is given, and HashValue, which its hash() gives (check/enums.maxon).
+export type KeyNames
+	export var hashable as DeclRef
+	export var equatable as DeclRef
+	export var hashValue as DeclRef
+
+	export static function make(consumes hashable DeclRef, consumes equatable DeclRef, consumes hashValue DeclRef) returns KeyNames
+		return KeyNames{hashable: hashable, equatable: equatable, hashValue: hashValue}
+	end 'make'
+end 'KeyNames'
+
+export typealias NodeKeyNamesMap = table.IntMap with KeyNames
+
+// NodeTypes is the type of each node, indexed by the node as Go's Typing.types is, so that a lookup is an index and no
+// hash; noType is a node the checker never typed, which no type the checker gives is.
+export type NodeTypes
+	var entries as TypeIDList
+
+	export static function new() returns Self
+		return Self{entries: TypeIDList.create(0)}
+	end 'new'
+
+	export function at(key Count) returns TypeID
+		if key >= entries.count() then return noType
+		return entries.get(key)
+	end 'at'
+
+	// expect is the type of a node, for a caller to whom an untyped node is a broken invariant: what names the node, for the
+	// panic.
+	export function expect(key Count, what String) returns TypeID
+		let t = self.at(key)
+		if t == noType then panic("ast: no type was recorded for the {what} at node {key}")
+		return t
+	end 'expect'
+
+	export function insert(mutates self, key Count, value TypeID)
+		while entries.count() <= key 'grow'
+			entries.push(noType)
+		end 'grow'
+		entries.set(key, value: value)
+	end 'insert'
+end 'NodeTypes'
+
+export typealias NodeArithMap = table.IntMap with ArithInfo
+
+export typealias NodeNameMap = table.IntMap with NameInfo
+
+export typealias NodeMemberMap = table.IntMap with MemberInfo
+
+export typealias NodeCallMap = table.IntMap with CallInfo
+
+export typealias NodeStructLitMap = table.IntMap with StructLitInfo
+
+export typealias NodePatternMap = table.IntMap with PatternInfo
+
+export typealias NodeArmMap = table.IntMap with ArmKind
+
+export typealias NodeIterationMap = table.IntMap with IterationInfo
+
+export typealias NodeLocalMap = table.IntMap with LocalID
+
+// NodeExpansionMap holds the statements that a destructuring or a tuple assignment is made of, which the check makes up: a
+// let for the tuple where it is not a variable, and then one let or assignment for each element, in the order that they run.
+export typealias NodeExpansionMap = table.IntMap with NodeIDList
+
+export typealias NodeLocalListMap = table.IntMap with LocalIDList
+
+export type ModuleDep
+	export var module as diag.ModuleID
+	export var offset as diag.U32
+
+	export static function make(module diag.ModuleID, offset diag.U32) returns ModuleDep
+		return ModuleDep{module: module, offset: offset}
+	end 'make'
+end 'ModuleDep'
+
+export typealias ModuleDepList = Array with ModuleDep
+
+export typealias OrdinalList = Array with DeclOrdinal
+
+// ModuleIndexes are modules by their index in the project.
+export typealias ModuleIndexes = Array with Count
+
+export typealias ModuleAliasesMap = table.IntMap with OrdinalList
+
+// AliasReach is what a typealias of an instance at the top of a module names in its target: the other modules whose
+// declarations it names (modules), the module's own typealiases of instances it names (aliases), and whether it names any other
+// declaration of the module, or a name the resolve left to the check (local).
+export type AliasReach
+	export var modules as ModuleIndexes
+	export var aliases as OrdinalList
+	export var local as bool
+
+	export static function new() returns AliasReach
+		return AliasReach{modules: ModuleIndexes.create(0), aliases: OrdinalList.create(0), local: false}
+	end 'new'
+end 'AliasReach'
+
+export typealias AliasReachMap = table.IntMap with AliasReach
+
+export typealias NodeSlotMap = table.IntMap with Count
+
+// UnboundName is a name written without a module that no declaration of the module or built-in has: a name of another module
+// that the source has not qualified, which the qualify command qualifies, or a name the checker refuses.
+export type UnboundName
+	export var name as String
+	export var offset as diag.U32
+
+	export static function make(consumes name String, offset diag.U32) returns UnboundName
+		return UnboundName{name: name, offset: offset}
+	end 'make'
+end 'UnboundName'
+
+export typealias UnboundNameList = Array with UnboundName
+
+// MemberRef is a type written as Owner.member, a typealias that the declaration of a type, or an extension of it, declares: the
+// resolver notes the type and the name, and the check finds the typealias once it knows which extensions the module sees.
+export type MemberRef
+	export var node as NodeID
+	export var owner as DeclRef
+	export var member as String
+
+	export static function make(node NodeID, consumes owner DeclRef, consumes member String) returns MemberRef
+		return MemberRef{node: node, owner: owner, member: member}
+	end 'make'
+end 'MemberRef'
+
+export typealias MemberRefList = Array with MemberRef
+
+export type Resolution
+	export var module as diag.ModuleID
+	export var decls as NodeDeclMap
+	export var modules as NodeModMap
+	export var becomeNames as NodeBoolMap
+	export var typeParams as TypeParamList
+	export var typeParamSlots as NodeSlotMap
+	// extParams gives for an extension, by its node, the slot of the first of the type parameters it takes from the type it
+	// extends: one for each parameter of that type, in order, each with a node of its own that the extension's code names it by.
+	export var extParams as NodeSlotMap
+	export var deps as ModuleDepList
+	export var depSeen as NodeBoolMap
+	// aliasDeps are, by a module of deps that the module names by typealiases of instances at its top alone, those typealiases.
+	export var aliasDeps as ModuleAliasesMap
+	// aliasReaches are, by the module's own typealiases of instances at its top, what each names, and extendsOwnTypes whether
+	// every extension of the module extends a type or an interface it declares: what a module that names it by such
+	// typealiases alone reads of it (stageReads).
+	export var aliasReaches as AliasReachMap
+	export var extendsOwnTypes as bool
+	export var captures as NodeStrListMap
+	export var unbound as UnboundNameList
+	export var memberRefs as MemberRefList
+	// sendErrorRefs are the types written Owner.message.sendError: the owner, and the message in the member of each (README, "Services").
+	export var sendErrorRefs as MemberRefList
+	// keys are, by enum, the declarations it is a key by, where the library declares them all.
+	export var keys as NodeKeyNamesMap
+	// shadowingLocals are, by the node of a type written after a module's name, `url.URL.parse(...)`, the local, parameter or
+	// field of that name that the module's name was read past (resolve's namesModuleTypeMember).
+	export var shadowingLocals as NodeStrMap
+	// refusedTypeRefs are the types written with a qualifier, by their node, whose name the resolve refused, which it reported:
+	// the check finds no declaration for them as a consequence.
+	export var refusedTypeRefs as NodeBoolMap
+	// debugStreamNames are the names that the module's calls of __DebugStream.nameId write, each once, in the order the
+	// resolve meets them, which the order numbers across the program (NameIds).
+	export var debugStreamNames as StringList
+	// namesTables is whether the module writes a type of tables, Table, SideTable, KeyRange or TableKey: a module that does
+	// not, of a program none of whose modules it names does, holds no table, and the check skips what the rules of tables
+	// infer and judge there (the order's tablesReached).
+	export var namesTables as bool
+
+	export static function new(module diag.ModuleID) returns Resolution
+		let dm = NodeDeclMap.new()
+		let mm = NodeModMap.new()
+		let bm = NodeBoolMap.new()
+		let tps = TypeParamList.create(0)
+		let tpsm = NodeSlotMap.new()
+		let eps = NodeSlotMap.new()
+		let ds = NodeBoolMap.new()
+		let cm = NodeStrListMap.new()
+		return Resolution{module: module, decls: dm, modules: mm, becomeNames: bm, typeParams: tps, typeParamSlots: tpsm, extParams: eps, deps: ModuleDepList.create(0), depSeen: ds, aliasDeps: ModuleAliasesMap.new(), aliasReaches: AliasReachMap.new(), extendsOwnTypes: true, captures: cm, unbound: UnboundNameList.create(0), memberRefs: MemberRefList.create(0), sendErrorRefs: MemberRefList.create(0), keys: NodeKeyNamesMap.new(), shadowingLocals: NodeStrMap.new(), refusedTypeRefs: NodeBoolMap.new(), debugStreamNames: StringList.create(0), namesTables: false}
+	end 'new'
+
+	export function addTypeParam(mutates self, consumes tp TypeParam) returns Count
+		let slot = typeParams.count()
+		typeParams.push(tp)
+		return slot
+	end 'addTypeParam'
+
+	export function bindTypeParam(mutates self, node NodeID, slot Count)
+		typeParamSlots.insert(node as Count, value: slot)
+	end 'bindTypeParam'
+
+	export function bindDecl(mutates self, node NodeID, consumes d DeclRef)
+		decls.insert(node as Count, value: d)
+	end 'bindDecl'
+
+	// addDep records that the module names a declaration of dep, at offset, other than a typealias of an instance at the top of
+	// dep (addAliasDep).
+	export function addDep(mutates self, dep diag.ModuleID, offset diag.U32)
+		if dep == module or dep == diag.stdlibID then return
+		let key = dep as Count
+		if depSeen.has(key) 'seen'
+			if not aliasDeps.isEmpty() then _ = aliasDeps.remove(key)
+			return
+		end 'seen'
+		insertDep(dep, key: key, offset: offset)
+	end 'addDep'
+
+	// addAliasDep records that the module names the typealias of an instance at ordinal at the top of dep, at offset.
+	export function addAliasDep(mutates self, dep diag.ModuleID, offset diag.U32, ordinal DeclOrdinal)
+		if dep == module or dep == diag.stdlibID then return
+		let key = dep as Count
+		var slot as Count
+		if aliasDeps.find(key, slot: slot) 'aliases'
+			if aliasDeps.valueAt(slot).contains(ordinal) then return
+			var named = match consumes aliasDeps.remove(key) 'named'
+				some(list) gives list
+				none gives OrdinalList.create(0)
+			end 'named'
+			named.push(ordinal)
+			aliasDeps.insert(key, value: named)
+			return
+		end 'aliases'
+		if depSeen.has(key) then return
+		insertDep(dep, key: key, offset: offset)
+		var named = OrdinalList.create(0)
+		named.push(ordinal)
+		aliasDeps.insert(key, value: named)
+	end 'addAliasDep'
+
+	// namesWhole is whether the module names a declaration of dep other than a typealias of an instance at its top, so that what
+	// else of dep it names adds nothing to what it reads of dep.
+	export function namesWhole(dep diag.ModuleID) returns bool
+		let key = try dep as Count otherwise return false
+		return depSeen.has(key) and (aliasDeps.isEmpty() or not aliasDeps.has(key))
+	end 'namesWhole'
+
+	// noteAliasReach records what the typealias of an instance at ordinal at the top of the module names (AliasReach).
+	export function noteAliasReach(mutates self, ordinal DeclOrdinal, consumes reach AliasReach)
+		aliasReaches.insert(ordinal as Count, value: reach)
+	end 'noteAliasReach'
+
+	function insertDep(mutates self, dep diag.ModuleID, key Count, offset diag.U32)
+		depSeen.insert(key, value: true)
+		let entry = ModuleDep.make(dep, offset: offset)
+		deps.push(entry)
+		// Keep deps ascending by module ID for deterministic Graph order
+		var i = deps.count()
+		while i > 1 'ins'
+			let cur = i - 1
+			let prev = i - 2
+			if (try deps.get(cur) otherwise panic("deps: index out of range")).module < (try deps.get(prev) otherwise panic("deps: index out of range")).module 'swap'
+				let tmp = (try deps.get(cur) otherwise panic("deps: index out of range")).clone()
+				try deps.set(cur, value: (try deps.get(prev) otherwise panic("deps: index out of range")).clone()) otherwise panic("deps: index out of range")
+				try deps.set(prev, value: tmp) otherwise panic("deps: index out of range")
+				i = cur
+			end 'swap' else 'done'
+				break 'ins'
+			end 'done'
+		end 'ins'
+	end 'insertDep'
+
+	function depAt(at Count) returns borrowed ModuleDep
+		return try deps.get(at) otherwise panic("Resolution.deps: an index past the end")
+	end 'depAt'
+
+	export function memberRefAt(at Count) returns borrowed MemberRef
+		return try memberRefs.get(at) otherwise panic("Resolution.memberRefs: an index past the end")
+	end 'memberRefAt'
+
+	export function typeParamAt(at Count) returns borrowed TypeParam
+		return try typeParams.get(at) otherwise panic("Resolution.typeParams: an index past the end")
+	end 'typeParamAt'
+end 'Resolution'
+
+export typealias NodeJumpMap = table.IntMap with NodeID
+
+export typealias NodeIDList = Array with NodeID
+
+export typealias NodeUsesMap = table.IntMap with NodeIDList
+
+// NodeBoxMap is, for each expression whose value is put in an interface value, the interface.
+export typealias NodeBoxMap = table.IntMap with TypeID
+
+// Waiting is what a function may wait for, from what it does and what it calls: nothing; something that parks its green
+// thread (a sleep, I/O, an await of its own coroutines); or another party, which a holder of a service must never wait on
+// (E3221): a reply, the start of a service whose factory throws, or a call whose target the check cannot see.
+export enum Waiting
+	waitsNever
+	waitsParked
+	waitsOnParty
+end 'Waiting'
+
+export typealias FuncWaitingMap = table.IntMap with Waiting
+
+// ParamIndexList are parameters of a function by their place among its parameters, the receiver not counted.
+export typealias ParamIndexList = Array with Count
+
+// FuncParamsMap is, by the function, the function-valued parameters that a call of it calls (check/waits.maxon).
+export typealias FuncParamsMap = table.IntMap with ParamIndexList
+
+export typealias FuncFlagMap = table.IntMap with bool
+
+// BoundCall is a call that a generic function makes through a bound of a type parameter, by its body or a call it makes: the
+// parameter, one of the function's generics, and the name of the requirement it calls. An instance of the function judges
+// it at its type argument, by the method of that type (check/waits.maxon).
+export type BoundCall
+	export var param as TypeID
+	export var member as String
+
+	export static function make(param TypeID, consumes member String) returns BoundCall
+		return BoundCall{param: param, member: member}
+	end 'make'
+end 'BoundCall'
+
+export typealias BoundCallList = Array with BoundCall
+
+export typealias FuncBoundCallsMap = table.IntMap with BoundCallList
+
+export typealias TypeIDLists = Array with TypeIDList
+
+// FuncKindMap is, by the function, a message kind it sends, by its body or a call it makes, whose declaration names no
+// policy (check/policies.maxon).
+export typealias FuncKindMap = table.IntMap with FuncID
+
+// unpolicedKindOf is the kind with no policy that the function f sends, as the typing tp of its module published, or noFunc.
+export function unpolicedKindOf(tp Typing, f FuncID) returns FuncID
+	return tp.unpoliced.getOr(f as Count, fallback: noFunc)
+end 'unpolicedKindOf'
+
+// publishUnpolicedKind keeps in tp that the function f sends kind, which names no policy.
+export function publishUnpolicedKind(mutates tp Typing, f FuncID, kind FuncID)
+	tp.unpoliced.insert(f as Count, value: kind)
+end 'publishUnpolicedKind'
+
+// expansionOf is the statements that the check made a destructuring or a tuple assignment out of, in the order they run.
+export function expansionOf(tp Typing, node NodeID) returns borrowed NodeIDList
+	return tp.expansions.expect(node as Count, what: "expansion of a statement")
+end 'expansionOf'
+
+// A CountSource is where a use of the count of the own Self of an extension of FixedArray, which states none, reads it
+// (check/fixedarrays.maxon): the count that the type a call names states, the length of the receiver of the method the use is
+// written in, or the count parameter of the static it is written in (FuncEntry.takesCount), where the use is in a closure the
+// local that closure captured of either.
+export union CountSource
+	stated(count Count)
+	receiver(local LocalID)
+	parameter(local LocalID)
+end 'CountSource'
+
+export typealias NodeCountMap = table.IntMap with CountSource
+
+// countParamName is the name of the count parameter of a static that takes one (FuncEntry.takesCount), which no program can
+// write.
+export let countParamName = "countof(Self)"
+
+export type Typing
+	export var module as diag.ModuleID
+	export var types as NodeTypes
+	export var arith as NodeArithMap
+	export var names as NodeNameMap
+	export var members as NodeMemberMap
+	export var calls as NodeCallMap
+	export var structLits as NodeStructLitMap
+	export var patterns as NodePatternMap
+	export var arms as NodeArmMap
+	export var closures as NodeClosureMap
+	export var iterations as NodeIterationMap
+	// hooks are the parts of string literals whose value is of a type that makes its own text, each with the call of its
+	// `toString()` that the interpolation makes.
+	export var hooks as NodeCallMap
+	export var jumps as NodeJumpMap
+	export var locals as LocalEntryList
+	export var nodeLocals as NodeLocalMap
+	// indexes are the variables that the `for (i, x) in xs.enumerated()` loops bind the index of each element to, by loop.
+	export var indexes as NodeLocalMap
+	// drains are the `for x in xs.drain()` loops, by loop: each walks the array xs, moving each element out, and leaves it
+	// at count 0 with its buffer.
+	export var drains as NodeBoolMap
+	export var expansions as NodeExpansionMap
+	export var funcLocals as NodeLocalListMap
+	export var funcUses as NodeUsesMap
+	export var fieldUses as NodeUsesMap
+	export var consumed as NodeBoolMap
+	// lendsPlace are the methods, by their declarations' nodes, that lend a place in self at its address, as the module's
+	// check proved of each (check.lendsInSelf, ast.lendsByAddress).
+	export var lendsPlace as NodeBoolMap
+	// lentTries are the tries over a call that lends a managed place that give a value on a failure (isLentTry): each lends
+	// the place on a success and its fallback on a failure, and copies neither.
+	export var lentTries as NodeBoolMap
+	// rebrands are the casts of a value to the type it has or to an instance of one layout with it (check.retags), each the
+	// place of its operand under another brand (rebrandsPlace).
+	export var rebrands as NodeBoolMap
+	// boxes are the expressions whose value goes where an interface value is expected, each with that interface: the value
+	// moves into the box of an interface value there, or the box lends it where the place only borrows.
+	export var boxes as NodeBoxMap
+	// staticInstances are the reads of a static let that is one for each instance of its generic type, each with the
+	// instance it is read through: lowering binds the type's parameters to that instance's arguments in the value.
+	export var staticInstances as NodeTypeMap
+	// ownerHandles are the expressions of an owner of a service that go where a handle of the service is expected, each with
+	// the handle's type: the owner lends a new handle there, a fresh value, and stays where it is.
+	export var ownerHandles as NodeTypeMap
+	// rawReads are the expressions of a value of an enum whose cases write integers that go where an integer is expected,
+	// which read the raw value of the case the value holds, maxon's constants enum.
+	export var rawReads as NodeBoolMap
+	// mergedStops are the sends whose await a try expression covers with a handler that binds the merged error of the two,
+	// each with the index of the case serviceStopped there, which the send's failure for a stopped service gives.
+	export var mergedStops as NodeSlotMap
+	// mergedBusy are those of the sends among them of a kind whose policy may refuse them, each with the index of the case busy
+	// there, which the send's failure for a refusal gives.
+	export var mergedBusy as NodeSlotMap
+	// waiting is what each function whose body the module checked may wait for, by its body and every call it makes, which
+	// the check of a module that calls it reads (check/waits.maxon), by the function.
+	export var waiting as FuncWaitingMap
+	// boundCalls are, for each generic function whose body the module checked, the calls through the bounds of its type
+	// parameters that it makes, by its body and every call it makes, which waiting leaves out: the check of a module that
+	// calls an instance of it judges each at the instance's type arguments (check/waits.maxon), by the function.
+	export var boundCalls as FuncBoundCallsMap
+	// paramCalls are, for each function whose body the module checked that calls a function value it is given as a parameter,
+	// by its body or by passing it to a call that does, those parameters, which waiting leaves out: the check of a module that
+	// calls it judges each by the argument the call passes there (check/waits.maxon), by the function.
+	export var paramCalls as FuncParamsMap
+	// unseen are the functions whose waiting is a wait on another party because they call what the check cannot see, by
+	// their body or a call they make, rather than because they wait on a reply: a method that meets a requirement of an
+	// interface that requires service is refused for each in its own words (check/requirements.maxon).
+	export var unseen as FuncFlagMap
+	// unpoliced is, for each function whose body the module checked that sends a message kind whose declaration names no
+	// policy, by its body or a call it makes, the first such kind found, which the check of a module whose posted kind's
+	// handler calls it reads (check/policies.maxon), by the function. A function that sends none has no entry.
+	export var unpoliced as FuncKindMap
+	// counts are the uses of the count of the own Self of an extension of FixedArray, which states none, each with where it
+	// reads it: a countof, a literal, and a call of a static that takes a count.
+	export var counts as NodeCountMap
+	// declared is whether the declare stage reached the module, which is what gives its nodes their results: a module that it
+	// did not reach has none.
+	export var declared as bool
+
+	export static function new(module diag.ModuleID) returns Typing
+		var ls = LocalEntryList.create(0)
+		ls.push(LocalEntry.make("<invalid>", ty: noType, isVar: false, isParam: false, conv: Convention.convLet, definedAt: 0 as NodeID))
+		let tm = NodeTypes.new()
+		let am = NodeArithMap.new()
+		let nm = NodeNameMap.new()
+		let mm = NodeMemberMap.new()
+		let cm = NodeCallMap.new()
+		let sm = NodeStructLitMap.new()
+		let pm = NodePatternMap.new()
+		let ak = NodeArmMap.new()
+		let clm = NodeClosureMap.new()
+		let im = NodeIterationMap.new()
+		let hk = NodeCallMap.new()
+		let jm = NodeJumpMap.new()
+		let nlm = NodeLocalMap.new()
+		let ixm = NodeLocalMap.new()
+		let drm = NodeBoolMap.new()
+		let exm = NodeExpansionMap.new()
+		let flm = NodeLocalListMap.new()
+		let fum = NodeUsesMap.new()
+		let fdum = NodeUsesMap.new()
+		let con = NodeBoolMap.new()
+		let st = NodeBoolMap.new()
+		let lp = NodeBoolMap.new()
+		let lt = NodeBoolMap.new()
+		let bx = NodeBoxMap.new()
+		let si = NodeTypeMap.new()
+		let rr = NodeBoolMap.new()
+		let wt = FuncWaitingMap.new()
+		let up = FuncKindMap.new()
+		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, lendsPlace: lp, lentTries: lt, rebrands: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), waiting: wt, boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: up, counts: NodeCountMap.new(), declared: false}
+	end 'new'
+
+	export function allocLocal(mutates self, consumes entry LocalEntry) returns LocalID
+		let id = try locals.count() as LocalID otherwise panic("too many locals")
+		var e = entry
+		e.id = id
+		locals.push(e)
+		return id
+	end 'allocLocal'
+
+	// localType is the type of the local id.
+	export function localType(id LocalID) returns TypeID
+		return (try locals.get(id as Count) otherwise panic("a local past the typing's")).ty
+	end 'localType'
+
+	export function localAt(at Count) returns borrowed LocalEntry
+		return try locals.get(at) otherwise panic("Typing.locals: an index past the end")
+	end 'localAt'
+end 'Typing'
+
+export function setNodeType(mutates tp Typing, node NodeID, ty TypeID)
+	tp.types.insert(node as Count, value: ty)
+end 'setNodeType'
+
+// boxedTo is the interface that the value of node is put in an interface value of, or none.
+export function boxedTo(tp Typing, node NodeID) returns TypeID
+	return tp.boxes.getOr(node as Count, fallback: noType)
+end 'boxedTo'
+
+export function nodeType(tp Typing, node NodeID) returns TypeID
+	return tp.types.at(node as Count)
+end 'nodeType'
+
+// debugStreamTypeName is the name of the built-in type of the debug stream's members.
+export let debugStreamTypeName = "__DebugStream"
+
+// debugStreamNameIdMember is the member of __DebugStream whose call writes a name for the program to number.
+export let debugStreamNameIdMember = "nameId"
+
+// NameIds are the ids of the names a module's calls of __DebugStream.nameId write, which the order gives the whole program's
+// names at once: from 1, in the order of the modules and of each module's names, a name that several write the id of its
+// first, and the empty name 0, maxon's id of no name.
+export type NameIds
+	export var names as StringList
+	export var ids as Array with Count
+
+	export static function none() returns NameIds
+		return NameIds{names: StringList.create(0), ids: Array.create(0)}
+	end 'none'
+
+	export function add(mutates self, name String, id Count)
+		names.push(name.clone())
+		ids.push(id)
+	end 'add'
+
+	// idOf is the id of a name that the module's resolve recorded.
+	export function idOf(name String) returns Count
+		if name.isEmpty() then return 0
+		for i in 0 upto names.count() 'names'
+			if names.get(i) == name then return try ids.get(i) otherwise panic("ids: index out of range")
+		end 'names'
+		panic("ast: the debug stream name '{name}' was given no id")
+	end 'idOf'
+
+	export function idAt(at Count) returns borrowed Count
+		return try ids.get(at) otherwise panic("NameIds.ids: an index past the end")
+	end 'idAt'
+end 'NameIds'

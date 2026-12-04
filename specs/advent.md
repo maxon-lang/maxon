@@ -28,11 +28,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function add(x Integer, y Integer) returns Integer
-		return x + y
+	return try x + y otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
-	return add(3, y: 4)
+	return try add(3, y: 4) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -45,7 +45,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function multiply(x Integer) returns Integer
-		return x * 1
+	return x * 1
 end 'multiply'
 
 function main() returns ExitCode
@@ -54,7 +54,7 @@ function main() returns ExitCode
 	if parsed > 1000 'guard'
 		return 99
 	end 'guard'
-	return multiply(3)
+	return try multiply(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -67,7 +67,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function multiply(x Integer) returns Integer
-		return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'multiply'
 
 function main() returns ExitCode
@@ -76,7 +76,7 @@ function main() returns ExitCode
 	if parsed > 1000 'guard'
 		return 99
 	end 'guard'
-	return multiply(3)
+	return try multiply(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

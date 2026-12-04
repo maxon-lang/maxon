@@ -1,0 +1,340 @@
+// Curve25519's field of five 51-bit limbs (curve25519FieldApply) against the field of ten 26- and 25-bit limbs that it
+// replaced, written here as it was: every operation, a product, a square, a sum, a difference, an inverse, a product by the
+// ladder's a24 and a chain of them that reads limbs not yet reduced, on every pair of values at the boundaries of either
+// field's limbs, at p and past it, and of a run of bytes made to wander, gives the same 32 bytes. This is the few values of
+// the full test (curve25519-s-51-bit-field-gives-the-26-bit-field-s-answers-at-its-boundaries, native only), and no inverse,
+// so that the interpreter runs it too.
+//> 72 operations, 0 differences
+
+typealias OldLimbIndex = int(0 to 9) implements ElementIndex
+
+typealias OldLimbOffset = int(0 to 230) implements ElementIndex
+
+typealias OldLimbWidth = int(25 to 26)
+
+typealias OldPendingBits = int(0 to 33)
+
+typealias OldSquaringCount = int(1 to 100)
+
+let oldBitsPerByte = 8
+
+let oldByteBitMask = 7
+
+let oldByteMask = 0xFF as WorkspaceLimb
+
+let oldByteShift = 3
+
+let oldColumnCount = 19
+
+let oldEncodeSlot = 8
+
+let oldEvenLimbMask = 0x3FFFFFF as WorkspaceLimb
+
+let oldEvenLimbWidth = 26
+
+let oldFoldedColumns = 9
+
+let oldInversionTailSquarings = 5
+
+let oldKeyBytes = 32
+
+let oldLimbCount = 10
+
+let oldLimbStride = 25
+
+let oldOddLimbBit = 1
+
+let oldOddLimbMask = 0x1FFFFFF as WorkspaceLimb
+
+let oldPowerEleven = 2
+
+let oldPowerSlot = 10
+
+let oldPowerTop = 10
+
+let oldTopColumn = 9
+
+let oldTwiceSlot = 2
+
+let oldWideSlot = 0
+
+let oldWrapFactor = 19
+
+let oldZeroWord = 0 as WorkspaceLimb
+
+let oldReadBytes = 4
+
+function oldOffset(slot Count) returns ElementIndex
+	return try slot * oldLimbCount otherwise panic("out of range")
+end 'oldOffset'
+
+function oldSlots() returns LimbSlots
+	return LimbSlots.create(oldLimbCount, limbCount: oldLimbCount)
+end 'oldSlots'
+
+function oldReadWord(bytes ByteArray, first ElementIndex) returns WorkspaceLimb
+	return (try __Builtins.readLittleEndian(bytes, first, oldReadBytes) otherwise panic("curve25519: word index past the bytes the caller checked")) as WorkspaceLimb
+end 'oldReadWord'
+
+function oldFeLimbWidth(index OldLimbIndex) returns OldLimbWidth
+	return oldEvenLimbWidth - (index and oldOddLimbBit)
+end 'oldFeLimbWidth'
+
+function oldFeLimbMask(index OldLimbIndex) returns WorkspaceLimb
+	return oldOddLimbMask if (index and oldOddLimbBit) == oldOddLimbBit else oldEvenLimbMask
+end 'oldFeLimbMask'
+
+function oldFeLimbOffset(index OldLimbIndex) returns OldLimbOffset
+	return try oldLimbStride * index + ((index + 1) shr 1) otherwise panic("out of range")
+end 'oldFeLimbOffset'
+
+function oldFeCarryPass(mutates ws WorkspaceLimbs, base ElementIndex) returns WorkspaceLimb
+	var carry = oldZeroWord
+	for index in 0 upto oldLimbCount 'eachLimb'
+		let value = workspaceLimbAt(ws, index: try base + index otherwise panic("out of range")) + carry
+		carry = value shr oldFeLimbWidth(index)
+		workspaceLimbPut(ws, index: try base + index otherwise panic("out of range"), value: value and oldFeLimbMask(index))
+	end 'eachLimb'
+	return carry
+end 'oldFeCarryPass'
+
+function oldFeCarry(mutates ws WorkspaceLimbs, slot Count)
+	let base = oldOffset(slot)
+	let overflow = oldFeCarryPass(ws, base: base)
+	let low = workspaceLimbAt(ws, index: base) + overflow * oldWrapFactor
+	workspaceLimbPut(ws, index: base, value: low and oldEvenLimbMask)
+	workspaceLimbPut(ws, index: try base + 1 otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try base + 1 otherwise panic("out of range")) + (low shr oldEvenLimbWidth))
+end 'oldFeCarry'
+
+function oldFeAdd(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+	let target = oldOffset(dst)
+	let left = oldOffset(a)
+	let right = oldOffset(b)
+	for index in 0 upto oldLimbCount 'eachLimb'
+		workspaceLimbPut(ws, index: try target + index otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try left + index otherwise panic("out of range")) + workspaceLimbAt(ws, index: try right + index otherwise panic("out of range")))
+	end 'eachLimb'
+	oldFeCarry(ws, slot: dst)
+end 'oldFeAdd'
+
+function oldFeSub(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+	let target = oldOffset(dst)
+	let left = oldOffset(a)
+	let right = oldOffset(b)
+	let twice = oldOffset(oldTwiceSlot)
+	for index in 0 upto oldLimbCount 'eachLimb'
+		workspaceLimbPut(ws, index: try target + index otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try left + index otherwise panic("out of range")) + workspaceLimbAt(ws, index: try twice + index otherwise panic("out of range")) - workspaceLimbAt(ws, index: try right + index otherwise panic("out of range")))
+	end 'eachLimb'
+	oldFeCarry(ws, slot: dst)
+end 'oldFeSub'
+
+function oldFeMulSmall(mutates ws WorkspaceLimbs, dst Count, a Count, factor WorkspaceLimb)
+	let target = oldOffset(dst)
+	let source = oldOffset(a)
+	for index in 0 upto oldLimbCount 'eachLimb'
+		workspaceLimbPut(ws, index: try target + index otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try source + index otherwise panic("out of range")) * factor)
+	end 'eachLimb'
+	oldFeCarry(ws, slot: dst)
+end 'oldFeMulSmall'
+
+function oldFeMul(mutates ws WorkspaceLimbs, dst Count, a Count, b Count)
+	let wide = oldOffset(oldWideSlot)
+	let left = oldOffset(a)
+	let right = oldOffset(b)
+	for column in 0 upto oldColumnCount 'eachColumn'
+		let first = column - oldTopColumn if column > oldTopColumn else 0
+		let last = column if column < oldTopColumn else oldTopColumn
+		var sum = oldZeroWord
+		for index in first to last 'eachTerm'
+			let factor = ((index and (column - index) and oldOddLimbBit) + 1) as WorkspaceLimb
+			sum = sum + workspaceLimbAt(ws, index: try left + index otherwise panic("out of range")) * workspaceLimbAt(ws, index: try right + column - index otherwise panic("out of range")) * factor
+		end 'eachTerm'
+		workspaceLimbPut(ws, index: try wide + column otherwise panic("out of range"), value: sum)
+	end 'eachColumn'
+	let target = oldOffset(dst)
+	for index in 0 upto oldFoldedColumns 'eachFold'
+		workspaceLimbPut(ws, index: try target + index otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try wide + index otherwise panic("out of range")) + workspaceLimbAt(ws, index: try wide + index + oldLimbCount otherwise panic("out of range")) * oldWrapFactor)
+	end 'eachFold'
+	workspaceLimbPut(ws, index: try target + oldFoldedColumns otherwise panic("out of range"), value: workspaceLimbAt(ws, index: try wide + oldFoldedColumns otherwise panic("out of range")))
+	oldFeCarry(ws, slot: dst)
+end 'oldFeMul'
+
+function oldFeSquare(mutates ws WorkspaceLimbs, dst Count, a Count)
+	oldFeMul(ws, dst: dst, a: a, b: a)
+end 'oldFeSquare'
+
+function oldFeSquareTimes(mutates ws WorkspaceLimbs, dst Count, a Count, times OldSquaringCount)
+	oldFeMul(ws, dst: dst, a: a, b: a)
+	for _ in 1 upto times 'eachSquaring'
+		oldFeMul(ws, dst: dst, a: dst, b: dst)
+	end 'eachSquaring'
+end 'oldFeSquareTimes'
+
+function oldFePow2250Minus1(mutates ws WorkspaceLimbs, z Count)
+	let z2 = oldPowerSlot
+	let z9 = oldPowerSlot + 1
+	let z11 = oldPowerSlot + 2
+	let z2to5 = oldPowerSlot + 3
+	let z2to10 = oldPowerSlot + 4
+	let z2to20 = oldPowerSlot + 5
+	let z2to40 = oldPowerSlot + 6
+	let z2to50 = oldPowerSlot + 7
+	let z2to100 = oldPowerSlot + 8
+	let z2to200 = oldPowerSlot + 9
+	let z2to250 = oldPowerSlot + 10
+	oldFeMul(ws, dst: z2, a: z, b: z)
+	oldFeSquareTimes(ws, dst: z9, a: z2, times: 2)
+	oldFeMul(ws, dst: z9, a: z9, b: z)
+	oldFeMul(ws, dst: z11, a: z9, b: z2)
+	oldFeMul(ws, dst: z2to5, a: z11, b: z11)
+	oldFeMul(ws, dst: z2to5, a: z2to5, b: z9)
+	oldFeSquareTimes(ws, dst: z2to10, a: z2to5, times: 5)
+	oldFeMul(ws, dst: z2to10, a: z2to10, b: z2to5)
+	oldFeSquareTimes(ws, dst: z2to20, a: z2to10, times: 10)
+	oldFeMul(ws, dst: z2to20, a: z2to20, b: z2to10)
+	oldFeSquareTimes(ws, dst: z2to40, a: z2to20, times: 20)
+	oldFeMul(ws, dst: z2to40, a: z2to40, b: z2to20)
+	oldFeSquareTimes(ws, dst: z2to50, a: z2to40, times: 10)
+	oldFeMul(ws, dst: z2to50, a: z2to50, b: z2to10)
+	oldFeSquareTimes(ws, dst: z2to100, a: z2to50, times: 50)
+	oldFeMul(ws, dst: z2to100, a: z2to100, b: z2to50)
+	oldFeSquareTimes(ws, dst: z2to200, a: z2to100, times: 100)
+	oldFeMul(ws, dst: z2to200, a: z2to200, b: z2to100)
+	oldFeSquareTimes(ws, dst: z2to250, a: z2to200, times: 50)
+	oldFeMul(ws, dst: z2to250, a: z2to250, b: z2to50)
+end 'oldFePow2250Minus1'
+
+function oldFeInvert(mutates ws WorkspaceLimbs, dst Count, z Count)
+	oldFePow2250Minus1(ws, z: z)
+	oldFeSquareTimes(ws, dst: dst, a: oldPowerSlot + oldPowerTop, times: oldInversionTailSquarings)
+	oldFeMul(ws, dst: dst, a: dst, b: oldPowerSlot + oldPowerEleven)
+end 'oldFeInvert'
+
+function oldFeDecode(mutates ws WorkspaceLimbs, slot Count, bytes ByteArray)
+	let base = oldOffset(slot)
+	for index in 0 upto oldLimbCount 'eachLimb'
+		let offset = oldFeLimbOffset(index)
+		let window = oldReadWord(bytes, first: offset shr oldByteShift)
+		workspaceLimbPut(ws, index: try base + index otherwise panic("out of range"), value: (window shr (offset and oldByteBitMask)) and oldFeLimbMask(index))
+	end 'eachLimb'
+end 'oldFeDecode'
+
+function oldFeEncode(mutates ws WorkspaceLimbs, slot Count) returns ByteArray
+	let probe = oldEncodeSlot
+	let reduced = oldEncodeSlot + 1
+	oldSlots().copy(ws, dst: probe, src: slot)
+	let probeBase = oldOffset(probe)
+	let reducedBase = oldOffset(reduced)
+	workspaceLimbPut(ws, index: probeBase, value: workspaceLimbAt(ws, index: probeBase) + oldWrapFactor)
+	let quotient = oldFeCarryPass(ws, base: probeBase)
+	oldSlots().copy(ws, dst: reduced, src: slot)
+	workspaceLimbPut(ws, index: reducedBase, value: workspaceLimbAt(ws, index: reducedBase) + quotient * oldWrapFactor)
+	_ = oldFeCarryPass(ws, base: reducedBase)
+	var bytes = ByteArray.create(oldKeyBytes, zeroed: false)
+	var pending = oldZeroWord
+	var pendingBits = 0 as OldPendingBits
+	for index in 0 upto oldLimbCount 'eachLimb'
+		pending = pending or (workspaceLimbAt(ws, index: try reducedBase + index otherwise panic("out of range")) shl pendingBits)
+		pendingBits = try pendingBits + (oldFeLimbWidth(index) as OldPendingBits) otherwise panic("out of range")
+		while pendingBits >= oldBitsPerByte 'eachByte'
+			bytes.push((pending and oldByteMask) as Byte)
+			pending = pending shr oldBitsPerByte
+			pendingBits = pendingBits - oldBitsPerByte
+		end 'eachByte'
+	end 'eachLimb'
+	bytes.push(try pending as Byte otherwise panic("out of range"))
+	return bytes
+end 'oldFeEncode'
+
+function oldTwiceP() returns WorkspaceLimbs
+	return WorkspaceLimbs from [134217690, 67108862, 134217726, 67108862, 134217726, 67108862, 134217726, 67108862, 134217726, 67108862]
+end 'oldTwiceP'
+
+let oldASlot = 21
+
+let oldBSlot = 22
+
+let oldResultSlot = 23
+
+let oldChainSlot = 24
+
+let oldChainSumSlot = 25
+
+function oldApply(op Count, a ByteArray, b ByteArray) returns ByteArray
+	var ws = oldSlots().workspace(30)
+	oldSlots().load(ws, slot: oldTwiceSlot, value: oldTwiceP())
+	oldFeDecode(ws, slot: oldASlot, bytes: a)
+	oldFeDecode(ws, slot: oldBSlot, bytes: b)
+	if op == 0 then oldFeMul(ws, dst: oldResultSlot, a: oldASlot, b: oldBSlot)
+	if op == 1 then oldFeMul(ws, dst: oldResultSlot, a: oldASlot, b: oldASlot)
+	if op == 2 then oldFeAdd(ws, dst: oldResultSlot, a: oldASlot, b: oldBSlot)
+	if op == 3 then oldFeSub(ws, dst: oldResultSlot, a: oldASlot, b: oldBSlot)
+	if op == 4 then oldFeInvert(ws, dst: oldResultSlot, z: oldASlot)
+	if op == 5 then oldFeMulSmall(ws, dst: oldResultSlot, a: oldASlot, factor: 121665)
+	if op == 6 'chain'
+		oldFeMul(ws, dst: oldChainSlot, a: oldASlot, b: oldBSlot)
+		oldFeAdd(ws, dst: oldChainSumSlot, a: oldChainSlot, b: oldASlot)
+		oldFeMul(ws, dst: oldResultSlot, a: oldChainSumSlot, b: oldChainSumSlot)
+	end 'chain'
+	return oldFeEncode(ws, slot: oldResultSlot)
+end 'oldApply'
+
+typealias Values = Array with ByteArray
+
+// ones is the 32 bytes of a number given as its bits from 0: each (bit, count) run of ones.
+function ones(first Count, count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.growFilled(32, value: 0)
+	for bit in first upto (try first + count otherwise 256) 'bits'
+		let index = bit / 8
+		let byte = try bytes.get(index) otherwise panic("a bit inside 256")
+		try bytes.set(index, value: byte or ((1 as Byte) shl (try bit - index * 8 otherwise 0))) otherwise panic("a bit inside 256")
+	end 'bits'
+	return bytes
+end 'ones'
+
+function small(value Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.growFilled(32, value: 0)
+	try bytes.set(0, value: value) otherwise panic("a byte inside 32")
+	return bytes
+end 'small'
+
+// belowTwoTo255 is 2^255 - k, for k from 1 to 255: p is k = 19.
+function belowTwoTo255(k Byte) returns ByteArray
+	var bytes = ones(0, count: 255)
+	try bytes.set(0, value: try 0xFF - (k - 1) otherwise 0) otherwise panic("a byte inside 32")
+	return bytes
+end 'belowTwoTo255'
+
+function wandering(seed Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var x = seed
+	for _ in 0 upto 32 'each'
+		x = (try x * 1103515245 + 12345 otherwise 0) and 0x7FFFFFFF
+		bytes.push(((x shr 16) and 0xFF) as Byte)
+	end 'each'
+	return bytes
+end 'wandering'
+
+function main() returns ExitCode
+	var values = Values.create(0)
+	values.push(small(1))
+	values.push(belowTwoTo255(19))
+	values.push(ones(0, count: 256))
+	values.push(wandering(7))
+	var operations = 0 as Count
+	var differences = 0 as Count
+	for a in values 'eachA'
+		for op in 0 upto 7 'eachOp'
+			if op == 4 then continue 'eachOp'
+			let pairs = 1 if op == 1 or op == 4 or op == 5 else values.count()
+			for j in 0 upto pairs 'eachB'
+				let b = try values.get(j) otherwise panic("a value of the list")
+				operations = try operations + 1 otherwise 0
+				if not curve25519FieldApply(op, a: a, b: b).equals(oldApply(op, a: a, b: b)) then differences = try differences + 1 otherwise 0
+			end 'eachB'
+		end 'eachOp'
+	end 'eachA'
+	print("{operations} operations, {differences} differences\n")
+	return 0
+end 'main'

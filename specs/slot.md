@@ -29,10 +29,10 @@ type Job
 	end 'create'
 end 'Job'
 
-typealias JobSlot = Slot with Job
+typealias JobSlot = Cell with Job
 
 function main() returns ExitCode
-	let slot = JobSlot.create("jobs")
+	var slot = JobSlot.create("jobs")
 	print("{slot.isEmpty()} {slot.isFull()}\n")
 	slot.fill(Job.create(3))
 	print("{slot.isEmpty()} {slot.isFull()} {slot.held().n}\n")
@@ -55,10 +55,10 @@ false true 3
 ```maxon
 typealias Tally = int(0 to 1024)
 
-typealias TallySlot = Slot with Tally
+typealias TallySlot = Cell with Tally
 
 function main() returns ExitCode
-	let slot = TallySlot.create("tally")
+	var slot = TallySlot.create("tally")
 	slot.replace(1)
 	slot.replace(2)
 	print("{slot.held()}\n")
@@ -81,7 +81,7 @@ A `unique` value is moved into the slot by `fill` and out of it by `take`.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -89,10 +89,10 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-typealias TokenSlot = Slot with Token
+typealias TokenSlot = Cell with Token
 
 function main() returns ExitCode
-	let slot = TokenSlot.create("tokens")
+	var slot = TokenSlot.create("tokens")
 	slot.fill(Token.create(5))
 	print("{slot.held().n}\n")
 	let token = slot.take()
@@ -109,11 +109,13 @@ end 'main'
 ```
 
 <!-- test: a-slot-is-a-field-of-an-isolated-record -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- skip: modify blocks are not supported in minimaxon -->
 A slot is an ordinary record, so it lives in an `isolated` region and is filled and emptied in a `modify` block.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-typealias TallySlot = Slot with Tally
+typealias TallySlot = Cell with Tally
 
 type Mailbox
 	export let letter as TallySlot
@@ -124,12 +126,12 @@ type Mailbox
 end 'Mailbox'
 
 function main() returns ExitCode
-	let box = Mailbox.create() as isolated Mailbox
-
+	let box = Mailbox.create() as Mailbox
+	// TODO: modify blocks are not supported in minimaxon
 	modify box 'fill'
 		box.letter.fill(9)
 	end 'fill'
-
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	let moved = merge box
 	print("{moved.letter.take()} {moved.letter.isEmpty()}\n")
 	return 0
@@ -143,11 +145,12 @@ end 'main'
 ```
 
 <!-- test: filling-a-full-slot-panics-naming-the-slot -->
+<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `fill` does not replace: a second `fill` stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-typealias TallySlot = Slot with Tally
+typealias TallySlot = Cell with Tally
 
 function main() returns ExitCode
 	let slot = TallySlot.create("totals")
@@ -168,11 +171,12 @@ Stack trace:
 ```
 
 <!-- test: taking-from-an-empty-slot-panics-naming-the-slot -->
+<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `take` on an empty slot stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-typealias TallySlot = Slot with Tally
+typealias TallySlot = Cell with Tally
 
 function main() returns ExitCode
 	let slot = TallySlot.create("totals")
@@ -192,11 +196,12 @@ Stack trace:
 ```
 
 <!-- test: reading-an-empty-slot-panics-naming-the-slot -->
+<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (README, Where it differs from Maxon: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `held` on an empty slot stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-typealias TallySlot = Slot with Tally
+typealias TallySlot = Cell with Tally
 
 function main() returns ExitCode
 	let slot = TallySlot.create("totals")
@@ -216,11 +221,13 @@ Stack trace:
 ```
 
 <!-- test: a-container-lends-a-unique-element-it-keeps-and-the-element-is-never-bound -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 `Slot.held`, `List.first` and `Map.get` hand back an element the container goes on owning, so a unique one is read through the call and never bound. `take` and `removeFirst` move the element out and the caller owns it.
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -228,8 +235,10 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-typealias TokenSlot = Slot with Token
+typealias TokenSlot = Cell with Token
+
 typealias TokenList = List with Token
+
 typealias TokenMap = Map with (Tally, Token)
 
 function fromSlot(slot TokenSlot) returns Tally
@@ -269,7 +278,7 @@ error E3214: <fragment>:27:6: cannot bind 'found' to a unique value read out of 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -277,16 +286,17 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-typealias TokenSlot = Slot with Token
+typealias TokenSlot = Cell with Token
+
 typealias TokenList = List with Token
 
 function main() returns ExitCode
-	let slot = TokenSlot.create("tokens")
+	var slot = TokenSlot.create("tokens")
 	slot.fill(Token.create(5))
 	print("{slot.held().n}\n")
 	let taken = slot.take()
 	print("{taken.n} {slot.isEmpty()}\n")
-	let list = TokenList.create()
+	var list = TokenList.create()
 	list.append(Token.create(6))
 	let head = try list.removeFirst() otherwise panic("empty")
 	print("{head.n}\n")

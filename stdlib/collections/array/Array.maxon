@@ -1,0 +1,130 @@
+/// Dynamic array with automatic growth and element access by index.
+/// @category Collections
+// Array receives __ManagedMemory directly for literal initialization via BuiltinArrayLiteral.
+
+extension Array
+	public typealias ElementMemory = __ManagedMemory with Element
+
+	/// Append all elements out of a raw `__ManagedMemory`, without wrapping it in an `Array` first.
+	///
+	/// This is the whole of `append` — the array half of `other` is never read. It is here because
+	/// maxon's specs and library name it (maxon's reference lists it among the members the compiler
+	/// provides): the entry point for a caller that holds raw memory and only wants its elements
+	/// copied out. It saves nothing here, as `append` of a wrapped array compiles to the same code:
+	/// `Array.init(mem)` adopts the memory as the array's box, and a box that is only read is removed.
+	public function appendMemory(mutates self, source ElementMemory) where Element implements Copyable
+		self.managed.append(source.clone())
+	end 'appendMemory'
+
+	/// Create an array by collecting all elements from an iterable
+	public static function from(source S) uses S, I returns Self where S implements core.Iterable with (Element, I), Element implements Copyable
+		var result = Self.create(0)
+		for item in source 'collect'
+			result.push(item.clone())
+		end 'collect'
+		return result
+	end 'from'
+end 'Array'
+
+// Conditional extension: contains is only available when Element is Equatable
+public extension Array where Element implements core.Equatable
+	public typealias ElementArray = Array with Element
+
+	/// The index of the first element equal to `element`, as `String.findFirst` finds a needle: it throws
+	/// `ArraySearchError.notFound` where no element is. The array is lent to the search as a view of all of it.
+	public function findFirst(element Element) returns ElementIndex throws ArraySearchError
+		return try firstIndexIn(self, element: element)
+	end 'findFirst'
+end 'Array'
+
+// A view's findFirst is an array's, over the run it sees.
+public extension ArrayView where Element implements core.Equatable
+	/// The index in the view of its first element equal to `element`, throwing `ArraySearchError.notFound` where no
+	/// element is.
+	public function findFirst(element Element) returns ElementIndex throws ArraySearchError
+		return try firstIndexIn(self, element: element)
+	end 'findFirst'
+end 'ArrayView'
+
+// firstIndexIn is the one search of an array's and a view's findFirst: the index of the first element of the view equal to
+// element.
+function firstIndexIn(elements ArrayView with T, element T) uses T returns ElementIndex throws ArraySearchError where T implements core.Equatable
+	for i in 0 upto elements.count() 'each'
+		if elements.get(i) == element then return i
+	end 'each'
+	throw ArraySearchError.notFound
+end 'firstIndexIn'
+
+/// What `findFirst` throws where the array holds no element equal to the one it is given.
+public enum ArraySearchError implements Error
+	notFound
+end 'ArraySearchError'
+
+// The text of the elements one after another, for an array whose elements are written as text.
+public extension Array where Element implements core.Stringable
+	/// The elements written one after another as interpolation writes them, with the separator between each two: empty
+	/// for an empty array.
+	public function joined(separator String = "") returns String
+		var out = ""
+		for (i, element) in self.enumerated() 'each'
+			if i == 0 'first'
+				out = "{element}"
+			end 'first' else 'next'
+				out = "{out}{separator}{element}"
+			end 'next'
+		end 'each'
+		return out
+	end 'joined'
+end 'Array'
+
+// The sort entry points. The bodies here dispatch; the algorithms are in stdlib/helpers/sort/.
+//
+// `sort` and `sortUnstable` pass an inline closure whose `x.compare(y)` dispatches through the
+// enclosing extension's `where Element is Comparable` witness slot by closure-env inheritance.
+public extension Array where Element implements core.Comparable
+	/// Sort in place using the element's `Comparable.compare` ordering.
+	/// Stable: equal elements keep their relative order.
+	public function sort(mutates self) where Element implements Copyable
+		let lo = 0
+		let hi = self.managed.length()
+		self.driftsortRange(lo, hi: hi, cmp: function(x Element, y Element) gives x.compare(y))
+	end 'sort'
+
+	/// Sort in place using the element's `Comparable.compare` ordering.
+	/// Unstable: relative order of equal elements is not preserved.
+	public function sortUnstable(mutates self) where Element implements Copyable
+		let lo = 0
+		let hi = self.managed.length()
+		self.pdqsortRange(lo, hi: hi, cmp: function(x Element, y Element) gives x.compare(y))
+	end 'sortUnstable'
+end 'Array'
+
+public extension Array
+	public typealias ElementKeep = function(Element) returns bool
+
+	/// Sort in place using the supplied comparator. Stable.
+	public function sortBy(mutates self, cmp SortComparator) where Element implements Copyable
+		let lo = 0
+		let hi = self.managed.length()
+		self.driftsortRange(lo, hi: hi, cmp: cmp)
+	end 'sortBy'
+
+	/// Sort in place using the supplied comparator. Unstable.
+	public function sortUnstableBy(mutates self, cmp SortComparator) where Element implements Copyable
+		let lo = 0
+		let hi = self.managed.length()
+		self.pdqsortRange(lo, hi: hi, cmp: cmp)
+	end 'sortUnstableBy'
+
+	/// The elements that `keep` holds for, in order: the array is consumed, each kept element is moved into the result and
+	/// the rest are dropped, so nothing is copied and an element of any type is kept. A borrowed iterable's filter, which
+	/// copies, is the core's.
+	public function filter(consumes self, keep ElementKeep) returns Self where Element implements Droppable
+		var kept = Self.create(0)
+		var all = self
+		for item in all.drain() 'each'
+			if keep(item) then kept.push(item)
+		end 'each'
+		return kept
+	end 'filter'
+end 'Array'

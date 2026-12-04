@@ -1,0 +1,43 @@
+// maxon's __ManagedPages, the reservation of pages of their own that its library's debugger and sampler scratch regions hold
+// (ScratchPages), which maxon's compiler declares and minimaxon's library does, over the page rows of __Builtins
+// (runtime/profile.maxon). As in maxon, the last owner's drop gives the pages back: the compiler emits the drop, which calls
+// the runtime's release with the record's box (a nativeDrop row of maxon-bin/ast/builtins_types.tsv), and a release before it gives
+// them back early and leaves the base 0, which the drop then finds empty. The release can neither fail nor report anything
+// and belongs to no thread, so the drop is the end of a value of it, where a file and a pin have a destructor and no drop.
+// A value of it is never copied. The type is the library tiers' (E3185), as maxon's is.
+
+/// Pages reserved and committed for a number of bytes, which the last owner gives back.
+public type __ManagedPages is noncopyable
+	// address is the base of the pages, 0 once they are given back or where the system refused them: the drop reads it at
+	// the record's first word. extent is the bytes asked for, at its second.
+	var address as Count
+	let extent as Count
+
+	/// Reserve pages for `bytes` bytes, which read zero; the base is 0 where the system refuses them.
+	public static function reserve(bytes Count) returns __ManagedPages
+		return __ManagedPages{address: __Builtins.pagesReserve(bytes), extent: bytes}
+	end 'reserve'
+
+	/// The base of the pages, 0 once they are released.
+	public function base() returns FullRangeInt
+		return try address as FullRangeInt otherwise panic("__ManagedPages: a base past a signed word")
+	end 'base'
+
+	/// The bytes the reservation was asked for.
+	public function bytes() returns FullRangeInt
+		return try extent as FullRangeInt otherwise panic("__ManagedPages: an extent past a signed word")
+	end 'bytes'
+
+	/// The base, lent to foreign code that writes the pages.
+	public function lend() returns FullRangeInt
+		return try address as FullRangeInt otherwise panic("__ManagedPages: a base past a signed word")
+	end 'lend'
+
+	/// Give the pages back now; a second release, and the drop after it, find nothing to give back.
+	public function release(mutates self)
+		if address == 0 then return
+		let held = address
+		address = 0
+		__Builtins.pagesRelease(held, extent)
+	end 'release'
+end '__ManagedPages'

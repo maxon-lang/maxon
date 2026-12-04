@@ -84,7 +84,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create()
-	return b.size()
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -104,8 +104,8 @@ typealias Int = int(i64.min to i64.max)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -117,7 +117,7 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	var chain as EChain
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 
@@ -130,7 +130,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe()
+	return try b.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -163,9 +163,9 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	var n as Int
 
-	static function make() returns Self
+	static function make() returns Self where Element implements Droppable
 		let i = EChain.create()
-		return Self{n: i.count() + 5}
+		return Self{n: try i.count() + 5 otherwise panic("out of range")}
 	end 'make'
 
 	function size() returns Int
@@ -177,7 +177,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.make()
-	return b.size()
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -203,8 +203,8 @@ type Inner uses T
 		return Self{items: TArray.create(0)}
 	end 'create'
 
-	function add(v T)
-		items.push(v)
+	function add(mutates self, v T) where T implements Copyable
+		items.push(v.clone())
 	end 'add'
 
 	function count() returns Int
@@ -220,7 +220,7 @@ type Bag uses Element
 		return Self{chain: EChain.create()}
 	end 'create'
 
-	function add(v Element)
+	function add(mutates self, v Element) where Element implements Copyable
 		chain.add(v)
 	end 'add'
 
@@ -232,10 +232,10 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.add("a string long enough to be heap allocated")
 	b.add("another string long enough to be heap allocated")
-	return b.size()
+	return try b.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -257,8 +257,8 @@ typealias Int = int(i64.min to i64.max)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -270,7 +270,7 @@ type Bag uses Element
 	export typealias EChain = Inner with Element
 	var chain as EChain
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 
@@ -287,7 +287,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe()
+	return try b.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -323,8 +323,8 @@ type BagIter uses E implements Iterator with Int
 		return i
 	end 'current'
 
-	function advance() throws IterationError
-		i = i - 1
+	function advance(mutates self) throws IterationError
+		i = try i - 1 otherwise panic("out of range")
 		if i <= 0 'exhausted'
 			throw IterationError.exhausted
 		end 'exhausted'
@@ -346,7 +346,7 @@ type Bag uses Element implements Iterable with (Int, BIter)
 	function walk() returns Int
 		var total = 0 as Int
 		for x in self 'loop'
-			total = total + x
+			total = try total + x otherwise panic("out of range")
 		end 'loop'
 		return total
 	end 'walk'
@@ -356,7 +356,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create()
-	return b.walk()
+	return try b.walk() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -368,6 +368,7 @@ end 'main'
 `Wrapper with (Small, String)` hands `Slot with U` the block of `U`, so `sizeof(V)` inside `Slot` is `String`'s.
 
 <!-- test: an-instance-over-the-second-parameter-of-two-reads-that-parameters-size -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -398,6 +399,7 @@ type Wrapper uses T, U
 end 'Wrapper'
 
 typealias StrSlot = Slot with String
+
 typealias SmallStrWrapper = Wrapper with (Small, String)
 
 function main() returns ExitCode
@@ -423,8 +425,8 @@ typealias Int = int(i64.min to i64.max)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -436,7 +438,7 @@ type Middle uses U
 	typealias EChain = Inner with U
 	export var chain as EChain
 
-	static function create(x U) returns Self
+	static function create(x U) returns Self where U implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 end 'Middle'
@@ -445,7 +447,7 @@ type Bag uses Element
 	typealias EMiddle = Middle with Element
 	var middle as EMiddle
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{middle: EMiddle.create(x)}
 	end 'create'
 
@@ -458,7 +460,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe()
+	return try b.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -477,8 +479,8 @@ typealias Int = int(i64.min to i64.max)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -490,7 +492,7 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	export var chain as EChain
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 
@@ -504,7 +506,7 @@ typealias IntBag = Bag with Int
 function main() returns ExitCode
 	let a = IntBag.create(7)
 	let b = IntBag.create(9)
-	return a.probe(b)
+	return try a.probe(b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -523,8 +525,8 @@ typealias Int = int(i64.min to i64.max)
 type Pair uses A
 	var w as A
 
-	static function create(x A) returns Self
-		return Self{w: x}
+	static function create(x A) returns Self where A implements Copyable
+		return Self{w: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -535,8 +537,8 @@ end 'Pair'
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -549,22 +551,23 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	var inner as EPair
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{inner: EPair.create(x)}
 	end 'create'
 
 	function probe(chain EChain) returns Int
 		let g = function(inner EChain) gives inner.slotSize()
-		return g(chain) + inner.slotSize()
+		return try g(chain) + inner.slotSize() otherwise panic("out of range")
 	end 'probe'
 end 'Bag'
 
 typealias IntBag = Bag with Int
+
 typealias IntChain = Inner with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe(IntChain.create(9))
+	return try b.probe(IntChain.create(9)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -579,8 +582,8 @@ type Bag uses Element
 	export typealias Items = Array with Element
 	var current as Element
 
-	static function create(first Element) returns Self
-		return Self{current: first}
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{current: first.clone()}
 	end 'create'
 
 	function probe(xs Items) returns bool
@@ -588,17 +591,18 @@ type Bag uses Element
 		return g(xs)
 	end 'probe'
 
-	function value() returns Element
-		return self.current
+	function value() returns Element where Element implements Copyable
+		return self.current.clone()
 	end 'value'
 end 'Bag'
 
 typealias StrBag = Bag with String
+
 typealias StrItems = Array with String
 
 function main() returns ExitCode
 	let b = StrBag.create("alpha {40 + 2} value long enough for a heap record")
-	let xs = StrItems.create(0)
+	var xs = StrItems.create(0)
 	xs.push("beta {40 + 2} value long enough for a heap record")
 	print("{b.probe(xs)} {b.value()}\n")
 	return 0
@@ -622,8 +626,8 @@ typealias Int = int(i64.min to i64.max)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -635,14 +639,14 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	var chain as EChain
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 
 	function probe() returns Int
 		let a = chain.slotSize()
-		let g = function(chain Int) gives chain + 1
-		return a + g(1) + chain.slotSize()
+		let g = function(chain Int) gives try chain + 1 otherwise panic("out of range")
+		return try a + g(1) + chain.slotSize() otherwise panic("out of range")
 	end 'probe'
 end 'Bag'
 
@@ -650,7 +654,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe()
+	return try b.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -668,8 +672,8 @@ typealias Int = int(i64.min to i64.max)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -690,17 +694,17 @@ type Bag uses Element
 			1 gives e.slotSize()
 			default gives 0
 		end 'arm'
-
 		return g(chain, 1)
 	end 'probe'
 end 'Bag'
 
 typealias IntBag = Bag with Int
+
 typealias IntChain = Inner with Int
 
 function main() returns ExitCode
 	let b = IntBag.create()
-	return b.probe(IntChain.create(9))
+	return try b.probe(IntChain.create(9)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -712,6 +716,7 @@ end 'main'
 `Pairs with (bool, String)` reaches `Slot with W` through its iterator, which `map` builds from a body that carries no descriptor of its own. The read of `sizeof(V)` is `String`'s, never a blank block's.
 
 <!-- test: a-forwarded-size-read-through-a-cursor-of-a-two-parameter-instance -->
+<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (README, Where it differs from Maxon: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
 public type Slot uses V
 	var v as V
@@ -741,7 +746,6 @@ public type PairIter uses K, W implements Iterator with Count
 		if done 'finished'
 			throw IterationError.exhausted
 		end 'finished'
-
 		done = true
 	end 'advance'
 end 'PairIter'
@@ -799,8 +803,8 @@ end 'Plain'
 type Pair uses A
 	var w as A
 
-	static function create(x A) returns Self
-		return Self{w: x}
+	static function create(x A) returns Self where A implements Copyable
+		return Self{w: x.clone()}
 	end 'create'
 
 	function plain() returns Plain
@@ -816,12 +820,12 @@ type Inner uses T
 	typealias P = Pair with T
 	var p as P
 
-	static function create(x T) returns Self
+	static function create(x T) returns Self where T implements Copyable
 		return Self{p: P.create(x)}
 	end 'create'
 
-	function peer() returns P
-		return p
+	function peer() returns P where T implements Copyable
+		return p.clone()
 	end 'peer'
 end 'Inner'
 
@@ -829,11 +833,11 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	var chain as EChain
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 
-	function probe() returns Int
+	function probe() returns Int where Element implements Copyable
 		let c = chain.peer().plain()
 		return c.slotSize()
 	end 'probe'
@@ -843,7 +847,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe()
+	return try b.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -861,8 +865,8 @@ typealias Int = int(i64.min to i64.max)
 type Pair uses A
 	var w as A
 
-	static function create(x A) returns Self
-		return Self{w: x}
+	static function create(x A) returns Self where A implements Copyable
+		return Self{w: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -874,12 +878,12 @@ type Inner uses T
 	typealias P = Pair with T
 	var p as P
 
-	static function create(x T) returns Self
+	static function create(x T) returns Self where T implements Copyable
 		return Self{p: P.create(x)}
 	end 'create'
 
-	function peer() returns P
-		return p
+	function peer() returns P where T implements Copyable
+		return p.clone()
 	end 'peer'
 
 	function slotSize() returns Int
@@ -891,11 +895,11 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	var chain as EChain
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 
-	function probe() returns Int
+	function probe() returns Int where Element implements Copyable
 		let c = chain.peer()
 		return c.slotSize()
 	end 'probe'
@@ -905,7 +909,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe()
+	return try b.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -921,8 +925,8 @@ typealias Int = int(i64.min to i64.max)
 type Pair uses A
 	var w as A
 
-	static function create(x A) returns Self
-		return Self{w: x}
+	static function create(x A) returns Self where A implements Copyable
+		return Self{w: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -934,12 +938,12 @@ type Inner uses T
 	typealias P = Pair with T
 	var p as P
 
-	static function create(x T) returns Self
+	static function create(x T) returns Self where T implements Copyable
 		return Self{p: P.create(x)}
 	end 'create'
 
-	function peer() returns P
-		return p
+	function peer() returns P where T implements Copyable
+		return p.clone()
 	end 'peer'
 
 	function slotSize() returns Int
@@ -951,7 +955,7 @@ type Middle uses U
 	typealias EChain = Inner with U
 	export var b as EChain
 
-	static function create(x U) returns Self
+	static function create(x U) returns Self where U implements Copyable
 		return Self{b: EChain.create(x)}
 	end 'create'
 end 'Middle'
@@ -960,11 +964,11 @@ type Bag uses Element
 	typealias EMiddle = Middle with Element
 	var a as EMiddle
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{a: EMiddle.create(x)}
 	end 'create'
 
-	function probe() returns Int
+	function probe() returns Int where Element implements Copyable
 		let c = self.a.b.peer()
 		return c.slotSize()
 	end 'probe'
@@ -974,7 +978,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create(7)
-	return b.probe()
+	return try b.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1045,8 +1049,8 @@ typealias Int = int(i64.min to i64.max)
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -1058,12 +1062,12 @@ type Bag uses Element
 	typealias EChain = Inner with Element
 	export var chain as EChain
 
-	static function create(x Element) returns Self
+	static function create(x Element) returns Self where Element implements Copyable
 		return Self{chain: EChain.create(x)}
 	end 'create'
 
-	function probe(other Self) returns Int
-		let peer = other.chain
+	function probe(other Self) returns Int where Element implements Copyable
+		let peer = other.chain.clone()
 		return peer.slotSize()
 	end 'probe'
 end 'Bag'
@@ -1073,7 +1077,7 @@ typealias IntBag = Bag with Int
 function main() returns ExitCode
 	let a = IntBag.create(7)
 	let b = IntBag.create(9)
-	return a.probe(b)
+	return try a.probe(b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1089,8 +1093,8 @@ typealias Int = int(i64.min to i64.max)
 type Pair uses A
 	var w as A
 
-	static function create(x A) returns Self
-		return Self{w: x}
+	static function create(x A) returns Self where A implements Copyable
+		return Self{w: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -1101,8 +1105,8 @@ end 'Pair'
 type Inner uses T
 	var v as T
 
-	static function create(x T) returns Self
-		return Self{v: x}
+	static function create(x T) returns Self where T implements Copyable
+		return Self{v: x.clone()}
 	end 'create'
 
 	function slotSize() returns Int
@@ -1122,17 +1126,19 @@ type Bag uses Element
 	function probe(chain EChain, pair EPair) returns Int
 		let g = function(c EChain) gives c.slotSize()
 		let h = function(c EPair) gives c.slotSize()
-		return g(chain) + h(pair)
+		return try g(chain) + h(pair) otherwise panic("out of range")
 	end 'probe'
 end 'Bag'
 
 typealias IntBag = Bag with Int
+
 typealias IntChain = Inner with Int
+
 typealias IntPair = Pair with Int
 
 function main() returns ExitCode
 	let b = IntBag.create()
-	return b.probe(IntChain.create(9), pair: IntPair.create(7))
+	return try b.probe(IntChain.create(9), pair: IntPair.create(7)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

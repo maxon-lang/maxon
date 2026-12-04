@@ -1,0 +1,480 @@
+// The layout of an allocated function's blocks for the encoder, and what it reads of the code around each instruction.
+// A block that only jumps on is left out, and every branch to it goes where its jump goes; the blocks that leave the path
+// the code goes on along (an exit: it ends in a return or a trap, and is one side of a two-way branch whose other side goes
+// on) are laid out after the others, and the cold blocks (a failing check's) after those, so the path that goes on runs
+// straight on past a branch that is not taken; and the encoder leaves out a jump to the block laid out next, and turns a
+// conditional branch to it over a jump the other way into one branch.
+
+// Placement is where in the layout a block goes: usual blocks in the order of the function, then the exits, then the cold
+// blocks.
+enum Placement
+	usual
+	exit
+	cold
+end 'Placement'
+
+// BlockLayout plans the encoding of one function; its lists are reused from one function to the next.
+export type BlockLayout
+	// order is the blocks the encoder writes, in that order.
+	var order as MBlockIDList
+	// resolved is the block a branch to each block goes to: the block itself, or where its chain of jumps ends.
+	var resolved as MBlockIDList
+	var forwards as BoolList
+	// exits is whether a block is an exit (findExits). edgesIn is how many branches along edges go to each block, and sideOf,
+	// for a block that one side of a two-way branch alone goes to, the block on the other side, and notPlaced for any other
+	// block. leaves is whether a block ends the function with no branch in it, or only a jump to a block that does and that
+	// no other branch goes to, which onward gives for a block that has no branch but one jump (notPlaced for any other).
+	// length is the instructions of a block, and of the blocks after it that onward leads through for one that leaves.
+	var exits as BoolList
+	var leaves as BoolList
+	var onward as project.CountList
+	var length as project.CountList
+	var edgesIn as project.CountList
+	var sideOf as project.CountList
+	// flagsLiveIn is whether a block may read the flags it is entered with, flagsPass whether it neither reads nor writes
+	// them (findFlagsLiveIn), and flagsLiveAfter whether the flags are read after each instruction before they are written
+	// again.
+	var flagsLiveIn as BoolList
+	var flagsLiveAfter as BoolList
+	var flagsPass as BoolList
+	// framed is whether the function needs a frame of its own, which the architecture's encoder decides.
+	var framed as bool
+	// position is where each block is in order. loopEnd is, for the head of a loop as the code runs it, the position past
+	// the last block that branches back to it, and 0 for any other block; heads says whether there is a loop. starts are
+	// where the encoding of the function without padding put the block at each position, and past the last, its end.
+	var position as project.CountList
+	var loopEnd as project.CountList
+	var heads as bool
+	var starts as project.CountList
+	// The conditional branches along edges of an architecture whose field may not reach their targets, numbered in the
+	// order the encoder writes them, which is the same each time it writes the function: sites is where each was written
+	// last, relaxed whether it is written as the inverted branch over an unconditional one, and site the one written next.
+	var sites as project.CountList
+	var relaxed as BoolList
+	var site as Count
+	// Where the code of a function that keeps spans went, for its debug info (locals.maxon): codeStart is where it starts,
+	// codeAt where the code of each instruction starts and codeEnd where that of each block ends, or notPlaced for one the
+	// layout left out.
+	var codeStart as Count
+	var codeAt as project.CountList
+	var codeEnd as project.CountList
+	// The indexed jump being written: the label of its table, which the instruction that reads the table's address makes, and
+	// the labels of the blocks its successors are, which the TableEntry forms before the jump name.
+	var tableLabel as LabelID
+	var tableEntries as Array with LabelID
+	// The loads and stores of the function being encoded through a base register, for arm64PairForwards: each one's base,
+	// whether it stores, the first byte it reaches and the byte after its last (an indexed one's are noAccessOffset and
+	// everyAccessByte), the position of its block and its instruction; by position, the outermost loop around the block there,
+	// from its head's position to past its last, both the position's own where no loop holds it; and the position of the block
+	// being encoded.
+	var accessBases as MRegList
+	// accessHead is, by physical register, the last access through it as a base, and accessNext each access's previous one
+	// through the same base, or noAccess: the lists arm64PairForwards walks.
+	var accessHead as project.CountList
+	var accessNext as project.CountList
+	var accessStores as BoolList
+	var accessFrom as Array with FullRangeInt
+	var accessTo as Array with FullRangeInt
+	var accessPos as project.CountList
+	var accessAt as project.CountList
+	// positionAt is, by instruction, the position of its block in the layout, or past the last for a block it leaves out.
+	var positionAt as project.CountList
+	var loopFrom as project.CountList
+	var loopTo as project.CountList
+	var encodingPos as Count
+
+	export static function new() returns BlockLayout
+		return BlockLayout{tableLabel: 0, tableEntries: Array.create(0), accessBases: MRegList.create(0), accessHead: project.CountList.create(0), accessNext: project.CountList.create(0), accessStores: BoolList.create(0), accessFrom: Array.create(0), accessTo: Array.create(0), accessPos: project.CountList.create(0), accessAt: project.CountList.create(0), positionAt: project.CountList.create(0), loopFrom: project.CountList.create(0), loopTo: project.CountList.create(0), encodingPos: 0, order: MBlockIDList.create(0), resolved: MBlockIDList.create(0), forwards: BoolList.create(0), exits: BoolList.create(0), leaves: BoolList.create(0), onward: project.CountList.create(0), length: project.CountList.create(0), edgesIn: project.CountList.create(0), sideOf: project.CountList.create(0), flagsLiveIn: BoolList.create(0), flagsLiveAfter: BoolList.create(0), flagsPass: BoolList.create(0), framed: true, position: project.CountList.create(0), loopEnd: project.CountList.create(0), heads: false, starts: project.CountList.create(0), sites: project.CountList.create(0), relaxed: BoolList.create(0), site: 0, codeStart: 0, codeAt: project.CountList.create(0), codeEnd: project.CountList.create(0)}
+	end 'new'
+
+	// startCode notes that the code of fn is written from at on, none of its instructions yet.
+	function startCode(mutates self, fn MirFunction, at Count)
+		codeStart = at
+		codeAt.clear()
+		for _ in 0 upto fn.instrs.count() 'instrs'
+			codeAt.push(notPlaced)
+		end 'instrs'
+		codeEnd.clear()
+		for _ in 0 upto fn.blocks.count() 'blocks'
+			codeEnd.push(notPlaced)
+		end 'blocks'
+	end 'startCode'
+
+	// nextSite notes that the conditional branch written next is at a position, and is whether it is relaxed.
+	function nextSite(mutates self, at Count) returns bool
+		if site == relaxed.count() 'first'
+			relaxed.push(false)
+			sites.push(at)
+		end 'first' else 'again'
+			try sites.set(site, value: at) otherwise panic("sites: index out of range")
+		end 'again'
+		let far = try relaxed.get(site) otherwise panic("relaxed: index out of range")
+		site = nextCount(site)
+		return far
+	end 'nextSite'
+
+	// relax marks the site at a position of the last writing as relaxed.
+	function relax(mutates self, at Count)
+		var low = 0 as Count
+		var high = sites.count()
+		while low < high 'search'
+			let middle = (try low + high otherwise panic("backend: more branch sites than memory")) / 2
+			if (try sites.get(middle) otherwise panic("sites: index out of range")) < at 'below'
+				low = nextCount(middle)
+			end 'below' else 'above'
+				high = middle
+			end 'above'
+		end 'search'
+		if low == sites.count() or (try sites.get(low) otherwise panic("sites: index out of range")) != at 'none'
+			panic("backend: a far branch at {at} that is no conditional branch along an edge")
+		end 'none'
+		try relaxed.set(low, value: true) otherwise panic("relaxed: index out of range")
+	end 'relax'
+
+	function plan(mutates self, fn MirFunction)
+		self.findFlags(fn)
+		order.clear()
+		resolved.clear()
+		for b in 0 upto fn.blocks.count() 'identity'
+			resolved.push(blockIdOf(b))
+		end 'identity'
+		if not endsInTransfers(fn) 'fallsThrough'
+			order.append(fn.order.clone())
+		end 'fallsThrough' else 'reordered'
+			self.resolveJumps(fn)
+			self.findExits(fn)
+			order.push(fn.orderAt(0))
+			self.place(fn, placement: Placement.usual)
+			self.place(fn, placement: Placement.exit)
+			self.place(fn, placement: Placement.cold)
+		end 'reordered'
+		self.findLoopHeads(fn)
+	end 'plan'
+
+	// findLoopHeads finds the head of each loop as the code runs it: a block of a loop that a branch of a hot block laid
+	// out at or after it goes back to, so the branch that closes the loop reaches it each time round, and the last such
+	// block, which ends the loop's code. A block that is not laid out is after every block.
+	function findLoopHeads(mutates self, fn MirFunction)
+		let blocks = fn.blocks.count()
+		ir.resetCounts(loopEnd, n: blocks)
+		heads = false
+		findPositions(position, listed: order, blocks: blocks)
+		for pos in 0 upto order.count() 'blocks'
+			let b = order.get(pos) as Count
+			if fn.blockAt(b).likelihood == Likelihood.cold then continue 'blocks'
+			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+				if fn.instrAt(k).kind == MKind.target and fn.instrAt(k).ref == MRef.edge 'branch'
+					let target = (try resolved.get(fn.edgeAt(refIndex(fn.instrAt(k))).target as Count) otherwise panic("resolved: index out of range")) as Count
+					if (try position.get(target) otherwise panic("position: index out of range")) <= pos and fn.blockAt(target).loopDepth > 0 'back'
+						try loopEnd.set(target, value: nextCount(pos)) otherwise panic("loopEnd: index out of range")
+						heads = true
+					end 'back'
+				end 'branch'
+			end 'instrs'
+		end 'blocks'
+	end 'findLoopHeads'
+
+	// loopEndOf is, for the head of a loop at a position of order, the position past the last block that branches back to it.
+	function loopEndOf(pos Count) returns Count
+		let block = try order.get(pos) otherwise panic("backend: a position past the layout")
+		return try loopEnd.get(block as Count) otherwise panic("backend: a block past the layout")
+	end 'loopEndOf'
+
+	// isLoopHead is whether the block at a position of order heads a loop.
+	function isLoopHead(pos Count) returns bool
+		return (try loopEnd.get((try order.get(pos) otherwise panic("order: index out of range")) as Count) otherwise panic("loopEnd: index out of range")) != 0
+	end 'isLoopHead'
+
+	// loopBytes is how long the code of the loop headed by the block at a position of order was without padding.
+	function loopBytes(pos Count) returns Count
+		return try (try starts.get(try loopEnd.get((try order.get(pos) otherwise panic("order: index out of range")) as Count) otherwise panic("loopEnd: index out of range")) otherwise panic("starts: index out of range")) - (try starts.get(pos) otherwise panic("starts: index out of range")) otherwise panic("backend: a loop that ends before its head")
+	end 'loopBytes'
+
+	// label is the label a branch along an edge goes to.
+	function label(fn MirFunction, edge Count) returns LabelID
+		if fn.edgeAt(edge).argCount != 0 then panic("backend: an edge keeps its arguments past allocation")
+		return (try resolved.get(fn.edgeAt(edge).target as Count) otherwise panic("resolved: index out of range")) as LabelID
+	end 'label'
+
+	// goesTo is whether a branch along an edge goes to the block b.
+	function goesTo(fn MirFunction, edge Count, b ir.Index) returns bool
+		return (try resolved.get(fn.edgeAt(edge).target as Count) otherwise panic("resolved: index out of range")) as ir.Index == b
+	end 'goesTo'
+
+	// resolveJumps finds the blocks that only jump on, and where each chain of them ends. A chain that comes back to
+	// itself is a loop that does nothing, whose blocks are kept.
+	function resolveJumps(mutates self, fn MirFunction)
+		let blocks = fn.blocks.count()
+		ir.resetFlags(forwards, n: blocks)
+		for o in 1 upto fn.order.count() 'blocks'
+			let b = fn.order.get(o) as Count
+			try forwards.set(b, value: fn.blockAt(b).endAt == nextCount(fn.blockAt(b).first) and isEdgeJump(fn.instrAt(fn.blockAt(b).first))) otherwise panic("forwards: index out of range")
+		end 'blocks'
+		for b in 0 upto blocks 'chains'
+			var at = b
+			var steps = 0 as Count
+			while (try forwards.get(at) otherwise panic("forwards: index out of range")) and steps <= blocks 'follow'
+				at = fn.edgeAt(refIndex(fn.instrAt(fn.blockAt(at).first))).target as Count
+				steps = nextCount(steps)
+			end 'follow'
+			if steps > blocks 'cycle'
+				try forwards.set(b, value: false) otherwise panic("forwards: index out of range")
+				at = b
+			end 'cycle'
+			try resolved.set(b, value: blockIdOf(at)) otherwise panic("resolved: index out of range")
+		end 'chains'
+	end 'resolveJumps'
+
+	// positionOf is the position of block b noted by findPositions.
+	function positionOf(b Count) returns Count
+		return try position.get(b) otherwise panic("backend: a block past the function's")
+	end 'positionOf'
+
+	// findExits finds the blocks that leave the path the code goes on along. A block is an exit when it ends in a return or
+	// a trap with no branch in it (an early return, a throw, a panic that is not cold), one two-way branch alone goes to it,
+	// and the other side of that branch goes on, or is shorter: laid out after the code that goes on, the branch to the exit
+	// is the one that is not taken where the code does go on, and a taken one only leaves. Where both sides are such blocks
+	// of the same length, or one side is the branch that closes a loop (the code of the loop's body goes on along it, and
+	// its exit is the code after the loop), nothing says which is the likelier, and the order of the function stays.
+	function findExits(mutates self, fn MirFunction)
+		let blocks = fn.blocks.count()
+		ir.resetCounts(edgesIn, n: blocks)
+		ir.resetFlags(exits, n: blocks)
+		ir.resetFlags(leaves, n: blocks)
+		ir.resetCounts(length, n: blocks)
+		sideOf.clear()
+		onward.clear()
+		for _ in 0 upto blocks 'none'
+			sideOf.push(notPlaced)
+			onward.push(notPlaced)
+		end 'none'
+		findPositions(position, listed: fn.order, blocks: blocks)
+		for o in 0 upto fn.order.count() 'scan'
+			let b = fn.order.get(o)
+			if not self.skipsBlock(b as Count) then self.noteBranches(fn, b: b as Count)
+		end 'scan'
+		var back = fn.order.count()
+		while back > 0 'chains'
+			back = prevCount(back)
+			let b = try fn.order.get(back) otherwise panic("backend: a position past the layout")
+			if not self.skipsBlock(b as Count) then self.extendLeaves(b as Count)
+		end 'chains'
+		for o in 1 upto fn.order.count() 'find'
+			let b = fn.order.get(o)
+			if not self.skipsBlock(b as Count) and self.isExit(fn, b: b as Count) then self.markExit(b as Count)
+		end 'find'
+	end 'findExits'
+
+	// extendLeaves makes block b one that ends the function when it has no branch but a jump to a block that ends it, which
+	// no other branch goes to: the code of a throw that sets the error before it jumps to the return.
+	function extendLeaves(mutates self, b Count)
+		let next = try onward.get(b) otherwise panic("backend: a block past the function's")
+		if next == notPlaced then return
+		let entered = try edgesIn.get(next) otherwise panic("backend: a block past the function's")
+		let ahead = try leaves.get(next) otherwise panic("backend: a block past the function's")
+		if entered != 1 or not ahead then return
+		let own = try length.get(b) otherwise panic("backend: a block past the function's")
+		let rest = try length.get(next) otherwise panic("backend: a block past the function's")
+		try length.set(b, value: addCounts(own, b: rest)) otherwise panic("backend: a block past the function's")
+		try leaves.set(b, value: true) otherwise panic("backend: a block past the function's")
+	end 'extendLeaves'
+
+	// markExit makes block b an exit, and with it the blocks that only it jumps on to.
+	function markExit(mutates self, b Count)
+		var at = b
+		while at != notPlaced 'chain'
+			try exits.set(at, value: true) otherwise panic("backend: a block past the function's")
+			at = try onward.get(at) otherwise panic("backend: a block past the function's")
+		end 'chain'
+	end 'markExit'
+
+	// startsExit is whether block b is laid out as an exit that a branch goes to: not one of the blocks that only an exit
+	// jumps on to, whose code goes on from the exit's.
+	function startsExit(b Count) returns bool
+		let side = try sideOf.get(b) otherwise panic("backend: a block past the function's")
+		let leaving = try exits.get(b) otherwise panic("backend: a block past the function's")
+		return leaving and side != notPlaced
+	end 'startsExit'
+
+	// skipsBlock is whether no chain of jumps puts block b in the layout, since it only jumps on.
+	function skipsBlock(b Count) returns bool
+		return try forwards.get(b) otherwise panic("backend: a block past the function's")
+	end 'skipsBlock'
+
+	// isExit is whether block b, whose branches findExits has counted, is an exit. A cold block is laid out last as it is, and
+	// a branch to one is a check, where the code that goes on is the other side.
+	function isExit(fn MirFunction, b Count) returns bool
+		let side = try sideOf.get(b) otherwise panic("backend: a block past the function's")
+		let entered = try edgesIn.get(b) otherwise panic("backend: a block past the function's")
+		if entered != 1 or side == notPlaced then return false
+		if fn.blockLikelihood(b) == Likelihood.cold or fn.blockLikelihood(side) == Likelihood.cold then return false
+		let leaving = try leaves.get(b) otherwise panic("backend: a block past the function's")
+		let sideLeaves = try leaves.get(side) otherwise panic("backend: a block past the function's")
+		let own = try length.get(b) otherwise panic("backend: a block past the function's")
+		let ahead = try length.get(side) otherwise panic("backend: a block past the function's")
+		return leaving and (not sideLeaves or own < ahead)
+	end 'isExit'
+
+	// noteBranches counts the branches of block b as going to their targets, and notes whether the block has none and ends
+	// the function. The branch of a check that fails, in the middle of a block, is one of them. The two branches that end a
+	// block, a conditional one and the jump after it, are the two sides of a two-way branch, noted for each target unless
+	// one of them goes back to a loop.
+	function noteBranches(mutates self, fn MirFunction, b Count)
+		let first = fn.blockFirst(b)
+		var stop = fn.blockEnd(b)
+		if stop > first and isTableJumpAt(fn, k: prevCount(stop)) then stop = prevCount(stop)
+		var at = stop
+		while at > first and fn.refAt(prevCount(at)) == MRef.edge 'tail'
+			at = prevCount(at)
+		end 'tail'
+		var checks = false
+		for k in first upto at 'middle'
+			if fn.refAt(k) == MRef.edge 'check'
+				self.countEntry(self.targetAt(fn, k: k))
+				checks = true
+			end 'check'
+		end 'middle'
+		let branches = checks or at != fn.blockEnd(b)
+		try length.set(b, value: try fn.blockEnd(b) - first otherwise panic("backend: a block that ends before it starts")) otherwise panic("backend: a block past the function's")
+		try leaves.set(b, value: not branches and endsTheFunction(fn, b: b)) otherwise panic("backend: a block past the function's")
+		let second = nextCount(at)
+		if stop == nextCount(second) and not isJumpAt(fn, k: at) and isJumpAt(fn, k: second) 'two'
+			let taken = self.targetAt(fn, k: at)
+			let other = self.targetAt(fn, k: second)
+			self.countEntry(taken)
+			self.countEntry(other)
+			if not self.goesBack(fn, from: b, target: taken) and not self.goesBack(fn, from: b, target: other) 'sides'
+				try sideOf.set(taken, value: other) otherwise panic("backend: a block past the function's")
+				try sideOf.set(other, value: taken) otherwise panic("backend: a block past the function's")
+			end 'sides'
+			return
+		end 'two'
+		for k in at upto stop 'each'
+			self.countEntry(self.targetAt(fn, k: k))
+		end 'each'
+		if not checks and second == stop and stop == fn.blockEnd(b) and isJumpAt(fn, k: at) 'jumps'
+			try onward.set(b, value: self.targetAt(fn, k: at)) otherwise panic("backend: a block past the function's")
+		end 'jumps'
+	end 'noteBranches'
+
+	// targetAt is the block that the branch k along an edge goes to: where its chain of jumps ends.
+	function targetAt(fn MirFunction, k Count) returns Count
+		let target = try fn.edges.get(fn.edgeOf(k)).target otherwise panic("backend: an edge past the function's")
+		return (try resolved.get(target as Count) otherwise panic("backend: a block past the function's")) as Count
+	end 'targetAt'
+
+	function countEntry(mutates self, target Count)
+		let seen = try edgesIn.get(target) otherwise panic("backend: a block past the function's")
+		try edgesIn.set(target, value: nextCount(seen)) otherwise panic("backend: a block past the function's")
+	end 'countEntry'
+
+	// goesBack is whether a branch from block `from` to a target goes back to the head of a loop: to a block of a loop that is
+	// not after it in the order of the function, or to a block that only moves values and jumps there.
+	function goesBack(fn MirFunction, from Count, target Count) returns bool
+		if self.positionOf(target) <= self.positionOf(from) and fn.blockDepth(target) > 0 then return true
+		let stop = fn.blockEnd(target)
+		if stop == fn.blockFirst(target) then return false
+		let last = prevCount(stop)
+		if not isJumpAt(fn, k: last) or fn.refAt(last) != MRef.edge then return false
+		let head = self.targetAt(fn, k: last)
+		return self.positionOf(head) <= self.positionOf(from) and fn.blockDepth(head) > 0
+	end 'goesBack'
+
+	// placementOf is where block b goes in the layout.
+	function placementOf(fn MirFunction, b Count) returns Placement
+		if fn.blockLikelihood(b) == Likelihood.cold then return Placement.cold
+		let leaving = try exits.get(b) otherwise panic("backend: a block past the function's")
+		if leaving then return Placement.exit
+		return Placement.usual
+	end 'placementOf'
+
+	// place lays out the blocks of fn after its entry that no chain of jumps skips and that go where placement says, in the
+	// order of fn.
+	function place(mutates self, fn MirFunction, placement Placement)
+		for o in 1 upto fn.order.count() 'blocks'
+			let b = fn.order.get(o)
+			if not self.skipsBlock(b as Count) and self.placementOf(fn, b: b as Count) == placement then order.push(b)
+		end 'blocks'
+	end 'place'
+
+	function findFlags(mutates self, fn MirFunction)
+		findFlagsLiveIn(fn, liveIn: flagsLiveIn, passes: flagsPass)
+		ir.resetFlags(flagsLiveAfter, n: fn.instrs.count())
+		for b in 0 upto fn.blocks.count() 'blocks'
+			var live = flagsLiveOut(fn, b: b, liveIn: flagsLiveIn)
+			var k = fn.blocks.get(b).endAt
+			while k > fn.blocks.get(b).first 'instrs'
+				k = prevCount(k)
+				try flagsLiveAfter.set(k, value: live) otherwise panic("flagsLiveAfter: index out of range")
+				if killsFlags(fn.instrAt(k)) then live = false
+				if readsFlagsOf(fn.instrAt(k)) then live = true
+			end 'instrs'
+		end 'blocks'
+	end 'findFlags'
+
+	function codeAtAt(at Count) returns borrowed Count
+		return try codeAt.get(at) otherwise panic("BlockLayout.codeAt: an index past the end")
+	end 'codeAtAt'
+
+	function codeEndAt(at Count) returns borrowed Count
+		return try codeEnd.get(at) otherwise panic("BlockLayout.codeEnd: an index past the end")
+	end 'codeEndAt'
+
+	function flagsLiveAfterAt(at Count) returns borrowed bool
+		return try flagsLiveAfter.get(at) otherwise panic("BlockLayout.flagsLiveAfter: an index past the end")
+	end 'flagsLiveAfterAt'
+
+	function orderAt(at Count) returns borrowed MBlockID
+		return try order.get(at) otherwise panic("BlockLayout.order: an index past the end")
+	end 'orderAt'
+end 'BlockLayout'
+
+// isEdgeJump is whether an instruction always goes along an edge.
+function isEdgeJump(x MInstr) returns bool
+	return isUnconditionalJump(x) and x.ref == MRef.edge
+end 'isEdgeJump'
+
+// endsInTransfers is whether every block of fn that is written ends in an instruction that goes elsewhere, a jump, a
+// return or a trap, so none falls into the block written after it and the blocks may be laid out in any order.
+function endsInTransfers(fn MirFunction) returns bool
+	for o in 0 upto fn.order.count() 'blocks'
+		let b = fn.order.get(o) as Count
+		if fn.blockAt(b).endAt == fn.blockAt(b).first then return false
+		let last = prevCount(fn.blockAt(b).endAt)
+		if not transfers(fn.instrAt(last)) then return false
+	end 'blocks'
+	return true
+end 'endsInTransfers'
+
+// findPositions notes in positions where each block of a list is in it, and past the last for a block it leaves out.
+function findPositions(mutates positions project.CountList, listed MBlockIDList, blocks Count)
+	positions.clear()
+	for _ in 0 upto blocks 'unplaced'
+		positions.push(blocks)
+	end 'unplaced'
+	for at in 0 upto listed.count() 'positions'
+		let b = listed.get(at)
+		try positions.set(b as Count, value: at) otherwise panic("backend: a block past the function's")
+	end 'positions'
+end 'findPositions'
+
+// isJumpAt and isTableJumpAt are whether instruction k of fn is a jump along an edge, or the indexed jump that ends a block.
+function isJumpAt(fn MirFunction, k Count) returns bool
+	return fn.kindAt(k) == MKind.target and isJump(fn.formAt(k))
+end 'isJumpAt'
+
+function isTableJumpAt(fn MirFunction, k Count) returns bool
+	return fn.kindAt(k) == MKind.target and isTableJump(fn.formAt(k))
+end 'isTableJumpAt'
+
+// endsTheFunction is whether block b of fn ends in a return or a trap.
+function endsTheFunction(fn MirFunction, b Count) returns bool
+	let stop = fn.blockEnd(b)
+	if stop == fn.blockFirst(b) then return false
+	let last = prevCount(stop)
+	return fn.kindAt(last) == MKind.target and (isReturn(fn.formAt(last)) or isTrap(fn.formAt(last)))
+end 'endsTheFunction'
+
+function transfers(x MInstr) returns bool
+	return x.kind == MKind.target and (isJump(x.form) or isReturn(x.form) or isTrap(x.form) or isTableJump(x.form))
+end 'transfers'

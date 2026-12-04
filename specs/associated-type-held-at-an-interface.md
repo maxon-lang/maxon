@@ -53,7 +53,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Element, Iter
@@ -75,7 +75,7 @@ type UpCursor implements Cursor with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -96,12 +96,13 @@ type UpBag implements Bag with (Integer, UpCursor)
 end 'UpBag'
 
 typealias IntegerCursor = Cursor with Integer
+
 typealias IntegerBag = Bag with (Integer, IntegerCursor)
 
 function total(source IntegerBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -130,7 +131,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Element, Iter
@@ -152,7 +153,7 @@ type UpCursor implements Cursor with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -171,10 +172,10 @@ type DownCursor implements Cursor with Integer
 	end 'create'
 
 	function current() returns Integer
-		return self.pos * 100
+		return try self.pos * 100 otherwise panic("out of range")
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos <= 1 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -207,12 +208,13 @@ type DownBag implements Bag with (Integer, DownCursor)
 end 'DownBag'
 
 typealias IntegerCursor = Cursor with Integer
+
 typealias IntegerBag = Bag with (Integer, IntegerCursor)
 
 function total(source IntegerBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -236,7 +238,7 @@ end 'pick'
 function main() returns ExitCode
 	print("{pick(true)}\n")
 	print("{pick(false)}\n")
-	print("{total(UpBag.create(4)) + total(DownBag.create(3))}\n")
+	print("{try total(UpBag.create(4)) + total(DownBag.create(3)) otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```
@@ -259,7 +261,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Lines
 	function current() returns String
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Lines'
 
 interface Doc uses Walk
@@ -281,7 +283,7 @@ type NumberedLines implements Lines
 		return "a managed line long enough to live on the heap, number {self.pos}"
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -304,7 +306,7 @@ type ShoutedLines implements Lines
 		return "A MANAGED LINE LONG ENOUGH TO LIVE ON THE HEAP, NUMBER {self.pos}!!"
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -341,7 +343,7 @@ typealias LineDoc = Doc with Lines
 function widthOf(source LineDoc) returns Integer
 	var total = 0 as Integer
 	for text in source 'walk'
-		total = total + (text.byteLength() as Integer)
+		total = try total + (text.byteLength() as Integer) otherwise panic("out of range")
 	end 'walk'
 	return total
 end 'widthOf'
@@ -367,6 +369,7 @@ end 'main'
 ```
 
 <!-- test: error.held-position-reaches-a-parameter -->
+<!-- positions: moved -->
 ⛔ **A HELD ASSOCIATED TYPE IN AN ARGUMENT POSITION IS REFUSED, AND THE RESULT POSITION IS NOT.** The witness
 the argument carries is the CALLER's, a different conformer at every call site, so no slot in the callee's
 table can be right about it — unlike a result, whose conformer is pinned by the impl that produces it.
@@ -375,7 +378,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Sink uses Item
@@ -393,7 +396,7 @@ type OneCursor implements Cursor
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		throw IterationError.exhausted
 	end 'advance'
 end 'OneCursor'
@@ -406,7 +409,7 @@ type Adder implements Sink with OneCursor
 	end 'create'
 
 	function take(it OneCursor) returns Integer
-		return self.base + it.current()
+		return try self.base + it.current() otherwise panic("out of range")
 	end 'take'
 end 'Adder'
 
@@ -426,6 +429,7 @@ error E2015: <fragment>:41:34: Unsupported: an interface instance's associated-t
 ```
 
 <!-- test: error.a-conformer-binds-something-that-does-not-conform -->
+<!-- positions: moved -->
 ⭐ **THE HOLDING IS A CLAIM ABOUT EVERY CONFORMER, AND ONE THAT DOES NOT CONFORM IS REFUSED.** Widening
 `OddBag`'s `Tally` into a `Cursor` existential would stamp a nested table for a conformance that does not
 exist, so the slot would name `__witness_Tally.Cursor` — a symbol nothing mints.
@@ -434,7 +438,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Iter
@@ -470,7 +474,7 @@ typealias CursorBag = Bag with Cursor
 function total(source CursorBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -485,6 +489,7 @@ error E3126: <fragment>:25:6: 'OddBag' binds 'Bag's associated type 'Iter' to 'T
 ```
 
 <!-- test: error.a-non-conforming-binding-that-is-never-dispatched -->
+<!-- positions: moved -->
 ⚠⚠ **THE HOLDING'S OBLIGATION IS TRIGGERED BY A WIDENING, NOT BY A DISPATCH, AND GETTING THAT WRONG IS A
 COMPILER PANIC.** E3119/E3120 are gated on the interface being DISPATCHED, because their subject is a shared
 BODY and only a dispatch compiles one. A holding's subject is the nested TABLE, and a table is minted the
@@ -497,7 +502,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Iter
@@ -526,9 +531,8 @@ end 'OddBag'
 
 typealias CursorBag = Bag with Cursor
 
-function neverDispatches(source CursorBag) returns Integer
+function neverDispatches(consumes source CursorBag) returns Integer
 	let held = source
-	_ = held
 	return 7
 end 'neverDispatches'
 
@@ -542,6 +546,7 @@ error E3126: <fragment>:21:6: 'OddBag' binds 'Bag's associated type 'Iter' to 'T
 ```
 
 <!-- test: error.a-conformer-binds-the-holding-interface-itself -->
+<!-- skip: language difference: an interface value is one word, the box of the value and its table, so a requirement may give one and maxon's E3120 for a conformer that binds an associated type to the interface it is held at is not raised: the conformance binds what the interface value binds, and the program runs (README, Where it differs from Maxon: Associated types held at an interface) -->
 ⚠ **A HOLDING SUPPLIES THE SECOND WORD FOR A CONCRETE BINDING, AND HAS NOTHING LEFT TO SUPPLY WHEN THE
 BINDING IS ALREADY AN INTERFACE.** `WeirdBag` binds `Iter` to `Cursor` itself, so the impl is asked to hand
 back both words out of a witness call that returns one — E3120's fat-pointer clause, which the holding
@@ -619,7 +624,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Element, Iter
@@ -636,8 +641,8 @@ type Collector uses Element
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	static function from (source ElementBag) returns Self
-		let result = ElementArray.create(0)
+	static function from(source ElementBag) returns Self
+		var result = ElementArray.create(0)
 		for item in source 'collect'
 			result.push(item)
 		end 'collect'
@@ -648,7 +653,7 @@ end 'Collector'
 typealias IntCollector = Collector with Integer
 
 function main() returns ExitCode
-	let c = IntCollector.create()
+	var c = IntCollector.create()
 	c.items.push(7)
 	print("{c.items.count()}\n")
 	return 0
@@ -676,7 +681,7 @@ public typealias Integer = int(i64.min to i64.max)
 public interface Cursor uses Element
 	function current() returns Element
 	function tag() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 public type UpCursor implements Cursor with Integer
@@ -698,7 +703,7 @@ public type UpCursor implements Cursor with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -710,7 +715,7 @@ public type Counter uses Element
 	export typealias ElementCursor = Cursor with Element
 	export var seen as Integer
 
-	static function of (source ElementCursor) returns Self
+	static function of(source ElementCursor) returns Self
 		return Self{seen: source.tag()}
 	end 'of'
 end 'Counter'
@@ -752,7 +757,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Iter
@@ -764,18 +769,18 @@ type UpCursor uses Slot implements Cursor
 	let limit as Integer
 	let spare as Slot
 
-	static function create(limit Integer, spare Slot) returns Self throws IterationError
+	static function create(limit Integer, spare Slot) returns Self throws IterationError where Slot implements Copyable
 		if limit < 1 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{pos: 1, limit: limit, spare: spare}
+		return Self{pos: 1, limit: limit, spare: spare.clone()}
 	end 'create'
 
 	function current() returns Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -802,7 +807,7 @@ typealias CursorBag = Bag with Cursor
 function total(source CursorBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -822,6 +827,7 @@ end 'main'
 ```
 
 <!-- test: held.a-generic-instance-conforming-through-extends -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ⭐⭐ **`stdlib/Array.maxon`'s OWN SHAPE, TO THE LETTER.** `type ArrayIterator uses Element implements
 BidirectionalIterator with Element` with `interface BidirectionalIterator extends Iterator`, bound into
 `Array`'s `implements … Iterable with (Element, ArrayIter)` and held at `Iterator` by
@@ -833,7 +839,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor uses Element
 	function current() returns Element
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface BiCursor extends Cursor
@@ -886,6 +892,7 @@ type UpBag implements Bag with (Integer, IntUpCursor)
 end 'UpBag'
 
 typealias IntegerCursor = Cursor with Integer
+
 typealias IntegerBag = Bag with (Integer, IntegerCursor)
 
 function total(source IntegerBag) returns Integer
@@ -918,7 +925,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface BiCursor extends Cursor
@@ -944,7 +951,7 @@ type Tally implements BiCursor
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -973,7 +980,7 @@ typealias CursorBag = Bag with Cursor
 function total(source CursorBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -991,6 +998,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-instance-whose-base-does-not-conform -->
+<!-- positions: moved -->
 ⭐ **THE OTHER DIRECTION OF THE SAME REDUCTION: A BASE THAT GENUINELY DOES NOT CONFORM IS STILL REFUSED, AND
 THE SENTENCE NAMES THE TYPE THE AUTHOR WROTE.** `Tally` declares no conformance at all, so no reduction can
 rescue `Tally with Integer` and the widening is refused exactly as the non-generic case is. What must NOT
@@ -1001,7 +1009,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Cursor
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Iter
@@ -1039,7 +1047,7 @@ typealias CursorBag = Bag with Cursor
 function total(source CursorBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -1071,8 +1079,8 @@ type UpCursor uses Slot implements Cursor
 	var pos as Tally
 	let spare as Slot
 
-	static function create(pos Tally, spare Slot) returns Self
-		return Self{pos: pos, spare: spare}
+	static function create(pos Tally, spare Slot) returns Self where Slot implements Copyable
+		return Self{pos: pos, spare: spare.clone()}
 	end 'create'
 
 	function current() returns Tally
@@ -1080,12 +1088,12 @@ type UpCursor uses Slot implements Cursor
 	end 'current'
 end 'UpCursor'
 
-type UpBag uses Slot implements Bag with SlotCursor
+type UpBag uses Slot implements Bag with SlotCursor where Slot implements Copyable
 	typealias SlotCursor = UpCursor with Slot
 	let spare as Slot
 
-	static function create(spare Slot) returns Self
-		return Self{spare: spare}
+	static function create(spare Slot) returns Self where Slot implements Copyable
+		return Self{spare: spare.clone()}
 	end 'create'
 
 	function createIterator() returns SlotCursor throws IterationError
@@ -1094,25 +1102,26 @@ type UpBag uses Slot implements Bag with SlotCursor
 end 'UpBag'
 
 typealias TallyBag = UpBag with Tally
+
 typealias CursorBag = Bag with Cursor
 
 type Holder
 	export let cursor as Cursor
 
-	static function create(cursor Cursor) returns Self
+	static function create(consumes cursor Cursor) returns Self
 		return Self{cursor: cursor}
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
@@ -1122,9 +1131,9 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.shutdown()
-
-	let held = freeze Holder.create(pick(TallyBag.create(1)))
+	h.handle.shutdown()
+	h.wait()
+	let held = freeze(Holder.create(pick(TallyBag.create(1))))
 	print("{held.cursor.current()}\n")
 	return 0
 end 'main'
@@ -1137,6 +1146,8 @@ end 'main'
 ```
 
 <!-- test: error.held-binding-whose-conformer-holds-a-function-value-is-frozen -->
+<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), and this compiler lets such an interface value cross (D5), so the program compiles (README, Where it differs from Maxon: Interface values) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -1144,6 +1155,7 @@ wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and t
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
 interface Cursor
@@ -1208,7 +1220,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -1227,8 +1239,7 @@ end 'pick'
 function main() returns ExitCode
 	let h = spawn Door.create()
 	h.shutdown()
-
-	let held = freeze Holder.create(pick(StepBag.create()))
+	let held = freeze(Holder.create(pick(StepBag.create())))
 	let other = pick(PlainBag.create())
 	print("{held.cursor.current()} {other.current()}\n")
 	return 0
@@ -1240,6 +1251,8 @@ note: <fragment>:47:34: `StepCursor` is converted to `Cursor` here
 ```
 
 <!-- test: error.held-bindings-naming-ever-deeper-instances-are-refused -->
+<!-- skip: language difference: no share walk over held conformers: a value put in an interface value is judged for crossing where it is boxed (README, Where it differs from Maxon: Interface values), so maxon's refusal of a chain of ever-deeper conformers that its walk would have to judge is not raised, and the program compiles -->
+<!-- positions: moved -->
 `Nest` holds a value of its parameter and binds the associated type of `A` and of `B`, each held at the other, to an instance that nests `Nest`'s own parameter one level deeper, so the conformers a share walk must judge never end.
 
 ```maxon
@@ -1272,7 +1285,9 @@ type Nest uses T implements A with Deeper, B with Deeper
 end 'Nest'
 
 typealias HeldA = A with B
+
 typealias HeldB = B with A
+
 typealias TextNest = Nest with String
 
 type Holder
@@ -1284,19 +1299,16 @@ type Holder
 end 'Holder'
 
 function viaA(source HeldA) returns Tally
-	_ = source
 	return 0
 end 'viaA'
 
 function viaB(source HeldB) returns Tally
-	_ = source
 	return 0
 end 'viaB'
 
 function main() returns ExitCode
-	let frozen = freeze Holder.create(TextNest.create(1, held: "held"))
+	let frozen = freeze(Holder.create(TextNest.create(1, held: "held")))
 	print("{viaA(TextNest.create(1, held: "held"))} {viaB(TextNest.create(2, held: "held"))}\n")
-	_ = frozen
 	return 0
 end 'main'
 ```
@@ -1328,54 +1340,54 @@ type Nest uses T implements A with Deeper, B with Deeper
 	end 'create'
 
 	function makeX() returns Deeper
-		return Deeper.create(self.n + 1)
+		return Deeper.create(try self.n + 1 otherwise panic("out of range"))
 	end 'makeX'
 
 	function makeY() returns Deeper
-		return Deeper.create(self.n + 2)
+		return Deeper.create(try self.n + 2 otherwise panic("out of range"))
 	end 'makeY'
 end 'Nest'
 
 typealias HeldA = A with B
+
 typealias HeldB = B with A
+
 typealias TextNest = Nest with String
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Holder
 	export let a as A
 
-	static function create(a A) returns Self
+	static function create(consumes a A) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Holder'
 
 function viaA(source HeldA) returns Tally
-	_ = source
 	return 0
 end 'viaA'
 
 function viaB(source HeldB) returns Tally
-	_ = source
 	return 0
 end 'viaB'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.shutdown()
-	let frozen = freeze Holder.create(TextNest.create(1))
+	door.handle.shutdown()
+	door.wait()
+	let frozen = freeze(Holder.create(TextNest.create(1)))
 	print("{viaA(TextNest.create(1))} {viaB(TextNest.create(2))}\n")
-	_ = frozen
 	return 0
 end 'main'
 ```
@@ -1407,19 +1419,19 @@ end 'J'
 type Box uses T
 	let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
-type Foo uses T implements Plain0, I with Next
+type Foo uses T implements Plain0, I with Next where T implements Copyable
 	typealias Boxed = Box with T
 	typealias Next = Bar with Boxed
 	let held as T
 	let n as Tally
 
-	static function create(held T, n Tally) returns Self
-		return Self{held: held, n: n}
+	static function create(held T, n Tally) returns Self where T implements Copyable
+		return Self{held: held.clone(), n: n}
 	end 'create'
 
 	function id0() returns Tally
@@ -1427,17 +1439,17 @@ type Foo uses T implements Plain0, I with Next
 	end 'id0'
 
 	function makeA() returns Next
-		return Next.create(Boxed.create(self.held), n: self.n + 1)
+		return Next.create(Boxed.create(self.held), n: try self.n + 1 otherwise panic("out of range"))
 	end 'makeA'
 end 'Foo'
 
-type Bar uses U implements Plain0, J with Back
+type Bar uses U implements Plain0, J with Back where U implements Copyable
 	typealias Back = Foo with U
 	let held as U
 	let n as Tally
 
-	static function create(held U, n Tally) returns Self
-		return Self{held: held, n: n}
+	static function create(held U, n Tally) returns Self where U implements Copyable
+		return Self{held: held.clone(), n: n}
 	end 'create'
 
 	function id0() returns Tally
@@ -1461,50 +1473,50 @@ type Other implements Plain0, J with Other
 	end 'id0'
 
 	function makeB() returns Other
-		return Other.create(self.n + 1)
+		return Other.create(try self.n + 1 otherwise panic("out of range"))
 	end 'makeB'
 end 'Other'
 
 typealias HeldI = I with Plain0
+
 typealias HeldJ = J with Plain0
+
 typealias TextFoo = Foo with String
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Holder
 	export let i as I
 
-	static function create(i I) returns Self
+	static function create(consumes i I) returns Self
 		return Self{i: i}
 	end 'create'
 end 'Holder'
 
 function viaI(source HeldI) returns Tally
-	_ = source
 	return 0
 end 'viaI'
 
 function viaJ(source HeldJ) returns Tally
-	_ = source
 	return 0
 end 'viaJ'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.shutdown()
-	let frozen = freeze Holder.create(TextFoo.create("held", n: 1))
+	door.handle.shutdown()
+	door.wait()
+	let frozen = freeze(Holder.create(TextFoo.create("held", n: 1)))
 	print("{viaI(TextFoo.create("held", n: 1))} {viaJ(Other.create(2))}\n")
-	_ = frozen
 	return 0
 end 'main'
 ```
@@ -1528,8 +1540,8 @@ end 'A'
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -1542,7 +1554,7 @@ type P uses T implements A with Next
 	end 'create'
 
 	function makeX() returns Next
-		return Next.create(self.n + 1)
+		return Next.create(try self.n + 1 otherwise panic("out of range"))
 	end 'makeX'
 end 'P'
 
@@ -1555,7 +1567,7 @@ type Q uses T implements A with Next
 	end 'create'
 
 	function makeX() returns Next
-		return Next.create(self.n + 1)
+		return Next.create(try self.n + 1 otherwise panic("out of range"))
 	end 'makeX'
 end 'Q'
 
@@ -1568,44 +1580,44 @@ type R uses T implements A with Next
 	end 'create'
 
 	function makeX() returns Next
-		return Next.create(self.n + 1)
+		return Next.create(try self.n + 1 otherwise panic("out of range"))
 	end 'makeX'
 end 'R'
 
 typealias HeldA = A with A
+
 typealias TextP = P with String
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 type Holder
 	export let a as A
 
-	static function create(a A) returns Self
+	static function create(consumes a A) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Holder'
 
 function viaA(source HeldA) returns Tally
-	_ = source
 	return 0
 end 'viaA'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.shutdown()
-	let frozen = freeze Holder.create(TextP.create(1))
+	door.handle.shutdown()
+	door.wait()
+	let frozen = freeze(Holder.create(TextP.create(1)))
 	print("{viaA(TextP.create(1))}\n")
-	_ = frozen
 	return 0
 end 'main'
 ```
@@ -1637,8 +1649,8 @@ end 'Bag'
 type Wrap uses X, Y implements Probe
 	let x as X
 
-	static function create(x X) returns Self
-		return Self{x: x}
+	static function create(x X) returns Self where X implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 
 	function width() returns Tally
@@ -1646,11 +1658,11 @@ type Wrap uses X, Y implements Probe
 	end 'width'
 end 'Wrap'
 
-type Inner uses W implements Cursor where W is Probe
+type Inner uses W implements Cursor where W implements Probe
 	let w as W
 
-	static function create(w W) returns Self
-		return Self{w: w}
+	static function create(w W) returns Self where W implements Copyable
+		return Self{w: w.clone()}
 	end 'create'
 
 	function current() returns Tally
@@ -1658,13 +1670,13 @@ type Inner uses W implements Cursor where W is Probe
 	end 'current'
 end 'Inner'
 
-type Outer uses X, Y implements Bag with In
+type Outer uses X, Y implements Bag with In where X implements Copyable
 	typealias Pairing = Wrap with (X, Y)
 	typealias In = Inner with Pairing
 	let x as X
 
-	static function create(x X) returns Self
-		return Self{x: x}
+	static function create(x X) returns Self where X implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 
 	function createIterator() returns In throws IterationError
@@ -1673,27 +1685,30 @@ type Outer uses X, Y implements Bag with In
 end 'Outer'
 
 typealias Wide = int(0 to u64.max)
+
 typealias SmallOuter = Outer with (Tally, bool)
+
 typealias WideOuter = Outer with (Tally, Wide)
+
 typealias CursorBag = Bag with Cursor
 
 type Holder
 	export let cursor as Cursor
 
-	static function create(cursor Cursor) returns Self
+	static function create(consumes cursor Cursor) returns Self
 		return Self{cursor: cursor}
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
@@ -1703,10 +1718,10 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.shutdown()
-
-	let small = freeze Holder.create(pick(SmallOuter.create(1)))
-	let wide = freeze Holder.create(pick(WideOuter.create(1)))
+	h.handle.shutdown()
+	h.wait()
+	let small = freeze(Holder.create(pick(SmallOuter.create(1))))
+	let wide = freeze(Holder.create(pick(WideOuter.create(1))))
 	print("{small.cursor.current()} {wide.cursor.current()}\n")
 	return 0
 end 'main'
@@ -1737,8 +1752,8 @@ type Item uses T, P implements Cursor
 	typealias PItems = Array with P
 	export let items as PItems
 
-	static function create(t T, items PItems) returns Self
-		return Self{t: t, items: items}
+	static function create(t T, items PItems) returns Self where T implements Copyable, P implements Copyable
+		return Self{t: t.clone(), items: items.clone()}
 	end 'create'
 
 	function current() returns Tally
@@ -1746,43 +1761,45 @@ type Item uses T, P implements Cursor
 	end 'current'
 end 'Item'
 
-type Outer uses X, Y implements Bag with In
+type Outer uses X, Y implements Bag with In where Y implements Copyable
 	typealias In = Item with (Tally, Y)
 	typealias Items = Array with Y
 	let y as Y
 
-	static function create(y Y) returns Self
-		return Self{y: y}
+	static function create(y Y) returns Self where Y implements Copyable
+		return Self{y: y.clone()}
 	end 'create'
 
 	function createIterator() returns In throws IterationError
-		let items = Items.create(1, zeroed: false)
-		items.push(self.y)
+		var items = Items.create(1, zeroed: false)
+		items.push(self.y.clone())
 		return In.create(1, items: items)
 	end 'createIterator'
 end 'Outer'
 
 typealias TextOuter = Outer with (Tally, String)
+
 typealias TallyOuter = Outer with (Tally, Tally)
+
 typealias CursorBag = Bag with Cursor
 
 type Holder
 	export let cursor as Cursor
 
-	static function create(cursor Cursor) returns Self
+	static function create(consumes cursor Cursor) returns Self
 		return Self{cursor: cursor}
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
@@ -1792,10 +1809,10 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.shutdown()
-
-	let tally = freeze Holder.create(pick(TallyOuter.create(1)))
-	let text = freeze Holder.create(pick(TextOuter.create("a heap string long enough to allocate")))
+	h.handle.shutdown()
+	h.wait()
+	let tally = freeze(Holder.create(pick(TallyOuter.create(1))))
+	let text = freeze(Holder.create(pick(TextOuter.create("a heap string long enough to allocate"))))
 	print("{tally.cursor.current()} {text.cursor.current()}\n")
 	return 0
 end 'main'
@@ -1838,7 +1855,7 @@ type Heavy implements Weigh
 	end 'create'
 
 	function weigh() returns Tally
-		return self.n + self.m
+		return try self.n + self.m otherwise panic("out of range")
 	end 'weigh'
 end 'Heavy'
 
@@ -1850,11 +1867,11 @@ interface Bag uses Iter
 	function createIterator() returns Iter throws IterationError
 end 'Bag'
 
-type Item uses T, P implements Cursor where P is Weigh
+type Item uses T, P implements Cursor where P implements Weigh
 	let t as T
 
-	static function create(t T) returns Self
-		return Self{t: t}
+	static function create(t T) returns Self where T implements Copyable
+		return Self{t: t.clone()}
 	end 'create'
 
 	function current() returns Tally
@@ -1862,12 +1879,12 @@ type Item uses T, P implements Cursor where P is Weigh
 	end 'current'
 end 'Item'
 
-type Outer uses X, Y implements Bag with In where Y is Weigh
+type Outer uses X, Y implements Bag with In where Y implements Weigh
 	typealias In = Item with (Tally, Y)
 	let x as X
 
-	static function create(x X) returns Self
-		return Self{x: x}
+	static function create(x X) returns Self where X implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 
 	function createIterator() returns In throws IterationError
@@ -1876,26 +1893,28 @@ type Outer uses X, Y implements Bag with In where Y is Weigh
 end 'Outer'
 
 typealias LightOuter = Outer with (Tally, Light)
+
 typealias HeavyOuter = Outer with (Tally, Heavy)
+
 typealias CursorBag = Bag with Cursor
 
 type Holder
 	export let cursor as Cursor
 
-	static function create(cursor Cursor) returns Self
+	static function create(consumes cursor Cursor) returns Self
 		return Self{cursor: cursor}
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
@@ -1905,10 +1924,10 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.shutdown()
-
-	let light = freeze Holder.create(pick(LightOuter.create(1)))
-	let heavy = freeze Holder.create(pick(HeavyOuter.create(1)))
+	h.handle.shutdown()
+	h.wait()
+	let light = freeze(Holder.create(pick(LightOuter.create(1))))
+	let heavy = freeze(Holder.create(pick(HeavyOuter.create(1))))
 	print("{light.cursor.current()} {heavy.cursor.current()}\n")
 	return 0
 end 'main'
@@ -1951,7 +1970,7 @@ type Heavy implements Weigh
 	end 'create'
 
 	function weigh() returns Tally
-		return self.n + self.m
+		return try self.n + self.m otherwise panic("out of range")
 	end 'weigh'
 end 'Heavy'
 
@@ -1963,7 +1982,7 @@ interface Bag uses Iter
 	function createIterator() returns Iter throws IterationError
 end 'Bag'
 
-type Item uses T, P implements Cursor where P is Weigh
+type Item uses T, P implements Cursor where P implements Weigh
 	let n as Tally
 
 	static function create(n Tally) returns Self
@@ -1975,12 +1994,12 @@ type Item uses T, P implements Cursor where P is Weigh
 	end 'current'
 end 'Item'
 
-type Outer uses X, Y implements Bag with In where Y is Weigh
+type Outer uses X, Y implements Bag with In where Y implements Weigh
 	typealias In = Item with (Tally, Y)
 	let x as X
 
-	static function create(x X) returns Self
-		return Self{x: x}
+	static function create(x X) returns Self where X implements Copyable
+		return Self{x: x.clone()}
 	end 'create'
 
 	function createIterator() returns In throws IterationError
@@ -1989,26 +2008,28 @@ type Outer uses X, Y implements Bag with In where Y is Weigh
 end 'Outer'
 
 typealias LightOuter = Outer with (Tally, Light)
+
 typealias HeavyOuter = Outer with (Tally, Heavy)
+
 typealias CursorBag = Bag with Cursor
 
 type Holder
 	export let cursor as Cursor
 
-	static function create(cursor Cursor) returns Self
+	static function create(consumes cursor Cursor) returns Self
 		return Self{cursor: cursor}
 	end 'create'
 end 'Holder'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
@@ -2018,10 +2039,10 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.shutdown()
-
-	let light = freeze Holder.create(pick(LightOuter.create(1)))
-	let heavy = freeze Holder.create(pick(HeavyOuter.create(1)))
+	h.handle.shutdown()
+	h.wait()
+	let light = freeze(Holder.create(pick(LightOuter.create(1))))
+	let heavy = freeze(Holder.create(pick(HeavyOuter.create(1))))
 	print("{light.cursor.current()} {heavy.cursor.current()}\n")
 	return 0
 end 'main'

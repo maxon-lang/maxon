@@ -92,7 +92,7 @@ function main() returns ExitCode
 	var negatives = 0 as Count
 	while i < 65536 'scan'
 		if __Builtins.ucdByteAt("__ucd_bmp", offset: i) < 0 'negative'
-			negatives = negatives + 1
+			negatives = try negatives + 1 otherwise panic("out of range")
 		end 'negative'
 		i = i + 1
 	end 'scan'
@@ -158,24 +158,25 @@ spells it, because that is the shape a corpus caller actually writes — and a v
 alias carries a different tag from a bare `int` until type resolution collapses it.
 ```maxon
 typealias Codepoint = int(0 to 1114111)
+
 typealias GeneralCategory = int(0 to 31)
 
 function categoryOf(cp Codepoint) returns GeneralCategory
 	if cp < 65536 'bmp'
-		return __Builtins.ucdByteAt("__ucd_bmp", offset: cp)
+		return try __Builtins.ucdByteAt("__ucd_bmp", offset: cp) as GeneralCategory otherwise panic("out of range")
 	end 'bmp'
 	var lo = 0 as FullRangeInt
 	var hi = 805 as FullRangeInt
 	while lo <= hi 'bsearch'
-		let mid = (lo + hi) shr 1
+		let mid = try (lo + hi) shr 1 otherwise panic("out of range")
 		let entry = __Builtins.ucdI64At("__ucd_supp", index: mid)
-		let rangeStart = (entry and 2097151) as Codepoint
-		let rangeEnd = ((entry shr 21) and 2097151) as Codepoint
+		let rangeStart = try (entry and 2097151) as Codepoint otherwise panic("out of range")
+		let rangeEnd = try ((entry shr 21) and 2097151) as Codepoint otherwise panic("out of range")
 		if cp < rangeStart 'left'
-			hi = mid - 1
+			hi = try mid - 1 otherwise panic("out of range")
 		end 'left' else 'notLeft'
 			if cp > rangeEnd 'right'
-				lo = mid + 1
+				lo = try mid + 1 otherwise panic("out of range")
 			end 'right' else 'found'
 				return (entry shr 42) and 31
 			end 'found'

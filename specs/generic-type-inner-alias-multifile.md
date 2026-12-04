@@ -19,10 +19,12 @@ When a generic type declares an inner typealias using its type parameter (e.g., 
 ```maxon
 // --- file: types.maxon
 typealias Count = int(0 to u64.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 type Item
 	var value as Integer
+
 	static function create(value Integer) returns Self
 		return Self{value: value}
 	end 'create'
@@ -32,23 +34,19 @@ typealias ItemArray = Array with Item
 
 type GenericModule uses Op
 	typealias OpArray = Array with Op
-
 	var ops as OpArray
 	var items as ItemArray
 
 	static function create() returns Self
-		return Self{
-			ops: OpArray.create(0),
-			items: ItemArray.create(0)
-		}
+		return Self{ops: OpArray.create(0), items: ItemArray.create(0)}
 	end 'create'
 
-	function pushOp(op Op)
-		self.ops.push(op)
+	function pushOp(mutates self, op Op) where Op implements Copyable
+		self.ops.push(op.clone())
 	end 'pushOp'
 
-	function pushItem(item Item)
-		self.items.push(item)
+	function pushItem(mutates self, item Item)
+		self.items.push(item.clone())
 	end 'pushItem'
 
 	function opCount() returns Count
@@ -66,7 +64,7 @@ typealias IntModule = GenericModule with Integer
 typealias ExitCode = int(0 to 125)
 
 function main() returns ExitCode
-	let m = IntModule.create()
+	var m = IntModule.create()
 	m.pushOp(10)
 	m.pushOp(20)
 	m.pushItem(Item.create(99))
@@ -88,10 +86,12 @@ end 'main'
 ```maxon
 // --- file: types.maxon
 typealias Count = int(0 to u64.max)
+
 export typealias Integer = int(i64.min to i64.max)
 
 public type Item
 	export var value as Integer
+
 	export static function create(value Integer) returns Self
 		return Self{value: value}
 	end 'create'
@@ -101,19 +101,15 @@ typealias ItemArray = Array with Item
 
 type GenericModule uses Op
 	typealias OpArray = Array with Op
-
 	var ops as OpArray
 	var items as ItemArray
 
 	static function create() returns Self
-		return Self{
-			ops: OpArray.create(0),
-			items: ItemArray.create(0)
-		}
+		return Self{ops: OpArray.create(0), items: ItemArray.create(0)}
 	end 'create'
 
-	function pushOp(op Op)
-		self.ops.push(op)
+	function pushOp(mutates self, op Op) where Op implements Copyable
+		self.ops.push(op.clone())
 	end 'pushOp'
 
 	function opCount() returns Count
@@ -131,7 +127,7 @@ typealias IntModule = GenericModule with Integer
 typealias ExitCode = int(0 to 125)
 
 function main() returns ExitCode
-	let m = IntModule.create()
+	var m = IntModule.create()
 	m.pushOp(10)
 	m.pushOp(20)
 	print("ops={m.opCount()} items={m.itemCount()}\n")

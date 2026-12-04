@@ -1,0 +1,46 @@
+// The lowering of lazy parameters (README, "Lazy parameters"). A call passes the argument of a lazy parameter as a LazyArg
+// of a region of its own blocks that nothing enters: the argument's code, and the code that ends what the argument made.
+// The callee reads the parameter with a LazyRead, which lends what the argument gives, and ends it with a LazyRelease where
+// the statement that read it ends. The expansion of lazy calls (opt/lazy.maxon), at the end of the module's lower, copies
+// the callee's body into the caller and puts the region where the read is, so the argument runs only on a path that reads it.
+
+// lazyArgument is the LazyArg of the argument at index of the call c, whose parameter is lazy: the argument the call writes,
+// or the parameter's default, lowered as a region of the caller.
+function lazyArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg
+	let resume = l.cur
+	let pending = l.pending.count()
+	let entry = l.b.newBlock()
+	l.cur = entry
+	// A scope of its own holds what the argument makes, which its release ends, a temporary and a slot alike.
+	pushScope(l, block: true)
+	var value as Reg
+	if c.orderedAt(index) == 0 'defaulted'
+		value = lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info, spec: c.info.paramSpecAt(index))
+	end 'defaulted' else 'written'
+		value = argValue(l, p: p, ms: ms, c: c, index: index)
+	end 'written'
+	let exit = l.cur
+	seal(l, t: newTrap())
+	let release = l.cur
+	popScope(l, p: p, ms: ms)
+	let releaseExit = l.cur
+	seal(l, t: newTrap())
+	// What the argument has in flight is the region's, which a failure of the caller's code never meets.
+	popPending(l, n: pending)
+	l.cur = resume
+	let region = l.b.f.lazyRegions.count()
+	l.b.f.lazyRegions.push(LazyRegion.make(entry, exit: exit, value: value, release: release, releaseExit: releaseExit))
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLazyArg(d, region: region))
+	return d
+end 'lazyArgument'
+
+// lazyRead is the read of the lazy parameter loc: the caller's argument, run here, lent until the statement ends, whose scope
+// then releases it.
+function lazyRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
+	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: loc.ty))
+	emit(l, i: newLazyRead(d, param: loc.paramIndex))
+	let top = pred(l.scopes.count())
+	l.scopeAt(top).drops.push(PendingDrop.ofLazyRead(loc.paramIndex))
+	return d
+end 'lazyRead'

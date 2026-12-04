@@ -1,0 +1,101 @@
+// `Signal` is one enum for every host, and the numbers it has are the host's own: Linux 2 1 15 3 9 19 18 10 12 28 (interrupt, hangup,
+// terminate, quit, kill, stop, resume, user1, user2, windowChange), macOS 2 1 15 3 9 17 19 30 31 28, and Windows only `kill`, 9,
+// where every other signal is `unsupported`. `Signal.fromNumber` is the inverse, `unsupported` for a number that the host has no
+// signal of among these, and it names the code of a `TerminationStatus.signalled`. Nothing here asks the host for anything, so the
+// interpreter runs it as it is.
+//> the numbers are the host's: true
+//> each number names its signal back: true
+//> a number that no signal has is unsupported: true
+//> a terminating signal's code names it: true
+
+let allSignals = [Signal.interrupt, Signal.hangup, Signal.terminate, Signal.quit, Signal.kill, Signal.stop, Signal.resume, Signal.user1, Signal.user2, Signal.windowChange]
+
+// The numbers of every signal in the order of allSignals, as the host gives them, spelled by the test and not by the library.
+#if os(Windows)
+	let hostNumbers = "interrupt=- hangup=- terminate=- quit=- kill=9 stop=- resume=- user1=- user2=- windowChange=- "
+#endif
+
+#if os(Linux)
+	let hostNumbers = "interrupt=2 hangup=1 terminate=15 quit=3 kill=9 stop=19 resume=18 user1=10 user2=12 windowChange=28 "
+#endif
+
+#if os(macOS)
+	let hostNumbers = "interrupt=2 hangup=1 terminate=15 quit=3 kill=9 stop=17 resume=19 user1=30 user2=31 windowChange=28 "
+#endif
+
+// A number that no host gives any of these signals, and the one that is no signal's on any host.
+let noSignalNumber = 4000 as SignalNumber
+
+let zeroNumber = 0 as SignalNumber
+
+// The code that a child that the kill ended gives a `TerminationStatus.signalled`.
+let killCode = 9 as ExitInt
+
+function nameOf(signal Signal) returns String
+	return match signal 'name'
+		interrupt gives "interrupt"
+		hangup gives "hangup"
+		terminate gives "terminate"
+		quit gives "quit"
+		kill gives "kill"
+		stop gives "stop"
+		resume gives "resume"
+		user1 gives "user1"
+		user2 gives "user2"
+		windowChange gives "windowChange"
+	end 'name'
+end 'nameOf'
+
+// numberText is the number of a signal as text, or `-` where the host has none.
+function numberText(signal Signal) returns String
+	return match signal.number() 'number'
+		value(figure) gives "{figure}"
+		unsupported or
+		denied or
+		ended gives "-"
+	end 'number'
+end 'numberText'
+
+// nameBack is the name of the signal that a number names, or `-` where it names none.
+function nameBack(raw SignalNumber) returns String
+	return match Signal.fromNumber(raw) 'named'
+		value(signal) gives nameOf(signal)
+		unsupported or
+		denied or
+		ended gives "-"
+	end 'named'
+end 'nameBack'
+
+function numbersAreTheHosts() returns bool
+	var spelled = ""
+	for signal in allSignals 'each'
+		spelled = "{spelled}{nameOf(signal)}={numberText(signal)} "
+	end 'each'
+	return spelled == hostNumbers
+end 'numbersAreTheHosts'
+
+// namesBack is whether the number of a signal, where it has one, names the signal.
+function namesBack(signal Signal) returns bool
+	return match signal.number() 'number'
+		value(figure) gives nameBack(figure) == nameOf(signal)
+		unsupported or
+		denied or
+		ended gives true
+	end 'number'
+end 'namesBack'
+
+// namesEachBack is whether every signal that has a number is the one that its number names.
+function namesEachBack() returns bool
+	for signal in allSignals 'each'
+		if not namesBack(signal) then return false
+	end 'each'
+	return true
+end 'namesEachBack'
+
+function main() returns ExitCode
+	print("the numbers are the host's: {numbersAreTheHosts()}\n")
+	print("each number names its signal back: {namesEachBack()}\n")
+	print("a number that no signal has is unsupported: {nameBack(zeroNumber) == "-" and nameBack(noSignalNumber) == "-"}\n")
+	print("a terminating signal's code names it: {nameBack(TerminationStatus.signalled(killCode).code() as SignalNumber) == "kill"}\n")
+	return 0
+end 'main'

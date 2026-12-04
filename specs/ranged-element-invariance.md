@@ -47,15 +47,19 @@ is `nominal-generic-alias.md`'s.
 ## Tests
 
 <!-- test: narrow-element-rejected-where-wide-expected -->
+<!-- positions: moved -->
 Passing an `Array` whose element is a NARROW ranged alias to a parameter expecting a WIDE one must be
 a compile error. Before, this compiled and silently truncated.
 ```maxon
 typealias Narrow = int(0 to 16)
+
 typealias NarrowCol = Array with Narrow
+
 typealias Wide = int(0 to u64.max)
+
 typealias WideCol = Array with Wide
 
-function writeThrough(col WideCol, value Wide)
+function writeThrough(mutates col WideCol, value Wide)
 	try col.set(0, value: value) otherwise panic("set")
 end 'writeThrough'
 
@@ -71,11 +75,15 @@ error E3005: specs/ranged-element-invariance/narrow-element-rejected-where-wide-
 ```
 
 <!-- test: wide-element-rejected-where-narrow-expected -->
+<!-- positions: moved -->
 The rejection is symmetric — neither direction is a subtype of the other.
 ```maxon
 typealias Narrow = int(0 to 16)
+
 typealias NarrowCol = Array with Narrow
+
 typealias Wide = int(0 to u64.max)
+
 typealias WideCol = Array with Wide
 
 function readNarrow(col NarrowCol) returns Narrow
@@ -96,15 +104,16 @@ error E3005: specs/ranged-element-invariance/wide-element-rejected-where-narrow-
 The ordinary case — element aliases that match exactly — is unaffected.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias SmallCol = Array with Small
 
-function bump(col SmallCol, by Small)
+function bump(mutates col SmallCol, by Small)
 	let old = try col.get(0) otherwise panic("get")
 	try col.set(0, value: old + by) otherwise panic("set")
 end 'bump'
 
 function main() returns ExitCode
-	let a = SmallCol.create(0)
+	var a = SmallCol.create(0)
 	a.push(40)
 	bump(a, by: 2)
 	return try a.get(0) otherwise panic("get")

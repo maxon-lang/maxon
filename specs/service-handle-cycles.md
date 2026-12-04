@@ -37,9 +37,11 @@ holding the next one's handle, is not a cycle.
 ## Tests
 
 <!-- test: a-service-holding-a-handle-to-its-own-type-is-refused -->
+<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 `Echo` keeps a handle to itself in a field.
 ```maxon
-type Echo
+service Echo
 	var count as Tally
 	var me as Echo.handle
 
@@ -53,12 +55,14 @@ type Echo
 end 'Echo'
 
 function launch(peer Echo.handle) returns Echo.handle
-	return spawn Echo.create(peer)
+	let echo = spawn Echo.create(peer)
+	return echo.handle
 end 'launch'
 
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -66,12 +70,15 @@ error E4014: <fragment>:2:6: type 'Echo' reaches a service handle that reaches i
 ```
 
 <!-- test: a-service-holding-its-own-handle-in-an-array-is-refused -->
+<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 A handle kept in a container is still held.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias EchoHandleArray = Array with Echo.handle
 
-type Echo
+service Echo
 	var count as Tally
 	var receivers as EchoHandleArray
 
@@ -95,12 +102,15 @@ error E4014: <fragment>:5:6: type 'Echo' reaches a service handle that reaches i
 ```
 
 <!-- test: two-services-holding-each-others-handles-are-refused -->
+<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 `Ping` holds `Pong`'s handle and `Pong` holds `Ping`'s.
 ```maxon
 typealias PongHandleArray = Array with Pong.handle
+
 typealias PingHandleArray = Array with Ping.handle
 
-type Ping
+service Ping
 	var peers as PongHandleArray
 
 	static function create() returns Self
@@ -112,7 +122,7 @@ type Ping
 	end 'meet'
 end 'Ping'
 
-type Pong
+service Pong
 	var peers as PingHandleArray
 
 	static function create() returns Self
@@ -137,16 +147,19 @@ error E4014: <fragment>:5:6: type 'Ping' reaches a service handle that reaches i
 ```
 
 <!-- test: a-service-holding-an-interface-handle-it-conforms-to-is-refused -->
+<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 `Hub` conforms to `Listener` and keeps `Listener` handles, which may address `Hub` itself.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias ListenerHandleArray = Array with Listener.handle
 
 interface Listener
-	function note(mutable self, by Tally)
+	function note(mutates self, by Tally)
 end 'Listener'
 
-type Hub implements Listener
+service Hub implements Listener
 	var count as Tally
 	var listeners as ListenerHandleArray
 
@@ -174,17 +187,18 @@ error E4014: <fragment>:9:6: type 'Hub' reaches a service handle that reaches it
 ```
 
 <!-- test: a-generic-that-expands-with-every-instantiation-is-refused-in-a-services-state-without-walking-it -->
+<!-- positions: moved -->
 `Rec` holds a `Rec` over `Rec with T`, so every instantiation names a larger one. A service whose state holds `Rec with Tally`
 makes the compiler read that state's graph for a promise; a walk over an instantiated type reads a field whose declaration
 grows without bound (`fieldTypeGrowsItsOwner`, the test E3184 itself applies) as its declared type instead of expanding it, so
 the refusal of the declaration (E3184) arrives at once whatever order the files are read in.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyRec = Rec with Tally
 
 type Rec uses T
 	typealias Wrapped = Rec with (Rec with T)
-
 	var x as Wrapped
 	var y as T
 
@@ -193,21 +207,22 @@ type Rec uses T
 	end 'create'
 end 'Rec'
 
-type Sv
+service Sv
 	var r as TallyRec
 
 	static function create() returns Self
 		return Self{r: TallyRec.create(0)}
 	end 'create'
 
-	export function touch()
+	export function touch(mutates self)
 		self.r = TallyRec.create(1)
 	end 'touch'
 end 'Sv'
 
 function main() returns ExitCode
 	let sv = spawn Sv.create()
-	sv.shutdown()
+	sv.handle.shutdown()
+	sv.wait()
 	return 0
 end 'main'
 ```
@@ -216,9 +231,12 @@ error E3184: <fragment>:8:11: field 'x' of generic type 'Rec' is declared 'Rec.W
 ```
 
 <!-- test: a-service-keeping-a-closure-that-captures-its-own-handle-is-refused -->
+<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 A function value holds what its closure captured, and the type of a function says nothing of that. A service state that holds a function value therefore reaches the handle of every service some closure in the program captures: here `attach` stores a closure that captures `Echo`'s own handle.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Notifier = function(Tally) returns Tally
 
 function quiet(by Tally) returns Tally
@@ -226,11 +244,11 @@ function quiet(by Tally) returns Tally
 end 'quiet'
 
 function forward(target Echo.handle, by Tally) returns Tally
-	try target.bump(by, sendTimeout: 0) otherwise ignore
+	try target.bump(by) otherwise ignore
 	return by
 end 'forward'
 
-type Echo
+service Echo
 	var count as Tally
 	var notify as Notifier
 
@@ -258,9 +276,12 @@ error E4014: <fragment>:14:6: type 'Echo' reaches a service handle that reaches 
 ```
 
 <!-- test: two-services-keeping-closures-that-capture-each-others-handles-are-refused -->
+<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 `Ping` keeps a closure over `Pong`'s handle and `Pong` keeps one over `Ping`'s. Each service's function-typed field reaches both captured handles, so the cycle is found whichever service is read first.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Notifier = function(Tally) returns Tally
 
 function quiet(by Tally) returns Tally
@@ -268,16 +289,16 @@ function quiet(by Tally) returns Tally
 end 'quiet'
 
 function nudgePong(target Pong.handle, by Tally) returns Tally
-	try target.poke(by, sendTimeout: 0) otherwise ignore
+	try target.poke(by) otherwise ignore
 	return by
 end 'nudgePong'
 
 function nudgePing(target Ping.handle, by Tally) returns Tally
-	try target.poke(by, sendTimeout: 0) otherwise ignore
+	try target.poke(by) otherwise ignore
 	return by
 end 'nudgePing'
 
-type Ping
+service Ping
 	var hook as Notifier
 
 	static function create() returns Self
@@ -293,7 +314,7 @@ type Ping
 	end 'meet'
 end 'Ping'
 
-type Pong
+service Pong
 	var hook as Notifier
 
 	static function create() returns Self
@@ -322,12 +343,14 @@ error E4014: <fragment>:19:6: type 'Ping' reaches a service handle that reaches 
 ```
 
 <!-- test: a-service-holding-an-interface-implemented-by-a-generic-over-its-own-handle-is-refused -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 `Echo` holds a `Sink`, and `Box with Echo.handle` implements `Sink`: the interface field may hold a `Box` whose type argument is `Echo`'s handle, so the walk substitutes the argument of the generic conformer.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 end 'Sink'
 
 type Box uses T implements Sink
@@ -338,14 +361,14 @@ type Box uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 end 'Box'
 
 typealias EchoBox = Box with Echo.handle
 
-type Echo
+service Echo
 	var sink as Sink
 
 	static function create(me Echo.handle) returns Self
@@ -358,7 +381,8 @@ type Echo
 end 'Echo'
 
 function launch(peer Echo.handle) returns Echo.handle
-	return spawn Echo.create(peer)
+	let echo = spawn Echo.create(peer)
+	return echo.handle
 end 'launch'
 
 function main() returns ExitCode
@@ -370,11 +394,13 @@ error E4014: <fragment>:23:6: type 'Echo' reaches a service handle that reaches 
 ```
 
 <!-- test: a-function-typed-field-is-accepted-when-no-closure-captures-a-handle-that-reaches-its-service -->
+<!-- skip: language difference: a message that calls through a function value, whose target the check cannot see, may wait on another party while it holds its service (E3221), where maxon counts the call as no wait (README, Where it differs from Maxon: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `Echo` keeps a function value, and a closure elsewhere captures a handle to `Logger`, a service whose state holds no function value: the function field reaches `Logger` and `Logger` reaches nothing back.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Notifier = function(Tally) returns Tally
 
 function quiet(by Tally) returns Tally
@@ -382,11 +408,11 @@ function quiet(by Tally) returns Tally
 end 'quiet'
 
 function forward(target Logger.handle, by Tally) returns Tally
-	try target.add(by, sendTimeout: 0) otherwise ignore
+	try target.add(by) otherwise ignore
 	return by
 end 'forward'
 
-type Logger
+service Logger
 	var total as Tally
 
 	static function create() returns Self
@@ -398,7 +424,7 @@ type Logger
 	end 'add'
 end 'Logger'
 
-type Echo
+service Echo
 	var notify as Notifier
 
 	static function create() returns Self
@@ -435,50 +461,61 @@ end 'main'
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Back
+service Back
 	var total as Tally
 
 	static function create() returns Self
 		return Self{total: 0}
 	end 'create'
 
-	export function add(by Tally)
-		self.total = self.total + by
+	export function add(mutates self, by Tally)
+		self.total = try self.total + by otherwise panic("out of range")
 	end 'add'
 end 'Back'
 
-type Middle
+service Middle
 	let back as Back.handle
 
 	static function create(back Back.handle) returns Self
-		return Self{back: back}
+		return Self{back: back.clone()}
 	end 'create'
 
 	export function relay(by Tally)
-		try self.back.add(by, sendTimeout: 0) otherwise ignore
+		try self.back.add(by) otherwise ignore
 	end 'relay'
 end 'Middle'
 
-type Front
+service Front
 	let middle as Middle.handle
 
 	static function create(middle Middle.handle) returns Self
-		return Self{middle: middle}
+		return Self{middle: middle.clone()}
 	end 'create'
 
 	export function poke(by Tally)
-		try self.middle.relay(by, sendTimeout: 0) otherwise ignore
+		try self.middle.relay(by) otherwise ignore
 	end 'poke'
 end 'Front'
 
 function main() returns ExitCode
 	let back = spawn Back.create()
-	let middle = spawn Middle.create(back.clone())
-	let front = spawn Front.create(middle.clone())
-	try front.poke(3, sendTimeout: ForeverMs) otherwise return 1
-	front.shutdown()
-	middle.shutdown()
-	back.shutdown()
+	let middle = spawn Middle.create(back.handle)
+	let front = spawn Front.create(middle.handle)
+	try front.poke(3) otherwise 'backEnded'
+		front.handle.shutdown()
+		front.wait()
+		middle.handle.shutdown()
+		middle.wait()
+		back.handle.shutdown()
+		back.wait()
+		return 1
+	end 'backEnded'
+	front.handle.shutdown()
+	front.wait()
+	middle.handle.shutdown()
+	middle.wait()
+	back.handle.shutdown()
+	back.wait()
 	print("chain built\n")
 	return 0
 end 'main'
@@ -497,20 +534,20 @@ chain built
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Oracle
+service Oracle
 	var asked as Tally
 
 	static function create() returns Self
 		return Self{asked: 0}
 	end 'create'
 
-	export function ask(back Asker.handle, question Tally)
-		self.asked = self.asked + 1
-		try back.answer(question * 2, sendTimeout: 0) otherwise ignore
+	export function ask(mutates self, back Asker.handle, question Tally)
+		self.asked = try self.asked + 1 otherwise panic("out of range")
+		try back.answer(question * 2) otherwise ignore
 	end 'ask'
 end 'Oracle'
 
-type Asker
+service Asker
 	var got as Tally
 
 	static function create() returns Self
@@ -518,10 +555,10 @@ type Asker
 	end 'create'
 
 	export function start(oracle Oracle.handle, me Asker.handle)
-		try oracle.ask(me.clone(), question: 21, sendTimeout: 0) otherwise ignore
+		try oracle.ask(me.clone(), question: 21) otherwise ignore
 	end 'start'
 
-	export function answer(value Tally)
+	export function answer(mutates self, value Tally)
 		self.got = value
 	end 'answer'
 
@@ -533,15 +570,23 @@ end 'Asker'
 function main() returns ExitCode
 	let oracle = spawn Oracle.create()
 	let asker = spawn Asker.create()
-	try asker.start(oracle, me: asker.clone()) otherwise return 1
+	try asker.start(oracle, me: asker.handle) otherwise 'oracleEnded'
+		asker.handle.shutdown()
+		asker.wait()
+		oracle.handle.shutdown()
+		oracle.wait()
+		return 1
+	end 'oracleEnded'
 	var got = 0 as Tally
-
 	while got == 0 'untilAnswered'
 		Scheduler.yield()
 		got = try await asker.result() otherwise 0
 	end 'untilAnswered'
-
 	print("answer {got}\n")
+	asker.handle.shutdown()
+	asker.wait()
+	oracle.handle.shutdown()
+	oracle.wait()
 	return 0
 end 'main'
 ```
@@ -553,12 +598,14 @@ answer 42
 ```
 
 <!-- test: a-service-keeping-a-conformer-built-at-a-type-parameter-is-refused -->
+<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 `Wrap with T` hands out a `Gen with T` as a `Sink`, so used as `Wrap with Echo.handle` it builds a `Gen with Echo.handle` that no source text spells. `Echo` keeps a `Sink` in its state and `put` stores one of those, so the state reaches its own handle through an instance the program never writes: a conformer built at a type parameter stands for a holder of any service handle.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 interface Sink
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 end 'Sink'
 
 type Gen uses T implements Sink
@@ -569,7 +616,7 @@ type Gen uses T implements Sink
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
+	function take(mutates self, by Tally)
 		self.seen = self.seen + by
 	end 'take'
 end 'Gen'
@@ -587,9 +634,10 @@ type Wrap uses T
 end 'Wrap'
 
 typealias TallyGen = Gen with Tally
+
 typealias EchoWrap = Wrap with Echo.handle
 
-type Echo
+service Echo
 	var sink as Sink
 
 	static function create() returns Self
@@ -604,7 +652,7 @@ end 'Echo'
 
 function main() returns ExitCode
 	let echo = spawn Echo.create()
-	try echo.put(echo.clone(), sendTimeout: ForeverMs) otherwise return 1
+	try echo.put(echo.handle) otherwise return 1
 	echo.shutdown()
 	return 0
 end 'main'
@@ -620,48 +668,49 @@ The same `Wrap with T` and `Gen with T`, built at `Tally`, with a service that k
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-interface Sink
-	function take(mutable self, by Tally)
+interface Sink requires service
+	function take(mutates self, by Tally)
 end 'Sink'
 
 type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutable self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
 	end 'take'
 end 'Gen'
 
 type Wrap uses T
 	var seed as T
 
-	static function create(seed T) returns Self
-		return Self{seed: seed}
+	static function create(seed T) returns Self where T implements Copyable
+		return Self{seed: seed.clone()}
 	end 'create'
 
-	function asSink() returns Sink
+	function asSink() returns Sink where T implements Copyable
 		return Gen.create(self.seed)
 	end 'asSink'
 end 'Wrap'
 
 typealias TallyGen = Gen with Tally
+
 typealias TallyWrap = Wrap with Tally
 
-type Echo
+service Echo
 	var gen as TallyGen
 
 	static function create() returns Self
 		return Self{gen: TallyGen.create(0)}
 	end 'create'
 
-	export function put(by Tally)
+	export function put(mutates self, by Tally)
 		let wrapped = TallyWrap.create(by)
-		let sink = wrapped.asSink()
+		var sink = wrapped.asSink()
 		sink.take(1)
 		self.gen.take(2)
 	end 'put'
@@ -669,8 +718,13 @@ end 'Echo'
 
 function main() returns ExitCode
 	let echo = spawn Echo.create()
-	try echo.put(1, sendTimeout: ForeverMs) otherwise return 1
-	echo.shutdown()
+	try echo.put(1) otherwise 'echoEnded'
+		echo.handle.shutdown()
+		echo.wait()
+		return 1
+	end 'echoEnded'
+	echo.handle.shutdown()
+	echo.wait()
 	print("done\n")
 	return 0
 end 'main'

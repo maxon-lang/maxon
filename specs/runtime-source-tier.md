@@ -109,6 +109,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-call-a-raw-intrinsic -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **P2 — THE CALL PRIVILEGE, AND IT IS A SEPARATE DOOR FROM P1.** Declaring a `__` name and CALLING one
 are decided at different sites (`Parser.requireUnreservedName` and
 `Parser.requireCalleeIsNotReservedName`), which is exactly the asymmetry the older stdlib exemption
@@ -132,6 +133,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-keep-its-own-frame -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **⭐⭐ A RUNTIME BODY WHOSE CONTRACT IS THE CALL ITSELF, AND THE ROW THAT SAYS SO.** Nearly every `__Raw`
 row is an operation; `ownFrame` is one of the two that are INSTRUCTIONS TO THE COMPILER (its opposite,
 `splicedAtEverySite`, is the case below), and each earns that exception by stating something a runtime body
@@ -162,6 +164,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-ask-to-be-spliced-at-every-site -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **⭐⭐ `ownFrame`'s OPPOSITE, AND THE SECOND DIRECTIVE.** `splicedAtEverySite` says this body has no frame
 worth keeping: the inliner must splice it into every one of its call sites whatever its size. It is what
 lets a family a BUILDER would emit inline live in `runtime/` source instead — a builder splices its
@@ -179,7 +182,6 @@ the body is then actually spliced past the budget is measured in `inline-leaves.
 // --- runtime-file: Probe.maxon
 function __probe_spliced(seed MachineWord) returns MachineWord
 	__Raw.splicedAtEverySite()
-
 	return seed + 1
 end '__probe_spliced'
 // --- file: main.maxon
@@ -192,6 +194,8 @@ end 'main'
 ```
 
 <!-- test: error.a-runtime-body-may-not-both-keep-and-disclaim-its-frame -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
+<!-- positions: moved -->
 ⛔⛔ **THE TWO DIRECTIVES CONTRADICT EACH OTHER, AND THE CONTRADICTION IS REFUSED AT THE DECLARATION THAT
 MAKES IT.** `ownFrame` says the frame IS this body's product and nothing may splice the body away;
 `splicedAtEverySite` says the body has no frame worth keeping and must exist at no call site. There is no
@@ -206,7 +210,6 @@ directive, which is the one that has to go.
 function __probe_contradictory(seed MachineWord) returns MachineWord
 	__Raw.ownFrame()
 	__Raw.splicedAtEverySite()
-
 	return seed + 1
 end '__probe_contradictory'
 // --- file: main.maxon
@@ -219,6 +222,8 @@ error E3157: <fragment>:5:8: a runtime body may not spell both '__Raw.ownFrame()
 ```
 
 <!-- test: error.an-exit-code-naming-no-runtime-abort-is-refused -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
+<!-- positions: moved -->
 ⛔⛔ **AN EXIT THE TIER TAKES IS ONE THE COMPILER CAN NAME.** `osExit` ends the process after writing the
 abort's message, and the message belongs to a `RuntimeAbort` case. A code no case carries has no message to
 write, so the process would end silently — the exact defect the row exists to remove — and the refusal is
@@ -227,7 +232,6 @@ at the call that spells it.
 // --- runtime-file: Probe.maxon
 function __probe_unnamed_abort() returns MachineWord
 	__Raw.osExit(1000)
-
 	return 0
 end '__probe_unnamed_abort'
 // --- file: main.maxon
@@ -240,13 +244,14 @@ error E3005: <fragment>:4:8: '__Raw.osExit' requires the exit code of a RuntimeA
 ```
 
 <!-- test: error.a-computed-exit-code-is-refused -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
+<!-- positions: moved -->
 ⛔⛔ **THE CODE IS A COMPILE-TIME CONSTANT, BECAUSE THE MESSAGE IS CHOSEN AT COMPILE TIME.** A computed code
 would leave the compiler no `RuntimeAbort` case to take a message from.
 ```maxon
 // --- runtime-file: Probe.maxon
 function __probe_computed_abort(code MachineWord) returns MachineWord
 	__Raw.osExit(code)
-
 	return 0
 end '__probe_computed_abort'
 // --- file: main.maxon
@@ -259,6 +264,7 @@ error E3005: <fragment>:4:8: '__Raw.osExit' requires a compile-time integer cons
 ```
 
 <!-- test: runtime-file-may-ask-the-machine-for-its-cpu-count -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **AN OS ROW WHOSE FACILITY ONLY SOME LANES PROVIDE.** `osCpuCount` is the raw floor's spelling of the one
 question `__cpu_count` exists to answer, and it is the row that carries `HostFacility.cpuCount` — so a lane
 without the read has nothing to lower it onto.
@@ -281,6 +287,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-read-a-compiler-owned-global -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **A `.data` WORD THE COMPILER LAID OUT, ADDRESSED BY A ROW AND READ BY ANOTHER.** A runtime body that
 answers a scheduler counter needs the word's ADDRESS, and an address is not something the tier can compute:
 the label is minted by the compiler and resolved by the linker. So each readable word is its own row,
@@ -319,6 +326,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-ask-the-os-for-its-process-id -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **AN OS ROW WHOSE ANSWER IS AN IDENTITY THE KERNEL ALREADY HOLDS.** `osGetPid` is the raw floor's spelling
 of the read behind `__proc_pid`, and it carries `HostFacility.processInfo` — so a lane without the read has
 nothing to lower it onto.
@@ -341,6 +349,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-enter-background-priority -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐ **THE ONE OS ROW ON THIS FLOOR THAT CHANGES THE PROCESS RATHER THAN REPORTING ON IT**, and it still
 answers a machine word: the op sets the priority and then READS IT BACK, so what a tier body receives is a
 second reading rather than an echo of the value written (`StdOp.osEnterBackgroundPriority`). Its facility is
@@ -364,6 +373,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-address-a-single-byte -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **THE WORD ROWS HAVE A BYTE-WIDE TWIN, AND A BYTE IS NOT A NARROW WORD.** `loadWord`/`storeWord` move
 the machine's own unit; an allocator's bitmaps, headers and poison bytes are addressed one byte at a
 time, and a tier body cannot get at one by masking — a `storeWord` of a masked value writes the seven
@@ -379,12 +389,12 @@ them, and a load answers a machine word while a store answers nothing.
 ```maxon
 // --- runtime-file: Probe.maxon
 let ProbeScratchBytes = 8
+
 let ProbeByte = 255 as MachineWord
 
 function probeBytes() returns MachineWord
 	let addr = __Raw.scratch(ProbeScratchBytes)
 	__Raw.storeByte(addr, offset: 0, value: ProbeByte)
-
 	return __Raw.loadByte(addr, offset: 0)
 end 'probeBytes'
 // --- file: main.maxon
@@ -397,6 +407,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-update-a-word-atomically -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **THE TWO ATOMICS, AND THEY ANSWER IN OPPOSITE CONVENTIONS ON PURPOSE.** `atomicAddWord` answers the
 PRIOR value, which is what both ISAs' read-modify-write instructions leave behind and what a caller
 wanting the new one recovers with a single add; `atomicCas` answers 1 on success and 0 on failure, which
@@ -413,15 +424,17 @@ case runs on every lane. What is under test is the TABLE.
 ```maxon
 // --- runtime-file: Probe.maxon
 let ProbeAtomicBytes = 8
+
 let ProbeDelta = 1 as MachineWord
+
 let ProbeExpected = 0 as MachineWord
+
 let ProbeReplacement = 7 as MachineWord
 
 function probeAtomics() returns MachineWord
 	let addr = __Raw.scratch(ProbeAtomicBytes)
 	let prior = __Raw.atomicAddWord(addr, delta: ProbeDelta)
 	let swapped = __Raw.atomicCas(addr, expected: ProbeExpected, replacement: ProbeReplacement)
-
 	return prior + swapped
 end 'probeAtomics'
 // --- file: main.maxon
@@ -434,6 +447,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-fill-a-range-with-one-byte -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐ **THE FILL IS A ROW BECAUSE THE THING IT BECOMES IS A SIZE LADDER, AND A TIER BODY CANNOT WRITE ONE.**
 Spelled out of `storeByte`, zeroing a recycled slot is one store, one add, one compare and one branch per
 byte; the backend picks overlapping stores, a block loop or `rep stosq` by SIZE, and choosing an
@@ -450,6 +464,7 @@ case runs on every lane. What is under test is the TABLE.
 ```maxon
 // --- runtime-file: Probe.maxon
 let ProbeFillBytes = 16
+
 let ProbeFillByte = 0
 
 function probeFill()
@@ -466,6 +481,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-take-pages-from-the-os -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **FIVE PAGE ROWS, AND THEY ARE FIVE BECAUSE RESERVING ADDRESS SPACE AND BACKING IT ARE DIFFERENT
 QUESTIONS.** `osAllocPages` does both at once, which charges an allocator for every byte of the arena it
 wants to OWN on the day it maps it. `osReservePages` takes address space with no backing and
@@ -489,10 +505,8 @@ function probePages() returns MachineWord
 	let committed = __Raw.osCommitPages(reserved, size: ProbePageBytes)
 	__Raw.osDecommitPages(committed, size: ProbePageBytes)
 	__Raw.osFreePages(reserved, size: ProbePageBytes)
-
 	let whole = __Raw.osAllocPages(ProbePageBytes)
 	__Raw.osFreePages(whole, size: ProbePageBytes)
-
 	return committed
 end 'probePages'
 // --- file: main.maxon
@@ -505,6 +519,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-guard-a-word-with-an-os-lock -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **THE THREE LOCK ROWS, OVER A REGION THE CALLER OWNS RATHER THAN A HANDLE THE OS HANDS BACK.** Each takes
 the ADDRESS of a region the caller has set aside and nothing else: the OS objects behind them differ in
 size and shape per platform, so the region is the lock and the row carries no result to store. A tier
@@ -533,6 +548,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-read-its-machines-tls-slot -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **THE "WHICH MACHINE AM I" READ, AND IT IS THE ONE ROW WHOSE ABSENCE IS A PROPERTY OF THE LANE.** `tlsSlotLoad` takes the TEB/TCB offset the scheduler published and answers the word stored
 there for THIS OS thread. Every allocation and every free begins with it, which is why it carries a host
 facility of its own: a lane with one thread has no per-thread storage to read, and a constant would hand
@@ -557,6 +573,7 @@ end 'main'
 ```
 
 <!-- test: a-reached-tls-slot-read-compiles-where-the-lane-has-the-slot -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ⭐⭐ **THE CONTROL ON THE REFUSAL BELOW, AND IT IS WHAT MAKES THAT REFUSAL EVIDENCE.** Without it the rule
 could be *"refuse every program that reaches a `__Raw` row"* and the wasm case would still be green. Here a
 lane that HAS per-thread storage compiles the same program and runs it.
@@ -578,10 +595,9 @@ function __probe_tls_slot(tebOffset ExitCode) returns ExitCode
 	if tebOffset == 0 'neverAMachine'
 		return 0
 	end 'neverAMachine'
-
 	return __Raw.tlsSlotLoad(tebOffset as MachineWord) as ExitCode
 end '__probe_tls_slot'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeTlsSlot(tebOffset ExitCode) returns ExitCode
 	return __probe_tls_slot(tebOffset)
 end 'probeTlsSlot'
@@ -595,6 +611,7 @@ end 'main'
 ```
 
 <!-- test: error.a-tls-slot-read-is-refused-where-the-lane-has-no-thread-local -->
+<!-- positions: moved -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 ⛔⛔ **A `__Raw` ROW'S HOST FACILITY REACHES A REFUSABLE SITE, AND THE SITE IS THE CROSSING.** A
 `rawIntrinsic` op names no callee, so the door that meets a runtime entry BY NAME
@@ -616,10 +633,9 @@ function __probe_tls_slot(tebOffset ExitCode) returns ExitCode
 	if tebOffset == 0 'neverAMachine'
 		return 0
 	end 'neverAMachine'
-
 	return __Raw.tlsSlotLoad(tebOffset as MachineWord) as ExitCode
 end '__probe_tls_slot'
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function probeTlsSlot(tebOffset ExitCode) returns ExitCode
 	return __probe_tls_slot(tebOffset)
 end 'probeTlsSlot'
@@ -633,6 +649,7 @@ error E3104: <fragment>:16:9: 'probeTlsSlot' reaches '__Raw.tlsSlotLoad', a raw 
 ```
 
 <!-- test: runtime-file-may-address-the-size-class-tables -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐ **THE ALLOCATOR'S THREE `.rdata` TABLES, EACH ADDRESSED BY ITS OWN ROW.** A size-class ladder is a pure
 function of the class index and is baked into the read-only image, so a tier body needs the table's ADDRESS
 and not its bytes — and an address is not something the tier can compute. The argument is
@@ -653,7 +670,6 @@ function probeClassTables() returns MachineWord
 	let small = __Raw.slabSizeToClass8Addr()
 	let large = __Raw.slabSizeToClass128Addr()
 	let geom = __Raw.slabClassGeomAddr()
-
 	return __Raw.loadByte(small, offset: 0) + __Raw.loadByte(large, offset: 0) + __Raw.loadWord(geom, offset: 0)
 end 'probeClassTables'
 // --- file: main.maxon
@@ -666,6 +682,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-address-the-debugstream-words -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐ **THE TWO WORDS AN ALLOCATION EVENT IS WRITTEN THROUGH — the ring's base and the allocation-id
 counter.** `__ds_base` is the run-time gate itself: zero means no monitor is attached, and every event site
 tests it before it computes anything. The counter is the id the monitor reads events back by.
@@ -693,6 +710,8 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-not-bind-a-managed-value-in-a-loop -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
+<!-- positions: moved -->
 ⛔⛔ **R1's VALUE HALF IS ASKED OF THE VALUE, NOT OF THE BINDING FORM — AND A LOOP IS WHY IT HAS TO BE.**
 A `for` element is bound by neither `declareInitializedBinding` nor `bindParameters`, so a rule stated at
 those two doors admits the element of a `String` walk in a file whose whole premise is that the
@@ -706,11 +725,9 @@ is the construct the author has to remove, and the element goes with it.
 // --- runtime-file: Probe.maxon
 function probeWalk() returns MachineWord
 	var seen = 0 as MachineWord
-
 	for c in "abc" 'eachByte'
 		seen = seen + (c.byteLength() as MachineWord)
 	end 'eachByte'
-
 	return seen
 end 'probeWalk'
 // --- file: main.maxon
@@ -723,6 +740,7 @@ error E3153: <fragment>:6:11: a managed value of type 'String' is built in a run
 ```
 
 <!-- test: runtime-file-may-not-build-an-unnamed-managed-temporary -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **THE DOOR NO BINDING FORM CAN EVER REACH: A MANAGED VALUE NOTHING NAMES.** Here every name in the
 file is a machine word and every type it spells is one — the `String` exists only as the receiver of a
 method call, for the length of one expression. A rule asked at bindings sees nothing to ask about, and a
@@ -747,6 +765,7 @@ error E3153: <fragment>:4:9: a managed value of type 'String' is built in a runt
 ```
 
 <!-- test: runtime-file-may-not-build-an-interpolated-string -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **A SECOND PRODUCER OF THE SAME REFUSAL, AND IT IS THE ONE THAT ALLOCATES.** A string LITERAL can be an
 immortal `.rdata` record; an interpolation is a fresh heap record built at run time by the very allocator
 this tier is being written to define. So the two are not one case with two spellings — the refusal has to
@@ -767,6 +786,7 @@ error E3153: <fragment>:4:9: a managed value of type 'String' is built in a runt
 ```
 
 <!-- test: runtime-file-may-walk-raw-words-in-a-loop -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **THE CONTROL, AND WITHOUT IT THE RULE COULD BE *"REFUSE EVERY LOOP IN `runtime/`"*.** That answer
 passes all three refusals above and is the dangerous direction: the allocator is the next family to
 migrate and it is the first tier code written out of counted loops, bit-run walks and copy ranges. A rule
@@ -780,19 +800,15 @@ machine word, so the file is legal and compiles.
 // --- runtime-file: Probe.maxon
 function probeWords() returns MachineWord
 	var total = 0 as MachineWord
-
 	for i in 0 upto 4 'eachIndex'
 		total = total + (i as MachineWord)
 	end 'eachIndex'
-
 	var bits = total
 	var runs = 0 as MachineWord
-
 	while bits > 0 'eachRun'
 		runs = runs + (bits and 1)
 		bits = bits shr 1
 	end 'eachRun'
-
 	return runs
 end 'probeWords'
 // --- file: main.maxon
@@ -805,6 +821,8 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-not-capture-a-mutable-local-in-a-closure -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
+<!-- positions: moved -->
 A capturing closure is a refcounted record, so a runtime file may not bind one; a plain function value is an
 immortal record and owes no count.
 ```maxon
@@ -813,7 +831,6 @@ function probeClosure() returns MachineWord
 	var total = 0 as MachineWord
 	let bump = function(x MachineWord) gives total + x
 	total = bump(1 as MachineWord)
-
 	return total
 end 'probeClosure'
 // --- file: main.maxon
@@ -826,6 +843,7 @@ error E3153: <fragment>:5:6: 'bump' has managed type 'function': a runtime sourc
 ```
 
 <!-- test: runtime-file-may-catch-an-unmanaged-error -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **THE SECOND CONTROL, OVER THE TWO DOORS A REFUSAL KEYED ON SYNTAX WOULD HAVE SHUT NEXT.** A caught
 error and a `match` payload are the other two bindings no spelled type and no `let` reaches, and the rule
 must admit both whenever what they bind owns no heap. The divide's error enum carries no payload and is
@@ -842,13 +860,11 @@ would need its own file, and the refusal above already states the line between t
 function probeCaught() returns MachineWord
 	let ticks = __Raw.osTickCountMs()
 	var answer = 0 as MachineWord
-
 	try (100 / ticks) otherwise (e) 'handle'
 		match e 'kind'
 			divisionByZero then answer = 1 as MachineWord
 		end 'kind'
 	end 'handle'
-
 	return answer
 end 'probeCaught'
 // --- file: main.maxon
@@ -861,6 +877,7 @@ end 'main'
 ```
 
 <!-- test: runtime-file-may-abort-the-process -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **THE TIER'S ONLY WAY OUT, AND IT IS AN EXIT RATHER THAN A PANIC.** A `panic` builds a message and
 walks a stack, and both allocate — which the allocator cannot do while reporting that allocation has
 failed. So a runtime body that has established it cannot continue leaves by the same door the Std-tier
@@ -883,7 +900,6 @@ let ProbeAbortCode = 93
 
 function __probe_abort() returns MachineWord
 	__Raw.osExit(ProbeAbortCode)
-
 	return 0
 end '__probe_abort'
 // --- file: main.maxon
@@ -918,6 +934,7 @@ error E3152: <fragment>:3:15: call to '__Raw.osTickCountMs' from outside the run
 ```
 
 <!-- test: unlisted-raw-intrinsic-refused-inside-the-runtime-tier -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **THE ROSTER IS A CLOSED TABLE, AND THE PRIVILEGE IS TO CALL WHAT IS IN IT — NOT TO WRITE `__Raw`.**
 A tier that admitted any `__Raw.<anything>` from a runtime file would turn a misspelled intrinsic into
 a link-time failure or, worse, a call to a symbol the emitted runtime happens to have.
@@ -941,6 +958,7 @@ error E3004: <fragment>:4:15: call to undefined function '__Raw.nope': the '__' 
 ```
 
 <!-- test: runtime-file-may-not-name-a-managed-value -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **R1 — THE RESTRICTION THAT IS NOT A STYLE RULE.** A managed local makes the reference-counting pass
 emit `__mm_incref` / `__mm_decref` calls around it — into the very runtime this tier defines. The
 result is not a link error but a circularity with no fixed point: the runtime function that manages a
@@ -966,6 +984,7 @@ error E3153: <fragment>:4:6: 's' has managed type 'String': a runtime source fil
 ```
 
 <!-- test: runtime-file-may-not-declare-public -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **R2 — THERE IS NO API SURFACE TO EXPORT.** The compiler reaches a runtime entry BY NAME, from its own
 emitted code; nothing in user source ever names one, and nothing could — the names carry the reserved
 prefix that no ordinary file may write. So `public` on a runtime declaration states a contract with a
@@ -988,6 +1007,7 @@ error E3154: <fragment>:3:1: 'public' is not allowed in a runtime source file: r
 ```
 
 <!-- test: runtime-file-may-not-export -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **R2's SECOND HALF.** `export` mints GLOBAL visibility, so an `export`
 declaration in a file the compiler loads into EVERY program it builds is a name offered to every one of
 them — including to the compiler compiling ITSELF, where a `runtime/` alias and the compiler's own of
@@ -1011,6 +1031,7 @@ error E3154: <fragment>:3:1: 'export' is not allowed in a runtime source file: r
 ```
 
 <!-- test: runtime-file-may-not-declare-a-managed-field -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 **R1 ASKED OF A TYPE NOBODY NAMES.** A `String` FIELD binds no local and names no parameter, so the
 value-level refusal above never sees it — and a runtime `type` holding one is exactly the circularity
 that rule exists to forbid, deferred to whatever function first constructs the box.
@@ -1033,6 +1054,7 @@ error E3153: <fragment>:4:15: managed type 'String' is not allowed in a runtime 
 ```
 
 <!-- test: runtime-file-unreserved-declaration-is-still-directory-scoped -->
+<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (README, Where it differs from Maxon: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ⭐⭐ **THE NEGATIVE CONTROL ON THE ONE RULE THAT LETS A COMPILER-EMITTED CALL REACH THE TIER.** A runtime
 entry point answers to no directory's scope: `stdlib/Clock.maxon`'s `nowUnixSeconds` becomes a call
 to `runtime/Clock.maxon`'s `__clock_now_unix_s`, from a different directory, and visibility has nothing to

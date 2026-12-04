@@ -91,18 +91,19 @@ element through `loadRegBaseIndexScale.word64 rax, [rax + <i>*8 + 0]` — one in
 wrong exit code rather than a silent pass.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray) returns Word
 	var t = 0 as Word
 	for v in a 'loop'
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'loop'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		a.push(i * i)
 	end 'seed'
@@ -125,23 +126,24 @@ variable the compiler cannot see through, and every slot is written and then rea
 off by a scale factor loses or duplicates an element and the readback disagrees.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function fill(a WordArray, n Word)
+function fill(mutates a WordArray, n Word)
 	for i in 0 upto n 'each'
 		try a.set(i as ElementIndex, value: i * 3 + 1) otherwise panic("set: index out of range")
 	end 'each'
 end 'fill'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(0)
 	end 'seed'
 	fill(a, n: 5)
 	var seen = 0 as Word
 	for i in 0 upto 5 'check'
-		seen = seen + (try a.get(i) otherwise panic("get: index out of range"))
+		seen = try seen + (try a.get(i) otherwise panic("get: index out of range")) otherwise panic("out of range")
 	end 'check'
 	if seen != 35 'sum'
 		return 1
@@ -175,20 +177,20 @@ Both are fed from a loop counter so nothing here is constant-folded away.
 typealias Word = int(i64.min to i64.max)
 
 function scaledAddress(base Word, i Word) returns Word
-	return base + i * 8
+	return try base + i * 8 otherwise panic("out of range")
 end 'scaledAddress'
 
 function sharedScaling(base Word, i Word) returns Word
-	let scaled = i * 8
-	let hi = base + scaled
-	let lo = base - scaled
-	return hi + lo + scaled
+	let scaled = try i * 8 otherwise panic("out of range")
+	let hi = try base + scaled otherwise panic("out of range")
+	let lo = try base - scaled otherwise panic("out of range")
+	return try hi + lo + scaled otherwise panic("out of range")
 end 'sharedScaling'
 
 function main() returns ExitCode
 	var seed = 0 as Word
 	for i in 0 upto 4 'feed'
-		seed = seed + scaledAddress(i, i: i + 1) + sharedScaling(i, i: i + 2)
+		seed = try seed + scaledAddress(i, i: i + 1) + sharedScaling(i, i: i + 2) otherwise panic("out of range")
 	end 'feed'
 	// scaledAddress: 8, 17, 26, 35 = 86.  sharedScaling: 2*base + 8*(i+2) = 16, 26, 36, 46 = 124.
 	if seed != 210 'value'
@@ -220,13 +222,13 @@ typealias Total = int(0 to u64.max)
 function sumBytes(b ByteArray) returns Total
 	var t = 0 as Total
 	for v in b 'loop'
-		t = t + v as Total
+		t = try t + v as Total otherwise panic("out of range")
 	end 'loop'
 	return t
 end 'sumBytes'
 
 function main() returns ExitCode
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	for i in 0 upto 10 'seed'
 		b.push(i as Byte)
 	end 'seed'
@@ -251,6 +253,7 @@ not about what the loaded bits mean: a scale applied to the wrong width would re
 middle of two.
 ```maxon
 typealias Real = float(f64.min to f64.max)
+
 typealias RealArray = Array with Real
 
 function total(a RealArray) returns Real
@@ -262,14 +265,14 @@ function total(a RealArray) returns Real
 end 'total'
 
 function main() returns ExitCode
-	let a = RealArray.create(0)
+	var a = RealArray.create(0)
 	a.push(1.5)
 	a.push(2.25)
 	a.push(4.0)
 	if total(a) != 7.75 'sum'
 		return 1
 	end 'sum'
-	if (try a.get(1) otherwise panic("get: index out of range")) != 2.25 'middle'
+	if (a.get(1)) != 2.25 'middle'
 		return 2
 	end 'middle'
 	return 0

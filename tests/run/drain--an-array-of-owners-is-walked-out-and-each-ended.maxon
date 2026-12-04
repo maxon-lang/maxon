@@ -1,0 +1,72 @@
+// An array of owners of services cannot be dropped, and a walk of its drain is how it ends: each pass owns its element and
+// ends it, and a walk that runs to its end leaves the array empty, which drops nothing, whether the array is a local or a
+// field of one. Once pushed to again it holds an element, and it is walked out again.
+//> worker 0 works
+//> worker 1 works
+//> worker 2 works
+//> worker 3 works
+//> worker 4 works
+//> worker 5 works
+export typealias Amount = int(0 to 1000000)
+
+service Worker
+	var id as Amount
+
+	static function create(id Amount) returns Self
+		return Self{id: id}
+	end 'create'
+
+	export function work()
+		print("worker {self.id} works\n")
+	end 'work'
+end 'Worker'
+
+typealias Workers = Array with Worker.owner
+
+type Pool
+	var workers as Workers
+
+	static function create() returns Self
+		return Self{workers: Workers.create(0)}
+	end 'create'
+end 'Pool'
+
+function endWorker(consumes w Worker.owner)
+	try w.work() otherwise ignore
+	w.handle.shutdown()
+	w.wait()
+end 'endWorker'
+
+// endAll ends the owners of an array it is given.
+function endAll(consumes workers Workers)
+	var all = workers
+	for w in all.drain() 'each'
+		endWorker(w)
+	end 'each'
+end 'endAll'
+
+function main() returns ExitCode
+	var workers = Workers.create(0)
+	for i in 0 upto 2 'spawn'
+		workers.push(spawn Worker.create(i as Amount))
+	end 'spawn'
+	for w in workers.drain() 'first'
+		try w.work() otherwise ignore
+		w.handle.shutdown()
+		w.wait()
+	end 'first'
+	workers.push(spawn Worker.create(2))
+	for w in workers.drain() 'again'
+		endWorker(w)
+	end 'again'
+	var more = Workers.create(0)
+	more.push(spawn Worker.create(3))
+	endAll(more)
+	var pool = Pool.create()
+	pool.workers.push(spawn Worker.create(4))
+	pool.workers.push(spawn Worker.create(5))
+	for w in pool.workers.drain() 'pool'
+		endWorker(w)
+	end 'pool'
+	return 0
+end 'main'

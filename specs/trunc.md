@@ -40,7 +40,7 @@ let z = trunc(neg)   // -3 (toward zero, removes fractional part)
 function main() returns ExitCode
 	let neg = -3.7
 	let y = trunc(neg)
-	return y + 10
+	return try y + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -52,7 +52,7 @@ end 'main'
 function main() returns ExitCode
 	let x = 7.9
 	let y = trunc(x)
-	return y
+	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -64,7 +64,7 @@ end 'main'
 function main() returns ExitCode
 	let x = 0.5
 	let y = trunc(x)
-	return y
+	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -77,7 +77,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(x) + 10
+	return try trunc(x) + 10 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -90,7 +90,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -103,7 +103,7 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

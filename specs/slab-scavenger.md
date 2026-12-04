@@ -117,6 +117,7 @@ run time
 ## Tests
 
 <!-- test: slab-scavenger.two-passes-before-a-byte-goes-back -->
+<!-- native: its interpreted run takes 3.3 s, beyond the 2 s the gate may spend on one test -->
 **THE GRACE CASE.** 16,000 buffers are allocated and then dropped whole, so every span of their class
 empties and parks on mcentral. The FIRST scavenge must return exactly 0 — it only opens the grace
 period — and the SECOND must return a positive count, because those spans stayed idle across both.
@@ -126,12 +127,15 @@ instant a span empties returns a non-zero count from the first call, and one tha
 returns 0 from the second.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(96)
 	for i in 0 upto 96 'fill'
 		b.push(((seed + i) mod 251) as Byte)
@@ -145,17 +149,14 @@ function main() returns ExitCode
 		bufs.push(build(k as Seed))
 	end 'alloc'
 	bufs = Bufs.create(0)
-
 	let first = HeapStats.scavenge()
 	if first != 0 'graceSkipped'
 		return 1
 	end 'graceSkipped'
-
 	let second = HeapStats.scavenge()
 	if second <= 0 'nothingReleased'
 		return 2
 	end 'nothingReleased'
-
 	return 0
 end 'main'
 ```
@@ -175,12 +176,10 @@ function main() returns ExitCode
 	if first != 0 'releasedSomething'
 		return 1
 	end 'releasedSomething'
-
 	let second = HeapStats.scavenge()
 	if second != 0 'releasedSomethingLater'
 		return 2
 	end 'releasedSomethingLater'
-
 	return 0
 end 'main'
 ```
@@ -189,6 +188,7 @@ end 'main'
 ```
 
 <!-- test: slab-scavenger.a-live-population-survives-two-scavenges -->
+<!-- native: its interpreted run takes 7.2 s, beyond the 2 s the gate may spend on one test -->
 **THE LIVENESS CASE.** 16,000 buffers are allocated, each holding a pattern derived from its own index,
 and are STILL LIVE across two scavenge passes. Every byte is verified afterwards.
 
@@ -198,12 +198,15 @@ what makes that visible; the byte count is not, because a wrong release raises i
 it.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(96)
 	for i in 0 upto 96 'fill'
 		b.push(((seed + i) mod 251) as Byte)
@@ -212,14 +215,12 @@ function build(seed Seed) returns ByteArray
 end 'build'
 
 function main() returns ExitCode
-	let bufs = Bufs.create(0)
+	var bufs = Bufs.create(0)
 	for k in 0 upto 16000 'alloc'
 		bufs.push(build(k as Seed))
 	end 'alloc'
-
 	_ = HeapStats.scavenge()
 	_ = HeapStats.scavenge()
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 16000 'check'
 		let b = try bufs.get(k) otherwise return 1
@@ -233,7 +234,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 3
 	end 'corrupted'
@@ -245,6 +245,7 @@ end 'main'
 ```
 
 <!-- test: slab-scavenger.released-chunks-come-back-zeroed -->
+<!-- native: its interpreted run takes 3.8 s, beyond the 2 s the gate may spend on one test -->
 **THE ZEROING CASE — the one the release path is most likely to break, and it breaks silently.** A population is
 allocated, dropped and scavenged twice, so its chunks go back to the arena's bitmap and its granules
 are decommitted. A SECOND population of the SAME size class is then allocated out of those very chunks
@@ -258,12 +259,15 @@ box that is freed at the wrong time. The live-count check at the end is what cat
 that is fully dropped must return the allocator's live count to what it was before.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(96)
 	for i in 0 upto 96 'fill'
 		b.push(((seed + i) mod 251) as Byte)
@@ -277,22 +281,18 @@ function main() returns ExitCode
 		first.push(build(k as Seed))
 	end 'allocFirst'
 	first = Bufs.create(0)
-
 	_ = HeapStats.scavenge()
 	let released = HeapStats.scavenge()
 	if released <= 0 'nothingToReuse'
 		return 1
 	end 'nothingToReuse'
-
 	// The second population's HOLDER is created before the reading, so the two live counts describe the same
 	// set of bindings and the only difference between them is the population itself.
 	var second = Bufs.create(0)
 	let liveBefore = HeapStats.allocationsLive()
-
 	for k in 0 upto 16000 'allocSecond'
 		second.push(build((k + 7) as Seed))
 	end 'allocSecond'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 16000 'check'
 		let b = try second.get(k) otherwise return 2
@@ -306,12 +306,10 @@ function main() returns ExitCode
 	if bad != 0 'corrupted'
 		return 4
 	end 'corrupted'
-
 	second = Bufs.create(0)
 	if HeapStats.allocationsLive() != liveBefore 'refcountsDrifted'
 		return 5
 	end 'refcountsDrifted'
-
 	return 0
 end 'main'
 ```
@@ -320,6 +318,7 @@ end 'main'
 ```
 
 <!-- test: slab-scavenger.a-released-chunk-serves-a-different-class -->
+<!-- native: its interpreted run takes 3.1 s, beyond the 2 s the gate may spend on one test -->
 **THE CROSS-CLASS CASE — the thing a per-span decommit can never do.** A population of one size class is
 dropped and scavenged twice; a population of a DIFFERENT, larger size class is then allocated. It can
 only be served out of the first population's chunks, because those are the low free ones the arena's
@@ -330,12 +329,15 @@ backing: an allocator that keeps the chunk run parked on its class's mcentral li
 for that one class forever, and this population would have to grow the arena instead.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Bufs = Array with ByteArray
+
 typealias Seed = int(0 to 65536)
 
 function build(seed Seed, n Seed) returns ByteArray
-	let b = ByteArray.create(0)
+	var b = ByteArray.create(0)
 	b.reserve(n as ElementIndex)
 	for i in 0 upto n 'fill'
 		b.push(((seed + i) mod 251) as Byte)
@@ -349,17 +351,14 @@ function main() returns ExitCode
 		small.push(build(k as Seed, n: 96))
 	end 'allocSmall'
 	small = Bufs.create(0)
-
 	_ = HeapStats.scavenge()
 	if HeapStats.scavenge() <= 0 'nothingReleased'
 		return 1
 	end 'nothingReleased'
-
-	let large = Bufs.create(0)
+	var large = Bufs.create(0)
 	for k in 0 upto 3000 'allocLarge'
 		large.push(build(k as Seed, n: 500))
 	end 'allocLarge'
-
 	var bad = 0 as FullRangeInt
 	for k in 0 upto 3000 'check'
 		let b = try large.get(k) otherwise return 2
@@ -373,7 +372,6 @@ function main() returns ExitCode
 			end 'value'
 		end 'bytes'
 	end 'check'
-
 	if bad != 0 'corrupted'
 		return 4
 	end 'corrupted'
@@ -397,6 +395,7 @@ map hit means span, map miss means OS-direct — is exactly what a scavenger tha
 released chunks would destroy.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -405,25 +404,21 @@ function main() returns ExitCode
 	for i in 0 upto 512 'fill'
 		big.push((i mod 251) as Byte)
 	end 'fill'
-
 	_ = HeapStats.scavenge()
 	_ = HeapStats.scavenge()
-
 	var bad = 0 as Byte
 	for i in 0 upto 512 'check'
 		let got = try big.get(i) otherwise return 1
 		if got != (i mod 251) 'value'
-			bad = bad + 1
+			bad = try bad + 1 otherwise panic("out of range")
 		end 'value'
 	end 'check'
 	if bad != 0 'corrupted'
 		return 2
 	end 'corrupted'
-
 	big = ByteArray.create(0)
 	_ = HeapStats.scavenge()
 	_ = HeapStats.scavenge()
-
 	return 0
 end 'main'
 ```

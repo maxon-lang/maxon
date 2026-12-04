@@ -214,11 +214,9 @@ exactly what the rule asks for. `false == false` is true, so this returns 1.
 function main() returns ExitCode
 	let a = true
 	let b = false
-
 	if a == b 'same'
 		return 0
 	end 'same'
-
 	if b == false 'bothFalse'
 		return 1
 	end 'bothFalse'
@@ -325,15 +323,14 @@ error E3005: <fragment>:5:3: cannot assign a value of type 'bool' to variable 'x
 ```
 
 <!-- test: laundered-int-into-condition -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var flag = true
 	var n = 0 as ExitCode
-
 	if flag 'b'
 		flag = 7
 	end 'b'
-
 	if flag 'c'
 		n = 42
 	end 'c'
@@ -345,16 +342,15 @@ error E3005: <fragment>:7:3: cannot assign a value of type 'int' to variable 'fl
 ```
 
 <!-- test: laundered-bool-through-loop-phi -->
+<!-- positions: moved -->
 ```maxon
 function main() returns ExitCode
 	var x = 0 as ExitCode
 	var i = 0 as Count
-
 	while i < 3 'loop'
 		x = true
 		i = i + 1
 	end 'loop'
-
 	return x + 10
 end 'main'
 ```
@@ -392,16 +388,13 @@ var takes any int. Only a change of CLASS is refused. This returns 1.
 function main() returns ExitCode
 	var flag = true
 	var n = 5 as ExitCode
-
 	if n > 0 'pos'
 		flag = false
 		n = n * 2
 	end 'pos'
-
 	if flag 'stillTrue'
 		return 99
 	end 'stillTrue'
-
 	if n == 10 'doubled'
 		return 1
 	end 'doubled'
@@ -427,7 +420,7 @@ function pick() returns Integer
 end 'pick'
 
 function main() returns ExitCode
-	return pick()
+	return try pick() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -462,11 +455,11 @@ regressed, every program in the corpus would stop compiling.
 typealias Integer = int(i64.min to i64.max)
 
 function double(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
-	return double(21)
+	return try double(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -497,7 +490,7 @@ bool is the new one and not the old.
 typealias Flags = Map with (String, bool)
 
 function main() returns ExitCode
-	let m = Flags.create()
+	var m = Flags.create()
 	m.upsert("on", value: true)
 	m.upsert("off", value: false)
 	let on = try m.get("on") otherwise false
@@ -538,10 +531,12 @@ error E3005: <fragment>:6:4: argument type mismatch for 'value': expected 'bool'
 ```
 
 <!-- test: bool-into-an-int-map-value -->
+<!-- positions: moved -->
 And the converse: a `bool` is not admitted by an integral column, which is the same rule read
 from the other side.
 ```maxon
 typealias Byte = int(0 to 255)
+
 typealias Counts = Map with (String, Byte)
 
 function main() returns ExitCode

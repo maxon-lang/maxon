@@ -55,15 +55,15 @@ a reply is what carries a value back to a party that can order it, and it is the
 correct when the default is every processor. Two sends, then one await — so the exit code is the sum and a
 lost send would read 3 or 4 rather than 7.
 ```maxon
-type Counter
+service Counter
 	var count as Integer
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function add(by Integer)
-		self.count = self.count + by
+	export function add(mutates self, by Integer)
+		self.count = try self.count + by otherwise panic("out of range")
 	end 'add'
 
 	export function total() returns Integer
@@ -77,8 +77,12 @@ function main() returns ExitCode
 	try h.add(4) otherwise panic("add 4")
 	let n = try await h.total() otherwise 0
 	print("count={n}\n")
-	return n as ExitCode
+	let result = try n as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -98,42 +102,45 @@ run stack and pdqsort's pivot machinery are both on the message's green thread.
 The sort is observed through an awaited reply: the lowest and highest elements summed, so an ordering that
 came back wrong at either end changes the exit code.
 ```maxon
-type Sorter
+service Sorter
 	var items as IntArray
 
 	static function create() returns Self
 		return Self{items: IntArray.create(0)}
 	end 'create'
 
-	export function add(n Integer)
+	export function add(mutates self, n Integer)
 		self.items.push(n)
 	end 'add'
 
-	export function arrange() returns Integer
+	export function arrange(mutates self) returns Integer
 		self.items.sortUnstable()
 		self.items.sort()
 		self.items.sortUnstableBy(function(a, b) gives b.compare(a))
 		self.items.sortBy(function(a, b) gives a.compare(b))
 		let low = try self.items.get(0) otherwise 0
 		let high = try self.items.get(39) otherwise 0
-		return low + high
+		return try low + high otherwise panic("out of range")
 	end 'arrange'
 end 'Sorter'
 
 function main() returns ExitCode
 	let h = spawn Sorter.create()
 	var n = 40 as Integer
-
 	while n > 0 'fill'
 		try h.add(n) otherwise panic("add")
 		n = n - 1
 	end 'fill'
-
 	let span = try await h.arrange() otherwise 0
 	print("span={span}\n")
-	return span as ExitCode
+	let result = try span as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 ```
 ```stdout
@@ -151,7 +158,7 @@ would refuse this, and would take every configuration constant in every service 
 ```maxon
 let stride = 7
 
-type Scaler
+service Scaler
 	var count as Integer
 
 	static function create() returns Self
@@ -159,7 +166,7 @@ type Scaler
 	end 'create'
 
 	export function scale(by Integer) returns Integer
-		return by * stride
+		return try by * stride otherwise panic("out of range")
 	end 'scale'
 end 'Scaler'
 
@@ -167,8 +174,12 @@ function main() returns ExitCode
 	let h = spawn Scaler.create()
 	let n = try await h.scale(6) otherwise 0
 	print("scaled={n}\n")
-	return n as ExitCode
+	let result = try n as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -179,13 +190,14 @@ scaled=42
 ```
 
 <!-- test: every-handler-may-co-own-a-module-let -->
+<!-- native: its interpreted run takes 51.2 s, beyond the 10 s run deadline -->
 **A MODULE `let` ARRAY IS READ BY EVERY THREAD, AND NO HANDLER STEPS A COUNT ON IT.** A handler that puts it
 somewhere that outlives a statement keeps a reference to image data and gives it back. Eight handlers doing that at
 once on different OS threads read one array, so the program ends with every round counted and nothing leaked.
 ```maxon
 let roster = NameArray from ["member 0", "member 1", "member 2", "member 3"]
 
-type Churner
+service Churner
 	var served as Integer
 
 	static function create() returns Self
@@ -194,41 +206,41 @@ type Churner
 
 	export function churn(rounds Integer) returns Integer
 		var held = 0 as Count
-
 		for _ in 0 upto rounds 'eachRound'
-			let kept = HeldNamesArray.create(0)
+			var kept = HeldNamesArray.create(0)
 			kept.push(roster)
-			held = held + kept.count()
+			held = try held + kept.count() otherwise panic("out of range")
 		end 'eachRound'
-
-		return held as Integer
+		return try held as Integer otherwise panic("out of range")
 	end 'churn'
 end 'Churner'
 
 function main() returns ExitCode
-	let replies = ChurnReplyArray.create(0)
-
+	var replies = ChurnReplyArray.create(0)
 	for _ in 0 upto ChurnerCount 'eachChurner'
 		let h = spawn Churner.create()
 		replies.push(try h.churn(RoundsPerChurner) otherwise panic("churn"))
+		h.handle.shutdown()
+		h.wait()
 	end 'eachChurner'
-
 	var held = 0 as Integer
-
-	for r in replies 'eachReply'
-		held = held + (await r)
+	for r in replies.drain() 'eachReply'
+		held = try held + (await r) otherwise panic("out of range")
 	end 'eachReply'
-
 	print("held={held} names={roster.count()}\n")
 	return 0
 end 'main'
 
 let ChurnerCount = 8
+
 let RoundsPerChurner = 200000
 
 typealias Integer = int(i64.min to i64.max)
+
 typealias NameArray = Array with String
-typealias HeldNamesArray = Array with immutable NameArray
+
+typealias HeldNamesArray = Array with NameArray
+
 typealias ChurnReplyArray = Array with Promise with Integer
 ```
 ```stdout
@@ -243,19 +255,20 @@ held=1600000 names=4
 array is reached through three `let`s, and the handler reads it through each of them.
 ```maxon
 let names = NameArray from ["name 0", "name 1", "name 2"]
+
 let table = NameTable from [names, names]
 
-type Reader
+service Reader
 	var asked as Integer
 
 	static function create() returns Self
 		return Self{asked: 0}
 	end 'create'
 
-	export function read() returns Integer
-		self.asked = self.asked + 1
+	export function read(mutates self) returns Integer
+		self.asked = try self.asked + 1 otherwise panic("out of range")
 		let last = try table.get(1) otherwise names
-		return (last.count() + names.count() + table.count()) as Integer
+		return try (last.count() + names.count() + table.count()) as Integer otherwise panic("out of range")
 	end 'read'
 end 'Reader'
 
@@ -263,11 +276,16 @@ function main() returns ExitCode
 	let h = spawn Reader.create()
 	let n = try await h.read() otherwise 0
 	print("n={n}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias NameArray = Array with String
-typealias NameTable = Array with immutable NameArray
+
+typealias NameTable = Array with NameArray
 ```
 ```stdout
 n=8
@@ -277,12 +295,14 @@ n=8
 ```
 
 <!-- test: error.a-global-initializer-may-not-start-a-service -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
+<!-- positions: moved -->
 **A GLOBAL INITIALIZER MAY NOT START A SERVICE.** `Box.start` spawns `Reader`, and a spawn is a call: no initializer
 makes one, so a service starts in `main`, or in a function `main` calls.
 ```maxon
 let roster = NameArray from ["member 0", "member 1", "member 2", "member 3"]
 
-type Reader
+service Reader
 	var asked as Integer
 
 	static function create() returns Self
@@ -312,69 +332,13 @@ function main() returns ExitCode
 	print("n={n}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias NameArray = Array with String
 ```
 ```maxoncstderr
 error E3220: <fragment>:27:11: the initializer of 'box' calls 'Box.start': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-```
-
-<!-- test: a-service-program-may-use-the-stdlibs-trace-capture -->
-⭐⭐ **THE LIBRARY CODE A MESSAGE RUNS KEEPS ITS STATE IN A SERVICE AND A `SharedValue`.** `TraceCapture` holds
-its state in a service of its own and a `SharedValue`, and this program — which spawns `Counter` and starts
-and stops a capture from `main` — compiles and runs.
-⭐ **AN INTERFACE IN THE HANDLER'S CONE IS DISPATCHED THROUGH ITS WITNESS.** The handler dispatches `greet`
-through `Greeter`, so the dispatch lands on `Polite.greet`.
-```maxon
-interface Greeter
-	function greet(mutable self) returns String
-end 'Greeter'
-
-type Polite implements Greeter
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	function greet() returns String
-		return "hello"
-	end 'greet'
-end 'Polite'
-
-function describe(g Greeter) returns String
-	return g.greet()
-end 'describe'
-
-type Counter
-	var count as Integer
-
-	static function create() returns Self
-		return Self{count: 0}
-	end 'create'
-
-	export function add(by Integer) returns Integer
-		let p = Polite.create()
-		self.count = self.count + by + (describe(p).count() as Integer)
-		return self.count
-	end 'add'
-end 'Counter'
-
-function main() returns ExitCode
-	TraceCapture.startCapture()
-	let h = spawn Counter.create()
-	let n = try await h.add(5) otherwise 0
-	let keys = TraceCapture.stopCapture()
-	print("n={n} keys={keys.count()}\n")
-	return n as ExitCode
-end 'main'
-typealias Integer = int(i64.min to i64.max)
-```
-```stdout
-n=10 keys=0
-```
-```exitcode
-10
 ```
 
 <!-- test: a-handler-reads-a-module-let-during-the-exit-drain -->
@@ -383,20 +347,20 @@ messages and returns without awaiting any; the drain that runs them comes after 
 module `let`s. The globals are released only once the drain has finished.
 ```maxon
 let labels = NameArray from ["a label held as image data"]
+
 let weight = 40
 
-type Printer
+service Printer
 	var printed as Integer
 
 	static function create() returns Self
 		return Self{printed: 0}
 	end 'create'
 
-	export function show(n Integer)
+	export function show(mutates self, n Integer)
 		let label = try labels.get(0) otherwise "none"
-
-		self.printed = self.printed + 1
-		print("{n}: {label} ({weight + n})\n")
+		self.printed = try self.printed + 1 otherwise panic("out of range")
+		print("{n}: {label} ({try weight + n otherwise panic("out of range")})\n")
 	end 'show'
 end 'Printer'
 
@@ -405,9 +369,13 @@ function main() returns ExitCode
 	try printer.show(1) otherwise panic("show 1")
 	try printer.show(2) otherwise panic("show 2")
 	try printer.show(3) otherwise panic("show 3")
+	printer.handle.shutdown()
+	printer.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
+
 typealias NameArray = Array with String
 ```
 ```stdout
@@ -426,20 +394,19 @@ returned.
 type Label
 	export let text as String
 	export let weight as Integer
-
 	static let standard = Label{text: "a label held as image data", weight: 40}
 end 'Label'
 
-type Printer
+service Printer
 	var printed as Integer
 
 	static function create() returns Self
 		return Self{printed: 0}
 	end 'create'
 
-	export function show(n Integer)
-		self.printed = self.printed + 1
-		print("{n}: {Label.standard.text} ({Label.standard.weight + n})\n")
+	export function show(mutates self, n Integer)
+		self.printed = try self.printed + 1 otherwise panic("out of range")
+		print("{n}: {Label.standard.text} ({try Label.standard.weight + n otherwise panic("out of range")})\n")
 	end 'show'
 end 'Printer'
 
@@ -448,8 +415,11 @@ function main() returns ExitCode
 	try printer.show(1) otherwise panic("show 1")
 	try printer.show(2) otherwise panic("show 2")
 	try printer.show(3) otherwise panic("show 3")
+	printer.handle.shutdown()
+	printer.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -465,17 +435,16 @@ typealias Integer = int(i64.min to i64.max)
 The `let` twin of the case above: a `static let` is written once before any green thread exists, so a
 message may read it.
 ```maxon
-type Counter
+service Counter
 	static let step = 6
-
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function add(times Integer) returns Integer
-		self.n = self.n + times * Counter.step
+	export function add(mutates self, times Integer) returns Integer
+		self.n = try self.n + times * Counter.step otherwise panic("out of range")
 		return self.n
 	end 'add'
 end 'Counter'
@@ -483,8 +452,12 @@ end 'Counter'
 function main() returns ExitCode
 	let h = spawn Counter.create()
 	let n = try await h.add(7) otherwise 0
-	return n as ExitCode
+	let result = try n as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

@@ -156,6 +156,7 @@ unglobbed. Neither program could carry the other's claim.
 ## Tests
 
 <!-- test: subprocess-builtins.collect-echo -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The whole attached path end to end: build an argv blob, spawn `cmd /c echo hello` with both output
@@ -166,6 +167,7 @@ command (`outLen=7`). Both the exit code and the printed line are pinned, so a r
 collected nothing cannot pass on its exit code alone.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -209,6 +211,7 @@ kind=0 code=0 outLen=7 errLen=0 matches=true
 ```
 
 <!-- test: subprocess-builtins.posix-collect-echo -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `collect-echo`'s subject on the POSIX lane, and the case that proves the whole attached path runs here at
@@ -218,6 +221,7 @@ rather than a different capture** — `/bin/echo` ends its line with a bare LF w
 CRLF. Nothing about that is convertible, which is why this is a sibling and not a widened marker.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -259,6 +263,7 @@ kind=0 code=0 outLen=6 errLen=0 matches=true
 ```
 
 <!-- test: subprocess-builtins.posix-a-reported-exit-is-reaped-rather-than-polled -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 ⭐⭐ **A CHILD'S EXIT REACHES THE POLLER ONCE, SO THE COLLECT MUST REAP ON IT RATHER THAN ASK AGAIN.** The
@@ -278,7 +283,9 @@ On the defect this program never finishes on arm64-macOS — the harness kills i
 such child; there any child serves, and the case holds that the same road collects every one of them.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
+
 typealias Laps = int(0 to 200)
 
 let laps = 200 as Laps
@@ -296,11 +303,11 @@ end 'appendToken'
 function collectOne() returns bool
 	let argv = ByteArray.create(0)
 	#if os(Macos)
-	appendToken(argv, token: "/usr/bin/git")
-	appendToken(argv, token: "--version")
+		appendToken(argv, token: "/usr/bin/git")
+		appendToken(argv, token: "--version")
 	#else
-	appendToken(argv, token: "/bin/echo")
-	appendToken(argv, token: "hello")
+		appendToken(argv, token: "/bin/echo")
+		appendToken(argv, token: "hello")
 	#endif
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
@@ -315,13 +322,11 @@ end 'collectOne'
 
 function main() returns ExitCode
 	var collected = 0 as Laps
-
 	for _ in 0 upto laps 'collect'
 		if collectOne() 'answered'
 			collected = collected + 1
 		end 'answered'
 	end 'collect'
-
 	print("laps={laps} collected={collected}\n")
 	return 0
 end 'main'
@@ -334,6 +339,7 @@ laps=200 collected=200
 ```
 
 <!-- test: subprocess-builtins.posix-argv-reaches-the-child-verbatim -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 ⭐ **THE CASE THAT PROVES THERE IS NO SHELL ON THE ARGV PATH — `argv-quoting`'s subject, inverted.** The
@@ -349,6 +355,7 @@ where `echo`'s space-joined output for the two would not.
 the shell never sees them as source, so an expansion here could only have come from the spawn.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -452,6 +459,7 @@ kind=0 code=0 duration=0 out=0 err=0 releaseReturned=true
 ```
 
 <!-- test: subprocess-builtins.handle-guards-streaming -->
+<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (README, Where it differs from Maxon: maxon's Subprocess is the library's MxSubprocess) -->
 The OTHER family through the same entries. The seven bare-name `subp*` builtins are a separate
 surface (`streaming-subprocess.md`) that lowers to the very `__gt_subp_*` functions the intrinsics
 above lower to — which is exactly why the guard belongs at the ENTRY POINT and not at a wrapper:
@@ -478,6 +486,7 @@ read=0 readErr=0 write=-1 wait=-1 voidsReturned=true
 ```
 
 <!-- test: subprocess-builtins.file-stdio-that-cannot-open-fails-the-spawn -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `InputSource.file(path)` and `OutputDestination.file(path)` are public corpus surface, and
@@ -487,6 +496,7 @@ EMPTY `lastErrorMessage()` for a child whose stdin is a dead handle. The open is
 ERROR_PATH_NOT_FOUND — rather than whatever `CreateProcessW` would have said about it afterwards.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -522,6 +532,7 @@ spawn=-1 reason=true
 ```
 
 <!-- test: subprocess-builtins.stdin-bytes-and-stderr -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `StdinKind.bytes` queues a payload the collect loop pushes into the child's stdin between drains,
@@ -530,6 +541,7 @@ ever. `cmd`'s `1>&2` redirection puts a second line on STDERR, which proves the 
 drained INDEPENDENTLY rather than one after the other.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -570,6 +582,7 @@ outHasPayload=true errHasOops=true kind=0
 ```
 
 <!-- test: subprocess-builtins.posix-stdin-bytes -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `stdin-bytes-and-stderr`'s stdin half on this lane. `StdinKind.bytes` queues a payload the collect loop
@@ -579,6 +592,7 @@ wrote it, or wrote it and never closed, hangs here instead of failing, which is 
 turns into a finite red.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -615,6 +629,7 @@ kind=0 code=0 echoed=true outLen=7
 ```
 
 <!-- test: subprocess-builtins.stdin-bytes-holding-a-nul-are-delivered-whole -->
+<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: wasm32-wasi -->
 `StdinKind.bytes` takes the payload's length from `stdinLength`, so a zero byte is one of its bytes and
@@ -623,6 +638,7 @@ and the value of every byte it received. A runtime that measured the payload as 
 the one byte before the NUL.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -638,18 +654,15 @@ function readAllStdin() returns String
 	let read = try Console.stdin().readToEnd() otherwise (e) 'unread'
 		return "read threw {e.name}"
 	end 'unread'
-
+	// TODO: 'merge' region expressions are not supported in minimaxon
 	let received = merge read
 	var line = "{received.count()} bytes ["
-
-	for (iter, value) in received.withIterator() 'each'
-		if iter.index() > 0 'separator'
+	for (iter, value) in received.enumerated() 'each'
+		if iter > 0 'separator'
 			line = "{line} "
 		end 'separator'
-
 		line = "{line}{value}"
 	end 'each'
-
 	return "{line}]"
 end 'readAllStdin'
 
@@ -658,7 +671,6 @@ function main() returns ExitCode
 		print(readAllStdin())
 		return 0
 	end 'childMode'
-
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: exe.path)
@@ -684,6 +696,7 @@ kind=0 code=0 out=3 bytes [97 0 98]
 ```
 
 <!-- test: subprocess-builtins.posix-stdout-and-stderr-are-separate -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `stdin-bytes-and-stderr`'s other half: the two pipes are drained INDEPENDENTLY, not one after the other.
@@ -693,6 +706,7 @@ pass on a length alone. `printf` rather than `echo` for the same reason the Wind
 `set /p`: it appends no terminator of its own.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -732,6 +746,7 @@ out=true err=true outLen=4 errLen=3
 ```
 
 <!-- test: subprocess-builtins.posix-exit-code-is-propagated -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 The child's own exit status reaches `subprocessResultStatusCode` unchanged. ⚠ **On this lane that is a
@@ -741,6 +756,7 @@ decode entirely would answer 0 while still reporting `exited`. The status KIND i
 that a `0` cannot pass as "exited cleanly" when the child in fact exited 7.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -778,6 +794,7 @@ kind=0 code=7
 ```
 
 <!-- test: subprocess-builtins.timeout-kills-the-child -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A non-zero `timeoutMs` argument is a KILL-AFTER deadline, which is what `stdlib/Subprocess.maxon`'s
@@ -787,6 +804,7 @@ wait that ignored the deadline would take twenty seconds and answer `0`. What th
 direct child is `timeout-kills-the-whole-tree`'s subject, not this case's.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -823,6 +841,7 @@ kind=2
 ```
 
 <!-- test: subprocess-builtins.posix-timeout-kills-the-child -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `timeout-kills-the-child` on this lane. `/bin/sleep 5` would run for five seconds; the 300 ms deadline
@@ -834,6 +853,7 @@ and a runtime that signalled but never reaped would report `timedOut` while leav
 leak gate does not see, but a subsequent `waitpid` in the same process would.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -871,6 +891,7 @@ kind=2 killedEarly=true
 ```
 
 <!-- test: subprocess-builtins.timeout-kills-the-whole-tree -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 **A DEADLINE KILLS THE CHILD'S DESCENDANTS, NOT ONLY THE CHILD.** `timeout-kills-the-child` proves the
@@ -885,6 +906,7 @@ marker on disk is proof a descendant outlived the kill — and this program wait
 before it looks, so an absent marker cannot be one that was merely early.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -899,11 +921,9 @@ end 'appendToken'
 function main() returns ExitCode
 	let markerName = "subp-tree-kill-windows.marker"
 	let marker = try FilePath.from(markerName) otherwise panic("the marker name is a valid relative path")
-
 	if File.exists(marker) 'stale'
 		try File.delete(marker) otherwise panic("a marker left by an earlier run must not decide this case")
 	end 'stale'
-
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "cmd")
 	appendToken(argv, token: "/c")
@@ -917,7 +937,6 @@ function main() returns ExitCode
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	__Builtins.subprocessResultRelease(r)
 	__Builtins.subprocessReleaseHandle(h)
-
 	let pastTheDescendantsSleepMs = 6000
 	sleep(pastTheDescendantsSleepMs)
 	print("kind={kind} descendantSurvived={File.exists(marker)}")
@@ -933,6 +952,7 @@ kind=2 descendantSurvived=false
 ```
 
 <!-- test: subprocess-builtins.posix-timeout-kills-the-whole-tree -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `timeout-kills-the-whole-tree` on this lane, and the shell is nested here for that case's reason: the inner
@@ -942,6 +962,7 @@ puts every child it spawns in a process group of its own and signals the GROUP, 
 together.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -956,11 +977,9 @@ end 'appendToken'
 function main() returns ExitCode
 	let markerName = "subp-tree-kill-posix.marker"
 	let marker = try FilePath.from(markerName) otherwise panic("the marker name is a valid relative path")
-
 	if File.exists(marker) 'stale'
 		try File.delete(marker) otherwise panic("a marker left by an earlier run must not decide this case")
 	end 'stale'
-
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "/bin/sh")
 	appendToken(argv, token: "-c")
@@ -972,7 +991,6 @@ function main() returns ExitCode
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	__Builtins.subprocessResultRelease(r)
 	__Builtins.subprocessReleaseHandle(h)
-
 	let pastTheDescendantsSleepMs = 6000
 	sleep(pastTheDescendantsSleepMs)
 	print("kind={kind} descendantSurvived={File.exists(marker)}")
@@ -988,6 +1006,7 @@ kind=2 descendantSurvived=false
 ```
 
 <!-- test: subprocess-builtins.a-child-that-exited-before-the-deadline-keeps-its-own-code -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 **A DEADLINE KILL REPORTS THE KILL'S CODE ONLY FOR A CHILD THE KILL ENDED.** The direct child exits at once
@@ -999,6 +1018,7 @@ so the deadline can only fire on a child that has already exited: a deadline tha
 starting would kill it with the kill's code and say nothing about the property.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1037,6 +1057,7 @@ kind=2 code=3
 ```
 
 <!-- test: subprocess-builtins.posix-a-child-that-exited-before-the-deadline-keeps-its-own-code -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `a-child-that-exited-before-the-deadline-keeps-its-own-code` on this lane. The shell exits with `3` and the
@@ -1054,6 +1075,7 @@ and after the deadline the program gives the `sleep` two seconds to be gone. The
 so only a kill can end it in time.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1074,16 +1096,13 @@ function memberEndsWithinGrace(pid Pid) returns bool
 	let graceMs = 2000
 	let pollMs = 50
 	var waited = 0 as DurationMs
-
 	while waited < graceMs 'poll'
 		if not Process.isAlive(pid) 'gone'
 			return true
 		end 'gone'
-
 		sleep(pollMs)
 		waited = waited + pollMs
 	end 'poll'
-
 	return not Process.isAlive(pid)
 end 'memberEndsWithinGrace'
 
@@ -1115,6 +1134,7 @@ kind=2 code=3 memberEnded=true
 ```
 
 <!-- test: subprocess-builtins.posix-a-zombie-group-leader-keeps-its-own-code-when-the-deadline-kills-its-group -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, wasm32-wasi -->
 **A DEADLINE KILL OF A GROUP WHOSE LEADER HAS EXITED UNREAPED REPORTS THE LEADER'S OWN CODE.** The shell exits
@@ -1130,6 +1150,7 @@ member of the group lives. The shell prints the `sleep`'s id before it exits, an
 program gives the `sleep` two seconds to be gone, which only a kill can do.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1142,20 +1163,19 @@ function appendToken(out ByteArray, token String)
 end 'appendToken'
 
 function isZombie(pid Pid) returns bool
-	let ps = Executable.path(try FilePath.from("/bin/ps") otherwise panic("/bin/ps is a valid path"))
+	let ps = MxExecutable.path(try FilePath.from("/bin/ps") otherwise panic("/bin/ps is a valid path"))
 	let argv = StringArray.create(0)
 	argv.push("-o")
 	argv.push("stat=")
 	argv.push("-p")
 	argv.push("{pid}")
-	let result = try Subprocess.run(ps, arguments: argv) otherwise panic("/bin/ps could not run")
+	let result = try MxSubprocess.run(ps, arguments: argv) otherwise panic("/bin/ps could not run")
 	return result.stdout.trim().startsWith("Z")
 end 'isZombie'
 
 function awaitZombie(pid Pid)
 	let deadlineMs = 10000
 	let started = Clock.nowMs()
-
 	while not isZombie(pid) 'untilExited'
 		if Clock.nowMs() - started > deadlineMs 'late'
 			panic("the shell {pid} never showed as a zombie within {deadlineMs} ms")
@@ -1172,16 +1192,13 @@ function memberEndsWithinGrace(pid Pid) returns bool
 	let graceMs = 2000
 	let pollMs = 50
 	var waited = 0 as DurationMs
-
 	while waited < graceMs 'poll'
 		if not Process.isAlive(pid) 'gone'
 			return true
 		end 'gone'
-
 		sleep(pollMs)
 		waited = waited + pollMs
 	end 'poll'
-
 	return not Process.isAlive(pid)
 end 'memberEndsWithinGrace'
 
@@ -1213,6 +1230,7 @@ kind=2 code=3 memberEnded=true
 ```
 
 <!-- test: subprocess-builtins.a-release-under-a-parked-collect-is-a-named-stop -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
@@ -1243,6 +1261,7 @@ exited would be reaped, and the release would find no parked collector. `main` p
 the release would never run, and one before it would only pin the order the markers already fix.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 // Long enough that the release lands while the collect is parked, well inside the collect's own deadline.
@@ -1250,19 +1269,18 @@ let collectDeadlineMs = 10000
 
 let holdStdin = 4
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ParkMark = SharedValue with SchedulerEventCount
 
 function parkedInCollect(parkedFrom ParkMark) returns bool
 	let mark = parkedFrom.current()
-
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-
 	#if os(Windows)
-	return true
+		return true
 	#else
-	return Scheduler.counters().netpollBlocks >= mark
+		return Scheduler.counters().netpollBlocks >= mark
 	#endif
 end 'parkedInCollect'
 
@@ -1277,7 +1295,6 @@ end 'appendToken'
 
 function collector(h FullRangeInt, parkedFrom ParkMark) returns ExitCode
 	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
-
 	let r = __Builtins.subprocessWaitCollect(h, collectDeadlineMs)
 	__Builtins.subprocessResultRelease(r)
 	return 0
@@ -1286,28 +1303,24 @@ end 'collector'
 function main() returns ExitCode
 	let argv = ByteArray.create(0)
 	#if os(Windows)
-	appendToken(argv, token: "cmd")
-	appendToken(argv, token: "/c")
-	appendToken(argv, token: "set /p released=")
-	let argc = 3
+		appendToken(argv, token: "cmd")
+		appendToken(argv, token: "/c")
+		appendToken(argv, token: "set /p released=")
+		let argc = 3
 	#else
-	appendToken(argv, token: "/bin/cat")
-	let argc = 1
+		appendToken(argv, token: "/bin/cat")
+		let argc = 1
 	#endif
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let h = __Builtins.subprocessSpawn(argv, argc, empty.cstr(), env, 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
-
 	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
 	let collecting = async collector(h, parkedFrom: parkedFrom.clone())
-
 	while not parkedInCollect(parkedFrom) 'untilParkedInCollect'
 		Scheduler.yield()
 	end 'untilParkedInCollect'
-
 	// The collector is parked in the group wait on this slot's pipes and child, so this release is the refusal.
 	__Builtins.subprocessReleaseHandle(h)
-
 	let unreachable = await collecting
 	return unreachable
 end 'main'
@@ -1320,6 +1333,7 @@ fatal error: runtime abort 117 (subpCollectSlotReleased)
 ```
 
 <!-- test: subprocess-builtins.a-second-collect-on-a-held-slot-is-a-named-stop -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
@@ -1340,6 +1354,7 @@ finds the word taken and stops. The child holds its stdin open and reads it, and
 nothing ever writes to it, so neither collect can finish first however slow the host is. `main` prints nothing.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 // Long enough that the second collect lands while the first is parked, well inside the collect's own deadline.
@@ -1347,19 +1362,18 @@ let collectDeadlineMs = 10000
 
 let holdStdin = 4
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ParkMark = SharedValue with SchedulerEventCount
 
 function parkedInCollect(parkedFrom ParkMark) returns bool
 	let mark = parkedFrom.current()
-
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-
 	#if os(Windows)
-	return true
+		return true
 	#else
-	return Scheduler.counters().netpollBlocks >= mark
+		return Scheduler.counters().netpollBlocks >= mark
 	#endif
 end 'parkedInCollect'
 
@@ -1374,7 +1388,6 @@ end 'appendToken'
 
 function collector(h FullRangeInt, parkedFrom ParkMark) returns ExitCode
 	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
-
 	let r = __Builtins.subprocessWaitCollect(h, collectDeadlineMs)
 	__Builtins.subprocessResultRelease(r)
 	return 0
@@ -1383,28 +1396,24 @@ end 'collector'
 function main() returns ExitCode
 	let argv = ByteArray.create(0)
 	#if os(Windows)
-	appendToken(argv, token: "cmd")
-	appendToken(argv, token: "/c")
-	appendToken(argv, token: "set /p released=")
-	let argc = 3
+		appendToken(argv, token: "cmd")
+		appendToken(argv, token: "/c")
+		appendToken(argv, token: "set /p released=")
+		let argc = 3
 	#else
-	appendToken(argv, token: "/bin/cat")
-	let argc = 1
+		appendToken(argv, token: "/bin/cat")
+		let argc = 1
 	#endif
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let h = __Builtins.subprocessSpawn(argv, argc, empty.cstr(), env, 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
-
 	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
 	let first = async collector(h, parkedFrom: parkedFrom.clone())
-
 	while not parkedInCollect(parkedFrom) 'untilParkedInCollect'
 		Scheduler.yield()
 	end 'untilParkedInCollect'
-
 	// The first collector holds the slot and is parked in its group wait, so this second collect is the refusal.
 	let second = async collector(h, parkedFrom: parkedFrom.clone())
-
 	let unreachableSecond = await second
 	let unreachableFirst = await first
 	return unreachableSecond + unreachableFirst
@@ -1418,6 +1427,7 @@ fatal error: runtime abort 117 (subpCollectSlotReleased)
 ```
 
 <!-- test: subprocess-builtins.detach-answers-a-pid -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The detach bit (bit 2 of `flags`) makes the runtime answer the child's OS process id rather than a
@@ -1425,6 +1435,7 @@ table handle, and release the slot — so the parent holds no handle to a child 
 for. The pid is machine-specific, so the property asserted is that it is a real one.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1439,28 +1450,24 @@ end 'appendToken'
 typealias PidArray = Array with Pid
 
 let endsWithinMs = 30000
+
 let pollMs = 50
 
 function allEnded(pids PidArray) returns bool
 	var waited = 0 as DurationMs
-
 	while waited < endsWithinMs 'poll'
 		var alive = 0 as Count
-
 		for pid in pids 'eachPid'
 			if Process.isAlive(pid) 'stillThere'
 				alive = alive + 1
 			end 'stillThere'
 		end 'eachPid'
-
 		if alive == 0 'none'
 			return true
 		end 'none'
-
 		sleep(pollMs)
 		waited = waited + pollMs
 	end 'poll'
-
 	return false
 end 'allEnded'
 
@@ -1474,15 +1481,12 @@ function main() returns ExitCode
 	let pid = __Builtins.subprocessDetach(argv, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	print("positive={pid > 0}")
 	let pids = PidArray.create(0)
-
 	if pid > 0 'started'
 		pids.push(pid as Pid)
 	end 'started'
-
 	if not allEnded(pids) 'lingers'
 		return 4
 	end 'lingers'
-
 	return 0
 end 'main'
 ```
@@ -1495,6 +1499,7 @@ positive=true
 ```
 
 <!-- test: subprocess-builtins.posix-detach-answers-a-pid -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `detach-answers-a-pid` on this lane: the detach bit (bit 2 of `flags`) makes the runtime answer the child's
@@ -1505,6 +1510,7 @@ must be released HERE rather than left live: a handle nobody can wait on is a le
 program exit.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1519,28 +1525,24 @@ end 'appendToken'
 typealias PidArray = Array with Pid
 
 let endsWithinMs = 30000
+
 let pollMs = 50
 
 function allEnded(pids PidArray) returns bool
 	var waited = 0 as DurationMs
-
 	while waited < endsWithinMs 'poll'
 		var alive = 0 as Count
-
 		for pid in pids 'eachPid'
 			if Process.isAlive(pid) 'stillThere'
 				alive = alive + 1
 			end 'stillThere'
 		end 'eachPid'
-
 		if alive == 0 'none'
 			return true
 		end 'none'
-
 		sleep(pollMs)
 		waited = waited + pollMs
 	end 'poll'
-
 	return false
 end 'allEnded'
 
@@ -1552,15 +1554,12 @@ function main() returns ExitCode
 	let pid = __Builtins.subprocessDetach(argv, 1, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
 	print("positive={pid > 0}")
 	let pids = PidArray.create(0)
-
 	if pid > 0 'started'
 		pids.push(pid as Pid)
 	end 'started'
-
 	if not allEnded(pids) 'lingers'
 		return 4
 	end 'lingers'
-
 	return 0
 end 'main'
 ```
@@ -1573,6 +1572,7 @@ positive=true
 ```
 
 <!-- test: subprocess-builtins.a-detach-gives-its-slot-back -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `detach-answers-a-pid` asserts the pid; this asserts the OTHER half of its sentence, that the detach
@@ -1583,6 +1583,7 @@ must hand that entry the PACKED handle the way a caller would — a bare slot in
 0, which the guard refuses as dead, and the slot stays live forever.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1597,28 +1598,24 @@ end 'appendToken'
 typealias PidArray = Array with Pid
 
 let endsWithinMs = 30000
+
 let pollMs = 50
 
 function allEnded(pids PidArray) returns bool
 	var waited = 0 as DurationMs
-
 	while waited < endsWithinMs 'poll'
 		var alive = 0 as Count
-
 		for pid in pids 'eachPid'
 			if Process.isAlive(pid) 'stillThere'
 				alive = alive + 1
 			end 'stillThere'
 		end 'eachPid'
-
 		if alive == 0 'none'
 			return true
 		end 'none'
-
 		sleep(pollMs)
 		waited = waited + pollMs
 	end 'poll'
-
 	return false
 end 'allEnded'
 
@@ -1644,11 +1641,9 @@ function main() returns ExitCode
 		end 'failed'
 	end 'detachLoop'
 	print("spawned={spawned} firstFailure={firstFailure}\n")
-
 	if not allEnded(pids) 'lingers'
 		return 4
 	end 'lingers'
-
 	return 0
 end 'main'
 ```
@@ -1661,12 +1656,14 @@ spawned=65 firstFailure=-1
 ```
 
 <!-- test: subprocess-builtins.posix-a-detach-gives-its-slot-back -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `a-detach-gives-its-slot-back` on this lane: 65 detaches of `/usr/bin/true` into a 64-slot table each
 answer a real pid, which is only possible if every detach released its slot.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1681,28 +1678,24 @@ end 'appendToken'
 typealias PidArray = Array with Pid
 
 let endsWithinMs = 30000
+
 let pollMs = 50
 
 function allEnded(pids PidArray) returns bool
 	var waited = 0 as DurationMs
-
 	while waited < endsWithinMs 'poll'
 		var alive = 0 as Count
-
 		for pid in pids 'eachPid'
 			if Process.isAlive(pid) 'stillThere'
 				alive = alive + 1
 			end 'stillThere'
 		end 'eachPid'
-
 		if alive == 0 'none'
 			return true
 		end 'none'
-
 		sleep(pollMs)
 		waited = waited + pollMs
 	end 'poll'
-
 	return false
 end 'allEnded'
 
@@ -1726,11 +1719,9 @@ function main() returns ExitCode
 		end 'failed'
 	end 'detachLoop'
 	print("spawned={spawned} firstFailure={firstFailure}\n")
-
 	if not allEnded(pids) 'lingers'
 		return 4
 	end 'lingers'
-
 	return 0
 end 'main'
 ```
@@ -1743,6 +1734,7 @@ spawned=65 firstFailure=-1
 ```
 
 <!-- test: subprocess-builtins.posix-a-detached-child-gets-a-new-session -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 ⛔⛔ **THE TWO POSIX DETACH CASES ABOVE ASSERT THE PID AND THE SLOT, AND NEITHER ASSERTS WHAT DETACHING IS
@@ -1765,6 +1757,7 @@ so a `ps` spelling compares `0` against `0` on that lane and calls a child that 
 session. It would fail an arm64-macos child that IS correct and pass a Linux one that is not.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1779,35 +1772,30 @@ end 'appendToken'
 typealias PidArray = Array with Pid
 
 let endsWithinMs = 30000
+
 let pollMs = 50
 
 function allEnded(pids PidArray) returns bool
 	var waited = 0 as DurationMs
-
 	while waited < endsWithinMs 'poll'
 		var alive = 0 as Count
-
 		for pid in pids 'eachPid'
 			if Process.isAlive(pid) 'stillThere'
 				alive = alive + 1
 			end 'stillThere'
 		end 'eachPid'
-
 		if alive == 0 'none'
 			return true
 		end 'none'
-
 		sleep(pollMs)
 		waited = waited + pollMs
 	end 'poll'
-
 	return false
 end 'allEnded'
 
 function main() returns ExitCode
 	let empty = ""
 	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-
 	let cleanup = ByteArray.create(0)
 	appendToken(cleanup, token: "/bin/sh")
 	appendToken(cleanup, token: "-c")
@@ -1816,13 +1804,11 @@ function main() returns ExitCode
 	let cleanupResult = __Builtins.subprocessWaitCollect(cleanupHandle, 0)
 	__Builtins.subprocessResultRelease(cleanupResult)
 	__Builtins.subprocessReleaseHandle(cleanupHandle)
-
 	let probe = ByteArray.create(0)
 	appendToken(probe, token: "/bin/sh")
 	appendToken(probe, token: "-c")
 	appendToken(probe, token: "mine=$(python3 -c 'import os;print(os.getsid(0))'); theirs=$(python3 -c 'import os,sys;print(os.getsid(int(sys.argv[1])))' $PPID); if [ x$mine != x ] && [ x$mine != x$theirs ]; then echo differs; else echo same; fi > posix-detach-session-probe.txt")
 	let pid = __Builtins.subprocessDetach(probe, 3, empty.cstr(), env, 1, 0, empty.cstr(), 0, empty.cstr(), 0, 0, empty.cstr(), 0, 4, 0)
-
 	let reader = ByteArray.create(0)
 	appendToken(reader, token: "/bin/sh")
 	appendToken(reader, token: "-c")
@@ -1835,15 +1821,12 @@ function main() returns ExitCode
 	__Builtins.subprocessResultRelease(readerResult)
 	__Builtins.subprocessReleaseHandle(readerHandle)
 	let pids = PidArray.create(0)
-
 	if pid > 0 'started'
 		pids.push(pid as Pid)
 	end 'started'
-
 	if not allEnded(pids) 'lingers'
 		return 4
 	end 'lingers'
-
 	return 0
 end 'main'
 ```
@@ -1856,6 +1839,7 @@ detached=true newSession=true
 ```
 
 <!-- test: subprocess-builtins.inherited-and-discarded-output -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `OutputKind.inherit` hands the child the PARENT's own standard handle, so its text lands in this
@@ -1869,6 +1853,7 @@ CRLF, and a spec's expected-stdout block cannot carry a bare CR. `set /p` writes
 terminator at all, so what lands between the parent's two prints is exactly the child's bytes.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1902,6 +1887,7 @@ function main() returns ExitCode
 	print("] inheritCollected={inherited} discardCollected={discarded}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1913,6 +1899,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: subprocess-builtins.posix-inherited-and-discarded-output -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `inherited-and-discarded-output` on this lane. `OutputKind.inherit` hands the child the PARENT's own
@@ -1928,6 +1915,7 @@ trailing newline between the parent's two prints cannot be written into an expec
 one line.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -1961,6 +1949,7 @@ function main() returns ExitCode
 	print("] inheritCollected={inherited} discardCollected={discarded}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1972,6 +1961,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: subprocess-builtins.argv-quoting -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A token holding a SPACE is quoted, so it reaches the child as ONE argument rather than two. `echo`
@@ -1981,6 +1971,7 @@ without the quoting the command line would be `cmd /c echo one two` and the chil
 of `cmd`'s own parsing — an embedded `"` in the same token, which is written `\"`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2019,6 +2010,7 @@ echoed=true len=7
 ```
 
 <!-- test: subprocess-builtins.large-collect-grows-the-buffer -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 An UNCAPPED collect of far more than one buffer's worth: 200 lines of 40 characters, which `cmd`
@@ -2028,6 +2020,7 @@ the free rather than the single-chunk happy path, and the pinned exit code is wh
 double free or a leaked old buffer (either exits **101**).
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2064,6 +2057,7 @@ kind=0 code=0 outLen=8400
 ```
 
 <!-- test: subprocess-builtins.posix-large-collect-grows-both-buffers -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 An UNCAPPED collect of far more than one buffer's worth, on BOTH pipes at once: 1200 lines of 49
@@ -2080,6 +2074,7 @@ is committed — the property `subprocessWaitCollect`'s structure exists for, an
 fall back on a netpoll to supply.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2117,12 +2112,14 @@ kind=0 code=0 outLen=60000 errLen=60000
 ```
 
 <!-- test: subprocess-builtins.capture-limit -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 A non-zero `stdoutLimit` caps what is KEPT, never what is read: a runtime that stopped reading at
 the ceiling would leave the child blocked on a full pipe for ever. The child writes far more than
 the ceiling and still exits cleanly, and the capture stops at the ceiling.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2159,6 +2156,7 @@ kind=0 code=0 capped=true
 ```
 
 <!-- test: subprocess-builtins.streaming-over-argv -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `subprocessSpawnStreaming` takes the same argv blob and wires all three streams to pipes, which is
@@ -2172,6 +2170,7 @@ more` echoes `ping` CRLF-terminated and then a blank line, so the reads until an
 bytes.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2196,17 +2195,13 @@ function main() returns ExitCode
 	let wrote = __Builtins.subprocessWriteStdinAll(h, payload.cstr())
 	__Builtins.subprocessCloseStdin(h)
 	var output = ""
-
 	while true 'draining'
 		let chunk = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 1024))
-
 		if chunk.byteLength() == 0 'ended'
 			break
 		end 'ended'
-
 		output.append(chunk)
 	end 'draining'
-
 	let code = __Builtins.subprocessWaitExit(h, 0)
 	let expected = "ping"
 	print("wrote={wrote} echoed={output.startsWith(expected)} outLen={output.byteLength()} code={code}")
@@ -2223,6 +2218,7 @@ wrote=0 echoed=true outLen=8 code=0
 ```
 
 <!-- test: read-available-answers-at-most-most-and-keeps-the-rest-for-the-next-read -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `subprocessReadAvailable(handle, stream, most)` answers AT MOST `most` bytes, and the bytes buffered past
@@ -2235,6 +2231,7 @@ child produces `abcdefghij\r\n\r\n` — 14 bytes. The reads of 100 that follow g
 the two four-byte reads, and the read after them answers 0, from the latched end of the stream.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2261,17 +2258,13 @@ function main() returns ExitCode
 	let first = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 4))
 	let second = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 4))
 	var restLen = 0 as Count
-
 	while true 'draining'
 		let chunk = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 100))
-
 		if chunk.byteLength() == 0 'ended'
 			break
 		end 'ended'
-
 		restLen = restLen + chunk.byteLength()
 	end 'draining'
-
 	let afterEof = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 4))
 	let code = __Builtins.subprocessWaitExit(h, 0)
 	print("wrote={wrote} first={first} second={second} restLen={restLen} eofLen={afterEof.byteLength()} code={code}\n")
@@ -2287,11 +2280,13 @@ wrote=0 first=abcd second=efgh restLen=6 eofLen=0 code=0
 ```
 
 <!-- test: read-available-answers-what-is-buffered-without-waiting-for-more -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `subprocessReadAvailable(handle, stream, most)` answers the bytes already buffered for that stream, up to `most`, and parks only while none are. The child re-spawned from this program writes `first`, sleeps two seconds and writes `second`, so a read of 100 that waited for its count, or for the end of the stream, would answer both lines at once; answering the first line's six bytes alone is what tells the two apart. The second read parks until the second line arrives, and at the end of the stream each stream's read answers no bytes.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2310,7 +2305,6 @@ function main() returns ExitCode
 		print("second\n")
 		return 0
 	end 'childMode'
-
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "{exe}")
@@ -2339,6 +2333,7 @@ first=first firstLen=6 second=second secondLen=7 endLen=0 stderrLen=0 code=0
 
 
 <!-- test: read-available-with-a-most-of-zero-or-less-answers-empty-without-parking -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A `most` of 0 or less answers no bytes at once, and leaves the stream exactly as it was. Both reads are made
@@ -2348,6 +2343,7 @@ neither read latched the end of the stream, and `still=abcd` that neither consum
 read after them gets the first four bytes the child writes.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2389,6 +2385,7 @@ negLen=0 zeroLen=0 state=open wrote=0 still=abcd code=0
 ```
 
 <!-- test: read-available-of-a-stream-other-than-stdout-or-stderr-answers-empty -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The `stream` argument is `StdioStream`'s raw value, `0` for stdout and `1` for stderr; any other value answers
@@ -2396,6 +2393,7 @@ no bytes and reads neither stream. The child re-spawned from this program writes
 of stream `2` and `-1` answer nothing, and the stdout read after them still gets the whole line.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2412,7 +2410,6 @@ function main() returns ExitCode
 		print("first\n")
 		return 0
 	end 'childMode'
-
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "{exe}")
@@ -2439,6 +2436,7 @@ pastLen=0 belowLen=0 out=first outLen=6 code=0
 ```
 
 <!-- test: read-available-of-a-released-handle-answers-empty -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A handle `subprocessReleaseHandle` has given back answers no bytes, even though the child wrote a line nothing
@@ -2446,6 +2444,7 @@ read before the release: the handle guard refuses the released slot, so the read
 nor the bytes that were left in it, and the stream's state answers `noSuchChild`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2462,7 +2461,6 @@ function main() returns ExitCode
 		print("first\n")
 		return 0
 	end 'childMode'
-
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "{exe}")
@@ -2489,6 +2487,7 @@ code=0 outLen=0 errLen=0 state=noSuchChild
 ```
 
 <!-- test: read-available-reads-stderr-apart-from-stdout -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A `stream` of `1` reads the child's stderr. The child re-spawned from this program writes `oops` on stderr and
@@ -2496,6 +2495,7 @@ A `stream` of `1` reads the child's stderr. The child re-spawned from this progr
 neither line reached the other stream.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2513,7 +2513,6 @@ function main() returns ExitCode
 		print("fine\n")
 		return 0
 	end 'childMode'
-
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "{exe}")
@@ -2541,6 +2540,7 @@ err=oops out=fine errEndLen=0 outEndLen=0 code=0
 ```
 
 <!-- test: a-subprocess-read-recovers-as-isolated -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `subprocessReadAvailable` answers a buffer it allocated for this read alone, so `ByteArray.init` over it is a fresh
@@ -2548,6 +2548,7 @@ region and is returned as `isolated` without a copy. The child re-spawned from t
 array the read gave answers its bytes.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2559,7 +2560,7 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-function readOut(h FullRangeInt) returns isolated ByteArray
+function readOut(h FullRangeInt) returns ByteArray
 	return ByteArray.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 100))
 end 'readOut'
 
@@ -2568,7 +2569,6 @@ function main() returns ExitCode
 		print("fine\n")
 		return 0
 	end 'childMode'
-
 	let exe = try Process.executablePath() otherwise return 2
 	let argv = ByteArray.create(0)
 	appendToken(argv, token: "{exe}")
@@ -2597,6 +2597,7 @@ end 'main'
 ```
 
 <!-- test: subprocess-builtins.streaming-stream-state-follows-the-reader -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `subprocessStdoutState(handle)` / `subprocessStderrState(handle)` answer `__SubprocessStreamState` — the
@@ -2611,6 +2612,7 @@ been handed EOF on its stdin and may have exited: nothing latches until a READ s
 answer `noSuchChild`, from the handle guard rather than from any slot.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2637,17 +2639,13 @@ function main() returns ExitCode
 	let before = __Builtins.subprocessStdoutState(h)
 	let errBefore = __Builtins.subprocessStderrState(h)
 	var outLen = 0 as Count
-
 	while true 'draining'
 		let chunk = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stdout.rawValue, 100))
-
 		if chunk.byteLength() == 0 'ended'
 			break
 		end 'ended'
-
 		outLen = outLen + chunk.byteLength()
 	end 'draining'
-
 	let after = __Builtins.subprocessStdoutState(h)
 	let errLine = String.init(__Builtins.subprocessReadAvailable(h, StdioStream.stderr.rawValue, 64))
 	let errAfter = __Builtins.subprocessStderrState(h)
@@ -2679,24 +2677,22 @@ rather than throwing — and neither reaches the freed handle.
 ```maxon
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
 
-function readLineAfterRelease(reader ChildOutputReader) returns String
+function readLineAfterRelease(mutates reader ChildOutputReader) returns String
 	let read = try reader.readLine() otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-
 	return "answered {shown(read)}"
 end 'readLineAfterRelease'
 
-function takeAfterRelease(child StreamingSubprocess) returns String
+function takeAfterRelease(mutates child StreamingSubprocess) returns String
 	_ = try child.takeStdout() otherwise (e) 'refused'
 		return e.displayReason()
 	end 'refused'
-
 	return "took a reader"
 end 'takeAfterRelease'
 
@@ -2715,12 +2711,12 @@ function waitAfterRelease(child StreamingSubprocess) returns String
 end 'waitAfterRelease'
 
 function main() returns ExitCode
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("more")
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: argv) otherwise return 3
-	let out = try child.takeStdout() otherwise return 4
-	let err = try child.takeStderr() otherwise return 5
+	var child = try StreamingSubprocess.spawn(MxExecutable.name("cmd"), arguments: argv) otherwise return 3
+	var out = try child.takeStdout() otherwise return 4
+	var err = try child.takeStderr() otherwise return 5
 	try child.writeStdinLine("abc") otherwise return 6
 	child.closeStdin()
 	let line = shown(try out.readLine() otherwise return 7)
@@ -2781,6 +2777,7 @@ grew=true absolute=true missIsNull=0 missEchoed=true
 ```
 
 <!-- test: subprocess-builtins.last-error-is-empty-when-clean -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `subprocessLastErrorMessage()` answers the EMPTY buffer while nothing has failed, and the OS
 error NUMBER once something has — here a spawn of an executable that does not exist, which
@@ -2788,6 +2785,7 @@ error NUMBER once something has — here a spawn of an executable that does not 
 `mrt_host_last_error` translates to the same 2.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2821,6 +2819,7 @@ cleanLen=0 spawn=-1 message=true
 ```
 
 <!-- test: subprocess-builtins.a-caller-built-environment-is-the-childs-whole-environment -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐⭐ **`envInherit = 0` HANDS THE CHILD THE CALLER'S OWN BLOCK.** The stdlib assembles a block from
@@ -2840,6 +2839,7 @@ the block.
 with the CALLING process's PATH, not the one it is about to hand over.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2857,11 +2857,9 @@ function main() returns ExitCode
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "echo")
 	appendToken(argv, token: "%MAXON_ENV_PROBE%")
-
 	let env = ByteArray.create(0)
 	appendToken(env, token: "MAXON_ENV_PROBE=seen")
 	env.push(0)
-
 	let empty = ""
 	let h = __Builtins.subprocessSpawn(argv, 4, empty.cstr(), env, 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
@@ -2880,6 +2878,7 @@ spawned=true echoed=true len=6
 
 ```
 <!-- test: subprocess-builtins.posix-a-caller-built-environment-is-the-childs-whole-environment -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 The Windows twin's subject on the POSIX lane. ⚠ **It is a sibling rather than a widened marker for
@@ -2900,6 +2899,7 @@ bytes on macOS and 77 on Linux, a witness that is neither empty nor even the sam
 `$HOME` is set in every real parent environment and is synthesized by nothing.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function appendToken(out ByteArray, token String)
@@ -2916,11 +2916,9 @@ function main() returns ExitCode
 	appendToken(argv, token: "/bin/sh")
 	appendToken(argv, token: "-c")
 	appendToken(argv, token: "echo probe=$MAXON_ENV_PROBE home=$HOME")
-
 	let env = ByteArray.create(0)
 	appendToken(env, token: "MAXON_ENV_PROBE=seen")
 	env.push(0)
-
 	let empty = ""
 	let h = __Builtins.subprocessSpawn(argv, 3, empty.cstr(), env, 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
@@ -2940,6 +2938,7 @@ spawned=true echoed=true len=17
 ```
 
 <!-- test: subprocess-builtins.rejected-on-wasm -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
 The subprocess substrate is gated on `HostFacility.subprocess`, which every native lane provides
@@ -2953,6 +2952,7 @@ lane list is an isel panic in any program that reaches it — a `--target=arm64-
 environment-block ops lowered on that lane.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -3024,10 +3024,10 @@ arm64-macOS the harness reports it COMPILED but NOT RUN, which is still the whol
 panic would make impossible.
 ```maxon
 function main() returns ExitCode
-	let config = Configuration.create(Executable.name("/bin/sh"))
+	var config = Configuration.create(MxExecutable.name("/bin/sh"))
 	config.arguments = ["-c", "printf ok"]
 	config.workingDirectory = WorkingDirectory.inherit
-	let r = try Subprocess.runConfiguration(config) otherwise return 2
+	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
 	print("exit={r.exitCode()} out={r.stdout}\n")
 	return 0
 end 'main'
@@ -3047,10 +3047,10 @@ execute. Between them the stdlib's `Configuration` + `runConfiguration` path —
 `specs` exercises — is covered on both lanes the `subprocess` facility serves.
 ```maxon
 function main() returns ExitCode
-	let config = Configuration.create(Executable.name("cmd"))
+	var config = Configuration.create(MxExecutable.name("cmd"))
 	config.arguments = ["/c", "echo ok"]
 	config.workingDirectory = WorkingDirectory.inherit
-	let r = try Subprocess.runConfiguration(config) otherwise return 2
+	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
 	print("exit={r.exitCode()} out={r.stdout.trim()}\n")
 	return 0
 end 'main'
@@ -3063,6 +3063,7 @@ exit=0 out=ok
 ```
 
 <!-- test: subprocess-builtins.posix-a-released-handle-cannot-release-the-spawn-that-reuses-its-slot -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, wasm32-wasi -->
 A released handle stays dead while a new spawn is still being set up in the slot it named. The first spawn
@@ -3074,6 +3075,7 @@ child, `/bin/cat`, echoes what arrived. Windows has no file whose open waits for
 different way to hold a spawn between claiming its slot and launching its child.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 let setupHoldMs = 500
@@ -3087,7 +3089,7 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-type FifoReader
+service FifoReader
 	var summary as String
 
 	static function create() returns Self
@@ -3125,7 +3127,6 @@ function main() returns ExitCode
 	__Builtins.subprocessResultRelease(made)
 	__Builtins.subprocessReleaseHandle(first)
 	let fifo = "{dir}/f"
-
 	let reader = spawn FifoReader.create()
 	try reader.catFrom("{dir}/f") otherwise return 9
 	sleep(setupHoldMs)
@@ -3133,7 +3134,6 @@ function main() returns ExitCode
 	try File.writeText(try FilePath.from(fifo) otherwise return 2, content: "through the fifo") otherwise return 3
 	let answer = try await reader.answer() otherwise return 8
 	print("second: {answer}\n")
-
 	try File.delete(try FilePath.from(fifo) otherwise return 4) otherwise return 5
 	try Directory.delete(try FilePath.from(dir) otherwise return 6) otherwise return 7
 	return 0
@@ -3147,6 +3147,7 @@ second: kind=0 code=0 out=through the fifo
 ```
 
 <!-- test: subprocess-builtins.posix-a-file-open-in-the-parent-is-not-inherited-by-the-child -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
 A descriptor the parent holds open when it spawns is not the child's. Here the parent writes 1 MiB into the FIFO
@@ -3156,6 +3157,7 @@ stdin. A child that inherited the parent's write end would hold a writer on its 
 waits for end of file there, such as `cat`, would wait forever.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 let payloadBytes = 1048576
@@ -3169,7 +3171,7 @@ function appendToken(out ByteArray, token String)
 	out.push(0)
 end 'appendToken'
 
-type FifoReader
+service FifoReader
 	var summary as String
 
 	static function create() returns Self
@@ -3209,18 +3211,15 @@ function main() returns ExitCode
 	__Builtins.subprocessResultRelease(made)
 	__Builtins.subprocessReleaseHandle(first)
 	let fifo = "{dir}/f"
-
-	let payload = StringBuilder.create()
+	var payload = ""
 	for _ in 0 upto payloadBytes 'fill'
-		payload.append("x")
+		payload = "{payload}x"
 	end 'fill'
-
 	let reader = spawn FifoReader.create()
 	try reader.countFrom("{dir}/f") otherwise return 9
-	try File.writeText(try FilePath.from(fifo) otherwise return 2, content: payload.build()) otherwise return 3
+	try File.writeText(try FilePath.from(fifo) otherwise return 2, content: payload) otherwise return 3
 	let answer = try await reader.answer() otherwise return 8
 	print("child: {answer}\n")
-
 	try File.delete(try FilePath.from(fifo) otherwise return 4) otherwise return 5
 	try Directory.delete(try FilePath.from(dir) otherwise return 6) otherwise return 7
 	return 0

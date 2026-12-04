@@ -84,11 +84,9 @@ function main() returns ExitCode
 	if true 'outer'
 		x = 1
 	end 'outer'
-	
 	if true 'inner'
 		x = 2
 	end 'inner'
-	
 	return x
 end 'main'
 ```
@@ -120,11 +118,9 @@ function main() returns ExitCode
 	if true 'check'
 		x = 1
 	end 'check'
-
 	while x < 3 'check'
 		x = x + 1
 	end 'check'
-
 	return x
 end 'main'
 ```

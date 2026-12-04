@@ -1,0 +1,76 @@
+// A message that takes a value that cannot be dropped names Keep, or no policy, and is handled as any other is: each is
+// given to its handler, in the order sent, and its destructor runs there, whether the kind names Keep or not, whether it takes
+// the value alone or with others, and for a message queued when the service is shut down, which an ordinary end runs.
+// schedules: 6
+//> kept: ended token 1
+//> plain: ended token 2 (two)
+//> kept: ended token 3
+//> kept: ended token 4
+//> 4 handled
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String, note String)
+		print("{by}: ended token {self.id}{note}\n")
+	end 'end'
+end 'Token'
+
+service Sink
+	var handled as Amount
+
+	static function create() returns Self
+		return Self{handled: 0}
+	end 'create'
+
+	@policy Keep
+	export function keep(mutates self, consumes token Token)
+		token.end("kept", note: "")
+		self.handled = try self.handled + 1 otherwise 0
+	end 'keep'
+
+	export function plain(mutates self, consumes token Token, label String)
+		token.end("plain", note: " ({label})")
+		self.handled = try self.handled + 1 otherwise 0
+	end 'plain'
+
+	export function count() returns Amount
+		return self.handled
+	end 'count'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	try sink.keep(Token.make(1)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("refused", note: "")
+		end 'why'
+	end 'refused'
+	try sink.plain(Token.make(2), label: "two") otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, label) then token.end("refused", note: label)
+		end 'why'
+	end 'refused'
+	try sink.keep(Token.make(3)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("refused", note: "")
+		end 'why'
+	end 'refused'
+	let before = try await sink.count() otherwise 0
+	try sink.keep(Token.make(4)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("refused", note: "")
+		end 'why'
+	end 'refused'
+	sink.handle.shutdown()
+	sink.wait()
+	await stopped
+	print("{before + 1} handled\n")
+	return 0
+end 'main'

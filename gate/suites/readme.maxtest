@@ -1,0 +1,76 @@
+// The README's program that waits for a signal or its work through `InterruptAlarm` is a library test's, so that the idiom it
+// documents is compiled and run by every gate: the block, its two spaces of indent taken off, is the test's text from the
+// program's first comment to its end, but for the name of the main, which the test calls along both of its paths.
+
+// The program's first line, which begins the README's block and the test's part.
+let sampleFirstLine = "// A program that does its work but stops early at Ctrl-C. `InterruptAlarm` answers `whenSignalled()` when Ctrl-C comes, and"
+
+let blockOpen = "```maxon"
+
+let blockClose = "```"
+
+let blockIndent = "  "
+
+function sampleTest() returns String
+	return sys.joined(sys.joined("tests", rel: "library"), rel: "an-interrupt-alarm-lets-main-wait-for-a-signal-or-its-work.maxon")
+end 'sampleTest'
+
+// readmeSample is the README's block that begins with the program's first line, its indent taken off.
+function readmeSample() returns StringArray
+	let text = try sys.readText("maxon-bin/README.md") otherwise panic("maxon-bin/README.md is not there")
+	var out = StringArray.create(0)
+	var opened = false
+	var inSample = false
+	// A checkout may end the README's lines with CRLF, which no line of the program holds.
+	for each in sys.lines(text) 'lines'
+		let line = each.trimEnd()
+		let bare = line.trimStart()
+		if inSample 'sample'
+			if bare == blockClose then return out
+			out.push(line.sliceBytes(blockIndent.byteLength(), endPos: line.byteLength()).clone() if line.startsWith(blockIndent) else line.clone())
+			continue 'lines'
+		end 'sample'
+		if opened and bare == sampleFirstLine 'first'
+			inSample = true
+			out.push(bare.clone())
+			continue 'lines'
+		end 'first'
+		opened = bare == blockOpen
+	end 'lines'
+	panic("maxon-bin/README.md has no block that begins with the line: {sampleFirstLine}")
+end 'readmeSample'
+
+// testSample is the test's text from the program's first line to its end, its main named as the README names it.
+function testSample() returns StringArray
+	let text = try sys.readText(sampleTest()) otherwise panic("{sampleTest()} is not there")
+	var out = StringArray.create(0)
+	var inSample = false
+	for line in sys.lines(text) 'lines'
+		if line == sampleFirstLine then inSample = true
+		if not inSample then continue 'lines'
+		if line == "function sampleMain() returns ExitCode" 'main'
+			out.push("function main() returns ExitCode")
+			continue 'lines'
+		end 'main'
+		if line == "end 'sampleMain'" 'mainEnd'
+			out.push("end 'main'")
+			continue 'lines'
+		end 'mainEnd'
+		out.push(line.clone())
+	end 'lines'
+	if not inSample then panic("{sampleTest()} has no line: {sampleFirstLine}")
+	while out.count() > 0 and out.last() == "" 'trailing'
+		_ = out.pop()
+	end 'trailing'
+	return out
+end 'testSample'
+
+test 'the README program that waits for a signal or its work is the library test that runs it'
+	let readme = readmeSample()
+	let tested = testSample()
+	for i in 0 upto readme.count() 'lines'
+		let theirs = try tested.get(i) otherwise panic("{sampleTest()} ends at line {i} of the README's program, which goes on with: {readme.get(i)}")
+		if readme.get(i) != theirs then panic("line {i} of the README's program is not the test's: README: {readme.get(i)} | test: {theirs}")
+	end 'lines'
+	if tested.count() != readme.count() then panic("{sampleTest()} goes on past the README's program, with: {tested.get(readme.count())}")
+end 'the README program that waits for a signal or its work is the library test that runs it'

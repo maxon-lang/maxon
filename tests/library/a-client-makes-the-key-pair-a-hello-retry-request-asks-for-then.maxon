@@ -1,0 +1,70 @@
+// A client whose key share is X25519 alone, against a server that takes P-256 alone, both with the entropy a client and a
+// listener make (forHandshake): the server asks for a P-256 share in a HelloRetryRequest, the client makes the P-256 key
+// pair then, which its entropy did not draw (it draws the pairs of its key shares only), and both sides connect, the client's second hello
+// one exchange later than the same client's against a server that takes X25519. The handshakes run in memory, each
+// side's records given to the other until the client sends none. Native only: the curves and the signatures of two
+// handshakes run past the interpreter's deadline.
+// native-only
+//> retried: client true, server true, exchanges 3
+//> shared at once: client true, server true, exchanges 2
+
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+let certificateHex = "3082019330820139a0030201020214517e728d32f745266d3a51bf62aec64fcb4bc44d300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236313132393233343430305a170d3336313132363233343430305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004d9072efb2b99ad5b9416dc16aaa6e70914b61fc1a767ae97f26b1bab4cb4aef98ac400702ac8c576cbd205dea2d988edfe55f49f12426dd4f002b119cff035c4a3693067301d0603551d0e0416041462a4bea2d48f5c24d94c76918ab12890f311c8c1301f0603551d2304183016801462a4bea2d48f5c24d94c76918ab12890f311c8c1300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020348003045022068b01d456dbff7c29562da672f824667e73a32a0be14e3f100c2188adcf3744d022100c6db58ec76511a74590952edf4f2c2d265ae3fcef8faf4e5bd821a1b8646243a"
+
+// The time the peer checks the certificate at, inside its validity (2026-11-29 to 2036-11-26).
+let checkedAt = 1800000000
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 'letter'
+		return symbol - 0x57
+	end 'letter'
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function connects(serverGroups TlsGroupCodeArray) returns String
+	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise panic("the identity of tlsloopback.maxon")
+	let serverConfig = TlsServerConfig.create(TlsProtocolArray from [TlsProtocol.tls13], cipherSuites: TlsCipherSuiteCodeArray from [4865], groups: serverGroups, signatureAlgorithms: TlsSignatureSchemeCodeArray from [1027], applicationProtocols: TlsProtocolNameArray.create(0), chain: identity.chain.clone(), key: identity.key.clone(), clientAuthentication: TlsClientAuthentication.none, clientSignatureAlgorithms: TlsSignatureSchemeCodeArray.create(0), clientAuthorities: ByteArrays.create(0))
+	let serverEntropy = try TlsServerEntropy.forHandshake(serverConfig) otherwise panic("the server's entropy")
+	let serverPeer = TlsX509Peer.create(ByteArrays.create(0), now: checkedAt, purpose: X509Purpose.clientAuth)
+	var server = TlsConnection.over(try TlsServerHandshake.create(serverConfig, entropy: serverEntropy, peer: serverPeer) otherwise panic("the server's handshake"))
+	let clientConfig = TlsClientConfig.create(X509VerifyHost.named("localhost"), protocols: TlsProtocolArray from [TlsProtocol.tls13], cipherSuites: TlsCipherSuiteCodeArray from [4865], groups: TlsGroupCodeArray from [29, 23], keyShareGroups: TlsGroupCodeArray from [29], signatureAlgorithms: TlsSignatureSchemeCodeArray from [1027], applicationProtocols: TlsProtocolNameArray.create(0), identity: TlsClientIdentity.anonymous)
+	let clientEntropy = try TlsClientEntropy.forHandshake(clientConfig) otherwise panic("the client's entropy")
+	let clientPeer = TlsX509Peer.create(ByteArrays from [fromHex(certificateHex)], now: checkedAt, purpose: X509Purpose.serverAuth)
+	var client = TlsConnection.over(try TlsClientHandshake.create(clientConfig, entropy: clientEntropy, peer: clientPeer, helloSource: TlsBuiltClientHello.create()) otherwise panic("the client's handshake"))
+	var exchanges = 0 as Count
+	while exchanges < 6 'exchanges'
+		var toServer = ByteArray.create(0)
+		client.takeRecords(toServer)
+		if toServer.isEmpty() then break 'exchanges'
+		exchanges = exchanges + 1
+		try server.feed(toServer) otherwise panic("the server refused the client's records")
+		var toClient = ByteArray.create(0)
+		server.takeRecords(toClient)
+		try client.feed(toClient) otherwise panic("the client refused the server's records")
+	end 'exchanges'
+	return "client {client.isEstablished()}, server {server.isEstablished()}, exchanges {exchanges}"
+end 'connects'
+
+function main() returns ExitCode
+	print("retried: {connects(TlsGroupCodeArray from [23])}\n")
+	print("shared at once: {connects(TlsGroupCodeArray from [29, 23])}\n")
+	return 0
+end 'main'

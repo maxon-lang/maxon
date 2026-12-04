@@ -68,7 +68,7 @@ type Gate
 	end 'make'
 
 	static function twice(v Num) returns Gate
-		return Gate.make(v + v)
+		return Gate.make(try v + v otherwise panic("out of range"))
 	end 'twice'
 end 'Gate'
 
@@ -95,7 +95,7 @@ type Gate
 	end 'make'
 
 	static function twice(v Num) returns Gate
-		return Gate.make(v + v)
+		return Gate.make(try v + v otherwise panic("out of range"))
 	end 'twice'
 end 'Gate'
 
@@ -146,7 +146,7 @@ type Gate
 	end 'make'
 
 	static function twice(v Num) returns Gate
-		return Gate.make(v + v)
+		return Gate.make(try v + v otherwise panic("out of range"))
 	end 'twice'
 end 'Gate'
 
@@ -177,13 +177,15 @@ type Gate
 	end 'make'
 
 	static function twice(v Num) returns Gate
-		return Gate.make(v + v)
+		return Gate.make(try v + v otherwise panic("out of range"))
 	end 'twice'
 end 'Gate'
 
 // --- file: main.maxon
 public typealias P1 = int(0 to 5)
+
 public typealias P2 = int(0 to 5)
+
 public typealias P3 = int(0 to 5)
 
 public function pad(a P1, _ P2, _ P3) returns P1
@@ -266,7 +268,7 @@ answer is the same one the headline gives.
 typealias Num = int(0 to 1000)
 
 function double(v Num) returns Num
-	return v + v
+	return try v + v otherwise panic("out of range")
 end 'double'
 
 // --- file: gate.maxon
@@ -311,7 +313,7 @@ function half(v Num) returns Num
 end 'half'
 
 function main() returns ExitCode
-	return Gate.twice(21).n
+	return gate.Gate.twice(21).n
 end 'main'
 ```
 ```maxoncstderr
@@ -336,7 +338,7 @@ end 'Scale'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return trunc(Scale.make().w)
+	return try trunc(Scale.make().w) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -349,10 +351,11 @@ skips it and the read copies it. Declared in a sibling file it is the same scala
 ```maxon
 // --- file: holder.maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 function inc(v Integer) returns Integer
-	return v + 1
+	return try v + 1 otherwise panic("out of range")
 end 'inc'
 
 type Holder
@@ -366,7 +369,7 @@ end 'Holder'
 // --- file: main.maxon
 function main() returns ExitCode
 	let f = Holder.make().op
-	return f(41)
+	return try f(41) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -384,14 +387,14 @@ type Box
 	var name as String
 
 	static function make(n String) returns Box
-		return Box{name: n}
+		return Box{name: n.clone()}
 	end 'make'
 end 'Box'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let s = Box.make("hello").name
-	return s.byteLength()
+	let s = Box.make("hello").name.clone()
+	return try s.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -422,14 +425,14 @@ type Outer
 	var inner as Inner
 
 	static function make(i Inner) returns Outer
-		return Outer{inner: i}
+		return Outer{inner: i.clone()}
 	end 'make'
 end 'Outer'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let i = Outer.make(Inner.make(3)).inner
-	return i.get()
+	let i = Outer.make(Inner.make(3)).inner.clone()
+	return try i.get() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -470,8 +473,11 @@ end 'Holder'
 
 // --- file: main.maxon
 public typealias P1 = int(0 to 5)
+
 public typealias P2 = int(0 to 5)
+
 public typealias P3 = int(0 to 5)
+
 public typealias P4 = int(0 to 5)
 
 public function pad(a P1, _ P2, _ P3, _ P4) returns P1
@@ -479,10 +485,10 @@ public function pad(a P1, _ P2, _ P3, _ P4) returns P1
 end 'pad'
 
 function main() returns ExitCode
-	let s = Holder.make().shape
+	let s = Holder.make().shape.clone()
 	match s 'check'
 		empty then return 0
-		solid(b) then return b.mass
+		solid(b) then return try b.mass as ExitCode otherwise panic("out of range")
 	end 'check'
 end 'main'
 ```
@@ -496,13 +502,14 @@ in a sibling file, whose record and buffer the box owns.
 ```maxon
 // --- file: bag.maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type Bag
 	var items as IntArray
 
 	static function make() returns Bag
-		let xs = IntArray.create(0)
+		var xs = IntArray.create(0)
 		xs.push(1)
 		return Bag{items: xs}
 	end 'make'
@@ -510,8 +517,8 @@ end 'Bag'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let xs = Bag.make().items
-	return try xs.get(0) otherwise 0
+	let xs = Bag.make().items.clone()
+	return try (try xs.get(0) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -536,7 +543,7 @@ type Bag
 	var items as IntArray
 
 	static function make() returns Bag
-		let xs = IntArray.create(0)
+		var xs = IntArray.create(0)
 		xs.push(seed())
 		return Bag{items: xs}
 	end 'make'
@@ -544,8 +551,8 @@ end 'Bag'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let xs = Bag.make().items
-	return try xs.get(0) otherwise 0
+	let xs = Bag.make().items.clone()
+	return try (try xs.get(0) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -648,7 +655,7 @@ typealias Integer = int(i64.min to i64.max)
 // --- file: main.maxon
 function main() returns ExitCode
 	let b = Bag.make()
-	return b.n
+	return try b.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -666,13 +673,14 @@ and the generic type in the other.
 type Holder uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Holder'
 
 // --- file: main.maxon
 typealias Integer = int(0 to u32.max)
+
 typealias IntHolder = Holder with Integer
 
 function main() returns ExitCode
@@ -692,8 +700,8 @@ on the interning order: its answer is the same at 0–7 padding aliases in the r
 type Holder uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{ item: item }
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Holder'
 
@@ -701,7 +709,7 @@ end 'Holder'
 typealias StrHolder = Holder with String
 
 function main() returns ExitCode
-	let s = StrHolder.create("hello").item
+	let s = StrHolder.create("hello").item.clone()
 	print(s)
 	return 0
 end 'main'

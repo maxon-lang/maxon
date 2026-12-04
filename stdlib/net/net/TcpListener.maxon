@@ -1,0 +1,92 @@
+/// TCP server networking with automatic resource cleanup.
+/// @category System
+/// TCP listening socket. Automatically closes when it goes out of scope.
+///
+/// A listener is not a connection: it has no `send` and no `readSome`, and `accept()` is the only way to get
+/// something that does. The box underneath is the same one a `TcpClient` holds.
+public type TcpListener
+	var socket as __ManagedSocket
+
+	/// Bind to a host and port and begin listening.
+	/// `port: 0` takes whichever free port the kernel gives, which `port()` reports — and is how two
+	/// programs on one machine avoid choosing the same address.
+	/// The returned TcpListener auto-closes when it goes out of scope.
+	public static function bind(host String, port NetworkPort) returns TcpListener throws NetworkError
+		let bound = try __ManagedSocket.bindListener(host.addressableBytes(), port: port) otherwise (e) 'bindErr'
+			match e 'matchBind'
+				resolveFailed then throw NetworkError.resolveFailed
+				default throws NetworkError.bindFailed
+			end 'matchBind'
+		end 'bindErr'
+		return TcpListener{socket: bound}
+	end 'bind'
+
+	/// The port this listener is bound to — the one the kernel chose when `bind` was asked for `0`.
+	///
+	/// It asks the OS rather than remembering the answer, so it reports the listener's real state rather
+	/// than a copy of it that a close could leave stale.
+	public function port() returns NetworkPort
+		let bound = try socket.boundPort() otherwise 'noPort'
+			panic("TcpListener.port: this listener is closed, so it holds no bound port to report")
+		end 'noPort'
+		return bound
+	end 'port'
+
+	/// Take the next connection, suspending this green thread on the network poller until one arrives.
+	/// The returned TcpClient owns its own socket and auto-closes when it goes out of scope.
+	/// Throws `timedOut` past the accept deadline, and `acceptInterrupted` when the OS refused one
+	/// connection and the listener can still take the next.
+	public function accept(mutates self) returns TcpClient throws NetworkError
+		let conn = try socket.accept() otherwise (e) 'acceptErr'
+			if socket.timedOut() then throw NetworkError.timedOut
+			match e 'why'
+				acceptRetriable then throw NetworkError.acceptInterrupted
+				acceptFailed or
+				closed then throw NetworkError.acceptFailed
+				resolveFailed or
+				bindFailed or
+				addressFailed then panic("TcpListener.accept: `accept` does not throw `{e.name}`")
+			end 'why'
+		end 'acceptErr'
+		return TcpClient.adopt(conn)
+	end 'accept'
+
+	/// Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`. `0` clears it.
+	/// Throws `acceptFailed` when the listener is closed.
+	public function setAcceptDeadline(mutates self, milliseconds SocketDeadlineMs) throws NetworkError
+		try socket.setReadDeadline(milliseconds) otherwise 'deadlineErr'
+			throw NetworkError.acceptFailed
+		end 'deadlineErr'
+	end 'setAcceptDeadline'
+
+	/// Explicitly stop listening and release the port.
+	/// Safe to call multiple times (idempotent).
+	/// Also called automatically when the last reference goes out of scope.
+	public function close(destructs self) throws NetworkError
+		try socket.close() otherwise (e) 'unclosed'
+			throw closeFailureOf(e)
+		end 'unclosed'
+	end 'close'
+end 'TcpListener'
+
+/// What an accept that never waits found: a connection, or none yet.
+public union AcceptAttempt
+	accepted(client TcpClient)
+	wouldBlock
+end 'AcceptAttempt'
+
+public extension TcpListener
+	/// Post `message` to its service once a connection may be waiting to be accepted: once, until it is armed again.
+	public function notifyAcceptable(mutates self, consumes message services.PostedMessage)
+		__Builtins.socketNotify(socket.word, readMode, message.registered())
+	end 'notifyAcceptable'
+
+	/// The next connection, never waiting: `wouldBlock` where none is waiting.
+	public function tryAccept(mutates self) returns AcceptAttempt throws NetworkError
+		let word = try __Builtins.socketTryAccept(socket.word) otherwise 'acceptErr'
+			throw NetworkError.acceptFailed
+		end 'acceptErr'
+		if word == 0 then return AcceptAttempt.wouldBlock
+		return AcceptAttempt.accepted(TcpClient.adopt(__ManagedSocket.ofAccepted(word)))
+	end 'tryAccept'
+end 'TcpListener'

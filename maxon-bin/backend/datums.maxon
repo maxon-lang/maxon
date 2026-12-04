@@ -1,0 +1,95 @@
+// A constant laid out in the executable's data (ir.Datum): its boxes as lowering would build them on the heap, then its
+// strings as literals are, all in one piece. Code only reads it, and every use that takes the value copies it, so nothing
+// counts, writes or frees it; the strings in it are immortal as every string of the data section is.
+
+// datumBoxBytes is the size of a box of a datum and the buffer it owns.
+function datumBoxBytes(d ir.Datum, box ir.DatumBox) returns Count
+	let words = ir.datumWordsOf(d.words, first: box.first, count: box.count)
+	return match box.shape 'shape'
+		words gives try words * wordBytes otherwise panic("backend: a constant past memory")
+		array gives try arrayHeaderBytes + words * wordBytes + box.roomBytes otherwise panic("backend: a constant past memory")
+		bytes gives try arrayHeaderBytes + alignUp(box.count * byteBytes + box.roomBytes, alignment: wordBytes) otherwise panic("backend: a constant past memory")
+	end 'shape'
+end 'datumBoxBytes'
+
+// layOutDatum writes the datum d at the end of the data as a piece of its own, and gives where its value is: its root box.
+function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
+	let at = data.startPiece(false)
+	var boxAt = project.CountList.create(0)
+	var next = at
+	for i in 0 upto d.boxes.count() 'boxes'
+		boxAt.push(next)
+		next = try next + datumBoxBytes(d, box: d.boxes.get(i)) otherwise panic("backend: a constant past memory")
+	end 'boxes'
+	var textAt = project.CountList.create(0)
+	for i in 0 upto d.texts.count() 'texts'
+		textAt.push(next)
+		next = try next + alignUp(d.texts.get(i).byteLength(), alignment: wordBytes) otherwise panic("backend: a constant past memory")
+	end 'texts'
+	for i in 0 upto d.boxes.count() 'write'
+		let box = d.boxes.get(i).clone()
+		let finish = try box.first + box.count otherwise panic("backend: a constant past memory")
+		if box.shape == ir.DatumShape.words 'words'
+			for w in box.first upto finish 'each'
+				pushDatumWord(data, d: d, w: w, boxAt: boxAt, textAt: textAt)
+			end 'each'
+			continue 'write'
+		end 'words'
+		let buffer = try (try boxAt.get(i) otherwise panic("boxAt: index out of range")) + arrayHeaderBytes otherwise panic("backend: a constant past memory")
+		pushU64(data.bytes, v: box.count)
+		pushU64(data.bytes, v: box.capacity)
+		if box.capacity == 0 'empty'
+			// An array that never grew has no buffer, as a new one on the heap has none.
+			pushU64(data.bytes, v: 0)
+		end 'empty' else 'buffer'
+			pushPointer(data, target: buffer)
+		end 'buffer'
+		if box.shape == ir.DatumShape.array 'array'
+			for w in box.first upto finish 'each'
+				pushDatumWord(data, d: d, w: w, boxAt: boxAt, textAt: textAt)
+			end 'each'
+			pushZeros(data.bytes, n: box.roomBytes)
+		end 'array' else 'bytes'
+			for w in box.first upto finish 'each'
+				data.bytes.push(try ir.bitsOfWord(d.wordAt(w).value) as Byte otherwise panic("backend: an element of a packed constant is no byte"))
+			end 'each'
+			pushZeros(data.bytes, n: box.roomBytes)
+			data.align8()
+		end 'bytes'
+	end 'write'
+	for i in 0 upto d.texts.count() 'strings'
+		data.bytes.append(d.texts.get(i).toByteArray())
+		data.align8()
+	end 'strings'
+	if data.bytes.count() != next 'size'
+		panic("backend: the constant {d.symbol} was laid out in other than the {try next - at otherwise 0} bytes it was sized at")
+	end 'size'
+	return try boxAt.get(d.root) otherwise panic("boxAt: index out of range")
+end 'layOutDatum'
+
+// pushDatumWord writes the word w of the datum: a number as it is, a string or a box as its address.
+function pushDatumWord(mutates data DataSection, d ir.Datum, w Count, boxAt project.CountList, textAt project.CountList)
+	let word = d.wordAt(w).clone()
+	match word.part 'part'
+		scalar then pushU64(data.bytes, v: ir.bitsOfWord(word.value))
+		text then pushText(data, d: d, index: try word.value as Count otherwise panic("backend: a string of a constant that is not one"), textAt: textAt)
+		box then pushPointer(data, target: try boxAt.get(try word.value as Count otherwise panic("backend: a box of a constant that is not one")) otherwise panic("boxAt: index out of range"))
+	end 'part'
+end 'pushDatumWord'
+
+// pushText writes a String of the datum's texts: the address of its bytes, which the link fills in, and its word.
+function pushText(mutates data DataSection, d ir.Datum, index Count, textAt project.CountList)
+	if holdsInline(d.textAt(index)) 'inline'
+		pushU64(data.bytes, v: ir.bitsOfWord(inlineTextWord(d.textAt(index), from: 0, count: wordBytes) as ir.Word))
+		pushU64(data.bytes, v: ir.bitsOfWord(inlineStringWord(d.textAt(index)) as ir.Word))
+		return
+	end 'inline'
+	pushPointer(data, target: try textAt.get(index) otherwise panic("textAt: index out of range"))
+	pushU64(data.bytes, v: try literalWord(d.textAt(index)) as Count otherwise panic("backend: a literal's word past a word"))
+end 'pushText'
+
+// pushPointer writes a word that the link fills in with the address of target, an offset of the data.
+function pushPointer(mutates data DataSection, target Count)
+	data.pointers.push(DataPointer.make(data.bytes.count(), target: target))
+	pushU64(data.bytes, v: 0)
+end 'pushPointer'

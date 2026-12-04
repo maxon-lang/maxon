@@ -1,0 +1,24 @@
+// The default cipher suites follow the processor, as Go's and BoringSSL's do: AES-GCM first where it has the AES instructions
+// and the carry-less product, ChaCha20 first otherwise. A server whose suites are the default with AES-GCM first serves a
+// client that puts ChaCha20 first with ChaCha20, and one that puts AES-GCM first with AES-GCM; a server given suites of its
+// own keeps their order. The lines read the same on a processor with the instructions and on one without them.
+//> first default suite fits the processor: true
+//> server follows a ChaCha20-first client: true
+//> server keeps AES-GCM for an AES-first client: true
+//> a server's own order is kept: true
+function first(suites TlsCipherSuiteCodeArray) returns TlsCipherSuiteCode
+	return try suites.get(0) otherwise panic("the suites are not empty")
+end 'first'
+
+function main() returns ExitCode
+	let hardware = aesHardwareAvailable()
+	let expected = 0x1301 as TlsCipherSuiteCode if hardware else 0x1303 as TlsCipherSuiteCode
+	print("first default suite fits the processor: {first(tlsDefaultCipherSuites()) == expected}\n")
+	let chachaFirst = TlsCipherSuiteCodeArray from [0x1303, 0x1301, 0xCCA9, 0xC02B]
+	print("server follows a ChaCha20-first client: {first(tlsServerSuiteOrder(tlsDefaultCipherSuites(), offered: chachaFirst)) == 0x1303}\n")
+	let aesFirst = TlsCipherSuiteCodeArray from [0x1301, 0x1303, 0xC02B, 0xCCA9]
+	print("server keeps AES-GCM for an AES-first client: {first(tlsServerSuiteOrder(tlsDefaultCipherSuites(), offered: aesFirst)) == expected}\n")
+	let own = TlsCipherSuiteCodeArray from [0xC02B, 0xCCA9]
+	print("a server's own order is kept: {first(tlsServerSuiteOrder(own, offered: chachaFirst)) == 0xC02B}\n")
+	return 0
+end 'main'

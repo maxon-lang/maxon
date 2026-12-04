@@ -81,7 +81,7 @@ end 'Slot'
 typealias SlotArray = Array with Slot
 
 function main() returns ExitCode
-	let arr = SlotArray.create(0)
+	var arr = SlotArray.create(0)
 	arr.push(Slot.create(1))
 	arr.push(Slot.create(2))
 	try arr.get(5) otherwise (e) 'handler'
@@ -152,14 +152,14 @@ typealias CellArray = Array with Cell
 type Chain uses T
 	export var seed as T
 
-	static function create(seed T) returns Self
-		return Self{seed: seed}
+	static function create(seed T) returns Self where T implements Copyable
+		return Self{seed: seed.clone()}
 	end 'create'
 
 	function churn(d Num) returns Num
 		print("churn\n")
 		let pad = 1
-		let arr = CellArray.create(0)
+		var arr = CellArray.create(0)
 		arr.push(Cell.init(pad))
 		let missed = try arr.get(7) otherwise Cell.init(3)
 		return try (missed.v / d) otherwise 9

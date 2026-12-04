@@ -1,0 +1,76 @@
+// The interpreter's words are ir's (ir.bitsOfWord, ir.wordOfBits and the wrapping arithmetic of maxon-bin/ir/evaluate.maxon).
+
+let maxCount = 18446744073709551615 as Count
+
+let mask32 = 4294967295 as Count
+
+// The Go generator that the schedule is drawn from, a PCG with the DXSM output (math/rand/v2). A seed names a schedule,
+// so every step is the same as Go's.
+let pcgMultiplierHigh = 2549297995355413924 as Count
+
+let pcgMultiplierLow = 4865540595714422341 as Count
+
+let pcgIncrementHigh = 6364136223846793005 as Count
+
+let pcgIncrementLow = 1442695040888963407 as Count
+
+let pcgCheapMultiplier = 0xda942042e4dd58b5 as Count
+
+// seedStream is the second word of the generator's state, fixed so that a seed alone names a schedule.
+let seedStream = 0x9e3779b97f4a7c15 as Count
+
+// coinStream is the second word of the state of the interpreter's coin (Vm.coin).
+let coinStream = 0x6a09e667f3bcc909 as Count
+
+type Rng
+	var hi as Count
+	var lo as Count
+
+	static function new(seed ir.Word) returns Rng
+		return Rng{hi: ir.bitsOfWord(seed), lo: seedStream}
+	end 'new'
+
+	static function stream(seed ir.Word, lo Count) returns Rng
+		return Rng{hi: ir.bitsOfWord(seed), lo: lo}
+	end 'stream'
+
+	function uint64(mutates self) returns Count
+		let product = ir.mulWide(lo, b: pcgMultiplierLow)
+		var h = ir.wrapAdd(ir.wrapAdd(product.hi, b: ir.wrapMul(hi, b: pcgMultiplierLow)), b: ir.wrapMul(lo, b: pcgMultiplierHigh))
+		let sum = ir.wrapAdd(product.lo, b: pcgIncrementLow)
+		var carry = 0 as Count
+		if sum < product.lo then carry = 1
+		h = ir.wrapAdd(ir.wrapAdd(h, b: pcgIncrementHigh), b: carry)
+		lo = sum
+		hi = h
+		var out = h xor (h shr 32)
+		out = ir.wrapMul(out, b: pcgCheapMultiplier)
+		out = out xor (out shr 48)
+		return ir.wrapMul(out, b: sum or 1)
+	end 'uint64'
+
+	// intN is a number from 0 up to n, which is more than 0, by the unbiased method Go uses.
+	function intN(mutates self, n Count) returns Count
+		if n == 0 then panic("interp: a draw from an empty range")
+		let below = n - 1
+		if (n and below) == 0 then return self.uint64() and below
+		var product = ir.mulWide(self.uint64(), b: n)
+		if product.lo < n 'rejectable'
+			let thresh = ((maxCount - n) + 1) mod n
+			while product.lo < thresh 'again'
+				product = ir.mulWide(self.uint64(), b: n)
+			end 'again'
+		end 'rejectable'
+		return product.hi
+	end 'intN'
+end 'Rng'
+
+// seedOf is the seed that the bits of a number name, as the command line gives one: a negative seed is its two's complement.
+export function seedOf(bits Count) returns ir.Word
+	return ir.wordOfBits(bits)
+end 'seedOf'
+
+// exitStatus is the exit code of the process that a program's exit code makes: the low 32 bits, as the system reads them.
+export function exitStatus(code ir.Word) returns ExitCode
+	return (ir.bitsOfWord(code) and mask32) as ExitCode
+end 'exitStatus'

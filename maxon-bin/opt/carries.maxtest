@@ -1,0 +1,126 @@
+// The carry pairs of a block (carries.maxon): each out goes beside its word, written before it or as a plain add, and what
+// stands between the links of a chain goes above the chain where it does not depend on it.
+
+function pairsPush(mutates f ir.IrFunction, consumes x ir.Instr) returns ir.Reg
+	let dst = x.dst
+	f.instrs.push(x)
+	return dst
+end 'pairsPush'
+
+function pairsParam(mutates f ir.IrFunction, param Count) returns ir.Reg
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	return pairsPush(f, x: ir.newLoadParam(dst, param: param))
+end 'pairsParam'
+
+function pairsZero(mutates f ir.IrFunction) returns ir.Reg
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	return pairsPush(f, x: ir.newConst(dst, value: 0))
+end 'pairsZero'
+
+function pairsCarry(mutates f ir.IrFunction, op ir.CarryOp, left ir.Reg, right ir.Reg, carryIn ir.Reg) returns ir.Reg
+	let start = try f.args.count() as ir.Reg otherwise panic("an argument past the pool")
+	f.args.push(left)
+	f.args.push(right)
+	f.args.push(carryIn)
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	return pairsPush(f, x: ir.newCarry(dst, op: op, argsStart: start, argsCount: 3 as ir.Reg))
+end 'pairsCarry'
+
+function pairsBin(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	let dst = f.newReg(ir.IrKind.kindScalar)
+	return pairsPush(f, x: ir.newBin(dst, op: op, left: left, right: right, unsigned: true, fail: ir.noBlock))
+end 'pairsBin'
+
+// pairsClose ends the function's one block, returning r, and arranges it.
+function pairsClose(mutates f ir.IrFunction, r ir.Reg) returns bool
+	f.blocks.push(ir.Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: ir.newRet(r)))
+	var pairs = CarryPairs.new()
+	return pairs.arrange(f)
+end 'pairsClose'
+
+// pairsPlace is where in f the register r is defined.
+function pairsPlace(f ir.IrFunction, r ir.Reg) returns Count
+	var k = 0 as Count
+	for x in f.instrs 'instrs'
+		if x.dst == r then return k
+		k = nextPlace(k)
+	end 'instrs'
+	panic("%{r} is defined nowhere")
+end 'pairsPlace'
+
+function expectRightAfter(f ir.IrFunction, first ir.Reg, then ir.Reg, label String)
+	if nextPlace(pairsPlace(f, r: first)) != pairsPlace(f, r: then) then panic("{label}: %{then} is not right after %{first}")
+end 'expectRightAfter'
+
+test 'a subtract written borrow first is one chain'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "subtract", paramCount: 8)
+	var a = ir.RegList.create(0)
+	var b = ir.RegList.create(0)
+	for i in 0 upto 4 'params'
+		a.push(pairsParam(f, param: i))
+		b.push(pairsParam(f, param: i + 4))
+	end 'params'
+	var borrow = pairsZero(f)
+	var borrows = ir.RegList.create(0)
+	var differences = ir.RegList.create(0)
+	for i in 0 upto 4 'limbs'
+		let left = try a.get(i) otherwise panic("a limb past the operand")
+		let right = try b.get(i) otherwise panic("a limb past the operand")
+		let out = pairsCarry(f, op: ir.CarryOp.carryBorrowOut, left: left, right: right, carryIn: borrow)
+		differences.push(pairsCarry(f, op: ir.CarryOp.carryDifference, left: left, right: right, carryIn: borrow))
+		borrows.push(out)
+		borrow = out
+	end 'limbs'
+	if not pairsClose(f, r: borrow) then panic("nothing moved")
+	for i in 0 upto 4 'pairs'
+		let difference = try differences.get(i) otherwise panic("a limb past the operand")
+		let out = try borrows.get(i) otherwise panic("a limb past the operand")
+		expectRightAfter(f, first: difference, then: out, label: "limb {i}")
+		if i < 3 then expectRightAfter(f, first: out, then: try differences.get(nextPlace(i)) otherwise panic("a limb past the operand"), label: "link {i}")
+	end 'pairs'
+	if pairsPlace(f, r: try borrows.get(0) otherwise panic("a limb past the operand")) < pairsPlace(f, r: try b.get(3) otherwise panic("a limb past the operand")) then panic("an out went above its words")
+end 'a subtract written borrow first is one chain'
+
+test 'a plain sum beside its carry is the word of the pair'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "step", paramCount: 3)
+	let x = pairsParam(f, param: 0)
+	let y = pairsParam(f, param: 1)
+	let h = pairsParam(f, param: 2)
+	let zero = pairsZero(f)
+	let carry = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: x, right: y, carryIn: zero)
+	let sum = pairsBin(f, op: ir.BinOp.binAdd, left: y, right: x)
+	let raised = pairsBin(f, op: ir.BinOp.binAdd, left: h, right: carry)
+	let result = pairsBin(f, op: ir.BinOp.binXor, left: sum, right: raised)
+	if not pairsClose(f, r: result) then panic("nothing moved")
+	expectRightAfter(f, first: sum, then: carry, label: "the pair")
+	let word = f.instrAt(pairsPlace(f, r: sum))
+	if word.op != ir.Opcode.opCarry or ir.carryOp(word) != ir.CarryOp.carrySum then panic("the sum is not a carry instruction's word")
+	let kept = f.instrAt(pairsPlace(f, r: raised))
+	if kept.op != ir.Opcode.opBin then panic("an add of a carry that pairs with nothing changed")
+end 'a plain sum beside its carry is the word of the pair'
+
+test 'what stands between links goes above the chain where it can'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "masked", paramCount: 5)
+	let d0 = pairsParam(f, param: 0)
+	let d1 = pairsParam(f, param: 1)
+	let q0 = pairsParam(f, param: 2)
+	let q1 = pairsParam(f, param: 3)
+	let mask = pairsParam(f, param: 4)
+	let zero = pairsZero(f)
+	let m0 = pairsBin(f, op: ir.BinOp.binAnd, left: q0, right: mask)
+	let c0 = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: d0, right: m0, carryIn: zero)
+	let s0 = pairsCarry(f, op: ir.CarryOp.carrySum, left: d0, right: m0, carryIn: zero)
+	let m1 = pairsBin(f, op: ir.BinOp.binAnd, left: q1, right: mask)
+	// A product of the first out stays where it is: it reads the chain.
+	let stays = pairsBin(f, op: ir.BinOp.binMul, left: c0, right: mask)
+	let c1 = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: d1, right: m1, carryIn: c0)
+	let s1 = pairsCarry(f, op: ir.CarryOp.carrySum, left: d1, right: m1, carryIn: c0)
+	let total = pairsBin(f, op: ir.BinOp.binXor, left: s0, right: s1)
+	let more = pairsBin(f, op: ir.BinOp.binXor, left: total, right: c1)
+	let result = pairsBin(f, op: ir.BinOp.binXor, left: more, right: stays)
+	if not pairsClose(f, r: result) then panic("nothing moved")
+	expectRightAfter(f, first: s0, then: c0, label: "the first pair")
+	expectRightAfter(f, first: s1, then: c1, label: "the second pair")
+	if pairsPlace(f, r: m1) > pairsPlace(f, r: s0) then panic("the masked word between the links stayed between them")
+	if pairsPlace(f, r: stays) < pairsPlace(f, r: c0) then panic("a product of the chain's out went above it")
+end 'what stands between links goes above the chain where it can'

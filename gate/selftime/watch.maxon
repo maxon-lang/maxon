@@ -1,0 +1,192 @@
+// The watch of the self compile time. A landing that measures the build of maxon-bin/ compares C2's time, which is the compiler that
+// the code generator of the landed code made, with the last rows of its own machine (the whole Host cell, never the target alone),
+// and says so when it is slower: `gate selfab` compares a landing's build with its parent's to within 1.5%, which cannot see a slow
+// drift over many landings, and this can. C2's cached rebuild after a touch in one module, the time an edit costs, is watched the
+// same way.
+
+// watchRows is how many of the machine's last rows the median is of.
+let watchRows = 5
+
+// watchMinRows is how many of them a host needs before the watch says anything: a median of one or two builds is noise.
+let watchMinRows = 3
+
+// watchPercent is how far over the median C2's time, or C2's time per thousand lines of maxon-bin/, may be before the row is marked.
+let watchPercent = 3.0
+
+// watchLinesPercent is how far from the row's line count another row's may be for the two to be compared per line: the time of a
+// build follows the size of maxon-bin/, so a row of a much smaller or larger maxon-bin/ says little of the time per line.
+let watchLinesPercent = 3.0
+
+// watchMinLineRows is how many of the last watchRows rows must have a line count within watchLinesPercent of the row's for the time
+// per line to be compared; with fewer, only C2's time is, and the row says that the per-line watch was skipped.
+let watchMinLineRows = 3
+
+// perLineSkipped is what the watch says of a row whose line count no longer matches the rows before it.
+let perLineSkipped = "line count changed, per-line watch skipped"
+
+// linesPerThousand is what the lines of maxon-bin/ are divided by for the time per thousand lines.
+let linesPerThousand = 1000.0
+
+typealias Figures = Array with FullRangeFloat
+
+// Watch is what the watch says of a new row.
+export type Watch
+	// cell is the row's Watch cell, "" when nothing rose.
+	export var cell as String
+	// words say the same in a sentence, which the landing's line carries.
+	export var words as String
+	// note is what the watch did not do, said for a row that it did not mark too: the per-line watch skipped.
+	export var note as String
+
+	static function make(consumes cell String, consumes words String, consumes note String) returns Watch
+		return Watch{cell: cell, words: words, note: note}
+	end 'make'
+
+	export function marked() returns bool
+		return cell != "" and cell != busyCell
+	end 'marked'
+
+	// text is what the landing's line and the output of `gate selftime` say of the watch: its words when the row is marked (which
+	// carry the note), the note alone when only that is to be said (a busy machine's row says why it is not compared), and nothing
+	// otherwise.
+	export function text() returns String
+		if self.marked() then return words.clone()
+		return note.clone()
+	end 'text'
+end 'Watch'
+
+// median is the middle of the values, the mean of the two in the middle for an even count. It is 0 for none.
+function median(values Figures) returns FullRangeFloat
+	if values.count() == 0 then return 0.0
+	var sorted = values.clone()
+	sorted.sort()
+	let middle = sorted.count() / 2
+	let upper = try sorted.get(middle) otherwise panic("selftime: the median of no figures")
+	if sorted.count() mod 2 == 1 then return upper
+	let lower = try sorted.get(middle - 1) otherwise panic("selftime: the median of no figures")
+	return (lower + upper) / 2.0
+end 'median'
+
+// percentOver is by how many percent the value is over the base.
+function percentOver(value FullRangeFloat, base FullRangeFloat) returns FullRangeFloat
+	return (value / base - 1.0) * 100.0
+end 'percentOver'
+
+function magnitude(x FullRangeFloat) returns FullRangeFloat
+	if x < 0.0 then return 0.0 - x
+	return x
+end 'magnitude'
+
+// Findings are the cells and words that the two comparisons add.
+type Findings
+	var cells as StringArray
+	var words as StringArray
+
+	static function none() returns Findings
+		return Findings{cells: StringArray.create(0), words: StringArray.create(0)}
+	end 'none'
+end 'Findings'
+
+// watchRecord compares the record with the last watchRows rows of its machine that have a C2 time and lines, in the order the table
+// has them, leaving out the row of the record's own commit, which the record replaces. C2's time is compared with the median of all
+// of them. The time per thousand lines is compared only with the rows whose line count is within watchLinesPercent of the record's,
+// and only when watchMinLineRows of them are: after a change of the size of maxon-bin/ the rows before it are of another size, and the
+// watch then says it skipped the per-line comparison, where C2's time is still held to its rule.
+//
+// A record measured on a busy machine is not compared: its cell is busyCell, and the rows that have it are in no history.
+//
+// The cached rebuild after a touch (the Cached column) is held to the same rule on its own: against the median of the last
+// watchRows rows of the machine that have it, once watchMinRows do. The words say which of the two rose.
+export function watchRecord(rows Rows, record Record) returns Watch
+	if record.busy != "" then return Watch.make(busyCell.clone(), words: "", note: "{busyCell}: {record.busy}; the row is compared with nothing, and no later row is compared with it")
+	var found = Findings.none()
+	var note = ""
+	var medianRows = watchC2(rows, record: record, found: found, note: note)
+	let cachedRows = watchCached(rows, record: record, found: found)
+	if medianRows == 0 then medianRows = cachedRows
+	if found.cells.count() == 0 then return Watch.make("", words: "", note: note.clone())
+	if note != "" then found.words.push(note.clone())
+	let words = "WATCH: {found.words.joined(separator: "; ")} (medians of the last {medianRows} rows of {record.host}, over {watchPercent:.0}% is marked)"
+	return Watch.make(found.cells.joined(separator: ", "), words: words, note: note.clone())
+end 'watchRecord'
+
+// History says which value of a row the machine's history is of.
+enum History
+	c2
+	cached
+end 'History'
+
+function hasValue(row Row, of History) returns bool
+	return match of 'of'
+		c2 gives row.c2 > 0.0 and row.lines > 0
+		cached gives row.cached > 0.0
+	end 'of'
+end 'hasValue'
+
+// machineHistory is the last watchRows rows of the record's machine that have the value, leaving out the row of the record's own
+// commit and the rows of a busy machine; none when fewer than watchMinRows do.
+function machineHistory(rows Rows, record Record, of History) returns Rows
+	var history = Rows.create(0)
+	for row in rows 'rows'
+		if row.host == record.host and not row.busy and hasValue(row, of: of) and not sameCommit(row.commit, b: record.commit) then history.push(row.clone())
+	end 'rows'
+	if history.count() < watchMinRows then return Rows.create(0)
+	var last = Rows.create(0)
+	for (i, row) in history.enumerated() 'last'
+		if (try i + watchRows otherwise panic("selftime: a row past the count")) >= history.count() then last.push(row.clone())
+	end 'last'
+	return last
+end 'machineHistory'
+
+// watchCached adds the cell and words of a cached rebuild over the median of the machine's last rows that have one, and gives how
+// many rows the median is of (0 when it was not compared).
+function watchCached(rows Rows, record Record, mutates found Findings) returns Count
+	if record.cached == 0 then return 0
+	let history = machineHistory(rows, record: record, of: History.cached)
+	if history.count() == 0 then return 0
+	var times = Figures.create(0)
+	for row in history 'rows'
+		times.push(row.cached)
+	end 'rows'
+	let cached = sys.milliseconds(record.cached)
+	let medianTime = median(times)
+	let rise = percentOver(cached, base: medianTime)
+	if rise > watchPercent 'rose'
+		found.cells.push("Cached +{rise:.1}%")
+		found.words.push("the cached rebuild after a touch took {cached:.0} ms, {rise:.1}% over the median {medianTime:.0} ms")
+	end 'rose'
+	return history.count()
+end 'watchCached'
+
+// watchC2 adds the cells and words of C2's time and time per thousand lines over the medians of the machine's last rows, sets the
+// note of a skipped per-line comparison and gives how many rows the median is of (0 when it was not compared).
+function watchC2(rows Rows, record Record, mutates found Findings, mutates note String) returns Count
+	if record.c2 == 0 or record.lines == 0 then return 0
+	let history = machineHistory(rows, record: record, of: History.c2)
+	if history.count() == 0 then return 0
+	var times = Figures.create(0)
+	var perThousand = Figures.create(0)
+	for row in history 'rows'
+		times.push(row.c2)
+		if magnitude(percentOver(row.lines as FullRangeFloat, base: record.lines as FullRangeFloat)) <= watchLinesPercent then perThousand.push(row.c2 / ((row.lines as FullRangeFloat) / linesPerThousand))
+	end 'rows'
+	let c2 = record.millis()
+	let perKiloline = record.millisPerThousandLines()
+	let medianTime = median(times)
+	let timeRise = percentOver(c2, base: medianTime)
+	if timeRise > watchPercent 'rose'
+		found.cells.push("C2 +{timeRise:.1}%")
+		found.words.push("C2 took {c2:.0} ms, {timeRise:.1}% over the median {medianTime:.0} ms")
+	end 'rose'
+	if perThousand.count() < watchMinLineRows 'skipped'
+		note = perLineSkipped.clone()
+		return history.count()
+	end 'skipped'
+	let medianPer = median(perThousand)
+	let perRise = percentOver(perKiloline, base: medianPer)
+	if perRise > watchPercent 'perRose'
+		found.cells.push("ms per 1000 lines +{perRise:.1}%")
+		found.words.push("C2 took {perKiloline:.1} ms per 1000 lines of maxon-bin/, {perRise:.1}% over the median {medianPer:.1} of the {perThousand.count()} rows of about this many lines")
+	end 'perRose'
+	return history.count()
+end 'watchC2'

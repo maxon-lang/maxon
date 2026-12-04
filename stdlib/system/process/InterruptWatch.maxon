@@ -1,0 +1,216 @@
+// What `__Builtins.interruptWatch` gives where the host refused an action, and what `interruptNext` gives where the deadline
+// passed first and where the coroutine was cancelled (the rows' own answers).
+let WatchRefused = -1 as FullRangeInt
+
+let NextExpired = 0 as FullRangeInt
+
+let NextCancelled = -1 as FullRangeInt
+
+// The record of a watch armed with no message.
+let NoRecord = 0 as Count
+
+// The numbers that the rows name Windows's console events by, Go's: Ctrl-C and Ctrl-Break, and the close of the console, a
+// logoff and a shutdown. `Signal.number()` gives Windows only `kill`, so the watch maps these two itself.
+let ConsoleBreakNumber = 2 as Count
+
+let ConsoleCloseNumber = 15 as Count
+
+// The numbers a set of the rows has room for, one bit of a word each.
+let SignalNumbers = 64 as Count
+
+/// The signals of an `InterruptWatch`, in the order of a set given to it, or the lowest number first in what it gives.
+/// @category System
+public typealias Signals = Array with Signal
+
+/// Why `InterruptWatch.watch` or `InterruptWatch.notify` watches nothing. `unsupported`: a signal of the set is one that this
+/// host never gives a program; on Windows that is every signal but `interrupt` (Ctrl-C and Ctrl-Break) and `terminate` (what
+/// Go's `Notify` calls SIGTERM: the close of the console always, and a logoff or a shutdown where the system delivers one to the
+/// program, which it does to a service and not to an interactive console program). `notSubscribable`: a signal of the set is
+/// `kill` or `stop`, which the system never lets a program take. The signal named is the first one refused, in the order of the
+/// set. A refused set watches nothing, and the message of a refused `notify` is dropped, never handled. It is an addition beyond
+/// maxon.
+/// @category System
+public union InterruptError implements Error
+	unsupported(signal Signal)
+	notSubscribable(signal Signal)
+end 'InterruptError'
+
+// watchNumber is the number that the rows watch a signal by on this host, or the refusal of it.
+function watchNumber(signal Signal) returns Count throws InterruptError
+	if signal == Signal.kill or signal == Signal.stop then throw InterruptError.notSubscribable(signal)
+	#if os(Windows)
+		if signal == Signal.interrupt then return ConsoleBreakNumber
+		if signal == Signal.terminate then return ConsoleCloseNumber
+		throw InterruptError.unsupported(signal)
+	#else
+		match signal.number() 'named'
+			value(figure) then return figure as Count
+			unsupported or
+			denied or
+			ended then throw InterruptError.unsupported(signal)
+		end 'named'
+	#endif
+end 'watchNumber'
+
+// maskOf is the rows' set of the signals, bit n for the host's number n. A watch of no signals is a program's mistake, which
+// would watch nothing for good and hold the hub: it panics, as Go's `Notify` would take it to mean every signal.
+function maskOf(signals Signals) returns Count throws InterruptError
+	if signals.count() == 0 then panic("InterruptWatch: a watch of no signals, which is a programming error: name the signals to watch")
+	var mask = 0 as Count
+	for signal in signals 'each'
+		let n = try watchNumber(signal)
+		mask = mask or signalBitOf(n)
+	end 'each'
+	return mask
+end 'maskOf'
+
+// signalBitOf is the bit of a signal's number n in a set of the rows.
+function signalBitOf(n Count) returns Count
+	return try (1 as Count) shl n otherwise panic("InterruptWatch: a signal's number {n} past a word")
+end 'signalBitOf'
+
+// signalOf is the signal of a number that a row gave, which is always one that the watch asked for.
+function signalOf(n Count) returns Signal
+	#if os(Windows)
+		if n == ConsoleBreakNumber then return Signal.interrupt
+		if n == ConsoleCloseNumber then return Signal.terminate
+	#else
+		let raw = try n as SignalNumber otherwise panic("InterruptWatch: the runtime gave {n}, no signal's number")
+		match Signal.fromNumber(raw) 'named'
+			value(signal) then return signal
+			unsupported or
+			denied or
+			ended then panic("InterruptWatch: the runtime gave {n}, which names no signal that a watch takes")
+		end 'named'
+	#endif
+	panic("InterruptWatch: the runtime gave {n}, which names no signal that a watch takes")
+end 'signalOf'
+
+// signalsOf is the signals of a set of the rows, the lowest number first.
+function signalsOf(set Count) returns Signals
+	var out = Signals.create(0)
+	for n in 1 upto SignalNumbers 'bits'
+		if (set and signalBitOf(n)) != 0 then out.push(signalOf(n))
+	end 'bits'
+	return out
+end 'signalsOf'
+
+/// A watch of signals, Go's `signal.Notify`: from `watch` (or `notify`) until `cancel()`, each signal of its set that comes to
+/// the process is a **pending signal of the watch** instead of the signal's default action. Ctrl-C no longer ends the program;
+/// the program reads it. `next` takes the lowest pending signal and `take` takes them all. A signal that comes again before it
+/// is taken is still one pending signal (signals coalesce, as Go's queue does), and every watch of a signal gets its own copy.
+/// The watch is linear: it has no copy and no drop, and only `cancel()` ends it, so forgetting it is E3919. A service's state
+/// that holds one implements `Ends`, and its `finish` cancels it. It is an addition beyond maxon, which handles no SIGINT,
+/// SIGTERM or SIGHUP.
+///
+/// **Waiting for a signal or other work.** The way is the notify form through a service: `InterruptAlarm` holds a watch
+/// armed with its own message and answers `whenSignalled()`, a reply that `main` keeps in its `awaitAny` array beside its
+/// work, as a `Timer` or `ProcessHandle.notifyExit` is combined. `async w.next()` is no promise of such an array: a spawn
+/// has no receiver (E2015), a coroutine that borrows the watch gives a tied promise that cannot be stored (E3212), and a
+/// linear watch is not moved into a coroutine (E2015). A program whose only wait is the signal calls `next`; a simple
+/// command-line tool with one piece of work may call `next` with a deadline in a loop and look at `promise.isComplete()`
+/// between the calls.
+///
+/// **One hub thread.** Every watch of the program shares one green thread of the runtime, the hub, which runs from the first
+/// watch to the last cancel, parked on one event entry that the handler wakes. A watch costs no thread of its own, and the
+/// handler takes no lock and allocates nothing.
+///
+/// **A watch hides a deadlock.** The hub is an event waiter, so a program whose only wait is a signal is no deadlock (no exit
+/// 92), as with an armed `Timer`; and a program that waits for something that can never come while it holds a watch waits
+/// until a signal instead of ending with exit 92. `Scheduler.quiesce()` does not return while a watch lives, whether a signal
+/// comes or not, and returns once the watch is cancelled. A watch keeps nothing alive past `main`'s return: the program exits.
+///
+/// **What a cancel gives back.** The first watch of a signal makes the runtime's handler the signal's action and keeps the
+/// action it found; the last cancel of that signal gives the found action back: the default (so the next Ctrl-C ends the
+/// program, which the second-Ctrl-C idiom relies on), or the ignore that a `nohup` start gave. On Linux and macOS a signal whose
+/// default action is to ignore it (`resume`, `windowChange`) keeps the runtime's handler after its last cancel, which drops what
+/// comes: giving such a signal its default back while it arrives can kill a process of many threads on macOS. The program cannot
+/// see the difference. A child that a watching program starts has the default action of every signal but a SIGHUP or SIGINT
+/// that nothing watches and that the program was started with ignored, which stays ignored in the child; a watched SIGHUP or
+/// SIGINT reaches the child as its default.
+///
+/// **Windows.** Only `interrupt` and `terminate` are watched. `interrupt` is Ctrl-C and Ctrl-Break, and `terminate` is what Go's
+/// `Notify` calls SIGTERM: the close of the console always, and a logoff or a shutdown where the system delivers one to the
+/// program, which it does to a service and not to an interactive console program (nor to one whose process loaded user32 or
+/// gdi32). After a close of its console the program has until the system ends it: Windows documents this as its
+/// hung-application time-out (`SPI_GETHUNGAPPTIMEOUT`, 5000 ms by default, which the system may configure differently). The
+/// library neither enforces nor measures it. A child started in a process group of its own gets no Ctrl-C, only Ctrl-Break (the
+/// system's rule: `CREATE_NEW_PROCESS_GROUP` disables Ctrl-C for the group; a watch only adds a handler and leaves that setting
+/// alone, as Go does).
+///
+/// **The second-Ctrl-C idiom.** On the first `interrupt`, `cancel()` the watch (the last of `interrupt`) and begin the graceful
+/// stop: a second Ctrl-C then ends the program at once through the default action.
+///
+/// ```
+/// var w = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on every host")
+/// _ = w.next()
+/// w.cancel()
+/// gracefulStop()
+/// ```
+/// @category System
+public type InterruptWatch is noncopyable
+	let word as FullRangeInt
+
+	// armed makes the watch of a set that maskOf gave, armed with a record or none.
+	static function armed(mask Count, record Count) returns InterruptWatch
+		let word = __Builtins.interruptWatch(mask, record)
+		if word == WatchRefused then panic("InterruptWatch: the host refused the action of a signal of the set {mask}, which it refuses for no signal that a watch takes")
+		return InterruptWatch{word: word}
+	end 'armed'
+
+	/// Watches `signals` from now until `cancel()`: each signal of the set that comes is a pending signal of this watch, for
+	/// `next` or `take`, instead of its default action. A signal named twice is watched once. Throws `notSubscribable` for `kill`
+	/// or `stop`, and `unsupported` for a signal that this host does not give a program (on Windows, all but `interrupt` and
+	/// `terminate`); nothing is watched then. A watch of no signals is a programming error, and panics.
+	public static function watch(signals Signals) returns InterruptWatch throws InterruptError
+		return armed(try maskOf(signals), record: NoRecord)
+	end 'watch'
+
+	/// Watches `signals` as `watch` does and arms the watch with `message`: the runtime posts the message to its service once, when
+	/// a signal of the set comes (at once where one is already pending). The handler of the message calls `take` to read which
+	/// signals came and `rearm` with a fresh message to be told again. No coroutine waits, and no green thread beyond the hub is
+	/// spent. Throws as `watch` does, with the message dropped, never handled; a set of no signals panics.
+	public static function notify(signals Signals, consumes message services.PostedMessage) returns InterruptWatch throws InterruptError
+		let mask = try maskOf(signals) otherwise (e) 'refused'
+			message.cancel()
+			throw e
+		end 'refused'
+		return armed(mask, record: message.registered())
+	end 'notify'
+
+	/// Parks the calling green thread until a signal of the watch is pending, takes the lowest one and gives it as
+	/// `Reading.value`; a signal already pending is given at once. It gives `ended` where `deadline` passed first, and `ended` too
+	/// where the coroutine was cancelled: a `Reading` has no cause that tells the two apart, and it never gives `unsupported` or
+	/// `denied`. Other green threads run meanwhile, and nothing polls. A deadline of 0 ms is 1 ms.
+	public function next(mutates self, deadline WaitDeadline = WaitDeadline.none) returns core.Reading with Signal
+		let n = __Builtins.interruptNext(word, waitMsOf(deadline))
+		if n == NextExpired or n == NextCancelled then return core.Reading.ended
+		let number = try n as Count otherwise panic("InterruptWatch.next: the runtime gave {n}, which is no answer of the row")
+		return core.Reading.value(signalOf(number))
+	end 'next'
+
+	/// Takes every pending signal of the watch, the lowest number first, without waiting: an empty array where none is pending.
+	public function take(mutates self) returns Signals
+		return signalsOf(self.takeSet())
+	end 'take'
+
+	// takeSet takes the pending signals of the watch as a set of the rows.
+	function takeSet(mutates self) returns Count
+		let pending = __Builtins.interruptTake(word)
+		return try pending as Count otherwise panic("InterruptWatch.take: the runtime gave {pending}, which is no set")
+	end 'takeSet'
+
+	/// Arms the watch with `message`, whatever state it is in: the message is posted at once where a signal is pending, and
+	/// otherwise when one comes. A message the watch was armed with, or one posted and not yet started, is dropped, never handled,
+	/// as a `Timer`'s `rearm` drops its last fire. A watch made by `watch` may be armed this way too.
+	public function rearm(mutates self, consumes message services.PostedMessage)
+		__Builtins.interruptRearm(word, message.registered())
+	end 'rearm'
+
+	/// Ends the watch, as Go's `Stop` does: no signal is given to it and no message posted by it after this returns, and a
+	/// message it was armed with, or posted and not started, is dropped. The last watch of a signal gives the signal its found
+	/// action back (see the type).
+	public function cancel(destructs self)
+		__Builtins.interruptCancel(word)
+	end 'cancel'
+end 'InterruptWatch'

@@ -1,0 +1,755 @@
+// InstanceSet is the instances one module needs, in the order they were found.
+export type InstanceSet
+	export var list as ast.FuncIDList
+	export var found as table.IntMap with bool
+	// lazy are the functions with a lazy parameter that the module's code calls, its own, other modules' and instances, in
+	// the order they were found: the module lowers each to copy it into its calls (README, "Lazy parameters"). expanding are
+	// those whose calls are being followed, innermost last, among which a call of one again is a recursion.
+	export var lazy as ast.FuncIDList
+	export var expanding as ast.FuncIDList
+
+	export static function new() returns InstanceSet
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), lazy: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0)}
+	end 'new'
+
+	// hasLazy is whether the module found the function with a lazy parameter f.
+	export function hasLazy(f ast.FuncID) returns bool
+		for i in 0 upto lazy.count() 'each'
+			if lazy.get(i) == f then return true
+		end 'each'
+		return false
+	end 'hasLazy'
+
+	// isExpanding is whether the calls of f are being followed.
+	function isExpanding(f ast.FuncID) returns bool
+		for i in 0 upto expanding.count() 'each'
+			if expanding.get(i) == f then return true
+		end 'each'
+		return false
+	end 'isExpanding'
+
+	// add notes an instance as found.
+	export function add(mutates self, instance ast.FuncID)
+		found.insert(instance as Count, value: true)
+		list.push(instance)
+	end 'add'
+
+	// has is whether the module found the instance. A module that lowers a call of an instance it did not find would
+	// depend on another module having made it, so lowering refuses it.
+	export function has(instance ast.FuncID) returns bool
+		return found.has(instance as Count)
+	end 'has'
+end 'InstanceSet'
+
+// typeDepth is how deeply instances nest in t: a parameter or a plain type is 0, and Box with (Box with Count) is 2. A body
+// that calls itself with a growing type argument has no end, which a limit on the depth finds.
+export function typeDepth(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
+	let n = ast.typeEntry(tt, reads: reads, t: t).typeArgs.count()
+	if n == 0 then return 0
+	var deepest = 0 as Count
+	for i in 0 upto n 'args'
+		let d = typeDepth(tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: t).typeArgAt(i))
+		if d > deepest then deepest = d
+	end 'args'
+	return succ(deepest)
+end 'typeDepth'
+
+// applyAll is the list with every type replaced by its argument, where the parameters are bound.
+function applyAll(mutates tt ast.TypeSlot, reads ast.TypeTable, ts ast.TypeIDList, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeIDList
+	var out = ast.TypeIDList.create(0)
+	for i in 0 upto ts.count() 'each'
+		out.push(ast.substituteType(tt, reads: reads, t: ts.get(i), params: params, args: args))
+	end 'each'
+	return out
+end 'applyAll'
+
+// resolveCall is the function a call runs once the type parameters of the code it is in are bound: the target itself, or
+// the instance of a generic one, or for a call through a bound the method of the type that stands in for the parameter.
+// bindWitnesses are the conformances that the code around the call was given. It is none after it refused an instance
+// whose conformance the module of the call does not see.
+export function resolveCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	return resolveTarget(p, ms: ms, module: module, site: node, receiver: ast.callReceiver(p.moduleAt(ast.modIndex(module)).tree, e: node, kind: info.kind), info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+end 'resolveCall'
+
+// resolveTarget is resolveCall for a call at site whose object is already known.
+export function resolveTarget(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, receiver ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	if info.kind == ast.CallKind.callFunction or info.kind == ast.CallKind.callStatic or info.kind == ast.CallKind.callMethod or info.kind == ast.CallKind.callSend 'direct'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics.count() == 0 'plain'
+			return Option.some(info.fn)
+		end 'plain'
+		if not requireErasable(p, ms: ms, module: module, site: site, info: info, errs: errs) then return Option.none
+		let args = applyAll(ms.types, reads: p.types, ts: info.typeArgs, params: bindParams, args: bindArgs)
+		return instantiateWith(p, ms: ms, module: module, site: site, origin: info.fn, written: info.typeArgs, args: args, enclosing: bindWitnesses, errs: errs)
+	end 'direct'
+	if info.kind == ast.CallKind.callBound 'bound'
+		// A frozen receiver lends its contents, so the method is the one of the type it holds. The receiver's type is the
+		// call's, since a for's calls of the protocol have no receiver written.
+		let received = ast.substituteType(ms.types, reads: p.types, t: info.receiverTy, params: bindParams, args: bindArgs)
+		let recv = ast.contentType(ms.types, reads: p.types, t: received)
+		let origin = ast.typeEntry(ms.types, reads: p.types, t: recv).effectiveOrigin()
+		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).name.clone()
+		if ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name).isSome() 'own'
+			return witnessFor(p, ms: ms, module: module, site: site, recv: recv, name: name, conformance: module, errs: errs)
+		end 'own'
+		let param = ast.contentType(ms.types, reads: p.types, t: info.receiverTy)
+		let conformance = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: param, iface: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy)
+		return witnessFor(p, ms: ms, module: module, site: site, recv: recv, name: name, conformance: conformance, errs: errs)
+	end 'bound'
+	panic("call kind {info.kind.name} has no function to resolve")
+end 'resolveTarget'
+
+// requireErasable refuses a call at site that leaves a type parameter of a generic type erased (check.inferRest) where the
+// static it calls reads one: its signature or the code of its body, its closures included, has a value of a type that a type
+// parameter builds, or it calls code over one that does. Such a static needs the layout that no instance gives it, as maxon
+// refuses one that needs a layout descriptor which the bare base cannot hand it (E3162). A call that erases nothing passes.
+function requireErasable(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, mutates errs diag.ErrorList) returns bool
+	var erased = ast.noType
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics)
+	for i in 0 upto info.typeArgs.count() 'args'
+		if info.typeArgs.get(i) == p.builtins.erasedTy and erased == ast.noType then erased = try generics.get(i) otherwise panic("generics: index out of range")
+	end 'args'
+	if erased == ast.noType then return true
+	var seen = ast.FuncIDList.create(0)
+	if not readsTypeParams(p, ms: ms, fn: info.fn, seen: seen) then return true
+	let owner = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).ownerTy)
+	let base = ast.typeName(ms.types, reads: p.types, t: owner)
+	let param = ast.typeName(ms.types, reads: p.types, t: erased)
+	let callee = "{base}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name}"
+	pushInstanceError(p, module: module, site: site, code: diag.errBareGenericSubjectUnbound, message: "'{base}' is named without type arguments and nothing binds its parameter '{param}', so '{callee}' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument", errs: errs)
+	return false
+end 'requireErasable'
+
+// readsTypeParams is whether the generic function fn reads a type parameter (requireErasable): its parameters or result name
+// one, a node of its declaration has a type that one builds, or it calls through a bound, a built-in at such a type, or a
+// generic function that reads one. seen are the functions already asked, each of which is taken to read none again.
+function readsTypeParams(p ast.Project, ms ast.ModuleState, fn ast.FuncID, mutates seen ast.FuncIDList) returns bool
+	if seen.contains(fn) then return false
+	seen.push(fn)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
+	if ast.mentionsTypeParam(ms.types, reads: p.types, t: entry.retTy) then return true
+	for t in entry.paramTypes 'params'
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return true
+	end 'params'
+	if entry.endNode == 0 then panic("ir: '{entry.name}' is called with an erased type argument and has no declaration to judge")
+	let index = ast.modIndex(entry.module)
+	for n in (entry.nodeID as Count) upto succ(entry.endNode as Count) 'nodes'
+		let t = p.typingAt(index).types.at(n)
+		if t != ast.noType and ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return true
+	end 'nodes'
+	var slot as Count
+	if not p.typingAt(index).funcUses.find(entry.nodeID as Count, slot: slot) then return false
+	for site in p.typingAt(index).funcUses.valueAt(slot) 'uses'
+		if not p.typingAt(index).calls.has(site as Count) then continue 'uses'
+		let info = callInfoAt(p, module: entry.module, node: site)
+		if info.kind == ast.CallKind.callBound then return true
+		var overParams = false
+		for a in info.typeArgs 'typeArgs'
+			if ast.mentionsTypeParam(ms.types, reads: p.types, t: a) then overParams = true
+		end 'typeArgs'
+		if not overParams then continue 'uses'
+		if info.intrinsic != ast.Intrinsic.intrNone or info.fn == ast.noFunc then return true
+		if readsTypeParams(p, ms: ms, fn: info.fn, seen: seen) then return true
+	end 'uses'
+	return false
+end 'readsTypeParams'
+
+// logSinkWriter is the method that a call of __LogSink.write at site calls on its writer, at the type arguments the code of the
+// call is bound to: the writer type's own write (check.checkLogSinkWriteArgs held it to the sink's signature, or its bound
+// did), at its instance where the type is generic. A type parameter bound to a type that is no record is refused here, as the
+// check refuses such a type where it is written, and gives none.
+export function logSinkWriter(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	let written = try info.typeArgs.get(0) otherwise panic("a log sink's write has no writer type")
+	let writer = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
+	if ast.typeKind(ms.types, reads: p.types, t: writer) != ast.TypeKind.record 'notRecord'
+		pushInstanceError(p, module: module, site: site, code: diag.errLogWriterSignature, message: ast.logWriterText(ast.typeName(ms.types, reads: p.types, t: writer)), errs: errs)
+		return Option.none
+	end 'notRecord'
+	return witnessFor(p, ms: ms, module: module, site: site, recv: writer, name: ast.logWriteMethod, conformance: module, errs: errs)
+end 'logSinkWriter'
+
+// witnessFor is the method of that name that meets a requirement for the type recv: the type's own, or else the one that
+// an extension of the type adds where the module of the conformance sees it, as an instance for a generic type's
+// arguments, or else the instance for recv of the one that an extension of an interface it implements adds there.
+function witnessFor(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, recv ast.TypeID, name String, conformance diag.ModuleID, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: recv).effectiveOrigin()
+	match consumes ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name) 'found'
+		some(method) then return ownWitness(p, ms: ms, module: module, site: site, method: method, recv: recv, conformance: conformance, errs: errs)
+		none then break
+	end 'found'
+	// A built-in method of String meets a requirement as it is: a call through the bound lowers it in place
+	// (lowerBuiltinWitness).
+	if ast.hasPrimitiveMethods(p.builtins, t: recv) 'primitive'
+		match ast.primitiveMethod(p.builtins, t: recv, name: name) 'builtin'
+			some(fid) then return Option.some(fid)
+			none then break
+		end 'builtin'
+	end 'primitive'
+	let key = ast.extensionKey(p, ms: ms, t: recv)
+	if key.isSome() 'extensions'
+		match consumes ast.extensionMethod(p, ms: ms, from: conformance, owner: key.unwrap(), name: name) 'ofType'
+			found(fid) then return instantiateMethod(p, ms: ms, module: module, site: site, method: fid, recv: recv, errs: errs)
+			absent then break
+			ambiguous(_, _) then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has two methods '{name}'")
+		end 'ofType'
+	end 'extensions'
+	let have = ast.seenInterfaces(p, ms: ms, from: conformance, t: recv)
+	match consumes ast.interfaceExtensionMethod(p, ms: ms, from: conformance, have: have, name: name) 'ofInterface'
+		found(fid) then return instantiateExtension(p, ms: ms, module: module, site: site, method: fid, recv: recv, have: have, errs: errs)
+		absent then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has no method '{name}'")
+		ambiguous(_, _) then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has two methods '{name}'")
+	end 'ofInterface'
+end 'witnessFor'
+
+// ownWitness is the method of the type recv's own that meets a requirement: a built-in one of a built-in generic type (an
+// Array's equals) as it is, since a call through the bound lowers it in place (lowerBuiltinWitness), but for an array's
+// equals that the library's elementwise method is instead (ast.runsBuiltin), and any other at its instance for recv.
+function ownWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, recv ast.TypeID, conformance diag.ModuleID, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	if not ast.runsBuiltin(p, ms: ms, t: recv, fid: method) 'library'
+		let name = ast.elementwiseMethod(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic)
+		match consumes ast.extensionMethod(p, ms: ms, from: conformance, owner: ast.extensionKey(p, ms: ms, t: recv).unwrap(), name: name) 'elementwise'
+			found(fid) then return instantiateMethod(p, ms: ms, module: module, site: site, method: fid, recv: recv, errs: errs)
+			absent then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has no method '{name}'")
+			ambiguous(_, _) then panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has two methods '{name}'")
+		end 'elementwise'
+	end 'library'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone 'builtIn'
+		return Option.some(method)
+	end 'builtIn'
+	return instantiateMethod(p, ms: ms, module: module, site: site, method: method, recv: recv, errs: errs)
+end 'ownWitness'
+
+// instantiateExtension is the instance for the type recv, which implements the interfaces have, of a method that an
+// extension of an interface adds.
+function instantiateExtension(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, recv ast.TypeID, have ast.TypeIDList, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	let args = match consumes ast.interfaceExtensionArgs(p, ms: ms, recv: recv, have: have, fid: method) 'bound'
+		some(a) gives a
+		none gives panic("ir: a call of an interface extension's method on a conformance that binds none of its associated types was checked")
+	end 'bound'
+	return instantiateWith(p, ms: ms, module: module, site: site, origin: method, written: args, args: args, enclosing: ast.WitnessList.create(0), errs: errs)
+end 'instantiateExtension'
+
+// passedWitness is the module of the conformance that the code around a call was given for its type parameter param to an
+// interface that is iface or extends it.
+function passedWitness(p ast.Project, ms ast.ModuleState, enclosing ast.WitnessList, param ast.TypeID, iface ast.TypeID) returns diag.ModuleID
+	let want = ast.originOf(ms.types, reads: p.types, t: iface)
+	for i in 0 upto enclosing.count() 'each'
+		if enclosing.get(i).paramTy == param and ast.reachesInterface(ms.types, reads: p.types, have: enclosing.get(i).ifaceTy, want: want) 'hit'
+			return enclosing.get(i).module
+		end 'hit'
+	end 'each'
+	panic("no conformance was given for {ast.typeName(ms.types, reads: p.types, t: param)} implements {ast.typeName(ms.types, reads: p.types, t: iface)}")
+end 'passedWitness'
+
+// instantiateWith is the instance of the generic origin at args, given a conformance for each of its bounds: where the call
+// wrote a type parameter of the code around it (written), the conformance that code was given travels on, and for any other
+// type argument it is the one that the module of the call sees. It is none after it refused a conformance the module does
+// not see, or sees twice.
+function instantiateWith(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	let slots = ast.boundSlots(p, ms: ms, fn: origin)
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
+	var witnesses = ast.WitnessList.create(0)
+	for i in 0 upto slots.count() 'slots'
+		let gi = indexOfParam(generics, param: slots.get(i).paramTy)
+		// An erased argument is never read (requireErasable), so no call goes through its bounds.
+		if (try args.get(gi) otherwise panic("args: index out of range")) == p.builtins.erasedTy then continue 'slots'
+		let declared = slots.get(i).ifaceTy
+		if ast.typeKind(ms.types, reads: p.types, t: try written.get(gi) otherwise panic("written: index out of range")) == ast.TypeKind.typeParam 'passed'
+			let passedIface = ast.substituteType(ms.types, reads: p.types, t: declared, params: generics, args: written)
+			witnesses.push(ast.Witness.make(slots.get(i).paramTy, ifaceTy: declared, module: passedWitness(p, ms: ms, enclosing: enclosing, param: try written.get(gi) otherwise panic("written: index out of range"), iface: passedIface)))
+			continue 'slots'
+		end 'passed'
+		let iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: generics, args: args)
+		if standsForInterface(p, ms: ms, t: try args.get(gi) otherwise panic("args: index out of range")) 'interfaceValue'
+			// A value of the interface meets the bound by its own table, which every call through the bound uses.
+			witnesses.push(ast.Witness.make(slots.get(i).paramTy, ifaceTy: declared, module: ast.declaringModuleIn(ms.types, reads: p.types, t: try args.get(gi) otherwise panic("args: index out of range"))))
+			continue 'slots'
+		end 'interfaceValue'
+		let argName = ast.typeName(ms.types, reads: p.types, t: try args.get(gi) otherwise panic("args: index out of range"))
+		let ifaceName = ast.typeName(ms.types, reads: p.types, t: iface)
+		let mark = errs.count()
+		// A frozen value meets a bound by the conformance of the type it holds (check.requireConforms).
+		match consumes ast.conformanceSource(p, ms: ms, from: module, t: ast.contentType(ms.types, reads: p.types, t: try args.get(gi) otherwise panic("args: index out of range")), iface: iface) 'source'
+			found(c) then witnesses.push(ast.Witness.make(slots.get(i).paramTy, ifaceTy: declared, module: c.module))
+			ambiguous(first, second) then pushInstanceError(p, module: module, site: site, code: diag.errAmbiguousConformance, message: ast.ambiguousConformanceText(p, from: module, typeName: argName, ifaceName: ifaceName, first: first, second: second), errs: errs)
+			absent then pushInstanceError(p, module: module, site: site, code: diag.errBoundNotMet, message: "'{argName}' must implement {ifaceName} for '{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)}', but {ast.describeModule(p, modID: module)}, which makes this call, sees no declaration that says so: declare 'extension {argName} implements {ifaceName}' in it or in a module it names", errs: errs)
+		end 'source'
+		if errs.count() > mark then return Option.none
+	end 'slots'
+	if not requireOneConformance(p, ms: ms, module: module, site: site, origin: origin, args: args, witnesses: witnesses, errs: errs) 'diamond'
+		return Option.none
+	end 'diamond'
+	return Option.some(ast.instantiateFunc(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, origin: origin, args: args, witnesses: witnesses))
+end 'instantiateWith'
+
+// requireOneConformance refuses two bounds of one type parameter that both extend an interface where the type argument
+// meets them by conformances of two modules: a call of a method of that interface through the bounds would find the
+// methods each of those modules sees, and no order chooses between them.
+function requireOneConformance(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, args ast.TypeIDList, witnesses ast.WitnessList, mutates errs diag.ErrorList) returns bool
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
+	for i in 0 upto witnesses.count() 'later'
+		for j in 0 upto i 'earlier'
+			let a = witnesses.get(j).clone()
+			let b = witnesses.get(i).clone()
+			if a.paramTy == b.paramTy and a.module != b.module and sharesInterface(ms.types, reads: p.types, a: a.ifaceTy, b: b.ifaceTy) 'diamond'
+				let argName = ast.typeName(ms.types, reads: p.types, t: try args.get(indexOfParam(generics, param: a.paramTy)) otherwise panic("args: index out of range"))
+				let message = "'{argName}' meets the bounds {ast.typeName(ms.types, reads: p.types, t: a.ifaceTy)} and {ast.typeName(ms.types, reads: p.types, t: b.ifaceTy)} of '{ast.typeName(ms.types, reads: p.types, t: a.paramTy)}' in '{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)}' by conformances of two modules, {ast.describeModule(p, modID: a.module)} and {ast.describeModule(p, modID: b.module)}, and both bounds extend one interface, whose methods each of them gives: declare both conformances in one module"
+				pushInstanceError(p, module: module, site: site, code: diag.errAmbiguousConformance, message: message, errs: errs)
+				return false
+			end 'diamond'
+		end 'earlier'
+	end 'later'
+	return true
+end 'requireOneConformance'
+
+// sharesInterface is whether the interfaces a and b are, or extend, one interface.
+function sharesInterface(tt ast.TypeSlot, reads ast.TypeTable, a ast.TypeID, b ast.TypeID) returns bool
+	let origin = ast.typeEntry(tt, reads: reads, t: a).effectiveOrigin()
+	if ast.reachesInterface(tt, reads: reads, have: b, want: origin) then return true
+	for conform in ast.typeEntry(tt, reads: reads, t: origin).conforms 'parents'
+		if sharesInterface(tt, reads: reads, a: conform, b: b) then return true
+	end 'parents'
+	return false
+end 'sharesInterface'
+
+function pushInstanceError(p ast.Project, module diag.ModuleID, site ast.NodeID, consumes code String, consumes message String, mutates errs diag.ErrorList)
+	diag.pushSiteError(errs, code: code, message: message, module: module, offset: p.moduleAt(ast.modIndex(module)).tree.reportStartOf(site))
+end 'pushInstanceError'
+
+// indexOfParam is where the type parameter param is among the generics of a function.
+function indexOfParam(generics ast.TypeIDList, param ast.TypeID) returns Count
+	for i in 0 upto generics.count() 'each'
+		if generics.get(i) == param then return i
+	end 'each'
+	panic("a bound names a type parameter its function does not have")
+end 'indexOfParam'
+
+// instantiateMethod is a method of the type recv: itself, or for one of a generic type the instance for the type's
+// arguments, with the conformances that the module of the call sees.
+function instantiateMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, recv ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics.count() == 0 then return Option.some(method)
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: recv).typeArgs)
+	return instantiateWith(p, ms: ms, module: module, site: site, origin: method, written: args, args: args, enclosing: ast.WitnessList.create(0), errs: errs)
+end 'instantiateMethod'
+
+// visitUses finds the instances that the calls a function records need, a for's calls of the iteration protocol among them,
+// with the type parameters of the code bound and the conformances it was given.
+function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).nodeID
+	var recorded = ast.NodeIDList.create(0)
+	var recordedSlot as Count
+	if p.typingAt(ast.modIndex(module)).funcUses.find(node as Count, slot: recordedSlot) 'foundRecorded'
+		let list = p.typingAt(ast.modIndex(module)).funcUses.valueAt(recordedSlot)
+		recorded = list.clone()
+	end 'foundRecorded'
+	return visitSites(p, ms: ms, module: module, recorded: recorded, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+end 'visitUses'
+
+// visitSites finds the instances that the uses recorded at the sites of a module need. A site that reads a constant of
+// another module stands for the calls of the constant's value, which is built where it is read: they are nodes of that
+// module, and their instances are found there, as lowering makes them there (exprIn), with no type parameter bound, since
+// a constant's value names none.
+function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, recorded ast.NodeIDList, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto recorded.count() 'each'
+		let site = recorded.get(i)
+		if not visitConstant(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepConstant'
+			return false
+		end 'deepConstant'
+		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.forStmt 'loop'
+			let calls = iterationInfoAt(p, module: module, node: site).calls()
+			for j in 0 upto calls.count() 'calls'
+				if dispatchedInterface(p, ms: ms, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
+					continue 'calls'
+				end 'dispatched'
+				let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+				if not noteInstance(p, ms: ms, module: module, site: site, target: target, found: found, errs: errs) 'deepLoop'
+					return false
+				end 'deepLoop'
+			end 'calls'
+			continue 'each'
+		end 'loop'
+		if p.typingAt(ast.modIndex(module)).hooks.has(site as Count) 'hook'
+			// The part is recorded for its own call, if it is one, and again for the call its interpolation makes.
+			let hook = hookInfoAt(p, module: module, node: site)
+			if dispatchedInterface(p, ms: ms, info: hook, bindParams: bindParams, bindArgs: bindArgs) == ast.noType 'static'
+				let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: hook, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+				if not noteInstance(p, ms: ms, module: module, site: site, target: target, found: found, errs: errs) 'deepHook'
+					return false
+				end 'deepHook'
+			end 'static'
+		end 'hook'
+		let boxed = ast.boxedTo(p.typingAt(ast.modIndex(module)), node: site)
+		let boxedTy = ast.substituteType(ms.types, reads: p.types, t: boxedSource(p, ms: ms, module: module, node: site), params: bindParams, args: bindArgs)
+		if boxed != ast.noType and not standsForInterface(p, ms: ms, t: boxedTy) 'box'
+			requireBoxCrossing(p, ms: ms, module: module, site: site, iface: boxed, written: boxedSource(p, ms: ms, module: module, node: site), t: boxedTy, errs: errs)
+			if not requireFrozenHeld(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, errs: errs) then return false
+			if not noteTable(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepTable'
+				return false
+			end 'deepTable'
+		end 'box'
+		if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then continue 'each'
+		let info = callInfoAt(p, module: module, node: site)
+		if not visitDefaults(p, ms: ms, module: module, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepDefault'
+			return false
+		end 'deepDefault'
+		if info.intrinsic == ast.Intrinsic.intrFreeze 'shared'
+			requireShareable(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+			continue 'each'
+		end 'shared'
+		if not runsFunction(info.kind) then continue 'each'
+		if witnessInterface(p, ms: ms, module: module, receiver: ast.callReceiver(p.moduleAt(ast.modIndex(module)).tree, e: site, kind: info.kind), info: info, bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
+			continue 'each'
+		end 'dispatched'
+		if info.kind == ast.CallKind.callSend and not ast.isInterfaceHandle(ms.types, reads: p.types, t: info.receiverTy) and not notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, found: found, errs: errs) 'deepPolicy'
+			return false
+		end 'deepPolicy'
+		// A custom log sink's write calls its writer's write directly, whose instance it needs.
+		if info.intrinsic == ast.Intrinsic.intrLogSinkWrite 'logSink'
+			let writer = logSinkWriter(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+			if not noteInstance(p, ms: ms, module: module, site: site, target: writer, found: found, errs: errs) then return false
+			continue 'each'
+		end 'logSink'
+		// A built-in is lowered in place and has no instance; its call is at a recorded site only for another use of the
+		// node, as an interpolated part whose own call is one is recorded for the call its interpolation makes.
+		if info.intrinsic != ast.Intrinsic.intrNone then continue 'each'
+		if not requireSpawnCrossing(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs) then return false
+		let target = resolveCall(p, ms: ms, module: module, node: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+		if not noteInstance(p, ms: ms, module: module, site: site, target: target, found: found, errs: errs) 'deep'
+			return false
+		end 'deep'
+	end 'each'
+	return true
+end 'visitSites'
+
+// requireSpawnCrossing judges a spawn at site in generic code, whose factory's call names the type parameters of that code,
+// at the instance of the service the code's bindings start (Q6): what the factory takes and what the messages carry there,
+// which the check left to the instance (check.requireInstanceCrossing). It is false where it refused one, at the spawn. A
+// factory of a service is called by a spawn alone (E3972).
+function requireSpawnCrossing(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList) returns bool
+	if info.kind != ast.CallKind.callStatic or bindParams.count() == 0 then return true
+	let factory = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).clone()
+	if not factory.isStatic or factory.ownerTy == ast.noType then return true
+	let origin = ast.originOf(ms.types, reads: p.types, t: factory.ownerTy)
+	if not ast.typeEntry(ms.types, reads: p.types, t: origin).isService or ast.originOf(ms.types, reads: p.types, t: factory.retTy) != origin then return true
+	var written = false
+	for arg in info.typeArgs 'args'
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: arg) then written = true
+	end 'args'
+	if not written then return true
+	let mark = errs.count()
+	for spec in info.paramSpecs 'specs'
+		if not ast.mentionsTypeParam(ms.types, reads: p.types, t: spec.ty) then continue 'specs'
+		let at = ast.substituteType(ms.types, reads: p.types, t: spec.ty, params: bindParams, args: bindArgs)
+		let why = ast.unsendableToService(ms.types, reads: p.types, t: at)
+		if why != "" then pushInstanceError(p, module: module, site: site, code: diag.errNotSendable, message: ast.paramCrossingText(spec.name, what: "the factory '{factory.name}'", typeName: ast.typeName(ms.types, reads: p.types, t: at), why: why), errs: errs)
+	end 'specs'
+	let count = ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count()
+	var stateArgs = ast.TypeIDList.create(0)
+	for i in 0 upto count 'state'
+		stateArgs.push(ast.substituteType(ms.types, reads: p.types, t: info.typeArgAt(i), params: bindParams, args: bindArgs))
+	end 'state'
+	let state = ast.instantiateType(ms.types, reads: p.types, origin: origin, args: stateArgs)
+	for refusal in ast.instanceCrossings(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state) 'refusals'
+		pushInstanceError(p, module: module, site: site, code: refusal.code.clone(), message: refusal.message.clone(), errs: errs)
+	end 'refusals'
+	return errs.count() == mark
+end 'requireSpawnCrossing'
+
+// visitConstant follows a site that reads a constant of another module, or one that is one for each instance of its generic
+// type read through an instance, to the uses of the constant's value, and says whether the instances they need are
+// finite: an instance's read binds the type's parameters to its arguments, as the reader's bindings give them. Any other
+// site has none of its own here.
+function visitConstant(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	if not p.typingAt(ast.modIndex(module)).names.has(site as Count) then return true
+	let info = (try p.typingAt(ast.modIndex(module)).names.get(site as Count) otherwise panic("table: no value was recorded for the key"))
+	if info.kind != ast.NameKind.nameConst or info.decl.module == diag.stdlibID then return true
+	let instance = p.typingAt(ast.modIndex(module)).staticInstances.copied(site as Count)
+	if info.decl.module == module and not instance.isSome() then return true
+	let ref = info.decl.clone()
+	let owner = ref.module
+	let calls = try p.typingAt(ast.modIndex(owner)).fieldUses.get(ast.constValueNode(p, ref: ref) as Count) otherwise return true
+	if instance.isSome() 'perInstance'
+		let origin = ast.declConst(p, ms: ms, ref: ref).unwrap().instanceOf
+		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams)
+		let written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance.unwrap()).typeArgs)
+		let args = applyAll(ms.types, reads: p.types, ts: written, params: bindParams, args: bindArgs)
+		return visitSites(p, ms: ms, module: owner, recorded: calls, bindParams: params, bindArgs: args, bindWitnesses: bindWitnesses, found: found, errs: errs)
+	end 'perInstance'
+	let unbound = ast.TypeIDList.create(0)
+	return visitSites(p, ms: ms, module: owner, recorded: calls, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
+end 'visitConstant'
+
+// visitDefaults follows the defaults of the parameters that a call leaves out to the uses of each, in the module that
+// declares the function, with its type parameters bound to the call's type arguments, as lowerDefault lowers them there.
+function visitDefaults(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto info.ordered.count() 'each'
+		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 then continue 'each'
+		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
+		if owner == diag.stdlibID then continue 'each'
+		var calls = ast.NodeIDList.create(0)
+		let list = try p.typingAt(ast.modIndex(owner)).fieldUses.get(info.paramSpecAt(i).defaultExpr as Count) otherwise continue 'each'
+		calls = list.clone()
+		let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics)
+		let args = applyAll(ms.types, reads: p.types, ts: info.typeArgs, params: bindParams, args: bindArgs)
+		if not visitSites(p, ms: ms, module: owner, recorded: calls, bindParams: params, bindArgs: args, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deep'
+			return false
+		end 'deep'
+	end 'each'
+	return true
+end 'visitDefaults'
+
+// requireShareable refuses, in an instance of generic code, the value that a freeze at site is given when it
+// cannot cross between threads at the instance's type arguments: the check judged every other such value where it was
+// written (check.requireShareable).
+function requireShareable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList)
+	let arg = info.orderedAt(0)
+	let t = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: arg), params: bindParams, args: bindArgs)
+	let why = ast.unsendable(ms.types, reads: p.types, t: t)
+	if why != "" 'refused'
+		let name = ast.typeName(ms.types, reads: p.types, t: t)
+		pushInstanceError(p, module: module, site: arg, code: diag.errValueNotShareable, message: ast.sharedCrossingText(name, why: why), errs: errs)
+	end 'refused'
+end 'requireShareable'
+
+// requireBoxCrossing refuses, in an instance of generic code, a value put in an interface value at site that cannot cross
+// between threads at the instance's type arguments, which an interface value does whole: the check judged every other box
+// where it was written (check.boxInto). t is the type the value has at the instance, written the type it is written with.
+function requireBoxCrossing(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, iface ast.TypeID, written ast.TypeID, t ast.TypeID, mutates errs diag.ErrorList)
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then return
+	let why = ast.unsendable(ms.types, reads: p.types, t: t)
+	if why != "" 'refused'
+		let name = ast.typeName(ms.types, reads: p.types, t: t)
+		let ifaceName = ast.typeName(ms.types, reads: p.types, t: iface)
+		pushInstanceError(p, module: module, site: site, code: ast.boxRefusalCode(why), message: ast.boxCrossingText(name, iface: ifaceName, why: why), errs: errs)
+	end 'refused'
+end 'requireBoxCrossing'
+
+// runsFunction is whether a call of the kind runs a function that can be an instance. A site is recorded for a use that
+// is not the call itself, such as the value that is put in an interface value, which can be a union case or a copy.
+function runsFunction(kind ast.CallKind) returns bool
+	return match kind 'k'
+		callFunction gives true
+		callMethod gives true
+		callStatic gives true
+		callBound gives true
+		callUnionCtor gives false
+		callPrint gives false
+		callPrintError gives false
+		callCopy gives false
+		callValue gives false
+		callSend gives true
+		callUnresolved panic("a call was recorded as a use before the check resolved it")
+	end 'k'
+end 'runsFunction'
+
+// requireFrozenHeld refuses a frozen value that an instance of generic code puts in an interface value that owns it, where
+// its type parameter stands for a frozen value, as check.frozenHoldable does where the type is known: the box holds the
+// frozen value and its table runs each requirement on the contents, so every requirement must read its receiver, and a
+// frozen String is not held. It is false after it refused one.
+function requireFrozenHeld(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, iface ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList) returns bool
+	let applied = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: site), params: bindParams, args: bindArgs)
+	if ast.typeKind(ms.types, reads: p.types, t: applied) != ast.TypeKind.builtinFrozen or not isConsumed(p, module: module, node: site) then return true
+	let wanted = ast.substituteType(ms.types, reads: p.types, t: iface, params: bindParams, args: bindArgs)
+	let ifaceName = ast.typeName(ms.types, reads: p.types, t: wanted)
+	if ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: applied)) == ast.TypeKind.primString 'string'
+		pushInstanceError(p, module: module, site: site, code: diag.errUnsupportedFeature, message: ast.frozenStringBoxText(ifaceName), errs: errs)
+		return false
+	end 'string'
+	let writer = ast.writingRequirement(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: wanted)
+	if writer == ast.noFunc then return true
+	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: writer).name.clone()
+	let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: writer).selfConv.keyword()
+	pushInstanceError(p, module: module, site: site, code: diag.errFrozenChange, message: ast.frozenBoxWritesText(ast.typeName(ms.types, reads: p.types, t: applied), iface: ifaceName, method: method, conv: conv), errs: errs)
+	return false
+end 'requireFrozenHeld'
+
+// noteTable notes the instances that the methods of the table of a value boxed at site run.
+function noteTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, iface ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let src = boxedSource(p, ms: ms, module: module, node: site)
+	var methods = ast.FuncIDList.create(0)
+	match consumes witnessTable(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs) 'table'
+		some(t) then methods = t.methods
+		none then return false
+	end 'table'
+	for i in 0 upto methods.count() 'methods'
+		if not noteFound(p, ms: ms, module: module, site: site, target: methods.get(i), found: found, errs: errs) 'deep'
+			return false
+		end 'deep'
+	end 'methods'
+	return true
+end 'noteTable'
+
+// noteWidening adds what a widening stub runs to those found: the method it calls, and the methods of the table it boxes
+// that method's result with.
+function noteWidening(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stub ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub).clone()
+	if not noteFound(p, ms: ms, module: module, site: site, target: entry.widens, found: found, errs: errs) 'deep'
+		return false
+	end 'deep'
+	let unbound = ast.TypeIDList.create(0)
+	var methods = ast.FuncIDList.create(0)
+	match consumes witnessTable(p, ms: ms, module: entry.module, site: site, src: entry.widenedFrom, iface: entry.retTy, lent: false, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs) 'table'
+		some(t) then methods = t.methods
+		none then return false
+	end 'table'
+	for method in methods 'methods'
+		if not noteFound(p, ms: ms, module: module, site: site, target: method, found: found, errs: errs) 'deep'
+			return false
+		end 'deep'
+	end 'methods'
+	return true
+end 'noteWidening'
+
+// noteInstance adds the instance a call at site runs to those found, when it is a new one, and says whether its type
+// arguments are finite. A target that is none was refused already.
+function noteInstance(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, consumes target Option with ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	if not target.isSome() then return false
+	return noteFound(p, ms: ms, module: module, site: site, target: target.unwrap(), found: found, errs: errs)
+end 'noteInstance'
+
+function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	if ast.isLazyFunction(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) and not noteLazy(p, ms: ms, module: module, site: site, target: target, found: found, errs: errs) 'lazy'
+		return false
+	end 'lazy'
+	if not ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) or found.has(target) 'known'
+		return true
+	end 'known'
+	found.add(target)
+	let sends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).sendsTo
+	if sends != ast.noFunc 'stub'
+		// A send stub runs the instances of its message's generic policies, as a send through the service's own handle does.
+		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sends).intrinsic != ast.Intrinsic.intrNone or notePolicies(p, ms: ms, module: module, site: site, handler: sends, found: found, errs: errs)
+	end 'stub'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).widens != ast.noFunc 'widening'
+		return noteWidening(p, ms: ms, module: module, site: site, stub: target, found: found, errs: errs)
+	end 'widening'
+	if not requireFinite(p, ms: ms, module: module, site: site, instance: target, errs: errs) then return false
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module == diag.stdlibID 'std'
+		panic("{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: target)} is a generic of the standard library, which has no body to lower")
+	end 'std'
+	return true
+end 'noteFound'
+
+// noteLazy notes target, a function with a lazy parameter that the call at site of module calls, and follows the calls in
+// its body, which its copy at the call makes: the instances they need, and the functions with a lazy parameter they call,
+// among which target again is a recursion that no copy ends (E3987). It is false where it refused one.
+function noteLazy(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	if found.isExpanding(target) 'recursion'
+		let name = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: target)
+		diag.pushSiteError(errs, code: diag.errLazyRecursion, message: "'{name}' has a lazy parameter, so each call of it is a copy of its body, and this call reaches it again, which no copy would end: take the parameter without 'lazy' in one of the functions of the cycle, or end the recursion in a function without one", module: module, offset: p.moduleAt(ast.modIndex(module)).tree.startOf(site))
+		return false
+	end 'recursion'
+	if found.hasLazy(target) then return true
+	found.lazy.push(target)
+	found.expanding.push(target)
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin
+	var followed as bool
+	if origin == ast.noFunc 'plain'
+		let unbound = ast.TypeIDList.create(0)
+		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module
+		followed = visitUses(p, ms: ms, module: owner, fn: target, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
+	end 'plain' else 'instance'
+		let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
+		let args = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).typeArgs)
+		let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).witnesses.clone()
+		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+		followed = visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs)
+	end 'instance'
+	_ = try found.expanding.pop() otherwise panic("ir: a lazy function's calls ended twice")
+	return followed
+end 'noteLazy'
+
+// findInstances finds the instances of generic functions that one module needs, which is the code that lowering has to
+// make once for each, in that module's unit. It starts from the calls in the module's functions that are not generic, and
+// follows the calls in each instance's body, whichever module declares the generic, with the instance's type arguments
+// bound, until no new instance turns up. The result depends only on the module and on the generics it reaches, never on
+// which other modules exist or what they use, so a module's output is the same in any project that gives its imports
+// the same declarations. The instances are in the order they are found, so the result does not depend on how many
+// modules lower at once.
+//
+// callers are the module's functions that call a generic or go through a bound, as the check pass recorded them.
+export function findInstances(p ast.Project, mutates ms ast.ModuleState, callers ast.FuncIDList, mutates errs diag.ErrorList) returns InstanceSet
+	var found = InstanceSet.new()
+	let unbound = ast.TypeIDList.create(0)
+	for i in 0 upto callers.count() 'callers'
+		let fn = callers.get(i)
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() == 0 'plain'
+			let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
+			if not visitUses(p, ms: ms, module: owner, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs) 'deep'
+				return found
+			end 'deep'
+		end 'plain'
+	end 'callers'
+	_ = followInstances(p, ms: ms, found: found, from: 0, errs: errs)
+	return found
+end 'findInstances'
+
+// followInstances finds the instances that the instances of found from the one at from on need, and those that those need in
+// turn, until no new one turns up. It is false where the type arguments of one grow without end, which errs then holds.
+function followInstances(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet, from Count, mutates errs diag.ErrorList) returns bool
+	var next = from
+	while next < found.list.count() 'follow'
+		let instance = found.list.get(next)
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).sendsTo != ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).widens != ast.noFunc 'stub'
+			next = succ(next)
+			continue 'follow'
+		end 'stub'
+		let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+		let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
+		let args = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs)
+		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+		let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).witnesses.clone()
+		if not visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs) 'deep'
+			return false
+		end 'deep'
+		next = succ(next)
+	end 'follow'
+	return true
+end 'followInstances'
+
+// instancesOf are the instances among fns, the functions that lowerModule lowered for a module: every one it found, which
+// are the instances a function of the module calls when it is lowered again.
+export function instancesOf(p ast.Project, ms ast.ModuleState, fns IrFunctionList) returns InstanceSet
+	var found = InstanceSet.new()
+	for i in 0 upto fns.count() 'functions'
+		if ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fns.get(i).decl)) then found.add(fns.get(i).decl)
+	end 'functions'
+	return found
+end 'instancesOf'
+
+// requireFinite refuses an instance whose type arguments nest without end: a generic function that calls itself with a
+// larger type each time would otherwise never run out of instances. Every module that reaches such an instance refuses it
+// at the call that asks for the too deep one, so which module found it first does not matter.
+function requireFinite(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, instance ast.FuncID, mutates errs diag.ErrorList) returns bool
+	let args = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs.clone()
+	for i in 0 upto args.count() 'each'
+		if typeDepth(ms.types, reads: p.types, t: args.get(i)) > ast.maxTypeDepth 'deep'
+			let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+			if ownedByGenericType(p, ms: ms, fn: origin) 'ofType'
+				refuseGrowingType(p, ms: ms, module: module, site: site, origin: origin, errs: errs)
+				return false
+			end 'ofType'
+			let message = "'{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)}' needs a type that nests more than {ast.maxTypeDepth} levels deep, so the generic grows its own type argument without end; pass the same type argument on, or end the recursion"
+			diag.pushSiteError(errs, code: diag.errInstantiationTooDeep, message: message, module: module, offset: p.moduleAt(ast.modIndex(module)).tree.startOf(site))
+			return false
+		end 'deep'
+	end 'each'
+	return true
+end 'requireFinite'
+
+// ownedByGenericType is whether fn is a method, static or not, of a generic type.
+function ownedByGenericType(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns bool
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
+	if owner == ast.noType then return false
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams.count() > 0
+end 'ownedByGenericType'
+
+// refuseGrowingType is maxon's E2015 for a generic type whose methods reach an instance of itself through a type argument
+// that grows without end, which has no finite set of instances: at the start of the call at site that asks for the too deep
+// instance of origin, a method of the type.
+function refuseGrowingType(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, mutates errs diag.ErrorList)
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).ownerTy)).name.clone()
+	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).name.clone()
+	let message = "Unsupported: '{owner}.{method}' is called on an instance of '{owner}' whose type arguments build on the type parameters of '{owner}', and whose methods reach '{owner}' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own"
+	let at = try ast.exprStart(p.moduleAt(ast.modIndex(module)).tree, e: site) as diag.U32 otherwise p.moduleAt(ast.modIndex(module)).tree.startOf(site)
+	diag.pushSiteError(errs, code: diag.errUnsupportedFeature, message: message, module: module, offset: at)
+end 'refuseGrowingType'

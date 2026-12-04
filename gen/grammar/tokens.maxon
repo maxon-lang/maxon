@@ -1,0 +1,126 @@
+// The token kinds, maxon-bin/syntax/tokens_gen.maxon: the kinds, the lexer's DFA, and the tables of the tokens that the parser
+// describes, joins or has the lexer scan.
+
+let tokensOutput = "maxon-bin/syntax/tokens_gen.maxon"
+
+// A table of the Maxon lexer is a string: Maxon has no array constants, and a string literal is in the executable's data,
+// so reading one allocates nothing. Each entry is tableDigits characters, the digits of the number in base tableBase, each
+// digit the character tableDigitZero plus its value.
+let tableBase = 32 as Count
+
+let tableDigits = 2 as Count
+
+let tableDigitZero = 48 as Count
+
+// tableLimit is the first number an entry cannot hold.
+let tableLimit = 1024 as Count
+
+// tableText is the entries as a table.
+function tableText(what String, entries Ids) returns String throws Problem
+	var b = ByteArray.create(0)
+	for e in entries 'entries'
+		if e >= tableLimit then throw Problem.tableEntry(0, what: what.clone(), entry: e)
+		b.push((tableDigitZero + e / tableBase) as Byte)
+		b.push((tableDigitZero + e mod tableBase) as Byte)
+	end 'entries'
+	return String.from(b)
+end 'tableText'
+
+// emitMaxonTokens generates maxon-bin/syntax/tokens_gen.maxon.
+function emitMaxonTokens(mutates m Model) returns String throws Problem
+	var w = "// {generatedNote}\n"
+	let parsed = parsedKinds(m.g, keywords: m.keywords)
+	var all = parsed.clone()
+	all.append(skippedKinds(m.g))
+	all.push(noTokenConst)
+	w = "{w}export enum TokenKind\n"
+	for k in all 'kinds'
+		w = "{w}\t{maxonKind(k)}\n"
+	end 'kinds'
+	w = "{w}end 'TokenKind'\n"
+	w = "{w}\n// tokenKindAt is the token kind of a number, as a table holds it.\n"
+	w = "{w}function tokenKindAt(ordinal Count) returns TokenKind\n\treturn match ordinal 'kind'\n"
+	for (i, k) in all.enumerated() 'ordinals'
+		w = "{w}\t\t{i} gives TokenKind.{maxonKind(k)}\n"
+	end 'ordinals'
+	w = "{w}\t\tdefault panic(\"no token kind has this number\")\n\tend 'kind'\nend 'tokenKindAt'\n"
+	w = "{w}\n// tokenSetMember is the character of a kind a set of token kinds holds: a set has a character per token kind the\n"
+	w = "{w}// parser sees, in the order of their numbers.\nlet tokenSetMember = {kindSetMember} as Byte\n"
+	w = "{w}\nexport function inTokenSet(set String, kind TokenKind) returns bool\n"
+	w = "{w}\treturn kind.ordinal < set.byteLength() and set.byteAt(kind.ordinal) == tokenSetMember\nend 'inTokenSet'\n"
+	w = "{w}\nlet tableBase = {tableBase} as Count\n"
+	w = "{w}\nlet tableDigits = {tableDigits} as Count\n"
+	w = "{w}\nlet tableDigitZero = {tableDigitZero} as Count\n"
+	w = "{w}\n// tableEntry is the entry at index of a table of the lexer: its high digit, then its low one.\n"
+	w = "{w}function tableEntry(table String, index Count) returns Count\n"
+	w = "{w}\tlet at = try index * tableDigits otherwise panic(\"a DFA table index overflows\")\n"
+	w = "{w}\tlet high = try (table.byteAt(at) as Count) - tableDigitZero otherwise panic(\"a DFA table holds a byte that is no digit\")\n"
+	w = "{w}\tlet low = try (table.byteAt(try at + 1 otherwise panic(\"a DFA table index overflows\")) as Count) - tableDigitZero otherwise panic(\"a DFA table holds a byte that is no digit\")\n"
+	w = "{w}\treturn high * tableBase + low\nend 'tableEntry'\n"
+	let a = try buildDfa(m.g, keywords: m.keywords)
+	w = "{w}\n// The lexer's DFA, compiled from every token rule and keyword of {grammarName}. A state is a row of dfaNextTable, a\n"
+	w = "{w}// column per byte class; state 0 is dead, as no token goes on from it, and dfaStart is the start.\n"
+	w = "{w}\nlet dfaClasses = {a.numClasses} as Count\n"
+	w = "{w}\nlet dfaStart = 1 as Count\n"
+	w = "{w}\n// dfaClassTable is each byte's class: bytes in one class lead to the same state from every state.\n"
+	w = "{w}let dfaClassTable = \"{try tableText("byte classes", entries: a.classes)}\"\n"
+	var next = Ids.create(0)
+	for row in a.next 'rows'
+		next.append(row.clone())
+	end 'rows'
+	w = "{w}\n// dfaNextTable is the state each state goes to on each byte class, or 0 when no token goes on.\n"
+	w = "{w}let dfaNextTable = \"{try tableText("transitions", entries: next)}\"\n"
+	var accept = Ids.create(0)
+	let none = all.count() - 1
+	for t in a.accept 'accept'
+		if t == noAccept 'none'
+			accept.push(none)
+			continue 'accept'
+		end 'none'
+		let name = (try a.tokens.get(t) otherwise panic("grammargen: no token {t}")).name.clone()
+		accept.push((try all.findFirst(name) otherwise panic("grammargen: no token kind {name}")) as Count)
+	end 'accept'
+	w = "{w}\n// dfaAcceptTable is the number of the token kind each state accepts.\n"
+	w = "{w}let dfaAcceptTable = \"{try tableText("accepted tokens", entries: accept)}\"\n"
+	w = "{w}\nexport function dfaClass(b Byte) returns Count\n\treturn tableEntry(dfaClassTable, index: b as Count)\nend 'dfaClass'\n"
+	w = "{w}\nexport function dfaNext(state Count, class Count) returns Count\n"
+	w = "{w}\treturn tableEntry(dfaNextTable, index: try state * dfaClasses + class otherwise panic(\"a DFA state overflows\"))\nend 'dfaNext'\n"
+	w = "{w}\nexport function dfaAccept(state Count) returns TokenKind\n\treturn tokenKindAt(tableEntry(dfaAcceptTable, index: state))\nend 'dfaAccept'\n"
+	w = "{w}\n// dfaIncomplete names the token that input stopping in a state leaves unfinished; empty where the input is an\n"
+	w = "{w}// unexpected character instead.\n"
+	w = "{w}export function dfaIncomplete(state Count) returns String\n\treturn match state 'state'\n"
+	for (d, message) in a.incomplete.enumerated() 'incomplete'
+		if message != "" then w = "{w}\t\t{d} gives {maxonQuote(message)}\n"
+	end 'incomplete'
+	w = "{w}\t\tdefault gives \"\"\n\tend 'state'\nend 'dfaIncomplete'\n"
+	w = "{w}\n// tokenDescription is each described token's description, for a syntax error to name a token with no text.\n"
+	w = "{w}export function tokenDescription(kind TokenKind) returns String\n"
+	for t in describedTokens(m.g) 'described'
+		let k = maxonKind("T{m.g.token(t).name}")
+		w = "{w}\tif kind == TokenKind.{k} '{k}'\n\t\treturn {maxonQuote(m.g.token(t).desc)}\n\tend '{k}'\n"
+	end 'described'
+	w = "{w}\treturn \"\"\nend 'tokenDescription'\n"
+	w = "{w}\n// tokenNoSpaceBefore and tokenNoSpaceAfter are the sets of the tokens joined to the token before or after them.\n"
+	var before = StringArray.create(0)
+	var after = StringArray.create(0)
+	for t in m.g.tokens 'joins'
+		if t.noSpaceBefore then before.push("T{t.name}")
+		if t.noSpaceAfter then after.push("T{t.name}")
+	end 'joins'
+	w = "{w}export let tokenNoSpaceBefore = {output.quoted(kindSetText(parsed, terms: before))}\n\n"
+	w = "{w}export let tokenNoSpaceAfter = {output.quoted(kindSetText(parsed, terms: after))}\n\n"
+	let scanned = scannedTokens(m.g)
+	var scannedKinds = StringArray.create(0)
+	for t in scanned 'scanned'
+		scannedKinds.push("T{m.g.token(t).name}")
+	end 'scanned'
+	w = "{w}// tokenScanned is the set of the tokens the DFA only starts; scanRest reads the rest of each.\n"
+	w = "{w}export let tokenScanned = {output.quoted(kindSetText(parsed, terms: scannedKinds))}\n"
+	w = "{w}\nfunction scanRest(src Source, mutates errs diag.ErrorList, file Count, kind TokenKind, start Count) returns Count throws SyntaxError\n"
+	for t in scanned 'scan'
+		let name = m.g.token(t).name.clone()
+		let k = maxonKind("T{name}")
+		w = "{w}\tif kind == TokenKind.{k} '{k}'\n\t\treturn try scan{name}(src, errs: errs, file: file, start: start)\n\tend '{k}'\n"
+	end 'scan'
+	return "{w}\tpanic(\"the token is not scanned\")\nend 'scanRest'\n"
+end 'emitMaxonTokens'

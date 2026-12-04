@@ -1,0 +1,395 @@
+// A structural type is one whose identity is its structure, which any module may make: an integer or float range, an
+// integer or float constant, an instance, the origin of a function type and the record of a tuple with its type
+// parameters. Each is interned under its word: structuralBit, its kind in the bits from shapeKindShift, and a 57-bit hash of
+// its structure, which is its handle. A part of the structure that is a type is hashed by its handle: a structural part
+// by its own word, a nominal one by its module's slot and its place there, so that the hash depends on nothing but the
+// structure.
+//
+// The hash runs two lanes of 32 and 25 bits, packed in one Count: each step mixes 32 bits of input into both with an
+// xor-shift and multiply finalizer whose operands keep every product inside a Count.
+
+let shapeLaneMask = 4294967295 as Count
+
+let shapeLaneShift = 32 as Count
+
+let shapeHighLaneMask = 33554431 as Count
+
+let shapeHashMask = 144115188075855871 as Count
+
+let shapeKindShift = 57 as Count
+
+// shapeKindMask keeps the bits of the kind of a handle shifted down by shapeKindShift.
+let shapeKindMask = 31 as Count
+
+let structuralBit = 4611686018427387904 as Count
+
+let shapeSeed = 625341585 as Count
+
+// ShapeMultiplier is a multiplier of the mix, below 2^29, so that its product with 32 bits fits a Count.
+typealias ShapeMultiplier = int(0 to 536870911)
+
+let shapeMixLow = 73244475 as ShapeMultiplier
+
+let shapeMixHigh = 295559667 as ShapeMultiplier
+
+let shapeFoldShift = 16 as Count
+
+// ShapeForm tells apart the structures that share a kind: an instance of a function type and the origin it is an
+// instance of are both function types, a tuple's type parameters are type parameters, and a union or an enum that the
+// compiler makes for a type under a member's name (nestedShape) is no instance.
+enum ShapeForm
+	range
+	constant
+	instance
+	funcOrigin
+	tupleOrigin
+	tupleParam
+	nested
+end 'ShapeForm'
+
+function shapeMix(x Count, m ShapeMultiplier) returns Count
+	let a = (((x xor (x shr shapeFoldShift)) and shapeLaneMask) * (m as Count)) and shapeLaneMask
+	let b = ((a xor (a shr shapeFoldShift)) * (m as Count)) and shapeLaneMask
+	return b xor (b shr shapeFoldShift)
+end 'shapeMix'
+
+// shapeStep mixes w, of 32 bits, into the hash h.
+function shapeStep(h Count, w Count) returns Count
+	let low = h and shapeLaneMask
+	let high = h shr shapeLaneShift
+	let nextLow = shapeMix(low xor w, m: shapeMixLow)
+	let nextHigh = shapeMix(high xor w xor low, m: shapeMixHigh) and shapeHighLaneMask
+	return (nextHigh shl shapeLaneShift) or nextLow
+end 'shapeStep'
+
+function shapeWordStep(h Count, w Count) returns Count
+	return shapeStep(shapeStep(h, w: w and shapeLaneMask), w: w shr shapeLaneShift)
+end 'shapeWordStep'
+
+function shapeFlagStep(h Count, b bool) returns Count
+	if b then return shapeStep(h, w: 1 as Count)
+	return shapeStep(h, w: 0 as Count)
+end 'shapeFlagStep'
+
+function shapeTextStep(h Count, s String) returns Count
+	var x = h
+	let n = s.byteLength()
+	for i in 0 upto n 'each'
+		x = shapeStep(x, w: s.byteAt(i) as Count)
+	end 'each'
+	return shapeWordStep(x, w: n as Count)
+end 'shapeTextStep'
+
+function shapeI128Step(h Count, v I128) returns Count
+	let x = shapeWordStep(h, w: v.lo)
+	if v.hi < 0 then return shapeWordStep(shapeStep(x, w: 1 as Count), w: (-(v.hi + 1) as Count))
+	return shapeWordStep(shapeStep(x, w: 0 as Count), w: v.hi as Count)
+end 'shapeI128Step'
+
+function shapeStart(kind TypeKind, form ShapeForm) returns Count
+	return shapeStep(shapeStep(shapeSeed, w: kind.ordinal as Count), w: form.ordinal as Count)
+end 'shapeStart'
+
+// shapeWordOf is the word of a structure of kind whose hash is h.
+function shapeWordOf(kind TypeKind, h Count) returns Count
+	let kindBits = try (kind.ordinal as Count) shl shapeKindShift otherwise panic("a type kind past the bits of a handle")
+	return structuralBit or kindBits or (h and shapeHashMask)
+end 'shapeWordOf'
+
+// shapeID is the handle of the structure of word.
+function shapeID(word Count) returns TypeID
+	return try word as TypeID otherwise panic("a structural word past the bits of a handle")
+end 'shapeID'
+
+// ShapeHit is what a lookup of a structure under a word finds: no type, the type of that structure, or a type of another
+// structure under the same word. That is an internal error and never a merge, since the two would be one type.
+export union ShapeHit
+	absent
+	same(id TypeID, place Count)
+	clash(message String)
+end 'ShapeHit'
+
+function shapeClash(tt TypeSlot, reads TypeTable, word Count, existing TypeID, other String) returns ShapeHit
+	return ShapeHit.clash(clashMessage(tt, reads: reads, word: word, existing: existing, other: other))
+end 'shapeClash'
+
+function clashMessage(tt TypeSlot, reads TypeTable, word Count, existing TypeID, other String) returns String
+	return "internal error: the types '{typeName(tt, reads: reads, t: existing)}' and '{other}' have one structural hash, {word}"
+end 'clashMessage'
+
+// takeShape is the type a lookup found, which the running task's slot then holds, or none where it found nothing; it stops
+// the compile at a clash.
+function takeShape(mutates tt TypeSlot, reads TypeTable, consumes hit ShapeHit) returns Option with TypeID
+	match consumes hit 'hit'
+		absent then return Option.none
+		same(id, place) then return adoptedShape(tt, reads: reads, id: id, place: place)
+		clash(message) then panic("{message}")
+	end 'hit'
+end 'takeShape'
+
+function adoptedShape(mutates tt TypeSlot, reads TypeTable, id TypeID, place Count) returns Option with TypeID
+	adoptShape(tt, reads: reads, place: place, word: id as Count)
+	return Option.some(id)
+end 'adoptedShape'
+
+function intRangeWord(aliasName String, minVal I128, maxVal I128, inferred bool) returns Count
+	let h = shapeFlagStep(shapeI128Step(shapeI128Step(shapeTextStep(shapeStart(TypeKind.intRange, form: ShapeForm.range), s: aliasName), v: minVal), v: maxVal), b: inferred)
+	return shapeWordOf(TypeKind.intRange, h: h)
+end 'intRangeWord'
+
+function intRangeUnder(tt TypeSlot, reads TypeTable, word Count, aliasName String, minVal I128, maxVal I128, inferred bool) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.intRange and shapeAt(tt, reads: reads, place: place).name == aliasName and shapeAt(tt, reads: reads, place: place).minVal.eq(minVal) and shapeAt(tt, reads: reads, place: place).maxVal.eq(maxVal) and shapeAt(tt, reads: reads, place: place).inferred == inferred 'same'
+		return ShapeHit.same(id, place: place)
+	end 'same'
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{aliasName} int({minVal.toString()} to {maxVal.toString()})")
+end 'intRangeUnder'
+
+function floatRangeWord(aliasName String, lo Count, hi Count) returns Count
+	let h = shapeWordStep(shapeWordStep(shapeTextStep(shapeStart(TypeKind.floatRange, form: ShapeForm.range), s: aliasName), w: lo), w: hi)
+	return shapeWordOf(TypeKind.floatRange, h: h)
+end 'floatRangeWord'
+
+function floatRangeUnder(tt TypeSlot, reads TypeTable, word Count, aliasName String, lo Count, hi Count) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.floatRange and shapeAt(tt, reads: reads, place: place).name == aliasName and shapeAt(tt, reads: reads, place: place).minVal.eq(I128.fromCount(lo)) and shapeAt(tt, reads: reads, place: place).maxVal.eq(I128.fromCount(hi)) 'same'
+		return ShapeHit.same(id, place: place)
+	end 'same'
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{aliasName} float with the bits {lo} to {hi}")
+end 'floatRangeUnder'
+
+function constIntWord(val I128) returns Count
+	return shapeWordOf(TypeKind.constInt, h: shapeI128Step(shapeStart(TypeKind.constInt, form: ShapeForm.constant), v: val))
+end 'constIntWord'
+
+function constIntUnder(tt TypeSlot, reads TypeTable, word Count, val I128) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.constInt and shapeAt(tt, reads: reads, place: place).minVal.eq(val) 'same'
+		return ShapeHit.same(id, place: place)
+	end 'same'
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "const({val.toString()})")
+end 'constIntUnder'
+
+function constFloatWord(bits Count) returns Count
+	return shapeWordOf(TypeKind.constFloat, h: shapeWordStep(shapeStart(TypeKind.constFloat, form: ShapeForm.constant), w: bits))
+end 'constFloatWord'
+
+function constFloatUnder(tt TypeSlot, reads TypeTable, word Count, bits Count) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.constFloat and shapeAt(tt, reads: reads, place: place).minVal.eq(I128.fromCount(bits)) 'same'
+		return ShapeHit.same(id, place: place)
+	end 'same'
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "the float constant of the bits {bits}")
+end 'constFloatUnder'
+
+// nestedWord is the word of the type of kind that the compiler makes for the type owner under the member's name, as a service's
+// request union `Calc.request` is: its structure is its owner and the member, so every module that names it makes or finds
+// the one type.
+function nestedWord(kind TypeKind, owner TypeID, member String) returns Count
+	let h = shapeTextStep(shapeWordStep(shapeStart(kind, form: ShapeForm.nested), w: owner as Count), s: member)
+	return shapeWordOf(kind, h: h)
+end 'nestedWord'
+
+function nestedUnder(tt TypeSlot, reads TypeTable, word Count, kind TypeKind, name String) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).kind == kind and shapeAt(tt, reads: reads, place: place).name == name then return ShapeHit.same(id, place: place)
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: name)
+end 'nestedUnder'
+
+// nestedShape is the type of kind, named name, that a module made for the type owner under the member's name (makeNestedShape),
+// as the slot tt or a slot it reads holds it, or none where none did.
+export function nestedShape(mutates tt TypeSlot, reads TypeTable, kind TypeKind, owner TypeID, member String, name String) returns Option with TypeID
+	let word = nestedWord(kind, owner: owner, member: member)
+	return takeShape(tt, reads: reads, hit: nestedUnder(tt, reads: reads, word: word, kind: kind, name: name))
+end 'nestedShape'
+
+// makeNestedShape makes the type e, whole, for the type owner under the member's name, where nestedShape found none: no stage
+// writes it after, since a module that reads it takes a copy.
+export function makeNestedShape(mutates tt TypeSlot, owner TypeID, member String, consumes e TypeEntry) returns TypeID
+	let word = nestedWord(e.kind, owner: owner, member: member)
+	return allocShape(tt, e: e, word: word)
+end 'makeNestedShape'
+
+// instanceWord is the word of the instance of origin at args, whose kind is the origin's.
+export function instanceWord(tt TypeSlot, reads TypeTable, origin TypeID, args TypeIDList) returns Count
+	let kind = typeKind(tt, reads: reads, t: origin)
+	var h = shapeWordStep(shapeStart(kind, form: ShapeForm.instance), w: (origin as Count))
+	h = shapeWordStep(h, w: args.count())
+	for i in 0 upto args.count() 'each'
+		h = shapeWordStep(h, w: (args.get(i) as Count))
+	end 'each'
+	return shapeWordOf(kind, h: h)
+end 'instanceWord'
+
+// instanceUnder looks up the instance of origin at args under word, which a test gives to make two instances clash.
+export function instanceUnder(tt TypeSlot, reads TypeTable, word Count, origin TypeID, args TypeIDList) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).origin == origin and shapeAt(tt, reads: reads, place: place).typeArgs.equals(args) 'same'
+		return ShapeHit.same(id, place: place)
+	end 'same'
+	var names = StringList.create(0)
+	for j in 0 upto args.count() 'names'
+		names.push(typeName(tt, reads: reads, t: args.get(j)))
+	end 'names'
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: instanceSpelling(typeName(tt, reads: reads, t: origin), args: names))
+end 'instanceUnder'
+
+function funcOriginWord(shape FuncShape) returns Count
+	var h = shapeWordStep(shapeStart(TypeKind.funcTy, form: ShapeForm.funcOrigin), w: shape.convs.count())
+	for i in 0 upto shape.convs.count() 'each'
+		h = shapeStep(h, w: shape.convs.get(i).ordinal as Count)
+	end 'each'
+	h = shapeTextStep(shapeFlagStep(h, b: shape.mutatesCaptures), s: shape.brand.key)
+	return shapeWordOf(TypeKind.funcTy, h: h)
+end 'funcOriginWord'
+
+function funcOriginUnder(tt TypeSlot, reads TypeTable, word Count, shape FuncShape) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.funcTy and shapeAt(tt, reads: reads, place: place).origin == noType and shapeAt(tt, reads: reads, place: place).paramConvs.equals(shape.convs) and shapeAt(tt, reads: reads, place: place).mutatesCaptures == shape.mutatesCaptures and shapeAt(tt, reads: reads, place: place).brandKey == shape.brand.key 'same'
+		return ShapeHit.same(id, place: place)
+	end 'same'
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "the origin of the function types with {shape.convs.count()} parameters of the brand '{shape.brand.key}'")
+end 'funcOriginUnder'
+
+function tupleOriginWord(arity Count) returns Count
+	return shapeWordOf(TypeKind.record, h: shapeWordStep(shapeStart(TypeKind.record, form: ShapeForm.tupleOrigin), w: arity))
+end 'tupleOriginWord'
+
+function tupleOriginUnder(tt TypeSlot, reads TypeTable, word Count, arity Count) returns ShapeHit
+	var place as Count
+	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
+	let id = shapeID(word)
+	if shapeAt(tt, reads: reads, place: place).isTuple and shapeAt(tt, reads: reads, place: place).origin == noType and shapeAt(tt, reads: reads, place: place).typeParams.count() == arity 'same'
+		return ShapeHit.same(id, place: place)
+	end 'same'
+	return shapeClash(tt, reads: reads, word: word, existing: id, other: "Tuple{arity}")
+end 'tupleOriginUnder'
+
+// tupleParamWord is the word of the type parameter at index of the tuple record whose word is origin.
+function tupleParamWord(origin Count, index Count) returns Count
+	return shapeWordOf(TypeKind.typeParam, h: shapeWordStep(shapeWordStep(shapeStart(TypeKind.typeParam, form: ShapeForm.tupleParam), w: origin), w: index))
+end 'tupleParamWord'
+
+// emptyWord marks a free place of a ShapeIndex: no structural handle is 0, since its structuralBit is set.
+let emptyWord = 0 as Count
+
+let shapeIndexStart = 64 as Count
+
+// shapeLoadParts and shapeLoadFull are the share of its places a ShapeIndex fills before it doubles: 7 in 10.
+let shapeLoadParts = 7 as Count
+
+let shapeLoadFull = 10 as Count
+
+// shapeCell is how many words of its cells a place of a ShapeIndex takes: the handle, then where its entry is, so that a
+// probe reads both from one line of the cache.
+let shapeCell = 2 as Count
+
+typealias ShapeWords = Array with Count
+
+// ShapeIndex finds a structural type among the shapes of one slot by its handle: open addressing on the low bits of the
+// handle, which are its hash, to the place of its entry: among the slot's own shapes or those of a slot it reads. A place
+// is the index of its first cell, so mask keeps it even.
+type ShapeIndex
+	var cells as ShapeWords
+	var mask as Count
+	var used as Count
+
+	static function new() returns ShapeIndex
+		return ShapeIndex{cells: ShapeWords.filled(shapeIndexStart * shapeCell, value: emptyWord), mask: (shapeIndexStart - 1) * shapeCell, used: 0 as Count}
+	end 'new'
+
+	// empty is the index of a slot that holds no shapes and never makes one: of one free place.
+	static function empty() returns ShapeIndex
+		return ShapeIndex{cells: ShapeWords.filled(shapeCell, value: emptyWord), mask: 0 as Count, used: 0 as Count}
+	end 'empty'
+
+	// probe is the place of word in the index, or the free place where it would go.
+	function probe(word Count) returns Count
+		var at = word and mask
+		while (try cells.get(at) otherwise panic("cells: index out of range")) != emptyWord and (try cells.get(at) otherwise panic("cells: index out of range")) != word 'next'
+			at = (try at + shapeCell otherwise 0 as Count) and mask
+		end 'next'
+		return at
+	end 'probe'
+
+	// holds is whether the place at, which probe gave for word, holds it.
+	function holds(at Count, word Count) returns bool
+		return (try cells.get(at) otherwise panic("cells: index out of range")) == word
+	end 'holds'
+
+	// placeAt is where the entry of the word at the place at is: its slot and its position among that slot's shapes.
+	function placeAt(at Count) returns Count
+		return try cells.get(try at + 1 otherwise panic("a place past the cells of a shape index")) otherwise panic("cells: index out of range")
+	end 'placeAt'
+
+	// insert records the place of a structure the slot makes, which no slot it reads holds.
+	function insert(mutates self, word Count, place Count)
+		let at = self.room(word)
+		if (try cells.get(at) otherwise panic("cells: index out of range")) == word then panic("internal error: the structure of the word {word} is made twice in one slot")
+		self.fill(at, word: word, place: place)
+	end 'insert'
+
+	// include records the place of a structure of a slot the slot reads, where the index finds it nowhere yet.
+	function include(mutates self, word Count, place Count)
+		let at = self.room(word)
+		if (try cells.get(at) otherwise panic("cells: index out of range")) != word then self.fill(at, word: word, place: place)
+	end 'include'
+
+	// repoint records the place of the slot's own copy of a structure of a slot it reads, which the index may find there.
+	function repoint(mutates self, word Count, place Count)
+		let at = self.room(word)
+		if (try cells.get(at) otherwise panic("cells: index out of range")) != word 'new'
+			self.fill(at, word: word, place: place)
+			return
+		end 'new'
+		try cells.set(try at + 1 otherwise panic("a place past the cells of a shape index"), value: place) otherwise panic("cells: index out of range")
+	end 'repoint'
+
+	// room is the place of word, or the free place it would take, once the index has room for one more.
+	function room(mutates self, word Count) returns Count
+		if (try (used + 1) * shapeLoadFull * shapeCell otherwise panic("a shape index past memory")) >= (try cells.count() * shapeLoadParts otherwise panic("a shape index past memory")) 'full'
+			self.grow()
+		end 'full'
+		return self.probe(word)
+	end 'room'
+
+	function fill(mutates self, at Count, word Count, place Count)
+		try cells.set(at, value: word) otherwise panic("cells: index out of range")
+		try cells.set(try at + 1 otherwise panic("a place past the cells of a shape index"), value: place) otherwise panic("cells: index out of range")
+		used = try used + 1 otherwise panic("a shape index past memory")
+	end 'fill'
+
+	function grow(mutates self)
+		let old = exchange(cells, value: ShapeWords.create(0))
+		let size = old.count() * 2
+		cells = ShapeWords.filled(size, value: emptyWord)
+		mask = try size - shapeCell otherwise panic("a shape index of no places")
+		var i = 0 as Count
+		while i < old.count() 'rehash'
+			if old.get(i) != emptyWord 'held'
+				let at = self.probe(old.get(i))
+				try cells.set(at, value: old.get(i)) otherwise panic("cells: index out of range")
+				try cells.set(try at + 1 otherwise panic("a place past the cells of a shape index"), value: try old.get(i + 1) otherwise panic("old: index out of range")) otherwise panic("cells: index out of range")
+			end 'held'
+			i = i + shapeCell
+		end 'rehash'
+	end 'grow'
+
+	function cellAt(at Count) returns borrowed Count
+		return try cells.get(at) otherwise panic("ShapeIndex.cells: an index past the end")
+	end 'cellAt'
+end 'ShapeIndex'

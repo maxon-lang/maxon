@@ -1,0 +1,1446 @@
+// The parser, maxon-bin/syntax/parser_gen.maxon. Pgen walks the grammar and makes every decision of the parser: which lookahead
+// picks an alternative, where each value goes and which lists are built on which stack; it writes each decision as Maxon as it
+// makes it. A parse function is a function of the module that takes the parser, and fails with SyntaxError after recording
+// the error in it. Maxon refuses an argument that overlaps another, so every value that is stored in the parser or a node is
+// first held by a local; it has no switch, so every choice is an if chain, each block carrying a label of its own.
+
+let parserOutput = "maxon-bin/syntax/parser_gen.maxon"
+
+let astQualifier = "ast."
+
+let nodeIDType = "ast.NodeID"
+
+let u32Type = "diag.U32"
+
+// Target says where the values a sequence parses go: a node, a helper's variable, or for a pass-through alternative the
+// variable pass, of the set passSet.
+type Target
+	var node as Count
+	var helper as Count
+	var pass as String
+	var passSet as String
+
+	static function ofNode(node Count) returns Target
+		return Target{node: node, helper: noID, pass: "", passSet: ""}
+	end 'ofNode'
+
+	static function ofHelper(helper Count) returns Target
+		return Target{node: noID, helper: helper, pass: "", passSet: ""}
+	end 'ofHelper'
+
+	static function ofPass(consumes pass String, consumes passSet String) returns Target
+		return Target{node: noID, helper: noID, pass: pass, passSet: passSet}
+	end 'ofPass'
+end 'Target'
+
+// Cond is a condition the parser tests, and whether it joins two tests, so that a list of them is parenthesized.
+type Cond
+	var text as String
+	var compound as bool
+
+	static function make(consumes text String, compound bool) returns Cond
+		return Cond{text: text, compound: compound}
+	end 'make'
+end 'Cond'
+
+typealias Conds = Array with Cond
+
+enum TakeKind
+	records
+	texts
+	structs
+end 'TakeKind'
+
+// PendingList is a list built on its stack, not by append: the elements are pushed as they are parsed, and when the list ends
+// they are copied out once, into an array of exactly their count, or for the lists of the tree into the tree's list array.
+// Parsing a list inside one pushes and pops above it.
+type PendingList
+	var dst as String
+	var typ as String
+	var stack as String
+	// The finished list goes to the helper's variable or to field of the target's node.
+	var isHelper as bool
+	var helperName as String
+	var field as Count
+	var take as TakeKind
+	// mixed is a destination that something other than the list assigns too, so the list sets it only if it has elements.
+	var mixed as bool
+
+	static function make(consumes dst String, consumes typ String, isHelper bool, consumes helperName String, field Count) returns PendingList
+		return PendingList{dst: dst, typ: typ, stack: "", isHelper: isHelper, helperName: helperName, field: field, take: TakeKind.structs, mixed: false}
+	end 'make'
+end 'PendingList'
+
+typealias PendingLists = Array with PendingList
+
+// Option is an alternative of a set rule: an alternative, or the group of those that start with the same rule, by the index
+// of its first member in groups, where isGroup.
+type SetOption
+	var alt as Count
+	var isGroup as bool
+	var group as Count
+
+	static function make(alt Count, isGroup bool, group Count) returns SetOption
+		return SetOption{alt: alt, isGroup: isGroup, group: group}
+	end 'make'
+end 'SetOption'
+
+typealias SetOptions = Array with SetOption
+
+type FactorGroup
+	var lead as Count
+	var members as Ids
+
+	static function make(lead Count) returns FactorGroup
+		return FactorGroup{lead: lead, members: Ids.create(0)}
+	end 'make'
+
+	function copy() returns FactorGroup
+		return FactorGroup{lead: lead, members: members.clone()}
+	end 'copy'
+end 'FactorGroup'
+
+typealias FactorGroups = Array with FactorGroup
+
+typealias StringLists = Array with StringArray
+
+type Pgen
+	var m as Model
+	var a as Analysis
+	var body as String
+	// depth is how many blocks the next line is inside.
+	var depth as Count
+	// fn is the function being written, temps and labels count the locals and the block labels it has used, and open holds
+	// the labels of the blocks it has open.
+	var fn as String
+	var temps as Count
+	var labels as Count
+	var open as StringArray
+	// after holds, by rule, for the node rules whose first element a set rule parses before choosing them that element's
+	// rule; each gets a parse<Node>After that continues from it.
+	var after as Ids
+	// setKeys are the token sets the parser tests, lookahead<n> at n, and setTerms their token kinds.
+	var setKeys as StringArray
+	var setTerms as StringLists
+	// lists are the element types of the lists the parser builds, in the order they are first used; each has a stack in
+	// ListStacks.
+	var listTypes as StringArray
+	// idStacks are the stacks of the numbers that a list of records or of texts holds, one for each list of the grammar: a
+	// node's lists are parsed one after the other, so each takes the numbers above its own mark.
+	var idStacks as StringArray
+
+	static function make(consumes m Model, consumes a Analysis) returns Pgen
+		let rules = m.g.rules.count()
+		return Pgen{m: m, a: a, body: "", depth: 0, fn: "", temps: 0, labels: 0, open: StringArray.create(0), after: Ids.filled(rules, value: noID), setKeys: StringArray.create(0), setTerms: StringLists.create(0), listTypes: StringArray.create(0), idStacks: StringArray.create(0)}
+	end 'make'
+
+	// names are the names of the terminals.
+	function names(ts Ids) returns StringArray
+		var out = StringArray.create(0)
+		for t in ts 'each'
+			out.push(a.termName(t).clone())
+		end 'each'
+		return out
+	end 'names'
+
+	// tokenSet names a table of the given token kinds, shared by identical sets.
+	function tokenSet(mutates self, terms StringArray) returns String
+		var key = ""
+		for (i, t) in terms.enumerated() 'entries'
+			if i > 0 then key = "{key}, "
+			key = "{key}{t}: true"
+		end 'entries'
+		for (i, have) in setKeys.enumerated() 'known'
+			if have == key then return "lookahead{i}"
+		end 'known'
+		let name = "lookahead{setKeys.count()}"
+		setKeys.push(key)
+		setTerms.push(terms.clone())
+		return name
+	end 'tokenSet'
+
+	function atAny(mutates self, terms StringArray) returns String
+		if terms.count() == 1 then return at(terms.get(0))
+		return "p.inSet({tokenSet(terms)})"
+	end 'atAny'
+
+	function peekAny(mutates self, terms StringArray) returns String
+		if terms.count() == 1 then return "p.peekIs({term(terms.get(0))})"
+		return "p.peekIn({tokenSet(terms)})"
+	end 'peekAny'
+
+	function term(goName String) returns String
+		return "TokenKind.{maxonKind(goName)}"
+	end 'term'
+
+	function at(goName String) returns String
+		return "p.at({term(goName)})"
+	end 'at'
+
+	// test builds the condition that the next tokens begin one of the strings in la. A first token that no later
+	// alternative can begin with is tested alone; the alternatives are tried in order, so earlier ones have taken what they
+	// share with it.
+	function test(mutates self, la Ids, later Rows) returns String
+		var single = StringArray.create(0)
+		var parts = Conds.create(0)
+		for t in a.firstTerminals(la) 'terms'
+			var shared = false
+			for l in later 'later'
+				shared = shared or contains(a.firstTerminals(l), x: t)
+			end 'later'
+			if not shared or contains(la, x: a.one(t)) 'single'
+				single.push(a.termName(t).clone())
+				continue 'terms'
+			end 'single'
+			var seconds = StringArray.create(0)
+			for s in la 'seconds'
+				if a.termCount(s) == 2 and a.firstOf(s) == t then seconds.push(a.termName(a.secondOf(s)).clone())
+			end 'seconds'
+			let first = at(a.termName(t))
+			parts.push(Cond.make(and(first, b: peekAny(seconds)), compound: true))
+		end 'terms'
+		if single.count() > 0 then parts.insert(0, value: Cond.make(atAny(single), compound: false))
+		return joinConds(parts, op: " or ")
+	end 'test'
+
+	function covered(s Count, earlier Rows) returns bool
+		for e in earlier 'earlier'
+			if contains(e, x: s) or (a.termCount(s) == 2 and contains(e, x: a.one(a.firstOf(s)))) then return true
+		end 'earlier'
+		return false
+	end 'covered'
+
+	function describe(las Rows) returns String
+		var all = Ids.create(0)
+		for l in las 'las'
+			all = union(all, b: l)
+		end 'las'
+		return joinOr(describeTerminals(m, ids: names(a.firstTerminals(all))))
+	end 'describe'
+
+	// choiceStart begins a decision between alternatives with the given lookahead sets, the alternative i entered only where
+	// the predicate preds[i] holds, if it has one; an alternative with a predicate may start as a later one does, and does not
+	// shadow it. It is the description of what the choice expects. choiceArm then opens each alternative in turn, and
+	// choiceEnd refuses what none starts.
+	function choiceStart(las Rows, preds StringArray, line Count, desc String) returns String throws Problem
+		var unconditional = Rows.create(0)
+		for (i, l) in las.enumerated() 'shadows'
+			var shadowed = l.count() > 0
+			for s in l 'strings'
+				shadowed = shadowed and covered(s, earlier: unconditional)
+			end 'strings'
+			if shadowed then throw Problem.shadowed(line, alternative: plusOne(i as Count))
+			if not predicated(preds, i: i as Count) then unconditional.push(l.clone())
+		end 'shadows'
+		if desc == "" then return describe(las)
+		return desc.clone()
+	end 'choiceStart'
+
+	function choiceArm(mutates self, las Rows, preds StringArray, i Count)
+		let rest = try las.slice(plusOne(i), endIndex: las.count()).toArray() otherwise panic("grammargen: no alternative {i}")
+		var test = test(try las.get(i) otherwise panic("grammargen: no alternative {i}"), later: rest)
+		if predicated(preds, i: i) then test = and(test, b: predicate(try preds.get(i) otherwise panic("grammargen: no predicate {i}")))
+		if i == 0 'first'
+			ifOpen(test)
+		end 'first' else 'later'
+			elseIfOpen(test)
+		end 'later'
+	end 'choiceArm'
+
+	function choiceEnd(mutates self, desc String)
+		elseOpen()
+		refuse(desc)
+		close()
+	end 'choiceEnd'
+
+	function seq(mutates self, elems Ids, c Cont, tg Target) throws Problem
+		for (i, e) in elems.enumerated() 'elems'
+			let rest = try elems.slice(plusOne(i as Count), endIndex: elems.count()).toArray() otherwise panic("grammargen: no element {i}")
+			try elem(e, c: c.withRest(rest), tg: tg)
+		end 'elems'
+	end 'seq'
+
+	// twin is a copy of the element with another suffix.
+	function twin(mutates self, e Count, suffix Byte) returns Count
+		var copy = m.g.elem(e).copy()
+		copy.suffix = suffix
+		return m.g.addElem(copy)
+	end 'twin'
+
+	function starOf(mutates self, e Count) returns Ids
+		var out = Ids.create(0)
+		out.push(twin(e, suffix: starByte))
+		return out
+	end 'starOf'
+
+	// enterTest is the condition for parsing an optional or repeated element once more rather than going on.
+	function enterTest(mutates self, e Count, c Cont) returns String
+		var once = Ids.create(0)
+		once.push(twin(e, suffix: noSuffix))
+		let star = starOf(e)
+		let enter = a.lookahead(m, elems: once, c: c.withRest(star))
+		let exit = a.lookahead(m, elems: Ids.create(0), c: c)
+		var exits = Rows.create(0)
+		exits.push(exit.clone())
+		let entered = test(enter, later: exits)
+		let el = m.g.elem(e).copy()
+		if el.kind == ElemKind.group and el.group.count() == 1 'onePredicate'
+			let only = m.g.elem(try m.g.alt(el.group.get(0)).elems.get(0) otherwise panic("grammargen: an alternative of nothing"))
+			if only.kind == ElemKind.predicate then return and(entered, b: predicate(only.text))
+		end 'onePredicate'
+		if el.kind == ElemKind.group and el.group.count() > 1 and anyPredicate(m.g, alts: el.group) 'predicated'
+			// The group is entered where one of its alternatives would be: an alternative that starts with a predicate only
+			// where the predicate holds too, so that it does not take tokens that go on past the group.
+			var parts = Conds.create(0)
+			for alt in el.group 'alts'
+				let elems = m.g.alt(alt).elems.clone()
+				let starred = starOf(e)
+				var t = test(a.lookahead(m, elems: elems, c: c.withRest(starred)), later: exits)
+				let p = predicateOf(m.g, alt: alt)
+				if p != "" then t = and(t, b: predicate(p))
+				parts.push(Cond.make(t, compound: true))
+			end 'alts'
+			return joinConds(parts, op: " or ")
+		end 'predicated'
+		return entered
+	end 'enterTest'
+
+	function elem(mutates self, e Count, c Cont, tg Target) throws Problem
+		let suffix = m.g.elem(e).suffix
+		if suffix == noSuffix 'once'
+			try once(e, c: c, tg: tg)
+		end 'once' else if suffix == '?' 'optional'
+			ifOpen(enterTest(e, c: c))
+			try once(e, c: c, tg: tg)
+			close()
+		end 'optional' else if suffix == '*' 'star'
+			whileOpen(enterTest(e, c: c))
+			let star = starOf(e)
+			try once(e, c: c.withRest(star), tg: tg)
+			close()
+		end 'star' else if suffix == '+' 'plus'
+			let star = starOf(e)
+			try once(e, c: c.withRest(star), tg: tg)
+			whileOpen(enterTest(e, c: c))
+			let again = starOf(e)
+			try once(e, c: c.withRest(again), tg: tg)
+			close()
+		end 'plus'
+	end 'elem'
+
+	function once(mutates self, e Count, c Cont, tg Target) throws Problem
+		let el = m.g.elem(e).copy()
+		if el.kind == ElemKind.literal or el.kind == ElemKind.token 'terminal'
+			let kind = terminal(m, elem: e)
+			let desc = describeTerminal(m, id: kind)
+			let call = "try p.expect({term(kind)}, what: {maxonQuote(desc)})"
+			if el.joinBefore then setJoin()
+			if el.label != "" 'label'
+				try assignToken(tg, e: e, call: call)
+			end 'label' else if el.action != "" 'action'
+				let tok = bind(call)
+				line("try p.{el.action}({tok})")
+			end 'action' else 'pass'
+				pass(kind, desc: desc)
+			end 'pass'
+			if el.joinAfter then setJoin()
+			return
+		end 'terminal'
+		if el.kind == ElemKind.rule 'rule'
+			let r = m.ruleNamed(el.text)
+			let call = callOf(r)
+			if el.label != "" 'label'
+				try assignValue(tg, e: e, call: call)
+			end 'label' else if tg.pass != "" 'pass'
+				let v = bind(call)
+				assign(tg.pass, value: convert(v, src: r, dst: tg.passSet))
+			end 'pass' else 'stmt'
+				line("_ = {call}")
+			end 'stmt'
+			if el.action != "" then line("try p.{el.action}()")
+			return
+		end 'rule'
+		if el.kind == ElemKind.predicate then return
+		if el.label != "" and (try groupType(m, elem: e)) == "string" 'text'
+			try textGroup(e, tg: tg)
+			return
+		end 'text'
+		if el.group.count() == 1 and el.label == "" 'one'
+			try seq(m.g.alt(el.group.get(0)).elems.clone(), c: c, tg: tg)
+			return
+		end 'one'
+		var las = Rows.create(0)
+		var preds = StringArray.create(0)
+		for alt in el.group 'alts'
+			las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
+			preds.push(predicateOf(m.g, alt: alt))
+		end 'alts'
+		let desc = try choiceStart(las, preds: preds, line: el.line, desc: "")
+		for (i, alt) in el.group.enumerated() 'arms'
+			choiceArm(las, preds: preds, i: i as Count)
+			if el.label != "" 'labelled'
+				var inner = m.g.elem(try m.g.alt(alt).elems.get(0) otherwise panic("grammargen: an alternative of nothing")).copy()
+				inner.label = el.label.clone()
+				inner.appendTo = el.appendTo
+				let labelled = m.g.addElem(inner)
+				try once(labelled, c: c, tg: tg)
+			end 'labelled' else 'seq'
+				try seq(m.g.alt(alt).elems.clone(), c: c, tg: tg)
+			end 'seq'
+		end 'arms'
+		choiceEnd(desc)
+	end 'once'
+
+	// textGroup parses a labelled group of literals and tokens, which stores the text of the one it finds.
+	function textGroup(mutates self, e Count, tg Target) throws Problem
+		let el = m.g.elem(e).copy()
+		var terms = StringArray.create(0)
+		var named = StringArray.create(0)
+		var words = StringArray.create(0)
+		for alt in el.group 'alts'
+			let first = try m.g.alt(alt).elems.get(0) otherwise panic("grammargen: an alternative of nothing")
+			let inner = m.g.elem(first)
+			let t = terminal(m, elem: first)
+			terms.push(t.clone())
+			if not inner.fromKeywordSet then named.push(t.clone())
+			if inner.fromKeywordSet or (inner.kind == ElemKind.literal and isNameKeyword(keywordConst(inner.text))) then words.push(t.clone())
+		end 'alts'
+		terms.sort()
+		named.sort()
+		words.sort()
+		if not terms.contains(nameTerminal) then words = StringArray.create(0)
+		ifOpen("not {atAny(terms)}")
+		refuse(joinOr(describeTerminals(m, ids: named)))
+		close()
+		// A ^ on one of the literals joins it, and only it, to its neighbour.
+		for alt in el.group 'joinsBefore'
+			let first = try m.g.alt(alt).elems.get(0) otherwise panic("grammargen: an alternative of nothing")
+			if m.g.elem(first).joinBefore 'join'
+				ifOpen(at(terminal(m, elem: first)))
+				setJoin()
+				close()
+			end 'join'
+		end 'joinsBefore'
+		var joinsAfter = StringArray.create(0)
+		for alt in el.group 'joinsAfter'
+			let first = try m.g.alt(alt).elems.get(0) otherwise panic("grammargen: an alternative of nothing")
+			if m.g.elem(first).joinAfter then joinsAfter.push(terminal(m, elem: first))
+		end 'joinsAfter'
+		if joinsAfter.count() == 0 and words.count() > 0 'words'
+			let tok = bind("try p.next()")
+			let set = tokenSet(words)
+			line("p.nameWord({tok}, keywords: {set})")
+			try assignToken(tg, e: e, call: tok)
+			return
+		end 'words'
+		if joinsAfter.count() == 0 'plain'
+			try assignToken(tg, e: e, call: "try p.next()")
+			return
+		end 'plain'
+		temps = plusOne(temps)
+		let joins = "joins{temps}"
+		line("let {joins} = {atAny(joinsAfter)}")
+		try assignToken(tg, e: e, call: "try p.next()")
+		line("p.joinNext = p.joinNext or {joins}")
+	end 'textGroup'
+
+	// fieldStorage is how the record field f of n is kept.
+	function fieldStorage(n Count, f Count) returns Storage
+		for fp in (try m.plans.get(n) otherwise panic("grammargen: no plan of node {n}")).fields 'fields'
+			if fp.f == f then return fp.st
+		end 'fields'
+		panic("grammargen: {m.node(n).name} has no plan for field {m.field(f).name}")
+	end 'fieldStorage'
+
+	// setField is the statement that stores value in a field of a record or a struct.
+	function setField(mutates self, tg Target, f Count, value String) returns String throws Problem
+		if not m.node(tg.node).record then return "n.{try maxonField(m, field: f)} = {value}"
+		let v = bind(value)
+		let st = fieldStorage(tg.node, f: f)
+		let setter = "ast.set{m.node(tg.node).name}{m.field(f).name}"
+		return match st 'storage'
+			text gives "{setter}Ref(p.tree, id: n, ref: {v})"
+			label gives "{setter}Ref(p.tree, id: n, ref: {v})"
+			word gives "{setter}Ref(p.tree, id: n, ref: {v})"
+			list gives "{setter}Ref(p.tree, id: n, ref: {v})"
+			texts gives "{setter}Ref(p.tree, id: n, ref: {v})"
+			node gives "{setter}(p.tree, id: n, value: {v})"
+			i128 gives "{setter}(p.tree, id: n, value: {v})"
+			choice gives "{setter}(p.tree, id: n, text: {v})"
+			flag panic("grammargen: field {m.field(f).name} of {m.node(tg.node).name} takes no value")
+		end 'storage'
+	end 'setField'
+
+	// convert is the value of the rule's node as the set dst, when the node is a member of it and the set is what a field, a
+	// list or a variable holds: a struct as the union of the outermost set it is in; a record is its number in every set.
+	function convert(value String, src Count, dst String) returns String
+		if src == noID or m.ruleKind(src) != RuleKind.node then return value.clone()
+		let n = m.nodeOf(src)
+		let node = m.node(n)
+		if not node.record and node.set != noID and node.name != dst and inSet(m, node: n, name: dst) then return asSet(n, value: value)
+		return value.clone()
+	end 'convert'
+
+	function asSet(n Count, value String) returns String
+		let node = m.node(n)
+		if node.record or node.set == noID then return value.clone()
+		return "{astQualifier}{m.set(rootSet(m, set: node.set)).name}.{lowerFirst(node.name)}({value})"
+	end 'asSet'
+
+	function assignToken(mutates self, tg Target, e Count, call String) throws Problem
+		let el = m.g.elem(e).copy()
+		var value = call.clone()
+		if el.action != "" 'action'
+			let tok = bind(value)
+			line("try p.{el.action}({tok})")
+			value = tok
+		end 'action'
+		if tg.helper != noID 'helper'
+			try checkHelperLabel(tg.helper, e: e)
+			let tok = bind(value)
+			let returned = m.g.rule(tg.helper).returnsName.clone()
+			let typ = m.g.rule(tg.helper).returnsType.clone()
+			let text = "p.text({tok})"
+			if el.appendTo 'push'
+				push("p.lists.{listOf(typ)}", value: text)
+			end 'push' else 'assign'
+				assign(returned, value: text)
+			end 'assign'
+			return
+		end 'helper'
+		if tg.node == noID then throw Problem.labelHasNoNode(el.line, label: el.label.clone())
+		let f = try fieldOf(m, node: tg.node, label: el.label, line: el.line)
+		let typ = m.field(f).typ.clone()
+		if not m.node(tg.node).record 'struct'
+			let elemType = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone() if typ.startsWith(listPrefix) else typ.clone()
+			if elemType == "bool" 'bool'
+				if el.kind != ElemKind.literal or el.appendTo then throw Problem.boolField(el.line)
+				passToken(e)
+				line(try setField(tg, f: f, value: "true"))
+			end 'bool' else if elemType == "string" 'string'
+				let tok = bind(value)
+				try storeStructText(tg, f: f, appendTo: el.appendTo, value: "p.text({tok})")
+			end 'string' else 'converted'
+				let tok = bind(value)
+				let converted = bind(conversion(tg.node, f: f, tok: tok))
+				try storeStructText(tg, f: f, appendTo: el.appendTo, value: converted)
+			end 'converted'
+			return
+		end 'struct'
+		let st = fieldStorage(tg.node, f: f)
+		if st == Storage.flag 'flag'
+			if el.kind != ElemKind.literal or el.appendTo then throw Problem.boolField(el.line)
+			passToken(e)
+			line("ast.set{m.node(tg.node).name}{m.field(f).name}(p.tree, id: n)")
+		end 'flag' else if st == Storage.choice 'choice'
+			let tok = bind(value)
+			let text = bind("p.text({tok})")
+			line(try setField(tg, f: f, value: text))
+		end 'choice' else if st == Storage.text or st == Storage.label 'text'
+			let tok = bind(value)
+			let ref = bind("p.textRef({tok})")
+			line(try setField(tg, f: f, value: ref))
+		end 'text' else if st == Storage.texts 'texts'
+			if not el.appendTo then throw Problem.textsAppend(el.line)
+			let fieldName = m.field(f).name.clone()
+			let stack = stackFor(tg, field: fieldName, typ: typ)
+			let tok = bind(value)
+			let ref = bind("p.textRef({tok})")
+			push(stack, value: ref)
+		end 'texts' else if st == Storage.i128 or st == Storage.word 'converted'
+			let tok = bind(value)
+			let converted = bind(conversion(tg.node, f: f, tok: tok))
+			line(try setField(tg, f: f, value: converted))
+		end 'converted' else 'nodes'
+			throw Problem.tokenInNodeField(el.line, field: m.field(f).name.clone(), node: m.node(tg.node).name.clone())
+		end 'nodes'
+	end 'assignToken'
+
+	function conversion(n Count, f Count, tok String) returns String
+		return "try {lowerFirst(m.node(n).name)}{m.field(f).name}(p, t: {tok})"
+	end 'conversion'
+
+	// passToken consumes the literal e where its field records only that it was there.
+	function passToken(mutates self, e Count)
+		let kind = terminal(m, elem: e)
+		pass(kind, desc: describeTerminal(m, id: kind))
+	end 'passToken'
+
+	// storeStructText stores a token's value in a field of a struct, or pushes it on the stack of the field's list.
+	function storeStructText(mutates self, tg Target, f Count, appendTo bool, value String) throws Problem
+		if appendTo 'push'
+			let fieldName = m.field(f).name.clone()
+			let fieldType = m.field(f).typ.clone()
+			let stack = stackFor(tg, field: fieldName, typ: fieldType)
+			push(stack, value: value)
+			return
+		end 'push'
+		line(try setField(tg, f: f, value: value))
+	end 'storeStructText'
+
+	function assignValue(mutates self, tg Target, e Count, call String) throws Problem
+		let el = m.g.elem(e).copy()
+		let src = m.ruleNamed(el.text)
+		var value = bind(call)
+		if tg.helper != noID 'helper'
+			try checkHelperLabel(tg.helper, e: e)
+			let typ = m.g.rule(tg.helper).returnsType.clone()
+			value = convert(value, src: src, dst: elemName(typ))
+			if el.appendTo 'push'
+				let stack = stackFor(tg, field: "", typ: typ)
+				push(stack, value: pushed(typ, value: value))
+			end 'push' else 'assign'
+				assign(m.g.rule(tg.helper).returnsName.clone(), value: value)
+			end 'assign'
+			return
+		end 'helper'
+		if tg.node == noID then throw Problem.labelHasNoNode(el.line, label: el.label.clone())
+		let f = try fieldOf(m, node: tg.node, label: el.label, line: el.line)
+		let typ = m.field(f).typ.clone()
+		value = convert(value, src: src, dst: elemName(typ))
+		if el.appendTo 'push'
+			let fieldName = m.field(f).name.clone()
+			let stack = stackFor(tg, field: fieldName, typ: typ)
+			push(stack, value: pushed(typ, value: value))
+			return
+		end 'push'
+		line(try setField(tg, f: f, value: value))
+	end 'assignValue'
+
+	function pushed(typ String, value String) returns String
+		if isRecordType(m, typ: typ) then return "{value} as {u32Type}"
+		return value.clone()
+	end 'pushed'
+
+	// stackFor is the stack that a list of the given type is built on: the one of its own for a list of records or texts in
+	// the tree, which holds their numbers, and for a list of structs the one for its element type. A field is named by its
+	// node, and a helper's list by the helper.
+	function stackFor(mutates self, tg Target, field String, typ String) returns String
+		let records = isRecordType(m, typ: typ)
+		if not records and not (typ == "[]string" and tg.node != noID and m.node(tg.node).record) then return "p.lists.{listOf(typ)}"
+		var name = idStackPrefix
+		if tg.helper != noID 'helper'
+			name = "{name}{m.g.rule(tg.helper).name}"
+		end 'helper' else 'node'
+			name = "{name}{m.node(tg.node).name}_{field}"
+		end 'node'
+		if not idStacks.contains(name) then idStacks.push(name.clone())
+		return "p.lists.{name}"
+	end 'stackFor'
+
+	// listOf names the stack for lists of type typ, which is a list type.
+	function listOf(mutates self, typ String) returns String
+		if not typ.startsWith(listPrefix) then panic("grammargen: {typ} is not a list type")
+		let elem = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone()
+		if not listTypes.contains(elem) then listTypes.push(elem.clone())
+		return listField(elem)
+	end 'listOf'
+
+	// pendingLists finds the lists that the alternatives build in tg's destinations, and starts each: it records where on its
+	// stack the list begins.
+	function pendingLists(mutates self, tg Target, alts Ids) returns PendingLists throws Problem
+		var pending = PendingLists.create(0)
+		var assigned = StringArray.create(0)
+		for e in elemsUnder(m.g, alts: alts) 'elems'
+			let el = m.g.elem(e).copy()
+			if el.label == "" then continue 'elems'
+			var l as PendingList
+			if tg.helper != noID 'helper'
+				let name = m.g.rule(tg.helper).returnsName.clone()
+				l = PendingList.make(name.clone(), typ: m.g.rule(tg.helper).returnsType.clone(), isHelper: true, helperName: name, field: noID)
+				if el.appendTo then l.stack = stackFor(tg, field: "", typ: l.typ)
+			end 'helper' else 'node'
+				let f = try fieldOf(m, node: tg.node, label: el.label, line: el.line)
+				l = PendingList.make("n.{m.field(f).name}", typ: m.field(f).typ.clone(), isHelper: false, helperName: "", field: f)
+				let fieldName = m.field(f).name.clone()
+				if el.appendTo then l.stack = stackFor(tg, field: fieldName, typ: l.typ)
+			end 'node'
+			if not el.appendTo 'assigned'
+				assigned.push(l.dst.clone())
+				continue 'elems'
+			end 'assigned'
+			for have in pending 'have'
+				if have.dst == l.dst then continue 'elems'
+			end 'have'
+			l.take = takeKind(l)
+			pending.push(l)
+		end 'elems'
+		for i in 0 upto pending.count() 'mark'
+			let mixed = assigned.contains(pending.get(i).dst)
+			pending.get(i).mixed = mixed
+			let mark = "let {markName(pending.get(i).dst)} = {pending.get(i).stack}.mark()"
+			line(mark)
+		end 'mark'
+		return pending
+	end 'pendingLists'
+
+	// takeKind is how the list is made from what its stack holds above a mark.
+	function takeKind(l PendingList) returns TakeKind
+		if isRecordType(m, typ: l.typ) then return TakeKind.records
+		if l.stack.startsWith("p.lists.{idStackPrefix}") then return TakeKind.texts
+		return TakeKind.structs
+	end 'takeKind'
+
+	// finishLists stores each pending list from its stack into its destination.
+	function finishLists(mutates self, tg Target, pending PendingLists) throws Problem
+		for l in pending 'lists'
+			let mark = markName(l.dst)
+			var take = "{l.stack}.take({mark})"
+			if l.take != TakeKind.structs then take = "takeIDs(p.tree, stack: {l.stack}, mark: {mark})"
+			if l.mixed 'mixed'
+				ifOpen("{l.stack}.pushedSince({mark})")
+				let v = bind(take)
+				line(try setList(tg, l: l, value: v))
+				close()
+			end 'mixed' else 'whole'
+				let v = bind(take)
+				line(try setList(tg, l: l, value: v))
+			end 'whole'
+		end 'lists'
+	end 'finishLists'
+
+	function setList(mutates self, tg Target, l PendingList, value String) returns String throws Problem
+		if l.isHelper then return "{l.helperName} = {value}"
+		return try setField(tg, f: l.field, value: value)
+	end 'setList'
+
+	function checkHelperLabel(r Count, e Count) throws Problem
+		let el = m.g.elem(e)
+		let rule = m.g.rule(r)
+		if el.label != rule.returnsName then throw Problem.helperLabel(el.line, rule: rule.name.clone(), returned: rule.returnsName.clone(), label: el.label.clone())
+	end 'checkHelperLabel'
+
+	function nodeRule(mutates self, r Count) throws Problem
+		let n = m.nodeOf(r)
+		let c = Cont.of(r)
+		let tg = Target.ofNode(n)
+		let lead = try after.get(r) otherwise panic("grammargen: no rule {r}")
+		let alts = m.g.rule(r).alts.clone()
+		if lead != noID 'after'
+			let firstAlt = m.g.alt(try alts.get(0) otherwise panic("grammargen: a rule of no alternatives")).elems.clone()
+			let first = try firstAlt.get(0) otherwise panic("grammargen: an alternative of nothing")
+			var params = StringArray.create(0)
+			params.push("t {u32Type}")
+			params.push(param("first", typ: try valueTypeOf(lead)))
+			funcOpen("{parseFunc(m.g, rule: r)}After", params: params, ret: nodeType(n))
+			newNode(n, start: "t")
+			let pending = try pendingLists(tg, alts: alts)
+			try assignValue(tg, e: first, call: "first")
+			try seq((try firstAlt.slice(1, endIndex: firstAlt.count()) otherwise panic("grammargen: an alternative of nothing")).toArray(), c: c, tg: tg)
+			try finishLists(tg, pending: pending)
+			ret("n")
+			funcClose()
+			funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: nodeType(n))
+			startVar()
+			let v = bind(callOf(lead))
+			ret("try {parseFunc(m.g, rule: r)}After(p, t: t, first: {v})")
+			funcClose()
+			return
+		end 'after'
+		funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: nodeType(n))
+		startVar()
+		newNode(n, start: "t")
+		let pending = try pendingLists(tg, alts: alts)
+		let desc = m.g.rule(r).desc.clone()
+		let line = m.g.rule(r).line
+		try alternatives(alts, c: c, desc: desc, line: line, tg: tg)
+		try finishLists(tg, pending: pending)
+		ret("n")
+		funcClose()
+	end 'nodeRule'
+
+	function alternatives(mutates self, alts Ids, c Cont, desc String, line Count, tg Target) throws Problem
+		if alts.count() == 1 'one'
+			try seq(m.g.alt(alts.get(0)).elems.clone(), c: c, tg: tg)
+			return
+		end 'one'
+		var las = Rows.create(0)
+		var preds = StringArray.create(0)
+		for alt in alts 'alts'
+			las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
+			preds.push(predicateOf(m.g, alt: alt))
+		end 'alts'
+		let described = try choiceStart(las, preds: preds, line: line, desc: desc)
+		for (i, alt) in alts.enumerated() 'arms'
+			choiceArm(las, preds: preds, i: i as Count)
+			try seq(m.g.alt(alt).elems.clone(), c: c, tg: tg)
+		end 'arms'
+		choiceEnd(described)
+	end 'alternatives'
+
+	function helperRule(mutates self, r Count) throws Problem
+		let name = m.g.rule(r).returnsName.clone()
+		let typ = m.g.rule(r).returnsType.clone()
+		funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: try helperType(typ))
+		line("var {name} = {try maxonZero(m, typ: typ, pkg: astQualifier)}")
+		let tg = Target.ofHelper(r)
+		let alts = m.g.rule(r).alts.clone()
+		let pending = try pendingLists(tg, alts: alts)
+		let desc = m.g.rule(r).desc.clone()
+		let line = m.g.rule(r).line
+		try alternatives(alts, c: Cont.of(r), desc: desc, line: line, tg: tg)
+		try finishLists(tg, pending: pending)
+		ret(name)
+		funcClose()
+	end 'helperRule'
+
+	// leadOf is whether the set rule could parse first the rule that an alternative's node rule starts with, which is lead.
+	function leadOf(alt Count, sets lead Count) returns bool
+		lead = noID
+		var ref as Count
+		if not passThrough(m, alt: alt, ref: ref) or m.ruleKind(ref) != RuleKind.node then return false
+		let alts = m.g.rule(ref).alts.clone()
+		if alts.count() != 1 then return false
+		let elems = m.g.alt(alts.get(0)).elems.clone()
+		if elems.count() == 0 then return false
+		let first = m.g.elem(elems.get(0))
+		if first.kind != ElemKind.rule or first.label == "" or first.suffix != noSuffix then return false
+		lead = m.ruleNamed(first.text)
+		return true
+	end 'leadOf'
+
+	function factorGroups(r Count) returns FactorGroups
+		var groups = FactorGroups.create(0)
+		for (i, alt) in m.g.rule(r).alts.enumerated() 'alts'
+			if m.g.alt(alt).label != "" then continue 'alts'
+			var lead as Count
+			if not leadOf(alt, lead: lead) then continue 'alts'
+			var found = false
+			for g in 0 upto groups.count() 'groups'
+				if groups.get(g).lead == lead 'match'
+					groups.get(g).members.push(i as Count)
+					found = true
+					break 'groups'
+				end 'match'
+			end 'groups'
+			if found then continue 'alts'
+			var grp = FactorGroup.make(lead)
+			grp.members.push(i as Count)
+			groups.push(grp)
+		end 'alts'
+		var shared = FactorGroups.create(0)
+		for grp in groups 'shared'
+			if grp.members.count() > 1 then shared.push(grp.copy())
+		end 'shared'
+		return shared
+	end 'factorGroups'
+
+	function setRule(mutates self, r Count) throws Problem
+		let s = m.setOf(r)
+		let c = Cont.of(r)
+		let groups = factorGroups(r)
+		let alts = m.g.rule(r).alts.clone()
+		var groupOf = Ids.filled(alts.count(), value: noID)
+		for (g, grp) in groups.enumerated() 'groups'
+			for i in grp.members 'members'
+				try groupOf.set(i, value: g as Count) otherwise panic("grammargen: no alternative {i}")
+			end 'members'
+		end 'groups'
+		var options = SetOptions.create(0)
+		var las = Rows.create(0)
+		var preds = StringArray.create(0)
+		var needT = groups.count() > 0
+		for (i, alt) in alts.enumerated() 'alts'
+			let g = try groupOf.get(i) otherwise panic("grammargen: no alternative {i}")
+			if g != noID and (try (try groups.get(g) otherwise panic("grammargen: no group {g}")).members.get(0) otherwise panic("grammargen: a group of nothing")) != i then continue 'alts'
+			options.push(SetOption.make(alt, isGroup: g != noID, group: g))
+			if g == noID 'single'
+				las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
+				preds.push(predicateOf(m.g, alt: alt))
+				needT = needT or m.g.alt(alt).label != ""
+				continue 'alts'
+			end 'single'
+			var la = Ids.create(0)
+			for member in (try groups.get(g) otherwise panic("grammargen: no group {g}")).members 'members'
+				la = union(la, b: a.lookahead(m, elems: m.g.alt(try alts.get(member) otherwise panic("grammargen: no alternative {member}")).elems, c: c))
+			end 'members'
+			las.push(la)
+			preds.push("")
+		end 'alts'
+		let setName = m.set(s).name.clone()
+		funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: setType(s))
+		if needT then startVar()
+		let desc = try choiceStart(las, preds: preds, line: m.g.rule(r).line, desc: m.g.rule(r).desc)
+		for (i, o) in options.enumerated() 'arms'
+			choiceArm(las, preds: preds, i: i as Count)
+			if o.isGroup 'group'
+				let members = (try groups.get(o.group) otherwise panic("grammargen: no group {o.group}")).members.clone()
+				let lead = (try groups.get(o.group) otherwise panic("grammargen: no group {o.group}")).lead
+				line("let first = {callOf(lead)}")
+				var rest = Rows.create(0)
+				for member in members 'rest'
+					let ref = passThroughRule(m, alt: try alts.get(member) otherwise panic("grammargen: no alternative {member}"))
+					let elems = m.g.alt(try m.g.rule(ref).alts.get(0) otherwise panic("grammargen: a rule of no alternatives")).elems.clone()
+					rest.push(a.lookahead(m, elems: (try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a node of nothing")).toArray(), c: Cont.of(ref)))
+				end 'rest'
+				let noPreds = StringArray.create(0)
+				let restDesc = try choiceStart(rest, preds: noPreds, line: m.g.rule(r).line, desc: "")
+				for (k, member) in members.enumerated() 'restArms'
+					choiceArm(rest, preds: noPreds, i: k as Count)
+					let ref = passThroughRule(m, alt: try alts.get(member) otherwise panic("grammargen: no alternative {member}"))
+					let v = bind("try {parseFunc(m.g, rule: ref)}After(p, t: t, first: first)")
+					ret(convert(v, src: ref, dst: setName))
+				end 'restArms'
+				choiceEnd(restDesc)
+			end 'group' else if m.g.alt(o.alt).label != "" 'labelled'
+				let n = m.nodeNamed(m.g.alt(o.alt).label)
+				newNode(n, start: "t")
+				var only = Ids.create(0)
+				only.push(o.alt)
+				let tg = Target.ofNode(n)
+				let pending = try pendingLists(tg, alts: only)
+				try seq(m.g.alt(o.alt).elems.clone(), c: c, tg: tg)
+				try finishLists(tg, pending: pending)
+				ret(asSet(n, value: "n"))
+			end 'labelled' else if m.g.alt(o.alt).elems.count() == 1 'single'
+				let ref = passThroughRule(m, alt: o.alt)
+				let v = bind(callOf(ref))
+				ret(convert(v, src: ref, dst: setName))
+			end 'single' else 'pass'
+				setVar("v", set: s)
+				try seq(m.g.alt(o.alt).elems.clone(), c: c, tg: Target.ofPass("v", passSet: setName.clone()))
+				ret("v")
+			end 'pass'
+		end 'arms'
+		choiceEnd(desc)
+		funcClose()
+	end 'setRule'
+
+	// operatorRule emits a left-recursive set rule as precedence climbing: an operand, then operator tails while they bind at
+	// least as tightly as the caller requires. Earlier operator alternatives bind tighter.
+	function operatorRule(mutates self, r Count) throws Problem
+		let s = m.setOf(r)
+		let setName = m.set(s).name.clone()
+		let alts = m.g.rule(r).alts.clone()
+		var ops = Ids.create(0)
+		var operands = Ids.create(0)
+		var tails = Ids.create(0)
+		for alt in alts 'alts'
+			let elems = m.g.alt(alt).elems.clone()
+			let left = isLeftRecursive(m.g, rule: r, alt: alt)
+			let prefix = not left and elems.count() > 1 and isSelf(r, e: elems.last())
+			if left or prefix 'op'
+				if m.g.alt(alt).label == "" then throw Problem.unlabelledOperator(m.g.alt(alt).line)
+				ops.push(alt)
+			end 'op'
+			if left 'tail'
+				tails.push(alt)
+			end 'tail' else 'operand'
+				operands.push(alt)
+			end 'operand'
+		end 'alts'
+		let loopAlt = try a.analysisBody(m, rule: r).get(0) otherwise panic("grammargen: an operator rule of no body")
+		let loop = try m.g.alt(loopAlt).elems.get(1) otherwise panic("grammargen: an operator rule of no tails")
+		var loopPart = Ids.create(0)
+		loopPart.push(loop)
+		let c = Cont.of(r).withRest(loopPart)
+		let precFunc = "{parseFunc(m.g, rule: r)}Prec"
+		funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: setType(s))
+		ret("try {precFunc}(p, minPrec: 0)")
+		funcClose()
+		var precParams = StringArray.create(0)
+		precParams.push("minPrec Count")
+		funcOpen(precFunc, params: precParams, ret: setType(s))
+		var needT = false
+		for alt in operands 'needT'
+			needT = needT or m.g.alt(alt).label != ""
+		end 'needT'
+		if needT then startVar()
+		setVar("left", set: s)
+		var las = Rows.create(0)
+		var preds = StringArray.create(0)
+		for alt in operands 'operands'
+			las.push(a.lookahead(m, elems: m.g.alt(alt).elems, c: c))
+			preds.push(predicateOf(m.g, alt: alt))
+		end 'operands'
+		let desc = try choiceStart(las, preds: preds, line: m.g.rule(r).line, desc: m.g.rule(r).desc)
+		for (i, alt) in operands.enumerated() 'arms'
+			choiceArm(las, preds: preds, i: i as Count)
+			let elems = m.g.alt(alt).elems.clone()
+			if m.g.alt(alt).label != "" 'labelled'
+				let n = m.nodeNamed(m.g.alt(alt).label)
+				let tg = Target.ofNode(n)
+				newNode(n, start: "t")
+				var only = Ids.create(0)
+				only.push(alt)
+				let pending = try pendingLists(tg, alts: only)
+				let last = try elems.count() - 1 otherwise panic("grammargen: an operand of nothing")
+				let prec = precOf(ops, alt: alt)
+				if prec > 0 'prefix'
+					try seq((try elems.slice(0, endIndex: last) otherwise panic("grammargen: an operand of nothing")).toArray(), c: c.withRest((try elems.slice(last, endIndex: elems.count()) otherwise panic("grammargen: an operand of nothing")).toArray()), tg: tg)
+					try assignValue(tg, e: try elems.get(last) otherwise panic("grammargen: no element {last}"), call: "try {precFunc}(p, minPrec: {prec})")
+				end 'prefix' else 'plain'
+					try seq(elems, c: c, tg: tg)
+				end 'plain'
+				try finishLists(tg, pending: pending)
+				assign("left", value: asSet(n, value: "n"))
+			end 'labelled' else if elems.count() == 1 'single'
+				let ref = passThroughRule(m, alt: alt)
+				let v = bind(callOf(ref))
+				assign("left", value: convert(v, src: ref, dst: setName))
+			end 'single' else 'pass'
+				try seq(elems, c: c, tg: Target.ofPass("left", passSet: setName.clone()))
+			end 'pass'
+		end 'arms'
+		choiceEnd(desc)
+		var owned = Ids.create(0)
+		var tailTerms = StringLists.create(0)
+		for alt in tails 'tails'
+			var nullable as bool
+			let first = a.firstOne(m, elem: try m.g.alt(alt).elems.get(1) otherwise panic("grammargen: a tail of no operator"), nullable: nullable)
+			if nullable then throw Problem.operatorNullable(m.g.alt(alt).line)
+			var terms = StringArray.create(0)
+			for t in first 'terms'
+				if contains(owned, x: t) then throw Problem.operatorTwice(m.g.alt(alt).line, operator: describeTerminal(m, id: a.termName(t)))
+				owned = union(owned, b: termSet(t))
+				terms.push(a.termName(t).clone())
+			end 'terms'
+			terms.sort()
+			tailTerms.push(terms)
+		end 'tails'
+		// A tail whose operator is followed by a predicate is guarded: the operator starts a tail only where the predicate
+		// holds, which the loop over the tails tests too, so that the operator can start whatever follows the expression.
+		var tailTests = StringArray.create(0)
+		var loopParts = Conds.create(0)
+		var free = StringArray.create(0)
+		for (i, alt) in tails.enumerated() 'tests'
+			let terms = try tailTerms.get(i) otherwise panic("grammargen: no tail {i}")
+			var test = atAny(terms)
+			let guard = guardOf(m.g, alt: alt)
+			if guard != "" 'guarded'
+				test = and(test, b: predicate(guard))
+				loopParts.push(Cond.make(test.clone(), compound: true))
+			end 'guarded' else 'free'
+				free.append(terms.clone())
+			end 'free'
+			tailTests.push(test)
+		end 'tests'
+		if free.count() > 0 'free'
+			free.sort()
+			loopParts.insert(0, value: Cond.make(atAny(free), compound: false))
+		end 'free'
+		whileOpen(joinConds(loopParts, op: " or "))
+		for (i, alt) in tails.enumerated() 'tails'
+			let elems = m.g.alt(alt).elems.clone()
+			let n = m.nodeNamed(m.g.alt(alt).label)
+			let tg = Target.ofNode(n)
+			let test = try tailTests.get(i) otherwise panic("grammargen: no tail {i}")
+			if i == 0 'first'
+				ifOpen(test)
+			end 'first' else 'later'
+				elseIfOpen(test)
+			end 'later'
+			let prec = precOf(ops, alt: alt)
+			ifOpen("{prec} < minPrec")
+			ret("left")
+			close()
+			let start = bind("p.curStart()")
+			newNode(n, start: start)
+			var only = Ids.create(0)
+			only.push(alt)
+			let pending = try pendingLists(tg, alts: only)
+			try assignValue(tg, e: try elems.get(0) otherwise panic("grammargen: a tail of nothing"), call: "left")
+			let last = try elems.count() - 1 otherwise panic("grammargen: a tail of nothing")
+			if isSelf(r, e: try elems.get(last) otherwise panic("grammargen: no element {last}")) 'right'
+				var right = try prec + 1 otherwise panic("grammargen: a precedence past a Count")
+				if m.g.alt(alt).assocRight then right = prec
+				try seq((try elems.slice(1, endIndex: last) otherwise panic("grammargen: a tail of nothing")).toArray(), c: c.withRest((try elems.slice(last, endIndex: elems.count()) otherwise panic("grammargen: a tail of nothing")).toArray()), tg: tg)
+				try assignValue(tg, e: try elems.get(last) otherwise panic("grammargen: no element {last}"), call: "try {precFunc}(p, minPrec: {right})")
+			end 'right' else 'rest'
+				try seq((try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a tail of nothing")).toArray(), c: c, tg: tg)
+			end 'rest'
+			try finishLists(tg, pending: pending)
+			assign("left", value: asSet(n, value: "n"))
+		end 'tails'
+		close()
+		close()
+		ret("left")
+		funcClose()
+	end 'operatorRule'
+
+	function isSelf(r Count, e Count) returns bool
+		let el = m.g.elem(e)
+		return el.kind == ElemKind.rule and el.text == m.g.rule(r).name and el.suffix == noSuffix
+	end 'isSelf'
+
+	// The spelling of the parser in Maxon.
+
+	function line(mutates self, s String)
+		body = "{body}{"\t".repeated(depth)}{s}\n"
+	end 'line'
+
+	function newLabel(mutates self) returns String
+		labels = plusOne(labels)
+		return "'b{labels}'"
+	end 'newLabel'
+
+	function pushLabel(mutates self) returns String
+		let lb = newLabel()
+		open.push(lb.clone())
+		return lb
+	end 'pushLabel'
+
+	function popLabel(mutates self) returns String
+		return try open.pop() otherwise panic("grammargen: no block is open")
+	end 'popLabel'
+
+	function blockOpen(mutates self, s String)
+		line(s)
+		depth = plusOne(depth)
+	end 'blockOpen'
+
+	function ifOpen(mutates self, c String)
+		let lb = pushLabel()
+		blockOpen("if {c} {lb}")
+	end 'ifOpen'
+
+	function elseIfOpen(mutates self, c String)
+		depth = try depth - 1 otherwise panic("grammargen: an else outside a block")
+		let closing = popLabel()
+		let lb = pushLabel()
+		blockOpen("end {closing} else if {c} {lb}")
+	end 'elseIfOpen'
+
+	function elseOpen(mutates self)
+		depth = try depth - 1 otherwise panic("grammargen: an else outside a block")
+		let closing = popLabel()
+		let lb = pushLabel()
+		blockOpen("end {closing} else {lb}")
+	end 'elseOpen'
+
+	function whileOpen(mutates self, c String)
+		let lb = pushLabel()
+		blockOpen("while {c} {lb}")
+	end 'whileOpen'
+
+	function close(mutates self)
+		depth = try depth - 1 otherwise panic("grammargen: a close outside a block")
+		let lb = popLabel()
+		line("end {lb}")
+	end 'close'
+
+	function refuse(mutates self, desc String)
+		line("throw p.expected({maxonQuote(desc)})")
+	end 'refuse'
+
+	function pass(mutates self, goName String, desc String)
+		line("try p.pass({term(goName)}, what: {maxonQuote(desc)})")
+	end 'pass'
+
+	function assign(mutates self, dst String, value String)
+		line("{dst} = {value}")
+	end 'assign'
+
+	function setJoin(mutates self)
+		line("p.joinNext = true")
+	end 'setJoin'
+
+	// bind is a value held by a local, so that it can be used where another value of the parser is being changed.
+	function bind(mutates self, expr String) returns String
+		if isWord(expr) then return expr.clone()
+		temps = plusOne(temps)
+		let v = "v{temps}"
+		line("let {v} = {expr}")
+		return v
+	end 'bind'
+
+	function push(mutates self, stack String, value String)
+		let v = bind(value)
+		line("{stack}.push({v})")
+	end 'push'
+
+	function funcOpen(mutates self, name String, params StringArray, ret String)
+		fn = name.clone()
+		temps = 0
+		labels = 0
+		open = StringArray.create(0)
+		var ps = "mutates p Parser"
+		for p in params 'params'
+			ps = "{ps}, {p}"
+		end 'params'
+		line("function {name}({ps}) returns {ret} throws SyntaxError")
+		depth = plusOne(depth)
+	end 'funcOpen'
+
+	function funcClose(mutates self)
+		depth = try depth - 1 otherwise panic("grammargen: a function closed twice")
+		line("end '{fn}'")
+		body = "{body}\n"
+	end 'funcClose'
+
+	function valueTypeOf(r Count) returns String throws Problem
+		return try helperType(valueType(m, rule: r))
+	end 'valueTypeOf'
+
+	function nodeType(n Count) returns String
+		if m.node(n).record then return nodeIDType.clone()
+		return "{astQualifier}{m.node(n).name}"
+	end 'nodeType'
+
+	function setType(s Count) returns String
+		let members = m.set(s).members.clone()
+		if members.count() > 0 and not m.node(members.get(0)).record then return "{astQualifier}{m.set(rootSet(m, set: s)).name}"
+		return nodeIDType.clone()
+	end 'setType'
+
+	function helperType(typ String) returns String throws Problem
+		var t as String
+		if maxonType(m, typ: typ, pkg: astQualifier, t: t) then return t
+		for (s, set) in m.ruleSets.enumerated() 'sets'
+			if set.name == typ then return setType(s as Count)
+		end 'sets'
+		throw Problem.noMaxonType(0, typ: typ.clone())
+	end 'helperType'
+
+	function startVar(mutates self)
+		line("let t = p.curStart()")
+	end 'startVar'
+
+	function newNode(mutates self, n Count, start String)
+		let decl = "let" if m.node(n).record else "var"
+		line("{decl} n = {astQualifier}new{m.node(n).name}(p.tree, start: {start})")
+	end 'newNode'
+
+	function ret(mutates self, value String)
+		line("return {value}")
+	end 'ret'
+
+	function setVar(mutates self, name String, set Count)
+		let t = setType(set)
+		if t != nodeIDType 'struct'
+			line("var {name} as {t}")
+			return
+		end 'struct'
+		line("var {name} = 0 as {nodeIDType}")
+	end 'setVar'
+
+	function callOf(r Count) returns String
+		return "try {parseFunc(m.g, rule: r)}(p)"
+	end 'callOf'
+
+	// file is the parser: the token sets it tests and its list stacks, then the functions of body.
+	function file() returns String throws Problem
+		var w = "// {generatedNote}\n"
+		let kinds = parsedKinds(m.g, keywords: m.keywords)
+		for (i, terms) in setTerms.enumerated() 'sets'
+			w = "{w}\nlet lookahead{i} = {output.quoted(kindSetText(kinds, terms: terms))}\n"
+		end 'sets'
+		w = "{w}\n// ListStacks has a stack for each type of element that a list of structs in the grammar holds, and one for the\n"
+		w = "{w}// numbers of the records and texts that each list of the tree holds.\ntype ListStacks\n"
+		var fields = StringArray.create(0)
+		for name in idStacks 'ids'
+			w = "{w}\tvar {name} as ListStack with {u32Type}\n"
+			fields.push(name.clone())
+		end 'ids'
+		for elem in listTypes 'lists'
+			w = "{w}\tvar {listField(elem)} as ListStack with {try maxonElemType(m, elem: elem)}\n"
+			fields.push(listField(elem))
+		end 'lists'
+		var inits = ""
+		for (i, f) in fields.enumerated() 'inits'
+			if i > 0 then inits = "{inits}, "
+			inits = "{inits}{f}: ListStack.new()"
+		end 'inits'
+		w = "{w}\n\tstatic function new() returns ListStacks\n\t\treturn ListStacks\{{inits}\}\n\tend 'new'\n"
+		w = "{w}\n\tfunction reset(mutates self)\n"
+		for f in fields 'reset'
+			w = "{w}\t\t{f}.reset()\n"
+		end 'reset'
+		if fields.count() == 0 then w = "{w}\t\treturn\n"
+		w = "{w}\tend 'reset'\nend 'ListStacks'\n\n"
+		let trimmed = body.sliceBytes(0, endPos: body.byteLength() - 1).clone() if body.endsWith("\n") else body.clone()
+		return "{w}{trimmed}"
+	end 'file'
+end 'Pgen'
+
+// emitMaxonParser walks the grammar and writes the parser.
+function emitMaxonParser(mutates m Model, consumes a Analysis) returns String throws Problem
+	var g = Pgen.make(exchange(m, value: Model.make(Grammar.new())), a: a)
+	for r in 0 upto g.m.g.rules.count() 'leads'
+		if g.m.ruleKind(r) != RuleKind.set or g.m.isLeftRec(r) then continue 'leads'
+		let alts = g.m.g.rule(r).alts.clone()
+		for grp in g.factorGroups(r) 'groups'
+			for i in grp.members 'members'
+				let ref = passThroughRule(g.m, alt: try alts.get(i) otherwise panic("grammargen: no alternative {i}"))
+				try g.after.set(ref, value: grp.lead) otherwise panic("grammargen: no rule {ref}")
+			end 'members'
+		end 'groups'
+	end 'leads'
+	for r in 0 upto g.m.g.rules.count() 'rules'
+		let k = g.m.ruleKind(r)
+		if k == RuleKind.node 'node'
+			try g.nodeRule(r)
+		end 'node' else if k == RuleKind.set and g.m.isLeftRec(r) 'operator'
+			try g.operatorRule(r)
+		end 'operator' else if k == RuleKind.set 'set'
+			try g.setRule(r)
+		end 'set' else 'helper'
+			try g.helperRule(r)
+		end 'helper'
+	end 'rules'
+	let text = try g.file()
+	m = exchange(g.m, value: Model.make(Grammar.new()))
+	return text
+end 'emitMaxonParser'
+
+let idStackPrefix = "ids_"
+
+function parseFunc(g Grammar, rule Count) returns String
+	return "parse{output.upperFirst(g.rule(rule).name)}"
+end 'parseFunc'
+
+function param(name String, typ String) returns String
+	if isScalarMaxonType(typ) then return "{name} {typ}"
+	return "consumes {name} {typ}"
+end 'param'
+
+// isScalarMaxonType is whether a value of the type is a number, which a function takes as it is rather than taking it over.
+function isScalarMaxonType(typ String) returns bool
+	return typ == u32Type or typ == nodeIDType or typ == "Count"
+end 'isScalarMaxonType'
+
+function and(a String, b String) returns String
+	if a.contains(" or ") then return "({a}) and {b}"
+	return "{a} and {b}"
+end 'and'
+
+function predicate(name String) returns String
+	return "p.{name}()"
+end 'predicate'
+
+function predicated(preds StringArray, i Count) returns bool
+	return i < preds.count() and preds.get(i) != ""
+end 'predicated'
+
+// joinConds joins conditions with op, parenthesizing each that joins two tests when there is more than one.
+function joinConds(parts Conds, op String) returns String
+	if parts.count() == 1 then return parts.get(0).text.clone()
+	var b = ""
+	for (i, c) in parts.enumerated() 'parts'
+		if i > 0 then b = "{b}{op}"
+		if c.compound 'compound'
+			b = "{b}({c.text})"
+		end 'compound' else 'plain'
+			b = "{b}{c.text}"
+		end 'plain'
+	end 'parts'
+	return b
+end 'joinConds'
+
+function termSet(t Count) returns Ids
+	var s = Ids.create(0)
+	s.push(t)
+	return s
+end 'termSet'
+
+function precOf(ops Ids, alt Count) returns Count
+	for (i, op) in ops.enumerated() 'ops'
+		if op == alt then return try ops.count() - i otherwise panic("grammargen: an operator past its list")
+	end 'ops'
+	return 0
+end 'precOf'
+
+// guardOf is the predicate that follows the operator of a tail, which the tail is entered only where it holds, or "".
+function guardOf(g Grammar, alt Count) returns String
+	let elems = g.alt(alt).elems.clone()
+	if elems.count() > 2 and g.elem(elems.get(2)).kind == ElemKind.predicate then return g.elem(elems.get(2)).text.clone()
+	return ""
+end 'guardOf'
+
+// predicateOf is the hand-written predicate that an alternative starts with, which decides it where the tokens cannot, or "".
+function predicateOf(g Grammar, alt Count) returns String
+	let elems = g.alt(alt).elems.clone()
+	if elems.count() > 0 and g.elem(elems.get(0)).kind == ElemKind.predicate then return g.elem(elems.get(0)).text.clone()
+	return ""
+end 'predicateOf'
+
+function anyPredicate(g Grammar, alts Ids) returns bool
+	for alt in alts 'alts'
+		if predicateOf(g, alt: alt) != "" then return true
+	end 'alts'
+	return false
+end 'anyPredicate'
+
+// elemName is the node or set a type names, without its list brackets or pointer: "*Arg", "[]Expr" and "Expr" name Arg,
+// Expr and Expr.
+function elemName(typ String) returns String
+	var name = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone() if typ.startsWith(listPrefix) else typ.clone()
+	if name.startsWith(pointerPrefix) then name = name.sliceBytes(pointerPrefix.byteLength(), endPos: name.byteLength()).clone()
+	return name.clone()
+end 'elemName'
+
+// inSet is whether the node is a member of the set of the name, directly or through a set that is part of it.
+function inSet(m Model, node Count, name String) returns bool
+	var s = m.node(node).set
+	while s != noID 'sets'
+		if m.set(s).name == name then return true
+		s = m.set(s).parent
+	end 'sets'
+	return false
+end 'inSet'
+
+// rootSet is the outermost set that s is part of, whose union holds the structs of every set in it.
+function rootSet(m Model, set Count) returns Count
+	var s = set
+	while m.set(s).parent != noID 'up'
+		s = m.set(s).parent
+	end 'up'
+	return s
+end 'rootSet'
+
+function listField(elem String) returns String
+	return elem.replace("*", with: "ptr_").replace(".", with: "_")
+end 'listField'
+
+function markName(dst String) returns String
+	return "mark_{dst.replace(".", with: "_")}"
+end 'markName'
+
+// maxonElemType is the Maxon type of an element of a list of structs, as package syntax names it.
+function maxonElemType(m Model, elem String) returns String throws Problem
+	var t as String
+	if maxonType(m, typ: elem, pkg: astQualifier, t: t) then return t
+	throw Problem.listType(0, elem: elem.clone())
+end 'maxonElemType'
+
+let kindSetMember = 49 as Byte
+
+let kindSetNonMember = 48 as Byte
+
+// kindSetText is a set of token kinds as Maxon holds it: a character per kind, in the order of their numbers.
+function kindSetText(kinds StringArray, terms StringArray) returns String
+	var b = ByteArray.create(0)
+	for k in kinds 'kinds'
+		b.push(kindSetMember if terms.contains(k) else kindSetNonMember)
+	end 'kinds'
+	return String.from(b)
+end 'kindSetText'
+
+// maxonKind is the Maxon name of a token kind that Go names goName: the case of TokenKind.
+function maxonKind(goName String) returns String
+	if goName.startsWith("T") then return lowerFirst(goName.sliceBytes(1, endPos: goName.byteLength()).clone())
+	return lowerFirst(goName)
+end 'maxonKind'
+
+// maxonQuote writes s as a Maxon string literal: a brace starts an interpolation there, so it is escaped too.
+function maxonQuote(s String) returns String
+	var b = ByteArray.create(0)
+	b.push('"')
+	for i in 0 upto s.byteLength() 'bytes'
+		let c = s.byteAt(i)
+		if c == '"' or c == '\\' or c == '{' or c == '}' 'escape'
+			b.push('\\')
+			b.push(c)
+		end 'escape' else if c == newlineByte 'newline'
+			b.push('\\')
+			b.push('n')
+		end 'newline' else if c == tabByte 'tab'
+			b.push('\\')
+			b.push('t')
+		end 'tab' else 'plain'
+			b.push(c)
+		end 'plain'
+	end 'bytes'
+	b.push('"')
+	return String.from(b)
+end 'maxonQuote'

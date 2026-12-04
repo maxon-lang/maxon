@@ -1,0 +1,254 @@
+// An open file, maxon's __ManagedFile: a box of the runtime's that holds the system's handle (an fd, or a HANDLE on Windows)
+// and its event entry, whose address is the handle's word, which the library's __ManagedFile record holds
+// (stdlib/system/file/managedFile.maxon). An open makes it; fileClose ends it, which that record's close, its one destructor, calls: it
+// closes the system's handle and frees the box, once, since the one owner of the record gives it up to the call, and sets the
+// error word with writeFailed when the system's close reports an error, the handle closed all the same, as Go's Close does. A
+// close is one call into the kernel in the blocking bracket (closeFileHandle), never made again after a signal, and never parks
+// the green thread or yields; on Linux a file open for writing is on the fork lock's writers' list from its open to its close,
+// whose fds the child of a clone closes before its execve, and its close waits for a clone in flight (closeFileHandle).
+//
+// Whether a read or a write waits on the event queue is decided once, at the open, as Go's os.File decides it: a FIFO, a
+// socket or a character device on Linux and macOS (fileEntryOf, by fstat), and a named pipe on Windows, which only its path
+// tells before the open, is given an event entry, through which a read or a write parks the green thread that makes it
+// (eventTransfer); anything else, a regular file above all, and a handle the event queue refuses (such as /dev/null on Linux)
+// has none (noEntry), and its reads and writes are plain calls in the blocking bracket. One owner holds the handle and a read or
+// a write takes it mutates, so no two calls are ever on one handle and no wait is in progress when it is closed.
+
+let fileHandleOffset = 0 as Count
+
+let fileEntryOffset = 8 as Count
+
+// fileWritesOffset is where the box holds 1 for a file open for writing, which its close on Linux takes off the writers' list.
+let fileWritesOffset = 16 as Count
+
+let fileBoxBytes = 24 as Count
+
+// The ways an open opens a file, which each system's openFileBytes maps to its own flags: to read; to write, made where it is
+// not there and emptied where it is; the same, a file it makes getting the executable mode where the system has modes; and to
+// write a file that must not be there, made in the same step; to append, made where it is not there and written at its end,
+// as Go's os.OpenFile(O_WRONLY|O_CREATE|O_APPEND) opens it; and to lock, read and written, made where it is not there and never
+// emptied, as Go's lockedfile opens a file (O_RDWR|O_CREATE), its handle shared for reading and writing on Windows.
+let openToRead = 0 as Count
+
+let openToWrite = 1 as Count
+
+let openToWriteExecutable = 2 as Count
+
+let openToCreate = 3 as Count
+
+let openToAppend = 4 as Count
+
+let openToLock = 5 as Count
+
+// The cases of __ManagedFileError that an open fails with, by their position in the enum.
+let managedFileNotFound = 0
+
+let managedFileAccessDenied = 1
+
+let managedFileOpenFailed = 2
+
+let managedFileReadFailed = 3
+
+let managedFileWriteFailed = 4
+
+let managedFileAlreadyExists = 11
+
+let managedFileBusy = 12
+
+function openFailures() returns Count
+	return failureCases(managedFileNotFound, accessDenied: managedFileAccessDenied, busy: managedFileBusy, alreadyExists: managedFileAlreadyExists, other: managedFileOpenFailed)
+end 'openFailures'
+
+function fileOpenRead(path Count, errorAddress Count) returns Count
+	return fileOpen(path, how: openToRead, errorAddress: errorAddress)
+end 'fileOpenRead'
+
+function fileOpenWrite(path Count, errorAddress Count) returns Count
+	return fileOpen(path, how: openToWrite, errorAddress: errorAddress)
+end 'fileOpenWrite'
+
+function fileOpenWriteExecutable(path Count, errorAddress Count) returns Count
+	return fileOpen(path, how: openToWriteExecutable, errorAddress: errorAddress)
+end 'fileOpenWriteExecutable'
+
+function fileOpenCreateNew(path Count, errorAddress Count) returns Count
+	return fileOpen(path, how: openToCreate, errorAddress: errorAddress)
+end 'fileOpenCreateNew'
+
+function fileOpenAppend(path Count, errorAddress Count) returns Count
+	return fileOpen(path, how: openToAppend, errorAddress: errorAddress)
+end 'fileOpenAppend'
+
+function fileOpenLock(path Count, errorAddress Count) returns Count
+	return fileOpen(path, how: openToLock, errorAddress: errorAddress)
+end 'fileOpenLock'
+
+// fileOpen opens the file that the bytes of a byte array name in a way, and gives the box of its handle, or sets the error word
+// and gives 0. Every handle it opens is one a child does not inherit: close on exec on Linux and macOS, not inheritable on
+// Windows. A handle that waits on the event queue gets its entry here (fileEntryOf); an open whose handle must wait there and
+// that the event queue refuses fails openFailed, the handle closed.
+function fileOpen(path Count, how Count, errorAddress Count) returns Count
+	var osError = 0 as Count
+	let bytes = __Raw.loadWord(path, offset: osBytesDataOffset)
+	let length = __Raw.loadWord(path, offset: osBytesLengthOffset)
+	let handle = openFileBytes(bytes, length: length, how: how, osErrorAddress: __Raw.addressOf(osError))
+	if osError != 0 'refused'
+		endWithError(errorAddress, osError: osError, table: openFailures())
+		return 0
+	end 'refused'
+	var unwaited = 0 as Count
+	let entry = fileEntryOf(handle, path: bytes, length: length, unwaitedAddress: __Raw.addressOf(unwaited))
+	if unwaited != 0 'unwaited'
+		_ = closeFileHandle(handle, writes: how != openToRead)
+		failWith(errorAddress, errorCase: managedFileOpenFailed)
+		return 0
+	end 'unwaited'
+	let box = alloc(fileBoxBytes)
+	__Raw.storeWord(box, offset: fileHandleOffset, value: handle)
+	__Raw.storeWord(box, offset: fileEntryOffset, value: entry)
+	__Raw.storeWord(box, offset: fileWritesOffset, value: 0 if how == openToRead else 1)
+	succeed(errorAddress)
+	return box
+end 'fileOpen'
+
+// fileReadFailures and fileWriteFailures are the tables of a read, and of a write and a sync: whatever the system reports, the
+// transfer did not happen as it was asked for.
+function fileReadFailures() returns Count
+	return failureCases(managedFileReadFailed, accessDenied: managedFileReadFailed, busy: managedFileReadFailed, alreadyExists: managedFileReadFailed, other: managedFileReadFailed)
+end 'fileReadFailures'
+
+function fileWriteFailures() returns Count
+	return failureCases(managedFileWriteFailed, accessDenied: managedFileWriteFailed, busy: managedFileWriteFailed, alreadyExists: managedFileWriteFailed, other: managedFileWriteFailed)
+end 'fileWriteFailures'
+
+// fileReadAppending reads up to most bytes of the file into a byte array after its length, which grows by what it read, and
+// gives the count, 0 at the end of the file. Bytes that would run past the array's capacity fail readFailed and read nothing,
+// as maxon's readAppending does; so does a read the system refuses.
+function fileReadAppending(handle Count, buffer Count, most Count, errorAddress Count) returns Count
+	let length = collectionLength(buffer)
+	let capacity = __Raw.loadWord(buffer, offset: arrayCapacityOffset)
+	if most > capacity or length > capacity - most 'past'
+		failWith(errorAddress, errorCase: managedFileReadFailed)
+		return 0
+	end 'past'
+	let room = __Raw.wrappingAdd(collectionData(buffer), right: length)
+	let entry = __Raw.loadWord(handle, offset: fileEntryOffset)
+	var got = 0 as Count
+	if entry == noEntry 'plain'
+		var osError = 0 as Count
+		got = readFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: room, length: most, osErrorAddress: __Raw.addressOf(osError))
+		if osError != 0 'refused'
+			endWithError(errorAddress, osError: osError, table: fileReadFailures())
+			return 0
+		end 'refused'
+	end 'plain' else 'waits'
+		got = eventTransfer(entry, mode: eventRead, buffer: room, length: most, deadline: eventNoDeadline)
+		if got > most 'refused'
+			failWith(errorAddress, errorCase: managedFileReadFailed)
+			return 0
+		end 'refused'
+	end 'waits'
+	__Raw.storeWord(buffer, offset: arrayLengthOffset, value: __Raw.wrappingAdd(length, right: got))
+	succeed(errorAddress)
+	return got
+end 'fileReadAppending'
+
+// fileWrite writes the whole of a byte array to the file, as many calls as the system takes, and gives its length; a write the
+// system refuses fails writeFailed, what it wrote before that left in the file.
+function fileWrite(handle Count, buffer Count, errorAddress Count) returns Count
+	let length = collectionLength(buffer)
+	let data = collectionData(buffer)
+	let entry = __Raw.loadWord(handle, offset: fileEntryOffset)
+	if entry == noEntry 'plain'
+		let osError = writeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: data, length: length)
+		if osError != 0 'refused'
+			endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+			return 0
+		end 'refused'
+		succeed(errorAddress)
+		return length
+	end 'plain'
+	var done = 0 as Count
+	while done < length 'write'
+		let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(data, right: done), length: length - done, deadline: eventNoDeadline)
+		if wrote > length - done 'refused'
+			failWith(errorAddress, errorCase: managedFileWriteFailed)
+			return 0
+		end 'refused'
+		done = __Raw.wrappingAdd(done, right: wrote)
+	end 'write'
+	succeed(errorAddress)
+	return length
+end 'fileWrite'
+
+// fileSync forces the data of the file whose box is the handle's word to its device, as Go's File.Sync does on each system
+// (syncFileHandle), and sets the error word with what the system reports: writeFailed, as a write that fails, so that what was
+// written may not be on the device. A handle that the system refuses to sync, a pipe, a FIFO or a console among them, fails the
+// same way, the system's EINVAL (and Windows' equivalent) being the error, as Go gives it. The handle stays open, whether or not
+// the sync fails. The sync is one bracketed call into the kernel, which a file system may hold, and never parks the green thread.
+function fileSync(handle Count, errorAddress Count)
+	let osError = syncFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset))
+	endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+end 'fileSync'
+
+// fileSize is the size of the file whose box is the handle's word (sizeOfFileHandle), and sets the error word with readFailed
+// where the system refuses it. It is one bracketed call into the kernel.
+function fileSize(handle Count, errorAddress Count) returns Count
+	var size = 0 as Count
+	let osError = sizeOfFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), sizeAddress: __Raw.addressOf(size))
+	endWithError(errorAddress, osError: osError, table: fileReadFailures())
+	return size
+end 'fileSize'
+
+// filePosition is the position of the file whose box is the handle's word, where its next read or send starts
+// (positionOfFileHandle), and sets the error word with readFailed where the system refuses it.
+function filePosition(handle Count, errorAddress Count) returns Count
+	var position = 0 as Count
+	let osError = positionOfFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), positionAddress: __Raw.addressOf(position))
+	endWithError(errorAddress, osError: osError, table: fileReadFailures())
+	return position
+end 'filePosition'
+
+// fileLock takes the advisory lock of the whole file whose box is the handle's word, as Go's cmd/go/internal/filelock takes
+// one: exclusive (nonzero) keeps every other lock out, and a shared one keeps only an exclusive one out. Where wait is nonzero it
+// waits for a lock that another holds, in the blocking bracket, so the green threads of other processors run meanwhile; where it
+// is zero it gives 0 at once when another holds a lock that keeps this one out. It gives 1 when the lock is taken, and sets the
+// error word with writeFailed with what else the system reports (lockFileHandle). The lock is the handle's (Windows' LockFileEx
+// of every byte, Linux's and macOS's flock of the open file description), so a second handle of the same file in this process is
+// kept out as another process is, and the system gives it up when the handle is closed, the process's end among the ways.
+function fileLock(handle Count, exclusive Count, wait Count, errorAddress Count) returns Count
+	let osError = lockFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), exclusive: exclusive != 0, wait: wait != 0)
+	if osError == 0 'taken'
+		succeed(errorAddress)
+		return 1
+	end 'taken'
+	if wait == 0 and lockHeldByAnother(osError) 'held'
+		succeed(errorAddress)
+		return 0
+	end 'held'
+	endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+	return 0
+end 'fileLock'
+
+// fileUnlock gives up the lock of the file whose box is the handle's word (unlockFileHandle), and sets the error word with
+// writeFailed with what the system reports. The handle stays open, and its close would give the lock up all the same.
+function fileUnlock(handle Count, errorAddress Count)
+	let osError = unlockFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset))
+	endWithError(errorAddress, osError: osError, table: fileWriteFailures())
+end 'fileUnlock'
+
+// closeFailures is the table of a close: whatever the system's close reports, the bytes written may not be in the file.
+function closeFailures() returns Count
+	return failureCases(managedFileWriteFailed, accessDenied: managedFileWriteFailed, busy: managedFileWriteFailed, alreadyExists: managedFileWriteFailed, other: managedFileWriteFailed)
+end 'closeFailures'
+
+// fileClose closes the handle whose box is the handle's word and frees the box, and sets the error word with what the system's
+// close reports. A handle that waits on the event queue gives its entry back first (eventRelease): no wait is in progress, since
+// its one owner is the caller.
+function fileClose(handle Count, errorAddress Count)
+	let entry = __Raw.loadWord(handle, offset: fileEntryOffset)
+	if entry != noEntry then eventRelease(entry)
+	let osError = closeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), writes: __Raw.loadWord(handle, offset: fileWritesOffset) != 0)
+	free(handle)
+	endWithError(errorAddress, osError: osError, table: closeFailures())
+end 'fileClose'

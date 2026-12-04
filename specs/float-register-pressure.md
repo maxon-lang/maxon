@@ -57,7 +57,7 @@ function scatter(a Wide) returns Wide
 end 'scatter'
 
 function main() returns ExitCode
-	return trunc(scatter(1.0))
+	return try trunc(scatter(1.0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

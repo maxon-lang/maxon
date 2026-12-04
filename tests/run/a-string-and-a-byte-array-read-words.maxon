@@ -1,0 +1,143 @@
+// readWord64, readWord32 and readWord16 of a String and of a ByteArray read the bytes from the offset on as a word whose least
+// significant byte is the byte at the offset, on every target; byteSwapped of one is the same bytes read the other way round.
+// Each is held, at every offset, to a loop that builds the word from the bytes, and fails past the end.
+
+function byteOf(bytes ByteArray, index Count) returns Word64
+	let byte = try bytes.get(index) otherwise panic("a byte past the end")
+	return byte as Word64
+end 'byteOf'
+
+function indexOf(at Count, k Count) returns Count
+	return try at + k otherwise panic("an index past memory")
+end 'indexOf'
+
+// littleEndian is the width bytes from at, the first the least significant.
+function littleEndian(bytes ByteArray, at Count, width Count) returns Word64
+	var word = 0 as Word64
+	var k = width
+	while k > 0 'bytes'
+		k = k - 1
+		word = (word shl 8) or byteOf(bytes, index: indexOf(at, k: k))
+	end 'bytes'
+	return word
+end 'littleEndian'
+
+// bigEndian is the width bytes from at, the first the most significant.
+function bigEndian(bytes ByteArray, at Count, width Count) returns Word64
+	var word = 0 as Word64
+	for k in 0 upto width 'bytes'
+		word = (word shl 8) or byteOf(bytes, index: indexOf(at, k: k))
+	end 'bytes'
+	return word
+end 'bigEndian'
+
+type Tally
+	export var cases as Count
+	export var wrong as Count
+	export var failed as Count
+
+	static function new() returns Tally
+		return Self{cases: 0, wrong: 0, failed: 0}
+	end 'new'
+
+	function check(mutates self, same bool)
+		self.cases = try self.cases + 1 otherwise panic("a count past memory")
+		if not same then self.wrong = try self.wrong + 1 otherwise panic("a count past memory")
+	end 'check'
+
+	function fail(mutates self)
+		self.failed = try self.failed + 1 otherwise panic("a count past memory")
+	end 'fail'
+end 'Tally'
+
+// readAll reads every word of the text, and of its bytes as a ByteArray, at each offset that holds it, as a loop of bytes does.
+function readAll(mutates t Tally, text String)
+	let bytes = text.toByteArray()
+	let size = text.byteLength()
+	if size >= 8 'eight'
+		for at in 0 to size - 8 'offsets'
+			let expected = littleEndian(bytes, at: at, width: 8)
+			let fromText = text.readWord64(at)
+			t.check(fromText == expected)
+			t.check(fromText.byteSwapped() == bigEndian(bytes, at: at, width: 8))
+			if at + 8 <= bytes.count() 'bytes'
+				t.check(bytes.readWord64(at) == expected)
+			end 'bytes' else 'short'
+				t.check(false)
+			end 'short'
+		end 'offsets'
+	end 'eight'
+	if size >= 4 'four'
+		for at in 0 to size - 4 'offsets'
+			let expected = littleEndian(bytes, at: at, width: 4)
+			let fromText = text.readWord32(at)
+			t.check(fromText as Word64 == expected)
+			t.check(fromText.byteSwapped() as Word64 == bigEndian(bytes, at: at, width: 4))
+			if at + 4 <= bytes.count() 'bytes'
+				t.check(bytes.readWord32(at) as Word64 == expected)
+			end 'bytes' else 'short'
+				t.check(false)
+			end 'short'
+		end 'offsets'
+	end 'four'
+	if size >= 2 'two'
+		for at in 0 to size - 2 'offsets'
+			let expected = littleEndian(bytes, at: at, width: 2)
+			let fromText = text.readWord16(at)
+			t.check(fromText as Word64 == expected)
+			t.check(fromText.byteSwapped() as Word64 == bigEndian(bytes, at: at, width: 2))
+			if at + 2 <= bytes.count() 'bytes'
+				t.check(bytes.readWord16(at) as Word64 == expected)
+			end 'bytes' else 'short'
+				t.check(false)
+			end 'short'
+		end 'offsets'
+	end 'two'
+end 'readAll'
+
+// failsPast counts the reads at offsets from the size on, a long way off and at the first offset that leaves a word short, which
+// all fail: a read at size, at size + 1 and on, and of 8 bytes at size less 7.
+function failsPast(mutates t Tally, text String)
+	let bytes = text.toByteArray()
+	let size = text.byteLength()
+	for back in 0 upto 9 'offsets'
+		let at = indexOf(size, k: back)
+		if (try text.readWord64(at) otherwise 1 as Word64) == 1 then t.fail()
+		if (try bytes.readWord64(at) otherwise 1 as Word64) == 1 then t.fail()
+		if (try text.readWord32(at) otherwise 1 as Word32) == 1 then t.fail()
+		if (try bytes.readWord32(at) otherwise 1 as Word32) == 1 then t.fail()
+		if (try text.readWord16(at) otherwise 1 as Word16) == 1 then t.fail()
+		if (try bytes.readWord16(at) otherwise 1 as Word16) == 1 then t.fail()
+	end 'offsets'
+	let wide = u64.max as Count
+	if (try text.readWord64(wide) otherwise 1 as Word64) == 1 then t.fail()
+	if (try bytes.readWord16(wide) otherwise 1 as Word16) == 1 then t.fail()
+	if size >= 8 'short'
+		if (try text.readWord64(size - 7) otherwise 1 as Word64) == 1 then t.fail()
+		if (try bytes.readWord64(size - 7) otherwise 1 as Word64) == 1 then t.fail()
+	end 'short'
+end 'failsPast'
+
+function main() returns ExitCode
+	var t = Tally.new()
+	// 26 bytes on the heap, 12 and 15 in the String's own two words, 0, and 20 of which some are the bytes of letters of
+	// two and three.
+	readAll(t, text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	readAll(t, text: "hello world!")
+	readAll(t, text: "fifteen bytes!!")
+	readAll(t, text: "")
+	readAll(t, text: "héllo wörld ✓ ok")
+	print("{t.cases} {t.wrong}\n")
+	failsPast(t, text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	failsPast(t, text: "hello world!")
+	failsPast(t, text: "")
+	print("{t.failed}\n")
+	let sample = "ABCDEFGH"
+	let low = try sample.readWord64(0) otherwise panic("inside")
+	print("{low as Count:x} {low.byteSwapped() as Count:x}\n")
+	return 0
+end 'main'
+
+//> 525 0
+//> 172
+//> 4847464544434241 4142434445464748

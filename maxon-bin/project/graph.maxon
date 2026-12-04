@@ -1,0 +1,137 @@
+export typealias ModIDList = Array with diag.ModuleID
+
+export typealias ModDepArray = Array with ast.ModuleDepList
+
+export typealias ModIDListArray = Array with ModIDList
+
+export typealias CountList = Array with Count
+
+typealias BoolList = Array with bool
+
+export type Graph
+	export var deps as ModDepArray
+	export var dependents as ModIDListArray
+
+	export static function new(n Count) returns Graph
+		var d = ModDepArray.create(0)
+		var dt = ModIDListArray.create(0)
+		for _ in 0 upto n 'init'
+			d.push(ast.ModuleDepList.create(0))
+			dt.push(ModIDList.create(0))
+		end 'init'
+		return Graph{deps: d, dependents: dt}
+	end 'new'
+
+	function dependentAt(at Count) returns borrowed ModIDList
+		return try dependents.get(at) otherwise panic("Graph.dependents: an index past the end")
+	end 'dependentAt'
+
+	function depAt(at Count) returns borrowed ast.ModuleDepList
+		return try deps.get(at) otherwise panic("Graph.deps: an index past the end")
+	end 'depAt'
+end 'Graph'
+
+export function newGraph(p ast.Project) returns Graph
+	let n = p.modules.count()
+	var g = Graph.new(n)
+	for i in 0 upto n 'copyDeps'
+		let mDepsCount = p.resolutionAt(i).deps.count()
+		for j in 0 upto mDepsCount 'each'
+			let depMod = (try p.resolutionAt(i).deps.get(j) otherwise panic("deps: index out of range")).module
+			let depOff = (try p.resolutionAt(i).deps.get(j) otherwise panic("deps: index out of range")).offset
+			g.depAt(i).push(ast.ModuleDep.make(depMod, offset: depOff))
+			let iMod = try i as diag.ModuleID otherwise panic("too many modules")
+			g.dependentAt(ast.modIndex(depMod)).push(iMod)
+		end 'each'
+	end 'copyDeps'
+	return g
+end 'newGraph'
+
+export function topoOrder(g Graph) returns ModIDList
+	let n = g.deps.count()
+	var waiting = CountList.create(0)
+	var order = ModIDList.create(0)
+	for i in 0 upto n 'init'
+		let cnt = g.deps.get(i).count()
+		waiting.push(cnt)
+		if cnt == 0 then order.push(try i as diag.ModuleID otherwise panic("too many modules"))
+	end 'init'
+	var next = 0 as Count
+	while next < order.count() 'kahn'
+		let cur = ast.modIndex(order.get(next))
+		let dCount = g.dependentAt(cur).count()
+		for i in 0 upto dCount 'notify'
+			let dependent = try g.dependentAt(cur).get(i) otherwise panic("dependentAt: index out of range")
+			let depIdx = ast.modIndex(dependent)
+			let w = try waiting.get(depIdx) otherwise panic("waiting: index out of range")
+			if w > 0 'dec'
+				let nw = w - 1
+				try waiting.set(depIdx, value: nw) otherwise panic("waiting: index out of range")
+				if nw == 0 then order.push(dependent)
+			end 'dec'
+		end 'notify'
+		next = next + 1
+	end 'kahn'
+	return order
+end 'topoOrder'
+
+function edgeOffset(g Graph, fromMod diag.ModuleID, target diag.ModuleID) returns diag.U32
+	let fIdx = ast.modIndex(fromMod)
+	let n = g.depAt(fIdx).count()
+	for i in 0 upto n 'each'
+		if (try g.depAt(fIdx).get(i) otherwise panic("depAt: index out of range")).module == target then return (try g.depAt(fIdx).get(i) otherwise panic("depAt: index out of range")).offset
+	end 'each'
+	panic("graph: missing dependency edge")
+end 'edgeOffset'
+
+export function checkAcyclic(g Graph, p ast.Project) returns Option with diag.CompileError
+	let n = g.deps.count()
+	let order = topoOrder(g)
+	if order.count() == n then return Option.none
+	var done = BoolList.create(0)
+	for _ in 0 upto n 'initDone'
+		done.push(false)
+	end 'initDone'
+	for i in 0 upto order.count() 'mark'
+		try done.set(ast.modIndex(order.get(i)), value: true) otherwise panic("done: index out of range")
+	end 'mark'
+	var startIdx = 0 as Count
+	while startIdx < n and (try done.get(startIdx) otherwise panic("done: index out of range")) 'findStart'
+		startIdx = startIdx + 1
+	end 'findStart'
+	let start = try startIdx as diag.ModuleID otherwise panic("too many modules")
+	var path = ModIDList.create(0)
+	path.push(start)
+	while true 'walk'
+		let last = ast.modIndex(path.get(path.count() - 1))
+		var found = false
+		var nextMod = 0 as diag.ModuleID
+		for edge in g.depAt(last) 'out'
+			let cand = edge.module
+			if not (try done.get(ast.modIndex(cand)) otherwise panic("done: index out of range")) 'firstNotDone'
+				nextMod = cand
+				found = true
+				break 'out'
+			end 'firstNotDone'
+		end 'out'
+		if not found then panic("module left out of topological order has no incomplete dependency")
+		for at in 0 upto path.count() 'checkLoop'
+			if path.get(at) == nextMod 'cycleFound'
+				var msgBuf = ByteArray.create(0)
+				msgBuf.append("modules depend on each other in a cycle: ".toByteArray())
+				for k in at upto path.count() 'fmtCycle'
+					if k > at then msgBuf.append(" -> ".toByteArray())
+					msgBuf.append(p.moduleAt(ast.modIndex(path.get(k))).display().toByteArray())
+				end 'fmtCycle'
+				msgBuf.append(" -> ".toByteArray())
+				msgBuf.append(p.moduleAt(ast.modIndex(nextMod)).display().toByteArray())
+				let namerAt = path.count() - 1
+				let namer = path.get(namerAt)
+				let off = edgeOffset(g, fromMod: namer, target: nextMod)
+				return Option.some(diag.CompileError.atSite(diag.errDependsOnItself, message: String.from(msgBuf), site: diag.Site.make(namer, offset: off)))
+			end 'cycleFound'
+		end 'checkLoop'
+		path.push(nextMod)
+	end 'walk'
+	return Option.none
+end 'checkAcyclic'

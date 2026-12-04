@@ -1,0 +1,68 @@
+// Lazy parameters (README, "Lazy parameters"): a function with one is expanded at each of its calls, where the argument runs
+// only if the copy of the body reads the parameter. So every use of such a function that is not a direct call, or that
+// passes through an interface, is refused here, and so is a precondition that reads a lazy parameter, which the caller
+// would prove from a value it never computes.
+
+// refusesLazyValue refuses fid, a function with a lazy parameter, named as a function value, whose calls nothing expands.
+function refusesLazyValue(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, fid ast.FuncID, name String, mutates errs diag.ErrorList) returns bool
+	if not ast.isLazyFunction(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)) then return false
+	failAt(c, p: p, ms: ms, node: e, code: diag.errLazyNotExpanded, msg: "'{name}' has a lazy parameter, so each call of it is a copy of its body, and it is not a function value, whose calls are not copied: pass a closure that calls it, 'function(x T) gives {name}(x)'", errs: errs)
+	return true
+end 'refusesLazyValue'
+
+// refusesLazyAsync refuses an async call of fid, a function with a lazy parameter: the coroutine would run a body that only
+// a copy at the call has.
+function refusesLazyAsync(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, fid ast.FuncID, mutates errs diag.ErrorList) returns bool
+	if fid == ast.noFunc or not ast.isLazyFunction(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)) then return false
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+	failAt(c, p: p, ms: ms, node: e, code: diag.errLazyNotExpanded, msg: "'{name}' has a lazy parameter, so each call of it is a copy of its body, which a coroutine cannot run: call it directly, or call it from a function that the async call starts", errs: errs)
+	return true
+end 'refusesLazyAsync'
+
+// checkLazyDeclaration refuses a function fid with a lazy parameter where it is a message of a service, which a send runs
+// later on the service's state, and a precondition of fid that reads a lazy parameter.
+function checkLazyDeclaration(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, mutates errs diag.ErrorList)
+	if not ast.isLazyFunction(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)) then return
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).nodeID
+	if isMessage(p, ms: ms, method: fid) 'message'
+		failAt(c, p: p, ms: ms, node: node, code: diag.errLazyNotExpanded, msg: "the message '{name}' has a lazy parameter, but a send runs the message later on the service's state, where no copy of its body can read the sender's argument: take the parameter without 'lazy', or give the lazy parameter to a method the sender calls", errs: errs)
+		return
+	end 'message'
+	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.clone()
+	for i in 0 upto terms.count() 'terms'
+		if readsLazy(p, ms: ms, fid: fid, side: terms.get(i).x) or readsLazy(p, ms: ms, fid: fid, side: terms.get(i).y) 'lazy'
+			let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef
+			failAt(c, p: p, ms: ms, node: ms.tree().listAt(body, index: 0 as Count) as ast.NodeID, code: diag.errLazyNotExpanded, msg: "the precondition '{terms.get(i).text}' of '{name}' reads a lazy parameter, whose argument the caller does not compute, so no call can prove it: take the parameter without 'lazy', or test the condition in the body", errs: errs)
+			return
+		end 'lazy'
+	end 'terms'
+end 'checkLazyDeclaration'
+
+// readsLazy is whether the side of a precondition of fid reads a lazy parameter of it.
+function readsLazy(p ast.Project, ms ast.ModuleState, fid ast.FuncID, side ast.RequireSide) returns bool
+	if side.root != ast.RequireRoot.requireParam then return false
+	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count()
+	return side.param < params and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(side.param).has(ast.ParamFlag.lazy)
+end 'readsLazy'
+
+// refusesLazyRequirement refuses a requirement of an interface, the signature m, that has a lazy parameter: a call through
+// an interface value or a bound has no body to copy.
+function refusesLazyRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncSig, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto specs.count() 'params'
+		if specs.get(i).has(ast.ParamFlag.lazy) 'lazy'
+			failAt(c, p: p, ms: ms, node: m.paramAt(i).id, code: diag.errLazyRequirement, msg: "the requirement '{m.name}' has the lazy parameter '{specs.get(i).name}', but a call through an interface has no body to copy at the call: take the parameter without 'lazy'", errs: errs)
+			return true
+		end 'lazy'
+	end 'params'
+	return false
+end 'refusesLazyRequirement'
+
+// refusesLazyWitness refuses the method m of the type typeName where it meets the requirement sigName of the interface
+// ifaceName with a lazy parameter: the table of the interface calls it, which copies nothing.
+function refusesLazyWitness(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, m ast.FuncID, typeName String, ifaceName String, mutates errs diag.ErrorList) returns bool
+	if not ast.isLazyFunction(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m)) then return false
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name.clone()
+	failAt(c, p: p, ms: ms, node: site, code: diag.errLazyRequirement, msg: "'{typeName}' meets {ifaceName}'s requirement '{name}' with a method that has a lazy parameter, but a call through the interface has no body to copy at the call: take the parameter without 'lazy'", errs: errs)
+	return true
+end 'refusesLazyWitness'

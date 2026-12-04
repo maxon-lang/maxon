@@ -64,13 +64,14 @@ discarded — and with a payload-carrying error it would leak the box (`exit 101
 ```maxon
 function main() returns ExitCode
 	let host = "no-such-host-xyz-98765.invalid"
-	try __ManagedSocket.tcpConnect(host.toByteArray().managed, port: 80) otherwise (e) 'connErr'
+	var discardedSocket = try __ManagedSocket.tcpConnect(host.toByteArray().managed, port: 80) otherwise (e) 'connErr'
 		match e 'check'
 			resolveFailed then print("resolve failed")
 			default panic("unreachable: tcpConnect reports only resolveFailed or connectFailed")
 		end 'check'
 		return 42
 	end 'connErr'
+	try discardedSocket.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -82,6 +83,7 @@ resolve failed
 ```
 
 <!-- test: managed-socket.connect-refused -->
+<!-- manual: it expects the connect to 192.0.2.1 to fail at once, but where that address does not answer the connect waits for the kernel's TCP connect timeout, past the ten seconds a test's executable has -->
 <!-- tier: stdlib -->
 ⚠ The `default` arm says *unreachable*, and in a function declaring no `throws` it has to say so with
 `panic` rather than `throws`: `main` has no error channel, so a `default throws` here would be silently
@@ -89,13 +91,14 @@ discarded — and with a payload-carrying error it would leak the box (`exit 101
 ```maxon
 function main() returns ExitCode
 	let host = "192.0.2.1"
-	try __ManagedSocket.tcpConnect(host.toByteArray().managed, port: 1) otherwise (e) 'connErr'
+	var discardedSocket = try __ManagedSocket.tcpConnect(host.toByteArray().managed, port: 1) otherwise (e) 'connErr'
 		match e 'check'
 			connectFailed then print("connect failed")
 			default panic("unreachable: tcpConnect reports only resolveFailed or connectFailed")
 		end 'check'
 		return 42
 	end 'connErr'
+	try discardedSocket.close() otherwise ignore
 	return 0
 end 'main'
 ```

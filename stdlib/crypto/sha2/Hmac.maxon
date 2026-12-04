@@ -1,0 +1,76 @@
+/// HMAC message authentication over SHA-2 (RFC 2104), and a constant-time byte comparison.
+/// @category Crypto
+let hmacInnerPadByte = 0x36
+
+let hmacOuterPadByte = 0x5c
+
+/// The full-length HMAC of `message` under `key`, for a key of any length.
+public function hmac(algorithm HashAlgorithm, key ByteArray, message ArrayView with Byte) returns ByteArray
+	return HmacKey.create(algorithm, key: key).mac(message)
+end 'hmac'
+
+// HmacKey is what every HMAC under one key starts from, as Go's hmac keeps it: the key's two masked blocks, and the state of
+// the inner and of the outer hash after its block, so that a MAC of a short message is two compressions of its own, one of the
+// message and one of the inner digest. A key used more than once is made once (hkdfBlocks, TLS's key schedule, RFC 6979's
+// nonce).
+export type HmacKey
+	export let algorithm as HashAlgorithm
+	let innerBlock as ByteArray
+	let outerBlock as ByteArray
+	let innerState as ByteArray
+	let outerState as ByteArray
+
+	export static function create(algorithm HashAlgorithm, key ByteArray) returns HmacKey
+		let blockBytes = algorithm.blockBytes()
+		let blockKey = hmacBlockKey(algorithm, key: key, blockBytes: blockBytes)
+		let innerBlock = hmacMaskedKey(blockKey, mask: hmacInnerPadByte, blockBytes: blockBytes)
+		let outerBlock = hmacMaskedKey(blockKey, mask: hmacOuterPadByte, blockBytes: blockBytes)
+		let innerState = sha2AfterBlock(algorithm, block: innerBlock)
+		let outerState = sha2AfterBlock(algorithm, block: outerBlock)
+		return Self{algorithm: algorithm, innerBlock: innerBlock, outerBlock: outerBlock, innerState: innerState, outerState: outerState}
+	end 'create'
+
+	/// The HMAC of `message` under the key.
+	export function mac(message ArrayView with Byte) returns ByteArray
+		if message.count() <= self.algorithm.oneShotBytes() 'oneShot'
+			let blockBytes = self.algorithm.blockBytes()
+			let inner = sha2From(self.algorithm, start: self.innerState.clone(), consumed: blockBytes, data: message)
+			return sha2From(self.algorithm, start: self.outerState.clone(), consumed: blockBytes, data: inner)
+		end 'oneShot'
+		var inner = Digest.create(self.algorithm)
+		inner.update(self.innerBlock)
+		inner.update(message)
+		var outer = Digest.create(self.algorithm)
+		outer.update(self.outerBlock)
+		outer.update(inner.finalize())
+		return outer.finalize()
+	end 'mac'
+end 'HmacKey'
+
+function hmacBlockKey(algorithm HashAlgorithm, key ByteArray, blockBytes HashBlockBytes) returns ByteArray
+	if key.count() <= blockBytes then return key.clone()
+	return sha2Once(algorithm, data: key)
+end 'hmacBlockKey'
+
+// hmacMaskedKey is the key's block masked: the block filled with the mask, then each of the key's bytes, which fit it, set to
+// itself masked.
+function hmacMaskedKey(key ByteArray, mask Byte, blockBytes HashBlockBytes) returns ByteArray
+	var masked = ByteArray.create(blockBytes, zeroed: false)
+	masked.growFilled(blockBytes, value: mask)
+	for (index, byte) in key.enumerated() 'eachKeyByte'
+		try masked.set(index, value: byte xor mask) otherwise panic("hmac: a block key longer than its block")
+	end 'eachKeyByte'
+	return masked
+end 'hmacMaskedKey'
+
+/// Whether `a` and `b` hold the same bytes. For equal lengths every pair is compared, with no early
+/// exit, so the running time reveals the length and nothing else: compare MAC tags with this.
+public function constantTimeEqual(a ArrayView with Byte, b ArrayView with Byte) returns bool
+	if a.count() != b.count() then return false
+	var difference = 0 as Byte
+	for (iter, left) in a.enumerated() 'eachPair'
+		let right = try b.get(iter) otherwise panic("constantTimeEqual: index past the equal length just checked")
+		difference = difference or (left xor right)
+	end 'eachPair'
+	return difference == 0
+end 'constantTimeEqual'

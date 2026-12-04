@@ -1,0 +1,420 @@
+// maxon's helpers/tls/TlsClientHandshake.maxon, written here: the handshake owns the session and the peer, which maxon's
+// shares with its TLS 1.2 flow, and lends both to the flow on each call (Tls12ClientFlow); receive runs the loop of maxon's
+// TlsSession.receive and process itself, dispatching each message of a record, and session() lends the session to be changed.
+// dispatch matches a copy of the phase, which the method it calls changes, and the identity is matched in a copy. The rest is
+// the conversion's, and the names and the behaviour are maxon's.
+
+let tlsRecordLegacyVersion = 0x0301
+
+union TlsCertificateRequest
+	notRequested
+	requested(context ByteArray, schemes TlsSignatureSchemeCodeArray)
+end 'TlsCertificateRequest'
+
+union TlsClientPhase
+	awaitingServerHello
+	awaitingRetriedServerHello(retrySuite Tls13CipherSuite)
+	awaitingEncryptedExtensions
+	awaitingCertificate(request TlsCertificateRequest)
+	awaitingCertificateVerify(request TlsCertificateRequest, key x509.X509PublicKey)
+	awaitingFinished(request TlsCertificateRequest)
+	connected
+	tls12
+end 'TlsClientPhase'
+
+type TlsClientOffer
+	var suites as TlsCipherSuiteCodeArray
+	var sessionId as ByteArray
+	var versions as TlsVersionCodeArray
+	var shareGroups as TlsGroupCodeArray
+	var scan as TlsExtensionScan
+
+	static function of(hello TlsClientHello) returns TlsClientOffer
+		let scan = TlsExtensionScan.ofBlock(hello.extensions().clone())
+		var versions = scan.supportedVersions.clone()
+		var shareGroups = TlsGroupCodeArray.create(0)
+		if versions.isEmpty() then versions.push(tlsLegacyVersion)
+		for share in scan.clientShares 'eachShare'
+			shareGroups.push(share.group)
+		end 'eachShare'
+		return Self{suites: hello.cipherSuites(), sessionId: hello.legacySessionId(), versions: versions, shareGroups: shareGroups, scan: scan}
+	end 'of'
+end 'TlsClientOffer'
+
+type TlsReadHello
+	var hello as TlsServerHello
+	var isRetry as bool
+	var suite as Tls13CipherSuite
+
+	export static function create(hello TlsServerHello, isRetry bool, suite Tls13CipherSuite) returns TlsReadHello
+		return Self{hello: hello.clone(), isRetry: isRetry, suite: suite}
+	end 'create'
+end 'TlsReadHello'
+
+union TlsAdmittedHello
+	tls13(read TlsReadHello)
+	tls12(read Tls12ReadHello)
+end 'TlsAdmittedHello'
+
+union Tls12ClientSlot
+	none
+	flow(flow Tls12ClientFlow)
+end 'Tls12ClientSlot'
+
+public type TlsClientHandshake implements TlsEndpoint, TlsMessageHandler
+	var config as TlsClientConfig
+	var entropy as TlsClientEntropy
+	var peer as TlsPeerAuthenticator
+	var helloSource as TlsClientHelloSource
+	var storedSession as TlsSession
+	var phase as TlsClientPhase
+	var offer as TlsClientOffer
+	var firstHello as TlsClientHello
+	// tls12 is the TLS 1.2 flow, which is made only once the peer's hello settles on TLS 1.2, so that a TLS 1.3 handshake
+	// holds no second copy of the configuration and the entropy.
+	var tls12 as Tls12ClientSlot
+
+	public static function create(config TlsClientConfig, entropy TlsClientEntropy, consumes peer TlsPeerAuthenticator, consumes helloSource TlsClientHelloSource) returns TlsClientHandshake throws TlsHandshakeError
+		let sent = helloSource.first(try tlsBuildClientHello(config, entropy: entropy))
+		let hello = try tlsDecodeClientHello(sent.clone())
+		var session = TlsSession.create(TlsRole.client, firstRecordVersion: tlsRecordLegacyVersion)
+		session.transcript.append(sent)
+		session.compatibility = hello.legacySessionId().count() != 0
+		try session.writer.writeHandshake(sent)
+		let offer = TlsClientOffer.of(hello.clone())
+		return Self{config: config.clone(), entropy: entropy.clone(), peer: peer, helloSource: helloSource, storedSession: session, phase: TlsClientPhase.awaitingServerHello, offer: offer.clone(), firstHello: hello.clone(), tls12: Tls12ClientSlot.none}
+	end 'create'
+
+	function receive(mutates self, record ByteArray) throws TlsHandshakeError
+		if not (try storedSession.isOpen()) then return
+		try process(record) otherwise (error) 'failed'
+			storedSession.abort(error)
+			throw error
+		end 'failed'
+	end 'receive'
+
+	// receiveIn is receive of the record that lies in buffer from from to until, cut out: a handshake's records are few.
+	function receiveIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
+		try receive(tlsRecordPart(buffer, start: from, endIndex: until))
+	end 'receiveIn'
+
+	// process is TlsSession.process, here, where the handshake that dispatches each message owns the session.
+	function process(mutates self, record ByteArray) throws TlsHandshakeError
+		let buffersMessages = try storedSession.accept(record)
+		if not buffersMessages then return
+		while true 'eachMessage'
+			match try storedSession.input.nextMessage() 'slot'
+				complete(message) then try dispatch(message)
+				incomplete then return
+			end 'slot'
+		end 'eachMessage'
+	end 'process'
+
+	function session(mutates self) returns borrowed TlsSession
+		return storedSession
+	end 'session'
+
+	// peerRefusal is why the peer refused the other side's chain, read from the peer, which the handshake keeps
+	// (tlsPeerRefusalOf).
+	function peerRefusal(mutates self) returns TlsPeerVerdict
+		return tlsPeerRefusalOf(peer)
+	end 'peerRefusal'
+
+	function dispatch(mutates self, message ByteArray) throws TlsHandshakeError
+		let current = phase.clone()
+		match current 'phase'
+			awaitingServerHello then try onServerHello(message)
+			awaitingRetriedServerHello(retrySuite) then try onRetriedServerHello(message, retrySuite: retrySuite)
+			awaitingEncryptedExtensions then try acceptEncryptedExtensions(message)
+			awaitingCertificate(request) then try onCertificate(message, request: request)
+			awaitingCertificateVerify(request, key) then try acceptCertificateVerify(message, request: request, key: key)
+			awaitingFinished(request) then try acceptFinished(message, request: request)
+			connected then try onEstablishedMessage(message)
+			tls12 then try dispatchTls12(message)
+		end 'phase'
+	end 'dispatch'
+
+	function onServerHello(mutates self, raw ByteArray) throws TlsHandshakeError
+		let admitted = try admitServerHello(raw, retried: false)
+		match admitted 'admitted'
+			tls13(read) then try acceptTls13Hello(raw, read: read)
+			tls12(read) then try beginTls12(raw, read: read)
+		end 'admitted'
+	end 'onServerHello'
+
+	function acceptTls13Hello(mutates self, raw ByteArray, read TlsReadHello) throws TlsHandshakeError
+		if read.isRetry 'retry'
+			try acceptHelloRetryRequest(raw, read: read)
+		end 'retry' else 'direct'
+			try acceptServerHello(raw, read: read)
+		end 'direct'
+	end 'acceptTls13Hello'
+
+	function beginTls12(mutates self, raw ByteArray, read Tls12ReadHello) throws TlsHandshakeError
+		var flow = Tls12ClientFlow.create(config, entropy: entropy, offer: offer, clientRandom: firstHello.random())
+		try flow.begin(read, raw: raw, session: storedSession)
+		tls12 = Tls12ClientSlot.flow(flow)
+		phase = TlsClientPhase.tls12
+	end 'beginTls12'
+
+	function onRetriedServerHello(mutates self, raw ByteArray, retrySuite Tls13CipherSuite) throws TlsHandshakeError
+		let admitted = try admitServerHello(raw, retried: true)
+		match admitted 'admitted'
+			tls13(read) then try acceptRetriedHello(raw, read: read, retrySuite: retrySuite)
+			tls12 then throw TlsHandshakeError.illegalParameter
+		end 'admitted'
+	end 'onRetriedServerHello'
+
+	function acceptRetriedHello(mutates self, raw ByteArray, read TlsReadHello, retrySuite Tls13CipherSuite) throws TlsHandshakeError
+		if read.isRetry then throw TlsHandshakeError.unexpectedMessage
+		if read.suite != retrySuite then throw TlsHandshakeError.illegalParameter
+		try acceptServerHello(raw, read: read)
+	end 'acceptRetriedHello'
+
+	function admitServerHello(mutates self, raw ByteArray, retried bool) returns TlsAdmittedHello throws TlsHandshakeError
+		let message = try tlsDecodeAllowing(raw, protocol: TlsProtocol.tls13, allowed: TlsHandshakeTypeArray from [TlsHandshakeType.serverHello])
+		let (hello, isRetry) = try serverHelloOf(message)
+		let scan = TlsExtensionScan.ofBlock(hello.extensions().clone())
+		let protocol = try selectProtocol(hello, scan: scan, retried: retried)
+		let code = hello.cipherSuite
+		let selected = try tlsServerSuite(code, protocol: protocol)
+		if not offer.suites.contains(code) then throw TlsHandshakeError.illegalParameter
+		if hello.compressionMethod != tlsNullCompression then throw TlsHandshakeError.illegalParameter
+		if protocol == TlsProtocol.tls13 and not hello.legacySessionIdEcho().equals(offer.sessionId) 'sessionId'
+			throw TlsHandshakeError.illegalParameter
+		end 'sessionId'
+		for extensionType in scan.types 'eachExtension'
+			if not offer.scan.types.contains(extensionType) and not (isRetry and extensionType == TlsExtensionKind.cookie.code()) 'unoffered'
+				throw TlsHandshakeError.unsupportedExtension
+			end 'unoffered'
+		end 'eachExtension'
+		return match selected 'selected'
+			tls13(suite) gives TlsAdmittedHello.tls13(admitTls13(hello, isRetry: isRetry, suite: suite))
+			tls12(suite) gives TlsAdmittedHello.tls12(Tls12ReadHello.create(hello, suite: suite, scan: scan))
+		end 'selected'
+	end 'admitServerHello'
+
+	function admitTls13(mutates self, hello TlsServerHello, isRetry bool, suite Tls13CipherSuite) returns TlsReadHello
+		storedSession.negotiation = TlsNegotiation.accepted(suite)
+		storedSession.input.version = TlsInboundVersion.tls13
+		storedSession.input.changeCipherSpecAllowed = true
+		return TlsReadHello.create(hello, isRetry: isRetry, suite: suite)
+	end 'admitTls13'
+
+	function selectProtocol(hello TlsServerHello, scan TlsExtensionScan, retried bool) returns TlsProtocol throws TlsHandshakeError
+		var protocol = TlsProtocol.tls13
+		if not scan.selectedVersions.isEmpty() 'selected'
+			if not offer.versions.contains(tlsTls13VersionCode) or hello.legacyVersion != tlsLegacyVersion 'refused'
+				throw TlsHandshakeError.illegalParameter
+			end 'refused'
+		end 'selected' else if hello.legacyVersion == tlsLegacyVersion and offer.versions.contains(tlsLegacyVersion) 'legacy'
+			protocol = TlsProtocol.tls12
+		end 'legacy' else 'unsupported'
+			throw TlsHandshakeError.protocolVersion
+		end 'unsupported'
+		if retried and protocol != TlsProtocol.tls13 then throw TlsHandshakeError.illegalParameter
+		return protocol
+	end 'selectProtocol'
+
+	function acceptHelloRetryRequest(mutates self, raw ByteArray, read TlsReadHello) throws TlsHandshakeError
+		let scan = TlsExtensionScan.ofBlock(read.hello.extensions())
+		if scan.selectedGroups.isEmpty() and scan.cookies.isEmpty() then throw TlsHandshakeError.illegalParameter
+		let replacement = try replacementShares(scan)
+		var modified = TlsExtensionArray.create(0)
+		for item in tlsExtensionsOf(firstHello.extensions()) 'eachExtension'
+			if item.extensionType() == TlsExtensionKind.cookie.code() then continue
+			if not replacement.isEmpty() and item.extensionType() == TlsExtensionKind.keyShare.code() 'replaced'
+				modified.push(TlsExtension.clientKeyShares(replacement.clone()))
+			end 'replaced' else 'kept'
+				modified.push(item.clone())
+			end 'kept'
+		end 'eachExtension'
+		for cookie in scan.cookies 'eachCookie'
+			modified.push(TlsExtension.cookie(cookie.clone()))
+		end 'eachCookie'
+		let rebuilt = TlsClientHello.create(firstHello.legacyVersion, random: firstHello.random(), legacySessionId: firstHello.legacySessionId(), cipherSuites: firstHello.cipherSuites(), compressionMethods: firstHello.compressionMethods, extensions: TlsExtensionBlock.listed(modified))
+		let sent = helloSource.second(try tlsEncodedMessage(TlsHandshakeMessage.clientHello(rebuilt)))
+		let second = try tlsDecodeClientHello(sent)
+		storedSession.transcript.restartAsMessageHash(read.suite)
+		storedSession.transcript.append(raw)
+		storedSession.writeCompatibilityChangeCipherSpec()
+		storedSession.input.changeCipherSpecAllowed = true
+		try storedSession.input.requireKeyBoundary()
+		storedSession.transcript.append(sent)
+		try storedSession.writer.writeHandshake(sent)
+		offer = TlsClientOffer.of(second)
+		phase = TlsClientPhase.awaitingRetriedServerHello(read.suite)
+	end 'acceptHelloRetryRequest'
+
+	function replacementShares(mutates self, scan TlsExtensionScan) returns TlsKeyShareArray throws TlsHandshakeError
+		var shares = TlsKeyShareArray.create(0)
+		for group in scan.selectedGroups 'eachGroup'
+			if not offer.scan.supportedGroups.contains(group) or offer.shareGroups.contains(group) 'unusable'
+				throw TlsHandshakeError.illegalParameter
+			end 'unusable'
+			let secret = try tlsSecretDrawn(entropy.keySecrets, group: group)
+			shares.push(TlsKeyShare.create(group, keyExchange: secret.publicKey))
+		end 'eachGroup'
+		return shares
+	end 'replacementShares'
+
+	function acceptServerHello(mutates self, raw ByteArray, read TlsReadHello) throws TlsHandshakeError
+		let scan = TlsExtensionScan.ofBlock(read.hello.extensions())
+		let share = try scan.serverShares.first() otherwise throw TlsHandshakeError.missingExtension
+		let suite = read.suite
+		if not offer.shareGroups.contains(share.group) then throw TlsHandshakeError.illegalParameter
+		storedSession.negotiation = TlsNegotiation.keyed(suite, group: share.group)
+		storedSession.transcript.append(raw)
+		try storedSession.input.requireKeyBoundary()
+		let named = try TlsNamedGroup.fromRawValue(share.group) otherwise throw TlsHandshakeError.illegalParameter
+		let secret = try entropy.secret(share.group)
+		let shared = try named.sharedSecret(secret.privateKey, peerShare: share.keyExchange())
+		let stage = try Tls13KeySchedule.handshakeStage(suite, sharedSecret: shared, helloHash: storedSession.transcript.hash(suite.hashAlgorithm())) otherwise throw TlsHandshakeError.internalError
+		storedSession.keys = TlsTrafficSecrets.handshake(stage.clientTrafficSecret.clone(), serverTraffic: stage.serverTrafficSecret.clone(), master: stage.masterSecret.clone())
+		storedSession.input.install(try tlsTrafficCipher(suite, secret: stage.serverTrafficSecret))
+		// The compatibility change_cipher_spec goes out before the first protected record, which is
+		// the alert a later failure sends as much as the client flight.
+		storedSession.writeCompatibilityChangeCipherSpec()
+		storedSession.writer.install(try tlsTrafficCipher(suite, secret: stage.clientTrafficSecret))
+		phase = TlsClientPhase.awaitingEncryptedExtensions
+	end 'acceptServerHello'
+
+	function acceptEncryptedExtensions(mutates self, raw ByteArray) throws TlsHandshakeError
+		let extensions = try tlsDecodeEncryptedExtensions(raw)
+		let scan = TlsExtensionScan.ofExtensions(extensions)
+		for item in extensions 'eachExtension'
+			if not offer.scan.types.contains(item.extensionType()) then throw TlsHandshakeError.unsupportedExtension
+			if item.extensionType() == TlsExtensionKind.applicationLayerProtocolNegotiation.code() 'protocol'
+				try storedSession.acceptApplicationProtocol(scan.applicationProtocols.clone(), offered: offer.scan.applicationProtocols)
+			end 'protocol'
+		end 'eachExtension'
+		storedSession.transcript.append(raw)
+		phase = TlsClientPhase.awaitingCertificate(TlsCertificateRequest.notRequested)
+	end 'acceptEncryptedExtensions'
+
+	function onCertificate(mutates self, raw ByteArray, request TlsCertificateRequest) throws TlsHandshakeError
+		let allowed = match request 'request'
+			notRequested gives TlsHandshakeTypeArray from [TlsHandshakeType.certificate, TlsHandshakeType.certificateRequest]
+			requested gives TlsHandshakeTypeArray from [TlsHandshakeType.certificate]
+		end 'request'
+		let message = try tlsDecodeAllowing(raw, protocol: TlsProtocol.tls13, allowed: allowed)
+		match message 'message'
+			tls13CertificateRequest(context, extensions) then acceptCertificateRequest(raw, context: context, extensions: extensions)
+			tls13Certificate(context, entries) then try acceptCertificate(raw, request: request, context: context, entries: entries)
+			default throws TlsHandshakeError.unexpectedMessage
+		end 'message'
+	end 'onCertificate'
+
+	function acceptCertificateRequest(mutates self, raw ByteArray, context ByteArray, extensions TlsExtensionArray)
+		let scan = TlsExtensionScan.ofExtensions(extensions)
+		storedSession.transcript.append(raw)
+		phase = TlsClientPhase.awaitingCertificate(TlsCertificateRequest.requested(context.clone(), schemes: scan.signatureSchemes))
+	end 'acceptCertificateRequest'
+
+	function acceptCertificate(mutates self, raw ByteArray, request TlsCertificateRequest, context ByteArray, entries TlsCertificateEntryArray) throws TlsHandshakeError
+		if context.count() != 0 then throw TlsHandshakeError.illegalParameter
+		let chain = try tlsCertificateChain(entries, offered: offer.scan.types)
+		let leaf = try tlsAuthenticateChain(chain, host: config.peerName, peer: peer, session: storedSession)
+		storedSession.peerVerified = peer.authenticates()
+		storedSession.transcript.append(raw)
+		phase = TlsClientPhase.awaitingCertificateVerify(request.clone(), key: leaf.publicKey())
+	end 'acceptCertificate'
+
+	function acceptCertificateVerify(mutates self, raw ByteArray, request TlsCertificateRequest, key x509.X509PublicKey) throws TlsHandshakeError
+		let (code, signature) = try tlsDecodeCertificateVerify(raw, protocol: TlsProtocol.tls13)
+		try tlsVerifyCertificateVerify(storedSession, peer: peer, signer: TlsRole.server, key: key, offered: offer.scan.signatureSchemes, code: code, signature: signature)
+		storedSession.transcript.append(raw)
+		phase = TlsClientPhase.awaitingFinished(request.clone())
+	end 'acceptCertificateVerify'
+
+	function acceptFinished(mutates self, raw ByteArray, request TlsCertificateRequest) throws TlsHandshakeError
+		let verifyData = try tlsDecodeFinished(raw, protocol: TlsProtocol.tls13)
+		let suite = try storedSession.negotiatedSuite()
+		let (clientSecret, serverSecret, masterSecret) = try storedSession.handshakeSecrets()
+		try storedSession.requireTls13Finished(verifyData, baseKey: serverSecret)
+		storedSession.transcript.append(raw)
+		try storedSession.input.requireKeyBoundary()
+		let application = try Tls13KeySchedule.applicationStage(suite, masterSecret: masterSecret, serverFinishedHash: storedSession.transcript.hash(suite.hashAlgorithm())) otherwise throw TlsHandshakeError.internalError
+		storedSession.input.install(try tlsTrafficCipher(suite, secret: application.serverTrafficSecret))
+		storedSession.input.changeCipherSpecAllowed = false
+		let flight = try clientFlight(request, suite: suite, handshakeSecret: clientSecret)
+		try storedSession.writer.writeHandshake(flight)
+		storedSession.writer.install(try tlsTrafficCipher(suite, secret: application.clientTrafficSecret))
+		storedSession.keys = TlsTrafficSecrets.application(application.clientTrafficSecret, serverTraffic: application.serverTrafficSecret)
+		storedSession.input.established = true
+		phase = TlsClientPhase.connected
+	end 'acceptFinished'
+
+	function clientFlight(mutates self, request TlsCertificateRequest, suite Tls13CipherSuite, handshakeSecret ByteArray) returns ByteArray throws TlsHandshakeError
+		var flight = match request 'request'
+			notRequested gives ByteArray.create(0)
+			requested(context, schemes) gives try clientAuthentication(context, schemes: schemes, suite: suite)
+		end 'request'
+		let verifyData = try Tls13KeySchedule.finishedVerifyData(suite, baseKey: handshakeSecret, transcriptHash: storedSession.transcript.hash(suite.hashAlgorithm())) otherwise throw TlsHandshakeError.internalError
+		let finished = try tlsEncodedMessage(TlsHandshakeMessage.finished(verifyData))
+		storedSession.transcript.append(finished)
+		flight.append(finished)
+		return flight
+	end 'clientFlight'
+
+	function clientAuthentication(mutates self, context ByteArray, schemes TlsSignatureSchemeCodeArray, suite Tls13CipherSuite) returns ByteArray throws TlsHandshakeError
+		let identity = config.identity.clone()
+		match identity 'identity'
+			anonymous then return try sentCertificate(context, chain: ByteArrays.create(0))
+			certified(chain, key) then return try certifiedAuthentication(context, schemes: schemes, suite: suite, chain: chain, key: key)
+		end 'identity'
+	end 'clientAuthentication'
+
+	function certifiedAuthentication(mutates self, context ByteArray, schemes TlsSignatureSchemeCodeArray, suite Tls13CipherSuite, chain ByteArrays, key TlsPrivateKey) returns ByteArray throws TlsHandshakeError
+		let scheme = try tlsPickScheme(config.signatureAlgorithms, offered: schemes, algorithm: key.algorithm(), protocol: TlsProtocol.tls13) otherwise 'unmatched'
+			return try sentCertificate(context, chain: ByteArrays.create(0))
+		end 'unmatched'
+		var authentication = try sentCertificate(context, chain: chain)
+		let content = tlsCertificateVerifyContent(TlsRole.client, transcriptHash: storedSession.transcript.hash(suite.hashAlgorithm()))
+		let signature = try key.sign(scheme, message: content, salt: entropy.pssSalt)
+		let verify = try tlsEncodedMessage(TlsHandshakeMessage.certificateVerify(scheme.code(), signature: signature))
+		storedSession.transcript.append(verify)
+		authentication.append(verify)
+		return authentication
+	end 'certifiedAuthentication'
+
+	function sentCertificate(mutates self, context ByteArray, chain ByteArrays) returns ByteArray throws TlsHandshakeError
+		let encoded = try tlsEncodedMessage(TlsHandshakeMessage.tls13Certificate(context.clone(), entries: tlsCertificateEntries(chain)))
+		storedSession.transcript.append(encoded)
+		return encoded
+	end 'sentCertificate'
+
+	function onEstablishedMessage(mutates self, raw ByteArray) throws TlsHandshakeError
+		let message = try tlsDecodeHandshake(raw, protocol: TlsProtocol.tls13)
+		match message 'message'
+			newSessionTicket then return
+			keyUpdate(request) then try storedSession.followKeyUpdate(request)
+			default throws TlsHandshakeError.unexpectedMessage
+		end 'message'
+	end 'onEstablishedMessage'
+
+	// dispatchTls12 gives a message to the TLS 1.2 flow, which is taken out of its slot for it and put back.
+	function dispatchTls12(mutates self, message ByteArray) throws TlsHandshakeError
+		match consumes exchange(tls12, value: Tls12ClientSlot.none) 'slot'
+			flow(running) then try runTls12(running, message: message)
+			none then panic("TlsClientHandshake: a TLS 1.2 message came before the flow began")
+		end 'slot'
+	end 'dispatchTls12'
+
+	function runTls12(mutates self, consumes running Tls12ClientFlow, message ByteArray) throws TlsHandshakeError
+		var flow = running
+		try flow.dispatch(message, session: storedSession, peer: peer) otherwise (error) 'failed'
+			tls12 = Tls12ClientSlot.flow(flow)
+			throw error
+		end 'failed'
+		tls12 = Tls12ClientSlot.flow(flow)
+	end 'runTls12'
+end 'TlsClientHandshake'
+
+function serverHelloOf(message TlsHandshakeMessage) returns (TlsServerHello, bool) throws TlsHandshakeError
+	match message 'message'
+		serverHello(hello) then return (hello.clone(), false)
+		helloRetryRequest(hello) then return (hello.clone(), true)
+		default throws TlsHandshakeError.unexpectedMessage
+	end 'message'
+end 'serverHelloOf'

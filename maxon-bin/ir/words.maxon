@@ -1,0 +1,185 @@
+// The word of a String's or a ByteArray's bytes that readWord64, readWord32 and readWord16 read, the word that a ByteArray's
+// writeWord64, writeWord32 and writeWord16 write and appendWord64, appendWord32 and appendWord16 add, and the bytes of a word
+// in the other order that byteSwapped gives. A word is read as one load of its bytes, whose least significant byte is the byte at the
+// index on every target, and the load has no test of its own where the checker proved the room (README, "Built-ins"); the
+// hash's ordered words of maxon's library (hash.maxon) are read the same way.
+
+// bitsOfByte is how many bits a byte has, which the width of a word read is stated in.
+export let bitsOfByte = 8 as Count
+
+let wordBytes64 = 8 as Count
+
+let wordBytes32 = 4 as Count
+
+let wordBytes16 = 2 as Count
+
+// argAt is the register of the argument of an intrinsic's call at index, which its row says it has.
+export function argAt(args RegList, index Count) returns Reg
+	return try args.get(index) otherwise panic("lower: an intrinsic has fewer arguments than its row says")
+end 'argAt'
+
+// rawWidthOfBits is the width of a load of 8, 16, 32 or 64 bits, the widths of a LoadWord.
+export function rawWidthOfBits(bits Count) returns RawWidth
+	if bits == 8 then return RawWidth.width8
+	if bits == 16 then return RawWidth.width16
+	if bits == 32 then return RawWidth.width32
+	if bits == 64 then return RawWidth.width64
+	panic("ir: a load of {bits} bits has no width")
+end 'rawWidthOfBits'
+
+// loadWholeWord is the word of bytes bytes of src, a String or a byte array, from byte index on: one load, which reads the
+// bytes in the order the IR defines, the byte at index the least significant.
+function loadWholeWord(mutates l Lowerer, src Reg, index Reg, bytes Count, of Collection) returns Reg
+	let word = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadWord(word, src: src, index: index, width: try bytes * bitsOfByte otherwise panic("lower: a width of a word past a word"), of: of))
+	return word
+end 'loadWholeWord'
+
+// readWholeWord is the word of bytes bytes of src from byte index on, which fails with errorCase unless all of them are
+// inside src, with no call and no slot, so that the read is a leaf. Each test is a compare and a branch of its own, not a bool
+// made of both: the first says the index is below the length, which is below 2^63, so the index of the last byte, the second
+// test, does not wrap.
+function readWholeWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, src Reg, index Reg, bytes Count, of Collection, errorCase Count) returns Reg
+	countBoundsTest(l, p: p)
+	let length = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLength(length, src: src, of: of))
+	let firstInside = compare(l, op: CmpOp.cmpLt, a: index, b: length, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: firstInside, errorCase: errorCase)
+	let lastOffset = konst(l, value: try (bytes - 1) as Word otherwise panic("lower: a width of a word past a word"))
+	let last = wrappingBin(l, op: BinOp.binAdd, a: index, b: lastOffset, kind: IrKind.kindScalar)
+	let lastInside = compare(l, op: CmpOp.cmpLt, a: last, b: length, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: errorCase)
+	return loadWholeWord(l, src: src, index: index, bytes: bytes, of: of)
+end 'readWholeWord'
+
+function lowerStringReadWord64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: wordBytes64, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex)
+end 'lowerStringReadWord64'
+
+function lowerStringReadWord32(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: wordBytes32, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex)
+end 'lowerStringReadWord32'
+
+function lowerStringReadWord16(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: wordBytes16, of: Collection.collectionString, errorCase: ast.errorStringInvalidIndex)
+end 'lowerStringReadWord16'
+
+function lowerStringReadWord64Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return loadWholeWord(l, src: recv, index: argAt(args, index: 0), bytes: wordBytes64, of: Collection.collectionString)
+end 'lowerStringReadWord64Proven'
+
+function lowerStringReadWord32Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return loadWholeWord(l, src: recv, index: argAt(args, index: 0), bytes: wordBytes32, of: Collection.collectionString)
+end 'lowerStringReadWord32Proven'
+
+function lowerStringReadWord16Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return loadWholeWord(l, src: recv, index: argAt(args, index: 0), bytes: wordBytes16, of: Collection.collectionString)
+end 'lowerStringReadWord16Proven'
+
+function lowerArrayReadWord64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: wordBytes64, of: Collection.collectionArray, errorCase: ast.errorIndexOutOfBounds)
+end 'lowerArrayReadWord64'
+
+function lowerArrayReadWord32(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: wordBytes32, of: Collection.collectionArray, errorCase: ast.errorIndexOutOfBounds)
+end 'lowerArrayReadWord32'
+
+function lowerArrayReadWord16(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: wordBytes16, of: Collection.collectionArray, errorCase: ast.errorIndexOutOfBounds)
+end 'lowerArrayReadWord16'
+
+function lowerArrayReadWord64Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return loadWholeWord(l, src: recv, index: argAt(args, index: 0), bytes: wordBytes64, of: Collection.collectionArray)
+end 'lowerArrayReadWord64Proven'
+
+function lowerArrayReadWord32Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return loadWholeWord(l, src: recv, index: argAt(args, index: 0), bytes: wordBytes32, of: Collection.collectionArray)
+end 'lowerArrayReadWord32Proven'
+
+function lowerArrayReadWord16Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return loadWholeWord(l, src: recv, index: argAt(args, index: 0), bytes: wordBytes16, of: Collection.collectionArray)
+end 'lowerArrayReadWord16Proven'
+
+// writeWholeWord writes the low bytes bytes of value over those of the byte array arr from byte index on, the least
+// significant at index, by rt.bytes.writeWord, which the backend writes in place for a constant width; where checked, it
+// fails with indexOutOfBounds unless all of them are inside arr first, as readWholeWord does.
+function writeWholeWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, arr Reg, index Reg, value Reg, bytes Count, checked bool) returns Reg
+	if checked 'checked'
+		countBoundsTest(l, p: p)
+		let length = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newLength(length, src: arr, of: Collection.collectionArray))
+		let firstInside = compare(l, op: CmpOp.cmpLt, a: index, b: length, unsigned: true)
+		failUnless(l, p: p, ms: ms, cond: firstInside, errorCase: ast.errorIndexOutOfBounds)
+		let lastOffset = konst(l, value: try (bytes - 1) as Word otherwise panic("lower: a width of a word past a word"))
+		let last = wrappingBin(l, op: BinOp.binAdd, a: index, b: lastOffset, kind: IrKind.kindScalar)
+		let lastInside = compare(l, op: CmpOp.cmpLt, a: last, b: length, unsigned: true)
+		failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: ast.errorIndexOutOfBounds)
+	end 'checked'
+	let width = konst(l, value: try bytes as Word otherwise panic("lower: a width of a word past a word"))
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtBytesWriteWord, args: argsOf4(arr, b: index, c: value, d: width))
+	return konst(l, value: 0 as Word)
+end 'writeWholeWord'
+
+// appendWholeWord adds the low bytes bytes of value after the last of the byte array arr, the least significant first, by
+// rt.bytes.appendWord in its little-endian order, which the backend writes in place where the room is there.
+function appendWholeWord(mutates l Lowerer, p ast.Project, c CallSite, arr Reg, value Reg, bytes Count) returns Reg
+	let width = konst(l, value: try bytes as Word otherwise panic("lower: a width of a word past a word"))
+	let littleEndian = konst(l, value: 0 as Word)
+	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtBytesAppendWord, args: argsOf4(arr, b: value, c: width, d: littleEndian))
+	return konst(l, value: 0 as Word)
+end 'appendWholeWord'
+
+function lowerArrayWriteWord64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return writeWholeWord(l, p: p, ms: ms, c: c, arr: recv, index: argAt(args, index: 0), value: argAt(args, index: 1), bytes: wordBytes64, checked: true)
+end 'lowerArrayWriteWord64'
+
+function lowerArrayWriteWord32(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return writeWholeWord(l, p: p, ms: ms, c: c, arr: recv, index: argAt(args, index: 0), value: argAt(args, index: 1), bytes: wordBytes32, checked: true)
+end 'lowerArrayWriteWord32'
+
+function lowerArrayWriteWord16(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return writeWholeWord(l, p: p, ms: ms, c: c, arr: recv, index: argAt(args, index: 0), value: argAt(args, index: 1), bytes: wordBytes16, checked: true)
+end 'lowerArrayWriteWord16'
+
+function lowerArrayWriteWord64Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return writeWholeWord(l, p: p, ms: ms, c: c, arr: recv, index: argAt(args, index: 0), value: argAt(args, index: 1), bytes: wordBytes64, checked: false)
+end 'lowerArrayWriteWord64Proven'
+
+function lowerArrayWriteWord32Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return writeWholeWord(l, p: p, ms: ms, c: c, arr: recv, index: argAt(args, index: 0), value: argAt(args, index: 1), bytes: wordBytes32, checked: false)
+end 'lowerArrayWriteWord32Proven'
+
+function lowerArrayWriteWord16Proven(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return writeWholeWord(l, p: p, ms: ms, c: c, arr: recv, index: argAt(args, index: 0), value: argAt(args, index: 1), bytes: wordBytes16, checked: false)
+end 'lowerArrayWriteWord16Proven'
+
+function lowerArrayAppendWord64(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return appendWholeWord(l, p: p, c: c, arr: recv, value: argAt(args, index: 0), bytes: wordBytes64)
+end 'lowerArrayAppendWord64'
+
+function lowerArrayAppendWord32(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return appendWholeWord(l, p: p, c: c, arr: recv, value: argAt(args, index: 0), bytes: wordBytes32)
+end 'lowerArrayAppendWord32'
+
+function lowerArrayAppendWord16(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return appendWholeWord(l, p: p, c: c, arr: recv, value: argAt(args, index: 0), bytes: wordBytes16)
+end 'lowerArrayAppendWord16'
+
+// swappedWord is the bytes of the word of bytes bytes in the other order.
+function swappedWord(mutates l Lowerer, word Reg, bytes Count) returns Reg
+	let swapped = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newByteSwap(swapped, src: word, width: try (bytes * bitsOfByte) as Word otherwise panic("lower: a width of a word past a word")))
+	return swapped
+end 'swappedWord'
+
+function lowerWord64ByteSwapped(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return swappedWord(l, word: recv, bytes: wordBytes64)
+end 'lowerWord64ByteSwapped'
+
+function lowerWord32ByteSwapped(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return swappedWord(l, word: recv, bytes: wordBytes32)
+end 'lowerWord32ByteSwapped'
+
+function lowerWord16ByteSwapped(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return swappedWord(l, word: recv, bytes: wordBytes16)
+end 'lowerWord16ByteSwapped'

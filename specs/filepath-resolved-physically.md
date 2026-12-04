@@ -29,40 +29,30 @@ through a link does not matter.
 function main() returns ExitCode
 	let base = (FilePath from "resolved-physically-links").resolve(Directory.currentPath())
 	let inner = base.join("real").join("inner")
-
 	if not Directory.create(inner) 'noDirectory'
 		return 1
 	end 'noDirectory'
-
 	try File.writeText(inner.join("f.txt"), content: "x") otherwise return 2
-
 	let shell = try FilePath.from("/bin/sh") otherwise return 3
-	let script = "cd '{base.toString()}' && rm -f link nested && ln -s real link && ln -s link/inner nested"
-	let made = try Subprocess.run(Executable.path(shell), arguments: ["-c", script]) otherwise return 4
-
+	let script = "cd '{base}' && rm -f link nested && ln -s real link && ln -s link/inner nested"
+	let made = try MxSubprocess.run(MxExecutable.path(shell.clone()), arguments: ["-c", script]) otherwise return 4
 	if not made.succeeded() 'noLinks'
 		return 5
 	end 'noLinks'
-
 	let root = try base.resolvedPhysically() otherwise return 6
 	let file = root.join("real").join("inner").join("f.txt")
-
 	let viaLink = try base.join("link").join("inner").join("f.txt").resolvedPhysically() otherwise return 7
 	let viaNested = try base.join("nested").join("f.txt").resolvedPhysically() otherwise return 8
 	let viaDotDot = try base.join("nested").join("..").join("inner").join("f.txt").resolvedPhysically() otherwise return 9
 	let aLinkItself = try base.join("link").resolvedPhysically() otherwise return 10
-
 	print("{viaLink.equals(file)}\n")
 	print("{viaNested.equals(file)}\n")
 	print("{viaDotDot.equals(file)}\n")
 	print("{aLinkItself.equals(root.join("real"))}\n")
-
-	let cleaned = try Subprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{base.toString()}'"]) otherwise return 11
-
+	let cleaned = try MxSubprocess.run(MxExecutable.path(shell), arguments: ["-c", "rm -rf '{base}'"]) otherwise return 11
 	if not cleaned.succeeded() 'notCleaned'
 		return 12
 	end 'notCleaned'
-
 	return 0
 end 'main'
 ```
@@ -84,46 +74,35 @@ a drive letter and no `\\?\` prefix. The junction is made with `mklink /J`, whic
 function main() returns ExitCode
 	let base = (FilePath from "resolved-physically-junction").resolve(Directory.currentPath())
 	let inner = base.join("real").join("inner")
-
 	if not Directory.create(inner) 'noDirectory'
 		return 1
 	end 'noDirectory'
-
 	try File.writeText(inner.join("f.txt"), content: "x") otherwise return 2
-
 	let link = base.join("link")
-
 	if Directory.exists(link) 'stale'
 		try Directory.delete(link) otherwise return 3
 	end 'stale'
-
-	let made = try Subprocess.run(Executable.name("cmd"), arguments: ["/c", "mklink", "/J", link.toString(), base.join("real").toString()]) otherwise (e) 'notRun'
+	let made = try MxSubprocess.run(MxExecutable.name("cmd"), arguments: ["/c", "mklink", "/J", "{link}", "{base.join("real")}"]) otherwise (e) 'notRun'
 		print("mklink was not run: {e.displayReason()}\n")
 		return 4
 	end 'notRun'
-
 	if not made.succeeded() 'noJunction'
 		print("mklink exit {made.exitCode()}: {made.stdout}{made.stderr}\n")
 		return 5
 	end 'noJunction'
-
 	let root = try base.resolvedPhysically() otherwise return 6
 	let file = root.join("real").join("inner").join("f.txt")
-
 	let viaJunction = try base.join("link").join("inner").join("f.txt").resolvedPhysically() otherwise return 7
 	let theJunction = try base.join("link").resolvedPhysically() otherwise return 8
-
 	print("{viaJunction.equals(file)}\n")
 	print("{theJunction.equals(root.join("real"))}\n")
 	print("{file.isAbsolute()}\n")
 	print("{file.toString().contains("?")}\n")
-
 	try Directory.delete(link) otherwise return 9
 	try File.delete(inner.join("f.txt")) otherwise return 10
 	try Directory.delete(inner) otherwise return 11
 	try Directory.delete(base.join("real")) otherwise return 12
 	try Directory.delete(base) otherwise return 13
-
 	return 0
 end 'main'
 ```
@@ -144,22 +123,17 @@ begins a resolve passes stack arguments, and the frame has to reserve room for t
 function main() returns ExitCode
 	let base = Directory.currentPath().join("resolved-physically-registers")
 	let inner = base.join("inner")
-
 	if not Directory.create(inner) 'noDirectory'
 		return 1
 	end 'noDirectory'
-
 	let root = try base.resolvedPhysically() otherwise return 2
 	let file = root.join("inner")
 	let viaFirst = try base.join("inner").resolvedPhysically() otherwise return 3
 	let viaSecond = try base.join("inner").resolvedPhysically() otherwise return 4
-
 	print("{viaFirst.equals(file)}\n")
 	print("{viaSecond.equals(root.join("inner"))}\n")
-
 	try Directory.delete(inner) otherwise return 5
 	try Directory.delete(base) otherwise return 6
-
 	return 0
 end 'main'
 ```
@@ -178,15 +152,12 @@ function main() returns ExitCode
 	let here = Directory.currentPath()
 	let missing = here.join("resolved-physically-no-such-entry")
 	let beneath = missing.join("deeper")
-
 	try missing.resolvedPhysically() otherwise (e) 'refused'
 		print("{e.name}\n")
 	end 'refused'
-
 	try beneath.resolvedPhysically() otherwise (e) 'beneathRefused'
 		print("{e.name}\n")
 	end 'beneathRefused'
-
 	return 0
 end 'main'
 ```
@@ -204,15 +175,11 @@ missing name, so a walk that ascends on `notFound` alone treats both as absence.
 ```maxon
 function main() returns ExitCode
 	let file = Directory.currentPath().join("resolved-physically-a-regular-file.txt")
-
 	try File.writeText(file, content: "x") otherwise return 1
-
 	try file.join("beneath").resolvedPhysically() otherwise (e) 'refused'
 		print("{e.name}\n")
 	end 'refused'
-
 	try File.delete(file) otherwise return 2
-
 	return 0
 end 'main'
 ```
@@ -230,7 +197,6 @@ again changes nothing.
 function main() returns ExitCode
 	let here = try (FilePath from ".").resolvedPhysically() otherwise return 1
 	let again = try here.resolvedPhysically() otherwise return 2
-
 	print("{here.isAbsolute()}\n")
 	print("{here.equals(again)}\n")
 	return 0

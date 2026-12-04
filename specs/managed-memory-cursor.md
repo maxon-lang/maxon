@@ -49,10 +49,11 @@ cursor: a `push` is visible to the cursor, and a `clear` leaves it past the end,
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
@@ -68,19 +69,20 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	var total = cursor.current()
 	try cursor.advance() otherwise return 98
-	total = total + cursor.current()
+	total = try total + cursor.current() otherwise panic("out of range")
 	try cursor.advance() otherwise return 97
-	total = total + cursor.current()
+	total = try total + cursor.current() otherwise panic("out of range")
 	return total
 end 'main'
 ```
@@ -92,17 +94,18 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	try cursor.advance() otherwise return 98
 	try cursor.advance() otherwise return 97
-	return cursor.index()
+	return try cursor.index() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -115,16 +118,17 @@ The cursor is refused rather than moved, so `index()` still reports the last val
 position afterwards.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	try cursor.advance() otherwise return 98
 	try cursor.advance() otherwise 'atEnd'
-		return cursor.index() + cursor.current()
+		return try cursor.index() + cursor.current() otherwise panic("out of range")
 	end 'atEnd'
 	return 0
 end 'main'
@@ -137,14 +141,15 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	try cursor.advance() otherwise return 98
 	try cursor.advance() otherwise return 97
 	try cursor.retreat() otherwise return 96
@@ -159,13 +164,14 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	try cursor.retreat() otherwise return 5
 	return 0
 end 'main'
@@ -178,17 +184,18 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.push(40)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	try cursor.seek(3) otherwise return 98
-	return cursor.current() + cursor.index()
+	return try cursor.current() + cursor.index() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -199,13 +206,14 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	try cursor.seek(2) otherwise return 5
 	return 0
 end 'main'
@@ -218,16 +226,17 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	let cursor = try arr.managed.createCursor() otherwise return 99
 	let ahead = try cursor.peek(2) otherwise return 98
-	return ahead + cursor.index()
+	return try ahead + cursor.index() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -238,10 +247,11 @@ end 'main'
 <!-- tier: stdlib -->
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	let cursor = try arr.managed.createCursor() otherwise return 99
@@ -258,6 +268,7 @@ end 'main'
 There is no valid position to start at, so the cursor is never minted.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -279,6 +290,7 @@ times because a single stranded allocation is easy
 to miss and a hundred are not; the leak gate is the assertion.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -304,16 +316,17 @@ The stride is the RECORD's `element_size@24`, read live, so one cursor serves ev
 element width.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(1000)
 	arr.push(2000)
 	arr.push(3000)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	try cursor.seek(2) otherwise return 98
-	return (cursor.current() / 1000) as ExitCode
+	return try (cursor.current() / 1000) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -328,14 +341,14 @@ is dropped. The buffer still owns every element, and the run is leak-gated.
 typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("alpha heap string long enough to require an allocation")
 	xs.push("beta heap string long enough to require an allocation")
-	let cursor = try xs.managed.createCursor() otherwise return 99
+	var cursor = try xs.managed.createCursor() otherwise return 99
 	print("{cursor.current()}\n")
 	try cursor.advance() otherwise return 98
 	print("{cursor.current()}\n")
-	return xs.count()
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -347,6 +360,7 @@ beta heap string long enough to require an allocation
 ```
 
 <!-- test: the-cursor-keeps-its-source-alive -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 <!-- tier: stdlib -->
 ⭐ The source's textual last use is the `createCursor()` call. Without the retain the
 record is released there and every read afterwards is through reclaimed memory — the
@@ -355,6 +369,7 @@ the reclaimed slot certain to be reused, so a missing retain is a WRONG ANSWER h
 than a silent pass.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function makeBuffer() returns ByteArray
@@ -380,6 +395,7 @@ end 'main'
 ```
 
 <!-- test: error.the-cursor-roster-is-the-surface -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 The refusal RENDERS the roster the dispatch consults, so the sentence cannot claim a member
 the arms do not serve — and a roster member with no arm reaches a panic naming the list
@@ -388,6 +404,7 @@ deliberately not among them: they are `Iterator`/`BidirectionalIterator` extensi
 written in the corpus in terms of `advance`/`retreat`, so they never reach a compiler arm.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -402,6 +419,7 @@ error E2015: <fragment>:9:16: Unsupported: `__ManagedMemoryCursor` member 'frobn
 ```
 
 <!-- test: current-after-the-source-is-cleared-panics -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 ⭐⭐ **THE RETAIN KEEPS THE RECORD ALIVE, NOT UNCHANGED.** `clear()` releases every element and
 shortens the buffer to nothing while the cursor still names position 0. `current()` reads the
@@ -434,12 +452,14 @@ Stack trace:
 ```
 
 <!-- test: pushing-to-the-source-under-a-live-cursor-is-seen -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 Sixty-four pushes past a one-element buffer reallocate it more than once; the cursor reads `buffer@0` and
 `length` live rather than snapshotting them, so it reads the element it named before the pushes and can
 advance onto the first element they added.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
@@ -459,6 +479,7 @@ end 'main'
 ```
 
 <!-- test: a-value-read-from-the-cursor-outlives-a-clear-of-its-source -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 ⭐ A value read from the cursor holds its own reference, so clearing the source afterwards releases only
 the array's references and leaves the value intact. The strings are built at run time, so each is a heap
@@ -487,6 +508,7 @@ element 0 of the source, long enough to need a heap record
 ```
 
 <!-- test: current-on-an-empty-slot-panics -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ⭐ **AN EMPTY SLOT OF A MANAGED ELEMENT IS AN ABSENCE, AND `current()` NEVER HANDS IT OUT.** `setLength`
 publishes two slots nothing filled. `current()` reads element 0, and after the advance meets slot 1, whose
@@ -529,6 +551,7 @@ forwarding its members is the exact shape that module needs. The iterator owns t
 is released when the iterator goes out of scope — the leak gate is what says so.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 type SeqIterator uses Element
@@ -541,15 +564,15 @@ type SeqIterator uses Element
 		return Self{raw: cursor}
 	end 'create'
 
-	function current() returns Element
-		return raw.current()
+	function current() returns Element where Element implements Copyable
+		return raw.current().clone()
 	end 'current'
 
 	function index() returns Integer
-		return raw.index()
+		return try raw.index() as Integer otherwise panic("out of range")
 	end 'index'
 
-	function advance() throws ArrayError
+	function advance(mutates self) throws ArrayError
 		try raw.advance() otherwise throw ArrayError.indexOutOfBounds
 	end 'advance'
 end 'SeqIterator'
@@ -557,19 +580,20 @@ end 'SeqIterator'
 typealias ByteIter = SeqIterator with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
-	let it = try ByteIter.create(arr.managed) otherwise return 99
+	var it = try ByteIter.create(arr.managed) otherwise return 99
 	var total = 0 as Count
 	total = total + (it.current() as Count)
 	try it.advance() otherwise return 98
 	total = total + (it.current() as Count)
 	try it.advance() otherwise return 97
 	total = total + (it.current() as Count)
-	return ((total as Integer) + it.index()) as ExitCode
+	return try ((total as Integer) + it.index()) as ExitCode otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -594,11 +618,11 @@ type SeqIterator uses Element
 		return Self{raw: cursor}
 	end 'create'
 
-	function current() returns Element
-		return raw.current()
+	function current() returns Element where Element implements Copyable
+		return raw.current().clone()
 	end 'current'
 
-	function advance() throws ArrayError
+	function advance(mutates self) throws ArrayError
 		try raw.advance() otherwise throw ArrayError.indexOutOfBounds
 	end 'advance'
 end 'SeqIterator'
@@ -606,14 +630,14 @@ end 'SeqIterator'
 typealias StrIter = SeqIterator with String
 
 function main() returns ExitCode
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("alpha heap string long enough to require an allocation")
 	xs.push("beta heap string long enough to require an allocation")
-	let it = try StrIter.create(xs.managed) otherwise return 99
+	var it = try StrIter.create(xs.managed) otherwise return 99
 	print("{it.current()}\n")
 	try it.advance() otherwise return 98
 	print("{it.current()}\n")
-	return xs.count()
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
@@ -630,10 +654,11 @@ One cursor per trip, each dropped at the loop body's scope exit. A missing relea
 leak the gate catches; a double release is a crash.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	var total = 0 as Count
@@ -649,6 +674,7 @@ end 'main'
 ```
 
 <!-- test: error.a-cursor-alias-cannot-be-created -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### `Cur.create()` is REFUSED, never a compiler PANIC
 ⛔⛔ **A REFUSAL, NOT A STACK TRACE IN FRONT OF AN AUTHOR.** A cursor is
@@ -662,6 +688,7 @@ cursor can never satisfy because it has no columns to gate.
 gets: the sentence `containerStaticSurfaceSentence` owns, anchored on the member the author wrote.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Cur = __ManagedMemoryCursor with Int
 
 function main() returns ExitCode
@@ -674,6 +701,7 @@ error E2073: <fragment>:6:14: `__ManagedMemoryCursor` static method 'create' —
 ```
 
 <!-- test: error.a-cursor-alias-has-no-other-static-either -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 ### The same sentence for a static that was never going to exist
 The second half of the same defect, through the OTHER door: an unknown static reaches
@@ -682,6 +710,7 @@ cursor arm either — so this program met **its** panic rather than `Cur.create(
 arm apiece, and neither could be reached from the other's fix.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Cur = __ManagedMemoryCursor with Int
 
 function main() returns ExitCode
@@ -694,11 +723,13 @@ error E2073: <fragment>:6:14: `__ManagedMemoryCursor` static method 'frobnicate'
 ```
 
 <!-- test: error.a-cursor-alias-create-is-refused-as-a-value -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 The READ door asks the same roster as the call door, so `Cur.create` is the cursor's own refusal and never a
 claim that `create` is a method.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Cur = __ManagedMemoryCursor with Int
 
 function main() returns ExitCode
@@ -711,10 +742,12 @@ error E2073: <fragment>:6:14: `__ManagedMemoryCursor` static method 'create' —
 ```
 
 <!-- test: error.a-cursor-alias-create-is-refused-as-a-store -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 The STORE door is the third reader of the roster.
 ```maxon
 typealias Int = int(i64.min to i64.max)
+
 typealias Cur = __ManagedMemoryCursor with Int
 
 function main() returns ExitCode

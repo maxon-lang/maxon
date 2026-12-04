@@ -86,6 +86,7 @@ main
 ```
 
 <!-- test: error.a-call-in-a-static-initializer-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ### A call in a static initializer is refused
 
 ```maxon
@@ -115,6 +116,7 @@ error E3220: <fragment>:5:21: the initializer of 'Late.value' calls 'Late.build'
 ```
 
 <!-- test: error.a-call-in-a-module-level-let-initializer-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ### A call in a module-level `let` initializer is refused
 
 ```maxon
@@ -426,9 +428,9 @@ function deepThenRead(n Integer) returns Integer
 	if n == 0 'base'
 		let v = Cache.get()
 		print("read ")
-		return v
+		return try v as Integer otherwise panic("out of range")
 	end 'base'
-	return deepThenRead(n - 1)
+	return deepThenRead(try n - 1 otherwise panic("out of range"))
 end 'deepThenRead'
 
 function main() returns ExitCode
@@ -439,6 +441,7 @@ function main() returns ExitCode
 	print("{r} {s}")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -497,7 +500,7 @@ type Word implements InitableFromStringLiteral
 	export var text as String
 
 	static function init(value String) returns Self
-		return Self{text: value}
+		return Self{text: value.clone()}
 	end 'init'
 end 'Word'
 
@@ -505,7 +508,7 @@ type K implements Keyed
 	export var tag as String
 
 	static function create(tag String) returns Self
-		return Self{tag: tag}
+		return Self{tag: tag.clone()}
 	end 'create'
 
 	function key() returns String
@@ -513,11 +516,11 @@ type K implements Keyed
 	end 'key'
 end 'K'
 
-type Box uses T where T is Keyed
+type Box uses T where T implements Keyed
 	let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function label() returns String
@@ -532,12 +535,12 @@ type Holder implements InitableFromStringLiteral
 
 	static function init(value String) returns Self
 		let box = KBox.create(K.create(value))
-
 		return Self{label: box.label()}
 	end 'init'
 end 'Holder'
 
 let first = Holder from "alpha"
+
 let second = Word from "tail"
 
 function main() returns ExitCode

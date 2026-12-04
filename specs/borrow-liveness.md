@@ -37,7 +37,7 @@ typealias StringArray = Array with String
 
 function main() returns ExitCode
 	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
-	let s = try arr.get(0) otherwise ""
+	let s = (try arr.get(0) otherwise "").clone()
 	arr = StringArray.create(0)
 	print("[{s}] {arr.count()}\n")
 	return 0
@@ -55,19 +55,17 @@ end 'main'
 the first trip's `clear()` and `push`. It reads the element it was bound to.
 ```maxon
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	arr.push("first {3} long enough for the heap")
 	arr.push("second {4} long enough for the heap")
-	let first = try arr.get(0) otherwise "none"
+	let first = (arr.get(0)).clone()
 	var i = 0 as Count
-
 	while i < 2 'loop'
 		print("{first}\n")
 		arr.clear()
 		arr.push("third {5} long enough for the heap")
 		i = i + 1
 	end 'loop'
-
 	print("{arr.count()}\n")
 	return 0
 end 'main'
@@ -96,8 +94,8 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	let s = try b.items.get(0) otherwise ""
+	var b = Bag.create()
+	let s = (try b.items.get(0) otherwise "").clone()
 	b.items.clear()
 	print("[{s}] {b.items.count()}\n")
 	return 0
@@ -123,8 +121,8 @@ type Bag
 		return Self{items: ["hello world this is a long string for heap allocation {40 + 2}"]}
 	end 'create'
 
-	function peek() returns ExitCode
-		let s = try items.get(0) otherwise ""
+	function peek(mutates self) returns ExitCode
+		let s = (try items.get(0) otherwise "").clone()
 		items.clear()
 		print("[{s}] {items.count()}\n")
 		return 0
@@ -132,7 +130,7 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	return b.peek()
 end 'main'
 ```
@@ -157,8 +155,8 @@ type Bag
 		return Self{items: ["hello world this is a long string for heap allocation {40 + 2}"]}
 	end 'create'
 
-	function peek() returns ExitCode
-		let s = try items.get(0) otherwise ""
+	function peek(mutates self) returns ExitCode
+		let s = (try items.get(0) otherwise "").clone()
 		items = StringArray.create(0)
 		print("[{s}] {items.count()}\n")
 		return 0
@@ -166,7 +164,7 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	return b.peek()
 end 'main'
 ```
@@ -183,15 +181,15 @@ The clear reaches the caller's record; the element keeps its own reference.
 ```maxon
 typealias StringArray = Array with String
 
-function look(arr StringArray) returns ExitCode
-	let s = try arr.get(0) otherwise ""
+function look(mutates arr StringArray) returns ExitCode
+	let s = (try arr.get(0) otherwise "").clone()
 	arr.clear()
 	print("[{s}] {arr.count()}\n")
 	return 0
 end 'look'
 
 function main() returns ExitCode
-	let a = ["hello world this is a long string for heap allocation {40 + 2}"]
+	var a = ["hello world this is a long string for heap allocation {40 + 2}"]
 	return look(a)
 end 'main'
 ```
@@ -208,13 +206,13 @@ The callee empties the caller's array; the element `s` read before the call is s
 ```maxon
 typealias StringArray = Array with String
 
-function grow(dest StringArray)
+function grow(mutates dest StringArray)
 	dest.clear()
 end 'grow'
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
-	let s = try arr.get(0) otherwise ""
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	let s = (try arr.get(0) otherwise "").clone()
 	grow(arr)
 	print("[{s}] {arr.count()}\n")
 	return 0
@@ -232,17 +230,18 @@ end 'main'
 `grow(1, dest: arr, other: spare)` clears parameter 2 while `arr` is source argument 1.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
-function grow(n Integer, other StringArray, dest StringArray) returns Integer
+function grow(n Integer, other StringArray, mutates dest StringArray) returns Integer
 	dest.clear()
-	return n + (other.count() as Integer)
+	return try n + (other.count() as Integer) otherwise panic("out of range")
 end 'grow'
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
 	let spare = StringArray.create(0)
-	let s = try arr.get(0) otherwise ""
+	let s = (try arr.get(0) otherwise "").clone()
 	let k = grow(1, dest: arr, other: spare)
 	print("[{s}] {k} {arr.count()}\n")
 	return 0
@@ -260,6 +259,7 @@ end 'main'
 The element and the array are both intact after the call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 function peek(src StringArray) returns Integer
@@ -291,7 +291,7 @@ function main() returns ExitCode
 	let arr = ["hello world this is a long string for heap allocation"]
 	let s = try arr.get(0) otherwise ""
 	if s.byteLength() > 0 'inner'
-		let arr = StringArray.create(0)
+		var arr = StringArray.create(0)
 		arr.push("a wholly different array that shares only the name")
 		print("{arr.count()}\n")
 	end 'inner'
@@ -312,13 +312,11 @@ end 'main'
 The pushes reallocate the array's buffer; `s` holds the element itself, not a slot of the buffer.
 ```maxon
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
-	let s = try arr.first() otherwise ""
-
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	let s = (try arr.first() otherwise "").clone()
 	for i in 0 upto 40 'grow'
 		arr.push("another long string for the heap allocation path {i}")
 	end 'grow'
-
 	arr.clear()
 	print("[{s}] {arr.count()}\n")
 	return 0
@@ -336,7 +334,7 @@ end 'main'
 The caller owns the element `pop()` returns outright.
 ```maxon
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation", "second long string for the heap allocation path"]
+	var arr = ["hello world this is a long string for heap allocation", "second long string for the heap allocation path"]
 	let s = try arr.pop() otherwise ""
 	arr.clear()
 	print("[{s}]\n")
@@ -354,7 +352,7 @@ end 'main'
 ### `remove()` moves out too
 ```maxon
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation", "second long string for the heap allocation path"]
+	var arr = ["hello world this is a long string for heap allocation", "second long string for the heap allocation path"]
 	let s = try arr.remove(0) otherwise ""
 	arr.clear()
 	print("[{s}]\n")
@@ -375,7 +373,7 @@ The element is read and measured inside `inner`; the `clear()` after the block w
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation"]
+	var arr = ["hello world this is a long string for heap allocation"]
 	var n = 0 as Integer
 	if n == 0 'inner'
 		let s = try arr.get(0) otherwise ""
@@ -400,7 +398,7 @@ On the handler's path the get FAILED and `s` was never bound; the handler writes
 typealias StringArray = Array with String
 
 function main() returns ExitCode
-	let arr = StringArray.create(0)
+	var arr = StringArray.create(0)
 	let s = try arr.get(0) otherwise 'empty'
 		arr.push("a replacement long string for the heap allocation path")
 		return 7
@@ -414,11 +412,13 @@ end 'main'
 ```
 
 <!-- test: forin-element-survives-a-callee-clearing-the-source -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### A `for … in` element survives a callee clearing the array, and the clear ends the loop
 The element is counted, so the body reads it intact after `wipe`; the next step reads the live count,
 which is 0, so the second element is never reached.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -454,10 +454,12 @@ end 'main'
 ```
 
 <!-- test: a-clear-at-the-end-of-a-for-body-ends-the-iteration -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### A clear as the body's last statement ends the iteration at the next step
 The loop reads the array's live count on every step, not the count it started with.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -495,6 +497,7 @@ end 'main'
 The loop walks the whole array; the clear after its `end` writes an array no loop is reading.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -505,15 +508,15 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function wipe(dest StringArray)
+function wipe(mutates dest StringArray)
 	dest.clear()
 end 'wipe'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	var total = 0 as Integer
 	for it in b.items 'scan'
-		total = total + (it.byteLength() as Integer)
+		total = try total + (it.byteLength() as Integer) otherwise panic("out of range")
 	end 'scan'
 	wipe(b.items)
 	print("{total}\n")
@@ -528,11 +531,13 @@ end 'main'
 ```
 
 <!-- test: forin-discard-binds-no-element -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### `for _ in` reads the live count too
 The discard binds no element, and the loop still reads the array's live count each step, so the clear
 in the first trip ends it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -571,6 +576,7 @@ The iterated container is a new array the loop owns, so pushing onto the field i
 extend the iteration.
 ```maxon
 typealias Strings = Array with String
+
 typealias Tally = int(0 to u64.max)
 
 type Paths
@@ -580,9 +586,9 @@ type Paths
 		return Self{items: ["first path", "second path"]}
 	end 'create'
 
-	function doubled()
+	function doubled(mutates self)
 		for p in self.items.clone() 'each'
-			self.items.push(p)
+			self.items.push(p.clone())
 		end 'each'
 	end 'doubled'
 
@@ -592,7 +598,7 @@ type Paths
 end 'Paths'
 
 function main() returns ExitCode
-	let paths = Paths.create()
+	var paths = Paths.create()
 	paths.doubled()
 	print("{paths.size()}\n")
 	return 0
@@ -610,8 +616,8 @@ end 'main'
 `try arr.get(0) otherwise return 1` binds `s` to the element it read, which outlives the `clear()`.
 ```maxon
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
-	let s = try arr.get(0) otherwise return 1
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	let s = (try arr.get(0) otherwise return 1).clone()
 	arr.clear()
 	print("[{s}] {arr.count()}\n")
 	return 0
@@ -628,8 +634,8 @@ end 'main'
 ### … and so does a diverging `otherwise` BLOCK
 ```maxon
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
-	let s = try arr.get(0) otherwise 'empty'
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	let s = try arr.get(0).clone() otherwise 'empty'
 		return 7
 	end 'empty'
 	arr.clear()
@@ -655,7 +661,7 @@ function sizeOf(s String) returns Integer
 end 'sizeOf'
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation"]
+	var arr = ["hello world this is a long string for heap allocation"]
 	let n = sizeOf(try arr.get(0) otherwise "")
 	arr.clear()
 	print("{n}\n")
@@ -681,11 +687,11 @@ function sizeOf(s String) returns Integer
 end 'sizeOf'
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation"]
+	var arr = ["hello world this is a long string for heap allocation"]
 	var total = 0 as Integer
 	for i in 0 upto sizeOf(try arr.get(0) otherwise "") 'l'
 		arr.clear()
-		total = total + i
+		total = try total + i otherwise panic("out of range")
 	end 'l'
 	print("{total}\n")
 	return 0
@@ -715,7 +721,7 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	let s = try b.items.get(0) otherwise ""
 	b.other.clear()
 	print("[{s}] {b.items.count()} {b.other.count()}\n")
@@ -736,9 +742,9 @@ The merge carries the counted element, not a slot of the array.
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
 	let n = 0 as Integer
-	let s = (try arr.get(0) otherwise "") if n == 0 else "a fallback string long enough for the heap"
+	let s = ((try arr.get(0) otherwise "").clone()) if n == 0 else "a fallback string long enough for the heap"
 	arr.clear()
 	print("[{s}]\n")
 	return 0
@@ -760,10 +766,10 @@ enum Mode
 end 'Mode'
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation {40 + 2}"]
+	var arr = ["hello world this is a long string for heap allocation {40 + 2}"]
 	let m = Mode.first
 	let s = match m 'pick'
-		first gives try arr.get(0) otherwise ""
+		first gives (try arr.get(0) otherwise "").clone()
 		other gives "a fallback string long enough for the heap here"
 	end 'pick'
 	arr.clear()
@@ -788,12 +794,12 @@ enum Mode
 end 'Mode'
 
 function main() returns ExitCode
-	let a = ["alpha string long enough for the heap allocation path {40 + 2}"]
-	let b = ["beta string long enough for the heap allocation path {40 + 2}"]
+	var a = ["alpha string long enough for the heap allocation path {40 + 2}"]
+	var b = ["beta string long enough for the heap allocation path {40 + 2}"]
 	let m = Mode.first
 	let s = match m 'pick'
-		first gives try a.get(0) otherwise ""
-		second gives try b.get(0) otherwise ""
+		first gives (try a.get(0) otherwise "").clone()
+		second gives (try b.get(0) otherwise "").clone()
 	end 'pick'
 	a.clear()
 	b.clear()
@@ -813,15 +819,15 @@ end 'main'
 ```maxon
 typealias StringArray = Array with String
 
-function look(arr StringArray) returns ExitCode throws ArrayError
-	let s = try arr.get(0)
+function look(mutates arr StringArray) returns ExitCode throws ArrayError
+	let s = try arr.get(0).clone()
 	arr.clear()
 	print("[{s}] {arr.count()}\n")
 	return 0
 end 'look'
 
 function main() returns ExitCode
-	let a = ["hello world this is a long string for heap allocation {40 + 2}"]
+	var a = ["hello world this is a long string for heap allocation {40 + 2}"]
 	return try look(a) otherwise 9
 end 'main'
 ```
@@ -837,9 +843,9 @@ end 'main'
 `s` owns the value it was assigned, so clearing the array leaves it intact.
 ```maxon
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation"]
+	var arr = ["hello world this is a long string for heap allocation"]
 	var s = "an initial string long enough for the heap allocation"
-	s = try arr.get(0) otherwise ""
+	s = (try arr.get(0) otherwise "").clone()
 	arr.clear()
 	print("[{s}]\n")
 	return 0
@@ -858,11 +864,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	let arr = ["hello world this is a long string for heap allocation", "second long string for the heap allocation path"]
+	var arr = ["hello world this is a long string for heap allocation", "second long string for the heap allocation path"]
 	var s = "an initial string long enough for the heap allocation"
 	var i = 0 as Integer
 	while i < 2 'scan'
-		s = try arr.get(i as ElementIndex) otherwise ""
+		s = (try arr.get(i as ElementIndex) otherwise "").clone()
 		i = i + 1
 	end 'scan'
 	arr.clear()
@@ -890,15 +896,15 @@ type Bag
 		return Self{items: StringArray.create(0)}
 	end 'create'
 
-	function wipe()
+	function wipe(mutates self)
 		items.clear()
 	end 'wipe'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.wipe()
 	print("{s.byteLength()} [{s}] {b.items.count()}\n")
 	return 0
@@ -923,15 +929,15 @@ type Bag
 		return Self{items: StringArray.create(0)}
 	end 'create'
 
-	function wipe()
+	function wipe(mutates self)
 		self.items.clear()
 	end 'wipe'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.wipe()
 	print("{s.byteLength()} [{s}] {b.items.count()}\n")
 	return 0
@@ -957,15 +963,15 @@ type Bag
 		return Self{items: StringArray.create(0)}
 	end 'create'
 
-	function wipe()
+	function wipe(mutates self)
 		items = StringArray.create(0)
 	end 'wipe'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.wipe()
 	print("{s.byteLength()} [{s}] {b.items.count()}\n")
 	return 0
@@ -979,10 +985,12 @@ end 'main'
 ```
 
 <!-- test: receiver-method-inside-a-for-loop -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 ### … and inside a `for … in` over the field it clears
 The loop element survives the clear, and the clear ends the loop: the second element is never reached.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1031,19 +1039,19 @@ type Bag
 		return Self{items: StringArray.create(0)}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		items.clear()
 	end 'reset'
 
-	function wipe()
+	function wipe(mutates self)
 		self.reset()
 	end 'wipe'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.wipe()
 	print("{s.byteLength()} [{s}] {b.items.count()}\n")
 	return 0
@@ -1068,15 +1076,15 @@ type Bag
 		return Self{items: StringArray.create(0)}
 	end 'create'
 
-	function wipe()
+	function wipe(mutates self)
 		items.truncate(0)
 	end 'wipe'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.wipe()
 	print("{s.byteLength()} [{s}] {b.items.count()}\n")
 	return 0
@@ -1102,14 +1110,14 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function wipe(bag Bag)
+function wipe(mutates bag Bag)
 	bag.items.truncate(0)
 end 'wipe'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	wipe(b)
 	print("{s.byteLength()} [{s}] {b.items.count()}\n")
 	return 0
@@ -1126,6 +1134,7 @@ end 'main'
 ### A method calling a read-only `stdlib/Array.maxon` member
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1141,9 +1150,9 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation")
-	let s = try b.items.get(0) otherwise ""
+	let s = b.items.get(0)
 	let n = b.room()
 	print("{s.byteLength()} {n > 0}\n")
 	return 0
@@ -1160,6 +1169,7 @@ end 'main'
 ### A method that does NOT write the field
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1175,9 +1185,9 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation")
-	let s = try b.items.get(0) otherwise ""
+	let s = b.items.get(0)
 	let n = b.size()
 	print("{s.byteLength()} {n}\n")
 	return 0
@@ -1196,6 +1206,7 @@ A `let` is only a name that is never reassigned, so a type's own methods that wr
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1206,17 +1217,17 @@ type Bag
 		return Self{items: StringArray.create(0), total: 0}
 	end 'create'
 
-	function wipe()
+	function wipe(mutates self)
 		items.clear()
 	end 'wipe'
 
-	function add(v Integer)
-		total = total + v
+	function add(mutates self, v Integer)
+		total = try total + v otherwise panic("out of range")
 	end 'add'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.add(42)
 	b.wipe()
 	print("{b.total} {b.items.count()}\n")
@@ -1235,6 +1246,7 @@ end 'main'
 The same program on a `var` runs, and each write is visible to the read after it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1245,17 +1257,17 @@ type Bag
 		return Self{items: StringArray.create(0), total: 0}
 	end 'create'
 
-	function wipe()
+	function wipe(mutates self)
 		items.clear()
 	end 'wipe'
 
-	function add(v Integer)
-		total = total + v
+	function add(mutates self, v Integer)
+		total = try total + v otherwise panic("out of range")
 	end 'add'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation")
 	b.add(42)
 	b.wipe()
@@ -1275,6 +1287,7 @@ end 'main'
 `reset()` clears `items` after `s` was read out of it, one level in from `b.wipe()`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1284,12 +1297,12 @@ type Bag
 		return Self{items: StringArray.create(0)}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		items.clear()
 	end 'reset'
 
-	function measure() returns Integer
-		let s = try items.get(0) otherwise ""
+	function measure(mutates self) returns Integer
+		let s = (try items.get(0) otherwise "").clone()
 		reset()
 		print("[{s}]\n")
 		return s.byteLength()
@@ -1297,7 +1310,7 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
 	print("{b.measure()} {b.items.count()}\n")
 	return 0
@@ -1315,6 +1328,7 @@ end 'main'
 ### … and `self.reset()` is the same call
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1324,12 +1338,12 @@ type Bag
 		return Self{items: StringArray.create(0)}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		items.clear()
 	end 'reset'
 
-	function measure() returns Integer
-		let s = try items.get(0) otherwise ""
+	function measure(mutates self) returns Integer
+		let s = (try items.get(0) otherwise "").clone()
 		self.reset()
 		print("[{s}]\n")
 		return s.byteLength()
@@ -1337,7 +1351,7 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
 	print("{b.measure()} {b.items.count()}\n")
 	return 0
@@ -1355,6 +1369,7 @@ end 'main'
 ### A read-only sibling call
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1371,12 +1386,12 @@ type Bag
 	function ok() returns Integer
 		let s = try items.get(0) otherwise ""
 		let n = self.size()
-		return (s.byteLength() as Integer) + n
+		return try (s.byteLength() as Integer) + n otherwise panic("out of range")
 	end 'ok'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation")
 	print("{b.ok()}\n")
 	return 0
@@ -1393,6 +1408,7 @@ end 'main'
 ### A method that writes a NON-ARRAY field of the receiver
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1403,15 +1419,15 @@ type Bag
 		return Self{items: StringArray.create(0), total: 0}
 	end 'create'
 
-	function add(v Integer)
-		total = total + v
+	function add(mutates self, v Integer)
+		total = try total + v otherwise panic("out of range")
 	end 'add'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.add(42)
 	print("{s.byteLength()} {b.total}\n")
 	return 0
@@ -1428,7 +1444,9 @@ end 'main'
 ### A method that writes a `String` or a `Set` field of the receiver
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
+
 typealias IntSet = Set with Integer
 
 type Bag
@@ -1440,23 +1458,23 @@ type Bag
 		return Self{items: StringArray.create(0), name: "tag", seen: IntSet.create()}
 	end 'create'
 
-	function mark()
-		name.append("!")
+	function mark(mutates self)
+		name = "{name}!"
 	end 'mark'
 
-	function note(v Integer)
+	function note(mutates self, v Integer)
 		seen.insert(v)
 	end 'note'
 
 	function seenCount() returns Integer
-		return seen.count()
+		return try seen.count() as Integer otherwise panic("out of range")
 	end 'seenCount'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.mark()
 	b.note(7)
 	print("{s.byteLength()} {b.name} {b.seenCount()}\n")
@@ -1485,14 +1503,14 @@ type Bag
 	end 'create'
 end 'Bag'
 
-function wipe(b Bag)
+function wipe(mutates b Bag)
 	b.items = StringArray.create(0)
 end 'wipe'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	wipe(b)
 	print("{s.byteLength()} [{s}] {b.items.count()}\n")
 	return 0
@@ -1509,6 +1527,7 @@ end 'main'
 ### Storing a SCALAR field of the same base
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias StringArray = Array with String
 
 type Bag
@@ -1521,9 +1540,9 @@ type Bag
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("hello")
-	let s = try b.items.get(0) otherwise ""
+	let s = b.items.get(0)
 	b.n = 5
 	print("{s} {b.n}\n")
 	return 0
@@ -1537,6 +1556,7 @@ hello 5
 ```
 
 <!-- test: a-value-read-through-a-cursor-survives-a-clear-of-its-source -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### A value read through a cursor survives a clear of the cursor's source
 `c.current()` counts the element it returns, and the cursor counts its source.
 ```maxon
@@ -1557,6 +1577,7 @@ end 'main'
 ```
 
 <!-- test: a-value-read-through-a-cursor-printed-before-the-clear -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### A value read through a cursor, printed before the clear
 ```maxon
 function main() returns ExitCode
@@ -1593,10 +1614,10 @@ end 'Holder'
 typealias HolderArray = Array with Holder
 
 function main() returns ExitCode
-	let arr = HolderArray.create(0)
+	var arr = HolderArray.create(0)
 	arr.push(Holder.create())
-	let p = try arr.get(0) otherwise Holder.create()
-	let s = try p.items.get(0) otherwise ""
+	var p = (arr.get(0)).clone()
+	let s = (try p.items.get(0) otherwise "").clone()
 	p.items.clear()
 	print("[{s}] {p.items.count()}\n")
 	return 0
@@ -1610,6 +1631,7 @@ end 'main'
 ```
 
 <!-- test: a-callee-clearing-a-managed-list-leaves-a-node-handle-alive -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ### A callee that clears a `__ManagedList` does NOT free the node a handle still names
 
 ⚖ **USER RULING — NODES ARE REFCOUNTED AND A HANDLE IS A SECOND OWNER.** `clear` drops the CHAIN's
@@ -1641,6 +1663,7 @@ end 'main'
 ```
 
 <!-- test: a-callee-inserting-into-a-managed-list-keeps-every-handle -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 ### An INSERTION in a callee disturbs no handle the caller holds
 A chain's nodes are individually allocated and never move, so an insertion rewrites two link words
 and dangles nothing. This case pins that a **cross-function** insertion leaves every outstanding handle
@@ -1682,18 +1705,18 @@ type Bag
 	export var items as StringList
 
 	static function create() returns Self
-		return Self { items: StringList.create() }
+		return Self{items: StringList.create()}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		items = StringList.create()
 	end 'reset'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.append("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.first() otherwise "none"
+	let s = (try b.items.first() otherwise "none").clone()
 	b.reset()
 	print("[{s}]\n")
 	return 0
@@ -1716,18 +1739,18 @@ type Bag
 	export var items as StringList
 
 	static function create() returns Self
-		return Self { items: StringList.create() }
+		return Self{items: StringList.create()}
 	end 'create'
 end 'Bag'
 
-function wipe(b Bag)
+function wipe(mutates b Bag)
 	b.items = StringList.create()
 end 'wipe'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.append("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.items.first() otherwise "none"
+	let s = (try b.items.first() otherwise "none").clone()
 	wipe(b)
 	print("[{s}]\n")
 	return 0
@@ -1750,7 +1773,7 @@ type Inner
 	export var items as StringArray
 
 	static function create() returns Self
-		return Self { items: StringArray.create(0) }
+		return Self{items: StringArray.create(0)}
 	end 'create'
 end 'Inner'
 
@@ -1758,18 +1781,18 @@ type Bag
 	export var inner as Inner
 
 	static function create() returns Self
-		return Self { inner: Inner.create() }
+		return Self{inner: Inner.create()}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		inner = Inner.create()
 	end 'reset'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.inner.items.push("alpha string long enough for heap allocation {40 + 2}")
-	let s = try b.inner.items.get(0) otherwise "none"
+	let s = (b.inner.items.get(0)).clone()
 	b.reset()
 	print("[{s}] {b.inner.items.count()}\n")
 	return 0
@@ -1793,22 +1816,22 @@ type Bag
 	export var name as String
 
 	static function create() returns Self
-		return Self { items: StringArray.create(0), name: "tag" }
+		return Self{items: StringArray.create(0), name: "tag"}
 	end 'create'
 
-	function retag()
+	function retag(mutates self)
 		name = "another tag entirely"
 	end 'retag'
 end 'Bag'
 
-function rename(b Bag)
+function rename(mutates b Bag)
 	b.name = "a third tag entirely"
 end 'rename'
 
 function main() returns ExitCode
-	let b = Bag.create()
+	var b = Bag.create()
 	b.items.push("alpha string long enough for heap allocation")
-	let s = try b.items.get(0) otherwise ""
+	let s = (b.items.get(0)).clone()
 	b.retag()
 	rename(b)
 	print("{s.byteLength()} {b.name}\n")
@@ -1836,7 +1859,7 @@ type Cell
 		return Cell{s: ""}
 	end 'create'
 
-	function fill(n Count)
+	function fill(mutates self, n Count)
 		var t = ""
 		for _ in 0 upto n 'grow'
 			t = "{t}x"
@@ -1844,16 +1867,16 @@ type Cell
 		self.s = t
 	end 'fill'
 
-	function replace(other String) returns String
+	function replace(mutates self, other String) returns String
 		self.s = "replaced"
 		return "[{other}]"
 	end 'replace'
 end 'Cell'
 
 function main() returns ExitCode
-	let a = Cell.create()
+	var a = Cell.create()
 	a.fill(10)
-	let out = a.replace(a.s)
+	let out = a.replace(a.s.clone())
 	print("{out} {a.s}\n")
 	return 0
 end 'main'
@@ -1879,7 +1902,7 @@ type Cell
 		return Cell{s: ""}
 	end 'create'
 
-	function fill(n Count)
+	function fill(mutates self, n Count)
 		var t = ""
 		for _ in 0 upto n 'grow'
 			t = "{t}x"
@@ -1888,15 +1911,15 @@ type Cell
 	end 'fill'
 end 'Cell'
 
-function clobber(c Cell, borrowed String) returns String
+function clobber(mutates c Cell, borrowed String) returns String
 	c.s = "clobbered"
 	return "[{borrowed}]"
 end 'clobber'
 
 function main() returns ExitCode
-	let b = Cell.create()
+	var b = Cell.create()
 	b.fill(10)
-	let out = clobber(b, borrowed: b.s)
+	let out = clobber(b, borrowed: b.s.clone())
 	print("{out} {b.s}\n")
 	return 0
 end 'main'
@@ -1915,9 +1938,10 @@ then `grow(arr)` in `mutating-callee-argument` — so `clear` releases only the 
 `borrowed` still names the element.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias StringArray = Array with String
 
-function clobber(a StringArray, borrowed String) returns String
+function clobber(mutates a StringArray, borrowed String) returns String
 	a.clear()
 	return "[{borrowed}]"
 end 'clobber'
@@ -1931,9 +1955,9 @@ function build(n Count) returns String
 end 'build'
 
 function main() returns ExitCode
-	let a = StringArray.create(0)
+	var a = StringArray.create(0)
 	a.push(build(10))
-	let out = clobber(a, borrowed: try a.get(0) otherwise "")
+	let out = clobber(a, borrowed: (a.get(0)).clone())
 	print("{out} {a.count()}\n")
 	return 0
 end 'main'
@@ -1960,7 +1984,7 @@ type Cell
 		return Cell{s: ""}
 	end 'create'
 
-	function fill(n Count)
+	function fill(mutates self, n Count)
 		var t = ""
 		for _ in 0 upto n 'grow'
 			t = "{t}x"
@@ -1974,7 +1998,7 @@ function measure(borrowed String) returns String
 end 'measure'
 
 function main() returns ExitCode
-	let b = Cell.create()
+	var b = Cell.create()
 	b.fill(10)
 	print("{measure(b.s)}\n")
 	return 0
@@ -1988,12 +2012,14 @@ end 'main'
 ```
 
 <!-- test: a-merged-borrow-carries-every-arms-storage-to-the-call -->
+<!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 ### A value MERGED from two arms, handed beside the array one arm read from
 The `match` produces a new value — the element its chosen arm read, counted — rather than a view of
 either array's storage, so the call hands `clobber` one view of `b` and the clear leaves `borrowed`
 intact.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias StringArray = Array with String
 
 enum Mode
@@ -2020,6 +2046,7 @@ function main() returns ExitCode
 	a.push(build(4))
 	b.push(build(10))
 	let m = Mode.second
+	// TODO: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own
 	let out = clobber(b, borrowed: match m 'pick'
 		first gives try a.get(0) otherwise ""
 		second gives try b.get(0) otherwise ""
@@ -2046,7 +2073,7 @@ type Decl
 	export let weight as Tally
 
 	static function create(name String, weight Tally) returns Decl
-		return Decl{name: name, weight: weight}
+		return Decl{name: name.clone(), weight: weight}
 	end 'create'
 end 'Decl'
 
@@ -2069,47 +2096,42 @@ type Driver
 		return Driver{holder: Holder.create(), other: Holder.create()}
 	end 'create'
 
-	function fill()
+	function fill(mutates self)
 		self.holder.items.push(Decl.create("first {self.holder.items.count()}", weight: 1))
 		self.holder.items.push(Decl.create("second {self.holder.items.count()}", weight: 2))
 	end 'fill'
 
-
 	function churn()
-		let junk = DeclArray.create(0)
-
+		var junk = DeclArray.create(0)
 		for i in 0 upto 50 'each'
 			junk.push(Decl.create("garbage-garbage-garbage {i}", weight: 99))
 		end 'each'
-
 		print("{junk.count()}\n")
 	end 'churn'
 
-	function weigh(w Tally) returns Tally
+	function weigh(mutates self, w Tally) returns Tally
 		return self.deeper(w)
 	end 'weigh'
 
-	function deeper(w Tally) returns Tally
+	function deeper(mutates self, w Tally) returns Tally
 		self.holder.items = DeclArray.create(0)
 		self.churn()
-		return w + 1
+		return try w + 1 otherwise panic("out of range")
 	end 'deeper'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		var total = 0 as Tally
-
-		for candidate in self.holder.items if self.flag else self.other.items 'eachCandidate'
+		for candidate in self.holder.items.clone() if self.flag else self.other.items.clone() 'eachCandidate'
 			let w = self.weigh(candidate.weight)
 			print("{candidate.name} {w}\n")
-			total = total + w
+			total = try total + w otherwise panic("out of range")
 		end 'eachCandidate'
-
 		return total
 	end 'run'
 end 'Driver'
 
 function main() returns ExitCode
-	let d = Driver.create()
+	var d = Driver.create()
 	d.fill()
 	let t = d.run()
 	print("total {t}\n")
@@ -2137,7 +2159,7 @@ type Decl
 	export let weight as Tally
 
 	static function create(name String, weight Tally) returns Decl
-		return Decl{name: name, weight: weight}
+		return Decl{name: name.clone(), weight: weight}
 	end 'create'
 end 'Decl'
 
@@ -2158,50 +2180,46 @@ type Driver
 		return Driver{holder: Holder.create()}
 	end 'create'
 
-	function fill()
+	function fill(mutates self)
 		self.holder.items.push(Decl.create("first {self.holder.items.count()}", weight: 1))
 		self.holder.items.push(Decl.create("second {self.holder.items.count()}", weight: 2))
 	end 'fill'
 
 	function theHolder() returns Holder
-		return self.holder
+		return self.holder.clone()
 	end 'theHolder'
 
 	function churn()
-		let junk = DeclArray.create(0)
-
+		var junk = DeclArray.create(0)
 		for i in 0 upto 50 'each'
 			junk.push(Decl.create("garbage-garbage-garbage {i}", weight: 99))
 		end 'each'
-
 		print("{junk.count()}\n")
 	end 'churn'
 
-	function weigh(w Tally) returns Tally
+	function weigh(mutates self, w Tally) returns Tally
 		return self.deeper(w)
 	end 'weigh'
 
-	function deeper(w Tally) returns Tally
+	function deeper(mutates self, w Tally) returns Tally
 		self.holder.items = DeclArray.create(0)
 		self.churn()
-		return w + 1
+		return try w + 1 otherwise panic("out of range")
 	end 'deeper'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		var total = 0 as Tally
-
 		for candidate in self.theHolder().items 'eachCandidate'
 			let w = self.weigh(candidate.weight)
 			print("{candidate.name} {w}\n")
-			total = total + w
+			total = try total + w otherwise panic("out of range")
 		end 'eachCandidate'
-
 		return total
 	end 'run'
 end 'Driver'
 
 function main() returns ExitCode
-	let d = Driver.create()
+	var d = Driver.create()
 	d.fill()
 	let t = d.run()
 	print("total {t}\n")
@@ -2220,6 +2238,7 @@ total 5
 ```
 
 <!-- test: a-borrowed-field-survives-its-root-handed-to-a-consuming-constructor -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A consuming argument co-owns the root, so a field read out of it stays alive
 `Holder.create(b)` stores `b` and takes a reference of its own; `b` keeps its own, so `inner` names a live record.
 ```maxon
@@ -2265,6 +2284,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-survives-the-co-owner-of-its-root-letting-go -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### The record a consuming constructor co-owns outlives that co-owner
 Replacing `h.box` releases the holder's reference; `b`'s own still keeps the record and the field `inner` names.
 ```maxon
@@ -2311,6 +2331,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-survives-the-field-its-root-was-stored-into-being-replaced -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A field store co-owns the root, so replacing that field frees nothing a field read names
 `h.box = b` takes a reference of its own, so replacing `h.box` again releases only that one.
 ```maxon
@@ -2358,6 +2379,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-survives-its-root-pushed-into-a-cleared-container -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A container store co-owns the root, so clearing the container frees nothing a field read names
 `xs.push(b)` takes a reference of its own, so clearing `xs` releases only that one.
 ```maxon
@@ -2399,6 +2421,7 @@ end 'main'
 ```
 
 <!-- test: a-captured-borrowed-field-survives-the-co-owner-of-its-root-letting-go -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A closure holding a field read out of the root still reads a live record after the root's co-owner lets go
 The closure reads `inner` after the holder lets go of its reference to `b`'s record, which `b` still keeps.
 ```maxon
@@ -2446,6 +2469,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-survives-a-move-of-its-root-into-a-nested-block -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### The binding a root moves into is dropped at its block's end, and a field read out of the root survives
 `let r = b` moves the record into `r`, which is dropped at the end of `nested`; `inner` holds its own reference.
 ```maxon
@@ -2470,12 +2494,10 @@ end 'Outer'
 function main() returns ExitCode
 	let b = Outer.create(1)
 	let inner = b.inner
-
 	if inner.label.byteLength() > 0 'nested'
 		let r = b
 		print("[{r.inner.label}]\n")
 	end 'nested'
-
 	print("[{inner.label}]\n")
 	return 0
 end 'main'
@@ -2489,6 +2511,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-survives-a-match-give-of-its-root -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A match arm that gives the root away, to a binding then rebound
 The `first` arm moves `b` into the match's result, which `r = Outer.create(3)` then releases; `inner` holds its own reference.
 ```maxon
@@ -2576,6 +2599,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-survives-a-rebind-of-the-binding-its-root-moved-into -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A reassignment that moves the root, then a rebind of the binding it moved into
 `c = b` moves the record into `c`, and rebinding `c` releases that reference; `inner` holds its own.
 ```maxon
@@ -2621,15 +2645,13 @@ end 'main'
 typealias Words = Array with String
 
 function main() returns ExitCode
-	let xs = Words.create(0)
+	var xs = Words.create(0)
 	xs.push("a word padded out long enough to heap allocate {1}")
-	let s = try xs.get(0) otherwise ""
-
+	let s = (xs.get(0)).clone()
 	if s.byteLength() > 0 'nested'
 		let r = xs
 		print("{r.count()}\n")
 	end 'nested'
-
 	print("{s.byteLength()} [{s}]\n")
 	return 0
 end 'main'
@@ -2647,6 +2669,7 @@ end 'main'
 The `first` arm moves `xs` into the match's result, which `r.clear()` then empties; `s` holds its own reference.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Words = Array with String
 
 enum Pick
@@ -2659,10 +2682,10 @@ function choose(n Integer) returns Pick
 end 'choose'
 
 function main() returns ExitCode
-	let xs = Words.create(0)
+	var xs = Words.create(0)
 	xs.push("a word padded out long enough to heap allocate {1}")
-	let s = try xs.get(0) otherwise ""
-	let r = match choose(1) 'pick'
+	let s = (xs.get(0)).clone()
+	var r = match choose(1) 'pick'
 		first gives xs
 		second gives Words.create(0)
 	end 'pick'
@@ -2686,9 +2709,9 @@ holds its own.
 typealias Words = Array with String
 
 function main() returns ExitCode
-	let xs = Words.create(0)
+	var xs = Words.create(0)
 	xs.push("a word padded out long enough to heap allocate {1}")
-	let s = try xs.get(0) otherwise ""
+	let s = (xs.get(0)).clone()
 	var c = Words.create(0)
 	c = xs
 	c.clear()
@@ -2729,12 +2752,10 @@ function main() returns ExitCode
 	var b = Outer.create(1)
 	let inner = b.inner
 	var g = function() gives Inner.create(0).label.byteLength()
-
 	if inner.label.byteLength() > 0 'nested'
 		let peek = function() gives inner.label.byteLength()
 		g = peek
 	end 'nested'
-
 	b = Outer.create(22)
 	print("{g()} {b.inner.label.byteLength()}\n")
 	return 0
@@ -2811,12 +2832,12 @@ typealias Reader = function() returns Integer
 type Slot
 	export var read as Reader
 
-	static function create(read Reader) returns Self
+	static function create(consumes read Reader) returns Self
 		return Self{read: read}
 	end 'create'
 end 'Slot'
 
-function fill(slot Slot)
+function fill(mutates slot Slot)
 	let b = Outer.create(1)
 	let inner = b.inner
 	slot.read = function() gives inner.label.byteLength() as Integer
@@ -2827,7 +2848,7 @@ function zero() returns Integer
 end 'zero'
 
 function main() returns ExitCode
-	let s = Slot.create(zero)
+	var s = Slot.create(zero)
 	fill(s)
 	print("{s.read()}\n")
 	return 0
@@ -2864,7 +2885,7 @@ typealias Reader = function() returns Integer
 type Slot
 	export var read as Reader
 
-	static function create(read Reader) returns Self
+	static function create(consumes read Reader) returns Self
 		return Self{read: read}
 	end 'create'
 end 'Slot'
@@ -2886,6 +2907,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-capturing-a-borrowed-field-is-run-by-a-coroutine-after-its-block -->
+<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter, at most eight argument words and a promise only at a consumes parameter, and its promise is tied to what it lent (README, Where it differs from Maxon: An async call lends its coroutine what it passes, instead of sharing it) -->
 ### A coroutine runs a closure capturing a field read after the closure's block
 The coroutine owns the closure, whose environment holds `inner` past the rebind of `b`.
 ```maxon
@@ -2923,13 +2945,11 @@ function main() returns ExitCode
 	var b = Outer.create(1)
 	let inner = b.inner
 	var p = async nothing()
-
 	if inner.label.byteLength() > 0 'nested'
 		let peek = function() gives inner.label.byteLength() as Integer
 		p.cancel()
 		p = async later(peek)
 	end 'nested'
-
 	b = Outer.create(22)
 	print("{await p} {b.inner.label.byteLength()}\n")
 	return 0
@@ -2940,6 +2960,7 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-field-follows-its-root-into-a-binding-of-the-same-block -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A move of the root into a binding of the same block
 `r` owns the record from `let r = b` until the end of `main`, which outlives every read of `inner`.
 ```maxon
@@ -3007,11 +3028,9 @@ end 'apply'
 function main() returns ExitCode
 	var b = Outer.create(1)
 	let inner = b.inner
-
 	if inner.label.byteLength() > 0 'nested'
 		print("{apply(function() gives inner.label.byteLength() as Integer)}\n")
 	end 'nested'
-
 	b = Outer.create(22)
 	print("{b.inner.label.byteLength()}\n")
 	return 0
@@ -3026,6 +3045,7 @@ end 'main'
 ```
 
 <!-- test: an-element-survives-a-clear-through-a-second-binding-of-its-array -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### An element survives a clear reached through a SECOND binding of the same array
 `Holder.create(x)` stores the record `x` names, so `h.items` and `x` are one array. The clear through
 `h.items` empties `x` too, and `s` keeps the element it read.
@@ -3058,6 +3078,7 @@ end 'main'
 ```
 
 <!-- test: an-element-survives-a-holder-growing-and-clearing-the-shared-array -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### … and a method of the second holder that grows the array past many reallocations, then clears it
 The element was read before the holder existed; it is neither a slot of the buffer the pushes
 reallocate nor released by the clear.
@@ -3075,7 +3096,6 @@ type Holder
 		for i in 0 upto 300 'g'
 			items.push("holder-filler-{i}-pppppppppppppppp")
 		end 'g'
-
 		items.clear()
 	end 'grow'
 end 'Holder'
@@ -3097,6 +3117,7 @@ end 'main'
 ```
 
 <!-- test: an-interpolated-field-read-survives-a-later-part-reassigning-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### A field read as an interpolation part survives a later part that reassigns the field
 `{self.name}` is read before `self.rename()` runs; the part holds its own reference, so the
 reassignment's release of the old name leaves the text being built intact.
@@ -3139,6 +3160,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-as-a-left-operand-survives-the-right-operand-reassigning-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### A field read as a comparison's LEFT operand survives a right operand that reassigns the field
 `self.name` is read before `self.swapName()` runs; the comparison sees the original name, which
 equals the text `swapName` returns.
@@ -3189,20 +3211,21 @@ type Box
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 end 'Box'
 
 typealias Boxes = Array with Box
+
 typealias Hook = function()
 
 function announce()
 	print("hook\n")
 end 'announce'
 
-function replaceFirst(items Boxes, cb Hook)
+function replaceFirst(mutates items Boxes, cb Hook)
 	cb()
-	let e = try items.get(0) otherwise panic("the caller pushed one")
+	let e = (try items.get(0) otherwise panic("the caller pushed one")).clone()
 	try items.set(0, value: Box.create("replacement {7} padded out long enough for the heap")) otherwise panic("the caller pushed one")
 	let filler = Box.create("filler {9} padded out long enough for the heap")
 	let now = try items.get(0) otherwise panic("the caller pushed one")
@@ -3210,7 +3233,7 @@ function replaceFirst(items Boxes, cb Hook)
 end 'replaceFirst'
 
 function main() returns ExitCode
-	let xs = Boxes.create(0)
+	var xs = Boxes.create(0)
 	xs.push(Box.create("original {40 + 2} padded out long enough for the heap"))
 	replaceFirst(xs, cb: announce)
 	return 0
@@ -3225,6 +3248,7 @@ hook
 ```
 
 <!-- test: a-raw-cursor-current-survives-a-clear-of-its-buffer -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 <!-- tier: stdlib -->
 ### A value read through a raw buffer cursor survives a `clear` of the buffer
 The raw cursor's `current()` is an element read like `get`: it counts what it returns, so the buffer's
@@ -3256,7 +3280,7 @@ type Inner
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Inner'
 
@@ -3267,8 +3291,8 @@ type Outer
 		return Self{inner: Inner.create(name)}
 	end 'create'
 
-	function nameAfterRebind() returns String
-		let n = self.inner.name
+	function nameAfterRebind(mutates self) returns String
+		let n = self.inner.name.clone()
 		self.inner = Inner.create("replacement {7} padded out long enough for the heap")
 		let filler = "filler {1} padded out long enough for the heap"
 		return "[{n}] [{self.inner.name}] [{filler}]"
@@ -3276,7 +3300,7 @@ type Outer
 end 'Outer'
 
 function main() returns ExitCode
-	let a = Outer.create("first {40 + 2} padded out long enough for the heap")
+	var a = Outer.create("first {40 + 2} padded out long enough for the heap")
 	print("{a.nameAfterRebind()}\n")
 	return 0
 end 'main'
@@ -3295,7 +3319,7 @@ type Inner
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Inner'
 
@@ -3307,15 +3331,15 @@ type Outer
 	end 'create'
 end 'Outer'
 
-function nameAfterRebind(o Outer) returns String
-	let n = o.inner.name
+function nameAfterRebind(mutates o Outer) returns String
+	let n = o.inner.name.clone()
 	o.inner = Inner.create("replacement {8} padded out long enough for the heap")
 	let filler = "filler {2} padded out long enough for the heap"
 	return "[{n}] [{o.inner.name}] [{filler}]"
 end 'nameAfterRebind'
 
 function main() returns ExitCode
-	let b = Outer.create("second {40 + 3} padded out long enough for the heap")
+	var b = Outer.create("second {40 + 3} padded out long enough for the heap")
 	print("{nameAfterRebind(b)}\n")
 	return 0
 end 'main'
@@ -3336,7 +3360,7 @@ type Inner
 	export var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 end 'Inner'
 
@@ -3348,15 +3372,15 @@ type Outer
 	end 'create'
 end 'Outer'
 
-function clobber(o Outer, name String) returns String
+function clobber(mutates o Outer, name String) returns String
 	o.inner = Inner.create("replacement {9} padded out long enough for the heap")
 	let filler = "filler {3} padded out long enough for the heap"
 	return "[{name}] [{o.inner.name}] [{filler}]"
 end 'clobber'
 
 function main() returns ExitCode
-	let c = Outer.create("third {40 + 4} padded out long enough for the heap")
-	print("{clobber(c, name: c.inner.name)}\n")
+	var c = Outer.create("third {40 + 4} padded out long enough for the heap")
+	print("{clobber(c, name: c.inner.name.clone())}\n")
 	return 0
 end 'main'
 ```
@@ -3368,6 +3392,7 @@ end 'main'
 ```
 
 <!-- test: a-field-write-resolves-its-target-after-the-right-hand-side-rebinds-the-chain -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### A field write resolves its target after the right-hand side, which may rebind the record it writes into
 The right-hand side runs first and the target path is resolved afterwards: `x.dropInner()` replaces
 `x.inner`, then `x.inner` names the new `Inner` and the store lands in it, so the new `x.inner` holds the
@@ -3411,6 +3436,7 @@ end 'main'
 ```
 
 <!-- test: a-two-hop-field-write-resolves-its-target-after-the-right-hand-side-rebinds-the-middle-hop -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### … and through two hops, when the right-hand side rebinds the middle one
 `x.dropLeaf()` replaces `x.middle.leaf` first; `x.middle.leaf.name` is resolved afterwards, so the store
 lands in the new `Leaf`.
@@ -3461,6 +3487,7 @@ end 'main'
 ```
 
 <!-- test: a-union-payload-read-survives-a-later-payload-reassigning-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A field read as a union payload survives a later payload that reassigns the field
 `x.label` is read before `x.reset()` runs; the payload holds its own reference, so the reassignment's
 release of the old label leaves the case's first payload intact.
@@ -3513,16 +3540,16 @@ type Holder
 	var second as String
 
 	static function create(label String) returns Self
-		return Self{first: label, second: "unset"}
+		return Self{first: label.clone(), second: "unset"}
 	end 'create'
 
-	function reset() returns String
+	function reset(mutates self) returns String
 		self.first = "replacement {7} padded out long enough for the heap"
 		return "second {5} padded out long enough for the heap"
 	end 'reset'
 
-	function snapshot() returns Self
-		return Self{first: self.first, second: self.reset()}
+	function snapshot(mutates self) returns Self
+		return Self{first: self.first.clone(), second: self.reset()}
 	end 'snapshot'
 
 	function describe() returns String
@@ -3531,7 +3558,7 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let x = Holder.create("original {40 + 2} padded out long enough for the heap")
+	var x = Holder.create("original {40 + 2} padded out long enough for the heap")
 	let copy = x.snapshot()
 	let filler = "filler {1} padded out long enough for the heap"
 	print("{copy.describe()} {x.describe()} [{filler}]\n")
@@ -3546,6 +3573,7 @@ end 'main'
 ```
 
 <!-- test: a-tuple-element-read-survives-a-later-element-reassigning-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### … as a tuple element, beside a later element that reassigns it
 ```maxon
 type Holder
@@ -3577,6 +3605,7 @@ end 'main'
 ```
 
 <!-- test: an-indirect-call-argument-read-survives-a-later-argument-reassigning-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### … as an argument of a call through a function value, beside a later argument that reassigns it
 ```maxon
 typealias Joiner = function(String, String) returns String
@@ -3617,6 +3646,7 @@ end 'main'
 ```
 
 <!-- test: an-async-argument-read-survives-a-later-argument-reassigning-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### … as an argument of an `async` call, beside a later argument that reassigns it
 ```maxon
 type Holder
@@ -3653,6 +3683,7 @@ end 'main'
 ```
 
 <!-- test: a-service-send-argument-read-survives-a-later-argument-reassigning-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### … as an argument of a message to a service, beside a later argument that reassigns it
 ```maxon
 type Holder
@@ -3668,7 +3699,7 @@ type Holder
 	end 'reset'
 end 'Holder'
 
-type Joiner
+service Joiner
 	var seen as String
 
 	static function create() returns Self
@@ -3697,6 +3728,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-as-an-equals-receiver-survives-its-argument-reassigning-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### A field read as the receiver of `equals` survives an argument that reassigns the field
 `self.name` is read before `self.swapName()` runs; the comparison sees the original name, which differs
 from the text `swapName` returns.
@@ -3743,32 +3775,32 @@ false
 `x.label` is the last argument, so no later argument frees it; the callee does, by resetting
 `h.label` before it reads `s`. The argument holds its own reference, so `s` is still the original label.
 ```maxon
-typealias Reader = function(mutable Holder, String) returns String
+typealias Reader = function(mutates Holder, String) returns String
 
 type Holder
 	export var label as String
 
 	static function create(label String) returns Self
-		return Self{label: label}
+		return Self{label: label.clone()}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		self.label = "replacement {7} padded out long enough for the heap"
 	end 'reset'
 end 'Holder'
 
-function clobberThenRead(h mutable Holder, s String) returns String
+function clobberThenRead(mutates h Holder, s String) returns String
 	h.reset()
 	let filler = "filler {1} padded out long enough for the heap"
 	return "[{s}] [{filler}]"
 end 'clobberThenRead'
 
-function readThrough(x Holder, f Reader) returns String
-	return f(x, x.label)
+function readThrough(mutates x Holder, f Reader) returns String
+	return f(x, x.label.clone())
 end 'readThrough'
 
 function main() returns ExitCode
-	let x = Holder.create("original {40 + 2} padded out long enough for the heap")
+	var x = Holder.create("original {40 + 2} padded out long enough for the heap")
 	print("{readThrough(x, f: clobberThenRead)} [{x.label}]\n")
 	return 0
 end 'main'
@@ -3788,28 +3820,28 @@ tuple keeps the original.
 type Box uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	function store(replacement T) returns bool
-		self.item = replacement
+	function store(mutates self, replacement T) returns bool where T implements Copyable
+		self.item = replacement.clone()
 		return true
 	end 'store'
 
-	function snapshot(replacement T) returns (T, bool)
-		return (self.item, self.store(replacement))
+	function snapshot(mutates self, replacement T) returns (T, bool) where T implements Copyable
+		return (self.item.clone(), self.store(replacement))
 	end 'snapshot'
 
-	function current() returns T
-		return self.item
+	function current() returns T where T implements Copyable
+		return self.item.clone()
 	end 'current'
 end 'Box'
 
 typealias StringBox = Box with String
 
 function main() returns ExitCode
-	let b = StringBox.create("original {40 + 2} padded out long enough for the heap")
+	var b = StringBox.create("original {40 + 2} padded out long enough for the heap")
 	let pair = b.snapshot("replacement {7} padded out long enough for the heap")
 	let filler = "filler {1} padded out long enough for the heap"
 	print("[{pair.0}] [{pair.1}] [{b.current()}] [{filler}]\n")
@@ -3824,6 +3856,7 @@ end 'main'
 ```
 
 <!-- test: a-map-literal-key-read-survives-its-value-reassigning-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A field read as a map literal's key survives its value reassigning the field
 ```maxon
 type Holder
@@ -3856,6 +3889,7 @@ end 'main'
 ```
 
 <!-- test: an-array-push-resolves-its-receiver-after-its-argument-reassigns-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### A call resolves its receiver path after its arguments, so `push` goes to the array an argument installed
 `x.reset()` runs first and installs a fresh array in `x.items`; `x.items` is resolved afterwards, so the
 pushed text lands in the new array beside the one `reset` put there.
@@ -3897,6 +3931,7 @@ end 'main'
 ```
 
 <!-- test: a-user-method-called-on-a-field-path-resolves-its-receiver-after-its-argument-replaces-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 ### … and a method the program declares, called on a field path, goes to the record an argument installed
 `x.dropInner()` runs first and replaces `x.inner`; `x.inner` is resolved afterwards, so `rename` is called
 on the new `Inner` and the new `x.inner` holds the text it was given.
@@ -3943,6 +3978,7 @@ end 'main'
 ```
 
 <!-- test: an-interface-field-read-as-a-struct-literal-field-survives-a-later-field-reassigning-it -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### An interface-typed field read as a struct literal's field survives a later field that reassigns it
 ```maxon
 interface Named
@@ -4001,6 +4037,7 @@ end 'main'
 ```
 
 <!-- test: a-service-send-interface-let-field-read-through-a-var-field-survives-a-later-argument-rebinding-it -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
 ### An interface-typed `let` field read through a `var` field as a service message's argument survives a later argument that rebinds the `var` field
 ```maxon
 interface Named
@@ -4030,26 +4067,26 @@ type Inner
 end 'Inner'
 
 type Holder
-	export var inner as immutable Inner
+	export var inner as frozen with Inner
 
 	static function create(text String) returns Self
-		return Self{inner: freeze Inner.create(text)}
+		return Self{inner: freeze(Inner.create(text))}
 	end 'create'
 
 	function reset() returns String
-		self.inner = freeze Inner.create("replacement {7} padded out long enough for the heap")
+		self.inner = freeze(Inner.create("replacement {7} padded out long enough for the heap"))
 		return "second {5} padded out long enough for the heap"
 	end 'reset'
 end 'Holder'
 
-type Joiner
+service Joiner
 	var seen as String
 
 	static function create() returns Self
 		return Self{seen: "none"}
 	end 'create'
 
-	export function take(first immutable Named, second String) returns String
+	export function take(first frozen with Named, second String) returns String
 		let filler = Tag.create("filler {1} padded out long enough for the heap")
 		return "[{first.name()}] [{second}] [{filler.name()}]"
 	end 'take'
@@ -4071,6 +4108,7 @@ end 'main'
 ```
 
 <!-- test: a-bound-read-only-interface-field-is-shared-with-a-service-as-its-struct-twin-is -->
+<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (README, Where it differs from Maxon: Frozen and fresh data are different types) -->
 ### A `let` interface field bound through a `var` root is shared with a service, as the struct-typed twin below is
 ```maxon
 interface Named
@@ -4100,26 +4138,26 @@ type Inner
 end 'Inner'
 
 type Holder
-	export var inner as immutable Inner
+	export var inner as frozen with Inner
 
 	static function create(text String) returns Self
-		return Self{inner: freeze Inner.create(text)}
+		return Self{inner: freeze(Inner.create(text))}
 	end 'create'
 
 	function reset() returns String
-		self.inner = freeze Inner.create("replacement {7} padded out long enough for the heap")
+		self.inner = freeze(Inner.create("replacement {7} padded out long enough for the heap"))
 		return "second {5} padded out long enough for the heap"
 	end 'reset'
 end 'Holder'
 
-type Joiner
+service Joiner
 	var seen as String
 
 	static function create() returns Self
 		return Self{seen: "none"}
 	end 'create'
 
-	export function take(first immutable Named, second String) returns String
+	export function take(first frozen with Named, second String) returns String
 		return "[{first.name()}] [{second}]"
 	end 'take'
 end 'Joiner'
@@ -4147,11 +4185,11 @@ type Tag
 	let text as String
 
 	static function create(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 
 	function name() returns String
-		return self.text
+		return self.text.clone()
 	end 'name'
 end 'Tag'
 
@@ -4164,36 +4202,38 @@ type Inner
 end 'Inner'
 
 type Holder
-	export var inner as immutable Inner
+	export var inner as frozen with Inner
 
 	static function create(text String) returns Self
-		return Self{inner: Inner.create(text)}
+		return Self{inner: freeze(Inner.create(text))}
 	end 'create'
 
-	function reset() returns String
-		self.inner = Inner.create("replacement {7} padded out long enough for the heap")
+	function reset(mutates self) returns String
+		self.inner = freeze(Inner.create("replacement {7} padded out long enough for the heap"))
 		return "second {5} padded out long enough for the heap"
 	end 'reset'
 end 'Holder'
 
-type Joiner
+service Joiner
 	var seen as String
 
 	static function create() returns Self
 		return Self{seen: "none"}
 	end 'create'
 
-	export function take(first immutable Tag, second String) returns String
+	export function take(first frozen with Tag, second String) returns String
 		return "[{first.name()}] [{second}]"
 	end 'take'
 end 'Joiner'
 
 function main() returns ExitCode
 	let h = spawn Joiner.create()
-	let x = Holder.create("original {40 + 2} padded out long enough for the heap")
-	let v = x.inner.shape
-	let text = try await h.take(v, second: x.reset()) otherwise "failed"
+	var x = Holder.create("original {40 + 2} padded out long enough for the heap")
+	let v = x.inner.shape.clone()
+	let text = try await h.take(freeze(v), second: x.reset()) otherwise "failed"
 	print("{text} [{x.inner.shape.name()}]\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -4222,7 +4262,7 @@ function fallback() returns (Num, Num)
 end 'fallback'
 
 function pick(p Pairing, c bool) returns Num
-	var t = p.pair if c else fallback()
+	var t = p.pair.clone() if c else fallback()
 	t.1 = 99
 	return t.1
 end 'pick'
@@ -4242,10 +4282,12 @@ t.1=99 p.1=2
 ```
 
 <!-- test: a-let-field-array-through-a-merge-into-a-writing-callee-is-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A `let` field's array handed through a merge to a callee that writes it is written, as the bare read is
 
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias CountArray = Array with Count
 
 type Holder
@@ -4277,6 +4319,7 @@ end 'main'
 ```
 
 <!-- test: a-let-fields-record-merged-into-a-var-is-writable -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A `let` field's record merged into a `var` is a writable name for it
 
 ```maxon
@@ -4319,6 +4362,7 @@ end 'main'
 ```
 
 <!-- test: a-let-fields-record-returned-through-a-merge-is-writable-by-the-caller -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A `let` field's record returned through a merge is writable by the caller
 
 ```maxon
@@ -4394,7 +4438,7 @@ type Pair
 	export var label as String
 
 	static function from(h Outer) returns Self
-		return Self{first: h.inner, label: label()}
+		return Self{first: h.inner.clone(), label: label()}
 	end 'from'
 end 'Pair'
 
@@ -4413,6 +4457,7 @@ end 'main'
 ```
 
 <!-- test: a-let-fields-string-merged-into-a-var-is-a-writable-copy -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### A `let` field's `String` merged into a `var` is a copy the `var` may grow
 ```maxon
 type Holder
@@ -4450,6 +4495,7 @@ original 42! original 42? original 42
 ```
 
 <!-- test: let-field-string-rebound-into-a-by-reference-var-may-grow -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### a `let` field's `String` rebound into a by-reference `var` is a copy the `var` may grow
 ```maxon
 type Holder
@@ -4460,7 +4506,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function replace(s mutable String)
+function replace(mutates s String)
 	s = "{s}+"
 end 'replace'
 
@@ -4483,6 +4529,7 @@ original 42!+ original 42
 ```
 
 <!-- test: let-field-string-in-one-arm-of-a-by-reference-var-grown-by-a-callee -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### a `let` field's `String` stored into a by-reference `var` on the LATER arm is a copy a callee may grow
 ```maxon
 type Holder
@@ -4493,7 +4540,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function grow(s mutable String)
+function grow(mutates s String)
 	s.append("+")
 end 'grow'
 
@@ -4502,13 +4549,11 @@ function main() returns ExitCode
 	let c = h.text.byteLength() == 0
 	var s = "start {0}"
 	grow(s)
-
 	if c 'fresh'
 		s = "fresh {7}"
 	end 'fresh' else 'shared'
 		s = h.text
 	end 'shared'
-
 	grow(s)
 	print("{s} | {h.text}\n")
 	return 0
@@ -4522,6 +4567,7 @@ original 42 padded out long enough for the heap+ | original 42 padded out long e
 ```
 
 <!-- test: let-field-string-in-the-earlier-arm-of-a-by-reference-var-grown-by-a-callee -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### … and on the EARLIER arm, with a clean store after it
 ```maxon
 type Holder
@@ -4532,7 +4578,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function grow(s mutable String)
+function grow(mutates s String)
 	s.append("+")
 end 'grow'
 
@@ -4541,13 +4587,11 @@ function main() returns ExitCode
 	let c = h.text.byteLength() > 0
 	var s = "start {0}"
 	grow(s)
-
 	if c 'shared'
 		s = h.text
 	end 'shared' else 'fresh'
 		s = "fresh {7}"
 	end 'fresh'
-
 	grow(s)
 	print("{s} | {h.text}\n")
 	return 0
@@ -4567,7 +4611,7 @@ type Item
 	export let text as String
 
 	static function create(text String) returns Self
-		return Self{text: text}
+		return Self{text: text.clone()}
 	end 'create'
 end 'Item'
 
@@ -4597,6 +4641,7 @@ fresh 7 padded out long enough for the heap replacement 8 padded out long enough
 ```
 
 <!-- test: let-payload-record-into-a-plain-var-then-written -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ### a `let` field's union payload record assigned to a plain `var` in a `match` arm, then written through the `var`
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4625,19 +4670,15 @@ end 'Holder'
 function main() returns ExitCode
 	let h = Holder.create()
 	var q = Point.create(0)
-
 	match h.slot 'slot'
 		full(point) then q = point
 		empty then q = Point.create(2)
 	end 'slot'
-
 	q.n = 9
-
 	match h.slot 'after'
 		full(point) then print("{q.n} {point.n}\n")
 		empty then print("empty\n")
 	end 'after'
-
 	return 0
 end 'main'
 ```
@@ -4663,16 +4704,16 @@ type Point
 end 'Point'
 
 extension Array
-	function echo(v Element) returns Element
-		return v
+	function echo(v Element) returns Element where Element implements Copyable
+		return v.clone()
 	end 'echo'
 end 'Array'
 
-typealias Points = Array with immutable Point
+typealias Points = Array with Point
 
 function main() returns ExitCode
 	let ps = Points.create(0)
-	let q = ps.echo(Point.create(2))
+	var q = ps.echo(Point.create(2))
 	q.n = 9
 	print("{q.n}\n")
 	return 0
@@ -4683,6 +4724,7 @@ end 'main'
 ```
 
 <!-- test: a-read-only-list-element-returned-through-a-cursor-into-a-var-then-written-is-refused -->
+<!-- positions: moved -->
 `pick` hands back an element of a list whose elements are read-only, reached through the list's cursor, so
 the binding that takes it may not write it.
 ```maxon
@@ -4696,20 +4738,19 @@ type Point
 	end 'create'
 end 'Point'
 
-typealias Points = List with immutable Point
+typealias Points = List with Point
 
-function pick(ps Points, fallback immutable Point) returns immutable Point
+function pick(ps Points, fallback frozen with Point) returns frozen with Point
 	for p in ps 'each'
-		return p
+		return freeze(p.clone())
 	end 'each'
-
-	return fallback
+	return fallback.clone()
 end 'pick'
 
 function main() returns ExitCode
 	let ps = Points.create()
-	ps.append(freeze Point.create(1))
-	let q = pick(ps, fallback: freeze Point.create(2))
+	ps.append(freeze(Point.create(1)))
+	let q = pick(ps, fallback: freeze(Point.create(2)))
 	q.n = 9
 	print("{q.n}\n")
 	return 0
@@ -4720,6 +4761,8 @@ error E3197: <fragment>:26:2: cannot write 'n' through 'q', which is immutable
 ```
 
 <!-- test: an-array-extension-element-of-read-only-elements-into-a-var-then-written-is-refused -->
+<!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (README, Where it differs from Maxon: region capabilities) -->
+<!-- positions: moved -->
 `head` hands back the array's stored element, and the array's elements are read-only, so the binding
 that takes it may not write it, whoever declared the member.
 ```maxon
@@ -4739,11 +4782,11 @@ extension Array
 	end 'head'
 end 'Array'
 
-typealias Points = Array with immutable Point
+typealias Points = Array with Point
 
 function main() returns ExitCode
 	let ps = Points.create(0)
-	ps.push(freeze Point.create(1))
+	ps.push(freeze(Point.create(1)))
 	let q = try ps.head() otherwise panic("one point")
 	q.n = 9
 	print("{q.n}\n")
@@ -4755,6 +4798,8 @@ error E3197: <fragment>:24:2: cannot write 'n' through 'q', which is immutable
 ```
 
 <!-- test: an-array-extension-forwarding-a-stored-element-of-read-only-elements-is-not-written-through -->
+<!-- skip: language difference: a frozen value is a type, frozen with T, and thaw gives a fresh one, where maxon recovers immutability from facts about a value's history, so a value that went through freeze and thaw is not read-only here (README, Where it differs from Maxon: region capabilities) -->
+<!-- positions: moved -->
 `front` returns what `head` returns, an element of the array whose elements are read-only, so no binding that takes it may write it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4777,11 +4822,11 @@ extension Array
 	end 'front'
 end 'Array'
 
-typealias Points = Array with immutable Point
+typealias Points = Array with Point
 
 function main() returns ExitCode
 	let ps = Points.create(0)
-	ps.push(freeze Point.create(1))
+	ps.push(freeze(Point.create(1)))
 	let q = try ps.front() otherwise panic("one point")
 	q.n = 9
 	print("{q.n}\n")
@@ -4793,6 +4838,7 @@ error E3197: <fragment>:28:2: cannot write 'n' through 'q', which is immutable
 ```
 
 <!-- test: an-argument-read-out-of-a-union-field-survives-the-callee-overwriting-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `go` hands `use` the union in `slot` together with `self.reset()`, whose store replaces the field. The argument is a
 read of the box the field holds, so it is counted: the store frees the old box, and the payload `use` binds out of
 its parameter is still the string it read. `reuse` allocates over the freed record before it reads the length, so the
@@ -4854,6 +4900,7 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-a-struct-field-survives-the-callee-overwriting-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `go` hands `use` the record in `inner` together with `self.reset()`, whose store replaces the field with a record of
 its own. The argument is counted, so `use` still reads the label of the record it was handed, and the answer is
 `68064`.
@@ -4916,10 +4963,12 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-a-tuple-field-survives-the-callee-overwriting-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `go` hands `use` the tuple in `pair` together with `self.reset()`, whose store replaces the field. The argument is
 counted, so `use` still reads the first element of the tuple it was handed, and the answer is `68064`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Pair = (String, Integer)
 
 type Holder
@@ -4970,11 +5019,13 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-a-function-field-survives-the-callee-overwriting-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `go` hands `use` the closure in `op` together with `self.reset()`, whose store replaces the field. The argument is
 counted, so the environment holding the captured string outlives the store, and `use` calls the closure it was handed:
 the answer is `68064`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Op = function(Integer) returns Integer
 
 type Holder
@@ -5029,6 +5080,7 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-an-interface-field-survives-the-callee-overwriting-the-field -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `go` hands `use` the value in the interface-typed field `item` together with `self.reset()`, whose store replaces
 it. The argument is counted, so `use` still asks the value it was handed for its label, and the answer is `68064`.
 ```maxon
@@ -5098,12 +5150,14 @@ d=68064
 ```
 
 <!-- test: an-argument-read-out-of-an-interface-field-survives-its-replacement-by-an-inline-conformer -->
+<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (README, Where it differs from Maxon: No two names reach one place in a call) -->
 `go` hands `use` the value in the interface-typed field `item` together with `self.reset()`, whose store replaces a
 heap `Tag` conformer with a `Plain`, a conformer small enough to pack into one word. What the store writes owns no
 heap, and the field is stored as two plain words, but the slot it overwrites held a record: the argument is counted
 all the same, so `use` still asks the `Tag` it was handed for its label, and the answer is `68064`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 255)
 
 interface Labeled
@@ -5182,6 +5236,8 @@ d=68064
 ```
 
 <!-- test: error.a-for-over-a-frozen-list-writes-its-element-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 A `for` over a frozen `List` hands out the element records the list holds, so writing one is a write through frozen data.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5198,12 +5254,10 @@ end 'Point'
 typealias Points = List with Point
 
 function main() returns ExitCode
-	let frozen = freeze Points.create()
-
+	let frozen = freeze(Points.create())
 	for p in frozen 'each'
 		p.n = 9
 	end 'each'
-
 	print("done\n")
 	return 0
 end 'main'
@@ -5213,6 +5267,7 @@ error E3197: <fragment>:19:3: cannot write 'n' through 'p', which is immutable
 ```
 
 <!-- test: error.a-module-let-built-by-a-factory-call-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ### A module `let` whose initializer calls a factory is refused
 Module-level data is built by literals only, so no record reachable from a module `let` is ever the result of a call: a function's result is built where it is used.
 ```maxon
@@ -5238,6 +5293,7 @@ error E3220: <fragment>:12:14: the initializer of 'Origin' calls 'Point.create':
 ```
 
 <!-- test: error.a-module-let-array-literal-holding-a-factory-call-is-refused -->
+<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (README, Where it differs from Maxon: Raw values) -->
 ### A module `let` array literal whose element is a factory call is refused
 The literal is not a call, but its element is.
 ```maxon

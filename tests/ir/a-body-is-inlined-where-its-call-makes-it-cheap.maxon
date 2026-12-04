@@ -1,0 +1,80 @@
+// A function over a leaf's size, or with calls of its own, is copied where the call makes it cheap: in a loop that its
+// constant arguments decide in (wordOf with a width of 4 keeps one arm and drops its byte loop), or in a loop that the
+// copies leave calling nothing (mix, and then the calls of step that its copy brings into the loop); elsewhere its call
+// stays.
+// expect-ir: readFours does not call wordOf
+// expect-ir: mixAll does not call mix
+// expect-ir: mixAll does not call step
+// expect-ir: mixOnce calls mix
+
+typealias Word = bits(64)
+
+typealias Width = int(1 to 8) implements Count
+
+function byteAt(bytes ByteArray, at Count) returns Word
+	return (try bytes.get(at) otherwise 0) as Word
+end 'byteAt'
+
+function wordOf(bytes ByteArray, at Count, width Width) returns Word
+	var word = 0 as Word
+	if width == 4 'four'
+		for i in 0 upto 4 'eachOfFour'
+			word = (word shl 8) or byteAt(bytes, at: try at + i otherwise 0)
+		end 'eachOfFour'
+		return word
+	end 'four'
+	if width == 2 then return (byteAt(bytes, at: at) shl 8) or byteAt(bytes, at: try at + 1 otherwise 0)
+	for i in 0 upto width as Count 'eachByte'
+		word = (word shl 8) or byteAt(bytes, at: try at + i otherwise 0)
+		if word > 1000000 then word = (word and 0xFFFF) xor (word shr 17)
+	end 'eachByte'
+	return word
+end 'wordOf'
+
+function readFours(bytes ByteArray) returns Word
+	var sum = 0 as Word
+	for at in 0 upto bytes.count() / 4 'words'
+		sum = sum xor wordOf(bytes, at: at * 4, width: 4)
+	end 'words'
+	return sum
+end 'readFours'
+
+function step(a Word, b Word) returns Word
+	let x = (a xor (b shl 3)) and 0xFFFFFFFF
+	let y = (x + (a shr 5)) and 0xFFFFFFFF
+	let z = (y xor (x shl 7)) and 0xFFFFFFFF
+	return (z + (y shr 11) + (x and b)) and 0xFFFFFFFF
+end 'step'
+
+function mix(a Word, b Word) returns Word
+	let p = step(a, b: b)
+	let q = step(b, b: p)
+	let r = (p xor q xor (a shl 2)) and 0xFFFFFFFF
+	let s = (r + (q shr 3) + (p shl 1)) and 0xFFFFFFFF
+	return (s xor (r shr 7) xor (q and 0xFF) xor (p or 1)) and 0xFFFFFFFF
+end 'mix'
+
+function mixAll(xs Array with Word) returns Word
+	var h = 0 as Word
+	for x in xs 'each'
+		h = mix(h, b: x)
+	end 'each'
+	return h
+end 'mixAll'
+
+function mixOnce(a Word, b Word) returns Word
+	return mix(a, b: b)
+end 'mixOnce'
+
+function main() returns ExitCode
+	var bytes = ByteArray.create(0)
+	for i in 0 upto 8 'fill'
+		bytes.push((i * 29 + 1) as Byte)
+	end 'fill'
+	var xs = Array.create(0) as Array with Word
+	for i in 0 upto 5 'fillWords'
+		xs.push((i * 1000003) as Word)
+	end 'fillWords'
+	print("{readFours(bytes)} {wordOf(bytes, at: 1, width: 3)} {mixAll(xs)} {mixOnce(7, b: 9)}\n")
+	return 0
+end 'main'

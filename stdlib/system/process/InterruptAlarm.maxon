@@ -1,0 +1,100 @@
+// The replies that wait for a signal of an InterruptAlarm.
+typealias SignalWaiters = Array with Reply with Signal
+
+// lowestOf is the lowest number of a set that is not empty.
+function lowestOf(set Count) returns Count
+	for n in 1 upto SignalNumbers 'bits'
+		if (set and signalBitOf(n)) != 0 then return n
+	end 'bits'
+	panic("InterruptAlarm: the lowest signal of an empty set")
+end 'lowestOf'
+
+/// A service that holds an `InterruptWatch` armed with a message of its own and answers `whenSignalled()` when a signal
+/// comes: the notify form, packaged, so that `main` awaits a signal in one call, or keeps the reply in its `awaitAny` array
+/// beside its work. It is the way a program waits for a signal or other work (README, "`InterruptWatch` is minimaxon's").
+///
+/// - **Nothing is lost.** A signal that comes while no request waits is pending (a signal that comes again before it is taken
+///   is still one pending signal, as the watch has it), and the next `whenSignalled()` is answered with it at once.
+/// - **Every waiter is answered.** A signal that comes while requests wait answers every one of them, with the lowest signal
+///   pending, which is taken once: a signal is a request to stop, which each part of a program that waits for it is to see.
+/// - **Its end.** `shutdown()` and `wait()` of its handle run the requests queued, and `finish` cancels the watch, so the
+///   signal's found action is back and a second Ctrl-C ends the program; a request still waiting fails with
+///   `ReplyStopped.serviceStopped`.
+///
+/// `start(signals)` watches and starts it in one call, and gives its owner; `create(watch)` gives the alarm's state over a watch
+/// the program made, which `spawn InterruptAlarm.create(watch)` starts, as `start` does. Its requests, `whenSignalled()` and
+/// `take()`, are messages sent through its handle. It costs a service (a strand and a mailbox) and no green thread while it
+/// waits: the watch is on the runtime's one hub, and each signal is one posted message. The reply of `whenSignalled()` is a
+/// `Promise with (Signal, ReplyStopped)`; an `awaitAny` array holds promises of one type, so work of another type is joined
+/// through a coroutine that awaits the reply and gives the work's type, as the README's sample does. It is an addition beyond
+/// maxon.
+/// @category System
+public service InterruptAlarm implements services.Ends
+	var watch as InterruptWatch
+	// The signals that came and no request has taken, as a set of the rows.
+	var pending as Count
+	var waiting as SignalWaiters
+
+	/// The alarm of `watch`, made by `InterruptWatch.watch(signals)`, which it arms with its own message (one it was armed
+	/// with is dropped). A signal that came between the watch and the alarm is pending in the watch and posted at once, so none
+	/// meets its default action and none is lost.
+	public static function create(consumes watch InterruptWatch) returns Self
+		var state = Self{watch: watch, pending: 0, waiting: SignalWaiters.create(0)}
+		state.watch.rearm(self.handle.post(InterruptAlarm.Message.signalled))
+		return state
+	end 'create'
+
+	/// Watches `signals` and starts the alarm of the watch, `spawn InterruptAlarm.create(try InterruptWatch.watch(signals))` in
+	/// one call. Throws as `InterruptWatch.watch` does, with nothing watched and nothing started then.
+	public static function start(signals Signals) returns InterruptAlarm.owner throws InterruptError
+		return spawn InterruptAlarm.create(try InterruptWatch.watch(signals))
+	end 'start'
+
+	/// The lowest pending signal, taken, at once; or else the next signal to come, which every request waiting then is
+	/// answered with. Its await fails with `serviceStopped` where the alarm ends first.
+	public function whenSignalled(mutates self) returns Signal throws services.ReplyStopped
+		let asked = reply.later()
+		self.waiting.push(asked)
+		self.gather()
+		self.answer()
+		return
+	end 'whenSignalled'
+
+	/// Takes every pending signal, the lowest number first, without waiting: an empty array where none is pending.
+	public function take(mutates self) returns Signals
+		self.gather()
+		let set = self.pending
+		self.pending = 0
+		return signalsOf(set)
+	end 'take'
+
+	// signalled is the message the watch posts when a signal comes, a kind that only the library posts: the alarm takes the
+	// watch's signals, arms it again and answers the requests waiting.
+	export function signalled(mutates self)
+		self.gather()
+		self.watch.rearm(self.handle.post(InterruptAlarm.Message.signalled))
+		self.answer()
+	end 'signalled'
+
+	// gather moves the signals that the watch holds into the pending set, those it has not posted yet among them.
+	function gather(mutates self)
+		self.pending = self.pending or self.watch.takeSet()
+	end 'gather'
+
+	// answer answers every request waiting with the lowest pending signal, which it takes, where one is pending.
+	function answer(mutates self)
+		if self.waiting.count() == 0 or self.pending == 0 then return
+		let n = lowestOf(self.pending)
+		self.pending = self.pending and not signalBitOf(n)
+		let signal = signalOf(n)
+		while self.waiting.count() > 0 'each'
+			let asked = self.waiting.pop()
+			asked.answer(signal)
+		end 'each'
+	end 'answer'
+
+	function finish(consumes self)
+		var watching = self.watch
+		watching.cancel()
+	end 'finish'
+end 'InterruptAlarm'

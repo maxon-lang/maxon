@@ -98,13 +98,13 @@ end 'Slot'
 typealias SlotArray = Array with Slot
 
 function main() returns ExitCode
-	let arr = SlotArray.create(0)
+	var arr = SlotArray.create(0)
 	arr.growFilled(3, value: Slot.create(14))
 	var total = 0 as Integer
 	for s in arr 'sum'
-		total = total + s.value
+		total = try total + s.value otherwise panic("out of range")
 	end 'sum'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -128,10 +128,10 @@ end 'Slot'
 typealias SlotArray = Array with Slot
 
 function main() returns ExitCode
-	let arr = SlotArray.create(0)
+	var arr = SlotArray.create(0)
 	arr.push(Slot.create(42))
-	let result = try arr.get(0) otherwise Slot.create(0)
-	return result.value
+	let result = arr.get(0)
+	return try result.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -144,16 +144,17 @@ Primitive arrays store values inline. A zero value is a valid element, not an em
 `resize` stays available for them.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(0)
 	arr.push(5)
 	arr.resize(4)
 	let val = try arr.get(0) otherwise -1
 	let val2 = try arr.get(2) otherwise -1
-	return val + val2
+	return try val + val2 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -161,6 +162,7 @@ end 'main'
 ```
 
 <!-- test: raw-open-slot-reports-empty-slot -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### An empty slot opened through the raw buffer reports emptySlot
 `__ManagedMemory.setLength` is the layer where an unwritten slot is a defined state. Read back
@@ -197,10 +199,11 @@ end 'main'
 The other half of the same distinction: this one really IS out of bounds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntegerArray.create(0)
+	var arr = IntegerArray.create(0)
 	arr.push(1)
 	arr.push(2)
 	try arr.get(5) otherwise (e) 'handler'
@@ -217,6 +220,7 @@ end 'main'
 ```
 
 <!-- test: error.negative-index-is-refused-at-the-door -->
+<!-- positions: moved -->
 ### A NEGATIVE index never reaches the distinction at all
 `get`'s failure is decided from the live range, and "below the length" is true of `-1` on every signed
 comparison, so a negative index that reached it would be reported as a slot that was never filled. It
@@ -224,6 +228,7 @@ never reaches it: `ElementIndex` stops at `i64.max`, so a negative is refused at
 `ArrayError` of either name is ever minted. A literal is refused at compile time.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 function main() returns ExitCode
@@ -244,11 +249,13 @@ error E3005: <fragment>:9:10: Value -1 is outside the range of 'ElementIndex' (i
 ```
 
 <!-- test: laundered-negative-index-panics-at-the-door -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ### The same refusal when the compiler cannot fold the index
 A negative the compiler cannot see is refused by the runtime guard instead. The `match` arms are what prove
 the refusal is not either `ArrayError`: both are still written, both would return, and neither runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 function launder(n Integer) returns Integer
@@ -279,6 +286,7 @@ Stack trace:
 ```
 
 <!-- test: first-empty-slot -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### first() on an array whose slot 0 is empty
 ```maxon
@@ -307,6 +315,7 @@ end 'main'
 ```
 
 <!-- test: last-empty-slot -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### last() on an array whose last slot is empty
 ```maxon
@@ -336,6 +345,7 @@ end 'main'
 ```
 
 <!-- test: for-over-an-empty-slot-panics -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### A `for` element read of an empty slot panics
 The loop reads element 0, then meets the slot `setLength` published and nothing filled. It panics with
@@ -381,6 +391,7 @@ Stack trace:
 ```
 
 <!-- test: for-over-an-empty-slot-in-a-generic-body-panics -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 <!-- tier: stdlib -->
 ### A `for` element read of an empty slot panics in a body compiled once for every element type
 `Bag` is generic, so `visit` is one compiled body for every `Element`, and its loop cannot ask at compile time
@@ -392,7 +403,6 @@ typealias Integer = int(i64.min to i64.max)
 
 type Bag uses Element
 	typealias ElementArray = Array with Element
-
 	var items as ElementArray
 
 	static function create() returns Self
@@ -405,11 +415,9 @@ type Bag uses Element
 
 	function visit() returns Integer
 		let kept = ElementArray.create(0)
-
 		for e in self.items 'each'
 			kept.push(e)
 		end 'each'
-
 		return kept.count() as Integer
 	end 'visit'
 end 'Bag'
@@ -435,6 +443,7 @@ Stack trace:
 ```
 
 <!-- test: a-zero-is-an-element-in-a-generic-body-over-scalars -->
+<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (README, Where it differs from Maxon: `resize` of an array whose element may have no zero value) -->
 The twin: the same body instantiated at `Integer`, where a zeroed slot is the element 0 and nothing is empty, so the
 loop visits both.
 ```maxon
@@ -442,7 +451,6 @@ typealias Integer = int(i64.min to i64.max)
 
 type Bag uses Element
 	typealias ElementArray = Array with Element
-
 	var items as ElementArray
 
 	static function create() returns Self
@@ -455,11 +463,9 @@ type Bag uses Element
 
 	function visit() returns Integer
 		let kept = ElementArray.create(0)
-
 		for e in self.items 'each'
 			kept.push(e)
 		end 'each'
-
 		return kept.count() as Integer
 	end 'visit'
 end 'Bag'
@@ -481,6 +487,7 @@ visited 2
 ```
 
 <!-- test: a-static-generic-body-takes-a-borrowed-element-loop-through-the-call-sites-descriptor -->
+<!-- skip: language difference: a loop holds the collection it walks (README, Where it differs from Maxon: `for` loops) -->
 A `static function` that does not return `Self` has no instance, so the layout descriptor it takes a reference
 through arrives from its call. The loop reads a borrowed element and the `clear` drops the source; the element holds
 its own reference, so the `push` stores a live record and the push extends the loop by nothing.
@@ -489,7 +496,6 @@ typealias Integer = int(i64.min to i64.max)
 
 type Bag uses Element
 	typealias ElementArray = Array with Element
-
 	var items as ElementArray
 
 	static function create() returns Self
@@ -498,18 +504,17 @@ type Bag uses Element
 
 	static function keepFirstAfterClear(items ElementArray) returns Integer
 		var seen = 0 as Integer
-
 		for e in items 'each'
 			items.clear()
 			items.push(e)
 			seen = seen + 1
 		end 'each'
-
 		return seen
 	end 'keepFirstAfterClear'
 end 'Bag'
 
 typealias NameBag = Bag with String
+
 typealias NameArray = Array with String
 
 function main() returns ExitCode
@@ -528,6 +533,7 @@ end 'main'
 ```
 
 <!-- test: error.declare-array-error-enum -->
+<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (README, Where it differs from Maxon) -->
 ### `ArrayError` is a declaration the compiler owns
 The two cases above discriminate `ArrayError`, which means the compiler must SEED that enum — and it seeds
 it under the BARE name, because user source spells `throws ArrayError`.
@@ -551,6 +557,7 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'ArrayE
 ```
 
 <!-- test: error.set-length-cannot-publish-slots-of-an-enum-whose-raw-values-exclude-zero -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `setLength` is refused for an enum element whose raw values exclude 0 as it is for a ranged alias: the unwritten slot is zero, which names no case.
 ```maxon
@@ -565,7 +572,6 @@ function main() returns ExitCode
 	var levels = LevelArray.create(0)
 	levels.reserve(1)
 	try levels.managed.setLength(1) otherwise panic("setLength: capacity just reserved for 1")
-
 	return levels.count() as ExitCode
 end 'main'
 ```
@@ -574,10 +580,12 @@ error E3106: <fragment>:12:21: 'setLength' cannot publish slots of 'Level': a sl
 ```
 
 <!-- test: error.set-length-cannot-publish-slots-of-an-element-that-excludes-zero -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `setLength` publishes the slots between the length and the capacity, and a slot nothing wrote is zero, which is not a `NonZero`. The buffer layer refuses it as `resize` does, so no read hands out a `NonZero` that is zero.
 ```maxon
 typealias NonZero = int(1 to i64.max)
+
 typealias NonZeroArray = Array with NonZero
 
 function main() returns ExitCode

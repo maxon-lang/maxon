@@ -1,0 +1,89 @@
+// What selfab reads from the compiler and makes of its times.
+
+function timingsText() returns String
+	var lines = StringArray.create(0)
+	lines.push("compile timings, goal units: total 10.0 ms")
+	lines.push("  stage                            ms       %")
+	lines.push("---------------------------------------------")
+	lines.push("  bodies                          9.0   90.0%")
+	lines.push("  total                          10.0  100.0%")
+	lines.push("")
+	lines.push("compile timings, goal executable: total 200.0 ms")
+	lines.push("  stage                            ms       %")
+	lines.push("---------------------------------------------")
+	lines.push("  parse                          40.0   20.0%")
+	lines.push("  bodies                         30.0   15.0%")
+	lines.push("  verify                         10.0    5.0%")
+	lines.push("  emit                          120.0   60.0%")
+	lines.push("---------------------------------------------")
+	lines.push("  total                         200.0  100.0%")
+	lines.push("")
+	lines.push("lower phases")
+	lines.push("  phase                            ms       %")
+	lines.push("---------------------------------------------")
+	lines.push("  lowering                       14.0  100.0%")
+	return "{lines.joined(separator: "\n")}\n"
+end 'timingsText'
+
+test 'the check share is of the bodies and verify of the last table'
+	let share = try checkShare(timingsText()) otherwise panic("the table was refused")
+	if share < 19.999999999 or share > 20.000000001 then panic("share {share}, want 20")
+end 'the check share is of the bodies and verify of the last table'
+
+test 'a table with no total gives no check share'
+	_ = try checkShare("compile timings, goal executable: total 1 ms\n  parse 1.0 100.0%\n") otherwise return
+	panic("a table with no total gave a share")
+end 'a table with no total gives no check share'
+
+test 'the counts are read as ircount prints them'
+	let counts = try parseCounts("op=bounds 2\ncall=rt.panicEmptySlot 1\n") otherwise panic("the counts were refused")
+	if counts.bounds != 2 or counts.emptySlots != 1 then panic("bounds {counts.bounds}, empty slots {counts.emptySlots}, want 2 and 1")
+end 'the counts are read as ircount prints them'
+
+function refusesCounts(out String)
+	_ = try parseCounts(out) otherwise return
+	panic("\"{out}\" was read")
+end 'refusesCounts'
+
+test 'counts that are missing or malformed are refused'
+	refusesCounts("op=bounds 2\n")
+	refusesCounts("op=bounds two\ncall=rt.panicEmptySlot 1\n")
+	refusesCounts("op=bounds\n")
+end 'counts that are missing or malformed are refused'
+
+test 'the median of an odd count is the middle and of an even one the truncated mean of the middle two'
+	var odd = Times.create(0)
+	odd.append([5, 1, 3])
+	if median(odd) != 3 then panic("odd median {median(odd)}, want 3")
+	var even = Times.create(0)
+	even.append([4, 1, 3, 2])
+	if median(even) != 2 then panic("even median {median(even)}, want 2")
+end 'the median of an odd count is the middle and of an even one the truncated mean of the middle two'
+
+test 'the range of the ratios is over the pairs of runs'
+	var a = Times.create(0)
+	a.append([100, 100])
+	var b = Times.create(0)
+	b.append([99, 103])
+	let range = ratioRange(a, timesB: b)
+	if range.low != 0.99 or range.high != 1.03 then panic("range {range.low}-{range.high}, want 0.99-1.03")
+end 'the range of the ratios is over the pairs of runs'
+
+function expectOptions(o Options)
+	if o.base != "abc" or o.runs != 3 or not o.full or o.note != "x y" or o.root != "." then panic("read {o.base} {o.runs} {o.full} {o.note}")
+end 'expectOptions'
+
+test 'the flags are read as Go reads them'
+	var args = StringArray.create(0)
+	args.append(["--base=abc", "-runs", "3", "-full", "--note=x y"])
+	match parseOptions(args) 'parsed'
+		options(o) then expectOptions(o)
+		refused then panic("the flags were refused")
+	end 'parsed'
+	var noted = StringArray.create(0)
+	noted.push("--note=x")
+	match parseOptions(noted) 'note'
+		options then panic("a note without --full was read")
+		refused then return
+	end 'note'
+end 'the flags are read as Go reads them'

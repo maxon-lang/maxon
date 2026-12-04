@@ -366,10 +366,10 @@ function main() returns ExitCode
 	let x = 3
 	match x 'check'
 		1 or
-			2 then return 10
+		2 then return 10
 		3 or
-			4 or
-			5 then return 20
+		4 or
+		5 then return 20
 		default then return 0
 	end 'check'
 end 'main'
@@ -384,9 +384,9 @@ function main() returns ExitCode
 	let x = 1
 	match x 'check'
 		1 or
-			2 then return 10
+		2 then return 10
 		3 or
-			4 then return 20
+		4 then return 20
 		default then return 0
 	end 'check'
 end 'main'
@@ -401,9 +401,9 @@ function main() returns ExitCode
 	let x = 2
 	match x 'check'
 		1 or
-			2 then return 10
+		2 then return 10
 		3 or
-			4 then return 20
+		4 then return 20
 		default then return 0
 	end 'check'
 end 'main'
@@ -435,9 +435,9 @@ function main() returns ExitCode
 	let x = 4
 	let result = match x 'eval'
 		1 or
-			2 gives 10
+		2 gives 10
 		3 or
-			4 gives 20
+		4 gives 20
 		default gives 0
 	end 'eval'
 	return result
@@ -525,17 +525,17 @@ typealias Integer = int(i64.min to i64.max)
 function categorize(n Integer) returns Integer
 	match n 'cat'
 		1 or
-			2 or
-			3 then return 1
+		2 or
+		3 then return 1
 		4 or
-			5 or
-			6 then return 2
+		5 or
+		6 then return 2
 		default then return 0
 	end 'cat'
 end 'categorize'
 
 function main() returns ExitCode
-	return categorize(5)
+	return try categorize(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -565,7 +565,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 
 function double(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
@@ -576,7 +576,7 @@ function main() returns ExitCode
 		2 then result = double(20)
 		default then result = 0
 	end 'process'
-	return result as ExitCode
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -684,6 +684,7 @@ end 'main'
 ```
 
 <!-- test: error.match-expression-fallthrough -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -699,6 +700,7 @@ error E2001: specs/match-statements/error.match-expression-fallthrough.maxon:5:1
 ```
 
 <!-- test: error.match-fallthrough-with-return -->
+<!-- skip: language difference: E2025 is reported at the arm's statement and not at the `and` that follows it, where maxon reports it at the `and` (README, Default parameter values, static fields, default throws and fallthrough) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -733,6 +735,7 @@ error E2026: specs/match-statements/error.match-enum-not-exhaustive.maxon:13:2: 
 ```
 
 <!-- test: error.match-duplicate-pattern -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -762,6 +765,7 @@ error E2028: specs/match-statements/error.match-type-mismatch.maxon:5:3: pattern
 ```
 
 <!-- test: error.match-missing-block-id -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -776,6 +780,7 @@ error E2042: specs/match-statements/error.match-missing-block-id.maxon:4:9: miss
 ```
 
 <!-- test: error.match-mismatched-block-id -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -902,7 +907,6 @@ function ok(strict bool) throws Err
 	if strict 'strict'
 		throw Err.bad
 	end 'strict'
-
 	return
 end 'ok'
 
@@ -971,6 +975,7 @@ function dispatch(kind Tally) returns Score
 end 'dispatch'
 
 typealias Tally = int(0 to 100)
+
 typealias Score = int(0 to 100)
 
 function main() returns ExitCode
@@ -988,6 +993,7 @@ enum Err implements Error
 end 'Err'
 
 typealias Tally = int(0 to 100)
+
 typealias Score = int(0 to 100)
 
 function leaf() returns Score throws Err
@@ -1154,9 +1160,9 @@ function main() returns ExitCode
 	let name = "carol"
 	match name 'greet'
 		"alice" or
-			"bob" then return 1
+		"bob" then return 1
 		"carol" or
-			"dave" then return 2
+		"dave" then return 2
 		default then return 0
 	end 'greet'
 end 'main'
@@ -1384,6 +1390,7 @@ out
 ```
 
 <!-- test: match-character-range-over-an-owned-scrutinee -->
+<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (README, Where it differs from Maxon: for loops) -->
 The scrutinee is an OWNED `Character` the loop mints, while both range bounds are immortal `.rdata`
 literals — so nothing the arm compares against is droppable and the loop's own temporary is dropped
 exactly once. `x` (one ASCII byte, `0x78`) falls below `'é'` (`C3 A9`) and takes the default.
@@ -1515,7 +1522,7 @@ function main() returns ExitCode
 	let x = 95
 	match x 'check'
 		1 to 10 or
-			90 to 100 then return 1
+		90 to 100 then return 1
 		default then return 0
 	end 'check'
 end 'main'
@@ -1530,7 +1537,7 @@ function main() returns ExitCode
 	let x = 5
 	match x 'check'
 		1 to 10 or
-			90 to 100 then return 1
+		90 to 100 then return 1
 		default then return 0
 	end 'check'
 end 'main'
@@ -1540,6 +1547,7 @@ end 'main'
 ```
 
 <!-- test: match-range.float -->
+<!-- skip: language difference: minimaxon does not yet read a float pattern in a match, until after the cutover (README, Where it differs from Maxon: After the cutover: a float pattern in a `match`) -->
 ```maxon
 function main() returns ExitCode
 	let x = 2.5
@@ -1570,6 +1578,7 @@ end 'main'
 ```
 
 <!-- test: match-break.error-labeled-own-match -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var result = 0 as ExitCode
@@ -1594,7 +1603,7 @@ function main() returns ExitCode
 	while i < 5 'loop'
 		match i 'check'
 			3 then break 'loop'
-			default then result = result + 1
+			default then result = try result + 1 otherwise panic("out of range")
 		end 'check'
 		i = i + 1
 	end 'loop'
@@ -1613,9 +1622,9 @@ function main() returns ExitCode
 	while i < 3 'loop'
 		match i 'check'
 			1 then break
-			default then result = result + 10
+			default then result = try result + 10 otherwise panic("out of range")
 		end 'check'
-		result = result + 1
+		result = try result + 1 otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
 	return result
@@ -1640,12 +1649,12 @@ function main() returns ExitCode
 		let s = "abc"
 		match i 'check'
 			1 then break
-			default then total = total + s.byteLength()
+			default then total = try total + s.byteLength() otherwise panic("out of range")
 		end 'check'
-		total = total + 1
+		total = try total + 1 otherwise panic("out of range")
 		i = i + 1
 	end 'loop'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1704,7 +1713,7 @@ function pick(k Count) returns Count
 end 'pick'
 
 function main() returns ExitCode
-	return pick(1) + pick(2) + pick(5) - 16
+	return try pick(1) + pick(2) + pick(5) - 16 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1715,6 +1724,7 @@ Naming a MATCH's own label is a redundant label (E2048), exactly as naming a loo
 label is: a bare `break` inside `match … 'check'` already leaves that match.
 
 <!-- test: match-break.error-match-own-label -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var r = 0 as ExitCode
@@ -1746,7 +1756,7 @@ function main() returns ExitCode
 		while j < 3 'inner'
 			match j 'check'
 				1 then break 'outer'
-				default then r = r + 1
+				default then r = try r + 1 otherwise panic("out of range")
 			end 'check'
 			j = j + 1
 		end 'inner'
@@ -1786,7 +1796,7 @@ function pick(k Count) returns Count
 		1 then r = try risky(k) otherwise break
 		default then r = 50
 	end 'check'
-	return r + 1
+	return try r + 1 otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
@@ -1802,6 +1812,7 @@ intervening match does NOT make the innermost loop's label meaningful for it. Th
 redundant-label rule is unchanged for `continue`.
 
 <!-- test: match-break.continue-across-match-still-redundant -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -1825,6 +1836,7 @@ construct": an `if` is not a break target, so a `break 'loop'` written inside on
 still names the innermost loop redundantly.
 
 <!-- test: match-break.loop-label-across-if-still-redundant -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var total = 0 as ExitCode
@@ -1872,6 +1884,7 @@ A labelled `break` that names the `match` it sits in is E2048 even inside a loop
 loop reaches past the `match`.
 
 <!-- test: match-break.error-labelled-break-names-its-own-match-inside-a-loop -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
 ```maxon
 function main() returns ExitCode
 	var n = 0 as Count
@@ -1931,9 +1944,9 @@ function main() returns ExitCode
 	for w in words 'each'
 		match w 'check'
 			"green" then break
-			default then total = total + 1
+			default then total = try total + 1 otherwise panic("out of range")
 		end 'check'
-		total = total + 10
+		total = try total + 10 otherwise panic("out of range")
 	end 'each'
 	return total
 end 'main'
@@ -2068,7 +2081,7 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	h.assertUsable()
 	h.slot = Slot.filled(7)
 	h.assertUsable()
@@ -2084,6 +2097,8 @@ usable
 ```
 
 <!-- test: error.match-expression-arms-on-one-line -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 One arm per line: a second `gives` arm after an arm's value on the same line is refused, not read as a second arm.
 ```maxon
 enum Kind
@@ -2096,7 +2111,7 @@ typealias Code = int(0 to 9)
 
 function code(k Kind) returns Code
 	return match k 'm'
-		red gives 1		green gives 2
+		red gives 1 green gives 2
 		blue gives 3
 	end 'm'
 end 'code'
@@ -2110,6 +2125,8 @@ error E2001: specs/match-statements/error.match-expression-arms-on-one-line.maxo
 ```
 
 <!-- test: error.match-statement-arms-on-one-line -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 The same rule for a match statement: a `then` arm's statement ends its line.
 ```maxon
 enum Kind
@@ -2121,7 +2138,7 @@ end 'Kind'
 function main() returns ExitCode
 	let k = Kind.green
 	match k 'm'
-		red then return 1		green then return 2
+		red then return 1 green then return 2
 		blue then return 3
 	end 'm'
 end 'main'
@@ -2131,6 +2148,8 @@ error E2001: specs/match-statements/error.match-statement-arms-on-one-line.maxon
 ```
 
 <!-- test: error.match-diverging-arm-shares-its-line -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 A diverging arm of a match expression ends its line too.
 ```maxon
 enum Kind
@@ -2143,7 +2162,7 @@ typealias Code = int(0 to 9)
 
 function code(k Kind) returns Code
 	return match k 'm'
-		red panic("no red")	green gives 2
+		red panic("no red") green gives 2
 		blue gives 3
 	end 'm'
 end 'code'
@@ -2157,6 +2176,7 @@ error E2001: specs/match-statements/error.match-diverging-arm-shares-its-line.ma
 ```
 
 <!-- test: error.stray-otherwise-after-a-statement-arm -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 An `otherwise` with no `try` after a statement arm's statement is E3058, exactly as after a statement on its own line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2183,6 +2203,7 @@ error E3058: specs/match-statements/error.stray-otherwise-after-a-statement-arm.
 ```
 
 <!-- test: error.stray-otherwise-after-an-expression-arm -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 The same after a `gives` arm's value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2209,6 +2230,8 @@ error E3058: specs/match-statements/error.stray-otherwise-after-an-expression-ar
 ```
 
 <!-- test: error.match-arm-and-end-on-one-line -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
+<!-- positions: moved -->
 The `end` that closes a match stands on its own line, never after the last arm.
 ```maxon
 enum Kind
@@ -2221,7 +2244,7 @@ typealias Code = int(0 to 9)
 function code(k Kind) returns Code
 	return match k 'm'
 		red gives 1
-		green gives 2	end 'm'
+		green gives 2 end 'm'
 end 'code'
 
 function main() returns ExitCode

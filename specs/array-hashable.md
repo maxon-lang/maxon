@@ -109,11 +109,13 @@ end 'main'
 <!-- test: int-array-map-key -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias IntArr = Array with Val
+
 typealias IntArrMap = Map with (IntArr, Val)
 
 function threeKey() returns IntArr
-	let key = IntArr.create(0)
+	var key = IntArr.create(0)
 	key.push(1)
 	key.push(2)
 	key.push(3)
@@ -121,16 +123,16 @@ function threeKey() returns IntArr
 end 'threeKey'
 
 function main() returns ExitCode
-	let m = IntArrMap.create()
-	try m.insert(freeze threeKey(), value: 42) otherwise ignore
-	let lookup = IntArr.create(0)
+	var m = IntArrMap.create()
+	try m.insert(thaw(freeze(threeKey())), value: 42) otherwise ignore
+	var lookup = IntArr.create(0)
 	lookup.push(1)
 	lookup.push(2)
 	lookup.push(3)
 	let val = try m.get(lookup) otherwise 'notFound'
 		return 0
 	end 'notFound'
-	return val
+	return try val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -142,10 +144,11 @@ end 'main'
 <!-- test: byte-array-hash -->
 ```maxon
 typealias ByteVal = int(0 to u8.max)
+
 typealias ByteArr = Array with ByteVal
 
 function main() returns ExitCode
-	let arr = ByteArr.create(0)
+	var arr = ByteArr.create(0)
 	arr.push(65)
 	arr.push(66)
 	arr.push(67)
@@ -165,13 +168,14 @@ end 'main'
 <!-- test: byte-array-equals -->
 ```maxon
 typealias ByteVal = int(0 to u8.max)
+
 typealias ByteArr = Array with ByteVal
 
 function main() returns ExitCode
-	let a = ByteArr.create(0)
+	var a = ByteArr.create(0)
 	a.push(65)
 	a.push(66)
-	let b = ByteArr.create(0)
+	var b = ByteArr.create(0)
 	b.push(65)
 	b.push(66)
 	if a.equals(b) 'eq'
@@ -277,11 +281,12 @@ Two `Array with String` values whose elements are separate allocations holding e
 <!-- test: string-array-equals-compares-element-content -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias StrArr = Array with String
 
 function numbered(first Val, count Val) returns StrArr
-	let arr = StrArr.create(0)
-	for i in first upto first + count 'fill'
+	var arr = StrArr.create(0)
+	for i in first upto try first + count otherwise panic("out of range") 'fill'
 		arr.push("p{i}")
 	end 'fill'
 	return arr
@@ -309,11 +314,12 @@ false
 <!-- test: string-array-hash-follows-element-content -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias StrArr = Array with String
 
 function numbered(first Val, count Val) returns StrArr
-	let arr = StrArr.create(0)
-	for i in first upto first + count 'fill'
+	var arr = StrArr.create(0)
+	for i in first upto try first + count otherwise panic("out of range") 'fill'
 		arr.push("p{i}")
 	end 'fill'
 	return arr
@@ -338,20 +344,22 @@ true
 <!-- test: string-array-map-key -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias StrArr = Array with String
+
 typealias StrArrMap = Map with (StrArr, Val)
 
 function numbered(first Val, count Val) returns StrArr
-	let arr = StrArr.create(0)
-	for i in first upto first + count 'fill'
+	var arr = StrArr.create(0)
+	for i in first upto try first + count otherwise panic("out of range") 'fill'
 		arr.push("p{i}")
 	end 'fill'
 	return arr
 end 'numbered'
 
 function main() returns ExitCode
-	let m = StrArrMap.create()
-	try m.insert(freeze numbered(1, count: 3), value: 42) otherwise ignore
+	var m = StrArrMap.create()
+	try m.insert(thaw(freeze(numbered(1, count: 3))), value: 42) otherwise ignore
 	let found = try m.get(numbered(1, count: 3)) otherwise 'notFound'
 		print("not found\n")
 		return 1
@@ -372,11 +380,12 @@ found 42
 <!-- test: string-array-operator-equality-compares-element-content -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias StrArr = Array with String
 
 function numbered(first Val, count Val) returns StrArr
-	let arr = StrArr.create(0)
-	for i in first upto first + count 'fill'
+	var arr = StrArr.create(0)
+	for i in first upto try first + count otherwise panic("out of range") 'fill'
 		arr.push("p{i}")
 	end 'fill'
 	return arr
@@ -402,31 +411,35 @@ false
 <!-- test: array-keys-of-two-element-types-in-one-program -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 typealias IntArr = Array with Val
+
 typealias StrArr = Array with String
+
 typealias IntArrMap = Map with (IntArr, Val)
+
 typealias StrArrMap = Map with (StrArr, Val)
 
 function numbered(first Val, count Val) returns StrArr
-	let arr = StrArr.create(0)
-	for i in first upto first + count 'fill'
+	var arr = StrArr.create(0)
+	for i in first upto try first + count otherwise panic("out of range") 'fill'
 		arr.push("p{i}")
 	end 'fill'
 	return arr
 end 'numbered'
 
 function seven() returns IntArr
-	let xs = IntArr.create(0)
+	var xs = IntArr.create(0)
 	xs.push(7)
 	return xs
 end 'seven'
 
 function main() returns ExitCode
-	let ints = IntArrMap.create()
-	try ints.insert(freeze seven(), value: 1) otherwise ignore
-	let strings = StrArrMap.create()
-	try strings.insert(freeze numbered(1, count: 3), value: 2) otherwise ignore
-	let intProbe = IntArr.create(0)
+	var ints = IntArrMap.create()
+	try ints.insert(thaw(freeze(seven())), value: 1) otherwise ignore
+	var strings = StrArrMap.create()
+	try strings.insert(thaw(freeze(numbered(1, count: 3))), value: 2) otherwise ignore
+	var intProbe = IntArr.create(0)
 	intProbe.push(7)
 	let a = try ints.get(intProbe) otherwise 0
 	let b = try strings.get(numbered(1, count: 3)) otherwise 0
@@ -446,21 +459,27 @@ end 'main'
 <!-- test: a-generic-body-hashes-an-array-as-concrete-code-does -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
-type Holder uses T where T is Hashable and Equatable
+
+type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
 	var v as T
-	static function create(v T) returns Self
-		return Self{v: v}
+
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
+
 	function digest(items Items) returns HashValue
 		return items.hash()
 	end 'digest'
 end 'Holder'
+
 typealias H = Holder with Val
+
 typealias ValArray = Array with Val
+
 function main() returns ExitCode
 	let holder = H.create(1)
-	let items = ValArray.create(0)
+	var items = ValArray.create(0)
 	items.push(41)
 	items.push(1099511627817)
 	items.push(-1099511627817)
@@ -482,13 +501,12 @@ true
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
-
 	var v as T
 
-	static function create(v T) returns Self
-		return Self{v: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 
 	function same(a Items, b Items) returns bool
@@ -497,17 +515,18 @@ type Holder uses T where T is Hashable and Equatable
 end 'Holder'
 
 typealias H = Holder with Val
+
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
 	let holder = H.create(1)
-	let first = ValArray.create(0)
+	var first = ValArray.create(0)
 	first.push(41)
 	first.push(42)
-	let second = ValArray.create(0)
+	var second = ValArray.create(0)
 	second.push(41)
 	second.push(42)
-	let third = ValArray.create(0)
+	var third = ValArray.create(0)
 	third.push(41)
 	third.push(43)
 	print("{holder.same(first, b: second)}\n")
@@ -529,13 +548,12 @@ false
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
-
 	var items as Items
 
-	static function create(items Items) returns Self
-		return Self{items: items}
+	static function create(items Items) returns Self where T implements Copyable
+		return Self{items: items.clone()}
 	end 'create'
 
 	function matches(b Items) returns bool
@@ -544,17 +562,18 @@ type Holder uses T where T is Hashable and Equatable
 end 'Holder'
 
 typealias H = Holder with Val
+
 typealias ValArray = Array with Val
 
 function main() returns ExitCode
-	let held = ValArray.create(0)
+	var held = ValArray.create(0)
 	held.push(41)
 	held.push(42)
 	let holder = H.create(held)
-	let equal = ValArray.create(0)
+	var equal = ValArray.create(0)
 	equal.push(41)
 	equal.push(42)
-	let unequal = ValArray.create(0)
+	var unequal = ValArray.create(0)
 	unequal.push(41)
 	unequal.push(43)
 	print("{holder.matches(equal)}\n")
@@ -573,13 +592,13 @@ false
 ### A set of type-parameter arrays inside a generic
 
 <!-- test: a-set-of-type-parameter-arrays-inside-a-generic -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Holder uses T where T is Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
 	export typealias Seen = Set with Items
-
 	var seen as Seen
 
 	static function create() returns Self
@@ -596,6 +615,7 @@ type Holder uses T where T is Hashable and Equatable
 end 'Holder'
 
 typealias H = Holder with Val
+
 typealias ValArray = Array with Val
 
 function numbers() returns ValArray
@@ -607,8 +627,8 @@ end 'numbers'
 
 function main() returns ExitCode
 	let holder = H.create()
-	holder.note(freeze numbers())
-	holder.note(freeze numbers())
+	holder.note(freeze(numbers()))
+	holder.note(freeze(numbers()))
 	print("{holder.seenCount()}\n")
 	return 0
 end 'main'
@@ -625,36 +645,47 @@ end 'main'
 <!-- test: a-generic-body-compares-arrays-of-a-parametric-instance -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 type Tag uses T implements Hashable, Equatable
 	export var n as Val
+
 	static function create(n Val) returns Self
 		return Self{n: n}
 	end 'create'
+
 	function hash() returns HashValue
-		return n
+		return try n as HashValue otherwise panic("out of range")
 	end 'hash'
+
 	function equals(other Self) returns bool
 		return n == other.n
 	end 'equals'
 end 'Tag'
+
 type Holder uses T
 	export typealias Tagged = Tag with T
 	export typealias Tags = Array with Tagged
 	var tags as Tags
+
 	static function create(tags Tags) returns Self
-		return Self{tags: tags}
+		return Self{tags: tags.clone()}
 	end 'create'
+
 	function sameAs(other Self) returns bool
 		return tags == other.tags
 	end 'sameAs'
 end 'Holder'
+
 typealias IntTag = Tag with Val
+
 typealias IntTags = Array with IntTag
+
 typealias H = Holder with Val
+
 function main() returns ExitCode
-	let a = IntTags.create(0)
+	var a = IntTags.create(0)
 	a.push(IntTag.create(7))
-	let b = IntTags.create(0)
+	var b = IntTags.create(0)
 	b.push(IntTag.create(7))
 	print("{H.create(a).sameAs(H.create(b))}\n")
 	return 0
@@ -672,34 +703,45 @@ true
 <!-- test: a-generic-body-hashes-arrays-of-a-parametric-instance -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
+
 type Tag uses T implements Hashable, Equatable
 	export var n as Val
+
 	static function create(n Val) returns Self
 		return Self{n: n}
 	end 'create'
+
 	function hash() returns HashValue
-		return n
+		return try n as HashValue otherwise panic("out of range")
 	end 'hash'
+
 	function equals(other Self) returns bool
 		return n == other.n
 	end 'equals'
 end 'Tag'
+
 type Holder uses T
 	export typealias Tagged = Tag with T
 	export typealias Tags = Array with Tagged
 	var tags as Tags
+
 	static function create(tags Tags) returns Self
-		return Self{tags: tags}
+		return Self{tags: tags.clone()}
 	end 'create'
+
 	function hashOf() returns HashValue
 		return tags.hash()
 	end 'hashOf'
 end 'Holder'
+
 typealias IntTag = Tag with Val
+
 typealias IntTags = Array with IntTag
+
 typealias H = Holder with Val
+
 function main() returns ExitCode
-	let a = IntTags.create(0)
+	var a = IntTags.create(0)
 	a.push(IntTag.create(7))
 	let expected = a.hash()
 	print("{H.create(a).hashOf() == expected}\n")
@@ -720,21 +762,26 @@ An integer array of every element width answers one hash called directly, throug
 from a generic body; a separately built equal array hashes equal, and one element changed changes the hash.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias Word = int(0 to u16.max)
+
 typealias Dword = int(0 to u32.max)
+
 typealias WideArray = Array with Wide
+
 typealias WordArray = Array with Word
+
 typealias DwordArray = Array with Dword
 
 type Holder
 	let key as Hashable
 
-	static function create(key Hashable) returns Self
+	static function create(consumes key Hashable) returns Self
 		return Self{key: key}
 	end 'create'
 end 'Holder'
 
-type Route uses T where T is Hashable and Equatable
+type Route uses T where T implements Hashable and Equatable
 	typealias Items = Array with T
 
 	static function hashOf(items Items) returns HashValue
@@ -743,8 +790,11 @@ type Route uses T where T is Hashable and Equatable
 end 'Route'
 
 typealias WideRoute = Route with Wide
+
 typealias WordRoute = Route with Word
+
 typealias DwordRoute = Route with Dword
+
 typealias ByteRoute = Route with Byte
 
 function verdict(direct HashValue, existential HashValue, generic HashValue, equal HashValue, changed HashValue) returns String
@@ -755,25 +805,21 @@ function main() returns ExitCode
 	let wide = WideArray from [-3, 7, -9000000000000, 9000000000000]
 	let wideEqual = WideArray from [-3, 7, -9000000000000, 9000000000000]
 	let wideChanged = WideArray from [-3, 7, -9000000000000, 9000000000001]
-	print("wide: {verdict(wide.hash(), existential: Holder.create(wide).key.hash(), generic: WideRoute.hashOf(wide), equal: wideEqual.hash(), changed: wideChanged.hash())}\n")
-
+	print("wide: {verdict(wide.hash(), existential: Holder.create(wide.clone()).key.hash(), generic: WideRoute.hashOf(wide), equal: wideEqual.hash(), changed: wideChanged.hash())}\n")
 	let words = WordArray from [65535, 1, 0]
 	let wordsEqual = WordArray from [65535, 1, 0]
 	let wordsChanged = WordArray from [65535, 1, 256]
-	print("word: {verdict(words.hash(), existential: Holder.create(words).key.hash(), generic: WordRoute.hashOf(words), equal: wordsEqual.hash(), changed: wordsChanged.hash())}\n")
-
+	print("word: {verdict(words.hash(), existential: Holder.create(words.clone()).key.hash(), generic: WordRoute.hashOf(words), equal: wordsEqual.hash(), changed: wordsChanged.hash())}\n")
 	let dwords = DwordArray from [4294967295, 2, 0]
 	let dwordsEqual = DwordArray from [4294967295, 2, 0]
 	let dwordsChanged = DwordArray from [4294967295, 2, 65536]
-	print("dword: {verdict(dwords.hash(), existential: Holder.create(dwords).key.hash(), generic: DwordRoute.hashOf(dwords), equal: dwordsEqual.hash(), changed: dwordsChanged.hash())}\n")
-
+	print("dword: {verdict(dwords.hash(), existential: Holder.create(dwords.clone()).key.hash(), generic: DwordRoute.hashOf(dwords), equal: dwordsEqual.hash(), changed: dwordsChanged.hash())}\n")
 	let bytes = ByteArray from [0, 200, 255]
 	let bytesEqual = ByteArray from [0, 200, 255]
 	let bytesChanged = ByteArray from [0, 201, 255]
-	print("byte: {verdict(bytes.hash(), existential: Holder.create(bytes).key.hash(), generic: ByteRoute.hashOf(bytes), equal: bytesEqual.hash(), changed: bytesChanged.hash())}\n")
-
+	print("byte: {verdict(bytes.hash(), existential: Holder.create(bytes.clone()).key.hash(), generic: ByteRoute.hashOf(bytes), equal: bytesEqual.hash(), changed: bytesChanged.hash())}\n")
 	let empty = WideArray.create(0)
-	print("empty: {verdict(empty.hash(), existential: Holder.create(empty).key.hash(), generic: WideRoute.hashOf(empty), equal: WideArray.create(0).hash(), changed: wide.hash())}\n")
+	print("empty: {verdict(empty.hash(), existential: Holder.create(empty.clone()).key.hash(), generic: WideRoute.hashOf(empty), equal: WideArray.create(0).hash(), changed: wide.hash())}\n")
 	return 0
 end 'main'
 ```
@@ -793,11 +839,13 @@ empty: through Hashable true generic true equal true changed true
 <!-- test: a-set-keyed-by-arrays-of-a-signed-narrow-alias-finds-equal-keys -->
 ```maxon
 typealias Signed = int(-100 to 100)
+
 typealias SignedArray = Array with Signed
+
 typealias SignedArraySet = Set with SignedArray
 
 function signedKey() returns SignedArray
-	let key = SignedArray.create(0)
+	var key = SignedArray.create(0)
 	key.push(-100)
 	key.push(5)
 	key.push(100)
@@ -805,21 +853,21 @@ function signedKey() returns SignedArray
 end 'signedKey'
 
 function main() returns ExitCode
-	let key = SignedArray.create(0)
+	var key = SignedArray.create(0)
 	key.push(-100)
 	key.push(5)
 	key.push(100)
-	let probe = SignedArray.create(0)
+	var probe = SignedArray.create(0)
 	probe.push(-100)
 	probe.push(5)
 	probe.push(100)
-	let other = SignedArray.create(0)
+	var other = SignedArray.create(0)
 	other.push(-100)
 	other.push(6)
 	other.push(100)
 	let sameHash = key.hash() == probe.hash()
-	let seen = SignedArraySet.create()
-	seen.insert(freeze signedKey())
+	var seen = SignedArraySet.create()
+	seen.insert(thaw(freeze(signedKey())))
 	print("{seen.contains(probe)}\n")
 	print("{seen.contains(other)}\n")
 	print("{sameHash}\n")
@@ -842,25 +890,24 @@ An element type named `Byte` that is a float is not a byte: the array compares e
 as the chain of its elements' hashes, never as raw bytes.
 ```maxon
 typealias Byte = float(-1.0 to 1.0)
+
 typealias Bs = Array with Byte
 
 function fold(values Bs) returns HashValue
-	let hasher = Hasher.create()
-
+	var hasher = Hasher.create()
 	for item in values 'eachElement'
 		hasher.combine(item.hash() as HashDigest)
 	end 'eachElement'
-
 	return hasher.finalize()
 end 'fold'
 
 function main() returns ExitCode
-	let a = Bs.create(0)
+	var a = Bs.create(0)
 	a.push(0.0)
-	let b = Bs.create(0)
+	var b = Bs.create(0)
 	b.push(-0.0)
 	print("{a == b} {a.equals(b)}\n")
-	let c = Bs.create(0)
+	var c = Bs.create(0)
 	c.push(0.5)
 	print("{c.hash() == fold(c)}\n")
 	return 0
@@ -881,13 +928,13 @@ true
 typealias Reals = Array with FullRangeFloat
 
 function main() returns ExitCode
-	let a = Reals.create(0)
+	var a = Reals.create(0)
 	a.push(1.5)
 	a.push(2.5)
-	let b = Reals.create(0)
+	var b = Reals.create(0)
 	b.push(1.5)
 	b.push(2.5)
-	let c = Reals.create(0)
+	var c = Reals.create(0)
 	c.push(1.5)
 	c.push(3.5)
 	print("{a == b} {a == c} {a.equals(c)}\n")
@@ -906,6 +953,7 @@ true false
 ### A byte array hashes as its bytes
 
 <!-- test: a-byte-array-hashes-as-its-bytes -->
+<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (README, Where it differs from Maxon: A short String hashes as its two words) -->
 A `ByteArray` is hashed as one run of bytes, not element by element: its hash is
 a `Hasher` that folds `bytes` with `combineBytes`, which is also the hash of a `String` holding the same
 bytes. Every length on either side of the hash's block boundaries, the empty array included.
@@ -914,12 +962,10 @@ typealias LengthList = Array with Count
 
 function bytesOf(length Count) returns ByteArray
 	let bytes = ByteArray.create(0)
-
 	for index in 0 upto length 'eachByte'
 		let mixed = ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296
 		bytes.push((0x40 + ((mixed shr 11) and 0x3F)) as Byte)
 	end 'eachByte'
-
 	return bytes
 end 'bytesOf'
 
@@ -931,12 +977,10 @@ end 'folded'
 
 function main() returns ExitCode
 	let lengths = LengthList from [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 300]
-
 	for length in lengths 'eachLength'
 		let bytes = bytesOf(length)
 		print("{length} as bytes: {bytes.hash() == folded(bytes)} as its string: {bytes.hash() == String.from(bytes).hash()}\n")
 	end 'eachLength'
-
 	return 0
 end 'main'
 ```
@@ -970,22 +1014,21 @@ little-endian: a `Hasher` that folds `storage` with `combineBytes`, which is the
 as an empty `ByteArray`. A bare literal array hashes as the typed array of its values.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias WideArray = Array with Wide
 
 function storageOf(values WideArray) returns ByteArray
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for item in values 'eachElement'
 		for index in 0 upto 8 'eachByte'
 			bytes.push(((item shr (index * 8)) and 0xFF) as Byte)
 		end 'eachByte'
 	end 'eachElement'
-
 	return bytes
 end 'storageOf'
 
 function storageHash(values WideArray) returns HashValue
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes(storageOf(values))
 	return hasher.finalize()
 end 'storageHash'
@@ -997,7 +1040,6 @@ function main() returns ExitCode
 	let wide = WideArray from [-3, 9000000000000, -9000000000000, 0, -1]
 	let forward = WideArray from [1, 2]
 	let backward = WideArray from [2, 1]
-
 	print("empty: {empty.hash() == storageHash(empty)}\n")
 	print("empty is an empty byte array: {empty.hash() == ByteArray.create(0).hash()}\n")
 	print("one: {one.hash() == storageHash(one)}\n")
@@ -1033,92 +1075,77 @@ sixteen bytes). A multiply-and-add fold moves one bit for a change in the last e
 two are an element the hash did not read.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias WideArray = Array with Wide
 
 function bitsSet(pattern HashValue) returns Count
 	var rest = pattern
 	var count = 0 as Count
-
 	while rest != 0 'eachBit'
-		count = count + ((rest and 1) as Count)
+		count = try count + ((rest and 1) as Count) otherwise panic("out of range")
 		rest = rest shr 1
 	end 'eachBit'
-
 	return count
 end 'bitsSet'
 
 function verdict(moved Count, flips Count, unmoved Count) returns String
-	return "mean>=8: {moved >= flips * 8} at most one 0: {unmoved <= 1}"
+	return "mean>=8: {moved >= (try flips * 8 otherwise panic("out of range"))} at most one 0: {unmoved <= 1}"
 end 'verdict'
 
 function intVerdict() returns String
-	let values = WideArray.create(0)
-
+	var values = WideArray.create(0)
 	for index in 0 upto 8 'eachElement'
 		values.push(((index * 2654435761 + 12345) mod 2147483648) as Wide)
 	end 'eachElement'
-
-	let masks = WideArray.create(0)
+	var masks = WideArray.create(0)
 	var mask = 1 as Wide
-
 	for _ in 0 upto 31 'eachBit'
 		masks.push(mask)
-		mask = mask * 2
+		mask = try mask * 2 otherwise panic("out of range")
 	end 'eachBit'
-
 	let hash = values.hash()
 	var moved = 0 as Count
 	var flips = 0 as Count
 	var unmoved = 0 as Count
-
 	for index in 0 upto values.count() 'eachIndex'
-		let original = try values.get(index) otherwise panic("the index is inside the array")
-
+		let original = values.get(index)
 		for bit in masks 'eachMask'
-			let changed = values.clone()
+			var changed = values.clone()
 			try changed.set(index, value: original xor bit) otherwise panic("the index is inside the array")
 			let distance = bitsSet(hash xor changed.hash())
-			moved = moved + distance
-			flips = flips + 1
-
+			moved = try moved + distance otherwise panic("out of range")
+			flips = try flips + 1 otherwise panic("out of range")
 			if distance == 0 'unchanged'
-				unmoved = unmoved + 1
+				unmoved = try unmoved + 1 otherwise panic("out of range")
 			end 'unchanged'
 		end 'eachMask'
 	end 'eachIndex'
-
 	return verdict(moved, flips: flips, unmoved: unmoved)
 end 'intVerdict'
 
 function byteVerdict() returns String
-	let bytes = ByteArray.create(0)
-
+	var bytes = ByteArray.create(0)
 	for index in 0 upto 16 'eachByte'
 		bytes.push((((index * 2654435761 + 12345) mod 4294967296) shr 11 and 0xFF) as Byte)
 	end 'eachByte'
-
 	let masks = ByteArray from [1, 2, 4, 8, 16, 32, 64, 128]
 	let hash = bytes.hash()
 	var moved = 0 as Count
 	var flips = 0 as Count
 	var unmoved = 0 as Count
-
 	for index in 0 upto bytes.count() 'eachIndex'
-		let original = try bytes.get(index) otherwise panic("the index is inside the array")
-
+		let original = bytes.get(index)
 		for bit in masks 'eachMask'
-			let changed = bytes.clone()
+			var changed = bytes.clone()
 			try changed.set(index, value: original xor bit) otherwise panic("the index is inside the array")
 			let distance = bitsSet(hash xor changed.hash())
-			moved = moved + distance
-			flips = flips + 1
-
+			moved = try moved + distance otherwise panic("out of range")
+			flips = try flips + 1 otherwise panic("out of range")
 			if distance == 0 'unchanged'
-				unmoved = unmoved + 1
+				unmoved = try unmoved + 1 otherwise panic("out of range")
 			end 'unchanged'
 		end 'eachMask'
 	end 'eachIndex'
-
 	return verdict(moved, flips: flips, unmoved: unmoved)
 end 'byteVerdict'
 
@@ -1144,12 +1171,13 @@ the program hashes anything. The program links, equal arrays hash equal through 
 differ in one element hash differently.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
+
 typealias WideArray = Array with Wide
 
 type Holder
 	let key as Hashable
 
-	static function create(key Hashable) returns Self
+	static function create(consumes key Hashable) returns Self
 		return Self{key: key}
 	end 'create'
 end 'Holder'
@@ -1158,7 +1186,6 @@ function main() returns ExitCode
 	let first = Holder.create(WideArray from [10, -20, 9000000000000])
 	let same = Holder.create(WideArray from [10, -20, 9000000000000])
 	let other = Holder.create(WideArray from [10, -20, 9000000000001])
-
 	print("equal arrays: {first.key.hash() == same.key.hash()}\n")
 	print("different arrays: {first.key.hash() != other.key.hash()}\n")
 	return 0
@@ -1180,19 +1207,22 @@ answers one hash called directly, through a `Hashable` field and from a generic 
 array hashes equal, and one element changed changes the hash.
 ```maxon
 typealias Percent = int(0 to 100)
+
 typealias Small = int(-128 to 127)
+
 typealias PercentArray = Array with Percent
+
 typealias SmallArray = Array with Small
 
 type Holder
 	let key as Hashable
 
-	static function create(key Hashable) returns Self
+	static function create(consumes key Hashable) returns Self
 		return Self{key: key}
 	end 'create'
 end 'Holder'
 
-type Route uses T where T is Hashable and Equatable
+type Route uses T where T implements Hashable and Equatable
 	typealias Items = Array with T
 
 	static function hashOf(items Items) returns HashValue
@@ -1201,6 +1231,7 @@ type Route uses T where T is Hashable and Equatable
 end 'Route'
 
 typealias PercentRoute = Route with Percent
+
 typealias SmallRoute = Route with Small
 
 function verdict(direct HashValue, existential HashValue, generic HashValue, equal HashValue, changed HashValue) returns String
@@ -1211,12 +1242,11 @@ function main() returns ExitCode
 	let percents = PercentArray from [0, 7, 100, 42]
 	let percentsEqual = PercentArray from [0, 7, 100, 42]
 	let percentsChanged = PercentArray from [0, 7, 100, 43]
-	print("percent: {verdict(percents.hash(), existential: Holder.create(percents).key.hash(), generic: PercentRoute.hashOf(percents), equal: percentsEqual.hash(), changed: percentsChanged.hash())}\n")
-
+	print("percent: {verdict(percents.hash(), existential: Holder.create(percents.clone()).key.hash(), generic: PercentRoute.hashOf(percents), equal: percentsEqual.hash(), changed: percentsChanged.hash())}\n")
 	let smalls = SmallArray from [-128, 0, 5, 127]
 	let smallsEqual = SmallArray from [-128, 0, 5, 127]
 	let smallsChanged = SmallArray from [-127, 0, 5, 127]
-	print("small: {verdict(smalls.hash(), existential: Holder.create(smalls).key.hash(), generic: SmallRoute.hashOf(smalls), equal: smallsEqual.hash(), changed: smallsChanged.hash())}\n")
+	print("small: {verdict(smalls.hash(), existential: Holder.create(smalls.clone()).key.hash(), generic: SmallRoute.hashOf(smalls), equal: smallsEqual.hash(), changed: smallsChanged.hash())}\n")
 	return 0
 end 'main'
 ```
@@ -1247,12 +1277,12 @@ typealias SuitArray = Array with Suit
 type Holder
 	let key as Hashable
 
-	static function create(key Hashable) returns Self
+	static function create(consumes key Hashable) returns Self
 		return Self{key: key}
 	end 'create'
 end 'Holder'
 
-type Route uses T where T is Hashable and Equatable
+type Route uses T where T implements Hashable and Equatable
 	typealias Items = Array with T
 
 	static function hashOf(items Items) returns HashValue
@@ -1267,8 +1297,7 @@ function main() returns ExitCode
 	let suitsEqual = SuitArray from [Suit.spades, Suit.clubs, Suit.hearts, Suit.diamonds]
 	let suitsChanged = SuitArray from [Suit.spades, Suit.clubs, Suit.hearts, Suit.hearts]
 	let direct = suits.hash()
-
-	print("through Hashable: {direct == Holder.create(suits).key.hash()}\n")
+	print("through Hashable: {direct == Holder.create(suits.clone()).key.hash()}\n")
 	print("generic: {direct == SuitRoute.hashOf(suits)}\n")
 	print("equal: {suits == suitsEqual} {direct == suitsEqual.hash()}\n")
 	print("changed: {suits != suitsChanged} {direct != suitsChanged.hash()}\n")
@@ -1313,27 +1342,24 @@ typealias ParityArray = Array with Parity
 type Holder
 	let key as Hashable
 
-	static function create(key Hashable) returns Self
+	static function create(consumes key Hashable) returns Self
 		return Self{key: key}
 	end 'create'
 end 'Holder'
 
 function chained(values ParityArray) returns HashValue
-	let hasher = Hasher.create()
-
+	var hasher = Hasher.create()
 	for item in values 'eachElement'
 		hasher.combine(item.hash() as HashDigest)
 	end 'eachElement'
-
 	return hasher.finalize()
 end 'chained'
 
 function main() returns ExitCode
 	let values = ParityArray from [Parity.three, Parity.zero, Parity.two]
 	let sameParity = ParityArray from [Parity.one, Parity.two, Parity.zero]
-
 	print("direct: {values.hash() == chained(values)}\n")
-	print("through Hashable: {Holder.create(values).key.hash() == chained(values)}\n")
+	print("through Hashable: {Holder.create(values.clone()).key.hash() == chained(values)}\n")
 	print("own hash decides: {values != sameParity} {values.hash() == sameParity.hash()}\n")
 	return 0
 end 'main'
@@ -1360,18 +1386,16 @@ typealias Reals = Array with FullRangeFloat
 type Holder
 	let key as Hashable
 
-	static function create(key Hashable) returns Self
+	static function create(consumes key Hashable) returns Self
 		return Self{key: key}
 	end 'create'
 end 'Holder'
 
 function chained(values Reals) returns HashValue
-	let hasher = Hasher.create()
-
+	var hasher = Hasher.create()
 	for item in values 'eachElement'
 		hasher.combine(item.hash() as HashDigest)
 	end 'eachElement'
-
 	return hasher.finalize()
 end 'chained'
 
@@ -1379,12 +1403,11 @@ function main() returns ExitCode
 	let reals = Reals from [1.5, -2.25, 0.0, 1000000.125]
 	let empty = Reals.create(0)
 	let positive = Reals from [1.5, 0.0]
-	let negative = Reals.create(0)
+	var negative = Reals.create(0)
 	negative.push(1.5)
 	negative.push(-0.0)
-
 	print("direct: {reals.hash() == chained(reals)}\n")
-	print("through Hashable: {Holder.create(reals).key.hash() == chained(reals)}\n")
+	print("through Hashable: {Holder.create(reals.clone()).key.hash() == chained(reals)}\n")
 	print("empty: {empty.hash() == chained(empty)}\n")
 	print("signed zeros: {positive == negative} {positive.hash() == negative.hash()}\n")
 	return 0
@@ -1401,6 +1424,7 @@ signed zeros: true true
 ```
 
 <!-- test: error.elements-hash-as-storage-needs-a-hashable-constraint -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `__Builtins.elementsHashAsStorage()` reads the witness table of the enclosing type's `where … is Hashable`
 constraint, so a type that carries none is refused at the call.
@@ -1408,8 +1432,8 @@ constraint, so a type that carries none is refused at the call.
 type Box uses Element
 	var item as Element
 
-	static function create(item Element) returns Self
-		return Self{item: item}
+	static function create(item Element) returns Self where Element implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function storageHashed() returns bool
@@ -1427,16 +1451,17 @@ error E2015: <fragment>:10:21: Unsupported: '__Builtins.elementsHashAsStorage' r
 ```
 
 <!-- test: error.elements-hash-as-storage-names-no-parameter -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 `__Builtins.elementsHashAsStorage()` takes no type parameter, so a type carrying two `Hashable` constraints
 leaves it no one constraint to read and is refused at the call.
 ```maxon
-type Pair uses First, Second where First is Hashable, Second is Hashable
+type Pair uses First, Second where First implements Hashable, Second implements Hashable
 	var first as First
 	var second as Second
 
-	static function create(first First, second Second) returns Self
-		return Self{first: first, second: second}
+	static function create(first First, second Second) returns Self where First implements Copyable, Second implements Copyable
+		return Self{first: first.clone(), second: second.clone()}
 	end 'create'
 
 	function storageHashed() returns bool
@@ -1466,7 +1491,7 @@ type Key implements KeyLike, Equatable
 	var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 
 	function hash() returns HashValue
@@ -1478,11 +1503,11 @@ type Key implements KeyLike, Equatable
 	end 'equals'
 end 'Key'
 
-type Box uses Element where Element is KeyLike
+type Box uses Element where Element implements KeyLike
 	var item as Element
 
-	static function create(item Element) returns Self
-		return Self{item: item}
+	static function create(item Element) returns Self where Element implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function storageHashed() returns bool
@@ -1514,7 +1539,7 @@ type Key implements KeyLike, Equatable
 	var name as String
 
 	static function create(name String) returns Self
-		return Self{name: name}
+		return Self{name: name.clone()}
 	end 'create'
 
 	function hash() returns HashValue
@@ -1526,11 +1551,11 @@ type Key implements KeyLike, Equatable
 	end 'equals'
 end 'Key'
 
-type Box uses Element where Element is Hashable, Element is KeyLike
+type Box uses Element where Element implements Hashable, Element implements KeyLike
 	var item as Element
 
-	static function create(item Element) returns Self
-		return Self{item: item}
+	static function create(item Element) returns Self where Element implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function storageHashed() returns bool
@@ -1563,11 +1588,11 @@ enum Suit implements KeyLike
 	hearts
 end 'Suit'
 
-type Box uses Element where Element is KeyLike
+type Box uses Element where Element implements KeyLike
 	var item as Element
 
-	static function create(item Element) returns Self
-		return Self{item: item}
+	static function create(item Element) returns Self where Element implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	function storageHashed() returns bool
@@ -1615,9 +1640,11 @@ error E3185: <fragment>:3:26: call to '__Builtins.elementsHashAsStorage' from ou
 ```
 
 <!-- test: error.hash-array-storage-refused-outside-the-library-tiers -->
+<!-- positions: moved -->
 Outside `stdlib/` and `runtime/` the call is refused at the member it names. It has no public replacement.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 function main() returns ExitCode

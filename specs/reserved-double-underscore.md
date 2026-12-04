@@ -100,6 +100,7 @@ error E2051: specs/reserved-double-underscore/function-parameter.maxon:4:13: ide
 ```
 
 <!-- test: type-declaration -->
+<!-- positions: moved -->
 ```maxon
 type __Hidden
 	export var x as Integer
@@ -108,6 +109,7 @@ end '__Hidden'
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -115,6 +117,7 @@ error E2051: specs/reserved-double-underscore/type-declaration.maxon:2:6: identi
 ```
 
 <!-- test: type-field -->
+<!-- positions: moved -->
 ```maxon
 type Point
 	export var __x as Integer
@@ -124,6 +127,7 @@ end 'Point'
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -400,6 +404,7 @@ error E3155: <fragment>:4:10: reference to undefined function '__parallel_bounda
 ```
 
 <!-- test: user-file-cannot-name-the-fault-probe-as-a-value -->
+<!-- skip: language difference: the runtime has no fault probe, so maxon_force_segfault is an ordinary name, which names nothing here (E2004) where maxon reserves it (E3155) (README, Where it differs from Maxon: maxon_force_segfault) -->
 **THE TIER ENTRY THAT WEARS NO PREFIX, IN VALUE POSITION.** `maxon_force_segfault` is reserved by NAME
 rather than by shape — its spelling is the frame a backtrace prints, which `specs/safety.md` asserts —
 so it is the arm of `MmRuntime.reservedCalleeReasonOf` a prefix test cannot reach, and it carries its
@@ -418,6 +423,7 @@ error E3155: <fragment>:3:10: reference to undefined function 'maxon_force_segfa
 ```
 
 <!-- test: error.function-backed-enum-case-cannot-name-a-reserved-entry -->
+<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the reserved name that backs an enum case is refused at the name here and at the case in maxon (README, Where it differs from Maxon: where maxon's place for a diagnostic is not the offending token) -->
 **THE SECOND POSITION A NAME BECOMES A FUNCTION VALUE, AND IT IS A DECLARATION RATHER THAN AN
 EXPRESSION.** A function-backed enum case IS a function reference written in a declaration, so
 `Parser.checkFunctionBackedCase` asks the same gate `let f = doubleFn` asks — which is why the value
@@ -440,6 +446,7 @@ error E3155: <fragment>:3:2: reference to undefined function '__parallel_boundar
 ```
 
 <!-- test: a-reserved-space-file-may-name-its-own-entry-as-a-value -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ⭐ **THE POSITIVE CONTROL ON THE VALUE DOOR'S EXEMPTION — the branch the three refusals above never
 reach.** `Parser.requireFunctionValueNameIsNotReserved` admits a reserved name in value position on
 `fileMayUseReservedNames() and declaresCallee`, and this is the only program that exercises it: the
@@ -452,7 +459,7 @@ right to name what it declares.
 file spelling the same name is the negative control two cases up. The 42 is routed through the function
 VALUE, so a run that admitted the name and then mis-lowered the reference cannot pass either.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export typealias OverlayHalf = int(0 to 100)
 
 export function __overlayDouble(n OverlayHalf) returns OverlayHalf
@@ -473,10 +480,11 @@ end 'main'
 ```
 
 <!-- test: a-reserved-space-files-top-level-constant-may-name-its-own-entry-as-a-value -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The same exemption for a top-level constant: its initializer is parsed with the declaring file's own
 privileges, so `Builtins.maxon` may name its own entry there too.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export typealias OverlayTriple = int(0 to 100)
 
 export function __overlayTriple(n OverlayTriple) returns OverlayTriple
@@ -556,6 +564,7 @@ error E3004: <fragment>:4:16: call to undefined function '__int_fromString': the
 ```
 
 <!-- test: reserved-space-module-declarations-reach-a-user-program -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 **THE POSITIVE CONTROL ON THE DECLARATION-SIDE EXEMPTION, and it is the half every negative case
 above assumes.** The four cases before this one prove the exemption is not WIDER than one file. None of
 them proves it is not EMPTY: a compiler that refused `stdlib/Builtins.maxon`'s own declarations too would
@@ -615,7 +624,7 @@ deliberately different, and `ranged-typealias.md` pins the same digits as they r
 typealias FBits = int(i64.min to i64.max)
 
 function main() returns ExitCode
-	print("{float.textFromBits(4636737291354636288 as FBits)} {float.textFromBits(4614253070214989087 as FBits)} {float.textFromBits(-9223372036854775808 as FBits)}")
+	print("{float.textFromBits(4636737291354636288 as FullRangeInt)} {float.textFromBits(4614253070214989087 as FullRangeInt)} {float.textFromBits(-9223372036854775808 as FullRangeInt)}")
 	match float.bitsFromText("3.14") 'decoded'
 		bits(value) then return 7 if value == 4614253070214989087 else 1
 		overflow then return 2
@@ -671,6 +680,7 @@ the overlay's own line 1 is the copy's line 1, and it normalizes to the merged f
 about a stdlib module depends on where in the file a declaration sits.
 
 <!-- test: stdlib-overlay-declaration-reaches-the-user-program -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 
 ⭐ **THE POSITIVE CONTROL ON THE FIXTURE ITSELF, and every case below is worthless without it.** A runner
 that staged the overlay and then compiled with the ORIGINAL binary — or that dropped the section on the
@@ -679,7 +689,7 @@ passing for a reason that has nothing to do with an overlay: an unknown type ref
 case can only be answered by the overlay actually being the `Builtins.maxon` this compile loaded, and it
 answers 42 rather than merely compiling.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export enum __OverlayProbe
 	first
 	second
@@ -701,6 +711,8 @@ end 'main'
 ```
 
 <!-- test: error.stdlib-overlay-write-stdout-collides-at-the-std-tier -->
+<!-- skip: language difference: a declaration's link name starts with its module, so no name the library declares is a symbol the compiler emits or roots, and maxon's E4015 does not arise (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 
 ⭐ **THE STD-TIER `FunctionNameIndex` DOOR — the only one no earlier
 index can reach.** `__write_stdout` is USAGE-GATED: the compiler installs its own copy because the program
@@ -723,7 +735,7 @@ the write rather than letting the view be built — so `(value String)` is what 
 the fold the argument would be the view; a buffer signature on this declaration is
 `E3005 … expected 'ByteArray', got 'String'`. Undo the fold and this case fails.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export typealias WrittenByteCount = int(0 to u64.max)
 
 export function __write_stdout(value String) returns WrittenByteCount
@@ -740,6 +752,7 @@ error E4015: <fragment>:5:17: declaration of '__write_stdout' collides with a sy
 ```
 
 <!-- test: stdlib-overlay-write-stdout-alone-is-legal -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 
 ⭐ **THE OTHER HALF OF THE USAGE GATE, and it is what makes the case above a statement about the PAIR
 rather than about the prefix.** The same `__write_stdout` declaration, in a program that never prints: no
@@ -756,7 +769,7 @@ program returning a bare `42` would compile with the overlay dropped on the floo
 passing for a compiler that had never staged one. What a case asserts has to be unavailable to a run that
 skipped the mechanism.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export typealias WrittenByteCount = int(0 to u64.max)
 
 export function __write_stdout(value String) returns WrittenByteCount
@@ -778,6 +791,8 @@ end 'main'
 ```
 
 <!-- test: error.stdlib-overlay-mm-leak-check-takes-a-rooted-name -->
+<!-- skip: language difference: a declaration's link name starts with its module, so no name the library declares is a symbol the compiler emits or roots, and maxon's E4015 does not arise (README, Where it differs from Maxon: Maxon's implementation limits are not refused) -->
+<!-- positions: moved -->
 
 ⭐ **THE ROOTED-NAME DOOR — the same rule where there is NO PAIR TO COUNT.** `__mm_leak_check` is one of the four
 names `DeadFunctionElimination.seedRoots` roots into EVERY program's reachability set, so a heap-free
@@ -785,7 +800,7 @@ program that installs no memory runtime still roots it — at the declaration, w
 were told was unreachable and never lowered. Refused for the NAME, and the message says so: the legality
 of a name must not turn on which runtime floor some other program happens to carry.
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export function __mm_leak_check()
 end '__mm_leak_check'
 // --- file: main.maxon

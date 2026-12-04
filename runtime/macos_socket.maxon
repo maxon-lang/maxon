@@ -1,0 +1,180 @@
+// The calls of a socket on macOS (socket.maxon), libSystem's, each giving what it returned or -errno, the errno read at once:
+// macOS's socket and accept take no flags, so a socket or an accepted one is made not to wait and to close in a child that execs
+// after it is made, as Go's sysSocket and accept do on darwin, and a write to a peer that has gone fails with EPIPE, since the
+// runtime ignores SIGPIPE; a child that posix_spawn starts gets only the fds its file actions name (POSIX_SPAWN_CLOEXEC_DEFAULT),
+// so no child gets one in between. A read and a send of a socket are read and write.
+
+#if os(macOS)
+	let afInet = macosAfInet
+
+	let afInet6 = macosAfInet6
+
+	let solSocket = macosSolSocket
+
+	let soError = macosSoError
+
+	let soReuseaddr = macosSoReuseaddr
+
+	let ipprotoTcp = macosIpprotoTcp
+
+	let tcpNodelay = macosTcpNodelay
+
+	let soKeepalive = macosSoKeepalive
+
+	let tcpKeepIdle = macosTcpKeepalive
+
+	let tcpKeepInterval = macosTcpKeepintvl
+
+	let tcpKeepCount = macosTcpKeepcnt
+
+	let ipprotoIpv6 = macosIpprotoIpv6
+
+	let ipv6V6only = macosIpv6V6only
+
+	let sockaddrIn4Bytes = macosSockaddrIn4Bytes
+
+	let sockaddrIn6Bytes = macosSockaddrIn6Bytes
+
+	let sockaddrPortOffset = macosSockaddrPortOffset
+
+	let sockaddrIn4AddressOffset = macosSockaddrIn4AddressOffset
+
+	let sockaddrIn6AddressOffset = macosSockaddrIn6AddressOffset
+
+	let einprogress = macosEinprogress
+
+	let ealready = macosEalready
+
+	let eisconn = macosEisconn
+
+	let econnaborted = macosEconnaborted
+
+	let enotsock = macosEnotsock
+
+	let ebadf = macosEbadf
+
+	let einval = macosEinval
+
+	let efault = macosEfault
+
+	let noPeer = 0 as Count
+
+	// socketOpen opens a TCP socket of the family of an address of a length, and gives its fd or -errno.
+	function socketOpen(length Count) returns Count
+		let fd = checkedInt(__Raw.callImport3("socket", arg1: systemFamily(length), arg2: macosSockStream, arg3: 0))
+		if not failed(fd) then socketFlags(fd)
+		return fd
+	end 'socketOpen'
+
+	// socketFlags makes a socket's fd one that does not wait and that an exec closes.
+	function socketFlags(fd Count)
+		nonblockingCloseOnExec(fd)
+	end 'socketFlags'
+
+	function socketBind(fd Count, name Count, length Count) returns Count
+		return checkedInt(__Raw.callImport3("bind", arg1: fd, arg2: name, arg3: length))
+	end 'socketBind'
+
+	// listenerOptions sets what a socket that will listen takes before its bind, as Go's setDefaultListenerSockopts does on
+	// this system, and gives 0 or -errno: SO_REUSEADDR, so that a listener binds a port that a connection of one before it
+	// still holds in TIME_WAIT.
+	function listenerOptions(fd Count) returns Count
+		return intOption(fd, level: solSocket, option: soReuseaddr, value: 1)
+	end 'listenerOptions'
+
+	function socketListenCall(fd Count, backlog Count) returns Count
+		return checkedInt(__Raw.callImport2("listen", arg1: fd, arg2: backlog))
+	end 'socketListenCall'
+
+	function socketName(fd Count, name Count, lengthAddress Count) returns Count
+		return checkedInt(__Raw.callImport3("getsockname", arg1: fd, arg2: name, arg3: lengthAddress))
+	end 'socketName'
+
+	function peerName(fd Count, name Count, lengthAddress Count) returns Count
+		return checkedInt(__Raw.callImport3("getpeername", arg1: fd, arg2: name, arg3: lengthAddress))
+	end 'peerName'
+
+	function acceptCall(fd Count) returns Count
+		let accepted = checkedInt(__Raw.callImport3("accept", arg1: fd, arg2: noPeer, arg3: noPeer))
+		if not failed(accepted) then socketFlags(accepted)
+		return accepted
+	end 'acceptCall'
+
+	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
+		return checkedInt(__Raw.callImport3("connect", arg1: fd, arg2: name, arg3: length))
+	end 'connectCall'
+
+	function socketOptionRead(fd Count, level Count, option Count, value Count, lengthAddress Count) returns Count
+		return checkedInt(__Raw.callImport5("getsockopt", arg1: fd, arg2: level, arg3: option, arg4: value, arg5: lengthAddress))
+	end 'socketOptionRead'
+
+	function socketOptionWrite(fd Count, level Count, option Count, value Count, length Count) returns Count
+		return checkedInt(__Raw.callImport5("setsockopt", arg1: fd, arg2: level, arg3: option, arg4: value, arg5: length))
+	end 'socketOptionWrite'
+
+	function shutdownWriteCall(fd Count) returns Count
+		return checkedInt(__Raw.callImport2("shutdown", arg1: fd, arg2: macosShutWrite))
+	end 'shutdownWriteCall'
+
+	// socketCall is one read or write of a connected socket, its count or -errno.
+	function socketCall(fd Count, mode Count, buffer Count, length Count) returns Count
+		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
+		return sysRead(fd, buffer: buffer, length: length)
+	end 'socketCall'
+
+	// sockaddrFamily writes the length of the sockaddr of an address of a length and its family, a byte each.
+	function sockaddrFamily(name Count, length Count)
+		__Raw.storeByte(name, offset: 0, value: (sockaddrBytes(length) and byteMask) as Byte)
+		__Raw.storeByte(name, offset: macosSockaddrFamilyOffset, value: (systemFamily(length) and byteMask) as Byte)
+	end 'sockaddrFamily'
+
+	let sockStream = macosSockStream
+
+	// The system's resolver (socket.maxon's socketResolve): getaddrinfo, whose struct addrinfo is addrinfoBytes.
+	let addrinfoBytes = macosAddrinfoBytes
+
+	let addrinfoFamilyOffset = macosAddrinfoFamilyOffset
+
+	let addrinfoSocktypeOffset = macosAddrinfoSocktypeOffset
+
+	let addrinfoAddrOffset = macosAddrinfoAddrOffset
+
+	function resolveCall(name Count, hints Count, found Count) returns Count
+		return intResult(__Raw.callImport4("getaddrinfo", arg1: name, arg2: 0, arg3: hints, arg4: found))
+	end 'resolveCall'
+
+	function resolveFree(found Count)
+		_ = __Raw.callImport1("freeaddrinfo", arg1: found)
+	end 'resolveFree'
+
+	let iovecBytes = macosIovecBytes
+
+	let iovecLengthOffset = macosIovecLengthOffset
+
+	let vectorCallRoom = 0 as Count
+
+	// sendVectorCall is one send of the count buffers of an io vector (writev), its count or -errno.
+	function sendVectorCall(fd Count, vector Count, count Count) returns Count
+		return checked(__Raw.callImport3("writev", arg1: fd, arg2: vector, arg3: count))
+	end 'sendVectorCall'
+
+	// sendFileCall is one sendfile of up to count bytes of a file from its position, which it then moves on by what was sent, as
+	// Linux's sendfile with no offset does: its count, 0 at the end of the file, or -errno. macOS's sendfile sends from an
+	// offset it is given (lseek reads the position) and does not move it, and on a socket that does not wait it may send part of
+	// the bytes and still fail with EAGAIN: what it sent is the count then, and the next call finds the socket full. A regular
+	// file's read may wait on its device, so it is made in the blocking bracket.
+	function sendFileCall(fd Count, file Count, count Count) returns Count
+		enterBlocking()
+		let from = checked(__Raw.callImport3("lseek", arg1: file, arg2: 0, arg3: macosSeekCur))
+		if failed(from) 'unplaced'
+			exitBlocking()
+			return from
+		end 'unplaced'
+		var length = count
+		let result = checkedInt(__Raw.callImport6("sendfile", arg1: file, arg2: fd, arg3: from, arg4: __Raw.addressOf(length), arg5: 0, arg6: 0))
+		if length > 0 then _ = checked(__Raw.callImport3("lseek", arg1: file, arg2: length, arg3: macosSeekCur))
+		exitBlocking()
+		if length > 0 or not failed(result) then return length
+		return result
+	end 'sendFileCall'
+#endif

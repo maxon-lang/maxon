@@ -1,0 +1,59 @@
+// Where an owning slot is emptied (slotzero.maxon): on entry to the block that dominates its uses, out of every loop, and
+// in the prologue only where the entry block names it or the dominator of its uses is the entry block.
+
+// coldAndLoop is a function whose entry branches to a cold block 1 and a hot block 2. Block 1 names slot 0 and enters a
+// loop, header 3 and body 4, whose body names slot 1, and leaves it to block 5. The entry names slot 2, and slot 3 is
+// named on both sides of the branch, as a cleanup both paths share would name it.
+function coldAndLoop() returns ir.IrFunction
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "coldAndLoop", paramCount: 0)
+	let cold = b.slot(ir.IrKind.kindManaged)
+	let looped = b.slot(ir.IrKind.kindString)
+	let entered = b.slot(ir.IrKind.kindManaged)
+	let shared = b.slot(ir.IrKind.kindManaged)
+	let value = b.regOf(ir.IrKind.kindManaged)
+	let text = b.regOf(ir.IrKind.kindString)
+	b.emit(ir.newStoreSlot(entered, src: value, borrow: false))
+	let which = b.constant(1)
+	b.finish(ir.newBranch(which, ifTrue: ir.block(1), ifFalse: ir.block(2)))
+	b.emit(ir.newStoreSlot(cold, src: value, borrow: false))
+	b.emit(ir.newDropSlot(cold, ty: 0 as ir.Index))
+	b.emit(ir.newDropSlot(shared, ty: 0 as ir.Index))
+	b.finish(ir.newJump(ir.block(3)))
+	b.emit(ir.newDropSlot(shared, ty: 0 as ir.Index))
+	b.emit(ir.newDropSlot(entered, ty: 0 as ir.Index))
+	b.finish(ir.newRet(which))
+	let again = b.constant(0)
+	b.finish(ir.newBranch(again, ifTrue: ir.block(4), ifFalse: ir.block(5)))
+	b.emit(ir.newStoreSlot(looped, src: text, borrow: false))
+	b.emit(ir.newDropSlot(looped, ty: 0 as ir.Index))
+	b.finish(ir.newJump(ir.block(3)))
+	b.emit(ir.newDropSlot(entered, ty: 0 as ir.Index))
+	b.finish(ir.newRet(again))
+	return b.f
+end 'coldAndLoop'
+
+// zeroedOnEntry is the slots that block b empties on entry.
+function zeroedOnEntry(z SlotZeroing, b Count) returns project.CountList
+	var start as Count
+	var stop as Count
+	z.zeroedAt(b, start: start, stop: stop)
+	var slots = project.CountList.create(0)
+	for e in start upto stop 'slots'
+		slots.push(try z.zeroSlots.get(e) otherwise panic("a placed slot past the list"))
+	end 'slots'
+	return slots
+end 'zeroedOnEntry'
+
+test 'a slot is emptied where its uses are dominated, out of loops, and in the prologue where the entry block reaches it'
+	let f = coldAndLoop()
+	var z = SlotZeroing.new()
+	z.place(f)
+	if z.zeroesInPrologue(0) or z.zeroesInPrologue(1) then panic("a slot that only the cold block's paths name is zeroed in the prologue")
+	if not z.zeroesInPrologue(2) then panic("the slot the entry block names is not zeroed in the prologue")
+	if not z.zeroesInPrologue(3) then panic("the slot both sides of the branch name is not zeroed in the prologue")
+	let cold = zeroedOnEntry(z, b: 1)
+	if cold.count() != 2 or not cold.contains(0) or not cold.contains(1) then panic("the cold block empties {cold.count()} slots, and slots 0 and 1 were expected")
+	for b in 0 upto f.blocks.count() 'others'
+		if b != 1 and zeroedOnEntry(z, b: b).count() != 0 then panic("block {b} empties a slot, and only the cold block was expected to")
+	end 'others'
+end 'a slot is emptied where its uses are dominated, out of loops, and in the prologue where the entry block reaches it'

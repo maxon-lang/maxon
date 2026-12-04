@@ -257,14 +257,15 @@ function main() returns ExitCode
 	var n = 1 as Integer
 	var steps = 0 as Integer
 	while positive(n) and underLimit(n) 'loop'
-		n = n + 1
-		steps = steps + 1
+		n = try n + 1 otherwise panic("out of range")
+		steps = try steps + 1 otherwise panic("out of range")
 		if steps > 10 'runaway'
 			break
 		end 'runaway'
 	end 'loop'
-	return n * 10 + steps
+	return try n * 10 + steps otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode

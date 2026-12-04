@@ -120,8 +120,9 @@ stdlib overlay because `addressableBytes()` is stdlib-only. Neither can see an a
 pin is that the ANSWER is the same either way, which is the property a fold may not change.
 
 <!-- test: folded-and-unfolded-agree -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export typealias WrittenBytes = int(0 to u64.max)
 
 export function writeFolded(text String) returns WrittenBytes
@@ -151,8 +152,9 @@ The same pair on the OTHER stream, because the fold is written once and keyed on
 the intrinsic names — so a rewrite that folded only stdout would pass the case above.
 
 <!-- test: folded-and-unfolded-agree-on-stderr -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 export typealias WrittenBytes = int(0 to u64.max)
 
 export function errFolded(text String) returns WrittenBytes

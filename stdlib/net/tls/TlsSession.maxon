@@ -1,0 +1,341 @@
+// maxon's helpers/tls/TlsSession.maxon, written here: maxon's handshakes and their TLS 1.2 flows share one session, where
+// here the handshake owns it and lends it to the flow on each call (TlsClientHandshake.maxon), so the loop of receive and
+// process that dispatches a record's messages is each handshake's own; receive and process stay, generic over the handler,
+// since a `mutates` parameter of an interface type takes only an interface value here. TlsEndpoint.session() lends the
+// handshake's session to be changed (`mutates self`, `returns borrowed`), where maxon's returns the shared session. The rest
+// is the conversion's, and the names and the behaviour are maxon's.
+
+union TlsNegotiation
+	pending
+	accepted(suite Tls13CipherSuite)
+	keyed(suite Tls13CipherSuite, group TlsGroupCode)
+	accepted12(suite Tls12CipherSuite)
+	keyed12(suite Tls12CipherSuite, group TlsGroupCode)
+end 'TlsNegotiation'
+
+public union TlsAlpnChoice
+	absent
+	negotiated(protocol ByteArray)
+
+	function appendTo(mutates extensions TlsExtensionArray)
+		match self 'alpn'
+			negotiated(protocol) then extensions.push(TlsExtension.applicationProtocols(TlsProtocolNameArray from [protocol.clone()]))
+			absent then return
+		end 'alpn'
+	end 'appendTo'
+end 'TlsAlpnChoice'
+
+union TlsTrafficSecrets
+	none
+	handshake(clientTraffic ByteArray, serverTraffic ByteArray, master ByteArray)
+	flightSent(clientHandshakeTraffic ByteArray, clientTraffic ByteArray, serverTraffic ByteArray)
+	application(clientTraffic ByteArray, serverTraffic ByteArray)
+end 'TlsTrafficSecrets'
+
+union TlsConnectionHealth
+	healthy
+	broken(error TlsHandshakeError)
+end 'TlsConnectionHealth'
+
+public interface TlsEndpoint requires service
+	function receive(mutates self, record ByteArray) throws TlsHandshakeError
+	// receiveIn is receive of the record that lies in buffer from from to until, which the endpoint may open where it lies,
+	// leaving those bytes as the open leaves them.
+	function receiveIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
+	function session(mutates self) returns borrowed TlsSession
+	function peerRefusal(mutates self) returns TlsPeerVerdict
+end 'TlsEndpoint'
+
+// TlsPeerPlaceholder holds a handshake's place of its peer while tlsPeerRefusalOf has the peer out, which it is for no more
+// than the cast: every use of it panics, so a slip that left it there could authenticate nothing.
+type TlsPeerPlaceholder implements TlsPeerAuthenticator
+	export static function create() returns TlsPeerPlaceholder
+		return Self{}
+	end 'create'
+
+	function verifyChain(mutates self, leaf ByteArray, intermediates ByteArrays, host x509.X509VerifyHost) throws TlsHandshakeError
+		panic("TlsHandshake: the place of a peer that was out was asked to verify a chain")
+	end 'verifyChain'
+
+	function verifySignature(scheme TlsSignatureScheme, key x509.X509PublicKey, message ByteArray, signature ByteArray) throws TlsHandshakeError
+		panic("TlsHandshake: the place of a peer that was out was asked to verify a signature")
+	end 'verifySignature'
+
+	function authenticates() returns bool
+		panic("TlsHandshake: the place of a peer that was out was asked whether it authenticates")
+	end 'authenticates'
+end 'TlsPeerPlaceholder'
+
+// tlsPeerRefusalOf is why the peer refused the other side's chain, for TlsEndpoint.peerRefusal. A cast takes a value out of
+// an interface value, and the operand of a cast must be a local for its failure to leave the value there, so the peer is
+// moved out of its field into one (TlsPeerPlaceholder in its place for that moment), cast to the TlsX509Peer it is, read,
+// and put back; a peer of another type, which the failed cast leaves in the local, is put back as it was and refused
+// nothing. The handshake keeps its peer either way.
+function tlsPeerRefusalOf(mutates peer TlsPeerAuthenticator) returns TlsPeerVerdict
+	let held = exchange(peer, value: TlsPeerPlaceholder.create())
+	let x509 = try held as TlsX509Peer otherwise 'other'
+		peer = held
+		return TlsPeerVerdict.none
+	end 'other'
+	let verdict = TlsPeerVerdict.platformUnavailable if x509.platformUnavailable else tlsVerdictOf(x509.refusal)
+	peer = x509
+	return verdict
+end 'tlsPeerRefusalOf'
+
+function tlsVerdictOf(refusal TlsPeerRefusal) returns TlsPeerVerdict
+	return match refusal 'refusal'
+		none gives TlsPeerVerdict.none
+		refused(reason) gives TlsPeerVerdict.refused(reason)
+	end 'refusal'
+end 'tlsVerdictOf'
+
+// tlsSecretDrawn is the key secret of the group: the one the entropy drew where it has one, and otherwise one drawn now
+// and kept there, so that what reads it again, the shared secret of the share it was sent in, reads the same. The entropy
+// a client or a listener makes draws only the key pairs it sends at once (forHandshake,
+// TlsClientConfig.maxon and TlsServerConfig.maxon): a group that a HelloRetryRequest asks for, the one a server chose or a TLS 1.2 peer's comes here.
+function tlsSecretDrawn(mutates secrets TlsKeySecretArray, group TlsGroupCode) returns TlsKeySecret throws TlsHandshakeError
+	for candidate in secrets 'eachSecret'
+		if candidate.group == group then return candidate.clone()
+	end 'eachSecret'
+	let named = try TlsNamedGroup.fromRawValue(group) otherwise throw TlsHandshakeError.internalError
+	let secret = try drawSecret(named)
+	secrets.push(secret.clone())
+	return secret
+end 'tlsSecretDrawn'
+
+interface TlsMessageHandler
+	function dispatch(mutates self, message ByteArray) throws TlsHandshakeError
+end 'TlsMessageHandler'
+
+public type TlsSession
+	public var input as TlsRecordInput
+	var writer as TlsRecordWriter
+	var transcript as TlsTranscript
+	var negotiation as TlsNegotiation
+	public var alpn as TlsAlpnChoice
+	var keys as TlsTrafficSecrets
+	var peerVerified as bool
+	public var peerChain as ByteArrays
+	var compatibility as bool
+	var role as TlsRole
+	var health as TlsConnectionHealth
+	var received as ByteArray
+	var closedByPeer as bool
+
+	export static function create(role TlsRole, firstRecordVersion TlsRecordVersion) returns TlsSession
+		return Self{input: TlsRecordInput.create(), writer: TlsRecordWriter.create(firstRecordVersion), transcript: TlsTranscript.create(), negotiation: TlsNegotiation.pending, alpn: TlsAlpnChoice.absent, keys: TlsTrafficSecrets.none, peerVerified: false, peerChain: ByteArrays.create(0), compatibility: false, role: role, health: TlsConnectionHealth.healthy, received: ByteArray.create(0), closedByPeer: false}
+	end 'create'
+
+	function receive(mutates self, record ByteArray, mutates handler Handler) uses Handler throws TlsHandshakeError where Handler implements TlsMessageHandler
+		if not (try isOpen()) then return
+		try process(record, handler: handler) otherwise (error) 'failed'
+			abort(error)
+			throw error
+		end 'failed'
+	end 'receive'
+
+	function process(mutates self, record ByteArray, mutates handler Handler) uses Handler throws TlsHandshakeError where Handler implements TlsMessageHandler
+		let buffersMessages = try accept(record)
+		if not buffersMessages then return
+		while true 'eachMessage'
+			match try input.nextMessage() 'slot'
+				complete(message) then try handler.dispatch(message)
+				incomplete then return
+			end 'slot'
+		end 'eachMessage'
+	end 'process'
+
+	// keepReceived keeps application data that came: the data itself where none is waiting, so a record's plaintext is not copied.
+	function keepReceived(mutates self, consumes data ByteArray)
+		if received.isEmpty() 'none'
+			received = data
+			return
+		end 'none'
+		received.append(data)
+	end 'keepReceived'
+
+	function isOpen() returns bool throws TlsHandshakeError
+		match health 'health'
+			broken(error) then throw error
+			healthy then return not closedByPeer
+		end 'health'
+	end 'isOpen'
+
+	function accept(mutates self, record ByteArray) returns bool throws TlsHandshakeError
+		let event = try input.accept(record)
+		return try acceptEvent(event)
+	end 'accept'
+
+	// acceptIn is accept of the record that lies in buffer from from to until, opened where it lies.
+	function acceptIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) returns bool throws TlsHandshakeError
+		let event = try input.acceptIn(buffer, from: from, until: until)
+		return try acceptEvent(event)
+	end 'acceptIn'
+
+	function acceptEvent(mutates self, consumes event TlsInboundEvent) returns bool throws TlsHandshakeError
+		match consumes event 'event'
+			handshakeData then return true
+			applicationData(data) then keepReceived(data)
+			closeNotify then closedByPeer = true
+			ignored then return false
+		end 'event'
+		return false
+	end 'acceptEvent'
+
+	public function abort(mutates self, error TlsHandshakeError)
+		health = TlsConnectionHealth.broken(error)
+		let alert = try error.sentAlert() otherwise return
+		try writer.writeAlert(TlsAlertLevel.fatal, alert: alert) otherwise ignore
+	end 'abort'
+
+	public function write(mutates self, data ByteArray) throws TlsHandshakeError
+		try requireConnected()
+		try writer.writeApplicationData(data)
+	end 'write'
+
+	public function close(mutates self) throws TlsHandshakeError
+		try requireConnected()
+		try writer.writeAlert(TlsAlertLevel.warning, alert: tlserror.TlsAlert.closeNotify)
+	end 'close'
+
+	function emit(mutates self, mutates flight ByteArray, message TlsHandshakeMessage) throws TlsHandshakeError
+		let encoded = try tlsEncodedMessage(message)
+		transcript.append(encoded)
+		flight.append(encoded)
+	end 'emit'
+
+	public function takeRecords(mutates self) returns ByteArrays
+		return writer.takeRecords()
+	end 'takeRecords'
+
+	public function takeReceived(mutates self) returns ByteArray
+		return exchange(received, value: ByteArray.create(0))
+	end 'takeReceived'
+
+	public function isConnected() returns bool
+		return input.established
+	end 'isConnected'
+
+	public function hasPeerClosed() returns bool
+		return closedByPeer
+	end 'hasPeerClosed'
+
+	function writeCompatibilityChangeCipherSpec(mutates self)
+		if compatibility then writer.writeChangeCipherSpecOnce()
+	end 'writeCompatibilityChangeCipherSpec'
+
+	function negotiatedSuite() returns Tls13CipherSuite throws TlsHandshakeError
+		match negotiation 'negotiation'
+			accepted(suite) then return suite
+			keyed(suite, _) then return suite
+			pending or
+			accepted12 or
+			keyed12 then throw TlsHandshakeError.internalError
+		end 'negotiation'
+	end 'negotiatedSuite'
+
+	public function negotiatedCipherSuite() returns TlsCipherSuite throws TlsHandshakeError
+		match negotiation 'negotiation'
+			accepted(suite) then return TlsCipherSuite.tls13(suite)
+			keyed(suite, _) then return TlsCipherSuite.tls13(suite)
+			accepted12(suite) then return TlsCipherSuite.tls12(suite)
+			keyed12(suite, _) then return TlsCipherSuite.tls12(suite)
+			pending then throw TlsHandshakeError.internalError
+		end 'negotiation'
+	end 'negotiatedCipherSuite'
+
+	function handshakeSecrets() returns (ByteArray, ByteArray, ByteArray) throws TlsHandshakeError
+		match keys 'keys'
+			handshake(clientTraffic, serverTraffic, master) then return (clientTraffic.clone(), serverTraffic.clone(), master.clone())
+			none or
+			flightSent or
+			application then throw TlsHandshakeError.internalError
+		end 'keys'
+	end 'handshakeSecrets'
+
+	function flightSecrets() returns (ByteArray, ByteArray, ByteArray) throws TlsHandshakeError
+		match keys 'keys'
+			flightSent(clientHandshakeTraffic, clientTraffic, serverTraffic) then return (clientHandshakeTraffic.clone(), clientTraffic.clone(), serverTraffic.clone())
+			none or
+			handshake or
+			application then throw TlsHandshakeError.internalError
+		end 'keys'
+	end 'flightSecrets'
+
+	function requireTls13Finished(verifyData ByteArray, baseKey ByteArray) throws TlsHandshakeError
+		let suite = try negotiatedSuite()
+		if verifyData.count() != suite.hashAlgorithm().digestBytes() then throw TlsHandshakeError.decodeError
+		let expected = try Tls13KeySchedule.finishedVerifyData(suite, baseKey: baseKey, transcriptHash: transcript.hash(suite.hashAlgorithm())) otherwise throw TlsHandshakeError.internalError
+		if not sha2.constantTimeEqual(verifyData, b: expected) then throw TlsHandshakeError.decryptError
+	end 'requireTls13Finished'
+
+	function followKeyUpdate(mutates self, request TlsKeyUpdateRequest) throws TlsHandshakeError
+		try input.requireKeyBoundary()
+		let suite = try negotiatedSuite()
+		let (clientSecret, serverSecret) = try applicationSecrets()
+		let ownSecret = match role 'own'
+			client gives clientSecret.clone()
+			server gives serverSecret.clone()
+		end 'own'
+		let peerSecret = match role 'peer'
+			client gives serverSecret.clone()
+			server gives clientSecret.clone()
+		end 'peer'
+		let nextPeer = try tlsNextTrafficSecret(suite, secret: peerSecret)
+		var nextOwn = ownSecret.clone()
+		input.install(try tlsTrafficCipher(suite, secret: nextPeer))
+		// The reply is sealed under the old write keys, which the peer still reads with until it arrives.
+		if request == TlsKeyUpdateRequest.updateRequested 'respond'
+			try writer.writeHandshake(try tlsEncodedMessage(TlsHandshakeMessage.keyUpdate(TlsKeyUpdateRequest.updateNotRequested)))
+			nextOwn = try tlsNextTrafficSecret(suite, secret: ownSecret)
+			writer.install(try tlsTrafficCipher(suite, secret: nextOwn))
+		end 'respond'
+		keys = match role 'keys'
+			client gives TlsTrafficSecrets.application(nextOwn, serverTraffic: nextPeer)
+			server gives TlsTrafficSecrets.application(nextPeer, serverTraffic: nextOwn)
+		end 'keys'
+	end 'followKeyUpdate'
+
+	function followTls12Message(mutates self, raw ByteArray) throws TlsHandshakeError
+		let message = try tlsDecodeHandshake(raw, protocol: TlsProtocol.tls12)
+		match message 'message'
+			helloRequest then try refuseRenegotiation()
+			default throws TlsHandshakeError.unexpectedMessage
+		end 'message'
+	end 'followTls12Message'
+
+	function acceptApplicationProtocol(mutates self, selected TlsProtocolNameArray, offered TlsProtocolNameArray) throws TlsHandshakeError
+		let name = try selected.first() otherwise throw TlsHandshakeError.internalError
+		if not offered.contains(name) then throw TlsHandshakeError.illegalParameter
+		alpn = TlsAlpnChoice.negotiated(name.clone())
+	end 'acceptApplicationProtocol'
+
+	function refuseRenegotiation(mutates self) throws TlsHandshakeError
+		match role 'role'
+			client then try writer.writeAlert(TlsAlertLevel.warning, alert: tlserror.TlsAlert.noRenegotiation)
+			server then throw TlsHandshakeError.unexpectedMessage
+		end 'role'
+	end 'refuseRenegotiation'
+
+	function requireConnected() throws TlsHandshakeError
+		if not isConnected() then throw TlsHandshakeError.unexpectedMessage
+	end 'requireConnected'
+
+	function applicationSecrets() returns (ByteArray, ByteArray) throws TlsHandshakeError
+		match keys 'keys'
+			application(clientTraffic, serverTraffic) then return (clientTraffic.clone(), serverTraffic.clone())
+			none or
+			handshake or
+			flightSent then throw TlsHandshakeError.internalError
+		end 'keys'
+	end 'applicationSecrets'
+end 'TlsSession'
+
+function tlsTrafficCipher(suite Tls13CipherSuite, secret ByteArray) returns TlsTls13Cipher throws TlsHandshakeError
+	let trafficKeys = try Tls13KeySchedule.trafficKeys(suite, trafficSecret: secret) otherwise throw TlsHandshakeError.internalError
+	return try TlsTls13Cipher.create(suite, keys: trafficKeys)
+end 'tlsTrafficCipher'
+
+function tlsNextTrafficSecret(suite Tls13CipherSuite, secret ByteArray) returns ByteArray throws TlsHandshakeError
+	return try Tls13KeySchedule.nextApplicationTrafficSecret(suite, secret: secret) otherwise throw TlsHandshakeError.internalError
+end 'tlsNextTrafficSecret'

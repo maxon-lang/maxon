@@ -1,0 +1,582 @@
+// MatchState is what the arms of a match have shown so far.
+type MatchState
+	// seen are the cases of the subject that an arm matches.
+	export var seen as BoolIntMap
+	export var sawTrue as bool
+	export var sawFalse as bool
+	export var hasDefault as bool
+	// refusedOrder is whether an arm after the default arm was reported already: one is enough.
+	export var refusedOrder as bool
+	// refusedQualified is whether an arm named its case with its type's name, which maxon refuses at the first.
+	export var refusedQualified as bool
+	// result is the type the arms give, or none while no arm gave one.
+	export var result as ast.TypeID
+	// at is where the match starts, which is where a disagreement between its arms is reported.
+	export var at as diag.U32
+	// clashed is whether two arms gave types that do not join, so the match gives no type.
+	export var clashed as bool
+	// brand is the brand of the arms joined so far (ast.Brand), which an arm of another brand does not join.
+	export var brand as ast.Brand
+
+	static function make(at diag.U32) returns MatchState
+		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, brand: ast.noBrand}
+	end 'make'
+end 'MatchState'
+
+function pushScope(mutates c Checker)
+	c.scopes.push(LocalScope.new())
+end 'pushScope'
+
+function popScope(mutates c Checker)
+	try c.scopes.pop() otherwise ignore
+end 'popScope'
+
+function pushBlock(mutates c Checker, consumes label String, isLoop bool, node ast.NodeID)
+	c.blocks.push(BlockFrame.make(label, isLoop: isLoop, node: node))
+end 'pushBlock'
+
+function popBlock(mutates c Checker)
+	try c.blocks.pop() otherwise ignore
+end 'popBlock'
+
+function lookupScopes(scopes ScopeList, name String) returns ast.LocalID
+	var i = scopes.count()
+	while i > 0 'scopes'
+		i = i - 1
+		var slot as Count
+		if (try scopes.get(i) otherwise panic("scopes: index out of range")).find(name, slot: slot) then return (try scopes.get(i) otherwise panic("scopes: index out of range")).valueAt(slot)
+	end 'scopes'
+	return ast.noLocal
+end 'lookupScopes'
+
+// lookupLocal is the local that a name stands for where it is written, or none. For a name inside a behaviour that is a
+// variable of an enclosing function it is that variable, and nothing is captured: this only asks.
+function lookupLocal(c Checker, name String) returns ast.LocalID
+	let own = lookupScopes(c.scopes, name: name)
+	if own != ast.noLocal then return own
+	var i = c.outers.count()
+	while i > 0 'outers'
+		i = i - 1
+		let found = lookupScopes(c.outerAt(i).scopes, name: name)
+		if found != ast.noLocal then return found
+		if not c.outerAt(i).closure then break 'outers'
+	end 'outers'
+	return ast.noLocal
+end 'lookupLocal'
+
+// selfRecord is the record that the method being checked belongs to, or none outside a method.
+function selfRecord(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID
+	if c.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver then return ast.noType
+	return nominalRecordOrNone(p, ms: ms, t: c.owner)
+end 'selfRecord'
+
+function nominalRecordOrNone(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.record then return t
+	return ast.noType
+end 'nominalRecordOrNone'
+
+// bindLocal makes a local of the code being checked, visible in the innermost scope, and lists it with the function's.
+function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes entry ast.LocalEntry, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
+	let name = entry.name.clone()
+	let rt = selfRecord(c, p: p, ms: ms)
+	if rt != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).findField(name).isSome() 'shadows'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.localShadowsSelfField(name, typeName: ast.typeEntry(ms.types, reads: p.types, t: rt).name), errs: errs)
+		return ast.noLocal
+	end 'shadows'
+	let top = try c.scopes.count() - 1 otherwise panic("a local is declared outside every scope")
+	if c.scopeAt(top).has(name) 'twice'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is declared twice in this scope", errs: errs)
+		return ast.noLocal
+	end 'twice'
+	let id = c.typing.allocLocal(entry)
+	c.scopeAt(top).insert(name, value: id)
+	c.fnLocals.push(id)
+	return id
+end 'bindLocal'
+
+// declareLocal makes a variable of the code being checked, which the statement definedAt declares, or 0 for a binding of a
+// match.
+function declareLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, name String, t ast.TypeID, isVar bool, definedAt ast.NodeID, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
+	var entry = ast.LocalEntry.make(name.clone(), ty: t, isVar: isVar, isParam: false, conv: ast.Convention.convLet, definedAt: definedAt)
+	entry.slot = try c.nextSlot as ast.SlotIndex otherwise panic("too many locals in one function")
+	let id = bindLocal(c, p: p, ms: ms, entry: entry, off: off, errs: errs)
+	if id != ast.noLocal then c.nextSlot = try c.nextSlot + 1 otherwise panic("too many locals in one function")
+	return id
+end 'declareLocal'
+
+function isFrozenType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinFrozen
+end 'isFrozenType'
+
+// lendsContents is whether a value of type t, where a let place of type want reads it, lends the contents of the frozen
+// values it nests, which are want: a let argument or receiver, and the place a function that returns a borrowed place
+// returns, read them where they stand, as the lower does (ir.contentsLent).
+function lendsContents(p ast.Project, ms ast.ModuleState, t ast.TypeID, want ast.TypeID) returns bool
+	return isFrozenType(p, ms: ms, t: t) and ast.contentType(ms.types, reads: p.types, t: t) == want
+end 'lendsContents'
+
+// checkMatch types a match and gives the type of its value, which is void for a statement and never where no arm gives
+// one.
+function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, isExpr bool, mutates errs diag.ErrorList) returns ast.TypeID
+	let subject = ast.matchCoreSubject(ms.tree(), id: core)
+	let subjectTy = checkExpr(c, p: p, ms: ms, e: subject, errs: errs)
+	if subjectTy == ast.noType then return ast.noType
+	markMatchedBinding(c, p: p, ms: ms, subject: subject)
+	let st = ast.contentType(ms.types, reads: p.types, t: subjectTy)
+	if not checkSubject(c, p: p, ms: ms, core: core, subject: subject, subjectTy: subjectTy, st: st, errs: errs) 'unfit'
+		return ast.noType
+	end 'unfit'
+	let expect = c.expect
+	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core))
+	pushBlock(c, label: ast.matchCoreLabel(ms.tree(), id: core).clone(), isLoop: false, node: core)
+	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
+	let owned = ast.matchCoreConsumes(ms.tree(), id: core)
+	let armsMark = errs.count()
+	for i in 0 upto ms.tree().listLen(armsRef) 'arms'
+		let arm = ms.tree().listAt(armsRef, index: i) as ast.NodeID
+		checkArmScoped(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, expect: expect, state: state, errs: errs)
+		checkFallthrough(c, p: p, ms: ms, armsRef: armsRef, index: i, st: st, errs: errs)
+	end 'arms'
+	popBlock(c)
+	// An arm that halted may have left its cases or its default unrecorded, so what the arms cover is not known.
+	if not c.reportsAll and diag.haltsSince(errs, mark: armsMark) then return ast.noType
+	let mark = errs.count()
+	checkExhaustive(c, p: p, ms: ms, core: core, st: st, isExpr: isExpr, state: state, errs: errs)
+	if failedSince(errs, mark: mark) then return ast.noType
+	if not isExpr then return p.builtins.voidTy
+	if state.clashed then return ast.noType
+	if state.result == ast.noType 'noArm'
+		failAt(c, p: p, ms: ms, node: core, code: diag.errUnsupportedFeature, msg: diag.matchExprWithoutValue(), errs: errs)
+		return ast.noType
+	end 'noArm'
+	return state.result
+end 'checkMatch'
+
+// checkFallthrough refuses an arm that falls through after a 'return', and one that falls into an arm that binds a payload: the
+// arm it falls into is reached from a case it does not name, so its bindings would take apart a case the value does not hold.
+function checkFallthrough(mutates c Checker, p ast.Project, ms ast.ModuleState, armsRef diag.U32, index Count, st ast.TypeID, mutates errs diag.ErrorList)
+	let arm = ms.tree().listAt(armsRef, index: index) as ast.NodeID
+	if not ast.matchArmFalls(ms.tree(), id: arm) then return
+	let action = ast.matchArmAction(ms.tree(), id: arm)
+	if action != 0 and ms.tree().kindOf(action) == ast.NodeKind.returnStmt 'returns'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: action), code: diag.errMatchFallthroughWithReturn, msg: diag.fallthroughWithReturn(), errs: errs)
+		return
+	end 'returns'
+	let next = try index + 1 otherwise index
+	if next >= ms.tree().listLen(armsRef) then return
+	let target = ms.tree().listAt(armsRef, index: next) as ast.NodeID
+	let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: target)
+	for i in 0 upto ms.tree().listLen(patternsRef) 'patterns'
+		let pattern = ms.tree().listAt(patternsRef, index: i) as ast.NodeID
+		if patternBindsNames(ms.tree(), pattern: pattern) 'binds'
+			let word = unionWordOf(p, ms: ms, t: st)
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: pattern), code: diag.errUnsupportedFeature, msg: "Unsupported: `and fallthrough` into the payload-binding arm '{ast.patternCaseName(ms.tree(), id: pattern)}' of `{word} {nameOfType(p, ms: ms, t: st)}` — the preceding arm matched a DIFFERENT case, so on that edge these bindings would destructure a case the value does not hold (reading another case's slots, or a slot that arm already moved out and nulled). Fall through into a payload-free arm, or give this arm its own body", errs: errs)
+			return
+		end 'binds'
+	end 'patterns'
+end 'checkFallthrough'
+
+// patternBindsNames is whether a pattern names a payload that it binds, which `_` does not.
+function patternBindsNames(tree ast.Tree, pattern ast.NodeID) returns bool
+	let bindings = ast.patternBindingsRef(tree, id: pattern)
+	for i in 0 upto tree.listLen(bindings) 'each'
+		if tree.nameAt(tree.listAt(bindings, index: i)) != "_" then return true
+	end 'each'
+	return false
+end 'patternBindsNames'
+
+function unionWordOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	if kindOfType(p, ms: ms, t: t) == ast.TypeKind.enumTy then return enumWord
+	return unionWord
+end 'unionWordOf'
+
+// checkSubject refuses a subject that cannot be matched on: at the first arm's pattern where that is a literal, whose type is
+// not the subject's (E2028), as maxon refuses it, and otherwise at the subject.
+function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, subject ast.NodeID, subjectTy ast.TypeID, st ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let off = offsetOf(c, p: p, ms: ms, node: subject)
+	if ast.matchCoreConsumes(ms.tree(), id: core) and isFrozenType(p, ms: ms, t: subjectTy) 'frozen'
+		checkFail(c.modID, off: off, code: diag.errMoveOutOfField, msg: "the contents of a frozen value are shared with its other owners, so 'match consumes' cannot take them apart; match without 'consumes', or use 'thaw(...)' for an owned copy", errs: errs)
+		return false
+	end 'frozen'
+	if not requireSigned64(c, off: off, t: st, p: p, ms: ms, errs: errs) then return false
+	let k = kindOfType(p, ms: ms, t: st)
+	if ast.isIntType(ms.types, reads: p.types, t: st) or st == p.builtins.stringTy or st == p.builtins.characterTy or st == p.builtins.boolTy or k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy 'matchable'
+		return true
+	end 'matchable'
+	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
+	if ms.tree().listLen(armsRef) > 0 'arms'
+		let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: ms.tree().listAt(armsRef, index: 0) as ast.NodeID)
+		if ms.tree().listLen(patternsRef) > 0 'patterns'
+			let first = ms.tree().listAt(patternsRef, index: 0) as ast.NodeID
+			let mark = errs.count()
+			if ast.patternForm(ms.tree(), id: first) == ast.PatternKind.patLiteral 'literal'
+				var state = MatchState.make(off)
+				checkLiteralPattern(c, p: p, ms: ms, pattern: first, st: st, state: state, errs: errs)
+			end 'literal'
+			if failedSince(errs, mark: mark) then return false
+		end 'patterns'
+	end 'arms'
+	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "cannot match on a value of {nameOfType(p, ms: ms, t: st)}", errs: errs)
+	return false
+end 'checkSubject'
+
+function hasCases(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.enumTy) or typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.unionTy)
+end 'hasCases'
+
+// checkArmScoped checks an arm in a scope of its own, which holds what its patterns bind.
+function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, st ast.TypeID, owned bool, isExpr bool, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
+	let form = ast.matchArmForm(ms.tree(), id: arm)
+	if state.hasDefault 'afterDefault'
+		if not state.refusedOrder 'first'
+			state.refusedOrder = true
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: arm), code: diag.errMatchDefaultNotLast, msg: diag.matchDefaultNotLast(), errs: errs)
+		end 'first'
+		return
+	end 'afterDefault'
+	if ast.matchArmIsDefault(ms.tree(), id: arm) 'default'
+		if hasCases(p, ms: ms, t: st) and form != ast.ArmKind.armPanic and not ast.matchArmThrows(ms.tree(), id: arm) 'mustThrow'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: arm), code: diag.errMatchDefaultEnumMustThrow, msg: "on an enum or union, 'default' is 'default throws ...' or 'default panic(...)'", errs: errs)
+			return
+		end 'mustThrow'
+		state.hasDefault = true
+	end 'default'
+	pushScope(c)
+	checkArm(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, expect: expect, state: state, errs: errs)
+	popScope(c)
+end 'checkArmScoped'
+
+// checkArm checks one arm of a match. owned is whether the match consumes its subject, so each payload the arm binds is
+// owned by the arm instead of borrowed from the subject.
+function checkArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, st ast.TypeID, owned bool, isExpr bool, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: arm)
+	let altCount = ms.tree().listLen(patternsRef)
+	for i in 0 upto altCount 'patterns'
+		let pattern = ms.tree().listAt(patternsRef, index: i) as ast.NodeID
+		checkPattern(c, p: p, ms: ms, pattern: pattern, st: st, owned: owned, altCount: altCount, state: state, errs: errs)
+	end 'patterns'
+	// Every alternative is checked, so a refused one leaves the cases of the others covered.
+	if failedSince(errs, mark: mark) then return
+	let form = ast.matchArmForm(ms.tree(), id: arm)
+	let off = offsetOf(c, p: p, ms: ms, node: arm)
+	let value = ast.matchArmValue(ms.tree(), id: arm)
+	if form == ast.ArmKind.armThen 'then'
+		if isExpr and not ast.matchArmThrows(ms.tree(), id: arm) 'inExpr'
+			checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "an arm of a match expression 'gives' a value", errs: errs)
+			return
+		end 'inExpr'
+		let action = ast.matchArmAction(ms.tree(), id: arm)
+		let keyword = blockStatementKeyword(ms.tree().kindOf(action))
+		if keyword != "" 'block'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: action), code: diag.errMatchBlockStatement, msg: diag.matchBlockStatement(keyword), errs: errs)
+			return
+		end 'block'
+		if ms.tree().kindOf(action) == ast.NodeKind.tryStmt 'tryBlock'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: action), code: diag.errMatchBlockStatement, msg: diag.matchTryBlockForm(), errs: errs)
+			return
+		end 'tryBlock'
+		let handler = blockHandlerOf(ms.tree(), action: action)
+		if handler != 0 'otherwiseBlock'
+			checkFail(c.modID, off: ms.tree().labelStart(ast.handlerBlockLabelRef(ms.tree(), id: handler)), code: diag.errMatchBlockStatement, msg: diag.matchOtherwiseBlockForm(), errs: errs)
+			return
+		end 'otherwiseBlock'
+		let outerArm = c.armAction
+		c.armAction = action
+		checkStmt(c, p: p, ms: ms, s: action, errs: errs)
+		c.armAction = outerArm
+		return
+	end 'then'
+	if form == ast.ArmKind.armGives 'gives'
+		if not isExpr 'inStatement'
+			checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "an arm of a match statement uses 'then'", errs: errs)
+			return
+		end 'inStatement'
+		joinArm(c, p: p, ms: ms, value: value, expect: expect, state: state, errs: errs)
+		return
+	end 'gives'
+	_ = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+end 'checkArm'
+
+// blockStatementKeyword is the word that opens a statement that holds a block, or "" for one that does not.
+// blockHandlerOf is the block handler of the try expression that an arm's statement is, or none.
+function blockHandlerOf(tree ast.Tree, action ast.NodeID) returns ast.NodeID
+	if tree.kindOf(action) != ast.NodeKind.exprStmt then return 0
+	let e = ast.exprStmtE(tree, id: action)
+	if tree.kindOf(e) != ast.NodeKind.tryExpr then return 0
+	return ast.tryExprHandler(tree, id: e)
+end 'blockHandlerOf'
+
+function blockStatementKeyword(kind ast.NodeKind) returns String
+	if kind == ast.NodeKind.ifStmt or kind == ast.NodeKind.ifTryStmt then return "if"
+	if kind == ast.NodeKind.whileStmt then return "while"
+	if kind == ast.NodeKind.forStmt then return "for"
+	if kind == ast.NodeKind.matchStmt then return "match"
+	return ""
+end 'blockStatementKeyword'
+
+// joinArm types the value an arm gives and joins its type with the types of the arms before it.
+function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
+	let given = checkExpecting(c, p: p, ms: ms, e: value, want: expect, errs: errs)
+	let t = expectedInterface(c, p: p, ms: ms, node: value, t: given, expect: expect, errs: errs)
+	if t == ast.noType then return
+	if refusesJoinedBrand(c, p: p, ms: ms, joined: state.brand, value: value, clash: Clash.arms, off: state.at, errs: errs) 'brands'
+		state.clashed = true
+		return
+	end 'brands'
+	if state.brand == ast.noBrand then state.brand = brandOf(c, p: p, ms: ms, e: value)
+	if state.result == ast.noType 'first'
+		state.result = t
+		return
+	end 'first'
+	let before = state.result
+	let joined = joinTypes(c, p: p, ms: ms, off: state.at, clash: Clash.arms, a: before, b: t, errs: errs)
+	if joined != ast.noType 'joined'
+		state.result = joined
+		return
+	end 'joined'
+	state.clashed = true
+end 'joinArm'
+
+// expectedInterface is the type of the value node, of type t, that an arm or a branch gives where the interface expect is
+// needed: the value is put in a box of the interface there, so that arms giving different conformers join, as maxon's do,
+// and noType where it cannot be. Anywhere else it is t.
+function expectedInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if t == ast.noType or expect == ast.noType or t == expect or ast.typeKind(ms.types, reads: p.types, t: expect) != ast.TypeKind.interfaceTy or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'other'
+		return t
+	end 'other'
+	if not coerce(c, p: p, ms: ms, node: node, at: offsetOf(c, p: p, ms: ms, node: node), src: t, target: expect, wrong: Mismatch.expectedGot, errs: errs) 'refused'
+		return ast.noType
+	end 'refused'
+	return expect
+end 'expectedInterface'
+
+// matchEndOffset is where maxon reports a match that does not cover its subject: the 'end' that closes it.
+function matchEndOffset(c Checker, p ast.Project, ms ast.ModuleState, core ast.NodeID) returns diag.U32
+	let endNode = ast.matchCoreEnd(ms.tree(), id: core)
+	if endNode == 0 then return offsetOf(c, p: p, ms: ms, node: core)
+	return ms.tree().endKeywordStart(endNode)
+end 'matchEndOffset'
+
+// checkExhaustive refuses a match that no default ends and that leaves a case of its subject out.
+function checkExhaustive(c Checker, p ast.Project, ms ast.ModuleState, core ast.NodeID, st ast.TypeID, isExpr bool, state MatchState, mutates errs diag.ErrorList)
+	if state.hasDefault then return
+	let off = matchEndOffset(c, p: p, ms: ms, core: core)
+	if hasCases(p, ms: ms, t: st) 'cases'
+		let orig = ast.originOf(ms.types, reads: p.types, t: st)
+		if state.seen.count() < ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'missing'
+			var word = unionWord
+			if kindOfType(p, ms: ms, t: st) == ast.TypeKind.enumTy then word = enumWord
+			let missing = missingCases(p, ms: ms, orig: orig, state: state, separator: ", ")
+			checkFailFixed(c.modID, off: off, code: diag.errMatchNotExhaustive, msg: diag.enumMatchNotExhaustive(word, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, missing: missing), fix: trappedCasesFix(p, ms: ms, core: core, orig: orig, state: state, isExpr: isExpr), errs: errs)
+		end 'missing'
+		return
+	end 'cases'
+	let leavesBoolOut = st == p.builtins.boolTy and not (state.sawTrue and state.sawFalse)
+	if leavesBoolOut or ast.isIntType(ms.types, reads: p.types, t: st) or st == p.builtins.stringTy or st == p.builtins.characterTy 'values'
+		var subject = "match"
+		if isExpr then subject = "match expression"
+		checkFail(c.modID, off: off, code: diag.errMatchNotExhaustive, msg: diag.matchNotExhaustive(subject), errs: errs)
+	end 'values'
+end 'checkExhaustive'
+
+// missingCases lists the cases of a declaration that no arm matches, each after the one before and separator.
+function missingCases(p ast.Project, ms ast.ModuleState, orig ast.TypeID, state MatchState, separator String) returns String
+	var buf = ByteArray.create(0)
+	var first = true
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'each'
+		if not state.seen.has(i) 'unmatched'
+			if not first then buf.append(separator.toByteArray())
+			buf.append(ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(i).name.toByteArray())
+			first = false
+		end 'unmatched'
+	end 'each'
+	return String.from(buf)
+end 'missingCases'
+
+// trappedCasesFix is the change for a match on an ArithmeticError that leaves out only the cases that maxon traps on rather
+// than throws, an overflow and a negative shift (its error is a division by zero alone): an arm of them that panics, as
+// maxon's trap ends the program.
+function trappedCasesFix(p ast.Project, ms ast.ModuleState, core ast.NodeID, orig ast.TypeID, state MatchState, isExpr bool) returns diag.Fix
+	if orig != ast.originOf(ms.types, reads: p.types, t: p.builtins.arithmeticErrorTy) then return diag.Fix.none()
+	if not state.seen.has(ast.errorDivisionByZero) then return diag.Fix.none()
+	var names = ast.StringList.create(0)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'each'
+		if not state.seen.has(i) then names.push(ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(i).name.clone())
+	end 'each'
+	return panicArmFix(ms.tree(), core: core, cases: names, isExpr: isExpr)
+end 'trappedCasesFix'
+
+function checkPattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, owned bool, altCount Count, mutates state MatchState, mutates errs diag.ErrorList)
+	let form = ast.patternForm(ms.tree(), id: pattern)
+	if form == ast.PatternKind.patCase 'case'
+		checkCasePattern(c, p: p, ms: ms, pattern: pattern, st: st, owned: owned, altCount: altCount, state: state, errs: errs)
+		return
+	end 'case'
+	// A pattern of values binds nothing, and the lowering finds that in its entry as it does a case's bindings.
+	c.typing.patterns.insert(pattern as Count, value: ast.PatternInfo.makeValue(form))
+	if form == ast.PatternKind.patLiteral 'literal'
+		checkLiteralPattern(c, p: p, ms: ms, pattern: pattern, st: st, state: state, errs: errs)
+		return
+	end 'literal'
+	checkRangePattern(c, p: p, ms: ms, pattern: pattern, st: st, errs: errs)
+end 'checkPattern'
+
+function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, owned bool, altCount Count, mutates state MatchState, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: pattern)
+	let qualifier = ast.patternCaseName(ms.tree(), id: pattern).clone()
+	let member = ast.patternMember(ms.tree(), id: pattern).clone()
+	var caseName = qualifier.clone()
+	if member != "" 'qualified'
+		caseName = member.clone()
+		if not state.refusedQualified 'first'
+			state.refusedQualified = true
+			checkFail(c.modID, off: off, code: diag.errMatchQualifiedCaseName, msg: diag.matchQualifiedCaseName(member, qualified: "{qualifier}.{member}"), errs: errs)
+		end 'first'
+	end 'qualified'
+	if not hasCases(p, ms: ms, t: st) 'notCases'
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "a case pattern needs an enum or union subject, found {nameOfType(p, ms: ms, t: st)}", errs: errs)
+		return
+	end 'notCases'
+	let isEnum = kindOfType(p, ms: ms, t: st) == ast.TypeKind.enumTy
+	var word = unionWord
+	if isEnum then word = enumWord
+	let orig = ast.originOf(ms.types, reads: p.types, t: st)
+	var caseIdx = 0 as Count
+	let found = ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(caseName)
+	if not found.isSome() 'unknown'
+		reportUnknownCase(c, off: off, word: word, caseName: caseName, errs: errs)
+		return
+	end 'unknown'
+	match consumes found 'index'
+		some(i) then caseIdx = i
+		none then break
+	end 'index'
+	var locals = ast.LocalIDList.create(0)
+	if ast.patternHasBindings(ms.tree(), id: pattern) 'binds'
+		if not bindCase(c, p: p, ms: ms, pattern: pattern, st: st, caseIdx: caseIdx, owned: owned, altCount: altCount, locals: locals, errs: errs) 'bad'
+			return
+		end 'bad'
+	end 'binds'
+	if state.seen.has(caseIdx) 'twice'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "case '{caseName}' is matched twice", errs: errs)
+		return
+	end 'twice'
+	state.seen.insert(caseIdx, value: true)
+	c.typing.patterns.insert(pattern as Count, value: ast.PatternInfo.makeCase(caseIdx, bindings: locals))
+end 'checkCasePattern'
+
+function reportUnknownCase(c Checker, off diag.U32, word String, caseName String, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: off, code: diag.errEnumUnknownCase, msg: diag.enumUnknownCase(word, caseName: caseName), errs: errs)
+end 'reportUnknownCase'
+
+// bindCase declares the locals that a pattern binds to the payload of a case of a union, and refuses bindings for an
+// enum's.
+function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, caseIdx Count, owned bool, altCount Count, mutates locals ast.LocalIDList, mutates errs diag.ErrorList) returns bool
+	let off = offsetOf(c, p: p, ms: ms, node: pattern)
+	let caseName = ast.patternCaseName(ms.tree(), id: pattern).clone()
+	let bindingsRef = ast.patternBindingsRef(ms.tree(), id: pattern)
+	let bindingCount = ms.tree().listLen(bindingsRef)
+	let orig = ast.originOf(ms.types, reads: p.types, t: st)
+	var payloadCount = 0 as Count
+	if kindOfType(p, ms: ms, t: st) == ast.TypeKind.unionTy 'union'
+		payloadCount = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIdx).payload.count()
+	end 'union'
+	if bindingCount != payloadCount 'count'
+		var cause = diag.ErrorCause.none
+		if orig == p.builtins.sendErrorTy or orig == p.builtins.sendBusyErrorTy or orig == p.builtins.subprocessErrorTy 'builtin'
+			cause = diag.ErrorCause.payloadOfBuiltinError
+		end 'builtin'
+		checkFailCaused(c.modID, off: off, code: diag.errEnumWrongBindingCount, msg: diag.enumWrongBindingCount(caseName, expected: "{payloadCount}", got: "{bindingCount}"), cause: cause, errs: errs)
+		return false
+	end 'count'
+	if altCount > 1 'alternatives'
+		checkFail(c.modID, off: off, code: diag.errMatchArmPayloadBindingConflict, msg: "an arm that binds a payload covers exactly one case, since on another case's path it would read a value no pattern bound; give each case an arm of its own", errs: errs)
+	end 'alternatives'
+	for i in 0 upto payloadCount 'payload'
+		let bindingName = ms.tree().nameAt(ms.tree().listAt(bindingsRef, index: i)).clone()
+		if bindingName == "_" 'ignored'
+			locals.push(ast.noLocal)
+			continue 'payload'
+		end 'ignored'
+		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: st, caseIndex: caseIdx, index: i)
+		let id = declareLocal(c, p: p, ms: ms, name: bindingName, t: payloadTy, isVar: false, definedAt: 0 as ast.NodeID, off: off, errs: errs)
+		if id == ast.noLocal then return false
+		(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).projected = ast.isManagedType(ms.types, reads: p.types, t: payloadTy) and not owned
+		if ast.mayCarryBrand(p.types, t: payloadTy) 'branded'
+			(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).brand = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: st)).caseAt(caseIdx).payloadAt(i).brand
+		end 'branded'
+		locals.push(id)
+	end 'payload'
+	return true
+end 'bindCase'
+
+function checkLiteralPattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
+	let value = ast.patternValue(ms.tree(), id: pattern)
+	let off = exprOffset(c, p: p, ms: ms, node: value)
+	let checked = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+	if checked == ast.noType then return
+	let t = integerized(c, p: p, ms: ms, e: value, t: checked, other: st)
+	let valueKind = ms.tree().kindOf(value)
+	if valueKind == ast.NodeKind.charLit and st == p.builtins.characterTy then return
+	if valueKind == ast.NodeKind.boolLit and st == p.builtins.boolTy 'bool'
+		recordBoolPattern(c, p: p, ms: ms, pattern: pattern, value: value, state: state, errs: errs)
+		return
+	end 'bool'
+	if valueKind == ast.NodeKind.strLit and st == p.builtins.stringTy and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: value)) 'string'
+		return
+	end 'string'
+	if isConstInt(p, ms: ms, t: t) and ast.isIntType(ms.types, reads: p.types, t: st) 'integer'
+		var expected = st
+		if isConstInt(p, ms: ms, t: st) then expected = p.builtins.anon64Ty
+		_ = coerce(c, p: p, ms: ms, node: value, at: exprOffset(c, p: p, ms: ms, node: value), src: t, target: expected, wrong: Mismatch.expectedGot, errs: errs)
+		return
+	end 'integer'
+	checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(clashName(p, ms: ms, t: t, other: st), scrutinee: clashName(p, ms: ms, t: st, other: t)), errs: errs)
+end 'checkLiteralPattern'
+
+function recordBoolPattern(mutates c Checker, p ast.Project, ms ast.ModuleState, pattern ast.NodeID, value ast.NodeID, mutates state MatchState, mutates errs diag.ErrorList)
+	let isTrue = ast.boolLitValue(ms.tree(), id: value)
+	var seenAlready = state.sawFalse
+	var word = "False"
+	if isTrue 'truth'
+		seenAlready = state.sawTrue
+		word = "True"
+	end 'truth'
+	if seenAlready 'twice'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: pattern), code: diag.errDuplicateDefinition, msg: "'{word}' is matched twice", errs: errs)
+		return
+	end 'twice'
+	if isTrue 'markTrue'
+		state.sawTrue = true
+	end 'markTrue' else 'markFalse'
+		state.sawFalse = true
+	end 'markFalse'
+end 'recordBoolPattern'
+
+function checkRangePattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: pattern)
+	let lowNode = ast.patternValue(ms.tree(), id: pattern)
+	let highNode = ast.patternHigh(ms.tree(), id: pattern)
+	let lo = checkRangeBound(c, p: p, ms: ms, node: lowNode, st: st, errs: errs)
+	if lo == ast.noType then return
+	let hi = checkRangeBound(c, p: p, ms: ms, node: highNode, st: st, errs: errs)
+	if hi == ast.noType then return
+	let closed = lowNode != 0 and highNode != 0
+	if closed and st == p.builtins.characterTy and ms.tree().kindOf(lowNode) == ast.NodeKind.charLit and ms.tree().kindOf(highNode) == ast.NodeKind.charLit 'characters'
+		return
+	end 'characters'
+	let boundsAreInts = (lowNode == 0 or isConstInt(p, ms: ms, t: lo)) and (highNode == 0 or isConstInt(p, ms: ms, t: hi))
+	if not ast.isIntType(ms.types, reads: p.types, t: st) or not boundsAreInts 'notInts'
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "a range pattern needs integer bounds and an integer subject", errs: errs)
+		return
+	end 'notInts'
+end 'checkRangePattern'
+
+// checkRangeBound types one bound of a range pattern; an open one, maxon's `min` or `max`, is the subject type's own bound.
+function checkRangeBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, st ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if node == 0 then return st
+	let checked = checkExpr(c, p: p, ms: ms, e: node, errs: errs)
+	if checked == ast.noType then return ast.noType
+	return integerized(c, p: p, ms: ms, e: node, t: checked, other: st)
+end 'checkRangeBound'

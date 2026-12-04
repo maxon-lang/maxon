@@ -1,0 +1,400 @@
+// The syntax of a URL (RFC 3986): its parse into parts, its hosts and its percent-encoding, which `URL` and `FilePath`'s
+// file URLs share, with no type of either.
+
+/// What a URL's syntax refuses: the url module throws each as the URLError of its name (url.urlErrorOf).
+export enum UrlSyntaxError implements Error
+	invalidScheme
+	invalidHost
+	invalidPort
+	invalidEncoding
+	emptyInput
+	invalidPath
+end 'UrlSyntaxError'
+
+/// The parts of a URL as `parse` reads them from its text, each with whether the text holds it.
+export type UrlParts
+	export let scheme as String
+	export let path as String
+	export let userinfo as String
+	export let host as String
+	export let port as NetworkPort
+	export let query as String
+	export let fragment as String
+	export let hasHost as bool
+	export let hasUserinfo as bool
+	export let hasPort as bool
+	export let hasQuery as bool
+	export let hasFragment as bool
+
+	static function make(scheme String, path String, userinfo String, host String, port NetworkPort, query String, fragment String, hasHost bool, hasUserinfo bool, hasPort bool, hasQuery bool, hasFragment bool) returns UrlParts
+		return UrlParts{scheme: scheme.clone(), path: path.clone(), userinfo: userinfo.clone(), host: host.clone(), port: port, query: query.clone(), fragment: fragment.clone(), hasHost: hasHost, hasUserinfo: hasUserinfo, hasPort: hasPort, hasQuery: hasQuery, hasFragment: hasFragment}
+	end 'make'
+end 'UrlParts'
+
+/// The parts of the URL that `input` spells, with the whitespace and newlines at either end left out: `URL.parse`'s reading.
+export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
+	// 1. Trim whitespace
+	let trimmed = generalcategory.trimmedOfWhitespaceAndNewlines(input)
+	// 2. Empty check
+	if trimmed.isEmpty() then throw UrlSyntaxError.emptyInput
+	// 3. Validate percent-encoding
+	try urlValidatePercentEncoding(trimmed)
+	let len = trimmed.byteLength()
+	var pos = 0 as BytePos
+	// Result fields
+	var scheme = ""
+	var path = ""
+	var userinfo = ""
+	var host = ""
+	var portNum = 0 as NetworkPort
+	var query = ""
+	var fragment = ""
+	var hasHost = false
+	var hasUserinfo = false
+	var hasPort = false
+	var hasQuery = false
+	var hasFragment = false
+	// 4. Extract scheme
+	// For the slices alone; the scans read `trimmed` directly. Asked once per parse rather than once
+	// per cut, because asking a string for its bytes allocates and copies.
+	let urlBytes = trimmed.addressableBytes()
+	// First byte: if it's ':', that's invalid (://missing-scheme)
+	let firstByte = trimmed.byteAtOrPanic(0)
+	if urlByteIsOneOf(firstByte, bytes: SchemeColon) then throw UrlSyntaxError.invalidScheme
+	// A scheme's ':' comes before the first '/', '?' or '#'.
+	let schemeLimit = urlFirstOfBytes(trimmed, from: 0, until: len as BytePos, bytes: AuthorityEndBytes)
+	let colonPos = urlFirstOfBytes(trimmed, from: 0, until: schemeLimit, bytes: SchemeColon)
+	let foundColon = colonPos < schemeLimit
+	if foundColon and colonPos > 0 'hasScheme'
+		// Validate scheme: first char must be alpha
+		if not urlIsAlpha(firstByte) then throw UrlSyntaxError.invalidScheme
+		// Remaining chars must be valid scheme chars
+		var vi = 1 as BytePos
+		while vi < colonPos 'validateScheme'
+			if not urlIsSchemeChar(trimmed.byteAtOrPanic(vi as Count)) then throw UrlSyntaxError.invalidScheme
+			vi = vi + 1
+		end 'validateScheme'
+		// Extract and lowercase the scheme
+		let schemeSlice = try urlBytes.slice(0, colonPos) otherwise panic("URL.parse: scheme slice — colonPos from scan, always <= len")
+		let rawScheme = String.init(schemeSlice)
+		scheme = rawScheme.toLower()
+		pos = try colonPos + 1 otherwise panic("out of range")
+	end 'hasScheme'
+	// 5. Check for authority ("//")
+	if (try pos + 1 otherwise panic("out of range")) < len 'checkAuth'
+		if trimmed.byteAtOrPanic(pos as Count) == UrlSlashByte 'slash1'
+			if trimmed.byteAtOrPanic(try pos + 1 otherwise panic("out of range")) == UrlSlashByte 'slash2'
+				pos = try pos + 2 otherwise panic("out of range")
+				hasHost = true
+				// Find end of authority: first '/', '?', '#', or end
+				let authEnd = urlFirstOfBytes(trimmed, from: pos, until: len as BytePos, bytes: AuthorityEndBytes)
+				// Parse authority from pos to authEnd
+				var authStart = pos
+				// Check for userinfo: scan for '@'
+				let atPos = urlFirstOfBytes(trimmed, from: authStart, until: authEnd, bytes: UserinfoEndBytes)
+				if atPos < authEnd 'hasUserinfo'
+					hasUserinfo = true
+					let uiSlice = try urlBytes.slice(authStart, atPos) otherwise panic("URL.parse: userinfo slice — atPos from scan, always valid")
+					userinfo = String.init(uiSlice)
+					authStart = atPos + 1
+				end 'hasUserinfo'
+				if authStart < authEnd 'hasHostChars'
+					let hostPortSlice = try urlBytes.slice(authStart, authEnd) otherwise panic("URL.parse: host slice — authStart and authEnd from scan, always valid")
+					let authority = try urlHostAuthorityOf(String.init(hostPortSlice))
+					host = authority.host
+					hasPort = authority.hasPort
+					portNum = authority.port
+				end 'hasHostChars'
+				pos = authEnd
+			end 'slash2'
+		end 'slash1'
+	end 'checkAuth'
+	// 6. Parse path: collect until '?', '#', or end
+	let pathStart = pos
+	pos = urlFirstOfBytes(trimmed, from: pos, until: len as BytePos, bytes: PathEndBytes)
+	if pos > pathStart 'hasPath'
+		let pathSlice = try urlBytes.slice(pathStart, pos) otherwise panic("URL.parse: path slice — pathStart and pos within len")
+		path = String.init(pathSlice)
+	end 'hasPath'
+	// 7. Parse query
+	if pos < len 'checkQuery'
+		if trimmed.byteAtOrPanic(pos as Count) == QueryMarkByte 'questionMark'
+			hasQuery = true
+			pos = pos + 1
+			let queryStart = pos
+			pos = urlFirstOfBytes(trimmed, from: pos, until: len as BytePos, bytes: QueryEndBytes)
+			let querySlice = try urlBytes.slice(queryStart, pos) otherwise panic("URL.parse: query slice — queryStart and pos within len")
+			query = String.init(querySlice)
+		end 'questionMark'
+	end 'checkQuery'
+	// 8. Parse fragment
+	if pos < len 'checkFragment'
+		if trimmed.byteAtOrPanic(pos as Count) == FragmentMarkByte 'hashMark'
+			hasFragment = true
+			pos = pos + 1
+			let fragSlice = try urlBytes.slice(pos, len) otherwise panic("URL.parse: fragment slice — pos within len")
+			fragment = String.init(fragSlice)
+		end 'hashMark'
+	end 'checkFragment'
+	return UrlParts.make(scheme, path: path, userinfo: userinfo, host: host, port: portNum, query: query, fragment: fragment, hasHost: hasHost, hasUserinfo: hasUserinfo, hasPort: hasPort, hasQuery: hasQuery, hasFragment: hasFragment)
+end 'urlPartsOf'
+
+/// The bytes that `encoded` spells with each percent escape decoded, for text that `urlPartsOf` gave, which refuses a malformed
+/// escape.
+export function urlPercentDecoded(encoded String) returns String
+	var decoded = ByteArray.create(0)
+	let length = encoded.byteLength()
+	var at = 0 as BytePos
+	while at < length 'eachByte'
+		let b = encoded.byteAtOrPanic(at as Count)
+		if b != UrlPercentByte 'aLiteralByte'
+			decoded.push(b)
+			at = at + 1
+			continue
+		end 'aLiteralByte'
+		decoded.push(((urlEscapeDigitAt(encoded, at: at + 1) * PercentEscapeRadix) + urlEscapeDigitAt(encoded, at: at + 2)) as Byte)
+		at = at + UrlPercentTripletBytes
+	end 'eachByte'
+	return String.from(decoded)
+end 'urlPercentDecoded'
+
+let PercentEscapeRadix = 16
+
+function urlEscapeDigitAt(encoded String, at BytePos) returns UrlHexDigitValue
+	match urlHexDigitOf(encoded.byteAtOrPanic(at as Count)) 'reading'
+		value(digit) then return digit
+		notAHexDigit then panic("urlPercentDecoded: byte {at} of '{encoded}' is not a hex digit, and urlPartsOf refuses a malformed escape before any text reaches here")
+	end 'reading'
+end 'urlEscapeDigitAt'
+
+typealias Ipv6WordCount = int(0 to 9)
+
+let MaxPortNumber = 65535
+
+export let AuthorityEndBytes = "/?#"
+
+let PathEndBytes = "?#"
+
+let QueryEndBytes = "#"
+
+let UserinfoEndBytes = "@"
+
+let SchemeColon = ":"
+
+let QueryMarkByte = 63
+
+let FragmentMarkByte = 35
+
+let PortSeparator = ":"
+
+let IpLiteralOpen = "["
+
+let IpLiteralClose = "]"
+
+let IpLiteralDelimiterBytes = 1
+
+let QueryMark = "?"
+
+let FutureVersionLower = 118
+
+let FutureVersionUpper = 86
+
+let FutureVersionSeparator = "."
+
+let NoExtraBytes = ""
+
+let PathExtraBytes = ":@/"
+
+let QueryExtraBytes = ":@/?"
+
+let FutureExtraBytes = ":"
+
+let UnreservedMarkBytes = "-._~"
+
+let SubDelimBytes = "!$&'()*+,;="
+
+let Ipv6Compression = "::"
+
+let Ipv6GroupSeparator = ":"
+
+let Ipv6FullWords = 8
+
+let Ipv6CompressedMaxWords = 7
+
+let Ipv6MaxGroupDigits = 4
+
+let Ipv6WordsPerEmbeddedIpv4 = 2
+
+let Ipv4OctetSeparator = "."
+
+let Ipv4Octets = 4
+
+let Ipv4MaxOctet = 255
+
+export type URLHostAuthority
+	export let host as String
+	export let port as NetworkPort
+	export let hasPort as bool
+
+	export static function create(host String, port NetworkPort, hasPort bool) returns URLHostAuthority
+		return URLHostAuthority{host: host.clone(), port: port, hasPort: hasPort}
+	end 'create'
+end 'URLHostAuthority'
+
+export type URLOriginForm
+	export let path as String
+	export let query as String
+	export let hasQuery as bool
+
+	export static function create(path String, query String, hasQuery bool) returns URLOriginForm
+		return URLOriginForm{path: path.clone(), query: query.clone(), hasQuery: hasQuery}
+	end 'create'
+end 'URLOriginForm'
+
+export function urlHostAuthorityOf(authority String) returns URLHostAuthority throws UrlSyntaxError
+	if authority.isEmpty() then throw UrlSyntaxError.invalidHost
+	let hostEnd = try urlHostEndOf(authority)
+	let host = authority.slice(authority.startIndex(), endIndex: hostEnd).clone()
+	if hostEnd.bytePos() == authority.byteLength() then return URLHostAuthority.create(host, port: 0, hasPort: false)
+	let portStart = try authority.indexAfter(hostEnd) otherwise panic("urlHostAuthorityOf: a host ending before the authority's end has a character after it")
+	if not authority.slice(hostEnd, endIndex: portStart).equals(PortSeparator) then throw UrlSyntaxError.invalidHost
+	if portStart.bytePos() == authority.byteLength() then return URLHostAuthority.create(host, port: 0, hasPort: false)
+	return URLHostAuthority.create(host, port: try urlPortOf(authority, from: portStart.bytePos() as BytePos), hasPort: true)
+end 'urlHostAuthorityOf'
+
+export function urlBareHost(spelled String) returns String
+	if not spelled.startsWith(IpLiteralOpen) then return spelled.clone()
+	return urlByteRange(spelled, from: IpLiteralDelimiterBytes, until: try spelled.byteLength() - IpLiteralDelimiterBytes otherwise panic("out of range"))
+end 'urlBareHost'
+
+function urlHostEndOf(authority String) returns StringIndex throws UrlSyntaxError
+	if authority.startsWith(IpLiteralOpen) 'ipLiteral'
+		let close = try authority.findFirst(IpLiteralClose) otherwise throw UrlSyntaxError.invalidHost
+		let inside = try authority.indexAfter(authority.startIndex()) otherwise panic("urlHostEndOf: an authority that opens with `[` has a character after it")
+		try urlRequireIpLiteral(authority.slice(inside, endIndex: close))
+		return try authority.indexAfter(close) otherwise panic("urlHostEndOf: a `]` the search found has an index after it")
+	end 'ipLiteral'
+	let hostEnd = try authority.findFirst(PortSeparator) otherwise authority.endIndex()
+	if hostEnd.bytePos() == 0 then throw UrlSyntaxError.invalidHost
+	try urlRequireComponent(authority, from: 0, until: hostEnd.bytePos() as BytePos, extra: NoExtraBytes) otherwise throw UrlSyntaxError.invalidHost
+	return hostEnd
+end 'urlHostEndOf'
+
+function urlRequireIpLiteral(inside String) throws UrlSyntaxError
+	if inside.isEmpty() then throw UrlSyntaxError.invalidHost
+	let first = inside.byteAtOrPanic(0)
+	if first == FutureVersionLower or first == FutureVersionUpper 'future'
+		try urlRequireIpFuture(inside)
+		return
+	end 'future'
+	if not urlIsIpv6Address(inside) then throw UrlSyntaxError.invalidHost
+end 'urlRequireIpLiteral'
+
+function urlRequireIpFuture(inside String) throws UrlSyntaxError
+	let separator = try inside.findFirst(FutureVersionSeparator) otherwise throw UrlSyntaxError.invalidHost
+	let separatorAt = separator.bytePos()
+	let len = inside.byteLength()
+	if separatorAt < 2 or (try separatorAt + 1 otherwise panic("out of range")) == len then throw UrlSyntaxError.invalidHost
+	for pos in 1 upto separatorAt 'eachVersionDigit'
+		if not urlIsHexDigit(inside.byteAtOrPanic(pos)) then throw UrlSyntaxError.invalidHost
+	end 'eachVersionDigit'
+	for pos in try separatorAt + 1 otherwise panic("out of range") upto len 'eachAddressByte'
+		if not urlIsComponentByte(inside.byteAtOrPanic(pos), extra: FutureExtraBytes) then throw UrlSyntaxError.invalidHost
+	end 'eachAddressByte'
+end 'urlRequireIpFuture'
+
+function urlIsIpv6Address(text String) returns bool
+	let halves = text.split(Ipv6Compression)
+	if halves.count() > 2 then return false
+	let compressed = halves.count() == 2
+	let left = try halves.get(0) otherwise panic("urlIsIpv6Address: a split answers at least one part")
+	let right = try halves.get(1) otherwise ""
+	let leftWords = try urlIpv6WordsOf(left, endsTheAddress: not compressed) otherwise return false
+	let rightWords = try urlIpv6WordsOf(right, endsTheAddress: compressed) otherwise return false
+	let words = leftWords + rightWords
+	return words <= Ipv6CompressedMaxWords if compressed else words == Ipv6FullWords
+end 'urlIsIpv6Address'
+
+function urlIpv6WordsOf(half String, endsTheAddress bool) returns Ipv6WordCount throws UrlSyntaxError
+	if half.isEmpty() then return 0
+	let groups = half.split(Ipv6GroupSeparator)
+	if groups.count() > Ipv6FullWords then throw UrlSyntaxError.invalidHost
+	var words = 0 as Ipv6WordCount
+	for (iter, group) in groups.enumerated() 'eachGroup'
+		if endsTheAddress and (try iter + 1 otherwise panic("out of range")) == groups.count() and urlIsIpv4Address(group) 'embeddedIpv4'
+			words = try words + Ipv6WordsPerEmbeddedIpv4 otherwise panic("out of range")
+			continue
+		end 'embeddedIpv4'
+		if group.isEmpty() or group.byteLength() > Ipv6MaxGroupDigits then throw UrlSyntaxError.invalidHost
+		for b in group.bytes() 'eachDigit'
+			if not urlIsHexDigit(b) then throw UrlSyntaxError.invalidHost
+		end 'eachDigit'
+		words = try words + 1 otherwise panic("out of range")
+	end 'eachGroup'
+	return words
+end 'urlIpv6WordsOf'
+
+function urlIsIpv4Address(text String) returns bool
+	let octets = text.split(Ipv4OctetSeparator)
+	if octets.count() != Ipv4Octets then return false
+	for octet in octets 'eachOctet'
+		if not urlIsDecOctet(octet) then return false
+	end 'eachOctet'
+	return true
+end 'urlIsIpv4Address'
+
+function urlIsDecOctet(octet String) returns bool
+	let len = octet.byteLength()
+	if len > 1 and octet.byteAtOrPanic(0) == UrlDecimalZeroByte then return false
+	return match urlDecimalWithin(octet, from: 0, until: len as BytePos, bound: Ipv4MaxOctet) 'octet'
+		value gives true
+		notADecimal or
+		aboveTheBound gives false
+	end 'octet'
+end 'urlIsDecOctet'
+
+function urlPortOf(authority String, from BytePos) returns NetworkPort throws UrlSyntaxError
+	match urlDecimalWithin(authority, from: from, until: authority.byteLength() as BytePos, bound: MaxPortNumber as UrlDecimalBound) 'port'
+		value(number) then return try number as NetworkPort otherwise panic("out of range")
+		notADecimal or
+		aboveTheBound then throw UrlSyntaxError.invalidPort
+	end 'port'
+end 'urlPortOf'
+
+export function urlOriginFormOf(target String) returns URLOriginForm throws UrlSyntaxError
+	if not target.startsWith(UrlOriginFormRoot) then throw UrlSyntaxError.invalidPath
+	let len = target.byteLength()
+	if let mark = try target.findFirst(QueryMark) 'hasQuery'
+		let markAt = mark.bytePos()
+		try urlRequireComponent(target, from: 0, until: markAt as BytePos, extra: PathExtraBytes)
+		try urlRequireComponent(target, from: try markAt + 1 otherwise panic("out of range"), until: len as BytePos, extra: QueryExtraBytes)
+		let queryStart = try target.indexAfter(mark) otherwise panic("urlOriginFormOf: a `?` the search found has an index after it")
+		return URLOriginForm.create(target.slice(target.startIndex(), endIndex: mark), query: target.slice(queryStart, endIndex: target.endIndex()), hasQuery: true)
+	end 'hasQuery'
+	try urlRequireComponent(target, from: 0, until: len as BytePos, extra: PathExtraBytes)
+	return URLOriginForm.create(target, query: "", hasQuery: false)
+end 'urlOriginFormOf'
+
+function urlRequireComponent(text String, from BytePos, until BytePos, extra String) throws UrlSyntaxError
+	var pos = from
+	while pos < until 'scan'
+		let b = text.byteAtOrPanic(pos as Count)
+		if b == UrlPercentByte 'escape'
+			if not urlPercentTripletAt(text, at: pos, until: until) then throw UrlSyntaxError.invalidEncoding
+			pos = try pos + UrlPercentTripletBytes otherwise panic("out of range")
+			continue
+		end 'escape'
+		if not urlIsComponentByte(b, extra: extra) then throw UrlSyntaxError.invalidEncoding
+		pos = pos + 1
+	end 'scan'
+end 'urlRequireComponent'
+
+function urlIsComponentByte(b Byte, extra String) returns bool
+	return urlIsAlpha(b) or urlIsDigit(b) or urlByteIsOneOf(b, bytes: UnreservedMarkBytes) or urlByteIsOneOf(b, bytes: SubDelimBytes) or urlByteIsOneOf(b, bytes: extra)
+end 'urlIsComponentByte'
+
+function generalcategoryAnchor(anchored generalcategory.GeneralCategory)
+end 'generalcategoryAnchor'
+
+function stringAnchor(anchored string.GraphemeIndex)
+end 'stringAnchor'

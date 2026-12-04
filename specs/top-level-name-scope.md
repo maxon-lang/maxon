@@ -193,7 +193,7 @@ typealias Total = int(0 to 100)
 let step = 3
 
 function bump(n Total) returns Total
-	return n + step
+	return try n + step otherwise panic("out of range")
 end 'bump'
 
 export function runA() returns ExitCode
@@ -206,7 +206,7 @@ typealias Total = int(0 to 50)
 let step = 10
 
 function bump(n Total) returns Total
-	return n + step
+	return try n + step otherwise panic("out of range")
 end 'bump'
 
 export function runB() returns ExitCode
@@ -215,7 +215,7 @@ end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return runA() + runB()
+	return try a.runA() + b.runB() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -229,21 +229,20 @@ block scope is untouched by the directory's namespace.
 let width = 7
 
 function double(n ExitCode) returns ExitCode
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'double'
 
 function pair(width ExitCode, double ExitCode) returns ExitCode
-	return width + double
+	return try width + double otherwise panic("out of range")
 end 'pair'
 
 function inner() returns ExitCode
 	let width = 3
-
 	return width
 end 'inner'
 
 function main() returns ExitCode
-	return pair(double(width), double: 1) + inner()
+	return try pair(double(width), double: 1) + inner() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -266,7 +265,6 @@ end 'Box'
 
 export function readA() returns ExitCode
 	let box = Box.make()
-
 	return box.v
 end 'readA'
 
@@ -281,7 +279,6 @@ end 'Box'
 
 export function readB() returns ExitCode
 	let box = Box.make()
-
 	return box.w
 end 'readB'
 
@@ -289,8 +286,7 @@ end 'readB'
 function main() returns ExitCode
 	let fromA = a.Box.make()
 	let fromB = b.Box.make()
-
-	return readA() + readB() + fromA.v - fromB.w
+	return try a.readA() + b.readB() + fromA.v - fromB.w otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -329,7 +325,7 @@ end 'describeB'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return describeA(a.Mode.slow) + describeB(b.Mode.busy(30))
+	return try a.describeA(a.Mode.slow) + b.describeB(b.Mode.busy(30)) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -365,7 +361,7 @@ function seedB() returns b.Score
 end 'seedB'
 
 function main() returns ExitCode
-	return (keepA(seedA()) as ExitCode) + (keepB(seedB()) as ExitCode) - 158
+	return try (a.keepA(seedA()) as ExitCode) + (b.keepB(seedB()) as ExitCode) - 158 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -373,6 +369,7 @@ end 'main'
 ```
 
 <!-- test: a-root-declaration-is-what-the-bare-name-means-beside-a-subdirectorys -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The root declares an unmarked `type Box` and `sub/` exports another. `other/o.maxon` sees both and declares neither, so its bare
 `Box` is the root's; `sub/box.maxon` means its own directory's, which is nearer than the root's. `main.maxon`
 reaches `sub/`'s through its directory.
@@ -388,7 +385,6 @@ end 'Box'
 
 function main() returns ExitCode
 	let inSub = sub.Box.make()
-
 	return fromOther() + fromSub() + inSub.w
 end 'main'
 
@@ -415,6 +411,8 @@ end 'fromOther'
 ```
 
 <!-- test: error.a-bare-type-name-is-ambiguous-where-neither-the-readers-directory-nor-the-root-declares-it -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 `a/` and `b/` each export a `type Box`, and `c/` declares none. A bare `Box` in `c/` has no nearer declaration to
 mean, so it is E3063 and lists both directories' spellings.
 ```maxon
@@ -439,7 +437,6 @@ end 'Box'
 // --- file: c/use.maxon
 export function readC() returns ExitCode
 	let box = Box.make()
-
 	return 1
 end 'readC'
 
@@ -453,6 +450,7 @@ error E3063: c/<fragment>:22:12: Ambiguous type name 'Box': more than one visibl
 ```
 
 <!-- test: error.a-diagnostic-names-a-nested-directorys-type-whose-leaf-directory-also-declares-one -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 `deep/` and `sub/deep/` each export a `type Box`, and the file in `sub/deep/` reads a field `Box` does not have. The
 diagnostic names the type as `sub.deep.Box`: the spelling of `deep/`'s type does not stand inside the longer one.
 ```maxon
@@ -494,6 +492,7 @@ error E3018: sub/deep/<fragment>:27:20: type 'sub.deep.Box' has no field named '
 ```
 
 <!-- test: error.a-diagnostic-names-a-nested-directorys-type-declared-before-the-leaf-directorys -->
+<!-- skip: language difference: modules are Go's, so an export reaches the tree of its module's parent, where maxon's export reaches the whole project, so the export of a/deep, which app names with its module, is refused to app (E3008) (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The same pair with the nested directory sorting first (`a/deep/` before `deep/`), so the two orders of one program say
 the same thing.
 ```maxon

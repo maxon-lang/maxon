@@ -1,0 +1,453 @@
+// Copy elision: a copy whose value is only lent and then dropped is the value it copied, and a copy of what a field holds
+// that is dropped from the field right after is a move. Each copy of a string or a record is an allocation and a walk of
+// what it holds, and its drop a walk and a free, so a `let` bound to an element (`Array.get`) that is only compared, and
+// the `let old = field.clone()` that the field's assignment ends, cost no more than a borrow and a move.
+//
+// A lent copy goes where every path from it reaches its drop, through blocks that the path alone enters, and nothing on
+// the way can change or free what it copied: the copy is only read (by an operation that does not keep it, or by a runtime
+// entry that only reads), and between it and its drops there is no clobber (motion.maxon) and no drop but of a copy made
+// on the way, whose boxes are new. Then the copied value is alive and unchanged wherever the copy was, and is read in its
+// place.
+//
+// A copy of a field becomes the field's value where, later in the same block, the field is dropped and stored again, and
+// from the read of the field on nothing reads the field's value but to lend it and nothing changes memory but the stores
+// and drops of other fields of the same box, which own other values. The value then has one owner, the copy, and the
+// store fills the field.
+
+// maxLentWindow is the most instructions a lent copy's paths to its drops may hold, so the pass stays linear.
+let maxLentWindow = 256 as Count
+
+// maxDatumWindow is the most instructions a copy of a datum's paths to its drops may hold: they cross loops, whose bodies
+// the walk reads once each.
+let maxDatumWindow = 4096 as Count
+
+// noField is what fieldOf gives for an address that is not one of the base's fields.
+let noField = 0 as Count
+
+export type Copies
+	// elided is how many copies the pass removed, over every function it was given.
+	export var elided as Count
+	var editor as Editor
+	// By block: how many edges enter it. By register: how many times it is read, the instruction plus 1 that defines it,
+	// whether an elision already involved it, and the register it is read as.
+	var preds as Array with Count
+	var reads as Array with Count
+	var defAt as Array with Count
+	var involved as Array with bool
+	var repl as ir.RegList
+	var replaced as bool
+	// The walk of one copy: the stamp of each block it entered, the blocks left to walk with the instruction to start at,
+	// the drops of the copy it found and the copies made on the way.
+	var visited as Array with Count
+	var stamp as Count
+	var pendingBlock as Array with Count
+	var pendingFrom as Array with Count
+	var drops as Array with Count
+	var made as ir.RegList
+	var blockOf as Array with Count
+	var regs as ir.RegList
+	var successors as ir.SuccessorVisitor
+	// derived is the registers that a copy's insides were projected into, which projectionsOnlyRead follows.
+	var derived as ir.RegList
+
+	export static function new() returns Copies
+		return Copies{elided: 0, editor: Editor.new(), preds: Array.create(0), reads: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), derived: ir.RegList.create(0)}
+	end 'new'
+
+	// elide removes the copies of f that are lent or moved, and gives whether it removed any. f is in SSA form.
+	export function elide(mutates self, mutates f ir.IrFunction) returns bool
+		if not holdsCopy(f) then return false
+		self.count(f)
+		editor.begin(f)
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				if f.instrAt(k).op == ir.Opcode.opCopy and not editor.isRemoved(k) 'copy'
+					let c = regIndex(f.instrAt(k).dst)
+					let x = regIndex(ir.copySrc(f.instrAt(k)))
+					if not (try involved.get(c) otherwise panic("involved: index out of range")) and not (try involved.get(x) otherwise panic("involved: index out of range")) 'free'
+						if self.lent(f, k: k) or self.moved(f, k: k) or self.datumLent(f, k: k) 'gone'
+							editor.remove(k)
+							try repl.set(c, value: ir.regOf(x)) otherwise panic("repl: index out of range")
+							try involved.set(c, value: true) otherwise panic("involved: index out of range")
+							try involved.set(x, value: true) otherwise panic("involved: index out of range")
+							replaced = true
+							elided = plusOne(elided)
+						end 'gone'
+					end 'free'
+				end 'copy'
+			end 'instrs'
+		end 'blocks'
+		if not editor.changed then return false
+		if replaced 'rename'
+			for k in 0 upto f.instrs.count() 'instrs'
+				ir.renameInstrReads(f.instrs.get(k), args: f.args, names: repl)
+			end 'instrs'
+			for b in 0 upto f.blocks.count() 'terms'
+				ir.renameTermReads(f.blocks.get(b).term, args: f.args, cases: f.cases, names: repl)
+			end 'terms'
+			if f.keepsSpans then ir.renameBound(f, repl: repl)
+		end 'rename'
+		editor.finish(f)
+		return true
+	end 'elide'
+
+	// count finds how many edges enter each block, how many times each register is read and where it is defined.
+	function count(mutates self, f ir.IrFunction)
+		let blocks = f.blocks.count()
+		let nRegs = f.regs.count()
+		ir.resetCounts(preds, n: blocks)
+		ir.resetCounts(visited, n: blocks)
+		stamp = 0
+		ir.resetCounts(reads, n: nRegs)
+		ir.resetCounts(defAt, n: nRegs)
+		ir.resetFlags(involved, n: nRegs)
+		ir.resetCounts(blockOf, n: f.instrs.count())
+		repl.clear()
+		for r in 0 upto nRegs 'regs'
+			repl.push(ir.regOf(r))
+		end 'regs'
+		replaced = false
+		for b in 0 upto blocks 'blocks'
+			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				try blockOf.set(k, value: b) otherwise panic("blockOf: index out of range")
+				self.countReads(f, x: f.instrAt(k))
+				regs.clear()
+				ir.instrWrites(f.instrAt(k), out: regs)
+				for w in 0 upto regs.count() 'writes'
+					try defAt.set(regIndex(regs.get(w)), value: plusOne(k)) otherwise panic("defAt: index out of range")
+				end 'writes'
+				let fail = ir.failTarget(f.instrAt(k))
+				if fail != ir.noBlock 'fails'
+					let t = ir.blockIndex(fail)
+					try preds.set(t, value: plusOne(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
+				end 'fails'
+			end 'instrs'
+			regs.clear()
+			ir.termReads(f, t: f.blocks.get(b).term, out: regs)
+			for i in 0 upto regs.count() 'termReads'
+				let r = regIndex(regs.get(i))
+				try reads.set(r, value: plusOne(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
+			end 'termReads'
+			successors.clear()
+			ir.visitTerm(successors, f: f, t: f.blocks.get(b).term)
+			for e in 0 upto successors.out.count() 'edges'
+				let t = ir.blockIndex(successors.out.get(e))
+				try preds.set(t, value: plusOne(try preds.get(t) otherwise panic("preds: index out of range"))) otherwise panic("preds: index out of range")
+			end 'edges'
+		end 'blocks'
+	end 'count'
+
+	function countReads(mutates self, f ir.IrFunction, x ir.Instr)
+		regs.clear()
+		ir.instrReads(f, x: x, out: regs)
+		for i in 0 upto regs.count() 'reads'
+			let r = regIndex(regs.get(i))
+			try reads.set(r, value: plusOne(try reads.get(r) otherwise panic("reads: index out of range"))) otherwise panic("reads: index out of range")
+		end 'reads'
+	end 'countReads'
+
+	// readsOf is how many times the instruction x reads the register r.
+	function readsOf(mutates self, f ir.IrFunction, x ir.Instr, r Count) returns Count
+		regs.clear()
+		ir.instrReads(f, x: x, out: regs)
+		var n = 0 as Count
+		for i in 0 upto regs.count() 'reads'
+			if regIndex(regs.get(i)) == r then n = plusOne(n)
+		end 'reads'
+		return n
+	end 'readsOf'
+
+	// lent is whether the copy k is only lent and then dropped, with nothing on its paths to its drops that could change or
+	// free what it copied; where it is, its drops are removed.
+	function lent(mutates self, f ir.IrFunction, k Count) returns bool
+		let c = regIndex(f.instrAt(k).dst)
+		stamp = plusOne(stamp)
+		pendingBlock.clear()
+		pendingFrom.clear()
+		drops.clear()
+		made.clear()
+		try visited.set(try blockOf.get(k) otherwise panic("blockOf: index out of range"), value: stamp) otherwise panic("visited: index out of range")
+		pendingBlock.push(try blockOf.get(k) otherwise panic("blockOf: index out of range"))
+		pendingFrom.push(plusOne(k))
+		var seen = 0 as Count
+		var budget = maxLentWindow
+		while pendingBlock.count() > 0 'paths'
+			let b = pendingBlock.pop()
+			let from = try pendingFrom.pop() otherwise panic("opt: an empty walk")
+			var dropped = false
+			// A block that ends in a trap ends the program, so what it changes matters only to its own later reads.
+			let cold = f.blockAt(b).term.kind == ir.TermKind.termTrap
+			var spoiled = false
+			for j in from upto f.blockAt(b).endAt 'instrs'
+				if editor.isRemoved(j) then continue 'instrs'
+				if budget == 0 then return false
+				budget = budget - 1
+				let n = self.readsOf(f, x: f.instrAt(j), r: c)
+				if n > 0 'reads'
+					if f.instrAt(j).op == ir.Opcode.opDrop 'drop'
+						drops.push(j)
+						seen = try seen + n otherwise panic("opt: a count past memory")
+						dropped = true
+						break 'instrs'
+					end 'drop'
+					if spoiled or not lends(f.instrAt(j)) then return false
+					seen = try seen + n otherwise panic("opt: a count past memory")
+				end 'reads' else if not self.leavesAlone(f.instrAt(j)) 'changes'
+					if not cold then return false
+					spoiled = true
+				end 'changes'
+				if f.instrAt(j).op == ir.Opcode.opCopy then made.push(f.instrAt(j).dst)
+				let fail = ir.failTarget(f.instrAt(j))
+				if fail != ir.noBlock and not self.enter(f, t: ir.blockIndex(fail)) then return false
+			end 'instrs'
+			if not dropped 'onward'
+				regs.clear()
+				ir.termReads(f, t: f.blockAt(b).term, out: regs)
+				for i in 0 upto regs.count() 'termReads'
+					if regIndex(regs.get(i)) == c then return false
+				end 'termReads'
+				if f.blockAt(b).term.kind == ir.TermKind.termRet or f.blockAt(b).term.kind == ir.TermKind.termThrow 'leaves'
+					return false
+				end 'leaves'
+				successors.clear()
+				ir.visitTerm(successors, f: f, t: f.blockAt(b).term)
+				for e in 0 upto successors.out.count() 'edges'
+					if not self.enter(f, t: ir.blockIndex(successors.outAt(e))) then return false
+				end 'edges'
+			end 'onward'
+		end 'paths'
+		if seen != (try reads.get(c) otherwise panic("reads: index out of range")) or drops.count() == 0 then return false
+		for i in 0 upto drops.count() 'drops'
+			editor.remove(drops.get(i))
+		end 'drops'
+		return true
+	end 'lent'
+
+	// datumLent is whether the copy k copies a datum, the frozen words of a module constant, which nothing writes or frees,
+	// and is only lent, to an operation that keeps nothing or to a call, on every path to its drops: then it is the datum,
+	// wherever it is read, across clobbers and loops, as a `let` bound to a function that returns a module constant is. Every
+	// path from it to the function's end drops it, so no call took it (the caller drops no value a call takes), and so each
+	// call only borrowed it. Where it is, its drops are removed.
+	function datumLent(mutates self, f ir.IrFunction, k Count) returns bool
+		let copy = f.instrAt(k)
+		let x = regIndex(ir.copySrc(copy))
+		let at = self.countAt(defAt, i: x)
+		if at == 0 or f.instrAt(linkIndex(at)).op != ir.Opcode.opDatum then return false
+		let c = regIndex(copy.dst)
+		stamp = plusOne(stamp)
+		pendingBlock.clear()
+		pendingFrom.clear()
+		drops.clear()
+		let home = self.countAt(blockOf, i: k)
+		try visited.set(home, value: stamp) otherwise panic("opt: a block past the function's")
+		pendingBlock.push(home)
+		pendingFrom.push(plusOne(k))
+		var seen = 0 as Count
+		var budget = maxDatumWindow
+		while pendingBlock.count() > 0 'paths'
+			let b = pendingBlock.pop()
+			let from = try pendingFrom.pop() otherwise panic("opt: an empty walk")
+			let block = f.blockAt(b)
+			var dropped = false
+			for j in from upto block.endAt 'instrs'
+				if editor.isRemoved(j) then continue 'instrs'
+				if budget == 0 or j == k then return false
+				budget = budget - 1
+				let y = f.instrAt(j)
+				let n = self.readsOf(f, x: y, r: c)
+				if n > 0 'reads'
+					seen = try seen + n otherwise panic("opt: a count past memory")
+					if y.op == ir.Opcode.opDrop 'drop'
+						drops.push(j)
+						dropped = true
+						break 'instrs'
+					end 'drop'
+					if not lends(y) and not isCall(y) then return false
+				end 'reads'
+				let fail = ir.failTarget(y)
+				if fail != ir.noBlock then self.enterAny(f, t: ir.blockIndex(fail))
+			end 'instrs'
+			if not dropped 'onward'
+				regs.clear()
+				ir.termReads(f, t: block.term, out: regs)
+				if regs.contains(copy.dst) then return false
+				if block.term.kind == ir.TermKind.termRet or block.term.kind == ir.TermKind.termThrow then return false
+				successors.clear()
+				ir.visitTerm(successors, f: f, t: block.term)
+				let targets = successors.out.clone()
+				for t in targets 'edges'
+					self.enterAny(f, t: ir.blockIndex(t))
+				end 'edges'
+			end 'onward'
+		end 'paths'
+		if seen != self.countAt(reads, i: c) or drops.count() == 0 then return false
+		if not self.projectionsOnlyRead(f, c: c) then return false
+		for d in drops 'drops'
+			editor.remove(d)
+		end 'drops'
+		return true
+	end 'datumLent'
+
+	// projectionsOnlyRead is whether every box or address that an operation projects out of register c (a field, an element,
+	// the address of one), and out of those in turn, is only lent to an operation that keeps nothing: never written through,
+	// given to a call or to a runtime entry that changes it, stored, or passed on at a block's end. A copy whose insides are
+	// changed is not the value it copies, though each read of the copy itself only lends it: `var mine = CONST` and then
+	// `mine.names.push(x)` reads the copy only to project its array, which the push changes.
+	function projectionsOnlyRead(mutates self, f ir.IrFunction, c Count) returns bool
+		derived.clear()
+		derived.push(ir.regOf(c))
+		var at = 0 as Count
+		while at < derived.count() 'regs'
+			let r = derived.get(at)
+			let inner = at > 0
+			at = plusOne(at)
+			for k in 0 upto f.instrs.count() 'instrs'
+				if editor.isRemoved(k) then continue 'instrs'
+				let y = f.instrAt(k)
+				if self.readsOf(f, x: y, r: regIndex(r)) == 0 then continue 'instrs'
+				if projectsInsides(f, x: y) 'projects'
+					if not derived.contains(y.dst) then derived.push(y.dst)
+					continue 'instrs'
+				end 'projects'
+				if inner and not lends(y) and not loadsThrough(y.op) then return false
+			end 'instrs'
+			if inner 'ends'
+				for b in 0 upto f.blocks.count() 'blocks'
+					regs.clear()
+					ir.termReads(f, t: f.blocks.get(b).term, out: regs)
+					if regs.contains(r) then return false
+				end 'blocks'
+			end 'ends'
+		end 'regs'
+		return true
+	end 'projectionsOnlyRead'
+
+	// enterAny queues block t on the walk of a copy of a datum, once, by whichever edge reaches it first.
+	function enterAny(mutates self, f ir.IrFunction, t Count)
+		if self.countAt(visited, i: t) == stamp then return
+		try visited.set(t, value: stamp) otherwise panic("opt: a block past the function's")
+		pendingBlock.push(t)
+		pendingFrom.push(f.blockAt(t).first)
+	end 'enterAny'
+
+	function countAt(counts Array with Count, i Count) returns Count
+		return try counts.get(i) otherwise panic("opt: a place past the function's")
+	end 'countAt'
+
+	// enter queues block t on the walk of a lent copy, which only the walk's own edge may enter.
+	function enter(mutates self, f ir.IrFunction, t Count) returns bool
+		if (try preds.get(t) otherwise panic("preds: index out of range")) != 1 or (try visited.get(t) otherwise panic("visited: index out of range")) == stamp then return false
+		try visited.set(t, value: stamp) otherwise panic("visited: index out of range")
+		pendingBlock.push(t)
+		pendingFrom.push(f.blockAt(t).first)
+		return true
+	end 'enter'
+
+	// leavesAlone is whether x, which does not read the copy, can neither change nor free what the copy copied: no clobber,
+	// and no drop but of a copy the walk made.
+	function leavesAlone(x ir.Instr) returns bool
+		if motionOf(x) == Motion.clobber then return false
+		if x.op != ir.Opcode.opDrop then return true
+		let src = ir.dropSrc(x)
+		for i in 0 upto made.count() 'made'
+			if made.get(i) == src then return true
+		end 'made'
+		return false
+	end 'leavesAlone'
+
+	// moved is whether the copy k, of what a field holds, is followed in its block by the drop and the store of that field,
+	// with nothing from the read of the field on that reads its value but to lend it or changes memory but other fields of
+	// the same box; where it is, the drop is removed.
+	function moved(mutates self, f ir.IrFunction, k Count) returns bool
+		let x = regIndex(ir.copySrc(f.instrAt(k)))
+		if (try defAt.get(x) otherwise panic("defAt: index out of range")) == 0 then return false
+		let d = linkIndex(try defAt.get(x) otherwise panic("defAt: index out of range"))
+		let b = try blockOf.get(k) otherwise panic("blockOf: index out of range")
+		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
+		let base = ir.loadFieldObj(f.instrAt(d))
+		let field = plusOne(ir.loadFieldOffset(f.instrAt(d)))
+		for j in plusOne(d) upto f.blockAt(b).endAt 'instrs'
+			if editor.isRemoved(j) or j == k then continue 'instrs'
+			if f.instrAt(j).op == ir.Opcode.opDropAt 'dropAt'
+				let at = self.fieldOf(f, addr: ir.dropAtAddr(f.instrAt(j)), base: base)
+				if at == field and j > k 'same'
+					if not self.storedNext(f, j: j, b: b, base: base, field: field) then return false
+					editor.remove(j)
+					return true
+				end 'same'
+				if at == noField or at == field then return false
+				continue 'instrs'
+			end 'dropAt'
+			if f.instrAt(j).op == ir.Opcode.opStoreField and ir.storeFieldObj(f.instrAt(j)) == base 'store'
+				if plusOne(ir.storeFieldOffset(f.instrAt(j))) == field then return false
+				continue 'instrs'
+			end 'store'
+			if self.readsOf(f, x: f.instrAt(j), r: x) > 0 and not lends(f.instrAt(j)) then return false
+			if motionOf(f.instrAt(j)) == Motion.clobber then return false
+		end 'instrs'
+		return false
+	end 'moved'
+
+	// fieldOf is the offset plus 1 of the field of base whose address addr is, or noField when addr is not one.
+	function fieldOf(f ir.IrFunction, addr ir.Reg, base ir.Reg) returns Count
+		let at = try defAt.get(regIndex(addr)) otherwise panic("defAt: index out of range")
+		if at == 0 then return noField
+		let i = linkIndex(at)
+		if f.instrAt(i).op != ir.Opcode.opFieldAddr or ir.fieldAddrObj(f.instrAt(i)) != base then return noField
+		return plusOne(ir.fieldAddrOffset(f.instrAt(i)))
+	end 'fieldOf'
+
+	// storedNext is whether the instruction after the drop j in block b stores the field of base at field (its offset
+	// plus 1) again.
+	function storedNext(f ir.IrFunction, j Count, b Count, base ir.Reg, field Count) returns bool
+		for n in plusOne(j) upto f.blockAt(b).endAt 'next'
+			if editor.isRemoved(n) then continue 'next'
+			if f.instrAt(n).op == ir.Opcode.opStoreField 'field'
+				return ir.storeFieldObj(f.instrAt(n)) == base and plusOne(ir.storeFieldOffset(f.instrAt(n))) == field
+			end 'field'
+			if f.instrAt(n).op == ir.Opcode.opStoreAt 'at'
+				return self.fieldOf(f, addr: ir.storeAtAddr(f.instrAt(n)), base: base) == field
+			end 'at'
+			return false
+		end 'next'
+		return false
+	end 'storedNext'
+end 'Copies'
+
+// lends is whether x reads its operands without keeping them: it reads what they hold, or what an entry that only reads
+// gives from them, and makes no comparison, which would tell a copy from what it copied.
+function lends(x ir.Instr) returns bool
+	let op = x.op
+	if op == ir.Opcode.opCallRuntime then return ir.onlyReads(ir.callRuntimeSymbol(x))
+	return op == ir.Opcode.opLoadField or op == ir.Opcode.opFieldAddr or op == ir.Opcode.opLength or op == ir.Opcode.opElemLoad or op == ir.Opcode.opElemAddr or op == ir.Opcode.opBuffer or op == ir.Opcode.opCopy or op == ir.Opcode.opIsType
+end 'lends'
+
+// projectsInsides is whether x gives a box or an address inside the value it reads: the address of a field or an element, a
+// buffer, or a field or an element that is not a scalar.
+function projectsInsides(f ir.IrFunction, x ir.Instr) returns bool
+	let op = x.op
+	if op == ir.Opcode.opFieldAddr or op == ir.Opcode.opElemAddr or op == ir.Opcode.opElemAddrAt or op == ir.Opcode.opBuffer then return true
+	if op != ir.Opcode.opLoadField and op != ir.Opcode.opElemLoad and not loadsThrough(op) then return false
+	return f.regAt(regIndex(x.dst)) != ir.IrKind.kindScalar
+end 'projectsInsides'
+
+// loadsThrough is whether op only reads the words at an address it is given.
+function loadsThrough(op ir.Opcode) returns bool
+	return op == ir.Opcode.opElemAt or op == ir.Opcode.opLoadAt or op == ir.Opcode.opLoadByteAt
+end 'loadsThrough'
+
+// isCall is whether x calls a function of the program, which takes each operand as its parameter's convention says: a
+// borrow, or the value. A runtime entry is not one: an array's push or insert changes the box it is given, and one that only
+// reads lends (lends).
+function isCall(x ir.Instr) returns bool
+	let op = x.op
+	return op == ir.Opcode.opCall or op == ir.Opcode.opCallWitness or op == ir.Opcode.opCallValue
+end 'isCall'
+
+// holdsCopy is whether f copies anything.
+function holdsCopy(f ir.IrFunction) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).op == ir.Opcode.opCopy then return true
+	end 'instrs'
+	return false
+end 'holdsCopy'

@@ -1,0 +1,209 @@
+// Interface handles (README, "Interface handles"): `I.handle` is the handle of a service known only by an interface I that
+// its type implements. A `T.handle` becomes one where an `I.handle` is expected, and a send through it of a requirement of I
+// is a send of the service's message of that name. One send serves every service behind the handle, so the sender knows
+// only the requirement: each service whose handle becomes an `I.handle` declares every requirement as a message that takes,
+// gives and fails with what the requirement declares, which is checked where the handle becomes one, in the module that
+// sees both, and never by looking for the other services of the program.
+
+// PendingHandle is a service's handle that becomes an interface handle, whose messages the verify stage holds to the
+// interface's requirements once the declarations of the service's type are known.
+export type PendingHandle
+	export var off as diag.U32
+	export var state as ast.TypeID
+	export var iface as ast.TypeID
+
+	export static function make(off diag.U32, state ast.TypeID, iface ast.TypeID) returns PendingHandle
+		return PendingHandle{off: off, state: state, iface: iface}
+	end 'make'
+end 'PendingHandle'
+
+export typealias PendingHandleList = Array with PendingHandle
+
+// boxHandleInto puts the handle of node, of the type src, in a value of the interface handle target, where one is expected.
+// An interface handle converts to no other, as an interface value does not (coerce refuses it).
+function boxHandleInto(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList) returns bool
+	let state = ast.serviceState(ms.types, reads: p.types, t: src)
+	let targetName = nameOfType(p, ms: ms, t: target)
+	if ast.typeKind(ms.types, reads: p.types, t: state) != ast.TypeKind.record 'notService'
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.conformWords(gotName(p, ms: ms, t: src), iface: targetName), errs: errs)
+		return false
+	end 'notService'
+	let valueNode = ast.through(ms.tree(), e: node)
+	if not c.typing.boxes.has(valueNode as Count) 'first'
+		c.typing.boxes.insert(valueNode as Count, value: target)
+		c.pendingHandles.push(PendingHandle.make(at, state: state, iface: ast.serviceState(ms.types, reads: p.types, t: target)))
+		recordUse(c, call: valueNode)
+	end 'first'
+	return true
+end 'boxHandleInto'
+
+// ownerIntoHandle lends a new handle of the service whose owner node gives, of the type src, where a handle of the service,
+// target, is expected: from a place that holds the owner, which keeps it there. An owner that no place holds, a spawn's or a
+// call's, would be dropped where only its handle is kept, and an owner is never dropped (E3919): the fix binds it first and
+// passes its handle.
+function ownerIntoHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList) returns bool
+	let valueNode = ast.through(ms.tree(), e: node)
+	let state = ast.serviceState(ms.types, reads: p.types, t: src)
+	if not ast.isStorage(ms.tree(), typing: c.typing, node: valueNode) 'dropped'
+		let what = "a spawn gives" if ms.tree().kindOf(valueNode) == ast.NodeKind.spawnExpr else "this gives"
+		let fix = ownerBindFix(ms.tree(), e: valueNode, base: bindingName(nameOfType(p, ms: ms, t: state)), locals: c.typing.locals, ids: c.fnLocals, skip: bindsMade(errs))
+		checkFailFixed(c.modID, off: at, code: diag.errNotDroppable, msg: "{what} the owner of a service, '{nameOfType(p, ms: ms, t: src)}', and only a '{nameOfType(p, ms: ms, t: target)}' is kept here, so the owner would be dropped, but an owner ends its service and is never dropped: bind it with 'let' first and pass its '.{ast.serviceHandleMember}'", fix: fix, errs: errs)
+		return false
+	end 'dropped'
+	let handle = serviceHandleType(c, p: p, ms: ms, off: at, state: state, errs: errs)
+	c.typing.ownerHandles.insert(valueNode as Count, value: handle)
+	if ast.isInterfaceHandle(ms.types, reads: p.types, t: target) 'interface'
+		return boxHandleInto(c, p: p, ms: ms, node: node, at: at, src: handle, target: target, wrong: wrong, errs: errs)
+	end 'interface'
+	return true
+end 'ownerIntoHandle'
+
+// takesOwnerAsHandle is whether a value of src, an owner of a service, goes where target, a handle, is expected: a handle of
+// the same service's type, or an interface handle.
+function takesOwnerAsHandle(p ast.Project, ms ast.ModuleState, src ast.TypeID, target ast.TypeID) returns bool
+	if not ast.isOwnerType(ms.types, reads: p.types, t: src) or not ast.isServiceType(ms.types, reads: p.types, t: target) 'notHandle'
+		return false
+	end 'notHandle'
+	return ast.isInterfaceHandle(ms.types, reads: p.types, t: target) or sameType(ms.types, reads: p.types, a: ast.serviceState(ms.types, reads: p.types, t: src), b: ast.serviceState(ms.types, reads: p.types, t: target))
+end 'takesOwnerAsHandle'
+
+// checkHandleCast types `h as I.handle`, which makes the handle of a service an interface handle as where one is expected.
+function checkHandleCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let src = checkExpecting(c, p: p, ms: ms, e: operand, want: target, errs: errs)
+	if src == ast.noType then return ast.noType
+	if sameType(ms.types, reads: p.types, a: src, b: target) then return target
+	let off = offsetOf(c, p: p, ms: ms, node: e)
+	if takesOwnerAsHandle(p, ms: ms, src: src, target: target) 'owner'
+		if not ownerIntoHandle(c, p: p, ms: ms, node: operand, at: off, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) 'refusedOwner'
+			return ast.noType
+		end 'refusedOwner'
+		return target
+	end 'owner'
+	if not ast.isServiceType(ms.types, reads: p.types, t: src) 'notHandle'
+		checkFail(c.modID, off: off, code: diag.errUnsafeCast, msg: diag.castFormsAValue("'{nameOfType(p, ms: ms, t: src)}'", target: "'{nameOfType(p, ms: ms, t: target)}'", remedy: "only the handle of a service becomes an interface handle"), errs: errs)
+		return ast.noType
+	end 'notHandle'
+	if ast.isInterfaceHandle(ms.types, reads: p.types, t: src) 'interface'
+		if coerce(c, p: p, ms: ms, node: operand, at: off, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) 'fits'
+			panic("check: an interface handle was taken for the handle of another interface")
+		end 'fits'
+		return ast.noType
+	end 'interface'
+	if not boxHandleInto(c, p: p, ms: ms, node: operand, at: off, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) 'refused'
+		return ast.noType
+	end 'refused'
+	return target
+end 'checkHandleCast'
+
+// verifyHandles checks each service's handle that the module makes an interface handle: its type implements the interface,
+// by a declaration the module sees, and declares every requirement as a message the one send can serve.
+export function verifyHandles(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, handles PendingHandleList, mutates errs diag.ErrorList)
+	for i in 0 upto handles.count() 'each'
+		let state = handles.get(i).state
+		let iface = handles.get(i).iface
+		let stateName = nameOfType(p, ms: ms, t: state)
+		let ifaceName = spelled(c, p: p, ms: ms, iface: iface)
+		match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: state, iface: iface) 'source'
+			found(_) then requireHandleMessages(c, p: p, ms: ms, off: handles.get(i).off, state: state, iface: iface, errs: errs)
+			ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: handles.get(i).off, typeName: stateName, ifaceName: ifaceName, first: first, second: second, errs: errs)
+			absent then checkFail(c.modID, off: handles.get(i).off, code: diag.errTypeMismatch, msg: "'{stateName}' does not implement '{ifaceName}', so a '{stateName}.handle' is no '{ifaceName}.handle': declare 'service {stateName} implements {ifaceName}'", errs: errs)
+		end 'source'
+	end 'each'
+end 'verifyHandles'
+
+// requireHandleMessages refuses a requirement of iface that the type state does not declare as a message (E3136), or
+// declares as one whose parameters, reply or the error of its await differ from the requirement's (E3177): a send through
+// the interface handle passes and awaits what the requirement says.
+function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, state ast.TypeID, iface ast.TypeID, mutates errs diag.ErrorList)
+	let stateName = nameOfType(p, ms: ms, t: state)
+	let ifaceName = nameOfType(p, ms: ms, t: iface)
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
+	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
+	for i in 0 upto reqs.count() 'requirements'
+		let sig = reqs.get(i).sig
+		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
+		let method = match consumes ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name) 'own'
+			some(m) gives m
+			none gives ast.noFunc
+		end 'own'
+		if not isMessage(p, ms: ms, method: method) 'notMessage'
+			if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused 'conformance'
+				// The conformance refuses a requirement the state lacks, or whose signature an error refused, and says why.
+				continue 'requirements'
+			end 'conformance'
+			checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: "`interface {ifaceName}` requires `{name}`, and `service {stateName}` implements it, but not as an `export` or `public` instance method — so it is not a message of `{stateName}`, and `{ifaceName}.handle` cannot send it to every service behind it. Declare `{name}` on `{stateName}` as an `export` or `public` instance method", errs: errs)
+			continue 'requirements'
+		end 'notMessage'
+		let why = messageDisagreement(p, ms: ms, method: method)
+		if why != "" 'disagrees'
+			checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{stateName}.{name}' {why}, and a send through '{ifaceName}.handle' fails and is awaited only as '{ifaceName}.{name}' declares for every service behind it: send it through '{stateName}.handle', whose sender handles what it may fail with", errs: errs)
+		end 'disagrees'
+	end 'requirements'
+end 'requireHandleMessages'
+
+// messageDisagreement says how the send of the message method may fail beyond what the requirement it meets declares, which a
+// send through an interface handle passes and awaits, and is empty where it may not: the conformance holds its parameters,
+// reply and error to the requirement's, and its send and the await of its reply fail with more where its policy may refuse or
+// shed it (busy) or its type implements StopsNow (serviceStopped), and its send fails with its arguments where it takes a
+// value that cannot be dropped.
+function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns String
+	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
+	if handler.sendErrTy != ast.noType 'linear'
+		return "takes a value that cannot be dropped, so its send fails with its arguments handed back in an error of its own, which a send through the interface handle cannot give back yet"
+	end 'linear'
+	if ast.answersBusy(handler, voidTy: p.builtins.voidTy) 'refused'
+		return "replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot"
+	end 'refused'
+	if handler.awaitErrTy != ast.noType 'widened'
+		return "may fail at its sender's await with more than it throws, busy where its policy sheds it or serviceStopped where its type implements StopsNow, which the requirement does not declare"
+	end 'widened'
+	return ""
+end 'messageDisagreement'
+
+// callInterfaceSend types a send through an interface handle of the requirement of its interface named so: its arguments
+// move into the service as a message's do, it fails with SendError, and where the requirement returns or throws it gives
+// the reply's promise, of what the requirement returns and throws.
+function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	let iface = ast.serviceState(ms.types, reads: p.types, t: handle)
+	let ifaceName = nameOfType(p, ms: ms, t: iface)
+	let named = requirementsTaking(p, ms: ms, named: requirementsNamed(p, ms: ms, iface: iface, name: name), node: call)
+	if named.count() == 0 'notRequired'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: "'{ifaceName}' requires no '{name}': a send through '{ifaceName}.handle' reaches the requirements of '{ifaceName}', each a message of every service behind it", errs: errs)
+		return ast.noType
+	end 'notRequired'
+	if named.count() > 1 'inheritedTwice'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousBound, msg: "'{name}' is required by both {requirementText(p, ms: ms, req: named.get(0))} and {requirementText(p, ms: ms, req: named.get(1))}, and a send through '{ifaceName}.handle' sends one of them; rename one requirement", errs: errs)
+		return ast.noType
+	end 'inheritedTwice'
+	let sig = named.get(0).sig
+	let mark = errs.count()
+	requireCrossingParams(c, p: p, ms: ms, e: call, what: "the requirement '{ifaceName}.{name}'", fn: sig, errs: errs)
+	let reply = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retTy
+	let replyWhy = unsendable(p, ms: ms, t: reply)
+	if replyWhy != "" 'reply'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errNotSendable, msg: "the requirement '{ifaceName}.{name}' returns a '{nameOfType(p, ms: ms, t: reply)}', which cannot cross back to the sender: {replyWhy}", errs: errs)
+	end 'reply'
+	if failedSince(errs, mark: mark) then return ast.noType
+	let result = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callSend, target: sig, hasGiven: false, given: ast.TypeIDList.create(0), errs: errs)
+	if result == ast.noType then return ast.noType
+	var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a send was typed without a record of what it calls")).clone()
+	if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs) then return ast.noType
+	movesEveryArgument(info)
+	info.receiverTy = handle
+	let thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).errTy
+	let replies = result != p.builtins.voidTy or thrown != ast.noType
+	info.replyKept = replies and c.discardedSend != call
+	let kept = info.replyKept
+	c.typing.calls.insert(call as Count, value: info)
+	if not kept then return p.builtins.voidTy
+	c.partyWaitNow = true
+	return replyPromise(c, p: p, ms: ms, call: call, reply: result, thrown: thrown, errs: errs)
+end 'callInterfaceSend'
+
+// replyPromise is the promise of a reply of the type reply that fails with thrown, or with nothing where it is none.
+function replyPromise(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, reply ast.TypeID, thrown ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	var args = ast.TypeIDList.create(0)
+	args.push(reply)
+	args.push(thrown if thrown != ast.noType else p.builtins.voidTy)
+	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), orig: p.builtins.promiseOrigin, args: args, errs: errs)
+end 'replyPromise'

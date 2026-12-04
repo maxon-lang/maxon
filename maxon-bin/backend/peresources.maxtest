@@ -1,0 +1,53 @@
+function u32At(bytes ByteArray, at Count) returns Count
+	var v = 0 as Count
+	for i in 0 upto 4 'bytes'
+		let b = try bytes.get(try at + i otherwise panic("resources: past memory")) otherwise panic("resources: a word past the section")
+		v = v or ((b as Count) shl (i * 8))
+	end 'bytes'
+	return v
+end 'u32At'
+
+// offsetOf is where the four bytes of value first stand in bytes, little-endian.
+function offsetOf(bytes ByteArray, value Count) returns Count
+	for at in 0 upto try bytes.count() - 3 otherwise 0 'scan'
+		if u32At(bytes, at: at) == value then return at
+	end 'scan'
+	panic("resources: {value} is not in the section")
+end 'offsetOf'
+
+function expectWord(got Count, expected Count, label String)
+	if got != expected then panic("resources: {label} is {got}, expected {expected}")
+end 'expectWord'
+
+test 'the version resource holds the stated version in its fixed info and the manifest asks for no elevation'
+	var version = project.CountList.create(0)
+	version.push(1)
+	version.push(2)
+	version.push(3)
+	let rsrcRva = 0x5000 as Count
+	let rsrc = buildRsrcSection(rsrcRva, stamp: ImageStamp.of("out/app.exe", version: version))
+	let fixed = offsetOf(rsrc, value: verFixedFileInfoSignature)
+	expectWord(u32At(rsrc, at: fixed + 8), expected: 0x00010002, label: "the file version's high word")
+	expectWord(u32At(rsrc, at: fixed + 12), expected: 0x00030000, label: "the file version's low word")
+	expectWord(u32At(rsrc, at: rsrcVersionDataEntryOffset), expected: rsrcRva + rsrcFirstBlobOffset, label: "the version's data entry")
+	let manifestAt = u32At(rsrc, at: rsrcManifestDataEntryOffset) - rsrcRva
+	let manifest = manifestXml.toByteArray()
+	expectWord(u32At(rsrc, at: rsrcManifestDataEntryOffset + 4), expected: manifest.count(), label: "the manifest's size")
+	for i in 0 upto manifest.count() 'bytes'
+		if rsrc.get(manifestAt + i) != manifest.get(i) then panic("resources: the manifest differs at its byte {i}")
+	end 'bytes'
+end 'the version resource holds the stated version in its fixed info and the manifest asks for no elevation'
+
+test 'an executable whose name is not ASCII has no product name'
+	let stamp = ImageStamp.of("béta.exe", version: project.CountList.create(0))
+	table.assertEqStr(stamp.product, expected: "", label: "the product")
+	table.assertEqStr(stamp.originalFilename, expected: ".exe", label: "the original file name")
+end 'an executable whose name is not ASCII has no product name'
+
+test 'the source version of a Mach-O packs five components below the first'
+	var version = project.CountList.create(0)
+	version.push(1)
+	version.push(2)
+	version.push(3)
+	expectWord(sourceVersion(ImageStamp.of("app", version: version)), expected: (1 shl 40) or (2 shl 30) or (3 shl 20), label: "the packed version")
+end 'the source version of a Mach-O packs five components below the first'

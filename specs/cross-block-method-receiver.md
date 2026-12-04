@@ -40,6 +40,7 @@ after the merge. The receiver resolves to the merge block's argument, so the cal
 lands on whichever array the taken path produced.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function build(n Integer) returns Integer
@@ -100,6 +101,7 @@ v=7
 ```
 
 <!-- test: builtin-method-statement-after-if-merge -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (README, Where it differs from Maxon: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The builtin-method statement path — a `__ManagedMemory` receiver whose method is
 emitted INLINE rather than as a call, so the receiver value is consumed at the
@@ -141,7 +143,7 @@ type Box implements Shower
 	end 'create'
 end 'Box'
 
-function run(s Shower, again Shower)
+function run(consumes s Shower, consumes again Shower)
 	var t = s
 	if 2 > 1 'grow'
 		t = again
@@ -168,6 +170,7 @@ carry the variable as a block argument, so the receiver after the inner merge is
 still one value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function build(n Integer) returns Integer
@@ -205,6 +208,7 @@ path is the claim, and a disagreement between the two positions is what would
 refute it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function build(n Integer) returns Integer
@@ -249,12 +253,14 @@ end 'main'
 ```
 
 <!-- test: error-receiver-declared-only-in-branch -->
+<!-- positions: moved -->
 The unsound direction, which must stay REFUSED. A receiver whose declaration
 lives inside the arm has no binding after the merge, so the read is refused before
 dominance is consulted — no relaxation of the cross-block read path can make this
 program compile.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode

@@ -1,0 +1,285 @@
+// The types of the stored values, resolved through every alias to what they are made of, and how the cache stores each.
+
+// Kind is how the build cache stores a value of a type.
+enum Kind
+	scalarKind
+	boolKind
+	stringKind
+	bytesKind
+	arrayKind
+	frozenKind
+	recordKind
+	unionKind
+	enumKind
+	intMapKind
+	stringMapKind
+end 'Kind'
+
+// ReadMode is how a word read back becomes an integer of its type: wordRead for a type that holds every word (Count and the
+// 64-bit patterns), signedRead for FullRangeInt, which a word is cast to by its bits, checkedRead for a narrower unsigned
+// range, which the word is cast to with a check, and signedCheckedRead for a range with negative values, cast by its bits
+// and then checked.
+enum ReadMode
+	wordRead
+	signedRead
+	checkedRead
+	signedCheckedRead
+end 'ReadMode'
+
+// Count is a type of the generator's arena.
+typealias TypeIDs = Array with Count
+
+// RType is a type as the generator stores it: module and name name a scalar's alias (or the built-in, with no module), a
+// record, a union or an enum; width is a scalar's or an enum's tag's bytes, and read how a scalar is read back; elem is an
+// array's, a frozen value's or a map's element, args an instance's type arguments, and decl a record's, a union's or an enum's
+// declaration.
+type RType
+	var kind as Kind
+	var module as String
+	var name as String
+	var width as Width
+	var read as ReadMode
+	var elem as Count
+	var args as TypeIDs
+	var decl as Count
+
+	static function make(kind Kind) returns RType
+		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: 0, args: TypeIDs.create(0), decl: notFound}
+	end 'make'
+
+	static function scalar(consumes name String, width Width, read ReadMode) returns RType
+		return RType{kind: Kind.scalarKind, module: "", name: name, width: width, read: read, elem: 0, args: TypeIDs.create(0), decl: notFound}
+	end 'scalar'
+
+	static function of(kind Kind, elem Count) returns RType
+		return RType{kind: kind, module: "", name: "", width: 0, read: ReadMode.wordRead, elem: elem, args: TypeIDs.create(0), decl: notFound}
+	end 'of'
+
+	static function named(kind Kind, consumes module String, consumes name String, consumes args TypeIDs, decl Count, width Width) returns RType
+		return RType{kind: kind, module: module, name: name, width: width, read: ReadMode.wordRead, elem: 0, args: args, decl: decl}
+	end 'named'
+
+	// renamed is a scalar named by an alias.
+	function renamed(owner String, label String) returns RType
+		return RType{kind: kind, module: owner.clone(), name: label.clone(), width: width, read: read, elem: elem, args: args.clone(), decl: decl}
+	end 'renamed'
+end 'RType'
+
+typealias RTypes = Array with RType
+
+// Width is the bytes a stored scalar or an enum's tag takes.
+typealias Width = int(0 to 8)
+
+typealias Subst = Map with String, Count
+
+// layers are the modules the generator reads, each after the modules it may name.
+function layers() returns StringArray
+	return StringArray from ["diag", "table", "ast", "ir", "opt", "check"]
+end 'layers'
+
+function layerOf(module String) returns Count
+	for (i, m) in layers().enumerated() 'layers'
+		if m == module then return i
+	end 'layers'
+	panic("cache: a module outside the layers: {module}")
+end 'layerOf'
+
+function isLayer(module String) returns bool
+	return layers().contains(module)
+end 'isLayer'
+
+// Bound is an integer of the source: its sign and its magnitude, and whether that is past 64 bits.
+type Bound
+	var negative as bool
+	var magnitude as Count
+	var huge as bool
+
+	static function make(negative bool, magnitude Count, huge bool) returns Bound
+		return Bound{negative: negative and (huge or magnitude != 0), magnitude: magnitude, huge: huge}
+	end 'make'
+
+	// isExactly is whether the bound is the integer of the sign and magnitude.
+	function isExactly(minus bool, value Count) returns bool
+		return not huge and negative == minus and magnitude == value
+	end 'isExactly'
+
+	// atMost is whether the bound is at most the unsigned limit.
+	function atMost(limit Count) returns bool
+		if negative then return true
+		return not huge and magnitude <= limit
+	end 'atMost'
+end 'Bound'
+
+let maxCount = 18446744073709551615 as Count
+
+let signBit = 9223372036854775808 as Count
+
+let maxSigned = 9223372036854775807 as Count
+
+// bound is the value of one end of a range as the source writes it, which the caller has trimmed, or a bad bound.
+function bound(s String) returns Bound throws Problem
+	if s == "i64.min" then return Bound.make(true, magnitude: signBit, huge: false)
+	if s == "i64.max" then return Bound.make(false, magnitude: maxSigned, huge: false)
+	if s == "u64.max" then return Bound.make(false, magnitude: maxCount, huge: false)
+	if s == "i32.max" then return Bound.make(false, magnitude: 2147483647, huge: false)
+	if s == "u32.max" then return Bound.make(false, magnitude: 4294967295, huge: false)
+	return try integerOf(s)
+end 'bound'
+
+// integerOf is an integer as Go's big.Int SetString reads it in base 0: a sign, then decimal, or binary, octal or hex after
+// 0b, 0o or 0x, or octal after a leading 0, with an underscore only between digits or after the prefix.
+function integerOf(s String) returns Bound throws Problem
+	let n = s.byteLength()
+	var at = 0 as Count
+	var negative = false
+	if n > 0 and (s.byteAt(0) == 43 or s.byteAt(0) == 45) 'sign'
+		negative = s.byteAt(0) == 45
+		at = 1
+	end 'sign'
+	var base = 10 as Count
+	var prefixed = false
+	if startsAt(s, s: "0x", at: at) or startsAt(s, s: "0X", at: at) 'hex'
+		base = 16
+		at = at + 2
+		prefixed = true
+	end 'hex' else if startsAt(s, s: "0b", at: at) or startsAt(s, s: "0B", at: at) 'binary'
+		base = 2
+		at = at + 2
+		prefixed = true
+	end 'binary' else if startsAt(s, s: "0o", at: at) or startsAt(s, s: "0O", at: at) 'octal'
+		base = 8
+		at = at + 2
+		prefixed = true
+	end 'octal' else if startsAt(s, s: "0", at: at) and at + 1 < n 'leadingZero'
+		base = 8
+		at = at + 1
+		prefixed = true
+	end 'leadingZero'
+	var digits = 0 as Count
+	var afterDigit = prefixed
+	var magnitude = 0 as Count
+	var huge = false
+	for i in at upto n 'digits'
+		let c = s.byteAt(i)
+		if c == underscoreByte 'separator'
+			if not afterDigit then throw Problem.notBound(s.clone())
+			afterDigit = false
+			continue 'digits'
+		end 'separator'
+		let d = digitValue(c)
+		if d >= base then throw Problem.notBound(s.clone())
+		digits = digits + 1
+		afterDigit = true
+		if huge then continue 'digits'
+		if magnitude > (maxCount - d) / base 'over'
+			huge = true
+			continue 'digits'
+		end 'over'
+		magnitude = try magnitude * base + d otherwise panic("cache: a bound past the check of its size")
+	end 'digits'
+	if not afterDigit or digits == 0 then throw Problem.notBound(s.clone())
+	return Bound.make(negative, magnitude: magnitude, huge: huge)
+end 'integerOf'
+
+// digitValue is the value of a digit of any base up to 16, either case, or 16 for no digit.
+function digitValue(c Byte) returns Count
+	if ascii.isDigit(c) then return try (c as Count) - 48 otherwise panic("cache: a digit below 0")
+	if c >= 97 and c <= 102 then return (c - 87) as Count
+	if c >= 65 and c <= 70 then return (c - 55) as Count
+	return 16
+end 'digitValue'
+
+// widthOf is how many bytes a value of the range lo to hi takes: a signed range takes a word, written by its bits.
+function widthOf(lo Bound, hi Bound) returns Width
+	if lo.negative then return 8
+	if hi.atMost(255) then return 1
+	if hi.atMost(65535) then return 2
+	if hi.atMost(4294967295) then return 4
+	return 8
+end 'widthOf'
+
+// scanDecimal is what Go's fmt.Sscanf reads of text with %d: spaces, a sign and decimal digits, the rest left; ok is whether
+// it read digits that a word holds.
+type Scanned
+	var ok as bool
+	var negative as bool
+	var value as Count
+
+	static function make(ok bool, negative bool, value Count) returns Scanned
+		return Scanned{ok: ok, negative: negative, value: value}
+	end 'make'
+end 'Scanned'
+
+function scanDecimal(text String) returns Scanned
+	let n = text.byteLength()
+	var at = 0 as Count
+	while at < n and (text.byteAt(at) == spaceByte or text.byteAt(at) == 9) 'spaces'
+		at = at + 1
+	end 'spaces'
+	var negative = false
+	if at < n and (text.byteAt(at) == 43 or text.byteAt(at) == 45) 'sign'
+		negative = text.byteAt(at) == 45
+		at = at + 1
+	end 'sign'
+	let start = at
+	var v = 0 as Count
+	while at < n and ascii.isDigit(text.byteAt(at)) 'digits'
+		v = try v * 10 + ((text.byteAt(at) - 48) as Count) otherwise return Scanned.make(false, negative: negative, value: 0)
+		at = at + 1
+	end 'digits'
+	if at == start then return Scanned.make(false, negative: negative, value: 0)
+	if v > maxSigned and not (negative and v == signBit) then return Scanned.make(false, negative: negative, value: 0)
+	return Scanned.make(true, negative: negative, value: v)
+end 'scanDecimal'
+
+// rangeType is the scalar of an `int(lo to hi)` or a `bits(n)`.
+function rangeType(text String, place String) returns RType throws Problem
+	if text.startsWith("bits(") 'bits'
+		let scanned = scanDecimal(tsv.withoutSuffix(tail(text, at: 5), suffix: ")"))
+		if not scanned.ok then throw Problem.badPattern(place.clone(), ty: text.clone())
+		if scanned.negative and scanned.value != 0 then panic("cache: a pattern of {text} bits")
+		let bits = scanned.value
+		var width = 8 as Width
+		if bits <= 8 'byte'
+			width = 1
+		end 'byte' else if bits <= 16 'half'
+			width = 2
+		end 'half' else if bits <= 32 'word'
+			width = 4
+		end 'word'
+		var read = ReadMode.checkedRead
+		if bits == 64 and not scanned.negative then read = ReadMode.wordRead
+		return RType.scalar("", width: width, read: read)
+	end 'bits'
+	let inner = tsv.withoutSuffix(tsv.withoutPrefix(text, prefix: "int("), suffix: ")")
+	let to = try inner.findFirst(" to ") otherwise throw Problem.badRange(place.clone(), ty: text.clone())
+	let cut = to.bytePos()
+	let loText = tsv.trimmed(inner.sliceBytes(0, endPos: cut))
+	let hiText = tsv.trimmed(tail(inner, at: plus(cut, b: 4)))
+	let lo = try bound(loText) otherwise throw Problem.badBound(place.clone(), bound: loText.clone(), ty: text.clone())
+	let hi = try bound(hiText) otherwise throw Problem.badBound(place.clone(), bound: hiText.clone(), ty: text.clone())
+	var read = ReadMode.checkedRead
+	if lo.negative and lo.isExactly(true, value: signBit) and hi.isExactly(false, value: maxSigned) 'signed'
+		read = ReadMode.signedRead
+	end 'signed' else if lo.negative 'signedChecked'
+		read = ReadMode.signedCheckedRead
+	end 'signedChecked' else if lo.isExactly(false, value: 0) and hi.isExactly(false, value: maxCount) 'word'
+		read = ReadMode.wordRead
+	end 'word'
+	return RType.scalar("", width: widthOf(lo, hi: hi), read: read)
+end 'rangeType'
+
+// closes is whether the parenthesis that opens text closes at its end.
+function closes(text String) returns bool
+	var depth = 0 as FullRangeInt
+	for i in 0 upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c == openByte 'open'
+			depth = try depth + 1 otherwise panic("cache: parentheses past a word")
+		end 'open' else if c == closeByte 'close'
+			depth = try depth - 1 otherwise panic("cache: parentheses past a word")
+			if depth == 0 then return i + 1 == text.byteLength()
+		end 'close'
+	end 'bytes'
+	return false
+end 'closes'

@@ -1,0 +1,73 @@
+// `init`, maxon's (maxon-bin/Init/InitCommand.maxon): a new project of a directory, its project file and its main.maxon. Both
+// files are checked before either is written, so that a directory that holds one of them is left as it was.
+
+let mainSourceFileName = "main.maxon"
+
+let initManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
+
+let initEntrySource = "function main() returns ExitCode\n\tprint(\"Hello, world!\\n\")\n\treturn 0\nend 'main'\n"
+
+// initCommand is `init [<directory>]`: the project of the directory, the working directory when none is named, named after it.
+export function initCommand(words Array with String) returns ExitCode
+	if words.count() > 1 'tooMany'
+		printError("Usage: {commandline.programName} {commandline.initCommandName} [<directory>]\n")
+		printError("One directory at most: a project is initialized in one place.\n")
+		return refusedExitCode
+	end 'tooMany'
+	let spelling = words.first().clone() if words.count() == 1 else "."
+	let root = project.absolutePath(spelling)
+	let named = project.lastComponent(root).clone()
+	if named == "" or named.endsWith(":") 'unnameable'
+		printError("error: `{spelling}` names no directory a project can be called after.\n")
+		return refusedExitCode
+	end 'unnameable'
+	let manifest = project.joinPath(root, name: "{named}{projectFileExtension}")
+	let entry = project.joinPath(root, name: mainSourceFileName)
+	if project.isDirectoryPath(root) 'existing'
+		match consumes driverFileSearchIn(root, extension: projectFileExtension) 'search'
+			none then break
+			found(projectFile) then return refuseExistingFile(projectFile)
+			several(first, second) then return refuseExistingFile(first)
+			unlisted(path) then panic("init: the directory {path} that is there cannot be listed")
+		end 'search'
+	end 'existing'
+	if fileExists(entry) then return refuseExistingFile(entry)
+	var errs = diag.ErrorList.create(0)
+	if project.reportNestedBelow(manifest, dir: root, errs: errs) 'nested'
+		for e in errs 'errors'
+			printError("{e.format()}\n")
+		end 'errors'
+		return refusedExitCode
+	end 'nested'
+	makeDirectoryOf(manifest)
+	if not project.isDirectoryPath(root) 'noDirectory'
+		printError("error: {root} could not be created\n")
+		return refusedExitCode
+	end 'noDirectory'
+	if not wroteText(manifest, content: initManifestSource) 'manifest'
+		printError("error: {manifest} could not be written\n")
+		return refusedExitCode
+	end 'manifest'
+	if not wroteText(entry, content: initEntrySource) 'entry'
+		printError("error: {entry} could not be written\n")
+		return refusedExitCode
+	end 'entry'
+	print("{manifest}\n{entry}\n\nBuild it with `{commandline.programName} {commandline.buildCommandName}` in {root}.\n")
+	return 0
+end 'initCommand'
+
+function refuseExistingFile(path String) returns ExitCode
+	printError("error: {path} is already there, so nothing was written.\n")
+	return refusedExitCode
+end 'refuseExistingFile'
+
+function fileExists(path String) returns bool
+	let at = try FilePath.from(path) otherwise return false
+	return File.exists(at)
+end 'fileExists'
+
+function wroteText(path String, content String) returns bool
+	let at = try FilePath.from(path) otherwise return false
+	try File.writeText(at, content: content) otherwise return false
+	return true
+end 'wroteText'

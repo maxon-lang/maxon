@@ -1,0 +1,142 @@
+// The second-Ctrl-C idiom of `InterruptWatch`: a child of this program watches `interrupt`, says it is ready, takes the first
+// interrupt from its watch and lives, cancels the watch (the last of `interrupt`, which gives the signal back the action the
+// child found) and says it is stopping, then sleeps far longer than the test. The test arranges what the child finds itself,
+// whatever this program inherited (a shell that starts a background job gives it SIGINT ignored): a child started while this
+// program watches `interrupt` finds the default action, since an exec gives a handled signal its default, and the second
+// interrupt ends it at once (128 + 2); a child started through `/bin/sh` with `trap "" INT` finds the signal ignored, which its
+// cancel gives back, so the second interrupt is dropped, and SIGTERM sent after it ends it (128 + 15: a signal still pending
+// when a lower one comes is taken after it, so a second interrupt that the child had not ignored would have ended it first).
+// A child started while its parent watches `interrupt` and watching nothing itself dies by it.
+// native-only
+// unsupported-targets: x64-windows
+//> a child started with interrupt at its default lives through the first, watched: true
+//> once it cancelled its watch, the second ends it: true
+//> a child started with interrupt ignored lives through the first, watched: true
+//> once it cancelled its watch, the ignore is back, and the second leaves it to the terminate after it: true
+//> a child that was started while its parent watches interrupt dies by it: true
+
+// What a shell gives for a process that SIGINT or SIGTERM ended, how long a child sleeps where nothing ends it, the most a
+// child may take to end, and what it exits with where it was not ended as it should have been.
+let interruptedExit = 130 as ExitInt
+
+let terminatedExit = 143 as ExitInt
+
+let sleepMs = 5000 as Milliseconds
+
+let endLimitMs = 1500
+
+let unexpectedExit = 3 as ExitCode
+
+// The script that starts a child with SIGINT ignored: the shell ignores it and replaces itself with the program, its path `$0`.
+let ignoringScript = "trap '' INT; exec \"$0\" child second"
+
+// second is the child that watches interrupt, lives through the first and cancels its watch.
+function second() returns ExitCode
+	var w = try InterruptWatch.watch([Signal.interrupt]) otherwise return unexpectedExit
+	print("ready\n")
+	_ = w.next()
+	w.cancel()
+	print("stopping\n")
+	sleep(sleepMs)
+	return unexpectedExit
+end 'second'
+
+// plain is the child that watches nothing.
+function plain() returns ExitCode
+	print("ready\n")
+	sleep(sleepMs)
+	return unexpectedExit
+end 'plain'
+
+function started(mode String) returns StreamingSubprocess
+	let own = try Process.executablePath() otherwise panic("this program's path is known")
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments) otherwise panic("this program starts")
+end 'started'
+
+// startedIgnoring starts the child that watches interrupt with SIGINT ignored, through the shell.
+function startedIgnoring() returns StreamingSubprocess
+	let own = try Process.executablePath() otherwise panic("this program's path is known")
+	let sh = try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a path")
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(ignoringScript)
+	arguments.push(own.path)
+	return try StreamingSubprocess.spawn(MxExecutable.path(sh), arguments: arguments) otherwise panic("the shell starts")
+end 'startedIgnoring'
+
+// lineIs reads the child's next line, and says whether it is the one expected.
+function lineIs(mutates reader ChildOutputReader, expected String) returns bool
+	let read = try reader.readLine() otherwise return false
+	return match consumes read 'read'
+		line(text) gives text == expected
+		ended gives false
+	end 'read'
+end 'lineIs'
+
+function sent(child StreamingSubprocess, signal Signal) returns bool
+	try child.signal(signal) otherwise return false
+	return true
+end 'sent'
+
+// endedWith waits for the child's end, and says whether it gave the code expected.
+function endedWith(mutates child StreamingSubprocess, code ExitInt) returns bool
+	let ended = try child.wait(MxWaitDeadline.within(endLimitMs)) otherwise return false
+	return ended == code
+end 'endedWith'
+
+// cancelled drives a child that watches interrupt through the first interrupt and its cancel and says how far it came, then sends
+// the second interrupt, and SIGTERM after it where the child started with interrupt ignored, and says whether the child gave the
+// code it should.
+function cancelled(mutates child StreamingSubprocess, startedIgnored bool)
+	var reader = try child.takeStdout() otherwise panic("the output of a child just started")
+	let ready = lineIs(reader, expected: "ready") and sent(child, signal: Signal.interrupt)
+	let lived = ready and lineIs(reader, expected: "stopping")
+	if startedIgnored 'ignored'
+		print("a child started with interrupt ignored lives through the first, watched: {lived}\n")
+		let ended = lived and sent(child, signal: Signal.interrupt) and sent(child, signal: Signal.terminate) and endedWith(child, code: terminatedExit)
+		print("once it cancelled its watch, the ignore is back, and the second leaves it to the terminate after it: {ended}\n")
+	end 'ignored' else 'default'
+		print("a child started with interrupt at its default lives through the first, watched: {lived}\n")
+		let ended = lived and sent(child, signal: Signal.interrupt) and endedWith(child, code: interruptedExit)
+		print("once it cancelled its watch, the second ends it: {ended}\n")
+	end 'default'
+	child.release()
+end 'cancelled'
+
+// atDefault starts the child while this program watches interrupt, which gives the child the default action.
+function atDefault()
+	var w = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on every host")
+	var child = started("second")
+	w.cancel()
+	cancelled(child, startedIgnored: false)
+end 'atDefault'
+
+function ignored()
+	var child = startedIgnoring()
+	cancelled(child, startedIgnored: true)
+end 'ignored'
+
+function childOfAWatcher() returns bool
+	var w = try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on every host")
+	var child = started("plain")
+	var reader = try child.takeStdout() otherwise panic("the output of a child just started")
+	let died = lineIs(reader, expected: "ready") and sent(child, signal: Signal.interrupt) and endedWith(child, code: interruptedExit)
+	child.release()
+	w.cancel()
+	return died
+end 'childOfAWatcher'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 'child'
+		if args.get(2) == "second" then return second()
+		return plain()
+	end 'child'
+	atDefault()
+	ignored()
+	print("a child that was started while its parent watches interrupt dies by it: {childOfAWatcher()}\n")
+	return 0
+end 'main'

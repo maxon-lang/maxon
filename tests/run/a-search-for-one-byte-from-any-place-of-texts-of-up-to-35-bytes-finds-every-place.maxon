@@ -1,0 +1,82 @@
+// The search of a String for one byte starts at a place other than 0 when replace finds each occurrence from the end of the one
+// before (stringFind of runtime/textops.maxon), and what the search does then depends on how many bytes remain from that place,
+// not on the size of the text: 16 or more (the vector of 16 bytes at the start first, in a program that runs natively), 8 to 15
+// (two overlapping words, the second of which holds bytes that the first read) and fewer than 8 (a byte loop), with the bytes
+// before the place in no part of the search. Every case here is a text of 0 to 35 bytes with the byte at two places, the
+// second any place after the first, replaced by another byte: the search for the second starts after the first, so each start
+// place of 1 to 35 meets each number of bytes remaining. The other bytes of the text are 0x01, 0xFF or a letter, and the byte
+// searched for 0x00, 0x80 or a letter: the byte 0x01 lies one above 0x00, which the trick of the word search flags above a match.
+
+let longest = 36 as Count
+
+let letterA = 0x61 as Byte
+
+let letterY = 0x79 as Byte
+
+let letterZ = 0x7A as Byte
+
+type Tally
+	export var cases as Count
+	export var wrong as Count
+
+	static function new() returns Tally
+		return Self{cases: 0, wrong: 0}
+	end 'new'
+
+	function check(mutates self, same bool)
+		self.cases = try self.cases + 1 otherwise panic("a count past memory")
+		if not same then self.wrong = try self.wrong + 1 otherwise panic("a count past memory")
+	end 'check'
+end 'Tally'
+
+function plus(left Count, right Count) returns Count
+	return try left + right otherwise panic("a count past memory")
+end 'plus'
+
+// textOf is size bytes of fill, with the byte hit at the two places given: one at or past the size is no place.
+function textOf(size Count, fill Byte, hit Byte, first Count, second Count) returns String
+	var bytes = ByteArray.create(0)
+	for i in 0 upto size 'bytes'
+		var next = fill
+		if i == first or i == second then next = hit
+		bytes.push(next)
+	end 'bytes'
+	return String.from(bytes)
+end 'textOf'
+
+function oneByte(value Byte) returns String
+	var bytes = ByteArray.create(0)
+	bytes.push(value)
+	return String.from(bytes)
+end 'oneByte'
+
+// replaced puts other in place of each of the two places of hit, in a text of size bytes of fill, and holds replace to it: the
+// search for the second place starts after the first.
+function replaced(mutates t Tally, size Count, fill Byte, hit Byte, other Byte, first Count, second Count)
+	let text = textOf(size, fill: fill, hit: hit, first: first, second: second)
+	let expected = textOf(size, fill: fill, hit: other, first: first, second: second)
+	t.check(text.replace(oneByte(hit), with: oneByte(other)) == expected)
+end 'replaced'
+
+// sweep runs every size of text with the hit at every place and a second after it, and with the second at none.
+function sweep(mutates t Tally, fill Byte, hit Byte, other Byte)
+	for size in 0 to longest 'sizes'
+		for first in 0 upto size 'firsts'
+			replaced(t, size: size, fill: fill, hit: hit, other: other, first: first, second: size)
+			for second in plus(first, right: 1) upto size 'seconds'
+				replaced(t, size: size, fill: fill, hit: hit, other: other, first: first, second: second)
+			end 'seconds'
+		end 'firsts'
+	end 'sizes'
+end 'sweep'
+
+function main() returns ExitCode
+	var t = Tally.new()
+	sweep(t, fill: 0x01, hit: 0x00, other: letterA)
+	sweep(t, fill: 0xFF, hit: 0x80, other: letterA)
+	sweep(t, fill: letterA, hit: letterZ, other: letterY)
+	print("{t.cases} {t.wrong}\n")
+	return 0
+end 'main'
+
+//> 25308 0

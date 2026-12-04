@@ -1,0 +1,86 @@
+// A FileLock is an advisory lock of a whole file that another process sees, as Go's filelock takes one. A child (this program
+// again) takes the lock, says so on its output and waits for its input to end; it then ends the process without releasing the
+// lock, which the system gives up with the process. While the child holds an exclusive lock, the parent's tries of an exclusive
+// and a shared lock find it held by another; the parent's acquire, made as soon as it has ended the child's input, waits for
+// the child's end and takes it. While the child holds a shared lock, the parent's try of a shared one takes it and its try of
+// an exclusive one finds it held. No step sleeps: the parent reads the child's line before it tries.
+// native-only
+//> exclusive held by the child: exclusive try held, shared try held
+//> after the child ended: acquired
+//> shared held by the child: shared try acquired, exclusive try held
+//> after the child ended: acquired
+
+function kindOf(word String) returns FileLockKind
+	if word == "exclusive" then return FileLockKind.exclusive
+	return FileLockKind.shared
+end 'kindOf'
+
+// hold is the child: it takes the lock, says so, and ends the process holding it once its input ends.
+function hold(path FilePath, kind FileLockKind) returns ExitCode
+	let lock = try FileLock.acquire(path, kind: kind) otherwise return 10
+	print("held\n")
+	var input = Console.stdin()
+	var reading = true
+	while reading 'lines'
+		let read = try input.readLine() otherwise Process.exit(11)
+		match read 'read'
+			line(_) then reading = true
+			ended then reading = false
+		end 'read'
+	end 'lines'
+	Process.exit(0)
+end 'hold'
+
+// tried says what a try of the lock found, and releases what it took.
+function tried(path FilePath, kind FileLockKind) returns String
+	let attempt = try FileLock.tryAcquire(path, kind: kind) otherwise return "failed"
+	return match consumes attempt 'attempt'
+		acquired(lock) gives released(lock)
+		heldByAnother gives "held"
+	end 'attempt'
+end 'tried'
+
+function released(consumes lock FileLock) returns String
+	try lock.release() otherwise return "release failed"
+	return "acquired"
+end 'released'
+
+// whileHeld runs a child that holds the lock of the kind, and gives what the tries of the kinds found while it held it and what
+// an acquire found once it had ended.
+function whileHeld(path FilePath, kind String, first String, second String) returns String
+	let own = try Process.executablePath() otherwise return "no executable"
+	var arguments = StringArray.create(0)
+	arguments.push("hold")
+	arguments.push(path.toString())
+	arguments.push(kind.clone())
+	var child = try StreamingSubprocess.spawn(MxExecutable.path(own), arguments: arguments) otherwise return "no child"
+	var out = try child.takeStdout() otherwise return "no output"
+	let said = try out.readLine() otherwise return "unread"
+	let ready = match said 'said'
+		line(text) gives text == "held"
+		ended gives false
+	end 'said'
+	if not ready then return "the child did not hold the lock"
+	let firstTry = tried(path, kind: kindOf(first))
+	let secondTry = tried(path, kind: kindOf(second))
+	child.closeStdin()
+	let after = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise return "unacquired"
+	let ended = released(after)
+	let code = try child.wait() otherwise return "unwaited"
+	child.release()
+	if code != 0 then return "the child exited {code}"
+	return "{kind} held by the child: {first} try {firstTry}, {second} try {secondTry}\nafter the child ended: {ended}"
+end 'whileHeld'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 'child'
+		let path = try FilePath.from(args.get(2)) otherwise return 12
+		return hold(path, kind: kindOf(args.get(3)))
+	end 'child'
+	let path = try FilePath.from("minimaxon_file_lock_{Process.id()}.lock") otherwise return 1
+	print("{whileHeld(path, kind: "exclusive", first: "exclusive", second: "shared")}\n")
+	print("{whileHeld(path, kind: "shared", first: "shared", second: "exclusive")}\n")
+	try File.delete(path) otherwise return 2
+	return 0
+end 'main'

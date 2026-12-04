@@ -1,0 +1,77 @@
+// The default count of processors is the processors the process may run on (availableProcessors), not the machine's: a process
+// that restricts itself to two of the processors it was given is given two, as Go's default GOMAXPROCS counts them. On macOS, which
+// has no affinity mask, nothing is restricted and the count is what it was.
+//> an affinity of two processors gives two
+
+#if os(Windows)
+	// restrictToTwoProcessors keeps the two lowest processors of the process's affinity mask and says whether it could.
+	function restrictToTwoProcessors() returns bool
+		var mask = 0 as Count
+		var systemMask = 0 as Count
+		let process = __Raw.callImport0("GetCurrentProcess")
+		if dword(__Raw.callImport3("GetProcessAffinityMask", arg1: process, arg2: __Raw.addressOf(mask), arg3: __Raw.addressOf(systemMask))) == 0 then return false
+		let lowest = mask and __Raw.wrappingSub(0, right: mask)
+		let rest = mask and not lowest
+		let second = rest and __Raw.wrappingSub(0, right: rest)
+		return dword(__Raw.callImport2("SetProcessAffinityMask", arg1: process, arg2: lowest or second)) != 0
+	end 'restrictToTwoProcessors'
+#endif
+
+#if os(Linux)
+	// restrictToTwoProcessors keeps the two lowest processors of the thread's affinity mask and says whether it could.
+	function restrictToTwoProcessors() returns bool
+		let mask = alloc(affinityMaskBytes)
+		let kept = alloc(affinityMaskBytes)
+		var restricted = false
+		let filled = __Raw.syscall3(linuxSysSchedGetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: mask)
+		if not failed(filled) 'read'
+			var found = 0 as Count
+			for i in 0 upto filled 'bytes'
+				let byte = __Raw.loadByte(mask, offset: i) as Count
+				for bit in 0 upto bitsPerMaskByte 'bits'
+					if found < 2 and ((byte shr bit) and lowBit) != 0 'taken'
+						__Raw.storeByte(kept, offset: i, value: ((__Raw.loadByte(kept, offset: i) as Count or (lowBit shl bit)) and maskByteBits) as Byte)
+						found = __Raw.wrappingAdd(found, right: 1)
+					end 'taken'
+				end 'bits'
+			end 'bytes'
+			restricted = not failed(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: kept))
+		end 'read'
+		free(mask)
+		free(kept)
+		return restricted
+	end 'restrictToTwoProcessors'
+
+	let bitsPerMaskByte = 8 as Count
+
+	let maskByteBits = 0xFF as Count
+#endif
+
+#if os(macOS)
+	function restrictToTwoProcessors() returns bool
+		return false
+	end 'restrictToTwoProcessors'
+#endif
+
+function main() returns ExitCode
+	let before = availableProcessors()
+	var expected = before
+	if restrictToTwoProcessors() and before > 2 then expected = 2
+	let after = availableProcessors()
+	if after == expected 'agrees'
+		testWrite("an affinity of two processors gives two\n")
+	end 'agrees' else 'differs'
+		testWrite("before ")
+		testWrite(itoa(before, unsigned: true))
+		testWrite(", after ")
+		testWrite(itoa(after, unsigned: true))
+		testWrite(", wanted ")
+		testWrite(itoa(expected, unsigned: true))
+		testWrite("\n")
+	end 'differs'
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

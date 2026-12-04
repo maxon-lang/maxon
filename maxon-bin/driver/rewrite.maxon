@@ -1,0 +1,716 @@
+// The rewrite command renames a keyword, or a run of keywords one space apart, in the .maxon files and in the code of the .md
+// files under some paths and in a file a path names, by token. It runs before Maxon.g4 changes, while the keyword is still
+// one. It also writes the services that spawns start, the ends of the owners of services, and the block ifs that the
+// single-line form says the same as single-line ifs.
+
+let keywordSeparator = "="
+
+// expectsErrorText is what a program of the corpus that expects a diagnostic says.
+let expectsErrorText = "// expect-error:"
+
+// markdownSkipText is what a report of skipped Markdown code says after the count.
+let markdownSkipText = "code spans or blocks that do not lex, first"
+
+// Rename is the keyword to rename and what to rename it to.
+type Rename
+	var old as String
+	var replacement as String
+
+	static function make(consumes old String, consumes replacement String) returns Rename
+		return Rename{old: old, replacement: replacement}
+	end 'make'
+end 'Rename'
+
+// splitRename is the rename that the text after --keyword= says, old=new, or nothing when it has no = or leaves old or new
+// empty.
+function splitRename(text String) returns Option with Rename
+	var at = 0 as Count
+	while at < text.byteLength() and text.sliceBytes(at, endPos: (at + keywordSeparator.byteLength())) != keywordSeparator 'scan'
+		at = at + 1
+	end 'scan'
+	if at >= text.byteLength() then return Option.none
+	let old = text.sliceBytes(0, endPos: at)
+	let replacement = text.sliceBytes(at + keywordSeparator.byteLength(), endPos: text.byteLength())
+	if old == "" or replacement == "" then return Option.none
+	return Option.some(Rename.make(old.clone(), replacement: replacement.clone()))
+end 'splitRename'
+
+// rewriteCommand is the rewrite command: rest holds its name, --keyword=old=new and the paths.
+function rewriteCommand(rest StringArray, home ast.Home) returns ExitCode
+	if holdsCheckFlag(rest) and (rest.count() < 2 or rest.get(1) != commandline.singleLineIfFlag) then return usageFailure()
+	if rest.count() >= 3 and (rest.get(1) == commandline.servicesFlag or rest.get(1) == commandline.ownersFlag) 'rooted'
+		var roots = ast.StringList.create(0)
+		var at = 0 as Count
+		for argument in rest 'roots'
+			if at >= 2 then roots.push(argument.clone())
+			at = increment(at)
+		end 'roots'
+		if rest.get(1) == commandline.ownersFlag then return rewriteOwners(roots, home: home)
+		return rewriteServices(roots, home: home)
+	end 'rooted'
+	if rest.count() >= 3 and rest.get(1) == commandline.attributesFlag 'attributes'
+		var paths = ast.StringList.create(0)
+		var at = 0 as Count
+		for argument in rest 'paths'
+			if at >= 2 then paths.push(argument.clone())
+			at = increment(at)
+		end 'paths'
+		return rewriteAttributes(paths)
+	end 'attributes'
+	if rest.count() >= 3 and rest.get(1) == commandline.singleLineIfFlag 'lineIf'
+		var paths = ast.StringList.create(0)
+		var check = false
+		var at = 0 as Count
+		for argument in rest 'paths'
+			if at >= 2 and argument == commandline.checkFlag 'check'
+				check = true
+			end 'check' else if at >= 2 'path'
+				paths.push(argument.clone())
+			end 'path'
+			at = increment(at)
+		end 'paths'
+		if paths.count() == 0 then return usageFailure()
+		return rewriteSingleLineIfs(paths, check: check)
+	end 'lineIf'
+	if rest.count() < 3 or not hasPrefix(rest.get(1), prefix: commandline.keywordFlagPrefix) 'usage'
+		printError(usage(commandline.rewriteCommandName))
+		return usageExitCode
+	end 'usage'
+	let spelled = rest.get(1).sliceBytes(commandline.keywordFlagPrefix.byteLength(), endPos: rest.get(1).byteLength())
+	var paths = ast.StringList.create(0)
+	for i in 2 upto rest.count() 'paths'
+		paths.push(rest.get(i).clone())
+	end 'paths'
+	return match consumes splitRename(spelled) 'rename'
+		some(rename) gives renameKeyword(rename, paths: paths)
+		none gives usageFailure()
+	end 'rename'
+end 'rewriteCommand'
+
+// holdsCheckFlag is whether the arguments of a rewrite hold --check, which only `--single-line-if` reads: another rewrite
+// that took it for a path would say it cannot read it.
+function holdsCheckFlag(rest StringArray) returns bool
+	for argument in rest 'arguments'
+		if argument == commandline.checkFlag then return true
+	end 'arguments'
+	return false
+end 'holdsCheckFlag'
+
+function usageFailure() returns ExitCode
+	printError(usage(commandline.rewriteCommandName))
+	return usageExitCode
+end 'usageFailure'
+
+// renameKeyword renames the keyword in every .maxon and .md file under paths, and reports the files it could not lex, which
+// it leaves alone.
+function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
+	for word in syntax.keywordWords(rename.old) 'words'
+		if not ast.isReserved(word) 'reserved'
+			printError("'{word}' is not a keyword of the current grammar: rename it before changing Maxon.g4\n")
+			return usageExitCode
+		end 'reserved'
+	end 'words'
+	var files = ast.StringList.create(0)
+	if not collectNamedFiles(paths, files: files) then return diagnosticsExitCode
+	var renamed = 0 as Count
+	var changedFiles = 0 as Count
+	var skipped = 0 as Count
+	for i in 0 upto files.count() 'files'
+		let file = files.get(i).clone()
+		let filePath = try FilePath.from(file) otherwise panic("rewrite: {file} is not a path")
+		let text = try File.readText(filePath) otherwise panic("rewrite: cannot read {file}")
+		var edits = syntax.Edits.create(0)
+		if file.endsWith(markdownExtension) 'markdown'
+			let found = syntax.markdownKeywordEdits(file, text: text, old: rename.old, replacement: rename.replacement)
+			if found.refused > 0 'refused'
+				print("skipped  {found.refused} {markdownSkipText} {found.firstRefusalAt(0).format()}\n")
+				skipped = try skipped + found.refused otherwise panic("rewrite: more skips than memory")
+			end 'refused'
+			edits = found.edits.clone()
+		end 'markdown' else 'maxon'
+			var errs = diag.ErrorList.create(0)
+			var failed = false
+			try 'lex'
+				edits = syntax.keywordEdits(syntax.sourceOf(text.clone(), path: file), old: rename.old, replacement: rename.replacement, errs: errs)
+			end 'lex' otherwise 'refused'
+				failed = true
+			end 'refused'
+			if failed 'unlexed'
+				// A file the lexer refuses, such as a test of a lexer error, matters only if it may hold the keyword.
+				if text.contains(rename.old) 'holds'
+					print("skipped  {(try errs.get(0) otherwise panic("errs: index out of range")).format()}\n")
+					skipped = increment(skipped)
+				end 'holds'
+				continue 'files'
+			end 'unlexed'
+		end 'maxon'
+		if edits.count() == 0 then continue 'files'
+		try File.writeText(filePath, content: syntax.applyEdits(text, edits: edits)) otherwise (e) 'refused'
+			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
+		end 'refused'
+		renamed = try renamed + edits.count() otherwise panic("rewrite: more edits than memory")
+		changedFiles = increment(changedFiles)
+	end 'files'
+	print("renamed {renamed} uses of '{rename.old}' in {changedFiles} files; {skipped} files or Markdown code spans that may hold it could not be lexed\n")
+	return 0
+end 'renameKeyword'
+
+// singleLineIfEditsOfFile is the edits that write as single-line ifs the block ifs of the file, whose text is text, that say the
+// same in that form (syntax.singleLineIfEdits, and for a Markdown document its Maxon blocks). A file or a block that does not
+// parse has none, and is counted in skipped and named. The rewrite writes these edits and its check lists them, so the two
+// never differ.
+function singleLineIfEditsOfFile(file String, text String, mutates skipped Count) returns syntax.Edits
+	if file.endsWith(markdownExtension) 'markdown'
+		let found = syntax.markdownSingleLineIfEdits(file, text: text)
+		if found.refused > 0 'refused'
+			print("skipped  {found.refused} Maxon blocks of {file} that do not parse\n")
+			skipped = try skipped + found.refused otherwise panic("rewrite: more skips than memory")
+		end 'refused'
+		return found.edits.clone()
+	end 'markdown'
+	var errs = diag.ErrorList.create(0)
+	var edits = syntax.Edits.create(0)
+	try 'parse'
+		edits = syntax.singleLineIfEdits(syntax.sourceOf(text.clone(), path: file), errs: errs)
+	end 'parse' otherwise 'refused'
+		print("skipped  {(try errs.get(0) otherwise panic("errs: index out of range")).format()}\n")
+		skipped = increment(skipped)
+		return syntax.Edits.create(0)
+	end 'refused'
+	return edits
+end 'singleLineIfEditsOfFile'
+
+// rewriteAttributes is `rewrite --attributes`: it moves each attribute written in brackets at the start of a line, before
+// what it applies to (`@policy(T) export function ...`), to a line of its own above it, with its operand after a space
+// (`@policy T`), in the .maxon, .maxtest and .md files under paths and in any other file a path names itself (the program
+// text of the fuzz lanes). A bracket that does not close on its line, or nothing after it, leaves the line as it is.
+function rewriteAttributes(paths ast.StringList) returns ExitCode
+	var files = ast.StringList.create(0)
+	if not collectNamedFiles(paths, files: files) then return diagnosticsExitCode
+	var moved = 0 as Count
+	var changedFiles = 0 as Count
+	for file in files 'files'
+		let filePath = try FilePath.from(file) otherwise panic("rewrite: {file} is not a path")
+		let text = try File.readText(filePath) otherwise panic("rewrite: cannot read {file}")
+		var count as Count
+		let written = attributesOnOwnLines(text, count: count)
+		if count == 0 then continue 'files'
+		moved = try moved + count otherwise panic("rewrite: more edits than memory")
+		changedFiles = increment(changedFiles)
+		try File.writeText(filePath, content: written) otherwise (e) 'refused'
+			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
+		end 'refused'
+	end 'files'
+	print("moved {moved} attributes to lines of their own in {changedFiles} files\n")
+	return 0
+end 'rewriteAttributes'
+
+// collectNamedFiles is the .maxon, .maxtest and .md files under the directories of paths, and any other file a path names
+// itself (the program text of the fuzz lanes), or false, having said so, where a path cannot be read.
+function collectNamedFiles(paths ast.StringList, mutates files ast.StringList) returns bool
+	for path in paths 'roots'
+		if not isReadable(path) 'unreadable'
+			printError("cannot read {path}\n")
+			return false
+		end 'unreadable'
+		if project.isDirectoryPath(path) 'directory'
+			collectSourceFiles(path, files: files)
+		end 'directory' else 'file'
+			files.push(path.clone())
+		end 'file'
+	end 'roots'
+	return true
+end 'collectNamedFiles'
+
+// attributesOnOwnLines is text with each line that starts with an attribute in brackets and goes on after it written as two:
+// the attribute with its operand after a space, then the rest at the same indentation; count is how many it wrote.
+function attributesOnOwnLines(text String, sets count Count) returns String
+	count = 0
+	var out = ""
+	var start = 0 as Count
+	let length = text.byteLength()
+	while start < length 'lines'
+		var stop = start
+		while stop < length and text.byteAt(stop) != newlineByte 'scan'
+			stop = increment(stop)
+		end 'scan'
+		let line = text.sliceBytes(start, endPos: stop)
+		let split = attributeSplit(line)
+		if split > 0 'attribute'
+			out = "{out}{attributeOnItsLine(line, close: split)}"
+			count = increment(count)
+		end 'attribute' else 'other'
+			out = "{out}{line}"
+		end 'other'
+		if stop < length then out = "{out}\n"
+		start = increment(stop)
+	end 'lines'
+	return out
+end 'attributesOnOwnLines'
+
+// attributeSplit is where the closing bracket of a line's leading attribute in brackets is, `@word(operand)` after the
+// indentation with a space and more after it, or 0 for a line that does not start with one.
+function attributeSplit(line String) returns Count
+	var at = 0 as Count
+	while at < line.byteLength() and line.byteAt(at) == tabByte 'indent'
+		at = increment(at)
+	end 'indent'
+	if at >= line.byteLength() or line.byteAt(at) != atByte then return 0
+	at = increment(at)
+	let wordStart = at
+	while at < line.byteLength() and isWordByte(line.byteAt(at)) 'word'
+		at = increment(at)
+	end 'word'
+	if at == wordStart or at >= line.byteLength() or line.byteAt(at) != openParenByte then return 0
+	var depth = 0 as Count
+	while at < line.byteLength() 'operand'
+		let b = line.byteAt(at)
+		if b == openParenByte then depth = increment(depth)
+		if b == closeParenByte 'close'
+			depth = try depth - 1 otherwise 0
+			if depth == 0 'closed'
+				let after = increment(at)
+				if after >= line.byteLength() or line.byteAt(after) != spaceByte or increment(after) >= line.byteLength() then return 0
+				return at
+			end 'closed'
+		end 'close'
+		at = increment(at)
+	end 'operand'
+	return 0
+end 'attributeSplit'
+
+// attributeOnItsLine writes a line whose leading attribute in brackets closes at close as the attribute on a line of its own
+// and the rest under it at the same indentation.
+function attributeOnItsLine(line String, close Count) returns String
+	var indent = 0 as Count
+	while line.byteAt(indent) == tabByte 'indent'
+		indent = increment(indent)
+	end 'indent'
+	var open = indent
+	while line.byteAt(open) != openParenByte 'word'
+		open = increment(open)
+	end 'word'
+	let tabs = line.sliceBytes(0, endPos: indent)
+	let word = line.sliceBytes(indent, endPos: open)
+	let operand = line.sliceBytes(increment(open), endPos: close)
+	let rest = line.sliceBytes(increment(increment(close)), endPos: line.byteLength())
+	return "{tabs}{word} {operand}\n{tabs}{rest}"
+end 'attributeOnItsLine'
+
+let atByte = 64 as Byte
+
+// lineAtOffset is the line, counted from 1, that the byte at offset of text is on.
+function lineAtOffset(text String, offset Count) returns Count
+	var line = 1 as Count
+	for at in 0 upto offset 'bytes'
+		if text.byteAt(at) == newlineByte then line = increment(line)
+	end 'bytes'
+	return line
+end 'lineAtOffset'
+
+// rewriteSingleLineIfs is `rewrite --single-line-if`: it writes as a single-line if every block if of the .maxon and .maxtest
+// files and of the Maxon blocks of the .md files under paths that says the same in that form (singleLineIfEditsOfFile), and
+// reports the files and blocks it could not parse, which it leaves alone. With check it writes nothing: it names the line of
+// each block if it would write, and fails when there is one.
+function rewriteSingleLineIfs(paths ast.StringList, check bool) returns ExitCode
+	var files = ast.StringList.create(0)
+	if not collectSourceFilesOf(paths, files: files) then return diagnosticsExitCode
+	var rewritten = 0 as Count
+	var changedFiles = 0 as Count
+	var skipped = 0 as Count
+	for file in files 'files'
+		let filePath = try FilePath.from(file) otherwise panic("rewrite: {file} is not a path")
+		let text = try File.readText(filePath) otherwise panic("rewrite: cannot read {file}")
+		let edits = singleLineIfEditsOfFile(file, text: text, skipped: skipped)
+		if edits.count() == 0 then continue 'files'
+		rewritten = try rewritten + edits.count() otherwise panic("rewrite: more edits than memory")
+		changedFiles = increment(changedFiles)
+		if check 'listed'
+			for edit in edits 'lines'
+				print("block if  {file}:{lineAtOffset(text, offset: edit.begin)}\n")
+			end 'lines'
+			continue 'files'
+		end 'listed'
+		try File.writeText(filePath, content: syntax.applyEdits(text, edits: edits)) otherwise (e) 'refused'
+			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
+		end 'refused'
+	end 'files'
+	if check 'checked'
+		print("{rewritten} block ifs in {changedFiles} files would be written as single-line ifs; {skipped} files or Markdown blocks could not be parsed and are listed above\n")
+		if rewritten > 0 then return diagnosticsExitCode
+		return 0
+	end 'checked'
+	print("wrote {rewritten} ifs as single-line ifs in {changedFiles} files; {skipped} files or Markdown blocks could not be parsed and are listed above\n")
+	return 0
+end 'rewriteSingleLineIfs'
+
+// typeKeyword and serviceKeyword are the words that open the header of a type and of a service, and spawnKeyword is what a
+// program that holds a spawn says.
+let typeKeyword = "type"
+
+let serviceKeyword = "service"
+
+let spawnKeyword = "spawn"
+
+// ServiceTarget is the header word `type` of a type that a spawn starts: where it stands in its file.
+type ServiceTarget
+	var file as String
+	var offset as Count
+	var name as String
+
+	static function make(consumes file String, offset Count, consumes name String) returns ServiceTarget
+		return ServiceTarget{file: file, offset: offset, name: name}
+	end 'make'
+
+	// key tells one header from another.
+	function key() returns String
+		return "{file}:{offset}"
+	end 'key'
+end 'ServiceTarget'
+
+typealias ServiceTargets = Array with ServiceTarget
+
+// ServiceRewrite is what the spawns of the programs have found: the types they start that are still declared with `type`, and
+// the places that were reported instead.
+type ServiceRewrite
+	var targets as ServiceTargets
+	var known as table.StringMap with Count
+	var reported as table.StringMap with Count
+	var unresolved as Count
+	var programs as Count
+
+	static function new() returns ServiceRewrite
+		return ServiceRewrite{targets: ServiceTargets.create(0), known: table.StringMap.new(), reported: table.StringMap.new(), unresolved: 0 as Count, programs: 0 as Count}
+	end 'new'
+
+	// report says once what is not edited at the place, however many spawns start the type.
+	function report(mutates self, place String, text String)
+		if reported.has(place) then return
+		reported.insert(place.clone(), value: 0 as Count)
+		print("not edited  {place}: {text}\n")
+	end 'report'
+
+	// noteTarget takes the header of a type that a spawn starts.
+	function noteTarget(mutates self, consumes target ServiceTarget)
+		let key = target.key()
+		if known.has(key) then return
+		known.insert(key, value: targets.count())
+		targets.push(target)
+	end 'noteTarget'
+end 'ServiceRewrite'
+
+// placeText is the file, the line and the column that the offset of a module is.
+function placeText(m ast.Module, offset diag.U32) returns String
+	let place = ast.locateModuleOffset(m, offset: offset)
+	return "{place.file}:{place.line}:{place.col}"
+end 'placeText'
+
+// isBlankInLine is whether c is a space or a tab.
+function isBlankInLine(c Byte) returns bool
+	return c == spaceByte or c == tabByte
+end 'isBlankInLine'
+
+// headerWordBefore is the offset of the word `type` that stands before the name of a type at nameAt in text, or nothing where
+// something else does.
+function headerWordBefore(text String, nameAt Count) returns Option with Count
+	var stop = nameAt
+	while stop > 0 and isBlankInLine(text.byteAt(stop - 1)) 'blanks'
+		stop = stop - 1
+	end 'blanks'
+	let begin = try stop - typeKeyword.byteLength() otherwise return Option.none
+	if not hasName(text, at: begin, name: typeKeyword) then return Option.none
+	if begin > 0 and isNameByte(text.byteAt(begin - 1)) then return Option.none
+	return Option.some(begin)
+end 'headerWordBefore'
+
+// headerOf is the header word of the type that the node id of a module declares, or nothing where the module's text does not
+// say `type` before its name.
+function headerOf(m ast.Module, id ast.NodeID, name String) returns Option with ServiceTarget
+	let nameAt = m.tree.reportStartOf(id)
+	var file = ""
+	var start = 0 as diag.U32
+	for span in m.files 'files'
+		if span.start <= nameAt 'inside'
+			file = span.path.clone()
+			start = span.start
+		end 'inside'
+	end 'files'
+	if file == "" then return Option.none
+	let local = try (nameAt as Count) - (start as Count) otherwise panic("rewrite: a declaration before its file")
+	let word = headerWordBefore(readSourceText(file), nameAt: local)
+	if not word.isSome() then return Option.none
+	return Option.some(ServiceTarget.make(file.clone(), offset: word.unwrap(), name: name.clone()))
+end 'headerOf'
+
+// noteSpawn adds the type that the spawn at id starts, which the checker resolved, to found: the type that owns the static
+// factory it calls, wherever it is declared.
+function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, index Count, id ast.NodeID)
+	let at = placeText(m, offset: m.tree.startOf(id))
+	let info = callInfoOf(p, module: index, id: ast.spawnExprCall(m.tree, id: id))
+	if info.kind != ast.CallKind.callStatic 'unresolved'
+		found.unresolved = increment(found.unresolved)
+		print("unresolved  {at}: the checker did not resolve this spawn to a static factory\n")
+		return
+	end 'unresolved'
+	let owner = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: info.fn).ownerTy
+	let origin = ast.originOf(ast.TypeSlot.none(), reads: p.types, t: owner)
+	let entry = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: origin).clone()
+	if entry.isService then return
+	if not entry.hasDecl or entry.decl.module == diag.stdlibID or not ast.declIsType(p, ref: entry.decl) 'builtin'
+		found.report(at, text: "'{entry.name}' is not a type that a program declares")
+		return
+	end 'builtin'
+	for declaring in p.modules 'modules'
+		if declaring.id != entry.decl.module then continue 'modules'
+		match consumes headerOf(declaring, id: ast.declNodeID(p, ref: entry.decl), name: entry.name) 'header'
+			some(target) then found.noteTarget(target)
+			none then found.report(at, text: "the header of '{entry.name}' does not say `{typeKeyword}` before its name")
+		end 'header'
+	end 'modules'
+end 'noteSpawn'
+
+// isLibraryProgram is whether the root module of p is the library's: the program is the library itself.
+function isLibraryProgram(p ast.Project) returns bool
+	for m in p.modules 'modules'
+		if m.id == p.rootModule then return m.isLibrary
+	end 'modules'
+	return false
+end 'isLibraryProgram'
+
+// collectSpawns checks the program at path, a file or a project's directory, as far as the checker goes, and adds the type of
+// each spawn in its modules to found. The library's modules belong to the program that is the library itself.
+function collectSpawns(mutates found ServiceRewrite, path String, home ast.Home)
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: home.clone())
+	if not project.loadProjectInto(p, rootPath: path, errs: errs) or p.modules.count() == 0 'unloaded'
+		print("unloaded  {path}\n")
+		return
+	end 'unloaded'
+	_ = frontEnd(p, makesProgram: false, errs: errs)
+	found.programs = increment(found.programs)
+	let ofLibrary = isLibraryProgram(p)
+	var index = 0 as Count
+	for m in p.modules 'modules'
+		let current = index
+		index = increment(index)
+		if m.isLibrary and not ofLibrary then continue 'modules'
+		for n in 1 upto m.tree.records.count() 'nodes'
+			let id = try n as ast.NodeID otherwise panic("rewrite: more nodes than a node id holds")
+			if m.tree.kindOf(id) == ast.NodeKind.spawnExpr then noteSpawn(found, p: p, m: m, index: current, id: id)
+		end 'nodes'
+	end 'modules'
+end 'collectSpawns'
+
+// mentionsSpawn is whether a file of the program at path says `spawn`, which one that has none cannot hold.
+function mentionsSpawn(path String) returns bool
+	return programMentions(path, needle: spawnKeyword)
+end 'mentionsSpawn'
+
+// programMentions is whether a file of the program at path holds the text needle.
+function programMentions(path String, needle String) returns bool
+	var files = ast.StringList.create(0)
+	if project.isDirectoryPath(path) 'project'
+		files = project.sourceFiles(path)
+	end 'project' else 'file'
+		files.push(path.clone())
+	end 'file'
+	for file in files 'files'
+		if readSourceText(file).contains(needle) then return true
+	end 'files'
+	return false
+end 'programMentions'
+
+// corpusTierOf is the directory of the corpus of tests that holds the program at path, under the corpus's root, which names the
+// tier its tests are compiled in (runtimeTierDir, libraryTierDir), or "" for a program outside a corpus.
+function corpusTierOf(path String) returns String
+	return match consumes corpusRootOf(project.joinPath(project.absolutePath(path), name: "x")) 'root'
+		some(root) gives firstComponentUnder(project.absolutePath(path), root: root)
+		none gives ""
+	end 'root'
+end 'corpusTierOf'
+
+// firstComponentUnder is the first component of path below root, or "" where path is not under it.
+function firstComponentUnder(path String, root String) returns String
+	let prefix = project.joinPath(root, name: "")
+	if not hasPrefix(path, prefix: prefix) then return ""
+	let rest = path.sliceBytes(prefix.byteLength(), endPos: path.byteLength())
+	for i in 0 upto rest.byteLength() 'bytes'
+		if project.isSeparator(rest.byteAt(i)) then return rest.sliceBytes(0, endPos: i).clone()
+	end 'bytes'
+	return rest.clone()
+end 'firstComponentUnder'
+
+// rewriteOwners is `rewrite --owners`: it writes the ends of the owners of services in every program under the roots that
+// spawns, by the fixes of the owner analysis (check.fixKindOwnerEnds, check.fixKindOwnerBinding), and lists what it finds
+// and cannot end: a value that holds an owner, a field of an owned value or a service's state. A program that expects a
+// diagnostic is left as it is: what it is about comes first, and an owner it leaves unended adds a diagnostic after it.
+function rewriteOwners(roots ast.StringList, home ast.Home) returns ExitCode
+	var programs = ast.StringList.create(0)
+	for root in roots 'roots'
+		if not serviceProgramsOf(root, programs: programs) then return diagnosticsExitCode
+	end 'roots'
+	var checked = 0 as Count
+	var written = 0 as Count
+	var unended = 0 as Count
+	for program in programs 'programs'
+		if not mentionsSpawn(program) or programMentions(program, needle: expectsErrorText) then continue 'programs'
+		let tier = corpusTierOf(program)
+		checked = increment(checked)
+		let prog = ownersProgramAt(program, tier: tier, home: home)
+		let outcome = fixProgram(prog, libraries: noFixLibraries(), expected: Option.none, watches: ast.StringList.create(0), only: Option.none)
+		print(outcome.said)
+		for i in 0 upto outcome.files.count() 'files'
+			if outcome.changedAt(i) 'changed'
+				writeFixed(outcome.files.get(i).path, text: outcome.files.get(i).text)
+				written = increment(written)
+				print("written  {outcome.files.get(i).path}\n")
+			end 'changed'
+		end 'files'
+		let left = ownersProgramAt(program, tier: tier, home: home)
+		let errs = checkFixing(left, libraries: noFixLibraries())
+		for e in errs 'left'
+			print("unended  {e.format()}\n")
+			unended = increment(unended)
+		end 'left'
+	end 'programs'
+	print("checked {checked} programs that spawn; wrote the ends of owners in {written} files; {unended} diagnostics are left, listed above\n")
+	return 0
+end 'rewriteOwners'
+
+// ownersProgramAt is the program at path, checked in the tier of the corpus that holds it, with the owner analysis reported.
+function ownersProgramAt(path String, tier String, home ast.Home) returns FixProgram
+	var prog = programAt(path, home: home)
+	prog.endsOwners = true
+	prog.inLibrary = tier == libraryTierDir
+	prog.inRuntime = tier == runtimeTierDir
+	return prog
+end 'ownersProgramAt'
+
+// serviceProgramsOf adds to programs the programs that root holds: a file is one; a directory of the corpus of tests holds a
+// program in each of its files, and a project in each directory of its modules; any other directory is one project.
+function serviceProgramsOf(root String, mutates programs ast.StringList) returns bool
+	if not isReadable(root) 'unreadable'
+		printError("cannot read {root}\n")
+		return false
+	end 'unreadable'
+	if not project.isDirectoryPath(root) 'file'
+		programs.push(root.clone())
+		return true
+	end 'file'
+	let full = project.absolutePath(root)
+	var found = ast.StringList.create(0)
+	if project.lastComponent(full) == modulesDir 'modules'
+		collectProjects(full, files: found)
+	end 'modules' else if corpusRootOf(project.joinPath(full, name: "x")).isSome() 'corpus'
+		let modulesRoot = project.joinPath(full, name: modulesDir)
+		var files = ast.StringList.create(0)
+		collectPrograms(full, modulesRoot: modulesRoot, benchRoot: "", files: files)
+		for file in files 'sources'
+			if project.endsWithMaxon(file) then found.push(file.clone())
+		end 'sources'
+		collectProjects(modulesRoot, files: found)
+	end 'corpus' else 'project'
+		found.push(full.clone())
+	end 'project'
+	found.sort()
+	programs.append(found)
+	return true
+end 'serviceProgramsOf'
+
+// rootOf is the index of the first of roots that holds file, or nothing.
+function rootOf(roots ast.StringList, file String) returns Option with Count
+	var index = 0 as Count
+	for root in roots 'roots'
+		if project.isWithinPath(file, root: root) then return Option.some(index)
+		index = increment(index)
+	end 'roots'
+	return Option.none
+end 'rootOf'
+
+// listsFile is whether files has file.
+function listsFile(files ast.StringList, file String) returns bool
+	for listed in files 'files'
+		if listed == file then return true
+	end 'files'
+	return false
+end 'listsFile'
+
+// orderedCounts is counts in ascending order.
+function orderedCounts(counts project.CountList) returns project.CountList
+	var sorted = project.CountList.create(0)
+	for count in counts 'each'
+		var merged = project.CountList.create(0)
+		var placed = false
+		for existing in sorted 'merge'
+			if not placed and count < existing 'before'
+				merged.push(count)
+				placed = true
+			end 'before'
+			merged.push(existing)
+		end 'merge'
+		if not placed then merged.push(count)
+		sorted = merged
+	end 'each'
+	return sorted
+end 'orderedCounts'
+
+// writeServices writes `service` for the `type` at each of the offsets of file, and says how many types it did.
+function writeServices(file String, offsets project.CountList) returns Count
+	let sorted = orderedCounts(offsets)
+	var edits = syntax.Edits.create(0)
+	for offset in sorted 'edits'
+		edits.push(syntax.Edit.make(offset, until: try offset + typeKeyword.byteLength() otherwise panic("rewrite: a header past memory"), replacement: serviceKeyword.clone()))
+	end 'edits'
+	ast.writeOutputText(file, content: syntax.applyEdits(readSourceText(file), edits: edits))
+	return edits.count()
+end 'writeServices'
+
+// rewriteServices is `rewrite --services`: it checks every program under the roots, takes the type of each `spawn` in them, and
+// writes `service` for the `type` of each one that is declared in a file under the roots, and reports the rest.
+function rewriteServices(roots ast.StringList, home ast.Home) returns ExitCode
+	var programs = ast.StringList.create(0)
+	for root in roots 'roots'
+		if not serviceProgramsOf(root, programs: programs) then return diagnosticsExitCode
+	end 'roots'
+	var found = ServiceRewrite.new()
+	for program in programs 'programs'
+		if mentionsSpawn(program) then collectSpawns(found, path: program, home: home)
+	end 'programs'
+	var files = ast.StringList.create(0)
+	for target in found.targets 'files'
+		if not listsFile(files, file: target.file) then files.push(target.file.clone())
+	end 'files'
+	files.sort()
+	var written = ast.StringList.create(0)
+	var writtenTypes = project.CountList.create(0)
+	for file in files 'files'
+		var offsets = project.CountList.create(0)
+		for target in found.targets 'targets'
+			if target.file == file then offsets.push(target.offset)
+		end 'targets'
+		if not rootOf(roots, file: file).isSome() 'outside'
+			found.report(file, text: "{offsets.count()} types that a spawn starts are declared outside the given roots")
+			continue 'files'
+		end 'outside'
+		written.push(file.clone())
+		writtenTypes.push(writeServices(file, offsets: offsets))
+	end 'files'
+	var at = 0 as Count
+	for root in roots 'roots'
+		var types = 0 as Count
+		var inFiles = 0 as Count
+		var next = 0 as Count
+		for file in written 'written'
+			let holder = rootOf(roots, file: file)
+			if holder.isSome() and holder.unwrap() == at 'inRoot'
+				types = try types + (try writtenTypes.get(next) otherwise panic("rewrite: a file without its count")) otherwise panic("rewrite: more types than memory")
+				inFiles = increment(inFiles)
+			end 'inRoot'
+			next = increment(next)
+		end 'written'
+		print("{root}: {types} types written as services in {inFiles} files\n")
+		at = increment(at)
+	end 'roots'
+	print("checked {found.programs} programs; {found.unresolved} spawns were not resolved by the checker and are listed above\n")
+	return 0
+end 'rewriteServices'

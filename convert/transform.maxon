@@ -1,0 +1,408 @@
+// The pass over every line that rewrites declarations' headers, statements and expressions.
+
+enum BlockKind
+	other
+	typeBlock
+	enumBlock
+	unionBlock
+	interfaceBlock
+	extensionBlock
+end 'BlockKind'
+
+type OpenBlock
+	export var indent as String
+	export var kind as BlockKind
+	// generic is whether the block is a type with type parameters, and params are their names.
+	export var generic as bool
+	export var params as StringArray
+
+	static function make(consumes indent String, kind BlockKind, generic bool, consumes params StringArray) returns OpenBlock
+		return OpenBlock{indent: indent, kind: kind, generic: generic, params: params}
+	end 'make'
+end 'OpenBlock'
+
+typealias OpenBlocks = Array with OpenBlock
+
+type OpenMatch
+	export var indent as String
+	export var subject as String
+
+	static function make(consumes indent String, consumes subject String) returns OpenMatch
+		return OpenMatch{indent: indent, subject: subject}
+	end 'make'
+end 'OpenMatch'
+
+typealias OpenMatches = Array with OpenMatch
+
+typealias Arities = Map with String, Count
+
+typealias Names = Set with String
+
+let heapAnnotation = "@heap"
+
+let registryWarning = "language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)"
+
+let stackBytesWarning = "language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (README, Where it differs from Maxon: there is no currentStackBytes)"
+
+let parallelBoundaryWarning = "language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (README, Where it differs from Maxon: there is no parallelBoundary)"
+
+function currentBlock(stack OpenBlocks) returns BlockKind
+	if stack.count() == 0 then return BlockKind.other
+	return stack.last().kind
+end 'currentBlock'
+
+function inGenericType(stack OpenBlocks) returns bool
+	if stack.count() == 0 then return false
+	let top = stack.last().clone()
+	return (top.kind == BlockKind.typeBlock or top.kind == BlockKind.extensionBlock or top.kind == BlockKind.interfaceBlock) and top.generic
+end 'inGenericType'
+
+function typeParamsInScope(stack OpenBlocks, header Tokens) returns StringArray
+	var names = StringArray.create(0)
+	for b in stack 'each'
+		names.append(b.params.clone())
+	end 'each'
+	names.append(usesNames(header))
+	return names
+end 'typeParamsInScope'
+
+function plainBlock(indent String) returns OpenBlock
+	return OpenBlock.make(indent.clone(), kind: BlockKind.other, generic: false, params: StringArray.create(0))
+end 'plainBlock'
+
+function transformLines(mutates lines SourceLines, otherFiles Arities, mutates w Warner)
+	var stack = OpenBlocks.create(0)
+	var matches = OpenMatches.create(0)
+	var handlerNames = Names.create()
+	var arities = interfaceArities(lines)
+	for (name, count) in otherFiles 'others'
+		arities.upsert(name.clone(), value: count)
+	end 'others'
+	let generics = genericTypes(lines)
+	for i in 0 upto lines.count() 'lines'
+		if not lines.get(i).isCode() then continue 'lines'
+		transformLine(lines.get(i), stack: stack, matches: matches, handlerNames: handlerNames, arities: arities, generics: generics, w: w)
+	end 'lines'
+end 'transformLines'
+
+function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutates matches OpenMatches, mutates handlerNames Names, arities Arities, generics StringArray, mutates w Warner)
+	if currentBlock(stack) == BlockKind.typeBlock then line.code = frozenField(line.code, typeParams: typeParamsInScope(stack, header: Tokens.create(0)))
+	line.code = stripTypeCapabilities(line.code)
+	// Pop the blocks an `end` at their indentation closes.
+	if line.first() == "end" and not namesACase(line.code, inEnum: currentBlock(stack) == BlockKind.enumBlock) 'end'
+		while stack.count() > 0 and (stack.last().indent.byteLength()) >= line.indent.byteLength() 'blocks'
+			_ = stack.pop()
+		end 'blocks'
+		while matches.count() > 0 and (matches.last().indent.byteLength()) >= line.indent.byteLength() 'matches'
+			_ = matches.pop()
+		end 'matches'
+	end 'end'
+	noteHandlerNames(line.code, names: handlerNames)
+	let subject = matchSubject(line.code)
+	if subject != "" then matches.push(OpenMatch.make(line.indent.clone(), subject: subject))
+	if matches.count() > 0 and handlerNames.contains(matches.last().subject.clone()) and isQualifiedArm(line.code) then w.warn(line, message: "a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon")
+	if line.code.count() > 0 and opensBlockInBrackets(line.code) then w.warn(line, message: "a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own")
+	if namesACase(line.code, inEnum: currentBlock(stack) == BlockKind.enumBlock) then w.warn(line, message: keywordNameMessage(line.first()))
+	let firstKind = kindAt(line.code, at: 0)
+	if firstKind == TokKind.shebang then return
+	// minimaxon reads the directives as maxon does; the code of a branch converts as the code around it.
+	if firstKind == TokKind.hashDirective then return
+	if firstKind == TokKind.annot 'annot'
+		// maxon's `@heap` asks for a binding's record on the heap; every record is a box here and where a value lies is the
+		// compiler's choice, so the word goes and the binding stays (README, "Where it differs from Maxon").
+		if line.first() == heapAnnotation and line.code.count() > 1 'heap'
+			line.code = tokensFrom(line.code, start: 1)
+		end 'heap' else 'other'
+			w.warn(line, message: "{line.first()} annotations are not supported in minimaxon")
+		end 'other'
+	end 'annot'
+	// The declaration's keyword, after its visibility, static and annotations.
+	let declIdx = skipModifiers(line.code)
+	let declWord = textAt(line.code, at: declIdx) if kindAt(line.code, at: declIdx) == TokKind.ident else ""
+	if declWord == "type" or declWord == "union" or declWord == "enum" or declWord == "extension" or declWord == "function" then line.code = parenthesizeAssociatedTypes(line.code, arities: arities)
+	if declWord == "type" 'type'
+		transformTypeOrUnionHeader(line, kwIdx: declIdx, w: w)
+		let header = tokensFrom(line.code, start: declIdx)
+		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.typeBlock, generic: hasUsesClause(header), params: usesNames(header)))
+		return
+	end 'type'
+	if declWord == "union" 'union'
+		transformTypeOrUnionHeader(line, kwIdx: declIdx, w: w)
+		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.unionBlock, generic: false, params: StringArray.create(0)))
+		return
+	end 'union'
+	if declWord == "enum" 'enum'
+		transformEnumHeader(line, kwIdx: declIdx, w: w)
+		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.enumBlock, generic: false, params: StringArray.create(0)))
+		return
+	end 'enum'
+	if declWord == "interface" 'interface'
+		let header = tokensFrom(line.code, start: declIdx)
+		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.interfaceBlock, generic: hasUsesClause(header), params: usesNames(header)))
+		return
+	end 'interface'
+	if declWord == "function" and not declaresNoFunction(line.code, fnIdx: declIdx) 'function'
+		transformFunctionHeader(line, fnIdx: declIdx, typeParams: typeParamsInScope(stack, header: tokensFrom(line.code, start: declIdx)), w: w)
+		if currentBlock(stack) != BlockKind.interfaceBlock then stack.push(plainBlock(line.indent))
+		return
+	end 'function'
+	if declWord == "typealias" 'typealias'
+		let block = currentBlock(stack)
+		if block == BlockKind.enumBlock or block == BlockKind.unionBlock 'inEnum'
+			w.warn(line, message: "typealias declarations in an enum or union are not supported in minimaxon")
+		end 'inEnum' else if block == BlockKind.typeBlock or block == BlockKind.extensionBlock or block == BlockKind.interfaceBlock 'inType'
+			if inGenericType(stack) and isRangeTypealias(line.code, kwIdx: declIdx) then w.warn(line, message: "ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own")
+		end 'inType'
+		transformTypealias(line, kwIdx: declIdx, w: w)
+		return
+	end 'typealias'
+	if declWord == "extension" 'extension'
+		transformWhereInLine(line, from: try declIdx + 1 otherwise panic("out of range"), w: w)
+		warnUnsupportedExtension(line, declIdx: declIdx, w: w)
+		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.extensionBlock, generic: extendsGeneric(line.code, declIdx: declIdx, generics: generics), params: StringArray.create(0)))
+		return
+	end 'extension'
+	if declWord == "test" and line.code.count() >= 2 and kindAt(line.code, at: 1) == TokKind.label 'test'
+		stack.push(plainBlock(line.indent))
+		return
+	end 'test'
+	if declWord == "default" and line.indent == "" and line.code.count() >= 3 and textAt(line.code, at: 2) == "=" 'registry'
+		w.warn(line, message: registryWarning)
+		return
+	end 'registry'
+	// Inside a union's body the payload of each case is checked.
+	if currentBlock(stack) == BlockKind.unionBlock then checkUnionCase(line, w: w)
+	transformStmtAndExpr(line, w: w)
+end 'transformLine'
+
+// frozenField writes a field's `immutable T` as a parameter's is written (capabilityType): `frozen with T`, frozen data that
+// threads share, so that the field holds what a constructor's `immutable T` parameter gives it; `immutable T` of a bare type
+// parameter is a plain T.
+function frozenField(toks Tokens, typeParams StringArray) returns Tokens
+	let declIdx = skipModifiers(toks)
+	let word = textAt(toks, at: declIdx)
+	if (word != "var" and word != "let") or textAt(toks, at: try declIdx + 2 otherwise panic("out of range")) != "as" or textAt(toks, at: try declIdx + 3 otherwise panic("out of range")) != "immutable" then return toks.clone()
+	let typeAt = try declIdx + 4 otherwise panic("out of range")
+	if typeAt >= toks.count() or namesBareTypeParam(tokensFrom(toks, start: typeAt), typeParams: typeParams) then return toks.clone()
+	var out = tokensBetween(toks, start: 0, stop: try declIdx + 3 otherwise panic("out of range"))
+	out.push(ident("frozen"))
+	out.push(ident("with"))
+	out.append(tokensFrom(toks, start: typeAt))
+	return out
+end 'frozenField'
+
+// isArmEnder is whether word follows an arm's patterns.
+function isArmEnder(word String) returns bool
+	return word == "then" or word == "gives" or word == "or" or word == "panic" or word == "throws"
+end 'isArmEnder'
+
+// namesACase is whether a line starting with `end` names a case of that word instead of closing a block: an enum's case
+// alone on its line, a union case or a match arm's pattern, which no block's end has after it but a label.
+function namesACase(toks Tokens, inEnum bool) returns bool
+	if not isWordAt(toks, at: 0, word: "end") then return false
+	if toks.count() == 1 then return inEnum
+	return textAt(toks, at: 1) == "(" or (kindAt(toks, at: 1) == TokKind.ident and isArmEnder(textAt(toks, at: 1)))
+end 'namesACase'
+
+// noteHandlerNames records the names that `otherwise (e)` and `else (e)` bind to an error.
+function noteHandlerNames(toks Tokens, mutates names Names)
+	var i = 0 as Count
+	while (i + 3) < toks.count() 'each'
+		let word = textAt(toks, at: i)
+		if (word == "otherwise" or word == "else") and textAt(toks, at: i + 1) == "(" and kindAt(toks, at: i + 2) == TokKind.ident and textAt(toks, at: i + 3) == ")" then names.insert(textAt(toks, at: i + 2))
+		i = i + 1
+	end 'each'
+end 'noteHandlerNames'
+
+// matchSubject is the name a line `match name 'label'` matches on, or empty when the line opens no match on a name.
+function matchSubject(toks Tokens) returns String
+	var i = 0 as Count
+	while (i + 2) < toks.count() 'each'
+		if isWordAt(toks, at: i, word: "match") 'match'
+			if kindAt(toks, at: i + 1) == TokKind.ident and kindAt(toks, at: i + 2) == TokKind.label then return textAt(toks, at: i + 1)
+			return ""
+		end 'match'
+		i = i + 1
+	end 'each'
+	return ""
+end 'matchSubject'
+
+// isQualifiedArm is whether a line starts a match arm whose first pattern is `Type.case`, with the bindings of a union's
+// payload or without.
+function isQualifiedArm(toks Tokens) returns bool
+	if toks.count() < 4 or kindAt(toks, at: 0) != TokKind.ident or textAt(toks, at: 1) != "." or kindAt(toks, at: 2) != TokKind.ident then return false
+	var next = 3 as Count
+	if textAt(toks, at: next) == "(" 'payload'
+		let closing = findMatchingParen(toks, openIdx: next)
+		if not closing.found then return false
+		next = try closing.at + 1 otherwise panic("out of range")
+	end 'payload'
+	return kindAt(toks, at: next) == TokKind.ident and isArmEnder(textAt(toks, at: next))
+end 'isQualifiedArm'
+
+// opensBlockInBrackets is whether a line ends in a label with a bracket still open, which only a block that joinBracketLines
+// kept on several lines does.
+function opensBlockInBrackets(toks Tokens) returns bool
+	requires toks.count() >= 1
+
+	var depth = 0 as FullRangeInt
+	for t in toks 'each'
+		if t.kind != TokKind.punct then continue 'each'
+		if t.text == "(" or t.text == "[" or t.text == "\{" 'open'
+			depth = try depth + 1 otherwise depth
+		end 'open' else if t.text == ")" or t.text == "]" or t.text == "\}" 'close'
+			depth = try depth - 1 otherwise depth
+		end 'close'
+	end 'each'
+	return depth > 0 and kindAt(toks, at: toks.count() - 1) == TokKind.label
+end 'opensBlockInBrackets'
+
+// isUnsupportedExtensionTarget is whether an extension cannot extend name in minimaxon although it may name it: a library type
+// or interface that it has no counterpart of, or that it does not extend.
+function isUnsupportedExtensionTarget(name String) returns bool
+	return name == "Error"
+end 'isUnsupportedExtensionTarget'
+
+// builtinGenericTypes are the library types that an extension may name and that take type arguments.
+function builtinGenericTypes() returns StringArray
+	var names = StringArray.create(0)
+	names.push("Array")
+	names.push("Map")
+	names.push("List")
+	names.push("SlotMap")
+	names.push("SlotKey")
+	names.push("Frozen")
+	names.push("Cown")
+	names.push("FixedArray")
+	return names
+end 'builtinGenericTypes'
+
+// genericTypes are the types and unions the lines declare with type parameters, and the generic library types.
+function genericTypes(lines SourceLines) returns StringArray
+	var names = builtinGenericTypes()
+	for line in lines 'each'
+		if not line.isCode() then continue 'each'
+		let idx = skipModifiers(line.code)
+		let word = textAt(line.code, at: idx)
+		if (try idx + 1 otherwise panic("out of range")) < line.code.count() and kindAt(line.code, at: idx) == TokKind.ident and (word == "type" or word == "union") and hasUsesClause(tokensFrom(line.code, start: idx)) then names.push(textAt(line.code, at: try idx + 1 otherwise panic("out of range")))
+	end 'each'
+	return names
+end 'genericTypes'
+
+// extendsGeneric is whether the extension at declIdx extends one of the generic types.
+function extendsGeneric(toks Tokens, declIdx Count, generics StringArray) returns bool
+	return (try declIdx + 1 otherwise panic("out of range")) < toks.count() and generics.contains(textAt(toks, at: try declIdx + 1 otherwise panic("out of range")))
+end 'extendsGeneric'
+
+// interfaceArities are the number of associated types of each generic interface the lines declare.
+function interfaceArities(lines SourceLines) returns Arities
+	var arities = Arities.create()
+	for line in lines 'each'
+		if not line.isCode() then continue 'each'
+		let idx = skipModifiers(line.code)
+		if (try idx + 1 otherwise panic("out of range")) >= line.code.count() or not isWordAt(line.code, at: idx, word: "interface") then continue 'each'
+		let usesIdx = findToken(line.code, from: try idx + 2 otherwise panic("out of range"), text: "uses")
+		if not usesIdx.found then continue 'each'
+		var count = 0 as Count
+		for k in try usesIdx.at + 1 otherwise panic("out of range") upto line.code.count() 'names'
+			if isWordAt(line.code, at: k, word: "extends") then break 'names'
+			if kindAt(line.code, at: k) == TokKind.ident then count = count + 1
+		end 'names'
+		if count > 0 then arities.upsert(textAt(line.code, at: try idx + 1 otherwise panic("out of range")), value: count)
+	end 'each'
+	return arities
+end 'interfaceArities'
+
+// parenthesizeAssociatedTypes writes the associated types that an 'implements' or a bound binds of an interface with several
+// in parentheses, where maxon also takes them as a bare list as long as the interface's arity, and parenthesizes a tuple that
+// is the one associated type of an interface, which maxon writes as a parenthesized list: minimaxon's type arguments are one
+// type or a parenthesized list.
+function parenthesizeAssociatedTypes(toks Tokens, arities Arities) returns Tokens
+	var out = Tokens.create(0)
+	var i = 0 as Count
+	while i < toks.count() 'each'
+		out.push(toks.get(i).clone())
+		if textAt(toks, at: i) != "with" or i == 0 or i + 1 >= toks.count() 'plain'
+			i = i + 1
+			continue 'each'
+		end 'plain'
+		let owner = textAt(toks, at: i - 1)
+		if not arities.contains(owner) 'notInterface'
+			i = i + 1
+			continue 'each'
+		end 'notInterface'
+		let arity = try arities.get(owner) otherwise 0
+		if textAt(toks, at: i + 1) == "(" 'paren'
+			let closing = findMatchingParen(toks, openIdx: i + 1)
+			if arity == 1 and closing.found and closing.at > 0 and splitTopLevel(tokensBetween(toks, start: i + 2, stop: closing.at)).count() > 1 'tuple'
+				out.push(punct("("))
+				out.append(tokensBetween(toks, start: i + 1, stop: try closing.at + 1 otherwise panic("out of range")))
+				out.push(punct(")"))
+				i = closing.at
+			end 'tuple'
+			i = try i + 1 otherwise panic("out of range")
+			continue 'each'
+		end 'paren'
+		if arity == 1 'one'
+			i = i + 1
+			continue 'each'
+		end 'one'
+		var stop = i + 1
+		var items = 0 as Count
+		var depth = 0 as Count
+		while stop < toks.count() 'scan'
+			let text = textAt(toks, at: stop)
+			if depth == 0 and kindAt(toks, at: stop) == TokKind.ident and (text == "where" or text == "and" or text == "returns" or text == "throws") then break 'scan'
+			if text == "(" 'open'
+				depth = try depth + 1 otherwise panic("out of range")
+			end 'open' else if text == ")" 'close'
+				if depth == 0 then break 'scan'
+				depth = depth - 1
+			end 'close' else if text == "," and depth == 0 'comma'
+				items = try items + 1 otherwise panic("out of range")
+				if items == arity then break 'scan'
+			end 'comma'
+			stop = stop + 1
+		end 'scan'
+		if (try items + 1 otherwise panic("out of range")) < arity 'short'
+			i = i + 1
+			continue 'each'
+		end 'short'
+		out.push(punct("("))
+		out.append(tokensBetween(toks, start: i + 1, stop: stop))
+		out.push(punct(")"))
+		i = stop
+	end 'each'
+	return out
+end 'parenthesizeAssociatedTypes'
+
+// warnUnsupportedExtension warns about the parts of an extension header that minimaxon does not have: an extension of a
+// library type it has no counterpart of, and an extended type with type arguments. A 'with' after the 'implements' binds the
+// associated types of a conformance, and one after the 'where' those of a bound, not the extended type's.
+function warnUnsupportedExtension(mutates line SourceLine, declIdx Count, mutates w Warner)
+	if (try declIdx + 1 otherwise panic("out of range")) >= line.code.count() then return
+	let target = textAt(line.code, at: try declIdx + 1 otherwise panic("out of range"))
+	if isUnsupportedExtensionTarget(target) then w.warn(line, message: "extensions of '{target}' are not supported in minimaxon")
+	for k in try declIdx + 2 otherwise panic("out of range") upto line.code.count() 'header'
+		let text = textAt(line.code, at: k)
+		if text == "where" or text == "implements" then return
+		if text == "with" 'with'
+			w.warn(line, message: "extension headers with type arguments are not supported in minimaxon")
+			return
+		end 'with'
+	end 'header'
+end 'warnUnsupportedExtension'
+
+// warnDroppedSchedulerMembers warns for a call of a member of Scheduler or __Builtins that minimaxon drops.
+function warnDroppedSchedulerMembers(toks Tokens, mutates line SourceLine, mutates w Warner)
+	for i in 2 upto toks.count() 'each'
+		let owner = textAt(toks, at: i - 2)
+		if textAt(toks, at: i - 1) != "." or (owner != "Scheduler" and owner != "__Builtins") then continue 'each'
+		let member = textAt(toks, at: i)
+		if member == "parallelBoundary" 'boundary'
+			w.warn(line, message: parallelBoundaryWarning)
+		end 'boundary' else if member == "currentStackBytes" or member == "gtStackBytes" 'stack'
+			w.warn(line, message: stackBytesWarning)
+		end 'stack'
+	end 'each'
+end 'warnDroppedSchedulerMembers'

@@ -1,0 +1,247 @@
+// The range analysis of a function's preconditions (preconditions.maxon): its body knows them where it starts, and every call
+// proves them from what the analysis knows of its arguments.
+
+// preconditionsOf is the function whose entry holds the precondition of a call of f: f, or the generic function f is an
+// instance of.
+function preconditionsOf(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
+	if origin != ast.noFunc then return origin
+	return f
+end 'preconditionsOf'
+
+// refuseValueOfPrecondition refuses fid, a function with a precondition, named as a function value, whose calls nothing proves.
+function refusesPreconditionValue(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, fid ast.FuncID, name String, mutates errs diag.ErrorList) returns bool
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count() == 0 then return false
+	failAt(c, p: p, ms: ms, node: e, code: diag.errRequiresUse, msg: "'{name}' states a precondition with 'requires', which every call of it proves, so it is not a function value, whose calls prove nothing: pass a closure that tests the condition and calls it", errs: errs)
+	return true
+end 'refusesPreconditionValue'
+
+// rangeAssumeRequires makes the precondition of the function being walked known where its body starts.
+function rangeAssumeRequires(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
+	let n = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count()
+	if n == 0 then return
+	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.clone()
+	for i in 0 upto n 'terms'
+		let x = ownSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).x)
+		let y = ownSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).y)
+		if x.isSome() and y.isSome() 'known'
+			let xs = x.unwrap()
+			let ys = y.unwrap()
+			rangeAssume(r, x: xs, op: (try terms.get(i) otherwise panic("terms: index out of range")).op, y: ys)
+			rangeAssume(r, x: ys, op: flippedComparison((try terms.get(i) otherwise panic("terms: index out of range")).op), y: xs)
+		end 'known'
+	end 'terms'
+end 'rangeAssumeRequires'
+
+// ownSide is a side of the precondition of the function being walked, as its body sees it where it starts.
+function ownSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns Option with CompareSide
+	if not side.isPlace() then return constantCompareSide(p, ms: ms, side: side)
+	var holder = 0 as ast.LocalID
+	if side.root == ast.RequireRoot.requireReceiver 'receiver'
+		holder = ast.receiverLocal(p, ms: ms, f: r.fn)
+	end 'receiver' else 'param'
+		var found = false
+		for i in 0 upto r.locals.count() 'locals'
+			let l = r.locals.get(i)
+			if r.typing.localAt(l as Count).isParam and not r.typing.localAt(l as Count).isSelf and paramOrdinal(p, ms: ms, f: r.fn, local: r.typing.localAt(l as Count).paramIndex) == side.param 'match'
+				holder = l
+				found = true
+				break 'locals'
+			end 'match'
+		end 'locals'
+		if not found then return Option.none
+	end 'param'
+	return placedSide(r, p: p, ms: ms, at: Place.local(slotOf(r, local: holder)), side: side)
+end 'ownSide'
+
+// paramOrdinal is the index among the parameters of f of the parameter whose local's paramIndex is index, which counts the
+// receiver first.
+function paramOrdinal(p ast.Project, ms ast.ModuleState, f ast.FuncID, local Count) returns Count
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).hasReceiver then return local
+	return try local - 1 otherwise panic("ranges: a parameter of a method has the receiver's index")
+end 'paramOrdinal'
+
+// placedSide is the side that the place at of the caller's or the callee's own, extended by the path and the count of side,
+// is, moved by side's by.
+function placedSide(r Ranges, p ast.Project, ms ast.ModuleState, at Place, side ast.RequireSide) returns Option with CompareSide
+	var place = at.clone()
+	for d in 0 upto side.depth 'fields'
+		let field = side.first if d == 0 else side.second
+		match consumes placeField(place, field: field) 'deeper'
+			some(q) then place = q
+			none then return Option.none
+		end 'deeper'
+	end 'fields'
+	if side.counted 'count'
+		if place.counted then return Option.none
+		place = placeCount(place)
+	end 'count'
+	let by = sideMove(p, ms: ms, side: side)
+	if not by.isSome() then return Option.none
+	let span = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: side.ty)
+	return Option.some(CompareSide.placed(place, span: span, by: by.unwrap()))
+end 'placedSide'
+
+// constantCompareSide is the side that a number or a constant moved by a number and a constant is, where each constant has one
+// value.
+function constantCompareSide(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns Option with CompareSide
+	let by = sideMove(p, ms: ms, side: side)
+	if not by.isSome() then return Option.none
+	if side.root == ast.RequireRoot.requireLiteral then return Option.some(CompareSide.constant(by.unwrap()))
+	let value = oneConstantValue(p, ms: ms, ref: side.constant)
+	if not value.isSome() then return Option.none
+	return Option.some(CompareSide.constant(value.unwrap().add(by.unwrap())))
+end 'constantCompareSide'
+
+// sideMove is how far a side is moved: its number, and the value of the constant it is moved by, where it has one value.
+function sideMove(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns Option with ast.I128
+	if side.moved == ast.RequireMove.moveNone then return Option.some(side.by.clone())
+	let value = oneConstantValue(p, ms: ms, ref: side.offset)
+	if not value.isSome() then return Option.none
+	if side.moved == ast.RequireMove.moveDown then return Option.some(side.by.sub(value.unwrap()))
+	return Option.some(side.by.add(value.unwrap()))
+end 'sideMove'
+
+// oneConstantValue is the value of an integer constant that has one, as the range analysis gave it.
+function oneConstantValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ast.I128
+	let constant = ast.declConst(p, ms: ms, ref: ref)
+	if not constant.isSome() then return Option.none
+	let value = constant.unwrap()
+	if not value.low.eq(value.high) then return Option.none
+	return Option.some(value.low.clone())
+end 'oneConstantValue'
+
+// rangeAssume makes 'x op y' known in the current state, as a condition that holds narrows it: the span of x's place, and
+// how far it lies from y's.
+function rangeAssume(mutates r Ranges, x CompareSide, op String, y CompareSide)
+	if not x.at.isSome() or isDead(r, s: r.st) then return
+	let at = x.place()
+	var st = r.st
+	let from = r.st
+	if y.at.isSome() and not y.place().same(at) 'relation'
+		match consumes comparedGap(op, dx: x.by, dy: y.by, exact: true) 'gap'
+			some(gap) then rangeRelateBy(r, st: st, from: from, x: at, y: y.place(), gap: gap)
+			none then break
+		end 'gap'
+	end 'relation'
+	let cur = r.states.listAt(st).tightened(at, cur: x.span)
+	let other = shiftedSpan(r.states.listAt(st).sideSpan(y), by: y.by)
+	match consumes comparedSpan(cur, op: op, other: other, dx: x.by, exact: true) 'narrowed'
+		some(next) then rangeRefineAt(r, st: st, from: from, place: at, cur: cur, next: next)
+		none then break
+	end 'narrowed'
+	r.st = st
+end 'rangeAssume'
+
+// rangeProvePreconditions proves at the call e each comparison of the precondition of the function it calls, from what the
+// state knows of the arguments: those of info, and the receiver, which are the places and values written since since.
+function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since Count)
+	if info.fn == ast.noFunc then return
+	let owner = preconditionsOf(p, ms: ms, f: info.fn)
+	let n = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions.count()
+	if n == 0 or r.probing or r.failed or isDead(r, s: r.st) then return
+	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions.clone()
+	for i in 0 upto n 'terms'
+		let x = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).x, info: info, receiver: receiver, since: since)
+		let y = callSide(r, p: p, ms: ms, side: (try terms.get(i) otherwise panic("terms: index out of range")).y, info: info, receiver: receiver, since: since)
+		let compared = x.isSome() and y.isSome() and r.states.listAt(r.st).provesCompared(x.unwrap(), op: (try terms.get(i) otherwise panic("terms: index out of range")).op, y: y.clone().unwrap())
+		if not compared and not provesStoredTie(r, p: p, ms: ms, term: try terms.get(i) otherwise panic("terms: index out of range"), info: info, y: y) 'unproven'
+			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, term: try terms.get(i) otherwise panic("terms: index out of range"), info: info, receiver: receiver))
+			return
+		end 'unproven'
+	end 'terms'
+end 'rangeProvePreconditions'
+
+// provesStoredTie is whether the comparison term is a key argument's tie to a table, 'k < t.count()', whose argument is a key read
+// out of the owner of the table that the side y is the count of, which every such key is below (rule 3 of the owners).
+function provesStoredTie(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm, info ast.CallInfo, y Option with CompareSide) returns bool
+	if term.op != "<" or not y.isSome() or not term.x.isPlace() or term.x.root != ast.RequireRoot.requireParam or term.x.depth != 0 or term.x.counted then return false
+	let side = y.clone().unwrap()
+	if not side.at.isSome() or not side.by.eq(ast.I128.zero()) or not sideMove(p, ms: ms, side: term.x).isSome() or not sideMove(p, ms: ms, side: term.x).unwrap().eq(ast.I128.zero()) then return false
+	let count = side.place()
+	if not count.counted then return false
+	let arg = argumentAt(info, i: term.x.param)
+	if arg == 0 then return false
+	let table = storedKeyTable(r, p: p, ms: ms, e: arg)
+	return table.isSome() and placeCount(table.unwrap()).same(count)
+end 'provesStoredTie'
+
+// callSide is a side of the precondition of a call's function as the caller knows it: a constant's, or the place its argument
+// names, extended by the side's path and count, if the analysis follows it and nothing wrote it since the arguments began.
+function callSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, since Count) returns Option with CompareSide
+	if not side.isPlace() then return constantCompareSide(p, ms: ms, side: side)
+	var arg = receiver
+	if side.root == ast.RequireRoot.requireParam 'param'
+		if side.param >= info.ordered.count() then return Option.none
+		arg = info.ordered.get(side.param)
+	end 'param'
+	var at as Place
+	if arg == 0 'implicit'
+		// A method called by its name alone in a method of the same type is called on the caller's receiver.
+		if side.root != ast.RequireRoot.requireReceiver or r.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).hasReceiver then return Option.none
+		at = selfPlace(r, p: p, ms: ms)
+	end 'implicit' else if side.depth == 0 and not side.counted 'value'
+		let value = rangeSideOf(r, p: p, ms: ms, e: arg, s: r.st)
+		if not value.isSome() then return Option.none
+		let by = sideMove(p, ms: ms, side: side)
+		if not by.isSome() then return Option.none
+		var out = value.unwrap()
+		if out.at.isSome() and changedIn(out.place(), written: r.written, since: since) then return Option.none
+		out.by = out.by.add(by.unwrap())
+		return Option.some(out)
+	end 'value' else 'place'
+		match consumes rangePlaceOf(r, p: p, ms: ms, e: arg) 'named'
+			some(q) then at = q
+			none then return runEndSide(r, p: p, ms: ms, side: side, arg: arg, since: since)
+		end 'named'
+	end 'place'
+	if changedIn(at, written: r.written, since: since) then return Option.none
+	return placedSide(r, p: p, ms: ms, at: at, side: side)
+end 'callSide'
+
+// runEndSide is the side that the end of a run of keys is where the argument that gives the run is no place, as a table's
+// keys() is: the table's count, or the end that the call names.
+function runEndSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, arg ast.NodeID, since Count) returns Option with CompareSide
+	if side.depth != 1 or side.counted or side.first != ast.keyRangeEndExclusiveField or not isKeyRun(p, ms: ms, t: typeOf(r, e: arg)) then return Option.none
+	let run = keyRunOf(r, p: p, ms: ms, e: arg)
+	if not run.endExclusive.isSome() then return Option.none
+	let o = run.endExclusive.clone().unwrap()
+	let by = sideMove(p, ms: ms, side: side)
+	if not o.exact or not by.isSome() or changedIn(o.at, written: r.written, since: since) then return Option.none
+	let span = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: o.at, t: side.ty)
+	return Option.some(CompareSide.placed(o.at.clone(), span: span, by: o.by.add(by.unwrap())))
+end 'runEndSide'
+
+// unprovenText is the error of a call that does not prove the comparison term of the precondition of owner: it names the
+// comparison, its line, the function and what each place it compares is at the call.
+function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, term ast.RequireTerm, info ast.CallInfo, receiver ast.NodeID) returns String
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).name.clone()
+	let first = argumentText(p, ms: ms, owner: owner, side: term.x, info: info, receiver: receiver, given: "")
+	let second = argumentText(p, ms: ms, owner: owner, side: term.y, info: info, receiver: receiver, given: first)
+	let given = "{first}{second}"
+	return "this call of '{name}' does not prove '{term.text}' of its precondition 'requires {term.lineText}'{given}: the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function"
+end 'unprovenText'
+
+function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, given String) returns String
+	if not side.isPlace() then return ""
+	var param = "self"
+	var arg = receiver
+	if side.root == ast.RequireRoot.requireParam 'param'
+		param = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).paramAt(side.param).name.clone()
+		arg = 0 as ast.NodeID
+		if side.param < info.ordered.count() then arg = info.ordered.get(side.param)
+	end 'param'
+	if arg != 0 and argumentWords(ms.tree(), e: arg) == param then return ""
+	let text = "the caller's 'self'" if arg == 0 else "'{argumentWords(ms.tree(), e: arg)}'"
+	let part = "'{param}' is {text}"
+	if given.contains(part) then return ""
+	let lead = ", where " if given == "" else " and "
+	return "{lead}{part}"
+end 'argumentText'
+
+// argumentWords is the text of an argument: a place as the code names it, or the expression as written.
+function argumentWords(t ast.Tree, e ast.NodeID) returns String
+	let k = t.kindOf(e)
+	if k == ast.NodeKind.nameExpr or k == ast.NodeKind.memberExpr or k == ast.NodeKind.selfExpr then return placeText(t, e: e)
+	return exprText(t, e: e)
+end 'argumentWords'

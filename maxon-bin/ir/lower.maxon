@@ -1,0 +1,1250 @@
+// begin starts the IR of a function, forgetting the one before it. bindParams and bindArgs give the type parameters their
+// arguments, and bindWitnesses the conformances for their bounds; they are the function's own when it is an instance of a
+// generic function, and the ones of the function around it for the body of a behaviour.
+export function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, consumes name String)
+	var paramCount = try (ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() + ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn))) as Count otherwise panic("ir: too many parameters")
+	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn))
+	if l.lentElements > 0 then paramCount = succ(paramCount)
+	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn))
+	if l.resultWords > 0 then paramCount = succ(paramCount)
+	if ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)) 'deferring'
+		// The cell of the message's reply, which `reply.later()` takes (lowerReplyLater).
+		paramCount = succ(paramCount)
+	end 'deferring'
+	l.b.keepsSpans = p.keepsSpans
+	l.b.start(fn, name: name, paramCount: paramCount)
+	l.b.f.lendsResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result == ast.ResultConv.resultBorrowed and (l.lentElements > 0 or not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn))
+	l.fn = fn
+	l.origin = fn
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin != ast.noFunc 'instance'
+		l.origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin
+	end 'instance'
+	l.fnModule = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
+	let own = l.fnModule
+	setModule(l, m: own)
+	// The code that is no statement's, the parameters taken and the return at the end, is the declaration's.
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
+	positionAt(l, p: p, node: declared)
+	l.bindParams = bindParams.clone()
+	l.bindArgs = bindArgs.clone()
+	l.bindWitnesses = bindWitnesses.clone()
+	l.jumps = JumpFrameList.create(0)
+	l.scopes = ScopeList.create(0)
+	l.ownerSlots = OwnerSlotList.create(0)
+	l.args = RegList.create(0)
+	l.handlers = HandlerList.create(0)
+	l.pending = PendingList.create(0)
+	l.writeBacks = WriteBackList.create(0)
+	l.slotWords = Array.create(0)
+	l.slotAreas = Array.create(0)
+	l.mergeConds = Array.create(0)
+	l.selfOwner = noSlot
+	declareSlots(l, p: p, ms: ms)
+	l.cur = l.b.newBlock()
+end 'begin'
+
+// functionLocals are the locals of the function whose body the lowerer is lowering, by handle.
+function functionLocals(l Lowerer, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
+	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
+	var hitSlot as Count
+	if p.typingAt(ast.modIndex(l.fnModule)).funcLocals.find(node as Count, slot: hitSlot) then return p.typingAt(ast.modIndex(l.fnModule)).funcLocals.valueAt(hitSlot).clone()
+	return ast.LocalIDList.create(0)
+end 'functionLocals'
+
+// slotOf is the slot of a local that is not a parameter, which the checker numbered from 0.
+function slotOf(e ast.LocalEntry) returns Count
+	return try e.slot as Count otherwise panic("lower: a parameter has no slot")
+end 'slotOf'
+
+// declareSlots makes a slot for each local that is not a parameter, at the index the checker gave it.
+function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
+	let ids = functionLocals(l, p: p, ms: ms)
+	var count = 0 as Count
+	for i in 0 upto ids.count() 'count'
+		if not localEntry(p, module: l.fnModule, id: ids.get(i)).isParam then count = succ(count)
+	end 'count'
+	var filled as Array with bool
+	filled = Array.create(count)
+	for i in 0 upto count 'make'
+		_ = l.b.f.newSlot(IrKind.kindScalar)
+	end 'make'
+	for i in 0 upto ids.count() 'each'
+		let loc = localEntry(p, module: l.fnModule, id: ids.get(i))
+		if not loc.isParam 'slotted'
+			if slotOf(loc) >= count or (try filled.get(slotOf(loc)) otherwise panic("filled: index out of range")) 'dense'
+				panic("lower: local slots of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} are not dense")
+			end 'dense'
+			try filled.set(slotOf(loc), value: true) otherwise panic("filled: index out of range")
+			try l.b.f.slots.set(slotOf(loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
+			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is.
+			if not loc.projected 'owns'
+				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
+					heldAddress(words) then placeLocal(l, slot: slotOf(loc), words: words)
+					heldWord or
+					heldString or
+					heldBox then continue 'each'
+					heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
+					heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+				end 'holding'
+			end 'owns'
+		end 'slotted'
+	end 'each'
+	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: ids)
+end 'declareSlots'
+
+// declareBindings names, for the debug info, each local of the function that a parameter or a slot holds, with its type as
+// the instance has it (bindings.maxon).
+function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ids ast.LocalIDList)
+	for i in 0 upto ids.count() 'each'
+		let loc = localEntry(p, module: l.fnModule, id: ids.get(i))
+		// A lazy parameter has no word of its own: its reads are the caller's code, copied there.
+		if loc.name == "_" or loc.isLazy then continue 'each'
+		let ty = applyType(l, p: p, ms: ms, t: loc.ty)
+		if loc.isParam 'param'
+			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(loc)))
+		end 'param' else if loc.slot != ast.noSlot 'slotted'
+			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(loc), byRef: false))
+		end 'slotted'
+	end 'each'
+end 'declareBindings'
+
+// lowerBody lowers the statements of the function that begin started, and finishes it.
+function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns IrFunction
+	pushScope(l, block: true)
+	adoptParams(l, p: p, ms: ms)
+	let bodyRef = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).bodyRef
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).isTest 'test'
+		lowerTestBody(l, p: p, ms: ms, ref: bodyRef)
+	end 'test' else 'function'
+		lowerBlock(l, p: p, ms: ms, ref: bodyRef)
+	end 'function'
+	popScope(l, p: p, ms: ms)
+	if not l.b.terminated(l.cur) 'open'
+		let zero = konst(l, value: 0 as Word)
+		l.b.terminate(l.cur, t: newRet(zero))
+	end 'open'
+	return l.b.finish()
+end 'lowerBody'
+
+// lowerTestBody lowers the body of a test, which handles every error it raises (the check gives it that handler): a failure
+// that reaches it ends the executable of tests with a panic that names the test, since a test throws nothing to its caller.
+function lowerTestBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ref diag.U32)
+	let failed = l.b.newBlock()
+	let done = l.b.newBlock()
+	var h = enterTry(l, target: failed, binding: noSlot)
+	h.ofTest = true
+	try l.handlers.pop() otherwise panic("lower: the handler of a test is gone")
+	l.handlers.push(h)
+	lowerBlock(l, p: p, ms: ms, ref: ref)
+	leaveTry(l)
+	goTo(l, target: done)
+	l.cur = failed
+	let message = strReg(l, value: "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} raised an error that it does not handle")
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanic, args: argsOf1(message), routine: ast.noFunc)
+	seal(l, t: newTrap())
+	l.cur = done
+end 'lowerTestBody'
+
+// adoptParams moves each consumes parameter into a slot, which owns it from there on. A parameter the body does not name
+// (`_`) is dropped all the same, because the caller gave it away. The locals are the origin's, whose body an instance is;
+// the types are the instance's.
+function adoptParams(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
+	let hasReceiver = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).hasReceiver
+	if hasReceiver and ast.receiverLocal(p, ms: ms, f: l.origin) != ast.noLocal 'self'
+		let selfLocal = localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin))
+		if ast.ownsValue(selfLocal.conv) 'owned'
+			let slot = adoptOwned(l, p: p, ms: ms, index: selfLocal.paramIndex, t: selfLocal.ty)
+			if slot != noSlot then l.selfOwner = slot
+		end 'owned'
+	end 'self'
+	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn))
+	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).params.count() 'each'
+		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).paramTypeAt(i)
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).paramAt(i).conv != ast.Convention.convConsumes 'lent'
+			continue 'each'
+		end 'lent'
+		let slot = adoptOwned(l, p: p, ms: ms, index: try first + i otherwise panic("ir: too many parameters"), t: ty)
+		let local = ast.paramLocal(p, ms: ms, f: l.origin, index: i)
+		if slot != noSlot and local != ast.noLocal then l.ownerSlots.push(OwnerSlot.make(local, slot: slotIndex(slot)))
+	end 'each'
+end 'adoptParams'
+
+// adoptOwned gives the parameter at index of the type t, which the function owns, a slot that owns it from here on: the
+// frame area of a value held in place, the parameter's own word where it owns what it holds, and none (noSlot) for a word
+// of nothing to drop.
+function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Index
+	match held(l, p: p, ms: ms, t: t) 'holding'
+		heldAddress(_) then return indexOf(adoptPlaced(l, p: p, ms: ms, index: index, t: t))
+		heldWord or
+		heldString or
+		heldBox then break
+		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+	if not owning(kindOf(l, p: p, ms: ms, t: t)) then return noSlot
+	return indexOf(adopt(l, p: p, ms: ms, index: index, t: t))
+end 'adoptOwned'
+
+function adopt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
+	let kind = kindOf(l, p: p, ms: ms, t: t)
+	let slot = l.b.f.newSlot(kind)
+	let v = paramReg(l, index: index, kind: kind)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+	ownLocal(l, p: p, ms: ms, slot: slot, t: t)
+	return slot
+end 'adopt'
+
+// adoptPlaced takes the box of a consumes parameter held in place, the parameter at index, out to a frame area of its own,
+// whose address a new slot holds, and drops the box: the caller boxes what a callee consumes (argValue).
+function adoptPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
+	let box = paramReg(l, index: index, kind: IrKind.kindManaged)
+	let area = unboxed(l, p: p, ms: ms, v: box, t: t)
+	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	emit(l, i: newStoreSlot(slot, src: area, borrow: true))
+	return slot
+end 'adoptPlaced'
+
+// ownerOf is the slot that owns a consumes parameter, or noSlot for a local that no slot owns.
+function ownerOf(l Lowerer, id ast.LocalID, isSelf bool) returns Index
+	if isSelf then return l.selfOwner
+	for i in 0 upto l.ownerSlots.count() 'each'
+		if l.ownerSlots.get(i).local == id then return indexOf(l.ownerSlots.get(i).slot)
+	end 'each'
+	return noSlot
+end 'ownerOf'
+
+// ownedRead is the value of a slot that owns what it holds: a move out of it when the expression moves it out, and a
+// borrow otherwise.
+function ownedRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, e ast.NodeID) returns Reg
+	if movesOut(p, ms: ms, module: l.module, node: e) and owning(slotKind(l, slot: slot)) 'move'
+		let d = newReg(l, kind: slotKind(l, slot: slot))
+		emit(l, i: newMoveSlot(d, slot: slot))
+		return d
+	end 'move'
+	return load(l, slot: slot)
+end 'ownedRead'
+
+function pushJumps(mutates l Lowerer, node ast.NodeID, brk BlockID, cont BlockID)
+	l.jumps.push(JumpFrame.make(node, brk: brk, cont: cont, depth: l.scopes.count()))
+end 'pushJumps'
+
+function popJumps(mutates l Lowerer)
+	try l.jumps.pop() otherwise ignore
+end 'popJumps'
+
+// jumpsOf is where a break or a continue of the loop or match goes.
+function jumpsOf(l Lowerer, node ast.NodeID) returns JumpFrame
+	var i = l.jumps.count()
+	while i > 0 'back'
+		i = pred(i)
+		if l.jumpAt(i).node == node then return l.jumpAt(i).clone()
+	end 'back'
+	panic("lower: a break or a continue names a loop or a match that is not being lowered")
+end 'jumpsOf'
+
+// self is the receiver, borrowed: a consumes self lives in the slot that owns it.
+// selfType is the type of the receiver of the function being lowered.
+function selfType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns ast.TypeID
+	return localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin)).ty
+end 'selfType'
+
+// fieldAt is where the field at index of a box of the record owner, a type the body names, sits: the record a frozen value
+// holds, for one read through it.
+function fieldAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns Count
+	let applied = applyType(l, p: p, ms: ms, t: owner)
+	let record = ast.contentType(ms.types, reads: p.types, t: applied)
+	return recordFieldOffset(ms.types, reads: p.types, owner: record, index: index)
+end 'fieldAt'
+
+// fieldPlace is the place of the field at index of the record owner, of the type t, whose address is addr, as a call that
+// takes it by address is given it: the field itself, or, where its words are the record's own, a place that holds their
+// address (heldPlace), as every place of a value held in place does.
+function fieldPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID, addr Reg) returns Reg
+	return match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
+		heldInline(_) gives heldPlace(l, words: addr)
+		heldWord gives addr
+		heldString gives addr
+		heldBox gives addr
+		heldAddress(_) gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+		heldPacked gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+	end 'holding'
+end 'fieldPlace'
+
+function selfReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns Reg
+	if l.selfOwner != noSlot then return load(l, slot: slotIndex(l.selfOwner))
+	let selfLocal = localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin))
+	return paramReg(l, index: selfLocal.paramIndex, kind: kindOf(l, p: p, ms: ms, t: selfLocal.ty))
+end 'selfReg'
+
+// holderReg is the value whose field a bare field name reads: the receiver, or what a closure in a method captured of it.
+function holderReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, name ast.NameInfo) returns Reg
+	if name.local == ast.noLocal then return selfReg(l, p: p, ms: ms)
+	let loc = localEntry(p, module: l.fnModule, id: name.local)
+	if not loc.isCapture then panic("ir: the field '{name.fieldName}' is read through a local that no closure captured")
+	if not isByRef(loc) then return captureRead(l, p: p, ms: ms, loc: loc)
+	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: loc.ty))
+	let addr = refAddress(l, p: p, ms: ms, loc: loc)
+	emit(l, i: newLoadAt(d, addr: addr, filled: false))
+	return d
+end 'holderReg'
+
+// holderType is the type of the value holderReg gives.
+function holderType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, name ast.NameInfo) returns ast.TypeID
+	if name.local == ast.noLocal then return selfType(l, p: p, ms: ms)
+	return localEntry(p, module: l.fnModule, id: name.local).ty
+end 'holderType'
+
+// lowerBlock lowers the live statements of a block, which owns the locals they declare.
+function lowerBlock(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ref diag.U32)
+	lowerBlockOwning(l, p: p, ms: ms, ref: ref, owned: ast.noLocal)
+end 'lowerBlock'
+
+// lowerBlockOwning lowers a block that ends the local owned, which the code before it gave a value: the error that a
+// handler names, when the error is a value of a union. A local that holds a number needs no drop.
+function lowerBlockOwning(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ref diag.U32, owned ast.LocalID)
+	pushScope(l, block: true)
+	if owned != ast.noLocal 'owned'
+		let sym = localEntry(p, module: l.fnModule, id: owned)
+		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+	end 'owned'
+	let n = ast.liveCount(p.moduleAt(l.mi).tree, ref: ref)
+	for i in 0 upto n 'each'
+		lowerStmt(l, p: p, ms: ms, s: p.moduleAt(l.mi).tree.listAt(ref, index: i) as ast.NodeID)
+	end 'each'
+	popScope(l, p: p, ms: ms)
+end 'lowerBlockOwning'
+
+// lowerStmt lowers a statement, which owns the temporaries it makes: they are dropped when it ends, and every value it
+// computes for something to take has been taken by then.
+function lowerStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let mark = l.pending.count()
+	let around = l.b.pos
+	positionAt(l, p: p, node: s)
+	pushScope(l, block: false)
+	visitStmt(l, p: p, ms: ms, s: s)
+	popScope(l, p: p, ms: ms)
+	popPending(l, n: mark)
+	l.b.pos = around
+end 'lowerStmt'
+
+// positionAt makes the source at node the span of the instructions emitted next, when the function keeps spans.
+function positionAt(mutates l Lowerer, p ast.Project, node ast.NodeID)
+	if l.b.keepsSpans and l.module >= 0 then l.b.pos = spanOf(l.module, offset: p.moduleAt(l.mi).tree.startOf(node))
+end 'positionAt'
+
+function visitStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let k = p.moduleAt(l.mi).tree.kindOf(s)
+	if k == ast.NodeKind.letStmt 'letStmt'
+		visitLetStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'letStmt'
+	if k == ast.NodeKind.destructStmt or k == ast.NodeKind.tupleAssignStmt 'expansion'
+		let steps = ast.expansionOf(p.typingAt(l.mi), node: s)
+		for i in 0 upto steps.count() 'steps'
+			lowerStmt(l, p: p, ms: ms, s: steps.get(i))
+		end 'steps'
+		return
+	end 'expansion'
+	if k == ast.NodeKind.discardStmt 'discardStmt'
+		let value = ast.discardStmtValue(p.moduleAt(l.mi).tree, id: s)
+		if p.moduleAt(l.mi).tree.kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
+			lowerOneShot(l, p: p, ms: ms, e: value)
+			return
+		end 'oneShot'
+		_ = lowerExpr(l, p: p, ms: ms, e: value)
+		return
+	end 'discardStmt'
+	if k == ast.NodeKind.exprStmt 'exprStmt'
+		_ = lowerExpr(l, p: p, ms: ms, e: ast.exprStmtE(p.moduleAt(l.mi).tree, id: s))
+		if ast.exprStmtDiverges(p.moduleAt(l.mi).tree, id: s) then seal(l, t: newTrap())
+		return
+	end 'exprStmt'
+	if k == ast.NodeKind.ifStmt 'ifStmt'
+		visitIfStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'ifStmt'
+	if k == ast.NodeKind.ifTryStmt 'ifTryStmt'
+		visitIfTryStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'ifTryStmt'
+	if k == ast.NodeKind.whileStmt 'whileStmt'
+		visitWhileStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'whileStmt'
+	if k == ast.NodeKind.matchStmt 'matchStmt'
+		_ = lowerMatch(l, p: p, ms: ms, core: ast.matchStmtMatch(p.moduleAt(l.mi).tree, id: s), resultType: ast.noType)
+		return
+	end 'matchStmt'
+	if k == ast.NodeKind.returnStmt 'returnStmt'
+		visitReturnStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'returnStmt'
+	if k == ast.NodeKind.breakStmt 'breakStmt'
+		visitBreakStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'breakStmt'
+	if k == ast.NodeKind.continueStmt 'continueStmt'
+		visitContinueStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'continueStmt'
+	// A precondition is proven at every call and never evaluated.
+	if k == ast.NodeKind.requiresStmt then return
+	if k == ast.NodeKind.assignStmt 'assignStmt'
+		visitAssignStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'assignStmt'
+	if k == ast.NodeKind.forStmt 'forStmt'
+		visitForStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'forStmt'
+	if k == ast.NodeKind.tryStmt 'tryStmt'
+		visitTryStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'tryStmt'
+	if k == ast.NodeKind.throwStmt 'throwStmt'
+		visitThrowStmt(l, p: p, ms: ms, s: s)
+		return
+	end 'throwStmt'
+	panic("lower: the node {s} of kind {k.name} is no statement")
+end 'visitStmt'
+
+// condition lowers a condition, dropping its temporaries before the branch: the value it gives is a scalar.
+function condition(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	pushScope(l, block: false)
+	let v = lowerExpr(l, p: p, ms: ms, e: e)
+	popScope(l, p: p, ms: ms)
+	return v
+end 'condition'
+
+function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
+	let init = ast.letStmtInit(p.moduleAt(l.mi).tree, id: s)
+	// A let that a destructuring of a lent tuple makes, or that is bound to a borrowed result or a constant of the data,
+	// borrows what it is bound to, and owns nothing.
+	if sym.projected 'lent'
+		let v = lowerExpr(l, p: p, ms: ms, e: init)
+		if not readsBuiltConstant(l, p: p, ms: ms, e: init) 'borrowed'
+			emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: owning(regKind(l, v: v))))
+			return
+		end 'borrowed'
+		// The checker lends a constant it judged laid out in the data (check.lendsConstant), and only reads the let: one
+		// that is built where it is read instead is a fresh value, which the let owns for its scope.
+		disownTemp(l, v: v)
+		emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: false))
+		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+		return
+	end 'lent'
+	if init != 0 'init'
+		let v = lowerExpr(l, p: p, ms: ms, e: init)
+		emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: false))
+	end 'init'
+	ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+end 'visitLetStmt'
+
+function visitIfStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let thenBlock = l.b.newBlock()
+	let join = l.b.newBlock()
+	var els = join
+	let hasElse = ast.ifStmtHasElse(p.moduleAt(l.mi).tree, id: s)
+	if hasElse then els = l.b.newBlock()
+	let cond = condition(l, p: p, ms: ms, e: ast.ifStmtCond(p.moduleAt(l.mi).tree, id: s))
+	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: thenBlock, ifFalse: els))
+	l.cur = thenBlock
+	lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtThenRef(p.moduleAt(l.mi).tree, id: s))
+	goTo(l, target: join)
+	if hasElse 'else2'
+		l.cur = els
+		lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtElseRef(p.moduleAt(l.mi).tree, id: s))
+		goTo(l, target: join)
+	end 'else2'
+	l.cur = join
+end 'visitIfStmt'
+
+function visitWhileStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let top = l.b.newBlock()
+	let body = l.b.newBlock()
+	let join = l.b.newBlock()
+	pushJumps(l, node: s, brk: join, cont: top)
+	goTo(l, target: top)
+	let cond = condition(l, p: p, ms: ms, e: ast.whileStmtCond(p.moduleAt(l.mi).tree, id: s))
+	l.b.terminate(l.cur, t: newBranch(cond, ifTrue: body, ifFalse: join))
+	l.cur = body
+	lowerBlock(l, p: p, ms: ms, ref: ast.whileStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	goTo(l, target: top)
+	popJumps(l)
+	l.cur = join
+end 'visitWhileStmt'
+
+// wordPlace is the place a function that lends by address returns for e, whose value is held as a word: its address, or,
+// for a place of a byte-sized type (lentInByte), the byte itself, never a slot that holds a copy of it, since the place
+// outlives the frame: what a call lent, an element of an array that packs its elements, or else the word that holds it. A
+// try that passes its failures on and a cast that only rebrands give the place of what they cover, by the same rule.
+function wordPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	if not lentInByte(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e)) 'word'
+		return address(l, p: p, ms: ms, e: e)
+	end 'word'
+	let k = p.moduleAt(l.mi).tree.kindOf(e)
+	if k == ast.NodeKind.tryExpr and ast.isTransparent(p.moduleAt(l.mi).tree, e: e) 'try'
+		return lowerThroughAs(l, p: p, ms: ms, t: e, gives: Covered.coveredLent)
+	end 'try'
+	if ast.rebrandsPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) 'rebrand'
+		return wordPlace(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
+	end 'rebrand'
+	if k == ast.NodeKind.callExpr and lendsByAddressAt(l, p: p, ms: ms, node: e) 'lent'
+		return lowerCall(l, p: p, ms: ms, c: callSite(l, p: p, node: e))
+	end 'lent'
+	let copies = l.writeBacks.count()
+	let place = address(l, p: p, ms: ms, e: e)
+	if l.writeBacks.count() != copies then panic("ir: a lent place of a byte that is a copy in the frame of the function that lends it")
+	return place
+end 'wordPlace'
+
+function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	var v = noReg
+	let value = ast.returnStmtValue(p.moduleAt(l.mi).tree, id: s)
+	if value == 0 'none'
+		v = konst(l, value: 0 as Word)
+	end 'none' else if l.lentElements > 0 'lentTuple'
+		v = lentTuple(l, p: p, ms: ms, value: value)
+	end 'lentTuple' else if ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: l.fn) 'changing'
+		// A place lent to be changed is the address of its word, in 'self' (check.requireLentToChange), or for a value held
+		// in place the address of its words, which is its value.
+		v = match held(l, p: p, ms: ms, t: exprType(p, module: l.module, node: value)) 'holding'
+			heldAddress(_) gives lowerExpr(l, p: p, ms: ms, e: value)
+			heldWord gives wordPlace(l, p: p, ms: ms, e: value)
+			heldString gives address(l, p: p, ms: ms, e: value)
+			heldBox gives address(l, p: p, ms: ms, e: value)
+			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		end 'holding'
+	end 'changing' else 'some'
+		v = lowerExpr(l, p: p, ms: ms, e: value)
+		if l.b.f.lendsResult 'lent'
+			let have = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: value))
+			let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
+			let want = applyType(l, p: p, ms: ms, t: declared)
+			v = contentsLent(l, p: p, ms: ms, e: value, v: v, have: have, want: want)
+		end 'lent'
+		if convertsAtReturn(p, module: l.module, node: s) 'converts'
+			v = convertReturned(l, p: p, ms: ms, s: s, value: value, v: v)
+		end 'converts'
+		if l.resultWords > 0 'inPlace'
+			returnPlaced(l, p: p, ms: ms, v: v)
+			return
+		end 'inPlace'
+	end 'some'
+	unwind(l, p: p, ms: ms, depth: 0 as Count)
+	seal(l, t: newRet(v))
+end 'visitReturnStmt'
+
+// returnPlaced returns the value v of a function whose result is held in place (resultWords): its words go to the area
+// the caller passed, which the function returns, or, where the caller passed 0, to a box of their own, which the caller
+// owns: an async call's coroutine hands the box to its promise, since no frame of the caller's outlives it. The words are
+// taken before the scopes end, whose drops may free the box they are read from.
+function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg)
+	let area = paramReg(l, index: pred(l.b.f.paramCount), kind: IrKind.kindScalar)
+	let given = nonZero(l, v: area)
+	let copied = l.b.newBlock()
+	let owned = l.b.newBlock()
+	l.b.terminate(l.cur, t: newBranch(given, ifTrue: copied, ifFalse: owned))
+	l.cur = copied
+	let words = l.resultWords
+	copyWords(l, dst: area, src: v, words: words)
+	unwind(l, p: p, ms: ms, depth: 0 as Count)
+	l.b.terminate(l.cur, t: newRet(area))
+	l.cur = owned
+	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
+	let box = boxed(l, p: p, ms: ms, v: v, t: result)
+	unwind(l, p: p, ms: ms, depth: 0 as Count)
+	seal(l, t: newRet(box))
+end 'returnPlaced'
+
+// lentTuple writes the tuple that a function lends into the frame area its caller passed, a borrow of each element, and
+// gives the area: the elements of a tuple written in the return, or the words of the tuple box it lends a place of. The
+// elements of a written tuple are all read before any is stored, since a store ends every read the optimizer could
+// otherwise share between them (motion.maxon), and no element reads the area.
+function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns Reg
+	let area = paramReg(l, index: pred(l.b.f.paramCount), kind: IrKind.kindManaged)
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
+	let tuple = applyType(l, p: p, ms: ms, t: declared)
+	if p.moduleAt(l.mi).tree.kindOf(value) == ast.NodeKind.tupleExpr 'written'
+		let lit = structLitInfoAt(p, module: l.module, node: value)
+		var elements = RegList.create(0)
+		for i in 0 upto lit.ordered.count() 'elements'
+			elements.push(lowerExpr(l, p: p, ms: ms, e: lit.ordered.get(i)))
+		end 'elements'
+		for i in 0 upto elements.count() 'stores'
+			let offset = recordFieldOffset(ms.types, reads: p.types, owner: tuple, index: i)
+			emit(l, i: newStoreField(area, offset: offset, src: elements.get(i), borrow: owning(regKind(l, v: elements.get(i)))))
+		end 'stores'
+		return area
+	end 'written'
+	let box = lowerExpr(l, p: p, ms: ms, e: value)
+	for i in 0 upto l.lentElements 'words'
+		let element = ast.typeEntry(ms.types, reads: p.types, t: tuple).typeArgAt(i)
+		let word = newReg(l, kind: kindOf(l, p: p, ms: ms, t: element))
+		let offset = recordFieldOffset(ms.types, reads: p.types, owner: tuple, index: i)
+		emit(l, i: newLoadField(word, obj: box, offset: offset))
+		emit(l, i: newStoreField(area, offset: offset, src: word, borrow: owning(regKind(l, v: word))))
+	end 'words'
+	return area
+end 'lentTuple'
+
+// convertReturned converts the value of a return to the declared type of the function as the cast 'value as T' does.
+function convertReturned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, v Reg) returns Reg
+	let fails = arithInfoAt(p, module: l.module, node: s).fails
+	let target = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
+	if ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.floatRange 'float'
+		return floatConverted(l, p: p, ms: ms, v: v, e: value, target: target, fails: fails)
+	end 'float'
+	let fail = overflowTo(l, p: p, ms: ms, fails: fails)
+	requireInt(p, ms: ms, t: target)
+	fit(l, p: p, ms: ms, v: v, target: target, source: exprType(p, module: l.module, node: value), fails: fails, fail: fail)
+	return v
+end 'convertReturned'
+
+function visitBreakStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let target = jumpsOf(l, node: jumpTargetOf(p, module: l.module, node: s))
+	unwind(l, p: p, ms: ms, depth: target.depth)
+	seal(l, t: newJump(target.brk))
+end 'visitBreakStmt'
+
+function visitContinueStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let target = jumpsOf(l, node: jumpTargetOf(p, module: l.module, node: s))
+	unwind(l, p: p, ms: ms, depth: target.depth)
+	seal(l, t: newJump(target.cont))
+end 'visitContinueStmt'
+
+// visitAssignStmt stores a value into a place, dropping the value the place held: the assignment is where that owner's
+// value dies. The value is computed first, so it may read the old one.
+function visitAssignStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let written = ast.assignStmtTarget(p.moduleAt(l.mi).tree, id: s)
+	if p.moduleAt(l.mi).tree.kindOf(written) == ast.NodeKind.tryExpr 'try'
+		// `try p.get(k).n = v`: the try passes the target's failure on, before anything is written.
+		let added = enterPropagating(l)
+		assignTo(l, p: p, ms: ms, s: s, target: ast.tryExprE(p.moduleAt(l.mi).tree, id: written))
+		if added then leaveTry(l)
+		return
+	end 'try'
+	assignTo(l, p: p, ms: ms, s: s, target: written)
+end 'visitAssignStmt'
+
+// assignTo lowers the assignment s of its value to target, its target or the place a try before it covers.
+function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, target ast.NodeID)
+	let value = ast.assignStmtValue(p.moduleAt(l.mi).tree, id: s)
+	if appendsTo(l, p: p, ms: ms, target: target, value: value) 'append'
+		lowerAppend(l, p: p, ms: ms, target: target, value: value)
+		return
+	end 'append'
+	let k = p.moduleAt(l.mi).tree.kindOf(target)
+	if k == ast.NodeKind.nameExpr 'name'
+		let name = nameInfoAt(p, module: l.module, node: target)
+		if name.kind == ast.NameKind.nameLocal 'local'
+			let v = lowerExpr(l, p: p, ms: ms, e: value)
+			let loc = localEntry(p, module: l.fnModule, id: name.local)
+			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
+			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
+			if loc.isView() 'view'
+				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: owning(regKind(l, v: v))))
+				return
+			end 'view'
+			if isByRef(loc) 'byRef'
+				let addr = refAddress(l, p: p, ms: ms, loc: loc)
+				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
+					heldAddress(words) then copyToPlace(l, addr: addr, v: v, words: words)
+					heldWord or
+					heldString or
+					heldBox then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: loc.ty)
+					heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
+					heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+				end 'holding'
+			end 'byRef' else 'slot'
+				if owning(kindOf(l, p: p, ms: ms, t: loc.ty)) 'managed'
+					let ty = dropType(l, p: p, ms: ms, t: loc.ty)
+					emitDropSlot(l, slot: slotOf(loc), ty: ty)
+				end 'managed'
+				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: false))
+			end 'slot'
+			return
+		end 'local'
+		if name.kind == ast.NameKind.nameSelfField 'field'
+			let v = lowerExpr(l, p: p, ms: ms, e: value)
+			let obj = holderReg(l, p: p, ms: ms, name: name)
+			let owner = holderType(l, p: p, ms: ms, name: name)
+			let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: name.fieldIndex)
+			let h = fieldHeld(l, p: p, ms: ms, owner: owner, index: name.fieldIndex, t: exprType(p, module: l.module, node: target))
+			storeField(l, p: p, ms: ms, obj: obj, offset: offset, h: h, t: exprType(p, module: l.module, node: target), v: v)
+			return
+		end 'field'
+	end 'name'
+	if k == ast.NodeKind.memberExpr 'member'
+		let member = memberInfoAt(p, module: l.module, node: target)
+		if member.kind == ast.MemberKind.memberField 'field'
+			let objExpr = ast.memberExprObj(p.moduleAt(l.mi).tree, id: target)
+			let obj = lowerExpr(l, p: p, ms: ms, e: objExpr)
+			let v = lowerExpr(l, p: p, ms: ms, e: value)
+			let owner = exprType(p, module: l.module, node: objExpr)
+			let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: member.fieldIndex)
+			let h = fieldHeld(l, p: p, ms: ms, owner: owner, index: member.fieldIndex, t: exprType(p, module: l.module, node: target))
+			storeField(l, p: p, ms: ms, obj: obj, offset: offset, h: h, t: exprType(p, module: l.module, node: target), v: v)
+			return
+		end 'field'
+	end 'member'
+	panic("lower: unhandled assignment target")
+end 'assignTo'
+
+// copyToPlace gives the caller's place at addr of a value held in place in words words a copy of v's words: the place holds
+// the address of the words, a frame area's or a box's, whichever the caller keeps them in.
+function copyToPlace(mutates l Lowerer, addr Reg, v Reg, words Count)
+	let at = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadAt(at, addr: addr, filled: false))
+	copyWords(l, dst: at, src: v, words: words)
+end 'copyToPlace'
+
+// storeAtPlace gives the caller's place at addr of a value of the type t held in its form v, dropping its old value first.
+function storeAtPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
+	dropAt(l, p: p, ms: ms, addr: addr, t: t)
+	emit(l, i: newStoreAt(addr, src: v))
+end 'storeAtPlace'
+
+function visitForStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	if ast.forStmtIsParallel(p.moduleAt(l.mi).tree, id: s) 'parallel'
+		visitParallelFor(l, p: p, ms: ms, s: s)
+		return
+	end 'parallel'
+	if not ast.forStmtIsRange(p.moduleAt(l.mi).tree, id: s) and p.typingAt(l.mi).iterations.has(s as Count) 'cursor'
+		visitForCursor(l, p: p, ms: ms, s: s)
+		return
+	end 'cursor'
+	let keys = not ast.forStmtIsRange(p.moduleAt(l.mi).tree, id: s) and ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
+	if not ast.forStmtIsRange(p.moduleAt(l.mi).tree, id: s) and not keys 'forEach'
+		let collection = builtinOf(l, p: p, ms: ms, collection: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
+		let walked = ast.typeKind(ms.types, reads: p.types, t: collection)
+		if walked == ast.TypeKind.primString 'clusters'
+			visitForClusters(l, p: p, ms: ms, s: s)
+			return
+		end 'clusters'
+		if walked == ast.TypeKind.builtinView 'view'
+			visitForView(l, p: p, ms: ms, s: s)
+			return
+		end 'view'
+		visitForEach(l, p: p, ms: ms, s: s)
+		return
+	end 'forEach'
+	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
+	let slot = slotOf(sym)
+	// A range of characters counts through the scalar values of its bounds, and its variable is the character of each.
+	let characters = ast.forStmtIsCharacterRange(p.moduleAt(l.mi).tree, id: s)
+	var counter = slot
+	if characters then counter = l.b.f.newSlot(IrKind.kindScalar)
+	let limit = l.b.f.newSlot(IrKind.kindScalar)
+	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: sym.ty)
+	let body = l.b.newBlock()
+	let cont = l.b.newBlock()
+	let step = l.b.newBlock()
+	let exit = l.b.newBlock()
+	pushJumps(l, node: s, brk: exit, cont: cont)
+	let inclusive = ast.forStmtInclusive(p.moduleAt(l.mi).tree, id: s)
+	if keys 'keys'
+		// A for over a run of keys counts from its start up to its end, read once where the loop starts.
+		let run = lowerExpr(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
+		let runType = applyType(l, p: p, ms: ms, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
+		let start = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newLoadField(start, obj: run, offset: recordFieldOffset(ms.types, reads: p.types, owner: runType, index: ast.keyRangeStartField)))
+		emit(l, i: newStoreSlot(counter, src: start, borrow: false))
+		let past = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newLoadField(past, obj: run, offset: recordFieldOffset(ms.types, reads: p.types, owner: runType, index: ast.keyRangeEndExclusiveField)))
+		emit(l, i: newStoreSlot(limit, src: past, borrow: false))
+	end 'keys' else 'bounds'
+		let from = rangeBound(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s), characters: characters)
+		emit(l, i: newStoreSlot(counter, src: from, borrow: false))
+		let upper = rangeBound(l, p: p, ms: ms, e: ast.forStmtTo(p.moduleAt(l.mi).tree, id: s), characters: characters)
+		emit(l, i: newStoreSlot(limit, src: upper, borrow: false))
+	end 'bounds'
+	var pastOp = CmpOp.cmpGe
+	if inclusive then pastOp = CmpOp.cmpGt
+	let pastA = load(l, slot: counter)
+	let pastB = load(l, slot: limit)
+	let past = compare(l, op: pastOp, a: pastA, b: pastB, unsigned: unsigned)
+	l.b.terminate(l.cur, t: newBranch(past, ifTrue: exit, ifFalse: body))
+	l.cur = body
+	if characters 'character'
+		// Each pass owns its character, which its scope drops, as a cursor's element is.
+		pushScope(l, block: true)
+		let code = load(l, slot: counter)
+		let character = runtime(l, symbol: Rt.rtCharFromCodepoint, kind: IrKind.kindString, args: argsOf1(code))
+		emit(l, i: newStoreSlot(slot, src: character, borrow: false))
+		ownLocal(l, p: p, ms: ms, slot: slot, t: sym.ty)
+	end 'character'
+	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	if characters then popScope(l, p: p, ms: ms)
+	goTo(l, target: cont)
+	if inclusive 'inclusiveStep'
+		let a = load(l, slot: counter)
+		let b = load(l, slot: limit)
+		let done = compare(l, op: CmpOp.cmpEq, a: a, b: b, unsigned: unsigned)
+		l.b.terminate(l.cur, t: newBranch(done, ifTrue: exit, ifFalse: step))
+		l.cur = step
+	end 'inclusiveStep' else 'exclusiveStep'
+		goTo(l, target: step)
+	end 'exclusiveStep'
+	let cur = load(l, slot: counter)
+	let next = rangeNext(l, cur: cur, characters: characters, unsigned: unsigned)
+	emit(l, i: newStoreSlot(counter, src: next, borrow: false))
+	if inclusive 'inclusiveJump'
+		l.b.terminate(l.cur, t: newJump(body))
+	end 'inclusiveJump' else 'exclusiveJump'
+		let lim = load(l, slot: limit)
+		let over = compare(l, op: CmpOp.cmpGe, a: next, b: lim, unsigned: unsigned)
+		l.b.terminate(l.cur, t: newBranch(over, ifTrue: exit, ifFalse: body))
+	end 'exclusiveJump'
+	popJumps(l)
+	l.cur = exit
+end 'visitForStmt'
+
+// rangeBound is the value a range for counts from or to: an integer, or the code point of a bound of a range of characters,
+// which is a character literal.
+function rangeBound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, characters bool) returns Reg
+	if characters 'character'
+		let cp = ast.charLitCodepoint(p.moduleAt(l.mi).tree, id: e)
+		return konst(l, value: countWord(cp.unwrap()))
+	end 'character'
+	return lowerExpr(l, p: p, ms: ms, e: e)
+end 'rangeBound'
+
+// rangeNext is the value a range for counts to after cur: the next integer, or the next scalar value of a range of
+// characters, which steps over the surrogates.
+function rangeNext(mutates l Lowerer, cur Reg, characters bool, unsigned bool) returns Reg
+	if characters then return runtime(l, symbol: Rt.rtCharNextScalar, kind: IrKind.kindScalar, args: argsOf1(cur))
+	let next = newReg(l, kind: IrKind.kindScalar)
+	let one = konst(l, value: 1 as Word)
+	emit(l, i: newBin(next, op: BinOp.binAdd, left: cur, right: one, unsigned: unsigned, fail: noBlock))
+	return next
+end 'rangeNext'
+
+// visitForEach lowers a for over an array to a loop over its indexes. The array is read once, and the ownership pass keeps
+// the body from changing it. Each element is lent to the variable, as a get lends it, and a loop over `enumerated()`
+// also gives the index to its variable. A walk of `xs.drain()` moves each element out to the variable, which owns it for
+// the pass, and its scope empties the array however the walk ends (pushDrainScope), so the walk allocates nothing.
+function visitForEach(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let drains = drainsAt(p, module: l.module, node: s)
+	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
+	let box = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: s), t: exprType(p, module: l.module, node: source))
+	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
+	let held = l.b.f.newSlot(IrKind.kindManaged)
+	let index = l.b.f.newSlot(IrKind.kindScalar)
+	let top = l.b.newBlock()
+	let body = l.b.newBlock()
+	let cont = l.b.newBlock()
+	let exit = l.b.newBlock()
+	let coll = lowerRead(l, p: p, ms: ms, e: source)
+	emit(l, i: newStoreSlot(held, src: coll, borrow: true))
+	if drains then pushDrainScope(l, p: p, ms: ms, box: box.clone(), slot: held)
+	let zero = konst(l, value: 0 as Word)
+	emit(l, i: newStoreSlot(index, src: zero, borrow: false))
+	goTo(l, target: top)
+	let whole = load(l, slot: held)
+	let n = arrayLength(l, p: p, ms: ms, box: box, arr: whole)
+	let at = load(l, slot: index)
+	let below = compare(l, op: CmpOp.cmpLt, a: at, b: n, unsigned: true)
+	l.b.terminate(l.cur, t: newBranch(below, ifTrue: body, ifFalse: exit))
+	l.cur = body
+	let arr = load(l, slot: held)
+	let i = load(l, slot: index)
+	var elem = noReg
+	if drains 'move'
+		elem = arrayMoveOut(l, p: p, ms: ms, box: box, arr: arr, index: i, fillsEvery: true)
+	end 'move' else 'lend'
+		elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: i)
+	end 'lend'
+	let lent = owning(regKind(l, v: elem)) and not drains
+	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
+	let indexLocal = indexLocalOf(p, module: l.module, node: s)
+	if indexLocal != ast.noLocal 'enumerated'
+		let position = load(l, slot: index)
+		emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: indexLocal)), src: position, borrow: false))
+	end 'enumerated'
+	pushJumps(l, node: s, brk: exit, cont: cont)
+	let element = applyType(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
+	if drains 'pass'
+		// Each pass owns its element, which its scope drops unless the body moved it on.
+		pushScope(l, block: true)
+		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: element)
+	end 'pass'
+	// `for mutates` lends the variable its element to change as a parallel loop's iteration is lent it: an assignment to it
+	// stores into the element, and a call that takes it by address is given the element's place (assignParallelElement,
+	// parallelElementPlace).
+	let writable = ast.forStmtIsMutates(p.moduleAt(l.mi).tree, id: s)
+	if writable then l.parallelSlots.push(SlotLoop.make(sym.id, held: held, index: index, box: box.clone()))
+	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	if writable then _ = try l.parallelSlots.pop() otherwise panic("lower: a for mutates ended that was never begun")
+	if drains then popScope(l, p: p, ms: ms)
+	goTo(l, target: cont)
+	popJumps(l)
+	let next = newReg(l, kind: IrKind.kindScalar)
+	let cur = load(l, slot: index)
+	let one = konst(l, value: 1 as Word)
+	emit(l, i: newBin(next, op: BinOp.binAdd, left: cur, right: one, unsigned: true, fail: noBlock))
+	emit(l, i: newStoreSlot(index, src: next, borrow: false))
+	goTo(l, target: top)
+	l.cur = exit
+	if drains then popScope(l, p: p, ms: ms)
+end 'visitForEach'
+
+// assignParallelElement lowers an assignment of v to the variable of a parallel loop over an array, which is lent its
+// element to change as a whole: v replaces the element, which is dropped, and the variable is lent the new one. It is
+// false for any other variable.
+function assignParallelElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, v Reg, loc ast.LocalEntry) returns bool
+	for k in 0 upto l.parallelSlots.count() 'loops'
+		if l.parallelSlotAt(k).local == local 'loop'
+			let box = l.parallelSlotAt(k).box.clone()
+			let held = l.parallelSlotAt(k).held
+			let index = l.parallelSlotAt(k).index
+			let stored = arrayHeld(l, p: p, ms: ms, v: v, t: loc.ty, holder: box.ty)
+			let arr = load(l, slot: held)
+			let at = load(l, slot: index)
+			arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: at, v: stored, checked: false)
+			let again = load(l, slot: held)
+			let atAgain = load(l, slot: index)
+			let elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: again, index: atAgain)
+			emit(l, i: newStoreSlot(slotOf(loc), src: elem, borrow: owning(regKind(l, v: elem))))
+			return true
+		end 'loop'
+	end 'loops'
+	return false
+end 'assignParallelElement'
+
+// visitForClusters lowers a for over the grapheme clusters of a String to a loop over byte positions. The String is read
+// once, and the ownership pass keeps the body from changing it. Each cluster is lent to the variable as a view of the
+// String's bytes, so a pass allocates nothing. Where the String's ASCII bit says that every cluster is one byte, read once
+// before the loop, a cluster ends at the next byte; elsewhere the runtime finds where it ends, as count() does.
+function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
+	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
+	let held = l.b.f.newSlot(IrKind.kindString)
+	let position = l.b.f.newSlot(IrKind.kindScalar)
+	let after = l.b.f.newSlot(IrKind.kindScalar)
+	let simple = l.b.f.newSlot(IrKind.kindScalar)
+	let top = l.b.newBlock()
+	let body = l.b.newBlock()
+	let byByte = l.b.newBlock()
+	let byCluster = l.b.newBlock()
+	let lend = l.b.newBlock()
+	let cont = l.b.newBlock()
+	let exit = l.b.newBlock()
+	let text = lowerRead(l, p: p, ms: ms, e: source)
+	emit(l, i: newStoreSlot(held, src: text, borrow: true))
+	let zero = konst(l, value: 0 as Word)
+	emit(l, i: newStoreSlot(position, src: zero, borrow: false))
+	let bit = runtime(l, symbol: Rt.rtStrAscii, kind: IrKind.kindScalar, args: argsOf1(text))
+	let isAscii = nonZero(l, v: bit)
+	emit(l, i: newStoreSlot(simple, src: isAscii, borrow: false))
+	startCount(l, p: p, s: s)
+	goTo(l, target: top)
+	let whole = load(l, slot: held)
+	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(whole))
+	let at = load(l, slot: position)
+	let below = compare(l, op: CmpOp.cmpLt, a: at, b: size, unsigned: true)
+	l.b.terminate(l.cur, t: newBranch(below, ifTrue: body, ifFalse: exit))
+	l.cur = body
+	let isSimple = load(l, slot: simple)
+	l.b.terminate(l.cur, t: newBranch(isSimple, ifTrue: byByte, ifFalse: byCluster))
+	l.cur = byByte
+	let from = load(l, slot: position)
+	let one = konst(l, value: 1 as Word)
+	let nextByte = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(nextByte, op: BinOp.binAdd, left: from, right: one, unsigned: true, fail: noBlock))
+	emit(l, i: newStoreSlot(after, src: nextByte, borrow: false))
+	goTo(l, target: lend)
+	l.cur = byCluster
+	let all = load(l, slot: held)
+	let start = load(l, slot: position)
+	let count = konst(l, value: 1 as Word)
+	let clusterEnd = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(all, b: start, c: count))
+	emit(l, i: newStoreSlot(after, src: clusterEnd, borrow: false))
+	goTo(l, target: lend)
+	l.cur = lend
+	let lending = load(l, slot: held)
+	let first = load(l, slot: position)
+	let last = load(l, slot: after)
+	let cluster = stringView(l, text: lending, from: first, until: last, checked: false)
+	emit(l, i: newStoreSlot(slotOf(sym), src: cluster, borrow: true))
+	pushJumps(l, node: s, brk: exit, cont: cont)
+	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	goTo(l, target: cont)
+	popJumps(l)
+	countPass(l, p: p, s: s)
+	let next = load(l, slot: after)
+	emit(l, i: newStoreSlot(position, src: next, borrow: false))
+	goTo(l, target: top)
+	l.cur = exit
+end 'visitForClusters'
+
+// startCount and countPass keep the index of a `for (i, x) in xs.enumerated()` over a collection whose loop walks no
+// indexes, a String's, a List's or a cursor's: its variable is 0 before the first pass and counts each pass that ends.
+function startCount(mutates l Lowerer, p ast.Project, s ast.NodeID)
+	let index = indexLocalOf(p, module: l.module, node: s)
+	if index == ast.noLocal then return
+	let zero = konst(l, value: 0 as Word)
+	emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: index)), src: zero, borrow: false))
+end 'startCount'
+
+function countPass(mutates l Lowerer, p ast.Project, s ast.NodeID)
+	let index = indexLocalOf(p, module: l.module, node: s)
+	if index == ast.noLocal then return
+	let slot = slotOf(localEntry(p, module: l.fnModule, id: index))
+	let passed = load(l, slot: slot)
+	let one = konst(l, value: 1 as Word)
+	let next = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newBin(next, op: BinOp.binAdd, left: passed, right: one, unsigned: true, fail: noBlock))
+	emit(l, i: newStoreSlot(slot, src: next, borrow: false))
+end 'countPass'
+
+// visitForCursor lowers a for over a type with the iteration protocol. The cursor is made once, by the collection's
+// createIterator(), and owned by the statement, or is the collection itself, borrowed. Each pass reads the element with
+// current() into the variable, which owns it until the pass ends, and advance() moves the cursor on. A throw of either
+// protocol call that throws ends the loop: an empty collection has no cursor, and the last element has no next one.
+function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let info = iterationInfoAt(p, module: l.module, node: s)
+	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
+	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
+	var words = 0 as Count
+	if info.hasFactory 'factory'
+		words = match held(l, p: p, ms: ms, t: info.cursorTy) 'holding'
+			heldAddress(n) gives n
+			heldWord gives 0
+			heldString gives 0
+			heldBox gives 0
+			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		end 'holding'
+	end 'factory'
+	let placed = words > 0
+	let cursor = l.b.f.newSlot(IrKind.kindScalar if placed else IrKind.kindManaged)
+	let body = l.b.newBlock()
+	let cont = l.b.newBlock()
+	let exit = l.b.newBlock()
+	let collection = lowerRead(l, p: p, ms: ms, e: source)
+	if placed 'placed'
+		// A cursor held in place lives in the slot's frame area, which drops nothing.
+		placeLocal(l, slot: cursor, words: words)
+		let fresh = newReg(l, kind: IrKind.kindScalar)
+		let made = protocolCall(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, dst: fresh, resultTy: info.cursorTy, exit: exit)
+		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
+	end 'placed' else if info.hasFactory 'factory'
+		let fresh = newReg(l, kind: IrKind.kindManaged)
+		let made = protocolCall(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, dst: fresh, resultTy: info.cursorTy, exit: exit)
+		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
+		let top = pred(l.scopes.count())
+		let ty = dropType(l, p: p, ms: ms, t: info.cursorTy)
+		l.scopeAt(top).drops.push(PendingDrop.ofSlot(cursor, ty: ty))
+	end 'factory' else 'itself'
+		emit(l, i: newStoreSlot(cursor, src: collection, borrow: true))
+	end 'itself'
+	startCount(l, p: p, s: s)
+	goTo(l, target: body)
+	pushJumps(l, node: s, brk: exit, cont: cont)
+	pushScope(l, block: true)
+	let reading = load(l, slot: cursor)
+	let slotValue = newReg(l, kind: kindOf(l, p: p, ms: ms, t: sym.ty))
+	let elem = protocolCall(l, p: p, ms: ms, s: s, info: info.current, recv: reading, dst: slotValue, resultTy: sym.ty, exit: exit)
+	// An element that current() lends stays the cursor's, which outlives the pass.
+	let lent = info.current.result == ast.ResultConv.resultBorrowed
+	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
+	if not lent then ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+	lowerBlock(l, p: p, ms: ms, ref: ast.forStmtBodyRef(p.moduleAt(l.mi).tree, id: s))
+	popScope(l, p: p, ms: ms)
+	goTo(l, target: cont)
+	popJumps(l)
+	countPass(l, p: p, s: s)
+	let moving = load(l, slot: cursor)
+	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, dst: noReg, resultTy: ast.noType, exit: exit)
+	goTo(l, target: body)
+	l.cur = exit
+end 'visitForCursor'
+
+// protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, or the
+// register of an operation that a built-in iterator's method lowers to in place. One that throws goes to exit when it
+// fails: the error is IterationError, which carries nothing to drop. resultTy is the type of the value the method gives.
+function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
+	return protocolCallWith(l, p: p, ms: ms, s: s, info: info, recv: recv, text: noReg, dst: dst, resultTy: resultTy, exit: exit)
+end 'protocolCall'
+
+// protocolCallWith is protocolCall that passes text after the receiver where it is a register: the specifier an
+// interpolation hands to a type's own `toString(format)`.
+function protocolCallWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, text Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
+	var op = ast.Intrinsic.intrNone
+	if info.kind != ast.CallKind.callBound then op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
+	if op != ast.Intrinsic.intrNone 'intrinsic'
+		return lowerViewMethod(l, p: p, ms: ms, op: op, site: siteOf(l, p: p, node: s), t: resultTy, recv: recv, exit: exit)
+	end 'intrinsic'
+	let iface = dispatchedInterface(p, ms: ms, info: info, bindParams: l.bindParams, bindArgs: l.bindArgs)
+	let dispatched = iface != ast.noType
+	var target = ast.noFunc
+	var fails = false
+	if dispatched 'witness'
+		fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).errTy != ast.noType
+	end 'witness' else 'direct'
+		target = callee(l, p: p, ms: ms, node: s, info: info, receiver: 0 as ast.NodeID)
+		fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).errTy != ast.noType
+	end 'direct'
+	var err = noReg
+	if fails then err = newReg(l, kind: IrKind.kindScalar)
+	if dispatched 'table'
+		// An interface value walks through the table it carries: each call is an indirect call of the slot of the requirement.
+		let lends = info.result == ast.ResultConv.resultBorrowed
+		let given = applyType(l, p: p, ms: ms, t: resultTy)
+		let sig = FloatSignature.make(0 as FloatMask, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: given))
+		let slot = ast.requirementSlot(ms.types, reads: p.types, iface: iface, sig: info.method)
+		var rest = RegList.create(0)
+		if not lends then pushResultArea(l, p: p, ms: ms, args: rest, t: given)
+		let call = l.b.callWitness(dst, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig)
+		emit(l, i: call)
+	end 'table' else 'direct'
+		var args = argsOf1(recv)
+		if text != noReg then args.push(text)
+		if fails 'throwing'
+			emitThrowingCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
+		end 'throwing' else 'plain'
+			emitCall(l, p: p, ms: ms, dst: dst, target: target, args: args)
+		end 'plain'
+	end 'direct'
+	if not fails then return dst
+	let ok = l.b.newBlock()
+	let zero = konst(l, value: 0 as Word)
+	let failed = compare(l, op: CmpOp.cmpNe, a: err, b: zero, unsigned: false)
+	l.b.terminate(l.cur, t: newBranch(failed, ifTrue: exit, ifFalse: ok))
+	l.cur = ok
+	return dst
+end 'protocolCallWith'
+
+// lowerFunction is the IR of a function, or of an instance of a generic one. instances are the ones the function's module
+// needs, which every generic call in the body must be one of. inRuntime is whether that module is the runtime's, whose functions call
+// the entries of the tier Source as calls of the functions that define them (callOwnEntries).
+export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet, inRuntime bool) returns IrFunction
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).sendsTo != ast.noFunc 'stub'
+		return lowerSendStub(p, ms: ms, fn: fn, instances: instances)
+	end 'stub'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).widens != ast.noFunc 'widening'
+		return lowerWidenStub(p, ms: ms, fn: fn, instances: instances)
+	end 'widening'
+	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
+	var bindParams = ast.TypeIDList.create(0)
+	var bindArgs = ast.TypeIDList.create(0)
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin
+	if origin != ast.noFunc 'instance'
+		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
+		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
+	end 'instance'
+	begin(l, p: p, ms: ms, fn: fn, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone(), name: "")
+	var f = lowerBody(l, p: p, ms: ms)
+	f.takeSignature(funcSignature(p, ms: ms, fid: fn))
+	f.linkReplaced = linkReplacedRuntime(p, ms: ms, fn: fn, module: l.fnModule)
+	f.level = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).level
+	if inRuntime then callOwnEntries(p, ms: ms, module: ms.module, f: f)
+	instances = exchange(l.instances, value: InstanceSet.new())
+	return f
+end 'lowerFunction'
+
+// callOwnEntries makes each call that f, a function of the runtime's module, and the bodies it holds make of an entry whose
+// tier is the runtime's own source (RtUnit.rtUnitSource) a call of the function that defines the entry, the call that the
+// runtime's source makes of any function of its own, so that the inliner, which copies only calls, sees it. A call of an entry of
+// any other tier, one that stores a routine, and one whose function does not pass and give only words stays a runtime call,
+// and so does every call outside the runtime's module.
+function callOwnEntries(p ast.Project, ms ast.ModuleState, module diag.ModuleID, mutates f IrFunction)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op != Opcode.opCallRuntime then continue 'instrs'
+		let callee = ownEntryFunction(p, ms: ms, module: module, x: f.instrAt(k))
+		if callee == ast.noFunc then continue 'instrs'
+		var x = f.instrAt(k).clone()
+		x.op = Opcode.opCall
+		x.c = indexOf(f.callees.count())
+		x.imm = 0 as Word
+		x.flags = 0 as Byte
+		f.callees.push(callee)
+		f.instrs.set(k, value: x)
+	end 'instrs'
+	for i in 0 upto f.bodies.count() 'bodies'
+		var body = f.bodies.get(i).clone()
+		callOwnEntries(p, ms: ms, module: module, f: body)
+		f.bodies.set(i, value: body)
+	end 'bodies'
+end 'callOwnEntries'
+
+// ownEntryFunction is the function of the runtime's module that defines the entry that the runtime call x calls, when a call of it
+// may replace x, and noFunc otherwise.
+function ownEntryFunction(p ast.Project, ms ast.ModuleState, module diag.ModuleID, x Instr) returns ast.FuncID
+	if callRuntimeHasRoutine(x) then return ast.noFunc
+	let symbol = callRuntimeSymbol(x)
+	if rtUnit(symbol) != RtUnit.rtUnitSource then return ast.noFunc
+	let link = rtSymbol(symbol)
+	let prefix = "{ast.runtimeQualifier}{ast.linkSeparator}"
+	if not link.startsWith(prefix) then return ast.noFunc
+	let fid = ast.functionNamed(p, ms: ms, module: module, name: link.sliceBytes(prefix.byteLength(), endPos: link.byteLength()))
+	if fid == ast.noFunc then return ast.noFunc
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if not funcSignature(p, ms: ms, fid: fid).passesWordsOnly() then return ast.noFunc
+	if ast.lentTupleElements(ms.types, reads: p.types, f: entry) > 0 or resultWords(ms.types, reads: p.types, b: p.builtins, f: entry) > 0 then return ast.noFunc
+	return fid
+end 'ownEntryFunction'
+
+// linkReplacedRuntime is whether fn, of the module module, is a function of the runtime that a link may replace
+// (linkswaps.maxon): a free function of the runtime's module whose link symbol is listed there.
+function linkReplacedRuntime(p ast.Project, ms ast.ModuleState, fn ast.FuncID, module diag.ModuleID) returns bool
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy != ast.noType then return false
+	if ast.moduleLinkPath(p, modID: module) != ast.runtimeQualifier then return false
+	return isLinkReplaced("{ast.runtimeQualifier}{ast.linkSeparator}{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).name}")
+end 'linkReplacedRuntime'
+
+// settledTarget is the function a call of target calls: target, or in a build given --fast-preemption the form of a runtime
+// function that it takes (fastPreemptionSwaps).
+function settledTarget(p ast.Project, ms ast.ModuleState, target ast.FuncID) returns ast.FuncID
+	if not p.preemptsFast then return target
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy != ast.noType or ast.moduleLinkPath(p, modID: module) != ast.runtimeQualifier then return target
+	let prefix = "{ast.runtimeQualifier}{ast.linkSeparator}"
+	let link = "{prefix}{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}"
+	for swap in fastPreemptionSwaps() 'swaps'
+		if rtSymbol(swap.replaced) != link then continue 'swaps'
+		let fid = ast.functionNamed(p, ms: ms, module: module, name: swap.alone.sliceBytes(prefix.byteLength(), endPos: swap.alone.byteLength()))
+		if fid == ast.noFunc then panic("lower: the runtime defines no {swap.alone} for {link}")
+		return fid
+	end 'swaps'
+	return target
+end 'settledTarget'
+
+// lowerModule finds the instances of generic functions that a module needs, and lowers the module's functions that are
+// not generic, in source order, and then those instances, in the order they were found. functions are the module's
+// functions and methods, and callers the ones among them that call a generic or go through a bound, as the check pass
+// recorded them. A function with a lazy parameter is no code of the module: lazy gets the ones the module's code calls,
+// whichever module declares them, each lowered to be copied into its calls (README, "Lazy parameters"), in the order they
+// were found.
+export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, mutates lazy IrFunctionList, mutates errs diag.ErrorList) returns IrFunctionList
+	var lowered = IrFunctionList.create(0)
+	var instances = findInstances(p, ms: ms, callers: callers, errs: errs)
+	if errs.count() > 0 then return lowered
+	let inRuntime = ast.isRuntimeModule(p, modID: ms.module)
+	for i in 0 upto functions.count() 'functions'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).generics.count() == 0 and not ast.isLazyFunction(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i))) 'plain'
+			lowered.push(lowerFunction(p, ms: ms, fn: functions.get(i), instances: instances, inRuntime: inRuntime))
+		end 'plain'
+	end 'functions'
+	let found = instances.list.clone()
+	for i in 0 upto found.count() 'instances'
+		if not ast.isLazyFunction(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: found.get(i))) then lowered.push(lowerFunction(p, ms: ms, fn: found.get(i), instances: instances, inRuntime: inRuntime))
+	end 'instances'
+	let copied = instances.lazy.clone()
+	for i in 0 upto copied.count() 'lazy'
+		lazy.push(lowerFunction(p, ms: ms, fn: copied.get(i), instances: instances, inRuntime: inRuntime))
+	end 'lazy'
+	return lowered
+end 'lowerModule'
+
+// moduleIrText is the text of the IR of a module's functions, as --emit-ir writes it.
+export function moduleIrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, functions IrFunctionList) returns String
+	var out = ByteArray.create(0)
+	for i in 0 upto functions.count() 'each'
+		printIr(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: functions.get(i), out: out)
+	end 'each'
+	return String.from(out)
+end 'moduleIrText'

@@ -1,0 +1,204 @@
+// The generator on small grammars: what it writes from them, and the problems it finds in them.
+
+let tiny = "grammar Tiny;\n\n@ast::Structs \{ Circle \}\n\n/** a shape */\nshape\n    : square\n    | l=shape '+' r=shape # Union\n    ;\n\nsquare : 'square' side=Integer named='named'? tags+=Name* op=('big' | 'small')? ;\n\n@ast::Square \{\n\tSide I128\n\}\n\ncircle : 'circle' radius=Integer ;\n\n@ast::Circle \{\n\tRadius I128\n\tArea I128 = Zero\n\}\n\n/** an integer */\nInteger : [0-9]+ ;\n/** a name */\nName : [a-z]+ ;\nPlus : '+' ;\n"
+
+// generated is the text the grammar src generates for the file at path.
+function generated(src String, path String) returns String
+	let outs = try generate("tiny.g4", src: src) otherwise (error) 'refused'
+		panic("the grammar is refused: {error.text()}")
+	end 'refused'
+	for o in outs 'outs'
+		if o.path == path then return o.code.clone()
+	end 'outs'
+	panic("no output {path}")
+end 'generated'
+
+// expectHolds panics naming each of wants that text lacks.
+function expectHolds(text String, wants StringArray, what String)
+	for want in wants 'wants'
+		if not text.contains(want) then panic("{what} lacks {output.quoted(want)}:\n{text}")
+	end 'wants'
+end 'expectHolds'
+
+function problemOf(src String) returns String
+	_ = try generate("g.g4", src: src) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'problemOf'
+
+function expectProblem(src String, want String)
+	let got = problemOf(src)
+	if got != want then panic("{output.quoted(src)}: got {output.quoted(got)}, want {output.quoted(want)}")
+end 'expectProblem'
+
+test 'nodes take their fields from labels'
+	var wants = StringArray.create(0)
+	// A struct keeps the fields the parse fills, and what it starts with is its number.
+	wants.push("export type Circle\n\texport var id as NodeID\n\texport var radius as I128\n")
+	wants.push("export function newCircle(mutates t Tree, start diag.U32) returns Circle\n")
+	// A record has an accessor for each field, and a constructor that makes its record.
+	wants.push("export function newSquare(mutates t Tree, start diag.U32) returns NodeID\n\tlet id = t.alloc(NodeKind.square, start: start)\n")
+	wants.push("export function squareSide(t Tree, id NodeID) returns I128\n")
+	wants.push("export function squareNamed(t Tree, id NodeID) returns bool\n\treturn ((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).flags and (1 as Byte)) != 0\n")
+	wants.push("export function squareTagsRef(t Tree, id NodeID) returns diag.U32\n\treturn t.blockWordAt(id, offset: 1 as Count)\n")
+	wants.push("export function squareOp(t Tree, id NodeID) returns String\n\tlet code = ((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).aux and (255 as U16)) as Count\n")
+	wants.push("export function unionL(t Tree, id NodeID) returns NodeID\n")
+	wants.push("\t\t\"square\" or\n")
+	expectHolds(generated(tiny, path: nodesOutput), wants: wants, what: "nodes")
+end 'nodes take their fields from labels'
+
+test 'a record keeps its first word and a block for the rest'
+	let nodes = generated("grammar T;\n@ast::Structs \{ \}\nthree : 'three' a=Name b=Name c=Name ;\ntwo : 'two' a=Name b=Name ;\nName : [a-z]+ ;\n", path: nodesOutput)
+	var wants = StringArray.create(0)
+	wants.push("\tlet blk = t.reserve(2 as Count)\n")
+	wants.push("export function threeA(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).a)\n")
+	wants.push("export function threeC(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt(t.blockWordAt(id, offset: 1 as Count))\n")
+	wants.push("export function twoB(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).b)\n")
+	expectHolds(nodes, wants: wants, what: "nodes")
+	if nodes.contains("let id = t.alloc(NodeKind.two, start: start)\n\tlet blk = t.reserve") then panic("a record of two words reserves a block:\n{nodes}")
+end 'a record keeps its first word and a block for the rest'
+
+test 'slot fields are numbered after the parse from their counter'
+	let nodes = generated("grammar T;\n@ast::Structs \{ Circle \}\nshape\n    : square\n    | triangle\n    ;\nsquare : 'square' side=Name ;\ntriangle : 'triangle' side=Name ;\n@ast::Square \{\n\tInfo Slot[Sides]\n\}\ncircle : 'circle' radius=Name ;\n@ast::Circle \{\n\tInfo Slot[Sides]\n\tRing Slot[Rings]\n\}\nName : [a-z]+ ;\n", path: nodesOutput)
+	var wants = StringArray.create(0)
+	wants.push("export type Circle\n\texport var id as NodeID\n\texport var radius as String\n")
+	wants.push("export type Slots\n\texport var sidesSlots as diag.U32\n\texport var ringsSlots as diag.U32\n")
+	wants.push("export function numberSlots(tree Tree, mutates slots U32List) returns Slots\n")
+	wants.push("\t\t\tcount.sidesSlots = try count.sidesSlots + 1 otherwise panic(\"slot overflow\")\n\t\t\ttry slots.set(id, value: count.sidesSlots) otherwise panic(\"a node past its slots\")\n")
+	wants.push("\t\t\tcount.ringsSlots = try count.ringsSlots + 1 otherwise panic(\"slot overflow\")\n\t\t\ttry slots.set(id, value: count.ringsSlots) otherwise panic(\"a node past its slots\")\n")
+	expectHolds(nodes, wants: wants, what: "nodes")
+end 'slot fields are numbered after the parse from their counter'
+
+test 'the parser converts and climbs'
+	var wants = StringArray.create(0)
+	wants.push("\tlet v1 = try p.expect(TokenKind.integer, what: \"an integer\")\n\tlet v2 = try squareSide(p, t: v1)\n\tast.setSquareSide(p.tree, id: n, value: v2)\n")
+	wants.push("\t\tast.setSquareNamed(p.tree, id: n)\n")
+	wants.push("\t\tlet v4 = p.textRef(v3)\n\t\tp.lists.ids_Square_Tags.push(v4)\n")
+	wants.push("\tlet v7 = takeIDs(p.tree, stack: p.lists.ids_Square_Tags, mark: mark_n_Tags)\n\tast.setSquareTagsRef(p.tree, id: n, ref: v7)\n")
+	wants.push("\t\tlet v5 = try p.next()\n\t\tlet v6 = p.text(v5)\n\t\tast.setSquareOp(p.tree, id: n, text: v6)\n")
+	wants.push("\tlet v2 = try circleRadius(p, t: v1)\n\tn.radius = v2\n")
+	wants.push("\tlet n = ast.newSquare(p.tree, start: t)\n")
+	wants.push("function parseShapePrec(mutates p Parser, minPrec Count) returns ast.NodeID throws SyntaxError\n")
+	wants.push("\t\t\tlet v3 = try parseShapePrec(p, minPrec: 2)\n\t\t\tast.setUnionR(p.tree, id: n, value: v3)\n\t\t\tleft = n\n")
+	wants.push("\t\tlet v1 = try parseSquare(p)\n\t\tleft = v1\n")
+	expectHolds(generated(tiny, path: parserOutput), wants: wants, what: "parser")
+end 'the parser converts and climbs'
+
+test 'joins come from token commands and carets'
+	let src = "grammar T;\ncall : callee=Name ^'(' arg=neg ')' ;\nneg : op=('-'^ | 'not') v=Integer ;\n@ast::Neg \{\n\tV I128\n\}\nName : [a-z]+ ;\nInteger : [0-9]+ ;\nLParen : '(' -> noSpaceAfter ;\nRParen : ')' -> noSpaceBefore ;\nMinus : '-' ;\n"
+	var parser = StringArray.create(0)
+	parser.push("\tp.joinNext = true\n\ttry p.pass(TokenKind.lParen")
+	parser.push("\tlet joins1 = p.at(TokenKind.minus)\n")
+	parser.push("\tp.joinNext = p.joinNext or joins1\n")
+	expectHolds(generated(src, path: parserOutput), wants: parser, what: "parser")
+	var tokens = StringArray.create(0)
+	tokens.push("export let tokenNoSpaceBefore = \"0001000\"\n")
+	tokens.push("export let tokenNoSpaceAfter = \"0010000\"\n")
+	expectHolds(generated(src, path: tokensOutput), wants: tokens, what: "tokens")
+end 'joins come from token commands and carets'
+
+test 'a shared leading rule is parsed once'
+	var wants = StringArray.create(0)
+	wants.push("\t\tlet first = try parseExpr(p)\n")
+	wants.push("try parseAssignAfter(p, t: t, first: first)\n")
+	wants.push("try parseCallAfter(p, t: t, first: first)\n")
+	expectHolds(generated("grammar T;\nstmt : assign | call ;\nassign : target=expr '=' value=expr ;\ncall : e=expr ;\nexpr : name=Name ;\nName : [a-z]+ ;\nAssign : '=' ;\n", path: parserOutput), wants: wants, what: "parser")
+end 'a shared leading rule is parsed once'
+
+test 'a predicate guards an optional group with a parser method'
+	var wants = StringArray.create(0)
+	wants.push("p.atBinding()")
+	expectHolds(generated("grammar T;\ncall : callee=Name (\{atBinding\}? 'with' bound=Name)? ;\nName : [a-z]+ ;\n", path: parserOutput), wants: wants, what: "parser")
+end 'a predicate guards an optional group with a parser method'
+
+test 'a list is copied out once and never overwrites an assigned field'
+	var wants = StringArray.create(0)
+	wants.push("\tlet mark_n_Rest = p.lists.string.mark()\n")
+	wants.push("\tif p.lists.string.pushedSince(mark_n_Rest) 'b4'\n\t\tlet v4 = p.lists.string.take(mark_n_Rest)\n\t\tn.rest = v4\n")
+	wants.push("\tlet mark_list = p.lists.string.mark()\n")
+	wants.push("\tlet v5 = p.lists.string.take(mark_list)\n\tlist = v5\n")
+	wants.push("type ListStacks\n\tvar string as ListStack with String\n")
+	expectHolds(generated("grammar T;\n@ast::Structs \{ Holder \}\nholder : 'if' (rest+=Name | 'else' rest=names) ;\nnames returns [[]string list] : list+=Name (',' list+=Name)* ;\nName : [a-z]+ ;\nComma : ',' ;\n", path: parserOutput), wants: wants, what: "parser")
+end 'a list is copied out once and never overwrites an assigned field'
+
+test 'each list of a record has a stack of its own'
+	var wants = StringArray.create(0)
+	wants.push("type ListStacks\n\tvar ids_Both_Xs as ListStack with diag.U32\n\tvar ids_Both_Ys as ListStack with diag.U32\n")
+	wants.push("\tlet mark_n_Xs = p.lists.ids_Both_Xs.mark()\n")
+	wants.push("\tlet mark_n_Ys = p.lists.ids_Both_Ys.mark()\n")
+	wants.push("takeIDs(p.tree, stack: p.lists.ids_Both_Xs, mark: mark_n_Xs)\n")
+	wants.push("takeIDs(p.tree, stack: p.lists.ids_Both_Ys, mark: mark_n_Ys)\n")
+	expectHolds(generated("grammar T;\nboth : 'both' xs+=Name* 'and' ys+=Name* ;\nName : [a-z]+ ;\n", path: parserOutput), wants: wants, what: "parser")
+end 'each list of a record has a stack of its own'
+
+test 'a grammar problem names its line'
+	expectProblem("grammar G;\na : b ;\n", want: "g.g4:2: rule 'b' is not declared")
+	expectProblem("grammar G;\na : 'x' ;\na : 'y' ;\n", want: "g.g4:3: rule 'a' is declared twice")
+	expectProblem("grammar G;\na : '$' ;\n", want: "g.g4:2: '$' is neither a keyword nor the text of a token")
+	expectProblem("grammar G;\na : x='p' | x=b ;\nb : 'q' ;\n", want: "g.g4:2: label 'x' of A is B here and bool elsewhere; give its type in @ast::A")
+	expectProblem("grammar G;\na : 'p' | 'p' ;\n", want: "g.g4:2: alternative 2 can never be chosen: every way it can start, an earlier alternative starts")
+	expectProblem("grammar G;\na : x=a 'p' ;\n", want: "g.g4:2: only a set rule may be left-recursive, and 'a' is not one")
+	expectProblem("grammar G;\na : 'p' ;\n@ast::Nothing \{\n\}\n", want: "g.g4:3: @ast::Nothing names no node and no set base")
+	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Slot[]\n\}\n", want: "g.g4:4: the type of field X is Slot[]; a slot is written Slot[Counter]")
+	expectProblem("grammar G;\nh returns [string v] : w='p' ;\n", want: "g.g4:2: helper rule 'h' returns 'v'; label 'w' names nothing")
+	expectProblem("grammar G;\nA : 'x' ;\nB : 'x' ;\n", want: "g.g4:3: token 'B' can never be matched: an earlier token always wins")
+	expectProblem("grammar G;\nA : 'x'* ;\n", want: "g.g4:2: token 'A' matches the empty string, so the lexer would never move on")
+	expectProblem("grammar G;\nA : 'x' .*? 'y' ;\n", want: "g.g4:2: the DFA lexer takes the longest match; a non-greedy loop cannot be compiled")
+	expectProblem("grammar G;\na : W ;\nW : ' ' -> skip ;\n", want: "g.g4:2: token 'W' is skipped, so no rule can use it")
+	expectProblem("grammar G;\na : b^ ;\nb : 'x' ;\n", want: "g.g4:2: ^ joins a token to its neighbour; put it on a literal or a token")
+	expectProblem("grammar G;\na : \{ok\}? 'p' ;\n", want: "g.g4:2: a predicate \{ok\}? belongs at the start of the only alternative of an optional group, or of an alternative of a set rule or of several")
+	expectProblem("grammar G;\nA : 'x' -> more ;\n", want: "g.g4:2: token 'A' has the command 'more'; a token takes skip, scan, noSpaceBefore, noSpaceAfter or noSpace")
+end 'a grammar problem names its line'
+
+test 'a record holds only what a record can'
+	expectProblem("grammar G;\na : 'p' x=Digits ;\nDigits : [0-9]+ ;\n", want: "g.g4:2: record A: field X is text made of the token Digits; only a Name, an Integer or a Label can be read back from the module's text")
+	expectProblem("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Go = 1\n\}\n", want: "g.g4:4: record A: field X has an initial value, which a record cannot hold")
+	expectProblem("grammar G;\n@ast::Structs \{ B \}\na : 'p' b=b ;\nb : 'q' ;\n", want: "g.g4:3: record A: field B has the type *B, which a record cannot hold: it holds flags, texts, integers, nodes and lists of nodes")
+	expectProblem("grammar G;\n@ast::Structs \{ Nothing \}\na : 'p' ;\n", want: "g.g4:0: @ast::Structs names 'Nothing', which is no node")
+end 'a record holds only what a record can'
+
+// lexed is how the DFA matches the longest token at the start of text, the way the generated lexer does: the accepted token's
+// name and length, or the length and the incomplete message of the state the match stopped in.
+function lexed(a Dfa, text String) returns String
+	var state = dfaStart
+	var i = 0 as Count
+	while i < text.byteLength() 'bytes'
+		let to = dfaStep(a, state: state, b: text.byteAt(i))
+		if to == 0 then break 'bytes'
+		state = to
+		i = plusOne(i)
+	end 'bytes'
+	let t = try a.accept.get(state) otherwise panic("no state {state}")
+	if t != noAccept then return "{(try a.tokens.get(t) otherwise panic("no token {t}")).name} {i}"
+	return "{i} {try a.incomplete.get(state) otherwise panic("no state {state}")}"
+end 'lexed'
+
+let dfaStart = 1 as Count
+
+function dfaStep(a Dfa, state Count, b Byte) returns Count
+	let class = try a.classes.get(b as Count) otherwise panic("no class of {b}")
+	return try (try a.next.get(state) otherwise panic("no state {state}")).get(class) otherwise panic("no class {class}")
+end 'dfaStep'
+
+test 'the DFA takes the longest match and never backs off'
+	var g = try parseGrammar("grammar G;\na : 'if' 'in' n=Name i=Integer '=' '==' ;\n@ast::A \{\n\tI I128\n\}\n/** a name */\nName : [a-z]+ ;\n/** an integer */\nInteger : [0-9]+ | '0x' [0-9a-f]+ ;\nAssign : '=' ;\nEqEq : '==' ;\n/** a comment */\nComment : '/*' (~'*' | '*'+ ~[*/])* '*'+ '/' -> skip ;\nSlash : '/' ;\n") otherwise panic("the grammar is refused")
+	var m = try buildModel(g) otherwise panic("the grammar is refused")
+	let a = try buildDfa(m.g, keywords: m.keywords) otherwise panic("the grammar is refused")
+	var cases = StringArray.create(0)
+	cases.push("if |TKw_if 2")
+	cases.push("iffy|TName 4")
+	cases.push("i|TName 1")
+	cases.push("===|TEqEq 2")
+	cases.push("0x1f;|TInteger 4")
+	cases.push("0x;|2 incomplete integer")
+	cases.push("/* a **/b|TComment 8")
+	cases.push("/* open|7 incomplete comment")
+	cases.push("/ x|TSlash 1")
+	for c in cases 'cases'
+		let parts = c.split("|")
+		let got = lexed(a, text: try parts.get(0) otherwise panic("no input"))
+		let want = try parts.get(1) otherwise panic("no want")
+		if got != want then panic("{output.quoted(try parts.get(0) otherwise panic("no input"))}: got {output.quoted(got)}, want {output.quoted(want)}")
+	end 'cases'
+end 'the DFA takes the longest match and never backs off'

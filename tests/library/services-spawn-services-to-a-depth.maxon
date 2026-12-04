@@ -1,0 +1,51 @@
+// A tree of services, each started by the factory of the one above it with a one-shot spawn, down to a depth: the
+// services are made, named and freed on whichever workers run them, and the root's wait returns once the whole tree has
+// ended. Each node reports to a tally, and the last report prints the count and a sum that does not depend on the order
+// the nodes ran in.
+let fanOut = 2 as Count
+
+let depth = 6 as Count
+
+service Tally
+	var left as Count
+	var nodes as Count
+	var paths as Count
+
+	static function create(left Count) returns Self
+		return Self{left: left, nodes: 0, paths: 0}
+	end 'create'
+
+	export function report(mutates self, path Count)
+		self.nodes = try self.nodes + 1 otherwise 0
+		self.paths = try self.paths + path otherwise 0
+		self.left = try self.left - 1 otherwise 0
+		if self.left == 0 then print("{self.nodes} nodes, paths {self.paths}\n")
+	end 'report'
+end 'Tally'
+
+// A node's factory reports to the tally and starts the node's children, each a service of its own that ends once it has done the same.
+service Node
+	static function grow(level Count, path Count, tally Tally.handle) returns Self
+		try tally.report(path) otherwise panic("the tally runs until main shuts it down")
+		if level < depth 'children'
+			for i in 0 upto fanOut 'childrenBlock'
+				_ = spawn Node.grow(level + 1, path: try path * fanOut + i otherwise 0, tally: tally.clone())
+			end 'childrenBlock'
+		end 'children'
+		return Self{}
+	end 'grow'
+end 'Node'
+
+function main() returns ExitCode
+	// A full binary tree of levels 0 to depth.
+	let nodes = 127 as Count
+	let tally = spawn Tally.create(nodes)
+	let root = spawn Node.grow(0, path: 1, tally: tally.handle)
+	root.handle.shutdown()
+	root.wait()
+	tally.handle.shutdown()
+	tally.wait()
+	return 0
+end 'main'
+
+//> 127 nodes, paths 8128

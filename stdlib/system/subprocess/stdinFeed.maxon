@@ -1,0 +1,69 @@
+// maxon's helpers/stream/stdinFeed.maxon, written here beside the pump it watches the child's stdin through
+// (childPump.maxon). The names, the behaviour and the edge cases are maxon's.
+
+union FeedState
+	idle
+	waiting(anchor String, line String)
+	pushing(left BytePos)
+	fed
+end 'FeedState'
+
+public type StdinFeed
+	var state as FeedState
+
+	public static function never() returns Self
+		return Self{state: FeedState.idle}
+	end 'never'
+
+	public static function afterLine(consumes anchor String, consumes line String) returns Self
+		return Self{state: FeedState.waiting(anchor, line: line)}
+	end 'afterLine'
+
+	public function offer(mutates self, event PumpEvent, child StreamingSubprocess, mutates pump ChildPump)
+		let current = exchange(self.state, value: FeedState.idle)
+		match consumes current 'state'
+			waiting(anchor, line) then self.queueOnAnchor(event, child: child, pump: pump, anchor: anchor, line: line)
+			pushing(left) then self.push(child, pump: pump, left: left)
+			idle then self.state = FeedState.idle
+			fed then self.state = FeedState.fed
+		end 'state'
+	end 'offer'
+
+	function queueOnAnchor(mutates self, event PumpEvent, child StreamingSubprocess, mutates pump ChildPump, consumes anchor String, consumes line String)
+		match event 'event'
+			said(stream, text) then self.queueIfAnchor(stream, text: text, child: child, pump: pump, anchor: anchor, line: line)
+			closed or
+			broke or
+			silent or
+			exhausted then self.state = FeedState.waiting(anchor, line: line)
+		end 'event'
+	end 'queueOnAnchor'
+
+	function queueIfAnchor(mutates self, stream StdioStream, text String, child StreamingSubprocess, mutates pump ChildPump, consumes anchor String, consumes line String)
+		if stream != StdioStream.stdout or text != anchor 'notTheAnchor'
+			self.state = FeedState.waiting(anchor, line: line)
+			return
+		end 'notTheAnchor'
+		let payload = "{line}\n"
+		try child.queueStdin(payload) otherwise 'refused'
+			self.state = FeedState.fed
+			return
+		end 'refused'
+		self.push(child, pump: pump, left: payload.byteLength() as BytePos)
+	end 'queueIfAnchor'
+
+	function push(mutates self, child StreamingSubprocess, mutates pump ChildPump, left BytePos)
+		var pending = left
+		while pending > 0 'draining'
+			let remaining = try child.pushQueuedStdin() otherwise panic("StdinFeed.push: a feed that is pushing holds a live child")
+			if remaining >= pending then break
+			pending = remaining
+		end 'draining'
+		if pending == 0 'drained'
+			self.state = FeedState.fed
+			return
+		end 'drained'
+		self.state = FeedState.pushing(pending)
+		try pump.watchStdin(child, progressed: pending < left) otherwise panic("StdinFeed.push: a feed that is pushing holds a live child")
+	end 'push'
+end 'StdinFeed'

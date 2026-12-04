@@ -52,7 +52,7 @@ end 'base'
 
 function main() returns ExitCode
 	let r = base()
-	return -r + 12
+	return try -r + 12 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -60,12 +60,13 @@ end 'main'
 ```
 
 <!-- test: double-negation -->
+<!-- positions: moved -->
 `- -x` fails at the second `-`: a unary operand is a primary, and a leading `-` is
 not a primary.
 ```maxon
 function main() returns ExitCode
 	let x = 10
-	let y = - -x
+	let y = --x
 	return y
 end 'main'
 ```
@@ -97,7 +98,7 @@ function main() returns ExitCode
 	let x = -3.5
 	let y = -x
 	let result = trunc(y)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

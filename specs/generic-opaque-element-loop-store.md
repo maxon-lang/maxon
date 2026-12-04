@@ -66,34 +66,32 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element)
-		items.resize(newLength)
-
+	function fillTo(mutates self, newLength Idx, value Element) where Element implements Copyable
+		items.truncate(0)
+		items.reserve(newLength)
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
-				panic("Bag.fillTo: set OOB — the length was just resized to newLength")
-			end 'setErr'
+			items.push(value.clone())
 			n = n + 1
 		end 'fill'
 	end 'fillTo'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let s = "a filled string long enough to force a heap allocation"
 	b.fillTo(3, value: s)
 	let first = try b.at(0) otherwise return 1
 	let last = try b.at(2) otherwise return 1
 	print("{first}\n")
 	print("{last}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -127,14 +125,12 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element)
-		items.resize(newLength)
-
+	function fillTo(mutates self, newLength Idx, value Element) where Element implements Copyable
+		items.truncate(0)
+		items.reserve(newLength)
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
-				panic("Bag.fillTo: set OOB — the length was just resized to newLength")
-			end 'setErr'
+			items.push(value.clone())
 			n = n + 1
 		end 'fill'
 	end 'fillTo'
@@ -143,11 +139,11 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let s = "an unstored string long enough to force a heap allocation"
 	b.fillTo(0, value: s)
 	print("{s}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -180,27 +176,25 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element)
-		items.resize(newLength)
-
+	function fillTo(mutates self, newLength Idx, value Element) where Element implements Copyable
+		items.truncate(0)
+		items.reserve(newLength)
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
-				panic("Bag.fillTo: set OOB — the length was just resized to newLength")
-			end 'setErr'
+			items.push(value.clone())
 			n = n + 1
 		end 'fill'
 	end 'fillTo'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.fillTo(100, value: "a repeated string long enough to force a heap allocation")
 	let middle = try b.at(50) otherwise return 1
 	print("{middle}\n")
@@ -223,6 +217,7 @@ is the one every slot was filled with.
 <!-- test: a-trivial-element-loop-store-is-inert -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Num = int(0 to 1000)
 
 type Bag uses Element
@@ -237,27 +232,25 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element)
-		items.resize(newLength)
-
+	function fillTo(mutates self, newLength Idx, value Element) where Element implements Copyable
+		items.truncate(0)
+		items.reserve(newLength)
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
-				panic("Bag.fillTo: set OOB — the length was just resized to newLength")
-			end 'setErr'
+			items.push(value.clone())
 			n = n + 1
 		end 'fill'
 	end 'fillTo'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias NumBag = Bag with Num
 
 function main() returns ExitCode
-	let b = NumBag.create()
+	var b = NumBag.create()
 	b.fillTo(4, value: 9 as Num)
 	let third = try b.at(3) otherwise return 1
 	return third
@@ -289,27 +282,25 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element) returns Element
-		items.resize(newLength)
-
+	function fillTo(mutates self, newLength Idx, value Element) returns Element where Element implements Copyable
+		items.truncate(0)
+		items.reserve(newLength)
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
-				panic("Bag.fillTo: set OOB — the length was just resized to newLength")
-			end 'setErr'
+			items.push(value.clone())
 			n = n + 1
 		end 'fill'
-		return value
+		return value.clone()
 	end 'fillTo'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let echoed = b.fillTo(2, value: "a re-read string long enough to force a heap allocation")
 	print("{echoed}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -331,6 +322,7 @@ release is exit 101.
 <!-- tier: stdlib -->
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Strs = Array with String
 
 type Bag uses Element
@@ -341,36 +333,34 @@ type Bag uses Element
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function copyFrom(other Items, upTo Idx)
-		items.resize(upTo)
-
+	function copyFrom(mutates self, other Items, upTo Idx) where Element implements Copyable
+		items.truncate(0)
+		items.reserve(upTo)
 		var n = 0 as Idx
 		while n < upTo 'copy'
 			let borrowed = try other.get(n) otherwise 'getErr'
 				break
 			end 'getErr'
-			try items.set(n, value: borrowed) otherwise 'setErr'
-				panic("Bag.copyFrom: set OOB — the length was just resized")
-			end 'setErr'
+			items.push(borrowed.clone())
 			n = n + 1
 		end 'copy'
 	end 'copyFrom'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
-	let source = Strs.create(0)
+	var b = StrBag.create()
+	var source = Strs.create(0)
 	source.push("a source string long enough to force a heap allocation")
 	source.push("a second source string, also long enough to force a heap allocation")
 	b.copyFrom(source, upTo: 2)
 	let copied = try b.at(1) otherwise return 1
-	let original = try source.get(1) otherwise return 1
+	let original = source.get(1)
 	print("{copied}\n")
 	print("{original}\n")
 	return 0
@@ -415,11 +405,11 @@ type Bag uses Element
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function store(v Element)
-		items.push(v)
+	function store(mutates self, v Element) where Element implements Copyable
+		items.push(v.clone())
 	end 'store'
 
-	function fill(n Idx, v Element)
+	function fill(mutates self, n Idx, v Element) where Element implements Copyable
 		var i = 0 as Idx
 		while i < n 'innerFill'
 			store(v)
@@ -427,8 +417,8 @@ type Bag uses Element
 		end 'innerFill'
 	end 'fill'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 
 	function count() returns Idx
@@ -439,14 +429,14 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let s = "a filled string long enough to force a heap allocation"
 	b.fill(3, v: s)
 	let first = try b.at(0) otherwise return 1
 	let last = try b.at(2) otherwise return 1
 	print("{first}\n")
 	print("{last}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -475,11 +465,11 @@ type Bag uses Element
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function store(v Element)
-		items.push(v)
+	function store(mutates self, v Element) where Element implements Copyable
+		items.push(v.clone())
 	end 'store'
 
-	function fill(n Idx, v Element)
+	function fill(mutates self, n Idx, v Element) where Element implements Copyable
 		var i = 0 as Idx
 		while i < n 'innerFill'
 			store(v)
@@ -495,11 +485,11 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let s = "a filled string long enough to force a heap allocation"
 	b.fill(0, v: s)
 	print("{s}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -532,34 +522,33 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element, seed Element)
-		items.growFilled(newLength, value: seed)
-
+	function fillTo(mutates self, newLength Idx, value Element, seed Element) where Element implements Copyable
+		items.growFilled(newLength, value: seed.clone())
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
+			try items.set(n, value: value.clone()) otherwise 'setErr'
 				panic("Bag.fillTo: set OOB — the length was just grown to newLength")
 			end 'setErr'
 			n = n + 1
 		end 'fill'
 	end 'fillTo'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let s = "a filled string long enough to force a heap allocation"
 	b.fillTo(3, value: s, seed: "a seed string long enough to force a heap allocation")
 	let first = try b.at(0) otherwise return 1
 	let last = try b.at(2) otherwise return 1
 	print("{first}\n")
 	print("{last}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -587,12 +576,11 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element, seed Element)
-		items.growFilled(newLength, value: seed)
-
+	function fillTo(mutates self, newLength Idx, value Element, seed Element) where Element implements Copyable
+		items.growFilled(newLength, value: seed.clone())
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
+			try items.set(n, value: value.clone()) otherwise 'setErr'
 				panic("Bag.fillTo: set OOB — the length was just grown to newLength")
 			end 'setErr'
 			n = n + 1
@@ -603,11 +591,11 @@ end 'Bag'
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let s = "an unstored string long enough to force a heap allocation"
 	b.fillTo(0, value: s, seed: "a seed string long enough to force a heap allocation")
 	print("{s}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -634,31 +622,30 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element, seed Element)
-		items.growFilled(newLength, value: seed)
-
+	function fillTo(mutates self, newLength Idx, value Element, seed Element) where Element implements Copyable
+		items.growFilled(newLength, value: seed.clone())
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
+			try items.set(n, value: value.clone()) otherwise 'setErr'
 				panic("Bag.fillTo: set OOB — the length was just grown to newLength")
 			end 'setErr'
 			n = n + 1
 		end 'fill'
 	end 'fillTo'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	b.fillTo(100, value: "a repeated string long enough to force a heap allocation", seed: "a seed string long enough to force a heap allocation")
 	let middle = try b.at(50) otherwise return 1
 	print("{middle}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -685,27 +672,26 @@ type Bag uses Element
 		return items.count()
 	end 'count'
 
-	function fillTo(newLength Idx, value Element, seed Element) returns Element
-		items.growFilled(newLength, value: seed)
-
+	function fillTo(mutates self, newLength Idx, value Element, seed Element) returns Element where Element implements Copyable
+		items.growFilled(newLength, value: seed.clone())
 		var n = 0 as Idx
 		while n < newLength 'fill'
-			try items.set(n, value: value) otherwise 'setErr'
+			try items.set(n, value: value.clone()) otherwise 'setErr'
 				panic("Bag.fillTo: set OOB — the length was just grown to newLength")
 			end 'setErr'
 			n = n + 1
 		end 'fill'
-		return value
+		return value.clone()
 	end 'fillTo'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
+	var b = StrBag.create()
 	let echoed = b.fillTo(2, value: "a re-read string long enough to force a heap allocation", seed: "a seed string long enough to force a heap allocation")
 	print("{echoed}\n")
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -719,6 +705,7 @@ a re-read string long enough to force a heap allocation
 Twin of `a-borrowed-element-stored-in-a-loop-takes-a-reference-per-slot`.
 ```maxon
 typealias Idx = int(0 to u64.max) implements ElementIndex
+
 typealias Strs = Array with String
 
 type Bag uses Element
@@ -729,36 +716,35 @@ type Bag uses Element
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function copyFrom(other Items, upTo Idx, seed Element)
-		items.growFilled(upTo, value: seed)
-
+	function copyFrom(mutates self, other Items, upTo Idx, seed Element) where Element implements Copyable
+		items.growFilled(upTo, value: seed.clone())
 		var n = 0 as Idx
 		while n < upTo 'copy'
 			let borrowed = try other.get(n) otherwise 'getErr'
 				break
 			end 'getErr'
-			try items.set(n, value: borrowed) otherwise 'setErr'
+			try items.set(n, value: borrowed.clone()) otherwise 'setErr'
 				panic("Bag.copyFrom: set OOB — the length was just grown")
 			end 'setErr'
 			n = n + 1
 		end 'copy'
 	end 'copyFrom'
 
-	function at(i Idx) returns Element throws ArrayError
-		return try items.get(i)
+	function at(i Idx) returns Element throws ArrayError where Element implements Copyable
+		return try items.get(i).clone()
 	end 'at'
 end 'Bag'
 
 typealias StrBag = Bag with String
 
 function main() returns ExitCode
-	let b = StrBag.create()
-	let source = Strs.create(0)
+	var b = StrBag.create()
+	var source = Strs.create(0)
 	source.push("a source string long enough to force a heap allocation")
 	source.push("a second source string, also long enough to force a heap allocation")
 	b.copyFrom(source, upTo: 2, seed: "a seed string long enough to force a heap allocation")
 	let copied = try b.at(1) otherwise return 1
-	let original = try source.get(1) otherwise return 1
+	let original = source.get(1)
 	print("{copied}\n")
 	print("{original}\n")
 	return 0

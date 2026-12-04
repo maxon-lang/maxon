@@ -1,0 +1,59 @@
+// A listener binds the port of one that has closed while that one's connection still waits in TIME_WAIT, as Go's listeners
+// do (net's setDefaultListenerSockopts): SO_REUSEADDR on Linux and macOS, and nothing on Windows, which binds past TIME_WAIT by
+// itself and where SO_REUSEADDR would let a socket take a port another is using. The server closes the connection it accepted
+// before its client does, so the server's side is the one left in TIME_WAIT once the client has read the end and closed; then
+// the listener closes, and a second listener binds the same port and accepts a connection on it.
+// native-only
+//> the client read the end
+//> bound again on the same port: true
+//> the second listener accepted: true
+let PieceBytes = 64
+
+// client connects, reads until the server's close ends the stream, and closes after it.
+function client(port NetworkPort) returns String
+	var connection = try TcpClient.connect("127.0.0.1", port: port) otherwise (e) 'refused'
+		return "refused {e.name}"
+	end 'refused'
+	var reads = 0 as Count
+	while reads < 100 'read'
+		let piece = try connection.readSome(PieceBytes) otherwise 'unread'
+			try connection.close() otherwise ignore
+			return "recv-failed"
+		end 'unread'
+		if piece.isEmpty() 'ended'
+			try connection.close() otherwise return "close-failed"
+			return "the client read the end"
+		end 'ended'
+		reads = reads + 1
+	end 'read'
+	try connection.close() otherwise ignore
+	return "the stream never ended"
+end 'client'
+
+// connectOnly connects and closes.
+function connectOnly(port NetworkPort) returns bool
+	var connection = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
+	try connection.close() otherwise return false
+	return true
+end 'connectOnly'
+
+function main() returns ExitCode
+	var first = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let port = first.port()
+	let talk = async client(port)
+	var accepted = try first.accept() otherwise panic("the first listener accepts its client")
+	try accepted.close() otherwise panic("the accepted connection closes")
+	print("{await talk}\n")
+	try first.close() otherwise return 2
+	var second = try TcpListener.bind("127.0.0.1", port: port) otherwise (e) 'rebind'
+		print("bound again on the same port: {e.name}\n")
+		return 3
+	end 'rebind'
+	print("bound again on the same port: {second.port() == port}\n")
+	let knock = async connectOnly(port)
+	var again = try second.accept() otherwise panic("the second listener accepts its client")
+	try again.close() otherwise panic("the second accepted connection closes")
+	print("the second listener accepted: {await knock}\n")
+	try second.close() otherwise return 4
+	return 0
+end 'main'

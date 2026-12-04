@@ -40,10 +40,10 @@ function main() returns ExitCode
 	let a = Action.skip
 	let result = match a 'check'
 		noop or
-			skip gives 1
+		skip gives 1
 		run(code) gives code
 	end 'check'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -64,10 +64,10 @@ function main() returns ExitCode
 	let a = Action.noop
 	let result = match a 'check'
 		noop or
-			skip gives 1
+		skip gives 1
 		run(code) gives code
 	end 'check'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -88,8 +88,8 @@ function main() returns ExitCode
 	let a = Action.run(42)
 	match a 'dispatch'
 		noop or
-			skip then return 0
-		run(code) then return code
+		skip then return 0
+		run(code) then return try code as ExitCode otherwise panic("out of range")
 	end 'dispatch'
 end 'main'
 ```
@@ -112,11 +112,11 @@ function main() returns ExitCode
 	let op = Op.mul
 	let result = match op 'check'
 		add or
-			sub gives 1
+		sub gives 1
 		mul gives 2
 		exec(code) gives code
 	end 'check'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -139,12 +139,12 @@ function main() returns ExitCode
 	let op = Op.div
 	let result = match op 'check'
 		add or
-			sub gives 1
+		sub gives 1
 		mul or
-			div gives 2
+		div gives 2
 		exec(code) gives code
 	end 'check'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -166,9 +166,9 @@ function main() returns ExitCode
 	let op = Op.sub
 	match op 'check'
 		add or
-			sub or
-			mul then return 1
-		exec(code) then return code
+		sub or
+		mul then return 1
+		exec(code) then return try code as ExitCode otherwise panic("out of range")
 	end 'check'
 end 'main'
 ```
@@ -190,8 +190,8 @@ function main() returns ExitCode
 	let m = Mixed.b(42)
 	match m 'check'
 		a or
-			b or
-			c then return 1
+		b or
+		c then return 1
 	end 'check'
 end 'main'
 ```
@@ -235,9 +235,9 @@ function classify(p Pred) returns String
 		eq gives "eq"
 		ne gives "ne"
 		lt or
-			le or
-			gt or
-			ge gives "ord"
+		le or
+		gt or
+		ge gives "ord"
 	end 'm'
 end 'classify'
 
@@ -254,6 +254,8 @@ end 'main'
 ```
 
 <!-- test: error.or-chain.overlap -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (README, Where it differs from Maxon: It checks only the rules that the generated code depends on) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -268,9 +270,9 @@ function main() returns ExitCode
 	let op = Op.add
 	match op 'check'
 		add or
-			sub then return 1
+		sub then return 1
 		sub or
-			mul then return 2
+		mul then return 2
 		exec(code) then return code
 	end 'check'
 end 'main'
@@ -280,6 +282,7 @@ error E2027: specs/enum-match-or-chain/error.or-chain.overlap.maxon:16:3: overla
 ```
 
 <!-- test: error.or-chain.not-exhaustive -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -295,7 +298,7 @@ function main() returns ExitCode
 	let op = Op.mul
 	match op 'check'
 		add or
-			sub then return 1
+		sub then return 1
 		div then return 2
 		exec(code) then return code
 	end 'check'

@@ -69,18 +69,19 @@ The shape the pass was opened for. `total`'s loop reads `a.get(i)` for a counter
 the bound check is the first test the access makes.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function total(a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'sum'
-		t = t + (try a.get(i) otherwise panic("total: i < n = a.count()"))
+		t = try t + (try a.get(i) otherwise panic("total: i < n = a.count()")) otherwise panic("out of range")
 	end 'sum'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 6 'seed'
 		a.push(i * i)
 	end 'seed'
@@ -100,16 +101,17 @@ the first check's `__rc_ok` dominates, where `i ≥ 0` is known: `bump`'s emitte
 `__rc_panic` block.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function bump(a WordArray, i Word) returns Word
+function bump(mutates a WordArray, i Word) returns Word
 	let before = try a.get(i as ElementIndex) otherwise panic("bump: i is in range")
 	try a.set(i as ElementIndex, value: before + 1) otherwise panic("bump: i is in range")
 	return try a.get(i as ElementIndex) otherwise panic("bump: i is in range")
 end 'bump'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(5)
 	if bump(a, i: 0) != 6 'first'
 		return 1
@@ -130,12 +132,12 @@ and shrinks, and the loop runs while `low < high`. Below that test `high ≥ low
 four accesses need no range check: `reverseMiddle`'s emitted code (`--emit-ir`) holds no `__rc_panic` block.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
-function reverseMiddle(a WordArray, first Word)
+function reverseMiddle(mutates a WordArray, first Word)
 	var low = 1 as Word
-	var high = first - 1
-
+	var high = try first - 1 otherwise panic("out of range")
 	while low < high 'swap'
 		let atLow = try a.get(low as ElementIndex) otherwise panic("reverseMiddle: low < high < first <= a.count()")
 		let atHigh = try a.get(high as ElementIndex) otherwise panic("reverseMiddle: high < first <= a.count()")
@@ -147,7 +149,7 @@ function reverseMiddle(a WordArray, first Word)
 end 'reverseMiddle'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 8 'seed'
 		a.push(i)
 	end 'seed'
@@ -204,10 +206,12 @@ end 'main'
 ```
 
 <!-- test: a-counter-walked-below-zero-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Control. `i` is a loop-carried value that the loop's own test bounds to `[-1, 2]`, so its check is
 undecided and stays; the fourth iteration reaches the door with `-1` and the door refuses.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
@@ -238,12 +242,14 @@ Stack trace:
 ```
 
 <!-- test: an-increment-that-wraps-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Control for wrapping. `big` is loaded, then refined to `[1, i64.max]` by the branch; `big + 1` has a
 corner outside the range, so it is the whole range and the check on `wrapped` stays. The value is
 `i64.min`, and the door refuses it. An interval arithmetic that clamped instead of widening would
 prove `wrapped ≥ 0`, delete the check, and the program would exit 3 through the `otherwise`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
@@ -269,11 +275,13 @@ Stack trace:
 ```
 
 <!-- test: a-refinement-stays-on-its-own-edge -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
 Control for refinement scope. `v` is non-negative only below the true edge of `v >= 0`; the access
 sits below the FALSE edge, where `v ≤ -1` is what is known, and the door refuses. A refinement that
 leaked past its edge would delete the check and the program would exit 3.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
@@ -299,12 +307,15 @@ Stack trace:
 ```
 
 <!-- test: a-two-sided-alias-keeps-its-upper-check-under-a-runtime-bound -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Control for the upper bound. `Small = int(0 to 100)` is two-sided; the counter proves the cast's lower
 check and nothing proves the upper one under a bound only known at run time. With `n = 150` the cast
 at `i = 101` is refused, so the program never reaches its return.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
 typealias Small = int(0 to 100)
+
 typealias WordArray = Array with Word
 
 function weigh(x Small) returns Word

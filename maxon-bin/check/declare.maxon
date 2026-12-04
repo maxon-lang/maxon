@@ -1,0 +1,770 @@
+// cloneMethod is the name of the deep copy that every type has.
+let cloneMethod = "clone"
+
+// enumWord and unionWord are how a message names the kind of a type that has cases.
+let enumWord = "enum"
+
+let unionWord = "union"
+
+// A phase of the declare stage stops at its first error: each step that can fail compares the error count with the mark it took at the start.
+function failedSince(errs diag.ErrorList, mark Count) returns bool
+	return errs.count() > mark
+end 'failedSince'
+
+function offsetOf(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns diag.U32
+	return ms.tree().reportStartOf(node)
+end 'offsetOf'
+
+// exprOffset is where an expression starts, which is where maxon points for a value that is not what its place needs.
+function exprOffset(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns diag.U32
+	return try ast.exprStart(ms.tree(), e: node) as diag.U32 otherwise panic("an expression starts past the end of its module")
+end 'exprOffset'
+
+// braceOffset is where the brace of a struct literal opens, which is where maxon reports a field it leaves out: the
+// layout puts the brace right after the type name.
+function braceOffset(c Checker, p ast.Project, ms ast.ModuleState, literal ast.NodeID) returns diag.U32
+	return try ms.tree().startOf(literal) + (ast.structLitExprTypeName(ms.tree(), id: literal).byteLength() as diag.U32) otherwise panic("a struct literal ends past its module")
+end 'braceOffset'
+
+// closingOffset is where the parenthesis closing a call stands, which is where maxon reports the payload that a union case
+// is given of the wrong type, but for one of a function type, which it reports at the name of the case as any argument.
+function closingOffset(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns diag.U32
+	match ast.exprEnd(ms.tree(), e: call) 'end'
+		some(finish) then return try (finish - 1) as diag.U32 otherwise panic("a call ends past its module")
+		none then return exprOffset(c, p: p, ms: ms, node: call)
+	end 'end'
+end 'closingOffset'
+
+// placeOffset is where maxon points for an assignment to a place: a field at its name, any other place at its start.
+function placeOffset(c Checker, p ast.Project, ms ast.ModuleState, place ast.NodeID) returns diag.U32
+	if ms.tree().kindOf(place) == ast.NodeKind.memberExpr then return offsetOf(c, p: p, ms: ms, node: place)
+	return exprOffset(c, p: p, ms: ms, node: place)
+end 'placeOffset'
+
+function declTypeOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
+	match ast.declType(p, ms: ms, ref: ref) 'dt'
+		some(tid) then return tid
+		none then break
+	end 'dt'
+	panic("the declaration at ordinal {ref.ordinal} of module {ref.module} has no type")
+end 'declTypeOf'
+
+// typeParamOfNode is the type of the type parameter that a node of the module declares.
+function typeParamOfNode(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.TypeID
+	match ast.paramType(p, ms: ms, module: c.modID, node: node) 'tp'
+		some(tid) then return tid
+		none then break
+	end 'tp'
+	panic("the type parameter at node {node} of module {c.modID} is not declared")
+end 'typeParamOfNode'
+
+// boundedParamOf is the type that a 'where' constraint bounds: the one its parameter name resolved to.
+function boundedParamOf(c Checker, p ast.Project, ms ast.ModuleState, cs ast.Constraint) returns ast.TypeID
+	var slotSlot as Count
+	if ast.resolutionOf(p, ms: ms).typeParamSlots.find(cs.id as Count, slot: slotSlot) 'foundSlot'
+		let slot = ast.resolutionOf(p, ms: ms).typeParamSlots.valueAt(slotSlot)
+		return typeParamOfNode(c, p: p, ms: ms, node: ast.resolutionOf(p, ms: ms).typeParamAt(slot).id)
+	end 'foundSlot'
+	panic("the constraint at node {cs.id} of module {c.modID} names no type parameter")
+end 'boundedParamOf'
+
+// paramNamed is the shell parameter of a generic declaration that a declared parameter has, found by its name because
+// the shells leave out a parameter that repeats one.
+function paramNamed(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns Option with ast.TypeID
+	for tid in ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams 'each'
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).name == name then return Option.some(tid)
+	end 'each'
+	return Option.none
+end 'paramNamed'
+
+// repeatsEarlier is whether the name at index is one of the names before it.
+function repeatsEarlier(names ast.StringList, index Count) returns bool
+	for j in 0 upto index 'prev'
+		if (try names.get(j) otherwise panic("names: index out of range")) == (try names.get(index) otherwise panic("names: index out of range")) then return true
+	end 'prev'
+	return false
+end 'repeatsEarlier'
+
+// declareBounds gives each type parameter the bounds its declaration's constraints name. A bound is a handle to an
+// interface, so it needs nothing from the interface's own declaration.
+function declareBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	for i in 0 upto constraints.count() 'each'
+		let cs = constraints.get(i).clone()
+		let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
+		for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
+			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID, isBound: true, selfTy: ast.noType, errs: errs)
+			if failedSince(errs, mark: mark) then return
+			declareParamBound(p, ms: ms, param: constrained, iface: iface)
+		end 'bounds'
+	end 'each'
+end 'declareBounds'
+
+// declareParamBound gives the type parameter param the bound iface, and the bounds that iface implies.
+function declareParamBound(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, iface ast.TypeID)
+	(try ms.types.listAt(ast.typeList(ms.types, t: param)).get(ast.typeIndex(ms.types, t: param)) otherwise panic("listAt: index out of range")).bounds.push(ast.ParamBound.make(param, ifaceTy: iface))
+	declareImpliedBounds(p, ms: ms, owner: param, iface: iface)
+end 'declareParamBound'
+
+// declareImpliedBounds gives each type parameter that a bound of owner binds to an associated type of the interface the
+// bounds that the interface's 'where' states for that associated type: 'S implements Iterable with (E, I)' gives I the bound
+// 'Iterator with E' of Iterable's 'where Iter implements Iterator with Element', which every conformance meets.
+function declareImpliedBounds(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID)
+	let orig = ast.originOf(ms.types, reads: p.types, t: iface)
+	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.interfaceTy then return
+	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams)
+	let bound = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)
+	if associated.count() != bound.count() then return
+	let params = requirementParams(p, ms: ms, iface: orig)
+	let args = requirementArgs(p, ms: ms, iface: iface, own: owner)
+	for k in 0 upto associated.count() 'each'
+		let held = bound.get(k)
+		if ast.typeKind(ms.types, reads: p.types, t: held) != ast.TypeKind.typeParam or held == owner 'notParam'
+			continue 'each'
+		end 'notParam'
+		let stated = ast.typeEntry(ms.types, reads: p.types, t: associated.get(k)).bounds.clone()
+		for b in 0 upto stated.count() 'bounds'
+			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: params, args: args)
+			(try ms.types.listAt(ast.typeList(ms.types, t: held)).get(ast.typeIndex(ms.types, t: held)) otherwise panic("listAt: index out of range")).bounds.push(ast.ParamBound.make(held, ifaceTy: implied))
+		end 'bounds'
+	end 'each'
+end 'declareImpliedBounds'
+
+// declareFunctionTypeParams gives a function its type parameters, and each parameter the bounds the function's
+// constraints name. The parameters of a type and of a union were made with its shell, and only get their bounds.
+function declareFunctionTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeParamList, constraints ast.ConstraintList, mutates generics ast.TypeIDList, mutates errs diag.ErrorList)
+	if allocFunctionTypeParams(c, p: p, ms: ms, params: params, generics: generics, errs: errs) 'made'
+		declareBounds(c, p: p, ms: ms, constraints: constraints, errs: errs)
+	end 'made'
+end 'declareFunctionTypeParams'
+
+// allocFunctionTypeParams makes the type parameters a function declares and adds them to generics, and is false where one
+// repeats an earlier one.
+function allocFunctionTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeParamList, mutates generics ast.TypeIDList, mutates errs diag.ErrorList) returns bool
+	var names = ast.StringList.create(0)
+	for i in 0 upto params.count() 'names'
+		names.push(params.get(i).name.clone())
+	end 'names'
+	for i in 0 upto params.count() 'each'
+		if repeatsEarlier(names, index: i) 'dup'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: params.get(i).id), code: diag.errDuplicateDefinition, msg: "type parameter '{params.get(i).name}' is declared twice", errs: errs)
+			return false
+		end 'dup'
+		let tid = ast.allocType(ms.types, module: c.modID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: params.get(i).name.clone()))
+		ast.setParamType(ms, module: c.modID, node: params.get(i).id, t: tid)
+		generics.push(tid)
+	end 'each'
+	return true
+end 'allocFunctionTypeParams'
+
+// declareNominalTypeParams registers the parameters of the shell of a type or a union as what their nodes declare, then
+// gives them their bounds. A parameter that repeats one is refused where the shell is made.
+function declareNominalTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList, constraints ast.ConstraintList, mutates errs diag.ErrorList)
+	registerNominalTypeParams(c, p: p, ms: ms, owner: owner, params: params)
+	declareBounds(c, p: p, ms: ms, constraints: constraints, errs: errs)
+end 'declareNominalTypeParams'
+
+function registerNominalTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList)
+	for i in 0 upto params.count() 'each'
+		match paramNamed(p, ms: ms, owner: owner, name: params.get(i).name) 'shell'
+			some(tid) then ast.setParamType(ms, module: c.modID, node: params.get(i).id, t: tid)
+			none then panic("the shell of '{ast.typeEntry(ms.types, reads: p.types, t: owner).name}' has no type parameter '{params.get(i).name}'")
+		end 'shell'
+	end 'each'
+end 'registerNominalTypeParams'
+
+// waitingForAliases is, by ordinal, whether the bounds of a type, a union or an interface, or the parents of an interface, wait
+// for the module's typealiases, which the aliases stage declares after them: they name, among the types they write, a
+// typealias of an instance that the module declares, a type written Owner.member, which is a typealias, or an interface of the
+// module that waits itself, since what a bound of an interface implies and what an interface inherits come from its own bounds
+// and parents. Such bounds and parents are declared after the module's typealiases (declareBoundsAfterAliases).
+export function waitingForAliases(c Checker, p ast.Project, ms ast.ModuleState) returns ByteArray
+	let count = p.moduleAt(c.modIdx).decls.count()
+	var waiting = ByteArray.create(count)
+	var changed = true
+	while changed 'settle'
+		changed = false
+		for i in 0 upto count 'each'
+			if (try waiting.get(i) otherwise panic("waiting: index out of range")) == 0 and declWaits(c, p: p, ms: ms, ord: i, waiting: waiting) 'waits'
+				try waiting.set(i, value: 1 as Byte) otherwise panic("check: no element {i} in waiting")
+				changed = true
+			end 'waits'
+		end 'each'
+	end 'settle'
+	return waiting
+end 'waitingForAliases'
+
+// declWaits is whether the bounds or the parents of the declaration at ord name a type that waits (refWaits).
+function declWaits(c Checker, p ast.Project, ms ast.ModuleState, ord Count, waiting ByteArray) returns bool
+	return match p.moduleAt(c.modIdx).declAt(ord) 'k'
+		typeDecl(td) gives constraintsWait(c, p: p, ms: ms, constraints: td.whereList, waiting: waiting)
+		unionDecl(ud) gives constraintsWait(c, p: p, ms: ms, constraints: ud.whereList, waiting: waiting)
+		interfaceDecl(ifd) gives constraintsWait(c, p: p, ms: ms, constraints: ifd.whereList, waiting: waiting) or refsWait(c, p: p, ms: ms, refs: ifd.parents, waiting: waiting)
+		funcDecl(_) gives false
+		constDecl(_) gives false
+		enumDecl(_) gives false
+		aliasDecl(_) gives false
+		extensionDecl(_) gives false
+	end 'k'
+end 'declWaits'
+
+function constraintsWait(c Checker, p ast.Project, ms ast.ModuleState, constraints ast.ConstraintList, waiting ByteArray) returns bool
+	for cs in constraints 'each'
+		if refsWait(c, p: p, ms: ms, refs: cs.bounds, waiting: waiting) then return true
+	end 'each'
+	return false
+end 'constraintsWait'
+
+function refsWait(c Checker, p ast.Project, ms ast.ModuleState, refs diag.U32, waiting ByteArray) returns bool
+	for i in 0 upto ms.tree().listLen(refs) 'each'
+		if refWaits(c, p: p, ms: ms, tr: ms.tree().listAt(refs, index: i) as ast.NodeID, waiting: waiting) then return true
+	end 'each'
+	return false
+end 'refsWait'
+
+// refWaits is whether the type reference tr, or one of the types it is written with, names what waits for the module's
+// typealiases (waitingForAliases).
+function refWaits(c Checker, p ast.Project, ms ast.ModuleState, tr ast.NodeID, waiting ByteArray) returns bool
+	if ast.typeRefIsTuple(ms.tree(), id: tr) then return refsWait(c, p: p, ms: ms, refs: ast.typeRefElemsRef(ms.tree(), id: tr), waiting: waiting)
+	if namesMemberTypealias(p, ms: ms, tr: tr) then return true
+	let named = match ast.nodeDecl(p, ms: ms, node: tr as Count) 'named'
+		some(ref) gives ref.module == c.modID and (ast.isInstanceAlias(p, ref: ref) or (ast.declKindOf(p, ref: ref) == ast.DeclKind.interfaceDecl and (try waiting.get(ref.ordinal as Count) otherwise panic("waiting: index out of range")) != 0))
+		none gives false
+	end 'named'
+	if named then return true
+	return refsWait(c, p: p, ms: ms, refs: ast.typeRefTypeArgsRef(ms.tree(), id: tr), waiting: waiting)
+end 'refWaits'
+
+// declareInterfaceTypeParams declares the associated types of an interface and the bounds its 'where' states. One that the
+// 'where' bounds may be bound to a type that holds a borrow (README, "Borrowing values"): an iterator that a collection
+// makes, whose code an extension of the interface reaches only through the bound.
+function declareInterfaceTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, ifd ast.InterfaceDecl, mutates errs diag.ErrorList)
+	declareNominalTypeParams(c, p: p, ms: ms, owner: owner, params: ifd.typeParams, constraints: ifd.whereList, errs: errs)
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams)
+	for i in 0 upto params.count() 'each'
+		if ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.count() > 0 'bounded'
+			(try (try ms.types.lists.get(ast.typeList(ms.types, t: params.get(i))) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: params.get(i))) otherwise panic("check: a type is not in its list")).mayBorrow = true
+		end 'bounded'
+	end 'each'
+end 'declareInterfaceTypeParams'
+
+// refusesUnknownInterface reports E3015 at the declaration's name for the first interface of its 'implements' clause that
+// names nothing, as maxon does, and is whether it did. A bare name keeps what the fix that qualifies it reads.
+function refusesUnknownInterface(c Checker, p ast.Project, ms ast.ModuleState, interfaces diag.U32, nt ast.TypeID, decl ast.NodeID, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto ms.tree().listLen(interfaces) 'each'
+		let tr = ms.tree().listAt(interfaces, index: i) as ast.NodeID
+		if ast.nodeDecl(p, ms: ms, node: tr as Count).isSome() or ast.resolutionOf(p, ms: ms).typeParamSlots.has(tr as Count) 'known'
+			continue 'each'
+		end 'known'
+		let tName = ast.typeRefName(ms.tree(), id: tr).clone()
+		let message = diag.unknownInterface(ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone(), iface: tName.clone())
+		let at = ms.tree().declNameStart(decl)
+		if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0 'bare'
+			diag.pushUnqualifiedErrorAt(errs, code: diag.errUnknownInterface, message: message, module: c.modID, offset: at, name: tName, at: ms.tree().startOf(tr))
+			return true
+		end 'bare'
+		checkFailCaused(c.modID, off: at, code: diag.errUnknownInterface, msg: message, cause: diag.rawSurfaceCause(tName), errs: errs)
+		return true
+	end 'each'
+	return false
+end 'refusesUnknownInterface'
+
+function optOutAdvice(p ast.Project, iface ast.TypeID) returns String
+	if iface == p.builtins.copyableTy then return ", and write 'is noncopyable' after the name to opt out"
+	if iface == p.builtins.awaitableTy then return "; a promise is Awaitable, and nothing else is"
+	return ""
+end 'optOutAdvice'
+
+// declareConforms records the interfaces that the declaration decl implements. Copyable and Droppable are no interface to
+// implement, since every type has them unless it opts out or holds a part that lacks them.
+function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, nt ast.TypeID, decl ast.NodeID, mutates errs diag.ErrorList)
+	if refusesUnknownInterface(c, p: p, ms: ms, interfaces: interfaces, nt: nt, decl: decl, errs: errs) then return
+	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
+	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: interfaces, capabilities: false, selfTy: selfTy, errs: errs)
+	(try ms.types.listAt(ast.typeList(ms.types, t: nt)).get(ast.typeIndex(ms.types, t: nt)) otherwise panic("listAt: index out of range")).conforms.append(named)
+end 'declareConforms'
+
+// conformedInterfaces are the interfaces a declaration or an extension names after 'implements', or an interface after
+// 'extends', up to the first that is not one. Only an interface names a capability, which every type that implements it
+// then has, so that each value of it has it too. selfTy is the type that names them, whose type parameters a generic
+// written bare among their arguments binds by name (boundByName).
+function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, capabilities bool, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeIDList
+	var named = ast.TypeIDList.create(0)
+	let mark = errs.count()
+	for i in 0 upto ms.tree().listLen(interfaces) 'each'
+		let tr = ms.tree().listAt(interfaces, index: i) as ast.NodeID
+		let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, isBound: false, selfTy: selfTy, errs: errs)
+		if failedSince(errs, mark: mark) then return named
+		if p.builtins.isCapability(iface) and not capabilities 'capability'
+			let name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: tr), code: diag.errCapabilityMisuse, msg: "'{name}' is not implemented by saying so: every type has it unless it opts out or holds a part that lacks it; remove it from 'implements'{optOutAdvice(p, iface: iface)}", errs: errs)
+			continue 'each'
+		end 'capability'
+		named.push(iface)
+	end 'each'
+	return named
+end 'conformedInterfaces'
+
+// paramSpecs resolves a parameter list, which a function and an interface's method are both written with, into one spec per
+// parameter. Of its faults the first is reported, and of the rest only the hidden names (keepHidden); a parameter that met a
+// fault is a refused spec.
+function paramSpecs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.ParamList, selfTy ast.TypeID, mutates specs ast.ParamSpecList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	var names = ast.StringList.create(0)
+	for i in 0 upto params.count() 'names'
+		names.push(params.get(i).name.clone())
+	end 'names'
+	var rest = diag.ErrorList.create(0)
+	for i in 0 upto params.count() 'each'
+		if failedSince(errs, mark: mark) 'after'
+			specs.push(paramSpec(c, p: p, ms: ms, prm: params.get(i), index: i, names: names, selfTy: selfTy, errs: rest))
+		end 'after' else 'first'
+			specs.push(paramSpec(c, p: p, ms: ms, prm: params.get(i), index: i, names: names, selfTy: selfTy, errs: errs))
+		end 'first'
+	end 'each'
+	keepHidden(p, rest: rest, errs: errs)
+end 'paramSpecs'
+
+// keepHidden reports of rest, the faults of a signature after its first, each type that is unknown or names a declaration of
+// another module its visibility keeps from this one: maxon refuses every unknown type, and every use of a hidden name
+// (E3008), and such a refusal tells nothing about the rest. Any other fault of the rest waits for the first to be fixed.
+function keepHidden(p ast.Project, rest diag.ErrorList, mutates errs diag.ErrorList)
+	for e in rest 'kept'
+		if e.code == diag.errUnknownType or ast.hiddenElsewhere(p.modules, e: e) != "" then errs.push(e.clone())
+	end 'kept'
+end 'keepHidden'
+
+// paramSpec resolves the parameter prm, the one at index of a list whose names are names, or gives a refused spec where it
+// meets a fault.
+function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, prm ast.Param, index Count, names ast.StringList, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.ParamSpec
+	let mark = errs.count()
+	let conv = ast.parseConvention(prm.convention)
+	let off = offsetOf(c, p: p, ms: ms, node: prm.id)
+	if prm.name == "_" and conv == ast.Convention.convSets 'anonymousSets'
+		checkFail(c.modID, off: off, code: diag.errSetNotInitialized, msg: "a 'sets' parameter must be named, so the function can initialise it", errs: errs)
+		return refusedSpec(prm, conv: conv)
+	end 'anonymousSets'
+	if prm.name != "_" and repeatsEarlier(names, index: index) 'dup'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "parameter '{prm.name}' is declared twice", errs: errs)
+		return refusedSpec(prm, conv: conv)
+	end 'dup'
+	if prm.typeRef == 0 'untyped'
+		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.untypedParameter(prm.name.clone()), errs: errs)
+		return refusedSpec(prm, conv: conv)
+	end 'untyped'
+	let t = resolveTypeRef(c, p: p, ms: ms, tr: prm.typeRef, selfTy: selfTy, errs: errs)
+	if failedSince(errs, mark: mark) then return refusedSpec(prm, conv: conv)
+	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: prm.typeRef), t: t, place: "a parameter", errs: errs) then return refusedSpec(prm, conv: conv)
+	if prm.defaultRef != 0 and ast.isByAddress(conv) 'byAddress'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: prm.defaultRef), code: diag.errUnsupportedFeature, msg: "Unsupported: a default value on the {conv.keyword()} parameter '{prm.name}': it passes a place of the caller's, which a default is not", errs: errs)
+		return refusedSpec(prm, conv: conv)
+	end 'byAddress'
+	var spec = ast.ParamSpec.withDefault(prm.name.clone(), ty: t, conv: conv, defaultExpr: prm.defaultRef, callerLocation: ast.callerLocationOfDefault(ms.tree(), e: prm.defaultRef))
+	spec.brand = brandOfTypeRef(p, ms: ms, tr: prm.typeRef, t: t)
+	spec.set(ast.ParamFlag.takesSelf, on: writesSelf(ms.tree(), tr: prm.typeRef))
+	spec.set(ast.ParamFlag.lazy, on: prm.lazy != "")
+	spec.set(ast.ParamFlag.discard, on: prm.name == "_")
+	return spec
+end 'paramSpec'
+
+// refusedSpec is the spec of the parameter prm, written with the convention conv, whose fault refused it (ParamSpec.refused).
+function refusedSpec(prm ast.Param, conv ast.Convention) returns ast.ParamSpec
+	var spec = ast.ParamSpec.make(prm.name.clone(), ty: ast.noType, conv: conv)
+	spec.set(ast.ParamFlag.refused, on: true)
+	spec.set(ast.ParamFlag.lazy, on: prm.lazy != "")
+	return spec
+end 'refusedSpec'
+
+// returnOf is the type a function returns, which is void where it writes none.
+function returnOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if returnsRef == 0 then return p.builtins.voidTy
+	let t = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, errs: errs)
+	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: returnsRef), t: t, place: "a result", errs: errs) 'vector'
+		return ast.noType
+	end 'vector'
+	return t
+end 'returnOf'
+
+// errorOf is the error a function's 'throws' names, or none for a function that throws nothing. An error is an enum, whose
+// case comes back from a call in a register, or a union, whose box does. A clause that names neither is refused at the
+// function's name, as maxon does.
+function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, throwsRef ast.NodeID, specs ast.ParamSpecList, requirement bool, mutates errs diag.ErrorList) returns ast.TypeID
+	if throwsRef == 0 then return ast.noType
+	let off = offsetOf(c, p: p, ms: ms, node: site)
+	var unresolved = diag.ErrorList.create(0)
+	var t = ast.noType
+	if not ast.typeRefIsTuple(ms.tree(), id: throwsRef) 'named'
+		t = resolveNamedTypeRef(c, p: p, ms: ms, tr: throwsRef, selfTy: ast.noType, errs: unresolved)
+	end 'named'
+	if t == ast.noType and namesSendError(p, ms: ms, tr: throwsRef) 'sendError'
+		// The name of the error of a send says itself why it names none.
+		errs.append(unresolved)
+		return ast.noType
+	end 'sendError'
+	// A requirement's clause that names no error is refused at each method that meets it, as maxon refuses it.
+	if requirement and (t == ast.noType or (ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy and not ast.isErrorType(ms.types, reads: p.types, t: t))) 'deferred'
+		return ast.noType
+	end 'deferred'
+	if t == ast.noType 'unresolved'
+		// A name that another module declares is written with its module, as any other type name is, which the error's fix does.
+		for missed in unresolved 'bare'
+			if missed.unqualified != "" 'another'
+				diag.pushUnqualifiedErrorAt(errs, code: diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefName(ms.tree(), id: throwsRef)), module: c.modID, offset: off, name: missed.unqualified.clone(), at: missed.unqualifiedAt)
+				return ast.noType
+			end 'another'
+		end 'bare'
+		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(ast.typeRefName(ms.tree(), id: throwsRef)), errs: errs)
+		return ast.noType
+	end 'unresolved'
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
+		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesAnInterface(ast.typeName(ms.types, reads: p.types, t: t)), errs: errs)
+		return ast.noType
+	end 'interface'
+	if not ast.isErrorType(ms.types, reads: p.types, t: t) 'notError'
+		checkFail(c.modID, off: off, code: diag.errThrowsNotAnErrorEnum, msg: diag.throwsNamesNoError(ast.typeName(ms.types, reads: p.types, t: t)), errs: errs)
+		return ast.noType
+	end 'notError'
+	for i in 0 upto specs.count() 'each'
+		if specs.get(i).conv == ast.Convention.convSets 'sets'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: throwsRef), code: diag.errThrows, msg: "a failure would leave the 'sets' parameter '{specs.get(i).name}' set or not, which its caller cannot tell: return the value instead, or catch the failures in the function", errs: errs)
+			return ast.noType
+		end 'sets'
+	end 'each'
+	return t
+end 'errorOf'
+
+// declareSignature records a method of an interface as the function entry its signature describes.
+function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, it ast.TypeID, m ast.FuncSig, mutates errs diag.ErrorList)
+	let off = offsetOf(c, p: p, ms: ms, node: m.id)
+	if m.name == cloneMethod 'clone'
+		if not requiresBuiltinClone(c, p: p, ms: ms, it: it, m: m) 'other'
+			checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{cloneMethod}' is built in for every type; name the method something else", errs: errs)
+			return
+		end 'other'
+		// The built-in clone() of a Copyable type is the method, so the interface asks its conformers to be Copyable.
+		if not ast.reachesInterface(ms.types, reads: p.types, have: it, want: p.builtins.copyableTy) 'copyable'
+			(try ms.types.listAt(ast.typeList(ms.types, t: it)).get(ast.typeIndex(ms.types, t: it)) otherwise panic("listAt: index out of range")).conforms.push(p.builtins.copyableTy)
+		end 'copyable'
+		return
+	end 'clone'
+	for sig in ast.typeEntry(ms.types, reads: p.types, t: it).sigs 'each'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name == m.name 'exists'
+			checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateRequirement(m.name, interfaceName: ast.typeEntry(ms.types, reads: p.types, t: it).name), errs: errs)
+			return
+		end 'exists'
+	end 'each'
+	var fn = ast.FuncEntry.make(m.name.clone(), visibility: "", module: c.modID, nodeID: m.id)
+	fn.selfConv = ast.parseConvention(m.receiver)
+	fn.isStatic = m.isStatic
+	fn.hasReceiver = not m.isStatic
+	fn.ownerTy = it
+	let selfTy = ast.typeEntry(ms.types, reads: p.types, t: it).selfParam
+	let mark = errs.count()
+	paramSpecs(c, p: p, ms: ms, params: m.params, selfTy: selfTy, specs: fn.params, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	if refusesLazyRequirement(c, p: p, ms: ms, m: m, specs: fn.params, errs: errs) then return
+	for i in 0 upto fn.params.count() 'types'
+		fn.paramTypes.push(fn.params.get(i).ty)
+	end 'types'
+	fn.retTy = returnOf(c, p: p, ms: ms, returnsRef: m.returnsRef, selfTy: selfTy, errs: errs)
+	fn.retBrand = brandOfTypeRef(p, ms: ms, tr: m.returnsRef, t: fn.retTy)
+	if failedSince(errs, mark: mark) then return
+	fn.errTy = errorOf(c, p: p, ms: ms, site: m.id, throwsRef: m.throwsRef, specs: fn.params, requirement: true, errs: errs)
+	if failedSince(errs, mark: mark) then return
+	fn.throwsUndeclared = m.throwsRef != 0 and fn.errTy == ast.noType
+	fn.result = ast.parseResultConv(m.resultMode)
+	(try ms.types.listAt(ast.typeList(ms.types, t: it)).get(ast.typeIndex(ms.types, t: it)) otherwise panic("listAt: index out of range")).sigs.push(ast.allocFunc(ms.funcs, module: c.modID, f: fn))
+end 'declareSignature'
+
+// requiresBuiltinClone is whether the requirement m of the interface it is `function clone() returns Self`, which the
+// built-in clone() of every Copyable type meets, as maxon's Cloneable is met by the clone() its compiler generates.
+function requiresBuiltinClone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, it ast.TypeID, m ast.FuncSig) returns bool
+	if m.isStatic or m.receiver != "" or m.params.count() != 0 or m.throwsRef != 0 or m.returnsRef == 0 or ast.parseResultConv(m.resultMode) != ast.ResultConv.resultOwned 'shape'
+		return false
+	end 'shape'
+	var unresolved = diag.ErrorList.create(0)
+	let selfTy = ast.typeEntry(ms.types, reads: p.types, t: it).selfParam
+	return resolveTypeRef(c, p: p, ms: ms, tr: m.returnsRef, selfTy: selfTy, errs: unresolved) == selfTy and unresolved.count() == 0
+end 'requiresBuiltinClone'
+
+// typeNamed is the type that a name written as an expression names, or none if it names no type. A generic type names
+// its declaration, which only a call or a case that infers the arguments accepts; requireInstance refuses it anywhere
+// else. A typealias of an instance names the instance. It reports why a 'Self' outside a type names none.
+function typeNamed(c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let spelling = ast.nameExprName(ms.tree(), id: name)
+	if not checkShadowedQualifier(c, p: p, ms: ms, e: name, name: spelling, errs: errs) then return ast.noType
+	if spelling == "Self" 'selfName'
+		if c.owner == ast.noType 'noOwner'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: name), code: diag.errUnsupportedFeature, msg: diag.selfOutsideType("Self"), errs: errs)
+		end 'noOwner'
+		return c.owner
+	end 'selfName'
+	if not isQualifiedName(c, p: p, ms: ms, e: name) 'bare'
+		if lookupLocal(c, name: spelling) != ast.noLocal then return ast.noType
+		let rt = selfRecord(c, p: p, ms: ms)
+		if rt != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: rt)).findField(spelling).isSome() 'field'
+			return ast.noType
+		end 'field'
+	end 'bare'
+	let named = match consumes ast.nodeDecl(p, ms: ms, node: name as Count) 'bound'
+		some(ref) gives nominalTypeOf(p, ms: ms, ref: ref)
+		none gives ast.noType
+	end 'bound'
+	if named != ast.noType and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: named, keeps: false, errs: errs) 'raw'
+		return ast.noType
+	end 'raw'
+	return named
+end 'typeNamed'
+
+function nominalTypeOf(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef) returns ast.TypeID
+	match ast.declType(p, ms: ms, ref: ref) 'dt'
+		some(tid) then return nominalOrNone(p, ms: ms, t: tid)
+		none then return ast.noType
+	end 'dt'
+end 'nominalTypeOf'
+
+function nominalOrNone(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if typeIsNominal(ms.types, reads: p.types, t: t) then return t
+	return ast.noType
+end 'nominalOrNone'
+
+// requireInstance refuses a generic declaration where a type is needed and no call can infer its arguments.
+function requireInstance(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 'generic'
+		var names = ast.StringList.create(0)
+		for typeParam in ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams 'params'
+			names.push(ast.typeEntry(ms.types, reads: p.types, t: typeParam).name.clone())
+		end 'params'
+		let tName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
+		checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "'{tName}' is generic: name an instance with a typealias, as 'typealias Name = {ast.instanceSpelling(tName, args: names)}'", cause: diag.rawSurfaceCause(tName), errs: errs)
+	end 'generic'
+	return nt
+end 'requireInstance'
+
+// defaultHead is the name that heads a default value written as a member or a call of one, or none.
+function defaultHead(tree ast.Tree, e ast.NodeID) returns ast.NodeID
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.memberExpr then return ast.memberExprObj(tree, id: e)
+	if k == ast.NodeKind.callExpr 'call'
+		let callee = ast.callExprCallee(tree, id: e)
+		if tree.kindOf(callee) == ast.NodeKind.memberExpr then return ast.memberExprObj(tree, id: callee)
+	end 'call'
+	return 0 as ast.NodeID
+end 'defaultHead'
+
+// defaultType is the type a field's default value gives the field: its cast, a bool, a string, or the type the default
+// names to make a value of.
+function defaultType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.castExpr 'cast'
+		return resolveTypeRef(c, p: p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: e), selfTy: selfTy, errs: errs)
+	end 'cast'
+	if k == ast.NodeKind.boolLit then return p.builtins.boolTy
+	if k == ast.NodeKind.strLit and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: e)) 'string'
+		return p.builtins.stringTy
+	end 'string'
+	if k == ast.NodeKind.charLit then return p.builtins.characterTy
+	let head = defaultHead(ms.tree(), e: e)
+	if head != 0 and ms.tree().kindOf(head) == ast.NodeKind.nameExpr 'named'
+		let mark = errs.count()
+		let nt = typeNamed(c, p: p, ms: ms, name: head, errs: errs)
+		if failedSince(errs, mark: mark) then return ast.noType
+		if nt != ast.noType 'type'
+			return requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), nt: nt, errs: errs)
+		end 'type'
+	end 'named'
+	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: e), code: diag.errExpressionError, msg: diag.uninferrableFieldDefault(), errs: errs)
+	return ast.noType
+end 'defaultType'
+
+// defaultEqualsOffset is where the `=` of a field's default stands, which maxon reports a default of a type parameter at.
+function defaultEqualsOffset(c Checker, p ast.Project, ms ast.ModuleState, defaultExpr ast.NodeID) returns diag.U32
+	return ast.equalsBefore(ms.tree(), value: defaultExpr)
+end 'defaultEqualsOffset'
+
+// fieldNameOffset is where the name of the field that has the default stands, one space before its `=`, which maxon reports
+// a default that the field's type refuses at.
+function fieldNameOffset(c Checker, p ast.Project, ms ast.ModuleState, defaultExpr ast.NodeID, name String) returns diag.U32
+	let equalsOff = defaultEqualsOffset(c, p: p, ms: ms, defaultExpr: defaultExpr) as Count
+	return try (equalsOff - 1 - name.byteLength()) as diag.U32 otherwise panic("a field's default starts before its name")
+end 'fieldNameOffset'
+
+// declareFieldDefaults gives each field that has a default the type its default has.
+function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, mutates errs diag.ErrorList)
+	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	enterContext(c, p: p, ms: ms, f: ast.noFunc, owner: selfTy, calls: false)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'each'
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault 'hasDefault'
+			let mark = errs.count()
+			let defaultExpr = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
+			let t = defaultType(c, p: p, ms: ms, e: defaultExpr, selfTy: selfTy, errs: errs)
+			if not failedSince(errs, mark: mark) and kindOfType(p, ms: ms, t: t) == ast.TypeKind.typeParam 'opaque'
+				// A default of a field at a type parameter would be made once for every instance, where nothing makes a
+				// value of a type that each instance may bind otherwise. maxon reports it at the `=`, one space before the value.
+				let equalsOff = defaultEqualsOffset(c, p: p, ms: ms, defaultExpr: defaultExpr)
+				let typeName = ast.typeName(ms.types, reads: p.types, t: tid)
+				checkFail(c.modID, off: equalsOff, code: diag.errUnsupportedFeature, msg: diag.defaultOfOpaqueField(ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name, typeName: typeName, param: nameOfType(p, ms: ms, t: t)), errs: errs)
+			end 'opaque'
+			if failedSince(errs, mark: mark) 'refused'
+				// The field has no type: its uses are judged against none, as any expression's that an error refused.
+				(try (try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).fields.get(i) otherwise panic("check: no element {i} in fields")).ty = ast.noType
+			end 'refused' else 'typed'
+				(try (try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).fields.get(i) otherwise panic("check: no element {i} in fields")).ty = t
+			end 'typed'
+		end 'hasDefault'
+	end 'each'
+end 'declareFieldDefaults'
+
+// declareDeclTypeParams declares the type parameters of a type, a union or an interface and their bounds, and tells whether it
+// did so without an error. Where they wait for the module's typealiases (waitingForAliases), it registers the parameters of a
+// type or a union alone, and declareDeclBoundsAfter declares the rest.
+function declareDeclTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, waits bool, mutates errs diag.ErrorList) returns bool
+	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+	let mark = errs.count()
+	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
+		typeDecl(td) then declareNominalParamsBefore(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), params: td.typeParams, constraints: td.whereList, waits: waits, errs: errs)
+		unionDecl(ud) then declareNominalParamsBefore(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), params: ud.typeParams, constraints: ud.whereList, waits: waits, errs: errs)
+		funcDecl(_) then break
+		constDecl(_) then break
+		enumDecl(_) then break
+		aliasDecl(_) then break
+		interfaceDecl(ifd) then declareInterfaceParamsBefore(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), ifd: ifd, waits: waits, errs: errs)
+		extensionDecl(_) then break
+	end 'k'
+	return not failedSince(errs, mark: mark)
+end 'declareDeclTypeParams'
+
+// declareNominalParamsBefore registers the parameters of a type or a union and gives them their bounds, unless they wait for
+// the module's typealiases, when declareDeclBoundsAfter gives them.
+function declareNominalParamsBefore(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList, constraints ast.ConstraintList, waits bool, mutates errs diag.ErrorList)
+	registerNominalTypeParams(c, p: p, ms: ms, owner: owner, params: params)
+	if not waits then declareBounds(c, p: p, ms: ms, constraints: constraints, errs: errs)
+end 'declareNominalParamsBefore'
+
+// declareInterfaceParamsBefore declares the associated types of an interface and their bounds, unless they wait for the
+// module's typealiases, when declareDeclBoundsAfter declares them.
+function declareInterfaceParamsBefore(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, ifd ast.InterfaceDecl, waits bool, mutates errs diag.ErrorList)
+	if not waits then declareInterfaceTypeParams(c, p: p, ms: ms, owner: owner, ifd: ifd, errs: errs)
+end 'declareInterfaceParamsBefore'
+
+// declareDeclBoundsAfter gives the bounds of the parameters of a type or a union that wait for the module's typealiases, and
+// the parameters and their bounds of such an interface, once the typealiases are declared, and is false where that failed.
+function declareDeclBoundsAfter(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList) returns bool
+	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+	let mark = errs.count()
+	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
+		typeDecl(td) then declareBounds(c, p: p, ms: ms, constraints: td.whereList, errs: errs)
+		unionDecl(ud) then declareBounds(c, p: p, ms: ms, constraints: ud.whereList, errs: errs)
+		interfaceDecl(ifd) then declareInterfaceTypeParams(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), ifd: ifd, errs: errs)
+		funcDecl(_) then break
+		constDecl(_) then break
+		enumDecl(_) then break
+		aliasDecl(_) then break
+		extensionDecl(_) then break
+	end 'k'
+	return not failedSince(errs, mark: mark)
+end 'declareDeclBoundsAfter'
+
+// declareDecl declares a declaration's members and signatures. The type parameters of a type and of a union were
+// declared already, and paramsOk is whether they were declared without an error.
+function declareDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
+		funcDecl(f) then declareFunction(c, p: p, ms: ms, f: f, ref: ref, declared: declared, errs: errs)
+		typeDecl(td) then declareTypeDecl(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), paramsOk: paramsOk, declared: declared, errs: errs)
+		enumDecl(ed) then declareEnumDecl(c, p: p, ms: ms, ed: ed, tid: declTypeOf(p, ms: ms, ref: ref), declared: declared, errs: errs)
+		unionDecl(ud) then declareUnionDecl(c, p: p, ms: ms, ud: ud, tid: declTypeOf(p, ms: ms, ref: ref), paramsOk: paramsOk, declared: declared, errs: errs)
+		interfaceDecl(ifd) then declareInterfaceMembers(c, p: p, ms: ms, ifd: ifd, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+		extensionDecl(xd) then declareExtension(c, p: p, ms: ms, xd: xd, declared: declared, errs: errs)
+		constDecl(_) then break
+		aliasDecl(_) then break
+	end 'k'
+end 'declareDecl'
+
+function declareFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, ref ast.DeclRef, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let fid = newFuncEntry(c, p: p, ms: ms, f: f, ownerTy: ast.noType, ref: ref)
+	addFunction(c, p: p, ms: ms, f: f, fid: fid, nt: ast.noType, declared: declared, errs: errs)
+end 'declareFunction'
+
+function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	if ms.tree().isAbandoned(td.id) 'abandoned'
+		// A syntax error refused the declaration, which stands by its name alone.
+		(try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).refused = true
+		return
+	end 'abandoned'
+	if paramsOk then declareRecordMembers(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
+	refuseMembersSince(ms, tid: tid, paramsOk: paramsOk, errs: errs, mark: mark)
+	addMethods(c, p: p, ms: ms, methods: td.methods, nt: tid, declared: declared, errs: errs)
+	declareFieldDefaults(c, p: p, ms: ms, tid: tid, errs: errs)
+end 'declareTypeDecl'
+
+function declareEnumDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	declareEnumMembers(c, p: p, ms: ms, ed: ed, tid: tid, errs: errs)
+	refuseMembersSince(ms, tid: tid, paramsOk: true, errs: errs, mark: mark)
+	addMethods(c, p: p, ms: ms, methods: ed.methods, nt: tid, declared: declared, errs: errs)
+	giveEnumKeys(c, p: p, ms: ms, ed: ed, tid: tid)
+end 'declareEnumDecl'
+
+function declareUnionDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ud ast.UnionDecl, tid ast.TypeID, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	if paramsOk then declareUnionMembers(c, p: p, ms: ms, ud: ud, tid: tid, errs: errs)
+	refuseMembersSince(ms, tid: tid, paramsOk: paramsOk, errs: errs, mark: mark)
+	addMethods(c, p: p, ms: ms, methods: ud.methods, nt: tid, declared: declared, errs: errs)
+end 'declareUnionDecl'
+
+// refuseMembersSince marks the type tid refused where its type parameters or the members declared since mark met an error.
+function refuseMembersSince(mutates ms ast.ModuleState, tid ast.TypeID, paramsOk bool, errs diag.ErrorList, mark Count)
+	if not paramsOk or errs.count() != mark 'refused'
+		(try (try ms.types.lists.get(ast.typeList(ms.types, t: tid)) otherwise panic("check: a type's list is not in its slot")).get(ast.typeIndex(ms.types, t: tid)) otherwise panic("check: a type is not in its list")).refused = true
+	end 'refused'
+end 'refuseMembersSince'
+
+// declareTypeParamBounds declares the bounds of the type parameters of every type and union of the module, and gives for each
+// declaration whether it was declared without an error. It runs before the module's typealiases and members: an instance of
+// a generic type that either names queues the check of its type arguments against the bounds, whichever of the two is
+// written first, and a module that names the type finds them declared. The parents of each interface come after the type
+// parameters, since an 'extends' clause may bind a parent's associated types to the interface's own (members.parentEntry).
+export function declareTypeParamBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, waiting ByteArray, mutates errs diag.ErrorList) returns ByteArray
+	let count = p.moduleAt(c.modIdx).decls.count()
+	var paramsOk = ByteArray.create(count)
+	for i in 0 upto count 'params'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		if declareDeclTypeParams(c, p: p, ms: ms, ord: ord, waits: (try waiting.get(i) otherwise panic("waiting: index out of range")) != 0, errs: errs) 'declared'
+			try paramsOk.set(i, value: 1 as Byte) otherwise panic("check: no element {i} in paramsOk")
+		end 'declared'
+	end 'params'
+	declareParentInterfaces(c, p: p, ms: ms, waiting: waiting, after: false, errs: errs)
+	return paramsOk
+end 'declareTypeParamBounds'
+
+// declareBoundsAfterAliases gives the bounds and then the parents that wait for the module's typealiases (waitingForAliases),
+// and clears in paramsOk the declarations whose bounds failed.
+export function declareBoundsAfterAliases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, waiting ByteArray, mutates paramsOk ByteArray, mutates errs diag.ErrorList)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'params'
+		if (try waiting.get(i) otherwise panic("waiting: index out of range")) == 0 then continue 'params'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		if not declareDeclBoundsAfter(c, p: p, ms: ms, ord: ord, errs: errs) 'failed'
+			try paramsOk.set(i, value: 0 as Byte) otherwise panic("check: no element {i} in paramsOk")
+		end 'failed'
+	end 'params'
+	declareParentInterfaces(c, p: p, ms: ms, waiting: waiting, after: true, errs: errs)
+end 'declareBoundsAfterAliases'
+
+// declareModule declares the module's members and signatures, and gives the functions whose bodies are to be checked.
+// paramsOk is what declareTypeParamBounds gave.
+export function declareModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, paramsOk ByteArray, mutates errs diag.ErrorList) returns ast.FuncIDList
+	var declared = ast.FuncIDList.create(0)
+	c.typing.declared = true
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		declareDecl(c, p: p, ms: ms, ord: ord, paramsOk: (try paramsOk.get(i) otherwise panic("paramsOk: index out of range")) == 1, declared: declared, errs: errs)
+	end 'decls'
+	declareCountParams(c, p: p, ms: ms)
+	declareSendErrors(c, p: p, ms: ms, errs: errs)
+	declarePolicies(c, p: p, ms: ms, errs: errs)
+	declareMessageErrors(c, p: p, ms: ms, errs: errs)
+	declarePreconditions(c, p: p, ms: ms, declared: declared, errs: errs)
+	return declared
+end 'declareModule'

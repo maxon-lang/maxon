@@ -29,10 +29,9 @@ coroutine owns it, the promise is not tied, and the caller's binding is gone.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -58,10 +57,9 @@ A `String` variable is the coroutine's cell as well.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
@@ -87,10 +85,9 @@ replaced 1
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -117,10 +114,9 @@ A coroutine cancelled before it starts never runs, so the variable keeps its val
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -155,15 +151,14 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let promise = async shout(holder.f)
 	let k = await promise
 	print("{holder.f} {k}\n")
@@ -184,23 +179,20 @@ The variable is lent for one lap and free again after its await, so three laps c
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
 function main() returns ExitCode
 	var n = 5 as Tally
 	var lap = 0 as Tally
-
 	while lap < 3 'laps'
 		let promise = async bump(n, k: 1)
 		let k = await promise
-		lap = lap + k
+		lap = try lap + k otherwise panic("out of range")
 	end 'laps'
-
 	print("{n}\n")
 	return 0
 end 'main'
@@ -213,16 +205,16 @@ end 'main'
 ```
 
 <!-- test: a-read-between-the-async-and-the-await-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The variable is lent to the coroutine until `promise` is awaited, so reading it before is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -240,16 +232,16 @@ error E3102: <fragment>:14:10: use of moved value 'n': it is lent to the corouti
 ```
 
 <!-- test: a-write-between-the-async-and-the-await-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 Assigning the lent variable before the await is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -267,21 +259,21 @@ error E3102: <fragment>:14:2: use of moved value 'n': it is lent to the coroutin
 ```
 
 <!-- test: passing-the-lent-variable-before-the-await-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 Handing the lent variable to another call before the await is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
 function twice(n Tally) returns Tally
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
@@ -298,6 +290,7 @@ error E3102: <fragment>:18:22: use of moved value 'n': it is lent to the corouti
 ```
 
 <!-- test: a-sibling-field-of-the-lent-local-is-refused-before-the-await -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The lend is per variable: reading `holder.g` while `holder.f` is lent is refused.
 
@@ -313,10 +306,9 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
@@ -340,10 +332,9 @@ The lend ends at the cancel.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -352,7 +343,7 @@ function main() returns ExitCode
 	let promise = async bump(n, k: 1)
 	Scheduler.yield()
 	promise.cancel()
-	n = n + 10
+	n = try n + 10 otherwise panic("out of range")
 	print("{n}\n")
 	return 0
 end 'main'
@@ -365,16 +356,17 @@ end 'main'
 ```
 
 <!-- test: a-read-in-the-statement-that-starts-the-coroutine-is-refused -->
+<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (README, Where it differs from Maxon: An operand read before a write in the same statement is a value) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 Every read in the statement that starts the coroutine counts: the coroutine's write is not ordered against them.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
 	n = n + 1
-
 	return k
 end 'bump'
 
@@ -391,16 +383,16 @@ error E3186: <fragment>:13:27: argument 'n' is read by another operand of this s
 ```
 
 <!-- test: a-literal-at-a-by-reference-position-of-an-async-call-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A by-reference position takes a variable, not a literal.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -416,6 +408,7 @@ error E2013: <fragment>:12:22: cannot pass a literal to a function that writes p
 ```
 
 <!-- test: a-loop-that-reassigns-the-lent-holder-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The lend belongs to the variable, not to the value it holds at the moment: a loop that assigns `holder` would free the record whose field cell the coroutine still holds, so the assignment is refused.
 
@@ -430,10 +423,9 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
@@ -441,12 +433,10 @@ function main() returns ExitCode
 	var holder = Holder.create()
 	let promise = async shout(holder.f)
 	var lap = 0 as Tally
-
 	while lap < 2 'laps'
 		holder = Holder.create()
 		lap = lap + 1
 	end 'laps'
-
 	let k = await promise
 	print("{holder.f} {k}\n")
 	return 0
@@ -457,6 +447,8 @@ error E3102: <fragment>:25:3: use of moved value 'holder': it is lent to the cor
 ```
 
 <!-- test: a-read-in-a-loop-that-reassigns-the-lent-holder-is-refused -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 Inside a loop that assigns the lent variable, a read before the assignment is refused as well.
 
@@ -471,10 +463,9 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
@@ -482,13 +473,11 @@ function main() returns ExitCode
 	var holder = Holder.create()
 	let promise = async shout(holder.f)
 	var lap = 0 as Tally
-
 	while lap < 2 'laps'
 		print("{holder.f}\n")
 		holder = Holder.create()
 		lap = lap + 1
 	end 'laps'
-
 	let k = await promise
 	print("{k}\n")
 	return 0
@@ -513,25 +502,22 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
 function main() returns ExitCode
 	var holder = Holder.create()
 	var lap = 0 as Tally
-
 	while lap < 2 'laps'
 		let promise = async shout(holder.f)
 		let k = await promise
 		print("{holder.f}\n")
 		holder = Holder.create()
-		lap = lap + k
+		lap = try lap + k otherwise panic("out of range")
 	end 'laps'
-
 	print("{holder.f}\n")
 	return 0
 end 'main'
@@ -560,24 +546,21 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let promise = async shout(holder.f)
 	var lap = 0 as Tally
-
 	while lap < 1 'laps'
 		let holder = Holder.create()
 		print("{holder.f}\n")
 		lap = lap + 1
 	end 'laps'
-
 	let k = await promise
 	print("{holder.f} {k}\n")
 	return 0
@@ -592,6 +575,7 @@ replaced 1
 ```
 
 <!-- test: the-lent-holder-is-refused-again-when-its-shadow-ends -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 The outer `holder` comes back at the end of the inner scope, still lent.
 
@@ -606,10 +590,9 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function shout(text mutable String) returns Tally
+function shout(mutates text String) returns Tally
 	sleep(1)
 	text = "replaced"
-
 	return 1
 end 'shout'
 
@@ -617,13 +600,11 @@ function main() returns ExitCode
 	var holder = Holder.create()
 	let promise = async shout(holder.f)
 	var lap = 0 as Tally
-
 	while lap < 1 'laps'
 		let holder = Holder.create()
 		print("{holder.f}\n")
 		lap = lap + 1
 	end 'laps'
-
 	print("{holder.f}\n")
 	let k = await promise
 	print("{k}\n")
@@ -635,6 +616,7 @@ error E3102: <fragment>:30:10: use of moved value 'holder': it is lent to the co
 ```
 
 <!-- test: a-lent-variable-reassigned-in-a-try-body-is-refused -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 A `try` body is no exception to the lend: the assignment is refused before the await.
 
@@ -651,27 +633,23 @@ function check(k Tally) throws Failure
 	end 'tooBig'
 end 'check'
 
-function bump(n mutable Tally, k Tally) returns Tally
+function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
-
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
 function main() returns ExitCode
 	var n = 5 as Tally
 	let promise = async bump(n, k: 1)
-
 	try 'work'
 		check(1)
 		n = 7
-	end 'work'
-	otherwise (e) 'handler'
+	end 'work' otherwise (e) 'handler'
 		match e 'which'
 			broke then print("broke\n")
 		end 'which'
 	end 'handler'
-
 	let k = await promise
 	print("{k}\n")
 	return 0
@@ -688,7 +666,7 @@ error E3102: <fragment>:27:3: use of moved value 'n': it is lent to the coroutin
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Token is unique
+type Token is noncopyable
 	var n as Tally
 
 	static function create(n Tally) returns Self
@@ -702,8 +680,7 @@ end 'Token'
 
 function inspect(token Token) returns Tally
 	sleep(1)
-
-	return token.peek() + 1
+	return try token.peek() + 1 otherwise panic("out of range")
 end 'inspect'
 
 function main() returns ExitCode
@@ -711,7 +688,6 @@ function main() returns ExitCode
 	let promise = async inspect(token)
 	let answer = await promise
 	print("{answer} {token.peek()}\n")
-
 	return 0
 end 'main'
 ```
@@ -723,12 +699,14 @@ end 'main'
 ```
 
 <!-- test: a-unique-parameter-read-before-the-await-is-refused -->
+<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (README, Where it differs from Maxon: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- positions: moved -->
 A `unique` parameter handed to `async` is lent to the coroutine like a local is: `over` may not read `token` between the `async` and the await.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Token is unique
+type Token is noncopyable
 	var n as Tally
 
 	static function create(n Tally) returns Self
@@ -742,7 +720,6 @@ end 'Token'
 
 function inspect(token Token) returns Tally
 	sleep(1)
-
 	return token.peek() + 1
 end 'inspect'
 
@@ -750,14 +727,12 @@ function over(token Token) returns Tally
 	let promise = async inspect(token)
 	let before = token.peek()
 	let answer = await promise
-
 	return answer + before
 end 'over'
 
 function main() returns ExitCode
 	let token = Token.create(5)
 	print("{over(token)}\n")
-
 	return 0
 end 'main'
 ```
@@ -766,13 +741,15 @@ error E3102: <fragment>:24:15: use of moved value 'token': it is lent to the cor
 ```
 
 <!-- test: closing-a-unique-local-before-the-await-is-refused -->
+<!-- skip: language difference: ownership is refused by another rule (README, Where it differs from Maxon: A value has one owner) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 `close()` is a use like any other: it is refused while `token` is lent to the coroutine, so nothing can close a value under the coroutine that holds it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Token is unique
+type Token is noncopyable
 	var n as Tally
 
 	static function create(n Tally) returns Self
@@ -790,7 +767,6 @@ end 'Token'
 
 function inspect(token Token) returns Tally
 	sleep(1)
-
 	return token.peek() + 1
 end 'inspect'
 
@@ -800,7 +776,6 @@ function main() returns ExitCode
 	token.close()
 	let answer = await promise
 	print("{answer}\n")
-
 	return 0
 end 'main'
 ```
@@ -815,7 +790,7 @@ Once `promise` is awaited the lend has ended: `over` reads `token` and closes it
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Token is unique
+type Token is noncopyable
 	var n as Tally
 
 	static function create(n Tally) returns Self
@@ -826,30 +801,27 @@ type Token is unique
 		return self.n
 	end 'peek'
 
-	function close()
+	function close(mutates self)
 		self.n = 0
 	end 'close'
 end 'Token'
 
 function inspect(token Token) returns Tally
 	sleep(1)
-
-	return token.peek() + 1
+	return try token.peek() + 1 otherwise panic("out of range")
 end 'inspect'
 
-function over(token Token) returns Tally
+function over(mutates token Token) returns Tally
 	let promise = async inspect(token)
 	let answer = await promise
 	let after = token.peek()
 	token.close()
-
-	return answer + after
+	return try answer + after otherwise panic("out of range")
 end 'over'
 
 function main() returns ExitCode
-	let token = Token.create(5)
+	var token = Token.create(5)
 	print("{over(token)}\n")
-
 	return 0
 end 'main'
 ```
@@ -867,7 +839,7 @@ An `isolated` parameter of an `async` callee takes the unique region by move, so
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Token is unique
+type Token is noncopyable
 	var n as Tally
 
 	static function create(n Tally) returns Self
@@ -879,18 +851,16 @@ type Token is unique
 	end 'peek'
 end 'Token'
 
-function inspect(token isolated Token) returns Tally
+function inspect(consumes token Token) returns Tally
 	sleep(1)
-
-	return token.peek() + 1
+	return try token.peek() + 1 otherwise panic("out of range")
 end 'inspect'
 
 function main() returns ExitCode
-	let token = Token.create(5) as isolated Token
+	let token = Token.create(5) as Token
 	let promise = async inspect(token)
 	let answer = await promise
 	print("{answer}\n")
-
 	return 0
 end 'main'
 ```
@@ -907,10 +877,12 @@ The promise of the same call is pushed into an array and awaited in a loop.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
+
 typealias TallyPromises = Array with TallyPromise
 
-type Token is unique
+type Token is noncopyable
 	var n as Tally
 
 	static function create(n Tally) returns Self
@@ -922,22 +894,19 @@ type Token is unique
 	end 'peek'
 end 'Token'
 
-function inspect(token isolated Token) returns Tally
+function inspect(consumes token Token) returns Tally
 	sleep(1)
-
-	return token.peek() + 1
+	return try token.peek() + 1 otherwise panic("out of range")
 end 'inspect'
 
 function main() returns ExitCode
-	let inFlight = TallyPromises.create(0)
-	let token = Token.create(5) as isolated Token
+	var inFlight = TallyPromises.create(0)
+	let token = Token.create(5) as Token
 	inFlight.push(async inspect(token))
-
-	for promise in inFlight 'eachPromise'
+	for promise in inFlight.drain() 'eachPromise'
 		let answer = await promise
 		print("{answer}\n")
 	end 'eachPromise'
-
 	return 0
 end 'main'
 ```

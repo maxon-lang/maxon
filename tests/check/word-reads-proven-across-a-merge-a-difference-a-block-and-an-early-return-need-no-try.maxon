@@ -1,0 +1,156 @@
+// What the range analysis follows of how an offset compares with a count reaches the reads that need it, whichever way the
+// program says it: where an offset is one of two (a conditional expression gives it as a statement that assigns in two branches
+// does), where a difference of two places is compared (size - from >= 16 is from + 16 <= size), where one guard on the start of a
+// block covers every read at the start plus a scaled index inside it, and where an early return on a count makes the count less
+// a constant not fail.
+
+// the window of the tail of a word loop: the offset itself where a whole word fits, else the last word
+function windowOf(text String, at Count) returns Word64
+	requires at <= text.byteLength()
+
+	let size = text.byteLength()
+	if size < 8 then return 0
+	let window = at if at + 8 <= size else size - 8
+	return text.readWord64(window)
+end 'windowOf'
+
+function windowVar(text String, at Count) returns Word64
+	requires at <= text.byteLength()
+
+	let size = text.byteLength()
+	if size < 8 then return 0
+	var window = size - 8
+	if at + 8 <= size then window = at
+	return text.readWord64(window)
+end 'windowVar'
+
+// the tail of a word loop: the loop's last turn reads the word that ends at the size
+function windowsOf(text String) returns Word64
+	let size = text.byteLength()
+	if size < 8 then return 0
+	var folded = 0 as Word64
+	var at = 0 as Count
+	while at < size requires at <= text.byteLength() 'words'
+		let window = at if at + 8 <= size else size - 8
+		folded = folded xor text.readWord64(window)
+		at = at + 8
+		if at > size then at = size
+	end 'words'
+	return folded
+end 'windowsOf'
+
+// a difference of two places, whichever side and comparison says how far apart they are
+function pairAt(text String, from Count) returns Word64
+	let size = text.byteLength()
+	if from > size then return 0
+	if size - from >= 16 then return text.readWord64(from) xor text.readWord64(from + 8)
+	return 0
+end 'pairAt'
+
+function pairPast(text String, from Count) returns Word64
+	let size = text.byteLength()
+	if from > size then return 0
+	if size - from > 15 then return text.readWord64(from) xor text.readWord64(from + 8)
+	return 0
+end 'pairPast'
+
+function pairFlipped(text String, from Count) returns Word64
+	let size = text.byteLength()
+	if from > size then return 0
+	if 16 <= size - from then return text.readWord64(from) xor text.readWord64(from + 8)
+	return 0
+end 'pairFlipped'
+
+function pairNotShort(text String, from Count) returns Word64
+	let size = text.byteLength()
+	if from > size then return 0
+	if size - from < 16 then return 0
+	return text.readWord64(from) xor text.readWord64(from + 8)
+end 'pairNotShort'
+
+function pairOfBytes(bytes ByteArray, from Count) returns Word64
+	if from > bytes.count() then return 0
+	if bytes.count() - from >= 8 then return bytes.readWord64(from)
+	return 0
+end 'pairOfBytes'
+
+function pairBelowEnd(text String, from Count) returns Word64
+	let size = text.byteLength()
+	if size < 16 then return 0
+	if from <= size - 16 then return text.readWord64(from) xor text.readWord64(from + 8)
+	return 0
+end 'pairBelowEnd'
+
+// one guard on the start of a block covers the reads at the start plus the index of a word inside it
+function blockWords(bytes ByteArray, blockOff Count) returns Word32
+	requires blockOff <= bytes.count()
+
+	var total = 0 as Word32
+	if blockOff + 64 <= bytes.count() 'inside'
+		for wi in 0 upto 16 'words'
+			total = total xor bytes.readWord32(blockOff + wi * 4)
+		end 'words'
+	end 'inside'
+	return total
+end 'blockWords'
+
+function blocksOf(bytes ByteArray) returns Word32
+	let size = bytes.count()
+	var blockOff = 0 as Count
+	var total = 0 as Word32
+	while blockOff + 64 <= size requires blockOff <= bytes.count() 'blocks'
+		for wi in 0 upto 16 'words'
+			total = total xor bytes.readWord32(blockOff + wi * 4)
+		end 'words'
+		blockOff = blockOff + 64
+	end 'blocks'
+	return total
+end 'blocksOf'
+
+function blockHigher(bytes ByteArray, blockOff Count) returns Word32
+	requires blockOff + 64 <= bytes.count()
+
+	var total = 0 as Word32
+	for wi in 0 upto 15 'words'
+		total = total xor bytes.readWord32(blockOff + 4 + wi * 4)
+	end 'words'
+	return total
+end 'blockHigher'
+
+// an early return on the count makes the count less a constant not fail
+function lastWord(bytes ByteArray) returns Word64
+	if bytes.count() < 8 then return 0
+	return bytes.readWord64(bytes.count() - 8)
+end 'lastWord'
+
+function lastOfText(text String) returns Word64
+	if text.byteLength() < 8 then return 0
+	return text.readWord64(text.byteLength() - 8)
+end 'lastOfText'
+
+function lastIndex(bytes ByteArray) returns Count
+	if bytes.count() == 0 then return 0
+	return bytes.count() - 1
+end 'lastIndex'
+
+type Holder
+	export var data as ByteArray
+
+	function tailWord() returns Word64
+		if data.count() < 8 then return 0
+		return data.readWord64(data.count() - 8)
+	end 'tailWord'
+end 'Holder'
+
+function callers(text String, bytes ByteArray, holder Holder) returns Word64
+	var total = windowVar(text, at: 0) xor windowsOf(text) xor pairAt(text, from: 0) xor pairPast(text, from: 0)
+	total = total xor pairFlipped(text, from: 0) xor pairNotShort(text, from: 0) xor pairOfBytes(bytes, from: 0)
+	total = total xor pairBelowEnd(text, from: 0) xor lastWord(bytes) xor lastOfText(text) xor holder.tailWord()
+	total = total xor (blocksOf(bytes) as Word64) xor (lastIndex(bytes) as Word64) xor windowOf(text, at: 0)
+	if bytes.count() >= 64 then total = total xor (blockWords(bytes, blockOff: 0) as Word64) xor (blockHigher(bytes, blockOff: 0) as Word64)
+	return total
+end 'callers'
+
+function main() returns ExitCode
+	return 0
+end 'main'

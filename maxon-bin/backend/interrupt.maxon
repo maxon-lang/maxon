@@ -1,0 +1,233 @@
+// rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), for each target: the action of a watched
+// signal on Linux and macOS, the console's control handler on Windows. The system may run it on any thread, one that is not the
+// runtime's among them (libSystem's on macOS, the console's on Windows) and one parked in a system call, so it reads no thread's
+// context: it reaches the hub through rt.mainContext and its scheduler's record, whose word the runtime writes once, and does no
+// more than a store of 1 in the hub's word of the signal and one wake of the hub. It takes no lock, allocates nothing and calls no
+// code of the runtime. The entry keeps its address in the main thread's context (contextInterruptHandlerOffset), where the runtime
+// finds it. The scheduler's record is there whenever the handler is an action, since the watch that installs it makes the hub, which
+// needs the scheduler, first.
+
+// hubUnmade is the most that the scheduler's word of the hub holds while there is no hub: 0, or 1 while the first watch makes it.
+let hubUnmade = 1
+
+// pendingStored is what the handler stores in the hub's word of a signal that came.
+let pendingStored = 1
+
+// interruptSymbol is the handler's symbol.
+function interruptSymbol() returns String
+	return ir.rtSymbol(ir.Rt.rtInterruptHandler)
+end 'interruptSymbol'
+
+// emitX64InterruptAddress keeps the handler's address in the main thread's context, through two registers the entry holds nothing in.
+function emitX64InterruptAddress(mutates u CodeUnit, context X64Register, handler X64Register)
+	u.asm.leaSymbol(context, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.leaSymbol(handler, symbol: interruptSymbol())
+	u.asm.store(context, disp: imm32Of(contextInterruptHandlerOffset), src: handler)
+end 'emitX64InterruptAddress'
+
+// emitArm64InterruptAddress is emitX64InterruptAddress on arm64.
+function emitArm64InterruptAddress(mutates u CodeUnit, context Arm64Register, handler Arm64Register)
+	u.asm.arm64Address(context, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64Address(handler, symbol: interruptSymbol())
+	u.asm.arm64Store(context, disp: contextInterruptHandlerOffset, src: handler)
+end 'emitArm64InterruptAddress'
+
+// emitX64HubOrLeave loads the hub into a register from rt.mainContext's scheduler, and goes to a label where there is none yet.
+function emitX64HubOrLeave(mutates u CodeUnit, hub X64Register, leave LabelID)
+	u.asm.leaSymbol(hub, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.load(hub, base: hub, disp: imm32Of(contextSchedulerOffset))
+	u.asm.load(hub, base: hub, disp: imm32Of(schedInterruptsOffset))
+	u.asm.cmpImm(hub, imm: hubUnmade)
+	u.asm.jcc(MCond.belowEqual, label: leave)
+end 'emitX64HubOrLeave'
+
+// emitX64StorePending stores 1 in the hub's word of the signal whose number a register holds, through two scratch registers.
+function emitX64StorePending(mutates u CodeUnit, hub X64Register, signal X64Register, at X64Register, scratch X64Register)
+	u.asm.mov(at, src: signal)
+	u.asm.movImm(scratch, imm: wordBytes)
+	u.asm.imul(at, src: scratch)
+	u.asm.add(at, src: hub)
+	u.asm.movImm(scratch, imm: pendingStored)
+	u.asm.store(at, disp: imm32Of(interruptPendingOffset), src: scratch)
+end 'emitX64StorePending'
+
+// emitLinuxInterruptHandler writes the x64 Linux handler (System V: the signal in rdi), on the thread's signal stack: it stores the
+// signal's word and adds 1 to the eventfd of the hub's entry, with a word of 1 on the stack, by a raw system call.
+function emitLinuxInterruptHandler(mutates u CodeUnit)
+	u.beginSection()
+	u.defineCode(interruptSymbol())
+	let leave = u.asm.newLabel()
+	emitX64HubOrLeave(u, hub: X64Register.rax, leave: leave)
+	u.asm.cmpImm(X64Register.rdi, imm: interruptSignalLimit)
+	u.asm.jcc(MCond.aboveEqual, label: leave)
+	emitX64StorePending(u, hub: X64Register.rax, signal: X64Register.rdi, at: X64Register.rcx, scratch: X64Register.rdx)
+	u.asm.load(X64Register.rdi, base: X64Register.rax, disp: imm32Of(interruptWakeOffset))
+	u.asm.push(X64Register.rdx)
+	u.asm.mov(X64Register.rsi, src: X64Register.rsp)
+	u.asm.movImm(X64Register.rdx, imm: wordBytes)
+	stubSyscall(u, number: linuxSysWrite)
+	u.asm.pop(X64Register.rdx)
+	u.asm.bind(leave)
+	u.asm.ret()
+end 'emitLinuxInterruptHandler'
+
+// The registers of the arm64 handler: the hub, the address of its word of the signal, and a word of 1; on macOS the hub and the
+// errno it keeps are in registers the host convention has a callee keep, which it saves.
+let interruptHub = Arm64Register.x9
+
+let interruptAt = Arm64Register.x10
+
+let interruptOne = Arm64Register.x11
+
+let interruptKeptHub = Arm64Register.x19
+
+let interruptKeptErrno = Arm64Register.x20
+
+// interruptStackRoom is the room below the stack pointer the arm64 handler writes its word of 1 in, a multiple of the stack's
+// alignment.
+let interruptStackRoom = 16
+
+// emitArm64InterruptHandler writes the arm64 handler (AAPCS64: the signal in x0), on the thread's signal stack where the thread has
+// one: it stores the signal's word with a release, then writes the hub's wake, the eventfd of its entry on Linux by a system call,
+// and on macOS a byte to the pipe whose read end its entry is, through libSystem's write, keeping errno as it found it, since the code
+// the signal stopped may be about to read it (a full pipe answers EAGAIN, which the hub never needs: a byte in the pipe wakes it).
+function emitArm64InterruptHandler(mutates u CodeUnit, system ast.TargetSystem)
+	u.beginSection()
+	u.defineCode(interruptSymbol())
+	let leave = u.asm.newLabel()
+	u.asm.arm64Enter()
+	u.asm.arm64Address(interruptHub, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.arm64Load(interruptHub, base: interruptHub, disp: contextSchedulerOffset)
+	u.asm.arm64Load(interruptHub, base: interruptHub, disp: schedInterruptsOffset)
+	u.asm.arm64CmpImm(interruptHub, value: hubUnmade)
+	u.asm.arm64BranchIf(MCond.belowEqual, label: leave)
+	// The signal is an int, whose upper half the host convention leaves undefined on macOS.
+	let signal = arm64HostArg(system, index: 0)
+	encodeArm64AndRegMask(u.asm.code, dest: signal, src: signal, imm: arm64IntMask)
+	u.asm.arm64CmpImm(signal, value: interruptSignalLimit)
+	u.asm.arm64BranchIf(MCond.aboveEqual, label: leave)
+	encodeArm64AddRegRegLsl(u.asm.code, dest: interruptAt, left: interruptHub, right: signal, shift: wordShift)
+	if interruptPendingOffset != 0 then u.asm.arm64AddImm(interruptAt, src: interruptAt, value: interruptPendingOffset)
+	u.asm.arm64MovImm(interruptOne, value: pendingStored)
+	encodeArm64Stlr(u.asm.code, src: interruptOne, base: interruptAt)
+	match system 'system'
+		linux then emitArm64LinuxWake(u)
+		macos then emitArm64MacosWake(u)
+		windows then panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
+	end 'system'
+	u.asm.bind(leave)
+	u.asm.arm64Leave()
+	u.asm.arm64Ret()
+end 'emitArm64InterruptHandler'
+
+// wordShift is the shift that makes a signal's number the offset of its word.
+let wordShift = 3
+
+// emitArm64LinuxWake adds 1 to the eventfd of the hub's entry, from a word of 1 below the stack pointer.
+function emitArm64LinuxWake(mutates u CodeUnit)
+	u.asm.arm64Load(arm64StubArg(0), base: interruptHub, disp: interruptWakeOffset)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(interruptStackRoom)))
+	u.asm.arm64Store(Arm64Register.sp, disp: 0, src: interruptOne)
+	u.asm.arm64Mov(arm64StubArg(1), src: Arm64Register.sp)
+	u.asm.arm64MovImm(arm64StubArg(2), value: wordBytes)
+	arm64StubSyscall(u, number: arm64LinuxSysWrite)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(interruptStackRoom))
+end 'emitArm64LinuxWake'
+
+// emitArm64MacosWake writes a byte of 1 to the pipe of the hub's entry, with errno, an int, read before and stored back after.
+function emitArm64MacosWake(mutates u CodeUnit)
+	let host = ast.TargetSystem.macos
+	u.asm.arm64Push(interruptKeptHub, second: interruptKeptErrno)
+	u.asm.arm64Mov(interruptKeptHub, src: interruptHub)
+	u.asm.arm64CallImport("__error")
+	encodeArm64Ldr32Off(u.asm.code, dest: interruptKeptErrno, base: arm64HostResult(host), disp: 0)
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(interruptStackRoom)))
+	u.asm.arm64MovImm(interruptOne, value: pendingStored)
+	u.asm.arm64Store(Arm64Register.sp, disp: 0, src: interruptOne)
+	u.asm.arm64Load(arm64HostArg(host, index: 0), base: interruptKeptHub, disp: interruptWakeOffset)
+	u.asm.arm64Mov(arm64HostArg(host, index: 1), src: Arm64Register.sp)
+	u.asm.arm64MovImm(arm64HostArg(host, index: 2), value: 1)
+	u.asm.arm64CallImport("write")
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(interruptStackRoom))
+	u.asm.arm64CallImport("__error")
+	encodeArm64Str32Off(u.asm.code, src: interruptKeptErrno, base: arm64HostResult(host), disp: 0)
+	u.asm.arm64Pop(interruptKeptHub, second: interruptKeptErrno)
+end 'emitArm64MacosWake'
+
+// The Windows handler's frame: the shadow space and the word that keeps the signal's number across the post, which keeps rsp
+// 16-byte aligned at each call, since the handler is entered 8 bytes off.
+let interruptNumberSlot = 32
+
+let interruptFrameSize = 40
+
+// dwordMask is the lower half of a word, a DWORD's.
+let dwordMask = 0xFFFFFFFF
+
+// The handler's answers to the console: the event is handled, or left to the next handler, the system's default (ExitProcess).
+let ctrlHandled = 1
+
+let ctrlUnhandled = 0
+
+// emitWindowsInterruptHandler writes the console's control handler (Win64: the event in rcx, the answer in rax), which the system
+// runs on a thread of its own: it takes Ctrl-C and Ctrl-Break as interruptConsoleSignal and the close of the console, a logoff and a
+// shutdown as interruptCloseSignal, as Go's does, and answers FALSE for an event whose number no watch has; else it stores the
+// signal's word, posts a packet keyed by the hub's entry to the port, and answers TRUE, but for a close, a logoff or a shutdown,
+// after whose post it parks for good, as Go's does: the system ends the process once the handler returns, and so gives the program
+// until its own deadline to finish. It uses only registers that Win64 lets a callee change.
+function emitWindowsInterruptHandler(mutates u CodeUnit)
+	let event = X64Register.rcx
+	let signal = X64Register.rdx
+	let hub = X64Register.rax
+	u.beginSection()
+	u.defineCode(interruptSymbol())
+	let console = u.asm.newLabel()
+	let mapped = u.asm.newLabel()
+	let refused = u.asm.newLabel()
+	let answered = u.asm.newLabel()
+	u.asm.subImm(X64Register.rsp, imm: interruptFrameSize)
+	// The event is a DWORD, whose upper half Win64 leaves undefined.
+	u.asm.movImm(X64Register.r8, imm: dwordMask)
+	u.asm.bitAnd(event, src: X64Register.r8)
+	u.asm.cmpImm(event, imm: windowsCtrlCEvent)
+	u.asm.jcc(MCond.equal, label: console)
+	u.asm.cmpImm(event, imm: windowsCtrlBreakEvent)
+	u.asm.jcc(MCond.equal, label: console)
+	u.asm.movImm(signal, imm: interruptCloseSignal)
+	u.asm.cmpImm(event, imm: windowsCtrlCloseEvent)
+	u.asm.jcc(MCond.equal, label: mapped)
+	u.asm.cmpImm(event, imm: windowsCtrlLogoffEvent)
+	u.asm.jcc(MCond.equal, label: mapped)
+	u.asm.cmpImm(event, imm: windowsCtrlShutdownEvent)
+	u.asm.jcc(MCond.equal, label: mapped)
+	u.asm.jmp(refused)
+	u.asm.bind(console)
+	u.asm.movImm(signal, imm: interruptConsoleSignal)
+	u.asm.bind(mapped)
+	emitX64HubOrLeave(u, hub: hub, leave: refused)
+	u.asm.load(X64Register.r8, base: hub, disp: imm32Of(interruptWatchedOffset))
+	u.asm.mov(X64Register.rcx, src: signal)
+	u.asm.shrCl(X64Register.r8)
+	u.asm.andImm(X64Register.r8, imm: 1)
+	u.asm.test(X64Register.r8, right: X64Register.r8)
+	u.asm.jcc(MCond.equal, label: refused)
+	emitX64StorePending(u, hub: hub, signal: signal, at: X64Register.r9, scratch: X64Register.r10)
+	u.asm.store(X64Register.rsp, disp: interruptNumberSlot, src: signal)
+	u.asm.load(x64WindowsHostArg(0), base: hub, disp: imm32Of(interruptWakeOffset))
+	u.asm.movImm(x64WindowsHostArg(1), imm: 0)
+	u.asm.load(x64WindowsHostArg(2), base: hub, disp: imm32Of(interruptEntryOffset))
+	u.asm.movImm(x64WindowsHostArg(3), imm: 0)
+	u.asm.callImport("PostQueuedCompletionStatus")
+	u.asm.load(signal, base: X64Register.rsp, disp: interruptNumberSlot)
+	u.asm.cmpImm(signal, imm: interruptCloseSignal)
+	u.asm.jcc(MCond.notEqual, label: answered)
+	u.asm.movImm(x64WindowsHostArg(0), imm: windowsInfinite)
+	u.asm.callImport("Sleep")
+	u.asm.bind(answered)
+	u.asm.movImm(x64WindowsHostResult, imm: ctrlHandled)
+	u.asm.addImm(X64Register.rsp, imm: interruptFrameSize)
+	u.asm.ret()
+	u.asm.bind(refused)
+	u.asm.movImm(x64WindowsHostResult, imm: ctrlUnhandled)
+	u.asm.addImm(X64Register.rsp, imm: interruptFrameSize)
+	u.asm.ret()
+end 'emitWindowsInterruptHandler'

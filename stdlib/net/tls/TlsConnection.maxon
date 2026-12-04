@@ -1,0 +1,258 @@
+// minimaxon's own, with no counterpart in maxon's library: the TLS of one connection without its socket, which takes the
+// bytes that came and gives the records to send and the plaintext that arrived, so that the same records are cut, screened
+// and bounded whether the socket is read by a parked green thread (TlsStream, which is a TlsConnection and a socket) or by
+// a service told of its readiness (the HTTP server's connection). Nothing here waits or touches a socket. The records,
+// their screening and their bound are maxon's TlsStream's (nextRecord and screenHeader there).
+
+let tlsRecordMajorVersion = 3
+
+// TlsConnection is a handshake's endpoint, client or server, with the bytes that came and are not a whole record yet. A
+// failure is kept: once one is thrown, feed, seal and sealNotify throw `closed`.
+export type TlsConnection
+	var endpoint as TlsEndpoint
+	var inbound as ByteArray
+	var consumed as Count
+	var failed as bool
+	// settled is whether the handshake has ended and given its session to a TlsEstablishedEndpoint (settle).
+	var settled as bool
+
+	export static function over(consumes endpoint TlsEndpoint) returns TlsConnection
+		return Self{endpoint: endpoint, inbound: ByteArray.create(0), consumed: 0, failed: false, settled: false}
+	end 'over'
+
+	// accepting is the server side of a connection under the listener's settings, whose handshake has not begun.
+	export static function accepting(settings TlsAcceptSettings) returns TlsConnection throws tlserror.TlsError
+		let entropy = try TlsServerEntropy.forHandshake(settings.config) otherwise throw tlserror.TlsError.entropyUnavailable
+		let peer = TlsX509Peer.trusting(settings.clientRoots, now: settings.verificationTime.seconds(), purpose: x509.X509Purpose.clientAuth)
+		let endpoint = try TlsServerHandshake.create(settings.config.clone(), entropy: entropy, peer: peer) otherwise throw tlserror.TlsError.invalidConfiguration
+		return TlsConnection.over(endpoint)
+	end 'accepting'
+
+	// feed takes bytes that came, and gives every whole record among what came to the endpoint, in order. A failure
+	// queues its alert, which takeRecords gives, and is thrown as the public error.
+	export function feed(mutates self, bytes ByteArray) throws tlserror.TlsError
+		if failed then throw tlserror.TlsError.closed
+		if consumed > 0 and consumed == inbound.count() 'drained'
+			inbound.clear()
+			consumed = 0
+		end 'drained'
+		inbound.append(bytes.clone())
+		try cutRecords()
+	end 'feed'
+
+	// feedOwned is feed of bytes the caller gives up, which become the bytes kept where none are, so a read's bytes are not
+	// copied before their records are cut out (TlsStream.pump).
+	export function feedOwned(mutates self, consumes bytes ByteArray) throws tlserror.TlsError
+		if failed then throw tlserror.TlsError.closed
+		if consumed == inbound.count() 'none'
+			inbound = bytes
+			consumed = 0
+			try cutRecords()
+			return
+		end 'none'
+		inbound.append(bytes)
+		try cutRecords()
+	end 'feedOwned'
+
+	// cutRecords gives every whole record kept to the endpoint, in order, and keeps the bytes of the one that has not come
+	// whole.
+	function cutRecords(mutates self) throws tlserror.TlsError
+		while (try inbound.count() - consumed otherwise panic("out of range")) >= tlsRecordHeaderBytes 'records'
+			try screenHeader()
+			let bodyBytes = (try inbound.readWord16(try consumed + tlsRecordLengthOffset otherwise panic("out of range")) otherwise panic("cutRecords: a whole header was checked")).byteSwapped() as Count
+			if bodyBytes > tlsMaxCiphertext12Bytes then throw reject(TlsHandshakeError.recordOverflow)
+			let recordBytes = tlsRecordHeaderBytes + bodyBytes
+			if (try inbound.count() - consumed otherwise panic("out of range")) < recordBytes then break 'records'
+			// The record is given where it lies in the bytes kept, which an established endpoint opens in place: no copy of it
+			// is cut out.
+			let from = consumed
+			consumed = try consumed + recordBytes otherwise panic("out of range")
+			try endpoint.receiveIn(inbound, from: from, until: consumed) otherwise (failure) 'refused'
+				throw fail(failure)
+			end 'refused'
+			if not settled and endpoint.session().isConnected() then settle()
+		end 'records'
+		if consumed == inbound.count() 'emptied'
+			inbound.clear()
+			consumed = 0
+		end 'emptied' else if consumed > 0 'compact'
+			inbound = tlsRecordPart(inbound, start: consumed, endIndex: inbound.count())
+			consumed = 0
+		end 'compact'
+	end 'cutRecords'
+
+	// hasPartialRecord is whether bytes of a record that has not come whole are kept.
+	export function hasPartialRecord() returns bool
+		return inbound.count() > consumed
+	end 'hasPartialRecord'
+
+	// takeRecords appends to into every record queued to send: a handshake's flight, an alert, sealed data, a close_notify.
+	export function takeRecords(mutates self, mutates into ByteArray)
+		var records = endpoint.session().takeRecords()
+		// One record to send, the bulk of a transfer, is moved into an empty into: no copy of it is made.
+		if records.count() == 1 and into.isEmpty() 'one'
+			into = records.pop()
+			return
+		end 'one'
+		for record in records 'eachRecord'
+			into.append(record.clone())
+		end 'eachRecord'
+	end 'takeRecords'
+
+	// takeInbound gives the bytes that came and are not yet a whole record, which cutRecords keeps from the start of the
+	// buffer, so that a read can append to them in place and give the buffer back to feedOwned, which takes it whole.
+	export function takeInbound(mutates self) returns ByteArray
+		if consumed > 0 'compact'
+			inbound = tlsRecordPart(inbound, start: consumed, endIndex: inbound.count())
+			consumed = 0
+		end 'compact'
+		return exchange(inbound, value: ByteArray.create(0))
+	end 'takeInbound'
+
+	// takePlaintext is the application data that came, which it gives once.
+	export function takePlaintext(mutates self) returns ByteArray
+		return endpoint.session().takeReceived()
+	end 'takePlaintext'
+
+	// seal queues data as application data, in records of at most 16 KiB.
+	export function seal(mutates self, data ByteArray) throws tlserror.TlsError
+		if failed then throw tlserror.TlsError.closed
+		try endpoint.session().write(data) otherwise (failure) 'refused'
+			throw fail(failure)
+		end 'refused'
+	end 'seal'
+
+	// sealNotify queues a close_notify, after which nothing more is sealed.
+	export function sealNotify(mutates self) throws tlserror.TlsError
+		if failed then throw tlserror.TlsError.closed
+		try endpoint.session().close() otherwise (failure) 'refused'
+			throw fail(failure)
+		end 'refused'
+	end 'sealNotify'
+
+	export function isEstablished(mutates self) returns bool
+		return endpoint.session().isConnected()
+	end 'isEstablished'
+
+	export function hasPeerClosed(mutates self) returns bool
+		return endpoint.session().hasPeerClosed()
+	end 'hasPeerClosed'
+
+	export function session(mutates self) returns borrowed TlsSession
+		return endpoint.session()
+	end 'session'
+
+	// abandon ends the connection for a failure found outside it, as a socket's end in the middle of a record: the alert is
+	// queued and the failure is the public error.
+	export function abandon(mutates self, failure TlsHandshakeError) returns tlserror.TlsError
+		return reject(failure)
+	end 'abandon'
+
+	// settle drops the handshake once it has ended: its configuration, its entropy, its peer and its flows go, and the
+	// session, which holds what the connection still needs (the record layer's keys and the application secrets a KeyUpdate
+	// derives the next keys from, the negotiated suite and protocol, the ALPN choice, the peer's chain and whether it was
+	// verified, and the records still queued), goes on in a TlsEstablishedEndpoint, without the transcript of the
+	// handshake's messages, which nothing reads past the Finished.
+	function settle(mutates self)
+		let role = endpoint.session().role
+		var session = exchange(endpoint.session(), value: TlsSession.create(role, firstRecordVersion: tlsRecordVersion))
+		session.transcript = TlsTranscript.create()
+		endpoint = TlsEstablishedEndpoint.holding(session)
+		settled = true
+	end 'settle'
+
+	// Runs before the body is awaited: input that is not TLS declares an arbitrary length and would stall the read.
+	function screenHeader(mutates self) throws tlserror.TlsError
+		let contentType = tlsRecordByte(inbound, offset: consumed + tlsRecordTypeOffset)
+		if contentType < TlsContentType.changeCipherSpec.rawValue or contentType > TlsContentType.applicationData.rawValue then throw reject(TlsHandshakeError.unexpectedMessage)
+		if tlsRecordByte(inbound, offset: try consumed + tlsRecordVersionOffset otherwise panic("out of range")) != tlsRecordMajorVersion then throw reject(TlsHandshakeError.protocolVersion)
+	end 'screenHeader'
+
+	function reject(mutates self, failure TlsHandshakeError) returns tlserror.TlsError
+		endpoint.session().abort(failure)
+		return fail(failure)
+	end 'reject'
+
+	// fail keeps the failure and gives its public error; why the peer refused the other side's chain is read once, here.
+	function fail(mutates self, failure TlsHandshakeError) returns tlserror.TlsError
+		failed = true
+		let refusal = endpoint.peerRefusal()
+		return tlsPublicFailure(failure, session: endpoint.session(), refusal: refusal)
+	end 'fail'
+end 'TlsConnection'
+
+// TlsEstablishedEndpoint is the endpoint of a connection whose handshake has ended (TlsConnection.settle): its session, and
+// what may come after a handshake, as the handshakes answer it once connected: under TLS 1.3 a KeyUpdate, and the server's
+// NewSessionTicket, which a client ignores; under TLS 1.2 a HelloRequest, which a client refuses with a warning and a
+// server never gets. Its peer refused nothing: a refusal is read during the handshake.
+type TlsEstablishedEndpoint implements TlsEndpoint
+	var storedSession as TlsSession
+
+	export static function holding(consumes session TlsSession) returns TlsEstablishedEndpoint
+		return Self{storedSession: session}
+	end 'holding'
+
+	function receive(mutates self, record ByteArray) throws TlsHandshakeError
+		if not (try storedSession.isOpen()) then return
+		try process(record) otherwise (error) 'failed'
+			storedSession.abort(error)
+			throw error
+		end 'failed'
+	end 'receive'
+
+	function receiveIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
+		if not (try storedSession.isOpen()) then return
+		try processIn(buffer, from: from, until: until) otherwise (error) 'failed'
+			storedSession.abort(error)
+			throw error
+		end 'failed'
+	end 'receiveIn'
+
+	function processIn(mutates self, mutates buffer ByteArray, from ElementIndex, until ElementIndex) throws TlsHandshakeError
+		if not (try storedSession.acceptIn(buffer, from: from, until: until)) then return
+		try dispatchMessages()
+	end 'processIn'
+
+	function process(mutates self, record ByteArray) throws TlsHandshakeError
+		if not (try storedSession.accept(record)) then return
+		try dispatchMessages()
+	end 'process'
+
+	function dispatchMessages(mutates self) throws TlsHandshakeError
+		while true 'eachMessage'
+			match try storedSession.input.nextMessage() 'slot'
+				complete(message) then try dispatch(message)
+				incomplete then return
+			end 'slot'
+		end 'eachMessage'
+	end 'dispatchMessages'
+
+	function dispatch(mutates self, raw ByteArray) throws TlsHandshakeError
+		match try storedSession.negotiatedCipherSuite() 'suite'
+			tls13 then try followTls13(raw)
+			tls12 then try storedSession.followTls12Message(raw)
+		end 'suite'
+	end 'dispatch'
+
+	function followTls13(mutates self, raw ByteArray) throws TlsHandshakeError
+		let message = try tlsDecodeHandshake(raw, protocol: TlsProtocol.tls13)
+		match message 'message'
+			newSessionTicket then try acceptTicket()
+			keyUpdate(request) then try storedSession.followKeyUpdate(request)
+			default throws TlsHandshakeError.unexpectedMessage
+		end 'message'
+	end 'followTls13'
+
+	// acceptTicket ignores a ticket that came to a client, which resumes nothing; a server is sent none.
+	function acceptTicket() throws TlsHandshakeError
+		if storedSession.role == TlsRole.server then throw TlsHandshakeError.unexpectedMessage
+	end 'acceptTicket'
+
+	function session(mutates self) returns borrowed TlsSession
+		return storedSession
+	end 'session'
+
+	function peerRefusal(mutates self) returns TlsPeerVerdict
+		return TlsPeerVerdict.none
+	end 'peerRefusal'
+end 'TlsEstablishedEndpoint'

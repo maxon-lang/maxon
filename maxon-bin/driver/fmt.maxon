@@ -1,0 +1,161 @@
+let markdownExtension = ".md"
+
+let testExtension = ".maxtest"
+
+// layoutErrorCodes are the errors of the layout rules, and the byte order mark, which fmt drops. A test that expects one
+// is a program laid out wrongly on purpose, so fmt over a directory leaves it alone: it would put the layout right and
+// the test would no longer test the rule.
+function layoutErrorCodes() returns StringArray
+	var codes = StringArray.create(0)
+	codes.push(diag.errUnexpectedToken)
+	codes.push(diag.errExpectedToken)
+	codes.push(diag.errByteOrderMark)
+	return codes
+end 'layoutErrorCodes'
+
+function increment(count Count) returns Count
+	return try count + 1 otherwise panic("a count overflows")
+end 'increment'
+
+function expectsLayoutError(text String) returns bool
+	let codes = layoutErrorCodes()
+	for i in 0 upto codes.count() 'each'
+		if text.contains("{expectErrorPrefix} {codes.get(i)}") then return true
+	end 'each'
+	return false
+end 'expectsLayoutError'
+
+function isSourcePath(path String) returns bool
+	return path.endsWith(sourceExtension) or path.endsWith(testExtension) or path.endsWith(markdownExtension)
+end 'isSourcePath'
+
+// withoutCurrentDirectory is a path that a listing of the current directory gave, without the leading
+// separator-terminated dot that names the directory.
+function withoutCurrentDirectory(path String) returns borrowed String
+	if path.byteLength() > 2 and path.byteAt(0 as Count) == dotByte and project.isSeparator(path.byteAt(1 as Count)) 'current'
+		return path.sliceBytes(2 as Count, endPos: path.byteLength())
+	end 'current'
+	return path
+end 'withoutCurrentDirectory'
+
+// collectSourceFiles adds to files the .maxon, .maxtest and .md files at path, a file or a directory to search, less those of a
+// directory below it that holds the ignore marker, as discovery leaves one out of a program.
+function collectSourceFiles(path String, mutates files ast.StringList)
+	collectSourceFilesBelow(path, files: files, isRoot: true)
+end 'collectSourceFiles'
+
+function collectSourceFilesBelow(path String, mutates files ast.StringList, isRoot bool)
+	if project.isDirectoryPath(path) 'directory'
+		if not isRoot and project.holdsIgnoreMarker(path) then return
+		let dir = try FilePath.from(path) otherwise panic("fmt: {path} is not a path")
+		let listed = try Directory.list(dir) otherwise panic("fmt: cannot list {path}")
+		for i in 0 upto listed.count() 'each'
+			collectSourceFilesBelow(withoutCurrentDirectory(listed.get(i).toString()), files: files, isRoot: false)
+		end 'each'
+	end 'directory' else if isSourcePath(path) 'file'
+		files.push(path.clone())
+	end 'file'
+end 'collectSourceFilesBelow'
+
+// isReadable is whether path names a directory, or a file that can be read.
+function isReadable(path String) returns bool
+	if project.isDirectoryPath(path) then return true
+	return match consumes project.readTextFile(path) 'read'
+		some(text) gives true
+		none gives false
+	end 'read'
+end 'isReadable'
+
+// collectSourceFilesOf adds to files the .maxon and .md files at paths, each a file or a directory to search, sorted by path. It
+// says which path cannot be read and gives false when one cannot.
+function collectSourceFilesOf(paths ast.StringList, mutates files ast.StringList) returns bool
+	for i in 0 upto paths.count() 'roots'
+		if not isReadable(paths.get(i)) 'unreadable'
+			printError("cannot read {paths.get(i)}\n")
+			return false
+		end 'unreadable'
+		collectSourceFiles(paths.get(i), files: files)
+	end 'roots'
+	files.sort()
+	return true
+end 'collectSourceFilesOf'
+
+function containsPath(paths ast.StringList, path String) returns bool
+	for i in 0 upto paths.count() 'each'
+		if paths.get(i) == path then return true
+	end 'each'
+	return false
+end 'containsPath'
+
+// formatCommand is the fmt command: rest holds the command's name, then the paths and the --check flag in any order.
+function formatCommand(rest StringArray) returns ExitCode
+	var check = false
+	var paths = ast.StringList.create(0)
+	for i in 1 upto rest.count() 'args'
+		if rest.get(i) == commandline.checkFlag 'check'
+			check = true
+		end 'check' else 'path'
+			paths.push(rest.get(i).clone())
+		end 'path'
+	end 'args'
+	if paths.count() == 0 'none'
+		printError(usage(commandline.fmtCommandName))
+		return usageExitCode
+	end 'none'
+	return formatFiles(paths, check: check)
+end 'formatCommand'
+
+// formatFiles puts every .maxon file under paths, and the Maxon code blocks of every .md file, in the one layout, and with
+// check only lists the files that are not. A file that does not parse is left alone: one found under a directory is
+// reported and skipped, since a corpus holds programs that are refused on purpose, and one named on the command line is an
+// error.
+function formatFiles(paths ast.StringList, check bool) returns ExitCode
+	var files = ast.StringList.create(0)
+	if not collectSourceFilesOf(paths, files: files) then return diagnosticsExitCode
+	var changed = 0 as Count
+	var refused = 0 as Count
+	var layoutTests = 0 as Count
+	var failed = false
+	for i in 0 upto files.count() 'files'
+		let path = files.get(i).clone()
+		let explicit = containsPath(paths, path: path)
+		let text = try File.readText(try FilePath.from(path) otherwise panic("fmt: {path} is not a path")) otherwise panic("fmt: cannot read {path}")
+		var formatted = text.clone()
+		if path.endsWith(markdownExtension) 'markdown'
+			formatted = syntax.formatMarkdown(path, text: text)
+		end 'markdown' else 'maxon'
+			if not explicit and expectsLayoutError(text) 'layoutTest'
+				layoutTests = increment(layoutTests)
+				continue 'files'
+			end 'layoutTest'
+			var errs = diag.ErrorList.create(0)
+			match syntax.formatSource(path, text: text) 'result'
+				formatted(done) then formatted = done.clone()
+				refused(errors) then errs = errors.clone()
+			end 'result'
+			if errs.count() > 0 'refusal'
+				refused = increment(refused)
+				if explicit 'named'
+					failed = true
+					_ = report(errs)
+				end 'named' else 'found'
+					print("skipped  {errs.get(0).format()}\n")
+				end 'found'
+				continue 'files'
+			end 'refusal'
+		end 'maxon'
+		if formatted == text then continue 'files'
+		changed = increment(changed)
+		if check 'listed'
+			print("not formatted  {path}\n")
+			continue 'files'
+		end 'listed'
+		ast.writeOutputText(path, content: formatted)
+		print("formatted  {path}\n")
+	end 'files'
+	var verb = "formatted"
+	if check then verb = "not formatted"
+	print("{changed} files {verb}, {refused} left alone because they do not parse, {layoutTests} skipped because they test the layout rules\n")
+	if failed or (check and changed > 0) then return diagnosticsExitCode
+	return 0
+end 'formatFiles'

@@ -1,0 +1,49 @@
+// A root writes each record to every sink whose own level admits it, each in its own format: here text on standard output
+// from INFO and JSON to a writer of the program's own from DEBUG, which the sink owns and calls under its lock. A level group
+// takes the most specific override of its dotted name. end gives the writer back to its finish and counts the sinks it ended,
+// the console not among them: a logger of the ended root still writes to standard output, and what it sends the writer's sink
+// is dropped and counted.
+//> level=INFO msg=started
+//> level=DEBUG msg="pool grew" size=4
+//> kept:
+//> {"level":"DEBUG","msg":"detail"}
+//> {"level":"INFO","msg":"started"}
+//> {"level":"DEBUG","msg":"pool grew","size":4}
+//> ended: 1
+//> level=WARN msg=late
+//> dropped: 1
+type Kept implements LogWriter
+	var kept as ByteArray
+
+	static function create() returns Kept
+		return Kept{kept: ByteArray.create(0)}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.kept.append(bytes.clone())
+	end 'write'
+
+	function finish(consumes self)
+		print("kept:\n{String.from(self.kept)}")
+	end 'finish'
+end 'Kept'
+
+function main() returns ExitCode
+	let plain = LogOptions.create(addTime: false, addSource: false)
+	var root = LogRoot.create()
+	try root.addConsole("console", format: LogFormat.text(plain.clone())) otherwise panic("step 1 failed")
+	try root.addWriter("kept", writer: Kept.create(), level: LogLevel.debug, format: LogFormat.json(plain)) otherwise panic("step 2 failed")
+	try root.setGroupLevel("console", group: "db", level: LogLevel.debug) otherwise panic("step 3 failed")
+	try root.setGroupLevel("console", group: "db.pool.idle", level: LogLevel.error) otherwise panic("step 4 failed")
+	let log = root.logger()
+	let pool = root.logger(group: "db.pool")
+	log.debug("detail")
+	log.info("started")
+	pool.debug("pool grew", attrs: [LogAttr.count("size", value: 4)])
+	pool.trace("below every sink")
+	let ended = try root.end() otherwise panic("step 5 failed")
+	print("ended: {ended}\n")
+	log.warn("late")
+	print("dropped: {log.droppedRecords()}\n")
+	return 0
+end 'main'

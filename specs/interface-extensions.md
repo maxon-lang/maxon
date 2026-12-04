@@ -115,7 +115,7 @@ end 'IntList'
 
 function main() returns ExitCode
 	let list = IntList.create(5)
-	return list.count()
+	return try list.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -134,7 +134,7 @@ end 'Summable'
 
 extension Summable
 	function doubled() returns Integer
-		return self.value() * 2
+		return try self.value() * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Summable'
 
@@ -152,7 +152,7 @@ end 'Number'
 
 function main() returns ExitCode
 	let num = Number.create(21)
-	return num.doubled()
+	return try num.doubled() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -171,12 +171,13 @@ end 'Valued'
 
 extension Valued
 	function valPlusTen() returns Integer
-		return self.val() + 10
+		return try self.val() + 10 otherwise panic("out of range")
 	end 'valPlusTen'
 end 'Valued'
 
 type TypeA implements Valued
 	let a as Integer
+
 	function val() returns Integer
 		return a
 	end 'val'
@@ -188,8 +189,9 @@ end 'TypeA'
 
 type TypeB implements Valued
 	var b as Integer
+
 	function val() returns Integer
-		return b * 2
+		return try b * 2 otherwise panic("out of range")
 	end 'val'
 
 	static function create(b Integer) returns Self
@@ -200,7 +202,7 @@ end 'TypeB'
 function main() returns ExitCode
 	let ta = TypeA.create(5)
 	let tb = TypeB.create(10)
-	return ta.valPlusTen() + tb.valPlusTen()
+	return try ta.valPlusTen() + tb.valPlusTen() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -219,7 +221,7 @@ end 'Scalable'
 
 extension Scalable
 	function scale(factor Integer) returns Integer
-		return self.base() * factor
+		return try self.base() * factor otherwise panic("out of range")
 	end 'scale'
 end 'Scalable'
 
@@ -237,7 +239,7 @@ end 'Amount'
 
 function main() returns ExitCode
 	let a = Amount.create(7)
-	return a.scale(6)
+	return try a.scale(6) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -290,7 +292,7 @@ end 'Coord'
 function main() returns ExitCode
 	let c = Coord.create(10, cy: 32)
 	let p = c.asSimple()
-	return p.x + p.y
+	return try p.x + p.y otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -304,15 +306,13 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let nums = [1, 2, 3, 4, 5]
-	let doubled = nums.map(function(x Integer) gives x * 2)
-
+	let doubled = nums.map(function(x Integer) gives try x * 2 otherwise panic("out of range"))
 	var sum = 0 as Integer
 	for n in doubled 'loop'
-		sum = sum + n
+		sum = try sum + n otherwise panic("out of range")
 	end 'loop'
-
 	// 2 + 4 + 6 + 8 + 10 = 30
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -326,15 +326,13 @@ typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let s = Set from [10, 20, 30]
-	let mapped = s.map(function(x Integer) gives x + 1)
-
+	let mapped = s.map(function(x Integer) gives try x + 1 otherwise panic("out of range"))
 	var sum = 0 as Integer
 	for n in mapped 'loop'
-		sum = sum + n
+		sum = try sum + n otherwise panic("out of range")
 	end 'loop'
-
 	// 11 + 21 + 31 = 63 (order may vary but sum is same)
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -345,14 +343,12 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let m = ["a": 1, "b": 2, "c": 3]
-
 	var sum = 0 as FullRangeInt
 	for pair in m 'loop'
-		sum = sum + pair.1 * 10
+		sum = try sum + pair.1 * 10 otherwise panic("out of range")
 	end 'loop'
-
 	// 10 + 20 + 30 = 60
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -363,15 +359,13 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let m = ["a": 1, "b": 2, "c": 3]
-	let mapped = m.map(function(p) gives p)
-
+	let mapped = m.map(function(p) gives p.clone())
 	var sum = 0 as FullRangeInt
 	for pair in mapped 'loop'
-		sum = sum + pair.1
+		sum = try sum + pair.1 otherwise panic("out of range")
 	end 'loop'
-
 	// 1 + 2 + 3 = 6
-	return sum
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -398,7 +392,7 @@ end 'Tagger'
 extension Tagger
 	function bump() returns Integer
 		let one = 1 as Integer
-		let inc = function(x Integer) gives x + one
+		let inc = function(x Integer) gives try x + one otherwise panic("out of range")
 		return inc(tag())
 	end 'bump'
 end 'Tagger'
@@ -407,6 +401,7 @@ type Three implements Tagger
 	static function make() returns Self
 		return Self{}
 	end 'make'
+
 	function tag() returns Integer
 		return 3
 	end 'tag'
@@ -448,7 +443,7 @@ end 'Tagger'
 
 extension Tagger
 	function callTag() returns Integer
-		let inner = function() gives tag() * 2
+		let inner = function() gives try tag() * 2 otherwise panic("out of range")
 		return inner()
 	end 'callTag'
 end 'Tagger'
@@ -457,6 +452,7 @@ type Three implements Tagger
 	static function make() returns Self
 		return Self{}
 	end 'make'
+
 	function tag() returns Integer
 		return 3
 	end 'tag'
@@ -466,6 +462,7 @@ type Seven implements Tagger
 	static function make() returns Self
 		return Self{}
 	end 'make'
+
 	function tag() returns Integer
 		return 7
 	end 'tag'
@@ -474,8 +471,8 @@ end 'Seven'
 function main() returns ExitCode
 	let a = Three.make()
 	let b = Seven.make()
-	let sum = a.callTag() + b.callTag()
-	return sum
+	let sum = try a.callTag() + b.callTag() otherwise panic("out of range")
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -485,6 +482,7 @@ end 'main'
 ### An extension NO type implements leaks nothing into file scope
 
 <!-- test: error.an-unconformed-extension-does-not-leak-its-associated-type-names -->
+<!-- positions: moved -->
 ⛔⛔ **AN `extension <Interface>` WHOSE INTERFACE NO TYPE IMPLEMENTS MUST NOT MAKE THAT INTERFACE'S
 ASSOCIATED-TYPE NAMES SPELLABLE AT FILE SCOPE.** `Parser.readExtensionHeader` installs the
 extended declaration's parameter names in `enclosingTypeParams` so `readWhereClause` can resolve a
@@ -519,7 +517,6 @@ extension Seq
 end 'Seq'
 
 function f(x Element) returns Num
-	_ = x
 	return 1
 end 'f'
 
@@ -532,6 +529,8 @@ error E3011: <fragment>:14:14: Unknown type 'Element'
 ```
 
 <!-- test: error.an-unconformed-extension-leak-is-not-a-compiler-panic -->
+<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (README, Where it differs from Maxon: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
+<!-- positions: moved -->
 The deeper half of the case above: `f` returns a GENERIC INSTANCE, which is what routes its call through
 `SemanticCheck.checkTypeParameterArgs` — the pass that asks `opaqueTypeParamPosition` for an opaque
 formal's position in the declaring type's `uses` list, and a leaked name would PANIC the compiler there.
@@ -565,7 +564,6 @@ extension Seq
 end 'Seq'
 
 function f(x Element) returns BoxN
-	_ = x
 	return BoxN.of(7)
 end 'f'
 
@@ -580,6 +578,7 @@ error E3011: <fragment>:28:14: Unknown type 'Element'
 ### The ORDER of an `implements` clause does not decide which extensions arrive
 
 <!-- test: conformance-clause-order-does-not-change-extensions -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ⭐⭐ **`implements Tagged with Integer, Held with Integer` AND `implements Held with Integer, Tagged
 with Integer` ARE THE SAME CLAUSE, so they must publish the same extension methods.** The
 declaration sweep is what decides which types an `extension <Interface>` lands on, and the sweep alone
@@ -653,6 +652,7 @@ end 'main'
 ```
 
 <!-- test: conformance-clause-order-reaches-an-enum-too -->
+<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (README, Where it differs from Maxon: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ⭐ **THE SAME CLAUSE, ON THE OTHER DECLARATION KIND.** An `enum` records no `with` bindings — it has no
 conditional extension to evaluate — but a LOST NAME is the same loss, and on an error enum the name that
 gets lost is the one `throws Error` is narrowed against (`EnumLayout.conformsTo`). `Slow` writes
@@ -696,7 +696,7 @@ type Point implements Digest
 	end 'digest'
 end 'Point'
 
-type Box uses T where T is Digest
+type Box uses T where T implements Digest
 	export var item as T
 
 	static function create(item T) returns Self
@@ -785,7 +785,7 @@ end 'Both'
 
 extension Forward
 	function back() returns Integer
-		return 0 - self.step()
+		return try 0 - self.step() otherwise panic("out of range")
 	end 'back'
 end 'Forward'
 
@@ -824,21 +824,17 @@ function main() returns ExitCode
 	let m = ["a": 1, "b": 2]
 	let s = Set from [1, 2]
 	var total = 0 as Count
-
-	for (_, p) in m.withIterator() 'eachPair'
-		total = total + p.1
+	for (_, p) in m.enumerated() 'eachPair'
+		total = try total + p.1 otherwise panic("out of range")
 	end 'eachPair'
-
-	for (_, x) in s.withIterator() 'eachElement'
-		total = total + x
+	for (_, x) in s.enumerated() 'eachElement'
+		total = try total + x otherwise panic("out of range")
 	end 'eachElement'
-
-	let pairs = m.map(function(p) gives p)
+	let pairs = m.map(function(p) gives p.clone())
 	let kept = m.filter(function(p) gives p.1 == 2)
-	let doubled = s.map(function(x) gives x + x)
+	let doubled = s.map(function(x) gives try x + x otherwise panic("out of range"))
 	let big = s.filter(function(x) gives x == 2)
-
-	return (total + pairs.count() + kept.count() + doubled.count() + big.count()) as ExitCode
+	return try (total + pairs.count() + kept.count() + doubled.count() + big.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -866,8 +862,8 @@ public type BagIter uses E, F implements Iterator with Int
 		return i
 	end 'current'
 
-	public function advance() throws IterationError
-		i = i - 1
+	public function advance(mutates self) throws IterationError
+		i = try i - 1 otherwise panic("out of range")
 		if i <= 0 'exhausted'
 			throw IterationError.exhausted
 		end 'exhausted'
@@ -917,8 +913,8 @@ type BagIter uses E implements Iterator with Int
 		return i
 	end 'current'
 
-	function advance() throws IterationError
-		i = i - 1
+	function advance(mutates self) throws IterationError
+		i = try i - 1 otherwise panic("out of range")
 		if i <= 0 'exhausted'
 			throw IterationError.exhausted
 		end 'exhausted'
@@ -940,7 +936,7 @@ type Bag uses Element implements Iterable with (Int, BIter)
 	function walk() returns Int
 		var total = 0 as Int
 		for x in self 'loop'
-			total = total + x
+			total = try total + x otherwise panic("out of range")
 		end 'loop'
 		return total
 	end 'walk'
@@ -949,9 +945,9 @@ end 'Bag'
 typealias IntBag = Bag with Int
 
 function main() returns ExitCode
-	let doubled = [1, 2, 3].map(function(x) gives x + x)
+	let doubled = [1, 2, 3].map(function(x) gives try x + x otherwise panic("out of range"))
 	let b = IntBag.create()
-	return (doubled.count() as Int + b.walk()) as ExitCode
+	return try (doubled.count() as Int + b.walk()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -959,6 +955,7 @@ end 'main'
 ```
 
 <!-- test: error.another-file-naming-a-file-private-cursor-is-still-refused -->
+<!-- positions: moved -->
 ```maxon
 // --- file: lib/lib.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -974,8 +971,8 @@ type BagIter implements Iterator with Integer
 		return i
 	end 'current'
 
-	function advance() throws IterationError
-		i = i - 1
+	function advance(mutates self) throws IterationError
+		i = try i - 1 otherwise panic("out of range")
 		if i <= 0 'exhausted'
 			throw IterationError.exhausted
 		end 'exhausted'
@@ -995,11 +992,9 @@ type Bag implements Iterable with (Integer, BagIter)
 
 	function walk() returns Integer
 		var total = 0 as Integer
-
 		for x in self 'loop'
-			total = total + x
+			total = try total + x otherwise panic("out of range")
 		end 'loop'
-
 		return total
 	end 'walk'
 end 'Bag'
@@ -1012,7 +1007,7 @@ end 'bagTotal'
 function main() returns ExitCode
 	let doubled = [1, 2, 3].map(function(x) gives x + x)
 	let c = BagIter.create()
-	return (doubled.count() as Integer + bagTotal() + c.current()) as ExitCode
+	return (doubled.count() as lib.Integer + lib.bagTotal() + c.current()) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
@@ -1052,7 +1047,7 @@ end 'Bag'
 
 function main() returns ExitCode
 	let b = Bag.make()
-	return b.has() + b.only()
+	return try b.has() + b.only() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1060,6 +1055,7 @@ end 'main'
 ```
 
 <!-- test: interface-extensions.a-member-the-compiler-supplies-to-a-conformer-is-the-compilers-at-every-door -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
 The same boundary for a member the compiler supplies. The compiler gives every `type` a `clone`, so `extension
 Iterable`'s `clone` is a default `Bag` never takes: the direct call and the call inside a generic body that
 holds `Bag` as an `Iterable` both reach the compiler's copy, and the extension's body is never run.
@@ -1083,17 +1079,15 @@ extension Iterable
 	end 'clone'
 end 'Iterable'
 
-function copyThroughIterable(value T) uses T returns T where T is Iterable
+function copyThroughIterable(value T) uses T returns T where T implements Iterable
 	return value.clone()
 end 'copyThroughIterable'
 
 function sum(bag Bag) returns RangeBound
 	var total = 0 as RangeBound
-
 	for n in bag 'loop'
 		total = total + n
 	end 'loop'
-
 	return total
 end 'sum'
 
@@ -1101,7 +1095,6 @@ function main() returns ExitCode
 	let bag = Bag.create(3)
 	let direct = bag.clone()
 	let generic = copyThroughIterable(bag)
-
 	print("{sum(direct)} {sum(generic)}\n")
 	return 0
 end 'main'
@@ -1114,6 +1107,7 @@ end 'main'
 ```
 
 <!-- test: interface-extensions.a-conformer-the-compiler-supplies-no-member-to-takes-the-default-at-every-door -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
 The control: `Plain` has no `hash` of its own and the compiler supplies none, so it takes the extension's, through the
 direct call and through a generic body that holds it as the interface. Its `clone` is the compiler's, so the extension's
 `clone` is not run.
@@ -1145,14 +1139,13 @@ type Plain implements Keyed
 	end 'key'
 end 'Plain'
 
-function digestKeyed(value T) uses T returns HashValue where T is Keyed
+function digestKeyed(value T) uses T returns HashValue where T implements Keyed
 	return value.hash()
 end 'digestKeyed'
 
 function main() returns ExitCode
 	let plain = Plain.create()
 	let copy = plain.clone()
-
 	print("{plain.hash()} {digestKeyed(plain)} {copy.key()}\n")
 	return 0
 end 'main'
@@ -1198,18 +1191,16 @@ end 'Color'
 
 typealias Seen = Map with (Color, Score)
 
-function digest(value T) uses T returns HashValue where T is Hashable
+function digest(value T) uses T returns HashValue where T implements Hashable
 	return value.hash()
 end 'digest'
 
 function main() returns ExitCode
-	let seen = Seen.create()
+	var seen = Seen.create()
 	seen.upsert(Color.red, value: 1)
 	seen.upsert(Color.green, value: 2)
-
 	let sameHash = digest(Color.red) == digest(Color.green)
 	let sameColor = Color.red.equals(Color.green)
-
 	print("{seen.count()} {sameHash} {sameColor}\n")
 	return 0
 end 'main'
@@ -1222,6 +1213,7 @@ end 'main'
 ```
 
 <!-- test: interface-extensions.a-conformers-own-clone-beats-the-compilers-and-the-extensions -->
+<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (README, Where it differs from Maxon: maxon's Cloneable) -->
 A `clone` the type declares itself is neither the compiler's nor the extension's: it wins at every door, whether it is
 written in the type's body or in an `extension Bag implements Cloneable` of the same layer.
 ```maxon
@@ -1268,7 +1260,7 @@ extension Iterable
 	end 'clone'
 end 'Iterable'
 
-function copyThroughIterable(value T) uses T returns T where T is Iterable
+function copyThroughIterable(value T) uses T returns T where T implements Iterable
 	return value.clone()
 end 'copyThroughIterable'
 
@@ -1279,7 +1271,6 @@ function main() returns ExitCode
 	let sackCopy = copyThroughIterable(sack)
 	let bagDirect = bag.clone()
 	let sackDirect = sack.clone()
-
 	print("{bagCopy.finish} {sackCopy.finish} {bagDirect.finish} {sackDirect.finish}\n")
 	return 0
 end 'main'

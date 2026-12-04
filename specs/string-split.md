@@ -246,11 +246,9 @@ A delimiter longer than the string cannot occur in it: the answer is the string,
 function main() returns ExitCode
 	let parts = "ab".split("abcdef")
 	print("{parts.count()}\n")
-
 	for p in parts 'loop'
 		print("{p}\n")
 	end 'loop'
-
 	return 0
 end 'main'
 ```

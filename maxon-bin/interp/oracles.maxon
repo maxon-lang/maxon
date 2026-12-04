@@ -1,0 +1,302 @@
+// The oracles of backpressure, checked on every run that sends messages: what the rules of runtime/service.maxon promise, which
+// the interpreter's model of them must keep under every schedule. A failure is the model's or the runtime's design's, never
+// the program's, so the run that finds one ends in an internal error naming the oracle and the seed of its schedule.
+//
+// - exactly once: every message whose send succeeded is handled once, or dropped once by a shedding policy's mark or by the
+//   stop at once of its service; a send that fails, fails only "stopped", or "busy" where its policy refuses it; and every
+//   reply a sender keeps is answered once, with what its handler gave, or busy, or serviceStopped;
+// - sender order: the messages of one sender to one service are handled in the order they were sent;
+// - progress: the run never stops with only backpressure holding it, every live service muted and every task parked at a send;
+// - queue bound: a service's queue stays within the bound the header of runtime/service.maxon states for the shape of its
+//   senders and receivers, where it states one.
+//
+// A sender is a service, for the messages of all its handlers, or a thread that runs no message (a task), as senderTag
+// encodes them.
+let oracleOnce = "exactly once"
+
+let oracleOrder = "sender order"
+
+let oracleProgress = "progress"
+
+let oracleBound = "queue bound"
+
+// Deliveries are the messages sent, by pair of sender and receiver, from 1, 0 being no pair: how many were sent and how many
+// of them have been handled, in order, and the most that one behaviour of the sender sent on the pair.
+type Deliveries
+	var sender as project.CountList
+	var receiver as project.CountList
+	var sent as project.CountList
+	var handled as project.CountList
+	// by is the behaviour that sent the pair's last message, 0 for a task's, and run how many in a row it sent.
+	var by as project.CountList
+	var run as project.CountList
+	var most as project.CountList
+
+	static function new() returns Deliveries
+		var d = Deliveries{sender: project.CountList.create(0), receiver: project.CountList.create(0), sent: project.CountList.create(0), handled: project.CountList.create(0), by: project.CountList.create(0), run: project.CountList.create(0), most: project.CountList.create(0)}
+		d.sender.push(0)
+		d.receiver.push(0)
+		d.sent.push(0)
+		d.handled.push(0)
+		d.by.push(0)
+		d.run.push(0)
+		d.most.push(0)
+		return d
+	end 'new'
+
+	// pairOf is the pair of a sender and a receiver, made at its first message.
+	function pairOf(mutates self, from Count, to Count) returns Count
+		for i in 1 upto sender.count() 'pairs'
+			if sender.get(i) == from and (try receiver.get(i) otherwise panic("receiver: index out of range")) == to then return i
+		end 'pairs'
+		sender.push(from)
+		receiver.push(to)
+		sent.push(0)
+		handled.push(0)
+		by.push(0)
+		run.push(0)
+		most.push(0)
+		return sender.count() - 1
+	end 'pairOf'
+
+	// send counts a message of a pair that behaviour from sent, 0 for a task, and gives its place among the pair's messages,
+	// from 1.
+	function send(mutates self, pair Count, from Count) returns Count
+		try sent.set(pair, value: try (try sent.get(pair) otherwise panic("sent: index out of range")) + 1 otherwise panic("interp: more messages than a word")) otherwise panic("sent: index out of range")
+		if from != 0 and from == (try by.get(pair) otherwise panic("by: index out of range")) 'again'
+			try run.set(pair, value: try (try run.get(pair) otherwise panic("run: index out of range")) + 1 otherwise panic("interp: more messages than a word")) otherwise panic("run: index out of range")
+		end 'again' else 'first'
+			try by.set(pair, value: from) otherwise panic("by: index out of range")
+			try run.set(pair, value: 1) otherwise panic("run: index out of range")
+		end 'first'
+		if (try run.get(pair) otherwise panic("run: index out of range")) > (try most.get(pair) otherwise panic("most: index out of range")) then try most.set(pair, value: try run.get(pair) otherwise panic("run: index out of range")) otherwise panic("most: index out of range")
+		return try sent.get(pair) otherwise panic("sent: index out of range")
+	end 'send'
+
+	// sendsPerHandler is the most messages one behaviour of a sender sent to a receiver, 0 where it sent none.
+	function sendsPerHandler(from Count, to Count) returns Count
+		for i in 1 upto sender.count() 'pairs'
+			if sender.get(i) == from and (try receiver.get(i) otherwise panic("receiver: index out of range")) == to then return try most.get(i) otherwise panic("most: index out of range")
+		end 'pairs'
+		return 0
+	end 'sendsPerHandler'
+
+	// handle counts the message of a pair at place seq as it is handled, and gives whether it came in its turn: the one after
+	// the last the pair had handled.
+	function handle(mutates self, pair Count, seq Count) returns bool
+		let inTurn = seq == (try (try handled.get(pair) otherwise panic("handled: index out of range")) + 1 otherwise panic("interp: more messages than a word"))
+		try handled.set(pair, value: seq) otherwise panic("handled: index out of range")
+		return inTurn
+	end 'handle'
+
+	// sendersOf are the senders that sent to a receiver, in the order they first did.
+	function sendersOf(to Count) returns project.CountList
+		var out = project.CountList.create(0)
+		for i in 1 upto receiver.count() 'pairs'
+			if receiver.get(i) == to then out.push(try sender.get(i) otherwise panic("sender: index out of range"))
+		end 'pairs'
+		return out
+	end 'sendersOf'
+
+	// receiversOf are the receivers a sender sent to, in the order it first did.
+	function receiversOf(from Count) returns project.CountList
+		var out = project.CountList.create(0)
+		for i in 1 upto sender.count() 'pairs'
+			if sender.get(i) == from then out.push(try receiver.get(i) otherwise panic("receiver: index out of range"))
+		end 'pairs'
+		return out
+	end 'receiversOf'
+
+	function handledAt(at Count) returns borrowed Count
+		return try handled.get(at) otherwise panic("Deliveries.handled: an index past the end")
+	end 'handledAt'
+
+	function receiverAt(at Count) returns borrowed Count
+		return try receiver.get(at) otherwise panic("Deliveries.receiver: an index past the end")
+	end 'receiverAt'
+
+	function senderAt(at Count) returns borrowed Count
+		return try sender.get(at) otherwise panic("Deliveries.sender: an index past the end")
+	end 'senderAt'
+end 'Deliveries'
+
+function isTaskSender(key Count) returns bool
+	return key mod senderTag == 1
+end 'isTaskSender'
+
+function serviceSender(svc Count) returns Count
+	return try svc * senderTag otherwise panic("interp: an object past a word")
+end 'serviceSender'
+
+function taskSender(t Count) returns Count
+	return try t * senderTag + 1 otherwise panic("interp: a thread past a word")
+end 'taskSender'
+
+// queueBound is the bound in messages that runtime/service.maxon states for the queue of a service, for the senders and
+// receivers it had, with turn for its turnBehaviours, where it states one: the bound of its sent messages, which follows,
+// plus the posted messages outstanding on it (postedOutstanding). A service that sends to none and that only tasks send to
+// holds at most the larger of a turn and its tasks, plus one per task: a task let go has every message it sent before
+// started, so it holds at most its last one queued and its next one parked; a relay that one task sends to and that sends
+// to one other service, a turn and 2; and the consumer that only such a relay sends to, two turns and 4, where each handler
+// of the relay sends it one message. The header counts a service's messages from its first slowed send to its mute, which
+// is a whole handler's, so a relay whose handler sends more passes its consumer more per mute, and that shape states no
+// number.
+function queueBound(d Deliveries, svc Count, turn Count) returns Option with Count
+	let senders = d.sendersOf(svc)
+	let receivers = d.receiversOf(serviceSender(svc))
+	let posted = postedOutstanding()
+	if receivers.count() == 0 and onlyTasks(senders) 'leaf'
+		let tasks = senders.count()
+		let parked = tasks if tasks > turn else turn
+		return Option.some(try parked + tasks + posted otherwise panic("interp: a bound past a word"))
+	end 'leaf'
+	if isRelay(d, svc: svc) 'relay'
+		return Option.some(try turn + 2 + posted otherwise panic("interp: a bound past a word"))
+	end 'relay'
+	if receivers.count() == 0 and senders.count() == 1 and not isTaskSender(senders.get(0)) and isRelay(d, svc: senders.get(0) / senderTag) and d.sendsPerHandler(senders.get(0), to: svc) <= 1 'consumer'
+		return Option.some(try 2 * turn + 4 + posted otherwise panic("interp: a bound past a word"))
+	end 'consumer'
+	return Option.none
+end 'queueBound'
+
+// postedOutstanding is the term of a bound for the posted messages queued on a service and not started, which a timer, a
+// readiness or a watch of a stop each hold at most one of: none here, since the most a slowed send finds queued is read from
+// the gate, which counts sent messages alone (entryServiceReserve).
+function postedOutstanding() returns Count
+	return 0
+end 'postedOutstanding'
+
+// isRelay is whether one task alone sends to a service, which sends to one other service alone.
+function isRelay(d Deliveries, svc Count) returns bool
+	let senders = d.sendersOf(svc)
+	let receivers = d.receiversOf(serviceSender(svc))
+	return senders.count() == 1 and isTaskSender(senders.get(0)) and receivers.count() == 1 and receivers.get(0) != svc
+end 'isRelay'
+
+function onlyTasks(senders project.CountList) returns bool
+	for i in 0 upto senders.count() 'senders'
+		if not isTaskSender(senders.get(i)) then return false
+	end 'senders'
+	return true
+end 'onlyTasks'
+
+// oracleFails records that an oracle failed, with what it found.
+function oracleFails(mutates vm Vm, oracle String, found String)
+	vm.oracleFailures.push("the {oracle} oracle failed: {found}")
+end 'oracleFails'
+
+// senderText names a sender for a report.
+function senderText(vm Vm, key Count) returns String
+	if isTaskSender(key) then return "the task {describeThread(vm, t: key / senderTag)}"
+	return objectText(vm, o: key / senderTag)
+end 'senderText'
+
+// noteReserved remembers the service a send of the thread that runs took a place in, whose message the thread's next
+// behaviour is.
+function noteReserved(mutates vm Vm, receiver Count)
+	vm.threadAt(vm.cur).sendTo = receiver
+end 'noteReserved'
+
+// noteMessage tags behaviour b, which the thread that runs schedules, as the message of the send it took a place for, if b is
+// that service's.
+function noteMessage(mutates vm Vm, b Count, svc Count)
+	let to = exchange(vm.threadAt(vm.cur).sendTo, value: 0)
+	if to == 0 or svc != to then return
+	var from = taskSender(vm.cur)
+	let svc = messageOf(vm, t: vm.cur)
+	if svc != 0 then from = serviceSender(svc)
+	let pair = vm.deliveries.pairOf(from, to: to)
+	try vm.behaviours.pair.set(b, value: pair) otherwise panic("Behaviours.pair: an index past the end")
+	try vm.behaviours.pairSeq.set(b, value: vm.deliveries.send(pair, from: (try vm.threads.get(vm.cur) otherwise panic("Vm.threads: an index past the end")).behaviour)) otherwise panic("Behaviours.pairSeq: an index past the end")
+end 'noteMessage'
+
+// noteHandled counts the message that behaviour b is as its handler starts: handled once, and in its sender's order.
+function noteHandled(mutates vm Vm, b Count)
+	noteDelivered(vm, b: b, verb: "handled")
+end 'noteHandled'
+
+// noteShed counts the message that behaviour b is as a shedding policy's mark drops it, which is its one delivery: dropped
+// once, and in its sender's order as its handler would have run.
+function noteShed(mutates vm Vm, b Count)
+	noteDelivered(vm, b: b, verb: "dropped")
+end 'noteShed'
+
+// noteStopped counts the message that behaviour b is as it starts on a service that was stopped at once, which drops it: its
+// one delivery, failed "stopped".
+function noteStopped(mutates vm Vm, b Count)
+	noteDelivered(vm, b: b, verb: "dropped at a stop")
+end 'noteStopped'
+
+function noteDelivered(mutates vm Vm, b Count, verb String)
+	let pair = vm.behaviours.pairAt(b)
+	if pair == 0 then return
+	let handledValue = try vm.behaviours.handledAt(b) + 1 otherwise panic("interp: a count past a word")
+	try vm.behaviours.handled.set(b, value: handledValue) otherwise panic("Behaviours.handled: an index past the end")
+	let what = "message {vm.behaviours.pairSeqAt(b)} of {senderText(vm, key: vm.deliveries.senderAt(pair))} to {objectText(vm, o: vm.deliveries.receiverAt(pair))} (behaviour #{vm.behaviours.seqAt(b)})"
+	if vm.behaviours.handledAt(b) > 1 'again'
+		oracleFails(vm, oracle: oracleOnce, found: "{what} is {verb} after it was handled or dropped")
+		return
+	end 'again'
+	let last = vm.deliveries.handledAt(pair)
+	if not vm.deliveries.handle(pair, seq: vm.behaviours.pairSeqAt(b)) 'order'
+		oracleFails(vm, oracle: oracleOrder, found: "{what} is {verb} after message {last} of that sender")
+	end 'order'
+end 'noteDelivered'
+
+// checkEnded checks a run that has ended with nothing left to run: every message is handled, and every queue stayed within
+// its bound.
+function checkEnded(mutates vm Vm)
+	for row in 1 upto vm.promises.thread.count() 'replies'
+		if vm.promises.threadAt(row) == 0 and vm.promises.watchAt(row) == 0 and not vm.promises.finishedAt(row) 'unanswered'
+			oracleFails(vm, oracle: oracleOnce, found: "a reply (promise row {row}) was never answered")
+		end 'unanswered'
+	end 'replies'
+	for b in 1 upto vm.behaviours.pair.count() 'behaviours'
+		let pair = vm.behaviours.pairAt(b)
+		if pair != 0 and vm.behaviours.handledAt(b) == 0 'lost'
+			oracleFails(vm, oracle: oracleOnce, found: "message {vm.behaviours.pairSeqAt(b)} of {senderText(vm, key: vm.deliveries.senderAt(pair))} to {objectText(vm, o: vm.deliveries.receiverAt(pair))} (behaviour #{vm.behaviours.seqAt(b)}) was never handled")
+		end 'lost'
+	end 'behaviours'
+	var seen = project.CountList.create(0)
+	for i in 1 upto vm.deliveries.receiver.count() 'pairs'
+		let svc = vm.deliveries.receiverAt(i)
+		if seen.contains(svc) then continue 'pairs'
+		seen.push(svc)
+		// A pending word holds one message at most, whose behaviour its sends queue without being slowed.
+		var words = vm.h.sharedAt(vm.h.oDataAt(svc)).pending.count()
+		if vm.h.sharedAt(vm.h.oDataAt(svc)).sheds 'horizon'
+			words = try words - 1 otherwise panic("interp: a service that sheds without its horizon")
+		end 'horizon'
+		let bound = queueBound(vm.deliveries, svc: svc, turn: vm.turnLimit)
+		if bound.isSome() 'stated'
+			let most = vm.h.sharedAt(vm.h.oDataAt(svc)).most
+			let limit = try bound.unwrap() + words otherwise panic("interp: a bound past a word")
+			if most > limit 'over'
+				oracleFails(vm, oracle: oracleBound, found: "{objectText(vm, o: svc)} held {most} messages, past the {limit} its senders and receivers allow with a turn of {vm.turnLimit}")
+			end 'over'
+		end 'stated'
+	end 'pairs'
+end 'checkEnded'
+
+// checkStalled checks a run in which nothing can go on: what holds it may not be backpressure alone, every thread that waits
+// being a task parked at a send, with behaviours muted or tasks so parked.
+function checkStalled(mutates vm Vm)
+	var held = mutedBehaviours(vm).count() > 0
+	for t in 1 upto vm.threads.count() 'threads'
+		if vm.threads.get(t).done or not vm.threads.get(t).parked then continue 'threads'
+		if not parkedAtSend(vm, t: t) then return
+		held = true
+	end 'threads'
+	if held 'stuck'
+		oracleFails(vm, oracle: oracleProgress, found: "the run stops with every service that has messages muted and every task parked at a send")
+	end 'stuck'
+end 'checkStalled'
+
+// parkedAtSend is whether thread t is a task that a send parked, listed on its receiver.
+function parkedAtSend(vm Vm, t Count) returns bool
+	let key = taskSender(t)
+	for at in 0 upto vm.h.shareds.count() 'shareds'
+		if vm.h.shareds.get(at).senders.contains(key) then return true
+	end 'shareds'
+	return false
+end 'parkedAtSend'

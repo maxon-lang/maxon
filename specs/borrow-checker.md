@@ -20,8 +20,8 @@ collection while values read from it are still in use.
 The element read by `get` stays readable after the source grows and is cleared.
 ```maxon
 function main() returns ExitCode
-	let arr = ["hello {40 + 2} world, long enough for the heap"]
-	let s = try arr.get(0) otherwise ""
+	var arr = ["hello {40 + 2} world, long enough for the heap"]
+	let s = (try arr.get(0) otherwise "").clone()
 	arr.push("world")
 	arr.clear()
 	print("{s}\n")
@@ -40,12 +40,13 @@ hello 42 world, long enough for the heap
 Using the value before mutating the source.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function main() returns ExitCode
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(42)
-	let v = try arr.get(0) otherwise 0
+	let v = arr.get(0)
 	print("{v}\n")
 	arr.push(99)
 	return 0
@@ -66,7 +67,7 @@ typealias StringArray = Array with String
 
 function main() returns ExitCode
 	let arr1 = ["hello"]
-	let arr2 = StringArray.create(0)
+	var arr2 = StringArray.create(0)
 	let s = try arr1.get(0) otherwise ""
 	arr2.push("world")
 	print("{s}\n")
@@ -86,17 +87,17 @@ Inside the `otherwise` block the get failed and `existing` was never bound; the 
 ```maxon
 typealias ByteArrayMap = Map with (String, ByteArray)
 
-function intern(lookup ByteArrayMap, name String) returns ByteArray
+function intern(mutates lookup ByteArrayMap, name String) returns ByteArray
 	let existing = try lookup.get(name) otherwise 'fresh'
 		let bytes = name.toByteArray()
-		lookup.upsert(name, value: bytes)
+		lookup.upsert(name.clone(), value: bytes.clone())
 		return bytes
 	end 'fresh'
-	return existing
+	return existing.clone()
 end 'intern'
 
 function main() returns ExitCode
-	let m = ByteArrayMap.create()
+	var m = ByteArrayMap.create()
 	let bytes = intern(m, name: "hello")
 	print("{bytes.count()}\n")
 	return 0

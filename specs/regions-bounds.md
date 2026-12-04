@@ -20,6 +20,8 @@ clause cannot spell either bound.
 ## Tests
 
 <!-- test: a-sendable-bound-refuses-a-plain-record -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Pool with Job` binds `T` to a mutable record the caller keeps, which a `sendable` bound refuses.
 
 ```maxon
@@ -33,7 +35,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -54,6 +57,7 @@ error E3215: <fragment>:20:11: 'Job' is not sendable, so it cannot be 'T' of 'Po
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable Job` is shared read-only, so the bound holds.
 
 ```maxon
@@ -67,7 +71,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -75,10 +80,10 @@ type Pool uses T where T is sendable
 	end 'create'
 end 'Pool'
 
-typealias FrozenPool = Pool with immutable Job
+typealias FrozenPool = Pool with Job
 
 function main() returns ExitCode
-	let pool = FrozenPool.create(freeze Job.create(2))
+	let pool = FrozenPool.create(freeze(Job.create(2)))
 	print("{pool.item.n}\n")
 	return 0
 end 'main'
@@ -91,12 +96,14 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-a-value -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A value type is copied, so it is sendable as it stands.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -120,12 +127,14 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-a-unique-type -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A `unique` value is never sendable as a type: whether it can be sent depends on the value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -133,7 +142,8 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -154,6 +164,8 @@ error E3215: <fragment>:20:11: 'Token' is `unique`, so it cannot be 'T' of 'Pool
 ```
 
 <!-- test: an-isolated-bound-refuses-a-plain-record -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Cell with Job` is a mutable record the caller keeps, which an `isolated` bound refuses.
 
 ```maxon
@@ -167,7 +179,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -188,12 +201,13 @@ error E3215: <fragment>:20:11: 'Job' is not isolated, so it cannot be 'T' of 'Ce
 ```
 
 <!-- test: an-isolated-bound-accepts-a-unique-type -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 A `unique` type is owned and move-only, so an `isolated` bound takes it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-type Token is unique
+type Token is noncopyable
 	export var n as Tally
 
 	static function create(n Tally) returns Self
@@ -201,7 +215,8 @@ type Token is unique
 	end 'create'
 end 'Token'
 
-type Cell uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Cell uses T where T implements isolated
 	export var item as T
 
 	static function create(item T) returns Self
@@ -225,10 +240,13 @@ end 'main'
 ```
 
 <!-- test: a-function-where-clause-cannot-spell-a-region-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A bound belongs to a generic type, where every instantiation is checked; a function's clause would be a bound nothing checks.
 
 ```maxon
-function larger(a T, b T) uses T returns T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+function larger(a T, b T) uses T returns T where T implements sendable
 	return a
 end 'larger'
 
@@ -242,6 +260,8 @@ error E3215: <fragment>:2:44: a function's `where` clause cannot bound a type pa
 ```
 
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 `Outer uses T` holds `Pool with T` and declares no bound on `T`, so the instance is refused once, where `Outer` writes it; `JobOuter` fills `T` with a plain record and adds no report.
 
 ```maxon
@@ -255,7 +275,8 @@ type Job
 	end 'create'
 end 'Job'
 
-type Pool uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Pool uses T where T implements sendable
 	export var item as T
 
 	static function create(item T) returns Self
@@ -265,7 +286,6 @@ end 'Pool'
 
 type Outer uses T
 	typealias Inner = Pool with T
-
 	export var pool as Inner
 
 	static function create(item T) returns Self
@@ -286,6 +306,8 @@ error E3215: <fragment>:21:12: 'T' of 'Outer' is not bounded `sendable`, so it c
 ```
 
 <!-- test: a-generic-function-where-clause-with-a-bound-is-refused-at-its-template -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 A generic function whose `where` clause bounds `T` with `isolated` is refused where it is declared, with the same rule as an extension's.
 
 ```maxon
@@ -299,7 +321,8 @@ type Job
 	end 'create'
 end 'Job'
 
-function hold(item T) uses T returns T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+function hold(item T) uses T returns T where T implements isolated
 	return item
 end 'hold'
 

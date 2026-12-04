@@ -66,10 +66,11 @@ this string is long enough to require heap allocation for sure and even more tex
 Arrays should be properly freed when they go out of scope.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 function use_array()
-	let arr = IntArray.create(0)
+	var arr = IntArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
@@ -125,6 +126,7 @@ extracted inner payload: the if-let block's scope-end cleanup runs for X even
 when control falls through the assignment.
 ```maxon
 typealias TypeNameId = int(0 to u64.max)
+
 typealias Integer = int(0 to 100)
 
 union MaxonType
@@ -142,10 +144,10 @@ typealias TypeMap = Map with (String, ReturnType)
 
 function dispatch(m TypeMap, key String) returns MaxonType
 	var resultType = MaxonType.integer
-	if let rt = try m.get(key) 'haveRT'
+	if let rt = try m.get(key).clone() 'haveRT'
 		resultType = match rt 'unwrap'
 			void gives MaxonType.integer
-			value(inner) gives inner
+			value(inner) gives inner.clone()
 		end 'unwrap'
 	end 'haveRT'
 	return resultType
@@ -153,14 +155,14 @@ end 'dispatch'
 
 function decode(t MaxonType) returns Integer
 	return match t 'unwrap'
-		named(id) gives id as Integer
+		named(id) gives try id as Integer otherwise panic("out of range")
 		boolean gives 1
 		integer gives 2
 	end 'unwrap'
 end 'decode'
 
 function main() returns ExitCode
-	let m = TypeMap.create()
+	var m = TypeMap.create()
 	m.upsert("a", value: ReturnType.value(MaxonType.named(42)))
 	let t = dispatch(m, key: "a")
 	return decode(t)
@@ -185,13 +187,13 @@ end 'Op'
 function applyOp(useAdd bool, addArg Op, mulArg Op) returns Integer
 	if useAdd 'branch'
 		return match addArg 'matchAdd'
-			addOp(left, right) gives left + right
-			mulOp(left, right) gives left * right
+			addOp(left, right) gives try left + right otherwise panic("out of range")
+			mulOp(left, right) gives try left * right otherwise panic("out of range")
 		end 'matchAdd'
 	end 'branch' else 'other'
 		return match mulArg 'matchMul'
-			addOp(left, right) gives left + right
-			mulOp(left, right) gives left * right
+			addOp(left, right) gives try left + right otherwise panic("out of range")
+			mulOp(left, right) gives try left * right otherwise panic("out of range")
 		end 'matchMul'
 	end 'other'
 end 'applyOp'

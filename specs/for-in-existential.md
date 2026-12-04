@@ -57,6 +57,7 @@ needs a second witness table travelling with the first, which is the wall `stdli
 ## Tests
 
 <!-- test: existential.cursor-protocol -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 ⭐ **THE WHOLE FEATURE IN ONE PROGRAM, with no generics and no `Array` anywhere.** `Seq` requires the cursor
 protocol, `Upto` conforms, and `total` takes the EXISTENTIAL. Both protocol calls are witness dispatches.
 ```maxon
@@ -64,7 +65,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq
@@ -109,6 +110,7 @@ end 'main'
 ```
 
 <!-- test: existential.cursor-protocol-inherited -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 The protocol reaches the existential through `extends`. `Counted` declares only `size()`; `current()` and
 `advance()` are `Seq`'s, and the loop finds them because the requirement list is transitive.
 ```maxon
@@ -116,7 +118,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 interface Counted extends Seq
@@ -169,6 +171,7 @@ end 'main'
 ```
 
 <!-- test: existential.generic-conformer -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 The conformer is a GENERIC type. The compiler compiles one body per generic type, so one
 `__witness_Tagged.Seq` answers for every instantiation — the existential holds a `Tagged with Integer`
 and the loop dispatches through that one table.
@@ -177,7 +180,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Tagged uses T implements Seq
@@ -225,6 +228,7 @@ end 'main'
 ```
 
 <!-- test: existential.managed-element -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 ⚠ **The element is MANAGED.** `current()` returns a `String` the conformer MINTS per call, so the value the
 loop hands the body is an owned heap record that must be released once per trip and not once more. A leak
 or a double release is a non-zero exit here, not a wrong number.
@@ -233,7 +237,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Lines
 	function current() returns String
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Lines'
 
 type Numbered implements Lines
@@ -287,7 +291,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq
@@ -302,7 +306,7 @@ type Upto implements Seq
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -313,7 +317,7 @@ end 'Upto'
 type Holder
 	export var seq as Seq
 
-	static function create(seq Seq) returns Self
+	static function create(consumes seq Seq) returns Self
 		return Self{seq: seq}
 	end 'create'
 end 'Holder'
@@ -325,24 +329,24 @@ end 'makeSeq'
 function fromCall(limit Integer) returns Integer
 	var sum = 0 as Integer
 	for item in makeSeq(limit) 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'fromCall'
 
 function fromLocal(limit Integer) returns Integer
-	let s = makeSeq(limit)
+	var s = makeSeq(limit)
 	var sum = 0 as Integer
 	for item in s 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'fromLocal'
 
-function fromField(h Holder) returns Integer
+function fromField(mutates h Holder) returns Integer
 	var sum = 0 as Integer
 	for item in h.seq 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'fromField'
@@ -350,7 +354,7 @@ end 'fromField'
 function main() returns ExitCode
 	print("{fromCall(4)}\n")
 	print("{fromLocal(4)}\n")
-	let h = Holder.create(makeSeq(4))
+	var h = Holder.create(makeSeq(4))
 	print("{fromField(h)}\n")
 	return 0
 end 'main'
@@ -371,6 +375,7 @@ cursor holds the receiver's array, so `Numbers.createIterator` counts as writing
 declares `mutable self`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntArray = Array with Integer
 
 type IntCursor
@@ -381,33 +386,33 @@ type IntCursor
 		if items.count() == 0 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{items: items, pos: 0}
+		return Self{items: items.clone(), pos: 0}
 	end 'create'
 
 	function current() returns Integer
 		return try self.items.get(self.pos as ElementIndex) otherwise 0
 	end 'current'
 
-	function advance() throws IterationError
-		if self.pos + 1 >= (self.items.count() as Integer) 'atTheLast'
+	function advance(mutates self) throws IterationError
+		if (try self.pos + 1 otherwise panic("out of range")) >= (self.items.count() as Integer) 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
-		self.pos = self.pos + 1
+		self.pos = try self.pos + 1 otherwise panic("out of range")
 	end 'advance'
 end 'IntCursor'
 
 interface Bag
-	function createIterator(mutable self) returns IntCursor throws IterationError
+	function createIterator(mutates self) returns IntCursor throws IterationError
 end 'Bag'
 
 type Numbers implements Bag
 	let items as IntArray
 
 	static function create(items IntArray) returns Self
-		return Self{items: items}
+		return Self{items: items.clone()}
 	end 'create'
 
-	function createIterator(mutable self) returns IntCursor throws IterationError
+	function createIterator(mutates self) returns IntCursor throws IterationError
 		return try IntCursor.create(self.items)
 	end 'createIterator'
 end 'Numbers'
@@ -415,19 +420,18 @@ end 'Numbers'
 function total(source Bag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let filled = IntArray.create(0)
+	var filled = IntArray.create(0)
 	filled.push(4)
 	filled.push(5)
 	filled.push(6)
 	let some = Numbers.create(filled)
 	print("{total(some)}\n")
-
 	let none = Numbers.create(IntArray.create(0))
 	print("{total(none)}\n")
 	return 0
@@ -491,6 +495,7 @@ error E2015: <fragment>:30:2: Unsupported: `for … in` over a value dispatched 
 ```
 
 <!-- test: error.ambiguous-protocol-requirement -->
+<!-- positions: moved -->
 ⚠ **THE LOOP MAY NOT SILENTLY PICK A SLOT THE WRITTEN CALL REFUSES TO PICK.** `Derived extends Base` and both
 declare a zero-argument `current()`, so the dispatch has TWO table slots and nothing to choose by — which is
 E3114 for `source.current()`. The loop resolves through the same door and gets the same answer; a first-hit
@@ -501,7 +506,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Base
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Base'
 
 interface Derived extends Base
@@ -520,7 +525,7 @@ type Upto implements Derived
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -556,7 +561,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq
@@ -571,7 +576,7 @@ type Upto implements Seq
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -590,7 +595,7 @@ type Down implements Seq
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos <= 1 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -613,7 +618,7 @@ function pick(up bool) returns Integer
 	end 'other'
 	var sum = 0 as Integer
 	for item in s 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'pick'
@@ -641,7 +646,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Seq
 	function current() returns Integer
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Seq'
 
 type Upto implements Seq
@@ -656,7 +661,7 @@ type Upto implements Seq
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -664,17 +669,17 @@ type Upto implements Seq
 	end 'advance'
 end 'Upto'
 
-type Wrap uses T where T is Seq
+type Wrap uses T where T implements Seq
 	export var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	function total() returns Integer
+	function total(mutates self) returns Integer
 		var sum = 0 as Integer
 		for v in self.item 'walk'
-			sum = sum + v
+			sum = try sum + v otherwise panic("out of range")
 		end 'walk'
 		return sum
 	end 'total'
@@ -683,7 +688,7 @@ end 'Wrap'
 typealias UptoWrap = Wrap with Upto
 
 function main() returns ExitCode
-	let w = UptoWrap.create(Upto.create(4))
+	var w = UptoWrap.create(Upto.create(4))
 	print("{w.total()}\n")
 	return 0
 end 'main'
@@ -696,6 +701,7 @@ end 'main'
 ```
 
 <!-- test: existential.managed-element-early-exits -->
+<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (README, Where it differs from Maxon) -->
 ⚠ **THE PER-TRIP RELEASE ON THE EXITS THE FALL-THROUGH CASE CANNOT REACH.** `giveTemporaryScopeLifetime`
 enumerates three ways a promoted per-trip temporary leaves — a `return`/`throw` out of the body, a `break`,
 and the loop's own `end` — and only the last is exercised by the plain managed case. Each walk here mints
@@ -706,7 +712,7 @@ typealias Integer = int(i64.min to i64.max)
 
 interface Lines
 	function current() returns String
-	function advance(mutable self) throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Lines'
 
 type Numbered implements Lines

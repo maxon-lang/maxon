@@ -1,0 +1,72 @@
+// An append of a slice made for it alone appends the slice's elements, and where the slice fails, its failure goes where
+// the try sends it with nothing appended: out of range, a start past the end, and the empty span. Every element type
+// goes the same way: bytes, words, Strings, and records, whose elements are copied one at a time; and the slice of the
+// array being appended to reads it before the append grows it.
+typealias Counts = Array with Count
+
+typealias Texts = Array with String
+
+type Pair
+	let a as Count
+	let b as String
+
+	static function of(a Count, b String) returns Pair
+		return Self{a: a, b: b.clone()}
+	end 'of'
+end 'Pair'
+
+typealias Pairs = Array with Pair
+
+function tryBytes(mutates out ByteArray, source ByteArray, start Count, until Count) returns String
+	out.append(try source.slice(start, endIndex: until).toArray() otherwise return "refused")
+	return "appended"
+end 'tryBytes'
+
+function propagated(mutates out Counts, source Counts, start Count, until Count) throws ArrayError
+	out.append(try source.slice(start, endIndex: until).toArray())
+end 'propagated'
+
+function bytesText(bytes ByteArray) returns String
+	var text = ""
+	for b in bytes 'each'
+		text = "{text} {b}"
+	end 'each'
+	return text
+end 'bytesText'
+
+function main() returns ExitCode
+	var out = ByteArray from [1]
+	let source = ByteArray from [5, 6, 7, 8]
+	print("{tryBytes(out, source: source, start: 1, until: 3)}:{bytesText(out)}\n")
+	print("{tryBytes(out, source: source, start: 2, until: 9)}:{bytesText(out)}\n")
+	print("{tryBytes(out, source: source, start: 3, until: 2)}:{bytesText(out)}\n")
+	print("{tryBytes(out, source: source, start: 4, until: 4)}:{bytesText(out)}\n")
+	var counts = Counts from [1, 2, 3]
+	try propagated(counts, source: Counts from [9, 8, 7], start: 0, until: 2) otherwise 'first'
+		print("no\n")
+	end 'first'
+	try propagated(counts, source: Counts from [9, 8, 7], start: 1, until: 5) otherwise 'second'
+		print("refused: {counts.count()}\n")
+	end 'second'
+	counts.append(try counts.slice(0, endIndex: 3).toArray() otherwise panic("in range"))
+	print("{counts.count()} {try counts.get(5) otherwise 0} {try counts.get(7) otherwise 0}\n")
+	var texts = Texts from ["a"]
+	let words = Texts from ["b", "c", "d"]
+	texts.append(try words.slice(1, endIndex: 3).toArray() otherwise panic("in range"))
+	print("{texts.count()} {try texts.get(1) otherwise ""}{try texts.get(2) otherwise ""}\n")
+	var pairs = Pairs from [Pair.of(1, b: "x")]
+	let more = Pairs from [Pair.of(2, b: "y"), Pair.of(3, b: "z")]
+	pairs.append(try more.slice(0, endIndex: 2).toArray() otherwise panic("in range"))
+	let last = try pairs.get(2) otherwise Pair.of(0, b: "")
+	print("{pairs.count()} {last.a}{last.b}\n")
+	return 0
+end 'main'
+
+//> appended: 1 6 7
+//> refused: 1 6 7
+//> refused: 1 6 7
+//> appended: 1 6 7
+//> refused: 5
+//> 8 1 3
+//> 3 cd
+//> 3 3z

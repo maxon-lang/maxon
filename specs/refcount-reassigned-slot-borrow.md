@@ -47,8 +47,8 @@ leak gate against the reciprocal over-retain.
 <!-- test: by-reference-reassign-then-read-borrow -->
 Reading a by-reference parameter, reassigning it, then using the pre-read borrow.
 ```maxon
-function swapIn(label mutable String) returns ExitCode
-	let old = label
+function swapIn(mutates label String) returns ExitCode
+	let old = label.clone()
 	label = "second label, long enough to live on the heap {40 + 2}"
 	return 1 if old.startsWith("first") else 0
 end 'swapIn'
@@ -79,12 +79,12 @@ type Outer
 	export var inner as Inner
 
 	static function create(i Inner) returns Self
-		return Self{inner: i}
+		return Self{inner: i.clone()}
 	end 'create'
 end 'Outer'
 
 function main() returns ExitCode
-	let o = Outer.create(Inner.create(6))
+	var o = Outer.create(Inner.create(6))
 	let old = o.inner
 	o.inner = Inner.create(9)
 	return old.tag
@@ -97,8 +97,8 @@ end 'main'
 <!-- test: unrelated-by-reference-reassign-keeps-borrow -->
 Loading one by-reference parameter read-only while a DIFFERENT one is reassigned stays balanced.
 ```maxon
-function swapOther(la String, lb mutable String) returns ExitCode
-	let a = la
+function swapOther(la String, mutates lb String) returns ExitCode
+	let a = la.clone()
 	lb = "replacement label, long enough to live on the heap {40 + 2}"
 	return 3 if a.startsWith("third") else 0
 end 'swapOther'
@@ -118,14 +118,14 @@ A loop that reassigns a by-reference parameter with a live borrow each iteration
 ```maxon
 typealias Int = int(0 to 1000000)
 
-function churn(label mutable String) returns Int
+function churn(mutates label String) returns Int
 	var sum = 0 as Int
 	var i = 0 as Int
 	while i < 3 'loop'
-		let old = label
+		let old = label.clone()
 		label = "label number {i + 1}, long enough to live on the heap"
 		if old.contains("number {i}") 'seen'
-			sum = sum + 1
+			sum = try sum + 1 otherwise panic("out of range")
 		end 'seen'
 		i = i + 1
 	end 'loop'

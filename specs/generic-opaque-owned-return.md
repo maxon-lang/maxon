@@ -36,6 +36,7 @@ as a borrow and letting the caller take its own reference leaks the body's — o
 the leak gate reports as exit 101 while the program still prints the right answer.
 
 <!-- test: fresh-owned-value-returned-through-an-opaque-return -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 type Holder uses Element
 	export var value as Element
@@ -76,6 +77,7 @@ statement's temporary drop is the one that frees it — a hundred times, which m
 (exit 101) and a doubled one (a poison fault) loud.
 
 <!-- test: opaque-owned-return-dropped-by-the-caller-immediately -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 type Holder uses Element
 	export var value as Element
@@ -125,18 +127,17 @@ element, and drops it when the container does.
 ```maxon
 type Container uses Element
 	typealias ElementArray = Array with Element
-
 	export var items as ElementArray
 
 	static function create() returns Self
-		return Self{ items: ElementArray.create(0) }
+		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	function push(item Element)
-		self.items.push(item)
+	function push(mutates self, item Element) where Element implements Copyable
+		self.items.push(item.clone())
 	end 'push'
 
-	function takeOne() returns Element
+	function takeOne(mutates self) returns Element
 		return try self.items.pop() otherwise panic("takeOne: empty")
 	end 'takeOne'
 end 'Container'
@@ -144,7 +145,7 @@ end 'Container'
 typealias StringContainer = Container with String
 
 function main() returns ExitCode
-	let sc = StringContainer.create()
+	var sc = StringContainer.create()
 	sc.push("alpha string long enough to force a heap allocation")
 	sc.push("beta string long enough to force a heap allocation")
 	let taken = sc.takeOne()
@@ -165,6 +166,7 @@ The ok edge carries the `+1`; the error edge carries no value at all. A hand-off
 edge either frees a register the throw zeroed or leaves the reference untaken, so both edges are run.
 
 <!-- test: opaque-owned-return-through-a-throwing-edge -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 enum MakeError
 	refused
@@ -215,6 +217,7 @@ every conformer and its `Item` is the conformer's associated type. The value it 
 the same reason it is owned in a generic type's own method.
 
 <!-- test: opaque-owned-return-from-an-interface-extension -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 interface Holder uses Item
 	function get() returns Item
@@ -267,12 +270,12 @@ missed reference a poison fault and a doubled one a leak.
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
-		return Self{value: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 
-	function get() returns Element
-		return self.value
+	function get() returns Element where Element implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Holder'
 
@@ -304,6 +307,7 @@ a held string long enough to force a heap allocationa held string long enough to
 emitted code for `Holder with Integer` is a bare move. Both provenances are exercised on it.
 
 <!-- test: trivial-instantiation-opaque-return-is-inert -->
+<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (README, Where it differs from Maxon: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -354,10 +358,10 @@ route the retirement of the synthesized `Array` will eventually send them down.
 typealias Strings = Array with String
 
 function main() returns ExitCode
-	let xs = Strings.create(0)
+	var xs = Strings.create(0)
 	xs.push("alpha string long enough to force a heap allocation")
 	xs.push("beta string long enough to force a heap allocation")
-	let ys = xs.map(function(s) gives s)
+	let ys = xs.map(function(s) gives s.clone())
 	print("{ys.count()}\n")
 	for y in ys 'loop'
 		print("{y}\n")

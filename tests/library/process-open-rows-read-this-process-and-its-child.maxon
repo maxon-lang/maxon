@@ -1,0 +1,216 @@
+// The raw rows that open a process (__Builtins.processOpen, processDetails, processClose; rt.os.processOpen, processDetails and
+// processClose) name a process by its id and keep what makes it that process, and fill a buffer with one record of what the host
+// says of it now (the processDetails and processDetail rows of maxon-bin/backend/abi.tsv): which figures are known and which were refused
+// to this user, whether the process has ended, its start time, CPU times, resident memory and the most resident and most committed
+// memory it has held, its virtual size, its owner and the path of its executable. This program opens itself, and a child of itself
+// that waits for the end of its input; a start time that is not the process's refuses the open; an id that names no process is
+// refused; and once the child has ended the details say so, and a closed word names nothing.
+// native-only
+//> own record: opened=true start=true times=true resident=true path=true owner=true
+//> own path is the executable's, the start is positive and so is its tick: true
+//> own peaks where the host keeps them: true
+//> a wrong start is refused, the right one opens, an id of no process is refused: true
+//> the child: opened=true running=true start=true times=true path=true owner is ours=true
+//> the child ended: true
+//> a closed word has no details and closes again without harm: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let parentEnvironment = 1
+
+let wordBytes = 8 as Count
+
+let byteRange = 256 as Count
+
+let firstRoom = 4096 as Count
+
+// A record's words, by their places, and the bits of its known word (the processDetails rows of maxon-bin/backend/abi.tsv).
+let knownOffset = 0 as Count
+
+let endedOffset = 16 as Count
+
+let tickOffset = 24 as Count
+
+let startOffset = 32 as Count
+
+let residentOffset = 56 as Count
+
+let peakResidentOffset = 64 as Count
+
+let ownerIdOffset = 88 as Count
+
+let pathLengthOffset = 96 as Count
+
+let ownerLengthOffset = 104 as Count
+
+let fixedBytes = 112 as Count
+
+let detailStart = 1 as Count
+
+let detailTimes = 2 as Count
+
+let detailResident = 4 as Count
+
+let detailPeakResident = 8 as Count
+
+let detailPeakCommit = 32 as Count
+
+let detailPath = 64 as Count
+
+let detailOwnerId = 128 as Count
+
+let detailOwnerText = 256 as Count
+
+// An id that no process has.
+let noProcess = 2147483644 as Count
+
+// wordAt is the word, a little-endian eight bytes, at an offset of a buffer.
+function wordAt(bytes ByteArray, offset Count) returns Count
+	var value = 0 as Count
+	for k in 0 upto wordBytes 'bytes'
+		let at = try offset + wordBytes - 1 - k otherwise panic("a word of the record is inside the buffer")
+		let byte = try bytes.get(at as ElementIndex) otherwise panic("a word of the record is inside the buffer")
+		value = try value * byteRange + (byte as Count) otherwise panic("a word of the record fits")
+	end 'bytes'
+	return value
+end 'wordAt'
+
+// details is the record of an open process, asked again with the bytes the first ask said it needs.
+function details(handle FullRangeInt) returns ByteArray
+	var room = firstRoom
+	while true 'ask'
+		var buffer = ByteArray.create(room as ElementIndex)
+		let answered = __Builtins.processDetails(handle, buffer.managed, room)
+		if answered < 0 then panic("the open process has no details")
+		let needed = answered as Count
+		if needed <= room then return buffer
+		room = needed + firstRoom
+	end 'ask'
+	return ByteArray.create(0)
+end 'details'
+
+// pathOf is the executable's path that a record holds, after its fixed words.
+function pathOf(record ByteArray) returns String
+	let text = String.from(record)
+	let length = wordAt(record, offset: pathLengthOffset)
+	let stop = try fixedBytes + length otherwise panic("a path of the record fits")
+	return text.sliceBytes(fixedBytes, endPos: stop).clone()
+end 'pathOf'
+
+// ownerTextOf is the owner's name that a record holds after the padded path, as text, empty where the host names the owner by a number.
+function ownerTextOf(record ByteArray) returns String
+	let text = String.from(record)
+	let pathLength = wordAt(record, offset: pathLengthOffset)
+	let padded = try (pathLength + wordBytes - 1) / wordBytes * wordBytes otherwise panic("a path of the record fits")
+	let start = try fixedBytes + padded otherwise panic("a path of the record fits")
+	let stop = try start + wordAt(record, offset: ownerLengthOffset) otherwise panic("an owner of the record fits")
+	return text.sliceBytes(start, endPos: stop).clone()
+end 'ownerTextOf'
+
+// ownerOf is the owner of a record as a line: its number or its text, whichever the host gives.
+function ownerOf(record ByteArray) returns String
+	if (wordAt(record, offset: knownOffset) and detailOwnerText) != 0 then return ownerTextOf(record)
+	return "{wordAt(record, offset: ownerIdOffset)}"
+end 'ownerOf'
+
+function isKnown(record ByteArray, figure Count) returns bool
+	return (wordAt(record, offset: knownOffset) and figure) != 0
+end 'isKnown'
+
+function hasOwner(record ByteArray) returns bool
+	return isKnown(record, figure: detailOwnerId) or isKnown(record, figure: detailOwnerText)
+end 'hasOwner'
+
+// keepsPeaks is whether the host gives the most resident and the most committed memory of a live process: Windows and Linux do.
+function keepsPeaks() returns bool
+	#if os(Windows)
+		return true
+	#else
+		#if os(Linux)
+			return true
+		#else
+			return false
+		#endif
+	#endif
+end 'keepsPeaks'
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// child reads its standard input to the end, which is the end of the run that the parent ends.
+function child() returns ExitCode
+	var reading = true
+	while reading 'reads'
+		if __Builtins.readStdin(65536).length() == 0 then reading = false
+	end 'reads'
+	return 0
+end 'child'
+
+// spawnStreaming starts this program as a streaming child that reads its input to the end, and gives its handle, or -1.
+function spawnStreaming() returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "child")
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawnStreaming(argv.managed, 2, empty.cstr(), 0, env.managed, parentEnvironment)
+end 'spawnStreaming'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 then return child()
+	let own = Process.id() as Count
+	let opened = __Builtins.processOpen(own, 0, 0)
+	if opened < 0 'refused'
+		print("this process cannot be opened: {opened}\n")
+		return 1
+	end 'refused'
+	let record = details(opened)
+	print("own record: opened=true start={isKnown(record, figure: detailStart)} times={isKnown(record, figure: detailTimes)} resident={isKnown(record, figure: detailResident) and wordAt(record, offset: residentOffset) > 0} path={isKnown(record, figure: detailPath)} owner={hasOwner(record)}\n")
+	let executable = try Process.executablePath() otherwise return 2
+	let samePath = pathOf(record) == executable.path
+	print("own path is the executable's, the start is positive and so is its tick: {samePath and wordAt(record, offset: startOffset) > 0 and wordAt(record, offset: tickOffset) > 0}\n")
+	let peaks = isKnown(record, figure: detailPeakResident) and isKnown(record, figure: detailPeakCommit) and wordAt(record, offset: peakResidentOffset) >= wordAt(record, offset: residentOffset)
+	print("own peaks where the host keeps them: {peaks == keepsPeaks()}\n")
+	let start = wordAt(record, offset: startOffset)
+	let later = try start + 1 otherwise panic("a start time fits")
+	let wrong = __Builtins.processOpen(own, later, 1)
+	let right = __Builtins.processOpen(own, start, 1)
+	let none = __Builtins.processOpen(noProcess, 0, 0)
+	print("a wrong start is refused, the right one opens, an id of no process is refused: {wrong == -1 and right > 0 and none == -1}\n")
+	if right > 0 then __Builtins.processClose(right)
+	let handle = spawnStreaming()
+	if handle == -1 'unstarted'
+		print("the spawn failed: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
+		return 3
+	end 'unstarted'
+	let childId = try __Builtins.subprocessGetPid(handle) as Count otherwise return 5
+	let childOpen = __Builtins.processOpen(childId, 0, 0)
+	if childOpen < 0 'childRefused'
+		print("the child cannot be opened: {childOpen}\n")
+		return 4
+	end 'childRefused'
+	let before = details(childOpen)
+	let ours = hasOwner(before) and ownerOf(before) == ownerOf(record)
+	print("the child: opened=true running={wordAt(before, offset: endedOffset) == 0} start={isKnown(before, figure: detailStart)} times={isKnown(before, figure: detailTimes)} path={isKnown(before, figure: detailPath)} owner is ours={ours}\n")
+	__Builtins.subprocessCloseStdin(handle)
+	_ = __Builtins.subprocessWaitExit(handle, 0)
+	__Builtins.subprocessReleaseHandle(handle)
+	let after = details(childOpen)
+	print("the child ended: {wordAt(after, offset: endedOffset) == 1}\n")
+	__Builtins.processClose(childOpen)
+	__Builtins.processClose(childOpen)
+	var small = ByteArray.create(wordBytes as ElementIndex)
+	let gone = __Builtins.processDetails(childOpen, small.managed, wordBytes)
+	__Builtins.processClose(opened)
+	print("a closed word has no details and closes again without harm: {gone < 0}\n")
+	return 0
+end 'main'

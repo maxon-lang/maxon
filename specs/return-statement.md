@@ -66,13 +66,12 @@ function main() returns ExitCode
 	if firstOver(5) != 1 'branchTaken'
 		return 2
 	end 'branchTaken'
-
 	if firstOver(1) != 0 'branchNotTaken'
 		return 3
 	end 'branchNotTaken'
-
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -145,7 +144,6 @@ function main() returns ExitCode
 	if pick(9) != 1 'tookFalsePath'
 		return 2
 	end 'tookFalsePath'
-
 	return pick(0)
 end 'main'
 ```
@@ -176,47 +174,36 @@ function pick(k Index) returns String
 	let s7 = build(7)
 	let s8 = build(8)
 	let s9 = build(9)
-
 	if k == 0 'r0'
 		return s0
 	end 'r0'
-
 	if k == 1 'r1'
 		return s1
 	end 'r1'
-
 	if k == 2 'r2'
 		return s2
 	end 'r2'
-
 	if k == 3 'r3'
 		return s3
 	end 'r3'
-
 	if k == 4 'r4'
 		return s4
 	end 'r4'
-
 	if k == 5 'r5'
 		return s5
 	end 'r5'
-
 	if k == 6 'r6'
 		return s6
 	end 'r6'
-
 	if k == 7 'r7'
 		return s7
 	end 'r7'
-
 	if k == 8 'r8'
 		return s8
 	end 'r8'
-
 	if k == 9 'r9'
 		return s9
 	end 'r9'
-
 	return build(99)
 end 'pick'
 
@@ -225,7 +212,6 @@ function main() returns ExitCode
 		let got = pick(k)
 		print("{k}: {got}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -259,53 +245,38 @@ end 'build'
 
 function pick(k Index) returns String
 	let a = build(1)
-
 	if k == 1 'r1'
 		return a
 	end 'r1'
-
 	let b = build(2)
-
 	if k == 2 'r2'
 		return b
 	end 'r2'
-
 	let c = build(3)
-
 	if k == 3 'r3'
 		return a
 	end 'r3'
-
 	let d = build(4)
-
 	if k == 4 'r4'
 		return a
 	end 'r4'
-
 	let e = build(5)
-
 	if k == 5 'r5'
 		return b
 	end 'r5'
-
 	let f = build(6)
-
 	if k == 6 'r6'
 		return b
 	end 'r6'
-
 	if k == 7 'r7'
 		return c
 	end 'r7'
-
 	if k == 8 'r8'
 		return f
 	end 'r8'
-
 	if k == 9 'r9'
 		return "{d.byteLength()}{e.byteLength()}"
 	end 'r9'
-
 	return build(99)
 end 'pick'
 
@@ -314,7 +285,6 @@ function main() returns ExitCode
 		let got = pick(k)
 		print("{k}: {got}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -352,23 +322,18 @@ function find(k Index) returns String
 	let c = build(3)
 	let d = build(4)
 	let e = build(5)
-
 	for i in 0 to 4 'scan'
 		let t = build(10 + i)
-
 		if i == k 'hit'
 			return t
 		end 'hit'
-
 		if i + 1 == k 'older'
 			return a
 		end 'older'
-
 		if i + 2 == k 'oldest'
 			return "{c.byteLength()}{d.byteLength()}{e.byteLength()}"
 		end 'oldest'
 	end 'scan'
-
 	return b
 end 'find'
 
@@ -376,7 +341,6 @@ function main() returns ExitCode
 	for k in 0 to 7 'each'
 		print("{k}: {find(k)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -406,7 +370,7 @@ type Box
 	export var weight as Index
 
 	static function create(name String, weight Index) returns Box
-		return Self{name: name, weight: weight}
+		return Self{name: name.clone(), weight: weight}
 	end 'create'
 end 'Box'
 
@@ -418,27 +382,22 @@ function pick(k Index) returns Box
 	let a = Box.create(build(1), weight: 1)
 	let b = Box.create(build(2), weight: 2)
 	let c = Box.create(build(3), weight: 3)
-	let d = Box.create(build(4), weight: 4)
+	var d = Box.create(build(4), weight: 4)
 	let e = Box.create(build(5), weight: 5)
 	let f = Box.create(build(6), weight: 6)
-	d.weight = d.weight + k + c.weight
-
+	d.weight = try d.weight + k + c.weight otherwise panic("out of range")
 	if k == 0 'zero'
 		return a
 	end 'zero'
-
 	if k == 1 'one'
 		return d
 	end 'one'
-
 	if k == 2 'two'
 		return e
 	end 'two'
-
 	if k == 3 'three'
 		return b
 	end 'three'
-
 	return f
 end 'pick'
 
@@ -447,7 +406,6 @@ function main() returns ExitCode
 		let got = pick(k)
 		print("{k}: {got.name} {got.weight}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -474,7 +432,7 @@ function build(i Index) returns String
 end 'build'
 
 function makePair(i Index) returns (Index, Index)
-	return (i, i + 1)
+	return (i, try i + 1 otherwise panic("out of range"))
 end 'makePair'
 
 function pick(k Index) returns (Index, Index)
@@ -484,23 +442,19 @@ function pick(k Index) returns (Index, Index)
 	let d = build(4)
 	let e = build(5)
 	let first = makePair(k)
-	let second = makePair(k + 10)
+	let second = makePair(try k + 10 otherwise panic("out of range"))
 	let f = build(6)
 	let g = build(7)
-
 	if k == 0 'zero'
 		return first
 	end 'zero'
-
 	if k == 1 'one'
 		return second
 	end 'one'
-
 	if k == 2 'two'
-		return (a.byteLength() as Index, b.byteLength() as Index)
+		return (try a.byteLength() as Index otherwise panic("out of range"), try b.byteLength() as Index otherwise panic("out of range"))
 	end 'two'
-
-	return (c.byteLength() as Index, d.byteLength() as Index + e.byteLength() as Index + f.byteLength() as Index + g.byteLength() as Index)
+	return (try c.byteLength() as Index otherwise panic("out of range"), try d.byteLength() as Index + e.byteLength() as Index + f.byteLength() as Index + g.byteLength() as Index otherwise panic("out of range"))
 end 'pick'
 
 function main() returns ExitCode
@@ -508,7 +462,6 @@ function main() returns ExitCode
 		let got = pick(k)
 		print("{k}: {got.0} {got.1}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -536,42 +489,34 @@ end 'build'
 
 function pick(k Index) returns String
 	var kept = build(50)
-	kept.append("+")
+	kept = "{kept}+"
 	let s0 = build(0)
 	let s1 = build(1)
 	let s2 = build(2)
 	let s3 = build(3)
 	let s4 = build(4)
 	let s5 = build(5)
-
 	if k == 0 'beforeTheMove'
 		return s2
 	end 'beforeTheMove'
-
 	let moved = kept
-
 	if k == 1 'afterTheMove'
 		return s3
 	end 'afterTheMove'
-
 	let s6 = build(6)
-
 	if k == 2 'again'
 		return s1
 	end 'again'
-
 	if k == 3 'last'
 		return moved
 	end 'last'
-
-	return "{s0.byteLength() + s4.byteLength() + s5.byteLength() + s6.byteLength()}"
+	return "{try s0.byteLength() + s4.byteLength() + s5.byteLength() + s6.byteLength() otherwise panic("out of range")}"
 end 'pick'
 
 function main() returns ExitCode
 	for k in 0 to 5 'each'
 		print("{k}: {pick(k)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -593,6 +538,7 @@ holding a rebound `String` is gone, a rebound `Array` at the same position must 
 that dropped the `String` would release the array without releasing the strings it holds.
 ```maxon
 typealias Index = int(0 to 255)
+
 typealias Strings = Array with String
 
 function build(i Index) returns String
@@ -603,41 +549,31 @@ function run(seed Index) returns Index
 	if seed > 100 'big'
 		var low = build(1)
 		let s0 = build(2)
-
 		if seed == 101 'first'
 			return 1
 		end 'first'
-
 		low = build(3)
-
 		if seed == 102 'second'
 			return 2
 		end 'second'
-
 		if low.byteLength() + s0.byteLength() > 1000 'never'
 			return 9
 		end 'never'
 	end 'big'
-
 	var words = Strings.create(0)
 	words.push(build(4))
 	let t0 = build(5)
-
 	if seed == 1 'third'
 		return 3
 	end 'third'
-
 	words = Strings.create(0)
 	words.push(build(6))
-
 	if seed == 2 'fourth'
 		return 4
 	end 'fourth'
-
 	if words.count() + t0.byteLength() > 1000 'unreachable'
 		return 9
 	end 'unreachable'
-
 	return 5
 end 'run'
 
@@ -645,11 +581,9 @@ function main() returns ExitCode
 	for seed in 100 to 103 'big'
 		print("{seed}: {run(seed)}\n")
 	end 'big'
-
 	for seed in 0 to 3 'small'
 		print("{seed}: {run(seed)}\n")
 	end 'small'
-
 	return 0
 end 'main'
 ```
@@ -687,11 +621,9 @@ function run(seed Index) returns Index
 	var g = build(7)
 	var h = build(8)
 	let anchor = build(9)
-
 	if seed == 0 'e0'
 		return 10
 	end 'e0'
-
 	a = build(11)
 	b = build(12)
 	c = build(13)
@@ -700,11 +632,9 @@ function run(seed Index) returns Index
 	f = build(16)
 	g = build(17)
 	h = build(18)
-
 	if seed == 1 'e1'
 		return 11
 	end 'e1'
-
 	a = build(21)
 	b = build(22)
 	c = build(23)
@@ -713,15 +643,12 @@ function run(seed Index) returns Index
 	f = build(26)
 	g = build(27)
 	h = build(28)
-
 	if seed == 2 'e2'
 		return 12
 	end 'e2'
-
-	if a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength() + anchor.byteLength() > 1000 'unreachable'
+	if (try a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength() + anchor.byteLength() otherwise panic("out of range")) > 1000 'unreachable'
 		return 9
 	end 'unreachable'
-
 	return 3
 end 'run'
 
@@ -729,7 +656,6 @@ function main() returns ExitCode
 	for seed in 0 to 3 'each'
 		print("{seed}: {run(seed)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```

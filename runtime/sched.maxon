@@ -1,0 +1,1650 @@
+// The scheduler, Go's: green threads (G) run by threads (M, a thread's context) that each hold a processor (P) while
+// they run one, with Go's run queues (runtime/proc.go). Each processor has a local run queue, a ring of procRunqSlots
+// that its owner puts at the tail of and takes from the head of, beside runnext, the green thread readied last, which
+// runs next, so the work a green thread just made runs on the core that has its data; a full ring sends half of itself to
+// the global run queue, which every processor takes from once in fairnessTicks schedules and when its own is empty. A
+// thread with nothing to run steals half of another processor's ring, and a thread that still finds nothing gives up its
+// processor and stops, or waits in the event queue when a timer or an event entry is pending. Threads are started by work,
+// not by the processor count: a green thread readied while a processor is idle and no thread is spinning starts one
+// (wakep), and the monitor (monitor.maxon) starts one for a processor it takes from a blocking call.
+//
+// A behaviour is a green thread once it starts: `when` calls schedPush when the behaviour becomes runnable, which queues
+// its record; a processor that takes the record
+// from a run queue gives it a green thread that runs the record's run with the record (execute), and the behaviours that
+// its release makes runnable after it on that green thread, a turn of them (runTurn). The
+// main thread is thread 0 with processor 0, made with the scheduler when mainRun starts main's green thread; it runs the
+// scheduler on its own stack as every thread does. The process ends when main returns, with ExitProcess on the thread that
+// ran main's green thread (endProcess), which ends the other threads wherever they are. A program whose code needs none of this is linked without the scheduler
+// (maxon-bin/backend/start.maxon), and its main thread's context never names one.
+
+// noScheduler is the scheduler field of a context before the scheduler is made, and for good in a program without it.
+let noScheduler = 0 as Count
+
+let noProc = 0 as Count
+
+let noThread = 0 as Count
+
+let noGreen = 0 as Count
+
+// stepDown added to a count lowers it by one, since the atomic add takes a word.
+let stepDown = 0xFFFFFFFFFFFFFFFF as Count
+
+// The values of the scheduler's and a context's flags.
+let unset = 0 as Count
+
+let set = 1 as Count
+
+// What schedMainEndedOffset holds: unset while main runs; set once main has returned in an executable that counts its
+// allocations, from when nothing new starts; drainDecided once the drain's end has been decided (endDrain), which is final: from
+// then on no thread is given a processor (idleProcGet), so nothing runs and no count changes.
+let drainDecided = 2 as Count
+
+// What schedLastTakeOffset holds, besides the time of the last take: neverTaken from the start until the first take, a time long
+// past, so that the first take is stale; takeInHand while the monitor holds events it has taken and not queued (takeEventsIfStale):
+// no time, so no thread reads it as a take that is stale or fresh. Neither is 0, which says that a thread holds the claim of the
+// event queue and waits there.
+let neverTaken = 1 as Count
+
+let takeInHand = 2 as Count
+
+// What a processor is doing (procStatusOffset).
+let procIdle = 0 as Count
+
+let procRunning = 1 as Count
+
+let procSyscall = 2 as Count
+
+// fairnessTicks is Go's: once in so many schedules a processor takes from the global run queue first, so a pair of green
+// threads that keep readying each other cannot keep the global queue from running. Its phase is maxon's, not Go's: the search
+// tests the tick of the slice it is about to start where Go tests the ticks already counted, so the first slice of a processor, which a program's main runs on with no tick of its
+// own, is not one that takes the global queue first: a main preempted at once would else be taken back before the green
+// threads it spawned.
+let fairnessTicks = 61 as Count
+
+// stealTries is how many rounds a spinning thread tries every other processor, the last taking runnext too, as Go's
+// stealWork does.
+let stealTries = 4 as Count
+
+// A thread that waits for the scheduler's lock pauses for lockPauses pause instructions between tries for lockSpinRounds
+// rounds, then yields its processor between them: the lock is held for a few loads and stores.
+let lockSpinRounds = 4 as Count
+
+let lockPauses = 64 as Count
+
+// randomStep is the increment of each thread's Weyl sequence, which picks the processor a steal tries first: 2^64 over the
+// golden ratio, odd, so the sequence goes through every word before it repeats.
+let randomStep = 0x9E3779B97F4A7C15 as Count
+
+// randomShift keeps the high half of the sequence's word, which varies more from one step to the next than the low.
+let randomShift = 32 as Count
+
+// carveBlockBytes is the block of the process that green threads' and stacks' records are carved from, which the runtime
+// keeps for the life of the process as Go keeps its g records. The first block is firstCarveBlockBytes, a page, and each
+// next one twice the last up to carveBlockBytes, so a program of a few green threads holds a page of their records.
+let carveBlockBytes = 65536 as Count
+
+let firstCarveBlockBytes = 4096 as Count
+
+#if os(Windows)
+	// The Win32 values the scheduler passes.
+	let allProcessorGroups = 0xFFFF
+
+	let stackSizeIsReservation = 0x10000
+
+	let noThreadAttributes = 0
+
+	let noThreadId = 0
+
+	let noEventAttributes = 0
+
+	let autoReset = 0
+
+	let startsUnset = 0
+
+	let noEventName = 0
+
+	let waitForever = 0xFFFFFFFF
+#endif
+
+// The number of processors is the number of the machine's, or MAXON_MAX_PROCS when it holds a decimal count in
+// [fewestWorkers, mostRequestedWorkers], with an optional leading '+', as maxon's runtime reads it; any other value is
+// ignored.
+let maxProcsVariable = "MAXON_MAX_PROCS"
+
+let fewestWorkers = 1 as Count
+
+let mostRequestedWorkers = 0x7FFFFFFF as Count
+
+let noRequest = 0 as Count
+
+let plusSign = 0x2B as Byte
+
+let digitNine = 0x39 as Byte
+
+// schedPush makes a behaviour runnable: its record goes next on the running thread's processor as a run queue's entry, as
+// Go's goready puts a goroutine in runnext, and a thread is woken for the processors that are idle (Go's ready calls
+// wakep). It takes a green thread only when a processor starts it (execute).
+function schedPush(record Count)
+	let context = __Raw.threadContext()
+	behaviourQueued(context, record: record, next: true)
+	wakeProc(__Raw.loadWord(context, offset: contextSchedulerOffset))
+end 'schedPush'
+
+// behaviourYields queues the behaviour that a turn hands on past its end (runTurn) at the tail of the running thread's
+// processor. A turn that ran its share of behaviours, or whose behaviour made a coroutine, yields as Go's goyield does:
+// the behaviour goes on the thread's own processor and no thread is woken, since the thread that queues it is about to
+// look for work there, so it waits only behind what was queued before it. A wake would start an idle thread at each such
+// turn's end that takes the behaviour to another core, and the service's data with it, only to stop again when the turn
+// ends there. A turn that the monitor preempted wakes one, as Go's goschedImpl calls wakep for a preempted goroutine: its
+// thread was asked to stop because others wait, so the behaviour may be run elsewhere.
+function behaviourYields(record Count, preempted bool)
+	let context = __Raw.threadContext()
+	behaviourQueued(context, record: record, next: false)
+	if preempted then wakeProc(__Raw.loadWord(context, offset: contextSchedulerOffset))
+end 'behaviourYields'
+
+// behaviourQueued queues a behaviour that holds its service on the processor of the running thread, whose context
+// is context, next or at the tail, and counts it among the live ones (stepLive). A behaviour counts from when it is
+// runnable, not from its `when`: one queued behind another on a service is kept by the one ahead, which counts until it has
+// handed the service on, so the count is above 0 while anything is left, and a send to a busy service counts nothing.
+function behaviourQueued(context Count, record Count, next bool)
+	stepLive(context, change: 1)
+	runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: behaviourEntry(record), next: next)
+end 'behaviourQueued'
+
+// stepLive changes the count of live behaviours and green threads by 1 or stepDown, on the processor the running thread
+// holds: only that thread writes the processor's count, so the step is a plain one, and no word that every core writes
+// is stepped for each behaviour, where Go keeps no such count at all. A behaviour made live on one processor and finished
+// on another leaves one count above and one below; the sum over the processors is exact once every processor is idle,
+// which is when it is read (drained), each count published by the lock that put its processor on the idle list.
+function stepLive(context Count, change Count)
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	__Raw.storeWord(proc, offset: procLiveOffset, value: __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procLiveOffset), right: change))
+end 'stepLive'
+
+// A run queue's entry is a green thread's record, or a runnable behaviour's record with behaviourEntryTag added: a
+// behaviour that has not started holds no green thread and no stack, as a message in maxon's service queue holds no runner,
+// so a burst of them costs their records only. A record's address is a box's, a multiple of a word, so the tag's bit is
+// free. Go has no such entry, since a goroutine is made with its g; a behaviour is made by `when` before it can run.
+let behaviourEntryTag = 1 as Count
+
+// behaviourEntry is the run queue's entry of a runnable behaviour's record.
+function behaviourEntry(record Count) returns Count
+	return __Raw.wrappingAdd(record, right: behaviourEntryTag)
+end 'behaviourEntry'
+
+// isBehaviourEntry is whether a run queue's entry is a behaviour that has not started.
+function isBehaviourEntry(entry Count) returns bool
+	return (entry and behaviourEntryTag) != 0
+end 'isBehaviourEntry'
+
+// entryLink is the entry after one in the global run queue, linked through a green thread's greenLinkOffset or a runnable
+// behaviour's behaviourLinkOffset.
+function entryLink(entry Count) returns Count
+	if isBehaviourEntry(entry) 'behaviour'
+		return __Raw.loadWord(__Raw.wrappingSub(entry, right: behaviourEntryTag), offset: behaviourLinkOffset)
+	end 'behaviour'
+	return __Raw.loadWord(entry, offset: greenLinkOffset)
+end 'entryLink'
+
+// setEntryLink links an entry of the global run queue to the one after it.
+function setEntryLink(entry Count, next Count)
+	if isBehaviourEntry(entry) 'behaviour'
+		__Raw.storeWord(__Raw.wrappingSub(entry, right: behaviourEntryTag), offset: behaviourLinkOffset, value: next)
+		return
+	end 'behaviour'
+	__Raw.storeWord(entry, offset: greenLinkOffset, value: next)
+end 'setEntryLink'
+
+// osSetExitCode is Process.setExitCode: the process ends with the last code set, in place of main's, when main returns. A
+// set that main is to see comes before something main waits for (a reply, an owner's wait), which orders it, so a plain
+// store is enough.
+function osSetExitCode(code Count)
+	let scheduler = schedulerOf(__Raw.threadContext())
+	__Raw.storeWord(scheduler, offset: schedExitCodeOffset, value: code)
+	__Raw.storeWord(scheduler, offset: schedExitSetOffset, value: set)
+end 'osSetExitCode'
+
+// osExitAtOnce ends the process with the code at once (Process.exit): every write reaches standard output and error
+// unbuffered, so nothing is left to flush, and nothing is freed and no behaviour that is left runs.
+function osExitAtOnce(code Count)
+	exitProcess(boundsTestsAtExit(code))
+end 'osExitAtOnce'
+
+// schedulerOf is the scheduler's record, which the first call on the main thread makes: only the main thread's context
+// starts with none, and no other thread runs before the record is made.
+function schedulerOf(context Count) returns Count
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler != noScheduler then return scheduler
+	return makeScheduler(context)
+end 'schedulerOf'
+
+// schedDrain is called by no stub; it stays while the seed's table names it (runtime/README.md).
+function schedDrain(code Count) returns Count
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return code
+	drainScheduler(context)
+	return exitCodeAfter(scheduler, code: code)
+end 'schedDrain'
+
+// drainScheduler has the main thread run the scheduler, which in an executable that counts its allocations ends once main
+// has returned, every processor is idle and the end is decided (endDrain, drainEnded), and takes the exit claim, since the thread that returns from it
+// ends the process; where MAXON_COUNT_SLOWED_SENDS or MAXON_COUNT_PREEMPTS is on, it writes the counts. In any other
+// executable it never returns: the thread that runs main's green thread ends the process (endProcess).
+function drainScheduler(context Count)
+	__Raw.storeWord(context, offset: contextDrainsOffset, value: set)
+	scheduleLoop(context)
+	__Raw.storeWord(context, offset: contextDrainsOffset, value: unset)
+	regainProc(context)
+	takeExitClaim(context)
+	writeSlowedSends(__Raw.loadWord(context, offset: contextSchedulerOffset))
+	writePreemptCounts(__Raw.loadWord(context, offset: contextSchedulerOffset))
+end 'drainScheduler'
+
+// exitCodeAfter is the code the process ends with when main has returned: the one Process.setExitCode set last, or else
+// main's.
+function exitCodeAfter(scheduler Count, code Count) returns Count
+	if __Raw.loadWord(scheduler, offset: schedExitSetOffset) == set 'exitSet'
+		return __Raw.loadWord(scheduler, offset: schedExitCodeOffset)
+	end 'exitSet'
+	return code
+end 'exitCodeAfter'
+
+// regainProc gives the main thread a processor again after a drain, which may have ended with it stopped and holding none,
+// since the entry goes on to count the boxes left: every processor is idle, and none takes work again, which only this takes
+// a processor for after the decision (idleProcPop).
+function regainProc(context Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	while __Raw.loadWord(context, offset: contextProcOffset) == noProc 'regain'
+		lockScheduler(scheduler)
+		let proc = idleProcPop(scheduler)
+		unlockScheduler(scheduler)
+		if proc != noProc 'got'
+			acquireProc(context, proc: proc)
+		end 'got' else 'wait'
+			yieldThread()
+		end 'wait'
+	end 'regain'
+end 'regainProc'
+
+// workerMain is what a thread the runtime makes runs, with its context, which rt.threadStart has stored in the
+// thread-local slot: the code the context names, after which the thread ends, or else Go's mstart, the scheduler with the
+// processor its starter handed it, which never returns.
+function workerMain(context Count)
+	let code = __Raw.loadWord(context, offset: contextStartCodeOffset)
+	if code != workerLoop 'own'
+		_ = __Raw.callCode1(code, arg1: context)
+		return
+	end 'own'
+	setThreadIdentity(context)
+	acquireProc(context, proc: __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc))
+	scheduleLoop(context)
+	panic("a thread's scheduler returned")
+end 'workerMain'
+
+// workerLoop is the start code of a worker's context: none of its own.
+let workerLoop = 0 as Count
+
+// scheduleLoop is Go's schedule, on the thread's own stack: it finds a green thread and runs it until it switches back,
+// for good, or on the main thread of an executable that counts its allocations until its drain ends. A thread that a green
+// thread is pinned to runs that one alone, and a green thread pinned to another thread is handed to it; while no green
+// thread is pinned, neither is read.
+function scheduleLoop(context Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	while true 'schedule'
+		if anyPinned(scheduler) and pinnedGreen(context) != noGreen 'pinned'
+			stopPinned(context)
+			execute(context, entry: pinnedGreen(context), inherit: false)
+			continue 'schedule'
+		end 'pinned'
+		if __Raw.loadWord(context, offset: contextProcOffset) == noProc 'noProc'
+			if not stopThread(context) then return
+		end 'noProc'
+		let g = findRunnable(context)
+		if g == noGreen then return
+		if __Raw.loadWord(context, offset: contextSpinningOffset) == set then resetSpinning(context)
+		if not isBehaviourEntry(g) and anyPinned(scheduler) and __Raw.loadWord(g, offset: greenLockedOffset) != noThread 'elsewhere'
+			startPinned(context, g: g)
+			continue 'schedule'
+		end 'elsewhere'
+		execute(context, entry: g, inherit: __Raw.loadWord(__Raw.loadWord(context, offset: contextProcOffset), offset: procInheritOffset) == set)
+	end 'schedule'
+end 'scheduleLoop'
+
+// anyPinned is whether some green thread is pinned to its thread, read where a pin is about to be acted on, never kept from
+// an earlier read: the search for work may wait, and a green thread pinned meanwhile would then run on the thread that
+// took it, leaving its own thread stopped for good. A green thread's pin is counted before it switches back to be queued,
+// so a thread that takes it from a queue, an acquire, reads a count that holds the pin.
+function anyPinned(scheduler Count) returns bool
+	return __Raw.loadAcquire(scheduler, offset: schedPinnedOffset) != 0
+end 'anyPinned'
+
+// pinnedGreen is the green thread pinned to a thread (Go's m.lockedg), noGreen for none.
+function pinnedGreen(context Count) returns Count
+	return __Raw.loadWord(threadBlockSwitch(context), offset: threadBlockLockedOffset)
+end 'pinnedGreen'
+
+// stopPinned is Go's stoplockedm: a thread whose pinned green thread has parked, yielded or lost the thread's processor
+// runs no other green thread, so it hands its processor to another thread and waits until the thread that takes the
+// green thread from a queue hands it one to run it with (startPinned). The handed processor is the wake's signal, read
+// after the flag is set, so a hand-off that comes before the wait is not lost. The thread counts as waiting for its pinned
+// green thread (incidleLocked) once its processor is handed off, so that the scheduler never finds every thread idle while that
+// processor is in transit.
+function stopPinned(context Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if __Raw.loadWord(context, offset: contextProcOffset) != noProc 'held'
+		handOffProc(scheduler, proc: releaseProc(context))
+	end 'held'
+	incidleLocked(scheduler)
+	while true 'wait'
+		_ = __Raw.atomicExchange(context, offset: contextStoppedOffset, value: set)
+		let proc = __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc)
+		if proc != noProc 'handed'
+			__Raw.storeWord(context, offset: contextStoppedOffset, value: unset)
+			acquireProc(context, proc: proc)
+			return
+		end 'handed'
+		waitStopped(context)
+	end 'wait'
+end 'stopPinned'
+
+// startPinned is Go's startlockedm: a green thread taken from a queue that is pinned to another thread runs there, on
+// this thread's processor, which this thread hands over, to stop until it is handed one again. The pinned thread counts as
+// running again before it is handed the processor.
+function startPinned(context Count, g Count)
+	decidleLocked(__Raw.loadWord(context, offset: contextSchedulerOffset))
+	let pinnedTo = __Raw.loadWord(g, offset: greenLockedOffset)
+	_ = __Raw.atomicExchange(pinnedTo, offset: contextNextProcOffset, value: releaseProc(context))
+	wakeThread(pinnedTo)
+end 'startPinned'
+
+// findRunnable is Go's: the next green thread for the thread's processor, from its timers and the other processors' timers
+// that are due (stealTimers, before any queue), its run queue, the global run queue, the event queue and the other
+// processors' queues, or else the processor goes idle and the thread waits, in the event queue
+// when something is pending there, until it is handed a processor. Once main has returned in an executable that counts its
+// allocations it takes nothing (idleAfterMain). It gives noGreen only on the main thread's drain, once that has ended.
+// procInheritOffset of the processor it gave it for says whether it came from runnext (runqGet).
+function findRunnable(context Count) returns Count
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	while true 'top'
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		// The processor runs no green thread here: a scheduling point, which the service table's grace period counts.
+		stepProgress(proc)
+		__Raw.storeWord(proc, offset: procInheritOffset, value: unset)
+		if __Raw.loadWord(scheduler, offset: schedMainEndedOffset) != unset 'mainEnded'
+			let started = startedAfterMain(scheduler, proc: proc)
+			if started != noGreen then return started
+			if idleAfterMain(context, scheduler: scheduler) then continue 'top'
+			return noGreen
+		end 'mainEnded'
+		if __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSchedTickOffset), right: 1) mod fairnessTicks == 0 and globalQueued(scheduler) 'fair'
+			lockScheduler(scheduler)
+			let fair = globalGet(scheduler, proc: proc, most: 1)
+			unlockScheduler(scheduler)
+			if fair != noGreen then return fair
+		end 'fair'
+		runTimers(context, proc: proc)
+		// The other processors' due timers too, before any queue: a sleep due on a processor that is idle, or whose thread
+		// takes its work from the global queue at each slice end, as a preempted green thread goes there, is run by the next
+		// search for work on any processor, never left on a heap that nobody runs.
+		_ = stealTimers(context, proc: proc)
+		let own = runqGet(proc)
+		if own != noGreen then return own
+		if globalQueued(scheduler) 'global'
+			lockScheduler(scheduler)
+			let global = globalGet(scheduler, proc: proc, most: 0)
+			unlockScheduler(scheduler)
+			if global != noGreen then return global
+		end 'global'
+		if __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'take'
+			let taken = eventsReadied(context, proc: proc, list: takeEventsAtOnce(context, scheduler: scheduler))
+			if taken != noGreen then return taken
+		end 'take'
+		if mayStartSpinning(context, scheduler: scheduler) 'steal'
+			let stolen = stealWork(context, proc: proc)
+			if stolen != noGreen then return stolen
+		end 'steal'
+		sweepForQuiet(scheduler)
+		lockScheduler(scheduler)
+		if globalQueued(scheduler) 'late'
+			let late = globalGet(scheduler, proc: proc, most: 0)
+			unlockScheduler(scheduler)
+			return late
+		end 'late'
+		let drained = idleProcPut(scheduler, proc: releaseProc(context))
+		unlockScheduler(scheduler)
+		if drained then endDrain(scheduler)
+		if __Raw.loadWord(context, offset: contextSpinningOffset) == set 'wasSpinning'
+			__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
+			_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
+			if takeProcForQueued(context, scheduler: scheduler) then continue 'top'
+		end 'wasSpinning'
+		if eventsPending(scheduler) and __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
+			if waitInEventQueue(context, scheduler: scheduler) then continue 'top'
+		end 'wait'
+		if not stopThread(context) then return noGreen
+	end 'top'
+	panic("the scheduler's search for work ended")
+end 'findRunnable'
+
+// startedAfterMain is the search for work once main has returned in an executable that counts its allocations: a green thread
+// that has started (it holds a stack), from the processor's queue or the global one, goes on until it finishes or parks, so
+// that a service's end that main waited for finishes before the count even where it was preempted or readied on its way;
+// a posted message to a service that has ended runs too, since its start only drops it (endedServiceMessage); any other entry
+// that has not started, a behaviour or a new green thread, is taken off the queues and never runs, and it stays counted as live. It gives noGreen once the queues hold no started green thread.
+function startedAfterMain(scheduler Count, proc Count) returns Count
+	while true 'take'
+		var entry = runqGet(proc)
+		if entry == noGreen and globalQueued(scheduler) 'global'
+			lockScheduler(scheduler)
+			entry = globalGet(scheduler, proc: proc, most: 1)
+			unlockScheduler(scheduler)
+		end 'global'
+		if entry == noGreen then return noGreen
+		if isBehaviourEntry(entry) 'behaviour'
+			if endedServiceMessage(__Raw.wrappingSub(entry, right: behaviourEntryTag)) then return entry
+		end 'behaviour' else if __Raw.loadWord(entry, offset: greenStackOffset) != noStack 'started'
+			return entry
+		end 'started'
+	end 'take'
+	panic("the search for started green threads ended")
+end 'startedAfterMain'
+
+// idleAfterMain is the search for work once main has returned in an executable that counts its allocations and no started
+// green thread is queued, where the process ends as an executable that does not count would, with what runs cut off: nothing
+// starts, and no timer or event is waited for. It says whether the thread was handed a processor again, and false on the main
+// thread once every processor is idle (drainEnded).
+function idleAfterMain(context Count, scheduler Count) returns bool
+	lockScheduler(scheduler)
+	let drained = idleProcPut(scheduler, proc: releaseProc(context))
+	unlockScheduler(scheduler)
+	if drained then endDrain(scheduler)
+	if __Raw.loadWord(context, offset: contextSpinningOffset) == set 'wasSpinning'
+		__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
+		_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
+	end 'wasSpinning'
+	return stopThread(context)
+end 'idleAfterMain'
+
+// mayStartSpinning is whether the thread may look for work on the other processors, which it marks itself as doing: Go
+// limits the spinning threads to half the busy processors, so that a burst of wakes does not have every idle thread
+// steal at once.
+function mayStartSpinning(context Count, scheduler Count) returns bool
+	if __Raw.loadWord(context, offset: contextSpinningOffset) == set then return true
+	let busy = __Raw.wrappingSub(procCount(scheduler), right: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset))
+	let spinning = __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)
+	if __Raw.wrappingAdd(spinning, right: spinning) >= busy then return false
+	__Raw.storeWord(context, offset: contextSpinningOffset, value: set)
+	_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: 1)
+	return true
+end 'mayStartSpinning'
+
+// takeProcForQueued is Go's check of every run queue after a thread stops spinning: work that was readied while it
+// spun, whose readier saw a spinning thread and woke none, would otherwise wait. When some queue holds work the thread
+// takes an idle processor and spins again.
+function takeProcForQueued(context Count, scheduler Count) returns bool
+	let procs = madeProcs(scheduler)
+	for i in 0 upto procs 'procs'
+		if not runqEmpty(procAt(scheduler, index: i)) 'queued'
+			lockScheduler(scheduler)
+			let proc = idleProcGet(scheduler)
+			unlockScheduler(scheduler)
+			if proc == noProc then return false
+			acquireProc(context, proc: proc)
+			__Raw.storeWord(context, offset: contextSpinningOffset, value: set)
+			_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: 1)
+			return true
+		end 'queued'
+	end 'procs'
+	return false
+end 'takeProcForQueued'
+
+// resetSpinning is Go's: a spinning thread that found work stops spinning, and when it was the last one and a processor
+// is idle it wakes another, which may find more.
+function resetSpinning(context Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
+	if __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown) == 1 and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) > 0 'last'
+		wakeProc(scheduler)
+	end 'last'
+end 'resetSpinning'
+
+// stealWork is Go's: stealTries rounds over the other processors from one picked at random, the last taking a victim's
+// runnext too, which gives one of the green threads taken and puts the rest on the thief's ring.
+function stealWork(context Count, proc Count) returns Count
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let procs = madeProcs(scheduler)
+	for round in 0 upto stealTries 'rounds'
+		let last = round == stealTries - 1
+		var victim = (try nextRandom(context) mod procs otherwise 0) as Count
+		for i in 0 upto procs 'victims'
+			let other = procAt(scheduler, index: victim)
+			if other != proc 'other'
+				let stolen = runqSteal(proc, victim: other, takesNext: last)
+				if stolen != noGreen 'stolen'
+					stepCount(proc, offset: procStealsOffset)
+					return stolen
+				end 'stolen'
+			end 'other'
+			victim = __Raw.wrappingAdd(victim, right: 1)
+			if victim == procs then victim = 0
+		end 'victims'
+	end 'rounds'
+	return noGreen
+end 'stealWork'
+
+// nextRandom steps the thread's Weyl sequence.
+function nextRandom(context Count) returns Count
+	let state = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextRandomOffset), right: randomStep)
+	__Raw.storeWord(context, offset: contextRandomOffset, value: state)
+	return state shr randomShift
+end 'nextRandom'
+
+// waitInEventQueue is the wait of the one thread in the event queue, which has stored 0 in schedLastTakeOffset to claim it: until
+// the earliest timer, or a completion, or a break. Then it takes an idle processor for what the event queue readied, and says
+// whether it got one; when there is none, what was readied goes on the global run queue, and the thread stops.
+function waitInEventQueue(context Count, scheduler Count) returns bool
+	// A claim made after the drain's end was decided is given back: nothing runs any more and nobody would break the wait.
+	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided 'decided'
+		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: nanotime(context))
+		return false
+	end 'decided'
+	if not eventsPending(scheduler) 'nothing'
+		// What was pending went before the claim, and its taker saw no claim to break (breakIdlePoller): nothing is waited for.
+		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: nanotime(context))
+		return false
+	end 'nothing'
+	let next = timersNext(scheduler)
+	var delay = takeEventsForever
+	if next != noTimer 'timer'
+		let now = nanotime(context)
+		delay = __Raw.wrappingSub(next, right: now) if next > now else takeEventsNoWait
+	end 'timer'
+	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: next)
+	let list = takeEvents(context, delay: delay)
+	countParkWake(scheduler)
+	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: noTimer)
+	let took = nanotime(context)
+	// The claim is given back inside the hold that puts what the take readied where a thread runs it, so that the decision of the
+	// drain's end (endDrain), which does not decide while the claim is held, never sees a thread that holds events and has not
+	// queued them as gone.
+	lockScheduler(scheduler)
+	let proc = idleProcGet(scheduler)
+	if proc == noProc 'none'
+		globalPutList(scheduler, list: list)
+		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
+		unlockScheduler(scheduler)
+		return false
+	end 'none'
+	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
+	unlockScheduler(scheduler)
+	acquireProc(context, proc: proc)
+	var g = list
+	while g != noGreen 'readied'
+		let after = entryLink(g)
+		runqPut(proc, g: g, next: false)
+		g = after
+	end 'readied'
+	return true
+end 'waitInEventQueue'
+
+// eventsPending is whether a thread should wait in the event queue rather than stop: a timer is armed or a green thread waits
+// on an event entry. Once nothing is left (nothingLeft, exact with every processor idle) every entry left on a heap is
+// dead, since an armed timer and a sleeping green thread are live, and none is waited for: the threads that quiesceForCount
+// waits to park stop instead of waiting until a dead entry's when.
+function eventsPending(scheduler Count) returns bool
+	if nothingLeft(scheduler) then return false
+	return timersNext(scheduler) != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0
+end 'eventsPending'
+
+// eventsReadied puts what a take that did not wait readied on the thread's processor and gives the first of it to run.
+function eventsReadied(context Count, proc Count, list Count) returns Count
+	if list == noGreen then return noGreen
+	var g = entryLink(list)
+	while g != noGreen 'rest'
+		let next = entryLink(g)
+		runqPut(proc, g: g, next: false)
+		g = next
+	end 'rest'
+	return list
+end 'eventsReadied'
+
+// stopThread is Go's stopm: the thread, holding no processor, waits on the list of idle threads until a thread that
+// starts work hands it a processor (startThreadFor), which it takes. It says false on the main thread's drain once it has
+// ended (drainEnded), which is checked under the lock that endDrain's decision takes, so the decision cannot be missed. It is
+// the thread's join of the idle ones, Go's mput, and asks the scheduler's deadlock question in the same hold (checkDead); when
+// that readies the quiesce waiter, the thread leaves the list again and runs it.
+function stopThread(context Count) returns bool
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	lockScheduler(scheduler)
+	if drainEnded(context, scheduler: scheduler) 'ended'
+		unlockScheduler(scheduler)
+		return false
+	end 'ended'
+	putIdleThread(scheduler, context: context)
+	if checkDead(scheduler) 'answered'
+		// The quiesce waiter's answer is on the global queue and no thread runs: this thread is the one to run it.
+		_ = takeIdleThread(scheduler, context: context)
+		__Raw.storeWord(context, offset: contextStoppedOffset, value: unset)
+		let proc = idleProcGet(scheduler)
+		unlockScheduler(scheduler)
+		acquireProc(context, proc: proc)
+		return true
+	end 'answered'
+	unlockScheduler(scheduler)
+	releaseKept(__Raw.loadWord(context, offset: contextHeapOffset))
+	waitStopped(context)
+	let proc = __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc)
+	if proc == noProc 'unhanded'
+		if __Raw.loadWord(context, offset: contextDrainsOffset) == set then return false
+		panic("a thread was woken with no processor")
+	end 'unhanded'
+	acquireProc(context, proc: proc)
+	return true
+end 'stopThread'
+
+// drainEnded is whether the thread is the main thread and the end of its drain has been decided (endDrain), read under the
+// lock: nothing runs and nothing starts again, since no thread is given a processor any more (idleProcGet).
+function drainEnded(context Count, scheduler Count) returns bool
+	if __Raw.loadWord(context, offset: contextDrainsOffset) != set then return false
+	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided
+end 'drainEnded'
+
+// drainDue is whether the drain may be over, under the lock: main has returned in an executable that counts its allocations and
+// every processor is idle. It is what the thread that idles the last processor asks (idleProcPut); endDrain decides.
+function drainDue(context Count, scheduler Count) returns bool
+	if __Raw.loadWord(context, offset: contextDrainsOffset) != set then return false
+	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == set and allProcsIdle(scheduler)
+end 'drainDue'
+
+// nothingLeft is Go's checkdead, under the lock: every processor is idle and no behaviour or green thread is live. With
+// every processor idle no thread runs a green thread, so no count changes, and their sum is exact; once it is 0 nothing is
+// left that could make one again.
+function nothingLeft(scheduler Count) returns bool
+	if not allProcsIdle(scheduler) then return false
+	return liveCount(scheduler) == 0
+end 'nothingLeft'
+
+function allProcsIdle(scheduler Count) returns bool
+	return __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == procCount(scheduler)
+end 'allProcsIdle'
+
+// liveCount is the sum of the processors' counts of live behaviours and green threads, exact once every processor is idle.
+function liveCount(scheduler Count) returns Count
+	var live = 0 as Count
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		live = __Raw.wrappingAdd(live, right: __Raw.loadWord(procAt(scheduler, index: i), offset: procLiveOffset))
+	end 'procs'
+	return live
+end 'liveCount'
+
+// endDrain is what the thread that puts the last processor on the idle list does once the drain may be over (idleProcPut says
+// so, and so does the monitor as it lets go of a take): it decides, once and for good, under the lock.
+//
+// THE MECHANISM. Events are in a hand outside every processor in three places only: a thread that waits in the event queue (the
+// claim, schedLastTakeOffset 0, kept until waitInEventQueue has put what its take readied where a thread runs it, in one hold of
+// the lock), the monitor (takeInHand, kept the same way by takeEventsIfStale), and this function. Main has returned and every
+// processor is idle, but a program whose last events have already come must not be cut off, so it takes events once more without
+// waiting, and what that readied goes on the global queue, where it is runnable and the drain goes on (a thread is started for
+// it). It does not decide while the claim or the monitor's take is held: the thread that holds it goes on and asks again when it
+// idles (a claimant takes a processor and idles it, the monitor calls this as it lets go), and the claimant's wait is broken. So
+// when it decides, under the lock, in this order: this function's take came after every take that finished before it looked at the
+// claim, nothing that a held take readied is outside the global queue or a processor, nothing is queued, and every processor is
+// idle. The decision is stored (drainDecided) and is final: no thread is given a processor after it (idleProcGet), so what a
+// take that starts later readies is put on the global queue and never run, and no count changes; the main thread is woken,
+// taken off the idle list, to read the counts. An event that comes after this function's take is after the decision.
+function endDrain(scheduler Count)
+	let main = __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
+	let list = takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler)
+	lockScheduler(scheduler)
+	if list != noGreen then globalPutList(scheduler, list: list)
+	let claim = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
+	let held = claim == 0 or claim == takeInHand
+	let runnable = globalQueued(scheduler)
+	if drainDue(main, scheduler: scheduler) and not held and not runnable 'decided'
+		_ = __Raw.atomicExchange(scheduler, offset: schedMainEndedOffset, value: drainDecided)
+		var woken = false
+		if __Raw.loadWord(main, offset: contextStoppedOffset) == set and takeIdleThread(scheduler, context: main) 'stopped'
+			woken = true
+		end 'stopped'
+		unlockScheduler(scheduler)
+		if woken then wakeThread(main)
+		// A thread that claimed the event queue after the claim was read above waits there for good unless it is broken, and may be
+		// the main thread: the decision is stored with an exchange so that either that thread sees it (waitInEventQueue looks as it
+		// has claimed) or this read sees its claim.
+		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
+		return
+	end 'decided'
+	unlockScheduler(scheduler)
+	if runnable then startThreadFor(scheduler, proc: noProc, spinning: false)
+	if claim == 0 then breakEventWait(scheduler)
+end 'endDrain'
+
+// putIdleThread is Go's mput without its checkdead, under the lock: the thread, which holds no processor, joins the idle ones,
+// stopped until a waker takes it off. The list has three doors, this, takeIdleThread and getIdleThread, which step the count of
+// its threads (schedIdleThreadCountOffset); quiesceForCount empties it.
+function putIdleThread(scheduler Count, context Count)
+	__Raw.storeWord(context, offset: contextStoppedOffset, value: set)
+	__Raw.storeWord(context, offset: contextIdleNextOffset, value: __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset))
+	__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: context)
+	stepThreadCount(scheduler, offset: schedIdleThreadCountOffset, change: 1)
+end 'putIdleThread'
+
+// getIdleThread is Go's mget, under the lock: the thread that joined the idle ones last, or noThread. The waker that takes it
+// off hands it a processor and wakes it.
+function getIdleThread(scheduler Count) returns Count
+	let thread = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
+	if thread == noThread then return noThread
+	__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: __Raw.loadWord(thread, offset: contextIdleNextOffset))
+	stepThreadCount(scheduler, offset: schedIdleThreadCountOffset, change: stepDown)
+	return thread
+end 'getIdleThread'
+
+// takeIdleThread takes a thread off the idle list, under the lock, and says whether it was on it (Go's mgetSpecific).
+function takeIdleThread(scheduler Count, context Count) returns bool
+	var previous = noThread
+	var at = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
+	while at != noThread 'walk'
+		let next = __Raw.loadWord(at, offset: contextIdleNextOffset)
+		if at == context 'found'
+			if previous == noThread 'head'
+				__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: next)
+			end 'head' else 'inner'
+				__Raw.storeWord(previous, offset: contextIdleNextOffset, value: next)
+			end 'inner'
+			stepThreadCount(scheduler, offset: schedIdleThreadCountOffset, change: stepDown)
+			return true
+		end 'found'
+		previous = at
+		at = next
+	end 'walk'
+	return false
+end 'takeIdleThread'
+
+// startThreadFor is Go's startm: a stopped thread, or a new one, runs proc, or an idle processor when proc is noProc;
+// spinning says it starts by looking for work, for which the caller counted it among the spinning threads already. It is
+// the scheduler's work wherever it runs, as Go's startm runs on the system stack, so a green thread that starts a thread
+// (a wake of a processor at a ready or a sleep) does not pay for the clone in its CPU clock.
+function startThreadFor(scheduler Count, proc Count, spinning bool)
+	let context = __Raw.threadContext()
+	setGreenClockAside(context)
+	_ = takeThreadFor(scheduler, proc: proc, spinning: spinning)
+	takeGreenClockBack(context)
+end 'startThreadFor'
+
+// takeThreadFor is startThreadFor's work: the thread and the processor taken under the scheduler's lock, and the thread
+// woken or made. It says whether there was a processor to start one for.
+function takeThreadFor(scheduler Count, proc Count, spinning bool) returns bool
+	lockScheduler(scheduler)
+	var p = proc
+	if p == noProc 'any'
+		p = idleProcGet(scheduler)
+		if p == noProc 'none'
+			unlockScheduler(scheduler)
+			if spinning then _ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
+			return false
+		end 'none'
+	end 'any'
+	let thread = getIdleThread(scheduler)
+	unlockScheduler(scheduler)
+	if thread == noThread 'new'
+		newThread(scheduler, proc: p, spinning: spinning)
+		return true
+	end 'new'
+	__Raw.storeWord(thread, offset: contextSpinningOffset, value: set if spinning else unset)
+	__Raw.storeWord(thread, offset: contextNextProcOffset, value: p)
+	wakeThread(thread)
+	return true
+end 'takeThreadFor'
+
+// wakeProc is Go's wakep: when a processor is idle and no thread spins, a thread starts spinning on it, which steals what
+// was just readied or finds it on the global queue.
+function wakeProc(scheduler Count)
+	if __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 or __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 'busy'
+		return
+	end 'busy'
+	if __Raw.compareExchange(scheduler, offset: schedSpinningOffset, expected: 0, desired: 1) != 0 then return
+	startThreadFor(scheduler, proc: noProc, spinning: true)
+end 'wakeProc'
+
+// handOffProc is Go's handoffp, for a processor the monitor took from a thread in a blocking call: a thread runs it when
+// it has work or work waits globally, or when no thread spins and none is idle; otherwise it goes idle, but the last one
+// to go idle while a timer or an event entry is pending and no thread waits in the event queue gets a thread to wait there.
+function handOffProc(scheduler Count, proc Count)
+	if not runqEmpty(proc) or globalQueued(scheduler) 'work'
+		startThreadFor(scheduler, proc: proc, spinning: false)
+		return
+	end 'work'
+	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) == 0 and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 'nobody'
+		if __Raw.compareExchange(scheduler, offset: schedSpinningOffset, expected: 0, desired: 1) == 0 'spin'
+			startThreadFor(scheduler, proc: proc, spinning: true)
+			return
+		end 'spin'
+	end 'nobody'
+	lockScheduler(scheduler)
+	if globalQueued(scheduler) 'late'
+		unlockScheduler(scheduler)
+		startThreadFor(scheduler, proc: proc, spinning: false)
+		return
+	end 'late'
+	if onlyBusyProc(scheduler) and eventsPending(scheduler) and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'eventQueue'
+		unlockScheduler(scheduler)
+		startThreadFor(scheduler, proc: proc, spinning: false)
+		return
+	end 'eventQueue'
+	let drained = idleProcPut(scheduler, proc: proc)
+	unlockScheduler(scheduler)
+	if drained then endDrain(scheduler)
+end 'handOffProc'
+
+// acquireProc is Go's acquirep: the thread holds the processor and runs its queues.
+function acquireProc(context Count, proc Count)
+	if proc == noProc then panic("a thread acquires no processor")
+	__Raw.storeWord(context, offset: contextProcOffset, value: proc)
+	__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
+	__Raw.storeRelease(proc, offset: procStatusOffset, value: procRunning)
+end 'acquireProc'
+
+// releaseProc is Go's releasep: the thread gives up its processor, which it gives back.
+function releaseProc(context Count) returns Count
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	__Raw.storeWord(context, offset: contextProcOffset, value: noProc)
+	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
+	return proc
+end 'releaseProc'
+
+// idleProcPut is Go's pidleput, under the lock: the processor, whose queue is empty, joins the idle ones. It says whether
+// that may end the main thread's drain (drainDue), for which the caller calls endDrain once it has let the lock go.
+function idleProcPut(scheduler Count, proc Count) returns bool
+	__Raw.storeRelease(proc, offset: procStatusOffset, value: procIdle)
+	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
+	__Raw.storeWord(proc, offset: procLinkOffset, value: __Raw.loadWord(scheduler, offset: schedIdleProcsOffset))
+	__Raw.storeWord(scheduler, offset: schedIdleProcsOffset, value: proc)
+	_ = __Raw.atomicAdd(scheduler, offset: schedIdleProcCountOffset, value: 1)
+	return drainDue(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), scheduler: scheduler)
+end 'idleProcPut'
+
+// idleProcGet is Go's pidleget, under the lock: an idle processor, or noProc, and noProc for good once the end of the drain is
+// decided: every way a thread comes to hold a processor goes through here (a thread's start, a take of events, a return from a
+// blocking call, a hand-off), so after the decision none runs anything.
+function idleProcGet(scheduler Count) returns Count
+	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then return noProc
+	return idleProcPop(scheduler)
+end 'idleProcGet'
+
+// idleProcPop is the idle processor, or noProc, a processor that no thread has taken yet being idle too, and made when it is first
+// taken, after every idle one that was made: a program that keeps one processor busy holds the record of one.
+function idleProcPop(scheduler Count) returns Count
+	var proc = __Raw.loadWord(scheduler, offset: schedIdleProcsOffset)
+	if proc != noProc 'one'
+		__Raw.storeWord(scheduler, offset: schedIdleProcsOffset, value: __Raw.loadWord(proc, offset: procLinkOffset))
+	end 'one' else if madeProcs(scheduler) < procCount(scheduler) 'unmade'
+		proc = makeProc(scheduler)
+	end 'unmade' else 'none'
+		return noProc
+	end 'none'
+	_ = __Raw.atomicAdd(scheduler, offset: schedIdleProcCountOffset, value: stepDown)
+	return proc
+end 'idleProcPop'
+
+// makeProc makes the processor of the next id, under the lock or before another thread runs. Its record and slot are
+// written before the count of the made ones grows, which is a release, so that a thread that reads the count without the
+// lock (madeProcs, an acquire) finds the slots below it and their processors written.
+function makeProc(scheduler Count) returns Count
+	let id = madeProcs(scheduler)
+	let proc = keepApart(procBytes)
+	__Raw.storeWord(proc, offset: procIdOffset, value: id)
+	__Raw.storeWord(proc, offset: procSeenTickOffset, value: noSeenTick)
+	__Raw.storeWord(scheduler, offset: try schedProcessorsOffset + id * wordBytes otherwise panic("too many processors for memory"), value: proc)
+	__Raw.storeRelease(scheduler, offset: schedMadeProcsOffset, value: __Raw.wrappingAdd(id, right: 1))
+	return proc
+end 'makeProc'
+
+// keepApart is a block that keep makes, its start a multiple of sharingBytes, so that the words a record lays out
+// sharingBytes apart, which different cores write, are on cache lines of their own.
+function keepApart(bytes Count) returns Count
+	return __Raw.wrappingAdd(keep(__Raw.wrappingAdd(bytes, right: sharingBytes)), right: sharingBytes - 1) and sharingMask
+end 'keepApart'
+
+// sharingBytes is the span within which the writes of two cores contend for one line: the cache line of Apple's cores,
+// and the pair of lines that x64's spatial prefetcher fetches together. sharingMask clears the bits below it.
+let sharingBytes = 128 as Count
+
+let sharingMask = 0xFFFFFFFFFFFFFF80 as Count
+
+function procCount(scheduler Count) returns Count
+	return __Raw.loadWord(scheduler, offset: schedProcsOffset)
+end 'procCount'
+
+// madeProcs is how many processors are made, those of the ids below it, which a walk of the processors' queues visits.
+function madeProcs(scheduler Count) returns Count
+	return __Raw.loadAcquire(scheduler, offset: schedMadeProcsOffset)
+end 'madeProcs'
+
+// procAt is the processor of an index.
+function procAt(scheduler Count, index Count) returns Count
+	return __Raw.loadWord(scheduler, offset: try schedProcessorsOffset + index * wordBytes otherwise panic("a processor past the scheduler's record"))
+end 'procAt'
+
+// The local run queue, Go's runq: the owner writes the tail, and the owner and thieves take from the head by advancing it
+// with a compare-exchange, so a slot is read before the exchange that claims it, and the owner writes a slot again only
+// once the head has passed it. As in Go, the tail is stored as a release and read by a thief as an acquire, so a thief
+// that sees an index sees the slot written before it, and the head is read as an acquire, so the owner overwrites a slot
+// only after the thief's reads of it that the head's compare-exchange claimed. The owner reads its own tail plain.
+
+// runqPut is Go's runqput: next makes g the processor's runnext, and the green thread it displaces goes to the tail.
+function runqPut(proc Count, g Count, next bool)
+	var put = g
+	if next 'next'
+		while true 'swap'
+			let old = __Raw.loadWord(proc, offset: procRunNextOffset)
+			if __Raw.compareExchange(proc, offset: procRunNextOffset, expected: old, desired: g) == old 'swapped'
+				if old == noGreen then return
+				put = old
+				break 'swap'
+			end 'swapped'
+		end 'swap'
+	end 'next'
+	while true 'retry'
+		let head = __Raw.loadAcquire(proc, offset: procRunqHeadOffset)
+		let tail = __Raw.loadWord(proc, offset: procRunqTailOffset)
+		if __Raw.wrappingSub(tail, right: head) < procRunqSlots 'room'
+			__Raw.storeWord(runqSlot(proc, index: tail), offset: 0, value: put)
+			__Raw.storeRelease(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: 1))
+			return
+		end 'room'
+		if runqPutSlow(proc, g: put, head: head, tail: tail) then return
+	end 'retry'
+end 'runqPut'
+
+// runqPutSlow is Go's runqputslow: half of the full ring and g go to the global run queue, in their order, or false when
+// a thief took from the ring meanwhile, which makes room.
+function runqPutSlow(proc Count, g Count, head Count, tail Count) returns bool
+	let half = procRunqSlots / 2
+	if __Raw.wrappingSub(tail, right: head) != procRunqSlots then panic("the run queue is not full")
+	if __Raw.compareExchange(proc, offset: procRunqHeadOffset, expected: head, desired: __Raw.wrappingAdd(head, right: half)) != head 'lost'
+		return false
+	end 'lost'
+	// Linked only once claimed, as Go links its batch after the compare-exchange: an entry a thief took meanwhile may have
+	// run and had its record freed. The claimed slots still hold them, since only the owner writes a slot.
+	let first = __Raw.loadWord(runqSlot(proc, index: head), offset: 0)
+	var last = first
+	for i in 1 upto half 'batch'
+		let at = __Raw.loadWord(runqSlot(proc, index: __Raw.wrappingAdd(head, right: i)), offset: 0)
+		setEntryLink(last, next: at)
+		last = at
+	end 'batch'
+	setEntryLink(last, next: g)
+	setEntryLink(g, next: noGreen)
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	lockScheduler(scheduler)
+	globalPutBatch(scheduler, first: first, last: g, count: __Raw.wrappingAdd(half, right: 1))
+	unlockScheduler(scheduler)
+	return true
+end 'runqPutSlow'
+
+// runqGet is Go's runqget: runnext first, then the head of the ring, or noGreen. One taken from runnext inherits the
+// running slice (procInheritOffset), as Go's does, so that green threads that ready each other read to the monitor as
+// one slice and are asked to stop when it is over, letting the ring behind them run.
+function runqGet(proc Count) returns Count
+	let next = __Raw.loadWord(proc, offset: procRunNextOffset)
+	if next != noGreen and __Raw.compareExchange(proc, offset: procRunNextOffset, expected: next, desired: noGreen) == next 'next'
+		__Raw.storeWord(proc, offset: procInheritOffset, value: set)
+		return next
+	end 'next'
+	while true 'take'
+		let head = __Raw.loadAcquire(proc, offset: procRunqHeadOffset)
+		let tail = __Raw.loadWord(proc, offset: procRunqTailOffset)
+		if head == tail then return noGreen
+		let g = __Raw.loadWord(runqSlot(proc, index: head), offset: 0)
+		if __Raw.compareExchange(proc, offset: procRunqHeadOffset, expected: head, desired: __Raw.wrappingAdd(head, right: 1)) == head 'taken'
+			return g
+		end 'taken'
+	end 'take'
+	return noGreen
+end 'runqGet'
+
+// runqEmpty is whether a processor has nothing queued.
+function runqEmpty(proc Count) returns bool
+	return __Raw.loadAcquire(proc, offset: procRunqHeadOffset) == __Raw.loadAcquire(proc, offset: procRunqTailOffset) and __Raw.loadAcquire(proc, offset: procRunNextOffset) == noGreen
+end 'runqEmpty'
+
+// runqSteal is Go's runqsteal: half of a victim's ring goes onto the thief's, past its tail, and the last of it is given
+// to run; takesNext takes the victim's runnext when its ring is empty.
+function runqSteal(proc Count, victim Count, takesNext bool) returns Count
+	let tail = __Raw.loadWord(proc, offset: procRunqTailOffset)
+	var n = runqGrab(victim, into: proc, at: tail, takesNext: takesNext)
+	if n == 0 then return noGreen
+	n = __Raw.wrappingSub(n, right: 1)
+	let g = __Raw.loadWord(runqSlot(proc, index: __Raw.wrappingAdd(tail, right: n)), offset: 0)
+	if n == 0 then return g
+	let head = __Raw.loadAcquire(proc, offset: procRunqHeadOffset)
+	if __Raw.wrappingAdd(__Raw.wrappingSub(tail, right: head), right: n) >= procRunqSlots 'overflow'
+		panic("a steal overflows the thief's run queue")
+	end 'overflow'
+	__Raw.storeRelease(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: n))
+	return g
+end 'runqSteal'
+
+// runqGrab is Go's runqgrab: it copies half of the victim's ring into the thief's from index at and claims them with a
+// compare-exchange of the victim's head, or the victim's runnext when the ring is empty, and says how many it took.
+function runqGrab(victim Count, into Count, at Count, takesNext bool) returns Count
+	while true 'grab'
+		let head = __Raw.loadAcquire(victim, offset: procRunqHeadOffset)
+		let tail = __Raw.loadAcquire(victim, offset: procRunqTailOffset)
+		let queued = __Raw.wrappingSub(tail, right: head)
+		let n = __Raw.wrappingSub(queued, right: queued / 2)
+		if n == 0 'empty'
+			if takesNext 'next'
+				let next = __Raw.loadWord(victim, offset: procRunNextOffset)
+				if next != noGreen 'queued'
+					if __Raw.loadAcquire(victim, offset: procStatusOffset) == procRunning then runNextBackoff()
+					if __Raw.compareExchange(victim, offset: procRunNextOffset, expected: next, desired: noGreen) != next 'moved'
+						continue 'grab'
+					end 'moved'
+					__Raw.storeWord(runqSlot(into, index: at), offset: 0, value: next)
+					return 1
+				end 'queued'
+			end 'next'
+			return 0
+		end 'empty'
+		if n > procRunqSlots / 2 then continue 'grab'
+		for i in 0 upto n 'copy'
+			let g = __Raw.loadWord(runqSlot(victim, index: __Raw.wrappingAdd(head, right: i)), offset: 0)
+			__Raw.storeWord(runqSlot(into, index: __Raw.wrappingAdd(at, right: i)), offset: 0, value: g)
+		end 'copy'
+		if __Raw.compareExchange(victim, offset: procRunqHeadOffset, expected: head, desired: __Raw.wrappingAdd(head, right: n)) == head 'claimed'
+			return n
+		end 'claimed'
+	end 'grab'
+	return 0
+end 'runqGrab'
+
+// runNextBackoff is Go's pause before a thief takes the runnext of a processor that is running: the green thread there
+// has just readied it and is likely about to block, so its own processor runs it next with its data hot, rather than the
+// two trading it between cores. A message between two green threads costs well under a microsecond, so Go waits
+// runNextBackoffMicros, and yields the thread on Windows, whose timers are too coarse for that.
+function runNextBackoff()
+	#if os(Windows)
+		yieldThread()
+	#else
+		sleepMicros(__Raw.threadContext(), micros: runNextBackoffMicros)
+	#endif
+end 'runNextBackoff'
+
+let runNextBackoffMicros = 3 as Count
+
+// runqSlot is the address of the slot of a processor's ring that holds an index.
+function runqSlot(proc Count, index Count) returns Count
+	return __Raw.wrappingAdd(proc, right: __Raw.wrappingAdd(procRunqOffset, right: (index mod procRunqSlots) * wordBytes))
+end 'runqSlot'
+
+// The global run queue, Go's sched.runq, under the scheduler's lock: entries linked through setEntryLink.
+
+// globalQueued is whether the global run queue holds anything, read without the lock to choose whether to take it.
+function globalQueued(scheduler Count) returns bool
+	return __Raw.loadAcquire(scheduler, offset: schedRunqSizeOffset) > 0
+end 'globalQueued'
+
+function globalPut(scheduler Count, g Count)
+	setEntryLink(g, next: noGreen)
+	globalPutBatch(scheduler, first: g, last: g, count: 1)
+end 'globalPut'
+
+// globalPutBatch puts a linked list of count entries, whose last links to nothing, at the tail.
+function globalPutBatch(scheduler Count, first Count, last Count, count Count)
+	let tail = __Raw.loadWord(scheduler, offset: schedRunqTailOffset)
+	if tail == noGreen 'empty'
+		__Raw.storeWord(scheduler, offset: schedRunqHeadOffset, value: first)
+	end 'empty' else 'after'
+		setEntryLink(tail, next: first)
+	end 'after'
+	__Raw.storeWord(scheduler, offset: schedRunqTailOffset, value: last)
+	__Raw.storeRelease(scheduler, offset: schedRunqSizeOffset, value: __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedRunqSizeOffset), right: count))
+	__Raw.storeRelease(scheduler, offset: schedGlobalPushesOffset, value: __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedGlobalPushesOffset), right: count))
+end 'globalPutBatch'
+
+// globalPutList puts a list of green threads that a take of events readied at the tail, under the lock.
+function globalPutList(scheduler Count, list Count)
+	var g = list
+	while g != noGreen 'each'
+		let next = entryLink(g)
+		globalPut(scheduler, g: g)
+		g = next
+	end 'each'
+end 'globalPutList'
+
+// globalGet is Go's globrunqget, under the lock: a green thread to run, and a share of the rest onto the processor's
+// ring, at most a share per processor and half a ring, or most when it is not 0. The ring is empty, or most is 1.
+function globalGet(scheduler Count, proc Count, most Count) returns Count
+	let size = __Raw.loadWord(scheduler, offset: schedRunqSizeOffset)
+	if size == 0 then return noGreen
+	var n = __Raw.wrappingAdd(try size / procCount(scheduler) otherwise panic("a scheduler of no processor"), right: 1)
+	if n > size then n = size
+	if most > 0 and n > most then n = most
+	if n > procRunqSlots / 2 then n = procRunqSlots / 2
+	__Raw.storeRelease(scheduler, offset: schedRunqSizeOffset, value: __Raw.wrappingSub(size, right: n))
+	let g = globalPop(scheduler)
+	for i in 1 upto n 'rest'
+		runqPutUnspilled(proc, g: globalPop(scheduler))
+	end 'rest'
+	return g
+end 'globalGet'
+
+// globalPop takes the head of the global run queue, whose size the caller has lowered.
+function globalPop(scheduler Count) returns Count
+	let g = __Raw.loadWord(scheduler, offset: schedRunqHeadOffset)
+	let next = entryLink(g)
+	__Raw.storeWord(scheduler, offset: schedRunqHeadOffset, value: next)
+	if next == noGreen then __Raw.storeWord(scheduler, offset: schedRunqTailOffset, value: noGreen)
+	return g
+end 'globalPop'
+
+// runqPutUnspilled puts at the tail of a ring that has room, as globalGet's share does: a spill would take the lock it
+// holds.
+function runqPutUnspilled(proc Count, g Count)
+	let tail = __Raw.loadWord(proc, offset: procRunqTailOffset)
+	if __Raw.wrappingSub(tail, right: __Raw.loadAcquire(proc, offset: procRunqHeadOffset)) >= procRunqSlots 'full'
+		panic("the global run queue's share overflows a processor's run queue")
+	end 'full'
+	__Raw.storeWord(runqSlot(proc, index: tail), offset: 0, value: g)
+	__Raw.storeRelease(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: 1))
+end 'runqPutUnspilled'
+
+function lockScheduler(scheduler Count)
+	spinLock(scheduler, offset: schedLockOffset)
+end 'lockScheduler'
+
+function unlockScheduler(scheduler Count)
+	spinUnlock(scheduler, offset: schedLockOffset)
+end 'unlockScheduler'
+
+// The runtime's locks, the scheduler's and the page heap's: a word taken by a compare-exchange from 0 to 1 and given back
+// by a store, held for a few loads and stores, or a system call, and never across a wait. Runtime code is never stopped by
+// the monitor, so a holder is only ever descheduled by the system, and a waiter yields after a few rounds so as not to keep
+// it from running.
+function spinLock(record Count, offset Count)
+	var round = 0 as Count
+	while __Raw.compareExchange(record, offset: offset, expected: unset, desired: set) != unset 'take'
+		if round < lockSpinRounds 'spin'
+			for i in 0 upto lockPauses 'pauses'
+				__Raw.spinPause()
+			end 'pauses'
+			round = __Raw.wrappingAdd(round, right: 1)
+		end 'spin' else 'yield'
+			yieldThread()
+		end 'yield'
+	end 'take'
+end 'spinLock'
+
+function spinUnlock(record Count, offset Count)
+	_ = __Raw.atomicExchange(record, offset: offset, value: unset)
+end 'spinUnlock'
+
+// yieldThread gives the processor the thread runs on to another thread of the system.
+function yieldThread()
+	#if os(Windows)
+		_ = __Raw.callImport0("SwitchToThread")
+	#endif
+	#if os(Linux)
+		_ = __Raw.syscall0(linuxSysSchedYield)
+	#endif
+	#if os(macOS)
+		yieldProcessor()
+	#endif
+end 'yieldThread'
+
+// waitStopped waits until a waker clears the context's stopped flag (wakeThread). A wake before the wait makes the wait
+// return at once: on Windows the auto-reset event stays set, on Linux the futex sees the flag already 0, and on macOS the
+// parker reads it under its mutex. The flag is read as an acquire, so what the waker stored before its exchange, the
+// processor it hands over among it, is seen after.
+function waitStopped(context Count)
+	while __Raw.loadAcquire(context, offset: contextStoppedOffset) == set 'wait'
+		#if os(Windows)
+			_ = __Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(context, offset: contextParkEventOffset), arg2: waitForever)
+		#endif
+		#if os(Linux)
+			futexWait(__Raw.wrappingAdd(context, right: contextStoppedOffset), value: set)
+		#endif
+		#if os(macOS)
+			parkWhileSet(__Raw.loadWord(context, offset: contextParkEventOffset), word: __Raw.wrappingAdd(context, right: contextStoppedOffset))
+		#endif
+		countParkWake(__Raw.loadWord(context, offset: contextSchedulerOffset))
+	end 'wait'
+end 'waitStopped'
+
+// wakeThread wakes a stopped thread, which the waker has taken off the idle list.
+function wakeThread(context Count)
+	_ = __Raw.atomicExchange(context, offset: contextStoppedOffset, value: unset)
+	#if os(Windows)
+		_ = __Raw.callImport1("SetEvent", arg1: __Raw.loadWord(context, offset: contextParkEventOffset))
+	#endif
+	#if os(Linux)
+		futexWakeOne(__Raw.wrappingAdd(context, right: contextStoppedOffset))
+	#endif
+	#if os(macOS)
+		unpark(__Raw.loadWord(context, offset: contextParkEventOffset))
+	#endif
+end 'wakeThread'
+
+// makeScheduler makes the scheduler's record and the processors, the event queue, and the main thread's part as thread 0 with
+// processor 0. On Linux and macOS it opens the null device at each standard fd that the process started with closed
+// (reopenStandardFds) before the event queue, or anything else, takes the number: every fd the runtime opens, a spawn's pipes
+// among them, comes after the scheduler. There too it raises the soft open-file limit to the hard one (raiseFileLimit,
+// ulimit.maxon), as Go's start-up does.
+function makeScheduler(mainContext Count) returns Count
+	let procs = workerCount()
+	let scheduler = keep(try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory"))
+	__Raw.storeWord(scheduler, offset: schedProcsOffset, value: procs)
+	__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
+	__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: neverTaken)
+	__Raw.storeWord(scheduler, offset: schedIdleProcCountOffset, value: __Raw.wrappingSub(procs, right: 1))
+	__Raw.storeWord(scheduler, offset: schedPreemptOffOffset, value: set if preemptSwitchedOff() else unset)
+	__Raw.storeWord(scheduler, offset: schedCountsSlowedOffset, value: set if countsSlowedSends() else unset)
+	__Raw.storeWord(scheduler, offset: schedPreemptCountsOffset, value: newPreemptCounts())
+	newServiceTable(scheduler)
+	let main = makeProc(scheduler)
+	initThread(scheduler, context: mainContext)
+	setThreadIdentity(mainContext)
+	#if os(Linux)
+		reopenStandardFds()
+		ignoreBrokenPipes()
+		raiseFileLimit(scheduler)
+	#endif
+	#if os(macOS)
+		reopenStandardFds()
+		ignoreBrokenPipes()
+		raiseFileLimit(scheduler)
+	#endif
+	initEventQueue(scheduler)
+	initPreemption()
+	acquireProc(mainContext, proc: main)
+	return scheduler
+end 'makeScheduler'
+
+// initThread gives a thread's context what the scheduler reads of it, before the thread runs green threads: its block,
+// its event, the code a preemption calls, its random state, and its place on the list of every such thread.
+function initThread(scheduler Count, context Count)
+	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
+	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: keep(threadBlockBytes))
+	#if os(Windows)
+		__Raw.storeWord(context, offset: contextParkEventOffset, value: newEvent())
+	#endif
+	#if os(macOS)
+		__Raw.storeWord(context, offset: contextParkEventOffset, value: newParker())
+	#endif
+	__Raw.storeWord(context, offset: contextPreemptCodeOffset, value: __Raw.codeAddress("asyncPreempted"))
+	#if os(Linux) or os(macOS)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+	#endif
+	__Raw.storeWord(context, offset: contextRandomOffset, value: __Raw.wrappingAdd(context, right: randomStep))
+	lockScheduler(scheduler)
+	__Raw.storeWord(context, offset: contextAllNextOffset, value: __Raw.loadWord(scheduler, offset: schedAllThreadsOffset))
+	__Raw.storeWord(scheduler, offset: schedAllThreadsOffset, value: context)
+	let machine = __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedMachinesOffset), right: 1)
+	__Raw.storeWord(scheduler, offset: schedMachinesOffset, value: machine)
+	__Raw.storeWord(threadBlockSwitch(context), offset: threadBlockMachineOffset, value: machine)
+	unlockScheduler(scheduler)
+end 'initThread'
+
+// newThread is Go's newm: a thread of its own context that runs proc, started at once.
+function newThread(scheduler Count, proc Count, spinning bool)
+	let context = keep(contextBytes)
+	initThread(scheduler, context: context)
+	__Raw.storeWord(context, offset: contextNextProcOffset, value: proc)
+	__Raw.storeWord(context, offset: contextSpinningOffset, value: set if spinning else unset)
+	startThread(context)
+end 'newThread'
+
+// noThreadBlock is the block of the one thread of a program without the scheduler, which has none.
+let noThreadBlock = 0 as Count
+
+// threadBlockSwitch is the switch record of a thread's scheduler, at the start of its block.
+function threadBlockSwitch(context Count) returns Count
+	return __Raw.loadWord(context, offset: contextSchedSwitchOffset)
+end 'threadBlockSwitch'
+
+// carve is a record of a number of bytes from the scheduler's carving block, which the runtime keeps for good: the
+// records of green threads, which free lists reuse, so the leak check does not count them.
+function carve(scheduler Count, bytes Count) returns Count
+	lockScheduler(scheduler)
+	var next = __Raw.loadWord(scheduler, offset: schedCarveNextOffset)
+	if __Raw.wrappingAdd(next, right: bytes) > __Raw.loadWord(scheduler, offset: schedCarveEndOffset) or next == 0 'block'
+		var block = __Raw.loadWord(scheduler, offset: schedCarveBytesOffset)
+		if block == 0 then block = firstCarveBlockBytes
+		next = keep(block)
+		__Raw.storeWord(scheduler, offset: schedCarveEndOffset, value: __Raw.wrappingAdd(next, right: block))
+		if block < carveBlockBytes 'grow'
+			__Raw.storeWord(scheduler, offset: schedCarveBytesOffset, value: __Raw.wrappingAdd(block, right: block))
+		end 'grow'
+	end 'block'
+	__Raw.storeWord(scheduler, offset: schedCarveNextOffset, value: __Raw.wrappingAdd(next, right: bytes))
+	unlockScheduler(scheduler)
+	return next
+end 'carve'
+
+#if os(Windows)
+	// startThread starts a thread at once, with the main thread's stack reserve, which CreateThread reserves rather than
+	// commits when told so. The thread's handle is closed: a thread that the monitor may stop makes a handle of its own
+	// (setThreadIdentity).
+	function startThread(context Count)
+		let thread = __Raw.callImport6("CreateThread", arg1: noThreadAttributes, arg2: stackReserveBytes, arg3: __Raw.threadStartAddress(), arg4: context, arg5: stackSizeIsReservation, arg6: noThreadId)
+		if thread == 0 then panic("cannot start a thread")
+		closeHandle(thread)
+	end 'startThread'
+
+	// newEvent is a thread's event: auto-reset, so that a wait consumes the wake that ended it, and unset.
+	function newEvent() returns Count
+		let event = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: autoReset, arg3: startsUnset, arg4: noEventName)
+		if event == 0 then panic("cannot make a thread's event")
+		return event
+	end 'newEvent'
+#endif
+
+// workerCount is how many processors run green threads: the count MAXON_MAX_PROCS asks for, or else the processors the process
+// may use (availableProcessors).
+function workerCount() returns Count
+	let requested = requestedWorkers()
+	if requested != noRequest then return requested
+	return availableProcessors()
+end 'workerCount'
+
+// availableProcessors is how many processors the process may run on, at least 1, as Go's default GOMAXPROCS counts them (its
+// getCPUCount and, on Linux, the cgroup's CPU quota): not the machine's, which a process under an affinity mask or a container's
+// quota shares with others, so that more workers than it has processors would only wait for one another.
+function availableProcessors() returns Count
+	let processors = processorsAllowed()
+	if processors < fewestWorkers then return fewestWorkers
+	return processors
+end 'availableProcessors'
+
+// machineCpuCount is Scheduler.machineCpuCount, as maxon's __cpu_count reads it: the logical processors of every group, which
+// Windows may fail to count, or those this process may run on under Linux, and at least 1.
+function machineCpuCount() returns Count
+	#if os(Windows)
+		let processors = allGroupsProcessors()
+	#else
+		let processors = onlineProcessors()
+	#endif
+	if processors < fewestWorkers then return fewestWorkers
+	return processors
+end 'machineCpuCount'
+
+// countSetBits is how many bits of a word are set.
+function countSetBits(word Count) returns Count
+	var bits = word
+	var count = 0 as Count
+	while bits != 0 'bits'
+		count = __Raw.wrappingAdd(count, right: bits and lowBit)
+		bits = bits shr 1
+	end 'bits'
+	return count
+end 'countSetBits'
+
+let lowBit = 1 as Count
+
+#if os(Windows)
+	// allGroupsProcessors is the logical processors of every group, or 0 when Windows fails to count them.
+	function allGroupsProcessors() returns Count
+		return dword(__Raw.callImport1("GetActiveProcessorCount", arg1: allProcessorGroups))
+	end 'allGroupsProcessors'
+
+	// processorsAllowed is the processors of the process's affinity mask, as Go's getCPUCount counts them (a job object's own
+	// affinity is in the process's mask), and every group's where the mask is not given or is empty.
+	function processorsAllowed() returns Count
+		var mask = 0 as Count
+		var systemMask = 0 as Count
+		let answered = dword(__Raw.callImport3("GetProcessAffinityMask", arg1: __Raw.callImport0("GetCurrentProcess"), arg2: __Raw.addressOf(mask), arg3: __Raw.addressOf(systemMask)))
+		let allowed = countSetBits(mask)
+		if answered != 0 and allowed != 0 then return allowed
+		return allGroupsProcessors()
+	end 'processorsAllowed'
+#endif
+
+// stepCount steps a count that one thread writes at a time (a processor's, by the thread holding it; the monitor's; one
+// under the scheduler's lock), by a whole word that another thread may read at any time.
+function stepCount(record Count, offset Count)
+	__Raw.storeRelease(record, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: offset), right: 1))
+end 'stepCount'
+
+// countParkWake counts a return of a thread's wait, for any reason (Scheduler.counters().parkWakes, maxon's MOffParkWakes):
+// a wait on its stopped flag or in the event queue. Several threads may wait at once, and a wake is far rarer than a
+// schedule, so the count is one word of the scheduler's, stepped atomically.
+function countParkWake(scheduler Count)
+	_ = __Raw.atomicAdd(scheduler, offset: schedParkWakesOffset, value: 1)
+end 'countParkWake'
+
+// schedCounter is Scheduler.counters()'s read of the count that a schedCounter code names, maxon's __sched_* query of it.
+// A count that a processor's thread steps is summed over the processors (procSum), and the others are words of the
+// scheduler's record; each is read without the lock, as maxon's are. A program that asks runs the scheduler (the link's
+// witnesses, maxon-bin/backend/start.maxon), so the record is there.
+function schedCounter(which Count) returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if which == schedCounterSteals then return procSum(scheduler, offset: procStealsOffset)
+	if which == schedCounterRetakes then return __Raw.loadAcquire(scheduler, offset: schedRetakesOffset)
+	if which == schedCounterMaxActiveWorkers 'workers'
+		// A thread that runs green threads never ends, so the most that ran at once is every one started (initThread).
+		return __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
+	end 'workers'
+	if which == schedCounterRecycledThreads 'recycled'
+		return __Raw.wrappingAdd(procSum(scheduler, offset: procRecycledOffset), right: __Raw.loadAcquire(scheduler, offset: schedRecycledOffset))
+	end 'recycled'
+	if which == schedCounterTimerStarts then return __Raw.loadAcquire(scheduler, offset: schedTimerStartsOffset)
+	if which == schedCounterSyscalls then return procSum(scheduler, offset: procSyscallsOffset)
+	if which == schedCounterSlices then return procSum(scheduler, offset: procSchedTickOffset)
+	if which == schedCounterPreempts then return procSum(scheduler, offset: procPreemptsOffset)
+	if which == schedCounterParkWakes then return __Raw.loadAcquire(scheduler, offset: schedParkWakesOffset)
+	if which == schedCounterNetpollBlocks then return procSum(scheduler, offset: procNetpollBlocksOffset)
+	if which == schedCounterIdleProcessors then return __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset)
+	if which == schedCounterThreadRecordsCarved 'carved'
+		return __Raw.loadAcquire(scheduler, offset: schedRecordsCarvedOffset)
+	end 'carved'
+	if which == schedCounterTimerScanSteps 'scanSteps'
+		// maxon's cancel of a deadline walks its one timer heap for the entry; here the timers are Go's heaps, whose cancel
+		// leaves the entry dead where its index says (timerCancel, greenTimerClear), so no cancel inspects an entry it does
+		// not name, and the count of such inspections is 0.
+		return 0
+	end 'scanSteps'
+	if which == schedCounterGlobalPushes then return __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
+	panic("a scheduler count that no code names is read")
+end 'schedCounter'
+
+// procSum is the sum over the made processors of a count each one's thread steps.
+function procSum(scheduler Count, offset Count) returns Count
+	var sum = 0 as Count
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		sum = __Raw.wrappingAdd(sum, right: __Raw.loadAcquire(procAt(scheduler, index: i), offset: offset))
+	end 'procs'
+	return sum
+end 'procSum'
+
+// osProcessorCount is Scheduler.processorCount: the processors the runtime runs green threads on, which is fixed by the
+// machine and the environment alone, so it is the same before the first behaviour is scheduled as after it.
+function osProcessorCount() returns Count
+	return workerCount()
+end 'osProcessorCount'
+
+// MAXON_PREEMPT=off has the monitor take no processor from the thread holding it, neither asking a green thread that has
+// run for preemptNanos to stop nor taking a processor from a blocking call, as maxon's runtime reads it; unset, empty or on
+// is the ordinary monitor, and any other value is maxon's runtime abort, since a switch read as its default would run a
+// program that asked for no preemption under it.
+let preemptVariable = "MAXON_PREEMPT"
+
+let preemptOff = "off"
+
+let switchOn = "on"
+
+let preemptSwitchUnreadable = 116 as Count
+
+// preemptSwitchedOff is whether MAXON_PREEMPT is off.
+function preemptSwitchedOff() returns bool
+	var failed = 0 as Count
+	let text = osEnvironmentVariable(preemptVariable, errorAddress: __Raw.addressOf(failed))
+	if failed != 0 or text == "" or text == switchOn then return false
+	if text == preemptOff then return true
+	runtimeAbort(preemptSwitchUnreadable, name: "schedulerPreemptSwitchUnreadable")
+	return false
+end 'preemptSwitchedOff'
+
+// MAXON_COUNT_SLOWED_SENDS=on counts the sends that found their receiver behind and were slowed (serviceReserve), and writes
+// the count on standard error once the scheduler is drained, to measure what backpressure costs a program's senders. Off, a
+// slowed send reads one word more, and a send that is not slowed nothing.
+let countSlowedVariable = "MAXON_COUNT_SLOWED_SENDS"
+
+let slowedSendsMessage = "slowed sends: "
+
+// countsSlowedSends is whether MAXON_COUNT_SLOWED_SENDS is on.
+function countsSlowedSends() returns bool
+	var failed = 0 as Count
+	let text = osEnvironmentVariable(countSlowedVariable, errorAddress: __Raw.addressOf(failed))
+	return failed == 0 and text == switchOn
+end 'countsSlowedSends'
+
+// countSlowedSend counts a slowed send while the count is on.
+function countSlowedSend()
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	if __Raw.loadWord(scheduler, offset: schedCountsSlowedOffset) == set then _ = __Raw.atomicAdd(scheduler, offset: schedSlowedSendsOffset, value: 1)
+end 'countSlowedSend'
+
+// writeSlowedSends writes the count of slowed sends on standard error while the count is on.
+function writeSlowedSends(scheduler Count)
+	if __Raw.loadWord(scheduler, offset: schedCountsSlowedOffset) != set then return
+	let handle = standardError()
+	writeHandle(handle, text: slowedSendsMessage)
+	writeHandle(handle, text: itoa(__Raw.loadAcquire(scheduler, offset: schedSlowedSendsOffset), unsigned: true))
+	writeHandle(handle, text: lineEnd)
+end 'writeSlowedSends'
+
+// MAXON_COUNT_PREEMPTS=on counts what the monitor's asks to stop a green thread did (the record of schedPreemptCountsOffset):
+// the asks, the signals or suspensions they sent, what each stop of a thread found, the asks the green threads took and the
+// time the stops took, and writes them with the slices on standard error once the scheduler is drained, to measure what
+// preemption costs a program. Off, each count reads one word.
+let countPreemptsVariable = "MAXON_COUNT_PREEMPTS"
+
+// newPreemptCounts is the record of the counts of preemption when MAXON_COUNT_PREEMPTS is on, and 0 when it is not.
+function newPreemptCounts() returns Count
+	var failed = 0 as Count
+	let text = osEnvironmentVariable(countPreemptsVariable, errorAddress: __Raw.addressOf(failed))
+	if failed != 0 or text != switchOn then return 0
+	return keep(preemptCountsBytes)
+end 'newPreemptCounts'
+
+// preemptCounts is the record of the counts of preemption, or 0 while they are not counted.
+function preemptCounts(scheduler Count) returns Count
+	return __Raw.loadWord(scheduler, offset: schedPreemptCountsOffset)
+end 'preemptCounts'
+
+// countPreempt adds to a count of preemption while they are counted.
+function countPreempt(scheduler Count, offset Count, value Count)
+	let counts = preemptCounts(scheduler)
+	if counts != 0 then _ = __Raw.atomicAdd(counts, offset: offset, value: value)
+end 'countPreempt'
+
+// writePreemptCounts writes the counts of preemption on standard error while they are counted.
+function writePreemptCounts(scheduler Count)
+	let counts = preemptCounts(scheduler)
+	if counts == 0 then return
+	let handle = standardError()
+	writeHandle(handle, text: "preempt: asks ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountAsksOffset))
+	writeHandle(handle, text: ", first asks ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset))
+	writeHandle(handle, text: ", signals ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountSignalsOffset))
+	writeHandle(handle, text: ", pending ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountPendingOffset))
+	writeHandle(handle, text: ", stopped ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountStoppedOffset))
+	writeHandle(handle, text: ", unasked ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountUnaskedOffset))
+	writeHandle(handle, text: ", in a call ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountCallOffset))
+	writeHandle(handle, text: ", unsafe ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountUnsafeOffset))
+	writeHandle(handle, text: ", taken ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountTakenOffset))
+	writeHandle(handle, text: ", retakes ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(scheduler, offset: schedRetakesOffset))
+	writeHandle(handle, text: ", slices ")
+	writePreemptCount(handle, value: procSum(scheduler, offset: procSchedTickOffset))
+	writeHandle(handle, text: ", stop ns ")
+	writePreemptCount(handle, value: __Raw.loadAcquire(counts, offset: preemptCountStopNanosOffset))
+	writeHandle(handle, text: lineEnd)
+end 'writePreemptCounts'
+
+function writePreemptCount(handle Count, value Count)
+	writeHandle(handle, text: itoa(value, unsigned: true))
+end 'writePreemptCount'
+
+// requestedWorkers is the count MAXON_MAX_PROCS asks for, or noRequest when it is unset or asks for none it may.
+function requestedWorkers() returns Count
+	var failed = 0 as Count
+	let text = osEnvironmentVariable(maxProcsVariable, errorAddress: __Raw.addressOf(failed))
+	if failed != 0 then return noRequest
+	let n = text.byteLength()
+	var i = 0 as Count
+	if n > 0 and text.byteAt(0) == plusSign then i = 1
+	if i == n then return noRequest
+	var count = 0 as Count
+	while i < n 'digits'
+		let c = text.byteAt(i)
+		if c < digitZero or c > digitNine then return noRequest
+		count = try count * decimalBase + ((c - digitZero) as Count) otherwise return noRequest
+		if count > mostRequestedWorkers then return noRequest
+		i = __Raw.wrappingAdd(i, right: 1)
+	end 'digits'
+	if count < fewestWorkers then return noRequest
+	return count
+end 'requestedWorkers'
+
+// quiesceForCount is what checkLeaks does before it counts, and only it, so an executable that does not count its
+// allocations links none of it: the main thread, after the drain, waits until every other thread that runs green threads
+// is parked for good, so that the heaps liveBoxes reads change no more. A thread on the idle list has parked: stopThread
+// pushes it under the scheduler's lock after its last change to its heap's counts (what it does after the push, giving back
+// its kept runs and waiting, touches no word heapLive reads), so the lock that takes it off is its acknowledgement, a full
+// barrier that publishes those changes. Taken off, it waits for good, since only a thread that took it off the list hands it
+// a processor or wakes it (takeThreadFor, endDrain, startPinned for a pinned one, and none is pinned). The monitor is no
+// thread of the list and its heap is not counted (startMonitor), and with nothing left it readies, wakes and starts nothing.
+//
+// The wait ends because every other thread reaches the idle list once the drain has ended with every processor idle and
+// mainRun has found no behaviour or green thread live (nothingLeft), and since main has ended no thread takes work again
+// (idleAfterMain). No live timer is left, since a sleep's timer is taken
+// off when it is due and a deadline's is made dead by its green thread before it goes on (eventWaitOnce), and the dead ones
+// left on the heaps, and the timers that only their slots hold, are swept first (sweepTimers), since the main thread holds a
+// processor again (regainProc), so nothingLeft is false for the others and eventsPending would keep one waiting in the
+// event queue until a dead entry's when; no green thread waits on an event
+// entry (eventWait counts it among the waiters only while it waits), so eventsPending is false and no queue holds work. A
+// thread is then either on the idle list; or between idling its processor and stopThread (findRunnable after idleProcPut,
+// endDrain among it), which finds no work to take a processor for and goes on to stopThread; or in the event queue's wait,
+// which the break here ends, after which it is given no processor (idleProcGet, since the drain's end is decided) and stops.
+// None holds a processor it took after the drain. None is in a blocking call: a green thread in one is live until it finishes (finished's
+// stepLive), so nothing would have been left; and none is stopped for its pinned green thread (stopPinned), which would be
+// live too, and a green thread that finishes pinned is unpinned first (finished's unpinGreen). A thread started meanwhile
+// is on the list before it runs (initThread) and stops like the rest.
+function quiesceForCount(context Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return
+	sweepTimers(scheduler)
+	var parked = 0 as Count
+	while true 'quiesce'
+		lockScheduler(scheduler)
+		var thread = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
+		while thread != noThread 'take'
+			parked = __Raw.wrappingAdd(parked, right: 1)
+			thread = __Raw.loadWord(thread, offset: contextIdleNextOffset)
+		end 'take'
+		__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: noThread)
+		__Raw.storeWord(scheduler, offset: schedIdleThreadCountOffset, value: 0)
+		var others = 0 as Count
+		thread = __Raw.loadWord(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'count'
+			if thread != context then others = __Raw.wrappingAdd(others, right: 1)
+			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		end 'count'
+		unlockScheduler(scheduler)
+		if parked >= others then return
+		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
+		yieldThread()
+	end 'quiesce'
+end 'quiesceForCount'

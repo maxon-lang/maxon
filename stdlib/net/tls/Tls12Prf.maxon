@@ -1,0 +1,159 @@
+/// How many bytes `Tls12Prf.prf` produces.
+public typealias Tls12PrfLength = int(0 to u32.max) implements Count
+
+/// Why a `Tls12Prf` function refused its input: the first check that failed.
+public enum Tls12PrfError implements Error
+	unsupportedAlgorithm
+	invalidLabel
+	invalidPreMasterSecretLength
+	invalidRandomLength
+	invalidSessionHashLength
+	invalidMasterSecretLength
+	invalidHandshakeHashLength
+end 'Tls12PrfError'
+
+/// Which side's Finished message `Tls12Prf.finishedVerifyData` computes.
+public enum Tls12Sender
+	client
+	server
+end 'Tls12Sender'
+
+let tls12RandomBytes = 32
+
+let tls12MasterSecretBytes = 48
+
+let tls12VerifyDataBytes = 12
+
+let tls12MasterSecretLabel = "master secret"
+
+let tls12ExtendedMasterSecretLabel = "extended master secret"
+
+let tls12KeyExpansionLabel = "key expansion"
+
+let tls12ClientFinishedLabel = "client finished"
+
+let tls12ServerFinishedLabel = "server finished"
+
+/// The write keys and implicit IVs of both directions, from `Tls12Prf.keyBlock`.
+public type Tls12KeyBlock
+	/// The AEAD key of the records the client sends.
+	public let clientWriteKey as ByteArray
+	/// The AEAD key of the records the server sends.
+	public let serverWriteKey as ByteArray
+	/// The implicit IV of the records the client sends.
+	public let clientWriteIv as ByteArray
+	/// The implicit IV of the records the server sends.
+	public let serverWriteIv as ByteArray
+
+	export static function create(clientWriteKey ByteArray, serverWriteKey ByteArray, clientWriteIv ByteArray, serverWriteIv ByteArray) returns Tls12KeyBlock
+		return Self{clientWriteKey: clientWriteKey.clone(), serverWriteKey: serverWriteKey.clone(), clientWriteIv: clientWriteIv.clone(), serverWriteIv: serverWriteIv.clone()}
+	end 'create'
+end 'Tls12KeyBlock'
+
+/// The TLS 1.2 pseudorandom function (RFC 5246 section 5) and the secrets derived with it.
+public type Tls12Prf
+	/// `length` bytes of `P_hash(secret, label ‖ seed)` over SHA-256 or SHA-384.
+	public static function prf(hash sha2.HashAlgorithm, secret ByteArray, label String, seed ByteArray, length Tls12PrfLength) returns ByteArray throws Tls12PrfError
+		try tls12RequireHash(hash)
+		if not tlsIsPrintableAscii(label) then throw Tls12PrfError.invalidLabel
+		return tls12Expand(hash, secret: secret, label: label, seed: seed, length: length)
+	end 'prf'
+
+	/// The 48-byte master secret (RFC 5246 section 8.1).
+	public static function masterSecret(suite Tls12CipherSuite, preMasterSecret ByteArray, clientRandom ByteArray, serverRandom ByteArray) returns ByteArray throws Tls12PrfError
+		try tls12RequirePreMasterSecret(preMasterSecret)
+		try tls12RequireRandom(clientRandom)
+		try tls12RequireRandom(serverRandom)
+		var seed = clientRandom.clone()
+		seed.append(serverRandom.clone())
+		return tls12Expand(suite.hashAlgorithm(), secret: preMasterSecret, label: tls12MasterSecretLabel, seed: seed, length: tls12MasterSecretBytes)
+	end 'masterSecret'
+
+	/// The 48-byte extended master secret (RFC 7627), bound to `sessionHash`: the `handshakeHash`
+	/// of every message through the ClientKeyExchange.
+	public static function extendedMasterSecret(suite Tls12CipherSuite, preMasterSecret ByteArray, sessionHash ByteArray) returns ByteArray throws Tls12PrfError
+		try tls12RequirePreMasterSecret(preMasterSecret)
+		if sessionHash.count() != suite.hashAlgorithm().digestBytes() then throw Tls12PrfError.invalidSessionHashLength
+		return tls12Expand(suite.hashAlgorithm(), secret: preMasterSecret, label: tls12ExtendedMasterSecretLabel, seed: sessionHash, length: tls12MasterSecretBytes)
+	end 'extendedMasterSecret'
+
+	/// The write keys and implicit IVs of both directions (RFC 5246 section 6.3).
+	public static function keyBlock(suite Tls12CipherSuite, masterSecret ByteArray, clientRandom ByteArray, serverRandom ByteArray) returns Tls12KeyBlock throws Tls12PrfError
+		try tls12RequireMasterSecret(masterSecret)
+		try tls12RequireRandom(clientRandom)
+		try tls12RequireRandom(serverRandom)
+		var seed = serverRandom.clone()
+		seed.append(clientRandom.clone())
+		let keyBytes = suite.keyBytes()
+		let ivBytes = suite.ivBytes()
+		let block = tls12Expand(suite.hashAlgorithm(), secret: masterSecret, label: tls12KeyExpansionLabel, seed: seed, length: (2 * keyBytes + 2 * ivBytes) as Tls12PrfLength)
+		let clientKey = tls12Part(block, start: 0, length: keyBytes)
+		let serverKey = tls12Part(block, start: keyBytes, length: keyBytes)
+		let clientIv = tls12Part(block, start: 2 * keyBytes, length: ivBytes)
+		let serverIv = tls12Part(block, start: 2 * keyBytes + ivBytes, length: ivBytes)
+		return Tls12KeyBlock.create(clientKey, serverWriteKey: serverKey, clientWriteIv: clientIv, serverWriteIv: serverIv)
+	end 'keyBlock'
+
+	/// The 12-byte `verify_data` of `sender`'s Finished message.
+	public static function finishedVerifyData(suite Tls12CipherSuite, masterSecret ByteArray, sender Tls12Sender, handshakeHash ByteArray) returns ByteArray throws Tls12PrfError
+		try tls12RequireMasterSecret(masterSecret)
+		if handshakeHash.count() != suite.hashAlgorithm().digestBytes() 'handshakeHash'
+			throw Tls12PrfError.invalidHandshakeHashLength
+		end 'handshakeHash'
+		let label = match sender 'label'
+			client gives tls12ClientFinishedLabel
+			server gives tls12ServerFinishedLabel
+		end 'label'
+		return tls12Expand(suite.hashAlgorithm(), secret: masterSecret, label: label, seed: handshakeHash, length: tls12VerifyDataBytes)
+	end 'finishedVerifyData'
+
+	/// The suite's PRF hash of the handshake messages, each with its 4-byte header.
+	public static function handshakeHash(suite Tls12CipherSuite, messages ByteArrays) returns ByteArray
+		return sha2.sha2OfMessages(suite.hashAlgorithm(), messages: messages)
+	end 'handshakeHash'
+end 'Tls12Prf'
+
+function tls12RequireHash(hash sha2.HashAlgorithm) throws Tls12PrfError
+	match hash 'supported'
+		sha256 or
+		sha384 then return
+		sha512 then throw Tls12PrfError.unsupportedAlgorithm
+	end 'supported'
+end 'tls12RequireHash'
+
+function tls12RequirePreMasterSecret(preMasterSecret ByteArray) throws Tls12PrfError
+	if preMasterSecret.count() == 0 then throw Tls12PrfError.invalidPreMasterSecretLength
+end 'tls12RequirePreMasterSecret'
+
+function tls12RequireMasterSecret(masterSecret ByteArray) throws Tls12PrfError
+	if masterSecret.count() != tls12MasterSecretBytes then throw Tls12PrfError.invalidMasterSecretLength
+end 'tls12RequireMasterSecret'
+
+function tls12RequireRandom(random ByteArray) throws Tls12PrfError
+	if random.count() != tls12RandomBytes then throw Tls12PrfError.invalidRandomLength
+end 'tls12RequireRandom'
+
+function tls12Part(block ByteArray, start ElementIndex, length Count) returns ByteArray
+	return try block.slice(start, endIndex: start + length).toArray() otherwise panic("tls12Part: the key block is shorter than its parts")
+end 'tls12Part'
+
+function tls12Expand(hash sha2.HashAlgorithm, secret ByteArray, label String, seed ByteArray, length Tls12PrfLength) returns ByteArray
+	var labelledSeed = label.toByteArray()
+	labelledSeed.append(seed.clone())
+	var output = ByteArray.create(length, zeroed: false)
+	var chain = labelledSeed.clone()
+	let key = sha2.HmacKey.create(hash, key: secret)
+	while output.count() < length 'eachBlock'
+		chain = key.mac(chain)
+		var input = chain.clone()
+		input.append(labelledSeed.clone())
+		let block = key.mac(input)
+		let wanted = length - output.count()
+		if block.count() <= wanted 'whole'
+			output.append(block)
+		end 'whole' else 'partial'
+			output.append(block.slice(0, endIndex: wanted).toArray())
+		end 'partial'
+	end 'eachBlock'
+	return output
+end 'tls12Expand'

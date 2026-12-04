@@ -35,11 +35,9 @@ The call answers a non-empty name.
 ```maxon
 function main() returns ExitCode
 	let name = Process.namespace()
-
 	if name.isEmpty() 'unnamed'
 		return 1
 	end 'unnamed'
-
 	return 3
 end 'main'
 ```
@@ -53,19 +51,16 @@ bytes in five groups joined by `-`.
 ```maxon
 function main() returns ExitCode
 	let name = Process.namespace()
-
 	#if os(Linux)
 		if name.startsWith("pid:[") and name.endsWith("]") 'aPidNamespaceLink'
 			return 3
 		end 'aPidNamespaceLink'
 	#endif
-
 	#if os(Macos) or os(Windows)
 		if name.byteLength() == 36 and name.split("-").count() == 5 'aUuid'
 			return 3
 		end 'aUuid'
 	#endif
-
 	return 1
 end 'main'
 ```
@@ -79,11 +74,9 @@ Two calls in one process answer the same name.
 function main() returns ExitCode
 	let first = Process.namespace()
 	let second = Process.namespace()
-
 	if first == second 'same'
 		return 3
 	end 'same'
-
 	return 1
 end 'main'
 ```

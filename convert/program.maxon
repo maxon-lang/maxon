@@ -1,0 +1,91 @@
+// convertProgram is the conversion of one file of a program, whose names (all its files together) decide which of the
+// library's types it names as minimaxon does.
+function convertProgram(mutates run Run, file String, src String, kind InputKind, names ProgramNames) returns ConvertResult
+	var text = normalizeText(src)
+	if trimSpace(text) == "" then return ConvertResult.make("", warnings: Warnings.create(0), formatted: true, rejected: "")
+	text = convertBlockComments(text)
+	text = joinBracketLines(text)
+	var lines = hoistBlocksInBrackets(hoistTopLevelTypealiases(splitLines(text)))
+	var w = Warner.of(file.clone())
+	if kind == InputKind.sourceFile 'source'
+		let root = libraryRoot(file)
+		if root != "" 'library'
+			run.library.readHelpers(root)
+			exportMembersNamingHelpers(lines, helpers: run.library.helpers, dir: directoryOf(file))
+			dropLiteralMarkers(lines)
+		end 'library'
+		dropBuiltinDeclarations(lines)
+		if root != "" 'visibility'
+			exportDeclarationsNamedElsewhere(lines, named: namedByOtherModules(run, root: root, file: file))
+		end 'visibility'
+	end 'source'
+	rewriteTypeNames(lines)
+	renameLibraryTypes(lines, ownTypes: names.own)
+	if kind == InputKind.specProgram and names.usesLibrarySubprocess then renameProgramBesideBuiltins(lines, own: names.own)
+	joinEndOtherwise(lines)
+	rewriteDestructors(lines, w: w)
+	rewriteStringBuilders(lines)
+	lines = rewriteFilledPrefix(lines)
+	rewriteWithIterator(lines, w: w)
+	dropMailboxCapacity(lines, w: w)
+	if kind == InputKind.specProgram then warnDroppedLibrary(lines, own: names.ownLog, w: w)
+	drainPromiseLoops(lines)
+	dropDiscardsOfExistingValues(lines, names: names, w: w)
+	if kind == InputKind.specProgram then dropSegmentCloses(lines, w: w)
+	markParseErrorLines(lines, names: names)
+	if kind == InputKind.specProgram and names.keepsLines then keepBlankLines(lines)
+	transformLines(lines, otherFiles: names.interfaceArities, w: w)
+	if kind == InputKind.specProgram 'endings'
+		lines = rewriteSocketEndings(lines, expectsError: names.expectsError)
+		lines = pinMaxonSuites(lines)
+	end 'endings'
+	rewriteFileBuffers(lines, bytes: kind == InputKind.specProgram and names.bytesBuffers)
+	if kind == InputKind.specProgram and not names.bytesBuffers then warnBareBufferFields(lines, w: w)
+	warnIdentityOperators(lines, w: w)
+	if kind == InputKind.specProgram then lines = writeOwners(lines)
+	writeSpawnedTypesAsServices(lines, spawned: names.spawned)
+	// A spec test that expects an error keeps maxon's layout of its directives, which may be what it is about.
+	if not (kind == InputKind.specProgram and names.expectsError) then indentDirectives(lines)
+	let candidate = renderFallbackLayout(lines)
+	var laid = run.layout.format(candidate)
+	if laid.formatted and kind == InputKind.sourceFile then laid.text = writeLineIfs(laid.text)
+	return ConvertResult.make(laid.text.clone(), warnings: w.warnings.clone(), formatted: laid.formatted, rejected: laid.rejected.clone())
+end 'convertProgram'
+
+// markParseErrorLines marks the lines that a spec test expects maxon's parser to refuse, which keep maxon's spelling.
+function markParseErrorLines(mutates lines SourceLines, names ProgramNames)
+	if not names.expectsError or names.parseErrorLines.count() == 0 then return
+	for i in 0 upto lines.count() 'lines'
+		// maxon numbers the lines of a fragment from the line of its opening fence.
+		if names.parseErrorLines.contains(try names.lineOffset + lines.get(i).origLine + 1 otherwise panic("out of range")) 'parse'
+			lines.get(i).keepsSyntax = true
+		end 'parse'
+	end 'lines'
+end 'markParseErrorLines'
+
+// keepBlankLines writes each blank line inside a body as an empty comment at the indent of the code after it, so that the
+// lines of a spec program whose output names its own lines stay where maxon's are: minimaxon's layout drops a blank line
+// inside a body.
+function keepBlankLines(mutates lines SourceLines)
+	for i in 0 upto lines.count() 'lines'
+		let line = lines.get(i).clone()
+		if not line.blank or line.removed then continue 'lines'
+		var next = i + 1
+		while next < lines.count() and not lines.get(next).isCode() 'code'
+			next = next + 1
+		end 'code'
+		if next >= lines.count() then continue 'lines'
+		let indent = lines.get(next).indent.clone()
+		if indent == "" or startsDeclaration(lines.get(next).first()) then continue 'lines'
+		var kept = SourceLine.commentOnly(indent, comment: "//")
+		kept.origLine = line.origLine
+		lines.set(i, value: kept)
+	end 'lines'
+end 'keepBlankLines'
+
+// startsDeclaration is whether a line whose first word is first declares a function or a type, before which minimaxon's
+// layout keeps a blank line.
+function startsDeclaration(first String) returns bool
+	if first == "function" or first == "static" or first == "export" or first == "public" then return true
+	return first == "type" or first == "union" or first == "enum" or first == "interface" or first == "typealias" or first == "service"
+end 'startsDeclaration'

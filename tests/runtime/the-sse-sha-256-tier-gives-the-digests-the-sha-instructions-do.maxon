@@ -1,0 +1,155 @@
+// SHA-256's tier for an x64 processor with the vector instructions and none for SHA (runtime/sha.maxon's shaCompressSse),
+// held to digests fixed from Go's crypto/sha256 and FIPS 180-4 (messages 3, 55, 56 and 1000 bytes long, so one, one, two and
+// sixteen blocks, byte i of a message i * 7 + 3 modulo 256) and, on a processor that has the SHA instructions too, to those
+// instructions' answer for each of several block counts of the same bytes; the tier that sha256Blocks picks (shaCompressBest)
+// is held to the digest of 1,000 bytes as well. A processor without the vector instructions, and any other architecture, is
+// not asked to run the tier: the probe says so on standard error and the check is passed over.
+//> sse abc ok
+//> sse 55 bytes ok
+//> sse 56 bytes ok
+//> sse 1000 bytes ok
+//> best 1000 bytes ok
+//> sse agrees with the sha instructions ok
+
+let testBlockBytes = 64 as Count
+
+let testBlockShift = 6 as Count
+
+let testStateBytes = 32 as Count
+
+let testPaddingBytes = 9 as Count
+
+let testLengthBytes = 8 as Count
+
+let testBitsPerByte = 8 as Count
+
+let testByteMask = 0xFF as Count
+
+let testPatternStep = 7 as Count
+
+let testPatternStart = 3 as Count
+
+let testMarker = 0x80 as Count
+
+// The most blocks the tiers are compared over: the block counts 1 to this one.
+let testMostBlocks = 16 as Count
+
+function main() returns ExitCode
+	#if arch(x64)
+		let features = cpuFeatures()
+		if (features and featureVectors) != 0 'vectors'
+			testTiers(features)
+		end 'vectors' else 'noVectors'
+			testPassOver("the processor has no vector instructions", names: "sse abc ok\nsse 55 bytes ok\nsse 56 bytes ok\nsse 1000 bytes ok\nbest 1000 bytes ok\nsse agrees with the sha instructions ok\n")
+		end 'noVectors'
+	#else
+		testPassOver("the processor is not an x64", names: "sse abc ok\nsse 55 bytes ok\nsse 56 bytes ok\nsse 1000 bytes ok\nbest 1000 bytes ok\nsse agrees with the sha instructions ok\n")
+	#endif
+	return 0
+end 'main'
+
+#if arch(x64)
+	function testTiers(features Count)
+		let data = alloc(testMostBlocks * testBlockBytes)
+		let state = alloc(testStateBytes)
+		let other = alloc(testStateBytes)
+		testSetAbc(data)
+		testFillState(state)
+		shaCompressSse(state, source: data, blocks: 1)
+		testCheck("sse abc", ok: testStateIs(state, w0: 0x8F01CFEABA7816BF, w1: 0x5DAE2223414140DE, w2: 0x96177A9CB00361A3, w3: 0xF20015ADB410FF61))
+		var blocks = testPadMessage(data, length: 55)
+		testFillState(state)
+		shaCompressSse(state, source: data, blocks: blocks)
+		testCheck("sse 55 bytes", ok: testStateIs(state, w0: 0x3C272E63E7313D33, w1: 0x283F9EB39F790978, w2: 0xF29B701692E843D0, w3: 0xA4AAC70B828BB1DA))
+		blocks = testPadMessage(data, length: 56)
+		testFillState(state)
+		shaCompressSse(state, source: data, blocks: blocks)
+		testCheck("sse 56 bytes", ok: testStateIs(state, w0: 0x3C1035674324D65F, w1: 0x0BC08F85F5589C71, w2: 0x272E3AF323F929A9, w3: 0x2ABC6C276FC968E5))
+		blocks = testPadMessage(data, length: 1000)
+		testFillState(state)
+		shaCompressSse(state, source: data, blocks: blocks)
+		testCheck("sse 1000 bytes", ok: testStateIs(state, w0: 0xBF860B9E1E9BC38C, w1: 0x65F9B524C31918B0, w2: 0x82E0E79976C549A7, w3: 0x868D23710BED8CE3))
+		testFillState(state)
+		shaCompressBest(state, source: data, blocks: blocks)
+		testCheck("best 1000 bytes", ok: testStateIs(state, w0: 0xBF860B9E1E9BC38C, w1: 0x65F9B524C31918B0, w2: 0x82E0E79976C549A7, w3: 0x868D23710BED8CE3))
+		if (features and featureSha) != 0 'instructions'
+			var agree = true
+			for count in 1 upto testMostBlocks + 1 'counts'
+				testFillState(state)
+				testFillState(other)
+				shaCompressSse(state, source: data, blocks: count)
+				shaCompress(other, source: data, blocks: count)
+				if not testSameState(state, other: other) then agree = false
+			end 'counts'
+			testCheck("sse agrees with the sha instructions", ok: agree)
+		end 'instructions' else 'noInstructions'
+			testPassOver("the processor has no SHA-256 instructions", names: "sse agrees with the sha instructions ok\n")
+		end 'noInstructions'
+		free(data)
+		free(state)
+		free(other)
+	end 'testTiers'
+#endif
+
+// testPadMessage writes a message of the length (byte i i * 7 + 3 modulo 256) padded as SHA-256 pads it, and gives its blocks.
+function testPadMessage(data Count, length Count) returns Count
+	let blocks = (try length + testPaddingBytes + testBlockBytes - 1 otherwise panic("a message past memory")) shr testBlockShift
+	let padded = try blocks shl testBlockShift otherwise panic("a message past memory")
+	for i in 0 upto padded 'bytes'
+		var value = 0 as Count
+		if i < length then value = (try i * testPatternStep + testPatternStart otherwise panic("a message past memory")) and testByteMask
+		if i == length then value = testMarker
+		__Raw.storeByte(data, offset: i, value: value as Byte)
+	end 'bytes'
+	let lengthBits = try length * testBitsPerByte otherwise panic("a message past memory")
+	for k in 0 upto testLengthBytes 'length'
+		let at = try padded - 1 - k otherwise panic("a message past memory")
+		__Raw.storeByte(data, offset: at, value: ((lengthBits shr (k * testBitsPerByte)) and testByteMask) as Byte)
+	end 'length'
+	return blocks
+end 'testPadMessage'
+
+// testSetAbc writes "abc" padded into the one block at the address.
+function testSetAbc(data Count)
+	__Raw.storeWord(data, offset: 0, value: 0x80636261)
+	for i in 8 upto testBlockBytes - testLengthBytes 'zeros'
+		__Raw.storeByte(data, offset: i, value: 0)
+	end 'zeros'
+	__Raw.storeWord(data, offset: testBlockBytes - testLengthBytes, value: 0x1800000000000000)
+end 'testSetAbc'
+
+// testFillState writes SHA-256's initial state, a to h, each a little-endian 32-bit word.
+function testFillState(at Count)
+	__Raw.storeWord(at, offset: 0, value: 0xBB67AE856A09E667)
+	__Raw.storeWord(at, offset: 8, value: 0xA54FF53A3C6EF372)
+	__Raw.storeWord(at, offset: 16, value: 0x9B05688C510E527F)
+	__Raw.storeWord(at, offset: 24, value: 0x5BE0CD191F83D9AB)
+end 'testFillState'
+
+// testStateIs is whether the four words at the address are those of the state of the digest.
+function testStateIs(at Count, w0 Count, w1 Count, w2 Count, w3 Count) returns bool
+	return __Raw.loadWord(at, offset: 0) == w0 and __Raw.loadWord(at, offset: 8) == w1 and __Raw.loadWord(at, offset: 16) == w2 and __Raw.loadWord(at, offset: 24) == w3
+end 'testStateIs'
+
+function testSameState(at Count, other Count) returns bool
+	return testStateIs(at, w0: __Raw.loadWord(other, offset: 0), w1: __Raw.loadWord(other, offset: 8), w2: __Raw.loadWord(other, offset: 16), w3: __Raw.loadWord(other, offset: 24))
+end 'testSameState'
+
+function testCheck(name String, ok bool)
+	if ok 'ok'
+		testWrite("{name} ok\n")
+	end 'ok' else 'wrong'
+		testWrite("{name} gave another value\n")
+	end 'wrong'
+end 'testCheck'
+
+// testPassOver writes the lines of the checks a processor without their instructions does not run, and says why on
+// standard error.
+function testPassOver(why String, names String)
+	write(__Raw.loadWord(__Raw.stderrAddress(), offset: 0), text: "{why}: its checks are passed over\n")
+	testWrite(names)
+end 'testPassOver'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

@@ -1,0 +1,310 @@
+// The platform's verification of a certificate chain on Windows (trust.maxon's platformVerifyChain): crypt32's chain engine
+// under the SSL policy, in the order Go's systemVerify (crypto/x509/root_windows.go) asks it. crypt32 is loaded by name and
+// its functions found once (LoadLibraryA, GetProcAddress, windows_socket.maxon's libraryLoad and libraryFunction), into a
+// table the scheduler's record points at (schedTrustOffset), and called by their addresses (__Raw.callHostN, Win64).
+//
+// The leaf goes into a store in memory, and each intermediate after it; the engine builds the chain from the leaf's context
+// in that store, asked for the server-authentication usage, at the time given (a FILETIME) or the clock's, and gives the
+// lower-quality chains too. A chain passes where its trust status has no error and, for a host, the SSL policy finds none;
+// the output is the best chain's code and every chain that passes, the best first, for the library's checks of each after
+// the platform's (Go's re-check of its ECDSA signatures and of the keys it distrusts); the answer is 0 where one passed and
+// the best chain's code where none did. Every object is freed on every path.
+//
+// An answer that is not 0 or trustCannotAsk says where it came from in its high bits, which the library's mapping reads
+// (TlsPlatformPeer's Windows mapping): windowsTrustStatusTag over the chain's TrustStatus.dwErrorStatus bits, or
+// windowsPolicyTag over the policy's dwError, an HRESULT.
+
+#if os(Windows)
+	typealias WindowsTrustWord = bits(64)
+
+	let windowsTrustOpenStoreSlot = 0 as Count
+
+	let windowsTrustCreateContextSlot = 8 as Count
+
+	let windowsTrustAddContextSlot = 16 as Count
+
+	let windowsTrustFreeContextSlot = 24 as Count
+
+	let windowsTrustCloseStoreSlot = 32 as Count
+
+	let windowsTrustGetChainSlot = 40 as Count
+
+	let windowsTrustFreeChainSlot = 48 as Count
+
+	let windowsTrustVerifyPolicySlot = 56 as Count
+
+	let windowsTrustFoundOffset = 64 as Count
+
+	let windowsTrustTableBytes = 72 as Count
+
+	// CERT_STORE_PROV_MEMORY, and CERT_STORE_DEFER_CLOSE_UNTIL_LAST_FREE_FLAG: the store lives while a context of it does.
+	let windowsStoreProviderMemory = 2 as Count
+
+	let windowsStoreDeferClose = 4 as Count
+
+	// X509_ASN_ENCODING | PKCS_7_ASN_ENCODING.
+	let windowsCertificateEncoding = 0x10001 as Count
+
+	// CERT_STORE_ADD_ALWAYS.
+	let windowsStoreAddAlways = 4 as Count
+
+	// CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS.
+	let windowsChainLowerQuality = 0x80 as Count
+
+	// CERT_CHAIN_POLICY_SSL, AUTHTYPE_SERVER.
+	let windowsPolicySsl = 4 as Count
+
+	let windowsAuthServer = 2 as Count
+
+	// USAGE_MATCH_TYPE_OR and the server-authentication usage, as Go asks it.
+	let windowsUsageMatchOr = 1 as Count
+
+	let windowsServerAuthUsage = "1.3.6.1.5.5.7.3.1"
+
+	// The FILETIME of the Unix epoch, in 100-nanosecond ticks from 1601.
+	let windowsFiletimeEpoch = 116444736000000000 as Count
+
+	let windowsFiletimeTicks = 10000000 as Count
+
+	// The tags of an answer's source, in its high bits.
+	let windowsTrustStatusTag = 0x10000000000 as Count
+
+	let windowsPolicyTag = 0x20000000000 as Count
+
+	// CRYPT_E_ASN1_BADTAG, what a certificate crypt32 cannot read is refused with: CertCreateCertificateContext's failure.
+	let windowsUnreadableCertificate = 0x8009310B as Count
+
+	// The layouts of crypt32's records on x64.
+	let windowsChainParaBytes = 32 as Count
+
+	let windowsPolicyParaBytes = 16 as Count
+
+	let windowsSslParaBytes = 24 as Count
+
+	let windowsPolicyStatusBytes = 24 as Count
+
+	let windowsContextStoreOffset = 32 as Count
+
+	let windowsContextEncodedOffset = 8 as Count
+
+	let windowsContextLengthOffset = 16 as Count
+
+	let windowsChainErrorStatusOffset = 4 as Count
+
+	let windowsChainCountOffset = 12 as Count
+
+	let windowsChainsOffset = 16 as Count
+
+	let windowsLowerQualityCountOffset = 24 as Count
+
+	let windowsLowerQualityOffset = 32 as Count
+
+	let windowsSimpleElementCountOffset = 12 as Count
+
+	let windowsSimpleElementsOffset = 16 as Count
+
+	let windowsElementContextOffset = 8 as Count
+
+	// windowsTrustTable is the table of crypt32's functions, which the first verification makes; a thread late with its own
+	// gives its copy back.
+	function windowsTrustTable() returns Count
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let made = __Raw.loadAcquire(scheduler, offset: schedTrustOffset)
+		if made != 0 then return made
+		let table = windowsTrustMake()
+		let first = __Raw.compareExchange(scheduler, offset: schedTrustOffset, expected: 0, desired: table)
+		if first != 0 'lost'
+			unkeep(table, bytes: windowsTrustTableBytes)
+			return first
+		end 'lost'
+		return table
+	end 'windowsTrustTable'
+
+	function windowsTrustMake() returns Count
+		let table = keep(windowsTrustTableBytes)
+		__Raw.storeWord(table, offset: windowsTrustFoundOffset, value: 0)
+		let crypt = libraryLoad("crypt32.dll")
+		if crypt == 0 then return table
+		var found = windowsTrustFind(table, slot: windowsTrustOpenStoreSlot, library: crypt, name: "CertOpenStore")
+		found = windowsTrustFind(table, slot: windowsTrustCreateContextSlot, library: crypt, name: "CertCreateCertificateContext") and found
+		found = windowsTrustFind(table, slot: windowsTrustAddContextSlot, library: crypt, name: "CertAddCertificateContextToStore") and found
+		found = windowsTrustFind(table, slot: windowsTrustFreeContextSlot, library: crypt, name: "CertFreeCertificateContext") and found
+		found = windowsTrustFind(table, slot: windowsTrustCloseStoreSlot, library: crypt, name: "CertCloseStore") and found
+		found = windowsTrustFind(table, slot: windowsTrustGetChainSlot, library: crypt, name: "CertGetCertificateChain") and found
+		found = windowsTrustFind(table, slot: windowsTrustFreeChainSlot, library: crypt, name: "CertFreeCertificateChain") and found
+		found = windowsTrustFind(table, slot: windowsTrustVerifyPolicySlot, library: crypt, name: "CertVerifyCertificateChainPolicy") and found
+		if found then __Raw.storeWord(table, offset: windowsTrustFoundOffset, value: 1)
+		return table
+	end 'windowsTrustMake'
+
+	function windowsTrustFind(table Count, slot Count, library Count, name String) returns bool
+		let address = libraryFunction(library, name: name)
+		__Raw.storeWord(table, offset: slot, value: address)
+		return address != 0
+	end 'windowsTrustFind'
+
+	// windowsTrustWords is the bytes of a count of pointers.
+	function windowsTrustWords(count Count) returns Count
+		return ((count as WindowsTrustWord) * (wordBytes as WindowsTrustWord)) as Count
+	end 'windowsTrustWords'
+
+	function windowsTrustCall(table Count, slot Count) returns Count
+		return __Raw.loadWord(table, offset: slot)
+	end 'windowsTrustCall'
+
+	// windowsTrustVerify is platformVerifyChain on Windows.
+	function windowsTrustVerify(output Count, chain Count, host Count, at Count) returns Count
+		let table = windowsTrustTable()
+		if __Raw.loadWord(table, offset: windowsTrustFoundOffset) != 1 then return trustCannotAsk
+		let store = __Raw.callHost5(windowsTrustCall(table, slot: windowsTrustOpenStoreSlot), arg1: windowsStoreProviderMemory, arg2: 0, arg3: 0, arg4: windowsStoreDeferClose, arg5: 0)
+		if store == 0 then return trustCannotAsk
+		var leaf = 0 as Count
+		var status = windowsTrustFillStore(table, store: store, chain: chain, leaf: leaf)
+		if status == 0 then status = windowsTrustOfLeaf(table, output: output, leaf: leaf, host: host, at: at)
+		if leaf != 0 then _ = __Raw.callHost1(windowsTrustCall(table, slot: windowsTrustFreeContextSlot), arg1: leaf)
+		_ = __Raw.callHost2(windowsTrustCall(table, slot: windowsTrustCloseStoreSlot), arg1: store, arg2: 0)
+		return status
+	end 'windowsTrustVerify'
+
+	// windowsTrustFillStore puts the chain's certificates into the store, the leaf first, whose context in the store it gives.
+	function windowsTrustFillStore(table Count, store Count, chain Count, mutates leaf Count) returns Count
+		let bytes = collectionData(chain)
+		let length = collectionLength(chain)
+		var offset = 0 as Count
+		while __Raw.wrappingAdd(offset, right: wordBytes) <= length 'certificates'
+			let size = __Raw.loadWord(bytes, offset: offset)
+			offset = __Raw.wrappingAdd(offset, right: wordBytes)
+			if size > __Raw.wrappingSub(length, right: offset) then return trustCannotAsk
+			let context = __Raw.callHost3(windowsTrustCall(table, slot: windowsTrustCreateContextSlot), arg1: windowsCertificateEncoding, arg2: __Raw.wrappingAdd(bytes, right: offset), arg3: size)
+			if context == 0 then return __Raw.wrappingAdd(windowsPolicyTag, right: windowsUnreadableCertificate)
+			var added = 0 as Count
+			let into = __Raw.addressOf(added) if leaf == 0 else 0
+			let stored = __Raw.callHost4(windowsTrustCall(table, slot: windowsTrustAddContextSlot), arg1: store, arg2: context, arg3: windowsStoreAddAlways, arg4: into)
+			_ = __Raw.callHost1(windowsTrustCall(table, slot: windowsTrustFreeContextSlot), arg1: context)
+			if dword(stored) == 0 then return trustCannotAsk
+			if leaf == 0 then leaf = added
+			offset = __Raw.wrappingAdd(offset, right: size)
+		end 'certificates'
+		if leaf == 0 then return trustCannotAsk
+		return 0
+	end 'windowsTrustFillStore'
+
+	// windowsTrustOfLeaf builds the chains of the leaf's context, in the blocking bracket, since the engine may fetch an
+	// intermediate or a revocation list over the network, and judges them, the best first.
+	function windowsTrustOfLeaf(table Count, output Count, leaf Count, host Count, at Count) returns Count
+		let usage = cStringOf(windowsServerAuthUsage)
+		let usages = allocUncounted(wordBytes)
+		__Raw.storeWord(usages, offset: 0, value: usage)
+		let para = allocUncounted(windowsChainParaBytes)
+		zeroRange(para, from: 0, count: windowsChainParaBytes as ZeroedBytes)
+		__Raw.storeWord32(para, offset: 0, value: windowsChainParaBytes)
+		__Raw.storeWord32(para, offset: 8, value: windowsUsageMatchOr)
+		__Raw.storeWord32(para, offset: 16, value: 1)
+		__Raw.storeWord(para, offset: 24, value: usages)
+		var filetime = __Raw.wrappingAdd(((at as WindowsTrustWord) * (windowsFiletimeTicks as WindowsTrustWord)) as Count, right: windowsFiletimeEpoch)
+		let time = __Raw.addressOf(filetime) if at != 0 else 0
+		var context = 0 as Count
+		enterBlocking()
+		let built = __Raw.callHost8(windowsTrustCall(table, slot: windowsTrustGetChainSlot), arg1: 0, arg2: leaf, arg3: time, arg4: __Raw.loadWord(leaf, offset: windowsContextStoreOffset), arg5: para, arg6: windowsChainLowerQuality, arg7: 0, arg8: __Raw.addressOf(context))
+		exitBlocking()
+		freeUncounted(para)
+		freeUncounted(usages)
+		freeUncounted(usage)
+		if dword(built) == 0 or context == 0 then return trustCannotAsk
+		// The output starts with the best chain's code, which the library answers with where its checks refuse every chain
+		// that passed here, as Go's topErr; then every chain that passes, the best first.
+		let name = windowsTrustServerName(host)
+		let top = windowsTrustJudge(table, context: context, name: name)
+		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: top)
+		var passed = 0 as Count
+		if top == 0 'best'
+			windowsTrustCopyChain(output, context: context)
+			passed = 1
+		end 'best'
+		let lower = __Raw.loadWord32(context, offset: windowsLowerQualityCountOffset) as Count
+		let lowerChains = __Raw.loadWord(context, offset: windowsLowerQualityOffset)
+		var index = 0 as Count
+		while index < lower 'chains'
+			let candidate = __Raw.loadWord(lowerChains, offset: windowsTrustWords(index))
+			if windowsTrustJudge(table, context: candidate, name: name) == 0 'passed'
+				windowsTrustCopyChain(output, context: candidate)
+				passed = __Raw.wrappingAdd(passed, right: 1)
+			end 'passed'
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'chains'
+		let status = 0 if passed != 0 else top
+		if name != 0 then free(name)
+		_ = __Raw.callHost1(windowsTrustCall(table, slot: windowsTrustFreeChainSlot), arg1: context)
+		return status
+	end 'windowsTrustOfLeaf'
+
+	// windowsTrustJudge is 0 for a chain whose trust status has no error and that the SSL policy passes for the name (none
+	// is asked where there is no name), Go's checkChainTrustStatus and checkChainSSLServerPolicy; the tagged code otherwise.
+	function windowsTrustJudge(table Count, context Count, name Count) returns Count
+		let errorStatus = __Raw.loadWord32(context, offset: windowsChainErrorStatusOffset) as Count
+		if errorStatus != 0 then return __Raw.wrappingAdd(windowsTrustStatusTag, right: errorStatus)
+		if name != 0 'named'
+			let ssl = alloc(windowsSslParaBytes)
+			zeroRange(ssl, from: 0, count: windowsSslParaBytes as ZeroedBytes)
+			__Raw.storeWord32(ssl, offset: 0, value: windowsSslParaBytes)
+			__Raw.storeWord32(ssl, offset: 4, value: windowsAuthServer)
+			__Raw.storeWord(ssl, offset: 16, value: name)
+			let policy = alloc(windowsPolicyParaBytes)
+			zeroRange(policy, from: 0, count: windowsPolicyParaBytes as ZeroedBytes)
+			__Raw.storeWord32(policy, offset: 0, value: windowsPolicyParaBytes)
+			__Raw.storeWord(policy, offset: 8, value: ssl)
+			let result = alloc(windowsPolicyStatusBytes)
+			zeroRange(result, from: 0, count: windowsPolicyStatusBytes as ZeroedBytes)
+			__Raw.storeWord32(result, offset: 0, value: windowsPolicyStatusBytes)
+			let asked = __Raw.callHost4(windowsTrustCall(table, slot: windowsTrustVerifyPolicySlot), arg1: windowsPolicySsl, arg2: context, arg3: policy, arg4: result)
+			let failure = __Raw.loadWord32(result, offset: 4) as Count
+			free(result)
+			free(policy)
+			free(ssl)
+			if dword(asked) == 0 then return trustCannotAsk
+			if failure != 0 then return __Raw.wrappingAdd(windowsPolicyTag, right: failure)
+		end 'named'
+		return 0
+	end 'windowsTrustJudge'
+
+	// windowsTrustCopyChain writes the certificates of the chain's last simple chain into the output, as Go's
+	// extractSimpleChain reads them: their count, then each, leaf first, its length and its DER, for the library's checks
+	// after the platform's.
+	function windowsTrustCopyChain(output Count, context Count)
+		let count = __Raw.loadWord32(context, offset: windowsChainCountOffset) as Count
+		if count == 0 'none'
+			__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: 0)
+			return
+		end 'none'
+		let chains = __Raw.loadWord(context, offset: windowsChainsOffset)
+		let simple = __Raw.loadWord(chains, offset: windowsTrustWords(__Raw.wrappingSub(count, right: 1)))
+		let elements = __Raw.loadWord32(simple, offset: windowsSimpleElementCountOffset) as Count
+		__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: elements)
+		let list = __Raw.loadWord(simple, offset: windowsSimpleElementsOffset)
+		var index = 0 as Count
+		while index < elements 'elements'
+			let element = __Raw.loadWord(list, offset: windowsTrustWords(index))
+			let certificate = __Raw.loadWord(element, offset: windowsElementContextOffset)
+			let size = __Raw.loadWord32(certificate, offset: windowsContextLengthOffset) as Count
+			__Raw.storeWord(collectionExtend(output, count: wordBytes, elementBytes: byteBytes), offset: 0, value: size)
+			if size != 0 then copyBytes(__Raw.loadWord(certificate, offset: windowsContextEncodedOffset), target: collectionExtend(output, count: size, elementBytes: byteBytes), count: size)
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'elements'
+	end 'windowsTrustCopyChain'
+
+	// windowsTrustServerName is the host's bytes as a NUL-terminated UTF-16 string, a byte to a unit, for the policy: a name
+	// the library gives is a DNS name in ASCII (an internationalized one in its A-label form), or 0 for none.
+	function windowsTrustServerName(host Count) returns Count
+		let length = collectionLength(host)
+		if length == 0 then return 0
+		let name = alloc(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: length), right: 2))
+		let bytes = collectionData(host)
+		var index = 0 as Count
+		while index < length 'units'
+			__Raw.storeWord16(name, offset: __Raw.wrappingAdd(index, right: index), value: __Raw.loadByte(bytes, offset: index) as Count)
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'units'
+		__Raw.storeWord16(name, offset: __Raw.wrappingAdd(length, right: length), value: 0)
+		return name
+	end 'windowsTrustServerName'
+#endif

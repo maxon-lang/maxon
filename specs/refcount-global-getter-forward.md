@@ -45,26 +45,28 @@ leak: the program returns the borrowed array's element count.
 Forwarding a module-global getter's borrow must not retain the outliving image.
 ```maxon
 typealias Count = int(0 to 1000)
+
 typealias Names = Array with String
 
 let cachedBase = ["first base item", "second base item", "third base item"]
+
 let cachedMerged = ["merged item"]
 
-function loadBase() returns immutable Names
-	return cachedBase
+function loadBase() returns frozen with Names
+	return freeze(cachedBase)
 end 'loadBase'
 
-function buildFor(wantMerged bool) returns immutable Names
+function buildFor(wantMerged bool) returns frozen with Names
 	let base = loadBase()
 	if not wantMerged 'native'
 		return base
 	end 'native'
-	return cachedMerged
+	return freeze(cachedMerged)
 end 'buildFor'
 
 function augment(wantMerged bool) returns Count
 	let rt = buildFor(wantMerged)
-	return rt.count()
+	return try rt.count() as Count otherwise panic("out of range")
 end 'augment'
 
 function main() returns ExitCode

@@ -106,7 +106,7 @@ function main() returns ExitCode
 	let lines = try drain(false) otherwise 'workerDied'
 		abortOnDeadWorker(7)
 	end 'workerDied'
-	return lines + 1
+	return try lines + 1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -114,6 +114,7 @@ end 'main'
 ```
 
 <!-- test: handler-tail-diverging-call.error-path -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The same shape with the error path taken: the handler runs, and the diverging call takes the
 process down from inside its own frame.
 ```maxon
@@ -157,6 +158,7 @@ Stack trace:
 ```
 
 <!-- test: handler-binding-read-by-the-diverging-call -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The caught error is BOUND and read by the diverging call's argument — the shape
 `maxon-bin/Testing/SpecWorkerPool.maxon` writes, where the handler interpolates
 `e.displayReason()` into the abort message (spelled `{e}` here — the same rendering rule, on an error type this
@@ -218,8 +220,9 @@ function pick(b bool) returns Integer
 end 'pick'
 
 function main() returns ExitCode
-	return pick(true) * 7
+	return try pick(true) * 7 otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -245,6 +248,7 @@ function main() returns ExitCode
 	end 'never'
 	return 3
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -282,8 +286,8 @@ back in main
 above it, so it returns on that path. Its result is discarded here — a bare-call statement is a
 legal position for a value-returning function — and control must continue past it.
 ```maxon
-function maybeFatal(b bool, calls mutable Integer) returns Integer
-	calls = calls + 1
+function maybeFatal(b bool, mutates calls Integer) returns Integer
+	calls = try calls + 1 otherwise panic("out of range")
 	if b 'y'
 		return 5
 	end 'y'
@@ -294,8 +298,9 @@ function main() returns ExitCode
 	var calls = 0 as Integer
 	_ = maybeFatal(true, calls: calls)
 	print("back in main\n")
-	return calls - 1
+	return try calls - 1 otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -389,6 +394,7 @@ function main() returns ExitCode
 	print("descending\n")
 	fatal(2)
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -438,11 +444,11 @@ function collect(fail bool) returns Integer throws FatalError
 	let lines = try drain(fail) otherwise 'workerDied'
 		try abandon(7)
 	end 'workerDied'
-	return lines + 1
+	return try lines + 1 otherwise panic("out of range")
 end 'collect'
 
 function main() returns ExitCode
-	return try collect(false) otherwise 99
+	return try (try collect(false) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -479,11 +485,11 @@ function collect(fail bool) returns Integer throws FatalError
 	let lines = try drain(fail) otherwise 'workerDied'
 		try abandon(7)
 	end 'workerDied'
-	return lines + 1
+	return try lines + 1 otherwise panic("out of range")
 end 'collect'
 
 function main() returns ExitCode
-	return try collect(true) otherwise 99
+	return try (try collect(true) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -532,13 +538,13 @@ type Worker
 		let lines = try self.drain(fail) otherwise 'workerDied'
 			try abandon()
 		end 'workerDied'
-		return lines + 1
+		return try lines + 1 otherwise panic("out of range")
 	end 'collect'
 end 'Worker'
 
 function main() returns ExitCode
 	let w = Worker.create(7)
-	return try w.collect(false) otherwise 99
+	return try (try w.collect(false) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -569,7 +575,7 @@ function pick(b bool) returns Integer throws FatalError
 end 'pick'
 
 function main() returns ExitCode
-	return try pick(true) otherwise 99
+	return try (try pick(true) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -603,7 +609,7 @@ function pick(b bool) returns Integer throws FatalError
 end 'pick'
 
 function main() returns ExitCode
-	return try pick(false) otherwise 99
+	return try (try pick(false) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -678,7 +684,7 @@ function collect(fail bool) returns Integer throws FatalError
 end 'collect'
 
 function main() returns ExitCode
-	return try collect(false) otherwise 99
+	return try (try collect(false) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -722,7 +728,7 @@ function collect(fail bool) returns Integer throws FatalError
 end 'collect'
 
 function main() returns ExitCode
-	return try collect(false) otherwise 99
+	return try (try collect(false) otherwise 99) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -763,8 +769,8 @@ end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	runB()
+	a.runA()
+	b.runB()
 	return 0
 end 'main'
 ```

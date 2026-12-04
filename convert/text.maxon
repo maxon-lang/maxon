@@ -1,0 +1,183 @@
+// Text of a line as the conversion reads it: bytes, with ASCII white space.
+
+function isSpaceByte(c Byte) returns bool
+	return c == spaceByte or c == tabByte or c == newlineByte or c == 13 or c == 11 or c == 12
+end 'isSpaceByte'
+
+// trimSpace is text without the white space at either end.
+function trimSpace(text String) returns String
+	var start = 0 as Count
+	var stop = text.byteLength()
+	while start < stop and isSpaceByte(text.byteAt(start)) 'front'
+		start = start + 1
+	end 'front'
+	while stop > start and isSpaceByte(text.byteAt(stop - 1)) 'back'
+		stop = stop - 1
+	end 'back'
+	return text.sliceBytes(start, endPos: stop).clone()
+end 'trimSpace'
+
+// trimLeftTabs is text without the tabs it starts with.
+function trimLeftTabs(text String) returns String
+	return text.sliceBytes(leadingTabs(text), endPos: text.byteLength()).clone()
+end 'trimLeftTabs'
+
+// leadingTabs is how many tabs text starts with.
+function leadingTabs(text String) returns Count
+	var i = 0 as Count
+	while i < text.byteLength() and text.byteAt(i) == tabByte 'scan'
+		i = i + 1
+	end 'scan'
+	return i
+end 'leadingTabs'
+
+// trimRightBlanks is text without the spaces and tabs it ends with.
+function trimRightBlanks(text String) returns String
+	var stop = text.byteLength()
+	while stop > 0 and (text.byteAt(stop - 1) == spaceByte or text.byteAt(stop - 1) == tabByte) 'back'
+		stop = stop - 1
+	end 'back'
+	return text.sliceBytes(0, endPos: stop).clone()
+end 'trimRightBlanks'
+
+// bytesFrom is text from the byte at start on.
+function bytesFrom(text String, start Count) returns String
+	if start >= text.byteLength() then return ""
+	return text.sliceBytes(start, endPos: text.byteLength()).clone()
+end 'bytesFrom'
+
+// bytesBefore is text up to the byte at stop.
+function bytesBefore(text String, stop Count) returns String
+	if stop >= text.byteLength() then return text.clone()
+	return text.sliceBytes(0, endPos: stop).clone()
+end 'bytesBefore'
+
+// Depth is how deep brackets nest, which a stray closing bracket takes below zero.
+typealias Depth = int(-9223372036854775808 to 9223372036854775807)
+
+// interpolationParts are the innermost interpolations of a string's text, each `{...}` with no brace inside it, braces
+// included, in order.
+function interpolationParts(text String) returns StringArray
+	var parts = StringArray.create(0)
+	let n = text.byteLength()
+	var i = 0 as Count
+	while i < n 'parts'
+		if text.byteAt(i) != openBraceByte 'other'
+			i = i + 1
+			continue 'parts'
+		end 'other'
+		var j = i + 1
+		while j < n and text.byteAt(j) != openBraceByte and text.byteAt(j) != closeBraceByte 'inner'
+			j = j + 1
+		end 'inner'
+		if j >= n then return parts
+		if text.byteAt(j) == openBraceByte 'nested'
+			i = j
+			continue 'parts'
+		end 'nested'
+		parts.push(text.sliceBytes(i, endPos: j + 1).clone())
+		i = j + 1
+	end 'parts'
+	return parts
+end 'interpolationParts'
+
+// hasWord is whether text holds word with no letter, digit or underscore right before it (nor a dot, where dotBefore is
+// set) and none right after it (nor a dot, where dotAfter is set).
+function hasWord(text String, word String, dotBefore bool, dotAfter bool) returns bool
+	var from = 0 as Count
+	while true 'scan'
+		let found = indexOf(text, needle: word, from: from)
+		if not found.found then return false
+		from = try found.at + 1 otherwise panic("out of range")
+		if found.at > 0 'before'
+			let c = text.byteAt(found.at - 1)
+			if isIdentPart(c) or (dotBefore and c == dotByte) then continue 'scan'
+		end 'before'
+		let after = try found.at + word.byteLength() otherwise panic("out of range")
+		if after < text.byteLength() 'after'
+			let c = text.byteAt(after)
+			if isIdentPart(c) or (dotAfter and c == dotByte) then continue 'scan'
+		end 'after'
+		return true
+	end 'scan'
+	return false
+end 'hasWord'
+
+// Found is where a search found its needle, if it did.
+// tabText is a tab, which an indentation repeats.
+let tabText = "\t"
+
+type Found
+	export var found as bool
+	export var at as Count
+
+	static function of(at Count) returns Found
+		return Found{found: true, at: at}
+	end 'of'
+
+	static function nowhere() returns Found
+		return Found{found: false, at: 0}
+	end 'nowhere'
+end 'Found'
+
+// textIndex is where text first is in texts.
+function textIndex(texts StringArray, text String) returns Found
+	let at = try texts.findFirst(text) otherwise return Found.nowhere()
+	return Found.of(at as Count)
+end 'textIndex'
+
+// indexOf is where needle first starts in text at or after from.
+function indexOf(text String, needle String, from Count) returns Found
+	let width = needle.byteLength()
+	let length = text.byteLength()
+	if width > length then return Found.nowhere()
+	var at = from
+	while (try at + width otherwise panic("out of range")) <= length 'scan'
+		if text.sliceBytes(at, endPos: try at + width otherwise panic("out of range")) == needle then return Found.of(at)
+		at = try at + 1 otherwise panic("out of range")
+	end 'scan'
+	return Found.nowhere()
+end 'indexOf'
+
+// lastIndexOf is where needle last starts in text.
+function lastIndexOf(text String, needle String) returns Found
+	let width = needle.byteLength()
+	let length = text.byteLength()
+	if width > length then return Found.nowhere()
+	var at = length - width
+	while true 'scan'
+		if text.sliceBytes(at, endPos: try at + width otherwise panic("out of range")) == needle then return Found.of(at)
+		if at == 0 then return Found.nowhere()
+		at = at - 1
+	end 'scan'
+	return Found.nowhere()
+end 'lastIndexOf'
+
+// splitLinesKeepingEnds is text cut after each newline, as Go's strings.SplitAfter cuts it: the last piece is what follows the
+// last newline, empty when text ends in one.
+function splitAfterNewlines(text String) returns StringArray
+	var pieces = StringArray.create(0)
+	var start = 0 as Count
+	for i in 0 upto text.byteLength() 'each'
+		if text.byteAt(i) == newlineByte 'cut'
+			pieces.push(text.sliceBytes(start, endPos: i + 1).clone())
+			start = i + 1
+		end 'cut'
+	end 'each'
+	pieces.push(bytesFrom(text, start: start))
+	return pieces
+end 'splitAfterNewlines'
+
+// splitOnNewlines is text cut at each newline, as Go's strings.Split(text, "\n") cuts it.
+function splitOnNewlines(text String) returns StringArray
+	var pieces = StringArray.create(0)
+	var start = 0 as Count
+	for i in 0 upto text.byteLength() 'each'
+		if text.byteAt(i) == newlineByte 'cut'
+			pieces.push(text.sliceBytes(start, endPos: i).clone())
+			start = i + 1
+		end 'cut'
+	end 'each'
+	pieces.push(bytesFrom(text, start: start))
+	return pieces
+end 'splitOnNewlines'

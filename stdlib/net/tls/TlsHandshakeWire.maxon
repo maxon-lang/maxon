@@ -1,0 +1,125 @@
+typealias TlsWireValue = int(0 to u32.max)
+
+typealias TlsVectorBytes = int(0 to 16777215) implements Count
+
+enum TlsWireWidth
+	uint8 = 1
+	uint16 = 2
+	uint24 = 3
+	uint32 = 4
+end 'TlsWireWidth'
+
+enum TlsLengthPrefix
+	uint8 = 1
+	uint16 = 2
+	uint24 = 3
+
+	function width() returns _helpers.ByteWordWidth
+		return try self.rawValue as _helpers.ByteWordWidth otherwise panic("out of range")
+	end 'width'
+
+	function maximum() returns TlsVectorBytes
+		return match self 'prefix'
+			uint8 gives tlsMaxUint8Vector
+			uint16 gives tlsMaxUint16Vector
+			uint24 gives tlsMaxUint24Vector
+		end 'prefix'
+	end 'maximum'
+end 'TlsLengthPrefix'
+
+let tlsMaxUint8Vector = 255
+
+let tlsMaxUint16Vector = 65535
+
+let tlsMaxUint24Vector = 16777215
+
+let tlsCodePointBytes = 2
+
+let tlsMaxCodePointCount = 32767
+
+let tlsAnyLength = 0
+
+let tlsNonEmpty = 1
+
+type TlsReader
+	var bytes as ByteArray
+	var position as ElementIndex
+	var limit as ElementIndex
+
+	static function over(bytes ByteArray) returns TlsReader
+		return Self{bytes: bytes.clone(), position: 0, limit: bytes.count()}
+	end 'over'
+
+	function remaining() returns Count
+		return try limit - position otherwise panic("out of range")
+	end 'remaining'
+
+	function isAtEnd() returns bool
+		return position == limit
+	end 'isAtEnd'
+
+	function finish() throws TlsCodecError
+		if not isAtEnd() then throw TlsCodecError.decodeError
+	end 'finish'
+
+	function readUnsigned(mutates self, width TlsWireWidth) returns TlsWireValue throws TlsCodecError
+		let tried1 = try readWord(try width.rawValue as _helpers.ByteWordWidth otherwise panic("out of range"))
+		return try tried1 as TlsWireValue otherwise panic("out of range")
+	end 'readUnsigned'
+
+	function readWord(mutates self, width _helpers.ByteWordWidth) returns OrderedWord throws TlsCodecError
+		if remaining() < width then throw TlsCodecError.decodeError
+		let word = _helpers.readOrderedWord(bytes, off: position, width: width, limit: limit, order: _helpers.ByteOrder.bigEndian)
+		position = try position + width otherwise panic("out of range")
+		return word
+	end 'readWord'
+
+	function readBytes(mutates self, count Count) returns ByteArray throws TlsCodecError
+		if remaining() < count then throw TlsCodecError.decodeError
+		let taken = try bytes.slice(position, endIndex: position + count).toArray() otherwise panic("TlsReader.readBytes: the range was checked against the limit")
+		position = try position + count otherwise panic("out of range")
+		return taken
+	end 'readBytes'
+
+	function readRemaining(mutates self) returns ByteArray
+		return try readBytes(remaining()) otherwise panic("TlsReader.readRemaining: the remaining bytes are available")
+	end 'readRemaining'
+
+	function readBoundedVector(mutates self, prefix TlsLengthPrefix, minimum TlsVectorBytes, maximum TlsVectorBytes) returns TlsReader throws TlsCodecError
+		let tried1 = try readWord(prefix.width())
+		let length = try tried1 as TlsVectorBytes otherwise panic("out of range")
+		if length < minimum or length > maximum or length > remaining() then throw TlsCodecError.decodeError
+		let start = position
+		position = try position + length otherwise panic("out of range")
+		return Self{bytes: bytes.clone(), position: start, limit: try start + length otherwise panic("out of range")}
+	end 'readBoundedVector'
+
+	function readVector(mutates self, prefix TlsLengthPrefix, minimum TlsVectorBytes) returns TlsReader throws TlsCodecError
+		return try readBoundedVector(prefix, minimum: minimum, maximum: prefix.maximum())
+	end 'readVector'
+
+	function readBoundedVectorBytes(mutates self, prefix TlsLengthPrefix, minimum TlsVectorBytes, maximum TlsVectorBytes) returns ByteArray throws TlsCodecError
+		var window = try readBoundedVector(prefix, minimum: minimum, maximum: maximum)
+		return window.readRemaining()
+	end 'readBoundedVectorBytes'
+
+	function readVectorBytes(mutates self, prefix TlsLengthPrefix, minimum TlsVectorBytes) returns ByteArray throws TlsCodecError
+		return try readBoundedVectorBytes(prefix, minimum: minimum, maximum: prefix.maximum())
+	end 'readVectorBytes'
+
+	function readCodePointList(mutates self, prefix TlsLengthPrefix, minimum TlsVectorBytes, maximum TlsVectorBytes) returns TlsReader throws TlsCodecError
+		let window = try readBoundedVector(prefix, minimum: try (minimum * tlsCodePointBytes) as TlsVectorBytes otherwise panic("out of range"), maximum: try (maximum * tlsCodePointBytes) as TlsVectorBytes otherwise panic("out of range"))
+		if window.remaining() mod tlsCodePointBytes != 0 then throw TlsCodecError.decodeError
+		return window
+	end 'readCodePointList'
+end 'TlsReader'
+
+function appendUnsigned(mutates output ByteArray, value TlsWireValue, width TlsWireWidth)
+	_helpers.appendOrderedWord(output, word: value as OrderedWord, width: try width.rawValue as _helpers.ByteWordWidth otherwise panic("out of range"), order: _helpers.ByteOrder.bigEndian)
+end 'appendUnsigned'
+
+function appendVector(mutates output ByteArray, prefix TlsLengthPrefix, contents ByteArray) throws TlsEncodeError
+	if contents.count() > prefix.maximum() then throw TlsEncodeError.vectorTooLong
+	_helpers.appendOrderedWord(output, word: contents.count() as OrderedWord, width: prefix.width(), order: _helpers.ByteOrder.bigEndian)
+	output.append(contents.clone())
+end 'appendVector'

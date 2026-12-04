@@ -52,6 +52,7 @@ This mirrors **E3095** for function-name ambiguity — same model, different reg
 ## Tests
 
 <!-- test: error.exported-typealias-collision -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 Two files in different directories both export `Score`. A bare reference from a third file is rejected with E3063. The diagnostic is emitted at the parse site, with exactly the candidate ordering pinned below.
 ```maxon
 // --- file: api/types.maxon
@@ -87,7 +88,7 @@ end 'seed'
 
 function main() returns ExitCode
 	let a = 50
-	let score = seed() as legacy.Score
+	let score = try seed() as legacy.Score otherwise panic("out of range")
 	return (a + (score as api.Score)) as ExitCode
 end 'main'
 ```
@@ -97,6 +98,7 @@ end 'main'
 
 
 <!-- test: exported-typealias-collision-multi-segment-namespace -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A collision between a deeply-nested file (`lib/fmt/types.maxon`) and a top-level file (`legacy/types.maxon`) is disambiguated via the full directory chain — `lib.fmt.Score` vs `legacy.Score`. Confirms the parser's dotted-name walk consumes multi-segment qualifiers.
 ```maxon
 // --- file: lib/fmt/types.maxon
@@ -129,7 +131,7 @@ export typealias Score = int(0 to 100)
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let x = 42 as Score
+	let x = 42 as api.Score
 	return x
 end 'main'
 ```
@@ -150,11 +152,10 @@ export typealias StringArray = Array with ExitCode
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let xs = StringArray.create(0)
+	var xs = lib.StringArray.create(0)
 	xs.push(40)
 	xs.push(2)
-
-	return (try xs.get(0) otherwise 0) + (try xs.get(1) otherwise 0)
+	return try (xs.get(0)) + (xs.get(1)) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -163,6 +164,7 @@ end 'main'
 
 
 <!-- test: a-directorys-own-export-outranks-its-nested-directorys -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A file in `Compiler/` exports `Tally` over `int(0 to 200)`, and a file in the nested `Compiler/Coverage/`
 subdirectory exports another over `int(0 to 100)`. Both are visible to the reader, a third file in `Compiler/`,
 and the reader's own directory decides: its bare `Tally` is `Compiler.Tally`. `150` fits only that one, so a
@@ -178,7 +180,6 @@ export typealias Tally = int(0 to 100)
 // --- file: Compiler/main.maxon
 export function readerOwn() returns ExitCode
 	let x = 150 as Tally
-
 	return x
 end 'readerOwn'
 
@@ -200,6 +201,7 @@ end 'main'
 ```
 
 <!-- test: a-nested-directorys-own-export-outranks-its-enclosing-directorys -->
+<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 The same pair read from the nested directory: a file in `Compiler/Coverage/` means its own directory's `Tally`,
 over `int(0 to 100)`, and not the enclosing directory's that is visible to it too. `main` hands `nestedKeep` a
 value of `Compiler.Coverage.Tally`, which only a parameter declared with that alias accepts: two declarations of
@@ -259,6 +261,7 @@ end 'main'
 
 
 <!-- test: error.three-way-ambiguous-typealias -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 E3063's candidate list with THREE competitors, declared `zulu`, `alpha`, `mid` and rendered
 lexicographically — `insertCandidateName`'s sort, shared with E3095 for the reason given there.
 ```maxon
@@ -283,13 +286,15 @@ error E3063: app/specs/typealias-collision/error.three-way-ambiguous-typealias.m
 
 
 <!-- test: error.exported-function-alias-collision-is-ambiguous-at-the-reference -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 A FUNCTION typealias collides on the same terms as a ranged one. Two directories export `Step` over the identical shape; the shapes agreeing does not make the bare reference unambiguous, because either declaration is one the reader may legally name.
 ```maxon
 // --- file: api/t.maxon
-export typealias Step = function(n int) returns int
+export typealias Step = function(int) returns int
 
 // --- file: legacy/t.maxon
-export typealias Step = function(n int) returns int
+export typealias Step = function(int) returns int
 
 // --- file: app/main.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -307,13 +312,15 @@ error E3063: app/specs/typealias-collision/error.exported-function-alias-collisi
 ```
 
 <!-- test: error.exported-function-alias-collision-over-two-shapes-is-still-ambiguous -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 The twin of the case above with the two exported `Step`s declared over DIFFERENT shapes. The answer is the same E3063: disagreeing shapes are a reason the reader cannot be assumed to mean either one, not a way to pick between them.
 ```maxon
 // --- file: api/t.maxon
-export typealias Step = function(n int) returns int
+export typealias Step = function(int) returns int
 
 // --- file: legacy/t.maxon
-export typealias Step = function(s String) returns String
+export typealias Step = function(String) returns String
 
 // --- file: app/main.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -331,6 +338,7 @@ error E3063: app/specs/typealias-collision/error.exported-function-alias-collisi
 ```
 
 <!-- test: error.ambiguous-typealias-is-anchored-on-the-name-token -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 **WHERE E3063 POINTS**, pinned on its own because an anchor deserves a case that can only be
 satisfied one way. The binding name is 21 characters, so the NAME token's column
 (36) cannot be confused with the cast operand's (30) or with the statement's. The type token is the one
@@ -354,6 +362,7 @@ error E3063: app/specs/typealias-collision/error.ambiguous-typealias-is-anchored
 
 
 <!-- test: error.exported-cross-form-typealias-collision -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 Two exported aliases of one name in different directories, in DIFFERENT FORMS — one ranged, one
 function. They get the same rule the same-form pair gets four cases above, not an `E3061` at
 DECLARATION time: two exported declarations are accepted and the ambiguity is a property of the USE. The form they are written in is not what decides
@@ -399,8 +408,8 @@ function seven() returns ExitCode
 end 'seven'
 
 function main() returns ExitCode
-	let score = (seven() * 5) as api.Score
-	return (score as ExitCode) + run(seven)
+	let score = try (seven() * 5) as api.Score otherwise panic("out of range")
+	return try (score as ExitCode) + run(seven) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -437,7 +446,7 @@ export typealias Byte = float(0.0 to 1.0)
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let b = 0.75 as Byte
+	let b = try 0.75 as legacy.Byte otherwise panic("out of range")
 	return 3 if b > 0.5 else 4
 end 'main'
 ```
@@ -456,8 +465,8 @@ export typealias Byte = float(0.0 to 1.0)
 function main() returns ExitCode
 	let bytes = b"hi"
 	let h = try bytes.get(0) otherwise 0
-	let f = 0.5 as legacy.Byte
-	return (h - (7 as stdlib.Byte) + (1 if f > 0.25 else 0)) as ExitCode
+	let f = try 0.5 as legacy.Byte otherwise panic("out of range")
+	return try (h - (7 as stdlib.Byte) + (1 if f > 0.25 else 0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -472,20 +481,20 @@ export typealias StringArray = Array with String
 
 // --- file: app/main.maxon
 function countMine(xs lib.StringArray) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'countMine'
 
 function countTheirs(xs stdlib.StringArray) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'countTheirs'
 
 function main() returns ExitCode
-	let mine = lib.StringArray.create(0)
+	var mine = lib.StringArray.create(0)
 	mine.push("a")
-	let theirs = stdlib.StringArray.create(0)
+	var theirs = stdlib.StringArray.create(0)
 	theirs.push("b")
 	theirs.push("c")
-	return (countMine(mine) * 10 + countTheirs(theirs)) as ExitCode
+	return try (countMine(mine) * 10 + countTheirs(theirs)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -493,6 +502,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-alias-exported-by-two-directories-is-ambiguous -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A generic alias collides on the same terms as a ranged one.
 ```maxon
 // --- file: lib/t.maxon
@@ -529,10 +539,12 @@ export type Point
 end 'Point'
 
 export typealias Bag = Array with ExitCode
+
 export typealias Pair = (ExitCode, ExitCode)
 
 // --- file: alt/u.maxon
 export typealias Bag = Array with bool
+
 export typealias Pair = (bool, bool)
 
 // --- file: app/main.maxon
@@ -542,7 +554,7 @@ end 'first'
 
 function sum(p lib.Pair) returns ExitCode
 	let (a, b) = p
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function flags(p alt.Pair, marks alt.Bag) returns ExitCode
@@ -552,11 +564,11 @@ function flags(p alt.Pair, marks alt.Bag) returns ExitCode
 end 'flags'
 
 function main() returns ExitCode
-	let b = lib.Bag.create(0)
+	var b = lib.Bag.create(0)
 	b.push(7)
 	let p = lib.Point.make()
 	let marks = alt.Bag from [true]
-	return first(b) + sum((1, 2)) + p.x + flags((true, false), marks: marks)
+	return try first(b) + sum((1, 2)) + p.x + flags((true, false), marks: marks) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -579,7 +591,7 @@ end 'FullRangeInt'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let p = FullRangeInt.create(7)
+	let p = lib.FullRangeInt.create(7)
 	return p.value
 end 'main'
 ```
@@ -607,7 +619,7 @@ end 'valueOf'
 function main() returns ExitCode
 	let p = lib.FullRangeInt.create(7)
 	let five = (valueOf(p) - 2) as stdlib.FullRangeInt
-	return valueOf(p) + (five as ExitCode)
+	return try valueOf(p) + (five as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -630,7 +642,7 @@ end 'Clock'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let c = Clock.make()
+	let c = lib.Clock.make()
 	return c.ticks
 end 'main'
 ```
@@ -639,6 +651,7 @@ end 'main'
 ```
 
 <!-- test: a-user-type-and-the-librarys-type-are-each-named-by-their-directory -->
+<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (README, Where it differs from Maxon: ParseError has the case outOfRange) -->
 `stdlib.X` reaches the library's type and `lib.X` the user's — in a struct FIELD (recorded by the declaration
 sweep), a throws clause, a static call and an enum case (7 + 10 + 2 + 20).
 ```maxon
@@ -691,11 +704,14 @@ end 'main'
 ```
 
 <!-- test: error.an-ambiguous-array-from-head-is-refused -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
+<!-- positions: moved -->
 Two directories export an `Array` instance alias of one name, so a bare `from` head in a third file could build
 either and must be qualified.
 ```maxon
 // --- file: api/types.maxon
 export typealias Small = int(0 to 255)
+
 export typealias Smalls = Array with Small
 
 // --- file: legacy/types.maxon
@@ -721,13 +737,13 @@ export type FilePath implements InitableFromStringLiteral
 	export let text as String
 
 	export static function init(value String) returns FilePath
-		return Self{text: value}
+		return Self{text: value.clone()}
 	end 'init'
 end 'FilePath'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let p = FilePath from "x"
+	let p = lib.FilePath from "x"
 	print("{p.text}\n")
 	return 0
 end 'main'
@@ -747,14 +763,14 @@ export type FilePath implements InitableFromStringLiteral
 	export let text as String
 
 	export static function init(value String) returns FilePath
-		return Self{text: value}
+		return Self{text: value.clone()}
 	end 'init'
 end 'FilePath'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
 	let p = lib.FilePath from "abc"
-	return p.text.byteLength() as ExitCode
+	return try p.text.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -774,7 +790,7 @@ export typealias Smalls = Array with bool
 function main() returns ExitCode
 	let xs = api.Smalls from [1, 2, 3]
 	let flags = legacy.Smalls from [true]
-	return (xs.count() * flags.count()) as ExitCode
+	return try (xs.count() * flags.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -791,7 +807,7 @@ export typealias CharSet = Set with Character
 function main() returns ExitCode
 	let mine = api.CharSet from ['a', 'b']
 	let theirs = stdlib.CharSet from ['x', 'y', 'z']
-	return (mine.count() * 10 + theirs.count()) as ExitCode
+	return try (mine.count() * 10 + theirs.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -809,10 +825,11 @@ export typealias Smalls = Array with bool
 
 // --- file: app/main.maxon
 let Xs = api.Smalls from [1, 2, 3]
+
 let Flags = legacy.Smalls from [true]
 
 function main() returns ExitCode
-	return (Xs.count() * Flags.count()) as ExitCode
+	return try (Xs.count() * Flags.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -827,10 +844,11 @@ export typealias CharSet = Set with Character
 
 // --- file: app/main.maxon
 let Mine = api.CharSet from ['a', 'b']
+
 let Theirs = stdlib.CharSet from ['x', 'y', 'z']
 
 function main() returns ExitCode
-	return (Mine.count() * 10 + Theirs.count()) as ExitCode
+	return try (Mine.count() * 10 + Theirs.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -838,6 +856,7 @@ end 'main'
 ```
 
 <!-- test: error.an-ambiguous-top-level-cast-target-is-refused -->
+<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (README, Where it differs from Maxon: Modules are Go's, not Maxon's) -->
 A top-level constant's cast target is a type position like any other, so an ambiguous one is refused there too.
 ```maxon
 // --- file: api/types.maxon
@@ -861,9 +880,9 @@ error E3063: app/<fragment>:9:15: Ambiguous type name 'Score': more than one vis
 Two unmarked aliases of one name in two library directories neither of which contains the other: no file can
 name both, so neither is a duplicate of the other.
 ```maxon
-// --- stdlib-overlay: helpers/string/hash.maxon
+// --- stdlib-overlay: core/StringHash.maxon
 typealias OverlayLocalWidth = int(0 to 7)
-// --- stdlib-overlay: helpers/hashtable/slotScan.maxon
+// --- stdlib-overlay: _helpers/slotScan.maxon
 typealias OverlayLocalWidth = int(0 to 9)
 // --- file: main.maxon
 function main() returns ExitCode

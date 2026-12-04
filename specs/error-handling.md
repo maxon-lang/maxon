@@ -187,12 +187,11 @@ function mayFail(n Integer) returns Integer throws MyError
 	if n > 1000 'big'
 		throw MyError.failed
 	end 'big'
-
 	return n
 end 'mayFail'
 
 function main() returns ExitCode
-	return (try mayFail(42) otherwise 0) as ExitCode
+	return try (try mayFail(42) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -217,7 +216,7 @@ function mayFail(shouldFail bool) returns Integer throws MyError
 end 'mayFail'
 
 function main() returns ExitCode
-	return (try mayFail(false) otherwise 0) as ExitCode
+	return try (try mayFail(false) otherwise 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -245,7 +244,7 @@ end 'middle'
 
 function main() returns ExitCode
 	let x = try middle() otherwise 99
-	return x
+	return try x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -268,7 +267,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	let val = try mayFail() otherwise 42
-	return val
+	return try val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -294,7 +293,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	let val = try mayFail(false) otherwise 42
-	return val
+	return try val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -311,8 +310,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	throw MyError.failed
 end 'mayFail'
 
@@ -336,8 +335,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	throw MyError.failed
 end 'mayFail'
 
@@ -364,8 +363,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(shouldFail bool, counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(shouldFail bool, mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	if shouldFail 'check'
 		throw MyError.failed
 	end 'check'
@@ -395,8 +394,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	throw MyError.failed
 end 'mayFail'
 
@@ -416,6 +415,7 @@ end 'main'
 ```
 
 <!-- test: error.propagate-from-non-throwing-function -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 // A bare `try` (the PROPAGATE form) needs somewhere to re-publish the caught flag, and a function
 // declaring no `throws` has nowhere: `propagateError` writes an error register the caller never reads,
@@ -459,6 +459,7 @@ error E3054: specs/error-handling/error.main-cannot-throw.maxon:7:10: main canno
 ```
 
 <!-- test: error.throws-but-can-never-throw -->
+<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (README, Where it differs from Maxon: Errors) -->
 A function that declares `throws` must be able to throw. This one only returns, so every caller is made to
 handle an error that can never arrive.
 ```maxon
@@ -481,6 +482,7 @@ error E3168: <fragment>:8:10: 'throws Failure' is declared but nothing in the bo
 ```
 
 <!-- test: error.throws-but-every-call-it-makes-is-handled -->
+<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (README, Where it differs from Maxon: Errors) -->
 Calling a throwing function is not throwing. `careful`'s one throwing call handles its error with
 `otherwise`, so nothing leaves the body.
 ```maxon
@@ -510,6 +512,8 @@ error E3168: <fragment>:15:10: 'throws Failure' is declared but nothing in the b
 ```
 
 <!-- test: error.throws-but-its-only-throw-is-caught-by-a-try-block -->
+<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (README, Where it differs from Maxon: Errors) -->
+<!-- positions: moved -->
 A `throw` inside a block-form `try` goes to that block's handler, not to the caller. The handler here
 returns, so the function's error can never reach a caller.
 ```maxon
@@ -524,8 +528,7 @@ function guarded(n Code) returns Code throws Failure
 		if n > 10 'big'
 			throw Failure.broken
 		end 'big'
-	end 'work'
-	otherwise (e) 'handled'
+	end 'work' otherwise (e) 'handled'
 		match e 'kind'
 			broken then return 0
 		end 'kind'
@@ -542,6 +545,7 @@ error E3168: <fragment>:8:10: 'throws Failure' is declared but nothing in the bo
 ```
 
 <!-- test: error.throws-method-can-never-throw -->
+<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (README, Where it differs from Maxon: Errors) -->
 The rule covers methods as well as top-level functions.
 ```maxon
 enum Failure implements Error
@@ -572,6 +576,8 @@ error E3168: <fragment>:15:11: 'throws Failure' is declared but nothing in the b
 ```
 
 <!-- test: error.throws-service-message-can-never-throw -->
+<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (README, Where it differs from Maxon: Errors) -->
+<!-- positions: moved -->
 A service message is checked like any other function. A `throws` clause gives the message a reply slot, but a
 body that cannot throw still makes the clause false.
 ```maxon
@@ -581,7 +587,7 @@ end 'Failure'
 
 typealias Integer = int(i64.min to i64.max)
 
-type Store
+service Store
 	var n as Integer
 
 	static function create() returns Self
@@ -627,6 +633,7 @@ error E3059: specs/error-handling/error.otherwise-type-mismatch.maxon:15:12: typ
 ```
 
 <!-- test: error.void-try-otherwise-value -->
+<!-- positions: moved -->
 A void-returning throwing call has no success value, so an `otherwise <value>`
 fallback is ill-formed — there is nothing for the fallback to stand in for. This is
 the statement-position twin of the value-position void-`try` reject (`parseTry`);
@@ -647,6 +654,7 @@ function main() returns ExitCode
 	try doIt(9) otherwise 0
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -669,7 +677,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	let val = mayFail()
-	return val
+	return try val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -690,7 +698,7 @@ end 'mayFail'
 
 function main() returns ExitCode
 	let val = mayFail()
-	return val
+	return try val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -698,6 +706,7 @@ error E3057: specs/error-handling/error.throwing-method-requires-try.maxon:13:12
 ```
 
 <!-- test: error.try-on-non-throwing-function -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -717,11 +726,13 @@ error E3055: specs/error-handling/error.try-on-non-throwing-function.maxon:11:12
 ```
 
 <!-- test: error.try-on-non-throwing-method -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- positions: moved -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 function foo() returns Int
-  return 42
+	return 42
 end 'foo'
 
 // Using try on a non-throwing method is an error
@@ -735,6 +746,7 @@ error E3055: specs/error-handling/error.try-on-non-throwing-method.maxon:10:12: 
 ```
 
 <!-- test: error.try-on-non-throwing-instance-method -->
+<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (README, Where it differs from Maxon: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 
 Regression: `try recv.method()` on a non-throwing **instance method** must also
 report E3055. The error-handling check inspects `tryMethodCall` (the op a method
@@ -767,6 +779,7 @@ error E3055: specs/error-handling/error.try-on-non-throwing-instance-method.maxo
 ```
 
 <!-- test: error.otherwise-without-try -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -788,6 +801,7 @@ error E3058: specs/error-handling/error.otherwise-without-try.maxon:13:22: other
 ```
 
 <!-- test: error.otherwise-without-try-after-a-return -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 A stray `otherwise` after a `return`'s value is still E3058: it ends the `return`, it is not a statement after one.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -813,6 +827,7 @@ error E3058: specs/error-handling/error.otherwise-without-try-after-a-return.max
 ```
 
 <!-- test: error.otherwise-without-try-after-an-assignment -->
+<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (README, Where it differs from Maxon: A syntax error is the grammar's) -->
 The same stray `otherwise` after a reassignment is still E3058, not a complaint about the line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -918,8 +933,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	throw MyError.failed
 end 'mayFail'
 
@@ -950,8 +965,8 @@ enum MyError implements Error
 	notFound
 end 'MyError'
 
-function mayFail(code Integer, counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(code Integer, mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	if code == 1 'c1'
 		throw MyError.failed
 	end 'c1'
@@ -988,8 +1003,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(shouldFail bool, counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(shouldFail bool, mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	if shouldFail 'check'
 		throw MyError.failed
 	end 'check'
@@ -1022,8 +1037,8 @@ union MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	throw MyError.notFound(42)
 end 'mayFail'
 
@@ -1036,7 +1051,7 @@ function main() returns ExitCode
 			failed then result = 1
 		end 'check'
 	end 'handler'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1054,8 +1069,8 @@ union MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	throw MyError.notFound(42)
 end 'mayFail'
 
@@ -1068,7 +1083,7 @@ function main() returns ExitCode
 			failed then result = 0
 		end 'check'
 	end 'handler'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1097,7 +1112,6 @@ function risky(n Code) returns Code throws LibErr
 	if n > 5 'big'
 		throw LibErr.bad(42)
 	end 'big'
-
 	return n
 end 'risky'
 
@@ -1109,8 +1123,7 @@ function main() returns ExitCode
 			bad(code) then result = code
 		end 'check'
 	end 'handler'
-
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1142,7 +1155,7 @@ function main() returns ExitCode
 			negative then result = 1
 		end 'check'
 	end 'handler'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: zzz.maxon
@@ -1178,11 +1191,11 @@ function main() returns ExitCode
 	var result = 0 as BytePos
 	try risky(9) otherwise (e) 'handler'
 		match e 'check'
-			bad(msg) then result = msg.byteLength()
+			bad(msg) then result = msg.byteLength() as BytePos
 			ok then result = 1
 		end 'check'
 	end 'handler'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: zzz.maxon
@@ -1221,7 +1234,7 @@ function main() returns ExitCode
 			ok then result = 1
 		end 'check'
 	end 'handler'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: zzz.maxon
@@ -1280,7 +1293,7 @@ function main() returns ExitCode
 		bad(p) then result = p.mass
 		ok then result = 1
 	end 'check'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 
 // --- file: zzz.maxon
@@ -1340,10 +1353,10 @@ function main() returns ExitCode
 	end 'handler1'
 	try mayFailSimple() otherwise (e) 'handler2'
 		match e 'check2'
-			broken then result = result + 35
+			broken then result = try result + 35 otherwise panic("out of range")
 		end 'check2'
 	end 'handler2'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1605,8 +1618,8 @@ end 'runIt'
 
 function main() returns ExitCode
 	let good = try runIt(false) otherwise return 1
-	let bad = try runIt(true) otherwise return good
-	return bad
+	let bad = try runIt(true) otherwise return try good as ExitCode otherwise panic("out of range")
+	return try bad as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1698,8 +1711,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	if counter == 3 'check'
 		throw MyError.failed
 	end 'check'
@@ -1711,9 +1724,9 @@ function main() returns ExitCode
 	var total = 0 as Integer
 	while true 'loop'
 		let v = try mayFail(counter) otherwise break
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'loop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1730,8 +1743,8 @@ enum MyError implements Error
 	failed
 end 'MyError'
 
-function mayFail(counter mutable Integer) returns Integer throws MyError
-	counter = counter + 1
+function mayFail(mutates counter Integer) returns Integer throws MyError
+	counter = try counter + 1 otherwise panic("out of range")
 	if counter == 2 'check'
 		throw MyError.failed
 	end 'check'
@@ -1745,9 +1758,9 @@ function main() returns ExitCode
 	while iter < 4 'loop'
 		iter = iter + 1
 		let v = try mayFail(counter) otherwise continue
-		total = total + v
+		total = try total + v otherwise panic("out of range")
 	end 'loop'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1779,7 +1792,7 @@ end 'outer'
 
 function main() returns ExitCode
 	let v = try outer() otherwise 77
-	return v
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1850,7 +1863,7 @@ function main() returns ExitCode
 	var n = 0 as ExitCode
 	try mk() otherwise (e) 'h'
 		match e 'm'
-			failed(msg) then n = msg.byteLength() as ExitCode
+			failed(msg) then n = try msg.byteLength() as ExitCode otherwise panic("out of range")
 		end 'm'
 	end 'h'
 	return n
@@ -1916,7 +1929,7 @@ union Fault implements Error
 end 'Fault'
 
 function rethrow(e Fault) returns Integer throws Fault
-	throw e
+	throw e.clone()
 end 'rethrow'
 
 function useAfterRethrow(e Fault) returns Integer
@@ -1955,7 +1968,7 @@ type Kept
 	export let fault as Fault
 
 	static function create(fault Fault) returns Kept
-		return Self{fault: fault}
+		return Self{fault: fault.clone()}
 	end 'create'
 end 'Kept'
 
@@ -1968,34 +1981,31 @@ type Keeper
 		return Keeper{kept: KeptArray.create(0)}
 	end 'create'
 
-	function keepUnlessLate(fault Fault, at Tally) throws Fault
+	function keepUnlessLate(mutates self, fault Fault, at Tally) throws Fault
 		if at > 500 'late'
-			throw fault
+			throw fault.clone()
 		end 'late'
-
 		self.kept.push(Kept.create(fault))
 	end 'keepUnlessLate'
 
-	function keep(at Tally) throws Fault
+	function keep(mutates self, at Tally) throws Fault
 		let fault = Fault.bad("at {at}", at: at)
 		try self.keepUnlessLate(fault, at: at)
 	end 'keep'
 
 	function keptBytes() returns Tally
 		var total = 0 as Tally
-
 		for k in self.kept 'each'
 			match k.fault 'fault'
-				bad(text, _) then total = total + text.byteLength() as Tally
+				bad(text, _) then total = try total + text.byteLength() as Tally otherwise panic("out of range")
 			end 'fault'
 		end 'each'
-
 		return total
 	end 'keptBytes'
 end 'Keeper'
 
 function main() returns ExitCode
-	let keeper = Keeper.create()
+	var keeper = Keeper.create()
 	try keeper.keep(3) otherwise return 1
 	try keeper.keep(40) otherwise return 2
 	try keeper.keep(900) otherwise (e) 'late'
@@ -2023,37 +2033,33 @@ union Fault implements Error
 	bad(text String, at Tally)
 end 'Fault'
 
-typealias FaultArray = Array with immutable Fault
+typealias FaultArray = Array with Fault
 
 type Holder
 	export let fault as Fault
 
-	static function keepInto(kept FaultArray, at Tally) throws Fault
+	static function keepInto(mutates kept FaultArray, at Tally) throws Fault
 		let holder = Self{fault: Fault.bad("at {at}", at: at)}
 		let fault = holder.fault
-
 		if at > 500 'late'
 			throw fault
 		end 'late'
-
 		kept.push(fault)
 	end 'keepInto'
 end 'Holder'
 
 function keptBytes(kept FaultArray) returns Tally
 	var total = 0 as Tally
-
 	for f in kept 'each'
 		match f 'fault'
-			bad(text, _) then total = total + text.byteLength() as Tally
+			bad(text, _) then total = try total + text.byteLength() as Tally otherwise panic("out of range")
 		end 'fault'
 	end 'each'
-
 	return total
 end 'keptBytes'
 
 function main() returns ExitCode
-	let kept = FaultArray.create(0)
+	var kept = FaultArray.create(0)
 	try Holder.keepInto(kept, at: 3) otherwise return 1
 	try Holder.keepInto(kept, at: 40) otherwise return 2
 	try Holder.keepInto(kept, at: 900) otherwise (e) 'late'
@@ -2074,6 +2080,7 @@ kept 9
 ```
 
 <!-- test: throw-sole-owned-field-to-a-try-block-leaves-the-field -->
+<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (README, Where it differs from Maxon: A value has one owner) -->
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2087,19 +2094,16 @@ type Holder
 	static function probe(at Tally) returns Tally
 		let holder = Self{fault: Fault.bad("at {at}", at: at)}
 		var caught = 0 as Tally
-
 		try 'work'
 			if at > 500 'late'
 				throw holder.fault
 			end 'late'
-
 			caught = check(at)
 		end 'work' otherwise (e) 'handler'
 			match e 'fault'
 				bad(_, n) then caught = n
 			end 'fault'
 		end 'handler'
-
 		match holder.fault 'again'
 			bad(text, _) then return caught + text.byteLength() as Tally
 		end 'again'
@@ -2110,7 +2114,6 @@ function check(at Tally) returns Tally throws Fault
 	if at > 999 'never'
 		throw Fault.bad("never", at: at)
 	end 'never'
-
 	return 1
 end 'check'
 
@@ -2153,7 +2156,7 @@ function main() returns ExitCode
 	var n = 0 as ExitCode
 	try mk(7) otherwise (e) 'h'
 		match e 'm'
-			problem(code) then n = code as ExitCode
+			problem(code) then n = try code as ExitCode otherwise panic("out of range")
 		end 'm'
 	end 'h'
 	return n
@@ -2232,8 +2235,9 @@ end 'safeRoot'
 function main() returns ExitCode
 	let bad = try safeRoot(-1) otherwise 0.0
 	let ok = try safeRoot(5) otherwise 0.0
-	return trunc(bad) + trunc(ok)
+	return try trunc(bad) + trunc(ok) otherwise panic("out of range")
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2265,12 +2269,12 @@ function main() returns ExitCode
 	while i < 4 'loop'
 		try risky(i) otherwise (e) 'h'
 			match e 'f'
-				broken then acc = acc + 1
+				broken then acc = try acc + 1 otherwise panic("out of range")
 			end 'f'
 		end 'h'
 		i = i + 1
 	end 'loop'
-	return acc
+	return try acc as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2297,11 +2301,11 @@ function main() returns ExitCode
 	var i = 0 as Code
 	while i < 4 'loop'
 		try risky(i) otherwise 'h'
-			acc = acc + 1
+			acc = try acc + 1 otherwise panic("out of range")
 		end 'h'
 		i = i + 1
 	end 'loop'
-	return acc
+	return try acc as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2429,6 +2433,7 @@ error E3113: <fragment>:8:10: 'throws Bogus' names no declared enum or union. A 
 ```
 
 <!-- test: error.throws-interface-on-a-method -->
+<!-- positions: moved -->
 ⭐ **THE RULE REACHES A METHOD AND A STATIC, NOT ONLY A TOP-LEVEL FUNCTION** — every function with a BODY
 declares its own clause and every one of them is caught the same way, so the check walks the merged module's
 functions rather than the top-level declarations. `Holder` implements nothing, so no conformance rule is in
@@ -2444,7 +2449,7 @@ type Holder
 	export var x as Code
 
 	static function create(x Code) returns Self
-		return Self{ x: x }
+		return Self{x: x}
 	end 'create'
 
 	function get() returns Code throws Error
@@ -2465,6 +2470,7 @@ error E3113: <fragment>:15:11: 'throws Error' names an INTERFACE. A caught error
 ```
 
 <!-- test: error.throws-a-struct-type -->
+<!-- positions: moved -->
 ⭐ **A STRUCT IS NOT AN ERROR TYPE EITHER, AND THE CHECK ASKS ONE QUESTION TO SAY SO.** The rule is "names a
 declared enum or union" — the registry the catch DECODE itself consults — rather than a list of things a
 clause may not be, so a `type`, a ranged alias and a primitive are all refused by the same arm, with no
@@ -2476,7 +2482,7 @@ type Payload
 	export var v as Code
 
 	static function create(v Code) returns Self
-		return Self{ v: v }
+		return Self{v: v}
 	end 'create'
 end 'Payload'
 
@@ -2511,7 +2517,7 @@ typealias Num = int(0 to 1000)
 
 function firstSpace(s String) returns Num throws StringError
 	let idx = try s.findFirst(" ")
-	return idx.bytePos() as Num
+	return try idx.bytePos() as Num otherwise panic("out of range")
 end 'firstSpace'
 
 function main() returns ExitCode
@@ -2544,7 +2550,7 @@ end 'SearchFailed'
 
 function firstSpace(s String) returns Num throws SearchFailed
 	let idx = try s.findFirst(" ") otherwise throw SearchFailed.notFound
-	return idx.bytePos() as Num
+	return try idx.bytePos() as Num otherwise panic("out of range")
 end 'firstSpace'
 
 function main() returns ExitCode
@@ -2580,7 +2586,7 @@ end 'StringError'
 
 function firstSpace(s String) returns Num throws StringError
 	let idx = try s.findFirst(" ") otherwise throw StringError.another
-	return idx.bytePos() as Num
+	return try idx.bytePos() as Num otherwise panic("out of range")
 end 'firstSpace'
 
 function main() returns ExitCode
@@ -2865,7 +2871,6 @@ function checked(n ExitCode) returns ExitCode throws sub.Err
 	if n > 10 'big'
 		throw sub.Err.tooBig
 	end 'big'
-
 	return n
 end 'checked'
 
@@ -2873,7 +2878,7 @@ function main() returns ExitCode
 	let fine = try checked(4) otherwise 0
 	let refused = try checked(50) otherwise (e) 'failed'
 		match e 'which'
-			tooBig then return fine + 20
+			tooBig then return try fine + 20 otherwise panic("out of range")
 			tooSmall then return 1
 		end 'which'
 	end 'failed'

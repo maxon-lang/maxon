@@ -41,33 +41,38 @@ A handle at interface type sends a requirement that has no reply and awaits a re
 service's own handle would.
 ```maxon
 interface Tally
-	function add(mutable self, by Integer)
-	function total(mutable self) returns Integer
+	function add(mutates self, by Integer)
+	function total(mutates self) returns Integer
 end 'Tally'
 
-type Counter implements Tally
+service Counter implements Tally
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function add(by Integer)
-		self.n = self.n + by
+	export function add(mutates self, by Integer)
+		self.n = try self.n + by otherwise panic("out of range")
 	end 'add'
 
-	export function total() returns Integer
+	export function total(mutates self) returns Integer
 		return self.n
 	end 'total'
 end 'Counter'
 
 function main() returns ExitCode
-	let h = (spawn Counter.create()) as Tally.handle
+	let counter = spawn Counter.create()
+	let h = (counter.handle) as Tally.handle
 	try h.add(4) otherwise panic("send add 4")
 	try h.add(5) otherwise panic("send add 5")
 	let total = try await h.total() otherwise 0
-	return total as ExitCode
+	let result = try total as ExitCode otherwise panic("out of range")
+	counter.handle.shutdown()
+	counter.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -75,6 +80,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-handle-converts-to-its-interface-at-every-door -->
+<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (README, Where it differs from Maxon: Services) -->
 A `Fixed.handle` becomes a `Source.handle` at an argument, a return, a field initializer, an array element and
 a message argument; each path ends in an awaited reply, and the replies are distinct powers of two. The message
 argument comes back in the message's reply, because a message body never waits for another service's reply.
@@ -83,7 +89,7 @@ interface Source
 	function value() returns Integer
 end 'Source'
 
-type Fixed implements Source
+service Fixed implements Source
 	let n as Integer
 
 	static function create(n Integer) returns Self
@@ -103,7 +109,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-type Relay
+service Relay
 	var asked as Integer
 
 	static function create() returns Self
@@ -123,29 +129,30 @@ function viaArgument(source Source.handle) returns Integer
 end 'viaArgument'
 
 function viaReturn() returns Source.handle
-	return spawn Fixed.create(2)
+	let fixed = spawn Fixed.create(2)
+	return fixed.handle
 end 'viaReturn'
 
 function main() returns ExitCode
-	let fromArgument = viaArgument(spawn Fixed.create(1))
-
+	let fixed2 = spawn Fixed.create(1)
+	let fromArgument = viaArgument(fixed2.handle)
 	let returned = viaReturn()
 	let fromReturn = try await returned.value() otherwise 0
-
-	let holder = Holder.create(spawn Fixed.create(4))
+	let fixed3 = spawn Fixed.create(4)
+	let holder = Holder.create(fixed3.handle)
 	let fromField = try await holder.source.value() otherwise 0
-
 	let sources = SourceArray.create(0)
-	sources.push(spawn Fixed.create(8))
+	let fixed4 = spawn Fixed.create(8)
+	sources.push(fixed4.handle)
 	let element = try sources.get(0) otherwise panic("sources.get(0)")
 	let fromElement = try await element.value() otherwise 0
-
 	let relay = spawn Relay.create()
-	let kept = try await relay.ask(spawn Fixed.create(16)) otherwise panic("the relay answers")
+	let fixed5 = spawn Fixed.create(16)
+	let kept = try await relay.ask(fixed5.handle) otherwise panic("the relay answers")
 	let fromMessage = try await kept.value() otherwise 0
-
 	return (fromArgument + fromReturn + fromField + fromElement + fromMessage) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -157,19 +164,19 @@ A requirement that returns a value may be sent and its reply discarded: the mess
 before the awaited read that follows it.
 ```maxon
 interface Bumper
-	function bump(mutable self, by Integer) returns Integer
+	function bump(mutates self, by Integer) returns Integer
 	function read() returns Integer
 end 'Bumper'
 
-type Counter implements Bumper
+service Counter implements Bumper
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function bump(by Integer) returns Integer
-		self.n = self.n + by
+	export function bump(mutates self, by Integer) returns Integer
+		self.n = try self.n + by otherwise panic("out of range")
 		return self.n
 	end 'bump'
 
@@ -185,8 +192,13 @@ function drive(b Bumper.handle) returns Integer
 end 'drive'
 
 function main() returns ExitCode
-	return drive(spawn Counter.create()) as ExitCode
+	let counter = spawn Counter.create()
+	let result = try drive(counter.handle) as ExitCode otherwise panic("out of range")
+	counter.handle.shutdown()
+	counter.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -194,12 +206,13 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-service-default-is-started-before-main-and-looked-up -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Polite implements Greeter
+service Polite implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -212,12 +225,14 @@ type Polite implements Greeter
 	end 'greet'
 end 'Polite'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Greeter = spawn Polite.create()
 
 function main() returns ExitCode
 	let answer = try await Greeter.current().greet() otherwise 0
 	return answer as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -225,6 +240,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-value-default-is-built-before-main-and-looked-up -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
 type Config
 	export let n as Integer
@@ -234,11 +250,13 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(7)
 
 function main() returns ExitCode
 	return Config.current().n as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -246,15 +264,16 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-handler-reaches-the-registered-service-without-a-handle -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 Each worker's handler sends to the registered `Ledger` before it replies, so the `total` `main` sends after
 both replies is queued behind both adds.
 ```maxon
 interface Ledger
-	function add(mutable self, by Integer)
-	function total(mutable self) returns Integer
+	function add(mutates self, by Integer)
+	function total(mutates self) returns Integer
 end 'Ledger'
 
-type Tally implements Ledger
+service Tally implements Ledger
 	var n as Integer
 
 	static function create() returns Self
@@ -270,9 +289,10 @@ type Tally implements Ledger
 	end 'total'
 end 'Tally'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Ledger = spawn Tally.create()
 
-type Worker
+service Worker
 	let k as Integer
 
 	static function create(k Integer) returns Self
@@ -290,14 +310,13 @@ function main() returns ExitCode
 	let b = spawn Worker.create(4)
 	let fromA = try await a.run() otherwise 0
 	let fromB = try await b.run() otherwise 0
-
 	if fromA + fromB != 7 'workers'
 		return 1
 	end 'workers'
-
 	let total = try await Ledger.current().total() otherwise 0
 	return total as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -305,12 +324,13 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-handler-may-register -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Polite implements Greeter
+service Polite implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -323,7 +343,7 @@ type Polite implements Greeter
 	end 'greet'
 end 'Polite'
 
-type Rude implements Greeter
+service Rude implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -336,9 +356,10 @@ type Rude implements Greeter
 	end 'greet'
 end 'Rude'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Greeter = spawn Polite.create()
 
-type Installer
+service Installer
 	var installs as Integer
 
 	static function create() returns Self
@@ -346,7 +367,8 @@ type Installer
 	end 'create'
 
 	export function install() returns Integer
-		Greeter.register(spawn Rude.create())
+		let rude = spawn Rude.create()
+		Greeter.register(rude.handle)
 		self.installs = self.installs + 1
 		return self.installs
 	end 'install'
@@ -358,6 +380,7 @@ function main() returns ExitCode
 	let answer = try await Greeter.current().greet() otherwise 0
 	return (answer * 10 + installs) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -365,12 +388,13 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: register-replaces-the-service-for-later-lookups -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Polite implements Greeter
+service Polite implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -383,7 +407,7 @@ type Polite implements Greeter
 	end 'greet'
 end 'Polite'
 
-type Rude implements Greeter
+service Rude implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -396,14 +420,17 @@ type Rude implements Greeter
 	end 'greet'
 end 'Rude'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Greeter = spawn Polite.create()
 
 function main() returns ExitCode
 	let first = try await Greeter.current().greet() otherwise 0
-	Greeter.register(spawn Rude.create())
+	let rude = spawn Rude.create()
+	Greeter.register(rude.handle)
 	let second = try await Greeter.current().greet() otherwise 0
 	return (first * 10 + second) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -411,14 +438,15 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-lookup-taken-before-register-keeps-the-old-service -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 A lookup is a snapshot: the handle taken before the register still reaches the old service, which keeps
 running until its last holder drops it.
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Polite implements Greeter
+service Polite implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -431,7 +459,7 @@ type Polite implements Greeter
 	end 'greet'
 end 'Polite'
 
-type Rude implements Greeter
+service Rude implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -444,15 +472,18 @@ type Rude implements Greeter
 	end 'greet'
 end 'Rude'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Greeter = spawn Polite.create()
 
 function main() returns ExitCode
 	let old = Greeter.current()
-	Greeter.register(spawn Rude.create())
+	let rude = spawn Rude.create()
+	Greeter.register(rude.handle)
 	let fromOld = try await old.greet() otherwise 0
 	let fromNew = try await Greeter.current().greet() otherwise 0
 	return (fromOld * 10 + fromNew) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -460,6 +491,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-registered-handle-is-a-box-only-the-registry-owns -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 The registry slot holds a handle box of its own, with its own share of the mailbox, so the registering
@@ -467,10 +499,10 @@ frame's drop of its reference and any thread's replace or release of the slot st
 <!-- MmTrace -->
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Polite implements Greeter
+service Polite implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -483,7 +515,7 @@ type Polite implements Greeter
 	end 'greet'
 end 'Polite'
 
-type Rude implements Greeter
+service Rude implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -496,6 +528,7 @@ type Rude implements Greeter
 	end 'greet'
 end 'Rude'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Greeter = spawn Polite.create()
 
 function main() returns ExitCode
@@ -504,6 +537,7 @@ function main() returns ExitCode
 	let answer = try await Greeter.current().greet() otherwise 0
 	return answer as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -543,6 +577,7 @@ mm_free Rude #9
 ```
 
 <!-- test: a-conditional-register-fails-when-the-value-moved -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 `register(new, replacing: old)` publishes only while `old` is still current: after `a` was replaced by the
 value 3 it answers `false` and 3 stays; replacing the current value answers `true`.
 ```maxon
@@ -554,6 +589,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
@@ -561,16 +597,14 @@ function main() returns ExitCode
 	Config.register(Config.create(3))
 	let stale = Config.register(Config.create(2), replacing: a)
 	let afterStale = Config.current().n
-
 	let c = Config.current()
 	let fresh = Config.register(Config.create(5), replacing: c)
-
 	if stale or not fresh 'outcomes'
 		return 1
 	end 'outcomes'
-
 	return (afterStale * 10 + Config.current().n) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -578,6 +612,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-registered-value-is-seen-live-by-every-thread -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
 type Config
 	export let n as Integer
@@ -587,9 +622,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
-type Reader
+service Reader
 	var reads as Integer
 
 	static function create() returns Self
@@ -609,6 +645,7 @@ function main() returns ExitCode
 	let after = try await reader.read() otherwise 0
 	return (before * 10 + after) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -616,13 +653,14 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: an-unreached-default-is-never-started -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 Nothing reaches `Greeter` or `Config`, so neither factory runs: no service is spawned and nothing prints.
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Loud implements Greeter
+service Loud implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -645,12 +683,16 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Greeter = spawn Loud.create()
+
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -660,15 +702,16 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-program-default-wins-over-a-stdlib-default -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
-// --- stdlib-overlay: Builtins.maxon
+// --- stdlib-overlay: core/Interfaces.maxon
 public typealias TonePitch = int(i64.min to i64.max)
 
 public interface Tone
-	function pitch(mutable self) returns TonePitch
+	function pitch(mutates self) returns TonePitch
 end 'Tone'
 
-public type Soft implements Tone
+public service Soft implements Tone
 	var calls as TonePitch
 
 	public static function create() returns Self
@@ -681,9 +724,10 @@ public type Soft implements Tone
 	end 'pitch'
 end 'Soft'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Tone = spawn Soft.create()
 // --- file: main.maxon
-type Loud implements Tone
+service Loud implements Tone
 	var calls as TonePitch
 
 	static function create() returns Self
@@ -696,6 +740,7 @@ type Loud implements Tone
 	end 'pitch'
 end 'Loud'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Tone = spawn Loud.create()
 
 function main() returns ExitCode
@@ -708,13 +753,14 @@ end 'main'
 ```
 
 <!-- test: the-registered-service-drains-at-exit -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 `main` sends and returns at once; the exit drain runs the registered service's queue out, in FIFO order.
 ```maxon
 interface Journal
-	function write(mutable self, line Integer)
+	function write(mutates self, line Integer)
 end 'Journal'
 
-type Console implements Journal
+service Console implements Journal
 	var written as Integer
 
 	static function create() returns Self
@@ -727,6 +773,7 @@ type Console implements Journal
 	end 'write'
 end 'Console'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Journal = spawn Console.create()
 
 function main() returns ExitCode
@@ -735,6 +782,7 @@ function main() returns ExitCode
 	try Journal.current().write(3) otherwise panic("send write 3")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -747,12 +795,13 @@ line 3 (3)
 ```
 
 <!-- test: a-value-default-may-hold-a-spawned-handle -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Polite implements Greeter
+service Polite implements Greeter
 	var calls as Integer
 
 	static function create() returns Self
@@ -773,12 +822,16 @@ type Route
 	end 'create'
 end 'Route'
 
-default Route = Route.create(spawn Polite.create())
+let polite = spawn Polite.create()
+
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
+default Route = Route.create(polite.handle)
 
 function main() returns ExitCode
 	let answer = try await Route.current().greeter.greet() otherwise 0
 	return answer as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -786,6 +839,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-value-default-of-a-record-with-a-narrow-int-field -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 A field of a narrow integer alias is a scalar like any other: the share walk that marks the value before it
 is published has nothing to follow there.
 ```maxon
@@ -799,6 +853,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(3)
 
 function main() returns ExitCode
@@ -810,6 +865,7 @@ end 'main'
 ```
 
 <!-- test: a-value-default-of-a-record-with-a-narrow-int-field-in-a-nested-record -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 The same narrow field one record down: the walk descends into `inner` and finds only a scalar there.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -830,6 +886,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(4)
 
 function main() returns ExitCode
@@ -841,6 +898,7 @@ end 'main'
 ```
 
 <!-- test: a-shared-value-is-read-and-published-across-threads -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 ```maxon
 type Config
 	export let n as Integer
@@ -850,9 +908,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
-type Reader
+service Reader
 	let cell as ConfigCell
 
 	static function create(cell ConfigCell) returns Self
@@ -872,6 +931,7 @@ function main() returns ExitCode
 	let after = try await reader.read() otherwise 0
 	return (before * 10 + after) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -879,6 +939,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-shared-value-read-across-a-publish-stays-valid -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A value read before two publishes stays readable, and the replaced values are freed by the time the leak
 gate reads its counters (a leak would exit 101).
 ```maxon
@@ -891,6 +952,7 @@ type Snapshot
 	end 'create'
 end 'Snapshot'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias SnapshotCell = SharedValue with Snapshot
 
 function main() returns ExitCode
@@ -898,14 +960,13 @@ function main() returns ExitCode
 	let held = cell.current()
 	cell.publish(Snapshot.create(4, label: "the second snapshot, long enough to be a heap string"))
 	cell.publish(Snapshot.create(5, label: "the third snapshot, long enough to be a heap string"))
-
 	if cell.current().n != 5 'latest'
 		return 1
 	end 'latest'
-
 	print("{held.label}\n")
 	return held.n as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -916,6 +977,7 @@ the first snapshot, long enough to be a heap string
 ```
 
 <!-- test: a-replaced-value-is-freed-while-the-cell-lives -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A cell published a thousand times holds the live allocations of its current value and a bounded few
 more: a replaced value is freed once no reader can still be between loading it and retaining it, not kept
 until the cell ends.
@@ -929,31 +991,30 @@ type Snapshot
 	end 'create'
 end 'Snapshot'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias SnapshotCell = SharedValue with Snapshot
 
 let publishes = 1000
+
 let allowedGrowth = 16
 
 function main() returns ExitCode
 	let cell = SnapshotCell.create(Snapshot.create(0, label: "snapshot 0, long enough to be a heap string"))
 	let before = HeapStats.allocationsLive() as Integer
 	var n = 1 as Integer
-
 	while n <= publishes 'eachPublish'
 		cell.publish(Snapshot.create(n, label: "snapshot {n}, long enough to be a heap string"))
 		n = n + 1
 	end 'eachPublish'
-
 	let growth = (HeapStats.allocationsLive() as Integer) - before
-
 	if growth > allowedGrowth 'unbounded'
 		print("the cell holds {growth} more live allocations after {publishes} publishes\n")
 		return 1
 	end 'unbounded'
-
 	print("{cell.current().n}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -961,6 +1022,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-conditional-publish-fails-when-the-value-moved -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 ```maxon
 type Config
 	export let n as Integer
@@ -970,6 +1032,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
@@ -978,16 +1041,14 @@ function main() returns ExitCode
 	cell.publish(Config.create(3))
 	let stale = cell.publish(Config.create(2), replacing: a)
 	let afterStale = cell.current().n
-
 	let c = cell.current()
 	let fresh = cell.publish(Config.create(5), replacing: c)
-
 	if stale or not fresh 'outcomes'
 		return 1
 	end 'outcomes'
-
 	return (afterStale * 10 + cell.current().n) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -995,6 +1056,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-handler-looks-up-the-registry-during-the-exit-drain -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 `main` returns with three messages still queued; the exit drain runs them, and each handler reads the value
 key, which must still be live then.
 ```maxon
@@ -1006,9 +1068,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(5)
 
-type Printer
+service Printer
 	var said as Integer
 
 	static function create() returns Self
@@ -1028,6 +1091,7 @@ function main() returns ExitCode
 	try printer.say(3) otherwise panic("send say 3")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1040,15 +1104,16 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-handler-sends-through-the-registry-during-the-exit-drain -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 The service-key sibling: during the exit drain the worker's handler looks up `Sink` and sends to it, so the
 registered service must still be reachable and must drain too. One worker sends into one collector, so the
 lines keep their order.
 ```maxon
 interface Sink
-	function put(mutable self, n Integer)
+	function put(mutates self, n Integer)
 end 'Sink'
 
-type Collector implements Sink
+service Collector implements Sink
 	var received as Integer
 
 	static function create() returns Self
@@ -1061,9 +1126,10 @@ type Collector implements Sink
 	end 'put'
 end 'Collector'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Sink = spawn Collector.create()
 
-type Worker
+service Worker
 	var worked as Integer
 
 	static function create() returns Self
@@ -1083,6 +1149,7 @@ function main() returns ExitCode
 	try worker.work(3) otherwise panic("send work 3")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1099,18 +1166,18 @@ put 3 (3)
 and `probeNumber` takes a plain number.
 ```maxon
 interface Tally
-	function total(mutable self) returns Integer
+	function total(mutates self) returns Integer
 end 'Tally'
 
-type Counter implements Tally
+service Counter implements Tally
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 6}
 	end 'create'
 
-	export function total() returns Integer
-		self.n = self.n + 1
+	export function total(mutates self) returns Integer
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return self.n
 	end 'total'
 end 'Counter'
@@ -1120,14 +1187,19 @@ function probe(t Tally.handle) returns Integer
 end 'probe'
 
 function probeNumber(n Integer) returns Integer
-	return n * 100
+	return try n * 100 otherwise panic("out of range")
 end 'probeNumber'
 
 function main() returns ExitCode
-	let fromHandle = probe(spawn Counter.create())
+	let counter = spawn Counter.create()
+	let fromHandle = probe(counter.handle)
 	let fromInteger = probeNumber(1)
-	return (fromHandle + fromInteger) as ExitCode
+	let result = try (fromHandle + fromInteger) as ExitCode otherwise panic("out of range")
+	counter.handle.shutdown()
+	counter.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1139,27 +1211,27 @@ Each implementer has its own send table: `Ledger` declares the requirements in t
 out different fields, and a `Tally.handle` holding it still reaches the right messages.
 ```maxon
 interface Tally
-	function add(mutable self, by Integer)
-	function total(mutable self) returns Integer
+	function add(mutates self, by Integer)
+	function total(mutates self) returns Integer
 end 'Tally'
 
-type Counter implements Tally
+service Counter implements Tally
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function add(by Integer)
-		self.n = self.n + by
+	export function add(mutates self, by Integer)
+		self.n = try self.n + by otherwise panic("out of range")
 	end 'add'
 
-	export function total() returns Integer
+	export function total(mutates self) returns Integer
 		return self.n
 	end 'total'
 end 'Counter'
 
-type Ledger implements Tally
+service Ledger implements Tally
 	let label as String
 	var adds as Integer
 	var sum as Integer
@@ -1168,13 +1240,13 @@ type Ledger implements Tally
 		return Self{label: "a ledger label long enough to be a heap string", adds: 0, sum: 10}
 	end 'create'
 
-	export function total() returns Integer
-		return self.sum + self.adds * 100 + (self.label.byteLength() as Integer) * 0
+	export function total(mutates self) returns Integer
+		return try self.sum + self.adds * 100 + (self.label.byteLength() as Integer) * 0 otherwise panic("out of range")
 	end 'total'
 
-	export function add(by Integer)
-		self.adds = self.adds + 1
-		self.sum = self.sum + by
+	export function add(mutates self, by Integer)
+		self.adds = try self.adds + 1 otherwise panic("out of range")
+		self.sum = try self.sum + by otherwise panic("out of range")
 	end 'add'
 end 'Ledger'
 
@@ -1184,10 +1256,18 @@ function drive(t Tally.handle, by Integer) returns Integer
 end 'drive'
 
 function main() returns ExitCode
-	let fromCounter = drive(spawn Counter.create(), by: 3)
-	let fromLedger = drive(spawn Ledger.create(), by: 4)
-	return (fromCounter + fromLedger) as ExitCode
+	let counter = spawn Counter.create()
+	let fromCounter = drive(counter.handle, by: 3)
+	let ledger = spawn Ledger.create()
+	let fromLedger = drive(ledger.handle, by: 4)
+	let result = try (fromCounter + fromLedger) as ExitCode otherwise panic("out of range")
+	ledger.handle.shutdown()
+	ledger.wait()
+	counter.handle.shutdown()
+	counter.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1195,6 +1275,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.an-await-cycle-through-a-second-implementer -->
+<!-- skip: language difference: a method that meets a requirement may wait on another party unless its interface requires service, where maxon refuses every requirement that waits (E3210), so what is left is the E3221 of the message that waits while it holds its service (README, Where it differs from Maxon: Services) -->
+<!-- positions: moved -->
 `Innocent`, the first implementer of `Echo`, awaits nothing. `Relay`, the second, awaits `Bouncer`, and
 `Bouncer` awaits through an `Echo.handle`, which may hold a `Relay`, so the two could wait on each other. A
 message never waits, so `Relay.echo` and `Bouncer.back` are each refused, and the await through the interface
@@ -1202,10 +1284,10 @@ handle is refused whichever implementer the handle holds, not only the first. A 
 `Relay.echo` is also refused at `Echo.echo`.
 ```maxon
 interface Echo
-	function echo(mutable self) returns Integer
+	function echo(mutates self) returns Integer
 end 'Echo'
 
-type Innocent implements Echo
+service Innocent implements Echo
 	var calls as Integer
 
 	static function create() returns Self
@@ -1218,7 +1300,7 @@ type Innocent implements Echo
 	end 'echo'
 end 'Innocent'
 
-type Relay implements Echo
+service Relay implements Echo
 	var calls as Integer
 
 	static function create() returns Self
@@ -1227,11 +1309,12 @@ type Relay implements Echo
 
 	export function echo() returns Integer
 		self.calls = self.calls + 1
-		return try await spawnBouncer().back(spawn Innocent.create()) otherwise 0
+		let innocent = spawn Innocent.create()
+		return try await spawnBouncer().back(innocent.handle) otherwise 0
 	end 'echo'
 end 'Relay'
 
-type Bouncer
+service Bouncer
 	var calls as Integer
 
 	static function create() returns Self
@@ -1245,7 +1328,8 @@ type Bouncer
 end 'Bouncer'
 
 function spawnBouncer() returns Bouncer.handle
-	return spawn Bouncer.create()
+	let bouncer = spawn Bouncer.create()
+	return bouncer.handle
 end 'spawnBouncer'
 
 function main() returns ExitCode
@@ -1253,6 +1337,7 @@ function main() returns ExitCode
 	let answer = try await relay.echo() otherwise 0
 	return answer as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -1262,9 +1347,11 @@ error E3221: <fragment>:39:18: the message 'back' may wait (it awaits a reply fr
 ```
 
 <!-- test: a-shared-value-of-a-string -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A `String` is immutable, so it can be a `SharedValue`'s value: a literal at creation, an interpolated string
 at publish.
 ```maxon
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Label = SharedValue with String
 
 function main() returns ExitCode
@@ -1285,6 +1372,8 @@ abc x7
 ```
 
 <!-- test: error.current-reached-through-a-function-from-a-global-initializer -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 A global initializer that calls anything is refused (E3220), including a call that reaches `Config.current()`: `limit`'s
 initializer calls `Limits.read`, which reads the registry.
 ```maxon
@@ -1296,6 +1385,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(7)
 
 type Limits
@@ -1311,6 +1401,7 @@ let limit = Limits.read()
 function main() returns ExitCode
 	return limit.n as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -1318,6 +1409,8 @@ error E3220: <fragment>:20:13: the initializer of 'limit' calls 'Limits.read': a
 ```
 
 <!-- test: error.a-key-type-declaring-its-own-current -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 A `default` key's `current` and `register` belong to the registry, so the key type may not declare its own
 static `current`.
 ```maxon
@@ -1333,11 +1426,13 @@ type Config
 	end 'current'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(7)
 
 function main() returns ExitCode
 	return Config.current().n as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -1349,7 +1444,7 @@ note: <fragment>:14:9: the `default` for `Config`
 A message with no reply takes a `float` argument. A reply cell carries one integer word (E3140), so the
 awaited answer is the average in hundredths.
 ```maxon
-type Averager
+service Averager
 	var total as FullRangeFloat
 	var count as Integer
 
@@ -1357,13 +1452,13 @@ type Averager
 		return Self{total: 0.0, count: 0}
 	end 'create'
 
-	export function take(celsius FullRangeFloat)
+	export function take(mutates self, celsius FullRangeFloat)
 		self.total = self.total + celsius
-		self.count = self.count + 1
+		self.count = try self.count + 1 otherwise panic("out of range")
 	end 'take'
 
 	export function averageHundredths() returns Integer
-		let average = try (self.total / (self.count as FullRangeFloat)) otherwise 0.0
+		let average = (self.total / (self.count as FullRangeFloat))
 		return trunc(average * 100.0)
 	end 'averageHundredths'
 end 'Averager'
@@ -1375,8 +1470,11 @@ function main() returns ExitCode
 	try h.take(22.75) otherwise panic("send take 22.75")
 	let hundredths = try await h.averageHundredths() otherwise 0
 	print("{hundredths}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1387,6 +1485,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.implementers-of-one-interface-that-disagree-on-a-reply -->
+<!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 A send through `Worker.handle` builds one request and awaits one reply for whichever implementer the handle
 holds. `Left` and `Right` both satisfy the abstract `throws Error`, but each throws its own enum, so their
 replies differ and no one send can serve both.
@@ -1400,10 +1500,10 @@ enum RightError implements Error
 end 'RightError'
 
 interface Worker
-	function work(mutable self) returns Integer throws Error
+	function work(mutates self) returns Integer throws Error
 end 'Worker'
 
-type Left implements Worker
+service Left implements Worker
 	var runs as Integer
 
 	static function create() returns Self
@@ -1412,16 +1512,14 @@ type Left implements Worker
 
 	export function work() returns Integer throws LeftError
 		self.runs = self.runs + 1
-
 		if self.runs > 5 'tooMany'
 			throw LeftError.refused
 		end 'tooMany'
-
 		return 1
 	end 'work'
 end 'Left'
 
-type Right implements Worker
+service Right implements Worker
 	var runs as Integer
 
 	static function create() returns Self
@@ -1430,11 +1528,9 @@ type Right implements Worker
 
 	export function work() returns Integer throws RightError
 		self.runs = self.runs + 1
-
 		if self.runs > 5 'tooMany'
 			throw RightError.busy
 		end 'tooMany'
-
 		return 2
 	end 'work'
 end 'Right'
@@ -1444,8 +1540,11 @@ function ask(w Worker.handle) returns Integer
 end 'ask'
 
 function main() returns ExitCode
-	return (ask(spawn Left.create()) + ask(spawn Right.create())) as ExitCode
+	let left = spawn Left.create()
+	let right = spawn Right.create()
+	return (ask(left.handle) + ask(right.handle)) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -1458,10 +1557,10 @@ the function type declares.
 ```maxon
 interface Source
 	function value() returns Integer
-	function bump(mutable self, by Integer)
+	function bump(mutates self, by Integer)
 end 'Source'
 
-type Fixed implements Source
+service Fixed implements Source
 	var n as Integer
 
 	static function create(n Integer) returns Self
@@ -1472,8 +1571,8 @@ type Fixed implements Source
 		return self.n
 	end 'value'
 
-	export function bump(by Integer)
-		self.n = self.n + by
+	export function bump(mutates self, by Integer)
+		self.n = try self.n + by otherwise panic("out of range")
 	end 'bump'
 end 'Fixed'
 
@@ -1495,8 +1594,14 @@ function main() returns ExitCode
 	through(bumpSource, source: second)
 	let direct = try await first.value() otherwise 0
 	let passed = try await second.value() otherwise 0
-	return (direct * 10 + passed) as ExitCode
+	let result = try (direct * 10 + passed) as ExitCode otherwise panic("out of range")
+	second.handle.shutdown()
+	second.wait()
+	first.handle.shutdown()
+	first.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1511,7 +1616,7 @@ interface Source
 	function value() returns Integer
 end 'Source'
 
-type Fixed implements Source
+service Fixed implements Source
 	let n as Integer
 
 	static function create(n Integer) returns Self
@@ -1525,8 +1630,13 @@ end 'Fixed'
 
 function main() returns ExitCode
 	let f = function(s Source.handle) gives (try await s.value() otherwise 0)
-	return f(spawn Fixed.create(3)) as ExitCode
+	let fixed = spawn Fixed.create(3)
+	let result = try f(fixed.handle) as ExitCode otherwise panic("out of range")
+	fixed.handle.shutdown()
+	fixed.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1538,18 +1648,18 @@ A requirement taking a `Tally.handle`, called through a value held at its interf
 `Counter.handle` argument like any other call.
 ```maxon
 interface Tally
-	function total(mutable self) returns Integer
+	function total(mutates self) returns Integer
 end 'Tally'
 
-type Counter implements Tally
+service Counter implements Tally
 	var n as Integer
 
 	static function create() returns Self
 		return Self{n: 6}
 	end 'create'
 
-	export function total() returns Integer
-		self.n = self.n + 1
+	export function total(mutates self) returns Integer
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return self.n
 	end 'total'
 end 'Counter'
@@ -1575,7 +1685,7 @@ end 'Doubling'
 type Holder
 	export let probe as Probe
 
-	static function create(probe Probe) returns Self
+	static function create(consumes probe Probe) returns Self
 		return Self{probe: probe}
 	end 'create'
 end 'Holder'
@@ -1584,8 +1694,12 @@ function main() returns ExitCode
 	let holder = Holder.create(Doubling.create(2))
 	let counter = spawn Counter.create()
 	holder.probe.read(counter)
-	return (try await counter.total() otherwise 0) as ExitCode
+	let result = try (try await counter.total() otherwise 0) as ExitCode otherwise panic("out of range")
+	counter.handle.shutdown()
+	counter.wait()
+	return result
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -1593,6 +1707,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-spawned-service-missing-an-interface-message-is-a-diagnostic -->
+<!-- positions: moved -->
 A spawned service that declares an interface it does not fully implement is refused like any other partial conformer, naming the missing requirement.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1601,7 +1716,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1613,7 +1728,7 @@ type A implements Pinger
 	end 'ping'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1626,7 +1741,8 @@ type B implements Pinger
 end 'B'
 
 function main() returns ExitCode
-	let h = (spawn A.create()) as Pinger.handle
+	let a = spawn A.create()
+	let h = (a.handle) as Pinger.handle
 	let b = spawn B.create()
 	print("{try await h.ping() otherwise 0}\n")
 	print("{try await b.value() otherwise 0}\n")
@@ -1639,6 +1755,7 @@ error E3016: <fragment>:20:6: Partial interface implementation: type 'B' is miss
 ```
 
 <!-- test: error.a-non-conforming-service-spawned-first-is-still-reported-as-partial -->
+<!-- positions: moved -->
 The same program with the non-conforming service spawned first: the order of the spawns does not decide which diagnostic is reported.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1647,7 +1764,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1659,7 +1776,7 @@ type A implements Pinger
 	end 'ping'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1673,7 +1790,8 @@ end 'B'
 
 function main() returns ExitCode
 	let b = spawn B.create()
-	let h = (spawn A.create()) as Pinger.handle
+	let a = spawn A.create()
+	let h = (a.handle) as Pinger.handle
 	print("{try await h.ping() otherwise 0}\n")
 	print("{try await b.value() otherwise 0}\n")
 	return 0
@@ -1685,6 +1803,7 @@ error E3016: <fragment>:20:6: Partial interface implementation: type 'B' is miss
 ```
 
 <!-- test: error.a-non-conforming-service-as-the-handle-is-reported-as-partial -->
+<!-- positions: moved -->
 The non-conforming service is declared first and is the one converted to the interface handle.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1693,7 +1812,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1705,7 +1824,7 @@ type B implements Pinger
 	end 'value'
 end 'B'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1719,7 +1838,8 @@ end 'A'
 
 function main() returns ExitCode
 	let a = spawn A.create()
-	let h = (spawn B.create()) as Pinger.handle
+	let b = spawn B.create()
+	let h = (b.handle) as Pinger.handle
 	print("{try await h.ping() otherwise 0}\n")
 	print("{try await a.ping() otherwise 0}\n")
 	return 0
@@ -1731,6 +1851,8 @@ error E3016: <fragment>:8:6: Partial interface implementation: type 'B' is missi
 ```
 
 <!-- test: error.an-interface-message-no-service-implements-is-refused -->
+<!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 When no service implementing the interface declares the requirement, the handle has no such message to send.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1739,7 +1861,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1752,7 +1874,8 @@ type B implements Pinger
 end 'B'
 
 function main() returns ExitCode
-	let h = (spawn B.create()) as Pinger.handle
+	let b = spawn B.create()
+	let h = (b.handle) as Pinger.handle
 	let v = try await h.ping() otherwise 0
 	print("{v}\n")
 	return 0
@@ -1765,6 +1888,8 @@ error E3136: <fragment>:22:22: `interface Pinger` requires `ping`, but no servic
 ```
 
 <!-- test: error.a-withheld-interface-message-is-refused -->
+<!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 A service that declares the requirement as a private method withholds it: it is not a message, so the handle cannot send it.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1773,7 +1898,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1785,7 +1910,7 @@ type A implements Pinger
 	end 'ping'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1798,7 +1923,8 @@ type B implements Pinger
 end 'B'
 
 function main() returns ExitCode
-	let h = (spawn A.create()) as Pinger.handle
+	let a = spawn A.create()
+	let h = (a.handle) as Pinger.handle
 	let b = spawn B.create()
 	let v = try await h.ping() otherwise 0
 	let w = try await b.ping() otherwise 0
@@ -1810,6 +1936,7 @@ end 'main'
 error E3136: <fragment>:35:22: `interface Pinger` requires `ping`, and `type A` implements it, but not as an `export` instance method — so it is not a message of `A`, and `Pinger.handle` cannot send it to every service behind it. Declare `ping` on `A` as an `export` instance method
 ```
 <!-- test: a-withheld-interface-message-with-no-send-compiles -->
+<!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (README, Where it differs from Maxon) -->
 The same conformers compile when nothing sends the withheld requirement through the handle.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1818,7 +1945,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1830,7 +1957,7 @@ type A implements Pinger
 	end 'ping'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1846,7 +1973,8 @@ typealias PingerHandles = Array with Pinger.handle
 
 function main() returns ExitCode
 	let handles = PingerHandles.create(0)
-	handles.push((spawn A.create()) as Pinger.handle)
+	let a = spawn A.create()
+	handles.push((a.handle) as Pinger.handle)
 	let b = spawn B.create()
 	let w = try await b.ping() otherwise 0
 	print("{handles.count()} {w}\n")
@@ -1868,7 +1996,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1880,7 +2008,7 @@ type A implements Pinger
 	end 'ping'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1895,11 +2023,16 @@ end 'B'
 typealias PingerHandles = Array with Pinger.handle
 
 function main() returns ExitCode
-	let handles = PingerHandles.create(0)
-	handles.push((spawn A.create()) as Pinger.handle)
+	var handles = PingerHandles.create(0)
+	let a = spawn A.create()
+	handles.push((a.handle) as Pinger.handle)
 	let b = spawn B.create()
 	let w = try await b.ping() otherwise 0
 	print("{handles.count()} {w}\n")
+	b.handle.shutdown()
+	b.wait()
+	a.handle.shutdown()
+	a.wait()
 	return 0
 end 'main'
 ```
@@ -1919,7 +2052,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1931,7 +2064,7 @@ type A implements Pinger
 	end 'ping'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1944,11 +2077,16 @@ type B implements Pinger
 end 'B'
 
 function main() returns ExitCode
-	let h = (spawn A.create()) as Pinger.handle
+	let a = spawn A.create()
+	let h = (a.handle) as Pinger.handle
 	let b = spawn B.create()
 	let v = try await h.ping() otherwise 0
 	let w = try await b.ping() otherwise 0
 	print("{v} {w}\n")
+	b.handle.shutdown()
+	b.wait()
+	a.handle.shutdown()
+	a.wait()
 	return 0
 end 'main'
 ```
@@ -1960,6 +2098,8 @@ end 'main'
 ```
 
 <!-- test: error.a-withheld-interface-message-spawned-first-is-refused -->
+<!-- skip: language difference: a service is held to an interface's requirements where its handle becomes the interface's handle, every requirement a message that takes, gives and fails with what the requirement declares, never by a search of the program for the services a send through the interface handle may reach (README, Where it differs from Maxon) -->
+<!-- positions: moved -->
 The order of the spawns does not decide whether the withheld requirement is refused.
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1968,7 +2108,7 @@ interface Pinger
 	function ping() returns Count
 end 'Pinger'
 
-type A implements Pinger
+service A implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1980,7 +2120,7 @@ type A implements Pinger
 	end 'ping'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -1994,7 +2134,8 @@ end 'B'
 
 function main() returns ExitCode
 	let b = spawn B.create()
-	let h = (spawn A.create()) as Pinger.handle
+	let a = spawn A.create()
+	let h = (a.handle) as Pinger.handle
 	let v = try await h.ping() otherwise 0
 	let w = try await b.ping() otherwise 0
 	print("{v} {w}\n")
@@ -2005,15 +2146,17 @@ end 'main'
 error E3136: <fragment>:35:22: `interface Pinger` requires `ping`, and `type A` implements it, but not as an `export` instance method — so it is not a message of `A`, and `Pinger.handle` cannot send it to every service behind it. Declare `ping` on `A` as an `export` instance method
 ```
 <!-- test: error.a-withheld-message-behind-a-default-is-refused-in-either-order -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 A service reached only through a `default` still withholds a private requirement from the interface handle.
 ```maxon
 typealias TonePitch = int(0 to 100)
 
 interface Tone
-	function pitch(mutable self) returns TonePitch
+	function pitch(mutates self) returns TonePitch
 end 'Tone'
 
-type Loud implements Tone
+service Loud implements Tone
 	var calls as TonePitch
 
 	static function create() returns Self
@@ -2026,7 +2169,7 @@ type Loud implements Tone
 	end 'pitch'
 end 'Loud'
 
-type Soft implements Tone
+service Soft implements Tone
 	var calls as TonePitch
 
 	static function create() returns Self
@@ -2040,11 +2183,13 @@ type Soft implements Tone
 end 'Soft'
 
 function main() returns ExitCode
-	let h = (spawn Loud.create()) as Tone.handle
+	let loud = spawn Loud.create()
+	let h = (loud.handle) as Tone.handle
 	let pitch = try await h.pitch() otherwise 0
 	return pitch
 end 'main'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Tone = spawn Soft.create()
 ```
 ```maxoncstderr
@@ -2052,15 +2197,17 @@ error E3136: <fragment>:36:26: `interface Tone` requires `pitch`, and `type Soft
 ```
 
 <!-- test: error.a-withheld-message-behind-a-default-declared-first-is-refused -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 The same program with the `default` declared before `main`.
 ```maxon
 typealias TonePitch = int(0 to 100)
 
 interface Tone
-	function pitch(mutable self) returns TonePitch
+	function pitch(mutates self) returns TonePitch
 end 'Tone'
 
-type Loud implements Tone
+service Loud implements Tone
 	var calls as TonePitch
 
 	static function create() returns Self
@@ -2073,7 +2220,7 @@ type Loud implements Tone
 	end 'pitch'
 end 'Loud'
 
-type Soft implements Tone
+service Soft implements Tone
 	var calls as TonePitch
 
 	static function create() returns Self
@@ -2086,10 +2233,12 @@ type Soft implements Tone
 	end 'pitch'
 end 'Soft'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Tone = spawn Soft.create()
 
 function main() returns ExitCode
-	let h = (spawn Loud.create()) as Tone.handle
+	let loud = spawn Loud.create()
+	let h = (loud.handle) as Tone.handle
 	let pitch = try await h.pitch() otherwise 0
 	return pitch
 end 'main'
@@ -2111,7 +2260,7 @@ interface Sub extends Pinger
 	function tag() returns Count
 end 'Sub'
 
-type A implements Sub
+service A implements Sub
 	let n as Count
 
 	static function create() returns Self
@@ -2127,7 +2276,7 @@ type A implements Sub
 	end 'tag'
 end 'A'
 
-type B implements Pinger
+service B implements Pinger
 	let n as Count
 
 	static function create() returns Self
@@ -2141,10 +2290,15 @@ end 'B'
 
 function main() returns ExitCode
 	let b = spawn B.create()
-	let h = (spawn A.create()) as Pinger.handle
+	let a = spawn A.create()
+	let h = (a.handle) as Pinger.handle
 	let v = try await h.ping() otherwise 0
 	let w = try await b.ping() otherwise 0
 	print("{v} {w}\n")
+	a.handle.shutdown()
+	a.wait()
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -2156,6 +2310,8 @@ end 'main'
 ```
 
 <!-- test: error.two-defaults-for-one-key -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 // --- file: a.maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2168,8 +2324,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 // --- file: b.maxon
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(2)
 
 function main() returns ExitCode
@@ -2182,6 +2340,8 @@ note: <fragment>:13:9: the other `default` for `Config`
 ```
 
 <!-- test: error.two-defaults-for-one-key-are-blamed-in-path-order -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 The blamed `default` is the one in the file whose path sorts later byte for byte, not the one declared later.
 ```maxon
 // --- file: b.maxon
@@ -2195,8 +2355,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 // --- file: a.maxon
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(2)
 
 function main() returns ExitCode
@@ -2209,13 +2371,15 @@ note: <fragment>:15:9: the other `default` for `Config`
 ```
 
 <!-- test: error.a-default-whose-service-does-not-implement-its-key -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 `Stranger` has a `greet` of the right shape, but it does not declare `implements Greeter`.
 ```maxon
 interface Greeter
-	function greet(mutable self) returns Integer
+	function greet(mutates self) returns Integer
 end 'Greeter'
 
-type Stranger
+service Stranger
 	var calls as Integer
 
 	static function create() returns Self
@@ -2228,12 +2392,14 @@ type Stranger
 	end 'greet'
 end 'Stranger'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Greeter = spawn Stranger.create()
 
 function main() returns ExitCode
 	let answer = try await Greeter.current().greet() otherwise 0
 	return answer as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2241,6 +2407,7 @@ error E3170: <fragment>:19:9: the `default` for `Greeter` spawns `Stranger`, whi
 ```
 
 <!-- test: a-value-default-of-a-writable-type-is-read-by-a-service -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 A `var` field does not keep a type out of the registry: every reader gets a read-only view of the value.
 ```maxon
 type Config
@@ -2251,9 +2418,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(3)
 
-type Reader
+service Reader
 	var reads as Integer
 
 	static function create() returns Self
@@ -2272,6 +2440,7 @@ function main() returns ExitCode
 	print("service={seen} main={Config.current().n}\n")
 	return seen as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2282,6 +2451,8 @@ service=3 main=3
 ```
 
 <!-- test: error.defaults-that-reach-each-other -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Left
 	export let n as Integer
@@ -2299,12 +2470,16 @@ type Right
 	end 'create'
 end 'Right'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Left = Left.create(Right.current().n + 1)
+
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Right = Right.create(Left.current().n + 1)
 
 function main() returns ExitCode
 	return (Left.current().n + Right.current().n) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2312,6 +2487,8 @@ error E3172: <fragment>:18:9: the `default`s for `Left` and `Right` reach each o
 ```
 
 <!-- test: error.current-from-a-global-initializer -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Config
 	export let n as Integer
@@ -2321,6 +2498,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(7)
 
 let limit = Config.current().n
@@ -2328,6 +2506,7 @@ let limit = Config.current().n
 function main() returns ExitCode
 	return limit as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2335,6 +2514,8 @@ error E3173: <fragment>:12:13: `Config.current()` is reached from the initialize
 ```
 
 <!-- test: error.register-from-a-global-initializer -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Config
 	export let n as Integer
@@ -2344,14 +2525,17 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(7)
 
 let first = Config.create(1)
+
 let swapped = Config.register(Config.create(9), replacing: first)
 
 function main() returns ExitCode
 	return 0 if swapped else 1
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2360,6 +2544,8 @@ error E3173: <fragment>:13:15: `Config.register()` is reached from the initializ
 ```
 
 <!-- test: error.a-registered-value-that-is-not-solely-owned -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 `alias` still names the record, so publishing it would hand every thread a value this one can still reach.
 ```maxon
 type Config
@@ -2370,6 +2556,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
@@ -2378,6 +2565,7 @@ function main() returns ExitCode
 	Config.register(fresh)
 	return (alias.n + Config.current().n) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2385,6 +2573,7 @@ error E3174: <fragment>:15:18: the value published to `Config` is not solely own
 ```
 
 <!-- test: a-shared-value-of-a-writable-type-is-read-across-threads -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 `next` is written while `main` still owns it, then published; the spawned reader sees each published value.
 ```maxon
 type Config
@@ -2395,9 +2584,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
-type Reader
+service Reader
 	let cell as ConfigCell
 
 	static function create(cell ConfigCell) returns Self
@@ -2420,6 +2610,7 @@ function main() returns ExitCode
 	print("before={before} after={after}\n")
 	return (before * 10 + after) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2430,6 +2621,7 @@ before=2 after=7
 ```
 
 <!-- test: a-value-default-whose-let-field-holds-a-writable-type-is-read-by-a-service -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 `tally` holds a `Tally` whose `count` is a `var`; a service reads through the whole path.
 ```maxon
 type Tally
@@ -2448,9 +2640,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(3)
 
-type Reader
+service Reader
 	var reads as Integer
 
 	static function create() returns Self
@@ -2469,6 +2662,7 @@ function main() returns ExitCode
 	print("service={seen} main={Config.current().tally.count}\n")
 	return seen as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2479,6 +2673,7 @@ service=3 main=3
 ```
 
 <!-- test: a-shared-value-of-a-type-holding-an-array-is-read-across-threads -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 An `Array` field is published like any other; the spawned reader walks it with a `for`.
 ```maxon
 typealias Scores = Array with Integer
@@ -2494,9 +2689,10 @@ type Board
 	end 'create'
 end 'Board'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias BoardCell = SharedValue with Board
 
-type Summer
+service Summer
 	let cell as BoardCell
 
 	static function create(cell BoardCell) returns Self
@@ -2521,6 +2717,7 @@ function main() returns ExitCode
 	print("before={before} after={after} count={cell.current().scores.count()}\n")
 	return (before * 10 + after) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2531,6 +2728,7 @@ before=3 after=12 count=2
 ```
 
 <!-- test: a-shared-value-of-a-type-holding-a-map-is-read-across-threads -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 The same for a `Map`: the spawned reader looks a key up in the published value.
 ```maxon
 typealias Ranks = Map with (String, Integer)
@@ -2545,9 +2743,10 @@ type Ladder
 	end 'create'
 end 'Ladder'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias LadderCell = SharedValue with Ladder
 
-type Lookup
+service Lookup
 	let cell as LadderCell
 
 	static function create(cell LadderCell) returns Self
@@ -2568,6 +2767,7 @@ function main() returns ExitCode
 	print("before={before} after={after}\n")
 	return (before * 10 + after) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -2578,6 +2778,8 @@ before=1 after=6
 ```
 
 <!-- test: error.a-value-default-whose-graph-reaches-a-function-value -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 A function value is a closure record that owns what it captures, and no share walk can mark it.
 ```maxon
 typealias Step = function(Integer) returns Integer
@@ -2590,11 +2792,13 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create()
 
 function main() returns ExitCode
 	return Config.current().step(2) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2602,6 +2806,8 @@ error E3171: <fragment>:12:9: `Config` cannot be a registry value or a `SharedVa
 ```
 
 <!-- test: error.a-shared-value-whose-graph-reaches-a-function-value -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
 typealias Step = function(Integer) returns Integer
 
@@ -2613,11 +2819,13 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2625,15 +2833,18 @@ error E3171: <fragment>:12:24: `Config` cannot be a registry value or a `SharedV
 ```
 
 <!-- test: error.publish-of-an-interface-whose-converted-conformer-holds-a-function-value -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `stepped` converts a `Stepper` to `Shape`, so a published `Config` may reach a function value. The alias is accepted, because an interface field is judged at the door that shares the value; the `create` that makes the cell is such a door too, so it is refused beside the `publish`.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -2679,6 +2890,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Config
 
 function stepped() returns Shape
@@ -2702,15 +2914,18 @@ note: <fragment>:54:9: `Stepper` is converted to `Shape` here
 ```
 
 <!-- test: error.a-value-default-holding-an-interface-whose-conformer-holds-a-function-value -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 The `default` holds a `Plain`, but `stepped` converts a `Stepper` to `Shape`, so the registry value may reach a function value.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -2756,6 +2971,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(Plain.create())
 
 function stepped() returns Shape
@@ -2775,6 +2991,8 @@ note: <fragment>:54:9: `Stepper` is converted to `Shape` here
 ```
 
 <!-- test: error.a-field-store-through-a-shared-value-read -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 **A READ IS A READ-ONLY VIEW.** `around` builds a record of its own around the `Inner` the shared value
 holds, so the field store through `w.inner` would change the value under every other reader; the field is declared `immutable` because the read is.
 ```maxon
@@ -2794,10 +3012,11 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 type Wrap
-	export var inner as immutable Inner
+	export var inner as frozen with Inner
 
 	static function around(cell ConfigCell) returns Self
 		return Self{inner: cell.current().inner}
@@ -2810,6 +3029,7 @@ function main() returns ExitCode
 	w.inner.x = 9
 	return cell.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2817,6 +3037,8 @@ error E3197: <fragment>:31:2: cannot write 'x' through 'w.inner', which is immut
 ```
 
 <!-- test: error.a-field-store-through-a-value-default-read -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -2834,10 +3056,11 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 type Wrap
-	export var inner as immutable Inner
+	export var inner as frozen with Inner
 
 	static function around() returns Self
 		return Self{inner: Config.current().inner}
@@ -2849,6 +3072,7 @@ function main() returns ExitCode
 	w.inner.x = 9
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2856,6 +3080,8 @@ error E3197: <fragment>:30:2: cannot write 'x' through 'w.inner', which is immut
 ```
 
 <!-- test: error.a-mutating-method-through-a-shared-value-read -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A method that writes its receiver is a write too, on anything reached through the read.
 ```maxon
 typealias Items = Array with Integer
@@ -2870,6 +3096,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
@@ -2877,6 +3104,7 @@ function main() returns ExitCode
 	cell.current().items.push(2)
 	return cell.current().items.count() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2884,6 +3112,8 @@ error E3207: <fragment>:18:23: 'push' needs a writable receiver; 'items' is immu
 ```
 
 <!-- test: error.a-mutating-method-through-a-value-default-read -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 typealias Items = Array with Integer
 
@@ -2897,12 +3127,14 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create()
 
 function main() returns ExitCode
 	Config.current().items.push(2)
 	return Config.current().items.count() as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2910,6 +3142,8 @@ error E3207: <fragment>:17:25: 'push' needs a writable receiver; 'items' is immu
 ```
 
 <!-- test: error.a-shared-value-read-passed-to-a-writing-parameter -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 `bump` writes its parameter, so handing it a record reached through the read is refused at the call.
 ```maxon
 type Inner
@@ -2928,6 +3162,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function bump(i Inner)
@@ -2939,6 +3174,7 @@ function main() returns ExitCode
 	bump(cell.current().inner)
 	return cell.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2946,6 +3182,8 @@ error E3207: <fragment>:26:7: 'bump' writes 'i' (line 21: `i.x = 9`); 'cell' is 
 ```
 
 <!-- test: error.a-value-default-read-passed-to-a-writing-parameter -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -2963,6 +3201,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function bump(i Inner)
@@ -2973,6 +3212,7 @@ function main() returns ExitCode
 	bump(Config.current().inner)
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -2980,6 +3220,8 @@ error E3207: <fragment>:25:7: 'bump' writes 'i' (line 21: `i.x = 9`); 'Config' i
 ```
 
 <!-- test: error.a-var-bound-to-a-shared-value-read -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 The read is immutable data, so binding it to a `var` does not make it writable: the write through the `var` is refused.
 ```maxon
 type Inner
@@ -2998,6 +3240,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
@@ -3006,6 +3249,7 @@ function main() returns ExitCode
 	w.inner.x = 9
 	return cell.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3013,6 +3257,8 @@ error E3197: <fragment>:23:2: cannot write 'x' through 'w.inner', which is immut
 ```
 
 <!-- test: error.a-var-bound-to-a-value-default-read -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3030,6 +3276,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
@@ -3037,6 +3284,7 @@ function main() returns ExitCode
 	w.inner.x = 9
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3044,6 +3292,8 @@ error E3197: <fragment>:22:2: cannot write 'x' through 'w.inner', which is immut
 ```
 
 <!-- test: error.a-var-bound-to-a-field-of-a-shared-value-read -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A field reached through the read is the shared value's own storage too.
 ```maxon
 type Inner
@@ -3062,6 +3312,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
@@ -3070,6 +3321,7 @@ function main() returns ExitCode
 	m.x = 9
 	return cell.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3077,6 +3329,8 @@ error E3197: <fragment>:23:2: cannot write 'x' through 'm', which is immutable
 ```
 
 <!-- test: error.a-var-bound-to-a-field-of-a-value-default-read -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3094,6 +3348,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
@@ -3101,6 +3356,7 @@ function main() returns ExitCode
 	m.x = 9
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3108,6 +3364,7 @@ error E3197: <fragment>:22:2: cannot write 'x' through 'm', which is immutable
 ```
 
 <!-- test: a-var-bound-to-a-clone-of-a-shared-value-read-may-be-written -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 **THE CONTROL.** A `.clone()` of the read is a value of its own; writing it leaves the published value as it was.
 ```maxon
 type Inner
@@ -3126,6 +3383,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
@@ -3135,6 +3393,7 @@ function main() returns ExitCode
 	print("copy={w.inner.x} shared={cell.current().inner.x}\n")
 	return cell.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -3145,6 +3404,7 @@ copy=9 shared=1
 ```
 
 <!-- test: a-var-bound-to-a-clone-of-a-value-default-read-may-be-written -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3162,6 +3422,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
@@ -3170,6 +3431,7 @@ function main() returns ExitCode
 	print("copy={w.inner.x} registry={Config.current().inner.x}\n")
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -3180,6 +3442,8 @@ copy=9 registry=1
 ```
 
 <!-- test: error.a-write-through-a-shared-value-read-a-function-returned -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 The view rides the value through a function that returns it.
 ```maxon
 type Inner
@@ -3198,9 +3462,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
-function read(cell ConfigCell) returns immutable Config
+function read(cell ConfigCell) returns frozen with Config
 	return cell.current()
 end 'read'
 
@@ -3210,6 +3475,7 @@ function main() returns ExitCode
 	w.inner.x = 9
 	return cell.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3217,6 +3483,8 @@ error E3197: <fragment>:27:2: cannot write 'x' through 'w.inner', which is immut
 ```
 
 <!-- test: error.a-write-through-a-value-default-read-a-function-returned -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3234,9 +3502,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
-function read() returns immutable Config
+function read() returns frozen with Config
 	return Config.current()
 end 'read'
 
@@ -3245,6 +3514,7 @@ function main() returns ExitCode
 	w.inner.x = 9
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3252,6 +3522,8 @@ error E3197: <fragment>:26:2: cannot write 'x' through 'w.inner', which is immut
 ```
 
 <!-- test: error.a-write-through-a-value-default-read-a-function-passed-on -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 What the function returned is still the view, and so is anything handed on from it.
 ```maxon
 type Inner
@@ -3270,9 +3542,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
-function read() returns immutable Config
+function read() returns frozen with Config
 	return Config.current()
 end 'read'
 
@@ -3284,6 +3557,7 @@ function main() returns ExitCode
 	bump(read().inner)
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3291,6 +3565,8 @@ error E3207: <fragment>:29:7: 'bump' writes 'i' (line 25: `i.x = 9`); 'read' is 
 ```
 
 <!-- test: error.a-shared-value-read-stored-into-a-var-field-is-refused-at-the-store -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A `var` field may be written by any function the record reaches, and the function that writes it cannot
 see where the field's value came from. So storing a record reached through a read into a `var` field is
 refused at the store: `adopt` puts the published `Inner` into `h.inner`, and `poke`, which knows only a
@@ -3312,6 +3588,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 type Holder
@@ -3337,6 +3614,7 @@ function main() returns ExitCode
 	poke(h)
 	return cell.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3344,6 +3622,8 @@ error E3196: <fragment>:29:12: cannot store an immutable 'Inner' into 'inner', w
 ```
 
 <!-- test: error.a-value-default-read-stored-into-a-var-field-is-refused-at-the-store -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 ```maxon
 type Inner
 	export var x as Integer
@@ -3361,6 +3641,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 type Holder
@@ -3385,6 +3666,7 @@ function main() returns ExitCode
 	poke(h)
 	return Config.current().inner.x as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3392,6 +3674,7 @@ error E3196: <fragment>:29:12: cannot store an immutable 'Inner' into 'inner', w
 ```
 
 <!-- test: a-clone-of-a-shared-value-read-stored-into-a-var-field-may-be-written -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 The same store of a clone: `poke` writes the copy, and the published value keeps its `x`.
 ```maxon
 type Inner
@@ -3410,6 +3693,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 type Holder
@@ -3436,6 +3720,7 @@ function main() returns ExitCode
 	print("{cell.current().inner.x} {h.inner.x}\n")
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -3446,16 +3731,19 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-shared-value-holding-an-os-handle-is-refused -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 An OS handle is closed by its one owner, and a share walk cannot mark it for every thread at once.
 ```maxon
 type Config
 	export let client as TcpClient
 
-	static function create(client TcpClient) returns Self
+	static function create(consumes client TcpClient) returns Self
 		return Self{client: client}
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias ConfigCell = SharedValue with Config
 
 function main() returns ExitCode
@@ -3467,6 +3755,8 @@ error E3171: <fragment>:10:24: `Config` cannot be a registry value or a `SharedV
 ```
 
 <!-- test: error.a-value-default-holding-a-promise-is-refused -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 A promise owns a green thread that exactly one owner may reclaim, so it cannot be read by every thread.
 ```maxon
 typealias IntPromise = Promise with Integer
@@ -3484,11 +3774,13 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create()
 
 function main() returns ExitCode
 	return 0
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3496,6 +3788,8 @@ error E3171: <fragment>:17:9: `Config` cannot be a registry value or a `SharedVa
 ```
 
 <!-- test: error.create-of-an-interface-whose-converted-conformer-holds-an-os-handle -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` and `TcpListener.bind` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
@@ -3503,7 +3797,7 @@ The cell is made holding a `Plain`, but `open` converts a `Port` to `Shape`, so 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -3532,7 +3826,7 @@ end 'Plain'
 type Port implements Shape
 	export let listener as TcpListener
 
-	static function create(listener TcpListener) returns Self
+	static function create(consumes listener TcpListener) returns Self
 		return Self{listener: listener}
 	end 'create'
 
@@ -3549,9 +3843,10 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cell = SharedValue with Config
 
-function open(listener TcpListener) returns Shape
+function open(mutates listener TcpListener) returns Shape
 	return Port.create(listener)
 end 'open'
 
@@ -3561,6 +3856,7 @@ function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let cell = Cell.create(Config.create(Plain.create()))
 	print("{cell.current().shape.area()} {open(listener).area()}\n")
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -3570,12 +3866,15 @@ note: <fragment>:53:9: `Port` is converted to `Shape` here
 ```
 
 <!-- test: error.register-of-an-interface-whose-converted-conformer-holds-a-promise -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn`, the `async` spawn that makes the promise and `Scheduler.yield` before the registration is judged.
 
 `later` converts a `Pending` to `Shape`, so a registered `Config` may reach a promise. The `default` is a share door too, so it is refused beside the `register`.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias TallyPromise = Promise with Tally
 
 function work() returns Tally
@@ -3583,7 +3882,7 @@ function work() returns Tally
 	return 7
 end 'work'
 
-type Door
+service Door
 	var seen as Tally
 
 	static function create() returns Self
@@ -3629,6 +3928,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(Plain.create())
 
 function later() returns Shape
@@ -3651,6 +3951,7 @@ note: <fragment>:59:9: `Pending` is converted to `Shape` here
 ```
 
 <!-- test: a-registered-immutable-value-that-has-been-viewed-is-shared -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
 `Config` has only `let` fields, so nothing can write the record `w` has viewed: publishing `fresh` shares it with every thread, and `w` stays valid.
 ```maxon
 type Config
@@ -3661,6 +3962,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
@@ -3670,6 +3972,7 @@ function main() returns ExitCode
 	Config.register(fresh)
 	return (w.n + Config.current().n) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
@@ -3677,6 +3980,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-registered-writable-value-that-has-been-viewed -->
+<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry) -->
+<!-- positions: moved -->
 `Config` has a `var` field, so its record may be written, and `let w = fresh` moves `fresh` into `w`: publishing `fresh` afterwards would hand every thread a record `w` still reaches, so the publish is refused as a use of a moved value.
 ```maxon
 type Config
@@ -3687,6 +3992,7 @@ type Config
 	end 'create'
 end 'Config'
 
+// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (README, Where it differs from Maxon: there is no program-wide registry)
 default Config = Config.create(1)
 
 function main() returns ExitCode
@@ -3696,6 +4002,7 @@ function main() returns ExitCode
 	Config.register(fresh)
 	return (w.n + Config.current().n) as ExitCode
 end 'main'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
@@ -3703,11 +4010,12 @@ error E3102: <fragment>:16:18: use of moved value 'fresh': its ownership moved t
 ```
 
 <!-- test: a-shared-value-alias-declared-in-a-generic-type-over-a-concrete-element -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 A `SharedValue` alias a generic type's body declares is judged by its own element, here a scalar.
 ```maxon
 type Maker uses T
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TallyCell = SharedValue with Tally
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3716,7 +4024,6 @@ type Maker uses T
 
 	function through(n Tally) returns Tally
 		let cell = TallyCell.create(n)
-
 		return cell.current()
 	end 'through'
 end 'Maker'
@@ -3728,6 +4035,7 @@ function main() returns ExitCode
 	print("{maker.through(7)}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```exitcode
@@ -3738,12 +4046,14 @@ typealias Tally = int(0 to u64.max)
 ```
 
 <!-- test: error.a-shared-value-over-an-unbounded-type-parameter -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A `SharedValue` whose element is a type parameter of the enclosing type is judged against that parameter's
 bound, at the alias: no share walk can be chosen for a `T` nothing bounds.
 ```maxon
 type Maker uses T
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3758,6 +4068,7 @@ function main() returns ExitCode
 	print("{maker.item}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -3765,11 +4076,15 @@ error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`:
 ```
 
 <!-- test: error.a-shared-value-over-a-sendable-type-parameter-is-not-built -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 With the bound the alias is still refused: a `SharedValue` is built over a concrete type only.
 ```maxon
-type Maker uses T where T is sendable
+// TODO: region bound 'sendable' in where clause is not supported in minimaxon
+type Maker uses T where T implements sendable
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3784,6 +4099,7 @@ function main() returns ExitCode
 	print("{maker.item}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -3791,11 +4107,15 @@ error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`:
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-bounded-isolated -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
+<!-- positions: moved -->
 An `isolated` bound is not the `sendable` one.
 ```maxon
-type Maker uses T where T is isolated
+// TODO: region bound 'isolated' in where clause is not supported in minimaxon
+type Maker uses T where T implements isolated
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3810,6 +4130,7 @@ function main() returns ExitCode
 	print("{maker.item}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -3817,6 +4138,8 @@ error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`:
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-method-above-it-builds-one -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 The alias is judged where it is declared, whatever the body wrote above it.
 ```maxon
 type Maker uses T
@@ -3828,10 +4151,9 @@ type Maker uses T
 
 	function through() returns T
 		let cell = TCell.create(self.item)
-
 		return cell.current()
 	end 'through'
-
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
 end 'Maker'
 
@@ -3842,6 +4164,7 @@ function main() returns ExitCode
 	print("{maker.through()}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -3849,11 +4172,13 @@ error E3171: <fragment>:15:20: `T` cannot be a registry value or a `SharedValue`
 ```
 
 <!-- test: error.a-shared-value-over-an-interfaces-type-parameter -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 An interface's type parameter takes no `sendable` bound, so the alias is written over a concrete type.
 ```maxon
 interface Holder uses Element
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias Cell = SharedValue with Element
-
 	function only() returns Element
 end 'Holder'
 
@@ -3866,12 +4191,15 @@ error E3171: <fragment>:3:19: `Element` cannot be a registry value or a `SharedV
 ```
 
 <!-- test: error.a-shared-value-over-an-interfaces-type-parameter-in-its-extension -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
 interface Holder uses Element
 	function only() returns Element
 end 'Holder'
 
 extension Holder
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias Cell = SharedValue with Element
 end 'Holder'
 
@@ -3884,46 +4212,62 @@ error E3171: <fragment>:7:19: `Element` cannot be a registry value or a `SharedV
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-whose-instantiation-is-unwalkable -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 The alias is refused where it is declared, before any instantiation is looked at.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
 typealias Step = function(Tally) returns Tally
+
 interface Shape
 	function area() returns Tally
 end 'Shape'
+
 type Stepper implements Shape
 	export let step as Step
+
 	static function create(step Step) returns Self
 		return Self{step: step}
 	end 'create'
+
 	function area() returns Tally
 		return self.step(1)
 	end 'area'
 end 'Stepper'
-type Door
+
+service Door
 	var seen as Tally
+
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
+
 	export function look(n Tally)
 		self.seen = self.seen + n
 	end 'look'
 end 'Door'
+
 type Holder
 	export let shape as Shape
+
 	static function create(shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
+
 type Maker uses T
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
+
 	static function cell(x T) returns Tally
 		let c = TCell.create(x)
-		_ = c
 		return 1
 	end 'cell'
 end 'Maker'
+
 typealias HolderMaker = Maker with Holder
+
 function main() returns ExitCode
 	let h = spawn Door.create()
 	h.shutdown()
@@ -3936,19 +4280,20 @@ error E3171: <fragment>:32:20: `T` cannot be a registry value or a `SharedValue`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-an-extension-above-it-builds-one -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A use the compiler reads before the declaration builds nothing: the alias's own refusal is the one report.
 ```maxon
 extension Maker
 	function through() returns T
 		let cell = TCell.create(self.item)
-
 		return cell.current()
 	end 'through'
 end 'Maker'
 
 type Maker uses T
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -3963,6 +4308,7 @@ function main() returns ExitCode
 	print("{maker.through()}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -3970,6 +4316,8 @@ error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-in-an-extension-of-its-type -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 An extension of a generic type declares the alias over that type's parameter, and the bound is the type's.
 ```maxon
 type Bag uses T
@@ -3981,6 +4329,7 @@ type Bag uses T
 end 'Bag'
 
 extension Bag
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
 end 'Bag'
 
@@ -3991,6 +4340,7 @@ function main() returns ExitCode
 	print("{bag.item}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -3998,8 +4348,12 @@ error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`
 ```
 
 <!-- test: error.a-shared-value-over-a-container-instance -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 typealias Cells = SharedValue with Array with Integer
 
 function main() returns ExitCode
@@ -4011,13 +4365,15 @@ error E3171: <fragment>:3:19: `Array with int` cannot be a registry value or a `
 ```
 
 <!-- test: error.a-shared-value-over-a-container-instance-declared-in-a-generic-type -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 The same element is judged the same way where a generic type's body declares the alias.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Maker uses T
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias Cells = SharedValue with Array with Integer
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4038,6 +4394,8 @@ error E3171: <fragment>:5:20: `Array with int` cannot be a registry value or a `
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-parameter-above-it-is-published-to -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 A value typed by the alias builds nothing either, whichever member is asked of it.
 ```maxon
 type Maker uses T
@@ -4050,7 +4408,7 @@ type Maker uses T
 	function put(c TCell)
 		c.publish(self.item)
 	end 'put'
-
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
 end 'Maker'
 
@@ -4061,6 +4419,7 @@ function main() returns ExitCode
 	print("{maker.item}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -4068,6 +4427,8 @@ error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-parameter-above-it-is-read -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 ```maxon
 type Maker uses T
 	export var item as T
@@ -4079,7 +4440,7 @@ type Maker uses T
 	function take(c TCell) returns T
 		return c.current()
 	end 'take'
-
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
 end 'Maker'
 
@@ -4090,6 +4451,7 @@ function main() returns ExitCode
 	print("{maker.item}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -4097,11 +4459,13 @@ error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-nested-in-another-alias -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 The element is judged wherever an alias writes the `SharedValue`, here as another alias's argument.
 ```maxon
 type Maker uses T
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias Cells = Array with SharedValue with T
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4116,6 +4480,7 @@ function main() returns ExitCode
 	print("{maker.item}\n")
 	return 0
 end 'main'
+
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
@@ -4123,6 +4488,7 @@ error E3171: <fragment>:3:31: `T` cannot be a registry value or a `SharedValue`:
 ```
 
 <!-- test: a-shared-value-alias-in-an-interface-extension-over-another-alias-of-it -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
 An interface extension's `SharedValue` alias over a concrete element, named through a sibling alias, is
 built on each conformer.
 ```maxon
@@ -4134,11 +4500,11 @@ end 'Tagged'
 
 export extension Tagged
 	typealias Small = int(0 to 9)
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias SmallCell = SharedValue with Small
 
 	function cellTag() returns Small
 		let c = SmallCell.create(3 as Small)
-
 		return c.current()
 	end 'cellTag'
 end 'Tagged'
@@ -4169,12 +4535,14 @@ end 'main'
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-another-file-uses-its-values -->
+<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue) -->
+<!-- positions: moved -->
 Another file's use of the alias waits on the declaring file's refusal and reports nothing of its own.
 ```maxon
 // --- file: maker.maxon
 type Maker uses T
+	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (README, Where it differs from Maxon: there is no SharedValue)
 	typealias TCell = SharedValue with T
-
 	export var item as T
 
 	static function create(item T) returns Self
@@ -4183,6 +4551,7 @@ type Maker uses T
 end 'Maker'
 
 typealias TallyMaker = Maker with Tally
+
 typealias Tally = int(0 to u64.max)
 
 // --- file: main.maxon

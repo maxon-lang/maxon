@@ -1,0 +1,77 @@
+// FileInfo.create makes the record that File.info gives: the size is a FileSize, the modified and accessed times are
+// Timestamps (whole Unix seconds, a signed word, and the nanoseconds past them), and the time the file was made is a
+// FileCreatedTime, a Timestamp or notReported. The fields have those types (sizeOf and modifiedOf return them as they are), a
+// record made by create reads back as it was made, and File.info of a file written in the working directory gives a FileInfo of
+// those types: its size, times after 2020 (the time it was made too, where the file system reports one, which the working
+// directory's may not) and its flags. The same program runs on every target and under the interpreter.
+//> made=10 20.000000000 30.000000000 40.000000000 false true
+//> largest=18446744073709551615 9223372036854775807.999999999 0.000000000
+//> sizeOf=10
+//> modifiedOf=20.000000000
+//> again=10 false
+//> read size=5
+//> read typed=true
+//> read times=true
+//> read flags=false false
+//> read again=5 true
+//> directory=true
+// tempName is a name in the working directory, which every target and the interpreter can write.
+function tempName() returns String
+	return "minimaxon_file_info_create_{Process.id()}.txt"
+end 'tempName'
+
+// lateIn2020 is a time in Unix seconds that a file written now is later than.
+let lateIn2020 = Timestamp.fromUnixSeconds(1600000000)
+
+// latestMoment is the latest a Timestamp is: the largest second and the nanoseconds before the next.
+let latestMoment = Timestamp.create(9223372036854775807, nanos: 999999999)
+
+function sizeOf(info FileInfo) returns FileSize
+	return info.size
+end 'sizeOf'
+
+function modifiedOf(info FileInfo) returns Timestamp
+	return info.modifiedTime.clone()
+end 'modifiedOf'
+
+// createdAt is the time a file was made, or the epoch where the system does not report one.
+function createdAt(info FileInfo) returns Timestamp
+	return match info.createdTime 'created'
+		time(stamp) gives stamp.clone()
+		notReported gives Timestamp.fromUnixSeconds(0)
+	end 'created'
+end 'createdAt'
+
+// createdLate is whether the time a file was made is after 2020, or the system does not report one.
+function createdLate(info FileInfo) returns bool
+	return match info.createdTime 'created'
+		time(stamp) gives stamp > lateIn2020
+		notReported gives true
+	end 'created'
+end 'createdLate'
+
+function main() returns ExitCode
+	let made = FileInfo.create(10, modifiedTime: Timestamp.fromUnixSeconds(20), createdTime: FileCreatedTime.time(Timestamp.fromUnixSeconds(30)), accessedTime: Timestamp.fromUnixSeconds(40), isDirectory: false, isReadOnly: true)
+	print("made={made.size} {made.modifiedTime} {createdAt(made)} {made.accessedTime} {made.isDirectory} {made.isReadOnly}\n")
+	let most = FileInfo.create(18446744073709551615, modifiedTime: latestMoment, createdTime: FileCreatedTime.notReported, accessedTime: Timestamp.fromUnixSeconds(0), isDirectory: true, isReadOnly: false)
+	print("largest={most.size} {most.modifiedTime} {createdAt(most)}\n")
+	print("sizeOf={sizeOf(made)}\n")
+	print("modifiedOf={modifiedOf(made)}\n")
+	let again = FileInfo.create(made.size, modifiedTime: made.modifiedTime.clone(), createdTime: made.createdTime.clone(), accessedTime: made.accessedTime.clone(), isDirectory: made.isDirectory, isReadOnly: not made.isReadOnly)
+	print("again={again.size} {again.isReadOnly}\n")
+	let file = try FilePath.from(tempName()) otherwise panic("not a path")
+	try File.writeText(file, content: "hello") otherwise panic("cannot write")
+	let info = try File.info(file) otherwise panic("cannot read the information")
+	print("read size={sizeOf(info)}\n")
+	let typedSize = info.size as FileSize
+	print("read typed={typedSize == info.size}\n")
+	print("read times={modifiedOf(info) > lateIn2020 and createdLate(info) and info.accessedTime > lateIn2020}\n")
+	print("read flags={info.isDirectory} {info.isReadOnly}\n")
+	let copy = FileInfo.create(info.size, modifiedTime: info.modifiedTime.clone(), createdTime: info.createdTime.clone(), accessedTime: info.accessedTime.clone(), isDirectory: info.isDirectory, isReadOnly: not info.isDirectory)
+	print("read again={copy.size} {copy.isReadOnly}\n")
+	try File.delete(file) otherwise panic("cannot delete")
+	let here = try FilePath.from(".") otherwise panic("not a path")
+	let directory = try File.info(here) otherwise panic("cannot read the information of a directory")
+	print("directory={directory.isDirectory}\n")
+	return 0
+end 'main'

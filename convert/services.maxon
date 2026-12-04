@@ -1,0 +1,55 @@
+// maxon has only `type`: its `spawn` starts an instance of any type. minimaxon's `spawn` starts a `service` alone (README,
+// "Services"), so a type that a program spawns is declared with `service` in the converted text.
+
+// spawnedTypesOf are the types that a source file spawns, as spawnedTypesIn reads them.
+function spawnedTypesOf(src String) returns StringArray
+	let text = joinBracketLines(convertBlockComments(normalizeText(src)))
+	return spawnedTypesIn(splitLines(text))
+end 'spawnedTypesOf'
+
+// spawnedTypesIn are the types that the lines spawn: `spawn T.f(...)`, `spawn(capacity: n) T.f(...)` and
+// `spawn module.T.f(...)` each name the type T that owns the factory f. A type is named by its name alone, so another type of
+// that name that a program of the run declares in another module is written as a service too.
+function spawnedTypesIn(lines SourceLines) returns StringArray
+	var spawned = StringArray.create(0)
+	for l in lines 'lines'
+		if l.removed then continue 'lines'
+		for (i, t) in l.code.enumerated() 'tokens'
+			if t.kind != TokKind.ident or t.text != "spawn" or (i > 0 and textAt(l.code, at: i - 1) == ".") then continue 'tokens'
+			let name = spawnedTypeAfter(l.code, from: try i + 1 otherwise panic("out of range"))
+			if name != "" and not spawned.contains(name) then spawned.push(name)
+		end 'tokens'
+	end 'lines'
+	return spawned
+end 'spawnedTypesIn'
+
+// spawnedTypeAfter is the type that the spawn whose target starts at from names, or empty for a target that is no factory.
+function spawnedTypeAfter(toks Tokens, from Count) returns String
+	var at = from
+	if textAt(toks, at: at) == "(" 'capacity'
+		let closing = findMatchingParen(toks, openIdx: at)
+		if not closing.found then return ""
+		at = try closing.at + 1 otherwise panic("out of range")
+	end 'capacity'
+	var chain = StringArray.create(0)
+	while at < toks.count() 'chain'
+		if kindAt(toks, at: at) != TokKind.ident then break 'chain'
+		chain.push(textAt(toks, at: at))
+		if textAt(toks, at: at + 1) != "." then break 'chain'
+		at = at + 2
+	end 'chain'
+	if chain.count() < 2 then return ""
+	return chain.get(chain.count() - 2).clone()
+end 'spawnedTypeAfter'
+
+// writeSpawnedTypesAsServices writes `service` for the `type` of each declaration of a type in spawned that has no type
+// parameters, which a service has none of yet (README, "Services"). It runs after the conversion's other rules, which read
+// the declaration as a `type`.
+function writeSpawnedTypesAsServices(mutates lines SourceLines, spawned StringArray)
+	for i in 0 upto lines.count() 'lines'
+		let l = try lines.get(i) otherwise panic("out of range")
+		let at = skipModifiers(l.code)
+		if l.removed or (try at + 1 otherwise panic("out of range")) >= l.code.count() or not isWordAt(l.code, at: at, word: "type") then continue 'lines'
+		if spawned.contains(textAt(l.code, at: try at + 1 otherwise panic("out of range"))) and not hasUsesClause(tokensFrom(l.code, start: at)) then setLineText(lines, line: i, at: at, text: "service")
+	end 'lines'
+end 'writeSpawnedTypesAsServices'

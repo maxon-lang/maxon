@@ -1,0 +1,70 @@
+// One frozen value shared into messages to many services, which read it and drop it from different workers at once.
+// main lets go of its own share while they run, so the last share is one of theirs, and the value is freed once, by
+// whichever worker drops it last.
+typealias Cells = Array with Cell.owner
+
+typealias Words = Array with String
+
+let cellCount = 8 as Count
+
+let messageCount = 160 as Count
+
+type Table
+	export var words as Words
+	export var name as String
+
+	static function make(consumes words Words, consumes name String) returns Table
+		return Table{words: words, name: name}
+	end 'make'
+end 'Table'
+
+service Cell
+	var value as Count
+
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+
+	export function read(mutates self, i Count, table frozen with Table)
+		self.value = try self.value + (try table.words.get(i mod table.words.count()) otherwise panic("words: index out of range")).byteLength() + table.name.byteLength() otherwise 0
+	end 'read'
+
+	export function total() returns Count
+		return self.value
+	end 'total'
+end 'Cell'
+
+function tableOf(n Count) returns Table
+	var words = Words.create(0)
+	for i in 0 upto n 'words'
+		words.push("w{i}")
+	end 'words'
+	return Table.make(words, name: "table")
+end 'tableOf'
+
+// sendReads gives each message a share of the table and drops the caller's share when it returns.
+function sendReads(cells Cells, consumes table frozen with Table)
+	for i in 0 upto messageCount 'send'
+		try (try cells.get(i mod cellCount) otherwise panic("cells: index out of range")).read(i, table: share(table)) otherwise panic("a cell runs until it is shut down")
+	end 'send'
+end 'sendReads'
+
+function main() returns ExitCode
+	var cells = Cells.create(0)
+	for i in 0 upto cellCount 'make'
+		cells.push(spawn Cell.create())
+	end 'make'
+	sendReads(cells, table: freeze(tableOf(10)))
+	var sum = 0 as Count
+	for i in 0 upto cellCount 'cells'
+		sum = try sum + (try await (try cells.get(i) otherwise panic("cells: index out of range")).total() otherwise panic("a cell runs until it is shut down")) otherwise 0
+	end 'cells'
+	print("total {sum}\n")
+	for cell in cells.drain() 'end'
+		cell.handle.shutdown()
+		cell.wait()
+	end 'end'
+	return 0
+end 'main'
+
+//> total 1120

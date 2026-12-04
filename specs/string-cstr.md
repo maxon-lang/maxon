@@ -76,7 +76,7 @@ receiver's bytes end.
 ```maxon
 function main() returns ExitCode
 	var s = ""
-	s.append("hello world")
+	s = "{s}hello world"
 	print("{String.fromCString(s.cstr())} len={s.count()}\n")
 	return 0
 end 'main'
@@ -98,7 +98,7 @@ whole shape rather than the half that is actually unsafe.
 ```maxon
 function main() returns ExitCode
 	var s = ""
-	s.append("xxxxxxxxxxxxxxxx")
+	s = "{s}xxxxxxxxxxxxxxxx"
 	print("{String.fromCString(s.cstr())} len={s.count()}\n")
 	return 0
 end 'main'
@@ -111,6 +111,7 @@ xxxxxxxxxxxxxxxx len=16
 ```
 
 <!-- test: packed-receiver-pays-once-and-only-once -->
+<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (README, Where it differs from Maxon: HeapStats reads only what the heap counts) -->
 <!-- tier: stdlib -->
 ⭐ **THE COST, PINNED AS A NUMBER — and the case that says not every receiver pays.** A
 String LITERAL's blob is NUL-terminated in `.rdata` by construction, so it vouches, probes, and costs
@@ -123,17 +124,14 @@ function main() returns ExitCode
 	let beforeLit = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
 	var p = lit.cstr()
 	let afterLit = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-
 	var s = ""
 	s.append("xxxxxxxx")
 	let beforeFirst = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
 	p = s.cstr()
 	let afterFirst = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-
 	let beforeSecond = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
 	p = s.cstr()
 	let afterSecond = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-
 	print("literal={afterLit - beforeLit} first={afterFirst - beforeFirst} second={afterSecond - beforeSecond}\n")
 	// The round trip is the only user-reachable consumer of a `cstring`, and it is kept OUT of every
 	// measured window because it allocates. It is what says the pointer is terminated where the

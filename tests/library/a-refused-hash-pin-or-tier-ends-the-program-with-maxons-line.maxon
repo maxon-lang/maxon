@@ -1,0 +1,46 @@
+// A malformed MAXON_HASH_SEED and a MAXON_HASH_TIER that names no tier end the program at its first hash with maxon's line
+// on stderr and exit code 1, the pin refused before the tier: the program runs itself again under each, as a runner builds
+// it, with --hash-env. The interpreter refuses them with the same line and code (maxon-bin/interp/hash.maxtest).
+// native-only
+//> 1 [] [MAXON_HASH_SEED=xyz is not a hash seed: expected 16 hexadecimal digits
+//> ]
+//> 1 [] [MAXON_HASH_SEED=0123456789abcdef0123456789abcde is not a hash seed: expected 16 hexadecimal digits
+//> ]
+//> 1 [] [MAXON_HASH_TIER=fast is not a hash tier: expected aes or software
+//> ]
+//> 1 [] [MAXON_HASH_SEED=0123 is not a hash seed: expected 16 hexadecimal digits
+//> ]
+//> 0 [hashed 1] []
+
+typealias Counts = Map with String, Count
+
+function child() returns ExitCode
+	var map = Counts.create()
+	map.upsert("key", value: 1)
+	print("hashed {map.count()}")
+	return 0
+end 'child'
+
+// runChild runs the program again with the seed and the tier, and prints its exit code, stdout and stderr.
+function runChild(own FilePath, seed String, tier String) returns bool
+	var vars = EnvMap.create()
+	try vars.insert("MAXON_HASH_SEED", value: seed.clone()) otherwise ignore
+	try vars.insert("MAXON_HASH_TIER", value: tier.clone()) otherwise ignore
+	var configuration = Configuration.create(MxExecutable.path(own.clone()))
+	configuration.arguments.push("child")
+	configuration.environment = Environment.inheritUpdating(vars)
+	let out = try configuration.run() otherwise return false
+	print("{out.exitCode()} [{out.stdout}] [{out.stderr}]\n")
+	return true
+end 'runChild'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	let own = try Process.executablePath() otherwise return 1
+	if not runChild(own, seed: "xyz", tier: "software") then return 2
+	if not runChild(own, seed: "0123456789abcdef0123456789abcdef0123456789", tier: "") then return 2
+	if not runChild(own, seed: "", tier: "fast") then return 2
+	if not runChild(own, seed: "0123", tier: "fast") then return 2
+	if not runChild(own, seed: "0123456789abcdef", tier: "software") then return 2
+	return 0
+end 'main'

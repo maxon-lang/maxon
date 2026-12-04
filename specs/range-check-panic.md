@@ -186,6 +186,7 @@ arm existed, and could not: the only frame that knows which ops moved is the one
 ## Tests
 
 <!-- test: range-check-panic.upper-bound -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Above the maximum, and not foldable — so a runtime check is what fires, and the trace names `clamp`.
 `one * 101` is a `Percent` by name only (arithmetic adopts its operand's alias without proving it), so it
 reaches `clamp` with no cast to refuse it at the call. ⭐ The guard is `clamp`'s ENTRY guard, at the
@@ -193,19 +194,20 @@ parameter's own line (5), not the one on its `return` (6): the value was already
 it crossed the boundary, and the parameter list is where that premise is declared.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Percent = int(0 to 100)
 
 function clamp(x Percent) returns Percent
-  return x
+	return x
 end 'clamp'
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  let one = opaque(1) as Percent
-  return clamp(one * 101) as ExitCode
+	let one = opaque(1) as Percent
+	return clamp(one * 101) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -220,24 +222,26 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.lower-bound -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Below the minimum. `Natural`'s lower bound is 0, so a negative value is out of range even though it
 is a perfectly ordinary `int` — and, as above, the `Natural`-named `one - 2` reaches `check` uncast, so
 `check`'s entry guard is what refuses it, at the parameter's line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Natural = int(0 to i64.max)
 
 function check(n Natural) returns Natural
-  return n
+	return n
 end 'check'
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  let one = opaque(1) as Natural
-  return check(one - 2) as ExitCode
+	let one = opaque(1) as Natural
+	return check(one - 2) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -261,11 +265,11 @@ Documentation above for the four clauses that elision rests on.
 typealias SmallInt = int(0 to 10)
 
 function check(x SmallInt) returns SmallInt
-  return x
+	return x
 end 'check'
 
 function main() returns ExitCode
-  return check(5)
+	return check(5)
 end 'main'
 ```
 ```exitcode
@@ -273,6 +277,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.nested-call -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The stack trace goes as deep as the value does: `process` receives an in-range `Score`, computes one
 that is not, and `validate` is where it is refused — at `validate`'s parameter (line 4), the boundary
 the bad value crosses first.
@@ -280,15 +285,15 @@ the bad value crosses first.
 typealias Score = int(0 to 100)
 
 function validate(s Score) returns Score
-  return s
+	return s
 end 'validate'
 
 function process(x Score) returns Score
-  return validate(x * 3)
+	return validate(x * 3)
 end 'process'
 
 function main() returns ExitCode
-  return process(50)
+	return process(50)
 end 'main'
 ```
 ```exitcode
@@ -304,16 +309,17 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-argument -->
+<!-- positions: moved -->
 The compile-time half at a call argument. `clamp(101)` never reaches a runtime check because it never builds.
 ```maxon
 typealias Percent = int(0 to 100)
 
 function clamp(x Percent) returns Percent
-  return x
+	return x
 end 'clamp'
 
 function main() returns ExitCode
-  return clamp(101)
+	return clamp(101)
 end 'main'
 ```
 ```maxoncstderr
@@ -321,45 +327,47 @@ error E3005: specs/range-check-panic/range-check-panic.error.literal-argument.ma
 ```
 
 <!-- test: range-check-panic.error.literal-argument-through-interface -->
+<!-- positions: moved -->
 And through an interface-typed receiver, where the interface's declared parameter is the range the literal must fit.
 ```maxon
 typealias ByteCount = int(1 to 8)
+
 typealias Address = int(0 to 4096)
 
 interface Backend
-  function readMemory(address Address, bytes ByteCount) returns ByteCount
+	function readMemory(address Address, bytes ByteCount) returns ByteCount
 end 'Backend'
 
 type Ram implements Backend
-  let base as Address
+	let base as Address
 
-  static function create() returns Self
-    return Self{base: 0}
-  end 'create'
+	static function create() returns Self
+		return Self{base: 0}
+	end 'create'
 
-  function readMemory(address Address, bytes ByteCount) returns ByteCount
-    if address == self.base 'start'
-      return bytes
-    end 'start'
-    return 1
-  end 'readMemory'
+	function readMemory(address Address, bytes ByteCount) returns ByteCount
+		if address == self.base 'start'
+			return bytes
+		end 'start'
+		return 1
+	end 'readMemory'
 end 'Ram'
 
 type Debugger
-  let backend as Backend
+	let backend as Backend
 
-  static function create() returns Self
-    return Self{backend: Ram.create()}
-  end 'create'
+	static function create() returns Self
+		return Self{backend: Ram.create()}
+	end 'create'
 
-  function readWide(address Address) returns ByteCount
-    return self.backend.readMemory(address, bytes: 9)
-  end 'readWide'
+	function readWide(address Address) returns ByteCount
+		return self.backend.readMemory(address, bytes: 9)
+	end 'readWide'
 end 'Debugger'
 
 function main() returns ExitCode
-  let debugger = Debugger.create()
-  return debugger.readWide(0)
+	let debugger = Debugger.create()
+	return debugger.readWide(0)
 end 'main'
 ```
 ```maxoncstderr
@@ -367,52 +375,53 @@ error E3005: <fragment>:32:25: Value 9 is outside the range of 'ByteCount' (int(
 ```
 
 <!-- test: range-check-panic.witness-literal-argument-to-an-associated-type-is-not-checked-against-a-same-named-alias -->
+<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (README, Where it differs from Maxon: An interface whose requirement names `Self`, or is static, is a bound only) -->
 A literal argument at a parameter written as an associated type is checked against the conformer's binding, not against an unrelated alias that happens to share the associated type's name.
 ```maxon
 // --- file: a.maxon
 typealias Integer = int(i64.min to i64.max)
 
 interface Accumulator uses Item
-  function add(item Item) returns Self
-  function total() returns Integer
+	function add(item Item) returns Self
+	function total() returns Integer
 end 'Accumulator'
 
 type IntSum implements Accumulator with Integer
-  let sum as Integer
+	let sum as Integer
 
-  function add(item Integer) returns IntSum
-    return IntSum{sum: sum + item}
-  end 'add'
+	function add(item Integer) returns IntSum
+		return IntSum{sum: sum + item}
+	end 'add'
 
-  function total() returns Integer
-    return sum
-  end 'total'
+	function total() returns Integer
+		return sum
+	end 'total'
 
-  static function create(sum Integer) returns Self
-    return Self{sum: sum}
-  end 'create'
+	static function create(sum Integer) returns Self
+		return Self{sum: sum}
+	end 'create'
 end 'IntSum'
 
 typealias IntAccumulator = Accumulator with Integer
 
 function addNine(acc IntAccumulator) returns Integer
-  let next = acc.add(9)
-  return next.total()
+	let next = acc.add(9)
+	return next.total()
 end 'addNine'
 
 function main() returns ExitCode
-  if isEmpty() 'empty'
-    return addNine(IntSum.create(0))
-  end 'empty'
-  return 1
+	if isEmpty() 'empty'
+		return addNine(IntSum.create(0))
+	end 'empty'
+	return 1
 end 'main'
 
 // --- file: b/b.maxon
 typealias Item = int(0 to 3)
 
 export function isEmpty() returns bool
-  let count = 0 as Item
-  return count == 0
+	let count = 0 as Item
+	return count == 0
 end 'isEmpty'
 ```
 ```exitcode
@@ -426,50 +435,50 @@ A literal argument through an interface-typed receiver is checked against the al
 typealias Item = int(0 to 100)
 
 interface Store
-  function put(item Item) returns Item
+	function put(item Item) returns Item
 end 'Store'
 
 type Shelf implements Store
-  let base as Item
+	let base as Item
 
-  static function create() returns Self
-    return Self{base: 0}
-  end 'create'
+	static function create() returns Self
+		return Self{base: 0}
+	end 'create'
 
-  function put(item Item) returns Item
-    if item > self.base 'above'
-      return item
-    end 'above'
-    return self.base
-  end 'put'
+	function put(item Item) returns Item
+		if item > self.base 'above'
+			return item
+		end 'above'
+		return self.base
+	end 'put'
 end 'Shelf'
 
 type Holder
-  let store as Store
+	let store as Store
 
-  static function create() returns Self
-    return Self{store: Shelf.create()}
-  end 'create'
+	static function create() returns Self
+		return Self{store: Shelf.create()}
+	end 'create'
 
-  function stock() returns Item
-    return self.store.put(50)
-  end 'stock'
+	function stock() returns Item
+		return self.store.put(50)
+	end 'stock'
 end 'Holder'
 
 function main() returns ExitCode
-  let holder = Holder.create()
-  if holder.stock() == 50 and tiny() 'stocked'
-    return 0
-  end 'stocked'
-  return 1
+	let holder = Holder.create()
+	if holder.stock() == 50 and z.tiny() 'stocked'
+		return 0
+	end 'stocked'
+	return 1
 end 'main'
 
 // --- file: z/z.maxon
 typealias Item = int(0 to 3)
 
 export function tiny() returns bool
-  let one = 1 as Item
-  return one == 1
+	let one = 1 as Item
+	return one == 1
 end 'tiny'
 ```
 ```exitcode
@@ -477,30 +486,31 @@ end 'tiny'
 ```
 
 <!-- test: range-check-panic.error.an-exported-field-of-a-file-private-alias-is-refused -->
+<!-- positions: moved -->
 Two unmarked `Item` aliases coexist in two directories. A literal stored to `Box.item` from another file would have to be checked against the alias the field was declared with, and the field is refused where it is declared: an exported field cannot be typed by an unmarked alias.
 ```maxon
 // --- file: a/a.maxon
 typealias Item = int(0 to 255)
 
 export type Box
-  export var item as Item
+	export var item as Item
 
-  export static function create() returns Self
-    return Self{item: 0}
-  end 'create'
+	export static function create() returns Self
+		return Self{item: 0}
+	end 'create'
 end 'Box'
 
 // --- file: main.maxon
 typealias Item = int(0 to 200)
 
 function main() returns ExitCode
-  let floor = 0 as Item
-  var b = Box.create()
-  b.item = 250
-  if floor == 0 'stored'
-    return b.item
-  end 'stored'
-  return 1
+	let floor = 0 as Item
+	var b = a.Box.create()
+	b.item = 250
+	if floor == 0 'stored'
+		return b.item
+	end 'stored'
+	return 1
 end 'main'
 ```
 ```maxoncstderr
@@ -508,50 +518,52 @@ error E3167: a/<fragment>:6:22: exported field 'a.Box.item' names unexported typ
 ```
 
 <!-- test: range-check-panic.witness-literal-argument-to-a-base-interfaces-associated-type -->
+<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (README, Where it differs from Maxon: Associated types held at an interface) -->
 A literal argument at a base interface's associated-type parameter, dispatched through the derived interface, is checked against the conformer's binding, not against an alias that shares the associated type's name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Item = int(0 to 3)
 
 interface Source uses Item
-  function take(item Item) returns Item
+	function take(item Item) returns Item
 end 'Source'
 
 interface Sink extends Source uses Item
-  function extra() returns Integer
+	function extra() returns Integer
 end 'Sink'
 
 type Keeper implements Sink with Integer
-  let base as Integer
+	let base as Integer
 
-  function take(item Integer) returns Integer
-    return self.base + item
-  end 'take'
+	function take(item Integer) returns Integer
+		return self.base + item
+	end 'take'
 
-  function extra() returns Integer
-    return 1
-  end 'extra'
+	function extra() returns Integer
+		return 1
+	end 'extra'
 
-  static function create() returns Self
-    return Self{base: 0}
-  end 'create'
+	static function create() returns Self
+		return Self{base: 0}
+	end 'create'
 end 'Keeper'
 
 function useIt(t Sink) returns Integer
-  let taken = t.take(50)
-  return taken
+	let taken = t.take(50)
+	return taken
 end 'useIt'
 
 function small() returns bool
-  let one = 1 as Item
-  return one == 1
+	let one = 1 as Item
+	return one == 1
 end 'small'
 
 function main() returns ExitCode
-  if useIt(Keeper.create()) == 50 and small() 'taken'
-    return 0
-  end 'taken'
-  return 1
+	if useIt(Keeper.create()) == 50 and small() 'taken'
+		return 0
+	end 'taken'
+	return 1
 end 'main'
 ```
 ```exitcode
@@ -559,40 +571,41 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.an-interface-result-crossing-into-another-files-alias-is-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 An interface call's result is typed by the interface file's alias, so returning it where another file's alias is declared converts between two aliases and carries that alias's guard.
 ```maxon
 // --- file: a.maxon
 typealias Fill = int(0 to 100)
 
 interface Gauge
-  function read() returns Fill
+	function read() returns Fill
 end 'Gauge'
 
 type Tank implements Gauge
-  let fill as Fill
+	let fill as Fill
 
-  static function create() returns Self
-    return Self{fill: 90}
-  end 'create'
+	static function create() returns Self
+		return Self{fill: 90}
+	end 'create'
 
-  function read() returns Fill
-    return self.fill
-  end 'read'
+	function read() returns Fill
+		return self.fill
+	end 'read'
 end 'Tank'
 
 function makeTank() returns Gauge
-  return Tank.create()
+	return Tank.create()
 end 'makeTank'
 
 // --- file: z.maxon
 typealias Level = int(0 to 3)
 
 function relay(g Gauge) returns Level
-  return g.read()
+	return g.read()
 end 'relay'
 
 function main() returns ExitCode
-  return relay(makeTank())
+	return relay(makeTank())
 end 'main'
 ```
 ```exitcode
@@ -607,6 +620,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-alias-beside-a-same-named-type-is-named-as-its-file-spells-it -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A file's own alias that shares its name with another directory's unmarked type is named in the panic exactly
 as the file writes it.
 ```maxon
@@ -625,6 +639,7 @@ end 'scoreBase'
 
 // --- file: app/main.maxon
 typealias Signed = int(i64.min to i64.max)
+
 typealias Score = int(0 to 10)
 
 function launder(n Signed) returns Signed
@@ -651,6 +666,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-library-alias-beside-an-authors-type-is-named-through-stdlib -->
+<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (README, Where it differs from Maxon: try x as T is the checked cast of any value) -->
 The library's `ElementIndex` beside an author's enum of that name is named `stdlib.ElementIndex` in the panic,
 the spelling a compile-time diagnostic gives it in the same file.
 ```maxon
@@ -684,17 +700,19 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-hash-result-into-a-same-named-alias-is-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `hash()` returns the standard library's `HashValue`; returning it where the file declares its own `HashValue` converts between two aliases and carries that alias's guard.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias HashValue = int(0 to 3)
 
 function h(x Integer) returns HashValue
-  return x.hash()
+	return x.hash()
 end 'h'
 
 function main() returns ExitCode
-  return h(12345)
+	return h(12345)
 end 'main'
 ```
 ```exitcode
@@ -709,23 +727,27 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-cast-to-inner-alias -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 A literal cast to an alias declared inside an extension body is checked against that alias's range.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias IntegerArray = Array with Integer
 
 extension Array
-  typealias Level = int(0 to 64)
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
+	typealias Level = int(0 to 64)
 
-  function topLevel() returns Level
-    let top = 100 as Level
-    return top
-  end 'topLevel'
+	function topLevel() returns Level
+		let top = 100 as Level
+		return top
+	end 'topLevel'
 end 'Array'
 
 function main() returns ExitCode
-  let values = IntegerArray.create(0)
-  return values.topLevel()
+	let values = IntegerArray.create(0)
+	return values.topLevel()
 end 'main'
 ```
 ```maxoncstderr
@@ -738,31 +760,31 @@ A full-unsigned alias declared inside an extension body admits `u64.max` at a di
 typealias Integer = int(i64.min to i64.max)
 
 type Meter
-  let reading as Integer
+	let reading as Integer
 
-  static function create() returns Self
-    return Self{reading: 0}
-  end 'create'
+	static function create() returns Self
+		return Self{reading: 0}
+	end 'create'
 
-  function raw() returns Integer
-    return self.reading
-  end 'raw'
+	function raw() returns Integer
+		return self.reading
+	end 'raw'
 end 'Meter'
 
 extension Meter
-  typealias Wide = int(0 to u64.max)
+	typealias Wide = int(0 to u64.max)
 
-  function take(w Wide) returns bool
-    return w == u64.max
-  end 'take'
+	function take(w Wide) returns bool
+		return w == u64.max
+	end 'take'
 end 'Meter'
 
 function main() returns ExitCode
-  let meter = Meter.create()
-  if meter.take(u64.max) and meter.raw() == 0 'top'
-    return 0
-  end 'top'
-  return 1
+	let meter = Meter.create()
+	if meter.take(u64.max) and meter.raw() == 0 'top'
+		return 0
+	end 'top'
+	return 1
 end 'main'
 ```
 ```exitcode
@@ -775,41 +797,41 @@ A large unsigned word reaches a full-unsigned nested-alias parameter through an 
 typealias Integer = int(i64.min to i64.max)
 
 type Meter
-  let reading as Integer
+	let reading as Integer
 
-  static function create() returns Self
-    return Self{reading: 0}
-  end 'create'
+	static function create() returns Self
+		return Self{reading: 0}
+	end 'create'
 
-  function raw() returns Integer
-    return self.reading
-  end 'raw'
+	function raw() returns Integer
+		return self.reading
+	end 'raw'
 end 'Meter'
 
 extension Meter
-  typealias Wide = int(0 to u64.max)
+	typealias Wide = int(0 to u64.max)
 end 'Meter'
 
 interface Taker
-  function take(w Meter.Wide) returns bool
+	function take(w Meter.Wide) returns bool
 end 'Taker'
 
 extension Meter implements Taker
-  function take(w Meter.Wide) returns bool
-    return w == u64.max
-  end 'take'
+	function take(w Meter.Wide) returns bool
+		return w == u64.max
+	end 'take'
 end 'Meter'
 
 function drive(t Taker) returns bool
-  return t.take(u64.max)
+	return t.take(u64.max)
 end 'drive'
 
 function main() returns ExitCode
-  let meter = Meter.create()
-  if drive(meter) and meter.raw() == 0 'top'
-    return 0
-  end 'top'
-  return 1
+	let meter = Meter.create()
+	if drive(meter) and meter.raw() == 0 'top'
+		return 0
+	end 'top'
+	return 1
 end 'main'
 ```
 ```exitcode
@@ -817,36 +839,39 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.error.a-nested-alias-index-on-an-array-conformer-is-checked -->
+<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- positions: moved -->
 <!-- tier: stdlib -->
 An `Array` conformer declares its `get` index as an alias nested in its body, and an out-of-range literal index is refused against that alias. The conformer stores its elements in a `__ManagedMemory`, which only a source file under `stdlib/` or `runtime/` may name (E3185), so the case compiles in the library tier.
 ```maxon
 typealias Num = int(0 to 1000)
 
 type Array uses Element implements BuiltinArrayLiteral
-  export typealias ElementMemory = __ManagedMemory with Element
-  typealias Idx = int(0 to 9)
-  export var managed as ElementMemory
+	export typealias ElementMemory = __ManagedMemory with Element
+	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
+	typealias Idx = int(0 to 9)
+	export var managed as ElementMemory
 
-  static function init(managed mutable ElementMemory) returns Self
-    return Self{managed: managed}
-  end 'init'
+	static function init(mutates managed ElementMemory) returns Self
+		return Self{managed: managed}
+	end 'init'
 
-  static function create() returns Self
-    return Self{}
-  end 'create'
+	static function create() returns Self
+		return Self{}
+	end 'create'
 
-  function get(index Idx) returns Element throws ArrayError
-    return try managed.get(index) otherwise throw ArrayError.indexOutOfBounds
-  end 'get'
+	function get(index Idx) returns Element throws ArrayError
+		return try managed.get(index) otherwise throw ArrayError.indexOutOfBounds
+	end 'get'
 end 'Array'
 
 typealias NumArray = Array with Num
 
 function main() returns ExitCode
-  var a = NumArray.create(0)
-  a.push(7)
-  let v = try a.get(-1) otherwise 0
-  return v
+	var a = NumArray.create(0)
+	a.push(7)
+	let v = try a.get(-1) otherwise 0
+	return v
 end 'main'
 ```
 ```maxoncstderr
@@ -854,33 +879,34 @@ error E3005: <fragment>:27:17: Value -1 is outside the range of 'Idx' (int(0 to 
 ```
 
 <!-- test: range-check-panic.inner-alias-cast-guard -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A runtime value cast to an alias declared inside an extension body carries that alias's guard.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Meter
-  let scale as Integer
+	let scale as Integer
 
-  static function create() returns Self
-    return Self{scale: 100}
-  end 'create'
+	static function create() returns Self
+		return Self{scale: 100}
+	end 'create'
 
-  function scaleOf() returns Integer
-    return self.scale
-  end 'scaleOf'
+	function scaleOf() returns Integer
+		return self.scale
+	end 'scaleOf'
 end 'Meter'
 
 extension Meter
-  typealias Level = int(0 to 64)
+	typealias Level = int(0 to 64)
 
-  function level() returns Level
-    return self.scaleOf() as Level
-  end 'level'
+	function level() returns Level
+		return self.scaleOf() as Level
+	end 'level'
 end 'Meter'
 
 function main() returns ExitCode
-  let meter = Meter.create()
-  return meter.level()
+	let meter = Meter.create()
+	return meter.level()
 end 'main'
 ```
 ```exitcode
@@ -895,25 +921,26 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-float-field-out-of-range -->
+<!-- positions: moved -->
 A float literal at a struct-literal field is checked against the field's float range.
 ```maxon
 typealias Real = float(0.0 to 100.0)
 
 type Gauge
-  let level as Real
+	let level as Real
 
-  static function create() returns Self
-    return Self{level: 150.0}
-  end 'create'
+	static function create() returns Self
+		return Self{level: 150.0}
+	end 'create'
 
-  function value() returns Real
-    return self.level
-  end 'value'
+	function value() returns Real
+		return self.level
+	end 'value'
 end 'Gauge'
 
 function main() returns ExitCode
-  let gauge = Gauge.create()
-  return trunc(gauge.value())
+	let gauge = Gauge.create()
+	return try trunc(gauge.value()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -921,21 +948,22 @@ error E3005: <fragment>:8:17: Value 150 is outside the range of 'Real' (float(0 
 ```
 
 <!-- test: range-check-panic.error.literal-struct-field -->
+<!-- positions: moved -->
 And at a struct-literal field, which is the same rule at a different place.
 ```maxon
 typealias Percent = int(0 to 100)
 
 type Reading
-  export var pct as Percent
+	export var pct as Percent
 
-  static function create() returns Self
-    return Self{pct: 101}
-  end 'create'
+	static function create() returns Self
+		return Self{pct: 101}
+	end 'create'
 end 'Reading'
 
 function main() returns ExitCode
-  let r = Reading.create()
-  return r.pct
+	let r = Reading.create()
+	return r.pct
 end 'main'
 ```
 ```maxoncstderr
@@ -943,6 +971,7 @@ error E3005: specs/range-check-panic/range-check-panic.error.literal-struct-fiel
 ```
 
 <!-- test: range-check-panic.runtime-argument -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A runtime out-of-range argument is refused AT THE PARAMETER, before the callee's body runs. `by`
 excludes 0, so `a / by` is a bare divide with no `try` spellable -- the proof the elision rests on is
 the parameter's declared range, and this is the check that makes that proof true. The panic names the
@@ -951,19 +980,20 @@ guard stands in front of every call, including a call through a function value t
 list to blame. `one - one` is a `NonZero` by name and `0` by value, and crosses into `by` with no cast.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function divide(a Integer, by NonZero) returns Integer
-  return ((a as NonZero) / by) as Integer
+	return ((a as NonZero) / by) as Integer
 end 'divide'
 
 function main() returns ExitCode
-  let one = opaque(1) as NonZero
-  return divide(10, by: one - one) as ExitCode
+	let one = opaque(1) as NonZero
+	return divide(10, by: one - one) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -987,11 +1017,11 @@ that leaf is the reason the entry guard is a cost only where a range is genuinel
 typealias Integer = int(i64.min to i64.max)
 
 function passthrough(n Integer) returns Integer
-  return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'passthrough'
 
 function main() returns ExitCode
-  return passthrough(6)
+	return try passthrough(6) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -999,6 +1029,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.float-argument -->
+<!-- positions: moved -->
 ⭐ A narrowed FLOAT parameter is checked on exactly the same terms as an integer one. The loop counter here is
 the literal 2, so `i * 1.0` is a float whose interval is `[2.0, 2.0]`, and the argument is refused where it is
 written rather than at the parameter's entry guard.
@@ -1006,16 +1037,17 @@ written rather than at the parameter's entry guard.
 typealias Ratio = float(0.0 to 1.0)
 
 function scale(r Ratio) returns Real
-  return r * 100.0
+	return r * 100.0
 end 'scale'
 
 function main() returns ExitCode
-  for i in 2 upto 3 'each'
-    let big = i * 1.0
-    return trunc(scale(big))
-  end 'each'
-  return 0
+	for i in 2 upto 3 'each'
+		let big = i * 1.0
+		return trunc(scale(big))
+	end 'each'
+	return 0
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```maxoncstderr
@@ -1023,6 +1055,7 @@ error E3005: <fragment>:11:18: Value 2 is outside the range of 'Ratio' (float(0 
 ```
 
 <!-- test: range-check-panic.float-argument-unproven -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ A narrowed FLOAT parameter is guarded on exactly the same terms as an integer one. Shipping the
 integer half alone would have replaced *five doors of which four guard* with *parameters of which only
 the int ones guard* — a fresh instance of the very asymmetry the entry guard exists to delete. The
@@ -1033,14 +1066,15 @@ entry guard is what catches it.
 typealias Ratio = float(0.0 to 1.0)
 
 function scale(r Ratio) returns Real
-  return r * 100.0
+	return r * 100.0
 end 'scale'
 
 function main() returns ExitCode
-  let half = 0.5 as Ratio
-  let big = half * 4.0
-  return trunc(scale(big))
+	let half = 0.5 as Ratio
+	let big = half * 4.0
+	return trunc(scale(big))
 end 'main'
+
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
@@ -1055,20 +1089,22 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-argument-into-a-divisor -->
+<!-- positions: moved -->
 ⭐ **THE COMPILE-TIME HALF FIRES FIRST, AND IT IS STRICTLY BETTER THAN THE RUNTIME ONE.** `divide`
 carries an entry guard, but a literal argument never reaches it: E3005 refuses the program at the
 line that wrote the `0`, naming the value, the type and its bounds — a caller-anchored diagnostic the
 one shared entry guard structurally cannot give. The two halves coexist.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 function divide(a Integer, by NonZero) returns Integer
-  return ((a as NonZero) / by) as Integer
+	return try ((a as NonZero) / by) as Integer otherwise panic("out of range")
 end 'divide'
 
 function main() returns ExitCode
-  return divide(10, by: 0)
+	return divide(10, by: 0)
 end 'main'
 ```
 ```maxoncstderr
@@ -1076,6 +1112,7 @@ error E3005: specs/range-check-panic/range-check-panic.error.literal-argument-in
 ```
 
 <!-- test: range-check-panic.entry-guard-on-a-parameter-no-body-reads -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐⭐ **THE GUARD IS NOT DEAD CODE, EVEN WHEN NOTHING BUT THE PREMISE CONSUMES IT.** `unused`'s body never
 mentions its parameter — it is spelled `_`, the ignore name, because a parameter no body reads is exactly
 what this case is about and E3012 refuses any other spelling of it — so the only thing the entry guard
@@ -1088,19 +1125,20 @@ with every existing case still green. Pinned so `pruneDeadBlockArgs` / `elimTriv
 arrives uncast, as `one - one`, so `unused`'s entry guard is the only check between it and the parameter.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function unused(_ NonZero) returns Integer
-  return 7
+	return 7
 end 'unused'
 
 function main() returns ExitCode
-  let one = opaque(1) as NonZero
-  return unused(one - one) as ExitCode
+	let one = opaque(1) as NonZero
+	return unused(one - one) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -1115,6 +1153,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.argument-through-a-function-value-is-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐⭐ **THE CLAIM THE CALLEE-ENTRY DESIGN RESTS ON, AND THE ONLY CASE THAT CAN TEST IT.** The reason the
 guard belongs to the callee rather than the call is that a call-site rule structurally cannot reach every
 caller: a call through a function VALUE has no callee name at the call site to look a parameter's range
@@ -1125,24 +1164,26 @@ check left between the zero and the divide is `divide`'s entry guard. The trace 
 line, where the range is declared.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to i64.max)
+
 typealias DivFn = function(Integer, NonZero) returns Integer
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function divide(a Integer, b NonZero) returns Integer
-  return ((a as NonZero) / b) as Integer
+	return ((a as NonZero) / b) as Integer
 end 'divide'
 
 function apply(f DivFn, a Integer, b NonZero) returns Integer
-  return f(a, b - b)
+	return f(a, b - b)
 end 'apply'
 
 function main() returns ExitCode
-  let fn = divide
-  return apply(fn, a: 10, b: opaque(1) as NonZero) as ExitCode
+	let fn = divide
+	return apply(fn, a: 10, b: opaque(1) as NonZero) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -1160,26 +1201,28 @@ Stack trace:
 
 
 <!-- test: range-check-panic.return-of-a-reassigned-shadow-is-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **CLAUSE 1 BROKEN: the returned value is not the parameter any more.** `y` starts as `x` — which mints
 no op, so at that point it IS the parameter's `ValueId` — and is then REASSIGNED, which rebinds it to the
 call's result. A `return` guard elided on "the function has a ranged parameter" rather than on the
 VALUE would let `99` out through a `SmallInt`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias SmallInt = int(0 to 10)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function check(x SmallInt) returns SmallInt
-  var y = x
-  y = opaque(99) as SmallInt
-  return y
+	var y = x
+	y = opaque(99) as SmallInt
+	return y
 end 'check'
 
 function main() returns ExitCode
-  return check(5)
+	return check(5)
 end 'main'
 ```
 ```exitcode
@@ -1195,19 +1238,21 @@ Stack trace:
 
 
 <!-- test: range-check-panic.return-through-a-narrower-alias-is-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **CLAUSE 2 BROKEN: same value, DIFFERENT alias.** `x` is a `Wide` the entry guard admits and a `Narrow`
 the return must refuse. An elision keyed on "the returned value is a ranged parameter" — without
 comparing the alias NAMES — would return `50` through a type declared `int(0 to 10)`.
 ```maxon
 typealias Wide = int(0 to 100)
+
 typealias Narrow = int(0 to 10)
 
 function narrow(x Wide) returns Narrow
-  return x
+	return x
 end 'narrow'
 
 function main() returns ExitCode
-  return narrow(50)
+	return narrow(50)
 end 'main'
 ```
 ```exitcode
@@ -1223,6 +1268,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.return-of-a-computed-value-is-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **CLAUSE 1 BROKEN THE OTHER WAY: the value never was the parameter.** `x * 3` is a `binOp` result, so
 the entry guard says nothing about it — the parameter it was computed FROM was in range, and the result
 is not.
@@ -1230,11 +1276,11 @@ is not.
 typealias SmallInt = int(0 to 10)
 
 function grow(x SmallInt) returns SmallInt
-  return x * 3
+	return x * 3
 end 'grow'
 
 function main() returns ExitCode
-  return grow(5)
+	return grow(5)
 end 'main'
 ```
 ```exitcode
@@ -1258,11 +1304,11 @@ asked "is this value parameter 0" would both answer differently from the right o
 typealias SmallInt = int(0 to 10)
 
 function pick(_ SmallInt, b SmallInt) returns SmallInt
-  return b
+	return b
 end 'pick'
 
 function main() returns ExitCode
-  return pick(1, b: 7)
+	return pick(1, b: 7)
 end 'main'
 ```
 ```exitcode
@@ -1271,6 +1317,7 @@ end 'main'
 
 
 <!-- test: range-check-panic.entry-guard-covers-a-return-inside-a-branch -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⭐ **CLAUSE 3, which is the one that cannot be broken by writing a program.** The entry guard splits the
 entry block before any body op, so it DOMINATES every `return` — including one inside a branch, whose own
 guard is elided. `99` is refused at `pick`'s parameter line before the `if` is even evaluated, which is
@@ -1278,22 +1325,23 @@ what a dominating guard means: there is no path to that `return` that skips it. 
 as a `SmallInt` by name with no cast, so that entry guard is the check that refuses it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias SmallInt = int(0 to 10)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function pick(x SmallInt, flag Integer) returns SmallInt
-  if flag > 0 'yes'
-    return x
-  end 'yes'
-  return 3
+	if flag > 0 'yes'
+		return x
+	end 'yes'
+	return 3
 end 'pick'
 
 function main() returns ExitCode
-  let three = opaque(3) as SmallInt
-  return pick(three * 33, flag: 1) as ExitCode
+	let three = opaque(3) as SmallInt
+	return pick(three * 33, flag: 1) as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -1318,18 +1366,19 @@ suite pins it: `pick` keeps its own cascade
 `ret`.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function pick() returns Byte
-  return opaque(7)
+	return try opaque(7) as Byte otherwise panic("out of range")
 end 'pick'
 
 function main() returns ExitCode
-  return pick()
+	return pick()
 end 'main'
 ```
 ```exitcode
@@ -1345,11 +1394,11 @@ The rule is containment, so it does not care *which* range `ExitCode` carries on
 the two ends of the `return` name the same one.
 ```maxon
 function code() returns ExitCode
-  return 7
+	return 7
 end 'code'
 
 function main() returns ExitCode
-  return code()
+	return code()
 end 'main'
 ```
 ```exitcode
@@ -1358,28 +1407,31 @@ end 'main'
 
 
 <!-- test: range-check-panic.an-uncontained-return-is-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **THE NEGATIVE CONTROL, and the one that matters most.** `Wide` is not inside `Narrow`, so nothing is
 proved and the guard stands at the `return`. Off by one at the top: `101` is a legal `Wide` and
 not a legal `Narrow`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Wide = int(0 to 1000)
+
 typealias Narrow = int(0 to 100)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function widen() returns Wide
-  return opaque(101)
+	return opaque(101)
 end 'widen'
 
 function narrow() returns Narrow
-  return widen()
+	return widen()
 end 'narrow'
 
 function main() returns ExitCode
-  return narrow()
+	return narrow()
 end 'main'
 ```
 ```exitcode
@@ -1395,23 +1447,25 @@ Stack trace:
 
 
 <!-- test: range-check-panic.the-source-alias-keeps-its-own-guard -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ **THE ELISION MOVES NOTHING UPSTREAM.** It is the DOWNSTREAM door that proves nothing to check; the
 door the value actually entered through is untouched, and it is the one that fires. `300` is outside
 `Byte`, so `pick` panics naming `Byte` — `main`'s elided `ExitCode` check never gets a value at all.
 ```maxon
 typealias Byte = int(0 to u8.max)
+
 typealias Integer = int(i64.min to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function pick() returns Byte
-  return opaque(300)
+	return opaque(300)
 end 'pick'
 
 function main() returns ExitCode
-  return pick()
+	return pick()
 end 'main'
 ```
 ```exitcode
@@ -1433,36 +1487,38 @@ both, and the two `return`s that hand a `Wide` back through a `returns Wide` are
 emitted code (`--emit-ir`) holds no `__rc_panic` block anywhere.
 ```maxon
 typealias Small = int(0 to 100)
+
 typealias Wide = int(0 to 1000)
+
 typealias Wides = Array with Wide
 
 type Box
-  export var v as Wide
+	export var v as Wide
 
-  static function create() returns Box
-    return Self{v: 1}
-  end 'create'
+	static function create() returns Box
+		return Self{v: 1}
+	end 'create'
 end 'Box'
 
 function small() returns Small
-  return 5
+	return 5
 end 'small'
 
 function fieldStore() returns Wide
-  let b = Box.create()
-  b.v = small() as Wide
-  return b.v
+	var b = Box.create()
+	b.v = small() as Wide
+	return b.v
 end 'fieldStore'
 
 function elementStore() returns Wide
-  let a = Wides.create(0)
-  a.push(small() as Wide)
-  return try a.get(0) otherwise panic("no slot")
+	var a = Wides.create(0)
+	a.push(small() as Wide)
+	return a.get(0)
 end 'elementStore'
 
 function main() returns ExitCode
-  print("f={fieldStore()} e={elementStore()}\n")
-  return 0
+	print("f={fieldStore()} e={elementStore()}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1471,34 +1527,37 @@ f=5 e=5
 
 
 <!-- test: range-check-panic.an-uncontained-field-store-is-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The negative control for the field door, one value past the bound the elision would need. `Loose` is
 not inside `Wide`, so the store guards, and `1001` is what the guard is for.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Loose = int(0 to 2000)
+
 typealias Wide = int(0 to 1000)
 
 type Box
-  export var v as Wide
+	export var v as Wide
 
-  static function create() returns Box
-    return Self{v: 1}
-  end 'create'
+	static function create() returns Box
+		return Self{v: 1}
+	end 'create'
 end 'Box'
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function loose() returns Loose
-  return opaque(1001)
+	return opaque(1001)
 end 'loose'
 
 function main() returns ExitCode
-  let b = Box.create()
-  b.v = loose() as Wide
-  print("v={b.v}\n")
-  return 0
+	let b = Box.create()
+	b.v = loose() as Wide
+	print("v={b.v}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -1513,30 +1572,34 @@ Stack trace:
 
 
 <!-- test: range-check-panic.an-uncontained-element-store-is-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The negative control for the array-element door, whose guard stands at the STORE rather than at
 the callee's entry — so the elision has to leave that one standing too. The pushed value carries no
 alias (`-loose()`, whose range `0 to 2000` is not inside `Wide`), because a value of another named alias
 is E3005 at the `push` and a value cast `as Wide` is guarded at the cast.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Loose = int(-2000 to 0)
+
 typealias Wide = int(0 to 1000)
+
 typealias Wides = Array with Wide
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function loose() returns Loose
-  return opaque(-1001)
+	return opaque(-1001)
 end 'loose'
 
 function main() returns ExitCode
-  let a = Wides.create(0)
-  a.push(-loose())
-  let v = try a.get(0) otherwise panic("no slot")
-  print("v={v}\n")
-  return 0
+	let a = Wides.create(0)
+	a.push(-loose())
+	let v = try a.get(0) otherwise panic("no slot")
+	print("v={v}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -1575,16 +1638,17 @@ The counter of `0 upto 64` is in `0 … 63`, which is exactly `RegNum` — so th
 emitted, and the cast is still not an E3010 (an interval names no alias to have repeated).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 upto 64 'scan'
-    let g = r as RegNum
-    total = total + (g as Integer)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 upto 64 'scan'
+		let g = r as RegNum
+		total = total + (g as Integer)
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1593,21 +1657,23 @@ total=2016
 
 
 <!-- test: range-check-panic.a-counted-loop-one-past-the-alias-is-refused -->
+<!-- positions: moved -->
 ⚠ **THE DISCRIMINATING CASE FOR THE EXCLUSIVE ARITHMETIC.** One more trip and the counter reaches 64,
 which `RegNum` does not admit — so the cast is refused at compile time. A rule that took the interval as
 `[0, b-2]`, or that compared it the other way round, would compile it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 upto 65 'scan'
-    let g = r as RegNum
-    total = total + (g as Integer)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 upto 65 'scan'
+		let g = r as RegNum
+		total = total + (g as Integer)
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -1620,16 +1686,17 @@ error E3005: <fragment>:8:15: Value 64 is outside the range of 'RegNum' (int(0 t
 same elision.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 to 63 'scan'
-    let g = r as RegNum
-    total = total + (g as Integer)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 to 63 'scan'
+		let g = r as RegNum
+		total = total + (g as Integer)
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1638,20 +1705,22 @@ total=2016
 
 
 <!-- test: range-check-panic.an-inclusive-counted-loop-one-past-its-top-bound-is-refused -->
+<!-- positions: moved -->
 ⚠ **THE DISCRIMINATING CASE FOR THE INCLUSIVE ARITHMETIC**, and it is the one that would go silently
 wrong if `to` were read as `upto`: under `[0, 63]` the cast would be admitted rather than refused at 64.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 to 64 'scan'
-    let g = r as RegNum
-    total = total + (g as Integer)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 to 64 'scan'
+		let g = r as RegNum
+		total = total + (g as Integer)
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -1660,24 +1729,26 @@ error E3005: <fragment>:8:15: Value 64 is outside the range of 'RegNum' (int(0 t
 
 
 <!-- test: range-check-panic.a-runtime-loop-bound-proves-nothing -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A bound the compiler cannot fold states no interval, however obvious the value is at run time — so
 the guard stands and fires at 64.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 upto opaque(100) 'scan'
-    let g = r as RegNum
-    total = total + (g as Integer)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 upto opaque(100) 'scan'
+		let g = r as RegNum
+		total = total + (g as Integer)
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -1711,20 +1782,21 @@ The floor alone, from a limit whose declared range is non-negative. `i as NonNeg
 emitted code (`--emit-ir`) carries no cascade.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
 
 function opaque(n NonNeg) returns NonNeg
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for i in 0 upto opaque(3) 'each'
-    let g = i as NonNeg
-    total = total + (g as Integer)
-  end 'each'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for i in 0 upto opaque(3) 'each'
+		let g = i as NonNeg
+		total = try total + (g as Integer) otherwise panic("out of range")
+	end 'each'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1737,21 +1809,23 @@ range for it — the ceiling comes from the interval recorded where the call is 
 (`--emit-ir`) carries no cascade either.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
+
 typealias Ints = Array with Integer
 
 function main() returns ExitCode
-  let xs = Ints.create(0)
-  xs.push(10)
-  xs.push(20)
-  xs.push(30)
-  var total = 0 as Integer
-  for i in 0 upto xs.count() 'each'
-    let g = i as NonNeg
-    total = total + (g as Integer)
-  end 'each'
-  print("total={total}\n")
-  return 0
+	var xs = Ints.create(0)
+	xs.push(10)
+	xs.push(20)
+	xs.push(30)
+	var total = 0 as Integer
+	for i in 0 upto xs.count() 'each'
+		let g = i as NonNeg
+		total = try total + (g as Integer) otherwise panic("out of range")
+	end 'each'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1759,25 +1833,28 @@ total=3
 ```
 
 <!-- test: range-check-panic.a-runtime-limit-proves-no-ceiling -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The discriminating negative for the FLOOR: only the low bound is stated, so a target the counter can
 climb past keeps its guard and fires. `Small` admits `0` and `1`; the third trip is `2`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
+
 typealias Small = int(0 to 1)
 
 function opaque(n NonNeg) returns NonNeg
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for i in 0 upto opaque(3) 'each'
-    let g = i as Small
-    total = total + (g as Integer)
-  end 'each'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for i in 0 upto opaque(3) 'each'
+		let g = i as Small
+		total = total + (g as Integer)
+	end 'each'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -1791,24 +1868,26 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-runtime-start-proves-no-floor -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The discriminating negative for the START. A start that does not fold states no floor, so the guard
 stands — and here it fires on the first trip, at `-2`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for i in opaque(-2) upto opaque(3) 'each'
-    let g = i as NonNeg
-    total = total + (g as Integer)
-  end 'each'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for i in opaque(-2) upto opaque(3) 'each'
+		let g = i as NonNeg
+		total = total + (g as Integer)
+	end 'each'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -1832,21 +1911,23 @@ the suite green at exit 0. The emitted code (`--emit-ir`) shows the guard; what 
 the paragraph on `limitStatesANonNegativeCeiling`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
+
 typealias Word = int(0 to u64.max)
 
 function opaque(n Word) returns Word
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for i in 0 upto opaque(3) 'each'
-    let g = i as NonNeg
-    total = total + (g as Integer)
-  end 'each'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for i in 0 upto opaque(3) 'each'
+		let g = try i as NonNeg otherwise panic("out of range")
+		total = try total + (g as Integer) otherwise panic("out of range")
+	end 'each'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1862,20 +1943,21 @@ much easier one to be sure of, and in this compiler's self-compile it costs only
 an interval could reach.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
 
 function opaque(n Integer) returns Integer
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for i in 0 upto opaque(3) 'each'
-    let g = i as NonNeg
-    total = total + (g as Integer)
-  end 'each'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for i in 0 upto opaque(3) 'each'
+		let g = i as NonNeg
+		total = try total + (g as Integer) otherwise panic("out of range")
+	end 'each'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1888,20 +1970,21 @@ hands `inclusiveTopBoundWraps` no constant to test — so the interval is withhe
 says. The emitted code (`--emit-ir`) carries the cascade that survives.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
 
 function opaque(n NonNeg) returns NonNeg
-  return n
+	return n
 end 'opaque'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for i in 0 to opaque(3) 'each'
-    let g = i as NonNeg
-    total = total + (g as Integer)
-  end 'each'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for i in 0 to opaque(3) 'each'
+		let g = i as NonNeg
+		total = try total + (g as Integer) otherwise panic("out of range")
+	end 'each'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1909,6 +1992,7 @@ total=6
 ```
 
 <!-- test: range-check-panic.a-capacity-is-not-a-count -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 ⛔ **THE RED GATE FOR THE `count` WITHHOLD.** The interval is recorded where `__managed_count` is emitted
 and NOWHERE ELSE on that arm's siblings: a `capacity()` answers a NEGATIVE SENTINEL for a buffer its record
@@ -1917,19 +2001,21 @@ so a value that is not a count must not inherit a count's floor. Hoist the recor
 or fold `capacity` onto it, and this case prints `c=-1` and exits 0 instead of panicking.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
+
 typealias Ints = Array with Integer
 
 function main() returns ExitCode
-  let xs = Ints.create(0)
-  xs.push(10)
-  xs.push(20)
-  xs.push(30)
-  let sl = try xs.slice(0, endIndex: 2) otherwise panic("slice")
-  print("cap={sl.managed.capacity()}\n")
-  let c = sl.managed.capacity() as NonNeg
-  print("c={c}\n")
-  return 0
+	let xs = Ints.create(0)
+	xs.push(10)
+	xs.push(20)
+	xs.push(30)
+	let sl = try xs.slice(0, endIndex: 2) otherwise panic("slice")
+	print("cap={sl.managed.capacity()}\n")
+	let c = sl.managed.capacity() as NonNeg
+	print("c={c}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1950,16 +2036,17 @@ A loop that runs no trip has no interval to state. Nothing is elided and nothing
 code (`--emit-ir`) carries the guard that survives.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 5 upto 5 'none'
-    let g = r as RegNum
-    total = total + (g as Integer)
-  end 'none'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 5 upto 5 'none'
+		let g = r as RegNum
+		total = total + (g as Integer)
+	end 'none'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1974,17 +2061,18 @@ wrap is 2^63 trips away): the emitted code (`--emit-ir`) carries the cascade, an
 pins it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonNeg = int(0 to i64.max)
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 to i64.max 'forever'
-    let g = r as NonNeg
-    total = total + (g as Integer)
-    break
-  end 'forever'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 to i64.max 'forever'
+		let g = r as NonNeg
+		total = try total + (g as Integer) otherwise panic("out of range")
+		break
+	end 'forever'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -1998,19 +2086,20 @@ is inlined here, where there is exactly one caller and it already knows the argu
 spliced cascade is then not copied at all.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function weigh(table Integer, regNum RegNum) returns Integer
-  return table + (regNum as Integer)
+	return try table + (regNum as Integer) otherwise panic("out of range")
 end 'weigh'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 upto 64 'scan'
-    total = total + weigh(1, regNum: r)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 upto 64 'scan'
+		total = try total + weigh(1, regNum: r) otherwise panic("out of range")
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -2019,23 +2108,25 @@ total=2080
 
 
 <!-- test: range-check-panic.a-counted-loop-past-a-callees-parameter-is-refused -->
+<!-- positions: moved -->
 ⚠ The negative control for the inlined cascade: the counter is not inside `RegNum`, so the argument is
 refused at compile time.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function weigh(table Integer, regNum RegNum) returns Integer
-  return table + (regNum as Integer)
+	return try table + (regNum as Integer) otherwise panic("out of range")
 end 'weigh'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 upto 100 'scan'
-    total = total + weigh(1, regNum: r)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 upto 100 'scan'
+		total = total + weigh(1, regNum: r)
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
@@ -2049,19 +2140,20 @@ parameters, whose entry cascade dominates every call it makes. `twice` keeps its
 still called from anywhere — and both inlined copies of `weigh`'s lose theirs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function weigh(table Integer, regNum RegNum) returns Integer
-  return table + (regNum as Integer)
+	return try table + (regNum as Integer) otherwise panic("out of range")
 end 'weigh'
 
 function twice(table Integer, reg RegNum) returns Integer
-  return weigh(table, regNum: reg) + weigh(table, regNum: reg)
+	return try weigh(table, regNum: reg) + weigh(table, regNum: reg) otherwise panic("out of range")
 end 'twice'
 
 function main() returns ExitCode
-  print("t={twice(1, reg: 7)}\n")
-  return 0
+	print("t={twice(1, reg: 7)}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -2070,25 +2162,28 @@ t=16
 
 
 <!-- test: range-check-panic.a-wider-parameter-does-not-prove-a-narrower-one -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The negative control for that second proof: `Wide` admits values `RegNum` does not, so the caller's
 own guard proves nothing about the callee's and the spliced cascade stays. Both frames are in the
 trace, which is what says the panic is still the callee's.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
+
 typealias Wide = int(0 to 1000)
 
 function weigh(table Integer, regNum RegNum) returns Integer
-  return table + (regNum as Integer)
+	return table + (regNum as Integer)
 end 'weigh'
 
 function twice(table Integer, reg Wide) returns Integer
-  return weigh(table, regNum: reg as RegNum) + weigh(table, regNum: reg as RegNum)
+	return weigh(table, regNum: reg as RegNum) + weigh(table, regNum: reg as RegNum)
 end 'twice'
 
 function main() returns ExitCode
-  print("t={twice(1, reg: 200)}\n")
-  return 0
+	print("t={twice(1, reg: 200)}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -2104,6 +2199,7 @@ Stack trace:
 
 
 <!-- test: range-check-panic.an-inclusive-counted-loop-past-the-unsigned-top-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠⚠ **THE DISCRIMINATING CASE FOR THE TOP BOUND.** A `to` loop runs the
 body AT its bound, steps past it and tests again — so at the top of the domain the test READS, the step wraps
 to that domain's bottom and the loop never leaves. There are two tops, because `emitCompare` picks a
@@ -2115,22 +2211,24 @@ bound of 0 before the program runs (E3005), and this case pins the RUNTIME guard
 arrive negative through arithmetic, not through a literal the parser marks.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Big = bits(64)
+
 typealias Neg = int(-5 to -1)
 
 function main() returns ExitCode
-  var n = 0 as Integer
-  var last = 0 as Integer
-  for i in ((0 - 5) as Big) to u64.max 'wrap'
-    let g = i as Neg
-    last = g as Integer
-    n = n + 1
-    if n > 6 'enough'
-      break
-    end 'enough'
-  end 'wrap'
-  print("n={n} last={last}\n")
-  return 0
+	var n = 0 as Integer
+	var last = 0 as Integer
+	for i in ((0 - 5) as Big) to u64.max 'wrap'
+		let g = i as Neg
+		last = g as Integer
+		n = n + 1
+		if n > 6 'enough'
+			break
+		end 'enough'
+	end 'wrap'
+	print("n={n} last={last}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -2152,12 +2250,12 @@ excluding 0 is.
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
-  var t = 0 as Integer
-  for i in 1 upto 10 'l'
-    t = t + 100 / i
-  end 'l'
-  print("t={t}\n")
-  return 0
+	var t = 0 as Integer
+	for i in 1 upto 10 'l'
+		t = t + 100 / i
+	end 'l'
+	print("t={t}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -2170,17 +2268,18 @@ t=281
 proves the divisor, so the divide is bare.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias NonZero = int(1 to 1000)
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for i in 0 upto 4 'l'
-    if i > 0 'positive'
-      let q = 100 / (i as NonZero)
-      total = total + (q as Integer)
-    end 'positive'
-  end 'l'
-  return total as ExitCode
+	var total = 0 as Integer
+	for i in 0 upto 4 'l'
+		if i > 0 'positive'
+			let q = 100 / (i as NonZero)
+			total = total + (q as Integer)
+		end 'positive'
+	end 'l'
+	return total as ExitCode
 end 'main'
 ```
 ```exitcode
@@ -2199,11 +2298,11 @@ would vouch for `d` on paths the guard never ran on. The cast mints its own valu
 typealias Positive = float(2.2250738585072014e-308 to f64.max)
 
 function main() returns ExitCode
-  var d = 0.0 as FullRangeFloat
-  d = d + 4.0
-  let s = d as Positive
-  print("q={8.0 / s}\n")
-  return 0
+	var d = 0.0 as FullRangeFloat
+	d = d + 4.0
+	let s = try d as Positive otherwise panic("out of range")
+	print("q={8.0 / s}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -2212,6 +2311,7 @@ q=2.0
 
 
 <!-- test: range-check-panic.a-guarded-float-cast-that-fails-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔ **WHAT MAKES THE PROOF ABOVE LEGITIMATE.** The same shape with `d` landing on `0.0`: the guard the cast
 emits is what stands between a bare `divsd` and a division by zero, so it must still fire — and it must fire
 at the CAST, before the divide the proof exempted. An elided guard here would print `q=inf`.
@@ -2219,11 +2319,11 @@ at the CAST, before the divide the proof exempted. An elided guard here would pr
 typealias Positive = float(2.2250738585072014e-308 to f64.max)
 
 function main() returns ExitCode
-  var d = 1.0 as FullRangeFloat
-  d = d - 1.0
-  let s = d as Positive
-  print("q={8.0 / s}\n")
-  return 0
+	var d = 1.0 as FullRangeFloat
+	d = d - 1.0
+	let s = d as Positive
+	print("q={8.0 / s}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -2243,21 +2343,22 @@ inside `Small`. Every store into the ranged `var` is a range door, so the merge 
 into `Integer` with the one cast; a second `as Small` would be E3010.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Small = int(0 to 10)
 
 function main() returns ExitCode
-  var t = 0 as Integer
-  for r in 0 upto 5 'l'
-    var x = 1 as Small
-    if r > 2 'high'
-      x = r
-    end 'high' else 'low'
-      x = 1
-    end 'low'
-    t = t + (x as Integer)
-  end 'l'
-  print("t={t}\n")
-  return 0
+	var t = 0 as Integer
+	for r in 0 upto 5 'l'
+		var x = 1 as Small
+		if r > 2 'high'
+			x = r
+		end 'high' else 'low'
+			x = 1
+		end 'low'
+		t = t + (x as Integer)
+	end 'l'
+	print("t={t}\n")
+	return 0
 end 'main'
 ```
 ```stdout
@@ -2275,18 +2376,19 @@ program would panic `value outside typealias 'Small'` where the answer is `7`. T
 its ops (`Parser.rehomeArmRangeSites`).
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Small = int(0 to 100)
 
 function widen(n Wide) returns Wide
-  return n * 100
+	return try n * 100 otherwise panic("out of range")
 end 'widen'
 
 function pick(i Wide, flag bool) returns Small
-  return (i as Small) if flag else 7
+	return (try i as Small otherwise panic("out of range")) if flag else 7
 end 'pick'
 
 function main() returns ExitCode
-  return pick(widen(5), flag: false)
+	return pick(widen(5), flag: false)
 end 'main'
 ```
 ```exitcode
@@ -2294,22 +2396,24 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-guard-in-the-selected-ternary-arm-still-fires -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The positive control for the case above, and the half that says the guard was MOVED rather than lost:
 the identical program with the condition TRUE panics, at the arm's own line.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Small = int(0 to 100)
 
 function widen(n Wide) returns Wide
-  return n * 100
+	return n * 100
 end 'widen'
 
 function pick(i Wide, flag bool) returns Small
-  return (i as Small) if flag else 7
+	return (i as Small) if flag else 7
 end 'pick'
 
 function main() returns ExitCode
-  return pick(widen(5), flag: true)
+	return pick(widen(5), flag: true)
 end 'main'
 ```
 ```exitcode
@@ -2334,20 +2438,21 @@ carries an OUT-OF-RANGE value down the arm that is NOT selected, so a guard that
 wrong block would be caught here too and not only by the compile.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Small = int(0 to 100)
 
 function widen(n Wide) returns Wide
-  return n * 100
+	return try n * 100 otherwise panic("out of range")
 end 'widen'
 
 function pick(i Wide, flag bool) returns Small
-  return ((i + 1) as Small) if flag else 7
+	return (try (i + 1) as Small otherwise panic("out of range")) if flag else 7
 end 'pick'
 
 function main() returns ExitCode
-  print("{pick(widen(0), flag: true)}\n")
-  print("{pick(widen(5), flag: false)}\n")
-  return 0
+	print("{pick(widen(0), flag: true)}\n")
+	print("{pick(widen(5), flag: false)}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -2359,22 +2464,24 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-computed-value-in-the-selected-ternary-arm-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The fourth corner, and the one that says the computed shape's guard was MOVED rather than dropped: the
 same program with the arm SELECTED and the computation out of range panics, from the arm's own line.
 ```maxon
 typealias Wide = int(0 to u64.max)
+
 typealias Small = int(0 to 100)
 
 function widen(n Wide) returns Wide
-  return n * 100
+	return n * 100
 end 'widen'
 
 function pick(i Wide, flag bool) returns Small
-  return ((i + 1) as Small) if flag else 7
+	return ((i + 1) as Small) if flag else 7
 end 'pick'
 
 function main() returns ExitCode
-  return pick(widen(5), flag: true)
+	return pick(widen(5), flag: true)
 end 'main'
 ```
 ```exitcode
@@ -2390,8 +2497,10 @@ Stack trace:
 
 
 <!-- test: range-check-panic.a-return-through-the-exit-cascade-is-still-guarded -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Percent = int(0 to 100)
 
 function opaque(n Integer) returns Integer
@@ -2400,11 +2509,9 @@ end 'opaque'
 
 function scale(n Integer) returns Percent
 	let label = "n={n}"
-
 	if n > 10 'big'
 		return opaque(n * 20)
 	end 'big'
-
 	print("{label}\n")
 	return n
 end 'scale'
@@ -2432,8 +2539,10 @@ Stack trace:
 
 
 <!-- test: range-check-panic.a-guarded-return-whose-only-drop-was-promoted-away -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias Percent = int(0 to 100)
 
 type Point
@@ -2451,11 +2560,9 @@ end 'opaque'
 
 function scale(n Integer) returns Percent
 	let p = Point.create(n, y: 1)
-
 	if n > 10 'big'
 		return opaque(n * 20)
 	end 'big'
-
 	return p.x + p.y
 end 'scale'
 
@@ -2485,11 +2592,10 @@ A `Count` above `i64.max` stored in a generic cell is checked where it enters th
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 
 	export function run() returns T
@@ -2504,7 +2610,7 @@ function echo(c Count) returns Count
 end 'echo'
 
 function top(one Count) returns Count
-	return one shl 63
+	return try one shl 63 otherwise panic("out of range")
 end 'top'
 
 function main() returns ExitCode
@@ -2521,17 +2627,17 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-into-a-generic-cell-is-refused-where-it-enters -->
+<!-- positions: moved -->
 `n` is derived from a counted loop's counter, so the `-1` it reaches is known at compile time and the
 cell's `Count` parameter refuses it with E3005.
 ```maxon
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(v T, pick Pick) returns Self
-		return Self{v: v, pick: pick}
+	static function make(v T, consumes pick Pick) returns Self where T implements Copyable
+		return Self{v: v.clone(), pick: pick}
 	end 'make'
 
 	export function run() returns T
@@ -2551,7 +2657,6 @@ function main() returns ExitCode
 		let cell = CountCell.make(n, pick: echo)
 		print("{cell.run()}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -2562,17 +2667,17 @@ error E3005: <fragment>:26:24: Value -1 is outside the range of 'Count' (int(0 t
 <!-- test: a-large-count-reaches-a-service-handler -->
 ```maxon
 function top(one Count) returns Count
-	return one shl 63
+	return try one shl 63 otherwise panic("out of range")
 end 'top'
 
-type Sink
+service Sink
 	var seen = 0 as Count
 
 	static function create() returns Self
 		return Self{}
 	end 'create'
 
-	export function put(c Count)
+	export function put(mutates self, c Count)
 		self.seen = c
 	end 'put'
 
@@ -2586,6 +2691,8 @@ function main() returns ExitCode
 	try h.put(top(1)) otherwise panic("an open mailbox with room takes the send")
 	let got = try await h.get() otherwise 0
 	print("{got}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -2597,13 +2704,15 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-sent-to-a-service-handler-is-refused-at-the-send -->
+<!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
+<!-- positions: moved -->
 <!-- unsupported-targets: wasm32-wasi -->
 On wasm32-wasi this case's expected diagnostic is displaced by E3104 ('spawn' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation), so the lane is excluded.
 
 `i - 1` is arithmetic over a counted loop's counter, so the `-1` it reaches is known at compile time and
 the handler's `Count` parameter refuses it at the send with E3005.
 ```maxon
-type Sink
+service Sink
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2617,11 +2726,9 @@ end 'Sink'
 
 function main() returns ExitCode
 	let h = spawn Sink.create()
-
 	for i in 0 upto 2 'each'
 		try h.put(i - 1) otherwise panic("an open mailbox with room takes the send")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -2634,10 +2741,9 @@ Calling a concrete instance's function-typed field substitutes its parameter typ
 ```maxon
 type Cell uses T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
-	static function make(pick Pick) returns Self
+	static function make(consumes pick Pick) returns Self
 		return Self{pick: pick}
 	end 'make'
 end 'Cell'
@@ -2649,7 +2755,7 @@ function echo(c Count) returns Count
 end 'echo'
 
 function top(one Count) returns Count
-	return one shl 63
+	return try one shl 63 otherwise panic("out of range")
 end 'top'
 
 function main() returns ExitCode
@@ -2666,17 +2772,16 @@ end 'main'
 ```
 
 <!-- test: a-negative-value-through-a-closure-is-refused-at-the-call -->
+<!-- positions: moved -->
 A negative value handed to a closure's `Count` parameter is refused where the closure is called. `n` is
 derived from a counted loop's counter, so its interval is known and the refusal is a compile error.
 ```maxon
 function main() returns ExitCode
 	let f = function(tag String, c Count) gives c if tag == "x" else c
-
 	for i in 0 upto 2 'each'
 		let n = i - 1
 		print("{f("x", n)}\n")
 	end 'each'
-
 	return 0
 end 'main'
 ```
@@ -2685,12 +2790,12 @@ error E3005: <fragment>:7:12: Value -1 is outside the range of 'Count' (int(0 to
 ```
 
 <!-- test: a-negative-difference-into-a-generic-cell-panics-at-the-subtraction -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The run-time twin of the refusal above: `args - 2` is a `Count` difference the compiler cannot evaluate, so the borrow is caught where the difference is computed, before the value reaches the cell.
 ```maxon
 type Cell uses T
 	export var v as T
 	export var pick as Pick
-
 	typealias Pick = function(T) returns T
 
 	static function make(v T, pick Pick) returns Self
@@ -2726,9 +2831,10 @@ Stack trace:
 ```
 
 <!-- test: a-negative-difference-sent-to-a-service-handler-panics-at-the-send -->
+<!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (README, Where it differs from Maxon: Signed arithmetic does not wrap) -->
 The run-time twin of the refusal above: the difference is unknown to the compiler, so the handler's `Count` parameter catches the borrow when the send is made.
 ```maxon
-type Sink
+service Sink
 	var seen = 0 as Count
 
 	static function create() returns Self
@@ -2757,6 +2863,7 @@ Stack trace:
 ```
 
 <!-- test: a-negative-difference-through-a-closure-panics-at-the-call -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The run-time twin of the refusal above: the difference is unknown to the compiler, so the closure's `Count` parameter catches the borrow where the closure is called.
 ```maxon
 function main() returns ExitCode
@@ -2776,23 +2883,25 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-sum-past-a-callees-parameter-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⚠ The run-time twin of the refusal above, and it pins the FRAME as well as the panic: the argument is a sum of two `RegNum`s, which wears `RegNum` without proving it, so the cascade is copied as it always was and the slow arm re-issues the real call — the trace names `weigh`, at `weigh`'s own parameter line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias RegNum = int(0 to 63)
 
 function weigh(table Integer, regNum RegNum) returns Integer
-  return table + (regNum as Integer)
+	return table + (regNum as Integer)
 end 'weigh'
 
 function main() returns ExitCode
-  var total = 0 as Integer
-  for r in 0 upto 64 'scan'
-    let cell = r as RegNum
-    total = total + weigh(1, regNum: cell + cell)
-  end 'scan'
-  print("total={total}\n")
-  return 0
+	var total = 0 as Integer
+	for r in 0 upto 64 'scan'
+		let cell = r as RegNum
+		total = total + weigh(1, regNum: cell + cell)
+	end 'scan'
+	print("total={total}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
@@ -2807,6 +2916,7 @@ Stack trace:
 ```
 
 <!-- test: a-user-pop-over-a-literal-array-proves-nothing-about-its-result -->
+<!-- skip: language difference: where a call's result goes fixes its type parameter before the bare literals given it do, so the literal 100 is refused at compile time as the Small that show takes (E3005), where maxon's full-range integer reaches show and fails its range check at run time (README, Where it differs from Maxon) -->
 A user declaration named like a library move-out door is decided by its own body, not by its name: `Picker.pop` returns its `fallback`, so nothing known about the elements of the literal array it was handed bounds that result, and `show` checks the value against `Small` where it enters.
 ```maxon
 typealias Small = int(0 to 10)
@@ -2815,7 +2925,6 @@ type Picker uses T
 	export typealias Items = Array with T
 
 	static function pop(a Items, fallback T) returns T
-		_ = a
 		return fallback
 	end 'pop'
 end 'Picker'
@@ -2844,6 +2953,7 @@ Stack trace:
 ```
 
 <!-- test: a-user-get-over-a-literal-array-proves-nothing-about-its-result -->
+<!-- skip: language difference: where a call's result goes fixes its type parameter before the bare literals given it do, so the literal 100 is refused at compile time as the Small that show takes (E3005), where maxon's full-range integer reaches show and fails its range check at run time (README, Where it differs from Maxon) -->
 The same rule for a user declaration named like a library read: `Picker.get` returns its `fallback`, not an element of the literal array it was handed, so the result carries no bound from that array and `show` checks it against `Small`.
 ```maxon
 typealias Small = int(0 to 10)
@@ -2852,7 +2962,6 @@ type Picker uses T
 	export typealias Items = Array with T
 
 	static function get(a Items, fallback T) returns T
-		_ = a
 		return fallback
 	end 'get'
 end 'Picker'
@@ -2881,6 +2990,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-count-subtraction-that-borrows-panics-in-a-let -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔⛔ **ARITHMETIC ON A FULL-WIDTH UNSIGNED ALIAS IS RANGE-CHECKED WHERE IT IS COMPUTED, NOT WHERE ITS RESULT LANDS.** Every 64-bit pattern is a value of `int(0 to u64.max)`, so a wrapped difference is a perfectly good pattern (`2 - 3` reads as `u64.max`) and no later door can tell it from a real count. A `let` has no door at all, so the check is on the subtraction itself.
 ```maxon
 function main() returns ExitCode
@@ -2902,6 +3012,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-count-subtraction-that-borrows-panics-in-a-for-bound -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The same subtraction as a counted loop's bound: an unchecked wrapped difference reads as `u64.max` and sends the loop over `0 to u64.max`. A loop bound is no door either, so the check is on the subtraction.
 ```maxon
 function main() returns ExitCode
@@ -2909,7 +3020,6 @@ function main() returns ExitCode
 	let b = [1, 2, 3]
 	for i in 0 to (a.count() - b.count()) 'scan'
 		print("i {i}\n")
-
 		if i > 2 'enough'
 			break
 		end 'enough'
@@ -2928,6 +3038,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-addition-past-the-unsigned-top-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `+` is checked for a carry out of bit 63: `u64.max + 1` is `0` as a pattern and `2^64` as a number, and the alias holds numbers.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -2953,6 +3064,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-multiplication-past-the-unsigned-top-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `*` is checked for a nonzero high word of the 128-bit product: `2^32 * 2^32` is `0` as a pattern.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -2978,6 +3090,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-subtraction-that-borrows-panics-in-a-full-unsigned-function -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The same borrow through a parameter and a `return`, which is where a named function's own door would otherwise be the only check: the panic names the typealias and the subtraction's line.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3008,15 +3121,15 @@ The control for the four panics above: each operator at the very edge of the ran
 typealias Slot = int(0 to u64.max)
 
 function grow(base Slot, by Slot) returns Slot
-	return base + by
+	return try base + by otherwise panic("out of range")
 end 'grow'
 
 function shrink(base Slot, by Slot) returns Slot
-	return base - by
+	return try base - by otherwise panic("out of range")
 end 'shrink'
 
 function scale(base Slot, by Slot) returns Slot
-	return base * by
+	return try base * by otherwise panic("out of range")
 end 'scale'
 
 function main() returns ExitCode
@@ -3038,6 +3151,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-merged-operand-plus-a-value-wraps-and-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔⛔ **THE OPERATION'S CHECK DOES NOT DEPEND ON WHAT THE COMPILER KNOWS ABOUT ITS OPERANDS.** A value that merges two `Slot`s through a conditional is a `Slot` by name only, so it is not recorded as unsigned; the sum is still tested for a carry out of bit 63, and a sum that wraps to a small number panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3070,7 +3184,7 @@ typealias Slot = int(0 to u64.max)
 
 function lowerPlus(a Slot, b Slot, c Slot) returns Slot
 	let lower = a if a < b else b
-	return lower + c
+	return try lower + c otherwise panic("out of range")
 end 'lowerPlus'
 
 function main() returns ExitCode
@@ -3086,6 +3200,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-merged-operand-times-a-constant-wraps-and-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A merged operand times a constant factor: `2^62 * 4` is `0` as a pattern and `2^64` as a number.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3112,6 +3227,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-counted-difference-plus-the-top-wraps-and-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `(i as Slot) - 1` over a counted loop's counter has a proven interval, so the subtraction carries no check; the sum with `u64.max` has no proof, and it panics on the trip where it carries.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3144,15 +3260,15 @@ The same operand pairs through both paths: folded constants in `main`, and runti
 typealias Slot = int(0 to u64.max)
 
 function plus(a Slot, b Slot) returns Slot
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'plus'
 
 function minus(a Slot, b Slot) returns Slot
-	return a - b
+	return try a - b otherwise panic("out of range")
 end 'minus'
 
 function times(a Slot, b Slot) returns Slot
-	return a * b
+	return try a * b otherwise panic("out of range")
 end 'times'
 
 function main() returns ExitCode
@@ -3194,6 +3310,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-carry-out-of-bit-63-panics-on-the-runtime-path -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `2^63 + 2^63` is `0` as a pattern and `2^64` as a number: the two operands are each below `u64.max`, so only the carry can tell.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3235,6 +3352,7 @@ error E3005: <fragment>:6:17: The result of 9223372036854775808 + 92233720368547
 ```
 
 <!-- test: range-check-panic.a-borrow-across-the-signed-midpoint-panics-on-the-runtime-path -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `2^63 - 1` is below `2^63` read unsigned, though it is the larger number read signed: the borrow is a comparison of the operands as unsigned.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3277,6 +3395,7 @@ error E3005: <fragment>:7:25: The result of 9223372036854775807 - 92233720368547
 ```
 
 <!-- test: range-check-panic.zero-minus-the-top-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `0 - u64.max` borrows although the right operand is a negative pattern.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3307,19 +3426,19 @@ A multiplication by a constant is a comparison of the other operand with `floor(
 typealias Slot = int(0 to u64.max)
 
 function timesThree(x Slot) returns Slot
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'timesThree'
 
 function threeTimes(x Slot) returns Slot
-	return 3 * x
+	return try 3 * x otherwise panic("out of range")
 end 'threeTimes'
 
 function timesTop(x Slot) returns Slot
-	return x * u64.max
+	return try x * u64.max otherwise panic("out of range")
 end 'timesTop'
 
 function timesWord(x Slot) returns Slot
-	return x * 4294967296
+	return try x * 4294967296 otherwise panic("out of range")
 end 'timesWord'
 
 function main() returns ExitCode
@@ -3345,6 +3464,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-constant-right-factor-past-its-limit-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 One past the limit of a constant factor on the right.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3370,6 +3490,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-constant-left-factor-past-its-limit-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 One past the limit of a constant factor on the left.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3395,6 +3516,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-negative-pattern-factor-admits-only-zero-and-one -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The constant `u64.max` is the negative pattern `-1`: its limit is `1`, and the unsigned comparison is what keeps `2` from reading as below it.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3420,6 +3542,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-two-to-the-32-factor-past-its-limit-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `2^32 * 2^32` against a constant `2^32` factor.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3445,6 +3568,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-product-of-two-runtime-words-over-the-top-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A product of two values neither of which the compiler knows has no constant factor to compare against, so it tests the high word of the 128-bit product: `2^32 * 2^32` has a high word of `1`.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3470,6 +3594,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-product-with-the-top-bit-set-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `2^63 * 2`, where the product's low word is `0`.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3495,6 +3620,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.the-product-of-the-top-with-itself-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `u64.max * u64.max`, the largest high word there is.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3536,6 +3662,7 @@ error E3005: <fragment>:6:21: The result of 4294967296 * 4294967296 is outside t
 ```
 
 <!-- test: range-check-panic.a-var-doubled-past-the-top-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A `var` operand: the loop doubles `acc` until `2^63 * 2`, which is the 64th trip.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3598,6 +3725,7 @@ error E3218: <fragment>:4:10: unary '-' cannot negate a value of 'Count': it hol
 A `bits(64)` pattern wraps under `-`, and a signed alias is negated as a number.
 ```maxon
 typealias Word = bits(64)
+
 typealias Delta = int(-100 to 100)
 
 function main() returns ExitCode
@@ -3645,7 +3773,6 @@ function ifGreaterEqual(a Slot, b Slot) returns Slot
 	if a >= b 'ordered'
 		return a - b
 	end 'ordered'
-
 	return 0
 end 'ifGreaterEqual'
 
@@ -3661,7 +3788,6 @@ function guardClause(a Slot, b Slot) returns Slot
 	if a < b 'short'
 		return 0
 	end 'short'
-
 	return a - b
 end 'guardClause'
 
@@ -3669,7 +3795,6 @@ function negated(a Slot, b Slot) returns Slot
 	if not (a < b) 'long'
 		return a - b
 	end 'long'
-
 	return 0
 end 'negated'
 
@@ -3685,7 +3810,6 @@ function afterZero(n Slot) returns Slot
 	if n > 0 'positive'
 		return n - 1
 	end 'positive'
-
 	return 0
 end 'afterZero'
 
@@ -3693,7 +3817,6 @@ function afterTwo(n Slot) returns Slot
 	if n >= 2 'atLeastTwo'
 		return n - 2
 	end 'atLeastTwo'
-
 	return 0
 end 'afterTwo'
 
@@ -3701,7 +3824,6 @@ function afterNonZero(n Slot) returns Slot
 	if n == 0 'empty'
 		return 0
 	end 'empty'
-
 	return n - 1
 end 'afterNonZero'
 
@@ -3744,7 +3866,6 @@ function next(i Slot, n Slot) returns Slot
 	if i < n 'below'
 		return i + 1
 	end 'below'
-
 	return i
 end 'next'
 
@@ -3752,17 +3873,14 @@ function afterGuard(i Slot, n Slot) returns Slot
 	if i >= n 'done'
 		return i
 	end 'done'
-
 	return i + 1
 end 'afterGuard'
 
 function walk(n Slot) returns Slot
 	var i = 0 as Slot
-
 	while i < n 'each'
 		i = i + 1
 	end 'each'
-
 	return i
 end 'walk'
 
@@ -3770,7 +3888,6 @@ function underConstant(i Slot) returns Slot
 	if i < 100 'small'
 		return i + 5
 	end 'small'
-
 	return i
 end 'underConstant'
 
@@ -3789,6 +3906,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-difference-under-the-opposite-order-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The order `a >= b` bounds `a - b`, not `b - a`: the reversed subtraction in the same arm keeps its check.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3797,7 +3915,6 @@ function reversed(a Slot, b Slot) returns Slot
 	if a >= b 'ordered'
 		return b - a
 	end 'ordered'
-
 	return 0
 end 'reversed'
 
@@ -3818,18 +3935,17 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-reassigned-operand-after-its-order-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `x` is rewritten after `x >= b` held, so the order says nothing about the value the subtraction reads and the borrow panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
 
 function halved(a Slot, b Slot) returns Slot
 	var x = a
-
 	if x >= b 'ordered'
 		x = x shr 1
 		return x - b
 	end 'ordered'
-
 	return 0
 end 'halved'
 
@@ -3850,6 +3966,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-sum-under-a-non-strict-bound-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `i <= n` leaves `i` free to equal `u64.max`, so `i + 1` keeps its carry check.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3858,7 +3975,6 @@ function next(i Slot, n Slot) returns Slot
 	if i <= n 'atMost'
 		return i + 1
 	end 'atMost'
-
 	return i
 end 'next'
 
@@ -3879,17 +3995,16 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-order-ends-with-the-branch-that-established-it -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The order `a >= b` holds inside its own arm and nowhere else: after the `if` the subtraction is checked again, and a borrow there panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
 
 function after(a Slot, b Slot) returns Slot
 	var seen = 0 as Slot
-
 	if a >= b 'ordered'
 		seen = a - b
 	end 'ordered'
-
 	return seen + (a - b)
 end 'after'
 
@@ -3917,14 +4032,15 @@ Stack trace:
 A difference that no borrow can reach is a legitimate pattern above `2^63` when its operands are, and it keeps passing every door it reaches: a return into another full-width alias, a store into a variable, and a narrower alias's range check on a value that fits.
 ```maxon
 typealias Instant = int(0 to u64.max)
+
 typealias Span = int(0 to u64.max)
+
 typealias Small = int(0 to 100)
 
 function elapsed(now Instant, since Instant) returns Span
 	if now < since 'skew'
 		return 0
 	end 'skew'
-
 	return now - since
 end 'elapsed'
 
@@ -3932,8 +4048,7 @@ function narrowed(now Instant, since Instant) returns Small
 	if now < since 'skew'
 		return 0
 	end 'skew'
-
-	return (now - since) as Small
+	return try (now - since) as Small otherwise panic("out of range")
 end 'narrowed'
 
 function main() returns ExitCode
@@ -3951,16 +4066,17 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.a-difference-under-its-order-too-wide-for-a-narrow-alias-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The order removes the borrow check, not the range check of the alias the difference lands in: a difference above the narrow alias's top still panics at its door.
 ```maxon
 typealias Instant = int(0 to u64.max)
+
 typealias Small = int(0 to 100)
 
 function narrowed(now Instant, since Instant) returns Small
 	if now < since 'skew'
 		return 0
 	end 'skew'
-
 	return (now - since) as Small
 end 'narrowed'
 
@@ -3981,6 +4097,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-loop-condition-does-not-outlive-a-rewritten-bound -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `i < m` holds when the loop body starts, but the body rewrites `m` before it subtracts, so the order says nothing about the new `m` and the borrow panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -3988,12 +4105,10 @@ typealias Slot = int(0 to u64.max)
 function walk(n Slot) returns Slot
 	var i = 0 as Slot
 	var m = n
-
 	while i < m 'each'
 		m = m shr 1
 		i = (m - 1) + i
 	end 'each'
-
 	return i
 end 'walk'
 
@@ -4014,22 +4129,21 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-callee-that-rewrites-a-by-reference-operand-voids-its-order -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `x >= b` held, then a callee rewrote `x` through a `mutable` parameter. The subtraction reads the variable again, and the order about the old value does not cover it.
 ```maxon
 typealias Slot = int(0 to u64.max)
 
-function clear(x mutable Slot)
+function clear(mutates x Slot)
 	x = 0
 end 'clear'
 
 function wiped(a Slot, b Slot) returns Slot
 	var x = a
-
 	if x >= b 'ordered'
 		clear(x)
 		return x - b
 	end 'ordered'
-
 	return 0
 end 'wiped'
 
@@ -4050,6 +4164,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-field-rewritten-after-its-order-keeps-the-check -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 A field is compared, a mutating call rewrites it, and the field is read again: each read is a new load, so the order established for the first read does not cover the second.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4069,12 +4184,10 @@ end 'Pair'
 
 function main() returns ExitCode
 	let p = Pair.create(5, b: 3)
-
 	if p.a >= p.b 'ordered'
 		p.wipe()
 		print("{p.a - p.b}\n")
 	end 'ordered'
-
 	return 0
 end 'main'
 ```
@@ -4089,6 +4202,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-disjunction-establishes-no-order-for-its-arm -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `a >= b or c` is true when `c` is, whatever `a` and `b` are, so its true arm may not assume `b <= a` and the subtraction keeps its check.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4097,7 +4211,6 @@ function either(a Slot, b Slot, c bool) returns Slot
 	if a >= b or c 'innerEither'
 		return a - b
 	end 'innerEither'
-
 	return 0
 end 'either'
 
@@ -4118,6 +4231,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.an-else-if-chain-whose-later-arm-falls-through-establishes-no-order -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 Only the first arm returns, and it returns on `c`, which says nothing about `a` and `b`. The second arm falls through on `a < b`, so after the chain the subtraction can still borrow.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4128,7 +4242,6 @@ function chained(a Slot, b Slot, c bool) returns Slot
 	end 'first' else if a < b 'second'
 		print("short\n")
 	end 'second'
-
 	return a - b
 end 'chained'
 
@@ -4152,6 +4265,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-then-arm-that-leaves-only-conditionally-establishes-no-order -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 The `a < b` arm returns only when `c` holds, so control can reach the code after the `if` with `a < b` still true.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4162,7 +4276,6 @@ function sometimes(a Slot, b Slot, c bool) returns Slot
 			return 0
 		end 'leave'
 	end 'short'
-
 	return a - b
 end 'sometimes'
 
@@ -4183,6 +4296,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-sum-of-two-under-a-strict-bound-still-panics -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `i < n` leaves room for `1`, not for `2`: at `i = u64.max - 1` the sum `i + 2` carries and panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4191,7 +4305,6 @@ function next(i Slot, n Slot) returns Slot
 	if i < n 'below'
 		return i + 2
 	end 'below'
-
 	return i
 end 'next'
 
@@ -4212,6 +4325,7 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.a-nonzero-leaves-room-for-one-not-two -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 `n == 0` having returned leaves `n >= 1`, so `n - 1` is proven and `n - 2` is not: at `n = 1` it borrows and panics.
 ```maxon
 typealias Slot = int(0 to u64.max)
@@ -4220,7 +4334,6 @@ function afterNonZero(n Slot) returns Slot
 	if n == 0 'empty'
 		return 0
 	end 'empty'
-
 	return n - 2
 end 'afterNonZero'
 
@@ -4249,7 +4362,6 @@ function afterOne(n Slot) returns Slot
 	if n > 1 'atLeastTwo'
 		return n - 2
 	end 'atLeastTwo'
-
 	return 0
 end 'afterOne'
 
@@ -4274,7 +4386,6 @@ function next(i Slot) returns Slot
 	if i < 9223372036854775808 'below'
 		return i + 1
 	end 'below'
-
 	return i
 end 'next'
 
@@ -4291,8 +4402,10 @@ end 'main'
 ```
 
 <!-- test: error.an-integer-constant-cast-to-a-float-alias-outside-its-range -->
+<!-- positions: moved -->
 ```maxon
 typealias Real = float(-1000.0 to 1000.0)
+
 function main() returns ExitCode
 	let s = 3000 as Real
 	print("{s}\n")
@@ -4304,8 +4417,10 @@ error E3005: <fragment>:4:15: Value 3000 is outside the range of 'Real' (float(-
 ```
 
 <!-- test: an-integer-cast-to-a-float-alias-outside-its-range-panics-at-run-time -->
+<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (README, Where it differs from Maxon: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Real = float(-1000.0 to 1000.0)
+
 typealias Wide = int(0 to 100000)
 
 function launder(n Wide) returns Wide
@@ -4317,7 +4432,6 @@ function main() returns ExitCode
 	print("{fits}\n")
 	let s = launder(3000) as Real
 	print("{s}\n")
-
 	return 0
 end 'main'
 ```
